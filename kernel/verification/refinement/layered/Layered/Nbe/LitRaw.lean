@@ -19,6 +19,7 @@ namespace Layered.Nbe
 def RawHasLit (g : LitGate) : RawTerm → Prop
   | .natLit _ => g.nat = true
   | .strLit _ => g.str = true
+  | .byteArrayLit _ => g.byteArray = true
   | .app f a => RawHasLit g f ∨ RawHasLit g a
   | .lam t b => RawHasLit g t ∨ RawHasLit g b
   | .pi t b => RawHasLit g t ∨ RawHasLit g b
@@ -47,6 +48,8 @@ theorem RawTermDenotes.hasLit {g : LitGate} {e : Std.U32} {raw : RawTerm} (h : R
   | natLit hn =>
     intro ht; cases ht <;> simp_all [RawHasLit]
   | strLit hn =>
+    intro ht; cases ht <;> simp_all [RawHasLit]
+  | byteArrayLit hn =>
     intro ht; cases ht <;> simp_all [RawHasLit]
   | app hn _ _ ih1 ih2 =>
     intro ht
@@ -87,7 +90,7 @@ theorem RawTermDenotes.termFree {e : Std.U32} {raw : RawTerm} {i : Nat} (h : Raw
     cases ht with
     | free h' => simp only [hn, Option.some.injEq, expr_ast.Node.Free.injEq] at h'; subst h'; rfl
     | _ => simp_all
-  | bound hn | sort hn | const hn | natLit hn | strLit hn =>
+  | bound hn | sort hn | const hn | natLit hn | strLit hn | byteArrayLit hn =>
     intro ht; cases ht <;> simp_all
   | app hn _ _ ih1 ih2 =>
     intro ht
@@ -135,7 +138,7 @@ variable {g : LitGate}
 
 theorem RawHasLit.shift {c a : Nat} : ∀ {r : RawTerm}, RawHasLit g (r.shift c a) → RawHasLit g r
   | .bound _, h | .free _, h | .sort _, h | .const .., h => by simp [RawTerm.shift, RawHasLit] at h
-  | .natLit _, h | .strLit _, h => h
+  | .natLit _, h | .strLit _, h | .byteArrayLit _, h => h
   | .app f x, h => by
     simp only [RawTerm.shift, RawHasLit] at h ⊢
     exact h.imp RawHasLit.shift RawHasLit.shift
@@ -148,7 +151,7 @@ theorem RawHasLit.shift {c a : Nat} : ∀ {r : RawTerm}, RawHasLit g (r.shift c 
   | .proj .., h => by simp only [RawTerm.shift, RawHasLit] at h ⊢; exact RawHasLit.shift h
 
 theorem RawFree.shift {c a i : Nat} : ∀ {r : RawTerm}, RawFree (r.shift c a) i → RawFree r i
-  | .bound _, h | .sort _, h | .const .., h | .natLit _, h | .strLit _, h => by simp [RawTerm.shift, RawFree] at h
+  | .bound _, h | .sort _, h | .const .., h | .natLit _, h | .strLit _, h | .byteArrayLit _, h => by simp [RawTerm.shift, RawFree] at h
   | .free _, h => h
   | .app f x, h => by
     simp only [RawTerm.shift, RawFree] at h ⊢
@@ -172,7 +175,7 @@ theorem RawHasLit.substBlock {args : List RawTerm} (hargs : ∀ x ∈ args, ¬ R
       · exact absurd (RawHasLit.shift h) (hargs _ (List.getElem_mem _))
       · simp [RawHasLit] at h
   | .free _, _, h | .sort _, _, h | .const .., _, h => by simp [RawTerm.substBlock, RawHasLit] at h
-  | .natLit _, _, h | .strLit _, _, h => h
+  | .natLit _, _, h | .strLit _, _, h | .byteArrayLit _, _, h => h
   | .app f x, _, h => by
     simp only [RawTerm.substBlock, RawHasLit] at h ⊢
     exact h.imp (RawHasLit.substBlock hargs) (RawHasLit.substBlock hargs)
@@ -195,7 +198,7 @@ theorem RawFree.substBlock {args : List RawTerm} {i : Nat} :
       · exact .inr ⟨_, List.getElem_mem _, RawFree.shift h⟩
       · simp [RawFree] at h
   | .free _, _, h => .inl (by simpa [RawTerm.substBlock] using h)
-  | .sort _, _, h | .const .., _, h | .natLit _, _, h | .strLit _, _, h => by
+  | .sort _, _, h | .const .., _, h | .natLit _, _, h | .strLit _, _, h | .byteArrayLit _, _, h => by
     simp [RawTerm.substBlock, RawFree] at h
   | .app f x, _, h => by
     simp only [RawTerm.substBlock, RawFree] at h
@@ -235,6 +238,7 @@ theorem LitHead.mono (hF : ∀ i, F i → F' i) : ∀ {h : CHead}, LitHead W g F
   | .const .., _ => trivial
   | .proj _ _ recv, h => LitVal.mono hF (v := recv) h
   | .stuck fn, h => LitVal.mono hF (v := fn) h
+  | .letVal v ty, ⟨hv, hty⟩ => ⟨LitVal.mono hF (v := v) hv, LitVal.mono hF (v := ty) hty⟩
 
 theorem LitVal.mono (hF : ∀ i, F i → F' i) : ∀ {v : CVal}, LitVal W g F v → LitVal W g F' v
   | .neutral hd args, ⟨h1, h2⟩ => ⟨LitHead.mono hF (h := hd) h1, LitSpine.mono hF (xs := args) h2⟩
@@ -244,6 +248,7 @@ theorem LitVal.mono (hF : ∀ i, F i → F' i) : ∀ {v : CVal}, LitVal W g F v 
   | .sort _, h => h
   | .nat _, h => h
   | .str _, h => h
+  | .byteArray _, h => h
   | .unused, h => h
 
 theorem LitSpine.mono (hF : ∀ i, F i → F' i) : ∀ {xs : List CVal}, LitSpine W g F xs → LitSpine W g F' xs
@@ -277,6 +282,7 @@ theorem RawTermDenotes.termHasLit {g : LitGate} {e : Std.U32} {raw : RawTerm}
   | bound _ | free _ | sort _ | const _ => exact hl.elim
   | natLit hn => exact .nat hl hn
   | strLit hn => exact .str hl hn
+  | byteArrayLit hn => exact .byteArray hl hn
   | app hn _ _ ih1 ih2 => exact hl.elim (fun h => .appL hn (ih1 h)) (fun h => .appR hn (ih2 h))
   | lam hn _ _ ih1 ih2 => exact hl.elim (fun h => .lamDom hn (ih1 h)) (fun h => .lamBody hn (ih2 h))
   | pi hn _ _ ih1 ih2 => exact hl.elim (fun h => .piDom hn (ih1 h)) (fun h => .piBody hn (ih2 h))
@@ -298,25 +304,27 @@ variable {W : World}
 /-- Under the gate that excludes no literal kind and with every free variable allowed, every term, value and
 environment is literal-free. -/
 theorem TermHasLit.off {node : Std.U32 → Option expr_ast.Node} {e : Std.U32} :
-    ¬ TermHasLit node ⟨false, false⟩ e := by
+    ¬ TermHasLit node ⟨false, false, false⟩ e := by
   intro h
   induction h with
   | nat hg _ => cases hg
   | str hg _ => cases hg
+  | byteArray hg _ => cases hg
   | _ => assumption
 
-theorem LitTerm.off (e : Std.U32) : LitTerm W ⟨false, false⟩ (fun _ => True) e :=
+theorem LitTerm.off (e : Std.U32) : LitTerm W ⟨false, false, false⟩ (fun _ => True) e :=
   ⟨TermHasLit.off, fun _ _ => trivial⟩
 
 mutual
-theorem LitHead.off : ∀ (h : CHead), LitHead W ⟨false, false⟩ (fun _ => True) h
+theorem LitHead.off : ∀ (h : CHead), LitHead W ⟨false, false, false⟩ (fun _ => True) h
   | .rigid _ ty => LitVal.off ty
   | .loc _ _ ty _ => ⟨trivial, LitVal.off ty, fun e _ => LitTerm.off e⟩
   | .const .. => trivial
   | .proj _ _ recv => LitVal.off recv
   | .stuck fn => LitVal.off fn
+  | .letVal v ty => ⟨LitVal.off v, LitVal.off ty⟩
 
-theorem LitVal.off : ∀ (v : CVal), LitVal W ⟨false, false⟩ (fun _ => True) v
+theorem LitVal.off : ∀ (v : CVal), LitVal W ⟨false, false, false⟩ (fun _ => True) v
   | .neutral hd args => ⟨LitHead.off hd, LitSpine.off args⟩
   | .lam d σ b => ⟨LitTerm.off d, LitTerm.off b, LitEnvFor.off d σ, LitEnvForBody.off b σ⟩
   | .pi d σ b => ⟨LitTerm.off d, LitTerm.off b, LitEnvFor.off d σ, LitEnvForBody.off b σ⟩
@@ -324,22 +332,23 @@ theorem LitVal.off : ∀ (v : CVal), LitVal W ⟨false, false⟩ (fun _ => True)
   | .sort _ => trivial
   | .nat _ => rfl
   | .str _ => rfl
+  | .byteArray _ => rfl
   | .unused => trivial
 
-theorem LitSpine.off : ∀ (xs : List CVal), LitSpine W ⟨false, false⟩ (fun _ => True) xs
+theorem LitSpine.off : ∀ (xs : List CVal), LitSpine W ⟨false, false, false⟩ (fun _ => True) xs
   | [] => trivial
   | a :: rest => ⟨LitVal.off a, LitSpine.off rest⟩
 
 theorem LitCellsFor.off (P : Nat → Prop) :
-    ∀ (k : Nat) (cs : List (Option CVal)), LitCellsFor W ⟨false, false⟩ (fun _ => True) P k cs
+    ∀ (k : Nat) (cs : List (Option CVal)), LitCellsFor W ⟨false, false, false⟩ (fun _ => True) P k cs
   | _, [] => trivial
   | k, none :: cs => LitCellsFor.off P (k + 1) cs
   | k, some a :: cs => ⟨fun _ => LitVal.off a, LitCellsFor.off P (k + 1) cs⟩
 
-theorem LitEnvFor.off (e : Std.U32) : ∀ (σ : CEnv), LitEnvFor W ⟨false, false⟩ (fun _ => True) e σ
+theorem LitEnvFor.off (e : Std.U32) : ∀ (σ : CEnv), LitEnvFor W ⟨false, false, false⟩ (fun _ => True) e σ
   | .mk _ cs => LitCellsFor.off _ 0 cs
 
-theorem LitEnvForBody.off (b : Std.U32) : ∀ (σ : CEnv), LitEnvForBody W ⟨false, false⟩ (fun _ => True) b σ
+theorem LitEnvForBody.off (b : Std.U32) : ∀ (σ : CEnv), LitEnvForBody W ⟨false, false, false⟩ (fun _ => True) b σ
   | .mk _ cs => LitCellsFor.off _ 0 cs
 end
 
@@ -365,6 +374,7 @@ theorem LitHead.of_node (hn : W₂.node = W₁.node) : ∀ {h : CHead}, LitHead 
   | .const .., _ => trivial
   | .proj _ _ recv, h => LitVal.of_node hn (v := recv) h
   | .stuck fn, h => LitVal.of_node hn (v := fn) h
+  | .letVal v ty, ⟨hv, hty⟩ => ⟨LitVal.of_node hn (v := v) hv, LitVal.of_node hn (v := ty) hty⟩
 
 theorem LitVal.of_node (hn : W₂.node = W₁.node) : ∀ {v : CVal}, LitVal W₁ g F v → LitVal W₂ g F v
   | .neutral hd args, ⟨h1, h2⟩ => ⟨LitHead.of_node hn (h := hd) h1, LitSpine.of_node hn (xs := args) h2⟩
@@ -377,6 +387,7 @@ theorem LitVal.of_node (hn : W₂.node = W₁.node) : ∀ {v : CVal}, LitVal W�
   | .sort _, h => h
   | .nat _, h => h
   | .str _, h => h
+  | .byteArray _, h => h
   | .unused, h => h
 
 theorem LitSpine.of_node (hn : W₂.node = W₁.node) : ∀ {xs : List CVal}, LitSpine W₁ g F xs → LitSpine W₂ g F xs

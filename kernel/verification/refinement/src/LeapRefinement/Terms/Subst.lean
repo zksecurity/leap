@@ -29,7 +29,7 @@ namespace Leap.Refinement.Terms
 every free occurrence of `.bound i` satisfies `i < t.maxBound`. -/
 def RawTerm.maxBound : RawTerm → Nat
   | .bound i => i + 1
-  | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ => 0
+  | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => 0
   | .app f a => max f.maxBound a.maxBound
   | .lam t b | .pi t b => max t.maxBound (b.maxBound - 1)
   | .letE t v b => max t.maxBound (max v.maxBound (b.maxBound - 1))
@@ -48,6 +48,7 @@ def RawTerm.shift (cutoff amount : Nat) : RawTerm → RawTerm
   | .proj nm idx s => .proj nm idx (s.shift cutoff amount)
   | .natLit n => .natLit n
   | .strLit s => .strLit s
+  | .byteArrayLit bs => .byteArrayLit bs
 
 /-- Simultaneous block substitution of `args` (with `args[count - 1 - rel]` replacing index
 `depth + rel` for `rel < args.length`, matching `verified_scope::substitution_index`) at binder
@@ -73,6 +74,7 @@ def RawTerm.substBlock (args : List RawTerm) (depth : Nat) : RawTerm → RawTerm
   | .proj nm idx s => .proj nm idx (s.substBlock args depth)
   | .natLit n => .natLit n
   | .strLit s => .strLit s
+  | .byteArrayLit bs => .byteArrayLit bs
 
 /-- Single-variable substitution `substOne t val depth = substBlock [val] depth t`. -/
 def RawTerm.substOne (t : RawTerm) (val : RawTerm) (depth : Nat) : RawTerm :=
@@ -82,7 +84,7 @@ theorem RawTerm.shift_zero (t : RawTerm) (cutoff : Nat) :
     t.shift cutoff 0 = t := by
   induction t generalizing cutoff with
   | bound i => simp [shift]
-  | free _ | sort _ | const _ _ | natLit _ | strLit _ => rfl
+  | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => rfl
   | app _ _ ihf iha => simp [shift, ihf, iha]
   | lam _ _ iht ihb | pi _ _ iht ihb => simp [shift, iht, ihb]
   | letE _ _ _ iht ihv ihb => simp [shift, iht, ihv, ihb]
@@ -96,7 +98,7 @@ theorem RawTerm.shift_of_maxBound_le {t : RawTerm} {cutoff amount : Nat}
     simp only [maxBound] at hle
     have hlt : i < cutoff := by omega
     simp [shift, hlt]
-  | free _ | sort _ | const _ _ | natLit _ | strLit _ => rfl
+  | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => rfl
   | app _ _ ihf iha =>
     simp only [maxBound, Nat.max_le] at hle
     simp [shift, ihf hle.1, iha hle.2]
@@ -118,7 +120,7 @@ theorem RawTerm.substBlock_of_maxBound_le {t : RawTerm} {args : List RawTerm} {d
     simp only [maxBound] at hle
     have hlt : i < depth := by omega
     simp [substBlock, hlt]
-  | free _ | sort _ | const _ _ | natLit _ | strLit _ => rfl
+  | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => rfl
   | app _ _ ihf iha =>
     simp only [maxBound, Nat.max_le] at hle
     simp [substBlock, ihf hle.1, iha hle.2]

@@ -641,6 +641,7 @@ def CoreResultOK.{u, v} {α : Type u} {ε : Type v} (Q₁ : α → Prop) (Q₂ :
 def ErrorAstOK.{u} {E : Type u} (Q : E → Prop) : error_ast.Error E → Prop
   | .Invalid e => Q e
   | .Unsupported e => Q e
+  | .Internal e => Q e
 
 def FunOK.{u, v} {α : Type u} {β : Type v} (Q₁ : α → Prop) (Q₂ : β → Prop) (f : α → β) : Prop :=
   ∀ a, Q₁ a → Q₂ (f a)
@@ -682,7 +683,7 @@ def TermHintsOK (P : PagesPred) (x : scope_backend.TermHints) : Prop :=
 def StorageOK (P : PagesPred) (x : scope_backend.Storage) : Prop :=
   ArenaOK P x.packed ∧ ArenaOK P x.extra ∧ ArenaOK P x.level_args ∧
   ArenaOK P x.wide_masks ∧ ArenaOK P x.nats ∧ ArenaOK P x.strs ∧
-  ArenaOK P x.free_bounds ∧ TermHintsOK P x.hints
+  ArenaOK P x.byte_arrays ∧ ArenaOK P x.free_bounds ∧ TermHintsOK P x.hints
 
 def StorageViewOK (P : PagesPred) (x : scope_backend.StorageView) : Prop :=
   StorageOK P x.storage
@@ -690,7 +691,7 @@ def StorageViewOK (P : PagesPred) (x : scope_backend.StorageView) : Prop :=
 def FrozenStorageOK (P : PagesPred) (x : scope_backend.FrozenStorage) : Prop :=
   BaseOK P x.packed ∧ BaseOK P x.extra ∧ BaseOK P x.level_args ∧
   BaseOK P x.wide_masks ∧ BaseOK P x.nats ∧ BaseOK P x.strs ∧
-  BaseOK P x.free_bounds
+  BaseOK P x.byte_arrays ∧ BaseOK P x.free_bounds
 
 def TermsOK (P : PagesPred) (x : term.Terms) : Prop :=
   StorageOK P x.scope ∧ UniversesOK P x.u
@@ -836,13 +837,14 @@ theorem StorageOK.mono {P Q : PagesPred} (h : PagesPred.Le P Q) {x : scope_backe
     (hx : StorageOK P x) : StorageOK Q x :=
   ⟨ArenaOK.mono h hx.1, ArenaOK.mono h hx.2.1, ArenaOK.mono h hx.2.2.1,
    ArenaOK.mono h hx.2.2.2.1, ArenaOK.mono h hx.2.2.2.2.1, ArenaOK.mono h hx.2.2.2.2.2.1,
-   ArenaOK.mono h hx.2.2.2.2.2.2.1, TermHintsOK.mono h hx.2.2.2.2.2.2.2⟩
+   ArenaOK.mono h hx.2.2.2.2.2.2.1, ArenaOK.mono h hx.2.2.2.2.2.2.2.1,
+   TermHintsOK.mono h hx.2.2.2.2.2.2.2.2⟩
 
 theorem FrozenStorageOK.mono {P Q : PagesPred} (h : PagesPred.Le P Q)
     {x : scope_backend.FrozenStorage} (hx : FrozenStorageOK P x) : FrozenStorageOK Q x :=
   ⟨BaseOK.mono h hx.1, BaseOK.mono h hx.2.1, BaseOK.mono h hx.2.2.1,
    BaseOK.mono h hx.2.2.2.1, BaseOK.mono h hx.2.2.2.2.1, BaseOK.mono h hx.2.2.2.2.2.1,
-   BaseOK.mono h hx.2.2.2.2.2.2⟩
+   BaseOK.mono h hx.2.2.2.2.2.2.1, BaseOK.mono h hx.2.2.2.2.2.2.2⟩
 
 theorem TermsOK.mono {P Q : PagesPred} (h : PagesPred.Le P Q) {x : term.Terms}
     (hx : TermsOK P x) : TermsOK Q x :=
@@ -902,6 +904,7 @@ theorem ErrorAstOK.mono {E : Type} {Q₁ Q₂ : E → Prop} (h : ∀ x, Q₁ x �
     ∀ {e : error_ast.Error E}, ErrorAstOK Q₁ e → ErrorAstOK Q₂ e
   | .Invalid _, hx => h _ hx
   | .Unsupported _, hx => h _ hx
+  | .Internal _, hx => h _ hx
 
 theorem ErrorStorageOK.mono {P Q : PagesPred} (h : PagesPred.Le P Q) {x : error.Storage}
     (hx : ErrorStorageOK P x) : ErrorStorageOK Q x :=

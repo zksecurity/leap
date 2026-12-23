@@ -95,6 +95,14 @@ private theorem literal_loop_spells (input : parse.Input) :
       · simp [core.option.Option.is_none] at run
         exact ih _ run _ (tail ▸ member)
 
+private theorem spelling_spelled {input : parse.Input} {nm n}
+    (tables : NameTablesOK input.env) (literal : nm ∈ strLitNames)
+    (spells : parse.views.Input.spelling input (toStr (nm.toStringWithSep "." false)) = Result.ok (some n)) :
+    Spelled input.env nm := by
+  obtain ⟨lookup, d, row⟩ := spelling_row spells
+  obtain ⟨plain, nonempty⟩ := fixed_plain _ (strLit_fixed _ literal)
+  exact ⟨n, d, lookup, display_denotes tables plain nonempty (tables.2.2.2.2.2.1 _ _ lookup) (bv_strLit literal), row⟩
+
 theorem literal_dependencies_spelled {input : parse.Input} {names : Slice Str} {nm}
     (tables : NameTablesOK input.env) (literal : nm ∈ strLitNames)
     (member : toStr (nm.toStringWithSep "." false) ∈ names.val)
@@ -104,9 +112,7 @@ theorem literal_dependencies_spelled {input : parse.Input} {names : Slice Str} {
   unfold SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter at iter
   cases Result.ok_injective iter
   obtain ⟨n, spells⟩ := literal_loop_spells input _ run _ (by simpa [sliceRest] using member)
-  obtain ⟨lookup, d, row⟩ := spelling_row spells
-  obtain ⟨plain, nonempty⟩ := fixed_plain _ (strLit_fixed _ literal)
-  exact ⟨n, d, lookup, display_denotes tables plain nonempty (tables.2.2.2.2.2.1 _ _ lookup) (bv_strLit literal), row⟩
+  exact spelling_spelled tables literal spells
 
 private theorem nat_text {nm : Lean.Name} (member : nm ∈ natLitNames) :
     toStr (nm.toStringWithSep "." false) ∈ (Array.to_slice term.NAT_LITERAL_NAMES).val := by
@@ -122,17 +128,50 @@ private theorem str_text {nm : Lean.Name} (member : nm ∈ strLitNames) :
     rfl
   exact eq ▸ List.mem_map_of_mem member
 
+private theorem core_text {nm : Lean.Name} (member : nm ∈ (strLitNames.take 10)) :
+    toStr (nm.toStringWithSep "." false) ∈ (Array.to_slice term.STRING_CORE_NAMES).val := by
+  have eq : (Array.to_slice term.STRING_CORE_NAMES).val = (strLitNames.take 10).map (fun n => toStr (n.toStringWithSep "." false)) := by
+    unfold term.STRING_CORE_NAMES
+    rfl
+  exact eq ▸ List.mem_map_of_mem member
+
+private theorem byte_text {nm : Lean.Name} (member : nm ∈ byteArrayLitNames) :
+    toStr (nm.toStringWithSep "." false) ∈ (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES).val := by
+  have eq : (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES).val = byteArrayLitNames.map (fun n => toStr (n.toStringWithSep "." false)) := by
+    unfold term.BYTE_ARRAY_LITERAL_NAMES
+    rfl
+  exact eq ▸ List.mem_map_of_mem member
+
 theorem nat_dependencies_spelled {input : parse.Input} (tables : NameTablesOK input.env)
     (run : parse.Input.literal_dependencies input (Array.to_slice term.NAT_LITERAL_NAMES) = Result.ok (.Ok ())) :
     ∀ nm ∈ natLitNames, Spelled input.env nm := by
   intro nm member
-  exact literal_dependencies_spelled tables (List.mem_append_right _ member) (nat_text member) run
+  exact literal_dependencies_spelled tables (natLit_strLit _ member) (nat_text member) run
 
 theorem string_dependencies_spelled {input : parse.Input} (tables : NameTablesOK input.env)
     (run : parse.Input.literal_dependencies input (Array.to_slice term.STRING_LITERAL_NAMES) = Result.ok (.Ok ())) :
     ∀ nm ∈ strLitNames, Spelled input.env nm := by
   intro nm member
   exact literal_dependencies_spelled tables member (str_text member) run
+
+theorem byteArray_dependencies_spelled {input : parse.Input} (tables : NameTablesOK input.env)
+    (run : parse.Input.literal_dependencies input (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES) = Result.ok (.Ok ())) :
+    ∀ nm ∈ byteArrayLitNames, Spelled input.env nm := by
+  intro nm member
+  exact literal_dependencies_spelled tables (byteArrayLit_strLit _ member) (byte_text member) run
+
+theorem byte_support_spelled {input out : parse.Input} (tables : NameTablesOK input.env)
+    (cached : input.byte_array_package = true → ∀ nm ∈ byteArrayLitNames, Spelled input.env nm)
+    (run : parse.Input.byte_array_literal_support input = Result.ok (.Ok (), out)) :
+    ∀ nm ∈ byteArrayLitNames, Spelled input.env nm := by
+  unfold parse.Input.byte_array_literal_support at run
+  split at run
+  · exact cached ‹_›
+  · simp only [lift, bind_ok] at run
+    obtain ⟨r, checked, run⟩ := bind_eq_ok run
+    cases r with
+    | Err e => cases Result.ok_injective run
+    | Ok _ => exact byteArray_dependencies_spelled tables checked
 
 theorem string_support_spelled {input out : parse.Input} (tables : NameTablesOK input.env)
     (cached : input.string_package = true → ∀ nm ∈ strLitNames, Spelled input.env nm)
@@ -146,29 +185,53 @@ theorem string_support_spelled {input out : parse.Input} (tables : NameTablesOK 
     cases r with
     | Err e => cases Result.ok_injective run
     | Ok u =>
-      cases u
-      exact string_dependencies_spelled tables checked
+      obtain ⟨k, hk, run⟩ := bind_eq_ok run
+      obtain ⟨ok_, h, run⟩ := bind_eq_ok run
+      cases ok_ with
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte] at run
+        obtain ⟨_, _, run⟩ := bind_eq_ok run
+        cases Result.ok_injective run
+      | true =>
+        intro nm mem
+        rw [← List.take_append_drop 10 strLitNames] at mem
+        rcases List.mem_append.mp mem with core | extra
+        · exact literal_dependencies_spelled tables (List.mem_of_mem_take core) (core_text core) checked
+        · have lit : nm ∈ strLitNames := List.mem_of_mem_drop extra
+          have texts : (strLitNames.drop 10).map (fun n => toStr (n.toStringWithSep "." false)) =
+              [toStr "ByteArray", toStr "ByteArray.mk", toStr "Array", toStr "Array.mk",
+               toStr "UInt8", toStr "UInt8.ofNat"] := rfl
+          obtain ⟨n, spells⟩ := string_byte_slots hk h (toStr (nm.toStringWithSep "." false))
+            (texts ▸ List.mem_map_of_mem extra)
+          exact spelling_spelled tables lit spells
 
 private def LiteralNames (ev : env.Environment) : expr_ast.Node → Prop
   | .Nat _ => ∀ nm ∈ natLitNames, Spelled ev nm
   | .Str _ => ∀ nm ∈ strLitNames, Spelled ev nm
+  | .ByteArray _ => ∀ nm ∈ byteArrayLitNames, Spelled ev nm
   | _ => True
 
 private def PendingLiterals (input : parse.Input) (todo : List U32) : Prop :=
-  (input.string_package = true → ∀ nm ∈ strLitNames, Spelled input.env nm) ∧
+  CachedPackages input.env (packageFlags input) ∧
   ∀ e nd, MarkedB input.dependencies e → termCell input.t.scope e.val = some nd →
     e ∉ todo → LiteralNames input.env nd
 
 private theorem walk_literal_names {a b nd} (tables : NameTablesOK a.env)
-    (cached : a.string_package = true → ∀ nm ∈ strLitNames, Spelled a.env nm)
+    (cached : CachedPackages a.env (packageFlags a))
     (step : WalkLiteral a b nd) :
-    LiteralNames a.env nd ∧ (b.string_package = true → ∀ nm ∈ strLitNames, Spelled a.env nm) := by
+    LiteralNames a.env nd ∧ CachedPackages a.env (packageFlags b) := by
   cases nd with
   | Nat _ => exact ⟨nat_dependencies_spelled tables step.2, step.1 ▸ cached⟩
   | Str _ =>
     obtain ⟨c, call, _⟩ := step
-    have result := string_support_spelled tables cached call
-    exact ⟨result, fun _ => result⟩
+    have result := string_support_spelled tables cached.1 call
+    exact ⟨result, fun _ => result, fun _ nm m => result nm (byteArrayLit_strLit _ m)⟩
+  | ByteArray _ =>
+    obtain ⟨c, call, flags⟩ := step
+    have result := byte_support_spelled tables cached.2 call
+    obtain ⟨_, rfl⟩ := byte_array_literal_support_package call
+    rw [flags]
+    exact ⟨result, cached.1, fun _ => result⟩
   | _ => exact ⟨trivial, step ▸ cached⟩
 
 private theorem walk_pending_literals {todo self out}
@@ -198,17 +261,18 @@ private theorem walk_pending_literals {todo self out}
 
 private theorem pending_of_admission {inp : parse.Input} (lit : LiteralAdmission inp)
     (plain : inp.recording_deps = false) : PendingLiterals inp List.nil := by
-  refine ⟨lit.cached, fun e nd marked cell _ => ?_⟩
+  refine ⟨lit.packages, fun e nd marked cell _ => ?_⟩
   have dep : DepMarked inp e := by simpa [DepMarked, plain] using marked
   cases nd with
   | Nat k => exact fun nm mem => lit.memo e nm dep ⟨e, .root, .inl ⟨⟨k, cell⟩, mem⟩⟩
-  | Str x => exact fun nm mem => lit.memo e nm dep ⟨e, .root, .inr ⟨⟨x, cell⟩, mem⟩⟩
+  | Str x => exact fun nm mem => lit.memo e nm dep ⟨e, .root, .inr (.inl ⟨⟨x, cell⟩, mem⟩)⟩
+  | ByteArray x => exact fun nm mem => lit.memo e nm dep ⟨e, .root, .inr (.inr ⟨⟨x, cell⟩, mem⟩)⟩
   | _ => trivial
 
 private theorem literalAdmission_of_pending {inp : parse.Input} (ready : PendingLiterals inp List.nil)
     (plain : inp.recording_deps = false) (closed : DepClosed inp) : LiteralAdmission inp := by
   simp only [DepClosed, plain, Bool.false_eq_true, ↓reduceIte] at closed
-  refine ⟨ready.1, ?_⟩
+  refine ⟨ready.1.1, ready.1.2, ?_⟩
   intro root nm marked literal
   simp only [DepMarked, plain, Bool.false_eq_true, ↓reduceIte] at marked
   obtain ⟨e, below, needs⟩ := literal
@@ -217,12 +281,13 @@ private theorem literalAdmission_of_pending {inp : parse.Input} (ready : Pending
     induction below with
     | root => exact marked
     | child _ cell mem ih => exact ((closed.closed _ _ ih cell).resolve_left List.not_mem_nil).2 _ mem
-  rcases needs with ⟨⟨k, cell⟩, mem⟩ | ⟨⟨x, cell⟩, mem⟩
+  rcases needs with ⟨⟨k, cell⟩, mem⟩ | ⟨⟨x, cell⟩, mem⟩ | ⟨⟨x, cell⟩, mem⟩
+  · exact ready.2 e _ hit cell List.not_mem_nil nm mem
   · exact ready.2 e _ hit cell List.not_mem_nil nm mem
   · exact ready.2 e _ hit cell List.not_mem_nil nm mem
 
 private theorem mark_dependency_fields {a b e flag} (call : parse.Input.mark_dependency a e = Result.ok (flag, b)) :
-    b.string_package = a.string_package ∧ b.base_verdicts = a.base_verdicts := by
+    packageFlags b = packageFlags a ∧ b.base_verdicts = a.base_verdicts := by
   unfold parse.Input.mark_dependency at call
   obtain ⟨_, _, call⟩ := bind_eq_ok call
   obtain ⟨⟨old, _⟩, _, call⟩ := bind_eq_ok call
@@ -252,7 +317,7 @@ theorem plain_dependencies_literals {a b : parse.Input} {root : U32}
   obtain ⟨⟨old, marked⟩, mark, call⟩ := bind_eq_ok call
   obtain ⟨ht, he, _, _, prev, markedAt, _⟩ := mark_dependency_ok mark
   have ⟨flag, sameBase⟩ := mark_dependency_fields mark
-  change marked.string_package = a.string_package at flag
+  change packageFlags marked = packageFlags a at flag
   change marked.env = a.env at he
   change marked.t = a.t at ht
   have markEq (u) : MarkedB marked.dependencies u ↔ u = root ∨ MarkedB a.dependencies u := by
@@ -261,7 +326,7 @@ theorem plain_dependencies_literals {a b : parse.Input} {root : U32}
   have atRoot := (markEq root).2 (.inl rfl)
   have oldCells {x nd} (m : MarkedB a.dependencies x) (c : termCell marked.t.scope x.val = some nd) :
       LiteralNames marked.env nd := he ▸ ready.2 x nd m (ht ▸ c) List.not_mem_nil
-  have cache : marked.string_package = true → ∀ nm ∈ strLitNames, Spelled marked.env nm := he ▸ flag ▸ ready.1
+  have cache : CachedPackages marked.env (packageFlags marked) := he ▸ flag ▸ ready.1
   cases old with
   | true =>
     obtain ⟨_, rfl⟩ := Prod.mk.inj (Result.ok_injective call)

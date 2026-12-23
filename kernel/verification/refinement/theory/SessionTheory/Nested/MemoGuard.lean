@@ -69,7 +69,7 @@ theorem Miss.stable (h : Miss cat primary privAt reg e) (le : reg.length ≤ reg
 
 /-- The erased occurrence test also observes projection owners and literal support.
 Its observation set is the same test with a singleton target. -/
-theorem mentions_stable {n m : Nat} {lit : Bool → Hd → Prop} {d : DExpr Hd}
+theorem mentions_stable {n m : Nat} {lit : LiteralKind → Hd → Prop} {d : DExpr Hd}
     (le : n ≤ m) (old : ∀ x, d.Mentions (· = x) lit → ∀ i, n ≤ i → i < m → privAt i ≠ x) :
     d.Mentions (Active primary privAt m) lit ↔ d.Mentions (Active primary privAt n) lit := by
   induction d <;> simp only [DExpr.Mentions, iff_self] at *
@@ -80,7 +80,7 @@ theorem mentions_stable {n m : Nat} {lit : Bool → Hd → Prop} {d : DExpr Hd}
     exact or_congr (ih fun x hx => old x (.inl hx))
       (or_congr (ih' fun x hx => old x (.inr (.inl hx))) (ih'' fun x hx => old x (.inr (.inr hx))))
   case proj ih => exact or_congr (Active.stable le (old _ (.inl rfl))) (ih fun x hx => old x (.inr hx))
-  case natLit | strLit =>
+  case natLit | strLit | byteArrayLit =>
     exact exists_congr fun x => and_congr_right fun hx => Active.stable le (old x ⟨x, hx, rfl⟩)
 
 end Leap.SessionTheory.Nested

@@ -29,6 +29,7 @@ pub(crate) mod par;
 pub(crate) mod partial;
 pub(crate) mod plan_cache;
 pub(crate) mod recovery;
+pub(crate) mod slim_image;
 pub(crate) mod toml_parse;
 pub(crate) mod toml_workspace;
 pub(crate) mod user_cache;
@@ -81,17 +82,28 @@ impl Inputs {
 
     /// The build's dependency set, the modules of DEPS the build imports, and its layout over them.
     pub fn layout(&self) -> (deps::DependencySet, layout::Layout) {
+        let (set, layout, _) = self.layout_with_plan();
+        (set, layout)
+    }
+
+    /// Like [`Inputs::layout`], also returning the loaded [`plan::Plan`] and any precomputed native
+    /// fingerprints for `Inputs::Plan` so callers do not read and deserialize the plan file twice.
+    #[allow(clippy::type_complexity)]
+    pub fn layout_with_plan(
+        &self,
+    ) -> (deps::DependencySet, layout::Layout, Option<(plan::Plan, plan::RunPlanMeta)>) {
         let set = deps::DependencySet::load(self.deps());
         match self {
             Inputs::Stock { project, export, .. } => {
                 let set = set.within(export);
                 let layout = layout::Layout::new(&set, export, project);
-                (set, layout)
+                (set, layout, None)
             }
             // The set is the toolchain's, whose frontend's builtin initializers the parser runs whatever a module imports.
             Inputs::Plan { plan, .. } => {
-                let layout = layout::Layout::plan(&set, &plan::Plan::load(plan));
-                (set, layout)
+                let (loaded, run_meta) = plan::Plan::load_for_run(plan);
+                let layout = layout::Layout::plan(&set, &loaded);
+                (set, layout, Some((loaded, run_meta)))
             }
         }
     }

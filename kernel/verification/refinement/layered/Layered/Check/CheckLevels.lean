@@ -65,6 +65,7 @@ theorem closedClean_termLevelsIn {en : nbe.Engine} {ps : List U32} {F : U32 → 
   | free hc => exact fun _ => .free hc
   | natLit hc => exact fun _ => .natLit hc
   | strLit hc => exact fun _ => .strLit hc
+  | byteArrayLit hc => exact fun _ => .byteArrayLit hc
   | sort hc =>
     intro hx
     obtain ⟨n, hn, hcl, -⟩ := hF _ hx
@@ -109,6 +110,7 @@ theorem TermLevelsIn.mono_world {W W' : Nbe.World} (hX : WorldExtends W W') {ps 
   | free hc => exact .free (hX.node _ _ hc)
   | natLit hc => exact .natLit (hX.node _ _ hc)
   | strLit hc => exact .strLit (hX.node _ _ hc)
+  | byteArrayLit hc => exact .byteArrayLit (hX.node _ _ hc)
   | sort hc hl => exact .sort (hX.node _ _ hc) (hl.mono_world hX)
   | const hc hl => exact .const (hX.node _ _ hc) fun j hj => (hl j hj).mono_world hX
   | app hc _ _ ih1 ih2 => exact .app (hX.node _ _ hc) ih1 ih2
@@ -247,12 +249,12 @@ private theorem check_levels_loop_ok {ck : check.Checker} {t : term.Terms} {s : 
         unfold scope_backend.Storage.view_node at hv
         simp only [lift, bind_ok] at hv
         obtain ⟨p, hp, _⟩ := bind_eq_ok hv
-        have hcell := arenaCell_of_index (α := scope_backend.PackedNode) hp
+        have hcell := hw.store.packed.arenaCell_of_packed_uncached hp
         rw [Layered.Terms.cast_usize_val] at hcell
         obtain ⟨raw, hraw⟩ := hw.decodes expr (hw.store.packed.some_lt hcell)
         exact rawTermDenotes_cell hraw
       obtain ⟨nd, hcell⟩ := hex
-      have viewOK := view_node_cell hv hcell
+      have viewOK := view_node_cell hw.store.packed hw.store.extra hv hcell
       cases view <;> simp only [bind_ok, Aeneas.Std.uncurry_apply_pair] at viewOK h
       case «Sort» l =>
         subst nd
@@ -272,7 +274,7 @@ private theorem check_levels_loop_ok {ck : check.Checker} {t : term.Terms} {s : 
             unfold scope_backend.Storage.const_universe_args at hsv
             simp only [lift, bind_ok] at hsv
             obtain ⟨p', hp', hsv⟩ := bind_eq_ok hsv
-            have hpCell := arenaCell_of_index (α := scope_backend.PackedNode) hp'
+            have hpCell := hw.store.packed.arenaCell_of_packed_uncached hp'
             rw [Layered.Terms.cast_usize_val, hp] at hpCell
             cases Option.some.inj hpCell
             exact const_universe_args_spec hw.store.level_args hw.store.levelArgsBound hlevels hsv
@@ -312,7 +314,7 @@ private theorem check_levels_loop_ok {ck : check.Checker} {t : term.Terms} {s : 
       case Bound | Free =>
         subst nd
         exact advance hcell trivial (by simp [nodeChildren]) h
-      case Nat | Str =>
+      case Nat | Str | ByteArray =>
         obtain ⟨_, rfl⟩ := viewOK
         exact advance hcell trivial (by simp [nodeChildren]) h
 

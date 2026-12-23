@@ -636,123 +636,138 @@ theorem idx_BOOTSTRAP : Kernel.flat.BOOTSTRAP.wrapping_sub 1#usize = 19#usize :=
   simp only [Usize.wrapping_sub_val_eq, h1, hk, hr]
   rw [sub1_mod _ _ (by omega) (by omega)]
 
-theorem arr_index {α : Type} [Inhabited α] (a : Array α 20#usize) (k : Usize) (h : k.val < 20) :
+theorem idx_BYTE_ARRAYS : Kernel.flat.BYTE_ARRAYS.wrapping_sub 1#usize = 20#usize := by
+  unfold Kernel.flat.BYTE_ARRAYS
+  apply UScalar.eq_of_val_eq
+  have := usize_size_ge
+  have h1 : (1#usize : Usize).val = 1 := by scalar_tac
+  have hk : (21#usize : Usize).val = 21 := by scalar_tac
+  have hr : (20#usize : Usize).val = 20 := by scalar_tac
+  simp only [Usize.wrapping_sub_val_eq, h1, hk, hr]
+  rw [sub1_mod _ _ (by omega) (by omega)]
+
+theorem arr_index {α : Type} [Inhabited α] (a : Array α 21#usize) (k : Usize) (h : k.val < 21) :
     a.index_usize k = ok a.val[k.val]! := by
-  have hl : a.val.length = 20 := a.property
+  have hl : a.val.length = 21 := a.property
   simp only [Array.index_usize, Array.getElem?_Usize_eq]
   rw [List.getElem?_eq_getElem (by omega)]
   simp [List.getElem!_eq_getElem?_getD, List.getElem?_eq_getElem (by omega : k.val < a.val.length)]
 
-theorem arr_0 {α : Type} [Inhabited α] (a : Array α 20#usize) :
+theorem arr_0 {α : Type} [Inhabited α] (a : Array α 21#usize) :
     a.index_usize 0#usize = ok a.val[0]! := by
   have h : (0#usize : Usize).val = 0 := by scalar_tac
   rw [arr_index a _ (by omega), h]
 
-theorem arr_1 {α : Type} [Inhabited α] (a : Array α 20#usize) :
+theorem arr_1 {α : Type} [Inhabited α] (a : Array α 21#usize) :
     a.index_usize 1#usize = ok a.val[1]! := by
   have h : (1#usize : Usize).val = 1 := by scalar_tac
   rw [arr_index a _ (by omega), h]
 
-theorem arr_2 {α : Type} [Inhabited α] (a : Array α 20#usize) :
+theorem arr_2 {α : Type} [Inhabited α] (a : Array α 21#usize) :
     a.index_usize 2#usize = ok a.val[2]! := by
   have h : (2#usize : Usize).val = 2 := by scalar_tac
   rw [arr_index a _ (by omega), h]
 
-theorem arr_3 {α : Type} [Inhabited α] (a : Array α 20#usize) :
+theorem arr_3 {α : Type} [Inhabited α] (a : Array α 21#usize) :
     a.index_usize 3#usize = ok a.val[3]! := by
   have h : (3#usize : Usize).val = 3 := by scalar_tac
   rw [arr_index a _ (by omega), h]
 
-theorem arr_4 {α : Type} [Inhabited α] (a : Array α 20#usize) :
+theorem arr_4 {α : Type} [Inhabited α] (a : Array α 21#usize) :
     a.index_usize 4#usize = ok a.val[4]! := by
   have h : (4#usize : Usize).val = 4 := by scalar_tac
   rw [arr_index a _ (by omega), h]
 
-theorem arr_5 {α : Type} [Inhabited α] (a : Array α 20#usize) :
+theorem arr_5 {α : Type} [Inhabited α] (a : Array α 21#usize) :
     a.index_usize 5#usize = ok a.val[5]! := by
   have h : (5#usize : Usize).val = 5 := by scalar_tac
   rw [arr_index a _ (by omega), h]
 
-theorem arr_6 {α : Type} [Inhabited α] (a : Array α 20#usize) :
+theorem arr_6 {α : Type} [Inhabited α] (a : Array α 21#usize) :
     a.index_usize 6#usize = ok a.val[6]! := by
   have h : (6#usize : Usize).val = 6 := by scalar_tac
   rw [arr_index a _ (by omega), h]
 
-theorem arr_7 {α : Type} [Inhabited α] (a : Array α 20#usize) :
+theorem arr_7 {α : Type} [Inhabited α] (a : Array α 21#usize) :
     a.index_usize 7#usize = ok a.val[7]! := by
   have h : (7#usize : Usize).val = 7 := by scalar_tac
   rw [arr_index a _ (by omega), h]
 
-theorem arr_8 {α : Type} [Inhabited α] (a : Array α 20#usize) :
+theorem arr_8 {α : Type} [Inhabited α] (a : Array α 21#usize) :
     a.index_usize 8#usize = ok a.val[8]! := by
   have h : (8#usize : Usize).val = 8 := by scalar_tac
   rw [arr_index a _ (by omega), h]
 
-theorem arr_9 {α : Type} [Inhabited α] (a : Array α 20#usize) :
+theorem arr_9 {α : Type} [Inhabited α] (a : Array α 21#usize) :
     a.index_usize 9#usize = ok a.val[9]! := by
   have h : (9#usize : Usize).val = 9 := by scalar_tac
   rw [arr_index a _ (by omega), h]
 
-theorem arr_10 {α : Type} [Inhabited α] (a : Array α 20#usize) :
+theorem arr_10 {α : Type} [Inhabited α] (a : Array α 21#usize) :
     a.index_usize 10#usize = ok a.val[10]! := by
   have h : (10#usize : Usize).val = 10 := by scalar_tac
   rw [arr_index a _ (by omega), h]
 
-theorem arr_11 {α : Type} [Inhabited α] (a : Array α 20#usize) :
+theorem arr_11 {α : Type} [Inhabited α] (a : Array α 21#usize) :
     a.index_usize 11#usize = ok a.val[11]! := by
   have h : (11#usize : Usize).val = 11 := by scalar_tac
   rw [arr_index a _ (by omega), h]
 
-theorem arr_12 {α : Type} [Inhabited α] (a : Array α 20#usize) :
+theorem arr_12 {α : Type} [Inhabited α] (a : Array α 21#usize) :
     a.index_usize 12#usize = ok a.val[12]! := by
   have h : (12#usize : Usize).val = 12 := by scalar_tac
   rw [arr_index a _ (by omega), h]
 
-theorem arr_13 {α : Type} [Inhabited α] (a : Array α 20#usize) :
+theorem arr_13 {α : Type} [Inhabited α] (a : Array α 21#usize) :
     a.index_usize 13#usize = ok a.val[13]! := by
   have h : (13#usize : Usize).val = 13 := by scalar_tac
   rw [arr_index a _ (by omega), h]
 
-theorem arr_14 {α : Type} [Inhabited α] (a : Array α 20#usize) :
+theorem arr_14 {α : Type} [Inhabited α] (a : Array α 21#usize) :
     a.index_usize 14#usize = ok a.val[14]! := by
   have h : (14#usize : Usize).val = 14 := by scalar_tac
   rw [arr_index a _ (by omega), h]
 
-theorem arr_15 {α : Type} [Inhabited α] (a : Array α 20#usize) :
+theorem arr_15 {α : Type} [Inhabited α] (a : Array α 21#usize) :
     a.index_usize 15#usize = ok a.val[15]! := by
   have h : (15#usize : Usize).val = 15 := by scalar_tac
   rw [arr_index a _ (by omega), h]
 
-theorem arr_16 {α : Type} [Inhabited α] (a : Array α 20#usize) :
+theorem arr_16 {α : Type} [Inhabited α] (a : Array α 21#usize) :
     a.index_usize 16#usize = ok a.val[16]! := by
   have h : (16#usize : Usize).val = 16 := by scalar_tac
   rw [arr_index a _ (by omega), h]
 
-theorem arr_17 {α : Type} [Inhabited α] (a : Array α 20#usize) :
+theorem arr_17 {α : Type} [Inhabited α] (a : Array α 21#usize) :
     a.index_usize 17#usize = ok a.val[17]! := by
   have h : (17#usize : Usize).val = 17 := by scalar_tac
   rw [arr_index a _ (by omega), h]
 
-theorem arr_18 {α : Type} [Inhabited α] (a : Array α 20#usize) :
+theorem arr_18 {α : Type} [Inhabited α] (a : Array α 21#usize) :
     a.index_usize 18#usize = ok a.val[18]! := by
   have h : (18#usize : Usize).val = 18 := by scalar_tac
   rw [arr_index a _ (by omega), h]
 
-theorem arr_19 {α : Type} [Inhabited α] (a : Array α 20#usize) :
+theorem arr_19 {α : Type} [Inhabited α] (a : Array α 21#usize) :
     a.index_usize 19#usize = ok a.val[19]! := by
   have h : (19#usize : Usize).val = 19 := by scalar_tac
   rw [arr_index a _ (by omega), h]
 
-theorem arr_update {α : Type} (a : Array α 20#usize) (k : Usize) (h : k.val < 20) (x : α) :
+theorem arr_20 {α : Type} [Inhabited α] (a : Array α 21#usize) :
+    a.index_usize 20#usize = ok a.val[20]! := by
+  have h : (20#usize : Usize).val = 20 := by scalar_tac
+  rw [arr_index a _ (by omega), h]
+
+theorem arr_update {α : Type} (a : Array α 21#usize) (k : Usize) (h : k.val < 21) (x : α) :
     a.update k x = ok (a.set k x) := by
-  have hl : a.val.length = 20 := a.property
+  have hl : a.val.length = 21 := a.property
   simp only [Array.update, Array.getElem?_Usize_eq]
   rw [List.getElem?_eq_getElem (by omega)]
   rfl
 
-theorem set_getElem! {α : Type} [Inhabited α] (a : Array α 20#usize) (k : Usize) (x : α) (j : Nat)
-    (hk : k.val < 20) : (a.set k x).val[j]! = if j = k.val then x else a.val[j]! := by
-  have hl : a.val.length = 20 := a.property
+theorem set_getElem! {α : Type} [Inhabited α] (a : Array α 21#usize) (k : Usize) (x : α) (j : Nat)
+    (hk : k.val < 21) : (a.set k x).val[j]! = if j = k.val then x else a.val[j]! := by
+  have hl : a.val.length = 21 := a.property
   simp only [List.getElem!_eq_getElem?_getD]
   by_cases h : j = k.val
   · subst h; simp [hl, hk]
@@ -832,6 +847,7 @@ private theorem countsOK_iff (count : Nat) (cs offs : List Nat) :
       cs[3]?.getD 0 < 2 ^ 31 ∧
       cs[4]?.getD 0 ≤ 2 ^ 32 - 1 ∧
       cs[5]?.getD 0 ≤ 2 ^ 32 - 1 ∧
+      cs[20]?.getD 0 ≤ 2 ^ 32 - 1 ∧
       cs[18]?.getD 0 ≤ cs[0]?.getD 0 ∧
       cs[16]?.getD 0 = cs[7]?.getD 0 ∧
       cs[6]?.getD 0 ≠ 0 ∧
@@ -840,7 +856,7 @@ private theorem countsOK_iff (count : Nat) (cs offs : List Nat) :
       cs[0]?.getD 0 < 2 ^ 32 - 1 ∧
       cs[7]?.getD 0 ≤ 2 ^ 32 - 1 ∧
       cs[6]?.getD 0 ≤ 2 ^ 32 - 1 := by
-  simp only [countsOK, Directory.countOf, EXTRA, LEVEL_ARGS, WIDE_MASKS, NATS, STRS, FREE_BOUNDS,
+  simp only [countsOK, Directory.countOf, EXTRA, LEVEL_ARGS, WIDE_MASKS, NATS, STRS, BYTE_ARRAYS, FREE_BOUNDS,
     PACKED_NODES, DECL_INDEX, LEVELS, NAMES, DECLS, List.getD_eq_getElem?_getD, Nat.reduceSub,
     Nat.reducePow, decide_eq_true_eq]
 
@@ -891,7 +907,7 @@ theorem slice_getElem? {α : Type} (l : List α) (a b k : Nat) (hk : k < b - a) 
     (List.slice a b l)[k]? = l[a + k]? := by
   simp [List.slice, List.getElem?_drop, hk]
 
-theorem widths_val (j : Nat) (hj : j < 20) : (Kernel.flat.WIDTHS.val[j]!).val = widths.getD j 0 := by
+theorem widths_val (j : Nat) (hj : j < 21) : (Kernel.flat.WIDTHS.val[j]!).val = widths.getD j 0 := by
   unfold Kernel.flat.WIDTHS
   simp only [Array.make_val]
   revert j
@@ -987,12 +1003,13 @@ private theorem hint_last_u32_eq (all : Slice U8) (end12 : Usize)
 
 private theorem table_cap_loop_eq
     {i i1 fingerprint file_len : U64} {pos : Usize} {magic' hash' : Slice U8}
-    {length stamp : U64} (count : Usize) (counts starts ends : Array Usize 20#usize)
+    {length stamp : U64} (count : Usize) (counts starts ends : Array Usize 21#usize)
     {endv : U64} {i2 directory_end : Usize} {last : Slice U8} {records : U32}
     {a : Array U8 24#usize} {a1 : Array U8 8#usize} {i3 i4 i5 i6 : U8}
-    {i7 directory_end1 i8 i9 i10 i11 i12 i13 i14 i15 i16 i17 i18 i19 i20 i21 i22 i23 i24 i25 i26 : Usize}
+    {i7 directory_end1 i8 i9 i10 i11 i12 i13 i14 i15 i16 i17 i18 i19 i20 i21 byteCount i22 i23 i24 i25 i26 : Usize}
     {i27 : U64} {i28 : Usize} {end1 : U64}
     {i29 i30 : Usize} {i31 : U32} {i32 i33 i34 : Usize} {i35 : U32} {i36 : Usize} {i37 : U32}
+    {byteSection : Usize} {byteMax : U32}
     {i38 i39 i40 i41 i42 i43 i44 i45 i46 : Usize} {i47 : U32} {i48 : Usize} {i49 : U32}
     {i50 : Usize} {i51 : U32} {i52 i53 i54 i55 i56 i57 i58 i59 i60 i61 i62 : Usize}
     (c13 c6 c14 c7 c15 : Nat)
@@ -1008,8 +1025,8 @@ private theorem table_cap_loop_eq
              (Kernel.flat.DISPLAY_TABLE, Kernel.flat.NAMES)])
         Kernel.flat.read_directory_loop0_loop0 iter i i1 fingerprint file_len pos magic' hash'
           length stamp count counts starts ends endv i2 directory_end last records a a1 i3 i4 i5 i6
-          i7 directory_end1 i8 i9 i10 i11 i12 i13 i14 i15 i16 i17 i18 i19 i20 i21 i22 i23 i24 i25
-          i26 i27 i28 end1 i29 i30 i31 i32 i33 i34 i35 i36 i37 i38 i39 i40 i41 i42 i43 i44 i45 i46
+          i7 directory_end1 i8 i9 i10 i11 i12 i13 i14 i15 i16 i17 i18 i19 i20 i21 byteCount i22 i23 i24 i25
+          i26 i27 i28 end1 i29 i30 i31 i32 i33 i34 i35 i36 i37 byteSection byteMax i38 i39 i40 i41 i42 i43 i44 i45 i46
           i47 i48 i49 i50 i51 i52 i53 i54 i55 i56 i57 i58 i59 i60 i61 i62) = ok r ∧
       match r with
       | .inl l => l = { count, starts, ends } ∧
@@ -1118,12 +1135,13 @@ private theorem table_cap_loop_bind
         core.array.iter.IntoIter (Std.Usize × Std.Usize) 3#usize)) → Result α}
     {P : α → Prop}
     {i i1 fingerprint file_len : U64} {pos : Usize} {magic' hash' : Slice U8}
-    {length stamp : U64} {count : Usize} {counts starts ends : Array Usize 20#usize}
+    {length stamp : U64} {count : Usize} {counts starts ends : Array Usize 21#usize}
     {endv : U64} {i2 directory_end : Usize} {last : Slice U8} {records : U32}
     {a : Array U8 24#usize} {a1 : Array U8 8#usize} {i3 i4 i5 i6 : U8}
-    {i7 directory_end1 i8 i9 i10 i11 i12 i13 i14 i15 i16 i17 i18 i19 i20 i21 i22 i23 i24 i25 i26 : Usize}
+    {i7 directory_end1 i8 i9 i10 i11 i12 i13 i14 i15 i16 i17 i18 i19 i20 i21 byteCount i22 i23 i24 i25 i26 : Usize}
     {i27 : U64} {i28 : Usize} {end1 : U64}
     {i29 i30 : Usize} {i31 : U32} {i32 i33 i34 : Usize} {i35 : U32} {i36 : Usize} {i37 : U32}
+    {byteSection : Usize} {byteMax : U32}
     {i38 i39 i40 i41 i42 i43 i44 i45 i46 : Usize} {i47 : U32} {i48 : Usize} {i49 : U32}
     {i50 : Usize} {i51 : U32} {i52 i53 i54 i55 i56 i57 i58 i59 i60 i61 i62 : Usize}
     (c13 c6 c14 c7 c15 : Nat)
@@ -1142,8 +1160,8 @@ private theorem table_cap_loop_bind
            (Kernel.flat.DISPLAY_TABLE, Kernel.flat.NAMES)])
       let s2 ← Kernel.flat.read_directory_loop0_loop0 iter i i1 fingerprint file_len pos magic' hash'
         length stamp count counts starts ends endv i2 directory_end last records a a1 i3 i4 i5 i6
-        i7 directory_end1 i8 i9 i10 i11 i12 i13 i14 i15 i16 i17 i18 i19 i20 i21 i22 i23 i24 i25
-        i26 i27 i28 end1 i29 i30 i31 i32 i33 i34 i35 i36 i37 i38 i39 i40 i41 i42 i43 i44 i45 i46
+        i7 directory_end1 i8 i9 i10 i11 i12 i13 i14 i15 i16 i17 i18 i19 i20 i21 byteCount i22 i23 i24 i25
+        i26 i27 i28 end1 i29 i30 i31 i32 i33 i34 i35 i36 i37 byteSection byteMax i38 i39 i40 i41 i42 i43 i44 i45 i46
         i47 i48 i49 i50 i51 i52 i53 i54 i55 i56 i57 i58 i59 i60 i61 i62
       k s2) ⦃ P ⦄ := by
   obtain ⟨r, hr, hcap⟩ := table_cap_loop_eq
@@ -1153,9 +1171,10 @@ private theorem table_cap_loop_bind
     (last := last) (records := records) (a := a) (a1 := a1) (i3 := i3) (i4 := i4) (i5 := i5)
     (i6 := i6) (i7 := i7) (directory_end1 := directory_end1) (i8 := i8) (i9 := i9) (i10 := i10)
     (i11 := i11) (i12 := i12) (i13 := i13) (i14 := i14) (i15 := i15) (i16 := i16) (i17 := i17)
-    (i18 := i18) (i19 := i19) (i20 := i20) (i21 := i21) (i22 := i22) (i23 := i23) (i24 := i24)
+    (i18 := i18) (i19 := i19) (i20 := i20) (i21 := i21) (byteCount := byteCount) (i22 := i22) (i23 := i23) (i24 := i24)
     (i25 := i25) (i26 := i26) (i27 := i27) (i28 := i28) (end1 := end1) (i29 := i29) (i30 := i30)
-    (i31 := i31) (i32 := i32) (i33 := i33) (i34 := i34) (i35 := i35) (i36 := i36) (i37 := i37)
+    (i31 := i31) (i32 := i32) (i33 := i33) (i34 := i34) (i35 := i35)
+    (i36 := i36) (i37 := i37) (byteSection := byteSection) (byteMax := byteMax)
     (i38 := i38) (i39 := i39) (i40 := i40) (i41 := i41) (i42 := i42) (i43 := i43) (i44 := i44)
     (i45 := i45) (i46 := i46) (i47 := i47) (i48 := i48) (i49 := i49) (i50 := i50) (i51 := i51)
     (i52 := i52) (i53 := i53) (i54 := i54) (i55 := i55) (i56 := i56) (i57 := i57) (i58 := i58)
@@ -1171,7 +1190,7 @@ private theorem loop_spec_zero_fail (all : Slice U8)
     (a1 a2 fp file_len : U64) (hfl : file_len.val = (bytesOf all).size) (magic' hash' : Slice U8)
     (length stamp : U64) (count : Usize) (h24 : Array U8 24#usize) (h8 : Array U8 8#usize)
     (ver : U64) (secs : Usize) (end1 : U64)
-    (i pos : Usize) (endv : U64) (counts starts ends : Array Usize 20#usize)
+    (i pos : Usize) (endv : U64) (counts starts ends : Array Usize 21#usize)
     (cs offs : List Nat)
     (hn : i.val + 0 = sectionCount)
     (hinv : ∀ j < i.val, counts.val[j]!.val = cs[j]! ∧ starts.val[j]!.val = offs[j]! ∧
@@ -1186,16 +1205,16 @@ private theorem loop_spec_zero_fail (all : Slice U8)
     scalar_tac
   unfold Kernel.flat.read_directory_loop0
   simp only [hi, ↓reduceIte, idx_PACKED_NODES, idx_EXTRA, idx_LEVEL_ARGS, idx_WIDE_MASKS, idx_NATS,
-    idx_STRS, idx_LEVELS, idx_NAMES, idx_DECLS, idx_HINTS, idx_HINT_TABLE, idx_DECL_INDEX, idx_FREE_BOUNDS,
+    idx_STRS, idx_BYTE_ARRAYS, idx_LEVELS, idx_NAMES, idx_DECLS, idx_HINTS, idx_HINT_TABLE, idx_DECL_INDEX, idx_FREE_BOUNDS,
     lift, Std.bind_ok, arr_0, arr_1, arr_2, arr_3, arr_4, arr_5, arr_6, arr_7, arr_8, arr_11, arr_12, arr_16,
-    arr_18]
-  have hi20 : i.val = 20 := by simp only [sectionCount] at hn; omega
-  have v : ∀ j < 20, (counts.val[j]!).val = cs[j]?.getD 0 := fun j hj => by
+    arr_18, arr_20]
+  have hi21 : i.val = 21 := by simp only [sectionCount] at hn; omega
+  have v : ∀ j < 21, (counts.val[j]!).val = cs[j]?.getD 0 := fun j hj => by
     rw [(hinv j (by omega)).1]; simp [List.getElem!_eq_getElem?_getD]
   have v0 := v 0 (by decide); have v1 := v 1 (by decide); have v2 := v 2 (by decide)
   have v3 := v 3 (by decide); have v4 := v 4 (by decide); have v5 := v 5 (by decide)
   have v6 := v 6 (by decide); have v7 := v 7 (by decide); have v8 := v 8 (by decide)
-  have v16 := v 16 (by decide); have v18 := v 18 (by decide)
+  have v16 := v 16 (by decide); have v18 := v 18 (by decide); have v20 := v 20 (by decide)
   have hz : (0#usize : Usize).val = 0 := by scalar_tac
   by_cases c1 : (endv != file_len) = true
   · simp only [c1, ↓reduceIte, Std.bind_ok, WP.spec_ok, SumAgrees, Agrees]; rfl
@@ -1215,6 +1234,9 @@ private theorem loop_spec_zero_fail (all : Slice U8)
   by_cases c6 : counts.val[5]! > UScalar.cast .Usize core.num.U32.MAX
   · simp only [c6, ↓reduceIte, Std.bind_ok, WP.spec_ok, SumAgrees, Agrees]; rfl
   simp only [c6, ↓reduceIte]; rw [gt_iff_lt, UScalar.lt_equiv, u32max_usize_val, v5, Nat.not_lt] at c6
+  by_cases cBytes : counts.val[20]! > UScalar.cast .Usize core.num.U32.MAX
+  · simp only [cBytes, ↓reduceIte, Std.bind_ok, WP.spec_ok, SumAgrees, Agrees]; rfl
+  simp only [cBytes, ↓reduceIte]; rw [gt_iff_lt, UScalar.lt_equiv, u32max_usize_val, v20, Nat.not_lt] at cBytes
   by_cases c7 : counts.val[18]! > counts.val[0]!
   · simp only [c7, ↓reduceIte, Std.bind_ok, WP.spec_ok, SumAgrees, Agrees]; rfl
   simp only [c7, ↓reduceIte]; rw [gt_iff_lt, UScalar.lt_equiv, v18, v0, Nat.not_lt] at c7
@@ -1242,14 +1264,14 @@ private theorem loop_spec_zero_fail (all : Slice U8)
   exfalso
   rcases hfail with h1 | h2
   · exact h1 c1
-  · exact h2 ((countsOK_iff count.val cs offs).mpr ⟨c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14⟩)
+  · exact h2 ((countsOK_iff count.val cs offs).mpr ⟨c2, c3, c4, c5, c6, cBytes, c7, c8, c9, c10, c11, c12, c13, c14⟩)
 
 private theorem loop_spec_zero_ok (all : Slice U8)
     (w64 : System.Platform.numBits = 64)
     (a1 a2 fp file_len : U64) (hfl : file_len.val = (bytesOf all).size) (magic' hash' : Slice U8)
     (length stamp : U64) (count : Usize) (h24 : Array U8 24#usize) (h8 : Array U8 8#usize)
     (ver : U64) (secs : Usize) (end1 : U64)
-    (i pos : Usize) (endv : U64) (counts starts ends : Array Usize 20#usize)
+    (i pos : Usize) (endv : U64) (counts starts ends : Array Usize 21#usize)
     (cs offs : List Nat)
     (hn : i.val + 0 = sectionCount) (hcs : cs.length = i.val) (hoffs : offs.length = i.val)
     (hinv : ∀ j < i.val, counts.val[j]!.val = cs[j]! ∧ starts.val[j]!.val = offs[j]! ∧
@@ -1265,20 +1287,20 @@ private theorem loop_spec_zero_ok (all : Slice U8)
     scalar_tac
   unfold Kernel.flat.read_directory_loop0
   simp only [hi, ↓reduceIte, idx_PACKED_NODES, idx_EXTRA, idx_LEVEL_ARGS, idx_WIDE_MASKS, idx_NATS,
-    idx_STRS, idx_LEVELS, idx_NAMES, idx_DECLS, idx_HINTS, idx_HINT_TABLE, idx_DECL_INDEX, idx_FREE_BOUNDS,
+    idx_STRS, idx_BYTE_ARRAYS, idx_LEVELS, idx_NAMES, idx_DECLS, idx_HINTS, idx_HINT_TABLE, idx_DECL_INDEX, idx_FREE_BOUNDS,
     lift, Std.bind_ok, arr_0, arr_1, arr_2, arr_3, arr_4, arr_5, arr_6, arr_7, arr_8, arr_11, arr_12, arr_16,
-    arr_18]
-  have hi20 : i.val = 20 := by simp only [sectionCount] at hn; omega
-  have v : ∀ j < 20, (counts.val[j]!).val = cs[j]?.getD 0 := fun j hj => by
+    arr_18, arr_20]
+  have hi21 : i.val = 21 := by simp only [sectionCount] at hn; omega
+  have v : ∀ j < 21, (counts.val[j]!).val = cs[j]?.getD 0 := fun j hj => by
     rw [(hinv j (by omega)).1]; simp [List.getElem!_eq_getElem?_getD]
   have v0 := v 0 (by decide); have v1 := v 1 (by decide); have v2 := v 2 (by decide)
   have v3 := v 3 (by decide); have v4 := v 4 (by decide); have v5 := v 5 (by decide)
   have v6 := v 6 (by decide); have v7 := v 7 (by decide); have v8 := v 8 (by decide)
   have v11 := v 11 (by decide); have v12 := v 12 (by decide); have v13 := v 13 (by decide)
   have v14 := v 14 (by decide); have v15 := v 15 (by decide); have v16 := v 16 (by decide)
-  have v18 := v 18 (by decide)
+  have v18 := v 18 (by decide); have v20 := v 20 (by decide)
   have hz : (0#usize : Usize).val = 0 := by scalar_tac
-  obtain ⟨h1c, h2c, h3c, h4c, h5c, h6c, h7c, h8c, h9c, h10c, h11c, h12c, h13c⟩ :=
+  obtain ⟨h1c, h2c, h3c, h4c, h5c, hBytes, h6c, h7c, h8c, h9c, h10c, h11c, h12c, h13c⟩ :=
     (countsOK_iff count.val cs offs).mp hcok
   have c1 : ¬ (endv != file_len) = true := by rw [bne_val, hfl, not_not]; exact heq
   have c2 : ¬ counts.val[1]! > UScalar.cast .Usize core.num.U32.MAX := by
@@ -1291,6 +1313,8 @@ private theorem loop_spec_zero_ok (all : Slice U8)
     rw [gt_iff_lt, UScalar.lt_equiv, u32max_usize_val, v4, Nat.not_lt]; exact h4c
   have c6 : ¬ counts.val[5]! > UScalar.cast .Usize core.num.U32.MAX := by
     rw [gt_iff_lt, UScalar.lt_equiv, u32max_usize_val, v5, Nat.not_lt]; exact h5c
+  have cBytes : ¬ counts.val[20]! > UScalar.cast .Usize core.num.U32.MAX := by
+    rw [gt_iff_lt, UScalar.lt_equiv, u32max_usize_val, v20, Nat.not_lt]; exact hBytes
   have c7 : ¬ counts.val[18]! > counts.val[0]! := by
     rw [gt_iff_lt, UScalar.lt_equiv, v18, v0, Nat.not_lt]; exact h6c
   have c8 : ¬ (counts.val[16]! != counts.val[7]!) = true := by
@@ -1305,7 +1329,7 @@ private theorem loop_spec_zero_ok (all : Slice U8)
     rw [gt_iff_lt, UScalar.lt_equiv, u32max_usize_val, v7, Nat.not_lt]; exact h12c
   have c14 : ¬ counts.val[6]! > UScalar.cast .Usize core.num.U32.MAX := by
     rw [gt_iff_lt, UScalar.lt_equiv, u32max_usize_val, v6, Nat.not_lt]; exact h13c
-  simp only [c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, ↓reduceIte,
+  simp only [c1, c2, c3, c4, c5, c6, cBytes, c7, c8, c9, c10, c11, c12, c13, c14, ↓reduceIte,
     Bool.false_eq_true]
   -- the hint index's key count
   obtain ⟨hk1, _⟩ := keys_eq w64 (UScalar.cast .U32 counts.val[0]!) (UScalar.cast .U32 counts.val[7]!)
@@ -1382,7 +1406,7 @@ private theorem loop_spec_zero_ok (all : Slice U8)
       simp only [Directory.countOf, LEVEL_TABLE, LEVELS, NAME_TABLE, NAMES, DISPLAY_TABLE,
         List.getD_eq_getElem?_getD, Nat.reduceSub, hc1, hc2, hc3, not_true_eq_false, or_self,
         not_false_eq_true])]
-    refine ⟨rfl, by rw [hcs, hi20]; rfl, by rw [hoffs, hi20]; rfl, fun j hj => ?_⟩
+    refine ⟨rfl, by rw [hcs, hi21]; rfl, by rw [hoffs, hi21]; rfl, fun j hj => ?_⟩
     obtain ⟨-, hs, he, -⟩ := hinv j (by simp only [sectionCount] at hj; omega)
     exact ⟨hs, he⟩
   · intro hcap _
@@ -1402,7 +1426,7 @@ private theorem loop_spec_zero (all : Slice U8) (f : ImageFormat)
     (a1 a2 fp file_len : U64) (hfl : file_len.val = (bytesOf all).size) (magic' hash' : Slice U8)
     (length stamp : U64) (count : Usize) (h24 : Array U8 24#usize) (h8 : Array U8 8#usize)
     (ver : U64) (secs : Usize) (end1 : U64)
-    (i pos : Usize) (endv : U64) (counts starts ends : Array Usize 20#usize)
+    (i pos : Usize) (endv : U64) (counts starts ends : Array Usize 21#usize)
     (cs offs : List Nat)
     (hn : i.val + 0 = sectionCount) (hcs : cs.length = i.val) (hoffs : offs.length = i.val)
     (hinv : ∀ j < i.val, counts.val[j]!.val = cs[j]! ∧ starts.val[j]!.val = offs[j]! ∧
@@ -1480,7 +1504,7 @@ private theorem loop_spec_succ_tail (all : Slice U8) (f : ImageFormat)
     (a1 a2 fp file_len : U64) (hfl : file_len.val = (bytesOf all).size) (magic' hash' : Slice U8)
     (length stamp : U64) (count : Usize) (h24 : Array U8 24#usize) (h8' : Array U8 8#usize)
     (ver : U64) (secs : Usize) (end1 : U64)
-    (n : Nat) (i p3 : Usize) (counts starts ends : Array Usize 20#usize)
+    (n : Nat) (i p3 : Usize) (counts starts ends : Array Usize 21#usize)
     (cs offs : List Nat) (hn : i.val + (n + 1) = sectionCount)
     (hcs : cs.length = i.val) (hoffs : offs.length = i.val)
     (hinv : ∀ j < i.val, counts.val[j]!.val = cs[j]! ∧ starts.val[j]!.val = offs[j]! ∧
@@ -1489,7 +1513,7 @@ private theorem loop_spec_succ_tail (all : Slice U8) (f : ImageFormat)
     (val2 val3 prod : U64) (w1 w2 w3 pos4 : Nat)
     (hval2 : val2.val = w2) (hval3 : val3.val = w3) (hprod : prod.val = w2 * w1)
     (d2 : w1 = widths.getD i.val 0) (hp3 : p3.val = pos4)
-    (ih : ∀ (i' pos' : Usize) (endv' : U64) (counts' starts' ends' : Array Usize 20#usize)
+    (ih : ∀ (i' pos' : Usize) (endv' : U64) (counts' starts' ends' : Array Usize 21#usize)
       (cs' offs' : List Nat),
       i'.val + n = sectionCount → cs'.length = i'.val → offs'.length = i'.val →
       (∀ j < i'.val, counts'.val[j]!.val = cs'[j]! ∧ starts'.val[j]!.val = offs'[j]! ∧
@@ -1621,8 +1645,8 @@ private theorem loop_spec_succ_tail (all : Slice U8) (f : ImageFormat)
   have hcnt' : ¬ w2 > f.usizeMax := by rw [hfu, ← hval2]; omega
   rw [ite_eq_right hcnt']
   simp only [core.result.Result.map_err_ok, Std.bind_ok]
-  have hi20 : i.val < 20 := by simp only [sectionCount] at hn; omega
-  simp only [arr_update _ i hi20, Std.bind_ok, uncurry_apply_pair]
+  have hi21 : i.val < 21 := by simp only [sectionCount] at hn; omega
+  simp only [arr_update _ i hi21, Std.bind_ok, uncurry_apply_pair]
   have hsz := usize_size_64 w64
   have h1 : (1#usize : Usize).val = 1 := by scalar_tac
   have hiv : (i.wrapping_add 1#usize).val = i.val + 1 := by
@@ -1636,7 +1660,7 @@ private theorem loop_spec_succ_tail (all : Slice U8) (f : ImageFormat)
   case inv =>
     intro j hj
     rw [hiv] at hj
-    rw [set_getElem! _ _ _ _ hi20, set_getElem! _ _ _ _ hi20, set_getElem! _ _ _ _ hi20]
+    rw [set_getElem! _ _ _ _ hi21, set_getElem! _ _ _ _ hi21, set_getElem! _ _ _ _ hi21]
     by_cases hji : j = i.val
     · subst hji
       simp only [↓reduceIte]
@@ -1665,7 +1689,7 @@ private theorem loop_spec_succ_checks (all : Slice U8) (f : ImageFormat)
     (a1 a2 fp file_len : U64) (hfl : file_len.val = (bytesOf all).size) (magic' hash' : Slice U8)
     (length stamp : U64) (count : Usize) (h24 : Array U8 24#usize) (h8' : Array U8 8#usize)
     (ver : U64) (secs : Usize) (end1 : U64)
-    (n : Nat) (i p3 : Usize) (endv : U64) (counts starts ends : Array Usize 20#usize)
+    (n : Nat) (i p3 : Usize) (endv : U64) (counts starts ends : Array Usize 21#usize)
     (cs offs : List Nat) (hn : i.val + (n + 1) = sectionCount)
     (hcs : cs.length = i.val) (hoffs : offs.length = i.val)
     (hinv : ∀ j < i.val, counts.val[j]!.val = cs[j]! ∧ starts.val[j]!.val = offs[j]! ∧
@@ -1674,7 +1698,7 @@ private theorem loop_spec_succ_checks (all : Slice U8) (f : ImageFormat)
     (val0 val1 val2 val3 : U64) (w0 w1 w2 w3 pos4 : Nat)
     (hval0 : val0.val = w0) (hval1 : val1.val = w1) (hval2 : val2.val = w2) (hval3 : val3.val = w3)
     (hp3 : p3.val = pos4)
-    (ih : ∀ (i' pos' : Usize) (endv' : U64) (counts' starts' ends' : Array Usize 20#usize)
+    (ih : ∀ (i' pos' : Usize) (endv' : U64) (counts' starts' ends' : Array Usize 21#usize)
       (cs' offs' : List Nat),
       i'.val + n = sectionCount → cs'.length = i'.val → offs'.length = i'.val →
       (∀ j < i'.val, counts'.val[j]!.val = cs'[j]! ∧ starts'.val[j]!.val = offs'[j]! ∧
@@ -1775,7 +1799,7 @@ private theorem loop_spec_succ_checks (all : Slice U8) (f : ImageFormat)
   have hi1 : (UScalar.cast .U64 (i.wrapping_add 1#usize)).val = i.val + 1 := by
     have hsz := usize_size_64 w64
     have h1 : (1#usize : Usize).val = 1 := by scalar_tac
-    have : i.val < 20 := by simp only [sectionCount] at hn; omega
+    have : i.val < 21 := by simp only [sectionCount] at hn; omega
     rw [UScalar.cast_val_eq, Usize.wrapping_add_val_eq, h1, hsz]
     simp only [UScalarTy.U64_numBits_eq]; omega
   rw [arr_index Kernel.flat.WIDTHS i (by simp only [sectionCount] at hn; omega)]
@@ -1829,7 +1853,7 @@ theorem loop_spec (all : Slice U8) (f : ImageFormat) (hfu : f.usizeMax = Usize.m
     (a1 a2 fp file_len : U64) (hfl : file_len.val = (bytesOf all).size) (magic' hash' : Slice U8)
     (length stamp : U64) (count : Usize) (h24 : Array U8 24#usize) (h8 : Array U8 8#usize)
     (ver : U64) (secs : Usize) (end1 : U64) :
-    ∀ (n : Nat) (i pos : Usize) (endv : U64) (counts starts ends : Array Usize 20#usize)
+    ∀ (n : Nat) (i pos : Usize) (endv : U64) (counts starts ends : Array Usize 21#usize)
       (cs offs : List Nat),
       i.val + n = sectionCount → cs.length = i.val → offs.length = i.val →
       (∀ j < i.val, counts.val[j]!.val = cs[j]! ∧ starts.val[j]!.val = offs[j]! ∧
@@ -2061,8 +2085,8 @@ private theorem read_directory_tail_spec (all : Slice U8) (s1 s2 fp : U64)
                   let «end» ← Kernel.flat.HEADER
                   let s ← Kernel.flat.read_directory_loop0 all s1 s2 fp
                     (UScalar.cast .U64 all.len) pos8 val val2 val4 val5 val7
-                    (Array.repeat 20#usize 0#usize) (Array.repeat 20#usize 0#usize)
-                    (Array.repeat 20#usize 0#usize) «end» 0#usize Kernel.flat.HASH
+                    (Array.repeat 21#usize 0#usize) (Array.repeat 21#usize 0#usize)
+                    (Array.repeat 21#usize 0#usize) «end» 0#usize Kernel.flat.HASH
                     Kernel.flat.MAGIC Kernel.flat.VERSION Kernel.flat.SECTIONS «end»
                   match s with
                   | Sum.inl r11 => ok r11
@@ -2186,7 +2210,7 @@ private theorem read_directory_tail_spec (all : Slice U8) (s1 s2 fp : U64)
   rw [bne_val, hflv, hval9, not_not] at hc9
   refine WP.spec_bind header_spec fun hd hhd => ?_
   have hload : loadDirectoryRawTail (formatOf (s1, s2) fp) (bytesOf all) 64 =
-      (readEntries (formatOf (s1, s2) fp) (bytesOf all) 20 0 headerLen 88 >>= fun x =>
+      (readEntries (formatOf (s1, s2) fp) (bytesOf all) 21 0 headerLen 88 >>= fun x =>
         tailOf (bytesOf all) val7.val x.1 x.2.1 x.2.2) := by
     rw [loadDirectory_part2]
     simp only [readWord, hl6, except_ok_bind, formatOf, gt_iff_lt, hcnt', ↓reduceIte, hl8, hc8,
@@ -2196,8 +2220,8 @@ private theorem read_directory_tail_spec (all : Slice U8) (s1 s2 fp : U64)
   have hp9' : p9.val = 88 := by rw [hp9]
   refine WP.spec_bind (loop_spec all (formatOf (s1, s2) fp) rfl rfl w64 s1 s2 fp
     (UScalar.cast .U64 all.len) hflv val val2 val4 val5 val7
-    Kernel.flat.HASH Kernel.flat.MAGIC Kernel.flat.VERSION Kernel.flat.SECTIONS hd 20 0#usize p9 hd
-    (Array.repeat 20#usize 0#usize) (Array.repeat 20#usize 0#usize) (Array.repeat 20#usize 0#usize) [] []
+    Kernel.flat.HASH Kernel.flat.MAGIC Kernel.flat.VERSION Kernel.flat.SECTIONS hd 21 0#usize p9 hd
+    (Array.repeat 21#usize 0#usize) (Array.repeat 21#usize 0#usize) (Array.repeat 21#usize 0#usize) [] []
     (by simp [sectionCount]) (by simp) (by simp) (by simp)) fun sres hsres => ?_
   rw [hp9', hhd] at hsres
   rcases sres with r11 | l <;> simp only [WP.spec_ok] <;> simpa [SumAgrees] using hsres
@@ -2254,8 +2278,8 @@ private theorem read_directory_mid_spec (all : Slice U8) (s1 s2 fp : U64)
                                 let «end» ← Kernel.flat.HEADER
                                 let s ← Kernel.flat.read_directory_loop0 all s1 s2 fp
                                   (UScalar.cast .U64 all.len) pos8 val val2 val4 val5 val7
-                                  (Array.repeat 20#usize 0#usize) (Array.repeat 20#usize 0#usize)
-                                  (Array.repeat 20#usize 0#usize) «end» 0#usize Kernel.flat.HASH
+                                  (Array.repeat 21#usize 0#usize) (Array.repeat 21#usize 0#usize)
+                                  (Array.repeat 21#usize 0#usize) «end» 0#usize Kernel.flat.HASH
                                   Kernel.flat.MAGIC Kernel.flat.VERSION Kernel.flat.SECTIONS «end»
                                 match s with
                                 | Sum.inl r11 => ok r11
@@ -2528,8 +2552,8 @@ theorem runs_sections (mapped : _root_.flat.mapped.Mapped) :
       Runs (Kernel.core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
           (Kernel.core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
             (Kernel.core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair
-              (Kernel.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator Usize 20#usize)
-              (Kernel.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator Usize 20#usize))
+              (Kernel.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator Usize 21#usize)
+              (Kernel.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator Usize 21#usize))
             Kernel.flat.Image.from_mapped.closure.Insts.CoreOpsFunctionFnMutTuplePairUsizeUsizeRangeUsize)
           Kernel.flat.Image.from_mapped.closure_1.Insts.CoreOpsFunctionFnMutTupleRangeUsizeData)
         ⟨⟨⟨⟨xs⟩, ⟨ys⟩⟩, ()⟩, mapped⟩
@@ -2585,20 +2609,20 @@ noncomputable def from_mapped_tail (mapped : _root_.flat.mapped.Mapped) (source 
       Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter val.starts
     let z ←
       core.iter.traits.iterator.Iterator.zip.trait_default
-        (Kernel.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator Std.Usize 20#usize)
-        (Kernel.Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter Std.Usize 20#usize)
+        (Kernel.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator Std.Usize 21#usize)
+        (Kernel.Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter Std.Usize 21#usize)
         ii val.ends
     let ranges ←
       core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.map
-        (Kernel.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator Std.Usize 20#usize)
-        (Kernel.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator Std.Usize 20#usize)
+        (Kernel.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator Std.Usize 21#usize)
+        (Kernel.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator Std.Usize 21#usize)
         Kernel.flat.Image.from_mapped.closure.Insts.CoreOpsFunctionFnMutTuplePairUsizeUsizeRangeUsize
         z ()
     let m ←
       core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.map'
         (Kernel.core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair
-        (Kernel.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator Std.Usize 20#usize)
-        (Kernel.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator Std.Usize 20#usize))
+        (Kernel.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator Std.Usize 21#usize)
+        (Kernel.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator Std.Usize 21#usize))
         Kernel.flat.Image.from_mapped.closure.Insts.CoreOpsFunctionFnMutTuplePairUsizeUsizeRangeUsize
         Kernel.flat.Image.from_mapped.closure_1.Insts.CoreOpsFunctionFnMutTupleRangeUsizeData
         ranges mapped
@@ -2607,8 +2631,8 @@ noncomputable def from_mapped_tail (mapped : _root_.flat.mapped.Mapped) (source 
         (Kernel.core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
         (Kernel.core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
         (Kernel.core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair
-        (Kernel.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator Std.Usize 20#usize)
-        (Kernel.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator Std.Usize 20#usize))
+        (Kernel.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator Std.Usize 21#usize)
+        (Kernel.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator Std.Usize 21#usize))
         Kernel.flat.Image.from_mapped.closure.Insts.CoreOpsFunctionFnMutTuplePairUsizeUsizeRangeUsize)
         Kernel.flat.Image.from_mapped.closure_1.Insts.CoreOpsFunctionFnMutTupleRangeUsizeData)
         (core.iter.traits.collect.FromIteratorVec Kernel.flat.Data) m
@@ -2656,17 +2680,17 @@ theorem from_mapped_tail_spec (mapped : _root_.flat.mapped.Mapped) (source : U64
       alloc.vec.FromIteratorVec.from_iter,
       core.iter.traits.collect.IntoIterator.Blanket.into_iter,
       iterToList_of_runs (runs_sections mapped _ _ hs), List.reverse_nil, List.nil_append, lift]
-    have h20s : l.starts.val.length = 20 := l.starts.property
-    have h20e : l.ends.val.length = 20 := l.ends.property
+    have h21s : l.starts.val.length = 21 := l.starts.property
+    have h21e : l.ends.val.length = 21 := l.ends.property
     have hlen : (List.zipWith (fun s e => Kernel.flat.Data.Loaded mapped ⟨s, e⟩) l.starts.val
-        l.ends.val).length = 20 := by simp [h20s, h20e]
+        l.ends.val).length = 21 := by simp [h21s, h21e]
     have hmax : (List.zipWith (fun s e => Kernel.flat.Data.Loaded mapped ⟨s, e⟩) l.starts.val
         l.ends.val).length ≤ Usize.max := by rw [hlen]; scalar_tac
     rw [dite_eq_left hmax]
     simp only [Std.bind_ok, WP.spec_ok, ImageOf, alloc.sync.Arc.new]
     refine ⟨hcount, ?_, fun i hi => ?_⟩
     · simp only [alloc.vec.Vec.val, alloc.vec.Vec.from, Slice.from_val, hlen]; rfl
-    have hi20 : i < 20 := by simpa [sectionCount] using hi
+    have hi21 : i < 21 := by simpa [sectionCount] using hi
     obtain ⟨hst, hen⟩ := hrange i hi
     refine ⟨⟨l.starts.val[i]!, l.ends.val[i]!⟩, ?_, hst, hen⟩
     simp [alloc.vec.Vec.val, alloc.vec.Vec.from, Slice.from_val, List.getElem?_zipWith, List.getElem!_eq_getElem?_getD,
@@ -2977,10 +3001,10 @@ theorem records_spec (mapped : _root_.flat.mapped.Mapped) (all : Slice U8)
   change d.hi id.val ≤ _ at hle
   change s.val = all.val.slice (d.lo id.val) (d.hi id.val) at hs
   have hsub := wrapping_sub_one_val id h1
-  have hid : (id.wrapping_sub 1#usize).val < 20 := by rw [hsub]; simp only [sectionCount] at h17; omega
+  have hid : (id.wrapping_sub 1#usize).val < 21 := by rw [hsub]; simp only [sectionCount] at h17; omega
   have hw := widths_val (id.val - 1) (by simp only [sectionCount] at h17; omega)
   have hwpos : 0 < widths.getD (id.val - 1) 0 := by
-    have : id.val - 1 < 20 := by simp only [sectionCount] at h17; omega
+    have : id.val - 1 < 21 := by simp only [sectionCount] at h17; omega
     revert this; generalize id.val - 1 = k; revert k; decide
   simp only [lift, Std.bind_ok, arr_index Kernel.flat.WIDTHS _ hid, hsub]
   have hcast : (UScalar.cast .Usize (Kernel.flat.WIDTHS.val[id.val - 1]!)).val =
@@ -2988,7 +3012,7 @@ theorem records_spec (mapped : _root_.flat.mapped.Mapped) (all : Slice U8)
     rw [UScalar.cast_val_eq, hw]
     apply Nat.mod_eq_of_lt
     have : widths.getD (id.val - 1) 0 ≤ 32 := by
-      have : id.val - 1 < 20 := by simp only [sectionCount] at h17; omega
+      have : id.val - 1 < 21 := by simp only [sectionCount] at h17; omega
       revert this; generalize id.val - 1 = k; revert k; decide
     have := usize_size_ge; rw [UScalar.size_def] at this; omega
   apply WP.spec_mono (Usize.div_spec (Slice.len s) (by rw [hcast]; omega))
@@ -3117,7 +3141,7 @@ theorem from_image_decls {img : alloc.sync.Arc Kernel.flat.Image}
       Kernel.storage.Map.from_mapped_dense Kernel.U32.Insts.CoreHashHash core.cmp.EqU32
         Kernel.U32.Insts.Leap_kernelStorageStableHash b di = ok input.env.decls := by
   unfold Kernel.snapshot.thaw.from_image at h
-  iterate 50 (obtain ⟨_, _, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h)
+  iterate 55 (obtain ⟨_, _, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h)
   split at h
   swap
   · cases Result.ok_injective h

@@ -4,12 +4,32 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L005_6
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L004_8
+public import LeapRefinement.Host.Twin.Same.L000_0
+public import LeapRefinement.Host.Twin.Same.L000_7
+public import LeapRefinement.Host.Twin.Same.L001_1
+public import LeapRefinement.Host.Twin.Same.L001_8
+public import LeapRefinement.Host.Twin.Same.L002_0
+public import LeapRefinement.Host.Twin.Same.L002_3
+public import LeapRefinement.Host.Twin.Same.L002_4
+public import LeapRefinement.Host.Twin.Same.L003_6
+public import LeapRefinement.Host.Twin.Same.L004_5
+public import LeapRefinement.Host.Twin.Same.L004_6
+public import LeapRefinement.Host.Twin.Same.L004_7
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.term.Terms.subst_level
-derive_same_for LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.universe.Terms.level_eq
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.parse.query.check_levels_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.parse.transaction.Input.checkpoint_after_flush
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.parse.transaction.Input.clear_checking_stores_for_mask
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.parse.views.Input.check_quotient_bucket_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.parse.views.Input.display_name
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.parse.views.Input.minted_prefix
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.parse.views.Input.quotient_member_among_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.parse.views.Input.register_artifact_declaration
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.parse.views.Input.screen_copy_names
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.parse.views.ModuleViews.canonical_ranks_loop1
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.parse.views.bootstrap.Input.finish_bootstrap_declarations
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_6 Kernel.parse.views.prop_cheap
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L005_6

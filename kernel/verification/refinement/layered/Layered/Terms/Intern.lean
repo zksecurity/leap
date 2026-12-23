@@ -38,21 +38,24 @@ theorem binNode_match {kind : scope_backend.PackedKind} (a b : U32) :
   cases kind <;> rfl
 
 theorem bound_found {s : scope_backend.Storage} {id i : U32} {p : scope_backend.PackedNode}
-    (ho : verified_arena.Arena.try_get scope_backend.PackedNode.Insts.Leap_kernelStoragePageRecord
-      s.packed (UScalar.cast .Usize id) = ok (some p)) (hk : p.kind = .Bound) (ha : p.a = i) :
+    (hwp : ArenaWF s.packed)
+    (ho : scope_backend.Storage.try_packed_uncached s (UScalar.cast .Usize id) = ok (some p))
+    (hk : p.kind = .Bound) (ha : p.a = i) :
     Found s (.Bound i) id := by
-  have hcell := arenaCell_of_tryGet (a := s.packed) ho
+  have hcell : arenaCell s.packed (UScalar.cast .Usize id).val = some p :=
+    Result.ok_injective ((hwp.try_packed_uncached_eq _).symm.trans ho)
   rw [cast_usize_val] at hcell
   refine ⟨_, ?_, NodeSame.refl _⟩
   rw [termCell_eq, hcell]
   simp [packedTerm, hk, ha]
 
 theorem binary_found {s : scope_backend.Storage} {id a b : U32} {kind : scope_backend.PackedKind}
-    {p : scope_backend.PackedNode} (hbk : BinKind kind)
-    (ho : verified_arena.Arena.try_get scope_backend.PackedNode.Insts.Leap_kernelStoragePageRecord
-      s.packed (UScalar.cast .Usize id) = ok (some p)) (hk : p.kind = kind) (ha : p.a = a)
+    {p : scope_backend.PackedNode} (hwp : ArenaWF s.packed) (hbk : BinKind kind)
+    (ho : scope_backend.Storage.try_packed_uncached s (UScalar.cast .Usize id) = ok (some p))
+    (hk : p.kind = kind) (ha : p.a = a)
     (hb : p.b = b) : Found s (binNode kind a b) id := by
-  have hcell := arenaCell_of_tryGet (a := s.packed) ho
+  have hcell : arenaCell s.packed (UScalar.cast .Usize id).val = some p :=
+    Result.ok_injective ((hwp.try_packed_uncached_eq _).symm.trans ho)
   rw [cast_usize_val] at hcell
   refine ⟨_, ?_, NodeSame.refl _⟩
   rw [termCell_eq, hcell]
@@ -76,7 +79,8 @@ theorem try_from_result_ok {n : Usize} {r : core.result.Result U32 core.num.erro
 /-! ### `NodeSpec` of the two writes -/
 
 private theorem bound_candidates_found (s : scope_backend.Storage) (i : U32) (hash : U64) (tag : U32)
-    (ph : alloc.sync.Arc hint_index.HintIndex) (i1 : U32) (hi : hint_index.HintIndex) :
+    (ph : alloc.sync.Arc hint_index.HintIndex) (i1 : U32) (hi : hint_index.HintIndex)
+    (hwp : ArenaWF s.packed) :
     ∀ iter out, scope_backend.Storage.intern_bound_loop0_loop0 iter s i hash tag ph i1 hi = ok out →
       ∀ id s', out = .inr (id, s') → s' = s ∧ Found s (.Bound i) id := by
   partial_induct scope_backend.Storage.intern_bound_loop0_loop0
@@ -99,14 +103,14 @@ private theorem bound_candidates_found (s : scope_backend.Storage) (i : U32) (ha
         · rename_i hpa
           cases Result.ok_injective h
           cases hout
-          exact ⟨rfl, bound_found ho1 (packedKind_eq_true hb) hpa⟩
+          exact ⟨rfl, bound_found hwp ho1 (packedKind_eq_true hb) hpa⟩
         · exact ih _ _ h id s' hout
 
 /-- After a slow write, the hint table records the handle; no arena reads it. -/
 private theorem slow_tail {sc self : scope_backend.Storage} {node : expr_ast.Node} {val : U32}
     (hn : NodeSpec sc node (some val, self)) (th : scope_backend.TermHints) :
     NodeSpec sc node (some val, { self with hints := th }) :=
-  nodeSpec_transfer (S := self) rfl rfl rfl rfl rfl rfl rfl hn
+  nodeSpec_transfer (S := self) rfl rfl rfl rfl rfl rfl rfl rfl hn
 
 theorem intern_bound_loop0_spec (s : scope_backend.Storage) (i : U32) (hash : U64) (tag : U32)
     (hwf : TermStoreWF s) :
@@ -132,7 +136,7 @@ theorem intern_bound_loop0_spec (s : scope_backend.Storage) (i : U32) (hash : U6
         | inr q =>
           obtain ⟨i1, s3⟩ := q
           cases Result.ok_injective hs1
-          obtain ⟨rfl, hf⟩ := bound_candidates_found s i hash tag ph i _ _ _ hs2 i1 s3 rfl
+          obtain ⟨rfl, hf⟩ := bound_candidates_found s i hash tag ph i _ hwf.packed _ _ hs2 i1 s3 rfl
           exact nodeSpec_reuse hwf hf
     | inl _ =>
       simp only at h
@@ -153,7 +157,7 @@ theorem intern_bound_loop0_spec (s : scope_backend.Storage) (i : U32) (hash : U6
           have hu := u32_max_le_usize_max
           have hU32 : U32.max = 4294967295 := by simp [U32.max, U32.numBits]
           refine nodeSpec_of_fresh (commit_packed' hwf (by omega) (by omega) (by assumption)
-            (.same hwf.extra) (.same hwf.nats) (.same hwf.strs)
+            (.same hwf.extra) (.same hwf.nats) (.same hwf.strs) (.same hwf.byte_arrays)
             ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩ ?_ rfl ⟨_, rfl, NodeSame.refl _⟩)
           subst_vars
           simp only [u32_wide_sub_one, u32_wide_low_val, ge_iff_le, UScalar.le_equiv, not_le] at *
@@ -196,7 +200,7 @@ theorem intern_bound_loop0_spec (s : scope_backend.Storage) (i : U32) (hash : U6
           · rename_i hpa
             cases Result.ok_injective hs2
             cases Result.ok_injective hs1
-            exact nodeSpec_reuse hwf (bound_found ho (packedKind_eq_true hb) hpa)
+            exact nodeSpec_reuse hwf (bound_found hwf.packed ho (packedKind_eq_true hb) hpa)
           · cases Result.ok_injective hs2
             cases Result.ok_injective hs1
     | inl _ =>
@@ -218,7 +222,7 @@ theorem intern_bound_spec {s : scope_backend.Storage} {i : U32} {r : Option U32 
 private theorem binary_candidates_found (s : scope_backend.Storage) (kind : scope_backend.PackedKind)
     (binder : Bool) (tw : U64) (a b : U32) (len : Usize) (hash : U64) (tag : U32) (ib : Bool)
     (ph : alloc.sync.Arc hint_index.HintIndex) (node : expr_ast.Node) (hi : hint_index.HintIndex)
-    (hbk : BinKind kind) :
+    (hwp : ArenaWF s.packed) (hbk : BinKind kind) :
     ∀ iter out, scope_backend.Storage.intern_binary_loop0_loop0 iter s kind binder tw a b len hash tag ib
         ph node hi = ok out →
       ∀ id s', out = .inr (id, s') → s' = s ∧ Found s (binNode kind a b) id := by
@@ -244,7 +248,7 @@ private theorem binary_candidates_found (s : scope_backend.Storage) (kind : scop
           · rename_i hpb
             cases Result.ok_injective h
             cases hout
-            exact ⟨rfl, binary_found hbk ho1 (packedKind_eq_true hb1) hpa hpb⟩
+            exact ⟨rfl, binary_found hwp hbk ho1 (packedKind_eq_true hb1) hpa hpb⟩
           · exact ih _ _ h id s' hout
         · exact ih _ _ h id s' hout
 
@@ -283,7 +287,7 @@ theorem intern_binary_loop0_spec (s : scope_backend.Storage) (kind : scope_backe
           | inr q =>
             obtain ⟨i, s4⟩ := q
             cases Result.ok_injective hs2
-            obtain ⟨rfl, hf⟩ := binary_candidates_found s kind binder tw a b len hash tag ib ph nd _ hbk
+            obtain ⟨rfl, hf⟩ := binary_candidates_found s kind binder tw a b len hash tag ib ph nd _ hwf.packed hbk
               _ _ hs3 i s4 rfl
             exact nodeSpec_reuse hwf hf
       · cases Result.ok_injective hs2
@@ -378,7 +382,7 @@ theorem intern_binary_loop0_spec (s : scope_backend.Storage) (kind : scope_backe
               cases Result.ok_injective hs4
               cases Result.ok_injective hs3
               cases Result.ok_injective hs2
-              exact nodeSpec_reuse hwf (binary_found hbk ho (packedKind_eq_true hb1) hpa hpb)
+              exact nodeSpec_reuse hwf (binary_found hwf.packed hbk ho (packedKind_eq_true hb1) hpa hpb)
             · cases Result.ok_injective hs4
               cases Result.ok_injective hs3
               cases Result.ok_injective hs2
@@ -458,7 +462,7 @@ theorem slow_internOK {L : verified_arena.Arena level_ast.Univ} {s self : scope_
     (hslow : scope_backend.Storage.push_node_slow s node leaf = ok (some val, self))
     (th : scope_backend.TermHints) : InternOK L s (some val, { self with hints := th }) :=
   ⟨(push_node_slow_keeps hok.store hslow : KeepsCaches s self), fun _ _ =>
-    (push_node_slow_ok hok hleaf hin hcb hslow).congr rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl⟩
+    (push_node_slow_ok hok hleaf hin hcb hslow).congr rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl⟩
 
 /-- An inline `Bound` cell committed at the end of the packed arena keeps `TermStoreOK`. -/
 theorem bound_push_ok {L : verified_arena.Arena level_ast.Univ} {s S : scope_backend.Storage}
@@ -508,7 +512,7 @@ theorem intern_bound_loop0_ok {L : verified_arena.Arena level_ast.Univ} (s : sco
         | inr q =>
           obtain ⟨i1, s3⟩ := q
           cases Result.ok_injective hs1
-          obtain ⟨rfl, -⟩ := bound_candidates_found s i hash tag ph i _ _ _ hs2 i1 s3 rfl
+          obtain ⟨rfl, -⟩ := bound_candidates_found s i hash tag ph i _ hwf.packed _ _ hs2 i1 s3 rfl
           exact internOK_same hok _
     | inl _ =>
       simp only at h
@@ -529,7 +533,7 @@ theorem intern_bound_loop0_ok {L : verified_arena.Arena level_ast.Univ} (s : sco
           cases Result.ok_injective h
           refine ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, fun _ _ => ?_⟩
           refine bound_push_ok (val := val) hok ?_ ha1 (by omega) rfl rfl rfl rfl (bound_short_cell h31')
-          exact commit_packed' hwf hidx hroom ha1 (.same hwf.extra) (.same hwf.nats) (.same hwf.strs)
+          exact commit_packed' hwf hidx hroom ha1 (.same hwf.extra) (.same hwf.nats) (.same hwf.strs) (.same hwf.byte_arrays)
             ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩ ⟨hwf.wide_masks, .refl _, hwf.wideMasksBound⟩
             rfl ⟨_, rfl, NodeSame.refl _⟩
       · rcases ite_ok h with ⟨h64, h⟩ | ⟨h64, h⟩
@@ -569,7 +573,7 @@ theorem intern_bound_loop0_ok {L : verified_arena.Arena level_ast.Univ} (s : sco
                 refine ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, fun _ _ => ?_⟩
                 refine bound_push_ok (val := val) hok ?_ ha1 (by omega) rfl rfl rfl rfl (bound_wide_cell hge' h64' hwlt'
                   (by change arenaCell wa widx.val = _; rw [hwidx, hwlv]; exact hwc))
-                exact commit_packed' hwf hidx hroom ha1 (.same hwf.extra) (.same hwf.nats) (.same hwf.strs)
+                exact commit_packed' hwf hidx hroom ha1 (.same hwf.extra) (.same hwf.nats) (.same hwf.strs) (.same hwf.byte_arrays)
                   ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩
                   ⟨hwst.wf, hwst.ext, by change arenaLen wa < 2 ^ 31; omega⟩ rfl ⟨_, rfl, NodeSame.refl _⟩
         · simp only [lift, bind_ok] at h
@@ -589,7 +593,7 @@ theorem intern_bound_loop0_ok {L : verified_arena.Arena level_ast.Univ} (s : sco
               cases Result.ok_injective h
               refine ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, fun _ _ => ?_⟩
               refine bound_push_ok (val := val) hok ?_ ha1 (by omega) rfl rfl rfl rfl (bound_all_cell hm')
-              exact commit_packed' hwf hidx hroom ha1 (.same hwf.extra) (.same hwf.nats) (.same hwf.strs)
+              exact commit_packed' hwf hidx hroom ha1 (.same hwf.extra) (.same hwf.nats) (.same hwf.strs) (.same hwf.byte_arrays)
                 ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩ ⟨hwf.wide_masks, .refl _, hwf.wideMasksBound⟩
                 rfl ⟨_, rfl, NodeSame.refl _⟩
           · obtain ⟨⟨o1, self⟩, hslow, h⟩ := bind_eq_ok h
@@ -673,7 +677,7 @@ theorem bin_inline_ok {L : verified_arena.Arena level_ast.Univ} {s self : scope_
     rcases hf with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> obtain ⟨ra, rb, rfl, hra, hrb⟩ := hr <;>
       exact push_binary_inline_meta hok hra hrb (by simp [RawTerm.looseBound])
         (fun k => by simp [RawTerm.Occurs]) (by simp [RawTerm.freeBound]) (fun h1 h2 => ⟨h1, h2⟩)
-        (fun h => by rcases h with h | h | h | h | h <;> cases h) (fun _ h => nomatch h) h
+        (fun h => by rcases h with h | h | h | h | h | h <;> cases h) (fun _ h => nomatch h) h
   obtain ⟨raw0, hraw0⟩ := rawOfNode_exists hcb hok.decodes
   obtain ⟨hk, -⟩ := hmeta raw0 hraw0
   exact ⟨hok.push_cell (hshape := hk.shape) (hend := hk.tailEnd hok.freeBounds.tailEnd) (hbl := hk.baseLen) hwf' hx' hlen' hi' hf' hcb hin hk.bounds hk.older
@@ -717,7 +721,7 @@ theorem intern_binary_loop0_ok {L : verified_arena.Arena level_ast.Univ} (s : sc
           | inr q =>
             obtain ⟨i, s4⟩ := q
             cases Result.ok_injective hs2
-            obtain ⟨rfl, -⟩ := binary_candidates_found s kind binder tw a b len hash tag ib ph nd _ hbk
+            obtain ⟨rfl, -⟩ := binary_candidates_found s kind binder tw a b len hash tag ib ph nd _ hwf.packed hbk
               _ _ hs3 i s4 rfl
             exact internOK_same hok _
       · cases Result.ok_injective hs2
@@ -789,7 +793,7 @@ theorem intern_binary_loop0_ok {L : verified_arena.Arena level_ast.Univ} (s : sc
         cases Result.ok_injective hc3
         cases Result.ok_injective h
         obtain ⟨hkc, hst⟩ := key.1 _ _ rfl
-        exact ⟨hkc, fun _ _ => hst.congr rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl⟩
+        exact ⟨hkc, fun _ _ => hst.congr rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl⟩
       | inr q =>
         cases Result.ok_injective hs4
         cases Result.ok_injective hc3
@@ -898,7 +902,7 @@ theorem intern_bound_loop0_hints (s : scope_backend.Storage) (i : U32) (hash : U
         | inr q =>
           obtain ⟨i1, s3⟩ := q
           cases Result.ok_injective hs1
-          obtain ⟨rfl, -⟩ := bound_candidates_found s i hash tag ph i _ _ _ hs2 i1 s3 rfl
+          obtain ⟨rfl, -⟩ := bound_candidates_found s i hash tag ph i _ hwf.packed _ _ hs2 i1 s3 rfl
           exact hc
     | inl _ =>
       simp only at h
@@ -918,10 +922,10 @@ theorem intern_bound_loop0_hints (s : scope_backend.Storage) (i : U32) (hash : U
           cases Result.ok_injective h
           obtain ⟨hwf1, hx1, ⟨old, hold, hsame⟩, hlen1, hval1⟩ :=
             commit_packed' (node := .Bound i) (S := { s with packed := a1 })
-              hwf hidx hroom ha1 (.same hwf.extra) (.same hwf.nats) (.same hwf.strs)
+              hwf hidx hroom ha1 (.same hwf.extra) (.same hwf.nats) (.same hwf.strs) (.same hwf.byte_arrays)
               ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩ ⟨hwf.wide_masks, .refl _, hwf.wideMasksBound⟩
               rfl ⟨_, rfl, NodeSame.refl _⟩
-          exact HintChainsOK.of_insert hc hwf1 hx1 (by omega) (by omega) rfl rfl
+          exact HintChainsOK.of_insert hc hwf hwf1 hx1 (by omega) (by omega) rfl rfl
             (fingerprint_packed_eq_node hwf1 hold hsame hfp) htag hth rfl
       · rcases ite_ok h with ⟨-, h⟩ | ⟨-, h⟩
         · obtain ⟨len, hlen, h⟩ := bind_eq_ok h
@@ -956,11 +960,11 @@ theorem intern_bound_loop0_hints (s : scope_backend.Storage) (i : U32) (hash : U
                 obtain ⟨hwst, -, hwl1⟩ := SideStep.push hwf.wide_masks (by omega) hwa
                 obtain ⟨hwf1, hx1, ⟨old, hold, hsame⟩, hlen1, hval1⟩ :=
                   commit_packed' (node := .Bound i) (S := { s with packed := a1, wide_masks := wa })
-                    hwf hidx hroom ha1 (.same hwf.extra) (.same hwf.nats) (.same hwf.strs)
+                    hwf hidx hroom ha1 (.same hwf.extra) (.same hwf.nats) (.same hwf.strs) (.same hwf.byte_arrays)
                     ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩
                     ⟨hwst.wf, hwst.ext, by change arenaLen wa < 2 ^ 31; omega⟩
                     rfl ⟨_, rfl, NodeSame.refl _⟩
-                exact HintChainsOK.of_insert hc hwf1 hx1 (by omega) (by omega) rfl rfl
+                exact HintChainsOK.of_insert hc hwf hwf1 hx1 (by omega) (by omega) rfl rfl
                   (fingerprint_packed_eq_node hwf1 hold hsame hfp) htag hth rfl
         · simp only [lift, bind_ok] at h
           rcases ite_ok h with ⟨-, h⟩ | ⟨-, h⟩
@@ -977,10 +981,10 @@ theorem intern_bound_loop0_hints (s : scope_backend.Storage) (i : U32) (hash : U
               cases Result.ok_injective h
               obtain ⟨hwf1, hx1, ⟨old, hold, hsame⟩, hlen1, hval1⟩ :=
                 commit_packed' (node := .Bound i) (S := { s with packed := a1 })
-                  hwf hidx hroom ha1 (.same hwf.extra) (.same hwf.nats) (.same hwf.strs)
+                  hwf hidx hroom ha1 (.same hwf.extra) (.same hwf.nats) (.same hwf.strs) (.same hwf.byte_arrays)
                   ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩ ⟨hwf.wide_masks, .refl _, hwf.wideMasksBound⟩
                   rfl ⟨_, rfl, NodeSame.refl _⟩
-              exact HintChainsOK.of_insert hc hwf1 hx1 (by omega) (by omega) rfl rfl
+              exact HintChainsOK.of_insert hc hwf hwf1 hx1 (by omega) (by omega) rfl rfl
                 (fingerprint_packed_eq_node hwf1 hold hsame hfp) htag hth rfl
           · obtain ⟨⟨o1, self⟩, hslow, h⟩ := bind_eq_ok h
             have hns := push_node_slow_spec hwf hslow
@@ -999,7 +1003,7 @@ theorem intern_bound_loop0_hints (s : scope_backend.Storage) (i : U32) (hash : U
               | none => cases (Prod.mk.inj (Result.ok_injective hslow)).1
               | some mt =>
                 obtain ⟨hwf1, hx1, ⟨old, hold, hsame⟩, hlen1, hval1, -⟩ := pack_and_push_spec hwf hslow
-                exact HintChainsOK.of_insert hc hwf1 hx1 (by omega) (by omega) hkh.1 hkh.2
+                exact HintChainsOK.of_insert hc hwf hwf1 hx1 (by omega) (by omega) hkh.1 hkh.2
                   (fingerprint_packed_eq_node hwf1 hold hsame hfp) htag hth rfl
   | some id =>
     simp only [lift, bind_ok] at h
@@ -1082,7 +1086,7 @@ theorem intern_binary_loop0_hints (s : scope_backend.Storage)
           | inr q =>
             obtain ⟨i, s4⟩ := q
             cases Result.ok_injective hs2
-            obtain ⟨rfl, -⟩ := binary_candidates_found s kind binder tw a b len hash tag ib ph nd _ hbk
+            obtain ⟨rfl, -⟩ := binary_candidates_found s kind binder tw a b len hash tag ib ph nd _ hwf.packed hbk
               _ _ hs3 i s4 rfl
             exact hc
       · cases Result.ok_injective hs2
@@ -1158,7 +1162,7 @@ theorem intern_binary_loop0_hints (s : scope_backend.Storage)
         cases Result.ok_injective hc3
         cases Result.ok_injective h
         obtain ⟨hwf1, hx1, hge1, hlt1, hkh1, ⟨old, hold, hsame⟩⟩ := key.1 _ _ rfl
-        exact HintChainsOK.of_insert hc hwf1 hx1 hge1 hlt1 hkh1.1 hkh1.2
+        exact HintChainsOK.of_insert hc hwf hwf1 hx1 hge1 hlt1 hkh1.1 hkh1.2
           (fingerprint_packed_eq_node hwf1 hold hsame hfp) htag hth rfl
       | inr q =>
         cases Result.ok_injective hs4

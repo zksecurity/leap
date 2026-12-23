@@ -1,6 +1,6 @@
 module
 
-public import LeapRefinement.EndStatement.Statement
+public import LeapRefinement.Statement.BuildPremises
 public import LeapRefinement.Host.Instructions
 public import LeapRefinement.Fixpoint
 
@@ -9,7 +9,7 @@ public import LeapRefinement.Fixpoint
 
 `Cache::decode_page` charges every page it decodes with its record's `decoded_bytes` (`storage/page_cache.rs`), and
 `pages_get_of_decode` (`Host/Transfer/PageCache.lean`) takes as a hypothesis that this charge returns. On every page
-of the thirteen imaged page records, the charge returns by `sizeOfTotal` and `sizeOfUsize`
+of the imaged page records, the charge returns by `sizeOfTotal` and `sizeOfUsize`
 (`ExtractionAndHostPremises`); `size_of_val` and `String::capacity` are proof devices. `BigUint::bits` returns on a
 number whose 64-bit digits hold a bit count that fits `u64`, `ElementFits`, which every decoded element satisfies:
 the decoders build each number from `bytes`, at most `u32::MAX` of them.
@@ -127,6 +127,14 @@ theorem arcString_total {b : Leap.Statement.BuildIdentity} (host : Leap.Statemen
   unfold alloc.sync.ArcString.Insts.Leap_kernelSnapshotPagesFootprint.indirect_bytes
   returns
 
+theorem arcBytes_total {b : Leap.Statement.BuildIdentity} (host : Leap.Statement.StdLibAndImagePremises b)
+    (x : alloc.sync.Arc (alloc.vec.Vec U8)) :
+    ∃ n, alloc.sync.ArcVecU8.Insts.Leap_kernelSnapshotPagesFootprint.indirect_bytes x = Result.ok n := by
+  have := arc_header_total host
+  have := host.sizeOfTotal (alloc.vec.Vec U8)
+  unfold alloc.sync.ArcVecU8.Insts.Leap_kernelSnapshotPagesFootprint.indirect_bytes
+  returns
+
 theorem arcBigUint_total {b : Leap.Statement.BuildIdentity} (host : Leap.Statement.StdLibAndImagePremises b)
     (x : alloc.sync.Arc num_bigint.biguint.BigUint) (fits : BitsFit (alloc.sync.Arc.deref x)) :
     ∃ n, alloc.sync.ArcBigUint.Insts.Leap_kernelSnapshotPagesFootprint.indirect_bytes x = Result.ok n := by
@@ -203,6 +211,7 @@ theorem decodedBytes_total {b : Leap.Statement.BuildIdentity} (host : Leap.State
   · exact decoded_bytes_total _ s fun x hx => arcBigUint_total host x (fits x hx)
   · exact decoded_bytes_total _ s fun x _ => arcStr_total host x
   · exact decoded_bytes_total _ s fun x hx => arcString_total host x
+  · exact decoded_bytes_total _ s fun x _ => arcBytes_total host x
   · exact decoded_bytes_total _ s fun x hx => nameKey_total host x (fits x hx)
   · exact decoded_bytes_total _ s fun x _ => default x
   · exact decoded_bytes_total _ s fun x _ => default x

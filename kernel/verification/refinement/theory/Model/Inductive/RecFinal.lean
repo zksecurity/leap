@@ -1500,8 +1500,8 @@ start_proof genRec_type_reads_parts (P : Pred) (b : BlockDecl) (syn : BlockSyn b
     {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
     (ctorNames : Fin syn.registry.length → List Name)
     (hctorRows : ∀ a, ∃ row ∈ P.rows, row.name = (syn.registry[a]).key.containerOcc ∧
-      ∃ np ni rec refl nst all res idx,
-        row.kind = .former np ni (ctorNames a) rec refl nst all res idx)
+      ∃ np ni rec nst all res idx imp isK hasProj hasEta large,
+        row.kind = .former np ni (ctorNames a) rec nst all res idx imp isK hasProj hasEta large)
     (j : Fin (memberCountT b syn.registry))
     (pm_type : GenTerm)
     (hrest :
@@ -1899,8 +1899,8 @@ theorem genRec_type_reads (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : B
     {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
     (ctorNames : Fin syn.registry.length → List Name)
     (hctorRows : ∀ a, ∃ row ∈ P.rows, row.name = (syn.registry[a]).key.containerOcc ∧
-      ∃ np ni rec refl nst all res idx,
-        row.kind = .former np ni (ctorNames a) rec refl nst all res idx)
+      ∃ np ni rec nst all res idx imp isK hasProj hasEta large,
+        row.kind = .former np ni (ctorNames a) rec nst all res idx imp isK hasProj hasEta large)
     (j : Fin (memberCountT b syn.registry))
     (pm_type : GenTerm)
     (hrest :
@@ -2887,8 +2887,8 @@ start_proof genRec_rule_reads_parts (P : Pred) (b : BlockDecl) (syn : BlockSyn b
     {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
     (ctorNames : Fin syn.registry.length → List Name)
     (hctorRows : ∀ a, ∃ row ∈ P.rows, row.name = (syn.registry[a]).key.containerOcc ∧
-      ∃ np ni rec refl nst all res idx,
-        row.kind = .former np ni (ctorNames a) rec refl nst all res idx)
+      ∃ np ni rec nst all res idx imp isK hasProj hasEta large,
+        row.kind = .former np ni (ctorNames a) rec nst all res idx imp isK hasProj hasEta large)
     (j : Fin (memberCountT b syn.registry))
     (c : Fin ((blockSig P b syn bev).allNctors (toSortIdx b.types.length syn.registry.length j)))
     (hc_lt : c.val < (syn.genSorts j).ctors.length)
@@ -3348,8 +3348,8 @@ theorem genRec_rule_reads (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : B
     {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
     (ctorNames : Fin syn.registry.length → List Name)
     (hctorRows : ∀ a, ∃ row ∈ P.rows, row.name = (syn.registry[a]).key.containerOcc ∧
-      ∃ np ni rec refl nst all res idx,
-        row.kind = .former np ni (ctorNames a) rec refl nst all res idx)
+      ∃ np ni rec nst all res idx imp isK hasProj hasEta large,
+        row.kind = .former np ni (ctorNames a) rec nst all res idx imp isK hasProj hasEta large)
     (j : Fin (memberCountT b syn.registry))
     (c : Fin ((blockSig P b syn bev).allNctors (toSortIdx b.types.length syn.registry.length j)))
     (hc_lt : c.val < (syn.genSorts j).ctors.length)
@@ -3449,7 +3449,7 @@ start_proof blockOf_recursor_rowReadsT_parts (P : Pred) (b : BlockDecl) (syn : B
   have hgen : GenRestoreOK P.rows b syn rs :=
     hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
   obtain ⟨ctorNames, hctorRows, hgenSorts, _, pkg, hrestPkg, htoMem, hinst⟩ := hgen
-  obtain ⟨hpkgLen, hpkgSpec⟩ := restoreViewsT_unify .legacy P b syn bev hlay ctorNames pkg hrestPkg
+  obtain ⟨hpkgLen, hpkgSpec⟩ := restoreViewsT_unify .checked P b syn bev hlay ctorNames pkg hrestPkg
   let blockLs := syn.universes.map ULevel.param
   let recLsU := syn.recUniverses.map ULevel.param
   let G := GenerateViewsT syn.genP syn.genSorts blockLs recLsU syn.recUniverses syn.elim syn.kFlag
@@ -3535,7 +3535,7 @@ resume_proof blockOf_recursor_rowReadsT_parts := by
       blockRoles_denote_recr P b syn bev hlay sSort ls hlen,
       hTermTy.instLevel lsFun⟩
   · intro _ _ h; cases h
-  · intro _ _ _ _ _ _ _ _ _ h; cases h
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ h; cases h
   · intro _ _ _ h; cases h
   rotate_left
   · intro _ _ _ h; cases h
@@ -3547,7 +3547,7 @@ resume_proof blockOf_recursor_rowReadsT_parts := by
 
 resume_proof blockOf_recursor_rowReadsT_parts := by
   obtain ⟨-, -, hnp, hni, hnm, hnmin, -, -⟩ :=
-    generated_table (conv := .legacy) (onlyProp := syn.onlyProp) syn.genP syn.genSorts
+    generated_table (conv := .checked) (onlyProp := syn.onlyProp) syn.genP syn.genSorts
       blockLs recLsU syn.recUniverses syn.elim syn.kFlag j
   change gm.nparams = _ at hnp
   change gm.nindices = _ at hni
@@ -3619,15 +3619,15 @@ resume_proof blockOf_recursor_rowReadsT_parts := by
     exact haux
 
 resume_proof blockOf_recursor_rowReadsT_parts := by
-  rename_i hkTrue
-  let I := blockOf P b syn bev
-  let E₁ := P.E.snoc (.inductive I)
   have hgmK : gm.k = syn.kFlag := by
     simp only [gm, G, GenerateViewsT, List.getElem_map, List.getElem_ofFn, Fin.eta]
-  have hsynK : syn.kFlag = true := by
-    have hk' : rm.k = true := hkTrue
-    rw [← hgmK, ← hpm_k]; simpa [← hrmEq] using hk'
-  obtain ⟨hmc1, hres0, j₀, c₀, hct1, hfieldsNil⟩ := hlay.2.2.2.2.2.2.1.mp hsynK
+  have hrmK : rm.k = syn.kFlag := by
+    rw [← hgmK, ← hpm_k]; exact congrArg GeneratedMemberT.k hrmEq.symm
+  refine ⟨hrmK, fun hkTrue => ?_⟩
+  let I := blockOf P b syn bev
+  let E₁ := P.E.snoc (.inductive I)
+  have hsynK : syn.kFlag = true := hrmK.symm.trans hkTrue
+  obtain ⟨hmc1, hres0, j₀, c₀, hct1, hfieldsNil⟩ := hlay.2.2.2.2.2.2.1.1 hsynK
   have hns1 : ι.nsorts = 1 := by
     have hpos := List.length_pos_of_ne_nil hlay.1
     dsimp [memberCountT] at hmc1; dsimp [ι, blockSig]; omega

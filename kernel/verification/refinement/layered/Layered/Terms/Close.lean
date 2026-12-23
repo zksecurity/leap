@@ -49,6 +49,7 @@ theorem RawTerm.close_of_freeBound_le {v : U32} :
   | .const _ _, _, _ => rfl
   | .natLit _, _, _ => rfl
   | .strLit _, _, _ => rfl
+  | .byteArrayLit _, _, _ => rfl
 
 private theorem free_cell_packed {s : scope_backend.Storage} {e : Nat} {var : U32}
     (h : termCell s e = some (.Free var)) :
@@ -81,7 +82,8 @@ theorem may_contain_false {s : scope_backend.Storage} {e target v : U32} (hok : 
   unfold scope_backend.Storage.Insts.Leap_kernelScope_storeStore.may_contain_atom at h
   simp only [lift, bind_ok] at h
   obtain ⟨o, ho, h⟩ := bind_eq_ok h
-  have hoEq := (arenaCell_of_try_get ho).symm
+  have hoEq : o = arenaCell s.packed (UScalar.cast .Usize target).val :=
+    Result.ok_injective (ho.symm.trans (hok.terms.store.packed.try_packed_uncached_eq _))
   rw [cast_usize_val, hpt] at hoEq
   subst hoEq
   obtain ⟨b, hb, h⟩ := bind_eq_ok h
@@ -89,7 +91,7 @@ theorem may_contain_false {s : scope_backend.Storage} {e target v : U32} (hok : 
   cases packedKind_self hb
   rw [ite_eq_left rfl] at h
   obtain ⟨pn, hpn, h⟩ := bind_eq_ok h
-  have hcn := arenaCell_of_index (a := s.packed) hpn
+  have hcn := hok.terms.store.packed.arenaCell_of_packed_uncached hpn
   rw [cast_usize_val] at hcn
   have hm := hok.terms.cells e pn raw hcn hraw
   rw [inline_free_eq, bind_ok] at h
@@ -136,10 +138,12 @@ theorem save_abstract_ok {s s' : scope_backend.Storage} {e target d r v : U32} {
   unfold scope_backend.Storage.Insts.Leap_kernelScope_storeStore.save_abstract at h
   obtain ⟨c, hc, h⟩ := bind_eq_ok h
   cases Result.ok_injective h
-  refine ⟨⟨hok.terms.congr rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl,
+  have hterms' : TermStoreOK L { s with abstract_cache := c } :=
+    hok.terms.congr rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+  refine ⟨⟨hterms',
     ⟨hok.freeNames.sound, hok.freeNames.complete⟩, ?_, hok.substs, hok.blocks, hok.values,
-    hok.hints.of_arenas_extend ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _⟩ le_rfl rfl rfl⟩, rfl,
-    ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _⟩⟩
+    hok.hints.of_arenas_extend hok.terms.store hterms'.store ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _, .refl _⟩ le_rfl rfl rfl⟩, rfl,
+    ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _, .refl _⟩⟩
   intro e' t' d' r' hh
   rcases cache_insert_has hc hh with ⟨rfl, rfl, rfl, rfl⟩ | hold
   · exact ⟨v, raw, ht, he, hr⟩
@@ -158,7 +162,7 @@ theorem storage_node_none {s s' : scope_backend.Storage} {node : expr_ast.Node} 
 
 /-- The packed kinds `Store::shape` reports as rigid. -/
 def LeafKind (k : scope_backend.PackedKind) : Prop :=
-  k = .Free ∨ k = .«Sort» ∨ k = .Const ∨ k = .Nat ∨ k = .Str
+  k = .Free ∨ k = .«Sort» ∨ k = .Const ∨ k = .Nat ∨ k = .Str ∨ k = .ByteArray
 
 /-- What `Store::shape` reports about the cell of `e`. -/
 def ShapeAt (s : scope_backend.Storage) (e : U32) : scope_store.Shape → Prop
@@ -171,6 +175,7 @@ def ShapeAt (s : scope_backend.Storage) (e : U32) : scope_store.Shape → Prop
 
 /-- `Store::shape` reads the packed cell of `e`. -/
 theorem shape_at {s : scope_backend.Storage} {e : U32} {sh : scope_store.Shape}
+    (hpwf : ArenaWF s.packed) (hewf : ArenaWF s.extra)
     (h : scope_backend.Storage.Insts.Leap_kernelScope_storeStore.shape s e = ok sh) :
     (∃ p, arenaCell s.packed e.val = some p) ∧ ShapeAt s e sh := by
   unfold scope_backend.Storage.Insts.Leap_kernelScope_storeStore.shape
@@ -178,7 +183,7 @@ theorem shape_at {s : scope_backend.Storage} {e : U32} {sh : scope_store.Shape}
   simp only [lift, bind_ok] at h
   obtain ⟨p, hp, h⟩ := bind_eq_ok h
   have hcell : arenaCell s.packed e.val = some p := by
-    have := arenaCell_of_index (α := scope_backend.PackedNode) hp
+    have := hpwf.arenaCell_of_packed_uncached hp
     rwa [cast_usize_val] at this
   refine ⟨⟨p, hcell⟩, ?_⟩
   cases hk : p.kind <;> simp only [hk, bind_ok] at h
@@ -186,7 +191,7 @@ theorem shape_at {s : scope_backend.Storage} {e : U32} {sh : scope_store.Shape}
     cases Result.ok_injective h
     simp only [ShapeAt, termCell_eq, hcell, Option.bind_some, packedTerm, hk, ↓reduceIte,
       Bool.false_eq_true]
-  case Free | «Sort» | Const | Nat | Str =>
+  case Free | «Sort» | Const | Nat | Str | ByteArray =>
     cases Result.ok_injective h
     exact ⟨rfl, p, hcell, by simp [LeafKind, hk]⟩
   case Let | Proj =>
@@ -199,7 +204,7 @@ theorem shape_at {s : scope_backend.Storage} {e : U32} {sh : scope_store.Shape}
     unfold scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
       at harr
     simp only [lift, bind_ok] at harr
-    have hx := arenaCell_of_index (a := s.extra) harr
+    have hx := hewf.arenaCell_of_extra_uncached harr
     rw [cast_usize_val] at hx
     have hv' := array_index_usize_getElem? hv
     have hw' := array_index_usize_getElem? hw
@@ -220,7 +225,7 @@ theorem rigid_close {s : scope_backend.Storage} {e v : U32} {p : scope_backend.P
   cases n <;> simp only [RawOfNode] at hr
   all_goals first
     | (exfalso
-       rcases hk with hk | hk | hk | hk | hk <;> simp [packedTerm, hk, Option.bind_eq_some_iff] at hn'
+       rcases hk with hk | hk | hk | hk | hk | hk <;> simp [packedTerm, hk, Option.bind_eq_some_iff] at hn'
        done)
     | (subst hr; rfl)
     | (rename_i w
@@ -269,7 +274,7 @@ theorem close_atom_ok (target v : U32) :
         cases hr; exact cached_abstract_some hok ht ho raw hraw⟩
     | none =>
       obtain ⟨sh, hsh, h⟩ := bind_eq_ok h
-      obtain ⟨⟨pe, hpe⟩, hn⟩ := shape_at hsh
+      obtain ⟨⟨pe, hpe⟩, hn⟩ := shape_at hok.terms.store.packed hok.terms.store.extra hsh
       obtain ⟨sm, hsm, h⟩ := bind_eq_ok h
       -- What the rebuild step establishes.
       have key : CloseStep L v depth store e sm := by

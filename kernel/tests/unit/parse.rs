@@ -774,6 +774,7 @@ mod tests {
         let batch = [("before", true), ("wrong", false), ("after", true)];
         let fresh = identity_batch(&mut input_with(2), &batch).unwrap_err().to_string();
         let panic = identity_batch(&mut input_with(2), &[("first", true), (PANIC_PROBE, true)]).unwrap_err();
+        assert!(matches!(panic, crate::error::Error::Internal(_)) && panic.exit_code() == 3, "{panic:?}");
         assert!(panic.to_string().contains("worker panic"), "{panic}");
         assert_eq!(identity_batch(&mut input_with(2), &batch).unwrap_err().to_string(), fresh);
         identity_batch(&mut input_with(2), &[("before", true), ("after", true)]).unwrap();
@@ -957,8 +958,9 @@ mod tests {
         let mut input = input_with(1);
         queue_identities(&mut input, &["first", "second"]);
         let err = settle_synthetic(&mut input, Some((Ok(()), Store::default(), false, false, vec![(0, 1)])))
-            .unwrap_err()
-            .to_string();
+            .unwrap_err();
+        assert!(matches!(err, crate::error::Error::Internal(_)) && err.exit_code() == 3, "{err:?}");
+        let err = err.to_string();
         assert!(err.contains("coverage mismatch"), "{err}");
         assert!(!input.t.leased() && !input.env.held());
         assert!(input.flush().is_err());
@@ -969,7 +971,9 @@ mod tests {
     fn a_dead_worker_fails_its_batch() {
         let mut input = input_with(1);
         queue_identities(&mut input, &["first", "second"]);
-        let error = settle_synthetic(&mut input, None).unwrap_err().to_string();
+        let err = settle_synthetic(&mut input, None).unwrap_err();
+        assert!(matches!(err, crate::error::Error::Internal(_)) && err.exit_code() == 3, "{err:?}");
+        let error = err.to_string();
         assert!(error.contains("worker panic"), "{error}");
         assert!(!input.t.leased() && !input.env.held());
     }
@@ -996,7 +1000,9 @@ mod tests {
                 signature: Signature { name, params: vec![], ty }, value, hints: Hints::Abbrev, safety: Safety::Safe,
             }).unwrap();
         }
-        let error = input.flush().unwrap_err().to_string();
+        let err = input.flush().unwrap_err();
+        assert!(matches!(err, crate::error::Error::Internal(_)) && err.exit_code() == 3, "{err:?}");
+        let error = err.to_string();
         assert!(error.contains("worker panic"), "{error}");
         assert!(input.flush().is_err());
     }
@@ -1163,8 +1169,8 @@ mod tests {
         }
     }
 
-    /// A batch whose first or second checking thread cannot start fails with that error and leaves nothing pending:
-    /// a rollback to the checkpoint before it succeeds, and so does a checkpoint after the rollback.
+    /// A batch whose first or second checking thread cannot start fails with an internal error (status 3)
+    /// and leaves nothing pending: a rollback to the checkpoint before it succeeds, and so does a checkpoint after.
     #[test]
     fn a_failed_dispatch_leaves_the_input_to_roll_back() {
         for starts in [0, 1] {
@@ -1172,13 +1178,89 @@ mod tests {
             let checkpoint = input.checkpoint().unwrap();
             declare_identities(&mut input, &format!("rb{starts}_"), 8);
             checkers::tests::plan_starts(starts);
-            let error = input.flush().unwrap_err().to_string();
+            let err = input.flush().unwrap_err();
             checkers::tests::end_plan();
-            assert!(error.contains("refused by the test"), "{error}");
+            assert!(matches!(err, crate::error::Error::Internal(_)), "{err:?}");
+            assert_eq!(err.exit_code(), 3);
+            assert_eq!(crate::verified_driver::status(Some(&err)), 3);
+            let error = err.to_string();
+            assert!(error.contains("cannot create checker thread:") && error.contains("refused by the test"), "{error}");
             assert!(!input.t.leased() && !input.env.held());
             input.rollback(checkpoint).unwrap();
             input.checkpoint().unwrap();
         }
+    }
+
+    /// Through `read_and_check`, a failed inner checker thread start produces CLI exit status 3, not a rejection.
+    #[test]
+    fn a_failed_inner_thread_start_exits_with_status_3_through_read_and_check() {
+        let stream = concat!(
+            r#"{"meta":{"format":{"version":"3.2.0"}}}"#, "\n",
+            r#"{"in":1,"str":{"pre":0,"str":"A"}}"#, "\n",
+            r#"{"in":2,"str":{"pre":0,"str":"d1"}}"#, "\n",
+            r#"{"in":3,"str":{"pre":0,"str":"d2"}}"#, "\n",
+            r#"{"ie":0,"sort":0}"#, "\n",
+            r#"{"ie":1,"const":{"name":1,"us":[]}}"#, "\n",
+            r#"{"ie":2,"bvar":0}"#, "\n",
+            r#"{"ie":3,"forallE":{"name":1,"type":1,"body":1,"binderInfo":"default"}}"#, "\n",
+            r#"{"ie":4,"lam":{"name":1,"type":1,"body":2,"binderInfo":"default"}}"#, "\n",
+            r#"{"axiom":{"name":1,"levelParams":[],"type":0,"isUnsafe":false}}"#, "\n",
+            r#"{"def":{"name":2,"levelParams":[],"type":3,"value":4,"hints":{"regular":1},"safety":"safe","all":[2]}}"#, "\n",
+            r#"{"def":{"name":3,"levelParams":[],"type":3,"value":4,"hints":{"regular":1},"safety":"safe","all":[3]}}"#, "\n",
+        );
+        for starts in [0, 1] {
+            let input = Input::new(std::num::NonZeroUsize::new(2).unwrap());
+            checkers::tests::plan_starts(starts);
+            let (r, _) = input.read_and_check(stream.as_bytes(), None);
+            checkers::tests::end_plan();
+            let err = r.unwrap_err();
+            assert!(matches!(err, crate::error::Error::Internal(_)), "starts={starts}: {err:?}");
+            assert_eq!(crate::verified_driver::status(Some(&err)), 3);
+            let message = err.to_string();
+            assert!(message.contains("cannot create checker thread:") && message.contains("refused by the test"), "{message}");
+        }
+    }
+
+    /// A genuine I/O failure or reader panic while reading the NDJSON stream returns `Error::Internal` (status 3).
+    #[test]
+    fn a_failing_or_panicking_reader_exits_with_status_3() {
+        struct FailingRead;
+        impl std::io::Read for FailingRead {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("injected read failure"))
+            }
+        }
+        let input = Input::new(std::num::NonZeroUsize::MIN);
+        let (r, _) = std::thread::scope(|scope| {
+            let (source, producer) = crate::prefetch::channel();
+            let reader = scope.spawn(move || producer.run(FailingRead));
+            let result = input.read_and_check(source, None);
+            reader.join().unwrap();
+            result
+        });
+        let err = r.unwrap_err();
+        assert!(matches!(err, crate::error::Error::Internal(_)) && err.exit_code() == 3, "{err:?}");
+        assert_eq!(crate::verified_driver::status(Some(&err)), 3);
+        assert!(err.to_string().contains("injected read failure"), "{err}");
+
+        struct PanickingRead;
+        impl std::io::Read for PanickingRead {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                panic!("injected reader panic");
+            }
+        }
+        let input = Input::new(std::num::NonZeroUsize::MIN);
+        let (r, _) = std::thread::scope(|scope| {
+            let (source, producer) = crate::prefetch::channel();
+            let reader = scope.spawn(move || producer.run(PanickingRead));
+            let result = input.read_and_check(source, None);
+            reader.join().unwrap_err();
+            result
+        });
+        let err = r.unwrap_err();
+        assert!(matches!(err, crate::error::Error::Internal(_)) && err.exit_code() == 3, "{err:?}");
+        assert_eq!(crate::verified_driver::status(Some(&err)), 3);
+        assert!(err.to_string().contains("input reader panicked"), "{err}");
     }
 
     /// An input whose batch could not be dispatched drops without settling anything.
@@ -1289,7 +1371,9 @@ mod tests {
         let mut input = input_with(1);
         let checkpoint = input.checkpoint().unwrap();
         queue_identities(&mut input, &["dw_first", "dw_second"]);
-        let error = settle_synthetic(&mut input, None).unwrap_err().to_string();
+        let err = settle_synthetic(&mut input, None).unwrap_err();
+        assert!(matches!(err, crate::error::Error::Internal(_)) && err.exit_code() == 3, "{err:?}");
+        let error = err.to_string();
         assert!(error.contains("worker panic"), "{error}");
         input.rollback(checkpoint).unwrap();
         input.checkpoint().unwrap();
@@ -1333,7 +1417,7 @@ mod tests {
         let (failure_of, _, _, panicked, _) = settle_worker_outcome(failure("worker panic", true));
         assert!(failure_of.is_some_and(|(at, _)| at == 3) && panicked);
         let (failure_of, store, _, panicked, _) = settle_worker_outcome(None);
-        assert!(failure_of.is_some_and(|(at, _)| at == 0) && panicked && store.is_none());
+        assert!(failure_of.is_some_and(|(at, e)| at == 0 && matches!(e, crate::error::Error::Internal(_)) && e.exit_code() == 3) && panicked && store.is_none());
     }
 
     /// A panic is reported, and suppresses the retry, also when another worker's ordinary error has the smaller index:
@@ -1370,7 +1454,9 @@ mod tests {
             declare(&mut input, &format!("ok{i}"), arrow, identity);
             i += 1;
         }
-        let error = input.flush().unwrap_err().to_string();
+        let err = input.flush().unwrap_err();
+        assert!(matches!(err, crate::error::Error::Internal(_)) && err.exit_code() == 3, "{err:?}");
+        let error = err.to_string();
         assert!(error.contains("worker panic"), "{error}");
     }
 
@@ -2121,8 +2207,10 @@ mod tests {
     #[test]
     fn consumer_error_precedes_read_error_and_releases_prefetch() {
         let err = fail_after_block(META);
+        assert!(matches!(err, crate::error::Error::Internal(_)));
         assert!(err.to_string().contains("late read failure"));
         let err = fail_after_block(b"invalid\n");
+        assert!(matches!(err, crate::error::Error::Invalid(_)));
         assert!(err.to_string().contains("line 1"));
         std::thread::scope(|scope| {
             let (source, producer) = crate::prefetch::channel();
@@ -2826,5 +2914,104 @@ mod redeclaration_tests {
         ] {
             assert_eq!(ns_key(input), expected, "input={input:?}");
         }
+    }
+
+    /// A post-check store carrying large `BigUint` numerals exceeds scaled `CheckingBudget` thresholds
+    /// via `Store::size()`/`Store::live_size()` and is released immediately instead of being kept across
+    /// subsequent small declarations.
+    #[test]
+    fn check_one_releases_big_numeral_store_before_next_tiny_declaration() {
+        let mut t = Terms::new();
+        let mut env = Environment::new();
+        let nat = env.str_name(0, "Nat");
+        let p_name = env.str_name(0, "P");
+        let mk_name = env.str_name(0, "mkP");
+        let prop = t.node(Node::Sort(0));
+        let l1 = t.succ(0);
+        let type0 = t.node(Node::Sort(l1));
+        let nat_c = t.constant(nat, &[]);
+        let b0 = t.node(Node::Bound(0));
+        let nat_to_prop = t.node(Node::Pi(nat_c, prop));
+        let p_c = t.constant(p_name, &[]);
+        let p_b0 = t.node(Node::App(p_c, b0));
+        let mk_ty = t.node(Node::Pi(nat_c, p_b0));
+        for (name, ty) in [(nat, type0), (p_name, nat_to_prop), (mk_name, mk_ty)] {
+            env.insert(Decl {
+                name,
+                params: vec![],
+                ty,
+                kind: Kind::Axiom,
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            })
+            .unwrap();
+        }
+        let big_name = env.str_name(0, "big_lit");
+        let tiny_name = env.str_name(0, "tiny_prop");
+        // Build a check whose def-eq evaluates a 512 KiB numeral literal (`P ((fun x => x) big) == P big`),
+        // interning the numeral in `Store::nats` while leaving table memory tiny (< 32 KiB).
+        let big_nat = t.node(Node::Nat(std::sync::Arc::new(
+            num_bigint::BigUint::from(1u32) << (512 * 1024 * 8),
+        )));
+        let id_nat = t.node(Node::Lam(nat_c, b0));
+        let redex_nat = t.node(Node::App(id_nat, big_nat));
+        let mk_c = t.constant(mk_name, &[]);
+        let big_ty = t.node(Node::App(p_c, big_nat));
+        let big_val = t.node(Node::App(mk_c, redex_nat));
+        let big_decl = std::sync::Arc::new(Decl {
+            name: big_name,
+            params: vec![],
+            ty: big_ty,
+            kind: Kind::Definition { value: big_val, hints: Hints::Regular(1) },
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        });
+        let tiny_decl = std::sync::Arc::new(Decl {
+            name: tiny_name,
+            params: vec![],
+            ty: type0,
+            kind: Kind::Definition { value: prop, hints: Hints::Regular(1) },
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        });
+        t.freeze();
+        let (fork, lease) = t.fork_leased();
+        let base = fork.checkpoint();
+        let mut names: crate::synthetic::Resolutions = [None; crate::synthetic::SPELLINGS.len()];
+        let nat_slot = crate::synthetic::SPELLINGS.iter().position(|&s| s == "Nat").unwrap();
+        names[nat_slot] = Some(nat);
+        let ctx = std::sync::Arc::new(crate::synthetic::Context::new(1, names, None));
+        let big_job = Job {
+            decl: big_decl,
+            value: Some(big_val),
+            theorem: false,
+            context: std::sync::Arc::clone(&ctx),
+            limits: crate::limits::Limits::none(),
+        };
+        let tiny_job = Job {
+            decl: tiny_decl,
+            value: Some(prop),
+            theorem: false,
+            context: ctx,
+            limits: crate::limits::Limits::none(),
+        };
+
+        // Scaled budget (base 64 KiB, max 128 KiB): 512 KiB numeral > 3 * 128 KiB triggers `Release`.
+        let mut budget = CheckingBudget::new(64 << 10, 128 << 10);
+        let (fork, store, r1) = check_one(fork, &env, Store::default(), &big_job, base, &mut budget);
+        assert!(r1.is_ok(), "big numeral check failed: {r1:?}");
+        assert!(budget.large_release, "expected StoreAction::Release after 512 KiB numeral check");
+        assert_eq!(store.live_size(), Store::default().live_size());
+        assert_eq!(store.expected_nats_bytes(), 0);
+
+        // Following tiny declaration runs cleanly on the released store without retaining big numerals.
+        let (fork, store2, r2) = check_one(fork, &env, store, &tiny_job, base, &mut budget);
+        assert!(r2.is_ok(), "tiny declaration check failed: {r2:?}");
+        assert_eq!(store2.expected_nats_bytes(), 0);
+        drop(fork);
+        t.retire(lease);
     }
 }

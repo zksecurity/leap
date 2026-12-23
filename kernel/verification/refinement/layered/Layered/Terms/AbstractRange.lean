@@ -60,6 +60,7 @@ theorem RawTerm.absRange_of_freeBound_le {lo hi : Nat} :
   | .const _ _, _, _ => rfl
   | .natLit _, _, _ => rfl
   | .strLit _, _, _ => rfl
+  | .byteArrayLit _, _, _ => rfl
 
 theorem RawTerm.absRange_empty (lo : Nat) : ∀ (t : RawTerm) (d : Nat), t.absRange lo lo d = t
   | .free w, _ => by
@@ -79,6 +80,7 @@ theorem RawTerm.absRange_empty (lo : Nat) : ∀ (t : RawTerm) (d : Nat), t.absRa
   | .const _ _, _ => rfl
   | .natLit _, _ => rfl
   | .strLit _, _ => rfl
+  | .byteArrayLit _, _ => rfl
 
 /-- Closing the variable `m` just above a range `[lo, m)` and then abstracting the range one binder
 deeper is abstracting `[lo, m + 1)`. -/
@@ -116,6 +118,7 @@ theorem RawTerm.absRange_close {lo m : Nat} {x : U32} (hx : x.val = m) (hlo : lo
   | .const _ _, _ => rfl
   | .natLit _, _ => rfl
   | .strLit _, _ => rfl
+  | .byteArrayLit _, _ => rfl
 
 theorem node_clone (n : expr_ast.Node) : expr_ast.Node.Insts.CoreCloneClone.clone n = ok n := by
   cases n with
@@ -218,6 +221,7 @@ private theorem RawNamesIn.absRange {N : Nat} (lo hi : Nat) :
   | .proj _ _ _, d, h => ⟨h.1, RawNamesIn.absRange lo hi d h.2⟩
   | .natLit _, _, _ => trivial
   | .strLit _, _, _ => trivial
+  | .byteArrayLit _, _, _ => trivial
 
 private theorem range_finish {lo hi : U32} {t0 t t' : term.Terms} {cache cache' : RangeMap}
     {e d r : U32} {old : Option U32} {node : expr_ast.Node} {raw0 : RawTerm}
@@ -246,6 +250,7 @@ private theorem range_finish {lo hi : U32} {t0 t t' : term.Terms} {cache cache' 
 /-- `Storage::view_node` on a free-variable cell names its variable; on any other leaf the cell's
 term has no free variables. -/
 private theorem view_node_leaf {sc : scope_backend.Storage} {e : U32} {nv : scope_backend.NodeView}
+    (hpwf : ArenaWF sc.packed)
     (h : scope_backend.Storage.view_node sc e = ok nv) :
     match nv with
     | .Free i => termCell sc e.val = some (.Free i)
@@ -256,7 +261,7 @@ private theorem view_node_leaf {sc : scope_backend.Storage} {e : U32} {nv : scop
   simp only [lift, bind_ok] at h
   obtain ⟨p, hp, h⟩ := bind_eq_ok h
   have hcell : arenaCell sc.packed e.val = some p := by
-    have := arenaCell_of_index (α := scope_backend.PackedNode) hp
+    have := hpwf.arenaCell_of_packed_uncached hp
     rwa [cast_usize_val] at this
   cases hk : p.kind <;> simp only [hk] at h
   case App | Lam | Pi => cases Result.ok_injective h; trivial
@@ -330,8 +335,8 @@ theorem abstract_range_go_ok (p : U32 × U32) :
       have hdec : ∀ {x : expr_ast.Node}, termCell t.scope e.val = some x →
           ∃ raw0, RawTermDenotes (termCell t.scope) e raw0 := fun hx =>
         hok.terms.decodes e (termCell_some_lt hok.terms.store.packed hx)
-      have hleaf := view_node_leaf hnv
-      have hspec := view_node_spec hnv
+      have hleaf := view_node_leaf hok.terms.store.packed hnv
+      have hspec := view_node_spec hok.terms.store.packed hok.terms.store.extra hnv
       cases nv with
       | Free i2 =>
         have hcell : termCell t.scope e.val = some (.Free i2) := hleaf

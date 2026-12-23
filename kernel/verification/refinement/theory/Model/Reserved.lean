@@ -58,7 +58,7 @@ def expectedType (n : Name) (ps : List Name) : Term :=
               (.pi (.app (.app (.bound 2) (.bound 1)) (.bound 0))
                 (.app
                   (.app
-                    (.app (.const `Eq ([.param u]))
+                    (.app (.const `Eq ([.max (.succ .zero) (.param u)]))
                       (.app (.app (.const `Quot ([.param u])) (.bound 4)) (.bound 3)))
                     (.app (.app (.app (.const `Quot.mk ([.param u])) (.bound 4)) (.bound 3)) (.bound 2)))
                   (.app (.app (.app (.const `Quot.mk ([.param u])) (.bound 4)) (.bound 3)) (.bound 1)))))))
@@ -89,11 +89,11 @@ def ReservedOK (rows : List Row) (r : Row) : Prop :=
     r.unsafeFlag = false ∧ r.partialFlag = false ∧ ∃ qk fam eqName, r.kind = .quotient qk fam eqName
   else if r.name = `False then
     r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = 0 ∧
-    (∃ rec refl res idx, r.kind = .former 0 0 List.nil rec refl 0 ([`False]) res idx) ∧
+    (∃ rec res idx imp isK hasProj hasEta large, r.kind = .former 0 0 List.nil rec 0 ([`False]) res idx imp isK hasProj hasEta large) ∧
     r.type = expectedType `False r.params
   else if r.name = `True then
     r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = 0 ∧
-    (∃ rec refl res idx, r.kind = .former 0 0 ([`True.intro]) rec refl 0 ([`True]) res idx) ∧
+    (∃ rec res idx imp isK hasProj hasEta large, r.kind = .former 0 0 ([`True.intro]) rec 0 ([`True]) res idx imp isK hasProj hasEta large) ∧
     r.type = expectedType `True r.params
   else if r.name = `True.intro then
     r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = 0 ∧
@@ -101,7 +101,7 @@ def ReservedOK (rows : List Row) (r : Row) : Prop :=
     r.type = expectedType `True.intro r.params
   else if r.name = `Eq then
     r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = 1 ∧
-    (∃ rec refl res idx, r.kind = .former 2 1 ([`Eq.refl]) rec refl 0 ([`Eq]) res idx) ∧
+    (∃ rec res idx imp isK hasProj hasEta large, r.kind = .former 2 1 ([`Eq.refl]) rec 0 ([`Eq]) res idx imp isK hasProj hasEta large) ∧
     r.type = expectedType `Eq r.params
   else if r.name = `Eq.refl then
     r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = 1 ∧
@@ -109,7 +109,7 @@ def ReservedOK (rows : List Row) (r : Row) : Prop :=
     r.type = expectedType `Eq.refl r.params
   else if r.name = `Nat then
     r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = 0 ∧
-    (∃ rec refl res idx, r.kind = .former 0 0 ([`Nat.zero, `Nat.succ]) rec refl 0 ([`Nat]) res idx) ∧
+    (∃ rec res idx imp isK hasProj hasEta large, r.kind = .former 0 0 ([`Nat.zero, `Nat.succ]) rec 0 ([`Nat]) res idx imp isK hasProj hasEta large) ∧
     r.type = expectedType `Nat r.params
   else if r.name = `Nat.zero then
     r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = 0 ∧
@@ -121,7 +121,7 @@ def ReservedOK (rows : List Row) (r : Row) : Prop :=
     r.type = expectedType `Nat.succ r.params
   else if r.name = `Bool then
     r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = 0 ∧
-    (∃ rec refl res idx, r.kind = .former 0 0 ([`Bool.false, `Bool.true]) rec refl 0 ([`Bool]) res idx) ∧
+    (∃ rec res idx imp isK hasProj hasEta large, r.kind = .former 0 0 ([`Bool.false, `Bool.true]) rec 0 ([`Bool]) res idx imp isK hasProj hasEta large) ∧
     r.type = expectedType `Bool r.params
   else if r.name = `Bool.false then
     r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = 0 ∧
@@ -133,7 +133,7 @@ def ReservedOK (rows : List Row) (r : Row) : Prop :=
     r.type = expectedType `Bool.true r.params
   else if r.name = `Nonempty then
     r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = 1 ∧
-    (∃ rec refl res idx, r.kind = .former 1 0 ([`Nonempty.intro]) rec refl 0 ([`Nonempty]) res idx) ∧
+    (∃ rec res idx imp isK hasProj hasEta large, r.kind = .former 1 0 ([`Nonempty.intro]) rec 0 ([`Nonempty]) res idx imp isK hasProj hasEta large) ∧
     r.type = expectedType `Nonempty r.params
   else if r.name = `Nonempty.intro then
     r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = 1 ∧
@@ -141,7 +141,7 @@ def ReservedOK (rows : List Row) (r : Row) : Prop :=
     r.type = expectedType `Nonempty.intro r.params
   else if r.name = `Iff then
     r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = 0 ∧
-    (∃ rec refl res idx, r.kind = .former 2 0 ([`Iff.intro]) rec refl 0 ([`Iff]) res idx) ∧
+    (∃ rec res idx imp isK hasProj hasEta large, r.kind = .former 2 0 ([`Iff.intro]) rec 0 ([`Iff]) res idx imp isK hasProj hasEta large) ∧
     r.type = expectedType `Iff r.params
   else if r.name = `Iff.intro then
     r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = 0 ∧

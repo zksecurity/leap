@@ -106,10 +106,12 @@ def RowMatchesEnv {ζ : Sigs} (E : Env ζ) (ρ : Roles E) (row : Row)
           TypedReads E ρ row.params .nil val v A ∧ (E[.nil] ⊢ h ≡ v : A)
     | .opaque =>
         ∃ η, rc = .const .opaque row.params.length η
-    | .former np ni ctors _ _ nst all _ _ =>
-        ∃ (ι : IndSig) (η : Head ζ (.inductive ι)) (s : Fin ι.nsorts),
-          rc = .ind η s ∧ row.params.length = ι.nlevels ∧
+    | .former np ni ctors _ nst all _ _ imp isK hasProj hasEta large =>
+        ∃ (ι : IndSig) (η : Head ζ (.inductive ι)) (s : Fin ι.nsorts) (d : IndBlockDecor E η),
+          rc = .ind η s ∧ ρ.indDecor η = some d ∧ row.params.length = ι.nlevels ∧
           np = ι.nparams ∧ ni = ι.nindices s ∧ nst = ι.nnested ∧
+          imp = d.isImpredicative ∧ isK = d.isK ∧
+          hasProj = d.hasProjections s ∧ hasEta = d.hasEta s ∧ large = !d.onlyProp ∧
           ∃ hc : ctors.length = ι.nctors s,
             (∀ c : Fin ctors.length, ρ.coord ctors[c] = some (.ctor η s (c.cast hc))) ∧
           ∃ ha : all.length = ι.nsorts,
@@ -118,10 +120,15 @@ def RowMatchesEnv {ζ : Sigs} (E : Env ζ) (ρ : Roles E) (row : Row)
         ∃ (ι : IndSig) (η : Head ζ (.inductive ι)) (s : Fin ι.nsorts) (c : Fin (ι.nctors s)),
           rc = .ctor η s c ∧ ρ.coord ind = some (.ind η s) ∧
           row.params.length = ι.nlevels ∧ np = ι.nparams ∧ nf = ι.allCtorArity (.inl s) c
-    | .recursor np ni nMot nMin rules _ _ =>
+    | .recursor np ni nMot nMin rules k _ =>
         ∃ (ι : IndSig) (η : Head ζ (.inductive ι)) (idx : ι.SortIdx) (decor : IndBlockDecor E η)
           (hps : row.params.length = if decor.onlyProp then ι.nlevels else ι.nlevels + 1),
           rc = .recr η idx ∧ ρ.indDecor η = some decor ∧
+          RecursorConvention.checked.KMatches decor.isK k
+            ((∀ ν, (E.get η).block.level.eval ν = 0) ∧
+              ι.nsorts = 1 ∧ ι.nnested = 0 ∧
+              ∃ (h0 : 0 < ι.nsorts), ι.nctors ⟨0, h0⟩ = 1 ∧
+                ∃ (hc0 : 0 < ι.nctors ⟨0, h0⟩), ι.allCtorArity (.inl ⟨0, h0⟩) ⟨0, hc0⟩ = 0) ∧
           np = ι.nparams ∧ ni = ι.allNindices idx ∧
           nMot = ι.nsorts + ι.nnested ∧
           nMin = Fin.sum ι.nctors + Fin.sum ι.auxNctors ∧
@@ -134,25 +141,26 @@ def RowMatchesEnv {ζ : Sigs} (E : Env ζ) (ρ : Roles E) (row : Row)
             if hop : decor.onlyProp then .zero
             else .param ⟨0, by simp [hop] at hps; omega⟩
           (E[.nil] ⊢ A ≡ (recrHeadSpecWithPerm E η idx ls l decor).type : .sort u) ∧
-          ∃ hr : rules.length = ι.allNctors idx,
-            ∀ c : Fin rules.length,
-              let rule := rules[c]
-              let c' : Fin (ι.allNctors idx) := c.cast hr
-              rule.nfields = ι.allCtorArity idx c' ∧
-              (match hidx : idx with
-               | .inl s => ρ.coord rule.ctor = some (.ctor η s (c'.cast (by rw [hidx])))
-               | .inr a =>
-                   let aux := (E.get η).block.auxSorts a
-                   ρ.coord rule.ctor = some (.ctor aux.head aux.sort
-                     ((c'.cast (by rw [hidx])).cast aux.nctors_eq.symm))) ∧
-              RecursorRuleRhs ρ η decor row.params idx c' rule.rhs ∧
-              ∃ rhsExpr,
-                TypedReads E ρ row.params .nil rule.rhs rhsExpr
-                  (publicRuleRedexPiType E η ls l decor idx c') ∧
-                (E[publicRuleRedexCtx E η ls l decor idx c'] ⊢
-                  rhsExpr.wkClosed.apps (fun v => .var v) ≡
-                    publicRuleSaturatedRedex E η ls l decor idx c' :
-                  publicRuleRedexRet E η ls decor idx c')
+          RecursorConvention.checked.Table decor.onlyProp rules
+            (∃ hr : rules.length = ι.allNctors idx,
+              ∀ c : Fin rules.length,
+                let rule := rules[c]
+                let c' : Fin (ι.allNctors idx) := c.cast hr
+                rule.nfields = ι.allCtorArity idx c' ∧
+                (match hidx : idx with
+                 | .inl s => ρ.coord rule.ctor = some (.ctor η s (c'.cast (by rw [hidx])))
+                 | .inr a =>
+                     let aux := (E.get η).block.auxSorts a
+                     ρ.coord rule.ctor = some (.ctor aux.head aux.sort
+                       ((c'.cast (by rw [hidx])).cast aux.nctors_eq.symm))) ∧
+                RecursorRuleRhs ρ η decor row.params idx c' rule.rhs ∧
+                ∃ rhsExpr,
+                  TypedReads E ρ row.params .nil rule.rhs rhsExpr
+                    (publicRuleRedexPiType E η ls l decor idx c') ∧
+                  (E[publicRuleRedexCtx E η ls l decor idx c'] ⊢
+                    rhsExpr.wkClosed.apps (fun v => .var v) ≡
+                      publicRuleSaturatedRedex E η ls l decor idx c' :
+                    publicRuleRedexRet E η ls decor idx c'))
     | .quotient qk _ _ => ∃ (qr : QuotRule) (η : Head ζ (.quot qr)), rc = quotRole η qk
 
 /-- Soundness of a successful type-inference, weak-head-normalization, or positive definitional-equality query (whose local context is encoded as `n` outer binders).

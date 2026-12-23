@@ -321,6 +321,17 @@ axiom Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter
   {T : Type _} {N : Std.Usize} :
   Array T N → Result (core.array.iter.IntoIter T N)
 
+/-- [core::slice::iter::{impl core::iter::traits::iterator::Iterator<&'a T> for core::slice::iter::Iter<'a, T>}::all]:
+    Source: '/rustc/library/core/src/slice/iter/macros.rs', lines 304:12-307:45; this code is generated from a macro invocation at: '/rustc/library/core/src/slice/iter.rs', lines 140:0-148:2
+    Name pattern: [core::slice::iter::{core::iter::traits::iterator::Iterator<core::slice::iter::Iter<'a, @T>, &'a @T>}::all]
+    Visibility: public -/
+@[rust_fun
+  "core::slice::iter::{core::iter::traits::iterator::Iterator<core::slice::iter::Iter<'a, @T>, &'a @T>}::all"]
+axiom core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.all
+  {T : Type _} {F : Type _} (opsfunctionFnMutFTupleSharedATBoolInst :
+  core.ops.function.FnMut F T Bool) :
+  core.slice.iter.Iter T → F → Result (Bool × (core.slice.iter.Iter T))
+
 /-- [core::slice::iter::{impl core::iter::traits::iterator::Iterator<&'a T> for core::slice::iter::Iter<'a, T>}::fold]:
     Source: '/rustc/library/core/src/slice/iter/macros.rs', lines 254:12-256:49; this code is generated from a macro invocation at: '/rustc/library/core/src/slice/iter.rs', lines 140:0-148:2
     Name pattern: [core::slice::iter::{core::iter::traits::iterator::Iterator<core::slice::iter::Iter<'a, @T>, &'a @T>}::fold]
@@ -340,17 +351,6 @@ axiom core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.fold
   "core::slice::iter::{core::iter::traits::iterator::Iterator<core::slice::iter::Iter<'a, @T>, &'a @T>}::count"]
 axiom core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.count
   {T : Type _} : core.slice.iter.Iter T → Result Std.Usize
-
-/-- [core::slice::iter::{impl core::iter::traits::iterator::Iterator<&'a T> for core::slice::iter::Iter<'a, T>}::all]:
-    Source: '/rustc/library/core/src/slice/iter/macros.rs', lines 304:12-307:45; this code is generated from a macro invocation at: '/rustc/library/core/src/slice/iter.rs', lines 140:0-148:2
-    Name pattern: [core::slice::iter::{core::iter::traits::iterator::Iterator<core::slice::iter::Iter<'a, @T>, &'a @T>}::all]
-    Visibility: public -/
-@[rust_fun
-  "core::slice::iter::{core::iter::traits::iterator::Iterator<core::slice::iter::Iter<'a, @T>, &'a @T>}::all"]
-axiom core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.all
-  {T : Type _} {F : Type _} (opsfunctionFnMutFTupleSharedATBoolInst :
-  core.ops.function.FnMut F T Bool) :
-  core.slice.iter.Iter T → F → Result (Bool × (core.slice.iter.Iter T))
 
 /-- [core::slice::iter::{impl core::iter::traits::iterator::Iterator<&'a T> for core::slice::iter::Iter<'a, T>}::find]:
     Source: '/rustc/library/core/src/slice/iter/macros.rs', lines 338:12-341:46; this code is generated from a macro invocation at: '/rustc/library/core/src/slice/iter.rs', lines 140:0-148:2
@@ -386,16 +386,6 @@ axiom
   core.ops.function.FnMut P1 T Bool) :
   core.slice.iter.Iter T → P1 → Result ((Option Std.Usize) ×
     (core.slice.iter.Iter T))
-
-/-- [core::array::{[T; N]}::map]:
-    Source: '/rustc/library/core/src/array/mod.rs', lines 609:4-613:28
-    Name pattern: [core::array::{[@T; @N]}::map]
-    Visibility: public -/
-@[rust_fun "core::array::{[@T; @N]}::map"]
-axiom core.array.Array.map
-  {T : Type _} {F : Type _} {U : Type _} {N : Std.Usize}
-  (opsfunctionFnMutFTupleTUInst : core.ops.function.FnMut F T U) :
-  Array T N → F → Result (Array U N)
 
 /-- [core::bool::{bool}::then_some]:
     Source: '/rustc/library/core/src/bool.rs', lines 36:4-36:72
@@ -1914,16 +1904,6 @@ axiom core.num.error.TryFromIntError.Insts.CoreFmtDebug.fmt
 @[rust_fun "core::num::{u8}::is_ascii_digit"]
 axiom core.num.U8.is_ascii_digit : Std.U8 → Result Bool
 
-/-- [core::num::{u8}::{impl core::ops::function::FnMut<(&'_0 u8,), bool> for for<'_0_1> core::num::{u8}::is_ascii_digit<'_0_1>}::call_mut]:
-    Source: '/rustc/library/core/src/num/mod.rs', lines 964:4-964:46
-    Name pattern: [core::num::{u8}::{core::ops::function::FnMut<@, (&'0 u8), bool>}::call_mut]
-    Visibility: public -/
-@[rust_fun
-  "core::num::{u8}::{core::ops::function::FnMut<@, (&'0 u8), bool>}::call_mut"]
-axiom
-  core.num.U8.is_ascii_digit.Insts.CoreOpsFunctionFnMutTupleShared0U8Bool.call_mut
-  : Unit → Std.U8 → Result (Bool × Unit)
-
 /-- [core::num::{u8}::{impl core::ops::function::FnOnce<(&'_0 u8,), bool> for for<'_0_1> core::num::{u8}::is_ascii_digit<'_0_1>}::call_once]:
     Source: '/rustc/library/core/src/num/mod.rs', lines 964:4-964:46
     Name pattern: [core::num::{u8}::{core::ops::function::FnOnce<@, (&'0 u8), bool>}::call_once]
@@ -2707,7 +2687,7 @@ axiom core.slice.Slice.partition_point
   Slice T → P1 → Result Std.Usize
 
 /-- [leap_kernel::flat::mapped::{leap_kernel::flat::mapped::Mapped}::read]:
-    Source: 'src/flat.rs', lines 57:8-59:9 -/
+    Source: 'src/flat.rs', lines 58:8-60:9 -/
 axiom flat.mapped.Mapped.read : flat.mapped.Mapped → Result (Slice Std.U8)
 
 /-- [bytemuck::cast_slice]:
@@ -3568,22 +3548,22 @@ axiom
   alloc.sync.AsRefArcT.as_ref.Insts.CoreOpsFunctionFnOnceTupleShared0ArcShared0T.call_once
   {T : Type _} (A : Type _) : Unit → alloc.sync.Arc T → Result T
 
-/-- [core::tuple::{impl core::cmp::PartialEq<(U, T)> for (U, T)}::ne]:
-    Source: '/rustc/library/core/src/tuple.rs', lines 34:16-34:55; this code is generated from a macro invocation at: '/rustc/library/core/src/tuple.rs', lines 238:0-238:37
-    Name pattern: [core::tuple::{core::cmp::PartialEq<(@U, @T), (@U, @T)>}::ne]
-    Visibility: public -/
-@[rust_fun "core::tuple::{core::cmp::PartialEq<(@U, @T), (@U, @T)>}::ne"]
-axiom Pair.Insts.CoreCmpPartialEqPair.ne
-  {U : Type _} {T : Type _} (cmpPartialEqInst : core.cmp.PartialEq U U)
-  (cmpPartialEqInst1 : core.cmp.PartialEq T T) :
-  (U × T) → (U × T) → Result Bool
-
 /-- [core::tuple::{impl core::cmp::PartialEq<(U, T)> for (U, T)}::eq]:
     Source: '/rustc/library/core/src/tuple.rs', lines 30:16-30:55; this code is generated from a macro invocation at: '/rustc/library/core/src/tuple.rs', lines 238:0-238:37
     Name pattern: [core::tuple::{core::cmp::PartialEq<(@U, @T), (@U, @T)>}::eq]
     Visibility: public -/
 @[rust_fun "core::tuple::{core::cmp::PartialEq<(@U, @T), (@U, @T)>}::eq"]
 axiom Pair.Insts.CoreCmpPartialEqPair.eq
+  {U : Type _} {T : Type _} (cmpPartialEqInst : core.cmp.PartialEq U U)
+  (cmpPartialEqInst1 : core.cmp.PartialEq T T) :
+  (U × T) → (U × T) → Result Bool
+
+/-- [core::tuple::{impl core::cmp::PartialEq<(U, T)> for (U, T)}::ne]:
+    Source: '/rustc/library/core/src/tuple.rs', lines 34:16-34:55; this code is generated from a macro invocation at: '/rustc/library/core/src/tuple.rs', lines 238:0-238:37
+    Name pattern: [core::tuple::{core::cmp::PartialEq<(@U, @T), (@U, @T)>}::ne]
+    Visibility: public -/
+@[rust_fun "core::tuple::{core::cmp::PartialEq<(@U, @T), (@U, @T)>}::ne"]
+axiom Pair.Insts.CoreCmpPartialEqPair.ne
   {U : Type _} {T : Type _} (cmpPartialEqInst : core.cmp.PartialEq U U)
   (cmpPartialEqInst1 : core.cmp.PartialEq T T) :
   (U × T) → (U × T) → Result Bool
@@ -4268,15 +4248,6 @@ axiom TupleVUT.Insts.CoreCmpPartialEqTupleVUT.eq
   core.cmp.PartialEq T T) :
   (V × U × T) → (V × U × T) → Result Bool
 
-/-- [core::str::iter::{impl core::iter::traits::iterator::Iterator<char> for core::str::iter::Chars<'a>}::count]:
-    Source: '/rustc/library/core/src/str/iter.rs', lines 46:4-46:27
-    Name pattern: [core::str::iter::{core::iter::traits::iterator::Iterator<core::str::iter::Chars<'a>, char>}::count]
-    Visibility: public -/
-@[rust_fun
-  "core::str::iter::{core::iter::traits::iterator::Iterator<core::str::iter::Chars<'a>, char>}::count"]
-axiom core.str.iter.Chars.Insts.CoreIterTraitsIteratorIteratorChar.count
-  : core.str.iter.Chars → Result Std.Usize
-
 /-- [alloc::vec::partial_eq::{impl core::cmp::PartialEq<&'_0 [U]> for alloc::vec::Vec<T>}::ne]:
     Source: '/rustc/library/alloc/src/vec/partial_eq.rs', lines 17:12-17:46; this code is generated from a macro invocation at: '/rustc/library/alloc/src/vec/partial_eq.rs', lines 23:0-23:171
     Name pattern: [alloc::vec::partial_eq::{core::cmp::PartialEq<alloc::vec::Vec<@T>, &'0 [@U]>}::ne]
@@ -4436,6 +4407,23 @@ axiom smallvec.SmallVec.as_slice
   Clause0_Item) :
   smallvec.SmallVec A Clause0_Item → Result (Slice Clause0_Item)
 
+/-- [core::slice::{[T]}::split_first]:
+    Source: '/rustc/library/core/src/slice/mod.rs', lines 200:4-200:57
+    Name pattern: [core::slice::{[@T]}::split_first]
+    Visibility: public -/
+@[rust_fun "core::slice::{[@T]}::split_first"]
+axiom core.slice.Slice.split_first
+  {T : Type _} : Slice T → Result (Option (T × (Slice T)))
+
+/-- [alloc::vec::{alloc::vec::Vec<T>}::swap_remove]:
+    Source: '/rustc/library/alloc/src/vec/mod.rs', lines 2261:4-2261:52
+    Name pattern: [alloc::vec::{alloc::vec::Vec<@T>}::swap_remove]
+    Visibility: public -/
+@[rust_fun "alloc::vec::{alloc::vec::Vec<@T>}::swap_remove"]
+axiom alloc.vec.Vec.swap_remove
+  {T : Type _} (A : Type _) :
+  alloc.vec.Vec T → Std.Usize → Result (T × (alloc.vec.Vec T))
+
 /-- [alloc::vec::{impl core::iter::traits::collect::Extend<T> for alloc::vec::Vec<T>}::extend]:
     Source: '/rustc/library/alloc/src/vec/mod.rs', lines 4107:4-4107:60
     Name pattern: [alloc::vec::{core::iter::traits::collect::Extend<alloc::vec::Vec<@T>, @T>}::extend]
@@ -4456,14 +4444,6 @@ axiom alloc.vec.Vec.Insts.CoreIterTraitsCollectExtend.extend
   "alloc::string::{core::cmp::PartialEq<&'0 str, alloc::string::String>}::eq"]
 axiom Shared0Str.Insts.CoreCmpPartialEqString.eq : Str → String → Result Bool
 
-/-- [core::slice::{[T]}::split_first]:
-    Source: '/rustc/library/core/src/slice/mod.rs', lines 200:4-200:57
-    Name pattern: [core::slice::{[@T]}::split_first]
-    Visibility: public -/
-@[rust_fun "core::slice::{[@T]}::split_first"]
-axiom core.slice.Slice.split_first
-  {T : Type _} : Slice T → Result (Option (T × (Slice T)))
-
 /-- [core::str::{str}::is_empty]:
     Source: '/rustc/library/core/src/str/mod.rs', lines 175:4-175:40
     Name pattern: [core::str::{str}::is_empty]
@@ -4481,15 +4461,6 @@ axiom std.collections.hash.set.HashSet.clear
   {T : Type _} {S : Type _} {A : Type _} :
   std.collections.hash.set.HashSet T S A → Result
     (std.collections.hash.set.HashSet T S A)
-
-/-- [alloc::vec::{alloc::vec::Vec<T>}::swap_remove]:
-    Source: '/rustc/library/alloc/src/vec/mod.rs', lines 2261:4-2261:52
-    Name pattern: [alloc::vec::{alloc::vec::Vec<@T>}::swap_remove]
-    Visibility: public -/
-@[rust_fun "alloc::vec::{alloc::vec::Vec<@T>}::swap_remove"]
-axiom alloc.vec.Vec.swap_remove
-  {T : Type _} (A : Type _) :
-  alloc.vec.Vec T → Std.Usize → Result (T × (alloc.vec.Vec T))
 
 /-- [std::collections::hash::set::{impl core::iter::traits::iterator::Iterator<&'a K> for std::collections::hash::set::Iter<'a, K>}::next]:
     Source: '/rustc/library/std/src/collections/hash/set.rs', lines 1715:4-1715:39
@@ -5802,18 +5773,18 @@ axiom num_bigint.ParseBigIntError.Insts.CoreFmtDebug.fmt
     ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
 
 /-- [leap_kernel::flat::mapped::{impl core::clone::Clone for leap_kernel::flat::mapped::Mapped}::clone]:
-    Source: 'src/flat.rs', lines 46:13-46:18
+    Source: 'src/flat.rs', lines 47:13-47:18
     Visibility: public -/
 axiom flat.mapped.Mapped.Insts.CoreCloneClone.clone
   : flat.mapped.Mapped → Result flat.mapped.Mapped
 
 /-- [leap_kernel::parse::artifact::io::section_hash]:
-    Source: 'src/artifact/io.rs', lines 17:0-19:1 -/
+    Source: 'src/artifact/io.rs', lines 21:0-23:1 -/
 axiom parse.artifact.io.section_hash
   : Slice Std.U8 → Result (Array Std.U8 32#usize)
 
 /-- [leap_kernel::parse::catch_worker]:
-    Source: 'src/parse.rs', lines 3507:0-3509:1 -/
+    Source: 'src/parse.rs', lines 3571:0-3573:1 -/
 axiom parse.catch_worker
   {S : Type _} {O : Type _} {R : Type _} {F : Type _}
   (coreopsfunctionFnOnceFPairSMut0ORInst : core.ops.function.FnOnce F (S × O)
@@ -5821,22 +5792,22 @@ axiom parse.catch_worker
   S → O → F → Result ((core.result.Result R Unit) × O)
 
 /-- [leap_kernel::flat::bad]:
-    Source: 'src/flat.rs', lines 100:0-102:1 -/
+    Source: 'src/flat.rs', lines 101:0-103:1 -/
 axiom flat.bad : Str → Result core.io.error.Error
 
 /-- [leap_kernel::flat::fingerprint]:
-    Source: 'src/flat.rs', lines 103:0-105:1 -/
+    Source: 'src/flat.rs', lines 104:0-106:1 -/
 axiom flat.fingerprint : Result Std.U64
 
 /-- [leap_kernel::flat::mapped::{leap_kernel::flat::mapped::Mapped}::new]:
-    Source: 'src/flat.rs', lines 51:8-53:9 -/
+    Source: 'src/flat.rs', lines 52:8-54:9 -/
 axiom flat.mapped.Mapped.new
   :
   alloc.sync.Arc (Dyn (fun _dyn => core.convert.AsRef _dyn (Slice Std.U8))) →
     Result flat.mapped.Mapped
 
 /-- [leap_kernel::flat::mapped::aligned]:
-    Source: 'src/flat.rs', lines 64:4-66:5 -/
+    Source: 'src/flat.rs', lines 65:4-67:5 -/
 axiom flat.mapped.aligned : Slice Std.U8 → Result Bool
 
 /-- [leap_kernel::json::{impl core::iter::traits::iterator::Iterator<leap_kernel::json::Value<'a>> for leap_kernel::json::Elements<'a>}::count]:
@@ -5969,14 +5940,14 @@ axiom main : Result Unit
 axiom snapshot.thaw.refused : Str → Result core.io.error.Error
 
 /-- [leap_kernel::prefetch::{impl leap_kernel::ingest::Source for leap_kernel::prefetch::Prefetch}::next]:
-    Source: 'src/prefetch.rs', lines 14:4-19:5 -/
+    Source: 'src/prefetch.rs', lines 14:4-22:5 -/
 axiom prefetch.Prefetch.Insts.Leap_kernelIngestSource.next
   :
   prefetch.Prefetch → alloc.vec.Vec Std.U8 → Result ((core.result.Result
     (Option (alloc.vec.Vec Std.U8)) String) × prefetch.Prefetch)
 
 /-- [leap_kernel::snapshot::path]:
-    Source: 'src/snapshot.rs', lines 41:0-46:1
+    Source: 'src/snapshot.rs', lines 44:0-49:1
     Visibility: public -/
 axiom snapshot.path : std.path.Path → Result std.path.PathBuf
 

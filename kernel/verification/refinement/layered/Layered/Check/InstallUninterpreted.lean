@@ -103,25 +103,27 @@ theorem mutual_insert_loop_err (names : alloc.vec.Vec U32) (scope : alloc.vec.Ve
     | cases Result.ok_injective h
     | exact ih _ _ _ h x rfl
 
-/-- `a` is `b` up to its string-package flag. -/
-def SPOnly (a b : parse.Input) : Prop := ∃ sp, a = { b with string_package := sp }
+/-- `a` is `b` up to its literal-package flags. -/
+def SPOnly (a b : parse.Input) : Prop :=
+  ∃ sp : Bool × Bool, a = { b with byte_array_package := sp.1, string_package := sp.2 }
 
-theorem SPOnly.refl (a : parse.Input) : SPOnly a a := ⟨a.string_package, rfl⟩
+theorem SPOnly.refl (a : parse.Input) : SPOnly a a := ⟨packageFlags a, rfl⟩
 
 theorem SPOnly.trans {a b c : parse.Input} (h1 : SPOnly a b) (h2 : SPOnly b c) : SPOnly a c := by
   obtain ⟨s1, rfl⟩ := h1
   obtain ⟨s2, rfl⟩ := h2
   exact ⟨s1, rfl⟩
 
-/-- The input up to its string-package flag and the context fields a refresh changes. -/
+/-- The input up to its literal-package flags and the context fields a refresh changes. -/
 def SPCapture (a b : parse.Input) : Prop :=
-  ∃ sp cx gen, a = { b with
-    string_package := sp
+  ∃ sp : Bool × Bool, ∃ cx gen, a = { b with
+    byte_array_package := sp.1
+    string_package := sp.2
     context := cx
     generations := gen }
 
 theorem SPCapture.refl (a : parse.Input) : SPCapture a a :=
-  ⟨a.string_package, a.context, a.generations, rfl⟩
+  ⟨packageFlags a, a.context, a.generations, rfl⟩
 
 theorem SPCapture.trans {a b c : parse.Input} (h1 : SPCapture a b) (h2 : SPCapture b c) : SPCapture a c := by
   obtain ⟨sp, cx, gen, rfl⟩ := h1
@@ -134,14 +136,19 @@ theorem SPCapture.of_sp {a b : parse.Input} (h : SPOnly a b) : SPCapture a b := 
 
 theorem SPCapture.of_refresh {a b : parse.Input} {force : Bool}
     (h : parse.views.Input.refresh_context b force = Result.ok a) : SPCapture a b :=
-  ⟨_, _, _, (refresh_context_progress h).1⟩
+  ⟨packageFlags b, _, _, (refresh_context_progress h).1⟩
 
 theorem string_literal_support_sp {self self' : parse.Input}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     (h : parse.Input.string_literal_support self = Result.ok (r, self')) : SPOnly self' self := by
-  unfold parse.Input.string_literal_support at h
-  unwind h
-  all_goals (cases Result.ok_injective h; exact ⟨_, rfl⟩)
+  obtain ⟨b, c, rfl⟩ := string_literal_support_package h
+  exact ⟨(b, c), rfl⟩
+
+theorem byte_array_literal_support_sp {self self' : parse.Input}
+    {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    (h : parse.Input.byte_array_literal_support self = Result.ok (r, self')) : SPOnly self' self := by
+  obtain ⟨b, rfl⟩ := byte_array_literal_support_package h
+  exact ⟨(b, self.string_package), rfl⟩
 
 private theorem ue_sp_node_const {params : Slice U32} {scope : Slice (U32 × Usize)}
     {self : parse.Input} {root : U32} {rejects_unsafe : Bool}
@@ -157,7 +164,7 @@ private theorem ue_sp_node_const {params : Slice U32} {scope : Slice (U32 × Usi
   split at h
   · obtain ⟨_, -, h⟩ := bind_eq_ok h
     cases Result.ok_injective h
-    exact ⟨fun _ hp => (by cases hp), fun _ hq => by cases hq; exact ⟨_, rfl⟩⟩
+    exact ⟨fun _ hp => (by cases hp), fun _ hq => by cases hq; exact SPOnly.refl _⟩
   · iterate 2 obtain ⟨_, -, h⟩ := bind_eq_ok h
     obtain ⟨s2, hs2, h⟩ := bind_eq_ok h
     have hs2_eq : ∀ p, s2 = .inr p → p.2 = self.t := by
@@ -207,13 +214,13 @@ private theorem ue_sp_node_const {params : Slice U32} {scope : Slice (U32 × Usi
       cases Result.ok_injective h
       refine ⟨fun _ hp => (by cases hp), fun _ hq => ?_⟩
       cases hq
-      exact ⟨self.string_package, by rw [hs3_eq.1 p rfl]⟩
+      exact ⟨packageFlags self, by rw [hs3_eq.1 p rfl]; rfl⟩
     | inr p =>
       cases Result.ok_injective h
       refine ⟨fun _ hp => ?_, fun _ hq => (by cases hq)⟩
       cases hp
       rw [hs3_eq.2 p rfl]
-      exact ⟨_, rfl⟩
+      exact SPOnly.refl _
 
 private theorem ue_sp_node_other {params : Slice U32} {scope : Slice (U32 × Usize)}
     {self : parse.Input} {root : U32} {rejects_unsafe : Bool}
@@ -229,14 +236,15 @@ private theorem ue_sp_node_other {params : Slice U32} {scope : Slice (U32 × Usi
   | Const nm empty => exact (hnc nm empty rfl).elim
   | _ =>
     dsimp only at h
-    unwind h using [string_literal_support_sp]
+    unwind h using [string_literal_support_sp, byte_array_literal_support_sp]
     all_goals cases Result.ok_injective h
     all_goals constructor
     all_goals intro _ hq
     all_goals first
       | (cases hq; done)
-      | (cases hq; exact ⟨_, rfl⟩)
+      | (cases hq; exact SPOnly.refl _)
       | (cases hq; exact string_literal_support_sp ‹_›)
+      | (cases hq; exact byte_array_literal_support_sp ‹_›)
 
 theorem check_uninterpreted_expr_loop0_sp (params : Slice U32)
     (scope : Slice (U32 × Usize)) (root : U32) (rejects_unsafe : Bool) (m : scope_backend.Meta) :
@@ -251,7 +259,7 @@ theorem check_uninterpreted_expr_loop0_sp (params : Slice U32)
   obtain ⟨⟨o, ret1⟩, _, h⟩ := bind_eq_ok h
   rcases o with _ | expr
   · cases Result.ok_injective h
-    exact ⟨_, rfl⟩
+    exact SPOnly.refl _
   obtain ⟨⟨b, seen1⟩, _, h⟩ := bind_eq_ok h
   change (if b = true then _ else _) = _ at h
   split at h
@@ -290,7 +298,7 @@ theorem check_uninterpreted_expr_sp {self self' : parse.Input}
   unfold parse.Input.check_uninterpreted_expr at h
   unwind h
   all_goals first
-    | (cases Result.ok_injective h; exact ⟨_, rfl⟩)
+    | (cases Result.ok_injective h; exact SPOnly.refl _)
     | (cases Result.ok_injective h
        exact check_uninterpreted_expr_loop0_sp params scope root rejects_unsafe _ _ _ _ _ ‹_›)
 
@@ -466,7 +474,7 @@ theorem mutual_check_loop_ok {t0 : term.Terms} {env0 : env.Environment}
       have hsok : StoreOK self.t.u.levels self.t.scope := by rw [ht]; exact hok
       have row : RowOK t0 env0 d := by
         refine ⟨ht ▸ (check_closed_ok hsok hc1).toTermClosed, fun val hints' hk' => ?_, fun _ _ _ _ _ _ _ _ hk' => ?_,
-          fun _ _ _ _ _ _ _ _ _ hk' => ?_, fun _ _ _ hk' => ?_,
+          fun _ _ _ _ _ _ _ _ _ _ _ _ _ hk' => ?_, fun _ _ _ hk' => ?_,
           fun text hc' hr => validate_reserved_row hv text (by rw [he]; exact hc') hr, hname, fun _ hk' => ?_⟩
         · rw [hk] at hk'
           cases hk'
@@ -551,7 +559,7 @@ signature as a definition of `m`'s value, with the block's flags and an interned
 def FromDef (ev : env.Environment) (u p : Bool) (m : declaration.MutualDefinition) (q : env.Decl × U32) : Prop :=
   q.1.name = m.signature.name ∧ q.1.params = m.signature.params ∧ q.1.ty = m.signature.ty ∧
     q.1.kind = .Definition m.value m.hints ∧ q.1.unsafe_ = u ∧ q.1.«partial» = p ∧ q.2 = m.value ∧
-    ∃ x, arenaCell ev.names q.1.name.val = some x
+    q.1.name.val < arenaLen ev.names
 
 theorem mutual_block_loop_err :
     ∀ (iter : alloc.vec.into_iter.IntoIter declaration.MutualDefinition) (s : parse.Input) (sf : declaration.Safety)

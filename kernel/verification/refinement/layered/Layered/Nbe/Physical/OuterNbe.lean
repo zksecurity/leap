@@ -34,6 +34,7 @@ theorem Derives.with_context {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ
   | const h1 h2 h3 h4 => intro c; exact .const h1 h2 h3 h4
   | nat h1 => intro c; exact .nat h1
   | str h1 => intro c; exact .str h1
+  | byteArray h1 => intro c; exact .byteArray h1
   | lam h1 h2 h3 => intro c; exact .lam h1 h2 h3
   | pi h1 h2 h3 => intro c; exact .pi h1 h2 h3
   | app h1 _ _ _ ih1 ih2 ih3 => intro c; exact .app h1 (ih1 c) (ih2 c) (ih3 c)
@@ -47,12 +48,15 @@ theorem Derives.with_context {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ
   | ctorProjNever h1 h2 h3 h4 h5 => intro c; exact .ctorProjNever h1 h2 h3 h4 h5
   | ctorProjChecked h1 h2 h3 h4 _ _ ih1 ih2 => intro c; exact .ctorProjChecked h1 h2 h3 h4 (ih1 c) (ih2 c)
   | neutralProj h1 => intro c; exact .neutralProj h1
-  | strProj _ _ _ ih1 ih2 ih3 => intro c; exact .strProj (ih1 c) (ih2 c) (ih3 c)
-  | strNil h1 h2 h3 h4 h5 h6 h7 _ _ ih1 ih2 =>
-    intro c; exact .strNil h1 h2 h3 h4 h5 h6 h7 (ih1 c) (fun hc => ih2 hc c)
-  | strCons _ h2 h3 h4 h5 h6 h7 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 =>
-    intro c; exact .strCons (ih1 c) h2 h3 h4 h5 h6 h7 (ih2 c) (ih3 c) (ih4 c) (ih5 c) (fun hc => ih6 hc c)
-  | strCtor h1 _ h3 h4 _ ih1 ih2 => intro c; exact .strCtor h1 (ih1 c) h3 h4 (ih2 c)
+  | strProjBytes h1 h2 h3 h4 h5 => intro c; exact .strProjBytes h1 h2 h3 h4 h5
+  | byteArrayProj h1 _ _ ih1 ih2 => intro c; exact .byteArrayProj h1 (ih1 c) (ih2 c)
+  | byteListNil h1 h2 h3 h4 _ ih => intro c; exact .byteListNil h1 h2 h3 h4 (ih c)
+  | byteListCons _ h2 h3 h4 h5 h6 h7 _ _ _ _ ih1 ih2 ih3 ih4 ih5 =>
+    intro c; exact .byteListCons (ih1 c) h2 h3 h4 h5 h6 h7 (ih2 c) (ih3 c) (ih4 c) (ih5 c)
+  | byteArrayData h1 h2 h3 h4 h5 _ _ ih1 ih2 =>
+    intro c; exact .byteArrayData h1 h2 h3 h4 h5 (ih1 c) (ih2 c)
+  | byteArrayTypeIO h1 h2 h3 => intro c; exact .byteArrayTypeIO h1 h2 h3
+  | byteArrayTypeFull h1 h2 h3 => intro c; exact .byteArrayTypeFull h1 h2 h3
   | stringIO h1 h2 h3 => intro c; exact .stringIO h1 h2 h3
   | stringFullSchema h1 h2 h3 => intro c; exact .stringFullSchema h1 h2 h3
   | asNatLit _ ih => intro c; exact .asNatLit (ih c)
@@ -61,9 +65,12 @@ theorem Derives.with_context {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ
   | whnfRefl => intro c; exact .whnfRefl
   | whnfStep _ _ ih1 ih2 => intro c; exact .whnfStep (ih1 c) (ih2 c)
   | stepLocal _ _ h3 ih1 ih2 => intro c; exact .stepLocal (ih1 c) (ih2 c) h3
+  | stepLet _ ih => intro c; exact .stepLet (ih c)
   | stepProj _ _ _ ih1 ih2 ih3 => intro c; exact .stepProj (ih1 c) (ih2 c) (ih3 c)
   | stepSucc h1 h2 h3 h4 h5 _ ih => intro c; exact .stepSucc h1 h2 h3 h4 h5 (ih c)
   | stepNative h1 h2 h3 _ _ h6 ih1 ih2 => intro c; exact .stepNative h1 h2 h3 (ih1 c) (ih2 c) h6
+  | stepByteSize h1 h2 h3 _ ih => intro c; exact .stepByteSize h1 h2 h3 (ih c)
+  | stepByteGet h1 h2 h3 _ _ ih1 ih2 => intro c; exact .stepByteGet h1 h2 h3 (ih1 c) (ih2 c)
   | stepDelta h1 h2 h3 h4 h5 _ _ ih1 ih2 => intro c; exact .stepDelta h1 h2 h3 h4 h5 (ih1 c) (ih2 c)
   | stepIota h1 h2 h3 h4 _ _ _ _ h9 h10 h11 h12 h13 _ h15 _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 =>
     intro c; exact .stepIota h1 h2 h3 h4 (ih1 c) (ih2 c) (ih3 c) (ih4 c) h9 h10 h11 h12 h13 (ih5 c) h15 (ih6 c) (ih7 c)
@@ -75,7 +82,6 @@ theorem Derives.with_context {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ
   | etaExpand h1 _ ih => intro c; exact .etaExpand h1 (ih c)
   | litSame => intro c; exact .litSame
   | litNat h1 => intro c; exact .litNat h1
-  | litStr _ _ ih1 ih2 => intro c; exact .litStr (ih1 c) (ih2 c)
   | checkK => intro c; exact .checkK
   | checkPositive _ _ _ h4 h5 h6 h7 _ h9 _ ih1 ih2 ih3 ih4 ih5 =>
     intro c; exact .checkPositive (ih1 c) (ih2 c) (ih3 c) h4 h5 h6 h7 (ih4 c) h9 (ih5 c)
@@ -85,16 +91,10 @@ theorem Derives.with_context {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ
   | quotFamily _ _ _ ih1 ih2 ih3 => intro c; exact .quotFamily (ih1 c) (ih2 c) (ih3 c)
   | kCtor _ _ h3 h4 h5 h6 h7 h8 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 =>
     intro c; exact .kCtor (ih1 c) (ih2 c) h3 h4 h5 h6 h7 h8 (ih3 c) (ih4 c) (fun hd => ih5 hd c) (fun hd => ih6 hd c)
-  | structEta h1 h2 _ _ _ h6 h7 h8 h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 =>
-    intro c; exact .structEta h1 h2 (ih1 c) (ih2 c) (ih3 c) h6 h7 h8 h9 h10 h11 h12 h13 (ih4 c) (ih5 c)
-  | etaNotProp _ ih => intro c; exact .etaNotProp (ih c)
-  | etaProofOnly _ _ ih1 ih2 => intro c; exact .etaProofOnly (ih1 c) (ih2 c)
+  | structEta h1 h2 _ _ h5 h6 h7 h8 h9 h10 h11 _ _ ih1 ih2 ih3 ih4 =>
+    intro c; exact .structEta h1 h2 (ih1 c) (ih2 c) h5 h6 h7 h8 h9 h10 h11 (ih3 c) (ih4 c)
   | etaFieldsDone => intro c; exact .etaFieldsDone
   | etaFieldsNext h1 _ _ _ ih1 ih2 ih3 => intro c; exact .etaFieldsNext h1 (ih1 c) (ih2 c) (ih3 c)
-  | proofOnly h1 h2 h3 h4 _ _ _ ih1 ih2 ih3 => intro c; exact .proofOnly h1 h2 h3 h4 (ih1 c) (ih2 c) (ih3 c)
-  | fieldsEnd _ h2 ih => intro c; exact .fieldsEnd (ih c) h2
-  | fieldsStep _ h2 _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
-    intro c; exact .fieldsStep (ih1 c) h2 (ih2 c) (ih3 c) h5 h6 (ih4 c) (ih5 c)
   | instManyNil => intro c; exact .instManyNil
   | instManyCons _ h2 _ _ ih1 ih2 ih3 => intro c; exact .instManyCons (ih1 c) h2 (ih2 c) (ih3 c)
   | majorPremise _ _ _ h4 _ ih1 ih2 ih3 ih4 => intro c; exact .majorPremise (ih1 c) (ih2 c) (ih3 c) h4 (ih4 c)
@@ -128,18 +128,14 @@ theorem Derives.with_context {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ
     intro c; exact .convNatPred h1 h2 (fun hd => ih1 hd c) (fun hd => ih2 hd c)
   | convProof h1 h2 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 =>
     intro c; exact .convProof h1 h2 (ih1 c) (ih2 c) (ih3 c) (fun hd => ih4 hd c) (fun hd => ih5 hd c)
-  | convEta _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14 =>
+  | convEta _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 =>
     intro c; exact .convEta (ih1 c) (ih2 c) h3 (ih3 c) (ih4 c) (fun hd => ih5 hd c) (fun hd => ih6 hd c)
-      h8 h9 h10 h11 h12 (ih7 c) (ih8 c) (ih9 c) (ih10 c)
-      (fun hd => ih11 hd c) (fun hd => ih12 hd c) (fun hd => ih13 hd c) (fun hd => ih14 hd c)
-  | convEtaR _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14 =>
+      h8 h9 h10 h11 h12 (ih7 c) (ih8 c) (fun hd => ih9 hd c) (fun hd => ih10 hd c)
+  | convEtaR _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 =>
     intro c; exact .convEtaR (ih1 c) (ih2 c) h3 (ih3 c) (ih4 c) (fun hd => ih5 hd c) (fun hd => ih6 hd c)
-      h8 h9 h10 h11 h12 (ih7 c) (ih8 c) (ih9 c) (ih10 c)
-      (fun hd => ih11 hd c) (fun hd => ih12 hd c) (fun hd => ih13 hd c) (fun hd => ih14 hd c)
+      h8 h9 h10 h11 h12 (ih7 c) (ih8 c) (fun hd => ih9 hd c) (fun hd => ih10 hd c)
   | convNatL h1 _ ih => intro c; exact .convNatL h1 (ih c)
   | convNatR h1 _ ih => intro c; exact .convNatR h1 (ih c)
-  | convStrL _ _ _ ih1 ih2 ih3 => intro c; exact .convStrL (ih1 c) (ih2 c) (ih3 c)
-  | convStrR _ _ _ ih1 ih2 ih3 => intro c; exact .convStrR (ih1 c) (ih2 c) (ih3 c)
   | convStructEta _ ih => intro c; exact .convStructEta (ih c)
   | convStructEtaR _ ih => intro c; exact .convStructEtaR (ih c)
   | convUnit h1 h2 _ _ h5 h6 h7 h8 h9 h10 h11 _ _ _ ih1 ih2 ih3 ih4 ih5 =>
@@ -190,12 +186,14 @@ theorem Derives.with_context {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ
   | headConst h1 h2 h3 _ ih => intro c; exact .headConst h1 h2 h3 (ih c)
   | headProj _ _ ih1 ih2 => intro c; exact .headProj (ih1 c) (ih2 c)
   | headStuck _ ih => intro c; exact .headStuck (ih c)
+  | headLet => intro _; exact .headLet
   | inferBound h1 h2 _ ih => intro c; exact .inferBound h1 h2 (ih c)
   | inferFree h1 h2 h3 => intro c; exact .inferFree h1 h2 h3
   | inferSort h1 h2 h3 => intro c; exact .inferSort h1 h2 h3
   | inferConst h1 h2 h3 h4 h5 _ ih => intro c; exact .inferConst h1 h2 h3 h4 h5 (ih c)
   | inferNat h1 h2 h3 => intro c; exact .inferNat h1 h2 h3
   | inferStr h1 _ ih => intro c; exact .inferStr h1 (ih c)
+  | inferByteArray h1 _ ih => intro c; exact .inferByteArray h1 (ih c)
   | appIOUses h1 _ _ h4 _ _ ih1 ih2 ih3 ih4 => intro c; exact .appIOUses h1 (ih1 c) (ih2 c) h4 (ih3 c) (ih4 c)
   | appIOAvoids h1 _ _ h4 h5 _ ih1 ih2 ih3 => intro c; exact .appIOAvoids h1 (ih1 c) (ih2 c) h4 h5 (ih3 c)
   | appFullUses h1 _ _ h4 _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
@@ -219,6 +217,7 @@ theorem Derives.with_context {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ
   | vSortFull h1 => intro c; exact .vSortFull h1
   | vNat h1 h2 => intro c; exact .vNat h1 h2
   | vStr _ ih => intro c; exact .vStr (ih c)
+  | vByteArray _ ih => intro c; exact .vByteArray (ih c)
   | vLamIO _ ih => intro c; exact .vLamIO (ih c)
   | vLamFull _ _ _ h4 h5 _ ih1 ih2 ih3 ih4 => intro c; exact .vLamFull (ih1 c) (ih2 c) (ih3 c) h4 h5 (ih4 c)
   | vPiIO h1 _ ih => intro c; exact .vPiIO h1 (ih c)
@@ -241,22 +240,39 @@ theorem Derives.with_context {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ
   | propPi _ h2 _ h4 h5 _ _ ih1 ih2 ih3 ih4 => intro c; exact .propPi (ih1 c) h2 (ih2 c) h4 h5 (ih3 c) (ih4 c)
   | propYes _ _ _ h4 ih1 ih2 ih3 => intro c; exact .propYes (ih1 c) (ih2 c) (ih3 c) h4
   | propNo _ _ _ h4 ih1 ih2 ih3 => intro c; exact .propNo (ih1 c) (ih2 c) (ih3 c) h4
-  | propGuardSkip => intro c; exact .propGuardSkip
-  | propGuardCheck _ ih => intro c; exact .propGuardCheck (ih c)
-  | projPropIO => intro c; exact .projPropIO
-  | projPropDeclared h1 => intro c; exact .projPropDeclared h1
-  | projPropCheck h1 _ ih => intro c; exact .projPropCheck h1 (ih c)
-  | projType _ h2 hs h3 h4 h5 _ _ _ _ _ h11 _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
-    intro c; exact .projType (ih1 c) h2 hs h3 h4 h5 (ih2 c) (ih3 c) (ih4 c) (ih5 c) (ih6 c) h11 (ih7 c) (ih8 c)
+  | projType _ h2 hs h3 h4 h5 _ _ _ _ h10 _ ih1 ih2 ih3 ih4 ih5 ih6 =>
+    intro c; exact .projType (ih1 c) h2 hs h3 h4 h5 (ih2 c) (ih3 c) (ih4 c) (ih5 c) h10 (ih6 c)
   | projFieldsDone => intro c; exact .projFieldsDone
-  | projFieldsUses h1 _ h3 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 =>
-    intro c; exact .projFieldsUses h1 (ih1 c) h3 (fun hp => ih2 hp c) (fun hp => ih3 hp c) (ih4 c) (ih5 c) (ih6 c)
+  | projFieldsUses h1 _ h3 _ _ _ ih1 ih2 ih3 ih4 =>
+    intro c; exact .projFieldsUses h1 (ih1 c) h3 (ih2 c) (ih3 c) (ih4 c)
   | projFieldsAvoids h1 _ h3 h4 _ _ ih1 ih2 ih3 => intro c; exact .projFieldsAvoids h1 (ih1 c) h3 h4 (ih2 c) (ih3 c)
   | checkValueBase _ _ _ _ ih1 ih2 ih3 ih4 =>
     intro c; exact .checkValueBase (ih1 c) (ih2 c) (fun hd => ih3 hd c) (fun hd => ih4 hd c)
   | checkValueLamSame h1 h2 _ h4 h5 _ ih1 ih2 => intro c; exact .checkValueLamSame h1 h2 (ih1 c) h4 h5 (ih2 c)
   | checkValueLamDiff h1 h2 h3 _ _ _ _ _ _ h10 h11 _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 =>
     intro c; exact .checkValueLamDiff h1 h2 h3 (ih1 c) (ih2 c) (ih3 c) (ih4 c) (fun hd => ih5 hd c) (fun hd => ih6 hd c) h10 h11 (ih7 c)
+  | unitLikePi _ h2 _ h4 h5 _ _ ih1 ih2 ih3 ih4 =>
+    intro c; exact .unitLikePi (ih1 c) h2 (ih2 c) h4 h5 (ih3 c) (ih4 c)
+  | unitLikeStruct _ h2 h3 _ _ _ ih1 ih2 ih3 ih4 =>
+    intro c; exact .unitLikeStruct (ih1 c) h2 h3 (ih2 c) (ih3 c) (ih4 c)
+  | unitFieldsEnd _ h2 ih1 =>
+    intro c; exact .unitFieldsEnd (ih1 c) h2
+  | unitFieldsProp _ h2 _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
+    intro c; exact .unitFieldsProp (ih1 c) h2 (ih2 c) (ih3 c) h5 h6 (ih4 c) (ih5 c)
+  | unitFieldsUnit _ h2 _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
+    intro c; exact .unitFieldsUnit (ih1 c) h2 (ih2 c) (ih3 c) h5 h6 (ih4 c) (ih5 c)
+  | convUnitLike h1 h2 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 =>
+    intro c; exact .convUnitLike h1 h2 (ih1 c) (ih2 c) (ih3 c) (fun hd => ih4 hd c) (fun hd => ih5 hd c)
+  | partialRecBase h1 _ _ _ ih1 ih2 ih3 =>
+    intro c; exact .partialRecBase h1 (ih1 c) (fun hd => ih2 hd c) (fun hd => ih3 hd c)
+  | partialRecStep _ h2 _ h4 _ _ _ _ h9 h10 h11 h12 h13 h14 h15 h16 _ _ _ _ _ _ _
+      ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 =>
+    intro c
+    exact .partialRecStep (ih1 c) h2 (ih2 c) h4 (ih3 c) (ih4 c)
+      (fun hd => ih5 hd c) (fun hd => ih6 hd c) h9 h10 h11 h12 h13 h14 h15 h16
+      (ih7 c) (ih8 c) (ih9 c) (ih10 c) (ih11 c) (ih12 c) (ih13 c)
+  | convPartialRec _ _ _ _ ih1 ih2 ih3 ih4 =>
+    intro c; exact .convPartialRec (ih1 c) (ih2 c) (fun hd => ih3 hd c) (fun hd => ih4 hd c)
 
 /-- An independent judgment cached under a local table that is empty at some context replays
 under the empty local table. -/
@@ -273,7 +289,7 @@ private theorem store_clear_levels {s s' : nbe.Store} (h : nbe.Store.clear s = o
     LevelArenaWF s'.u.levels := by
   unfold nbe.Store.clear at h
   obtain ⟨u, hu, h⟩ := bind_eq_ok h
-  iterate 58 obtain ⟨_, _, h⟩ := bind_eq_ok h
+  iterate 60 obtain ⟨_, _, h⟩ := bind_eq_ok h
   rcases s.last_scope with ⟨_, _, _, _⟩
   dsimp only at h
   unfold nbe.Store.init at h
@@ -322,7 +338,7 @@ theorem store_clear_pruned {s s' : nbe.Store} (h : nbe.Store.clear s = ok s') :
   unfold nbe.Store.clear at h
   iterate 9 obtain ⟨_, _, h⟩ := bind_eq_ok h
   obtain ⟨pc, hpc, h⟩ := bind_eq_ok h
-  iterate 49 obtain ⟨_, _, h⟩ := bind_eq_ok h
+  iterate 51 obtain ⟨_, _, h⟩ := bind_eq_ok h
   rcases s.last_scope with ⟨_, _, _, _⟩
   dsimp only at h
   unfold nbe.Store.init at h
@@ -1385,7 +1401,7 @@ private theorem tele_inner_loop {W : World}
     have hkne : p.kind ≠ .Pi := packedKind_ne_true_ov hbk
     have hnot : ∀ dom body, W.node e ≠ some (.Pi dom body) := by
       intro dom body hc
-      obtain ⟨nd, hW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hSt⟩ :=
+      obtain ⟨nd, hW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hSt⟩ :=
         hinv.world.packed vw e p hvw hp
       rw [hc] at hW
       cases hW
@@ -1401,6 +1417,7 @@ private theorem tele_inner_loop {W : World}
       | Proj => obtain ⟨_, _, hx, _⟩ := hPr hk; cases hx
       | Nat => obtain ⟨_, hx, _⟩ := hN hk; cases hx
       | Str => obtain ⟨_, hx, _⟩ := hSt hk; cases hx
+      | ByteArray => obtain ⟨_, hx, _⟩ := hBa hk; cases hx
     exact tele_leaf hInfer hSSL tele_fold0_spec hnot hinv hrep hσB hei hoR hfor h
   · rename_i hbF
     have hbF' : bk = false := by simpa using hbF

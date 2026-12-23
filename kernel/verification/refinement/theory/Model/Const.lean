@@ -469,7 +469,7 @@ theorem rowReadsT_new_axiom (P : Pred) {sig : Signature} {hfresh : P.ρ.coord si
           (ls := lsFun) (l := ev.u{lsFun})
           (by simpa [Metalean.Entry.constType, Metalean.Entry.map, Env.get, Expr.wkClosed, entry] using hinst))
   · intro _ _ hk; cases hk
-  · intro _ _ _ _ _ _ _ _ _ hk; cases hk
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ hk; cases hk
   · intro _ _ _ hk; cases hk
   · intro _ _ _ _ _ _ _ hk; cases hk
   · intro _ _ _ hk; cases hk
@@ -503,7 +503,7 @@ theorem rowReadsT_new_opaque (P : Pred) {sig : Signature} {vTree : Term} {isThm 
           (ls := lsFun) (l := ev.u{lsFun})
           (by simpa [Metalean.Entry.constType, Metalean.Entry.map, Env.get, Expr.wkClosed, entry] using hinst))
   · intro _ _ hk; cases hk
-  · intro _ _ _ _ _ _ _ _ _ hk; cases hk
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ hk; cases hk
   · intro _ _ _ hk; cases hk
   · intro _ _ _ _ _ _ _ hk; cases hk
   · intro _ _ _ hk; cases hk
@@ -559,7 +559,7 @@ theorem rowReadsT_new_def (P : Pred) {sig : Signature} {vTree : Term} {hints : H
         (ls := lsFun) (u := ev.u{lsFun})
         (by simpa [Metalean.Entry.constType, Metalean.Entry.map, Env.get, Expr.wkClosed, entry] using hinstTy)
         (by simpa [Metalean.Entry.constType, Metalean.Entry.defValue, Metalean.Entry.map, Env.get, Expr.wkClosed, entry] using hinstV))
-  · intro _ _ _ _ _ _ _ _ _ hk; cases hk
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ hk; cases hk
   · intro _ _ _ hk; cases hk
   · intro _ _ _ _ _ _ _ hk; cases hk
   · intro _ _ _ hk; cases hk

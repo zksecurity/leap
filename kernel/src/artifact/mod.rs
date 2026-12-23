@@ -8,7 +8,11 @@ mod manifest;
 mod wire;
 
 use self::arena::{Encoder, Rows, Table};
-pub(crate) use self::io::{decode_bootstrap_registry, encode_bootstrap_registry};
+pub(crate) use self::io::{
+    decode_bootstrap_registry, encode_bootstrap_registry_head, stream_bootstrap_modules,
+};
+#[cfg(test)]
+pub(crate) use self::io::materialize_bootstrap_registry_reference;
 pub use self::manifest::{Digest, Import, Provenance};
 use self::wire::{Reader, Row, Writer, index32};
 use super::{Checkpoint, Input, ModuleIdentity};
@@ -66,6 +70,7 @@ pub(super) struct Installed {
 }
 
 impl crate::storage::PageRecord for (u32, Arc<Installed>) {
+    const PAGE: usize = 64;
     fn decode(_: &crate::flat::Image, _: usize) -> Self {
         unreachable!("imageless base has no packed pages")
     }

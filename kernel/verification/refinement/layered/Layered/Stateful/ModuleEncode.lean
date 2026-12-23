@@ -810,7 +810,7 @@ private theorem sTermRefsAllocated_refs {enc : parse.artifact.arena.Encoder} {ow
   | .bound _, _, _, hr => by simp [Model.STerm.refs] at hr
   | .sort _, _, _, hr => by simp [Model.STerm.refs] at hr
   | .natLit _, _, _, hr => by simp [Model.STerm.refs] at hr
-  | .strLit _, _, _, hr => by simp [Model.STerm.refs] at hr
+  | .strLit _, _, _, hr | .byteArrayLit _, _, _, hr => by simp [Model.STerm.refs] at hr
   | .const r' _, h, r, hr => by
     simp only [Model.STerm.refs, List.mem_singleton] at hr
     subst hr
@@ -878,9 +878,9 @@ private theorem argumentWrites_rows_prefix {before final : parse.artifact.arena.
     have hp := levelWriteSteps_rows_prefix lsteps
     exact ⟨hp.1.trans ih.1, hp.2.1.trans ih.2.1, ih.2.2.trans hp.2.2⟩
 
-private theorem address_literal_support_section {enc sup : parse.artifact.arena.Encoder} {isStr : Bool}
+private theorem address_literal_support_section {enc sup : parse.artifact.arena.Encoder} {names : Slice Str}
     (haddr : enc.addresses = none)
-    (hcall : enc.address_literal_support isStr = Result.ok (.Ok (), sup)) :
+    (hcall : enc.address_literal_support names = Result.ok (.Ok (), sup)) :
     sup = enc := by
   unfold parse.artifact.arena.Encoder.address_literal_support at hcall
   rw [haddr] at hcall
@@ -930,7 +930,7 @@ private theorem termFieldWrites_rows_prefix {before final : parse.artifact.arena
     have hEq := address_literal_support_section haddr hsup
     subst hEq
     exact ⟨List.prefix_refl _, List.prefix_refl _, rfl, haddr⟩
-  | str hsup _ _ _ _ =>
+  | str hsup _ _ _ _ | byteArray hsup _ _ _ =>
     have hEq := address_literal_support_section haddr hsup
     subst hEq
     exact ⟨List.prefix_refl _, List.prefix_refl _, rfl, haddr⟩
@@ -1117,7 +1117,7 @@ private theorem termFieldWrites_levelParamsClosed {before final : parse.artifact
     have hEq := address_literal_support_section haddr hsup
     subst hEq
     exact ⟨memo, hclosed, haddr⟩
-  | str hsup _ _ _ _ =>
+  | str hsup _ _ _ _ | byteArray hsup _ _ _ =>
     have hEq := address_literal_support_section haddr hsup
     subst hEq
     exact ⟨memo, hclosed, haddr⟩
@@ -1385,8 +1385,8 @@ private theorem rowsOf_wireRows_shape {before : List Model.Entry} {d : Model.Dec
     (h : Model.RowsOf before d rs) :
     (Model.wireRows d rs).length = 1 ∨
     ∃ r0, (Model.wireRows d rs)[0]? = some r0 ∧
-      ((∃ np ni cs rec refl nst all res idx,
-          r0.kind = .former np ni cs rec refl nst all res idx) ∨
+      ((∃ np ni cs rec nst all res idx isImp isK hasProj hasEta hasLarge,
+          r0.kind = .former np ni cs rec nst all res idx isImp isK hasProj hasEta hasLarge) ∨
        (∃ v h, r0.kind = .definition v h ∧ (r0.unsafeFlag = true ∨ r0.partialFlag = true))) := by
   cases d with
   | «axiom» sig u =>
@@ -1412,18 +1412,18 @@ private theorem rowsOf_wireRows_shape {before : List Model.Entry} {d : Model.Dec
     obtain ⟨_, _, hlay⟩ := h
     have hhead : types ≠ [] ∧
         ∃ r0, rs[0]? = some r0 ∧
-          ∃ np' ni cs rec refl nst all res idx,
-            r0.kind = .former np' ni cs rec refl nst all res idx := by
+          ∃ np' ni cs rec nst all res idx isImp isK hasProj hasEta hasLarge,
+            r0.kind = .former np' ni cs rec nst all res idx isImp isK hasProj hasEta hasLarge := by
       split at hlay
-      · obtain ⟨ps, nst, rec, refl, res, idxLs, hne, _, _, _, _, _, _, hform, _⟩ := hlay
+      · obtain ⟨ps, nst, rec, res, idxLs, hne, _, _, _, _, _, _, hform, _⟩ := hlay
         have hpos : 0 < types.length := List.length_pos_of_ne_nil hne
         obtain ⟨r0, idxL, hr0, _, _, hk0⟩ := hform ⟨0, hpos⟩
-        exact ⟨hne, r0, hr0, _, _, _, _, _, _, _, _, _, hk0⟩
+        exact ⟨hne, r0, hr0, _, _, _, _, _, _, _, _, _, _, _, _, _, hk0⟩
       · obtain ⟨syn, hne, _, _, _, _, _, _, _, _, _, hform, _⟩ := hlay
         have hpos : 0 < types.length := List.length_pos_of_ne_nil hne
         obtain ⟨r0, hr0, _, idxL, _, hk0⟩ := hform ⟨0, hpos⟩
-        exact ⟨hne, r0, hr0, _, _, _, _, _, _, _, _, _, hk0⟩
-    obtain ⟨hne, r0, hr0, np', ni, cs, rec, refl, nst, all, res, idx, hk0⟩ := hhead
+        exact ⟨hne, r0, hr0, _, _, _, _, _, _, _, _, _, _, _, _, _, hk0⟩
+    obtain ⟨hne, r0, hr0, np', ni, cs, rec, nst, all, res, idx, isImp, isK, hasProj, hasEta, hasLarge, hk0⟩ := hhead
     cases hts : types with
     | nil => exact absurd hts hne
     | cons t0 ts =>
@@ -1432,7 +1432,7 @@ private theorem rowsOf_wireRows_shape {before : List Model.Entry} {d : Model.Dec
       | cons r0' rs' =>
         rw [hrs] at hr0
         cases Option.some.inj hr0
-        refine ⟨r0, ?_, Or.inl ⟨np', ni, cs, rec, refl, nst, all, res, idx, hk0⟩⟩
+        refine ⟨r0, ?_, Or.inl ⟨np', ni, cs, rec, nst, all, res, idx, isImp, isK, hasProj, hasEta, hasLarge, hk0⟩⟩
         simp [Model.wireRows, Model.interleaveByCounts]
   | mutualDefs defs sf =>
     right
@@ -1479,7 +1479,7 @@ private theorem pendingGroup_ne_bootstrap_of_notBoot {row : env.Decl}
       | some arcId =>
         rw [hrid] at hidEq; simp only [Option.map_some] at hidEq; subst id
         cases hd : alloc.sync.Arc.deref arcId with
-        | Inductive np ni cs all nst rec refl uflag =>
+        | Inductive np ni cs all nst rec uflag imp kF proj eta large =>
           rw [hd] at hsel
           cases uflag with
           | false =>
@@ -1487,7 +1487,7 @@ private theorem pendingGroup_ne_bootstrap_of_notBoot {row : env.Decl}
             cases Result.ok_injective hsel
           | true =>
             apply hnb
-            refine ⟨hk, np, ni, cs, all, nst, rec, refl, ?_⟩
+            refine ⟨hk, np, ni, cs, all, nst, rec, imp, kF, proj, eta, large, ?_⟩
             simpa only [alloc.sync.Arc.deref] using hrid.trans (congrArg some hd)
         | Body _ _ =>
           rw [hd] at hsel; simp only [bind_ok, Bool.false_eq_true, ↓reduceIte] at hsel
@@ -1584,11 +1584,11 @@ theorem write_block_encodes {s : parse.Input} {k : Model.KM} {g : RepGhost} {ctr
         have hrEq : r = r0 := eq_of_nodup_map hnd hrMem hr0Mem hnameEq
         subst hrEq
         rcases hshape with
-          ⟨np, ni, cs, rec, refl, nst, all, res, idx, hk0⟩ | ⟨v, h, hk0, hflag⟩
+          ⟨np, ni, cs, rec, nst, all, res, idx, isImp, isK, hasProj, hasEta, hasLarge, hk0⟩ | ⟨v, h, hk0, hflag⟩
         · have hdk := hdenRow.kind
           rw [hk0] at hdk
           cases hrowk : row.kind with
-          | Inductive _ _ _ _ _ _ _ _ _ =>
+          | Inductive _ _ _ _ _ _ _ _ _ _ _ _ _ =>
             unfold pendingGroup pendingSelection at hpg
             simp only [hrowk, bind_ok, parse.artifact.decls.Group.of, Result.ok.injEq] at hpg
             subst hpg
@@ -2081,10 +2081,11 @@ private def DenotesArtifactIdentity (s : parse.Input) (own : Nat → Model.Name)
       ∃ body, alloc.sync.Arc.deref id = .Body body false ∧ DenotesTerm s body (value.inst own deps)
   | .theoremFingerprint value, some id =>
       ∃ fp, alloc.sync.Arc.deref id = .Theorem fp ∧ value = fp.val
-  | .former np ni ctors all nested rec refl unsafeFlag, some id =>
-      ∃ params indices cs family n r f u,
-        alloc.sync.Arc.deref id = .Inductive params indices cs family n r f u ∧
-        np = params.val ∧ ni = indices.val ∧ nested = n.val ∧ rec = r ∧ refl = f ∧ unsafeFlag = u ∧
+  | .former np ni ctors all nested rec unsafeFlag isImp isK hasProj hasEta hasLarge, some id =>
+      ∃ params indices cs family n r u imp kF proj eta large,
+        alloc.sync.Arc.deref id = .Inductive params indices cs family n r u imp kF proj eta large ∧
+        np = params.val ∧ ni = indices.val ∧ nested = n.val ∧ rec = r ∧ unsafeFlag = u ∧
+        isImp = imp ∧ isK = kF ∧ hasProj = proj ∧ hasEta = eta ∧ hasLarge = large ∧
         List.Forall₂ (DenotesName s) cs.val (ctors.map (·.inst own deps)) ∧
         List.Forall₂ (DenotesName s) family.val (all.map (·.inst own deps))
   | .ctor parent np nf unsafeFlag, some id =>
@@ -2132,19 +2133,21 @@ private theorem DenotesArtifactIdentity.identityAgrees {s : parse.Input} {raw : 
     subst named
     have same := entry e mem (by rw [decl]; rfl)
     exact ⟨body, same.symm.trans decl⟩
-  case former.some np ni ctors family nested rec refl uf id =>
-    obtain ⟨p, n, cs, all, nest, recId, reflId, u, shape, hnp, hni, _, _, _, hu, hctors, hall⟩ := identity
-    rw [show id = .Inductive p n cs all nest recId reflId u from shape] at known
-    obtain ⟨rec', refl', nest', res', idx', concrete, safety⟩ := known
+  case former.some np ni ctors family nested rec uf impF kF projF etaF largeF id =>
+    obtain ⟨p, n, cs, all, nest, recId, u, impId, kId, projId, etaId, largeId,
+      shape, hnp, hni, _, _, hu, himp, hk, hproj, heta, hlarge, hctors, hall⟩ := identity
+    rw [show id = .Inductive p n cs all nest recId u impId kId projId etaId largeId from shape] at known
+    obtain ⟨rec', nest', res', idx', concrete, safety⟩ := known
     have kind := row.kind
     rw [concrete] at kind
     cases modeled : r.kind <;> rw [show (wire.inst own deps i).kind = _ from modeled] at kind <;> try exact kind.elim
-    case former pₘ nₘ csₘ recₘ reflₘ nestₘ allₘ resₘ idxₘ =>
-      obtain ⟨hp, hi, hcs, _, _, _, hmembers, _, _⟩ := kind
+    case former pₘ nₘ csₘ recₘ nestₘ allₘ resₘ idxₘ impₘ kₘ projₘ etaₘ largeₘ =>
+      obtain ⟨hp, hi, hcs, _, _, hmembers, _, _, himp', hk', hproj', heta', hlarge'⟩ := kind
       have csEq := forall₂_functional_local (R := DenotesName s) (fun _ _ _ a b => DenotesName.functional a b) hcs hctors
       have allEq := forall₂_functional_local (R := DenotesName s) (fun _ _ _ a b => DenotesName.functional a b) hmembers hall
-      exact ⟨row.unsafeEq.symm.trans (safety.trans hu.symm), recₘ, reflₘ, nestₘ, resₘ, idxₘ,
-        by rw [← hp, ← hi, ← hnp, ← hni, csEq, allEq]⟩
+      exact ⟨row.unsafeEq.symm.trans (safety.trans hu.symm), recₘ, nestₘ, resₘ, idxₘ,
+        by rw [← hp, ← hi, ← hnp, ← hni, csEq, allEq,
+          ← himp', ← hk', ← hproj', ← heta', ← hlarge', himp, hk, hproj, heta, hlarge]⟩
   case ctor.some parent np nf uf id =>
     obtain ⟨ind, p, f, u, shape, hp, hf, hu, parentDen⟩ := identity
     rw [show id = .Constructor ind p f u from shape] at known
@@ -2344,9 +2347,10 @@ private theorem decode_payloadKind
     cases mk <;> simp [DenotesKind] at hden
     obtain ⟨_, rfl⟩ := hw
     exact ⟨.opaque, rfl, rfl, fun _ h => by cases h⟩
-  | Inductive np ni ctors rec refl nst all res idx =>
+  | Inductive np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge =>
     cases mk <;> simp [DenotesKind] at hden
-    obtain ⟨hnp, hni, hctorsDen, hrec, hrefl, hnst, hallDen, hresDen, hidxDen⟩ := hden
+    obtain ⟨hnp, hni, hctorsDen, hrec, hnst, hallDen, hresDen, hidxDen,
+      hisImp, hisK, hhasProj, hhasEta, hhasLarge⟩ := hden
     obtain ⟨w1, w2, w3, w4, e1, e2, e3, ctorRefs, allRefs, resRef, idxRef,
       hctorsW, hallW, hresW, hidxW, rfl⟩ := hw
     have hg3 : EncGrow k M g ctr ownNames ownFn e3 finalEnc := (EncGrow.of_level hidxW).trans hgrow
@@ -2368,10 +2372,11 @@ private theorem decode_payloadKind
       resolve_level_final henc3 hidxW hpreL4 ht.levelsOK
     have hEqRes := DenotesLevel.functional hdenRes hresDen
     have hEqIdx := DenotesLevel.functional hdenIdx hidxDen
-    refine ⟨.former np.val ni.val ((ctorRefs.map wireRow).map Model.decodeDRef) rec refl nst.val
-      ((allRefs.map wireRow).map Model.decodeDRef) resU idxU, ?_, ?_, ?_⟩
+    refine ⟨.former np.val ni.val ((ctorRefs.map wireRow).map Model.decodeDRef) rec nst.val
+      ((allRefs.map wireRow).map Model.decodeDRef) resU idxU isImp isK hasProj hasEta hasLarge, ?_, ?_, ?_⟩
     · simp [Model.decodeKind, hlookRes, hlookIdx]
-    · simp only [Model.SKind.inst, hnp, hni, hctorsInst, hrec, hrefl, hnst, hallInst, hEqRes, hEqIdx]
+    · simp only [Model.SKind.inst, hnp, hni, hctorsInst, hrec, hnst, hallInst, hEqRes, hEqIdx,
+        hisImp, hisK, hhasProj, hhasEta, hhasLarge]
     · intro dr hdr
       rcases List.mem_append.mp hdr with h1 | h2
       · exact hctorsAlloc dr h1
@@ -2471,7 +2476,7 @@ private theorem decode_payloadIdentity
       rw [hd] at hw
       obtain ⟨_, rfl⟩ := hw
       exact ⟨.theoremFingerprint fp.val, rfl, (fun _ h => by cases h), ⟨fp, hd, rfl⟩⟩
-    | Inductive np ni ctors all nst rec refl u =>
+    | Inductive np ni ctors all nst rec u isImp isK hasProj hasEta hasLarge =>
       rw [hd] at hw
       obtain ⟨w1, w2, w3, w4, e1, ctorRefs, allRefs, hctorsW, hallW, rfl⟩ := hw
       have hg1 : EncGrow k M g ctr ownNames ownFn e1 finalEnc :=
@@ -2482,8 +2487,10 @@ private theorem decode_payloadIdentity
       obtain ⟨hallDen, hallAlloc⟩ :=
         decode_payloadNameWrites_decls_den ht hinv hnatNone henc1 (hin1.trans hin) hallW hgrow
       refine ⟨.former np.val ni.val ((ctorRefs.map wireRow).map Model.decodeDRef)
-        ((allRefs.map wireRow).map Model.decodeDRef) nst.val rec refl u, rfl, ?_,
-        ⟨np, ni, ctors, all, nst, rec, refl, u, hd, rfl, rfl, rfl, rfl, rfl, rfl, hctorsDen, hallDen⟩⟩
+        ((allRefs.map wireRow).map Model.decodeDRef) nst.val rec u
+        isImp isK hasProj hasEta hasLarge, rfl, ?_,
+        ⟨np, ni, ctors, all, nst, rec, u, isImp, isK, hasProj, hasEta, hasLarge,
+          hd, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, hctorsDen, hallDen⟩⟩
       intro dr hdr
       rcases List.mem_append.mp hdr with h1 | h2
       · exact hctorsAlloc dr h1
@@ -3402,14 +3409,14 @@ private theorem write_block_decode_full
             | some arcId =>
               rw [hrid] at hidEq; simp only [Option.map_some] at hidEq; subst id
               cases hd : alloc.sync.Arc.deref arcId with
-              | Inductive np ni cs all nst rec refl uflag =>
+              | Inductive np ni cs all nst rec uflag imp kF proj eta large =>
                 rw [hd] at hsel
                 cases uflag with
                 | false =>
                   simp only [Bool.false_eq_true, ↓reduceIte, bind_ok] at hsel
                   cases Result.ok_injective hsel
                 | true =>
-                  exact hnb ⟨hk, np, ni, cs, all, nst, rec, refl,
+                  exact hnb ⟨hk, np, ni, cs, all, nst, rec, imp, kF, proj, eta, large,
                     by simpa only [alloc.sync.Arc.deref] using hrid.trans (congrArg some hd)⟩
               | Body _ _ =>
                 rw [hd] at hsel; simp only [bind_ok, Bool.false_eq_true, ↓reduceIte] at hsel
@@ -3426,8 +3433,8 @@ private theorem write_block_decode_full
       have hlenEq : names.val.length = e.wireRows.length := he.2.2.length_eq
       have hshape : (Model.wireRows e.decl e.rows).length = 1 ∨
           ∃ r0, (Model.wireRows e.decl e.rows)[0]? = some r0 ∧
-            ((∃ np ni cs rec refl nst all res idx,
-                r0.kind = .former np ni cs rec refl nst all res idx) ∨
+            ((∃ np ni cs rec nst all res idx isImp isK hasProj hasEta hasLarge,
+                r0.kind = .former np ni cs rec nst all res idx isImp isK hasProj hasEta hasLarge) ∨
              (∃ v h, r0.kind = .definition v h ∧ (r0.unsafeFlag = true ∨ r0.partialFlag = true))) := by
         cases hd : e.decl with
         | «axiom» sig u =>
@@ -3456,16 +3463,16 @@ private theorem write_block_decode_full
           unfold Model.RowsOf Model.BlockRows at hRowsOf
           obtain ⟨_, _, hlay⟩ := hRowsOf
           have hhead : types ≠ [] ∧ ∃ r0, e.rows[0]? = some r0 ∧
-              ∃ np' ni cs rec refl nst all res idx,
-                r0.kind = .former np' ni cs rec refl nst all res idx := by
+              ∃ np' ni cs rec nst all res idx isImp isK hasProj hasEta hasLarge,
+                r0.kind = .former np' ni cs rec nst all res idx isImp isK hasProj hasEta hasLarge := by
             split at hlay
-            · obtain ⟨ps, nst, rec, refl, res, idxLs, hne, _, _, _, _, _, _, hform, _⟩ := hlay
+            · obtain ⟨ps, nst, rec, res, idxLs, hne, _, _, _, _, _, _, hform, _⟩ := hlay
               obtain ⟨r0, idxL, hr0, _, _, hk0⟩ := hform ⟨0, List.length_pos_of_ne_nil hne⟩
-              exact ⟨hne, r0, hr0, _, _, _, _, _, _, _, _, _, hk0⟩
+              exact ⟨hne, r0, hr0, _, _, _, _, _, _, _, _, _, _, _, _, _, hk0⟩
             · obtain ⟨syn, hne, _, _, _, _, _, _, _, _, _, hform, _⟩ := hlay
               obtain ⟨r0, hr0, _, idxL, _, hk0⟩ := hform ⟨0, List.length_pos_of_ne_nil hne⟩
-              exact ⟨hne, r0, hr0, _, _, _, _, _, _, _, _, _, hk0⟩
-          obtain ⟨hne, r0, hr0, np', ni, cs, rec, refl, nst, all, res, idx, hk0⟩ := hhead
+              exact ⟨hne, r0, hr0, _, _, _, _, _, _, _, _, _, _, _, _, _, hk0⟩
+          obtain ⟨hne, r0, hr0, np', ni, cs, rec, nst, all, res, idx, isImp, isK, hasProj, hasEta, hasLarge, hk0⟩ := hhead
           cases hts : types with
           | nil => exact absurd hts hne
           | cons t0 ts =>
@@ -3473,7 +3480,7 @@ private theorem write_block_decode_full
             | nil => rw [hrs] at hr0; cases hr0
             | cons r0' rs' =>
               rw [hrs] at hr0; cases Option.some.inj hr0
-              refine ⟨r0, ?_, Or.inl ⟨np', ni, cs, rec, refl, nst, all, res, idx, hk0⟩⟩
+              refine ⟨r0, ?_, Or.inl ⟨np', ni, cs, rec, nst, all, res, idx, isImp, isK, hasProj, hasEta, hasLarge, hk0⟩⟩
               simp [Model.wireRows, Model.interleaveByCounts]
         | mutualDefs defs sf =>
           right
@@ -3502,10 +3509,10 @@ private theorem write_block_decode_full
         have hnameEq : r.name = r0.name := DenotesName.functional (hrowName ▸ hdenRow.«name») hden0
         have hrEq : r = r0 := eq_of_nodup_map hndAll hrMem hr0Mem hnameEq
         subst hrEq
-        rcases hsh with ⟨np, ni, cs, rec, refl, nst, all, res, idx, hk0⟩ | ⟨v, h, hk0, hflag⟩
+        rcases hsh with ⟨np, ni, cs, rec, nst, all, res, idx, isImp, isK, hasProj, hasEta, hasLarge, hk0⟩ | ⟨v, h, hk0, hflag⟩
         · have hdk := hdenRow.kind; rw [hk0] at hdk
           cases hrowk : row.kind with
-          | Inductive _ _ _ _ _ _ _ _ _ =>
+          | Inductive _ _ _ _ _ _ _ _ _ _ _ _ _ =>
             unfold pendingGroup pendingSelection at hpg
             simp only [hrowk, bind_ok, parse.artifact.decls.Group.of, Result.ok.injEq] at hpg
             subst hpg; exact ⟨(fun h => nomatch h), (fun h => nomatch h)⟩

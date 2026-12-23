@@ -3,6 +3,7 @@ module
 public import Model.Reads
 public import SessionTheory.Lift
 public import SessionTheory.PropProj
+public import SessionTheory.RecursorConvention
 public import Metalean.SetSemantics.Consistency.Extension
 public import Metalean.Builtin.Env
 
@@ -45,6 +46,7 @@ def Term.avoids : Term → Nat → Bool
   | .const _ _, _ => true
   | .natLit _, _ => true
   | .strLit _, _ => true
+  | .byteArrayLit _, _ => true
   | .app f a, i => f.avoids i && a.avoids i
   | .lam d b, i => d.avoids i && b.avoids (i + 1)
   | .pi d b, i => d.avoids i && b.avoids (i + 1)
@@ -139,13 +141,16 @@ def RowReadsT {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
           (t : Expr ζ ℓ 0),
           let lsFun : Param d.params.length → Level ℓ := fun i => ls[i.val]'(by omega)
           ρ.denote rc ls = some t → (E[.nil] ⊢ t ≡ v₀{lsFun} : ty₀{lsFun})) ∧
-    (∀ np ni ctors rec refl nst all res idx,
-      d.kind = .former np ni ctors rec refl nst all res idx →
+    (∀ np ni ctors rec nst all res idx imp isK hasProj hasEta large,
+      d.kind = .former np ni ctors rec nst all res idx imp isK hasProj hasEta large →
       ∃ (ι : IndSig) (η : Head ζ (.inductive ι)) (sSort : Fin ι.nsorts)
         (dec : IndBlockDecor E η),
         rc = .ind η sSort ∧ ρ.indDecor η = some dec ∧
         np = ι.nparams ∧ ni = ι.nindices sSort ∧
         all.length = ι.nsorts ∧
+        imp = dec.isImpredicative ∧ isK = dec.isK ∧
+        hasProj = dec.hasProjections sSort ∧ hasEta = dec.hasEta sSort ∧
+        large = !dec.onlyProp ∧
         (∃ hct : ctors.length = ι.nctors sSort,
           ∀ (j : Nat) (hj : j < ctors.length),
             ρ.coord (ctors[j]'hj) = some (.ctor η sSort ⟨j, hct ▸ hj⟩)) ∧
@@ -153,7 +158,7 @@ def RowReadsT {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
           ι.nnested = 0 ∧
           ∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')), (ι.ctors s' c).nrecFields = 0) ∧
         (∀ c : Fin (ι.nctors sSort), RowFieldExchange E η dec (.inl sSort) c) ∧
-        ((E.get η).block.level ≠ .zero →
+        (imp = false →
           (∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')) (f : Fin (ι.ctors s' c).nfields),
             (((E.get η).block.ctors s' c).ordinary f).level ≤ (E.get η).block.level) ∧
           (∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')) (r : Fin (ι.ctors s' c).nrecFields),
@@ -161,6 +166,11 @@ def RowReadsT {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
               (E[(E.get η).block.params ++ ((E.get η).block.ctors s' c).ordinaryTele] ⊢
                 recFieldBaseType E η s' c r : .sort u_r) ∧
               u_r ≤ (E.get η).block.level)) ∧
+        (hasProj = true → imp = false ∧ ι.nctors sSort = 1 ∧ ι.nindices sSort = 0) ∧
+        (hasEta = true →
+          hasProj = true ∧ imp = false ∧ ι.nctors sSort = 1 ∧ ι.nindices sSort = 0 ∧
+          ι.nnested = 0 ∧
+          ∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')), (ι.ctors s' c).nrecFields = 0) ∧
         (∃ (hEq : ι.nlevels = d.params.length),
           LvlDenotes d.params res (hEq ▸ (E.get η).block.level))) ∧
     (∀ ind np nf, d.kind = .ctor ind np nf →
@@ -187,11 +197,11 @@ def RowReadsT {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
         np = ι.nparams ∧ ni = ι.allNindices sSort ∧
         nm = ι.nsorts + ι.nnested ∧
         nmin = Fin.sum ι.nctors + Fin.sum ι.auxNctors ∧
-        (k = true →
-          (∀ ν, (E.get η).block.level.eval ν = 0) ∧
-          ι.nsorts = 1 ∧ ι.nnested = 0 ∧
-          ∃ (h0 : 0 < ι.nsorts), ι.nctors ⟨0, h0⟩ = 1 ∧
-            ∃ (hc0 : 0 < ι.nctors ⟨0, h0⟩), ι.allCtorArity (.inl ⟨0, h0⟩) ⟨0, hc0⟩ = 0) ∧
+        RecursorConvention.checked.KMatches dec.isK k
+          ((∀ ν, (E.get η).block.level.eval ν = 0) ∧
+            ι.nsorts = 1 ∧ ι.nnested = 0 ∧
+            ∃ (h0 : 0 < ι.nsorts), ι.nctors ⟨0, h0⟩ = 1 ∧
+              ∃ (hc0 : 0 < ι.nctors ⟨0, h0⟩), ι.allCtorArity (.inl ⟨0, h0⟩) ⟨0, hc0⟩ = 0) ∧
         let ls : Fin ι.nlevels → Level d.params.length := fun j =>
           if hop : dec.onlyProp then
             .param ⟨j.val, by have := j.isLt; simp [hop] at hpsLen; omega⟩
@@ -232,14 +242,14 @@ def RowReadsT {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
                 publicRuleSaturatedRedex E η ls l dec sSort c :
               publicRuleRedexRet E η ls dec sSort c)) ∧
     (∀ q fam eqName, d.kind = .quotient q fam eqName →
-      ∃ (η : Head ζ (.quot .legacy)),
+      ∃ (η : Head ζ (.quot .raised)),
         (q = .type → rc = .quotTy η) ∧ (q = .ctor → rc = .quotMk η) ∧
         (q = .lift → rc = .quotLift η) ∧ (q = .ind → rc = .quotInd η))
 
 /-! ### `RolesBound`, `ReservedRows`, `RowsDenote`, and `Pred` -/
 
 /-- Every public role of every head other than the private seed block is bound by `ρ`; the seed
-block has no decoration. Each installed quotient head uses the legacy formation rule. -/
+block has no decoration. Each installed quotient head uses the raised formation rule. -/
 def RolesBound {ζ : Sigs} (E : Env ζ) (pre : punitEnv.as ⟶ E.as) (ρ : Roles E pre) :
     (sig : Sig) → Head ζ sig → Prop
   | .const kind nl, η => ∃ n, ρ.coord n = some (.const kind nl η)
@@ -250,7 +260,7 @@ def RolesBound {ζ : Sigs} (E : Env ζ) (pre : punitEnv.as ⟶ E.as) (ρ : Roles
       (∃ d, ρ.indDecor η = some d) ∧ (∀ s : Fin ι.nsorts, ∃ n, ρ.coord n = some (.ind η s)) ∧
       (∀ (s : Fin ι.nsorts) (c : Fin (ι.nctors s)), ∃ n, ρ.coord n = some (.ctor η s c)) ∧
       (∀ s : ι.SortIdx, ∃ n, ρ.coord n = some (.recr η s))
-  | .quot qr, η => qr = .legacy ∧ ∃ n, ρ.coord n = some (.quotTy η)
+  | .quot qr, η => qr = .raised ∧ ∃ n, ρ.coord n = some (.quotTy η)
 
 /-- Reserved-type invariants maintained across every step, covering the seven reserved inductives
 (`Nat`, `Bool`, `Eq`, `Iff`, `Nonempty`, plus `False`/`True` checked by `ReservedOK`). -/
@@ -283,9 +293,9 @@ structure ReservedRows {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
     ∃ ηNe : Head ζ (.inductive Nonempty.sig),
       rc = .ind ηNe ⟨0, by decide⟩ ∧ (E.get ηNe).block = Nonempty.block
   quot : ∀ rc, ρ.coord `Quot = some rc →
-    ∃ ηQ : Head ζ (.quot .legacy), rc = .quotTy ηQ
+    ∃ ηQ : Head ζ (.quot .raised), rc = .quotTy ηQ
   quotMk : ∀ rc, ρ.coord `Quot.mk = some rc →
-    ∃ ηQ : Head ζ (.quot .legacy), rc = .quotMk ηQ ∧ ρ.coord `Quot = some (.quotTy ηQ)
+    ∃ ηQ : Head ζ (.quot .raised), rc = .quotMk ηQ ∧ ρ.coord `Quot = some (.quotTy ηQ)
 
 /-- What it means for a list of safe rows to denote a calculus environment `E` via `ρ`. -/
 structure RowsDenote {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
@@ -297,7 +307,7 @@ structure RowsDenote {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
   reads : ∀ r ∈ rows, RowReadsT E ρ r
   ctorKind : ∀ r ∈ rows, ∀ {ι} (η : Head ζ (.inductive ι)) s c,
     ρ.coord r.name = some (.ctor η s c) → ∃ parent np nf, r.kind = .ctor parent np nf
-  quotName : ∀ r ∈ rows, ∀ (η : Head ζ (.quot .legacy)),
+  quotName : ∀ r ∈ rows, ∀ (η : Head ζ (.quot .raised)),
     (ρ.coord r.name = some (.quotTy η) → ∃ eqName, r.kind = .quotient .type r.name eqName) ∧
     (ρ.coord r.name = some (.quotMk η) →
       ∃ fam eqName, r.kind = .quotient .ctor fam eqName ∧ ρ.coord fam = some (.quotTy η)) ∧
@@ -307,7 +317,7 @@ structure RowsDenote {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
       ∃ fam eqName, r.kind = .quotient .ind fam eqName ∧ ρ.coord fam = some (.quotTy η))
   quotOne : ∀ r₁ ∈ rows, ∀ r₂ ∈ rows, ∀ qk fam eq₁ eq₂,
     r₁.kind = .quotient qk fam eq₁ → r₂.kind = .quotient qk fam eq₂ → r₁.name = r₂.name
-  quotEq : ∀ r ∈ rows, ∀ fam eqName (ηQ : Head ζ (.quot .legacy)),
+  quotEq : ∀ r ∈ rows, ∀ fam eqName (ηQ : Head ζ (.quot .raised)),
     r.kind = .quotient .type fam eqName →
     ρ.coord r.name = some (.quotTy ηQ) →
     ρ.coord eqName = some (.ind (E.get ηQ).eqHead ⟨0, by decide⟩)
@@ -323,7 +333,7 @@ structure RowsDenote {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
 
 theorem RowsDenote.quotEq_head {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
     {ρ : Roles E pre} {rows : List Row} (h : RowsDenote E ρ rows)
-    {r : Row} (hr : r ∈ rows) {fam eqName : Name} {ηQ : Head ζ (.quot .legacy)}
+    {r : Row} (hr : r ∈ rows) {fam eqName : Name} {ηQ : Head ζ (.quot .raised)}
     {ηEq : Head ζ (.inductive Eq.sig)}
     (hk : r.kind = .quotient .type fam eqName)
     (hcoQ : ρ.coord r.name = some (.quotTy ηQ))
@@ -482,19 +492,19 @@ theorem rowReadsT_lift {ζ₀ ζ₁ : Sigs} {E₀ : Env ζ₀} {E₁ : Env ζ₁
     rw [hdt] at hdt₁; cases hdt₁
     have hEq := (hunf ls hlen t₀ hdt₀).map ext
     rwa [Expr.map_instL, Expr.map_instL] at hEq
-  · intro np ni ctors rec refl nst all res idx hk
-    obtain ⟨ι, η, sSort, dec, rfl, hdec, hnp, hni, hall, ⟨hct, hctors⟩, hnorec, hfx, hnonprop,
-      ⟨hEq, hlvD⟩⟩ := hind np ni ctors rec refl nst all res idx hk
+  · intro np ni ctors rec nst all res idx imp isK hasProj hasEta large hk
+    obtain ⟨ι, η, sSort, dec, rfl, hdec, hnp, hni, hall, himp, hisK, hproj, heta, hlarge,
+      ⟨hct, hctors⟩, hnorec, hfx, hpred, hprojOK, hetaOK, ⟨hEq, hlvD⟩⟩ :=
+      hind np ni ctors rec nst all res idx imp isK hasProj hasEta large hk
     have hblk := block_map ext η
     refine ⟨ι, η.map ext.sigs, sSort, dec.map ext, rfl,
       hext.indDecor_mono η dec hdec, hnp, hni, hall,
+      himp, hisK, hproj, heta, hlarge,
       ⟨hct, fun j hj => by simpa [RoleCoord.map] using hext.coord_mono _ _ (hctors j hj)⟩,
-      hnorec, fun c => rowFieldExchange_map ext (hfx c), ?_,
+      hnorec, fun c => rowFieldExchange_map ext (hfx c), ?_, hprojOK, hetaOK,
       ⟨hEq, by simpa [hblk, Inductive.map] using hlvD⟩⟩
-    intro hne
-    have hne₀ : (E₀.get η).block.level ≠ .zero := by
-      simpa [hblk, Inductive.map] using hne
-    obtain ⟨hord, hrecf⟩ := hnonprop hne₀
+    intro himpF
+    obtain ⟨hord, hrecf⟩ := hpred himpF
     refine ⟨?_, ?_⟩
     · intro s' c f
       simpa [hblk, Inductive.map, Ctor.map, Field.map] using hord s' c f
@@ -534,8 +544,7 @@ theorem rowReadsT_lift {ζ₀ ζ₁ : Sigs} {E₀ : Env ζ₀} {E₁ : Env ζ₁
         change ρ₁.coord ind = some (.ind ((E₁.get (η.map ext.sigs)).block.auxSorts a).head
           ((E₁.get (η.map ext.sigs)).block.auxSorts a).sort)
         rw [hblk]; exact hco'
-    · intro hk'
-      simpa [hblk, Inductive.map] using hk_prop hk'
+    · exact ⟨hk_prop.1, fun hk' => by simpa [hblk, Inductive.map] using hk_prop.2 hk'⟩
     · dsimp only
       intro r hr
       obtain ⟨c, rhs₀, hnf, hctorCo, hrhsD, hrhsP, hrhsTy, hrhsBeta⟩ := hrules r hr

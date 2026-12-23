@@ -28,12 +28,13 @@ def frozen (e : nbe.Engine) : nbe.Engine → nbe.Engine := fun t =>
       const_infer := e.s.const_infer, const_subst_lists := e.s.const_subst_lists
       const_types := e.s.const_types, unfolded := e.s.unfolded, rules := e.s.rules
       infer := e.s.infer, types := e.s.types, checked := e.s.checked, props := e.s.props
+      unit_like := e.s.unit_like
       equal := e.s.equal, unequal := e.s.unequal, incongruent := e.s.incongruent }
     local_infer := e.local_infer, local_eval := e.local_eval, local_values := e.local_values
     trial_evals := e.trial_evals, closures := e.closures }
 
 def Scalar : nbe.Val → Prop
-  | .Sort _ | .Nat _ | .Str _ => True
+  | .Sort _ | .Nat _ | .Str _ | .ByteArray _ => True
   | _ => False
 
 /-- Only new slots need exact origins for re-interning. Scalars are closed.
@@ -177,7 +178,7 @@ theorem SameMarks.edit {a b change} (edit : ScratchEdit a b change) : SameMarks 
     obtain ⟨_, rfl, _⟩ := edit
     refine ⟨(fun h => nomatch h), ?_⟩
     rintro _ ⟨⟩
-    exact ⟨_, rfl, fun _ m => ⟨m.vals, m.spines, m.args, m.envs, m.cells, m.nats, m.substs, m.locals⟩⟩
+    exact ⟨_, rfl, fun _ m => ⟨m.vals, m.spines, m.args, m.envs, m.cells, m.nats, m.byte_arrays, m.substs, m.locals⟩⟩
 
 theorem Effect.base {W ctx G} {e out : nbe.Engine} (idle : e.region = none)
     (after : out.region = none := by assumption)
@@ -215,6 +216,7 @@ theorem Effect.growth {W ctx G} {e out : nbe.Engine}
     ⟨vals base f active marks pre, pre.spines.trans (prefix_of_reads hx.spines),
       pre.args.trans (prefix_of_reads hx.spine_args), envs base f active marks pre,
       pre.cells.trans (prefix_of_reads hx.frame_values), pre.nats.trans (prefix_of_reads hx.nats),
+      pre.byte_arrays.trans (prefix_of_reads hx.byte_arrays),
       pre.substs.trans (prefix_of_reads hx.substs)⟩, tables _ active live, localIds⟩
 
 theorem write_suffix {α : Type} {v : alloc.vec.Vec α} {i : Usize} {x : α}

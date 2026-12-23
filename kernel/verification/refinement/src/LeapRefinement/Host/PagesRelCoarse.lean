@@ -24,7 +24,7 @@ open Leap.Host Leap.Host.Occurrence Leap.Host.Generated Leap.Host.Transfer Leap.
 
 /-! ### 1. Coarse site precondition `A_coarse` and postcondition `R_coarse` -/
 
-/-- Value predicate for each `PureArcKind` payload (all 21 are `Map`, `Base`, or `FlatMap`). -/
+/-- Value predicate for each `PureArcKind` payload (all are `Map`, `Base`, or `FlatMap`). -/
 def PureArcValOK (P : PagesPred) : (k : PureArcKind) → k.Val → Prop
   | .levelInterner, m => MapOK P m
   | .levelBase, b => BaseOK P b
@@ -38,6 +38,7 @@ def PureArcValOK (P : PagesPred) : (k : PureArcKind) → k.Val → Prop
   | .wideMasksBase, b => BaseOK P b
   | .natsBase, b => BaseOK P b
   | .strsBase, b => BaseOK P b
+  | .byteArraysBase, b => BaseOK P b
   | .hintMap, m => MapOK P m
   | .flatLevel, f => FlatMapOK P f
   | .flatDecl, f => FlatMapOK P f
@@ -62,6 +63,7 @@ theorem PureArcValOK.mono {P Q : PagesPred} (h : PagesPred.Le P Q) :
   | .wideMasksBase, _, hx => BaseOK.mono h hx
   | .natsBase, _, hx => BaseOK.mono h hx
   | .strsBase, _, hx => BaseOK.mono h hx
+  | .byteArraysBase, _, hx => BaseOK.mono h hx
   | .hintMap, _, hx => MapOK.mono h hx
   | .flatLevel, _, hx => FlatMapOK.mono h hx
   | .flatDecl, _, hx => FlatMapOK.mono h hx

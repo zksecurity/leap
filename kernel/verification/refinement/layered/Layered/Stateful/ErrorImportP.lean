@@ -137,13 +137,13 @@ private def ImporterPagesKept (initial current : error.Importer) : Prop :=
     ArenaWF current.target.u.levels ∧ Leap.Host.Transfer.ImporterTargetFlat current
 
 private theorem scopeBasesRefl (s : scope_backend.Storage) : ScopePageBasesKept s s :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 private theorem scopeBasesTrans {a b c : scope_backend.Storage}
     (ab : ScopePageBasesKept a b) (bc : ScopePageBasesKept b c) : ScopePageBasesKept a c :=
   ⟨bc.packed.trans ab.packed, bc.extra.trans ab.extra, bc.levelArgs.trans ab.levelArgs,
     bc.wideMasks.trans ab.wideMasks, bc.nats.trans ab.nats, bc.strs.trans ab.strs,
-    bc.freeBounds.trans ab.freeBounds, bc.packedHints.trans ab.packedHints⟩
+    bc.byteArrays.trans ab.byteArrays, bc.freeBounds.trans ab.freeBounds, bc.packedHints.trans ab.packedHints⟩
 
 private theorem ImporterPagesKept.of_levels {initial i out : error.Importer}
     (pre : ImporterPagesKept initial i)
@@ -157,11 +157,12 @@ private theorem ImporterPagesKept.node {initial i : error.Importer} {out : term.
     (pre : ImporterPagesKept initial i) (run : term.Terms.node i.target nd = .ok (index, out)) :
     ImporterPagesKept initial { i with target := out } := by
   obtain ⟨universes, backing⟩ := terms_node_backing run
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hints, _⟩ := backing
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hints, _⟩ := backing
   have scope := (term_node_arena_growth run).scope
   refine ⟨pre.1, scopeBasesTrans pre.2.1
     ⟨scope.packed.base, scope.extra.base, scope.level_args.base, scope.wide_masks.base,
-      scope.nats.base, scope.strs.base, congrArg verified_arena.Arena.base scope.freeBounds, hints⟩, ?_, ?_⟩
+      scope.nats.base, scope.strs.base, scope.byte_arrays.base,
+      congrArg verified_arena.Arena.base scope.freeBounds, hints⟩, ?_, ?_⟩
   · change ArenaWF out.u.levels
     rw [universes]
     exact pre.2.2.1
@@ -567,7 +568,7 @@ resume_proof importExpressionLoop_frame := by
   have wf : TermStoreWF imp.source.scope := by rw [frame.1.source]; exact srcOK.store.terms.store
   obtain ⟨node, readTail, read, step⟩ := bind_body_ok step
   have readEq := Leap.Host.Transfer.scope_backend.Storage.unpack_src
-    wf.packed wf.extra wf.level_args wf.nats wf.strs legal read
+    wf.packed wf.extra wf.level_args wf.nats wf.strs wf.byte_arrays legal read
   have cell := unpack_cellNames srcOK.store (allCellNames_of_termNamesIn srcNames)
     (show scope_backend.Storage.unpack src.scope e = .ok node by simpa only [frame.1.source] using readEq)
   obtain ⟨pref, cut⟩ := body_prefix _ _ read
@@ -600,6 +601,7 @@ resume_proof importExpressionLoop_frame := by
       obtain ⟨i', todo', nd⟩ := payload
       have frame := rebuilt.1.1
       obtain ⟨⟨id, terms⟩, outTail, nodeRun, done⟩ := bind_body_ok write
+      dsimp only at nodeRun
       have nodeEq := Leap.Host.Transfer.term.Terms.node_src
         frame.1.target.store.terms.store frame.1.target.levels.mem
         rebuilt.2 nodeRun
@@ -992,8 +994,7 @@ private theorem diagnosticAttachStorageP {t : term.Terms} {ev : env.Environment}
     obtain ⟨⟨finished, _, _⟩, _, prov, run⟩ := body_bind_ok run
     have frame := attachProvisionals_frame phys names flat frame legal prov
     obtain ⟨_, _, run⟩ := body_bind_lift_ok run
-    obtain ⟨_, _, _, run⟩ := body_bind_ok run
-    iterate 3 obtain ⟨_, _, run⟩ := body_bind_lift_ok run
+    obtain ⟨_, _, run⟩ := body_bind_lift_ok run
     obtain ⟨_, _, _, run⟩ := body_bind_ok run
     obtain ⟨done, _⟩ := body_lift_ok run
     cases Result.ok_injective done

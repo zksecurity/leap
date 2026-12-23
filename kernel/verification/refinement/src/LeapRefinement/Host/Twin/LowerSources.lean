@@ -38,6 +38,9 @@ def vecCapacity_nats (v : PureSite.Arg (PureSite.vecCapacity (.nats : PureVecKin
 def vecCapacity_strs (v : PureSite.Arg (PureSite.vecCapacity (.strs : PureVecKind))) :=
   alloc.vec.Vec.capacity alloc.alloc.Global v
 
+def vecCapacity_byteArrays (v : PureSite.Arg (PureSite.vecCapacity (.byteArrays : PureVecKind))) :=
+  alloc.vec.Vec.capacity alloc.alloc.Global v
+
 def mapCapacity_hintTail (m : PureSite.Arg (PureSite.mapCapacity (.hintTail : PureMapKind))) :=
   std.collections.hash.map.HashMap.capacity m
 
@@ -149,6 +152,9 @@ def arcGetMut_natsBase (a : PureSite.Arg (PureSite.arcGetMut (.natsBase : PureAr
 def arcGetMut_strsBase (a : PureSite.Arg (PureSite.arcGetMut (.strsBase : PureArcKind))) :=
   alloc.sync.Arc.get_mut alloc.alloc.Global a
 
+def arcGetMut_byteArraysBase (a : PureSite.Arg (PureSite.arcGetMut (.byteArraysBase : PureArcKind))) :=
+  alloc.sync.Arc.get_mut alloc.alloc.Global a
+
 def arcGetMut_hintMap (a : PureSite.Arg (PureSite.arcGetMut (.hintMap : PureArcKind))) :=
   alloc.sync.Arc.get_mut alloc.alloc.Global a
 
@@ -207,124 +213,130 @@ def idleMutexNew (v : PureSite.Arg PureSite.idleMutexNew) :=
   std.sync.poison.mutex.Mutex.new v
 
 def pagesNew_ArrayU322 (img : alloc.sync.Arc flat.Image) (len : Usize) :=
-  storage.page_cache.Pages.new (.ArrayU322 : PageRecordKind).record img len
+  @storage.page_cache.Pages.new (.ArrayU322 : PageRecordKind).Elem ArrayU322.Insts.Leap_kernelStoragePageRecord img len
 
 def pagesNew_PairArcStrU32 (img : alloc.sync.Arc flat.Image) (len : Usize) :=
-  storage.page_cache.Pages.new (.PairArcStrU32 : PageRecordKind).record img len
+  @storage.page_cache.Pages.new (.PairArcStrU32 : PageRecordKind).Elem PairArcStrU32.Insts.Leap_kernelStoragePageRecord img len
 
 def pagesNew_PairNameKeyU32 (img : alloc.sync.Arc flat.Image) (len : Usize) :=
-  storage.page_cache.Pages.new (.PairNameKeyU32 : PageRecordKind).record img len
+  @storage.page_cache.Pages.new (.PairNameKeyU32 : PageRecordKind).Elem PairNameKeyU32.Insts.Leap_kernelStoragePageRecord img len
 
 def pagesNew_PairU32ArcDecl (img : alloc.sync.Arc flat.Image) (len : Usize) :=
-  storage.page_cache.Pages.new (.PairU32ArcDecl : PageRecordKind).record img len
+  @storage.page_cache.Pages.new (.PairU32ArcDecl : PageRecordKind).Elem PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord img len
 
 def pagesNew_PairU32ArcInstalled (img : alloc.sync.Arc flat.Image) (len : Usize) :=
-  storage.page_cache.Pages.new (.PairU32ArcInstalled : PageRecordKind).record img len
+  @storage.page_cache.Pages.new (.PairU32ArcInstalled : PageRecordKind).Elem PairU32ArcInstalled.Insts.Leap_kernelStoragePageRecord img len
 
 def pagesNew_PairU32ArcStr (img : alloc.sync.Arc flat.Image) (len : Usize) :=
-  storage.page_cache.Pages.new (.PairU32ArcStr : PageRecordKind).record img len
+  @storage.page_cache.Pages.new (.PairU32ArcStr : PageRecordKind).Elem PairU32ArcStr.Insts.Leap_kernelStoragePageRecord img len
 
 def pagesNew_PairU32U32 (img : alloc.sync.Arc flat.Image) (len : Usize) :=
-  storage.page_cache.Pages.new (.PairU32U32 : PageRecordKind).record img len
+  @storage.page_cache.Pages.new (.PairU32U32 : PageRecordKind).Elem PairU32U32.Insts.Leap_kernelStoragePageRecord img len
 
 def pagesNew_PairU32VecU32 (img : alloc.sync.Arc flat.Image) (len : Usize) :=
-  storage.page_cache.Pages.new (.PairU32VecU32 : PageRecordKind).record img len
+  @storage.page_cache.Pages.new (.PairU32VecU32 : PageRecordKind).Elem PairU32VecU32.Insts.Leap_kernelStoragePageRecord img len
 
 def pagesNew_PairUnivU32 (img : alloc.sync.Arc flat.Image) (len : Usize) :=
-  storage.page_cache.Pages.new (.PairUnivU32 : PageRecordKind).record img len
+  @storage.page_cache.Pages.new (.PairUnivU32 : PageRecordKind).Elem PairUnivU32.Insts.Leap_kernelStoragePageRecord img len
 
 def pagesNew_U32 (img : alloc.sync.Arc flat.Image) (len : Usize) :=
-  storage.page_cache.Pages.new (.U32 : PageRecordKind).record img len
+  @storage.page_cache.Pages.new (.U32 : PageRecordKind).Elem U32.Insts.Leap_kernelStoragePageRecord img len
 
 def pagesNew_U64 (img : alloc.sync.Arc flat.Image) (len : Usize) :=
-  storage.page_cache.Pages.new (.U64 : PageRecordKind).record img len
+  @storage.page_cache.Pages.new (.U64 : PageRecordKind).Elem U64.Insts.Leap_kernelStoragePageRecord img len
 
 def pagesNew_ArcBigUint (img : alloc.sync.Arc flat.Image) (len : Usize) :=
-  storage.page_cache.Pages.new (.ArcBigUint : PageRecordKind).record img len
+  @storage.page_cache.Pages.new (.ArcBigUint : PageRecordKind).Elem alloc.sync.ArcBigUint.Insts.Leap_kernelStoragePageRecord img len
 
 def pagesNew_ArcStr (img : alloc.sync.Arc flat.Image) (len : Usize) :=
-  storage.page_cache.Pages.new (.ArcStr : PageRecordKind).record img len
+  @storage.page_cache.Pages.new (.ArcStr : PageRecordKind).Elem alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord img len
 
 def pagesNew_ArcString (img : alloc.sync.Arc flat.Image) (len : Usize) :=
-  storage.page_cache.Pages.new (.ArcString : PageRecordKind).record img len
+  @storage.page_cache.Pages.new (.ArcString : PageRecordKind).Elem alloc.sync.ArcString.Insts.Leap_kernelStoragePageRecord img len
+
+def pagesNew_ArcVecU8 (img : alloc.sync.Arc flat.Image) (len : Usize) :=
+  @storage.page_cache.Pages.new (.ArcVecU8 : PageRecordKind).Elem alloc.sync.ArcVecU8.Insts.Leap_kernelStoragePageRecord img len
 
 def pagesNew_VecU32 (img : alloc.sync.Arc flat.Image) (len : Usize) :=
-  storage.page_cache.Pages.new (.VecU32 : PageRecordKind).record img len
+  @storage.page_cache.Pages.new (.VecU32 : PageRecordKind).Elem alloc.vec.VecU32.Insts.Leap_kernelStoragePageRecord img len
 
 def pagesNew_VecU64 (img : alloc.sync.Arc flat.Image) (len : Usize) :=
-  storage.page_cache.Pages.new (.VecU64 : PageRecordKind).record img len
+  @storage.page_cache.Pages.new (.VecU64 : PageRecordKind).Elem alloc.vec.VecU64.Insts.Leap_kernelStoragePageRecord img len
 
 def pagesNew_OptionArcStr (img : alloc.sync.Arc flat.Image) (len : Usize) :=
-  storage.page_cache.Pages.new (.OptionArcStr : PageRecordKind).record img len
+  @storage.page_cache.Pages.new (.OptionArcStr : PageRecordKind).Elem core.option.OptionArcStr.Insts.Leap_kernelStoragePageRecord img len
 
 def pagesNew_NameKey (img : alloc.sync.Arc flat.Image) (len : Usize) :=
-  storage.page_cache.Pages.new (.NameKey : PageRecordKind).record img len
+  @storage.page_cache.Pages.new (.NameKey : PageRecordKind).Elem env.NameKey.Insts.Leap_kernelStoragePageRecord img len
 
 def pagesNew_Univ (img : alloc.sync.Arc flat.Image) (len : Usize) :=
-  storage.page_cache.Pages.new (.Univ : PageRecordKind).record img len
+  @storage.page_cache.Pages.new (.Univ : PageRecordKind).Elem level_ast.Univ.Insts.Leap_kernelStoragePageRecord img len
 
 def pagesNew_PackedNode (img : alloc.sync.Arc flat.Image) (len : Usize) :=
-  storage.page_cache.Pages.new (.PackedNode : PageRecordKind).record img len
+  @storage.page_cache.Pages.new (.PackedNode : PageRecordKind).Elem scope_backend.PackedNode.Insts.Leap_kernelStoragePageRecord img len
 
 def pagesGet_ArrayU322 (p : storage.page_cache.Pages (.ArrayU322 : PageRecordKind).Elem) (i : Usize) :=
-  storage.page_cache.Pages.get (.ArrayU322 : PageRecordKind).record p i
+  @storage.page_cache.Pages.get (.ArrayU322 : PageRecordKind).Elem ArrayU322.Insts.Leap_kernelStoragePageRecord p i
 
 def pagesGet_PairArcStrU32 (p : storage.page_cache.Pages (.PairArcStrU32 : PageRecordKind).Elem) (i : Usize) :=
-  storage.page_cache.Pages.get (.PairArcStrU32 : PageRecordKind).record p i
+  @storage.page_cache.Pages.get (.PairArcStrU32 : PageRecordKind).Elem PairArcStrU32.Insts.Leap_kernelStoragePageRecord p i
 
 def pagesGet_PairNameKeyU32 (p : storage.page_cache.Pages (.PairNameKeyU32 : PageRecordKind).Elem) (i : Usize) :=
-  storage.page_cache.Pages.get (.PairNameKeyU32 : PageRecordKind).record p i
+  @storage.page_cache.Pages.get (.PairNameKeyU32 : PageRecordKind).Elem PairNameKeyU32.Insts.Leap_kernelStoragePageRecord p i
 
 def pagesGet_PairU32ArcDecl (p : storage.page_cache.Pages (.PairU32ArcDecl : PageRecordKind).Elem) (i : Usize) :=
-  storage.page_cache.Pages.get (.PairU32ArcDecl : PageRecordKind).record p i
+  @storage.page_cache.Pages.get (.PairU32ArcDecl : PageRecordKind).Elem PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord p i
 
 def pagesGet_PairU32ArcInstalled (p : storage.page_cache.Pages (.PairU32ArcInstalled : PageRecordKind).Elem) (i : Usize) :=
-  storage.page_cache.Pages.get (.PairU32ArcInstalled : PageRecordKind).record p i
+  @storage.page_cache.Pages.get (.PairU32ArcInstalled : PageRecordKind).Elem PairU32ArcInstalled.Insts.Leap_kernelStoragePageRecord p i
 
 def pagesGet_PairU32ArcStr (p : storage.page_cache.Pages (.PairU32ArcStr : PageRecordKind).Elem) (i : Usize) :=
-  storage.page_cache.Pages.get (.PairU32ArcStr : PageRecordKind).record p i
+  @storage.page_cache.Pages.get (.PairU32ArcStr : PageRecordKind).Elem PairU32ArcStr.Insts.Leap_kernelStoragePageRecord p i
 
 def pagesGet_PairU32U32 (p : storage.page_cache.Pages (.PairU32U32 : PageRecordKind).Elem) (i : Usize) :=
-  storage.page_cache.Pages.get (.PairU32U32 : PageRecordKind).record p i
+  @storage.page_cache.Pages.get (.PairU32U32 : PageRecordKind).Elem PairU32U32.Insts.Leap_kernelStoragePageRecord p i
 
 def pagesGet_PairU32VecU32 (p : storage.page_cache.Pages (.PairU32VecU32 : PageRecordKind).Elem) (i : Usize) :=
-  storage.page_cache.Pages.get (.PairU32VecU32 : PageRecordKind).record p i
+  @storage.page_cache.Pages.get (.PairU32VecU32 : PageRecordKind).Elem PairU32VecU32.Insts.Leap_kernelStoragePageRecord p i
 
 def pagesGet_PairUnivU32 (p : storage.page_cache.Pages (.PairUnivU32 : PageRecordKind).Elem) (i : Usize) :=
-  storage.page_cache.Pages.get (.PairUnivU32 : PageRecordKind).record p i
+  @storage.page_cache.Pages.get (.PairUnivU32 : PageRecordKind).Elem PairUnivU32.Insts.Leap_kernelStoragePageRecord p i
 
 def pagesGet_U32 (p : storage.page_cache.Pages (.U32 : PageRecordKind).Elem) (i : Usize) :=
-  storage.page_cache.Pages.get (.U32 : PageRecordKind).record p i
+  @storage.page_cache.Pages.get (.U32 : PageRecordKind).Elem U32.Insts.Leap_kernelStoragePageRecord p i
 
 def pagesGet_U64 (p : storage.page_cache.Pages (.U64 : PageRecordKind).Elem) (i : Usize) :=
-  storage.page_cache.Pages.get (.U64 : PageRecordKind).record p i
+  @storage.page_cache.Pages.get (.U64 : PageRecordKind).Elem U64.Insts.Leap_kernelStoragePageRecord p i
 
 def pagesGet_ArcBigUint (p : storage.page_cache.Pages (.ArcBigUint : PageRecordKind).Elem) (i : Usize) :=
-  storage.page_cache.Pages.get (.ArcBigUint : PageRecordKind).record p i
+  @storage.page_cache.Pages.get (.ArcBigUint : PageRecordKind).Elem alloc.sync.ArcBigUint.Insts.Leap_kernelStoragePageRecord p i
 
 def pagesGet_ArcStr (p : storage.page_cache.Pages (.ArcStr : PageRecordKind).Elem) (i : Usize) :=
-  storage.page_cache.Pages.get (.ArcStr : PageRecordKind).record p i
+  @storage.page_cache.Pages.get (.ArcStr : PageRecordKind).Elem alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord p i
 
 def pagesGet_ArcString (p : storage.page_cache.Pages (.ArcString : PageRecordKind).Elem) (i : Usize) :=
-  storage.page_cache.Pages.get (.ArcString : PageRecordKind).record p i
+  @storage.page_cache.Pages.get (.ArcString : PageRecordKind).Elem alloc.sync.ArcString.Insts.Leap_kernelStoragePageRecord p i
+
+def pagesGet_ArcVecU8 (p : storage.page_cache.Pages (.ArcVecU8 : PageRecordKind).Elem) (i : Usize) :=
+  @storage.page_cache.Pages.get (.ArcVecU8 : PageRecordKind).Elem alloc.sync.ArcVecU8.Insts.Leap_kernelStoragePageRecord p i
 
 def pagesGet_VecU32 (p : storage.page_cache.Pages (.VecU32 : PageRecordKind).Elem) (i : Usize) :=
-  storage.page_cache.Pages.get (.VecU32 : PageRecordKind).record p i
+  @storage.page_cache.Pages.get (.VecU32 : PageRecordKind).Elem alloc.vec.VecU32.Insts.Leap_kernelStoragePageRecord p i
 
 def pagesGet_VecU64 (p : storage.page_cache.Pages (.VecU64 : PageRecordKind).Elem) (i : Usize) :=
-  storage.page_cache.Pages.get (.VecU64 : PageRecordKind).record p i
+  @storage.page_cache.Pages.get (.VecU64 : PageRecordKind).Elem alloc.vec.VecU64.Insts.Leap_kernelStoragePageRecord p i
 
 def pagesGet_OptionArcStr (p : storage.page_cache.Pages (.OptionArcStr : PageRecordKind).Elem) (i : Usize) :=
-  storage.page_cache.Pages.get (.OptionArcStr : PageRecordKind).record p i
+  @storage.page_cache.Pages.get (.OptionArcStr : PageRecordKind).Elem core.option.OptionArcStr.Insts.Leap_kernelStoragePageRecord p i
 
 def pagesGet_NameKey (p : storage.page_cache.Pages (.NameKey : PageRecordKind).Elem) (i : Usize) :=
-  storage.page_cache.Pages.get (.NameKey : PageRecordKind).record p i
+  @storage.page_cache.Pages.get (.NameKey : PageRecordKind).Elem env.NameKey.Insts.Leap_kernelStoragePageRecord p i
 
 def pagesGet_Univ (p : storage.page_cache.Pages (.Univ : PageRecordKind).Elem) (i : Usize) :=
-  storage.page_cache.Pages.get (.Univ : PageRecordKind).record p i
+  @storage.page_cache.Pages.get (.Univ : PageRecordKind).Elem level_ast.Univ.Insts.Leap_kernelStoragePageRecord p i
 
 def pagesGet_PackedNode (p : storage.page_cache.Pages (.PackedNode : PageRecordKind).Elem) (i : Usize) :=
-  storage.page_cache.Pages.get (.PackedNode : PageRecordKind).record p i
+  @storage.page_cache.Pages.get (.PackedNode : PageRecordKind).Elem scope_backend.PackedNode.Insts.Leap_kernelStoragePageRecord p i
 
 def pagesTrim_ArrayU322 (p : storage.page_cache.Pages (.ArrayU322 : PageRecordKind).Elem) (lim : Usize) :=
   storage.page_cache.Pages.trim p lim
@@ -366,6 +378,9 @@ def pagesTrim_ArcStr (p : storage.page_cache.Pages (.ArcStr : PageRecordKind).El
   storage.page_cache.Pages.trim p lim
 
 def pagesTrim_ArcString (p : storage.page_cache.Pages (.ArcString : PageRecordKind).Elem) (lim : Usize) :=
+  storage.page_cache.Pages.trim p lim
+
+def pagesTrim_ArcVecU8 (p : storage.page_cache.Pages (.ArcVecU8 : PageRecordKind).Elem) (lim : Usize) :=
   storage.page_cache.Pages.trim p lim
 
 def pagesTrim_VecU32 (p : storage.page_cache.Pages (.VecU32 : PageRecordKind).Elem) (lim : Usize) :=
@@ -428,6 +443,9 @@ def pagesShare_ArcStr (p : PureSite.Arg (PureSite.pagesShare (.ArcStr : PageReco
 def pagesShare_ArcString (p : PureSite.Arg (PureSite.pagesShare (.ArcString : PageRecordKind))) :=
   storage.page_cache.Pages.share p
 
+def pagesShare_ArcVecU8 (p : PureSite.Arg (PureSite.pagesShare (.ArcVecU8 : PageRecordKind))) :=
+  storage.page_cache.Pages.share p
+
 def pagesShare_VecU32 (p : PureSite.Arg (PureSite.pagesShare (.VecU32 : PageRecordKind))) :=
   storage.page_cache.Pages.share p
 
@@ -486,6 +504,9 @@ def pagesRenewed_ArcStr (p : PureSite.Arg (PureSite.pagesRenewed (.ArcStr : Page
   storage.page_cache.Pages.renewed p
 
 def pagesRenewed_ArcString (p : PureSite.Arg (PureSite.pagesRenewed (.ArcString : PageRecordKind))) :=
+  storage.page_cache.Pages.renewed p
+
+def pagesRenewed_ArcVecU8 (p : PureSite.Arg (PureSite.pagesRenewed (.ArcVecU8 : PageRecordKind))) :=
   storage.page_cache.Pages.renewed p
 
 def pagesRenewed_VecU32 (p : PureSite.Arg (PureSite.pagesRenewed (.VecU32 : PageRecordKind))) :=
@@ -548,6 +569,9 @@ def pagesBytes_ArcStr (p : PureSite.Arg (PureSite.pagesBytes (.ArcStr : PageReco
 def pagesBytes_ArcString (p : PureSite.Arg (PureSite.pagesBytes (.ArcString : PageRecordKind))) :=
   storage.page_cache.Pages.bytes p
 
+def pagesBytes_ArcVecU8 (p : PureSite.Arg (PureSite.pagesBytes (.ArcVecU8 : PageRecordKind))) :=
+  storage.page_cache.Pages.bytes p
+
 def pagesBytes_VecU32 (p : PureSite.Arg (PureSite.pagesBytes (.VecU32 : PageRecordKind))) :=
   storage.page_cache.Pages.bytes p
 
@@ -606,6 +630,9 @@ def pagesIsShared_ArcStr (p : PureSite.Arg (PureSite.pagesIsShared (.ArcStr : Pa
   storage.page_cache.Pages.is_shared p
 
 def pagesIsShared_ArcString (p : PureSite.Arg (PureSite.pagesIsShared (.ArcString : PageRecordKind))) :=
+  storage.page_cache.Pages.is_shared p
+
+def pagesIsShared_ArcVecU8 (p : PureSite.Arg (PureSite.pagesIsShared (.ArcVecU8 : PageRecordKind))) :=
   storage.page_cache.Pages.is_shared p
 
 def pagesIsShared_VecU32 (p : PureSite.Arg (PureSite.pagesIsShared (.VecU32 : PageRecordKind))) :=

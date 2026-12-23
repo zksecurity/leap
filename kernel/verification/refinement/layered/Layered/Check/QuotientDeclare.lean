@@ -35,7 +35,7 @@ theorem check_closed_ok {inp : parse.Input} {n root : U32}
     simp only [lift, bind_ok] at hb
     obtain ⟨p, hp, hf⟩ := bind_eq_ok hb
     have hc : arenaCell inp.t.scope.packed root.val = some p := by
-      have := arenaCell_of_index (α := scope_backend.PackedNode) hp
+      have := hok.terms.store.packed.arenaCell_of_packed_uncached hp
       rwa [cast_usize_val] at this
     obtain ⟨raw, hraw⟩ := hok.terms.decodes root (hok.terms.store.packed.some_lt hc)
     have hm := hok.terms.cells root p raw hc hraw
@@ -56,7 +56,7 @@ theorem check_closed_ok {inp : parse.Input} {n root : U32}
     simp only [lift, bind_ok] at hi
     obtain ⟨p1, hp1, hi⟩ := bind_eq_ok hi
     have hc1 : arenaCell inp.t.scope.packed root.val = some p1 := by
-      have := arenaCell_of_index (α := scope_backend.PackedNode) hp1
+      have := hok.terms.store.packed.arenaCell_of_packed_uncached hp1
       rwa [cast_usize_val] at this
     cases Option.some.inj (hc1.symm.trans hc)
     cases Result.ok_injective hi
@@ -118,24 +118,12 @@ theorem knownOK_live {ev : env.Environment} {known : nbe.Known}
   unfold nbe.Known.new synthetic.known at h
   simp only [synthetic.Context.LIVE, ↓reduceIte] at h
   unfold nbe.Known.resolved at h
-  obtain ⟨o0, h0, h⟩ := bind_eq_ok h
-  obtain ⟨o1, h1, h⟩ := bind_eq_ok h
-  obtain ⟨o2, h2, h⟩ := bind_eq_ok h
-  obtain ⟨o3, h3, h⟩ := bind_eq_ok h
-  obtain ⟨o4, h4, h⟩ := bind_eq_ok h
-  obtain ⟨o5, h5, h⟩ := bind_eq_ok h
-  obtain ⟨o6, h6, h⟩ := bind_eq_ok h
-  obtain ⟨o7, h7, h⟩ := bind_eq_ok h
-  obtain ⟨o8, h8, h⟩ := bind_eq_ok h
-  obtain ⟨o9, h9, h⟩ := bind_eq_ok h
-  obtain ⟨o10, h10, h⟩ := bind_eq_ok h
-  obtain ⟨o11, h11, h⟩ := bind_eq_ok h
-  obtain ⟨o12, _, h⟩ := bind_eq_ok h
-  obtain ⟨o13, _, h⟩ := bind_eq_ok h
+  iterate 20 obtain ⟨_, hcall, h⟩ := bind_eq_ok h
   cases Result.ok_injective h
   intro slot text hmem
   simp only [knownSlots, List.mem_cons, Prod.mk.injEq, List.not_mem_nil, or_false] at hmem
   rcases hmem with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ |
+    ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ |
     ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;>
     rw [resolve_live] <;> assumption
 

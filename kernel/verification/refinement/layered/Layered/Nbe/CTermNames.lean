@@ -46,11 +46,13 @@ inductive CRowEdge (W : World) : Std.U32 → Std.U32 → Prop where
       W.decl n = some d → d.kind = .Constructor ind p f → CRowEdge W n ind
   | recInduct {n d p i mot min rules k ind} :
       W.decl n = some d → d.kind = .Recursor p i mot min rules k ind → CRowEdge W n ind
-  | indCtor {n d p i ctors rec refl nst all res idx c} :
-      W.decl n = some d → d.kind = .Inductive p i ctors rec refl nst all res idx →
+  | indCtor {n d p i ctors rec nst all res idx isImp isK hasProj hasEta hasLarge c} :
+      W.decl n = some d →
+      d.kind = .Inductive p i ctors rec nst all res idx isImp isK hasProj hasEta hasLarge →
       c ∈ ctors.val → CRowEdge W n c
-  | indAll {n d p i ctors rec refl nst all res idx m} :
-      W.decl n = some d → d.kind = .Inductive p i ctors rec refl nst all res idx →
+  | indAll {n d p i ctors rec nst all res idx isImp isK hasProj hasEta hasLarge m} :
+      W.decl n = some d →
+      d.kind = .Inductive p i ctors rec nst all res idx isImp isK hasProj hasEta hasLarge →
       m ∈ all.val → CRowEdge W n m
 
 end Layered.Nbe

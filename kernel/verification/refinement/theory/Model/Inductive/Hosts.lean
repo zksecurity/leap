@@ -21,7 +21,7 @@ namespace Model
 open Leap.EndStatement (RawUniv)
 open Leap.SessionTheory (SessionHead DExpr ContainerAt AuxKeyAt AuxEntryAt
   ContainerHit SiblingsAt privApp ReplaceBodyAt ReplaceCtorsAt ReplaceQueueAt
-  sessionLitSupport univCopy natLiteralNames stringLiteralNames)
+  sessionLitSupport univCopy natLiteralNames stringLiteralNames byteArrayLiteralNames)
 
 /-! ### 1. `BlockSyn.keep` -/
 
@@ -267,7 +267,7 @@ theorem genHead_rename_inj (ν : Renaming) : Function.Injective (GenHead.rename 
 
 theorem openTerm_rename_toOpen (ν : Renaming) :
     ∀ t : Term, OpenTerm.rename ν t.toOpen = (t.rename ν).toOpen
-  | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ => rfl
+  | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ | .byteArrayLit _ => rfl
   | .const _ _ => rfl
   | .app f a => congrArg₂ OpenTermH.app (openTerm_rename_toOpen ν f) (openTerm_rename_toOpen ν a)
   | .lam d b => congrArg₂ OpenTermH.lam (openTerm_rename_toOpen ν d) (openTerm_rename_toOpen ν b)
@@ -285,7 +285,7 @@ theorem openTermH_mapHead_spine {Hd₁ Hd₂ : Type} (f : Hd₁ → Hd₂) :
     simp only [OpenTermH.mapHead, OpenTermH.spine, openTermH_mapHead_spine f fn, List.map_append,
       List.map_cons, List.map_nil]
   | .bound _ | .free _ | .sort _ | .const _ _ | .lam _ _ | .pi _ _ | .letE _ _ _ | .proj _ _ _
-  | .natLit _ | .strLit _ => rfl
+  | .natLit _ | .strLit _ | .byteArrayLit _ => rfl
 
 theorem openTermH_mapHead_apps {Hd₁ Hd₂ : Type} (f : Hd₁ → Hd₂) (fn : OpenTermH Hd₁)
     (args : List (OpenTermH Hd₁)) :
@@ -302,7 +302,7 @@ theorem openTermH_mapHead_mapVars {Hd₁ Hd₂ : Type} (f : Hd₁ → Hd₂)
       (e.mapVars onB₁ onF₁ d).mapHead f = (e.mapHead f).mapVars onB₂ onF₂ d
   | d, .bound i => hB d i
   | d, .free x => hF d x
-  | _, .sort _ | _, .const _ _ | _, .natLit _ | _, .strLit _ => rfl
+  | _, .sort _ | _, .const _ _ | _, .natLit _ | _, .strLit _ | _, .byteArrayLit _ => rfl
   | d, .app fn a => congrArg₂ OpenTermH.app
       (openTermH_mapHead_mapVars f hB hF d fn) (openTermH_mapHead_mapVars f hB hF d a)
   | d, .lam t b => congrArg₂ OpenTermH.lam
@@ -372,7 +372,7 @@ theorem openTermH_mapHead_openPis {Hd₁ Hd₂ : Type} (f : Hd₁ → Hd₂) :
       ← openTermH_mapHead_substOne, openTermH_mapHead_openPis f]
   | .bound _, _ :: _ | .free _, _ :: _ | .sort _, _ :: _ | .const _ _, _ :: _
   | .app _ _, _ :: _ | .lam _ _, _ :: _ | .letE _ _ _, _ :: _ | .proj _ _ _, _ :: _
-  | .natLit _, _ :: _ | .strLit _, _ :: _ => rfl
+  | .natLit _, _ :: _ | .strLit _, _ :: _ | .byteArrayLit _, _ :: _ => rfl
 
 theorem openTermH_mapHead_openAt {Hd₁ Hd₂ : Type} (f : Hd₁ → Hd₂) (xs : List Nat) (e : OpenTermH Hd₁) :
     (e.openAt xs).mapHead f = (e.mapHead f).openAt xs := by
@@ -387,7 +387,7 @@ theorem openTermH_mapHead_openAt {Hd₁ Hd₂ : Type} (f : Hd₁ → Hd₂) (xs 
     intro t
     induction t with
     | bound i => intro d; simp only [OpenTermH.mapVars, OpenTermH.mapHead]; split <;> rfl
-    | free _ | sort _ | const _ _ | natLit _ | strLit _ => intro _; rfl
+    | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _; rfl
     | app fn a ih1 ih2 => intro d; simp [OpenTermH.mapVars, OpenTermH.mapHead, ih1 d, ih2 d]
     | lam A b ih1 ih2 => intro d; simp [OpenTermH.mapVars, OpenTermH.mapHead, ih1 d, ih2 (d + 1)]
     | pi A b ih1 ih2 => intro d; simp [OpenTermH.mapVars, OpenTermH.mapHead, ih1 d, ih2 (d + 1)]
@@ -399,7 +399,7 @@ theorem openTermH_mapHead_substLevels {Hd₁ Hd₂ : Type} (f : Hd₁ → Hd₂)
     (us : List ULevel) :
     ∀ e : OpenTermH Hd₁,
       (e.substLevels ps us).mapHead f = (e.mapHead f).substLevels ps us
-  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ => rfl
+  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => rfl
   | .app fn a => by simp [OpenTermH.substLevels, OpenTermH.mapHead,
       openTermH_mapHead_substLevels f ps us fn, openTermH_mapHead_substLevels f ps us a]
   | .lam A b => by simp [OpenTermH.substLevels, OpenTermH.mapHead,
@@ -427,12 +427,13 @@ theorem openTermH_lvlMapEq_mapHead {Hd₁ Hd₂ : Type} (f : Hd₁ → Hd₂) {e
   | proj _ ih => exact .proj ih
   | natLit => exact .natLit
   | strLit => exact .strLit
+  | byteArrayLit => exact .byteArrayLit
 
 theorem openTermH_closedAt_mapHead {Hd₁ Hd₂ : Type} (f : Hd₁ → Hd₂)
     {e : OpenTermH Hd₁} {d : Nat} (h : e.ClosedAt d) : (e.mapHead f).ClosedAt d := by
   induction e generalizing d with
   | bound _ => exact h
-  | free _ | sort _ | const _ _ | natLit _ | strLit _ => trivial
+  | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => trivial
   | app fn a ih1 ih2 => exact ⟨ih1 h.1, ih2 h.2⟩
   | lam A b ih1 ih2 => exact ⟨ih1 h.1, ih2 h.2⟩
   | pi A b ih1 ih2 => exact ⟨ih1 h.1, ih2 h.2⟩
@@ -441,7 +442,7 @@ theorem openTermH_closedAt_mapHead {Hd₁ Hd₂ : Type} (f : Hd₁ → Hd₂)
 
 theorem openTermH_freeIn_mapHead {Hd₁ Hd₂ : Type} (f : Hd₁ → Hd₂) (y : Nat) :
     ∀ e : OpenTermH Hd₁, (e.mapHead f).freeIn y = e.freeIn y
-  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ => rfl
+  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => rfl
   | .app fn a => by simp [OpenTermH.freeIn, OpenTermH.mapHead,
       openTermH_freeIn_mapHead f y fn, openTermH_freeIn_mapHead f y a]
   | .lam A b => by simp [OpenTermH.freeIn, OpenTermH.mapHead,
@@ -480,7 +481,13 @@ private theorem stringLiteralNames_fixed (ν : Renaming) : ∀ n ∈ stringLiter
   intro n hn
   apply ν.fixed n
   simp only [stringLiteralNames, fixedNames, List.mem_cons, List.not_mem_nil, or_false] at hn ⊢
-  rcases hn with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp
+  rcases hn with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp
+
+private theorem byteArrayLiteralNames_fixed (ν : Renaming) : ∀ n ∈ byteArrayLiteralNames, ν.f n = n := by
+  intro n hn
+  apply ν.fixed n
+  simp only [byteArrayLiteralNames, fixedNames, List.mem_cons, List.not_mem_nil, or_false] at hn ⊢
+  rcases hn with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp
 
 private theorem list_any_congr_mem {α : Type} {l : List α} {p q : α → Bool}
     (h : ∀ x ∈ l, p x = q x) : l.any p = l.any q := by
@@ -509,6 +516,13 @@ theorem openTerm_mentions_rename (ν : Renaming) (hs : List SessionHead) :
     have hfix : SessionHead.rename ν (.name n) = .name n := by
       simp [SessionHead.rename, stringLiteralNames_fixed ν n hn]
     rw [← hfix, sessionHead_contains_rename, hfix]
+  | .byteArrayLit _ => by
+    simp only [OpenTerm.rename, OpenTermH.mapHead, OpenTerm.mentions]
+    apply list_any_congr_mem
+    intro n hn
+    have hfix : SessionHead.rename ν (.name n) = .name n := by
+      simp [SessionHead.rename, byteArrayLiteralNames_fixed ν n hn]
+    rw [← hfix, sessionHead_contains_rename, hfix]
   | .const h _ => sessionHead_contains_rename ν hs h
   | .app fn a => by
     rw [show OpenTerm.rename ν (.app fn a) = .app (OpenTerm.rename ν fn) (OpenTerm.rename ν a) from rfl]
@@ -531,7 +545,7 @@ theorem openTerm_mentions_rename (ν : Renaming) (hs : List SessionHead) :
 theorem term_levelsIn_rename (ν : Renaming) (ps : List Name)
     {t : Term} (h : t.LevelsIn ps) : (t.rename ν).LevelsIn ps := by
   induction t with
-  | bound _ | free _ | natLit _ | strLit _ => trivial
+  | bound _ | free _ | natLit _ | strLit _ | byteArrayLit _ => trivial
   | sort _ => exact h
   | const _ _ => exact h
   | app _ _ ih1 ih2 => exact ⟨ih1 h.1, ih2 h.2⟩
@@ -542,7 +556,7 @@ theorem term_levelsIn_rename (ν : Renaming) (ps : List Name)
 
 theorem openTerm_toGen_rename (ν : Renaming) :
     ∀ e : OpenTerm, (OpenTerm.rename ν e).toGen = GenTerm.rename ν e.toGen
-  | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ => rfl
+  | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ | .byteArrayLit _ => rfl
   | .const h _ => by cases h <;> rfl
   | .app f a => congrArg₂ OpenTermH.app (openTerm_toGen_rename ν f) (openTerm_toGen_rename ν a)
   | .lam d b => congrArg₂ OpenTermH.lam (openTerm_toGen_rename ν d) (openTerm_toGen_rename ν b)
@@ -555,7 +569,7 @@ theorem openTerm_toGen_rename (ν : Renaming) :
 
 theorem genTerm_toTerm?_rename (ν : Renaming) :
     ∀ e : GenTerm, GenTerm.toTerm? (GenTerm.rename ν e) = (GenTerm.toTerm? e).map (Term.rename ν)
-  | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ => rfl
+  | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ | .byteArrayLit _ => rfl
   | .const h _ => by cases h <;> rfl
   | .app f a => by
     rw [show GenTerm.rename ν (.app f a) = .app (GenTerm.rename ν f) (GenTerm.rename ν a) from rfl]
@@ -590,7 +604,7 @@ theorem dexpr_rename_spine (ν : Renaming) :
     change ((DExpr.rename ν f).spine.1, (DExpr.rename ν f).spine.2 ++ [DExpr.rename ν a]) = _
     rw [dexpr_rename_spine ν f]; simp [DExpr.spine]
   | .bound _ | .sort _ | .const _ _ | .lam _ _ | .pi _ _ | .letE _ _ _ | .proj _ _ _
-  | .natLit _ | .strLit _ => rfl
+  | .natLit _ | .strLit _ | .byteArrayLit _ => rfl
 
 theorem dexpr_rename_peelPis (ν : Renaming) :
     ∀ (k : Nat) (e : DExpr SessionHead),
@@ -598,12 +612,12 @@ theorem dexpr_rename_peelPis (ν : Renaming) :
   | 0, _ => rfl
   | k + 1, .pi _ b => dexpr_rename_peelPis ν k b
   | _ + 1, .bound _ | _ + 1, .sort _ | _ + 1, .const _ _ | _ + 1, .app _ _ | _ + 1, .lam _ _
-  | _ + 1, .letE _ _ _ | _ + 1, .proj _ _ _ | _ + 1, .natLit _ | _ + 1, .strLit _ => rfl
+  | _ + 1, .letE _ _ _ | _ + 1, .proj _ _ _ | _ + 1, .natLit _ | _ + 1, .strLit _ | _ + 1, .byteArrayLit _ => rfl
 
 theorem dexpr_rename_copyLevels (ν : Renaming) (ps : List Name) (ls : List RawUniv) :
     ∀ e : DExpr SessionHead,
       DExpr.copyLevels ps ls (DExpr.rename ν e) = (DExpr.copyLevels ps ls e).map (DExpr.rename ν)
-  | .bound _ | .natLit _ | .strLit _ => rfl
+  | .bound _ | .natLit _ | .strLit _ | .byteArrayLit _ => rfl
   | .sort u => by
     rw [show DExpr.rename ν (.sort u) = .sort u from rfl]
     simp only [DExpr.copyLevels]
@@ -640,7 +654,7 @@ theorem dexpr_rename_lift (ν : Renaming) :
       DExpr.lift amount cutoff (DExpr.rename ν e) = DExpr.rename ν (DExpr.lift amount cutoff e)
   | .bound i, amount, cutoff => by
     change DExpr.lift amount cutoff (.bound i) = _; unfold DExpr.lift; split <;> rfl
-  | .sort _, _, _ | .const _ _, _, _ | .natLit _, _, _ | .strLit _, _, _ => rfl
+  | .sort _, _, _ | .const _ _, _, _ | .natLit _, _, _ | .strLit _, _, _ | .byteArrayLit _, _, _ => rfl
   | .app f a, amount, cutoff =>
     congrArg₂ DExpr.app (dexpr_rename_lift ν f amount cutoff) (dexpr_rename_lift ν a amount cutoff)
   | .lam d b, amount, cutoff =>
@@ -670,7 +684,7 @@ theorem dexpr_rename_instTerms (ν : Renaming) (args : List (DExpr SessionHead))
       · simp only [List.getElem_map]
         exact dexpr_rename_lift ν _ d 0
       · rfl
-  | .sort _, _ | .const _ _, _ | .natLit _, _ | .strLit _, _ => rfl
+  | .sort _, _ | .const _ _, _ | .natLit _, _ | .strLit _, _ | .byteArrayLit _, _ => rfl
   | .app f a, d =>
     congrArg₂ DExpr.app (dexpr_rename_instTerms ν args f d) (dexpr_rename_instTerms ν args a d)
   | .lam A b, d =>
@@ -698,7 +712,7 @@ theorem dexpr_rename_abstractParam (ν : Renaming) (np : Nat) :
     · split
       · rfl
       · split <;> rfl
-  | .sort _, _, _ | .const _ _, _, _ | .natLit _, _, _ | .strLit _, _, _ => rfl
+  | .sort _, _, _ | .const _ _, _, _ | .natLit _, _, _ | .strLit _, _, _ | .byteArrayLit _, _, _ => rfl
   | .app f a, cb, depth => by
     rw [show DExpr.rename ν (.app f a) = .app (DExpr.rename ν f) (DExpr.rename ν a) from rfl]
     simp only [DExpr.abstractParam, dexpr_rename_abstractParam ν np f cb depth,
@@ -730,7 +744,7 @@ theorem openTerm_toClosedDExpr_rename (ν : Renaming) :
     ∀ e : OpenTerm,
       OpenTerm.toClosedDExpr (OpenTerm.rename ν e) =
         (OpenTerm.toClosedDExpr e).map (DExpr.rename ν)
-  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ => rfl
+  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => rfl
   | .app f a => by
     rw [show OpenTerm.rename ν (.app f a) = .app (OpenTerm.rename ν f) (OpenTerm.rename ν a) from rfl]
     simp only [OpenTerm.toClosedDExpr, openTerm_toClosedDExpr_rename ν f,
@@ -761,7 +775,7 @@ theorem openTerm_toClosedDExpr_rename (ν : Renaming) :
 theorem openTerm_ofDExpr_rename (ν : Renaming) :
     ∀ e : DExpr SessionHead,
       OpenTerm.ofDExpr (DExpr.rename ν e) = OpenTerm.rename ν (OpenTerm.ofDExpr e)
-  | .bound _ | .sort _ | .const _ _ | .natLit _ | .strLit _ => rfl
+  | .bound _ | .sort _ | .const _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => rfl
   | .app f a => congrArg₂ OpenTermH.app (openTerm_ofDExpr_rename ν f) (openTerm_ofDExpr_rename ν a)
   | .lam d b => congrArg₂ OpenTermH.lam (openTerm_ofDExpr_rename ν d) (openTerm_ofDExpr_rename ν b)
   | .pi d b => congrArg₂ OpenTermH.pi (openTerm_ofDExpr_rename ν d) (openTerm_ofDExpr_rename ν b)
@@ -848,9 +862,9 @@ theorem UnsafeRulesShaped.rename {rs : List Row} (ν : Renaming) (h : UnsafeRule
 theorem blockUnsafeLayout_hosts {b : BlockDecl} {rs : List Row}
     (hu : BlockUnsafeLayout b rs) (ν : Renaming) (hrec : RecStable ν rs) :
     BlockUnsafeLayout (b.rename ν) (rs.map (·.rename ν)) := by
-  obtain ⟨ps, nst, rec, refl, res, idxLs, hne, hndPs, hidxLen, hall, hndRs, hflags, hlen,
+  obtain ⟨ps, nst, rec, res, idxLs, hne, hndPs, hidxLen, hall, hndRs, hflags, hlen,
     hform, hctor, hprimRec, hauxRec, hshape⟩ := hu
-  refine ⟨ps, nst, rec, refl, res, idxLs, ?_, hndPs, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hshape.rename ν⟩
+  refine ⟨ps, nst, rec, res, idxLs, ?_, hndPs, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hshape.rename ν⟩
   · simp [BlockDecl.rename, hne]
   · simp [BlockDecl.rename, hidxLen]
   · intro i hi
@@ -986,10 +1000,10 @@ theorem dexpr_constNames_sub_allNames {e : DExpr SessionHead} {n : Name}
     cases o with
     | name _ => exact List.mem_cons_of_mem _ (ihs h)
     | priv _ => exact ihs h
-  | bound _ | sort _ | natLit _ | strLit _ => cases h
+  | bound _ | sort _ | natLit _ | strLit _ | byteArrayLit _ => cases h
 
 theorem openTerm_allNames_toOpen : ∀ t : Term, OpenTermH.allNames t.toOpen = t.mentions
-  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ => rfl
+  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => rfl
   | .app f a => by simp [Term.toOpen, OpenTermH.allNames, Term.mentions,
       openTerm_allNames_toOpen f, openTerm_allNames_toOpen a]
   | .lam d b => by simp [Term.toOpen, OpenTermH.allNames, Term.mentions,
@@ -1003,7 +1017,7 @@ theorem openTerm_allNames_toOpen : ∀ t : Term, OpenTermH.allNames t.toOpen = t
 
 theorem openTerm_allNames_ofDExpr :
     ∀ d : DExpr SessionHead, OpenTermH.allNames (OpenTerm.ofDExpr d) = DExpr.allNames d
-  | .bound _ | .sort _ | .natLit _ | .strLit _ => rfl
+  | .bound _ | .sort _ | .natLit _ | .strLit _ | .byteArrayLit _ => rfl
   | .const h _ => by cases h <;> rfl
   | .app f a => by simp [OpenTerm.ofDExpr, OpenTermH.allNames, DExpr.allNames,
       openTerm_allNames_ofDExpr f, openTerm_allNames_ofDExpr a]
@@ -1021,7 +1035,7 @@ theorem openTerm_toClosedDExpr_allNames {e : OpenTerm} {d : DExpr SessionHead}
     (h : OpenTerm.toClosedDExpr e = some d) :
     DExpr.allNames d = OpenTermH.allNames e := by
   induction e generalizing d with
-  | bound _ | sort _ | natLit _ | strLit _ => cases h; rfl
+  | bound _ | sort _ | natLit _ | strLit _ | byteArrayLit _ => cases h; rfl
   | free _ => cases h
   | const c _ => cases h; cases c <;> rfl
   | app f a ihf iha =>
@@ -1060,14 +1074,14 @@ theorem dexpr_peelPis_allNames {k : Nat} {e d : DExpr SessionHead}
     | pi t b =>
       intro n hn
       exact List.mem_append_right _ (ih h n hn)
-    | bound _ | sort _ | const _ _ | app _ _ | lam _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ =>
+    | bound _ | sort _ | const _ _ | app _ _ | lam _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
       cases h
 
 theorem dexpr_copyLevels_allNames (ps : List Name) (ls : List RawUniv)
     {e d : DExpr SessionHead} (h : DExpr.copyLevels ps ls e = some d) :
     DExpr.allNames d = DExpr.allNames e := by
   induction e generalizing d with
-  | bound _ | natLit _ | strLit _ => cases h; rfl
+  | bound _ | natLit _ | strLit _ | byteArrayLit _ => cases h; rfl
   | sort _ =>
     simp only [DExpr.copyLevels, Option.map_eq_some_iff] at h
     obtain ⟨⟨_, _⟩, _, hEq⟩ := h; subst hEq; rfl
@@ -1103,7 +1117,7 @@ theorem dexpr_lift_allNames :
     ∀ (e : DExpr SessionHead) (amount cutoff : Nat),
       DExpr.allNames (DExpr.lift amount cutoff e) = DExpr.allNames e
   | .bound i, amount, cutoff => by simp only [DExpr.lift]; split <;> rfl
-  | .sort _, _, _ | .natLit _, _, _ | .strLit _, _, _ => rfl
+  | .sort _, _, _ | .natLit _, _, _ | .strLit _, _, _ | .byteArrayLit _, _, _ => rfl
   | .const h _, _, _ => by cases h <;> rfl
   | .app f a, amount, cutoff => by simp [DExpr.lift, DExpr.allNames,
       dexpr_lift_allNames f amount cutoff, dexpr_lift_allNames a amount cutoff]
@@ -1129,7 +1143,7 @@ theorem dexpr_instTerms_allNames (args : List (DExpr SessionHead)) :
       · rw [dexpr_lift_allNames] at hn
         exact Or.inr ⟨args[args.length - 1 - (i - d)], List.getElem_mem _, hn⟩
       · simp [DExpr.allNames] at hn
-  | .sort _, _, _, hn | .natLit _, _, _, hn | .strLit _, _, _, hn => by cases hn
+  | .sort _, _, _, hn | .natLit _, _, _, hn | .strLit _, _, _, hn | .byteArrayLit _, _, _, hn => by cases hn
   | .const _ _, _, _, hn => Or.inl hn
   | .app f a, d, n, hn => by
     simp only [DExpr.instTerms, DExpr.allNames, List.mem_append] at hn ⊢
@@ -1177,7 +1191,7 @@ theorem dexpr_abstractParam_allNames (np : Nat)
       · split at h
         · cases h; rfl
         · cases h
-  | sort _ | natLit _ | strLit _ => cases h; rfl
+  | sort _ | natLit _ | strLit _ | byteArrayLit _ => cases h; rfl
   | const c _ => cases h; cases c <;> rfl
   | app f a ihf iha =>
     simp only [DExpr.abstractParam, Bind.bind,
@@ -1221,7 +1235,7 @@ theorem dexpr_spine_allNames :
       · exact Or.inl (Or.inr ⟨x, hx, hxn⟩)
       · exact Or.inr hxn
   | .bound _, _ | .sort _, _ | .const _ _, _ | .lam _ _, _ | .pi _ _, _ | .letE _ _ _, _
-  | .proj _ _ _, _ | .natLit _, _ | .strLit _, _ => by simp [DExpr.spine]
+  | .proj _ _ _, _ | .natLit _, _ | .strLit _, _ | .byteArrayLit _, _ => by simp [DExpr.spine]
 
 theorem openTerm_spine_allNames :
     ∀ (e : OpenTerm) (n : Name),
@@ -1239,7 +1253,7 @@ theorem openTerm_spine_allNames :
       · exact Or.inl (Or.inr ⟨x, hx, hxn⟩)
       · exact Or.inr hxn
   | .bound _, _ | .free _, _ | .sort _, _ | .const _ _, _ | .lam _ _, _ | .pi _ _, _
-  | .letE _ _ _, _ | .proj _ _ _, _ | .natLit _, _ | .strLit _, _ => by simp [OpenTermH.spine]
+  | .letE _ _ _, _ | .proj _ _ _, _ | .natLit _, _ | .strLit _, _ | .byteArrayLit _, _ => by simp [OpenTermH.spine]
 
 theorem openTerm_apps_allNames (fn : OpenTerm) (args : List OpenTerm) (n : Name) :
     n ∈ (fn.apps args).allNames ↔ n ∈ fn.allNames ∨ ∃ a ∈ args, n ∈ a.allNames := by
@@ -1267,7 +1281,7 @@ theorem openTerm_mapVars_allNames {onB onF : Nat → Nat → OpenTerm} {S : List
       n ∈ (e.mapVars onB onF d).allNames → n ∈ e.allNames ∨ n ∈ S
   | d, .bound i, n, hn => Or.inr (hB d i n hn)
   | d, .free x, n, hn => Or.inr (hF d x n hn)
-  | _, .sort _, _, hn | _, .natLit _, _, hn | _, .strLit _, _, hn => by
+  | _, .sort _, _, hn | _, .natLit _, _, hn | _, .strLit _, _, hn | _, .byteArrayLit _, _, hn => by
     simp [OpenTermH.mapVars, OpenTermH.allNames] at hn
   | _, .const _ _, _, hn => Or.inl hn
   | d, .app f a, n, hn => by
@@ -1330,7 +1344,7 @@ theorem openTerm_abstractOne_allNames (x : Nat) (e : OpenTerm) :
         e.allNames := by
     intro d e
     induction e generalizing d with
-    | bound _ | sort _ | natLit _ | strLit _ => rfl
+    | bound _ | sort _ | natLit _ | strLit _ | byteArrayLit _ => rfl
     | const h _ => cases h <;> rfl
     | free y => by_cases h : y = x <;> simp [OpenTermH.mapVars, h, OpenTermH.allNames]
     | app f a ihf iha => simp [OpenTermH.mapVars, OpenTermH.allNames, ihf, iha]
@@ -1358,7 +1372,7 @@ theorem openTerm_bindRaw_allNames (isLam : Bool) (bs : List OpenBinderT) (body :
 
 theorem openTerm_substLevels_allNames (ps : List Name) (us : List ULevel) :
     ∀ e : OpenTerm, (e.substLevels ps us).allNames = e.allNames
-  | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ => rfl
+  | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ | .byteArrayLit _ => rfl
   | .const h _ => by cases h <;> rfl
   | .app f a => by simp [OpenTermH.substLevels, OpenTermH.allNames,
       openTerm_substLevels_allNames ps us f, openTerm_substLevels_allNames ps us a]
@@ -1375,7 +1389,7 @@ theorem openTerm_substLevels_allNames (ps : List Name) (us : List ULevel) :
 theorem openTerm_lvlMapEq_allNames {e₁ e₂ : OpenTerm} (h : OpenTermH.LvlMapEq e₁ e₂) :
     e₁.allNames = e₂.allNames := by
   induction h with
-  | bound | free | sort _ | natLit | strLit => rfl
+  | bound | free | sort _ | natLit | strLit | byteArrayLit => rfl
   | @const hd _ _ _ => cases hd <;> rfl
   | app _ _ ih1 ih2 => simp [OpenTermH.allNames, ih1, ih2]
   | lam _ _ ih1 ih2 => simp [OpenTermH.allNames, ih1, ih2]
@@ -1444,7 +1458,7 @@ theorem cone_container_sources {sp : List Name} {before : List Entry} {d : Decl}
   obtain ⟨_, _, hall, _⟩ := hcat
   have hci := hall (n, ci) hmem
   dsimp only at hci
-  obtain ⟨hocc, hsibLen, hctLen, _, _, _, ⟨rf, hrf, hrfNm, _, _, _, ni, cs, rec, refl, nst, res, idx, hrfK⟩, hsibs⟩ := hci
+  obtain ⟨hocc, hsibLen, hctLen, _, _, _, ⟨rf, hrf, hrfNm, _, _, _, ni, cs, rec, nst, res, idx, imp, isK, hp, he, lg, hrfK⟩, hsibs⟩ := hci
   have hrfCl : rf.name ∈ coneReach sp before d rs := hrfNm ▸ hocc ▸ hn
   have reached (r : Row) (hname : r.name ∈ ci.siblingOccs) :
       r.name ∈ coneReach sp before d rs := by
@@ -1454,14 +1468,14 @@ theorem cone_container_sources {sp : List Name} {before : List Entry} {d : Decl}
   constructor
   · intro s hs
     obtain ⟨j, hj, rfl⟩ := List.mem_iff_getElem.mp hs
-    obtain ⟨_, _, r, hr, hname, _, _, _, _, _, _, _, _, _, _, hk, -⟩ :=
+    obtain ⟨_, _, r, hr, hname, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hk, -⟩ :=
       hsibs ⟨j, hsibLen ▸ hj⟩
     exact ⟨r, mem_cone_of_mem_coneReach hr (reached r (hname ▸ List.getElem_mem hj)),
       by rw [hk]; rfl, hname⟩
   · intro ss hss ct hct
     obtain ⟨j, hjLt, rfl⟩ := List.mem_iff_getElem.mp hss
     have hj : j < ci.nsorts := hctLen ▸ hjLt
-    obtain ⟨hsib, _, rsib, hrsib, hrsibNm, _, _, _, _, cs', _, _, _, _, _, hrsibK, hcsLen, hctors⟩ :=
+    obtain ⟨hsib, _, rsib, hrsib, hrsibNm, _, _, _, _, cs', _, _, _, _, _, _, _, _, _, hrsibK, hcsLen, hctors⟩ :=
       hsibs ⟨j, hj⟩
     have hrsibCl := reached rsib (hrsibNm ▸ List.getElem_mem hsib)
     obtain ⟨k, hkLt, rfl⟩ := List.mem_iff_getElem.mp hct
@@ -1498,7 +1512,7 @@ theorem coneReach_container_entry {sp : List Name} {before : List Entry} {d : De
 theorem dexpr_rename_constNames (ν : Renaming) :
     ∀ e : DExpr SessionHead, DExpr.constNames (DExpr.rename ν e) = (DExpr.constNames e).map ν.f
   | .const (.name n) _ => rfl
-  | .const (.priv _) _ | .bound _ | .sort _ | .natLit _ | .strLit _ => rfl
+  | .const (.priv _) _ | .bound _ | .sort _ | .natLit _ | .strLit _ | .byteArrayLit _ => rfl
   | .app f a => by
     rw [show DExpr.rename ν (.app f a) = .app (DExpr.rename ν f) (DExpr.rename ν a) from rfl]
     simp [DExpr.constNames, dexpr_rename_constNames ν f, dexpr_rename_constNames ν a]
@@ -1557,16 +1571,17 @@ theorem containerCatalogueT_prune_rename {rows' : List Row} {ν : Renaming} {sp 
     have hci := hall (n, ci) hmem
     dsimp only at hci ⊢
     obtain ⟨hocc, hsibLen, hctLen, hlvLen, hsortLt, hgetOcc,
-      ⟨rf, hrf, hrfNm, hrfPs, hrfU, hrfP, ni, cs, rec, refl, nst, res, idx, hrfK⟩, hsibs⟩ := hci
+      ⟨rf, hrf, hrfNm, hrfPs, hrfU, hrfP, ni, cs, rec, nst, res, idx, imp, isK, hp, he, lg, hrfK⟩, hsibs⟩ := hci
     have hrfCl : rf.name ∈ coneReach sp before d rs := hrfNm ▸ hocc ▸ hnCl
     refine ⟨by simp [ContainerAt.rename, hocc], by simp [ContainerAt.rename, hsibLen],
       by simp [ContainerAt.rename, hctLen], by simp [ContainerAt.rename, hlvLen], hsortLt,
       by simp [ContainerAt.rename, hgetOcc], ?_, ?_⟩
     · refine ⟨rf.rename ν, hosts_of_coneReach hH hrf hrfCl, by simp [Row.rename, hrfNm],
-        hrfPs, hrfU, hrfP, ni, cs.map ν.f, rec, refl, nst, res, idx, by simp [Row.rename, hrfK, Kind.rename, ContainerAt.rename]⟩
+        hrfPs, hrfU, hrfP, ni, cs.map ν.f, rec, nst, res, idx, imp, isK, hp, he, lg,
+        by simp [Row.rename, hrfK, Kind.rename, ContainerAt.rename]⟩
     · intro j
       obtain ⟨hsib, hct, rsib, hrsib, hrsibNm, hrsibPs, hrsibU, hrsibP,
-        ni', cs', rec', refl', nst', res', idx', hrsibK, hcsLen, hctors⟩ := hsibs j
+        ni', cs', rec', nst', res', idx', imp', isK', hp', he', lg', hrsibK, hcsLen, hctors⟩ := hsibs j
       have hrsibCl : rsib.name ∈ coneReach sp before d rs := by
         have href : rsib.name ∈ rf.refs := by
           simp only [Row.refs, hrfK, Kind.refs, List.mem_append]
@@ -1575,7 +1590,7 @@ theorem containerCatalogueT_prune_rename {rows' : List Row} {ν : Renaming} {sp 
       refine ⟨by simpa [ContainerAt.rename] using hsib, by simpa [ContainerAt.rename] using hct,
         rsib.rename ν, hosts_of_coneReach hH hrsib hrsibCl,
         by simp [Row.rename, hrsibNm, ContainerAt.rename], hrsibPs, hrsibU, hrsibP,
-        ni', cs'.map ν.f, rec', refl', nst', res', idx',
+        ni', cs'.map ν.f, rec', nst', res', idx', imp', isK', hp', he', lg',
         by simp [Row.rename, hrsibK, Kind.rename, ContainerAt.rename],
         by simp [ContainerAt.rename, hcsLen], ?_⟩
       intro k
@@ -1637,10 +1652,10 @@ theorem containerCatalogueT_prune_rename {rows' : List Row} {ν : Renaming} {sp 
     exact ⟨r.rename ν, hosts_of_coneReach hH hr (hrNm ▸ hnCl), by simp [Row.rename, hrNm],
       by simp [Row.rename, kind_isFormer_rename, hrNF]⟩
 
-theorem sessionLitSupport_fixed (ν : Renaming) (isNat : Bool) (hd : SessionHead) :
-    sessionLitSupport isNat (SessionHead.rename ν hd) ↔ sessionLitSupport isNat hd := by
-  cases isNat with
-  | true =>
+theorem sessionLitSupport_fixed (ν : Renaming) (kind : Leap.SessionTheory.LiteralKind) (hd : SessionHead) :
+    sessionLitSupport kind (SessionHead.rename ν hd) ↔ sessionLitSupport kind hd := by
+  cases kind with
+  | nat =>
     cases hd with
     | name n =>
       simp only [SessionHead.rename, sessionLitSupport, SessionHead.name.injEq]
@@ -1652,7 +1667,7 @@ theorem sessionLitSupport_fixed (ν : Renaming) (isNat : Bool) (hd : SessionHead
         subst heq
         exact ⟨n, hm, natLiteralNames_fixed ν n hm⟩
     | priv a => simp [SessionHead.rename, sessionLitSupport]
-  | false =>
+  | str =>
     cases hd with
     | name n =>
       simp only [SessionHead.rename, sessionLitSupport, SessionHead.name.injEq]
@@ -1663,6 +1678,18 @@ theorem sessionLitSupport_fixed (ν : Renaming) (isNat : Bool) (hd : SessionHead
       · rintro ⟨m, hm, heq⟩
         subst heq
         exact ⟨n, hm, stringLiteralNames_fixed ν n hm⟩
+    | priv a => simp [SessionHead.rename, sessionLitSupport]
+  | bytes =>
+    cases hd with
+    | name n =>
+      simp only [SessionHead.rename, sessionLitSupport, SessionHead.name.injEq]
+      constructor
+      · rintro ⟨m, hm, heq⟩
+        have hfix := byteArrayLiteralNames_fixed ν m hm
+        exact ⟨m, hm, ν.inj (heq.trans hfix.symm)⟩
+      · rintro ⟨m, hm, heq⟩
+        subst heq
+        exact ⟨n, hm, byteArrayLiteralNames_fixed ν n hm⟩
     | priv a => simp [SessionHead.rename, sessionLitSupport]
 
 theorem dexpr_mentions_rename (ν : Renaming)
@@ -1693,7 +1720,7 @@ theorem dexpr_mentions_rename (ν : Renaming)
           simpa [SessionHead.rename, hfix] using hp2
         | priv _ => obtain ⟨_, _, h⟩ := hlit; cases h
       · rintro ⟨hd, hlit, hp1⟩
-        exact ⟨SessionHead.rename ν hd, (sessionLitSupport_fixed ν true hd).mpr hlit, (hP hd).mpr hp1⟩
+        exact ⟨SessionHead.rename ν hd, (sessionLitSupport_fixed ν .nat hd).mpr hlit, (hP hd).mpr hp1⟩
   | .strLit _ => by
       simp only [DExpr.rename, DExpr.mapHead, DExpr.Mentions]
       constructor
@@ -1708,7 +1735,22 @@ theorem dexpr_mentions_rename (ν : Renaming)
           simpa [SessionHead.rename, hfix] using hp2
         | priv _ => obtain ⟨_, _, h⟩ := hlit; cases h
       · rintro ⟨hd, hlit, hp1⟩
-        exact ⟨SessionHead.rename ν hd, (sessionLitSupport_fixed ν false hd).mpr hlit, (hP hd).mpr hp1⟩
+        exact ⟨SessionHead.rename ν hd, (sessionLitSupport_fixed ν .str hd).mpr hlit, (hP hd).mpr hp1⟩
+  | .byteArrayLit _ => by
+      simp only [DExpr.rename, DExpr.mapHead, DExpr.Mentions]
+      constructor
+      · rintro ⟨hd', hlit, hp2⟩
+        cases hd' with
+        | name n =>
+          obtain ⟨m, hm, heq⟩ := hlit
+          injection heq with hmn
+          subst hmn
+          have hfix := byteArrayLiteralNames_fixed ν n hm
+          refine ⟨.name n, ⟨n, hm, rfl⟩, (hP (.name n)).mp ?_⟩
+          simpa [SessionHead.rename, hfix] using hp2
+        | priv _ => obtain ⟨_, _, h⟩ := hlit; cases h
+      · rintro ⟨hd, hlit, hp1⟩
+        exact ⟨SessionHead.rename ν hd, (sessionLitSupport_fixed ν .bytes hd).mpr hlit, (hP hd).mpr hp1⟩
 
 private theorem find?_filter_map_rename (ν : Renaming)
     {containers : List (Name × ContainerAt SessionHead Name)}
@@ -2049,6 +2091,7 @@ theorem replaceBodyAt_prune_rename {ν : Renaming}
                 exact ⟨sessionHead_rename_inj ν h.1, h.2.1, ihs h.2.2⟩
               | natLit k => cases b <;> simp [DExpr.rename, DExpr.mapHead] at h ⊢; exact h
               | strLit s => cases b <;> simp [DExpr.rename, DExpr.mapHead] at h ⊢; exact h
+              | byteArrayLit s => cases b <;> simp [DExpr.rename, DExpr.mapHead] at h ⊢; exact h
             have hpsEq : ps₀ = absDs := List.map_injective_iff.mpr hdInj h4
             simp [ν.inj h1, h2, h3, hpsEq]
         have hsibs' : SiblingsAt ls (ContainerAt.rename ν ci') (absDs.map (DExpr.rename ν))
@@ -2287,7 +2330,7 @@ private theorem openTerm_gadgetArg_prune_rename {ν : Renaming} {S : List Name} 
               cases binary.contains n <;> rfl
             | cons _ _ => rfl
       | priv _ => rfl
-    | bound _ | free _ | sort _ | app _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ => rfl
+    | bound _ | free _ | sort _ | app _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ => rfl
 
 private theorem openTerm_gadgetArg_allNames {unary binary : List Name} {x y : OpenTerm}
     (h : OpenTerm.gadgetArg unary binary x = some y) :
@@ -2322,7 +2365,7 @@ private theorem openTerm_gadgetArg_allNames {unary binary : List Name} {x y : Op
                 exact (openTerm_spine_allNames x m).mpr (Or.inr ⟨y, by rw [hsp]; exact List.mem_cons_self, hm⟩)
               · cases h
             | cons _ _ => cases h
-    | bound _ | free _ | sort _ | app _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ => cases h
+    | bound _ | free _ | sort _ | app _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ => cases h
 
 theorem unannotatesT_prune_rename {ν : Renaming} {S : List Name} {keepFn : Name → Bool}
     {unary binary : List Name}
@@ -2409,7 +2452,7 @@ theorem openTerm_simple_rename (ν : Renaming) :
     ∀ {x : OpenTerm}, (OpenTerm.rename ν x).Simple ↔ x.Simple
   | .bound _ | .free _ | .sort _ => Iff.rfl
   | .pi _ _ => and_congr (openTerm_simple_rename ν) (openTerm_simple_rename ν)
-  | .const _ _ | .app _ _ | .lam _ _ | .letE _ _ _ | .proj _ _ _ | .natLit _ | .strLit _ => Iff.rfl
+  | .const _ _ | .app _ _ | .lam _ _ | .letE _ _ _ | .proj _ _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => Iff.rfl
 
 theorem formerOpensT_rename (ν : Renaming) {x z : OpenTerm} {bs : List OpenBinderT}
     (ht : FormerOpensT x bs z) :
@@ -2436,7 +2479,7 @@ theorem openTerm_peelPis_abstractOne (x : Nat) :
         (t.mapVars (fun _ i => .bound i) (fun d j => if j = x then .bound d else .free j) d).allNames =
           t.allNames := by
       intro d t; induction t generalizing d with
-      | bound _ | sort _ | natLit _ | strLit _ => rfl
+      | bound _ | sort _ | natLit _ | strLit _ | byteArrayLit _ => rfl
       | const h _ => cases h <;> rfl
       | free y => by_cases hy : y = x <;> simp [OpenTermH.mapVars, hy, OpenTermH.allNames]
       | app f a ihf iha => simp [OpenTermH.mapVars, OpenTermH.allNames, ihf, iha]
@@ -2450,6 +2493,7 @@ theorem openTerm_peelPis_abstractOne (x : Nat) :
   | _ + 1, .const _ _, _, _, h | _ + 1, .app _ _, _, _, h | _ + 1, .lam _ _, _, _, h
   | _ + 1, .letE _ _ _, _, _, h | _ + 1, .proj _ _ _, _, _, h | _ + 1, .natLit _, _, _, h
   | _ + 1, .strLit _, _, _, h => by cases h
+  | _ + 1, .byteArrayLit _, _, _, h => by cases h
 
 theorem openTerm_peelPis_bindRaw_allNames :
     ∀ (own : List OpenBinderT) (inner : OpenTerm),
@@ -2506,7 +2550,7 @@ theorem scopedT_rename (ν : Renaming) (xs : List Nat)
     {e : OpenTerm} (h : ScopedT xs e) : ScopedT xs (OpenTerm.rename ν e) := by
   induction e with
   | free _ => exact h
-  | bound _ | sort _ | const _ _ | natLit _ | strLit _ => trivial
+  | bound _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => trivial
   | app _ _ ih1 ih2 => exact ⟨ih1 h.1, ih2 h.2⟩
   | lam _ _ ih1 ih2 => exact ⟨ih1 h.1, ih2 h.2⟩
   | pi _ _ ih1 ih2 => exact ⟨ih1 h.1, ih2 h.2⟩
@@ -2523,7 +2567,7 @@ theorem scopedG_rename (ν : Renaming) (xs : List Nat)
     {d : Nat} {e : GenTerm} (h : ScopedG xs d e) : ScopedG xs d (GenTerm.rename ν e) := by
   induction e generalizing d with
   | bound _ | free _ => exact h
-  | sort _ | const _ _ | natLit _ | strLit _ => trivial
+  | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => trivial
   | app _ _ ih1 ih2 => exact ⟨ih1 h.1, ih2 h.2⟩
   | lam _ _ ih1 ih2 => exact ⟨ih1 h.1, ih2 h.2⟩
   | pi _ _ ih1 ih2 => exact ⟨ih1 h.1, ih2 h.2⟩
@@ -2547,7 +2591,7 @@ theorem instLamsT_rename (ν : Renaming) :
     exact instLamsT_rename ν (body.substOne v 0) vs
   | .bound _, _ :: _ | .free _, _ :: _ | .sort _, _ :: _ | .const _ _, _ :: _
   | .app _ _, _ :: _ | .pi _ _, _ :: _ | .letE _ _ _, _ :: _ | .proj _ _ _, _ :: _
-  | .natLit _, _ :: _ | .strLit _, _ :: _ => rfl
+  | .natLit _, _ :: _ | .strLit _, _ :: _ | .byteArrayLit _, _ :: _ => rfl
 
 theorem openBindersT_rename (ν : Renaming) :
     ∀ (t : GenTerm) (vs : List GenTerm),
@@ -2564,7 +2608,7 @@ theorem openBindersT_rename (ν : Renaming) :
     exact openBindersT_rename ν (body.substOne v 0) vs
   | .bound _, _ :: _ | .free _, _ :: _ | .sort _, _ :: _ | .const _ _, _ :: _
   | .app _ _, _ :: _ | .letE _ _ _, _ :: _ | .proj _ _ _, _ :: _
-  | .natLit _, _ :: _ | .strLit _, _ :: _ => rfl
+  | .natLit _, _ :: _ | .strLit _, _ :: _ | .byteArrayLit _, _ :: _ => rfl
 
 /-- Every `GenHead` occurring in `e` satisfies `Q`. -/
 def GenTerm.AllHeads (Q : GenHead → Prop) : GenTerm → Prop
@@ -2578,7 +2622,7 @@ def GenTerm.AllHeads (Q : GenHead → Prop) : GenTerm → Prop
 theorem genTerm_allHeads_of_toGen {Q : GenHead → Prop}
     (hname : ∀ n, Q (.name n)) (hpriv : ∀ a, Q (.privFam a)) :
     ∀ e : OpenTerm, GenTerm.AllHeads Q e.toGen
-  | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ => trivial
+  | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ | .byteArrayLit _ => trivial
   | .const h _ => by cases h <;> simp [OpenTerm.toGen, OpenTermH.mapHead, SessionHead.toGen, GenTerm.AllHeads, hname, hpriv]
   | .app f a => ⟨genTerm_allHeads_of_toGen hname hpriv f, genTerm_allHeads_of_toGen hname hpriv a⟩
   | .lam t b => ⟨genTerm_allHeads_of_toGen hname hpriv t, genTerm_allHeads_of_toGen hname hpriv b⟩
@@ -2607,7 +2651,7 @@ theorem genTerm_allHeads_spine {Q : GenHead → Prop} :
     · exact h2 x hx1
     · rw [List.mem_singleton.mp hx2]; exact ha
   | .bound _, h | .free _, h | .sort _, h | .const _ _, h | .lam _ _, h | .pi _ _, h
-  | .letE _ _ _, h | .proj _ _ _, h | .natLit _, h | .strLit _, h =>
+  | .letE _ _ _, h | .proj _ _ _, h | .natLit _, h | .strLit _, h | .byteArrayLit _, h =>
     ⟨h, fun _ hx => nomatch hx⟩
 
 theorem genTerm_allHeads_mapVars {Q : GenHead → Prop} {onB onF : Nat → Nat → GenTerm}
@@ -2615,7 +2659,7 @@ theorem genTerm_allHeads_mapVars {Q : GenHead → Prop} {onB onF : Nat → Nat �
     ∀ (d : Nat) {e : GenTerm}, GenTerm.AllHeads Q e → GenTerm.AllHeads Q (e.mapVars onB onF d)
   | d, .bound i, _ => hB d i
   | d, .free x, _ => hF d x
-  | _, .sort _, _ | _, .natLit _, _ | _, .strLit _, _ => trivial
+  | _, .sort _, _ | _, .natLit _, _ | _, .strLit _, _ | _, .byteArrayLit _, _ => trivial
   | _, .const _ _, h => h
   | d, .app _ _, ⟨h1, h2⟩ => ⟨genTerm_allHeads_mapVars hB hF d h1, genTerm_allHeads_mapVars hB hF d h2⟩
   | d, .lam _ _, ⟨h1, h2⟩ => ⟨genTerm_allHeads_mapVars hB hF d h1, genTerm_allHeads_mapVars hB hF (d + 1) h2⟩
@@ -2688,7 +2732,7 @@ theorem genTerm_allHeads_openBindersT {Q : GenHead → Prop} {e body : GenTerm} 
     | lam _ b =>
       exact ih h (genTerm_allHeads_substOne 0 he.2 (hvs v List.mem_cons_self))
         (fun x hx => hvs x (List.mem_cons_of_mem _ hx))
-    | bound _ | free _ | sort _ | const _ _ | app _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ =>
+    | bound _ | free _ | sort _ | const _ _ | app _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
       cases h
 
 private def restoreRebuild (P : List (OpenBinderH GenHead))
@@ -2745,7 +2789,7 @@ private theorem restoreExprT_eq_const (P : List (OpenBinderH GenHead))
       cases recName n₂ <;> cases template n₂ <;> rfl
     · rename_i hnot
       exact absurd hsp (hnot n us args)
-  | bound _ | free _ | sort _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ =>
+  | bound _ | free _ | sort _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
     simp [OpenTermH.spine] at hsp
 
 private theorem restoreExprT_eq_other (P : List (OpenBinderH GenHead))
@@ -2760,7 +2804,7 @@ private theorem restoreExprT_eq_other (P : List (OpenBinderH GenHead))
     split
     · rename_i n us args hsp; exact absurd hsp (hnot n us args)
     · rfl
-  | bound _ | free _ | sort _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ =>
+  | bound _ | free _ | sort _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
     conv_lhs => unfold restoreExprT
     rfl
 
@@ -2789,7 +2833,7 @@ theorem restoreExprT_rename (ν : Renaming) (Q : GenHead → Prop) (P : List (Op
           (restoreRebuild P template₁ recName₁ e).map (GenTerm.rename ν) := by
         unfold restoreRebuild
         cases e with
-        | bound _ | free _ | sort _ | const _ _ | natLit _ | strLit _ => rfl
+        | bound _ | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => rfl
         | app f a =>
           have hf := hsub f (by decreasing_tactic) hQ.1
           have ha := hsub a (by decreasing_tactic) hQ.2
@@ -2901,7 +2945,7 @@ theorem restoreExprT_rename (ν : Renaming) (Q : GenHead → Prop) (P : List (Op
                     simp only [Option.map_some, GenTerm.rename, openTermH_mapHead_apps]
               · rfl
         | bound _ | free _ | sort _ | app _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _
-        | natLit _ | strLit _ =>
+        | natLit _ | strLit _ | byteArrayLit _ =>
           have hnotR : ∀ n₁ us₁ args, e.spine ≠ (.const n₁ us₁, args) := by
             intro n₁ us₁ args h; rw [hspR] at h; cases h
           have hnotL : ∀ n₁ us₁ args, (GenTerm.rename ν e).spine ≠ (.const n₁ us₁, args) := by
@@ -3504,7 +3548,7 @@ theorem term_hasConst_rename (ν : Renaming) {n : Name} {ls : List ULevel} :
     · obtain ⟨n₀, hn, h0⟩ := ihv hv; exact ⟨n₀, hn, Or.inr (Or.inl h0)⟩
     · obtain ⟨n₀, hn, h0⟩ := ihb hb; exact ⟨n₀, hn, Or.inr (Or.inr h0)⟩
   | proj _ _ s ihs => exact ihs
-  | bound _ | free _ | natLit _ | strLit _ | sort _ => exact False.elim
+  | bound _ | free _ | natLit _ | strLit _ | byteArrayLit _ | sort _ => exact False.elim
 
 theorem installedPackageT_rename (ν : Renaming) {rs : List Row} {p totalCtors : Nat}
     {G : GeneratedPackageT} (h : InstalledPackageT rs p totalCtors G) :
@@ -3587,6 +3631,11 @@ theorem term_uniformOccs_rename (ν : Renaming) {primaryNames ps : List Name} {n
       obtain ⟨m, hm, heq⟩ := List.mem_map.mp hmem
       have hfix : ν.f n = n := stringLiteralNames_fixed ν n hn
       exact hstr n hn (ν.inj (heq.trans hfix.symm) ▸ hm)
+  | byteArrayLit hstr =>
+    exact .byteArrayLit fun n hn hmem => by
+      obtain ⟨m, hm, heq⟩ := List.mem_map.mp hmem
+      have hfix : ν.f n = n := byteArrayLiteralNames_fixed ν n hn
+      exact hstr n hn (ν.inj (heq.trans hfix.symm) ▸ hm)
 
 theorem uniformOccsOK_rename (ν : Renaming) {b : BlockDecl} {syn : BlockSyn b}
     (h : UniformOccsOK b syn) :
@@ -3656,6 +3705,8 @@ private theorem dexpr_rename_inj (ν : Renaming) : Function.Injective (DExpr.ren
     cases y with | natLit m => injection h with h1; rw [h1] | _ => cases h
   | strLit s =>
     cases y with | strLit t => injection h with h1; rw [h1] | _ => cases h
+  | byteArrayLit s =>
+    cases y with | byteArrayLit t => injection h with h1; rw [h1] | _ => cases h
   | const hd us =>
     cases y with
     | const hd' us' => injection h with h1 h2; rw [sessionHead_rename_inj ν h1, h2]
@@ -3763,10 +3814,10 @@ theorem groupPartition_prune_rename {rows' : List Row} {ν : Renaming} {sp : Lis
       groupParams := fun g' => (gp.groupParams used[g'.val]).map (DExpr.rename ν)
       entriesOK := fun a => by
         let a₀ : Fin reg.length := ⟨a.val, by simpa [Registry.rename] using a.isLt⟩
-        obtain ⟨r, hr, hrNm, hrU, hrP, np, ni, cs, rec, refl, res, idx, hrK, hlv, hps⟩ := gp.entriesOK a₀
+        obtain ⟨r, hr, hrNm, hrU, hrP, np, ni, cs, rec, res, idx, imp, isK, hp, he, lg, hrK, hlv, hps⟩ := gp.entriesOK a₀
         refine ⟨r.rename ν, hosts_of_coneReach hH hr (hrNm ▸ hregS a₀),
           by rw [hgetR a]; simp [Row.rename, AuxEntryAt.rename, AuxKeyAt.rename, hrNm, a₀],
-          hrU, hrP, np, ni, cs.map ν.f, rec, refl, res, idx, ?_, ?_, ?_⟩
+          hrU, hrP, np, ni, cs.map ν.f, rec, res, idx, imp, isK, hp, he, lg, ?_, ?_, ?_⟩
         · simp [Row.rename, hrK, Kind.rename, hgroupOf' a, a₀]
         · rw [hgetR a]; simp only [Fin.getElem_fin] at hlv; simp [AuxEntryAt.rename, AuxKeyAt.rename, hgroupOf' a, hlv, a₀]
         · rw [hgetR a]; simp only [Fin.getElem_fin] at hps; simp [AuxEntryAt.rename, AuxKeyAt.rename, hgroupOf' a, hps, a₀]
@@ -3801,7 +3852,7 @@ theorem dexpr_rename_peeledHead (ν : Renaming) :
     rw [hsp]
     cases (DExpr.app f a).spine.1 <;> rfl
   | .bound _ | .sort _ | .const _ _ | .lam _ _ | .letE _ _ _ | .proj _ _ _
-  | .natLit _ | .strLit _ => rfl
+  | .natLit _ | .strLit _ | .byteArrayLit _ => rfl
 
 theorem dexpr_rename_piDomainAt (ν : Renaming) :
     ∀ (e : DExpr SessionHead) (k : Nat),
@@ -3809,13 +3860,13 @@ theorem dexpr_rename_piDomainAt (ν : Renaming) :
   | .pi _ _, 0 => rfl
   | .pi _ b, k + 1 => dexpr_rename_piDomainAt ν b k
   | .bound _, _ | .sort _, _ | .const _ _, _ | .app _ _, _ | .lam _ _, _
-  | .letE _ _ _, _ | .proj _ _ _, _ | .natLit _, _ | .strLit _, _ => rfl
+  | .letE _ _ _, _ | .proj _ _ _, _ | .natLit _, _ | .strLit _, _ | .byteArrayLit _, _ => rfl
 
 theorem dexpr_mentions_noLit_rename (ν : Renaming) (a' : Nat) :
     ∀ e : DExpr SessionHead,
       (DExpr.rename ν e).Mentions (fun hd => hd = .priv a') (fun _ _ => False) ↔
         e.Mentions (fun hd => hd = .priv a') (fun _ _ => False)
-  | .bound _ | .sort _ | .natLit _ | .strLit _ => Iff.rfl
+  | .bound _ | .sort _ | .natLit _ | .strLit _ | .byteArrayLit _ => Iff.rfl
   | .const hd _ => by cases hd <;> simp [DExpr.rename, DExpr.mapHead, DExpr.Mentions, SessionHead.rename]
   | .app f a => or_congr (dexpr_mentions_noLit_rename ν a' f) (dexpr_mentions_noLit_rename ν a' a)
   | .lam t b => or_congr (dexpr_mentions_noLit_rename ν a' t) (dexpr_mentions_noLit_rename ν a' b)
@@ -3833,7 +3884,7 @@ theorem dexpr_mentionsOutsidePeeledHead_rename (ν : Renaming) (m : Option Sessi
   induction e with
   | pi d b _ ihb =>
     exact or_congr (dexpr_mentions_noLit_rename ν a' d) ihb
-  | bound _ | sort _ | natLit _ | strLit _ => rfl
+  | bound _ | sort _ | natLit _ | strLit _ | byteArrayLit _ => rfl
   | const hd us =>
     simp only [DExpr.rename, DExpr.mapHead, DExpr.MentionsOutsidePeeledHead, DExpr.spine,
       List.not_mem_nil, false_and, exists_false, or_false]
@@ -3866,7 +3917,7 @@ theorem dexpr_mentionsOutsidePeeledHead_rename (ν : Renaming) (m : Option Sessi
         · have hc2 : ¬ (m.map (SessionHead.rename ν) = some (SessionHead.rename ν hd)) := fun hc => hc1 (hm.mp hc)
           simp only [hc1, hc2, ↓reduceIte]
           cases hd <;> simp [SessionHead.rename]
-      | bound _ | sort _ | app _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ =>
+      | bound _ | sort _ | app _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
         exact dexpr_mentions_noLit_rename ν a' _
     · simp only [List.mem_map]
       constructor
@@ -3915,7 +3966,7 @@ theorem groupOrderOK_hosts {rows' : List Row} {ν : Renaming} {sp : List Name}
           have hdInj : Function.Injective (DExpr.rename ν) := by
             intro x y h
             induction x generalizing y with
-            | bound _ | sort _ | natLit _ | strLit _ => cases y <;> simp [DExpr.rename, DExpr.mapHead] at h ⊢; exact h
+            | bound _ | sort _ | natLit _ | strLit _ | byteArrayLit _ => cases y <;> simp [DExpr.rename, DExpr.mapHead] at h ⊢; exact h
             | const _ _ => cases y <;> simp [DExpr.rename, DExpr.mapHead] at h ⊢; exact ⟨sessionHead_rename_inj ν h.1, h.2⟩
             | app _ _ ih1 ih2 => cases y <;> simp [DExpr.rename, DExpr.mapHead] at h ⊢; exact ⟨ih1 h.1, ih2 h.2⟩
             | lam _ _ ih1 ih2 => cases y <;> simp [DExpr.rename, DExpr.mapHead] at h ⊢; exact ⟨ih1 h.1, ih2 h.2⟩
@@ -3924,7 +3975,7 @@ theorem groupOrderOK_hosts {rows' : List Row} {ν : Renaming} {sp : List Name}
             | proj _ _ _ ih => cases y <;> simp [DExpr.rename, DExpr.mapHead] at h ⊢; exact ⟨sessionHead_rename_inj ν h.1, h.2.1, ih h.2.2⟩
           exact List.map_injective_iff.mpr hdInj hpfxEq
         | priv _ => trivial
-      | bound _ | sort _ | app _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ => trivial
+      | bound _ | sort _ | app _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ => trivial
   · intro a₁ a₂ hnst1 hnst2 hne hment
     let a₁₀ : Fin syn.registry.length := ⟨a₁.val, by simpa [BlockSyn.rename, Registry.rename] using a₁.isLt⟩
     let a₂₀ : Fin syn.registry.length := ⟨a₂.val, by simpa [BlockSyn.rename, Registry.rename] using a₂.isLt⟩
@@ -4210,7 +4261,7 @@ theorem zeroCheckNestedOK_hosts {rows' : List Row} {ν : Renaming} {sp : List Na
   obtain ⟨tContainers, tSeeds, tOutss, tReg, tParams, tLevels, htSeedsLen, htPin, htCat, htRun,
     famAux, hfamKey, hfamOrd⟩ := hgroups ⟨hne, hres', hnstPos⟩ (liftG g')
   -- Every sibling in `gp.groupSibs (liftG g')` is in `coneReach`, and so are all names in `tSeeds`:
-  obtain ⟨rG, hrG, hrGNm, _, _, _, _, _, _, _, _, _, hrGK, _, _⟩ := gp.entriesOK aG
+  obtain ⟨rG, hrG, hrGNm, _, _, _, _, _, _, _, _, _, _, _, _, _, hrGK, _, _⟩ := gp.entriesOK aG
   have hrGCl : rG.name ∈ coneReach sp before (.inductive b.params b.types) rs :=
     hrGNm ▸ hregS aG
   have hsibsCl : ∀ sib ∈ gp.groupSibs (liftG g'),
@@ -4225,7 +4276,7 @@ theorem zeroCheckNestedOK_hosts {rows' : List Row} {ν : Renaming} {sp : List Na
     intro ss hss ct hct m hm
     obtain ⟨s, hsLt, rfl⟩ := List.mem_iff_getElem.mp hss
     have hsLt' : s < (gp.groupSibs (liftG g')).length := htSeedsLen ▸ hsLt
-    obtain ⟨rf, hrf, hrfNm, _, _, _, ni, cs, rec, refl, res, idx, hrfK, hfor⟩ := htPin ⟨s, hsLt'⟩
+    obtain ⟨rf, hrf, hrfNm, _, _, _, ni, cs, rec, res, idx, imp, isK, hp, he, lg, hrfK, hfor⟩ := htPin ⟨s, hsLt'⟩
     have hrfCl : rf.name ∈ coneReach sp before (.inductive b.params b.types) rs :=
       hrfNm ▸ hsibsCl _ (List.getElem_mem hsLt')
     have hforCl : ∀ {cns : List Name} {sds : List (DExpr SessionHead)},
@@ -4264,12 +4315,12 @@ theorem zeroCheckNestedOK_hosts {rows' : List Row} {ν : Renaming} {sp : List Na
     by simp [tSeeds', hsibG, htSeedsLen], ?_, ?_, ?_, ?_⟩
   · intro s
     have hsLt : s.val < (gp.groupSibs (liftG g')).length := by simpa [hsibG] using s.isLt
-    obtain ⟨rf, hrf, hrfNm, hrfPs, hrfU, hrfP, ni, cs, rec, refl, res, idx, hrfK, hfor⟩ := htPin ⟨s.val, hsLt⟩
+    obtain ⟨rf, hrf, hrfNm, hrfPs, hrfU, hrfP, ni, cs, rec, res, idx, imp, isK, hp, he, lg, hrfK, hfor⟩ := htPin ⟨s.val, hsLt⟩
     have hrfCl : rf.name ∈ coneReach sp before (.inductive b.params b.types) rs :=
       hrfNm ▸ hsibsCl _ (List.getElem_mem hsLt)
     refine ⟨rf.rename ν, hosts_of_coneReach hH hrf hrfCl,
       by simp [Row.rename, hrfNm, hsibG], hrfPs, hrfU, hrfP,
-      ni, cs.map ν.f, rec, refl, res, idx,
+      ni, cs.map ν.f, rec, res, idx, imp, isK, hp, he, lg,
       by simp [Row.rename, hrfK, Kind.rename, hnstG, hsibG], ?_⟩
     simp only [tSeeds', List.getElem_map]
     have hforTr : ∀ {cns : List Name} {sds : List (DExpr SessionHead)},
@@ -5055,7 +5106,7 @@ private theorem blockLayoutPos_hosts_genRestore_allHeads {b : BlockDecl} {syn : 
             exact ihv h (genTerm_allHeads_substOne 0 he.2 (hvs v (List.mem_cons_self ..)))
               (fun x hx => hvs x (List.mem_cons_of_mem _ hx))
           | bound _ | free _ | sort _ | const _ _ | app _ _ | lam _ _ | letE _ _ _ | proj _ _ _
-          | natLit _ | strLit _ => cases h
+          | natLit _ | strLit _ | byteArrayLit _ => cases h
       have hresQ : GenTerm.AllHeads Q
           (OpenTermH.bindRaw false ih.args (hd'.apps (OpenTermH.vars syn.genP ++ ih.indices))) :=
         hopenPisQ hopen hshQ (fun v hv => (List.mem_append.mp hv).elim
@@ -5065,7 +5116,7 @@ private theorem blockLayoutPos_hosts_genRestore_allHeads {b : BlockDecl} {syn : 
           GenTerm.AllHeads Q e := by
         intro x d0 e
         induction e generalizing d0 with
-        | bound _ | free _ | sort _ | natLit _ | strLit _ => intro _; trivial
+        | bound _ | free _ | sort _ | natLit _ | strLit _ | byteArrayLit _ => intro _; trivial
         | const _ _ => exact id
         | app f a ihf iha => intro ⟨h1, h2⟩; exact ⟨ihf d0 h1, iha d0 h2⟩
         | lam t b iht ihb => intro ⟨h1, h2⟩; exact ⟨iht d0 h1, ihb (d0 + 1) h2⟩
@@ -5211,8 +5262,9 @@ private theorem blockLayoutPos_hosts_genRestore_pkg {ν : Renaming}
       (restoreMaps b syn ctorNames).recName
       (restoreMaps b syn ctorNames).ownerName
       (restoreMaps b syn ctorNames).ctorLabel
-      (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
-        (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag) = some pkg)
+      (selectTables .checked syn.onlyProp
+        (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
+          (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag)) = some pkg)
     (htoMem : pkg.mapM GeneratedMemberG.toMemberT? = some syn.restored)
     (hinstPkg : InstalledPackageT rs b.types.length (totalCtorsT b) syn.restored) :
     let synK := syn.keep keepFn
@@ -5221,8 +5273,9 @@ private theorem blockLayoutPos_hosts_genRestore_pkg {ν : Renaming}
       (fun a => (ctorNames (a.cast (List.length_map (AuxEntryAt.rename ν)))).map ν.f)
     ∃ pkg' : List GeneratedMemberG,
       RestoreViewsT syn'.registry.isEmpty syn'.genP M'.template M'.recName M'.ownerName M'.ctorLabel
-        (GenerateViewsT syn'.genP syn'.genSorts (syn'.universes.map ULevel.param)
-          (syn'.recUniverses.map ULevel.param) syn'.recUniverses syn'.elim syn'.kFlag) =
+        (selectTables .checked syn'.onlyProp
+          (GenerateViewsT syn'.genP syn'.genSorts (syn'.universes.map ULevel.param)
+            (syn'.recUniverses.map ULevel.param) syn'.recUniverses syn'.elim syn'.kFlag)) =
           some pkg' ∧
       pkg'.mapM GeneratedMemberG.toMemberT? = some syn'.restored ∧
       InstalledPackageT (rs.map (·.rename ν)) (b.rename ν).types.length (totalCtorsT (b.rename ν)) syn'.restored := by
@@ -5248,18 +5301,39 @@ private theorem blockLayoutPos_hosts_genRestore_pkg {ν : Renaming}
         intro k₁ k₂ hk; subst hk; intros; simp
       rw [← generateViewsT_rename ν]
       exact hgenCast hm.symm (syn.genP.map (OpenBinderG.rename ν)) (fun j => (syn.genSorts j).rename ν) _ _ _ _ _
-    rw [hgenEq]
+    have hselRename : ∀ (op : Bool) (G : List GeneratedMemberG),
+        selectTables .checked op (G.map (GeneratedMemberG.rename ν)) =
+          (selectTables .checked op G).map (GeneratedMemberG.rename ν) := by
+      intro op G
+      cases op <;> simp [selectTables, GeneratedMemberG.selectRules,
+        GeneratedMemberG.rename, List.map_map, Function.comp_def,
+        Leap.EndStatement.RecursorConvention.select,
+        Leap.EndStatement.RecursorConvention.restricted]
+    rw [hgenEq, show syn'.onlyProp = syn.onlyProp from rfl, hselRename]
     have hRegEmpty : syn'.registry.isEmpty = syn.registry.isEmpty := by
       change (syn.registry.map (AuxEntryAt.rename ν)).isEmpty = _
       cases syn.registry <;> rfl
     rw [hRegEmpty]
     let Q : GenHead → Prop := fun | .privRec a => a < syn.registry.length | _ => True
     obtain ⟨hTpl, hRec, hOwn, hCtor⟩ := blockLayoutPos_hosts_restoreMaps_comm keepFn ctorNames hrecAux
-    have hGQ := blockLayoutPos_hosts_genRestore_allHeads hne hgenSorts
+    have hGQ0 := blockLayoutPos_hosts_genRestore_allHeads hne hgenSorts
+    have hGQ : ∀ m ∈ selectTables .checked syn.onlyProp
+        (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
+          (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag),
+        Q m.name ∧ GenTerm.AllHeads Q m.type ∧ ∀ rl ∈ m.rules, GenTerm.AllHeads Q rl.2.2 := by
+      intro m hm
+      unfold selectTables at hm
+      split at hm
+      · rename_i h
+        obtain ⟨m₀, hm₀, rfl⟩ := List.mem_map.mp hm
+        obtain ⟨h1, h2, _⟩ := hGQ0 m₀ hm₀
+        exact ⟨h1, h2, by simp [GeneratedMemberG.selectRules, Leap.EndStatement.RecursorConvention.select, h]⟩
+      · exact hGQ0 m hm
     change RestoreViewsT syn.registry.isEmpty (syn.genP.map (OpenBinderG.rename ν))
       M'.template M'.recName M'.ownerName M'.ctorLabel
-      ((GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
-        (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag).map
+      ((selectTables .checked syn.onlyProp
+        (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
+          (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag)).map
         (GeneratedMemberG.rename ν)) = some (pkg.map (GeneratedMemberG.rename ν))
     rw [restoreViewsT_rename ν Q _ _ _ _ _ _ _ _ _ _ hTpl hRec hOwn hCtor _ hGQ, hrest]; rfl
   · have hgo : ∀ (ms : List GeneratedMemberG) (ts : List GeneratedMemberT),
@@ -5313,8 +5387,9 @@ private theorem blockLayoutPos_hosts_recStable {ν : Renaming} {b : BlockDecl} {
       (restoreMaps b syn ctorNames).recName
       (restoreMaps b syn ctorNames).ownerName
       (restoreMaps b syn ctorNames).ctorLabel
-      (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
-        (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag) = some pkg)
+      (selectTables .checked syn.onlyProp
+        (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
+          (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag)) = some pkg)
     (htoMem : pkg.mapM GeneratedMemberG.toMemberT? = some syn.restored)
     (hinstPkg : InstalledPackageT rs b.types.length (totalCtorsT b) syn.restored) :
     (∀ s : Fin b.types.length,
@@ -5343,14 +5418,16 @@ private theorem blockLayoutPos_hosts_recStable {ν : Renaming} {b : BlockDecl} {
       cases i with
       | zero => simp at hx; subst hx; exact ⟨b, rfl, hb⟩
       | succ i => exact ih hbs hx
+  let Gsel := selectTables .checked syn.onlyProp
+    (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
+      (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag)
+  have hgenLen : Gsel.length = memberCountT b syn.registry := by
+    simp only [Gsel, selectTables]; split <;> simp [GenerateViewsT]
   refine ⟨?_, ?_⟩
   · intro s
     let j : Fin (memberCountT b syn.registry) := Fin.castAdd syn.registry.length s
     have hrecS := (hgenSorts j).2.1
     simp only [recHead, s.isLt, ↓reduceDIte, j, Fin.val_castAdd] at hrecS
-    have hgenLen : (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
-        (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag).length =
-        memberCountT b syn.registry := by simp [GenerateViewsT]
     have hpkgLen : pkg.length = memberCountT b syn.registry := by
       unfold RestoreViewsT at hrest
       split at hrest
@@ -5359,12 +5436,16 @@ private theorem blockLayoutPos_hosts_recStable {ν : Renaming} {b : BlockDecl} {
     have hrestLen : syn.restored.length = memberCountT b syn.registry :=
       (hmapLen htoMem).symm.trans hpkgLen
     have hpkgGet : ∃ m, pkg[j.val]? = some m ∧ m.name = .name (.str (b.types[s]).sig.name "rec") := by
-      have hgenGet : (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
-          (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag)[j.val]?.map (·.name) =
+      have hgenGet : Gsel[j.val]?.map (·.name) =
           some (.name (.str (b.types[s]).sig.name "rec")) := by
-        unfold GenerateViewsT
-        simp only [List.getElem?_map, List.getElem?_ofFn, j.isLt, ↓reduceDIte, Option.map_some]
-        exact hrecS
+        simp only [Gsel, selectTables]
+        split
+        · simp only [List.getElem?_map, GenerateViewsT, List.getElem?_ofFn, j.isLt, ↓reduceDIte,
+            Option.map_some, GeneratedMemberG.selectRules]
+          exact hrecS
+        · simp only [GenerateViewsT, List.getElem?_map, List.getElem?_ofFn, j.isLt, ↓reduceDIte,
+            Option.map_some]
+          exact hrecS
       unfold RestoreViewsT at hrest
       split at hrest
       · cases hrest
@@ -5406,9 +5487,6 @@ private theorem blockLayoutPos_hosts_recStable {ν : Renaming} {b : BlockDecl} {
       cases h : syn.registry with
       | nil => rw [h] at hpos; exact absurd hpos (Nat.not_lt_zero _)
       | cons _ _ => rfl
-    have hgenLen : (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
-        (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag).length =
-        memberCountT b syn.registry := by simp [GenerateViewsT]
     unfold RestoreViewsT at hrest
     rw [hneReg] at hrest
     simp only [Bool.false_eq_true, ↓reduceIte] at hrest
@@ -5416,12 +5494,16 @@ private theorem blockLayoutPos_hosts_recStable {ν : Renaming} {b : BlockDecl} {
       (hmapLen hrest).symm.trans hgenLen
     have hrestLen : syn.restored.length = memberCountT b syn.registry :=
       (hmapLen htoMem).symm.trans hpkgLen
-    have hgenGet : (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
-        (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag)[j.val]?.map (·.name) =
+    have hgenGet : Gsel[j.val]?.map (·.name) =
         some (.privRec a.val) := by
-      unfold GenerateViewsT
-      simp only [List.getElem?_map, List.getElem?_ofFn, j.isLt, ↓reduceDIte, Option.map_some]
-      exact hrecA
+      simp only [Gsel, selectTables]
+      split
+      · simp only [List.getElem?_map, GenerateViewsT, List.getElem?_ofFn, j.isLt, ↓reduceDIte,
+          Option.map_some, GeneratedMemberG.selectRules]
+        exact hrecA
+      · simp only [GenerateViewsT, List.getElem?_map, List.getElem?_ofFn, j.isLt, ↓reduceDIte,
+          Option.map_some]
+        exact hrecA
     obtain ⟨m₀, hm₀, hm₀n⟩ := Option.map_eq_some_iff.mp hgenGet
     obtain ⟨m, hm, hf⟩ := hmapGet hrest hm₀
     simp only [Option.bind_eq_some_iff, Option.map_eq_some_iff] at hf
@@ -5835,7 +5917,7 @@ private theorem blockLayoutPos_hosts_genSorts_ctor {ν : Renaming} {sp : List Na
           induction e0 generalizing d0 with
           | pi _ _ _ ihb => exact congrArg (· + 1) (ihb (d0 + 1))
           | free y => dsimp [OpenTermH.mapVars]; split <;> rfl
-          | bound _ | sort _ | const _ _ | app _ _ | lam _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ => rfl
+          | bound _ | sort _ | const _ _ | app _ _ | lam _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ => rfl
         have hbindDepth : ∀ (l : List OpenBinderT) (u : OpenTerm), (∀ A B, u ≠ .pi A B) →
             openTermPiDepth (OpenTermH.bindRaw false l u) = l.length := by
           intro l; induction l with
@@ -6174,11 +6256,12 @@ private theorem blockLayoutPos_hosts_genRestore {rows' : List Row} {ν : Renamin
     let a₀ : Fin syn.registry.length := a.cast (List.length_map (AuxEntryAt.rename ν))
     have hgetR : syn'.registry[a] = AuxEntryAt.rename ν syn.registry[a₀] := by
       change (syn.registry.map (AuxEntryAt.rename ν))[a.val] = _; exact List.getElem_map _
-    obtain ⟨row, hrow, hrowNm, np, ni, rec, refl, nst, all, res, idx, hrowK⟩ := hctorRows a₀
+    obtain ⟨row, hrow, hrowNm, np, ni, rec, nst, all, res, idx, imp, isK, hp, he, lg, hrowK⟩ := hctorRows a₀
     have hrowCl : row.name ∈ coneReach sp before d rs := hrowNm ▸ (hregCl _ (List.getElem_mem a₀.isLt)).1
     exact ⟨row.rename ν, hosts_of_coneReach hH hrow hrowCl,
       by rw [hgetR]; simp [Row.rename, hrowNm, AuxEntryAt.rename, AuxKeyAt.rename],
-      np, ni, rec, refl, nst, all.map ν.f, res, idx, by simp [Row.rename, hrowK, Kind.rename, a₀]⟩
+      np, ni, rec, nst, all.map ν.f, res, idx, imp, isK, hp, he, lg,
+      by simp [Row.rename, hrowK, Kind.rename, a₀]⟩
   · -- `GenInputWFT`
     exact blockLayoutPos_hosts_genInputWF (ν := ν) keepFn hgenInput _ (fun j c g => by
       by_cases hc : c.val < ctorsOfT ((syn.keep keepFn).rename ν).outss j.val
@@ -6564,8 +6647,9 @@ private theorem blockLayoutPos_rows_rename_rows {ν : Renaming} {b : BlockDecl} 
     (hformRs : ∀ s : Fin b.types.length,
       ∃ r, rs[s.val]? = some r ∧ SigEq (b.types[s]).sig r ∧
         ∃ idxL, syn.indexLevels[s.val]? = some idxL ∧
-        r.kind = .former b.params (b.types[s]).indices ((b.types[s]).ctors.map (·.sig.name)) syn.recursive syn.reflexive
-          syn.registry.length (b.types.map (·.sig.name)) syn.resultLevel idxL)
+        r.kind = .former b.params (b.types[s]).indices ((b.types[s]).ctors.map (·.sig.name)) syn.recursive
+          syn.registry.length (b.types.map (·.sig.name)) syn.resultLevel idxL
+          syn.isImpredicative syn.kFlag (b.types[s]).hasProjections (b.types[s]).hasEta (!syn.onlyProp))
     (hctorRs : List.Forall₂ (fun (ic : IndDecl × CtorDecl) (r : Row) =>
       SigEq ic.2.sig r ∧ r.kind = .ctor ic.1.sig.name b.params ic.2.fields)
       (b.types.flatMap fun i => i.ctors.map (i, ·))
@@ -6575,8 +6659,9 @@ private theorem blockLayoutPos_rows_rename_rows {ν : Renaming} {b : BlockDecl} 
       ∃ r, (rs.map (·.rename ν))[s.val]? = some r ∧ SigEq ((b.rename ν).types[s]).sig r ∧
         ∃ idxL, syn'.indexLevels[s.val]? = some idxL ∧
         r.kind = .former (b.rename ν).params ((b.rename ν).types[s]).indices (((b.rename ν).types[s]).ctors.map (·.sig.name))
-          syn'.recursive syn'.reflexive syn'.registry.length ((b.rename ν).types.map (·.sig.name))
-          syn'.resultLevel idxL) ∧
+          syn'.recursive syn'.registry.length ((b.rename ν).types.map (·.sig.name))
+          syn'.resultLevel idxL syn'.isImpredicative syn'.kFlag
+          ((b.rename ν).types[s]).hasProjections ((b.rename ν).types[s]).hasEta (!syn'.onlyProp)) ∧
     List.Forall₂ (fun (ic : IndDecl × CtorDecl) (r : Row) =>
       SigEq ic.2.sig r ∧ r.kind = .ctor ic.1.sig.name (b.rename ν).params ic.2.fields)
       ((b.rename ν).types.flatMap fun i => i.ctors.map (i, ·))
@@ -6596,8 +6681,10 @@ private theorem blockLayoutPos_rows_rename_rows {ν : Renaming} {b : BlockDecl} 
     · rw [hget]
       change (r.kind.rename ν) = .former b.params (b.types[s.cast hp]).indices
         (((b.types[s.cast hp]).ctors.map (CtorDecl.rename ν)).map (·.sig.name))
-        syn.recursive syn.reflexive (syn.registry.map (AuxEntryAt.rename ν)).length
+        syn.recursive (syn.registry.map (AuxEntryAt.rename ν)).length
         ((b.types.map (IndDecl.rename ν)).map (·.sig.name)) syn.resultLevel idxL
+        syn.isImpredicative syn.kFlag (b.types[s.cast hp]).hasProjections
+        (b.types[s.cast hp]).hasEta (!syn.onlyProp)
       rw [hrk]
       simp only [Kind.rename, List.map_map, List.length_map]
       rfl
@@ -6714,7 +6801,38 @@ private theorem blockLayoutPos_rows_rename_gadgets_seeds {rows' : List Row} {ν 
       | cons h1 _ ih => exact .cons (hgoCtors h1) ih
     exact hgoSeeds hseedsF
 
-private theorem blockLayoutPos_rows_rename_prim_aux {rows' : List Row} {ν : Renaming} {sp : List Name}
+private theorem blockLayoutPos_rows_rename_prim {ν : Renaming} {b : BlockDecl} {syn : BlockSyn b}
+    (keepFn : Name → Bool)
+    (hprimF : ∀ s : Fin b.types.length,
+      syn.arity s.val = (b.types[s]).indices ∧
+      syn.former (Fin.castAdd syn.registry.length s) = (b.types[s]).sig.type.toOpen ∧
+      (b.types[s]).sig.type.toOpen.ClosedAt 0) :
+    (∀ s : Fin (b.rename ν).types.length,
+      ((syn.keep keepFn).rename ν).arity s.val = ((b.rename ν).types[s]).indices ∧
+      ((syn.keep keepFn).rename ν).former (Fin.castAdd ((syn.keep keepFn).rename ν).registry.length s) =
+        ((b.rename ν).types[s]).sig.type.toOpen ∧
+        ((b.rename ν).types[s]).sig.type.toOpen.ClosedAt 0) := by
+  have hp : (b.rename ν).types.length = b.types.length := List.length_map _
+  intro s
+  obtain ⟨har, hfm, closed⟩ := hprimF (s.cast hp)
+  have hsLt : s.val < (b.types.map (IndDecl.rename ν)).length := s.isLt
+  have hget : (b.rename ν).types[s] = (b.types[s.cast hp]).rename ν := by
+    change (b.types.map (IndDecl.rename ν))[s.val]'hsLt = _; exact List.getElem_map _
+  refine ⟨by have hidx := congrArg IndDecl.indices hget; dsimp only [IndDecl.rename] at hidx; exact har.trans hidx.symm, ?_⟩
+  have hty := congrArg (fun t : IndDecl => t.sig.type) hget
+  dsimp only [IndDecl.rename, Signature.rename] at hty
+  refine ⟨?_, ?_⟩
+  swap
+  · erw [hty, ← openTerm_rename_toOpen]
+    exact openTermH_closedAt_mapHead _ closed
+  change OpenTerm.rename ν (syn.former _) = (((b.rename ν).types[s]).sig.type).toOpen
+  rw [hty, ← openTerm_rename_toOpen]
+  have hfm' : ∀ x : Fin (memberCountT b syn.registry), x.val = s.val →
+      syn.former x = (b.types[s.cast hp]).sig.type.toOpen := fun x hx =>
+    (congrArg syn.former (Fin.ext hx)).trans hfm
+  exact congrArg (OpenTerm.rename ν) (hfm' _ rfl)
+
+private theorem blockLayoutPos_rows_rename_aux {rows' : List Row} {ν : Renaming} {sp : List Name}
     {before : List Entry} {b : BlockDecl} {syn : BlockSyn b} {rs : List Row}
     (keepFn : Name → Bool)
     (hH : ∀ r ∈ cone sp before (.inductive b.params b.types) rs, r.rename ν ∈ rows')
@@ -6722,14 +6840,10 @@ private theorem blockLayoutPos_rows_rename_prim_aux {rows' : List Row} {ν : Ren
       ent.key.containerOcc ∈ coneReach sp before (.inductive b.params b.types) rs ∧
       (∀ p ∈ ent.key.abstractedParams, ∀ m ∈ p.allNames, m ∈ coneReach sp before (.inductive b.params b.types) rs) ∧
       ∀ ct ∈ ent.specializedCtorBodies, ∀ m ∈ ct.allNames, m ∈ coneReach sp before (.inductive b.params b.types) rs)
-    (hprimF : ∀ s : Fin b.types.length,
-      syn.arity s.val = (b.types[s]).indices ∧
-      syn.former (Fin.castAdd syn.registry.length s) = (b.types[s]).sig.type.toOpen ∧
-      (b.types[s]).sig.type.toOpen.ClosedAt 0)
     (hauxF : ∀ a : Fin syn.registry.length,
       ∃ r ∈ logical before, r.name = syn.registry[a].key.containerOcc ∧
-        ∃ np ni cs rec refl nst all res idx,
-          r.kind = .former np ni cs rec refl nst all res idx ∧
+        ∃ np ni cs rec nst all res idx imp isK hasProj hasEta large,
+          r.kind = .former np ni cs rec nst all res idx imp isK hasProj hasEta large ∧
           syn.arity (b.types.length + a.val) = ni ∧
           ∃ (fDExpr rDExpr peeled copied : DExpr SessionHead),
             OpenTerm.toClosedDExpr (syn.former (Fin.natAdd b.types.length a)) = some fDExpr ∧
@@ -6738,15 +6852,10 @@ private theorem blockLayoutPos_rows_rename_prim_aux {rows' : List Row} {ν : Ren
             DExpr.copyLevels r.params syn.registry[a].key.rawLevels peeled = some copied ∧
             DExpr.peelPis b.params fDExpr =
               some (DExpr.instTerms syn.registry[a].key.abstractedParams 0 copied)) :
-    (∀ s : Fin (b.rename ν).types.length,
-      ((syn.keep keepFn).rename ν).arity s.val = ((b.rename ν).types[s]).indices ∧
-      ((syn.keep keepFn).rename ν).former (Fin.castAdd ((syn.keep keepFn).rename ν).registry.length s) =
-        ((b.rename ν).types[s]).sig.type.toOpen ∧
-        ((b.rename ν).types[s]).sig.type.toOpen.ClosedAt 0) ∧
     (∀ a : Fin ((syn.keep keepFn).rename ν).registry.length,
       ∃ r ∈ rows', r.name = ((syn.keep keepFn).rename ν).registry[a].key.containerOcc ∧
-        ∃ np ni cs rec refl nst all res idx,
-          r.kind = .former np ni cs rec refl nst all res idx ∧
+        ∃ np ni cs rec nst all res idx imp isK hasProj hasEta large,
+          r.kind = .former np ni cs rec nst all res idx imp isK hasProj hasEta large ∧
           ((syn.keep keepFn).rename ν).arity ((b.rename ν).types.length + a.val) = ni ∧
           ∃ (fDExpr rDExpr peeled copied : DExpr SessionHead),
             OpenTerm.toClosedDExpr (((syn.keep keepFn).rename ν).former (Fin.natAdd (b.rename ν).types.length a)) = some fDExpr ∧
@@ -6758,52 +6867,32 @@ private theorem blockLayoutPos_rows_rename_prim_aux {rows' : List Row} {ν : Ren
   let d : Decl := .inductive b.params b.types
   let synK : BlockSyn b := syn.keep keepFn
   let syn' : BlockSyn (b.rename ν) := synK.rename ν
-  have hp : (b.rename ν).types.length = b.types.length := List.length_map _
-  refine ⟨?_, ?_⟩
-  · intro s
-    obtain ⟨har, hfm, closed⟩ := hprimF (s.cast hp)
-    have hsLt : s.val < (b.types.map (IndDecl.rename ν)).length := s.isLt
-    have hget : (b.rename ν).types[s] = (b.types[s.cast hp]).rename ν := by
-      change (b.types.map (IndDecl.rename ν))[s.val]'hsLt = _; exact List.getElem_map _
-    refine ⟨by have hidx := congrArg IndDecl.indices hget; dsimp only [IndDecl.rename] at hidx; exact har.trans hidx.symm, ?_⟩
-    have hty := congrArg (fun t : IndDecl => t.sig.type) hget
-    dsimp only [IndDecl.rename, Signature.rename] at hty
-    refine ⟨?_, ?_⟩
-    swap
-    · erw [hty, ← openTerm_rename_toOpen]
-      exact openTermH_closedAt_mapHead _ closed
-    change OpenTerm.rename ν (syn.former _) = (((b.rename ν).types[s]).sig.type).toOpen
-    rw [hty, ← openTerm_rename_toOpen]
-    have hfm' : ∀ x : Fin (memberCountT b syn.registry), x.val = s.val →
-        syn.former x = (b.types[s.cast hp]).sig.type.toOpen := fun x hx =>
-      (congrArg syn.former (Fin.ext hx)).trans hfm
-    exact congrArg (OpenTerm.rename ν) (hfm' _ rfl)
-  · intro a
-    let a₀ : Fin syn.registry.length := a.cast (List.length_map (AuxEntryAt.rename ν))
-    have hgetR : syn'.registry[a] = AuxEntryAt.rename ν syn.registry[a₀] := by
-      change (syn.registry.map (AuxEntryAt.rename ν))[a.val] = _; exact List.getElem_map _
-    obtain ⟨r, hr, hrNm, np, ni, cs, rec, refl, nst, all, res, idx, hrK, har,
-      fD, rD, peeled, copied, hfD, hrD, hpeel, hcopy, hfPeel⟩ := hauxF a₀
-    have hrCl : r.name ∈ coneReach sp before d rs := hrNm ▸ (hregCl _ (List.getElem_mem a₀.isLt)).1
-    refine ⟨r.rename ν, hosts_of_coneReach hH hr hrCl,
-      by rw [hgetR]; simp [Row.rename, hrNm, AuxEntryAt.rename, AuxKeyAt.rename],
-      np, ni, cs.map ν.f, rec, refl, nst, all.map ν.f, res, idx,
-      by simp [Row.rename, hrK, Kind.rename],
-      by change syn.arity ((b.types.map (IndDecl.rename ν)).length + a.val) = ni; rw [List.length_map]; exact har,
-      DExpr.rename ν fD, DExpr.rename ν rD, DExpr.rename ν peeled, DExpr.rename ν copied, ?_, ?_, ?_, ?_, ?_⟩
-    · have h1 : ∀ (x : Fin (memberCountT b syn.registry)), x.val = b.types.length + a₀.val →
-          (OpenTerm.rename ν (syn.former x)).toClosedDExpr = some (DExpr.rename ν fD) := by
-        intro x hx
-        have hx' : x = Fin.natAdd b.types.length a₀ := Fin.ext (hx.trans (Fin.val_natAdd ..).symm)
-        rw [hx', openTerm_toClosedDExpr_rename, hfD]; rfl
-      exact h1 _ (show ((Fin.natAdd (b.types.map (IndDecl.rename ν)).length a).val) = b.types.length + a.val by
-        simp [Fin.natAdd])
-    · simp only [Row.rename, ← openTerm_rename_toOpen, openTerm_toClosedDExpr_rename, hrD, Option.map_some]
-    · rw [dexpr_rename_peelPis, hpeel]; rfl
-    · rw [hgetR]; simp only [Row.rename, AuxEntryAt.rename, AuxKeyAt.rename]
-      rw [dexpr_rename_copyLevels, hcopy]; rfl
-    · rw [hgetR]; simp only [BlockDecl.rename, AuxEntryAt.rename, AuxKeyAt.rename]
-      rw [dexpr_rename_peelPis, hfPeel, Option.map_some, dexpr_rename_instTerms]
+  intro a
+  let a₀ : Fin syn.registry.length := a.cast (List.length_map (AuxEntryAt.rename ν))
+  have hgetR : syn'.registry[a] = AuxEntryAt.rename ν syn.registry[a₀] := by
+    change (syn.registry.map (AuxEntryAt.rename ν))[a.val] = _; exact List.getElem_map _
+  obtain ⟨r, hr, hrNm, np, ni, cs, rec, nst, all, res, idx, imp, isK, hp, he, lg, hrK, har,
+    fD, rD, peeled, copied, hfD, hrD, hpeel, hcopy, hfPeel⟩ := hauxF a₀
+  have hrCl : r.name ∈ coneReach sp before d rs := hrNm ▸ (hregCl _ (List.getElem_mem a₀.isLt)).1
+  refine ⟨r.rename ν, hosts_of_coneReach hH hr hrCl,
+    by rw [hgetR]; simp [Row.rename, hrNm, AuxEntryAt.rename, AuxKeyAt.rename],
+    np, ni, cs.map ν.f, rec, nst, all.map ν.f, res, idx, imp, isK, hp, he, lg,
+    by simp [Row.rename, hrK, Kind.rename],
+    by change syn.arity ((b.types.map (IndDecl.rename ν)).length + a.val) = ni; rw [List.length_map]; exact har,
+    DExpr.rename ν fD, DExpr.rename ν rD, DExpr.rename ν peeled, DExpr.rename ν copied, ?_, ?_, ?_, ?_, ?_⟩
+  · have h1 : ∀ (x : Fin (memberCountT b syn.registry)), x.val = b.types.length + a₀.val →
+        (OpenTerm.rename ν (syn.former x)).toClosedDExpr = some (DExpr.rename ν fD) := by
+      intro x hx
+      have hx' : x = Fin.natAdd b.types.length a₀ := Fin.ext (hx.trans (Fin.val_natAdd ..).symm)
+      rw [hx', openTerm_toClosedDExpr_rename, hfD]; rfl
+    exact h1 _ (show ((Fin.natAdd (b.types.map (IndDecl.rename ν)).length a).val) = b.types.length + a.val by
+      simp [Fin.natAdd])
+  · simp only [Row.rename, ← openTerm_rename_toOpen, openTerm_toClosedDExpr_rename, hrD, Option.map_some]
+  · rw [dexpr_rename_peelPis, hpeel]; rfl
+  · rw [hgetR]; simp only [Row.rename, AuxEntryAt.rename, AuxKeyAt.rename]
+    rw [dexpr_rename_copyLevels, hcopy]; rfl
+  · rw [hgetR]; simp only [BlockDecl.rename, AuxEntryAt.rename, AuxKeyAt.rename]
+    rw [dexpr_rename_peelPis, hfPeel, Option.map_some, dexpr_rename_instTerms]
 
 /-- Row-list transport lemma for M6 (`rowsOf_rename`) and M3 (`Checks` via `blockLayoutPos_hosts`).
 `syn.keep` drops gadgets/containers outside the cone before renaming by `ν`. -/
@@ -6857,8 +6946,8 @@ theorem blockLayoutPos_rows_rename {sp : List Name} {before : List Entry} {b : B
     have ⟨hformRs', hctorRs'⟩ := blockLayoutPos_rows_rename_rows (ν := ν) keepFn hformRs hctorRs
     have ⟨hgad', hcat', hseedsF'⟩ :=
       blockLayoutPos_rows_rename_gadgets_seeds keepFn hH hkeepMem hkeepOfRow hseedsCl hgad hcat hseedsF
-    have ⟨hprimF', hauxF'⟩ :=
-      blockLayoutPos_rows_rename_prim_aux keepFn hH hregCl hprimF hauxF
+    have hprimF' := blockLayoutPos_rows_rename_prim (ν := ν) (syn := syn) keepFn hprimF
+    have hauxF' := blockLayoutPos_rows_rename_aux (syn := syn) keepFn hH hregCl hauxF
     refine ⟨by simp [BlockDecl.rename, hne], ?_, hndU, hpropU,
       by change syn.indexLevels.length = (b.types.map (IndDecl.rename ν)).length; rw [List.length_map]; exact hidxLen,
       ?_, ?_, ?_, ?_, ?_, hformRs', hctorRs', hgad', hcat', hseedsF', ?_, ?_, hprimF', hauxF',
@@ -6878,8 +6967,8 @@ theorem blockLayoutPos_rows_rename {sp : List Name} {before : List Entry} {b : B
       refine ⟨by change syn.registry.map (AuxEntryAt.rename ν) = []; rw [hregE]; rfl, fun j c g => ?_⟩
       dsimp only [BlockSyn.rename, BlockSyn.keep]
       rw [hexAll]; rfl
-    · refine hkFlag.trans ⟨?_, ?_⟩
-      · rintro ⟨hm1, hres0, j, c, hct1, hfe⟩
+    · refine ⟨fun h => ?_, fun i hi => ?_⟩
+      · obtain ⟨hm1, hres0, j, c, hct1, hfe⟩ := hkFlag.1 h
         refine ⟨hm.trans hm1, hres0, j.cast hm.symm, c.cast (hc j.val).symm,
           (hc j.val).trans hct1, ?_⟩
         change (syn.fields _ _).map (OpenBinderT.rename ν) = []
@@ -6890,11 +6979,16 @@ theorem blockLayoutPos_rows_rename {sp : List Name} {before : List Entry} {b : B
           cases hjE
           exact congrArg (syn.fields j) (Fin.ext hc')
         exact congrArg (List.map (OpenBinderT.rename ν)) ((hfeq _ _ rfl rfl).trans hfe)
-      · rintro ⟨hm1, hres0, j, c, hct1, hfe⟩
-        refine ⟨hm.symm.trans hm1, hres0, j.cast hm, c.cast (hc j.val),
-          (hc j.val).symm.trans hct1, ?_⟩
-        change ((syn.fields (j.cast hm) (c.cast (hc j.val))).map (OpenBinderT.rename ν)) = [] at hfe
-        exact List.map_eq_nil_iff.mp hfe
+      · obtain ⟨i₀, hi₀, rfl⟩ := List.mem_map.mp hi
+        obtain ⟨himp, hisk, hle, hproj, heta⟩ := hkFlag.2 i₀ hi₀
+        refine ⟨himp, hisk, hle, fun hp => ?_, fun he => ?_⟩
+        · obtain ⟨h1, h2, h3⟩ := hproj hp
+          exact ⟨h1, by simpa [IndDecl.rename] using h2, h3⟩
+        · obtain ⟨h1, h2, h3, h4, hregE, hexAll⟩ := heta he
+          refine ⟨h1, h2, by simpa [IndDecl.rename] using h3, h4,
+            by change syn.registry.map (AuxEntryAt.rename ν) = []; rw [hregE]; rfl, fun j c g => ?_⟩
+          dsimp only [BlockSyn.rename, BlockSyn.keep]
+          rw [hexAll]; rfl
     · exact (by simpa [List.map_map, Function.comp_def, Row.rename] using hndRs.map ν.inj :
         ((rs.map (·.rename ν)).map (·.name)).Nodup)
     · intro r hr; obtain ⟨r₀, hr₀, rfl⟩ := List.mem_map.mp hr; exact hflags r₀ hr₀

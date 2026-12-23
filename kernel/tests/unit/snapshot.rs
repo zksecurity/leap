@@ -56,7 +56,7 @@ mod tests {
         assert!(one.env.name_intern.iter().count() > 0);
         assert!(frozen.name_intern.shared_page_bytes() > 0);
         let last = (one.t.node_len() - 1) as u32;
-        let _ = *one.t.packed_ref(last);
+        let _ = one.t.packed_base()[last as usize];
         let decoded = one.t.packed_base().pages().unwrap().bytes();
         assert!(decoded > 0 && frozen.storage.packed_base().shared_page_bytes() == decoded);
         crate::parse::pages::trim(&mut one, 0);
@@ -72,7 +72,7 @@ mod tests {
         let reader = thaw(&first, NonZeroUsize::MIN);
         let installer = thaw(&first, NonZeroUsize::MIN);
         let last = (installer.t.node_len() - 1) as u32;
-        assert_eq!(*reader.t.packed_ref(last), *installer.t.packed_ref(last));
+        assert_eq!(reader.t.packed_base()[last as usize], installer.t.packed_base()[last as usize]);
         let decoded = reader.t.packed_base().pages().unwrap();
         assert!(decoded.bytes() > 0 && decoded.is_shared());
         let second = freeze_within(installer, 0).unwrap_or_else(|(e, _)| panic!("{e}"));
@@ -81,7 +81,7 @@ mod tests {
         assert_eq!(renewed.bytes(), 0);
         assert!(first.storage.packed_base().pages().unwrap().same_cache(decoded));
         let next = thaw(&second, NonZeroUsize::MIN);
-        assert_eq!(*next.t.packed_ref(last), *reader.t.packed_ref(last));
+        assert_eq!(next.t.packed_base()[last as usize], reader.t.packed_base()[last as usize]);
         drop(first);
         assert!(!reader.t.packed_base().pages().unwrap().is_shared());
         drop(next);
@@ -90,7 +90,7 @@ mod tests {
 
     /// `input` encoded into memory through the base writer, and loaded back.
     fn encoded(input: &Input) -> Arc<Image> {
-        let bytes = encode(input, &[], (0, 0), io::Cursor::new(Vec::new())).unwrap().into_inner();
+        let bytes = encode(input, &[], &[], (0, 0), io::Cursor::new(Vec::new())).unwrap().into_inner();
         Image::load(flat::owned(&bytes), (0, 0)).unwrap()
     }
     struct Fixture(PathBuf);
@@ -139,7 +139,7 @@ mod tests {
     /// purpose.
     #[test]
     fn the_fixture_image_has_its_golden_digest() {
-        let mut bytes = encode(&fixture(), b"registry", (3, 4), io::Cursor::new(Vec::new())).unwrap().into_inner();
+        let mut bytes = encode(&fixture(), b"registry", &[], (3, 4), io::Cursor::new(Vec::new())).unwrap().into_inner();
         bytes[40..48].fill(0);
         assert_eq!(blake3::hash(&bytes).to_hex().as_str(), "03a49e43e1868c3b8a252c8c6869a517f8a87a7bcbd1226cb03bc266485ea279");
     }
@@ -147,11 +147,11 @@ mod tests {
     /// An input loaded from an image encodes to the image's own bytes.
     #[test]
     fn a_loaded_image_encodes_to_its_own_bytes() {
-        let bytes = encode(&fixture(), b"registry", (3, 4), io::Cursor::new(Vec::new())).unwrap().into_inner();
+        let bytes = encode(&fixture(), b"registry", &[], (3, 4), io::Cursor::new(Vec::new())).unwrap().into_inner();
         let image = Image::load(flat::owned(&bytes), (3, 4)).unwrap();
         let registry = image.bootstrap().to_vec();
         let loaded = from_image(image, NonZeroUsize::MIN).unwrap();
-        assert_eq!(encode(&loaded, &registry, (3, 4), io::Cursor::new(Vec::new())).unwrap().into_inner(), bytes);
+        assert_eq!(encode(&loaded, &registry, &[], (3, 4), io::Cursor::new(Vec::new())).unwrap().into_inner(), bytes);
     }
 
     /// A staged base dropped before its rename, after a partial write or a panic, leaves neither its temporary file
@@ -180,7 +180,7 @@ mod tests {
     /// sections out of order.
     #[test]
     fn the_writer_takes_empty_sections_in_order_into_an_empty_sink() {
-        let bytes = encode(&fixture(), &[], (3, 4), io::Cursor::new(Vec::new())).unwrap().into_inner();
+        let bytes = encode(&fixture(), &[], &[], (3, 4), io::Cursor::new(Vec::new())).unwrap().into_inner();
         assert!(Image::load(flat::owned(&bytes), (3, 4)).unwrap().bootstrap().is_empty());
         let mut used = io::Cursor::new(vec![1u8]);
         used.set_position(1);
@@ -536,7 +536,7 @@ mod tests {
         let bytes = frozen.packed().pages().unwrap().bytes();
         assert!(bytes > 0);
         crate::parse::pages::trim(&mut input, bytes);
-        assert_eq!(held, *original.t.packed_ref(17));
+        assert_eq!(held, original.t.packed_ref(17));
         assert_eq!(input.env.decls().pages().unwrap().bytes(), 0);
         assert_eq!(input.env.name_intern.pages().unwrap().bytes(), 0);
 
@@ -555,11 +555,9 @@ mod tests {
             assert_eq!(input.t.unpack(i as u32), original.t.unpack(i as u32));
             assert_eq!(input.t.meta_at(i as u32), original.t.meta_at(i as u32));
         }
-        // A second round includes pages decoded again after eviction.
-        crate::parse::pages::trim(&mut input, bytes / 2);
+        // Packed term tables are read uncached by value; packed pages stay empty.
         let packed = input.t.packed_base().pages().unwrap();
-        assert!(packed.bytes() <= bytes / 2);
-        assert!(packed.bytes() > 0);
+        assert_eq!(packed.bytes(), 0);
     }
 
     #[test]
@@ -630,7 +628,7 @@ mod tests {
     }
     #[test]
     fn loader_rejects_bad_envelopes_before_records_are_decoded() {
-        let good = encode(&fixture(), &[], (0, 0), io::Cursor::new(Vec::new())).unwrap().into_inner();
+        let good = encode(&fixture(), &[], &[], (0, 0), io::Cursor::new(Vec::new())).unwrap().into_inner();
         // Magic, version, hash, ABI, source identity, section id/width/count/offset.
         for offset in [0, 8, 16, 40, 48, 88, 96, 104, 112] {
             let mut damaged = good.clone();
@@ -678,9 +676,9 @@ mod tests {
     }
     #[test]
     fn encoding_a_mapped_base_does_not_populate_decoded_pages() {
-        let original = encode(&fixture(), &[], (0, 0), io::Cursor::new(Vec::new())).unwrap().into_inner();
+        let original = encode(&fixture(), &[], &[], (0, 0), io::Cursor::new(Vec::new())).unwrap().into_inner();
         let loaded = from_image(Image::load(flat::owned(&original), (0, 0)).unwrap(), NonZeroUsize::MIN).unwrap();
-        let reencoded = encode(&loaded, &[], (0, 0), io::Cursor::new(Vec::new()))
+        let reencoded = encode(&loaded, &[], &[], (0, 0), io::Cursor::new(Vec::new()))
             .unwrap()
             .into_inner();
         assert_eq!(reencoded, original);
@@ -775,8 +773,8 @@ mod tests {
             incremental.env.name_keys().base().decoded_pages(),
             crate::storage::PageCache::pages(incremental.env.decls()).unwrap().decoded_pages(),
         );
-        let full_bytes = encode(&full, b"reg", (7, 8), io::Cursor::new(Vec::new())).unwrap().into_inner();
-        let inc_bytes = encode(&incremental, b"reg", (7, 8), io::Cursor::new(Vec::new())).unwrap().into_inner();
+        let full_bytes = encode(&full, b"reg", &[], (7, 8), io::Cursor::new(Vec::new())).unwrap().into_inner();
+        let inc_bytes = encode(&incremental, b"reg", &[], (7, 8), io::Cursor::new(Vec::new())).unwrap().into_inner();
 
         // Prefix byte-copy did not populate any additional decoded page cache on `incremental`.
         let decoded_after = (
@@ -948,7 +946,7 @@ mod tests {
     #[test]
     fn image_load_rejects_inconsistent_counts_and_rewind_encodes_cleanly() {
         // Negative Image::load count check: corrupt FREE_BOUNDS count above PACKED_NODES count.
-        let mut bytes = encode(&fixture(), b"reg", (1, 2), io::Cursor::new(Vec::new())).unwrap().into_inner();
+        let mut bytes = encode(&fixture(), b"reg", &[], (1, 2), io::Cursor::new(Vec::new())).unwrap().into_inner();
         // Header: 8B magic + 8B version + 24B hash + 6*8B metadata = 88B, then 21 * 32B section entries.
         // Section 19 (FREE_BOUNDS, index 18) starts at 88 + 18 * 32 = 664; its `n` field is at +16 = 680.
         let bad_n = (u32::MAX as u64).to_le_bytes();
@@ -988,7 +986,7 @@ mod tests {
             let fixture = Fixture::new();
             let mut input = Input::new(NonZeroUsize::MIN);
             input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
-            let bytes = encode(&input, &[], (0, 0), io::Cursor::new(Vec::new())).unwrap().into_inner();
+            let bytes = encode(&input, &[], &[], (0, 0), io::Cursor::new(Vec::new())).unwrap().into_inner();
             fs::write(&fixture.0, bytes).unwrap();
             for limit in ["0", "7", "8", "16", "16 ", "+16", "-1"] {
                 let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -1300,7 +1298,7 @@ mod tests {
         for i in 0..65 {
             node = input.node(Node::ByteArray(Arc::new(vec![0xff, i])));
         }
-        let raw = encode(&input, &[], (7, 9), io::Cursor::new(Vec::new())).unwrap().into_inner();
+        let raw = encode(&input, &[], &[], (7, 9), io::Cursor::new(Vec::new())).unwrap().into_inner();
         let fp = u64::from_le_bytes(raw[40..48].try_into().unwrap());
         let layout = flat::read_directory(&raw, (7, 9), fp).unwrap();
         assert_eq!(layout.starts[0], 760);
@@ -1339,19 +1337,19 @@ mod tests {
     /// - single-flag mutation to `2` on every tag-3 boolean word panics in `decode_decl_entry`;
     /// - `DECLS r[7]` length matrix: `14` (short kind), `15` (missing identity tag), `16` (`p[15]=0` control),
     ///   `29` (`p[15]=3` short identity), `30` (complete pair);
-    /// - cold page reads of bad row 63 and valid neighbor 62 panic, good page 64 succeeds, and direct
+    /// - cold page reads of bad row 63 and valid neighbor 62 panic, good row 64 succeeds, and direct
     ///   `decode_uncached` of 62 succeeds while 63 panics.
     #[test]
     fn snapshot_v12_inductive_flags_malformed_lengths_cold_pages_and_versions() {
         use crate::storage::page_cache::Pages;
 
-        // Build an input with 65 declarations where row 63 (last row of page 0) is a tag-3
+        // Build an input with 65 declarations where row 63 (last row of page 15) is a tag-3
         // `Kind::Inductive` + `Identity::Inductive` pair with mixed true/false flags.
         let mut input = Input::new(NonZeroUsize::MIN);
         let one = input.t.succ(0);
         let sort0 = input.t.node(Node::Sort(0));
         let sort1 = input.t.node(Node::Sort(one));
-        // Insert 63 axioms first, then inductive at row 63, then axiom at row 64 (page 1).
+        // Insert 63 axioms first, then inductive at row 63, then axiom at row 64 (page 16).
         for i in 0..63 {
             let name = input.env.name(&format!("a_{i:02}"));
             input.env.insert(Decl {
@@ -1416,7 +1414,7 @@ mod tests {
         }).unwrap();
         input.count += 1;
 
-        let raw = encode(&input, &[], (7, 9), io::Cursor::new(Vec::new())).unwrap().into_inner();
+        let raw = encode(&input, &[], &[], (7, 9), io::Cursor::new(Vec::new())).unwrap().into_inner();
         let img = Image::load(flat::owned(&raw), (7, 9)).unwrap();
 
         // 1. Round-trip preserves disabled `false` flags and enabled `true` flags on both records.
@@ -1475,7 +1473,7 @@ mod tests {
         let row63_idx = (0..img.records(DECLS))
             .find(|&i| decl_words[i * 8] == ind_name)
             .expect("ind_63 row");
-        assert_eq!(row63_idx, 63, "ind_63 must sit at row 63 (end of page 0)");
+        assert_eq!(row63_idx, 63, "ind_63 must sit at row 63 (end of page 15)");
         let row63 = &decl_words[63 * 8..64 * 8];
         assert_eq!(row63[4], 3, "Kind::Inductive tag");
         assert_eq!(row63[7], 30, "complete Kind(15) + Identity(15) pair");
@@ -1519,8 +1517,8 @@ mod tests {
             assert_eq!(res.is_ok(), should_succeed, "DECLS r[7]={len} p15={p15_override:?}");
         }
 
-        // 5. Cold page reads (PAGE=64): bad row 63 and valid neighbor 62 both panic on cold page 0,
-        //    good page 1 row 64 succeeds, and direct `decode_uncached` reads only its own row.
+        // 5. Cold page reads (PAGE=4): bad row 63 and valid neighbor 62 both panic on cold page 15,
+        //    good page 16 row 64 succeeds, and direct `decode_uncached` reads only its own row.
         let mut bad_page_raw = raw.clone();
         patch_u32(&mut bad_page_raw, decl_words_start + (payload_start + 10) * 4, 2);
         let bad_img = Image::load(flat::owned(&bad_page_raw), (7, 9)).unwrap();
@@ -1534,16 +1532,16 @@ mod tests {
         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = cache.decode_uncached(63);
         })).is_err(), "decode_uncached on bad row 63 must panic");
-        // Cold page 0 read via valid neighbor 62 panics because page 0 decodes rows 0..64 including 63.
+        // Cold page 15 read via valid neighbor 62 panics because page 15 decodes rows 60..64 including 63.
         let cache_neighbor = Pages::<(u32, Arc<Decl>)>::new(Arc::clone(&bad_img), bad_img.records(DECLS));
         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = cache_neighbor.get(62);
-        })).is_err(), "cold page 0 read via neighbor 62 must panic on bad row 63");
-        // Cold page 0 read via bad row 63 itself also panics.
+        })).is_err(), "cold page 15 read via neighbor 62 must panic on bad row 63");
+        // Cold page 15 read via bad row 63 itself also panics.
         let cache_bad = Pages::<(u32, Arc<Decl>)>::new(Arc::clone(&bad_img), bad_img.records(DECLS));
         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = cache_bad.get(63);
-        })).is_err(), "cold page 0 read via bad row 63 must panic");
+        })).is_err(), "cold page 15 read via bad row 63 must panic");
     }
 
     /// A panic while `STAGING_LOCK` is held poisons the mutex, and a subsequent `write_bootstrap`
@@ -1563,5 +1561,500 @@ mod tests {
         write_bootstrap(&input, &dest, &[], tc).unwrap();
         let bytes = fs::read(&dest).unwrap();
         assert!(load_bootstrap_mapped(flat::owned(&bytes), &[], tc, NonZeroUsize::MIN).is_ok());
+    }
+
+    fn build_bootstrap_replay(
+        module_specs: &[(u32, String, usize)],
+        toolchain: Digest,
+    ) -> (Input, Vec<(u32, Digest)>) {
+        use crate::declaration::{Declaration, Signature};
+        use crate::parse::artifact::{Import, Module, Provenance};
+
+        let mut replay = Input::new(NonZeroUsize::MIN);
+        let mut sections: Vec<(u32, Digest)> = Vec::new();
+        let mut committed: Vec<(u32, String, Vec<Import>, Vec<u8>, Digest)> = Vec::new();
+
+        for (i, (index, name, direct_repeats)) in module_specs.iter().enumerate() {
+            let mut producer = Input::new(NonZeroUsize::MIN);
+            for (dep_idx, dep_name, dep_imports, dep_bytes, dep_hash) in &committed {
+                producer.name_native_module(*dep_idx, dep_name).unwrap();
+                let dep_mod = Module {
+                    index: *dep_idx,
+                    name: dep_name,
+                    toolchain,
+                    imports: dep_imports,
+                    partial_axioms: &[],
+                    expose_all: true,
+                    expose_private_of: &[],
+                };
+                producer.import_module_artifact(&dep_mod, dep_bytes, *dep_hash).unwrap();
+            }
+            producer.name_native_module(*index, name).unwrap();
+            let imports: Vec<Import> = if *direct_repeats > 0 && !committed.is_empty() {
+                vec![Import { module: committed[0].0, hash: committed[0].4 }; *direct_repeats]
+            } else {
+                Vec::new()
+            };
+            let module = Module {
+                index: *index,
+                name,
+                toolchain,
+                imports: &imports,
+                partial_axioms: &[],
+                expose_all: true,
+                expose_private_of: &[],
+            };
+            let cp = producer.begin_module_artifact(&module).unwrap();
+            let prop = producer.t.node(Node::Sort(0));
+            let decl_name = producer.env.name(&format!("Mod{i}.ax"));
+            producer
+                .declare(Declaration::Axiom {
+                    signature: Signature { name: decl_name, params: vec![], ty: prop },
+                    unsafe_: false,
+                })
+                .unwrap();
+            producer.flush().unwrap();
+            let section = producer.commit_module_artifact(cp, &module, Provenance::Source).unwrap();
+            replay.name_native_module(*index, name).unwrap();
+            replay.import_module_artifact(&module, &section.bytes, section.hash).unwrap();
+            sections.push((*index, section.hash));
+            committed.push((*index, name.clone(), imports, section.bytes, section.hash));
+        }
+
+        (replay, sections)
+    }
+
+    #[test]
+    fn write_bootstrap_streamed_matches_materialized_reference_across_boundaries() {
+        use crate::parse::artifact::materialize_bootstrap_registry_reference;
+        let dir = TempDir::new("stream-ref");
+        let tc: Digest = [0x44; 32];
+
+        // Empty registry + all four padding residues (sections.len() % 4 in {0, 1, 2, 3}),
+        // including a > 70 KiB module name and > 16,000 direct imports (> 64 KiB chunk flush).
+        let long_name = format!("LongMod_{}", "a".repeat(70 * 1024));
+        let specs = [
+            (1, "M0".to_string(), 0),
+            (2, long_name, 16_500),
+            (3, "M2".to_string(), 3),
+            (4, "M3".to_string(), 1),
+        ];
+
+        for count in 0..=specs.len() {
+            let (replay, sections) = build_bootstrap_replay(&specs[..count], tc);
+            let expected_reg = materialize_bootstrap_registry_reference(&replay, &sections, tc);
+            let expected_img = encode(&replay, &expected_reg, &[], BOOTSTRAP_SOURCE, io::Cursor::new(Vec::new()))
+                .unwrap()
+                .into_inner();
+
+            let dest = dir.0.join(format!("base-{count}"));
+            write_bootstrap(&replay, &dest, &sections, tc).unwrap();
+            let actual_img = fs::read(&dest).unwrap();
+            assert_eq!(actual_img, expected_img, "byte mismatch for {count} sections");
+
+            let loaded = load_bootstrap_mapped(flat::owned(&actual_img), &sections, tc, NonZeroUsize::MIN).unwrap();
+            let dest_re = dir.0.join(format!("base-re-{count}"));
+            write_bootstrap(&loaded, &dest_re, &sections, tc).unwrap();
+            assert_eq!(fs::read(&dest_re).unwrap(), expected_img, "extending re-encode mismatch for {count} sections");
+        }
+    }
+
+    #[test]
+    fn streamed_registry_precedes_both_parts_of_the_byte_array_section() {
+        use crate::parse::artifact::materialize_bootstrap_registry_reference;
+        let tc = [0x45; 32];
+        let (mut replay, sections) = build_bootstrap_replay(&[(1, "M".to_string(), 0)], tc);
+        let prefix = Arc::new(vec![0xff, 0x80]);
+        let first = replay.node(Node::ByteArray(prefix.clone()));
+        let registry = materialize_bootstrap_registry_reference(&replay, &sections, tc);
+        let base = encode(&replay, &registry, &[], BOOTSTRAP_SOURCE, io::Cursor::new(Vec::new()))
+            .unwrap()
+            .into_inner();
+        let mut extended = load_bootstrap_mapped(flat::owned(&base), &sections, tc, NonZeroUsize::MIN).unwrap();
+        let suffix = Arc::new(vec![0, 1, 2]);
+        let last = extended.node(Node::ByteArray(suffix.clone()));
+        assert_eq!(last, replay.node(Node::ByteArray(suffix.clone())));
+        let head = encode_bootstrap_registry_head(&extended, &sections, tc).unwrap();
+        let streamed = encode(&extended, &head, &sections, BOOTSTRAP_SOURCE, io::Cursor::new(Vec::new()))
+            .unwrap()
+            .into_inner();
+        let fresh = encode(&replay, &registry, &[], BOOTSTRAP_SOURCE, io::Cursor::new(Vec::new()))
+            .unwrap()
+            .into_inner();
+        assert_eq!(streamed, fresh);
+        let loaded = load_bootstrap_mapped(flat::owned(&streamed), &sections, tc, NonZeroUsize::MIN).unwrap();
+        assert!(matches!(loaded.t.unpack(first), Node::ByteArray(b) if b == prefix));
+        assert!(matches!(loaded.t.unpack(last), Node::ByteArray(b) if b == suffix));
+    }
+
+    #[test]
+    fn stream_bootstrap_modules_propagates_put_failure() {
+        #[derive(Debug)]
+        struct FailingSink {
+            inner: io::Cursor<Vec<u8>>,
+            written: usize,
+            limit: usize,
+        }
+        impl io::Write for FailingSink {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if self.written.saturating_add(buf.len()) > self.limit {
+                    return Err(io::Error::new(io::ErrorKind::WriteZero, "injected sink failure"));
+                }
+                let n = self.inner.write(buf)?;
+                self.written += n;
+                Ok(n)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                self.inner.flush()
+            }
+        }
+        impl io::Seek for FailingSink {
+            fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+                self.inner.seek(pos)
+            }
+        }
+
+        #[derive(Debug)]
+        struct RecordingSink {
+            inner: io::Cursor<Vec<u8>>,
+            written: usize,
+            writes: Vec<(usize, usize)>,
+        }
+        impl io::Write for RecordingSink {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                let start = self.written;
+                let n = self.inner.write(buf)?;
+                self.written += n;
+                self.writes.push((start, n));
+                Ok(n)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                self.inner.flush()
+            }
+        }
+        impl io::Seek for RecordingSink {
+            fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+                self.inner.seek(pos)
+            }
+        }
+
+        let tc: Digest = [0x55; 32];
+        let big_name = format!("Big_{}", "b".repeat(8 * 1024));
+        let direct_count = 16_500usize;
+        let chunk_bytes = 60 * 1024;
+        let residual_tail_bytes = (4 + direct_count * 4) % chunk_bytes;
+        assert_eq!(residual_tail_bytes, 4_564);
+        let specs = [
+            (1, "Base".to_string(), 0),
+            (2, big_name.clone(), direct_count),
+        ];
+        let (replay, sections) = build_bootstrap_replay(&specs, tc);
+        let head = encode_bootstrap_registry_head(&replay, &sections, tc).unwrap();
+        let recorded = encode(
+            &replay,
+            &head,
+            &sections,
+            BOOTSTRAP_SOURCE,
+            RecordingSink { inner: io::Cursor::new(Vec::new()), written: 0, writes: Vec::new() },
+        )
+        .unwrap();
+        let head_write_idx = recorded
+            .writes
+            .iter()
+            .position(|&(_, len)| len == head.len())
+            .expect("bootstrap head write");
+        let after_head = &recorded.writes[head_write_idx + 1..];
+        let name_write = after_head
+            .iter()
+            .copied()
+            .find(|&(_, len)| len == big_name.len())
+            .expect("streamed module name write");
+        let chunk_flush = after_head
+            .iter()
+            .copied()
+            .find(|&(_, len)| len == chunk_bytes)
+            .expect("60 KiB direct-ID chunk flush");
+        let residual_tail = after_head
+            .iter()
+            .copied()
+            .find(|&(start, len)| start > chunk_flush.0 && len == residual_tail_bytes)
+            .expect("residual direct-ID tail after 60 KiB flush");
+        let tables_write = after_head
+            .iter()
+            .copied()
+            .find(|&(start, len)| start > residual_tail.0 && len > 0)
+            .expect("encoded tables write after residual direct-ID tail");
+
+        // Fail inside each streamed put: start of stream, module name, 60 KiB direct-ID flush,
+        // residual direct-ID tail after the flush, and the trailing encoded tables write.
+        let stream_start = after_head[0].0;
+        let fault_limits = [
+            ("stream start", stream_start),
+            ("name bytes", name_write.0 + name_write.1 / 2),
+            ("60 KiB direct-ID flush", chunk_flush.0 + chunk_flush.1 / 2),
+            ("residual direct-ID tail start", residual_tail.0),
+            ("residual direct-ID tail mid", residual_tail.0 + residual_tail.1 / 2),
+            ("encoded tables", tables_write.0),
+        ];
+        for (label, limit) in fault_limits {
+            let sink = FailingSink {
+                inner: io::Cursor::new(Vec::new()),
+                written: 0,
+                limit,
+            };
+            let err = encode(&replay, &head, &sections, BOOTSTRAP_SOURCE, sink).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::WriteZero, "{label} (limit {limit})");
+        }
+    }
+
+    #[test]
+    fn write_bootstrap_refuses_before_staging_without_touching_filesystem() {
+        use std::sync::mpsc;
+
+        let dir = TempDir::new("prelock-refusal");
+        let tc: Digest = [0x66; 32];
+        let specs = [(1, "One".to_string(), 0), (2, "Two".to_string(), 1)];
+        let (replay, sections) = build_bootstrap_replay(&specs, tc);
+
+        let dest = dir.0.join("base");
+        let wrong_hash = [(sections[0].0, [0xff; 32]), sections[1]];
+        let wrong_order = [sections[1], sections[0]];
+        let bad_tc: Digest = [0x77; 32];
+
+        for (label, bad_secs, use_tc, expected_msg) in [
+            ("wrong order", wrong_order.as_slice(), tc, "must contain exactly the requested modules"),
+            ("missing section", &sections[..1], tc, "must contain exactly the requested modules"),
+            ("hash mismatch", wrong_hash.as_slice(), tc, "section identity mismatch"),
+            ("toolchain mismatch", sections.as_slice(), bad_tc, "section identity mismatch"),
+        ] {
+            let (entered_tx, _entered_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel();
+            release_tx.send(()).unwrap();
+            STAGING_HOOK.with(|slot| {
+                let prev = slot.borrow_mut().replace(StagingHook { entered: entered_tx, release: release_rx });
+                assert!(prev.is_none());
+            });
+
+            let err = write_bootstrap(&replay, &dest, bad_secs, use_tc).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::Other, "{label}");
+            assert!(err.to_string().contains(expected_msg), "{label}: got {err}");
+
+            let still_present = STAGING_HOOK.with(|slot| slot.borrow_mut().take().is_some());
+            assert!(still_present, "{label}: Staged::create must not run on pre-lock refusal");
+            assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0, "{label}: directory must stay empty");
+        }
+    }
+
+    #[test]
+    fn uncached_term_and_display_reads_keep_pages_empty_across_backings() {
+        let mut original = fixture();
+        // Add Let and Proj before encoding so the mapped `extra` and `wide_masks` bases are nonempty.
+        let orig_s0 = original.t.node(Node::Sort(0));
+        let orig_b0 = original.t.node(Node::Bound(0));
+        let orig_b100 = original.t.node(Node::Bound(100));
+        let orig_let = original.t.node(Node::Let(orig_s0, orig_b0, orig_b100));
+        let _orig_proj = original.t.node(Node::Proj(0, 0, orig_let));
+        let mut input = from_image(encoded(&original), NonZeroUsize::MIN).unwrap();
+        let base_nodes = input.t.node_len();
+        let base_names = input.env.names().len();
+        assert!(input.t.extra_base().len() > 0);
+
+        // Spelling/protected checks on image-backed and out-of-range names populate zero display pages.
+        for i in 0..base_names as u32 {
+            assert_eq!(crate::synthetic::is_spelling(&input.env, i), crate::synthetic::is_spelling(&original.env, i));
+            assert_eq!(crate::synthetic::is_protected(&input.env, i), crate::synthetic::is_protected(&original.env, i));
+        }
+        assert!(!crate::synthetic::is_spelling(&input.env, base_names as u32));
+        assert!(!crate::synthetic::is_protected(&input.env, base_names as u32 + 7));
+        assert!(!crate::synthetic::is_spelling(&input.env, u32::MAX));
+        assert!(!crate::synthetic::is_protected(&input.env, u32::MAX));
+        assert_eq!(input.env.names().base().decoded_pages(), 0);
+
+        // valid_name bounds check handles valid and invalid names with zero display page fills.
+        assert!(input.valid_name(0).is_ok());
+        assert!(input.valid_name((base_names - 1) as u32).is_ok());
+        assert!(input.valid_name(base_names as u32).unwrap_err().to_string().contains("unknown name handle"));
+        assert_eq!(input.env.names().base().decoded_pages(), 0);
+
+        // Reading all mapped packed/extra/level_args/wide_masks nodes leaves all four page caches at 0 pages.
+        let mut saw_const = false;
+        for i in 0..base_nodes as u32 {
+            let unpacked = original.t.unpack(i);
+            assert_eq!(input.t.unpack(i), unpacked);
+            assert_eq!(input.t.view_node(i), original.t.view_node(i));
+            assert_eq!(input.t.meta_at(i), original.t.meta_at(i));
+            assert_eq!(input.t.packed_ref(i), original.t.packed_ref(i));
+            if matches!(unpacked, Node::Const(_, _)) {
+                saw_const = true;
+                assert_eq!(input.t.const_universe_args(i), original.t.const_universe_args(i));
+            }
+        }
+        assert!(saw_const);
+        assert_eq!(input.t.try_view_node(base_nodes as u32), None);
+        assert_eq!(input.t.try_meta_at(base_nodes as u32), None);
+        assert_eq!(input.t.packed_base().decoded_pages(), 0);
+        assert_eq!(input.t.extra_base().decoded_pages(), 0);
+        let counts = input.t.scope.decoded_pages_counts();
+        assert_eq!(&counts[0..4], &[0, 0, 0, 0]);
+
+        // Sealed chunks + private tail still match after freezing and extending.
+        let s0 = input.t.node(Node::Sort(0));
+        let b0 = input.t.node(Node::Bound(0));
+        let sealed_node = input.t.node(Node::Let(s0, b0, b0));
+        let frozen = freeze(input).unwrap_or_else(|(e, _)| panic!("{e}"));
+        let mut thawed = thaw(&frozen, NonZeroUsize::MIN);
+        let tail_node = thawed.t.node(Node::Proj(0, 0, sealed_node));
+        assert_eq!(thawed.t.unpack(sealed_node), Node::Let(s0, b0, b0));
+        assert_eq!(thawed.t.unpack(tail_node), Node::Proj(0, 0, sealed_node));
+        assert_eq!(thawed.t.view_node(sealed_node), crate::scope_backend::NodeView::Let(s0, b0, b0));
+        assert_eq!(thawed.t.view_node(tail_node), crate::scope_backend::NodeView::Proj(0, 0, sealed_node));
+        assert_eq!(thawed.t.try_view_node(tail_node), Some(crate::scope_backend::NodeView::Proj(0, 0, sealed_node)));
+        assert_eq!(thawed.t.try_view_node(tail_node + 1), None);
+        assert_eq!(thawed.t.packed_base().decoded_pages(), 0);
+        assert_eq!(thawed.t.extra_base().decoded_pages(), 0);
+    }
+
+    #[test]
+    fn diagnostic_attach_text_and_application_keep_names_pages_empty_across_rewind() {
+        use crate::declaration::{Constructor, Declaration, Inductive, InductiveBlock, Safety, Signature};
+        use crate::env::Hints;
+        use crate::expr_ast::UniverseArgs;
+        use crate::term::Univ;
+
+        // Build a mapped base with a structure, two axioms, and a function so we can trigger both
+        // Text and Application diagnostics (with repeated Const and nested Proj) after a transaction rollback.
+        let mut base = Input::new(NonZeroUsize::MIN);
+        let prop = base.t.u.level(Univ::Zero);
+        let type0 = base.t.u.level(Univ::Succ(prop));
+        let sort0 = base.t.node(Node::Sort(prop));
+        let sort1 = base.t.node(Node::Sort(type0));
+        let p_name = base.env.name("Box1");
+        let p_ctor = base.env.name("Box1.mk");
+        let p2_name = base.env.name("Box2");
+        let p2_ctor = base.env.name("Box2.mk");
+        let a_name = base.env.name("A");
+        let b_name = base.env.name("B");
+        let f_name = base.env.name("f");
+        let x_name = base.env.name("x");
+        let y_name = base.env.name("y");
+        let a_const = base.t.node(Node::Const(a_name, UniverseArgs::new(vec![])));
+        let b_const = base.t.node(Node::Const(b_name, UniverseArgs::new(vec![])));
+        let p_const = base.t.node(Node::Const(p_name, UniverseArgs::new(vec![])));
+        let p2_const = base.t.node(Node::Const(p2_name, UniverseArgs::new(vec![])));
+        let f_ty = base.t.node(Node::Pi(a_const, a_const));
+        base.declare(Declaration::Axiom {
+            signature: Signature { name: a_name, params: vec![], ty: sort1 },
+            unsafe_: false,
+        }).unwrap();
+        base.declare(Declaration::Axiom {
+            signature: Signature { name: b_name, params: vec![], ty: sort1 },
+            unsafe_: false,
+        }).unwrap();
+        let ctor_ty = base.t.node(Node::Pi(b_const, p_const));
+        base.declare(Declaration::Inductive(InductiveBlock {
+            params: 0,
+            types: vec![Inductive {
+                signature: Signature { name: p_name, params: vec![], ty: sort1 },
+                indices: 0,
+                constructors: vec![Constructor {
+                    signature: Signature {
+                        name: p_ctor,
+                        params: vec![],
+                        ty: ctor_ty,
+                    },
+                    fields: 1,
+                    unsafe_: false,
+                }],
+                unsafe_: false,
+                is_impredicative: false,
+                is_k: false,
+                has_projections: true,
+                has_eta: true,
+                has_large_elim: true,
+            }],
+        })).unwrap();
+        let ctor2_ty = base.t.node(Node::Pi(p_const, p2_const));
+        base.declare(Declaration::Inductive(InductiveBlock {
+            params: 0,
+            types: vec![Inductive {
+                signature: Signature { name: p2_name, params: vec![], ty: sort1 },
+                indices: 0,
+                constructors: vec![Constructor {
+                    signature: Signature {
+                        name: p2_ctor,
+                        params: vec![],
+                        ty: ctor2_ty,
+                    },
+                    fields: 1,
+                    unsafe_: false,
+                }],
+                unsafe_: false,
+                is_impredicative: false,
+                is_k: false,
+                has_projections: true,
+                has_eta: true,
+                has_large_elim: true,
+            }],
+        })).unwrap();
+        base.declare(Declaration::Axiom {
+            signature: Signature { name: f_name, params: vec![], ty: f_ty },
+            unsafe_: false,
+        }).unwrap();
+        base.declare(Declaration::Axiom {
+            signature: Signature { name: x_name, params: vec![], ty: p2_const },
+            unsafe_: false,
+        }).unwrap();
+        base.declare(Declaration::Axiom {
+            signature: Signature { name: y_name, params: vec![], ty: sort0 },
+            unsafe_: false,
+        }).unwrap();
+        base.flush().unwrap();
+
+        let bytes = encoded(&base);
+        let mut mapped = from_image(bytes.clone(), NonZeroUsize::MIN).unwrap();
+        let mut plain = base;
+
+        // 1. Application mismatch with repeated Const (`f`) and nested Proj (`Box1.0(Box2.0(x))`).
+        let run_app_err = |inp: &mut Input| -> String {
+            let p_nm = inp.env.name("Box1");
+            let p2_nm = inp.env.name("Box2");
+            let f_nm = inp.env.name("f");
+            let x_nm = inp.env.name("x");
+            let a_nm = inp.env.name("A");
+            let bad_nm = inp.env.name("bad_app");
+            let f_e = inp.t.node(Node::Const(f_nm, UniverseArgs::new(vec![])));
+            let x_e = inp.t.node(Node::Const(x_nm, UniverseArgs::new(vec![])));
+            let a_e = inp.t.node(Node::Const(a_nm, UniverseArgs::new(vec![])));
+            let proj1 = inp.t.node(Node::Proj(p2_nm, 0, x_e));
+            let arg = inp.t.node(Node::Proj(p_nm, 0, proj1));
+            let inner = inp.t.node(Node::App(f_e, arg));
+            let val = inp.t.node(Node::App(f_e, inner));
+            let err = inp.declare(Declaration::Definition {
+                signature: Signature { name: bad_nm, params: vec![], ty: a_e },
+                value: val,
+                hints: Hints::Abbrev,
+                safety: Safety::Safe,
+            }).and_then(|()| inp.flush()).unwrap_err();
+            // Rollback happened on failure; formatting after rewind must still print exact names.
+            err.to_string()
+        };
+        let mapped_msg = run_app_err(&mut mapped);
+        let plain_msg = run_app_err(&mut plain);
+        assert_eq!(mapped_msg, plain_msg);
+        assert!(mapped_msg.contains("Box1.0(Box2.0(x))"), "expected nested Proj in {mapped_msg}");
+        assert!(mapped_msg.contains("application type mismatch"), "got {mapped_msg}");
+        assert_eq!(mapped.env.names().base().decoded_pages(), 0);
+
+        // 2. Text error (`ThmTypeIsNotProp`) also keeps names pages at 0.
+        let mut mapped2 = from_image(bytes, NonZeroUsize::MIN).unwrap();
+        let bad_thm = mapped2.env.name("bad_thm");
+        let a_nm = mapped2.env.name("A");
+        let a_e = mapped2.t.node(Node::Const(a_nm, UniverseArgs::new(vec![])));
+        let err = mapped2.declare(Declaration::Theorem {
+            signature: Signature { name: bad_thm, params: vec![], ty: a_e },
+            value: a_e,
+        }).and_then(|()| mapped2.flush()).unwrap_err();
+        assert!(!err.to_string().is_empty());
+        assert_eq!(mapped2.env.names().base().decoded_pages(), 0);
     }
 }

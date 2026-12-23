@@ -7,7 +7,7 @@ import Layered.Nbe.Sound.DerivesSound
 # Route L End-to-End Metalean Soundness for `Kernel.nbe.Engine`
 
 Composes the physical half (`Layered.Nbe.Physical.CoreSoundness`, `InitEngine`, `OuterNbe`) with
-the 177-rule logical half (`Layered.Nbe.Sound.derives_sound`) to establish end-to-end Metalean
+the logical half (`Layered.Nbe.Sound.derives_sound`) to establish end-to-end Metalean
 soundness for the extracted Rust NBE evaluator (`Kernel.nbe.Engine`):
 
 - `nbe_eval_sound` — `Engine::eval`

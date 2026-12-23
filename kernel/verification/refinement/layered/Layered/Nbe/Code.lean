@@ -68,6 +68,7 @@ inductive CHead where
   | const (n : Std.U32) (levels : List Lvl) (cls : nbe.Class)
   | proj (owner : Std.U32) (field : Nat) (recv : CVal)
   | stuck (fn : CVal)
+  | letVal (val ty : CVal)
 
 /-- The logical content of a store value, without memo fields or allocation identities.
 Neutral spines are flat `List CVal` (matching `nbe.Spine` / `spine_args` at `9f5a5d8b4d`). -/
@@ -79,6 +80,7 @@ inductive CVal where
   | sort (u : Lvl)
   | nat (n : Nat)
   | str (e : Std.U32)
+  | byteArray (bs : List UInt8)
   | unused
 
 /-- A captured environment: its optional universe substitution (`none` iff `env.subst = NONE`
@@ -93,7 +95,7 @@ def CHead.bare (h : CHead) : CVal := .neutral h []
 
 /-- Non-function head accepted by `apply_stuck` (`nbe.rs`): `Sort`, `Pi`, `Nat`, `Str`. -/
 def StuckHead : CVal → Prop
-  | .sort _ | .pi .. | .nat _ | .str _ => True
+  | .sort _ | .pi .. | .nat _ | .str _ | .byteArray _ => True
   | _ => False
 
 namespace CEnv
@@ -197,6 +199,7 @@ mutual
     | sort {u} : CVal.Below k (.sort u)
     | nat {n} : CVal.Below k (.nat n)
     | str {e} : CVal.Below k (.str e)
+    | byteArray {bs} : CVal.Below k (.byteArray bs)
     | unused : CVal.Below k .unused
 
   inductive CHead.Below (k : Nat) : CHead → Prop where
@@ -205,6 +208,7 @@ mutual
     | const {n us cls} : CHead.Below k (.const n us cls)
     | proj {owner field recv} : CVal.Below k recv → CHead.Below k (.proj owner field recv)
     | stuck {fn} : CVal.Below k fn → CHead.Below k (.stuck fn)
+    | letVal {v ty} : CVal.Below k v → CVal.Below k ty → CHead.Below k (.letVal v ty)
 
   inductive CEnv.Below (k : Nat) : CEnv → Prop where
     | mk {s cells} : (∀ a, some a ∈ cells → CVal.Below k a) → CEnv.Below k (.mk s cells)
@@ -236,6 +240,7 @@ inductive TagRel (fits : Std.U32 → nbe.Class → Prop) :
   | sort {u} : TagRel fits .val (.sort u) (.sort u)
   | nat {n} : TagRel fits .val (.nat n) (.nat n)
   | str {e} : TagRel fits .val (.str e) (.str e)
+  | byteArray {bs} : TagRel fits .val (.byteArray bs) (.byteArray bs)
   | unused : TagRel fits .val .unused .unused
   | rigid {lvl ty} : TagRel fits .val ty ty →
       TagRel fits .head (.rigid lvl ty) (.rigid lvl ty)
@@ -247,6 +252,8 @@ inductive TagRel (fits : Std.U32 → nbe.Class → Prop) :
       TagRel fits .head (.proj owner field recv) (.proj owner field recv')
   | stuck {fn fn'} : TagRel fits .val fn fn' →
       TagRel fits .head (.stuck fn) (.stuck fn')
+  | letVal {v v' ty ty'} : TagRel fits .val v v' → TagRel fits .val ty ty' →
+      TagRel fits .head (.letVal v ty) (.letVal v' ty')
   | nil : TagRel fits .spine [] []
   | cons {a a' rest rest'} : TagRel fits .val a a' → TagRel fits .spine rest rest' →
       TagRel fits .spine (a :: rest) (a' :: rest')

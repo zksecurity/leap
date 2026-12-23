@@ -2,6 +2,7 @@ import Layered.Stateful.DeclareNodeP
 import LeapRefinement.Transfer.Twin.DeclarationM4
 import LeapRefinement.Transfer.Twin.ProjectionReplay
 import LeapRefinement.Transfer.Twin.UniverseSubstitute
+import LeapRefinement.Host.Twin.Bodies.L013_1
 import LeapRefinement.Host.Twin.Bodies.L014_1
 import LeapRefinement.Host.Twin.Bodies.L015_1
 
@@ -535,7 +536,7 @@ private theorem term.Terms.instantiate_levels.go_src_with_wf
             bind_ok]
           obtain ⟨same, mid, compare, run⟩ := bind_body_ok run
           rw [scope_backend.Storage.same_node_src wf.1.packed.base wf.1.extra.base wf.1.level_args.base
-            wf.1.nats.base wf.1.strs.base legal compare, bind_ok]
+            wf.1.nats.base wf.1.strs.base wf.1.byte_arrays.base legal compare, bind_ok]
           by_cases equal : same = true
           · rw [ite_eq_left equal]
             replace run := (evalWith_dite_pos equal).symm.trans run
@@ -842,7 +843,7 @@ private theorem scope_save_subst_wf {s₀ s s' : scope_backend.Storage} {e value
     have terms := wf.1
     cases terms
     exact ⟨by constructor <;> assumption,
-      ⟨wf.2.packed, wf.2.extra, wf.2.level_args, wf.2.wide_masks, wf.2.nats, wf.2.strs⟩⟩
+      ⟨wf.2.packed, wf.2.extra, wf.2.level_args, wf.2.wide_masks, wf.2.nats, wf.2.strs, wf.2.byte_arrays⟩⟩
 
 private theorem scope_save_block_wf {s₀ s s' : scope_backend.Storage} {e depth r : U32}
     (wf : ScopeReplayOK s₀ s) (source : scope_backend.Storage.Insts.Leap_kernelScope_storeStore.save_block s e depth r = Result.ok s') :
@@ -853,7 +854,7 @@ private theorem scope_save_block_wf {s₀ s s' : scope_backend.Storage} {e depth
   have terms := wf.1
   cases terms
   exact ⟨by constructor <;> assumption,
-    ⟨wf.2.packed, wf.2.extra, wf.2.level_args, wf.2.wide_masks, wf.2.nats, wf.2.strs⟩⟩
+    ⟨wf.2.packed, wf.2.extra, wf.2.level_args, wf.2.wide_masks, wf.2.nats, wf.2.strs, wf.2.byte_arrays⟩⟩
 
 set_option hygiene false in
 local macro "scope_shift_argument" : tactic => `(tactic| (
@@ -1024,7 +1025,7 @@ private theorem scope_set_arguments_wf {s s' : scope_backend.Storage} {values : 
     cases wf
     exact ⟨by constructor <;> assumption,
       ⟨ArenaExtends.refl _, ArenaExtends.refl _, ArenaExtends.refl _,
-       ArenaExtends.refl _, ArenaExtends.refl _, ArenaExtends.refl _⟩⟩
+       ArenaExtends.refl _, ArenaExtends.refl _, ArenaExtends.refl _, ArenaExtends.refl _⟩⟩
 
 private theorem scope_backend.Storage.single_src
     {s : scope_backend.Storage} {e value depth : U32}

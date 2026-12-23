@@ -41,9 +41,9 @@ theorem family_text_not_ctor {t t' : term.Terms} {ev : env.Environment} {ctx : s
     (hname : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index Leap.EndStatement.ArenaRecord.record ev.names (UScalar.cast .Usize d.name) =
       Result.ok nm)
     (h : builtins.validate t ev ctx d = Result.ok (.Ok (), t'))
-    (hk : ∃ p i c r1 r2 r3 a r4 r5, d.kind = .Inductive p i c r1 r2 r3 a r4 r5) : nm ∉ reservedCtorTexts := by
+    (hk : ∃ p i c r1 r2 a r3 r4 r5 r6 r7 r8 r9, d.kind = .Inductive p i c r1 r2 a r3 r4 r5 r6 r7 r8 r9) : nm ∉ reservedCtorTexts := by
   intro hmem
-  obtain ⟨p, i, c, r1, r2, r3, a, r4, r5, hk⟩ := hk
+  obtain ⟨p, i, c, r1, r2, a, r3, r4, r5, r6, r7, r8, r9, hk⟩ := hk
   have hctor : ∀ {a' : Usize} {par : Str} {np nf : Usize},
       builtins.reserved_shape nm = Result.ok (some (a', .Constructor par np nf)) → False := by
     intro a' par np nf hs
@@ -90,14 +90,15 @@ theorem nat_family_shape {t t' : term.Terms} {ev : env.Environment} {ctx : synth
     (hname : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index Leap.EndStatement.ArenaRecord.record ev.names (UScalar.cast .Usize d.name) =
       Result.ok (toStr "Nat"))
     (h : builtins.validate t ev ctx d = Result.ok (.Ok (), t')) :
-    ∃ ctors r1 r2 r3 all r4 r5, d.kind = .Inductive 0#usize 0#usize ctors r1 r2 r3 all r4 r5 ∧
+    ∃ ctors r1 r2 all r3 r4 r5 r6 r7 r8 r9,
+      d.kind = .Inductive 0#usize 0#usize ctors r1 r2 all r3 r4 r5 r6 r7 r8 r9 ∧
       ∃ z s, (alloc.vec.Vec.deref ctors).val = [z, s] ∧
         verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index Leap.EndStatement.ArenaRecord.record ev.names (UScalar.cast .Usize z) =
           Result.ok (toStr "Nat.zero") ∧
         verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index Leap.EndStatement.ArenaRecord.record ev.names (UScalar.cast .Usize s) =
           Result.ok (toStr "Nat.succ") := by
-  obtain ⟨params, indices, ctors, r1, r2, r3, all, r4, r5, hk, rfl, rfl, -, hm⟩ :=
+  obtain ⟨params, indices, ctors, r1, r2, all, r3, r4, r5, r6, r7, r8, r9, hk, rfl, rfl, -, hm⟩ :=
     validate_shape_kind hname reserved_shape_nat h
-  exact ⟨ctors, r1, r2, r3, all, r4, r5, hk, ctors_match_nat hm⟩
+  exact ⟨ctors, r1, r2, all, r3, r4, r5, r6, r7, r8, r9, hk, ctors_match_nat hm⟩
 
 end Layered.Check

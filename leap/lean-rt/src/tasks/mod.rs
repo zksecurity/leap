@@ -39,7 +39,7 @@ static NEXT_RUNTIME_ID: AtomicUsize = AtomicUsize::new(1);
 /// of this process.
 #[derive(Default)]
 struct SharedState {
-    runtimes: rustc_hash::FxHashMap<usize, u32>,
+    runtimes: rustc_hash::FxHashMap<usize, (u32, bool)>,
     in_transit: rustc_hash::FxHashMap<u32, usize>,
 }
 
@@ -146,15 +146,47 @@ pub struct Tasks {
     pub(crate) sync: sync::Waits,
 }
 
+/// Only the thread running a command can park its runtime. Nested
+/// waits and a command entered without a runtime have nothing to undo.
+pub(crate) fn while_parked<T>(id: usize, wait: impl FnOnce() -> T) -> T {
+    struct Resume(usize);
+    impl Drop for Resume {
+        fn drop(&mut self) {
+            if let Some((_, active)) = SHARED_STATE.lock().unwrap().runtimes.get_mut(&self.0) {
+                *active = true;
+            }
+        }
+    }
+
+    let parked = id != 0 && SHARED_STATE.lock().unwrap().runtimes.get_mut(&id)
+        .is_some_and(|(_, active)| std::mem::take(active));
+    let _resume = parked.then(|| {
+        notify_shared_completion();
+        Resume(id)
+    });
+    wait()
+}
+
 impl Tasks {
     pub(crate) fn new() -> Self {
         let mut tasks = Self::default();
         tasks.id = NEXT_RUNTIME_ID.fetch_add(1, Ordering::Relaxed);
         assert!(tasks.id <= MAX_RUNTIME_ID, "runtime identity exhausted");
-        SHARED_STATE.lock().unwrap().runtimes.insert(tasks.id, std::process::id());
+        SHARED_STATE.lock().unwrap().runtimes.insert(tasks.id, (std::process::id(), true));
         tasks
     }
     pub fn owner_id(&self) -> usize { self.id }
+    pub fn is_active(&self) -> bool {
+        SHARED_STATE.lock().unwrap().runtimes.get(&self.id).is_some_and(|(_, running)| *running)
+    }
+    /// A runtime parked outside its command jobs cannot resolve a promise.
+    /// Keep its identity registered so shared tasks still name their owner.
+    pub fn set_active(&mut self, active: bool) {
+        if let Some((_, running)) = SHARED_STATE.lock().unwrap().runtimes.get_mut(&self.id) {
+            *running = active;
+        }
+        if !active { notify_shared_completion(); }
+    }
     /// Whether the scheduler still has queued, dependent, waiting, or suspended cooperative tasks.
     pub fn has_pending(&self) -> bool {
         self.ready.iter().any(|q| !q.is_empty())
@@ -173,16 +205,10 @@ impl Tasks {
         }
         self.event_completions.clear();
         let s = &mut self.sched;
-        for (i, f) in s.fibers.iter_mut().enumerate() {
-            if i != s.current && i != 0 && f.is_some() {
-                // Its frames hold references that are never released: the fiber never runs again.
-                let f = f.take().unwrap();
-                if let Some(stack) = f.stack {
-                    stack.release();
-                    let mut interp = f.ctx.stack;
-                    interp.release();
-                    s.pool.push((stack, interp));
-                }
+        for i in 1..s.fibers.len() {
+            // Its frames hold references that are never released: the fiber never runs again.
+            if i != s.current && let Some(f) = s.fibers[i].take() && let Some(stack) = f.stack {
+                s.recycle(stack, f.ctx.stack);
             }
         }
         s.runnable.clear();
@@ -195,6 +221,16 @@ impl Tasks {
 // Fibers.
 
 impl Scheduler {
+    /// Only the stack the next spawn will pop keeps any pages, even after a burst of tasks.
+    fn recycle(&mut self, stack: fiber::Stack, mut interp: crate::interp::Stack) {
+        if let Some((idle, _)) = self.pool.last() {
+            idle.release(false);
+        }
+        stack.release(true);
+        interp.release();
+        self.pool.push((stack, interp));
+    }
+
     /// Queue fiber `f` to run, at the back or (`front`) the front, unless it is queued already.
     fn queue(&mut self, f: usize, front: bool) {
         let fb = self.fibers[f].as_mut().unwrap();
@@ -228,12 +264,15 @@ fn current<H: Host>(rt: &mut Rt<H>) -> usize {
 }
 
 /// Exchange the runtime's state with context `ctx`.
-fn swap_context<H: Host>(rt: &mut Rt<H>, ctx: &mut Context) {
+fn swap_context<H: Host>(rt: &mut Rt<H>, ctx: &mut Context, saving: bool) {
     std::mem::swap(&mut rt.stack, &mut ctx.stack);
     std::mem::swap(&mut rt.frames, &mut ctx.frames);
     std::mem::swap(&mut rt.import_thunks, &mut ctx.import_thunks);
-    let beats = H::heartbeats(rt);
-    H::set_heartbeats(rt, ctx.beats);
+    let beats = if saving { H::heartbeats(rt) } else { 0 };
+    // The host swaps each fiber's fractional work with its registers.
+    // Only the whole counter is thread-local. IO.setNumHeartbeats would
+    // also discard the fraction of the task that is about to resume.
+    crate::obj::set_heartbeats(ctx.beats);
     ctx.beats = beats;
     let streams = rt.io.take_streams();
     rt.io.set_streams(std::mem::replace(&mut ctx.streams, streams));
@@ -249,11 +288,11 @@ fn switch_to<H: Host>(rt: &mut Rt<H>, next: usize) {
     let mut next_ctx = std::mem::replace(&mut rt.tasks.sched.fibers[next].as_mut().unwrap().ctx, Context::new(crate::interp::Stack::none()));
     // `ctx` holds an empty state; exchanging it takes the running fiber's out of the runtime, and exchanging the next
     // fiber's puts it in.
-    swap_context(rt, &mut ctx);
+    swap_context(rt, &mut ctx, true);
     let finished = rt.tasks.sched.finished == Some(cur);
     H::switch_task(rt, &mut ctx.host, &mut next_ctx.host, finished, next_top);
     std::mem::swap(&mut ctx, &mut next_ctx);
-    swap_context(rt, &mut ctx);
+    swap_context(rt, &mut ctx, false);
     // `next_ctx` is the running fiber's state now; `ctx` is the empty one the next fiber's took the place of.
     rt.tasks.sched.fibers[cur].as_mut().unwrap().ctx = next_ctx;
     drop(ctx);
@@ -272,10 +311,7 @@ fn resumed<H: Host>(rt: &mut Rt<H>) {
         s.runnable.retain(|&x| x != i);
         if let Some(f) = s.fibers[i].take() {
             let stack = f.stack.expect("a finished fiber's own stack");
-            stack.release();
-            let mut interp = f.ctx.stack;
-            interp.release();
-            s.pool.push((stack, interp));
+            s.recycle(stack, f.ctx.stack);
         }
     }
     if let Some(p) = s.panic.take() {
@@ -481,7 +517,7 @@ fn task_may_complete_remotely(task: Ref<'_>, my_id: usize, here: u32, state: &Sh
     }
     let owner = task.task_owner();
     let has_other_thread = || {
-        state.runtimes.iter().any(|(&id, &pid)| id != my_id && pid == here)
+        state.runtimes.iter().any(|(&id, &(pid, active))| id != my_id && pid == here && active)
             || state.in_transit.get(&here).copied().unwrap_or(0) > 0
     };
     if owner == my_id {
@@ -489,7 +525,7 @@ fn task_may_complete_remotely(task: Ref<'_>, my_id: usize, here: u32, state: &Sh
     } else if owner == ESCAPED_CONTEXT {
         has_other_thread()
     } else {
-        state.runtimes.get(&owner) == Some(&here)
+        state.runtimes.get(&owner) == Some(&(here, true))
     }
 }
 
@@ -557,14 +593,18 @@ fn pure_task<H: Host>(rt: &mut Rt<H>, result: Obj) -> Obj {
     task
 }
 
-fn value<H: Host>(_rt: &Rt<H>, task: Ref<'_>) -> R<Option<Obj>> {
-    if let Some(val) = task.task_result_owned() {
-        if task.task_action_scalar() == Some(FAILED_ACTION) {
-            return Err(Trap(val.borrow().str().to_owned()));
-        }
-        return Ok(Some(val));
+/// A completed task's value, without running any work. The payload
+/// of a failed task is its trap text, never a value of the result type.
+pub fn try_result(task: Ref<'_>) -> R<Option<Ref<'_>>> {
+    let Some(value) = task.task_result() else { return Ok(None) };
+    if task.task_action_scalar() == Some(FAILED_ACTION) {
+        return Err(Trap(value.str().to_owned()));
     }
-    Ok(None)
+    Ok(Some(value))
+}
+
+fn value<H: Host>(_rt: &Rt<H>, task: Ref<'_>) -> R<Option<Obj>> {
+    Ok(try_result(task)?.map(Ref::to_owned))
 }
 
 /// Execute a ready action. For a bind whose resulting task is pending, the next action forwards its value.
@@ -942,6 +982,8 @@ crate::prim! {
 /// `IO.Promise α`: a cell holding its pending result task.
 pub enum Promise {}
 
+impl crate::obj::Erasable for Promise {}
+
 /// A new promise. A promise owns its pending result task. Dropping the promise resolves an unfulfilled result to
 /// `none`.
 pub fn new_promise<H: Host>(rt: &mut Rt<H>) -> Obj<Promise> {
@@ -1105,6 +1147,33 @@ mod tests {
         assert!(!rt.import_thunks);
     }
 
+    #[test]
+    fn only_the_outer_command_wait_reactivates_the_runtime() {
+        let mut tasks = Tasks::new();
+        let id = tasks.owner_id();
+        while_parked(id, || {
+            assert!(!tasks.is_active());
+            while_parked(id, || assert!(!tasks.is_active()));
+            assert!(!tasks.is_active());
+        });
+        assert!(tasks.is_active());
+        tasks.set_active(false);
+        while_parked(id, || assert!(!tasks.is_active()));
+        assert!(!tasks.is_active());
+    }
+
+    #[test]
+    fn an_interpreter_failure_is_never_published_as_a_successful_task() {
+        use crate::containers::transfer::{Access, Heap};
+        let mut rt = Rt::new(NoHost);
+        let task = pending_task(&mut rt, Obj::scalar(0));
+        assert!(try_result(task.borrow()).unwrap().is_none());
+        fail_task(&mut rt, task.borrow(), Trap("failed to evaluate".into()));
+        let publish = Heap::<()>::publish(&[task.borrow()], |_| Ok(Access::Inspect));
+        assert_eq!(publish.err().as_deref(), Some("failed to evaluate"));
+        assert_eq!(task_value(&mut rt, task).err().unwrap().0, "failed to evaluate");
+    }
+
     /// A lane forked from the zygote waits on a task of a runtime whose thread the fork did not copy; a runtime that
     /// ended stands in for it.
     #[test]
@@ -1167,11 +1236,11 @@ mod tests {
         assert!(task.borrow().task_has_shared_resolver());
 
         let mut state = SharedState::default();
-        state.runtimes.insert(my_id, here);
+        state.runtimes.insert(my_id, (here, true));
         assert!(!task_may_complete_remotely(task.borrow(), my_id, here, &state));
 
         // Another runtime or handoff from a parent process before fork() cannot complete in this child.
-        state.runtimes.insert(my_id + 1, here.wrapping_add(1));
+        state.runtimes.insert(my_id + 1, (here.wrapping_add(1), true));
         state.in_transit.insert(here.wrapping_add(1), 1);
         assert!(!task_may_complete_remotely(task.borrow(), my_id, here, &state));
 
@@ -1181,8 +1250,10 @@ mod tests {
 
         // Once the handoff is consumed, another live runtime in this process still keeps waiting.
         state.in_transit.remove(&here);
-        state.runtimes.insert(my_id + 2, here);
+        state.runtimes.insert(my_id + 2, (here, true));
         assert!(task_may_complete_remotely(task.borrow(), my_id, here, &state));
+        state.runtimes.insert(my_id + 2, (here, false));
+        assert!(!task_may_complete_remotely(task.borrow(), my_id, here, &state));
         drop(promise);
     }
 }

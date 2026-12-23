@@ -102,7 +102,7 @@ private theorem dispatch_loop_1_root_view_local {iter : core.ops.range.Range Usi
     {work : parse.Input.dispatch_batch.closure_1} {dispatched : alloc.vec.Vec parse.Dispatched}
     {r : core.result.Result (alloc.vec.Vec parse.Dispatched) String}
     {used rest : Cursor pureSignature}
-    (hrun : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.dispatch_loop.i2535383966.LeapRefinement.Host.Twin.Bodies.L008_1
+    (hrun : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.dispatch_loop.i2535383966.LeapRefinement.Host.Twin.Bodies.L009_1
       iter s work dispatched) used rest (r, s')) :
     s'.root_view = s.root_view := by
   let spec := fun (_ : Unit)
@@ -110,7 +110,7 @@ private theorem dispatch_loop_1_root_view_local {iter : core.ops.range.Range Usi
       (_ : Cursor pureSignature) (out : core.result.Result (alloc.vec.Vec parse.Dispatched) String × parse.Input)
       (_ : Cursor pureSignature) =>
     out.2.root_view = args.2.1.root_view
-  rw [Leap.Host.Twin.Body.Kernel.parse.Input.dispatch_loop.i2535383966.LeapRefinement.Host.Twin.Bodies.L008_1.eq_body] at hrun
+  rw [Leap.Host.Twin.Body.Kernel.parse.Input.dispatch_loop.i2535383966.LeapRefinement.Host.Twin.Bodies.L009_1.eq_body] at hrun
   refine Body.mutual_spec (spec := spec) _ ?_ () (iter, s, work, dispatched) (used ++ rest) (r, s') rest hrun
   intro _ ⟨it, inp, wk, disp⟩ calls ih start out tail run
   dsimp only [spec] at run ⊢
@@ -149,7 +149,7 @@ private theorem dispatch_loop_3_root_view_local {iter : core.ops.range.Range Usi
     {work : parse.Input.dispatch_batch.closure_3} {dispatched : alloc.vec.Vec parse.Dispatched}
     {r : core.result.Result (alloc.vec.Vec parse.Dispatched) String}
     {used rest : Cursor pureSignature}
-    (hrun : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.dispatch_loop.i777748072.LeapRefinement.Host.Twin.Bodies.L008_1
+    (hrun : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.dispatch_loop.i777748072.LeapRefinement.Host.Twin.Bodies.L009_1
       iter s work dispatched) used rest (r, s')) :
     s'.root_view = s.root_view := by
   let spec := fun (_ : Unit)
@@ -157,7 +157,7 @@ private theorem dispatch_loop_3_root_view_local {iter : core.ops.range.Range Usi
       (_ : Cursor pureSignature) (out : core.result.Result (alloc.vec.Vec parse.Dispatched) String × parse.Input)
       (_ : Cursor pureSignature) =>
     out.2.root_view = args.2.1.root_view
-  rw [Leap.Host.Twin.Body.Kernel.parse.Input.dispatch_loop.i777748072.LeapRefinement.Host.Twin.Bodies.L008_1.eq_body] at hrun
+  rw [Leap.Host.Twin.Body.Kernel.parse.Input.dispatch_loop.i777748072.LeapRefinement.Host.Twin.Bodies.L009_1.eq_body] at hrun
   refine Body.mutual_spec (spec := spec) _ ?_ () (iter, s, work, dispatched) (used ++ rest) (r, s') rest hrun
   intro _ ⟨it, inp, wk, disp⟩ calls ih start out tail run
   dsimp only [spec] at run ⊢
@@ -226,7 +226,7 @@ private theorem dispatch_batch_body_root_view_local {s s' : parse.Input}
     · obtain ⟨⟨d1, s2⟩, hd1, hret⟩ := BodyRun.bind_lift hdisp
       obtain ⟨h2, _⟩ := Prod.mk.inj (Result.ok_injective hret)
       rw [← h2]
-      erw [Leap.Host.Twin.Body.Kernel.parse.Input.dispatch.i957972759.LeapRefinement.Host.Twin.Bodies.L008_1.eq_body] at hd1
+      erw [Leap.Host.Twin.Body.Kernel.parse.Input.dispatch.i957972759.LeapRefinement.Host.Twin.Bodies.L009_1.eq_body] at hd1
       exact (dispatch_loop_1_root_view_local hd1).trans rfl
     · obtain ⟨_, _, hdisp⟩ := BodyRun.lift_bind hdisp
       obtain ⟨_, _, _, rfl, _, hdisp⟩ := BodyRun.bind hdisp
@@ -234,7 +234,7 @@ private theorem dispatch_batch_body_root_view_local {s s' : parse.Input}
       obtain ⟨⟨d1, s2⟩, hd1, hret⟩ := BodyRun.bind_lift hdisp
       obtain ⟨h2, _⟩ := Prod.mk.inj (Result.ok_injective hret)
       rw [← h2]
-      erw [Leap.Host.Twin.Body.Kernel.parse.Input.dispatch.i3750508433.LeapRefinement.Host.Twin.Bodies.L008_1.eq_body] at hd1
+      erw [Leap.Host.Twin.Body.Kernel.parse.Input.dispatch.i3750508433.LeapRefinement.Host.Twin.Bodies.L009_1.eq_body] at hd1
       exact (dispatch_loop_3_root_view_local hd1).trans rfl
   obtain ⟨hfin, -⟩ := BodyRun.lift hfin
   cases disp with
@@ -243,6 +243,10 @@ private theorem dispatch_batch_body_root_view_local {s s' : parse.Input}
     rw [← hOut]; exact hs1
   | Err _ =>
     obtain ⟨s2, hs2, hfin⟩ := bind_eq_ok hfin
+    obtain ⟨_, _, hfin⟩ := bind_eq_ok hfin
+    obtain ⟨_, _, hfin⟩ := bind_eq_ok hfin
+    obtain ⟨_, _, hfin⟩ := bind_eq_ok hfin
+    obtain ⟨_, _, hfin⟩ := bind_eq_ok hfin
     obtain ⟨_, _, hfin⟩ := bind_eq_ok hfin
     obtain ⟨_, hOut⟩ := Prod.mk.inj (Result.ok_injective hfin)
     rw [← hOut]; exact (release_batch_root_view_local hs2).trans hs1
@@ -424,7 +428,7 @@ private theorem flush_body_root_view_local {s s' : parse.Input}
         rw [← hOut]
       | false =>
         rw [dite_eq_right Bool.false_ne_true] at hcheck
-        erw [Leap.Host.Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L041_0.eq_body] at hcheck
+        erw [Leap.Host.Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L043_0.eq_body] at hcheck
         obtain ⟨⟨_, g1⟩, hbody, hret⟩ := BodyRun.bind_lift hcheck
         simp only [core.mem.replace] at hret
         obtain ⟨_, hOut⟩ := Prod.mk.inj (Result.ok_injective hret)
@@ -502,11 +506,11 @@ private theorem flushInput_congr_blocks {s : parse.Input} {blks : alloc.vec.Vec 
           unfold Layered.Check.DepClosed at this ⊢
           rw [hDeclEq]
           exact this⟩, h.caches.entry.2⟩
-      literals := ⟨h.caches.literals.cached, h.caches.literals.memo⟩
-      stringPackageSafe := ⟨fun hs nm hnm => by
-          obtain ⟨text, hn, d, hst, hcell, hsp', hrow, hns, hnp, hdn⟩ := h.caches.stringPackageSafe.1 hs nm hnm
+      literals := ⟨h.caches.literals.cached, h.caches.literals.cachedBytes, h.caches.literals.memo⟩
+      literalPackagesSafe := fun pkg => ⟨fun hs nm hnm => by
+          obtain ⟨text, hn, d, hst, hcell, hsp', hrow, hns, hnp, hdn⟩ := (h.caches.literalPackagesSafe pkg).1 hs nm hnm
           exact ⟨text, hn, d, hst, hcell, by rw [hsp]; exact hsp', hrow, hns, hnp, hdn⟩,
-        h.caches.stringPackageSafe.2⟩
+        (h.caches.literalPackagesSafe pkg).2⟩
       natLitVisible := h.caches.natLitVisible.of_transport (ArenaExtends.refl _) (fun _ h => h)
         (fun _ _ _ hc => hc) (fun _ d hd => ⟨d, hd⟩) (fun _ _ _ hv => hv)
       declsClosed := h.caches.declsClosed
@@ -793,7 +797,7 @@ private theorem repPacked_congr_other {s s' : parse.Input} {rows : U32 → Optio
     keys := by rw [henv]; exact p.keys
     bounded := ⟨by rw [ht]; exact p.bounded.packed, by rw [ht]; exact p.bounded.extra,
       by rw [ht]; exact p.bounded.levelArgs, by rw [ht]; exact p.bounded.wideMasks,
-      by rw [ht]; exact p.bounded.nats, by rw [ht]; exact p.bounded.strs,
+      by rw [ht]; exact p.bounded.nats, by rw [ht]; exact p.bounded.strs, by rw [ht]; exact p.bounded.byteArrays,
       by rw [ht]; exact p.bounded.freeBounds, by rw [ht]; exact p.bounded.levels,
       by rw [henv]; exact p.bounded.names, by rw [henv]; exact p.bounded.nameKeys⟩
     terms := by rw [ht]; exact p.terms
@@ -809,6 +813,7 @@ private theorem repPacked_congr_other {s s' : parse.Input} {rows : U32 → Optio
     wideMasksBase := by rw [ht]; exact p.wideMasksBase
     natsBase := by rw [ht]; exact p.natsBase
     strsBase := by rw [ht]; exact p.strsBase
+    byteArraysBase := by rw [ht]; exact p.byteArraysBase
     freeBoundsBase := by rw [ht]; exact p.freeBoundsBase
     levelsBase := by rw [ht]; exact p.levelsBase
     namesBase := by rw [henv]; exact p.namesBase
@@ -829,6 +834,7 @@ private theorem repPacked_congr_other {s s' : parse.Input} {rows : U32 → Optio
           wideMasksLe := by rw [ht]; exact w.wideMasksLe
           natsLe := by rw [ht]; exact w.natsLe
           strsLe := by rw [ht]; exact w.strsLe
+          byteArraysLe := by rw [ht]; exact w.byteArraysLe
           levelsLe := by rw [ht]; exact w.levelsLe
           namesLe := by rw [henv]; exact w.namesLe
           prefixKeys := by rw [henv]; exact w.prefixKeys
@@ -841,6 +847,7 @@ private theorem repPacked_congr_other {s s' : parse.Input} {rows : U32 → Optio
           prefixWideMasks := by rw [ht]; exact w.prefixWideMasks
           prefixNats := by rw [ht]; exact w.prefixNats
           prefixStrs := by rw [ht]; exact w.prefixStrs
+          prefixByteArrays := by rw [ht]; exact w.prefixByteArrays
           declsFlat := by rw [henv]; exact w.declsFlat }⟩
     ownerMapOK := by rw [hown]; exact p.ownerMapOK
     hintsOK := by rw [ht, henv]; exact p.hintsOK
@@ -1308,14 +1315,14 @@ private theorem restore_partial_definitions_unmask_full
         · push Not at hmem
           rw [hrows2_not_mem n hmem] at hd
           exact live.rhsClosed n d np ni nm nmin rules k ind r hd hk hr
-      resLevel := fun n d np ni ctors rec refl nst all res idx hd hk => by
+      resLevel := fun n d np ni ctors rec nst all res idx imp isK proj eta large hd hk => by
         by_cases hmem : ∃ d0 ∈ pds, d0.«name» = n
         · obtain ⟨d0, hd0, rfl⟩ := hmem
           rw [hrows2_mem d0 hd0] at hd; have hdeq : d = d0 := (Option.some.inj hd).symm; subst d
           have hp := (maskedDeclOK d0 hd0).plain; rw [hk] at hp; exact hp.elim
         · push Not at hmem
           rw [hrows2_not_mem n hmem] at hd
-          exact live.resLevel n d np ni ctors rec refl nst all res idx hd hk
+          exact live.resLevel n d np ni ctors rec nst all res idx imp isK proj eta large hd hk
       ctorFields := fun n d parent cparams fields hd hk => by
         by_cases hmem : ∃ d0 ∈ pds, d0.«name» = n
         · obtain ⟨d0, hd0, rfl⟩ := hmem
@@ -1376,7 +1383,7 @@ private theorem restore_partial_definitions_unmask_full
       exact ⟨n, d1, by unfold nameGet; rw [hnd1.2.1]; exact hng,
         by rw [hnd1.2.2.1]; exact hden, by rw [hrows1.map n, hd1]⟩
     have hdc1 : DeclsClosed sFl.t e1 := by
-      refine ⟨hps1, ?_, ?_, ?_, ?_⟩
+      refine ⟨hps1, ?_, ?_, ?_, ?_, ?_⟩
       · intro m d hd root hroot n hreach
         rw [hrows1.map m] at hd
         have hrm : rows2 m = some d := Result.ok_injective hd
@@ -1431,6 +1438,17 @@ private theorem restore_partial_definitions_unmask_full
         · push Not at hmem
           rw [hrows2_not_mem m hmem] at hrm
           exact hspelled1 nm (declsClosed.str m d
+            (by rw [packed.envRows.map m, hrm]) root hroot e x hbel hcell nm hnm)
+      · intro m d hd root hroot e x hbel hcell nm hnm
+        rw [hrows1.map m] at hd
+        have hrm : rows2 m = some d := Result.ok_injective hd
+        by_cases hmem : ∃ d0 ∈ pds, d0.«name» = m
+        · obtain ⟨d0, hd0, rfl⟩ := hmem
+          rw [hrows2_mem d0 hd0] at hrm; have hdeq : d = d0 := (Option.some.inj hrm).symm; subst d
+          exact hspelled1 nm ((maskedDeclOK d0 hd0).bytes root hroot e x hbel hcell nm hnm)
+        · push Not at hmem
+          rw [hrows2_not_mem m hmem] at hrm
+          exact hspelled1 nm (declsClosed.byteArray m d
             (by rw [packed.envRows.map m, hrm]) root hroot e x hbel hcell nm hnm)
     have hhandles1 : EnvHandlesIn sFl.t rows2 := by
       intro n d hd
@@ -1537,7 +1555,7 @@ private theorem repPacked_commit_close
     keys := ⟨hkeysOut, by rw [hnamesOut]; exact p.keys.displayUtf8⟩
     bounded := ⟨by rw [htOut]; exact p.bounded.packed, by rw [htOut]; exact p.bounded.extra,
       by rw [htOut]; exact p.bounded.levelArgs, by rw [htOut]; exact p.bounded.wideMasks,
-      by rw [htOut]; exact p.bounded.nats, by rw [htOut]; exact p.bounded.strs,
+      by rw [htOut]; exact p.bounded.nats, by rw [htOut]; exact p.bounded.strs, by rw [htOut]; exact p.bounded.byteArrays,
       by rw [htOut]; exact p.bounded.freeBounds, by rw [htOut]; exact p.bounded.levels,
       by rw [hnamesOut]; exact p.bounded.names, by rw [hkeysEqOut]; exact p.bounded.nameKeys⟩
     terms := by rw [htOut]; exact p.terms
@@ -1557,6 +1575,7 @@ private theorem repPacked_commit_close
     wideMasksBase := by rw [htOut]; exact p.wideMasksBase
     natsBase := by rw [htOut]; exact p.natsBase
     strsBase := by rw [htOut]; exact p.strsBase
+    byteArraysBase := by rw [htOut]; exact p.byteArraysBase
     freeBoundsBase := by rw [htOut]; exact p.freeBoundsBase
     levelsBase := by rw [htOut]; exact p.levelsBase
     namesBase := by rw [hnamesOut]; exact p.namesBase
@@ -1585,6 +1604,7 @@ private theorem repPacked_commit_close
           wideMasksLe := by rw [htOut, ← ht2]; exact w.wideMasksLe
           natsLe := by rw [htOut, ← ht2]; exact w.natsLe
           strsLe := by rw [htOut, ← ht2]; exact w.strsLe
+          byteArraysLe := by rw [htOut, ← ht2]; exact w.byteArraysLe
           levelsLe := by rw [htOut, ← ht2]; exact w.levelsLe
           namesLe := by rw [he5Eq]; exact w.namesLe
           prefixKeys := by rw [he5Eq]; exact w.prefixKeys
@@ -1597,6 +1617,7 @@ private theorem repPacked_commit_close
           prefixWideMasks := by rw [htOut, ← ht2]; exact w.prefixWideMasks
           prefixNats := by rw [htOut, ← ht2]; exact w.prefixNats
           prefixStrs := by rw [htOut, ← ht2]; exact w.prefixStrs
+          prefixByteArrays := by rw [htOut, ← ht2]; exact w.prefixByteArrays
           declsFlat := by rw [he5Eq]; exact w.declsFlat }⟩
     ownerMapOK := fun n => by rw [(hlookOm n).1, (hlookOm n).2]; exact p.ownerMapOK n
     hintsOK := by rw [htOut, hnamesOut]; exact p.hintsOK
@@ -2543,7 +2564,7 @@ private theorem repCaches_commit_close
     (him2 : parse.IndexMap.commit sFl.exprs = .ok sOut.exprs)
     (hrecFalse : sOut.recording_deps = false)
     (hdepFalse : ∀ j, memoFlag sOut.dependencies j = false)
-    (hstrFalse : sOut.string_package = false)
+    (hflags : packageFlags sOut = (false, false))
     (hcachedOut : CachedContextOK sOut)
     (hgenLe : sFl.generations.val ≤ sOut.generations.val)
     (hpoolCompat :
@@ -2666,10 +2687,11 @@ private theorem repCaches_commit_close
       by simp only [Layered.Check.DepClosed, hrecFalse, Bool.false_eq_true, ↓reduceIte]
          exact EnterViewProof.closedB_of_all_false hdepFalse⟩,
       by rw [hfieldsSame.2.2.2.2.1]; exact hc.entry.2⟩
-    literals := ⟨(fun h => by rw [hstrFalse] at h; cases h),
+    literals := ⟨(fun h => Bool.noConfusion ((congrArg Prod.snd hflags).symm.trans h)),
+      (fun h => Bool.noConfusion ((congrArg Prod.fst hflags).symm.trans h)),
       (fun root _ hdm _ => by
         simp only [DepMarked, hrecFalse, Bool.false_eq_true, ↓reduceIte, MarkedB, hdepFalse] at hdm)⟩
-    stringPackageSafe := ⟨(fun h => by rw [hstrFalse] at h; cases h),
+    literalPackagesSafe := fun pkg => ⟨(fun h => by rw [hflags] at h; cases pkg <;> cases h),
       (fun _ _ hdm _ => by
         simp only [DepMarked, hrecFalse, Bool.false_eq_true, ↓reduceIte, MarkedB, hdepFalse] at hdm)⟩
     natLitVisible := NatLiteralVisibleOK.of_all_false hrecFalse hdepFalse
@@ -2683,7 +2705,7 @@ private theorem refresh_context_congr_failed_ok {s s' : parse.Input} {force : Bo
     parse.views.Input.refresh_context { s with transaction_failed := b } force =
       .ok { s' with transaction_failed := b } := by
   have hloop : ∀ (it : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter Str))
-      (arr res : Array (Option U32) 25#usize),
+      (arr res : Array (Option U32) 31#usize),
       parse.views.Input.refresh_context_loop it s arr = .ok res →
       parse.views.Input.refresh_context_loop it { s with transaction_failed := b } arr = .ok res := by
     intro it
@@ -3365,7 +3387,7 @@ theorem commit_close_after_flush_core
       (by dsimp only [sOut]; rw [hs3Shape, hs4Eq]; rw [hs2Shape] at him2; exact him2)
       (by dsimp only [sOut]; rw [hs3Shape, hs4Eq])
       hsOutDepFalse
-      (by dsimp only [sOut]; rw [hs3Shape, hs4Eq])
+      (by dsimp only [sOut]; rw [hs3Shape, hs4Eq]; rfl)
       (by dsimp only [sOut]; exact hcached3)
       (by dsimp only [sOut] at hgenLe2 ⊢; rw [hs4Eq] at hgenLe3; dsimp only at hgenLe3; omega)
       hpoolCompat hlookOm
@@ -3613,11 +3635,12 @@ theorem rollback_module_artifact_exact {blake3 : List UInt8 → Model.Digest}
     TermsPrefix.trans htpInS ⟨hfz1Ar.packed.symm ▸ List.prefix_refl _, hfz1Ar.extra.symm ▸ List.prefix_refl _,
       hfz1Ar.level_args.symm ▸ List.prefix_refl _, hfz1Ar.wide_masks.symm ▸ List.prefix_refl _,
       hfz1Ar.nats.symm ▸ List.prefix_refl _, hfz1Ar.strs.symm ▸ List.prefix_refl _,
+      hfz1Ar.byte_arrays.symm ▸ List.prefix_refl _,
       hfz1Lv.symm ▸ List.prefix_refl _⟩
   have hfz1Back := terms_freeze_backing hfz1_call
   have hrw1Back := terms_rewind_backing hrw1_call
   have hbl1 : tf1.scope.base_len.val ≤ termLen smIn.inpC.t.scope := by
-    have h1 : tf1.scope.base_len = s.t.scope.base_len := hfz1Back.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+    have h1 : tf1.scope.base_len = s.t.scope.base_len := (baseLenKept hfz1Back)
     have h2 := hm'.savedBaseLen smIn List.mem_cons_self
     have h3 := hmk1.packed.terms.phys.store.terms.freeBounds.baseLen
     rw [h1, h2]; exact h3
@@ -3642,24 +3665,25 @@ theorem rollback_module_artifact_exact {blake3 : List UInt8 → Model.Digest}
     TermsPrefix.trans htpOutS2 ⟨hfz2Ar.packed.symm ▸ List.prefix_refl _, hfz2Ar.extra.symm ▸ List.prefix_refl _,
       hfz2Ar.level_args.symm ▸ List.prefix_refl _, hfz2Ar.wide_masks.symm ▸ List.prefix_refl _,
       hfz2Ar.nats.symm ▸ List.prefix_refl _, hfz2Ar.strs.symm ▸ List.prefix_refl _,
+      hfz2Ar.byte_arrays.symm ▸ List.prefix_refl _,
       hfz2Lv.symm ▸ List.prefix_refl _⟩
   have hfz2Back := terms_freeze_backing hfz2
   have hrw2Back := terms_rewind_backing hrw2
   have hbl2 : tf2.scope.base_len.val ≤ termLen smOut.inpC.t.scope := by
-    have h1 : tf2.scope.base_len = s2.t.scope.base_len := hfz2Back.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+    have h1 : tf2.scope.base_len = s2.t.scope.base_len := (baseLenKept hfz2Back)
     have h2 : s2.t.scope.base_len = tf1.scope.base_len := hrw1Back.1
-    have h3 : tf1.scope.base_len = s.t.scope.base_len := hfz1Back.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+    have h3 : tf1.scope.base_len = s.t.scope.base_len := (baseLenKept hfz1Back)
     have h4 := hm'.savedBaseLen smOut (List.mem_cons_of_mem _ List.mem_cons_self)
     have h5 := hmk2.packed.terms.phys.store.terms.freeBounds.baseLen
     rw [h1, h2, h3, h4]; exact h5
   obtain ⟨htfPhys, _, hteqSf, hlvlsSf⟩ := terms_rewind_phys_frame hmk2.packed.terms.phys hmk2.packed.termNames
     hfz2Phys htpOutTf2 hbl2 hmk2.terms hrw2
   have hbaseLenSf : sf.t.scope.base_len = s.t.scope.base_len := by
-    rw [hrw2Back.1, hfz2Back.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
-      hrw1Back.1, hfz1Back.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1]
+    rw [hrw2Back.1, (baseLenKept hfz2Back),
+      hrw1Back.1, (baseLenKept hfz1Back)]
   have hhintsSf : sf.t.scope.hints.packed = s.t.scope.hints.packed := by
-    rw [hrw2Back.2.1, hfz2Back.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
-      hrw1Back.2.1, hfz1Back.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1]
+    rw [hrw2Back.2.1, (packedHintsKept hfz2Back),
+      hrw1Back.2.1, (packedHintsKept hfz1Back)]
   have htpOutSf : TermsPrefix smOut.inpC.t sf.t :=
     ⟨hteqSf.packed.symm ▸ List.prefix_refl _,
      hteqSf.extra.symm ▸ List.prefix_refl _,
@@ -3667,6 +3691,7 @@ theorem rollback_module_artifact_exact {blake3 : List UInt8 → Model.Digest}
      hteqSf.wide_masks.symm ▸ List.prefix_refl _,
      hteqSf.nats.symm ▸ List.prefix_refl _,
      hteqSf.strs.symm ▸ List.prefix_refl _,
+     hteqSf.byte_arrays.symm ▸ List.prefix_refl _,
      hlvlsSf.symm ▸ List.prefix_refl _⟩
   have hdepsTail2 : MemoTailClear s2.dependencies :=
     rollback_depsTail hp.depsTail (hsmInCp.symm ▸ hinner)
@@ -3875,6 +3900,7 @@ theorem rollback_module_artifact_exact {blake3 : List UInt8 → Model.Digest}
      hteqSf.wide_masks ▸ List.prefix_refl _,
      hteqSf.nats ▸ List.prefix_refl _,
      hteqSf.strs ▸ List.prefix_refl _,
+     hteqSf.byte_arrays ▸ List.prefix_refl _,
      hlvlsSf ▸ List.prefix_refl _⟩
   have hcellsFwd := termsCellsExtend_of_prefix hmk2.packed.terms.phys htfPhys htpOutSf
   have hcellsBwd := termsCellsExtend_of_prefix htfPhys hmk2.packed.terms.phys htpBwd
@@ -5659,7 +5685,7 @@ theorem flush_when_empty_twin {s s' : parse.Input}
   obtain ⟨rfl, rfl⟩ := hcqEq
   obtain ⟨res, _, hat, hrun5⟩ := body_bind_ok hrun4
   have hresOk : res = .Ok () := by
-    rw [Twin.Body.Kernel.core.result.Result.and_then.i3263203804.LeapRefinement.Host.Twin.Bodies.L042_0.eq_body] at hat
+    rw [Twin.Body.Kernel.core.result.Result.and_then.i3263203804.LeapRefinement.Host.Twin.Bodies.L044_0.eq_body] at hat
     dsimp only at hat
     obtain ⟨⟨r2, b2⟩, _, hclWrap, hrestHat⟩ := body_bind_ok hat
     obtain ⟨r3, _, hcl, hclFin⟩ := body_bind_ok hclWrap
@@ -6555,7 +6581,7 @@ private theorem repPacked_commit_open_transport
     envRows := hrows5
     keys := ⟨hkeys5OK, by dsimp only; rw [hnames5]; exact p.keys.displayUtf8⟩
     bounded := ⟨p.bounded.packed, p.bounded.extra, p.bounded.levelArgs, p.bounded.wideMasks,
-      p.bounded.nats, p.bounded.strs, p.bounded.freeBounds, p.bounded.levels,
+      p.bounded.nats, p.bounded.strs, p.bounded.byteArrays, p.bounded.freeBounds, p.bounded.levels,
       by dsimp only; rw [hnames5]; exact p.bounded.names,
       by dsimp only; rw [hkeys5]; exact p.bounded.nameKeys⟩
     terms := p.terms
@@ -6571,6 +6597,7 @@ private theorem repPacked_commit_open_transport
     wideMasksBase := p.wideMasksBase
     natsBase := p.natsBase
     strsBase := p.strsBase
+    byteArraysBase := p.byteArraysBase
     freeBoundsBase := p.freeBoundsBase
     levelsBase := p.levelsBase
     namesBase := by dsimp only; rw [hnames5]; exact p.namesBase
@@ -6725,13 +6752,14 @@ private theorem repCaches_commit_open_transport
           exact (Layered.Check.env_get_rows hrows5 n d).mpr ((Layered.Check.env_get_rows p.envRows n d).mp hn)) rfl rfl rfl⟩,
       hc.entry.2⟩
     literals := ⟨fun hpk nm hm' => hspelled nm (hc.literals.cached hpk nm hm'),
+      fun hpk nm hm' => hspelled nm (hc.literals.cachedBytes hpk nm hm'),
       fun root nm hd hl => hspelled nm (hc.literals.memo root nm hd hl)⟩
-    stringPackageSafe := ⟨fun hs nm hnm => by
-        obtain ⟨text, hn, d, hst, hcell, hsp', hrow, hns, hnp, hdn⟩ := hc.stringPackageSafe.1 hs nm hnm
+    literalPackagesSafe := fun pkg => ⟨fun hs nm hnm => by
+        obtain ⟨text, hn, d, hst, hcell, hsp', hrow, hns, hnp, hdn⟩ := (hc.literalPackagesSafe pkg).1 hs nm hnm
         exact ⟨text, hn, d, hst, by dsimp only [sOut]; rw [hnames5]; exact hcell,
           by rw [hspell]; exact hsp', (lookupDeclInMap_agree hagEnv5 hn).trans hrow, hns, hnp,
           by unfold DenotesName at hdn ⊢; dsimp only [sOut]; rw [hkeys5]; exact hdn⟩,
-      hc.stringPackageSafe.2⟩
+      (hc.literalPackagesSafe pkg).2⟩
     natLitVisible := hc.natLitVisible.of_transport (fun i x hx => by dsimp only [sOut]; rw [hkeys5]; exact hx)
       (fun _ h => h) (fun _ _ _ hc' => hc')
       (fun h d hd => ⟨d, (lookupDeclInMap_agree hagEnv5 h).trans hd⟩)
@@ -7505,9 +7533,9 @@ private theorem encode_of_prepublish
     (hrep : RepMPrePublish s k M g ctr)
     (hq : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (hrun :
-      (Twin.Body.Kernel.parse.artifact.encode.i3339980759.LeapRefinement.Host.Twin.Bodies.L046_0
+      (Twin.Body.Kernel.parse.artifact.encode.i3339980759.LeapRefinement.Host.Twin.Bodies.L048_0
         s rawMod rawProv imports blocks ()).eval
-      (Twin.Body.Kernel.parse.artifact.encode.i3339980759.LeapRefinement.Host.Twin.Bodies.L046_0
+      (Twin.Body.Kernel.parse.artifact.encode.i3339980759.LeapRefinement.Host.Twin.Bodies.L048_0
         s rawMod rawProv imports blocks ()).entry q = .ok (rEnc, [])) :
     parse.artifact.encode
       parse.artifact.io.Blake3.Insts.Leap_kernelParseArtifactSectionHasher
@@ -7515,7 +7543,7 @@ private theorem encode_of_prepublish
   let terms := hrep.packed.terms.phys.store.terms.store
   Leap.Host.Transfer.parse.artifact.encode_src
     terms.packed.base terms.extra.base terms.level_args.base
-    terms.wide_masks.base terms.nats.base terms.strs.base
+    terms.wide_masks.base terms.nats.base terms.strs.base terms.byte_arrays.base
     hrep.packed.terms.phys.levels.mem.base
     (fun fm found => (hrep.packed.declsFlat.flatOK fm found).1)
     hrep.packed.keys.keys.tables.1.base
@@ -7601,8 +7629,8 @@ theorem commit_encodes
   | Ok uPub =>
     cases uPub
     have hsRootFalse : s.root = false := ensure_publishes_root hPub
-    -- Step 1: Peel `commit_hashed_artifact.i39615072.L046_0.eq_body`
-    rw [Twin.Body.Kernel.parse.artifact.Input.commit_hashed_artifact.i39615072.LeapRefinement.Host.Twin.Bodies.L046_0.eq_body] at hrun
+    -- Step 1: Peel `commit_hashed_artifact.i39615072.L048_0.eq_body`
+    rw [Twin.Body.Kernel.parse.artifact.Input.commit_hashed_artifact.i39615072.LeapRefinement.Host.Twin.Bodies.L048_0.eq_body] at hrun
     obtain ⟨rOwn, hOwn, hrun⟩ := BodyRun.lift_bind hrun
     cases rOwn with
     | Err errOwn =>

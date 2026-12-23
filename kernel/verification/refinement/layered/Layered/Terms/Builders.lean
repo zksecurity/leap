@@ -47,6 +47,7 @@ theorem found_raw {sc : scope_backend.Storage} {n : expr_ast.Node} {i : U32}
     obtain ⟨rx, rfl, hx⟩ := hr; obtain ⟨rfl, rfl, rfl⟩ := hs; exact .proj hcell hx
   case Nat.Nat => subst hr; rw [← hs]; exact .natLit hcell
   case Str.Str => subst hr; subst hs; exact .strLit hcell
+  case ByteArray.ByteArray => subst hr; subst hs; exact .byteArrayLit hcell
 
 /-- `Terms::node` over decoded children: the new handle decodes to the expected raw term. -/
 theorem node_raw {t t' : term.Terms} {n : expr_ast.Node} {i : U32} {r : RawTerm}

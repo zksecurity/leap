@@ -23,6 +23,7 @@ structure WorldExtends (W W' : World) : Prop where
   decl : ∀ n d, W.decl n = some d → W'.decl n = some d
   known : W'.known = W.known
   natOp : ∀ n op, W.natOp n = some op → W'.natOp n = some op
+  byteOp : ∀ n op, W.byteOp n = some op → W'.byteOp n = some op
   authorized : ∀ n, W.authorized n → W'.authorized n
 
 namespace WorldExtends
@@ -30,12 +31,13 @@ namespace WorldExtends
 variable {W W' W'' : World}
 
 theorem refl (W : World) : WorldExtends W W :=
-  ⟨fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, rfl, fun _ _ h => h, fun _ h => h⟩
+  ⟨fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, rfl, fun _ _ h => h, fun _ _ h => h, fun _ h => h⟩
 
 theorem trans (h₁ : WorldExtends W W') (h₂ : WorldExtends W' W'') : WorldExtends W W'' :=
   ⟨fun e n h => h₂.node e n (h₁.node e n h), fun l u h => h₂.srcLevel l u (h₁.srcLevel l u h),
     fun l u h => h₂.level l u (h₁.level l u h), fun n d h => h₂.decl n d (h₁.decl n d h),
     h₂.known.trans h₁.known, fun n op h => h₂.natOp n op (h₁.natOp n op h),
+    fun n op h => h₂.byteOp n op (h₁.byteOp n op h),
     fun n h => h₂.authorized n (h₁.authorized n h)⟩
 
 /-- A non-opaque class names a declared row, which the extension keeps. -/
@@ -113,6 +115,16 @@ theorem SchemaTypeOne.mono_world (hX : WorldExtends W W') {d : DeclInfo} (h : W.
   obtain ⟨hp, l, hn, hl⟩ := h
   exact ⟨hp, l, hX.node _ _ hn, hX.level _ _ hl⟩
 
+theorem SchemaHead.mono_world (hX : WorldExtends W W') {e n : Std.U32} (h : W.SchemaHead e n) :
+    W'.SchemaHead e n := by
+  obtain ⟨us, hn, ha⟩ := h
+  exact ⟨us, hX.node _ _ hn, World.args_mono hX ha⟩
+
+theorem SchemaApplied.mono_world (hX : WorldExtends W W') {e n arg : Std.U32} (h : W.SchemaApplied e n arg) :
+    W'.SchemaApplied e n arg := by
+  obtain ⟨f, a, us, h1, h2, h3, h4⟩ := h
+  exact ⟨f, a, us, hX.node _ _ h1, hX.node _ _ h2, World.args_mono hX h3, h4.mono_world hX⟩
+
 theorem SchemaDomain.mono_world (hX : WorldExtends W W') {e u : Std.U32} (h : W.SchemaDomain e u) :
     W'.SchemaDomain e u := by
   obtain ⟨l, hn, hl⟩ := h
@@ -123,37 +135,67 @@ theorem SchemaListType.mono_world (hX : WorldExtends W W') {c e u : Std.U32} {i 
   obtain ⟨f, a, us, l, bi, h1, h2, h3, h4, h5, h6⟩ := h
   exact ⟨f, a, us, l, bi, hX.node _ _ h1, hX.node _ _ h2, World.args_mono hX h3, h4, hX.node _ _ h5, h6⟩
 
+theorem SchemaStructure.mono_world (hX : WorldExtends W W') {indName : Std.U32} {d : DeclInfo}
+    {fields : Nat} {ctorName : Std.U32} {dCtor : DeclInfo}
+    (h : W.SchemaStructure indName d fields ctorName dCtor) :
+    W'.SchemaStructure indName d fields ctorName dCtor := by
+  obtain ⟨h1, h2, h3, h4, h5⟩ := h
+  exact ⟨h1, hX.decl _ _ h2, h3, h4, h5⟩
+
+theorem ByteArrayTypeSchema.mono_world (hX : WorldExtends W W') (h : W.ByteArrayTypeSchema) :
+    W'.ByteArrayTypeSchema := by
+  obtain ⟨nNat, nZero, nSucc, nList, nNil, nCons, nByte, nU8OfNat, nArray, nArrayMk, nBytes, nBaMk,
+    dNat, dZero, dSucc, dList, dNil, dCons, dByte, dU8OfNat, dArray, dArrayMk, dBytes, dBaMk,
+    k1, d1, s1, k2, d2, s2, k3, d3, s3, k4, d4, s4, k5, d5, s5, k6, d6, s6,
+    k7, d7, s7, k8, d8, s8, k9, d9, s9, k10, d10, s10, k11, d11, s11, k12, hst,
+    c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12⟩ := h
+  rw [← hX.known] at k1 k2 k3 k4 k5 k6 k7 k8 k9 k10 k11 k12
+  obtain ⟨p2, h2⟩ := c2
+  obtain ⟨p3, a3, b3, h31, h32, h33⟩ := c3
+  obtain ⟨p5, a5, b5, h51, h52, h53⟩ := c5
+  obtain ⟨a7, b7, h71, h72, h73⟩ := c7
+  obtain ⟨u8, p8, a8, b8, h81, h82, h83⟩ := c8
+  obtain ⟨u9, p9, a91, b91, a92, b92, h91, h92, h93, h94, h95⟩ := c9
+  obtain ⟨u10, p10, a10, b10, h101, h102, h103⟩ := c10
+  obtain ⟨u11, p11, a11, b11, h111, h112, h113⟩ := c11
+  obtain ⟨u12, p12, a121, b121, a122, b122, a123, b123, h121, h122, h123, h124, h125, h126, h127⟩ := c12
+  exact ⟨nNat, nZero, nSucc, nList, nNil, nCons, nByte, nU8OfNat, nArray, nArrayMk, nBytes, nBaMk,
+    dNat, dZero, dSucc, dList, dNil, dCons, dByte, dU8OfNat, dArray, dArrayMk, dBytes, dBaMk,
+    k1, hX.decl _ _ d1, s1, k2, hX.decl _ _ d2, s2, k3, hX.decl _ _ d3, s3,
+    k4, hX.decl _ _ d4, s4, k5, hX.decl _ _ d5, s5, k6, hX.decl _ _ d6, s6,
+    k7, hX.decl _ _ d7, s7, k8, hX.decl _ _ d8, s8, k9, hX.decl _ _ d9, s9,
+    k10, hX.decl _ _ d10, s10, k11, hX.decl _ _ d11, s11, k12, hst.mono_world hX,
+    c1.mono_world hX,
+    ⟨p2, h2.mono_world hX⟩,
+    ⟨p3, a3, b3, hX.node _ _ h31, h32.mono_world hX, h33.mono_world hX⟩,
+    c4.mono_world hX,
+    ⟨p5, a5, b5, hX.node _ _ h51, h52.mono_world hX, h53.mono_world hX⟩,
+    c6.mono_world hX,
+    ⟨a7, b7, hX.node _ _ h71, h72.mono_world hX, h73.mono_world hX⟩,
+    ⟨u8, p8, a8, b8, hX.node _ _ h81, h82.mono_world hX, h83.mono_world hX⟩,
+    ⟨u9, p9, a91, b91, a92, b92, hX.node _ _ h91, h92.mono_world hX, hX.node _ _ h93, h94.mono_world hX, h95.mono_world hX⟩,
+    ⟨u10, p10, a10, b10, hX.node _ _ h101, h102.mono_world hX, h103.mono_world hX⟩,
+    ⟨u11, p11, a11, b11, hX.node _ _ h111, h112.mono_world hX, h113.mono_world hX⟩,
+    ⟨u12, p12, a121, b121, a122, b122, a123, b123, hX.node _ _ h121, h122.mono_world hX,
+      hX.node _ _ h123, hX.node _ _ h124, hX.node _ _ h125, h126.mono_world hX, h127.mono_world hX⟩⟩
+
 theorem StringTypeSchema.mono_world (hX : WorldExtends W W') {e : Std.U32} (h : W.StringTypeSchema e) :
     W'.StringTypeSchema e := by
-  obtain ⟨⟨s, hs⟩, nStr, nOfList, nChar, nOfNat, nList, nNil, nCons, nNat, nZero, nSucc,
-    dStr, dOfList, dChar, dOfNat, dList, dNil, dCons, dNat, dZero, dSucc,
-    k1, d1, s1, k2, d2, s2, k3, d3, s3, k4, d4, s4, k5, d5, s5, k6, d6, s6, k7, d7, s7,
-    k8, d8, s8, k9, d9, s9, k10, d10, s10, c1, c2, c3, c4, c5, c6, c7⟩ := h
-  obtain ⟨p2, a, b, f, ch, usList, usCh, usStr, e1, e2, e3, e4, e5, e6, e7, e8⟩ := c2
-  obtain ⟨p4, a', b', usNat, usCh', f1, f2, f3, f4, f5⟩ := c4
-  obtain ⟨u, p5, a5, b5, g1, g2, g3⟩ := c5
-  obtain ⟨u6, p6, a6, b6, g4, g5, g6⟩ := c6
-  obtain ⟨u7, p7, a71, b71, a72, b72, a73, b73, g7, g8, g9, g10, g11, g12, g13⟩ := c7
-  rw [← hX.known] at k1 k2 k3 k4 k5 k6 k7 k8 k9 k10
-  exact ⟨⟨s, hX.node _ _ hs⟩, nStr, nOfList, nChar, nOfNat, nList, nNil, nCons, nNat, nZero, nSucc,
-    dStr, dOfList, dChar, dOfNat, dList, dNil, dCons, dNat, dZero, dSucc,
-    k1, hX.decl _ _ d1, s1, k2, hX.decl _ _ d2, s2, k3, hX.decl _ _ d3, s3, k4, hX.decl _ _ d4, s4,
-    k5, hX.decl _ _ d5, s5, k6, hX.decl _ _ d6, s6, k7, hX.decl _ _ d7, s7, k8, hX.decl _ _ d8, s8,
-    k9, hX.decl _ _ d9, s9, k10, hX.decl _ _ d10, s10, c1.mono_world hX,
-    ⟨p2, a, b, f, ch, usList, usCh, usStr, hX.node _ _ e1, hX.node _ _ e2, hX.node _ _ e3,
-      World.args_mono hX e4, hX.node _ _ e5, World.args_mono hX e6, hX.node _ _ e7, World.args_mono hX e8⟩,
-    c3.mono_world hX,
-    ⟨p4, a', b', usNat, usCh', hX.node _ _ f1, hX.node _ _ f2, World.args_mono hX f3, hX.node _ _ f4,
-      World.args_mono hX f5⟩,
-    ⟨u, p5, a5, b5, hX.node _ _ g1, g2.mono_world hX, g3.mono_world hX⟩,
-    ⟨u6, p6, a6, b6, hX.node _ _ g4, g5.mono_world hX, g6.mono_world hX⟩,
-    ⟨u7, p7, a71, b71, a72, b72, a73, b73, hX.node _ _ g7, g8.mono_world hX, hX.node _ _ g9,
-      hX.node _ _ g10, hX.node _ _ g11, g12.mono_world hX, g13.mono_world hX⟩⟩
-
-theorem StringWrapper.mono_world (hX : WorldExtends W W') {ol : Std.U32} (h : W.StringWrapper ol) :
-    W'.StringWrapper ol := by
-  obtain ⟨hk, d, value, hints, dom, body, hd, hkind, hs, hn⟩ := h
-  exact ⟨by rw [hX.known]; exact hk, d, value, hints, dom, body, hX.decl _ _ hd, hkind, hs, hX.node _ _ hn⟩
+  obtain ⟨⟨s, hs⟩, hba, nStr, nCtor, nOfList, nChar, nOfNat, nList, nNat, nBytes,
+    dStr, dCtor, dOfList, dChar, dOfNat,
+    k1, d1, s1, hst, k2, d2, s2, k3, d3, s3, k4, d4, s4, k5, k6, k7,
+    c1, c2, ⟨f, r, sec, res, hc1, hc2, hc3, hc4⟩,
+    ⟨p4, a4, b4, h41, h42, h43⟩, ⟨p5, a5, b5, h51, h52, h53⟩⟩ := h
+  rw [← hX.known] at k1 k2 k3 k4 k5 k6 k7
+  exact ⟨⟨s, hX.node _ _ hs⟩, hba.mono_world hX,
+    nStr, nCtor, nOfList, nChar, nOfNat, nList, nNat, nBytes,
+    dStr, dCtor, dOfList, dChar, dOfNat,
+    k1, hX.decl _ _ d1, s1, hst.mono_world hX, k2, hX.decl _ _ d2, s2,
+    k3, hX.decl _ _ d3, s3, k4, hX.decl _ _ d4, s4, k5, k6, k7,
+    c1.mono_world hX, c2.mono_world hX,
+    ⟨f, r, sec, res, hX.node _ _ hc1, hX.node _ _ hc2, hc3.mono_world hX, hc4.mono_world hX⟩,
+    ⟨p4, a4, b4, hX.node _ _ h41, h42.mono_world hX, h43.mono_world hX⟩,
+    ⟨p5, a5, b5, hX.node _ _ h51, h52.mono_world hX, h53.mono_world hX⟩⟩
 
 end World
 
@@ -166,6 +208,7 @@ theorem Avoids.mono_world (hX : WorldExtends W W') {e : Std.U32} {i : Nat} (h : 
   | const h1 => exact .const (hX.node _ _ h1)
   | nat h1 => exact .nat (hX.node _ _ h1)
   | str h1 => exact .str (hX.node _ _ h1)
+  | byteArray h1 => exact .byteArray (hX.node _ _ h1)
   | app h1 _ _ ihf iha => exact .app (hX.node _ _ h1) ihf iha
   | lam h1 _ _ ihd ihb => exact .lam (hX.node _ _ h1) ihd ihb
   | pi h1 _ _ ihd ihb => exact .pi (hX.node _ _ h1) ihd ihb
@@ -215,18 +258,13 @@ theorem SameHead.mono_world (hX : WorldExtends W W') {a b : CHead} (h : SameHead
 
 theorem NonrecStructure.mono_world (hX : WorldExtends W W') {n : Std.U32} (h : NonrecStructure W n) :
     NonrecStructure W' n := by
-  obtain ⟨d, params, ctors, refl, nst, all, res, idx, h1, h2, h3⟩ := h
-  exact ⟨d, params, ctors, refl, nst, all, res, idx, hX.decl _ _ h1, h2, h3⟩
+  obtain ⟨d, params, ni, ctors, rec, nst, all, res, idx, isImp, isK, hasProj, hasLarge, h1, h2⟩ := h
+  exact ⟨d, params, ni, ctors, rec, nst, all, res, idx, isImp, isK, hasProj, hasLarge, hX.decl _ _ h1, h2⟩
 
 theorem NeverZeroOwner.mono_world (hX : WorldExtends W W') {n : Std.U32} (h : NeverZeroOwner W n) :
     NeverZeroOwner W' n := by
-  obtain ⟨d, np, ni, ctors, rec, refl, nst, all, res, idx, u, h1, h2, h3, h4⟩ := h
-  exact ⟨d, np, ni, ctors, rec, refl, nst, all, res, idx, u, hX.decl _ _ h1, h2, hX.level _ _ h3, h4⟩
-
-theorem ProjectionOwnerSort.mono_world (hX : WorldExtends W W') {n : Std.U32} {b : Bool}
-    (h : ProjectionOwnerSort W n b) : ProjectionOwnerSort W' n b := by
-  obtain ⟨d, np, ni, ctors, rec, refl, nst, all, res, idx, u, h1, h2, h3, h4⟩ := h
-  exact ⟨d, np, ni, ctors, rec, refl, nst, all, res, idx, u, hX.decl _ _ h1, h2, hX.level _ _ h3, h4⟩
+  obtain ⟨d, np, ni, ctors, rec, nst, all, res, idx, isImp, isK, hasProj, hasEta, hasLarge, u, h1, h2, h3, h4⟩ := h
+  exact ⟨d, np, ni, ctors, rec, nst, all, res, idx, isImp, isK, hasProj, hasEta, hasLarge, u, hX.decl _ _ h1, h2, hX.level _ _ h3, h4⟩
 
 theorem NatCtor.mono_world (hX : WorldExtends W W') {k : Nat} {c : CVal} (h : NatCtor W k c) :
     NatCtor W' k c := by
@@ -276,12 +314,14 @@ theorem TagRel.mono {fits fits' : Std.U32 → nbe.Class → Prop} (hf : ∀ n c,
   | sort => exact .sort
   | nat => exact .nat
   | str => exact .str
+  | byteArray => exact .byteArray
   | unused => exact .unused
   | rigid _ ih => exact .rigid ih
   | loc _ ih => exact .loc ih
   | const h1 h2 => exact .const (hf _ _ h1) (hf _ _ h2)
   | proj _ ih => exact .proj ih
   | stuck _ ih => exact .stuck ih
+  | letVal _ _ ihv iht => exact .letVal ihv iht
   | nil => exact .nil
   | cons _ _ ih1 ih2 => exact .cons ih1 ih2
   | env _ ih => exact .env ih
@@ -302,7 +342,7 @@ elab "wm " hX:term:max h:term:max : tactic => withMainContext do
   let ty ← instantiateMVars (← inferType (← elabTerm h none))
   let mentions (e : Expr) : Bool := (e.find? (· == W)).isSome
   let field (e : Expr) : Option Name := e.getAppFn.constName?.filter fun c =>
-    c ∈ [``World.node, ``World.srcLevel, ``World.level, ``World.decl, ``World.natOp, ``World.args] &&
+    c ∈ [``World.node, ``World.srcLevel, ``World.level, ``World.decl, ``World.natOp, ``World.byteOp, ``World.args] &&
       e.getAppNumArgs ≥ 1 && e.getArg! 0 == W
   let head := ty.getAppFn.constName?
   let known := ty.find? fun e => e.isAppOfArity ``World.known 1 && e.getArg! 0 == W
@@ -314,6 +354,7 @@ elab "wm " hX:term:max h:term:max : tactic => withMainContext do
       | ``World.level => `(tactic| exact WorldExtends.level $hX _ _ $h)
       | ``World.decl => `(tactic| exact WorldExtends.decl $hX _ _ $h)
       | ``World.natOp => `(tactic| exact WorldExtends.natOp $hX _ _ $h)
+      | ``World.byteOp => `(tactic| exact WorldExtends.byteOp $hX _ _ $h)
       | _ => `(tactic| exact World.args_mono $hX $h)
     else if head == some ``World.authorized then `(tactic| exact WorldExtends.authorized $hX _ $h)
     else if head == some ``TagRel then `(tactic| exact TagRel.mono_world $hX $h)
@@ -334,6 +375,7 @@ theorem Derives.mono_world {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ f
   | const h1 h2 h3 h4 => intro _ hX; exact .const (by wm hX h1) (by wm hX h2) (by wm hX h3) (by wm hX h4)
   | nat h1 => intro _ hX; exact .nat (by wm hX h1)
   | str h1 => intro _ hX; exact .str (by wm hX h1)
+  | byteArray h1 => intro _ hX; exact .byteArray (by wm hX h1)
   | lam h1 h2 h3 => intro _ hX; exact .lam (by wm hX h1) (by wm hX h2) (by wm hX h3)
   | pi h1 h2 h3 => intro _ hX; exact .pi (by wm hX h1) (by wm hX h2) (by wm hX h3)
   | app h1 _ _ _ ih1 ih2 ih3 => intro _ hX; exact .app (by wm hX h1) (ih1 hX) (ih2 hX) (ih3 hX)
@@ -347,12 +389,19 @@ theorem Derives.mono_world {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ f
   | ctorProjNever h1 h2 h3 h4 h5 => intro _ hX; exact .ctorProjNever (by wm hX h1) (by wm hX h2) (by wm hX h3) (by wm hX h4) (by wm hX h5)
   | ctorProjChecked h1 h2 h3 h4 _ _ ih1 ih2 => intro _ hX; exact .ctorProjChecked (by wm hX h1) (by wm hX h2) (by wm hX h3) (by wm hX h4) (ih1 hX) (ih2 hX)
   | neutralProj h1 => intro _ hX; exact .neutralProj (by wm hX h1)
-  | strProj _ _ _ ih1 ih2 ih3 => intro _ hX; exact .strProj (ih1 hX) (ih2 hX) (ih3 hX)
-  | strNil h1 h2 h3 h4 h5 h6 h7 _ _ ih1 ih2 =>
-    intro _ hX; exact .strNil (by wm hX h1) (by wm hX h2) (by wm hX h3) (by wm hX h4) (by wm hX h5) (by wm hX h6) (by wm hX h7) (ih1 hX) (fun hc => ih2 hc hX)
-  | strCons _ h2 h3 h4 h5 h6 h7 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 =>
-    intro _ hX; exact .strCons (ih1 hX) (by wm hX h2) (by wm hX h3) (by wm hX h4) (by wm hX h5) (by wm hX h6) (by wm hX h7) (ih2 hX) (ih3 hX) (ih4 hX) (ih5 hX) (fun hc => ih6 hc hX)
-  | strCtor h1 _ h3 h4 _ ih1 ih2 => intro _ hX; exact .strCtor (by wm hX h1) (ih1 hX) (by wm hX h3) (by wm hX h4) (ih2 hX)
+  | strProjBytes h1 h2 h3 h4 h5 =>
+    intro _ hX; exact .strProjBytes (by wm hX h1) (by wm hX h2) (by wm hX h3) (by wm hX h4) (by wm hX h5)
+  | byteArrayProj h1 _ _ ih1 ih2 => intro _ hX; exact .byteArrayProj (by wm hX h1) (ih1 hX) (ih2 hX)
+  | byteListNil h1 h2 h3 h4 _ ih =>
+    intro _ hX; exact .byteListNil (by wm hX h1) (by wm hX h2) (by wm hX h3) (by wm hX h4) (ih hX)
+  | byteListCons _ h2 h3 h4 h5 h6 h7 _ _ _ _ ih1 ih2 ih3 ih4 ih5 =>
+    intro _ hX; exact .byteListCons (ih1 hX) (by wm hX h2) (by wm hX h3) (by wm hX h4)
+      (by wm hX h5) (by wm hX h6) (by wm hX h7) (ih2 hX) (ih3 hX) (ih4 hX) (ih5 hX)
+  | byteArrayData h1 h2 h3 h4 h5 _ _ ih1 ih2 =>
+    intro _ hX; exact .byteArrayData (by wm hX h1) (by wm hX h2) (by wm hX h3) (by wm hX h4) (by wm hX h5)
+      (ih1 hX) (ih2 hX)
+  | byteArrayTypeIO h1 h2 h3 => intro _ hX; exact .byteArrayTypeIO (by wm hX h1) (by wm hX h2) (by wm hX h3)
+  | byteArrayTypeFull h1 h2 h3 => intro _ hX; exact .byteArrayTypeFull (by wm hX h1) (by wm hX h2) (by wm hX h3)
   | stringIO h1 h2 h3 => intro _ hX; exact .stringIO (by wm hX h1) (by wm hX h2) (by wm hX h3)
   | stringFullSchema h1 h2 h3 => intro _ hX; exact .stringFullSchema (by wm hX h1) (by wm hX h2) (by wm hX h3)
   | asNatLit _ ih => intro _ hX; exact .asNatLit (ih hX)
@@ -361,10 +410,13 @@ theorem Derives.mono_world {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ f
   | whnfRefl => intro _ hX; exact .whnfRefl
   | whnfStep _ _ ih1 ih2 => intro _ hX; exact .whnfStep (ih1 hX) (ih2 hX)
   | stepLocal _ _ h3 ih1 ih2 => intro _ hX; exact .stepLocal (ih1 hX) (ih2 hX) (by wm hX h3)
+  | stepLet _ ih => intro _ hX; exact .stepLet (ih hX)
   | stepProj _ _ _ ih1 ih2 ih3 => intro _ hX; exact .stepProj (ih1 hX) (ih2 hX) (ih3 hX)
   | stepSucc h1 h2 h3 h4 h5 _ ih =>
     intro _ hX; exact .stepSucc (by wm hX h1) (by wm hX h2) (by wm hX h3) (by wm hX h4) (by wm hX h5) (ih hX)
   | stepNative h1 h2 h3 _ _ h6 ih1 ih2 => intro _ hX; exact .stepNative (by wm hX h1) (by wm hX h2) (by wm hX h3) (ih1 hX) (ih2 hX) (by wm hX h6)
+  | stepByteSize h1 h2 h3 _ ih => intro _ hX; exact .stepByteSize (by wm hX h1) (by wm hX h2) (by wm hX h3) (ih hX)
+  | stepByteGet h1 h2 h3 _ _ ih1 ih2 => intro _ hX; exact .stepByteGet (by wm hX h1) (by wm hX h2) (by wm hX h3) (ih1 hX) (ih2 hX)
   | stepDelta h1 h2 h3 h4 h5 _ _ ih1 ih2 => intro _ hX; exact .stepDelta (by wm hX h1) (by wm hX h2) (by wm hX h3) (by wm hX h4) (by wm hX h5) (ih1 hX) (ih2 hX)
   | stepIota h1 h2 h3 h4 _ _ _ _ h9 h10 h11 h12 h13 _ h15 _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 =>
     intro _ hX; exact .stepIota (by wm hX h1) (by wm hX h2) (by wm hX h3) (by wm hX h4) (ih1 hX) (ih2 hX) (ih3 hX) (ih4 hX) (by wm hX h9) (by wm hX h10) (by wm hX h11) (by wm hX h12) (by wm hX h13) (ih5 hX) (by wm hX h15) (ih6 hX) (ih7 hX)
@@ -376,7 +428,6 @@ theorem Derives.mono_world {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ f
   | etaExpand h1 _ ih => intro _ hX; exact .etaExpand (by wm hX h1) (ih hX)
   | litSame => intro _ hX; exact .litSame
   | litNat h1 => intro _ hX; exact .litNat (by wm hX h1)
-  | litStr _ _ ih1 ih2 => intro _ hX; exact .litStr (ih1 hX) (ih2 hX)
   | checkK => intro _ hX; exact .checkK
   | checkPositive _ _ _ h4 h5 h6 h7 _ h9 _ ih1 ih2 ih3 ih4 ih5 =>
     intro _ hX; exact .checkPositive (ih1 hX) (ih2 hX) (ih3 hX) (by wm hX h4) (by wm hX h5) (by wm hX h6) (by wm hX h7) (ih4 hX) (by wm hX h9) (ih5 hX)
@@ -386,16 +437,10 @@ theorem Derives.mono_world {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ f
   | quotFamily _ _ _ ih1 ih2 ih3 => intro _ hX; exact .quotFamily (ih1 hX) (ih2 hX) (ih3 hX)
   | kCtor _ _ h3 h4 h5 h6 h7 h8 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 =>
     intro _ hX; exact .kCtor (ih1 hX) (ih2 hX) (by wm hX h3) (by wm hX h4) (by wm hX h5) (by wm hX h6) (by wm hX h7) (by wm hX h8) (ih3 hX) (ih4 hX) (fun hd => ih5 hd hX) (fun hd => ih6 hd hX)
-  | structEta h1 h2 _ _ _ h6 h7 h8 h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 =>
-    intro _ hX; exact .structEta (by wm hX h1) (by wm hX h2) (ih1 hX) (ih2 hX) (ih3 hX) (by wm hX h6) (by wm hX h7) (h8.imp id (fun ⟨lv, hl, hp⟩ => ⟨lv, hX.level _ _ hl, hp⟩)) (by wm hX h9) (by wm hX h10) (by wm hX h11) (by wm hX h12) (by wm hX h13) (ih4 hX) (ih5 hX)
-  | etaNotProp _ ih => intro _ hX; exact .etaNotProp (ih hX)
-  | etaProofOnly _ _ ih1 ih2 => intro _ hX; exact .etaProofOnly (ih1 hX) (ih2 hX)
+  | structEta h1 h2 _ _ h5 h6 h7 h8 h9 h10 h11 _ _ ih1 ih2 ih3 ih4 =>
+    intro _ hX; exact .structEta (by wm hX h1) (by wm hX h2) (ih1 hX) (ih2 hX) (by wm hX h5) (by wm hX h6) (by wm hX h7) (by wm hX h8) (by wm hX h9) (by wm hX h10) (by wm hX h11) (ih3 hX) (ih4 hX)
   | etaFieldsDone => intro _ hX; exact .etaFieldsDone
   | etaFieldsNext h1 _ _ _ ih1 ih2 ih3 => intro _ hX; exact .etaFieldsNext (by wm hX h1) (ih1 hX) (ih2 hX) (ih3 hX)
-  | proofOnly h1 h2 h3 h4 _ _ _ ih1 ih2 ih3 => intro _ hX; exact .proofOnly (by wm hX h1) (by wm hX h2) (by wm hX h3) (by wm hX h4) (ih1 hX) (ih2 hX) (ih3 hX)
-  | fieldsEnd _ h2 ih => intro _ hX; exact .fieldsEnd (ih hX) h2
-  | fieldsStep _ h2 _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
-    intro _ hX; exact .fieldsStep (ih1 hX) (by wm hX h2) (ih2 hX) (ih3 hX) (by wm hX h5) (by wm hX h6) (ih4 hX) (ih5 hX)
   | instManyNil => intro _ hX; exact .instManyNil
   | instManyCons _ h2 _ _ ih1 ih2 ih3 => intro _ hX; exact .instManyCons (ih1 hX) (by wm hX h2) (ih2 hX) (ih3 hX)
   | majorPremise _ _ _ h4 _ ih1 ih2 ih3 ih4 => intro _ hX; exact .majorPremise (ih1 hX) (ih2 hX) (ih3 hX) (by wm hX h4) (ih4 hX)
@@ -429,18 +474,16 @@ theorem Derives.mono_world {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ f
     intro _ hX; exact .convNatPred (by wm hX h1) (by wm hX h2) (fun hd => ih1 hd hX) (fun hd => ih2 hd hX)
   | convProof h1 h2 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 =>
     intro _ hX; exact .convProof (by wm hX h1) (by wm hX h2) (ih1 hX) (ih2 hX) (ih3 hX) (fun hd => ih4 hd hX) (fun hd => ih5 hd hX)
-  | convEta _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14 =>
+  | convEta _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 =>
     intro _ hX; exact .convEta (ih1 hX) (ih2 hX) (by wm hX h3) (ih3 hX) (ih4 hX) (fun hd => ih5 hd hX) (fun hd => ih6 hd hX)
-      (by wm hX h8) (by wm hX h9) (by wm hX h10) (by wm hX h11) (by wm hX h12) (ih7 hX) (ih8 hX) (ih9 hX) (ih10 hX)
-      (fun hd => ih11 hd hX) (fun hd => ih12 hd hX) (fun hd => ih13 hd hX) (fun hd => ih14 hd hX)
-  | convEtaR _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14 =>
+      (by wm hX h8) (by wm hX h9) (by wm hX h10) (by wm hX h11) (by wm hX h12) (ih7 hX) (ih8 hX)
+      (fun hd => ih9 hd hX) (fun hd => ih10 hd hX)
+  | convEtaR _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 =>
     intro _ hX; exact .convEtaR (ih1 hX) (ih2 hX) (by wm hX h3) (ih3 hX) (ih4 hX) (fun hd => ih5 hd hX) (fun hd => ih6 hd hX)
-      (by wm hX h8) (by wm hX h9) (by wm hX h10) (by wm hX h11) (by wm hX h12) (ih7 hX) (ih8 hX) (ih9 hX) (ih10 hX)
-      (fun hd => ih11 hd hX) (fun hd => ih12 hd hX) (fun hd => ih13 hd hX) (fun hd => ih14 hd hX)
+      (by wm hX h8) (by wm hX h9) (by wm hX h10) (by wm hX h11) (by wm hX h12) (ih7 hX) (ih8 hX)
+      (fun hd => ih9 hd hX) (fun hd => ih10 hd hX)
   | convNatL h1 _ ih => intro _ hX; exact .convNatL (by wm hX h1) (ih hX)
   | convNatR h1 _ ih => intro _ hX; exact .convNatR (by wm hX h1) (ih hX)
-  | convStrL _ _ _ ih1 ih2 ih3 => intro _ hX; exact .convStrL (ih1 hX) (ih2 hX) (ih3 hX)
-  | convStrR _ _ _ ih1 ih2 ih3 => intro _ hX; exact .convStrR (ih1 hX) (ih2 hX) (ih3 hX)
   | convStructEta _ ih => intro _ hX; exact .convStructEta (ih hX)
   | convStructEtaR _ ih => intro _ hX; exact .convStructEtaR (ih hX)
   | convUnit h1 h2 _ _ h5 h6 h7 h8 h9 h10 h11 _ _ _ ih1 ih2 ih3 ih4 ih5 =>
@@ -492,12 +535,14 @@ theorem Derives.mono_world {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ f
   | headConst h1 h2 h3 _ ih => intro _ hX; exact .headConst (by wm hX h1) (by wm hX h2) (by wm hX h3) (ih hX)
   | headProj _ _ ih1 ih2 => intro _ hX; exact .headProj (ih1 hX) (ih2 hX)
   | headStuck _ ih => intro _ hX; exact .headStuck (ih hX)
+  | headLet => intro _ _; exact .headLet
   | inferBound h1 h2 _ ih => intro _ hX; exact .inferBound (by wm hX h1) (by wm hX h2) (ih hX)
   | inferFree h1 h2 h3 => intro _ hX; exact .inferFree (by wm hX h1) (by wm hX h2) (by wm hX h3)
   | inferSort h1 h2 h3 => intro _ hX; exact .inferSort (by wm hX h1) (by wm hX h2) (fun hg => ⟨(h3 hg).1, fun hs => ((h3 hg).2 hs).mono_world hX⟩)
   | inferConst h1 h2 h3 h4 h5 _ ih => intro _ hX; exact .inferConst (by wm hX h1) (by wm hX h2) (by wm hX h3) (by wm hX h4) (fun hg => ⟨(h5 hg).1, (h5 hg).2.1, fun hs j hj => ((h5 hg).2.2 hs j hj).mono_world hX⟩) (ih hX)
   | inferNat h1 h2 h3 => intro _ hX; exact .inferNat (by wm hX h1) (by wm hX h2) (by wm hX h3)
   | inferStr h1 _ ih => intro _ hX; exact .inferStr (by wm hX h1) (ih hX)
+  | inferByteArray h1 _ ih => intro _ hX; exact .inferByteArray (by wm hX h1) (ih hX)
   | appIOUses h1 _ _ h4 _ _ ih1 ih2 ih3 ih4 => intro _ hX; exact .appIOUses (by wm hX h1) (ih1 hX) (ih2 hX) (by wm hX h4) (ih3 hX) (ih4 hX)
   | appIOAvoids h1 _ _ h4 h5 _ ih1 ih2 ih3 => intro _ hX; exact .appIOAvoids (by wm hX h1) (ih1 hX) (ih2 hX) (by wm hX h4) (by wm hX h5) (ih3 hX)
   | appFullUses h1 _ _ h4 _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
@@ -521,6 +566,7 @@ theorem Derives.mono_world {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ f
   | vSortFull h1 => intro _ hX; exact .vSortFull (by wm hX h1)
   | vNat h1 h2 => intro _ hX; exact .vNat (by wm hX h1) (by wm hX h2)
   | vStr _ ih => intro _ hX; exact .vStr (ih hX)
+  | vByteArray _ ih => intro _ hX; exact .vByteArray (ih hX)
   | vLamIO _ ih => intro _ hX; exact .vLamIO (ih hX)
   | vLamFull _ _ _ h4 h5 _ ih1 ih2 ih3 ih4 => intro _ hX; exact .vLamFull (ih1 hX) (ih2 hX) (ih3 hX) (by wm hX h4) (by wm hX h5) (ih4 hX)
   | vPiIO h1 _ ih => intro _ hX; exact .vPiIO (by wm hX h1) (ih hX)
@@ -543,22 +589,43 @@ theorem Derives.mono_world {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ f
   | propPi _ h2 _ h4 h5 _ _ ih1 ih2 ih3 ih4 => intro _ hX; exact .propPi (ih1 hX) (by wm hX h2) (ih2 hX) (by wm hX h4) (by wm hX h5) (ih3 hX) (ih4 hX)
   | propYes _ _ _ h4 ih1 ih2 ih3 => intro _ hX; exact .propYes (ih1 hX) (ih2 hX) (ih3 hX) (by wm hX h4)
   | propNo _ _ _ h4 ih1 ih2 ih3 => intro _ hX; exact .propNo (ih1 hX) (ih2 hX) (ih3 hX) (by wm hX h4)
-  | propGuardSkip => intro _ hX; exact .propGuardSkip
-  | propGuardCheck _ ih => intro _ hX; exact .propGuardCheck (ih hX)
-  | projPropIO => intro _ hX; exact .projPropIO
-  | projPropDeclared h1 => intro _ hX; exact .projPropDeclared (by wm hX h1)
-  | projPropCheck h1 _ ih => intro _ hX; exact .projPropCheck (by wm hX h1) (ih hX)
-  | projType _ h2 hs h3 h4 h5 _ _ _ _ _ h11 _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
-    intro _ hX; exact .projType (ih1 hX) (by wm hX h2) hs (by wm hX h3) (by wm hX h4) (by wm hX h5) (ih2 hX) (ih3 hX) (ih4 hX) (ih5 hX) (ih6 hX) (by wm hX h11) (ih7 hX) (ih8 hX)
+  | projType _ h2 hs h3 h4 h5 _ _ _ _ h10 _ ih1 ih2 ih3 ih4 ih5 ih6 =>
+    intro _ hX; exact .projType (ih1 hX) (by wm hX h2) hs (by wm hX h3) (by wm hX h4) (by wm hX h5) (ih2 hX) (ih3 hX) (ih4 hX) (ih5 hX) (by wm hX h10) (ih6 hX)
   | projFieldsDone => intro _ hX; exact .projFieldsDone
-  | projFieldsUses h1 _ h3 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 =>
-    intro _ hX; exact .projFieldsUses (by wm hX h1) (ih1 hX) (by wm hX h3) (fun hp => ih2 hp hX) (fun hp => ih3 hp hX) (ih4 hX) (ih5 hX) (ih6 hX)
+  | projFieldsUses h1 _ h3 _ _ _ ih1 ih2 ih3 ih4 =>
+    intro _ hX; exact .projFieldsUses (by wm hX h1) (ih1 hX) (by wm hX h3) (ih2 hX) (ih3 hX) (ih4 hX)
   | projFieldsAvoids h1 _ h3 h4 _ _ ih1 ih2 ih3 => intro _ hX; exact .projFieldsAvoids (by wm hX h1) (ih1 hX) (by wm hX h3) (by wm hX h4) (ih2 hX) (ih3 hX)
   | checkValueBase _ _ _ _ ih1 ih2 ih3 ih4 =>
     intro _ hX; exact .checkValueBase (ih1 hX) (ih2 hX) (fun hd => ih3 hd hX) (fun hd => ih4 hd hX)
   | checkValueLamSame h1 h2 _ h4 h5 _ ih1 ih2 => intro _ hX; exact .checkValueLamSame (by wm hX h1) (by wm hX h2) (ih1 hX) (by wm hX h4) (by wm hX h5) (ih2 hX)
   | checkValueLamDiff h1 h2 h3 _ _ _ _ _ _ h10 h11 _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 =>
     intro _ hX; exact .checkValueLamDiff (by wm hX h1) (by wm hX h2) (by wm hX h3) (ih1 hX) (ih2 hX) (ih3 hX) (ih4 hX) (fun hd => ih5 hd hX) (fun hd => ih6 hd hX) (by wm hX h10) (by wm hX h11) (ih7 hX)
+  | unitLikePi _ h2 _ h4 h5 _ _ ih1 ih2 ih3 ih4 =>
+    intro _ hX; exact .unitLikePi (ih1 hX) (by wm hX h2) (ih2 hX) (by wm hX h4) (by wm hX h5) (ih3 hX) (ih4 hX)
+  | unitLikeStruct _ h2 h3 _ _ _ ih1 ih2 ih3 ih4 =>
+    intro W' hX
+    exact .unitLikeStruct (ih1 hX) (by
+      rcases h2 with ⟨hnr, d, np, ni, ctors, rec, nst, all, res, idx, imp, k, proj, large, hd, hk, hnp, hct⟩
+      exact ⟨by wm hX hnr, d, np, ni, ctors, rec, nst, all, res, idx, imp, k, proj, large, hX.decl _ _ hd, hk, hnp, hct⟩)
+      h3 (ih2 hX) (ih3 hX) (ih4 hX)
+  | unitFieldsEnd _ h2 ih1 =>
+    intro _ hX; exact .unitFieldsEnd (ih1 hX) (h2.mono_world hX)
+  | unitFieldsProp _ h2 _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
+    intro _ hX; exact .unitFieldsProp (ih1 hX) (by wm hX h2) (ih2 hX) (ih3 hX) (by wm hX h5) (by wm hX h6) (ih4 hX) (ih5 hX)
+  | unitFieldsUnit _ h2 _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
+    intro _ hX; exact .unitFieldsUnit (ih1 hX) (by wm hX h2) (ih2 hX) (ih3 hX) (by wm hX h5) (by wm hX h6) (ih4 hX) (ih5 hX)
+  | convUnitLike h1 h2 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 =>
+    intro _ hX; exact .convUnitLike h1 h2 (ih1 hX) (ih2 hX) (ih3 hX) (fun hd => ih4 hd hX) (fun hd => ih5 hd hX)
+  | partialRecBase h1 _ _ _ ih1 ih2 ih3 =>
+    intro _ hX; exact .partialRecBase h1 (ih1 hX) (fun hd => ih2 hd hX) (fun hd => ih3 hd hX)
+  | partialRecStep _ h2 _ h4 _ _ _ _ h9 h10 h11 h12 h13 h14 h15 h16 _ _ _ _ _ _ _
+      ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 =>
+    intro _ hX
+    exact .partialRecStep (ih1 hX) (by wm hX h2) (ih2 hX) (by wm hX h4) (ih3 hX) (ih4 hX)
+      (fun hd => ih5 hd hX) (fun hd => ih6 hd hX) h9 h10 h11 h12 h13 h14 h15 h16
+      (ih7 hX) (ih8 hX) (ih9 hX) (ih10 hX) (ih11 hX) (ih12 hX) (ih13 hX)
+  | convPartialRec _ _ _ _ ih1 ih2 ih3 ih4 =>
+    intro _ hX; exact .convPartialRec (ih1 hX) (ih2 hX) (fun hd => ih3 hd hX) (fun hd => ih4 hd hX)
 
 
 end Layered.Nbe

@@ -2,7 +2,10 @@ import Layered.Check.VerifierHoldsP
 import Layered.Check.VerifierFramePrim
 import LeapRefinement.Transfer.Twin.FixedInputReplay
 import LeapRefinement.Transfer.Twin.Native
+import LeapRefinement.Host.Twin.Bodies.L031_0
 import LeapRefinement.Host.Twin.Bodies.L029_0
+import LeapRefinement.Host.Twin.Bodies.L025_0
+import LeapRefinement.Host.Twin.Bodies.L025_1
 
 /-!
 # Run-level primitive frames and `vrunP` automation for `Twin.Body.Kernel.native.Verifier.*`
@@ -299,6 +302,15 @@ theorem holds {rows Δ} {v w : native.Verifier} {ctx : Slice (U32 × U32)} {ty l
     Step v w ∧ (r = some () → VS rows Δ w) :=
   verifier_holds_frameP hv ht hl hr hctx legal call
 
+theorem constant {rows Δ} {v : native.Verifier} {n i : U32} {us : Slice U32} {t : term.Terms}
+    {o : Option InputId} {q rest : Cursor pureSignature}
+    (hv : VS rows Δ v) (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
+    (call : (Twin.Body.Kernel.term.Terms.constant v.en.t n us).eval
+      (Twin.Body.Kernel.term.Terms.constant v.en.t n us).entry q = Result.ok ((i, t), rest)) :
+    Step v {v with en := {v.en with t}} ∧ VS rows Δ {v with en := {v.en with t}} ∧
+      Live {v with en := {v.en with t}} i :=
+  VF.constant hv (Leap.Host.Transfer.term.Terms.constant_src hv.store.terms.store hv.levels.mem legal call)
+
 theorem lam_node {rows Δ} {v : native.Verifier} {d b i : U32} {t : term.Terms}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (hv : VS rows Δ v) (legal : AllReplies (LegalReply pureSessionProgram.closures o) q := by assumption)
@@ -309,6 +321,50 @@ theorem lam_node {rows Δ} {v : native.Verifier} {d b i : U32} {t : term.Terms}
       Live { v with en := { v.en with t } } i :=
   VF.lam_node hv (Leap.Host.Transfer.term.Terms.node_src hv.store.terms.store hv.levels.mem
     legal call) hd hb
+
+theorem proj_node {rows Δ} {v : native.Verifier} {n k x i : U32} {t : term.Terms}
+    {o : Option InputId} {q rest : Cursor pureSignature}
+    (hv : VS rows Δ v) (legal : AllReplies (LegalReply pureSessionProgram.closures o) q := by assumption)
+    (call : (Twin.Body.Kernel.term.Terms.node v.en.t (expr_ast.Node.Proj n k x)).eval
+      (Twin.Body.Kernel.term.Terms.node v.en.t (expr_ast.Node.Proj n k x)).entry q = Result.ok ((i, t), rest))
+    (hx : Live v x := by vlive) :
+    Step v { v with en := { v.en with t } } ∧ VS rows Δ { v with en := { v.en with t } } ∧
+      Live { v with en := { v.en with t } } i :=
+  VF.proj_node hv (Leap.Host.Transfer.term.Terms.node_src hv.store.terms.store hv.levels.mem
+    legal call) hx
+
+theorem subst {rows Δ} {v : native.Verifier} {d b i : U32} {t : term.Terms}
+    {o : Option InputId} {q rest : Cursor pureSignature}
+    (hv : VS rows Δ v) (legal : AllReplies (LegalReply pureSessionProgram.closures o) q := by assumption)
+    (call : (Twin.Body.Kernel.term.Terms.subst v.en.t d b).eval
+      (Twin.Body.Kernel.term.Terms.subst v.en.t d b).entry q = Result.ok ((i, t), rest))
+    (hd : Live v d := by vlive) (hb : Live v b := by vlive) :
+    Step v { v with en := { v.en with t } } ∧ VS rows Δ { v with en := { v.en with t } } ∧
+      Live { v with en := { v.en with t } } i :=
+  VF.subst hv (Leap.Host.Transfer.term.Terms.subst_src hv.store.terms.store legal call).1 hd hb
+
+/-- The two operands that literal verification can feed to substitution come
+from a decoded node, even when the parent handle came from a row lookup. -/
+theorem view_operands {v : native.Verifier} {e : U32} {nv : scope_backend.NodeView}
+    {o : Option InputId} {q rest : Cursor pureSignature}
+    (store : StoreOK v.en.t.u.levels v.en.t.scope) (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
+    (call : (Twin.Body.Kernel.scope_backend.Storage.view_node v.en.t.scope e).eval
+      (Twin.Body.Kernel.scope_backend.Storage.view_node v.en.t.scope e).entry q = Result.ok (nv, rest)) :
+    (∀ a b, nv = .App a b → Live v b) ∧ (∀ a b, nv = .Pi a b → Live v a) := by
+  have shape := view_node_spec store.terms.store.packed store.terms.store.extra
+    (Leap.Host.Transfer.scope_backend.Storage.view_node_src
+      store.terms.store.packed store.terms.store.extra legal call)
+  constructor
+  · rintro a b rfl
+    change termCell v.en.t.scope e.val = some (.App a b) at shape
+    obtain ⟨_, read⟩ := store.terms.decodes e (termCell_some_lt store.terms.store.packed shape)
+    obtain ⟨_, _, _, _, arg⟩ := raw_inv shape read
+    exact rawTermDenotes_lt store.terms.store arg
+  · rintro a b rfl
+    change termCell v.en.t.scope e.val = some (.Pi a b) at shape
+    obtain ⟨_, read⟩ := store.terms.decodes e (termCell_some_lt store.terms.store.packed shape)
+    obtain ⟨_, _, _, dom, _⟩ := raw_inv shape read
+    exact rawTermDenotes_lt store.terms.store dom
 
 theorem fix_functional_live {rows Δ ev} {v : native.Verifier} {u : U32} {over : Bool}
     {res : Option (Option U32 × U32)} {o : Option InputId} {q rest : Cursor pureSignature}
@@ -334,6 +390,17 @@ theorem bitwise_function_live {rows Δ ev} {v : native.Verifier} {op b : U32}
 
 end VFP
 
+/-- The character loop returns the check's verdict in either exit arm. -/
+def charResult : Sum (Option Unit × native.Verifier) (Option Unit × native.Verifier) →
+    Option Unit × native.Verifier
+  | .inl p | .inr p => p
+
+/-- Exhausting the two Boolean cases succeeds. Early exit carries its own verdict. -/
+def branchResult {ι : Type} : Sum native.Verifier (Option Unit × native.Verifier × ι × (ι → ι)) →
+    Option Unit × native.Verifier
+  | .inl v => (some (), v)
+  | .inr (r, v, _, _) => (r, v)
+
 /-! ### `vrunP` and `vrunLoopP` tactics for `Body.eval` and `MBody.evalWith` -/
 
 set_option hygiene false
@@ -345,6 +412,8 @@ open Lean Meta Elab Tactic
 def vframeLemmaP (fn : Name) : Option Name :=
   if (`Leap.Host.Twin.Body.Kernel.native.Verifier).isPrefixOf fn then
     some (fn.replacePrefix `Leap.Host.Twin.Body.Kernel.native.Verifier `Layered.Check.VFP)
+  else if (`Leap.Host.Twin.Body.Kernel.native.literals.Verifier).isPrefixOf fn then
+    some (fn.replacePrefix `Leap.Host.Twin.Body.Kernel.native.literals.Verifier `Layered.Check.VFP)
   else none
 
 /-- Congruence for `Body.eval b b.entry` when `b` simplifies to `b'`. -/
@@ -431,7 +500,9 @@ def vreduceH : TacticM Unit := do
       else if let some m := getEvalMBody? ty then
         let ctx ← Simp.mkContext (config := { zeta := false, zetaDelta := false, beta := true, iota := true, proj := true })
           (simpTheorems := #[← ({} : SimpTheorems).addConst ``Aeneas.Std.uncurry_apply_pair])
-        let (r, _) ← Simp.main m ctx
+        let (r, _) ← Simp.main m ctx (methods := {
+          pre := fun e => if e.isLambda then return .done { expr := e } else return .continue
+          dpre := fun e => if e.isLambda then return .done e else return .continue })
         if r.expr != m then
           let pf ← match r.proof? with
             | some p => pure p
@@ -481,7 +552,7 @@ partial def vcallLiftP : TacticM Unit := withMainContext do
     evalTactic (← `(tactic| (simp only [lift] at call; cases Result.ok_injective call))); vreduceH
     return
   if lhs.isAppOf ``ite || lhs.isAppOf ``dite then
-    evalTactic (← `(tactic| (split at call <;> first | (cases Result.ok_injective call) | skip)))
+    evalTactic (← `(tactic| (split at call <;> first | contradiction | (cases Result.ok_injective call) | skip)))
     vreduceH
     return
   -- A pattern let can permute a returned pair before the next verifier call.
@@ -491,6 +562,10 @@ partial def vcallLiftP : TacticM Unit := withMainContext do
     return
   if fn? == some ``Aeneas.Std.Result.ok then
     evalTactic (← `(tactic| (cases Result.ok_injective call)))
+    vreduceH
+    return
+  if fn? == some ``Kernel.term.Terms.Insts.CoreOpsDerefDerefStorage.deref then
+    evalTactic (← `(tactic| cases terms_deref_eq call))
     vreduceH
     return
   if fn? == some ``Aeneas.Std.Array.index_usize then
@@ -508,6 +583,65 @@ partial def vcallLiftP : TacticM Unit := withMainContext do
 ))); vreduceH
   evalTactic (← `(tactic| clear call))
 
+/-- Unpack the result of a verifier method or loop and compose its frame with the preceding steps. -/
+private def vcallMethodP (fn lem : Name) : TacticM Unit := do
+  unless (← getEnv).contains lem do throwError "vcallBodyP: no frame lemma {lem}"
+  let lemId := mkIdent lem
+  let some xd := (← getLCtx).findFromUserName? `_x | throwError "vcallBodyP: no _x"
+  if fn == `Leap.Host.Twin.Body.Kernel.native.literals.Verifier.char_schemas_loop0 then
+    evalTactic (← `(tactic| (
+      have P := $lemId hv legal call
+      clear call _cut legal
+      have legal := _legal_next
+      clear _legal_next
+      rcases _x with ⟨_r, _w⟩ | ⟨_r, _w⟩ <;> obtain ⟨g, P⟩ := P <;>
+        dsimp only [charResult] at g P <;> have g0 := g0.trans g)))
+    vreduceH
+    return
+  if fn == `Leap.Host.Twin.Body.Kernel.native.literals.Verifier.branch_schemas_loop then
+    evalTactic (← `(tactic| (
+      have P := $lemId hv legal call
+      clear call _cut legal
+      have legal := _legal_next
+      clear _legal_next
+      rcases _x with _w | ⟨_r, _w, _it, _back⟩ <;> obtain ⟨g, P⟩ := P <;>
+        dsimp only [branchResult] at g P <;> have g0 := g0.trans g)))
+    vreduceH
+    return
+  if (← whnfR (← instantiateMVars xd.type)).isAppOf ``Sum then
+    evalTactic (← `(tactic| (
+      have P := $lemId hv legal call
+      clear call _cut legal
+      have legal := _legal_next
+      clear _legal_next
+      rcases _x with ⟨_r, _w⟩ | _w <;> first
+        | (obtain ⟨g, P⟩ := P.1 _ rfl
+           dsimp only at g P
+           vlift g
+           have g0 := g0.trans g
+           clear g)
+        | (obtain ⟨g, hv⟩ := P.2 _ rfl
+           vlift g
+           have g0 := g0.trans g
+           clear g P))))
+    vreduceH
+    return
+  evalTactic (← `(tactic| (
+    rcases _x with ⟨_r, _w⟩
+    obtain ⟨g, P⟩ := $lemId hv legal call
+    vlift g
+    have g0 := g0.trans g
+    clear call g _cut legal
+    have legal := _legal_next
+    clear _legal_next))); vreduceH
+  withMainContext do
+    let some pd := (← getLCtx).findFromUserName? `P | return
+    let pty ← instantiateMVars pd.type
+    if pty.isAppOf ``And then
+      evalTactic (← `(tactic| obtain ⟨hv, P⟩ := P))
+    else
+      evalTactic (← `(tactic| have hvs := P; clear P))
+
 /-- Apply the frame lemma for a sub-body call in `call : b.eval b.entry _ = .ok (_x, _mid)` and advance `legal`. -/
 def vcallBodyP : TacticM Unit := withMainContext do
   let some cd := (← getLCtx).findFromUserName? `call | throwError "vcallBodyP: no call"
@@ -518,49 +652,33 @@ def vcallBodyP : TacticM Unit := withMainContext do
     obtain ⟨_, _cut⟩ := Leap.Host.PureRun.body_prefix _ _ call
     have _legal_next := Leap.Host.PureRun.allReplies_suffix (_cut ▸ legal))))
   if let some lem := vframeLemmaP fn then
-    unless (← getEnv).contains lem do throwError "vcallBodyP: no frame lemma {lem}"
-    let lemId := mkIdent lem
-    let some xd := (← getLCtx).findFromUserName? `_x | throwError "vcallBodyP: no _x"
-    if (← whnfR (← instantiateMVars xd.type)).isAppOf ``Sum then
-      evalTactic (← `(tactic| (
-        have P := $lemId hv legal call
-        clear call _cut legal
-        have legal := _legal_next
-        clear _legal_next
-        rcases _x with ⟨_r, _w⟩ | _w <;> first
-          | (obtain ⟨g, P⟩ := P.1 _ rfl
-             dsimp only at g P
-             vlift g
-             have g0 := g0.trans g
-             clear g)
-          | (obtain ⟨g, hv⟩ := P.2 _ rfl
-             vlift g
-             have g0 := g0.trans g
-             clear g P))))
-      vreduceH
-      return
+    vcallMethodP fn lem
+  else if fn == ``Leap.Host.Twin.Body.Kernel.term.Terms.node ||
+      fn == ``Leap.Host.Twin.Body.Kernel.term.Terms.subst ||
+      fn == ``Leap.Host.Twin.Body.Kernel.term.Terms.constant then
+    let lemmaId := mkIdent <|
+      if fn == ``Leap.Host.Twin.Body.Kernel.term.Terms.subst then ``Layered.Check.VFP.subst
+      else if fn == ``Leap.Host.Twin.Body.Kernel.term.Terms.constant then ``Layered.Check.VFP.constant
+      else if b.getAppArgs.back!.isAppOf ``Kernel.expr_ast.Node.Proj then ``Layered.Check.VFP.proj_node
+      else ``Layered.Check.VFP.lam_node
     evalTactic (← `(tactic| (
-      rcases _x with ⟨_r, _w⟩
-      obtain ⟨g, P⟩ := $lemId hv legal call
+      rcases _x with ⟨_r, _t⟩
+      obtain ⟨g, hv, P⟩ := $lemmaId hv legal call
       vlift g
       have g0 := g0.trans g
       clear call g _cut legal
       have legal := _legal_next
       clear _legal_next))); vreduceH
-    withMainContext do
-      let some pd := (← getLCtx).findFromUserName? `P | return
-      let pty ← instantiateMVars pd.type
-      if pty.isAppOf ``And then
-        evalTactic (← `(tactic| obtain ⟨hv, P⟩ := P))
-      else
-        evalTactic (← `(tactic| have hvs := P; clear P))
-  else if fn == ``Leap.Host.Twin.Body.Kernel.term.Terms.node then
+  else if fn == ``Leap.Host.Twin.Body.Kernel.scope_backend.Storage.view_node then
     evalTactic (← `(tactic| (
-      rcases _x with ⟨_r, _t⟩
-      obtain ⟨g, hv, P⟩ := Layered.Check.VFP.lam_node hv legal call
-      vlift g
-      have g0 := g0.trans g
-      clear call g _cut legal
+      obtain ⟨hApp, hPi⟩ := Layered.Check.VFP.view_operands (v := _) hv.store legal call
+      clear call _cut legal
+      have legal := _legal_next
+      clear _legal_next))); vreduceH
+  else if fn == ``Leap.Host.Twin.Body.Kernel.native.literals.constructor ||
+      (`Leap.Host.Twin.Body.Kernel.storage.Map.get).isPrefixOf fn then
+    evalTactic (← `(tactic| (
+      clear call _cut legal
       have legal := _legal_next
       clear _legal_next))); vreduceH
   else if fn == ``Leap.Host.Twin.Body.Kernel.native.fix_functional then
@@ -736,6 +854,35 @@ def vstepPureCont : Nat → TacticM Unit
       out := out ++ (← getGoals)
     setGoals out
 
+/-- Finish a lifted loop result, or return to its saved continuation. -/
+private def vrunLoopLiftP : TacticM Bool := do
+  if ((← getLCtx).findFromUserName? `_htail).isSome then
+    evalTactic (← `(tactic| (
+      obtain ⟨_hlift, _hr⟩ := Leap.Host.Occurrence.MBody.evalWith_lift_ok h
+      clear h
+      subst _hr
+      have h := _hlift
+      clear _hlift
+      try simp only [Aeneas.Std.uncurry_apply_pair] at h
+      try dsimp only at h)))
+    vstepPureCont 50
+    return false
+  if (← getMainTarget).consumeMData.isAppOf ``And then
+    evalTactic (← `(tactic| (
+      obtain ⟨h, _⟩ := Leap.Host.Occurrence.MBody.evalWith_lift_ok h
+      try simp only [Aeneas.Std.uncurry_apply_pair] at h
+      cases Result.ok_injective h
+      try dsimp only [charResult, branchResult]
+      first
+        | exact ⟨g0, hv, by vlive⟩
+        | exact ⟨g0, fun _ => hv⟩
+        | exact ⟨g0, hvs⟩
+        | exact ⟨g0, by intro bad; cases bad⟩
+        | exact ⟨g0, P⟩)))
+  else
+    evalTactic (← `(tactic| vloopfinishP))
+  return true
+
 /-- One step of `vrunLoopP` on `h : MBody.evalWith calls m m.entry _ = .ok (_, _)`. -/
 def vrunLoopPCore (fuel : Nat) (advance : TacticM Bool := pure true) : TacticM Unit :=
   match fuel with
@@ -747,20 +894,7 @@ def vrunLoopPCore (fuel : Nat) (advance : TacticM Bool := pure true) : TacticM U
     let ty ← instantiateMVars hd.type
     let some m := getEvalMBody? ty | throwError "vrunLoopP: h is not MBody.evalWith: {ty}"
     let m ← instantiateMVars m
-    if m.isAppOf ``Leap.Host.Occurrence.MBody.lift then
-      if ((← getLCtx).findFromUserName? `_htail).isSome then
-        evalTactic (← `(tactic| (
-          obtain ⟨_hlift, _hr⟩ := Leap.Host.Occurrence.MBody.evalWith_lift_ok h
-          clear h
-          subst _hr
-          have h := _hlift
-          clear _hlift
-          try simp only [Aeneas.Std.uncurry_apply_pair] at h
-          try dsimp only at h)))
-        vstepPureCont 50
-        return false
-      evalTactic (← `(tactic| vloopfinishP))
-      return true
+    if m.isAppOf ``Leap.Host.Occurrence.MBody.lift then return ← vrunLoopLiftP
     if m.isAppOf ``Leap.Host.Occurrence.MBody.call then
       let some ihd := (← getLCtx).findFromUserName? `ih | throwError "vrunLoopP: no ih"
       let nLives ← forallTelescopeReducing (← instantiateMVars ihd.type) fun xs _ => do
@@ -768,8 +902,13 @@ def vrunLoopPCore (fuel : Nat) (advance : TacticM Bool := pure true) : TacticM U
         return xs.size - 8
       let lives ← (List.replicate nLives 0).toArray.mapM fun _ =>
         `(by first | vlive | vlive_arr | vlive_slice)
-      evalTactic (← `(tactic|
-        exact LoopPost.pre g0 (ih () _ _ _ _ (Leap.Host.Occurrence.MBody.evalWith_call_ok h) hv legal $lives*)))
+      if (← getMainTarget).consumeMData.isAppOf ``And then
+        evalTactic (← `(tactic| (
+          obtain ⟨step, post⟩ := ih () _ _ _ _ (Leap.Host.Occurrence.MBody.evalWith_call_ok h) hv legal $lives*
+          exact ⟨g0.trans step, post⟩)))
+      else
+        evalTactic (← `(tactic|
+          exact LoopPost.pre g0 (ih () _ _ _ _ (Leap.Host.Occurrence.MBody.evalWith_call_ok h) hv legal $lives*)))
       return true
     if m.isAppOf ``Leap.Host.Occurrence.MBody.ofBody then
       evalTactic (← `(tactic| replace h := Leap.Host.Occurrence.MBody.evalWith_ofBody_ok h))
@@ -797,6 +936,7 @@ def vrunLoopPCore (fuel : Nat) (advance : TacticM Bool := pure true) : TacticM U
         let condStx ← Term.exprToSyntax cond
         evalTactic (← `(tactic| (
           by_cases _hc : $condStx <;> first
+          | contradiction
           | replace h := Layered.Check.mbody_evalWith_congr (congrFun (congrArg Leap.Host.Occurrence.MBody.bind (dite_eq_left _hc)) _) h
           | replace h := Layered.Check.mbody_evalWith_congr (congrFun (congrArg Leap.Host.Occurrence.MBody.bind (dite_eq_right _hc)) _) h)))
         return false
@@ -805,6 +945,7 @@ def vrunLoopPCore (fuel : Nat) (advance : TacticM Bool := pure true) : TacticM U
         let condStx ← Term.exprToSyntax cond
         evalTactic (← `(tactic| (
           by_cases _hc : $condStx <;> first
+          | contradiction
           | replace h := Layered.Check.mbody_evalWith_congr (congrFun (congrArg Leap.Host.Occurrence.MBody.bind (ite_eq_left _hc)) _) h
           | replace h := Layered.Check.mbody_evalWith_congr (congrFun (congrArg Leap.Host.Occurrence.MBody.bind (ite_eq_right _hc)) _) h)))
         return false

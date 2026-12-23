@@ -39,7 +39,7 @@ def rawConsts : RawTerm → List U32
 /-- Whether a raw term has a literal. -/
 def rawLit : RawTerm → Bool
   | .natLit _ => true
-  | .strLit _ => true
+  | .strLit _ | .byteArrayLit _ => true
   | .app f a => rawLit f || rawLit a
   | .lam t b => rawLit t || rawLit b
   | .pi t b => rawLit t || rawLit b
@@ -57,7 +57,7 @@ theorem raw_below {nodes : Nat → Option expr_ast.Node} {root : U32} {raw : Raw
   | child _ cell mem ih =>
     obtain ⟨sub, hs, hc, hl⟩ := ih
     cases hs with
-    | bound hx | free hx | sort hx | const hx | natLit hx | strLit hx =>
+    | bound hx | free hx | sort hx | const hx | natLit hx | strLit hx | byteArrayLit hx =>
       rw [cell] at hx; cases hx; simp [nodeChildren] at mem
     | app hx hf ha =>
       rw [cell] at hx; cases hx
@@ -106,7 +106,7 @@ theorem raw_reach {nodes : Nat → Option expr_ast.Node} {root : U32} {raw : Raw
   cases hs with
   | const hx => rw [hex] at hx; cases hx; simpa [nodeConsts, rawConsts] using hn
   | proj hx _ => rw [hex] at hx; cases hx; simp only [nodeConsts, List.mem_singleton] at hn; simp [rawConsts, hn]
-  | bound hx | free hx | sort hx | natLit hx | strLit hx | app hx _ _ | lam hx _ _ | pi hx _ _ | letE hx _ _ _ =>
+  | bound hx | free hx | sort hx | natLit hx | strLit hx | byteArrayLit hx | app hx _ _ | lam hx _ _ | pi hx _ _ | letE hx _ _ _ =>
     rw [hex] at hx; cases hx; simp [nodeConsts] at hn
 
 /-- A literal below a decoded root is a literal of its term. -/
@@ -115,15 +115,15 @@ theorem raw_literal {nodes : Nat → Option expr_ast.Node} {root : U32} {raw : R
   obtain ⟨e, hb, needs⟩ := h
   obtain ⟨sub, hs, -, hl⟩ := raw_below hr hb
   apply hl
-  rcases needs with ⟨⟨k, cell⟩, -⟩ | ⟨⟨x, cell⟩, -⟩ <;> cases hs <;> simp_all [rawLit]
+  rcases needs with ⟨⟨k, cell⟩, -⟩ | ⟨⟨x, cell⟩, -⟩ | ⟨⟨bs, cell⟩, -⟩ <;> cases hs <;> simp_all [rawLit]
 
-theorem quotSig_noLit (kind : Str) (quot mk eq u v : U32) : rawLit (quotSigRaw kind quot mk eq u v) = false := by
+theorem quotSig_noLit (kind : Str) (quot mk eq u v w : U32) : rawLit (quotSigRaw kind quot mk eq u v w) = false := by
   unfold quotSigRaw
   split_ifs <;> rfl
 
-theorem quotSig_consts {kind : Str} {quot mk eq u v n : U32}
+theorem quotSig_consts {kind : Str} {quot mk eq u v w n : U32}
     (hkind : kind = toStr "type" ∨ kind = toStr "ctor" ∨ kind = toStr "lift" ∨ kind = toStr "ind")
-    (h : n ∈ rawConsts (quotSigRaw kind quot mk eq u v)) :
+    (h : n ∈ rawConsts (quotSigRaw kind quot mk eq u v w)) :
     (kind ≠ toStr "type" ∧ n = quot) ∨ ((kind = toStr "lift" ∨ kind = toStr "ind") ∧ n = mk) ∨ n = eq := by
   unfold quotSigRaw at h
   split_ifs at h with h1 h2 h3
@@ -264,13 +264,16 @@ theorem nodeBelow_back {a b : scope_backend.Storage} {root e : U32}
     exact ⟨.child path old child, decode_child parent old child⟩
 
 
-/-- Literal admission across a step that grows the store, keeps the marks and the string flag, and keeps every
+/-- Literal admission across a step that grows the store, keeps the marks and both literal flags, and keeps every
 spelling. -/
 theorem LiteralAdmission.grow_cells {a b : parse.Input} (hok : StoreOK a.t.u.levels a.t.scope) (hdc : DepClosed a)
     (hlit : LiteralAdmission a) (hx : TermArenasExtend a.t.scope b.t.scope)
-    (hmark : ∀ u, DepMarked b u → DepMarked a u) (hflag : b.string_package = a.string_package)
+    (hmark : ∀ u, DepMarked b u → DepMarked a u) (hflag : packageFlags b = packageFlags a)
     (hsp : ∀ nm ∈ strLitNames, Spelled a.env nm → Spelled b.env nm) : LiteralAdmission b := by
-  refine ⟨fun hf nm mem => hsp nm mem (hlit.cached (hflag ▸ hf) nm mem), fun u nm hm hl => ?_⟩
+  have flags := Prod.mk.inj hflag
+  refine ⟨fun hf nm mem => hsp nm mem (hlit.cached (flags.2 ▸ hf) nm mem),
+    fun hf nm mem => hsp nm (byteArrayLit_strLit _ mem) (hlit.cachedBytes (flags.1 ▸ hf) nm mem),
+    fun u nm hm hl => ?_⟩
   have hma := hmark u hm
   obtain ⟨y, hy⟩ := hdc.present hma
   obtain ⟨raw, hraw⟩ := hok.terms.decodes u (termCell_some_lt hok.terms.store.packed hy)
@@ -279,14 +282,17 @@ theorem LiteralAdmission.grow_cells {a b : parse.Input} (hok : StoreOK a.t.u.lev
   have hcell : ∀ z, termCell b.t.scope e.val = some z → termCell a.t.scope e.val = some z :=
     fun z hz => by rw [hx' , Option.some.inj ((hx.cells _ _ hx').symm.trans hz)]
   have needs' : ((∃ k, termCell a.t.scope e.val = some (.Nat k)) ∧ nm ∈ natLitNames) ∨
-      ((∃ s, termCell a.t.scope e.val = some (.Str s)) ∧ nm ∈ strLitNames) := by
-    rcases needs with ⟨⟨k, cell⟩, mem⟩ | ⟨⟨s, cell⟩, mem⟩
+      ((∃ s, termCell a.t.scope e.val = some (.Str s)) ∧ nm ∈ strLitNames) ∨
+      ((∃ bs, termCell a.t.scope e.val = some (.ByteArray bs)) ∧ nm ∈ byteArrayLitNames) := by
+    rcases needs with ⟨⟨k, cell⟩, mem⟩ | ⟨⟨s, cell⟩, mem⟩ | ⟨⟨bs, cell⟩, mem⟩
     · exact .inl ⟨⟨k, hcell _ cell⟩, mem⟩
-    · exact .inr ⟨⟨s, hcell _ cell⟩, mem⟩
+    · exact .inr (.inl ⟨⟨s, hcell _ cell⟩, mem⟩)
+    · exact .inr (.inr ⟨⟨bs, hcell _ cell⟩, mem⟩)
   have hnm : nm ∈ strLitNames := by
-    rcases needs with ⟨-, mem⟩ | ⟨-, mem⟩
+    rcases needs with ⟨-, mem⟩ | ⟨-, mem⟩ | ⟨-, mem⟩
     · exact natLit_strLit _ mem
     · exact mem
+    · exact byteArrayLit_strLit _ mem
   exact hsp nm hnm (hlit.memo u nm hma ⟨e, below', needs'⟩)
 
 end Layered.Check

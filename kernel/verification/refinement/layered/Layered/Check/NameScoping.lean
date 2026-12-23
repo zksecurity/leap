@@ -18,6 +18,8 @@ open Leap.Refinement.Terms Layered.Nbe Layered.Nbe.Physical
 
 namespace Layered.Check
 
+variable {scope : CheckScope}
+
 variable {rows : U32 → Option env.Decl}
 
 /-- The declaration name `c` occurs in a raw term, as a constant or as a projection's structure. -/
@@ -49,7 +51,7 @@ theorem constIn_close : ∀ {r : RawTerm} {x : U32} {d : Nat} {c : U32},
   | .proj _ _ s, x, d, c => by
     simp only [RawTerm.close, ConstIn, constIn_close (r := s)]
   | .natLit _, _, _, _ => Iff.rfl
-  | .strLit _, _, _, _ => Iff.rfl
+  | .strLit _, _, _, _ | .byteArrayLit _, _, _, _ => Iff.rfl
 
 /-- Constants of a left-folded application spine are those of the head or of an argument. -/
 theorem constIn_foldl_app {f : RawTerm} {args : List RawTerm} {c : U32} :
@@ -94,7 +96,7 @@ theorem constIn_shift {c : U32} : ∀ {t : RawTerm} {k a : Nat}, ConstIn c (t.sh
     simp only [RawTerm.shift, ConstIn] at h ⊢
     exact h.imp constIn_shift (Or.imp constIn_shift constIn_shift)
   | .proj _ _ _, _, _, h => by simp only [RawTerm.shift, ConstIn] at h ⊢; exact h.imp id constIn_shift
-  | .sort _, _, _, h | .const _ _, _, _, h | .natLit _, _, _, h | .strLit _, _, _, h => by
+  | .sort _, _, _, h | .const _ _, _, _, h | .natLit _, _, _, h | .strLit _, _, _, h | .byteArrayLit _, _, _, h => by
     simp only [RawTerm.shift] at h; exact h
 
 /-- A name of a substitution is a name of the term or of a substituted argument. -/
@@ -124,7 +126,7 @@ theorem constIn_substBlock {c : U32} {args : List RawTerm} :
     rcases h with h | h
     · exact .inl (.inl h)
     · exact (constIn_substBlock h).imp .inr id
-  | .sort _, _, h | .const _ _, _, h | .natLit _, _, h | .strLit _, _, h => by
+  | .sort _, _, h | .const _ _, _, h | .natLit _, _, h | .strLit _, _, h | .byteArrayLit _, _, h => by
     simp only [RawTerm.substBlock] at h; exact .inl h
 
 section
@@ -295,7 +297,7 @@ theorem NamesFresh.engine {en en' : nbe.Engine} {S : U32 → Bool} {ctx : synthe
   have hk : (engineWorld en').known = (engineWorld en).known := by simp only [engineWorld, hkn]
   have hxn : ∀ e n, (engineWorld en).node e = some n → (engineWorld en').node e = some n :=
     fun e n hc => hx.cells _ _ hc
-  obtain ⟨hW, ⟨k1, k2, k3, k4, k5⟩, ⟨s1, s2, s3, s4, s5, s6, s7⟩⟩ := h
+  obtain ⟨hW, ⟨k1, k2, k3, k4, k5⟩, hstr⟩ := h
   have hcl : ∀ e raw, RawTermDenotes (termCell en.t.scope) e raw →
       CleanTerm (engineWorld en) S (fun _ => False) e → CleanTerm (engineWorld en') S (fun _ => False) e :=
     fun e raw hr hc => hc.mono_nodes hxn (fun _ => rfl) hr hk
@@ -305,7 +307,7 @@ theorem NamesFresh.engine {en en' : nbe.Engine} {S : U32 → Bool} {ctx : synthe
       obtain ⟨d', hr, rfl⟩ := engineWorld_decl_some hE.table (hun n d hd)
       obtain ⟨raw, hraw, -⟩ := hE.tyClosed n d' hr
       exact ⟨raw, hraw⟩
-  refine ⟨⟨rfl, rfl, rfl, rfl, rfl, fun _ _ => Iff.rfl, fun n hn => by simp [maskWorld, hn], fun n hn => by simp [maskWorld, hn],
+  refine ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ => Iff.rfl, fun n hn => by simp [maskWorld, hn], fun n hn => by simp [maskWorld, hn],
       fun n d m hd he => ?_, fun n d hd => ?_, fun n d val hints hd hs hk' => ?_,
       fun n d np ni nm nmin rules k ind r hd hk' hm => ?_⟩, ?_, ?_⟩
   · rw [hdecl] at hd
@@ -344,7 +346,7 @@ theorem NamesFresh.engine {en en' : nbe.Engine} {S : U32 → Bool} {ctx : synthe
     obtain ⟨raw, hraw, -⟩ := hE.rhsClosed _ d' _ _ _ _ _ _ _ _ hr hk' hm
     exact hcl _ raw hraw hc
   · unfold KnownClean; rw [hk]; exact ⟨k1, k2, k3, k4, k5⟩
-  · unfold StringKnownClean; rw [hk]; exact ⟨s1, s2, s3, s4, s5, s6, s7⟩
+  · exact StringKnownClean.of_known_eq hk hstr
 
 
 /-- A physical row edge survives a world with more rows and nodes. -/
@@ -376,19 +378,19 @@ theorem NamesFresh.of_closed {W : World} {S : U32 → Bool}
     NamesFresh W S := by
   have hun : ∀ n d, (maskWorld W S).decl n = some d → W.decl n = some d :=
     fun n d h => (maskWorld_decl_some h).2
-  refine ⟨⟨rfl, rfl, rfl, rfl, rfl, fun _ _ => Iff.rfl, fun n hn => by simp [maskWorld, hn], fun n hn => by simp [maskWorld, hn],
+  refine ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ => Iff.rfl, fun n hn => by simp [maskWorld, hn], fun n hn => by simp [maskWorld, hn],
       fun n d m hd he => ?_, fun n d hd => ?_, fun n d val hints hd hs hk' => ?_,
       fun n d np ni nm nmin rules k ind r hd hk' hm => ?_⟩, hKn, hStr⟩
   · obtain ⟨hsn, hd'⟩ := maskWorld_decl_some hd
     exact hRow n d m hd' hsn (he.transfer (hun n) (fun _ _ h => h))
   · obtain ⟨hsn, hd'⟩ := maskWorld_decl_some hd
-    exact ⟨fun c hc => hRow n d c hd' hsn (.ty hd' hc), (hW0.decl_ty_clean n d hd').2.1, fun _ => hStr⟩
+    exact ⟨fun c hc => hRow n d c hd' hsn (.ty hd' hc), (hW0.decl_ty_clean n d hd').2.1, fun {kind} _ => hStr.literal kind⟩
   · obtain ⟨hsn, hd'⟩ := maskWorld_decl_some hd
     exact ⟨fun c hc => hRow n d c hd' hsn (.defVal hd' hs hk' hc),
-      (hW0.decl_def_clean n d val hints hd' hs hk').2.1, fun _ => hStr⟩
+      (hW0.decl_def_clean n d val hints hd' hs hk').2.1, fun {kind} _ => hStr.literal kind⟩
   · obtain ⟨hsn, hd'⟩ := maskWorld_decl_some hd
     exact ⟨fun c hc => hRow n d c hd' hsn (.recRuleRhs hd' hk' hm hc),
-      (hW0.decl_rec_clean n d np ni nm nmin rules k ind r hd' hk' hm).2.1, fun _ => hStr⟩
+      (hW0.decl_rec_clean n d np ni nm nmin rules k ind r hd' hk' hm).2.1, fun {kind} _ => hStr.literal kind⟩
 
 /-- Freshness for `S` passes back from an extension to an engine's world with closed rows. -/
 theorem NamesFresh.back {en : nbe.Engine} {W' : World} {S : U32 → Bool} {ctx : synthetic.Context}
@@ -398,7 +400,7 @@ theorem NamesFresh.back {en : nbe.Engine} {W' : World} {S : U32 → Bool} {ctx :
   obtain ⟨hW, hKn, hStr⟩ := h
   have hKn' : KnownClean (engineWorld en) S := by unfold KnownClean at hKn ⊢; rw [hk] at hKn; exact hKn
   have hStr' : StringKnownClean (engineWorld en) S := by
-    unfold StringKnownClean at hStr ⊢; rw [hk] at hStr; exact hStr
+    exact StringKnownClean.of_known_eq hk.symm hStr
   refine NamesFresh.of_closed (worldSubClosed_engine hE) (fun n d m hd hsn he => ?_) hKn' hStr'
   have hd' : (maskWorld W' S).decl n = some d := by
     simp only [maskWorld, hsn]; exact hX.decl n d hd
@@ -410,7 +412,7 @@ theorem RawConstIn.clean {en : nbe.Engine} {e : U32} {S : U32 → Bool} {F : Nat
     (hs : StringKnownClean (engineWorld en) S) (hR : RawScoped en.t.scope e F)
     (hN : RawConstIn en.t.scope e (fun c => S c = false)) : CleanTerm (engineWorld en) S F e := by
   obtain ⟨raw, hr, hf⟩ := hR
-  refine ⟨fun c hc => hN.of_raw hr c (constIn_of_cTermNames (fun _ => rfl) hc hr), fun i hi => ?_, fun _ => hs⟩
+  refine ⟨fun c hc => hN.of_raw hr c (constIn_of_cTermNames (fun _ => rfl) hc hr), fun i hi => ?_, fun {kind} _ => hs.literal kind⟩
   obtain ⟨v, rfl, hv⟩ := freeIn_of_cTermFrees (fun _ => rfl) hi hr
   exact hf v hv
 
@@ -450,8 +452,8 @@ theorem cleanWorld_of_named {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {S : U32 �
   exact ⟨CleanVal.mono_free (fun i hi => hi.1) h1, fun e he => (h2 e he).mono_free (fun i hi => hi.1)⟩
 
 /-- A checker step whose result is clean wherever its input is keeps a scoped term's avoidance of `S`. -/
-theorem QuotePost.named {G G' : Ghost} {Δ : Ctx} {en en' : nbe.Engine} (hq : QuotePost rows G Δ en en' G')
-    {e w : U32} (hcl : ∀ W T S F, WorldExtends (engineWorld en') W → LocalTable.Grows G'.locals T →
+theorem QuotePost.named {G G' : Ghost} {Δ : Ctx} {en en' : nbe.Engine} (hq : QuotePost scope rows G Δ en en' G')
+    {e w : U32} (hcl : ∀ W T S F, WorldExtends (scopedEngineWorld scope en') W → LocalTable.Grows G'.locals T →
       CleanWorld W T Δ.context S F → CleanTerm W S F e → CleanTerm W S F w)
     (hw : w.val < termLen en'.t.scope) {S : U32 → Bool} {F : Nat → Prop} (ho : OuterOK rows en)
     (hfr : NamesFresh (engineWorld en) S) (hFlt : ∀ i, F i → i < en.locals.val.length)
@@ -460,8 +462,8 @@ theorem QuotePost.named {G G' : Ghost} {Δ : Ctx} {en en' : nbe.Engine} (hq : Qu
     RawConstIn en'.t.scope w (fun c => S c = false) := by
   obtain ⟨raw, hr⟩ := hq.outer.decodes hw
   have hfr' := hfr.engine ho.env hq.env hq.known hq.xN
-  exact RawConstIn.of_clean (F := F) hr (hcl _ _ _ F (WorldExtends.refl _) (fun _ _ _ h => h)
-    (cleanWorld_of_named hq.inv hfr' (hLS.grow hq.xN hq.locals hFlt) (hLN.grow hq.xN hq.locals hFlt))
+  exact RawConstIn.of_clean (F := F) hr (hcl _ _ _ F (scope.extends _) (fun _ _ _ h => h)
+    (cleanWorld_of_named hq.wideInv hfr' (hLS.grow hq.xN hq.locals hFlt) (hLN.grow hq.xN hq.locals hFlt))
     (RawConstIn.clean hfr'.2.2 (hRS.mono hq.xN fun _ h => h) (hRN.mono hq.xN)))
 
 

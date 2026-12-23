@@ -4,13 +4,16 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L036_0
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
+public import LeapRefinement.Host.Twin.Same.L003_2
+public import LeapRefinement.Host.Twin.Same.L004_3
+public import LeapRefinement.Host.Twin.Same.L006_6
 public import LeapRefinement.Host.Twin.Same.L035_0
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L036_0 Kernel.inductive.generate_nested.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut7InputResultTupleBoolBoolU32VecU32VecDeclErrorDiagnostic.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L036_0 Kernel.parse.check_positions
-derive_same_for LeapRefinement.Host.Twin.Bodies.L036_0 Kernel.parse.recheck_run
+derive_same_for LeapRefinement.Host.Twin.Bodies.L036_0 Kernel.inductive.generate
+derive_same_for LeapRefinement.Host.Twin.Bodies.L036_0 Kernel.parse.check_one
+derive_same_for LeapRefinement.Host.Twin.Bodies.L036_0 Kernel.snapshot.thaw.freeze
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L036_0

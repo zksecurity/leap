@@ -61,7 +61,7 @@ open Aeneas Aeneas.Std Result Kernel Metalean CategoryTheory
 open Metalean.Checker.Value
 open Leap.EndStatement
   (Occurrence RoleCoord IndBlockDecor BindingTable LocalContext ExprDenotes liftFree
-    denoteCoord litC litN litL litS fixedSpellings arenaCell termCell UnivDenotes
+    denoteCoord litC litN litL litS litB litU8List splitFields fixedSpellings arenaCell termCell UnivDenotes
     publicRuleRedexCtx publicRuleRedexRet publicRuleRedexPiType publicRuleSaturatedRedex
     recrHeadSpecWithPerm)
 open Leap.Refinement.Fixpoint Leap.Refinement.Terms Leap.Refinement.Levels
@@ -74,8 +74,8 @@ namespace Layered.Check
 
 /-- No constant/projection owner from `names` occurs in `e` (`CTermNames`) when `¬ Occ` holds. -/
 theorem ctermNames_not_mem_of_noOcc {nodes : Nat → Option expr_ast.Node}
-    {names : List U32} {natOcc strOcc : Prop} {e : U32} {r : RawTerm}
-    (hr : RawTermDenotes nodes e r) (hno : ¬ Occ names natOcc strOcc r) :
+    {names : List U32} {natOcc strOcc bytesOcc : Prop} {e : U32} {r : RawTerm}
+    (hr : RawTermDenotes nodes e r) (hno : ¬ Occ names natOcc strOcc bytesOcc r) :
     ∀ c, CTermNames (fun u => nodes u.val) e c → c ∉ names := by
   intro c hc
   induction hc generalizing r with
@@ -116,56 +116,61 @@ theorem ctermNames_not_mem_of_noOcc {nodes : Nat → Option expr_ast.Node}
     cases hr <;> simp_all
     exact ih ‹_› (fun ho => hno (.letB ho))
 
-/-- No string literal occurs in `e` (`CTermHasStr`) when `strOcc` holds and `¬ Occ`. -/
-theorem not_ctermHasStr_of_noOcc {nodes : Nat → Option expr_ast.Node}
-    {names : List U32} {natOcc strOcc : Prop} {e : U32} {r : RawTerm}
-    (hr : RawTermDenotes nodes e r) (hno : ¬ Occ names natOcc strOcc r) (hstr : strOcc) :
-    ¬ CTermHasStr (fun u => nodes u.val) e := by
+/-- A forbidden literal family cannot occur in a term that passed the occurrence check. -/
+theorem not_ctermHasLiteral_of_noOcc {nodes : Nat → Option expr_ast.Node}
+    {names : List U32} {natOcc strOcc bytesOcc : Prop} {e : U32} {r : RawTerm}
+    (hr : RawTermDenotes nodes e r) (hno : ¬ Occ names natOcc strOcc bytesOcc r)
+    {kind : LiteralFamily} (forbidden : (match kind with | .str => strOcc | .byteArray => bytesOcc)) :
+    ¬ CTermHasLiteral (fun u => nodes u.val) e kind := by
   intro hs
   induction hs generalizing r with
   | str h1 =>
     cases hr with
-    | strLit h2 => exact hno (.strLit hstr)
+    | strLit h2 => exact hno (.strLit forbidden)
+    | _ => simp_all
+  | byteArray h1 =>
+    cases hr with
+    | byteArrayLit h2 => exact hno (.byteArrayLit forbidden)
     | _ => simp_all
   | projRecv h1 _ ih =>
     cases hr with
-    | proj h2 h => rw [h1] at h2; cases h2; exact ih h (fun ho => hno (.projS ho))
+    | proj h2 h => rw [h1] at h2; cases h2; exact ih h (fun ho => hno (.projS ho)) forbidden
     | _ => simp_all
   | appL h1 _ ih =>
     cases hr with
-    | app h2 h _ => rw [h1] at h2; cases h2; exact ih h (fun ho => hno (.appF ho))
+    | app h2 h _ => rw [h1] at h2; cases h2; exact ih h (fun ho => hno (.appF ho)) forbidden
     | _ => simp_all
   | appR h1 _ ih =>
     cases hr with
-    | app h2 _ h => rw [h1] at h2; cases h2; exact ih h (fun ho => hno (.appA ho))
+    | app h2 _ h => rw [h1] at h2; cases h2; exact ih h (fun ho => hno (.appA ho)) forbidden
     | _ => simp_all
   | lamDom h1 _ ih =>
     cases hr with
-    | lam h2 h _ => rw [h1] at h2; cases h2; exact ih h (fun ho => hno (.lamT ho))
+    | lam h2 h _ => rw [h1] at h2; cases h2; exact ih h (fun ho => hno (.lamT ho)) forbidden
     | _ => simp_all
   | lamBody h1 _ ih =>
     cases hr with
-    | lam h2 _ h => rw [h1] at h2; cases h2; exact ih h (fun ho => hno (.lamB ho))
+    | lam h2 _ h => rw [h1] at h2; cases h2; exact ih h (fun ho => hno (.lamB ho)) forbidden
     | _ => simp_all
   | piDom h1 _ ih =>
     cases hr with
-    | pi h2 h _ => rw [h1] at h2; cases h2; exact ih h (fun ho => hno (.piT ho))
+    | pi h2 h _ => rw [h1] at h2; cases h2; exact ih h (fun ho => hno (.piT ho)) forbidden
     | _ => simp_all
   | piBody h1 _ ih =>
     cases hr with
-    | pi h2 _ h => rw [h1] at h2; cases h2; exact ih h (fun ho => hno (.piB ho))
+    | pi h2 _ h => rw [h1] at h2; cases h2; exact ih h (fun ho => hno (.piB ho)) forbidden
     | _ => simp_all
   | letTy h1 _ ih =>
     cases hr with
-    | letE h2 h _ _ => rw [h1] at h2; cases h2; exact ih h (fun ho => hno (.letT ho))
+    | letE h2 h _ _ => rw [h1] at h2; cases h2; exact ih h (fun ho => hno (.letT ho)) forbidden
     | _ => simp_all
   | letVal h1 _ ih =>
     cases hr with
-    | letE h2 _ h _ => rw [h1] at h2; cases h2; exact ih h (fun ho => hno (.letV ho))
+    | letE h2 _ h _ => rw [h1] at h2; cases h2; exact ih h (fun ho => hno (.letV ho)) forbidden
     | _ => simp_all
   | letBody h1 _ ih =>
     cases hr with
-    | letE h2 _ _ h => rw [h1] at h2; cases h2; exact ih h (fun ho => hno (.letB ho))
+    | letE h2 _ _ h => rw [h1] at h2; cases h2; exact ih h (fun ho => hno (.letB ho)) forbidden
     | _ => simp_all
 
 /-- Every `CTermFrees` index in `e` corresponds to a `FreeIn` occurrence in its `RawTerm`. -/
@@ -223,22 +228,23 @@ theorem freeIn_of_ctermFrees {nodes : Nat → Option expr_ast.Node} {e : U32} {r
 theorem cleanTerm_of_noOcc_noFreeIn {W₀ : World} {S_new : U32 → Bool} {F_ok : Nat → Prop}
     {nodes : Nat → Option expr_ast.Node} (hnd : ∀ u : U32, W₀.node u = nodes u.val)
     {names : List U32} (hS : ∀ c, S_new c = true → c ∈ names)
-    {natOcc strOcc : Prop} (hStrSafe : ¬ strOcc → StringKnownClean W₀ S_new)
+    {natOcc strOcc bytesOcc : Prop} (hStrSafe : ¬ strOcc → StringKnownClean W₀ S_new)
+    (hByteSafe : ¬ bytesOcc → ByteArrayKnownClean W₀ S_new)
     {e : U32} {r : RawTerm} (hr : RawTermDenotes nodes e r)
-    (hno : ¬ Occ names natOcc strOcc r)
+    (hno : ¬ Occ names natOcc strOcc bytesOcc r)
     (hfree : ∀ j : U32, FreeIn j r → F_ok j.val) :
     CleanTerm W₀ S_new F_ok e := by
   have hfn : W₀.node = fun u => nodes u.val := funext hnd
   rw [CleanTerm, hfn]
-  refine ⟨fun c hc => ?_, fun i hi => ?_, fun hstr => ?_⟩
+  refine ⟨fun c hc => ?_, fun i hi => ?_, fun {kind} hstr => ?_⟩
   · cases hsc : S_new c with
     | false => rfl
     | true => exact (ctermNames_not_mem_of_noOcc hr hno c hc (hS c hsc)).elim
   · obtain ⟨j, rfl, hfr⟩ := freeIn_of_ctermFrees hr hi
     exact hfree j hfr
-  · by_cases hs : strOcc
-    · exact (not_ctermHasStr_of_noOcc hr hno hs hstr).elim
-    · exact hStrSafe hs
+  · cases kind with
+    | str => exact hStrSafe (fun h => not_ctermHasLiteral_of_noOcc hr hno (kind := .str) h hstr)
+    | byteArray => exact hByteSafe (fun h => not_ctermHasLiteral_of_noOcc hr hno (kind := .byteArray) h hstr)
 
 /-- A `RawTerm` with `r.maxBound ≤ d` satisfies `Avoids W e i` for every `i ≥ d`. -/
 theorem avoids_of_maxBound {W : World} {nodes : Nat → Option expr_ast.Node}
@@ -254,6 +260,7 @@ theorem avoids_of_maxBound {W : World} {nodes : Nat → Option expr_ast.Node}
   | const hc => intro _ _ _ _; exact .const (by rw [hnd]; exact hc)
   | natLit hc => intro _ _ _ _; exact .nat (by rw [hnd]; exact hc)
   | strLit hc => intro _ _ _ _; exact .str (by rw [hnd]; exact hc)
+  | byteArrayLit hc => intro _ _ _ _; exact .byteArray (by rw [hnd]; exact hc)
   | app hc _ _ ihf iha =>
     intro d i hmb hle
     simp only [RawTerm.maxBound, Nat.max_le] at hmb
@@ -291,7 +298,7 @@ theorem maxBound_le_of_avoids {W : World} {nodes : Nat → Option expr_ast.Node}
     | bound h1 hne =>
       rw [hnd] at h1; rw [hc] at h1; cases h1; exact hne rfl
     | _ => rw [hnd] at *; simp_all
-  | free _ | sort _ | const _ | natLit _ | strLit _ =>
+  | free _ | sort _ | const _ | natLit _ | strLit _ | byteArrayLit _ =>
     intro _ _; exact Nat.zero_le _
   | app hc _ _ ihf iha =>
     intro d hav
@@ -376,6 +383,14 @@ theorem rtd_natLit_inv {nodes : Nat → Option expr_ast.Node} {e : U32} {k : Nat
   generalize hr : RawTerm.natLit k = r at h
   cases h with
   | natLit hc => cases hr; exact ⟨_, hc, rfl⟩
+  | _ => cases hr
+
+theorem rtd_byteArrayLit_inv {nodes : Nat → Option expr_ast.Node} {e : U32} {k : List UInt8}
+    (h : RawTermDenotes nodes e (.byteArrayLit k)) :
+    ∃ n, nodes e.val = some (.ByteArray n) ∧ (n.val.map fun b => UInt8.ofNat b.val) = k := by
+  generalize hr : RawTerm.byteArrayLit k = r at h
+  cases h with
+  | byteArrayLit hc => cases hr; exact ⟨_, hc, rfl⟩
   | _ => cases hr
 
 /-- Two handles denoting the exact same `RawTerm` share the exact same `ExprDenotes` and
@@ -479,6 +494,13 @@ theorem exprDenotes_rawTerm_eq {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
       rw [hc] at hc'; cases hc'
       obtain ⟨k2, hc2, hval⟩ := rtd_natLit_inv hy
       exact ⟨.natLit hc2 (by rwa [hval]), .natLit hc2⟩
+    | _ => simp_all
+  | byteArrayLit hc hlit =>
+    cases hx with
+    | byteArrayLit hc' =>
+      rw [hc] at hc'; cases hc'
+      obtain ⟨k2, hc2, hval⟩ := rtd_byteArrayLit_inv hy
+      exact ⟨.byteArrayLit hc2 (by rwa [hval]), .byteArrayLit hc2⟩
     | _ => simp_all
   | strLit hc hlit =>
     cases hx with
@@ -709,6 +731,15 @@ private theorem exprDenotes_substOne_free_aux {ζ : Sigs} {E : Env ζ} {K : Head
       obtain ⟨k2, hc2, hval⟩ := rtd_natLit_inv he2
       exact ⟨.natLit hc2 (by rwa [hval]), .natLit hc2⟩
     | _ => simp_all
+  | @byteArrayLit n m Ξ φ e kn t hc hlit =>
+    intro _ d _ _ rb e2 hrb _ he2
+    cases hrb with
+    | byteArrayLit hc' =>
+      rw [hc] at hc'; cases hc'
+      simp only [RawTerm.substOne, RawTerm.substBlock] at he2
+      obtain ⟨k2, hc2, hval⟩ := rtd_byteArrayLit_inv he2
+      exact ⟨.byteArrayLit hc2 (by rwa [hval]), .byteArrayLit hc2⟩
+    | _ => simp_all
   | @strLit n m Ξ φ e s t hc hlit =>
     intro _ d _ _ rb e2 hrb _ he2
     cases hrb with
@@ -920,6 +951,15 @@ private theorem exprDenotes_close_free_aux {ζ : Sigs} {E : Env ζ} {K : HeadRul
       simp only [RawTerm.close] at heCl
       obtain ⟨k2, hc2, hval⟩ := rtd_natLit_inv heCl
       exact ⟨.natLit hc2 (by rwa [hval]), .natLit hc2⟩
+    | _ => simp_all
+  | @byteArrayLit n m Ξ φ e kn t hc hlit =>
+    intro _ d _ _ rb eCl hrb heCl
+    cases hrb with
+    | byteArrayLit hc' =>
+      rw [hc] at hc'; cases hc'
+      simp only [RawTerm.close] at heCl
+      obtain ⟨k2, hc2, hval⟩ := rtd_byteArrayLit_inv heCl
+      exact ⟨.byteArrayLit hc2 (by rwa [hval]), .byteArrayLit hc2⟩
     | _ => simp_all
   | @strLit n m Ξ φ e s t hc hlit =>
     intro _ d _ _ rb eCl hrb heCl
@@ -1263,6 +1303,7 @@ theorem maxBound_substOne_free (xi : U32) :
   | .const _ _, _, _ => Nat.zero_le _
   | .natLit _, _, _ => Nat.zero_le _
   | .strLit _, _, _ => Nat.zero_le _
+  | .byteArrayLit _, _, _ => Nat.zero_le _
   | .app f a, d, hmb => by
     simp only [RawTerm.maxBound, Nat.max_le] at hmb
     simp only [RawTerm.substOne, RawTerm.substBlock, RawTerm.maxBound, Nat.max_le]
@@ -1316,8 +1357,7 @@ theorem knownClean_false (W : World) : KnownClean W (fun _ => false) :=
 
 /-- Reflexive `StringKnownClean` when `S_new = fun _ => false`. -/
 theorem stringKnownClean_false (W : World) : StringKnownClean W (fun _ => false) :=
-  ⟨fun _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl,
-   fun _ _ => rfl, fun _ _ => rfl⟩
+  stringKnownClean_none W
 
 /-- Reflexive `WorldSubClosed W W (fun _ => false)` for worlds whose installed declaration types
 and bodies have no free variables (`CTermFrees`): lets `Stage1Bridge.derives_strengthen_stage1`
@@ -1335,19 +1375,20 @@ theorem worldSubClosed_refl (W : World)
   level_eq := rfl
   known_eq := rfl
   natOp_eq := rfl
+  byteOp_eq := rfl
   authorized_clean := fun _ _ => Iff.rfl
   decl_clean := fun _ _ => rfl
   decl_new := fun _ h => by cases h
   row_closed := fun _ _ _ _ _ => rfl
   decl_ty_clean := fun n d hd =>
     ⟨fun _ _ => rfl, fun i hi => (hTyNoFree n d hd i hi).elim,
-      fun _ => stringKnownClean_false W⟩
+      fun {kind} _ => (stringKnownClean_false W).literal kind⟩
   decl_def_clean := fun n d val hints hd hs hk =>
     ⟨fun _ _ => rfl, fun i hi => (hDefNoFree n d val hints hd hs hk i hi).elim,
-      fun _ => stringKnownClean_false W⟩
+      fun {kind} _ => (stringKnownClean_false W).literal kind⟩
   decl_rec_clean := fun n d np ni nm nmin rules k ind r hd hk hmem =>
     ⟨fun _ _ => rfl, fun i hi => (hRecNoFree n d np ni nm nmin rules k ind r hd hk hmem i hi).elim,
-      fun _ => stringKnownClean_false W⟩
+      fun {kind} _ => (stringKnownClean_false W).literal kind⟩
 
 mutual
 /-- Strong cleanliness where EVERY captured cell (used or avoided) is clean in `(S_new, F_ok)`.
@@ -1359,6 +1400,7 @@ def AllCleanHead (W : World) (S_new : U32 → Bool) (F_ok : Nat → Prop) : CHea
   | .const n _ _ => S_new n = false
   | .proj owner _ recv => S_new owner = false ∧ AllCleanVal W S_new F_ok recv
   | .stuck fn => AllCleanVal W S_new F_ok fn
+  | .letVal v ty => AllCleanVal W S_new F_ok v ∧ AllCleanVal W S_new F_ok ty
 
 def AllCleanVal (W : World) (S_new : U32 → Bool) (F_ok : Nat → Prop) : CVal → Prop
   | .neutral h args => AllCleanHead W S_new F_ok h ∧ AllCleanSpine W S_new F_ok args
@@ -1368,6 +1410,7 @@ def AllCleanVal (W : World) (S_new : U32 → Bool) (F_ok : Nat → Prop) : CVal 
   | .sort _ => True
   | .nat _ => True
   | .str _ => StringKnownClean W S_new
+  | .byteArray _ => ByteArrayKnownClean W S_new
   | .unused => True
 
 def AllCleanSpine (W : World) (S_new : U32 → Bool) (F_ok : Nat → Prop) : List CVal → Prop
@@ -1391,6 +1434,7 @@ theorem allCleanHead_toCleanHead {W : World} {S_new : U32 → Bool} {F_ok : Nat 
   | .const _ _ _, h => h
   | .proj _ _ _, ⟨h1, h2⟩ => ⟨h1, allCleanVal_toCleanVal h2⟩
   | .stuck _, h => allCleanVal_toCleanVal h
+  | .letVal _ _, ⟨hv, hty⟩ => ⟨allCleanVal_toCleanVal hv, allCleanVal_toCleanVal hty⟩
 
 theorem allCleanVal_toCleanVal {W : World} {S_new : U32 → Bool} {F_ok : Nat → Prop} :
     ∀ {v : CVal}, AllCleanVal W S_new F_ok v → CleanVal W S_new F_ok v
@@ -1404,6 +1448,7 @@ theorem allCleanVal_toCleanVal {W : World} {S_new : U32 → Bool} {F_ok : Nat �
   | .sort _, _ => trivial
   | .nat _, _ => trivial
   | .str _, h => h
+  | .byteArray _, h => h
   | .unused, _ => trivial
 
 theorem allCleanSpine_toCleanSpine {W : World} {S_new : U32 → Bool} {F_ok : Nat → Prop} :
@@ -1428,6 +1473,7 @@ theorem allCleanHead_mono_free {W : World} {S_new : U32 → Bool} {F₁ F₂ : N
   | .const _ _ _, h => h
   | .proj _ _ _, ⟨h1, h2⟩ => ⟨h1, allCleanVal_mono_free hsub h2⟩
   | .stuck _, h => allCleanVal_mono_free hsub h
+  | .letVal _ _, ⟨hv, hty⟩ => ⟨allCleanVal_mono_free hsub hv, allCleanVal_mono_free hsub hty⟩
 
 theorem allCleanVal_mono_free {W : World} {S_new : U32 → Bool} {F₁ F₂ : Nat → Prop}
     (hsub : ∀ i, F₁ i → F₂ i) : ∀ {v : CVal}, AllCleanVal W S_new F₁ v → AllCleanVal W S_new F₂ v
@@ -1439,6 +1485,7 @@ theorem allCleanVal_mono_free {W : World} {S_new : U32 → Bool} {F₁ F₂ : Na
   | .sort _, _ => trivial
   | .nat _, _ => trivial
   | .str _, h => h
+  | .byteArray _, h => h
   | .unused, _ => trivial
 
 theorem allCleanSpine_mono_free {W : World} {S_new : U32 → Bool} {F₁ F₂ : Nat → Prop}
@@ -1466,6 +1513,7 @@ theorem maskHead_eq_of_allClean {W : World} {S_new : U32 → Bool} {F_ok : Nat �
   | .const _ _ _, _ => rfl
   | .proj _ _ _, ⟨_, h2⟩ => congrArg (CHead.proj _ _) (maskVal_eq_of_allClean h2)
   | .stuck _, h => congrArg CHead.stuck (maskVal_eq_of_allClean h)
+  | .letVal _ _, ⟨hv, hty⟩ => congrArg₂ CHead.letVal (maskVal_eq_of_allClean hv) (maskVal_eq_of_allClean hty)
 
 theorem maskVal_eq_of_allClean {W : World} {S_new : U32 → Bool} {F_ok : Nat → Prop} :
     ∀ {v : CVal}, AllCleanVal W S_new F_ok v → maskVal W S_new F_ok v = v
@@ -1481,6 +1529,7 @@ theorem maskVal_eq_of_allClean {W : World} {S_new : U32 → Bool} {F_ok : Nat �
   | .sort _, _ => rfl
   | .nat _, _ => rfl
   | .str _, _ => rfl
+  | .byteArray _, _ => rfl
   | .unused, _ => rfl
 
 theorem maskSpine_eq_of_allClean {W : World} {S_new : U32 → Bool} {F_ok : Nat → Prop} :
@@ -1511,7 +1560,7 @@ theorem cleanTerm_of_exprDenotes_free {W : World} {L : LogicalWorld}
     (hden : ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ φ e e')
     (hφF : ∀ fv v, φ fv = some v → F fv.val) :
     CleanTerm W (fun _ => false) F e := by
-  refine ⟨fun _ _ => rfl, ?_, fun _ => stringKnownClean_false W⟩
+  refine ⟨fun _ _ => rfl, ?_, fun {kind} _ => (stringKnownClean_false W).literal kind⟩
   intro idx hfree
   have haux : ∀ {e0 : U32} {idx0 : Nat}, CTermFrees W.node e0 idx0 →
       ∀ {k0 m0 : Nat} {Ξ0 : Leap.EndStatement.LocalContext L.ζ L.ps.length k0 m0}
@@ -1527,7 +1576,7 @@ theorem cleanTerm_of_exprDenotes_free {W : World} {L : LogicalWorld}
         rw [← hnd, hc] at hc'; cases hc'
         exact hF0 _ _ hφ
       | bound _ hc' | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | lam hc' _ _ | pi hc' _ _
-      | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
+      | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | byteArrayLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
         rw [← hnd, hc] at hc'; cases hc'
     | projRecv hc _ ih =>
       intro k0 m0 Ξ0 φ0 r0 hd hF0
@@ -1536,28 +1585,28 @@ theorem cleanTerm_of_exprDenotes_free {W : World} {L : LogicalWorld}
         rw [← hnd, hc] at hc'; cases hc'
         exact ih hrec hF0
       | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | lam hc' _ _
-      | pi hc' _ _ | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ =>
+      | pi hc' _ _ | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | byteArrayLit hc' _ =>
         rw [← hnd, hc] at hc'; cases hc'
     | appL hc _ ih =>
       intro k0 m0 Ξ0 φ0 r0 hd hF0
       cases hd with
       | app hc' h1 _ => rw [← hnd, hc] at hc'; cases hc'; exact ih h1 hF0
       | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | lam hc' _ _ | pi hc' _ _
-      | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
+      | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | byteArrayLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
         rw [← hnd, hc] at hc'; cases hc'
     | appR hc _ ih =>
       intro k0 m0 Ξ0 φ0 r0 hd hF0
       cases hd with
       | app hc' _ h2 => rw [← hnd, hc] at hc'; cases hc'; exact ih h2 hF0
       | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | lam hc' _ _ | pi hc' _ _
-      | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
+      | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | byteArrayLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
         rw [← hnd, hc] at hc'; cases hc'
     | lamDom hc _ ih =>
       intro k0 m0 Ξ0 φ0 r0 hd hF0
       cases hd with
       | lam hc' h1 _ => rw [← hnd, hc] at hc'; cases hc'; exact ih h1 hF0
       | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | pi hc' _ _
-      | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
+      | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | byteArrayLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
         rw [← hnd, hc] at hc'; cases hc'
     | lamBody hc _ ih =>
       intro k0 m0 Ξ0 φ0 r0 hd hF0
@@ -1569,14 +1618,14 @@ theorem cleanTerm_of_exprDenotes_free {W : World} {L : LogicalWorld}
           | none => simp [liftFree, h0] at hfv
           | some v0 => exact hF0 fv v0 h0
       | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | pi hc' _ _
-      | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
+      | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | byteArrayLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
         rw [← hnd, hc] at hc'; cases hc'
     | piDom hc _ ih =>
       intro k0 m0 Ξ0 φ0 r0 hd hF0
       cases hd with
       | pi hc' h1 _ => rw [← hnd, hc] at hc'; cases hc'; exact ih h1 hF0
       | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | lam hc' _ _
-      | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
+      | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | byteArrayLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
         rw [← hnd, hc] at hc'; cases hc'
     | piBody hc _ ih =>
       intro k0 m0 Ξ0 φ0 r0 hd hF0
@@ -1588,21 +1637,21 @@ theorem cleanTerm_of_exprDenotes_free {W : World} {L : LogicalWorld}
           | none => simp [liftFree, h0] at hfv
           | some v0 => exact hF0 fv v0 h0
       | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | lam hc' _ _
-      | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
+      | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | byteArrayLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
         rw [← hnd, hc] at hc'; cases hc'
     | letTy hc _ ih =>
       intro k0 m0 Ξ0 φ0 r0 hd hF0
       cases hd with
       | letE hc' h1 _ _ => rw [← hnd, hc] at hc'; cases hc'; exact ih h1 hF0
       | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | lam hc' _ _
-      | pi hc' _ _ | natLit hc' _ | strLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
+      | pi hc' _ _ | natLit hc' _ | strLit hc' _ | byteArrayLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
         rw [← hnd, hc] at hc'; cases hc'
     | letVal hc _ ih =>
       intro k0 m0 Ξ0 φ0 r0 hd hF0
       cases hd with
       | letE hc' _ h2 _ => rw [← hnd, hc] at hc'; cases hc'; exact ih h2 hF0
       | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | lam hc' _ _
-      | pi hc' _ _ | natLit hc' _ | strLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
+      | pi hc' _ _ | natLit hc' _ | strLit hc' _ | byteArrayLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
         rw [← hnd, hc] at hc'; cases hc'
     | letBody hc _ ih =>
       intro k0 m0 Ξ0 φ0 r0 hd hF0
@@ -1614,56 +1663,86 @@ theorem cleanTerm_of_exprDenotes_free {W : World} {L : LogicalWorld}
           | none => simp [liftFree, h0] at hfv
           | some v0 => exact hF0 fv v0 h0
       | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | lam hc' _ _
-      | pi hc' _ _ | natLit hc' _ | strLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
+      | pi hc' _ _ | natLit hc' _ | strLit hc' _ | byteArrayLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
         rw [← hnd, hc] at hc'; cases hc'
   exact haux hfree hden hφF
 
 /-! #### CleanVal Monotonicity, Masking Invariants, Outer Padding, and `repC_maskVal_iff` -/
 
-mutual
-theorem cleanHead_mono_free {W : World} {S_new : U32 → Bool} {F₁ F₂ : Nat → Prop}
-    (hsub : ∀ i, F₁ i → F₂ i) : ∀ {h : CHead}, CleanHead W S_new F₁ h → CleanHead W S_new F₂ h
-  | .rigid _ _, h => cleanVal_mono_free hsub h
-  | .loc _ _ _ _, ⟨h1, h2, h3⟩ =>
-      ⟨hsub _ h1, cleanVal_mono_free hsub h2, fun e he => (h3 e he).mono_free hsub⟩
-  | .const _ _ _, h => h
-  | .proj _ _ _, ⟨h1, h2⟩ => ⟨h1, cleanVal_mono_free hsub h2⟩
-  | .stuck _, h => cleanVal_mono_free hsub h
-termination_by h => sizeOf h
+private theorem cleanSpine_mono_step {W : World} {S_new : U32 → Bool} {F₁ F₂ : Nat → Prop} {n : Nat}
+    (ih : ∀ {v : CVal}, sizeOf v ≤ n → CleanVal W S_new F₁ v → CleanVal W S_new F₂ v) :
+    ∀ {xs : List CVal}, sizeOf xs ≤ n → CleanSpine W S_new F₁ xs → CleanSpine W S_new F₂ xs
+  | [], _, _ => trivial
+  | x :: xs, hle, ⟨h1, h2⟩ =>
+      ⟨ih (by simp at hle; omega) h1,
+       cleanSpine_mono_step ih (by simp at hle; omega) h2⟩
+
+private theorem cleanCellsFor_mono_step {W : World} {S_new : U32 → Bool} {F₁ F₂ : Nat → Prop}
+    {P : Nat → Prop} {n : Nat}
+    (ih : ∀ {v : CVal}, sizeOf v ≤ n → CleanVal W S_new F₁ v → CleanVal W S_new F₂ v) :
+    ∀ {k : Nat} (cs : List (Option CVal)), sizeOf cs ≤ n →
+      CleanCellsFor W S_new F₁ P k cs → CleanCellsFor W S_new F₂ P k cs
+  | _, [], _, _ => trivial
+  | _, none :: cs, hle, h =>
+      cleanCellsFor_mono_step ih cs (by simp at hle; omega) h
+  | _, some x :: cs, hle, ⟨h1, h2⟩ =>
+      ⟨fun hp => ih (by simp at hle; omega) (h1 hp),
+       cleanCellsFor_mono_step ih cs (by simp at hle; omega) h2⟩
+
+private theorem cleanHead_mono_step {W : World} {S_new : U32 → Bool} {F₁ F₂ : Nat → Prop} {n : Nat}
+    (hsub : ∀ i, F₁ i → F₂ i)
+    (ih : ∀ {v : CVal}, sizeOf v ≤ n → CleanVal W S_new F₁ v → CleanVal W S_new F₂ v) :
+    ∀ {h : CHead}, sizeOf h ≤ n → CleanHead W S_new F₁ h → CleanHead W S_new F₂ h
+  | .rigid _ _, hle, h => ih (by simp at hle; omega) h
+  | .loc _ _ _ _, hle, ⟨h1, h2, h3⟩ =>
+      ⟨hsub _ h1, ih (by simp at hle; omega) h2, fun e he => (h3 e he).mono_free hsub⟩
+  | .const _ _ _, _, h => h
+  | .proj _ _ _, hle, ⟨h1, h2⟩ => ⟨h1, ih (by simp at hle; omega) h2⟩
+  | .stuck _, hle, h => ih (by simp at hle; omega) h
+  | .letVal _ _, hle, ⟨hv, hty⟩ =>
+      ⟨ih (by simp at hle; omega) hv, ih (by simp at hle; omega) hty⟩
+
+private theorem cleanVal_mono_free_aux {W : World} {S_new : U32 → Bool} {F₁ F₂ : Nat → Prop}
+    (hsub : ∀ i, F₁ i → F₂ i) :
+    ∀ (n : Nat) {v : CVal}, sizeOf v ≤ n → CleanVal W S_new F₁ v → CleanVal W S_new F₂ v
+  | 0, v, hle, _ => by cases v <;> simp at hle
+  | n + 1, .neutral _ _, hle, ⟨h1, h2⟩ =>
+      ⟨cleanHead_mono_step hsub (cleanVal_mono_free_aux hsub n) (by simp at hle; omega) h1,
+       cleanSpine_mono_step (cleanVal_mono_free_aux hsub n) (by simp at hle; omega) h2⟩
+  | n + 1, .lam _ (.mk _ cs) _, hle, ⟨h1, h2, h3, h4⟩ =>
+      ⟨h1.mono_free hsub, h2.mono_free hsub,
+       cleanCellsFor_mono_step (cleanVal_mono_free_aux hsub n) cs (by simp at hle; omega) h3,
+       cleanCellsFor_mono_step (cleanVal_mono_free_aux hsub n) cs (by simp at hle; omega) h4⟩
+  | n + 1, .pi _ (.mk _ cs) _, hle, ⟨h1, h2, h3, h4⟩ =>
+      ⟨h1.mono_free hsub, h2.mono_free hsub,
+       cleanCellsFor_mono_step (cleanVal_mono_free_aux hsub n) cs (by simp at hle; omega) h3,
+       cleanCellsFor_mono_step (cleanVal_mono_free_aux hsub n) cs (by simp at hle; omega) h4⟩
+  | n + 1, .lamType _ (.mk _ cs) _, hle, ⟨h1, h2, h3⟩ =>
+      ⟨cleanVal_mono_free_aux hsub n (by simp at hle; omega) h1,
+       h2.mono_free hsub,
+       cleanCellsFor_mono_step (cleanVal_mono_free_aux hsub n) cs (by simp at hle; omega) h3⟩
+  | _ + 1, .sort _, _, _ => trivial
+  | _ + 1, .nat _, _, _ => trivial
+  | _ + 1, .str _, _, h => h
+  | _ + 1, .byteArray _, _, h => h
+  | _ + 1, .unused, _, _ => trivial
 
 theorem cleanVal_mono_free {W : World} {S_new : U32 → Bool} {F₁ F₂ : Nat → Prop}
-    (hsub : ∀ i, F₁ i → F₂ i) : ∀ {v : CVal}, CleanVal W S_new F₁ v → CleanVal W S_new F₂ v
-  | .neutral _ _, ⟨h1, h2⟩ => ⟨cleanHead_mono_free hsub h1, cleanSpine_mono_free hsub h2⟩
-  | .lam _ (.mk _ cs) _, ⟨h1, h2, h3, h4⟩ =>
-      ⟨h1.mono_free hsub, h2.mono_free hsub,
-       cleanCellsFor_mono_free hsub cs h3, cleanCellsFor_mono_free hsub cs h4⟩
-  | .pi _ (.mk _ cs) _, ⟨h1, h2, h3, h4⟩ =>
-      ⟨h1.mono_free hsub, h2.mono_free hsub,
-       cleanCellsFor_mono_free hsub cs h3, cleanCellsFor_mono_free hsub cs h4⟩
-  | .lamType _ (.mk _ cs) _, ⟨h1, h2, h3⟩ =>
-      ⟨cleanVal_mono_free hsub h1, h2.mono_free hsub, cleanCellsFor_mono_free hsub cs h3⟩
-  | .sort _, _ => trivial
-  | .nat _, _ => trivial
-  | .str _, h => h
-  | .unused, _ => trivial
-termination_by v => sizeOf v
+    (hsub : ∀ i, F₁ i → F₂ i) {v : CVal} (hv : CleanVal W S_new F₁ v) : CleanVal W S_new F₂ v :=
+  cleanVal_mono_free_aux hsub (sizeOf v) (Nat.le_refl _) hv
+
+theorem cleanHead_mono_free {W : World} {S_new : U32 → Bool} {F₁ F₂ : Nat → Prop}
+    (hsub : ∀ i, F₁ i → F₂ i) {h : CHead} (hh : CleanHead W S_new F₁ h) : CleanHead W S_new F₂ h :=
+  cleanHead_mono_step hsub (fun _ hv => cleanVal_mono_free hsub hv) (Nat.le_refl _) hh
 
 theorem cleanSpine_mono_free {W : World} {S_new : U32 → Bool} {F₁ F₂ : Nat → Prop}
-    (hsub : ∀ i, F₁ i → F₂ i) : ∀ {xs : List CVal}, CleanSpine W S_new F₁ xs → CleanSpine W S_new F₂ xs
-  | [], _ => trivial
-  | _ :: _, ⟨h1, h2⟩ => ⟨cleanVal_mono_free hsub h1, cleanSpine_mono_free hsub h2⟩
-termination_by xs => sizeOf xs
+    (hsub : ∀ i, F₁ i → F₂ i) {xs : List CVal} (hxs : CleanSpine W S_new F₁ xs) : CleanSpine W S_new F₂ xs :=
+  cleanSpine_mono_step (fun _ hv => cleanVal_mono_free hsub hv) (Nat.le_refl _) hxs
 
 theorem cleanCellsFor_mono_free {W : World} {S_new : U32 → Bool} {F₁ F₂ : Nat → Prop}
-    (hsub : ∀ i, F₁ i → F₂ i) {P : Nat → Prop} :
-    ∀ {k : Nat} (cs : List (Option CVal)),
-      CleanCellsFor W S_new F₁ P k cs → CleanCellsFor W S_new F₂ P k cs
-  | _, [], _ => trivial
-  | _, none :: cs, h => cleanCellsFor_mono_free hsub cs h
-  | _, some _ :: cs, ⟨h1, h2⟩ =>
-      ⟨fun hp => cleanVal_mono_free hsub (h1 hp), cleanCellsFor_mono_free hsub cs h2⟩
-termination_by _ cs => sizeOf cs
-end
+    (hsub : ∀ i, F₁ i → F₂ i) {P : Nat → Prop} {k : Nat} (cs : List (Option CVal))
+    (hcs : CleanCellsFor W S_new F₁ P k cs) : CleanCellsFor W S_new F₂ P k cs :=
+  cleanCellsFor_mono_step (fun _ hv => cleanVal_mono_free hsub hv) cs (Nat.le_refl _) hcs
 
 mutual
 theorem maskHead_below {W : World} {S_new : U32 → Bool} {F_ok : Nat → Prop} {k : Nat} :
@@ -1673,6 +1752,7 @@ theorem maskHead_below {W : World} {S_new : U32 → Bool} {F_ok : Nat → Prop} 
   | .const _ _ _, .const => .const
   | .proj _ _ _, .proj hr => .proj (maskVal_below hr)
   | .stuck _, .stuck hf => .stuck (maskVal_below hf)
+  | .letVal _ _, .letVal hv hty => .letVal (maskVal_below hv) (maskVal_below hty)
 
 theorem maskVal_below {W : World} {S_new : U32 → Bool} {F_ok : Nat → Prop} {k : Nat} :
     ∀ {v : CVal}, v.Below k → (maskVal W S_new F_ok v).Below k
@@ -1685,6 +1765,7 @@ theorem maskVal_below {W : World} {S_new : U32 → Bool} {F_ok : Nat → Prop} {
   | .sort _, .sort => .sort
   | .nat _, .nat => .nat
   | .str _, .str => .str
+  | .byteArray _, .byteArray => .byteArray
   | .unused, .unused => .unused
 
 theorem maskSpine_below {W : World} {S_new : U32 → Bool} {F_ok : Nat → Prop} {k : Nat} :
@@ -1733,6 +1814,10 @@ theorem cHeadNames_of_maskHead {W : World} {S_new : U32 → Bool} {F_ok : Nat �
   | .stuck _, hnm => by
       cases hnm with
       | stuck h1 => exact .stuck (cValNames_of_maskVal h1)
+  | .letVal _ _, hnm => by
+      cases hnm with
+      | letVal h1 => exact .letVal (cValNames_of_maskVal h1)
+      | letTy h1 => exact .letTy (cValNames_of_maskVal h1)
 
 theorem cValNames_of_maskVal {W : World} {S_new : U32 → Bool} {F_ok : Nat → Prop}
     {node : U32 → Option expr_ast.Node} {c : U32} :
@@ -1770,6 +1855,7 @@ theorem cValNames_of_maskVal {W : World} {S_new : U32 → Bool} {F_ok : Nat → 
   | .sort _, hnm => by cases hnm
   | .nat _, hnm => by cases hnm
   | .str _, hnm => by cases hnm
+  | .byteArray _, hnm => by cases hnm
   | .unused, hnm => by cases hnm
 
 theorem cSpineNames_of_maskSpine {W : World} {S_new : U32 → Bool} {F_ok : Nat → Prop}
@@ -1824,81 +1910,90 @@ theorem resolve_of_exprDenotes_names {W : World} {L : LogicalWorld}
       intro k0 m0 Ξ0 φ0 r0 hd
       cases hd with
       | const hc' hres _ _ _ => rw [← hnd, hc] at hc'; cases hc'; exact ⟨_, hres⟩
-      | bound _ hc' | free hc' _ | sort hc' _ | app hc' _ _ | lam hc' _ _ | pi hc' _ _ | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
+      | bound _ hc' | free hc' _ | sort hc' _ | app hc' _ _ | lam hc' _ _ | pi hc' _ _ | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | byteArrayLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
         rw [← hnd, hc] at hc'; cases hc'
     | projOwner hc =>
       intro k0 m0 Ξ0 φ0 r0 hd
       cases hd with
       | proj hc' hres _ _ _ _ _ _ _ _ _ => rw [← hnd, hc] at hc'; cases hc'; exact ⟨_, hres⟩
-      | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | lam hc' _ _ | pi hc' _ _ | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ =>
+      | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | lam hc' _ _ | pi hc' _ _ | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | byteArrayLit hc' _ =>
         rw [← hnd, hc] at hc'; cases hc'
     | projRecv hc _ ih =>
       intro k0 m0 Ξ0 φ0 r0 hd
       cases hd with
       | proj hc' _ _ _ _ _ _ hrec _ _ _ => rw [← hnd, hc] at hc'; cases hc'; exact ih hrec
-      | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | lam hc' _ _ | pi hc' _ _ | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ =>
+      | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | lam hc' _ _ | pi hc' _ _ | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | byteArrayLit hc' _ =>
         rw [← hnd, hc] at hc'; cases hc'
     | appL hc _ ih =>
       intro k0 m0 Ξ0 φ0 r0 hd
       cases hd with
       | app hc' h1 _ => rw [← hnd, hc] at hc'; cases hc'; exact ih h1
-      | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | lam hc' _ _ | pi hc' _ _ | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
+      | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | lam hc' _ _ | pi hc' _ _ | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | byteArrayLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
         rw [← hnd, hc] at hc'; cases hc'
     | appR hc _ ih =>
       intro k0 m0 Ξ0 φ0 r0 hd
       cases hd with
       | app hc' _ h2 => rw [← hnd, hc] at hc'; cases hc'; exact ih h2
-      | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | lam hc' _ _ | pi hc' _ _ | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
+      | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | lam hc' _ _ | pi hc' _ _ | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | byteArrayLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
         rw [← hnd, hc] at hc'; cases hc'
     | lamDom hc _ ih =>
       intro k0 m0 Ξ0 φ0 r0 hd
       cases hd with
       | lam hc' h1 _ => rw [← hnd, hc] at hc'; cases hc'; exact ih h1
-      | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | pi hc' _ _ | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
+      | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | pi hc' _ _ | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | byteArrayLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
         rw [← hnd, hc] at hc'; cases hc'
     | lamBody hc _ ih =>
       intro k0 m0 Ξ0 φ0 r0 hd
       cases hd with
       | lam hc' _ h2 => rw [← hnd, hc] at hc'; cases hc'; exact ih h2
-      | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | pi hc' _ _ | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
+      | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | pi hc' _ _ | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | byteArrayLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
         rw [← hnd, hc] at hc'; cases hc'
     | piDom hc _ ih =>
       intro k0 m0 Ξ0 φ0 r0 hd
       cases hd with
       | pi hc' h1 _ => rw [← hnd, hc] at hc'; cases hc'; exact ih h1
-      | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | lam hc' _ _ | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
+      | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | lam hc' _ _ | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | byteArrayLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
         rw [← hnd, hc] at hc'; cases hc'
     | piBody hc _ ih =>
       intro k0 m0 Ξ0 φ0 r0 hd
       cases hd with
       | pi hc' _ h2 => rw [← hnd, hc] at hc'; cases hc'; exact ih h2
-      | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | lam hc' _ _ | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
+      | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | lam hc' _ _ | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | byteArrayLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
         rw [← hnd, hc] at hc'; cases hc'
     | letTy hc _ ih =>
       intro k0 m0 Ξ0 φ0 r0 hd
       cases hd with
       | letE hc' h1 _ _ => rw [← hnd, hc] at hc'; cases hc'; exact ih h1
-      | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | lam hc' _ _ | pi hc' _ _ | natLit hc' _ | strLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
+      | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | lam hc' _ _ | pi hc' _ _ | natLit hc' _ | strLit hc' _ | byteArrayLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
         rw [← hnd, hc] at hc'; cases hc'
     | letVal hc _ ih =>
       intro k0 m0 Ξ0 φ0 r0 hd
       cases hd with
       | letE hc' _ h2 _ => rw [← hnd, hc] at hc'; cases hc'; exact ih h2
-      | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | lam hc' _ _ | pi hc' _ _ | natLit hc' _ | strLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
+      | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | lam hc' _ _ | pi hc' _ _ | natLit hc' _ | strLit hc' _ | byteArrayLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
         rw [← hnd, hc] at hc'; cases hc'
     | letBody hc _ ih =>
       intro k0 m0 Ξ0 φ0 r0 hd
       cases hd with
       | letE hc' _ _ h3 => rw [← hnd, hc] at hc'; cases hc'; exact ih h3
-      | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | lam hc' _ _ | pi hc' _ _ | natLit hc' _ | strLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
+      | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | lam hc' _ _ | pi hc' _ _ | natLit hc' _ | strLit hc' _ | byteArrayLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
         rw [← hnd, hc] at hc'; cases hc'
   exact haux hcn hden
 
-/-- A string reachable in the term DAG is a literal at the string gate. -/
-theorem CTermHasStr.termHasLit {node : U32 → Option expr_ast.Node} {e : U32}
-    (lit : CTermHasStr node e) : TermHasLit node strGate e := by
+/-- Gate for exactly one non-numeral literal family. -/
+def literalGate : LiteralFamily → LitGate
+  | .str => strGate false
+  | .byteArray => ⟨false, false, true⟩
+
+def LiteralSchema (W : World) : LiteralFamily → Prop
+  | .str => ∃ i, W.StringTypeSchema i
+  | .byteArray => W.ByteArrayTypeSchema
+
+theorem CTermHasLiteral.termHasLit {node : U32 → Option expr_ast.Node} {e : U32} {kind : LiteralFamily}
+    (lit : CTermHasLiteral node e kind) : TermHasLit node (literalGate kind) e := by
   induction lit with
   | str cell => exact .str rfl cell
+  | byteArray cell => exact .byteArray rfl cell
   | projRecv cell _ ih => exact .projRecv cell ih
   | appL cell _ ih => exact .appL cell ih
   | appR cell _ ih => exact .appR cell ih
@@ -1912,7 +2007,7 @@ theorem CTermHasStr.termHasLit {node : U32 → Option expr_ast.Node} {e : U32}
 
 /-- A natural number reachable in the term DAG is a literal at the natural number gate. -/
 theorem CTermHasNat.termHasLit {node : U32 → Option expr_ast.Node} {e : U32}
-    (lit : CTermHasNat node e) : TermHasLit node ⟨true, false⟩ e := by
+    (lit : CTermHasNat node e) : TermHasLit node ⟨true, false, false⟩ e := by
   induction lit with
   | nat cell => exact .nat rfl cell
   | projRecv cell _ ih => exact .projRecv cell ih
@@ -1928,32 +2023,49 @@ theorem CTermHasNat.termHasLit {node : U32 → Option expr_ast.Node} {e : U32}
 
 private theorem former_sort_clean {W : World} {S : U32 → Bool} {F : Nat → Prop} {s l : U32}
     (cell : W.node s = some (.«Sort» l)) : CleanTerm W S F s := by
-  refine ⟨fun _ h => ?_, fun _ h => ?_, fun h => ?_⟩ <;> cases h <;> simp_all only [reduceCtorEq, Option.some.injEq]
+  refine ⟨fun _ h => ?_, fun _ h => ?_, fun {_} h => ?_⟩ <;> cases h <;> simp_all only [reduceCtorEq, Option.some.injEq]
 
 /-- Full inference of a term containing a string literal requires the string type schema. -/
 theorem Replays.inferFull_stringSchema {W : World} {T : LocalTable} {Δ : Ctx} {e : U32}
     {τ : CVal} (h : Replays W T Δ (.infer .full CEnv.empty e τ))
-    (lit : TermHasLit W.node strGate e) : ∃ i, W.StringTypeSchema i := by
-  rcases Derives.inferFullLit (g := strGate) h.derives_current lit with ⟨eq, -⟩ | ⟨-, schema⟩
+    (lit : TermHasLit W.node (strGate false) e) : ∃ i, W.StringTypeSchema i := by
+  rcases Derives.inferFullLit (g := strGate false) h.derives_current lit with ⟨eq, -⟩ | ⟨-, schema⟩ | ⟨eq, -⟩
+  · cases eq
+  · exact schema
+  · cases eq
+
+theorem Replays.inferFull_byteArraySchema {W : World} {T : LocalTable} {Δ : Ctx} {e : U32}
+    {τ : CVal} (h : Replays W T Δ (.infer .full CEnv.empty e τ))
+    (lit : TermHasLit W.node (literalGate .byteArray) e) : W.ByteArrayTypeSchema := by
+  rcases Derives.inferFullLit (g := literalGate .byteArray) h.derives_current lit with
+    ⟨eq, -⟩ | ⟨eq, -⟩ | ⟨-, schema⟩
+  · cases eq
   · cases eq
   · exact schema
 
-private theorem whnf_input_string_clean {W : World} {T : LocalTable} {Δ : Ctx} {e w : U32}
+theorem Replays.inferFull_literalSchema {W : World} {T : LocalTable} {Δ : Ctx} {e : U32}
+    {τ : CVal} (h : Replays W T Δ (.infer .full CEnv.empty e τ))
+    {kind : LiteralFamily} (lit : CTermHasLiteral W.node e kind) : LiteralSchema W kind := by
+  cases kind with
+  | str => exact h.inferFull_stringSchema lit.termHasLit
+  | byteArray => exact h.inferFull_byteArraySchema lit.termHasLit
+
+private theorem whnf_input_literal_clean {W : World} {T : LocalTable} {Δ : Ctx} {e w : U32}
     {S : U32 → Bool} (h : WhnfCert W T Δ e w)
-    (guard : (∃ i, W.StringTypeSchema i) → StringKnownClean W S) :
-    CTermHasStr W.node e → StringKnownClean W S := by
+    (guard : ∀ ⦃kind⦄, LiteralSchema W kind → LiteralKnownClean W S kind) :
+    ∀ ⦃kind⦄, CTermHasLiteral W.node e kind → LiteralKnownClean W S kind := by
   obtain ⟨_, _, _, _, _, _, inf, -⟩ := h
-  exact fun lit => guard (inf.inferFull_stringSchema lit.termHasLit)
+  exact fun {_} lit => guard (inf.inferFull_literalSchema lit)
 
 /-- A denoting term whose bound frees are allowed by `F`, whose resolved names avoid `S`, is clean
-for `S` when a reachable string literal implies the string builtins avoid `S`. -/
+for `S` when each reachable literal family has clean slots. -/
 theorem cleanTerm_of_exprDenotes {W : World} {L : LogicalWorld} {F : Nat → Prop} {S : U32 → Bool}
     (hnd : ∀ u : U32, W.node u = L.nodes u.val)
     {k m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length k m}
     {φ : U32 → Option (Var k)} {e : U32} {e' : Expr L.ζ L.ps.length k}
     (hden : ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ φ e e')
     (hφF : ∀ fv v, φ fv = some v → F fv.val)
-    (hRes : ∀ c occ, L.B.resolve c = some occ → S c = false) (hStr : CTermHasStr W.node e → StringKnownClean W S) :
+    (hRes : ∀ c occ, L.B.resolve c = some occ → S c = false) (hStr : ∀ ⦃kind⦄, CTermHasLiteral W.node e kind → LiteralKnownClean W S kind) :
     CleanTerm W S F e :=
   ⟨fun c hc => by
     obtain ⟨occ, h⟩ := resolve_of_exprDenotes_names hnd hden hc
@@ -1976,6 +2088,10 @@ theorem cHeadNames_maskHead_clean {W : World} {S : U32 → Bool} {F : Nat → Pr
   | .stuck _, hc, hnm => by
       cases hnm with
       | stuck h1 => exact cValNames_maskVal_clean hc h1
+  | .letVal _ _, hc, hnm => by
+      cases hnm with
+      | letVal h1 => exact cValNames_maskVal_clean hc.1 h1
+      | letTy h1 => exact cValNames_maskVal_clean hc.2 h1
 
 /-- The names of a masked clean value avoid `S`: masking drops every captured cell that is not clean. -/
 theorem cValNames_maskVal_clean {W : World} {S : U32 → Bool} {F : Nat → Prop} {c : U32} :
@@ -2002,6 +2118,7 @@ theorem cValNames_maskVal_clean {W : World} {S : U32 → Bool} {F : Nat → Prop
   | .sort _, _, hnm => by cases hnm
   | .nat _, _, hnm => by cases hnm
   | .str _, _, hnm => by cases hnm
+  | .byteArray _, _, hnm => by cases hnm
   | .unused, _, hnm => by cases hnm
 
 theorem cSpineNames_maskSpine_clean {W : World} {S : U32 → Bool} {F : Nat → Prop} {c : U32} :
@@ -2058,6 +2175,7 @@ theorem avoids_of_exprDenotes_ge {W : World} {L : LogicalWorld}
   | const hc _ _ _ _ => intro j _; exact .const (by rw [hnd]; exact hc)
   | natLit hc _ => intro j _; exact .nat (by rw [hnd]; exact hc)
   | strLit hc _ => intro j _; exact .str (by rw [hnd]; exact hc)
+  | byteArrayLit hc _ => intro j _; exact .byteArray (by rw [hnd]; exact hc)
   | app hc _ _ ih1 ih2 => intro j hj; exact .app (by rw [hnd]; exact hc) (ih1 j hj) (ih2 j hj)
   | lam hc _ _ ih1 ih2 =>
     intro j hj; exact .lam (by rw [hnd]; exact hc) (ih1 j hj) (ih2 (j + 1) (by omega))
@@ -2182,6 +2300,9 @@ private theorem exprDenotes_padOne {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
   | strLit hc hl =>
     rw [Expr.wkFrom, Expr.wkClosed_rename]
     exact .strLit hc hl
+  | byteArrayLit hc hl =>
+    rw [Expr.wkFrom, Expr.wkClosed_rename]
+    exact .byteArrayLit hc hl
   | app hc _ _ ih1 ih2 => exact .app hc ih1 ih2
   | lam hc _ _ ih1 ih2 =>
     rw [Expr.wkFrom_lam (Nat.zero_le _)]
@@ -2218,6 +2339,7 @@ private theorem exprProjTeleOK_padOne {ζ : Sigs} {E : Env ζ}
   | const hc => exact .const hc
   | natLit hc => exact .natLit hc
   | strLit hc => exact .strLit hc
+  | byteArrayLit hc => exact .byteArrayLit hc
   | app hc _ _ ih1 ih2 => exact .app hc ih1 ih2
   | lam hc _ _ ih1 ih2 => rw [Expr.wkFrom_lam (Nat.zero_le _)]; exact .lam hc ih1 ih2
   | pi hc _ _ ih1 ih2 => rw [Expr.wkFrom_forallE (Nat.zero_le _)]; exact .pi hc ih1 ih2
@@ -2456,6 +2578,7 @@ theorem cHeadRep_maskHead_of_cHeadRep {W : World} {S_new : U32 → Bool} {F_ok :
   | _, _, .proj hres hco hdec huniq hlt hfld hrec hty hst hgp hpp, hc =>
       .proj hres hco hdec huniq hlt hfld (repC_maskVal_of_repC hrec hc.2) hty hst hgp hpp
   | _, _, .stuck hfn, hc => .stuck (repC_maskVal_of_repC hfn hc)
+  | _, _, .letVal hv hty he, hc => .letVal (repC_maskVal_of_repC hv hc.1) (repC_maskVal_of_repC hty hc.2) he
 
 theorem repC_maskVal_of_repC {W : World} {S_new : U32 → Bool} {F_ok : Nat → Prop}
     {L : LogicalWorld} {n : Nat} {Γ : Metalean.Ctx L.ζ L.ps.length 0 n} {ρ : VarMap L.ζ L.ps.length n} :
@@ -2464,6 +2587,7 @@ theorem repC_maskVal_of_repC {W : World} {S_new : U32 → Bool} {F_ok : Nat → 
       RepC W L Γ ρ (maskVal W S_new F_ok v) t
   | _, _, .sort hlv, _ => .sort hlv
   | _, _, .nat hlit, _ => .nat hlit
+  | _, _, .byteArray hlit, _ => .byteArray hlit
   | _, _, .str hnd hlit, _ => .str hnd hlit
   | _, _, .neutral hrH hlen hrA, ⟨hcH, hcS⟩ =>
       .neutral (cHeadRep_maskHead_of_cHeadRep hrH hcH) (by rw [maskSpine_length]; exact hlen) fun i hi => by
@@ -2669,6 +2793,9 @@ theorem cHeadRep_of_maskHead {W : World} {S_new : U32 → Bool} {F_ok : Nat → 
   | .stuck fn, _, hc, hr => by
     cases hr with
     | stuck hfn => exact .stuck (repC_of_maskVal hnd fn hc hfn)
+  | .letVal v ty, _, hc, hr => by
+    cases hr with
+    | letVal hv hty he => exact .letVal (repC_of_maskVal hnd v hc.1 hv) (repC_of_maskVal hnd ty hc.2 hty) he
 termination_by h => sizeOf h
 
 /-- Unmasking a `RepC` witness: when `v` satisfies `CleanVal`, any reading of `maskVal v` is also a
@@ -2683,6 +2810,7 @@ theorem repC_of_maskVal {W : World} {S_new : U32 → Bool} {F_ok : Nat → Prop}
   | .sort _, _, _, hr => hr
   | .nat _, _, _, hr => hr
   | .str _, _, _, hr => hr
+  | .byteArray _, _, _, hr => hr
   | .unused, _, _, hr => hr
   | .neutral h args, _, ⟨hcH, hcS⟩, hr => by
     cases hr with
@@ -2796,12 +2924,14 @@ theorem cHeadRep_node_congr {W₁ W₂ : World} (hn : W₁.node = W₂.node)
   | _, _, .proj hres hco hdec huniq hlt hfld hrec hty hst hgp hpp =>
       .proj hres hco hdec huniq hlt hfld (repC_node_congr hn hrec) hty hst hgp hpp
   | _, _, .stuck hfn => .stuck (repC_node_congr hn hfn)
+  | _, _, .letVal hv hty he => .letVal (repC_node_congr hn hv) (repC_node_congr hn hty) he
 
 theorem repC_node_congr {W₁ W₂ : World} (hn : W₁.node = W₂.node)
     {L : LogicalWorld} {n : Nat} {Γ : Metalean.Ctx L.ζ L.ps.length 0 n} {ρ : VarMap L.ζ L.ps.length n} :
     ∀ {v : CVal} {t : Expr L.ζ L.ps.length n}, RepC W₁ L Γ ρ v t → RepC W₂ L Γ ρ v t
   | _, _, .sort hlv => .sort hlv
   | _, _, .nat hlit => .nat hlit
+  | _, _, .byteArray hlit => .byteArray hlit
   | _, _, .str hnd hlit => .str (hn ▸ hnd) hlit
   | _, _, .neutral hrH hlen hrA =>
       .neutral (cHeadRep_node_congr hn hrH) hlen fun i hi => repC_node_congr hn (hrA i hi)
@@ -2838,7 +2968,8 @@ theorem LocalsOK.node_congr {W₁ W₂ : World} (hn : W₁.node = W₂.node) {L 
 theorem GenKnownMatch.maskWorld {W : World} {g : GenContextC} (S : U32 → Bool) (h : GenKnownMatch W g) :
     GenKnownMatch (maskWorld W S) g :=
   ⟨h.nat, h.nat_zero, h.nat_succ, h.string, h.string_of_list, h.char_, h.char_of_nat, h.list, h.list_nil,
-    h.list_cons, h.bool_true, h.bool_false, h.eager_reduce, h.and_⟩
+    h.list_cons, h.array, h.array_mk, h.byte_array, h.byte_array_mk, h.uint8, h.uint8_of_nat,
+    h.bool_true, h.bool_false, h.eager_reduce, h.and_⟩
 
 theorem cFootprint_of_maskWorld {W : World} {g : GenContextC} {K : U32 → Prop} {S : U32 → Bool} {n : U32}
     (h : CFootprint (maskWorld W S) g K n) : CFootprint W g K n := by
@@ -2916,6 +3047,18 @@ theorem WorldAgreesC.mask {W : World} {g : GenContextC} {S : U32 → Bool} {L : 
             | omega
             | (rename_i h1 h2; exact absurd h2 h1))
     exact hL.nativeSound cname op x y r occ rc hcls' hop hauth hnr' hres hco
+  byteOpSound := by
+    constructor
+    · intro n bs occ rc cls op auth res co
+      refine hL.byteOpSound.1 n bs occ rc ?_ op auth res co
+      simpa [World.ClassIs, World.cls, maskWorld_decl_of_clean (hRes n occ res)] using cls
+    · intro n bs i occ rc cls op auth res co
+      refine hL.byteOpSound.2 n bs i occ rc ?_ op auth res co
+      simpa [World.ClassIs, World.cls, maskWorld_decl_of_clean (hRes n occ res)] using cls
+  strProjSound := by
+    intro e s n ol occ ι η ss c hi dec levels params lt cell known schema slot auth
+    exact hL.strProjSound e s n ol occ η ss c hi dec levels params lt cell known
+      (World.StringTypeSchema.mono_world (maskWorld_extends W S) schema) slot auth
   propProjMotiveOK := hL.propProjMotiveOK
 
 /-- A fresh binder local's slot, read in a logical world agreeing with the world with `S` masked out:
@@ -2923,7 +3066,7 @@ the local's type, evaluated from a clean type expression that denotes `A_slot`, 
 type equal to the binder domain `A`. -/
 theorem binderLocal_of_open_eval {W : World} {g : GenContextC} {T : LocalTable} {Δ : Ctx}
     (S : U32 → Bool) (hSubW : WorldSubClosed (maskWorld W S) W S) (hKn : KnownClean W S)
-    {tyExpr : U32} (hStr : CTermHasStr W.node tyExpr → StringKnownClean W S)
+    {tyExpr : U32} (hStr : ∀ ⦃kind⦄, CTermHasLiteral W.node tyExpr kind → LiteralKnownClean W S kind)
     (hkm : GenKnownMatch W g)
     (L : LogicalWorld)
     (hnd : ∀ u : U32, W.node u = L.nodes u.val)
@@ -3086,6 +3229,7 @@ theorem avoids_of_infer_full {W : World} {Δ : Ctx} {σ : CEnv} {e : U32} {τ : 
   | inferSort h1 _ _ => cases hf; intro _ _; exact .sort h1
   | inferConst h1 _ _ _ _ _ => cases hf; intro _ _; exact .const h1
   | inferNat h1 _ _ => cases hf; intro _ _; exact .nat h1
+  | inferByteArray h1 _ => cases hf; intro _ _; exact .byteArray h1
   | inferStr h1 _ => cases hf; intro _ _; exact .str h1
   | appFullUses h1 _ _ _ _ _ _ _ _ _ ih1 _ _ ih4 _ _ _ _ =>
     cases hf; intro i hnone
@@ -3463,7 +3607,7 @@ via `Stage1Bridge.whnfCert_strengthen_stage1`, and exports the per-prefix `(φ_p
 theorem teleSteps_to_teleWF {W : World} {g : GenContextC} {T : LocalTable} {Δ : Ctx}
     {nodes : scope_backend.Storage}
     (S : U32 → Bool) (hSubW : WorldSubClosed (maskWorld W S) W S) (hKn : KnownClean W S)
-    (hStr : (∃ e, W.StringTypeSchema e) → StringKnownClean W S)
+    (hStr : ∀ ⦃kind⦄, LiteralSchema W kind → LiteralKnownClean W S kind)
     (hkm : GenKnownMatch W g)
     (huns : Δ.unsafe_ = false)
     (L : LogicalWorld)
@@ -3578,7 +3722,7 @@ theorem teleSteps_to_teleWF {W : World} {g : GenContextC} {T : LocalTable} {Δ :
         have havA : ∀ i, Avoids W a i := fun i => by
           cases hav i with
           | pi h1 ha _ => rw [hnd, hc] at h1; cases h1; exact ha
-          | bound h1 _ | free h1 | sort h1 | const h1 | nat h1 | str h1
+          | bound h1 _ | free h1 | sort h1 | const h1 | nat h1 | byteArray h1 | str h1
           | app h1 _ _ | lam h1 _ _ | letE h1 _ _ _ | proj h1 _ =>
             rw [hnd, hc] at h1; cases h1
         -- 3. Extract fresh free variable `xi` for `x`.
@@ -3597,7 +3741,7 @@ theorem teleSteps_to_teleWF {W : World} {g : GenContextC} {T : LocalTable} {Δ :
           obtain ⟨j, rfl⟩ : ∃ j, i = j + 1 := ⟨i - 1, by omega⟩
           cases hav j with
           | pi h1 _ hb => rw [hnd, hc] at h1; cases h1; exact hb
-          | bound h1 _ | free h1 | sort h1 | const h1 | nat h1 | str h1
+          | bound h1 _ | free h1 | sort h1 | const h1 | nat h1 | byteArray h1 | str h1
           | app h1 _ _ | lam h1 _ _ | letE h1 _ _ _ | proj h1 _ =>
             rw [hnd, hc] at h1; cases h1
         have hmbB : rb.maxBound ≤ 1 := maxBound_le_of_avoids hnd hrb havB
@@ -3660,7 +3804,7 @@ theorem teleSteps_to_teleWF {W : World} {g : GenContextC} {T : LocalTable} {Δ :
             have hCleanE2 : CleanTerm W S F1 e2 :=
               cleanTerm_of_exprDenotes (fun u => by rw [hnd, hLnd]) hE2D (fun fv v hfv => by
                 have h1 := hFree1.1 fv v hfv
-                simp [F1, h1]) hRes (whnf_input_string_clean hcert hStr)
+                simp [F1, h1]) hRes (whnf_input_literal_clean hcert hStr)
             have hCleanE3 : CleanTerm W S F1 e3 :=
               transfer W T S F1 (WorldExtends.refl _) (fun _ _ _ h => h) ⟨hSubW, hKn, hCleanT1⟩ hCleanE2
             have hcert1 : WhnfCert (maskWorld W S) T1 Δ e2 e3 :=
@@ -3866,9 +4010,9 @@ theorem teleSteps_to_teleWF {W : World} {g : GenContextC} {T : LocalTable} {Δ :
         intro fv hnot
         have h7' := h7 fv hnot
         simpa using h7'
-      | const hcp | natLit hcp | strLit hcp => rw [hLnd, hc] at hcp; cases hcp
+      | const hcp | natLit hcp | strLit hcp | byteArrayLit hcp => rw [hLnd, hc] at hcp; cases hcp
     | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | lam hc' _ _
-    | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
+    | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | byteArrayLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
       rw [hLnd, hc] at hc'; cases hc'
 
 /-- Invariant-threading version of `formerCert_to_teleWF`: starts from `LocalsPartialOK` on
@@ -3880,7 +4024,7 @@ theorem formerCert_to_teleWF_inv {W : World} {g : GenContextC} {T : LocalTable} 
     {en : nbe.Engine} {gs : Option inductive.Gadgets} {params : alloc.vec.Vec U32} {np ni : Nat} {ty : U32}
     {xs : List (U32 × U32)} {ul : Lvl}
     (S : U32 → Bool) (hSubW : WorldSubClosed (maskWorld W S) W S) (hKn : KnownClean W S)
-    (hStr : (∃ e, W.StringTypeSchema e) → StringKnownClean W S)
+    (hStr : ∀ ⦃kind⦄, LiteralSchema W kind → LiteralKnownClean W S kind)
     (hkm : GenKnownMatch W g)
     (huns : Δ.unsafe_ = false)
     (L : LogicalWorld)
@@ -3992,7 +4136,7 @@ theorem formerCert_to_teleWF_inv {W : World} {g : GenContextC} {T : LocalTable} 
     simp only [T0, filterMaskLocalTable, F0, VarMap.empty]
     cases T Δ.context lid <;> simp
   have hCleanTy : CleanTerm W S F0 ty :=
-    ⟨hKTy, fun i hi => (hTyNoFree i hi).elim, fun lit => hStr (hInf.inferFull_stringSchema lit.termHasLit)⟩
+    ⟨hKTy, fun i hi => (hTyNoFree i hi).elim, fun {_} lit => hStr (hInf.inferFull_literalSchema lit)⟩
   have hW_step : ∃ (ty' w' : Expr L.ζ L.ps.length 0) (uw : Level L.ps.length),
       (∀ i, Avoids W w i) ∧
       ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup .nil (fun _ => none) ty ty' ∧
@@ -4081,7 +4225,7 @@ theorem formerCert_to_teleWF_inv {W : World} {g : GenContextC} {T : LocalTable} 
           rawUnivEval_of_lvlEval_eq (fun u => (hLsrc u).symm) hLv
         exact ⟨lv, rfl, UnivDenotes_lvlDenotes hlvD hRaw, hlvD⟩
       | bound _ hc' | free hc' _ | const hc' _ _ _ _ | app hc' _ _ | lam hc' _ _
-      | pi hc' _ _ | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
+      | pi hc' _ _ | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | byteArrayLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
         rw [hLnd, hCs] at hc'; cases hc'
     rcases hS with rfl | ⟨hcert, -⟩
     · obtain ⟨lv, hEq, hDen, rawSort⟩ := hSortInv tyF' hFD'
@@ -4093,7 +4237,7 @@ theorem formerCert_to_teleWF_inv {W : World} {g : GenContextC} {T : LocalTable} 
       have hCleanTyF : CleanTerm W S FF tyF :=
         cleanTerm_of_exprDenotes (fun u => by rw [hnd, hLnd]) hFD' (fun fv v hfv => by
           have h1 := hFreeF.1 fv v hfv
-          simp [FF, h1]) hRes (whnf_input_string_clean hcert hStr)
+          simp [FF, h1]) hRes (whnf_input_literal_clean hcert hStr)
       have hCleanS : CleanTerm W S FF s := former_sort_clean (l := l) (by rw [hnd]; exact hCs)
       have hcertF : WhnfCert (maskWorld W S) TF Δ tyF s :=
         whnfCert_strengthen_stage1 hSubW hKn hTFSub hcert hCleanTyF hCleanS
@@ -4318,7 +4462,7 @@ theorem formerCert_to_teleWF {W : World} {g : GenContextC} {T : LocalTable} {Δ 
   obtain ⟨_, indexed⟩ := hfc
   obtain ⟨Δ_params, Δ_idx, φ_params, ρ_params, lv, ty', h1, h2, _, h3, h4, h5, h6, h6a, h6b, h7, h8, -, h9, -, h10,
     h11, h12⟩ :=
-    formerCert_to_teleWF_inv S hSubW hKn (fun _ => hStr) hkm huns L hL hRes hnd hLnd hLps hLu hLsrc
+    formerCert_to_teleWF_inv S hSubW hKn (fun {kind} _ => hStr.literal kind) hkm huns L hL hRes hnd hLnd hLps hLu hLsrc
       (fun _ _ => True) trivial hLen indexed d hTyNoFree hKTy
       (fun k hk xi hci m hm Γk ρk φk Ak uk hΓk _ hβk hPk hFk hCTk hPrek hFresh hav hD hP hA =>
         ⟨trivial, hBinderLoc k hk xi hci hm Γk ρk φk Ak uk hΓk hβk hPk hFk hCTk hPrek hFresh hav hD hP hA⟩)
@@ -4413,6 +4557,11 @@ private theorem exprDenotes_closeStack_aux {ζ : Sigs} {E : Env ζ} {K : HeadRul
     | cons x xs ih => intro d; exact ih (d + 1)
   have hcloseNat : ∀ (kn : Nat) (cs : List U32) (d : Nat),
       closeStack (.natLit kn) cs d = .natLit kn := by
+    intro kn cs; induction cs with
+    | nil => intro _; rfl
+    | cons x xs ih => intro d; exact ih (d + 1)
+  have hcloseBytes : ∀ (kn : List UInt8) (cs : List U32) (d : Nat),
+      closeStack (.byteArrayLit kn) cs d = .byteArrayLit kn := by
     intro kn cs; induction cs with
     | nil => intro _; rfl
     | cons x xs ih => intro d; exact ih (d + 1)
@@ -4512,7 +4661,7 @@ private theorem exprDenotes_closeStack_aux {ζ : Sigs} {E : Env ζ} {K : HeadRul
       subst hidx
       exact ⟨.bound hlt hc2, .bound hc2⟩
     | free hc' | sort hc' | const hc' | app hc' _ _ | lam hc' _ _ | pi hc' _ _
-    | letE hc' _ _ _ | natLit hc' | strLit hc' | proj hc' _ => rw [hc] at hc'; cases hc'
+    | letE hc' _ _ _ | natLit hc' | strLit hc' | byteArrayLit hc' | proj hc' _ => rw [hc] at hc'; cases hc'
   | @free n m Ξ φ e fv v hc hfv =>
     intro _ d hn hφ rb eCl hrb heCl
     cases hrb with
@@ -4533,7 +4682,7 @@ private theorem exprDenotes_closeStack_aux {ζ : Sigs} {E : Env ζ} {K : HeadRul
         rw [hφ fv, liftFreeN_apply, (hextFree fv clos hndClos).2 hmem, ← liftFreeN_apply] at hfv
         exact ⟨.free hc2 hfv, .free hc2⟩
     | bound hc' | sort hc' | const hc' | app hc' _ _ | lam hc' _ _ | pi hc' _ _
-    | letE hc' _ _ _ | natLit hc' | strLit hc' | proj hc' _ => rw [hc] at hc'; cases hc'
+    | letE hc' _ _ _ | natLit hc' | strLit hc' | byteArrayLit hc' | proj hc' _ => rw [hc] at hc'; cases hc'
   | @sort n m Ξ φ e l u hc hu =>
     intro _ d _ _ rb eCl hrb heCl
     cases hrb with
@@ -4542,7 +4691,7 @@ private theorem exprDenotes_closeStack_aux {ζ : Sigs} {E : Env ζ} {K : HeadRul
       rw [hcloseSort] at heCl
       cases heCl with | sort hc2 => exact ⟨.sort hc2 hu, .sort hc2⟩
     | bound hc' | free hc' | const hc' | app hc' _ _ | lam hc' _ _ | pi hc' _ _
-    | letE hc' _ _ _ | natLit hc' | strLit hc' | proj hc' _ => rw [hc] at hc'; cases hc'
+    | letE hc' _ _ _ | natLit hc' | strLit hc' | byteArrayLit hc' | proj hc' _ => rw [hc] at hc'; cases hc'
   | @const n m Ξ φ e cname us ls occ rc t hc hres hco hls hdt =>
     intro _ d _ _ rb eCl hrb heCl
     cases hrb with
@@ -4552,7 +4701,7 @@ private theorem exprDenotes_closeStack_aux {ζ : Sigs} {E : Env ζ} {K : HeadRul
       obtain ⟨us2, hc2, hus2⟩ := rtd_const_inv heCl
       exact ⟨.const hc2 hres hco (by rwa [hus2]) hdt, .const hc2⟩
     | bound hc' | free hc' | sort hc' | app hc' _ _ | lam hc' _ _ | pi hc' _ _
-    | letE hc' _ _ _ | natLit hc' | strLit hc' | proj hc' _ => rw [hc] at hc'; cases hc'
+    | letE hc' _ _ _ | natLit hc' | strLit hc' | byteArrayLit hc' | proj hc' _ => rw [hc] at hc'; cases hc'
   | @app n m Ξ φ e f a f' a' hc _ _ ihf iha =>
     intro hpt d hn hφ rb eCl hrb heCl
     cases hrb with
@@ -4566,9 +4715,9 @@ private theorem exprDenotes_closeStack_aux {ζ : Sigs} {E : Env ζ} {K : HeadRul
         obtain ⟨df, pf⟩ := ihf hptf d hn hφ hrf hf2
         obtain ⟨da, pa⟩ := iha hpta d hn hφ hra ha2
         exact ⟨.app hc2 df da, .app hc2 pf pa⟩
-      | const hcp | natLit hcp | strLit hcp => simp only [hc, Option.some.injEq, reduceCtorEq] at hcp
+      | const hcp | natLit hcp | strLit hcp | byteArrayLit hcp => simp only [hc, Option.some.injEq, reduceCtorEq] at hcp
     | bound hc' | free hc' | sort hc' | const hc' | lam hc' _ _ | pi hc' _ _
-    | letE hc' _ _ _ | natLit hc' | strLit hc' | proj hc' _ => rw [hc] at hc'; cases hc'
+    | letE hc' _ _ _ | natLit hc' | strLit hc' | byteArrayLit hc' | proj hc' _ => rw [hc] at hc'; cases hc'
   | @lam n m Ξ φ e t b t' b' hc _ _ iht ihb =>
     intro hpt d hn hφ rb eCl hrb heCl
     cases hrb with
@@ -4591,9 +4740,9 @@ private theorem exprDenotes_closeStack_aux {ζ : Sigs} {E : Env ζ} {K : HeadRul
           cases h : liftFreeN d (liftFreeN clos.length φ₀) fv <;> rfl
         rw [hliftEq] at db
         exact ⟨.lam hc2 dt db, .lam hc2 pt pb⟩
-      | const hcp | natLit hcp | strLit hcp => simp only [hc, Option.some.injEq, reduceCtorEq] at hcp
+      | const hcp | natLit hcp | strLit hcp | byteArrayLit hcp => simp only [hc, Option.some.injEq, reduceCtorEq] at hcp
     | bound hc' | free hc' | sort hc' | const hc' | app hc' _ _ | pi hc' _ _
-    | letE hc' _ _ _ | natLit hc' | strLit hc' | proj hc' _ => rw [hc] at hc'; cases hc'
+    | letE hc' _ _ _ | natLit hc' | strLit hc' | byteArrayLit hc' | proj hc' _ => rw [hc] at hc'; cases hc'
   | @pi n m Ξ φ e t b t' b' hc _ _ iht ihb =>
     intro hpt d hn hφ rb eCl hrb heCl
     cases hrb with
@@ -4616,9 +4765,9 @@ private theorem exprDenotes_closeStack_aux {ζ : Sigs} {E : Env ζ} {K : HeadRul
           cases h : liftFreeN d (liftFreeN clos.length φ₀) fv <;> rfl
         rw [hliftEq] at db
         exact ⟨.pi hc2 dt db, .pi hc2 pt pb⟩
-      | const hcp | natLit hcp | strLit hcp => simp only [hc, Option.some.injEq, reduceCtorEq] at hcp
+      | const hcp | natLit hcp | strLit hcp | byteArrayLit hcp => simp only [hc, Option.some.injEq, reduceCtorEq] at hcp
     | bound hc' | free hc' | sort hc' | const hc' | app hc' _ _ | lam hc' _ _
-    | letE hc' _ _ _ | natLit hc' | strLit hc' | proj hc' _ => rw [hc] at hc'; cases hc'
+    | letE hc' _ _ _ | natLit hc' | strLit hc' | byteArrayLit hc' | proj hc' _ => rw [hc] at hc'; cases hc'
   | @letE n m Ξ φ e t v b t' v' b' hc _ _ _ iht ihv ihb =>
     intro hpt d hn hφ rb eCl hrb heCl
     cases hrb with
@@ -4642,9 +4791,9 @@ private theorem exprDenotes_closeStack_aux {ζ : Sigs} {E : Env ζ} {K : HeadRul
           cases h : liftFreeN d (liftFreeN clos.length φ₀) fv <;> rfl
         rw [hliftEq] at db
         exact ⟨.letE hc2 dt dv db, .letE hc2 pt pv pb⟩
-      | const hcp | natLit hcp | strLit hcp => simp only [hc, Option.some.injEq, reduceCtorEq] at hcp
+      | const hcp | natLit hcp | strLit hcp | byteArrayLit hcp => simp only [hc, Option.some.injEq, reduceCtorEq] at hcp
     | bound hc' | free hc' | sort hc' | const hc' | app hc' _ _ | lam hc' _ _ | pi hc' _ _
-    | natLit hc' | strLit hc' | proj hc' _ => rw [hc] at hc'; cases hc'
+    | natLit hc' | strLit hc' | byteArrayLit hc' | proj hc' _ => rw [hc] at hc'; cases hc'
   | @natLit n m Ξ φ e kn t hc hlit =>
     intro _ d _ _ rb eCl hrb heCl
     cases hrb with
@@ -4654,7 +4803,17 @@ private theorem exprDenotes_closeStack_aux {ζ : Sigs} {E : Env ζ} {K : HeadRul
       obtain ⟨k2, hc2, hval⟩ := rtd_natLit_inv heCl
       exact ⟨.natLit hc2 (by rwa [hval]), .natLit hc2⟩
     | bound hc' | free hc' | sort hc' | const hc' | app hc' _ _ | lam hc' _ _ | pi hc' _ _
-    | letE hc' _ _ _ | strLit hc' | proj hc' _ => rw [hc] at hc'; cases hc'
+    | letE hc' _ _ _ | strLit hc' | byteArrayLit hc' | proj hc' _ => rw [hc] at hc'; cases hc'
+  | @byteArrayLit n m Ξ φ e kn t hc hlit =>
+    intro _ d _ _ rb eCl hrb heCl
+    cases hrb with
+    | byteArrayLit hc' =>
+      rw [hc] at hc'; cases hc'
+      rw [hcloseBytes] at heCl
+      obtain ⟨k2, hc2, hval⟩ := rtd_byteArrayLit_inv heCl
+      exact ⟨.byteArrayLit hc2 (by rwa [hval]), .byteArrayLit hc2⟩
+    | bound hc' | free hc' | sort hc' | const hc' | app hc' _ _ | lam hc' _ _ | pi hc' _ _
+    | letE hc' _ _ _ | natLit hc' | strLit hc' | proj hc' _ => rw [hc] at hc'; cases hc'
   | @strLit n m Ξ φ e s t hc hlit =>
     intro _ d _ _ rb eCl hrb heCl
     cases hrb with
@@ -4663,7 +4822,7 @@ private theorem exprDenotes_closeStack_aux {ζ : Sigs} {E : Env ζ} {K : HeadRul
       rw [hcloseStr] at heCl
       cases heCl with | strLit hc2 => exact ⟨.strLit hc2 hlit, .strLit hc2⟩
     | bound hc' | free hc' | sort hc' | const hc' | app hc' _ _ | lam hc' _ _ | pi hc' _ _
-    | letE hc' _ _ _ | natLit hc' | proj hc' _ => rw [hc] at hc'; cases hc'
+    | letE hc' _ _ _ | natLit hc' | byteArrayLit hc' | proj hc' _ => rw [hc] at hc'; cases hc'
   | @proj ι η n m Ξ φ e owner idx s s' occ sSort c hi ls v ps_raw fieldIdx dec
       hc hres hco hdec huniq hlt hfi _ hsty hok hgp ihs =>
     intro hpt d hn hφ rb eCl hrb heCl
@@ -4677,7 +4836,7 @@ private theorem exprDenotes_closeStack_aux {ζ : Sigs} {E : Env ζ} {K : HeadRul
       exact ⟨.proj hc2 hres hco hdec huniq hlt hfi ds hsty hok hgp,
         .proj hc2 hres hco hdec huniq hlt hfi ps' hptok⟩
     | bound hc' | free hc' | sort hc' | const hc' | app hc' _ _ | lam hc' _ _
-    | pi hc' _ _ | letE hc' _ _ _ | natLit hc' | strLit hc' => rw [hc] at hc'; cases hc'
+    | pi hc' _ _ | letE hc' _ _ _ | natLit hc' | strLit hc' | byteArrayLit hc' => rw [hc] at hc'; cases hc'
 
 /-- Multi-variable closing invariance (`closeStack`) at `d = 0`. -/
 theorem exprDenotes_closeStack {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
@@ -4907,71 +5066,67 @@ theorem exprDenotes_openFree_aux {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
   induction hden with
   | @bound n m Ξ φ e idx hlt hc =>
     intro _ d hn _ rb e2 hrb hmb he2
-    cases hrb with
-    | bound hc' =>
-      rw [hc] at hc'; cases hc'
-      simp only [RawTerm.maxBound] at hmb
-      by_cases hltD : idx.val < d
-      · simp only [RawTerm.substBlock, hltD, ↓reduceIte] at he2
-        obtain ⟨idx2, hc2, hval⟩ := rtd_bound_inv he2
-        have hidx : idx2 = idx := UScalar.eq_of_val_eq hval
-        subst hidx
-        exact ⟨.bound hlt hc2, .bound hc2⟩
-      · have hrel : idx.val - d < (xs.map RawTerm.free).length := by simp; omega
-        simp only [RawTerm.substBlock, hltD, ↓reduceIte, hrel, ↓reduceDIte, List.getElem_map,
-          RawTerm.shift] at he2
-        cases he2 with | free hc2 =>
-        have hj : idx.val - d < xs.reverse.length := by simp; omega
-        have hget : xs.reverse[idx.val - d]'hj = xs[xs.length - 1 - (idx.val - d)]'(by omega) := by
-          rw [List.getElem_reverse]
-        have hmem := extendFreeStack_getElem φ₀ xs.reverse (List.nodup_reverse.mpr hnd) (idx.val - d) hj
-        rw [hget] at hmem
-        have hmap : (liftFreeN d (extendFreeStack φ₀ xs.reverse) (xs[xs.length - 1 - (idx.val - d)]'(by omega))).map
-            (fun v => (⟨v.val, by have := revLen xs; omega⟩ : Var n)) = some ⟨n - 1 - idx.val, by omega⟩ := by
-          rw [liftFreeN_apply, hmem]
-          simp only [Option.map_some, List.length_reverse]
-          congr 1
-          ext
-          simp only
-          omega
-        simp only [List.length_map] at hc2
-        exact ⟨.free hc2 hmap, .free hc2⟩
-    | _ => simp_all
+    have heq := raw_inv hc hrb
+    simp only [RawOfNode] at heq
+    subst rb
+    simp only [RawTerm.maxBound] at hmb
+    by_cases hltD : idx.val < d
+    · simp only [RawTerm.substBlock, hltD, ↓reduceIte] at he2
+      obtain ⟨idx2, hc2, hval⟩ := rtd_bound_inv he2
+      have hidx : idx2 = idx := UScalar.eq_of_val_eq hval
+      subst hidx
+      exact ⟨.bound hlt hc2, .bound hc2⟩
+    · have hrel : idx.val - d < (xs.map RawTerm.free).length := by simp; omega
+      simp only [RawTerm.substBlock, hltD, ↓reduceIte, hrel, ↓reduceDIte, List.getElem_map,
+        RawTerm.shift] at he2
+      cases he2 with | free hc2 =>
+      have hj : idx.val - d < xs.reverse.length := by simp; omega
+      have hget : xs.reverse[idx.val - d]'hj = xs[xs.length - 1 - (idx.val - d)]'(by omega) := by
+        rw [List.getElem_reverse]
+      have hmem := extendFreeStack_getElem φ₀ xs.reverse (List.nodup_reverse.mpr hnd) (idx.val - d) hj
+      rw [hget] at hmem
+      have hmap : (liftFreeN d (extendFreeStack φ₀ xs.reverse) (xs[xs.length - 1 - (idx.val - d)]'(by omega))).map
+          (fun v => (⟨v.val, by have := revLen xs; omega⟩ : Var n)) = some ⟨n - 1 - idx.val, by omega⟩ := by
+        rw [liftFreeN_apply, hmem]
+        simp only [Option.map_some, List.length_reverse]
+        congr 1
+        ext
+        simp only
+        omega
+      simp only [List.length_map] at hc2
+      exact ⟨.free hc2 hmap, .free hc2⟩
   | @free n m Ξ φ e fv v hc hfv =>
     intro _ d hn hφ rb e2 hrb _ he2
-    cases hrb with
-    | free hc' =>
-      rw [hc] at hc'; cases hc'
-      simp only [RawTerm.substBlock] at he2
-      cases he2 with | free hc2 =>
-      have hnm : fv ∉ xs := by
-        intro hm
-        rw [hφ fv, liftFreeN_apply, liftFreeN_apply, hfresh fv hm] at hfv
-        simp at hfv
-      have hfv' : (liftFreeN d (extendFreeStack φ₀ xs.reverse) fv).map (fun v => ⟨v.val, by have := revLen xs; omega⟩) = some v := by
-        rw [← hfv, hφ fv, liftFreeN_apply, liftFreeN_apply, liftFreeN_apply,
-          extendFreeStack_not_mem φ₀ xs.reverse fv (by simpa using hnm)]
-        simp only [Option.map_map]
-        rfl
-      exact ⟨.free hc2 hfv', .free hc2⟩
-    | _ => simp_all
+    have heq := raw_inv hc hrb
+    simp only [RawOfNode] at heq
+    subst rb
+    simp only [RawTerm.substBlock] at he2
+    cases he2 with | free hc2 =>
+    have hnm : fv ∉ xs := by
+      intro hm
+      rw [hφ fv, liftFreeN_apply, liftFreeN_apply, hfresh fv hm] at hfv
+      simp at hfv
+    have hfv' : (liftFreeN d (extendFreeStack φ₀ xs.reverse) fv).map (fun v => ⟨v.val, by have := revLen xs; omega⟩) = some v := by
+      rw [← hfv, hφ fv, liftFreeN_apply, liftFreeN_apply, liftFreeN_apply,
+        extendFreeStack_not_mem φ₀ xs.reverse fv (by simpa using hnm)]
+      simp only [Option.map_map]
+      rfl
+    exact ⟨.free hc2 hfv', .free hc2⟩
   | @sort n m Ξ φ e l u hc hu =>
     intro _ d _ _ rb e2 hrb _ he2
-    cases hrb with
-    | sort hc' =>
-      rw [hc] at hc'; cases hc'
-      simp only [RawTerm.substBlock] at he2
-      cases he2 with | sort hc2 => exact ⟨.sort hc2 hu, .sort hc2⟩
-    | _ => simp_all
+    have heq := raw_inv hc hrb
+    simp only [RawOfNode] at heq
+    subst rb
+    simp only [RawTerm.substBlock] at he2
+    cases he2 with | sort hc2 => exact ⟨.sort hc2 hu, .sort hc2⟩
   | @const n m Ξ φ e cname us ls occ rc t hc hres hco hls hdt =>
     intro _ d _ _ rb e2 hrb _ he2
-    cases hrb with
-    | const hc' =>
-      rw [hc] at hc'; cases hc'
-      simp only [RawTerm.substBlock] at he2
-      obtain ⟨us2, hc2, hus2⟩ := rtd_const_inv he2
-      exact ⟨.const hc2 hres hco (by rwa [hus2]) hdt, .const hc2⟩
-    | _ => simp_all
+    have heq := raw_inv hc hrb
+    simp only [RawOfNode] at heq
+    subst rb
+    simp only [RawTerm.substBlock] at he2
+    obtain ⟨us2, hc2, hus2⟩ := rtd_const_inv he2
+    exact ⟨.const hc2 hres hco (by rwa [hus2]) hdt, .const hc2⟩
   | @app n m Ξ φ e f a f' a' hc _ _ ihf iha =>
     intro hpt d hn hφ rb e2 hrb hmb he2
     cases hrb with
@@ -5072,21 +5227,27 @@ theorem exprDenotes_openFree_aux {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
     | _ => simp_all
   | @natLit n m Ξ φ e kn t hc hlit =>
     intro _ d _ _ rb e2 hrb _ he2
-    cases hrb with
-    | natLit hc' =>
-      rw [hc] at hc'; cases hc'
-      simp only [RawTerm.substBlock] at he2
-      obtain ⟨k2, hc2, hval⟩ := rtd_natLit_inv he2
-      exact ⟨.natLit hc2 (by rwa [hval]), .natLit hc2⟩
-    | _ => simp_all
+    have heq := raw_inv hc hrb
+    simp only [RawOfNode] at heq
+    subst rb
+    simp only [RawTerm.substBlock] at he2
+    obtain ⟨k2, hc2, hval⟩ := rtd_natLit_inv he2
+    exact ⟨.natLit hc2 (by rwa [hval]), .natLit hc2⟩
+  | @byteArrayLit n m Ξ φ e kn t hc hlit =>
+    intro _ d _ _ rb e2 hrb _ he2
+    have heq := raw_inv hc hrb
+    simp only [RawOfNode] at heq
+    subst rb
+    simp only [RawTerm.substBlock] at he2
+    obtain ⟨k2, hc2, hval⟩ := rtd_byteArrayLit_inv he2
+    exact ⟨.byteArrayLit hc2 (by rwa [hval]), .byteArrayLit hc2⟩
   | @strLit n m Ξ φ e s t hc hlit =>
     intro _ d _ _ rb e2 hrb _ he2
-    cases hrb with
-    | strLit hc' =>
-      rw [hc] at hc'; cases hc'
-      simp only [RawTerm.substBlock] at he2
-      cases he2 with | strLit hc2 => exact ⟨.strLit hc2 hlit, .strLit hc2⟩
-    | _ => simp_all
+    have heq := raw_inv hc hrb
+    simp only [RawOfNode] at heq
+    subst rb
+    simp only [RawTerm.substBlock] at he2
+    cases he2 with | strLit hc2 => exact ⟨.strLit hc2 hlit, .strLit hc2⟩
   | @proj ι η n m Ξ φ e owner idx s s' occ sSort c hi ls v ps_raw fieldIdx dec
       hc hres hco hdec huniq hlt hfi _ hsty hok hgp ihs =>
     intro hpt d hn hφ rb e2 hrb hmb he2
@@ -5162,6 +5323,7 @@ theorem closeStack_substBlock_free {xs : List U32} (hnd : xs.Nodup) :
   | .const nm us, D, _, _ => closeStack_atom _ (fun _ _ => rfl) _ _
   | .natLit k, D, _, _ => closeStack_atom _ (fun _ _ => rfl) _ _
   | .strLit k, D, _, _ => closeStack_atom _ (fun _ _ => rfl) _ _
+  | .byteArrayLit k, D, _, _ => closeStack_atom _ (fun _ _ => rfl) _ _
   | .app f a, D, hf, hmb => by
     simp only [RawTerm.maxBound] at hmb
     simp only [RawTerm.substBlock, closeStack_app]
@@ -5213,6 +5375,7 @@ theorem maxBound_substBlock_free (xs : List U32) :
   | .const _ _, _, _ => by simp [RawTerm.substBlock, RawTerm.maxBound]
   | .natLit _, _, _ => by simp [RawTerm.substBlock, RawTerm.maxBound]
   | .strLit _, _, _ => by simp [RawTerm.substBlock, RawTerm.maxBound]
+  | .byteArrayLit _, _, _ => by simp [RawTerm.substBlock, RawTerm.maxBound]
   | .app f a, d, h => by
     simp only [RawTerm.maxBound] at h
     have h1 := maxBound_substBlock_free xs f d (by omega)
@@ -5295,6 +5458,7 @@ theorem exprDenotes_ctxEquiv_toLeft {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as 
   | const hc hres hco hls hden => intro _ _ _ _; exact .const hc hres hco hls hden
   | natLit hc hl => intro _ _ _ _; exact .natLit hc hl
   | strLit hc hl => intro _ _ _ _; exact .strLit hc hl
+  | byteArrayLit hc hl => intro _ _ _ _; exact .byteArrayLit hc hl
   | app hc _ _ ih1 ih2 =>
     intro hsub hEq hok ⟨T, hty⟩
     obtain ⟨_, _, hf, ha, _⟩ := Defeq.app_inv hty
@@ -5365,8 +5529,8 @@ The certificate is strengthened to the `S`-masked table of the frame's locals be
 theorem paramCert_to_typeEq {W : World} {g : GenContextC} {T : LocalTable} {Δ : Ctx}
     {en : nbe.Engine} {a x : U32}
     (S : U32 → Bool) (hSubW : WorldSubClosed (maskWorld W S) W S) (hKn : KnownClean W S)
-    (hStr : CTermHasStr W.node a ∨ (∃ idx pt o, termCell en.t.scope x.val = some (.Free idx) ∧
-      en.locals.val[idx.val]? = some (pt, o) ∧ CTermHasStr W.node pt) → StringKnownClean W S)
+    (hStr : ∀ ⦃kind⦄, CTermHasLiteral W.node a kind ∨ (∃ idx pt o, termCell en.t.scope x.val = some (.Free idx) ∧
+      en.locals.val[idx.val]? = some (pt, o) ∧ CTermHasLiteral W.node pt kind) → LiteralKnownClean W S kind)
     (hkm : GenKnownMatch W g)
     (hpc : ParamCert W T Δ en a x)
     (L : LogicalWorld)
@@ -5409,9 +5573,9 @@ theorem paramCert_to_typeEq {W : World} {g : GenContextC} {T : LocalTable} {Δ :
   have hφF : ∀ fv v, φ fv = some v → F fv.val := fun fv v hfv => by
     have h1 := hFree fv v hfv
     simp [F, h1]
-  have hCleanA : CleanTerm W S F a := cleanTerm_of_exprDenotes hnd hdenA hφF hRes (fun h => hStr (.inl h))
+  have hCleanA : CleanTerm W S F a := cleanTerm_of_exprDenotes hnd hdenA hφF hRes (fun {kind} h => hStr (kind := kind) (.inl h))
   have hCleanP : CleanTerm W S F pt := cleanTerm_of_exprDenotes hnd hdenLt hφF hRes
-    (fun h => hStr (.inr ⟨idx, pt, o, hcell, hget, h⟩))
+    (fun {kind} h => hStr (kind := kind) (.inr ⟨idx, pt, o, hcell, hget, h⟩))
   obtain ⟨ca, hEvA'⟩ := replays_strengthen_stage1 hSubW hKn hTSub hEvA ⟨cleanEnvFor_empty _ _ _ _, hCleanA⟩
   obtain ⟨cb, hEvB'⟩ := replays_strengthen_stage1 hSubW hKn hTSub hEvB ⟨cleanEnvFor_empty _ _ _ _, hCleanP⟩
   have hConv' := convReplays_strengthen_stage1 hSubW hKn hTSub hConv ca cb
@@ -5608,7 +5772,7 @@ theorem rawTerm_substBlock_maxBound {args : List RawTerm} (hargs : ∀ a ∈ arg
         omega
       · rename_i hge hnotlt
         exfalso; omega
-  | .free _, _, _ | .sort _, _, _ | .const _ _, _, _ | .natLit _, _, _ | .strLit _, _, _ => by
+  | .free _, _, _ | .sort _, _, _ | .const _ _, _, _ | .natLit _, _, _ | .strLit _, _, _ | .byteArrayLit _, _, _ => by
     simp [RawTerm.substBlock, RawTerm.maxBound]
   | .app f a, depth, h => by
     simp only [RawTerm.maxBound, Nat.max_le] at h
@@ -5651,7 +5815,7 @@ theorem rawTerm_spine_maxBound :
     · exact hf2 x hx
     · exact h.2
   | .bound _, h | .free _, h | .sort _, h | .const _ _, h | .lam _ _, h | .pi _ _, h
-  | .letE _ _ _, h | .proj _ _ _, h | .natLit _, h | .strLit _, h =>
+  | .letE _ _ _, h | .proj _ _ _, h | .natLit _, h | .strLit _, h | .byteArrayLit _, h =>
     ⟨h, fun _ hx => by cases hx⟩
 
 theorem rawTerm_foldl_app_maxBound :
@@ -5666,7 +5830,7 @@ theorem rawTerm_foldl_app_maxBound :
 theorem rawLvlMap_maxBound {R : U32 → U32 → Prop} {a b : RawTerm} (h : RawLvlMap R a b) :
     b.maxBound = a.maxBound := by
   induction h with
-  | bound | free | sort _ | const _ | natLit | strLit => rfl
+  | bound | free | sort _ | const _ | natLit | strLit | byteArrayLit => rfl
   | app _ _ ih1 ih2 | lam _ _ ih1 ih2 | pi _ _ ih1 ih2 => simp [RawTerm.maxBound, ih1, ih2]
   | letE _ _ _ ih1 ih2 ih3 => simp [RawTerm.maxBound, ih1, ih2, ih3]
   | proj _ ih => exact ih
@@ -5685,6 +5849,7 @@ theorem rawLvlMap_symm {R : U32 → U32 → Prop} {a b : RawTerm} (h : RawLvlMap
   | proj _ ih => exact .proj ih
   | natLit => exact .natLit
   | strLit => exact .strLit
+  | byteArrayLit => exact .byteArrayLit
 
 theorem exprDenotes_levelsOK {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
     {pre : punitEnv.as ⟶ E.as} {B : BindingTable E pre}
@@ -5723,6 +5888,10 @@ theorem exprDenotes_levelsOK {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
   | strLit hc _ =>
     intro r hr; cases hr with
     | strLit hc' => rw [hc] at hc'; cases hc'; trivial
+    | _ => simp_all
+  | byteArrayLit hc _ =>
+    intro r hr; cases hr with
+    | byteArrayLit hc' => rw [hc] at hc'; cases hc'; trivial
     | _ => simp_all
   | app hc _ _ ihf iha =>
     intro r hr; cases hr with
@@ -5809,7 +5978,7 @@ theorem exprDenotes_spine_decomp {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
   | .bound _, e, e', hr, hd, hp | .free _, e, e', hr, hd, hp | .sort _, e, e', hr, hd, hp
   | .const _ _, e, e', hr, hd, hp | .lam _ _, e, e', hr, hd, hp | .pi _ _, e, e', hr, hd, hp
   | .letE _ _ _, e, e', hr, hd, hp | .proj _ _ _, e, e', hr, hd, hp
-  | .natLit _, e, e', hr, hd, hp | .strLit _, e, e', hr, hd, hp =>
+  | .natLit _, e, e', hr, hd, hp | .strLit _, e, e', hr, hd, hp | .byteArrayLit _, e, e', hr, hd, hp =>
     ⟨e, e', [], [], rfl, hr, hd, hp, .nil, .nil, .nil⟩
 
 /-- Rebuild `ExprDenotes` + `ExprProjTeleOK` on a handle denoting `args.foldl .app hR`. -/
@@ -6353,6 +6522,16 @@ private theorem exprDenotes_substOne_raw_aux {ζ : Sigs} {E : Env ζ}
       rw [Expr.wkClosed_subst]
       exact ⟨.natLit hc2 (by rwa [hval]), .natLit hc2⟩
     | _ => simp_all only [Option.some.injEq, reduceCtorEq]
+  | @byteArrayLit n₁ m₁ Ξ₁ φ₁ e k t hc hlit =>
+    intro _ n₂ m₂ Ξ₂ φ₂ σ _ _ _ r e2 _ _ hr _ he2 _ _ _ _ _ _ _ _ _ _ _
+    cases hr with
+    | byteArrayLit hc' =>
+      rw [hc] at hc'; cases hc'
+      simp only [RawTerm.substOne, RawTerm.substBlock] at he2
+      obtain ⟨k2, hc2, hval⟩ := rtd_byteArrayLit_inv he2
+      rw [Expr.wkClosed_subst]
+      exact ⟨.byteArrayLit hc2 (by rwa [hval]), .byteArrayLit hc2⟩
+    | _ => simp_all only [Option.some.injEq, reduceCtorEq]
   | @strLit n₁ m₁ Ξ₁ φ₁ e s t hc hlit =>
     intro _ n₂ m₂ Ξ₂ φ₂ σ _ _ _ r e2 _ _ hr _ he2 _ _ _ _ _ _ _ _ _ _ _
     cases hr with
@@ -6515,6 +6694,15 @@ private theorem exprDenotes_substBlock_free_aux {ζ : Sigs} {E : Env ζ} {K : He
       simp only [RawTerm.substBlock] at he2
       obtain ⟨k2, hc2, hval⟩ := rtd_natLit_inv he2
       exact ⟨.natLit hc2 (by rwa [hval]), .natLit hc2⟩
+    | _ => simp_all
+  | @byteArrayLit n m Ξ φ e kn t hc hlit =>
+    intro _ _ _ _ r e2 hr he2
+    cases hr with
+    | byteArrayLit hc' =>
+      rw [hc] at hc'; cases hc'
+      simp only [RawTerm.substBlock] at he2
+      obtain ⟨k2, hc2, hval⟩ := rtd_byteArrayLit_inv he2
+      exact ⟨.byteArrayLit hc2 (by rwa [hval]), .byteArrayLit hc2⟩
     | _ => simp_all
   | @strLit n m Ξ φ e s t hc hlit =>
     intro _ _ _ _ r e2 hr he2
@@ -7438,9 +7626,9 @@ theorem ctorTele_to_fields {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
           hLiftEq (n + (x :: xs').length) (by simp; omega) rfl
         refine ⟨doms, hdoms, states, hst, Δ_ctor, ef'', uf', h3, h4, h5, h6, ?_, h8, h9, h10⟩
         simpa using h7
-      | const hcp | natLit hcp | strLit hcp => simp only [hc, Option.some.injEq, reduceCtorEq] at hcp
+      | const hcp | natLit hcp | strLit hcp | byteArrayLit hcp => simp only [hc, Option.some.injEq, reduceCtorEq] at hcp
     | bound _ hc' | free hc' _ | sort hc' _ | const hc' _ _ _ _ | app hc' _ _ | lam hc' _ _
-    | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
+    | letE hc' _ _ _ | natLit hc' _ | strLit hc' _ | byteArrayLit hc' _ | proj hc' _ _ _ _ _ _ _ _ _ _ =>
       rw [hc] at hc'; cases hc'
 
 /-! ### 4. General `Env.Prefix` Step-Lifting & `WorldAgreesC` Step Extensions -/
@@ -7570,6 +7758,35 @@ theorem litL_map_env {ζ₀ ζ₁ : Sigs} {E₀ : Env ζ₀} {E₁ : Env ζ₁}
       ofN.map stepPre.sigs, litC_map_env hext hofN, n.map stepPre.sigs, litN_map_env hext c.toNat hn,
       tl.map stepPre.sigs, litL_map_env hext cs htl, rfl⟩
 
+theorem litU8List_map_env {ζ₀ ζ₁ : Sigs} {E₀ : Env ζ₀} {E₁ : Env ζ₁}
+    {pre₀ : punitEnv.as ⟶ E₀.as} {pre₁ : punitEnv.as ⟶ E₁.as}
+    {B₀ : BindingTable E₀ pre₀} {B₁ : BindingTable E₁ pre₁}
+    {stepPre : E₀.as ⟶ E₁.as} (hext : BindingTableExtends B₀ B₁ stepPre)
+    {ℓ : Nat} : ∀ (cs : List UInt8) {t : Expr ζ₀ ℓ 0},
+      litU8List E₀ B₀ cs = some t → litU8List E₁ B₁ cs = some (t.map stepPre.sigs)
+  | [], _, h => by
+    simp only [litU8List, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h ⊢
+    obtain ⟨nil_, hnil, ch, hch, rfl⟩ := h
+    exact ⟨nil_.map stepPre.sigs, litC_map_env hext hnil, ch.map stepPre.sigs, litC_map_env hext hch, rfl⟩
+  | c :: cs, _, h => by
+    simp only [litU8List, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h ⊢
+    obtain ⟨cons_, hcons, ch, hch, ofN, hofN, n, hn, tl, htl, rfl⟩ := h
+    exact ⟨cons_.map stepPre.sigs, litC_map_env hext hcons, ch.map stepPre.sigs, litC_map_env hext hch,
+      ofN.map stepPre.sigs, litC_map_env hext hofN, n.map stepPre.sigs, litN_map_env hext c.toNat hn,
+      tl.map stepPre.sigs, litU8List_map_env hext cs htl, rfl⟩
+
+theorem litB_map_env {ζ₀ ζ₁ : Sigs} {E₀ : Env ζ₀} {E₁ : Env ζ₁}
+    {pre₀ : punitEnv.as ⟶ E₀.as} {pre₁ : punitEnv.as ⟶ E₁.as}
+    {B₀ : BindingTable E₀ pre₀} {B₁ : BindingTable E₁ pre₁}
+    {stepPre : E₀.as ⟶ E₁.as} (hext : BindingTableExtends B₀ B₁ stepPre)
+    {ℓ : Nat} {bs : List UInt8} {t : Expr ζ₀ ℓ 0}
+    (h : litB E₀ B₀ bs = some t) :
+    litB E₁ B₁ bs = some (t.map stepPre.sigs) := by
+  simp only [litB, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h ⊢
+  obtain ⟨ba, hba, arr, harr, u8, hu8, l, hl, rfl⟩ := h
+  exact ⟨ba.map stepPre.sigs, litC_map_env hext hba, arr.map stepPre.sigs, litC_map_env hext harr,
+    u8.map stepPre.sigs, litC_map_env hext hu8, l.map stepPre.sigs, litU8List_map_env hext bs hl, rfl⟩
+
 theorem litS_map_env {ζ₀ ζ₁ : Sigs} {E₀ : Env ζ₀} {E₁ : Env ζ₁}
     {pre₀ : punitEnv.as ⟶ E₀.as} {pre₁ : punitEnv.as ⟶ E₁.as}
     {B₀ : BindingTable E₀ pre₀} {B₁ : BindingTable E₁ pre₁}
@@ -7654,6 +7871,9 @@ theorem exprDenotes_map_env {ζ₀ ζ₁ : Sigs} {E₀ : Env ζ₀} {E₁ : Env 
   | strLit hc hlit =>
     rw [Expr.map_wkClosed]
     exact .strLit (hnd _ _ hc) (litS_map_env hext hlit)
+  | byteArrayLit hc hlit =>
+    rw [Expr.map_wkClosed]
+    exact .byteArrayLit (hnd _ _ hc) (litB_map_env hext hlit)
   | @proj ι η n m Ξ φ e owner idx s s' occ sSort c hi ls v ps_raw fieldIdx dec
       hc hres hco hdec huniq hlt hfi _ hsty _ hgp ihs =>
     rw [canonicalProjTerm_map stepPre, head_map_trans, ← hext.pre_sigs]
@@ -7698,6 +7918,7 @@ theorem exprProjTeleOK_map_env {ζ₀ ζ₁ : Sigs} {E₀ : Env ζ₀} {E₁ : E
   | const hc => exact .const (hnd _ _ hc)
   | natLit hc => exact .natLit (hnd _ _ hc)
   | strLit hc => exact .strLit (hnd _ _ hc)
+  | byteArrayLit hc => exact .byteArrayLit (hnd _ _ hc)
   | app hc _ _ ihf iha => exact .app (hnd _ _ hc) ihf iha
   | lam hc _ _ iht ihb => exact .lam (hnd _ _ hc) iht ihb
   | pi hc _ _ iht ihb => exact .pi (hnd _ _ hc) iht ihb
@@ -7731,7 +7952,7 @@ private theorem piBodyAt_of_ext {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ 
     | pi hc0 _ hptb =>
       have heq := hnd _ _ hc0; rw [hc] at heq; cases heq
       exact ⟨.zero hc0, _, _, hptb⟩
-    | bound hc0 | free hc0 | sort hc0 | const hc0 | natLit hc0 | strLit hc0
+    | bound hc0 | free hc0 | sort hc0 | const hc0 | natLit hc0 | strLit hc0 | byteArrayLit hc0
     | app hc0 _ _ | lam hc0 _ _ | letE hc0 _ _ _ | proj hc0 _ _ _ _ _ _ _ _ =>
       have heq := hnd _ _ hc0; rw [hc] at heq; cases heq
   | k + 1, d, hpt, .succ hc hb => by
@@ -7741,7 +7962,7 @@ private theorem piBodyAt_of_ext {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ 
       rw [hc] at heq; cases heq
       obtain ⟨hpb0, n', b', hpt'⟩ := piBodyAt_of_ext hnd hptb hb
       exact ⟨.succ hc0 hpb0, n', b', hpt'⟩
-    | bound hc0 | free hc0 | sort hc0 | const hc0 | natLit hc0 | strLit hc0
+    | bound hc0 | free hc0 | sort hc0 | const hc0 | natLit hc0 | strLit hc0 | byteArrayLit hc0
     | app hc0 _ _ | lam hc0 _ _ | letE hc0 _ _ _ | proj hc0 _ _ _ _ _ _ _ _ =>
       have heq := hnd _ _ hc0; rw [hc] at heq; cases heq
 
@@ -7804,22 +8025,22 @@ theorem rowReadsAsC_lift_step {L₀ L₁ : LogicalWorld}
     have hEq := (hunf ls hlen t₀ hdt₀).map stepPre
     rwa [Expr.map_instL, Expr.map_instL] at hEq
   · -- Inductive row
-    intro np ni ctors rec refl nst all res idx hk
-    obtain ⟨ι, η, sSort, dec, rfl, hdec, hnp, hni, hall, ⟨hct, hctors⟩, hnorec, htm, hnonprop,
-      ⟨u_res, hEq, hraw, hlvD⟩⟩ := hind np ni ctors rec refl nst all res idx hk
+    intro np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hk
+    obtain ⟨ι, η, sSort, dec, rfl, hdec, hnp, hni, hall, ⟨hct, hctors⟩, hnorec, htm, hpred,
+      hprojOK, hetaOK, ⟨u_res, hEq, hraw, hlvD⟩⟩ :=
+      hind np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hk
     have hblk : (L₁.E.get (η.map stepPre.sigs)).block = (L₀.E.get η).block.map stepPre.sigs := by
       rw [Env.get_map stepPre]; cases L₀.E.get η; rfl
     refine ⟨ι, η.map stepPre.sigs, sSort, dec.map stepPre, rfl,
-      hext.indDecor_mono η dec hdec, hnp, hni, hall, ⟨hct, ?_⟩, hnorec, ?_, ?_,
+      hext.indDecor_mono η dec hdec, hnp, hni, hall, ⟨hct, ?_⟩, hnorec, ?_, ?_, hprojOK, hetaOK,
       ⟨u_res, hEq, rawUnivEval_mono hlev hraw, by simpa [hblk, Inductive.map] using hlvD⟩⟩
     · intro j hj
       obtain ⟨occC, hresC, hcoC⟩ := hctors j hj
       exact ⟨occC, hext.resolve_mono _ _ hresC, hext.coord_mono _ _ hcoC⟩
     · intro c
       exact Leap.SessionTheory.rowFieldExchange_map stepPre (htm c)
-    · intro hne0
-      have hne0' : (L₀.E.get η).block.level ≠ .zero := by simpa [hblk, Inductive.map] using hne0
-      obtain ⟨hord, hrecf⟩ := hnonprop hne0'
+    · intro himpF
+      obtain ⟨hord, hrecf⟩ := hpred himpF
       refine ⟨fun s' c f => by simpa [hblk, Inductive.map, Ctor.map, Field.map] using hord s' c f,
         fun s' c r => ?_⟩
       obtain ⟨u_r, hty_r, hle_r⟩ := hrecf s' c r
@@ -8039,6 +8260,164 @@ theorem nativeSound_lift_step {W₀ W₁ : World} {g₀ : GenContextC} {K₀ : U
       denoteCoord_map_env hext hbd⟩
   · exact hnew
 
+/-- Interpretation of both byte operations in the current logical environment. -/
+def ByteOpSound (W : World) (L : LogicalWorld) : Prop :=
+    (∀ cname bs occ rc,
+      W.ClassIs cname .Definition → W.byteOp cname = some .size → W.authorized cname →
+      L.B.resolve cname = some occ → L.B.coord occ = some rc →
+      ∃ (h' b' r' T : Expr L.ζ 0 0),
+        denoteCoord L.E L.B rc List.nil = some h' ∧
+        litB L.E L.B bs = some b' ∧
+        litN L.E L.B bs.length = some r' ∧
+        (L.E[.nil] ⊢ .app h' b' ≡ r' : T)) ∧
+    (∀ cname bs i occ rc,
+      W.ClassIs cname .Definition → W.byteOp cname = some .getAsNat → W.authorized cname →
+      L.B.resolve cname = some occ → L.B.coord occ = some rc →
+      ∃ (h' b' i' r' T : Expr L.ζ 0 0),
+        denoteCoord L.E L.B rc List.nil = some h' ∧
+        litB L.E L.B bs = some b' ∧
+        litN L.E L.B i = some i' ∧
+        litN L.E L.B (if hi : i < bs.length then (bs[i]'hi).toNat else 0) = some r' ∧
+        (L.E[.nil] ⊢ .app (.app h' b') i' ≡ r' : T))
+
+/-- The projection equation at every active string literal. -/
+def StrProjSound (W : World) (L : LogicalWorld) : Prop :=
+  ∀ e s nStr ol occStr {ι : IndSig} (η : Head L.ζ (.inductive ι))
+    (sSort : Fin ι.nsorts) (c : Fin (ι.nctors sSort)) (hi : IsEmpty (Fin (ι.nindices sSort)))
+    (dec : IndBlockDecor L.E η) (hlevels : ι.nlevels = 0) (hparams : ι.nparams = 0)
+    (hlt : 0 < ι.allCtorArity (.inl sSort) c),
+    W.node e = some (.Str s) → W.known.string = some nStr → W.StringTypeSchema e →
+    W.known.string_of_list = some ol → W.authorized ol →
+    L.B.resolve nStr = some occStr → L.B.coord occStr = some (.ind η sSort) →
+    L.B.indDecor η = some dec → (∀ c', c' = c) →
+    let ls0 : Fin ι.nlevels → Level 0 := fun i => Fin.elim0 (i.cast hlevels)
+    let ps0 : Fin ι.nparams → Expr L.ζ 0 0 := fun i => Fin.elim0 (i.cast hparams)
+    let fIdx := splitFields ((dec.ctorPerm (.inl sSort) c).toMeta ⟨0, hlt⟩)
+    ∃ (s0 b0 T : Expr L.ζ 0 0) (v0 : Level 0),
+      litS L.E L.B s = some s0 ∧
+      litB L.E L.B s.toUTF8.data.toList = some b0 ∧
+      Metalean.Checker.Value.GenericProjOK L.E η (Head.here.map L.pre.sigs) sSort c hi ls0 v0 fIdx ∧
+      (L.E[.nil] ⊢
+        Metalean.Checker.Value.canonicalProjTerm L.E η (Head.here.map L.pre.sigs)
+          sSort c hi ls0 v0 ps0 fIdx s0 ≡ b0 : T)
+
+theorem byteOpSound_off (W : World) (L : LogicalWorld) :
+    ByteOpSound { W with authorized := fun _ => False } L :=
+  ⟨fun _ _ _ _ _ _ auth => False.elim auth, fun _ _ _ _ _ _ _ auth => False.elim auth⟩
+
+theorem strProjSound_off (W : World) (L : LogicalWorld) :
+    StrProjSound { W with authorized := fun _ => False } L := by
+  intro _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ auth
+  exact False.elim auth
+
+theorem byteOpSound_lift_step {W₀ W₁ : World} {g₀ : GenContextC} {K₀ : U32 → Prop}
+    {L₀ L₁ : LogicalWorld}
+    (hL₀ : WorldAgreesC W₀ g₀ K₀ L₀)
+    (stepPre : L₀.E.as ⟶ L₁.E.as)
+    (hext : BindingTableExtends L₀.B L₁.B stepPre)
+    (splitOps :
+    (∀ cname bs occ rc,
+      W₁.ClassIs cname .Definition → W₁.byteOp cname = some .size → W₁.authorized cname →
+      L₁.B.resolve cname = some occ → L₁.B.coord occ = some rc →
+      (∃ rc₀, W₀.ClassIs cname .Definition ∧ W₀.byteOp cname = some .size ∧ W₀.authorized cname ∧
+        L₀.B.resolve cname = some occ ∧ L₀.B.coord occ = some rc₀ ∧ rc = rc₀.map stepPre.sigs) ∨
+      ∃ (h' b' r' T : Expr L₁.ζ 0 0),
+        denoteCoord L₁.E L₁.B rc List.nil = some h' ∧
+        litB L₁.E L₁.B bs = some b' ∧
+        litN L₁.E L₁.B bs.length = some r' ∧
+        (L₁.E[.nil] ⊢ .app h' b' ≡ r' : T)) ∧
+    (∀ cname bs i occ rc,
+      W₁.ClassIs cname .Definition → W₁.byteOp cname = some .getAsNat → W₁.authorized cname →
+      L₁.B.resolve cname = some occ → L₁.B.coord occ = some rc →
+      (∃ rc₀, W₀.ClassIs cname .Definition ∧ W₀.byteOp cname = some .getAsNat ∧ W₀.authorized cname ∧
+        L₀.B.resolve cname = some occ ∧ L₀.B.coord occ = some rc₀ ∧ rc = rc₀.map stepPre.sigs) ∨
+      ∃ (h' b' i' r' T : Expr L₁.ζ 0 0),
+        denoteCoord L₁.E L₁.B rc List.nil = some h' ∧
+        litB L₁.E L₁.B bs = some b' ∧
+        litN L₁.E L₁.B i = some i' ∧
+        litN L₁.E L₁.B (if hi : i < bs.length then (bs[i]'hi).toNat else 0) = some r' ∧
+        (L₁.E[.nil] ⊢ .app (.app h' b') i' ≡ r' : T))) : ByteOpSound W₁ L₁ := by
+  constructor
+  · intro n bs occ rc cls op auth res co
+    rcases splitOps.1 n bs occ rc cls op auth res co with ⟨rc₀, cls₀, op₀, auth₀, res₀, co₀, rfl⟩ | fresh
+    · obtain ⟨h, b, r, T, hh, hb, hr, eq⟩ := hL₀.byteOpSound.1 n bs occ rc₀ cls₀ op₀ auth₀ res₀ co₀
+      exact ⟨h.map stepPre.sigs, b.map stepPre.sigs, r.map stepPre.sigs, T.map stepPre.sigs,
+        denoteCoord_map_env hext hh, litB_map_env hext hb, litN_map_env hext _ hr, eq.map stepPre⟩
+    · exact fresh
+  · intro n bs i occ rc cls op auth res co
+    rcases splitOps.2 n bs i occ rc cls op auth res co with ⟨rc₀, cls₀, op₀, auth₀, res₀, co₀, rfl⟩ | fresh
+    · obtain ⟨h, b, j, r, T, hh, hb, hj, hr, eq⟩ := hL₀.byteOpSound.2 n bs i occ rc₀ cls₀ op₀ auth₀ res₀ co₀
+      exact ⟨h.map stepPre.sigs, b.map stepPre.sigs, j.map stepPre.sigs, r.map stepPre.sigs, T.map stepPre.sigs,
+        denoteCoord_map_env hext hh, litB_map_env hext hb, litN_map_env hext i hj,
+        litN_map_env hext _ hr, eq.map stepPre⟩
+    · exact fresh
+
+/-- An active schema identifies the decorated `String` head through the spelling and row agreements. -/
+theorem stringHead_of_active {W : World} {g : GenContextC} {K : U32 → Prop} {L : LogicalWorld}
+    (agree : WorldAgreesC W g K L) {e n : U32} (known : W.known.string = some n)
+    (schema : W.StringTypeSchema e) :
+    ∃ (occ : Occurrence) (ι : IndSig) (η : Head L.ζ (.inductive ι)) (ss : Fin ι.nsorts) (dec : IndBlockDecor L.E η),
+      L.B.resolve n = some occ ∧ L.B.coord occ = some (.ind η ss) ∧ L.B.indDecor η = some dec := by
+  obtain ⟨-, -, nName, _, _, _, _, _, _, _, d, _, _, _, _, slot, decl, safe, shape, -⟩ := schema
+  cases Option.some.inj (slot.symm.trans known)
+  have spells := agree.spellingsAgree `String (by decide)
+  rw [← agree.knownMatch.string, slot] at spells
+  simp only [decl, safe.1, safe.2, and_self, ↓reduceIte] at spells
+  obtain ⟨occ, res, _⟩ := spells
+  obtain ⟨rc, _, _, _, co, _, _, _, _, _, ind, -⟩ := agree.declSound _ d occ decl res
+  obtain ⟨_, _, _, _, _, _, _, kind, _⟩ := shape.1
+  obtain ⟨ι, η, ss, dec, rfl, decor, -⟩ := ind _ _ _ _ _ _ _ _ _ _ _ _ _ kind
+  exact ⟨occ, ι, η, ss, dec, res, co, decor⟩
+
+/-- An old literal can occupy another node. Its declaration and decoration are determined by
+the old schema and their images in the extended binding table. -/
+theorem strProjSound_lift_step {W₀ : World} {g₀ : GenContextC} {K₀ : U32 → Prop}
+    {L₀ L₁ : LogicalWorld}
+    (hL₀ : WorldAgreesC W₀ g₀ K₀ L₀)
+    (stepPre : L₀.E.as ⟶ L₁.E.as)
+    (hext : BindingTableExtends L₀.B L₁.B stepPre)
+    {s : String} {nStr ol : U32}
+    (old : ∃ e₀, W₀.node e₀ = some (.Str s) ∧ W₀.StringTypeSchema e₀)
+    (known : W₀.known.string = some nStr) (slot : W₀.known.string_of_list = some ol)
+    (auth : W₀.authorized ol)
+    {occStr : Occurrence} {ι : IndSig} (η : Head L₁.ζ (.inductive ι))
+    (sSort : Fin ι.nsorts) (c : Fin (ι.nctors sSort)) (hi : IsEmpty (Fin (ι.nindices sSort)))
+    (dec : IndBlockDecor L₁.E η) (hlevels : ι.nlevels = 0) (hparams : ι.nparams = 0)
+    (hlt : 0 < ι.allCtorArity (.inl sSort) c)
+    (res : L₁.B.resolve nStr = some occStr) (co : L₁.B.coord occStr = some (.ind η sSort))
+    (decor : L₁.B.indDecor η = some dec) (unique : ∀ c', c' = c) :
+    let ls0 : Fin ι.nlevels → Level 0 := fun i => Fin.elim0 (i.cast hlevels)
+    let ps0 : Fin ι.nparams → Expr L₁.ζ 0 0 := fun i => Fin.elim0 (i.cast hparams)
+    let fIdx := splitFields ((dec.ctorPerm (.inl sSort) c).toMeta ⟨0, hlt⟩)
+    ∃ (s0 b0 T : Expr L₁.ζ 0 0) (v0 : Level 0),
+      litS L₁.E L₁.B s = some s0 ∧
+      litB L₁.E L₁.B s.toUTF8.data.toList = some b0 ∧
+      Metalean.Checker.Value.GenericProjOK L₁.E η (Head.here.map L₁.pre.sigs) sSort c hi ls0 v0 fIdx ∧
+      (L₁.E[.nil] ⊢
+        Metalean.Checker.Value.canonicalProjTerm L₁.E η (Head.here.map L₁.pre.sigs)
+          sSort c hi ls0 v0 ps0 fIdx s0 ≡ b0 : T) := by
+  obtain ⟨e₀, cell, schema⟩ := old
+  obtain ⟨occ₀, ι₀, η₀, ss₀, dec₀, res₀, co₀, decor₀⟩ := stringHead_of_active hL₀ known schema
+  cases Option.some.inj ((hext.resolve_mono _ _ res₀).symm.trans res)
+  have same := Option.some.inj ((hext.coord_mono _ _ co₀).symm.trans co)
+  simp only [RoleCoord.map] at same
+  cases same
+  cases Option.some.inj ((hext.indDecor_mono _ _ decor₀).symm.trans decor)
+  obtain ⟨a, b, T, v, ha, hb, proj, eq⟩ := hL₀.strProjSound e₀ s nStr ol occStr η₀ sSort c hi
+    dec₀ hlevels hparams hlt cell known schema slot auth res₀ co₀ decor₀ unique
+  refine ⟨a.map stepPre.sigs, b.map stepPre.sigs, T.map stepPre.sigs, v,
+    litS_map_env hext ha, litB_map_env hext hb, ?_, ?_⟩
+  · have mapped := proj.map stepPre
+    rw [head_map_trans, ← hext.pre_sigs] at mapped
+    exact mapped
+  · have mapped := eq.map stepPre
+    rw [canonicalProjTerm_map stepPre, head_map_trans, ← hext.pre_sigs] at mapped
+    have empty : (fun i : Fin ι.nparams => (Fin.elim0 (i.cast hparams) : Expr L₀.ζ 0 0).map stepPre.sigs) =
+        (fun i : Fin ι.nparams => (Fin.elim0 (i.cast hparams) : Expr L₁.ζ 0 0)) :=
+      funext fun i => Fin.elim0 (i.cast hparams)
+    rw [empty] at mapped
+    exact mapped
+
 /-- **Master `WorldAgreesC` Step-Extension Theorem:** lifts `WorldAgreesC W₀ g₀ K₀ L₀` across an
 environment prefix extension `stepPre : L₀.E.as ⟶ L₁.E.as`, `BindingTableExtends`, and monotonic
 arenas; only newly resolved declarations need `RowReadsAsC L₁`, while all previously resolved rows
@@ -8103,6 +8482,7 @@ theorem worldAgrees_extend_step {W₀ W₁ : World} {g₀ g₁ : GenContextC} {K
           ∃ bocc brc, L₁.B.resolve bname = some bocc ∧ L₁.B.coord bocc = some brc ∧
             denoteCoord L₁.E L₁.B brc List.nil = some r') ∧
         (L₁.E[.nil] ⊢ .app (.app h' a') b' ≡ r' : T))
+    (hByte : ByteOpSound W₁ L₁) (hStr : StrProjSound W₁ L₁)
     (hPropProj : ∀ {ι : IndSig} (η : Head L₁.ζ (.inductive ι)) (dec : IndBlockDecor L₁.E η),
       L₁.B.indDecor η = some dec → Leap.SessionTheory.PropProjMotiveOKForDecor L₁.E L₁.pre η dec) :
     WorldAgreesC W₁ g₁ K₁ L₁ where
@@ -8121,6 +8501,8 @@ theorem worldAgrees_extend_step {W₀ W₁ : World} {g₀ g₁ : GenContextC} {K
   levelsAgree := hLevels
   reservedBuiltins := hReserved
   nativeSound := hNative
+  byteOpSound := hByte
+  strProjSound := hStr
   propProjMotiveOK := hPropProj
 
 /-- Lifts `WorldAgreesC.ctorCoordKind` across a prefix step `stepPre : L₀.E.as ⟶ L₁.E.as`:
@@ -8316,6 +8698,7 @@ theorem worldAgrees_extend_step_lifted {W₀ W₁ : World} {g₀ g₁ : GenConte
           ∃ bocc brc, L₁.B.resolve bname = some bocc ∧ L₁.B.coord bocc = some brc ∧
             denoteCoord L₁.E L₁.B brc List.nil = some r') ∧
         (L₁.E[.nil] ⊢ .app (.app h' a') b' ≡ r' : T))
+    (hByte : ByteOpSound W₁ L₁) (hStr : StrProjSound W₁ L₁)
     (hReflect : ∀ {ι : IndSig} (η₀ : Head L₀.ζ (.inductive ι)) (sSort : Fin ι.nsorts)
       (c : Fin (ι.nctors sSort)) (hi : IsEmpty (Fin (ι.nindices sSort)))
       {ℓ : Nat} (ls : Fin ι.nlevels → Level ℓ) (j : Fin (ι.ctors sSort c).nfields),
@@ -8333,7 +8716,7 @@ theorem worldAgrees_extend_step_lifted {W₀ W₁ : World} {g₀ g₁ : GenConte
     (ctorCoordKind_lift_step hL₀ stepPre hext hCtorSplit)
     hSrcLevels hLevels
     (reservedBuiltins_lift_step hL₀ stepPre hext hNatNew hNatZeroNew hNatSuccNew hBoolNew)
-    (nativeSound_lift_step hL₀ stepPre hext hNativeSplit)
+    (nativeSound_lift_step hL₀ stepPre hext hNativeSplit) hByte hStr
     (propProjMotiveOK_lift_step hL₀ stepPre hext hdecInj hReflect hPropSplit)
 
 /-- An axiom row reads at its coordinate whenever the entry there has the denoted type. -/
@@ -8361,7 +8744,7 @@ theorem rowReadsAsC_axiom {L : LogicalWorld} {d : DeclInfo} {occ : Occurrence}
       rw [← ty]
       simpa [Expr.wkClosed] using hconst
   · intro _ _ hk; rw [kind] at hk; cases hk
-  · intro _ _ _ _ _ _ _ _ _ hk; rw [kind] at hk; cases hk
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ hk; rw [kind] at hk; cases hk
   · intro _ _ _ hk; rw [kind] at hk; cases hk
   · intro _ _ _ _ _ _ _ hk; rw [kind] at hk; cases hk
   · intro _ hk; rw [kind] at hk; cases hk
@@ -8416,7 +8799,7 @@ theorem rowReadsAsC_new_opaque {ζ₀ : Sigs} {E₀ : Env ζ₀}
           (ls := lsFun) (l := u{lsFun})
           (by simpa [Entry.constType, Entry.map, Env.get, Expr.wkClosed] using hinst))
   · intro _ _ hk; rw [hKind] at hk; cases hk
-  · intro _ _ _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
   · intro _ _ _ hk; rw [hKind] at hk; cases hk
   · intro _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
   · intro _ hk; rw [hKind] at hk; cases hk
@@ -8474,15 +8857,15 @@ theorem rowReadsAsC_new_def {ζ₀ : Sigs} {E₀ : Env ζ₀}
         (ls := lsFun) (u := u{lsFun})
         (by simpa [Entry.constType, Entry.map, Env.get, Expr.wkClosed] using hinstTy)
         (by simpa [Entry.constType, Entry.defValue, Entry.map, Env.get, Expr.wkClosed] using hinstV))
-  · intro _ _ _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
   · intro _ _ _ hk; rw [hKind] at hk; cases hk
   · intro _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
   · intro _ hk; rw [hKind] at hk; cases hk
 
 /-- `RowReadsAsC` for any newly admitted quotient primitive (`Quot`, `Quot.mk`, `Quot.lift`,
-`Quot.ind`) at head `η : Head L₁.ζ (.quot .legacy)`, using `quotHeadSpec_wf` + `HeadSpec.term_hasType`. -/
+`Quot.ind`) at head `η : Head L₁.ζ (.quot .raised)`, using `quotHeadSpec_wf` + `HeadSpec.term_hasType`. -/
 theorem rowReadsAsC_new_quot {L₁ : LogicalWorld} {d : DeclInfo} {hnd : d.params.Nodup}
-    {occ : Occurrence} {q : String} {η : Head L₁.ζ (.quot .legacy)} {rc : RoleCoord (ζ := L₁.ζ)}
+    {occ : Occurrence} {q : String} {η : Head L₁.ζ (.quot .raised)} {rc : RoleCoord (ζ := L₁.ζ)}
     {ty₀ : Expr L₁.ζ d.params.length 0} {u : Level d.params.length}
     (hKind : d.kind = .Quot q)
     (hco : L₁.B.coord occ = some rc)
@@ -8513,7 +8896,7 @@ theorem rowReadsAsC_new_quot {L₁ : LogicalWorld} {d : DeclInfo} {hnd : d.param
     rcases hqk with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;>
       simp [denoteCoord, hH]
   · intro _ _ hk; rw [hKind] at hk; cases hk
-  · intro _ _ _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
   · intro _ _ _ hk; rw [hKind] at hk; cases hk
   · intro _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
   · intro q' hk; rw [hKind] at hk; cases hk; exact ⟨η, hqRole⟩
@@ -8528,10 +8911,11 @@ theorem rowReadsAsC_new_inductive {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig
     {ps₁ : List U32} {hnodup₁ : ps₁.Nodup} {u₁ p₁ : Bool}
     {d : DeclInfo} {hnd : d.params.Nodup} {occ : Occurrence}
     {sSort : Fin ι.nsorts}
-    {np ni : Usize} {ctors : alloc.vec.Vec U32} {rec refl : Bool} {nst : Usize}
+    {np ni : Usize} {ctors : alloc.vec.Vec U32} {rec : Bool} {nst : Usize}
     {all : alloc.vec.Vec U32} {res idx : U32}
+    {isImp isK hasProj hasEta hasLarge : Bool}
     {ty₀ : Expr (ζ₀.snoc (.inductive ι)) d.params.length 0} {u : Level d.params.length}
-    (hKind : d.kind = .Inductive np ni ctors rec refl nst all res idx)
+    (hKind : d.kind = .Inductive np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge)
     (hco : B₁.coord occ = some (.ind .here sSort))
     (hdec : ∃ dec : IndBlockDecor (E₀.snoc (.inductive I)) .here,
       B₁.indDecor .here = some dec ∧
@@ -8543,7 +8927,7 @@ theorem rowReadsAsC_new_inductive {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig
           B₁.coord occC = some (.ctor .here sSort ⟨j, hct ▸ hj⟩))
     (hNoRec : rec = false →
       ι.nnested = 0 ∧ ∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')), (ι.ctors s' c).nrecFields = 0)
-    (hNonProp : ((E₀.snoc (.inductive I)).get .here).block.level ≠ .zero →
+    (hPredicative : isImp = false →
       (∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')) (f : Fin (ι.ctors s' c).nfields),
         ((((E₀.snoc (.inductive I)).get .here).block.ctors s' c).ordinary f).level ≤
           ((E₀.snoc (.inductive I)).get .here).block.level) ∧
@@ -8553,6 +8937,11 @@ theorem rowReadsAsC_new_inductive {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig
             (((E₀.snoc (.inductive I)).get .here).block.ctors s' c).ordinaryTele] ⊢
               Metalean.Checker.Value.recFieldBaseType (E₀.snoc (.inductive I)) .here s' c r : .sort u_r) ∧
           u_r ≤ ((E₀.snoc (.inductive I)).get .here).block.level))
+    (hHasProj : hasProj = true → isImp = false ∧ ι.nctors sSort = 1 ∧ ι.nindices sSort = 0)
+    (hHasEta : hasEta = true →
+      hasProj = true ∧ isImp = false ∧ ι.nctors sSort = 1 ∧ ι.nindices sSort = 0 ∧
+      ι.nnested = 0 ∧
+      ∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')), (ι.ctors s' c).nrecFields = 0)
     (hResLvl : ∃ (u_res : Lvl) (hEq : ι.nlevels = d.params.length),
       RawUnivEval srcLevels₁ res u_res ∧
       LvlDenotes d.params u_res (hEq ▸ ((E₀.snoc (.inductive I)).get .here).block.level))
@@ -8578,10 +8967,10 @@ theorem rowReadsAsC_new_inductive {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig
       TypeEq.conv hteq hty⟩
     simp [denoteCoord, Leap.EndStatement.listToFinFun, hnl]
   · intro _ _ hk; rw [hKind] at hk; cases hk
-  · intro np' ni' ctors' rec' refl' nst' all' res' idx' hk
+  · intro np' ni' ctors' rec' nst' all' res' idx' isImp' isK' hasProj' hasEta' hasLarge' hk
     rw [hKind] at hk; cases hk
     exact ⟨ι, .here, sSort, dec, rfl, hdecSome, hArity.1, hArity.2.1, hArity.2.2,
-      hCtors, hNoRec, htm, hNonProp, hResLvl⟩
+      hCtors, hNoRec, htm, hPredicative, hHasProj, hHasEta, hResLvl⟩
   · intro _ _ _ hk; rw [hKind] at hk; cases hk
   · intro _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
   · intro _ hk; rw [hKind] at hk; cases hk
@@ -8646,7 +9035,7 @@ theorem rowReadsAsC_new_constructor {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndS
       ?_, TypeEq.conv hteq hty⟩
     simp [denoteCoord, hdecSome, Leap.EndStatement.listToFinFun, hnl, lsI]
   · intro _ _ hk; rw [hKind] at hk; cases hk
-  · intro _ _ _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
   · intro ind' np' nf' hk
     rw [hKind] at hk; cases hk
     exact ⟨ι, .here, sSort, c, occInd, rfl, hIndRes, hIndCo, hArity.1, hArity.2, hPropCtor⟩
@@ -8762,7 +9151,7 @@ theorem rowReadsAsC_new_recursor {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig}
         have hlenR : rest.length = ι.nlevels := by simp at hlenP; omega
         simp [denoteCoord, hdecSome, hfalse, Leap.EndStatement.listToFinFun, hlenR, H, E₁, lsI, l]
   · intro _ _ hk; rw [hKind] at hk; cases hk
-  · intro _ _ _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
   · intro _ _ _ hk; rw [hKind] at hk; cases hk
   · intro np' ni' nm' nmin' rules' k' ind' hk
     rw [hKind] at hk; cases hk

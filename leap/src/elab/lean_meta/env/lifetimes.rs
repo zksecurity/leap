@@ -142,7 +142,7 @@ pub(in crate::elab::lean_meta) const WARMED_SCOPED_EXTENSIONS: &[&str] = &[
 
 /// For each extension in [`WARMED_SCOPED_EXTENSIONS`], the longest prefix of its imported dependency-image entries
 /// that every target's scoped chain starts with: `(extension, first_target, scoped_layer)`. Sources are compared by
-/// their entry arrays, which is how a fold's entry key identifies them (`entry_key`).
+/// their entry arrays, which is how a fold's entry key identifies them (`nonempty_entry_key`).
 pub(in crate::elab::lean_meta) fn scoped_prefixes<C: Core>(rt: &mut Rt<H<C>>, e: &crate::elab::Elab<crate::meta::Meta>, targets: &[u32])
     -> R<Vec<(&'static str, u32, usize)>>
 {
@@ -378,7 +378,7 @@ fn warm_parser_prefix<C: Core>(
                 ImportSource::Entries(..) => unreachable!("zygote warming folds dependency images"),
             };
             if !entries.same(empty) && entries.array_size() > 0 {
-                key = rt.host.exts.entry_key(i, key, entries, false);
+                key = rt.host.exts.nonempty_entry_key(i, key, entries, false);
             }
             rt.host.exts.cache_entry_key(i, layer, key);
             rt.host.exts.plan_project_key(i, layer, key, layer == target);
@@ -679,7 +679,7 @@ pub(in crate::elab::lean_meta) fn warm_restored_keyed_decodes<C: Core>(rt: &mut 
     if rt.host.exts.lane_mode || crate::build::recovery::in_lane() {
         return Ok(false);
     }
-    let Some(&id) = rt.host.exts.module_names.ids.get(module) else {
+    let Some(&id) = rt.host.exts.artifacts.module_names.ids.get(module) else {
         return Ok(false);
     };
     if !warm_module_keyed_decodes(rt, id)? {
@@ -701,7 +701,7 @@ fn warm_module_keyed_decodes<C: Core>(rt: &mut Rt<H<C>>, id: ModuleId) -> R<bool
     if rt.host.exts.lane_mode || crate::build::recovery::in_lane() {
         return Ok(false);
     }
-    if rt.host.exts.module_entries.get(&id).is_none() {
+    if rt.host.exts.artifacts.module_entries.get(&id).is_none() {
         return Ok(false);
     }
     ensure_scoped_descrs(rt)?;
@@ -710,7 +710,7 @@ fn warm_module_keyed_decodes<C: Core>(rt: &mut Rt<H<C>>, id: ModuleId) -> R<bool
     };
     let mut todo: Vec<(usize, State, Vec<State>)> = Vec::new();
     {
-        let Some(parts) = rt.host.exts.module_entries.get(&id) else { return Ok(false); };
+        let Some(parts) = rt.host.exts.artifacts.module_entries.get(&id) else { return Ok(false); };
         let descrs = rt.host.exts.scoped_descrs.as_ref().expect("scoped descriptors");
         for (&idx, (descr, scoped)) in descrs {
             let decode = descr.ref_handle().field(2);
@@ -720,7 +720,7 @@ fn warm_module_keyed_decodes<C: Core>(rt: &mut Rt<H<C>>, id: ModuleId) -> R<bool
             let Ok(ext_name) = scoped.ref_handle().field(1).field(1).downcast::<lean_rt::views::Name>() else {
                 continue;
             };
-            let Some(ext_id) = rt.host.exts.ext_names.get(&lean_rt::name::to_string(ext_name)) else {
+            let Some(ext_id) = rt.host.exts.artifacts.ext_names.get(&lean_rt::name::to_string(ext_name)) else {
                 continue;
             };
             let mut arrays: Vec<State> = Vec::new();
@@ -830,10 +830,10 @@ fn plan_views(imports: &mut ImportLayers, views: impl IntoIterator<Item = (Strin
 }
 
 impl Exts {
-    /// Empty sources share the preceding entry key. The immutable entry arrays remain owned by their images
+    /// Extend a fold with a nonempty array. Immutable entry arrays remain owned by their images
     /// or the build module's exported entries, independently of the cached accumulators.
-    pub(super) fn entry_key(&mut self, i: usize, parent: usize, entries: Ref<'static>, project: bool) -> usize {
-        if entries.array_size() == 0 { return parent; }
+    pub(super) fn nonempty_entry_key(&mut self, i: usize, parent: usize, entries: Ref<'static>, project: bool) -> usize {
+        debug_assert!(entries.array_size() > 0);
         let lookup = (i, parent, entries.addr());
         if self.lane_mode {
             if let Some(&key) = self.entry_key_ids.get(&lookup).or_else(|| self.lane_entry_key_ids.get(&lookup)) {
@@ -938,7 +938,7 @@ pub(super) fn plan_scoped<C: Core>(rt: &mut Rt<H<C>>, i: usize, p: Ref<'_>) -> R
                 cuts.next();
             }
             let parent = key;
-            key = rt.host.exts.entry_key(i, parent, entries, false);
+            key = rt.host.exts.nonempty_entry_key(i, parent, entries, false);
             plan.last.insert(key, reader);
             if let Some(previous) = children.insert(parent, key) && previous != key {
                 plan.checkpoints.insert(parent);
@@ -1078,6 +1078,10 @@ mod tests {
                 };
                 let (a, b, private_b) = (entry(0), entry(1), entry(2));
                 let empty = Persistent::of(Obj::array(std::iter::empty()).persist()).expect("persistent empty array");
+                // Use Lean's registered extension, but give the synthetic modules their own
+                // directory and table so a cached Lean image cannot supply their entries.
+                rt.host.im = Images::new(Vec::new());
+                rt.host.exts.image_entry_tables.remove(&name);
                 rt.host.exts.module_indices = FxHashMap::from_iter([("A".into(), 0), ("Gap".into(), 1), ("B".into(), 2)]);
                 rt.host.im.set_entry_directory(FxHashMap::from_iter([(name.as_str().into(), vec![
                     (0, [Some(a), Some(a)]), (1, [Some(empty), Some(empty)]), (2, [Some(b), Some(private_b)]),

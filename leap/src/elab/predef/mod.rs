@@ -15,11 +15,11 @@ pub mod dev;
 mod eqn_types;
 mod eqns;
 pub(super) use eqns::EquationViews;
-mod args_packer;
+pub(crate) mod args_packer;
 pub(in crate::elab) mod decreasing;
-pub(in crate::elab) mod fixed_params;
+pub(crate) mod fixed_params;
 mod fixpoint_induct;
-pub(super) mod fun_ind;
+pub(crate) mod fun_ind;
 mod guess_lex;
 mod match_eqs;
 mod match_rewrite;
@@ -474,7 +474,7 @@ impl<C: Core> Elab<C> {
             }
         }
         let names: Vec<Name> = clique.iter().map(|p| p.name).collect();
-        let info = std::rc::Rc::new(fun_ind::RecEqnInfo::Structural { decl_names: names.clone(), rec_arg_pos: nr.rec_arg_pos.clone(), perms: nr.perms.clone() });
+        let info = std::sync::Arc::new(fun_ind::RecEqnInfo::Structural { decl_names: names.clone(), rec_arg_pos: nr.rec_arg_pos.clone(), perms: nr.perms.clone() });
         let all = Block::of(names[0], names.clone());
         for mut p in nr.preds {
             p.value = self.erase_rec_app_syntax(p.value);
@@ -515,7 +515,7 @@ impl<C: Core> Elab<C> {
     pub(super) fn wf_recursion(&mut self, clique: &[PreDef], measures: Vec<Option<termination::TerminationMeasure>>, target: Name, group: &mut PreDefGroup) -> R<Option<Elaborated>> {
         let mut nr = self.wf_non_rec(clique, measures)?;
         let names: Vec<Name> = clique.iter().map(|p| p.name).collect();
-        let info = std::rc::Rc::new(fun_ind::RecEqnInfo::Wf { decl_names: names.clone(), non_rec: nr.unary.name, ap: nr.ap.clone(), perms: nr.perms.clone() });
+        let info = std::sync::Arc::new(fun_ind::RecEqnInfo::Wf { decl_names: names.clone(), non_rec: nr.unary.name, ap: nr.ap.clone(), perms: nr.perms.clone() });
         let (info_non_rec, info_perms) = (nr.unary.name, nr.perms.clone());
         // `registerEqnsInfo` (`WF.eqnInfoExt`, which functional induction reads), unless the clique is all theorems
         // or all propositions.
@@ -665,22 +665,21 @@ impl<C: Core> Elab<C> {
         let st = self.m.st_ref();
         let compiled = compile && p.kind != DeclKind::Theorem && p.modifiers.compute_kind != ComputeKind::Noncomputable
             && !st.ex.has_any_mvar(p.ty) && !st.ex.has_any_mvar(p.value);
-        if compiled {
-            self.compile_predefinition(&[p.name]);
-        }
         // `addNonRec`'s `addDecl`, at the pre-definition.
         let decl = AuxDecl { name: p.name, lparams: p.lparams, ty: p.ty, value: p.value, kind, exported: self.aux_export(p.name, kind), unsafe_: p.modifiers.unsafe_, partial: false, check_limit: None, kernel_replacement: None, all };
         self.warn_if_uses_sorry(&p.ref_, &[&decl.constant()])?;
+        self.fork_on_add(kind, false);
+        if compiled {
+            self.compile_predefinition(&[p.name]);
+        }
         if p.name == target {
             let target = self.stage_target_predefinition(decl, p.kind);
-            self.fork_on_add(kind, compiled);
             return Ok(Some(target));
         }
         let (name, compute_kind) = (p.name, p.modifiers.compute_kind);
         self.push_aux_decl(decl, None, None);
         // `addNonRec`'s compute kind: a `meta` or `noncomputable` clique's auxiliary functions (`_unary`) are too.
         self.mark_compute_kind(name, compute_kind);
-        self.fork_on_add(kind, compiled);
         Ok(None)
     }
 

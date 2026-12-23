@@ -5,7 +5,8 @@ import Layered.Nbe.LookupPeelBE
 import Layered.Nbe.Rescope
 import Layered.Nbe.Physical.PureHelpers
 import LeapRefinement.Host.PureRun
-import LeapRefinement.Host.Twin.Bodies.L014_0
+import LeapRefinement.Host.Twin.Bodies.L015_0
+import LeapRefinement.Host.Twin.Bodies.L016_1
 import SessionTheory.ListLemmas
 
 /-!
@@ -2701,7 +2702,7 @@ private theorem compound_app_branch
     inferResult W G Δ en en' check1 env1 e σ r := by
   unfold inferResult
   obtain ⟨vw, hvw, hpp⟩ := hpk
-  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   have hndE : W.node e = some (.App p.a p.b) := hA hk ▸ hndW
   rw [appCore_eq fs en check1 env1 e p hk] at hcall
@@ -2739,7 +2740,7 @@ private theorem compound_lam_branch
   unfold inferResult
   core_opaque dsimp only [Proof.Core.infer_compound.body] at hcall
   obtain ⟨vw, hvw, hpp⟩ := hpk
-  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_eq_ok hcall
   have hoA : (evalOrigin W Δ G.handles env1 e).Allows Δ := evalOrigin_allows hallow
@@ -2913,7 +2914,7 @@ private theorem compound_pi_branch
   unfold inferResult
   core_opaque dsimp only [Proof.Core.infer_compound.body] at hcall
   obtain ⟨vw, hvw, hpp⟩ := hpk
-  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_eq_ok hcall
   have hoA : (evalOrigin W Δ G.handles env1 e).Allows Δ := evalOrigin_allows hallow
@@ -3059,7 +3060,7 @@ private theorem compound_let_branch
   unfold inferResult
   core_opaque dsimp only [Proof.Core.infer_compound.body] at hcall
   obtain ⟨vw, hvw, hpp⟩ := hpk
-  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_eq_ok hcall
   have hoA : (evalOrigin W Δ G.handles env1 e).Allows Δ := evalOrigin_allows hallow
@@ -3095,8 +3096,13 @@ private theorem compound_let_branch
     evalOrigin_subterm_usable hallow hhfVal
   obtain ⟨s, hs, hcall⟩ := bind_eq_ok hcall
   have hsSpec :
-      (∃ G1 self1, s = .inl (self1, value, body) ∧ EnginePost W G Δ en self1 G1 ∧
-        (check1 = true → ∃ tt u vt tv,
+      (∃ (G1 : Ghost) (self1 : nbe.Engine) (letTy : Option nbe.V), s = .inl (self1, value, body, letTy) ∧ EnginePost W G Δ en self1 G1 ∧
+        (check1 = false → letTy = none) ∧
+        (check1 = true → ∃ tvV tt u vt tv,
+          letTy = some tvV ∧
+          ReadsVal (EngineRd self1) tvV tv ∧
+          ScopedBy σ.Below tv ∧
+          UsableBy (evalOrigin W Δ G.handles env1 e) (G1.handles.val tvV) ∧
           ScopedEvidence W G1 (evalOrigin W Δ G.handles env1 e) Δ.scope (.infer .full σ ty tt) ∧
           Evidence W G1.locals (evalOrigin W Δ G.handles env1 e) (.whnf tt (.sort u)) ∧
           ScopedEvidence W G1 (evalOrigin W Δ G.handles env1 e) Δ.scope (.infer .full σ value vt) ∧
@@ -3108,7 +3114,7 @@ private theorem compound_let_branch
     | false =>
       simp only [Bool.false_eq_true, ↓reduceIte] at hs
       cases Result.ok_injective hs
-      exact .inl ⟨G, en, rfl, EnginePost.refl hinv, fun hc0 => (nomatch hc0)⟩
+      exact .inl ⟨G, en, none, rfl, EnginePost.refl hinv, fun _ => rfl, fun hc0 => nomatch hc0⟩
     | true =>
       simp only [↓reduceIte] at hs
       obtain ⟨⟨r0, self1⟩, hinfTy, hs⟩ := bind_eq_ok hs
@@ -3198,14 +3204,15 @@ private theorem compound_let_branch
                       (evalOrigin W Δ G.handles env1 e) := by
                     intro Δ' hΔ'
                     exact (LocalOrigin.join_allows_refines (huTvO Δ' hΔ') (huVt4 Δ' hΔ')).1
-                  exact .inl ⟨G5, self5, rfl, hp15, fun _ =>
-                    ⟨tt, u, vt, tv,
+                  exact .inl ⟨G5, self5, some tvV, rfl, hp15, (fun hc0 => nomatch hc0), fun _ =>
+                    ⟨tvV, tt, u, vt, tv, rfl, htvR.mono hp5.ext, hscTv,
+                      by rw [hp5.ghost.valOrigin htvR]; exact huTvO,
                       scopedEvidence_mono_origin huTyOrig (scopedEv_mono_ghost hg15 hevTt),
                       Evidence.mono_locals hg25 (evidence_mono_origin huTtO hevWhTt),
                       scopedEvidence_mono_origin huValOrig2 (scopedEv_mono_ghost hg35 hevVt),
                       Evidence.mono_locals hp5.ghost.locals (evidence_mono_origin huTyOrig4 hevTv),
                       convTypes_to_ev hjoinRef (hconvOut rfl)⟩⟩
-  rcases hsSpec with ⟨G1, self1, rfl, hp1, hletChk⟩ | ⟨G1, rErr, self1, rfl, hp1, err, rfl, hf_hp1⟩
+  rcases hsSpec with ⟨G1, self1, letTy, rfl, hp1, hletNo, hletChk⟩ | ⟨G1, rErr, self1, rfl, hp1, err, rfl, hf_hp1⟩
   · obtain ⟨⟨r0, self2⟩, hevVal, hcall⟩ := bind_eq_ok hcall
     have hEnvUs1 : UsableBy (evalOrigin W Δ G.handles env1 e) (G1.handles.env env1) := by
       rw [hp1.ghost.envOrigin hrep]; exact hEnvUs
@@ -3224,39 +3231,80 @@ private theorem compound_let_branch
         huXv.trans huValOrig2
       have hEnvUs2 : UsableBy (evalOrigin W Δ G.handles env1 e) (G2.handles.env env1) := by
         rw [hp12.ghost.envOrigin hrep]; exact hEnvUs
-      obtain ⟨⟨inner, self3⟩, hext, hcall⟩ := bind_eq_ok hcall
-      obtain ⟨G3, hp3, hinnerRep, hGinner⟩ := Inv.of_extend hp2.inv (hrep.mono hp12.ext) hxvR
-        (hEnvUs2 Δ hoA) (huXvO Δ hoA) hext
-      have hp13 := hp12.trans hp3
-      have hinnerUs : UsableBy (evalOrigin W Δ G.handles env1 e) (G3.handles.env inner) :=
-        hGinner.trans (fun Δ' hΔ' => (LocalOrigin.join_allows_refines (hEnvUs2 Δ' hΔ') (huXvO Δ' hΔ')).1)
-      obtain ⟨G4, hp4, hinfBOut⟩ := hc.infer hp3.inv hinnerRep
-        (hp13.sameD ▸ CEnv.Below.push hσBel (hscXv en.d.val hσBel)) (hinnerUs Δ hoA) hcall
-      have hp14 := hp13.trans hp4
-      refine ⟨G4, hp14, ?_⟩
-      cases r with
-      | Err _ => assumption
-      | Ok outV =>
-        obtain ⟨τ, houtR, hscτ, huτ, hevτ⟩ := hinfBOut
-        have huBOrig : UsableBy (evalOrigin W Δ G.handles env1 e) (evalOrigin W Δ G3.handles inner body) := by
-          by_cases hf : HasFree W body
-          · rw [evalOrigin_has_free hf, evalOrigin_has_free (hhfBody hf)]; exact LocalOrigin.Refines.refl _
-          · rw [evalOrigin_no_free hf]; exact hinnerUs
-        have hg24 : LocalTable.Grows G2.locals G4.locals :=
-          (hp3.ghost.trans hp4.ghost hp3.ext).locals
-        refine ⟨τ, houtR, fun k hk => hscτ k (CEnv.Below.push hk (hscXv k hk)), huτ.trans huBOrig, ?_⟩
-        cases check1 with
-        | false =>
+      cases check1 with
+      | false =>
+        have hletNone : letTy = none := hletNo rfl
+        subst hletNone
+        obtain ⟨⟨inner, self3⟩, hext, hcall⟩ := bind_eq_ok hcall
+        obtain ⟨G3, hp3, hinnerRep, hGinner⟩ := Inv.of_extend hp2.inv (hrep.mono hp12.ext) hxvR
+          (hEnvUs2 Δ hoA) (huXvO Δ hoA) hext
+        have hp13 := hp12.trans hp3
+        have hinnerUs : UsableBy (evalOrigin W Δ G.handles env1 e) (G3.handles.env inner) :=
+          hGinner.trans (fun Δ' hΔ' => (LocalOrigin.join_allows_refines (hEnvUs2 Δ' hΔ') (huXvO Δ' hΔ')).1)
+        obtain ⟨G4, hp4, hinfBOut⟩ := hc.infer hp3.inv hinnerRep
+          (hp13.sameD ▸ CEnv.Below.push hσBel (hscXv en.d.val hσBel)) (hinnerUs Δ hoA) hcall
+        have hp14 := hp13.trans hp4
+        refine ⟨G4, hp14, ?_⟩
+        cases r with
+        | Err _ => assumption
+        | Ok outV =>
+          obtain ⟨τ, houtR, hscτ, huτ, hevτ⟩ := hinfBOut
+          have huBOrig : UsableBy (evalOrigin W Δ G.handles env1 e) (evalOrigin W Δ G3.handles inner body) := by
+            by_cases hf : HasFree W body
+            · rw [evalOrigin_has_free hf, evalOrigin_has_free (hhfBody hf)]; exact LocalOrigin.Refines.refl _
+            · rw [evalOrigin_no_free hf]; exact hinnerUs
+          have hg24 : LocalTable.Grows G2.locals G4.locals :=
+            (hp3.ghost.trans hp4.ghost hp3.ext).locals
+          refine ⟨τ, houtR, fun k hk => hscτ k (CEnv.Below.push hk (hscXv k hk)), huτ.trans huBOrig, ?_⟩
           simp only [Bool.false_eq_true, ↓reduceIte] at hevτ ⊢
           intro Δ' hcur hΔ'
           exact .letIO hndW
             (Evidence.mono_locals hg24 (evidence_mono_origin huValOrig2 hevXv) Δ' hcur hΔ')
             (hevτ Δ' hcur (huBOrig Δ' hΔ'))
-        | true =>
+      | true =>
+        obtain ⟨tvV, tt, u, vt, tv, hletSome, htvR1, hscTv, huTvO1, httEv, hwhTt, hvtEv, hevTv, hconvEv⟩ := hletChk rfl
+        subst hletSome
+        obtain ⟨s1, hs1, hcall⟩ := bind_eq_ok hcall
+        cases Result.ok_injective hs1
+        obtain ⟨⟨boundV, self2b⟩, hwrap, hcall⟩ := bind_eq_ok hcall
+        have huTvO2 : UsableBy (evalOrigin W Δ G.handles env1 e) (G2.handles.val tvV) := by
+          rw [hp2.ghost.valOrigin htvR1]; exact huTvO1
+        obtain ⟨G2b, hp2b, hboundR, hGbound⟩ := Inv.of_neutral_let hp2.inv hxvR (htvR1.mono hp2.ext)
+          (huXvO Δ hoA) (huTvO2 Δ hoA) hwrap
+        have hp12b := hp12.trans hp2b
+        have hscBound : ScopedBy σ.Below (.neutral (.letVal xv tv) []) := fun k hk =>
+          .neutral (.letVal (hscXv k hk) (hscTv k hk)) (fun _ hmem => nomatch hmem)
+        have huBoundO : UsableBy (evalOrigin W Δ G.handles env1 e) (G2b.handles.val boundV) := by
+          rw [hGbound]
+          intro Δ' hΔ'
+          exact (LocalOrigin.join_allows_refines (huXvO Δ' hΔ') (huTvO2 Δ' hΔ')).1
+        have hEnvUs2b : UsableBy (evalOrigin W Δ G.handles env1 e) (G2b.handles.env env1) := by
+          rw [hp12b.ghost.envOrigin hrep]; exact hEnvUs
+        obtain ⟨⟨inner, self3⟩, hext, hcall⟩ := bind_eq_ok hcall
+        obtain ⟨G3, hp3, hinnerRep, hGinner⟩ := Inv.of_extend hp2b.inv (hrep.mono hp12b.ext) hboundR
+          (hEnvUs2b Δ hoA) (huBoundO Δ hoA) hext
+        have hp13 := hp12b.trans hp3
+        have hinnerUs : UsableBy (evalOrigin W Δ G.handles env1 e) (G3.handles.env inner) :=
+          hGinner.trans (fun Δ' hΔ' => (LocalOrigin.join_allows_refines (hEnvUs2b Δ' hΔ') (huBoundO Δ' hΔ')).1)
+        obtain ⟨G4, hp4, hinfBOut⟩ := hc.infer hp3.inv hinnerRep
+          (hp13.sameD ▸ CEnv.Below.push hσBel (hscBound en.d.val hσBel)) (hinnerUs Δ hoA) hcall
+        have hp14 := hp13.trans hp4
+        refine ⟨G4, hp14, ?_⟩
+        cases r with
+        | Err _ => assumption
+        | Ok outV =>
+          obtain ⟨τ, houtR, hscτ, huτ, hevτ⟩ := hinfBOut
+          have huBOrig : UsableBy (evalOrigin W Δ G.handles env1 e) (evalOrigin W Δ G3.handles inner body) := by
+            by_cases hf : HasFree W body
+            · rw [evalOrigin_has_free hf, evalOrigin_has_free (hhfBody hf)]; exact LocalOrigin.Refines.refl _
+            · rw [evalOrigin_no_free hf]; exact hinnerUs
+          have hg24 : LocalTable.Grows G2.locals G4.locals :=
+            ((hp2b.ghost.trans hp3.ghost hp2b.ext).trans hp4.ghost (hp2b.ext.trans hp3.ext)).locals
+          refine ⟨τ, houtR, fun k hk => hscτ k (CEnv.Below.push hk (hscBound k hk)), huτ.trans huBOrig, ?_⟩
           simp only [↓reduceIte] at hevτ ⊢
-          obtain ⟨tt, u, vt, tv, httEv, hwhTt, hvtEv, hevTv, hconvEv⟩ := hletChk rfl
           have hg14 : GhostExtends G1 G4 (EngineRd self1) :=
-            (hp2.ghost.trans hp3.ghost hp2.ext).trans hp4.ghost (hp2.ext.trans hp3.ext)
+            ((hp2.ghost.trans hp2b.ghost hp2.ext).trans hp3.ghost (hp2.ext.trans hp2b.ext)).trans
+              hp4.ghost ((hp2.ext.trans hp2b.ext).trans hp3.ext)
           obtain ⟨info1, hsc1, httDer⟩ := scopedEv_mono_ghost hg14 httEv
           obtain ⟨info2, hsc2, hvtDer⟩ := scopedEv_mono_ghost hg14 hvtEv
           obtain ⟨info3, hsc3, hbdDer⟩ := scopedEvidence_mono_origin huBOrig hevτ
@@ -3266,7 +3314,7 @@ private theorem compound_let_branch
           refine ⟨info1, hsc1, fun Δ' hcur hp hsc hu hpa hΔ' => ?_⟩
           have hcv := ConversionEvidence.mono_locals hg14.locals hconvEv Δ' hcur hΔ'
           rcases hcv with hcT | hcF
-          · exact .letFull (dir := true) hndW
+          · exact .letFull (dir := true) (wrapped := true) hndW
               (httDer Δ' hcur hp hsc hu hpa hΔ')
               (Evidence.mono_locals hg14.locals hwhTt Δ' hcur hΔ')
               (hvtDer Δ' hcur hp hsc hu hpa hΔ')
@@ -3274,7 +3322,7 @@ private theorem compound_let_branch
               (fun _ => hcT) (fun h => (nomatch h))
               (Evidence.mono_locals hg24 (evidence_mono_origin huValOrig2 hevXv) Δ' hcur hΔ')
               (hbdDer Δ' hcur hp hsc hu hpa hΔ')
-          · exact .letFull (dir := false) hndW
+          · exact .letFull (dir := false) (wrapped := true) hndW
               (httDer Δ' hcur hp hsc hu hpa hΔ')
               (Evidence.mono_locals hg14.locals hwhTt Δ' hcur hΔ')
               (hvtDer Δ' hcur hp hsc hu hpa hΔ')
@@ -3297,7 +3345,7 @@ private theorem compound_proj_branch
   unfold inferResult
   core_opaque dsimp only [Proof.Core.infer_compound.body] at hcall
   obtain ⟨vw, hvw, hpp⟩ := hpk
-  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_eq_ok hcall
   have hoA : (evalOrigin W Δ G.handles env1 e).Allows Δ := evalOrigin_allows hallow
@@ -3420,7 +3468,7 @@ theorem infer_compound_step {W : World} {fs : Proof.Core.Functions}
     exact compound_let_branch hc hinv hrep hσBel hallow hpk hk original
   | Proj =>
     exact compound_proj_branch hc hinv hrep hσBel hallow hpk hk original
-  | Bound | Free | «Sort» | Const | Nat | Str =>
+  | Bound | Free | «Sort» | Const | Nat | ByteArray | Str =>
     exact (fail_panic_ne_ok hcall).elim
 
 /-! ### 4. `infer` Closures and `infer` -/
@@ -3501,7 +3549,7 @@ private theorem infer_bound_branch
   core_opaque dsimp only [Proof.Core.infer.body] at hcall
   obtain ⟨vw, hvw, hcall⟩ := bind_eq_ok hcall
   obtain ⟨p, hpp, hcall⟩ := bind_eq_ok hcall
-  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_eq_ok hcall
   have hk := kind p ⟨vw, hvw, hpp⟩
@@ -3562,10 +3610,10 @@ private theorem infer_bound_branch
       obtain ⟨_, _, _, hsv⟩ := view_val_spec hvw hv1
       cases v1 with
       | Neutral hd sp =>
-        cases hd with
-        | Var lvl ty =>
-          by_cases hsp0 : sp = 0#u32
-          · subst hsp0
+        by_cases hsp0 : sp = 0#u32
+        · subst hsp0
+          cases hd with
+          | Var lvl ty =>
             obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hcall)
             cases hreadA with
             | neutral hsv' hh hsp =>
@@ -3593,13 +3641,43 @@ private theorem infer_bound_branch
                 refine ⟨G, EnginePost.refl hinv, τ, htyR, hτBel, htyOrig ▸ huVal,
                   ⟨Δ.params, Δ.unsafe_, Δ.partial_⟩, hinv.frame.scopeEntry, fun _ _ _ _ _ _ _ =>
                     .inferBound hndW hcellA (.vNeutral .headRigid .spineNil)⟩
-            | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | unused hsv' =>
+            | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | byteArray hsv' _ | unused hsv' =>
               rw [hsv] at hsv'; cases hsv'
-          · dsimp only at hcall
-            split at hcall
-            · exact absurd rfl hsp0
-            · exact handleCheckedType hcall
-        | _ => exact handleCheckedType hcall
+          | Let val0 ty =>
+            obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hcall)
+            cases hreadA with
+            | @neutral _ _ _ _ spArgs hsv' hh hsp =>
+              rw [hsv] at hsv'; cases hsv'
+              cases hh with
+              | @letVal _ _ _ τ _ htyR =>
+                have hspArgsNil : spArgs = [] := by
+                  cases hsp with
+                  | spine hndS hvsS hlenS _ _ =>
+                    simp only [UScalar.ofNatCore_val_eq] at hndS
+                    rw [hinv.cache.spines0] at hndS; cases hndS
+                    exact List.eq_nil_of_length_eq_zero (by simpa [UScalar.ofNatCore_val_eq] using hlenS.symm.trans hvsS)
+                subst hspArgsNil
+                have hspH : SpineHandles (EngineRd en) 0#u32 [] :=
+                  ⟨{ start := 0#u32, len := 0#u32 }, hinv.cache.spines0, rfl, fun _ hk => nomatch hk⟩
+                have hneu := hinv.neuOrigin val (.Let val0 ty) 0#u32 [] hsv hspH
+                have hvalOrig : G.handles.val val = headOrigin G (EngineRd en) (.Let val0 ty) := by
+                  simpa [LocalOrigin.joinList, LocalOrigin.join_independent_right] using hneu.1
+                have htyUs : UsableBy (G.handles.val val) (G.handles.val ty) :=
+                  hvalOrig ▸ hneu.2.2.2
+                have hτBel : ScopedBy σ.Below τ := fun k hσB => by
+                  cases haBel k hσB with
+                  | neutral hhb _ => cases hhb with | letVal _ htb => exact htb
+                rw [evalOrigin_no_free hnf]
+                refine ⟨G, EnginePost.refl hinv, τ, htyR, hτBel, htyUs.trans huVal,
+                  ⟨Δ.params, Δ.unsafe_, Δ.partial_⟩, hinv.frame.scopeEntry, fun _ _ _ _ _ _ _ =>
+                    .inferBound hndW hcellA (.vNeutral .headLet .spineNil)⟩
+            | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | byteArray hsv' _ | unused hsv' =>
+              rw [hsv] at hsv'; cases hsv'
+          | Local _ | Proj _ _ _ | Stuck _ | Const _ _ _ => exact handleCheckedType hcall
+        · dsimp only at hcall
+          split at hcall
+          · exact absurd rfl hsp0
+          · exact handleCheckedType hcall
       | _ => exact handleCheckedType hcall
 
 include hc in
@@ -3614,7 +3692,7 @@ private theorem infer_free_branch
   core_opaque dsimp only [Proof.Core.infer.body] at hcall
   obtain ⟨vw, hvw, hcall⟩ := bind_eq_ok hcall
   obtain ⟨p, hpp, hcall⟩ := bind_eq_ok hcall
-  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_eq_ok hcall
   have hk := kind p ⟨vw, hvw, hpp⟩
@@ -3668,7 +3746,7 @@ private theorem infer_sort_branch
   core_opaque dsimp only [Proof.Core.infer.body] at hcall
   obtain ⟨vw, hvw, hcall⟩ := bind_eq_ok hcall
   obtain ⟨p, hpp, hcall⟩ := bind_eq_ok hcall
-  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_eq_ok hcall
   have hk := kind p ⟨vw, hvw, hpp⟩
@@ -3773,7 +3851,7 @@ private theorem infer_const_branch
   core_opaque dsimp only [Proof.Core.infer.body] at hcall
   obtain ⟨vw, hvw, hcall⟩ := bind_eq_ok hcall
   obtain ⟨p, hpp, hcall⟩ := bind_eq_ok hcall
-  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_eq_ok hcall
   have hk := kind p ⟨vw, hvw, hpp⟩
@@ -4052,7 +4130,7 @@ private theorem infer_nat_branch
   core_opaque dsimp only [Proof.Core.infer.body] at hcall
   obtain ⟨vw, hvw, hcall⟩ := bind_eq_ok hcall
   obtain ⟨p, hpp, hcall⟩ := bind_eq_ok hcall
-  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_eq_ok hcall
   have hk := kind p ⟨vw, hvw, hpp⟩
@@ -4106,7 +4184,7 @@ private theorem infer_str_branch
   core_opaque dsimp only [Proof.Core.infer.body] at hcall
   obtain ⟨vw, hvw, hcall⟩ := bind_eq_ok hcall
   obtain ⟨p, hpp, hcall⟩ := bind_eq_ok hcall
-  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_eq_ok hcall
   have hk := kind p ⟨vw, hvw, hpp⟩
@@ -4128,6 +4206,39 @@ private theorem infer_str_branch
     | true => exact ⟨⟨Δ.params, Δ.unsafe_, Δ.partial_⟩, frame.inv.frame.scopeEntry,
         fun _ _ _ _ _ _ _ => .inferStr hndW (.stringFullSchema known named (schema _ _ hndW))⟩
 
+private theorem infer_byteArray_branch {W : World} {fs : Proof.Core.Functions}
+    {G : Ghost} {Δ : Ctx} {en en' : nbe.Engine}
+    {check1 : Bool} {env1 : nbe.EnvId} {e : U32} {σ : CEnv}
+    {r : core.result.Result nbe.V nbe.Fail}
+    (hinv : Inv W G Δ en)
+    (kind : ∀ p, PackedAt en e p → p.kind = .ByteArray)
+    (hcall : Proof.Core.infer.body fs en check1 env1 e = ok (r, en')) :
+    inferResult W G Δ en en' check1 env1 e σ r := by
+  unfold inferResult
+  core_opaque dsimp only [Proof.Core.infer.body] at hcall
+  obtain ⟨vw, hvw, hcall⟩ := bind_eq_ok hcall
+  obtain ⟨p, hpp, hcall⟩ := bind_eq_ok hcall
+  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
+    hinv.world.packed vw e p hvw hpp
+  obtain ⟨pk, hpkk, hcall⟩ := bind_eq_ok hcall
+  have hk := kind p ⟨vw, hvw, hpp⟩
+  have hpkEq : p.kind = pk := Result.ok_injective hpkk
+  have hkind := hpkEq.symm.trans hk
+  subst hkind
+  obtain ⟨bs, hbs, -⟩ := hBa hk
+  have hndW : W.node e = some (.ByteArray bs) := hbs ▸ hndW0
+  obtain ⟨G', frame, result⟩ := byte_array_type_step hinv hcall
+  refine ⟨G', frame, ?_⟩
+  cases r with
+  | Err _ => assumption
+  | Ok t =>
+    obtain ⟨n, τ, known, named, read, closed, origin, schema⟩ := result
+    refine ⟨τ, read, fun k _ => closed k, by rw [origin]; exact LocalOrigin.Refines.independent _, ?_⟩
+    cases check1 with
+    | false => exact fun _ _ _ => .inferByteArray hndW (.byteArrayTypeIO known named schema)
+    | true => exact ⟨⟨Δ.params, Δ.unsafe_, Δ.partial_⟩, frame.inv.frame.scopeEntry,
+        fun _ _ _ _ _ _ _ => .inferByteArray hndW (.byteArrayTypeFull known named schema)⟩
+
 private theorem compound_kinds {P : scope_backend.PackedKind → Prop}
     (lam : P .App → P .Lam) (pi : P .App → P .Pi)
     (letE : P .App → P .Let) (proj : P .App → P .Proj) (app : P .App) :
@@ -4147,7 +4258,7 @@ private theorem inferScope {W : World} {G : Ghost} {Δ : Ctx} {en self1 : nbe.En
     (hvw : en.view = ok vw) (hpp : nbe.View.impl.packed vw e = ok p) (hm : p.meta = ok m)
     (hscope : (if check1 = true then
         if self1.unsafe_ = true then ok self1.scope
-        else if decide (i = 0#u16) = true then do
+        else if i = 0#u16 then do
           let b1 ← m.polymorphic
           if b1 = true then ok self1.scope else ok nbe.ANY_SCOPE
         else ok self1.scope
@@ -4175,7 +4286,7 @@ private theorem inferScope {W : World} {G : Ghost} {Δ : Ctx} {en self1 : nbe.En
     | false =>
       simp only [hu1, Bool.false_eq_true, ↓reduceIte] at hscope
       by_cases hi0 : i = 0#u16
-      · simp only [hi0, decide_true, ↓reduceIte] at hscope
+      · simp only [hi0, ↓reduceIte] at hscope
         obtain ⟨b1, hb1, hscope⟩ := bind_eq_ok hscope
         cases b1 with
         | true =>
@@ -4186,7 +4297,7 @@ private theorem inferScope {W : World} {G : Ghost} {Δ : Ctx} {en self1 : nbe.En
           cases Result.ok_injective hscope
           exact .inl ⟨rfl, hp1.inv.frame.unsafe_.symm.trans hu1,
             hinv.world.packedPolymorphic vw e p hvw hpp (packed_meta_polymorphic_iff_inf hm hb1)⟩
-      · simp only [hi0, decide_false, Bool.false_eq_true, ↓reduceIte] at hscope
+      · simp only [hi0, ↓reduceIte] at hscope
         cases Result.ok_injective hscope; exact .inr hselfScope
 
 private theorem cacheInferEvidence {W : World} {G2 G3 : Ghost} {Δ : Ctx}
@@ -4333,9 +4444,9 @@ private theorem inferLocalCache
     (hvw : en.view = ok vw) (hpp : nbe.View.impl.packed vw e = ok p)
     (hm : p.meta = ok m) (hp1 : EnginePost W G Δ en self1 G) (hpk1 : PackedAt self1 e p)
     (hb : m.has_free = ok b) (hi : m.short_bound = ok i)
-    {s : (nbe.Engine × Bool) ⊕ (core.result.Result nbe.V nbe.Fail × nbe.Engine)}
+    {s : nbe.Engine ⊕ (core.result.Result nbe.V nbe.Fail × nbe.Engine)}
     (hs :
-      (if (!b) = true then ok (Sum.inl (self1, decide (i = 0#u16)))
+      (if (!b) = true then ok (Sum.inl self1)
         else
           if check1 = true then
             if i = 0#u16 then do
@@ -4364,10 +4475,10 @@ private theorem inferLocalCache
                                 { self2 with local_infer := t }))
                     | core.result.Result.Err _ => ok (Sum.inr (r1, self2))
                 | some t => ok (Sum.inr (core.result.Result.Ok t, self1))
-            else ok (Sum.inl (self1, decide (i = 0#u16)))
-          else ok (Sum.inl (self1, decide (i = 0#u16)))) =
+            else ok (Sum.inl self1)
+          else ok (Sum.inl self1)) =
         ok s) :
-    s = .inl (self1, decide (i = 0#u16)) ∨
+    s = .inl self1 ∨
     (∃ G2 rOut enOut, s = .inr (rOut, enOut) ∧
       EnginePost W G Δ self1 enOut G2 ∧
       match rOut with
@@ -4468,7 +4579,7 @@ private theorem inferLocalCache
               info0, hscInfo0, fun Δ' hcur hp hsc hu hpa hΔ' =>
                 .inferAgree hAgree hRestr (hder0 Δ' hcur hp hsc hu hpa hΔ')⟩
       · simp only [hi0, ↓reduceIte] at hs
-        exact .inl (by rw [decide_eq_false hi0]; exact (Result.ok_injective hs).symm)
+        exact .inl (Result.ok_injective hs).symm
 
 include hc in
 private theorem guardedInferKey
@@ -4633,6 +4744,9 @@ theorem infer_step {W : World} {fs : Proof.Core.Functions}
       (fun p' h' => by rw [packed_kind_unique h' hpk, hk]) original
   | Str =>
     exact infer_str_branch  hinv
+      (fun p' h' => by rw [packed_kind_unique h' hpk, hk]) original
+  | ByteArray =>
+    exact infer_byteArray_branch hinv
       (fun p' h' => by rw [packed_kind_unique h' hpk, hk]) original
   | App | Lam | Pi | Let | Proj =>
     exact infer_compound_branch hc hinv hrep hσBel hallow
@@ -8357,7 +8471,7 @@ private theorem compound_appP_branch
   rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.infer_compound.member.eq_body] at hcall
   dsimp only at hcall
   obtain ⟨vw, hvw, hpp⟩ := hpk
-  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_lift_ok hcall
   have hoA : (evalOrigin W Δ G.handles env1 e).Allows Δ := evalOrigin_allows hallow
@@ -8577,7 +8691,7 @@ private theorem compound_lamP_branch
   rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.infer_compound.member.eq_body] at hcall
   dsimp only at hcall
   obtain ⟨vw, hvw, hpp⟩ := hpk
-  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_lift_ok hcall
   have hoA : (evalOrigin W Δ G.handles env1 e).Allows Δ := evalOrigin_allows hallow
@@ -8774,7 +8888,7 @@ private theorem compound_piP_branch
   rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.infer_compound.member.eq_body] at hcall
   dsimp only at hcall
   obtain ⟨vw, hvw, hpp⟩ := hpk
-  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_lift_ok hcall
   have hoA : (evalOrigin W Δ G.handles env1 e).Allows Δ := evalOrigin_allows hallow
@@ -8944,7 +9058,7 @@ private theorem compound_letP_branch
   rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.infer_compound.member.eq_body] at hcall
   dsimp only at hcall
   obtain ⟨vw, hvw, hpp⟩ := hpk
-  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_lift_ok hcall
   have hoA : (evalOrigin W Δ G.handles env1 e).Allows Δ := evalOrigin_allows hallow
@@ -8984,8 +9098,13 @@ private theorem compound_letP_branch
   obtain ⟨s, qS, hs, hcall⟩ := MBody.evalWith_bind_ok hcall
   have hsSpec :
       AllReplies (LegalReply cl own) qS ∧
-      ((∃ G1 self1, s = .inl (self1, value, body) ∧ EnginePost W G Δ en self1 G1 ∧
-        (check1 = true → ∃ tt u vt tv,
+      ((∃ (G1 : Ghost) (self1 : nbe.Engine) (letTy : Option nbe.V), s = .inl (self1, value, body, letTy) ∧ EnginePost W G Δ en self1 G1 ∧
+        (check1 = false → letTy = none) ∧
+        (check1 = true → ∃ tvV tt u vt tv,
+          letTy = some tvV ∧
+          ReadsVal (EngineRd self1) tvV tv ∧
+          ScopedBy σ.Below tv ∧
+          UsableBy (evalOrigin W Δ G.handles env1 e) (G1.handles.val tvV) ∧
           ScopedEvidence W G1 (evalOrigin W Δ G.handles env1 e) Δ.scope (.infer .full σ ty tt) ∧
           Evidence W G1.locals (evalOrigin W Δ G.handles env1 e) (.whnf tt (.sort u)) ∧
           ScopedEvidence W G1 (evalOrigin W Δ G.handles env1 e) Δ.scope (.infer .full σ value vt) ∧
@@ -8997,7 +9116,7 @@ private theorem compound_letP_branch
     | false =>
       obtain ⟨hs', hqSEq⟩ := MBody.evalWith_lift_ok hs
       cases Result.ok_injective hs'
-      exact ⟨hqSEq ▸ hqEx, .inl ⟨G, en, rfl, EnginePost.refl hinv, fun hc0 => (nomatch hc0)⟩⟩
+      exact ⟨hqSEq ▸ hqEx, .inl ⟨G, en, none, rfl, EnginePost.refl hinv, fun _ => rfl, fun hc0 => nomatch hc0⟩⟩
     | true =>
       obtain ⟨⟨r0, self1⟩, qInfT, hinfTy, hs⟩ := bind_call_ok hs
       have hqInfT : AllReplies (LegalReply cl own) qInfT := by
@@ -9101,15 +9220,16 @@ private theorem compound_letP_branch
                       (evalOrigin W Δ G.handles env1 e) := by
                     intro Δ' hΔ'
                     exact (LocalOrigin.join_allows_refines (huTvO Δ' hΔ') (huVt4 Δ' hΔ')).1
-                  exact ⟨hqSEq ▸ hqCv, .inl ⟨G5, self5, rfl, hp15, fun _ =>
-                    ⟨tt, u, vt, tv,
+                  exact ⟨hqSEq ▸ hqCv, .inl ⟨G5, self5, some tvV, rfl, hp15, (fun hc0 => nomatch hc0), fun _ =>
+                    ⟨tvV, tt, u, vt, tv, rfl, htvR.mono hp5.ext, hscTv,
+                      by rw [hp5.ghost.valOrigin htvR]; exact huTvO,
                       scopedEvidence_mono_origin huTyOrig (scopedEv_mono_ghost hg15 hevTt),
                       Evidence.mono_locals hg25 (evidence_mono_origin huTtO hevWhTt),
                       scopedEvidence_mono_origin huValOrig2 (scopedEv_mono_ghost hg35 hevVt),
                       Evidence.mono_locals hp5.ghost.locals (evidence_mono_origin huTyOrig4 hevTv),
                       convTypes_to_ev hjoinRef (hconvOut rfl)⟩⟩⟩
   obtain ⟨hqS, hsSpec⟩ := hsSpec
-  rcases hsSpec with ⟨G1, self1, rfl, hp1, hletChk⟩ | ⟨G1, rErr, self1, rfl, hp1, err, rfl, hf_hp1⟩
+  rcases hsSpec with ⟨G1, self1, letTy, rfl, hp1, hletNo, hletChk⟩ | ⟨G1, rErr, self1, rfl, hp1, err, rfl, hf_hp1⟩
   · obtain ⟨⟨r0, self2⟩, qEvV, hevVal, hcall⟩ := bind_call_ok hcall
     have hqEvV : AllReplies (LegalReply cl own) qEvV := by
       obtain ⟨u, rfl⟩ := hpre _ _ _ _ _ hevVal; exact allReplies_suffix hqS
@@ -9131,40 +9251,82 @@ private theorem compound_letP_branch
         huXv.trans huValOrig2
       have hEnvUs2 : UsableBy (evalOrigin W Δ G.handles env1 e) (G2.handles.env env1) := by
         rw [hp12.ghost.envOrigin hrep]; exact hEnvUs
-      obtain ⟨⟨inner, self3⟩, hext, hcall⟩ := bind_lift_ok hcall
-      have hcall' := MBody.evalWith_call_ok hcall
-      obtain ⟨G3, hp3, hinnerRep, hGinner⟩ := Inv.of_extend hp2.inv (hrep.mono hp12.ext) hxvR
-        (hEnvUs2 Δ hoA) (huXvO Δ hoA) hext
-      have hp13 := hp12.trans hp3
-      have hinnerUs : UsableBy (evalOrigin W Δ G.handles env1 e) (G3.handles.env inner) :=
-        hGinner.trans (fun Δ' hΔ' => (LocalOrigin.join_allows_refines (hEnvUs2 Δ' hΔ') (huXvO Δ' hΔ')).1)
-      obtain ⟨G4, hp4, hinfBOut⟩ := hInfer qEvV hqEvV hp3.inv hinnerRep
-        (hp13.sameD ▸ CEnv.Below.push hσBel (hscXv en.d.val hσBel)) (hinnerUs Δ hoA) (atCursor_of hcall')
-      have hp14 := hp13.trans hp4
-      refine ⟨G4, hp14, ?_⟩
-      cases r with
-      | Err _ => assumption
-      | Ok outV =>
-        obtain ⟨τ, houtR, hscτ, huτ, hevτ⟩ := hinfBOut
-        have huBOrig : UsableBy (evalOrigin W Δ G.handles env1 e) (evalOrigin W Δ G3.handles inner body) := by
-          by_cases hf : HasFree W body
-          · rw [evalOrigin_has_free hf, evalOrigin_has_free (hhfBody hf)]; exact LocalOrigin.Refines.refl _
-          · rw [evalOrigin_no_free hf]; exact hinnerUs
-        have hg24 : LocalTable.Grows G2.locals G4.locals :=
-          (hp3.ghost.trans hp4.ghost hp3.ext).locals
-        refine ⟨τ, houtR, fun k hk => hscτ k (CEnv.Below.push hk (hscXv k hk)), huτ.trans huBOrig, ?_⟩
-        cases check1 with
-        | false =>
+      cases check1 with
+      | false =>
+        have hletNone : letTy = none := hletNo rfl
+        subst hletNone
+        obtain ⟨⟨inner, self3⟩, hext, hcall⟩ := bind_lift_ok hcall
+        have hcall' := MBody.evalWith_call_ok hcall
+        obtain ⟨G3, hp3, hinnerRep, hGinner⟩ := Inv.of_extend hp2.inv (hrep.mono hp12.ext) hxvR
+          (hEnvUs2 Δ hoA) (huXvO Δ hoA) hext
+        have hp13 := hp12.trans hp3
+        have hinnerUs : UsableBy (evalOrigin W Δ G.handles env1 e) (G3.handles.env inner) :=
+          hGinner.trans (fun Δ' hΔ' => (LocalOrigin.join_allows_refines (hEnvUs2 Δ' hΔ') (huXvO Δ' hΔ')).1)
+        obtain ⟨G4, hp4, hinfBOut⟩ := hInfer qEvV hqEvV hp3.inv hinnerRep
+          (hp13.sameD ▸ CEnv.Below.push hσBel (hscXv en.d.val hσBel)) (hinnerUs Δ hoA) (atCursor_of hcall')
+        have hp14 := hp13.trans hp4
+        refine ⟨G4, hp14, ?_⟩
+        cases r with
+        | Err _ => assumption
+        | Ok outV =>
+          obtain ⟨τ, houtR, hscτ, huτ, hevτ⟩ := hinfBOut
+          have huBOrig : UsableBy (evalOrigin W Δ G.handles env1 e) (evalOrigin W Δ G3.handles inner body) := by
+            by_cases hf : HasFree W body
+            · rw [evalOrigin_has_free hf, evalOrigin_has_free (hhfBody hf)]; exact LocalOrigin.Refines.refl _
+            · rw [evalOrigin_no_free hf]; exact hinnerUs
+          have hg24 : LocalTable.Grows G2.locals G4.locals :=
+            (hp3.ghost.trans hp4.ghost hp3.ext).locals
+          refine ⟨τ, houtR, fun k hk => hscτ k (CEnv.Below.push hk (hscXv k hk)), huτ.trans huBOrig, ?_⟩
           simp only [Bool.false_eq_true, ↓reduceIte] at hevτ ⊢
           intro Δ' hcur hΔ'
           exact .letIO hndW
             (Evidence.mono_locals hg24 (evidence_mono_origin huValOrig2 hevXv) Δ' hcur hΔ')
             (hevτ Δ' hcur (huBOrig Δ' hΔ'))
-        | true =>
+      | true =>
+        obtain ⟨tvV, tt, u, vt, tv, hletSome, htvR1, hscTv, huTvO1, httEv, hwhTt, hvtEv, hevTv, hconvEv⟩ := hletChk rfl
+        subst hletSome
+        obtain ⟨s1, hs1, hcall⟩ := bind_lift_ok hcall
+        cases Result.ok_injective hs1
+        obtain ⟨⟨boundV, self2b⟩, hwrap, hcall⟩ := bind_lift_ok hcall
+        have huTvO2 : UsableBy (evalOrigin W Δ G.handles env1 e) (G2.handles.val tvV) := by
+          rw [hp2.ghost.valOrigin htvR1]; exact huTvO1
+        obtain ⟨G2b, hp2b, hboundR, hGbound⟩ := Inv.of_neutral_let hp2.inv hxvR (htvR1.mono hp2.ext)
+          (huXvO Δ hoA) (huTvO2 Δ hoA) hwrap
+        have hp12b := hp12.trans hp2b
+        have hscBound : ScopedBy σ.Below (.neutral (.letVal xv tv) []) := fun k hk =>
+          .neutral (.letVal (hscXv k hk) (hscTv k hk)) (fun _ hmem => nomatch hmem)
+        have huBoundO : UsableBy (evalOrigin W Δ G.handles env1 e) (G2b.handles.val boundV) := by
+          rw [hGbound]
+          intro Δ' hΔ'
+          exact (LocalOrigin.join_allows_refines (huXvO Δ' hΔ') (huTvO2 Δ' hΔ')).1
+        have hEnvUs2b : UsableBy (evalOrigin W Δ G.handles env1 e) (G2b.handles.env env1) := by
+          rw [hp12b.ghost.envOrigin hrep]; exact hEnvUs
+        obtain ⟨⟨inner, self3⟩, hext, hcall⟩ := bind_lift_ok hcall
+        have hcall' := MBody.evalWith_call_ok hcall
+        obtain ⟨G3, hp3, hinnerRep, hGinner⟩ := Inv.of_extend hp2b.inv (hrep.mono hp12b.ext) hboundR
+          (hEnvUs2b Δ hoA) (huBoundO Δ hoA) hext
+        have hp13 := hp12b.trans hp3
+        have hinnerUs : UsableBy (evalOrigin W Δ G.handles env1 e) (G3.handles.env inner) :=
+          hGinner.trans (fun Δ' hΔ' => (LocalOrigin.join_allows_refines (hEnvUs2b Δ' hΔ') (huBoundO Δ' hΔ')).1)
+        obtain ⟨G4, hp4, hinfBOut⟩ := hInfer qEvV hqEvV hp3.inv hinnerRep
+          (hp13.sameD ▸ CEnv.Below.push hσBel (hscBound en.d.val hσBel)) (hinnerUs Δ hoA) (atCursor_of hcall')
+        have hp14 := hp13.trans hp4
+        refine ⟨G4, hp14, ?_⟩
+        cases r with
+        | Err _ => assumption
+        | Ok outV =>
+          obtain ⟨τ, houtR, hscτ, huτ, hevτ⟩ := hinfBOut
+          have huBOrig : UsableBy (evalOrigin W Δ G.handles env1 e) (evalOrigin W Δ G3.handles inner body) := by
+            by_cases hf : HasFree W body
+            · rw [evalOrigin_has_free hf, evalOrigin_has_free (hhfBody hf)]; exact LocalOrigin.Refines.refl _
+            · rw [evalOrigin_no_free hf]; exact hinnerUs
+          have hg24 : LocalTable.Grows G2.locals G4.locals :=
+            ((hp2b.ghost.trans hp3.ghost hp2b.ext).trans hp4.ghost (hp2b.ext.trans hp3.ext)).locals
+          refine ⟨τ, houtR, fun k hk => hscτ k (CEnv.Below.push hk (hscBound k hk)), huτ.trans huBOrig, ?_⟩
           simp only [↓reduceIte] at hevτ ⊢
-          obtain ⟨tt, u, vt, tv, httEv, hwhTt, hvtEv, hevTv, hconvEv⟩ := hletChk rfl
           have hg14 : GhostExtends G1 G4 (EngineRd self1) :=
-            (hp2.ghost.trans hp3.ghost hp2.ext).trans hp4.ghost (hp2.ext.trans hp3.ext)
+            ((hp2.ghost.trans hp2b.ghost hp2.ext).trans hp3.ghost (hp2.ext.trans hp2b.ext)).trans
+              hp4.ghost ((hp2.ext.trans hp2b.ext).trans hp3.ext)
           obtain ⟨info1, hsc1, httDer⟩ := scopedEv_mono_ghost hg14 httEv
           obtain ⟨info2, hsc2, hvtDer⟩ := scopedEv_mono_ghost hg14 hvtEv
           obtain ⟨info3, hsc3, hbdDer⟩ := scopedEvidence_mono_origin huBOrig hevτ
@@ -9174,7 +9336,7 @@ private theorem compound_letP_branch
           refine ⟨info1, hsc1, fun Δ' hcur hp hsc hu hpa hΔ' => ?_⟩
           have hcv := ConversionEvidence.mono_locals hg14.locals hconvEv Δ' hcur hΔ'
           rcases hcv with hcT | hcF
-          · exact .letFull (dir := true) hndW
+          · exact .letFull (dir := true) (wrapped := true) hndW
               (httDer Δ' hcur hp hsc hu hpa hΔ')
               (Evidence.mono_locals hg14.locals hwhTt Δ' hcur hΔ')
               (hvtDer Δ' hcur hp hsc hu hpa hΔ')
@@ -9182,7 +9344,7 @@ private theorem compound_letP_branch
               (fun _ => hcT) (fun h => (nomatch h))
               (Evidence.mono_locals hg24 (evidence_mono_origin huValOrig2 hevXv) Δ' hcur hΔ')
               (hbdDer Δ' hcur hp hsc hu hpa hΔ')
-          · exact .letFull (dir := false) hndW
+          · exact .letFull (dir := false) (wrapped := true) hndW
               (httDer Δ' hcur hp hsc hu hpa hΔ')
               (Evidence.mono_locals hg14.locals hwhTt Δ' hcur hΔ')
               (hvtDer Δ' hcur hp hsc hu hpa hΔ')
@@ -9211,7 +9373,7 @@ private theorem compound_projP_branch
   rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.infer_compound.member.eq_body] at hcall
   dsimp only at hcall
   obtain ⟨vw, hvw, hpp⟩ := hpk
-  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_lift_ok hcall
   have hoA : (evalOrigin W Δ G.handles env1 e).Allows Δ := evalOrigin_allows hallow
@@ -9397,7 +9559,7 @@ theorem infer_compound_stepP {W : World} {cl : PureClosures} {own : Option Input
     exact compound_letP_branch hpre hExtraSrc hInfer hEval hConvTypes hSourceSortLevel hinv hrep hσBel hallow hpk hk hleg h0
   | Proj =>
     exact compound_projP_branch hpre hExtraSrc hInfer hEval hProjType hinv hrep hσBel hallow hpk hk hleg h0
-  | Bound | Free | «Sort» | Const | Nat | Str =>
+  | Bound | Free | «Sort» | Const | Nat | ByteArray | Str =>
     obtain ⟨hcall', _⟩ := MBody.evalWith_lift_ok hcall
     exact (fail_panic_ne_ok hcall').elim
 
@@ -9528,6 +9690,9 @@ variable {W : World}
     (hStringTypeSrc : ∀ {G Δ en q out}, Inv W G Δ en → AllReplies (LegalReply cl own) q →
       bodyAt (Leap.Host.Twin.Body.Kernel.nbe.Engine.string_type en) q = ok out →
       nbe.Engine.string_type en = ok out)
+    (hByteArrayTypeSrc : ∀ {G Δ en q out}, Inv W G Δ en → AllReplies (LegalReply cl own) q →
+      bodyAt (Leap.Host.Twin.Body.Kernel.nbe.Engine.byte_array_type en) q = ok out →
+      nbe.Engine.byte_array_type en = ok out)
     (hFastKeySrc : ∀ {G Δ en env1 e m q out}, Inv W G Δ en → AllReplies (LegalReply cl own) q →
       bodyAt (Leap.Host.Twin.Body.Kernel.nbe.Engine.fast_key_env_inline en env1 e m) q = ok out →
       nbe.Engine.fast_key_env_inline en env1 e m = ok out)
@@ -9553,7 +9718,7 @@ private theorem infer_boundP_branch
   have hqP : AllReplies (LegalReply cl own) qP := by
     obtain ⟨u, rfl⟩ := body_prefix _ _ hppT; exact allReplies_suffix hleg
   have hpp := hPackedSrc hinv hvw hleg (bodyAt_of hppT)
-  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_lift_ok hcall
   have hk := kind p ⟨vw, hvw, hpp⟩
@@ -9622,10 +9787,10 @@ private theorem infer_boundP_branch
       obtain ⟨_, _, _, hsv⟩ := view_val_spec hvw1 hv1
       cases v1 with
       | Neutral hd sp =>
-        cases hd with
-        | Var lvl ty =>
-          by_cases hsp0 : sp = 0#u32
-          · subst hsp0
+        by_cases hsp0 : sp = 0#u32
+        · subst hsp0
+          cases hd with
+          | Var lvl ty =>
             obtain ⟨hcall', _⟩ := MBody.evalWith_lift_ok hcall
             obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hcall')
             cases hreadA with
@@ -9654,12 +9819,43 @@ private theorem infer_boundP_branch
                 refine ⟨G, EnginePost.refl hinv, τ, htyR, hτBel, htyOrig ▸ huVal,
                   ⟨Δ.params, Δ.unsafe_, Δ.partial_⟩, hinv.frame.scopeEntry, fun _ _ _ _ _ _ _ =>
                     .inferBound hndW hcellA (.vNeutral .headRigid .spineNil)⟩
-            | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | unused hsv' =>
+            | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | byteArray hsv' _ | unused hsv' =>
               rw [hsv] at hsv'; cases hsv'
-          · dsimp only at hcall
-            replace hcall := (evalWith_dite_neg (show ¬ (sp.bv = 0#32) from fun h => hsp0 (by rcases sp with ⟨bv⟩; exact congrArg UScalar.mk h))).symm.trans hcall
-            exact handleCheckedType hcall
-        | _ => exact handleCheckedType hcall
+          | Let val0 ty =>
+            obtain ⟨hcall', _⟩ := MBody.evalWith_lift_ok hcall
+            obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hcall')
+            cases hreadA with
+            | @neutral _ _ _ _ spArgs hsv' hh hsp =>
+              rw [hsv] at hsv'; cases hsv'
+              cases hh with
+              | @letVal _ _ _ τ _ htyR =>
+                have hspArgsNil : spArgs = [] := by
+                  cases hsp with
+                  | spine hndS hvsS hlenS _ _ =>
+                    simp only [UScalar.ofNatCore_val_eq] at hndS
+                    rw [hinv.cache.spines0] at hndS; cases hndS
+                    exact List.eq_nil_of_length_eq_zero (by simpa [UScalar.ofNatCore_val_eq] using hlenS.symm.trans hvsS)
+                subst hspArgsNil
+                have hspH : SpineHandles (EngineRd en) 0#u32 [] :=
+                  ⟨{ start := 0#u32, len := 0#u32 }, hinv.cache.spines0, rfl, fun _ hk => nomatch hk⟩
+                have hneu := hinv.neuOrigin val (.Let val0 ty) 0#u32 [] hsv hspH
+                have hvalOrig : G.handles.val val = headOrigin G (EngineRd en) (.Let val0 ty) := by
+                  simpa [LocalOrigin.joinList, LocalOrigin.join_independent_right] using hneu.1
+                have htyUs : UsableBy (G.handles.val val) (G.handles.val ty) :=
+                  hvalOrig ▸ hneu.2.2.2
+                have hτBel : ScopedBy σ.Below τ := fun k hσB => by
+                  cases haBel k hσB with
+                  | neutral hhb _ => cases hhb with | letVal _ htb => exact htb
+                rw [evalOrigin_no_free hnf]
+                refine ⟨G, EnginePost.refl hinv, τ, htyR, hτBel, htyUs.trans huVal,
+                  ⟨Δ.params, Δ.unsafe_, Δ.partial_⟩, hinv.frame.scopeEntry, fun _ _ _ _ _ _ _ =>
+                    .inferBound hndW hcellA (.vNeutral .headLet .spineNil)⟩
+            | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | byteArray hsv' _ | unused hsv' =>
+              rw [hsv] at hsv'; cases hsv'
+          | Local _ | Proj _ _ _ | Stuck _ | Const _ _ _ => exact handleCheckedType hcall
+        · dsimp only at hcall
+          replace hcall := (evalWith_dite_neg (show ¬ (sp.bv = 0#32) from fun h => hsp0 (by rcases sp with ⟨bv⟩; exact congrArg UScalar.mk h))).symm.trans hcall
+          exact handleCheckedType hcall
       | _ => exact handleCheckedType hcall
 
 include hpre hValueType hLocal hPackedSrc in
@@ -9682,7 +9878,7 @@ private theorem infer_freeP_branch
   have hqP : AllReplies (LegalReply cl own) qP := by
     obtain ⟨u, rfl⟩ := body_prefix _ _ hppT; exact allReplies_suffix hleg
   have hpp := hPackedSrc hinv hvw hleg (bodyAt_of hppT)
-  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_lift_ok hcall
   have hk := kind p ⟨vw, hvw, hpp⟩
@@ -9748,7 +9944,7 @@ private theorem infer_sortP_branch
   have hqP : AllReplies (LegalReply cl own) qP := by
     obtain ⟨u, rfl⟩ := body_prefix _ _ hppT; exact allReplies_suffix hleg
   have hpp := hPackedSrc hinv hvw hleg (bodyAt_of hppT)
-  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_lift_ok hcall
   have hk := kind p ⟨vw, hvw, hpp⟩
@@ -9901,7 +10097,7 @@ private theorem infer_constP_branch
   have hqP : AllReplies (LegalReply cl own) qP := by
     obtain ⟨u, rfl⟩ := body_prefix _ _ hppT; exact allReplies_suffix hleg
   have hpp := hPackedSrc hinv hvw hleg (bodyAt_of hppT)
-  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_lift_ok hcall
   have hk := kind p ⟨vw, hvw, hpp⟩
@@ -10180,7 +10376,7 @@ private theorem infer_natP_branch
   have hqP : AllReplies (LegalReply cl own) qP := by
     obtain ⟨u, rfl⟩ := body_prefix _ _ hppT; exact allReplies_suffix hleg
   have hpp := hPackedSrc hinv hvw hleg (bodyAt_of hppT)
-  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_lift_ok hcall
   have hk := kind p ⟨vw, hvw, hpp⟩
@@ -10259,7 +10455,7 @@ private theorem infer_strP_branch
   have hqP : AllReplies (LegalReply cl own) qP := by
     obtain ⟨u, rfl⟩ := body_prefix _ _ hppT; exact allReplies_suffix hleg
   have hpp := hPackedSrc hinv hvw hleg (bodyAt_of hppT)
-  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_lift_ok hcall
   have hk := kind p ⟨vw, hvw, hpp⟩
@@ -10283,10 +10479,59 @@ private theorem infer_strP_branch
     | true => exact ⟨⟨Δ.params, Δ.unsafe_, Δ.partial_⟩, frame.inv.frame.scopeEntry,
         fun _ _ _ _ _ _ _ => .inferStr hndW (.stringFullSchema known named (schema _ _ hndW))⟩
 
+private theorem infer_byteArrayP_branch {W : World} {cl : PureClosures} {own : Option InputId} {cc : Oracle}
+    (hPackedSrc : ∀ {G Δ en vw e q out}, Inv W G Δ en → en.view = ok vw → AllReplies (LegalReply cl own) q →
+      bodyAt (Leap.Host.Twin.Body.Kernel.nbe.View.impl.packed vw e) q = ok out →
+      nbe.View.impl.packed vw e = ok out)
+    (hByteArrayTypeSrc : ∀ {G Δ en q out}, Inv W G Δ en → AllReplies (LegalReply cl own) q →
+      bodyAt (Leap.Host.Twin.Body.Kernel.nbe.Engine.byte_array_type en) q = ok out →
+      nbe.Engine.byte_array_type en = ok out)
+    {G : Ghost} {Δ : Ctx} {en en' : nbe.Engine}
+    {check1 : Bool} {env1 : nbe.EnvId} {e : U32} {σ : CEnv}
+    {r : core.result.Result nbe.V nbe.Fail} {q : Cursor pureSignature}
+    (hinv : Inv W G Δ en)
+    (kind : ∀ p, PackedAt en e p → p.kind = .ByteArray)
+    (hleg : AllReplies (LegalReply cl own) q)
+    (hcall0 : atCursor (fun arg => (inferMember arg).evalWith cc (inferMember arg).entry)
+      q (en, check1, env1, e) = ok (r, en')) :
+    inferResult W G Δ en en' check1 env1 e σ r := by
+  unfold inferResult
+  obtain ⟨rest, hcall⟩ := of_atCursor hcall0
+  dsimp only [inferMember] at hcall
+  rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.infer.member.eq_body] at hcall
+  dsimp only at hcall
+  obtain ⟨vw, hvw, hcall⟩ := bind_lift_ok hcall
+  obtain ⟨p, qP, hppT, hcall⟩ := bind_body_ok hcall
+  have hqP : AllReplies (LegalReply cl own) qP := by
+    obtain ⟨u, rfl⟩ := body_prefix _ _ hppT; exact allReplies_suffix hleg
+  have hpp := hPackedSrc hinv hvw hleg (bodyAt_of hppT)
+  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
+    hinv.world.packed vw e p hvw hpp
+  obtain ⟨pk, hpkk, hcall⟩ := bind_lift_ok hcall
+  have hk := kind p ⟨vw, hvw, hpp⟩
+  have hpkEq : p.kind = pk := Result.ok_injective hpkk
+  have hkind := hpkEq.symm.trans hk
+  subst hkind
+  obtain ⟨bs, hbs, -⟩ := hBa hk
+  have hndW : W.node e = some (.ByteArray bs) := hbs ▸ hndW0
+  have hbaEq : nbe.Engine.byte_array_type en = ok (r, en') :=
+    hByteArrayTypeSrc hinv hqP (bodyAt_of (MBody.evalWith_ofBody_ok hcall))
+  obtain ⟨G', frame, result⟩ := byte_array_type_step hinv hbaEq
+  refine ⟨G', frame, ?_⟩
+  cases r with
+  | Err _ => assumption
+  | Ok t =>
+    obtain ⟨n, τ, known, named, read, closed, origin, schema⟩ := result
+    refine ⟨τ, read, fun k _ => closed k, by rw [origin]; exact LocalOrigin.Refines.independent _, ?_⟩
+    cases check1 with
+    | false => exact fun _ _ _ => .inferByteArray hndW (.byteArrayTypeIO known named schema)
+    | true => exact ⟨⟨Δ.params, Δ.unsafe_, Δ.partial_⟩, frame.inv.frame.scopeEntry,
+        fun _ _ _ _ _ _ _ => .inferByteArray hndW (.byteArrayTypeFull known named schema)⟩
+
 private noncomputable def inferLocalRun (self1 : nbe.Engine) (env1 : nbe.EnvId)
     (e : U32) (p : scope_backend.PackedNode) (b check1 : Bool) (i : U16) :
-    MBody pureSignature _ In Out ((nbe.Engine × Bool) ⊕ (core.result.Result nbe.V nbe.Fail × nbe.Engine)) :=
-  if _ : (!b) = true then MBody.lift (ok (.inl (self1, decide (i = 0#u16))))
+    MBody pureSignature _ In Out (nbe.Engine ⊕ (core.result.Result nbe.V nbe.Fail × nbe.Engine)) :=
+  if _ : (!b) = true then MBody.lift (ok (.inl self1))
   else if _ : check1 = true then
     if _ : i = 0#u16 then
       (MBody.lift self1.view).bind fun v1 =>
@@ -10317,8 +10562,8 @@ private noncomputable def inferLocalRun (self1 : nbe.Engine) (env1 : nbe.EnvId)
                 ok (.inr (r, { self with local_infer := t }))
             | core.result.Result.Err _ => ok (.inr (r, self))))
         (fun val => MBody.lift (ok (.inr (.Ok val, self1))))
-    else MBody.lift (ok (.inl (self1, decide (i = 0#u16))))
-  else MBody.lift (ok (.inl (self1, decide (i = 0#u16))))
+    else MBody.lift (ok (.inl self1))
+  else MBody.lift (ok (.inl self1))
 
 include hpre hInferC in
 private theorem inferLocalCacheP
@@ -10328,12 +10573,12 @@ private theorem inferLocalCacheP
     (hvw : en.view = ok vw) (hpp : nbe.View.impl.packed vw e = ok p)
     (hm : p.meta = ok m) (hp1 : EnginePost W G Δ en self1 G) (hpk1 : PackedAt self1 e p)
     (hb : m.has_free = ok b) (hi : m.short_bound = ok i)
-    {s : (nbe.Engine × Bool) ⊕ (core.result.Result nbe.V nbe.Fail × nbe.Engine)}
+    {s : nbe.Engine ⊕ (core.result.Result nbe.V nbe.Fail × nbe.Engine)}
     {qHb qS : Cursor pureSignature} (hqHb : AllReplies (LegalReply cl own) qHb)
     (hs : (inferLocalRun self1 env1 e p b check1 i).evalWith cc
       (inferLocalRun self1 env1 e p b check1 i).entry qHb = ok (s, qS)) :
     AllReplies (LegalReply cl own) qS ∧
-    (s = .inl (self1, decide (i = 0#u16)) ∨
+    (s = .inl self1 ∨
     (∃ G2 rOut enOut, s = .inr (rOut, enOut) ∧
       EnginePost W G Δ self1 enOut G2 ∧
       match rOut with
@@ -10727,6 +10972,9 @@ theorem infer_stepP {W : World}
     (hStringTypeSrc : ∀ {G Δ en q out}, Inv W G Δ en → AllReplies (LegalReply cl own) q →
       bodyAt (Leap.Host.Twin.Body.Kernel.nbe.Engine.string_type en) q = ok out →
       nbe.Engine.string_type en = ok out)
+    (hByteArrayTypeSrc : ∀ {G Δ en q out}, Inv W G Δ en → AllReplies (LegalReply cl own) q →
+      bodyAt (Leap.Host.Twin.Body.Kernel.nbe.Engine.byte_array_type en) q = ok out →
+      nbe.Engine.byte_array_type en = ok out)
     (hFastKeySrc : ∀ {G Δ en env1 e m q out}, Inv W G Δ en → AllReplies (LegalReply cl own) q →
       bodyAt (Leap.Host.Twin.Body.Kernel.nbe.Engine.fast_key_env_inline en env1 e m) q = ok out →
       nbe.Engine.fast_key_env_inline en env1 e m = ok out) :
@@ -10760,6 +11008,9 @@ theorem infer_stepP {W : World}
       (fun p' h' => by rw [packed_kind_unique h' hpk, hk]) hleg hcall0
   | Str =>
     exact infer_strP_branch hPackedSrc hStringTypeSrc hinv
+      (fun p' h' => by rw [packed_kind_unique h' hpk, hk]) hleg hcall0
+  | ByteArray =>
+    exact infer_byteArrayP_branch hPackedSrc hByteArrayTypeSrc hinv
       (fun p' h' => by rw [packed_kind_unique h' hpk, hk]) hleg hcall0
   | App | Lam | Pi | Let | Proj =>
     exact infer_compoundP_branch hpre hInferC hInferC1 hInferC2 hPackedSrc hFastKeySrc hinv hrep hσBel hallow

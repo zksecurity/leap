@@ -417,11 +417,6 @@ def alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.take_while
   alloc.vec.drain.Drain T A → P → Result (core.iter.adapters.take_while.TakeWhile (alloc.vec.drain.Drain T A) P) :=
   fun self p => ok ⟨self, false, p⟩
 
-@[rust_fun "core::str::iter::{core::iter::traits::iterator::Iterator<core::str::iter::Chars<'a>, char>}::count"]
-def core.str.iter.Chars.Insts.CoreIterTraitsIteratorIteratorChar.count
-  : core.str.iter.Chars → Result Std.Usize :=
-  StdModel.count core.iter.traits.iterator.IteratorChars
-
 @[rust_fun "leap_kernel::json::{core::iter::traits::iterator::Iterator<leap_kernel::json::Elements<'a>, leap_kernel::json::Value<'a>>}::count"]
 def json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.count
   : json.Elements → Result Std.Usize :=

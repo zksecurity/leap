@@ -24,15 +24,15 @@ theorem attempt_fields {e out : nbe.Engine} {budget : limits.Budget}
 abbrev WorkerVerdict := core.result.Result Unit (error_ast.Error error.Diagnostic)
 
 /-- A chain of field tests that stops at the first unequal field, negated, decides inequality. -/
-private theorem chain_ne {A B C D E F G : Prop} [Decidable A] [Decidable B] [Decidable C] [Decidable D]
-    [Decidable E] [Decidable F] [Decidable G] {r : Bool}
+private theorem chain_ne {A B C D E F G H : Prop} [Decidable A] [Decidable B] [Decidable C] [Decidable D]
+    [Decidable E] [Decidable F] [Decidable G] [Decidable H] {r : Bool}
     (h : (do
         let lift ← do
-          let b ← (if A then (if B then (if C then (if D then (if E then ok (decide F) else ok false)
+          let b ← (if A then (if B then (if C then (if D then (if E then (if F then ok (decide G) else ok false) else ok false)
             else ok false) else ok false) else ok false) else ok false : Result Bool)
-          if b = true then ok (decide G) else ok false
+          if b = true then ok (decide H) else ok false
         ok (decide ¬lift = true) : Result Bool) = ok r) :
-    r = true ↔ ¬(A ∧ B ∧ C ∧ D ∧ E ∧ F ∧ G) := by
+    r = true ↔ ¬(A ∧ B ∧ C ∧ D ∧ E ∧ F ∧ G ∧ H) := by
   split_ifs at h <;> simp only [bind_ok] at h <;> (split_ifs at h) <;> cases r <;> simp_all
 
 /-- The inequality test of two terms checkpoints decides their equality. -/
@@ -40,13 +40,13 @@ theorem terms_checkpoint_ne {a b : term.TermsCheckpoint} {r : Bool}
     (h : core.cmp.PartialEq.ne.trait_default
       term.TermsCheckpoint.Insts.CoreCmpPartialEqTermsCheckpoint a b = Result.ok r) :
     (r = true ↔ a ≠ b) := by
-  obtain ⟨⟨p, e, l, w, n, s⟩, v⟩ := a
-  obtain ⟨⟨p', e', l', w', n', s'⟩, v'⟩ := b
+  obtain ⟨⟨p, e, l, w, n, s, bs⟩, v⟩ := a
+  obtain ⟨⟨p', e', l', w', n', s', bs'⟩, v'⟩ := b
   simp only [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default,
     term.TermsCheckpoint.Insts.CoreCmpPartialEqTermsCheckpoint.eq,
     scope_backend.StorageCheckpoint.Insts.CoreCmpPartialEqStorageCheckpoint.eq] at h
   rw [chain_ne h, ne_eq, term.TermsCheckpoint.mk.injEq, scope_backend.StorageCheckpoint.mk.injEq, and_assoc,
-    and_assoc, and_assoc, and_assoc, and_assoc]
+    and_assoc, and_assoc, and_assoc, and_assoc, and_assoc]
 
 /-- Signature validation returns its verdict with the terms selected by the checkpoint test. -/
 theorem validate_signature_calls {t ev ctx decl r out}

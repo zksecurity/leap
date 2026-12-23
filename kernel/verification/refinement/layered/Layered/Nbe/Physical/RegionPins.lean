@@ -51,7 +51,7 @@ theorem pin_post {pairs : alloc.vec.Vec (U64 × nbe.V)} {r : Usize}
   · rw [active]
     refine ⟨(fun h => nomatch h), ?_⟩
     rintro _ ⟨⟩
-    exact ⟨_, rfl, fun _ m => ⟨m.vals, m.spines, m.args, m.envs, m.cells, m.nats, m.substs, m.locals⟩⟩
+    exact ⟨_, rfl, fun _ m => ⟨m.vals, m.spines, m.args, m.envs, m.cells, m.nats, m.byte_arrays, m.substs, m.locals⟩⟩
   · rw [active]; rfl
   · intro g hg
     cases hg

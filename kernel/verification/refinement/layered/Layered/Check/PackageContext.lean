@@ -40,10 +40,10 @@ private theorem matching_names {ctx : synthetic.Context} {names : Array (Option 
 theorem spelling_position {text : Str} (member : SpellingText text) :
     ∃ i : Usize, synthetic.position text = Result.ok (some i) ∧ synthetic.SPELLINGS.val[i.val]? = some text := by
   obtain ⟨j, hj⟩ := member
-  have bound : j < 25 := by
+  have bound : j < 31 := by
     obtain ⟨hl, _⟩ := List.getElem?_eq_some_iff.mp hj
     simpa [synthetic.SPELLINGS.property] using hl
-  have small : 25 < 2 ^ UScalarTy.Usize.numBits := (25#usize).hBounds
+  have small : 31 < 2 ^ UScalarTy.Usize.numBits := (31#usize).hBounds
   obtain ⟨_, same⟩ := List.getElem?_eq_some_iff.mp hj
   subst text
   refine ⟨(UScalar.ofNatCore j (Nat.lt_trans bound small) : Usize), ?_, hj⟩
@@ -51,7 +51,7 @@ theorem spelling_position {text : Str} (member : SpellingText text) :
   simp only [lift, bind_ok, Array.to_slice, Slice.from_val, synthetic.SPELLINGS.property]
   have found := spelling_search_indexed ⟨j, bound⟩
   dsimp only [Fin.val, Shared0A.Insts.CoreCmpOrd] at found
-  simp only [show (25#usize).val = 25 from rfl, found, bind_ok]
+  simp only [show (31#usize).val = 31 from rfl, found, bind_ok]
   have fits : j < 2 ^ System.Platform.numBits := Nat.lt_trans bound small
   simp [fits, core.result.Result.ok]
   exact UScalar.eq_of_val_eq rfl
@@ -359,11 +359,11 @@ theorem refresh_context_forced_cached {inp out : parse.Input}
 private theorem reserved_spelling {text : Str} (member : text ∈ reservedTexts) : SpellingText text := by
   simp only [reservedTexts, List.mem_cons, List.not_mem_nil, or_false] at member
   rcases member with rfl | rfl | rfl | rfl | rfl
-  · refine ⟨11, ?_⟩; rw [synthetic.SPELLINGS, Array.make_val]; rfl
-  · refine ⟨13, ?_⟩; rw [synthetic.SPELLINGS, Array.make_val]; rfl
-  · refine ⟨12, ?_⟩; rw [synthetic.SPELLINGS, Array.make_val]; rfl
-  · refine ⟨3, ?_⟩; rw [synthetic.SPELLINGS, Array.make_val]; rfl
-  · refine ⟨2, ?_⟩; rw [synthetic.SPELLINGS, Array.make_val]; rfl
+  · refine ⟨15, ?_⟩; rw [synthetic.SPELLINGS, Array.make_val]; rfl
+  · refine ⟨17, ?_⟩; rw [synthetic.SPELLINGS, Array.make_val]; rfl
+  · refine ⟨16, ?_⟩; rw [synthetic.SPELLINGS, Array.make_val]; rfl
+  · refine ⟨5, ?_⟩; rw [synthetic.SPELLINGS, Array.make_val]; rfl
+  · refine ⟨4, ?_⟩; rw [synthetic.SPELLINGS, Array.make_val]; rfl
 
 theorem nameGet_total {ev : env.Environment} (unpacked : ev.name_map.flat = none) (text : Str) :
     ∃ o, nameGet ev text = Result.ok o := by

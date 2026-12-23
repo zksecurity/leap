@@ -3,18 +3,18 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L034_0
 public import LeapRefinement.Host.ReadsWithin
-public import LeapRefinement.Host.Twin.Reads.L003_3
-public import LeapRefinement.Host.Twin.Reads.L003_4
-public import LeapRefinement.Host.Twin.Reads.L004_3
-public import LeapRefinement.Host.Twin.Reads.L005_5
-public import LeapRefinement.Host.Twin.Reads.L023_0
+public import LeapRefinement.Host.Twin.Reads.L000_1
+public import LeapRefinement.Host.Twin.Reads.L002_0
+public import LeapRefinement.Host.Twin.Reads.L004_5
+public import LeapRefinement.Host.Twin.Reads.L020_0
 public import LeapRefinement.Host.Twin.Reads.L033_0
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L034_0 Kernel.inductive.generate
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L034_0 Kernel.parse.check_one
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L034_0 Kernel.snapshot.thaw.freeze
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L034_0 Kernel.check.check_declaration
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L034_0 Kernel.inductive.check_computation_rules
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L034_0 Kernel.native.record
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L034_0 Kernel.parse.Input.with_restored_decls0VecVecOptionPairU32Usizegenerate_innerclosure_5
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L034_0

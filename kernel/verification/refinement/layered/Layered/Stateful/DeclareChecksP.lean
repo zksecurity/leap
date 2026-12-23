@@ -254,20 +254,15 @@ set_option hygiene false in
 /-- Replay the name-pool lookup shared by projections and constants: a missing name passes the scan state
 through, a present one continues with `next`. -/
 local macro "name_lookup " next:ident : tactic => `(tactic| (
+  obtain ⟨i, castEq, run⟩ := bind_lift_ok run
+  rw [castEq, bind_ok]
   obtain ⟨pool, poolEq, run⟩ := bind_lift_ok run
   have samePool : pool = p.2.2.2.1.env.names := (Result.ok_injective poolEq).symm
   subst samePool
   rw [poolEq, bind_ok]
-  obtain ⟨i, castEq, run⟩ := bind_lift_ok run
-  rw [castEq, bind_ok]
-  obtain ⟨found, _, inspect, run⟩ := bind_body_ok run
-  have source : verified_arena.Arena.try_get alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord
-      p.2.2.2.1.env.names i = .ok found :=
-    arena_try_get_transfer .ArcStr wf.names.base legal inspect
-  rw [source, bind_ok]
-  obtain ⟨_, pre⟩ := body_prefix _ _ inspect
-  replace legal := allReplies_suffix (pre ▸ legal)
-  by_cases missing : core.option.Option.is_none found = true
+  obtain ⟨len, lenEq, run⟩ := bind_lift_ok run
+  rw [lenEq, bind_ok]
+  by_cases missing : i ≥ len
   · rw [ite_eq_left missing]
     obtain ⟨done, rfl⟩ := MBody.evalWith_lift_ok ((evalWith_dite_pos missing).symm.trans run)
     exact ⟨done, legal⟩
@@ -443,6 +438,14 @@ private theorem Uninterp.twinNode_src {cc} {p : UArgs} {a : Option U32 × alloc.
   case Proj => exact Uninterp.twinProj_src wf legal run
   case Nat => exact Uninterp.twinNat_src wf legal run
   case Str => exact Uninterp.twinStr_src wf legal run
+  case ByteArray =>
+    obtain ⟨⟨_, _⟩, _, lookup, run⟩ := bind_body_ok run
+    have source := parse.Input.byte_array_literal_support_src (s := p.2.2.2.1) wf.terms.packed wf.terms.extra
+      wf.terms.level_args wf.levels wf.names wf.nameMap wf.declMap wf.closures legal lookup
+    rw [source, bind_ok]
+    obtain ⟨_, pre⟩ := body_prefix _ _ lookup
+    obtain ⟨done, rfl⟩ := MBody.evalWith_lift_ok run
+    exact ⟨done, allReplies_suffix (pre ▸ legal)⟩
   all_goals
     obtain ⟨eq, rfl⟩ := MBody.evalWith_lift_ok run
     exact ⟨eq, legal⟩
@@ -473,12 +476,19 @@ private theorem Uninterp.sourceNode_reads {params : Slice U32} {scope : ScopeMap
     simp only [Aeneas.Std.uncurry_apply_pair] at h
     cases res <;> cases Result.ok_injective h
     exact reads
+  case ByteArray =>
+    obtain ⟨⟨res, after⟩, support, h⟩ := bind_eq_ok h
+    simp only [Aeneas.Std.uncurry_apply_pair] at h
+    cases res <;> cases Result.ok_injective h
+    unfold parse.Input.byte_array_literal_support at support
+    unwind support
+    all_goals cases Result.ok_injective support
+    all_goals exact wf.congr rfl rfl rfl
   case Const =>
     rw [Uninterp.sourceConst_split] at h
     obtain ⟨_, _, h⟩ := bind_eq_ok h
     obtain ⟨_, _, h⟩ := bind_eq_ok h
     obtain ⟨_, _, h⟩ := bind_eq_ok h
-    dsimp only at h
     split at h
     · obtain ⟨_, _, h⟩ := bind_eq_ok h
       cases Result.ok_injective h
@@ -505,7 +515,6 @@ private theorem Uninterp.sourceNode_reads {params : Slice U32} {scope : ScopeMap
     obtain ⟨_, _, h⟩ := bind_eq_ok h
     obtain ⟨_, _, h⟩ := bind_eq_ok h
     obtain ⟨_, _, h⟩ := bind_eq_ok h
-    dsimp only at h
     split at h
     · obtain ⟨_, _, h⟩ := bind_eq_ok h
       cases Result.ok_injective h

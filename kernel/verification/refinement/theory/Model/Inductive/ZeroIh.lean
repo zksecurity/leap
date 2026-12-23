@@ -390,6 +390,8 @@ private theorem openTermPeeledHead_toClosedDExpr_spine :
     simp only [OpenTerm.toClosedDExpr, Option.some.injEq] at hx; subst hx; rfl
   | .strLit _, dx, hx => by
     simp only [OpenTerm.toClosedDExpr, Option.some.injEq] at hx; subst hx; rfl
+  | .byteArrayLit _, dx, hx => by
+    simp only [OpenTerm.toClosedDExpr, Option.some.injEq] at hx; subst hx; rfl
 
 private theorem openTermPeeledHead_toClosedDExpr :
     ∀ (e : OpenTerm) (d : DExpr SessionHead),
@@ -432,6 +434,8 @@ private theorem openTermPeeledHead_toClosedDExpr :
     intro d h; simp only [OpenTerm.toClosedDExpr, Option.some.injEq] at h; subst h; rfl
   | strLit _ =>
     intro d h; simp only [OpenTerm.toClosedDExpr, Option.some.injEq] at h; subst h; rfl
+  | byteArrayLit _ =>
+    intro d h; simp only [OpenTerm.toClosedDExpr, Option.some.injEq] at h; subst h; rfl
 
 private theorem openTermPeeledHead_mapVars_const {hd : SessionHead} {onB onF : Nat → Nat → OpenTerm} :
     ∀ (e : OpenTerm) (d : Nat),
@@ -449,11 +453,11 @@ private theorem openTermPeeledHead_mapVars_const {hd : SessionHead} {onB onF : N
       | app f' a' ihf _ =>
         intro d' hx; simpa [OpenTermH.mapVars, OpenTermH.spine] using ihf d' hx
       | const h' us => intro d' hx; simpa [OpenTermH.mapVars, OpenTermH.spine] using hx
-      | bound _ | free _ | sort _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ =>
+      | bound _ | free _ | sort _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
         intro d' hx; simp [OpenTermH.spine] at hx
     exact hsp (.app f a) d h
   | const h' us => intro d h; exact h
-  | bound _ | free _ | sort _ | lam _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ =>
+  | bound _ | free _ | sort _ | lam _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
     intro d h; simp [openTermPeeledHead, OpenTermH.spine] at h
 
 private theorem openTermPeeledHead_mapVars_inv {hd : SessionHead} {onB onF : Nat → Nat → OpenTerm}
@@ -474,34 +478,14 @@ private theorem openTermPeeledHead_mapVars_inv {hd : SessionHead} {onB onF : Nat
       have h1 := (hB d' i).2
       dsimp only [OpenTermH.mapVars] at hy
       cases hs : (onB d' i).spine.1 <;> rw [hs] at hy h1
-      · cases hy
-      · cases hy
-      · cases hy
-      · exact h1.elim
-      · cases hy
-      · cases hy
-      · cases hy
-      · cases hy
-      · cases hy
-      · cases hy
-      · cases hy
+      all_goals first | exact h1.elim | cases hy
     | free x =>
       intro d' hy
       have h1 := (hF d' x).2
       dsimp only [OpenTermH.mapVars] at hy
       cases hs : (onF d' x).spine.1 <;> rw [hs] at hy h1
-      · cases hy
-      · cases hy
-      · cases hy
-      · exact h1.elim
-      · cases hy
-      · cases hy
-      · cases hy
-      · cases hy
-      · cases hy
-      · cases hy
-      · cases hy
-    | sort _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ =>
+      all_goals first | exact h1.elim | cases hy
+    | sort _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
       intro d' hy; simp [OpenTermH.mapVars, OpenTermH.spine] at hy
   intro e
   induction e with
@@ -512,7 +496,7 @@ private theorem openTermPeeledHead_mapVars_inv {hd : SessionHead} {onB onF : Nat
     intro d h; dsimp only [OpenTermH.mapVars] at h; rw [(hB d i).1] at h; cases h
   | free x =>
     intro d h; dsimp only [OpenTermH.mapVars] at h; rw [(hF d x).1] at h; cases h
-  | sort _ | lam _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ =>
+  | sort _ | lam _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
     intro d h; simp [openTermPeeledHead, OpenTermH.mapVars, OpenTermH.spine] at h
 
 private theorem openTermPeeledHead_abstractAt_inv {hd : SessionHead} {x : Nat}
@@ -629,14 +613,14 @@ private theorem openTerm_mentions_of_peeledHead {active : List SessionHead} {hd 
       | const h' us =>
         intro hx; simp only [OpenTermH.spine, Option.some.injEq] at hx; subst hx
         simp [OpenTerm.mentions, hmem]
-      | bound _ | free _ | sort _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ =>
+      | bound _ | free _ | sort _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
         intro hx; simp [OpenTermH.spine] at hx
     exact hsp h
   | .const h' us, h => by
     simp only [openTermPeeledHead, OpenTermH.spine, Option.some.injEq] at h; subst h
     simp [OpenTerm.mentions, hmem]
   | .bound _, h | .free _, h | .sort _, h | .lam _ _, h | .letE _ _ _, h
-  | .proj _ _ _, h | .natLit _, h | .strLit _, h => by
+  | .proj _ _ _, h | .natLit _, h | .strLit _, h | .byteArrayLit _, h => by
     simp [openTermPeeledHead, OpenTermH.spine] at h
 
 /-- A field of `i.syn` whose `outss` domain has neutral family peeled head `.name sib` or `.priv τ`

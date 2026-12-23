@@ -22,6 +22,8 @@ import Layered.Nbe.Physical.Whnf
 import Layered.Nbe.Physical.Congruence
 import Layered.Nbe.Physical.Signatures
 import Layered.Nbe.Physical.BindersEtaUnit
+import Layered.Nbe.Physical.UnitLike
+import Layered.Nbe.Physical.PartialRec
 import Layered.Nbe.Physical.Conv
 import Layered.Nbe.Physical.RegionBodies
 
@@ -79,7 +81,6 @@ theorem core_body_step (W : World)
   try_project := try_project_step hc
   project := project_step hc
   step_proj := step_proj_step hc
-  string_constructor := string_constructor_step hc
   checked_type := checked_type_step hc
   projection_type := projection_type_step hc
   step := step_step hc
@@ -115,8 +116,8 @@ theorem core_body_step (W : World)
   is_prop_type_c := is_prop_type_closure_step hc
   is_prop_type_cc := is_prop_type_inner_closure_step hc
   make_local := make_local_step hc
-  string_list_loop := string_list_loop_step hc
-  string_list := string_list_step hc
+  byte_array_data_loop := byte_array_data_loop_step hc
+  byte_array_data := byte_array_data_step hc
   as_nat := as_nat_step hc
   nat_from_whnf_loop := nat_from_whnf_loop_step hc
   nat_from_whnf := nat_from_whnf_step hc
@@ -130,10 +131,6 @@ theorem core_body_step (W : World)
   k_constructor := k_constructor_step hc
   structure_eta_loop := structure_eta_loop_step hc
   structure_eta := structure_eta_step hc
-  proof_only_structure_loop := proof_only_structure_loop_step hc
-  proof_only_structure := proof_only_structure_step hc
-  fields_are_proofs := fields_are_proofs_step hc
-  fields_are_proofs_c := fields_are_proofs_closure_step hc
   major_premise_loop := major_premise_loop_step hc
   major_premise := major_premise_step hc
   constructor_of_family_loop := constructor_of_family_loop_step hc
@@ -179,7 +176,6 @@ theorem core_body_step (W : World)
   conv_pis_loop := conv_pis_loop_step hc
   conv_pis_c := conv_pis_closure_step hc
   conv_pis := conv_pis_step hc
-  body_type := body_type_step hc
   conv_lambdas_loop := conv_lambdas_loop_step hc
   conv_lambdas_c := conv_lambdas_closure_step hc
   conv_lambdas := conv_lambdas_step hc
@@ -190,7 +186,19 @@ theorem core_body_step (W : World)
   conv_structure_eta_c := conv_structure_eta_closure_step hc
   conv_structure_fields_loop := conv_structure_fields_loop_step hc
   conv_structure_fields := conv_structure_fields_step hc
-  conv_unit := conv_unit_step hc
+  is_unit_like := is_unit_like_step hc.whnf hc.is_unit_like_c
+  is_unit_like_c := is_unit_like_closure_step hc.is_unit_like_core
+  is_unit_like_core_loop := is_unit_like_core_loop_step hc.whnf hc.instantiate hc.unit_like_fields hc.is_unit_like_core_loop
+  is_unit_like_core := is_unit_like_core_step hc.lam_domain hc.const_type hc.is_unit_like_core_loop hc.is_unit_like_core_c
+  is_unit_like_core_c := is_unit_like_core_closure_step hc.instantiate hc.is_unit_like
+  unit_like_fields := unit_like_fields_step hc.unit_like_fields_c
+  unit_like_fields_c := unit_like_fields_closure_step hc.whnf hc.lam_domain hc.is_prop_type hc.is_unit_like hc.unit_like_fields_cc
+  unit_like_fields_cc := unit_like_fields_inner_closure_step hc.instantiate hc.unit_like_fields
+  conv_unit := conv_unit_p3_step hc.value_type hc.is_unit_like hc.conv_types
+  conv_partial_recursor := conv_partial_recursor_step hc.value_type hc.conv_partial_recursor_step
+  conv_partial_recursor_step := conv_partial_recursor_step_step hc.conv_partial_recursor_step_c
+  conv_partial_recursor_step_c := conv_partial_recursor_step_closure_step hc.lam_domain hc.whnf hc.iota hc.conv hc.conv_partial_recursor_step_cc
+  conv_partial_recursor_step_cc := conv_partial_recursor_step_inner_closure_step hc.apply hc.instantiate hc.whnf hc.conv_partial_recursor_step
   infer_for_conv := infer_for_conv_step hc
   conv_cold := conv_cold_step hc
   conv_delta := conv_delta_step hc
@@ -579,6 +587,10 @@ theorem engine_checked_type_sound (W : World) :
 theorem engine_apply_sound (W : World) :
     ApplySpec W nbe.Engine.apply :=
   Proof.Core.apply.eq_functions ▸ (core_fixpoint_contract W).apply
+
+theorem engine_apply_spine_sound (W : World) :
+    ApplySpineSpec W nbe.Engine.apply_spine :=
+  Proof.Core.apply_spine.eq_functions ▸ (core_fixpoint_contract W).apply_spine
 
 theorem engine_project_sound (W : World) :
     ProjectSpec W nbe.Engine.project :=

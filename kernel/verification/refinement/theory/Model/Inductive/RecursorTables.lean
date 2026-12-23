@@ -18,16 +18,6 @@ open Leap.EndStatement
 
 variable {conv : RecursorConvention} {onlyProp : Bool}
 
-/-- The public telescope, motives and minors do not depend on the computation table. -/
-def GeneratedMemberG.selectRules (conv : RecursorConvention) (onlyProp : Bool)
-    (m : GeneratedMemberG) : GeneratedMemberG :=
-  { m with rules := conv.select onlyProp m.rules }
-
-/-- The selected rows, in the same order as the generated sorts. -/
-def selectTables (conv : RecursorConvention) (onlyProp : Bool) (G : List GeneratedMemberG) :
-    List GeneratedMemberG :=
-  if conv.restricted onlyProp then G.map (GeneratedMemberG.selectRules conv onlyProp) else G
-
 @[simp] theorem selectTables_length (G : List GeneratedMemberG) :
     (selectTables conv onlyProp G).length = G.length := by
   unfold selectTables

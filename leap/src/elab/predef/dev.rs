@@ -211,7 +211,7 @@ impl<C: Core> Elab<C> {
     /// derived from ours with stock's hidden, statements compared and values type checked.
     fn dev_fun_ind_check(&mut self, hidden: &[Name], d: &Elaborated) {
         let target = self.decl_name;
-        let Some(info) = self.command.definitions.rec_eqn_infos.get(&target).cloned() else { return };
+        let Some(info) = self.rec_eqn_info(target) else { return };
         let (names, non_rec) = match &*info {
             super::fun_ind::RecEqnInfo::Wf { decl_names, non_rec, .. } => (decl_names.clone(), Some(*non_rec)),
             super::fun_ind::RecEqnInfo::Structural { decl_names, .. } => (decl_names.clone(), None),
@@ -288,7 +288,7 @@ impl<C: Core> Elab<C> {
     /// Whether the fixpoint of our unary function for `target` (`WellFounded.fix` or `WellFounded.Nat.fix`, with its
     /// relation or measure) is stock's.
     fn dev_wf_relation_is_stocks(&mut self, target: Name, d: Option<&Elaborated>) -> bool {
-        let Some(info) = self.command.definitions.rec_eqn_infos.get(&target).cloned() else { return true };
+        let Some(info) = self.rec_eqn_info(target) else { return true };
         let super::fun_ind::RecEqnInfo::Wf { non_rec, .. } = &*info else { return true };
         let ours = if *non_rec == target {
             d.map(|d| d.value)
@@ -746,14 +746,14 @@ impl<C: Core> Elab<C> {
         for c in ordered {
             let (value, kind) = match c.kind {
                 Kind::Def { value, hints, .. } => (value, AuxKind::Def(hints)),
-                Kind::Thm { value, .. } => (self.m.thm_value(&value), AuxKind::Thm),
+                Kind::Thm { value, .. } => (self.m.thm_value(&value).ok_or_else(|| crate::meta::Ex::error("unfinished stock theorem"))?, AuxKind::Thm),
                 _ => return err("unexpected dependency kind"),
             };
             let mi = self.m.info().matchers.get(&c.name).map(|m| m.to_owned());
             let red = self.m.info().red.get(&c.name).copied();
             let name = c.name;
             self.add_aux_decl(AuxDecl { name, lparams: c.lparams, ty: c.ty, value, kind, exported: self.aux_export(name, kind), unsafe_: false, partial: false, check_limit: None, kernel_replacement: None, all: crate::env::Block::Alone }, mi, red)?;
-            self.fork_on_add(kind, true);
+            self.fork_on_add(kind, false);
             self.compile_later(&[name]);
         }
         Ok(())
@@ -1332,7 +1332,7 @@ pub fn rec_census<C: Core>(e: &mut Elab<C>) {
         let c = Name(i);
         let Some(k) = e.m.env_get(c).cloned() else { continue };
         let Kind::Thm { ref value, .. } = k.kind else { continue };
-        let value = e.m.thm_value(value);
+        let Some(value) = e.m.thm_value(value) else { continue };
         let mut inds: Vec<Name> = Vec::new();
         let mut stack = vec![value];
         let mut seen = rustc_hash::FxHashSet::default();

@@ -31,6 +31,7 @@ inductive Tree (Hd : Type) where
   | mdata (entries : List (Lean.Name × MetadataValue)) (child : Tree Hd)
   | natLit (n : Nat)
   | strLit (s : String)
+  | byteArrayLit (bytes : List UInt8)
 deriving DecidableEq
 
 namespace Tree
@@ -48,6 +49,7 @@ def erase : Tree Hd → DExpr Hd
   | .mdata _ e => e.erase
   | .natLit n => .natLit n
   | .strLit s => .strLit s
+  | .byteArrayLit s => .byteArrayLit s
 
 def peelPis : Nat → Tree Hd → Option (Tree Hd)
   | 0, e => some e
@@ -74,6 +76,7 @@ def lift (amount cutoff : Nat) : Tree Hd → Tree Hd
   | .mdata md e => .mdata md (lift amount cutoff e)
   | .natLit n => .natLit n
   | .strLit s => .strLit s
+  | .byteArrayLit s => .byteArrayLit s
 
 def abstractParam (np ctorBinders innerBinders : Nat) : Tree Hd → Option (Tree Hd)
   | .bound idx =>
@@ -106,6 +109,7 @@ def abstractParam (np ctorBinders innerBinders : Nat) : Tree Hd → Option (Tree
   | .mdata md e => (abstractParam np ctorBinders innerBinders e).map (.mdata md ·)
   | .natLit n => some (.natLit n)
   | .strLit s => some (.strLit s)
+  | .byteArrayLit s => some (.byteArrayLit s)
 
 def copyLevels (ps : List Lean.Name) (ls : List RawUniv) : Tree Hd → Option (Tree Hd)
   | .bound i => some (.bound i)
@@ -132,6 +136,7 @@ def copyLevels (ps : List Lean.Name) (ls : List RawUniv) : Tree Hd → Option (T
   | .mdata md e => (copyLevels ps ls e).map (.mdata md ·)
   | .natLit n => some (.natLit n)
   | .strLit s => some (.strLit s)
+  | .byteArrayLit s => some (.byteArrayLit s)
 
 def instTerms (ds : List (Tree Hd)) (depth : Nat) : Tree Hd → Tree Hd
   | .bound idx =>
@@ -148,6 +153,7 @@ def instTerms (ds : List (Tree Hd)) (depth : Nat) : Tree Hd → Tree Hd
   | .mdata md e => .mdata md (instTerms ds depth e)
   | .natLit n => .natLit n
   | .strLit s => .strLit s
+  | .byteArrayLit s => .byteArrayLit s
 
 theorem erase_lift (e : Tree Hd) (amount cutoff : Nat) :
     (e.lift amount cutoff).erase = e.erase.lift amount cutoff := by

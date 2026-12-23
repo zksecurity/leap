@@ -294,16 +294,44 @@ impl<'a> Encoder<'a> {
             Record::GrindFunCC { set, fun_cc, scope } => {
                 self.body.push(39); self.name(*set); self.name(*fun_cc); self.opt_name(*scope);
             }
+            Record::MethodSpecs { name, class, private_specs } => {
+                self.body.push(41); self.name(*name); self.name(*class); self.bool(*private_specs);
+            }
         }
     }
 }
 
 /// Encode `records` into the binary `Section::Records` format.
 pub(crate) fn encode(names: &Names, records: &[Record]) -> Vec<u8> {
-    let mut enc = Encoder::new(names);
-    for r in records {
-        enc.record(r);
+    encode_iter(names, records.len(), records.iter())
+}
+
+pub(crate) fn encode_refs(names: &Names, records: &[&Record]) -> Vec<u8> {
+    encode_iter(names, records.len(), records.iter().copied())
+}
+
+/// Reusable encoder for encoding many single records without re-allocating string/name maps per record.
+pub(crate) struct SingleEncoder<'a>(Encoder<'a>);
+
+impl<'a> SingleEncoder<'a> {
+    pub(crate) fn new(names: &'a Names) -> Self {
+        Self(Encoder::new(names))
     }
+
+    pub(crate) fn encode_one(&mut self, record: &Record) -> Vec<u8> {
+        let enc = &mut self.0;
+        enc.str_map.clear();
+        enc.strs.clear();
+        enc.name_map.clear();
+        enc.name_map.insert(Name::ANON, 0);
+        enc.local_names.clear();
+        enc.body.clear();
+        enc.record(record);
+        finish_encoded(enc, 1)
+    }
+}
+
+fn finish_encoded(enc: &Encoder<'_>, len: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(16 + enc.body.len() + enc.local_names.len() * 8);
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&VERSION.to_le_bytes());
@@ -318,9 +346,17 @@ pub(crate) fn encode(names: &Names, records: &[Record]) -> Vec<u8> {
         put_u32(&mut out, pre);
         put_u64(&mut out, val);
     }
-    put_u32(&mut out, records.len() as u32);
+    put_u32(&mut out, len as u32);
     out.extend_from_slice(&enc.body);
     out
+}
+
+fn encode_iter<'a>(names: &Names, len: usize, records: impl IntoIterator<Item = &'a Record>) -> Vec<u8> {
+    let mut enc = Encoder::new(names);
+    for r in records {
+        enc.record(r);
+    }
+    finish_encoded(&enc, len)
 }
 
 struct Decoder<'a> {
@@ -547,6 +583,7 @@ impl<'a> Decoder<'a> {
                 name: self.name()?, class: self.opt_name()?, priority: self.instance_priority()?,
                 synth_order: self.u32s()?, scope: self.opt_name()?, keys: self.strings()?,
             },
+            41 => Record::MethodSpecs { name: self.name()?, class: self.name()?, private_specs: self.bool()? },
             k => return Err(format!("unknown binary record kind {k}")),
         })
     }
@@ -681,5 +718,23 @@ mod tests {
         let decoded = decode(&mut names2, &encoded).expect("decode deeply nested record json");
         assert_eq!(decoded.len(), 1);
         assert_eq!(records[0].to_json(&names), decoded[0].to_json(&names2));
+    }
+
+    #[test]
+    fn method_specs_record_round_trips_through_binary() {
+        let mut names = Names::new();
+        let inst = names.of("instBEqBranchTag");
+        let cls = names.of("BEq");
+        let records = vec![
+            Record::MethodSpecs { name: inst, class: cls, private_specs: false },
+            Record::MethodSpecs { name: inst, class: cls, private_specs: true },
+        ];
+        let encoded = encode(&names, &records);
+        let mut names2 = Names::new();
+        let decoded = decode(&mut names2, &encoded).expect("decode methodSpecs records");
+        assert_eq!(decoded.len(), 2);
+        for (a, b) in records.iter().zip(&decoded) {
+            assert_eq!(a.to_json(&names), b.to_json(&names2));
+        }
     }
 }

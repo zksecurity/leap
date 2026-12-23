@@ -22,7 +22,7 @@ namespace Model
 open Metalean Metalean.Checker.Value CategoryTheory Leap.EndStatement
 open Leap.SessionTheory (DExpr SessionHead AuxEntryAt AuxKeyAt ContainerAt ReplaceBodyAt
   ReplaceCtorsAt ReplaceQueueAt ContainerHit SiblingsAt privApp sessionLitSupport
-  natLiteralNames stringLiteralNames famAxSigs famAxPrefix famAxHeadOf axEnvPrefix axEnvPrefix_sigs)
+  natLiteralNames stringLiteralNames byteArrayLiteralNames famAxSigs famAxPrefix famAxHeadOf axEnvPrefix axEnvPrefix_sigs)
 open Leap.SessionTheory (canonicalProjTerm_typing_inv)
 
 /-! ### 1. `prim_aux_params_uniformOccs` -/
@@ -70,6 +70,7 @@ private theorem openTerm_toClosedDExpr_ofDExpr :
       simp only [OpenTerm.ofDExpr, OpenTerm.toClosedDExpr, openTerm_toClosedDExpr_ofDExpr s]; rfl
   | .natLit _ => rfl
   | .strLit _ => rfl
+  | .byteArrayLit _ => rfl
 
 private theorem openTerm_ofDExpr_toClosedDExpr_toOpen (priv : Nat → Name) :
     ∀ {t : Term} {d : DExpr SessionHead},
@@ -115,6 +116,7 @@ private theorem openTerm_ofDExpr_toClosedDExpr_toOpen (priv : Nat → Name) :
       exact congrArg (Term.proj o i) (openTerm_ofDExpr_toClosedDExpr_toOpen priv hds)
   | .natLit _, _, h => by cases h; rfl
   | .strLit _, _, h => by cases h; rfl
+  | .byteArrayLit _, _, h => by cases h; rfl
 
 private theorem toClosedDExpr_toOpen_apps {f : Term} {xs : List Term} {df : DExpr SessionHead}
     {dxs : List (DExpr SessionHead)}
@@ -138,7 +140,7 @@ private theorem toClosedDExpr_toOpen_noPriv {t : Term} {e : DExpr SessionHead}
     ¬ e.Mentions (fun hd => hd = .priv a) (fun _ _ => False) := by
   induction t generalizing e with
   | bound _ | sort _ => cases h; intro hm; exact hm
-  | natLit _ | strLit _ => cases h; intro ⟨_, hm, _⟩; exact hm
+  | natLit _ | strLit _ | byteArrayLit _ => cases h; intro ⟨_, hm, _⟩; exact hm
   | free _ => cases h
   | const n us => cases h; intro hm; cases hm
   | app f x ihf ihx =>
@@ -219,7 +221,7 @@ private theorem uniformOccs_spine_args {primaryNames ps : List Name} {np d : Nat
     simp only [Term.toOpen, OpenTerm.toClosedDExpr, Bind.bind, Option.bind_eq_some_iff,
       Pure.pure, Option.some.injEq] at he
     obtain ⟨_, _, rfl⟩ := he; simp [DExpr.spine] at hsp
-  | bound | sort | natLit _ | strLit _ =>
+  | bound | sort | natLit _ | strLit _ | byteArrayLit _ =>
     cases he; simp [DExpr.spine] at hsp
   | free => cases he
 
@@ -358,6 +360,7 @@ private theorem uniformOccs_abstractParam {primaryNames ps : List Name} {np cb :
   | sort => intro he habs; cases he; cases habs; exact ⟨.sort _, rfl, .sort⟩
   | natLit h => intro he habs; cases he; cases habs; exact ⟨.natLit _, rfl, .natLit h⟩
   | strLit h => intro he habs; cases he; cases habs; exact ⟨.strLit _, rfl, .strLit h⟩
+  | byteArrayLit h => intro he habs; cases he; cases habs; exact ⟨.byteArrayLit _, rfl, .byteArrayLit h⟩
 
 private theorem replaceBodyAt_const_bounds {containers : SessionHead → Option (ContainerAt SessionHead Name)}
     {primary : List SessionHead} {np : Nat} {lsB : List RawUniv}
@@ -403,7 +406,7 @@ private theorem replaceBodyAt_const_bounds {containers : SessionHead → Option 
       | leaf => exact ⟨rfl, rfl⟩
     | leaf hleaf => cases hleaf
 
-private theorem dexpr_mentions_foldl_app {Hd : Type} (P : Hd → Prop) (L : Bool → Hd → Prop) :
+private theorem dexpr_mentions_foldl_app {Hd : Type} (P : Hd → Prop) (L : Leap.SessionTheory.LiteralKind → Hd → Prop) :
     ∀ (xs : List (DExpr Hd)) (f : DExpr Hd),
       (xs.foldl DExpr.app f).Mentions P L ↔ f.Mentions P L ∨ ∃ x ∈ xs, x.Mentions P L
   | [], f => by simp
@@ -528,7 +531,7 @@ private theorem replaceBodyAt_uniformOccs
       simp only [Term.toOpen, OpenTerm.toClosedDExpr, Bind.bind, Option.bind_eq_some_iff,
         Pure.pure, Option.some.injEq] at ht
       obtain ⟨_, _, h⟩ := ht; cases h
-    | const _ | bound | sort | natLit _ | strLit _ | free => cases ht
+    | const _ | bound | sort | natLit _ | strLit _ | byteArrayLit _ | free => cases ht
   | @pi cb' _ _ _ _ _ _ _ hr1 hr2 ih1 ih2 =>
     cases hu with
     | @occ _ m _ =>
@@ -568,7 +571,7 @@ private theorem replaceBodyAt_uniformOccs
       simp only [Term.toOpen, OpenTerm.toClosedDExpr, Bind.bind, Option.bind_eq_some_iff,
         Pure.pure, Option.some.injEq] at ht
       obtain ⟨_, _, h⟩ := ht; cases h
-    | const _ | bound | sort | natLit _ | strLit _ | free => cases ht
+    | const _ | bound | sort | natLit _ | strLit _ | byteArrayLit _ | free => cases ht
   | @lam cb' _ _ _ _ _ _ _ hr1 hr2 ih1 ih2 =>
     cases hu with
     | @occ _ m _ =>
@@ -608,7 +611,7 @@ private theorem replaceBodyAt_uniformOccs
       simp only [Term.toOpen, OpenTerm.toClosedDExpr, Bind.bind, Option.bind_eq_some_iff,
         Pure.pure, Option.some.injEq] at ht
       obtain ⟨_, _, h⟩ := ht; cases h
-    | const _ | bound | sort | natLit _ | strLit _ | free => cases ht
+    | const _ | bound | sort | natLit _ | strLit _ | byteArrayLit _ | free => cases ht
   | @letE cb' _ _ _ _ _ _ _ _ _ _ hr1 hr2 hr3 ih1 ih2 ih3 =>
     cases hu with
     | @occ _ m _ =>
@@ -646,7 +649,7 @@ private theorem replaceBodyAt_uniformOccs
       simp only [Term.toOpen, OpenTerm.toClosedDExpr, Bind.bind, Option.bind_eq_some_iff,
         Pure.pure, Option.some.injEq] at ht
       obtain ⟨_, _, h⟩ := ht; cases h
-    | const _ | bound | sort | natLit _ | strLit _ | free => cases ht
+    | const _ | bound | sort | natLit _ | strLit _ | byteArrayLit _ | free => cases ht
   | @proj cb' _ _ _ _ _ _ hr1 ih1 =>
     cases hu with
     | @occ _ m _ =>
@@ -681,7 +684,7 @@ private theorem replaceBodyAt_uniformOccs
       simp only [Term.toOpen, OpenTerm.toClosedDExpr, Bind.bind, Option.bind_eq_some_iff,
         Pure.pure, Option.some.injEq] at ht
       obtain ⟨_, _, _, _, _, _, h⟩ := ht; cases h
-    | const _ | bound | sort | natLit _ | strLit _ | free => cases ht
+    | const _ | bound | sort | natLit _ | strLit _ | byteArrayLit _ | free => cases ht
   | leaf =>
     exact ⟨hreg, fun a₀ hm => absurd hm (toClosedDExpr_toOpen_noPriv ht a₀)⟩
 
@@ -806,7 +809,7 @@ private theorem hasPriv_mapVars (a : Nat)
     ∀ (d : Nat) (t : OpenTerm), (t.mapVars fb ff d).HasPriv a ↔ t.HasPriv a
   | d, .bound i => ⟨fun h => absurd h (hfb d i), False.elim⟩
   | d, .free x => ⟨fun h => absurd h (hff d x), False.elim⟩
-  | _, .sort _ | _, .natLit _ | _, .strLit _ => Iff.rfl
+  | _, .sort _ | _, .natLit _ | _, .strLit _ | _, .byteArrayLit _ => Iff.rfl
   | _, .const (.name _) _ | _, .const (.priv _) _ => Iff.rfl
   | d, .app f x => by
       simp only [OpenTermH.mapVars, OpenTermH.HasPriv, hasPriv_mapVars a fb ff hfb hff]
@@ -829,7 +832,7 @@ private theorem hasPriv_substOne (a : Nat) {v : OpenTerm} :
     · split at h
       · exact Or.inr ((hasPriv_shift a d v).mp h)
       · cases h
-  | _, .free _, h | _, .sort _, h | _, .const (.name _) _, h | _, .natLit _, h | _, .strLit _, h => nomatch h
+  | _, .free _, h | _, .sort _, h | _, .const (.name _) _, h | _, .natLit _, h | _, .strLit _, h | _, .byteArrayLit _, h => nomatch h
   | _, .const (.priv _) _, h => Or.inl h
   | d, .app f x, h => by
     rcases h with hf | hx
@@ -875,7 +878,7 @@ private theorem hasPriv_abstractOne (a x : Nat) (e : OpenTerm) :
 
 private theorem hasPriv_substLevels (a : Nat) (ps : List Name) (us : List ULevel) :
     ∀ (e : OpenTerm), (e.substLevels ps us).HasPriv a ↔ e.HasPriv a
-  | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ => Iff.rfl
+  | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ | .byteArrayLit _ => Iff.rfl
   | .const (.name _) _ | .const (.priv _) _ => Iff.rfl
   | .app f x => by simp only [OpenTermH.substLevels, OpenTermH.HasPriv, hasPriv_substLevels]
   | .lam t b | .pi t b => by simp only [OpenTermH.substLevels, OpenTermH.HasPriv, hasPriv_substLevels]
@@ -885,14 +888,14 @@ private theorem hasPriv_substLevels (a : Nat) (ps : List Name) (us : List ULevel
 private theorem hasPriv_lvlMapEq (a : Nat) {e₁ e₂ : OpenTerm} (h : e₁.LvlMapEq e₂) :
     e₁.HasPriv a ↔ e₂.HasPriv a := by
   induction h with
-  | bound | free | sort | natLit | strLit => exact Iff.rfl
+  | bound | free | sort | natLit | strLit | byteArrayLit => exact Iff.rfl
   | @const hd _ _ _ => cases hd <;> exact Iff.rfl
   | app _ _ ih1 ih2 | lam _ _ ih1 ih2 | pi _ _ ih1 ih2 => exact or_congr ih1 ih2
   | letE _ _ _ ih1 ih2 ih3 => exact or_congr ih1 (or_congr ih2 ih3)
   | proj _ ih => exact ih
 
 private theorem hasPriv_toOpen (a : Nat) : ∀ (t : Term), ¬ t.toOpen.HasPriv a
-  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ => fun h => h
+  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => fun h => h
   | .app f x => by rintro (h | h); exact hasPriv_toOpen a f h; exact hasPriv_toOpen a x h
   | .lam t b | .pi t b => by rintro (h | h); exact hasPriv_toOpen a t h; exact hasPriv_toOpen a b h
   | .letE t v b => by
@@ -987,7 +990,7 @@ private theorem peelNPis_mapVars {fb : Nat → Nat → OpenTerm} {ff : Nat → N
     | _ => rfl
   | _ + 1, _, .sort _ | _ + 1, _, .const _ _ | _ + 1, _, .app _ _
   | _ + 1, _, .lam _ _ | _ + 1, _, .letE _ _ _ | _ + 1, _, .proj _ _ _
-  | _ + 1, _, .natLit _ | _ + 1, _, .strLit _ => rfl
+  | _ + 1, _, .natLit _ | _ + 1, _, .strLit _ | _ + 1, _, .byteArrayLit _ => rfl
 
 private theorem peelNPis_bindRaw (a : Nat) :
     ∀ (bs : List OpenBinderT) (e : OpenTerm),
@@ -1019,6 +1022,7 @@ private theorem peelNPis_toClosedDExpr :
   | _ + 1, .const _ _, _, _, _, hp | _ + 1, .app _ _, _, _, _, hp | _ + 1, .lam _ _, _, _, _, hp
   | _ + 1, .letE _ _ _, _, _, _, hp | _ + 1, .proj _ _ _, _, _, _, hp | _ + 1, .natLit _, _, _, _, hp
   | _ + 1, .strLit _, _, _, _, hp => nomatch hp
+  | _ + 1, .byteArrayLit _, _, _, _, hp => nomatch hp
 
 private theorem hasPriv_toClosedDExpr_mentions {a : Nat} :
     ∀ {e : OpenTerm} {d : DExpr SessionHead},
@@ -1049,7 +1053,7 @@ private theorem hasPriv_toClosedDExpr_mentions {a : Nat} :
     obtain ⟨ds, hds, rfl⟩ := hd
     exact Or.inr (hasPriv_toClosedDExpr_mentions hds h)
   | .bound _, _, _, h | .free _, _, _, h | .sort _, _, _, h
-  | .const (.name _) _, _, _, h | .natLit _, _, _, h | .strLit _, _, _, h => nomatch h
+  | .const (.name _) _, _, _, h | .natLit _, _, _, h | .strLit _, _, _, h | .byteArrayLit _, _, _, h => nomatch h
 
 private theorem hasPriv_bindRaw_fields {a : Nat} :
     ∀ (fields : List OpenBinderT) (ret : OpenTerm) (g : Fin fields.length),
@@ -1273,6 +1277,18 @@ private theorem pubAxRoles_litN_reflect {P : Pred} {b : BlockDecl} {syn : BlockS
     obtain ⟨s₀, _, rfl⟩ := axRoles_head_reflect (hne `Nat.succ (by simp [natLiteralNames])) hs
     obtain ⟨n₀, rfl⟩ := ih hn
     exact ⟨.app s₀ n₀, rfl⟩
+
+private theorem pubAxRoles_litB_reflect {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
+    {bev : BlockEv P b syn} (hguard : ∀ n ∈ byteArrayLiteralNames, n ∉ b.types.map (·.sig.name))
+    {text : List UInt8} {e : Expr (famAxSigs P.ζ syn.universes.length b.types.length) syn.universes.length 0}
+    (h : (pubAxRoles P bev.fe bev.primNames_nodup bev.names_fresh).litB text = some e) :
+    ∃ e₀ : Expr P.ζ syn.universes.length 0, e = e₀.map (famAxPrefix P.ζ syn.universes.length b.types.length) := by
+  have hne : ∀ nm ∈ byteArrayLiteralNames, ∀ s : Fin b.types.length, nm ≠ primNamesFn b s := by
+    intro nm hnm s heq
+    exact hguard nm hnm (heq ▸ List.mem_map.mpr ⟨b.types[s], List.getElem_mem s.isLt, rfl⟩)
+  obtain ⟨e₀, _, heq⟩ := axRoles_litB_reflect
+    (fun nm hnm => hne nm (byteArrayLitUsedNames_sub text nm hnm)) h
+  exact ⟨e₀, heq⟩
 
 private theorem pubAxRoles_litS_reflect {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
     {bev : BlockEv P b syn} (hguard : ∀ n ∈ stringLiteralNames, n ∉ b.types.map (·.sig.name))
@@ -2036,6 +2052,12 @@ theorem uniformOccs_primMap_selfUniformNoRec
     cases hrd with
     | strLit hl =>
       obtain ⟨e₀, rfl⟩ := pubAxRoles_litS_reflect hguard hl
+      rw [Expr.wkClosed_subst, primMap, ← Expr.map_wkClosed, axMap_of_prefix]
+      exact .of_selfUniform (selfUniform_of_map_step (by dsimp [blockSig]; omega) _)
+  | byteArrayLit hguard =>
+    cases hrd with
+    | byteArrayLit hl =>
+      obtain ⟨e₀, rfl⟩ := pubAxRoles_litB_reflect hguard hl
       rw [Expr.wkClosed_subst, primMap, ← Expr.map_wkClosed, axMap_of_prefix]
       exact .of_selfUniform (selfUniform_of_map_step (by dsimp [blockSig]; omega) _)
 

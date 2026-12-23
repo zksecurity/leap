@@ -1,4 +1,4 @@
-import LeapRefinement.Host.Twin.Bodies.L014_0
+import LeapRefinement.Host.Twin.Bodies.L016_1
 import LeapRefinement.Host.PureRun
 import Layered.Nbe.Physical.Contracts
 
@@ -141,7 +141,7 @@ private theorem step_closure_succ {W : World}
               cases b3 with
               | false => exact (Prod.mk.inj (Result.ok_injective hb2)).1.symm
               | true => cases (Prod.mk.inj (Result.ok_injective hb2)).2
-            | Axiom | Definition _ _ | Opaque | Quot | Inductive _ _ _ _ _ _ _ _ _ | Recursor _ _ _ _ _ _ _ =>
+            | Axiom | Definition _ _ | Opaque | Quot | Inductive _ _ _ _ _ _ _ _ _ _ _ _ _ | Recursor _ _ _ _ _ _ _ =>
               rw [hk] at hb2
               exact (Prod.mk.inj (Result.ok_injective hb2)).1.symm
           subst en1
@@ -160,7 +160,7 @@ private theorem step_closure_succ {W : World}
                 cases Result.ok_injective hb2
                 refine ⟨rfl, induct, p, f, hkind, ?_⟩
                 rw [← hinv.world.known]; exact ((option_u32_eq_iff_st hb3).mp rfl).symm
-            | Axiom | Definition _ _ | Opaque | Quot | Inductive _ _ _ _ _ _ _ _ _ | Recursor _ _ _ _ _ _ _ =>
+            | Axiom | Definition _ _ | Opaque | Quot | Inductive _ _ _ _ _ _ _ _ _ _ _ _ _ | Recursor _ _ _ _ _ _ _ =>
               rw [hk] at hb2; cases Result.ok_injective hb2
           subst en1
           obtain ⟨⟨rn, en2⟩, hnatCall, h⟩ := bind_eq_ok h
@@ -204,7 +204,7 @@ theorem step_closure_step {W : World} {fs : Proof.Core.Functions}
     rw [hsv] at hv; cases hv
     obtain ⟨hheadBel, hargsBel⟩ := CVal.Below.neutral_inv hbel
     obtain ⟨bvs, hbvs, hforB⟩ := SpineHandles.of_reads hspR
-    have ⟨hGvEq, hargUs⟩ := hinv.neuOrigin v hd sp bvs hsv hbvs
+    have ⟨hGvEq, hargUs, hheadCh⟩ := hinv.neuOrigin v hd sp bvs hsv hbvs
     have hheadUs : UsableBy (G.handles.val v) (headOrigin G (EngineRd en) hd) :=
       hinv.neuOrigin.head_usable hsv hbvs
     have hheadAllow : (headOrigin G (EngineRd en) hd).Allows Δ := hheadUs Δ hallow
@@ -294,6 +294,42 @@ theorem step_closure_step {W : World} {fs : Proof.Core.Functions}
                 have hder1 := hev2 Δ' hcur (hvalRefDep Δ' hc')
                 have hder2 := hasEv Δ' hcur (hjoinRef Δ' hΔ')
                 exact .stepLocal hder1 hder2 hlocΔ'
+    | Let val tv =>
+      cases hh with
+      | letVal hvalR _ =>
+        cases hheadBel with
+        | letVal hvalBel _ =>
+          have hvalUs : UsableBy (G.handles.val v) (G.handles.val val) :=
+            hheadCh.1.trans hheadUs
+          obtain ⟨⟨r1, en2⟩, has, h⟩ := bind_eq_ok h
+          obtain ⟨r2, hr2, h⟩ := bind_eq_ok h
+          obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+          obtain ⟨G2, hp2, hasOut⟩ := hc.apply_spine hinv hvalR hspR hbvs
+            hvalBel hargsBel (hvalUs Δ hallow) hargsAllow has
+          cases r1 with
+          | Err e0 =>
+            unfold core.result.Result.map at hr2
+            cases Result.ok_injective hr2
+            exact ⟨G2, hp2, (by receipt)⟩
+          | Ok out =>
+            unfold core.result.Result.map core.option.Option.Some.Insts.CoreOpsFunctionFnOnceTupleTOption
+              core.option.Option.Some.Insts.CoreOpsFunctionFnOnceTupleTOption.call_once at hr2
+            simp only [bind_ok] at hr2
+            cases Result.ok_injective hr2
+            obtain ⟨vr, hvr, hscAS, huAS, hasEv⟩ := hasOut
+            have hjoinRef : ((G.handles.val val).join (LocalOrigin.joinList (bvs.map G.handles.val))).Refines
+                (G.handles.val v) :=
+              origin_join_refines_of_parts hvalUs
+                (origin_joinList_refines_of_parts (fun x hx => by
+                  obtain ⟨u, hu, rfl⟩ := List.mem_map.mp hx
+                  exact hargUs u hu))
+            refine ⟨G2, hp2, vr, hvr, fun k hk => ?_, huAS.trans hjoinRef, ?_⟩
+            · cases hk with
+              | neutral hhB hargsB =>
+                cases hhB with
+                | letVal hvalB _ => exact hscAS k ⟨hvalB, hargsB⟩
+            · intro Δ' hcur hΔ'
+              exact .stepLet (hasEv Δ' hcur (hjoinRef Δ' hΔ'))
     | Proj owner field recv =>
       cases hh with
       | proj hrecvR =>
@@ -359,7 +395,7 @@ theorem step_closure_step {W : World} {fs : Proof.Core.Functions}
         | Opaque | Inductive | QuotMk =>
           obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
           exact ⟨G, EnginePost.refl hinv, trivial⟩
-  | sort hv | nat hv | str hv | lam hv _ | pi hv _ | lamType hv _ _ | unused hv =>
+  | sort hv | nat hv | str hv | byteArray hv _ | lam hv _ | pi hv _ | lamType hv _ _ | unused hv =>
     rw [hsv] at hv; cases hv
 
 /-- Physical-gate step theorem for `nbe.Engine.step` on `Proof.Core`. -/
@@ -447,7 +483,7 @@ theorem step_step {W : World} {fs : Proof.Core.Functions}
       have haEq : a0 = a := Reads.functional ha0 hread
       subst haEq
       exact ⟨G, EnginePost.refl hinv, b0, hb0, hsc0, hu0, hev0⟩
-  | «Sort» _ | Nat _ | Str _ | Lam _ _ _ | Pi _ _ _ | LamType _ _ _ | Unused =>
+  | «Sort» _ | Nat _ | Str _ | ByteArray _ | Lam _ _ _ | Pi _ _ _ | LamType _ _ _ | Unused =>
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     exact ⟨G, EnginePost.refl hinv, trivial⟩
 
@@ -583,7 +619,7 @@ theorem step_stepP {W : World} {cl : PureClosures} {own : Option InputId}
         have haEq : a0 = a := Reads.functional ha0 hread
         subst haEq
         exact ⟨G, EnginePost.refl hinv, b0, hb0, hsc0, hu0, hev0⟩
-  | «Sort» _ | Nat _ | Str _ | Lam _ _ _ | Pi _ _ _ | LamType _ _ _ | Unused =>
+  | «Sort» _ | Nat _ | Str _ | ByteArray _ | Lam _ _ _ | Pi _ _ _ | LamType _ _ _ | Unused =>
     obtain ⟨h, -⟩ := MBody.evalWith_lift_ok h
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     exact ⟨G, EnginePost.refl hinv, trivial⟩
@@ -638,7 +674,7 @@ theorem step_closure_stepP {W : World} {cl : PureClosures} {own : Option InputId
     rw [hsv] at hv; cases hv
     obtain ⟨hheadBel, hargsBel⟩ := CVal.Below.neutral_inv hbel
     obtain ⟨bvs, hbvs, hforB⟩ := SpineHandles.of_reads hspR
-    have ⟨hGvEq, hargUs⟩ := hinv.neuOrigin v hd sp bvs hsv hbvs
+    have ⟨hGvEq, hargUs, hheadCh⟩ := hinv.neuOrigin v hd sp bvs hsv hbvs
     have hheadUs : UsableBy (G.handles.val v) (headOrigin G (EngineRd en) hd) :=
       hinv.neuOrigin.head_usable hsv hbvs
     have hheadAllow : (headOrigin G (EngineRd en) hd).Allows Δ := hheadUs Δ hallow
@@ -734,6 +770,43 @@ theorem step_closure_stepP {W : World} {cl : PureClosures} {own : Option InputId
                 have hder1 := hev2 Δ' hcur (hvalRefDep Δ' hc')
                 have hder2 := hasEv Δ' hcur (hjoinRef Δ' hΔ')
                 exact .stepLocal hder1 hder2 hlocΔ'
+    | Let val tv =>
+      cases hh with
+      | letVal hvalR _ =>
+        cases hheadBel with
+        | letVal hvalBel _ =>
+          have hvalUs : UsableBy (G.handles.val v) (G.handles.val val) :=
+            hheadCh.1.trans hheadUs
+          obtain ⟨⟨r1, en2⟩, q1, has, h⟩ := bind_call_ok h
+          obtain ⟨h, _⟩ := MBody.evalWith_lift_ok h
+          obtain ⟨r2, hr2, h⟩ := bind_eq_ok h
+          obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+          obtain ⟨G2, hp2, hasOut⟩ := hApplySpine q hleg hinv hvalR hspR hbvs
+            hvalBel hargsBel (hvalUs Δ hallow) hargsAllow (atCursor_of has)
+          cases r1 with
+          | Err e0 =>
+            unfold core.result.Result.map at hr2
+            cases Result.ok_injective hr2
+            exact ⟨G2, hp2, hasOut⟩
+          | Ok out =>
+            unfold core.result.Result.map core.option.Option.Some.Insts.CoreOpsFunctionFnOnceTupleTOption
+              core.option.Option.Some.Insts.CoreOpsFunctionFnOnceTupleTOption.call_once at hr2
+            simp only [bind_ok] at hr2
+            cases Result.ok_injective hr2
+            obtain ⟨vr, hvr, hscAS, huAS, hasEv⟩ := hasOut
+            have hjoinRef : ((G.handles.val val).join (LocalOrigin.joinList (bvs.map G.handles.val))).Refines
+                (G.handles.val v) :=
+              origin_join_refines_of_parts hvalUs
+                (origin_joinList_refines_of_parts (fun x hx => by
+                  obtain ⟨u, hu, rfl⟩ := List.mem_map.mp hx
+                  exact hargUs u hu))
+            refine ⟨G2, hp2, vr, hvr, fun k hk => ?_, huAS.trans hjoinRef, ?_⟩
+            · cases hk with
+              | neutral hhB hargsB =>
+                cases hhB with
+                | letVal hvalB _ => exact hscAS k ⟨hvalB, hargsB⟩
+            · intro Δ' hcur hΔ'
+              exact .stepLet (hasEv Δ' hcur (hjoinRef Δ' hΔ'))
     | Proj owner field recv =>
       cases hh with
       | proj hrecvR =>
@@ -850,7 +923,7 @@ theorem step_closure_stepP {W : World} {cl : PureClosures} {own : Option InputId
                       cases b3 with
                       | false => exact (Prod.mk.inj (Result.ok_injective hb2)).1.symm
                       | true => cases (Prod.mk.inj (Result.ok_injective hb2)).2
-                    | Axiom | Definition _ _ | Opaque | Quot | Inductive _ _ _ _ _ _ _ _ _ | Recursor _ _ _ _ _ _ _ =>
+                    | Axiom | Definition _ _ | Opaque | Quot | Inductive _ _ _ _ _ _ _ _ _ _ _ _ _ | Recursor _ _ _ _ _ _ _ =>
                       rw [hk] at hb2
                       exact (Prod.mk.inj (Result.ok_injective hb2)).1.symm
                   subst en1
@@ -871,7 +944,7 @@ theorem step_closure_stepP {W : World} {cl : PureClosures} {own : Option InputId
                         cases Result.ok_injective hb2
                         refine ⟨rfl, induct, p, f, hkind, ?_⟩
                         rw [← hinv.world.known]; exact ((option_u32_eq_iff_st hb3).mp rfl).symm
-                    | Axiom | Definition _ _ | Opaque | Quot | Inductive _ _ _ _ _ _ _ _ _ | Recursor _ _ _ _ _ _ _ =>
+                    | Axiom | Definition _ _ | Opaque | Quot | Inductive _ _ _ _ _ _ _ _ _ _ _ _ _ | Recursor _ _ _ _ _ _ _ =>
                       rw [hk] at hb2; cases Result.ok_injective hb2
                   subst en1
                   rw [evalWith_dite_pos (p := (true = true)) rfl] at h
@@ -906,7 +979,7 @@ theorem step_closure_stepP {W : World} {cl : PureClosures} {own : Option InputId
           obtain ⟨h, _⟩ := MBody.evalWith_lift_ok h
           obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
           exact ⟨G, EnginePost.refl hinv, trivial⟩
-  | sort hv | nat hv | str hv | lam hv _ | pi hv _ | lamType hv _ _ | unused hv =>
+  | sort hv | nat hv | str hv | byteArray hv _ | lam hv _ | pi hv _ | lamType hv _ _ | unused hv =>
     rw [hsv] at hv; cases hv
 
 end Layered.Nbe.Physical

@@ -260,10 +260,8 @@ private theorem checked_type_no_free {ck : check.Checker} {W : Layered.Nbe.World
   cases atPacked : arenaCell ck.en.t.scope.packed e.val with
   | none => simp [atPacked] at atCell
   | some p =>
-    have hp : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-        scope_backend.PackedNode.Insts.Leap_kernelStoragePageRecord ck.en.t.scope.packed
-        (UScalar.cast .Usize e) = .ok p :=
-      arena_index_of_cell (by rwa [cast_usize_val])
+    have hp : ck.en.t.scope.packed_uncached (UScalar.cast .Usize e) = .ok p :=
+      storeOK.terms.store.packed.packed_uncached_of_arenaCell (by rwa [cast_usize_val])
     let vw : nbe.View := ⟨ck.en.t, ck.en.s, ck.en.packed, ck.en.extra, ck.en.decl_meta, ck.en.env, ck.en.known⟩
     have readPacked : nbe.View.impl.packed vw e = .ok p := by
       unfold nbe.View.impl.packed scope_backend.Storage.packed_ref
@@ -362,6 +360,12 @@ theorem quotient_primitive_prerequisites {cfg : limits.Config} {inp out : parse.
       exact primitive_prior_row (inp := inp) (msg := toStr "quotient eliminators require the primitive Quot.mk constructor") table (lit_fits "ctor" (by decide)) mkRun yes
   exact ⟨requiredQ, requiredMk⟩
 
+private theorem rawLvlMap_mono_levels {a b : verified_arena.Arena level_ast.Univ}
+    (ext : ArenaExtends a b) {ps : List U32} {vals : List Lvl} {t₁ t₂ : RawTerm}
+    (h : RawLvlMap (LevelSubst (arenaCell a) ps vals) t₁ t₂) :
+    RawLvlMap (LevelSubst (arenaCell b) ps vals) t₁ t₂ :=
+  h.mono fun _ _ ⟨lv, h1, h2⟩ => ⟨lv, h1.mono ext, h2.mono ext⟩
+
 private theorem quotient_declare_eq_finish {cfg : limits.Config}
     {inp : parse.Input}
     {inp' : parse.Input}
@@ -424,12 +428,12 @@ private theorem quotient_declare_eq_finish {cfg : limits.Config}
     {ni : Usize}
     {ctors : alloc.vec.Vec U32}
     {recursive : Bool}
-    {reflexive : Bool}
     {nst : Usize}
     {all : alloc.vec.Vec U32}
     {res : U32}
     {idx : U32}
-    (infoKind : info.kind = env.Kind.Inductive np ni ctors recursive reflexive nst all res idx)
+    {isImp isK hasProj hasEta hasLarge : Bool}
+    (infoKind : info.kind = env.Kind.Inductive np ni ctors recursive nst all res idx isImp isK hasProj hasEta hasLarge)
     (nParams : np.val = 2)
     (nIndices : ni.val = 1)
     (badParams : ¬(info.params.len != 1#usize) = true)
@@ -455,7 +459,7 @@ private theorem quotient_declare_eq_finish {cfg : limits.Config}
                 (r2,
                   { inp with t := t4, env := e3 }))) =
       .ok eqGate) :
-    ∃ (quot mk eq u v : U32) (eA eB e3 : env.Environment) (ck6 : check.Checker),
+    ∃ (quot mk eq u v one w : U32) (eA eB e3 : env.Environment) (ck6 : check.Checker),
       inp'.package_verdicts = inp.package_verdicts ∧ ck6.en.s.native.contents.entries = [] ∧
       ((kind = toStr "type" ∧ quot = d.name ∧ eA = inp.env) ∨
        (kind ≠ toStr "type" ∧ env.Environment.name inp.env (toStr "Quot") = Result.ok (quot, eA))) ∧
@@ -468,14 +472,17 @@ private theorem quotient_declare_eq_finish {cfg : limits.Config}
       d.params.val.length = (if kind = toStr "lift" then 2 else 1) ∧
       arenaCell ck6.en.t.u.levels u.val = d.params.val[0]?.map level_ast.Univ.Param ∧
       (kind = toStr "lift" → arenaCell ck6.en.t.u.levels v.val = d.params.val[1]?.map level_ast.Univ.Param) ∧
-      RawTermDenotes (termCell inp.t.scope) d.ty (quotSigRaw kind quot mk eq u v) ∧
+      arenaCell ck6.en.t.u.levels one.val = some (.Succ 0#u32) ∧
+      arenaCell ck6.en.t.u.levels w.val = some (.Max one u) ∧
+      RawTermDenotes (termCell inp.t.scope) d.ty (quotSigRaw kind quot mk eq u v w) ∧
       (kind ≠ toStr "type" → ∃ dq, rows quot = some dq ∧ dq.kind = .Quot "type" ∧ dq.unsafe_ = false ∧
         dq.«partial» = false) ∧
       ((kind = toStr "lift" ∨ kind = toStr "ind") → ∃ dm, rows mk = some dm ∧ dm.kind = .Quot "ctor" ∧
         dm.unsafe_ = false ∧ dm.«partial» = false) ∧
       (∃ (eqi eqc : env.Decl) (c eu : U32) (TC : RawTerm),
         rows eq = some eqi ∧
-        (∃ np ni ctors rc rf ns al rs ix, eqi.kind = .Inductive np ni ctors rc rf ns al rs ix ∧
+        (∃ np ni ctors rc ns al rs ix isImp isK hasProj hasEta hasLarge,
+          eqi.kind = .Inductive np ni ctors rc ns al rs ix isImp isK hasProj hasEta hasLarge ∧
           np.val = 2 ∧ ni.val = 1 ∧ ctors.val = [c]) ∧
         eqi.params.val.length = 1 ∧ rows c = some eqc ∧
         arenaCell ck6.en.t.u.levels eu.val = eqi.params.val[0]?.map level_ast.Univ.Param ∧
@@ -557,8 +564,10 @@ private theorem quotient_declare_eq_finish {cfg : limits.Config}
   obtain ⟨started, evEq, ctxEq, knownOK, known, packEmpty, extraEmpty, _, _, _, _⟩ := checker_new_fields opened
   obtain ⟨rawTy, readTy, closedTy⟩ := closed
   have nodesStart : TermArenasExtend inp.t.scope ck.en.t.scope := by rw [started, ← startScope]; exact eqNodes
-  obtain ⟨signature, ck6, sort, grew, localNonempty, nodes, scopeOnly, store6, read6, inf⟩ :=
-    check_quotient_type_sig (started ▸ eqStore) (readTy.mono nodesStart.cells) checkTy
+  obtain ⟨one, w, ck6, sort, signature, grew, localNonempty, nodes, levelsGrow6, store6, wf6, inst6,
+    cellOne6, cellW6, read6, inf⟩ :=
+    check_quotient_type_sig (started ▸ eqStore) (started ▸ eqWF) (started ▸ eqInst)
+      (readTy.mono nodesStart.cells) checkTy
   have levelsStart : ArenaExtends inp.t.u.levels ck.en.t.u.levels := by
     rw [started]
     exact levels₁.trans (levels₂.trans (eqStart ▸ eqLevels))
@@ -584,15 +593,28 @@ private theorem quotient_declare_eq_finish {cfg : limits.Config}
   have eU : arenaCell ck.en.t.u.levels eu.val = info.params.val[0]?.map level_ast.Univ.Param := by
     rw [param, started]
     exact eqLevels _ _ (by rw [eqStart]; exact levelParam)
-  have liftedLevels : ck6.en.t.u = ck.en.t.u := scopeOnly.u
+  have lu6 : arenaCell ck6.en.t.u.levels u.val = d.params.val[0]?.map level_ast.Univ.Param := by
+    cases h0 : d.params.val[0]? with
+    | none =>
+      have find := primitive_vec_index readP
+      change d.params.val[0]? = some p at find
+      rw [h0] at find; cases find
+    | some p0 => exact levelsGrow6 _ _ (by simpa only [h0, Option.map_some] using lu)
+  have lv6 (lift : kind = toStr "lift") : arenaCell ck6.en.t.u.levels v.val = d.params.val[1]?.map level_ast.Univ.Param := by
+    obtain ⟨p, atV⟩ : ∃ p, d.params.val[1]? = some p := by
+      rw [List.getElem?_eq_getElem (by simp [len, lift])]
+      exact ⟨_, rfl⟩
+    rw [atV]
+    exact levelsGrow6 _ _ (by simpa only [atV, Option.map_some] using lv lift)
+  have eU6 : arenaCell ck6.en.t.u.levels eu.val = info.params.val[0]?.map level_ast.Univ.Param := by
+    rw [param] at eU ⊢
+    exact levelsGrow6 _ _ eU
   have nodes6 := nodesStart.trans nodes
-  have levels6 : ArenaExtends inp.t.u.levels ck6.en.t.u.levels := by rw [liftedLevels]; exact levelsStart
-  have wf6 : LevelArenaWF ck6.en.t.u.levels := by rw [liftedLevels, started]; exact eqWF
-  have instStart : InstOK ck.en.t := by rw [started]; exact eqInst
-  have inst6 := instStart.scope_grow scopeOnly nodes
+  have levels6 : ArenaExtends inp.t.u.levels ck6.en.t.u.levels := levelsStart.trans levelsGrow6
   have flags : RawLvlMap (LevelSubst (arenaCell ck6.en.t.u.levels) constructor.params.val
       (info.params.val.map Lvl.param)) rawCtor (eqReflRaw eq eu) := by
-    rw [liftedLevels, started, param]
+    refine rawLvlMap_mono_levels levelsGrow6 ?_
+    rw [started, param]
     exact reflType
   obtain ⟨t6Start, locals6, binders6, _, def6, _⟩ := grew
   have defs6 := congrArg check.Checker.en def6
@@ -606,11 +628,12 @@ private theorem quotient_declare_eq_finish {cfg : limits.Config}
     constructor <;> intro i x hc <;> simp [pack6, extra6] at hc
   have native0 := checker_new_default_native defaulted opened
   have noNative : ck6.en.s.native.contents.entries = [] := by rw [defs6]; exact native0
-  refine ⟨quot, mk, eq, u, v, eA, eB, e3, ck6, package, noNative, family, nameMk, nameEq, qname,
-    len, liftedLevels.symm ▸ lu, (fun lift => liftedLevels.symm ▸ lv lift), signature ▸ readTy, requiredQ, requiredMk,
-    ⟨info, constructor, ctorKey, eu, rawCtor, lookupEq, ⟨np, ni, ctors, recursive, reflexive, nst,
-      all, res, idx, infoKind, nParams, nIndices, ctorsOne⟩, by simpa using badParams, lookupCtor,
-      liftedLevels.symm ▸ eU, rawEqType ▸ readEq, readCtor, flags⟩, safe.1, safe.2, hEOut,
+  refine ⟨quot, mk, eq, u, v, one, w, eA, eB, e3, ck6, package, noNative, family, nameMk, nameEq, qname,
+    len, lu6, lv6, cellOne6, cellW6, signature ▸ readTy, requiredQ, requiredMk,
+    ⟨info, constructor, ctorKey, eu, rawCtor, lookupEq,
+      ⟨np, ni, ctors, recursive, nst, all, res, idx, isImp, isK, hasProj, hasEta, hasLarge,
+        infoKind, nParams, nIndices, ctorsOne⟩, by simpa using badParams, lookupCtor,
+      eU6, rawEqType ▸ readEq, readCtor, flags⟩, safe.1, safe.2, hEOut,
     absent, namesOut, mapOut, keysOut, (startEnv.2.1.trans (name_kept nameMk)).trans (name_kept nameEq),
     (startEnv.2.2.1.trans (name_grow nameMk)).trans (name_grow nameEq), keeps,
     hE3.grow nodes6 hlw.mem wf6.mem levels6, sameKnown.symm ▸ knownOK, sameKnown.symm ▸ known,
@@ -696,7 +719,7 @@ private theorem quotient_declare_eq_tail {cfg : limits.Config}
         { inp with env := e3 }
         d kind quot mk (some eq) u t₁ v =
       .ok (core.result.Result.Ok (), checked)) :
-    ∃ (quot mk eq u v : U32) (eA eB e3 : env.Environment) (ck6 : check.Checker),
+    ∃ (quot mk eq u v one w : U32) (eA eB e3 : env.Environment) (ck6 : check.Checker),
       inp'.package_verdicts = inp.package_verdicts ∧ ck6.en.s.native.contents.entries = [] ∧
       ((kind = toStr "type" ∧ quot = d.name ∧ eA = inp.env) ∨
        (kind ≠ toStr "type" ∧ env.Environment.name inp.env (toStr "Quot") = Result.ok (quot, eA))) ∧
@@ -709,14 +732,17 @@ private theorem quotient_declare_eq_tail {cfg : limits.Config}
       d.params.val.length = (if kind = toStr "lift" then 2 else 1) ∧
       arenaCell ck6.en.t.u.levels u.val = d.params.val[0]?.map level_ast.Univ.Param ∧
       (kind = toStr "lift" → arenaCell ck6.en.t.u.levels v.val = d.params.val[1]?.map level_ast.Univ.Param) ∧
-      RawTermDenotes (termCell inp.t.scope) d.ty (quotSigRaw kind quot mk eq u v) ∧
+      arenaCell ck6.en.t.u.levels one.val = some (.Succ 0#u32) ∧
+      arenaCell ck6.en.t.u.levels w.val = some (.Max one u) ∧
+      RawTermDenotes (termCell inp.t.scope) d.ty (quotSigRaw kind quot mk eq u v w) ∧
       (kind ≠ toStr "type" → ∃ dq, rows quot = some dq ∧ dq.kind = .Quot "type" ∧ dq.unsafe_ = false ∧
         dq.«partial» = false) ∧
       ((kind = toStr "lift" ∨ kind = toStr "ind") → ∃ dm, rows mk = some dm ∧ dm.kind = .Quot "ctor" ∧
         dm.unsafe_ = false ∧ dm.«partial» = false) ∧
       (∃ (eqi eqc : env.Decl) (c eu : U32) (TC : RawTerm),
         rows eq = some eqi ∧
-        (∃ np ni ctors rc rf ns al rs ix, eqi.kind = .Inductive np ni ctors rc rf ns al rs ix ∧
+        (∃ np ni ctors rc ns al rs ix isImp isK hasProj hasEta hasLarge,
+          eqi.kind = .Inductive np ni ctors rc ns al rs ix isImp isK hasProj hasEta hasLarge ∧
           np.val = 2 ∧ ni.val = 1 ∧ ctors.val = [c]) ∧
         eqi.params.val.length = 1 ∧ rows c = some eqc ∧
         arenaCell ck6.en.t.u.levels eu.val = eqi.params.val[0]?.map level_ast.Univ.Param ∧
@@ -756,7 +782,7 @@ private theorem quotient_declare_eq_tail {cfg : limits.Config}
   | Ok info =>
   cases infoKind : info.kind <;> simp only [infoKind] at eqRun
   all_goals try (obtain ⟨_, _, fail⟩ := bind_eq_ok eqRun; exact (rejects (Result.ok_injective fail).symm).elim)
-  rename_i np ni ctors recursive reflexive nst all res idx
+  rename_i np ni ctors recursive nst all res idx isImp isK hasProj hasEta hasLarge
   split at eqRun
   case h_2 => obtain ⟨_, _, fail⟩ := bind_eq_ok eqRun; exact (rejects (Result.ok_injective fail).symm).elim
   rename_i nParams
@@ -872,7 +898,7 @@ private theorem quotient_declare_primitive_tail {cfg : limits.Config}
     (termsOut : inp'.t = checked.t)
     (closed : TermClosed inp.t d.ty)
     (hEOut : EnvOK inp.t inp'.env synthetic.Context.LIVE (Function.update rows d.name (some d))) :
-    ∃ (quot mk eq u v : U32) (eA eB e3 : env.Environment) (ck6 : check.Checker),
+    ∃ (quot mk eq u v one w : U32) (eA eB e3 : env.Environment) (ck6 : check.Checker),
       inp'.package_verdicts = inp.package_verdicts ∧ ck6.en.s.native.contents.entries = [] ∧
       ((kind = toStr "type" ∧ quot = d.name ∧ eA = inp.env) ∨
        (kind ≠ toStr "type" ∧ env.Environment.name inp.env (toStr "Quot") = Result.ok (quot, eA))) ∧
@@ -885,14 +911,17 @@ private theorem quotient_declare_primitive_tail {cfg : limits.Config}
       d.params.val.length = (if kind = toStr "lift" then 2 else 1) ∧
       arenaCell ck6.en.t.u.levels u.val = d.params.val[0]?.map level_ast.Univ.Param ∧
       (kind = toStr "lift" → arenaCell ck6.en.t.u.levels v.val = d.params.val[1]?.map level_ast.Univ.Param) ∧
-      RawTermDenotes (termCell inp.t.scope) d.ty (quotSigRaw kind quot mk eq u v) ∧
+      arenaCell ck6.en.t.u.levels one.val = some (.Succ 0#u32) ∧
+      arenaCell ck6.en.t.u.levels w.val = some (.Max one u) ∧
+      RawTermDenotes (termCell inp.t.scope) d.ty (quotSigRaw kind quot mk eq u v w) ∧
       (kind ≠ toStr "type" → ∃ dq, rows quot = some dq ∧ dq.kind = .Quot "type" ∧ dq.unsafe_ = false ∧
         dq.«partial» = false) ∧
       ((kind = toStr "lift" ∨ kind = toStr "ind") → ∃ dm, rows mk = some dm ∧ dm.kind = .Quot "ctor" ∧
         dm.unsafe_ = false ∧ dm.«partial» = false) ∧
       (∃ (eqi eqc : env.Decl) (c eu : U32) (TC : RawTerm),
         rows eq = some eqi ∧
-        (∃ np ni ctors rc rf ns al rs ix, eqi.kind = .Inductive np ni ctors rc rf ns al rs ix ∧
+        (∃ np ni ctors rc ns al rs ix isImp isK hasProj hasEta hasLarge,
+          eqi.kind = .Inductive np ni ctors rc ns al rs ix isImp isK hasProj hasEta hasLarge ∧
           np.val = 2 ∧ ni.val = 1 ∧ ctors.val = [c]) ∧
         eqi.params.val.length = 1 ∧ rows c = some eqc ∧
         arenaCell ck6.en.t.u.levels eu.val = eqi.params.val[0]?.map level_ast.Univ.Param ∧
@@ -972,7 +1001,7 @@ theorem quotient_declare_sound {cfg : limits.Config} {inp inp' : parse.Input} {d
     (hks : ∃ x, StdModel.strOfString k = Result.ok x)
     (hroot : inp.root = false)
     (h : quotientDeclareAt cfg inp d kind = Result.ok (.Ok (), inp')) :
-    ∃ (quot mk eq u v : U32) (eA eB e3 : env.Environment) (ck6 : check.Checker),
+    ∃ (quot mk eq u v one w : U32) (eA eB e3 : env.Environment) (ck6 : check.Checker),
       inp'.package_verdicts = inp.package_verdicts ∧ ck6.en.s.native.contents.entries = [] ∧
       ((kind = toStr "type" ∧ quot = d.name ∧ eA = inp.env) ∨
        (kind ≠ toStr "type" ∧ env.Environment.name inp.env (toStr "Quot") = Result.ok (quot, eA))) ∧
@@ -985,14 +1014,17 @@ theorem quotient_declare_sound {cfg : limits.Config} {inp inp' : parse.Input} {d
       d.params.val.length = (if kind = toStr "lift" then 2 else 1) ∧
       arenaCell ck6.en.t.u.levels u.val = d.params.val[0]?.map level_ast.Univ.Param ∧
       (kind = toStr "lift" → arenaCell ck6.en.t.u.levels v.val = d.params.val[1]?.map level_ast.Univ.Param) ∧
-      RawTermDenotes (termCell inp.t.scope) d.ty (quotSigRaw kind quot mk eq u v) ∧
+      arenaCell ck6.en.t.u.levels one.val = some (.Succ 0#u32) ∧
+      arenaCell ck6.en.t.u.levels w.val = some (.Max one u) ∧
+      RawTermDenotes (termCell inp.t.scope) d.ty (quotSigRaw kind quot mk eq u v w) ∧
       (kind ≠ toStr "type" → ∃ dq, rows quot = some dq ∧ dq.kind = .Quot "type" ∧ dq.unsafe_ = false ∧
         dq.«partial» = false) ∧
       ((kind = toStr "lift" ∨ kind = toStr "ind") → ∃ dm, rows mk = some dm ∧ dm.kind = .Quot "ctor" ∧
         dm.unsafe_ = false ∧ dm.«partial» = false) ∧
       (∃ (eqi eqc : env.Decl) (c eu : U32) (TC : RawTerm),
         rows eq = some eqi ∧
-        (∃ np ni ctors rc rf ns al rs ix, eqi.kind = .Inductive np ni ctors rc rf ns al rs ix ∧
+        (∃ np ni ctors rc ns al rs ix isImp isK hasProj hasEta hasLarge,
+          eqi.kind = .Inductive np ni ctors rc ns al rs ix isImp isK hasProj hasEta hasLarge ∧
           np.val = 2 ∧ ni.val = 1 ∧ ctors.val = [c]) ∧
         eqi.params.val.length = 1 ∧ rows c = some eqc ∧
         arenaCell ck6.en.t.u.levels eu.val = eqi.params.val[0]?.map level_ast.Univ.Param ∧

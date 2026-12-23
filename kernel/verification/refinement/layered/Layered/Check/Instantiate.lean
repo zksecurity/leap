@@ -176,6 +176,7 @@ theorem RawLvlMap.mono {R R' : U32 → U32 → Prop} (hR : ∀ l l', R l l' → 
   | proj _ ih => exact .proj ih
   | natLit => exact .natLit
   | strLit => exact .strLit
+  | byteArrayLit => exact .byteArrayLit
 
 /-- A term each of whose levels relates to itself relates to itself. -/
 theorem RawLvlMap.refl_of {R : U32 → U32 → Prop} {P : U32 → Prop} (hP : ∀ l, P l → R l l) :
@@ -184,6 +185,7 @@ theorem RawLvlMap.refl_of {R : U32 → U32 → Prop} {P : U32 → Prop} (hP : �
   | .free _, _ => .free
   | .natLit _, _ => .natLit
   | .strLit _, _ => .strLit
+  | .byteArrayLit _, _ => .byteArrayLit
   | .sort l, h => .sort (hP l h)
   | .const _ ls, h => .const (by
       induction ls with
@@ -208,6 +210,7 @@ theorem _root_.Leap.Refinement.Terms.RawTerm.LevelsOK.and {P Q : U32 → Prop} :
   | .free _, h, _ => h
   | .natLit _, h, _ => h
   | .strLit _, h, _ => h
+  | .byteArrayLit _, h, _ => h
 
 /-- Levels substituted from levels that denote over `qs` when the substituted levels
 do. -/
@@ -221,7 +224,7 @@ theorem RawLvlMap.levelsOK_inst {levels : Nat → Option level_ast.Univ} {R : U3
   have one : ∀ l l', R l l' → (∃ u, UnivDenotes levels ps hps l u) → ∃ u, UnivDenotes levels qs hqs l' u :=
     fun l l' hr ⟨u, hu⟩ => ⟨_, (hR l l' hr).apply hus hu⟩
   induction h with
-  | bound | free | natLit | strLit => exact fun _ => trivial
+  | bound | free | natLit | strLit | byteArrayLit => exact fun _ => trivial
   | sort hr => exact one _ _ hr
   | const hf =>
     intro ha l' hl'
@@ -509,6 +512,7 @@ theorem raw_levels_in {nodes : Nat → Option expr_ast.Node} {P : U32 → Prop}
   | proj _ _ ih => exact ih
   | natLit _ => trivial
   | strLit _ => trivial
+  | byteArrayLit _ => trivial
 
 /-! ### The recursion `go` -/
 
@@ -595,7 +599,7 @@ theorem polymorphic_at_closed {L : verified_arena.Arena level_ast.Univ} {s : sco
   simp only [lift, bind_ok] at h
   obtain ⟨p, hp, h⟩ := bind_eq_ok h
   have hcell : arenaCell s.packed e.val = some p := by
-    have := arenaCell_of_index (α := scope_backend.PackedNode) hp
+    have := hok.store.packed.arenaCell_of_packed_uncached hp
     rwa [cast_usize_val] at this
   rw [polymorphic_eq] at h
   have hpb := Result.ok_injective h
@@ -605,7 +609,9 @@ theorem polymorphic_at_closed {L : verified_arena.Arena level_ast.Univ} {s : sco
 /-- `Storage::view_node` reads a cell holding `n`: the view names `n`'s constructor and fields, a
 `Const` view flags an empty argument list exactly when the packed cell stores none. -/
 theorem view_node_cell {s : scope_backend.Storage} {e : U32} {nv : scope_backend.NodeView}
-    {n : expr_ast.Node} (h : scope_backend.Storage.view_node s e = Result.ok nv)
+    {n : expr_ast.Node}
+    (hpwf : ArenaWF s.packed) (hewf : ArenaWF s.extra)
+    (h : scope_backend.Storage.view_node s e = Result.ok nv)
     (hn : termCell s e.val = some n) :
     match nv with
     | .Bound j => n = .Bound j
@@ -619,14 +625,15 @@ theorem view_node_cell {s : scope_backend.Storage} {e : U32} {nv : scope_backend
     | .Let x y z => n = .Let x y z
     | .Proj a i x => n = .Proj a i x
     | .Nat => ∃ k, n = .Nat k
-    | .Str => ∃ k, n = .Str k := by
-  have hs := view_node_spec h
+    | .Str => ∃ k, n = .Str k
+    | .ByteArray => ∃ k, n = .ByteArray k := by
+  have hs := view_node_spec hpwf hewf h
   unfold scope_backend.Storage.view_node scope_backend.Storage.view_packed
     scope_backend.PackedNode.decode_view at h
   simp only [lift, bind_ok] at h
   obtain ⟨p, hp, h⟩ := bind_eq_ok h
   have hcell : arenaCell s.packed e.val = some p := by
-    have := arenaCell_of_index (α := scope_backend.PackedNode) hp
+    have := hpwf.arenaCell_of_packed_uncached hp
     rwa [cast_usize_val] at this
   have hn' := hn
   rw [termCell_eq, hcell, Option.bind_some] at hn'
@@ -652,7 +659,7 @@ theorem view_node_cell {s : scope_backend.Storage} {e : U32} {nv : scope_backend
     obtain ⟨_, _, h⟩ := bind_eq_ok h
     cases Result.ok_injective h
     exact Option.some.inj (hn.symm.trans hs)
-  case Nat | Str =>
+  case Nat | Str | ByteArray =>
     cases Result.ok_injective h
     simp only [packedTerm, hk, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hn'
     obtain ⟨k, _, rfl⟩ := hn'
@@ -695,13 +702,13 @@ theorem inst_go_ok (ps us : Slice U32) (vals : List Lvl) :
         unfold scope_backend.Storage.view_node at hnv
         simp only [lift, bind_ok] at hnv
         obtain ⟨p, hp, -⟩ := bind_eq_ok hnv
-        have hc' := arenaCell_of_index (α := scope_backend.PackedNode) hp
+        have hc' := hok.terms.store.packed.arenaCell_of_packed_uncached hp
         rw [cast_usize_val] at hc'
         exact hok.terms.store.packed.some_lt hc'
       obtain ⟨raw0, hraw0⟩ := hok.terms.decodes e hlt
       obtain ⟨n, hcell⟩ : ∃ n, termCell t.scope e.val = some n := by
         cases hraw0 <;> exact ⟨_, ‹termCell t.scope e.val = some _›⟩
-      have hv := view_node_cell hnv hcell
+      have hv := view_node_cell hok.terms.store.packed hok.terms.store.extra hnv hcell
       have hin := hok.terms.levelsIn e.val n hcell
       obtain ⟨s2, hstep, h⟩ := bind_eq_ok h
       cases s2 with
@@ -737,6 +744,13 @@ theorem inst_go_ok (ps us : Slice U32) (vals : List Lvl) :
             simp only [RawOfNode] at hr0
             subst hr0
             exact ⟨rfl, .strLit⟩
+          | ByteArray =>
+            cases Result.ok_injective hstep
+            obtain ⟨k, rfl⟩ := hv
+            have hr0 := raw_inv hcell hraw0
+            simp only [RawOfNode] at hr0
+            subst hr0
+            exact ⟨rfl, .byteArrayLit⟩
           | _ =>
             unwind hstep
             all_goals cases Result.ok_injective hstep
@@ -802,7 +816,7 @@ theorem inst_go_ok (ps us : Slice U32) (vals : List Lvl) :
                 unfold scope_backend.Storage.const_universe_args at hargs
                 simp only [lift, bind_ok] at hargs
                 obtain ⟨p', hp', hargs⟩ := bind_eq_ok hargs
-                have hc' := arenaCell_of_index (α := scope_backend.PackedNode) hp'
+                have hc' := hok.terms.store.packed.arenaCell_of_packed_uncached hp'
                 rw [cast_usize_val, hpc] at hc'
                 cases hc'
                 exact const_universe_args_spec hok.terms.store.level_args hok.terms.store.levelArgsBound
@@ -889,7 +903,7 @@ theorem inst_go_ok (ps us : Slice U32) (vals : List Lvl) :
             obtain ⟨ra, rfl, ha⟩ := raw_inv hcell hraw0
             obtain ⟨ra', hra', hma⟩ := r1 ra ha
             exact ⟨g1, ok1, w1, c1, .proj n3 i2 ra', ⟨ra', rfl, hra'⟩, .proj hma⟩
-          | Bound _ | Free _ | Nat | Str => cases Result.ok_injective hstep
+          | Bound _ | Free _ | Nat | Str | ByteArray => cases Result.ok_injective hstep
         obtain ⟨hg1, hok1, hw1, hc1, R', hR', hmR⟩ := key
         obtain ⟨s3, hs3, h⟩ := bind_eq_ok h
         unfold term.Terms.Insts.CoreOpsDerefDerefStorage.deref at hs3
@@ -901,7 +915,7 @@ theorem inst_go_ok (ps us : Slice U32) (vals : List Lvl) :
             unfold scope_backend.Storage.same_node at hb
             simp only [lift, bind_ok] at hb
             obtain ⟨p, hp, hb⟩ := bind_eq_ok hb
-            have hc' := arenaCell_of_index (α := scope_backend.PackedNode) hp
+            have hc' := hok1.terms.store.packed.arenaCell_of_packed_uncached hp
             rw [cast_usize_val] at hc'
             obtain ⟨old, hpt, hsame⟩ := same_packed_true hok1.terms.store (hbt ▸ hb)
             exact ⟨old, by rw [termCell_eq, hc', Option.bind_some]; exact hpt, hsame⟩

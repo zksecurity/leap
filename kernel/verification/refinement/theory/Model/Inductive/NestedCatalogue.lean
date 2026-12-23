@@ -43,14 +43,14 @@ theorem lookup_mem (h : lookup cs x = some c) :
 
 private theorem sibling_row (cat : ContainerCatalogueT rows primary (project cs) seeds)
     (h : lookup cs x = some c) {j : Nat} {o : Name} (atSlot : c.siblingOccs[j]? = some o) :
-    ∃ r ∈ rows, r.name = o ∧ ∃ ni ctors rec refl nested res idx,
-      r.kind = .former c.nparams ni ctors rec refl nested c.siblingOccs res idx := by
+    ∃ r ∈ rows, r.name = o ∧ ∃ ni ctors rec nested res idx imp isK hasProj hasEta large,
+      r.kind = .former c.nparams ni ctors rec nested c.siblingOccs res idx imp isK hasProj hasEta large := by
   obtain ⟨n, _, mem⟩ := lookup_mem h
   obtain ⟨_, len, _, _, _, _, _, sibs⟩ := cat.2.2.1 (n, c.erase) (List.mem_map.mpr ⟨(n, c), mem, rfl⟩)
   obtain ⟨lt, rfl⟩ := List.getElem?_eq_some_iff.mp atSlot
-  obtain ⟨_, _, r, hr, name, _, _, _, ni, ctors, rec, refl, nested, res, idx, kind, _⟩ :=
+  obtain ⟨_, _, r, hr, name, _, _, _, ni, ctors, rec, nested, res, idx, imp, isK, hasProj, hasEta, large, kind, _⟩ :=
     sibs ⟨j, lt.trans_eq len⟩
-  exact ⟨r, hr, name, ni, ctors, rec, refl, nested, res, idx, kind⟩
+  exact ⟨r, hr, name, ni, ctors, rec, nested, res, idx, imp, isK, hasProj, hasEta, large, kind⟩
 
 theorem coherent (cat : ContainerCatalogueT rows primary (project cs) seeds)
     (unique : (rows.map Row.name).Nodup) : Coherent (lookup cs) := by
@@ -60,11 +60,11 @@ theorem coherent (cat : ContainerCatalogueT rows primary (project cs) seeds)
     obtain ⟨occ, _, _, _, _, self, _⟩ := cat.2.2.1 (n, c.erase) (List.mem_map.mpr ⟨(n, c), mem, rfl⟩)
     exact self.trans (congrArg some occ.symm)
   · intro x c y d hx hy j o hc hd
-    obtain ⟨r, hr, nr, _, _, _, _, _, _, _, kr⟩ := sibling_row cat hx hc
-    obtain ⟨s, hs, ns, _, _, _, _, _, _, _, ks⟩ := sibling_row cat hy hd
+    obtain ⟨r, hr, nr, _, _, _, _, _, _, _, _, _, _, _, kr⟩ := sibling_row cat hx hc
+    obtain ⟨s, hs, ns, _, _, _, _, _, _, _, _, _, _, _, ks⟩ := sibling_row cat hy hd
     have eq : r = s := List.inj_on_of_nodup_map unique hr hs (nr.trans ns.symm)
     subst s
-    exact (Kind.former.inj (kr.symm.trans ks)).2.2.2.2.2.2.1
+    exact (Kind.former.inj (kr.symm.trans ks)).2.2.2.2.2.1
 
 end CatalogueRows
 end Model.Nested

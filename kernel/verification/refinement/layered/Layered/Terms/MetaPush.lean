@@ -98,7 +98,7 @@ theorem cellMeta_of_encoding {L : verified_arena.Arena level_ast.Univ} {s' : sco
         (∃ v1 : U32, v1.val < 2 ^ 31 - 1 ∧ u = 2147483648#u32 ||| v1 ∧
           arenaCell s'.wide_masks v1.val = some mask ∧ 2 ^ 31 ≤ mask.val ∧
           mask ≠ scope_backend.ALL_VARIABLES)))
-    (hunary : (kind = .Bound ∨ kind = .Free ∨ kind = .Sort ∨ kind = .Nat ∨ kind = .Str) → b = 0#u32)
+    (hunary : (kind = .Bound ∨ kind = .Free ∨ kind = .Sort ∨ kind = .Nat ∨ kind = .Str ∨ kind = .ByteArray) → b = 0#u32)
     (hconst : ∀ n, raw = .const n [] → b = 0#u32) :
     CellMetaOK L s' i ⟨a, b, u, kind, flags, mt.short_bound⟩ raw := by
   obtain ⟨fin, fsat, fpoly⟩ := pack_flags_spec hfl
@@ -124,13 +124,14 @@ theorem cellMeta_of_encoding {L : verified_arena.Arena level_ast.Univ} {s' : sco
     · obtain ⟨hw, hl, hna⟩ := wide_ref_spec hv1
       exact .inr (.inr ⟨hw, hna, mask, by rw [hl]; exact hcell, hge31, hna', hmp⟩)
 
-/-- A planned unary cell (`Bound`, `Free`, `Sort`, `Nat`, `Str`) has `b = 0`; a planned constant is a
+/-- A planned unary cell (`Bound`, `Free`, `Sort`, `Nat`, `Str`, `ByteArray`) has `b = 0`; a planned constant is a
 `Const` cell. -/
 theorem packPlan_const_kind {sc : scope_backend.Storage} {n : U32} {us : expr_ast.universe_args.UniverseArgs}
     {val index : U32} {kind : scope_backend.PackedKind} {a b : U32} {pe : Option (Array U32 2#usize)}
     {pl : Option expr_ast.universe_args.UniverseArgs} {pn : Option (alloc.sync.Arc num_bigint.biguint.BigUint)}
     {ps : Option (alloc.sync.Arc String)}
-    (hst : packPlan sc (.Const n us) val = ok (.inl (index, kind, a, b, pe, pl, pn, ps))) : kind = .Const := by
+    {pbArr : Option (alloc.sync.Arc (alloc.vec.Vec U8))}
+    (hst : packPlan sc (.Const n us) val = ok (.inl (index, kind, a, b, pe, pl, pn, ps, pbArr))) : kind = .Const := by
   dsimp only [packPlan] at hst
   unwind hst <;> cases Result.ok_injective hst <;> rfl
 
@@ -139,27 +140,29 @@ theorem packPlan_unary {sc : scope_backend.Storage} {node : expr_ast.Node} {val 
     {kind : scope_backend.PackedKind} {a b : U32} {pe : Option (Array U32 2#usize)}
     {pl : Option expr_ast.universe_args.UniverseArgs} {pn : Option (alloc.sync.Arc num_bigint.biguint.BigUint)}
     {ps : Option (alloc.sync.Arc String)}
-    (hst : packPlan sc node val = ok (.inl (index, kind, a, b, pe, pl, pn, ps))) :
-    (kind = .Bound ∨ kind = .Free ∨ kind = .Sort ∨ kind = .Nat ∨ kind = .Str) → b = 0#u32 := by
+    {pbArr : Option (alloc.sync.Arc (alloc.vec.Vec U8))}
+    (hst : packPlan sc node val = ok (.inl (index, kind, a, b, pe, pl, pn, ps, pbArr))) :
+    (kind = .Bound ∨ kind = .Free ∨ kind = .Sort ∨ kind = .Nat ∨ kind = .Str ∨ kind = .ByteArray) → b = 0#u32 := by
   cases node with
   | Const n us =>
     cases packPlan_const_kind hst
     intro hk
-    rcases hk with hk | hk | hk | hk | hk <;> cases hk
+    rcases hk with hk | hk | hk | hk | hk | hk <;> cases hk
   | _ =>
     dsimp only [packPlan] at hst
     unwind hst <;> cases Result.ok_injective hst
     first
       | (intro _; rfl)
-      | (intro hk; rcases hk with hk | hk | hk | hk | hk <;> cases hk)
+      | (intro hk; rcases hk with hk | hk | hk | hk | hk | hk <;> cases hk)
 
 /-- The planning step of `pack_and_push` leaves `b = 0` for an empty-argument constant. -/
 private theorem packPlan_constEmpty {sc : scope_backend.Storage} {node : expr_ast.Node} {val index : U32}
     {kind : scope_backend.PackedKind} {a b : U32} {pe : Option (Array U32 2#usize)}
     {pl : Option expr_ast.universe_args.UniverseArgs} {pn : Option (alloc.sync.Arc num_bigint.biguint.BigUint)}
-    {ps : Option (alloc.sync.Arc String)} {raw : RawTerm}
+    {ps : Option (alloc.sync.Arc String)}
+    {pbArr : Option (alloc.sync.Arc (alloc.vec.Vec U8))} {raw : RawTerm}
     (hr : RawOfNode (termCell sc) node raw)
-    (hst : packPlan sc node val = ok (.inl (index, kind, a, b, pe, pl, pn, ps))) :
+    (hst : packPlan sc node val = ok (.inl (index, kind, a, b, pe, pl, pn, ps, pbArr))) :
     ∀ n, raw = .const n [] → b = 0#u32 := by
   cases node with
   | Const n us =>
@@ -186,7 +189,7 @@ private theorem packPlan_constEmpty {sc : scope_backend.Storage} {node : expr_as
       simp only [hz, decide_true, ↓reduceIte] at hs1
       cases Result.ok_injective hs1
       rfl
-  | Bound _ | Free _ | «Sort» _ | Nat _ | Str _ =>
+  | Bound _ | Free _ | «Sort» _ | Nat _ | Str _ | ByteArray _ =>
     simp only [RawOfNode] at hr; subst hr; intro _ h; cases h
   | App _ _ | Lam _ _ | Pi _ _ =>
     obtain ⟨_, _, rfl, -, -⟩ := hr; intro _ h; cases h
@@ -292,11 +295,12 @@ theorem packPush_meta {L : verified_arena.Arena level_ast.Univ} {s s' : scope_ba
     {mt : scope_backend.Meta} {i index : U32} {kind : scope_backend.PackedKind} {a b : U32}
     {pe : Option (Array U32 2#usize)} {pl : Option expr_ast.universe_args.UniverseArgs}
     {pn : Option (alloc.sync.Arc num_bigint.biguint.BigUint)} {ps : Option (alloc.sync.Arc String)}
+    {pbArr : Option (alloc.sync.Arc (alloc.vec.Vec U8))}
     {u : U32} {pw : Option U64} {i1 : U16} {raw : RawTerm} (hwf : TermStoreWF s)
     (hbase : s.free_tail.val ≠ [] → s.free_tail_base.val ≤ termLen s)
     (hmt : MetaExact mt raw) (hpoly : mt.polymorphic = false → raw.LevelsOK (LevelClosedA (arenaCell L)))
     (hroom : arenaLen s.packed < U32.max) (hi : i.val = termLen s)
-    (hunary : (kind = .Bound ∨ kind = .Free ∨ kind = .Sort ∨ kind = .Nat ∨ kind = .Str) → b = 0#u32)
+    (hunary : (kind = .Bound ∨ kind = .Free ∨ kind = .Sort ∨ kind = .Nat ∨ kind = .Str ∨ kind = .ByteArray) → b = 0#u32)
     (hconst : ∀ n, raw = .const n [] → b = 0#u32)
     (enc : (mt.short_bound = core.num.U16.MAX → ∃ v1 : U32, v1.val = arenaLen s.wide_masks ∧
       v1.val < 2 ^ 31 - 1 ∧ u = 2147483648#u32 ||| v1 ∧ ∃ lo, scope_backend.Meta.loose mt = ok lo ∧
@@ -307,7 +311,7 @@ theorem packPush_meta {L : verified_arena.Arena level_ast.Univ} {s s' : scope_ba
         (∃ v1 : U32, v1.val = arenaLen s.wide_masks ∧ v1.val < 2 ^ 31 - 1 ∧
           u = 2147483648#u32 ||| v1 ∧ pw = some mask ∧ 2 ^ 31 ≤ mask.val ∧
           mask ≠ scope_backend.ALL_VARIABLES))))
-    (h : packPush s mt index kind a b pe pl pn ps mt.short_bound (.inl (u, pw, i1)) = ok (some i, s')) :
+    (h : packPush s mt index kind a b pe pl pn ps pbArr mt.short_bound (.inl (u, pw, i1)) = ok (some i, s')) :
     TailKept s s' ∧ ∀ p, arenaCell s'.packed i.val = some p → CellMetaOK L s' i p raw := by
   have hu := u32_max_le_usize_max
   have hU32 : U32.max = 4294967295 := by simp [U32.max, U32.numBits]
@@ -318,6 +322,7 @@ theorem packPush_meta {L : verified_arena.Arena level_ast.Univ} {s s' : scope_ba
   obtain ⟨a2, ha2, h⟩ := bind_eq_ok h
   obtain ⟨a3, ha3, h⟩ := bind_eq_ok h
   obtain ⟨a4, ha4, h⟩ := bind_eq_ok h
+  obtain ⟨_, _, h⟩ := bind_eq_ok h
   obtain ⟨a5, ha5, h⟩ := bind_eq_ok h
   obtain ⟨flags, hfl, h⟩ := bind_eq_ok h
   obtain ⟨a6, ha6, h⟩ := bind_eq_ok h
@@ -398,7 +403,7 @@ theorem pack_and_push_meta {L : verified_arena.Arena level_ast.Univ} {s s' : sco
   rw [hlenv] at hval hroom
   dsimp only at h
   obtain ⟨st, hst, h⟩ := bind_eq_ok h
-  rcases st with ⟨index, kind, a, b, pe, pl, pn, ps⟩ | p
+  rcases st with ⟨index, kind, a, b, pe, pl, pn, ps, pbArr⟩ | p
   · dsimp only at h
     obtain ⟨rngv, hrng, h⟩ := bind_eq_ok h
     have hrngv : rngv = mt.short_bound := (Result.ok_injective hrng).symm
@@ -422,7 +427,7 @@ theorem cellMeta_closed {L : verified_arena.Arena level_ast.Univ} {s : scope_bac
     (hsat : ¬ inlineFree ⟨a, b, 0#u32, kind, flags, 0#u16⟩ < scope_backend.FREE_SAT →
       ∃ f : U32, scope_backend.Storage.free_slow s e = ok f ∧ f.val = raw.freeBound ∧ 127 ≤ f.val)
     (hpoly : (flags &&& 1#u8) = 0#u8 → raw.LevelsOK (LevelClosedA (arenaCell L)))
-    (hunary : (kind = .Bound ∨ kind = .Free ∨ kind = .Sort ∨ kind = .Nat ∨ kind = .Str) → b = 0#u32)
+    (hunary : (kind = .Bound ∨ kind = .Free ∨ kind = .Sort ∨ kind = .Nat ∨ kind = .Str ∨ kind = .ByteArray) → b = 0#u32)
     (hconst : ∀ n, raw = .const n [] → b = 0#u32) :
     CellMetaOK L s e ⟨a, b, 0#u32, kind, flags, 0#u16⟩ raw := by
   have hz : (0#u16 : U16) ≠ core.num.U16.MAX := fun he => by

@@ -136,10 +136,6 @@ split_verifier_frameP dite_schemas_loop 4
 split_verifier_frameP dite_schemas_loop 4
 split_verifier_frameP dite_schemas_loop 4
 split_verifier_frameP dite_schemas_loop 4
-split_verifier_frameP dite_schemas_loop 4
-split_verifier_frameP dite_schemas_loop 4
-split_verifier_frameP dite_schemas_loop 4
-split_verifier_frameP dite_schemas_loop 4
 
 theorem dite_schemas_loop {rows Δ} {self : native.Verifier} {l : native.Logic}
     {nat : Std.U32} {prop : Std.U32} {i : Std.I32}

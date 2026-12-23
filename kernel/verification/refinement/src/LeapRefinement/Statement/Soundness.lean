@@ -153,15 +153,16 @@ def choiceType (u : Name) : Term :=
   .pi (.sort (.param u)) (.pi (.app (cTerm `Nonempty ([.param u])) (.bound 0)) (.bound 1))
 
 /-- `Quot.sound.{u} : Π (α : Sort u) (r : α → α → Prop) (x y : α), r x y →
-Eq.{u} (Quot.{u} α r) (Quot.mk.{u} α r x) (Quot.mk.{u} α r y)`. -/
+Eq.{max 1 u} (Quot.{u} α r) (Quot.mk.{u} α r x) (Quot.mk.{u} α r y)`. -/
 def quotSoundType (u : Name) : Term :=
   let U := ([ULevel.param u])
+  let W := ([ULevel.max (.succ .zero) (.param u)])
   .pi (.sort (.param u))
     (.pi (.pi (.bound 0) (.pi (.bound 1) propTerm))
       (.pi (.bound 1)
         (.pi (.bound 2)
           (.pi (app2 (.bound 2) (.bound 1) (.bound 0))
-            (app3 (cTerm `Eq U)
+            (app3 (cTerm `Eq W)
               (app2 (cTerm `Quot U) (.bound 4) (.bound 3))
               (app3 (cTerm `Quot.mk U) (.bound 4) (.bound 3) (.bound 2))
               (app3 (cTerm `Quot.mk U) (.bound 4) (.bound 3) (.bound 1)))))))

@@ -12,7 +12,7 @@ namespace Layered.Nbe.Physical.Region
 
 variable {W : World} {Δ : Ctx} {old start en out : nbe.Engine} {G H : Ghost}
   {frame : nbe.region.RegionFrame} {xs : List Source} {vs es ss : alloc.vec.Vec U32}
-  {ns : alloc.vec.Vec Payload} {iter rest : Cursor} {v w : U32}
+  {ns : alloc.vec.Vec Payload} {bs : alloc.vec.Vec BytePayload} {iter rest : Cursor} {v w : U32}
 
 private theorem payload_eq :
     KernelModel.EqSpec num_bigint.biguint.BigUint.Insts.CoreCmpEq := fun k q => by
@@ -35,18 +35,18 @@ theorem numeral_insert {n : Payload}
   · exact ⟨rfl, hashmap_insert_entries_mem payload_eq ins, rfl⟩
   · exact ⟨rfl, fun _ _ h => .inr h, _, rfl, rfl, rfl, hashmap_insert_entries_mem payload_eq ins⟩
 
-theorem numeral_push {n : Payload} {i : U32} {ns' : alloc.vec.Vec Payload} {mid : nbe.Engine}
+theorem numeral_push {n : Payload} {i : U32} {nb : Usize} {ns' : alloc.vec.Vec Payload} {mid : nbe.Engine}
     (valid : Inv W H Δ en)
     (id : nbe.id (alloc.vec.Vec.len en.s.nats) = ok i)
     (append : alloc.vec.Vec.push en.s.nats (alloc.sync.Arc.clone n) = ok ns')
-    (push : nbe.Engine.push { en with s := { en.s with nats := ns' } } (.Nat i) = ok (w, mid))
+    (push : nbe.Engine.push { en with s := { en.s with nats := ns', nats_bytes := nb } } (.Nat i) = ok (w, mid))
     (insert : nbe.region.Engine.insert_nat_id mid n w = ok out) :
     out.first_trial_env = en.first_trial_env ∧
     ∃ J, EnginePost W H Δ en out J ∧ ReadsVal (EngineRd out) w (.nat n.val) ∧
       J.handles.val w = .independent := by
   obtain ⟨idx, slots, hit, eq, ext, clear⟩ := push_spec push
   obtain ⟨shape, entries, edit⟩ := numeral_insert insert
-  have grow : StoreExtends (EngineRd en) (EngineRd { en with s := { en.s with nats := ns' } }) :=
+  have grow : StoreExtends (EngineRd en) (EngineRd { en with s := { en.s with nats := ns', nats_bytes := nb } }) :=
     StoreExtends.of_nats_append (vec_push_eq append) rfl rfl rfl rfl rfl rfl rfl rfl rfl
   have hx : StoreExtends (EngineRd en) (EngineRd out) := by
     rw [shape]
@@ -84,7 +84,7 @@ theorem install_nat {i : U32} {j : Usize} {n : Payload}
     (slot : (EngineRd old).slotVal v = some (.Nat i))
     (source : old.s.nats.val[i.val]? = some n)
     (item : ns.val[j.val]? = some (alloc.sync.Arc.clone n))
-    (call : installValue en ns vs es iter (.Nat j) = ok (out, rest, w)) :
+    (call : installValue en ns bs vs es iter (.Nat j) = ok (out, rest, w)) :
     ValResult W Δ old en G H v iter out rest w := by
   have origin := snap.scalars v _ ge slot trivial
   have valid := state.post.inv
@@ -106,11 +106,39 @@ theorem install_nat {i : U32} {j : Usize} {n : Payload}
     exact ⟨rfl, rfl, H, .refl valid, eq.trans origin.symm, _, read, .nat stored payload⟩
   | none =>
     obtain ⟨_, id, call⟩ := bind_eq_ok call
+    obtain ⟨_, _, call⟩ := bind_eq_ok call
     obtain ⟨_, append, call⟩ := bind_eq_ok call
     obtain ⟨⟨_, _⟩, push, call⟩ := bind_eq_ok call
     obtain ⟨_, insert, call⟩ := bind_eq_ok call
     cases Result.ok_injective call
     obtain ⟨trial, J, post, result, eq⟩ := numeral_push (n := n) valid id append push insert
     exact ⟨rfl, trial, J, post, eq.trans origin.symm, _, read, result⟩
+
+theorem install_byte_array {i : U32} {j : Usize} {ba : BytePayload}
+    (snap : Snapshot W Δ old start G frame)
+    (state : CursorOK W Δ old start G xs en H vs es ss)
+    (ge : ¬ UScalar.cast .Usize v < frame.vals_mark)
+    (slot : (EngineRd old).slotVal v = some (.ByteArray i))
+    (source : old.s.byte_arrays.val[i.val]? = some ba)
+    (item : bs.val[j.val]? = some (alloc.sync.Arc.clone ba))
+    (call : installValue en ns bs vs es iter (.ByteArray j) = ok (out, rest, w)) :
+    ValResult W Δ old en G H v iter out rest w := by
+  have origin := snap.scalars v _ ge slot trivial
+  have valid := state.post.inv
+  have read : ReadsVal (EngineRd old) v (.byteArray (ba.val.map fun b => UInt8.ofNat b.val)) :=
+    .byteArray slot ⟨ba, source, rfl⟩
+  unfold installValue at call
+  obtain ⟨a, index, call⟩ := bind_eq_ok call
+  cases Option.some.inj ((vec_index index).symm.trans item)
+  simp only [lift, bind_ok] at call
+  obtain ⟨⟨_, _⟩, alloc, call⟩ := bind_eq_ok call
+  cases Result.ok_injective call
+  obtain ⟨J, post, result, eq⟩ := valid.of_byte_array alloc
+  have trial : out.first_trial_env = en.first_trial_env := by
+    unfold nbe.Engine.byte_array at alloc
+    obtain ⟨_, _, alloc⟩ := bind_eq_ok alloc
+    obtain ⟨_, _, alloc⟩ := bind_eq_ok alloc
+    exact (push_spec alloc).2.2.2.1 ▸ rfl
+  exact ⟨rfl, trial, J, post, eq.trans origin.symm, _, read, result⟩
 
 end Layered.Nbe.Physical.Region

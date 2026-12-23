@@ -10,6 +10,8 @@ public import Metalean.Typing.Structure
 Formalizes the semantic core for Lean 4.38 `ByteArray` literals and native operations:
 - Pure RFC 3629 byte encoder `utf8Bytes : Char → List UInt8` and its exact bridge to `String.toUTF8`
   via `String.utf8Encode_toList` (preserving byte length and embedded NULs).
+- `Utf8BytesSem`: E-indexed typed ingredients for `UInt8` and `List.{0} UInt8` (Peano `Nat` heads
+  plus closed `UInt8`/`List.{0} UInt8` heads and typings, without installed `ByteArray` fields).
 - `ByteArrayPkgSem`: E-indexed typed ingredients for `ByteArray` carrying Peano `Nat` heads,
   closed `UInt8`/`List.{0} UInt8`/`Array.{0} UInt8` heads and typings, `PUnit.block`, installed
   inductive/constructor coordinates at `Sort 1`, and stored `Inductive.IsStructure`.
@@ -70,6 +72,109 @@ theorem flatMap_utf8Bytes_length (s : String) :
   rw [Array.length_toList]
   exact String.size_toByteArray
 
+/-! ### Helper: non-dependent application typing -/
+
+private theorem app_arrow {ζ : Sigs} {E : Env ζ} {A C f a : Expr ζ 0 0} {lA lC : Level 0}
+    (hA : E[(.nil : Ctx ζ 0 0 0)] ⊢ A : .sort lA)
+    (hC : E[(.nil : Ctx ζ 0 0 0)] ⊢ C : .sort lC)
+    (hf : E[(.nil : Ctx ζ 0 0 0)] ⊢ f : arrow A C)
+    (ha : E[(.nil : Ctx ζ 0 0 0)] ⊢ a : A) :
+    E[(.nil : Ctx ζ 0 0 0)] ⊢ .app f a : C := by
+  have hCw : E[(.nil : Ctx ζ 0 0 0).snoc A] ⊢ C.wk : .sort lC := hC.wk A
+  have happ := Defeq.appDF hA hCw hf ha (hCw.inst_congr ha)
+  simpa [Expr.inst_wk] using happ
+
+private theorem app_arrow_congr {ζ : Sigs} {E : Env ζ} {A C f₁ f₂ a₁ a₂ : Expr ζ 0 0} {lA lC : Level 0}
+    (hA : E[(.nil : Ctx ζ 0 0 0)] ⊢ A : .sort lA)
+    (hC : E[(.nil : Ctx ζ 0 0 0)] ⊢ C : .sort lC)
+    (hf : E[(.nil : Ctx ζ 0 0 0)] ⊢ f₁ ≡ f₂ : arrow A C)
+    (ha : E[(.nil : Ctx ζ 0 0 0)] ⊢ a₁ ≡ a₂ : A) :
+    E[(.nil : Ctx ζ 0 0 0)] ⊢ .app f₁ a₁ ≡ .app f₂ a₂ : C := by
+  have hCw : E[(.nil : Ctx ζ 0 0 0).snoc A] ⊢ C.wk : .sort lC := hC.wk A
+  have happ := Defeq.appDF hA hCw hf ha (hCw.inst_congr ha)
+  simpa [Expr.inst_wk] using happ
+
+/-! ### Typed `UInt8` / `List.{0} UInt8` ingredients (`Utf8BytesSem`) -/
+
+/-- Environment-indexed typed ingredients for `UInt8` and `List.{0} UInt8` in a well-formed
+environment `E`, without installed `ByteArray` inductive structure fields. -/
+structure Utf8BytesSem {ζ : Sigs} (E : Env ζ) where
+  P : Peano E
+  u8 : Expr ζ 0 0
+  u8OfNat : Expr ζ 0 0
+  listU8 : Expr ζ 0 0
+  nilU8 : Expr ζ 0 0
+  consU8 : Expr ζ 0 0
+  natTy : E[(.nil : Ctx ζ 0 0 0)] ⊢ P.nat : .sort (.succ .zero)
+  u8Ty : E[(.nil : Ctx ζ 0 0 0)] ⊢ u8 : .sort (.succ .zero)
+  u8OfNatTy : E[(.nil : Ctx ζ 0 0 0)] ⊢ u8OfNat : arrow P.nat u8
+  listU8Ty : E[(.nil : Ctx ζ 0 0 0)] ⊢ listU8 : .sort (.succ .zero)
+  nilU8Ty : E[(.nil : Ctx ζ 0 0 0)] ⊢ nilU8 : listU8
+  consU8Ty : E[(.nil : Ctx ζ 0 0 0)] ⊢ consU8 : arrow u8 (arrow listU8 listU8)
+
+namespace Utf8BytesSem
+
+variable {ζ : Sigs} {E : Env ζ} (B : Utf8BytesSem E)
+
+/-- Depth-polymorphic `UInt8` type. -/
+abbrev U8 {n : Nat} : Expr ζ 0 n := w B.u8
+
+/-- Depth-polymorphic `List.{0} UInt8` type. -/
+abbrev U8L {n : Nat} : Expr ζ 0 n := w B.listU8
+
+/-- Named `List.{0} UInt8` expansion of a byte list `bs : List UInt8`. -/
+def litU8List : List UInt8 → Expr ζ 0 0
+  | [] => B.nilU8
+  | b :: bs => ap₂ B.consU8 (.app B.u8OfNat (B.P.lit b.toNat)) (litU8List bs)
+
+theorem litU8List_wkClosed_subst {ℓ n m : Nat} (bs : List UInt8) (σ : Subst ζ ℓ n m) :
+    ((B.litU8List bs).instL Fin.elim0).wkClosed.subst σ =
+      ((B.litU8List bs).instL Fin.elim0).wkClosed :=
+  Expr.wkClosed_subst _ σ
+
+theorem litU8List_instL_id (bs : List UInt8) :
+    (B.litU8List bs).instL (Fin.elim0 : Param 0 → Level 0) = B.litU8List bs := by
+  have hid : (Fin.elim0 : Param 0 → Level 0) = Level.param := funext fun i => i.elim0
+  rw [hid]
+  exact Expr.instL_param (B.litU8List bs)
+
+theorem u8OfNat_typed (k : Nat) :
+    E[(.nil : Ctx ζ 0 0 0)] ⊢ .app B.u8OfNat (B.P.lit k) : B.u8 :=
+  app_arrow B.natTy B.u8Ty B.u8OfNatTy (B.P.litTy k)
+
+theorem u8OfNat_congr {a b : Expr ζ 0 0}
+    (hab : E[(.nil : Ctx ζ 0 0 0)] ⊢ a ≡ b : B.P.nat) :
+    E[(.nil : Ctx ζ 0 0 0)] ⊢ .app B.u8OfNat a ≡ .app B.u8OfNat b : B.u8 :=
+  app_arrow_congr B.natTy B.u8Ty B.u8OfNatTy hab
+
+theorem consU8_typed {b l : Expr ζ 0 0}
+    (hb : E[(.nil : Ctx ζ 0 0 0)] ⊢ b : B.u8)
+    (hl : E[(.nil : Ctx ζ 0 0 0)] ⊢ l : B.listU8) :
+    E[(.nil : Ctx ζ 0 0 0)] ⊢ ap₂ B.consU8 b l : B.listU8 := by
+  have hArr : E[(.nil : Ctx ζ 0 0 0)] ⊢ arrow B.listU8 B.listU8 :
+      .sort (.imax (.succ .zero) (.succ .zero)) :=
+    Defeq.forallEDF B.listU8Ty (B.listU8Ty.wk B.listU8) (B.listU8Ty.wk B.listU8)
+  have h1 := app_arrow B.u8Ty hArr B.consU8Ty hb
+  exact app_arrow B.listU8Ty B.listU8Ty h1 hl
+
+theorem consU8_congr {b₁ b₂ l₁ l₂ : Expr ζ 0 0}
+    (hb : E[(.nil : Ctx ζ 0 0 0)] ⊢ b₁ ≡ b₂ : B.u8)
+    (hl : E[(.nil : Ctx ζ 0 0 0)] ⊢ l₁ ≡ l₂ : B.listU8) :
+    E[(.nil : Ctx ζ 0 0 0)] ⊢ ap₂ B.consU8 b₁ l₁ ≡ ap₂ B.consU8 b₂ l₂ : B.listU8 := by
+  have hArr : E[(.nil : Ctx ζ 0 0 0)] ⊢ arrow B.listU8 B.listU8 :
+      .sort (.imax (.succ .zero) (.succ .zero)) :=
+    Defeq.forallEDF B.listU8Ty (B.listU8Ty.wk B.listU8) (B.listU8Ty.wk B.listU8)
+  have h1 := app_arrow_congr B.u8Ty hArr B.consU8Ty hb
+  exact app_arrow_congr B.listU8Ty B.listU8Ty h1 hl
+
+theorem litU8List_typed (bs : List UInt8) :
+    E[(.nil : Ctx ζ 0 0 0)] ⊢ B.litU8List bs : B.listU8 := by
+  induction bs with
+  | nil => exact B.nilU8Ty
+  | cons b tl ih => exact B.consU8_typed (B.u8OfNat_typed b.toNat) ih
+
+end Utf8BytesSem
+
 /-! ### Typed `ByteArray` ingredients (`ByteArrayPkgSem`) -/
 
 /-- Environment-indexed typed ingredients for `ByteArray` in a well-formed environment `E`.
@@ -116,6 +221,21 @@ structure ByteArrayPkgSem {ζ : Sigs} (E : Env ζ) where
 namespace ByteArrayPkgSem
 
 variable {ζ : Sigs} {E : Env ζ} (B : ByteArrayPkgSem E)
+
+/-- Forget installed `ByteArray` structure fields, retaining only `UInt8` / `List.{0} UInt8` heads and typings. -/
+def toUtf8Bytes : Utf8BytesSem E where
+  P := B.P
+  u8 := B.u8
+  u8OfNat := B.u8OfNat
+  listU8 := B.listU8
+  nilU8 := B.nilU8
+  consU8 := B.consU8
+  natTy := B.natTy
+  u8Ty := B.u8Ty
+  u8OfNatTy := B.u8OfNatTy
+  listU8Ty := B.listU8Ty
+  nilU8Ty := B.nilU8Ty
+  consU8Ty := B.consU8Ty
 
 /-- Empty level substitution `Fin ι_ba.nlevels → Level ℓ`. -/
 def ls0 {ℓ : Nat} : Fin B.ι_ba.nlevels → Level ℓ :=
@@ -175,6 +295,12 @@ def litU8List : List UInt8 → Expr ζ 0 0
   | [] => B.nilU8
   | b :: bs => ap₂ B.consU8 (.app B.u8OfNat (B.P.lit b.toNat)) (litU8List bs)
 
+theorem litU8List_eq_toUtf8Bytes (bs : List UInt8) :
+    B.litU8List bs = B.toUtf8Bytes.litU8List bs := by
+  induction bs with
+  | nil => rfl
+  | cons b tl ih => simp [litU8List, Utf8BytesSem.litU8List, toUtf8Bytes, ih]
+
 /-- Named `ByteArray` literal expansion `ByteArray.mk (Array.mk.{0} UInt8 (litU8List bs))`. -/
 def litB (bs : List UInt8) : Expr ζ 0 0 :=
   B.baMkApp (.app B.arrMkU8 (B.litU8List bs))
@@ -183,8 +309,9 @@ def litB (bs : List UInt8) : Expr ζ 0 0 :=
 
 theorem litU8List_wkClosed_subst {ℓ n m : Nat} (bs : List UInt8) (σ : Subst ζ ℓ n m) :
     ((B.litU8List bs).instL Fin.elim0).wkClosed.subst σ =
-      ((B.litU8List bs).instL Fin.elim0).wkClosed :=
-  Expr.wkClosed_subst _ σ
+      ((B.litU8List bs).instL Fin.elim0).wkClosed := by
+  rw [B.litU8List_eq_toUtf8Bytes]
+  exact B.toUtf8Bytes.litU8List_wkClosed_subst bs σ
 
 theorem litB_wkClosed_subst {ℓ n m : Nat} (bs : List UInt8) (σ : Subst ζ ℓ n m) :
     ((B.litB bs).instL Fin.elim0).wkClosed.subst σ =
@@ -193,9 +320,8 @@ theorem litB_wkClosed_subst {ℓ n m : Nat} (bs : List UInt8) (σ : Subst ζ ℓ
 
 theorem litU8List_instL_id (bs : List UInt8) :
     (B.litU8List bs).instL (Fin.elim0 : Param 0 → Level 0) = B.litU8List bs := by
-  have hid : (Fin.elim0 : Param 0 → Level 0) = Level.param := funext fun i => i.elim0
-  rw [hid]
-  exact Expr.instL_param (B.litU8List bs)
+  rw [B.litU8List_eq_toUtf8Bytes]
+  exact B.toUtf8Bytes.litU8List_instL_id bs
 
 theorem litB_instL_id (bs : List UInt8) :
     (B.litB bs).instL (Fin.elim0 : Param 0 → Level 0) = B.litB bs := by
@@ -203,56 +329,26 @@ theorem litB_instL_id (bs : List UInt8) :
   rw [hid]
   exact Expr.instL_param (B.litB bs)
 
-/-! ### Helper: non-dependent application typing -/
-
-private theorem app_arrow {A C f a : Expr ζ 0 0} {lA lC : Level 0}
-    (hA : E[(.nil : Ctx ζ 0 0 0)] ⊢ A : .sort lA)
-    (hC : E[(.nil : Ctx ζ 0 0 0)] ⊢ C : .sort lC)
-    (hf : E[(.nil : Ctx ζ 0 0 0)] ⊢ f : arrow A C)
-    (ha : E[(.nil : Ctx ζ 0 0 0)] ⊢ a : A) :
-    E[(.nil : Ctx ζ 0 0 0)] ⊢ .app f a : C := by
-  have hCw : E[(.nil : Ctx ζ 0 0 0).snoc A] ⊢ C.wk : .sort lC := hC.wk A
-  have happ := Defeq.appDF hA hCw hf ha (hCw.inst_congr ha)
-  simpa [Expr.inst_wk] using happ
-
-private theorem app_arrow_congr {A C f₁ f₂ a₁ a₂ : Expr ζ 0 0} {lA lC : Level 0}
-    (hA : E[(.nil : Ctx ζ 0 0 0)] ⊢ A : .sort lA)
-    (hC : E[(.nil : Ctx ζ 0 0 0)] ⊢ C : .sort lC)
-    (hf : E[(.nil : Ctx ζ 0 0 0)] ⊢ f₁ ≡ f₂ : arrow A C)
-    (ha : E[(.nil : Ctx ζ 0 0 0)] ⊢ a₁ ≡ a₂ : A) :
-    E[(.nil : Ctx ζ 0 0 0)] ⊢ .app f₁ a₁ ≡ .app f₂ a₂ : C := by
-  have hCw : E[(.nil : Ctx ζ 0 0 0).snoc A] ⊢ C.wk : .sort lC := hC.wk A
-  have happ := Defeq.appDF hA hCw hf ha (hCw.inst_congr ha)
-  simpa [Expr.inst_wk] using happ
-
 theorem u8OfNat_typed (k : Nat) :
     E[(.nil : Ctx ζ 0 0 0)] ⊢ .app B.u8OfNat (B.P.lit k) : B.u8 :=
-  app_arrow B.natTy B.u8Ty B.u8OfNatTy (B.P.litTy k)
+  B.toUtf8Bytes.u8OfNat_typed k
 
 theorem u8OfNat_congr {a b : Expr ζ 0 0}
     (hab : E[(.nil : Ctx ζ 0 0 0)] ⊢ a ≡ b : B.P.nat) :
     E[(.nil : Ctx ζ 0 0 0)] ⊢ .app B.u8OfNat a ≡ .app B.u8OfNat b : B.u8 :=
-  app_arrow_congr B.natTy B.u8Ty B.u8OfNatTy hab
+  B.toUtf8Bytes.u8OfNat_congr hab
 
 theorem consU8_typed {b l : Expr ζ 0 0}
     (hb : E[(.nil : Ctx ζ 0 0 0)] ⊢ b : B.u8)
     (hl : E[(.nil : Ctx ζ 0 0 0)] ⊢ l : B.listU8) :
-    E[(.nil : Ctx ζ 0 0 0)] ⊢ ap₂ B.consU8 b l : B.listU8 := by
-  have hArr : E[(.nil : Ctx ζ 0 0 0)] ⊢ arrow B.listU8 B.listU8 :
-      .sort (.imax (.succ .zero) (.succ .zero)) :=
-    Defeq.forallEDF B.listU8Ty (B.listU8Ty.wk B.listU8) (B.listU8Ty.wk B.listU8)
-  have h1 := app_arrow B.u8Ty hArr B.consU8Ty hb
-  exact app_arrow B.listU8Ty B.listU8Ty h1 hl
+    E[(.nil : Ctx ζ 0 0 0)] ⊢ ap₂ B.consU8 b l : B.listU8 :=
+  B.toUtf8Bytes.consU8_typed hb hl
 
 theorem consU8_congr {b₁ b₂ l₁ l₂ : Expr ζ 0 0}
     (hb : E[(.nil : Ctx ζ 0 0 0)] ⊢ b₁ ≡ b₂ : B.u8)
     (hl : E[(.nil : Ctx ζ 0 0 0)] ⊢ l₁ ≡ l₂ : B.listU8) :
-    E[(.nil : Ctx ζ 0 0 0)] ⊢ ap₂ B.consU8 b₁ l₁ ≡ ap₂ B.consU8 b₂ l₂ : B.listU8 := by
-  have hArr : E[(.nil : Ctx ζ 0 0 0)] ⊢ arrow B.listU8 B.listU8 :
-      .sort (.imax (.succ .zero) (.succ .zero)) :=
-    Defeq.forallEDF B.listU8Ty (B.listU8Ty.wk B.listU8) (B.listU8Ty.wk B.listU8)
-  have h1 := app_arrow_congr B.u8Ty hArr B.consU8Ty hb
-  exact app_arrow_congr B.listU8Ty B.listU8Ty h1 hl
+    E[(.nil : Ctx ζ 0 0 0)] ⊢ ap₂ B.consU8 b₁ l₁ ≡ ap₂ B.consU8 b₂ l₂ : B.listU8 :=
+  B.toUtf8Bytes.consU8_congr hb hl
 
 theorem arrMkU8_typed {l : Expr ζ 0 0}
     (hl : E[(.nil : Ctx ζ 0 0 0)] ⊢ l : B.listU8) :
@@ -273,49 +369,41 @@ theorem succ_congr {a b : Expr ζ 0 0}
 
 theorem litU8List_typed (bs : List UInt8) :
     E[(.nil : Ctx ζ 0 0 0)] ⊢ B.litU8List bs : B.listU8 := by
-  induction bs with
-  | nil => exact B.nilU8Ty
-  | cons b tl ih => exact B.consU8_typed (B.u8OfNat_typed b.toNat) ih
+  rw [B.litU8List_eq_toUtf8Bytes]
+  exact B.toUtf8Bytes.litU8List_typed bs
 
-private theorem ba_field0_subst_eq {a : Expr ζ 0 0} (f : Fin (B.ι_ba.ctors B.s_ba B.c_ba).nfields) :
+private theorem ba_field0_subst_eq {n : Nat} {a : Expr ζ 0 n}
+    (f : Fin (B.ι_ba.ctors B.s_ba B.c_ba).nfields) :
     (((E.get B.η_ba).block.ctors B.s_ba B.c_ba).ordinary f).type{B.ls0}.subst
-      (Fin.append B.ps0 fun _ : Fin f.val => a) = B.arrU8 := by
+      (Fin.append B.ps0 fun _ : Fin f.val => a) = B.ArrU8 := by
   have hf : f = B.f0 := Fin.ext (by have := f.isLt; have := B.hnfields; simp [f0]; omega)
   subst hf
-  have hsub : (Fin.append (B.ps0 (ℓ := 0) (n := 0)) fun _ : Fin B.f0.val => a) =
-      fun (i : Var (B.ι_ba.nparams + 0)) => Fin.elim0 (i.cast (by rw [B.hparams])) := by
-    funext i; exact Fin.elim0 (i.cast (by simp [f0, B.hparams]))
-  dsimp only [f0, ls0] at hsub ⊢
-  rw [hsub]
-  exact B.hfield0_type
+  change _ = B.arrU8.wkClosed
+  rw [← Expr.subst_closed B.arrU8 (Fin.elim0 : Subst ζ 0 0 n), ← B.hfield0_type, Expr.subst_subst]
+  congr 1
+  funext i
+  exact Fin.elim0 (i.cast (by simp [f0, B.hparams]))
 
-theorem baMkApp_congr (hE : EnvWF E) {a₁ a₂ : Expr ζ 0 0}
-    (ha : E[(.nil : Ctx ζ 0 0 0)] ⊢ a₁ ≡ a₂ : B.arrU8) :
-    E[(.nil : Ctx ζ 0 0 0)] ⊢ B.baMkApp a₁ ≡ B.baMkApp a₂ : B.baTy := by
+theorem baMkAppN_congr {n : Nat} {Γ : Ctx ζ 0 0 n} (hE : EnvWF E) {a₁ a₂ : Expr ζ 0 n}
+    (ha : E[Γ] ⊢ a₁ ≡ a₂ : B.ArrU8) :
+    E[Γ] ⊢ B.baMkAppN a₁ ≡ B.baMkAppN a₂ : B.BA := by
   have hB := hE.inductiveWF B.η_ba
-  have hps : ∀ p, E[(.nil : Ctx ζ 0 0 0)] ⊢ B.ps0 p ≡ B.ps0 p :
+  have hps : ∀ p, E[Γ] ⊢ B.ps0 p ≡ B.ps0 p :
       (E.get B.η_ba).block.paramType B.ls0 B.ps0 p := fun p => Fin.elim0 (p.cast B.hparams)
-  have hf : ∀ f, E[(.nil : Ctx ζ 0 0 0)] ⊢ a₁ ≡ a₂ :
+  have hf : ∀ f, E[Γ] ⊢ a₁ ≡ a₂ :
       (((E.get B.η_ba).block.ctors B.s_ba B.c_ba).ordinary f).type{B.ls0}.subst
         (Fin.append B.ps0 fun _ : Fin f.val => a₁) := by
     intro f; rw [B.ba_field0_subst_eq]; exact ha
-  have hft : ∀ f, E[(.nil : Ctx ζ 0 0 0)] ⊢
+  have hft : ∀ f, E[Γ] ⊢
       ((E.get B.η_ba).block.ctors B.s_ba B.c_ba).ordinaryFieldExpr B.ls0 B.ps0 (fun _ => a₁) f ≡
       ((E.get B.η_ba).block.ctors B.s_ba B.c_ba).ordinaryFieldExpr B.ls0 B.ps0 (fun _ => a₂) f :
       .sort ((((E.get B.η_ba).block.ctors B.s_ba B.c_ba).ordinary f).level{B.ls0}) := by
     intro f
-    have h1 : (((E.get B.η_ba).block.ctors B.s_ba B.c_ba).ordinary f).level{B.ls0 (ℓ := 0)} = .succ .zero := by
-      have hf0 : f = B.f0 := Fin.ext (by have := f.isLt; have := B.hnfields; simp [f0]; omega)
-      subst hf0
-      dsimp only [f0]; rw [B.hfield0_level]; rfl
-    rw [h1]
-    simp only [Ctor.ordinaryFieldExpr]
-    rw [B.ba_field0_subst_eq, B.ba_field0_subst_eq]
-    exact B.arrU8Ty
-  have hti : ∀ fds : Fin (B.ι_ba.ctors B.s_ba B.c_ba).nfields → Expr ζ 0 0,
+    exact hB.ordinaryFieldExpr_congr B.s_ba B.c_ba f hps (fun g _ => hf g)
+  have hti : ∀ fds : Fin (B.ι_ba.ctors B.s_ba B.c_ba).nfields → Expr ζ 0 n,
       ((E.get B.η_ba).block.ctors B.s_ba B.c_ba).targetIndex B.ls0 B.ps0 fds =
         B.hstruct.no_indices.elim := fun _ => funext fun i => B.hstruct.no_indices.elim i
-  have ht : E[(.nil : Ctx ζ 0 0 0)] ⊢
+  have ht : E[Γ] ⊢
       .ind B.η_ba B.s_ba B.ls0 B.ps0 (((E.get B.η_ba).block.ctors B.s_ba B.c_ba).targetIndex B.ls0 B.ps0 (fun _ => a₁)) ≡
       .ind B.η_ba B.s_ba B.ls0 B.ps0 (((E.get B.η_ba).block.ctors B.s_ba B.c_ba).targetIndex B.ls0 B.ps0 (fun _ => a₂)) :
       .sort (E.get B.η_ba).block.level{B.ls0} := by
@@ -326,7 +414,20 @@ theorem baMkApp_congr (hE : EnvWF E) {a₁ a₂ : Expr ζ 0 0}
     (recFieldLevels := (B.hstruct.no_recursive B.s_ba B.c_ba).elim)
     hps hf (B.hstruct.no_recursive B.s_ba B.c_ba).elim hft
     (B.hstruct.no_recursive B.s_ba B.c_ba).elim ht
-  simpa [baMkApp, baTy, hti] using hc
+  have htEq : B.BA (n := n) = .ind B.η_ba B.s_ba B.ls0 B.ps0 B.hstruct.no_indices.elim := by
+    change B.baTy.wkClosed = _
+    rw [← Expr.subst_closed B.baTy (Fin.elim0 : Subst ζ 0 0 n)]
+    simp only [baTy, Expr.subst_ind]
+    congr 1
+    · funext p; exact Fin.elim0 (p.cast B.hparams)
+    · funext i; exact B.hstruct.no_indices.elim i
+  rw [htEq]
+  simpa only [baMkAppN, hti] using hc
+
+theorem baMkApp_congr (hE : EnvWF E) {a₁ a₂ : Expr ζ 0 0}
+    (ha : E[(.nil : Ctx ζ 0 0 0)] ⊢ a₁ ≡ a₂ : B.arrU8) :
+    E[(.nil : Ctx ζ 0 0 0)] ⊢ B.baMkApp a₁ ≡ B.baMkApp a₂ : B.baTy :=
+  B.baMkAppN_congr hE ha
 
 theorem baMkApp_typed (hE : EnvWF E) {a : Expr ζ 0 0}
     (ha : E[(.nil : Ctx ζ 0 0 0)] ⊢ a : B.arrU8) :

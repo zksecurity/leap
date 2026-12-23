@@ -5,31 +5,11 @@ public import Metalean.Typing.Inversion
 public import Metalean.Metatheory.Injectivity
 
 /-!
-# Valid-Unicode `String` literals and UTF-8 projection soundness (Lean 4.38)
+# UTF-8 encoding of string literals
 
-Formalizes the semantic core for Lean 4.38 valid-Unicode `String` literals:
-- `String438PkgSem`: environment-indexed typed ingredients for Lean 4.38 `String` carrying
-  `ByteArrayPkgSem`, exact `Sort 1` sorts, installed 2-field `String` / `String.ofByteArray`
-  coordinates (field 0 `ByteArray : Sort 1`, dependent field 1 `pField : Sort 0`), and stored
-  `Inductive.IsStructure`. Name readings and role/decor bridges are established separately at the
-  refinement layer.
-- `String438SchS` / `String438Sch` / `String438SchC`: explicit individual typing and conversion
-  schemas for `Bool.Reflects`, `Decidable.intro`, `Nat.decLe`, `String.0 (String.ofList l)`,
-  `List.flatMap`, `List.append`, `Nat.{add,div,mod}` congruence, `String.utf8EncodeChar`,
-  `ite` on `List.{0} UInt8`, `dite` on `Char`, `Or`/`And`/`instDecidableOr`/`instDecidableAnd`,
-  the opened `Char.ofNat` `else` branch, the `Char.ofNatAux` `then` lambda, and `Char.ofNat`
-  reduction, requiring no subterm inversion of arbitrary helper definitions.
-- `char_ofNat_valid_defeq`: for every Unicode scalar `c : Char`, reduces `Char.ofNat` to
-  `Char.ofNatAux c.toNat h_c` (deriving beta via `Defeq.lam_inv`, `TypeEq.forallE_inj`, and
-  `Defeq.beta`).
-- `utf8EncodeChar_defeq`: for every `c : Char`, reduces `String.utf8EncodeChar` to
-  `litU8List (utf8Bytes c)`.
-- `litL_wkClosed_subst`, `litS_wkClosed_subst`, `litS_typed`, `string438_proj0_genericProjOK`,
-  `string438_proj1_genericProjOK`, `string438_proj0_telescopeProjOK`,
-  `string438_proj1_telescopeProjOK`, `string438_proj0_defeq`, `string438_proj1_proofIrrel`,
-  `strMkApp_congr`, `string438_eta_defeq`, and `string438_eta_ctor_defeq`:
-  `String.0 (litS s) ≡ litB s.toUTF8.data.toList : ByteArray`, stuck `String.1` proof irrelevance
-  at `pField[litB s.toUTF8.data.toList / #0]`, and structure eta.
+`Utf8Sem` supplies typed heads for characters, bytes and lists. The closed
+schemas and arithmetic equations reduce the encoding of a list of characters
+to the corresponding list of UTF-8 bytes in `Utf8Sem.flatMap_litL_defeq`.
 -/
 
 @[expose] public section
@@ -38,9 +18,39 @@ namespace Model.Native
 
 open Metalean Metalean.Checker.Value Leap.EndStatement
 
-/-- Semantic 4.38 `String` package over a well-formed environment `E`. -/
-structure String438PkgSem {ζ : Sigs} (E : Env ζ) where
-  B : ByteArrayPkgSem E
+private theorem str_app_arrow {ζ : Sigs} {E : Env ζ} {A C f a : Expr ζ 0 0} {lA lC : Level 0}
+    (hA : E[(.nil : Ctx ζ 0 0 0)] ⊢ A : .sort lA)
+    (hC : E[(.nil : Ctx ζ 0 0 0)] ⊢ C : .sort lC)
+    (hf : E[(.nil : Ctx ζ 0 0 0)] ⊢ f : arrow A C)
+    (ha : E[(.nil : Ctx ζ 0 0 0)] ⊢ a : A) :
+    E[(.nil : Ctx ζ 0 0 0)] ⊢ .app f a : C := by
+  have hCw : E[(.nil : Ctx ζ 0 0 0).snoc A] ⊢ C.wk : .sort lC := hC.wk A
+  have happ := Defeq.appDF hA hCw hf ha (hCw.inst_congr ha)
+  simpa [Expr.inst_wk] using happ
+
+private theorem str_lam_app_beta {ζ : Sigs} {E : Env ζ} {A C a : Expr ζ 0 0} {body : Expr ζ 0 1}
+    {lA lC : Level 0}
+    (hE : EnvWF E)
+    (hA : E[(.nil : Ctx ζ 0 0 0)] ⊢ A : .sort lA)
+    (hC : E[(.nil : Ctx ζ 0 0 0)] ⊢ C : .sort lC)
+    (hlam : E[(.nil : Ctx ζ 0 0 0)] ⊢ .lam A body : arrow A C)
+    (ha : E[(.nil : Ctx ζ 0 0 0)] ⊢ a : A) :
+    E[(.nil : Ctx ζ 0 0 0)] ⊢ .app (.lam A body) a ≡ body.inst a : C := by
+  obtain ⟨t', hbody, hty⟩ := Defeq.lam_inv hlam .nil
+  have ⟨_, hcod⟩ := TypeEq.forallE_inj hE .nil hty
+  have hbody' : E[(.nil : Ctx ζ 0 0 0).snoc A] ⊢ body : C.wk := hcod.symm.conv hbody
+  have hCw : E[(.nil : Ctx ζ 0 0 0).snoc A] ⊢ C.wk : .sort lC := hC.wk A
+  have hinstC : E[(.nil : Ctx ζ 0 0 0)] ⊢ C.wk.inst a : .sort lC := by
+    simpa [Expr.inst_wk] using hC
+  have hinstB : E[(.nil : Ctx ζ 0 0 0)] ⊢ body.inst a : C.wk.inst a := hbody'.inst_congr ha
+  simpa [Expr.inst_wk] using Defeq.beta hA hCw hbody' ha hinstC hinstB
+
+/-! ### Head-and-typing UTF-8 encoding package (`Utf8Sem`) -/
+
+/-- Environment-indexed typed ingredients for RFC 3629 UTF-8 encoding of `List.{0} Char`
+into `List.{0} UInt8`, without installed `String` or `ByteArray` structure fields. -/
+structure Utf8Sem {ζ : Sigs} (E : Env ζ) where
+  B : Utf8BytesSem E
   Bl : Bools E
   L : LogicHeads E
   charTy : Expr ζ 0 0
@@ -49,7 +59,6 @@ structure String438PkgSem {ζ : Sigs} (E : Env ζ) where
   listChar : Expr ζ 0 0
   nilChar : Expr ζ 0 0
   consChar : Expr ζ 0 0
-  stringOfList : Expr ζ 0 0
   utf8EncodeChar : Expr ζ 0 0
   flatMapCharU8 : Expr ζ 0 0
   appendU8 : Expr ζ 0 0
@@ -74,81 +83,14 @@ structure String438PkgSem {ζ : Sigs} (E : Env ζ) where
   listCharTyped : E[(.nil : Ctx ζ 0 0 0)] ⊢ listChar : .sort (.succ .zero)
   nilCharTyped : E[(.nil : Ctx ζ 0 0 0)] ⊢ nilChar : listChar
   consCharTyped : E[(.nil : Ctx ζ 0 0 0)] ⊢ consChar : arrow charTy (arrow listChar listChar)
-  ι_str : IndSig
-  η_str : Head ζ (.inductive ι_str)
-  s_str : Fin ι_str.nsorts
-  c_str : Fin (ι_str.nctors s_str)
-  hlevels : ι_str.nlevels = 0
-  hparams : ι_str.nparams = 0
-  hnfields : (ι_str.ctors s_str c_str).nfields = 2
-  hstruct : (E.get η_str).block.IsStructure s_str c_str
-  hlevel_str : (E.get η_str).block.level = .succ .zero
-  hfield0_level :
-    (((E.get η_str).block.ctors s_str c_str).ordinary ⟨0, by omega⟩).level = .succ .zero
-  hfield0_type :
-    Expr.subst (fun (i : Var (ι_str.nparams + 0)) => Fin.elim0 (i.cast (by omega : ι_str.nparams + 0 = 0)))
-      ((((E.get η_str).block.ctors s_str c_str).ordinary ⟨0, by omega⟩).type.instL
-        (fun (i : Fin ι_str.nlevels) => Fin.elim0 (i.cast hlevels))) = B.baTy
-  hfield1_level :
-    (((E.get η_str).block.ctors s_str c_str).ordinary ⟨1, by omega⟩).level = .zero
-  pField : Expr ζ 0 1
-  hfield1_type :
-    Expr.subst (fun (i : Var (ι_str.nparams + 1)) => .var (i.cast (by omega : ι_str.nparams + 1 = 1)))
-      ((((E.get η_str).block.ctors s_str c_str).ordinary ⟨1, by omega⟩).type.instL
-        (fun (i : Fin ι_str.nlevels) => Fin.elim0 (i.cast hlevels))) = pField
-  hpFieldTyped : E[tele1 B.baTy] ⊢ pField : .sort .zero
-  stringOfListTyped :
-    E[(.nil : Ctx ζ 0 0 0)] ⊢ stringOfList :
-      arrow listChar (.ind η_str s_str (fun i => Fin.elim0 (i.cast hlevels))
-        (fun i => Fin.elim0 (i.cast hparams)) hstruct.no_indices.elim)
 
-namespace String438PkgSem
+namespace Utf8Sem
 
-variable {ζ : Sigs} {E : Env ζ} (S : String438PkgSem E)
-
-/-- Empty level substitution `Fin ι_str.nlevels → Level ℓ`. -/
-def ls0 {ℓ : Nat} : Fin S.ι_str.nlevels → Level ℓ :=
-  fun i => Fin.elim0 (i.cast S.hlevels)
-
-/-- Empty parameter substitution `Fin ι_str.nparams → Expr ζ ℓ n`. -/
-def ps0 {ℓ n : Nat} : Fin S.ι_str.nparams → Expr ζ ℓ n :=
-  fun i => Fin.elim0 (i.cast S.hparams)
-
-/-- Field indices `0` (`toByteArray`) and `1` (`isValidUTF8`) of `String.ofByteArray`. -/
-def f0 : Fin (S.ι_str.ctors S.s_str S.c_str).nfields := ⟨0, by rw [S.hnfields]; omega⟩
-def f1 : Fin (S.ι_str.ctors S.s_str S.c_str).nfields := ⟨1, by rw [S.hnfields]; omega⟩
-
-/-- Closed `String` inductive type at `ℓ = 0, n = 0`. -/
-def strTy : Expr ζ 0 0 :=
-  .ind S.η_str S.s_str S.ls0 S.ps0 S.hstruct.no_indices.elim
-
-/-- Saturated `String.ofByteArray b h` constructor application. -/
-def strMkApp (b h : Expr ζ 0 0) : Expr ζ 0 0 :=
-  .ctor S.η_str S.s_str S.c_str S.ls0 S.ps0
-    (fun f => if f.val = 0 then b else h) S.hstruct.recursive
-
-/-- Canonical projection 0 on a `String` term `maj` at depth `n`. -/
-def proj0N {n : Nat} (maj : Expr ζ 0 n) : Expr ζ 0 n :=
-  canonicalProjTerm E S.η_str S.B.ηU S.s_str S.c_str S.hstruct.no_indices S.ls0 (.succ .zero)
-    S.ps0 (.inl S.f0) maj
-
-/-- Closed canonical projection 0 on a `String` term `maj`. -/
-abbrev proj0 (maj : Expr ζ 0 0) : Expr ζ 0 0 := S.proj0N maj
-
-/-- Closed canonical projection 1 on a `String` term `maj`. -/
-def proj1 (maj : Expr ζ 0 0) : Expr ζ 0 0 :=
-  canonicalProjTerm E S.η_str S.B.ηU S.s_str S.c_str S.hstruct.no_indices S.ls0 .zero
-    S.ps0 (.inl S.f1) maj
-
-@[simp] theorem proj0N_subst {k m : Nat} (maj : Expr ζ 0 k) (σ : Subst ζ 0 k m) :
-    (S.proj0N maj).subst σ = S.proj0N (maj.subst σ) := by
-  simp only [proj0N, canonicalProjTerm_subst]
-  congr 1; funext p; exact Fin.elim0 (p.cast S.hparams)
+variable {ζ : Sigs} {E : Env ζ} (S : Utf8Sem E)
 
 /-- Depth-polymorphic abbreviations for schema builders. -/
 abbrev Ch {n : Nat} : Expr ζ 0 n := w S.charTy
 abbrev ChL {n : Nat} : Expr ζ 0 n := w S.listChar
-abbrev Str {n : Nat} : Expr ζ 0 n := w S.strTy
 
 def leApp {n : Nat} (a b : Expr ζ 0 n) : Expr ζ 0 n := ap₂ (w S.natLe) a b
 def decLeApp {n : Nat} (a b : Expr ζ 0 n) : Expr ζ 0 n := ap₂ (w S.natDecLe) a b
@@ -245,15 +187,11 @@ def litL : List Char → Expr ζ 0 0
   | [] => S.nilChar
   | c :: cs => ap₂ S.consChar (.app S.charOfNat (S.B.P.lit c.toNat)) (litL cs)
 
-/-- Uniform Metalean string literal expansion `String.ofList (litL s.toList)`. -/
-def litS (s : String) : Expr ζ 0 0 :=
-  .app S.stringOfList (S.litL s.toList)
+/-! ### Explicit individual typing and conversion schemas (`Utf8SchS`) -/
 
-/-! ### Explicit individual typing and conversion schemas (`String438SchS`) -/
-
-/-- Explicit closed typing and conversion schemas for Lean 4.38 valid-Unicode `String` literals,
+/-- Explicit closed typing and conversion schemas for RFC 3629 UTF-8 encoding of `List.{0} Char`,
 parameterized by `Sch : SchemaPred ζ`. Zero subterm inversion is assumed. -/
-structure String438SchS (Sch : SchemaPred ζ) : Prop where
+structure Utf8SchS (Sch : SchemaPred ζ) : Prop where
   -- `Bool.Reflects`, `Decidable.intro`, and `Nat.decLe`
   reflectsCongr : Sch (tele2 prop S.Bl.B) prop
     (S.L.reflApp (v 1) (v 0)) (S.L.reflApp (v 1) (v 0))
@@ -262,10 +200,7 @@ structure String438SchS (Sch : SchemaPred ζ) : Prop where
   introCongr : Sch (tele3 prop S.Bl.B (S.L.reflApp (v 1) (v 0))) (S.L.dec (v 0))
     (S.L.introApp (v 0) (v 1) (v 2)) (S.L.introApp (v 0) (v 1) (v 2))
   decLe : DecSchS Sch S.B.P S.L (fun a b => S.leApp a b) S.natDecLe S.bleOp
-  -- `String.0 (String.ofList l)`, `List.flatMap`, `List.append`
-  strProj0 : Sch (tele1 S.ChL) S.B.BA
-    (S.proj0N (.app (w S.stringOfList) (v 0)))
-    (S.B.baOfList (.app (w S.flatMapCharU8) (v 0)))
+  -- `List.flatMap` and `List.append`
   flatMapNil : Sch tele0 S.B.U8L
     (.app (w S.flatMapCharU8) (w S.nilChar)) (w S.B.nilU8)
   flatMapCons : Sch (tele2 S.Ch S.ChL) S.B.U8L
@@ -343,17 +278,19 @@ structure String438SchS (Sch : SchemaPred ζ) : Prop where
     (.lam (S.validProp (v 0)) (ap₂ (w S.charOfNatAux) (v 0) (v 1)))
     (.lam (S.validProp (v 0)) (ap₂ (w S.charOfNatAux) (v 0) (v 1)))
 
-abbrev String438Sch := S.String438SchS (Inst E)
-abbrev String438SchC := S.String438SchS (ClosedCheck E)
+abbrev Utf8Sch := S.Utf8SchS (Inst E)
+abbrev Utf8SchC := S.Utf8SchS (ClosedCheck E)
 
-theorem String438SchS.map {S₁ S₂ : SchemaPred ζ}
+section
+variable {S}
+
+theorem Utf8SchS.map {S₁ S₂ : SchemaPred ζ}
     (fn : ∀ {k Γ T l r}, S₁ (k := k) Γ T l r → S₂ Γ T l r)
-    (h : S.String438SchS S₁) : S.String438SchS S₂ where
+    (h : S.Utf8SchS S₁) : S.Utf8SchS S₂ where
   reflectsCongr := fn h.reflectsCongr
   reflectsLit val := fn (h.reflectsLit val)
   introCongr := fn h.introCongr
   decLe := h.decLe.map fn
-  strProj0 := fn h.strProj0
   flatMapNil := fn h.flatMapNil
   flatMapCons := fn h.flatMapCons
   appendTy := fn h.appendTy
@@ -382,45 +319,16 @@ theorem String438SchS.map {S₁ S₂ : SchemaPred ζ}
   charOfNatEq := fn h.charOfNatEq
   charOfNatThenTy := fn h.charOfNatThenTy
 
-theorem String438SchC.toInst (hE : EnvWF E) (h : S.String438SchC) : S.String438Sch :=
-  String438SchS.map S (inst_of_closed hE) h
+theorem Utf8SchC.toInst (hE : EnvWF E) (h : S.Utf8SchC) : S.Utf8Sch :=
+  h.map (inst_of_closed hE)
+
+end
 
 /-! ### Helper: `Nat.decLe` and `ite` reduction on closed numerals -/
-
-private theorem app_arrow {A C f a : Expr ζ 0 0} {lA lC : Level 0}
-    (hA : E[(.nil : Ctx ζ 0 0 0)] ⊢ A : .sort lA)
-    (hC : E[(.nil : Ctx ζ 0 0 0)] ⊢ C : .sort lC)
-    (hf : E[(.nil : Ctx ζ 0 0 0)] ⊢ f : arrow A C)
-    (ha : E[(.nil : Ctx ζ 0 0 0)] ⊢ a : A) :
-    E[(.nil : Ctx ζ 0 0 0)] ⊢ .app f a : C := by
-  have hCw : E[(.nil : Ctx ζ 0 0 0).snoc A] ⊢ C.wk : .sort lC := hC.wk A
-  have happ := Defeq.appDF hA hCw hf ha (hCw.inst_congr ha)
-  simpa [Expr.inst_wk] using happ
-
-private theorem lam_app_beta {A C a : Expr ζ 0 0} {body : Expr ζ 0 1} {lA lC : Level 0}
-    (hE : EnvWF E)
-    (hA : E[(.nil : Ctx ζ 0 0 0)] ⊢ A : .sort lA)
-    (hC : E[(.nil : Ctx ζ 0 0 0)] ⊢ C : .sort lC)
-    (hlam : E[(.nil : Ctx ζ 0 0 0)] ⊢ .lam A body : arrow A C)
-    (ha : E[(.nil : Ctx ζ 0 0 0)] ⊢ a : A) :
-    E[(.nil : Ctx ζ 0 0 0)] ⊢ .app (.lam A body) a ≡ body.inst a : C := by
-  obtain ⟨t', hbody, hty⟩ := Defeq.lam_inv hlam .nil
-  have ⟨_, hcod⟩ := TypeEq.forallE_inj hE .nil hty
-  have hbody' : E[(.nil : Ctx ζ 0 0 0).snoc A] ⊢ body : C.wk := hcod.symm.conv hbody
-  have hCw : E[(.nil : Ctx ζ 0 0 0).snoc A] ⊢ C.wk : .sort lC := hC.wk A
-  have hinstC : E[(.nil : Ctx ζ 0 0 0)] ⊢ C.wk.inst a : .sort lC := by
-    simpa [Expr.inst_wk] using hC
-  have hinstB : E[(.nil : Ctx ζ 0 0 0)] ⊢ body.inst a : C.wk.inst a := hbody'.inst_congr ha
-  simpa [Expr.inst_wk] using Defeq.beta hA hCw hbody' ha hinstC hinstB
 
 theorem litL_wkClosed_subst {ℓ n m : Nat} (cs : List Char) (σ : Subst ζ ℓ n m) :
     ((S.litL cs).instL Fin.elim0).wkClosed.subst σ =
       ((S.litL cs).instL Fin.elim0).wkClosed :=
-  Expr.wkClosed_subst _ σ
-
-theorem litS_wkClosed_subst {ℓ n m : Nat} (s : String) (σ : Subst ζ ℓ n m) :
-    ((S.litS s).instL Fin.elim0).wkClosed.subst σ =
-      ((S.litS s).instL Fin.elim0).wkClosed :=
   Expr.wkClosed_subst _ σ
 
 theorem litL_instL_id (cs : List Char) :
@@ -429,15 +337,9 @@ theorem litL_instL_id (cs : List Char) :
   rw [hid]
   exact Expr.instL_param (S.litL cs)
 
-theorem litS_instL_id (s : String) :
-    (S.litS s).instL (Fin.elim0 : Param 0 → Level 0) = S.litS s := by
-  have hid : (Fin.elim0 : Param 0 → Level 0) = Level.param := funext fun i => i.elim0
-  rw [hid]
-  exact Expr.instL_param (S.litS s)
-
 theorem charOfNat_typed (k : Nat) :
     E[(.nil : Ctx ζ 0 0 0)] ⊢ .app S.charOfNat (S.B.P.lit k) : S.charTy :=
-  app_arrow S.B.natTy S.charTyTyped S.charOfNatTyped (S.B.P.litTy k)
+  str_app_arrow S.B.natTy S.charTyTyped S.charOfNatTyped (S.B.P.litTy k)
 
 theorem litL_typed (cs : List Char) :
     E[(.nil : Ctx ζ 0 0 0)] ⊢ S.litL cs : S.listChar := by
@@ -447,31 +349,12 @@ theorem litL_typed (cs : List Char) :
     have hArr : E[(.nil : Ctx ζ 0 0 0)] ⊢ arrow S.listChar S.listChar :
         .sort (.imax (.succ .zero) (.succ .zero)) :=
       Defeq.forallEDF S.listCharTyped (S.listCharTyped.wk S.listChar) (S.listCharTyped.wk S.listChar)
-    have h1 := app_arrow S.charTyTyped hArr S.consCharTyped (S.charOfNat_typed c.toNat)
-    exact app_arrow S.listCharTyped S.listCharTyped h1 ih
-
-theorem strTy_typed :
-    E[(.nil : Ctx ζ 0 0 0)] ⊢ S.strTy : .sort (.succ .zero) := by
-  have hps : ∀ p, E[(.nil : Ctx ζ 0 0 0)] ⊢ S.ps0 p ≡ S.ps0 p :
-      (E.get S.η_str).block.paramType S.ls0 S.ps0 p := fun p => Fin.elim0 (p.cast S.hparams)
-  have h := Defeq.indDF (η := S.η_str) (s := S.s_str) (ls := S.ls0)
-    (is₁ := S.hstruct.no_indices.elim) (is₂ := S.hstruct.no_indices.elim) hps
-    (fun i => S.hstruct.no_indices.elim i)
-  have hlv : (E.get S.η_str).block.level{S.ls0 (ℓ := 0)} = .succ .zero := by
-    rw [S.hlevel_str]; rfl
-  simpa [strTy, hlv] using h
-
-theorem litS_typed (s : String) :
-    E[(.nil : Ctx ζ 0 0 0)] ⊢ S.litS s : S.strTy :=
-  app_arrow S.listCharTyped S.strTy_typed S.stringOfListTyped (S.litL_typed s.toList)
-
-theorem litS_typed_ctx {ℓ n : Nat} (Γ : Ctx ζ ℓ 0 n) (s : String) :
-    E[Γ] ⊢ ((S.litS s).instL Fin.elim0).wkClosed : (S.strTy.instL Fin.elim0).wkClosed :=
-  ((S.litS_typed s).instLevel Fin.elim0).wkClosed (Γ := Γ)
+    have h1 := str_app_arrow S.charTyTyped hArr S.consCharTyped (S.charOfNat_typed c.toNat)
+    exact str_app_arrow S.listCharTyped S.listCharTyped h1 ih
 
 /-- `Nat.decLe a b` reduces to `Decidable.intro (Nat.le a b) (Bool.lit (decide (a ≤ b))) r`
 with typed witness `r : Bool.Reflects (Bool.lit (decide (a ≤ b))) (Nat.le a b)`. -/
-theorem decLe_intro_eq (h : S.String438Sch)
+theorem decLe_intro_eq (h : S.Utf8Sch)
     (hBle : BoolEq S.B.P S.Bl S.bleOp (fun a b => decide (a ≤ b)))
     (a b : Nat) :
     ∃ r : Expr ζ 0 0,
@@ -502,7 +385,7 @@ theorem decLe_intro_eq (h : S.String438Sch)
   exact ⟨r, hr', hd.trans hswap⟩
 
 /-- `ite` at `List.{0} UInt8` reduces on `Nat.decLe (lit a) (lit b)`. -/
-theorem iteU8L_decLe_reduces (h : S.String438Sch)
+theorem iteU8L_decLe_reduces (h : S.Utf8Sch)
     (hBle : BoolEq S.B.P S.Bl S.bleOp (fun a b => decide (a ≤ b)))
     (a b : Nat) {t e : Expr ζ 0 0}
     (ht : E[(.nil : Ctx ζ 0 0 0)] ⊢ t : S.B.listU8)
@@ -527,7 +410,7 @@ theorem iteU8L_decLe_reduces (h : S.String438Sch)
 
 /-! ### Scalar validity and `Char.ofNat` reduction -/
 
-theorem char_ofNat_valid_defeq (hE : EnvWF E) (h : S.String438Sch)
+theorem char_ofNat_valid_defeq (hE : EnvWF E) (h : S.Utf8Sch)
     (hBle : BoolEq S.B.P S.Bl S.bleOp (fun a b => decide (a ≤ b)))
     (c : Char) :
     ∃ h_c : Expr ζ 0 0,
@@ -573,7 +456,7 @@ theorem char_ofNat_valid_defeq (hE : EnvWF E) (h : S.String438Sch)
       (E[(.nil : Ctx ζ 0 0 0)] ⊢ r : vp) →
       E[(.nil : Ctx ζ 0 0 0)] ⊢ .app tFn r ≡ ap₂ S.charOfNatAux n r : S.charTy := by
     intro r hr
-    have hb := lam_app_beta hE hvp S.charTyTyped htFn hr
+    have hb := str_lam_app_beta hE hvp S.charTyTyped htFn hr
     have hinst : (ap₂ (w S.charOfNatAux) n.wk (v 0)).inst r = ap₂ S.charOfNatAux n r := by
       simp only [Expr.inst, ap₂, Expr.subst_app, Expr.wkClosed_subst, Expr.subst_var]
       congr 1; congr 1
@@ -678,7 +561,7 @@ theorem char_ofNat_valid_defeq (hE : EnvWF E) (h : S.String438Sch)
 
 /-! ### Single-scalar UTF-8 encoding across all 4 RFC 3629 intervals -/
 
-private theorem arith_mod_add_eq (h : S.String438Sch)
+private theorem arith_mod_add_eq (h : S.Utf8Sch)
     (hAdd : NatEq S.B.P S.addOp Nat.add)
     (hMod : NatEq S.B.P S.modOp Nat.mod)
     (v m a : Nat) :
@@ -693,7 +576,7 @@ private theorem arith_mod_add_eq (h : S.String438Sch)
     simpa using inst2 h.addCongr hm (S.B.P.litTy a)
   exact ha1.trans (hAdd (v % m) a)
 
-private theorem arith_div_mod_add_eq (h : S.String438Sch)
+private theorem arith_div_mod_add_eq (h : S.Utf8Sch)
     (hAdd : NatEq S.B.P S.addOp Nat.add)
     (hDiv : NatEq S.B.P S.divOp Nat.div)
     (hMod : NatEq S.B.P S.modOp Nat.mod)
@@ -724,7 +607,7 @@ private theorem u8ListExpr_typed {xs : List (Expr ζ 0 0)}
   | nil => exact S.B.nilU8Ty
   | cons a tl ih =>
     have ha : E[(.nil : Ctx ζ 0 0 0)] ⊢ .app S.B.u8OfNat a : S.B.u8 :=
-      app_arrow S.B.natTy S.B.u8Ty S.B.u8OfNatTy (hxs a (by simp))
+      str_app_arrow S.B.natTy S.B.u8Ty S.B.u8OfNatTy (hxs a (by simp))
     have htl := ih (fun x hx => hxs x (by simp [hx]))
     exact S.B.consU8_typed ha htl
 
@@ -751,7 +634,7 @@ private theorem uint8_ofNat_toNat_of_lt {k : Nat} (hk : k < 256) :
     (UInt8.ofNat k).toNat = k := by
   simp [UInt8.toNat, UInt8.ofNat, Nat.mod_eq_of_lt hk]
 
-theorem utf8IteRhs_defeq (h : S.String438Sch)
+theorem utf8IteRhs_defeq (h : S.Utf8Sch)
     (hBle : BoolEq S.B.P S.Bl S.bleOp (fun a b => decide (a ≤ b)))
     (hAdd : NatEq S.B.P S.addOp Nat.add)
     (hDiv : NatEq S.B.P S.divOp Nat.div)
@@ -889,7 +772,7 @@ theorem utf8IteRhs_defeq (h : S.String438Sch)
           hite1_red.trans (hite2_red.trans (hite3_red.trans hval))
 
 /-- Single-scalar reduction: `String.utf8EncodeChar (Char.ofNat (litN c.toNat)) ≡ litU8List (utf8Bytes c)`. -/
-theorem utf8EncodeChar_defeq (hE : EnvWF E) (h : S.String438Sch)
+theorem utf8EncodeChar_defeq (hE : EnvWF E) (h : S.Utf8Sch)
     (hBle : BoolEq S.B.P S.Bl S.bleOp (fun a b => decide (a ≤ b)))
     (hAdd : NatEq S.B.P S.addOp Nat.add)
     (hDiv : NatEq S.B.P S.divOp Nat.div)
@@ -911,24 +794,24 @@ theorem utf8EncodeChar_defeq (hE : EnvWF E) (h : S.String438Sch)
 
 /-! ### List append and flatMap inductions -/
 
-theorem append_litU8List_defeq (h : S.String438Sch) :
+theorem append_litU8List_defeq (h : S.Utf8Sch) :
     ∀ xs ys : List UInt8,
       E[(.nil : Ctx ζ 0 0 0)] ⊢
         ap₂ S.appendU8 (S.B.litU8List xs) (S.B.litU8List ys) ≡
         S.B.litU8List (xs ++ ys) : S.B.listU8
   | [], ys => by
-    simpa [ByteArrayPkgSem.litU8List] using inst1 h.appendNil (S.B.litU8List_typed ys)
+    simpa [Utf8BytesSem.litU8List] using inst1 h.appendNil (S.B.litU8List_typed ys)
   | x :: tl, ys => by
     have hstep : E[(.nil : Ctx ζ 0 0 0)] ⊢
         ap₂ S.appendU8 (S.B.litU8List (x :: tl)) (S.B.litU8List ys) ≡
         ap₂ S.B.consU8 (.app S.B.u8OfNat (S.B.P.lit x.toNat))
           (ap₂ S.appendU8 (S.B.litU8List tl) (S.B.litU8List ys)) : S.B.listU8 := by
-      simpa [ByteArrayPkgSem.litU8List] using
+      simpa [Utf8BytesSem.litU8List] using
         inst3 h.appendCons (S.B.u8OfNat_typed x.toNat) (S.B.litU8List_typed tl) (S.B.litU8List_typed ys)
     have ih := append_litU8List_defeq h tl ys
     exact hstep.trans (S.B.consU8_congr (S.B.u8OfNat_typed x.toNat) ih)
 
-theorem flatMap_litL_defeq (hE : EnvWF E) (h : S.String438Sch)
+theorem flatMap_litL_defeq (hE : EnvWF E) (h : S.Utf8Sch)
     (hBle : BoolEq S.B.P S.Bl S.bleOp (fun a b => decide (a ≤ b)))
     (hAdd : NatEq S.B.P S.addOp Nat.add)
     (hDiv : NatEq S.B.P S.divOp Nat.div)
@@ -938,7 +821,7 @@ theorem flatMap_litL_defeq (hE : EnvWF E) (h : S.String438Sch)
         .app S.flatMapCharU8 (S.litL cs) ≡
         S.B.litU8List (cs.flatMap utf8Bytes) : S.B.listU8
   | [] => by
-    simpa [litL, ByteArrayPkgSem.litU8List] using inst0 h.flatMapNil
+    simpa [litL, Utf8BytesSem.litU8List] using inst0 h.flatMapNil
   | c :: tl => by
     have hstep : E[(.nil : Ctx ζ 0 0 0)] ⊢
         .app S.flatMapCharU8 (S.litL (c :: tl)) ≡
@@ -956,353 +839,6 @@ theorem flatMap_litL_defeq (hE : EnvWF E) (h : S.String438Sch)
     have happ := S.append_litU8List_defeq h (utf8Bytes c) (tl.flatMap utf8Bytes)
     exact hstep.trans (hcongr.trans happ)
 
-/-! ### `GenericProjOK`/`TelescopeProjOK`, `String.0`, `String.1`, and eta -/
-
-/-- `GenericProjOK` for `String.0` at sort level `1` (`Type 0`). -/
-theorem string438_proj0_genericProjOK (hE : EnvWF E) {ℓ : Nat} :
-    GenericProjOK E S.η_str S.B.ηU S.s_str S.c_str S.hstruct.no_indices (S.ls0 (ℓ := ℓ))
-      (.succ .zero) (.inl S.f0) := by
-  have h1 := GenericProjOK.of_allRecAllowed (hi := S.hstruct.no_indices) hE S.B.punitBlock
-    S.hstruct.ctor_unique (ls := S.ls0 (ℓ := ℓ)) S.f0
-    (fun j _ => S.hstruct.recAllowed_field S.ls0 j)
-  have hlv : (((E.get S.η_str).block.ctors S.s_str S.c_str).ordinary S.f0).level{S.ls0 (ℓ := ℓ)} =
-      .succ .zero := by
-    dsimp only [f0]; rw [S.hfield0_level]; rfl
-  rwa [hlv] at h1
-
-/-- `GenericProjOK` for `String.1` (dependent field `pField[proj0 x / #0]`) at sort level `0` (`Prop`). -/
-theorem string438_proj1_genericProjOK (hE : EnvWF E) {ℓ : Nat} :
-    GenericProjOK E S.η_str S.B.ηU S.s_str S.c_str S.hstruct.no_indices (S.ls0 (ℓ := ℓ))
-      .zero (.inl S.f1) := by
-  have h1 := GenericProjOK.of_allRecAllowed (hi := S.hstruct.no_indices) hE S.B.punitBlock
-    S.hstruct.ctor_unique (ls := S.ls0 (ℓ := ℓ)) S.f1
-    (fun j _ => S.hstruct.recAllowed_field S.ls0 j)
-  have hlv : (((E.get S.η_str).block.ctors S.s_str S.c_str).ordinary S.f1).level{S.ls0 (ℓ := ℓ)} =
-      .zero := by
-    dsimp only [f1]; rw [S.hfield1_level]; rfl
-  rwa [hlv] at h1
-
-/-- `TelescopeProjOK` for `String.0` at sort level `1` (`Type 0`). -/
-theorem string438_proj0_telescopeProjOK (hE : EnvWF E) {ℓ : Nat}
-    (perm : Perm (S.ι_str.allCtorArity (.inl S.s_str) S.c_str))
-    (srcFields : Ctx ζ S.ι_str.nlevels S.ι_str.nparams
-      (S.ι_str.nparams + S.ι_str.allCtorArity (.inl S.s_str) S.c_str))
-    (hidx0 : splitFields (perm.toMeta ⟨0, by
-      simp only [IndSig.allCtorArity, S.hnfields]; omega⟩) = .inl S.f0) :
-    TelescopeProjOK E S.η_str S.B.ηU S.s_str S.c_str S.hstruct.no_indices (S.ls0 (ℓ := ℓ))
-      (.succ .zero) perm srcFields ⟨0, by
-        simp only [IndSig.allCtorArity, S.hnfields]; omega⟩ := by
-  refine ⟨?_, fun f hfi => by simp at hfi⟩
-  rw [hidx0]
-  exact S.string438_proj0_genericProjOK hE
-
-/-- `TelescopeProjOK` for `String.1` at sort level `0` (`Prop`), given field order `0 → f0`, `1 → f1`. -/
-theorem string438_proj1_telescopeProjOK (hE : EnvWF E) {ℓ : Nat}
-    (perm : Perm (S.ι_str.allCtorArity (.inl S.s_str) S.c_str))
-    (srcFields : Ctx ζ S.ι_str.nlevels S.ι_str.nparams
-      (S.ι_str.nparams + S.ι_str.allCtorArity (.inl S.s_str) S.c_str))
-    (hidx0 : splitFields (perm.toMeta ⟨0, by
-      simp only [IndSig.allCtorArity, S.hnfields]; omega⟩) = .inl S.f0)
-    (hidx1 : splitFields (perm.toMeta ⟨1, by
-      simp only [IndSig.allCtorArity, S.hnfields]; omega⟩) = .inl S.f1) :
-    TelescopeProjOK E S.η_str S.B.ηU S.s_str S.c_str S.hstruct.no_indices (S.ls0 (ℓ := ℓ))
-      .zero perm srcFields ⟨1, by
-        simp only [IndSig.allCtorArity, S.hnfields]; omega⟩ := by
-  refine ⟨?_, fun f hfi hft _ => ?_⟩
-  · rw [hidx1]
-    exact S.string438_proj1_genericProjOK hE
-  · have hf0 : f = 0 := by simp at hfi; omega
-    subst hf0
-    refine ⟨.succ .zero, ?_⟩
-    rw [hidx0]
-    exact S.string438_proj0_genericProjOK hE (ℓ := ℓ)
-
-/-- Field-0 projection on `litS s`: `String.0 (litS s) ≡ litB s.toUTF8.data.toList : ByteArray`. -/
-theorem string438_proj0_defeq (hE : EnvWF E) (h : S.String438Sch)
-    (hBle : BoolEq S.B.P S.Bl S.bleOp (fun a b => decide (a ≤ b)))
-    (hAdd : NatEq S.B.P S.addOp Nat.add)
-    (hDiv : NatEq S.B.P S.divOp Nat.div)
-    (hMod : NatEq S.B.P S.modOp Nat.mod)
-    (s : String) :
-    E[(.nil : Ctx ζ 0 0 0)] ⊢ S.proj0 (S.litS s) ≡ S.B.litB s.toUTF8.data.toList : S.B.baTy := by
-  have h1 : E[(.nil : Ctx ζ 0 0 0)] ⊢
-      S.proj0 (S.litS s) ≡ S.B.baMkApp (.app S.B.arrMkU8 (.app S.flatMapCharU8 (S.litL s.toList))) :
-      S.B.baTy := by
-    simpa [litS, proj0, ByteArrayPkgSem.baOfList] using inst1 h.strProj0 (S.litL_typed s.toList)
-  have hfm := S.flatMap_litL_defeq hE h hBle hAdd hDiv hMod s.toList
-  have h2 := S.B.baMkApp_congr hE (S.B.arrMkU8_congr hfm)
-  rw [flatMap_utf8Bytes_eq_toUTF8] at h2
-  exact h1.trans h2
-
-private theorem string_motive0_inst (maj : Expr ζ 0 0) :
-    (canonicalProjMotive E S.η_str S.B.ηU S.s_str S.c_str S.hstruct.no_indices S.ls0 S.ps0
-      (.inl S.f0)).inst maj = S.B.baTy := by
-  dsimp only [canonicalProjMotive]
-  rw [canonicalOrdProjMotive]
-  simp only [Expr.inst, Expr.subst_subst]
-  rw [← S.hfield0_type]
-  congr 1
-  funext i; exact Fin.elim0 (i.cast (by simp [f0, S.hparams]))
-
-private theorem string_motive1_inst (maj : Expr ζ 0 0) :
-    (canonicalProjMotive E S.η_str S.B.ηU S.s_str S.c_str S.hstruct.no_indices S.ls0 S.ps0
-      (.inl S.f1)).inst maj = S.pField.inst (S.proj0 maj) := by
-  have hsub : ∀ e : Expr ζ 0 0,
-      (((E.get S.η_str).block.ctors S.s_str S.c_str).ordinary S.f1).type{S.ls0}.subst
-        (fun _ => e) = S.pField.inst e := by
-    intro e
-    have h2 := congrArg (·.subst (σ1 e)) S.hfield1_type
-    rw [Expr.subst_subst] at h2
-    have hcomp : Subst.comp
-        (fun (i : Var (S.ι_str.nparams + 1)) => .var (i.cast (by rw [S.hparams] : S.ι_str.nparams + 1 = 1)))
-        (σ1 e) = fun _ => e := by
-      funext i
-      simp only [Subst.comp, Expr.subst_var, σ1]
-      have hi : i.cast (by rw [S.hparams] : S.ι_str.nparams + 1 = 1) = Fin.last 0 :=
-        Subsingleton.elim _ _
-      rw [hi]; rfl
-    have hinst : S.pField.subst (σ1 e) = S.pField.inst e := rfl
-    dsimp only [f1, ls0]
-    rw [hcomp, hinst] at h2
-    exact h2
-  dsimp only [canonicalProjMotive]
-  rw [canonicalOrdProjMotive]
-  conv_lhs => simp only [Expr.inst, Expr.subst_subst]
-  by_cases hm : (((E.get S.η_str).block.ctors S.s_str S.c_str).ordinary S.f1).type.mentions
-      ⟨S.ι_str.nparams + 0, by dsimp [f1]; omega⟩ = true
-  · have hsub2 : Subst.comp
-      (Fin.append (fun p => (S.ps0 (ℓ := 0) (n := 0) p).wk) (fun j : Fin S.f1.val =>
-        if (((E.get S.η_str).block.ctors S.s_str S.c_str).ordinary S.f1).type.mentions
-            ⟨S.ι_str.nparams + j.val, by dsimp [f1]; omega⟩ = true then
-          derivedProjTerm E S.η_str S.B.ηU S.s_str S.c_str S.hstruct.no_indices S.ls0
-            (((E.get S.η_str).block.ctors S.s_str S.c_str).ordinary ⟨j.val, by dsimp [f1]; have := S.hnfields; omega⟩).level{S.ls0}
-            (fun p => (S.ps0 p).wk)
-            (canonicalOrdProjMotive E S.η_str S.B.ηU S.s_str S.c_str S.hstruct.no_indices S.ls0
-              (fun p => (S.ps0 p).wk) ⟨j.val, by dsimp [f1]; have := S.hnfields; omega⟩)
-            (.inl ⟨j.val, by dsimp [f1]; have := S.hnfields; omega⟩) (.var (Fin.last 0))
-        else .var (Fin.last 0)))
-      (Subst.extend Subst.id maj) = fun _ => S.proj0 maj := by
-      funext v
-      have hv : v = Fin.natAdd S.ι_str.nparams ⟨0, by dsimp [f1]; omega⟩ := by
-        apply Fin.ext; have := v.isLt; dsimp [f1] at this ⊢; have := S.hparams; omega
-      subst hv
-      simp only [Subst.comp, Fin.append_right, hm, ↓reduceIte, derivedProjTerm_subst,
-        canonicalOrdProjMotive_subst, Expr.subst_var, Subst.extend_last]
-      have hlv : (((E.get S.η_str).block.ctors S.s_str S.c_str).ordinary ⟨0, by rw [S.hnfields]; omega⟩).level{S.ls0 (ℓ := 0)} =
-          .succ .zero := by rw [S.hfield0_level]; rfl
-      have hps : (fun p => ((S.ps0 (ℓ := 0) (n := 0) p).wk).subst (Subst.extend Subst.id maj)) =
-          S.ps0 (ℓ := 0) (n := 0) := by
-        funext p; exact Fin.elim0 (p.cast S.hparams)
-      simp only [proj0, proj0N, canonicalProjTerm, canonicalProjMotive, hps, hlv]
-      rfl
-    rw [hsub2]
-    exact hsub (S.proj0 maj)
-  · rw [← hsub (S.proj0 maj)]
-    apply Expr.subst_eq_of_agrees_on_mentions
-    intro i hi
-    rw [Expr.mentions_instL] at hi
-    have hi0 : i = ⟨S.ι_str.nparams + 0, by dsimp [f1]; omega⟩ := by
-      apply Fin.ext; have := i.isLt; dsimp [f1] at this ⊢; have := S.hparams; omega
-    subst hi0; exact absurd hi hm
-
-/-- Field-1 proof irrelevance: `String.1 (litS s)` has type `pField[litB s.toUTF8.data.toList / #0]` and converts
-with any proof `hProof` of that proposition by proof irrelevance. -/
-theorem string438_proj1_proofIrrel (hE : EnvWF E) (h : S.String438Sch)
-    (hBle : BoolEq S.B.P S.Bl S.bleOp (fun a b => decide (a ≤ b)))
-    (hAdd : NatEq S.B.P S.addOp Nat.add)
-    (hDiv : NatEq S.B.P S.divOp Nat.div)
-    (hMod : NatEq S.B.P S.modOp Nat.mod)
-    (s : String) {hProof : Expr ζ 0 0}
-    (hhProof : E[(.nil : Ctx ζ 0 0 0)] ⊢ hProof : S.pField.inst (S.B.litB s.toUTF8.data.toList)) :
-    E[(.nil : Ctx ζ 0 0 0)] ⊢ S.proj1 (S.litS s) ≡ hProof :
-      S.pField.inst (S.B.litB s.toUTF8.data.toList) := by
-  have hgp1 := S.string438_proj1_genericProjOK hE (ℓ := 0)
-  have hps : ∀ p, E[(.nil : Ctx ζ 0 0 0)] ⊢ S.ps0 p :
-      (E.get S.η_str).block.paramType S.ls0 S.ps0 p := fun p => Fin.elim0 (p.cast S.hparams)
-  have hp1_ty := hgp1.hasType hE hps (S.litS_typed s)
-  rw [S.string_motive1_inst] at hp1_ty
-  have hp0_eq := S.string438_proj0_defeq hE h hBle hAdd hDiv hMod s
-  have hprop_eq : E[(.nil : Ctx ζ 0 0 0)] ⊢
-      S.pField.inst (S.proj0 (S.litS s)) ≡ S.pField.inst (S.B.litB s.toUTF8.data.toList) : .sort .zero :=
-    S.hpFieldTyped.inst_congr hp0_eq
-  have hp1_conv : E[(.nil : Ctx ζ 0 0 0)] ⊢
-      S.proj1 (S.litS s) : S.pField.inst (S.B.litB s.toUTF8.data.toList) :=
-    Defeq.defeqDF hprop_eq hp1_ty
-  exact Defeq.proofIrrel hprop_eq.symm.left hp1_conv hhProof
-
-/-- Constructor congruence for `String.ofByteArray b h` at `String`. -/
-theorem strMkApp_congr {b₁ b₂ h₁ h₂ : Expr ζ 0 0}
-    (hb : E[(.nil : Ctx ζ 0 0 0)] ⊢ b₁ ≡ b₂ : S.B.baTy)
-    (hh : E[(.nil : Ctx ζ 0 0 0)] ⊢ h₁ ≡ h₂ : S.pField.inst b₁) :
-    E[(.nil : Ctx ζ 0 0 0)] ⊢ S.strMkApp b₁ h₁ ≡ S.strMkApp b₂ h₂ : S.strTy := by
-  have hps : ∀ p, E[(.nil : Ctx ζ 0 0 0)] ⊢ S.ps0 p :
-      (E.get S.η_str).block.paramType S.ls0 S.ps0 p := fun p => Fin.elim0 (p.cast S.hparams)
-  let fds₁ : Fin (S.ι_str.ctors S.s_str S.c_str).nfields → Expr ζ 0 0 :=
-    fun f => if f.val = 0 then b₁ else h₁
-  let fds₂ : Fin (S.ι_str.ctors S.s_str S.c_str).nfields → Expr ζ 0 0 :=
-    fun f => if f.val = 0 then b₂ else h₂
-  have hsub0 : ∀ fds : Fin (S.ι_str.ctors S.s_str S.c_str).nfields → Expr ζ 0 0,
-      (((E.get S.η_str).block.ctors S.s_str S.c_str).ordinary S.f0).type{S.ls0}.subst
-        (Fin.append S.ps0 fun previous : Fin S.f0.val => fds (previous.castLE S.f0.isLt.le)) =
-      S.B.baTy := by
-    intro fds
-    have hsub : (Fin.append (S.ps0 (ℓ := 0) (n := 0)) fun previous : Fin S.f0.val =>
-        fds (previous.castLE S.f0.isLt.le)) =
-        fun (i : Var (S.ι_str.nparams + 0)) => Fin.elim0 (i.cast (by rw [S.hparams])) := by
-      funext i; exact Fin.elim0 (i.cast (by simp [f0, S.hparams]))
-    dsimp only [f0, ls0] at hsub ⊢
-    rw [hsub]
-    exact S.hfield0_type
-  have hsub1 : ∀ fds : Fin (S.ι_str.ctors S.s_str S.c_str).nfields → Expr ζ 0 0,
-      (((E.get S.η_str).block.ctors S.s_str S.c_str).ordinary S.f1).type{S.ls0}.subst
-        (Fin.append S.ps0 fun previous : Fin S.f1.val => fds (previous.castLE S.f1.isLt.le)) =
-      S.pField.inst (fds S.f0) := by
-    intro fds
-    have h2 := congrArg (·.subst (σ1 (fds S.f0))) S.hfield1_type
-    rw [Expr.subst_subst] at h2
-    have hcomp : Subst.comp
-        (fun (i : Var (S.ι_str.nparams + 1)) => .var (i.cast (by rw [S.hparams] : S.ι_str.nparams + 1 = 1)))
-        (σ1 (fds S.f0)) =
-        Fin.append S.ps0 (fun previous : Fin S.f1.val => fds (previous.castLE S.f1.isLt.le)) := by
-      funext i
-      have hi : i = Fin.natAdd S.ι_str.nparams ⟨0, Nat.zero_lt_one⟩ := by
-        apply Fin.ext; have := i.isLt; have := S.hparams; simp; omega
-      subst hi
-      simp only [Subst.comp, Expr.subst_var, σ1]
-      have hcast : (Fin.natAdd S.ι_str.nparams ⟨0, Nat.zero_lt_one⟩).cast
-          (by rw [S.hparams] : S.ι_str.nparams + 1 = 1) = Fin.last 0 := Subsingleton.elim _ _
-      rw [hcast]
-      change fds S.f0 = Fin.append S.ps0 (fun previous : Fin 1 => fds (previous.castLE S.f1.isLt.le))
-        (Fin.natAdd S.ι_str.nparams ⟨0, Nat.zero_lt_one⟩)
-      rw [Fin.append_right]
-      rfl
-    have hinst : S.pField.subst (σ1 (fds S.f0)) = S.pField.inst (fds S.f0) := rfl
-    dsimp only [f1, ls0]
-    rw [hcomp, hinst] at h2
-    exact h2
-  have hfs : ∀ f, E[(.nil : Ctx ζ 0 0 0)] ⊢ fds₁ f ≡ fds₂ f :
-      (((E.get S.η_str).block.ctors S.s_str S.c_str).ordinary f).type{S.ls0}.subst
-        (Fin.append S.ps0 fun previous : Fin f.val => fds₁ (previous.castLE f.isLt.le)) := by
-    intro f
-    have hcases : f = S.f0 ∨ f = S.f1 := by
-      by_cases h0 : f.val = 0
-      · exact .inl (Fin.ext h0)
-      · exact .inr (Fin.ext (by have := f.isLt; have := S.hnfields; dsimp [f1]; omega))
-    rcases hcases with rfl | rfl
-    · rw [hsub0]; exact hb
-    · rw [hsub1]; exact hh
-  have hft : ∀ f, E[(.nil : Ctx ζ 0 0 0)] ⊢
-      ((E.get S.η_str).block.ctors S.s_str S.c_str).ordinaryFieldExpr S.ls0 S.ps0 fds₁ f ≡
-      ((E.get S.η_str).block.ctors S.s_str S.c_str).ordinaryFieldExpr S.ls0 S.ps0 fds₂ f :
-      .sort ((((E.get S.η_str).block.ctors S.s_str S.c_str).ordinary f).level{S.ls0}) := by
-    intro f
-    have hcases : f = S.f0 ∨ f = S.f1 := by
-      by_cases h0 : f.val = 0
-      · exact .inl (Fin.ext h0)
-      · exact .inr (Fin.ext (by have := f.isLt; have := S.hnfields; dsimp [f1]; omega))
-    rcases hcases with rfl | rfl
-    · have hlv : (((E.get S.η_str).block.ctors S.s_str S.c_str).ordinary S.f0).level{S.ls0 (ℓ := 0)} =
-          .succ .zero := by dsimp only [f0]; rw [S.hfield0_level]; rfl
-      rw [hlv]; simp only [Ctor.ordinaryFieldExpr]; rw [hsub0, hsub0]
-      have hpsB : ∀ p, E[(.nil : Ctx ζ 0 0 0)] ⊢ S.B.ps0 p ≡ S.B.ps0 p :
-          (E.get S.B.η_ba).block.paramType S.B.ls0 S.B.ps0 p := fun p => Fin.elim0 (p.cast S.B.hparams)
-      have h := Defeq.indDF (η := S.B.η_ba) (s := S.B.s_ba) (ls := S.B.ls0)
-        (is₁ := S.B.hstruct.no_indices.elim) (is₂ := S.B.hstruct.no_indices.elim) hpsB
-        (fun i => S.B.hstruct.no_indices.elim i)
-      have hl : (E.get S.B.η_ba).block.level{S.B.ls0 (ℓ := 0)} = .succ .zero := by
-        rw [S.B.hlevel_ba]; rfl
-      simpa [ByteArrayPkgSem.baTy, hl] using h
-    · have hlv : (((E.get S.η_str).block.ctors S.s_str S.c_str).ordinary S.f1).level{S.ls0 (ℓ := 0)} =
-          .zero := by dsimp only [f1]; rw [S.hfield1_level]; rfl
-      rw [hlv]; simp only [Ctor.ordinaryFieldExpr]; rw [hsub1, hsub1]
-      exact S.hpFieldTyped.inst_congr hb
-  have hti : ∀ fds : Fin (S.ι_str.ctors S.s_str S.c_str).nfields → Expr ζ 0 0,
-      ((E.get S.η_str).block.ctors S.s_str S.c_str).targetIndex S.ls0 S.ps0 fds =
-        S.hstruct.no_indices.elim := fun _ => funext fun i => S.hstruct.no_indices.elim i
-  have ht : E[(.nil : Ctx ζ 0 0 0)] ⊢
-      .ind S.η_str S.s_str S.ls0 S.ps0 (((E.get S.η_str).block.ctors S.s_str S.c_str).targetIndex S.ls0 S.ps0 fds₁) ≡
-      .ind S.η_str S.s_str S.ls0 S.ps0 (((E.get S.η_str).block.ctors S.s_str S.c_str).targetIndex S.ls0 S.ps0 fds₂) :
-      .sort (E.get S.η_str).block.level{S.ls0} := by
-    rw [hti, hti]
-    exact Defeq.indDF hps (fun i => S.hstruct.no_indices.elim i)
-  have hcongr := Defeq.ctorDF
-    (recFds₁ := S.hstruct.recursive) (recFds₂ := S.hstruct.recursive)
-    (recFieldLevels := (S.hstruct.no_recursive S.s_str S.c_str).elim)
-    hps hfs (S.hstruct.no_recursive S.s_str S.c_str).elim hft
-    (S.hstruct.no_recursive S.s_str S.c_str).elim ht
-  simpa [strMkApp, strTy, hti, fds₁, fds₂] using hcongr
-
-/-- Structure eta: `litS s ≡ String.ofByteArray (litB s.toUTF8.data.toList) (String.1 (litS s)) : String`. -/
-theorem string438_eta_defeq (hE : EnvWF E) (h : S.String438Sch)
-    (hBle : BoolEq S.B.P S.Bl S.bleOp (fun a b => decide (a ≤ b)))
-    (hAdd : NatEq S.B.P S.addOp Nat.add)
-    (hDiv : NatEq S.B.P S.divOp Nat.div)
-    (hMod : NatEq S.B.P S.modOp Nat.mod)
-    (s : String) :
-    E[(.nil : Ctx ζ 0 0 0)] ⊢ S.litS s ≡
-      S.strMkApp (S.B.litB s.toUTF8.data.toList) (S.proj1 (S.litS s)) : S.strTy := by
-  have hB := hE.inductiveWF S.η_str
-  have hps : ∀ p, E[(.nil : Ctx ζ 0 0 0)] ⊢ S.ps0 p :
-      (E.get S.η_str).block.paramType S.ls0 S.ps0 p := fun p => Fin.elim0 (p.cast S.hparams)
-  have hmaj := S.litS_typed s
-  have hreb : E[(.nil : Ctx ζ 0 0 0)] ⊢ S.hstruct.rebuildTerm S.η_str S.ls0 S.ps0 (S.litS s) : S.strTy :=
-    S.hstruct.rebuildTerm_hasType hB S.hstruct.no_indices.elim .nil hps hmaj
-  have heta : E[(.nil : Ctx ζ 0 0 0)] ⊢
-      S.litS s ≡ S.hstruct.rebuildTerm S.η_str S.ls0 S.ps0 (S.litS s) : S.strTy :=
-    (Defeq.etaStruct S.hstruct hps hmaj hreb).symm
-  have hgp0 := S.string438_proj0_genericProjOK hE (ℓ := 0)
-  have hgp1 := S.string438_proj1_genericProjOK hE (ℓ := 0)
-  have hbr0 := hgp0.defeq_structProj S.hstruct S.f0 hE .nil hps hmaj
-  rw [S.string_motive0_inst] at hbr0
-  have hbr1 := hgp1.defeq_structProj S.hstruct S.f1 hE .nil hps hmaj
-  rw [S.string_motive1_inst] at hbr1
-  have hp0_eq := S.string438_proj0_defeq hE h hBle hAdd hDiv hMod s
-  have hf0_eq : E[(.nil : Ctx ζ 0 0 0)] ⊢
-      S.hstruct.projTerm S.η_str S.ls0 S.ps0 S.f0 (S.litS s) ≡ S.B.litB s.toUTF8.data.toList : S.B.baTy :=
-    hbr0.symm.trans hp0_eq
-  have hprop_br0 : E[(.nil : Ctx ζ 0 0 0)] ⊢
-      S.pField.inst (S.proj0 (S.litS s)) ≡
-      S.pField.inst (S.hstruct.projTerm S.η_str S.ls0 S.ps0 S.f0 (S.litS s)) : .sort .zero :=
-    S.hpFieldTyped.inst_congr hbr0
-  have hf1_eq : E[(.nil : Ctx ζ 0 0 0)] ⊢
-      S.hstruct.projTerm S.η_str S.ls0 S.ps0 S.f1 (S.litS s) ≡ S.proj1 (S.litS s) :
-      S.pField.inst (S.hstruct.projTerm S.η_str S.ls0 S.ps0 S.f0 (S.litS s)) :=
-    Defeq.defeqDF hprop_br0 hbr1.symm
-  have hreb_eq : S.hstruct.rebuildTerm S.η_str S.ls0 S.ps0 (S.litS s) =
-      S.strMkApp (S.hstruct.projTerm S.η_str S.ls0 S.ps0 S.f0 (S.litS s))
-        (S.hstruct.projTerm S.η_str S.ls0 S.ps0 S.f1 (S.litS s)) := by
-    simp only [Inductive.IsStructure.rebuildTerm, strMkApp]
-    congr 1
-    funext f
-    by_cases h0 : f.val = 0
-    · have hf : f = S.f0 := Fin.ext h0
-      subst hf; simp [f0]
-    · have hf : f = S.f1 := Fin.ext (by have := f.isLt; have := S.hnfields; dsimp [f1]; omega)
-      subst hf; simp [f1]
-  rw [hreb_eq] at heta
-  exact heta.trans (S.strMkApp_congr hf0_eq hf1_eq)
-
-/-- Constructor-comparison eta: `litS s` converts with `String.ofByteArray b hProof` for any
-`b ≡ litB s.toUTF8.data.toList : ByteArray` and any well-typed proof `hProof : pField.inst b`. -/
-theorem string438_eta_ctor_defeq (hE : EnvWF E) (h : S.String438Sch)
-    (hBle : BoolEq S.B.P S.Bl S.bleOp (fun a b => decide (a ≤ b)))
-    (hAdd : NatEq S.B.P S.addOp Nat.add)
-    (hDiv : NatEq S.B.P S.divOp Nat.div)
-    (hMod : NatEq S.B.P S.modOp Nat.mod)
-    (s : String) {b hProof : Expr ζ 0 0}
-    (hb : E[(.nil : Ctx ζ 0 0 0)] ⊢ S.B.litB s.toUTF8.data.toList ≡ b : S.B.baTy)
-    (hhProof : E[(.nil : Ctx ζ 0 0 0)] ⊢ hProof : S.pField.inst b) :
-    E[(.nil : Ctx ζ 0 0 0)] ⊢ S.litS s ≡ S.strMkApp b hProof : S.strTy := by
-  have heta := S.string438_eta_defeq hE h hBle hAdd hDiv hMod s
-  have hprop_eq : E[(.nil : Ctx ζ 0 0 0)] ⊢
-      S.pField.inst b ≡ S.pField.inst (S.B.litB s.toUTF8.data.toList) : .sort .zero :=
-    S.hpFieldTyped.inst_congr hb.symm
-  have hhProof' : E[(.nil : Ctx ζ 0 0 0)] ⊢
-      hProof : S.pField.inst (S.B.litB s.toUTF8.data.toList) :=
-    Defeq.defeqDF hprop_eq hhProof
-  have hpi := S.string438_proj1_proofIrrel hE h hBle hAdd hDiv hMod s hhProof'
-  exact heta.trans (S.strMkApp_congr hb hpi)
-
-end String438PkgSem
+end Utf8Sem
 
 end Model.Native

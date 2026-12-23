@@ -43,6 +43,7 @@ def nodeV : expr_ast.Node → NodeView U32
   | .Proj n i a => .proj n i.val a
   | .Nat k => .natLit k.val
   | .Str s => .strLit s
+  | .ByteArray bs => .byteArrayLit (bs.val.map fun b => UInt8.ofNat b.val)
 
 /-- The view of a node cell function. -/
 def nodesV (nodes : Nat → Option expr_ast.Node) : Nat → Option (NodeView U32) := fun i => (nodes i).map nodeV

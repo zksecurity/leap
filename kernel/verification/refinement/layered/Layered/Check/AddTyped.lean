@@ -288,9 +288,9 @@ theorem ordered_ctors_mem {inds : Slice inductive.Ind} {ctors ctorsO : alloc.vec
 /-- `inductive::add_typed`'s constructor loop (`inductive.rs:703-713`) stops early only on an error. -/
 theorem add_typed_ctors_err (input : parse.Input) (i : U32) (names : alloc.vec.Vec U32)
     (inds : alloc.vec.Vec inductive.Ind) (iter1 : alloc.vec.into_iter.IntoIter declaration.Inductive) (i1 : U32)
-    (b : Bool) (nm : U32) :
+    (b b1 b2 b3 b4 b5 : Bool) (nm : U32) :
     ∀ iter (ctors : alloc.vec.Vec inductive.Ctor) r,
-      inductive.add_typed_loop0_loop0 iter input i names inds ctors iter1 i1 b nm = Result.ok (.inr r) → ∃ e, r = .Err e := by
+      inductive.add_typed_loop0_loop0 iter input i names inds ctors iter1 i1 b b1 b2 b3 b4 b5 nm = Result.ok (.inr r) → ∃ e, r = .Err e := by
   partial_induct inductive.add_typed_loop0_loop0
   intro loop ih iter ctors r h
   unwind h

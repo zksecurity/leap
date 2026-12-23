@@ -119,6 +119,14 @@ theorem NatAt.functional {R : Rd} {i n n'} (h : R.NatAt i n) (h' : R.NatAt i n')
   cases hb'
   rfl
 
+theorem ByteArrayAt.functional {R : Rd} {i bs bs'} (h : R.ByteArrayAt i bs)
+    (h' : R.ByteArrayAt i bs') : bs = bs' := by
+  obtain ⟨b, hb, rfl⟩ := h
+  obtain ⟨b', hb', rfl⟩ := h'
+  rw [hb] at hb'
+  cases hb'
+  rfl
+
 end Rd
 
 /-- Two cell lists agreeing in length, in their absent positions and in their
@@ -176,6 +184,10 @@ theorem Reads.functional {R : Rd} {k h a b} (ha : Reads R k h a) (hb : Reads R k
     cases hb with
     | str hv' => rw [hv] at hv'; cases hv'; rfl
     | _ => simp_all
+  | byteArray hv hba =>
+    cases hb with
+    | byteArray hv' hba' => rw [hv] at hv'; cases hv'; rw [Rd.ByteArrayAt.functional hba hba']
+    | _ => simp_all
   | unused hv =>
     cases hb with
     | unused hv' => rfl
@@ -187,6 +199,7 @@ theorem Reads.functional {R : Rd} {k h a b} (ha : Reads R k h a) (hb : Reads R k
   | const hl => cases hb with | const hl' => rw [Rd.LvlsReads.functional hl hl']
   | proj _ ih => cases hb with | proj h => rw [ih h]
   | stuck _ _ ih => cases hb with | stuck h _ => rw [ih h]
+  | letVal _ _ ihv iht => cases hb with | letVal hv ht => rw [ihv hv, iht ht]
   | spine hsp hvlen hlen hargs _ ih =>
     cases hb with
     | spine hsp' hvlen' hlen' hargs' hreads' =>
@@ -288,12 +301,14 @@ structure StoreExtends (R R' : Rd) : Prop where
     R'.s.frame_values.val[i]? = some x
   lists : ∀ (i : Nat) x, R.s.lists.val[i]? = some x → R'.s.lists.val[i]? = some x
   nats : ∀ (i : Nat) x, R.s.nats.val[i]? = some x → R'.s.nats.val[i]? = some x
+  byte_arrays : ∀ (i : Nat) x, R.s.byte_arrays.val[i]? = some x → R'.s.byte_arrays.val[i]? = some x
   substs : ∀ (i : Nat) x, R.s.substs.val[i]? = some x → R'.s.substs.val[i]? = some x
   locals : ∀ (i : Nat) x, R.s.locals.val[i]? = some x → R'.s.locals.val[i]? = some x
 
 theorem StoreExtends.refl (R : Rd) : StoreExtends R R :=
   ⟨fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, fun _ _ h => h,
-   fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, fun _ _ h => h⟩
+   fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, fun _ _ h => h,
+   fun _ _ h => h⟩
 
 theorem StoreExtends.trans {R R' R'' : Rd} (h : StoreExtends R R') (h' : StoreExtends R' R'') :
     StoreExtends R R'' :=
@@ -305,6 +320,7 @@ theorem StoreExtends.trans {R R' R'' : Rd} (h : StoreExtends R R') (h' : StoreEx
    fun _ _ x => h'.frame_values _ _ (h.frame_values _ _ x),
    fun _ _ x => h'.lists _ _ (h.lists _ _ x),
    fun _ _ x => h'.nats _ _ (h.nats _ _ x),
+   fun _ _ x => h'.byte_arrays _ _ (h.byte_arrays _ _ x),
    fun _ _ x => h'.substs _ _ (h.substs _ _ x),
    fun _ _ x => h'.locals _ _ (h.locals _ _ x)⟩
 
@@ -353,12 +369,16 @@ theorem Reads.mono {R R' : Rd} (hx : StoreExtends R R') {k h a} (ha : Reads R k 
     obtain ⟨b, hb, hn⟩ := hn
     exact .nat (hx.vals _ _ hv) ⟨b, hx.nats _ _ hb, hn⟩
   | str hv => exact .str (hx.vals _ _ hv)
+  | byteArray hv hba =>
+    obtain ⟨b, hb, hbs⟩ := hba
+    exact .byteArray (hx.vals _ _ hv) ⟨b, hx.byte_arrays _ _ hb, hbs⟩
   | unused hv => exact .unused (hx.vals _ _ hv)
   | rigid _ ih => exact .rigid ih
   | loc hi _ ih => exact .loc (hx.locals _ _ hi) ih
   | const hl => exact .const (hx.lvls hl)
   | proj _ ih => exact .proj ih
   | stuck _ hs ih => exact .stuck ih hs
+  | letVal _ _ ihv iht => exact .letVal ihv iht
   | spine hsp hvlen hlen hargs _ ih =>
     exact .spine (hx.spines _ _ hsp) hvlen hlen (fun i hi => hx.spine_args _ _ (hargs i hi)) ih
   | root he hf hl hs => exact .root (hx.envs _ _ he) hf hl (hx.substOpt hs)

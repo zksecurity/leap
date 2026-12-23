@@ -23,7 +23,7 @@ open Leap.Refinement.Terms Leap.Refinement.Levels Layered.Terms Layered.Nbe Laye
 
 namespace Layered.Check
 
-variable {rows : U32 → Option env.Decl} {A : Bool} {G : Ghost} {Δ : Ctx} {en out : nbe.Engine}
+variable {rows : U32 → Option env.Decl} {A : Option CheckScope} {G : Ghost} {Δ : Ctx} {en out : nbe.Engine}
 
 /-! ### The engine's public operations -/
 
@@ -217,13 +217,15 @@ theorem DeclsClosed.grow {t t' : term.Terms} {ev : env.Environment} {ctx : synth
     cases hc
     exact ⟨hb', hy⟩
   refine ⟨h.partialShape, fun m d hd root hr n hn => ?_, h.blockMeta, fun m d hd root hr e k hb hc => ?_,
-    fun m d hd root hr e x hb hc => ?_⟩
+    fun m d hd root hr e x hb hc => ?_, fun m d hd root hr e x hb hc => ?_⟩
   · obtain ⟨raw, hraw⟩ := hroot m d hd root hr
     exact h.consts m d hd root hr n (constReach_back hx hn hraw)
   · obtain ⟨hb', hc'⟩ := hback m d hd root hr e _ hb hc
     exact h.nat m d hd root hr e k hb' hc'
   · obtain ⟨hb', hc'⟩ := hback m d hd root hr e _ hb hc
     exact h.str m d hd root hr e x hb' hc'
+  · obtain ⟨hb', hc'⟩ := hback m d hd root hr e _ hb hc
+    exact h.byteArray m d hd root hr e x hb' hc'
 
 /-! ### The request of a pass -/
 
@@ -457,11 +459,11 @@ theorem retry_open_first {G : Ghost} {Δ : Ctx} {ck ck1 : check.Checker} {e : U3
     (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
     (hloc : ck.en.locals.val = []) (hta : RawTermDenotes (termCell ck.en.t.scope) e ta)
     (hrun : OpenRun n ck (alloc.vec.Vec.new U32) (alloc.vec.Vec.new U32) (e :: List.nil) 0#usize ck1 ls bs) :
-    ∃ r, bs.val = [r] ∧ QuotePost rows G Δ ck.en ck1.en G ∧ r.val < termLen ck1.en.t.scope ∧
+    ∃ r, bs.val = [r] ∧ QuotePost .full rows G Δ ck.en ck1.en G ∧ r.val < termLen ck1.en.t.scope ∧
       ∀ {G2 : Ghost} {ck2 ck3 : check.Checker} {w0 w : U32} {lam : Bool},
-        QuotePost rows G Δ ck1.en ck2.en G2 → ck2.en.locals = ck1.en.locals → w0.val < termLen ck2.en.t.scope → ls.val ≠ [] →
+        QuotePost .full rows G Δ ck1.en ck2.en G2 → ck2.en.locals = ck1.en.locals → w0.val < termLen ck2.en.t.scope → ls.val ≠ [] →
         check.Checker.bind ck2 (alloc.vec.Vec.deref ls) w0 lam = Result.ok (w, ck3) →
-        QuotePost rows G2 Δ ck2.en ck3.en G2 := by
+        QuotePost .full rows G2 Δ ck2.en ck3.en G2 := by
   have hn : n.val < 2 ^ 32 := OpenRun.count_lt hinv ho hta hrun
   obtain ⟨hpost, -, fs', gs', -, hgs'⟩ :=
     openRun_post hrun hinv ho (.cons hta .nil) .nil .nil (fun h => absurd rfl h)
@@ -519,7 +521,7 @@ theorem answer_retry_post {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker}
     {op : U32} (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en) (hloc : ck.en.locals.val = []) (hw : ck.en.wanted = none)
     (hops : ∀ x ∈ queryOperands q, x.val < termLen ck.en.t.scope)
     (h : parse.query.answer ck q n = Result.ok (r, ck')) (hw' : ck'.en.wanted = some op) :
-    ∃ G', QuotePost rows G Δ ck.en ck'.en G' := by
+    ∃ G', QuotePost .full rows G Δ ck.en ck'.en G' := by
   unfold parse.query.answer at h
   cases q
   case DefEq a b =>
@@ -544,7 +546,7 @@ theorem answer_retry_post {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker}
       obtain ⟨_, -, h3⟩ := bind_eq_ok h2
       obtain ⟨_, -, h4⟩ := bind_eq_ok h3
       obtain ⟨⟨r3, c3⟩, hdq, h5⟩ := bind_eq_ok h4
-      obtain ⟨G2, p2, -⟩ := defeq_frameIn (A := true) hp1.inv (hp1.outer.toIn true) hdq
+      obtain ⟨G2, p2, -⟩ := defeq_frameIn (A := (some .full)) hp1.inv (hp1.outer.toIn (some .full)) hdq
       cases r3 <;>
       · obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective h5)
         exact ⟨G2, hp1.trans p2.toQuotePost⟩
@@ -571,11 +573,11 @@ theorem answer_retry_post {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker}
       rw [hbs] at e2
       obtain rfl : r1 = i2 := by simpa using e2
       obtain ⟨⟨r3, c3⟩, hstep, h4⟩ := bind_eq_ok h3
-      have hframe : ∃ G2, ReadbackPostIn true rows G Δ c2.en c3.en G2 ∧
+      have hframe : ∃ G2, ReadbackPostIn (some .full) rows G Δ c2.en c3.en G2 ∧
           ∀ x, r3 = .Ok x → x.val < termLen c3.en.t.scope := by
         first
-          | exact (reduce_frameIn (A := true) hp1.inv (hp1.outer.toIn true) hr1 hstep).imp fun _ h => ⟨h.1, h.2.2⟩
-          | exact (infer_frameIn (A := true) hp1.inv (hp1.outer.toIn true) hstep).imp fun _ h => ⟨h.1, h.2.2⟩
+          | exact (reduce_frameIn (A := (some .full)) hp1.inv (hp1.outer.toIn (some .full)) hr1 hstep).imp fun _ h => ⟨h.1, h.2.2⟩
+          | exact (infer_frameIn (A := (some .full)) hp1.inv (hp1.outer.toIn (some .full)) hstep).imp fun _ h => ⟨h.1, h.2.2⟩
       obtain ⟨G2, p2, hok2⟩ := hframe
       have q2 := p2.toQuotePost
       cases r3 with
@@ -614,7 +616,7 @@ theorem staticWorld_of_cells {t t' : term.Terms} {ev : env.Environment} {ctx : s
     ⟨NativeMatch.of_equal_cells hx.symm hw' hw hl.symm, NativeMatch.of_equal_cells hx hw hw' hl⟩
   unfold staticWorld
   rw [hn, hl]
-  simp only [hm]
+  rw [show NativeMatch t' ev ctx = NativeMatch t ev ctx from funext (fun n => propext (hm n))]
 
 /-- What a query pass needs of its terms and store: the term store's and environment's invariants, closed
 declarations, receipts for the verdict map and a store invariant in the world read off the terms. -/

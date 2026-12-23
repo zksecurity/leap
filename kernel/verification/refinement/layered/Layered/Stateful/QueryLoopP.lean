@@ -1,16 +1,19 @@
 import Layered.Stateful.EvalPollSimChecker
 import Layered.Stateful.EvalPollSimEntry
 import Layered.Stateful.EvalPollSimIndHelpers
-import Layered.Stateful.Query
+import Layered.Stateful.QueryAnswer
 import Layered.Stateful.WorkerPhysWiringP
 import Layered.Stateful.QueryQuoteSoundP
 import Layered.Stateful.NativeBackingP
 import Layered.Stateful.EngineBackingKeyP
 import Layered.Check.NativeVerdicts
 import Layered.Check.Declarations
-import LeapRefinement.Host.Twin.Bodies.L005_4
+import LeapRefinement.Host.Twin.Bodies.L006_4
 import LeapRefinement.Host.Twin.Bodies.L018_2
+import LeapRefinement.Host.Twin.Bodies.L022_0
 import LeapRefinement.Host.Twin.Bodies.L023_1
+import LeapRefinement.Host.Twin.Bodies.L023_2
+import LeapRefinement.Host.Twin.Bodies.L025_1
 import LeapRefinement.Transfer.Twin.Error
 import LeapRefinement.Transfer.Twin.VerifiedLevelScope
 
@@ -285,7 +288,7 @@ private theorem parse_query_open_loop0_loop0_sim_gen (tok₀ : limits.CancelToke
         cases res with
         | inl p => exact ⟨hrecPost.1, hfr1.trans hrecPost.2.1, hrecPost.2.2.trans hcan1⟩
         | inr p => exact ⟨hrecPost.1, hfr1.trans hrecPost.2.1, hrecPost.2.2.trans hcan1⟩
-      | Bound _ | Free _ | «Sort» _ | Const _ _ | App _ _ | Pi _ _ | Nat | Str | Proj _ _ _ =>
+      | Bound _ | Free _ | «Sort» _ | Const _ _ | App _ _ | Pi _ _ | Nat | Str | ByteArray | Proj _ _ _ =>
         dsimp only at hs1 ⊢
         have hret := MBody.evalWith_lift_ok hs1
         obtain ⟨a, ha, hs1'⟩ := bind_eq_ok hret.1
@@ -820,7 +823,7 @@ private theorem parse_query_check_levels_loop0_src
             cases Result.ok_injective hs2'
             rw [h2, bind_ok]
             exact ⟨rfl, ⟨[], by simp [hret.2]⟩, fun _ _ _ h => (Prod.mk.inj (Sum.inl.inj (Sum.inr.inj h))).1.symm⟩
-          | Bound _ | Free _ | Nat | Str =>
+          | Bound _ | Free _ | Nat | Str | ByteArray =>
             dsimp only at hs2 ⊢
             have hret := MBody.evalWith_lift_ok hs2
             cases Result.ok_injective hret.1
@@ -893,7 +896,7 @@ theorem parse_query_check_levels_src
 /-! ### 2. Unconditional physical, backing, packing, and readback frames for `parse.query.answer` -/
 
 private theorem packingKeep_of_readbackPost {rows : U32 → Option env.Decl} {G G' : Ghost} {Δ : Ctx}
-    {en en' : nbe.Engine} (h : ReadbackPostIn true rows G Δ en en' G') :
+    {en en' : nbe.Engine} (h : ReadbackPostIn (some .full) rows G Δ en en' G') :
     PackingKeep en.t en'.t :=
   let fk := h.grow.2.2.2.1
   let lk := h.grow.2.2.2.2.1
@@ -903,6 +906,7 @@ private theorem packingKeep_of_readbackPost {rows : U32 → Option env.Decl} {G 
    congrArg storage.Base.flat fk.wide_masks.1,
    congrArg storage.Base.flat fk.nats.1,
    congrArg storage.Base.flat fk.strs.1,
+   congrArg storage.Base.flat fk.byte_arrays.1,
    congrArg (fun a => a.base.flat) fk.freeBounds,
    congrArg storage.Base.flat lk.1,
    fun hA => h.map hA⟩
@@ -915,6 +919,7 @@ private theorem packingKeep_of_storageGrowth {t t' : term.Terms}
    congrArg storage.Base.flat hg.wide_masks.base,
    congrArg storage.Base.flat hg.nats.base,
    congrArg storage.Base.flat hg.strs.base,
+   congrArg storage.Base.flat hg.byte_arrays.base,
    congrArg (fun a => a.base.flat) hg.freeBounds,
    by rw [hu],
    fun _ => by rw [hu]⟩
@@ -1345,11 +1350,11 @@ private theorem parse_query_open_extra {ck ck' : check.Checker} {args : Slice U3
       term.Terms.subst_many en.t e vs = .ok (r, t') → P en { en with t := t' } := by
     intro en e r vs t' hsub
     obtain ⟨hstrs, hu⟩ := terms_subst_many_strs_u_eq hsub
-    obtain ⟨b1, b2, b3, b4, b5, b6, b7, _⟩ := terms_subst_many_bases hsub
+    obtain ⟨b1, b2, b3, b4, b5, b6, b7, b8, _⟩ := terms_subst_many_bases hsub
     exact ⟨terms_subst_many_backing hsub, by unfold Layered.Session.MapKeep; rw [hu],
       ⟨congrArg storage.Base.flat b1, congrArg storage.Base.flat b2, congrArg storage.Base.flat b3,
        congrArg storage.Base.flat b4, congrArg storage.Base.flat b5, congrArg storage.Base.flat b6,
-       congrArg storage.Base.flat b7, by rw [hu], fun _ => by rw [hu]⟩,
+       congrArg storage.Base.flat b7, congrArg storage.Base.flat b8, by rw [hu], fun _ => by rw [hu]⟩,
       hstrs, rfl, rfl, rfl, rfl, rfl⟩
   have inner (n q : Usize) :
       ∀ (c : check.Checker) (ls : alloc.vec.Vec U32) (e : U32) (i : Usize) (out),
@@ -1397,7 +1402,7 @@ private theorem parse_query_open_extra {ck ck' : check.Checker} {args : Slice U3
           · simp only [first, ↓reduceIte, bind_ok, Aeneas.Std.uncurry_apply_pair] at hs1
             cases Result.ok_injective hs1
             exact Prefl _
-        | Bound _ | Free _ | «Sort» _ | Const _ _ | App _ _ | Pi _ _ | Nat | Str | Proj _ _ _ =>
+        | Bound _ | Free _ | «Sort» _ | Const _ _ | App _ _ | Pi _ _ | Nat | Str | ByteArray | Proj _ _ _ =>
           iterate 6 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
           cases Result.ok_injective hs1
           exact Prefl _
@@ -1472,11 +1477,11 @@ private theorem weak_head_verdict_backing {o : Option InputId} {q rest : Cursor 
     {out : core.result.Result nbe.V (error_ast.Error error.Diagnostic)}
     (legal : AllReplies (LegalReply pureClosures o) q)
     (run : let body :=
-        Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L021_1 en value
+        Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L023_1 en value
       body.eval body.entry q = .ok ((out, en'), rest))
     (kept : BackingKey.TermsFit key en.t) : BackingKey.TermsFit key en'.t := by
   dsimp only at run
-  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L021_1.eq_body] at run
+  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L023_1.eq_body] at run
   cases value with
   | Ok val =>
     exact (Prod.mk.inj (Result.ok_injective (body_lift_ok run).1)).2 ▸ kept
@@ -1527,7 +1532,7 @@ private theorem workerReduce_stepP {o : Option InputId} {rows : U32 → Option e
       ck'.en.t.scope.strs = ck.en.t.scope.strs ∧
       TermsBackingKept ck.en.t ck'.en.t ∧ Layered.Session.MapKeep ck.en.t ck'.en.t ∧
       PackingKeep ck.en.t ck'.en.t ∧
-      (∃ G', ReadbackPostIn true rows G Δ ck.en ck'.en G') ∧
+      (∃ G', ReadbackPostIn (some .full) rows G Δ ck.en ck'.en G') ∧
       (∀ w, r = .Ok w → w.val < termLen ck'.en.t.scope) := by
   have hExc : WorkerExceptionReadback o rows := workerException_frameP workerDiagnosticExpr_frameP
   rw [Twin.Body.Kernel.check.Checker.reduce.eq_body] at run
@@ -1539,7 +1544,7 @@ private theorem workerReduce_stepP {o : Option InputId} {rows : U32 → Option e
     obtain ⟨fin, _⟩ := body_lift_ok run
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective fin)
     exact ⟨hp, hwf, TermsPrefix.refl _, rfl, by simp [TermsBackingKept], .refl _, .refl _,
-      ⟨G, ReadbackPostIn.refl hinv (ho.toIn true)⟩, fun w hw => by cases hw; exact he⟩
+      ⟨G, ReadbackPostIn.refl hinv (ho.toIn (some .full))⟩, fun w hw => by cases hw; exact he⟩
   · replace run := (body_dite_neg hb).symm.trans run
     obtain ⟨⟨r0, en1⟩, mid1, hev, run⟩ := body_bind_ok run
     obtain ⟨hp1, legal1⟩ := workerEvalTerm_physP (rows := rows) hwf hp.terms legal0 hev
@@ -1607,7 +1612,7 @@ private theorem workerInfer_stepP {o : Option InputId} {rows : U32 → Option en
       ck'.en.t.scope.strs = ck.en.t.scope.strs ∧
       TermsBackingKept ck.en.t ck'.en.t ∧ Layered.Session.MapKeep ck.en.t ck'.en.t ∧
       PackingKeep ck.en.t ck'.en.t ∧
-      (∃ G', ReadbackPostIn true rows G Δ ck.en ck'.en G') ∧
+      (∃ G', ReadbackPostIn (some .full) rows G Δ ck.en ck'.en G') ∧
       (∀ w, r = .Ok w → w.val < termLen ck'.en.t.scope) := by
   have hExc : WorkerExceptionReadback o rows := workerException_frameP workerDiagnosticExpr_frameP
   rw [Twin.Body.Kernel.check.Checker.infer.eq_body] at run
@@ -1658,7 +1663,7 @@ private theorem workerDefeq_stepP {o : Option InputId} {rows : U32 → Option en
       ck'.en.t.scope.strs = ck.en.t.scope.strs ∧
       TermsBackingKept ck.en.t ck'.en.t ∧ Layered.Session.MapKeep ck.en.t ck'.en.t ∧
       PackingKeep ck.en.t ck'.en.t ∧
-      (∃ G', ReadbackPostIn true rows G Δ ck.en ck'.en G') := by
+      (∃ G', ReadbackPostIn (some .full) rows G Δ ck.en ck'.en G') := by
   have hExc : WorkerExceptionReadback o rows := workerException_frameP workerDiagnosticExpr_frameP
   rw [Twin.Body.Kernel.check.Checker.defeq.eq_body] at run
   obtain ⟨⟨r0, en1⟩, mid1, hev1, run⟩ := body_bind_ok run
@@ -1736,7 +1741,7 @@ theorem query_answer_frameP {o : Option InputId} {rows : U32 → Option env.Decl
       ck'.en.s.verdict_known = ck.en.s.verdict_known ∧ ck'.en.s.native = ck.en.s.native ∧
       TermsBackingKept ck.en.t ck'.en.t ∧ Layered.Session.MapKeep ck.en.t ck'.en.t ∧
       PackingKeep ck.en.t ck'.en.t ∧
-      (∀ op, ck'.en.wanted = some op → ∃ G', QuotePost rows G Δ ck.en ck'.en G') ∧
+      (∀ op, ck'.en.wanted = some op → ∃ G', QuotePost .full rows G Δ ck.en ck'.en G') ∧
       (∀ e, r = .Ok (.Term e) → e.val < termLen ck'.en.t.scope) := by
   rw [Twin.Body.Kernel.parse.query.answer.eq_body] at run
   cases qry
@@ -1833,7 +1838,7 @@ theorem query_answer_frameP {o : Option InputId} {rows : U32 → Option env.Decl
           ck2.en.t.scope.strs = ck1.en.t.scope.strs ∧
           TermsBackingKept ck1.en.t ck2.en.t ∧ Layered.Session.MapKeep ck1.en.t ck2.en.t ∧
           PackingKeep ck1.en.t ck2.en.t ∧
-          (∃ G2, ReadbackPostIn true rows G Δ ck1.en ck2.en G2) ∧
+          (∃ G2, ReadbackPostIn (some .full) rows G Δ ck1.en ck2.en G2) ∧
           (∀ w, r3 = .Ok w → w.val < termLen ck2.en.t.scope) := by
         first
         | exact workerReduce_stepP hwf1 hp1 hqp1.inv hqp1.outer hflat1 hr1 legal0 hstep

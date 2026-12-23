@@ -438,13 +438,16 @@ derive_source_key Kernel.nbe.region.Engine.insert_unfolded
 derive_source_key Kernel.nbe.region.Engine.record_congruence_region
 derive_source_key Kernel.nbe.region.Engine.insert_conv_verdict
 derive_source_key Kernel.nbe.region.Engine.insert_prop
+derive_source_key Kernel.nbe.region.Engine.insert_unit_like
 derive_source_key Kernel.nbe.region.Engine.insert_checked
 derive_source_key Kernel.nbe.region.Engine.insert_type
 derive_source_key Kernel.nbe.region.Engine.insert_infer
 derive_source_key Kernel.nbe.region.Engine.record_expensive_whnf
 
+derive_source_key Kernel.nbe.Engine.absent_pair_loop
 derive_source_key Kernel.nbe.Engine.push
 derive_source_key Kernel.nbe.Engine.nat
+derive_source_key Kernel.nbe.Engine.byte_array
 derive_source_key Kernel.nbe.Engine.sort
 derive_source_key Kernel.nbe.Engine.fresh
 derive_source_key Kernel.nbe.Engine.neutral_apply_head_inner
@@ -898,6 +901,10 @@ derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.fast_key_env_inline
 derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.levels_eq
 derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.check_proj_opaque
 derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.same_head
+derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.absent_pair
+derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.congruent_chain_loop0_loop0
+derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.congruent_chain_loop0
+derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.congruent_chain
 private theorem evalWith_ite_body {p : Prop} [Decidable p]
     {In : Unit → Type} {cc : ∀ i : Unit, In i → Core pureSignature (Bool × nbe.Engine)}
     {a b : MBody pureSignature Unit In (fun _ => Bool × nbe.Engine) (Bool × nbe.Engine)}
@@ -931,11 +938,11 @@ private theorem same_opaque_atom_body_key
             nbe.Val.rec
               (fun hdy i7 =>
                 nbe.Head.rec
-                  (fun _ _ => retF) (fun _ => retF)
+                  (fun _ _ => retF) (fun _ => retF) (fun _ _ => retF)
                   (fun nx ix sx =>
                     if i6.bv = 0#32 then
                       nbe.Head.rec
-                        (fun _ _ => retF) (fun _ => retF)
+                        (fun _ _ => retF) (fun _ => retF) (fun _ _ => retF)
                         (fun ny iy sy =>
                           if i7.bv = 0#32 then
                             if nx = ny then
@@ -949,7 +956,7 @@ private theorem same_opaque_atom_body_key
                   (fun _ _ cx =>
                     if i6.bv = 0#32 then
                       nbe.Head.rec
-                        (fun _ _ => retF) (fun _ => retF) (fun _ _ _ => retF) (fun _ => retF)
+                        (fun _ _ => retF) (fun _ => retF) (fun _ _ => retF) (fun _ _ _ => retF) (fun _ => retF)
                         (fun _ _ cy =>
                           if i7.bv = 0#32 then
                             nbe.Class.rec retF retF retF retF retF retF retF
@@ -958,9 +965,9 @@ private theorem same_opaque_atom_body_key
                           else retF) hdy
                     else retF) hdx)
               (fun _ _ _ => retF) (fun _ _ _ => retF) (fun _ _ _ => retF)
-              (fun _ => retF) (fun _ => retF) (fun _ => retF) retF v8)
+              (fun _ => retF) (fun _ => retF) (fun _ => retF) (fun _ => retF) retF v8)
           (fun _ _ _ => retF) (fun _ _ _ => retF) (fun _ _ _ => retF)
-          (fun _ => retF) (fun _ => retF) (fun _ => retF) retF v6
+          (fun _ => retF) (fun _ => retF) (fun _ => retF) (fun _ => retF) retF v6
       m.evalWith cc m.entry q = Result.ok (out, rest)) :
     out.2.s.verdict_known = key := by
   have hretF : (MBody.lift (Result.ok (false, en0)) : MBody pureSignature Unit In (fun _ => Bool × nbe.Engine) (Bool × nbe.Engine)).evalWith cc
@@ -1016,7 +1023,7 @@ theorem _root_.WorkerStoreKey.Leap.Host.Twin.Body.Kernel.nbe.Engine.same_opaque_
       s.verdict_known = key → out.2.s.verdict_known = key)
     _ ?_ () (self, self.t, self.env, self.context, self.s, self.params, self.locals,
       self.local_binders, self.local_infer, self.local_eval, self.local_values, self.scope,
-      self.unsafe_, self.known, self.config, self.string_expansion_supported, self.eager,
+      self.unsafe_, self.known, self.config, self.string_shape_supported, self.eager,
       self.native, self.wanted, self.d, self.depth, self.depth_limit, self.budget,
       self.admission, self.in_whnf, self.first_trial_env, self.trial_evals, self.region_at,
       self.region, self.dropped_whnf_fps, self.region_subst_keys, self.closures, self.probe,
@@ -1038,7 +1045,7 @@ theorem _root_.WorkerStoreKey.Leap.Host.Twin.Body.Kernel.nbe.Engine.same_opaque_
       (en0 := { self with
         t := t, env := e, context := c, s := s, params := v, locals := v1,
         local_binders := v2, local_infer := t1, local_eval := t2, local_values := v3, scope := i,
-        unsafe_ := b, known := k, config := c1, string_expansion_supported := o, eager := b1,
+        unsafe_ := b, known := k, config := c1, string_shape_supported := o, eager := b1,
         native := n, wanted := o1, d := i1, depth := i2, depth_limit := i3, budget := b2,
         admission := a, in_whnf := b3, first_trial_env := i4, trial_evals := v4, region_at := i5,
         region := o2, dropped_whnf_fps := hm, region_subst_keys := hm1, closures := hm2,
@@ -1294,7 +1301,7 @@ private theorem workerCheckTyped_key {o : Option InputId}
             split at done <;> cases Result.ok_injective done <;> exact valueKey
           | Err err =>
             cases err with
-            | Unsupported d =>
+            | Unsupported d | Internal d =>
               obtain ⟨done, _⟩ := body_lift_ok nextRun
               cases Result.ok_injective done
               exact valueKey

@@ -14,6 +14,7 @@ open Aeneas Aeneas.Std Result Kernel Leap.Refinement.Fixpoint
 namespace Layered.Nbe.Physical.Region
 
 abbrev Payload := alloc.sync.Arc num_bigint.biguint.BigUint
+abbrev BytePayload := alloc.sync.Arc (alloc.vec.Vec Std.U8)
 abbrev SubstKeys := std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global
 
 structure Input where
@@ -28,10 +29,12 @@ inductive Head (s : Input) (xs : List Source) : nbe.Head → nbe.region.EvacHead
   | var {lv ty vr} : Planned s.vals (ValueAt xs) ty vr → Head s xs (.Var lv ty) (.Var lv vr)
   | proj {n i r vr} : Planned s.vals (ValueAt xs) r vr → Head s xs (.Proj n i r) (.Proj n i vr)
   | stuck {f vf} : Planned s.vals (ValueAt xs) f vf → Head s xs (.Stuck f) (.Stuck vf)
+  | letVal {v tv rv rtv} : Planned s.vals (ValueAt xs) v rv → Planned s.vals (ValueAt xs) tv rtv →
+      Head s xs (.Let v tv) (.Let rv rtv)
   | localHead {i} : Head s xs (.Local i) (.Local i)
   | const {n ls c} : Head s xs (.Const n ls c) (.Const n ls c)
 
-inductive Value (s : Input) (xs : List Source) (ns : List Payload) :
+inductive Value (s : Input) (xs : List Source) (ns : List Payload) (bs : List BytePayload) :
     nbe.Val → nbe.region.EvacVal → Prop where
   | neutral {h sp k args node last vs} :
     Head s xs h k →
@@ -39,15 +42,18 @@ inductive Value (s : Input) (xs : List Source) (ns : List Payload) :
     alloc.vec.Vec.index (core.slice.index.SliceIndexRangeUsizeSlice nbe.V) s.store.spine_args
       { start := UScalar.cast .Usize node.start, «end» := last } = ok vs →
     List.Forall₂ (Planned s.vals (ValueAt xs)) vs.val args.val →
-    Value s xs ns (.Neutral h sp) (.Neutral k args)
-  | lam {d e b er} : PlannedEnv s.envs xs e er → Value s xs ns (.Lam d e b) (.Lam d er b)
-  | pi {d e b er} : PlannedEnv s.envs xs e er → Value s xs ns (.Pi d e b) (.Pi d er b)
+    Value s xs ns bs (.Neutral h sp) (.Neutral k args)
+  | lam {d e b er} : PlannedEnv s.envs xs e er → Value s xs ns bs (.Lam d e b) (.Lam d er b)
+  | pi {d e b er} : PlannedEnv s.envs xs e er → Value s xs ns bs (.Pi d e b) (.Pi d er b)
   | lamType {d e b vr er} : Planned s.vals (ValueAt xs) d vr → PlannedEnv s.envs xs e er →
-    Value s xs ns (.LamType d e b) (.LamType vr er b)
-  | sort {l} : Value s xs ns (.Sort l) (.Sort l)
+    Value s xs ns bs (.LamType d e b) (.LamType vr er b)
+  | sort {l} : Value s xs ns bs (.Sort l) (.Sort l)
   | nat {i j n} : s.store.nats.val[i.val]? = some n → ns[j.val]? = some (alloc.sync.Arc.clone n) →
-    Value s xs ns (.Nat i) (.Nat j)
-  | str {e} : Value s xs ns (.Str e) (.Str e)
+    Value s xs ns bs (.Nat i) (.Nat j)
+  | byteArray {i j b} : s.store.byte_arrays.val[i.val]? = some b →
+    bs[j.val]? = some (alloc.sync.Arc.clone b) →
+    Value s xs ns bs (.ByteArray i) (.ByteArray j)
+  | str {e} : Value s xs ns bs (.Str e) (.Str e)
 
 def Cells (s : Input) (xs : List Source) (node : nbe.EnvNode) (count : U32)
     (refs : alloc.vec.Vec nbe.region.ValRef) : Prop :=
@@ -78,40 +84,41 @@ inductive Env (s : Input) (xs : List Source) (e : nbe.EnvId) (node : nbe.EnvNode
     (indexed = true → EnvIndexHas s.frames e) →
     Env s xs e node sr (.EnvPruned indexed er node.len sr node.presence refs)
 
-inductive Item (s : Input) (ns : List Payload) (xs : List Source) :
+inductive Item (s : Input) (ns : List Payload) (bs : List BytePayload) (xs : List Source) :
     Source → nbe.region.EvacItem → Prop where
   | val {v slot ev stuck} : ¬ UScalar.cast .Usize v < s.vals →
-    s.store.vals.val[v.val]? = some slot → Value s xs ns slot.val ev →
+    s.store.vals.val[v.val]? = some slot → Value s xs ns bs slot.val ev →
     nbe.STUCK = ok stuck →
-    Item s ns xs (.value v) (.Val ev (decide (slot.red = stuck)))
+    Item s ns bs xs (.value v) (.Val ev (decide (slot.red = stuck)))
   | env {e node sr item} : ¬ UScalar.cast .Usize e < s.envs →
     s.store.envs.val[e.val]? = some node → PlannedSubst s.substs xs node.subst sr →
-    Env s xs e node sr item → Item s ns xs (.environment e) item
+    Env s xs e node sr item → Item s ns bs xs (.environment e) item
   | subst {k sb key} : ¬ UScalar.cast .Usize k < s.substs →
     s.store.substs.val[k.val]? = some sb → (k, key) ∈ s.keys.contents.entries →
-    Item s ns xs (.substitution k sb.root)
+    Item s ns bs xs (.substitution k sb.root)
       (.SubstRoot key (alloc.sync.Arc.clone sb.params) sb.levels)
 
-inductive Trace (s : Input) (ns : List Payload) :
+inductive Trace (s : Input) (ns : List Payload) (bs : List BytePayload) :
     List Source → List nbe.region.EvacItem → List Source → Prop where
-  | done {xs} : Trace s ns xs [] xs
-  | step {xs ys x i is} : Item s ns xs x i → Trace s ns (xs ++ [x]) is ys →
-    Trace s ns xs (i :: is) ys
+  | done {xs} : Trace s ns bs xs [] xs
+  | step {xs ys x i is} : Item s ns bs xs x i → Trace s ns bs (xs ++ [x]) is ys →
+    Trace s ns bs xs (i :: is) ys
 
-theorem Trace.length {s ns xs is ys} (tr : Trace s ns xs is ys) :
+theorem Trace.length {s ns bs xs is ys} (tr : Trace s ns bs xs is ys) :
     ys.length = xs.length + is.length := by
   induction tr with
   | done => rfl
   | step _ _ ih => simp only [List.length_append, List.length_cons, List.length_nil] at ih ⊢; omega
 
-theorem Trace.append {s ns xs is ys x i} (tr : Trace s ns xs is ys) (item : Item s ns ys x i) :
-    Trace s ns xs (is ++ [i]) (ys ++ [x]) := by
+theorem Trace.append {s ns bs xs is ys x i} (tr : Trace s ns bs xs is ys) (item : Item s ns bs ys x i) :
+    Trace s ns bs xs (is ++ [i]) (ys ++ [x]) := by
   induction tr with
   | done => exact .step item .done
   | step head _ ih => exact .step head (ih item)
 
-theorem Value.mono {s ns ns' xs v ev} (value : Value s xs ns v ev) (grow : ns <+: ns') :
-    Value s xs ns' v ev := by
+theorem Value.mono {s ns ns' bs bs' xs v ev} (value : Value s xs ns bs v ev)
+    (growN : ns <+: ns') (growB : bs <+: bs') :
+    Value s xs ns' bs' v ev := by
   cases value with
   | neutral head spine last args refs => exact .neutral head spine last args refs
   | lam e => exact .lam e
@@ -121,45 +128,53 @@ theorem Value.mono {s ns ns' xs v ev} (value : Value s xs ns v ev) (grow : ns <+
   | str => exact .str
   | nat old copied =>
     refine .nat old ?_
-    obtain ⟨suffix, rfl⟩ := grow
+    obtain ⟨suffix, rfl⟩ := growN
+    rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp copied).1]
+    exact copied
+  | byteArray old copied =>
+    refine .byteArray old ?_
+    obtain ⟨suffix, rfl⟩ := growB
     rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp copied).1]
     exact copied
 
-theorem Item.mono {s ns ns' xs x i} (h : Item s ns xs x i) (grow : ns <+: ns') :
-    Item s ns' xs x i := by
+theorem Item.mono {s ns ns' bs bs' xs x i} (h : Item s ns bs xs x i)
+    (growN : ns <+: ns') (growB : bs <+: bs') :
+    Item s ns' bs' xs x i := by
   cases h with
   | val after read value stuck =>
-    exact .val after read (value.mono grow) stuck
+    exact .val after read (value.mono growN growB) stuck
   | env after read subst env => exact .env after read subst env
   | subst after read key => exact .subst after read key
 
-theorem Trace.mono {s ns ns' xs is ys} (h : Trace s ns xs is ys) (grow : ns <+: ns') :
-    Trace s ns' xs is ys := by
+theorem Trace.mono {s ns ns' bs bs' xs is ys} (h : Trace s ns bs xs is ys)
+    (growN : ns <+: ns') (growB : bs <+: bs') :
+    Trace s ns' bs' xs is ys := by
   induction h with
   | done => exact .done
-  | step head _ ih => exact .step (head.mono grow) ih
+  | step head _ ih => exact .step (head.mono growN growB) ih
 
 def Edge (s : Input) (v w : nbe.V) : Prop :=
   ∃ slot, s.store.vals.val[v.val]? = some slot ∧ slot.whnf_or_domain ≠ nbe.NONE ∧
     w = slot.whnf_or_domain
 
 def Built (s : Input) (items : alloc.vec.Vec nbe.region.EvacItem)
-    (nats : alloc.vec.Vec Payload) (values envs substs : Index)
+    (nats : alloc.vec.Vec Payload) (byte_arrays : alloc.vec.Vec BytePayload)
+    (values envs substs : Index)
     (pending : alloc.vec.Vec (nbe.V × nbe.V)) : Prop :=
-  ∃ xs, Trace s nats.val [] items.val xs ∧ Indexed (ValueAt xs) values ∧
+  ∃ xs, Trace s nats.val byte_arrays.val [] items.val xs ∧ Indexed (ValueAt xs) values ∧
     Indexed (EnvAt xs) envs ∧ Indexed (SubstAt xs) substs ∧
     ∀ p ∈ pending.val, Edge s p.1 p.2
 
 /-- Chasing dense frame cells can only add work. The borrowed store is returned intact. -/
 theorem dense_store
     {t s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4
-    live_root_count vals_mark envs_mark substs_mark frames items nats val_map env_map subst_map seen_vals
+    live_root_count vals_mark envs_mark substs_mark frames items nats byte_arrays val_map env_map subst_map seen_vals
     seen_envs pending_stamps evacuated_vals s1 pass_roots extra_roots pass collect_stamps root i6 e b5 i7
     en start «end» s2 i8} :
     ∀ iter work out after,
       nbe.region.Engine.evacuate_loop0_loop0_loop0_loop1 iter t s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2
       i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4 live_root_count vals_mark envs_mark substs_mark frames items
-      nats val_map env_map subst_map seen_vals seen_envs pending_stamps work evacuated_vals s1 pass_roots
+      nats byte_arrays val_map env_map subst_map seen_vals seen_envs pending_stamps work evacuated_vals s1 pass_roots
       extra_roots pass collect_stamps root i6 e b5 i7 en start «end» s2 i8 = ok (out, after) → after = s1
       := by
   partial_induct nbe.region.Engine.evacuate_loop0_loop0_loop0_loop1
@@ -181,13 +196,13 @@ theorem dense_store
 /-- The same read-only guarantee holds for a multi-cell sparse frame. -/
 theorem pruned_store
     {t s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4
-    live_root_count vals_mark envs_mark substs_mark frames items nats val_map env_map subst_map seen_vals
+    live_root_count vals_mark envs_mark substs_mark frames items nats byte_arrays val_map env_map subst_map seen_vals
     seen_envs pending_stamps evacuated_vals s1 pass_roots extra_roots pass collect_stamps root i6 e b5 i7
     en start «end» s2 ei i8} :
     ∀ iter work out after,
       nbe.region.Engine.evacuate_loop0_loop0_loop0_loop2 iter t s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2
       i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4 live_root_count vals_mark envs_mark substs_mark frames items
-      nats val_map env_map subst_map seen_vals seen_envs pending_stamps work evacuated_vals s1 pass_roots
+      nats byte_arrays val_map env_map subst_map seen_vals seen_envs pending_stamps work evacuated_vals s1 pass_roots
       extra_roots pass collect_stamps root i6 e b5 i7 en start «end» s2 ei i8 = ok (out, after) → after =
       s1 := by
   partial_induct nbe.region.Engine.evacuate_loop0_loop0_loop0_loop2

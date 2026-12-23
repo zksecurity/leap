@@ -473,6 +473,10 @@ impl ErrMsg {
         self.0.structure = Some(data);
         self
     }
+    pub(crate) fn bind_structure(&mut self, data: crate::elab::lean_meta::StructuredMessage) {
+        self.0.structure = Some(data);
+        self.0.deferred = None;
+    }
     pub(crate) fn structure(&self) -> Option<&crate::elab::lean_meta::StructuredMessage> {
         self.0.structure.as_ref()
     }
@@ -560,8 +564,8 @@ pub struct FVarDecl {
     pub nondep: bool,
     /// The context node that first added this variable.
     pub home: Ctx,
-    /// Whether its type is a class (a local instance).
-    pub inst: bool,
+    /// The class name recorded by `withNewLocalInstance` at declaration time.
+    pub inst_class: Option<Name>,
     pub kind: LocalKind,
 }
 
@@ -1147,7 +1151,7 @@ pub struct ImportMark {
 /// restores `IO.getNumHeartbeats` and `Lean.Meta.realizeConst` resets `initHeartbeats`;
 /// ideas/heartbeats.md, rule 5).
 pub struct RealizationHeartbeats {
-    beats: u64,
+    pub(crate) beats: u64,
     saved: Heartbeats,
 }
 
@@ -1224,13 +1228,18 @@ static TRACE_FLAGS: std::sync::LazyLock<(bool, bool, bool)> = std::sync::LazyLoc
     (on("LEAP_TRACE_TC"), on("LEAP_TRACE_DEFEQ"), on("LEAP_TC_STATS"))
 });
 
-/// The `whnf` results of terms Lean's cache leaves out (free variables, metavariables), by term and transparency: the
-/// result and the metavariable state it holds in.
-pub(super) type WhnfMemo = memo::IdMemo<(u32, u64)>;
+/// A metavariable's type or assignment can mention local declarations that
+/// differ between contexts, even when the input contains no free variables.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) struct MemoResult {
+    expr: Expr,
+    lctx: Ctx,
+    state: u64,
+}
 
-/// The inferred types of terms the inference cache leaves out, by term and whether the transparency is `all`: the type
-/// and the metavariable state it holds in.
-pub(super) type InferMemo = memo::IdMemo<(u32, u64)>;
+/// Results for terms outside the permanent caches, by term and transparency.
+pub(super) type WhnfMemo = memo::IdMemo<MemoResult>;
+pub(super) type InferMemo = memo::IdMemo<MemoResult>;
 
 fn empty_whnf_memo() -> WhnfMemo {
     memo::IdMemo::new()
@@ -1241,11 +1250,35 @@ fn empty_infer_memo() -> InferMemo {
 }
 
 pub(super) struct RealizationMemos {
-    pub(super) imv_memo: memo::ImvMemo,
-    pub(super) assign_epoch: u64,
-    pub(super) undo_epoch: u64,
-    pub(super) whnf_memo: WhnfMemo,
-    pub(super) infer_memo: InferMemo,
+    imv_memo: memo::ImvMemo,
+    assign_epoch: u64,
+    undo_epoch: u64,
+    whnf_memo: WhnfMemo,
+    infer_memo: InferMemo,
+}
+
+impl RealizationMemos {
+    /// Clear all evaluator memos and advance epochs before pooling so recycled tables never leak
+    /// answers across independent realizations or reader jobs.
+    pub(super) fn recycle(
+        mut imv_memo: memo::ImvMemo,
+        assign_epoch: u64,
+        delayed_wb_epoch: u64,
+        undo_epoch: u64,
+        mut whnf_memo: WhnfMemo,
+        mut infer_memo: InferMemo,
+    ) -> Self {
+        let imv_epoch = assign_epoch.wrapping_add(delayed_wb_epoch);
+        let (assign_epoch, undo_epoch) = if imv_epoch < u64::MAX - 1 && undo_epoch < u64::MAX - 1 {
+            (imv_epoch.max(assign_epoch) + 1, undo_epoch + 1)
+        } else {
+            (1, 1)
+        };
+        whnf_memo.clear();
+        infer_memo.clear();
+        imv_memo.clear(assign_epoch, undo_epoch);
+        Self { imv_memo, assign_epoch, undo_epoch, whnf_memo, infer_memo }
+    }
 }
 
 type MVarNames = im::HashMap<Name, u32, rustc_hash::FxBuildHasher>;
@@ -1564,6 +1597,7 @@ pub(crate) struct SavedCommandSettings {
     level_assign_depth: u32,
     transparency: Transparency,
     cfg: defeq::Cfg,
+    cache_infer_type: bool,
     zeta_delta: bool,
     zeta_delta_set: FxHashSet<u32>,
     zeta_tracked: Option<ZetaTracking>,
@@ -1589,6 +1623,7 @@ pub struct TaskRegisters {
     whnf_let_mvar: bool,
     infer_dep_mvar: bool,
     infer_dep_alias: bool,
+    cache_infer_type: bool,
     reduction_diagnostics: diagnostics::Reduction,
     at_matcher: bool,
     can_unfold_custom: Option<CanUnfold>,
@@ -1764,8 +1799,9 @@ pub struct Meta {
     /// scope's local instances, module views).
     pub(crate) entries_version: u64,
     /// The tables of the last environment checkpoint, with what they depend on.
-    checkpoint_tables: std::cell::RefCell<Option<(realize::TablesKey, std::rc::Rc<realize::Tables>)>>,
+    checkpoint_tables: std::cell::RefCell<Option<(realize::TablesKey, std::sync::Arc<realize::Tables>)>>,
     pub info: Info,
+    simp_entries: crate::info::SimpEntries,
     /// The version of the reducibility statuses (`Reducibility::version`) the reduction and instance caches hold
     /// results for.
     caches_red: u64,
@@ -1789,7 +1825,7 @@ pub struct Meta {
     /// Binder infos a context node gives its variable other than its declaration's (Lean's `LocalDecl.binderInfo`,
     /// which Lean code changes per context, `setBinderInfosD`), by node.
     ctx_bis: FxHashMap<u32, BI>,
-    /// Context nodes whose local-instance chain (`last_inst`) differs from their declarations' `FVarDecl.inst`
+    /// Context nodes whose local-instance chain (`last_inst`) differs from their declarations' `FVarDecl.inst_class`
     /// flags (e.g. `withLCtx lctx #[]` omitting local instances while keeping the fvars in scope).
     pub(super) custom_inst_ctxs: FxHashSet<u32>,
     pub lctx: Ctx,
@@ -1804,7 +1840,7 @@ pub struct Meta {
     pub(super) massign_epoch: Vec<u64>,
     pub dassign: FxHashMap<u32, Delayed>,
     pub lmvars: Vec<LMVarDecl>,
-    pub lassign: Vec<Option<Level>>,
+    lassign: inst::LevelAssignments,
     /// `assign_epoch` of the last change to each universe metavariable's assignment or declaration,
     /// including unassignment (0 only if never touched).
     pub(super) lassign_epoch: Vec<u64>,
@@ -1847,6 +1883,8 @@ pub struct Meta {
     whnf_let_mvar: bool,
     infer_dep_mvar: bool,
     infer_dep_alias: bool,
+    /// `Meta.Context.cacheInferType`, including inference nested in reduction and unification.
+    pub(crate) cache_infer_type: bool,
     pub(crate) reduction_diagnostics: diagnostics::Reduction,
     /// Inside match reduction below default transparency (Lean's `canUnfoldAtMatcher`).
     pub at_matcher: bool,
@@ -1899,7 +1937,7 @@ pub struct Meta {
     pub active_ns: Vec<Name>,
     pub(crate) unification_hint_scope: crate::info::UnificationHintScopes,
     hint_index: unification_hint::Index,
-    pub(crate) hint_overlay: Option<Rc<unification_hint::Overlay>>,
+    pub(crate) hint_overlay: Option<std::sync::Arc<unification_hint::Overlay>>,
     /// Signature of `hint_overlay` (0 when `None`), validated by `XEntry` entries that consulted hints.
     pub(crate) overlay_hints_sig: u64,
     /// Active overlay reducibility changes and their hash (0 when empty), validated by `XEntry`.
@@ -1935,6 +1973,13 @@ pub struct Meta {
     /// Pre-compression expressions replaced only by Pass-1/direct path compression (`inst.rs`),
     /// tagged with `assign_epoch` when the compression ran.
     pub(super) compressed_from: FxHashMap<u32, smallvec::SmallVec<[(Expr, u64); 2]>>,
+    /// Active trail counts of `Undo::Reassign` and `Undo::LReassign` per metavariable ID,
+    /// maintained across push/restore so `instantiateMVars` can detect prior native compressions.
+    /// Cleared conservatively wherever `compressed_from` is cleared while `Undo::Reassign`/`LReassign`
+    /// entries remain on the trail: undo tolerates missing entries, and restoring across a clear may
+    /// leave the map empty for earlier reassignments (conservative misses only, never wrong values).
+    reassigned_m: FxHashMap<u32, u32>,
+    reassigned_l: FxHashMap<u32, u32>,
     /// Value of `assign_epoch` at the most recent universe-level metavariable change (assign, undo, reset, adopt).
     last_lassign_change: u64,
     /// Identity of the current metavariable state (parallel to `trail`, length `trail.len() + 1`):
@@ -1993,7 +2038,7 @@ pub struct Meta {
     /// Delta kernel sections after the session's frozen snapshot that a forked lane replays on connect.
     pub(crate) kernel_lane_extra: Vec<(crate::kernel::worker::NativeModule, crate::kernel::worker::SectionAt, bool)>,
     /// Workspace kernel sections (`>= dep_end`) deferred from the zygote's kernel worker until `0..dep_end` is captured.
-    pub(crate) kernel_deferred: Vec<(u32, crate::kernel::worker::SectionAt, bool)>,
+    pub(crate) kernel_deferred: std::collections::VecDeque<(u32, crate::kernel::worker::SectionAt, bool)>,
     /// Dependency module indices whose kernel section was already preinstalled into the zygote's kernel worker.
     pub(crate) kernel_preinstalled: rustc_hash::FxHashSet<u32>,
     /// Workspace module indices preinstalled from a cached workspace-prefix kernel image.
@@ -2128,7 +2173,7 @@ impl Meta {
                 empty_infer_memo(),
             )
         } else if let Some(memos) = memos {
-            // Memos were cleared and their epochs advanced when `restore_realization` pooled them.
+            // Memos were cleared and their epochs advanced when `RealizationMemos::recycle` pooled them.
             (memos.imv_memo, memos.assign_epoch, memos.undo_epoch, memos.whnf_memo, memos.infer_memo)
         } else {
             (
@@ -2154,6 +2199,7 @@ impl Meta {
             env,
             caches_red,
             info,
+            simp_entries: Default::default(),
             fvars: vec![FVarDecl {
                 name: Name::ANON,
                 ty: Expr(0),
@@ -2161,7 +2207,7 @@ impl Meta {
                 bi: BI::Default,
                 nondep: false,
                 home: Ctx(0),
-                inst: false,
+                inst_class: None,
                 kind: LocalKind::Default,
             }],
             ctx_nodes: vec![CtxNode { fvar: 0, name: Name::ANON, prev: Ctx(0), len: 0, last_inst: Ctx(0), run: Ctx(0), jump: Ctx(0), max_root: 0 }],
@@ -2186,7 +2232,7 @@ impl Meta {
             massign_epoch: Vec::new(),
             dassign: FxHashMap::default(),
             lmvars: Vec::new(),
-            lassign: Vec::new(),
+            lassign: Default::default(),
             lassign_epoch: Vec::new(),
             trail: Vec::new(),
             diagnostic_versions: Default::default(),
@@ -2211,6 +2257,7 @@ impl Meta {
             whnf_let_mvar: false,
             infer_dep_mvar: false,
             infer_dep_alias: false,
+            cache_infer_type: true,
             reduction_diagnostics: Default::default(),
             at_matcher: false,
             can_unfold_custom: None,
@@ -2257,6 +2304,8 @@ impl Meta {
             delayed_wb_prev: FxHashMap::default(),
             wb_prev_undo: Vec::new(),
             compressed_from: FxHashMap::default(),
+            reassigned_m: FxHashMap::default(),
+            reassigned_l: FxHashMap::default(),
             last_lassign_change: assign_epoch,
             state_ids: vec![1],
             next_state_id: 1,
@@ -2289,7 +2338,7 @@ impl Meta {
             kernel_pending: Default::default(),
             kernel_replayed: Vec::new(),
             kernel_lane_extra: Vec::new(),
-            kernel_deferred: Vec::new(),
+            kernel_deferred: std::collections::VecDeque::new(),
             kernel_preinstalled: Default::default(),
             ws_kernel_preinstalled: Default::default(),
             overlay_entries: Vec::new(),
@@ -2352,7 +2401,7 @@ impl Meta {
         crate::shared::clear_vec(&mut self.massign_epoch);
         crate::shared::clear_map(&mut self.dassign);
         crate::shared::clear_vec(&mut self.lmvars);
-        crate::shared::clear_vec(&mut self.lassign);
+        self.lassign.clear();
         crate::shared::clear_vec(&mut self.lassign_epoch);
         crate::shared::clear_vec(&mut self.trail);
         crate::shared::clear_vec(&mut self.state_ids);
@@ -2371,6 +2420,8 @@ impl Meta {
         self.delayed_wb_prev.clear();
         self.wb_prev_undo.clear();
         self.compressed_from.clear();
+        self.reassigned_m.clear();
+        self.reassigned_l.clear();
         self.undo_epoch += 1;
         self.undo_floors.clear();
         self.undo_floors.push((self.undo_epoch, 0));
@@ -2421,6 +2472,7 @@ impl Meta {
         self.level_assign_depth = 0;
         self.transparency = Transparency::Default;
         self.cfg = defeq::Cfg::default();
+        self.cache_infer_type = true;
         self.zeta_delta = true;
         self.zeta_delta_set.clear();
         self.config_stash = [const { None }; 8];
@@ -2440,6 +2492,7 @@ impl Meta {
             level_assign_depth: self.level_assign_depth,
             transparency: self.transparency,
             cfg: self.cfg,
+            cache_infer_type: self.cache_infer_type,
             zeta_delta: self.zeta_delta,
             zeta_delta_set: std::mem::take(&mut self.zeta_delta_set),
             zeta_tracked: self.zeta_tracked.take(),
@@ -2458,6 +2511,7 @@ impl Meta {
         self.level_assign_depth = saved.level_assign_depth;
         self.transparency = saved.transparency;
         self.cfg = saved.cfg;
+        self.cache_infer_type = saved.cache_infer_type;
         self.zeta_delta = saved.zeta_delta;
         self.zeta_delta_set = saved.zeta_delta_set;
         self.zeta_tracked = saved.zeta_tracked;
@@ -2549,7 +2603,8 @@ impl Meta {
         if !self.aux.is_empty() && let Some(entry) = self.aux.entry(n) {
             return entry.get(self.exported_lookup).is_some();
         }
-        !self.is_hidden(n) && self.seen_form::<true>(n).is_some()
+        !self.is_hidden(n) && (self.seen_form::<true>(n).is_some()
+            || self.pending_nested(n, self.exported_lookup).is_some())
     }
 
     /// What [`Meta::find`] of `n` finds, decided without decoding it, noting the lookup as `find` does.
@@ -2600,9 +2655,34 @@ impl Meta {
             }
             return None;
         }
-        let (i, axiom) = self.seen_form::<KERNEL>(n)?;
-        self.note_find(n);
-        Some(Resolved::Indexed { i, axiom })
+        if let Some((i, axiom)) = self.seen_form::<KERNEL>(n) {
+            self.note_find(n);
+            return Some(Resolved::Indexed { i, axiom });
+        }
+        self.pending_nested(n, self.exported_lookup).map(Resolved::Aux)
+    }
+
+    /// Nested constants are part of the proof's installation. An earlier
+    /// command or a branch hiding that installation cannot see them.
+    pub(super) fn pending_nested(&self, n: Name, public: bool) -> Option<&crate::env::Const> {
+        if !self.env.has_pending_theorems() { return None; }
+        let public = public && self.is_export_module();
+        let (parent, i, realized) = if let Some((parent, i)) = self.env.proof_parent(&self.st, n, |p| self.branch_installation(p)) {
+            (parent, i, None)
+        } else {
+            let (parent, i, c) = self.env.proof_realization(n, public, |p| self.branch_installation(p))?;
+            (parent, i, Some(c))
+        };
+        if self.is_hidden(parent)
+            || self.seen_form::<false>(parent)?.0 != i
+            || public && realized.is_none() && !self.contains_public(parent)
+        {
+            return None;
+        }
+        let c = realized.or_else(|| self.env.nested_constant(&self.st, i, n, public))?;
+        if self.searching > 0 { self.searched_hidden.set(true); }
+        self.found.borrow_mut().aux = true;
+        Some(c)
     }
 
     #[inline(always)]
@@ -2647,7 +2727,9 @@ impl Meta {
             }
             return None;
         }
-        let (_, tag, _) = self.seen_form_with_kind::<false>(n)?;
+        let Some((_, tag, _)) = self.seen_form_with_kind::<false>(n) else {
+            return self.pending_nested(n, self.exported_lookup).map(|c| c.kind.tag());
+        };
         self.note_find(n);
         Some(tag)
     }
@@ -2839,7 +2921,7 @@ impl Meta {
     }
     /// `prev` extended by `fvar` under the user name `name` (the declaration's, or another context's renaming).
     pub fn push_named(&mut self, prev: Ctx, fvar: u32, name: Name) -> Ctx {
-        let is_inst = self.fvars[fvar as usize].inst;
+        let is_inst = self.fvars[fvar as usize].inst_class.is_some();
         self.push_named_inst(prev, fvar, name, is_inst)
     }
     fn push_named_inst(&mut self, prev: Ctx, fvar: u32, name: Name, is_inst: bool) -> Ctx {
@@ -2850,14 +2932,14 @@ impl Meta {
         let mut node = CtxNode { fvar, name, prev, len: p.len + 1, last_inst, run: id, jump: Ctx(0), max_root };
         node.index(&self.ctx_nodes, id);
         self.ctx_nodes.push(node);
-        if is_inst != self.fvars[fvar as usize].inst
+        if is_inst != self.fvars[fvar as usize].inst_class.is_some()
             || (!self.custom_inst_ctxs.is_empty() && self.custom_inst_ctxs.contains(&prev.0))
         {
             self.custom_inst_ctxs.insert(id.0);
         }
         id
     }
-    /// Whether `c` has a filtered local-instance chain that differs from its declarations' `FVarDecl.inst` flags.
+    /// Whether `c` has a filtered local-instance chain that differs from its declarations' `FVarDecl.inst_class` flags.
     #[inline]
     pub fn is_custom_inst_ctx(&self, c: Ctx) -> bool {
         !self.custom_inst_ctxs.is_empty() && self.custom_inst_ctxs.contains(&c.0)
@@ -2920,27 +3002,29 @@ impl Meta {
         self.push_local_kind(name, ty, val, BI::Default, nondep, LocalKind::ImplDetail)
     }
     fn push_local_kind(&mut self, name: Name, ty: Expr, val: Option<Expr>, bi: BI, nondep: bool, kind: LocalKind) -> Expr {
-        let inst = kind == LocalKind::Default && self.local_instance_class(ty);
-        self.push_decl(name, ty, val, bi, nondep, kind, inst)
+        let inst_class = self.local_instance_class(kind == LocalKind::Default, ty);
+        self.push_decl(name, ty, val, bi, nondep, kind, inst_class)
     }
     /// Add a local Lean code declared to the current context: a local instance when its type is a class, as Lean's
     /// `withLocalDecl`, `withLetDecl` and `intro` make it whatever its kind, except a recursive declaration's own
     /// local, which `withAuxDecl` binds as no local instance.
     pub fn push_lean_local(&mut self, name: Name, ty: Expr, val: Option<Expr>, bi: BI, nondep: bool, kind: LocalKind) -> Expr {
-        let inst = Self::lean_local_instance(kind) && self.local_instance_class(ty);
-        self.push_decl(name, ty, val, bi, nondep, kind, inst)
+        let inst_class = self.local_instance_class(Self::lean_local_instance(kind), ty);
+        self.push_decl(name, ty, val, bi, nondep, kind, inst_class)
     }
-    /// Whether a local of type `ty` is a local instance: its type a class (`withNewFVar`'s `isClass?`, whose
-    /// `catch _ => none` lets a runtime exception through). Binding a local cannot fail here, so a runtime exception is
-    /// left to the next limit check.
-    fn local_instance_class(&mut self, ty: Expr) -> bool {
+    /// Keep the result of `withNewFVar`'s `isClass?` for every projection of the
+    /// context. The caller's environment and reduction settings can change.
+    fn local_instance_class(&mut self, eligible: bool, ty: Expr) -> Option<Name> {
+        if !eligible { return None; }
         match self.is_class(ty) {
-            Ok(class) => class.is_some(),
+            Ok(class) => class,
             Err(ex) => {
+                // Binding a local cannot fail here. Preserve runtime exceptions
+                // for the next limit check, as `catch _ => none` lets them through.
                 if let Err(runtime) = ex.into_caught() {
                     runtime.defer();
                 }
-                false
+                None
             }
         }
     }
@@ -2948,9 +3032,9 @@ impl Meta {
     fn lean_local_instance(kind: LocalKind) -> bool {
         !matches!(kind, LocalKind::AuxDecl(_))
     }
-    fn push_decl(&mut self, name: Name, ty: Expr, val: Option<Expr>, bi: BI, nondep: bool, kind: LocalKind, inst: bool) -> Expr {
+    fn push_decl(&mut self, name: Name, ty: Expr, val: Option<Expr>, bi: BI, nondep: bool, kind: LocalKind, inst_class: Option<Name>) -> Expr {
         let id = self.fvars.len() as u32;
-        self.fvars.push(FVarDecl { name, ty, val, bi, nondep, home: Ctx(0), inst, kind });
+        self.fvars.push(FVarDecl { name, ty, val, bi, nondep, home: Ctx(0), inst_class, kind });
         let c = self.push_node(self.lctx, id);
         self.fvars[id as usize].home = c;
         self.lctx = c;
@@ -2960,15 +3044,15 @@ impl Meta {
     pub fn undeclared_fvar(&mut self, name: Name) -> Expr {
         let id = self.fvars.len() as u32;
         let e = self.st.fvar(id);
-        self.fvars.push(FVarDecl { name, ty: e, val: None, bi: BI::Default, nondep: false, home: UNDECLARED, inst: false, kind: LocalKind::Default });
+        self.fvars.push(FVarDecl { name, ty: e, val: None, bi: BI::Default, nondep: false, home: UNDECLARED, inst_class: None, kind: LocalKind::Default });
         e
     }
     /// Give the undeclared free variable `x` the declaration of kind `kind` Lean code made, added to the current
     /// context (a local instance as `push_lean_local` decides).
     pub fn declare_fvar(&mut self, x: u32, name: Name, ty: Expr, val: Option<Expr>, bi: BI, nondep: bool, kind: LocalKind) {
         debug_assert_eq!(self.fvars[x as usize].home, UNDECLARED);
-        let inst = Self::lean_local_instance(kind) && self.local_instance_class(ty);
-        self.fvars[x as usize] = FVarDecl { name, ty, val, bi, nondep, home: UNDECLARED, inst, kind };
+        let inst_class = self.local_instance_class(Self::lean_local_instance(kind), ty);
+        self.fvars[x as usize] = FVarDecl { name, ty, val, bi, nondep, home: UNDECLARED, inst_class, kind };
         let c = self.push_node(self.lctx, x);
         self.fvars[x as usize].home = c;
         self.lctx = c;
@@ -3162,8 +3246,6 @@ impl Meta {
         }
     }
 
-    /// Read an open term produced in another local context using this context's
-    /// declarations for the same Lean free variables. Unrelated variables stay free.
     #[inline]
     fn ctx_remap_get(&self, cid: u32) -> Option<(u64, u32, u32)> {
         let e = *self.ctx_remap_ids.get(cid as usize)?;
@@ -3179,9 +3261,11 @@ impl Meta {
         self.ctx_remap_ids[i] = CtxRemapEntry { rel_ver, kid, lo };
     }
 
-    pub(crate) fn fvars_in_context(&mut self, ctx: Ctx, e: Expr) -> Expr {
-        if self.st.fvar_alias.is_empty() || !self.st.has_fvar(e) || ctx == UNDECLARED || ctx.0 == 0 {
-            return e;
+    /// The interned sequence of aliased declarations and the first expression
+    /// that can mention a different declaration of one of their free variables.
+    fn context_remap(&mut self, ctx: Ctx) -> (u32, u32) {
+        if ctx == UNDECLARED || ctx.0 == 0 {
+            return (0, u32::MAX);
         }
         let alias_ver = self.st.fvar_alias_ver;
         if self.ctx_remap_ids.is_empty() || alias_ver.wrapping_sub(self.ctx_remap_base_ver) >= (u32::MAX - 1) as u64 {
@@ -3189,7 +3273,7 @@ impl Meta {
             self.ctx_remap_base_ver = alias_ver;
         }
         let rel_ver = (alias_ver.wrapping_sub(self.ctx_remap_base_ver) as u32) + 1;
-        let (key_id, lower_bound) = if let Some((ver, kid, lo)) = self.ctx_remap_get(ctx.0)
+        if let Some((ver, kid, lo)) = self.ctx_remap_get(ctx.0)
             && self.ctx_remap_still_valid(ctx, ver, alias_ver)
         {
             if ver != alias_ver {
@@ -3224,7 +3308,16 @@ impl Meta {
                 self.ctx_remap_set(cid, rel_ver, kid, lo);
             }
             (kid, lo)
-        };
+        }
+    }
+
+    /// Read an open term produced in another local context using this context's
+    /// declarations for the same Lean free variables. Unrelated variables stay free.
+    pub(crate) fn fvars_in_context(&mut self, ctx: Ctx, e: Expr) -> Expr {
+        if self.st.fvar_alias.is_empty() || !self.st.has_fvar(e) {
+            return e;
+        }
+        let (key_id, lower_bound) = self.context_remap(ctx);
         if key_id == 0 || e.0 < lower_bound {
             return e;
         }
@@ -3380,7 +3473,7 @@ impl Meta {
     }
     /// `prev` extended by `fvar` under the user name `name` and binder info `bi` (another context's change).
     pub fn push_named_bi(&mut self, prev: Ctx, fvar: u32, name: Name, bi: BI) -> Ctx {
-        let is_inst = self.fvars[fvar as usize].inst;
+        let is_inst = self.fvars[fvar as usize].inst_class.is_some();
         self.push_named_bi_inst(prev, fvar, name, bi, is_inst)
     }
     fn push_named_bi_inst(&mut self, prev: Ctx, fvar: u32, name: Name, bi: BI, is_inst: bool) -> Ctx {
@@ -3554,6 +3647,14 @@ impl Meta {
         self.materialize_mvar_ty(m, ty)
     }
 
+    /// A declaration stores its type in the goal's context. Inspecting that type
+    /// in a different context reads the caller's declarations of its free variables.
+    #[inline]
+    fn mvar_ty_here(&mut self, m: u32) -> Expr {
+        let ty = self.mvar_ty(m);
+        self.fvars_in_context(self.lctx, ty)
+    }
+
     #[inline(never)]
     fn materialize_mvar_ty(&mut self, m: u32, encoded: Expr) -> Expr {
         let entry = self.lazy_mvar_tys.entries[(encoded.0 - LAZY_TY_BASE) as usize];
@@ -3645,7 +3746,7 @@ impl Meta {
     pub fn undeclared_lmvar(&mut self, order: LMVarOrder) -> Level {
         let id = self.lmvars.len() as u32;
         self.lmvars.push(LMVarDecl { depth: u32::MAX, order });
-        self.lassign.push(None);
+        self.lassign.declare();
         self.lassign_epoch.push(0);
         self.st.lv.mvar(id)
     }
@@ -3653,14 +3754,14 @@ impl Meta {
     pub fn new_lean_lmvar(&mut self, order: LMVarOrder) -> Level {
         let id = self.lmvars.len() as u32;
         self.lmvars.push(LMVarDecl { depth: self.depth, order });
-        self.lassign.push(None);
+        self.lassign.declare();
         self.lassign_epoch.push(0);
         self.st.lv.mvar(id)
     }
     pub fn new_lmvar(&mut self) -> Level {
         let id = self.lmvars.len() as u32;
         self.lmvars.push(LMVarDecl { depth: self.depth, order: LMVarOrder { created_after: id, lean_name: Name::ANON } });
-        self.lassign.push(None);
+        self.lassign.declare();
         self.lassign_epoch.push(0);
         self.st.lv.mvar(id)
     }
@@ -3679,6 +3780,13 @@ impl Meta {
     }
     pub fn assignment(&self, m: u32) -> Option<Expr> {
         self.massign[m as usize]
+    }
+    /// Reducing an assignment reads its open terms in the caller's context,
+    /// as does substituting it with `instantiate_mvars_in`.
+    #[inline]
+    fn assignment_here(&mut self, m: u32) -> Option<Expr> {
+        let value = self.assignment(m)?;
+        Some(self.fvars_in_context(self.lctx, value))
     }
     #[inline(always)]
     pub(super) fn imv_epoch(&self) -> u64 {
@@ -3734,6 +3842,21 @@ impl Meta {
         *self.state_ids.last().unwrap()
     }
     #[inline]
+    fn memo_result(&self, expr: Expr) -> MemoResult {
+        MemoResult { expr, lctx: self.lctx, state: self.state_id() }
+    }
+    #[inline]
+    fn read_memo(&mut self, entry: Option<MemoResult>) -> Option<Expr> {
+        let value = entry?;
+        if value.state != self.state_id() { return None; }
+        if value.lctx != self.lctx && !self.st.fvar_alias.is_empty()
+            && self.context_remap(value.lctx).0 != self.context_remap(self.lctx).0
+        {
+            return None;
+        }
+        Some(value.expr)
+    }
+    #[inline]
     pub(super) fn root_state_id(&self) -> u64 {
         self.state_ids[0]
     }
@@ -3753,6 +3876,8 @@ impl Meta {
         if self.massign[m as usize].is_some() {
             self.undo_epoch += 1;
             self.compressed_from.clear();
+            self.reassigned_m.clear();
+            self.reassigned_l.clear();
         } else {
             self.compressed_from.remove(&m);
         }
@@ -3793,6 +3918,8 @@ impl Meta {
                 self.assign_epoch += 1;
                 self.undo_epoch += 1;
                 self.compressed_from.clear();
+                self.reassigned_m.clear();
+                self.reassigned_l.clear();
                 self.massign[m as usize] = next;
                 self.massign_epoch[m as usize] = self.assign_epoch;
                 self.push_trail(Undo::SetAssignment(m, old, had_wb), true);
@@ -3824,6 +3951,22 @@ impl Meta {
     /// Replace an assignment by an equivalent one (path compression), preserving delayed write-back state.
     pub fn reassign_pub(&mut self, m: u32, v: Expr) {
         self.reassign_with_wb(m, v, false, false);
+    }
+    /// Whether any expression metavariable has an active `Undo::Reassign` entry on the trail.
+    pub fn has_reassigned_mvars(&self) -> bool {
+        !self.reassigned_m.is_empty()
+    }
+    /// Whether any universe metavariable has an active `Undo::LReassign` entry on the trail.
+    pub fn has_reassigned_lmvars(&self) -> bool {
+        !self.reassigned_l.is_empty()
+    }
+    /// Whether expression metavariable `m` has an active `Undo::Reassign` entry on the trail.
+    pub fn is_reassigned_mvar(&self, m: u32) -> bool {
+        self.reassigned_m.contains_key(&m)
+    }
+    /// Whether universe metavariable `m` has an active `Undo::LReassign` entry on the trail.
+    pub fn is_reassigned_lmvar(&self, m: u32) -> bool {
+        self.reassigned_l.contains_key(&m)
     }
     /// Replace an assignment by its Pass-1/direct path-compressed equivalent (when `fvars_in_context`
     /// was a no-op), recording `old` as a valid pre-compression ancestor for `compressed_from_epoch`.
@@ -3857,14 +4000,16 @@ impl Meta {
         };
         self.massign[m as usize] = Some(v);
         self.massign_epoch[m as usize] = self.assign_epoch;
+        *self.reassigned_m.entry(m).or_insert(0) += 1;
         self.push_trail(Undo::Reassign(m, old, push_wb, pushed_cf), false);
         self.mark_m(m);
     }
     /// Replace a universe assignment by an equivalent one (path compression).
     pub fn lreassign_pub(&mut self, m: u32, l: Level) {
         let old = self.lassign[m as usize].unwrap();
-        self.lassign[m as usize] = Some(l);
+        self.lassign.set(m as usize, Some(l));
         self.lassign_epoch[m as usize] = self.assign_epoch;
+        *self.reassigned_l.entry(m).or_insert(0) += 1;
         self.push_trail(Undo::LReassign(m, old), false);
         self.mark_l(m);
     }
@@ -3889,6 +4034,8 @@ impl Meta {
         if self.dassign.contains_key(&m) {
             self.undo_epoch += 1;
             self.compressed_from.clear();
+            self.reassigned_m.clear();
+            self.reassigned_l.clear();
         }
         self.assign_epoch += 1;
         let old = self.dassign.insert(m, Delayed { fvars, pending });
@@ -3902,6 +4049,8 @@ impl Meta {
         self.assign_epoch += 1;
         self.undo_epoch += 1;
         self.compressed_from.clear();
+        self.reassigned_m.clear();
+        self.reassigned_l.clear();
         self.massign_epoch[m as usize] = self.assign_epoch;
         self.push_trail(Undo::Delayed(m, Some(Box::new(old))), true);
         self.mark_m(m);
@@ -3953,7 +4102,7 @@ impl Meta {
     fn redeclare_mvar_decl(&mut self, m: u32, d: MVarDecl) {
         let (lctx, user_name) = (d.lctx, d.user_name);
         let old = std::mem::replace(&mut self.mvars[m as usize], d);
-        if old.user_name != user_name || !old.declared() {
+        if old.user_name != user_name || old.declared() != (lctx != UNDECLARED) {
             if old.declared() && !old.user_name.is_anon() {
                 self.user_names.remove(&old.user_name);
             }
@@ -3996,10 +4145,12 @@ impl Meta {
         if old.is_some() {
             self.undo_epoch += 1;
             self.compressed_from.clear();
+            self.reassigned_m.clear();
+            self.reassigned_l.clear();
         }
         self.assign_epoch += 1;
         self.last_lassign_change = self.imv_epoch();
-        self.lassign[m as usize] = value;
+        self.lassign.set(m as usize, value);
         self.lassign_epoch[m as usize] = self.assign_epoch;
         self.push_trail(Undo::LAssign(m, old), true);
         self.mark_l(m);
@@ -4211,6 +4362,12 @@ impl Meta {
             self.undone.1.set_span(span);
         }
     }
+    /// The trail still contains `p` and no assignment has been added or removed since.
+    /// Path compression rewrites existing assignments without changing the state ID.
+    pub(crate) fn assignments_unchanged(&self, p: &Point) -> bool {
+        let s = &p.saved;
+        p.branch.get().is_none() && self.floor_since(s) == s.trail && self.state_ids[s.trail] == self.state_id()
+    }
     /// Whether the current metavariable state is still at `p` (`goto_point(p)` would be a no-op).
     pub fn at_point(&self, p: &Point) -> bool {
         let s = &p.saved;
@@ -4393,7 +4550,7 @@ impl Meta {
                     self.mark_m(m);
                 }
                 Undo::LAssign(m, old) => {
-                    self.lassign[m as usize] = old;
+                    self.lassign.set(m as usize, old);
                     self.lassign_epoch[m as usize] = self.assign_epoch;
                     self.last_lassign_change = self.imv_epoch();
                     self.mark_l(m);
@@ -4418,6 +4575,12 @@ impl Meta {
                 Undo::Reassign(m, v, popped_wb, popped_cf) => {
                     self.massign[m as usize] = Some(v);
                     self.massign_epoch[m as usize] = self.assign_epoch;
+                    if let Some(c) = self.reassigned_m.get_mut(&m) {
+                        *c -= 1;
+                        if *c == 0 {
+                            self.reassigned_m.remove(&m);
+                        }
+                    }
                     if popped_wb
                         && let Some(vec) = self.delayed_wb_prev.get_mut(&m)
                     {
@@ -4448,8 +4611,14 @@ impl Meta {
                     self.mark_m(m);
                 }
                 Undo::LReassign(m, l) => {
-                    self.lassign[m as usize] = Some(l);
+                    self.lassign.set(m as usize, Some(l));
                     self.lassign_epoch[m as usize] = self.assign_epoch;
+                    if let Some(c) = self.reassigned_l.get_mut(&m) {
+                        *c -= 1;
+                        if *c == 0 {
+                            self.reassigned_l.remove(&m);
+                        }
+                    }
                     self.last_lassign_change = self.imv_epoch();
                     self.mark_l(m);
                 }
@@ -4536,7 +4705,7 @@ impl Meta {
                     self.mark_m(m);
                 }
                 Undo::LAssign(m, old) => {
-                    self.lassign[m as usize] = old;
+                    self.lassign.set(m as usize, old);
                     self.lassign_epoch[m as usize] = self.assign_epoch;
                     self.last_lassign_change = self.imv_epoch();
                     self.mark_l(m);
@@ -4561,6 +4730,12 @@ impl Meta {
                 Undo::Reassign(m, v, popped_wb, popped_cf) => {
                     self.massign[m as usize] = Some(v);
                     self.massign_epoch[m as usize] = self.assign_epoch;
+                    if let Some(c) = self.reassigned_m.get_mut(&m) {
+                        *c -= 1;
+                        if *c == 0 {
+                            self.reassigned_m.remove(&m);
+                        }
+                    }
                     if popped_wb
                         && let Some(vec) = self.delayed_wb_prev.get_mut(&m)
                     {
@@ -4591,8 +4766,14 @@ impl Meta {
                     self.mark_m(m);
                 }
                 Undo::LReassign(m, l) => {
-                    self.lassign[m as usize] = Some(l);
+                    self.lassign.set(m as usize, Some(l));
                     self.lassign_epoch[m as usize] = self.assign_epoch;
+                    if let Some(c) = self.reassigned_l.get_mut(&m) {
+                        *c -= 1;
+                        if *c == 0 {
+                            self.reassigned_l.remove(&m);
+                        }
+                    }
                     self.last_lassign_change = self.imv_epoch();
                     self.mark_l(m);
                 }
@@ -4727,6 +4908,7 @@ impl Meta {
             whnf_let_mvar: self.whnf_let_mvar,
             infer_dep_mvar: self.infer_dep_mvar,
             infer_dep_alias: self.infer_dep_alias,
+            cache_infer_type: self.cache_infer_type,
             reduction_diagnostics: Default::default(),
             at_matcher: self.at_matcher,
             can_unfold_custom: None,
@@ -4749,9 +4931,21 @@ impl Meta {
         use std::mem::swap;
         macro_rules! fields { ($($f:ident),* $(,)?) => { $(swap(&mut self.$f, &mut r.$f);)* } }
         fields!(lctx, depth, native_mctx_scopes, level_assign_depth, transparency, eta_struct, smart_unfolding, zeta_delta, zeta_delta_set,
-            config_stash, zeta_tracked, whnf_let_mvar, infer_dep_mvar, infer_dep_alias, reduction_diagnostics, at_matcher, can_unfold_custom, can_unfold_id, lean_fresh,
+            config_stash, zeta_tracked, whnf_let_mvar, infer_dep_mvar, infer_dep_alias, cache_infer_type, reduction_diagnostics, at_matcher, can_unfold_custom, can_unfold_id, lean_fresh,
             mvars_to_abstract, cfg, opts, hb, defeq_depth, recursion_depth, track, exporting);
         swap(&mut self.synth.pending_depth, &mut r.synth_pending_depth);
+    }
+
+    /// The runtime flushed the outgoing task before switching. Resume the
+    /// incoming task after restoring its trail, past other tasks' work and
+    /// the work of the switch itself.
+    pub fn resume_task_heartbeats(&mut self) {
+        self.hb.units = crate::units::cost();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn heartbeat_remainder(&self) -> u64 {
+        self.hb.remainder
     }
     /// The settings under which the caches that depend on settings serve every task with the same ones: `None` when
     /// a native scope's caches are its own (zeta tracking, a custom unfolding predicate, a `zetaDeltaSet`).
@@ -4965,7 +5159,7 @@ impl Meta {
     // Universe levels.
 
     pub fn instantiate_level(&mut self, l: Level) -> Level {
-        if !self.st.lv.has_mvar(l) {
+        if !self.lassign.has_assignments() || !self.st.lv.has_mvar(l) {
             return l;
         }
         match self.st.lv.get(l) {
@@ -4973,9 +5167,7 @@ impl Meta {
                 Some(v) => {
                     let v2 = self.instantiate_level(v);
                     if v2 != v {
-                        self.lassign[m as usize] = Some(v2);
-                        self.push_trail(Undo::LReassign(m, v), false);
-                        self.mark_l(m);
+                        self.lreassign_pub(m, v2);
                     }
                     v2
                 }
@@ -6143,7 +6335,7 @@ mod depth_scope_tests {
 
         // Path 1: `restore` (`restore_trail`).
         m.note_zeta(7);
-        m.infer_memo.put(prop.0 as u64, (prop.0, m.state_id()));
+        m.infer_memo.put(prop.0 as u64, m.memo_result(prop));
         m.caches.infer_fvar.insert((prop, m.lctx, false), (prop, m.st.fvar_alias_ver));
         m.restore(base.clone());
         assert!(m.infer_memo.get(prop.0 as u64).is_none());
@@ -6151,7 +6343,7 @@ mod depth_scope_tests {
 
         // Path 2: `goto` (`restore_trail_only`, when no held points sit above `base`).
         m.note_zeta(7);
-        m.infer_memo.put(prop.0 as u64, (prop.0, m.state_id()));
+        m.infer_memo.put(prop.0 as u64, m.memo_result(prop));
         m.caches.infer_fvar.insert((prop, m.lctx, false), (prop, m.st.fvar_alias_ver));
         m.goto(&base, &base_snap);
         assert!(m.infer_memo.get(prop.0 as u64).is_none());
@@ -6326,7 +6518,7 @@ mod fvars_in_context_incremental_tests {
     fn whnf_and_infer_memo_pools_release_oversized_buffers_on_return_and_reset() {
         let mut m = Meta::new(Store::empty(), Env::new(vec![]), Default::default());
         let mut small_w = m.take_whnf_memo();
-        small_w.put(1, (2, 3));
+        small_w.put(1, Default::default());
         let w_ptr = small_w.slots_ptr();
         m.return_whnf_memo(small_w);
         assert_eq!(m.free_whnf_memos.len(), 1);
@@ -6335,19 +6527,19 @@ mod fvars_in_context_incremental_tests {
         assert_eq!(reused_w.get(1), None);
 
         let mut big_w = m.take_whnf_memo();
-        for k in 0..5000u64 { big_w.put(k, (k as u32, k)); }
+        for k in 0..5000u64 { big_w.put(k, Default::default()); }
         assert!(big_w.slots_len() > (1 << 12));
         m.return_whnf_memo(big_w);
         assert!(m.free_whnf_memos.is_empty());
 
         let mut big_i = m.take_infer_memo();
-        for k in 0..5000u64 { big_i.put(k, (k as u32, k)); }
+        for k in 0..5000u64 { big_i.put(k, Default::default()); }
         assert!(big_i.slots_len() > (1 << 12));
         m.return_infer_memo(big_i);
         assert!(m.free_infer_memos.is_empty());
 
         let mut small_i = m.take_infer_memo();
-        small_i.put(7, (8, 9));
+        small_i.put(7, Default::default());
         m.return_infer_memo(small_i);
         m.return_whnf_memo(reused_w);
         assert_eq!(m.free_infer_memos.len(), 1);
@@ -6474,6 +6666,25 @@ mod fvars_in_context_incremental_tests {
             }
             m.clear_ctx_membership();
         }
+    }
+
+    #[test]
+    fn memo_entries_follow_aliases_across_local_extensions() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let ty = m.st.prop();
+        let x = m.push_local(Name::ANON, ty, None, BI::Default, false);
+        let root = m.lctx;
+        let cached = m.memo_result(x);
+        m.lctx = Ctx(0);
+        let alias = m.push_local_alias(root, m.fvar_id(x), ty, None, false);
+        let other = m.memo_result(alias);
+        m.push_local(Name::ANON, ty, None, BI::Default, false);
+        assert_eq!(m.read_memo(Some(cached)), None);
+        assert_eq!(m.read_memo(Some(other)), Some(alias));
+        m.lctx = root;
+        m.push_local(Name::ANON, ty, None, BI::Default, false);
+        assert_eq!(m.read_memo(Some(cached)), Some(x));
+        assert_eq!(m.read_memo(Some(other)), None);
     }
 
     #[test]

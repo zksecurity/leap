@@ -64,14 +64,13 @@ theorem step.Engine_projection_type_loop0_loop0 {W : World} {o : Option InputId}
   have hpre : ∀ i x q w mid, cc i x q = ok (w, mid) → ∃ u, q = u ++ mid :=
     fun i x q w mid h => (hcc i x q w mid h).1
   refine ⟨member_prefix hpre _ _ run, fun hleg => ?_⟩
-  have hS : ProjTypeLoop0Loop0Spec W (fun a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 a41 a42 a43 a44 a45 a46 a47 a48 a49 a50 a51 a52 a53 a54 a55 a56 a57 => atCursor
+  have hS : ProjTypeLoop0Loop0Spec W (fun a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 a41 a42 a43 a44 a45 a46 a47 a48 a49 a50 a51 a52 a53 a54 a55 => atCursor
       (fun arg => (Engine.projection_type_loop0_loop0.member arg).evalWith cc (Engine.projection_type_loop0_loop0.member arg).entry) q
-      (show In Engine.projection_type_loop0_loop0.index from (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31, a32, a33, a34, a35, a36, a37, a38, a39, a40, a41, a42, a43, a44, a45, a46, a47, a48, a49, a50, a51, a52, a53, a54, a55, a56, a57))) :=
+      (show In Engine.projection_type_loop0_loop0.index from (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31, a32, a33, a34, a35, a36, a37, a38, a39, a40, a41, a42, a43, a44, a45, a46, a47, a48, a49, a50, a51, a52, a53, a54, a55))) :=
     Layered.Nbe.Physical.projection_type_loop0_loop0_stepP
       hpre
       (fun q hq => of_post.Engine_ty_pi (fun x w mid h => (hcc Engine.ty_pi.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_pi_domain (fun x w mid h => (hcc Engine.pi_domain.index x q w mid h).2 hq))
-      (fun q hq => of_post.Engine_is_prop_type (fun x w mid h => (hcc Engine.is_prop_type.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_project (fun x w mid h => (hcc Engine.project.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_pi_apply (fun x w mid h => (hcc Engine.pi_apply.index x q w mid h).2 hq))
       (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.pi_uses_binder_src (by assumption) (by assumption) hb)
@@ -496,9 +495,9 @@ private theorem contract_iota {W : World} {o : Option InputId}
       (fun q hq => of_post.Engine_k_constructor (fun x w mid h => (hcc Engine.k_constructor.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_structure_eta (fun x w mid h => (hcc Engine.structure_eta.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_whnf (fun x w mid h => (hcc Engine.whnf.index x q w mid h).2 hq))
-      (fun q hq => of_post.Engine_string_constructor (fun x w mid h => (hcc Engine.string_constructor.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_major_premise (fun x w mid h => (hcc Engine.major_premise.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_value_type (fun x w mid h => (hcc Engine.value_type.index x q w mid h).2 hq))
+      (fun q hq => of_post.Engine_is_prop_type (fun x w mid h => (hcc Engine.is_prop_type.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_value_sort_level (fun x w mid h => (hcc Engine.value_sort_level.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_constructor_of_family (fun x w mid h => (hcc Engine.constructor_of_family.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_checked_type (fun x w mid h => (hcc Engine.checked_type.index x q w mid h).2 hq))
@@ -564,22 +563,18 @@ theorem step.Engine_structure_eta {W : World} {o : Option InputId} (x : In Engin
   have hpre : ∀ i x q w mid, cc i x q = ok (w, mid) → ∃ u, q = u ++ mid :=
     fun i x q w mid h => (hcc i x q w mid h).1
   refine ⟨member_prefix hpre _ _ run, fun hleg => ?_⟩
-  have hS : StructureEtaSpec W (fun a1 a2 a3 a4 => atCursor
+  have hS : StructureEtaSpec W (fun a1 a2 a3 => atCursor
       (fun arg => (Engine.structure_eta.member arg).evalWith cc (Engine.structure_eta.member arg).entry) q
-      (show In Engine.structure_eta.index from (a1, a2, a3, a4))) :=
+      (show In Engine.structure_eta.index from (a1, a2, a3))) :=
     Layered.Nbe.Physical.structure_eta_stepP
       hpre
       (fun q hq => of_post.Engine_checked_type (fun x w mid h => (hcc Engine.checked_type.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_value_type (fun x w mid h => (hcc Engine.value_type.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_whnf (fun x w mid h => (hcc Engine.whnf.index x q w mid h).2 hq))
-      (fun q hq => of_post.Engine_is_prop_type (fun x w mid h => (hcc Engine.is_prop_type.index x q w mid h).2 hq))
-      (fun q hq => of_post.Engine_proof_only_structure (fun x w mid h => (hcc Engine.proof_only_structure.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_structure_eta_loop (fun x w mid h => (hcc Engine.structure_eta_loop.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_apply_many (fun x w mid h => (hcc Engine.apply_many.index x q w mid h).2 hq))
       (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.view_nonrec_structure_src (by assumption) (by assumption) (by assumption) hb)
       (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.decl_src (by assumption) (by assumption) hb)
-      (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.terms_positive_src (by assumption) (by assumption) hb)
-      (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.positive_instance_src (by assumption) (by assumption) hb)
       (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.constant_src (by assumption) (by assumption) hb)
       q
       hleg
@@ -605,87 +600,6 @@ theorem step.Engine_structure_eta_loop {W : World} {o : Option InputId} (x : In 
   change Post.Engine_structure_eta_loop W x w
   rw [member_eq% Engine.structure_eta_loop.index] at run
   exact post_of.Engine_structure_eta_loop (F := fun arg => (Engine.structure_eta_loop.member arg).evalWith cc (Engine.structure_eta_loop.member arg).entry) hS run
-
-theorem step.Engine_proof_only_structure {W : World} {o : Option InputId} (x : In Engine.proof_only_structure.index) :
-    MBodySpec (memberSpec W pureClosures o) (memberSpec W pureClosures o Engine.proof_only_structure.index x) (members Engine.proof_only_structure.index x) := by
-  intro cc hcc q w mid run
-  have hpre : ∀ i x q w mid, cc i x q = ok (w, mid) → ∃ u, q = u ++ mid :=
-    fun i x q w mid h => (hcc i x q w mid h).1
-  refine ⟨member_prefix hpre _ _ run, fun hleg => ?_⟩
-  have hS : ProofOnlySpec W (fun a1 a2 a3 a4 => atCursor
-      (fun arg => (Engine.proof_only_structure.member arg).evalWith cc (Engine.proof_only_structure.member arg).entry) q
-      (show In Engine.proof_only_structure.index from (a1, a2, a3, a4))) :=
-    Layered.Nbe.Physical.proof_only_structure_stepP
-      hpre
-      (fun q hq => of_post.Engine_const_type (fun x w mid h => (hcc Engine.const_type.index x q w mid h).2 hq))
-      (fun q hq => of_post.Engine_proof_only_structure_loop (fun x w mid h => (hcc Engine.proof_only_structure_loop.index x q w mid h).2 hq))
-      (by intros; exact KnotSrc.decl_src (by assumption) (by assumption) (by assumption))
-      q
-      hleg
-  change Post.Engine_proof_only_structure W x w
-  rw [member_eq% Engine.proof_only_structure.index] at run
-  exact post_of.Engine_proof_only_structure (F := fun arg => (Engine.proof_only_structure.member arg).evalWith cc (Engine.proof_only_structure.member arg).entry) hS run
-
-theorem step.Engine_proof_only_structure_loop {W : World} {o : Option InputId} (x : In Engine.proof_only_structure_loop.index) :
-    MBodySpec (memberSpec W pureClosures o) (memberSpec W pureClosures o Engine.proof_only_structure_loop.index x) (members Engine.proof_only_structure_loop.index x) := by
-  intro cc hcc q w mid run
-  have hpre : ∀ i x q w mid, cc i x q = ok (w, mid) → ∃ u, q = u ++ mid :=
-    fun i x q w mid h => (hcc i x q w mid h).1
-  refine ⟨member_prefix hpre _ _ run, fun hleg => ?_⟩
-  have hS : ProofOnlyLoopSpec W (fun a1 a2 a3 a4 => atCursor
-      (fun arg => (Engine.proof_only_structure_loop.member arg).evalWith cc (Engine.proof_only_structure_loop.member arg).entry) q
-      (show In Engine.proof_only_structure_loop.index from (a1, a2, a3, a4))) :=
-    Layered.Nbe.Physical.proof_only_structure_loop_stepP
-      hpre
-      (fun q hq => of_post.Engine_fields_are_proofs (fun x w mid h => (hcc Engine.fields_are_proofs.index x q w mid h).2 hq))
-      (fun q hq => of_post.Engine_whnf (fun x w mid h => (hcc Engine.whnf.index x q w mid h).2 hq))
-      (fun q hq => of_post.Engine_instantiate (fun x w mid h => (hcc Engine.instantiate.index x q w mid h).2 hq))
-      (fun q hq => of_post.Engine_proof_only_structure_loop (fun x w mid h => (hcc Engine.proof_only_structure_loop.index x q w mid h).2 hq))
-      q
-      hleg
-  change Post.Engine_proof_only_structure_loop W x w
-  rw [member_eq% Engine.proof_only_structure_loop.index] at run
-  exact post_of.Engine_proof_only_structure_loop (F := fun arg => (Engine.proof_only_structure_loop.member arg).evalWith cc (Engine.proof_only_structure_loop.member arg).entry) hS run
-
-theorem step.Engine_fields_are_proofs {W : World} {o : Option InputId} (x : In Engine.fields_are_proofs.index) :
-    MBodySpec (memberSpec W pureClosures o) (memberSpec W pureClosures o Engine.fields_are_proofs.index x) (members Engine.fields_are_proofs.index x) := by
-  intro cc hcc q w mid run
-  have hpre : ∀ i x q w mid, cc i x q = ok (w, mid) → ∃ u, q = u ++ mid :=
-    fun i x q w mid h => (hcc i x q w mid h).1
-  refine ⟨member_prefix hpre _ _ run, fun hleg => ?_⟩
-  have hS : FieldsAreProofsSpec W (fun a1 a2 => atCursor
-      (fun arg => (Engine.fields_are_proofs.member arg).evalWith cc (Engine.fields_are_proofs.member arg).entry) q
-      (show In Engine.fields_are_proofs.index from (a1, a2))) :=
-    Layered.Nbe.Physical.fields_are_proofs_stepP
-      hpre
-      (fun q hq => of_post.Engine_whnf (fun x w mid h => (hcc Engine.whnf.index x q w mid h).2 hq))
-      (fun q hq => of_post.Engine_lam_domain (fun x w mid h => (hcc Engine.lam_domain.index x q w mid h).2 hq))
-      (fun q hq => of_post.Engine_is_prop_type (fun x w mid h => (hcc Engine.is_prop_type.index x q w mid h).2 hq))
-      (fun q hq => of_post.Engine_fields_are_proofs_closure_Insts_CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail_call_once (fun x w mid h => (hcc Engine.fields_are_proofs.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index x q w mid h).2 hq))
-      q
-      hleg
-  change Post.Engine_fields_are_proofs W x w
-  rw [member_eq% Engine.fields_are_proofs.index] at run
-  exact post_of.Engine_fields_are_proofs (F := fun arg => (Engine.fields_are_proofs.member arg).evalWith cc (Engine.fields_are_proofs.member arg).entry) hS run
-
-theorem step.Engine_fields_are_proofs_closure_Insts_CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail_call_once {W : World} {o : Option InputId} (x : In Engine.fields_are_proofs.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index) :
-    MBodySpec (memberSpec W pureClosures o) (memberSpec W pureClosures o Engine.fields_are_proofs.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index x) (members Engine.fields_are_proofs.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index x) := by
-  intro cc hcc q w mid run
-  have hpre : ∀ i x q w mid, cc i x q = ok (w, mid) → ∃ u, q = u ++ mid :=
-    fun i x q w mid h => (hcc i x q w mid h).1
-  refine ⟨member_prefix hpre _ _ run, fun hleg => ?_⟩
-  have hS : FieldsAreProofsClosureSpec W (fun a1 a2 => atCursor
-      (fun arg => (Engine.fields_are_proofs.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.member arg).evalWith cc (Engine.fields_are_proofs.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.member arg).entry) q
-      (show In Engine.fields_are_proofs.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index from (a1, a2))) :=
-    Layered.Nbe.Physical.fields_are_proofs_closure_stepP
-      hpre
-      (fun q hq => of_post.Engine_instantiate (fun x w mid h => (hcc Engine.instantiate.index x q w mid h).2 hq))
-      (fun q hq => of_post.Engine_fields_are_proofs (fun x w mid h => (hcc Engine.fields_are_proofs.index x q w mid h).2 hq))
-      q
-      hleg
-  change Post.Engine_fields_are_proofs_closure_Insts_CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail_call_once W x w
-  rw [member_eq% Engine.fields_are_proofs.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index] at run
-  exact post_of.Engine_fields_are_proofs_closure_Insts_CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail_call_once (F := fun arg => (Engine.fields_are_proofs.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.member arg).evalWith cc (Engine.fields_are_proofs.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.member arg).entry) hS run
 
 theorem step.Engine_k_constructor {W : World} {o : Option InputId} (x : In Engine.k_constructor.index) :
     MBodySpec (memberSpec W pureClosures o) (memberSpec W pureClosures o Engine.k_constructor.index x) (members Engine.k_constructor.index x) := by
@@ -799,6 +713,8 @@ theorem step.Engine_native_arithmetic {W : World} {o : Option InputId} (x : In E
       (by intros; exact KnotSrc.known_src (by assumption) (by assumption) (by assumption))
       (by intros; exact KnotSrc.named_src (by assumption) (by assumption) (by assumption))
       (fun q hq => of_post.Engine_native_operands (fun x w mid h => (hcc Engine.native_operands.index x q w mid h).2 hq))
+      (fun q hq => of_post.Engine_whnf (fun x w mid h => (hcc Engine.whnf.index x q w mid h).2 hq))
+      (fun q hq => of_post.Engine_as_nat (fun x w mid h => (hcc Engine.as_nat.index x q w mid h).2 hq))
       q
       hleg
   change Post.Engine_native_arithmetic W x w

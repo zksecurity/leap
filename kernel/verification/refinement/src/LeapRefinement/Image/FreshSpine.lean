@@ -36,6 +36,7 @@ theorem sec_DECL_INDEX_val : Kernel.flat.DECL_INDEX.val = 17 := by unfold Kernel
 theorem sec_FREE_NAMES_val : Kernel.flat.FREE_NAMES.val = 18 := by unfold Kernel.flat.FREE_NAMES; rfl
 theorem sec_FREE_BOUNDS_val : Kernel.flat.FREE_BOUNDS.val = 19 := by unfold Kernel.flat.FREE_BOUNDS; rfl
 theorem sec_BOOTSTRAP_val : Kernel.flat.BOOTSTRAP.val = 20 := by unfold Kernel.flat.BOOTSTRAP; rfl
+theorem sec_BYTE_ARRAYS_val : Kernel.flat.BYTE_ARRAYS.val = 21 := by unfold Kernel.flat.BYTE_ARRAYS; rfl
 
 variable {W : Type} {wi : Kernel.core.io.write.Write W} {si : Kernel.core.io.seek.Seek W} {abs : W → FileSink}
 
@@ -678,11 +679,11 @@ theorem hints_frame (hs : SinkFollows wi si abs) {inp : Kernel.parse.Input} {nc 
 
 
 /-- Section `j` of a finished writer's stream is its view of section `j`. -/
-theorem closedSecs_getD {done : List (List U8)} {cur : List U8} (hle : done.length ≤ 20)
-    {j : Nat} (hj : j < 20) :
+theorem closedSecs_getD {done : List (List U8)} {cur : List U8} (hle : done.length ≤ 21)
+    {j : Nat} (hj : j < 21) :
     (closedSecs done cur).getD j List.nil = secView done cur j := by
   unfold closedSecs openAt secView
-  by_cases h1 : done.length + 1 < 21
+  by_cases h1 : done.length + 1 < 22
   · rw [ite_eq_left h1]
     simp only
     by_cases hj1 : j < done.length
@@ -699,7 +700,7 @@ theorem closedSecs_getD {done : List (List U8)} {cur : List U8} (hle : done.leng
         simp only [List.getElem?_replicate]
         split <;> rfl
   · rw [ite_eq_right h1]
-    have h20 : done.length = 20 := by omega
+    have h21 : done.length = 21 := by omega
     simp only
     rw [dite_eq_left (by omega), List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by omega)]
     rfl

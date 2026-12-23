@@ -27,6 +27,7 @@ structure Marks (s : nbe.Store) (f : nbe.region.RegionFrame) : Prop where
   envs : f.envs_mark = alloc.vec.Vec.len s.envs
   cells : f.frame_values_mark = alloc.vec.Vec.len s.frame_values
   nats : f.nats_mark = alloc.vec.Vec.len s.nats
+  byte_arrays : f.byte_arrays_mark = alloc.vec.Vec.len s.byte_arrays
   substs : f.substs_mark = alloc.vec.Vec.len s.substs
   locals : f.locals_mark = alloc.vec.Vec.len s.locals
 
@@ -39,7 +40,7 @@ theorem open_region {e out : nbe.Engine}
   obtain ⟨_, fresh, call⟩ := bind_eq_ok call
   obtain ⟨_, _, call⟩ := bind_eq_ok call
   cases Result.ok_injective call
-  exact ⟨_, rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, fresh, rfl⟩
+  exact ⟨_, rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, fresh, rfl⟩
 
 /-- A suspended owner's frame excludes a nested open. The probe and trial
 exclusions ensure that admission cannot strand an outstanding argument. -/
@@ -138,14 +139,15 @@ structure Prefix (base now : nbe.Store) : Prop where
   envs : base.envs.val <+: now.envs.val
   cells : base.frame_values.val <+: now.frame_values.val
   nats : base.nats.val <+: now.nats.val
+  byte_arrays : base.byte_arrays.val <+: now.byte_arrays.val
   substs : base.substs.val <+: now.substs.val
 
 theorem Prefix.refl (s : nbe.Store) : Prefix s s :=
-  ⟨List.prefix_refl _, List.prefix_refl _, List.prefix_refl _, List.prefix_refl _, List.prefix_refl _, List.prefix_refl _, List.prefix_refl _⟩
+  ⟨List.prefix_refl _, List.prefix_refl _, List.prefix_refl _, List.prefix_refl _, List.prefix_refl _, List.prefix_refl _, List.prefix_refl _, List.prefix_refl _⟩
 
 theorem Prefix.trans {s t u : nbe.Store} (h : Prefix s t) (k : Prefix t u) : Prefix s u :=
   ⟨h.vals.trans k.vals, h.spines.trans k.spines, h.args.trans k.args, h.envs.trans k.envs,
-   h.cells.trans k.cells, h.nats.trans k.nats, h.substs.trans k.substs⟩
+   h.cells.trans k.cells, h.nats.trans k.nats, h.byte_arrays.trans k.byte_arrays, h.substs.trans k.substs⟩
 
 private theorem restore {α : Type} {v w out : alloc.vec.Vec α} {i : Usize}
     (pre : v.val <+: w.val) (mark : i = alloc.vec.Vec.len v)
@@ -172,7 +174,7 @@ theorem truncate_to_frame {base : nbe.Store} {e out : nbe.Engine} {f : nbe.regio
     out = { e with s := { e.s with
       vals := base.vals, spines := base.spines, spine_args := base.spine_args,
       envs := base.envs, frame_values := base.frame_values, nats := base.nats,
-      substs := base.substs, closed := out.s.closed } } := by
+      byte_arrays := base.byte_arrays, nats_bytes := f.nats_bytes_mark, substs := base.substs, closed := out.s.closed } } := by
   unfold nbe.region.Engine.truncate_to_frame at call
   obtain ⟨_, closed, call⟩ := bind_eq_ok call
   obtain ⟨_, vals, call⟩ := bind_eq_ok call
@@ -181,11 +183,13 @@ theorem truncate_to_frame {base : nbe.Store} {e out : nbe.Engine} {f : nbe.regio
   obtain ⟨_, envs, call⟩ := bind_eq_ok call
   obtain ⟨_, cells, call⟩ := bind_eq_ok call
   obtain ⟨_, nats, call⟩ := bind_eq_ok call
+  obtain ⟨_, byte_arrays, call⟩ := bind_eq_ok call
   obtain ⟨_, substs, call⟩ := bind_eq_ok call
   rw [marks.vals] at closed
   rw [restore pre.vals marks.vals vals, restore pre.spines marks.spines spines,
     restore pre.args marks.args args, restore pre.envs marks.envs envs,
     restore pre.cells marks.cells cells, restore pre.nats marks.nats nats,
+    restore pre.byte_arrays marks.byte_arrays byte_arrays,
     restore pre.substs marks.substs substs] at call
   cases Result.ok_injective call
   exact ⟨closed, rfl⟩

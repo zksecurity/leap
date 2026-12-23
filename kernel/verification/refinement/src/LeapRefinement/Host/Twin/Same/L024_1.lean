@@ -4,36 +4,19 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L024_1
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L012_0
-public import LeapRefinement.Host.Twin.Same.L013_0
-public import LeapRefinement.Host.Twin.Same.L014_0
-public import LeapRefinement.Host.Twin.Same.L015_0
-public import LeapRefinement.Host.Twin.Same.L016_0
 public import LeapRefinement.Host.Twin.Same.L016_1
-public import LeapRefinement.Host.Twin.Same.L017_0
-public import LeapRefinement.Host.Twin.Same.L017_1
-public import LeapRefinement.Host.Twin.Same.L018_1
-public import LeapRefinement.Host.Twin.Same.L020_0
-public import LeapRefinement.Host.Twin.Same.L021_0
-public import LeapRefinement.Host.Twin.Same.L022_0
-public import LeapRefinement.Host.Twin.Same.L022_1
-public import LeapRefinement.Host.Twin.Same.L023_0
 public import LeapRefinement.Host.Twin.Same.L023_1
+public import LeapRefinement.Host.Twin.Same.L023_2
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L024_1 Kernel.inductive.generate_nested.closure_4.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L024_1 Kernel.inductive.generate_nested.closure_5.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L024_1 Kernel.inductive.generate_nested.closure_6.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L024_1 Kernel.inductive.generate_nested.closure_7.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L024_1 Kernel.inductive.generate_nested.closure_8.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L024_1 Kernel.inductive.generate_nested.closure_9.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L024_1 Kernel.inductive.minor_premise.closure.Insts.CoreOpsFunctionFnOnceTupleMut2CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L024_1 Kernel.inductive.param_locals
-derive_same_for LeapRefinement.Host.Twin.Bodies.L024_1 Kernel.inductive.positive
-derive_same_for LeapRefinement.Host.Twin.Bodies.L024_1 Kernel.inductive.restored_types
-derive_same_for LeapRefinement.Host.Twin.Bodies.L024_1 Kernel.native.Verifier.bits_schemas
-derive_same_for LeapRefinement.Host.Twin.Bodies.L024_1 Kernel.native.Verifier.congruence
-derive_same_for LeapRefinement.Host.Twin.Bodies.L024_1 Kernel.native.Verifier.decides
-derive_same_for LeapRefinement.Host.Twin.Bodies.L024_1 Kernel.native.Verifier.decides_bool_loop0_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L024_1 Kernel.native.Verifier.holds
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L024_1

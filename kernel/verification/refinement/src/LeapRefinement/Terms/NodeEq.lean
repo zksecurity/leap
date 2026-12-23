@@ -8,8 +8,8 @@ public import LeapRefinement.Terms.Subst
 Pin-independent and `EndStatement`-independent proofs for:
 - `expr_ast.universe_args.UniverseArgs.same` (exact equality on canonical non-empty `UniverseArgs`,
   and exact list equality of `UniverseArgs.toList` whenever returning `true`).
-- `verified_node_eq.same` (exact structural node equality on `expr_ast.Node`: returns `true` iff
-  the two nodes have the exact same constructor and equal fields / `BigUint` / `String` values).
+- `verified_node_eq.same` (a `true` result implies that the two nodes have the same constructor
+  and equal fields, including literal payloads).
 - `verified_node_eq.children_before` (topological acyclicity: every child expression handle is
   strictly less than `length`).
 - `verified_metadata.shape` (exact correspondence with `ScopeStoreContract.shape_spec`).
@@ -122,6 +122,7 @@ def NodeSame : expr_ast.Node → expr_ast.Node → Prop
   | .Proj n i a, .Proj m j b => n = m ∧ i = j ∧ a = b
   | .Nat a, .Nat b => a.val = b.val
   | .Str a, .Str b => a = b
+  | .ByteArray a, .ByteArray b => a = b
   | _, _ => False
 
 private theorem byteArray_toList_loop_eq (b : ByteArray) (i : Nat) (acc : List UInt8) :
@@ -145,6 +146,14 @@ termination_by b.size - i
 theorem byteArray_toList_eq_data_toList (b : ByteArray) :
     b.toList = b.data.toList := by
   simpa [ByteArray.toList] using byteArray_toList_loop_eq b 0 []
+
+private theorem byte_vec_same_true {a b : alloc.vec.Vec U8}
+    (h : core.slice.cmp.PartialEqSlice.eq core.cmp.PartialEqU8 a.slice b.slice = ok true) :
+    a = b := by
+  have he := core.slice.cmp.PartialEqSlice.eq_homo_spec core.cmp.PartialEqU8 a.slice b.slice
+    (by intro x y; simp [core.cmp.impls.PartialEqU8.ne])
+  rw [h, WP.spec_ok] at he
+  exact alloc.vec.Vec.ext a b (congrArg Slice.val (he.mp rfl))
 
 theorem verified_node_eq_same_true {a b : expr_ast.Node}
     (h : verified_node_eq.same a b = ok true) :
@@ -228,6 +237,11 @@ theorem verified_node_eq_same_true {a b : expr_ast.Node}
         exact String.toByteArray_inj.mp hba
       · simp at hxb
     · simp at hxa
+  · rename_i a b
+    simp only [alloc.vec.Vec.as_slice, Aeneas.Std.bind_assoc, bind_ok] at h
+    obtain ⟨eqB, heqB, hret⟩ := bind_eq_ok h
+    cases Result.ok_injective hret
+    exact byte_vec_same_true heqB
 
 /-! ### `verified_node_eq.children_before` topological acyclicity -/
 
@@ -319,6 +333,6 @@ theorem metadata_shape_spec {nodes : Nat → Option expr_ast.Node} {e : U32} {nd
     rw [hcell] at hn; cases Option.some.inj hn; cases Result.ok_injective hsh
     exact ⟨_, rfl, hs⟩
   | natLit hn => rw [hcell] at hn; cases Option.some.inj hn; cases Result.ok_injective hsh; rfl
-  | strLit hn => rw [hcell] at hn; cases Option.some.inj hn; cases Result.ok_injective hsh; rfl
+  | strLit hn | byteArrayLit hn => rw [hcell] at hn; cases Option.some.inj hn; cases Result.ok_injective hsh; rfl
 
 end Leap.Refinement.Terms

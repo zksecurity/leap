@@ -140,7 +140,7 @@ theorem CValNames.of_tagRel {node : Std.U32 → Option expr_ast.Node} {fits}
     | lamTypeDom h => exact .lamTypeDom (ihd c h)
     | lamTypeBody h => exact .lamTypeBody h
     | lamTypeEnv h => exact .lamTypeEnv (ihe c h)
-  | sort | nat | str | unused => intro _ hc; cases hc
+  | sort | nat | str | byteArray | unused => intro _ hc; cases hc
   | rigid _ iht =>
     intro c hc
     cases hc with | rigid h => exact .rigid (iht c h)
@@ -159,6 +159,11 @@ theorem CValNames.of_tagRel {node : Std.U32 → Option expr_ast.Node} {fits}
     intro c hc
     cases hc with
     | stuck h => exact .stuck (ihf c h)
+  | letVal _ _ ihv iht =>
+    intro c hc
+    cases hc with
+    | letVal h => exact .letVal (ihv c h)
+    | letTy h => exact .letTy (iht c h)
   | nil => intro _ ⟨_, hm, _⟩; cases hm
   | cons _ _ iha ihr =>
     intro c ⟨v, hmem, hv⟩
@@ -196,12 +201,14 @@ theorem TagRel.symm {fits} :
   | _, _, _, .sort => .sort
   | _, _, _, .nat => .nat
   | _, _, _, .str => .str
+  | _, _, _, .byteArray => .byteArray
   | _, _, _, .unused => .unused
   | _, _, _, .rigid ht => .rigid (TagRel.symm ht)
   | _, _, _, .loc ht => .loc (TagRel.symm ht)
   | _, _, _, .const h₁ h₂ => .const h₂ h₁
   | _, _, _, .proj hr => .proj (TagRel.symm hr)
   | _, _, _, .stuck hf => .stuck (TagRel.symm hf)
+  | _, _, _, .letVal hv ht => .letVal (TagRel.symm hv) (TagRel.symm ht)
   | _, _, _, .nil => .nil
   | _, _, _, .cons ha hr => .cons (TagRel.symm ha) (TagRel.symm hr)
   | _, _, _, .env hcs => .env (TagRel.symm hcs)
@@ -217,9 +224,10 @@ private theorem fixed_mem_nat : `Nat ∈ fixedSpellings := by decide
 private theorem fixed_mem_nat_zero : `Nat.zero ∈ fixedSpellings := by decide
 private theorem fixed_mem_nat_succ : `Nat.succ ∈ fixedSpellings := by decide
 private theorem fixed_mem_string : `String ∈ fixedSpellings := by decide
-private theorem fixed_mem_string_of_list : `String.ofList ∈ fixedSpellings := by decide
-private theorem fixed_mem_char : `Char ∈ fixedSpellings := by decide
-private theorem fixed_mem_char_of_nat : `Char.ofNat ∈ fixedSpellings := by decide
+private theorem fixed_mem_byte_array : `ByteArray ∈ fixedSpellings := by decide
+private theorem fixed_mem_array_mk : `Array.mk ∈ fixedSpellings := by decide
+private theorem fixed_mem_uint8 : `UInt8 ∈ fixedSpellings := by decide
+private theorem fixed_mem_uint8_of_nat : `UInt8.ofNat ∈ fixedSpellings := by decide
 private theorem fixed_mem_list_nil : `List.nil ∈ fixedSpellings := by decide
 private theorem fixed_mem_list_cons : `List.cons ∈ fixedSpellings := by decide
 private theorem fixed_mem_bool_true : `Bool.true ∈ fixedSpellings := by decide
@@ -288,6 +296,7 @@ theorem footprintClosed {W : World} {g : GenContextC} (hkm : GenKnownMatch W g) 
     | neuSpine hmem _ => cases hmem
   | nat _ => intro c hc; cases hc
   | str _ => intro c hc; cases hc
+  | byteArray _ => intro c hc; cases hc
   | lam hnd _ hres =>
     intro c hc
     cases hc with
@@ -388,29 +397,20 @@ theorem footprintClosed {W : World} {g : GenContextC} (hkm : GenKnownMatch W g) 
       | projOwner => exact .ofKey (.inr (.inr rfl))
       | projRecv hr => exact .ofKey (.inr (.inl hr))
     | neuSpine hmem _ => cases hmem
-  | strProj _ _ _ ih1 ih2 ih3 =>
+  | strProjBytes _ _ _ _ _ => intro c hc; cases hc
+  | byteArrayProj _ _ _ _ ih2 =>
     intro c hc
-    refine (ih3 c hc).mono ?_
-    rintro x (hx | hx | rfl)
-    · exact .ofKey (.inl hx)
-    · refine (ih2 x hx).mono ?_
-      rintro y (hy | hy)
-      · exact .ofKey (.inl hy)
-      · exact (ih1 y hy).of_sub (fun z hz => by
-          rcases hz with hz | hz
-          · exact .inl hz
-          · exact .inr (.inl hz))
-    · exact .ofKey (.inr (.inr rfl))
-  | strNil hch hni _ _ _ hchN hniN _ _ ihA _ =>
+    exact (ih2 c hc).of_sub (fun x hx => by rcases hx with hx | hx; exact .inl hx; cases hx)
+  | byteListNil hu8 hni hu8N hniN _ ihA =>
     intro c hc
     refine (ihA c hc).mono ?_
     rintro x (hx | hx | hx)
     · exact .ofKey (.inl hx)
     · cases CValNames.of_named hniN hx
       exact .ofSpelling ⟨`List.nil, fixed_mem_list_nil, hkm.list_nil ▸ hni.1⟩
-    · cases CValNames.of_named hchN hx
-      exact .ofSpelling ⟨`Char, fixed_mem_char, hkm.char_ ▸ hch.1⟩
-  | strCons _ hch hco hcn hchN hcoN hcnN _ _ _ _ _ ihL ih1 ih2 ih3 ih4 _ =>
+    · cases CValNames.of_named hu8N hx
+      exact .ofSpelling ⟨`UInt8, fixed_mem_uint8, hkm.uint8 ▸ hu8.1⟩
+  | byteListCons _ hu8 hco hof hu8N hcoN hofN _ _ _ _ ihL ih1 ih2 ih3 ih4 =>
     intro c hc
     refine (ih4 c hc).mono ?_
     rintro x (hx | hx | hx)
@@ -423,23 +423,35 @@ theorem footprintClosed {W : World} {g : GenContextC} (hkm : GenKnownMatch W g) 
         · exact .ofKey (.inl hz)
         · cases CValNames.of_named hcoN hz
           exact .ofSpelling ⟨`List.cons, fixed_mem_list_cons, hkm.list_cons ▸ hco.1⟩
-        · cases CValNames.of_named hchN hz
-          exact .ofSpelling ⟨`Char, fixed_mem_char, hkm.char_ ▸ hch.1⟩
+        · cases CValNames.of_named hu8N hz
+          exact .ofSpelling ⟨`UInt8, fixed_mem_uint8, hkm.uint8 ▸ hu8.1⟩
       · refine (ih2 y hy).mono ?_
         rintro z (hz | hz | hz)
         · exact .ofKey (.inl hz)
-        · cases CValNames.of_named hcnN hz
-          exact .ofSpelling ⟨`Char.ofNat, fixed_mem_char_of_nat, hkm.char_of_nat ▸ hcn.1⟩
+        · cases CValNames.of_named hofN hz
+          exact .ofSpelling ⟨`UInt8.ofNat, fixed_mem_uint8_of_nat, hkm.uint8_of_nat ▸ hof.1⟩
         · cases hz
     · exact ihL x hx
-  | strCtor _ _ hwrap holN _ ihL ihA =>
+  | byteArrayData _ hu8 hmk hu8N hmkN _ _ ihL ihS =>
     intro c hc
-    refine (ihA c hc).mono ?_
-    rintro x (hx | hx | hx)
+    refine (ihS c hc).mono ?_
+    rintro x (hx | hx | ⟨v, hv, hxv⟩)
     · exact .ofKey (.inl hx)
-    · cases CValNames.of_named holN hx
-      exact .ofSpelling ⟨`String.ofList, fixed_mem_string_of_list, hkm.string_of_list ▸ hwrap.1⟩
-    · exact (ihL x hx).of_sub (fun y hy => by rcases hy with hy | hy; exact .inl hy; cases hy)
+    · cases CValNames.of_named hmkN hx
+      exact .ofSpelling ⟨`Array.mk, fixed_mem_array_mk, hkm.array_mk ▸ hmk.1⟩
+    · simp only [List.mem_cons, List.mem_nil_iff, or_false] at hv
+      rcases hv with rfl | rfl
+      · cases CValNames.of_named hu8N hxv
+        exact .ofSpelling ⟨`UInt8, fixed_mem_uint8, hkm.uint8 ▸ hu8.1⟩
+      · exact ihL x hxv
+  | byteArrayTypeIO hba hbaN _ =>
+    intro c hc
+    cases CValNames.of_named hbaN hc
+    exact .ofSpelling ⟨`ByteArray, fixed_mem_byte_array, hkm.byte_array ▸ hba.1⟩
+  | byteArrayTypeFull hba hbaN _ =>
+    intro c hc
+    cases CValNames.of_named hbaN hc
+    exact .ofSpelling ⟨`ByteArray, fixed_mem_byte_array, hkm.byte_array ▸ hba.1⟩
   | stringIO hst hstN _ =>
     intro c hc
     cases CValNames.of_named hstN hc
@@ -466,6 +478,13 @@ theorem footprintClosed {W : World} {g : GenContextC} (hkm : GenKnownMatch W g) 
       · exact (CEnvNames.empty_cells hy).elim
       · exact .ofKey (.inl ⟨_, _, hloc, .inr ⟨_, rfl, hy⟩⟩)
     · exact .ofKey (.inr (.neuSpine hv hxv))
+  | stepLet _ ihS =>
+    intro c hc
+    refine (ihS c hc).mono ?_
+    rintro x (hx | hx | ⟨v, hv, hxv⟩)
+    · exact .ofKey (.inl hx)
+    · exact .ofKey (.inr (.neuHead (.letVal hx)))
+    · exact .ofKey (.inr (.neuSpine hv hxv))
   | stepProj _ _ _ ihW ihP ihS =>
     intro c hc
     refine (ihS c hc).mono ?_
@@ -481,6 +500,8 @@ theorem footprintClosed {W : World} {g : GenContextC} (hkm : GenKnownMatch W g) 
   | stepNative _ _ _ _ _ hnat _ _ =>
     intro c hc
     exact .ofSpelling (CValNames_of_nativeResult hkm hnat hc)
+  | stepByteSize _ _ _ _ _ => intro c hc; cases hc
+  | stepByteGet _ _ _ _ _ _ _ => intro c hc; cases hc
   | stepSucc _ _ _ _ _ _ _ => intro c hc; cases hc
   | stepDelta hdecl hkind hsafe _ hroot _ _ ihE ihS =>
     intro c hc
@@ -495,7 +516,7 @@ theorem footprintClosed {W : World} {g : GenContextC} (hkm : GenKnownMatch W g) 
     · exact .ofKey (.inr (.neuSpine hv hxv))
   | @stepIota Δ n us args d np ni nm nmin rules k induct m0 m1 m2 m3 c0 cus cargs
       rule cd cparent cparams fields σ₀ rhs res hdecl hkind _ hm0 _ _ _ _ hrule _ _ _ _ _ hroot _ _
-      ihK ihE ihW ihL _ ihRhs ihS =>
+      ihK ihW ihL ihE _ ihRhs ihS =>
     intro c hc
     have hRec : CFootprint W g (Form.inputNames W Δ (.step (.neutral (.const n us .Recursor) args) res)) n :=
       .ofKey (.inr (.neuHead .const))
@@ -505,16 +526,16 @@ theorem footprintClosed {W : World} {g : GenContextC} (hkm : GenKnownMatch W g) 
     have hCargs : ∀ a ∈ cargs, ∀ y, CValNames W.node a y →
         CFootprint W g (Form.inputNames W Δ (.step (.neutral (.const n us .Recursor) args) res)) y := by
       intro a ha y hy
-      refine (ihL y (.neuSpine ha hy)).mono ?_
-      rintro z (hz | hz)
+      refine (ihE y (.neuSpine ha hy)).mono ?_
+      rintro z (hz | rfl | hz)
       · exact .ofKey (.inl hz)
-      · refine (ihW z hz).mono ?_
+      · exact hInd
+      · refine (ihL z hz).mono ?_
         rintro w (hw | hw)
         · exact .ofKey (.inl hw)
-        · refine (ihE w hw).mono ?_
-          rintro u (hu | rfl | hu)
+        · refine (ihW w hw).mono ?_
+          rintro u (hu | hu)
           · exact .ofKey (.inl hu)
-          · exact hInd
           · refine (ihK u hu).mono ?_
             rintro q (hq | rfl | hq)
             · exact .ofKey (.inl hq)
@@ -558,12 +579,6 @@ theorem footprintClosed {W : World} {g : GenContextC} (hkm : GenKnownMatch W g) 
   | litSame => intro c hc; exact .ofKey (.inr hc)
   | litNat hnc =>
     intro c hc; exact .ofSpelling (CValNames_of_natCtor hkm hnc hc)
-  | litStr _ _ ih1 ih2 =>
-    intro c hc
-    refine (ih2 c hc).mono ?_
-    rintro x (hx | hx)
-    · exact .ofKey (.inl hx)
-    · exact ih1 x hx
   | kCtor _ _ hi _ hdecl hkind hhead hnamed _ _ _ _ ihV ihW ihS _ _ _ =>
     intro c hc
     subst hi
@@ -578,7 +593,7 @@ theorem footprintClosed {W : World} {g : GenContextC} (hkm : GenKnownMatch W g) 
       · exact .ofKey (.inl hy)
       · exact (ihV y hy).of_sub (fun z hz => by
           rcases hz with hz | hz; exact .inl hz; exact .inr (.inr hz))
-  | structEta _ _ _ _ _ hdecl hkind _ hctor _ _ _ hnamed _ _ ihV ihW _ ihS ihF =>
+  | structEta _ _ _ _ hdecl hkind hctor _ _ _ hnamed _ _ ihV ihW ihS ihF =>
     intro c hc
     have hCtorMem : _ ∈ _ := List.mem_of_getElem? hctor
     refine (ihF c hc).mono ?_
@@ -682,6 +697,7 @@ theorem footprintClosed {W : World} {g : GenContextC} (hkm : GenKnownMatch W g) 
     intro c hc
     exact (ihV c hc).of_sub (fun x hx => by
       rcases hx with hx | hx; exact .inl hx; exact .inr (.stuck hx))
+  | headLet => intro c hc; exact .ofKey (.inr (.letTy hc))
   | inferBound _ hcell _ ih =>
     intro c hc
     exact (ih c hc).of_sub (fun x hx => by
@@ -698,6 +714,9 @@ theorem footprintClosed {W : World} {g : GenContextC} (hkm : GenKnownMatch W g) 
     cases CValNames.of_named hnamed hc
     exact .ofSpelling ⟨`Nat, fixed_mem_nat, hkm.nat ▸ hres.1⟩
   | inferStr _ _ ih =>
+    intro c hc
+    exact (ih c hc).of_sub (fun x hx => by rcases hx with hx | hx; exact .inl hx; cases hx)
+  | inferByteArray _ _ ih =>
     intro c hc
     exact (ih c hc).of_sub (fun x hx => by rcases hx with hx | hx; exact .inl hx; cases hx)
   | appIOUses hnd _ _ _ _ _ ihF ihW ihA ihI =>
@@ -825,17 +844,34 @@ theorem footprintClosed {W : World} {g : GenContextC} (hkm : GenKnownMatch W g) 
           · exact .inr (.inr (.letVal hnd hy)))
       · exact .ofKey (.inr (.inl hx))
     · exact .ofKey (.inr (.inr (.letBody hnd hx)))
-  | letFull hnd _ _ _ _ _ _ _ _ _ _ _ _ _ _ ihV ihB =>
+  | letFull hnd _ _ _ _ _ _ _ _ _ _ _ ihEvT _ _ ihV ihB =>
     intro c hc
     refine (ihB c hc).mono ?_
     rintro x (hx | hx | hx)
     · exact .ofKey (.inl hx)
     · rcases CEnvNames.of_push hx with hx | hx
-      · exact (ihV x hx).of_sub (fun y hy => by
-          rcases hy with hy | hy | hy
-          · exact .inl hy
-          · exact .inr (.inl hy)
-          · exact .inr (.inr (.letVal hnd hy)))
+      · split at hx
+        · cases hx with
+          | neuHead hh =>
+            cases hh with
+            | letVal hv =>
+              exact (ihV x hv).of_sub (fun y hy => by
+                rcases hy with hy | hy | hy
+                · exact .inl hy
+                · exact .inr (.inl hy)
+                · exact .inr (.inr (.letVal hnd hy)))
+            | letTy ht =>
+              exact (ihEvT x ht).of_sub (fun y hy => by
+                rcases hy with hy | hy | hy
+                · exact .inl hy
+                · exact .inr (.inl hy)
+                · exact .inr (.inr (.letTy hnd hy)))
+          | neuSpine hm _ => cases hm
+        · exact (ihV x hx).of_sub (fun y hy => by
+            rcases hy with hy | hy | hy
+            · exact .inl hy
+            · exact .inr (.inl hy)
+            · exact .inr (.inr (.letVal hnd hy)))
       · exact .ofKey (.inr (.inl hx))
     · exact .ofKey (.inr (.inr (.letBody hnd hx)))
   | inferProj hnd _ _ _ ihS ihV ihP =>
@@ -865,6 +901,7 @@ theorem footprintClosed {W : World} {g : GenContextC} (hkm : GenKnownMatch W g) 
     cases CValNames.of_named hnamed hc
     exact .ofSpelling ⟨`Nat, fixed_mem_nat, hkm.nat ▸ hres.1⟩
   | vStr _ ih => exact ih
+  | vByteArray _ ih => exact ih
   | vLamIO _ ih =>
     intro c hc
     cases hc with
@@ -950,7 +987,7 @@ theorem footprintClosed {W : World} {g : GenContextC} (hkm : GenKnownMatch W g) 
       · exact .ofKey (.inr (.inr hx))
       · exact .ofKey (.inr (.inl (.lamTypeEnv hx)))
     · exact .ofKey (.inr (.inl (.lamTypeBody hx)))
-  | projType _ hdecl _ hkind hctors _ _ _ _ _ _ _ _ _ ihW _ ihC ihM ihF ihW2 ihD _ =>
+  | projType _ hdecl _ hkind hctors _ _ _ _ _ _ _ ihW ihC ihM ihF ihW2 ihD =>
     intro c hc
     refine (ihD c hc).mono ?_
     rintro x (hx | hx)
@@ -975,7 +1012,7 @@ theorem footprintClosed {W : World} {g : GenContextC} (hkm : GenKnownMatch W g) 
             · exact .ofKey (.inl hq)
             · exact .ofKey (.inr (.inr (.inl hq)))
   | projFieldsDone => intro c hc; exact .ofKey (.inr (.inr (.inr hc)))
-  | projFieldsUses _ _ _ _ _ _ _ _ ihW _ _ ihP ihI ihN =>
+  | projFieldsUses _ _ _ _ _ _ ihW ihP ihI ihN =>
     intro c hc
     refine (ihN c hc).mono ?_
     rintro x (hx | hx | rfl | hx)
@@ -1031,7 +1068,7 @@ theorem CHeadRep_frame_and_RepC_frame {W : World} {L : LogicalWorld} {d : Nat} {
       refine @CHeadRep.rec W L n Γ ρ₁
         (fun h e _ => h.Below d → CHeadRep W L Γ ρ₂ h e)
         (fun v e _ => v.Below d → RepC W L Γ ρ₂ v e)
-        ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ h e hr hb
+        ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ h e hr hb
       · intro lvl ty x hβ _ ih hb
         cases hb with
         | rigid hlt hty => exact .rigid (hagree lvl hlt ▸ hβ) (ih hty)
@@ -1045,9 +1082,12 @@ theorem CHeadRep_frame_and_RepC_frame {W : World} {L : LogicalWorld} {d : Nat} {
         cases hb with | proj hrb => exact .proj h1 h2 h3 h4 hlt h5 (ih hrb) h6 h7 h8 h9
       · intro fn e _ ih hb
         cases hb with | stuck hfb => exact .stuck (ih hfb)
+      · intro v ty e T _ _ heT ihv iht hb
+        cases hb with | letVal hvb htb => exact .letVal (ihv hvb) (iht htb) heT
       · intro u lv h1 _; exact .sort h1
       · intro k t h1 _; exact .nat h1
       · intro e s t h1 h2 _; exact .str h1 h2
+      · intro bs t h1 _; exact .byteArray h1
       · intro h args h' args' _ hlen _ ihh iha hb
         cases hb with
         | neutral hhb hab =>
@@ -1096,7 +1136,7 @@ theorem CHeadRep_frame_and_RepC_frame {W : World} {L : LogicalWorld} {d : Nat} {
   refine @RepC.rec W L n Γ ρ₁
     (fun h e _ => h.Below d → CHeadRep W L Γ ρ₂ h e)
     (fun v e _ => v.Below d → RepC W L Γ ρ₂ v e)
-    ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ v e hr hb
+    ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ v e hr hb
   · intro lvl ty x hβ _ ih hb
     cases hb with
     | rigid hlt hty => exact .rigid (hagree lvl hlt ▸ hβ) (ih hty)
@@ -1110,9 +1150,12 @@ theorem CHeadRep_frame_and_RepC_frame {W : World} {L : LogicalWorld} {d : Nat} {
     cases hb with | proj hrb => exact .proj h1 h2 h3 h4 hlt h5 (ih hrb) h6 h7 h8 h9
   · intro fn e _ ih hb
     cases hb with | stuck hfb => exact .stuck (ih hfb)
+  · intro v ty e T _ _ heT ihv iht hb
+    cases hb with | letVal hvb htb => exact .letVal (ihv hvb) (iht htb) heT
   · intro u lv h1 _; exact .sort h1
   · intro k t h1 _; exact .nat h1
   · intro e s t h1 h2 _; exact .str h1 h2
+  · intro bs t h1 _; exact .byteArray h1
   · intro h args h' args' _ hlen _ ihh iha hb
     cases hb with
     | neutral hhb hab =>
@@ -1221,7 +1264,7 @@ theorem repC_wk {W : World} : RepCWkProp W := by
   refine @RepC.rec W L n Γ ρ
     (fun h e _ => CHeadRep W L (Γ.snoc D) ρ.wk h e.wk)
     (fun v e _ => RepC W L (Γ.snoc D) ρ.wk v e.wk)
-    ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ v e hr
+    ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ v e hr
   · intro lvl ty x hβ _ ih
     have hren : Ren.wkFrom n x = x.castSucc := by
       ext; simp [Ren.wkFrom, show x.val < n by omega]
@@ -1244,9 +1287,11 @@ theorem repC_wk {W : World} : RepCWkProp W := by
       simpa [Expr.wk, Expr.wkFrom_ind, hind] using hw
     exact .proj h1 h2 h3 h4 hlt h5 ih h6' h7 h8 h9
   · intro _ _ _ ih; exact .stuck ih
+  · intro _ _ _ _ _ _ heT ihv iht; exact .letVal ihv iht (heT.wk D)
   · intro u lv h1; exact .sort h1
   · intro k t h1; exact RepC.nat h1
   · intro e s t h1 h2; exact RepC.str h1 h2
+  · intro bs t h1; exact RepC.byteArray h1
   · intro h args h' args' _ hlen _ ihh iha
     rw [applyArgs_wk]
     exact .neutral ihh (by simpa using hlen) (fun i hi => by simpa using iha i hi)
@@ -1284,16 +1329,18 @@ theorem CHeadRep_mono_loc_and_RepC_mono_loc {W : World} {L : LogicalWorld} {n : 
     refine @CHeadRep.rec W L n Γ ρ₁
       (fun h e _ => CHeadRep W L Γ ρ₂ h e)
       (fun v e _ => RepC W L Γ ρ₂ v e)
-      ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ h e hr
+      ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ h e hr
     · intro lvl ty x hβ _ ih; exact .rigid (hrigid ▸ hβ) ih
     · intro lid idx ty val e₀ T₀ hγ _ heT ih; exact .loc (hloc idx e₀ hγ) ih heT
     · intro _ _ _ _ _ _ _ h1 h2 h3 h4; exact .const h1 h2 h3 h4
     · intro _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h1 h2 h3 h4 hlt h5 _ h6 h7 h8 h9 ih
       exact .proj h1 h2 h3 h4 hlt h5 ih h6 h7 h8 h9
     · intro _ _ _ ih; exact .stuck ih
+    · intro _ _ _ _ _ _ heT ihv iht; exact .letVal ihv iht heT
     · intro _ _ h1; exact .sort h1
     · intro _ _ h1; exact .nat h1
     · intro _ _ _ h1 h2; exact .str h1 h2
+    · intro _ _ h1; exact .byteArray h1
     · intro _ _ _ _ _ hlen _ ihh iha; exact .neutral ihh hlen iha
     · intro _ _ _ _ _ _ _ _ _ _ _ _ _ vals h1 h2 hfm hcb h3 _ h5 hp5 h6 hp6 ih
       exact .lam vals h1 h2 (hfm_mono hfm) hcb h3 ih h5 hp5 h6 hp6
@@ -1305,16 +1352,18 @@ theorem CHeadRep_mono_loc_and_RepC_mono_loc {W : World} {L : LogicalWorld} {n : 
     refine @RepC.rec W L n Γ ρ₁
       (fun h e _ => CHeadRep W L Γ ρ₂ h e)
       (fun v e _ => RepC W L Γ ρ₂ v e)
-      ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ v e hr
+      ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ v e hr
     · intro lvl ty x hβ _ ih; exact .rigid (hrigid ▸ hβ) ih
     · intro lid idx ty val e₀ T₀ hγ _ heT ih; exact .loc (hloc idx e₀ hγ) ih heT
     · intro _ _ _ _ _ _ _ h1 h2 h3 h4; exact .const h1 h2 h3 h4
     · intro _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h1 h2 h3 h4 hlt h5 _ h6 h7 h8 h9 ih
       exact .proj h1 h2 h3 h4 hlt h5 ih h6 h7 h8 h9
     · intro _ _ _ ih; exact .stuck ih
+    · intro _ _ _ _ _ _ heT ihv iht; exact .letVal ihv iht heT
     · intro _ _ h1; exact .sort h1
     · intro _ _ h1; exact .nat h1
     · intro _ _ _ h1 h2; exact .str h1 h2
+    · intro _ _ h1; exact .byteArray h1
     · intro _ _ _ _ _ hlen _ ihh iha; exact .neutral ihh hlen iha
     · intro _ _ _ _ _ _ _ _ _ _ _ _ _ vals h1 h2 hfm hcb h3 _ h5 hp5 h6 hp6 ih
       exact .lam vals h1 h2 (hfm_mono hfm) hcb h3 ih h5 hp5 h6 hp6

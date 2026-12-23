@@ -47,6 +47,7 @@ def TermNodeAt (rows : parse.artifact.arena.Rows) (imports : Slice parse.artifac
     ∃ field : Str, Leap.EndStatement.strToUTF8? field = some text ∧
       core.convert.IntoFrom.into alloc.string.String.Insts.CoreConvertFromShared0Str field =
         Result.ok (alloc.sync.Arc.deref val)
+  | .byteArrayLit bytes, .ByteArray val => bytes = val.val.map fun b => UInt8.ofNat b.val
   | _, _ => False
 
 /-- The parameter flag passed to the term interner comes from the same
@@ -94,6 +95,7 @@ private abbrev TermResult := (TermStatus × parse.Input × Reader × Rows) ⊕
 private def termRecordLiterals (literals : Needs) : TermRec → Needs
   | .natLit _ => { literals with nat := true }
   | .strLit _ => { literals with string := true }
+  | .byteArrayLit _ => { literals with byte_array := true }
   | _ => literals
 
 private def TermFieldResult (input : parse.Input) (reader : Reader) (rows : Rows) (imports : Imports)
@@ -145,7 +147,7 @@ private theorem term_wire_tags :
     UInt8.ofNat ((0#8#uscalar : U8).val) = 0 ∧ UInt8.ofNat ((1#8#uscalar : U8).val) = 1 ∧
     UInt8.ofNat ((2#8#uscalar : U8).val) = 2 ∧ UInt8.ofNat ((6#8#uscalar : U8).val) = 6 ∧
     UInt8.ofNat ((7#8#uscalar : U8).val) = 7 ∧ UInt8.ofNat ((8#8#uscalar : U8).val) = 8 ∧
-    UInt8.ofNat ((9#8#uscalar : U8).val) = 9 := by decide
+    UInt8.ofNat ((9#8#uscalar : U8).val) = 9 ∧ UInt8.ofNat ((10#8#uscalar : U8).val) = 10 := by decide
 
 private theorem term_binary_tags :
     UInt8.ofNat ((3#8#uscalar : U8).val) = 3 ∧ UInt8.ofNat ((4#8#uscalar : U8).val) = 4 ∧
@@ -478,6 +480,17 @@ noncomputable def readTermFields (imports : Imports) (blocks : Slice U32) (ariti
         { required with string := true }, false, expr_ast.Node.Str a))
     | core.result.Result.Err e =>
       Result.ok (Sum.inr (core.result.Result.Err e, input, reader2))
+  | 10#uscalar =>
+    do
+    let (r1, reader2) ← parse.artifact.wire.Reader.blob afterTag
+    match r1 with
+    | core.result.Result.Ok val1 =>
+      let v ← alloc.slice.Slice.to_vec core.clone.CloneU8 val1
+      let a ← lift (alloc.sync.Arc.new v)
+      Result.ok (Sum.inl (input, reader2, { literals with byte_array := true },
+        { required with byte_array := true }, false, expr_ast.Node.ByteArray a))
+    | core.result.Result.Err e =>
+      Result.ok (Sum.inr (core.result.Result.Err e, input, reader2))
   | _ => readTermBinary imports input afterTag rows needs literals required tag
 
 private theorem read_term_constant_fields
@@ -762,6 +775,22 @@ theorem read_term_fields
       simp only [reads] at bytes
       refine ⟨rfl, .strLit text, trivial, ?_, ⟨val, utf8, ownAt⟩, rfl⟩
       simp [reads, readTerm, Bind.bind, StateT.bind, Pure.pure, term_wire_tags, StateT.pure, tagWire, bytes]
+  · obtain ⟨⟨blob, after⟩, blobAt, decoded⟩ := bind_eq_ok decoded
+    cases blob with
+    | Err _ => term_rejected decoded
+    | Ok val =>
+      term_reduce decoded
+      obtain ⟨vec, copied, same⟩ :=
+        Leap.Image.spec_eq_ok (alloc.slice.Slice.to_vec_spec core.clone.CloneU8 val (fun _ _ => rfl))
+      rw [copied, bind_ok] at decoded
+      cases Result.ok_injective decoded
+      have bytes := reader_blob_fields blobAt
+      change reads readBytes _ _ _ at bytes
+      simp only [reads] at bytes
+      refine ⟨rfl, .byteArrayLit (val.val.map fun b : U8 => UInt8.ofNat b.val), trivial, ?_, ?_, rfl⟩
+      · simp [reads, readTerm, Bind.bind, StateT.bind, Pure.pure, term_wire_tags, StateT.pure, tagWire, bytes]
+      · subst val
+        rfl
   · exact read_term_binary_fields readTag decoded
 
 private abbrev TermNext := parse.Input × Reader × Rows × alloc.vec.Vec Needs × Needs × Usize × Usize
@@ -1001,32 +1030,46 @@ theorem TermRowsRead.literal_records {imports input reader rows needs literals r
     out tail outRows outNeeds outLiterals}
     (trace : TermRowsRead imports input reader rows needs literals records out tail outRows outNeeds outLiterals) :
     (∀ words, .natLit words ∈ records.map Prod.fst → outLiterals.nat = true) ∧
-    (∀ text, .strLit text ∈ records.map Prod.fst → outLiterals.string = true) := by
+    (∀ text, .strLit text ∈ records.map Prod.fst → outLiterals.string = true) ∧
+    (∀ bytes, .byteArrayLit bytes ∈ records.map Prod.fst → outLiterals.byte_array = true) := by
   suffices (∀ words, .natLit words ∈ records.map Prod.fst → outLiterals.nat = true) ∧
       (∀ text, .strLit text ∈ records.map Prod.fst → outLiterals.string = true) ∧
+      (∀ bytes, .byteArrayLit bytes ∈ records.map Prod.fst → outLiterals.byte_array = true) ∧
       (literals.nat = true → outLiterals.nat = true) ∧
-      (literals.string = true → outLiterals.string = true) from ⟨this.1, this.2.1⟩
+      (literals.string = true → outLiterals.string = true) ∧
+      (literals.byte_array = true → outLiterals.byte_array = true) from ⟨this.1, this.2.1, this.2.2.1⟩
   induction trace with
   | nil => simp
   | cons wire _ _ _ _ _ _ ih =>
-    refine ⟨?_, ?_, ?_, ?_⟩
+    obtain ⟨nat, str, bytes, keepNat, keepStr, keepBytes⟩ := ih
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
     · intro words mem
       rcases List.mem_cons.mp mem with same | tail
       · dsimp only at same
-        exact ih.2.2.1 (by rw [wire.2, ← same]; rfl)
-      · exact ih.1 words tail
+        exact keepNat (by rw [wire.2, ← same]; rfl)
+      · exact nat words tail
     · intro text mem
       rcases List.mem_cons.mp mem with same | tail
       · dsimp only at same
-        exact ih.2.2.2 (by rw [wire.2, ← same]; rfl)
-      · exact ih.2.1 text tail
+        exact keepStr (by rw [wire.2, ← same]; rfl)
+      · exact str text tail
+    · intro bs mem
+      rcases List.mem_cons.mp mem with same | tail
+      · dsimp only at same
+        exact keepBytes (by rw [wire.2, ← same]; rfl)
+      · exact bytes bs tail
     · intro set
-      apply ih.2.2.1
+      apply keepNat
       rw [wire.2]
       unfold termRecordLiterals
       split <;> first | rfl | exact set
     · intro set
-      apply ih.2.2.2
+      apply keepStr
+      rw [wire.2]
+      unfold termRecordLiterals
+      split <;> first | rfl | exact set
+    · intro set
+      apply keepBytes
       rw [wire.2]
       unfold termRecordLiterals
       split <;> first | rfl | exact set
@@ -1416,9 +1459,7 @@ private noncomputable def chooseWideBinaryInlineWrite (self : scope_backend.Stor
           let i8 ← lift (~~~ i7)
           let i9 ← lift (pa.u &&& i8)
           let i10 ← lift (UScalar.cast .Usize i9)
-          verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-            U64.Insts.Leap_kernelStoragePageRecord self.wide_masks
-            i10
+          scope_backend.Storage.wide_masks_uncached self i10
       let i7 ← scope_backend.WIDE_BIT
       let i8 ← lift (pb.u &&& i7)
       let mb ←
@@ -1430,9 +1471,7 @@ private noncomputable def chooseWideBinaryInlineWrite (self : scope_backend.Stor
           let i10 ← lift (~~~ i9)
           let i11 ← lift (pb.u &&& i10)
           let i12 ← lift (UScalar.cast .Usize i11)
-          verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-            U64.Insts.Leap_kernelStoragePageRecord self.wide_masks
-            i12
+          scope_backend.Storage.wide_masks_uncached self i12
       let mb1 ←
         if binder
         then Result.ok (Std.UScalar.wrapping_shr_IScalar mb 1#i32)
@@ -1796,20 +1835,11 @@ private noncomputable def finishInlineLetWrite (self : scope_backend.Storage) (t
 
 private noncomputable def prepareInlineLet (self : scope_backend.Storage) (t v b : U32) : Result InlineNodeStep := do
   let i ← lift (UScalar.cast .Usize t)
-  let pt ←
-    verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-      scope_backend.PackedNode.Insts.Leap_kernelStoragePageRecord
-      self.packed i
+  let pt ← scope_backend.Storage.packed_uncached self i
   let i1 ← lift (UScalar.cast .Usize v)
-  let pv ←
-    verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-      scope_backend.PackedNode.Insts.Leap_kernelStoragePageRecord
-      self.packed i1
+  let pv ← scope_backend.Storage.packed_uncached self i1
   let i2 ← lift (UScalar.cast .Usize b)
-  let pb ←
-    verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-      scope_backend.PackedNode.Insts.Leap_kernelStoragePageRecord
-      self.packed i2
+  let pb ← scope_backend.Storage.packed_uncached self i2
   let i3 ← lift (pt.u ||| pv.u)
   let i4 ← lift (i3 ||| pb.u)
   let i5 ← scope_backend.WIDE_BIT
@@ -1969,10 +1999,7 @@ private noncomputable def prepareInlineNode (self : scope_backend.Storage) (node
   | expr_ast.Node.Proj n i s1 =>
     do
     let i1 ← lift (UScalar.cast .Usize s1)
-    let ps ←
-      verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-        scope_backend.PackedNode.Insts.Leap_kernelStoragePageRecord
-        self.packed i1
+    let ps ← scope_backend.Storage.packed_uncached self i1
     if ps.rng = core.num.U16.MAX
     then Result.ok (Sum.inr (none, self))
     else
@@ -2074,6 +2101,32 @@ private noncomputable def prepareInlineNode (self : scope_backend.Storage) (node
         Result.ok (Sum.inr (some o, { self with packed := a2, strs := a1 }))
       | core.result.Result.Err _ => Result.ok (Sum.inr (some none, self))
 
+  | expr_ast.Node.ByteArray v =>
+    do
+    let i ← verified_arena.Arena.len self.packed
+    let o ← scope_backend.next_index i
+    match o with
+    | none => Result.ok (Sum.inr (some none, self))
+    | some _ =>
+      let i1 ← verified_arena.Arena.len self.byte_arrays
+      let r ← core.convert.num.ptr_try_from_impls.TryFromU32Usize.try_from i1
+      match r with
+      | core.result.Result.Ok byte_array_idx =>
+        let a ← lift (alloc.sync.Arc.clone v)
+        let a1 ← verified_arena.Arena.push self.byte_arrays a
+        let a2 ←
+          verified_arena.Arena.push self.packed
+            ({
+               a := byte_array_idx,
+               b := 0#u32,
+               u := 0#u32,
+               kind := scope_backend.PackedKind.ByteArray,
+               flags := 0#u8,
+               rng := 0#u16
+             } : scope_backend.PackedNode)
+        Result.ok (Sum.inr (some o, { self with packed := a2, byte_arrays := a1 }))
+      | core.result.Result.Err _ => Result.ok (Sum.inr (some none, self))
+
 private theorem choose_inline_let_strs {s : scope_backend.Storage} {pt pv pb : scope_backend.PackedNode}
     {mask : U32} {r : InlineWriteResult}
     (call : chooseInlineLetWrite s pt pv pb mask = .ok (.inr r)) : r.2.strs = s.strs := by
@@ -2149,6 +2202,15 @@ private theorem prepare_inline_nat_strs {s : scope_backend.Storage} {r : InlineW
   all_goals cases Result.ok_injective call
   all_goals rfl
 
+private theorem prepare_inline_bytes_strs {s : scope_backend.Storage} {r : InlineWriteResult}
+    {literal : alloc.sync.Arc (alloc.vec.Vec U8)} {leaf : Bool}
+    (call : prepareInlineNode s (.ByteArray literal) leaf = .ok (.inr r)) : r.2.strs = s.strs := by
+  unfold prepareInlineNode at call
+  simp only [lift, bind_ok] at call
+  wind_using call [recordFree_strs]
+  all_goals cases Result.ok_injective call
+  all_goals rfl
+
 private theorem prepare_inline_str_strs {s : scope_backend.Storage} {r : InlineWriteResult}
     {literal : alloc.sync.Arc String} {leaf : Bool}
     (call : prepareInlineNode s (.Str literal) leaf = .ok (.inr r)) : StrArenaStep s.strs (.Str literal) r.2.strs := by
@@ -2168,6 +2230,7 @@ private theorem prepare_inline_node_strs {s : scope_backend.Storage} {node : exp
   | Proj key field operand => exact .inl (prepare_inline_proj_strs call)
   | Nat literal => exact .inl (prepare_inline_nat_strs call)
   | Str literal => exact prepare_inline_str_strs call
+  | ByteArray literal => exact .inl (prepare_inline_bytes_strs call)
   | Let ty value body =>
     exact .inl (prepare_inline_let_strs (ty := ty) (value := value) (body := body) call)
   | Free key =>
@@ -2211,20 +2274,20 @@ private def packedString : expr_ast.Node → Option (alloc.sync.Arc String)
 private abbrev PackFields :=
   U32 × scope_backend.PackedKind × U32 × U32 × Option (Array U32 2#usize) ×
     Option expr_ast.universe_args.UniverseArgs × Option (alloc.sync.Arc num_bigint.biguint.BigUint) ×
-    Option (alloc.sync.Arc String)
+    Option (alloc.sync.Arc String) × Option (alloc.sync.Arc (alloc.vec.Vec U8))
 
 private noncomputable def preparePackedNode (self : scope_backend.Storage) (node : expr_ast.Node) (val : U32) :
     Result (PackFields ⊕ (Option U32 × scope_backend.Storage)) := do
   match node with
   | expr_ast.Node.Bound i1 =>
     Result.ok (Sum.inl (val, scope_backend.PackedKind.Bound, i1, 0#u32, none,
-      none, none, none))
+      none, none, none, none))
   | expr_ast.Node.Free i1 =>
     Result.ok (Sum.inl (val, scope_backend.PackedKind.Free, i1, 0#u32, none, none,
-      none, none))
+      none, none, none))
   | expr_ast.Node.Sort l =>
     Result.ok (Sum.inl (val, scope_backend.PackedKind.Sort, l, 0#u32, none, none,
-      none, none))
+      none, none, none))
   | expr_ast.Node.Const n us =>
     do
     let slice ← expr_ast.universe_args.UniverseArgs.as_slice us
@@ -2297,17 +2360,17 @@ private noncomputable def preparePackedNode (self : scope_backend.Storage) (node
     | Sum.inl t =>
       let (i1, i2, o1) := t
       Result.ok (Sum.inl (val, scope_backend.PackedKind.Const, i1, i2, none, o1,
-        none, none))
+        none, none, none))
     | Sum.inr p => Result.ok (Sum.inr p)
   | expr_ast.Node.App f x =>
     Result.ok (Sum.inl (val, scope_backend.PackedKind.App, f, x, none, none, none,
-      none))
+      none, none))
   | expr_ast.Node.Lam d body =>
     Result.ok (Sum.inl (val, scope_backend.PackedKind.Lam, d, body, none, none,
-      none, none))
+      none, none, none))
   | expr_ast.Node.Pi d body =>
     Result.ok (Sum.inl (val, scope_backend.PackedKind.Pi, d, body, none, none,
-      none, none))
+      none, none, none))
   | expr_ast.Node.Let t v body =>
     do
     let i1 ← verified_arena.Arena.len self.extra
@@ -2317,7 +2380,7 @@ private noncomputable def preparePackedNode (self : scope_backend.Storage) (node
     | some val1 =>
       Result.ok (Sum.inl (val, scope_backend.PackedKind.Let, t, val1, some
         (Array.make 2#usize ([v, body]) : Array Std.U32 2#usize), none,
-        none, none))
+        none, none, none))
     | none => Result.ok (Sum.inr (none, self))
   | expr_ast.Node.Proj n i1 s1 =>
     do
@@ -2328,7 +2391,7 @@ private noncomputable def preparePackedNode (self : scope_backend.Storage) (node
     | some val1 =>
       Result.ok (Sum.inl (val, scope_backend.PackedKind.Proj, s1, val1, some
         (Array.make 2#usize ([n, i1]) : Array Std.U32 2#usize), none, none,
-        none))
+        none, none))
     | none => Result.ok (Sum.inr (none, self))
   | expr_ast.Node.Nat v =>
     do
@@ -2338,7 +2401,7 @@ private noncomputable def preparePackedNode (self : scope_backend.Storage) (node
     match o1 with
     | some val1 =>
       Result.ok (Sum.inl (val, scope_backend.PackedKind.Nat, val1, 0#u32, none,
-        none, some v, none))
+        none, some v, none, none))
     | none => Result.ok (Sum.inr (none, self))
   | expr_ast.Node.Str v =>
     do
@@ -2348,14 +2411,25 @@ private noncomputable def preparePackedNode (self : scope_backend.Storage) (node
     match o1 with
     | some val1 =>
       Result.ok (Sum.inl (val, scope_backend.PackedKind.Str, val1, 0#u32, none,
-        none, none, some v))
+        none, none, some v, none))
+    | none => Result.ok (Sum.inr (none, self))
+
+  | expr_ast.Node.ByteArray v =>
+    do
+    let i1 ← verified_arena.Arena.len self.byte_arrays
+    let r ← core.convert.num.ptr_try_from_impls.TryFromU32Usize.try_from i1
+    let o1 ← core.result.Result.ok r
+    match o1 with
+    | some val1 =>
+      Result.ok (Sum.inl (val, scope_backend.PackedKind.ByteArray, val1, 0#u32, none,
+        none, none, none, some v))
     | none => Result.ok (Sum.inr (none, self))
 
 private theorem prepare_packed_node_fields {store : scope_backend.Storage} {node : expr_ast.Node}
     {index : U32} {step : PackFields ⊕ (Option U32 × scope_backend.Storage)}
     (call : preparePackedNode store node index = Result.ok step) :
     match step with
-    | .inl (_, _, _, _, _, _, _, text) => text = packedString node
+    | .inl (_, _, _, _, _, _, _, text, _) => text = packedString node
     | .inr stopped => stopped.1 = none := by
   cases node <;> unfold preparePackedNode at call <;> simp only [lift, bind_ok] at call <;> unwind call
   all_goals cases Result.ok_injective call
@@ -2392,7 +2466,7 @@ private theorem packPush_strs {s : scope_backend.Storage} {node : expr_ast.Node}
         cases Result.ok_injective call
         cases selection
       | inl next =>
-        obtain ⟨index, kind, a, b, extra, levels, nat, string⟩ := next
+        obtain ⟨index, kind, a, b, extra, levels, nat, string, bytes⟩ := next
         have stringAt : string = packedString node := selection
         dsimp only at call
         obtain ⟨range, rangeAt, call⟩ := bind_eq_ok call
@@ -2412,6 +2486,7 @@ private theorem packPush_strs {s : scope_backend.Storage} {node : expr_ast.Node}
           obtain ⟨levelArena, levelAt, call⟩ := bind_eq_ok call
           obtain ⟨natArena, natAt, call⟩ := bind_eq_ok call
           obtain ⟨strArena, push, call⟩ := bind_eq_ok call
+          obtain ⟨_, _, call⟩ := bind_eq_ok call
           obtain ⟨wideArena, wideAt, call⟩ := bind_eq_ok call
           obtain ⟨flags, flagsAt, call⟩ := bind_eq_ok call
           obtain ⟨packedArena, packedAt, call⟩ := bind_eq_ok call

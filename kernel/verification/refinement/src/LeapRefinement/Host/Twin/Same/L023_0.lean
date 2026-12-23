@@ -4,27 +4,24 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L023_0
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L004_0
-public import LeapRefinement.Host.Twin.Same.L004_1
 public import LeapRefinement.Host.Twin.Same.L005_1
 public import LeapRefinement.Host.Twin.Same.L017_0
 public import LeapRefinement.Host.Twin.Same.L022_0
-public import LeapRefinement.Host.Twin.Same.L022_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.check.Checker.certify
 derive_same_for LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.declaration.Input.mutual_definition_block
-derive_same_for LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.Nested.check_occurrences_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.Nested.replace_ctors_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.Nested.restore_recursors_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.check_ctor_param_domains.closure.Insts.CoreOpsFunctionFnMutTupleMut4CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_mut
-derive_same_for LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.ctor_fields.closure_1.Insts.CoreOpsFunctionFnMutTupleMut1CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_mut
-derive_same_for LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.generate.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.generate_auxiliary.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.generate_auxiliary.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.has_unfixed_data_field_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.minor_premise.closure.Insts.CoreOpsFunctionFnMutTupleMut2CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_mut
+derive_same_for LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.generate_inner.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.generate_inner.closure_10.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.generate_inner.closure_11.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.generate_inner.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.generate_inner.closure_3.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.generate_inner.closure_4.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.generate_inner.closure_5.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L023_0

@@ -56,11 +56,11 @@ theorem levelMap_insert_flatP {m m' : LevelMap} {key : level_ast.Univ} {value : 
 /-- `storage.Map.remove` on the level interner map preserves `.flat` without `FlatBaseOK`. -/
 theorem levelMap_remove_flatP {m m' : LevelMap} {key : level_ast.Univ} {removed : Bool}
     {q rest : Cursor pureSignature}
-    (run : (Twin.Body.Kernel.storage.Map.remove.i3869475355.LeapRefinement.Host.Twin.Bodies.L000_12 m key).eval
-      (Twin.Body.Kernel.storage.Map.remove.i3869475355.LeapRefinement.Host.Twin.Bodies.L000_12 m key).entry q =
+    (run : (Twin.Body.Kernel.storage.Map.remove.i3869475355.LeapRefinement.Host.Twin.Bodies.L000_10 m key).eval
+      (Twin.Body.Kernel.storage.Map.remove.i3869475355.LeapRefinement.Host.Twin.Bodies.L000_10 m key).entry q =
         .ok ((removed, m'), rest)) :
     m'.flat = m.flat := by
-  rw [Twin.Body.Kernel.storage.Map.remove.i3869475355.LeapRefinement.Host.Twin.Bodies.L000_12.eq_body] at run
+  rw [Twin.Body.Kernel.storage.Map.remove.i3869475355.LeapRefinement.Host.Twin.Bodies.L000_10.eq_body] at run
   obtain ⟨step, choose, run⟩ := body_bind_lift_ok run
   cases step with
   | inr out =>
@@ -110,12 +110,12 @@ without requiring `LevelMapBaseOK`. -/
 theorem levelInterner_insert_frameP {self out : LevelInterner} {key : level_ast.Univ} {value : U32}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : (Twin.Body.Kernel.verified_interner.Interner.insert.i1971364621.LeapRefinement.Host.Twin.Bodies.L000_12
+    (run : (Twin.Body.Kernel.verified_interner.Interner.insert.i1971364621.LeapRefinement.Host.Twin.Bodies.L000_10
         self key value).eval
-      (Twin.Body.Kernel.verified_interner.Interner.insert.i1971364621.LeapRefinement.Host.Twin.Bodies.L000_12
+      (Twin.Body.Kernel.verified_interner.Interner.insert.i1971364621.LeapRefinement.Host.Twin.Bodies.L000_10
         self key value).entry q = .ok (out, rest)) :
     out.base.flat = self.base.flat ∧ out.leases = self.leases ∧ out.private = self.private := by
-  unfold Twin.Body.Kernel.verified_interner.Interner.insert.i1971364621.LeapRefinement.Host.Twin.Bodies.L000_12 at run
+  unfold Twin.Body.Kernel.verified_interner.Interner.insert.i1971364621.LeapRefinement.Host.Twin.Bodies.L000_10 at run
   by_cases hp : self.private = true
   · replace run := (body_dite_pos hp).symm.trans run
     obtain ⟨fin, _⟩ := body_lift_ok run
@@ -156,12 +156,12 @@ without requiring `LevelMapBaseOK`. -/
 theorem levelInterner_remove_frameP {self out : LevelInterner} {key : level_ast.Univ} {removed : Bool}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : (Twin.Body.Kernel.verified_interner.Interner.remove.i704839353.LeapRefinement.Host.Twin.Bodies.L000_12
+    (run : (Twin.Body.Kernel.verified_interner.Interner.remove.i704839353.LeapRefinement.Host.Twin.Bodies.L000_10
         self key).eval
-      (Twin.Body.Kernel.verified_interner.Interner.remove.i704839353.LeapRefinement.Host.Twin.Bodies.L000_12
+      (Twin.Body.Kernel.verified_interner.Interner.remove.i704839353.LeapRefinement.Host.Twin.Bodies.L000_10
         self key).entry q = .ok ((removed, out), rest)) :
     out.base.flat = self.base.flat ∧ out.leases = self.leases ∧ out.private = self.private := by
-  rw [Twin.Body.Kernel.verified_interner.Interner.remove.i704839353.LeapRefinement.Host.Twin.Bodies.L000_12.eq_body] at run
+  rw [Twin.Body.Kernel.verified_interner.Interner.remove.i704839353.LeapRefinement.Host.Twin.Bodies.L000_10.eq_body] at run
   obtain ⟨⟨old, _⟩, _, run⟩ := body_bind_lift_ok run
   by_cases wasLocal : core.option.Option.is_some old = true
   · replace run := (body_dite_pos wasLocal).symm.trans run
@@ -238,7 +238,7 @@ theorem verified_level_store_intern_frameP {source source' : verified_arena.Aren
         if len > a_4 then Body.lift (Result.ok (none, source, hints))
         else Body.bind (Body.lift (lift (UScalar.cast UScalarTy.U32 len))) fun a_5 =>
           Body.bind (Body.lift (verified_arena.Arena.push source node)) fun a_6 =>
-            Body.bind (Twin.Body.Kernel.verified_interner.Interner.insert.i1971364621.LeapRefinement.Host.Twin.Bodies.L000_12
+            Body.bind (Twin.Body.Kernel.verified_interner.Interner.insert.i1971364621.LeapRefinement.Host.Twin.Bodies.L000_10
               hints node a_5) fun a_7 =>
               Body.lift (Result.ok (some a_5, a_6, a_7))
     have pushBranch : ∀ {q₁ : Cursor pureSignature}
@@ -419,7 +419,7 @@ theorem term_level_frameP {t out : term.Terms} {node : level_ast.Univ} {idx : U3
   have store' : StoreOK u'.levels t.scope := store.mono_levels hext hw'.mem
   have ext : TermsPrivExt t { t with u := u' } :=
     ⟨store', hw', instOK_mono_levels inst hext,
-      ⟨⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, rfl⟩,
+      ⟨⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, rfl⟩,
       hfk, .refl _, hext, rfl⟩
   exact ⟨ext, rfl, hcell, hlt, hmFlat, hmLeases, hleases, hflat⟩
 
@@ -443,7 +443,7 @@ theorem term_succ_frameP {t out : term.Terms} {a idx : U32}
   have store' : StoreOK u'.levels t.scope := store.mono_levels hext hw'.mem
   have ext : TermsPrivExt t { t with u := u' } :=
     ⟨store', hw', instOK_mono_levels inst hext,
-      ⟨⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, rfl⟩,
+      ⟨⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, rfl⟩,
       hfk, .refl _, hext, rfl⟩
   exact ⟨ext, rfl, hcell, hlt, hmFlat⟩
 
@@ -593,6 +593,7 @@ theorem verifier_rewind_frameP {entry built out : term.Terms} {cp : term.TermsCh
   obtain ⟨i3, hi3, hsc⟩ := bind_eq_ok hsc
   obtain ⟨i4, hi4, hsc⟩ := bind_eq_ok hsc
   obtain ⟨i5, hi5, hsc⟩ := bind_eq_ok hsc
+  obtain ⟨i6, hi6, hsc⟩ := bind_eq_ok hsc
   cases Result.ok_injective hsc
   dsimp only at hs' hDrain
   have hw₀ := store.terms.store
@@ -605,6 +606,7 @@ theorem verifier_rewind_frameP {entry built out : term.Terms} {cp : term.TermsCh
   have hpreMasks := arenaVals_prefix_of_extends hw₀.wide_masks storeBuilt.terms.store.wide_masks extNodes.wide_masks
   have hpreNats := arenaVals_prefix_of_extends hw₀.nats storeBuilt.terms.store.nats extNodes.nats
   have hpreStrs := arenaVals_prefix_of_extends hw₀.strs storeBuilt.terms.store.strs extNodes.strs
+  have hpreBytes := arenaVals_prefix_of_extends hw₀.byte_arrays storeBuilt.terms.store.byte_arrays extNodes.byte_arrays
   have hpreLevels := arenaVals_prefix_of_extends levels.mem levelBuilt.mem extLevels
   have hbl : built.scope.base_len.val ≤ termLen entry.scope := by
     rw [baseLen]; exact store.terms.freeBounds.baseLen
@@ -612,13 +614,14 @@ theorem verifier_rewind_frameP {entry built out : term.Terms} {cp : term.TermsCh
     arena_drain_reads' levels.mem levelBuilt.mem hpreLevels
       (arena_len_of_bounded levels.mem.bounded hil) hDrain
   obtain ⟨hst', _, hEq⟩ := Layered.Stateful.storeOK_rewind store storeBuilt
-    hprePacked hpreExtra hpreArgs hpreMasks hpreNats hpreStrs
+    hprePacked hpreExtra hpreArgs hpreMasks hpreNats hpreStrs hpreBytes
     (arena_len_of_bounded hw₀.packed.bounded hi0)
     (arena_len_of_bounded hw₀.extra.bounded hi1)
     (arena_len_of_bounded hw₀.level_args.bounded hi2)
     (arena_len_of_bounded hw₀.wide_masks.bounded hi3)
     (arena_len_of_bounded hw₀.nats.bounded hi4)
     (arena_len_of_bounded hw₀.strs.bounded hi5)
+    (arena_len_of_bounded hw₀.byte_arrays.bounded hi6)
     hbl hLr hs'
   have hInst' : InstOK { scope := s', u := u', instantiated := hm, instance_params := vp, instance_levels := vl } := by
     refine ⟨[], ?_, fun e r hlk => ?_⟩
@@ -626,7 +629,7 @@ theorem verifier_rewind_frameP {entry built out : term.Terms} {cp : term.TermsCh
       exact .nil
     · rw [← (Result.ok_injective hhm)] at hlk
       simp [KernelModel.FiniteMap.lookup, KernelModel.FiniteMap.empty] at hlk
-  obtain ⟨cut, _, after, packedCall, extraCall, argsCall, masksCall, natsCall, strsCall, fbCall, _⟩ :=
+  obtain ⟨cut, _, after, packedCall, extraCall, argsCall, masksCall, natsCall, strsCall, byteCall, fbCall, _⟩ :=
     storage_rewind_post storeBuilt.terms.store.free_bounds storeBuilt.terms.freeBounds.sorted hs'
   have aBound {T : Type} [ArenaRecord T] (a : verified_arena.Arena T) :
       a.base.len.val ≤ arenaLen a := Nat.le_add_right _ _
@@ -688,6 +691,7 @@ theorem verifier_rewind_frameP {entry built out : term.Terms} {cp : term.TermsCh
      truncKeep keeps.wide_masks (bound keeps.wide_masks (arena_len_of_bounded hw₀.wide_masks.bounded hi3)) masksCall,
      truncKeep keeps.nats (bound keeps.nats (arena_len_of_bounded hw₀.nats.bounded hi4)) natsCall,
      truncKeep keeps.strs (bound keeps.strs (arena_len_of_bounded hw₀.strs.bounded hi5)) strsCall,
+     truncKeep keeps.byte_arrays (bound keeps.byte_arrays (arena_len_of_bounded hw₀.byte_arrays.bounded hi6)) byteCall,
      by rw [hFbEq], hLevFlat, fun _ => hMapFlat.trans mapKeep⟩, hFbEq⟩
 
 end Layered.Check

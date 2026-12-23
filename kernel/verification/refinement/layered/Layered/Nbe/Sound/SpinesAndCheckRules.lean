@@ -136,6 +136,7 @@ theorem exprDenotes_retarget {L : LogicalWorld} {k n mt : Nat}
   | const h h1 h2 h3 h4 => exact .const h h1 h2 h3 h4
   | natLit h h1 => exact .natLit h h1
   | strLit h h1 => exact .strLit h h1
+  | byteArrayLit h h1 => exact .byteArrayLit h h1
   | app h _ _ ihf iha =>
     obtain ⟨D, B, hfTy, haTy, _⟩ := Defeq.app_inv hty
     exact .app h (ihf hΓ hctx hsub hfTy) (iha hΓ hctx hsub haTy)
@@ -263,6 +264,12 @@ theorem exprDenotes_unique_defeq_gen {L : LogicalWorld} {k n : Nat}
   | strLit h h1 =>
     cases h2 with
     | strLit h' h1' =>
+      rw [h] at h'; cases h'; rw [h1] at h1'; cases h1'
+      simpa [Expr.wkClosed_subst] using hty
+    | _ => exfalso; simp_all only [Option.some.injEq, reduceCtorEq]
+  | byteArrayLit h h1 =>
+    cases h2 with
+    | byteArrayLit h' h1' =>
       rw [h] at h'; cases h'; rw [h1] at h1'; cases h1'
       simpa [Expr.wkClosed_subst] using hty
     | _ => exfalso; simp_all only [Option.some.injEq, reduceCtorEq]
@@ -473,6 +480,7 @@ private theorem avoids_node_eq {W : World} {g : GenContextC} {K : Std.U32 → Pr
   | const h => have h1 := hL.nodesAgree e _ h; rw [h1] at hndL; cases hndL; exact h
   | nat h => have h1 := hL.nodesAgree e _ h; rw [h1] at hndL; cases hndL; exact h
   | str h => have h1 := hL.nodesAgree e _ h; rw [h1] at hndL; cases hndL; exact h
+  | byteArray h => have h1 := hL.nodesAgree e _ h; rw [h1] at hndL; cases hndL; exact h
   | app h _ _ => have h1 := hL.nodesAgree e _ h; rw [h1] at hndL; cases hndL; exact h
   | lam h _ _ => have h1 := hL.nodesAgree e _ h; rw [h1] at hndL; cases hndL; exact h
   | pi h _ _ => have h1 := hL.nodesAgree e _ h; rw [h1] at hndL; cases hndL; exact h
@@ -519,6 +527,7 @@ theorem exprDenotes_avoids_defeq {W : World} {g : GenContextC} {K : Std.U32 → 
   | const _ _ _ _ _ => simpa [Expr.wkClosed_instL_subst] using h1
   | natLit _ _ => simpa [Expr.wkClosed_instL_subst] using h1
   | strLit _ _ => simpa [Expr.wkClosed_instL_subst] using h1
+  | byteArrayLit _ _ => simpa [Expr.wkClosed_instL_subst] using h1
   | @app k' _ _ _ e₀ f a f' a' hnd _ _ ihf iha =>
     have hndW := avoids_node_eq hL hnd hav
     obtain ⟨havf, hava⟩ := avoids_app_inv hndW hav
@@ -953,9 +962,9 @@ private theorem forall₂_snoc_inv {α β : Type _} {R : α → β → Prop}
 
 /-! ### 3. `neutralApp` (`Derives.neutralApp` → `MotiveApply`) -/
 
-theorem sound_neutralApp {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_neutralApp {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {h : CHead} {args : List CVal} {a : CVal} :
-    SoundnessMotive W g Δ (.apply (.neutral h args) a (.neutral h (args ++ [a]))) := by
+    SoundnessMotiveP BInv W g Δ (.apply (.neutral h args) a (.neutral h (args ++ [a]))) := by
   have hfoot : ∀ c, CValNames W.node (.neutral h (args ++ [a])) c →
       CFootprint W g (Form.inputNames W Δ (.apply (.neutral h args) a (.neutral h (args ++ [a])))) c := by
     intro c hc
@@ -992,9 +1001,9 @@ theorem sound_neutralApp {W : World} {g : GenContextC} {Δ : Ctx}
         simpa [applyArgs_append, applyArgs] using h1
       exact ⟨hB, .app (applyArgs h' args') a', hrep, fun _ hT => hT⟩
 
-theorem sound_stuckApp {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_stuckApp {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {f a : CVal} :
-    SoundnessMotive W g Δ (.apply f a (.neutral (.stuck f) (a :: []))) := by
+    SoundnessMotiveP BInv W g Δ (.apply f a (.neutral (.stuck f) (a :: []))) := by
   have hfoot : ∀ c, CValNames W.node (.neutral (.stuck f) (a :: [])) c →
       CFootprint W g (Form.inputNames W Δ (.apply f a (.neutral (.stuck f) (a :: [])))) c := by
     intro c hc
@@ -1016,11 +1025,11 @@ theorem sound_stuckApp {W : World} {g : GenContextC} {Δ : Ctx}
 
 /-! ### 4. `spinesProof` (`Derives.spinesProof` → `MotiveSpines`) -/
 
-theorem sound_spinesProof {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_spinesProof {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {n : Std.U32} {us : List Lvl} {c : nbe.Class} {xs ys : List CVal} {a b : CVal}
-    (ihPre : SoundnessMotive W g Δ (.spines (.const n us c) xs ys))
-    (ihSig : SoundnessMotive W g Δ (.sigArg n xs.length)) :
-    SoundnessMotive W g Δ (.spines (.const n us c) (xs ++ [a]) (ys ++ [b])) := by
+    (ihPre : SoundnessMotiveP BInv W g Δ (.spines (.const n us c) xs ys))
+    (ihSig : SoundnessMotiveP BInv W g Δ (.sigArg n xs.length)) :
+    SoundnessMotiveP BInv W g Δ (.spines (.const n us c) (xs ++ [a]) (ys ++ [b])) := by
   intro L hL dep m Γ ρ h' xs'a' ys'b' T₁ T₂ hΓ hρ hloc hhB hxsB hysB hhRep hxsRep hysRep h1 h2
   obtain ⟨xs', a', rfl, hxsR, haR⟩ := forall₂_snoc_inv hxsRep
   obtain ⟨ys', b', rfl, hysR, hbR⟩ := forall₂_snoc_inv hysRep
@@ -1030,7 +1039,7 @@ theorem sound_spinesProof {W : World} {g : GenContextC} {Δ : Ctx}
     simpa [applyArgs_append, applyArgs] using h2
   obtain ⟨D₁, B₁, hf1, ha1, _⟩ := Defeq.app_inv h1'
   obtain ⟨D₂, B₂, hf2, hb2, _⟩ := Defeq.app_inv h2'
-  have hLPre : WorldAgreesC W g (Form.inputNames W Δ (.spines (.const n us c) xs ys)) L :=
+  have hLPre : WorldAgreesP BInv W g (Form.inputNames W Δ (.spines (.const n us c) xs ys)) L :=
     hL.of_sub (fun x hx => by
       rcases hx with hx | hx | ⟨v, hv, hvn⟩ | ⟨v, hv, hvn⟩
       · exact .inl hx
@@ -1048,7 +1057,7 @@ theorem sound_spinesProof {W : World} {g : GenContextC} {Δ : Ctx}
   have hb1 : L.E[Γ] ⊢ b' : D₁ := hDTEq.symm.conv hb2
   cases hhRep with
   | @const _ _ _ occ rc lvList t₀ hres hco _ hden =>
-    have hLSig : WorldAgreesC W g (Form.inputNames W Δ (.sigArg n xs.length)) L :=
+    have hLSig : WorldAgreesP BInv W g (Form.inputNames W Δ (.sigArg n xs.length)) L :=
       hL.of_sub (fun x hx => by
         rcases hx with hx | rfl
         · exact .inl hx
@@ -1061,11 +1070,11 @@ theorem sound_spinesProof {W : World} {g : GenContextC} {Δ : Ctx}
 
 /-! ### 5. `spinesAbsent` (`Derives.spinesAbsent` → `MotiveSpines`) -/
 
-theorem sound_spinesAbsent {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_spinesAbsent {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {n : Std.U32} {us : List Lvl} {c : nbe.Class} {xs ys : List CVal} {a b : CVal}
-    (ihPre : SoundnessMotive W g Δ (.spines (.const n us c) xs ys))
+    (ihPre : SoundnessMotiveP BInv W g Δ (.spines (.const n us c) xs ys))
     (habs : AbsentArg W n xs.length) :
-    SoundnessMotive W g Δ (.spines (.const n us c) (xs ++ [a]) (ys ++ [b])) := by
+    SoundnessMotiveP BInv W g Δ (.spines (.const n us c) (xs ++ [a]) (ys ++ [b])) := by
   intro L hL dep m Γ ρ h' xs'a' ys'b' T₁ T₂ hΓ hρ hloc hhB hxsB hysB hhRep hxsRep hysRep h1 h2
   obtain ⟨xs', a', rfl, hxsR, haR⟩ := forall₂_snoc_inv hxsRep
   obtain ⟨ys', b', rfl, hysR, hbR⟩ := forall₂_snoc_inv hysRep
@@ -1075,7 +1084,7 @@ theorem sound_spinesAbsent {W : World} {g : GenContextC} {Δ : Ctx}
     simpa [applyArgs_append, applyArgs] using h2
   obtain ⟨D₁, B₁, hf1, ha1, hT₁⟩ := Defeq.app_inv h1'
   obtain ⟨D₂, B₂, hf2, hb2, _⟩ := Defeq.app_inv h2'
-  have hLPre : WorldAgreesC W g (Form.inputNames W Δ (.spines (.const n us c) xs ys)) L :=
+  have hLPre : WorldAgreesP BInv W g (Form.inputNames W Δ (.spines (.const n us c) xs ys)) L :=
     hL.of_sub (fun x hx => by
       rcases hx with hx | hx | ⟨v, hv, hvn⟩ | ⟨v, hv, hvn⟩
       · exact .inl hx
@@ -1111,7 +1120,7 @@ theorem sound_spinesAbsent {W : World} {g : GenContextC} {Δ : Ctx}
     -- Step 1: Show `L.E[Γ] ⊢ B₁.inst b' ≡ T₁ typ` using `PisTo` + `Avoids W rest 0`
     have hlenXs : xs'.length = xs.length := hxsR.length_eq.symm
     have hpisTo' : PisTo W d.ty xs'.length t := hlenXs.symm ▸ hpisTo
-    obtain ⟨kp, mp, Ξp, t', hExprPis, htDen⟩ := pisTo_exprDenotes hL hpisTo' htyDen
+    obtain ⟨kp, mp, Ξp, t', hExprPis, htDen⟩ := pisTo_exprDenotes hL.toWorldAgreesC hpisTo' htyDen
     have hLndPi := hL.nodesAgree t _ hndPi
     cases htDen with
     | @pi _ _ _ _ _ _ _ dom' rest' hndPi' _ hrestDen =>
@@ -1139,7 +1148,7 @@ theorem sound_spinesAbsent {W : World} {g : GenContextC} {Δ : Ctx}
         simpa [Expr.subst_lift_inst] using hRestBTy
       have hRestEq : L.E[Γ] ⊢ (rest'{lsFun}).subst (σ_xs.extend a') ≡
           (rest'{lsFun}).subst (σ_xs.extend b') : .sort uRestA :=
-        exprDenotes_avoids_defeq hL hΓ hrestDen havRest (fun v hv => by
+        exprDenotes_avoids_defeq hL.toWorldAgreesC hΓ hrestDen havRest (fun v hv => by
           cases v using Fin.lastCases with
           | last => exfalso; apply hv; simp
           | cast v₀ => exact .inl (by simp [Subst.extend_castSucc])) (fun _ _ h => by cases h) hRestASub hRestBSub
@@ -1163,7 +1172,7 @@ theorem sound_spinesAbsent {W : World} {g : GenContextC} {Δ : Ctx}
           applyArgs (v₀{lsFun}).wkClosed (xs' ++ [b']) : T₁ :=
         Defeq.applyArgs_head_congr L.hE hΓ hdelta hxb_hyb.left
       -- Step 3: Beta-reduce `xs'.length + 1` lambdas in `v₀`, then equate the remaining lambdas
-      obtain ⟨kv, mv, Ξv, body', hExprLams, hbodyDen⟩ := lamsTo_exprDenotes hL hlamsTo hvDen
+      obtain ⟨kv, mv, Ξv, body', hExprLams, hbodyDen⟩ := lamsTo_exprDenotes hL.toWorldAgreesC hlamsTo hvDen
       have hkSplit : k = (xs'.length + 1) + (k - (xs'.length + 1)) := by omega
       have hExprLams' : ExprLams ((xs'.length + 1) + (k - (xs'.length + 1))) (v₀{lsFun}) (body'{lsFun}) :=
         hkSplit ▸ exprLams_instL lsFun hExprLams
@@ -1193,7 +1202,7 @@ theorem sound_spinesAbsent {W : World} {g : GenContextC} {Δ : Ctx}
       have hmidEq : L.E[Γ] ⊢ mid.subst (σ_xs.extend a') ≡ mid.subst (σ_xs.extend b') : T₁ := by
         refine lams_eq_of_same_type_body_eq L.hE hLamsTail hΓ hba.right hbb.right ?_
         intro n' Γ' σ₁' σ₂' Tb₁ Tb₂ hΓ' hagree hb1' hb2'
-        exact exprDenotes_avoids_defeq hL hΓ' hbodyDen havBody (fun v hv => .inl (hagree v (by
+        exact exprDenotes_avoids_defeq hL.toWorldAgreesC hΓ' hbodyDen havBody (fun v hv => .inl (hagree v (by
           by_cases hvlt : v.val < kp
           · refine .inl ⟨by omega, ?_⟩
             have hc : (⟨v.val, by omega⟩ : Var (kp + 1)) = Fin.castSucc ⟨v.val, hvlt⟩ := rfl
@@ -1201,7 +1210,7 @@ theorem sound_spinesAbsent {W : World} {g : GenContextC} {Δ : Ctx}
           · exact .inr (by omega)))) (fun _ _ h => by cases h) hb1' hb2'
       exact ((((hda.trans hba).trans hmidEq).trans hbb.symm).trans hdb.symm).trans hxb_hyb
     | bound _ hnd₂ | free hnd₂ _ | sort hnd₂ _ | const hnd₂ _ _ _ _ | app hnd₂ _ _
-    | lam hnd₂ _ _ | letE hnd₂ _ _ _ | natLit hnd₂ _ | strLit hnd₂ _
+    | lam hnd₂ _ _ | letE hnd₂ _ _ _ | natLit hnd₂ _ | strLit hnd₂ _ | byteArrayLit hnd₂ _
     | proj hnd₂ _ _ _ _ _ _ _ _ _ _ => rw [hLndPi] at hnd₂; cases hnd₂
 
 /-! ### 6. `checkValueLamSame` (`Derives.checkValueLamSame` → `MotiveCheckValue`) -/
@@ -1230,14 +1239,14 @@ private theorem avoids_pi_body_cv {W : World} {e d b : Std.U32} {i : Nat}
   | pi h1 _ hb => rw [hnd] at h1; cases h1; exact hb
   | _ => simp_all
 
-theorem sound_checkValueLamSame {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_checkValueLamSame {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {σ : CEnv} {v t a body tb : Std.U32} {dv : CVal} {k : Nat}
     (hndV : W.node v = some (.Lam a body))
     (hndT : W.node t = some (.Pi a tb))
-    (ihEv : SoundnessMotive W g Δ (.eval σ a dv))
+    (ihEv : SoundnessMotiveP BInv W g Δ (.eval σ a dv))
     (hσk : σ.Below k) (hdvk : dv.Below k)
-    (ihBody : SoundnessMotive W g Δ (.checkValue true (σ.push (.rigidVar k dv)) body tb)) :
-    SoundnessMotive W g Δ (.checkValue true σ v t) := by
+    (ihBody : SoundnessMotiveP BInv W g Δ (.checkValue true (σ.push (.rigidVar k dv)) body tb)) :
+    SoundnessMotiveP BInv W g Δ (.checkValue true σ v t) := by
   intro hu L hL hps hLu dep n len mt Γ ρ Ξ Ξ_t φ sub t' u hΓ hctx hsubEq hρ hloc hσB hσid hfm hσ htDen htpt htTy
   have hLndT := hL.nodesAgree t _ hndT
   cases htDen with
@@ -1251,7 +1260,7 @@ theorem sound_checkValueLamSame {W : World} {g : GenContextC} {Δ : Ctx}
       have haDen : ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ φ a a' :=
         exprDenotes_retarget hΓ hctx hsubEq haDen_t haSort
       -- 2. Evaluate `a` to `dv`
-      have hLEv : WorldAgreesC W g (Form.inputNames W Δ (.eval σ a dv)) L :=
+      have hLEv : WorldAgreesP BInv W g (Form.inputNames W Δ (.eval σ a dv)) L :=
         hL.of_sub (fun x hx => by
           rcases hx with hx | hx | hx
           · exact .inl hx
@@ -1311,7 +1320,7 @@ theorem sound_checkValueLamSame {W : World} {g : GenContextC} {Δ : Ctx}
           · exact .inl hx
           · exact .inr (.inl hx)
           · exact .inr (.inr (.inl (.lamDom hndV hx))))
-      have hLBody : WorldAgreesC W g (Form.inputNames W Δ
+      have hLBody : WorldAgreesP BInv W g (Form.inputNames W Δ
           (.checkValue true (σ.push (.rigidVar k dv)) body tb)) L := by
         refine hL.mono ?_
         rintro c (hc | hc | hc | hc)
@@ -1359,20 +1368,20 @@ theorem sound_checkValueLamSame {W : World} {g : GenContextC} {Δ : Ctx}
 
 /-! ### 7. `checkValueLamDiff` (`Derives.checkValueLamDiff` → `MotiveCheckValue`) -/
 
-theorem sound_checkValueLamDiff {W : World} {g : GenContextC} {Δ : Ctx}
+theorem sound_checkValueLamDiff {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {allSame : Bool} {σ : CEnv} {v t a body b tb : Std.U32}
     {dt : CVal} {uA : Lvl} {dv bv : CVal} {dir : Bool} {k : Nat}
     (hndV : W.node v = some (.Lam a body))
     (hndT : W.node t = some (.Pi b tb))
-    (ihInfA : SoundnessMotive W g Δ (.infer .full σ a dt))
-    (ihWhnfA : SoundnessMotive W g Δ (.whnf dt (.sort uA)))
-    (ihEvA : SoundnessMotive W g Δ (.eval σ a dv))
-    (ihEvB : SoundnessMotive W g Δ (.eval σ b bv))
-    (ihConv1 : dir = true → SoundnessMotive W g Δ (.conv dv bv))
-    (ihConv2 : dir = false → SoundnessMotive W g Δ (.conv bv dv))
+    (ihInfA : SoundnessMotiveP BInv W g Δ (.infer .full σ a dt))
+    (ihWhnfA : SoundnessMotiveP BInv W g Δ (.whnf dt (.sort uA)))
+    (ihEvA : SoundnessMotiveP BInv W g Δ (.eval σ a dv))
+    (ihEvB : SoundnessMotiveP BInv W g Δ (.eval σ b bv))
+    (ihConv1 : dir = true → SoundnessMotiveP BInv W g Δ (.conv dv bv))
+    (ihConv2 : dir = false → SoundnessMotiveP BInv W g Δ (.conv bv dv))
     (hσk : σ.Below k) (hdvk : dv.Below k)
-    (ihBody : SoundnessMotive W g Δ (.checkValue false (σ.push (.rigidVar k dv)) body tb)) :
-    SoundnessMotive W g Δ (.checkValue allSame σ v t) := by
+    (ihBody : SoundnessMotiveP BInv W g Δ (.checkValue false (σ.push (.rigidVar k dv)) body tb)) :
+    SoundnessMotiveP BInv W g Δ (.checkValue allSame σ v t) := by
   intro hu L hL hps hLu dep n len mt Γ ρ Ξ Ξ_t φ sub t' u hΓ hctx hsubEq hρ hloc hσB hσid hfm hσ htDen htpt htTy
   have hLndT := hL.nodesAgree t _ hndT
   cases htDen with
@@ -1383,7 +1392,7 @@ theorem sound_checkValueLamDiff {W : World} {g : GenContextC} {Δ : Ctx}
       rw [hLndT] at hndT''; cases hndT''
       have ⟨⟨uB_dom, hbSort⟩, ⟨uB_cod, htbSort⟩⟩ := Defeq.forallE_inv htTy
       -- 1. Footprint agreements for premises
-      have hLInfA : WorldAgreesC W g (Form.inputNames W Δ (.infer .full σ a dt)) L :=
+      have hLInfA : WorldAgreesP BInv W g (Form.inputNames W Δ (.infer .full σ a dt)) L :=
         hL.of_sub (fun x hx => by
           rcases hx with hx | hx | hx
           · exact .inl hx
@@ -1396,15 +1405,15 @@ theorem sound_checkValueLamDiff {W : World} {g : GenContextC} {Δ : Ctx}
           · exact .inl hx
           · exact .inr (.inl hx)
           · exact .inr (.inr (.inl (.lamDom hndV hx))))
-      have hLWhnfA : WorldAgreesC W g (Form.inputNames W Δ (.whnf dt (.sort uA))) L :=
+      have hLWhnfA : WorldAgreesP BInv W g (Form.inputNames W Δ (.whnf dt (.sort uA))) L :=
         hL.mono (fun c hc => by rcases hc with hc | hc; exact .ofKey (.inl hc); exact hfootDt c hc)
-      have hLEvA : WorldAgreesC W g (Form.inputNames W Δ (.eval σ a dv)) L :=
+      have hLEvA : WorldAgreesP BInv W g (Form.inputNames W Δ (.eval σ a dv)) L :=
         hL.of_sub (fun x hx => by
           rcases hx with hx | hx | hx
           · exact .inl hx
           · exact .inr (.inl hx)
           · exact .inr (.inr (.inl (.lamDom hndV hx))))
-      have hLEvB : WorldAgreesC W g (Form.inputNames W Δ (.eval σ b bv)) L :=
+      have hLEvB : WorldAgreesP BInv W g (Form.inputNames W Δ (.eval σ b bv)) L :=
         hL.of_sub (fun x hx => by
           rcases hx with hx | hx | hx
           · exact .inl hx
@@ -1456,7 +1465,7 @@ theorem sound_checkValueLamDiff {W : World} {g : GenContextC} {Δ : Ctx}
         have hDBEq : L.E[Γ] ⊢ D' ≡ B' : .sort uA_lv := by
           cases hdir : dir with
           | true =>
-            have hLC : WorldAgreesC W g (Form.inputNames W Δ (.conv dv bv)) L :=
+            have hLC : WorldAgreesP BInv W g (Form.inputNames W Δ (.conv dv bv)) L :=
               hL.mono (fun c hc => by
                 rcases hc with hc | hc | hc
                 · exact .ofKey (.inl hc)
@@ -1465,7 +1474,7 @@ theorem sound_checkValueLamDiff {W : World} {g : GenContextC} {Δ : Ctx}
             exact ihConv1 hdir L hLC dep Γ ρ D' B' (.sort uA_lv) (.sort uB_dom)
               hΓ hρ hloc.2 hdvB hbvB hDRep hBRep hADEq.right hBBEq.right
           | false =>
-            have hLC : WorldAgreesC W g (Form.inputNames W Δ (.conv bv dv)) L :=
+            have hLC : WorldAgreesP BInv W g (Form.inputNames W Δ (.conv bv dv)) L :=
               hL.mono (fun c hc => by
                 rcases hc with hc | hc | hc
                 · exact .ofKey (.inl hc)
@@ -1516,7 +1525,7 @@ theorem sound_checkValueLamDiff {W : World} {g : GenContextC} {Δ : Ctx}
           .snoc hctx (.ofDefEq (ctxEquiv_toLeft hctx haLetD'))
         have hsubEq' : SubstEquiv L.E Γ' sub.lift (Ξ.snocVar a').letSubst := substEquiv_lift hsubEq
         have htbSort' : L.E[Γ'] ⊢ tb'.subst sub.lift : .sort uB_cod := Defeq.snocConv hBD_eq htbSort
-        have hLBody : WorldAgreesC W g (Form.inputNames W Δ
+        have hLBody : WorldAgreesP BInv W g (Form.inputNames W Δ
             (.checkValue false (σ.push (.rigidVar k dv)) body tb)) L := by
           refine hL.mono ?_
           rintro c (hc | hc | hc | hc)
@@ -1568,8 +1577,13 @@ theorem sound_checkValueLamDiff {W : World} {g : GenContextC} {Δ : Ctx}
               .forallE (a'.subst sub) (tb'.subst sub.lift) :=
             Defeq.lamDF ha₁₂ htbSort_a' (Defeq.snocConv ha₁₂ htbSort_a') hb₁₂_a' (Defeq.snocConv ha₁₂ hb₁₂_a')
           exact Defeq.defeqDF hPiEq hlamEq_a'
-        | _ => exfalso; simp_all only [Option.some.injEq, reduceCtorEq]
-    | _ => exfalso; simp_all only [Option.some.injEq, reduceCtorEq]
-  | _ => exfalso; simp_all only [Option.some.injEq, reduceCtorEq]
+        | bound _ hnd' | free hnd' _ | sort hnd' _ | const hnd' _ _ _ _ | app hnd' _ _
+        | pi hnd' _ _ | letE hnd' _ _ _ | natLit hnd' _ | strLit hnd' _ | byteArrayLit hnd' _
+        | proj hnd' _ _ _ _ _ _ _ _ _ _ => rw [hLndV] at hnd'; cases hnd'
+    | const hnd' | natLit hnd' | strLit hnd' | byteArrayLit hnd' =>
+      rw [hLndT] at hnd'; cases hnd'
+  | bound _ hnd' | free hnd' _ | sort hnd' _ | const hnd' _ _ _ _ | app hnd' _ _
+  | lam hnd' _ _ | letE hnd' _ _ _ | natLit hnd' _ | strLit hnd' _ | byteArrayLit hnd' _
+  | proj hnd' _ _ _ _ _ _ _ _ _ _ => rw [hLndT] at hnd'; cases hnd'
 
 end Layered.Nbe.Sound

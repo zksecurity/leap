@@ -29,6 +29,14 @@ private theorem isProp_sort_false {W : World} {Δ : Ctx} {u : Lvl}
     exact pi.elim
   | propYes hw _ _ _ => cases whnf_sort_eq hw
 
+private theorem unitLike_sort_false {W : World} {Δ : Ctx} {u : Lvl}
+    (test : Derives W Δ (.unitLike (.sort u))) : False := by
+  cases test with
+  | unitLikePi hw pi _ _ _ _ _ =>
+    rw [whnf_sort_eq hw] at pi
+    exact pi.elim
+  | unitLikeStruct hw _ _ _ _ _ => cases whnf_sort_eq hw
+
 private theorem quotient_type_stuck {W : World} {Δ : Ctx} {n : U32}
     {us : List Lvl} {args : List CVal} {out : CVal} {row : DeclInfo}
     (hrow : W.decl n = some row) (hkind : row.kind = .Quot "type")
@@ -54,6 +62,17 @@ private theorem QuotientNeutralType.name_injective {W : World} {Δ : Ctx} {x : C
   obtain ⟨_, _, _, actual, _⟩ := left
   obtain ⟨_, _, _, expected, _⟩ := right
   exact (CHead.const.inj ((CVal.neutral.inj (actual.symm.trans expected)).1)).1
+
+private theorem partialRec_quot_false {W : World} {Δ : Ctx} {other o_ty s s_ty : CVal} {d : Nat} {key : U32}
+    (hq : QuotientNeutralType W Δ s key) (ht : Derives W Δ (.vtype .io s s_ty))
+    (hp : Derives W Δ (.partialRec other o_ty s s_ty d)) : False := by
+  obtain ⟨_, _, _, rfl, _, _, ty⟩ := hq
+  obtain ⟨u, rfl⟩ := ty _ ht
+  cases hp with
+  | partialRecBase eq _ _ _ => cases eq
+  | partialRecStep hw pi _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ =>
+    rw [whnf_sort_eq hw] at pi
+    exact pi.elim
 
 private def QuotientHeadsPreserved (W : World) (Δ : Ctx) (f : Form) : Prop :=
   match f with
@@ -96,6 +115,16 @@ private theorem quotient_neutral_heads_preserved {W : World} {Δ : Ctx} {f : For
     obtain ⟨_, _, _, _, _, _, ty⟩ := left
     obtain ⟨_, rfl⟩ := ty _ typed
     cases whnf_sort_eq reduced
+  case convUnitLike _ _ typed ul _ _ _ _ _ _ _ _ =>
+    intro _ _ left _
+    obtain ⟨_, _, _, _, _, _, ty⟩ := left
+    obtain ⟨_, rfl⟩ := ty _ typed
+    exact (unitLike_sort_false ul).elim
+  case convPartialRec typedX typedY yes no _ _ _ _ =>
+    intro _ _ left right
+    exact split_direction
+      (fun h => (partialRec_quot_false right typedY (yes h)).elim)
+      (fun h => (partialRec_quot_false left typedX (no h)).elim)
   case convNeutral same _ _ =>
     intro _ _ left right
     obtain ⟨_, _, _, eqL, _⟩ := left
@@ -207,16 +236,16 @@ private theorem raw_quot_type_spine {W : World} {Δ : Ctx} {g : Grade} {key : U3
     (agrees : ∀ (key : U32) node, nodes key.val = some node → W.node key = some node)
     (row : W.decl key = some family)
     (raw : RawTermDenotes nodes family.ty (.pi A (.pi B (.sort u))))
-    (run : Derives W Δ (.vtype g (.neutral (.const key levels c) [a, b]) result)) :
+    (run : Derives W Δ (.vtype g (.neutral (.const key levels c) (a :: b :: List.nil)) result)) :
     ∃ v, result = .sort v := by
-  generalize equation : Form.vtype g (.neutral (.const key levels c) [a, b]) result = f at run
+  generalize equation : Form.vtype g (.neutral (.const key levels c) (a :: b :: List.nil)) result = f at run
   induction run generalizing g c a b
   case vNeutral typed spine _ _ =>
     cases equation
     cases typed with
-    | headConst actual _ _ typ =>
+    | headConst actual _ _ cty =>
       cases Option.some.inj (row.symm.trans actual)
-      cases typ with
+      cases cty with
       | constType actual _ _ eval =>
         cases Option.some.inj (row.symm.trans actual)
         obtain ⟨head, first, atHead, inst, tail⟩ := spine_head_inst spine
@@ -300,16 +329,16 @@ private theorem quotient_family_application {W : World} {Δ : Ctx} {nodes : Nat 
     QuotientNeutralType W Δ value key := by
   have opaqueHead : W.cls key = .Opaque := by simp [World.cls, row, classOf, kind]
   obtain ⟨levels, args, len, rfl⟩ := raw_eval_opaque_application agrees opaqueHead raw head eval
-  obtain ⟨a, b, rfl⟩ : ∃ a b, args = [a, b] := by
+  obtain ⟨a, b, rfl⟩ : ∃ a b, args = a :: b :: List.nil := by
     cases args with
     | nil => simp at len
     | cons a rest =>
       cases rest with
       | nil => simp at len
       | cons b tail =>
-        have empty : tail = [] := by simpa using len
+        have empty : tail = List.nil := by simpa using len
         exact ⟨a, b, by rw [empty]⟩
-  exact ⟨levels, [a, b], family, rfl, row, kind, fun _ => raw_quot_type_spine agrees row familyType⟩
+  exact ⟨levels, a :: b :: List.nil, family, rfl, row, kind, fun _ => raw_quot_type_spine agrees row familyType⟩
 
 private theorem rigid_value_type {W : World} {Δ : Ctx} {g : Grade} {k : Nat} {d τ : CVal}
     (typing : Derives W Δ (.vtype g (.rigidVar k d) τ)) : τ = d := by
@@ -522,7 +551,7 @@ theorem quotient_ind_checked_family {cfg : limits.Config} {input output : parse.
     (ctorType : RawTermDenotes (termCell input.t.scope) ctorRow.ty
       (.pi A (.pi B (.pi C (.app (.app (.const other ctorLevels) familyArg1) familyArg2))))) :
     family = other := by
-  obtain ⟨stage, context, type, _, _, _, envEq, nodes, _, _, raw, infer, _⟩ :=
+  obtain ⟨stage, context, type, _, _, _, _, envEq, nodes, _, _, raw, infer, _⟩ :=
     quotient_primitive_infer call store levels inst live closed
   let W := { engineWorld stage.en with authorized := fun _ => False }
   have table : EnvRows stage.en.env rows := envEq.symm ▸ live.table

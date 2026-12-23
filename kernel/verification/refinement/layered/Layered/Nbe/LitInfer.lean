@@ -13,11 +13,13 @@ open Aeneas Aeneas.Std Kernel
 
 namespace Layered.Nbe
 
-/-- What a full inference of a term reaching a gated literal needs of the world: a resolved safe `Nat`, or the
-string schema. -/
+/-- What a full inference of a term reaching a gated literal needs of the world: a resolved safe `Nat`, the
+string schema, or the byte array schema. -/
 def InferFullLit (W : World) (g : LitGate) : Form → Prop
   | .infer .full _ e _ => TermHasLit W.node g e →
-      (g.nat = true ∧ ∃ n, W.ReservedSafe W.known.nat n) ∨ (g.str = true ∧ ∃ e', W.StringTypeSchema e')
+      (g.nat = true ∧ ∃ n, W.ReservedSafe W.known.nat n) ∨
+      (g.str = true ∧ ∃ e', W.StringTypeSchema e') ∨
+      (g.byteArray = true ∧ W.ByteArrayTypeSchema)
   | _ => True
 
 section
@@ -26,11 +28,13 @@ variable {W : World} {g : LitGate}
 private theorem hasLit_leaf {e : Std.U32} {nd : expr_ast.Node} (h : W.node e = some nd)
     (hnd : ∀ a b, nd ≠ .App a b) (hl : ∀ a b, nd ≠ .Lam a b) (hp : ∀ a b, nd ≠ .Pi a b)
     (hlet : ∀ a b c, nd ≠ .Let a b c) (hpr : ∀ a b c, nd ≠ .Proj a b c)
-    (hn : ∀ k, nd ≠ .Nat k) (hs : ∀ s, nd ≠ .Str s) : ¬ TermHasLit W.node g e := by
+    (hn : ∀ k, nd ≠ .Nat k) (hs : ∀ s, nd ≠ .Str s) (hb : ∀ bs, nd ≠ .ByteArray bs) :
+    ¬ TermHasLit W.node g e := by
   intro ht
   cases ht with
   | nat _ h' => rw [h] at h'; exact hn _ (Option.some.inj h')
   | str _ h' => rw [h] at h'; exact hs _ (Option.some.inj h')
+  | byteArray _ h' => rw [h] at h'; exact hb _ (Option.some.inj h')
   | projRecv h' _ => rw [h] at h'; exact hpr _ _ _ (Option.some.inj h')
   | appL h' _ | appR h' _ => rw [h] at h'; exact hnd _ _ (Option.some.inj h')
   | lamDom h' _ | lamBody h' _ => rw [h] at h'; exact hl _ _ (Option.some.inj h')
@@ -78,22 +82,22 @@ theorem Derives.inferFullLit {Δ : Ctx} {f : Form} (h : Derives W Δ f) : InferF
   case inferBound h1 _ _ _ =>
     cases ‹Grade› with
     | full => intro ht; exact absurd ht (hasLit_leaf h1 (fun _ _ h => nomatch h) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h)
-      (fun _ _ _ h => nomatch h) (fun _ _ _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h))
+      (fun _ _ _ h => nomatch h) (fun _ _ _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h))
     | io => trivial
   case inferFree h1 _ _ =>
     cases ‹Grade› with
     | full => intro ht; exact absurd ht (hasLit_leaf h1 (fun _ _ h => nomatch h) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h)
-      (fun _ _ _ h => nomatch h) (fun _ _ _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h))
+      (fun _ _ _ h => nomatch h) (fun _ _ _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h))
     | io => trivial
   case inferSort h1 _ _ =>
     cases ‹Grade› with
     | full => intro ht; exact absurd ht (hasLit_leaf h1 (fun _ _ h => nomatch h) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h)
-      (fun _ _ _ h => nomatch h) (fun _ _ _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h))
+      (fun _ _ _ h => nomatch h) (fun _ _ _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h))
     | io => trivial
   case inferConst h1 _ _ _ _ _ _ =>
     cases ‹Grade› with
     | full => intro ht; exact absurd ht (hasLit_leaf h1 (fun _ _ h => nomatch h) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h)
-      (fun _ _ _ h => nomatch h) (fun _ _ _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h))
+      (fun _ _ _ h => nomatch h) (fun _ _ _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h))
     | io => trivial
   case inferNat h1 h2 _ =>
     cases ‹Grade› with
@@ -102,20 +106,32 @@ theorem Derives.inferFullLit {Δ : Ctx} {f : Form} (h : Derives W Δ f) : InferF
       refine .inl ⟨?_, _, h2⟩
       cases ht with
       | nat hg _ => exact hg
-      | str _ h' => rw [h1] at h'; cases h'
+      | str _ h' | byteArray _ h' => rw [h1] at h'; cases h'
       | _ => simp_all
     | io => trivial
   case inferStr h1 hs _ =>
     cases ‹Grade› with
     | full =>
       intro ht
-      refine .inr ⟨?_, ?_⟩
+      refine .inr (.inl ⟨?_, ?_⟩)
       · cases ht with
         | str hg _ => exact hg
-        | nat _ h' => rw [h1] at h'; cases h'
+        | nat _ h' | byteArray _ h' => rw [h1] at h'; cases h'
         | _ => simp_all
       · cases hs with
         | stringFullSchema _ _ hsch => exact ⟨_, hsch⟩
+    | io => trivial
+  case inferByteArray h1 hb _ =>
+    cases ‹Grade› with
+    | full =>
+      intro ht
+      refine .inr (.inr ⟨?_, ?_⟩)
+      · cases ht with
+        | byteArray hg _ => exact hg
+        | nat _ h' | str _ h' => rw [h1] at h'; cases h'
+        | _ => simp_all
+      · cases hb with
+        | byteArrayTypeFull _ _ hsch => exact hsch
     | io => trivial
   case appFullUses h1 _ _ _ _ _ _ _ _ _ ih2 _ _ ih6 _ _ _ _ =>
     intro ht

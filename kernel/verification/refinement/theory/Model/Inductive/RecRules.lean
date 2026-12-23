@@ -66,23 +66,28 @@ theorem blockRoles_safe_shape {rs : List Row} (hlay : BlockLayoutPos P.rows b sy
     let ρ' := blockRoles P b syn bev
     Roles.Extends P.ρ ρ' (Env.Prefix.step .refl) ∧
     ι.nparams = b.params ∧
-    (∃ d, ρ'.indDecor Head.here = some d) ∧
-    (∃ hs : b.types.length = ι.nsorts,
-      ∀ i : Fin b.types.length,
-        let t := b.types[i]
-        let s : Fin ι.nsorts := i.cast hs
-        ρ'.coord t.sig.name = some (.ind Head.here s) ∧
-        ι.nindices s = t.indices ∧
-        ρ'.coord (.str t.sig.name "rec") = some (.recr Head.here (.inl s)) ∧
-        (∃ r ∈ rs, r.name = t.sig.name ∧ r.params = t.sig.params ∧ r.type = t.sig.type ∧
-          r.unsafeFlag = false ∧ r.partialFlag = false) ∧
-        ∃ hc : t.ctors.length = ι.nctors s,
-          ∀ j : Fin t.ctors.length,
-            let c := t.ctors[j]
-            ρ'.coord c.sig.name = some (.ctor Head.here s (j.cast hc)) ∧
-            ι.allCtorArity (.inl s) (j.cast hc) = c.fields ∧
-            ∃ r ∈ rs, r.name = c.sig.name ∧ r.params = c.sig.params ∧ r.type = c.sig.type ∧
-              r.unsafeFlag = false ∧ r.partialFlag = false) ∧
+    (∃ d, ρ'.indDecor Head.here = some d ∧
+      ∃ hs : b.types.length = ι.nsorts,
+        ∀ i : Fin b.types.length,
+          let t := b.types[i]
+          let s : Fin ι.nsorts := i.cast hs
+          ρ'.coord t.sig.name = some (.ind Head.here s) ∧
+          ι.nindices s = t.indices ∧
+          ρ'.coord (.str t.sig.name "rec") = some (.recr Head.here (.inl s)) ∧
+          t.isImpredicative = d.isImpredicative ∧
+          t.isK = d.isK ∧
+          t.hasProjections = d.hasProjections s ∧
+          t.hasEta = d.hasEta s ∧
+          t.hasLargeElim = !d.onlyProp ∧
+          (∃ r ∈ rs, r.name = t.sig.name ∧ r.params = t.sig.params ∧ r.type = t.sig.type ∧
+            r.unsafeFlag = false ∧ r.partialFlag = false) ∧
+          ∃ hc : t.ctors.length = ι.nctors s,
+            ∀ j : Fin t.ctors.length,
+              let c := t.ctors[j]
+              ρ'.coord c.sig.name = some (.ctor Head.here s (j.cast hc)) ∧
+              ι.allCtorArity (.inl s) (j.cast hc) = c.fields ∧
+              ∃ r ∈ rs, r.name = c.sig.name ∧ r.params = c.sig.params ∧ r.type = c.sig.type ∧
+                r.unsafeFlag = false ∧ r.partialFlag = false) ∧
     (∀ t₀, b.types.head? = some t₀ → ∀ a : Fin ι.nnested,
       ρ'.coord (.str t₀.sig.name s!"rec_{a.val + 1}") = some (.recr Head.here (.inr a))) ∧
     (∀ n rc, ρ'.coord n = some rc →
@@ -92,13 +97,15 @@ theorem blockRoles_safe_shape {rs : List Row} (hlay : BlockLayoutPos P.rows b sy
          ∃ s : ι.SortIdx, rc = .recr Head.here s))) := by
   intro ι ρ'
   have hnames := blockRowNames_eq_rs_map hlay
+  have hflAll := hlay.2.2.2.2.2.2.1.2
   have hflags : ∀ r ∈ rs, r.unsafeFlag = false ∧ r.partialFlag = false := hlay.2.2.2.2.2.2.2.2.1
   have hformRs := hlay.2.2.2.2.2.2.2.2.2.2.1
   have hctorRs := hlay.2.2.2.2.2.2.2.2.2.2.2.1
   have hprimF := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
   have hpubOpen := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
-  refine ⟨blockRoles_extends P b syn bev, bev.np_eq, ⟨_, rfl⟩, ⟨rfl, fun i => ?_⟩, ?_, ?_⟩
-  · refine ⟨?_, ?_, ?_, ?_, rfl, fun j => ⟨?_, ?_, ?_⟩⟩
+  refine ⟨blockRoles_extends P b syn bev, bev.np_eq, ⟨blockDecor P b syn bev, rfl, rfl, fun i => ?_⟩, ?_, ?_⟩
+  · have hfl := hflAll (b.types[i]) (List.getElem_mem i.isLt)
+    refine ⟨?_, ?_, ?_, hfl.1, hfl.2.1, rfl, rfl, hfl.2.2.1, ?_, rfl, fun j => ⟨?_, ?_, ?_⟩⟩
     · apply blockRoles_coord_of_mem P b syn bev hlay
       dsimp only [blockCoords]
       simp only [List.mem_append, List.mem_ofFn]
@@ -344,7 +351,7 @@ theorem lvlMapEq_appSpine :
         exact List.rel_append h2 (List.Forall₂.cons ha List.Forall₂.nil)
     | _ => cases h
   | .bound _, u, h | .free _, u, h | .sort _, u, h | .const _ _, u, h | .lam _ _, u, h
-  | .pi _ _, u, h | .letE _ _ _, u, h | .proj _ _ _, u, h | .natLit _, u, h | .strLit _, u, h => by
+  | .pi _ _, u, h | .letE _ _ _, u, h | .proj _ _ _, u, h | .natLit _, u, h | .strLit _, u, h | .byteArrayLit _, u, h => by
     cases u <;> first | exact ⟨h, .nil⟩ | cases h
 
 theorem lvlMapEq_bound_inv {i : Nat} {u : Term}
@@ -374,7 +381,7 @@ theorem Term.hasConst_of_peelLams :
   | _ + 1, .sort _, _, _, _, _, hp, _ | _ + 1, .const _ _, _, _, _, _, hp, _
   | _ + 1, .app _ _, _, _, _, _, hp, _ | _ + 1, .pi _ _, _, _, _, _, hp, _
   | _ + 1, .letE _ _ _, _, _, _, _, hp, _ | _ + 1, .proj _ _ _, _, _, _, _, hp, _
-  | _ + 1, .natLit _, _, _, _, _, hp, _ | _ + 1, .strLit _, _, _, _, _, hp, _ => by
+  | _ + 1, .natLit _, _, _, _, _, hp, _ | _ + 1, .strLit _, _, _, _, _, hp, _ | _ + 1, .byteArrayLit _, _, _, _, _, hp, _ => by
     simp [peelLams] at hp
 
 theorem Term.hasConst_of_appSpine_head :
@@ -383,7 +390,7 @@ theorem Term.hasConst_of_appSpine_head :
   | .app f a, n, ls, h => Or.inl (Term.hasConst_of_appSpine_head (by simpa [Term.appSpine] using h))
   | .bound _, _, _, h | .free _, _, _, h | .sort _, _, _, h | .const _ _, _, _, h
   | .lam _ _, _, _, h | .pi _ _, _, _, h | .letE _ _ _, _, _, h | .proj _ _ _, _, _, h
-  | .natLit _, _, _, h | .strLit _, _, _, h => h
+  | .natLit _, _, _, h | .strLit _, _, _, h | .byteArrayLit _, _, _, h => h
 
 theorem Term.hasConst_of_appSpine_arg :
     ∀ {t : Term} {a : Term} {n : Name} {ls : List ULevel},
@@ -397,6 +404,7 @@ theorem Term.hasConst_of_appSpine_arg :
   | .const _ _, _, _, _, ha, _ | .lam _ _, _, _, _, ha, _ | .pi _ _, _, _, _, ha, _
   | .letE _ _ _, _, _, _, ha, _ | .proj _ _ _, _, _, _, ha, _ | .natLit _, _, _, _, ha, _
   | .strLit _, _, _, _, ha, _ => by simp [Term.appSpine] at ha
+  | .byteArrayLit _, _, _, _, ha, _ => by simp [Term.appSpine] at ha
 
 end RuleSkeleton
 
@@ -488,6 +496,7 @@ private theorem openBindersT_levelsIn {ps : List Name} :
   | .app _ _, _ :: _, _, h, _, _ | .letE _ _ _, _ :: _, _, h, _, _
   | .proj _ _ _, _ :: _, _, h, _, _ | .natLit _, _ :: _, _, h, _, _
   | .strLit _, _ :: _, _, h, _, _ => by simp [openBindersT] at h
+  | .byteArrayLit _, _ :: _, _, h, _, _ => by simp [openBindersT] at h
 
 private theorem instLamsT_levelsIn {ps : List Name} :
     ∀ {t : GenTerm} {vs : List GenTerm} {out : GenTerm},
@@ -503,7 +512,7 @@ private theorem instLamsT_levelsIn {ps : List Name} :
   | .sort _, _ :: _, _, h, _, _ | .const _ _, _ :: _, _, h, _, _
   | .app _ _, _ :: _, _, h, _, _ | .pi _ _, _ :: _, _, h, _, _
   | .letE _ _ _, _ :: _, _, h, _, _ | .proj _ _ _, _ :: _, _, h, _, _
-  | .natLit _, _ :: _, _, h, _, _ | .strLit _, _ :: _, _, h, _, _ => by
+  | .natLit _, _ :: _, _, h, _, _ | .strLit _, _ :: _, _, h, _, _ | .byteArrayLit _, _ :: _, _, h, _, _ => by
     simp [instLamsT] at h
 
 private theorem restoreExprT_levelsIn (P : List (OpenBinderH GenHead))
@@ -577,7 +586,7 @@ private theorem restoreExprT_levelsIn (P : List (OpenBinderH GenHead))
               exact ⟨ihLt (by simp only [OpenTermH.treeSize]; omega) hf' he.1,
                 ihLt (by simp only [OpenTermH.treeSize]; omega) ha' he.2⟩
             | bound _ | free _ | sort _ | const _ _ | lam _ _ | pi _ _ | letE _ _ _
-            | proj _ _ _ | natLit _ | strLit _ =>
+            | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
               cases Option.some.inj hrest; exact he
       | _ =>
         cases e with
@@ -620,6 +629,7 @@ private theorem restoreExprT_levelsIn (P : List (OpenBinderH GenHead))
         | sort _ => rw [restoreExprT_sort] at hrest; cases Option.some.inj hrest; exact he
         | natLit _ => rw [restoreExprT_natLit] at hrest; cases Option.some.inj hrest; exact he
         | strLit _ => rw [restoreExprT_strLit] at hrest; cases Option.some.inj hrest; exact he
+        | byteArrayLit _ => rw [restoreExprT_byteArrayLit] at hrest; cases Option.some.inj hrest; exact he
         | const _ _ => simp [OpenTermH.spine] at hsp
 
 /-- Restoration below parameter binders preserves `OpenTermH.LevelsIn ps`. -/
@@ -648,7 +658,7 @@ private theorem genTerm_hasConst_mapVars {h : GenHead} {ls : List ULevel}
         (∃ d' x, GenTerm.HasConst h ls (ff d' x))
   | .bound i, d, hc => Or.inr (Or.inl ⟨d, i, hc⟩)
   | .free x, d, hc => Or.inr (Or.inr ⟨d, x, hc⟩)
-  | .sort _, _, hc | .natLit _, _, hc | .strLit _, _, hc => False.elim hc
+  | .sort _, _, hc | .natLit _, _, hc | .strLit _, _, hc | .byteArrayLit _, _, hc => False.elim hc
   | .const _ _, _, hc => Or.inl hc
   | .app f a, d, hc =>
     hc.elim
@@ -727,7 +737,7 @@ private theorem GenTerm.hasConst_of_spine_head {h : GenHead} {ls : List ULevel} 
     ∀ {e : GenTerm}, GenTerm.HasConst h ls e.spine.1 → GenTerm.HasConst h ls e
   | .app f _, hc => Or.inl (GenTerm.hasConst_of_spine_head (e := f) (by simpa [OpenTermH.spine] using hc))
   | .bound _, hc | .free _, hc | .sort _, hc | .const _ _, hc | .lam _ _, hc | .pi _ _, hc
-  | .letE _ _ _, hc | .proj _ _ _, hc | .natLit _, hc | .strLit _, hc => hc
+  | .letE _ _ _, hc | .proj _ _ _, hc | .natLit _, hc | .strLit _, hc | .byteArrayLit _, hc => hc
 
 private theorem GenTerm.hasConst_of_spine_arg {h : GenHead} {ls : List ULevel} :
     ∀ {e a : GenTerm}, a ∈ e.spine.2 → GenTerm.HasConst h ls a → GenTerm.HasConst h ls e
@@ -738,7 +748,7 @@ private theorem GenTerm.hasConst_of_spine_arg {h : GenHead} {ls : List ULevel} :
     · exact Or.inr hc
   | .bound _, _, ha, _ | .free _, _, ha, _ | .sort _, _, ha, _ | .const _ _, _, ha, _
   | .lam _ _, _, ha, _ | .pi _ _, _, ha, _ | .letE _ _ _, _, ha, _ | .proj _ _ _, _, ha, _
-  | .natLit _, _, ha, _ | .strLit _, _, ha, _ => by simp [OpenTermH.spine] at ha
+  | .natLit _, _, ha, _ | .strLit _, _, ha, _ | .byteArrayLit _, _, ha, _ => by simp [OpenTermH.spine] at ha
 
 private theorem genTerm_hasConst_bindRaw {h : GenHead} {ls : List ULevel} {isLam : Bool} :
     ∀ {bs : List (OpenBinderH GenHead)} {body : GenTerm},
@@ -779,6 +789,7 @@ private theorem genTerm_hasConst_openBindersT {h : GenHead} {ls : List ULevel} :
   | .app _ _, _ :: _, _, hop, _, _ | .letE _ _ _, _ :: _, _, hop, _, _
   | .proj _ _ _, _ :: _, _, hop, _, _ | .natLit _, _ :: _, _, hop, _, _
   | .strLit _, _ :: _, _, hop, _, _ => by simp [openBindersT] at hop
+  | .byteArrayLit _, _ :: _, _, hop, _, _ => by simp [openBindersT] at hop
 
 private theorem genTerm_hasConst_instLamsT {h : GenHead} {ls : List ULevel} :
     ∀ {t : GenTerm} {vs : List GenTerm} {out : GenTerm},
@@ -796,7 +807,7 @@ private theorem genTerm_hasConst_instLamsT {h : GenHead} {ls : List ULevel} :
   | .sort _, _ :: _, _, hi, _ | .const _ _, _ :: _, _, hi, _
   | .app _ _, _ :: _, _, hi, _ | .pi _ _, _ :: _, _, hi, _
   | .letE _ _ _, _ :: _, _, hi, _ | .proj _ _ _, _ :: _, _, hi, _
-  | .natLit _, _ :: _, _, hi, _ | .strLit _, _ :: _, _, hi, _ => by simp [instLamsT] at hi
+  | .natLit _, _ :: _, _, hi, _ | .strLit _, _ :: _, _, hi, _ | .byteArrayLit _, _ :: _, _, hi, _ => by simp [instLamsT] at hi
 
 private theorem restoreExprT_hasConst (P : List (OpenBinderH GenHead))
     (template : GenHead → Option GenTerm) (recName : GenHead → Option GenHead)
@@ -887,7 +898,7 @@ private theorem restoreExprT_hasConst (P : List (OpenBinderH GenHead))
               · exact (ihLt (by simp only [OpenTermH.treeSize]; omega) ha' hac).imp
                   Or.inr (fun ⟨h₀, hr0, h0⟩ => ⟨h₀, hr0, Or.inr h0⟩)
             | bound _ | free _ | sort _ | const _ _ | lam _ _ | pi _ _ | letE _ _ _
-            | proj _ _ _ | natLit _ | strLit _ =>
+            | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
               cases Option.some.inj hrest; exact Or.inl hc
       | _ =>
         cases e with
@@ -943,6 +954,7 @@ private theorem restoreExprT_hasConst (P : List (OpenBinderH GenHead))
         | sort _ => rw [restoreExprT_sort] at hrest; cases Option.some.inj hrest; exact Or.inl hc
         | natLit _ => rw [restoreExprT_natLit] at hrest; cases Option.some.inj hrest; exact Or.inl hc
         | strLit _ => rw [restoreExprT_strLit] at hrest; cases Option.some.inj hrest; exact Or.inl hc
+        | byteArrayLit _ => rw [restoreExprT_byteArrayLit] at hrest; cases Option.some.inj hrest; exact Or.inl hc
         | const _ _ => simp [OpenTermH.spine] at hsp
 
 /-- Constant provenance through `restoreBindersT`: any constant in the restored term absent from
@@ -1743,7 +1755,7 @@ start_proof blockOf_recursor_rules_parts (P : Pred) (b : BlockDecl) (syn : Block
     let sSort := toSortIdx b.types.length syn.registry.length j
     let E₁ := P.E.snoc (.inductive (blockOf P b syn bev))
     let ρ₁ := blockRoles P b syn bev
-    RecursorConvention.legacy.Table syn.onlyProp rules (∃ hlen : rules.length = ι.allNctors sSort,
+    RecursorConvention.checked.Table syn.onlyProp rules (∃ hlen : rules.length = ι.allNctors sSort,
       ∀ c : Fin rules.length,
         let rule := rules[c]
         let c' : Fin (ι.allNctors sSort) := c.cast hlen
@@ -1759,7 +1771,7 @@ start_proof blockOf_recursor_rules_parts (P : Pred) (b : BlockDecl) (syn : Block
   have hgen : GenRestoreOK P.rows b syn rs :=
     hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
   obtain ⟨ctorNames, hctorRows, hgenSorts, -, pkg, hrestPkg, htoMem, hinst⟩ := hgen
-  obtain ⟨hpkgLen, hpkgSpec⟩ := restoreViewsT_unify .legacy P b syn bev hlay ctorNames pkg hrestPkg
+  obtain ⟨hpkgLen, hpkgSpec⟩ := restoreViewsT_unify .checked P b syn bev hlay ctorNames pkg hrestPkg
   let M := restoreMaps b syn ctorNames
   let G := GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
     (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag
@@ -1772,7 +1784,7 @@ start_proof blockOf_recursor_rules_parts (P : Pred) (b : BlockDecl) (syn : Block
       (M.recName (syn.genSorts t).recName).getD (syn.genSorts t).recName = .name n ∧
       n ∈ syn.restored.map (·.name) := by
     intro t
-    obtain ⟨hn, -, -, -, -, -, -, -, -, -, -⟩ := hpkgSpec t
+    obtain ⟨hn, -, -, -, -, -, -, -, -, -⟩ := hpkgSpec t
     obtain ⟨rt, hrt, hrtName, -⟩ := hinst.2 ⟨t.val, by rw [hrestLen']; exact t.isLt⟩
     have hpmt := hrestGet t.val (by omega) (by omega)
     obtain ⟨pmName, _, hpmN, _, _, _, _, _, hrmEq⟩ := GeneratedMemberG.toMemberT?_parts hpmt
@@ -1963,7 +1975,7 @@ theorem blockOf_recursor_rules (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (be
     let sSort := toSortIdx b.types.length syn.registry.length j
     let E₁ := P.E.snoc (.inductive (blockOf P b syn bev))
     let ρ₁ := blockRoles P b syn bev
-    RecursorConvention.legacy.Table syn.onlyProp rules (∃ hlen : rules.length = ι.allNctors sSort,
+    RecursorConvention.checked.Table syn.onlyProp rules (∃ hlen : rules.length = ι.allNctors sSort,
       ∀ c : Fin rules.length,
         let rule := rules[c]
         let c' : Fin (ι.allNctors sSort) := c.cast hlen
@@ -2016,7 +2028,7 @@ theorem InstalledBlock.recursor_rules_oriented {P : Pred} {ι : IndSig} {η : He
     (hk : r.kind = .recursor np ni nm nmin rules kf ind)
     {idx : ι.SortIdx} {dec : IndBlockDecor P.E η}
     (hc : P.ρ.coord r.name = some (.recr η idx)) (hdec : P.ρ.indDecor η = some dec) :
-    RecursorConvention.legacy.Table dec.onlyProp rules (∃ hlen : rules.length = ι.allNctors idx,
+    RecursorConvention.checked.Table dec.onlyProp rules (∃ hlen : rules.length = ι.allNctors idx,
       ∀ c : Fin rules.length,
         let rule := rules[c]
         let c' : Fin (ι.allNctors idx) := c.cast hlen
@@ -2076,14 +2088,16 @@ theorem Pred.installed_of_indDecor {P : Pred} (hprov : P.Provenance) {ι : IndSi
 /-- Exported wrapper of D1 and D2: every safe `.former` row reports `nst = ι.nnested` and lists all
 sorts of `η` in order. -/
 theorem Provenance.former_extra {P : Pred} (hprov : P.Provenance) {r : Row} (hr : r ∈ P.rows)
-    {np ni cs rec refl nst all res idx} (hk : r.kind = .former np ni cs rec refl nst all res idx)
+    {np ni cs rec nst all res idx imp isK hasProj hasEta large}
+    (hk : r.kind = .former np ni cs rec nst all res idx imp isK hasProj hasEta large)
     {ι : IndSig} {η : Head P.ζ (.inductive ι)} {s : Fin ι.nsorts}
     (hc : P.ρ.coord r.name = some (.ind η s)) :
     nst = ι.nnested ∧
     ∃ hlen : all.length = ι.nsorts,
       ∀ s' : Fin all.length, P.ρ.coord all[s'] = some (.ind η (s'.cast hlen)) := by
   obtain ⟨rc, _, _, _, hrc, _, _, _, _, _, hform, _, _, _⟩ := P.denotes.reads r hr
-  obtain ⟨ι', η', s', dec, hrcEq, hdec, _⟩ := hform np ni cs rec refl nst all res idx hk
+  obtain ⟨ι', η', s', dec, hrcEq, hdec, _⟩ :=
+    hform np ni cs rec nst all res idx imp isK hasProj hasEta large hk
   rw [hc, hrcEq] at hrc
   cases hrc
   obtain ⟨i⟩ := Pred.installed_of_indDecor hprov hdec
@@ -2097,7 +2111,7 @@ theorem Provenance.recursor_rules_oriented {P : Pred} (hprov : P.Provenance) {r 
     (hk : r.kind = .recursor np ni nm nmin rules kf ind)
     {ι : IndSig} {η : Head P.ζ (.inductive ι)} {idx : ι.SortIdx} {dec : IndBlockDecor P.E η}
     (hc : P.ρ.coord r.name = some (.recr η idx)) (hdec : P.ρ.indDecor η = some dec) :
-    RecursorConvention.legacy.Table dec.onlyProp rules (∃ hlen : rules.length = ι.allNctors idx,
+    RecursorConvention.checked.Table dec.onlyProp rules (∃ hlen : rules.length = ι.allNctors idx,
       ∀ c : Fin rules.length,
         let rule := rules[c]
         let c' : Fin (ι.allNctors idx) := c.cast hlen

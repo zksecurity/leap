@@ -19,37 +19,39 @@ namespace Layered.Check
 
 /-- An occurrence of `names` in a term: a constant or projection owner in `names`, or a literal
 whose support meets them. -/
-inductive Occ (names : List U32) (natOcc strOcc : Prop) : RawTerm → Prop where
-  | const {n : U32} {us : List U32} : n ∈ names → Occ names natOcc strOcc (.const n us)
-  | projOwner {n i : U32} {s : RawTerm} : n ∈ names → Occ names natOcc strOcc (.proj n i s)
-  | natLit {k : Nat} : natOcc → Occ names natOcc strOcc (.natLit k)
-  | strLit {s : String} : strOcc → Occ names natOcc strOcc (.strLit s)
-  | appF {f a : RawTerm} : Occ names natOcc strOcc f → Occ names natOcc strOcc (.app f a)
-  | appA {f a : RawTerm} : Occ names natOcc strOcc a → Occ names natOcc strOcc (.app f a)
-  | lamT {t b : RawTerm} : Occ names natOcc strOcc t → Occ names natOcc strOcc (.lam t b)
-  | lamB {t b : RawTerm} : Occ names natOcc strOcc b → Occ names natOcc strOcc (.lam t b)
-  | piT {t b : RawTerm} : Occ names natOcc strOcc t → Occ names natOcc strOcc (.pi t b)
-  | piB {t b : RawTerm} : Occ names natOcc strOcc b → Occ names natOcc strOcc (.pi t b)
-  | letT {t v b : RawTerm} : Occ names natOcc strOcc t → Occ names natOcc strOcc (.letE t v b)
-  | letV {t v b : RawTerm} : Occ names natOcc strOcc v → Occ names natOcc strOcc (.letE t v b)
-  | letB {t v b : RawTerm} : Occ names natOcc strOcc b → Occ names natOcc strOcc (.letE t v b)
-  | projS {n i : U32} {s : RawTerm} : Occ names natOcc strOcc s → Occ names natOcc strOcc (.proj n i s)
+inductive Occ (names : List U32) (natOcc strOcc bytesOcc : Prop) : RawTerm → Prop where
+  | const {n : U32} {us : List U32} : n ∈ names → Occ names natOcc strOcc bytesOcc (.const n us)
+  | projOwner {n i : U32} {s : RawTerm} : n ∈ names → Occ names natOcc strOcc bytesOcc (.proj n i s)
+  | natLit {k : Nat} : natOcc → Occ names natOcc strOcc bytesOcc (.natLit k)
+  | strLit {s : String} : strOcc → Occ names natOcc strOcc bytesOcc (.strLit s)
+  | byteArrayLit {s : List UInt8} : bytesOcc → Occ names natOcc strOcc bytesOcc (.byteArrayLit s)
+  | appF {f a : RawTerm} : Occ names natOcc strOcc bytesOcc f → Occ names natOcc strOcc bytesOcc (.app f a)
+  | appA {f a : RawTerm} : Occ names natOcc strOcc bytesOcc a → Occ names natOcc strOcc bytesOcc (.app f a)
+  | lamT {t b : RawTerm} : Occ names natOcc strOcc bytesOcc t → Occ names natOcc strOcc bytesOcc (.lam t b)
+  | lamB {t b : RawTerm} : Occ names natOcc strOcc bytesOcc b → Occ names natOcc strOcc bytesOcc (.lam t b)
+  | piT {t b : RawTerm} : Occ names natOcc strOcc bytesOcc t → Occ names natOcc strOcc bytesOcc (.pi t b)
+  | piB {t b : RawTerm} : Occ names natOcc strOcc bytesOcc b → Occ names natOcc strOcc bytesOcc (.pi t b)
+  | letT {t v b : RawTerm} : Occ names natOcc strOcc bytesOcc t → Occ names natOcc strOcc bytesOcc (.letE t v b)
+  | letV {t v b : RawTerm} : Occ names natOcc strOcc bytesOcc v → Occ names natOcc strOcc bytesOcc (.letE t v b)
+  | letB {t v b : RawTerm} : Occ names natOcc strOcc bytesOcc b → Occ names natOcc strOcc bytesOcc (.letE t v b)
+  | projS {n i : U32} {s : RawTerm} : Occ names natOcc strOcc bytesOcc s → Occ names natOcc strOcc bytesOcc (.proj n i s)
 
 /-- A node that is not itself an occurrence. -/
-def NodeClean (names : List U32) (natClean strClean : Prop) : expr_ast.Node → Prop
+def NodeClean (names : List U32) (natClean strClean bytesClean : Prop) : expr_ast.Node → Prop
   | .Const n _ => n ∉ names
   | .Proj n _ _ => n ∉ names
   | .Nat _ => natClean
   | .Str _ => strClean
+  | .ByteArray _ => bytesClean
   | _ => True
 
 /-- A set of clean nodes closed under children. -/
 def ClosedClean (N : Nat → Option expr_ast.Node) (clean : expr_ast.Node → Prop) (F : U32 → Prop) : Prop :=
   ∀ x, F x → ∃ n, N x.val = some n ∧ clean n ∧ ∀ c ∈ nodeChildren n, F c
 
-theorem closedClean_no_occ {N : Nat → Option expr_ast.Node} {names : List U32} {natOcc strOcc : Prop}
-    {F : U32 → Prop} (hF : ClosedClean N (NodeClean names (¬ natOcc) (¬ strOcc)) F) :
-    ∀ {x : U32} {raw : RawTerm}, RawTermDenotes N x raw → F x → ¬ Occ names natOcc strOcc raw := by
+theorem closedClean_no_occ {N : Nat → Option expr_ast.Node} {names : List U32} {natOcc strOcc bytesOcc : Prop}
+    {F : U32 → Prop} (hF : ClosedClean N (NodeClean names (¬ natOcc) (¬ strOcc) (¬ bytesOcc)) F) :
+    ∀ {x : U32} {raw : RawTerm}, RawTermDenotes N x raw → F x → ¬ Occ names natOcc strOcc bytesOcc raw := by
   intro x raw hr
   induction hr with
   | bound hc => intro _ ho; cases ho
@@ -106,6 +108,11 @@ theorem closedClean_no_occ {N : Nat → Option expr_ast.Node} {names : List U32}
     obtain ⟨n, hn, hcl, -⟩ := hF _ hx
     rw [hc] at hn; cases hn
     cases ho with | strLit h => exact hcl h
+  | byteArrayLit hc =>
+    intro hx ho
+    obtain ⟨n, hn, hcl, -⟩ := hF _ hx
+    rw [hc] at hn; cases hn
+    cases ho with | byteArrayLit h => exact hcl h
 
 theorem contains_val {names : Slice U32} {x : U32} {b : Bool}
     (h : core.slice.Slice.contains core.cmp.PartialEqU32 names x = Result.ok b) : b = decide (x ∈ names.val) := by
@@ -131,11 +138,11 @@ theorem vec_pop_spec {v v' : alloc.vec.Vec U32} {o : Option U32}
     simp
 
 private theorem occ_children {nodes : Nat → Option expr_ast.Node}
-    {names : List U32} {natOcc strOcc : Prop} {e : U32} {raw : RawTerm}
+    {names : List U32} {natOcc strOcc bytesOcc : Prop} {e : U32} {raw : RawTerm}
     {nd : expr_ast.Node} (den : RawTermDenotes nodes e raw) (cell : nodes e.val = some nd)
-    (miss : ¬ Occ names natOcc strOcc raw) :
-    NodeClean names (¬ natOcc) (¬ strOcc) nd ∧
-    ∀ x ∈ nodeChildren nd, ∀ r, RawTermDenotes nodes x r → ¬ Occ names natOcc strOcc r := by
+    (miss : ¬ Occ names natOcc strOcc bytesOcc raw) :
+    NodeClean names (¬ natOcc) (¬ strOcc) (¬ bytesOcc) nd ∧
+    ∀ x ∈ nodeChildren nd, ∀ r, RawTermDenotes nodes x r → ¬ Occ names natOcc strOcc bytesOcc r := by
   cases den with
   | bound h | free h | sort h => rw [h] at cell; cases cell; simp [NodeClean, nodeChildren]
   | const h =>
@@ -147,6 +154,9 @@ private theorem occ_children {nodes : Nat → Option expr_ast.Node}
   | strLit h =>
     rw [h] at cell; cases cell
     exact ⟨fun hm => miss (.strLit hm), by simp [nodeChildren]⟩
+  | byteArrayLit h =>
+    rw [h] at cell; cases cell
+    exact ⟨fun hm => miss (.byteArrayLit hm), by simp [nodeChildren]⟩
   | proj h d =>
     rw [h] at cell; cases cell
     refine ⟨fun hm => miss (.projOwner hm), ?_⟩
@@ -174,20 +184,21 @@ private theorem occ_children {nodes : Nat → Option expr_ast.Node}
     · exact miss (.letB (hr.functional dc ▸ occ))
 
 /-- The walk of `inductive::has_occ`. Every handle still to visit denotes a term: `view_node` reads a
-`Const`/`Nat`/`Str` tag without decoding its payload, so a `TermStoreWF` store alone does not make each
+`Const`/`Nat`/`Str`/`ByteArray` tag without decoding its payload, so a `TermStoreWF` store alone does not make each
 visited leaf a `termCell`. The root's denotation supplies it, and each child's comes from its parent's. -/
-private theorem has_occ_loop_ok {names : Slice U32} {t : term.Terms} {natLit strLit : Bool} :
+private theorem has_occ_loop_ok {names : Slice U32} {t : term.Terms} {natLit strLit bytesLit : Bool}
+    (hwf : TermStoreWF t.scope) :
     ∀ (todo : alloc.vec.Vec U32)
       (seen : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global)
       (out : Bool × alloc.vec.Vec U32 ×
         std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global),
-      inductive.has_occ_walk_loop names todo t seen natLit strLit = Result.ok out →
+      inductive.has_occ_walk_loop names todo t seen natLit strLit bytesLit = Result.ok out →
       (∀ x ∈ todo.val, ∃ raw, RawTermDenotes (termCell t.scope) x raw ∧
-        (out.1 = true → ¬ Occ names.val (natLit = true) (strLit = true) raw)) →
-      WalkOK (termCell t.scope) (NodeClean names.val (¬ natLit = true) (¬ strLit = true))
+        (out.1 = true → ¬ Occ names.val (natLit = true) (strLit = true) (bytesLit = true) raw)) →
+      WalkOK (termCell t.scope) (NodeClean names.val (¬ natLit = true) (¬ strLit = true) (¬ bytesLit = true))
         seen todo.val →
       out.1 = false ∧ ∃ F : U32 → Prop, (∀ x, SetMem seen x → F x) ∧ (∀ x ∈ todo.val, F x) ∧
-        ClosedClean (termCell t.scope) (NodeClean names.val (¬ natLit = true) (¬ strLit = true)) F := by
+        ClosedClean (termCell t.scope) (NodeClean names.val (¬ natLit = true) (¬ strLit = true) (¬ bytesLit = true)) F := by
   partial_induct inductive.has_occ_walk_loop
   intro loop ih todo seen out h hden hinv
   beta_reduce at h
@@ -205,21 +216,21 @@ private theorem has_occ_loop_ok {names : Slice U32} {t : term.Terms} {natLit str
   have he1 : SetMem seen1 e := (hmem e).mpr (.inl rfl)
   have he : e ∈ todo.val := by simp [hsplit]
   have hden1 : ∀ x ∈ todo1.val, ∃ raw, RawTermDenotes (termCell t.scope) x raw ∧
-      (out.1 = true → ¬ Occ names.val (natLit = true) (strLit = true) raw) :=
+      (out.1 = true → ¬ Occ names.val (natLit = true) (strLit = true) (bytesLit = true) raw) :=
     fun x hx => hden x (hsplit ▸ List.mem_append_left _ hx)
   obtain ⟨raw, hraw, miss⟩ := hden e he
   obtain ⟨n, hcell, hchildren⟩ := rawDenotes_children hraw
   have below := fun eq => occ_children hraw hcell (miss eq)
-  let clean := NodeClean names.val (¬ natLit = true) (¬ strLit = true)
+  let clean := NodeClean names.val (¬ natLit = true) (¬ strLit = true) (¬ bytesLit = true)
   have finish (todo2 : alloc.vec.Vec U32) (extra : List U32)
-      (hl : loop todo2 seen1 = ok out) (hv : todo2.val = todo1.val ++ extra)
+      (hl : loop todo2 seen1 = Result.ok out) (hv : todo2.val = todo1.val ++ extra)
       (hextra : ∀ x ∈ extra, ∃ raw, RawTermDenotes (termCell t.scope) x raw ∧
-        (out.1 = true → ¬ Occ names.val (natLit = true) (strLit = true) raw))
+        (out.1 = true → ¬ Occ names.val (natLit = true) (strLit = true) (bytesLit = true) raw))
       (hnew : SetMem seen e ∨ (clean n ∧ ∀ c ∈ nodeChildren n, c ∈ extra)) :
       out.1 = false ∧ ∃ F : U32 → Prop, (∀ x, SetMem seen x → F x) ∧ (∀ x ∈ todo.val, F x) ∧
         ClosedClean (termCell t.scope) clean F := by
     have hden2 : ∀ x ∈ todo2.val, ∃ raw, RawTermDenotes (termCell t.scope) x raw ∧
-        (out.1 = true → ¬ Occ names.val (natLit = true) (strLit = true) raw) := by
+        (out.1 = true → ¬ Occ names.val (natLit = true) (strLit = true) (bytesLit = true) raw) := by
       intro x hx
       rw [hv, List.mem_append] at hx
       exact hx.elim (hden1 x) (hextra x)
@@ -247,7 +258,7 @@ private theorem has_occ_loop_ok {names : Slice U32} {t : term.Terms} {natLit str
     rcases hx with htail | rfl
     · exact hF2 x (hv ▸ List.mem_append_left _ htail)
     · exact hF1 _ he1
-  have visit (todo2 : alloc.vec.Vec U32) (hl : loop todo2 seen1 = ok out)
+  have visit (todo2 : alloc.vec.Vec U32) (hl : loop todo2 seen1 = Result.ok out)
       (hv : todo2.val = todo1.val ++ nodeChildren n) (hc : clean n) :=
     finish todo2 _ hl hv (by
       intro x hx
@@ -256,7 +267,7 @@ private theorem has_occ_loop_ok {names : Slice U32} {t : term.Terms} {natLit str
   by_cases hb : b = true
   · simp only [hb, ↓reduceIte, term.Terms.Insts.CoreOpsDerefDerefStorage.deref, bind_ok] at h
     peel h as ⟨nv, hview⟩
-    have hnode := view_node_cell hview hcell
+    have hnode := view_node_cell hwf.packed hwf.extra hview hcell
     cases nv with
     | App a b | Lam a b | Pi a b =>
       subst n
@@ -316,26 +327,38 @@ private theorem has_occ_loop_ok {names : Slice U32} {t : term.Terms} {natLit str
       · rw [ite_eq_right hp] at h
         unwind h
         exact visit todo1 h (List.append_nil _).symm hp
+    | ByteArray =>
+      obtain ⟨literal, rfl⟩ := hnode
+      by_cases hp : bytesLit = true
+      · simp only [hp, ↓reduceIte, bind_ok] at h
+        cases Result.ok_injective h
+        exact absurd hp (below rfl).1
+      · rw [ite_eq_right hp] at h
+        unwind h
+        exact visit todo1 h (List.append_nil _).symm hp
     | Bound _ | Free _ | «Sort» _ =>
       subst n
       unwind h
       exact visit todo1 h (List.append_nil _).symm trivial
   · simp only [hb] at h
-    exact finish todo1 [] h (by simp) (by simp) (.inl (hbf (by simpa using hb)))
+    exact finish todo1 List.nil h (by simp) (by simp) (.inl (hbf (by simpa using hb)))
 
 private theorem has_occ_walk_spec {t : term.Terms} {ev : env.Environment} {names : Slice U32}
     {todo : alloc.vec.Vec U32}
     {seen : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {out : Bool × alloc.vec.Vec U32 ×
       std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global}
+    (hwf : TermStoreWF t.scope)
     (hs : std.collections.hash.set.HashSetTSGlobal.Insts.CoreDefaultDefault.default
       U32 rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault = Result.ok seen)
     (h : inductive.has_occ_walk t ev todo seen names = Result.ok out)
     (den : ∀ x ∈ todo.val, ∃ raw, RawTermDenotes (termCell t.scope) x raw ∧
       (out.1 = true → ¬ Occ names.val (inductive.literal_has_occ ev (Array.to_slice term.NAT_LITERAL_NAMES) names = Result.ok true)
-      (inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) names = Result.ok true) raw)) :
+      (inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) names = Result.ok true)
+      (inductive.literal_has_occ ev (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES) names = Result.ok true) raw)) :
     out.1 = false ∧ ∀ x ∈ todo.val, ∀ raw, RawTermDenotes (termCell t.scope) x raw → ¬ Occ names.val (inductive.literal_has_occ ev (Array.to_slice term.NAT_LITERAL_NAMES) names = Result.ok true)
-      (inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) names = Result.ok true) raw := by
+      (inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) names = Result.ok true)
+      (inductive.literal_has_occ ev (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES) names = Result.ok true) raw := by
   have hnone : ∀ k, ¬ SetMem seen k := by
     simp only [std.collections.hash.set.HashSetTSGlobal.Insts.CoreDefaultDefault.default,
       std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default] at hs
@@ -345,8 +368,9 @@ private theorem has_occ_walk_spec {t : term.Terms} {ev : env.Environment} {names
   simp only [lift, bind_ok] at h
   peel h as ⟨natLit, hnat⟩
   peel h as ⟨strLit, hstr⟩
-  simp only [hnat, hstr, Result.ok.injEq] at den ⊢
-  obtain ⟨hr, F, _, hF, hclean⟩ := has_occ_loop_ok _ _ _ h den (fun x hx => absurd hx (hnone x))
+  peel h as ⟨bytesLit, hbytes⟩
+  simp only [hnat, hstr, hbytes, Result.ok.injEq] at den ⊢
+  obtain ⟨hr, F, _, hF, hclean⟩ := has_occ_loop_ok hwf _ _ _ h den (fun x hx => absurd hx (hnone x))
   exact ⟨hr, fun x hx _ hx' => closedClean_no_occ hclean hx' (hF x hx)⟩
 
 /-- A walk from an empty visited set that returns false rules out an occurrence in every decoded root. -/
@@ -355,6 +379,7 @@ theorem has_occ_walk_false {t : term.Terms} {ev : env.Environment} {names : Slic
     {seen : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {out : Bool × alloc.vec.Vec U32 ×
       std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global}
+    (hwf : TermStoreWF t.scope)
     (hs : std.collections.hash.set.HashSetTSGlobal.Insts.CoreDefaultDefault.default
       U32 rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault = Result.ok seen)
     (h : inductive.has_occ_walk t ev todo seen names = Result.ok out)
@@ -362,8 +387,9 @@ theorem has_occ_walk_false {t : term.Terms} {ev : env.Environment} {names : Slic
     (hden : ∀ x ∈ todo.val, ∃ raw, RawTermDenotes (termCell t.scope) x raw)
     {e : U32} (he : e ∈ todo.val) {raw : RawTerm} (hr : RawTermDenotes (termCell t.scope) e raw) :
     ¬ Occ names.val (inductive.literal_has_occ ev (Array.to_slice term.NAT_LITERAL_NAMES) names = Result.ok true)
-      (inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) names = Result.ok true) raw := by
-  exact (has_occ_walk_spec hs h (by
+      (inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) names = Result.ok true)
+      (inductive.literal_has_occ ev (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES) names = Result.ok true) raw := by
+  exact (has_occ_walk_spec hwf hs h (by
     intro x hx
     obtain ⟨r, hr⟩ := hden x hx
     exact ⟨r, hr, by simp [hb]⟩)).2 e he raw hr
@@ -374,6 +400,7 @@ theorem has_occ_walk_true {t : term.Terms} {ev : env.Environment} {names : Slice
     {seen : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {out : Bool × alloc.vec.Vec U32 ×
       std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global}
+    (hwf : TermStoreWF t.scope)
     (hs : std.collections.hash.set.HashSetTSGlobal.Insts.CoreDefaultDefault.default
       U32 rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault = Result.ok seen)
     (h : inductive.has_occ_walk t ev todo seen names = Result.ok out)
@@ -381,9 +408,10 @@ theorem has_occ_walk_true {t : term.Terms} {ev : env.Environment} {names : Slice
     (hden : ∀ x ∈ todo.val, ∃ raw, RawTermDenotes (termCell t.scope) x raw) :
     ∃ x ∈ todo.val, ∃ raw, RawTermDenotes (termCell t.scope) x raw ∧
       Occ names.val (inductive.literal_has_occ ev (Array.to_slice term.NAT_LITERAL_NAMES) names = Result.ok true)
-        (inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) names = Result.ok true) raw := by
+        (inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) names = Result.ok true)
+        (inductive.literal_has_occ ev (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES) names = Result.ok true) raw := by
   by_contra miss
-  have f := has_occ_walk_spec hs h (by
+  have f := has_occ_walk_spec hwf hs h (by
     intro x hx
     obtain ⟨r, hr⟩ := hden x hx
     exact ⟨r, hr, fun _ occ => miss ⟨x, hx, r, hr, occ⟩⟩)
@@ -393,17 +421,19 @@ theorem has_occ_walk_true {t : term.Terms} {ev : env.Environment} {names : Slice
 certifies that the decoded term has none. -/
 theorem has_occ_false {t : term.Terms} {ev : env.Environment} {e : U32}
     {names : Slice U32} {raw : RawTerm}
+    (hwf : TermStoreWF t.scope)
     (hr : RawTermDenotes (termCell t.scope) e raw)
     (h : inductive.has_occ t ev e names = Result.ok false) :
     ¬ Occ names.val (inductive.literal_has_occ ev (Array.to_slice term.NAT_LITERAL_NAMES) names = Result.ok true)
-      (inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) names = Result.ok true) raw := by
+      (inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) names = Result.ok true)
+      (inductive.literal_has_occ ev (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES) names = Result.ok true) raw := by
   unfold inductive.has_occ at h
   simp only [lift, bind_ok] at h
   peel h as ⟨seen, hs⟩
   peel h as ⟨p, hwlk⟩
   obtain ⟨b, todo', seen'⟩ := p
   have hb : b = false := Result.ok_injective h
-  exact has_occ_walk_false hs hwlk hb (by
+  exact has_occ_walk_false hwf hs hwlk hb (by
     intro x hx
     change x ∈ [e] at hx
     obtain rfl := List.mem_singleton.mp hx

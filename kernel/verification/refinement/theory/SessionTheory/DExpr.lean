@@ -30,6 +30,7 @@ inductive DExpr (Hd : Type) where
   | proj (owner : Hd) (idx : Nat) (struct : DExpr Hd)
   | natLit (n : Nat)
   | strLit (s : String)
+  | byteArrayLit (bytes : List UInt8)
 deriving DecidableEq
 
 namespace DExpr
@@ -53,6 +54,7 @@ def lift (amount cutoff : Nat) : DExpr Hd → DExpr Hd
   | .proj o i s => .proj o i (lift amount cutoff s)
   | .natLit n => .natLit n
   | .strLit s => .strLit s
+  | .byteArrayLit s => .byteArrayLit s
 
 /-- Substitute `v` for the loose bound variable `d`. -/
 def instAt (v : DExpr Hd) : Nat → DExpr Hd → DExpr Hd
@@ -66,6 +68,7 @@ def instAt (v : DExpr Hd) : Nat → DExpr Hd → DExpr Hd
   | d, .proj o i s => .proj o i (instAt v d s)
   | _, .natLit n => .natLit n
   | _, .strLit s => .strLit s
+  | _, .byteArrayLit s => .byteArrayLit s
 
 /-- Substitute the universe levels `us` for the parameters `ps`. -/
 def instLevels (ps : List Lean.Name) (us : List RawUniv) : DExpr Hd → DExpr Hd
@@ -79,6 +82,7 @@ def instLevels (ps : List Lean.Name) (us : List RawUniv) : DExpr Hd → DExpr Hd
   | .proj o i s => .proj o i (instLevels ps us s)
   | .natLit n => .natLit n
   | .strLit s => .strLit s
+  | .byteArrayLit s => .byteArrayLit s
 
 /-- Some loose bound variable refers to a context position satisfying `S` (position 0 is the
 innermost enclosing binder). -/
@@ -108,6 +112,7 @@ def mapHead {Hd₁ Hd₂ : Type} (f : Hd₁ → Hd₂) : DExpr Hd₁ → DExpr H
   | .proj o i s => .proj (f o) i (mapHead f s)
   | .natLit n => .natLit n
   | .strLit s => .strLit s
+  | .byteArrayLit s => .byteArrayLit s
 
 end DExpr
 
@@ -128,6 +133,7 @@ inductive DExprAtLevels {Hd : Type} (ps : List Lean.Name) : DExpr Hd → DExpr H
   | proj {o i s s'} : DExprAtLevels ps s s' → DExprAtLevels ps (.proj o i s) (.proj o i s')
   | natLit {n} : DExprAtLevels ps (.natLit n) (.natLit n)
   | strLit {s} : DExprAtLevels ps (.strLit s) (.strLit s)
+  | byteArrayLit {s} : DExprAtLevels ps (.byteArrayLit s) (.byteArrayLit s)
 
 /-- The decoding succeeds and agrees with `ys` in length and pointwise up to universe evaluation
 over `ps`. -/

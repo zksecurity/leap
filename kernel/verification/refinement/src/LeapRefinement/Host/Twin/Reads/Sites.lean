@@ -25,6 +25,7 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.Sites PureSource.decodeUnc
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.Sites PureSource.decodeUncached_ArcBigUint
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.Sites PureSource.decodeUncached_ArcStr
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.Sites PureSource.decodeUncached_ArcString
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.Sites PureSource.decodeUncached_ArcVecU8
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.Sites PureSource.decodeUncached_VecU32
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.Sites PureSource.decodeUncached_VecU64
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.Sites PureSource.decodeUncached_OptionArcStr

@@ -198,7 +198,7 @@ private theorem scope_subst_base_len (v : U32) :
   all_goals rec_steps go (ih _ _ _ _)
   all_goals base_len_close h
 
-private theorem scope_single_base_len {s s' : scope_backend.Storage} {e v d : U32}
+theorem scope_single_base_len {s s' : scope_backend.Storage} {e v d : U32}
     {o : Option U32} (run : scope_backend.Storage.single s e v d = .ok (o, s')) :
     s'.base_len = s.base_len :=
   scope_subst_base_len v s e d (o, s') run

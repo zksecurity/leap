@@ -48,22 +48,23 @@ private abbrev Step := work_result
 /-- After a work item, the generated loop either supplies just the modified
 fields or forwards the whole continuation. Both retain the source. -/
 private def Next (src : Input) : Step → Prop
-  | .inl ⟨items, nats, val_map, env_map, subst_map, _, _, pending_stamps, _, _, s1⟩ =>
-    s1 = src.store ∧ Built src items nats val_map env_map subst_map pending_stamps
+  | .inl ⟨items, nats, byte_arrays, val_map, env_map, subst_map, _, _, pending_stamps, _, _, s1⟩ =>
+    s1 = src.store ∧ Built src items nats byte_arrays val_map env_map subst_map pending_stamps
   | .inr ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hm1, _, _, _, _, _,
-  vals_mark, envs_mark, substs_mark, frames, items, nats, val_map, env_map, subst_map, _, _, pending_stamps, _, _,
+  vals_mark, envs_mark, substs_mark, frames, items, nats, byte_arrays, val_map, env_map, subst_map, _, _, pending_stamps, _, _,
   s1, _, _, _, _, _, _⟩ =>
-    ⟨s1, hm1, vals_mark, envs_mark, substs_mark, frames⟩ = src ∧ Built src items nats val_map env_map subst_map pending_stamps
+    ⟨s1, hm1, vals_mark, envs_mark, substs_mark, frames⟩ = src ∧
+      Built src items nats byte_arrays val_map env_map subst_map pending_stamps
 
 private theorem visitValue_next
     {t s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4 live_root_count
-    vals_mark envs_mark substs_mark frames items nats val_map env_map subst_map seen_vals seen_envs pending_stamps
+    vals_mark envs_mark substs_mark frames items nats byte_arrays val_map env_map subst_map seen_vals seen_envs pending_stamps
     evacuated_vals s1 pass_roots extra_roots pass collect_stamps root i6 rest x done step}
     (branch : visitValue t s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4
-    o4 live_root_count vals_mark envs_mark substs_mark frames items nats val_map env_map subst_map seen_vals
+    o4 live_root_count vals_mark envs_mark substs_mark frames items nats byte_arrays val_map env_map subst_map seen_vals
     seen_envs pending_stamps evacuated_vals s1 pass_roots extra_roots pass collect_stamps root i6 rest x
     done = ok step)
-    (valid : Built ⟨s1, hm1, vals_mark, envs_mark, substs_mark, frames⟩ items nats val_map env_map subst_map pending_stamps) :
+    (valid : Built ⟨s1, hm1, vals_mark, envs_mark, substs_mark, frames⟩ items nats byte_arrays val_map env_map subst_map pending_stamps) :
     Next ⟨s1, hm1, vals_mark, envs_mark, substs_mark, frames⟩ step := by
   unfold visitValue at branch
   cases done with
@@ -80,10 +81,10 @@ private theorem visitValue_next
       · obtain ⟨_, cast, branch⟩ := bind_eq_ok branch
         cases Result.ok_injective cast
         obtain ⟨slot, read, branch⟩ := bind_eq_ok branch
-        obtain ⟨⟨ns, _, ev⟩, copied, branch⟩ := bind_eq_ok branch
+        obtain ⟨⟨ns, bs, _, ev⟩, copied, branch⟩ := bind_eq_ok branch
         obtain ⟨xs, trace, vals, envs, substs, edges⟩ := valid
         let src : Input := ⟨s1, hm1, vals_mark, envs_mark, substs_mark, frames⟩
-        have payload : nats.val <+: ns.val ∧ Value src xs ns.val slot.val ev := by
+        have payload : nats.val <+: ns.val ∧ byte_arrays.val <+: bs.val ∧ Value src xs ns.val bs.val slot.val ev := by
           cases kind : slot.val with
           | Neutral head sp =>
             rw [kind] at copied
@@ -104,14 +105,18 @@ private theorem visitValue_next
                 obtain ⟨_, ref, converted⟩ := bind_eq_ok converted
                 cases Result.ok_injective converted
                 exact .stuck (plan_val_child vals ref)
+              | Let =>
+                obtain ⟨_, refV, converted⟩ := bind_eq_ok converted
+                obtain ⟨_, refT, converted⟩ := bind_eq_ok converted
+                cases Result.ok_injective converted
+                exact .letVal (plan_val_child vals refV) (plan_val_child vals refT)
             simp only [lift, bind_ok] at copied
             obtain ⟨spine, get, copied⟩ := bind_eq_ok copied
             obtain ⟨_, last, copied⟩ := bind_eq_ok copied
             obtain ⟨_, args, copied⟩ := bind_eq_ok copied
             obtain ⟨_, refs, copied⟩ := bind_eq_ok copied
-            obtain ⟨rfl, eq⟩ := Prod.mk.inj (Result.ok_injective copied)
-            obtain ⟨rfl, rfl⟩ := Prod.mk.inj eq
-            exact ⟨List.prefix_refl _, .neutral headRel (by
+            cases Result.ok_injective copied
+            exact ⟨List.prefix_refl _, List.prefix_refl _, .neutral headRel (by
               have hit := vec_index get
               rw [cast_u32_usize_val] at hit
               exact hit) last args (plan_values vals refs)⟩
@@ -119,22 +124,22 @@ private theorem visitValue_next
             rw [kind] at copied
             obtain ⟨_, ref, copied⟩ := bind_eq_ok copied
             cases Result.ok_injective copied
-            exact ⟨List.prefix_refl _, .lam (plan_env_child envs ref)⟩
+            exact ⟨List.prefix_refl _, List.prefix_refl _, .lam (plan_env_child envs ref)⟩
           | Pi =>
             rw [kind] at copied
             obtain ⟨_, ref, copied⟩ := bind_eq_ok copied
             cases Result.ok_injective copied
-            exact ⟨List.prefix_refl _, .pi (plan_env_child envs ref)⟩
+            exact ⟨List.prefix_refl _, List.prefix_refl _, .pi (plan_env_child envs ref)⟩
           | LamType =>
             rw [kind] at copied
             obtain ⟨_, dom, copied⟩ := bind_eq_ok copied
             obtain ⟨_, envRef, copied⟩ := bind_eq_ok copied
             cases Result.ok_injective copied
-            exact ⟨List.prefix_refl _, .lamType (plan_val_child vals dom) (plan_env_child envs envRef)⟩
+            exact ⟨List.prefix_refl _, List.prefix_refl _, .lamType (plan_val_child vals dom) (plan_env_child envs envRef)⟩
           | «Sort» =>
             rw [kind] at copied
             cases Result.ok_injective copied
-            exact ⟨List.prefix_refl _, .sort⟩
+            exact ⟨List.prefix_refl _, List.prefix_refl _, .sort⟩
           | Nat i =>
             rw [kind] at copied
             simp only [lift, bind_ok] at copied
@@ -143,13 +148,24 @@ private theorem visitValue_next
             cases Result.ok_injective copied
             have hit := vec_index get
             rw [cast_u32_usize_val] at hit
-            refine ⟨⟨_, (vec_push pushed).symm⟩, .nat hit ?_⟩
+            refine ⟨⟨_, (vec_push pushed).symm⟩, List.prefix_refl _, .nat hit ?_⟩
+            rw [vec_push pushed]
+            simp [alloc.vec.Vec.len]
+          | ByteArray i =>
+            rw [kind] at copied
+            simp only [lift, bind_ok] at copied
+            obtain ⟨ba, get, copied⟩ := bind_eq_ok copied
+            obtain ⟨_, pushed, copied⟩ := bind_eq_ok copied
+            cases Result.ok_injective copied
+            have hit := vec_index get
+            rw [cast_u32_usize_val] at hit
+            refine ⟨List.prefix_refl _, ⟨_, (vec_push pushed).symm⟩, .byteArray hit ?_⟩
             rw [vec_push pushed]
             simp [alloc.vec.Vec.len]
           | Str =>
             rw [kind] at copied
             cases Result.ok_injective copied
-            exact ⟨List.prefix_refl _, .str⟩
+            exact ⟨List.prefix_refl _, List.prefix_refl _, .str⟩
           | Unused => simp [kind] at copied
         obtain ⟨_, cast, branch⟩ := bind_eq_ok branch
         cases Result.ok_injective cast
@@ -169,7 +185,7 @@ private theorem visitValue_next
         refine ⟨rfl, ?_⟩
         refine ⟨xs ++ [.value x], ?_, added, environments, substitutions, edges⟩
         rw [vec_push pushed]
-        exact (trace.mono payload.1).append (.val post hit payload.2 stuck)
+        exact (trace.mono payload.1 payload.2.1).append (.val post hit payload.2.2 stuck)
   | false =>
     obtain ⟨_, _, branch⟩ := bind_eq_ok branch
     rcases choice branch with ⟨_, branch⟩ | ⟨post, branch⟩
@@ -209,13 +225,13 @@ private theorem visitValue_next
 
 private theorem visitSubst_next
     {t s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4 live_root_count
-    vals_mark envs_mark substs_mark frames items nats val_map env_map subst_map seen_vals seen_envs pending_stamps
+    vals_mark envs_mark substs_mark frames items nats byte_arrays val_map env_map subst_map seen_vals seen_envs pending_stamps
     evacuated_vals s1 pass_roots extra_roots pass collect_stamps root i6 rest sid step}
     (branch : visitSubst t s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4
-    o4 live_root_count vals_mark envs_mark substs_mark frames items nats val_map env_map subst_map seen_vals
+    o4 live_root_count vals_mark envs_mark substs_mark frames items nats byte_arrays val_map env_map subst_map seen_vals
     seen_envs pending_stamps evacuated_vals s1 pass_roots extra_roots pass collect_stamps root i6 rest sid =
     ok step)
-    (valid : Built ⟨s1, hm1, vals_mark, envs_mark, substs_mark, frames⟩ items nats val_map env_map subst_map pending_stamps) :
+    (valid : Built ⟨s1, hm1, vals_mark, envs_mark, substs_mark, frames⟩ items nats byte_arrays val_map env_map subst_map pending_stamps) :
     Next ⟨s1, hm1, vals_mark, envs_mark, substs_mark, frames⟩ step := by
   unfold visitSubst at branch
   obtain ⟨_, cast, branch⟩ := bind_eq_ok branch
@@ -270,13 +286,13 @@ private theorem visitSubst_next
 
 private theorem visitEnv_emit
     {t s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4 live_root_count
-    vals_mark envs_mark substs_mark frames items nats val_map env_map subst_map seen_vals seen_envs pending_stamps
+    vals_mark envs_mark substs_mark frames items nats byte_arrays val_map env_map subst_map seen_vals seen_envs pending_stamps
     evacuated_vals s1 pass_roots extra_roots pass collect_stamps root i6 rest x step}
     (branch : visitEnv t s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4
-    live_root_count vals_mark envs_mark substs_mark frames items nats val_map env_map subst_map seen_vals seen_envs
+    live_root_count vals_mark envs_mark substs_mark frames items nats byte_arrays val_map env_map subst_map seen_vals seen_envs
     pending_stamps evacuated_vals s1 pass_roots extra_roots pass collect_stamps root i6 rest x true = ok
     step)
-    (valid : Built ⟨s1, hm1, vals_mark, envs_mark, substs_mark, frames⟩ items nats val_map env_map subst_map pending_stamps) :
+    (valid : Built ⟨s1, hm1, vals_mark, envs_mark, substs_mark, frames⟩ items nats byte_arrays val_map env_map subst_map pending_stamps) :
     Next ⟨s1, hm1, vals_mark, envs_mark, substs_mark, frames⟩ step := by
   unfold visitEnv at branch
   obtain ⟨_, cast, branch⟩ := bind_eq_ok branch
@@ -372,13 +388,13 @@ private theorem visitEnv_emit
 pass appends entries to the copy plan. -/
 private theorem visitEnv_scan
     {t s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4 live_root_count
-    vals_mark envs_mark substs_mark frames items nats val_map env_map subst_map seen_vals seen_envs pending_stamps
+    vals_mark envs_mark substs_mark frames items nats byte_arrays val_map env_map subst_map seen_vals seen_envs pending_stamps
     evacuated_vals s1 pass_roots extra_roots pass collect_stamps root i6 rest x step}
     (branch : visitEnv t s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4
-    live_root_count vals_mark envs_mark substs_mark frames items nats val_map env_map subst_map seen_vals seen_envs
+    live_root_count vals_mark envs_mark substs_mark frames items nats byte_arrays val_map env_map subst_map seen_vals seen_envs
     pending_stamps evacuated_vals s1 pass_roots extra_roots pass collect_stamps root i6 rest x false = ok
     step)
-    (valid : Built ⟨s1, hm1, vals_mark, envs_mark, substs_mark, frames⟩ items nats val_map env_map subst_map pending_stamps) :
+    (valid : Built ⟨s1, hm1, vals_mark, envs_mark, substs_mark, frames⟩ items nats byte_arrays val_map env_map subst_map pending_stamps) :
     Next ⟨s1, hm1, vals_mark, envs_mark, substs_mark, frames⟩ step := by
   unfold visitEnv at branch
   obtain ⟨_, _, branch⟩ := bind_eq_ok branch
@@ -472,19 +488,19 @@ private theorem visitEnv_scan
 
 private theorem work_trace :
     ∀ work t s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4
-    live_root_count vals_mark envs_mark substs_mark frames items nats val_map env_map subst_map seen_vals
+    live_root_count vals_mark envs_mark substs_mark frames items nats byte_arrays val_map env_map subst_map seen_vals
     seen_envs pending_stamps evacuated_vals s1 pass_roots extra_roots pass collect_stamps root i6 out,
       nbe.region.Engine.evacuate_loop0_loop0_loop0 work t s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a
-      b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4 live_root_count vals_mark envs_mark substs_mark frames items nats val_map
+      b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4 live_root_count vals_mark envs_mark substs_mark frames items nats byte_arrays val_map
       env_map subst_map seen_vals seen_envs pending_stamps evacuated_vals s1 pass_roots extra_roots pass
       collect_stamps root i6 = ok out →
-      Built ⟨s1, hm1, vals_mark, envs_mark, substs_mark, frames⟩ items nats val_map env_map subst_map pending_stamps →
-      out.2.2.2.2.2.2.2.2.2.2 = s1 ∧
-      Built ⟨s1, hm1, vals_mark, envs_mark, substs_mark, frames⟩ out.1 out.2.1 out.2.2.1
-        out.2.2.2.1 out.2.2.2.2.1 out.2.2.2.2.2.2.2.1 := by
+      Built ⟨s1, hm1, vals_mark, envs_mark, substs_mark, frames⟩ items nats byte_arrays val_map env_map subst_map pending_stamps →
+      out.2.2.2.2.2.2.2.2.2.2.2 = s1 ∧
+      Built ⟨s1, hm1, vals_mark, envs_mark, substs_mark, frames⟩ out.1 out.2.1 out.2.2.1 out.2.2.2.1
+        out.2.2.2.2.1 out.2.2.2.2.2.1 out.2.2.2.2.2.2.2.2.1 := by
   partial_induct nbe.region.Engine.evacuate_loop0_loop0_loop0
   intro loop ih work t s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4
-    live_root_count vals_mark envs_mark substs_mark frames items nats val_map env_map subst_map seen_vals seen_envs
+    live_root_count vals_mark envs_mark substs_mark frames items nats byte_arrays val_map env_map subst_map seen_vals seen_envs
     pending_stamps evacuated_vals s1 pass_roots extra_roots pass collect_stamps root i6 out call valid
   dsimp only at call
   obtain ⟨⟨item, rest⟩, _, call⟩ := bind_eq_ok call
@@ -503,37 +519,37 @@ private theorem work_trace :
         · exact visitEnv_emit branch valid
       | Subst sid => exact visitSubst_next branch valid
     rcases step with
-      ⟨next_items, next_nats, next_val_map, next_env_map, next_subst_map, next_seen_vals, next_seen_envs,
+      ⟨next_items, next_nats, next_byte_arrays, next_val_map, next_env_map, next_subst_map, next_seen_vals, next_seen_envs,
       next_pending_stamps, next_rest, next_evacuated_vals, next_s1⟩ |
       ⟨next_t, next_s, next_v, next_v1, next_v2, next_t1, next_t2, next_v3, next_i, next_b, next_k, next_o, next_b1,
       next_n, next_o1, next_i1, next_i2, next_i3, next_b2, next_a, next_b3, next_i4, next_v4, next_i5, next_o2, next_hm,
       next_hm1, next_hm2, next_o3, next_b4, next_o4, next_live_root_count, next_vals_mark, next_envs_mark,
-      next_substs_mark, next_frames, next_items, next_nats, next_val_map, next_env_map, next_subst_map, next_seen_vals,
+      next_substs_mark, next_frames, next_items, next_nats, next_byte_arrays, next_val_map, next_env_map, next_subst_map, next_seen_vals,
       next_seen_envs, next_pending_stamps, next_rest, next_evacuated_vals, next_s1, next_pass_roots,
       next_extra_roots, next_pass, next_collect_stamps, next_root, next_i6⟩
     · obtain ⟨rfl, updated⟩ := next
-      exact ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+      exact ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
         _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ resume updated
     · obtain ⟨eq, updated⟩ := next
       cases eq
-      exact ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+      exact ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
         _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ resume updated
 
 private theorem pass_trace
     {t s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4 live_root_count
     vals_mark envs_mark substs_mark frames extra_roots pass collect_stamps} :
-    ∀ pass_roots items nats val_map env_map subst_map seen_vals seen_envs pending_stamps work
+    ∀ pass_roots items nats byte_arrays val_map env_map subst_map seen_vals seen_envs pending_stamps work
     evacuated_vals s1 out,
       nbe.region.Engine.evacuate_loop0_loop0 pass_roots t s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a
-      b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4 live_root_count vals_mark envs_mark substs_mark frames items nats val_map
+      b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4 live_root_count vals_mark envs_mark substs_mark frames items nats byte_arrays val_map
       env_map subst_map seen_vals seen_envs pending_stamps work evacuated_vals s1 extra_roots pass
       collect_stamps = ok out →
-      Built ⟨s1, hm1, vals_mark, envs_mark, substs_mark, frames⟩ items nats val_map env_map subst_map pending_stamps →
-      out.2.2.2.2.2.2.2.2.2.2.1 = s1 ∧
-      Built ⟨s1, hm1, vals_mark, envs_mark, substs_mark, frames⟩ out.1 out.2.1 out.2.2.1
-        out.2.2.2.1 out.2.2.2.2.1 out.2.2.2.2.2.2.2.1 := by
+      Built ⟨s1, hm1, vals_mark, envs_mark, substs_mark, frames⟩ items nats byte_arrays val_map env_map subst_map pending_stamps →
+      out.2.2.2.2.2.2.2.2.2.2.2.1 = s1 ∧
+      Built ⟨s1, hm1, vals_mark, envs_mark, substs_mark, frames⟩ out.1 out.2.1 out.2.2.1 out.2.2.2.1
+        out.2.2.2.2.1 out.2.2.2.2.2.1 out.2.2.2.2.2.2.2.2.1 := by
   partial_induct nbe.region.Engine.evacuate_loop0_loop0
-  intro loop ih pass_roots items nats val_map env_map subst_map seen_vals seen_envs pending_stamps work
+  intro loop ih pass_roots items nats byte_arrays val_map env_map subst_map seen_vals seen_envs pending_stamps work
     evacuated_vals s1 out call valid
   dsimp only at call
   obtain ⟨⟨item, _⟩, _, call⟩ := bind_eq_ok call
@@ -544,45 +560,45 @@ private theorem pass_trace
   | some root =>
     obtain ⟨_, _, call⟩ := bind_eq_ok call
     split at call
-    · exact ih _ _ _ _ _ _ _ _ _ _ _ _ _ call valid
+    · exact ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ call valid
     obtain ⟨_, _, call⟩ := bind_eq_ok call
     split at call
-    · exact ih _ _ _ _ _ _ _ _ _ _ _ _ _ call valid
+    · exact ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ call valid
     obtain ⟨_, _, call⟩ := bind_eq_ok call
-    obtain ⟨⟨_, _, _, _, _, _, _, _, _, _, _⟩, visit, resumed⟩ := bind_eq_ok call
-    obtain ⟨eq, next⟩ := work_trace _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+    obtain ⟨⟨_, _, _, _, _, _, _, _, _, _, _, _⟩, visit, resumed⟩ := bind_eq_ok call
+    obtain ⟨eq, next⟩ := work_trace _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
       _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ visit valid
     cases eq
-    exact ih _ _ _ _ _ _ _ _ _ _ _ _ _ resumed next
+    exact ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ resumed next
 
 private theorem passes_trace
     {t s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4 live_root_count
     vals_mark envs_mark substs_mark frames} :
-    ∀ items nats val_map env_map subst_map seen_vals seen_envs pending_stamps work evacuated_vals s1
+    ∀ items nats byte_arrays val_map env_map subst_map seen_vals seen_envs pending_stamps work evacuated_vals s1
     pass_roots extra_roots pass out,
       nbe.region.Engine.evacuate_loop0 t s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm
-      hm1 hm2 o3 b4 o4 live_root_count vals_mark envs_mark substs_mark frames items nats val_map env_map subst_map
+      hm1 hm2 o3 b4 o4 live_root_count vals_mark envs_mark substs_mark frames items nats byte_arrays val_map env_map subst_map
       seen_vals seen_envs pending_stamps work evacuated_vals s1 pass_roots extra_roots pass = ok out →
-      Built ⟨s1, hm1, vals_mark, envs_mark, substs_mark, frames⟩ items nats val_map env_map subst_map pending_stamps →
+      Built ⟨s1, hm1, vals_mark, envs_mark, substs_mark, frames⟩ items nats byte_arrays val_map env_map subst_map pending_stamps →
       ∃ envs substs, Built ⟨s1, hm1, vals_mark, envs_mark, substs_mark, frames⟩
-        out.1 out.2.1 out.2.2.1 envs substs out.2.2.2.1 := by
+        out.1 out.2.1 out.2.2.1 out.2.2.2.1 envs substs out.2.2.2.2.1 := by
   partial_induct nbe.region.Engine.evacuate_loop0
-  intro loop ih items nats val_map env_map subst_map seen_vals seen_envs pending_stamps work evacuated_vals
+  intro loop ih items nats byte_arrays val_map env_map subst_map seen_vals seen_envs pending_stamps work evacuated_vals
     s1 pass_roots extra_roots pass out call valid
   dsimp only at call
-  obtain ⟨⟨_, _, _, _, _, _, _, _, _, _, _, _⟩, visit, resumed⟩ := bind_eq_ok call
-  obtain ⟨eq, next⟩ := pass_trace _ _ _ _ _ _ _ _ _ _ _ _ _ visit valid
+  obtain ⟨⟨_, _, _, _, _, _, _, _, _, _, _, _, _⟩, visit, resumed⟩ := bind_eq_ok call
+  obtain ⟨eq, next⟩ := pass_trace _ _ _ _ _ _ _ _ _ _ _ _ _ _ visit valid
   cases eq
   obtain ⟨_, phase, call⟩ := bind_eq_ok resumed
   split at phase
   · obtain ⟨_, _, phase⟩ := bind_eq_ok phase
     obtain ⟨_, _, phase⟩ := bind_eq_ok phase
     cases Result.ok_injective phase
-    exact ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ call next
+    exact ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ call next
   split at phase
   · obtain ⟨⟨_, _⟩, _, phase⟩ := bind_eq_ok phase
     cases Result.ok_injective phase
-    exact ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ call next
+    exact ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ call next
   cases Result.ok_injective phase
   cases Result.ok_injective call
   exact ⟨_, _, next⟩
@@ -601,7 +617,7 @@ private theorem default_index {r : U32 → Usize → Prop} {m : Index}
 theorem evacuate_trace {e roots live vm em sm frames p}
     (call : nbe.region.Engine.evacuate e roots live vm em sm frames = ok p) :
     let src : Input := ⟨e.s, e.region_subst_keys, vm, em, sm, frames⟩
-    ∃ xs, Trace src p.nats.val [] p.items.val xs ∧
+    ∃ xs, Trace src p.nats.val p.byte_arrays.val [] p.items.val xs ∧
       List.Forall₂ (Planned vm (ValueAt xs)) roots.val p.root_refs.val ∧
       ∀ pair ∈ p.whnf_stamps.val, Stamp vm (ValueAt xs) (Edge src) pair := by
   unfold nbe.region.Engine.evacuate at call
@@ -609,8 +625,8 @@ theorem evacuate_trace {e roots live vm em sm frames p}
   obtain ⟨_, envs, call⟩ := bind_eq_ok call
   obtain ⟨_, substs, call⟩ := bind_eq_ok call
   iterate 6 obtain ⟨_, _, call⟩ := bind_eq_ok call
-  obtain ⟨⟨_, _, _, _, _⟩, visit, call⟩ := bind_eq_ok call
-  obtain ⟨_, _, xs, tr, index, _, _, pending⟩ := passes_trace _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ visit
+  obtain ⟨⟨_, _, _, _, _, _⟩, visit, call⟩ := bind_eq_ok call
+  obtain ⟨_, _, xs, tr, index, _, _, pending⟩ := passes_trace _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ visit
     ⟨[], .done, default_index vals, default_index envs, default_index substs, by intro _ mem; cases mem⟩
   obtain ⟨_, iter, call⟩ := bind_eq_ok call
   obtain ⟨_, stamps, call⟩ := bind_eq_ok call

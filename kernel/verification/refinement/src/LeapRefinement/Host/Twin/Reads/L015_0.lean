@@ -3,12 +3,16 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L015_0
 public import LeapRefinement.Host.ReadsWithin
-public import LeapRefinement.Host.Twin.Reads.L001_2
-public import LeapRefinement.Host.Twin.Reads.L002_6
-public import LeapRefinement.Host.Twin.Reads.L004_2
+public import LeapRefinement.Host.Twin.Reads.L002_2
+public import LeapRefinement.Host.Twin.Reads.L003_2
+public import LeapRefinement.Host.Twin.Reads.L003_3
+public import LeapRefinement.Host.Twin.Reads.L003_6
+public import LeapRefinement.Host.Twin.Reads.L004_4
+public import LeapRefinement.Host.Twin.Reads.L005_4
+public import LeapRefinement.Host.Twin.Reads.L005_5
 public import LeapRefinement.Host.Twin.Reads.L006_1
-public import LeapRefinement.Host.Twin.Reads.L007_1
-public import LeapRefinement.Host.Twin.Reads.L008_0
+public import LeapRefinement.Host.Twin.Reads.L007_2
+public import LeapRefinement.Host.Twin.Reads.L008_1
 public import LeapRefinement.Host.Twin.Reads.L011_0
 public import LeapRefinement.Host.Twin.Reads.L012_0
 public import LeapRefinement.Host.Twin.Reads.L014_0
@@ -28,6 +32,6 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.native.Verif
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.native.Verifier.family
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.native.Verifier.lam
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.native.Verifier.pi
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.nbe.Engine.check_telescope_inner_loop0
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.nbe.Engine.check_value_binders_loop0_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.nbe.Engine.string_type
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.parse.Input.string_literal_support
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L015_0

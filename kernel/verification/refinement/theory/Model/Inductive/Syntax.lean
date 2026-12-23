@@ -19,7 +19,7 @@ open Metalean Metalean.Checker.Value
 open Leap.EndStatement (RawUniv)
 open Leap.SessionTheory (SessionHead DExpr ContainerAt AuxKeyAt AuxEntryAt
   ReplaceBodyAt ReplaceCtorsAt ReplaceQueueAt sessionLitSupport
-  natLiteralNames stringLiteralNames)
+  natLiteralNames stringLiteralNames byteArrayLiteralNames)
 
 /-! ### Block declaration and safety switch -/
 
@@ -100,6 +100,7 @@ inductive OpenTermH (Hd : Type) where
   | proj (owner : Hd) (idx : Nat) (subject : OpenTermH Hd)
   | natLit (k : Nat)
   | strLit (s : String)
+  | byteArrayLit (s : List UInt8)
   deriving DecidableEq, Repr
 
 abbrev OpenBinderH (Hd : Type) := Nat × OpenTermH Hd
@@ -118,6 +119,7 @@ def OpenTermH.mapHead {Hd₁ Hd₂ : Type} (f : Hd₁ → Hd₂) : OpenTermH Hd�
   | .proj o i s => .proj (f o) i (s.mapHead f)
   | .natLit k => .natLit k
   | .strLit s => .strLit s
+  | .byteArrayLit s => .byteArrayLit s
 
 def Term.toOpen : Term → OpenTerm
   | .bound i => .bound i
@@ -131,6 +133,7 @@ def Term.toOpen : Term → OpenTerm
   | .proj o i s => .proj (.name o) i s.toOpen
   | .natLit k => .natLit k
   | .strLit s => .strLit s
+  | .byteArrayLit s => .byteArrayLit s
 
 def OpenTerm.toClosedDExpr : OpenTerm → Option (DExpr SessionHead)
   | .bound i => some (.bound i)
@@ -144,6 +147,7 @@ def OpenTerm.toClosedDExpr : OpenTerm → Option (DExpr SessionHead)
   | .proj o i s => return .proj o i (← toClosedDExpr s)
   | .natLit k => some (.natLit k)
   | .strLit s => some (.strLit s)
+  | .byteArrayLit s => some (.byteArrayLit s)
 
 def OpenTerm.ofDExpr : DExpr SessionHead → OpenTerm
   | .bound i => .bound i
@@ -156,6 +160,7 @@ def OpenTerm.ofDExpr : DExpr SessionHead → OpenTerm
   | .proj o i s => .proj o i (ofDExpr s)
   | .natLit k => .natLit k
   | .strLit s => .strLit s
+  | .byteArrayLit s => .byteArrayLit s
 
 section OpenTermOps
 variable {Hd : Type}
@@ -184,6 +189,7 @@ def OpenTermH.mapVars (onBound : Nat → Nat → OpenTermH Hd)
   | d, .proj o i s => .proj o i (mapVars onBound onFree d s)
   | _, .natLit k => .natLit k
   | _, .strLit s => .strLit s
+  | _, .byteArrayLit s => .byteArrayLit s
 
 def OpenTermH.shift (v : OpenTermH Hd) (n : Nat) : OpenTermH Hd :=
   v.mapVars (fun d i => .bound (if i < d then i else i + n)) (fun _ x => .free x) 0
@@ -226,6 +232,7 @@ def OpenTermH.substLevels (ps : List Name) (us : List ULevel) : OpenTermH Hd →
   | .proj o i s => .proj o i (substLevels ps us s)
   | .natLit k => .natLit k
   | .strLit s => .strLit s
+  | .byteArrayLit s => .byteArrayLit s
 
 def OpenTermH.freeIn (x : Nat) : OpenTermH Hd → Bool
   | .free y => y == x
@@ -239,7 +246,7 @@ def OpenTermH.freeIn (x : Nat) : OpenTermH Hd → Bool
 binders satisfies `i < d`. Locally closed terms (`open_pis` outputs) satisfy `ClosedAt 0`. -/
 def OpenTermH.ClosedAt : Nat → OpenTermH Hd → Prop
   | d, .bound i => i < d
-  | _, .free _ | _, .sort _ | _, .const _ _ | _, .natLit _ | _, .strLit _ => True
+  | _, .free _ | _, .sort _ | _, .const _ _ | _, .natLit _ | _, .strLit _ | _, .byteArrayLit _ => True
   | d, .app f a => f.ClosedAt d ∧ a.ClosedAt d
   | d, .lam t b | d, .pi t b => t.ClosedAt d ∧ b.ClosedAt (d + 1)
   | d, .letE t v b => t.ClosedAt d ∧ v.ClosedAt d ∧ b.ClosedAt (d + 1)
@@ -260,6 +267,7 @@ inductive OpenTermH.LvlMapEq : OpenTermH Hd → OpenTermH Hd → Prop where
   | proj {o i s s'} : LvlMapEq s s' → LvlMapEq (.proj o i s) (.proj o i s')
   | natLit {k} : LvlMapEq (.natLit k) (.natLit k)
   | strLit {s} : LvlMapEq (.strLit s) (.strLit s)
+  | byteArrayLit {s} : LvlMapEq (.byteArrayLit s) (.byteArrayLit s)
 
 end OpenTermOps
 
@@ -268,6 +276,7 @@ def OpenTerm.mentions (active : List SessionHead) : OpenTerm → Bool
   | .proj o _ s => active.contains o || OpenTerm.mentions active s
   | .natLit _ => natLiteralNames.any fun n => active.contains (.name n)
   | .strLit _ => stringLiteralNames.any fun n => active.contains (.name n)
+  | .byteArrayLit _ => byteArrayLiteralNames.any fun n => active.contains (.name n)
   | .app f a => OpenTerm.mentions active f || OpenTerm.mentions active a
   | .lam t b | .pi t b => OpenTerm.mentions active t || OpenTerm.mentions active b
   | .letE t v b => OpenTerm.mentions active t || OpenTerm.mentions active v || OpenTerm.mentions active b
@@ -333,6 +342,7 @@ def GenTerm.toTerm? : GenTerm → Option Term
   | .proj _ _ _ => none
   | .natLit k => some (.natLit k)
   | .strLit s => some (.strLit s)
+  | .byteArrayLit s => some (.byteArrayLit s)
 
 structure GenIHT (k nf : Nat) where
   field : Fin nf
@@ -402,7 +412,7 @@ structure BlockSyn (b : BlockDecl) : Type where
   elim : ULevel
   kFlag : Bool
   recursive : Bool
-  reflexive : Bool
+  isImpredicative : Bool
   resultLevel : ULevel
   indexLevels : List ULevel
   unaryGadgets : List Name
@@ -570,7 +580,7 @@ def BlockSyn.rename {b : BlockDecl} (ν : Renaming) (syn : BlockSyn b) : BlockSy
     elim := syn.elim
     kFlag := syn.kFlag
     recursive := syn.recursive
-    reflexive := syn.reflexive
+    isImpredicative := syn.isImpredicative
     resultLevel := syn.resultLevel
     indexLevels := syn.indexLevels
     unaryGadgets := syn.unaryGadgets.map ν.f

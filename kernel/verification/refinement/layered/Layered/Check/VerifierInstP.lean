@@ -835,7 +835,7 @@ structure InstPrivGrow (t t' : term.Terms) : Prop where
   sameLevels : t'.instance_levels = t.instance_levels
 
 theorem InstPrivGrow.refl (t : term.Terms) : InstPrivGrow t t :=
-  ⟨.refl _, .refl _, ⟨⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, rfl⟩,
+  ⟨.refl _, .refl _, ⟨⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, rfl⟩,
     ⟨rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem InstPrivGrow.trans {a b c : term.Terms} (g1 : InstPrivGrow a b) (g2 : InstPrivGrow b c) :
@@ -846,6 +846,7 @@ theorem InstPrivGrow.trans {a b c : term.Terms} (g1 : InstPrivGrow a b) (g2 : In
     ⟨fk g1.forkN.packed g2.forkN.packed, fk g1.forkN.extra g2.forkN.extra,
      fk g1.forkN.level_args g2.forkN.level_args, fk g1.forkN.wide_masks g2.forkN.wide_masks,
      fk g1.forkN.nats g2.forkN.nats, fk g1.forkN.strs g2.forkN.strs,
+     fk g1.forkN.byte_arrays g2.forkN.byte_arrays,
      g2.forkN.freeBounds.trans g1.forkN.freeBounds⟩,
     fk g1.forkL g2.forkL,
     g2.baseLen.trans g1.baseLen, g2.mapFlat.trans g1.mapFlat, g2.mapLeases.trans g1.mapLeases,
@@ -860,7 +861,7 @@ private theorem instPrivGrow_of_u {t t' : term.Terms} (heq : t' = { t with u := 
   have hp : t'.instance_params = t.instance_params := by rw [heq]
   have hl : t'.instance_levels = t.instance_levels := by rw [heq]
   exact ⟨by rw [hsc]; exact .refl _, post.ext,
-    by rw [hsc]; exact ⟨⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, rfl⟩,
+    by rw [hsc]; exact ⟨⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, rfl⟩,
     post.fork, by rw [hsc], post.mapFlat, post.mapLeases, post.leases, post.baseFlat, hi, hp, hl⟩
 
 private theorem inst_get' {cache : InstMap} {e : U32} {o : Option U32}
@@ -952,7 +953,7 @@ private theorem term_instantiate_levels_go_const_nonempty {ps us : Slice U32} {v
     unfold scope_backend.Storage.const_universe_args at hread
     simp only [lift, bind_ok] at hread
     obtain ⟨p', hp', hread⟩ := bind_eq_ok hread
-    have hc' := arenaCell_of_index (α := scope_backend.PackedNode) hp'
+    have hc' := hok.terms.store.packed.arenaCell_of_packed_uncached hp'
     rw [cast_usize_val, hpc] at hc'
     cases hc'
     exact const_universe_args_spec hok.terms.store.level_args hok.terms.store.levelArgsBound
@@ -989,12 +990,12 @@ private theorem term_instantiate_levels_go_commit_same {ps us : Slice U32} {vals
     InstGoPost ps us vals t t1 e e cache2 := by
   have hb := Leap.Host.Transfer.scope_backend.Storage.same_node_src
     hok1.terms.store.packed.base hok1.terms.store.extra.base hok1.terms.store.level_args.base
-    hok1.terms.store.nats.base hok1.terms.store.strs.base legal compare
+    hok1.terms.store.nats.base hok1.terms.store.strs.base hok1.terms.store.byte_arrays.base legal compare
   have hfound : Found t1.scope n2 e := by
     unfold scope_backend.Storage.same_node at hb
     simp only [lift, bind_ok] at hb
     obtain ⟨p, hp, hb⟩ := bind_eq_ok hb
-    have hc' := arenaCell_of_index (α := scope_backend.PackedNode) hp
+    have hc' := hok1.terms.store.packed.arenaCell_of_packed_uncached hp
     rw [cast_usize_val] at hc'
     obtain ⟨oldN, hpt, hsame⟩ := same_packed_true hok1.terms.store (equal ▸ hb)
     exact ⟨oldN, by rw [termCell_eq, hc', Option.bind_some]; exact hpt, hsame⟩
@@ -1024,7 +1025,8 @@ private theorem term_instantiate_levels_go_commit_new {ps us : Slice U32} {vals 
     have hsf : StorageForkKeep t1.scope t2.scope :=
       ⟨⟨hgS.packed.base, hgS.packed.privacy⟩, ⟨hgS.extra.base, hgS.extra.privacy⟩,
        ⟨hgS.level_args.base, hgS.level_args.privacy⟩, ⟨hgS.wide_masks.base, hgS.wide_masks.privacy⟩,
-       ⟨hgS.nats.base, hgS.nats.privacy⟩, ⟨hgS.strs.base, hgS.strs.privacy⟩, hgS.freeBounds⟩
+       ⟨hgS.nats.base, hgS.nats.privacy⟩, ⟨hgS.strs.base, hgS.strs.privacy⟩,
+       ⟨hgS.byte_arrays.base, hgS.byte_arrays.privacy⟩, hgS.freeBounds⟩
     exact ⟨hx2, by rw [hu2]; exact .refl _, hsf, by rw [hu2]; exact ⟨rfl, rfl⟩,
       hbl, by rw [hu2], by rw [hu2], by rw [hu2], by rw [hu2],
       by rw [hshape], by rw [hshape], by rw [hshape]⟩
@@ -1158,7 +1160,7 @@ private theorem term_instantiate_levels_go_decode {t : term.Terms} {e : U32} {nv
     unfold scope_backend.Storage.view_node at hnv
     simp only [lift, bind_ok] at hnv
     obtain ⟨p, hp, -⟩ := bind_eq_ok hnv
-    have hc' := arenaCell_of_index (α := scope_backend.PackedNode) hp
+    have hc' := hok.terms.store.packed.arenaCell_of_packed_uncached hp
     rw [cast_usize_val] at hc'
     exact hok.terms.store.packed.some_lt hc'
   obtain ⟨raw0, hraw0⟩ := hok.terms.decodes e hlt
@@ -1274,7 +1276,7 @@ start_proof term_instantiate_levels_go_frameP_parts {ps us : Slice U32} {vals : 
   obtain ⟨raw0, n, hnv, hraw0, hcell⟩ := term_instantiate_levels_go_decode hok legal read
   obtain ⟨_, pre⟩ := body_prefix _ _ read
   replace legal := allReplies_suffix (pre ▸ legal)
-  have hv := view_node_cell hnv hcell
+  have hv := view_node_cell hok.terms.store.packed hok.terms.store.extra hnv hcell
   have hin := hok.terms.levelsIn e.val n hcell
   obtain ⟨sel, midSel, step, run⟩ := MBody.evalWith_bind_ok run
   obtain ⟨_, preSel⟩ := member_prefix consumed _ _ step
@@ -1311,6 +1313,11 @@ resume_proof term_instantiate_levels_go_frameP_parts := by
       obtain ⟨k, rfl⟩ := hv
       have hr0 := raw_inv hcell hraw0; simp only [RawOfNode] at hr0; subst hr0
       exact ⟨rfl, .strLit⟩
+    | ByteArray =>
+      cases Result.ok_injective (MBody.evalWith_lift_ok step).1
+      obtain ⟨k, rfl⟩ := hv
+      have hr0 := raw_inv hcell hraw0; simp only [RawOfNode] at hr0; subst hr0
+      exact ⟨rfl, .byteArrayLit⟩
     | «Sort» l =>
       have hn : n = .Sort l := hv; subst hn
       obtain ⟨⟨l', t2⟩, _, hsub, step⟩ := bind_body_ok step

@@ -181,7 +181,8 @@ pub(super) struct FlatU32Kv {
 pub(super) struct FlatNode {
     pub(super) tag: u8,
     pub(super) flags: u8,
-    pub(super) _pad: u16,
+    /// One certifies that no cached node takes its parser info from this node.
+    pub(super) info_root: u16,
     pub(super) a: u32,
     pub(super) b: u32,
     pub(super) c: u32,
@@ -234,7 +235,7 @@ pub(super) struct FlatModSlot {
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub(super) struct FlatScoped {
+pub struct FlatScoped {
     pub(super) scoped_ns: u32,
     pub(super) tag: u8,
     pub(super) flags: u8,
@@ -301,7 +302,7 @@ pub(super) struct FlatMeta {
 /// Borrowed slice of strings from either a dynamic `P` node or a flat `FlatParsers` archive.
 #[derive(Clone, Copy)]
 pub enum StrSlice<'a> {
-    Owned(&'a [Rc<str>]),
+    Owned(&'a [std::sync::Arc<str>]),
     Flat(&'a FlatParsers, &'a [FlatStr]),
 }
 
@@ -314,10 +315,10 @@ impl<'a> StrSlice<'a> {
         }
     }
 
-    pub fn to_rc_vec(&self) -> Vec<Rc<str>> {
+    pub fn to_rc_vec(&self) -> Vec<std::sync::Arc<str>> {
         match self {
             Self::Owned(s) => s.to_vec(),
-            Self::Flat(f, s) => s.iter().map(|r| Rc::from(f.str_at(r.off, r.len))).collect(),
+            Self::Flat(f, s) => s.iter().map(|r| std::sync::Arc::from(f.str_at(r.off, r.len))).collect(),
         }
     }
 
@@ -1057,8 +1058,8 @@ impl FlatParsers {
             }
             if s.pid == id {
                 return Some(Written {
-                    sym: Rc::from(self.str_at(s.sym_off, s.sym_len)),
-                    ascii: (s.flags & 1 != 0).then(|| Rc::from(self.str_at(s.ascii_off, s.ascii_len))),
+                    sym: std::sync::Arc::from(self.str_at(s.sym_off, s.sym_len)),
+                    ascii: (s.flags & 1 != 0).then(|| std::sync::Arc::from(self.str_at(s.ascii_off, s.ascii_len))),
                     preserve: s.flags & 2 != 0,
                 });
             }
@@ -1156,6 +1157,61 @@ impl FlatParsers {
             slot = (slot + 1) & mask;
         }
         false
+    }
+
+    /// Apply a flat-backed module's global entries directly into `scope`, deferring scoped entries
+    /// until their namespace is activated in single-module builds.
+    pub(super) fn apply_flat_module_once(
+        &self,
+        entries: &[FlatScoped],
+        scope: &mut Scope,
+        deferred: &mut FxHashMap<Name, Vec<super::engine::DeferredScoped>>,
+    ) {
+        let ranges = self.str_ranges();
+        for &e in entries {
+            if e.scoped_ns == u32::MAX {
+                match e.tag {
+                    SCOPED_TOKEN => scope.tokens.insert(self.str_at(e.a, e.b)),
+                    SCOPED_KIND => {
+                        let k = Name(e.a);
+                        if !scope.kinds.contains(&k) {
+                            scope.kinds.insert(k);
+                        }
+                    }
+                    SCOPED_CATEGORY => {
+                        let cat = Name(e.a);
+                        let decl = Name(e.b);
+                        let antiquot = e.c;
+                        let behavior = behavior_from_u8(e.flags).expect("valid behavior");
+                        scope.cats.entry(cat).or_insert_with(|| {
+                            Category { decl, behavior, tables: Tables::default(), antiquot, decls: Default::default() }.into()
+                        });
+                    }
+                    SCOPED_PARSER => {
+                        let cat = Name(e.a);
+                        if let Some(ct) = scope.cats.get_mut(&cat) {
+                            let decl = Name(e.b);
+                            let p = e.c;
+                            let prio = e.d;
+                            let leading = e.flags & 1 != 0;
+                            let first_tag = e.flags >> 1;
+                            match first_tag {
+                                FIRST_TOKENS | FIRST_OPT => {
+                                    let tks = &ranges[e.e as usize..e.e as usize + e.f as usize];
+                                    ct.add_flat_tokens(decl, leading, p, prio, tks.iter().map(|r| self.str_at(r.off, r.len)));
+                                }
+                                _ => {
+                                    ct.add_unindexed(decl, leading, p, prio);
+                                }
+                            }
+                        }
+                    }
+                    _ => unreachable!("validated FlatScoped tag"),
+                }
+            } else {
+                deferred.entry(Name(e.scoped_ns)).or_default().push(super::engine::DeferredScoped::Flat(e));
+            }
+        }
     }
 
     /// Apply a flat-backed module's entries directly into `scope`, avoiding `Rc<Vec<_>>` and `First::Tokens`
@@ -1307,7 +1363,7 @@ impl FlatParsers {
             let mut leading_table = im::HashMap::default();
             for row in &rows[fc.lead_tbl_start as usize..fc.lead_tbl_start as usize + fc.lead_tbl_len as usize] {
                 let tk = TokenStr::new(self.str_at(row.tok_off, row.tok_len));
-                let slice: Rc<[(Pid, u32)]> = cands[row.cand_start as usize..row.cand_start as usize + row.cand_len as usize]
+                let slice: Arc<[(Pid, u32)]> = cands[row.cand_start as usize..row.cand_start as usize + row.cand_len as usize]
                     .iter()
                     .map(|kv| (kv.key, kv.val))
                     .collect();
@@ -1320,7 +1376,7 @@ impl FlatParsers {
             let mut trailing_table = im::HashMap::default();
             for row in &rows[fc.trail_tbl_start as usize..fc.trail_tbl_start as usize + fc.trail_tbl_len as usize] {
                 let tk = TokenStr::new(self.str_at(row.tok_off, row.tok_len));
-                let slice: Rc<[(Pid, u32)]> = cands[row.cand_start as usize..row.cand_start as usize + row.cand_len as usize]
+                let slice: Arc<[(Pid, u32)]> = cands[row.cand_start as usize..row.cand_start as usize + row.cand_len as usize]
                     .iter()
                     .map(|kv| (kv.key, kv.val))
                     .collect();
@@ -1403,7 +1459,7 @@ impl FlatParsers {
             meta.k,
             meta.c,
             builtin,
-            Rc::new(meta.alias_info),
+            Arc::new(meta.alias_info),
             antiquot_expr,
             header,
             header_tokens,
@@ -1629,7 +1685,7 @@ fn encode_node(
     name_pool: &mut Vec<u32>,
     pinfo_pool: &mut PInfoPool,
 ) -> FlatNode {
-    let mk = |tag: u8, flags: u8, a: u32, b: u32, c: u32, d: u32, e: u32| FlatNode { tag, flags, _pad: 0, a, b, c, d, e };
+    let mk = |tag: u8, flags: u8, a: u32, b: u32, c: u32, d: u32, e: u32| FlatNode { tag, flags, info_root: 0, a, b, c, d, e };
     match v {
         PView::Hole(n) => mk(N_HOLE, 0, n.0, 0, 0, 0, 0),
         PView::Alias(q) => mk(N_ALIAS, 0, q, 0, 0, 0, 0),
@@ -1781,6 +1837,7 @@ pub(super) fn write_parsers_with(
     after_rename: impl FnOnce(),
 ) -> (FlatParsers, FxHashMap<Pid, u32>) {
     ps.g.retain_decl_infos();
+    ps.g.shrink_to_fit();
 
     let mut strs = StrPool::new();
     let mut str_ranges: Vec<FlatStr> = Vec::new();
@@ -1790,13 +1847,21 @@ pub(super) fn write_parsers_with(
     // 1. Graph nodes (preserving live P::Lean handles for caller).
     let total_nodes = ps.g.total_zygote_nodes();
     let mut flat_nodes = Vec::with_capacity(total_nodes);
+    let mut roots = vec![true; total_nodes];
     let mut live_lean_handles = FxHashMap::default();
     for id in 0..total_nodes as Pid {
         let view = ps.g.node_view(id);
         if let PView::Lean(h, _, _) = view {
             live_lean_handles.insert(id, h);
         }
+        for child in Graph::info_children(view).into_iter().flatten() {
+            roots[child as usize] = false;
+        }
         flat_nodes.push(encode_node(view, &mut strs, &mut str_ranges, &mut name_pool, &mut pinfo_pool));
+    }
+
+    for (node, root) in flat_nodes.iter_mut().zip(roots) {
+        node.info_root = u16::from(root);
     }
 
     // 2. Graph infos (retained declaration infos).

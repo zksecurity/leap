@@ -40,6 +40,7 @@ inductive STerm where
   | proj (owner : DRef) (idx : Nat) (subject : STerm)
   | natLit (k : Nat)
   | strLit (s : String)
+  | byteArrayLit (s : List UInt8)
   deriving DecidableEq, Repr
 
 /-- Section-level recursor rule (`artifact/decls.rs`). -/
@@ -54,8 +55,9 @@ inductive SKind where
   | axiom
   | definition (value : STerm) (hints : Hints)
   | opaque
-  | former (params indices : Nat) (ctors : List DRef) (recursive reflexive : Bool) (nested : Nat)
+  | former (params indices : Nat) (ctors : List DRef) (recursive : Bool) (nested : Nat)
       (all : List DRef) (result index : ULevel)
+      (isImpredicative isK hasProjections hasEta hasLargeElim : Bool)
   | ctor (induct : DRef) (params fields : Nat)
   | recursor (params indices motives minors : Nat) (rules : List SRule) (k : Bool) (induct : DRef)
   | quotient (q : QuotKind)
@@ -67,7 +69,7 @@ inductive SIdentity where
   | opaqueBody (body : STerm)
   | theoremFingerprint (fingerprint : Nat)
   | former (params indices : Nat) (ctors all : List DRef) (nested : Nat)
-      (recursive reflexive unsafeFlag : Bool)
+      (recursive unsafeFlag isImpredicative isK hasProjections hasEta hasLargeElim : Bool)
   | ctor (parent : DRef) (params fields : Nat) (unsafeFlag : Bool)
   deriving DecidableEq, Repr
 
@@ -204,6 +206,7 @@ def decodeTermTable (levels : Array ULevel) (recs : List ModuleWire.TermRec) :
         some (acc.push (.proj (decodeDRef owner) field subj'))
     | .natLit limbs => some (acc.push (.natLit (bigUintVal limbs)))
     | .strLit text => some (acc.push (.strLit text))
+    | .byteArrayLit text => some (acc.push (.byteArrayLit text))
 
 def decodeKind (levels : Array ULevel) (terms : Array STerm) :
     ModuleWire.KindRec → Option SKind
@@ -212,10 +215,11 @@ def decodeKind (levels : Array ULevel) (terms : Array STerm) :
       let v ← lookupSelf terms val
       some (.definition v (decodeHint hint))
   | .opaque => some .opaque
-  | .inductive np ni ctors rec refl nst all res idx => do
+  | .inductive np ni ctors rec nst all res idx imp isK hasProj hasEta large => do
       let res' ← lookupSelf levels res
       let idx' ← lookupSelf levels idx
-      some (.former np ni (ctors.map decodeDRef) rec refl nst (all.map decodeDRef) res' idx')
+      some (.former np ni (ctors.map decodeDRef) rec nst (all.map decodeDRef) res' idx'
+        imp isK hasProj hasEta large)
   | .ctor owner np nf => some (.ctor (decodeDRef owner) np nf)
   | .recursor np ni nm nmin k owner rules => do
       let rules' ← rules.mapM fun rl => do
@@ -230,8 +234,9 @@ def decodeIdentity (terms : Array STerm) : ModuleWire.IdentityRec → Option SId
       let b ← lookupSelf terms body
       some (.opaqueBody b)
   | .theoremFingerprint fp => some (.theoremFingerprint fp)
-  | .former np ni ctors all nst rec refl u =>
-      some (.former np ni (ctors.map decodeDRef) (all.map decodeDRef) nst rec refl u)
+  | .former np ni ctors all nst rec u imp isK hasProj hasEta large =>
+      some (.former np ni (ctors.map decodeDRef) (all.map decodeDRef) nst rec u
+        imp isK hasProj hasEta large)
   | .ctor parent np nf u =>
       some (.ctor (decodeDRef parent) np nf u)
 
@@ -302,6 +307,7 @@ def STerm.inst (own : Nat → Name) (deps : Nat → Nat → Name) : STerm → Te
   | .proj owner idx s => .proj (owner.inst own deps) idx (s.inst own deps)
   | .natLit k => .natLit k
   | .strLit s => .strLit s
+  | .byteArrayLit s => .byteArrayLit s
 
 def SRule.inst (own : Nat → Name) (deps : Nat → Nat → Name) (rl : SRule) : Rule :=
   ⟨rl.ctor.inst own deps, rl.nfields, rl.rhs.inst own deps⟩
@@ -313,8 +319,9 @@ def SKind.inst (own : Nat → Name) (deps : Nat → Nat → Name) : SKind → Ki
   | .axiom => .axiom
   | .definition v h => .definition (v.inst own deps) h
   | .opaque => .opaque
-  | .former np ni ctors rec refl nst all res idx =>
-      .former np ni (ctors.map (·.inst own deps)) rec refl nst (all.map (·.inst own deps)) res idx
+  | .former np ni ctors rec nst all res idx imp isK hasProj hasEta large =>
+      .former np ni (ctors.map (·.inst own deps)) rec nst (all.map (·.inst own deps)) res idx
+        imp isK hasProj hasEta large
   | .ctor ind np nf => .ctor (ind.inst own deps) np nf
   | .recursor np ni nm nmin rules k ind =>
       .recursor np ni nm nmin (rules.map (·.inst own deps)) k (ind.inst own deps)
@@ -335,12 +342,12 @@ def STerm.refs : STerm → List DRef
   | .app f a => f.refs ++ a.refs
   | .lam d b | .pi d b => d.refs ++ b.refs
   | .letE t v b => t.refs ++ v.refs ++ b.refs
-  | .bound _ | .sort _ | .natLit _ | .strLit _ => []
+  | .bound _ | .sort _ | .natLit _ | .strLit _ | .byteArrayLit _ => []
 
 def SKind.refs : SKind → List DRef
   | .axiom | .opaque | .quotient _ => []
   | .definition v _ => v.refs
-  | .former _ _ ctors _ _ _ all _ _ => ctors ++ all
+  | .former _ _ ctors _ _ all _ _ _ _ _ _ _ => ctors ++ all
   | .ctor ind _ _ => [ind]
   | .recursor _ _ _ _ rules _ ind => ind :: rules.flatMap (fun rl => rl.ctor :: rl.rhs.refs)
 
@@ -348,7 +355,7 @@ def SKind.refs : SKind → List DRef
 def SIdentity.refs : SIdentity → List DRef
   | .absent | .theoremFingerprint _ => []
   | .opaqueBody value => value.refs
-  | .former _ _ ctors all _ _ _ _ => ctors ++ all
+  | .former _ _ ctors all _ _ _ _ _ _ _ _ => ctors ++ all
   | .ctor parent _ _ _ => [parent]
 
 def SRow.refs (r : SRow) : List DRef :=
@@ -413,7 +420,7 @@ private theorem STerm.inst_congr_aux {own₁ own₂ : Nat → Name} {deps₁ dep
     (hown : ∀ i, DRef.self i ∈ L → own₁ i = own₂ i)
     (hdep : ∀ s i, DRef.dep s i ∈ L → deps₁ s i = deps₂ s i) :
     ∀ t : STerm, (∀ r ∈ t.refs, r ∈ L) → t.inst own₁ deps₁ = t.inst own₂ deps₂
-  | .bound _, _ | .sort _, _ | .natLit _, _ | .strLit _, _ => rfl
+  | .bound _, _ | .sort _, _ | .natLit _, _ | .strLit _, _ | .byteArrayLit _, _ => rfl
   | .const r us, h => by
       simp only [STerm.inst]
       rw [DRef.inst_congr_aux hown hdep (h r (by simp [STerm.refs]))]
@@ -448,7 +455,7 @@ private theorem SKind.inst_congr_aux {own₁ own₂ : Nat → Name} {deps₁ dep
   | .definition v hs, h => by
       simp only [SKind.inst]
       rw [STerm.inst_congr_aux hown hdep v (fun r hr => h r (by simpa [SKind.refs] using hr))]
-  | .former np ni ctors rec refl nst all res idx, h => by
+  | .former np ni ctors rec nst all res idx imp isK hasProj hasEta large, h => by
       simp only [SKind.inst]
       rw [List.map_congr_left (fun r hr => DRef.inst_congr_aux hown hdep
             (h r (by simp [SKind.refs, hr]))),
@@ -621,10 +628,10 @@ def SRow.IdentityAgrees (r : SRow) (own : Nat → Name) (deps : Nat → Nat → 
   | .absent => True
   | .opaqueBody value => d = .opaque sig (value.inst own deps) row.unsafeFlag
   | .theoremFingerprint _ => ∃ body, d = .theorem sig body
-  | .former np ni ctors all _ _ _ unsafeFlag =>
-      row.unsafeFlag = unsafeFlag ∧ ∃ rec refl nested res index,
-        row.kind = .former np ni (ctors.map (·.inst own deps)) rec refl nested
-          (all.map (·.inst own deps)) res index
+  | .former np ni ctors all _ _ unsafeFlag imp isK hasProj hasEta large =>
+      row.unsafeFlag = unsafeFlag ∧ ∃ rec nested res index,
+        row.kind = .former np ni (ctors.map (·.inst own deps)) rec nested
+          (all.map (·.inst own deps)) res index imp isK hasProj hasEta large
   | .ctor parent np nf unsafeFlag =>
       row.unsafeFlag = unsafeFlag ∧ row.kind = .ctor (parent.inst own deps) np nf
 
@@ -649,8 +656,8 @@ theorem SRow.IdentityAgrees.rename {r : SRow} {own : Nat → Name} {deps : Nat �
     obtain ⟨body, shape⟩ := h
     exact ⟨body.rename φ, congrArg (Decl.rename φ) shape⟩
   case former =>
-    obtain ⟨safety, rec, refl, nested, res, index, shape⟩ := h
-    exact ⟨safety, rec, refl, nested, res, index, by
+    obtain ⟨safety, rec, nested, res, index, shape⟩ := h
+    exact ⟨safety, rec, nested, res, index, by
       simp only [Row.rename, shape, Kind.rename, List.map_map, Function.comp_def,
         DRef.inst_rename]⟩
   case ctor =>
@@ -671,7 +678,7 @@ theorem SRow.IdentityAgrees.congr {r : SRow} {own₁ own₂ deps₁ deps₂} {id
       (fun slot i hi => refs (.dep slot i) hi)]
     exact h
   case theoremFingerprint => exact h
-  case former _ _ ctors all _ _ _ _ =>
+  case former _ _ ctors all _ _ _ _ _ _ _ _ =>
     rw [← List.map_congr_left (l := ctors) (fun r hr => refs r (List.mem_append_left _ hr)),
       ← List.map_congr_left (l := all) (fun r hr => refs r (List.mem_append_right _ hr))]
     exact h

@@ -43,7 +43,7 @@ theorem short_bound_at_loose {s : scope_backend.Storage} {e : U32} {sb : U16} {t
   obtain ⟨p, hp, h⟩ := bind_eq_ok h
   cases Result.ok_injective h
   have hc : arenaCell s.packed e.val = some p := by
-    have := arenaCell_of_index (α := scope_backend.PackedNode) hp
+    have := hok.store.packed.arenaCell_of_packed_uncached hp
     rwa [cast_usize_val] at this
   exact (hok.cells e p t hc he).short
 
@@ -102,7 +102,7 @@ theorem RawTerm.substBlock_nil : ∀ (t : RawTerm) (d : Nat), t.substBlock [] d 
   | .letE ty v b, d => by
     simp only [RawTerm.substBlock, substBlock_nil ty, substBlock_nil v, substBlock_nil b]
   | .proj _ _ x, d => by simp only [RawTerm.substBlock, substBlock_nil x]
-  | .free _, _ | .sort _, _ | .const _ _, _ | .natLit _, _ | .strLit _, _ => rfl
+  | .free _, _ | .sort _, _ | .const _ _, _ | .natLit _, _ | .strLit _, _ | .byteArrayLit _, _ => rfl
 
 /-- A term whose loose indices from depth `d` are at most `d` substitutes only the last argument. -/
 theorem RawTerm.substBlock_last {args : List RawTerm} (hne : args ≠ []) :
@@ -132,7 +132,7 @@ theorem RawTerm.substBlock_last {args : List RawTerm} (hne : args ≠ []) :
   | .proj _ _ x, d, h => by
     simp only [RawTerm.looseBound] at h
     simp only [RawTerm.substBlock, substBlock_last hne x d h]
-  | .free _, _, _ | .sort _, _, _ | .const _ _, _, _ | .natLit _, _, _ | .strLit _, _, _ => rfl
+  | .free _, _, _ | .sort _, _, _ | .const _ _, _, _ | .natLit _, _, _ | .strLit _, _, _ | .byteArrayLit _, _, _ => rfl
 
 theorem forall2_getLast {α β : Type} {R : α → β → Prop} :
     ∀ {l1 : List α} {l2 : List β}, List.Forall₂ R l1 l2 → ∀ (h1 : l1 ≠ []) (h2 : l2 ≠ []),
@@ -214,13 +214,13 @@ theorem set_arguments_ok {s s' : scope_backend.Storage} {values : alloc.vec.Vec 
     obtain ⟨c, hc, h⟩ := bind_eq_ok h
     cases Result.ok_injective h
     have hterms : TermStoreOK L { s with values := values, block_cache := c } :=
-      hok.terms.congr rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+      hok.terms.congr rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     have hext : TermArenasExtend s { s with values := values, block_cache := c } :=
-      ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _⟩
+      ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _, .refl _⟩
     exact ⟨⟨hterms,
       ⟨hok.freeNames.sound, hok.freeNames.complete⟩, hok.abstracts, hok.substs,
       fun _ _ _ hh => absurd hh (cache_clear_empty hc), hv,
-      hok.hints.of_arenas_extend hext le_rfl rfl rfl⟩,
+      hok.hints.of_arenas_extend hok.terms.store hterms.store hext le_rfl rfl rfl⟩,
       hext, rfl⟩
 
 /-- `Storage::many` (`scope_backend.rs`): simultaneous substitution of `values` from depth `0`. -/

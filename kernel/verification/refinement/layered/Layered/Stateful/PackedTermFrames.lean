@@ -113,6 +113,7 @@ theorem extendingBase_of_arena_growth {s s' : parse.Input} {img : alloc.sync.Arc
     wideMasksLe := old.wideMasksLe.trans (arenaLen_le_of_extends ht.wide_masks ht'.wide_masks nodes.wide_masks)
     natsLe := old.natsLe.trans (arenaLen_le_of_extends ht.nats ht'.nats nodes.nats)
     strsLe := old.strsLe.trans (arenaLen_le_of_extends ht.strs ht'.strs nodes.strs)
+    byteArraysLe := old.byteArraysLe.trans (arenaLen_le_of_extends ht.byte_arrays ht'.byte_arrays nodes.byte_arrays)
     levelsLe := old.levelsLe.trans levelsLe
     namesLe := old.namesLe.trans namesLe
     prefixKeys := ?_
@@ -125,6 +126,7 @@ theorem extendingBase_of_arena_growth {s s' : parse.Input} {img : alloc.sync.Arc
     prefixWideMasks := ?_
     prefixNats := ?_
     prefixStrs := ?_
+    prefixByteArrays := ?_
     declsFlat := by rw [decls]; exact old.declsFlat }⟩
   · intro i inImage
     obtain ⟨key, read, equal⟩ := Option.bind_eq_some_iff.mp (old.prefixKeys i inImage)
@@ -160,6 +162,9 @@ theorem extendingBase_of_arena_growth {s s' : parse.Input} {img : alloc.sync.Arc
   · intro i bound p read
     exact old.prefixStrs i bound p
       (arenaCell_of_extension_read ht.strs nodes.strs (bound.trans_le old.strsLe) read)
+  · intro i bound p read
+    exact old.prefixByteArrays i bound p
+      (arenaCell_of_extension_read ht.byte_arrays nodes.byte_arrays (bound.trans_le old.byteArraysLe) read)
 
 /-- Changing only the declaration table over the same flat base keeps the arenas and the packed storage. -/
 theorem BlockPackedFrame.of_decl_table {inp inp' : parse.Input} (wf : TermStoreWF inp.t.scope)
@@ -276,7 +281,7 @@ theorem BlockPackedFrame.of_scope_growth {s : parse.Input} {sc : scope_backend.S
     grow.2.2.1.packed
   refine ⟨backing, ⟨congrArg (·.flat) bases.packed, congrArg (·.flat) bases.extra,
     congrArg (·.flat) bases.levelArgs, congrArg (·.flat) bases.wideMasks, congrArg (·.flat) bases.nats,
-    congrArg (·.flat) bases.strs, congrArg (·.flat) bases.freeBounds, rfl, rfl⟩,
+    congrArg (·.flat) bases.strs, congrArg (·.flat) bases.byteArrays, congrArg (·.flat) bases.freeBounds, rfl, rfl⟩,
     ⟨rfl, rfl, rfl, rfl, rfl⟩, utf8, id, ?_, chains,
     fun img => extendingBase_of_arena_growth core.terms.store.terms.store terms.store.terms.store
       grow.2.2.1 (ArenaExtends.refl _) (ArenaExtends.refl _) (ArenaExtends.refl _) le_rfl le_rfl rfl⟩
@@ -389,7 +394,7 @@ theorem BlockPackedFrame.of_terms_growth {s : parse.Input} {t : term.Terms}
     grow.2.2.1.packed
   have levelsLe := arenaLen_le_of_extends entry.levels.mem terms.levels.mem grow.2.2.2.1
   have kept := backing
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, packed, _⟩ := kept
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, packed, _⟩ := kept
   have hints := terms.store.hints
   refine ⟨backing, bases, (BlockPackedFrame.refl _).envBases, utf8, id, ?_,
     fun _ => ⟨hints.headsIn, hints.prevDown, hints.prevKeysIn, hints.prevInj, hints.headNotPrev,
@@ -421,12 +426,14 @@ theorem terms_node_storage_frame {t t' : term.Terms} {node : expr_ast.Node} {out
       arenaVals_prefix_of_extends a.level_args b.level_args growth.level_args,
       arenaVals_prefix_of_extends a.wide_masks b.wide_masks growth.wide_masks,
       arenaVals_prefix_of_extends a.nats b.nats growth.nats,
-      arenaVals_prefix_of_extends a.strs b.strs growth.strs, by rw [sameU]⟩
+      arenaVals_prefix_of_extends a.strs b.strs growth.strs,
+      arenaVals_prefix_of_extends a.byte_arrays b.byte_arrays growth.byte_arrays, by rw [sameU]⟩
   have bases := terms_node_page_bases call
   have exactBases : Layered.Session.TermsFlatBasesKept t t' :=
     ⟨congrArg (·.flat) bases.packed, congrArg (·.flat) bases.extra,
       congrArg (·.flat) bases.levelArgs, congrArg (·.flat) bases.wideMasks,
-      congrArg (·.flat) bases.nats, congrArg (·.flat) bases.strs, congrArg (·.flat) bases.freeBounds,
+      congrArg (·.flat) bases.nats, congrArg (·.flat) bases.strs,
+      congrArg (·.flat) bases.byteArrays, congrArg (·.flat) bases.freeBounds,
       congrArg (fun u : term.Universes => u.levels.base.flat) sameU,
       congrArg (fun u : term.Universes => u.map.base.flat) sameU⟩
   obtain ⟨_, made⟩ := terms_node_storage_call call
@@ -443,7 +450,7 @@ theorem terms_node_store_core {s : parse.Input} {t' : term.Terms} {node : expr_a
   obtain ⟨terms, pre, kept, bases, utf8, termNames, bounded⟩ :=
     terms_node_storage_frame core.terms call
   exact ⟨arenasExtend_terms_of_prefix core.terms terms pre,
-    core.of_terms_growth terms (termNames core.termNames names) pre kept bases.2.2.2.2.2.2.2.2,
+    core.of_terms_growth terms (termNames core.termNames names) pre kept bases.2.2.2.2.2.2.2.2.2,
     BlockPackedFrame.of_terms_growth (s := s) core.terms terms pre kept bases utf8, bounded⟩
 
 /-- Building a constant uses the packed frame of the underlying node write. -/

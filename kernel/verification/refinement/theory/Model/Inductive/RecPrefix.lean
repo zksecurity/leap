@@ -110,8 +110,8 @@ start_proof restore_ctor_term_parts (P : Pred) (b : BlockDecl) (syn : BlockSyn b
     {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
     (ctorNames : Fin syn.registry.length → List Name)
     (hctorRows : ∀ a, ∃ row ∈ P.rows, row.name = (syn.registry[a]).key.containerOcc ∧
-      ∃ np ni rec refl nst all res idx,
-        row.kind = .former np ni (ctorNames a) rec refl nst all res idx)
+      ∃ np ni rec nst all res idx imp isK hasProj hasEta large,
+        row.kind = .former np ni (ctorNames a) rec nst all res idx imp isK hasProj hasEta large)
     (sSort : (blockSig P b syn bev).SortIdx)
     (c : Fin ((blockSig P b syn bev).allNctors sSort))
     (gc : GenCtorT (memberCountT b syn.registry))
@@ -399,10 +399,10 @@ resume_proof restore_ctor_term_parts := by
     rw [Expr.apps_append]
     exact reads_apps_fin (by simp [hFlen]) hrd_hd (fun f => by simpa using hfRd f)
   -- Container `RowFieldExchange` and `ctorHeadSpec_wf_of_rfe`:
-  obtain ⟨rC, hrCmem, hrCnm, _, _, _, _, _, _, _, _, hrCkind⟩ := hctorRows a
+  obtain ⟨rC, hrCmem, hrCnm, _, _, _, _, _, _, _, _, _, _, _, _, hrCkind⟩ := hctorRows a
   obtain ⟨_, _, _, _, hrco, _, _, _, _, _, hrf, _, _, _⟩ := P.denotes.reads rC hrCmem
-  obtain ⟨ιC, ηC, sC, decC, hrcEq, hdecC, _, _, _, _, _, hrfeC, _, _⟩ :=
-    hrf _ _ _ _ _ _ _ _ _ hrCkind
+  obtain ⟨ιC, ηC, sC, decC, hrcEq, hdecC, _, _, _, _, _, _, _, _, _, _, hrfeC, _, _⟩ :=
+    hrf _ _ _ _ _ _ _ _ _ _ _ _ _ hrCkind
   have hcoE := (bev.reads.2.2.2.2.2.1 a).1
   rw [← hrCnm, hrco, hrcEq] at hcoE
   cases hcoE
@@ -547,8 +547,8 @@ theorem restore_ctor_term (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : B
     {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
     (ctorNames : Fin syn.registry.length → List Name)
     (hctorRows : ∀ a, ∃ row ∈ P.rows, row.name = (syn.registry[a]).key.containerOcc ∧
-      ∃ np ni rec refl nst all res idx,
-        row.kind = .former np ni (ctorNames a) rec refl nst all res idx)
+      ∃ np ni rec nst all res idx imp isK hasProj hasEta large,
+        row.kind = .former np ni (ctorNames a) rec nst all res idx imp isK hasProj hasEta large)
     (sSort : (blockSig P b syn bev).SortIdx)
     (c : Fin ((blockSig P b syn bev).allNctors sSort))
     (gc : GenCtorT (memberCountT b syn.registry))
@@ -1525,8 +1525,8 @@ start_proof restore_minor_term_parts (P : Pred) (b : BlockDecl) (syn : BlockSyn 
     {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
     (ctorNames : Fin syn.registry.length → List Name)
     (hctorRows : ∀ a, ∃ row ∈ P.rows, row.name = (syn.registry[a]).key.containerOcc ∧
-      ∃ np ni rec refl nst all res idx,
-        row.kind = .former np ni (ctorNames a) rec refl nst all res idx)
+      ∃ np ni rec nst all res idx imp isK hasProj hasEta large,
+        row.kind = .former np ni (ctorNames a) rec nst all res idx imp isK hasProj hasEta large)
     (sSort : (blockSig P b syn bev).SortIdx)
     (c : Fin ((blockSig P b syn bev).allNctors sSort))
     (gc : GenCtorT (memberCountT b syn.registry))
@@ -2010,8 +2010,8 @@ theorem restore_minor_term (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : 
     {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
     (ctorNames : Fin syn.registry.length → List Name)
     (hctorRows : ∀ a, ∃ row ∈ P.rows, row.name = (syn.registry[a]).key.containerOcc ∧
-      ∃ np ni rec refl nst all res idx,
-        row.kind = .former np ni (ctorNames a) rec refl nst all res idx)
+      ∃ np ni rec nst all res idx imp isK hasProj hasEta large,
+        row.kind = .former np ni (ctorNames a) rec nst all res idx imp isK hasProj hasEta large)
     (sSort : (blockSig P b syn bev).SortIdx)
     (c : Fin ((blockSig P b syn bev).allNctors sSort))
     (gc : GenCtorT (memberCountT b syn.registry))
@@ -2524,8 +2524,8 @@ start_proof restore_prefix_tele_parts (P : Pred) (b : BlockDecl) (syn : BlockSyn
     {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
     (ctorNames : Fin syn.registry.length → List Name)
     (hctorRows : ∀ a, ∃ row ∈ P.rows, row.name = (syn.registry[a]).key.containerOcc ∧
-      ∃ np ni rec refl nst all res idx,
-        row.kind = .former np ni (ctorNames a) rec refl nst all res idx)
+      ∃ np ni rec nst all res idx imp isK hasProj hasEta large,
+        row.kind = .former np ni (ctorNames a) rec nst all res idx imp isK hasProj hasEta large)
     (M_rest m_rest : List (OpenBinderH GenHead))
     (hM_rest :
       let blockLs := syn.universes.map ULevel.param
@@ -2927,8 +2927,8 @@ theorem restore_prefix_tele (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev :
     {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
     (ctorNames : Fin syn.registry.length → List Name)
     (hctorRows : ∀ a, ∃ row ∈ P.rows, row.name = (syn.registry[a]).key.containerOcc ∧
-      ∃ np ni rec refl nst all res idx,
-        row.kind = .former np ni (ctorNames a) rec refl nst all res idx)
+      ∃ np ni rec nst all res idx imp isK hasProj hasEta large,
+        row.kind = .former np ni (ctorNames a) rec nst all res idx imp isK hasProj hasEta large)
     (M_rest m_rest : List (OpenBinderH GenHead))
     (hM_rest :
       let blockLs := syn.universes.map ULevel.param

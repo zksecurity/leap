@@ -115,6 +115,7 @@ def TermsBackingKept (t t' : term.Terms) : Prop :=
   t'.scope.level_args.leases = t.scope.level_args.leases ∧
   t'.scope.wide_masks.leases = t.scope.wide_masks.leases ∧
   t'.scope.nats.leases = t.scope.nats.leases ∧ t'.scope.strs.leases = t.scope.strs.leases ∧
+  t'.scope.byte_arrays.leases = t.scope.byte_arrays.leases ∧
   t'.scope.free_bounds.leases = t.scope.free_bounds.leases ∧
   t'.scope.packed.base.flat.isNone = t.scope.packed.base.flat.isNone ∧
   t'.scope.extra.base.flat.isNone = t.scope.extra.base.flat.isNone ∧
@@ -122,6 +123,7 @@ def TermsBackingKept (t t' : term.Terms) : Prop :=
   t'.scope.wide_masks.base.flat.isNone = t.scope.wide_masks.base.flat.isNone ∧
   t'.scope.nats.base.flat.isNone = t.scope.nats.base.flat.isNone ∧
   t'.scope.strs.base.flat.isNone = t.scope.strs.base.flat.isNone ∧
+  t'.scope.byte_arrays.base.flat.isNone = t.scope.byte_arrays.base.flat.isNone ∧
   t'.scope.free_bounds.base.flat.isNone = t.scope.free_bounds.base.flat.isNone ∧
   t'.scope.hints.heads.leases = t.scope.hints.heads.leases ∧
   t'.scope.hints.previous.leases = t.scope.hints.previous.leases ∧
@@ -132,7 +134,7 @@ def TermsBackingKept (t t' : term.Terms) : Prop :=
 
 theorem TermsBackingKept.hintBasesUnpacked {t t' : term.Terms} (h : TermsBackingKept t t') :
     HintBasesUnpacked t.scope.hints → HintBasesUnpacked t'.scope.hints := by
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, keep⟩ := h
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, keep⟩ := h
   exact keep
 
 theorem InputUnpacked.of_backing {s s' : parse.Input} (h : InputUnpacked s)
@@ -142,9 +144,9 @@ theorem InputUnpacked.of_backing {s s' : parse.Input} (h : InputUnpacked s)
     subst ho
     simpa using he
   obtain ⟨-, -, -, -, e5, e6, e7, e8, e9, -, -, -⟩ := he
-  obtain ⟨-, -, -, -, -, -, -, t8, t9, t10, t11, t12, t13, t14, -, -, -, -, -, t20, -, t22, -⟩ := ht
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14⟩ := h
-  exact ⟨keep t8 h1, keep t9 h2, keep t10 h3, keep t11 h4, keep t12 h5, keep t13 h6, keep t14 h7,
+  obtain ⟨-, -, -, -, -, -, -, -, t8, t9, t10, t11, t12, t13, tb, t14, -, -, -, -, -, t20, -, t22, -⟩ := ht
+  obtain ⟨h1, h2, h3, h4, h5, h6, hb, h7, h8, h9, h10, h11, h12, h13, h14⟩ := h
+  exact ⟨keep t8 h1, keep t9 h2, keep t10 h3, keep t11 h4, keep t12 h5, keep t13 h6, keep tb hb, keep t14 h7,
     keep t20 h8, keep t22 h9, keep e5 h10, keep e6 h11, keep e7 h12, keep e8 h13, keep e9 h14⟩
 
 theorem base_append_isNone {α : Type} {b b' : storage.Base α} {tail tail' : alloc.vec.Vec α}
@@ -310,17 +312,17 @@ private theorem universes_freeze_backing {u u' : term.Universes}
   obtain ⟨hlL, hlF⟩ := arena_freeze_backing ha
   exact ⟨hlL, hlF, interner_freeze_leases hi, congrArg Option.isNone (interner_freeze_flat hi)⟩
 
-private theorem freeze_step_ok {α β γ δ ε ζ η : Type} {c : Bool}
-    {k : Result (α × β × γ × δ × ε × ζ × η × Bool)}
-    {x1 : α} {x2 : β} {x3 : γ} {x4 : δ} {x5 : ε} {x6 : ζ} {x7 : η}
-    {a1 : α} {a2 : β} {a3 : γ} {a4 : δ} {a5 : ε} {a6 : ζ} {th : η}
-    (h : (if c then k else Result.ok (x1, x2, x3, x4, x5, x6, x7, false)) =
-      Result.ok (a1, a2, a3, a4, a5, a6, th, true)) :
-    k = Result.ok (a1, a2, a3, a4, a5, a6, th, true) := by
+private theorem freeze_step_ok {α β γ δ ε θ ζ η : Type} {c : Bool}
+    {k : Result (α × β × γ × δ × ε × θ × ζ × η × Bool)}
+    {x1 : α} {x2 : β} {x3 : γ} {x4 : δ} {x5 : ε} {xb : θ} {x6 : ζ} {x7 : η}
+    {a1 : α} {a2 : β} {a3 : γ} {a4 : δ} {a5 : ε} {ab : θ} {a6 : ζ} {th : η}
+    (h : (if c then k else Result.ok (x1, x2, x3, x4, x5, xb, x6, x7, false)) =
+      Result.ok (a1, a2, a3, a4, a5, ab, a6, th, true)) :
+    k = Result.ok (a1, a2, a3, a4, a5, ab, a6, th, true) := by
   cases c with
   | false =>
     rw [ite_eq_right Bool.false_ne_true] at h
-    exact absurd (congrArg (fun p => p.2.2.2.2.2.2.2) (Result.ok_injective h)) Bool.false_ne_true
+    exact absurd (congrArg (fun p => p.2.2.2.2.2.2.2.2) (Result.ok_injective h)) Bool.false_ne_true
   | true =>
     rw [ite_eq_left rfl] at h
     exact h
@@ -333,6 +335,7 @@ private theorem storage_freeze_backing {sc sc' : scope_backend.Storage}
     sc'.wide_masks.leases = sc.wide_masks.leases ∧
     sc'.nats.leases = sc.nats.leases ∧
     sc'.strs.leases = sc.strs.leases ∧
+    sc'.byte_arrays.leases = sc.byte_arrays.leases ∧
     sc'.free_bounds.leases = sc.free_bounds.leases ∧
     sc'.packed.base.flat.isNone = sc.packed.base.flat.isNone ∧
     sc'.extra.base.flat.isNone = sc.extra.base.flat.isNone ∧
@@ -340,6 +343,7 @@ private theorem storage_freeze_backing {sc sc' : scope_backend.Storage}
     sc'.wide_masks.base.flat.isNone = sc.wide_masks.base.flat.isNone ∧
     sc'.nats.base.flat.isNone = sc.nats.base.flat.isNone ∧
     sc'.strs.base.flat.isNone = sc.strs.base.flat.isNone ∧
+    sc'.byte_arrays.base.flat.isNone = sc.byte_arrays.base.flat.isNone ∧
     sc'.free_bounds.base.flat.isNone = sc.free_bounds.base.flat.isNone ∧
     sc'.hints.heads.leases = sc.hints.heads.leases ∧
     sc'.hints.previous.leases = sc.hints.previous.leases ∧
@@ -361,7 +365,7 @@ private theorem storage_freeze_backing {sc sc' : scope_backend.Storage}
   rw [ite_eq_right Bool.false_ne_true] at hsc
   obtain ⟨s1, hs1, hsc⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hsc
   obtain ⟨⟨b3, pk⟩, hpk, hsc⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hsc
-  obtain ⟨⟨a1, a2, a3, a4, a5, a6, th, ok1⟩, hrest, hsc⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hsc
+  obtain ⟨⟨a1, a2, a3, a4, a5, ab, a6, th, ok1⟩, hrest, hsc⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hsc
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hsc)
   obtain ⟨f1, f2, fb, ft, ftb, rfl⟩ := flush_free_tail_backing hs1
   have hpkB := arena_freeze_backing hpk
@@ -376,6 +380,8 @@ private theorem storage_freeze_backing {sc sc' : scope_backend.Storage}
   have hrest := freeze_step_ok hrest
   obtain ⟨⟨c5, x5⟩, h5, hrest⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hrest
   have hrest := freeze_step_ok hrest
+  obtain ⟨⟨cb, xb⟩, hb, hrest⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hrest
+  have hrest := freeze_step_ok hrest
   obtain ⟨⟨c6, x6⟩, h6, hrest⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hrest
   have hrest := freeze_step_ok hrest
   obtain ⟨⟨c7, x7⟩, h7, hrest⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hrest
@@ -387,21 +393,23 @@ private theorem storage_freeze_backing {sc sc' : scope_backend.Storage}
   obtain ⟨hx3, htu⟩ := Prod.mk.inj htu
   obtain ⟨hx4, htu⟩ := Prod.mk.inj htu
   obtain ⟨hx5, htu⟩ := Prod.mk.inj htu
+  obtain ⟨hxb, htu⟩ := Prod.mk.inj htu
   obtain ⟨hx6, htu⟩ := Prod.mk.inj htu
   obtain ⟨hth, -⟩ := Prod.mk.inj htu
-  subst hx1 hx2 hx3 hx4 hx5 hx6 hth
+  subst hx1 hx2 hx3 hx4 hx5 hxb hx6 hth
   obtain ⟨e1, e1'⟩ := arena_freeze_backing h1
   obtain ⟨e2, e2'⟩ := arena_freeze_backing h2
   obtain ⟨e3, e3'⟩ := arena_freeze_backing h3
   obtain ⟨e4, e4'⟩ := arena_freeze_backing h4
   obtain ⟨e5, e5'⟩ := arena_freeze_backing h5
+  obtain ⟨eb, eb'⟩ := arena_freeze_backing hb
   obtain ⟨e6, e6'⟩ := arena_freeze_backing h6
   have e7 := interner_freeze_leases h7
   have e8 := interner_freeze_leases h8
   have f2' : fb.base.flat.isNone = sc.free_bounds.base.flat.isNone := by rw [f2]
   have hh := interner_freeze_flat h7
   have hp := interner_freeze_flat h8
-  exact ⟨hpkB.1, e1, e2, e3, e4, e5, e6.trans f1, hpkB.2, e1', e2', e3', e4', e5', e6'.trans f2',
+  exact ⟨hpkB.1, e1, e2, e3, e4, e5, eb, e6.trans f1, hpkB.2, e1', e2', e3', e4', e5', eb', e6'.trans f2',
     e7, e8, rfl, rfl, HintBasesUnpacked.of_isNone (congrArg Option.isNone hh) (congrArg Option.isNone hp)⟩
 
 /-- `Terms::freeze` keeps the representation a term store's leases and mappings describe. -/
@@ -415,10 +423,10 @@ theorem terms_freeze_backing {t t' : term.Terms} (h : term.Terms.freeze t = Resu
   have hbt : b = true := massert_ok hb
   subst hbt
   obtain ⟨hlL, hlF, hmL, hmF⟩ := universes_freeze_backing hu
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19⟩ :=
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20, h21⟩ :=
     storage_freeze_backing hsc
-  exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18,
-    hlL, hlF, hmL, hmF, h19⟩
+  exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20,
+    hlL, hlF, hmL, hmF, h21⟩
 
 end Layered.Stateful
 

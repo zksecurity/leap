@@ -10,9 +10,9 @@ namespace Layered.Check
 
 /-- An occupied inductive row supplies its first constructor to the visibility check. -/
 theorem first_constructor_of_row {inp : parse.Input} {n ctor : U32} {d : env.Decl}
-    {params indices ctors recursive reflexive nested all result index}
+    {params indices ctors recursive nested all result index isImp isK hasProj hasEta hasLarge}
     (get : env.Environment.get inp.env n = Result.ok (.Ok d))
-    (kind : d.kind = .Inductive params indices ctors recursive reflexive nested all result index)
+    (kind : d.kind = .Inductive params indices ctors recursive nested all result index isImp isK hasProj hasEta hasLarge)
     (first : ctors.val.head? = some ctor) :
     quotient.first_constructor inp n = Result.ok (some ctor) := by
   unfold quotient.first_constructor
@@ -27,9 +27,9 @@ theorem first_constructor_of_row {inp : parse.Input} {n ctor : U32} {d : env.Dec
 /-- The selected constructor is the head of the stored inductive row. -/
 theorem row_of_first_constructor {inp : parse.Input} {n ctor : U32}
     (call : quotient.first_constructor inp n = Result.ok (some ctor)) :
-    ∃ d params indices ctors recursive reflexive nested all result index,
+    ∃ d params indices ctors recursive nested all result index isImp isK hasProj hasEta hasLarge,
       env.Environment.get inp.env n = Result.ok (.Ok d) ∧
-      d.kind = .Inductive params indices ctors recursive reflexive nested all result index ∧
+      d.kind = .Inductive params indices ctors recursive nested all result index isImp isK hasProj hasEta hasLarge ∧
       ctors.val.head? = some ctor := by
   unfold quotient.first_constructor at call
   obtain ⟨row, get, call⟩ := bind_eq_ok call
@@ -37,8 +37,8 @@ theorem row_of_first_constructor {inp : parse.Input} {n ctor : U32}
   | Err err => cases Result.ok_injective call
   | Ok d =>
     cases kind : d.kind <;> simp only [kind] at call <;> try cases Result.ok_injective call
-    rename_i params indices ctors recursive reflexive nested all result index
-    refine ⟨d, params, indices, ctors, recursive, reflexive, nested, all, result, index, get, kind, ?_⟩
+    rename_i params indices ctors recursive nested all result index isImp isK hasProj hasEta hasLarge
+    refine ⟨d, params, indices, ctors, recursive, nested, all, result, index, isImp, isK, hasProj, hasEta, hasLarge, get, kind, ?_⟩
     cases values : ctors.val with
     | nil => simp [alloc.vec.Vec.is_empty, values] at call
     | cons x xs =>
@@ -601,7 +601,7 @@ noncomputable def readBlockLoop0At
               env.Decl) declarations 0#usize
           let b2 ←
             match d.kind with
-            | env.Kind.Inductive _ _ _ _ _ _ _ _ _ =>
+            | env.Kind.Inductive _ _ _ _ _ _ _ _ _ _ _ _ _ =>
               _root_.Aeneas.Std.Result.ok true
             | _ => _root_.Aeneas.Std.Result.ok false
           if b2
@@ -643,7 +643,7 @@ noncomputable def readBlockLoop0At
               | none => _root_.Aeneas.Std.Result.ok false
               | some i2 =>
                 match i2 with
-                | env.Identity.Inductive _ _ _ _ _ _ _ _ =>
+                | env.Identity.Inductive _ _ _ _ _ _ _ _ _ _ _ _ =>
                   _root_.Aeneas.Std.Result.ok true
                 | _ => _root_.Aeneas.Std.Result.ok false
             if b3
@@ -866,9 +866,9 @@ noncomputable def replayAt
                   _root_.Aeneas.Std.Result.ok (core.result.Result.Err e,
                     input4)
               else
-                if literals.nat
+                if literals.byte_array
                 then
-                  let s7 ← lift (Array.to_slice term.NAT_LITERAL_NAMES)
+                  let s7 ← lift (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES)
                   let r6 ← parse.Input.literal_dependencies input4 s7
                   match r6 with
                   | core.result.Result.Ok _ =>
@@ -878,8 +878,20 @@ noncomputable def replayAt
                     _root_.Aeneas.Std.Result.ok (core.result.Result.Err e,
                       input4)
                 else
-                  _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (rows3,
-                    val1.addresses), input4)
+                  if literals.nat
+                  then
+                    let s7 ← lift (Array.to_slice term.NAT_LITERAL_NAMES)
+                    let r6 ← parse.Input.literal_dependencies input4 s7
+                    match r6 with
+                    | core.result.Result.Ok _ =>
+                      _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (rows3,
+                        val1.addresses), input4)
+                    | core.result.Result.Err e =>
+                      _root_.Aeneas.Std.Result.ok (core.result.Result.Err e,
+                        input4)
+                  else
+                    _root_.Aeneas.Std.Result.ok (core.result.Result.Ok (rows3,
+                      val1.addresses), input4)
             | core.result.Result.Err e =>
               _root_.Aeneas.Std.Result.ok (core.result.Result.Err e, input4)
           | core.result.Result.Err e =>
@@ -1071,7 +1083,7 @@ theorem check_primitive_first_constructor {cfg : limits.Config} {inp out : parse
     | Ok row =>
       cases hk : row.kind <;> simp only [hk] at guardEq
       all_goals try (obtain ⟨_, _, guardEq⟩ := bind_eq_ok guardEq; exact False.elim (noErr _ _ (Result.ok_injective guardEq).symm))
-      rename_i np ni ctors recursive reflexive nested all result index
+      rename_i np ni ctors recursive nested all result index isImp isK hasProj hasEta hasLarge
       split at guardEq
       case h_2 => obtain ⟨_, _, h⟩ := bind_eq_ok guardEq; exact False.elim (noErr _ _ (Result.ok_injective h).symm)
       split at guardEq
@@ -1489,8 +1501,8 @@ private theorem imageMemberLoop (inp : parse.Input) : ∀ (iter : core.array.ite
 /-- The image checks one independent candidate slice for each named kind, in reader order. -/
 theorem image_quotient_members_scan {inp : parse.Input} {r}
     (call : parse.views.Input.check_quotient_members inp = Result.ok r) :
-    ImageMemberScan inp [(toStr "ctor", toStr "Quot.mk"), (toStr "lift", toStr "Quot.lift"),
-      (toStr "ind", toStr "Quot.ind")] r := by
+    ImageMemberScan inp ((toStr "ctor", toStr "Quot.mk") :: (toStr "lift", toStr "Quot.lift") ::
+      (toStr "ind", toStr "Quot.ind") :: []) r := by
   unfold parse.views.Input.check_quotient_members at call
   simp only [Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter, bind_ok] at call
   exact imageMemberLoop inp _ _ call

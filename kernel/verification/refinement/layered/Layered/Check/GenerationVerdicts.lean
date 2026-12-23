@@ -7,6 +7,7 @@ import Layered.Nbe.Physical.CoreBodiesC1
 import Layered.Nbe.Physical.CoreBodiesC2
 import Layered.Nbe.Physical.CoreBodiesD
 import Layered.Nbe.Physical.CoreBodiesE
+import Layered.Nbe.Physical.CoreBodiesP3
 import Layered.Check.Unwind
 
 /-! # Verdict-field preservation during inductive checking
@@ -455,6 +456,7 @@ derive_verdicts_frame Kernel.nbe.region.Engine.insert_unfolded
 derive_verdicts_frame Kernel.nbe.region.Engine.record_congruence_region
 derive_verdicts_frame Kernel.nbe.region.Engine.insert_conv_verdict
 derive_verdicts_frame Kernel.nbe.region.Engine.insert_prop
+derive_verdicts_frame Kernel.nbe.region.Engine.insert_unit_like
 derive_verdicts_frame Kernel.nbe.region.Engine.insert_checked
 derive_verdicts_frame Kernel.nbe.region.Engine.insert_type
 derive_verdicts_frame Kernel.nbe.region.Engine.insert_infer
@@ -470,6 +472,7 @@ derive_verdicts_frame Kernel.nbe.Engine.level_eq
 derive_verdicts_frame Kernel.nbe.Engine.fail_str
 derive_verdicts_frame Kernel.nbe.Engine.push
 derive_verdicts_frame Kernel.nbe.Engine.nat
+derive_verdicts_frame Kernel.nbe.Engine.byte_array
 derive_verdicts_frame Kernel.nbe.Engine.neutral_apply_head_inner
 derive_verdicts_frame Kernel.nbe.Engine.neutral_apply_head_scratch
 derive_verdicts_frame Kernel.nbe.Engine.neutral_apply_head
@@ -527,8 +530,10 @@ derive_verdicts_frame Kernel.nbe.Engine.check_constant
 derive_verdicts_frame Kernel.nbe.Engine.impl.known
 derive_verdicts_frame Kernel.nbe.Engine.constant
 derive_verdicts_frame Kernel.nbe.Engine.named
-derive_verdicts_frame Kernel.nbe.Engine.impl.string_expansion_supported
+derive_verdicts_frame Kernel.nbe.Engine.impl.string_shape_supported
 derive_verdicts_frame Kernel.nbe.Engine.string_type
+derive_verdicts_frame Kernel.nbe.Engine.byte_array_type
+derive_verdicts_frame Kernel.nbe.Engine.native_allowed
 derive_verdicts_frame Kernel.nbe.Engine.fresh
 derive_verdicts_frame Kernel.nbe.diagnostic.Engine.binder_failure
 derive_verdicts_frame Kernel.nbe.Engine.closed_loop_loop
@@ -555,8 +560,12 @@ derive_verdicts_frame Kernel.nbe.Engine.neutral_apply
 derive_verdicts_frame Kernel.nbe.Engine.nat_constructor
 derive_verdicts_frame Kernel.nbe.Engine.value_type_expected
 derive_verdicts_frame Kernel.nbe.Engine.subst_root
-derive_verdicts_frame Kernel.nbe.Engine.string_parts
 derive_verdicts_frame Kernel.nbe.Engine.absent_arguments
+derive_verdicts_frame Kernel.nbe.Engine.absent_pair_loop
+derive_verdicts_frame Kernel.nbe.Engine.absent_pair
+derive_verdicts_frame Kernel.nbe.Engine.congruent_chain_loop0_loop0
+derive_verdicts_frame Kernel.nbe.Engine.congruent_chain_loop0
+derive_verdicts_frame Kernel.nbe.Engine.congruent_chain
 derive_verdicts_frame Kernel.nbe.Engine.infer_compound_loop1_loop1_loop0
 derive_verdicts_frame Kernel.nbe.Engine.infer_compound_loop1_loop1_loop1
 derive_verdicts_frame Kernel.nbe.Engine.pi_uses_binder
@@ -700,6 +709,7 @@ derive_evaluator_verdict_frame Kernel.nbe.Engine.conv
 derive_evaluator_verdict_frame Kernel.nbe.Engine.conv_types
 derive_evaluator_verdict_frame Kernel.nbe.Engine.sort_level
 derive_evaluator_verdict_frame Kernel.nbe.Engine.apply
+derive_evaluator_verdict_frame Kernel.nbe.Engine.apply_spine
 derive_evaluator_verdict_frame Kernel.nbe.Engine.instantiate
 derive_evaluator_verdict_frame Kernel.nbe.Engine.source_sort_level
 derive_evaluator_verdict_frame Kernel.nbe.Engine.ty_value
@@ -952,7 +962,6 @@ derive_verdicts_frame Kernel.nbe.Engine.types_agree
 derive_verdicts_frame Kernel.nbe.Engine.eval_term
 derive_verdicts_frame Kernel.nbe.Engine.read_back
 derive_verdicts_frame Kernel.nbe.Engine.weak_head
-derive_verdicts_frame Kernel.nbe.Engine.is_sort_zero
 
 private abbrev TelescopeFn (T : Type u) := core.ops.function.FnMut T
   (check.Checker × Usize × U32 × U32)
@@ -1081,7 +1090,7 @@ derive_verdicts_frame Kernel.inductive.recursive_argument
 derive_verdicts_frame Kernel.inductive.expose_head
 derive_verdicts_frame Kernel.inductive.positive_loop
 derive_verdicts_frame Kernel.inductive.positive
-derive_verdicts_frame Kernel.inductive.check_ctor.closure.Insts.CoreOpsFunctionFnMutTupleMut13CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_mut
+derive_verdicts_frame Kernel.inductive.check_ctor.closure.Insts.CoreOpsFunctionFnMutTupleMut12CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_mut
 derive_verdicts_frame Kernel.check.Checker.telescope01check_ctorclosure_loop
 derive_verdicts_frame Kernel.check.Checker.telescope01check_ctorclosure
 derive_verdicts_frame Kernel.inductive.check_ctor_loop
@@ -1115,10 +1124,6 @@ derive_verdicts_frame Kernel.inductive.motive_infos
 derive_verdicts_frame Kernel.inductive.binder_locals_loop
 derive_verdicts_frame Kernel.inductive.binder_locals
 derive_verdicts_frame Kernel.inductive.recursor_declarations
-derive_verdicts_frame Kernel.check.Checker.is_prop
-derive_verdicts_frame Kernel.inductive.has_unfixed_data_field_loop
-derive_verdicts_frame Kernel.inductive.has_unfixed_data_field
-derive_verdicts_frame Kernel.inductive.eliminates_only_into_prop
 derive_verdicts_frame Kernel.inductive.type_former_telescope_loop
 derive_verdicts_frame Kernel.inductive.type_former_telescope
 derive_verdicts_frame Kernel.check.Checker.ensure_sort
@@ -1158,37 +1163,26 @@ theorem check_formers_and_domains_verdict_fields {ck ck' : check.Checker}
 
 theorem check_ctors_verdict_fields {ck ck' : check.Checker}
     {ctors : Slice inductive.Ctor} {inds : Slice inductive.Ind}
-    {params levels names : Slice U32} {res : U32} {fields : inductive.Fields}
-    {r : core.result.Result (Bool × alloc.vec.Vec (alloc.vec.Vec (Option (U32 × Usize))))
+    {params levels : Slice U32} {res : U32} {is_impredicative : Bool} {fields : inductive.Fields}
+    {r : core.result.Result (alloc.vec.Vec (alloc.vec.Vec (Option (U32 × Usize))))
       (error_ast.Error error.Diagnostic)}
-    (run : inductive.check_ctors ck ctors inds params levels res names fields = .ok (r, ck')) :
+    (run : inductive.check_ctors ck ctors inds params levels res is_impredicative fields = .ok (r, ck')) :
     ck'.en.s.native = ck.en.s.native ∧ ck'.en.s.verdict_known = ck.en.s.verdict_known ∧
       ck'.en.s.generation = ck.en.s.generation := by
   have kept : verdictFields ck'.en.s = verdictFields ck.en.s :=
-    (inductive.check_ctors.verdicts_kept ck ctors inds params levels res names fields (r, ck') run).2
-  exact ⟨congrArg Prod.fst kept, congrArg (·.2.1) kept, congrArg (·.2.2) kept⟩
-
-theorem eliminates_only_into_prop_verdict_fields {ck ck' : check.Checker}
-    {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor}
-    {params : Slice U32} {res : U32}
-    {r : core.result.Result Bool (error_ast.Error error.Diagnostic)}
-    (run : inductive.eliminates_only_into_prop ck inds ctors params res = .ok (r, ck')) :
-    ck'.en.s.native = ck.en.s.native ∧ ck'.en.s.verdict_known = ck.en.s.verdict_known ∧
-      ck'.en.s.generation = ck.en.s.generation := by
-  have kept : verdictFields ck'.en.s = verdictFields ck.en.s :=
-    (inductive.eliminates_only_into_prop.verdicts_kept ck inds ctors params res (r, ck') run).2
+    (inductive.check_ctors.verdicts_kept ck ctors inds params levels res is_impredicative fields (r, ck') run).2
   exact ⟨congrArg Prod.fst kept, congrArg (·.2.1) kept, congrArg (·.2.2) kept⟩
 
 theorem recursor_declarations_verdict_fields {ck ck' : check.Checker}
     {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor}
     {shapes : Slice (alloc.vec.Vec (Option (U32 × Usize)))}
-    {recnames recps levels : Slice U32} {isK : Bool} {elim : U32}
+    {recnames recps levels : Slice U32} {isK has_large_elim : Bool} {elim : U32}
     {r : core.result.Result (alloc.vec.Vec env.Decl) (error_ast.Error error.Diagnostic)}
-    (run : inductive.recursor_declarations ck inds ctors shapes recnames recps levels isK elim = .ok (r, ck')) :
+    (run : inductive.recursor_declarations ck inds ctors shapes recnames recps levels isK has_large_elim elim = .ok (r, ck')) :
     ck'.en.s.native = ck.en.s.native ∧ ck'.en.s.verdict_known = ck.en.s.verdict_known ∧
       ck'.en.s.generation = ck.en.s.generation := by
   have kept : verdictFields ck'.en.s = verdictFields ck.en.s :=
-    (inductive.recursor_declarations.verdicts_kept ck inds ctors shapes recnames recps levels isK elim (r, ck') run).2
+    (inductive.recursor_declarations.verdicts_kept ck inds ctors shapes recnames recps levels isK has_large_elim elim (r, ck') run).2
   exact ⟨congrArg Prod.fst kept, congrArg (·.2.1) kept, congrArg (·.2.2) kept⟩
 
 theorem recursor_rules_preserve_types_verdict_fields {ck ck' : check.Checker}

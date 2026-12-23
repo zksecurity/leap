@@ -1,4 +1,5 @@
-import LeapRefinement.Host.Twin.Bodies.L014_0
+import LeapRefinement.Host.Twin.Bodies.L015_0
+import LeapRefinement.Host.Twin.Bodies.L016_1
 import LeapRefinement.Host.PureRun
 import Layered.Nbe.Physical.PureHelpers
 import Layered.Nbe.Physical.Contracts
@@ -79,7 +80,7 @@ theorem checked_head_type_step {W : World} {fs : Proof.Core.Functions}
     (hc : CoreContract W fs) :
     CheckedHeadTypeSpec W (Proof.Core.checked_head_type (Proof.Core.body fs)) := by
   rw [Proof.Core.checked_head_type.eq_body]
-  intro G Δ en en' h ch r hinv hh hbel hallow hcall
+  intro G Δ en en' h ch r hinv hh hbel hallow hheadCh hcall
   core_opaque dsimp only [Proof.Core.checked_head_type.body] at hcall
   cases h with
   | Proj n i s =>
@@ -154,7 +155,7 @@ theorem checked_head_type_step {W : World} {fs : Proof.Core.Functions}
       | Ok u0 =>
         cases hself1 rfl
         obtain ⟨d, hd, hlen, hsafe, hallows, _⟩ := hchkOk rfl
-        obtain ⟨G1, hp1, hhtOut⟩ := hc.head_type hinv (.const hl) hbel hallow hcall
+        obtain ⟨G1, hp1, hhtOut⟩ := hc.head_type hinv (.const hl) hbel hallow trivial hcall
         refine ⟨G1, hp1, ?_⟩
         cases r with
         | Err _ => exact hhtOut
@@ -168,7 +169,7 @@ theorem checked_head_type_step {W : World} {fs : Proof.Core.Functions}
   | Var lv ty =>
     cases hh with
     | rigid htyR =>
-      obtain ⟨G1, hp1, hhtOut⟩ := hc.head_type hinv (.rigid htyR) hbel hallow hcall
+      obtain ⟨G1, hp1, hhtOut⟩ := hc.head_type hinv (.rigid htyR) hbel hallow trivial hcall
       refine ⟨G1, hp1, ?_⟩
       cases r with
       | Err _ => exact hhtOut
@@ -181,7 +182,7 @@ theorem checked_head_type_step {W : World} {fs : Proof.Core.Functions}
   | Local lid =>
     cases hh with
     | loc hinfo htyR =>
-      obtain ⟨G1, hp1, hhtOut⟩ := hc.head_type hinv (.loc hinfo htyR) hbel hallow hcall
+      obtain ⟨G1, hp1, hhtOut⟩ := hc.head_type hinv (.loc hinfo htyR) hbel hallow trivial hcall
       refine ⟨G1, hp1, ?_⟩
       cases r with
       | Err _ => exact hhtOut
@@ -191,6 +192,19 @@ theorem checked_head_type_step {W : World} {fs : Proof.Core.Functions}
           fun Δ' hcur _ _ _ _ hΔ' => ?_⟩
         cases hevT Δ' hcur hΔ' with
         | headLoc => exact .headLoc
+  | Let v tv =>
+    cases hh with
+    | letVal hvR htvR =>
+      obtain ⟨G1, hp1, hhtOut⟩ := hc.head_type hinv (.letVal hvR htvR) hbel hallow hheadCh hcall
+      refine ⟨G1, hp1, ?_⟩
+      cases r with
+      | Err _ => exact hhtOut
+      | Ok t =>
+        obtain ⟨T, htR, hscT, huT, hevT⟩ := hhtOut
+        refine ⟨T, htR, hscT, huT, ⟨Δ.params, Δ.unsafe_, Δ.partial_⟩, hp1.inv.frame.scopeEntry,
+          fun Δ' hcur _ _ _ _ hΔ' => ?_⟩
+        cases hevT Δ' hcur hΔ' with
+        | headLet => exact .headLet
 
 /-- Batch D step theorem for `checked_type.closure.closure'` on `Proof.Core`. -/
 theorem checked_type_cc0_step {W : World} {fs : Proof.Core.Functions}
@@ -467,7 +481,7 @@ private theorem checked_type_closure_step_lam {W : World} {fs : Proof.Core.Funct
               (hdom6 Δ' hcur (hvOrig2.symm ▸ hΔ'))
               (hp13.sameD.symm ▸ hσBel) hDBel3
               (hderBt Δ' hcur hp' hsc' hu' hpa' hΔ')
-  | neutral hsv' _ _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | unused hsv' =>
+  | neutral hsv' _ _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | byteArray hsv' _ | unused hsv' =>
     rw [hsv] at hsv'; cases hsv'
 
 /-- The `Pi` case of `checked_type.closure`. -/
@@ -604,7 +618,7 @@ private theorem checked_type_closure_step_pi {W : World} {fs : Proof.Core.Functi
               (hp13.sameD.symm ▸ hσBel) hDBel3
               (hderBt Δ' hcur hp' hsc' hu' hpa' hΔ')
               (hwhBt6 Δ' hcur hΔ')
-  | neutral hsv' _ _ | lam hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | unused hsv' =>
+  | neutral hsv' _ _ | lam hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | byteArray hsv' _ | unused hsv' =>
     rw [hsv] at hsv'; cases hsv'
 
 /-- The `LamType` case of `checked_type.closure`. -/
@@ -722,7 +736,7 @@ private theorem checked_type_closure_step_lamtype {W : World} {fs : Proof.Core.F
             (hinst5 Δ' hcur (hjoinRef Δ' hΔ'))
             (hderBt Δ' hcur hp' hsc' hu' hpa' (hjoinRef Δ' hΔ'))
             (hwhBt5 Δ' hcur (hjoinRef Δ' hΔ'))
-  | neutral hsv' _ _ | lam hsv' _ | pi hsv' _ | sort hsv' _ | nat hsv' _ | str hsv' | unused hsv' =>
+  | neutral hsv' _ _ | lam hsv' _ | pi hsv' _ | sort hsv' _ | nat hsv' _ | str hsv' | byteArray hsv' _ | unused hsv' =>
     rw [hsv] at hsv'; cases hsv'
 
 /-- Batch D step theorem for `nbe.Engine.checked_type.closure` on `Proof.Core`. -/
@@ -747,10 +761,11 @@ theorem checked_type_closure_step {W : World} {fs : Proof.Core.Functions}
         cases hsp with
         | spine hnd hvs _ hall _ => exact ⟨_, _, hnd, hvs, hall⟩
       have hheadUs := hinv.neuOrigin.head_usable hsv hbvs
-      have hargUs := (hinv.neuOrigin v hd sp vs hsv hbvs).2
+      have hheadCh := hinv.neuOrigin.head_children_usable hsv hbvs
+      have hargUs := (hinv.neuOrigin v hd sp vs hsv hbvs).2.1
       obtain ⟨G1, hp1, hspOut⟩ := hc.spine_type hinv hh
         (fun n ls cls heq => hinv.valsClass v hd sp n ls cls hsv heq)
-        hsp hbvs hbel hallow hheadUs hargUs hcall
+        hsp hbvs hbel hallow hheadUs hheadCh hargUs hcall
       refine ⟨G1, hp1, ?_⟩
       cases r with
       | Err _ => exact hspOut
@@ -758,7 +773,7 @@ theorem checked_type_closure_step {W : World} {fs : Proof.Core.Functions}
         obtain ⟨τ, htR, hscτ, huτ, hevτ⟩ := hspOut
         simp only [↓reduceIte] at hevτ
         exact ⟨τ, htR, hscτ, huτ, hevτ⟩
-    | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | unused hsv' =>
+    | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | byteArray hsv' _ | unused hsv' =>
       rw [hsv] at hsv'; cases hsv'
   | Lam dom env1 body =>
     exact checked_type_closure_step_lam hc hinv hread hbel hallow hcall0 hsv
@@ -791,7 +806,7 @@ theorem checked_type_closure_step {W : World} {fs : Proof.Core.Functions}
           refine ⟨τ, htR, hscτ, huτ, ⟨Δ.params, Δ.unsafe_, Δ.partial_⟩, hp1.inv.frame.scopeEntry,
             fun Δ' hcur hp' _ _ _ hΔ' => ?_⟩
           exact vtype_sort_full (hevτ Δ' hcur hΔ') (by simpa [Ctx.Allows, hp'] using hallowU)
-    | neutral hsv' _ _ | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | nat hsv' _ | str hsv' | unused hsv' =>
+    | neutral hsv' _ _ | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | nat hsv' _ | str hsv' | byteArray hsv' _ | unused hsv' =>
       rw [hsv] at hsv'; cases hsv'
   | Nat idx =>
     cases hread with
@@ -807,7 +822,7 @@ theorem checked_type_closure_step {W : World} {fs : Proof.Core.Functions}
         refine ⟨τ, htR, hscτ, huτ, ⟨Δ.params, Δ.unsafe_, Δ.partial_⟩, hp1.inv.frame.scopeEntry,
           fun Δ' hcur _ _ _ _ hΔ' => ?_⟩
         exact vtype_nat_full (hevτ Δ' hcur hΔ')
-    | neutral hsv' _ _ | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | str hsv' | unused hsv' =>
+    | neutral hsv' _ _ | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | str hsv' | byteArray hsv' _ | unused hsv' =>
       rw [hsv] at hsv'; cases hsv'
   | Str e =>
     cases hread with
@@ -823,7 +838,22 @@ theorem checked_type_closure_step {W : World} {fs : Proof.Core.Functions}
         exact ⟨τ, read, closed.scopedBy, by rw [origin]; exact LocalOrigin.Refines.independent _,
           ⟨Δ.params, Δ.unsafe_, Δ.partial_⟩, hp1.inv.frame.scopeEntry,
           fun _ _ _ _ _ _ _ => .vStr (.stringFullSchema known named (schema _ text cell))⟩
-    | neutral hsv' _ _ | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | unused hsv' =>
+    | neutral hsv' _ _ | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | byteArray hsv' _ | unused hsv' =>
+      rw [hsv] at hsv'; cases hsv'
+  | ByteArray idx =>
+    cases hread with
+    | byteArray hsv' _ =>
+      rw [hsv] at hsv'; cases hsv'
+      obtain ⟨G1, hp1, hbaOut⟩ := byte_array_type_step hinv hcall
+      refine ⟨G1, hp1, ?_⟩
+      cases r with
+      | Err _ => exact hbaOut
+      | Ok t =>
+        obtain ⟨n, τ, known, named, read, closed, origin, schema⟩ := hbaOut
+        exact ⟨τ, read, closed.scopedBy, by rw [origin]; exact LocalOrigin.Refines.independent _,
+          ⟨Δ.params, Δ.unsafe_, Δ.partial_⟩, hp1.inv.frame.scopeEntry,
+          fun _ _ _ _ _ _ _ => .vByteArray (.byteArrayTypeFull known named schema)⟩
+    | neutral hsv' _ _ | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | unused hsv' =>
       rw [hsv] at hsv'; cases hsv'
   | Unused =>
     obtain ⟨⟨f1, self1⟩, hdiag, hcall⟩ := bind_eq_ok hcall
@@ -925,7 +955,7 @@ theorem checked_head_type_stepP {W : World} {cl : PureClosures} {own : Option In
       CheckedHeadTypeSpec W (fun en h =>
         atCursor (fun arg => (checkedHeadTypeMember arg).evalWith cc (checkedHeadTypeMember arg).entry)
           q (en, h)) := by
-  intro q hleg G Δ en en' h ch r hinv hh hbel hallow hcall0
+  intro q hleg G Δ en en' h ch r hinv hh hbel hallow hheadCh hcall0
   obtain ⟨rest, hcall⟩ := of_atCursor hcall0
   dsimp only [checkedHeadTypeMember] at hcall
   rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.checked_head_type.member.eq_body] at hcall
@@ -1009,7 +1039,7 @@ theorem checked_head_type_stepP {W : World} {cl : PureClosures} {own : Option In
       | Ok u0 =>
         cases hself1 rfl
         obtain ⟨d, hd, hlen, hsafe, hallows, _⟩ := hchkOk rfl
-        obtain ⟨G1, hp1, hhtOut⟩ := hHeadType q1 hq1 hinv (.const hl) hbel hallow
+        obtain ⟨G1, hp1, hhtOut⟩ := hHeadType q1 hq1 hinv (.const hl) hbel hallow trivial
           (atCursor_of (MBody.evalWith_call_ok hcall))
         refine ⟨G1, hp1, ?_⟩
         cases r with
@@ -1024,7 +1054,7 @@ theorem checked_head_type_stepP {W : World} {cl : PureClosures} {own : Option In
   | Var lv ty =>
     cases hh with
     | rigid htyR =>
-      obtain ⟨G1, hp1, hhtOut⟩ := hHeadType q hleg hinv (.rigid htyR) hbel hallow
+      obtain ⟨G1, hp1, hhtOut⟩ := hHeadType q hleg hinv (.rigid htyR) hbel hallow trivial
         (atCursor_of (MBody.evalWith_call_ok hcall))
       refine ⟨G1, hp1, ?_⟩
       cases r with
@@ -1038,7 +1068,7 @@ theorem checked_head_type_stepP {W : World} {cl : PureClosures} {own : Option In
   | Local lid =>
     cases hh with
     | loc hinfo htyR =>
-      obtain ⟨G1, hp1, hhtOut⟩ := hHeadType q hleg hinv (.loc hinfo htyR) hbel hallow
+      obtain ⟨G1, hp1, hhtOut⟩ := hHeadType q hleg hinv (.loc hinfo htyR) hbel hallow trivial
         (atCursor_of (MBody.evalWith_call_ok hcall))
       refine ⟨G1, hp1, ?_⟩
       cases r with
@@ -1049,6 +1079,20 @@ theorem checked_head_type_stepP {W : World} {cl : PureClosures} {own : Option In
           fun Δ' hcur _ _ _ _ hΔ' => ?_⟩
         cases hevT Δ' hcur hΔ' with
         | headLoc => exact .headLoc
+  | Let v tv =>
+    cases hh with
+    | letVal hvR htvR =>
+      obtain ⟨G1, hp1, hhtOut⟩ := hHeadType q hleg hinv (.letVal hvR htvR) hbel hallow hheadCh
+        (atCursor_of (MBody.evalWith_call_ok hcall))
+      refine ⟨G1, hp1, ?_⟩
+      cases r with
+      | Err _ => exact hhtOut
+      | Ok t =>
+        obtain ⟨T, htR, hscT, huT, hevT⟩ := hhtOut
+        refine ⟨T, htR, hscT, huT, ⟨Δ.params, Δ.unsafe_, Δ.partial_⟩, hp1.inv.frame.scopeEntry,
+          fun Δ' hcur _ _ _ _ hΔ' => ?_⟩
+        cases hevT Δ' hcur hΔ' with
+        | headLet => exact .headLet
 
 private noncomputable abbrev checkedTypeCC0Member :=
   Leap.Host.Twin.Body.Kernel.nbe.Engine.checked_type.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultVFail.call_once.member
@@ -1280,10 +1324,11 @@ private theorem checked_type_closure_stepP_neutral {W : World} {cl : PureClosure
       cases hsp with
       | spine hnd hvs _ hall _ => exact ⟨_, _, hnd, hvs, hall⟩
     have hheadUs := hinv.neuOrigin.head_usable hsv hbvs
-    have hargUs := (hinv.neuOrigin v hd sp vs hsv hbvs).2
+    have hheadCh := hinv.neuOrigin.head_children_usable hsv hbvs
+    have hargUs := (hinv.neuOrigin v hd sp vs hsv hbvs).2.1
     obtain ⟨G1, hp1, hspOut⟩ := hSpineType q hleg hinv hh
       (fun n ls cls heq => hinv.valsClass v hd sp n ls cls hsv heq)
-      hsp hbvs hbel hallow hheadUs hargUs (atCursor_of (MBody.evalWith_call_ok hcall))
+      hsp hbvs hbel hallow hheadUs hheadCh hargUs (atCursor_of (MBody.evalWith_call_ok hcall))
     refine ⟨G1, hp1, ?_⟩
     cases r with
     | Err _ => exact hspOut
@@ -1291,7 +1336,7 @@ private theorem checked_type_closure_stepP_neutral {W : World} {cl : PureClosure
       obtain ⟨τ, htR, hscτ, huτ, hevτ⟩ := hspOut
       simp only [↓reduceIte] at hevτ
       exact ⟨τ, htR, hscτ, huτ, hevτ⟩
-  | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | unused hsv' =>
+  | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | byteArray hsv' _ | unused hsv' =>
     clear hcall; rw [hsv] at hsv'; cases hsv'
 
 /-- The `Lam` case of the Twin `checked_type.closure` replay. -/
@@ -1461,7 +1506,7 @@ private theorem checked_type_closure_stepP_lam {W : World} {cl : PureClosures} {
               (hdom6 Δ' hcur (hvOrig2.symm ▸ hΔ'))
               (hp13.sameD.symm ▸ hσBel) hDBel3
               (hderBt Δ' hcur hp' hsc' hu' hpa' hΔ')
-  | neutral hsv' _ _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | unused hsv' =>
+  | neutral hsv' _ _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | byteArray hsv' _ | unused hsv' =>
     clear hcall; rw [hsv] at hsv'; cases hsv'
 
 /-- The `Pi` case of the Twin `checked_type.closure` replay. -/
@@ -1637,7 +1682,7 @@ private theorem checked_type_closure_stepP_pi {W : World} {cl : PureClosures} {o
               (hp13.sameD.symm ▸ hσBel) hDBel3
               (hderBt Δ' hcur hp' hsc' hu' hpa' hΔ')
               (hwhBt6 Δ' hcur hΔ')
-  | neutral hsv' _ _ | lam hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | unused hsv' =>
+  | neutral hsv' _ _ | lam hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | byteArray hsv' _ | unused hsv' =>
     clear hcall; rw [hsv] at hsv'; cases hsv'
 
 /-- The `LamType` case of the Twin `checked_type.closure` replay. -/
@@ -1789,7 +1834,7 @@ private theorem checked_type_closure_stepP_lamtype {W : World} {cl : PureClosure
             (hinst5 Δ' hcur (hjoinRef Δ' hΔ'))
             (hderBt Δ' hcur hp' hsc' hu' hpa' (hjoinRef Δ' hΔ'))
             (hwhBt5 Δ' hcur (hjoinRef Δ' hΔ'))
-  | neutral hsv' _ _ | lam hsv' _ | pi hsv' _ | sort hsv' _ | nat hsv' _ | str hsv' | unused hsv' =>
+  | neutral hsv' _ _ | lam hsv' _ | pi hsv' _ | sort hsv' _ | nat hsv' _ | str hsv' | byteArray hsv' _ | unused hsv' =>
     clear hcall; rw [hsv] at hsv'; cases hsv'
 
 /-- The `Sort` case of the Twin `checked_type.closure` replay. -/
@@ -1854,7 +1899,7 @@ private theorem checked_type_closure_stepP_sort {W : World} {cl : PureClosures} 
         refine ⟨τ, htR, hscτ, huτ, ⟨Δ.params, Δ.unsafe_, Δ.partial_⟩, hp1.inv.frame.scopeEntry,
           fun Δ' hcur hp' _ _ _ hΔ' => ?_⟩
         exact vtype_sort_full (hevτ Δ' hcur hΔ') (by simpa [Ctx.Allows, hp'] using hallowU)
-  | neutral hsv' _ _ | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | nat hsv' _ | str hsv' | unused hsv' =>
+  | neutral hsv' _ _ | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | nat hsv' _ | str hsv' | byteArray hsv' _ | unused hsv' =>
     clear hcall; rw [hsv] at hsv'; cases hsv'
 
 /-- The `Nat` case of the Twin `checked_type.closure` replay. -/
@@ -1901,8 +1946,28 @@ private theorem checked_type_closure_stepP_nat {W : World} {cl : PureClosures} {
       refine ⟨τ, htR, hscτ, huτ, ⟨Δ.params, Δ.unsafe_, Δ.partial_⟩, hp1.inv.frame.scopeEntry,
         fun Δ' hcur _ _ _ _ hΔ' => ?_⟩
       exact vtype_nat_full (hevτ Δ' hcur hΔ')
-  | neutral hsv' _ _ | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | str hsv' | unused hsv' =>
+  | neutral hsv' _ _ | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | str hsv' | byteArray hsv' _ | unused hsv' =>
     clear hcall; rw [hsv] at hsv'; cases hsv'
+
+/-- Unfold the Twin `checked_type.closure` body on a `Str` value to a `string_type` body call. -/
+private theorem checked_type_closure_str_bodyP
+    {cc : ∀ i, Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.In i →
+      Core pureSignature (Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.Out i)}
+    {q : Cursor pureSignature} {en en' : nbe.Engine} {v : nbe.V}
+    {r : core.result.Result nbe.V nbe.Fail} {e}
+    (hcall0 : atCursor (fun arg => (checkedTypeClosureMember arg).evalWith cc (checkedTypeClosureMember arg).entry)
+        q (v, en) = ok (r, en'))
+    (hslot : (EngineRd en).slotVal v = some (.Str e)) :
+    bodyAt (Leap.Host.Twin.Body.Kernel.nbe.Engine.string_type en) q = ok (r, en') := by
+  obtain ⟨rest, hcall⟩ := of_atCursor hcall0
+  dsimp only [checkedTypeClosureMember] at hcall
+  rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.checked_type.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultVFail.call_once.member.eq_body] at hcall
+  obtain ⟨vw, hvw, hcall⟩ := bind_lift_ok hcall
+  obtain ⟨v1, hv1, hcall⟩ := bind_lift_ok hcall
+  obtain ⟨_, _, _, hsv⟩ := view_val_spec hvw hv1
+  rw [hslot] at hsv
+  cases hsv
+  exact bodyAt_of (MBody.evalWith_ofBody_ok hcall)
 
 /-- The `Str` case of the Twin `checked_type.closure` replay. -/
 private theorem checked_type_closure_stepP_str {W : World} {cl : PureClosures} {own : Option InputId}
@@ -1924,6 +1989,43 @@ private theorem checked_type_closure_stepP_str {W : World} {cl : PureClosures} {
         ∃ τ, ReadsVal (EngineRd en') t τ ∧ ScopedBy a.Below τ ∧
           UsableBy (G.handles.val v) (G'.handles.val t) ∧
           ScopedEvidence W G' (G.handles.val v) Δ.scope (.vtype .full a τ) := by
+  have hstSrc := hStringTypeSrc hinv hleg (checked_type_closure_str_bodyP hcall0 hslot)
+  cases hread with
+  | str hsv' =>
+    rw [hslot] at hsv'; cases hsv'
+    obtain ⟨G1, hp1, hstOut⟩ := string_type_step hinv hstSrc
+    refine ⟨G1, hp1, ?_⟩
+    cases r with
+    | Err _ => exact hstOut
+    | Ok t =>
+      obtain ⟨n, τ, known, named, read, closed, origin, schema⟩ := hstOut
+      obtain ⟨text, cell⟩ := hinv.extra.valsStr _ _ hslot
+      exact ⟨τ, read, closed.scopedBy, by rw [origin]; exact LocalOrigin.Refines.independent _,
+        ⟨Δ.params, Δ.unsafe_, Δ.partial_⟩, hp1.inv.frame.scopeEntry,
+        fun _ _ _ _ _ _ _ => .vStr (.stringFullSchema known named (schema _ text cell))⟩
+  | neutral hsv' _ _ | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | byteArray hsv' _ | unused hsv' =>
+    rw [hslot] at hsv'; cases hsv'
+
+/-- The `ByteArray` case of the Twin `checked_type.closure` replay. -/
+private theorem checked_type_closure_stepP_byteArray {W : World} {cl : PureClosures} {own : Option InputId}
+    {cc : ∀ i, Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.In i →
+      Core pureSignature (Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.Out i)}
+    (hByteArrayTypeSrc : ∀ {G Δ en q out}, Inv W G Δ en → AllReplies (LegalReply cl own) q →
+      bodyAt (Leap.Host.Twin.Body.Kernel.nbe.Engine.byte_array_type en) q = ok out →
+      nbe.Engine.byte_array_type en = ok out)
+    (q : Cursor pureSignature) (hleg : AllReplies (LegalReply cl own) q)
+    {G Δ} {en en' : nbe.Engine} {v : nbe.V} {a : CVal} {r : core.result.Result nbe.V nbe.Fail} {idx}
+    (hinv : Inv W G Δ en) (hread : ReadsVal (EngineRd en) v a) (hbel : a.Below en.d.val)
+    (hcall0 : atCursor (fun arg => (checkedTypeClosureMember arg).evalWith cc (checkedTypeClosureMember arg).entry)
+        q (v, en) = ok (r, en'))
+    (hslot : (EngineRd en).slotVal v = some (.ByteArray idx)) :
+    ∃ G', EnginePost W G Δ en en' G' ∧
+      match (generalizing := false) r with
+      | .Err f => FailureIn W G' Δ en' f
+      | .Ok t =>
+        ∃ τ, ReadsVal (EngineRd en') t τ ∧ ScopedBy a.Below τ ∧
+          UsableBy (G.handles.val v) (G'.handles.val t) ∧
+          ScopedEvidence W G' (G.handles.val v) Δ.scope (.vtype .full a τ) := by
   obtain ⟨rest, hcall⟩ := of_atCursor hcall0
   dsimp only [checkedTypeClosureMember] at hcall
   rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.checked_type.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultVFail.call_once.member.eq_body] at hcall
@@ -1933,22 +2035,22 @@ private theorem checked_type_closure_stepP_str {W : World} {cl : PureClosures} {
   rw [hslot] at hsv
   cases hsv
   have hsv := hslot
+  have hbaSrc := hByteArrayTypeSrc hinv hleg (bodyAt_of (MBody.evalWith_ofBody_ok hcall))
+  clear hcall hvw hv1 hcall0
   cases hread with
-  | str hsv' =>
+  | byteArray hsv' _ =>
     rw [hsv] at hsv'; cases hsv'
-    have hstSrc := hStringTypeSrc hinv hleg (bodyAt_of (MBody.evalWith_ofBody_ok hcall))
-    obtain ⟨G1, hp1, hstOut⟩ := string_type_step hinv hstSrc
+    obtain ⟨G1, hp1, hbaOut⟩ := byte_array_type_step hinv hbaSrc
     refine ⟨G1, hp1, ?_⟩
     cases r with
-    | Err _ => exact hstOut
+    | Err _ => exact hbaOut
     | Ok t =>
-      obtain ⟨n, τ, known, named, read, closed, origin, schema⟩ := hstOut
-      obtain ⟨text, cell⟩ := hinv.extra.valsStr _ _ hsv
+      obtain ⟨n, τ, known, named, read, closed, origin, schema⟩ := hbaOut
       exact ⟨τ, read, closed.scopedBy, by rw [origin]; exact LocalOrigin.Refines.independent _,
         ⟨Δ.params, Δ.unsafe_, Δ.partial_⟩, hp1.inv.frame.scopeEntry,
-        fun _ _ _ _ _ _ _ => .vStr (.stringFullSchema known named (schema _ text cell))⟩
-  | neutral hsv' _ _ | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | unused hsv' =>
-    clear hcall; rw [hsv] at hsv'; cases hsv'
+        fun _ _ _ _ _ _ _ => .vByteArray (.byteArrayTypeFull known named schema)⟩
+  | neutral hsv' _ _ | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | unused hsv' =>
+    rw [hsv] at hsv'; cases hsv'
 
 /-- The `Unused` case of the Twin `checked_type.closure` replay. -/
 private theorem checked_type_closure_stepP_unused {W : World}
@@ -2027,7 +2129,10 @@ theorem checked_type_closure_stepP {W : World} {cl : PureClosures} {own : Option
       term.Universes.imax en.s.u l1 l2 = ok out)
     (hStringTypeSrc : ∀ {G Δ en q out}, Inv W G Δ en → AllReplies (LegalReply cl own) q →
       bodyAt (Leap.Host.Twin.Body.Kernel.nbe.Engine.string_type en) q = ok out →
-      nbe.Engine.string_type en = ok out) :
+      nbe.Engine.string_type en = ok out)
+    (hByteArrayTypeSrc : ∀ {G Δ en q out}, Inv W G Δ en → AllReplies (LegalReply cl own) q →
+      bodyAt (Leap.Host.Twin.Body.Kernel.nbe.Engine.byte_array_type en) q = ok out →
+      nbe.Engine.byte_array_type en = ok out) :
     ∀ q, AllReplies (LegalReply cl own) q →
       CheckedTypeClosureSpec W (fun c en =>
         atCursor (fun arg => (checkedTypeClosureMember arg).evalWith cc (checkedTypeClosureMember arg).entry)
@@ -2049,6 +2154,8 @@ theorem checked_type_closure_stepP {W : World} {cl : PureClosures} {own : Option
     exact checked_type_closure_stepP_nat hValueType q hleg hinv hread0 hbel hallow hcall0 hsv
   | str hsv =>
     exact checked_type_closure_stepP_str hStringTypeSrc q hleg hinv hread0 hbel hcall0 hsv
+  | byteArray hsv _ =>
+    exact checked_type_closure_stepP_byteArray hByteArrayTypeSrc q hleg hinv hread0 hbel hcall0 hsv
   | unused hsv =>
     exact checked_type_closure_stepP_unused q hinv hcall0 hsv
 

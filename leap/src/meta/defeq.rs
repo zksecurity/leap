@@ -651,6 +651,7 @@ impl Meta {
         if self.can_unfold_custom.is_none()
             && self.state_id() == state
             && self.postponed.len() == np
+            && self.reduction_complete()
             && let Ok(r) = r
         {
             self.caches.binding.insert(key, (state, r, let_mvar));
@@ -679,8 +680,8 @@ impl Meta {
                     if !self.defeq(xt, ds2[i])? {
                         return Ok(false);
                     }
-                    if self.is_class(xt)?.is_some() {
-                        self.fvars[id as usize].inst = true;
+                    if let Some(class) = self.is_class(xt)? {
+                        self.fvars[id as usize].inst_class = Some(class);
                         let mut c = base;
                         for &y in fvars.iter() {
                             c = self.push_node_pub(c, self.fvar_id(y));
@@ -709,7 +710,7 @@ impl Meta {
             self.trace_leaf(super::trace::Class::AssignCheckTypes, |_| "metavariable expected".into());
             return Ok(false);
         };
-        let mt = self.mvar_ty(m);
+        let mt = self.mvar_ty_here(m);
         if self.opts.respect_instance_search_types && self.mvars[m as usize].instance_typed {
             // The value must have the instance's type up to instances transparency, or be the synthesized
             // instance (`backward.isDefEq.respectTransparency.instanceSearchTypes`).
@@ -980,7 +981,9 @@ impl Meta {
             E::FVar(x) => {
                 if let Some(local) = self.local_fvar(lctx, x) {
                     self.st.fvar(local)
-                } else if let Some(v) = self.fvar_let_val(x) {
+                } else if let Some(local) = self.local_fvar(self.lctx, x)
+                    && let Some(v) = self.fvar_let_val(local)
+                {
                     self.ca_check(m, lctx, fvars, hcl, v, cache)?
                 } else if let Some(i) = self.st.fvar_pos(fvars, x) {
                     self.st.fvar(fvars[i])
@@ -1009,7 +1012,7 @@ impl Meta {
         if n == m {
             return Err(CA::Fail);
         }
-        if let Some(v) = self.assignment(n) {
+        if let Some(v) = self.assignment_here(n) {
             return self.ca_check(m, lctx, fvars, hcl, v, cache);
         }
         if hcl {
@@ -1048,7 +1051,7 @@ impl Meta {
             }
         }
         let new_lctx = self.ctx_erase(nl, &erase);
-        let nt = self.mvar_ty(n);
+        let nt = self.mvar_ty_here(n);
         let nt = self.ca_check(m, lctx, fvars, hcl, nt, cache)?;
         let nm = self.new_mvar_in(nt, new_lctx, MKind::Natural, Name::ANON);
         let nsa = self.mvars[n as usize].num_scope_args;
@@ -1131,7 +1134,7 @@ impl Meta {
     }
     fn assign_to_const_fun(&mut self, mvar: Expr, nargs: usize, v: Expr) -> R<bool> {
         let E::MVar(m) = self.st.get(mvar) else { return Ok(false) };
-        let mt = self.mvar_ty(m);
+        let mt = self.mvar_ty_here(m);
         let saved = self.lctx;
         let r = (|| {
             let xs = self.forall_bounded(mt, nargs)?;
@@ -1207,7 +1210,7 @@ impl Meta {
     }
     pub(crate) fn assign_const(&mut self, mvar: Expr, nargs: usize, v: Expr) -> R<bool> {
         let E::MVar(m) = self.st.get(mvar) else { return Ok(false) };
-        let mt = self.mvar_ty(m);
+        let mt = self.mvar_ty_here(m);
         let saved = self.lctx;
         let r = (|| {
             let xs = self.forall_bounded(mt, nargs)?;
@@ -1233,7 +1236,7 @@ impl Meta {
             return self.assign_const(mvar, args.len(), v);
         }
         // Abstract the pattern prefix, then the suffix as constant.
-        let mt = self.mvar_ty(m);
+        let mt = self.mvar_ty_here(m);
         let saved = self.lctx;
         let r = (|| {
             let t = self.instantiate_forall(mt, &args[..prefix])?;
@@ -1337,14 +1340,7 @@ impl Meta {
                 let n = self.st.lv.list_get(us).len();
                 match self.find(c) {
                     Some(k) if k.lparams.len() == n => Ok(()),
-                    Some(_) => Err(Ex::error("incorrect number of universe levels")),
-                    None => {
-                        let text = format!("Unknown constant `{}`", self.st.names.display(c));
-                        let msg = super::Msg::Throw { lean: super::LeanThrow::UnknownConstant(c), args: Vec::new() };
-                        let ctx = super::projection::DiagnosticReader::capture(self);
-                        let data = crate::elab::lean_meta::StructuredMessage::native(ctx, msg);
-                        Err(Ex::error(super::ErrMsg::from(text).with_structure(data)))
-                    }
+                    _ => Err(self.invalid_constant(e, c)),
                 }
             }
             E::Proj(_, _, x) => {
@@ -1853,7 +1849,7 @@ impl Meta {
             eprintln!("{:w$}=> {:?}", "", r, w = self.defeq_depth);
         }
         let r = r?;
-        if np == self.postponed.len() {
+        if np == self.postponed.len() && self.reduction_complete() {
             if let_mvar {
                 if self.can_unfold_custom.is_none() && self.state_id() == state {
                     self.caches.defeq_local.values.insert(local_key, (state, r));

@@ -99,11 +99,11 @@ private theorem avoids_lam_body {W : World} {e d b : Std.U32} {i : Nat}
 
 /-! ### 1. `lam` (`Derives.lam` → `MotiveEval`, pruned env under actual `Ξ`) -/
 
-theorem sound_lam {W : World} {g : GenContextC} {Δ : Ctx} {σ σ' : CEnv} {e d b : Std.U32}
+theorem sound_lam {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx} {σ σ' : CEnv} {e d b : Std.U32}
     (hnd : W.node e = some (.Lam d b))
     (hagree : Agree W e σ σ')
     (hres : σ'.Restricts σ) :
-    SoundnessMotive W g Δ (.eval σ e (.lam d σ' b)) := by
+    SoundnessMotiveP BInv W g Δ (.eval σ e (.lam d σ' b)) := by
   have hfoot : ∀ c, CValNames W.node (.lam d σ' b) c →
       CFootprint W g (Form.inputNames W Δ (.eval σ e (.lam d σ' b))) c := by
     intro c hc
@@ -144,11 +144,11 @@ theorem sound_lam {W : World} {g : GenContextC} {Δ : Ctx} {σ σ' : CEnv} {e d 
 
 /-! ### 2. `pi` (`Derives.pi` → `MotiveEval`, pruned env under actual `Ξ`) -/
 
-theorem sound_pi {W : World} {g : GenContextC} {Δ : Ctx} {σ σ' : CEnv} {e d b : Std.U32}
+theorem sound_pi {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx} {σ σ' : CEnv} {e d b : Std.U32}
     (hnd : W.node e = some (.Pi d b))
     (hagree : Agree W e σ σ')
     (hres : σ'.Restricts σ) :
-    SoundnessMotive W g Δ (.eval σ e (.pi d σ' b)) := by
+    SoundnessMotiveP BInv W g Δ (.eval σ e (.pi d σ' b)) := by
   have hfoot : ∀ c, CValNames W.node (.pi d σ' b) c →
       CFootprint W g (Form.inputNames W Δ (.eval σ e (.pi d σ' b))) c := by
     intro c hc
@@ -189,17 +189,17 @@ theorem sound_pi {W : World} {g : GenContextC} {Δ : Ctx} {σ σ' : CEnv} {e d b
 
 /-! ### 3. `lamFull` (`Derives.lamFull` → `MotiveInferFull`, both `.io` and `.full`) -/
 
-theorem sound_lamFull {W : World} {g : GenContextC} {Δ : Ctx} {σ σ' : CEnv}
+theorem sound_lamFull {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx} {σ σ' : CEnv}
     {e dom body : Std.U32} {dt : CVal} {u : Lvl} {d : CVal} {k : Nat} {bt : CVal}
     (hnd : W.node e = some (.Lam dom body))
-    (ihDomInf : SoundnessMotive W g Δ (.infer .full σ dom dt))
-    (ihDomW : SoundnessMotive W g Δ (.whnf dt (.sort u)))
-    (ihDomEv : SoundnessMotive W g Δ (.eval σ dom d))
+    (ihDomInf : SoundnessMotiveP BInv W g Δ (.infer .full σ dom dt))
+    (ihDomW : SoundnessMotiveP BInv W g Δ (.whnf dt (.sort u)))
+    (ihDomEv : SoundnessMotiveP BInv W g Δ (.eval σ dom d))
     (hσk : σ.Below k) (hdk : d.Below k)
-    (ihBodyInf : SoundnessMotive W g Δ (.infer .full (σ.push (.rigidVar k d)) body bt))
+    (ihBodyInf : SoundnessMotiveP BInv W g Δ (.infer .full (σ.push (.rigidVar k d)) body bt))
     (hagree : Agree W e σ σ')
     (hres : σ'.Restricts σ) :
-    SoundnessMotive W g Δ (.infer .full σ e (.lamType d σ' body)) := by
+    SoundnessMotiveP BInv W g Δ (.infer .full σ e (.lamType d σ' body)) := by
   have hfootD : ∀ c, CValNames W.node d c →
       CFootprint W g (Form.inputNames W Δ (.infer .io σ e (.lamType d σ' body))) c := by
     intro c hc
@@ -215,7 +215,7 @@ theorem sound_lamFull {W : World} {g : GenContextC} {Δ : Ctx} {σ σ' : CEnv}
     | lamTypeDom hd => exact hfootD c hd
     | lamTypeEnv hσ => exact .ofKey (.inr (.inl (cEnvNames_of_restricts hres hσ)))
     | lamTypeBody hb => exact .ofKey (.inr (.inr (.lamBody hnd hb)))
-  have hIO : MotiveInferIO W g Δ σ e (.lamType d σ' body) := by
+  have hIO : MotiveInferIOP BInv W g Δ σ e (.lamType d σ' body) := by
     refine ⟨hfoot, fun L hL dep n Γ ρ ps₀ hnd₀ len m Ξ φ ls sub e' hΓ hρ hloc hσB hfm hσ hden hpt hty => ?_⟩
     have hLnd := hL.nodesAgree e _ hnd
     cases hden with
@@ -229,7 +229,7 @@ theorem sound_lamFull {W : World} {g : GenContextC} {Δ : Ctx} {σ σ' : CEnv}
         obtain ⟨B₀, hbTy, hT₀Eq⟩ := Defeq.lam_inv hT₀ hΓ
         have ⟨_, hPiTy⟩ := hT₀Eq.right
         have ⟨⟨uD, hDSort⟩, ⟨uB, hBSort⟩⟩ := Defeq.forallE_inv hPiTy
-        have hLEv : WorldAgreesC W g (Form.inputNames W Δ (.eval σ dom d)) L :=
+        have hLEv : WorldAgreesP BInv W g (Form.inputNames W Δ (.eval σ dom d)) L :=
           hL.of_sub (fun y hy => by
             rcases hy with hy | hy | hy
             · exact .inl hy
@@ -272,7 +272,7 @@ theorem sound_lamFull {W : World} {g : GenContextC} {Δ : Ctx} {σ σ' : CEnv}
       | _ => simp only [hLnd, Option.some.injEq, reduceCtorEq] at *
     | _ => simp only [hLnd, Option.some.injEq, reduceCtorEq] at *
   refine ⟨hIO, fun hu L hL hps hLu dep n len Γ ρ Ξ φ sub hΓ hctx hsubEq hρ hloc hσB hσid hfm hσ => ?_⟩
-  have hLDomInf : WorldAgreesC W g (Form.inputNames W Δ (.infer .full σ dom dt)) L :=
+  have hLDomInf : WorldAgreesP BInv W g (Form.inputNames W Δ (.infer .full σ dom dt)) L :=
     hL.of_sub (fun y hy => by
       rcases hy with hy | hy | hy
       · exact .inl hy
@@ -285,15 +285,15 @@ theorem sound_lamFull {W : World} {g : GenContextC} {Δ : Ctx} {σ σ' : CEnv}
       · exact .inl hy
       · exact .inr (.inl hy)
       · exact .inr (.inr (.lamDom hnd hy)))
-  have hLDomW : WorldAgreesC W g (Form.inputNames W Δ (.whnf dt (.sort u))) L :=
+  have hLDomW : WorldAgreesP BInv W g (Form.inputNames W Δ (.whnf dt (.sort u))) L :=
     hL.mono (fun c hc => by rcases hc with hc | hc; exact .ofKey (.inl hc); exact hfootDt c hc)
-  have hLDomEv : WorldAgreesC W g (Form.inputNames W Δ (.eval σ dom d)) L :=
+  have hLDomEv : WorldAgreesP BInv W g (Form.inputNames W Δ (.eval σ dom d)) L :=
     hL.of_sub (fun y hy => by
       rcases hy with hy | hy | hy
       · exact .inl hy
       · exact .inr (.inl hy)
       · exact .inr (.inr (.lamDom hnd hy)))
-  have hLBody : WorldAgreesC W g (Form.inputNames W Δ (.infer .full (σ.push (.rigidVar k d)) body bt)) L := by
+  have hLBody : WorldAgreesP BInv W g (Form.inputNames W Δ (.infer .full (σ.push (.rigidVar k d)) body bt)) L := by
     refine hL.mono ?_
     rintro c (hc | hc | hc)
     · exact .ofKey (.inl hc)
@@ -425,16 +425,16 @@ theorem sound_lamFull {W : World} {g : GenContextC} {Δ : Ctx} {σ σ' : CEnv}
 
 /-! ### 4. `inferSort .full` (`Derives.inferSort` `.full` → `MotiveInferFull`, D1) -/
 
-theorem sound_inferSort_full {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv}
+theorem sound_inferSort_full {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv}
     {e j : Std.U32} {u : Lvl}
     (hnd : W.node e = some (.«Sort» j))
     (hlvl : W.level j = some u)
     (hgate : Δ.Allows (u.under σ) ∧ (σ.noSubst = true → W.LevelUsesOnly j Δ.params)) :
-    SoundnessMotive W g Δ (.infer .full σ e (.sort (u.under σ).succ)) := by
+    SoundnessMotiveP BInv W g Δ (.infer .full σ e (.sort (u.under σ).succ)) := by
   have hfoot : ∀ c, CValNames W.node (.sort (u.under σ).succ) c →
       CFootprint W g (Form.inputNames W Δ (.infer .io σ e (.sort (u.under σ).succ))) c :=
     fun _ hc => by cases hc
-  have hIO : MotiveInferIO W g Δ σ e (.sort (u.under σ).succ) := by
+  have hIO : MotiveInferIOP BInv W g Δ σ e (.sort (u.under σ).succ) := by
     refine ⟨hfoot, fun L hL dep n Γ ρ ps₀ hnd₀ k m Ξ φ ls sub e' hΓ _ _ _ _ hσ hden _ _ => ?_⟩
     have hLnd := hL.nodesAgree e _ hnd
     cases hden with
@@ -452,7 +452,7 @@ theorem sound_inferSort_full {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv
     | _ => simp_all
   refine ⟨hIO, fun _ L hL hps _ dep n k Γ ρ Ξ φ sub _ _ _ _ _ _ hσns _ _ => ?_⟩
   have huses : W.LevelUsesOnly j L.ps := hps ▸ hgate.2 hσns
-  obtain ⟨r, hr⟩ := levelUsesOnly_toRawUnivDenotes hL L.hnodup huses
+  obtain ⟨r, hr⟩ := levelUsesOnly_toRawUnivDenotes hL.toWorldAgreesC L.hnodup huses
   have hlv : LvlDenotes L.ps u (⟦r⟧ : Level L.ps.length) :=
     rawUnivDenotes_lvlDenotes hr (hL.levelsAgree j u hlvl)
   have hlvSucc : LvlDenotes L.ps (u.under σ).succ (Level.succ (⟦r⟧ : Level L.ps.length)) := by
@@ -477,7 +477,7 @@ theorem sound_inferSort_full {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv
 
 /-! ### 5. `inferConst .full` (`Derives.inferConst` `.full` → `MotiveInferFull`, D1) -/
 
-theorem sound_inferConst_full {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv}
+theorem sound_inferConst_full {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv}
     {e n : Std.U32} {us : expr_ast.universe_args.UniverseArgs} {ls : List Lvl}
     {d : DeclInfo} {T : CVal}
     (hnd : W.node e = some (.Const n us))
@@ -487,19 +487,19 @@ theorem sound_inferConst_full {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEn
     (hgate : (Δ.unsafe_ = false → d.Safe) ∧
       (∀ u ∈ ls.map (·.under σ), Δ.Allows u) ∧
       (σ.noSubst = true → ∀ j ∈ Leap.EndStatement.UniverseArgs.toList us, W.LevelUsesOnly j Δ.params))
-    (ihCT : SoundnessMotive W g Δ (.constType n (ls.map (·.under σ)) T)) :
-    SoundnessMotive W g Δ (.infer .full σ e T) := by
+    (ihCT : SoundnessMotiveP BInv W g Δ (.constType n (ls.map (·.under σ)) T)) :
+    SoundnessMotiveP BInv W g Δ (.infer .full σ e T) := by
   have hfoot : ∀ c, CValNames W.node T c →
       CFootprint W g (Form.inputNames W Δ (.infer .io σ e T)) c :=
     fun c hc => (ihCT.1 c hc).of_sub (fun x hx => by
       rcases hx with hx | rfl; exact .inl hx; exact .inr (.inr (.const hnd)))
-  have hIO : MotiveInferIO W g Δ σ e T := by
+  have hIO : MotiveInferIOP BInv W g Δ σ e T := by
     refine ⟨hfoot, fun L hL dep m Γ ρ ps₀ hnd₀ k m' Ξ φ lsFun sub e' hΓ _ hloc _ _ hσ hden _ _ => ?_⟩
     have hLnd := hL.nodesAgree e _ hnd
     cases hden with
     | @const _ _ _ _ _ _ _ ls₀ occ rc t hnd' hres hcoord huden hdenCoord =>
       rw [hLnd] at hnd'; cases hnd'
-      have hLCT : WorldAgreesC W g (Form.inputNames W Δ (.constType n (ls.map (·.under σ)) T)) L :=
+      have hLCT : WorldAgreesP BInv W g (Form.inputNames W Δ (.constType n (ls.map (·.under σ)) T)) L :=
         hL.of_sub (fun x hx => by rcases hx with hx | rfl; exact .inl hx; exact .inr (.inr (.const hnd)))
       have hmapDen : List.Forall₂ (LvlDenotes L.ps) (ls.map (·.under σ)) (ls₀.map (fun lv => lv{lsFun})) := by
         unfold World.args at hargs
@@ -568,7 +568,7 @@ theorem sound_inferConst_full {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEn
         | some urest =>
           simp only [hrest, Pure.pure] at h1
           cases h1
-          obtain ⟨ra, hra⟩ := levelUsesOnly_toRawUnivDenotes hL L.hnodup (h2 a (by simp))
+          obtain ⟨ra, hra⟩ := levelUsesOnly_toRawUnivDenotes hL.toWorldAgreesC L.hnodup (h2 a (by simp))
           have huaDen : LvlDenotes L.ps (ua.under σ) ⟦ra⟧ := by
             have heq : ua.under σ = ua := by funext ψ; simp [Lvl.under, CEnv.subst_of_noSubst hσid]
             rw [heq]
@@ -581,7 +581,7 @@ theorem sound_inferConst_full {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEn
     simp only [List.length_map] at h1
     omega
   obtain ⟨t, hdenCoord, _⟩ := hdenAll lvList hlvLen
-  have hLCT : WorldAgreesC W g (Form.inputNames W Δ (.constType n (ls.map (·.under σ)) T)) L :=
+  have hLCT : WorldAgreesP BInv W g (Form.inputNames W Δ (.constType n (ls.map (·.under σ)) T)) L :=
     hL.of_sub (fun x hx => by rcases hx with hx | rfl; exact .inl hx; exact .inr (.inr (.const hnd)))
   obtain ⟨hT0, T', hTRep, hty⟩ :=
     ihCT.2 L hLCT Γ ρ occ rc lvList t hΓ hloc.2 hres hcoord hLList hdenCoord
@@ -613,7 +613,7 @@ theorem sound_inferConst_full {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEn
     rw [hdenCoord] at hden₂; cases hden₂
     exact htySub
   | bound _ hnd₂ | free hnd₂ _ | sort hnd₂ _ | app hnd₂ _ _ | lam hnd₂ _ _
-  | pi hnd₂ _ _ | letE hnd₂ _ _ _ | natLit hnd₂ _ | strLit hnd₂ _
+  | pi hnd₂ _ _ | letE hnd₂ _ _ _ | natLit hnd₂ _ | strLit hnd₂ _ | byteArrayLit hnd₂ _
   | proj hnd₂ _ _ _ _ _ _ _ _ _ _ => rw [hLnd] at hnd₂; cases hnd₂
 
 end Layered.Nbe.Sound

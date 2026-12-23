@@ -74,7 +74,7 @@ theorem substBlock_substOne_closed {vs : List RawTerm} {v : RawTerm} (hvs : ∀ 
           ↓reduceDIte, List.length_append, List.length_singleton]
         split_ifs
         all_goals first | omega | congr 1
-  | .free _, _ | .sort _, _ | .const _ _, _ | .natLit _, _ | .strLit _, _ => rfl
+  | .free _, _ | .sort _, _ | .const _ _, _ | .natLit _, _ | .strLit _, _ | .byteArrayLit _, _ => rfl
   | .app f a, d => by
     simp only [RawTerm.substBlock, substBlock_substOne_closed hvs hv f d, substBlock_substOne_closed hvs hv a d]
   | .lam t b, d => by
@@ -851,7 +851,7 @@ theorem substBlock_substBlock_closed {xa xb : List RawTerm} (hxa : ∀ x ∈ xa,
         · simp only [RawTerm.substBlock, hib, ↓reduceIte, hra, ↓reduceDIte, List.length_append]
           split_ifs
           all_goals first | omega | (congr 1; omega)
-  | .free _, _ | .sort _, _ | .const _ _, _ | .natLit _, _ | .strLit _, _ => rfl
+  | .free _, _ | .sort _, _ | .const _ _, _ | .natLit _, _ | .strLit _, _ | .byteArrayLit _, _ => rfl
   | .app f a, d => by
     simp only [RawTerm.substBlock, substBlock_substBlock_closed hxa hxb f d, substBlock_substBlock_closed hxa hxb a d]
   | .lam t b, d => by
@@ -900,7 +900,7 @@ theorem spine_substBlock_const (args : List RawTerm) (d : Nat) {n : U32} {us : L
     simp only [RawTerm.spine] at h
     cases h
     simp [RawTerm.spine, RawTerm.substBlock]
-  | .bound _, h | .free _, h | .sort _, h | .natLit _, h | .strLit _, h | .lam _ _, h | .pi _ _, h
+  | .bound _, h | .free _, h | .sort _, h | .natLit _, h | .strLit _, h | .byteArrayLit _, h | .lam _ _, h | .pi _ _, h
   | .letE _ _ _, h | .proj _ _ _, h => by simp [RawTerm.spine] at h
 
 

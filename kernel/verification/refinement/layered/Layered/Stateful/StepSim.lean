@@ -195,7 +195,8 @@ theorem meaningOfInput_readNode_iff {s : parse.Input} {nd : expr_ast.Node} {t : 
       | .Proj owner idx a =>
           ∃ nm ta, DenotesName s owner nm ∧ DenotesTerm s a ta ∧ t = .proj nm idx.val ta
       | .Nat k => t = .natLit k.val
-      | .Str str => t = .strLit str := by
+      | .Str str => t = .strLit str
+      | .ByteArray bs => t = .byteArrayLit (bs.val.map fun b => UInt8.ofNat b.val) := by
   cases nd with
   | Bound i => simp only [HandleInterp.readNode, Option.some.injEq]; exact eq_comm
   | Free i => simp only [HandleInterp.readNode, Option.some.injEq]; exact eq_comm
@@ -233,7 +234,7 @@ theorem meaningOfInput_readNode_iff {s : parse.Input} {nd : expr_ast.Node} {t : 
     exact ⟨fun ⟨nm, h1, ta, h2, h3⟩ => ⟨nm, ta, h1, h2, h3.symm⟩,
       fun ⟨nm, ta, h1, h2, h3⟩ => ⟨nm, h1, ta, h2, h3.symm⟩⟩
   | Nat k => simp only [HandleInterp.readNode, Option.some.injEq]; exact eq_comm
-  | Str str => simp only [HandleInterp.readNode, Option.some.injEq]; exact eq_comm
+  | Str _ | ByteArray _ => simp only [HandleInterp.readNode, Option.some.injEq]; exact eq_comm
 
 private theorem readHints_eq (h : env.Hints) : HandleInterp.readHints h = hintsOfRaw h := by
   cases h <;> rfl
@@ -278,7 +279,7 @@ private theorem meaningOfInput_readIndDecl_iff {s : parse.Input}
     {raw : declaration.Inductive} {t : Model.IndDecl} :
     (meaningOfInput s).readIndDecl raw = some t ↔ DenotesIndDecl s raw t := by
   cases t with
-  | mk sig idx ctors uf =>
+  | mk sig idx ctors uf imp isK proj eta large =>
     simp only [HandleInterp.readIndDecl, DenotesIndDecl, Option.bind_eq_bind, Option.bind_eq_some_iff, Pure.pure,
       Option.some.injEq, Model.IndDecl.mk.injEq, meaningOfInput_readSig_iff,
       list_mapM_option_iff, meaningOfInput_readCtorDecl_iff]
@@ -345,14 +346,14 @@ private theorem meaningOfInput_readKind_of_denotes {s : parse.Input}
     simp only [HandleInterp.readKind, eraseQuotMetaKind, Bind.bind, Option.bind, Pure.pure,
       meaningOfInput_term_iff.mpr h1, readHints_eq, h2]
   · rfl
-  · obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ := hd
+  · obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13⟩ := hd
     have hctors := (list_mapM_option_iff (meaningOfInput s).name).mpr
       (h3.imp fun _ _ hn => meaningOfInput_name_iff.mpr hn)
     have hall := (list_mapM_option_iff (meaningOfInput s).name).mpr
-      (h7.imp fun _ _ hn => meaningOfInput_name_iff.mpr hn)
+      (h6.imp fun _ _ hn => meaningOfInput_name_iff.mpr hn)
     simp only [HandleInterp.readKind, eraseQuotMetaKind, Bind.bind, Option.bind, Pure.pure,
-      h1, h2, hctors, h4, h5, h6, hall, meaningOfInput_level_iff.mpr h8,
-      meaningOfInput_level_iff.mpr h9]
+      h1, h2, hctors, h4, h5, hall, meaningOfInput_level_iff.mpr h7,
+      meaningOfInput_level_iff.mpr h8, h9, h10, h11, h12, h13]
   · obtain ⟨h1, h2, h3⟩ := hd
     simp only [HandleInterp.readKind, eraseQuotMetaKind, Bind.bind, Option.bind, Pure.pure,
       meaningOfInput_name_iff.mpr h1, h2, h3]
@@ -1145,7 +1146,7 @@ theorem input_node_nodeNamesIn {s s' : parse.Input}
   | Proj nm idx a =>
     simp only [bind_ok] at hcall
     exact hnamed nm (.Proj nm idx a) hcall
-  | Bound _ | Free _ | «Sort» _ | App _ _ | Lam _ _ | Pi _ _ | Let _ _ _ | Nat _ | Str _ =>
+  | Bound _ | Free _ | «Sort» _ | App _ _ | Lam _ _ | Pi _ _ | Let _ _ _ | Nat _ | Str _ | ByteArray _ =>
     obtain ⟨x, hx, hcall⟩ := bind_eq_ok hcall
     obtain ⟨⟨i, t'⟩, htn, hx⟩ := bind_eq_ok hx
     cases Result.ok_injective hx
@@ -1264,7 +1265,7 @@ private theorem children_before_true {nd : expr_ast.Node} {len : Usize}
     simp only [lift, bind_ok] at h
     have ha := Result.ok_injective h
     simpa [U32.cast_Usize_val_eq] using ha
-  | Bound _ | Free _ | «Sort» _ | Const _ _ | Nat _ | Str _ => trivial
+  | Bound _ | Free _ | «Sort» _ | Const _ _ | Nat _ | Str _ | ByteArray _ => trivial
 
 theorem terms_node_builder_agrees {s s' : parse.Input}
     {nd : expr_ast.Node} {res : U32}
@@ -1298,7 +1299,7 @@ theorem terms_node_builder_agrees {s s' : parse.Input}
         unfold scope_backend.Storage.node at hnode
         cases nd with
         | Free _ => trivial
-        | Bound _ | «Sort» _ | Const _ _ | App _ _ | Lam _ _ | Pi _ _ | Let _ _ _ | Proj _ _ _ | Nat _ | Str _ =>
+        | Bound _ | «Sort» _ | Const _ _ | App _ _ | Lam _ _ | Pi _ _ | Let _ _ _ | Proj _ _ _ | Nat _ | Str _ | ByteArray _ =>
           obtain ⟨tlen, htlen, hnode⟩ := bind_eq_ok hnode
           obtain ⟨bc, hbc, hnode⟩ := bind_eq_ok hnode
           split at hnode
@@ -1371,6 +1372,8 @@ theorem terms_node_builder_agrees {s s' : parse.Input}
       meaningOfInput_term_iff.mpr (by rw [← hsame]; exact .natLit hcell)⟩
   · exact ⟨.strLit _, meaningOfInput_readNode_iff.mpr rfl,
       meaningOfInput_term_iff.mpr (by rw [← hsame]; exact .strLit hcell)⟩
+  · exact ⟨.byteArrayLit _, meaningOfInput_readNode_iff.mpr rfl,
+      meaningOfInput_term_iff.mpr (by rw [← hsame]; exact .byteArrayLit hcell)⟩
 
 private theorem stepSimPost_of_builder {c : Call} {st pre post : HostState}
     {ret : CallReturn c} {obs : HostObs c}
@@ -1678,6 +1681,7 @@ theorem stepGraph_sim_inspect {st : HostState} {ev : CallEvent}
       | proj hc hn ha => rw [hcell] at hc; cases hc; exact ⟨_, _, hn, ha, rfl⟩
       | natLit hc => rw [hcell] at hc; cases hc; rfl
       | strLit hc => rw [hcell] at hc; cases hc; rfl
+      | byteArrayLit hc => rw [hcell] at hc; cases hc; rfl
     | _ => simp only [InspectionAgrees]
 
 /-- Both `ViewCallOp` arms (`declarationName`, `displayName`) under `ViewsIdle` (`rep_view_op_idle`). -/

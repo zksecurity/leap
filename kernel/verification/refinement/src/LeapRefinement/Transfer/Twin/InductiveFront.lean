@@ -554,7 +554,7 @@ theorem inductive.check_block_closed_loop1_src
           cases Result.ok_injective hs
           rw [bind_ok]
           exact (MBody.evalWith_lift_ok hrun).1
-      | Axiom | Definition _ _ | Opaque | Quot _ | Inductive _ _ _ _ _ _ _ _ _ | Constructor _ _ _ =>
+      | Axiom | Definition _ _ | Opaque | Quot _ | Inductive _ _ _ _ _ _ _ _ _ _ _ _ _ | Constructor _ _ _ =>
         rw [hk] at sRun
         dsimp only at sRun ⊢
         obtain ⟨hs, hmid⟩ := MBody.evalWith_lift_ok sRun
@@ -604,7 +604,7 @@ theorem inductive.check_block_closed_src {input : parse.Input} {inds : Slice ind
   | inr _ => exact (body_lift_ok h).1
 
 derive_transfer_source Leap.Host.Transfer.InductiveFront.name_map_get_src
-  from Leap.Host.Twin.Body.Kernel.storage.Map.get.i1040473751.LeapRefinement.Host.Twin.Bodies.L000_3
+  from Leap.Host.Twin.Body.Kernel.storage.Map.get.i1040473751.LeapRefinement.Host.Twin.Bodies.L000_6
   with "0"
 
 private abbrev LiteralLoopState := Slice U32 × core.slice.iter.Iter Str × env.Environment
@@ -933,7 +933,7 @@ private theorem uniformNameReport_agree {ev : env.Environment} {n : U32}
         (UniformSeen ⊕ UniformResult) :=
       (MBody.lift (env.Environment.impl.names ev)).bind fun arena =>
         (MBody.lift (lift (UScalar.cast .Usize n))).bind fun index =>
-          (MBody.ofBody (Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i1832015985.LeapRefinement.Host.Twin.Bodies.L000_5
+          (MBody.ofBody (Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i1832015985.LeapRefinement.Host.Twin.Bodies.L000_10
             arena index)).bind fun label =>
             MBody.lift (report label)
     PureReplyAgreement own (body.evalWith calls body.entry) := by
@@ -1339,12 +1339,12 @@ theorem inductive.dependencies.check_loop8_loop0_src
     exact (MBody.evalWith_lift_ok hrun).1
 
 private theorem declaration_resolving_loop0_terms :
-    ∀ dw input d seen needed missing i i1 ctors b b1 i2 all i3 i4 i5 out,
+    ∀ dw input d seen needed missing i i1 ctors b i2 all i3 i4 b1 b2 b3 b4 b5 i5 out,
       inductive.dependencies.DependencyWalk.declaration_resolving_loop0
-        dw input d seen needed missing i i1 ctors b b1 i2 all i3 i4 i5 = ok out →
+        dw input d seen needed missing i i1 ctors b i2 all i3 i4 b1 b2 b3 b4 b5 i5 = ok out →
       out.1.terms = dw.terms := by
   partial_induct inductive.dependencies.DependencyWalk.declaration_resolving_loop0
-  intro loop ih dw input d seen needed missing i i1 ctors b b1 i2 all i3 i4 i5 out h
+  intro loop ih dw input d seen needed missing i i1 ctors b i2 all i3 i4 b1 b2 b3 b4 b5 i5 out h
   obtain ⟨s, hs, h⟩ := bind_eq_ok h
   split at hs
   · split at hs
@@ -1354,7 +1354,7 @@ private theorem declaration_resolving_loop0_terms :
       obtain ⟨_, _, hs⟩ := bind_eq_ok hs
       cases Result.ok_injective hs
       simp only [Aeneas.Std.uncurry_apply_pair] at h
-      have hrec := ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h
+      have hrec := ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h
       exact hrec
     · cases Result.ok_injective hs
       cases Result.ok_injective h
@@ -1364,12 +1364,12 @@ private theorem declaration_resolving_loop0_terms :
     rfl
 
 private theorem declaration_resolving_loop1_terms :
-    ∀ dw input d seen needed missing i i1 ctors b b1 i2 all i3 i4 i5 out,
+    ∀ dw input d seen needed missing i i1 ctors b i2 all i3 i4 b1 b2 b3 b4 b5 i5 out,
       inductive.dependencies.DependencyWalk.declaration_resolving_loop1
-        dw input d seen needed missing i i1 ctors b b1 i2 all i3 i4 i5 = ok out →
+        dw input d seen needed missing i i1 ctors b i2 all i3 i4 b1 b2 b3 b4 b5 i5 = ok out →
       out.1.terms = dw.terms := by
   partial_induct inductive.dependencies.DependencyWalk.declaration_resolving_loop1
-  intro loop ih dw input d seen needed missing i i1 ctors b b1 i2 all i3 i4 i5 out h
+  intro loop ih dw input d seen needed missing i i1 ctors b i2 all i3 i4 b1 b2 b3 b4 b5 i5 out h
   obtain ⟨s, hs, h⟩ := bind_eq_ok h
   split at hs
   · split at hs
@@ -1379,7 +1379,7 @@ private theorem declaration_resolving_loop1_terms :
       obtain ⟨_, _, hs⟩ := bind_eq_ok hs
       cases Result.ok_injective hs
       simp only [Aeneas.Std.uncurry_apply_pair] at h
-      have hrec := ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h
+      have hrec := ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h
       exact hrec
     · cases Result.ok_injective hs
       cases Result.ok_injective h
@@ -1437,12 +1437,12 @@ private theorem declaration_resolving_terms
     obtain ⟨_, _, h⟩ := bind_eq_ok h
     cases Result.ok_injective h
     rfl
-  | Inductive _ _ _ _ _ _ _ _ _ =>
+  | Inductive _ _ _ _ _ _ _ _ _ _ _ _ _ =>
     rw [hk] at h
     obtain ⟨⟨_, _, _, _, _⟩, h0, h1⟩ := bind_eq_ok h
     simp only [Aeneas.Std.uncurry_apply_pair] at h1
-    have ht1 := declaration_resolving_loop1_terms _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h1
-    have ht0 := declaration_resolving_loop0_terms _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h0
+    have ht1 := declaration_resolving_loop1_terms _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h1
+    have ht0 := declaration_resolving_loop0_terms _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h0
     exact ht1.trans ht0
   | Constructor _ _ _ =>
     rw [hk] at h
@@ -1817,6 +1817,7 @@ theorem inductive.dependencies.check_src
   rw [Leap.Host.Twin.Body.Kernel.inductive.dependencies.check.eq_body] at h
   unfold inductive.dependencies.check
   obtain ⟨⟨natives, sn, cn⟩, hdep, h⟩ := body_bind_lift_ok h
+  obtain ⟨ba, hba, h⟩ := body_bind_lift_ok h
   obtain ⟨hs, hhs, h⟩ := body_bind_lift_ok h
   obtain ⟨dw, hdw, h⟩ := body_bind_lift_ok h
   have hdwT : dw.terms = input.t := check_loop0_terms _ _ _ _ hdw
@@ -1838,7 +1839,7 @@ theorem inductive.dependencies.check_src
   obtain ⟨⟨needed5, missing4⟩, hl5, h⟩ := body_bind_lift_ok h
   rw [hdep, bind_ok]
   simp only [Aeneas.Std.uncurry_apply_pair]
-  rw [hhs, bind_ok, hdw, bind_ok, hexpr', bind_ok, bind_ok, htake, bind_ok]
+  rw [hba, bind_ok, hhs, bind_ok, hdw, bind_ok, hexpr', bind_ok, bind_ok, htake, bind_ok]
   simp only [Aeneas.Std.uncurry_apply_pair]
   rw [← hneededEq, hl1, bind_ok]
   simp only [Aeneas.Std.uncurry_apply_pair]
@@ -2088,8 +2089,13 @@ theorem inductive.has_recursive_ctor_src {own : Option InputId} {t : term.Terms}
       obtain ⟨_, pre2⟩ := body_prefix _ _ slRun
       have hsl := inductive.literal_has_occ_src hnm legal1 slRun
       have legal2 := allReplies_suffix (pre2 ▸ legal1)
-      have hlp := inductive.has_occ_walk_loop_src hpacked hextra legal2 wRun
-      rw [hs0, bind_ok, hnl, bind_ok, hs1, bind_ok, hsl, bind_ok]
+      obtain ⟨s2, hs2, wRun⟩ := body_bind_lift_ok wRun
+      obtain ⟨bl, _, blRun, wRun⟩ := body_bind_ok wRun
+      obtain ⟨_, pre3⟩ := body_prefix _ _ blRun
+      have hbl := inductive.literal_has_occ_src hnm legal2 blRun
+      have legal3 := allReplies_suffix (pre3 ▸ legal2)
+      have hlp := inductive.has_occ_walk_loop_src hpacked hextra legal3 wRun
+      rw [hs0, bind_ok, hnl, bind_ok, hs1, bind_ok, hsl, bind_ok, hs2, bind_ok, hbl, bind_ok]
       exact hlp
     rw [hwSrc, bind_ok]
     exact (body_lift_ok run).1

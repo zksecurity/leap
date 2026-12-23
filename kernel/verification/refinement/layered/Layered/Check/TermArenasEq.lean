@@ -17,26 +17,28 @@ private theorem cells_of_values {α : Type} [Leap.EndStatement.ArenaRecord α] {
   rw [arenaCell_eq_vals ha, arenaCell_eq_vals hb, h]
 
 theorem TermArenasEq.refl (a : scope_backend.Storage) : TermArenasEq a a :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem TermArenasEq.symm {a b : scope_backend.Storage} (h : TermArenasEq a b) : TermArenasEq b a :=
-  ⟨h.packed.symm, h.extra.symm, h.level_args.symm, h.wide_masks.symm, h.nats.symm, h.strs.symm⟩
+  ⟨h.packed.symm, h.extra.symm, h.level_args.symm, h.wide_masks.symm, h.nats.symm, h.strs.symm, h.byte_arrays.symm⟩
 
 theorem TermArenasEq.trans {a b c : scope_backend.Storage} (h : TermArenasEq a b) (k : TermArenasEq b c) :
     TermArenasEq a c :=
   ⟨h.packed.trans k.packed, h.extra.trans k.extra, h.level_args.trans k.level_args,
-    h.wide_masks.trans k.wide_masks, h.nats.trans k.nats, h.strs.trans k.strs⟩
+    h.wide_masks.trans k.wide_masks, h.nats.trans k.nats, h.strs.trans k.strs,
+    h.byte_arrays.trans k.byte_arrays⟩
 
 /-- Stores whose term arenas hold the same values extend each other cell for cell. -/
 theorem TermArenasEq.extends {a b : scope_backend.Storage} (h : TermArenasEq a b) (wa : TermStoreWF a)
     (wb : TermStoreWF b) : TermArenasExtend a b := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> intro i x hx
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> intro i x hx
   · rwa [← cells_of_values wa.packed wb.packed h.packed]
   · rwa [← cells_of_values wa.extra wb.extra h.extra]
   · rwa [← cells_of_values wa.level_args wb.level_args h.level_args]
   · rwa [← cells_of_values wa.wide_masks wb.wide_masks h.wide_masks]
   · rwa [← cells_of_values wa.nats wb.nats h.nats]
   · rwa [← cells_of_values wa.strs wb.strs h.strs]
+  · rwa [← cells_of_values wa.byte_arrays wb.byte_arrays h.byte_arrays]
 
 /-- Stores whose term arenas hold the same values read the same terms. -/
 theorem TermArenasEq.cells_eq {a b : scope_backend.Storage} (h : TermArenasEq a b) (wa : TermStoreWF a)

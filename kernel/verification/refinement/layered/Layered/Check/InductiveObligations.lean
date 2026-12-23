@@ -37,7 +37,7 @@ open Leap.SessionTheory (CtxEquiv)
 namespace Layered.Check
 
 /-- Single-rule primary ι-reduction obligation (without `B.RecAllowed`, which
-`recAllowed_of_generate_phase3` discharges separately) for `publicRule_iota_sound_primary`. -/
+`Model.Admission.recAllowed` discharges separately) for `publicRule_iota_sound_primary`. -/
 def PrimaryRuleIotaOblig {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig} {I : Inductive ζ₀ ι}
     {pre₁ : punitEnv.as ⟶ (E₀.snoc (.inductive I)).as}
     (B₁ : BindingTable (E₀.snoc (.inductive I)) pre₁)
@@ -139,7 +139,7 @@ def IndRowBind {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig} {I : Inductive ζ
       ∃ occC, B₁.resolve (ind.ctors.val[j]'hj) = some occC ∧
         B₁.coord occC = some (.ctor .here s ⟨j, hct ▸ hj⟩)) ∧
   (recursive = false → ∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')), (ι.ctors s' c).nrecFields = 0) ∧
-  (B.level ≠ .zero →
+  (ind.is_impredicative = false →
     (∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')) (f : Fin (ι.ctors s' c).nfields),
       ((B.ctors s' c).ordinary f).level ≤ B.level) ∧
     (∀ (s' : Fin ι.nsorts) (c : Fin (ι.nctors s')) (r : Fin (ι.ctors s' c).nrecFields),
@@ -171,7 +171,7 @@ def RecrCtorOblig {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig} {I : Inductive
         (inds[s.val]'(hnsorts ▸ s.isLt)).d.name →
       ∀ r ∈ rules.val, PrimaryRuleIotaOblig B₁ (termCell nodesOut) (arenaCell levelsOut) ps hnd s dec hpsLen r
 
-/-- The typing of a block's constructors that `ordinary_block_admit_and_setSupported` consumes: its ordinary
+/-- The direct typing of a block's constructors: its ordinary
 fields and their levels, its recursive fields' telescopes and indices, and its target indices. -/
 def BlockDirectWF {ζ₀ : Sigs} (E₀ : Env ζ₀) {ι : IndSig} (I : Inductive ζ₀ ι) (h0 : ι.nnested = 0) : Prop :=
   (∀ (s : Fin ι.nsorts) (c : Fin (ι.nctors s)) (f : Fin (ι.ctors s c).nfields),
@@ -241,7 +241,7 @@ def NewIndPropProjOblig {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig} {I : Ind
 former, each family's motive certificate and its `InfoIn` locals, the order of all the opened locals, the minor premise
 locals among them, the number of minor premises, the gadgets' invariant over the block's rows, the output arenas
 `NOut`/`LOut` the checkers' arenas embed into, and the cells of the levels and of `Zero` there. -/
-def RecDeclCerts (rows : U32 → Option env.Decl) (ds : List env.Decl) (ck5 ck7 ck8 : check.Checker)
+def RecDeclCerts (scope : CheckScope) (rows : U32 → Option env.Decl) (ds : List env.Decl) (ck5 ck7 ck8 : check.Checker)
     (selfRec : inductive.Recursors)
     (NOut : scope_backend.Storage) (LOut : verified_arena.Arena level_ast.Univ) (Δ : Ctx)
     (inds : List inductive.Ind) (ctors : List inductive.Ctor) (i0 : inductive.Ind) (levels : Slice U32) (elim : U32)
@@ -249,10 +249,10 @@ def RecDeclCerts (rows : U32 → Option env.Decl) (ds : List env.Decl) (ck5 ck7 
     (Is : List (List (U32 × RawTerm) × (U32 × RawTerm) × (U32 × RawTerm))) : Prop :=
   ∃ (T : LocalTable) (infos : List inductive.Info) (e0 : U32) (params : List U32)
     (opens : List (List (U32 × RawTerm))),
-    PiPeel (engineWorld ck8.en) T Δ (termCell ck8.en.t.scope) ck8.gadgets i0.d.ty Pv e0 ∧
+    PiPeel (scopedEngineWorld scope ck8.en) T Δ (termCell ck8.en.t.scope) ck8.gadgets i0.d.ty Pv e0 ∧
     Pv.length = i0.params.val ∧
     List.Forall₂ (VarOK ck8.en.t.scope ck8.en.locals) params Pv ∧
-    List.Forall₂ (fun i info => ∃ n, MotiveCert (engineWorld ck8.en) T Δ ck8.en ck8.gadgets n Pv levels elim i info)
+    List.Forall₂ (fun i info => ∃ n, MotiveCert (scopedEngineWorld scope ck8.en) T Δ ck8.en ck8.gadgets n Pv levels elim i info)
       inds infos ∧
     List.Forall₂ (InfoIn ck8.en.t.scope ck8.en.locals) infos Is ∧
     Mv = Is.map (·.2.2) ∧
@@ -274,14 +274,14 @@ def RecDeclCerts (rows : U32 → Option env.Decl) (ds : List env.Decl) (ck5 ck7 
 def omittedNames (generated : List env.Decl) (recs : List inductive.Rec) : List U32 :=
   (generated.map (·.name)).filter (fun n => recs.all (·.d.name != n))
 
-/-- Single-constructor row binding obligation (genuinely consumes the constructor telescope,
-`CtorStep` chain, and `PosWalk` decomposition derived by `ctorCert_to_ctorTele_and_pos`
-from Phase 2's `CtorCert`, mirroring `hFormerMatch`, before supplying `rowReadsAsC_new_constructor`). -/
+/-- Single-constructor row binding obligation (consumes the constructor telescope,
+`CtorStep` chain, and `PosWalk` decomposition derived from Phase 2's `CtorCert`
+before supplying `rowReadsAsC_new_constructor`). -/
 def CtorRowBind {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig} {I : Inductive ζ₀ ι}
     {pre₁ : punitEnv.as ⟶ (E₀.snoc (.inductive I)).as}
     (B₁ : BindingTable (E₀.snoc (.inductive I)) pre₁)
     (dec : IndBlockDecor (E₀.snoc (.inductive I)) .here)
-    (rowsC : U32 → Option env.Decl) (ck3 : check.Checker) (G3 : Ghost) (Δ3 : Ctx)
+    (scope : CheckScope) (rowsC : U32 → Option env.Decl) (ck3 : check.Checker) (G3 : Ghost) (Δ3 : Ctx)
     (inds : Slice inductive.Ind) (params levels : Slice U32) (ul : Lvl)
     (nodesOut : Nat → Option expr_ast.Node)
     (ps : List U32) (hnd0 : ps.Nodup) (hnlevels : ι.nlevels = ps.length)
@@ -309,7 +309,7 @@ def CtorRowBind {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig} {I : Inductive �
       (∀ (k : Nat) (hk : k < xs.length),
         let Δ_pre : Metalean.Ctx (ζ₀.snoc (.inductive ι)) ps.length 0 k :=
           (splitTele0 (p := k) (q := xs.length - k) (Δ_ctor.castEnd (by omega))).1
-        CtorStep rowsC (engineWorld ck3.en) G3.locals Δ3 ck3 i0.params params ul .Positive inds levels
+        CtorStep rowsC (scopedEngineWorld scope ck3.en) G3.locals Δ3 ck3 i0.params params ul .Positive inds levels
           (states[k]'(by omega)) (doms[k]'(by omega)) (xs[k]'hk) (states[k + 1]'(by omega)) ∧
         ExprDenotes E₁ .all B₁ nodesCk3 levelsCk3 ps hnd0 (varTele Δ_pre)
           (fun _ => none) (doms[k]'(by omega))
@@ -389,7 +389,7 @@ the rigid reading of its type (`CtorRigidMatch`), and its family, the `s`-th of 
 physical constructor's later binders and target do not mention its recursive fields (`CtorRecUnused`), and its
 recursive fields correspond to the logical ones (`CtorRecMatch`). -/
 def CtorsOrdMatch {ζ₀ : Sigs} {E₀ : Env ζ₀} {pre : punitEnv.as ⟶ E₀.as} (B₀ : BindingTable E₀ pre)
-    (ck3 : check.Checker) (T : LocalTable) (Δ : Ctx) (ps : List U32) (hnd : ps.Nodup) {ι : IndSig}
+    (scope : CheckScope) (ck3 : check.Checker) (T : LocalTable) (Δ : Ctx) (ps : List U32) (hnd : ps.Nodup) {ι : IndSig}
     (I : Inductive ζ₀ ι) (hnl : ι.nlevels = ps.length) (np : Nat) (ctors : List inductive.Ctor)
     (shapes : List (alloc.vec.Vec (Option (U32 × Usize)))) (names : List U32) (h0 : ι.nnested = 0)
     (lvls : List U32) (rowsF : U32 → Option env.Decl) (npU : Usize) (paramsS lvlsS : Slice U32) (ul : Lvl)
@@ -398,10 +398,10 @@ def CtorsOrdMatch {ζ₀ : Sigs} {E₀ : Env ζ₀} {pre : punitEnv.as ⟶ E₀.
     ∃ (j : Nat) (hj : j < ctors.length) (hjs : j < shapes.length),
       (∀ (xs : List U32) (sF : CtorWalkState) (ef : U32),
         CtorTele (termCell ck3.en.t.scope)
-          (CtorStep rowsF (engineWorld ck3.en) T Δ ck3 npU paramsS ul .Positive indsS lvlsS)
+          (CtorStep rowsF (scopedEngineWorld scope ck3.en) T Δ ck3 npU paramsS ul .Positive indsS lvlsS)
           ([], alloc.vec.Vec.new U32, alloc.vec.Vec.new (Option (U32 × Usize))) (ctors[j]'hj).d.ty xs sF ef →
         OpenedRun ck3.en.t.scope ck3.en.locals xs sF.1 →
-        CtorOrdMatch B₀ (termCell ck3.en.t.scope) (arenaCell ck3.en.t.u.levels) ps hnd (engineWorld ck3.en)
+        CtorOrdMatch B₀ (termCell ck3.en.t.scope) (arenaCell ck3.en.t.u.levels) ps hnd (scopedEngineWorld scope ck3.en)
           T Δ I hnl np s c (ctors[j]'hj) (shapes[j]'hjs).val sF.1) ∧
       (∀ hnp : ι.nparams = np, CtorRigidMatch B₀ (termCell ck3.en.t.scope) (arenaCell ck3.en.t.u.levels) ps hnd
         I hnl np hnp s c (ctors[j]'hj) (shapes[j]'hjs).val) ∧
@@ -411,18 +411,20 @@ def CtorsOrdMatch {ζ₀ : Sigs} {E₀ : Env ζ₀} {pre : punitEnv.as ⟶ E₀.
         (ctors[j]'hj) (shapes[j]'hjs).val names lvls
 
 /-- `c` fills one of the `Known` slots whose names the strengthening keeps in every masked world
-(`KnownClean`, `StringKnownClean`). -/
+(`KnownClean`, `StringKnownClean`, `ByteArrayKnownClean`). -/
 def KnownSlot (W : World) (c : U32) : Prop :=
   W.known.nat = some c ∨ W.known.nat_zero = some c ∨ W.known.nat_succ = some c ∨
     W.known.bool_true = some c ∨ W.known.bool_false = some c ∨ W.known.string = some c ∨
     W.known.string_of_list = some c ∨ W.known.char_ = some c ∨ W.known.char_of_nat = some c ∨
+    W.known.byte_array = some c ∨ W.known.array = some c ∨ W.known.array_mk = some c ∨
+    W.known.uint8 = some c ∨ W.known.uint8_of_nat = some c ∨
     W.known.list = some c ∨ W.known.list_nil = some c ∨ W.known.list_cons = some c
 
 /-- A name no known constant slot holds fills no `Known` slot. -/
 theorem not_knownSlot {W : World} {m : U32} (h : ∀ i : Nat, (knownOptions W.known)[i]? ≠ some (some m)) :
     ¬ KnownSlot W m := by
   intro hk
-  rcases hk with hk | hk | hk | hk | hk | hk | hk | hk | hk | hk | hk | hk
+  rcases hk with hk | hk | hk | hk | hk | hk | hk | hk | hk | hk | hk | hk | hk | hk | hk | hk | hk
   · exact h 0 (by simp [knownOptions, hk])
   · exact h 1 (by simp [knownOptions, hk])
   · exact h 2 (by simp [knownOptions, hk])
@@ -432,6 +434,11 @@ theorem not_knownSlot {W : World} {m : U32} (h : ∀ i : Nat, (knownOptions W.kn
   · exact h 4 (by simp [knownOptions, hk])
   · exact h 5 (by simp [knownOptions, hk])
   · exact h 6 (by simp [knownOptions, hk])
+  · exact h 16 (by simp [knownOptions, hk])
+  · exact h 14 (by simp [knownOptions, hk])
+  · exact h 15 (by simp [knownOptions, hk])
+  · exact h 18 (by simp [knownOptions, hk])
+  · exact h 19 (by simp [knownOptions, hk])
   · exact h 7 (by simp [knownOptions, hk])
   · exact h 8 (by simp [knownOptions, hk])
   · exact h 9 (by simp [knownOptions, hk])

@@ -143,8 +143,8 @@ theorem auxTemplate_reads_ctor (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (be
     {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
     (ctorNames : Fin syn.registry.length → List Name)
     (hctorRows : ∀ a, ∃ row ∈ P.rows, row.name = (syn.registry[a]).key.containerOcc ∧
-      ∃ np ni rec refl nst all res idx,
-        row.kind = .former np ni (ctorNames a) rec refl nst all res idx)
+      ∃ np ni rec nst all res idx imp isK hasProj hasEta large,
+        row.kind = .former np ni (ctorNames a) rec nst all res idx imp isK hasProj hasEta large)
     (a : Fin syn.registry.length) (c : Fin ((bev.entry a).J.nctors (bev.entry a).sort)) :
     let I := blockOf P b syn bev
     let E₁ := P.E.snoc (.inductive I)
@@ -181,10 +181,10 @@ theorem auxTemplate_reads_ctor (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (be
   have hE₁ : EnvWF E₁ := blockOf_envWF P b syn bev hlay
   have hB := hE₁.inductiveWF .here
   have hext := blockRoles_extends P b syn bev
-  obtain ⟨rC, hrCmem, hrCnm, _, _, _, _, _, _, _, _, hrCkind⟩ := hctorRows a
+  obtain ⟨rC, hrCmem, hrCnm, _, _, _, _, _, _, _, _, _, _, _, _, hrCkind⟩ := hctorRows a
   obtain ⟨_, _, _, _, hrco, _, _, _, _, _, hrf, _, _, _⟩ := P.denotes.reads rC hrCmem
-  obtain ⟨ιC, ηC, sC, decC, hrcEq, hdecC, _, _, _, ⟨hctLen, hctCoords⟩, _, hrfeC, _, _⟩ :=
-    hrf _ _ _ _ _ _ _ _ _ hrCkind
+  obtain ⟨ιC, ηC, sC, decC, hrcEq, hdecC, _, _, _, _, _, _, _, _, ⟨hctLen, hctCoords⟩, _, hrfeC, _, _⟩ :=
+    hrf _ _ _ _ _ _ _ _ _ _ _ _ _ hrCkind
   have hcoE := (bev.reads.2.2.2.2.2.1 a).1
   rw [← hrCnm, hrco, hrcEq] at hcoE
   cases hcoE
@@ -257,12 +257,14 @@ def genTermAvoidsPriv (priv : Nat → Name) : GenTerm → Prop
   | .proj _ _ s => genTermAvoidsPriv priv s
   | .natLit k => ∀ nm ∈ natLitUsedNames k, ∀ a, nm ≠ priv a
   | .strLit s => ∀ nm ∈ strLitUsedNames s, ∀ a, nm ≠ priv a
+  | .byteArrayLit s => ∀ nm ∈ byteArrayLitUsedNames s, ∀ a, nm ≠ priv a
 
 theorem genTermAvoidsPriv_toGen_iff {priv : Nat → Name} :
     ∀ {e : OpenTerm}, genTermAvoidsPriv priv (OpenTerm.toGen e) ↔ e.AvoidsPriv priv
   | .bound _ | .free _ | .sort _ => Iff.rfl
   | .natLit _ => Iff.rfl
   | .strLit _ => Iff.rfl
+  | .byteArrayLit _ => Iff.rfl
   | .const (.name _) _ => Iff.rfl
   | .const (.priv _) _ => Iff.rfl
   | .app f a | .lam f a | .pi f a =>
@@ -283,7 +285,7 @@ theorem genTermAvoidsPriv_mapVars {priv : Nat → Name}
   | bound i => exact hB d i
   | free x => exact hF d x
   | sort _ => trivial
-  | natLit _ | strLit _ | const _ _ => exact he
+  | natLit _ | strLit _ | byteArrayLit _ | const _ _ => exact he
   | app _ _ ih1 ih2 | lam _ _ ih1 ih2 | pi _ _ ih1 ih2 => exact ⟨ih1 he.1, ih2 he.2⟩
   | letE _ _ _ ih1 ih2 ih3 => exact ⟨ih1 he.1, ih2 he.2.1, ih3 he.2.2⟩
   | proj hd _ _ ih =>
@@ -295,7 +297,7 @@ theorem genTermAvoidsPriv_abstractAt_iff {priv : Nat → Name} {x d : Nat} :
     ∀ {e : GenTerm}, genTermAvoidsPriv priv (e.abstractAt x d) ↔ genTermAvoidsPriv priv e
   | .bound _ => Iff.rfl
   | .free y => by unfold OpenTermH.abstractAt OpenTermH.mapVars; split <;> simp [genTermAvoidsPriv]
-  | .sort _ | .natLit _ | .strLit _ | .const _ _ => Iff.rfl
+  | .sort _ | .natLit _ | .strLit _ | .byteArrayLit _ | .const _ _ => Iff.rfl
   | .app f a | .lam f a | .pi f a =>
     and_congr (genTermAvoidsPriv_abstractAt_iff (e := f)) (genTermAvoidsPriv_abstractAt_iff (e := a))
   | .letE A v b =>
@@ -354,7 +356,7 @@ theorem genTermAvoidsPrivAfter_abstractAt {priv : Nat → Name} :
     cases e with
     | pi _ B => exact ihn h
     | free _ => unfold OpenTermH.abstractAt OpenTermH.mapVars; split <;> trivial
-    | bound _ | sort _ | const _ _ | app _ _ | lam _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ => trivial
+    | bound _ | sort _ | const _ _ | app _ _ | lam _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ => trivial
 
 theorem genTermAvoidsPrivAfter_substOne {priv : Nat → Name} :
     ∀ {n d : Nat} {e v : GenTerm},
@@ -374,7 +376,7 @@ theorem genTermAvoidsPrivAfter_substOne {priv : Nat → Name} :
         | zero => intro _ h; exact h
         | succ k ihk => intro t ht; cases t with | pi _ B => exact ihk B ht.2 | _ => trivial
       exact hdown (n + 1) _ h1
-    | free _ | sort _ | const _ _ | app _ _ | lam _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ => trivial
+    | free _ | sort _ | const _ _ | app _ _ | lam _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ => trivial
 
 theorem genTermAvoidsPriv_openPis_after {priv : Nat → Name} :
     ∀ {vs : List GenTerm} {t rhs : GenTerm},
@@ -391,7 +393,7 @@ theorem genTermAvoidsPriv_openPis_after {priv : Nat → Name} :
   | _ :: _, .sort _, _, hop, _, _ | _ :: _, .const _ _, _, hop, _, _
   | _ :: _, .app _ _, _, hop, _, _ | _ :: _, .lam _ _, _, hop, _, _
   | _ :: _, .letE _ _ _, _, hop, _, _ | _ :: _, .proj _ _ _, _, hop, _, _
-  | _ :: _, .natLit _, _, hop, _, _ | _ :: _, .strLit _, _, hop, _, _ => by cases hop
+  | _ :: _, .natLit _, _, hop, _, _ | _ :: _, .strLit _, _, hop, _, _ | _ :: _, .byteArrayLit _, _, hop, _, _ => by cases hop
 
 theorem genTermAvoidsPrivAfter_bindRaw {priv : Nat → Name} :
     ∀ {bs : List (OpenBinderH GenHead)} {body : GenTerm},
@@ -434,7 +436,7 @@ theorem genTermAvoidsPriv_apps_iff {priv : Nat → Name} {f : GenTerm} :
 theorem avoidsPriv_of_close_toOpen {priv : Nat → Name} :
     ∀ {e : OpenTerm}, (OpenTerm.close priv e).toOpen.AvoidsPriv priv → e.AvoidsPriv priv
   | .bound _, _ | .free _, _ | .sort _, _ => trivial
-  | .natLit _, h | .strLit _, h => h
+  | .natLit _, h | .strLit _, h | .byteArrayLit _, h => h
   | .const (.name _) _, h => h
   | .const (.priv _) _, _ => trivial
   | .app _ _, ⟨h1, h2⟩ => ⟨avoidsPriv_of_close_toOpen h1, avoidsPriv_of_close_toOpen h2⟩
@@ -881,7 +883,7 @@ theorem genTermNoPriv_bindRaw_iff {isLam : Bool} :
       intro x d e; induction e generalizing d with
       | bound _ => exact Iff.rfl
       | free _ => unfold OpenTermH.abstractAt OpenTermH.mapVars; split <;> simp [genTermNoPriv]
-      | sort _ | natLit _ | strLit _ | const _ _ => exact Iff.rfl
+      | sort _ | natLit _ | strLit _ | byteArrayLit _ | const _ _ => exact Iff.rfl
       | app _ _ ih1 ih2 | lam _ _ ih1 ih2 | pi _ _ ih1 ih2 =>
         simp only [OpenTermH.abstractAt, OpenTermH.mapVars, genTermNoPriv]; exact and_congr ih1 ih2
       | letE _ _ _ ih1 ih2 ih3 =>
@@ -914,7 +916,7 @@ theorem genTermNoPriv_apps_iff {f : GenTerm} :
 theorem genTermNoPriv_of_toTerm?_eq_some {g : GenTerm} {t : Term}
     (h : GenTerm.toTerm? g = some t) : genTermNoPriv g := by
   induction g generalizing t with
-  | bound _ | free _ | sort _ | natLit _ | strLit _ => trivial
+  | bound _ | free _ | sort _ | natLit _ | strLit _ | byteArrayLit _ => trivial
   | const hd _ =>
     cases hd with
     | name _ => trivial

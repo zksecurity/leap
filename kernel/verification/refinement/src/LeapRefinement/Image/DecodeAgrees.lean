@@ -665,6 +665,22 @@ theorem utf8_matches {γ δ : Type} (s : Slice U8) (msg : Str) {f : String → R
       rw [utf8Error_of_fromUTF8 _ hu 0] at he
       cases he
 
+private theorem matches_flag {α β : Type} (w : U32) {f : Bool → Result α} {o : Option β}
+    {R : α → β → Prop} (h : Matches (f (decide (w.val ≠ 0))) o R) :
+    Matches (do
+      let b ← Kernel.snapshot.decode.decode_decl_entry.closure.Insts.CoreOpsFunctionFnTupleU32Bool.call () w
+      f b) (if w.val > 1 then none else o) R := by
+  unfold Kernel.snapshot.decode.decode_decl_entry.closure.Insts.CoreOpsFunctionFnTupleU32Bool.call
+  by_cases hle : w.val ≤ 1
+  · have hw : (w <= 1#u32) = true := by simp [UScalar.le_equiv]; exact hle
+    have hgt : ¬ w.val > 1 := by omega
+    simp only [massert, hw, ↓reduceIte, Std.bind_ok, hgt, bne_zero]
+    exact h
+  · have hw : (w <= 1#u32) = false := by simp [UScalar.le_equiv]; omega
+    have hgt : w.val > 1 := by omega
+    simp only [massert, hw, Bool.false_eq_true, ↓reduceIte, Std.bind_fail, hgt]
+    exact Matches.fail
+
 /-- The kind payload of a declaration record: the reading's `decodeKind` as a kernel kind. -/
 theorem kind_matches (w64 : System.Platform.numBits = 64) {all : Slice U8} {d : Directory}
     {image : alloc.sync.Arc Kernel.flat.Image} (hL : Loaded all d image) (i : Usize)
@@ -686,26 +702,48 @@ theorem kind_matches (w64 : System.Platform.numBits = 64) {all : Slice U8} {d : 
       | 2#uscalar => Result.ok env.Kind.Opaque
       | 3#uscalar =>
         do
-        let i4 ← Slice.index_usize p 0#usize
-        let i5 ← lift (UScalar.cast .Usize i4)
-        let i6 ← Slice.index_usize p 1#usize
-        let i7 ← lift (UScalar.cast .Usize i6)
-        let i8 ← Slice.index_usize p 2#usize
-        let i9 ← Slice.index_usize p 7#usize
-        let i10 ← Slice.index_usize p 8#usize
-        let i11 ← lift (UScalar.cast .Usize i10)
-        let i12 ← Slice.index_usize p 3#usize
-        let i13 ← Slice.index_usize p 4#usize
-        let s ← snapshot.decode.words image i12 i13
+        let i5 ← Slice.index_usize p 0#usize
+        let i6 ← lift (UScalar.cast .Usize i5)
+        let i7 ← Slice.index_usize p 1#usize
+        let i8 ← lift (UScalar.cast .Usize i7)
+        let i9 ← Slice.index_usize p 2#usize
+        let b ←
+          snapshot.decode.decode_decl_entry.closure.Insts.CoreOpsFunctionFnTupleU32Bool.call
+            () i9
+        let i10 ← Slice.index_usize p 3#usize
+        let i11 ← Slice.index_usize p 4#usize
+        let s ← snapshot.decode.words image i10 i11
         let v ← alloc.slice.Slice.to_vec core.clone.CloneU32 s
-        let i14 ← Slice.index_usize p 5#usize
-        let i15 ← Slice.index_usize p 6#usize
-        let s1 ← snapshot.decode.words image i14 i15
+        let i12 ← Slice.index_usize p 5#usize
+        let i13 ← Slice.index_usize p 6#usize
+        let s1 ← snapshot.decode.words image i12 i13
         let v1 ← alloc.slice.Slice.to_vec core.clone.CloneU32 s1
-        let i16 ← Slice.index_usize p 9#usize
-        let i17 ← Slice.index_usize p 10#usize
-        Result.ok (env.Kind.Inductive i5 i7 v (i8 != 0#u32) (i9 != 0#u32) i11 v1 i16
-          i17)
+        let i14 ← Slice.index_usize p 7#usize
+        let i15 ← lift (UScalar.cast .Usize i14)
+        let i16 ← Slice.index_usize p 8#usize
+        let i17 ← Slice.index_usize p 9#usize
+        let i18 ← Slice.index_usize p 10#usize
+        let b1 ←
+          snapshot.decode.decode_decl_entry.closure.Insts.CoreOpsFunctionFnTupleU32Bool.call
+            () i18
+        let i19 ← Slice.index_usize p 11#usize
+        let b2 ←
+          snapshot.decode.decode_decl_entry.closure.Insts.CoreOpsFunctionFnTupleU32Bool.call
+            () i19
+        let i20 ← Slice.index_usize p 12#usize
+        let b3 ←
+          snapshot.decode.decode_decl_entry.closure.Insts.CoreOpsFunctionFnTupleU32Bool.call
+            () i20
+        let i21 ← Slice.index_usize p 13#usize
+        let b4 ←
+          snapshot.decode.decode_decl_entry.closure.Insts.CoreOpsFunctionFnTupleU32Bool.call
+            () i21
+        let i22 ← Slice.index_usize p 14#usize
+        let b5 ←
+          snapshot.decode.decode_decl_entry.closure.Insts.CoreOpsFunctionFnTupleU32Bool.call
+            () i22
+        Result.ok (env.Kind.Inductive i6 i8 v b i15 v1 i16 i17
+          b1 b2 b3 b4 b5)
       | 4#uscalar =>
         do
         let i4 ← Slice.index_usize p 0#usize
@@ -795,8 +833,7 @@ theorem kind_matches (w64 : System.Platform.numBits = 64) {all : Slice U8} {d : 
     apply Matches.bind (index_lit_matches p 0#usize 0 rfl); intro a0 _ _ h; subst h
     apply Matches.bind (index_lit_matches p 1#usize 1 rfl); intro a1 _ _ h; subst h
     apply Matches.bind (index_lit_matches p 2#usize 2 rfl); intro a2 _ _ h; subst h
-    apply Matches.bind (index_lit_matches p 7#usize 7 rfl); intro a7 _ _ h; subst h
-    apply Matches.bind (index_lit_matches p 8#usize 8 rfl); intro a8 _ _ h; subst h
+    apply matches_flag a2
     apply Matches.bind (index_lit_matches p 3#usize 3 rfl); intro a3 _ _ h; subst h
     apply Matches.bind (index_lit_matches p 4#usize 4 rfl); intro a4 _ _ h; subst h
     apply Matches.bind (words_matches w64 hL a3 a4); intro s1 _ _ h; subst h
@@ -807,10 +844,21 @@ theorem kind_matches (w64 : System.Platform.numBits = 64) {all : Slice U8} {d : 
     apply Matches.bind (words_matches w64 hL a5 a6); intro s2 _ _ h; subst h
     obtain ⟨v2, hv2, hk2⟩ := to_vec_u32 s2
     simp only [hv2, Std.bind_ok]
+    apply Matches.bind (index_lit_matches p 7#usize 7 rfl); intro a7 _ _ h; subst h
+    apply Matches.bind (index_lit_matches p 8#usize 8 rfl); intro a8 _ _ h; subst h
     apply Matches.bind (index_lit_matches p 9#usize 9 rfl); intro a9 _ _ h; subst h
     apply Matches.bind (index_lit_matches p 10#usize 10 rfl); intro a10 _ _ h; subst h
+    apply matches_flag a10
+    apply Matches.bind (index_lit_matches p 11#usize 11 rfl); intro a11 _ _ h; subst h
+    apply matches_flag a11
+    apply Matches.bind (index_lit_matches p 12#usize 12 rfl); intro a12 _ _ h; subst h
+    apply matches_flag a12
+    apply Matches.bind (index_lit_matches p 13#usize 13 rfl); intro a13 _ _ h; subst h
+    apply matches_flag a13
+    apply Matches.bind (index_lit_matches p 14#usize 14 rfl); intro a14 _ _ h; subst h
+    apply matches_flag a14
     exact Matches.pure (by
-      simp [kindK, u32_val_some, usize_cast_some w64, bne_zero, hk1, hk2])
+      simp [kindK, u32_val_some, usize_cast_some w64, hk1, hk2])
   · -- constructor
     simp only [lift, Std.bind_ok]
     apply Matches.bind (index_lit_matches p 0#usize 0 rfl)
@@ -952,8 +1000,8 @@ theorem hash_step_val (f : U128) (w : U32) :
 
 /-- The theorem-hash fold over a slice's words. -/
 theorem hash_fold : ∀ (l : List U32) (acc : U128),
-    ∃ acc' : U128, l.foldlM (fun (state : U128 × Kernel.snapshot.decode.decode_decl_entry.closure) item =>
-        Kernel.snapshot.decode.decode_decl_entry.closure.Insts.CoreOpsFunctionFnMutPairU128Shared0U32U128.call_mut
+    ∃ acc' : U128, l.foldlM (fun (state : U128 × Kernel.snapshot.decode.decode_decl_entry.closure_1) item =>
+        Kernel.snapshot.decode.decode_decl_entry.closure_1.Insts.CoreOpsFunctionFnMutPairU128Shared0U32U128.call_mut
           state.2 (state.1, item)) (acc, ()) = Result.ok (acc', ()) ∧
       acc'.val = (l.map (·.val)).foldl (fun f w => (f * 2 ^ 32 + w) % 2 ^ 128) acc.val
   | [], acc => ⟨acc, rfl, rfl⟩
@@ -961,9 +1009,9 @@ theorem hash_fold : ∀ (l : List U32) (acc : U128),
     obtain ⟨acc', h, hv⟩ := hash_fold l
       (Std.UScalar.wrapping_shl_IScalar acc 32#i32 ||| UScalar.cast .U128 x)
     refine ⟨acc', ?_, ?_⟩
-    · have hstep : Kernel.snapshot.decode.decode_decl_entry.closure.Insts.CoreOpsFunctionFnMutPairU128Shared0U32U128.call_mut
+    · have hstep : Kernel.snapshot.decode.decode_decl_entry.closure_1.Insts.CoreOpsFunctionFnMutPairU128Shared0U32U128.call_mut
           () (acc, x) = Result.ok (Std.UScalar.wrapping_shl_IScalar acc 32#i32 ||| UScalar.cast .U128 x, ()) := by
-        unfold Kernel.snapshot.decode.decode_decl_entry.closure.Insts.CoreOpsFunctionFnMutPairU128Shared0U32U128.call_mut
+        unfold Kernel.snapshot.decode.decode_decl_entry.closure_1.Insts.CoreOpsFunctionFnMutPairU128Shared0U32U128.call_mut
         simp only [lift, Std.bind_ok, uncurry_apply_pair]
       rw [List.foldlM_cons, hstep, bind_tc_ok]
       exact h
@@ -1016,32 +1064,57 @@ theorem identity_matches (w64 : System.Platform.numBits = 64) {all : Slice U8} {
         let i5 ← core.slice.Slice.iter s
         let i6 ←
           core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.fold
-            snapshot.decode.decode_decl_entry.closure.Insts.CoreOpsFunctionFnMutPairU128Shared0U32U128
+            snapshot.decode.decode_decl_entry.closure_1.Insts.CoreOpsFunctionFnMutPairU128Shared0U32U128
             i5 0#u128 ()
         let a ← lift (alloc.sync.Arc.new (env.Identity.Theorem i6))
         Result.ok (some a)
       | 3#uscalar =>
         do
-        let i5 ← Slice.index_usize identity 1#usize
-        let i6 ← lift (UScalar.cast .Usize i5)
-        let i7 ← Slice.index_usize identity 2#usize
+        let i7 ← Slice.index_usize identity 1#usize
         let i8 ← lift (UScalar.cast .Usize i7)
-        let i9 ← Slice.index_usize identity 3#usize
+        let i9 ← Slice.index_usize identity 2#usize
         let i10 ← lift (UScalar.cast .Usize i9)
-        let i11 ← Slice.index_usize identity 4#usize
-        let i12 ← Slice.index_usize identity 5#usize
-        let i13 ← Slice.index_usize identity 6#usize
-        let i14 ← Slice.index_usize identity 7#usize
-        let s ← snapshot.decode.words image i13 i14
+        let i11 ← Slice.index_usize identity 3#usize
+        let i12 ← lift (UScalar.cast .Usize i11)
+        let i13 ← Slice.index_usize identity 4#usize
+        let b ←
+          snapshot.decode.decode_decl_entry.closure_2.Insts.CoreOpsFunctionFnTupleU32Bool.call
+            () i13
+        let i14 ← Slice.index_usize identity 5#usize
+        let i15 ← Slice.index_usize identity 6#usize
+        let s ← snapshot.decode.words image i14 i15
         let v ← alloc.slice.Slice.to_vec core.clone.CloneU32 s
-        let i15 ← Slice.index_usize identity 8#usize
-        let i16 ← Slice.index_usize identity 9#usize
-        let s1 ← snapshot.decode.words image i15 i16
+        let i16 ← Slice.index_usize identity 7#usize
+        let i17 ← Slice.index_usize identity 8#usize
+        let s1 ← snapshot.decode.words image i16 i17
         let v1 ← alloc.slice.Slice.to_vec core.clone.CloneU32 s1
-        let i17 ← Slice.index_usize identity 10#usize
+        let i18 ← Slice.index_usize identity 9#usize
+        let b1 ←
+          snapshot.decode.decode_decl_entry.closure_2.Insts.CoreOpsFunctionFnTupleU32Bool.call
+            () i18
+        let i19 ← Slice.index_usize identity 10#usize
+        let b2 ←
+          snapshot.decode.decode_decl_entry.closure_2.Insts.CoreOpsFunctionFnTupleU32Bool.call
+            () i19
+        let i20 ← Slice.index_usize identity 11#usize
+        let b3 ←
+          snapshot.decode.decode_decl_entry.closure_2.Insts.CoreOpsFunctionFnTupleU32Bool.call
+            () i20
+        let i21 ← Slice.index_usize identity 12#usize
+        let b4 ←
+          snapshot.decode.decode_decl_entry.closure_2.Insts.CoreOpsFunctionFnTupleU32Bool.call
+            () i21
+        let i22 ← Slice.index_usize identity 13#usize
+        let b5 ←
+          snapshot.decode.decode_decl_entry.closure_2.Insts.CoreOpsFunctionFnTupleU32Bool.call
+            () i22
+        let i23 ← Slice.index_usize identity 14#usize
+        let b6 ←
+          snapshot.decode.decode_decl_entry.closure_2.Insts.CoreOpsFunctionFnTupleU32Bool.call
+            () i23
         let a ←
-          lift (alloc.sync.Arc.new (env.Identity.Inductive i6 i8 v v1 i10 (i11 !=
-            0#u32) (i12 != 0#u32) (i17 != 0#u32)))
+          lift (alloc.sync.Arc.new (env.Identity.Inductive i8 i10 v v1 i12 b b1
+            b2 b3 b4 b5 b6))
         Result.ok (some a)
       | 4#uscalar =>
         do
@@ -1109,20 +1182,31 @@ theorem identity_matches (w64 : System.Platform.numBits = 64) {all : Slice U8} {
     apply Matches.bind (index_lit_matches identity 2#usize 2 rfl); intro a2 _ _ h; subst h
     apply Matches.bind (index_lit_matches identity 3#usize 3 rfl); intro a3 _ _ h; subst h
     apply Matches.bind (index_lit_matches identity 4#usize 4 rfl); intro a4 _ _ h; subst h
+    apply matches_flag a4
     apply Matches.bind (index_lit_matches identity 5#usize 5 rfl); intro a5 _ _ h; subst h
     apply Matches.bind (index_lit_matches identity 6#usize 6 rfl); intro a6 _ _ h; subst h
-    apply Matches.bind (index_lit_matches identity 7#usize 7 rfl); intro a7 _ _ h; subst h
-    apply Matches.bind (words_matches w64 hL a6 a7); intro s1 _ _ h; subst h
+    apply Matches.bind (words_matches w64 hL a5 a6); intro s1 _ _ h; subst h
     obtain ⟨v1, hv1, hk1⟩ := to_vec_u32 s1
     simp only [hv1, Std.bind_ok]
+    apply Matches.bind (index_lit_matches identity 7#usize 7 rfl); intro a7 _ _ h; subst h
     apply Matches.bind (index_lit_matches identity 8#usize 8 rfl); intro a8 _ _ h; subst h
-    apply Matches.bind (index_lit_matches identity 9#usize 9 rfl); intro a9 _ _ h; subst h
-    apply Matches.bind (words_matches w64 hL a8 a9); intro s2 _ _ h; subst h
+    apply Matches.bind (words_matches w64 hL a7 a8); intro s2 _ _ h; subst h
     obtain ⟨v2, hv2, hk2⟩ := to_vec_u32 s2
     simp only [hv2, Std.bind_ok]
+    apply Matches.bind (index_lit_matches identity 9#usize 9 rfl); intro a9 _ _ h; subst h
+    apply matches_flag a9
     apply Matches.bind (index_lit_matches identity 10#usize 10 rfl); intro a10 _ _ h; subst h
+    apply matches_flag a10
+    apply Matches.bind (index_lit_matches identity 11#usize 11 rfl); intro a11 _ _ h; subst h
+    apply matches_flag a11
+    apply Matches.bind (index_lit_matches identity 12#usize 12 rfl); intro a12 _ _ h; subst h
+    apply matches_flag a12
+    apply Matches.bind (index_lit_matches identity 13#usize 13 rfl); intro a13 _ _ h; subst h
+    apply matches_flag a13
+    apply Matches.bind (index_lit_matches identity 14#usize 14 rfl); intro a14 _ _ h; subst h
+    apply matches_flag a14
     exact Matches.pure (by
-      simp [identityK?, identityK, usize_cast_some w64, bne_zero, hk1, hk2])
+      simp [identityK?, identityK, usize_cast_some w64, hk1, hk2])
   · simp only [uscalar_mk_val, show (4#32 : BitVec 32).toNat = 4 from rfl, lift, Std.bind_ok,
       alloc.sync.Arc.new]
     apply Matches.bind (index_lit_matches identity 1#usize 1 rfl); intro a1 _ _ h; subst h
@@ -1163,7 +1247,7 @@ theorem prefix_matches (i3 : U32) (h : i3.val ≤ 6) :
       | 1#uscalar => Result.ok 3#usize
       | 4#uscalar => Result.ok 3#usize
       | 6#uscalar => Result.ok 3#usize
-      | 3#uscalar => Result.ok 11#usize
+      | 3#uscalar => Result.ok 15#usize
       | 5#uscalar => Result.ok 8#usize
       | _ => Result.fail Error.panic)
       (some (identityPrefix i3.val)) (fun x n => x.val = n) := by

@@ -68,6 +68,7 @@ def ExprPairOK (t : term.Terms) (SL SE : U32 → U32 → Prop) (a b : U32) : Pro
         ca = cb ∧ ia = ib ∧ (a₁ = b₁ ∨ SE a₁ b₁)
     | .Nat va, .Nat vb => va.val = vb.val
     | .Str sa, .Str sb => sa = sb
+    | .ByteArray a, .ByteArray b => a = b
     | _, _ => False
 
 /-- `EqualInv t eq`: the memo tables `eq.levels` and `eq.exprs` form a closed structural
@@ -274,6 +275,16 @@ theorem EqualInv.denotesTerm {s : parse.Input} {eq : declaration.identical.Equal
         cases na <;> simp only at hm
         subst hm; exact .strLit ha
 
+  | byteArrayLit hcb =>
+    intro a hab
+    rcases hab with rfl | hmem
+    · exact .byteArrayLit hcb
+    · rcases hinv.2 a _ hmem with rfl | ⟨na, nb, ha, hb', hm⟩
+      · exact .byteArrayLit hcb
+      · rw [hcb] at hb'; cases hb'
+        cases na <;> simp only at hm
+        subst hm; exact .byteArrayLit ha
+
 /-! ### 2. `Equal.{default, level, expr, signature}`, `hints_equal`, and `Fingerprints.expr` -/
 
 /-- `Equal::default` starts with empty memo sets, satisfying `EqualInv`. -/
@@ -465,16 +476,23 @@ private theorem equal_try_view {s : scope_backend.Storage} {e : U32} {nv : scope
   | none => cases Result.ok_injective h
   | some p =>
     simp only [core.option.Option.map,
-      scope_backend.Storage.try_view_node.closure.Insts.CoreOpsFunctionFnOnceTupleShared0PackedNodeNodeView.call_once] at h
+      scope_backend.Storage.try_view_node.closure.Insts.CoreOpsFunctionFnOnceTuplePackedNodeNodeView.call_once] at h
     obtain ⟨view, hv, h⟩ := bind_eq_ok h
     cases Result.ok_injective h
-    unfold scope_backend.Storage.view_node verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-      verified_arena.Arena.get
-    unfold verified_arena.Arena.try_get at read
-    simp only [lift, bind_ok] at read ⊢
-    simpa only [read, bind_ok, core.option.Option.expect, ofOption] using hv
+    unfold scope_backend.Storage.try_packed_uncached at read
+    obtain ⟨len, -, read⟩ := bind_eq_ok read
+    split at read
+    · cases Result.ok_injective read
+    · obtain ⟨er, her, read⟩ := bind_eq_ok read
+      obtain ⟨pn, hpn, read⟩ := bind_eq_ok read
+      cases Result.ok_injective read
+      unfold scope_backend.Storage.view_node scope_backend.Storage.packed_uncached
+      simp only [lift, bind_ok]
+      rw [her, bind_ok, hpn, bind_ok]
+      exact hv
 
 private theorem equal_nat_view {s : scope_backend.Storage} {e : U32}
+    (hwp : ArenaWF s.packed)
     (h : scope_backend.Storage.view_node s e = .ok .Nat)
     {v : num_bigint.biguint.BigUint} (read : scope_backend.Storage.nat_literal s e = .ok v) :
     termCell s e.val = some (.Nat v) := by
@@ -487,14 +505,34 @@ private theorem equal_nat_view {s : scope_backend.Storage} {e : U32}
   obtain ⟨n, hn, read⟩ := bind_eq_ok read
   cases Result.ok_injective read
   have packed : arenaCell s.packed e.val = some p := by
-    simpa only [cast_usize_val] using arenaCell_of_index (a := s.packed) hp
+    simpa only [cast_usize_val] using hwp.arenaCell_of_packed_uncached hp
   have value : arenaCell s.nats p.a.val = some n := by
     simpa only [cast_usize_val] using arenaCell_of_index (a := s.nats) hn
   cases kind : p.kind <;> simp only [kind] at h
   case Nat => simp only [termCell_eq, packed, Option.bind_some, packedTerm, kind, value, alloc.sync.Arc.deref]; rfl
   all_goals unwind h; cases Result.ok_injective h
 
+private theorem equal_byte_array_view {s : scope_backend.Storage} {e : U32}
+    (hwp : ArenaWF s.packed)
+    (h : scope_backend.Storage.view_node s e = .ok .ByteArray)
+    {v : alloc.sync.Arc (alloc.vec.Vec U8)} (read : scope_backend.Storage.byte_array_literal s e = .ok v) :
+    termCell s e.val = some (.ByteArray v) := by
+  unfold scope_backend.Storage.view_node scope_backend.Storage.view_packed
+    scope_backend.PackedNode.decode_view at h
+  unfold scope_backend.Storage.byte_array_literal scope_backend.Storage.byte_array_literal_at at read
+  simp only [lift, bind_ok] at h read
+  obtain ⟨p, hp, h⟩ := bind_eq_ok h
+  rw [hp, bind_ok] at read
+  have packed : arenaCell s.packed e.val = some p := by
+    simpa only [cast_usize_val] using hwp.arenaCell_of_packed_uncached hp
+  have value : arenaCell s.byte_arrays p.a.val = some v := by
+    simpa only [cast_usize_val] using arenaCell_of_index (a := s.byte_arrays) read
+  cases kind : p.kind <;> simp only [kind] at h
+  case ByteArray => simp only [termCell_eq, packed, Option.bind_some, packedTerm, kind, value]; rfl
+  all_goals unwind h; cases Result.ok_injective h
+
 private theorem equal_str_view {s : scope_backend.Storage} {e : U32}
+    (hwp : ArenaWF s.packed)
     (h : scope_backend.Storage.view_node s e = .ok .Str)
     {v : Str} (read : scope_backend.Storage.str_literal s e = .ok v) :
     ∃ text, termCell s e.val = some (.Str text) ∧
@@ -507,7 +545,7 @@ private theorem equal_str_view {s : scope_backend.Storage} {e : U32}
   rw [hp, bind_ok] at read
   obtain ⟨text, htext, read⟩ := bind_eq_ok read
   have packed : arenaCell s.packed e.val = some p := by
-    simpa only [cast_usize_val] using arenaCell_of_index (a := s.packed) hp
+    simpa only [cast_usize_val] using hwp.arenaCell_of_packed_uncached hp
   have value : arenaCell s.strs p.a.val = some text := by
     simpa only [cast_usize_val] using arenaCell_of_index (a := s.strs) htext
   cases kind : p.kind <;> simp only [kind] at h
@@ -604,8 +642,8 @@ local macro "close_equal_pair " h:ident ih:ident wf:ident hinv:ident inserted:id
          · intro q hq
            simp only [*, List.mem_append, List.mem_singleton, true_or]
          · first
-           | refine .inr ⟨_, _, view_node_scalar_cell $viewA:ident, view_node_scalar_cell $viewB:ident, ?_⟩
-           | refine .inr ⟨_, _, view_node_spec $viewA:ident, view_node_spec $viewB:ident, ?_⟩
+           | refine .inr ⟨_, _, view_node_scalar_cell ($wf:ident).packed $viewA:ident, view_node_scalar_cell ($wf:ident).packed $viewB:ident, ?_⟩
+           | refine .inr ⟨_, _, view_node_spec ($wf:ident).packed ($wf:ident).extra $viewA:ident, view_node_spec ($wf:ident).packed ($wf:ident).extra $viewB:ident, ?_⟩
            dsimp only <;> repeat' first
              | assumption
              | exact walk.settled (_, _) (by simp only [*, List.mem_append, List.mem_singleton, or_true, true_or])
@@ -683,7 +721,7 @@ resume_proof equal_expr_loop_checked := by
       obtain ⟨hl, hm, walk⟩ := ih _ _ _ _ _ _ h wf certified
       refine ⟨hl, fun x y h => hm x y (grew x y h), ?_⟩
       refine walk.visit (by simpa only [exprs] using inserted) (fun _ hq => hq) (.inr ?_)
-      exact .inr ⟨_, _, view_node_scalar_cell viewA, view_node_scalar_cell viewB, pair.imp id (hm _ _)⟩
+      exact .inr ⟨_, _, view_node_scalar_cell wf.packed viewA, view_node_scalar_cell wf.packed viewB, pair.imp id (hm _ _)⟩
   · unwind h
     cases Result.ok_injective h
 
@@ -702,7 +740,7 @@ resume_proof equal_expr_loop_checked := by
           unwind h
           obtain ⟨hl, hm, walk⟩ := ih _ _ _ _ _ _ h wf hinv
           exact ⟨hl, hm, walk.visit inserted (fun _ hq => hq) (.inr (.inr
-            ⟨_, _, const_view_empty viewA, const_view_empty viewB, rfl, List.Forall₂.nil⟩))⟩
+            ⟨_, _, const_view_empty wf.packed viewA, const_view_empty wf.packed viewB, rfl, List.Forall₂.nil⟩))⟩
         | false =>
           simp only [Bool.false_eq_true, ↓reduceIte] at h
           peel h as ⟨us, argsA⟩
@@ -763,7 +801,7 @@ resume_proof equal_expr_loop_checked := by
       unwind h
       obtain ⟨hl, hm, walk⟩ := ih _ _ _ _ _ _ h wf hinv
       exact ⟨hl, hm, walk.visit inserted (fun _ hq => hq) (.inr (.inr
-        ⟨_, _, equal_nat_view viewA readNa, equal_nat_view viewB readNb, yes⟩))⟩
+        ⟨_, _, equal_nat_view wf.packed viewA readNa, equal_nat_view wf.packed viewB readNb, yes⟩))⟩
     · simp only [yes, decide_false, Bool.false_eq_true, ↓reduceIte] at h
       unwind h
       cases Result.ok_injective h
@@ -774,17 +812,28 @@ finish_proof equal_expr_loop_checked := by
   split at h
   · peel h as ⟨sa, readSa⟩
     peel h as ⟨sb, readSb⟩
-    rw [Leap.Refinement.Models.str_partialEq_spec] at h
-    by_cases yes : sa = sb
-    · simp only [yes, decide_true, bind_ok, ↓reduceIte] at h
-      unwind h
-      obtain ⟨hl, hm, walk⟩ := ih _ _ _ _ _ _ h wf hinv
-      obtain ⟨ta, ca, ha⟩ := equal_str_view viewA readSa
-      obtain ⟨tb, cb, hb⟩ := equal_str_view viewB readSb
-      have textEq := equal_str_deref_injective ha (yes.symm ▸ hb)
-      exact ⟨hl, hm, walk.visit inserted (fun _ hq => hq) (.inr (.inr ⟨_, _, ca, cb, textEq⟩))⟩
-    · simp only [yes, decide_false, bind_ok, Bool.false_eq_true, ↓reduceIte] at h
-      cases Result.ok_injective h
+    first
+    | rw [Leap.Refinement.Models.str_partialEq_spec] at h
+      by_cases yes : sa = sb
+      · simp only [yes, decide_true, bind_ok, ↓reduceIte] at h
+        unwind h
+        obtain ⟨hl, hm, walk⟩ := ih _ _ _ _ _ _ h wf hinv
+        obtain ⟨ta, ca, ha⟩ := equal_str_view wf.packed viewA readSa
+        obtain ⟨tb, cb, hb⟩ := equal_str_view wf.packed viewB readSb
+        have textEq := equal_str_deref_injective ha (yes.symm ▸ hb)
+        exact ⟨hl, hm, walk.visit inserted (fun _ hq => hq) (.inr (.inr ⟨_, _, ca, cb, textEq⟩))⟩
+      · simp only [yes, decide_false, bind_ok, Bool.false_eq_true, ↓reduceIte] at h
+        cases Result.ok_injective h
+    | obtain ⟨same, test, h⟩ := bind_eq_ok h
+      cases same
+      · simp only [bind_ok, Bool.false_eq_true, ↓reduceIte] at h
+        cases Result.ok_injective h
+      · simp only [↓reduceIte] at h
+        unwind h
+        obtain ⟨hl, hm, walk⟩ := ih _ _ _ _ _ _ h wf hinv
+        exact ⟨hl, hm, walk.visit inserted (fun _ hq => hq) (.inr (.inr
+          ⟨_, _, equal_byte_array_view wf.packed viewA readSa, equal_byte_array_view wf.packed viewB readSb,
+            vec_u8_eq_true test⟩))⟩
   · unwind h
     cases Result.ok_injective h
 
@@ -910,15 +959,7 @@ theorem fingerprints_expr_denotes_of_arenas {s : parse.Input}
     peel hcall as ⟨err, _ignored⟩
     cases (Prod.mk.inj (Result.ok_injective hcall)).1
   | some view =>
-    unfold scope_backend.Storage.try_view_node at hview
-    simp only [lift, bind_ok] at hview
-    obtain ⟨packed, read, hview⟩ := bind_eq_ok hview
-    cases packed with
-    | none => cases Result.ok_injective hview
-    | some p =>
-      have cell := arenaCell_of_try_get read
-      rw [U32.cast_Usize_val_eq] at cell
-      exact denotesTerm_total_of_arenas hp (hp.terms.store.terms.store.packed.some_lt cell)
+    exact denotesTerm_total_of_arenas hp (try_view_node_packed hview)
 
 /-! ### 3. Per-declaration identical helpers (`identical_constructor`, `identical_type`,
 `identical_block`, `identical_mutual_definitions`) -/
@@ -1061,9 +1102,11 @@ private def CtorInstalled (k : Model.K) (p : Model.Name) (n : Nat) (c : Model.Ct
 
 private theorem equal_type_loop (k : Model.K) (g : RepGhost) (parent : Model.Name) :
     ∀ s eq i (blockParams : U32) old m np ni (tags names : alloc.vec.Vec U32) u
-      (index : Usize) n params ty kind uns part id depth rec nonempty out eq',
-      declaration.identical.Input.identical_type_loop s eq i blockParams old m np ni tags names u index
-        n params ty kind uns part id depth rec nonempty = .ok out →
+      isImpred isK hasProj hasEta hasLarge
+      (index : Usize) n params ty kind uns part id depth rec out eq',
+      declaration.identical.Input.identical_type_loop s eq i blockParams old m np ni tags names u
+        isImpred isK hasProj hasEta hasLarge index
+        n params ty kind uns part id depth rec = .ok out →
       (out = .inr eq' ∨ out = .inl (.Ok (), eq')) →
       RedeclarationFacts s k g → EqualInv s.t eq → DenotesName s i.signature.«name» parent →
       tags.val.length = i.constructors.val.length →
@@ -1072,7 +1115,8 @@ private theorem equal_type_loop (k : Model.K) (g : RepGhost) (parent : Model.Nam
         List.Forall₂ (DenotesName s) (tags.val.drop index.val) (ctors.map (·.sig.name)) ∧
         ∀ c ∈ ctors, CtorInstalled k parent blockParams.val c := by
   partial_induct declaration.identical.Input.identical_type_loop
-  intro loop ih s eq i blockParams old m np ni tags names u index n params ty kind uns part id depth rec nonempty out eq' h accepted hrep hinv hparent hlen
+  intro loop ih s eq i blockParams old m np ni tags names u isImpred isK hasProj hasEta hasLarge
+    index n params ty kind uns part id depth rec out eq' h accepted hrep hinv hparent hlen
   by_cases more : index < i.constructors.len
   · simp only [more, ↓reduceIte] at h
     peel h as ⟨ctor, readCtor⟩
@@ -1096,7 +1140,8 @@ private theorem equal_type_loop (k : Model.K) (g : RepGhost) (parent : Model.Nam
         let c : Model.CtorDecl := ⟨sig, ctor.fields.val, ctor.unsafe_⟩
         have ci : CtorMatches s ctor c := ⟨dn, dp, dt, rfl, rfl⟩
         have installed : CtorInstalled k parent blockParams.val c := ⟨row, found, sigEq, npart, safe, knd⟩
-        obtain ⟨final, ctors, matched, readNames, ir⟩ := ih s next i blockParams old m np ni tags names u _ n params ty kind uns part id depth rec nonempty out eq' h accepted
+        obtain ⟨final, ctors, matched, readNames, ir⟩ := ih s next i blockParams old m np ni tags names u
+          isImpred isK hasProj hasEta hasLarge _ n params ty kind uns part id depth rec out eq' h accepted
           hrep valid hparent hlen
         have ai : index.val < i.constructors.val.length := more
         have bi : index.val < tags.val.length := by omega
@@ -1161,9 +1206,10 @@ theorem identical_type_sound_of_facts {s : parse.Input} {k : Model.K} {g : RepGh
         i.constructors.val ctors ∧
       Model.findRow k.entries sig.name = some r ∧
       Model.SigEq sig r ∧ r.partialFlag = false ∧ r.unsafeFlag = i.unsafe_ ∧
-      (∃ rec refl nst res idx,
+      (∃ rec nst res idx,
         r.kind = .former blockParams.val i.indices.val (ctors.map (·.sig.name))
-          rec refl nst mNames res idx) ∧
+          rec nst mNames res idx
+          i.is_impredicative i.is_k i.has_projections i.has_eta i.has_large_elim) ∧
       ∀ c ∈ ctors, ∃ rc, Model.findRow k.entries c.sig.name = some rc ∧
         Model.SigEq c.sig rc ∧ rc.partialFlag = false ∧ rc.unsafeFlag = c.unsafeFlag ∧
         rc.kind = .ctor sig.name blockParams.val c.fields := by
@@ -1198,46 +1244,58 @@ theorem identical_type_sound_of_facts {s : parse.Input} {k : Model.K} {g : RepGh
       | some shape =>
         cases shape <;> simp only [hid, bind_ok] at hcall ident
         case Inductive =>
-          rename_i np ni tags all n x y uns
-          obtain ⟨rec, refl, nst, res, idx, kind, unsafeEq⟩ := ident
+          rename_i np ni tags all n x uns imp kF proj eta large
+          obtain ⟨rec, nst, res, idx, kind, unsafeEq⟩ := ident
           have accepted : ∃ checked,
               declaration.identical.Input.identical_type_loop s q i blockParams old s.env.decls np ni
-                tags all uns 0#usize old.name old.params old.ty old.kind old.unsafe_ old.partial old.identity
-                n x y = .ok checked ∧ (checked = .inr eq' ∨ checked = .inl (.Ok (), eq')) ∧
+                tags all uns imp kF proj eta large 0#usize old.name old.params old.ty old.kind
+                old.unsafe_ old.partial old.identity n x = .ok checked ∧
+              (checked = .inr eq' ∨ checked = .inl (.Ok (), eq')) ∧
               np = UScalar.cast .Usize blockParams ∧ ni = UScalar.cast .Usize i.indices ∧
-              all.val = names.val ∧ uns = i.unsafe_ ∧ tags.val.length = i.constructors.val.length := by
+              all.val = names.val ∧ uns = i.unsafe_ ∧
+              imp = i.is_impredicative ∧ kF = i.is_k ∧ proj = i.has_projections ∧
+              eta = i.has_eta ∧ large = i.has_large_elim ∧
+              tags.val.length = i.constructors.val.length := by
             unwind hcall
             all_goals try (cases Result.ok_injective hcall; done)
             all_goals
               cases Result.ok_injective hcall
               refine ⟨_, by rwa [hid], ?_, equal_guard (by assumption), equal_guard (by assumption),
-                ?_, equal_guard (by assumption), ?_⟩
+                ?_, equal_guard (by assumption),
+                equal_guard (by assumption), equal_guard (by assumption),
+                equal_guard (by assumption), equal_guard (by assumption),
+                equal_guard (by assumption), ?_⟩
               · first | exact .inl rfl | exact .inr rfl
               · apply equal_vec_ne_false
                 simp only [Bool.not_eq_true] at *
                 subst_vars
                 assumption
               · exact congrArg UScalar.val (equal_guard (by assumption) : tags.len = i.constructors.len)
-          obtain ⟨checked, run, done_, npEq, niEq, allEq, unsEq, ctorsLen⟩ := accepted
+          obtain ⟨checked, run, done_, npEq, niEq, allEq, unsEq, impEq, kEq, projEq, etaEq, largeEq, ctorsLen⟩ := accepted
           obtain ⟨row, found, den⟩ := equal_model_row hrows hp.keys hold
           obtain ⟨valid, _, _, transfer⟩ := equal_signature_sound_of_arenas hp hinv signature
           have submit := transfer _ (row_signature den)
           let sig : Model.Signature := ⟨row.name, row.params, row.type⟩
           obtain ⟨eqFinal, ctors, ctorDen, ctorNames, ctorRows⟩ := equal_type_loop k g sig.name
-            s q i blockParams old s.env.decls np ni tags all uns 0#usize old.name old.params old.ty
-            old.kind old.unsafe_ old.partial old.identity n x y checked eq' run done_ rep valid submit.1 ctorsLen
+            s q i blockParams old s.env.decls np ni tags all uns imp kF proj eta large 0#usize
+            old.name old.params old.ty old.kind old.unsafe_ old.partial old.identity n x checked eq'
+            run done_ rep valid submit.1 ctorsLen
           have hkind := den.kind
           rw [kind] at hkind
           cases hmk : row.kind <;> simp only [hmk, DenotesKind] at hkind
-          case former p j mc recM reflM nstM namesM resM idxM =>
-            obtain ⟨pn, jj, hc, _, _, _, hall, _, _⟩ := hkind
+          case former p j mc recM nstM namesM resM idxM impM kM projM etaM largeM =>
+            obtain ⟨pn, jj, hc, _, _, hall, _, _, himpM, hkM, hprojM, hetaM, hlargeM⟩ := hkind
             simp only [show (0#usize).val = 0 from rfl, List.drop_zero] at ctorDen ctorNames
             have formerNames := names_forall₂_functional (allEq ▸ hall) hnames
             have ctorsEq := names_forall₂_functional hc ctorNames
             refine ⟨eqFinal, sig, ctors, row, submit.1, submit.2.1, submit.2.2, ctorDen, found,
               ⟨rfl, rfl, rfl⟩, den.partialEq.symm.trans partialOff, den.unsafeEq.symm.trans (unsafeEq.trans unsEq),
-              ⟨recM, reflM, nstM, resM, idxM, ?_⟩, ctorRows⟩
-            rw [hmk, ← pn, npEq, U32.cast_Usize_val_eq, ← jj, niEq, U32.cast_Usize_val_eq, ctorsEq, formerNames]
+              ⟨recM, nstM, resM, idxM, ?_⟩, ctorRows⟩
+            rw [hmk, ← pn, npEq, U32.cast_Usize_val_eq, ← jj, niEq, U32.cast_Usize_val_eq,
+              ctorsEq, formerNames,
+              himpM.symm.trans impEq, hkM.symm.trans kEq,
+              hprojM.symm.trans projEq, hetaM.symm.trans etaEq,
+              hlargeM.symm.trans largeEq]
 
 
         all_goals unwind hcall
@@ -1442,13 +1500,17 @@ private def TypeMatches (s : parse.Input) (raw : declaration.Inductive) (i : Mod
   DenotesName s raw.signature.«name» i.sig.name ∧
   List.Forall₂ (DenotesName s) raw.signature.params.val i.sig.params ∧
   DenotesTerm s raw.signature.ty i.sig.type ∧ raw.indices.val = i.indices ∧
-  List.Forall₂ (CtorMatches s) raw.constructors.val i.ctors ∧ raw.unsafe_ = i.unsafeFlag
+  List.Forall₂ (CtorMatches s) raw.constructors.val i.ctors ∧ raw.unsafe_ = i.unsafeFlag ∧
+  raw.is_impredicative = i.isImpredicative ∧ raw.is_k = i.isK ∧
+  raw.has_projections = i.hasProjections ∧ raw.has_eta = i.hasEta ∧
+  raw.has_large_elim = i.hasLargeElim
 
 private def TypeInstalled (k : Model.K) (p : Nat) (members : List Model.Name) (i : Model.IndDecl) : Prop :=
   ∃ r, Model.findRow k.entries i.sig.name = some r ∧ Model.SigEq i.sig r ∧
     r.partialFlag = false ∧ r.unsafeFlag = i.unsafeFlag ∧
-    (∃ rec refl nst res idx,
-      r.kind = .former p i.indices (i.ctors.map (·.sig.name)) rec refl nst members res idx) ∧
+    (∃ rec nst res idx,
+      r.kind = .former p i.indices (i.ctors.map (·.sig.name)) rec nst members res idx
+        i.isImpredicative i.isK i.hasProjections i.hasEta i.hasLargeElim) ∧
     ∀ c ∈ i.ctors, CtorInstalled k i.sig.name p c
 
 private theorem TypesChecked.denotes {s : parse.Input} {block : declaration.InductiveBlock}
@@ -1464,8 +1526,9 @@ private theorem TypesChecked.denotes {s : parse.Input} {block : declaration.Indu
     obtain ⟨next, sig, ctors, row, ds, dp, dt, dc, found, sigEq, safe, dflag, hk, ctorRows⟩ :=
       identical_type_sound_of_facts hrep hi hnames call
     obtain ⟨types, den, installed⟩ := ih next
-    let i : Model.IndDecl := ⟨sig, raw.indices.val, ctors, raw.unsafe_⟩
-    have matchesType : TypeMatches s raw i := ⟨ds, dp, dt, rfl, dc, rfl⟩
+    let i : Model.IndDecl := ⟨sig, raw.indices.val, ctors, raw.unsafe_,
+      raw.is_impredicative, raw.is_k, raw.has_projections, raw.has_eta, raw.has_large_elim⟩
+    have matchesType : TypeMatches s raw i := ⟨ds, dp, dt, rfl, dc, rfl, rfl, rfl, rfl, rfl, rfl⟩
     have installedType : TypeInstalled k block.params.val ms i :=
       ⟨row, found, sigEq, safe, dflag, hk, ctorRows⟩
     refine ⟨i :: types, .cons matchesType den, ?_⟩
@@ -1520,7 +1583,12 @@ theorem identical_block_sound_of_facts {s : parse.Input} {k : Model.K} {g : RepG
           DenotesTerm s rc.signature.ty mc.sig.type ∧
           rc.fields.val = mc.fields ∧ rc.unsafe_ = mc.unsafeFlag)
           ri.constructors.val mi.ctors ∧
-        ri.unsafe_ = mi.unsafeFlag)
+        ri.unsafe_ = mi.unsafeFlag ∧
+        ri.is_impredicative = mi.isImpredicative ∧
+        ri.is_k = mi.isK ∧
+        ri.has_projections = mi.hasProjections ∧
+        ri.has_eta = mi.hasEta ∧
+        ri.has_large_elim = mi.hasLargeElim)
         block.types.val types ∧
       Model.Identical k.entries (.inductive block.params.val types) := by
   unfold declaration.identical.Input.identical_block at hcall
@@ -1912,9 +1980,10 @@ theorem identical_type_sound {s : parse.Input} {k : Model.K} {g : RepGhost} {ctr
         i.constructors.val ctors ∧
       Model.findRow k.entries sig.name = some r ∧
       Model.SigEq sig r ∧ r.partialFlag = false ∧ r.unsafeFlag = i.unsafe_ ∧
-      (∃ rec refl nst res idx,
+      (∃ rec nst res idx,
         r.kind = .former blockParams.val i.indices.val (ctors.map (·.sig.name))
-          rec refl nst mNames res idx) ∧
+          rec nst mNames res idx
+          i.is_impredicative i.is_k i.has_projections i.has_eta i.has_large_elim) ∧
       ∀ c ∈ ctors, ∃ rc, Model.findRow k.entries c.sig.name = some rc ∧
         Model.SigEq c.sig rc ∧ rc.partialFlag = false ∧ rc.unsafeFlag = c.unsafeFlag ∧
         rc.kind = .ctor sig.name blockParams.val c.fields :=
@@ -1936,7 +2005,12 @@ theorem identical_block_sound {s : parse.Input} {k : Model.K} {g : RepGhost} {ct
           DenotesTerm s rc.signature.ty mc.sig.type ∧
           rc.fields.val = mc.fields ∧ rc.unsafe_ = mc.unsafeFlag)
           ri.constructors.val mi.ctors ∧
-        ri.unsafe_ = mi.unsafeFlag)
+        ri.unsafe_ = mi.unsafeFlag ∧
+        ri.is_impredicative = mi.isImpredicative ∧
+        ri.is_k = mi.isK ∧
+        ri.has_projections = mi.hasProjections ∧
+        ri.has_eta = mi.hasEta ∧
+        ri.has_large_elim = mi.hasLargeElim)
         block.types.val types ∧
       Model.Identical k.entries (.inductive block.params.val types) :=
   identical_block_sound_of_facts (RedeclarationFacts.of_rep hrep) hcall

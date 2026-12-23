@@ -916,6 +916,13 @@ theorem head_eq_spec {hx hy : nbe.Head} {b : Bool}
   · -- Local / Local
     have heq0 := of_decide_eq_true (Result.ok_injective h)
     subst heq0; rfl
+  · -- Let / Let
+    split at h
+    · rename_i h0
+      have heq0 := of_decide_eq_true h0
+      have heq1 := of_decide_eq_true (Result.ok_injective h)
+      subst heq0; subst heq1; rfl
+    · cases Result.ok_injective h
   · -- Proj / Proj
     rename_i n1 i1 v1 n2 i2 v2 _
     split at h
@@ -972,6 +979,93 @@ theorem Inv.of_same_head {W G Δ} {en en' : nbe.Engine} {x y : nbe.V} {b : Bool}
           rw [hsy] at hslotY; cases hslotY
           rename_i chx cxs chy cys
           cases hx with
+          | Var a ta =>
+            cases hy with
+            | Var b0 tb =>
+              by_cases hab : a = b0
+              · simp only [hab, ↓reduceIte, nbe.V.Insts.CoreCmpPartialEqV.eq, bind_ok] at h
+                obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+                refine ⟨EnginePost.refl hinv, fun ht => ?_⟩
+                subst hab; have htab := of_decide_eq_true ht; subst htab
+                have hchEq : chx = chy := Reads.functional hhX hhY; subst hchEq
+                cases chx with
+                | rigid _ _ => exact ⟨_, _, _, _, rfl, rfl, rfl, rfl⟩
+                | _ => cases hhX
+              · simp only [hab, ↓reduceIte] at h
+                obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+                exact ⟨EnginePost.refl hinv, fun ht => nomatch ht⟩
+            | _ =>
+              obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+              exact ⟨EnginePost.refl hinv, fun ht => nomatch ht⟩
+          | Local a =>
+            cases hy with
+            | Local b0 =>
+              obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+              refine ⟨EnginePost.refl hinv, fun ht => ?_⟩
+              have hab := of_decide_eq_true ht; subst hab
+              have hchEq : chx = chy := Reads.functional hhX hhY; subst hchEq
+              cases chx with
+              | loc _ _ _ _ => exact ⟨_, _, _, _, rfl, rfl, rfl, rfl, rfl, rfl⟩
+              | _ => cases hhX
+            | _ =>
+              obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+              exact ⟨EnginePost.refl hinv, fun ht => nomatch ht⟩
+          | Let va ta =>
+            cases hy with
+            | Let vb tb =>
+              simp only [nbe.V.Insts.CoreCmpPartialEqV.eq, bind_ok] at h
+              by_cases hv : va = vb
+              · simp only [hv, decide_true, ↓reduceIte] at h
+                obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+                refine ⟨EnginePost.refl hinv, fun ht => ?_⟩
+                subst hv; have htab := of_decide_eq_true ht; subst htab
+                have hchEq : chx = chy := Reads.functional hhX hhY; subst hchEq
+                cases chx with
+                | letVal _ _ => exact ⟨_, _, _, _, rfl, rfl, rfl, rfl⟩
+                | _ => cases hhX
+              · simp only [hv, decide_false, Bool.false_eq_true, ↓reduceIte] at h
+                obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+                exact ⟨EnginePost.refl hinv, fun ht => nomatch ht⟩
+            | _ =>
+              obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+              exact ⟨EnginePost.refl hinv, fun ht => nomatch ht⟩
+          | Proj na ia sa =>
+            cases hy with
+            | Proj nb ib sb =>
+              by_cases hna : na = nb
+              · simp only [hna, ↓reduceIte] at h
+                by_cases hia : ia = ib
+                · simp only [hia, ↓reduceIte, nbe.V.Insts.CoreCmpPartialEqV.eq, bind_ok] at h
+                  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+                  refine ⟨EnginePost.refl hinv, fun ht => ?_⟩
+                  subst hna; subst hia; have hsab := of_decide_eq_true ht; subst hsab
+                  have hchEq : chx = chy := Reads.functional hhX hhY; subst hchEq
+                  cases chx with
+                  | proj _ _ _ => exact ⟨_, _, _, _, rfl, rfl, rfl, rfl, rfl⟩
+                  | _ => cases hhX
+                · simp only [hia, ↓reduceIte] at h
+                  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+                  exact ⟨EnginePost.refl hinv, fun ht => nomatch ht⟩
+              · simp only [hna, ↓reduceIte] at h
+                obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+                exact ⟨EnginePost.refl hinv, fun ht => nomatch ht⟩
+            | _ =>
+              obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+              exact ⟨EnginePost.refl hinv, fun ht => nomatch ht⟩
+          | Stuck a =>
+            cases hy with
+            | Stuck b0 =>
+              simp only [nbe.V.Insts.CoreCmpPartialEqV.eq, bind_ok] at h
+              obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+              refine ⟨EnginePost.refl hinv, fun ht => ?_⟩
+              have hab := of_decide_eq_true ht; subst hab
+              have hchEq : chx = chy := Reads.functional hhX hhY; subst hchEq
+              cases chx with
+              | stuck _ => exact ⟨_, _, _, _, rfl, rfl, rfl⟩
+              | _ => cases hhX
+            | _ =>
+              obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+              exact ⟨EnginePost.refl hinv, fun ht => nomatch ht⟩
           | Const a la ca =>
             cases hy with
             | Const b0 lb cb =>
@@ -991,27 +1085,10 @@ theorem Inv.of_same_head {W G Δ} {en en' : nbe.Engine} {x y : nbe.V} {b : Bool}
                 obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
                 exact ⟨EnginePost.refl hinv, fun ht => nomatch ht⟩
             | _ =>
-              obtain ⟨b1, hb1, h⟩ := bind_eq_ok h
               obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-              exact ⟨EnginePost.refl hinv, fun ht => by
-                have := head_eq_spec hb1 ht; cases this⟩
-          | _ =>
-            obtain ⟨b1, hb1, h⟩ := bind_eq_ok h
-            obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-            refine ⟨EnginePost.refl hinv, fun ht => ?_⟩
-            have hhEq := head_eq_spec hb1 ht
-            subst hhEq
-            have hchEq : chx = chy := Reads.functional hhX hhY
-            subst hchEq
-            refine ⟨_, _, _, _, rfl, rfl, ?_⟩
-            cases chx with
-            | rigid _ _ => exact ⟨rfl, rfl⟩
-            | loc _ _ _ _ => exact ⟨rfl, rfl, rfl, rfl⟩
-            | proj _ _ _ => exact ⟨rfl, rfl, rfl⟩
-            | stuck _ => exact rfl
-            | const _ _ _ => cases hhX
-        | nat ht _ | sort ht _ | str ht | lam ht _ | pi ht _ | lamType ht _ _ | unused ht => rw [hsy] at ht; cases ht
-      | nat ht _ | sort ht _ | str ht | lam ht _ | pi ht _ | lamType ht _ _ | unused ht => rw [hsx] at ht; cases ht
+              exact ⟨EnginePost.refl hinv, fun ht => nomatch ht⟩
+        | nat ht _ | sort ht _ | str ht | byteArray ht _ | lam ht _ | pi ht _ | lamType ht _ _ | unused ht => rw [hsy] at ht; cases ht
+      | nat ht _ | sort ht _ | str ht | byteArray ht _ | lam ht _ | pi ht _ | lamType ht _ _ | unused ht => rw [hsx] at ht; cases ht
     | _ =>
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
       exact ⟨EnginePost.refl hinv, fun ht => nomatch ht⟩
@@ -1594,9 +1671,9 @@ theorem Inv.of_same_closure {W G Δ} {en en' : nbe.Engine} {x y : nbe.V}
           | lam hs2 hr2 =>
             rw [hsy] at hs2; cases hs2
             exact .inl ⟨_, _, rfl, rfl, hr1, hr2⟩
-          | neutral hs2 _ _ | pi hs2 _ | lamType hs2 _ _ | sort hs2 | nat hs2 _ | str hs2 | unused hs2 =>
+          | neutral hs2 _ _ | pi hs2 _ | lamType hs2 _ _ | sort hs2 | nat hs2 _ | str hs2 | byteArray hs2 _ | unused hs2 =>
             rw [hsy] at hs2; cases hs2
-        | neutral hs1 _ _ | pi hs1 _ | lamType hs1 _ _ | sort hs1 | nat hs1 _ | str hs1 | unused hs1 =>
+        | neutral hs1 _ _ | pi hs1 _ | lamType hs1 _ _ | sort hs1 | nat hs1 _ | str hs1 | byteArray hs1 _ | unused hs1 =>
           rw [hsx] at hs1; cases hs1
       case Pi.Pi =>
         cases Sum.inl.inj (Result.ok_injective hs)
@@ -1607,9 +1684,9 @@ theorem Inv.of_same_closure {W G Δ} {en en' : nbe.Engine} {x y : nbe.V}
           | pi hs2 hr2 =>
             rw [hsy] at hs2; cases hs2
             exact .inr ⟨_, _, rfl, rfl, hr1, hr2⟩
-          | neutral hs2 _ _ | lam hs2 _ | lamType hs2 _ _ | sort hs2 | nat hs2 _ | str hs2 | unused hs2 =>
+          | neutral hs2 _ _ | lam hs2 _ | lamType hs2 _ _ | sort hs2 | nat hs2 _ | str hs2 | byteArray hs2 _ | unused hs2 =>
             rw [hsy] at hs2; cases hs2
-        | neutral hs1 _ _ | lam hs1 _ | lamType hs1 _ _ | sort hs1 | nat hs1 _ | str hs1 | unused hs1 =>
+        | neutral hs1 _ _ | lam hs1 _ | lamType hs1 _ _ | sort hs1 | nat hs1 _ | str hs1 | byteArray hs1 _ | unused hs1 =>
           rw [hsx] at hs1; cases hs1
       all_goals cases Result.ok_injective hs
     by_cases hac : a ≠ c
@@ -1757,14 +1834,14 @@ private theorem absent_arguments_loop0_spec {W G Δ} {en : nbe.Engine}
       LamsTo W val0 arity.val.toNat body →
       nbe.Engine.absent_arguments_loop0 en en.t en.env en.context en.s en.params en.locals
         en.local_binders en.local_infer en.local_eval en.local_values en.scope en.unsafe_
-        en.known en.config en.string_expansion_supported en.eager en.native en.wanted en.d en.depth en.depth_limit
+        en.known en.config en.string_shape_supported en.eager en.native en.wanted en.d en.depth en.depth_limit
         en.budget en.admission en.in_whnf en.first_trial_env en.trial_evals en.region_at en.region en.dropped_whnf_fps en.region_subst_keys en.closures en.probe
         en.aborted en.failure body arity = ok (body', arity') →
       0 ≤ arity'.val ∧ arity'.val ≤ 64 ∧ LamsTo W val0 arity'.val.toNat body' := by
   have hP : ∀ (body : U32) (arity : I32) (res : U32 × I32),
       nbe.Engine.absent_arguments_loop0 en en.t en.env en.context en.s en.params en.locals
         en.local_binders en.local_infer en.local_eval en.local_values en.scope en.unsafe_
-        en.known en.config en.string_expansion_supported en.eager en.native en.wanted en.d en.depth en.depth_limit
+        en.known en.config en.string_shape_supported en.eager en.native en.wanted en.d en.depth en.depth_limit
         en.budget en.admission en.in_whnf en.first_trial_env en.trial_evals en.region_at en.region en.dropped_whnf_fps en.region_subst_keys en.closures en.probe
         en.aborted en.failure body arity = ok res →
       0 ≤ arity.val → arity.val ≤ 64 →
@@ -1850,7 +1927,7 @@ private theorem absent_arguments_loop1_spec {W G Δ} {en : nbe.Engine}
       (∀ i < 64, absent.val.testBit i = true → AbsentArg W n i) →
       nbe.Engine.absent_arguments_loop1 en en.t en.env en.context en.s en.params en.locals
         en.local_binders en.local_infer en.local_eval en.local_values en.scope en.unsafe_
-        en.known en.config en.string_expansion_supported en.eager en.native en.wanted en.d en.depth en.depth_limit
+        en.known en.config en.string_shape_supported en.eager en.native en.wanted en.d en.depth en.depth_limit
         en.budget en.admission en.in_whnf en.first_trial_env en.trial_evals en.region_at en.region en.dropped_whnf_fps en.region_subst_keys en.closures en.probe
         en.aborted en.failure n i5 v5 ty value hints b5 b6 o2 value body arity used ty1 absent iter i6
         en.packed en.extra en.decl_meta en.env = ok absent' →
@@ -1877,7 +1954,7 @@ private theorem absent_arguments_loop1_spec {W G Δ} {en : nbe.Engine}
       t = en.t → e = en.env → c = en.context → s = en.s → v = en.params →
       v1 = en.locals → v2 = en.local_binders → t1 = en.local_infer → t2 = en.local_eval →
       v3 = en.local_values → i = en.scope → b = en.unsafe_ → k = en.known → cf = en.config →
-      o = en.string_expansion_supported → b1 = en.eager → mode = en.native → wanted = en.wanted → i1 = en.d → i2 = en.depth →
+      o = en.string_shape_supported → b1 = en.eager → mode = en.native → wanted = en.wanted → i1 = en.d → i2 = en.depth →
       i3 = en.depth_limit → b2 = en.budget → a = en.admission → b3 = en.in_whnf →
       i4 = en.first_trial_env → v4 = en.trial_evals → threshold = en.region_at → region = en.region →
       fps = en.dropped_whnf_fps → keys = en.region_subst_keys → closures = en.closures → o1 = en.probe → b4 = en.aborted →
@@ -1988,7 +2065,7 @@ private theorem absent_arguments_loop1_spec {W G Δ} {en : nbe.Engine}
                     hd, hkind, hsafe, hlams, by omega, havBody, hpis, hWnd, havRest⟩
               exact ih en.t en.env en.context en.s en.params en.locals en.local_binders
                 en.local_infer en.local_eval en.local_values en.scope en.unsafe_ en.known
-                en.config en.string_expansion_supported en.eager en.native en.wanted en.d en.depth en.depth_limit en.budget
+                en.config en.string_shape_supported en.eager en.native en.wanted en.d en.depth en.depth_limit en.budget
                 en.admission en.in_whnf en.first_trial_env en.trial_evals en.region_at en.region en.dropped_whnf_fps en.region_subst_keys en.closures en.probe en.aborted en.failure
                 n i5 v5 ty0 value hints b5 b6 o2 value body arity used rest (absent ||| i14) iter1 i6
                 en.packed en.extra en.decl_meta en.env absent' h rfl rfl rfl rfl rfl
@@ -1999,7 +2076,7 @@ private theorem absent_arguments_loop1_spec {W G Δ} {en : nbe.Engine}
               cases Result.ok_injective hs3
               exact ih en.t en.env en.context en.s en.params en.locals en.local_binders
                 en.local_infer en.local_eval en.local_values en.scope en.unsafe_ en.known
-                en.config en.string_expansion_supported en.eager en.native en.wanted en.d en.depth en.depth_limit en.budget
+                en.config en.string_shape_supported en.eager en.native en.wanted en.d en.depth en.depth_limit en.budget
                 en.admission en.in_whnf en.first_trial_env en.trial_evals en.region_at en.region en.dropped_whnf_fps en.region_subst_keys en.closures en.probe en.aborted en.failure
                 n i5 v5 ty0 value hints b5 b6 o2 value body arity used rest absent iter1 i6
                 en.packed en.extra en.decl_meta en.env absent' h rfl rfl rfl rfl rfl
@@ -2010,7 +2087,7 @@ private theorem absent_arguments_loop1_spec {W G Δ} {en : nbe.Engine}
             cases Result.ok_injective hs3
             exact ih en.t en.env en.context en.s en.params en.locals en.local_binders
               en.local_infer en.local_eval en.local_values en.scope en.unsafe_ en.known
-              en.config en.string_expansion_supported en.eager en.native en.wanted en.d en.depth en.depth_limit en.budget
+              en.config en.string_shape_supported en.eager en.native en.wanted en.d en.depth en.depth_limit en.budget
               en.admission en.in_whnf en.first_trial_env en.trial_evals en.region_at en.region en.dropped_whnf_fps en.region_subst_keys en.closures en.probe en.aborted en.failure
               n i5 v5 ty0 value hints b5 b6 o2 value body arity used rest absent iter1 i6
               en.packed en.extra en.decl_meta en.env absent' h rfl rfl rfl rfl rfl
@@ -2019,7 +2096,7 @@ private theorem absent_arguments_loop1_spec {W G Δ} {en : nbe.Engine}
               (by omega) (hend1.trans hend) hpis' habs
   intro ty1 absent absent' iter i5 v5 ty b5 b6 o2 i6 hge hend hpis habs h
   exact hP en.t en.env en.context en.s en.params en.locals en.local_binders en.local_infer
-    en.local_eval en.local_values en.scope en.unsafe_ en.known en.config en.string_expansion_supported
+    en.local_eval en.local_values en.scope en.unsafe_ en.known en.config en.string_shape_supported
     en.eager en.native en.wanted en.d en.depth en.depth_limit en.budget en.admission en.in_whnf en.first_trial_env
     en.trial_evals en.region_at en.region en.dropped_whnf_fps en.region_subst_keys en.closures en.probe en.aborted en.failure n i5 v5 ty value hints b5 b6 o2 value body arity used
     ty1 absent iter i6 en.packed en.extra en.decl_meta en.env absent' h rfl rfl rfl rfl rfl
@@ -2233,7 +2310,7 @@ theorem view_nat_zero_spec {W G Δ} {en : nbe.Engine} {vw : nbe.View} {v : nbe.V
             | const _ =>
               have hnil : _ = [] := Reads.functional hspR (Reads.spine_zero hinv.cache.spines0)
               rw [hnil]; exact hkn.symm
-          | nat ht _ | sort ht _ | str ht | lam ht _ | pi ht _ | lamType ht _ _ | unused ht => rw [hsv] at ht; cases ht
+          | nat ht _ | sort ht _ | str ht | byteArray ht _ | lam ht _ | pi ht _ | lamType ht _ _ | unused ht => rw [hsv] at ht; cases ht
         | Definition | Inductive | Opaque | QuotMk | QuotLift | QuotInd | Recursor =>
           change ok false = ok true at h; cases Result.ok_injective h
       · dsimp only at h
@@ -2253,7 +2330,7 @@ theorem view_nat_zero_spec {W G Δ} {en : nbe.Engine} {vw : nbe.View} {v : nbe.V
       obtain ⟨b, hb, hbv⟩ := hn
       rw [hget] at hb; cases hb
       subst hbv; rw [hz]; trivial
-    | neutral ht _ _ | sort ht _ | str ht | lam ht _ | pi ht _ | lamType ht _ _ | unused ht => rw [hsv] at ht; cases ht
+    | neutral ht _ _ | sort ht _ | str ht | byteArray ht _ | lam ht _ | pi ht _ | lamType ht _ _ | unused ht => rw [hsv] at ht; cases ht
   | _ => simp at h
 
 theorem Inv.of_nat_predecessor {W G Δ} {en en' : nbe.Engine} {vw : nbe.View}
@@ -2341,10 +2418,10 @@ theorem Inv.of_nat_predecessor {W G Δ} {en en' : nbe.Engine} {vw : nbe.View}
                         rw [h1] at h0
                         exact hspIdx.trans (Option.some.inj h0).symm
                       subst hv3Eq
-                      have hne := (hinv.neuOrigin v _ sp [v3] hsv hspH).2 v3 List.mem_cons_self
+                      have hne := (hinv.neuOrigin v _ sp [v3] hsv hspH).2.1 v3 List.mem_cons_self
                       exact ⟨G, _, EnginePost.refl hinv, hu0, ⟨hkn.symm, rfl⟩,
                         fun k hk => CVal.Below.neutral_arg hk (i := 0) rfl, hne⟩
-          | nat ht _ | sort ht _ | str ht | lam ht _ | pi ht _ | lamType ht _ _ | unused ht => rw [hsv] at ht; cases ht
+          | nat ht _ | sort ht _ | str ht | byteArray ht _ | lam ht _ | pi ht _ | lamType ht _ _ | unused ht => rw [hsv] at ht; cases ht
       | _ => simp at hhas
     | _ => simp at hhas
   | Nat i =>
@@ -2387,7 +2464,7 @@ theorem Inv.of_nat_predecessor {W G Δ} {en en' : nbe.Engine} {vw : nbe.View}
       rw [hsubK] at hpvR
       refine ⟨G', .nat k, hp, hpvR, ?_, fun _ _ => .nat, by rw [hGv]; exact LocalOrigin.Refines.independent _⟩
       rw [hk]; rfl
-    | neutral ht _ _ | sort ht _ | str ht | lam ht _ | pi ht _ | lamType ht _ _ | unused ht => rw [hsv] at ht; cases ht
+    | neutral ht _ _ | sort ht _ | str ht | byteArray ht _ | lam ht _ | pi ht _ | lamType ht _ _ | unused ht => rw [hsv] at ht; cases ht
   | _ => simp at hhas
 
 /-! ### 8. `Derives` Spine and Congruence Reflexivity / Append Helpers -/

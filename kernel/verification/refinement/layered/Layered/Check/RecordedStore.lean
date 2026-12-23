@@ -15,12 +15,20 @@ open Leap.Refinement.Terms Leap.Refinement.Levels Layered.Terms Layered.Nbe Laye
 
 namespace Layered.Check
 
-/-- `W` without native operations. -/
-def worldWithoutNative (W : World) : World := { W with natOp := fun _ => none, authorized := fun _ => False }
+/-- A reset has no live declarations or native operations. Its known slots are unchanged. -/
+def worldWithoutNative (W : World) : World :=
+  { W with decl := fun _ => none, natOp := fun _ => none, byteOp := fun _ => none, authorized := fun _ => False }
 
 theorem worldWithoutNative_extends (W : World) : WorldExtends (worldWithoutNative W) W :=
-  ⟨fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, rfl, (fun _ _ h => by cases h),
-    (fun _ h => h.elim)⟩
+  ⟨fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, (fun _ _ h => by cases h), rfl,
+    (fun _ _ h => by cases h), (fun _ _ h => by cases h), fun _ h => h.elim⟩
+
+/-- A retained receipt cannot authorize a reduction in a reset world, even if the cached name
+still occupies the `String.ofList` slot. -/
+theorem worldWithoutNative_ok (W : World) (R : Rd) : NativeOK (worldWithoutNative W) R :=
+  fun _ _ _ _ => ⟨(fun _ h => by cases h), (fun _ h => by cases h), fun h => by
+    have impossible := h.2
+    cases impossible⟩
 
 /-- A store satisfying the invariant in every world that authorizes its verdict map satisfies it, with its
 map cleared, in any world. -/
@@ -32,7 +40,7 @@ theorem storeInv_of_guard {s : nbe.Store} {ev : env.Environment}
     have hspec := KernelModel.map_clear_spec s.native
     rw [show std.collections.hash.map.HashMap.clear s.native = Result.ok _ from rfl, WP.spec_ok] at hspec
     exact ⟨_, hspec⟩
-  have h0 := guard (worldWithoutNative W) ev (fun _ _ _ _ _ hop => by cases hop)
+  have h0 := guard (worldWithoutNative W) ev (worldWithoutNative_ok W _)
   exact ⟨vs0, h0.mono_world_with_native (worldWithoutNative_extends W) (fun _ _ hm => by simp [hent] at hm)⟩
 
 /-- The declarations of a static world are its rows. -/
@@ -127,13 +135,9 @@ theorem staticWorld_extends_grow {t0 t1 : term.Terms} {ev0 ev1 : env.Environment
           rw [hSub n r hr]; exact hd
       known := rfl
       natOp := hNatMono
-      authorized := fun n ⟨⟨op, s0, hs0, hn0⟩, hnm0⟩ => by
-        obtain ⟨_, ha, hs0⟩ := bind_eq_ok hs0; cases Result.ok_injective ha
-        obtain ⟨_, hi, hs0⟩ := bind_eq_ok hs0; cases Result.ok_injective hi
-        obtain ⟨a1, ha1, hs0⟩ := bind_eq_ok hs0
-        refine ⟨⟨op, s0, ?_, hn0⟩, ?_⟩
-        · rw [env.Environment.impl.names, bind_ok, lift, bind_ok, hIdxMono _ _ ha1, bind_ok]; exact hs0
-        · refine NativeMatch.mono hxN hxL (IndexExtends.of_extends hxK) (IndexExtends.of_extends hxNm)
+      byteOp := fun _ _ h => byteOpAt_mono hxNm h
+      authorized := fun n hnm0 =>
+        NativeMatch.mono hxN hxL (IndexExtends.of_extends hxK) (IndexExtends.of_extends hxNm)
             (fun text m h => by
               unfold synthetic.resolve at h ⊢
               simp only [hlive, Bool.false_eq_true, ↓reduceIte] at h ⊢; exact h)

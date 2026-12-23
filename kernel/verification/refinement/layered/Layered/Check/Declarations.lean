@@ -136,9 +136,9 @@ theorem rule_scope {self : inductive.Recursors} {ck ck' : check.Checker} {ctor m
     (checker_bind_scopeOnly h3)).trans ((checker_bind_scopeOnly h4).trans
       ((checker_bind_scopeOnly h5).trans (checker_bind_scopeOnly h6))))
 
-/-- `Recursors::rules` loop (`inductive.rs:1680-1686`): the constructors of `induct`, in order, get
+/-- `Recursors::rules` loop (`inductive.rs:2068-2074`): the constructors of `induct`, in order, get
 their computation rules, the `k`-th with the minor premise at `first` plus the rules before it. -/
-theorem rules_loop_ok (self : inductive.Recursors) (b : Bool) (induct : U32) (first : Usize)
+theorem rules_loop_ok (self : inductive.Recursors) (b b1 : Bool) (induct : U32) (first : Usize)
     (N0 : scope_backend.Storage) (locals : alloc.vec.Vec (U32 × Option U32))
     {P M Mi : List RawTerm} {Pv Mv Miv : List (U32 × RawTerm)}
     (hP : List.Forall₂ (RawTermDenotes (termCell N0)) self.params.val P)
@@ -149,7 +149,7 @@ theorem rules_loop_ok (self : inductive.Recursors) (b : Bool) (induct : U32) (fi
     (hMiv : List.Forall₂ (VarOK N0 locals) self.minors.val Miv)
     (hsmall : self.params.val.length < 2 ^ 32 ∧ self.motives.val.length < 2 ^ 32 ∧
       self.minors.val.length < 2 ^ 32) :
-    ∀ iter ck rules out, inductive.Recursors.rules_loop self iter b ck induct first rules = Result.ok out →
+    ∀ iter ck rules out, inductive.Recursors.rules_loop self iter b b1 ck induct first rules = Result.ok out →
       ∀ Rs, List.Forall₂ (RuleIn self N0 locals) ((sliceRest iter.fst).zip (sliceRest iter.snd)) Rs →
       StoreOK ck.en.t.u.levels ck.en.t.scope → TermArenasExtend N0 ck.en.t.scope → ck.en.locals = locals →
       first.val + rules.val.length ≤ self.minors.val.length →
@@ -201,11 +201,11 @@ theorem rules_loop_ok (self : inductive.Recursors) (b : Bool) (induct : U32) (fi
       simp only [Aeneas.Std.uncurry_apply_pair] at h
       obtain ⟨rules1, hr1, h⟩ := bind_eq_ok h
       subst hloc
-      have hD' : List.Forall₂ (RecDecoded { self with k := b } N0 ck.en.locals) (alloc.vec.Vec.deref recursive).val
+      have hD' : List.Forall₂ (RecDecoded { self with k := b, has_large_elim := b1 } N0 ck.en.locals) (alloc.vec.Vec.deref recursive).val
           y.2.2.2 := by
-        simpa [alloc.vec.Vec.deref] using hD.imp fun _ _ hd => RecDecoded.of_names (self' := { self with k := b }) rfl hd
+        simpa [alloc.vec.Vec.deref] using hD.imp fun _ _ hd => RecDecoded.of_names (self' := { self with k := b, has_large_elim := b1 }) rfl hd
       obtain ⟨hctor, hnf, hck1, hok1, hx1, hu1, hrhs⟩ :=
-        rule_ok (self := { self with k := b }) N0 hP hM hMi hPv hMv hMiv (by simpa [alloc.vec.Vec.deref] using hFr)
+        rule_ok (self := { self with k := b, has_large_elim := b1 }) N0 hP hM hMi hPv hMv hMiv (by simpa [alloc.vec.Vec.deref] using hFr)
           (by simpa [alloc.vec.Vec.deref] using hFv) hrm hD'
           ⟨hsmall.1, hsmall.2.1, hsmall.2.2, by simpa [alloc.vec.Vec.deref] using hFs⟩ hok hx0 hrule
       have hloc1 : ck1.en.locals = ck.en.locals := by rw [hck1]
@@ -260,7 +260,7 @@ theorem rules_ok {self : inductive.Recursors} {ck ck' : check.Checker} {induct :
     SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter, bind_ok] at hiter
   cases Result.ok_injective hiter
   obtain ⟨new, hnew, hck, hok', hx', hu', hbound, hall⟩ :=
-    rules_loop_ok self self.k induct first N0 locals hP hM hMi hPv hMv hMiv hsmall _ ck _ _ h Rs
+    rules_loop_ok self self.k self.has_large_elim induct first N0 locals hP hM hMi hPv hMv hMiv hsmall _ ck _ _ h Rs
       (by simpa [sliceRest] using hR) hok hx0 hloc (by simpa [alloc.vec.Vec.new] using hfirst)
   simp [alloc.vec.Vec.new] at hnew
   refine ⟨hck, hok', hx', hu', hbound, ?_⟩
@@ -298,21 +298,22 @@ theorem prevCtorCount_succ {inds : List inductive.Ind}
 def DeclOut (self : inductive.Recursors) (inds : List inductive.Ind) (N : scope_backend.Storage)
     (Pv Mv Miv : List (U32 × RawTerm))
     (P M Mi : List RawTerm) (Rs : List (inductive.Ctor × List RawTerm × List (U32 × RawTerm) × List RecDec))
-    (Is : List (List (U32 × RawTerm) × (U32 × RawTerm) × (U32 × RawTerm))) (np nInds : Usize) (k : Bool)
-    (d : env.Decl) (ik : inductive.Ind × Nat) : Prop :=
+    (Is : List (List (U32 × RawTerm) × (U32 × RawTerm) × (U32 × RawTerm))) (np nInds : Usize)
+    (k has_large_elim : Bool) (d : env.Decl) (ik : inductive.Ind × Nat) : Prop :=
   ∃ iq, Is[ik.2]? = some iq ∧ self.names.val[ik.2]? = some d.name ∧ d.params.val = self.universes.val ∧
     d.unsafe_ = ik.1.d.unsafe_ ∧ d.«partial» = false ∧ RawTermDenotes (termCell N) d.ty (recTyRaw Pv Mv Miv iq) ∧
     ∃ rules : alloc.vec.Vec env.Rule,
       d.kind = .Recursor np ik.1.indices nInds (Slice.len self.minors) rules k ik.1.d.name ∧
       List.Forall₂ (RuleOut self.levels.val N Pv Mv Miv P M Mi) rules.val
-        ((Rs.filter fun y => decide (y.1.induct = ik.1.d.name)).zipIdx (prevCtorCount inds Rs ik.2))
+        (if has_large_elim then (Rs.filter fun y => decide (y.1.induct = ik.1.d.name)).zipIdx (prevCtorCount inds Rs ik.2) else [])
 
 theorem DeclOut.mono {self : inductive.Recursors} {inds : List inductive.Ind} {a b : scope_backend.Storage}
     {Pv Mv Miv : List (U32 × RawTerm)} {P M Mi : List RawTerm}
     {Rs : List (inductive.Ctor × List RawTerm × List (U32 × RawTerm) × List RecDec)}
-    {Is : List (List (U32 × RawTerm) × (U32 × RawTerm) × (U32 × RawTerm))} {np nInds : Usize} {k : Bool}
-    {d : env.Decl} {ik : inductive.Ind × Nat} (h : DeclOut self inds a Pv Mv Miv P M Mi Rs Is np nInds k d ik)
-    (hx : TermArenasExtend a b) : DeclOut self inds b Pv Mv Miv P M Mi Rs Is np nInds k d ik := by
+    {Is : List (List (U32 × RawTerm) × (U32 × RawTerm) × (U32 × RawTerm))} {np nInds : Usize}
+    {k has_large_elim : Bool} {d : env.Decl} {ik : inductive.Ind × Nat}
+    (h : DeclOut self inds a Pv Mv Miv P M Mi Rs Is np nInds k has_large_elim d ik)
+    (hx : TermArenasExtend a b) : DeclOut self inds b Pv Mv Miv P M Mi Rs Is np nInds k has_large_elim d ik := by
   obtain ⟨iq, h1, h2, h3, h4, h5, h6, rules, h7, h8⟩ := h
   exact ⟨iq, h1, h2, h3, h4, h5, h6.mono hx.cells, rules, h7, h8.imp fun _ _ hr => hr.mono hx⟩
 private theorem bind_recursor_step_ok
@@ -382,10 +383,10 @@ private theorem bind_recursor_type_ok
   exact ⟨frame, store₅, (((ext₁.trans ext₂).trans ext₃).trans ext₄).trans ext₅,
     (((scope₁.trans scope₂).trans scope₃).trans scope₄).trans scope₅, body₅⟩
 
-/-- `Recursors::declarations` loop (`inductive.rs:1636-1666`): each remaining family gets its recursor
+/-- `Recursors::declarations` loop (`inductive.rs:2021-2054`): each remaining family gets its recursor
 declaration. -/
 theorem declarations_loop_ok (self : inductive.Recursors) (inds : Slice inductive.Ind) (infos : Slice inductive.Info)
-    (ctors : Slice inductive.Ctor) (ctor_args : Slice CtorArgsT) (b : Bool)
+    (ctors : Slice inductive.Ctor) (ctor_args : Slice CtorArgsT) (b b1 : Bool)
     (N0 : scope_backend.Storage) (locals : alloc.vec.Vec (U32 × Option U32))
     {P M Mi : List RawTerm} {Pv Mv Miv : List (U32 × RawTerm)}
     (hP : List.Forall₂ (RawTermDenotes (termCell N0)) self.params.val P)
@@ -402,13 +403,14 @@ theorem declarations_loop_ok (self : inductive.Recursors) (inds : Slice inductiv
     (hR : List.Forall₂ (RuleIn self N0 locals) (ctors.val.zip ctor_args.val) Rs)
     {i0 : inductive.Ind} (hi0 : inds.val[0]? = some i0) :
     ∀ iter ck generated minor_idx out,
-      inductive.Recursors.declarations_loop self inds infos ctors ctor_args iter b ck generated minor_idx = Result.ok out →
+      inductive.Recursors.declarations_loop self inds infos ctors ctor_args iter b b1 ck generated minor_idx = Result.ok out →
       StoreOK ck.en.t.u.levels ck.en.t.scope → TermArenasExtend N0 ck.en.t.scope → ck.en.locals = locals →
-      iter.iter.slice = inds → iter.iter.i = iter.count.val → minor_idx.val = prevCtorCount inds.val Rs iter.count.val → minor_idx.val ≤ self.minors.val.length →
+      iter.iter.slice = inds → iter.iter.i = iter.count.val →
+      (b1 = true → minor_idx.val = prevCtorCount inds.val Rs iter.count.val) → minor_idx.val ≤ self.minors.val.length →
       ∃ new, out.1.val = generated.val ++ new ∧ out.2 = { ck with en := { ck.en with t := out.2.en.t } } ∧
         StoreOK out.2.en.t.u.levels out.2.en.t.scope ∧ TermArenasExtend ck.en.t.scope out.2.en.t.scope ∧
         ScopeOnly ck.en.t out.2.en.t ∧
-        List.Forall₂ (DeclOut self inds.val out.2.en.t.scope Pv Mv Miv P M Mi Rs Is i0.params (Slice.len inds) b) new
+        List.Forall₂ (DeclOut self inds.val out.2.en.t.scope Pv Mv Miv P M Mi Rs Is i0.params (Slice.len inds) b b1) new
           ((sliceRest iter.iter).zipIdx iter.count.val) := by
   partial_induct inductive.Recursors.declarations_loop
   intro loop ih iter ck generated minor_idx out h hok hx0 hloc hsl0 hi0' hmidx hbound
@@ -461,17 +463,43 @@ theorem declarations_loop_ok (self : inductive.Recursors) (inds : Slice inductiv
       bind_recursor_type_ok (ck := binderStart) hok1 hx01 hidx hilen hmaj hs1v hPv hMv hMiv hsmall hr1
         hb1 hb2 hb3 hb4 hb5
     have hx06 := hx01.trans hxB5
-    obtain ⟨⟨rules, ck6⟩, hrules, h⟩ := bind_eq_ok h
+    obtain ⟨⟨ck6, mi1, rules⟩, hbranch, h⟩ := bind_eq_ok h
     simp only [Aeneas.Std.uncurry_apply_pair] at h
-    obtain ⟨hck6, hok6, hx6, hu6, hnext, hrulesR⟩ := rules_ok (self := { self with k := b }) N0 hP hM hMi hPv hMv hMiv hsmall
-      (hR.imp fun _ _ hr => ⟨hr.1, hr.2.1, hr.2.2.1, hr.2.2.2.1,
-        hr.2.2.2.2.imp fun _ _ hd => RecDecoded.of_names (self' := { self with k := b }) rfl hd⟩)
-      (by rw [hck5]) hokB5 hx06 hbound hrules
-    obtain ⟨mi1, hmi1, h⟩ := bind_eq_ok h
-    have hmi1v : mi1.val = minor_idx.val + rules.val.length := by
-      rw [← Result.ok_injective hmi1]
-      exact Leap.Refinement.Models.usize_wrapping_add_val minor_idx (alloc.vec.Vec.len rules)
-        (hnext.trans self.minors.property)
+    have hxk : inds.val[iter.count.val]? = some iter.iter.slice.val[iter.iter.i] := by
+      rw [← hi0', ← hsl0]; exact List.getElem?_eq_getElem hlt
+    have hstep : ck6 = { ck5 with en := { ck5.en with t := ck6.en.t } } ∧
+        StoreOK ck6.en.t.u.levels ck6.en.t.scope ∧ TermArenasExtend ck5.en.t.scope ck6.en.t.scope ∧
+        ScopeOnly ck5.en.t ck6.en.t ∧
+        (b1 = true → mi1.val = prevCtorCount inds.val Rs (iter.count.val + 1)) ∧
+        mi1.val ≤ self.minors.val.length ∧
+        List.Forall₂ (RuleOut self.levels.val ck6.en.t.scope Pv Mv Miv P M Mi) rules.val
+          (if b1 then (Rs.filter fun y => decide (y.1.induct = iter.iter.slice.val[iter.iter.i].d.name)).zipIdx (prevCtorCount inds.val Rs iter.count.val) else []) := by
+      cases b1 with
+      | true =>
+        simp only [↓reduceIte] at hbranch ⊢
+        obtain ⟨⟨rs, ck6'⟩, hrules, hbranch⟩ := bind_eq_ok hbranch
+        simp only [Aeneas.Std.uncurry_apply_pair] at hbranch
+        obtain ⟨mi2, hmi2, hbranch⟩ := bind_eq_ok hbranch
+        obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hbranch)
+        obtain ⟨hck6, hok6, hx6, hu6, hnext, hrulesR⟩ :=
+          rules_ok (self := { self with k := b, has_large_elim := true }) N0 hP hM hMi hPv hMv hMiv hsmall
+            (hR.imp fun _ _ hr => ⟨hr.1, hr.2.1, hr.2.2.1, hr.2.2.2.1,
+              hr.2.2.2.2.imp fun _ _ hd => RecDecoded.of_names (self' := { self with k := b, has_large_elim := true }) rfl hd⟩)
+            (by rw [hck5]) hokB5 hx06 hbound hrules
+        have hmi1v : mi1.val = minor_idx.val + rules.val.length := by
+          rw [← Result.ok_injective hmi2]
+          exact Leap.Refinement.Models.usize_wrapping_add_val minor_idx (alloc.vec.Vec.len rules)
+            (hnext.trans self.minors.property)
+        have hrl : rules.val.length = (Rs.filter fun y => decide (y.1.induct = iter.iter.slice.val[iter.iter.i].d.name)).length := by
+          rw [hrulesR.length_eq, List.length_zipIdx]
+        refine ⟨hck6, hok6, hx6, hu6, fun _ => by rw [hmi1v, hmidx rfl, hrl, prevCtorCount_succ hxk],
+          hmi1v.symm ▸ hnext, by rw [← hmidx rfl]; exact hrulesR⟩
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte] at hbranch ⊢
+        obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hbranch)
+        exact ⟨rfl, hokB5, TermArenasExtend.refl _, ScopeOnly.refl _, False.elim, hbound,
+          .nil⟩
+    obtain ⟨hck6, hok6, hx6, hu6, hmiNext, hnext, hrulesR⟩ := hstep
     obtain ⟨i2, hi2, h⟩ := bind_eq_ok h
     obtain ⟨v, hv, h⟩ := bind_eq_ok h
     obtain ⟨i3, hi3, h⟩ := bind_eq_ok h
@@ -486,22 +514,18 @@ theorem declarations_loop_ok (self : inductive.Recursors) (inds : Slice inductiv
       rw [hv, WP.spec_ok] at hsp
       exact (congrArg Slice.val hsp).symm
     have hi2v := Layered.Nbe.slice_index_usize_eq hi2
-    have hxk : inds.val[iter.count.val]? = some iter.iter.slice.val[iter.iter.i] := by
-      rw [← hi0', ← hsl0]; exact List.getElem?_eq_getElem hlt
-    have hrl : rules.val.length = (Rs.filter fun y => decide (y.1.induct = iter.iter.slice.val[iter.iter.i].d.name)).length := by
-      rw [hrulesR.length_eq, List.length_zipIdx]
     obtain ⟨new, hnew, hck', hok', hx', hu', hall⟩ := ih iter1 ck6 gen1 mi1 out h hok6 (hx06.trans hx6)
-      (by rw [hck6, hck5]) (by rw [hsl, hsl0]) (by rw [hi, hc, hi0']) (by rw [hc, hmi1v, hmidx, hrl, prevCtorCount_succ hxk]) (hmi1v.symm ▸ hnext)
+      (by rw [hck6, hck5]) (by rw [hsl, hsl0]) (by rw [hi, hc, hi0']) (by rw [hc]; exact hmiNext) hnext
     refine ⟨_ :: new, by rw [hnew, Layered.Nbe.vec_push hg1, List.append_assoc]; rfl, by rw [hck', hck6, hck5], hok',
       ((((hxR.trans hx1).trans hxB5).trans hx6).trans hx'),
       ((((apps_scope hret).trans (app_scope hret1)).trans huB5).trans hu6).trans hu', ?_⟩
     rw [hrest, List.zipIdx_cons, ← hc]
     refine .cons ⟨iq, hiq, hi2v, hvv, rfl, rfl, ?_, rules, rfl,
-      by rw [← hmidx]; exact hrulesR.imp fun _ _ hr => hr.mono hx'⟩ hall
+      hrulesR.imp fun _ _ hr => hr.mono hx'⟩ hall
     exact (by simpa [recTyRaw] using hrB5.mono (hx6.trans hx').cells)
 
 
-/-- `Recursors::declarations` (`inductive.rs:1627-1667`): every family of the block gets its recursor
+/-- `Recursors::declarations` (`inductive.rs:2011-2056`): every family of the block gets its recursor
 declaration, in order. -/
 theorem declarations_ok {self : inductive.Recursors} {ck ck' : check.Checker} {inds : Slice inductive.Ind}
     {infos : Slice inductive.Info} {ctors : Slice inductive.Ctor} {ctor_args : Slice CtorArgsT}
@@ -524,7 +548,7 @@ theorem declarations_ok {self : inductive.Recursors} {ck ck' : check.Checker} {i
     (h : inductive.Recursors.declarations self ck inds infos ctors ctor_args = Result.ok (decls, ck')) :
     ck' = { ck with en := { ck.en with t := ck'.en.t } } ∧ StoreOK ck'.en.t.u.levels ck'.en.t.scope ∧
       TermArenasExtend ck.en.t.scope ck'.en.t.scope ∧ ScopeOnly ck.en.t ck'.en.t ∧
-      List.Forall₂ (DeclOut self inds.val ck'.en.t.scope Pv Mv Miv P M Mi Rs Is i0.params (Slice.len inds) self.k)
+      List.Forall₂ (DeclOut self inds.val ck'.en.t.scope Pv Mv Miv P M Mi Rs Is i0.params (Slice.len inds) self.k self.has_large_elim)
         decls.val (inds.val.zipIdx 0) := by
   unfold inductive.Recursors.declarations at h
   obtain ⟨i, hi, h⟩ := bind_eq_ok h
@@ -535,8 +559,8 @@ theorem declarations_ok {self : inductive.Recursors} {ck ck' : check.Checker} {i
     core.iter.traits.iterator.Iterator.enumerate.default] at hiter
   cases Result.ok_injective hiter
   obtain ⟨new, hnew, hck, hok', hx', hu', hall⟩ :=
-    declarations_loop_ok self inds infos ctors ctor_args self.k N0 ck.en.locals hP hM hMi hPv hMv hMiv hsmall hI hR
-      hi0 _ ck _ _ _ h hok hx0 rfl rfl rfl (by simp [prevCtorCount]) (Nat.zero_le _)
+    declarations_loop_ok self inds infos ctors ctor_args self.k self.has_large_elim N0 ck.en.locals hP hM hMi hPv hMv hMiv hsmall hI hR
+      hi0 _ ck _ _ _ h hok hx0 rfl rfl rfl (fun _ => by simp [prevCtorCount]) (Nat.zero_le _)
   simp [alloc.vec.Vec.new] at hnew
   refine ⟨hck, hok', hx', hu', ?_⟩
   rw [hnew]

@@ -21,7 +21,7 @@ set_option autoImplicit false
 open Aeneas Aeneas.Std Kernel Metalean CategoryTheory
 open Leap.EndStatement
   (Occurrence RoleCoord IndBlockDecor BindingTable LocalContext denoteCoord litC litN litL litS
-   StageOwnerOK splitFields ExprDenotes UnivDenotes RawUnivDenotes fixedSpellings)
+   litU8List litB StageOwnerOK splitFields ExprDenotes UnivDenotes RawUnivDenotes fixedSpellings)
 open Leap.SessionTheory (CtxEquiv SubstEquiv)
 
 namespace Layered.Nbe
@@ -43,6 +43,8 @@ theorem WorldAgreesC.mono {W : World} {g : GenContextC} {K₁ K₂ : Std.U32 →
   levelsAgree := h.levelsAgree
   reservedBuiltins := h.reservedBuiltins
   nativeSound := h.nativeSound
+  byteOpSound := h.byteOpSound
+  strProjSound := h.strProjSound
   propProjMotiveOK := h.propProjMotiveOK
 
 theorem WorldAgreesC.of_sub {W : World} {g : GenContextC} {K₁ K₂ : Std.U32 → Prop} {L : LogicalWorld}
@@ -80,7 +82,27 @@ theorem WorldAgreesC.withPs {W : World} {g : GenContextC} {K : Std.U32 → Prop}
   levelsAgree := h.levelsAgree
   reservedBuiltins := h.reservedBuiltins
   nativeSound := h.nativeSound
+  byteOpSound := h.byteOpSound
+  strProjSound := h.strProjSound
   propProjMotiveOK := h.propProjMotiveOK
+
+theorem WorldAgreesP.mono {P : BindingPred} {W : World} {g : GenContextC}
+    {K₁ K₂ : Std.U32 → Prop} {L : LogicalWorld}
+    (hsub : ∀ c, K₁ c → CFootprint W g K₂ c) (h : WorldAgreesP P W g K₂ L) :
+    WorldAgreesP P W g K₁ L :=
+  ⟨h.toWorldAgreesC.mono hsub, h.pred⟩
+
+theorem WorldAgreesP.of_sub {P : BindingPred} {W : World} {g : GenContextC}
+    {K₁ K₂ : Std.U32 → Prop} {L : LogicalWorld}
+    (hsub : ∀ c, K₁ c → K₂ c) (h : WorldAgreesP P W g K₂ L) :
+    WorldAgreesP P W g K₁ L :=
+  ⟨h.toWorldAgreesC.of_sub hsub, h.pred⟩
+
+theorem WorldAgreesP.withPs {P : BindingPred} {W : World} {g : GenContextC}
+    {K : Std.U32 → Prop} {L : LogicalWorld}
+    (h : WorldAgreesP P W g K L) (ps' : List Std.U32) (hnd' : ps'.Nodup) (u' p' : Bool) :
+    WorldAgreesP P W g K (L.withPs ps' hnd' u' p') :=
+  ⟨h.toWorldAgreesC.withPs ps' hnd' u' p', h.pred⟩
 
 /-- Every `LogicalWorld` embeds the canonical `PUnit` seed block via `L.pre`. -/
 theorem LogicalWorld.punitBlock (L : LogicalWorld) :
@@ -386,7 +408,7 @@ theorem CHead_and_CVal_Below_mono {d₁ d₂ : Nat} (hle : d₁ ≤ d₂) :
       (fun v _ => v.Below d₂)
       (fun h _ => h.Below d₂)
       (fun σ _ => σ.Below d₂)
-      ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ v hb
+      ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ v hb
     · intro h args _ _ ihh iha; exact .neutral ihh (fun a ha => iha a ha)
     · intro dom σ body _ ih; exact .lam ih
     · intro dom σ body _ ih; exact .pi ih
@@ -394,12 +416,14 @@ theorem CHead_and_CVal_Below_mono {d₁ d₂ : Nat} (hle : d₁ ≤ d₂) :
     · intro u; exact .sort
     · intro n; exact .nat
     · intro e; exact .str
+    · intro bs; exact .byteArray
     · exact .unused
     · intro lvl ty hlt _ ih; exact .rigid (Nat.lt_of_lt_of_le hlt hle) ih
     · intro id idx ty val _ ih; exact .loc ih
     · intro n us cls; exact .const
     · intro o f r _ ih; exact .proj ih
     · intro f _ ih; exact .stuck ih
+    · intro v ty _ _ ihv iht; exact .letVal ihv iht
     · intro s cs _ ih; exact .mk (fun a ha => ih a ha)
   have hh : ∀ {h : CHead}, h.Below d₁ → h.Below d₂ := by
     intro h hb
@@ -409,6 +433,7 @@ theorem CHead_and_CVal_Below_mono {d₁ d₂ : Nat} (hle : d₁ ≤ d₂) :
     | const => exact .const
     | proj hr => exact .proj (hv hr)
     | stuck hf => exact .stuck (hv hf)
+    | letVal hvv hty => exact .letVal (hv hvv) (hv hty)
   have hσ : ∀ {σ : CEnv}, σ.Below d₁ → σ.Below d₂ := by
     intro σ hb
     cases hb with
@@ -790,6 +815,7 @@ theorem _root_.Leap.EndStatement.ExprDenotes.mono_nodes {ζ : Sigs} {E : Env ζ}
   | letE hc _ _ _ ih1 ih2 ih3 => exact .letE (hn _ _ hc) ih1 ih2 ih3
   | natLit hc hl => exact .natLit (hn _ _ hc) hl
   | strLit hc hl => exact .strLit (hn _ _ hc) hl
+  | byteArrayLit hc hl => exact .byteArrayLit (hn _ _ hc) hl
   | proj hc hr hco hd hu hlt hf _ hty hst htp ih =>
     exact .proj (hn _ _ hc) hr hco hd hu hlt hf ih hty hst htp
 
@@ -807,6 +833,7 @@ theorem ExprProjTeleOK.mono_nodes {ζ : Sigs} {E : Env ζ}
   | const hc => exact .const (hn _ _ hc)
   | natLit hc => exact .natLit (hn _ _ hc)
   | strLit hc => exact .strLit (hn _ _ hc)
+  | byteArrayLit hc => exact .byteArrayLit (hn _ _ hc)
   | app hc _ _ ih1 ih2 => exact .app (hn _ _ hc) ih1 ih2
   | lam hc _ _ ih1 ih2 => exact .lam (hn _ _ hc) ih1 ih2
   | pi hc _ _ ih1 ih2 => exact .pi (hn _ _ hc) ih1 ih2
@@ -893,6 +920,7 @@ theorem ExprProjTeleOK.instL {ζ : Sigs} {E : Env ζ}
   | const h => exact .const h
   | natLit h => exact .natLit h
   | strLit h => exact .strLit h
+  | byteArrayLit h => exact .byteArrayLit h
   | app h _ _ ih1 ih2 => exact .app h (ih1 lsFun) (ih2 lsFun)
   | lam h _ _ ih1 ih2 => exact .lam h (ih1 lsFun) (ih2 lsFun)
   | pi h _ _ ih1 ih2 => exact .pi h (ih1 lsFun) (ih2 lsFun)
@@ -1442,6 +1470,7 @@ theorem exprDenotes_snocVar_conv {L : LogicalWorld} {k m : Nat}
         (ih3 (by simp [LocalContext.letSubst, hl]) ⟨Δ, h1, h2⟩)
     | natLit h h1 => intro _ _; exact .natLit h h1
     | strLit h h1 => intro _ _; exact .strLit h h1
+    | byteArrayLit h h1 => intro _ _; exact .byteArrayLit h h1
     | proj h h1 h2 h3 h4 hlt h5 _ hs h6 h7 ih =>
       intro hl ⟨Δ, h1', h2'⟩
       refine .proj h h1 h2 h3 h4 hlt h5 (ih hl ⟨Δ, h1', h2'⟩) ?_ h6 h7
@@ -1489,7 +1518,7 @@ theorem ExprProjTeleOK.proj_inv {ζ : Sigs} {E : Env ζ}
     obtain ⟨hls, _, _, _, _, hs'⟩ := ht
     subst hls; subst hs'
     exact ⟨hs₂, hpt₂⟩
-  | bound hnd₂ | free hnd₂ | sort hnd₂ | const hnd₂ | natLit hnd₂ | strLit hnd₂
+  | bound hnd₂ | free hnd₂ | sort hnd₂ | const hnd₂ | natLit hnd₂ | strLit hnd₂ | byteArrayLit hnd₂
   | app hnd₂ _ _ | lam hnd₂ _ _ | pi hnd₂ _ _ | letE hnd₂ _ _ _ =>
     rw [hnd] at hnd₂; cases hnd₂
 
@@ -1613,6 +1642,13 @@ private theorem litS_ne_forallE {ζ : Sigs} {E : Env ζ}
   simp only [litS, Bind.bind, Option.bind_eq_some_iff, Pure.pure, Option.some.injEq] at h
   obtain ⟨_, _, _, _, heq⟩ := h; cases heq
 
+private theorem litB_ne_forallE {ζ : Sigs} {E : Env ζ}
+    {pre : Metalean.Checker.Value.punitEnv.as ⟶ E.as} {B : BindingTable E pre}
+    {ℓ : Nat} {bs : List UInt8} {D : Expr ζ ℓ 0} {B' : Expr ζ ℓ 1}
+    (h : litB E B bs = some (.forallE D B')) : False := by
+  simp only [litB, Bind.bind, Option.bind_eq_some_iff, Pure.pure, Option.some.injEq] at h
+  obtain ⟨_, _, _, _, _, _, _, _, heq⟩ := h; cases heq
+
 private theorem wkClosed_eq_forallE {ζ : Sigs} {ℓ n : Nat}
     {t : Expr ζ ℓ 0} {D : Expr ζ ℓ n} {B' : Expr ζ ℓ (n + 1)}
     (h : (t.wkClosed : Expr ζ ℓ n) = .forallE D B') : ∃ D0 B0, t = .forallE D0 B0 := by
@@ -1649,6 +1685,9 @@ theorem exprDenotes_pi_node {ζ : Sigs} {E : Env ζ}
   | strLit _ hls =>
     obtain ⟨D0, B0, rfl⟩ := wkClosed_eq_forallE hr.symm
     exact absurd hls litS_ne_forallE
+  | byteArrayLit _ hlb =>
+    obtain ⟨D0, B0, rfl⟩ := wkClosed_eq_forallE hr.symm
+    exact absurd hlb litB_ne_forallE
   | proj _ _ _ _ _ _ _ _ _ _ _ =>
     simp [Metalean.Checker.Value.canonicalProjTerm, Metalean.Checker.Value.derivedProjTerm] at hr
   | bound _ _ | free _ _ | sort _ _ | app _ _ _ | lam _ _ _ | letE _ _ _ _ =>
@@ -1697,7 +1736,7 @@ theorem derives_eval_pi_L {W : World} {g : GenContextC} {K : Std.U32 → Prop}
     rw [hnd] at hL'; cases hL'
     exact ⟨_, rfl, hndW, ha, hr⟩
   | bound hndW _ | free hndW _ | sort hndW _ _ | const hndW _ _ _
-  | nat hndW | str hndW | lam hndW _ _ | app hndW _ _ _ | letE hndW _ _ | proj hndW _ _ =>
+  | nat hndW | str hndW | byteArray hndW | lam hndW _ _ | app hndW _ _ _ | letE hndW _ _ | proj hndW _ _ =>
     cases hf
     have hL' := hL.nodesAgree _ _ hndW
     rw [hnd] at hL'; cases hL'
@@ -1776,7 +1815,7 @@ theorem derives_instMany_hasPis {W : World} {g : GenContextC} {K : Std.U32 → P
         have hPeq := derives_whnf_pi hwh
         subst hPeq
         exact ih hrest (derives_inst_pi_L hL hpis hinst)
-      | sort _ | nat _ | str _ | neutral _ _ | lam _ _ _ | lamType _ _ _ | unused =>
+      | sort _ | nat _ | str _ | byteArray _ | neutral _ _ | lam _ _ _ | lamType _ _ _ | unused =>
         cases hpis
     | _ => cases hf
 
@@ -1818,7 +1857,7 @@ theorem repC_subst_of_below_zero {W : World} {L : LogicalWorld}
   refine (@RepC.rec W L n Γ₁ ρ₁
     (fun h e _ => h.Below 0 → CHeadRep W L Γ₂ ρ₂ h (e.subst sub))
     (fun v e _ => v.Below 0 → RepC W L Γ₂ ρ₂ v (e.subst sub))
-    ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ v e hr) hb
+    ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ v e hr) hb
   · intro lvl ty x _ _ _ hbh
     cases hbh with | rigid hlt _ => omega
   · intro lid idx ty val e₀ T₀ hγ _ heT ih hbh
@@ -1841,9 +1880,13 @@ theorem repC_subst_of_below_zero {W : World} {L : LogicalWorld}
       exact .proj h1 h2 h3 h4 hlt h5 (ih hbr) h6' h7 h8 h9
   · intro fn e _ ih hbh
     cases hbh with | stuck hbf => exact .stuck (ih hbf)
+  · intro v ty e T _ _ heT ihv iht hbh
+    cases hbh with
+    | letVal hbv hbt => exact .letVal (ihv hbv) (iht hbt) (heT.substitution hsub)
   · intro u lv h1 _; exact .sort h1
   · intro k t h1 _; rw [Expr.wkClosed_subst]; exact RepC.nat h1
   · intro e s t h1 h2 _; rw [Expr.wkClosed_subst]; exact RepC.str h1 h2
+  · intro bs t h1 _; rw [Expr.wkClosed_subst]; exact RepC.byteArray h1
   · intro h args h' args' _ hlen _ ihh iha hbv
     cases hbv with
     | neutral hbh hba =>

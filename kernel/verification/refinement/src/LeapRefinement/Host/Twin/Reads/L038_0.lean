@@ -3,15 +3,13 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L038_0
 public import LeapRefinement.Host.ReadsWithin
-public import LeapRefinement.Host.Twin.Reads.L000_1
-public import LeapRefinement.Host.Twin.Reads.L004_6
-public import LeapRefinement.Host.Twin.Reads.L005_3
 public import LeapRefinement.Host.Twin.Reads.L037_0
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L038_0 Kernel.parse.Input.recheck
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L038_0 Kernel.parse.Input.with_saved_decls0TupleBoolBoolU32VecU32VecDeclgenerate_nestedclosure_1
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L038_0 Kernel.inductive.generate_nested.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut7InputResultTupleBoolU32VecU32VecDeclErrorDiagnostic.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L038_0 Kernel.parse.check_positions
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L038_0 Kernel.parse.recheck_run
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L038_0

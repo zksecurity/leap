@@ -3,6 +3,7 @@
 //! applies it to the parser state as the corresponding `ParserFn` does, with the same syntax stack, positions,
 //! precedences, errors and caches.
 use super::eval::V;
+use std::sync::Arc;
 use super::flat_parsers::{FlatNode, FlatParsers, PView};
 use super::lex::{Kind, LexError, Lexer, Tok};
 use super::stx::{Info, Stx};
@@ -52,8 +53,8 @@ pub enum P {
     OrElse(Pid, Pid),
     Node(Name, Pid),
     TrailingNodeAux(Name, Pid),
-    Error(Rc<str>),
-    ErrorAtSavedPos(Rc<str>, bool),
+    Error(Arc<str>),
+    ErrorAtSavedPos(Arc<str>, bool),
     CheckPrec(u32),
     CheckLhsPrec(u32),
     SetLhsPrec(u32),
@@ -63,14 +64,14 @@ pub enum P {
     Recover(Pid, Pid),
     OptionalNoAntiquot(Pid),
     Lookahead(Pid),
-    NotFollowedBy(Pid, Rc<str>),
+    NotFollowedBy(Pid, Arc<str>),
     ManyNoAntiquot(Pid),
     Many1NoAntiquot(Pid),
     Many1Unbox(Pid),
     SepByNoAntiquot { p: Pid, sep: Pid, trailing: bool, one: bool },
-    SymbolNoAntiquot(Rc<str>),
-    NonReservedSymbolNoAntiquot(Rc<str>, bool),
-    UnicodeSymbolNoAntiquot(Box<(Rc<str>, Rc<str>)>),
+    SymbolNoAntiquot(Arc<str>),
+    NonReservedSymbolNoAntiquot(Arc<str>, bool),
+    UnicodeSymbolNoAntiquot(Box<(Arc<str>, Arc<str>)>),
     TokenWithAntiquot(Pid),
     /// A literal token of the kind (`numLitNoAntiquot`, `strLitNoAntiquot`, ...), with its first-token key and
     /// the description its errors expect.
@@ -82,26 +83,26 @@ pub enum P {
     /// `hygieneInfoNoAntiquot`, its node kind (`hygieneInfo`) given for its info.
     HygieneInfoNoAntiquot(Name),
     FieldIdxFn,
-    DocCommentOpen(Rc<str>),
+    DocCommentOpen(Arc<str>),
     CommentBody,
-    CheckWsBefore(Rc<str>),
-    CheckNoWsBefore(Rc<str>),
-    CheckLinebreakBefore(Rc<str>),
-    CheckColEq(Rc<str>),
-    CheckColGe(Rc<str>),
-    CheckColGt(Rc<str>),
-    CheckLineEq(Rc<str>),
+    CheckWsBefore(Arc<str>),
+    CheckNoWsBefore(Arc<str>),
+    CheckLinebreakBefore(Arc<str>),
+    CheckColEq(Arc<str>),
+    CheckColGe(Arc<str>),
+    CheckColGt(Arc<str>),
+    CheckLineEq(Arc<str>),
     CheckNoImmediateColon,
     WithPosition(Pid),
     WithPositionAfterLinebreak(Pid),
     WithoutPosition(Pid),
-    WithForbidden(Rc<str>, Pid),
+    WithForbidden(Arc<str>, Pid),
     WithoutForbidden(Pid),
     Eoi,
     Category(Name, u32),
     WithCache(Name, Pid),
     WithResetCache(Pid),
-    SetExpected(Rc<[Rc<str>]>, Pid),
+    SetExpected(Rc<[Arc<str>]>, Pid),
     PushNone,
     WithAntiquot(Pid, Pid, Antiquot),
     WithoutInfo(Pid),
@@ -125,7 +126,7 @@ pub enum P {
     Lean(u32, Name, Rc<PInfo>),
     /// A parser structure: its function and its info.
     Mk(Pid, Rc<PInfo>),
-    WithForbiddens(Rc<[Rc<str>]>, Pid),
+    WithForbiddens(Rc<[Arc<str>]>, Pid),
     /// `withoutVersoSyntax`, `ifVersoFn` and `ifVersoModuleDocsFn` (with `true`).
     WithoutVerso(Pid),
     IfVerso(Pid, Pid, bool),
@@ -139,7 +140,7 @@ pub enum P {
     Ch(char, bool),
     Raw(Pid, bool),
     FinishCommentBlock(bool, u32),
-    CheckStackTop(u32, Rc<str>),
+    CheckStackTop(u32, Arc<str>),
     InterpolatedStr(Pid),
     /// `withOpen` (the command on the stack is an `open`, with `true`) and `withOpenDecl`.
     WithOpen(Pid, bool),
@@ -150,8 +151,8 @@ pub enum P {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct LitInfo {
     pub kind: Name,
-    pub key: Rc<str>,
-    pub desc: Rc<str>,
+    pub key: Arc<str>,
+    pub desc: Arc<str>,
 }
 
 /// What runs the Lean functions parsers take as arguments: predicates on characters and on syntax.
@@ -160,8 +161,8 @@ pub struct LitInfo {
 #[derive(Clone, Debug)]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Written {
-    pub sym: Rc<str>,
-    pub ascii: Option<Rc<str>>,
+    pub sym: Arc<str>,
+    pub ascii: Option<Arc<str>>,
     pub preserve: bool,
 }
 
@@ -349,6 +350,8 @@ pub struct Graph {
     flat: Option<FlatParsers>,
     pub(super) nodes: Vec<P>,
     overrides: FxHashMap<Pid, P>,
+    /// Mapped nodes referenced by any parser added or replaced since loading the graph.
+    referenced: Vec<u64>,
     lean_handles: FxHashMap<Pid, u32>,
     /// Cached `P::Lean` applications left unbound at startup so they can bind on demand if invoked.
     pending_lean_binds: FxHashMap<Pid, (LeanParser, Vec<Pid>)>,
@@ -401,6 +404,7 @@ impl Graph {
     pub(super) fn swap_flat(&mut self, flat: FlatParsers, live_lean_handles: FxHashMap<Pid, u32>) {
         self.flat = Some(flat);
         self.nodes = Vec::new();
+        self.referenced = Vec::new();
         self.overrides.clear();
         self.overrides.shrink_to_fit();
         self.pending_lean_binds.retain(|p, _| live_lean_handles.get(p) == Some(&UNBOUND_LEAN_HANDLE));
@@ -722,8 +726,24 @@ impl Graph {
         }
     }
 
+    /// Record every new info edge into the mapped graph. Removing an edge can leave
+    /// its bit set, in which case we rediscover the exact parents during the walk.
+    fn note_info_children(&mut self, p: &P, base_len: usize) {
+        if base_len == 0 { return; }
+        for child in Self::info_children(PView::from_p(p)).into_iter().flatten() {
+            let i = child as usize;
+            if i < base_len {
+                if self.referenced.is_empty() {
+                    self.referenced.resize(base_len.div_ceil(64), 0);
+                }
+                self.referenced[i / 64] |= 1 << (i % 64);
+            }
+        }
+    }
+
     pub fn add(&mut self, p: P) -> Pid {
         let base_len = self.base_node_len();
+        self.note_info_children(&p, base_len);
         if self.lane_mode {
             let id = (base_len + self.nodes.len() + self.lane_nodes.len()) as Pid;
             self.lane_nodes.push(p);
@@ -749,6 +769,7 @@ impl Graph {
     pub fn set(&mut self, id: Pid, p: P) {
         let idx = id as usize;
         let base_len = self.base_node_len();
+        self.note_info_children(&p, base_len);
         let zygote_len = base_len + self.nodes.len();
         if self.lane_mode {
             if idx < zygote_len {
@@ -786,8 +807,8 @@ impl Graph {
         }
     }
 
-    fn info_children(&self, id: Pid) -> [Option<Pid>; 2] {
-        match self.node_view(id) {
+    pub(super) fn info_children(node: PView<'_>) -> [Option<Pid>; 2] {
+        match node {
             PView::PpWrap(_, q)
             | PView::SepByIndent { inner: q, .. }
             | PView::LeadingNode { inner: q, .. }
@@ -822,9 +843,58 @@ impl Graph {
             | PView::OrElse(a, b)
             | PView::WithAntiquot(a, b, _)
             | PView::IfVerso(a, b, _)
-            | PView::SepByNoAntiquot { p: a, sep: b, .. } => [Some(a), Some(b)],
+            | PView::SepByNoAntiquot { p: a, sep: b, .. } => [Some(a), (a != b).then_some(b)],
             _ => [None, None],
         }
+    }
+
+    fn info_dependents(&self, holes: &[Pid], total: usize) -> Vec<Pid> {
+        // No reverse edge can leave a hole if neither the snapshot nor a later edit
+        // supplied a parent. Preserve the seed order, including for repeated holes.
+        let mapped = self.flat_nodes();
+        if holes.iter().all(|&id| {
+            let i = id as usize;
+            mapped.get(i).is_some_and(|node| node.info_root == 1)
+                && self.referenced.get(i / 64).is_none_or(|word| word & (1 << (i % 64)) == 0)
+        }) {
+            let mut seen = FxHashSet::default();
+            return holes.iter().copied().filter(|id| seen.insert(*id)).collect();
+        }
+        // Prepend edges in descending order so each child visits its parents in ascending
+        // parser order. Only decode the graph once, and discard the edges before rebuilding info.
+        let mut heads = vec![u32::MAX; total];
+        let mut edges = Vec::with_capacity(total);
+        for id in (0..total as Pid).rev() {
+            for child in Self::info_children(self.lookup(id, mapped)).into_iter().flatten() {
+                if let Some(head) = heads.get_mut(child as usize) {
+                    edges.push((id, *head));
+                    *head = u32::try_from(edges.len()).expect("too many parser edges") - 1;
+                }
+            }
+        }
+
+        let mut visited = vec![false; total];
+        let mut affected = Vec::new();
+        for &hole in holes {
+            if (hole as usize) < total && !visited[hole as usize] {
+                visited[hole as usize] = true;
+                affected.push(hole);
+            }
+        }
+        let mut cursor = 0;
+        while cursor < affected.len() {
+            let mut edge = heads[affected[cursor] as usize];
+            cursor += 1;
+            while edge != u32::MAX {
+                let (parent, next) = edges[edge as usize];
+                if !visited[parent as usize] {
+                    visited[parent as usize] = true;
+                    affected.push(parent);
+                }
+                edge = next;
+            }
+        }
+        affected
     }
 
     /// Replace every `P::Unsupported` placeholder in `holes` with `P::Alias(target)`, invalidate and recompute
@@ -840,50 +910,7 @@ impl Graph {
         for &hole in holes {
             self.set(hole, P::Alias(target));
         }
-        // Build flat CSR reverse adjacency of info-propagating edges to find all transitive dependents.
-        let mut deg = vec![0u32; total];
-        for id in 0..total {
-            for child in self.info_children(id as Pid).into_iter().flatten() {
-                if (child as usize) < total {
-                    deg[child as usize] += 1;
-                }
-            }
-        }
-        let mut off = vec![0u32; total + 1];
-        for id in 0..total {
-            off[id + 1] = off[id] + deg[id];
-        }
-        let mut rev = vec![0u32; off[total] as usize];
-        let mut cursor = off[..total].to_vec();
-        for id in 0..total {
-            for child in self.info_children(id as Pid).into_iter().flatten() {
-                let c = child as usize;
-                if c < total {
-                    rev[cursor[c] as usize] = id as Pid;
-                    cursor[c] += 1;
-                }
-            }
-        }
-        let mut visited = vec![false; total];
-        let mut queue = std::collections::VecDeque::new();
-        for &hole in holes {
-            if (hole as usize) < total && !visited[hole as usize] {
-                visited[hole as usize] = true;
-                queue.push_back(hole);
-            }
-        }
-        let mut affected = Vec::new();
-        while let Some(cur) = queue.pop_front() {
-            affected.push(cur);
-            let start = off[cur as usize] as usize;
-            let end = off[cur as usize + 1] as usize;
-            for &parent in &rev[start..end] {
-                if !visited[parent as usize] {
-                    visited[parent as usize] = true;
-                    queue.push_back(parent);
-                }
-            }
-        }
+        let affected = self.info_dependents(holes, total);
         for &pid in &affected {
             self.invalidate_info(pid);
         }
@@ -902,7 +929,7 @@ impl Graph {
 
     /// A parser named by `parserOfStack` reads its declaration's cached info. Intermediate
     /// combinators can compute theirs again from the graph if a later parser uses them.
-    pub(super) fn retain_decl_infos(&mut self) {
+    pub(crate) fn retain_decl_infos(&mut self) {
         let mut keep: FxHashSet<Pid> = self.decls.values().copied().collect();
         if let Some(flat) = &self.flat {
             for kv in flat.g_decls_table() {
@@ -912,7 +939,6 @@ impl Graph {
             }
         }
         self.infos.retain(|id, _| keep.contains(id));
-        self.shrink_to_fit();
     }
 
     pub(super) fn shrink_to_fit(&mut self) {
@@ -1247,6 +1273,92 @@ mod info_cache {
         }
 
         #[test]
+        fn mapped_upgrades_follow_new_edges_and_cached_parents() {
+            let mut st = Store::empty();
+            let first_name = st.names.len();
+            let mut ps = Parsers::empty(&mut st.names);
+            let mut hole = |n| ps.g.add(P::Unsupported(st.names.of(n)));
+            let a = hole("a");
+            let b = hole("b");
+            let c = hole("c");
+            let d = hole("d");
+            let e = hole("e");
+            let wrapped = ps.g.add(P::WithPosition(b));
+            let path = std::env::temp_dir().join(format!("leap-info-roots-{}", std::process::id()));
+            let mut g = crate::parse::cache::save(&path, &st, first_name, ps).g;
+            std::fs::remove_file(path).unwrap();
+            assert_eq!(g.flat_nodes()[a as usize].info_root, 1);
+            assert_eq!(g.flat_nodes()[b as usize].info_root, 0);
+            let target = g.add(P::SymbolNoAntiquot("tok".into()));
+            let upgraded = g.upgrade_holes(&[e, a, e], target);
+            assert_eq!(upgraded.iter().map(|u| u.0).collect::<Vec<_>>(), [e, a]);
+            let inherited = g.add(P::Alias(c));
+            g.layer_for_lane();
+            g.set(a, P::WithPosition(d));
+            let late = g.add(P::Alias(a));
+            let upgraded = g.upgrade_holes(&[d], target);
+            assert_eq!(upgraded.iter().map(|u| u.0).collect::<Vec<_>>(), [d, a, late]);
+            let upgraded = g.upgrade_holes(&[c], target);
+            assert_eq!(upgraded.iter().map(|u| u.0).collect::<Vec<_>>(), [c, inherited]);
+            let upgraded = g.upgrade_holes(&[b], target);
+            assert_eq!(upgraded.iter().map(|u| u.0).collect::<Vec<_>>(), [b, wrapped]);
+        }
+
+        #[test]
+        fn upgrades_follow_replaced_and_new_parents_in_breadth_first_order() {
+            let mut g = Graph::default();
+            let a = g.add(P::Unsupported(Name(1)));
+            let b = g.add(P::Unsupported(Name(2)));
+            let moved = g.add(P::AndThen(b, b));
+            let left = g.add(P::Alias(a));
+            let right = g.add(P::Alias(b));
+            let join = g.add(P::AndThen(left, right));
+            g.info(join);
+            let inherited = g.add(P::WithPosition(a));
+            g.layer_for_lane();
+            g.set(moved, P::Alias(a));
+            let late = g.add(P::Alias(a));
+            let twice = g.add(P::AndThen(late, late));
+            let first = g.add(P::SymbolNoAntiquot("first".into()));
+            let second = g.add(P::SymbolNoAntiquot("second".into()));
+            let upgraded = g.upgrade_holes(&[a, a], first);
+            assert_eq!(upgraded.iter().map(|u| u.0).collect::<Vec<_>>(),
+                [a, moved, left, inherited, late, join, twice]);
+            assert_eq!(g.info_cached(join).tokens.as_slice(), &[TokenStr::new("first")]);
+            g.set(late, P::Alias(b));
+            let upgraded = g.upgrade_holes(&[b], second);
+            assert_eq!(upgraded.iter().map(|u| u.0).collect::<Vec<_>>(), [b, right, late, join, twice]);
+            assert_eq!(g.info_cached(join).tokens.as_slice(), &[TokenStr::new("first"), TokenStr::new("second")]);
+            assert_eq!(g.info_cached(twice).tokens.as_slice(), &[TokenStr::new("second"), TokenStr::new("second")]);
+        }
+
+        #[test]
+        fn lane_reuses_named_parser_after_its_combinators_are_evicted() {
+            let mut graph = Graph::default();
+            let token = graph.add(P::SymbolNoAntiquot("prefix".into()));
+            let wrapper = graph.add(P::Node(Name(1), token));
+            let parser = graph.add(P::Alias(wrapper));
+            graph.decl_insert(Name(2), parser);
+            let info = graph.info(parser);
+            assert!(graph.infos.contains_key(&wrapper));
+
+            graph.retain_decl_infos();
+            assert_eq!(graph.infos.len(), 1);
+            assert!(!graph.infos.contains_key(&token));
+            graph.layer_for_lane();
+            let named = graph.decl_get(&Name(2)).unwrap();
+            assert!(Rc::ptr_eq(&graph.info_cached(named), &info));
+            let mut tokens = Vec::new();
+            graph.for_each_info_cached_token(named, |tk| tokens.push(tk.to_owned()));
+            assert_eq!(tokens, ["prefix"]);
+            let rebuilt = graph.info(wrapper);
+            assert_eq!(rebuilt.first, info.first);
+            assert_eq!(rebuilt.tokens, info.tokens);
+            assert_eq!(rebuilt.kinds, info.kinds);
+            assert_eq!(graph.infos.len(), 1);
+        }
+
+        #[test]
         fn lane_layering_preserves_zygote_graph_and_invalidates_overridden_info() {
             let mut graph = Graph::default();
             let base_tok = graph.add(P::SymbolNoAntiquot("base".into()));
@@ -1292,9 +1404,9 @@ pub enum Behavior {
 #[derive(Clone, Default)]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Tables {
-    pub leading_table: im::HashMap<TokenStr, Rc<[(Pid, u32)]>>,
+    pub leading_table: im::HashMap<TokenStr, Arc<[(Pid, u32)]>>,
     pub leading_parsers: Vec<(Pid, u32)>,
-    pub trailing_table: im::HashMap<TokenStr, Rc<[(Pid, u32)]>>,
+    pub trailing_table: im::HashMap<TokenStr, Arc<[(Pid, u32)]>>,
     pub trailing_parsers: Vec<(Pid, u32)>,
     /// Monotonic registration sequence per category table so reindexing an unindexed parser preserves exact
     /// registration order relative to token-indexed candidates.
@@ -1330,14 +1442,22 @@ pub struct Category {
 }
 
 /// What parsing a command sees of the environment: the token table and the categories.
+/// A scoped parser-extension entry deferred until its namespace is activated in single-module builds.
+#[derive(Clone)]
+pub enum DeferredScoped {
+    Flat(super::flat_parsers::FlatScoped),
+    Decoded(Scoped),
+    Raw(Arc<str>, crate::parse::state::Entry),
+}
+
 #[derive(Clone)]
 pub struct Scope {
     pub tokens: TokenTable,
     pub cats: im::HashMap<Name, Shared<Category>>,
     /// The scoped entries of the visible modules by namespace, and the namespaces whose entries are active.
     pub scoped: im::HashMap<Name, im::Vector<Scoped>>,
-    /// Uncompiled scoped entries deferred until their namespace is activated in single-module builds.
-    pub deferred_scoped: im::HashMap<Name, Rc<Vec<(Rc<str>, crate::parse::state::Entry)>>>,
+    /// Scoped entries deferred until their namespace is activated in single-module builds.
+    pub deferred_scoped: im::HashMap<Name, Arc<Vec<DeferredScoped>>>,
     pub active: FxHashSet<Name>,
     /// The syntax node kinds (`isValidSyntaxNodeKind`).
     pub kinds: crate::name::NameSet,
@@ -1531,7 +1651,7 @@ impl Category {
                 let table = if leading { &mut self.tables.leading_table } else { &mut self.tables.trailing_table };
                 let indexed_reg = &mut self.tables.indexed_reg;
                 for &tk in &uniq_tks {
-                    let previous = table.get(&tk).map_or(&[][..], Rc::as_ref);
+                    let previous = table.get(&tk).map_or(&[][..], Arc::as_ref);
                     let mut seen_counts: smallvec::SmallVec<[((Pid, u32), usize); 8]> = smallvec::SmallVec::new();
                     let mut insert_at = previous.len();
                     for (idx, &(q, q_prio)) in previous.iter().enumerate() {
@@ -1559,7 +1679,7 @@ impl Category {
                     next.extend_from_slice(&previous[..insert_at]);
                     next.push((p, prio));
                     next.extend_from_slice(&previous[insert_at..]);
-                    table.insert(tk, Rc::from(next));
+                    table.insert(tk, Arc::from(next));
                 }
                 let mut entry_seqs = indexed_reg.get(&(leading, p, prio)).cloned().unwrap_or_default();
                 let pos = entry_seqs.iter().position(|&s| seq >= s).unwrap_or(entry_seqs.len());
@@ -1618,7 +1738,7 @@ impl Category {
         for tk in tks {
             if !seen.contains(&tk) {
                 seen.push(tk);
-                let previous = table.get(tk).map_or(&[][..], Rc::as_ref);
+                let previous = table.get(tk).map_or(&[][..], Arc::as_ref);
                 let candidates = std::iter::once((p, prio)).chain(previous.iter().copied()).collect();
                 table.insert(TokenStr::new(tk), candidates);
             }
@@ -1647,8 +1767,8 @@ impl Category {
 #[derive(Clone, Debug)]
 pub struct Error {
     pub unexpected_tk: Stx,
-    pub unexpected: Rc<str>,
-    pub expected: Vec<Rc<str>>,
+    pub unexpected: Arc<str>,
+    pub expected: Vec<Arc<str>>,
 }
 
 impl PartialEq for Error {
@@ -1658,7 +1778,7 @@ impl PartialEq for Error {
 }
 
 impl Error {
-    fn new(unexpected: Rc<str>, expected: Vec<Rc<str>>) -> Error {
+    fn new(unexpected: Arc<str>, expected: Vec<Arc<str>>) -> Error {
         Error { unexpected_tk: Stx::Missing, unexpected, expected }
     }
     fn merge(self, e2: Error) -> Error {
@@ -1726,8 +1846,8 @@ pub struct Ctx {
     pub quot_depth: u32,
     pub suppress_inside_quot: bool,
     pub saved_pos: Option<u32>,
-    pub forbidden: Rc<Vec<Rc<str>>>,
-    pub scope: Rc<Scope>,
+    pub forbidden: Rc<Vec<Arc<str>>>,
+    pub scope: Arc<Scope>,
     /// Namespaces opened by an enclosing `open … in` in the command being parsed.
     pub opened: Rc<Vec<Name>>,
     /// The options `doc.verso` and `doc.verso.module`.
@@ -1844,7 +1964,7 @@ impl St {
         self.stack.push(Stx::Missing);
     }
     /// `mkUnexpectedTokenErrors`: the error is at the token on top of the stack, which becomes missing.
-    fn mk_unexpected_token(&mut self, ex: Vec<Rc<str>>, ini_pos: u32) {
+    fn mk_unexpected_token(&mut self, ex: Vec<Arc<str>>, ini_pos: u32) {
         let tk = if self.size() > 0 { self.stack.pop().unwrap() } else { Stx::Missing };
         self.pos = if ini_pos > 0 { ini_pos } else { tk.head_info().and_then(Info::pos).expect("token position") };
         self.set_error(Error { unexpected_tk: tk, unexpected: "".into(), expected: ex });
@@ -2492,7 +2612,7 @@ impl<'a> Engine<'a> {
                             // the parser cache.
                             let mut scope = (*c.scope).clone();
                             self.g.for_each_info_cached_token(p, |tk| scope.tokens.insert(tk));
-                            let c2 = Ctx { scope: Rc::new(scope), ..c.clone() };
+                            let c2 = Ctx { scope: Arc::new(scope), ..c.clone() };
                             let drop = std::mem::replace(&mut s.drop, 0);
                             let cache = std::mem::take(&mut s.cache);
                             self.run(p, &c2, s);
@@ -2539,7 +2659,7 @@ impl<'a> Engine<'a> {
                         }
                     }
                 }
-                let c2 = Ctx { scope: Rc::new(scope), opened: Rc::new(opened), ..c.clone() };
+                let c2 = Ctx { scope: Arc::new(scope), opened: Rc::new(opened), ..c.clone() };
                 let drop = std::mem::replace(&mut s.drop, 0);
                 let cache = std::mem::take(&mut s.cache);
                 self.run(p, &c2, s);
@@ -2617,7 +2737,7 @@ impl<'a> Engine<'a> {
     /// `rawAux`: the text from `start` as an atom, with the whitespace after it if `trailing`.
     fn raw_aux(&mut self, start: u32, trailing: bool, c: &Ctx, s: &mut St) {
         let stop = s.pos;
-        let val: Rc<str> = self.src[start as usize..stop as usize].into();
+        let val: Arc<str> = self.src[start as usize..stop as usize].into();
         let trail = if trailing {
             self.whitespace(c, s);
             s.pos
@@ -2829,7 +2949,7 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn satisfy_symbol(&mut self, ok: impl Fn(&Rc<str>) -> bool, ex: impl Fn() -> Vec<Rc<str>>, c: &Ctx, s: &mut St) {
+    fn satisfy_symbol(&mut self, ok: impl Fn(&Arc<str>) -> bool, ex: impl Fn() -> Vec<Arc<str>>, c: &Ctx, s: &mut St) {
         let ini = s.pos;
         self.token_with(&ex, c, s);
         if s.has_error() {
@@ -2949,7 +3069,7 @@ impl<'a> Engine<'a> {
         let Some([found, extra]) = self.indexed(&ct.tables.leading_table, ct.behavior, c, s) else { return };
         let ps = [&ct.tables.leading_parsers[..], found, extra];
         if ps.iter().all(|p| p.is_empty()) {
-            let desc: Rc<str> = self.rt.names().display(cat).into();
+            let desc: Arc<str> = self.rt.names().display(cat).into();
             self.token(vec![desc.clone()], c, s);
             if s.has_error() {
                 return;
@@ -2990,7 +3110,7 @@ impl<'a> Engine<'a> {
 
     /// `indexed`: the parsers for the next token, or `None` with the error state when there is no token.
     /// Borrow the table's runs in parser order. Only `Both` can add a second run.
-    fn indexed<'t>(&mut self, map: &'t im::HashMap<TokenStr, Rc<[(Pid, u32)]>>, b: Behavior, c: &Ctx, s: &mut St) -> Option<[&'t [(Pid, u32)]; 2]> {
+    fn indexed<'t>(&mut self, map: &'t im::HashMap<TokenStr, Arc<[(Pid, u32)]>>, b: Behavior, c: &Ctx, s: &mut St) -> Option<[&'t [(Pid, u32)]; 2]> {
         if s.tk_cache.start != s.pos {
             let (ini, pos) = (s.size(), s.pos);
             self.token(Vec::new(), c, s);
@@ -3090,11 +3210,11 @@ impl<'a> Engine<'a> {
     }
 
     /// `tokenFn`.
-    pub fn token(&mut self, expected: Vec<Rc<str>>, c: &Ctx, s: &mut St) {
+    pub fn token(&mut self, expected: Vec<Arc<str>>, c: &Ctx, s: &mut St) {
         self.token_with(|| expected, c, s);
     }
 
-    fn token_with(&mut self, expected: impl FnOnce() -> Vec<Rc<str>>, c: &Ctx, s: &mut St) {
+    fn token_with(&mut self, expected: impl FnOnce() -> Vec<Arc<str>>, c: &Ctx, s: &mut St) {
         let i = s.pos;
         if self.at_end(i) {
             s.set_error(Error::new("unexpected end of input".into(), expected()));

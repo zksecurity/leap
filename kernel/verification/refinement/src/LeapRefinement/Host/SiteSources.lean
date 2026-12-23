@@ -130,6 +130,14 @@ def onceLockInit_ArcString_super (f : OnceLockLevel.Closure .ArcString .super) :
 def onceLockInit_ArcString_page (f : OnceLockLevel.Closure .ArcString .page) : Result (OnceLockLevel.Value .ArcString .page) :=
   (storage.page_cache.Cache.get.closure_1.Insts.CoreOpsFunctionFnOnceTupleBoxSlice alloc.sync.ArcString.Insts.Leap_kernelStoragePageRecord).call_once f ()
 
+/-- The `super`-level initializer of a `ArcVecU8` page cache. -/
+def onceLockInit_ArcVecU8_super (f : OnceLockLevel.Closure .ArcVecU8 .super) : Result (OnceLockLevel.Value .ArcVecU8 .super) :=
+  (storage.page_cache.Cache.get.closure.Insts.CoreOpsFunctionFnOnceTupleBoxSliceOnceLockBoxSlice alloc.sync.ArcVecU8.Insts.Leap_kernelStoragePageRecord).call_once f ()
+
+/-- The `page`-level initializer of a `ArcVecU8` page cache. -/
+def onceLockInit_ArcVecU8_page (f : OnceLockLevel.Closure .ArcVecU8 .page) : Result (OnceLockLevel.Value .ArcVecU8 .page) :=
+  (storage.page_cache.Cache.get.closure_1.Insts.CoreOpsFunctionFnOnceTupleBoxSlice alloc.sync.ArcVecU8.Insts.Leap_kernelStoragePageRecord).call_once f ()
+
 /-- The `super`-level initializer of a `VecU32` page cache. -/
 def onceLockInit_VecU32_super (f : OnceLockLevel.Closure .VecU32 .super) : Result (OnceLockLevel.Value .VecU32 .super) :=
   (storage.page_cache.Cache.get.closure.Insts.CoreOpsFunctionFnOnceTupleBoxSliceOnceLockBoxSlice alloc.vec.VecU32.Insts.Leap_kernelStoragePageRecord).call_once f ()

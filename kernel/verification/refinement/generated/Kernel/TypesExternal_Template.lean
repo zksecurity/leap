@@ -59,7 +59,7 @@ axiom core.cell.Cell (T : Type _) : Type
 axiom core.io.error.Error : Type
 
 /-- [leap_kernel::flat::mapped::Mapped]
-    Source: 'src/flat.rs', lines 47:4-47:45 -/
+    Source: 'src/flat.rs', lines 48:4-48:45 -/
 axiom flat.mapped.Mapped : Type
 
 /-- [alloc::collections::vec_deque::VecDeque]
@@ -99,6 +99,13 @@ axiom std.sync.once_lock.OnceLock (T : Type _) : Type
 axiom std.collections.hash.set.HashSet (T : Type _) (S : Type _) (A : Type _) :
   Type
 
+/-- [num_bigint::biguint::BigUint]
+    Source: '/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/num-bigint-0.4.8/src/biguint.rs', lines 46:0-46:18
+    Name pattern: [num_bigint::biguint::BigUint]
+    Visibility: public -/
+@[rust_type "num_bigint::biguint::BigUint"]
+axiom num_bigint.biguint.BigUint : Type
+
 /-- [std::collections::hash::map::VacantEntry]
     Source: '/rustc/library/std/src/collections/hash/map.rs', lines 1999:0-2004:1
     Name pattern: [std::collections::hash::map::VacantEntry]
@@ -106,13 +113,6 @@ axiom std.collections.hash.set.HashSet (T : Type _) (S : Type _) (A : Type _) :
 @[rust_type "std::collections::hash::map::VacantEntry" (mutRegions := #[0])]
 axiom std.collections.hash.map.VacantEntry (K : Type _) (V : Type _) (A :
   Type _) : Type
-
-/-- [num_bigint::biguint::BigUint]
-    Source: '/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/num-bigint-0.4.8/src/biguint.rs', lines 46:0-46:18
-    Name pattern: [num_bigint::biguint::BigUint]
-    Visibility: public -/
-@[rust_type "num_bigint::biguint::BigUint"]
-axiom num_bigint.biguint.BigUint : Type
 
 /-- [leap_kernel::limits::CancelToken]
     Source: 'src/limits.rs', lines 120:0-120:51 -/

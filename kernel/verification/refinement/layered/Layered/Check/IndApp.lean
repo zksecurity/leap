@@ -53,15 +53,17 @@ theorem ind_app_some {ck ck' : check.Checker} {e : U32} {inds : Slice inductive.
           ¬ Occ ns.val
             (inductive.literal_has_occ ck.en.env (Array.to_slice term.NAT_LITERAL_NAMES) ns = Result.ok true)
             (inductive.literal_has_occ ck.en.env (Array.to_slice term.STRING_LITERAL_NAMES) ns
+              = Result.ok true)
+            (inductive.literal_has_occ ck.en.env (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES) ns
               = Result.ok true) r := by
   unfold inductive.ind_app at h
   obtain ⟨⟨f, args⟩, hsp, h⟩ := bind_eq_ok h
-  obtain ⟨hargsOK, hfh, hfargs⟩ := terms_spine_spec hr hsp
+  obtain ⟨hargsOK, hfh, hfargs⟩ := terms_spine_spec hw.packed hw.extra hr hsp
   simp only [Aeneas.Std.uncurry_apply_pair, term.Terms.Insts.CoreOpsDerefDerefStorage.deref, lift,
     bind_ok] at h
   obtain ⟨nv, hn, h⟩ := bind_eq_ok h
   obtain ⟨n, hcf⟩ := rawTermDenotes_cell hfh
-  have hnv := view_node_cell hn hcf
+  have hnv := view_node_cell hw.packed hw.extra hn hcf
   cases nv with
   | Const n1 empty =>
     obtain ⟨packed, ls, us, hp, hls, hus, rfl, hemp⟩ := hnv
@@ -163,11 +165,11 @@ theorem ind_app_some {ck ck' : check.Checker} {e : U32} {inds : Slice inductive.
     have hb2 : b2 = false := by simpa using hb2f
     subst hb2
     have hocc : ∀ x ∈ s4.val, inductive.has_occ ck.en.t ck.en.env x
-        (alloc.vec.Vec.deref names) = ok false := by
+        (alloc.vec.Vec.deref names) = Result.ok false := by
       intro x hx
       unfold core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.any at hany
       exact any_false (Q := fun x => inductive.has_occ ck.en.t ck.en.env x
-          (alloc.vec.Vec.deref names) = ok false) (p0 := (ck.en.t, ck.en.env, names))
+          (alloc.vec.Vec.deref names) = Result.ok false) (p0 := (ck.en.t, ck.en.env, names))
         slice_pops (fun x b p' hx => by
           simp only [inductive.ind_app.closure_3.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut,
             Aeneas.Std.uncurry_apply_pair] at hx
@@ -196,7 +198,7 @@ theorem ind_app_some {ck ck' : check.Checker} {e : U32} {inds : Slice inductive.
     · have hd := List.forall₂_drop params.val.length hfargs
       obtain ⟨x, hx, hrx⟩ := forall2_mem_right hd hr'
       have hx' : x ∈ s4.val := by rw [hs4v, hs2v]; exact hx
-      exact has_occ_false hrx (hocc x hx')
+      exact has_occ_false hw hrx (hocc x hx')
   | _ => dsimp only at h; cases (Prod.mk.inj (Result.ok_injective h)).1
 
 

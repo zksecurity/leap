@@ -706,7 +706,8 @@ theorem StoreExtends.of_universes {s s' : nbe.Store} {env : env.Environment}
     (hvals : s'.vals = s.vals) (henvs : s'.envs = s.envs)
     (hspines : s'.spines = s.spines) (hsa : s'.spine_args = s.spine_args)
     (hfv : s'.frame_values = s.frame_values) (hlists : s'.lists = s.lists)
-    (hnats : s'.nats = s.nats) (hsubsts : s'.substs = s.substs) (hlocals : s'.locals = s.locals) :
+    (hnats : s'.nats = s.nats) (hsubsts : s'.substs = s.substs) (hlocals : s'.locals = s.locals)
+    (hba : s'.byte_arrays = s.byte_arrays := by rfl) :
     StoreExtends ⟨s, env⟩ ⟨s', env⟩ where
   levels := hu
   vals := by simp only [Rd.slotVal, hvals]; exact fun _ _ h => h
@@ -716,6 +717,7 @@ theorem StoreExtends.of_universes {s s' : nbe.Store} {env : env.Environment}
   frame_values := by rw [hfv]; exact fun _ _ h => h
   lists := by rw [hlists]; exact fun _ _ h => h
   nats := by rw [hnats]; exact fun _ _ h => h
+  byte_arrays := by rw [hba]; exact fun _ _ h => h
   substs := by rw [hsubsts]; exact fun _ _ h => h
   locals := by rw [hlocals]; exact fun _ _ h => h
 
@@ -1642,8 +1644,9 @@ theorem never_zero_spec {W : World} {e e' : nbe.Engine} {n : U32}
     (hsrc : SourceLevelsMatch W e.t)
     (hdecl : ∀ d, env.Environment.get_opt e.env n = ok (some d) →
       ∃ di, W.decl n = some di ∧ di.kind = d.kind)
-    (hresLvl : ∀ d np ni ctors rec refl nst all resLvl idx,
-      W.decl n = some d → d.kind = .Inductive np ni ctors rec refl nst all resLvl idx →
+    (hresLvl : ∀ d np ni ctors rec nst all resLvl idx isImp isK hasProj hasEta hasLarge,
+      W.decl n = some d →
+      d.kind = .Inductive np ni ctors rec nst all resLvl idx isImp isK hasProj hasEta hasLarge →
       resLvl.val < arenaLen e.t.u.levels ∧ (W.level resLvl).isSome)
     (h : nbe.Engine.never_zero e n = ok (res, e')) :
     e' = { e with failure := e'.failure } ∧
@@ -1667,8 +1670,13 @@ theorem never_zero_spec {W : World} {e e' : nbe.Engine} {n : U32}
   | some d =>
     obtain ⟨hr, he1⟩ := Prod.mk.inj (Result.ok_injective hdeclCall)
     subst hr; subst he1
+    change (match d.kind with
+      | .Inductive _ _ _ _ _ _ result _ _ _ _ _ _ => do
+        let b ← e.t.positive result
+        ok (.Ok b, e)
+      | _ => ok (.Ok false, e)) = ok (res, e') at h
     cases hk : d.kind with
-    | Inductive np ni ctors rec refl nst all resLvl idx =>
+    | Inductive np ni ctors rec nst all resLvl idx isImp isK hasProj hasEta hasLarge =>
       simp [hk] at h
       obtain ⟨b, hb, h⟩ := bind_eq_ok h
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
@@ -1676,15 +1684,15 @@ theorem never_zero_spec {W : World} {e e' : nbe.Engine} {n : U32}
       cases htrue
       obtain ⟨di, hdi, hdk⟩ := hdecl d ho
       rw [hk] at hdk
-      obtain ⟨hlt, hsome⟩ := hresLvl di np ni ctors rec refl nst all resLvl idx hdi hdk
+      obtain ⟨hlt, hsome⟩ := hresLvl di np ni ctors rec nst all resLvl idx isImp isK hasProj hasEta hasLarge hdi hdk
       obtain ⟨u, hu⟩ := Option.isSome_iff_exists.mp hsome
       have hev : LvlEval (arenaCell e.t.u.levels) resLvl u := hsrc.2.2 resLvl u hlt hu
       unfold term.Terms.positive term.Universes.positive at hb
-      exact ⟨di, np, ni, ctors, rec, refl, nst, all, resLvl, idx, u, hdi, hdk, hu,
+      exact ⟨di, np, ni, ctors, rec, nst, all, resLvl, idx, isImp, isK, hasProj, hasEta, hasLarge, u, hdi, hdk, hu,
         definitely_positive_lvlEval hev hb⟩
     | _ =>
-      simp [hk] at h
-      obtain ⟨rfl, rfl⟩ := h
+      simp only [hk] at h
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
       exact ⟨rfl, fun _ _ => rfl, fun h => by cases h⟩
 
 end Layered.Nbe

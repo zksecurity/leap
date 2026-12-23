@@ -7,6 +7,9 @@ import LeapRefinement.Transfer.Twin.VerifiedLeafScope
 import LeapRefinement.Transfer.Twin.Env
 import LeapRefinement.Transfer.Twin.Synthetic
 import LeapRefinement.Transfer.Twin.FixedInputReplay
+import LeapRefinement.Host.Twin.Bodies.L011_0
+import LeapRefinement.Host.Twin.Bodies.L012_1
+import LeapRefinement.Host.Twin.Bodies.L013_1
 import LeapRefinement.Host.Twin.Bodies.L014_1
 
 /-! Source replay for building expressions during declaration validation. -/
@@ -48,7 +51,7 @@ local macro "prepareNodeLookup" : tactic => `(tactic| (
     obtain ⟨_, includeRun, search⟩ := body_bind_lift_ok search
     rw [includeRun, bind_ok]
     obtain ⟨_, _, find, search⟩ := body_bind_ok search
-    rw [scope_backend.Storage.find_hinted_src wf.packed wf.extra wf.level_args wf.nats wf.strs legal find, bind_ok]
+    rw [scope_backend.Storage.find_hinted_src wf.packed wf.extra wf.level_args wf.nats wf.strs wf.byte_arrays legal find, bind_ok]
     exact (body_lift_ok search).1
   obtain ⟨_, preLookup⟩ := body_prefix _ _ search
   replace legal := allReplies_suffix (preLookup ▸ legal)
@@ -214,6 +217,17 @@ private theorem scope_backend.Storage.node_str_src {a : alloc.sync.Arc String}
     s.node (.Str a) leaf true = Result.ok out := by
   nodeArm
 
+private theorem scope_backend.Storage.node_byte_array_src {a : alloc.sync.Arc (alloc.vec.Vec U8)}
+    {s : scope_backend.Storage} {leaf : Bool}
+    {o : Option InputId} {q rest : Cursor pureSignature} {out : Option U32 × scope_backend.Storage}
+    (wf : TermStoreWF s)
+    (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
+    (run : (Twin.Body.Kernel.scope_backend.Storage.node s (.ByteArray a) leaf true).eval
+      (Twin.Body.Kernel.scope_backend.Storage.node s (.ByteArray a) leaf true).entry q =
+        Result.ok (out, rest)) :
+    s.node (.ByteArray a) leaf true = Result.ok out := by
+  nodeArm
+
 /-- Replay a node write: the free-variable branch, or the shared hinted write path. -/
 private theorem scope_backend.Storage.node_src
     {s : scope_backend.Storage} {node : expr_ast.Node} {leaf : Bool}
@@ -238,6 +252,7 @@ private theorem scope_backend.Storage.node_src
   case Proj => exact scope_backend.Storage.node_proj_src wf legal run
   case Nat => exact scope_backend.Storage.node_nat_src wf legal run
   case Str => exact scope_backend.Storage.node_str_src wf legal run
+  case ByteArray => exact scope_backend.Storage.node_byte_array_src wf legal run
 
 /-- Replay an artifact node write with scratch hint maps and an optional packed hint index. -/
 theorem scope_backend.Storage.construct_artifact_src
@@ -355,9 +370,8 @@ private theorem intern_bound_loop_src {s : scope_backend.Storage} {next : Option
     obtain ⟨j, cast, run⟩ := bind_lift_ok run
     rw [cast, bind_ok]
     obtain ⟨cell, _, read, run⟩ := bind_body_ok run
-    have readSource : verified_arena.Arena.try_get
-        scope_backend.PackedNode.Insts.Leap_kernelStoragePageRecord s.packed j = Result.ok cell :=
-      arena_try_get_transfer .PackedNode wf.packed.base legal read
+    have readSource : scope_backend.Storage.try_packed_uncached s j = Result.ok cell :=
+      scope_backend.Storage.try_packed_uncached_src wf.packed.base legal read
     rw [readSource, bind_ok]
     obtain ⟨_, pre⟩ := body_prefix _ _ read
     replace legal := allReplies_suffix (pre ▸ legal)
@@ -530,9 +544,8 @@ private theorem intern_binary_loop_src {s : scope_backend.Storage} {kind : scope
     obtain ⟨idx, cast, work⟩ := bind_lift_ok work
     rw [cast, bind_ok]
     obtain ⟨cell, _, read, work⟩ := bind_body_ok work
-    have readSource : verified_arena.Arena.try_get
-        scope_backend.PackedNode.Insts.Leap_kernelStoragePageRecord s.packed idx = Result.ok cell :=
-      arena_try_get_transfer .PackedNode wf.packed.base legal read
+    have readSource : scope_backend.Storage.try_packed_uncached s idx = Result.ok cell :=
+      scope_backend.Storage.try_packed_uncached_src wf.packed.base legal read
     rw [readSource, bind_ok]
     obtain ⟨_, pre⟩ := body_prefix _ _ read
     replace legal := allReplies_suffix (pre ▸ legal)
@@ -745,7 +758,7 @@ theorem scope_backend.Storage.Insts.Leap_kernelScope_storeStore.intern_src
     obtain ⟨_, cast, run⟩ := body_bind_lift_ok run
     rw [cast, bind_ok]
     obtain ⟨cell, _, read, run⟩ := body_bind_ok run
-    have readSource := arena_try_get_transfer .PackedNode wf.packed.base legal read
+    have readSource := scope_backend.Storage.try_packed_uncached_src wf.packed.base legal read
     refine (bind_ok_of readSource).trans ?_
     cases cell <;> exact (body_lift_ok run).1
   all_goals

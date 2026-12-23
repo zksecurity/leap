@@ -182,6 +182,8 @@ def witnessDecl (n : Std.U32) : Option DeclInfo :=
 def emptyKnown : nbe.Known :=
   { nat := none, nat_zero := none, nat_succ := none, string := none, string_of_list := none,
     char_ := none, char_of_nat := none, list := none, list_nil := none, list_cons := none,
+    array := none, array_mk := none, byte_array := none, byte_array_mk := none,
+    uint8 := none, uint8_of_nat := none,
     bool_true := none, bool_false := none, eager_reduce := none, and := none }
 
 def witnessWorld : World where
@@ -191,6 +193,7 @@ def witnessWorld : World where
   decl := witnessDecl
   known := emptyKnown
   natOp _ := none
+  byteOp _ := none
   authorized _ := False
 
 def witnessGen : GenContextC where
@@ -334,7 +337,7 @@ private theorem rowReads_P : RowReadsAsC witnessLogicalWorld declP occP := by
     have hinst := env3_P_ty.instLevel lf
     exact inst_empty_levels headP3 lf ▸ hinst
   · intro _ _ hk; cases hk
-  · intro _ _ _ _ _ _ _ _ _ hk; cases hk
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ hk; cases hk
   · intro _ _ _ hk; cases hk
   · intro _ _ _ _ _ _ _ hk; cases hk
   · intro _ hk; cases hk
@@ -366,7 +369,7 @@ private theorem rowReads_idProp : RowReadsAsC witnessLogicalWorld declId occId :
     rw [env3_idProp_constType, env3_idProp_defValue] at hdelta
     have hinst := hdelta.instLevel lsFun
     exact inst_empty_levels headId3 lsFun ▸ hinst
-  · intro _ _ _ _ _ _ _ _ _ hk; cases hk
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ hk; cases hk
   · intro _ _ _ hk; cases hk
   · intro _ _ _ _ _ _ _ hk; cases hk
   · intro _ hk; cases hk
@@ -398,7 +401,7 @@ private theorem rowReads_D : RowReadsAsC witnessLogicalWorld declD occD := by
     rw [env3_D_constType, env3_D_defValue] at hdelta
     have hinst := hdelta.instLevel lsFun
     exact inst_empty_levels headD3 lsFun ▸ hinst
-  · intro _ _ _ _ _ _ _ _ _ hk; cases hk
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ hk; cases hk
   · intro _ _ _ hk; cases hk
   · intro _ _ _ _ _ _ _ hk; cases hk
   · intro _ hk; cases hk
@@ -442,7 +445,7 @@ theorem witness_worldAgreesC :
         · simp [h1, h2, h3] at hdecl
   spellingsAgree := fun _ _ => rfl
   knownMatch :=
-    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   nodesAgree := fun _ _ h => h
   nodesAgreeInv := fun _ _ h => h
   ctorCoordKind := by
@@ -468,6 +471,8 @@ theorem witness_worldAgreesC :
      (fun _ _ h => by cases h),
      (fun _ _ h => by cases h)⟩
   nativeSound := fun _ _ _ _ _ _ _ _ _ hauth => hauth.elim
+  byteOpSound := ⟨fun _ _ _ _ _ _ hauth => hauth.elim, fun _ _ _ _ _ _ _ hauth => hauth.elim⟩
+  strProjSound := fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hauth => hauth.elim
   propProjMotiveOK := by
     intro ι η dec _ sSort c hi ℓ ls g hlv0 _
     cases η with

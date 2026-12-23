@@ -16,7 +16,7 @@ open Leap.EndStatement (RawUniv)
 
 variable {Hd Pl : Type} {D : Hd → Prop} {P : Pl → Prop}
     {cat : Hd → Option (ContainerAt Hd Pl)} {heads : List Hd} {privAt : Nat → Hd}
-    {lit : Bool → Hd → Prop} {np : Nat} {lsB : List RawUniv}
+    {lit : LiteralKind → Hd → Prop} {np : Nat} {lsB : List RawUniv}
     (catalogue : ∀ x ci, cat x = some ci → D x → ContainerIn D P ci)
     (priv : ∀ i, D (privAt i))
 

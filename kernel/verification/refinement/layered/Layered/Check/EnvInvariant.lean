@@ -1,4 +1,5 @@
 import Layered.Nbe.Judgments
+import SessionTheory.DiscoverRun
 import Layered.Terms.MetaExact
 import LeapRefinement.EndStatement.Calls
 
@@ -55,10 +56,10 @@ theorem RowsKept.safe {evs evt : env.Environment} (h : RowsKept evs evt) {m : U3
   obtain ⟨d', hd', hk⟩ := h m d hd
   rwa [hk.1 hs] at hd'
 
-/-- A non-recursive inductive of one constructor and no indices (`nbe.rs:1363-1368`). -/
+/-- An eta-enabled inductive declaration as recognized by `View::nonrec_structure` in `nbe.rs` (`has_eta = true`). -/
 def NonrecRow : Option env.Decl → Prop
-  | some d => ∃ np ctors refl nst all res idx,
-      d.kind = .Inductive np 0#usize ctors false refl nst all res idx ∧ ctors.val.length = 1
+  | some d => ∃ np ni ctors rec nst all res idx isImp isK hasProj hasLarge,
+      d.kind = .Inductive np ni ctors rec nst all res idx isImp isK hasProj true hasLarge
   | none => False
 
 /-- `rows` is the declaration map of `env`, and the checking tables agree with it. -/
@@ -110,8 +111,9 @@ structure EnvOK (t : term.Terms) (ev : env.Environment) (ctx : synthetic.Context
   valueClosed : ∀ n d val hints, rows n = some d → d.kind = .Definition val hints → ValueClosed t val
   rhsClosed : ∀ n d np ni nm nmin rules k ind r, rows n = some d →
     d.kind = .Recursor np ni nm nmin rules k ind → r ∈ rules.val → TermClosed t r.rhs
-  resLevel : ∀ n d np ni ctors rec refl nst all res idx, rows n = some d →
-    d.kind = .Inductive np ni ctors rec refl nst all res idx → res.val < arenaLen t.u.levels
+  resLevel : ∀ n d np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge, rows n = some d →
+    d.kind = .Inductive np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge →
+    res.val < arenaLen t.u.levels
   ctorFields : ∀ n d parent cparams fields, rows n = some d →
     d.kind = .Constructor parent cparams fields → fields.val ≤ 2 ^ 32
   reservedSafe : ∀ n d text, rows n = some d → arenaCell ev.names n.val = some text → text ∈ reservedTexts →
@@ -136,7 +138,9 @@ def knownSlots (k : nbe.Known) : List (Option U32 × Str) :=
    (k.string, toStr "String"), (k.string_of_list, toStr "String.ofList"), (k.char_, toStr "Char"),
    (k.char_of_nat, toStr "Char.ofNat"), (k.list, toStr "List"), (k.list_nil, toStr "List.nil"),
    (k.list_cons, toStr "List.cons"), (k.bool_true, toStr "Bool.true"),
-   (k.bool_false, toStr "Bool.false")]
+   (k.bool_false, toStr "Bool.false"), (k.array, toStr "Array"), (k.array_mk, toStr "Array.mk"),
+   (k.byte_array, toStr "ByteArray"), (k.byte_array_mk, toStr "ByteArray.mk"),
+   (k.uint8, toStr "UInt8"), (k.uint8_of_nat, toStr "UInt8.ofNat")]
 
 /-- Every known constant is what its name resolves to. -/
 def KnownOK (ev : env.Environment) (ctx : synthetic.Context) (known : nbe.Known) : Prop :=
@@ -161,11 +165,13 @@ noncomputable def nameGet (ev : env.Environment) (q : Str) : Result (Option U32)
 /-- The texts `synthetic::known` resolves (`synthetic.rs:107-113`). -/
 def knownTexts : List String :=
   ["Nat", "Nat.zero", "Nat.succ", "String", "String.ofList", "Char", "Char.ofNat", "List", "List.nil",
-    "List.cons", "Bool.true", "Bool.false", "eagerReduce", "And"]
+    "List.cons", "Bool.true", "Bool.false", "eagerReduce", "And",
+    "Array", "Array.mk", "ByteArray", "ByteArray.mk", "UInt8", "UInt8.ofNat"]
 
 def knownOptions (k : nbe.Known) : List (Option U32) :=
   [k.nat, k.nat_zero, k.nat_succ, k.string, k.string_of_list, k.char_, k.char_of_nat,
-   k.list, k.list_nil, k.list_cons, k.bool_true, k.bool_false, k.eager_reduce, k.and]
+   k.list, k.list_nil, k.list_cons, k.bool_true, k.bool_false, k.eager_reduce, k.and,
+   k.array, k.array_mk, k.byte_array, k.byte_array_mk, k.uint8, k.uint8_of_nat]
 
 def KnownResolutions (ev : env.Environment) (ctx : synthetic.Context) (k : nbe.Known) : Prop :=
   ∀ (i : Nat) text o, (knownTexts.map toStr)[i]? = some text → (knownOptions k)[i]? = some o →
@@ -199,8 +205,8 @@ inductive ConstReach (nodes : Nat → Option expr_ast.Node) : U32 → U32 → Pr
       nodes u.val = some x → c ∈ nodeChildren x → ConstReach nodes c n → ConstReach nodes u n
 
 def natLitNames : List Lean.Name := [`Nat, `Nat.zero, `Nat.succ]
-def strLitNames : List Lean.Name :=
-  [`String, `String.ofList, `Char, `Char.ofNat, `List, `List.nil, `List.cons] ++ natLitNames
+def strLitNames : List Lean.Name := Leap.SessionTheory.stringLiteralNames
+def byteArrayLitNames : List Lean.Name := Leap.SessionTheory.byteArrayLiteralNames
 
 def declRoots (d : env.Decl) : List U32 :=
   d.ty :: match d.kind with
@@ -212,7 +218,7 @@ def declMeta (d : env.Decl) : List U32 :=
   match d.kind with
   | .Constructor ind _ _ => [ind]
   | .Recursor _ _ _ _ rules _ ind => ind :: rules.val.map (·.ctor)
-  | .Inductive _ _ ctors _ _ _ all _ _ => ctors.val ++ all.val
+  | .Inductive _ _ ctors _ _ all _ _ _ _ _ _ _ => ctors.val ++ all.val
   | _ => []
 
 inductive NodeBelow (nodes : Nat → Option expr_ast.Node) (root : U32) : U32 → Prop
@@ -236,6 +242,9 @@ structure DeclsClosed (t : term.Terms) (ev : env.Environment) : Prop where
   str : ∀ m d, lookupDeclInMap ev.decls m = Result.ok (some d) → ∀ root ∈ declRoots d, ∀ e x,
     NodeBelow (termCell t.scope) root e → termCell t.scope e.val = some (.Str x) →
     ∀ nm ∈ strLitNames, Spelled ev nm
+  byteArray : ∀ m d, lookupDeclInMap ev.decls m = Result.ok (some d) → ∀ root ∈ declRoots d, ∀ e x,
+    NodeBelow (termCell t.scope) root e → termCell t.scope e.val = some (.ByteArray x) →
+    ∀ nm ∈ byteArrayLitNames, Spelled ev nm
 
 /-- The cached context is the earlier one or has a generation above the earlier counter, and the counter only
 grows. -/

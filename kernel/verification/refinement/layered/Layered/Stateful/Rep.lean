@@ -34,21 +34,49 @@ namespace Layered.Stateful
 
 /-! ### Part 2: transactions and checkpoint tokens -/
 
-/-- All ten `Model.strLitNames` resolve by spelling in `s`'s current view to safe declarations
-(`parse.rs:2509-2520`, `nbe/string_schema.rs:141-145`), certified when `s.string_package = true`. -/
-def StringPackageAdmitted (s : parse.Input) : Prop :=
-  ∀ nm ∈ Model.strLitNames, ∃ text h d,
+/-- Each support name resolves in the current view to a safe declaration. -/
+def LiteralPackageAdmitted (s : parse.Input) (names : List Model.Name) : Prop :=
+  ∀ nm ∈ names, ∃ text h d,
     SpellingText text ∧ arenaCell s.env.names h.val = some text ∧
     parse.views.Input.spelling s text = Result.ok (some h) ∧
     lookupDeclInMap s.env.decls h = Result.ok (some d) ∧
     d.unsafe_ = false ∧ d.«partial» = false ∧
     DenotesName s h nm
 
-/-- Cache invariant for `s.string_package`: when set, all ten `Model.strLitNames` are admitted safe
-in `s`'s current view; and any `.Str` node marked in `s`'s dependency memo implies `s.string_package = true`. -/
-def StringPackageOK (s : parse.Input) : Prop :=
-  (s.string_package = true → StringPackageAdmitted s) ∧
-  (∀ e x, DepMarked s e → termCell s.t.scope e.val = some (.Str x) → s.string_package = true)
+def StringPackageAdmitted (s : parse.Input) : Prop :=
+  LiteralPackageAdmitted s Model.strLitNames
+
+def ByteArrayPackageAdmitted (s : parse.Input) : Prop :=
+  LiteralPackageAdmitted s Model.byteArrayLitNames
+
+/-- The two independently cached literal checks. -/
+inductive LiteralPackage where
+  | str
+  | byteArray
+
+def LiteralPackage.names : LiteralPackage → List Model.Name
+  | .str => Model.strLitNames
+  | .byteArray => Model.byteArrayLitNames
+
+def LiteralPackage.flag : LiteralPackage → Bool × Bool → Bool
+  | .str => Prod.snd
+  | .byteArray => Prod.fst
+
+def LiteralPackage.Payload : LiteralPackage → Type
+  | .str => alloc.sync.Arc String
+  | .byteArray => alloc.sync.Arc (alloc.vec.Vec U8)
+
+def LiteralPackage.node : (pkg : LiteralPackage) → pkg.Payload → expr_ast.Node
+  | .str => expr_ast.Node.Str
+  | .byteArray => expr_ast.Node.ByteArray
+
+/-- Each enabled package has safe support in the current view. Every memoized
+literal has the corresponding package enabled. -/
+def LiteralPackagesOK (s : parse.Input) : Prop :=
+  ∀ pkg : LiteralPackage,
+    (pkg.flag (packageFlags s) = true → LiteralPackageAdmitted s pkg.names) ∧
+    (∀ e x, DepMarked s e → termCell s.t.scope e.val = some (pkg.node x) →
+      pkg.flag (packageFlags s) = true)
 
 /-- Every dependency-marked `.Nat _` term cell has all three `Nat` literal declarations
 (`Nat`, `Nat.zero`, `Nat.succ`) present and visible in the current module view.
@@ -129,7 +157,7 @@ structure MarkOK (below : Nat) (m : SavedMark) : Prop where
     m.inpC.transaction_failed = false ∧ m.inpC.env.checking_cache = none
   entry : EntryPhys m.inpC
   literals : LiteralAdmission m.inpC
-  stringPackageSafe : StringPackageOK m.inpC
+  literalPackagesSafe : LiteralPackagesOK m.inpC
   natLitVisible : NatLiteralVisibleOK m.inpC
   declsClosed : DeclsClosed m.inpC.t m.inpC.env
   baseHolder : HolderOK m.inpC.t m.inpC.env m.inpC.base_verdicts.1 m.inpC.base_verdicts.2
@@ -138,7 +166,7 @@ structure MarkOK (below : Nat) (m : SavedMark) : Prop where
   names : m.cp.names.val = arenaLen m.inpC.env.names
   memoLen : m.cp.dependencies.val = m.inpC.dependencies.len.val
   count : m.cp.count = m.inpC.count
-  stringFlag : m.cp.string_package = m.inpC.string_package
+  literalFlags : (m.cp.byte_array_package, m.cp.string_package) = packageFlags m.inpC
   viewsMark : m.cp.views.current = none
   agrees : EnvAgrees m.inpC.env m.e0
 
@@ -205,7 +233,7 @@ structure RepCaches (s : parse.Input) (g : RepGhost) : Prop where
   poolPhys : ∀ st ∈ s.stores.val, StorePhysOK st s.t.scope s.env.names
   entry : EntryPhys s
   literals : LiteralAdmission s
-  stringPackageSafe : StringPackageOK s
+  literalPackagesSafe : LiteralPackagesOK s
   natLitVisible : NatLiteralVisibleOK s
   declsClosed : DeclsClosed s.t s.env
   fingerprints : FingerprintsValidFor s s.fingerprints
@@ -230,6 +258,9 @@ theorem declsClosed_of_agree {t t' : term.Terms} {e e' : env.Environment}
       (by rwa [hcells] at hb) (by rwa [hcells] at hc') nm hnm)
   str := fun m d hd root hr e₀ x hb hc' nm hnm =>
     hspell nm (h.str m d ((hdecls m).symm.trans hd) root hr e₀ x
+      (by rwa [hcells] at hb) (by rwa [hcells] at hc') nm hnm)
+  byteArray := fun m d hd root hr e₀ x hb hc' nm hnm =>
+    hspell nm (h.byteArray m d ((hdecls m).symm.trans hd) root hr e₀ x
       (by rwa [hcells] at hb) (by rwa [hcells] at hc') nm hnm)
 
 /-! ### Part 4: pending jobs -/

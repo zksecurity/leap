@@ -53,6 +53,7 @@ private theorem cleanVal_maskWorld_iff (W : World) (S_drop : Std.U32 → Bool) (
   | .sort _ => Iff.rfl
   | .nat _ => Iff.rfl
   | .str _ => Iff.rfl
+  | .byteArray _ => Iff.rfl
   | .unused => Iff.rfl
 
 private theorem cleanHead_maskWorld_iff (W : World) (S_drop : Std.U32 → Bool) (F_ok : Nat → Prop) :
@@ -62,6 +63,7 @@ private theorem cleanHead_maskWorld_iff (W : World) (S_drop : Std.U32 → Bool) 
   | .const _ _ _ => Iff.rfl
   | .proj _ _ recv => and_congr_right fun _ => cleanVal_maskWorld_iff W S_drop F_ok recv
   | .stuck fn => cleanVal_maskWorld_iff W S_drop F_ok fn
+  | .letVal v ty => and_congr (cleanVal_maskWorld_iff W S_drop F_ok v) (cleanVal_maskWorld_iff W S_drop F_ok ty)
 
 private theorem cleanSpine_maskWorld_iff (W : World) (S_drop : Std.U32 → Bool) (F_ok : Nat → Prop) :
     ∀ sp : List CVal, CleanSpine (maskWorld W S_drop) S_drop F_ok sp ↔ CleanSpine W S_drop F_ok sp
@@ -98,6 +100,7 @@ private theorem maskVal_maskWorld_eq (W : World) (S_drop : Std.U32 → Bool) (F_
   | .sort _ => rfl
   | .nat _ => rfl
   | .str _ => rfl
+  | .byteArray _ => rfl
   | .unused => rfl
 
 private theorem maskHead_maskWorld_eq (W : World) (S_drop : Std.U32 → Bool) (F_ok : Nat → Prop) :
@@ -107,6 +110,7 @@ private theorem maskHead_maskWorld_eq (W : World) (S_drop : Std.U32 → Bool) (F
   | .const _ _ _ => rfl
   | .proj _ _ recv => by simp only [maskHead, maskVal_maskWorld_eq W S_drop F_ok recv]
   | .stuck fn => by simp only [maskHead, maskVal_maskWorld_eq W S_drop F_ok fn]
+  | .letVal v ty => by simp only [maskHead, maskVal_maskWorld_eq W S_drop F_ok v, maskVal_maskWorld_eq W S_drop F_ok ty]
 
 private theorem maskSpine_maskWorld_eq (W : World) (S_drop : Std.U32 → Bool) (F_ok : Nat → Prop) :
     ∀ sp : List CVal, maskSpine (maskWorld W S_drop) S_drop F_ok sp = maskSpine W S_drop F_ok sp
@@ -145,6 +149,7 @@ theorem maskWorld_extends (W : World) (S_drop : Std.U32 → Bool) : WorldExtends
     · exact h
   known := rfl
   natOp _ _ h := h
+  byteOp _ _ h := h
   authorized _ h := h
 
 theorem maskLocal_maskWorld (W : World) (S_drop : Std.U32 → Bool) (F_ok : Nat → Prop) (l : LocalCode) :
@@ -160,8 +165,8 @@ theorem cleanInputs_maskWorld (W : World) (S_drop : Std.U32 → Bool) (F_ok : Na
     intro e σ
     simp only [cleanEnvFor_iff, avoids_world_eq (W₁ := (maskWorld W S_drop)) (W₂ := W) rfl, hv]
   have ht : ∀ e, CleanTerm (maskWorld W S_drop) S_drop F_ok e ↔ CleanTerm W S_drop F_ok e := fun _ => Iff.rfl
-  have hs : StringKnownClean (maskWorld W S_drop) S_drop ↔ StringKnownClean W S_drop := Iff.rfl
-  cases f <;> simp only [CleanInputs, hv, hh, hsp, hce, ht, hs]
+  have hb : ByteArrayKnownClean (maskWorld W S_drop) S_drop ↔ ByteArrayKnownClean W S_drop := Iff.rfl
+  cases f <;> simp only [CleanInputs, hv, hh, hsp, hce, ht, hb]
 
 theorem cleanOutputs_maskWorld (W : World) (S_drop : Std.U32 → Bool) (F_ok : Nat → Prop) (f : Form) :
     CleanOutputs (maskWorld W S_drop) S_drop F_ok f ↔ CleanOutputs W S_drop F_ok f := by

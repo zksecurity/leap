@@ -51,6 +51,7 @@ theorem avoids_of_raw (hW : ∀ (e : U32) x, nodes e.val = some x → W.node e =
   | proj hc _ ihs => intro i hi; exact .proj (hW _ _ hc) (ihs i hi)
   | natLit hc => intro i _; exact .nat (hW _ _ hc)
   | strLit hc => intro i _; exact .str (hW _ _ hc)
+  | byteArrayLit hc => intro i _; exact .byteArray (hW _ _ hc)
 
 theorem not_occurs_of_avoids (hW : ∀ (e : U32) x, nodes e.val = some x → W.node e = some x) :
     ∀ {e : U32} {i : Nat}, Avoids W e i → ∀ {raw : RawTerm}, RawTermDenotes nodes e raw →
@@ -67,6 +68,7 @@ theorem not_occurs_of_avoids (hW : ∀ (e : U32) x, nodes e.val = some x → W.n
   | const hc => intro raw hr; replace hc := node_of_world hW hr hc; have := raw_inv hc hr; simp only [RawOfNode] at this; subst this; exact id
   | nat hc => intro raw hr; replace hc := node_of_world hW hr hc; have := raw_inv hc hr; simp only [RawOfNode] at this; subst this; exact id
   | str hc => intro raw hr; replace hc := node_of_world hW hr hc; have := raw_inv hc hr; simp only [RawOfNode] at this; subst this; exact id
+  | byteArray hc => intro raw hr; replace hc := node_of_world hW hr hc; have := raw_inv hc hr; simp only [RawOfNode] at this; subst this; exact id
   | app hc _ _ ihf iha =>
     intro raw hr; replace hc := node_of_world hW hr hc
     obtain ⟨rf, ra, rfl, hf, ha⟩ := raw_inv hc hr
@@ -208,7 +210,7 @@ theorem view_packed_cell {en : nbe.Engine} (hok : TermStoreOK en.t.u.levels en.t
     | none =>
       unfold scope_backend.Storage.packed_ref at hp
       simp only [lift, bind_ok] at hp
-      have hc := arenaCell_of_index (a := en.t.scope.packed) hp
+      have hc := hok.store.packed.arenaCell_of_packed_uncached hp
       rwa [cast_usize_val] at hc
   exact ⟨hcell, hok.decodes e (hok.store.packed.some_lt hcell)⟩
 
@@ -225,6 +227,7 @@ private theorem packed_meta (hok : TermStoreOK en.t.u.levels en.t.scope) (hpo : 
 /-- `Storage::mask_from_packed` reads an exact mask from a cell whose fields encode it. -/
 private theorem maskP_of_packed {L : verified_arena.Arena level_ast.Univ} {s : scope_backend.Storage}
     {e : U32} {p : scope_backend.PackedNode} {raw : RawTerm} {bits : U64}
+    (hwm : ArenaWF s.wide_masks)
     (hm : CellMetaOK L s e p raw) (h : scope_backend.Storage.mask_from_packed s p = Result.ok bits) :
     MaskP bits raw.Occurs := by
   unfold scope_backend.Storage.mask_from_packed at h
@@ -249,7 +252,7 @@ private theorem maskP_of_packed {L : verified_arena.Arena level_ast.Univ} {s : s
       · rename_i hz
         cases Result.ok_injective hmt
         simp only at h
-        have hcw := arenaCell_of_index (a := s.wide_masks) h
+        have hcw := hwm.arenaCell_of_wide_masks_uncached h
         rw [cast_usize_val] at hcw
         rcases hm.mask hmax with hu | ⟨hz', -⟩ | ⟨-, -, w0, hw0, -, -, hmk⟩
         · exact absurd hu hall
@@ -284,7 +287,7 @@ theorem world_packedMask (hW : ∀ (e : U32) x, termCell en.t.scope e.val = some
       ∀ i, (i < 64 ∧ bits.val.testBit i = true) ↔ ¬ Avoids W e i := by
   intro vw e p bits hvw hp hmask hne i
   obtain ⟨raw, -, hr, hm⟩ := packed_meta hok hpo hvw hp
-  rw [maskP_of_packed hm hmask hne i]
+  rw [maskP_of_packed hok.store.wide_masks hm hmask hne i]
   exact occurs_iff_not_avoids hW hr i
 
 theorem world_viewMask (hW : ∀ (e : U32) x, termCell en.t.scope e.val = some x → W.node e = some x)
@@ -322,10 +325,10 @@ theorem world_viewMask (hW : ∀ (e : U32) x, termCell en.t.scope e.val = some x
         have hvt : vw.t = en.t := by
           unfold nbe.Engine.view at hvw; cases Result.ok_injective hvw; rfl
         rw [hvt] at hpn hmask
-        have hcn := arenaCell_of_index (a := en.t.scope.packed) hpn
+        have hcn := hok.store.packed.arenaCell_of_packed_uncached hpn
         rw [cast_usize_val, hc] at hcn
         cases hcn
-        exact maskP_of_packed hm hmask
+        exact maskP_of_packed hok.store.wide_masks hm hmask
   rw [hmp hne i]
   exact occurs_iff_not_avoids hW hr i
 
@@ -464,6 +467,7 @@ theorem mono_of_raw {levels : Nat → Option level_ast.Univ}
   | proj hc _ ihs => intro hl hf; exact .proj (hW _ _ hc) (ihs hl hf)
   | natLit hc => intro _ _; exact .nat (hW _ _ hc)
   | strLit hc => intro _ _; exact .str (hW _ _ hc)
+  | byteArrayLit hc => intro _ _; exact .byteArray (hW _ _ hc)
 
 theorem world_packedPolymorphic (hW : ∀ (e : U32) x, termCell en.t.scope e.val = some x → W.node e = some x)
     (hok : TermStoreOK en.t.u.levels en.t.scope) (hpo : PackedOverlayOK en)

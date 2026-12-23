@@ -53,11 +53,11 @@ structure Frame (P : nbe.Engine → Prop) (T N : U32 → Prop) : Prop where
 
 variable {P : nbe.Engine → Prop} {T N : U32 → Prop}
   {e out : nbe.Engine} {vs es ss : alloc.vec.Vec U32} {iter rest : Cursor}
-  {src : Input} {xs : List Source} {ns : alloc.vec.Vec Payload}
+  {src : Input} {xs : List Source} {ns : alloc.vec.Vec Payload} {bs : alloc.vec.Vec BytePayload}
 
 theorem Frame.value (F : Frame P T N) {v item w}
-    (plan : Value src xs ns.val v item) (valid : valOK T N v) (kept : P e)
-    (call : installValue e ns vs es iter item = ok (out, rest, w)) :
+    (plan : Value src xs ns.val bs.val v item) (valid : valOK T N v) (kept : P e)
+    (call : installValue e ns bs vs es iter item = ok (out, rest, w)) :
     rest = iter ∧ P out := by
   cases plan with
   | neutral head _ _ _ _ =>
@@ -71,6 +71,11 @@ theorem Frame.value (F : Frame P T N) {v item w}
       cases Result.ok_injective decode
       exact ⟨rfl, F.neutral alloc kept valid⟩
     | var _ | proj _ | stuck _ =>
+      obtain ⟨_, _, decode⟩ := bind_eq_ok decode
+      cases Result.ok_injective decode
+      exact ⟨rfl, F.neutral alloc kept valid⟩
+    | letVal _ _ =>
+      obtain ⟨_, _, decode⟩ := bind_eq_ok decode
       obtain ⟨_, _, decode⟩ := bind_eq_ok decode
       cases Result.ok_injective decode
       exact ⟨rfl, F.neutral alloc kept valid⟩
@@ -119,17 +124,27 @@ theorem Frame.value (F : Frame P T N) {v item w}
     cases o with
     | some _ => cases Result.ok_injective call; exact ⟨rfl, kept⟩
     | none =>
-      iterate 3 obtain ⟨_, _, call⟩ := bind_eq_ok call
+      iterate 6 obtain ⟨_, _, call⟩ := bind_eq_ok call
       obtain ⟨⟨_, _⟩, alloc, call⟩ := bind_eq_ok call
       obtain ⟨_, put, call⟩ := bind_eq_ok call
       cases Result.ok_injective call
       exact ⟨rfl, F.nat put (F.push alloc (F.keep kept rfl) valid)⟩
+  | byteArray _ _ =>
+    unfold installValue at call
+    obtain ⟨_, _, call⟩ := bind_eq_ok call
+    simp only [lift, bind_ok] at call
+    obtain ⟨⟨_, _⟩, alloc, call⟩ := bind_eq_ok call
+    cases Result.ok_injective call
+    unfold nbe.Engine.byte_array at alloc
+    obtain ⟨_, _, alloc⟩ := bind_eq_ok alloc
+    obtain ⟨_, _, alloc⟩ := bind_eq_ok alloc
+    exact ⟨rfl, F.push alloc (F.keep kept rfl) trivial⟩
 
 theorem Frame.item (F : Frame P T N) {v0 e0 k0 env ctx stamps refs count}
     {idx : Usize} {ws fs ts : alloc.vec.Vec U32} {x item}
     (slots : ∀ (i : Nat) (slot : nbe.Slot), src.store.vals.val[i]? = some slot → valOK T N slot.val)
-    (plan : Item src ns.val xs x item) (kept : P e)
-    (call : installOne e ns stamps refs count vs es ss v0 e0 k0 env ctx iter idx item =
+    (plan : Item src ns.val bs.val xs x item) (kept : P e)
+    (call : installOne e ns bs stamps refs count vs es ss v0 e0 k0 env ctx iter idx item =
       ok (out, ws, fs, ts, rest)) : rest = iter ∧ P out := by
   cases plan with
   | @val v slot ev stuck _ stored value _ =>
@@ -211,7 +226,7 @@ theorem Frame.item (F : Frame P T N) {v0 e0 k0 env ctx stamps refs count}
 
 theorem Frame.reinstall (F : Frame P T N) {plan : nbe.region.EvacPlan} {moved}
     (slots : ∀ (i : Nat) (slot : nbe.Slot), src.store.vals.val[i]? = some slot → valOK T N slot.val)
-    (trace : Trace src plan.nats.val [] plan.items.val xs) (kept : P e)
+    (trace : Trace src plan.nats.val plan.byte_arrays.val [] plan.items.val xs) (kept : P e)
     (call : nbe.region.Engine.reinstall_plan e plan = ok (moved, out)) : P out := by
   unfold nbe.region.Engine.reinstall_plan at call
   iterate 3 obtain ⟨_, _, call⟩ := bind_eq_ok call
@@ -276,7 +291,7 @@ theorem truncate_slots {frame} {V : nbe.Val → Prop}
   unfold nbe.region.Engine.truncate_to_frame at call
   obtain ⟨_, _, call⟩ := bind_eq_ok call
   obtain ⟨_, cut, call⟩ := bind_eq_ok call
-  iterate 6 obtain ⟨_, _, call⟩ := bind_eq_ok call
+  iterate 7 obtain ⟨_, _, call⟩ := bind_eq_ok call
   cases Result.ok_injective call
   unfold alloc.vec.Vec.truncate at cut
   cases Result.ok_injective cut

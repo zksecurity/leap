@@ -95,6 +95,30 @@ noncomputable def Roles.litS {ζ : Sigs} {E : Env ζ} (ρ : Roles E) {ℓ : Nat}
   let l ← ρ.litL s.toList
   pure (.app ofL l)
 
+/-- The declared `List UInt8` constructors applied to the bytes in order. -/
+noncomputable def Roles.litU8List {ζ : Sigs} {E : Env ζ} (ρ : Roles E) {ℓ : Nat} :
+    List UInt8 → Option (Expr ζ ℓ 0)
+  | [] => do
+      let nil ← ρ.head `List.nil ([.zero])
+      let u8 ← ρ.head `UInt8 List.nil
+      pure (.app nil u8)
+  | b :: bs => do
+      let cons ← ρ.head `List.cons ([.zero])
+      let u8 ← ρ.head `UInt8 List.nil
+      let ofNat ← ρ.head `UInt8.ofNat List.nil
+      let n ← ρ.litN b.toNat
+      let tl ← ρ.litU8List bs
+      pure (.app (.app (.app cons u8) (.app ofNat n)) tl)
+
+/-- A byte array literal is `ByteArray.mk` applied to an array of the declared bytes. -/
+noncomputable def Roles.litB {ζ : Sigs} {E : Env ζ} (ρ : Roles E) {ℓ : Nat}
+    (bs : List UInt8) : Option (Expr ζ ℓ 0) := do
+  let baMk ← ρ.head `ByteArray.mk List.nil
+  let arrMk ← ρ.head `Array.mk ([.zero])
+  let u8 ← ρ.head `UInt8 List.nil
+  let l ← ρ.litU8List bs
+  pure (.app baMk (.app (.app arrMk u8) l))
+
 /-- A level tree over the universe parameters `ps` is the level `u`. -/
 inductive ULevel.Denotes (ps : List Name) : ULevel → Level ps.length → Prop where
   | zero : ULevel.Denotes ps .zero .zero
@@ -135,6 +159,8 @@ inductive Reads {ζ : Sigs} (E : Env ζ) (ρ : Roles E) (ps : List Name) :
       ρ.litN k = some t → Reads E ρ ps Ξ (.natLit k) t.wkClosed
   | strLit {n m} {Ξ : LocalContext ζ ps.length n m} {s : String} {t : Expr ζ ps.length 0} :
       ρ.litS s = some t → Reads E ρ ps Ξ (.strLit s) t.wkClosed
+  | byteArrayLit {n m} {Ξ : LocalContext ζ ps.length n m} {bs : List UInt8} {t : Expr ζ ps.length 0} :
+      ρ.litB bs = some t → Reads E ρ ps Ξ (.byteArrayLit bs) t.wkClosed
   | proj {n m} {ι : IndSig} {η : Head ζ (.inductive ι)} {Ξ : LocalContext ζ ps.length n m}
       {owner : Name} {idx : Nat} {s : Term} {s' : Expr ζ ps.length n}
       {sSort : Fin ι.nsorts} {c : Fin (ι.nctors sSort)} {hi : IsEmpty (Fin (ι.nindices sSort))}

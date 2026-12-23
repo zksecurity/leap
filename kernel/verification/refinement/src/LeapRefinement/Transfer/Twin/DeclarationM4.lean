@@ -26,18 +26,16 @@ private theorem try_meta_at_src {s : scope_backend.Storage} {e : U32}
   rw [scope_backend.Storage.try_meta_at.eq_def]
   obtain ⟨i, castRun, afterCast⟩ := body_bind_lift_ok run
   obtain ⟨node, mid, readRun, afterRead⟩ := body_bind_ok afterCast
-  have sourceRead : verified_arena.Arena.try_get
-      scope_backend.PackedNode.Insts.Leap_kernelStoragePageRecord s.packed i = ok node :=
-    arena_try_get_transfer .PackedNode wf.packed.base legal readRun
+  have sourceRead : scope_backend.Storage.try_packed_uncached s i = ok node :=
+    scope_backend.Storage.try_packed_uncached_src wf.packed.base legal readRun
   have legalMid : AllReplies (LegalReply pureSessionProgram.closures o) mid := by
     obtain ⟨_, rfl⟩ := body_prefix _ _ readRun
     exact allReplies_suffix legal
-  obtain ⟨copied, copyRun, afterCopy⟩ := body_bind_lift_ok afterRead
-  rw [castRun, bind_ok, sourceRead, bind_ok, copyRun, bind_ok]
-  cases copied with
-  | none => exact (body_lift_ok afterCopy).1
+  rw [castRun, bind_ok, sourceRead, bind_ok]
+  cases node with
+  | none => exact (body_lift_ok afterRead).1
   | some node =>
-    obtain ⟨_, _, viewRun, finish⟩ := body_bind_ok afterCopy
+    obtain ⟨_, _, viewRun, finish⟩ := body_bind_ok afterRead
     have result :=
       scope_backend.Storage.try_meta_at.closure.Insts.CoreOpsFunctionFnOnceTuplePackedNodeMeta.call_once_src
         wf.packed wf.free_bounds wf.wide_masks legalMid viewRun
@@ -187,17 +185,14 @@ theorem declaration.Signature.into_decl_loop_flat_src {s : parse.Input} {sig : d
         declaration.Input.valid_expr_flat_src packed extra wide free legal valid, bind_ok]
       exact (MBody.evalWith_lift_ok finish).1
   | some param =>
-    obtain ⟨valid, mid, validRun, finish⟩ := bind_body_ok afterIter
+    obtain ⟨valid, validRun, finish⟩ := bind_lift_ok afterIter
     dsimp only
-    rw [declaration.Input.valid_name_src names legal validRun, bind_ok]
+    rw [validRun, bind_ok]
     cases valid with
     | Err _ => exact (MBody.evalWith_lift_ok finish).1
     | Ok _ =>
-      have legalMid : AllReplies (LegalReply pureClosures own) mid := by
-        obtain ⟨_, rfl⟩ := body_prefix _ _ validRun
-        exact allReplies_suffix legal
       exact ih () (it, sig, s, unsafety, partialFlag) _ _ _ (MBody.evalWith_call_ok finish)
-        names packed extra wide free legalMid
+        names packed extra wide free legal
 
 /-- Replay signature lowering from the backing of the arenas it reads. -/
 theorem declaration.Signature.into_decl_flat_src {s : parse.Input} {sig : declaration.Signature}
@@ -216,19 +211,16 @@ theorem declaration.Signature.into_decl_flat_src {s : parse.Input} {sig : declar
     sig.into_decl s kind unsafety partialFlag = .ok out := by
   rw [Twin.Body.Kernel.declaration.Signature.into_decl.eq_body] at run
   rw [declaration.Signature.into_decl.eq_def]
-  obtain ⟨valid, mid, validRun, afterValid⟩ := body_bind_ok run
-  rw [declaration.Input.valid_name_src names legal validRun, bind_ok]
+  obtain ⟨valid, validRun, afterValid⟩ := body_bind_lift_ok run
+  rw [validRun, bind_ok]
   cases valid with
   | Err _ => exact (body_lift_ok afterValid).1
   | Ok _ =>
-    have legalMid : AllReplies (LegalReply pureClosures own) mid := by
-      obtain ⟨_, rfl⟩ := body_prefix _ _ validRun
-      exact allReplies_suffix legal
     obtain ⟨_, iterRun, afterIter⟩ := body_bind_lift_ok afterValid
     obtain ⟨_, _, lower, finish⟩ := body_bind_ok afterIter
     dsimp only
     rw [iterRun, bind_ok,
-      declaration.Signature.into_decl_loop_flat_src names packed extra wide free legalMid lower, bind_ok]
+      declaration.Signature.into_decl_loop_flat_src names packed extra wide free legal lower, bind_ok]
     exact (body_lift_ok finish).1
 
 private theorem has_free_at_src {s : scope_backend.Storage} {root : U32}
@@ -241,9 +233,8 @@ private theorem has_free_at_src {s : scope_backend.Storage} {root : U32}
   unfold scope_backend.Storage.has_free_at
   obtain ⟨i, castRun, afterCast⟩ := body_bind_lift_ok run
   obtain ⟨node, _, nodeRead, finish⟩ := body_bind_ok afterCast
-  have sourceNode : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-      scope_backend.PackedNode.Insts.Leap_kernelStoragePageRecord s.packed i = ok node :=
-    arena_index_transfer .PackedNode packed.base legal nodeRead
+  have sourceNode : scope_backend.Storage.packed_uncached s i = ok node :=
+    scope_backend.Storage.packed_uncached_src packed.base legal nodeRead
   rw [castRun, bind_ok, sourceNode, bind_ok]
   exact (body_lift_ok finish).1
 
@@ -335,9 +326,8 @@ theorem scope_backend.Storage.polymorphic_at_src {s : scope_backend.Storage} {ro
   rw [scope_backend.Storage.polymorphic_at.eq_def]
   obtain ⟨index, castRun, run⟩ := body_bind_lift_ok run
   obtain ⟨node, _, nodeRun, run⟩ := body_bind_ok run
-  have source : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-      scope_backend.PackedNode.Insts.Leap_kernelStoragePageRecord s.packed index = ok node :=
-    arena_index_transfer .PackedNode packed.base legal nodeRun
+  have source : scope_backend.Storage.packed_uncached s index = ok node :=
+    scope_backend.Storage.packed_uncached_src packed.base legal nodeRun
   rw [castRun, bind_ok, source, bind_ok]
   exact (body_lift_ok run).1
 
@@ -370,7 +360,8 @@ theorem inductive.add_typed_loop0_loop0_src
     {s : parse.Input}
     {params : U32} {names : alloc.vec.Vec U32} {inds : alloc.vec.Vec inductive.Ind}
     {ctors : alloc.vec.Vec inductive.Ctor} {formers : alloc.vec.into_iter.IntoIter declaration.Inductive}
-    {index : U32} {unsafeFlag : Bool} {formerName : U32} {own : Option InputId}
+    {index : U32} {unsafeFlag impFlag kFlag projFlag etaFlag largeFlag : Bool} {formerName : U32}
+    {own : Option InputId}
     {q rest : Cursor pureSignature}
     {out : Sum (alloc.vec.Vec inductive.Ctor) (core.result.Result Unit (error_ast.Error error.Diagnostic))}
     (namesOK : ArenaWF s.env.names)
@@ -380,29 +371,31 @@ theorem inductive.add_typed_loop0_loop0_src
     (free : FlatBaseOK Leap.Host.Generated.PageRecordKind.ArrayU322.record s.t.scope.free_bounds.base)
     (legal : AllReplies (LegalReply pureClosures own) q)
     (run : (Twin.Body.Kernel.inductive.add_typed_loop0_loop0
-      iter s params names inds ctors formers index unsafeFlag formerName).eval
+      iter s params names inds ctors formers index unsafeFlag impFlag kFlag projFlag etaFlag largeFlag formerName).eval
       (Twin.Body.Kernel.inductive.add_typed_loop0_loop0
-        iter s params names inds ctors formers index unsafeFlag formerName).entry q = .ok (out, rest)) :
-    inductive.add_typed_loop0_loop0 iter s params names inds ctors formers index unsafeFlag formerName = .ok out ∧
+        iter s params names inds ctors formers index unsafeFlag impFlag kFlag projFlag etaFlag largeFlag formerName).entry q = .ok (out, rest)) :
+    inductive.add_typed_loop0_loop0 iter s params names inds ctors formers index unsafeFlag
+        impFlag kFlag projFlag etaFlag largeFlag formerName = .ok out ∧
       ∃ used, q = used ++ rest := by
   refine ⟨?_, body_prefix _ _ run⟩
   rw [Twin.Body.Kernel.inductive.add_typed_loop0_loop0.eq_body] at run
   let spec (_ : Unit) (p : CtorLowerIter × parse.Input × U32 × alloc.vec.Vec U32 ×
       alloc.vec.Vec inductive.Ind × alloc.vec.Vec inductive.Ctor ×
-      alloc.vec.into_iter.IntoIter declaration.Inductive × U32 × Bool × U32)
+      alloc.vec.into_iter.IntoIter declaration.Inductive × U32 × Bool × Bool × Bool × Bool × Bool × Bool × U32)
       (cursor : Cursor pureSignature) (result : CtorLowerResult) (_ : Cursor pureSignature) : Prop :=
-    let (iter, s, params, names, inds, ctors, formers, index, unsafeFlag, formerName) := p
+    let (iter, s, params, names, inds, ctors, formers, index, unsafeFlag, impFlag, kFlag, projFlag, etaFlag, largeFlag, formerName) := p
     ArenaWF s.env.names →
     FlatBaseOK scope_backend.PackedNode.Insts.Leap_kernelStoragePageRecord s.t.scope.packed.base →
     FlatBaseOK Leap.Host.Generated.PageRecordKind.ArrayU322.record s.t.scope.extra.base →
     FlatBaseOK U64.Insts.Leap_kernelStoragePageRecord s.t.scope.wide_masks.base →
     FlatBaseOK Leap.Host.Generated.PageRecordKind.ArrayU322.record s.t.scope.free_bounds.base →
     AllReplies (LegalReply pureClosures own) cursor →
-    inductive.add_typed_loop0_loop0 iter s params names inds ctors formers index unsafeFlag formerName = .ok result
+    inductive.add_typed_loop0_loop0 iter s params names inds ctors formers index unsafeFlag
+      impFlag kFlag projFlag etaFlag largeFlag formerName = .ok result
   refine Body.mutual_spec (spec := spec) _ ?_ ()
-    (iter, s, params, names, inds, ctors, formers, index, unsafeFlag, formerName)
+    (iter, s, params, names, inds, ctors, formers, index, unsafeFlag, impFlag, kFlag, projFlag, etaFlag, largeFlag, formerName)
     q out rest run namesOK packed extra wide free legal
-  intro _ ⟨iter, s, params, names, inds, ctors, formers, index, unsafeFlag, formerName⟩
+  intro _ ⟨iter, s, params, names, inds, ctors, formers, index, unsafeFlag, impFlag, kFlag, projFlag, etaFlag, largeFlag, formerName⟩
     cc ih cursor out tail run namesOK packed extra wide free legal
   obtain ⟨⟨item, nextIter⟩, iterRun, run⟩ := bind_lift_ok run
   rw [inductive.add_typed_loop0_loop0.eq_def, iterRun, bind_ok]
@@ -443,7 +436,8 @@ theorem inductive.add_typed_loop0_loop0_src
         have legalMid : AllReplies (LegalReply pureClosures own) mid := by
           obtain ⟨_, rfl⟩ := body_prefix _ _ declRun
           exact allReplies_suffix legal
-        exact ih () (nextIter, s, params, names, inds, nextCtors, formers, index, unsafeFlag, formerName)
+        exact ih () (nextIter, s, params, names, inds, nextCtors, formers, index, unsafeFlag,
+            impFlag, kFlag, projFlag, etaFlag, largeFlag, formerName)
           _ _ _ (MBody.evalWith_call_ok finish) namesOK packed extra wide free legalMid
 
 end Leap.Host.Transfer

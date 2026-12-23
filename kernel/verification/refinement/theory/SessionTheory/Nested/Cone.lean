@@ -43,10 +43,14 @@ theorem Tree.fixed_mentions {f : SessionHead → SessionHead} {a b : SessionHead
     (str : ∀ n ∈ stringLiteralNames, f (.name n) = .name n)
     (test : ∀ x, b (f x) ↔ a x) (t : Tree SessionHead) :
     (t.rename f).erase.Mentions b sessionLitSupport ↔ t.erase.Mentions a sessionLitSupport := by
-  have fixed (k : Bool) (x : SessionHead) (hx : sessionLitSupport k x) : f x = x := by
+  have fixed (k : LiteralKind) (x : SessionHead) (hx : sessionLitSupport k x) : f x = x := by
     cases k <;> obtain ⟨n, hn, rfl⟩ := hx
-    · exact str n hn
     · exact nat n hn
+    · exact str n hn
+    · apply str n
+      simp only [byteArrayLiteralNames, List.mem_cons, List.not_mem_nil, or_false] at hn
+      rcases hn with (rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl) <;>
+        simp [stringLiteralNames]
   have all : t.Within (fun _ => True) := by induction t <;> simp [Within, *]
   apply rename_mentions all (fun x _ => test x)
   apply literal_test (f := f) _ (fun _ x _ => test x)

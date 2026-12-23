@@ -9,7 +9,7 @@ import Layered.Terms.ConstLevels
 
 `engineWorld en` reads every component of the physical world off the engine: nodes and source
 levels from its term arena, levels by evaluation, declarations and names from its environment, and
-native authorization from the displayed operation name and its verifier receipt. The fields of `WorldMatches` that depend only
+native authorization from the verifier receipt. The fields of `WorldMatches` that depend only
 on the engine and its term store hold for it outright.
 -/
 
@@ -35,7 +35,8 @@ def SameFork {α : Type} (a a' : verified_arena.Arena α) : Prop :=
 /-- Every term arena of `s'` is a fork sharing the base of `s`'s arena whenever that arena is private. -/
 def StorageSameFork (s s' : scope_backend.Storage) : Prop :=
   SameFork s.packed s'.packed ∧ SameFork s.extra s'.extra ∧ SameFork s.level_args s'.level_args ∧
-    SameFork s.wide_masks s'.wide_masks ∧ SameFork s.nats s'.nats ∧ SameFork s.strs s'.strs
+    SameFork s.wide_masks s'.wide_masks ∧ SameFork s.nats s'.nats ∧ SameFork s.strs s'.strs ∧
+    SameFork s.byte_arrays s'.byte_arrays
 
 /-- `t'` keeps the packing of `t`'s arena bases and, under the `Arc::get_mut` law, of its level map's base. -/
 structure PackingKeep (t t' : term.Terms) : Prop where
@@ -45,16 +46,18 @@ structure PackingKeep (t t' : term.Terms) : Prop where
   wide_masks : t'.scope.wide_masks.base.flat = t.scope.wide_masks.base.flat
   nats : t'.scope.nats.base.flat = t.scope.nats.base.flat
   strs : t'.scope.strs.base.flat = t.scope.strs.base.flat
+  byte_arrays : t'.scope.byte_arrays.base.flat = t.scope.byte_arrays.base.flat
   free_bounds : t'.scope.free_bounds.base.flat = t.scope.free_bounds.base.flat
   levels : t'.u.levels.base.flat = t.u.levels.base.flat
   map : ArcGetMutLaw → t'.u.map.base.flat = t.u.map.base.flat
 
 theorem PackingKeep.refl (t : term.Terms) : PackingKeep t t :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ => rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ => rfl⟩
 
 theorem PackingKeep.trans {a b c : term.Terms} (h : PackingKeep a b) (h' : PackingKeep b c) : PackingKeep a c :=
   ⟨h'.packed.trans h.packed, h'.extra.trans h.extra, h'.level_args.trans h.level_args,
     h'.wide_masks.trans h.wide_masks, h'.nats.trans h.nats, h'.strs.trans h.strs,
+    h'.byte_arrays.trans h.byte_arrays,
     h'.free_bounds.trans h.free_bounds, h'.levels.trans h.levels,
     fun hArc => (h'.map hArc).trans (h.map hArc)⟩
 
@@ -66,8 +69,44 @@ structure TermsSameFork (t t' : term.Terms) : Prop where
   wide_masks : SameFork t.scope.wide_masks t'.scope.wide_masks
   nats : SameFork t.scope.nats t'.scope.nats
   strs : SameFork t.scope.strs t'.scope.strs
+  byte_arrays : SameFork t.scope.byte_arrays t'.scope.byte_arrays
   freeBounds : t'.scope.free_bounds = t.scope.free_bounds
   levels : SameFork t.u.levels t'.u.levels
+
+theorem viewNameCell_iff {en : nbe.Engine}
+    (n : U32) (s : Str) :
+    nbe.View.name (Layered.Check.engineView en) n = Result.ok s ↔
+      arenaCell en.env.names n.val = some s := by
+  unfold nbe.View.name env.Environment.impl.names
+  simp only [Layered.Check.engineView, bind_ok, lift, alloc.sync.Arc.deref]
+  constructor
+  · intro h
+    obtain ⟨nm, read, h⟩ := bind_eq_ok h
+    cases Result.ok_injective h
+    simpa only [Layered.Terms.cast_usize_val] using arenaCell_of_index read
+  · intro h
+    have read := Layered.Terms.arena_index_of_cell (i := UScalar.cast .Usize n)
+      (by rwa [Layered.Terms.cast_usize_val])
+    change (do
+      let a ← verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index ArenaRecord.record
+        en.env.names (UScalar.cast .Usize n)
+      Result.ok a) = Result.ok s
+    rw [read, bind_ok]
+
+/-- The two native operations on a byte-array literal, identified by their exact display names. -/
+noncomputable def byteOpAt (ev : env.Environment) (n : U32) : Option ByteOp := by
+  classical exact
+    if arenaCell ev.names n.val = some (toStr "ByteArray.size") then some .size
+    else if arenaCell ev.names n.val = some (toStr "ByteArray.getAsNat!") then some .getAsNat
+    else none
+
+/-- The operation of a named entry is stable under extension of the name arena. -/
+theorem byteOpAt_mono {ev ev' : env.Environment} (hx : ArenaExtends ev.names ev'.names)
+    {n : U32} {op : ByteOp} (h : byteOpAt ev n = some op) : byteOpAt ev' n = some op := by
+  unfold byteOpAt at h ⊢
+  cases hn : arenaCell ev.names n.val with
+  | none => simp [hn] at h
+  | some text => rwa [hx _ _ hn, ← hn]
 
 /-- The world read off an engine. -/
 noncomputable def engineWorld (en : nbe.Engine) : World := by
@@ -80,19 +119,15 @@ noncomputable def engineWorld (en : nbe.Engine) : World := by
     known := en.known
     natOp := fun n => if h : ∃ op s, nbe.View.name (engineView en) n = Result.ok s ∧ native.Op.of s = Result.ok (some op)
       then some h.choose else none
-    authorized := fun n => (∃ op s, nbe.View.name (engineView en) n = Result.ok s ∧ native.Op.of s = Result.ok (some op)) ∧
-      NativeMatch en.t en.env en.context n }
+    byteOp := byteOpAt en.env
+    authorized := NativeMatch en.t en.env en.context }
 
 /-- An owner can pass every recognized positive entry to the evaluator. -/
 theorem VerdictsOK.nativeOK_for {en : nbe.Engine} {s : nbe.Store} {ev : env.Environment}
     (hv : VerdictsOK en.t en.env en.context s.native) : NativeOK (engineWorld en) ⟨s, ev⟩ := by
-  intro n yes hmem hy op hop
+  intro n yes hmem hy
   subst yes
-  refine ⟨?_, hv n hmem⟩
-  simp only [engineWorld] at hop
-  split at hop
-  · assumption
-  · cases hop
+  exact ⟨fun _ _ => hv n hmem, fun _ _ => hv n hmem, fun _ => hv n hmem⟩
 
 theorem VerdictsOK.nativeOK {en : nbe.Engine}
     (hv : VerdictsOK en.t en.env en.context en.s.native) : NativeOK (engineWorld en) (EngineRd en) :=
@@ -128,7 +163,7 @@ private theorem slice_get_eq_ew {α : Type} {s : Slice α} {i : Usize} {o : Opti
   unfold core.slice.index.Usize.get at h
   exact (Result.ok_injective h).symm
 
-theorem view_extra_arena (hnb : NodeOverlayOK en) {i : U32} {arr : Array U32 2#usize}
+theorem view_extra_arena (hewf : ArenaWF en.t.scope.extra) (hnb : NodeOverlayOK en) {i : U32} {arr : Array U32 2#usize}
     (h : nbe.View.impl.extra (engineView en) i = Result.ok arr) : arenaCell en.t.scope.extra i.val = some arr := by
   unfold nbe.View.impl.extra at h
   simp only [lift, bind_ok] at h
@@ -142,7 +177,7 @@ theorem view_extra_arena (hnb : NodeOverlayOK en) {i : U32} {arr : Array U32 2#u
   | none =>
     unfold scope_backend.Storage.extra_pair at h
     simp only [lift, bind_ok] at h
-    have hc := arenaCell_of_index (a := en.t.scope.extra) h
+    have hc := hewf.arenaCell_of_extra_uncached h
     rwa [cast_usize_val] at hc
 
 theorem terms_deref_eq {t : term.Terms} {st : scope_backend.Storage}
@@ -171,6 +206,9 @@ theorem engineWorld_packed (hok : TermStoreOK en.t.u.levels en.t.scope) (hnb : N
       (p.kind = .Nat → ∃ bv, n = .Nat bv ∧
         ∀ st bv', term.Terms.Insts.CoreOpsDerefDerefStorage.deref en.t = Result.ok st →
           scope_backend.Storage.nat_literal_at st p.a = Result.ok bv' → bv' = bv) ∧
+      (p.kind = .ByteArray → ∃ bs, n = .ByteArray bs ∧
+        ∀ st bs', term.Terms.Insts.CoreOpsDerefDerefStorage.deref en.t = Result.ok st →
+          scope_backend.Storage.byte_array_literal_at st p.a = Result.ok bs' → bs' = bs) ∧
       (p.kind = .Str → ∃ s, n = .Str s ∧
         ∀ s', nbe.View.str_literal vw e = Result.ok s' →
           alloc.string.String.Insts.CoreOpsDerefDerefStr.deref (alloc.sync.Arc.deref s) = Result.ok s') := by
@@ -184,7 +222,7 @@ theorem engineWorld_packed (hok : TermStoreOK en.t.u.levels en.t.scope) (hnb : N
   refine ⟨n, hn, ?_⟩
   unfold packedTerm at hpt
   refine ⟨fun hk => ?_, fun hk => ?_, fun hk => ?_, fun hk => ?_, fun hk => ?_, fun hk => ?_,
-    fun hk => ?_, fun hk => ?_, fun hk => ?_, fun hk => ?_, fun hk => ?_⟩
+    fun hk => ?_, fun hk => ?_, fun hk => ?_, fun hk => ?_, fun hk => ?_, fun hk => ?_⟩
   · simp only [hk, Option.some.injEq] at hpt; exact hpt.symm
   · simp only [hk, Option.some.injEq] at hpt; exact hpt.symm
   · simp only [hk, Option.some.injEq] at hpt; exact hpt.symm
@@ -207,14 +245,14 @@ theorem engineWorld_packed (hok : TermStoreOK en.t.u.levels en.t.scope) (hnb : N
   · simp only [hk, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hpt
     obtain ⟨x, hx, v, hv, b, hb, rfl⟩ := hpt
     refine ⟨v, b, rfl, fun arr harr => ?_⟩
-    have ha := view_extra_arena hnb harr
+    have ha := view_extra_arena hok.store.extra hnb harr
     rw [hx] at ha
     cases ha
     exact ⟨hv, hb⟩
   · simp only [hk, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hpt
     obtain ⟨x, hx, tn, htn, idx, hidx, rfl⟩ := hpt
     refine ⟨tn, idx, rfl, fun arr harr => ?_⟩
-    have ha := view_extra_arena hnb harr
+    have ha := view_extra_arena hok.store.extra hnb harr
     rw [hx] at ha
     cases ha
     exact ⟨htn, hidx⟩
@@ -229,6 +267,15 @@ theorem engineWorld_packed (hok : TermStoreOK en.t.u.levels en.t.scope) (hnb : N
     rw [cast_usize_val, hbv] at hca
     cases hca
     exact (Result.ok_injective hnat).symm
+  · simp only [hk, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hpt
+    obtain ⟨bs, hbs, rfl⟩ := hpt
+    refine ⟨bs, rfl, fun st bs' hst hb => ?_⟩
+    cases terms_deref_eq hst
+    unfold scope_backend.Storage.byte_array_literal_at at hb
+    simp only [lift, bind_ok] at hb
+    have hc := arenaCell_of_index (a := en.t.scope.byte_arrays) hb
+    rw [cast_usize_val, hbs] at hc
+    exact (Option.some.inj hc).symm
   · simp only [hk, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hpt
     obtain ⟨sv, hsv, rfl⟩ := hpt
     refine ⟨sv, rfl, fun s' hstr => ?_⟩
@@ -336,6 +383,22 @@ theorem engineWorld_natOp :
   have := Result.ok_injective (hop'.symm.trans hop)
   simpa using this
 
+theorem engineWorld_byteOp :
+    ∀ (vw : nbe.View) (n : U32) (s : Str), nbe.Engine.view en = Result.ok vw →
+      nbe.View.name vw n = Result.ok s →
+      (s = toStr "ByteArray.size" → (engineWorld en).byteOp n = some .size) ∧
+      (s = toStr "ByteArray.getAsNat!" → (engineWorld en).byteOp n = some .getAsNat) := by
+  intro vw n s hvw hs
+  rw [view_eq hvw] at hs
+  have hc := (viewNameCell_iff n s).mp hs
+  have ne : toStr "ByteArray.getAsNat!" ≠ toStr "ByteArray.size" := by
+    intro eq
+    rw [toStr_eq _ (by rw [U32.max_eq]; decide), toStr_eq _ (by rw [U32.max_eq]; decide)] at eq
+    have wrong := congrArg (fun s : Str => s.val.length) eq
+    simp only [toStrOfLe, Slice.from_val, List.length_map, ByteArray.length_toList] at wrong
+    exact (by decide : "ByteArray.getAsNat!".toByteArray.size ≠ "ByteArray.size".toByteArray.size) wrong
+  constructor <;> rintro rfl <;> simp [engineWorld, byteOpAt, hc, ne]
+
 /-- Static world determined solely by `(t, ev, ctx, kn)`, equal to `engineWorld en` for every
 engine constructed over those four static components. -/
 noncomputable def staticWorld (t : term.Terms) (ev : env.Environment) (ctx : synthetic.Context)
@@ -356,14 +419,8 @@ noncomputable def staticWorld (t : term.Terms) (ev : env.Environment) (ctx : syn
           alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord a i
         Result.ok (alloc.sync.Arc.deref a1)) = Result.ok s ∧ native.Op.of s = Result.ok (some op)
       then some h.choose else none
-    authorized := fun n =>
-      (∃ op s, (do
-        let a ← env.Environment.impl.names ev
-        let i ← lift (UScalar.cast .Usize n)
-        let a1 ← verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-          alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord a i
-        Result.ok (alloc.sync.Arc.deref a1)) = Result.ok s ∧ native.Op.of s = Result.ok (some op)) ∧
-      NativeMatch t ev ctx n }
+    byteOp := byteOpAt ev
+    authorized := NativeMatch t ev ctx }
 
 theorem engineWorld_eq_staticWorld {en : nbe.Engine} {t : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {kn : nbe.Known}
@@ -376,13 +433,9 @@ theorem engineWorld_eq_staticWorld {en : nbe.Engine} {t : term.Terms} {ev : env.
 /-- Use the transported receipts of the selected map at the checking context. -/
 theorem VerdictsOK.nativeOK_static {t ev ctx kn} {s : nbe.Store} {reader : env.Environment}
     (receipts : VerdictsOK t ev ctx s.native) : NativeOK (staticWorld t ev ctx kn) ⟨s, reader⟩ := by
-  intro n yes hm hy op hop
+  intro n yes hm hy
   subst yes
-  refine ⟨?_, receipts n hm⟩
-  simp only [staticWorld] at hop
-  split at hop
-  · assumption
-  · cases hop
+  exact ⟨fun _ _ => receipts n hm, fun _ _ => receipts n hm, fun _ => receipts n hm⟩
 
 private theorem getElem?_of_index_usize {α : Type} {n : Usize} {a : Array α n} {i : Usize} {x : α}
     (h : a.index_usize i = Result.ok x) : a.val[i.val]? = some x := by
@@ -401,7 +454,7 @@ theorem termCell_of_unpack_wf {sc : scope_backend.Storage} {e : U32} {n : expr_a
   simp only [lift, bind_ok] at h
   obtain ⟨p, hp, h⟩ := bind_eq_ok h
   have hcell : arenaCell sc.packed e.val = some p := by
-    have := arenaCell_of_index (α := scope_backend.PackedNode) hp
+    have := hw.packed.arenaCell_of_packed_uncached hp
     rwa [Layered.Terms.cast_usize_val] at this
   rw [termCell_eq, hcell, Option.bind_some]
   unfold packedTerm
@@ -435,7 +488,7 @@ theorem termCell_of_unpack_wf {sc : scope_backend.Storage} {e : U32} {n : expr_a
     cases Result.ok_injective h
     unfold scope_backend.Storage.unpack_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once at ha
     simp only [lift, bind_ok] at ha
-    have hx := arenaCell_of_index (a := sc.extra) ha
+    have hx := hw.extra.arenaCell_of_extra_uncached ha
     rw [Layered.Terms.cast_usize_val] at hx
     have h0 := getElem?_of_index_usize hv
     have h1 := getElem?_of_index_usize hb
@@ -458,6 +511,14 @@ theorem termCell_of_unpack_wf {sc : scope_backend.Storage} {e : U32} {n : expr_a
     simp only [alloc.sync.Arc.clone] at h
     cases Result.ok_injective h
     have hx := arenaCell_of_index (a := sc.strs) ha
+    rw [Layered.Terms.cast_usize_val] at hx
+    simp [hx]
+  case ByteArray =>
+    simp only [lift, bind_ok] at h
+    obtain ⟨a, ha, h⟩ := bind_eq_ok h
+    simp only [alloc.sync.Arc.clone] at h
+    cases Result.ok_injective h
+    have hx := arenaCell_of_index (a := sc.byte_arrays) ha
     rw [Layered.Terms.cast_usize_val] at hx
     simp [hx]
 

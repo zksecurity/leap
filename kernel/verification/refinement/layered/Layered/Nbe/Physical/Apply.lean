@@ -1,5 +1,5 @@
 import LeapRefinement.Host.PureRun
-import LeapRefinement.Host.Twin.Bodies.L014_0
+import LeapRefinement.Host.Twin.Bodies.L016_1
 import Layered.Nbe.Physical.Contracts
 import Layered.Nbe.Physical.RegionRoute
 
@@ -71,7 +71,7 @@ private theorem apply_neutral_ok {W G Δ} {en en' : nbe.Engine}
       (Array.to_slice (Array.make 1#usize [a])).val [va] := by
     rw [hsliceVal]
     exact .cons hreadA .nil
-  have ⟨hGfEq, hargUs⟩ := hinv.neuOrigin f hd sp bvs hsv hbvs
+  have ⟨hGfEq, hargUs, hheadCh⟩ := hinv.neuOrigin f hd sp bvs hsv hbvs
   have hfa := LocalOrigin.join_allows_refines hallowF hallowA
   have hjoinEq :
       ((headOrigin G (EngineRd en) hd).join (LocalOrigin.joinList (bvs.map G.handles.val))).join
@@ -90,7 +90,7 @@ private theorem apply_neutral_ok {W G Δ} {en en' : nbe.Engine}
     · exact (hargUs u hub).trans hfa.2.1
     · simp at hua; subst hua; exact hfa.2.2
   obtain ⟨G', hp, hreadV2, hGv2⟩ := Inv.of_neutral_apply_slice hinv hh hspR hbvs hextra
-    (fun n ls c hh' => hinv.valsClass f hd sp n ls c hsv hh') hcompat hnas
+    (fun n ls c hh' => hinv.valsClass f hd sp n ls c hsv hh') hheadCh hcompat hnas
   rw [hjoinEq] at hGv2
   refine ⟨G', hp, .neutral ch (args ++ [va]), hreadV2, ?_, ?_, fun _ _ _ => .neutralApp hna⟩
   · intro k ⟨hfB, haB⟩
@@ -193,7 +193,7 @@ theorem apply_stuck_spec {W G Δ} {en en' : nbe.Engine}
       intro u hu
       exact (hlistU u hu).trans hfa.2.2
     obtain ⟨G', hp, hreadV2, hGv2⟩ := Inv.of_neutral_apply_slice hinv hheadR hsp0 hbvs0 hargs
-      (fun _ _ _ hh' => by cases hh') hcompat (neutral_apply_head_to_slice hnah)
+      (fun _ _ _ hh' => by cases hh') trivial hcompat (neutral_apply_head_to_slice hnah)
     rw [hjoinEq] at hGv2
     simp only [List.nil_append] at hreadV2
     refine ⟨G', hp, .neutral (.stuck vf) argCodes, hreadV2, ?_, ?_, ?_⟩
@@ -210,22 +210,27 @@ theorem apply_stuck_spec {W G Δ} {en en' : nbe.Engine}
   | Pi _ _ _ =>
     cases hreadF with
     | pi hv _ => rw [hsv] at hv; cases hv; obtain ⟨G', hp, hr⟩ := finish_stuck r trivial h; exact ⟨G', hp, by cases r <;> exact hr⟩
-    | sort hv | nat hv | str hv | neutral hv _ _ | lam hv _ | lamType hv _ _ | unused hv =>
+    | sort hv | nat hv | str hv | byteArray hv _ | neutral hv _ _ | lam hv _ | lamType hv _ _ | unused hv =>
       rw [hsv] at hv; cases hv
   | «Sort» _ =>
     cases hreadF with
     | sort hv _ => rw [hsv] at hv; cases hv; obtain ⟨G', hp, hr⟩ := finish_stuck r trivial h; exact ⟨G', hp, by cases r <;> exact hr⟩
-    | pi hv _ | nat hv | str hv | neutral hv _ _ | lam hv _ | lamType hv _ _ | unused hv =>
+    | pi hv _ | nat hv | str hv | byteArray hv _ | neutral hv _ _ | lam hv _ | lamType hv _ _ | unused hv =>
       rw [hsv] at hv; cases hv
   | Nat _ =>
     cases hreadF with
     | nat hv _ => rw [hsv] at hv; cases hv; obtain ⟨G', hp, hr⟩ := finish_stuck r trivial h; exact ⟨G', hp, by cases r <;> exact hr⟩
-    | sort hv | pi hv _ | str hv | neutral hv _ _ | lam hv _ | lamType hv _ _ | unused hv =>
+    | sort hv | pi hv _ | str hv | byteArray hv _ | neutral hv _ _ | lam hv _ | lamType hv _ _ | unused hv =>
       rw [hsv] at hv; cases hv
   | Str _ =>
     cases hreadF with
     | str hv => rw [hsv] at hv; cases hv; obtain ⟨G', hp, hr⟩ := finish_stuck r trivial h; exact ⟨G', hp, by cases r <;> exact hr⟩
-    | sort hv | pi hv _ | nat hv | neutral hv _ _ | lam hv _ | lamType hv _ _ | unused hv =>
+    | sort hv | pi hv _ | nat hv | byteArray hv _ | neutral hv _ _ | lam hv _ | lamType hv _ _ | unused hv =>
+      rw [hsv] at hv; cases hv
+  | ByteArray _ =>
+    cases hreadF with
+    | byteArray hv _ => rw [hsv] at hv; cases hv; obtain ⟨G', hp, hr⟩ := finish_stuck r trivial h; exact ⟨G', hp, by cases r <;> exact hr⟩
+    | sort hv | pi hv _ | nat hv | str hv | neutral hv _ _ | lam hv _ | lamType hv _ _ | unused hv =>
       rw [hsv] at hv; cases hv
   | Neutral _ _ | Lam _ _ _ | LamType _ _ _ | Unused =>
     obtain ⟨⟨f1, self1⟩, hfs, h⟩ := bind_eq_ok h
@@ -280,7 +285,7 @@ theorem apply_step {W : World} {fs : Proof.Core.Functions}
       obtain ⟨bvs, hbvs, _⟩ := SpineHandles.of_reads hspR
       exact apply_neutral_ok hinv hsv hh hspR hbvs hreadA hallowF hallowA
         (neutralApp_of_slot hinv hsv hh) h
-    | sort hv | nat hv | str hv | lam hv _ | pi hv _ | lamType hv _ _ | unused hv =>
+    | sort hv | nat hv | str hv | byteArray hv _ | lam hv _ | pi hv _ | lamType hv _ _ | unused hv =>
       rw [hsv] at hv; cases hv
   | Lam d env1 body =>
     cases hreadF with
@@ -308,9 +313,9 @@ theorem apply_step {W : World} {fs : Proof.Core.Functions}
           | lam hσB => exact hsc k (CEnv.Below.push hσB haB)
         · intro Δ' hcur hΔ'
           exact .beta (hev Δ' hcur hΔ')
-    | sort hv | nat hv | str hv | neutral hv _ _ | pi hv _ | lamType hv _ _ | unused hv =>
+    | sort hv | nat hv | str hv | byteArray hv _ | neutral hv _ _ | pi hv _ | lamType hv _ _ | unused hv =>
       rw [hsv] at hv; cases hv
-  | «Sort» _ | Nat _ | Str _ | Pi _ _ _ | LamType _ _ _ | Unused =>
+  | «Sort» _ | Nat _ | Str _ | ByteArray _ | Pi _ _ _ | LamType _ _ _ | Unused =>
     exact apply_stuck_single_ok hinv hreadF hreadA hallowF hallowA h
 
 
@@ -348,7 +353,7 @@ theorem apply_stepP {W : World} {cl : PureClosures} {own : Option InputId}
       obtain ⟨bvs, hbvs, _⟩ := SpineHandles.of_reads hspR
       exact apply_neutral_ok hinv hsv hh hspR hbvs hreadA hallowF hallowA
         (neutralApp_of_slot hinv hsv hh) h
-    | sort hv | nat hv | str hv | lam hv _ | pi hv _ | lamType hv _ _ | unused hv =>
+    | sort hv | nat hv | str hv | byteArray hv _ | lam hv _ | pi hv _ | lamType hv _ _ | unused hv =>
       rw [hsv] at hv; cases hv
   | Lam d env1 body =>
     dsimp only at h
@@ -378,9 +383,9 @@ theorem apply_stepP {W : World} {cl : PureClosures} {own : Option InputId}
           | lam hσB => exact hsc k (CEnv.Below.push hσB haB)
         · intro Δ' hcur hΔ'
           exact .beta (hev Δ' hcur hΔ')
-    | sort hv | nat hv | str hv | neutral hv _ _ | pi hv _ | lamType hv _ _ | unused hv =>
+    | sort hv | nat hv | str hv | byteArray hv _ | neutral hv _ _ | pi hv _ | lamType hv _ _ | unused hv =>
       rw [hsv] at hv; cases hv
-  | «Sort» _ | Nat _ | Str _ | Pi _ _ _ | LamType _ _ _ | Unused =>
+  | «Sort» _ | Nat _ | Str _ | ByteArray _ | Pi _ _ _ | LamType _ _ _ | Unused =>
     dsimp only at h
     obtain ⟨h, -⟩ := MBody.evalWith_lift_ok h
     exact apply_stuck_single_ok hinv hreadF hreadA hallowF hallowA h

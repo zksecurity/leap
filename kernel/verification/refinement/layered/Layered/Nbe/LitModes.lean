@@ -19,11 +19,13 @@ namespace Layered.Nbe
 structure LitGate where
   nat : Bool
   str : Bool
+  byteArray : Bool
 
 /-- Term DAG `e` reaches a literal of a gated kind. -/
 inductive TermHasLit (node : Std.U32 → Option expr_ast.Node) (g : LitGate) : Std.U32 → Prop where
   | nat {e k} : g.nat = true → node e = some (.Nat k) → TermHasLit node g e
   | str {e s} : g.str = true → node e = some (.Str s) → TermHasLit node g e
+  | byteArray {e bs} : g.byteArray = true → node e = some (.ByteArray bs) → TermHasLit node g e
   | projRecv {e owner idx recv} : node e = some (.Proj owner idx recv) →
       TermHasLit node g recv → TermHasLit node g e
   | appL {e f a} : node e = some (.App f a) → TermHasLit node g f → TermHasLit node g e
@@ -61,6 +63,7 @@ def LitHead (W : World) (g : LitGate) (F : Nat → Prop) : CHead → Prop
   | .const .. => True
   | .proj _ _ recv => LitVal W g F recv
   | .stuck fn => LitVal W g F fn
+  | .letVal v ty => LitVal W g F v ∧ LitVal W g F ty
 
 def LitVal (W : World) (g : LitGate) (F : Nat → Prop) : CVal → Prop
   | .neutral h args => LitHead W g F h ∧ LitSpine W g F args
@@ -70,6 +73,7 @@ def LitVal (W : World) (g : LitGate) (F : Nat → Prop) : CVal → Prop
   | .sort _ => True
   | .nat _ => g.nat = false
   | .str _ => g.str = false
+  | .byteArray _ => g.byteArray = false
   | .unused => True
 
 def LitSpine (W : World) (g : LitGate) (F : Nat → Prop) : List CVal → Prop
@@ -105,8 +109,9 @@ def LitInputs (W : World) (g : LitGate) (F : Nat → Prop) : Form → Prop
   | .apply fn a _ => LitVal W g F fn ∧ LitVal W g F a
   | .applySpine fn args _ => LitVal W g F fn ∧ LitSpine W g F args
   | .project s _ _ _ => LitVal W g F s
-  | .strList _ _ _ => g.str = false
-  | .strCtor s _ => LitVal W g F s
+  | .byteList _ _ => g.byteArray = false
+  | .byteArrayData _ _ => g.byteArray = false
+  | .byteArrayType _ v _ => LitVal W g F v
   | .stringType _ s _ => LitVal W g F s
   | .asNat v _ => LitVal W g F v
   | .whnf v _ => LitVal W g F v
@@ -114,14 +119,11 @@ def LitInputs (W : World) (g : LitGate) (F : Nat → Prop) : Form → Prop
   | .iotaK _ _ _ m _ => LitVal W g F m
   | .iotaEta _ m _ => LitVal W g F m
   | .iotaLit m _ => LitVal W g F m
-  | .iotaCheck _ _ _ _ pre m => LitSpine W g F pre ∧ LitVal W g F m
+  | .iotaCheck _ _ _ pre m => LitSpine W g F pre ∧ LitVal W g F m
   | .quotCheck _ _ pre m => LitSpine W g F pre ∧ LitVal W g F m
   | .kCtor _ _ m _ => LitVal W g F m
   | .structEta _ m _ => LitVal W g F m
-  | .etaProp ty _ _ targs _ => LitVal W g F ty ∧ LitSpine W g F targs
   | .etaFields m _ _ _ acc _ => LitVal W g F m ∧ LitVal W g F acc
-  | .proofOnly _ _ targs => LitSpine W g F targs
-  | .fieldsProofs T => LitVal W g F T
   | .instMany T args _ => LitVal W g F T ∧ LitSpine W g F args
   | .majorPremise _ _ pre _ => LitSpine W g F pre
   | .sameFamily a e => LitVal W g F a ∧ LitVal W g F e
@@ -145,13 +147,15 @@ def LitInputs (W : World) (g : LitGate) (F : Nat → Prop) : Form → Prop
   | .spine _ c T args _ => LitVal W g F c ∧ LitVal W g F T ∧ LitSpine W g F args
   | .level T _ => LitVal W g F T
   | .isProp T _ => LitVal W g F T
-  | .propGuard _ D => LitVal W g F D
-  | .projProp _ st _ => LitVal W g F st
   | .projType _ s st _ _ _ => LitVal W g F s ∧ LitVal W g F st
-  | .projFields s _ _ _ _ T _ => LitVal W g F s ∧ LitVal W g F T
+  | .projFields s _ _ _ T _ => LitVal W g F s ∧ LitVal W g F T
   | .checkValue _ σ v t =>
       LitEnvFor W g F v σ ∧ LitEnvFor W g F t σ ∧
       LitTerm W g F v ∧ LitTerm W g F t
+  | .unitLike T => LitVal W g F T
+  | .unitFields T => LitVal W g F T
+  | .partialRec other o_ty s s_ty _ =>
+      LitVal W g F other ∧ LitVal W g F o_ty ∧ LitVal W g F s ∧ LitVal W g F s_ty
 
 /-- The literal-free postcondition on the outputs of a `Derives` judgment form. -/
 def LitOutputs (W : World) (g : LitGate) (F : Nat → Prop) : Form → Prop
@@ -159,8 +163,9 @@ def LitOutputs (W : World) (g : LitGate) (F : Nat → Prop) : Form → Prop
   | .apply _ _ r => LitVal W g F r
   | .applySpine _ _ r => LitVal W g F r
   | .project _ _ _ r => LitVal W g F r
-  | .strList _ _ r => LitVal W g F r
-  | .strCtor _ r => LitVal W g F r
+  | .byteList _ r => LitVal W g F r
+  | .byteArrayData _ r => LitVal W g F r
+  | .byteArrayType _ _ τ => LitVal W g F τ
   | .stringType _ _ τ => LitVal W g F τ
   | .asNat _ _ => g.nat = false
   | .whnf _ r => LitVal W g F r
@@ -172,10 +177,7 @@ def LitOutputs (W : World) (g : LitGate) (F : Nat → Prop) : Form → Prop
   | .quotCheck .. => True
   | .kCtor _ _ _ c => LitVal W g F c
   | .structEta _ _ r => LitVal W g F r
-  | .etaProp .. => True
   | .etaFields _ _ _ _ _ r => LitVal W g F r
-  | .proofOnly .. => True
-  | .fieldsProofs .. => True
   | .instMany _ _ R => LitVal W g F R
   | .majorPremise _ _ _ D => LitVal W g F D
   | .sameFamily .. => True
@@ -199,11 +201,12 @@ def LitOutputs (W : World) (g : LitGate) (F : Nat → Prop) : Form → Prop
   | .spine _ _ _ _ τ => LitVal W g F τ
   | .level .. => True
   | .isProp .. => True
-  | .propGuard .. => True
-  | .projProp .. => True
   | .projType _ _ _ _ _ τ => LitVal W g F τ
-  | .projFields _ _ _ _ _ _ R => LitVal W g F R
+  | .projFields _ _ _ _ _ R => LitVal W g F R
   | .checkValue .. => True
+  | .unitLike .. => True
+  | .unitFields .. => True
+  | .partialRec .. => True
 
 section Lemmas
 variable {W : World} {g : LitGate} {F : Nat → Prop}
@@ -475,6 +478,12 @@ theorem LitTerm.str {e : Std.U32} {s : alloc.sync.Arc String} (h : W.node e = so
   cases hg : g.str
   · rfl
   · exact absurd (.str hg h) hl.1
+
+theorem LitTerm.byteArray {e : Std.U32} {bs : alloc.sync.Arc (alloc.vec.Vec Std.U8)}
+    (h : W.node e = some (.ByteArray bs)) (hl : LitTerm W g F e) : g.byteArray = false := by
+  cases hg : g.byteArray
+  · rfl
+  · exact absurd (.byteArray hg h) hl.1
 
 end Lemmas
 

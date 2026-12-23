@@ -138,7 +138,7 @@ theorem trim_decoded_pages_unpacked
           obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hpm)
           obtain ⟨rfl, hb⟩ := hArcNone _ (hBaseN hf) o0 pb0 hpm0
           exact ⟨rfl, by simp [hb]⟩) h0
-    obtain ⟨p1, p2, p3, p4, p5, p6, p7, h1, h4, h5, h6, h7, h8, h9⟩ := hu0
+    obtain ⟨p1, p2, p3, p4, p5, p6, p7, p8, h1, h4, h5, h6, h7, h8, h9⟩ := hu0
     unfold parse.pages.Budget.visit_input at hv
     obtain ⟨⟨s, b1⟩, hs, hv⟩ := bind_eq_ok hv
     obtain ⟨⟨b2, a⟩, ha, hv⟩ := bind_eq_ok hv
@@ -153,6 +153,7 @@ theorem trim_decoded_pages_unpacked
       obtain ⟨⟨_, x5⟩, hx5, hs⟩ := bind_eq_ok hs
       obtain ⟨⟨_, x6⟩, hx6, hs⟩ := bind_eq_ok hs
       obtain ⟨⟨_, x7⟩, hx7, hs⟩ := bind_eq_ok hs
+      obtain ⟨⟨_, x8⟩, hx8, hs⟩ := bind_eq_ok hs
       have ex1 := hAr p1 hx1
       have ex2 := hAr p2 hx2
       have ex3 := hAr p3 hx3
@@ -160,8 +161,9 @@ theorem trim_decoded_pages_unpacked
       have ex5 := hAr p5 hx5
       have ex6 := hAr p6 hx6
       have ex7 := hAr p7 hx7
+      have ex8 := hAr p8 hx8
       cases (Prod.mk.inj (Result.ok_injective hs)).1
-      subst ex1 ex2 ex3 ex4 ex5 ex6 ex7; rfl
+      subst ex1 ex2 ex3 ex4 ex5 ex6 ex7 ex8; rfl
     have ea := hAr h1 ha
     have eit : it = i.t.u.map := hNoneVisit _ (fun o pb hpm => by
       unfold verified_interner.Interner.Insts.Leap_kernelStoragePageCachePair at hpm; dsimp only at hpm

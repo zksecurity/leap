@@ -10,7 +10,7 @@ import LeapRefinement.Terms.Arena
 the loader's checks on its directory. The hints loop writes two words per hint entry to the hints
 section and, at its end, the hint table (`hints_loop_count`); a table holds at most `u32::MAX`
 hashes (`table_length_bound`). The stream's bytes determine its directory (`streamDir_of_stream`),
-so every reading of the finished file as a header and twenty sections gives the directory of the
+so every reading of the finished file as a header and twenty-one sections gives the directory of the
 writer's own sections, whose counts come from the section counts of each writer.
 -/
 
@@ -280,8 +280,8 @@ theorem stream_count_read (fp : U64) (source : U64 × U64) (count : U64) (secs :
     leNat (bytesOfL (streamOf fp source count secs)) 64 8 = some count.val := by
   have e : streamOf fp source count secs =
       (flat.MAGIC.val ++ (core.num.U64.to_le_bytes flat.VERSION).val ++ flat.HASH.val) ++
-        leBytes64 [fp, source.1, source.2, count, u64of 20, (secLens secs).foldl alignStep (u64of 728)] ++
-        (leBytes64 (dirWords (secLens secs) 0 (u64of 728)) ++ writerBody secs List.nil) := by
+        leBytes64 [fp, source.1, source.2, count, u64of 21, (secLens secs).foldl alignStep (u64of 760)] ++
+        (leBytes64 (dirWords (secLens secs) 0 (u64of 760)) ++ writerBody secs List.nil) := by
     rw [streamOf_eq]; simp only [headerFront, List.append_assoc]
   have hA : (flat.MAGIC.val ++ (core.num.U64.to_le_bytes flat.VERSION).val ++ flat.HASH.val).length = 40 := by
     have h := headerFront_length fp source count (secLens secs)
@@ -295,19 +295,19 @@ theorem stream_count_read (fp : U64) (source : U64 × U64) (count : U64) (secs :
 
 /-- The record count and the offset the header's directory gives section `i`, read back. -/
 theorem stream_entry_reads (fp : U64) (source : U64 × U64) (count : U64) (secs : List (List U8))
-    (h20 : secs.length = 20) (hmax : (streamOf fp source count secs).length ≤ Usize.max) (i : Nat) (hi : i < 20) :
+    (h21 : secs.length = 21) (hmax : (streamOf fp source count secs).length ≤ Usize.max) (i : Nat) (hi : i < 21) :
     leNat (bytesOfL (streamOf fp source count secs)) (88 + 32 * i + 8 * 2) 8 =
         some ((secs.getD i List.nil).length / widths.getD i 0) ∧
       leNat (bytesOfL (streamOf fp source count secs)) (88 + 32 * i + 8 * 3) 8 = some (natOff secs i) := by
-  have hlen := streamOf_length fp source count secs h20
-  have hb : natOff secs 20 < 2 ^ 64 := by have := usize_max_lt; omega
+  have hlen := streamOf_length fp source count secs h21
+  have hb : natOff secs 21 < 2 ^ 64 := by have := usize_max_lt; omega
   have hsi : i < secs.length := by omega
-  obtain ⟨-, -, h3, h4⟩ := dirWords_get (secLens secs) 0 (u64of 728) i (by simp [secLens, h20]; omega)
-  have w3 := entry_word fp source count secs h20 hmax i 2 hi (by decide) _ h3
-  have w4 := entry_word fp source count secs h20 hmax i 3 hi (by decide) _ h4
-  have hle := natOff_mono secs (show i + 1 ≤ 20 by omega)
+  obtain ⟨-, -, h3, h4⟩ := dirWords_get (secLens secs) 0 (u64of 760) i (by simp [secLens, h21]; omega)
+  have w3 := entry_word fp source count secs h21 hmax i 2 hi (by decide) _ h3
+  have w4 := entry_word fp source count secs h21 hmax i 3 hi (by decide) _ h4
+  have hle := natOff_mono secs (show i + 1 ≤ 21 by omega)
   rw [natOff_succ secs i hsi] at hle
-  have hsec : secs[i].length ≤ natOff secs 20 := by simp only [alignUp8, alignDown8] at hle; omega
+  have hsec : secs[i].length ≤ natOff secs 21 := by simp only [alignUp8, alignDown8] at hle; omega
   have hli : ((secLens secs)[i]!).val = secs[i].length := by
     simp only [secLens, List.getElem!_eq_getElem?_getD, List.getElem?_map, List.getElem?_eq_getElem hsi,
       Option.map_some, Option.getD_some, u64of_val]
@@ -316,16 +316,16 @@ theorem stream_entry_reads (fp : U64) (source : U64 × U64) (count : U64) (secs 
     rw [u64of_val, hli, Nat.zero_add]
     exact Nat.mod_eq_of_lt (by have := Nat.div_le_self secs[i].length (widths.getD i 0); omega)
   rw [v3] at w3
-  rw [offAt_val secs h20 hb i (by omega)] at w4
+  rw [offAt_val secs h21 hb i (by omega)] at w4
   have hg : secs.getD i List.nil = secs[i] := by
     rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hsi, Option.getD_some]
   rw [hg]
   exact ⟨w3, w4⟩
 
 /-- A finished stream's bytes determine its directory: two readings of the same bytes as a header
-and twenty sections give the same counts and offsets. -/
+and twenty-one sections give the same counts and offsets. -/
 theorem streamDir_of_stream {fp : U64} {source : U64 × U64} {c c' : U64} {secs secs' : List (List U8)}
-    (h20 : secs.length = 20) (h20' : secs'.length = 20)
+    (h21 : secs.length = 21) (h21' : secs'.length = 21)
     (hmax : (streamOf fp source c secs).length ≤ Usize.max)
     (he : streamOf fp source c' secs' = streamOf fp source c secs) :
     streamDir c'.val secs' = streamDir c.val secs := by
@@ -333,11 +333,11 @@ theorem streamDir_of_stream {fp : U64} {source : U64 × U64} {c c' : U64} {secs 
   have hc := stream_count_read fp source c' secs' hmax'
   rw [he, stream_count_read fp source c secs hmax] at hc
   have hcv : c'.val = c.val := (Option.some.inj hc).symm
-  have hr : ∀ i, i < 20 → (secs'.getD i List.nil).length / widths.getD i 0 =
+  have hr : ∀ i, i < 21 → (secs'.getD i List.nil).length / widths.getD i 0 =
       (secs.getD i List.nil).length / widths.getD i 0 ∧ natOff secs' i = natOff secs i := by
     intro i hi
-    obtain ⟨a1, a2⟩ := stream_entry_reads fp source c' secs' h20' hmax' i hi
-    obtain ⟨b1, b2⟩ := stream_entry_reads fp source c secs h20 hmax i hi
+    obtain ⟨a1, a2⟩ := stream_entry_reads fp source c' secs' h21' hmax' i hi
+    obtain ⟨b1, b2⟩ := stream_entry_reads fp source c secs h21 hmax i hi
     rw [he, b1] at a1
     rw [he, b2] at a2
     exact ⟨(Option.some.inj a1).symm, (Option.some.inj a2).symm⟩
@@ -366,16 +366,17 @@ theorem checked_add_expect {a b z : U32} {o : Option U32} {m : Str}
     scalar_tac
 
 /-- The loader's count relations from the section counts the fresh branch writes. -/
-theorem countsOK_of {c : Nat → Nat} (nP nE nA nW nNat nStr nFB tn decls nL : Nat)
+theorem countsOK_of {c : Nat → Nat} (nP nE nA nW nNat nStr nBytes nFB tn decls nL : Nat)
     (h1 : c 1 = nP) (h2 : c 2 = nE) (hE : nE ≤ 2 ^ 32 - 1) (h3 : c 3 = nA) (hA : nA < 2 ^ 31)
     (h4 : c 4 = nW) (hW : nW < 2 ^ 31) (h5 : c 5 = nNat) (hNat : nNat ≤ 2 ^ 32 - 1) (h6 : c 6 = nStr)
-    (hStr : nStr ≤ 2 ^ 32 - 1) (h19 : c 19 = nFB) (hFB : nFB ≤ nP) (h17 : c 17 = tn) (h8 : c 8 = tn)
+    (hStr : nStr ≤ 2 ^ 32 - 1) (hBytes : c 21 = nBytes) (hbBytes : nBytes ≤ 2 ^ 32 - 1)
+    (h19 : c 19 = nFB) (hFB : nFB ≤ nP) (h17 : c 17 = tn) (h8 : c 8 = tn)
     (h7 : c 7 = nL) (hL : 0 < nL) (hLb : nL ≤ 2 ^ 32 - 1) (hS : 0 < tn) (h9 : c 9 = decls) (hD : decls ≤ tn)
     (hk : nP + tn + 1 ≤ 2 ^ 32 - 1) :
     countsOK c (2 ^ 32 - 1) = true := by
   unfold countsOK
-  simp only [EXTRA, LEVEL_ARGS, WIDE_MASKS, NATS, STRS, FREE_BOUNDS, PACKED_NODES, DECL_INDEX, NAMES, LEVELS,
-    DECLS, h1, h2, h3, h4, h5, h6, h19, h17, h8, h7, h9, decide_eq_true_eq, true_and]
+  simp only [EXTRA, LEVEL_ARGS, WIDE_MASKS, NATS, STRS, BYTE_ARRAYS, FREE_BOUNDS, PACKED_NODES, DECL_INDEX, NAMES, LEVELS,
+    DECLS, h1, h2, h3, h4, h5, h6, hBytes, h19, h17, h8, h7, h9, decide_eq_true_eq, true_and]
   omega
 
 private theorem dir_prefix_counts {dir : Directory}
@@ -432,9 +433,9 @@ private theorem dir_prefix_counts {dir : Directory}
   exact ⟨cP, cE, cA, cW, cNat, cStr, cL, cS⟩
 
 private theorem dir_suffix_counts {dir : Directory}
-    {v12 v13 v14 v15 v16 v17 v18 v19 : Nat → List U8}
-    {lt nt dt : Slice U64} {idx fnames fbounds : Slice U32} {boot : Slice U8} {fb : Nat}
-    (read : ∀ j, j < 20 → dir.countOf (j + 1) = (v19 j).length / widths.getD j 0)
+    {v12 v13 v14 v15 v16 v17 v18 v19 v20 : Nat → List U8}
+    {lt nt dt : Slice U64} {idx fnames fbounds : Slice U32} {boot : Slice U8} {fb nBytes : Nat}
+    (read : ∀ j, j < 21 → dir.countOf (j + 1) = (v20 j).length / widths.getD j 0)
     (empty : ∀ j, 13 ≤ j → v12 j = List.nil)
     (h13 : ∀ j, v13 j = if j = 13 then v12 j ++ leBytes64 lt.val else v12 j)
     (h14 : ∀ j, v14 j = if j = 14 then v13 j ++ leBytes64 nt.val else v13 j)
@@ -443,32 +444,42 @@ private theorem dir_suffix_counts {dir : Directory}
     (h17 : ∀ j, v17 j = if j = 17 then v16 j ++ leBytes32 fnames.val else v16 j)
     (h18 : ∀ j, v18 j = if j = 18 then v17 j ++ leBytes32 fbounds.val else v17 j)
     (h19 : ∀ j, v19 j = if j = 19 then v18 j ++ boot.val else v18 j)
+    (preserve : ∀ j, j ≠ 20 → v20 j = v19 j)
+    (bytes : (v20 20).length = (v19 20).length + 12 * nBytes)
     (hfb : fbounds.val.length = 2 * fb) :
-    dir.countOf 14 = lt.val.length ∧ dir.countOf 15 = nt.val.length ∧
+    (∀ j, j ≤ 12 → v20 j = v12 j) ∧ dir.countOf 21 = nBytes ∧
+      dir.countOf 14 = lt.val.length ∧ dir.countOf 15 = nt.val.length ∧
       dir.countOf 16 = dt.val.length ∧ dir.countOf 17 = idx.val.length ∧ dir.countOf 19 = fb := by
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩
-  · rw [show 14 = 13 + 1 by rfl, read 13 (by decide)]
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro j hj
+    rw [preserve j (by omega), h19, ite_eq_right (show j ≠ 19 by omega), h18, ite_eq_right (show j ≠ 18 by omega),
+      h17, ite_eq_right (show j ≠ 17 by omega), h16, ite_eq_right (show j ≠ 16 by omega),
+      h15, ite_eq_right (show j ≠ 15 by omega), h14, ite_eq_right (show j ≠ 14 by omega),
+      h13, ite_eq_right (show j ≠ 13 by omega)]
+  · rw [show 21 = 20 + 1 by rfl, read 20 (by decide), bytes]
+    simp [h19, h18, h17, h16, h15, h14, h13, empty 20 (by decide), widths]
+  · rw [show 14 = 13 + 1 by rfl, read 13 (by decide), preserve 13 (by decide)]
     simp [h19, h18, h17, h16, h15, h14, h13, empty 13 (by decide), leBytes64_length, widths]
-  · rw [show 15 = 14 + 1 by rfl, read 14 (by decide)]
+  · rw [show 15 = 14 + 1 by rfl, read 14 (by decide), preserve 14 (by decide)]
     simp [h19, h18, h17, h16, h15, h14, h13, empty 14 (by decide), leBytes64_length, widths]
-  · rw [show 16 = 15 + 1 by rfl, read 15 (by decide)]
+  · rw [show 16 = 15 + 1 by rfl, read 15 (by decide), preserve 15 (by decide)]
     simp [h19, h18, h17, h16, h15, h14, h13, empty 15 (by decide), leBytes64_length, widths]
-  · rw [show 17 = 16 + 1 by rfl, read 16 (by decide)]
+  · rw [show 17 = 16 + 1 by rfl, read 16 (by decide), preserve 16 (by decide)]
     simp [h19, h18, h17, h16, h15, h14, h13, empty 16 (by decide), leBytes32_length, widths]
-  · rw [show 19 = 18 + 1 by rfl, read 18 (by decide)]
+  · rw [show 19 = 18 + 1 by rfl, read 18 (by decide), preserve 18 (by decide)]
     simp [h19, h18, h17, h16, h15, h14, h13, empty 18 (by decide), leBytes32_length, widths, hfb]
     omega
 
 private theorem dir_hint_last {fp : U64} {source : U64 × U64} {c : U64} {count : Nat}
     {secs : List (List U8)} {ws : List U32} {ve : U32}
-    (h20 : secs.length = 20) (hmax : (streamOf fp source c secs).length ≤ Usize.max) (hcv : c.val = count)
+    (h21 : secs.length = 21) (hmax : (streamOf fp source c secs).length ≤ Usize.max) (hcv : c.val = count)
     (hHT : secs.getD (13 - 1) List.nil = leBytes32 (ws ++ [ve]))
     (cH : (streamDir count secs).countOf 12 = ve.val) :
     leNat (bytesOfL (streamOf fp source c secs)) (((streamDir count secs).rangeOf HINT_TABLE).2 - 4) 4 =
       some ((streamDir count secs).countOf HINTS) := by
   have hHTd : (leBytes32 (ws ++ [ve])).length % widths.getD (13 - 1) 0 = 0 := by
     simp [leBytes32_length, widths]
-  have hu := u32At_sec h20 hmax (id := 13) (by decide) (by decide) hHT hHTd (j := ws.length) (by simp)
+  have hu := u32At_sec h21 hmax (id := 13) (by decide) (by decide) hHT hHTd (j := ws.length) (by simp)
   rw [hcv] at hu
   have hhi := streamDir_hi count secs 13 (by decide) (by decide) (by rw [hHT]; exact hHTd)
   have hlo := streamDir_lo count secs 13 (by decide) (by decide)
@@ -491,7 +502,8 @@ private theorem dir_checks_of_fresh_writes
     {W : Type} {wi : core.io.write.Write W} {si : core.io.seek.Seek W} {abs : W → FileSink}
     {input : parse.Input} {source : U64 × U64} {fp c : U64} {secs : List (List U8)} {w : W}
     {x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 : flat.writer.Writer W}
-    {pool0 pool1 pool2 pool3 pool4 : snapshot.encode.Pools}
+    {pool0 pool1 pool2 pool3 pool4 pool5 : snapshot.encode.Pools}
+    {ranges : alloc.vec.Vec (Array U32 3#usize)} {nBytes : Usize}
     {fnames fbounds lh nh dh idx : alloc.vec.Vec U32} {lt nt dt : alloc.vec.Vec U64}
     {s4 : scope_backend.Storage} {tn ni : Usize} {ndc nc i1 tk : U32} {o o1 : Option U32}
     (hs : SinkFollows wi si abs) (hfp : _root_.flat.fingerprint = .ok fp) (hok : WriterInputOK input)
@@ -506,8 +518,11 @@ private theorem dir_checks_of_fresh_writes
     (htn : verified_arena.Arena.len input.env.names = .ok tn)
     (h8 : snapshot.encode.write_names wi si x7 input none pool2 tn = .ok (.Ok (nh, dh), x8, pool3))
     (h9 : snapshot.encode.write_decls wi si x8 input none pool3 tn = .ok (.Ok idx, x9, pool4))
-    (h10 : flat.writer.Writer.u32s wi si x9 flat.WORDS pool4.words.deref = .ok (.Ok (), x10))
-    (h11 : flat.writer.Writer.put wi si x10 flat.BYTES pool4.bytes.deref = .ok (.Ok (), x11))
+    (hnBytes : scope_backend.Storage.byte_arrays_len input.t.scope = .ok nBytes)
+    (hRanges : snapshot.encode.encode_loop0 ⟨0#usize, nBytes⟩ input pool4 (alloc.vec.Vec.new _) =
+      .ok (pool5, ranges))
+    (h10 : flat.writer.Writer.u32s wi si x9 flat.WORDS pool5.words.deref = .ok (.Ok (), x10))
+    (h11 : flat.writer.Writer.put wi si x10 flat.BYTES pool5.bytes.deref = .ok (.Ok (), x11))
     (hs4 : term.Terms.Insts.CoreOpsDerefDerefStorage.deref input.t = .ok s4)
     (hni : scope_backend.Storage.node_len s4 = .ok ni)
     (hndc : snapshot.encode.narrow ni = .ok ndc) (hnc : snapshot.encode.narrow tn = .ok nc)
@@ -526,13 +541,18 @@ private theorem dir_checks_of_fresh_writes
     (h17 : flat.writer.Writer.u32s wi si x16 flat.FREE_NAMES fnames.deref = .ok (.Ok (), x17))
     (h18 : flat.writer.Writer.u32s wi si x17 flat.FREE_BOUNDS fbounds.deref = .ok (.Ok (), x18))
     (h19 : flat.writer.Writer.put wi si x18 flat.BOOTSTRAP (Slice.from [] (by simp)) = .ok (.Ok (), x19))
-    (hfin : flat.writer.Writer.finish wi si x19 input.count source = .ok (.Ok w))
+    (hfin : (do
+      let tail ← snapshot.encode.encode_loop1 wi si ranges input x19
+      match tail with
+      | .inl p => let (inp, out) := p; flat.writer.Writer.finish wi si out inp.count source
+      | .inr r => .ok r) = Result.ok (.Ok w))
     (hbP : Leap.EndStatement.arenaLen input.t.scope.packed ≤ Usize.max) (hbE : Leap.EndStatement.arenaLen input.t.scope.extra ≤ U32.max)
     (hbA : Leap.EndStatement.arenaLen input.t.scope.level_args < 2 ^ 31) (hbW : Leap.EndStatement.arenaLen input.t.scope.wide_masks < 2 ^ 31)
     (hbNat : Leap.EndStatement.arenaLen input.t.scope.nats ≤ U32.max) (hbStr : Leap.EndStatement.arenaLen input.t.scope.strs ≤ U32.max)
+    (hbBytes : Leap.EndStatement.arenaLen input.t.scope.byte_arrays ≤ U32.max)
     (hbL : Leap.EndStatement.arenaLen input.t.u.levels ≤ Usize.max) (hbS : Leap.EndStatement.arenaLen input.env.names ≤ Usize.max)
     (hL0 : 0 < Leap.EndStatement.arenaLen input.t.u.levels) (hS0 : 0 < Leap.EndStatement.arenaLen input.env.names)
-    (h20' : secs.length = 20) (hbytes : (abs w).bytes = streamOf fp source c secs) :
+    (h21' : secs.length = 21) (hbytes : (abs w).bytes = streamOf fp source c secs) :
     DirChecks (streamDir c.val secs) (bytesOfL (abs w).bytes) := by
   -- the arena lengths and the narrowed counts
   unfold term.Terms.Insts.CoreOpsDerefDerefStorage.deref at hs4
@@ -579,7 +599,21 @@ private theorem dir_checks_of_fresh_writes
   obtain ⟨d16, c16, hx16, -, -, hv16⟩ := u32s_view hs hx15 h16
   obtain ⟨d17, c17, hx17, -, -, hv17⟩ := u32s_view hs hx16 h17
   obtain ⟨d18, c18, hx18, -, -, hv18⟩ := u32s_view hs hx17 h18
-  obtain ⟨dF, cF, hxF, -, -, hvF⟩ := put_view hs hx18 h19
+  obtain ⟨d19, c19, hx19, -, -, hvF⟩ := put_view hs hx18 h19
+  obtain ⟨tail, ht, hfin⟩ := bind_eq_ok hfin
+  have written := byte_section_writes hs _ _ _ _ _ hx19 ht
+  rcases tail with ⟨inp, out⟩ | r
+  case inr =>
+    cases r with
+    | Err _ => cases Result.ok_injective hfin
+    | Ok _ => exact False.elim written
+  obtain ⟨hinp, dF, cF, hxF, hvBytes, hwBytes⟩ := written
+  subst inp
+  have hlBytes := congrArg List.length hwBytes
+  rw [List.length_append, byte_range_bytes_length] at hlBytes
+  have nr := (byte_ranges_spec _ _ _ _ _ hRanges).2
+  change ranges.val.length = 0 + (nBytes.val - 0) at nr
+  rw [Nat.zero_add, Nat.sub_zero] at nr
   simp only [sec_PACKED_NODES_val, sec_EXTRA_val, sec_LEVEL_ARGS_val, sec_WIDE_MASKS_val, sec_NATS_val,
     sec_STRS_val, sec_LEVELS_val, sec_NAMES_val, sec_DECLS_val, sec_WORDS_val, sec_BYTES_val, sec_HINTS_val,
     sec_HINT_TABLE_val, sec_LEVEL_TABLE_val, sec_NAME_TABLE_val, sec_DISPLAY_TABLE_val, sec_DECL_INDEX_val,
@@ -588,7 +622,7 @@ private theorem dir_checks_of_fresh_writes
     at ho1 hl1 ho2 hl2 ho3 hl3 ho4 hl4 ho5 hl5 ho6 hl6 ho7 hl7 ho8 hl8 hv9 hv10 hv11 ho12 hl12 he12 hv13 hv14
       hv15 hv16 hv17 hv18 hvF
   -- the stream and its directory
-  obtain ⟨hw, h20, -, hm⟩ := writer_finish_ok hs hxF hfp hfin
+  obtain ⟨hw, h21, -, hm⟩ := writer_finish_ok hs hxF hfp hfin
   have hb : (abs w).bytes = streamOf fp source (u64of input.count.val) (closedSecs dF cF) := by
     rw [hw]; rfl
   have hcv : (u64of input.count.val).val = input.count.val := by
@@ -598,13 +632,13 @@ private theorem dir_checks_of_fresh_writes
   have hmax : (streamOf fp source (u64of input.count.val) (closedSecs dF cF)).length ≤ Usize.max := by
     have hiu : Isize.max.toNat ≤ Usize.max := by
       rcases System.Platform.numBits_eq with h | h <;> simp [Isize.max, Usize.max, Isize.numBits, Usize.numBits, h]
-    rw [streamOf_length _ _ _ _ h20]; exact hm.trans hiu
+    rw [streamOf_length _ _ _ _ h21]; exact hm.trans hiu
   have hdir : streamDir c.val secs = streamDir input.count.val (closedSecs dF cF) := by
-    rw [streamDir_of_stream h20 h20' hmax (hbytes.symm.trans hb), hcv]
+    rw [streamDir_of_stream h21 h21' hmax (hbytes.symm.trans hb), hcv]
   rw [hdir, hb]
-  have hsec : ∀ j, j < 20 → (closedSecs dF cF).getD j List.nil = secView dF cF j :=
+  have hsec : ∀ j, j < 21 → (closedSecs dF cF).getD j List.nil = secView dF cF j :=
     fun j hj => closedSecs_getD hxF.le hj
-  have hcnt : ∀ id, 1 ≤ id → id ≤ 20 → (streamDir input.count.val (closedSecs dF cF)).countOf id =
+  have hcnt : ∀ id, 1 ≤ id → id ≤ 21 → (streamDir input.count.val (closedSecs dF cF)).countOf id =
       (secView dF cF (id - 1)).length / widths.getD (id - 1) 0 := by
     intro id h1 h2
     rw [streamDir_count _ _ _ h1 h2, hsec _ (by omega)]
@@ -628,11 +662,13 @@ private theorem dir_checks_of_fresh_writes
     scope_backend.Storage.wide_masks_len, scope_backend.Storage.nats_len, scope_backend.Storage.strs_len]
     at hnN hnE hnA hnW hnNat hnStr hni
   have hnNv := Leap.Refinement.Terms.arena_len_of_bounded hbP hnN
-  have hnEv := Leap.Refinement.Terms.arena_len_of_bounded (by omega) hnE
+  have hnEv := Leap.Refinement.Terms.arena_len_of_bounded (hbE.trans hu32) hnE
   have hnAv := Leap.Refinement.Terms.arena_len_of_bounded (by omega) hnA
   have hnWv := Leap.Refinement.Terms.arena_len_of_bounded (by omega) hnW
-  have hnNatv := Leap.Refinement.Terms.arena_len_of_bounded (by omega) hnNat
-  have hnStrv := Leap.Refinement.Terms.arena_len_of_bounded (by omega) hnStr
+  have hnNatv := Leap.Refinement.Terms.arena_len_of_bounded (hbNat.trans hu32) hnNat
+  have hnStrv := Leap.Refinement.Terms.arena_len_of_bounded (hbStr.trans hu32) hnStr
+  unfold scope_backend.Storage.byte_arrays_len at hnBytes
+  have hnBytesv := Leap.Refinement.Terms.arena_len_of_bounded (hbBytes.trans hu32) hnBytes
   have hnLv := Leap.Refinement.Terms.arena_len_of_bounded hbL hnL
   rw [hnN] at hni
   have eni := Result.ok_injective hni
@@ -649,14 +685,20 @@ private theorem dir_checks_of_fresh_writes
   have afterPools (j : Nat) (hj : j ≤ 8) : secView d12 c12 j = secView d9 c9 j := by
     rw [ho12 j (by omega) (by omega), hv11, ite_eq_right (show j ≠ 10 by omega),
       hv10, ite_eq_right (show j ≠ 9 by omega)]
-  have afterHints (j : Nat) (hj : j ≤ 12) : secView dF cF j = secView d12 c12 j := by
-    rw [hvF, ite_eq_right (show j ≠ 19 by omega), hv18, ite_eq_right (show j ≠ 18 by omega),
-      hv17, ite_eq_right (show j ≠ 17 by omega), hv16, ite_eq_right (show j ≠ 16 by omega),
-      hv15, ite_eq_right (show j ≠ 15 by omega), hv14, ite_eq_right (show j ≠ 14 by omega),
-      hv13, ite_eq_right (show j ≠ 13 by omega)]
   have beforeTables (j : Nat) (hj : 11 ≤ j) : secView d11 c11 j = [] := by
     rw [hv11, ite_eq_right (show j ≠ 10 by omega), hv10, ite_eq_right (show j ≠ 9 by omega),
       hv9, ite_eq_right (show j ≠ 8 by omega), beforeDecls j (by omega)]
+  have emptyTables (j : Nat) (hj : 13 ≤ j) : secView d12 c12 j = List.nil := by
+    rw [ho12 j (by omega) (by omega), beforeTables j (by omega)]
+  have readSuffix (j : Nat) (hj : j < 21) :
+      (streamDir input.count.val (closedSecs dF cF)).countOf (j + 1) =
+        (secView dF cF j).length / widths.getD j 0 := by
+    rw [hcnt (j + 1) (Nat.succ_pos _) hj, Nat.add_sub_cancel]
+  rw [nr] at hlBytes
+  obtain ⟨afterHints, cBytes, cLT, cNT, cDT, cDI, cFB⟩ :=
+    dir_suffix_counts readSuffix emptyTables hv13 hv14 hv15 hv16 hv17 hv18 hvF hvBytes hlBytes
+      (by simpa only [alloc.vec.Vec.deref, Slice.from_val] using hfb)
+  simp only [alloc.vec.Vec.deref, Slice.from_val, hidxlen] at cLT cNT cDT cDI
   have readPrefix (j : Nat) (hj : j < 8) :
       (streamDir input.count.val (closedSecs dF cF)).countOf (j + 1) =
         (secView d8 c8 j).length / widths.getD j 0 := by
@@ -675,16 +717,6 @@ private theorem dir_checks_of_fresh_writes
   have cHT : (streamDir input.count.val (closedSecs dF cF)).countOf 13 = ws.length + 1 := by
     rw [streamDir_count _ _ _ (by decide) (by decide), hHT]
     simp [leBytes32_length, widths]
-  have emptyTables (j : Nat) (hj : 13 ≤ j) : secView d12 c12 j = List.nil := by
-    rw [ho12 j (by omega) (by omega), beforeTables j (by omega)]
-  have readSuffix (j : Nat) (hj : j < 20) :
-      (streamDir input.count.val (closedSecs dF cF)).countOf (j + 1) =
-        (secView dF cF j).length / widths.getD j 0 := by
-    rw [hcnt (j + 1) (by omega) (by omega), Nat.add_sub_cancel]
-  obtain ⟨cLT, cNT, cDT, cDI, cFB⟩ :=
-    dir_suffix_counts readSuffix emptyTables hv13 hv14 hv15 hv16 hv17 hv18 hvF
-      (by simpa only [alloc.vec.Vec.deref, Slice.from_val] using hfb)
-  simp only [alloc.vec.Vec.deref, Slice.from_val, hidxlen] at cLT cNT cDT cDI
   have cDecls : (streamDir input.count.val (closedSecs dF cF)).countOf 9 = recs.length := by
     rw [cD, hflen, ← Nat.mul_assoc]
     exact Nat.mul_div_cancel_left _ (by decide)
@@ -694,21 +726,21 @@ private theorem dir_checks_of_fresh_writes
   have hkeys : ws.length = hintKeys nN.val tn.val := by
     rw [hws, htkv, hi1v, hndcv, hncv]
     rfl
-  refine ⟨countsOK_of nN.val nE.val nA.val nW.val nNat.val nStr.val fb tn.val recs.length nL.val
+  refine ⟨countsOK_of nN.val nE.val nA.val nW.val nNat.val nStr.val nBytes.val fb tn.val recs.length nL.val
     cP cE (hnEv.symm ▸ (hu32v ▸ hbE)) cA (hnAv.symm ▸ hbA) cW (hnWv.symm ▸ hbW)
     cNat (hnNatv.symm ▸ (hu32v ▸ hbNat)) cStr (hnStrv.symm ▸ (hu32v ▸ hbStr))
-    cFB hfbN cDI cS cL (hnLv.symm ▸ hL0) (hv5l ▸ hbndL)
+    cBytes (hnBytesv.symm ▸ (hu32v ▸ hbBytes)) cFB hfbN cDI cS cL (hnLv.symm ▸ hL0) (hv5l ▸ hbndL)
     (htnv.symm ▸ hS0) cDecls (hrl.symm ▸ hesl.symm ▸ hvlen) htotal, ?_, ?_, ?_, ?_, ?_⟩
   · rw [show HINT_TABLE = 13 from rfl, show PACKED_NODES = 1 from rfl, show NAMES = 8 from rfl, cHT, cP, cS, hkeys]
-  · exact dir_hint_last h20 hmax hcv hHT cH
+  · exact dir_hint_last h21 hmax hcv hHT cH
   · rw [show LEVEL_TABLE = 14 from rfl, show LEVELS = 7 from rfl, cLT, cL, ← hv5l]; exact hcapL
   · rw [show NAME_TABLE = 15 from rfl, show NAMES = 8 from rfl, cNT, cS, ← hnh]; exact hcapN
   · rw [show DISPLAY_TABLE = 16 from rfl, show NAMES = 8 from rfl, cDT, cS, ← hdh]; exact hcapD
 
 
 theorem encode_dir_checks : EncodeDirChecks := by
-  intro W wi si abs input source w0 w fp hs hfp hok hbase h hbP hbE hbA hbW hbNat hbStr hbL hbS hL0 hS0 c secs
-    h20' hbytes
+  intro W wi si abs input source w0 w fp hs hfp hok hbase h hbP hbE hbA hbW hbNat hbStr hbBytes hbL hbS hL0 hS0 c secs
+    h21' hbytes
   unfold snapshot.encode.encode' at h
   replace h := bind_eq_ok h
   obtain ⟨r0, hr0, h⟩ := h
@@ -773,6 +805,11 @@ theorem encode_dir_checks : EncodeDirChecks := by
   cases r9 with
   | Err e => exact absurd (Result.ok_injective h) (by simp)
   | Ok idx =>
+  obtain ⟨first, hfirst, h⟩ := bind_eq_ok h
+  simp only [core.option.Option.map_or] at hfirst
+  cases Result.ok_injective hfirst
+  obtain ⟨nBytes, hnBytes, h⟩ := bind_eq_ok h
+  obtain ⟨⟨pool5, ranges⟩, hRanges, h⟩ := bind_eq_ok h
   simp only [Std.bind_ok] at h
   replace h := bind_eq_ok h
   obtain ⟨⟨r10, x10⟩, h10, h⟩ := h
@@ -868,13 +905,31 @@ theorem encode_dir_checks : EncodeDirChecks := by
   cases r19 with
   | Err e => exact absurd (Result.ok_injective h) (by simp)
   | Ok u19 =>
-  have hfin := h
+  replace h := bind_eq_ok h
+  obtain ⟨⟨r20, x20⟩, h20, h⟩ := h
+  have hx20 : r20 = .Ok () ∧ x20 = x19 := by
+    unfold parse.artifact.io.bootstrap.stream_bootstrap_modules at h20
+    unfold SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter at h20
+    simp only [Std.bind_ok] at h20
+    rw [parse.artifact.io.bootstrap.stream_bootstrap_modules_loop0.eq_def] at h20
+    have hnext : core.slice.iter.IteratorSliceIter.next
+        { slice := Slice.from ([] : List (U32 × Array U8 32#usize)) (Nat.zero_le _), i := 0 } =
+        Result.ok (none, { slice := Slice.from [] (Nat.zero_le _), i := 0 }) := by
+      unfold core.slice.iter.IteratorSliceIter.next; simp
+    rw [hnext, Std.bind_ok] at h20
+    exact Prod.mk.inj (Result.ok_injective h20).symm
+  rcases hx20 with ⟨rfl, rfl⟩
+  clear h20
+  obtain ⟨s15, hs15, h⟩ := bind_eq_ok h
+  cases Result.ok_injective hs15
+  obtain ⟨it, hit, hfin⟩ := bind_eq_ok h
+  simp only [alloc.vec.IntoIteratorVec.into_iter] at hit
+  cases Result.ok_injective hit
 
-  clear h
   simp only [env.Environment.impl.names] at ha
   cases Result.ok_injective ha
-  exact dir_checks_of_fresh_writes hs hfp hok hx0 h1 h2 h3 h4 h5 h6 h7 htn h8 h9 h10 h11
+  exact dir_checks_of_fresh_writes (source := source) hs hfp hok hx0 h1 h2 h3 h4 h5 h6 h7 htn h8 h9 hnBytes hRanges h10 h11
     hs4 hni hndc hnc ho hi1 ho1 htk h12 hlt h13 hnt h14 hdt h15 h16 h17 h18 h19 hfin
-    hbP hbE hbA hbW hbNat hbStr hbL hbS hL0 hS0 h20' hbytes
+    hbP hbE hbA hbW hbNat hbStr hbBytes hbL hbS hL0 hS0 h21' hbytes
 
 end Layered.Check

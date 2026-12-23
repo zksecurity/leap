@@ -68,7 +68,7 @@ theorem outside_of_ne {m : Option SessionHead} {hd : SessionHead} (hne : m ≠ s
       Model.DExpr.MentionsOutsidePeeledHead m hd e
   | .pi d b, h => h.elim Or.inl (fun hb => Or.inr (outside_of_ne hne b hb))
   | .app _ _, h | .bound _, h | .sort _, h | .const _ _, h | .lam _ _, h | .letE _ _ _, h
-  | .proj _ _ _, h | .natLit _, h | .strLit _, h => by
+  | .proj _ _ _, h | .natLit _, h | .strLit _, h | .byteArrayLit _, h => by
     unfold Model.DExpr.MentionsOutsidePeeledHead
     have hs := Model.DExpr.mentions_spine _ h
     generalize DExpr.spine _ = sp at hs ⊢

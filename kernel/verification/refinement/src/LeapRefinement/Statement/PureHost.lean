@@ -35,7 +35,7 @@ open Leap.Host.Generated (PageRecordKind)
 
 /-- Arena vectors whose allocated capacity a pure body reads. -/
 inductive PureVecKind where
-  | level | name | nameKey | packed | pair | levelArgs | wideMasks | nats | strs
+  | level | name | nameKey | packed | pair | levelArgs | wideMasks | nats | strs | byteArrays
 
 abbrev PureVecKind.Elem : PureVecKind → Type
   | .level => level_ast.Univ
@@ -47,6 +47,7 @@ abbrev PureVecKind.Elem : PureVecKind → Type
   | .wideMasks => U64
   | .nats => alloc.sync.Arc num_bigint.biguint.BigUint
   | .strs => alloc.sync.Arc String
+  | .byteArrays => alloc.sync.Arc (alloc.vec.Vec U8)
 
 /-- Hash maps whose allocated capacity a pure body reads. -/
 inductive PureMapKind where
@@ -64,7 +65,7 @@ abbrev PureMapKind.Val : PureMapKind → Type
 `page_cache::Cache` is omitted because the page cache is cut at `Pages::*`. -/
 inductive PureArcKind where
   | levelInterner | levelBase | nameBase | nameKeyBase | declMap | nameMap
-  | packedBase | pairBase | levelArgsBase | wideMasksBase | natsBase | strsBase | hintMap
+  | packedBase | pairBase | levelArgsBase | wideMasksBase | natsBase | strsBase | byteArraysBase | hintMap
   | flatLevel | flatDecl | flatName | flatU32 | flatNameKey | flatNativeModule | flatArtifact | flatCopies
 
 abbrev PureArcKind.Val : PureArcKind → Type
@@ -80,6 +81,7 @@ abbrev PureArcKind.Val : PureArcKind → Type
   | .wideMasksBase => storage.Base U64
   | .natsBase => storage.Base (alloc.sync.Arc num_bigint.biguint.BigUint)
   | .strsBase => storage.Base (alloc.sync.Arc String)
+  | .byteArraysBase => storage.Base (alloc.sync.Arc (alloc.vec.Vec U8))
   | .hintMap => storage.Map U32 U32
   | .flatLevel => storage.FlatMap level_ast.Univ U32
   | .flatDecl => storage.FlatMap U32 (alloc.sync.Arc env.Decl)
@@ -356,7 +358,7 @@ def FileStep (σ σ' : ReplyState) (ok : Bool) (step : Sink → Option Sink) : P
 first is. -/
 def SamePages {T : Type} (p p' : storage.page_cache.Pages T) : Prop :=
   p'.cache.image = p.cache.image ∧ p'.cache.len = p.cache.len ∧
-    (Leap.Host.CacheLayoutOK p.cache → Leap.Host.CacheLayoutOK p'.cache)
+    (∀ L, Leap.Host.CacheLayoutOK L p.cache → Leap.Host.CacheLayoutOK L p'.cache)
 
 /-- The pure cores that `ReplyOK` runs recursively: `Work.run`, the three `catch_worker` closures, and
 `Pages::decode_uncached`. A pure core is an extracted body with each call at a `PureSite` replaced by a read of its
@@ -482,7 +484,7 @@ inductive ReplyOK (closures : PureClosures)
   | idleMutexNew {σ a r t} :
       ReplyOK closures owner σ ⟨.idleMutexNew, a, r, t⟩ σ
   -- 8. Page cache
-  | pagesNew {σ k a r t} : r.cache.image = a.1 ∧ r.cache.len = a.2 ∧ Leap.Host.CacheLayoutOK r.cache →
+  | pagesNew {σ k a r t} : r.cache.image = a.1 ∧ r.cache.len = a.2 ∧ Leap.Host.CacheLayoutOK k.pageLen r.cache →
       ReplyOK closures owner σ ⟨.pagesNew k, a, r, t⟩ σ
   | pagesGet {σ k a r q σ' t} :
       SimpleReplies closures owner ⟨σ.draws, [], none, none⟩ q σ' →

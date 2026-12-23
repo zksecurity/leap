@@ -31,7 +31,7 @@ def Occurs (p : Hd → Prop) : Tree Hd → Prop
   | _ => False
 
 theorem Occurs.mentions {p : Hd → Prop} {e : Tree Hd} (h : e.Occurs p)
-    (lit : Bool → Hd → Prop) : e.erase.Mentions p lit := by
+    (lit : LiteralKind → Hd → Prop) : e.erase.Mentions p lit := by
   induction e <;> simp only [Occurs, erase, DExpr.Mentions] at * <;> tauto
 
 theorem spine_const {e : Tree Hd} {hd : Hd} {ls : List RawUniv} {args : List (Tree Hd)}
@@ -96,7 +96,7 @@ inductive Body : Nat → Tree Hd → State Hd Pl → Tree Hd → State Hd Pl →
   | mdata {cb md x x' σ τ} : Body cb x σ x' τ → Body cb (.mdata md x) σ (.mdata md x') τ
   | leaf {cb e σ} :
       (match e with
-       | .bound _ | .sort _ | .natLit _ | .strLit _ | .const _ _ => True
+       | .bound _ | .sort _ | .natLit _ | .strLit _ | .byteArrayLit _ | .const _ _ => True
        | _ => False) →
       Body cb e σ e σ
 

@@ -15,7 +15,7 @@ theorem known_spelling {text : Str} (member : text ∈ knownTexts.map toStr) :
     simp only [knownTexts, List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at member
     rw [synthetic.SPELLINGS, Array.make_val]
     simp only [List.mem_cons, List.not_mem_nil, or_false]
-    rcases member with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    rcases member with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
     all_goals repeat' first | exact Or.inl rfl | apply Or.inr
   obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem inside
   exact ⟨i, List.getElem?_eq_getElem hi⟩
@@ -32,7 +32,12 @@ theorem exists_headsAt (ev : env.Environment) (key : nbe.Known) :
   obtain ⟨p, pos, spelling⟩ := spelling_position (known_spelling (List.mem_of_getElem? atText))
   obtain ⟨bound, eq⟩ := List.getElem?_eq_some_iff.mp atText
   have unique : (knownTexts.map toStr).Nodup := by
-    simp (disch := (rw [U32.max_eq]; decide)) [knownTexts, toStr_eq_iff]
+    have fits : ∀ s ∈ knownTexts, s.toByteArray.size ≤ U32.max := by
+      rw [U32.max_eq]
+      decide
+    rw [List.nodup_iff_pairwise_ne, List.pairwise_map]
+    have h : knownTexts.Nodup := by decide
+    exact List.Pairwise.imp_of_mem (R := (· ≠ ·)) (fun {a b} ha hb hne he => hne ((toStr_eq_iff (fits a ha) (fits b hb)).mp he)) h
   have index : (knownTexts.map toStr).idxOf text = i := eq ▸ unique.idxOf_getElem i bound
   have read : ctx.names.val[p.val]? = some (some m) := by
     simp [ctx, names, Array.make_val, List.getElem?_map, spelling, slot, index, atKey]

@@ -78,40 +78,46 @@ theorem undo_mark_tail {α : Type} {deps after : node_memo.NodeMemo Bool} {c : U
       obtain ⟨todo4, -, h⟩ := bind_eq_ok h
       exact ⟨undo, todo4, fun hf => absurd hf Bool.false_ne_true, h⟩
 
-/-- `b` writes only `a`'s dependency marks, undo log, worklist and string-package flag, and in a transaction every saved
-frame's undo invariant at `a` holds at `b`. -/
+/-- Only dependency marks, the undo log, the worklist and the two literal package flags may change. -/
 def DepOnly (b a : parse.Input) : Prop :=
-  ∃ (m : node_memo.NodeMemo Bool) (u : alloc.vec.Vec Usize) (todo : alloc.vec.Vec U32) (sp : Bool),
-    b = { a with dependencies := m, dependency_undo := u, dep_todo := todo, string_package := sp }
+  ∃ (m : node_memo.NodeMemo Bool) (u : alloc.vec.Vec Usize) (todo : alloc.vec.Vec U32) (bp sp : Bool),
+    b = { a with
+      dependencies := m, dependency_undo := u, dep_todo := todo,
+      byte_array_package := bp, string_package := sp }
 
 structure UndoStep (b a : parse.Input) : Prop where
   shape : DepOnly b a
   undo : core.option.Option.is_some a.transaction = true → ∀ s, DepUndoOK a s → DepUndoOK b s
 
 theorem UndoStep.transaction {a b : parse.Input} (h : UndoStep b a) : b.transaction = a.transaction := by
-  obtain ⟨_, _, _, _, e⟩ := h.shape; rw [e]
+  obtain ⟨_, _, _, _, _, e⟩ := h.shape; rw [e]
 
-theorem UndoStep.refl (a : parse.Input) : UndoStep a a := ⟨⟨_, _, _, _, rfl⟩, fun _ _ h => h⟩
+theorem UndoStep.refl (a : parse.Input) : UndoStep a a := ⟨⟨_, _, _, _, _, rfl⟩, fun _ _ h => h⟩
 
 theorem UndoStep.trans {a b c : parse.Input} (h₁ : UndoStep b a) (h₂ : UndoStep c b) : UndoStep c a :=
-  ⟨by obtain ⟨m, u, t, sp, e₂⟩ := h₂.shape; obtain ⟨m1, u1, t1, sp1, e₁⟩ := h₁.shape; exact ⟨m, u, t, sp, by rw [e₂, e₁]⟩,
+  ⟨by obtain ⟨m, u, t, bp, sp, e₂⟩ := h₂.shape; obtain ⟨m1, u1, t1, bp1, sp1, e₁⟩ := h₁.shape; exact ⟨m, u, t, bp, sp, by rw [e₂, e₁]⟩,
     fun ht s h => h₂.undo (by rw [h₁.transaction]; exact ht) s (h₁.undo ht s h)⟩
 
 theorem UndoStep.marks {self : parse.Input} {m : node_memo.NodeMemo Bool} {u : alloc.vec.Vec Usize}
     (h : core.option.Option.is_some self.transaction = true →
       ∀ s, UndoAgainst s self.dependencies self.dependency_undo → UndoAgainst s m u) :
     UndoStep { self with dependencies := m, dependency_undo := u } self :=
-  ⟨⟨_, _, _, _, rfl⟩, fun ht s hs => h ht s hs⟩
+  ⟨⟨_, _, _, _, _, rfl⟩, fun ht s hs => h ht s hs⟩
 
 theorem UndoStep.todo (self : parse.Input) (v : alloc.vec.Vec U32) : UndoStep { self with dep_todo := v } self :=
-  ⟨⟨_, _, _, _, rfl⟩, fun _ _ hs => hs⟩
+  ⟨⟨_, _, _, _, _, rfl⟩, fun _ _ hs => hs⟩
 
 theorem string_literal_support_undo {self self' : parse.Input}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     (h : parse.Input.string_literal_support self = Result.ok (r, self')) : UndoStep self' self := by
-  unfold parse.Input.string_literal_support at h
-  unwind h
-  all_goals (obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective h); exact ⟨⟨_, _, _, _, rfl⟩, fun _ _ hs => hs⟩)
+  obtain ⟨_, _, rfl⟩ := string_literal_support_package h
+  exact ⟨⟨_, _, _, _, _, rfl⟩, fun _ _ hs => hs⟩
+
+theorem byte_array_literal_support_undo {self self' : parse.Input}
+    {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    (h : parse.Input.byte_array_literal_support self = Result.ok (r, self')) : UndoStep self' self := by
+  obtain ⟨_, rfl⟩ := byte_array_literal_support_package h
+  exact ⟨⟨_, _, _, _, _, rfl⟩, fun _ _ hs => hs⟩
 
 /-- The plain dependency walk's worklist loop (`parse.rs:1677-1721`) writes only the dependency fields, and in a
 transaction keeps every saved frame's undo invariant, on every outcome. -/
@@ -182,6 +188,12 @@ theorem dep_loop_undo :
       | Str =>
         obtain ⟨⟨r, self1⟩, hsl, hs1⟩ := bind_eq_ok hs1
         have st := string_literal_support_undo hsl
+        cases r with
+        | Ok _ => exact .inr ⟨_, (Result.ok_injective hs1).symm, st⟩
+        | Err _ => exact .inr ⟨_, (Result.ok_injective hs1).symm, st⟩
+      | ByteArray =>
+        obtain ⟨⟨r, self1⟩, hsl, hs1⟩ := bind_eq_ok hs1
+        have st := byte_array_literal_support_undo hsl
         cases r with
         | Ok _ => exact .inr ⟨_, (Result.ok_injective hs1).symm, st⟩
         | Err _ => exact .inr ⟨_, (Result.ok_injective hs1).symm, st⟩

@@ -3,17 +3,18 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L023_2
 public import LeapRefinement.Host.ReadsWithin
-public import LeapRefinement.Host.Twin.Reads.L004_8
-public import LeapRefinement.Host.Twin.Reads.L011_0
-public import LeapRefinement.Host.Twin.Reads.L012_0
-public import LeapRefinement.Host.Twin.Reads.L012_1
-public import LeapRefinement.Host.Twin.Reads.L014_1
-public import LeapRefinement.Host.Twin.Reads.L016_0
+public import LeapRefinement.Host.Twin.Reads.L016_1
+public import LeapRefinement.Host.Twin.Reads.L017_1
+public import LeapRefinement.Host.Twin.Reads.L018_2
+public import LeapRefinement.Host.Twin.Reads.L020_0
 public import LeapRefinement.Host.Twin.Reads.L022_0
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_2 Kernel.quotient.check_quotient_type
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_2 Kernel.nbe.Engine.level_of_sort
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_2 Kernel.nbe.Engine.read_back
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_2 Kernel.nbe.Engine.types_agree
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_2 Kernel.nbe.Engine.weak_head
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L023_2

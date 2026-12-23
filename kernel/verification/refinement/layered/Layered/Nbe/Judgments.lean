@@ -50,8 +50,14 @@ def classOf : Option DeclInfo → nbe.Class
     | _ => .Opaque
   | none => .Opaque
 
+/-- Native `ByteArray` operations handled in `native_arithmetic`. -/
+inductive ByteOp where
+  | size
+  | getAsNat
+  deriving DecidableEq
+
 /-- Physical declaration world: frozen term/level tables, physical
-row lookup `decl`, generation's `known` builtins, `natOp`, and native authorization gate. -/
+row lookup `decl`, generation's `known` builtins, `natOp`, `byteOp`, and native authorization gate. -/
 structure World where
   node : Std.U32 → Option expr_ast.Node
   srcLevel : Std.U32 → Option level_ast.Univ
@@ -59,6 +65,7 @@ structure World where
   decl : Std.U32 → Option DeclInfo
   known : nbe.Known
   natOp : Std.U32 → Option native.Op
+  byteOp : Std.U32 → Option ByteOp
   authorized : Std.U32 → Prop
 
 namespace World
@@ -99,65 +106,90 @@ def ReservedSafe (W : World) (k : Option Std.U32) (n : Std.U32) : Prop :=
 def Named (W : World) (n : Std.U32) (us : List Lvl) (v : CVal) : Prop :=
   ∃ c, W.ClassFits n c ∧ v = .neutral (.const n us c) []
 
-/-- The ten reserved-name slots read by `nbe/string_schema.rs:141-146`. -/
-def stringSchemaNames (known : nbe.Known) : List (Option Std.U32) :=
-  [known.string, known.string_of_list, known.char_, known.char_of_nat, known.list,
-   known.list_nil, known.list_cons, known.nat, known.nat_zero, known.nat_succ]
+/-- The twelve reserved-name slots read by `nbe/string_schema.rs` (`byte_shape`). -/
+def byteArraySchemaNames (known : nbe.Known) : List (Option Std.U32) :=
+  [known.byte_array, known.byte_array_mk, known.array, known.array_mk, known.uint8, known.uint8_of_nat,
+   known.list, known.list_nil, known.list_cons, known.nat, known.nat_zero, known.nat_succ]
 
-/-- Helper predicates matching `nbe/string_schema.rs:149-208` for `World.StringTypeSchema`. -/
+/-- The sixteen reserved-name slots read by `nbe/string_schema.rs` (`supported`). -/
+def stringSchemaNames (known : nbe.Known) : List (Option Std.U32) :=
+  [known.string, known.string_of_list, known.char_, known.char_of_nat] ++ byteArraySchemaNames known
+
+/-- Helper predicates matching `nbe/string_schema.rs` for `ByteArrayTypeSchema` and `StringTypeSchema`. -/
 def SchemaTypeOne (W : World) (d : DeclInfo) : Prop :=
   d.params = [] ∧ ∃ l, W.node d.ty = some (.«Sort» l) ∧ W.level l = some Lvl.zero.succ
+
+def SchemaHead (W : World) (e n : Std.U32) : Prop :=
+  ∃ us, W.node e = some (.Const n us) ∧ W.args us = some []
+
+def SchemaApplied (W : World) (e n arg : Std.U32) : Prop :=
+  ∃ f a us, W.node e = some (.App f a) ∧
+    W.node f = some (.Const n us) ∧ W.args us = some [Lvl.zero] ∧ W.SchemaHead a arg
 
 def SchemaDomain (W : World) (e : Std.U32) (u : Std.U32) : Prop :=
   ∃ l, W.node e = some (.«Sort» l) ∧ W.level l = some (Lvl.param u).succ
 
-def SchemaListType (W : World) (listName : Std.U32) (e : Std.U32) (u : Std.U32) (idx : Nat) : Prop :=
+def SchemaListType (W : World) (headName : Std.U32) (e : Std.U32) (u : Std.U32) (idx : Nat) : Prop :=
   ∃ f a us l bi, W.node e = some (.App f a) ∧
-    W.node f = some (.Const listName us) ∧ W.args us = some [l] ∧ l = Lvl.param u ∧
+    W.node f = some (.Const headName us) ∧ W.args us = some [l] ∧ l = Lvl.param u ∧
     W.node a = some (.Bound bi) ∧ bi.val = idx
 
-/-- Physical string-expansion schema check (`nbe/string_schema.rs:13-36,108-208`), combining
-safety (`d.Safe`) on all ten bindings with the exact seven syntactic type/shape checks of
-`matches_schema`. -/
-def StringTypeSchema (W : World) (e : Std.U32) : Prop :=
-  (∃ s, W.node e = some (.Str s)) ∧
-  ∃ nStr nOfList nChar nOfNat nList nNil nCons nNat nZero nSucc
-    dStr dOfList dChar dOfNat dList dNil dCons dNat dZero dSucc,
-    W.known.string = some nStr ∧ W.decl nStr = some dStr ∧ dStr.Safe ∧
-    W.known.string_of_list = some nOfList ∧ W.decl nOfList = some dOfList ∧ dOfList.Safe ∧
-    W.known.char_ = some nChar ∧ W.decl nChar = some dChar ∧ dChar.Safe ∧
-    W.known.char_of_nat = some nOfNat ∧ W.decl nOfNat = some dOfNat ∧ dOfNat.Safe ∧
-    W.known.list = some nList ∧ W.decl nList = some dList ∧ dList.Safe ∧
-    W.known.list_nil = some nNil ∧ W.decl nNil = some dNil ∧ dNil.Safe ∧
-    W.known.list_cons = some nCons ∧ W.decl nCons = some dCons ∧ dCons.Safe ∧
+/-- Non-recursive 0-parameter 0-index 1-constructor η-structure with `fields` fields
+(`nbe/string_schema.rs:structure`). -/
+def SchemaStructure (W : World) (indName : Std.U32) (d : DeclInfo) (fields : Nat)
+    (ctorName : Std.U32) (dCtor : DeclInfo) : Prop :=
+  (∃ ctors all res idx isImp isK hasLarge,
+    d.kind = .Inductive 0#usize 0#usize ctors false 0#usize all res idx isImp isK true true hasLarge ∧
+    ctors.val = [ctorName]) ∧
+  W.decl ctorName = some dCtor ∧ dCtor.Safe ∧ dCtor.params = [] ∧
+  ∃ nf, dCtor.kind = .Constructor indName 0#usize nf ∧ nf.val = fields
+
+/-- Canonical `ByteArray` package check (`nbe/string_schema.rs:byte_shape`). -/
+def ByteArrayTypeSchema (W : World) : Prop :=
+  ∃ nNat nZero nSucc nList nNil nCons nByte nU8OfNat nArray nArrayMk nBytes nBaMk
+    dNat dZero dSucc dList dNil dCons dByte dU8OfNat dArray dArrayMk dBytes dBaMk,
     W.known.nat = some nNat ∧ W.decl nNat = some dNat ∧ dNat.Safe ∧
     W.known.nat_zero = some nZero ∧ W.decl nZero = some dZero ∧ dZero.Safe ∧
     W.known.nat_succ = some nSucc ∧ W.decl nSucc = some dSucc ∧ dSucc.Safe ∧
-    -- 1. `String : Type 0`
-    W.SchemaTypeOne dStr ∧
-    -- 2. `String.ofList : List.{0} Char → String`
-    (dOfList.params = [] ∧
-      ∃ a b f ch usList usCh usStr,
-        W.node dOfList.ty = some (.Pi a b) ∧
-        W.node a = some (.App f ch) ∧
-        W.node f = some (.Const nList usList) ∧ W.args usList = some [Lvl.zero] ∧
-        W.node ch = some (.Const nChar usCh) ∧ W.args usCh = some [] ∧
-        W.node b = some (.Const nStr usStr) ∧ W.args usStr = some []) ∧
-    -- 3. `Char : Type 0`
-    W.SchemaTypeOne dChar ∧
-    -- 4. `Char.ofNat : Nat → Char`
-    (dOfNat.params = [] ∧
-      ∃ a b usNat usCh,
-        W.node dOfNat.ty = some (.Pi a b) ∧
-        W.node a = some (.Const nNat usNat) ∧ W.args usNat = some [] ∧
-        W.node b = some (.Const nChar usCh) ∧ W.args usCh = some []) ∧
-    -- 5. `List.{u} : Type u → Type u`
+    W.known.list = some nList ∧ W.decl nList = some dList ∧ dList.Safe ∧
+    W.known.list_nil = some nNil ∧ W.decl nNil = some dNil ∧ dNil.Safe ∧
+    W.known.list_cons = some nCons ∧ W.decl nCons = some dCons ∧ dCons.Safe ∧
+    W.known.uint8 = some nByte ∧ W.decl nByte = some dByte ∧ dByte.Safe ∧
+    W.known.uint8_of_nat = some nU8OfNat ∧ W.decl nU8OfNat = some dU8OfNat ∧ dU8OfNat.Safe ∧
+    W.known.array = some nArray ∧ W.decl nArray = some dArray ∧ dArray.Safe ∧
+    W.known.array_mk = some nArrayMk ∧ W.decl nArrayMk = some dArrayMk ∧ dArrayMk.Safe ∧
+    W.known.byte_array = some nBytes ∧ W.decl nBytes = some dBytes ∧ dBytes.Safe ∧
+    W.known.byte_array_mk = some nBaMk ∧ W.SchemaStructure nBytes dBytes 1 nBaMk dBaMk ∧
+    -- 1. `Nat : Type 0`
+    W.SchemaTypeOne dNat ∧
+    -- 2. `Nat.zero : Nat`
+    (dZero.params = [] ∧ W.SchemaHead dZero.ty nNat) ∧
+    -- 3. `Nat.succ : Nat → Nat`
+    (dSucc.params = [] ∧ ∃ a b, W.node dSucc.ty = some (.Pi a b) ∧ W.SchemaHead a nNat ∧ W.SchemaHead b nNat) ∧
+    -- 4. `UInt8 : Type 0`
+    W.SchemaTypeOne dByte ∧
+    -- 5. `UInt8.ofNat : Nat → UInt8`
+    (dU8OfNat.params = [] ∧ ∃ a b, W.node dU8OfNat.ty = some (.Pi a b) ∧ W.SchemaHead a nNat ∧ W.SchemaHead b nByte) ∧
+    -- 6. `ByteArray : Type 0`
+    W.SchemaTypeOne dBytes ∧
+    -- 7. `ByteArray.mk : Array.{0} UInt8 → ByteArray`
+    (∃ a b, W.node dBaMk.ty = some (.Pi a b) ∧ W.SchemaApplied a nArray nByte ∧ W.SchemaHead b nBytes) ∧
+    -- 8. `Array.{u} : Type u → Type u`
+    (∃ u, dArray.params = [u] ∧
+      ∃ a b, W.node dArray.ty = some (.Pi a b) ∧ W.SchemaDomain a u ∧ W.SchemaDomain b u) ∧
+    -- 9. `Array.mk.{u} : (α : Type u) → List.{u} α → Array.{u} α`
+    (∃ u, dArrayMk.params = [u] ∧
+      ∃ a1 b1 a2 b2,
+        W.node dArrayMk.ty = some (.Pi a1 b1) ∧ W.SchemaDomain a1 u ∧
+        W.node b1 = some (.Pi a2 b2) ∧ W.SchemaListType nList a2 u 0 ∧
+        W.SchemaListType nArray b2 u 1) ∧
+    -- 10. `List.{u} : Type u → Type u`
     (∃ u, dList.params = [u] ∧
       ∃ a b, W.node dList.ty = some (.Pi a b) ∧ W.SchemaDomain a u ∧ W.SchemaDomain b u) ∧
-    -- 6. `List.nil.{u} : (α : Type u) → List.{u} α`
+    -- 11. `List.nil.{u} : (α : Type u) → List.{u} α`
     (∃ u, dNil.params = [u] ∧
       ∃ a b, W.node dNil.ty = some (.Pi a b) ∧ W.SchemaDomain a u ∧ W.SchemaListType nList b u 0) ∧
-    -- 7. `List.cons.{u} : (α : Type u) → α → List.{u} α → List.{u} α`
+    -- 12. `List.cons.{u} : (α : Type u) → α → List.{u} α → List.{u} α`
     (∃ u, dCons.params = [u] ∧
       ∃ a1 b1 a2 b2 a3 b3,
         W.node dCons.ty = some (.Pi a1 b1) ∧ W.SchemaDomain a1 u ∧
@@ -165,11 +197,32 @@ def StringTypeSchema (W : World) (e : Std.U32) : Prop :=
         W.node b2 = some (.Pi a3 b3) ∧ W.SchemaListType nList a3 u 1 ∧
         W.SchemaListType nList b3 u 2)
 
-/-- `String.ofList` wrapper shape predicate. -/
-def StringWrapper (W : World) (ol : Std.U32) : Prop :=
-  W.known.string_of_list = some ol ∧
-  ∃ d value hints dom body, W.decl ol = some d ∧ d.kind = .Definition value hints ∧ d.Safe ∧
-    W.node value = some (.Lam dom body)
+/-- Physical string-literal schema check (`nbe/string_schema.rs:supported`), combining
+`ByteArrayTypeSchema` with `string_shape`: 2-field `String` structure, `Char`, `Char.ofNat`, and
+`String.ofList`. -/
+def StringTypeSchema (W : World) (e : Std.U32) : Prop :=
+  (∃ s, W.node e = some (.Str s)) ∧
+  W.ByteArrayTypeSchema ∧
+  ∃ nStr nCtor nOfList nChar nOfNat nList nNat nBytes
+    dStr dCtor dOfList dChar dOfNat,
+    W.known.string = some nStr ∧ W.decl nStr = some dStr ∧ dStr.Safe ∧
+    W.SchemaStructure nStr dStr 2 nCtor dCtor ∧
+    W.known.string_of_list = some nOfList ∧ W.decl nOfList = some dOfList ∧ dOfList.Safe ∧
+    W.known.char_ = some nChar ∧ W.decl nChar = some dChar ∧ dChar.Safe ∧
+    W.known.char_of_nat = some nOfNat ∧ W.decl nOfNat = some dOfNat ∧ dOfNat.Safe ∧
+    W.known.list = some nList ∧ W.known.nat = some nNat ∧ W.known.byte_array = some nBytes ∧
+    -- `String : Type 0` and `Char : Type 0`
+    W.SchemaTypeOne dStr ∧ W.SchemaTypeOne dChar ∧
+    -- `String` ctor has `ByteArray` as first field and returns `String`
+    (∃ first rest second result,
+      W.node dCtor.ty = some (.Pi first rest) ∧ W.node rest = some (.Pi second result) ∧
+      W.SchemaHead first nBytes ∧ W.SchemaHead result nStr) ∧
+    -- `Char.ofNat : Nat → Char`
+    (dOfNat.params = [] ∧
+      ∃ a b, W.node dOfNat.ty = some (.Pi a b) ∧ W.SchemaHead a nNat ∧ W.SchemaHead b nChar) ∧
+    -- `String.ofList : List.{0} Char → String`
+    (dOfList.params = [] ∧
+      ∃ a b, W.node dOfList.ty = some (.Pi a b) ∧ W.SchemaApplied a nList nChar ∧ W.SchemaHead b nStr)
 
 /-- Whether a string literal has no supported expansion in `W`. -/
 def StringUnsupported (W : World) : Prop :=
@@ -187,6 +240,7 @@ inductive Avoids (W : World) : Std.U32 → Nat → Prop where
   | const {e c us i} : W.node e = some (.Const c us) → Avoids W e i
   | nat {e k i} : W.node e = some (.Nat k) → Avoids W e i
   | str {e s i} : W.node e = some (.Str s) → Avoids W e i
+  | byteArray {e bs i} : W.node e = some (.ByteArray bs) → Avoids W e i
   | app {e f a i} : W.node e = some (.App f a) → Avoids W f i → Avoids W a i → Avoids W e i
   | lam {e d b i} : W.node e = some (.Lam d b) → Avoids W d i → Avoids W b (i + 1) → Avoids W e i
   | pi {e d b i} : W.node e = some (.Pi d b) → Avoids W d i → Avoids W b (i + 1) → Avoids W e i
@@ -239,32 +293,34 @@ def SameHead (W : World) : CHead → CHead → Prop
       n₁ = n₂ ∧ us₁ = us₂ ∧ W.ClassFits n₁ c₁ ∧ W.ClassFits n₁ c₂
   | .proj o₁ f₁ r₁, .proj o₂ f₂ r₂ => o₁ = o₂ ∧ f₁ = f₂ ∧ r₁ = r₂
   | .stuck f₁, .stuck f₂ => f₁ = f₂
+  | .letVal v₁ ty₁, .letVal v₂ ty₂ => v₁ = v₂ ∧ ty₁ = ty₂
   | _, _ => False
 
 def IsPi : CVal → Prop | .pi .. | .lamType .. => True | _ => False
 def IsLam : CVal → Prop | .lam .. => True | _ => False
 def IsTypeV : CVal → Prop | .sort _ | .pi .. | .lamType .. => True | _ => False
-def IsTypeOrLit : CVal → Prop | .sort _ | .pi .. | .lamType .. | .nat _ | .str _ => True | _ => False
+def IsTypeOrLit : CVal → Prop
+  | .sort _ | .pi .. | .lamType .. | .nat _ | .str _ | .byteArray _ => True
+  | _ => False
 def IsCtorV : CVal → Prop | .neutral (.const _ _ .Constructor) _ => True | _ => False
 
-/-- Non-recursive 1-constructor 0-index structure (`nbe.rs:1363-1368`). -/
+/-- Eta-enabled structure as recognized by `View::nonrec_structure` in `nbe.rs` (`has_eta = true`). -/
 def NonrecStructure (W : World) (induct : Std.U32) : Prop :=
-  ∃ d params ctors refl nst all res idx, W.decl induct = some d ∧
-    d.kind = .Inductive params 0#usize ctors false refl nst all res idx ∧
-    ctors.val.length = 1
+  ∃ d params ni ctors rec nst all res idx isImp isK hasProj hasLarge, W.decl induct = some d ∧
+    d.kind = .Inductive params ni ctors rec nst all res idx isImp isK hasProj true hasLarge
+
+/-- Eta-enabled structure inductive `induct` with `params` parameters and sole constructor `ctor`. -/
+def UnitLikeStructure (W : World) (induct : Std.U32) (params : Nat) (ctor : Std.U32) : Prop :=
+  NonrecStructure W induct ∧
+  ∃ d np ni ctors rec nst all res idx isImp isK hasProj hasLarge, W.decl induct = some d ∧
+    d.kind = .Inductive np ni ctors rec nst all res idx isImp isK hasProj true hasLarge ∧
+    np.val = params ∧ ctors.val = [ctor]
 
 /-- Owner's declared result level is positive at every assignment (`nbe.rs:4262`). -/
 def NeverZeroOwner (W : World) (n : Std.U32) : Prop :=
-  ∃ d np ni ctors rec refl nst all res idx u, W.decl n = some d ∧
-    d.kind = .Inductive np ni ctors rec refl nst all res idx ∧
+  ∃ d np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge u, W.decl n = some d ∧
+    d.kind = .Inductive np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge ∧
     W.level res = some u ∧ u.Positive
-
-/-- Declared result level zero verdict (`Judgments.lean:720`). -/
-def ProjectionOwnerSort (W : World) (n : Std.U32) (isProp : Bool) : Prop :=
-  ∃ d np ni ctors rec refl nst all res idx u, W.decl n = some d ∧
-    d.kind = .Inductive np ni ctors rec refl nst all res idx ∧
-    W.level res = some u ∧ (u (fun _ => 1) = 0 ↔ isProp = true)
-
 /-- Natural numeral constructor form (`Nat.zero` or `Nat.succ n`), with reserved-safe `Nat`
 (`builtins.rs:68-77`). -/
 def NatCtor (W : World) : Nat → CVal → Prop
@@ -298,18 +354,19 @@ def ProjStuck (W : World) (s : CVal) (n : Std.U32) (i : Nat) : Prop :=
       ∃ d, W.decl c = some d ∧
         ∀ n' p f, d.kind = .Constructor n' p f → n' ≠ n ∨ args.length ≠ p.val + f.val ∨ f.val ≤ i
   | .neutral _ _ => True
-  | .str _ => True
+  | .str _ | .byteArray _ => True
   | .sort _ | .pi .. | .lam .. | .nat _ => True
   | _ => False
 
-/-- Structure eta typing grade at pin `9f5a5d8b4d`: `.full` when the major head is a projection,
-`.io` otherwise (`Judgments.lean:736`). -/
+/-- Structure eta typing grade: `.full` when the major head is a projection,
+`.io` otherwise (including `.str` and `.byteArray`). -/
 def etaHeadGrade : CHead → Grade
   | .proj .. => .full
   | _ => .io
 
 def CVal.EtaGrade (major : CVal) (grade : Grade) : Prop :=
-  ∃ head args, major = .neutral head args ∧ grade = etaHeadGrade head
+  (∃ head args, major = .neutral head args ∧ grade = etaHeadGrade head) ∨
+  (((∃ e, major = .str e) ∨ (∃ bs, major = .byteArray bs)) ∧ grade = .io)
 
 def quotMajor : nbe.Class → Nat | .QuotLift => 5 | _ => 4
 
@@ -374,8 +431,9 @@ inductive Form where
   | apply (f a r : CVal)
   | applySpine (f : CVal) (args : List CVal) (r : CVal)
   | project (s : CVal) (n : Std.U32) (i : Nat) (r : CVal)
-  | strList (check : Bool) (chars : List Char) (r : CVal)
-  | strCtor (s r : CVal)
+  | byteList (bs : List UInt8) (r : CVal)
+  | byteArrayData (bs : List UInt8) (r : CVal)
+  | byteArrayType (g : Grade) (v τ : CVal)
   | stringType (g : Grade) (s τ : CVal)
   | asNat (v : CVal) (n : Nat)
   | whnf (v r : CVal)
@@ -383,14 +441,11 @@ inductive Form where
   | iotaK (k : Bool) (induct : Std.U32) (np : Nat) (m m' : CVal)
   | iotaEta (induct : Std.U32) (m m' : CVal)
   | iotaLit (m m' : CVal)
-  | iotaCheck (k marked : Bool) (n : Std.U32) (us : List Lvl) (pre : List CVal) (m : CVal)
+  | iotaCheck (k : Bool) (n : Std.U32) (us : List Lvl) (pre : List CVal) (m : CVal)
   | quotCheck (n : Std.U32) (us : List Lvl) (pre : List CVal) (m : CVal)
   | kCtor (induct : Std.U32) (np : Nat) (m c : CVal)
   | structEta (induct : Std.U32) (m r : CVal)
-  | etaProp (ty : CVal) (induct : Std.U32) (us : List Lvl) (targs : List CVal) (isProp : Bool)
   | etaFields (m : CVal) (induct : Std.U32) (f fields : Nat) (acc r : CVal)
-  | proofOnly (induct : Std.U32) (us : List Lvl) (targs : List CVal)
-  | fieldsProofs (T : CVal)
   | instMany (T : CVal) (args : List CVal) (R : CVal)
   | majorPremise (n : Std.U32) (us : List Lvl) (pre : List CVal) (D : CVal)
   | sameFamily (actual expected : CVal)
@@ -414,11 +469,12 @@ inductive Form where
   | spine (g : Grade) (c T : CVal) (args : List CVal) (τ : CVal)
   | level (T : CVal) (u : Lvl)
   | isProp (T : CVal) (b : Bool)
-  | propGuard (prop : Bool) (D : CVal)
-  | projProp (g : Grade) (st : CVal) (prop : Bool)
   | projType (g : Grade) (s st : CVal) (n : Std.U32) (i : Nat) (τ : CVal)
-  | projFields (s : CVal) (n : Std.U32) (prop : Bool) (f i : Nat) (T R : CVal)
+  | projFields (s : CVal) (n : Std.U32) (f i : Nat) (T R : CVal)
   | checkValue (allSame : Bool) (σ : CEnv) (v t : Std.U32)
+  | unitLike (T : CVal)
+  | unitFields (T : CVal)
+  | partialRec (other o_ty s s_ty : CVal) (rem : Nat)
 
 /-- Cache-free operational relation `Derives W Δ form`. -/
 inductive Derives (W : World) : Ctx → Form → Prop
@@ -435,6 +491,8 @@ inductive Derives (W : World) : Ctx → Form → Prop
   | nat {Δ σ e k} : W.node e = some (.Nat k) →
       Derives W Δ (.eval σ e (.nat k.val))
   | str {Δ σ e s} : W.node e = some (.Str s) → Derives W Δ (.eval σ e (.str e))
+  | byteArray {Δ σ e bs} : W.node e = some (.ByteArray bs) →
+      Derives W Δ (.eval σ e (.byteArray (bs.val.map fun b => UInt8.ofNat b.val)))
   | lam {Δ σ σ' e d b} : W.node e = some (.Lam d b) → Agree W e σ σ' →
       σ'.Restricts σ → Derives W Δ (.eval σ e (.lam d σ' b))
   | pi {Δ σ σ' e d b} : W.node e = some (.Pi d b) → Agree W e σ σ' →
@@ -467,23 +525,33 @@ inductive Derives (W : World) : Ctx → Form → Prop
       Derives W Δ (.project (.neutral (.const c us .Constructor) args) n i r)
   | neutralProj {Δ s n i} : ProjStuck W s n i →
       Derives W Δ (.project s n i (.neutral (.proj n i s) []))
-  | strProj {Δ e c c' n i r} : Derives W Δ (.strCtor (.str e) c) → Derives W Δ (.whnf c c') →
-      Derives W Δ (.project c' n i r) → Derives W Δ (.project (.str e) n i r)
-  /- Strings and numerals -/
-  | strNil {Δ check ch ni co cn ol chC niC r T} : W.Known W.known.char_ ch →
-      W.Known W.known.list_nil ni → W.known.list_cons = some co →
-      W.known.char_of_nat = some cn → W.Known W.known.string_of_list ol →
-      W.Named ch [] chC → W.Named ni [Lvl.zero] niC → Derives W Δ (.apply niC chC r) →
-      (check = true → Derives W Δ (.vtype .full r T)) → Derives W Δ (.strList check [] r)
-  | strCons {Δ check c cs ch co cn chC coC cnC L C1 Ch P r T} : Derives W Δ (.strList check cs L) →
-      W.Known W.known.char_ ch → W.Known W.known.list_cons co → W.Known W.known.char_of_nat cn →
-      W.Named ch [] chC → W.Named co [Lvl.zero] coC → W.Named cn [] cnC →
-      Derives W Δ (.apply coC chC C1) → Derives W Δ (.apply cnC (.nat c.toNat) Ch) →
-      Derives W Δ (.apply C1 Ch P) → Derives W Δ (.apply P L r) →
-      (check = true → Derives W Δ (.vtype .full r T)) → Derives W Δ (.strList check (c :: cs) r)
-  | strCtor {Δ e s L ol olC r} : W.node e = some (.Str s) →
-      Derives W Δ (.strList false s.toList L) → W.StringWrapper ol →
-      W.Named ol [] olC → Derives W Δ (.apply olC L r) → Derives W Δ (.strCtor (.str e) r)
+  | strProjBytes {Δ e s n ol} : W.node e = some (.Str s) → W.known.string = some n →
+      W.StringTypeSchema e → W.known.string_of_list = some ol → W.authorized ol →
+      Derives W Δ (.project (.str e) n 0 (.byteArray s.toUTF8.data.toList))
+  | byteArrayProj {Δ bs n τ r} : W.known.byte_array = some n →
+      Derives W Δ (.byteArrayType .io (.byteArray bs) τ) →
+      Derives W Δ (.byteArrayData bs r) →
+      Derives W Δ (.project (.byteArray bs) n 0 r)
+  /- Strings, byte arrays, and numerals -/
+  | byteListNil {Δ u8 ni u8C niC r} : W.Known W.known.uint8 u8 →
+      W.Known W.known.list_nil ni → W.Named u8 [] u8C → W.Named ni [Lvl.zero] niC →
+      Derives W Δ (.apply niC u8C r) → Derives W Δ (.byteList [] r)
+  | byteListCons {Δ b bs u8 co u8OfNat u8C coC ofNatC L C1 Bv P r} :
+      Derives W Δ (.byteList bs L) → W.Known W.known.uint8 u8 →
+      W.Known W.known.list_cons co → W.Known W.known.uint8_of_nat u8OfNat →
+      W.Named u8 [] u8C → W.Named co [Lvl.zero] coC → W.Named u8OfNat [] ofNatC →
+      Derives W Δ (.apply coC u8C C1) → Derives W Δ (.apply ofNatC (.nat b.toNat) Bv) →
+      Derives W Δ (.apply C1 Bv P) → Derives W Δ (.apply P L r) →
+      Derives W Δ (.byteList (b :: bs) r)
+  | byteArrayData {Δ bs u8 mk u8C mkC L r} : W.ByteArrayTypeSchema →
+      W.Known W.known.uint8 u8 → W.Known W.known.array_mk mk →
+      W.Named u8 [] u8C → W.Named mk [Lvl.zero] mkC →
+      Derives W Δ (.byteList bs L) → Derives W Δ (.applySpine mkC [u8C, L] r) →
+      Derives W Δ (.byteArrayData bs r)
+  | byteArrayTypeIO {Δ bs n τ} : W.Known W.known.byte_array n → W.Named n [] τ →
+      W.ByteArrayTypeSchema → Derives W Δ (.byteArrayType .io (.byteArray bs) τ)
+  | byteArrayTypeFull {Δ bs n τ} : W.Known W.known.byte_array n → W.Named n [] τ →
+      W.ByteArrayTypeSchema → Derives W Δ (.byteArrayType .full (.byteArray bs) τ)
   | stringIO {Δ e n τ} : W.Known W.known.string n → W.Named n [] τ →
       W.StringTypeSchema e → Derives W Δ (.stringType .io (.str e) τ)
   | stringFullSchema {Δ e n τ} : W.Known W.known.string n → W.Named n [] τ →
@@ -501,6 +569,9 @@ inductive Derives (W : World) : Ctx → Form → Prop
       Derives W Δ (.applySpine h args r) →
       Δ.locals lid = some ⟨i, ty, some value⟩ →
       Derives W Δ (.step (.neutral (.loc lid i ty (some value)) args) r)
+  | stepLet {Δ v tv args r} :
+      Derives W Δ (.applySpine v args r) →
+      Derives W Δ (.step (.neutral (.letVal v tv) args) r)
   | stepProj {Δ owner field recv recv' g args r} :
       Derives W Δ (.whnf recv recv') → Derives W Δ (.project recv' owner field g) →
       Derives W Δ (.applySpine g args r) →
@@ -517,6 +588,13 @@ inductive Derives (W : World) : Ctx → Form → Prop
       W.authorized n → Derives W Δ (.asNat a x) → Derives W Δ (.asNat b y) →
       NativeResult W op x y r →
       Derives W Δ (.step (.neutral (.const n us .Definition) [a, b]) r)
+  | stepByteSize {Δ n us a bs} : W.ClassIs n .Definition → W.byteOp n = some .size →
+      W.authorized n → Derives W Δ (.whnf a (.byteArray bs)) →
+      Derives W Δ (.step (.neutral (.const n us .Definition) [a]) (.nat bs.length))
+  | stepByteGet {Δ n us a idx bs i} : W.ClassIs n .Definition → W.byteOp n = some .getAsNat →
+      W.authorized n → Derives W Δ (.whnf a (.byteArray bs)) → Derives W Δ (.asNat idx i) →
+      Derives W Δ (.step (.neutral (.const n us .Definition) [a, idx])
+        (.nat (if hi : i < bs.length then (bs[i]'hi).toNat else 0)))
   | stepDelta {Δ n us args d value hints σ₀ h r} : W.decl n = some d →
       d.kind = .Definition value hints → d.Safe → d.params.length = us.length →
       σ₀.IsRoot d.params us →
@@ -528,12 +606,14 @@ inductive Derives (W : World) : Ctx → Form → Prop
       W.decl n = some d → d.kind = .Recursor np ni nm nmin rules k induct →
       d.params.length = us.length →
       args[np.val + nm.val + nmin.val + ni.val]? = some m0 →
-      Derives W Δ (.iotaK k induct np.val m0 m1) → Derives W Δ (.iotaEta induct m1 m2) →
-      Derives W Δ (.whnf m2 m3) → Derives W Δ (.iotaLit m3 (.neutral (.const c cus .Constructor) cargs)) →
+      Derives W Δ (.iotaK k induct np.val m0 m1) →
+      Derives W Δ (.whnf m1 m2) →
+      Derives W Δ (.iotaLit m2 m3) →
+      Derives W Δ (.iotaEta induct m3 (.neutral (.const c cus .Constructor) cargs)) →
       rules.val.find? (·.ctor == c) = some rule →
       W.decl c = some cd → cd.kind = .Constructor cparent cparams fields → fields = rule.nfields →
       cargs.length = cparams.val + fields.val →
-      Derives W Δ (.iotaCheck k (match m3 with | .str _ => true | _ => false) n us
+      Derives W Δ (.iotaCheck k n us
         (args.take (np.val + nm.val + nmin.val + ni.val))
         (.neutral (.const c cus .Constructor) cargs)) →
       σ₀.IsRoot d.params us →
@@ -552,7 +632,7 @@ inductive Derives (W : World) : Ctx → Form → Prop
       W.ClassIs mc .QuotMk →
       Derives W Δ (.step (.neutral (.const n us c) args) r)
   /- Iota and quotient checks -/
-  | iotaPlain {Δ induct np m} : Derives W Δ (.iotaK false induct np m m)
+  | iotaPlain {Δ k induct np m} : Derives W Δ (.iotaK k induct np m m)
   | iotaKLike {Δ induct np m c} : Derives W Δ (.kCtor induct np m c) →
       Derives W Δ (.iotaK true induct np m c)
   | etaSame {Δ induct m} : Derives W Δ (.iotaEta induct m m)
@@ -560,22 +640,20 @@ inductive Derives (W : World) : Ctx → Form → Prop
       Derives W Δ (.iotaEta induct m r)
   | litSame {Δ m} : Derives W Δ (.iotaLit m m)
   | litNat {Δ k c} : NatCtor W k c → Derives W Δ (.iotaLit (.nat k) c)
-  | litStr {Δ e c c'} : Derives W Δ (.strCtor (.str e) c) → Derives W Δ (.whnf c c') →
-      Derives W Δ (.iotaLit (.str e) c')
-  | checkK {Δ n us pre m} : Derives W Δ (.iotaCheck true false n us pre m)
-  | checkPositive {Δ n us pre E S l c cus cargs cd cparent cparams fields cls iargs marked} :
+  | checkK {Δ n us pre m} : Derives W Δ (.iotaCheck true n us pre m)
+  | checkPositive {Δ n us pre E S l c cus cargs cd cparent cparams fields cls iargs} :
       Derives W Δ (.majorPremise n us pre E) →
       Derives W Δ (.vtype .io E S) → Derives W Δ (.whnf S (.sort l)) → l.Positive →
       W.decl c = some cd → cd.kind = .Constructor cparent cparams fields →
-      (cparams.val ≤ cargs.length ∧ (marked = true → cparams.val = 0)) →
+      cparams.val ≤ cargs.length →
       Derives W Δ (.whnf E (.neutral (.const cparent cus cls) iargs)) →
       cparams.val ≤ iargs.length →
       Derives W Δ (.convArgs (cargs.take cparams.val) (iargs.take cparams.val)) →
-      Derives W Δ (.iotaCheck false marked n us pre (.neutral (.const c cus .Constructor) cargs))
+      Derives W Δ (.iotaCheck false n us pre (.neutral (.const c cus .Constructor) cargs))
   | checkFamily {Δ n us pre m E S l ps sc u pa A} : Derives W Δ (.majorPremise n us pre E) →
       Derives W Δ (.vtype .io E S) → Derives W Δ (.whnf S (.sort l)) →
       Derives W (Δ.rescope ps sc u pa) (.vtype .full m A) → Derives W Δ (.sameFamily A E) →
-      Derives W Δ (.iotaCheck false false n us pre m)
+      Derives W Δ (.iotaCheck false n us pre m)
   | quotPositive {Δ n l us pre mc mus x0 x1 rep a rel} : l.Positive →
       pre[0]? = some a → pre[1]? = some rel →
       Derives W Δ (.convArgs [x0, x1] [a, rel]) →
@@ -583,50 +661,34 @@ inductive Derives (W : World) : Ctx → Form → Prop
   | quotFamily {Δ n us pre m E ps sc u pa A} : Derives W Δ (.majorPremise n us pre E) →
       Derives W (Δ.rescope ps sc u pa) (.vtype .full m A) → Derives W Δ (.sameFamily A E) →
       Derives W Δ (.quotCheck n us pre m)
-  | kCtor {Δ induct np m ty i ls ci targs id inp ini ctors rec refl nst all res idx ctor cc c ct dir} :
+  | kCtor {Δ induct np m ty i ls ci targs id inp ini ctors rec nst all res idx
+      isImp isK hasProj hasEta hasLarge ctor cc c ct dir} :
       Derives W Δ (.vtype .io m ty) → Derives W Δ (.whnf ty (.neutral (.const i ls ci) targs)) →
       i = induct → np ≤ targs.length → W.decl i = some id →
-      id.kind = .Inductive inp ini ctors rec refl nst all res idx → ctors.val.head? = some ctor →
+      id.kind = .Inductive inp ini ctors rec nst all res idx isImp isK hasProj hasEta hasLarge →
+      ctors.val.head? = some ctor →
       W.Named ctor ls cc → Derives W Δ (.applySpine cc (targs.take np) c) →
       Derives W Δ (.vtype .io c ct) →
       (dir = true → Derives W Δ (.conv ct (.neutral (.const i ls ci) targs))) →
       (dir = false → Derives W Δ (.conv (.neutral (.const i ls ci) targs) ct)) →
       Derives W Δ (.kCtor induct np m c)
-  | structEta {Δ induct m g ty ls ci targs isProp d params ni ctors rec refl nst all res idx
-      ctor cd cparent cparams fields cc r0 r ps sc u pa} :
+  | structEta {Δ induct m g ty ls ci targs d params ni ctors rec nst all res idx
+      isImp isK hasProj hasLarge ctor cd cparent cparams fields cc r0 r ps sc u pa} :
       NonrecStructure W induct → m.EtaGrade g →
       Derives W (Δ.rescope ps sc u pa) (.vtype g m ty) →
       Derives W Δ (.whnf ty (.neutral (.const induct ls ci) targs)) →
-      Derives W Δ (.etaProp (.neutral (.const induct ls ci) targs) induct ls targs isProp) →
-      W.decl induct = some d → d.kind = .Inductive params ni ctors rec refl nst all res idx →
-      (isProp = true ∨ ∃ lv, W.level res = some lv ∧ (lv.under (CEnv.root d.params ls)).Positive) →
+      W.decl induct = some d →
+      d.kind = .Inductive params ni ctors rec nst all res idx isImp isK hasProj true hasLarge →
       ctors.val[0]? = some ctor → W.decl ctor = some cd →
-      cd.kind = .Constructor cparent cparams fields → params.val ≤ targs.length →
+      cd.kind = .Constructor cparent cparams fields → targs.length = params.val →
       W.Named ctor ls cc → Derives W Δ (.applySpine cc (targs.take params.val) r0) →
       Derives W Δ (.etaFields m induct 0 fields.val r0 r) →
       Derives W Δ (.structEta induct m r)
-  | etaNotProp {Δ ty induct us targs} : Derives W Δ (.isProp ty false) →
-      Derives W Δ (.etaProp ty induct us targs false)
-  | etaProofOnly {Δ ty induct us targs} : Derives W Δ (.isProp ty true) →
-      Derives W Δ (.proofOnly induct us targs) → Derives W Δ (.etaProp ty induct us targs true)
   | etaFieldsDone {Δ m induct f acc} : Derives W Δ (.etaFields m induct f f acc acc)
   | etaFieldsNext {Δ m induct f fields acc p acc' r} : f < fields →
       Derives W Δ (.project m induct f p) → Derives W Δ (.apply acc p acc') →
       Derives W Δ (.etaFields m induct (f + 1) fields acc' r) →
       Derives W Δ (.etaFields m induct f fields acc r)
-  | proofOnly {Δ induct us targs d params ni ctors rec refl nst all res idx ctor T0 T} :
-      W.decl induct = some d → d.kind = .Inductive params ni ctors rec refl nst all res idx →
-      ctors.val[0]? = some ctor → params.val ≤ targs.length →
-      Derives W Δ (.constType ctor us T0) → Derives W Δ (.instMany T0 (targs.take params.val) T) →
-      Derives W Δ (.fieldsProofs T) → Derives W Δ (.proofOnly induct us targs)
-  | fieldsEnd {Δ T cn ls cls sp} :
-      Derives W Δ (.whnf T (.neutral (.const cn ls cls) sp)) →
-      (cls = .Inductive ∨ cls = .Opaque) →
-      Derives W Δ (.fieldsProofs T)
-  | fieldsStep {Δ T P D k B} : Derives W Δ (.whnf T P) → IsPi P → Derives W Δ (.dom P D) →
-      Derives W Δ (.isProp D true) → P.Below k → D.Below k →
-      Derives W Δ (.inst P (.rigidVar k D) B) → Derives W Δ (.fieldsProofs B) →
-      Derives W Δ (.fieldsProofs T)
   | instManyNil {Δ T} : Derives W Δ (.instMany T [] T)
   | instManyCons {Δ T P a T' args R} : Derives W Δ (.whnf T P) → IsPi P →
       Derives W Δ (.inst P a T') → Derives W Δ (.instMany T' args R) →
@@ -701,44 +763,36 @@ inductive Derives (W : World) : Ctx → Form → Prop
       Derives W Δ (.vtype .io y ty) →
       (dir = true → Derives W Δ (.conv tx ty)) → (dir = false → Derives W Δ (.conv ty tx)) →
       Derives W Δ (.conv x y)
-  | convEta {Δ d σ b h args t P dl dt k bl bo ps sc u pa tl tb dirD dirT dirB} :
+  | convEta {Δ d σ b h args t P dl dt k bl bo dirD dirB} :
       Derives W Δ (.vtype .io (.neutral h args) t) → Derives W Δ (.whnf t P) → IsPi P →
       Derives W Δ (.dom (.lam d σ b) dl) → Derives W Δ (.dom P dt) →
       (dirD = true → Derives W Δ (.conv dl dt)) → (dirD = false → Derives W Δ (.conv dt dl)) →
       σ.Below k → (CVal.neutral h args).Below k → P.Below k → dl.Below k → dt.Below k →
       Derives W Δ (.apply (.lam d σ b) (.rigidVar k dl) bl) →
       Derives W Δ (.apply (.neutral h args) (.rigidVar k dl) bo) →
-      Derives W (Δ.rescope ps sc u pa) (.infer .full (σ.push (.rigidVar k dl)) b tl) →
-      Derives W (Δ.rescope ps sc u pa) (.vtype .full bo tb) →
-      (dirT = true → Derives W Δ (.conv tl tb)) → (dirT = false → Derives W Δ (.conv tb tl)) →
       (dirB = true → Derives W Δ (.conv bl bo)) → (dirB = false → Derives W Δ (.conv bo bl)) →
       Derives W Δ (.conv (.lam d σ b) (.neutral h args))
-  | convEtaR {Δ d σ b h args t P dl dt k bl bo ps sc u pa tl tb dirD dirT dirB} :
+  | convEtaR {Δ d σ b h args t P dl dt k bl bo dirD dirB} :
       Derives W Δ (.vtype .io (.neutral h args) t) → Derives W Δ (.whnf t P) → IsPi P →
       Derives W Δ (.dom (.lam d σ b) dl) → Derives W Δ (.dom P dt) →
       (dirD = true → Derives W Δ (.conv dl dt)) → (dirD = false → Derives W Δ (.conv dt dl)) →
       σ.Below k → (CVal.neutral h args).Below k → P.Below k → dl.Below k → dt.Below k →
       Derives W Δ (.apply (.lam d σ b) (.rigidVar k dl) bl) →
       Derives W Δ (.apply (.neutral h args) (.rigidVar k dl) bo) →
-      Derives W (Δ.rescope ps sc u pa) (.infer .full (σ.push (.rigidVar k dl)) b tl) →
-      Derives W (Δ.rescope ps sc u pa) (.vtype .full bo tb) →
-      (dirT = true → Derives W Δ (.conv tl tb)) → (dirT = false → Derives W Δ (.conv tb tl)) →
       (dirB = true → Derives W Δ (.conv bl bo)) → (dirB = false → Derives W Δ (.conv bo bl)) →
       Derives W Δ (.conv (.neutral h args) (.lam d σ b))
   | convNatL {Δ k c h args} : NatCtor W k c → Derives W Δ (.conv c (.neutral h args)) →
       Derives W Δ (.conv (.nat k) (.neutral h args))
   | convNatR {Δ k c h args} : NatCtor W k c → Derives W Δ (.conv (.neutral h args) c) →
       Derives W Δ (.conv (.neutral h args) (.nat k))
-  | convStrL {Δ e c c' h args} : Derives W Δ (.strCtor (.str e) c) → Derives W Δ (.whnf c c') →
-      Derives W Δ (.conv c' (.neutral h args)) → Derives W Δ (.conv (.str e) (.neutral h args))
-  | convStrR {Δ e c c' h args} : Derives W Δ (.strCtor (.str e) c) → Derives W Δ (.whnf c c') →
-      Derives W Δ (.conv (.neutral h args) c') → Derives W Δ (.conv (.neutral h args) (.str e))
   | convStructEta {Δ x y} : Derives W Δ (.etaConv x y) → Derives W Δ (.conv x y)
   | convStructEtaR {Δ x y} : Derives W Δ (.etaConv y x) → Derives W Δ (.conv x y)
-  | convUnit {Δ x y t i is targs d np ni ctors rec refl nst all res idx ctor cd cparent cparams ty dir} :
+  | convUnit {Δ x y t i is targs d np ni ctors rec nst all res idx
+      isImp isK hasProj hasEta hasLarge ctor cd cparent cparams ty dir} :
       ¬ IsTypeV x → ¬ IsTypeV y → Derives W Δ (.vtype .io x t) →
       Derives W Δ (.whnf t (.neutral (.const i is .Inductive) targs)) → NonrecStructure W i →
-      W.decl i = some d → d.kind = .Inductive np ni ctors rec refl nst all res idx →
+      W.decl i = some d →
+      d.kind = .Inductive np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge →
       targs.length = np.val → ctors.val[0]? = some ctor →
       W.decl ctor = some cd → cd.kind = .Constructor cparent cparams 0#usize →
       Derives W Δ (.vtype .io y ty) →
@@ -856,6 +910,7 @@ inductive Derives (W : World) : Ctx → Form → Prop
   | headStuck {Δ g f τ} :
       Derives W Δ (.vtype g f τ) →
       Derives W Δ (.headTy g (.stuck f) τ)
+  | headLet {Δ g v tv} : Derives W Δ (.headTy g (.letVal v tv) tv)
   /- Source inference (`inferConst` `.full` gated on `Δ.unsafe_ = false → d.Safe`; `inferNat` uses `ReservedSafe`) -/
   | inferBound {Δ g σ e i v τ} : W.node e = some (.Bound i) → σ.cell i.val = some v →
       Derives W Δ (.vtype .io v τ) → Derives W Δ (.infer g σ e τ)
@@ -875,6 +930,9 @@ inductive Derives (W : World) : Ctx → Form → Prop
       W.ReservedSafe W.known.nat n → W.Named n [] τ → Derives W Δ (.infer g σ e τ)
   | inferStr {Δ g σ e s τ} : W.node e = some (.Str s) →
       Derives W Δ (.stringType g (.str e) τ) → Derives W Δ (.infer g σ e τ)
+  | inferByteArray {Δ g σ e bs τ} : W.node e = some (.ByteArray bs) →
+      Derives W Δ (.byteArrayType g (.byteArray (bs.val.map fun b => UInt8.ofNat b.val)) τ) →
+      Derives W Δ (.infer g σ e τ)
   | appIOUses {Δ σ e f a T P A τ} : W.node e = some (.App f a) →
       Derives W Δ (.infer .io σ f T) → Derives W Δ (.whnf T P) → IsPi P →
       Derives W Δ (.eval σ a A) → Derives W Δ (.inst P A τ) → Derives W Δ (.infer .io σ e τ)
@@ -920,11 +978,12 @@ inductive Derives (W : World) : Ctx → Form → Prop
       Derives W Δ (.infer g σ e (.sort (u₁.imax u₂)))
   | letIO {Δ σ e t v b x τ} : W.node e = some (.Let t v b) → Derives W Δ (.eval σ v x) →
       Derives W Δ (.infer .io (σ.push x) b τ) → Derives W Δ (.infer .io σ e τ)
-  | letFull {Δ σ e t v b tt u vt tv dir x τ} : W.node e = some (.Let t v b) →
+  | letFull {Δ σ e t v b tt u vt tv} {dir wrapped : Bool} {x τ} : W.node e = some (.Let t v b) →
       Derives W Δ (.infer .full σ t tt) → Derives W Δ (.whnf tt (.sort u)) →
       Derives W Δ (.infer .full σ v vt) → Derives W Δ (.eval σ t tv) →
       (dir = true → Derives W Δ (.conv tv vt)) → (dir = false → Derives W Δ (.conv vt tv)) →
-      Derives W Δ (.eval σ v x) → Derives W Δ (.infer .full (σ.push x) b τ) →
+      Derives W Δ (.eval σ v x) →
+      Derives W Δ (.infer .full (σ.push (if wrapped then .neutral (.letVal x tv) [] else x)) b τ) →
       Derives W Δ (.infer .full σ e τ)
   | inferProj {Δ g σ e n i s st sv τ} : W.node e = some (.Proj n i s) →
       Derives W Δ (.infer g σ s st) → Derives W Δ (.eval σ s sv) →
@@ -937,6 +996,8 @@ inductive Derives (W : World) : Ctx → Form → Prop
   | vNat {Δ g k n τ} : W.ReservedSafe W.known.nat n → W.Named n [] τ →
       Derives W Δ (.vtype g (.nat k) τ)
   | vStr {Δ g e τ} : Derives W Δ (.stringType g (.str e) τ) → Derives W Δ (.vtype g (.str e) τ)
+  | vByteArray {Δ g bs τ} : Derives W Δ (.byteArrayType g (.byteArray bs) τ) →
+      Derives W Δ (.vtype g (.byteArray bs) τ)
   | vLamIO {Δ d σ b D} : Derives W Δ (.dom (.lam d σ b) D) →
       Derives W Δ (.vtype .io (.lam d σ b) (.lamType D σ b))
   | vLamFull {Δ d σ b dt u D k bt} : Derives W Δ (.infer .full σ d dt) →
@@ -993,37 +1054,26 @@ inductive Derives (W : World) : Ctx → Form → Prop
   | propNo {Δ T h args S l} : Derives W Δ (.whnf T (.neutral h args)) →
       Derives W Δ (.vtype .io (.neutral h args) S) → Derives W Δ (.whnf S (.sort l)) →
       l ≠ Lvl.zero → Derives W Δ (.isProp T false)
-  /- Projection typing (`nbe.rs:4236-4295`; owner `n` safety gated on `g = .full → Δ.unsafe_ = false → d.Safe`) -/
-  | propGuardSkip {Δ D} : Derives W Δ (.propGuard false D)
-  | propGuardCheck {Δ D} : Derives W Δ (.isProp D true) → Derives W Δ (.propGuard true D)
-  | projPropIO {Δ st} : Derives W Δ (.projProp .io st false)
-  | projPropDeclared {Δ n us cs args} : ProjectionOwnerSort W n true →
-      Derives W Δ (.projProp .full (.neutral (.const n us cs) args) true)
-  | projPropCheck {Δ n us cs args b} : ProjectionOwnerSort W n false →
-      Derives W Δ (.isProp (.neutral (.const n us cs) args) b) →
-      Derives W Δ (.projProp .full (.neutral (.const n us cs) args) b)
-  | projType {Δ g s st n i τ ls cs sargs d params indices ctors rec refl nst all res idx
-      ctor prop T0 T1 T2 P} :
+  /- Projection typing (`nbe.rs:5512-5572`; owner `n` safety gated on `g = .full → Δ.unsafe_ = false → d.Safe`) -/
+  | projType {Δ g s st n i τ ls cs sargs d params indices ctors rec nst all res idx
+      isImp isK hasEta hasLarge ctor T0 T1 T2 P} :
       Derives W Δ (.whnf st (.neutral (.const n ls cs) sargs)) →
       W.decl n = some d → (g = .full → Δ.unsafe_ = false → d.Safe) →
-      d.kind = .Inductive params indices ctors rec refl nst all res idx →
+      d.kind = .Inductive params indices ctors rec nst all res idx isImp isK true hasEta hasLarge →
       ctors.val = [ctor] → indices = 0#usize ∧ sargs.length = params.val →
-      Derives W Δ (.projProp g (.neutral (.const n ls cs) sargs) prop) →
       Derives W Δ (.constType ctor ls T0) → Derives W Δ (.instMany T0 (sargs.take params.val) T1) →
-      Derives W Δ (.projFields s n prop 0 i T1 T2) → Derives W Δ (.whnf T2 P) → IsPi P →
-      Derives W Δ (.dom P τ) → Derives W Δ (.propGuard prop τ) →
+      Derives W Δ (.projFields s n 0 i T1 T2) → Derives W Δ (.whnf T2 P) → IsPi P →
+      Derives W Δ (.dom P τ) →
       Derives W Δ (.projType g s st n i τ)
-  | projFieldsDone {Δ s n prop i T} : Derives W Δ (.projFields s n prop i i T T)
-  | projFieldsUses {Δ s n prop f i T P D fv T' R} : f < i → Derives W Δ (.whnf T P) → IsPi P →
-      (prop = true → Derives W Δ (.dom P D)) →
-      (prop = true → Derives W Δ (.propGuard prop D)) →
+  | projFieldsDone {Δ s n i T} : Derives W Δ (.projFields s n i i T T)
+  | projFieldsUses {Δ s n f i T P fv T' R} : f < i → Derives W Δ (.whnf T P) → IsPi P →
       Derives W Δ (.project s n f fv) → Derives W Δ (.inst P fv T') →
-      Derives W Δ (.projFields s n prop (f + 1) i T' R) →
-      Derives W Δ (.projFields s n prop f i T R)
-  | projFieldsAvoids {Δ s n prop f i T P T' R} : f < i → Derives W Δ (.whnf T P) → IsPi P →
+      Derives W Δ (.projFields s n (f + 1) i T' R) →
+      Derives W Δ (.projFields s n f i T R)
+  | projFieldsAvoids {Δ s n f i T P T' R} : f < i → Derives W Δ (.whnf T P) → IsPi P →
       PiAvoids W P → Derives W Δ (.inst P .unused T') →
-      Derives W Δ (.projFields s n prop (f + 1) i T' R) →
-      Derives W Δ (.projFields s n prop f i T R)
+      Derives W Δ (.projFields s n (f + 1) i T' R) →
+      Derives W Δ (.projFields s n f i T R)
   /- Bidirectional `check_value` (new at pin `9f5a5d8b4d`, `nbe.rs:5619-5672`) -/
   | checkValueBase {Δ allSame σ v t vt tv dir} :
       Derives W Δ (.infer .full σ v vt) → Derives W Δ (.eval σ t tv) →
@@ -1043,6 +1093,61 @@ inductive Derives (W : World) : Ctx → Form → Prop
       σ.Below k → dv.Below k →
       Derives W Δ (.checkValue false (σ.push (.rigidVar k dv)) body tb) →
       Derives W Δ (.checkValue allSame σ v t)
+  /- Generalized dependent unit-like types and partial recursor eta-iota -/
+  | unitLikePi {Δ T P D k B} :
+      Derives W Δ (.whnf T P) → IsPi P → Derives W Δ (.dom P D) →
+      P.Below k → D.Below k → Derives W Δ (.inst P (.rigidVar k D) B) →
+      Derives W Δ (.unitLike B) → Derives W Δ (.unitLike T)
+  | unitLikeStruct {Δ T induct ls cls sp params ctor cty T0} :
+      Derives W Δ (.whnf T (.neutral (.const induct ls cls) sp)) →
+      UnitLikeStructure W induct params ctor → sp.length = params →
+      Derives W Δ (.constType ctor ls cty) → Derives W Δ (.instMany cty sp T0) →
+      Derives W Δ (.unitFields T0) → Derives W Δ (.unitLike T)
+  | unitFieldsEnd {Δ T cn ls sp} :
+      Derives W Δ (.whnf T (.neutral (.const cn ls .Inductive) sp)) →
+      W.ClassIs cn .Inductive →
+      Derives W Δ (.unitFields T)
+  | unitFieldsProp {Δ T P D k B} :
+      Derives W Δ (.whnf T P) → IsPi P → Derives W Δ (.dom P D) →
+      Derives W Δ (.isProp D true) → P.Below k → D.Below k →
+      Derives W Δ (.inst P (.rigidVar k D) B) → Derives W Δ (.unitFields B) →
+      Derives W Δ (.unitFields T)
+  | unitFieldsUnit {Δ T P D k B} :
+      Derives W Δ (.whnf T P) → IsPi P → Derives W Δ (.dom P D) →
+      Derives W Δ (.unitLike D) → P.Below k → D.Below k →
+      Derives W Δ (.inst P (.rigidVar k D) B) → Derives W Δ (.unitFields B) →
+      Derives W Δ (.unitFields T)
+  | convUnitLike {Δ x y tx ty dir} : ¬ IsTypeV x → ¬ IsTypeV y →
+      Derives W Δ (.vtype .io x tx) → Derives W Δ (.unitLike tx) →
+      Derives W Δ (.vtype .io y ty) →
+      (dir = true → Derives W Δ (.conv tx ty)) →
+      (dir = false → Derives W Δ (.conv ty tx)) →
+      Derives W Δ (.conv x y)
+  | partialRecBase {Δ other o_ty s s_ty n ls sp r dirB} :
+      s = .neutral (.const n ls .Recursor) sp →
+      Derives W Δ (.step s r) →
+      (dirB = true → Derives W Δ (.conv other r)) →
+      (dirB = false → Derives W Δ (.conv r other)) →
+      Derives W Δ (.partialRec other o_ty s s_ty 0)
+  | partialRecStep {Δ other o_ty s s_ty rem Ps Po Ds Do k s' o' sTy0 sTy' oTy0 oTy' dirD} :
+      Derives W Δ (.whnf s_ty Ps) → IsPi Ps →
+      Derives W Δ (.whnf o_ty Po) → IsPi Po →
+      Derives W Δ (.dom Ps Ds) → Derives W Δ (.dom Po Do) →
+      (dirD = true → Derives W Δ (.conv Do Ds)) →
+      (dirD = false → Derives W Δ (.conv Ds Do)) →
+      other.Below k → o_ty.Below k → s.Below k → s_ty.Below k →
+      Ps.Below k → Po.Below k → Ds.Below k → Do.Below k →
+      Derives W Δ (.apply s (.rigidVar k Ds) s') →
+      Derives W Δ (.apply other (.rigidVar k Ds) o') →
+      Derives W Δ (.inst Ps (.rigidVar k Ds) sTy0) → Derives W Δ (.whnf sTy0 sTy') →
+      Derives W Δ (.inst Po (.rigidVar k Ds) oTy0) → Derives W Δ (.whnf oTy0 oTy') →
+      Derives W Δ (.partialRec o' oTy' s' sTy' rem) →
+      Derives W Δ (.partialRec other o_ty s s_ty (rem + 1))
+  | convPartialRec {Δ x y tx ty d dirOuter} :
+      Derives W Δ (.vtype .io x tx) → Derives W Δ (.vtype .io y ty) →
+      (dirOuter = true → Derives W Δ (.partialRec x tx y ty d)) →
+      (dirOuter = false → Derives W Δ (.partialRec y ty x tx d)) →
+      Derives W Δ (.conv x y)
 
 abbrev EvalD (W : World) (Δ : Ctx) (σ : CEnv) (e : Std.U32) (v : CVal) : Prop :=
   Derives W Δ (.eval σ e v)
@@ -1069,6 +1174,7 @@ theorem Derives.mono_locals {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ 
   | const h1 h2 h3 h4 => intro _ _; exact .const h1 h2 h3 h4
   | nat h1 => intro _ _; exact .nat h1
   | str h1 => intro _ _; exact .str h1
+  | byteArray h1 => intro _ _; exact .byteArray h1
   | lam h1 h2 h3 => intro _ _; exact .lam h1 h2 h3
   | pi h1 h2 h3 => intro _ _; exact .pi h1 h2 h3
   | app h1 _ _ _ ih1 ih2 ih3 => intro _ hE; exact .app h1 (ih1 hE) (ih2 hE) (ih3 hE)
@@ -1082,12 +1188,15 @@ theorem Derives.mono_locals {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ 
   | ctorProjNever h1 h2 h3 h4 h5 => intro _ _; exact .ctorProjNever h1 h2 h3 h4 h5
   | ctorProjChecked h1 h2 h3 h4 _ _ ih1 ih2 => intro _ hE; exact .ctorProjChecked h1 h2 h3 h4 (ih1 hE) (ih2 hE)
   | neutralProj h1 => intro _ _; exact .neutralProj h1
-  | strProj _ _ _ ih1 ih2 ih3 => intro _ hE; exact .strProj (ih1 hE) (ih2 hE) (ih3 hE)
-  | strNil h1 h2 h3 h4 h5 h6 h7 _ _ ih1 ih2 =>
-    intro _ hE; exact .strNil h1 h2 h3 h4 h5 h6 h7 (ih1 hE) (fun hc => ih2 hc hE)
-  | strCons _ h2 h3 h4 h5 h6 h7 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 =>
-    intro _ hE; exact .strCons (ih1 hE) h2 h3 h4 h5 h6 h7 (ih2 hE) (ih3 hE) (ih4 hE) (ih5 hE) (fun hc => ih6 hc hE)
-  | strCtor h1 _ h3 h4 _ ih1 ih2 => intro _ hE; exact .strCtor h1 (ih1 hE) h3 h4 (ih2 hE)
+  | strProjBytes h1 h2 h3 h4 h5 => intro _ _; exact .strProjBytes h1 h2 h3 h4 h5
+  | byteArrayProj h1 _ _ ih1 ih2 => intro _ hE; exact .byteArrayProj h1 (ih1 hE) (ih2 hE)
+  | byteListNil h1 h2 h3 h4 _ ih => intro _ hE; exact .byteListNil h1 h2 h3 h4 (ih hE)
+  | byteListCons _ h2 h3 h4 h5 h6 h7 _ _ _ _ ih1 ih2 ih3 ih4 ih5 =>
+    intro _ hE; exact .byteListCons (ih1 hE) h2 h3 h4 h5 h6 h7 (ih2 hE) (ih3 hE) (ih4 hE) (ih5 hE)
+  | byteArrayData h1 h2 h3 h4 h5 _ _ ih1 ih2 =>
+    intro _ hE; exact .byteArrayData h1 h2 h3 h4 h5 (ih1 hE) (ih2 hE)
+  | byteArrayTypeIO h1 h2 h3 => intro _ _; exact .byteArrayTypeIO h1 h2 h3
+  | byteArrayTypeFull h1 h2 h3 => intro _ _; exact .byteArrayTypeFull h1 h2 h3
   | stringIO h1 h2 h3 => intro _ _; exact .stringIO h1 h2 h3
   | stringFullSchema h1 h2 h3 => intro _ _; exact .stringFullSchema h1 h2 h3
   | asNatLit _ ih => intro _ hE; exact .asNatLit (ih hE)
@@ -1096,9 +1205,12 @@ theorem Derives.mono_locals {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ 
   | whnfRefl => intro _ _; exact .whnfRefl
   | whnfStep _ _ ih1 ih2 => intro _ hE; exact .whnfStep (ih1 hE) (ih2 hE)
   | stepLocal _ _ h3 ih1 ih2 => intro _ hE; exact .stepLocal (ih1 hE) (ih2 hE) (hE _ _ h3)
+  | stepLet _ ih => intro _ hE; exact .stepLet (ih hE)
   | stepProj _ _ _ ih1 ih2 ih3 => intro _ hE; exact .stepProj (ih1 hE) (ih2 hE) (ih3 hE)
   | stepSucc h1 h2 h3 h4 h5 _ ih => intro _ hE; exact .stepSucc h1 h2 h3 h4 h5 (ih hE)
   | stepNative h1 h2 h3 _ _ h6 ih1 ih2 => intro _ hE; exact .stepNative h1 h2 h3 (ih1 hE) (ih2 hE) h6
+  | stepByteSize h1 h2 h3 _ ih => intro _ hE; exact .stepByteSize h1 h2 h3 (ih hE)
+  | stepByteGet h1 h2 h3 _ _ ih1 ih2 => intro _ hE; exact .stepByteGet h1 h2 h3 (ih1 hE) (ih2 hE)
   | stepDelta h1 h2 h3 h4 h5 _ _ ih1 ih2 => intro _ hE; exact .stepDelta h1 h2 h3 h4 h5 (ih1 hE) (ih2 hE)
   | stepIota h1 h2 h3 h4 _ _ _ _ h9 h10 h11 h12 h13 _ h15 _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 =>
     intro _ hE; exact .stepIota h1 h2 h3 h4 (ih1 hE) (ih2 hE) (ih3 hE) (ih4 hE) h9 h10 h11 h12 h13 (ih5 hE) h15 (ih6 hE) (ih7 hE)
@@ -1110,7 +1222,6 @@ theorem Derives.mono_locals {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ 
   | etaExpand h1 _ ih => intro _ hE; exact .etaExpand h1 (ih hE)
   | litSame => intro _ _; exact .litSame
   | litNat h1 => intro _ _; exact .litNat h1
-  | litStr _ _ ih1 ih2 => intro _ hE; exact .litStr (ih1 hE) (ih2 hE)
   | checkK => intro _ _; exact .checkK
   | checkPositive _ _ _ h4 h5 h6 h7 _ h9 _ ih1 ih2 ih3 ih4 ih5 =>
     intro _ hE; exact .checkPositive (ih1 hE) (ih2 hE) (ih3 hE) h4 h5 h6 h7 (ih4 hE) h9 (ih5 hE)
@@ -1120,16 +1231,10 @@ theorem Derives.mono_locals {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ 
   | quotFamily _ _ _ ih1 ih2 ih3 => intro _ hE; exact .quotFamily (ih1 hE) (ih2 hE) (ih3 hE)
   | kCtor _ _ h3 h4 h5 h6 h7 h8 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 =>
     intro _ hE; exact .kCtor (ih1 hE) (ih2 hE) h3 h4 h5 h6 h7 h8 (ih3 hE) (ih4 hE) (fun hd => ih5 hd hE) (fun hd => ih6 hd hE)
-  | structEta h1 h2 _ _ _ h6 h7 h8 h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 =>
-    intro _ hE; exact .structEta h1 h2 (ih1 hE) (ih2 hE) (ih3 hE) h6 h7 h8 h9 h10 h11 h12 h13 (ih4 hE) (ih5 hE)
-  | etaNotProp _ ih => intro _ hE; exact .etaNotProp (ih hE)
-  | etaProofOnly _ _ ih1 ih2 => intro _ hE; exact .etaProofOnly (ih1 hE) (ih2 hE)
+  | structEta h1 h2 _ _ h5 h6 h7 h8 h9 h10 h11 _ _ ih1 ih2 ih3 ih4 =>
+    intro _ hE; exact .structEta h1 h2 (ih1 hE) (ih2 hE) h5 h6 h7 h8 h9 h10 h11 (ih3 hE) (ih4 hE)
   | etaFieldsDone => intro _ _; exact .etaFieldsDone
   | etaFieldsNext h1 _ _ _ ih1 ih2 ih3 => intro _ hE; exact .etaFieldsNext h1 (ih1 hE) (ih2 hE) (ih3 hE)
-  | proofOnly h1 h2 h3 h4 _ _ _ ih1 ih2 ih3 => intro _ hE; exact .proofOnly h1 h2 h3 h4 (ih1 hE) (ih2 hE) (ih3 hE)
-  | fieldsEnd _ h2 ih => intro _ hE; exact .fieldsEnd (ih hE) h2
-  | fieldsStep _ h2 _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
-    intro _ hE; exact .fieldsStep (ih1 hE) h2 (ih2 hE) (ih3 hE) h5 h6 (ih4 hE) (ih5 hE)
   | instManyNil => intro _ _; exact .instManyNil
   | instManyCons _ h2 _ _ ih1 ih2 ih3 => intro _ hE; exact .instManyCons (ih1 hE) h2 (ih2 hE) (ih3 hE)
   | majorPremise _ _ _ h4 _ ih1 ih2 ih3 ih4 => intro _ hE; exact .majorPremise (ih1 hE) (ih2 hE) (ih3 hE) h4 (ih4 hE)
@@ -1163,18 +1268,14 @@ theorem Derives.mono_locals {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ 
     intro _ hE; exact .convNatPred h1 h2 (fun hd => ih1 hd hE) (fun hd => ih2 hd hE)
   | convProof h1 h2 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 =>
     intro _ hE; exact .convProof h1 h2 (ih1 hE) (ih2 hE) (ih3 hE) (fun hd => ih4 hd hE) (fun hd => ih5 hd hE)
-  | convEta _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14 =>
+  | convEta _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 =>
     intro _ hE; exact .convEta (ih1 hE) (ih2 hE) h3 (ih3 hE) (ih4 hE) (fun hd => ih5 hd hE) (fun hd => ih6 hd hE)
-      h8 h9 h10 h11 h12 (ih7 hE) (ih8 hE) (ih9 hE) (ih10 hE)
-      (fun hd => ih11 hd hE) (fun hd => ih12 hd hE) (fun hd => ih13 hd hE) (fun hd => ih14 hd hE)
-  | convEtaR _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14 =>
+      h8 h9 h10 h11 h12 (ih7 hE) (ih8 hE) (fun hd => ih9 hd hE) (fun hd => ih10 hd hE)
+  | convEtaR _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 =>
     intro _ hE; exact .convEtaR (ih1 hE) (ih2 hE) h3 (ih3 hE) (ih4 hE) (fun hd => ih5 hd hE) (fun hd => ih6 hd hE)
-      h8 h9 h10 h11 h12 (ih7 hE) (ih8 hE) (ih9 hE) (ih10 hE)
-      (fun hd => ih11 hd hE) (fun hd => ih12 hd hE) (fun hd => ih13 hd hE) (fun hd => ih14 hd hE)
+      h8 h9 h10 h11 h12 (ih7 hE) (ih8 hE) (fun hd => ih9 hd hE) (fun hd => ih10 hd hE)
   | convNatL h1 _ ih => intro _ hE; exact .convNatL h1 (ih hE)
   | convNatR h1 _ ih => intro _ hE; exact .convNatR h1 (ih hE)
-  | convStrL _ _ _ ih1 ih2 ih3 => intro _ hE; exact .convStrL (ih1 hE) (ih2 hE) (ih3 hE)
-  | convStrR _ _ _ ih1 ih2 ih3 => intro _ hE; exact .convStrR (ih1 hE) (ih2 hE) (ih3 hE)
   | convStructEta _ ih => intro _ hE; exact .convStructEta (ih hE)
   | convStructEtaR _ ih => intro _ hE; exact .convStructEtaR (ih hE)
   | convUnit h1 h2 _ _ h5 h6 h7 h8 h9 h10 h11 _ _ _ ih1 ih2 ih3 ih4 ih5 =>
@@ -1227,12 +1328,14 @@ theorem Derives.mono_locals {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ 
   | headConst h1 h2 h3 _ ih => intro _ hE; exact .headConst h1 h2 h3 (ih hE)
   | headProj _ _ ih1 ih2 => intro _ hE; exact .headProj (ih1 hE) (ih2 hE)
   | headStuck _ ih => intro _ hE; exact .headStuck (ih hE)
+  | headLet => intro _ _; exact .headLet
   | inferBound h1 h2 _ ih => intro _ hE; exact .inferBound h1 h2 (ih hE)
   | inferFree h1 h2 h3 => intro _ hE; exact .inferFree h1 (hE _ _ h2) h3
   | inferSort h1 h2 h3 => intro _ _; exact .inferSort h1 h2 h3
   | inferConst h1 h2 h3 h4 h5 _ ih => intro _ hE; exact .inferConst h1 h2 h3 h4 h5 (ih hE)
   | inferNat h1 h2 h3 => intro _ _; exact .inferNat h1 h2 h3
   | inferStr h1 _ ih => intro _ hE; exact .inferStr h1 (ih hE)
+  | inferByteArray h1 _ ih => intro _ hE; exact .inferByteArray h1 (ih hE)
   | appIOUses h1 _ _ h4 _ _ ih1 ih2 ih3 ih4 => intro _ hE; exact .appIOUses h1 (ih1 hE) (ih2 hE) h4 (ih3 hE) (ih4 hE)
   | appIOAvoids h1 _ _ h4 h5 _ ih1 ih2 ih3 => intro _ hE; exact .appIOAvoids h1 (ih1 hE) (ih2 hE) h4 h5 (ih3 hE)
   | appFullUses h1 _ _ h4 _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
@@ -1256,6 +1359,7 @@ theorem Derives.mono_locals {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ 
   | vSortFull h1 => intro _ _; exact .vSortFull h1
   | vNat h1 h2 => intro _ _; exact .vNat h1 h2
   | vStr _ ih => intro _ hE; exact .vStr (ih hE)
+  | vByteArray _ ih => intro _ hE; exact .vByteArray (ih hE)
   | vLamIO _ ih => intro _ hE; exact .vLamIO (ih hE)
   | vLamFull _ _ _ h4 h5 _ ih1 ih2 ih3 ih4 => intro _ hE; exact .vLamFull (ih1 hE) (ih2 hE) (ih3 hE) h4 h5 (ih4 hE)
   | vPiIO h1 _ ih => intro _ hE; exact .vPiIO h1 (ih hE)
@@ -1278,22 +1382,59 @@ theorem Derives.mono_locals {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ 
   | propPi _ h2 _ h4 h5 _ _ ih1 ih2 ih3 ih4 => intro _ hE; exact .propPi (ih1 hE) h2 (ih2 hE) h4 h5 (ih3 hE) (ih4 hE)
   | propYes _ _ _ h4 ih1 ih2 ih3 => intro _ hE; exact .propYes (ih1 hE) (ih2 hE) (ih3 hE) h4
   | propNo _ _ _ h4 ih1 ih2 ih3 => intro _ hE; exact .propNo (ih1 hE) (ih2 hE) (ih3 hE) h4
-  | propGuardSkip => intro _ _; exact .propGuardSkip
-  | propGuardCheck _ ih => intro _ hE; exact .propGuardCheck (ih hE)
-  | projPropIO => intro _ _; exact .projPropIO
-  | projPropDeclared h1 => intro _ _; exact .projPropDeclared h1
-  | projPropCheck h1 _ ih => intro _ hE; exact .projPropCheck h1 (ih hE)
-  | projType _ h2 hs h3 h4 h5 _ _ _ _ _ h11 _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
-    intro _ hE; exact .projType (ih1 hE) h2 hs h3 h4 h5 (ih2 hE) (ih3 hE) (ih4 hE) (ih5 hE) (ih6 hE) h11 (ih7 hE) (ih8 hE)
+  | projType _ h2 hs h3 h4 h5 _ _ _ _ h10 _ ih1 ih2 ih3 ih4 ih5 ih6 =>
+    intro _ hE; exact .projType (ih1 hE) h2 hs h3 h4 h5 (ih2 hE) (ih3 hE) (ih4 hE) (ih5 hE) h10 (ih6 hE)
   | projFieldsDone => intro _ _; exact .projFieldsDone
-  | projFieldsUses h1 _ h3 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 =>
-    intro _ hE; exact .projFieldsUses h1 (ih1 hE) h3 (fun hp => ih2 hp hE) (fun hp => ih3 hp hE) (ih4 hE) (ih5 hE) (ih6 hE)
+  | projFieldsUses h1 _ h3 _ _ _ ih1 ih2 ih3 ih4 =>
+    intro _ hE; exact .projFieldsUses h1 (ih1 hE) h3 (ih2 hE) (ih3 hE) (ih4 hE)
   | projFieldsAvoids h1 _ h3 h4 _ _ ih1 ih2 ih3 => intro _ hE; exact .projFieldsAvoids h1 (ih1 hE) h3 h4 (ih2 hE) (ih3 hE)
   | checkValueBase _ _ _ _ ih1 ih2 ih3 ih4 =>
     intro _ hE; exact .checkValueBase (ih1 hE) (ih2 hE) (fun hd => ih3 hd hE) (fun hd => ih4 hd hE)
   | checkValueLamSame h1 h2 _ h4 h5 _ ih1 ih2 => intro _ hE; exact .checkValueLamSame h1 h2 (ih1 hE) h4 h5 (ih2 hE)
   | checkValueLamDiff h1 h2 h3 _ _ _ _ _ _ h10 h11 _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 =>
     intro _ hE; exact .checkValueLamDiff h1 h2 h3 (ih1 hE) (ih2 hE) (ih3 hE) (ih4 hE) (fun hd => ih5 hd hE) (fun hd => ih6 hd hE) h10 h11 (ih7 hE)
+  | unitLikePi _ h2 _ h4 h5 _ _ ih1 ih2 ih3 ih4 =>
+    intro _ hE; exact .unitLikePi (ih1 hE) h2 (ih2 hE) h4 h5 (ih3 hE) (ih4 hE)
+  | unitLikeStruct _ h2 h3 _ _ _ ih1 ih2 ih3 ih4 =>
+    intro _ hE; exact .unitLikeStruct (ih1 hE) h2 h3 (ih2 hE) (ih3 hE) (ih4 hE)
+  | unitFieldsEnd _ h2 ih1 =>
+    intro _ hE; exact .unitFieldsEnd (ih1 hE) h2
+  | unitFieldsProp _ h2 _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
+    intro _ hE; exact .unitFieldsProp (ih1 hE) h2 (ih2 hE) (ih3 hE) h5 h6 (ih4 hE) (ih5 hE)
+  | unitFieldsUnit _ h2 _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
+    intro _ hE; exact .unitFieldsUnit (ih1 hE) h2 (ih2 hE) (ih3 hE) h5 h6 (ih4 hE) (ih5 hE)
+  | convUnitLike h1 h2 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 =>
+    intro _ hE; exact .convUnitLike h1 h2 (ih1 hE) (ih2 hE) (ih3 hE) (fun hd => ih4 hd hE) (fun hd => ih5 hd hE)
+  | partialRecBase h1 _ _ _ ih1 ih2 ih3 =>
+    intro _ hE; exact .partialRecBase h1 (ih1 hE) (fun hd => ih2 hd hE) (fun hd => ih3 hd hE)
+  | partialRecStep _ h2 _ h4 _ _ _ _ h9 h10 h11 h12 h13 h14 h15 h16 _ _ _ _ _ _ _
+      ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 =>
+    intro _ hE
+    exact .partialRecStep (ih1 hE) h2 (ih2 hE) h4 (ih3 hE) (ih4 hE)
+      (fun hd => ih5 hd hE) (fun hd => ih6 hd hE) h9 h10 h11 h12 h13 h14 h15 h16
+      (ih7 hE) (ih8 hE) (ih9 hE) (ih10 hE) (ih11 hE) (ih12 hE) (ih13 hE)
+  | convPartialRec _ _ _ _ ih1 ih2 ih3 ih4 =>
+    intro _ hE; exact .convPartialRec (ih1 hE) (ih2 hE) (fun hd => ih3 hd hE) (fun hd => ih4 hd hE)
+
+/-- Transitivity of weak-head normalization (`whnf`). -/
+theorem Derives.whnf_trans {W : World} {Δ : Ctx} {a b c : CVal}
+    (h1 : Derives W Δ (.whnf a b)) (h2 : Derives W Δ (.whnf b c)) :
+    Derives W Δ (.whnf a c) := by
+  generalize hf : Form.whnf a b = f at h1
+  induction h1 generalizing a b with
+  | whnfRefl => cases hf; exact h2
+  | whnfStep hstep _ _ ih => cases hf; exact .whnfStep hstep (ih h2 rfl)
+  | _ => cases hf
+
+/-- Prepend a WHNF reduction to a `unitLike` derivation (mirrors `isProp_of_whnf`). -/
+theorem Derives.unitLike_of_whnf {W : World} {Δ : Ctx} {T T' : CVal}
+    (hw : Derives W Δ (.whnf T T')) (hu : Derives W Δ (.unitLike T')) :
+    Derives W Δ (.unitLike T) := by
+  cases hu with
+  | unitLikePi hw' hpi hdom hPB hDB hinst hchild =>
+    exact .unitLikePi (Derives.whnf_trans hw hw') hpi hdom hPB hDB hinst hchild
+  | unitLikeStruct hw' hst hlen hct him hfields =>
+    exact .unitLikeStruct (Derives.whnf_trans hw hw') hst hlen hct him hfields
 
 /-- Every universe level appearing in `e` is semantically constant (`Lvl.AllowedIn []`) and
 syntactically closed (`W.LevelUsesOnly j []`, matching `!meta.polymorphic`). -/
@@ -1307,6 +1448,7 @@ inductive TermMonomorphic (W : World) : Std.U32 → Prop where
       TermMonomorphic W e
   | nat {e k} : W.node e = some (.Nat k) → TermMonomorphic W e
   | str {e s} : W.node e = some (.Str s) → TermMonomorphic W e
+  | byteArray {e bs} : W.node e = some (.ByteArray bs) → TermMonomorphic W e
   | app {e f a} : W.node e = some (.App f a) → TermMonomorphic W f → TermMonomorphic W a →
       TermMonomorphic W e
   | lam {e d b} : W.node e = some (.Lam d b) → TermMonomorphic W d → TermMonomorphic W b →

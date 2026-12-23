@@ -12,6 +12,10 @@ open Layered.Check Layered.Nbe Layered.Nbe.Physical Layered.Terms Leap.Refinemen
 
 namespace Layered.Session
 
+theorem natLit_byteArray : ∀ nm ∈ natLitNames, nm ∈ byteArrayLitNames := by decide
+
+theorem byteArrayLit_strLit : ∀ nm ∈ byteArrayLitNames, nm ∈ strLitNames := by decide
+
 theorem natLit_strLit : ∀ nm ∈ natLitNames, nm ∈ strLitNames := by decide
 
 theorem strLit_fixed : ∀ nm ∈ strLitNames, nm ∈ fixedSpellings := by decide

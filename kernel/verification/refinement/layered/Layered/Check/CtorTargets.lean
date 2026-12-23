@@ -185,7 +185,7 @@ theorem spine_head_const_of_substBlock {nm : U32} {us : List U32} {args : List R
       · simp [RawTerm.spine] at h
   | .const _ _, _, h => by simpa [RawTerm.substBlock, RawTerm.spine] using h
   | .free _, _, h | .sort _, _, h | .lam _ _, _, h | .pi _ _, _, h
-  | .letE _ _ _, _, h | .proj _ _ _, _, h | .natLit _, _, h | .strLit _, _, h => by
+  | .letE _ _ _, _, h | .proj _ _ _, _, h | .natLit _, _, h | .strLit _, _, h | .byteArrayLit _, _, h => by
     simp [RawTerm.substBlock, RawTerm.spine] at h
 
 /-- A field step of a constructor walk appends exactly one shape. -/
@@ -328,7 +328,7 @@ theorem ctorTarget_idxWF {rows : U32 → Option env.Decl} {W : World} {g : GenCo
             Γ hctx hsubEq hEqΓ
           exact ⟨e', he'⟩
       obtain ⟨e', he'⟩ := hden
-      exact cleanTerm_of_exprDenotes hnd₀ he' (fun _ _ h => by simp at h) hRes (fun _ => hStr))
+      exact cleanTerm_of_exprDenotes hnd₀ he' (fun _ _ h => by simp at h) hRes (fun {kind} _ => hStr.literal kind))
     (hKeep := by
       intro st st' e' a b x xs' n len Γ Ξ φ sub d' D' lv hc hstep hrest hkeep hQ hctx hsubEq _ hdDen _ hDEq hdAlt
       obtain ⟨hφ, hlen, hfs, ⟨r, hr, hpeel⟩, hpre, hpost⟩ := hQ
@@ -459,7 +459,7 @@ theorem ctorTarget_idxWF {rows : U32 → Option env.Decl} {W : World} {g : GenCo
     obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem ha
     have hj' : j < (RawTerm.spine rbody).2.length := by rw [← hargsR.length_eq]; exact hj
     obtain ⟨e₂, he₂, _⟩ := hTgtArgs j hj' _ (hargsR.get hj hj') ΞF subF hfsF hnF ΓF hctxF hsubEqF hΓI
-    exact cleanTerm_of_exprDenotes hnd₀ he₂ (fun _ _ h => by simp at h) hRes (fun _ => hStr)
+    exact cleanTerm_of_exprDenotes hnd₀ he₂ (fun _ _ h => by simp at h) hRes (fun {kind} _ => hStr.literal kind)
   -- the head's type reads as the former's type, the Π over `I`'s parameters and indices
   let Xs := ctxRecast hnl rfl (I.params ++ I.indices s)
   let Ph : Expr L.ζ L.ps.length nF → Prop := fun H =>

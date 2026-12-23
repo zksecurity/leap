@@ -1,3 +1,5 @@
+import Layered.Nbe.Physical.SpineChain
+import Layered.Nbe.Physical.ChainReplay
 import Layered.Nbe.Physical.Inv
 import LeapRefinement.Transfer.Twin.Env
 import LeapRefinement.Transfer.Twin.Error
@@ -199,14 +201,25 @@ theorem known_src {W G Δ} {en : nbe.Engine} {k : Option U32} {what : Str}
     nbe.Engine.impl.known en k what = ok r :=
   nbe.Engine.impl.known_src hinv.world.declsFlat (nameMapFlat_deref hinv) hinv.world.namesWF hq h
 
-theorem string_expansion_supported_src {W G Δ} {en : nbe.Engine} {own : Option InputId}
+theorem string_shape_supported_src {W G Δ} {en : nbe.Engine} {own : Option InputId}
     {q rest : Cursor pureSignature} {r : Bool × nbe.Engine}
     (hinv : Inv W G Δ en)
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Leap.Host.Twin.Body.Kernel.nbe.Engine.impl.string_expansion_supported en).eval
-      (Leap.Host.Twin.Body.Kernel.nbe.Engine.impl.string_expansion_supported en).entry q = ok (r, rest)) :
-    nbe.Engine.impl.string_expansion_supported en = ok r :=
-  nbe.Engine.impl.string_expansion_supported_src hinv.world.declsFlat
+    (h : (Leap.Host.Twin.Body.Kernel.nbe.Engine.impl.string_shape_supported en).eval
+      (Leap.Host.Twin.Body.Kernel.nbe.Engine.impl.string_shape_supported en).entry q = ok (r, rest)) :
+    nbe.Engine.impl.string_shape_supported en = ok r :=
+  nbe.Engine.impl.string_shape_supported_src hinv.world.declsFlat
+    hinv.world.storeWF.packed hinv.world.storeWF.extra hinv.world.storeWF.level_args
+    hinv.world.srcLevelArenaWF.mem hq h
+
+theorem byte_array_type_src {W G Δ} {en : nbe.Engine} {own : Option InputId}
+    {q rest : Cursor pureSignature} {r : core.result.Result nbe.V nbe.Fail × nbe.Engine}
+    (hinv : Inv W G Δ en)
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Leap.Host.Twin.Body.Kernel.nbe.Engine.byte_array_type en).eval
+      (Leap.Host.Twin.Body.Kernel.nbe.Engine.byte_array_type en).entry q = ok (r, rest)) :
+    nbe.Engine.byte_array_type en = ok r :=
+  nbe.Engine.byte_array_type_src hinv.world.declsFlat (nameMapFlat_deref hinv) hinv.world.namesWF
     hinv.world.storeWF.packed hinv.world.storeWF.extra hinv.world.storeWF.level_args
     hinv.world.srcLevelArenaWF.mem hq h
 
@@ -268,7 +281,8 @@ theorem literal_src {W G Δ} {en : nbe.Engine} {e : U32} {own : Option InputId}
     (h : (Leap.Host.Twin.Body.Kernel.nbe.Engine.literal en e).eval
       (Leap.Host.Twin.Body.Kernel.nbe.Engine.literal en e).entry q = ok (r, rest)) :
     nbe.Engine.literal en e = ok r :=
-  nbe.Engine.literal_src hinv.world.storeWF.packed.base hinv.world.storeWF.nats.base hq h
+  nbe.Engine.literal_src hinv.world.storeWF.packed.base hinv.world.storeWF.nats.base
+    hinv.world.storeWF.byte_arrays.base hq h
 
 theorem major_function_expected_src {W G Δ} {en : nbe.Engine} {n : U32} {levels : nbe.List}
     {args : Slice nbe.V} {own : Option InputId} {q rest : Cursor pureSignature}
@@ -318,15 +332,6 @@ theorem pi_uses_binder_src {W G Δ} {en : nbe.Engine} {pi : nbe.Pi} {own : Optio
     (fun _ hv => view_t_eq hv ▸ hinv.world.storeWF.packed)
     (fun _ hv => view_t_eq hv ▸ hinv.world.storeWF.wide_masks) hq h
 
-theorem positive_instance_src {W G Δ} {en : nbe.Engine} {l : U32} {params : Slice U32}
-    {levels : nbe.List} {own : Option InputId} {q rest : Cursor pureSignature} {r : Bool}
-    (hinv : Inv W G Δ en)
-    (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Leap.Host.Twin.Body.Kernel.nbe.Engine.positive_instance en l params levels).eval
-      (Leap.Host.Twin.Body.Kernel.nbe.Engine.positive_instance en l params levels).entry q = ok (r, rest)) :
-    nbe.Engine.positive_instance en l params levels = ok r :=
-  nbe.Engine.positive_instance_src hinv.world.srcLevelArenaWF.mem hinv.levels.mem hq h
-
 theorem same_closure_src {W G Δ} {en : nbe.Engine} {x y : nbe.V} {own : Option InputId}
     {q rest : Cursor pureSignature} {r : core.result.Result Bool nbe.Fail × nbe.Engine}
     (hinv : Inv W G Δ en)
@@ -362,16 +367,6 @@ theorem same_opaque_atom_src {W G Δ} {en : nbe.Engine} {x y : nbe.V} {own : Opt
       (Leap.Host.Twin.Body.Kernel.nbe.Engine.same_opaque_atom en x y).entry q = ok (r, rest)) :
     nbe.Engine.same_opaque_atom en x y = ok r :=
   nbe.Engine.same_opaque_atom_src hinv.levels.mem hq h
-
-theorem string_parts_src {W G Δ} {en : nbe.Engine} {own : Option InputId}
-    {q rest : Cursor pureSignature}
-    {r : core.result.Result (U32 × U32 × U32 × U32 × U32) nbe.Fail × nbe.Engine}
-    (hinv : Inv W G Δ en)
-    (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Leap.Host.Twin.Body.Kernel.nbe.Engine.string_parts en).eval
-      (Leap.Host.Twin.Body.Kernel.nbe.Engine.string_parts en).entry q = ok (r, rest)) :
-    nbe.Engine.string_parts en = ok r :=
-  nbe.Engine.string_parts_src hinv.world.declsFlat (nameMapFlat_deref hinv) hinv.world.namesWF hq h
 
 theorem string_type_src {W G Δ} {en : nbe.Engine} {own : Option InputId}
     {q rest : Cursor pureSignature} {r : core.result.Result nbe.V nbe.Fail × nbe.Engine}
@@ -560,5 +555,43 @@ theorem universe_terms_level_eq_src {W G Δ} {en : nbe.Engine} {av bv : U32}
       (Leap.Host.Twin.Body.Kernel.universe.Terms.level_eq en.t av bv).entry q = ok (r, rest)) :
     universe.Terms.level_eq en.t av bv = ok r :=
   universe.Terms.level_eq_src hinv.world.srcLevelArenaWF.mem hq h
+
+open Leap.Refinement.Fixpoint
+
+theorem congruent_chain_src {W G Δ} {en : nbe.Engine} {x y : nbe.V} {own : Option InputId}
+    {q rest : Cursor pureSignature} {r : Bool × nbe.Engine}
+    (hinv : Inv W G Δ en) (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Twin.Body.Kernel.nbe.Engine.congruent_chain en x y).eval
+      (Twin.Body.Kernel.nbe.Engine.congruent_chain en x y).entry q = Result.ok (r, rest)) :
+    nbe.Engine.congruent_chain en x y = Result.ok r := by
+  refine ChainReplay.congruent_chain_src ?_
+    (by intros; exact absent_arguments_src (by assumption) (by assumption) (by assumption))
+    ?_ hinv hq h
+  · intro e x y own q rest b e' hinv legal run
+    have src := same_head_src hinv legal run
+    refine ⟨src, ?_⟩
+    have h := src
+    unfold nbe.Engine.same_head at h
+    obtain ⟨_, hv, h⟩ := bind_eq_ok h
+    obtain ⟨_, hx, h⟩ := bind_eq_ok h
+    obtain ⟨_, hv', h⟩ := bind_eq_ok h
+    obtain ⟨_, hy, _⟩ := bind_eq_ok h
+    obtain ⟨sx, hsx, _⟩ := view_val_spec hv hx
+    obtain ⟨sy, hsy, _⟩ := view_val_spec hv' hy
+    obtain ⟨_, rx⟩ := hinv.valsRead x sx hsx
+    obtain ⟨_, ry⟩ := hinv.valsRead y sy hsy
+    exact (hinv.of_same_head rx ry src).1.inv
+  · intro e x y b e' hinv src
+    have h := src
+    unfold nbe.Engine.absent_pair at h
+    obtain ⟨_, hv, h⟩ := bind_eq_ok h
+    obtain ⟨_, hx, h⟩ := bind_eq_ok h
+    obtain ⟨_, hv', h⟩ := bind_eq_ok h
+    obtain ⟨_, hy, _⟩ := bind_eq_ok h
+    obtain ⟨sx, hsx, _⟩ := view_val_spec hv hx
+    obtain ⟨sy, hsy, _⟩ := view_val_spec hv' hy
+    obtain ⟨_, rx⟩ := hinv.valsRead x sx hsx
+    obtain ⟨_, ry⟩ := hinv.valsRead y sy hsy
+    exact (chain_absent hinv rx ry src).1.inv
 
 end Layered.Nbe.Physical.KnotSrc

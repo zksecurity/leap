@@ -12,7 +12,7 @@ noncomputable section
 
 open Aeneas Aeneas.Std Result Kernel Leap.Refinement.Fixpoint Leap.Host Leap.Host.Occurrence Leap.Host.PureRun
 open Leap.Statement Leap.EndStatement Leap.Refinement.Terms
-open Leap.Host.Accessors (arena_try_get_transfer)
+open Leap.Host.Accessors (arena_try_get_transfer arena_get_uncached_transfer)
 open Leap.Host.Generated (PageRecordKind)
 
 namespace Leap.Host.Transfer
@@ -27,19 +27,31 @@ theorem synthetic.is_protected_src {env1 : env.Environment} {n : U32} {own : Opt
     synthetic.is_protected env1 n = ok r := by
   rw [Leap.Host.Twin.Body.Kernel.synthetic.is_protected.eq_body] at h
   unfold synthetic.is_protected
-  obtain ⟨a, ha, h⟩ := body_bind_lift_ok h
-  rw [ha, bind_ok]
-  have hnames : a = env1.names := by
-    unfold env.Environment.impl.names at ha
-    exact (Result.ok_injective ha).symm
-  subst hnames
   obtain ⟨i, hi, h⟩ := body_bind_lift_ok h
   rw [hi, bind_ok]
-  obtain ⟨o, mid, ht, h⟩ := body_bind_ok h
-  have ht' : verified_arena.Arena.try_get alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord
-      env1.names i = ok o := arena_try_get_transfer .ArcStr hw hq ht
-  rw [ht', bind_ok]
-  exact (body_lift_ok h).1
+  obtain ⟨a, ha, h⟩ := body_bind_lift_ok h
+  rw [ha, bind_ok]
+  obtain ⟨i1, hi1, h⟩ := body_bind_lift_ok h
+  rw [hi1, bind_ok]
+  by_cases hge : i ≥ i1
+  · replace h := (body_dite_pos hge).symm.trans h
+    simp only [hge, ↓reduceIte]
+    exact (body_lift_ok h).1
+  · replace h := (body_dite_neg hge).symm.trans h
+    simp only [hge, ↓reduceIte, bind_ok]
+    obtain ⟨a1, ha1, h⟩ := body_bind_lift_ok h
+    have haEq : a = env1.names := by
+      unfold env.Environment.impl.names at ha
+      exact (Result.ok_injective ha).symm
+    have ha1Eq : a1 = env1.names := by
+      unfold env.Environment.impl.names at ha1
+      exact (Result.ok_injective ha1).symm
+    subst haEq; subst ha1Eq
+    obtain ⟨er, mid, ht, h⟩ := body_bind_ok h
+    have ht' : storage.producer.Arena.get_uncached alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord
+        env1.names i = ok er := arena_get_uncached_transfer .ArcStr hw hq ht
+    rw [ht', bind_ok]
+    exact (body_lift_ok h).1
 
 /-- A returning pure run of `synthetic::resolve` gives the source equation: `position`, a dite on
 `context.live`, then either the name map lookup or one `and_then` lift. -/
@@ -136,6 +148,40 @@ theorem synthetic.require_src {env1 : env.Environment} {context : synthetic.Cont
   | some val =>
     dsimp only at h ⊢
     simp only [core.option.Option.ok_or_else]
+    exact (body_lift_ok h).1
+
+/-- A returning pure run of `Context::is_hidden_native_call` on a cursor of legal replies gives the source equation. -/
+theorem synthetic.Context.is_hidden_native_call_src
+    {ctx : synthetic.Context} {ev : env.Environment} {n : U32} {arity : Usize}
+    (hw : FlatBaseOK alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord ev.names.base)
+    {own : Option InputId} {q rest : Cursor pureSignature} {r : Bool}
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Twin.Body.Kernel.synthetic.Context.is_hidden_native_call ctx ev n arity).eval
+      (Twin.Body.Kernel.synthetic.Context.is_hidden_native_call ctx ev n arity).entry q =
+      Result.ok (r, rest)) :
+    synthetic.Context.is_hidden_native_call ctx ev n arity = Result.ok r := by
+  rw [Twin.Body.Kernel.synthetic.Context.is_hidden_native_call.eq_body] at h
+  unfold synthetic.Context.is_hidden_native_call
+  obtain ⟨o, ho, h⟩ := body_bind_lift_ok h
+  rw [ho, bind_ok]
+  obtain ⟨b, hb, h⟩ := body_bind_lift_ok h
+  rw [hb, bind_ok]
+  by_cases hbt : b = true
+  · replace h := (body_dite_pos hbt).symm.trans h
+    simp only [hbt, ↓reduceIte]
+    obtain ⟨na, hna, h⟩ := body_bind_lift_ok h
+    rw [hna, bind_ok]
+    obtain ⟨i, hi, h⟩ := body_bind_lift_ok h
+    rw [hi, bind_ok]
+    cases Result.ok_injective hna
+    obtain ⟨a1, _, hc, h⟩ := body_bind_ok h
+    have hc' : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
+        alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord ev.names i = Result.ok a1 :=
+      Leap.Host.Accessors.arena_index_transfer .ArcStr hw hq hc
+    rw [hc', bind_ok]
+    exact (body_lift_ok h).1
+  · replace h := (body_dite_neg hbt).symm.trans h
+    simp only [hbt]
     exact (body_lift_ok h).1
 
 end Leap.Host.Transfer

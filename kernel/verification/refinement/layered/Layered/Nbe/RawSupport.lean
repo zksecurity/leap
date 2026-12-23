@@ -24,6 +24,7 @@ theorem nodesAvoids_pi_inv {e d b : H} {i : Nat} (he : nodes (index e) = some (.
   | const hX => rw [he] at hX; cases hX
   | nat hX => rw [he] at hX; cases hX
   | str hX => rw [he] at hX; cases hX
+  | bytes hX => rw [he] at hX; cases hX
   | app hX _ _ => rw [he] at hX; cases hX
   | lam hX _ _ => rw [he] at hX; cases hX
   | letE hX _ _ _ => rw [he] at hX; cases hX

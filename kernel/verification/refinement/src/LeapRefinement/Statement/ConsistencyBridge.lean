@@ -327,7 +327,7 @@ theorem row_name_shape_of_rowsOf {before : List Entry} {d : Decl} {rs : List Row
     simp only [List.mem_singleton] at hr; subst hr; simp [Decl.sigs]
 
 /-- No name in `Model.spelledNames` is a recursor name (`Decl.declaresRec d n`).
-Proof idea: inspect the 25 concrete names in `spelledNames`; none ends in `"rec"` or `"rec_k"`. -/
+Proof idea: inspect the 31 concrete names in `spelledNames`; none ends in `"rec"` or `"rec_k"`. -/
 theorem spelled_not_recursor {d : Decl} {n : Name} (hsp : n ∈ spelledNames) :
     ¬ Decl.declaresRec d n := by
   intro hrec
@@ -340,7 +340,7 @@ theorem spelled_not_recursor {d : Decl} {n : Name} (hsp : n ∈ spelledNames) :
         rw [String.toList_append, h4]; rfl
       simp only [spelledNames, List.mem_cons, List.not_mem_nil, or_false] at hsp
       rcases hsp with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h |
-          h | h | h | h | h | h <;>
+          h | h | h | h | h | h | h | h | h | h | h | h <;>
         (simp only [Lean.Name.str.injEq] at h; obtain ⟨-, h⟩ := h
          have := congrArg String.toList h; rw [hlist] at this; simp at this)
   | _ => exact hrec

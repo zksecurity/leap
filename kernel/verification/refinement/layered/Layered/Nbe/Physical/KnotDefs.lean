@@ -1,7 +1,7 @@
 import Layered.Stateful.KeyDispatch
 import Layered.Nbe.Physical.Contracts
 import LeapRefinement.Host.PureRun
-import LeapRefinement.Host.Twin.Bodies.L014_0
+import LeapRefinement.Host.Twin.Bodies.L016_1
 
 /-! The evaluator group's knot on the twin: each of the members' contract is its `Proof.Core` field's spec read
 pointwise (one input, one returning value), and `Body.mutual_spec` gives every member's run its contract from the
@@ -123,7 +123,7 @@ def Post.Engine_projection_type (W : World) (x : In Engine.projection_type.index
 
 /-- `projection_type_loop0` satisfies `ProjTypeLoop0Spec` at one call. -/
 def Post.Engine_projection_type_loop0 (W : World) (x : In Engine.projection_type_loop0.index) (w : Out Engine.projection_type_loop0.index) : Prop :=
-  ProjTypeLoop0Spec W (fun a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 a41 a42 a43 a44 a45 a46 a47 a48 a49 a50 a51 a52 => point x w (show In Engine.projection_type_loop0.index from (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31, a32, a33, a34, a35, a36, a37, a38, a39, a40, a41, a42, a43, a44, a45, a46, a47, a48, a49, a50, a51, a52)))
+  ProjTypeLoop0Spec W (fun a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 a41 a42 a43 a44 a45 a46 a47 a48 a49 a50 => point x w (show In Engine.projection_type_loop0.index from (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31, a32, a33, a34, a35, a36, a37, a38, a39, a40, a41, a42, a43, a44, a45, a46, a47, a48, a49, a50)))
 
 /-- `pi_apply` satisfies `PiApplySpec` at one call. -/
 def Post.Engine_pi_apply (W : World) (x : In Engine.pi_apply.index) (w : Out Engine.pi_apply.index) : Prop :=
@@ -341,17 +341,9 @@ def Post.Engine_conv_lambdas_closure_Insts_CoreOpsFunctionFnMutTupleResultBoolFa
 def Post.Engine_conv_lambdas_closure_Insts_CoreOpsFunctionFnMutTupleResultBoolFail_call_mut_loop (W : World) (x : In Engine.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop.index) (w : Out Engine.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop.index) : Prop :=
   ConvLambdasLoopSpec W (fun a1 a2 a3 a4 => point x w (show In Engine.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop.index from (a1, a2, a3, a4)))
 
-/-- `body_type` satisfies `BodyTypeSpec` at one call. -/
-def Post.Engine_body_type (W : World) (x : In Engine.body_type.index) (w : Out Engine.body_type.index) : Prop :=
-  BodyTypeSpec W (fun a1 a2 a3 => point x w (show In Engine.body_type.index from (a1, a2, a3)))
-
-/-- `string_constructor` satisfies `StringCtorSpec` at one call. -/
-def Post.Engine_string_constructor (W : World) (x : In Engine.string_constructor.index) (w : Out Engine.string_constructor.index) : Prop :=
-  StringCtorSpec W (fun a1 a2 => point x w (show In Engine.string_constructor.index from (a1, a2)))
-
-/-- `string_list` satisfies `StringListSpec` at one call. -/
-def Post.Engine_string_list (W : World) (x : In Engine.string_list.index) (w : Out Engine.string_list.index) : Prop :=
-  StringListSpec W (fun a1 a2 => point x w (show In Engine.string_list.index from (a1, a2)))
+/-- `byte_array_data` satisfies `ByteArrayDataSpec` at one call. -/
+def Post.Engine_byte_array_data (W : World) (x : In Engine.byte_array_data.index) (w : Out Engine.byte_array_data.index) : Prop :=
+  ByteArrayDataSpec W (fun a1 a2 => point x w (show In Engine.byte_array_data.index from (a1, a2)))
 
 /-- `conv_eta` satisfies `ConvEtaSpec` at one call. -/
 def Post.Engine_conv_eta (W : World) (x : In Engine.conv_eta.index) (w : Out Engine.conv_eta.index) : Prop :=
@@ -467,7 +459,7 @@ def Post.Engine_infer_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultVF
 
 /-- `projection_type_loop0_loop0` satisfies `ProjTypeLoop0Loop0Spec` at one call. -/
 def Post.Engine_projection_type_loop0_loop0 (W : World) (x : In Engine.projection_type_loop0_loop0.index) (w : Out Engine.projection_type_loop0_loop0.index) : Prop :=
-  ProjTypeLoop0Loop0Spec W (fun a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 a41 a42 a43 a44 a45 a46 a47 a48 a49 a50 a51 a52 a53 a54 a55 a56 a57 => point x w (show In Engine.projection_type_loop0_loop0.index from (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31, a32, a33, a34, a35, a36, a37, a38, a39, a40, a41, a42, a43, a44, a45, a46, a47, a48, a49, a50, a51, a52, a53, a54, a55, a56, a57)))
+  ProjTypeLoop0Loop0Spec W (fun a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 a41 a42 a43 a44 a45 a46 a47 a48 a49 a50 a51 a52 a53 a54 a55 => point x w (show In Engine.projection_type_loop0_loop0.index from (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31, a32, a33, a34, a35, a36, a37, a38, a39, a40, a41, a42, a43, a44, a45, a46, a47, a48, a49, a50, a51, a52, a53, a54, a55)))
 
 /-- `eval_let` satisfies `EvalLetSpec` at one call. -/
 def Post.Engine_eval_let (W : World) (x : In Engine.eval_let.index) (w : Out Engine.eval_let.index) : Prop :=
@@ -555,27 +547,11 @@ def Post.Engine_constructor_of_family (W : World) (x : In Engine.constructor_of_
 
 /-- `structure_eta` satisfies `StructureEtaSpec` at one call. -/
 def Post.Engine_structure_eta (W : World) (x : In Engine.structure_eta.index) (w : Out Engine.structure_eta.index) : Prop :=
-  StructureEtaSpec W (fun a1 a2 a3 a4 => point x w (show In Engine.structure_eta.index from (a1, a2, a3, a4)))
+  StructureEtaSpec W (fun a1 a2 a3 => point x w (show In Engine.structure_eta.index from (a1, a2, a3)))
 
 /-- `structure_eta_loop` satisfies `StructureEtaLoopSpec` at one call. -/
 def Post.Engine_structure_eta_loop (W : World) (x : In Engine.structure_eta_loop.index) (w : Out Engine.structure_eta_loop.index) : Prop :=
   StructureEtaLoopSpec W (fun a1 a2 a3 a4 a5 => point x w (show In Engine.structure_eta_loop.index from (a1, a2, a3, a4, a5)))
-
-/-- `proof_only_structure` satisfies `ProofOnlySpec` at one call. -/
-def Post.Engine_proof_only_structure (W : World) (x : In Engine.proof_only_structure.index) (w : Out Engine.proof_only_structure.index) : Prop :=
-  ProofOnlySpec W (fun a1 a2 a3 a4 => point x w (show In Engine.proof_only_structure.index from (a1, a2, a3, a4)))
-
-/-- `proof_only_structure_loop` satisfies `ProofOnlyLoopSpec` at one call. -/
-def Post.Engine_proof_only_structure_loop (W : World) (x : In Engine.proof_only_structure_loop.index) (w : Out Engine.proof_only_structure_loop.index) : Prop :=
-  ProofOnlyLoopSpec W (fun a1 a2 a3 a4 => point x w (show In Engine.proof_only_structure_loop.index from (a1, a2, a3, a4)))
-
-/-- `fields_are_proofs` satisfies `FieldsAreProofsSpec` at one call. -/
-def Post.Engine_fields_are_proofs (W : World) (x : In Engine.fields_are_proofs.index) (w : Out Engine.fields_are_proofs.index) : Prop :=
-  FieldsAreProofsSpec W (fun a1 a2 => point x w (show In Engine.fields_are_proofs.index from (a1, a2)))
-
-/-- `fields_are_proofs.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once` satisfies `FieldsAreProofsClosureSpec` at one call. -/
-def Post.Engine_fields_are_proofs_closure_Insts_CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail_call_once (W : World) (x : In Engine.fields_are_proofs.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index) (w : Out Engine.fields_are_proofs.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index) : Prop :=
-  FieldsAreProofsClosureSpec W (fun a1 a2 => point x w (show In Engine.fields_are_proofs.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index from (a1, a2)))
 
 /-- `k_constructor` satisfies `KConstructorSpec` at one call. -/
 def Post.Engine_k_constructor (W : World) (x : In Engine.k_constructor.index) (w : Out Engine.k_constructor.index) : Prop :=
@@ -625,9 +601,9 @@ def Post.Engine_nat_from_whnf_loop0 (W : World) (x : In Engine.nat_from_whnf_loo
 def Post.Engine_as_nat (W : World) (x : In Engine.as_nat.index) (w : Out Engine.as_nat.index) : Prop :=
   AsNatSpec W (fun a1 a2 => point x w (show In Engine.as_nat.index from (a1, a2)))
 
-/-- `string_list_loop` satisfies `StringListLoopSpec` at one call. -/
-def Post.Engine_string_list_loop (W : World) (x : In Engine.string_list_loop.index) (w : Out Engine.string_list_loop.index) : Prop :=
-  StringListLoopSpec W (fun a1 a2 a3 a4 a5 a6 => point x w (show In Engine.string_list_loop.index from (a1, a2, a3, a4, a5, a6)))
+/-- `byte_array_data_loop` satisfies `ByteArrayDataLoopSpec` at one call. -/
+def Post.Engine_byte_array_data_loop (W : World) (x : In Engine.byte_array_data_loop.index) (w : Out Engine.byte_array_data_loop.index) : Prop :=
+  ByteArrayDataLoopSpec W (fun a1 a2 a3 a4 a5 a6 a7 a8 => point x w (show In Engine.byte_array_data_loop.index from (a1, a2, a3, a4, a5, a6, a7, a8)))
 
 /-- `conv_spines_loop` satisfies `ConvSpinesLoopSpec` at one call. -/
 def Post.Engine_conv_spines_loop (W : World) (x : In Engine.conv_spines_loop.index) (w : Out Engine.conv_spines_loop.index) : Prop :=
@@ -648,6 +624,54 @@ def Post.Engine_same_family_instance_loop (W : World) (x : In Engine.same_family
 /-- `constructor_of_family_loop` satisfies `ConstructorOfFamilyLoopSpec` at one call. -/
 def Post.Engine_constructor_of_family_loop (W : World) (x : In Engine.constructor_of_family_loop.index) (w : Out Engine.constructor_of_family_loop.index) : Prop :=
   ConstructorOfFamilyLoopSpec W (fun a1 a2 a3 a4 => point x w (show In Engine.constructor_of_family_loop.index from (a1, a2, a3, a4)))
+
+/-- `conv_partial_recursor` satisfies `ConvTypesSpec` at one call. -/
+def Post.Engine_conv_partial_recursor (W : World) (x : In Engine.conv_partial_recursor.index) (w : Out Engine.conv_partial_recursor.index) : Prop :=
+  ConvTypesSpec W (fun a1 a2 a3 => point x w (show In Engine.conv_partial_recursor.index from (a1, a2, a3)))
+
+/-- `conv_partial_recursor_step` satisfies `ConvPartialRecStepSpec` at one call. -/
+def Post.Engine_conv_partial_recursor_step (W : World) (x : In Engine.conv_partial_recursor_step.index) (w : Out Engine.conv_partial_recursor_step.index) : Prop :=
+  ConvPartialRecStepSpec W (fun a1 a2 a3 a4 a5 a6 a7 a8 => point x w (show In Engine.conv_partial_recursor_step.index from (a1, a2, a3, a4, a5, a6, a7, a8)))
+
+/-- `conv_partial_recursor_step.closure` satisfies `ConvPartialRecStepClosureSpec` at one call. -/
+def Post.Engine_conv_partial_recursor_step_closure_Insts_CoreOpsFunctionFnOnceTupleMut9EngineResultBoolFail_call_once (W : World) (x : In Engine.conv_partial_recursor_step.closure.Insts.CoreOpsFunctionFnOnceTupleMut9EngineResultBoolFail.call_once.index) (w : Out Engine.conv_partial_recursor_step.closure.Insts.CoreOpsFunctionFnOnceTupleMut9EngineResultBoolFail.call_once.index) : Prop :=
+  ConvPartialRecStepClosureSpec W (fun a1 a2 => point x w (show In Engine.conv_partial_recursor_step.closure.Insts.CoreOpsFunctionFnOnceTupleMut9EngineResultBoolFail.call_once.index from (a1, a2)))
+
+/-- `conv_partial_recursor_step.closure.closure'` satisfies `ConvPartialRecStepInnerClosureSpec` at one call. -/
+def Post.Engine_conv_partial_recursor_step_closure_closure'_Insts_CoreOpsFunctionFnOncePairMut9EngineVResultBoolFail_call_once (W : World) (x : In Engine.conv_partial_recursor_step.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut9EngineVResultBoolFail.call_once.index) (w : Out Engine.conv_partial_recursor_step.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut9EngineVResultBoolFail.call_once.index) : Prop :=
+  ConvPartialRecStepInnerClosureSpec W (fun a1 a2 => point x w (show In Engine.conv_partial_recursor_step.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut9EngineVResultBoolFail.call_once.index from (a1, a2)))
+
+/-- `is_unit_like` satisfies `IsUnitLikeSpec` at one call. -/
+def Post.Engine_is_unit_like (W : World) (x : In Engine.is_unit_like.index) (w : Out Engine.is_unit_like.index) : Prop :=
+  IsUnitLikeSpec W (fun a1 a2 => point x w (show In Engine.is_unit_like.index from (a1, a2)))
+
+/-- `is_unit_like.closure` satisfies `IsUnitLikeClosureSpec` at one call. -/
+def Post.Engine_is_unit_like_closure_Insts_CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail_call_once (W : World) (x : In Engine.is_unit_like.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once.index) (w : Out Engine.is_unit_like.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once.index) : Prop :=
+  IsUnitLikeClosureSpec W (fun a1 a2 => point x w (show In Engine.is_unit_like.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once.index from (a1, a2)))
+
+/-- `is_unit_like_core_loop` satisfies `IsUnitLikeCoreLoopSpec` at one call. -/
+def Post.Engine_is_unit_like_core_loop (W : World) (x : In Engine.is_unit_like_core_loop.index) (w : Out Engine.is_unit_like_core_loop.index) : Prop :=
+  IsUnitLikeCoreLoopSpec W (fun a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 a41 a42 a43 a44 => point x w (show In Engine.is_unit_like_core_loop.index from (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31, a32, a33, a34, a35, a36, a37, a38, a39, a40, a41, a42, a43, a44)))
+
+/-- `is_unit_like_core` satisfies `IsUnitLikeSpec` at one call. -/
+def Post.Engine_is_unit_like_core (W : World) (x : In Engine.is_unit_like_core.index) (w : Out Engine.is_unit_like_core.index) : Prop :=
+  IsUnitLikeSpec W (fun a1 a2 => point x w (show In Engine.is_unit_like_core.index from (a1, a2)))
+
+/-- `is_unit_like_core.closure` satisfies `IsUnitLikeCoreClosureSpec` at one call. -/
+def Post.Engine_is_unit_like_core_closure_Insts_CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail_call_once (W : World) (x : In Engine.is_unit_like_core.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index) (w : Out Engine.is_unit_like_core.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index) : Prop :=
+  IsUnitLikeCoreClosureSpec W (fun a1 a2 => point x w (show In Engine.is_unit_like_core.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index from (a1, a2)))
+
+/-- `unit_like_fields` satisfies `UnitLikeFieldsSpec` at one call. -/
+def Post.Engine_unit_like_fields (W : World) (x : In Engine.unit_like_fields.index) (w : Out Engine.unit_like_fields.index) : Prop :=
+  UnitLikeFieldsSpec W (fun a1 a2 => point x w (show In Engine.unit_like_fields.index from (a1, a2)))
+
+/-- `unit_like_fields.closure` satisfies `UnitLikeFieldsClosureSpec` at one call. -/
+def Post.Engine_unit_like_fields_closure_Insts_CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail_call_once (W : World) (x : In Engine.unit_like_fields.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once.index) (w : Out Engine.unit_like_fields.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once.index) : Prop :=
+  UnitLikeFieldsClosureSpec W (fun a1 a2 => point x w (show In Engine.unit_like_fields.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once.index from (a1, a2)))
+
+/-- `unit_like_fields.closure.closure'` satisfies `UnitLikeFieldsInnerClosureSpec` at one call. -/
+def Post.Engine_unit_like_fields_closure_closure'_Insts_CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail_call_once (W : World) (x : In Engine.unit_like_fields.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index) (w : Out Engine.unit_like_fields.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index) : Prop :=
+  UnitLikeFieldsInnerClosureSpec W (fun a1 a2 => point x w (show In Engine.unit_like_fields.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index from (a1, a2)))
 
 open Lean Elab Meta in
 /-- Select the concrete body from the generated table. Check the owner at the named
@@ -1168,7 +1192,7 @@ theorem of_post.Engine_projection_type {W : World} {F : In Engine.projection_typ
 
 theorem post_of.Engine_projection_type_loop0 {W : World} {F : In Engine.projection_type_loop0.index → Core pureSignature (Out Engine.projection_type_loop0.index)}
     {q mid : Cursor pureSignature} {x : In Engine.projection_type_loop0.index} {w : Out Engine.projection_type_loop0.index}
-    (hS : ProjTypeLoop0Spec W (fun a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 a41 a42 a43 a44 a45 a46 a47 a48 a49 a50 a51 a52 => atCursor F q (show In Engine.projection_type_loop0.index from (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31, a32, a33, a34, a35, a36, a37, a38, a39, a40, a41, a42, a43, a44, a45, a46, a47, a48, a49, a50, a51, a52)))) (hF : F x q = ok (w, mid)) : Post.Engine_projection_type_loop0 W x w := by
+    (hS : ProjTypeLoop0Spec W (fun a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 a41 a42 a43 a44 a45 a46 a47 a48 a49 a50 => atCursor F q (show In Engine.projection_type_loop0.index from (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31, a32, a33, a34, a35, a36, a37, a38, a39, a40, a41, a42, a43, a44, a45, a46, a47, a48, a49, a50)))) (hF : F x q = ok (w, mid)) : Post.Engine_projection_type_loop0 W x w := by
   unfold Post.Engine_projection_type_loop0 ProjTypeLoop0Spec at *
   intros
   rename_i hp
@@ -1179,7 +1203,7 @@ theorem post_of.Engine_projection_type_loop0 {W : World} {F : In Engine.projecti
 
 theorem of_post.Engine_projection_type_loop0 {W : World} {F : In Engine.projection_type_loop0.index → Core pureSignature (Out Engine.projection_type_loop0.index)}
     {q : Cursor pureSignature}
-    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.projection_type_loop0.index x w) : ProjTypeLoop0Spec W (fun a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 a41 a42 a43 a44 a45 a46 a47 a48 a49 a50 a51 a52 => atCursor F q (show In Engine.projection_type_loop0.index from (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31, a32, a33, a34, a35, a36, a37, a38, a39, a40, a41, a42, a43, a44, a45, a46, a47, a48, a49, a50, a51, a52))) := by
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.projection_type_loop0.index x w) : ProjTypeLoop0Spec W (fun a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 a41 a42 a43 a44 a45 a46 a47 a48 a49 a50 => atCursor F q (show In Engine.projection_type_loop0.index from (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31, a32, a33, a34, a35, a36, a37, a38, a39, a40, a41, a42, a43, a44, a45, a46, a47, a48, a49, a50))) := by
   unfold ProjTypeLoop0Spec
   intros
   rename_i hfn
@@ -2431,10 +2455,10 @@ theorem of_post.Engine_conv_lambdas_closure_Insts_CoreOpsFunctionFnMutTupleResul
   apply hP <;> (try exact point_self _ _)
   all_goals assumption
 
-theorem post_of.Engine_body_type {W : World} {F : In Engine.body_type.index → Core pureSignature (Out Engine.body_type.index)}
-    {q mid : Cursor pureSignature} {x : In Engine.body_type.index} {w : Out Engine.body_type.index}
-    (hS : BodyTypeSpec W (fun a1 a2 a3 => atCursor F q (show In Engine.body_type.index from (a1, a2, a3)))) (hF : F x q = ok (w, mid)) : Post.Engine_body_type W x w := by
-  unfold Post.Engine_body_type BodyTypeSpec at *
+theorem post_of.Engine_byte_array_data {W : World} {F : In Engine.byte_array_data.index → Core pureSignature (Out Engine.byte_array_data.index)}
+    {q mid : Cursor pureSignature} {x : In Engine.byte_array_data.index} {w : Out Engine.byte_array_data.index}
+    (hS : ByteArrayDataSpec W (fun a1 a2 => atCursor F q (show In Engine.byte_array_data.index from (a1, a2)))) (hF : F x q = ok (w, mid)) : Post.Engine_byte_array_data W x w := by
+  unfold Post.Engine_byte_array_data ByteArrayDataSpec at *
   intros
   rename_i hp
   obtain ⟨hx, hw⟩ := point_ok hp
@@ -2442,61 +2466,15 @@ theorem post_of.Engine_body_type {W : World} {F : In Engine.body_type.index → 
   apply hS <;> (try exact atCursor_of hF)
   all_goals assumption
 
-theorem of_post.Engine_body_type {W : World} {F : In Engine.body_type.index → Core pureSignature (Out Engine.body_type.index)}
+theorem of_post.Engine_byte_array_data {W : World} {F : In Engine.byte_array_data.index → Core pureSignature (Out Engine.byte_array_data.index)}
     {q : Cursor pureSignature}
-    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.body_type.index x w) : BodyTypeSpec W (fun a1 a2 a3 => atCursor F q (show In Engine.body_type.index from (a1, a2, a3))) := by
-  unfold BodyTypeSpec
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.byte_array_data.index x w) : ByteArrayDataSpec W (fun a1 a2 => atCursor F q (show In Engine.byte_array_data.index from (a1, a2))) := by
+  unfold ByteArrayDataSpec
   intros
   rename_i hfn
   obtain ⟨mid, hF⟩ := of_atCursor hfn
-  have hP : Post.Engine_body_type W _ _ := h _ _ _ hF
-  unfold Post.Engine_body_type BodyTypeSpec at hP
-  apply hP <;> (try exact point_self _ _)
-  all_goals assumption
-
-theorem post_of.Engine_string_constructor {W : World} {F : In Engine.string_constructor.index → Core pureSignature (Out Engine.string_constructor.index)}
-    {q mid : Cursor pureSignature} {x : In Engine.string_constructor.index} {w : Out Engine.string_constructor.index}
-    (hS : StringCtorSpec W (fun a1 a2 => atCursor F q (show In Engine.string_constructor.index from (a1, a2)))) (hF : F x q = ok (w, mid)) : Post.Engine_string_constructor W x w := by
-  unfold Post.Engine_string_constructor StringCtorSpec at *
-  intros
-  rename_i hp
-  obtain ⟨hx, hw⟩ := point_ok hp
-  subst hx; subst hw
-  apply hS <;> (try exact atCursor_of hF)
-  all_goals assumption
-
-theorem of_post.Engine_string_constructor {W : World} {F : In Engine.string_constructor.index → Core pureSignature (Out Engine.string_constructor.index)}
-    {q : Cursor pureSignature}
-    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.string_constructor.index x w) : StringCtorSpec W (fun a1 a2 => atCursor F q (show In Engine.string_constructor.index from (a1, a2))) := by
-  unfold StringCtorSpec
-  intros
-  rename_i hfn
-  obtain ⟨mid, hF⟩ := of_atCursor hfn
-  have hP : Post.Engine_string_constructor W _ _ := h _ _ _ hF
-  unfold Post.Engine_string_constructor StringCtorSpec at hP
-  apply hP <;> (try exact point_self _ _)
-  all_goals assumption
-
-theorem post_of.Engine_string_list {W : World} {F : In Engine.string_list.index → Core pureSignature (Out Engine.string_list.index)}
-    {q mid : Cursor pureSignature} {x : In Engine.string_list.index} {w : Out Engine.string_list.index}
-    (hS : StringListSpec W (fun a1 a2 => atCursor F q (show In Engine.string_list.index from (a1, a2)))) (hF : F x q = ok (w, mid)) : Post.Engine_string_list W x w := by
-  unfold Post.Engine_string_list StringListSpec at *
-  intros
-  rename_i hp
-  obtain ⟨hx, hw⟩ := point_ok hp
-  subst hx; subst hw
-  apply hS <;> (try exact atCursor_of hF)
-  all_goals assumption
-
-theorem of_post.Engine_string_list {W : World} {F : In Engine.string_list.index → Core pureSignature (Out Engine.string_list.index)}
-    {q : Cursor pureSignature}
-    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.string_list.index x w) : StringListSpec W (fun a1 a2 => atCursor F q (show In Engine.string_list.index from (a1, a2))) := by
-  unfold StringListSpec
-  intros
-  rename_i hfn
-  obtain ⟨mid, hF⟩ := of_atCursor hfn
-  have hP : Post.Engine_string_list W _ _ := h _ _ _ hF
-  unfold Post.Engine_string_list StringListSpec at hP
+  have hP : Post.Engine_byte_array_data W _ _ := h _ _ _ hF
+  unfold Post.Engine_byte_array_data ByteArrayDataSpec at hP
   apply hP <;> (try exact point_self _ _)
   all_goals assumption
 
@@ -3146,7 +3124,7 @@ theorem of_post.Engine_infer_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineR
 
 theorem post_of.Engine_projection_type_loop0_loop0 {W : World} {F : In Engine.projection_type_loop0_loop0.index → Core pureSignature (Out Engine.projection_type_loop0_loop0.index)}
     {q mid : Cursor pureSignature} {x : In Engine.projection_type_loop0_loop0.index} {w : Out Engine.projection_type_loop0_loop0.index}
-    (hS : ProjTypeLoop0Loop0Spec W (fun a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 a41 a42 a43 a44 a45 a46 a47 a48 a49 a50 a51 a52 a53 a54 a55 a56 a57 => atCursor F q (show In Engine.projection_type_loop0_loop0.index from (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31, a32, a33, a34, a35, a36, a37, a38, a39, a40, a41, a42, a43, a44, a45, a46, a47, a48, a49, a50, a51, a52, a53, a54, a55, a56, a57)))) (hF : F x q = ok (w, mid)) : Post.Engine_projection_type_loop0_loop0 W x w := by
+    (hS : ProjTypeLoop0Loop0Spec W (fun a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 a41 a42 a43 a44 a45 a46 a47 a48 a49 a50 a51 a52 a53 a54 a55 => atCursor F q (show In Engine.projection_type_loop0_loop0.index from (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31, a32, a33, a34, a35, a36, a37, a38, a39, a40, a41, a42, a43, a44, a45, a46, a47, a48, a49, a50, a51, a52, a53, a54, a55)))) (hF : F x q = ok (w, mid)) : Post.Engine_projection_type_loop0_loop0 W x w := by
   unfold Post.Engine_projection_type_loop0_loop0 ProjTypeLoop0Loop0Spec at *
   intros
   rename_i hp
@@ -3157,7 +3135,7 @@ theorem post_of.Engine_projection_type_loop0_loop0 {W : World} {F : In Engine.pr
 
 theorem of_post.Engine_projection_type_loop0_loop0 {W : World} {F : In Engine.projection_type_loop0_loop0.index → Core pureSignature (Out Engine.projection_type_loop0_loop0.index)}
     {q : Cursor pureSignature}
-    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.projection_type_loop0_loop0.index x w) : ProjTypeLoop0Loop0Spec W (fun a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 a41 a42 a43 a44 a45 a46 a47 a48 a49 a50 a51 a52 a53 a54 a55 a56 a57 => atCursor F q (show In Engine.projection_type_loop0_loop0.index from (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31, a32, a33, a34, a35, a36, a37, a38, a39, a40, a41, a42, a43, a44, a45, a46, a47, a48, a49, a50, a51, a52, a53, a54, a55, a56, a57))) := by
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.projection_type_loop0_loop0.index x w) : ProjTypeLoop0Loop0Spec W (fun a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 a41 a42 a43 a44 a45 a46 a47 a48 a49 a50 a51 a52 a53 a54 a55 => atCursor F q (show In Engine.projection_type_loop0_loop0.index from (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31, a32, a33, a34, a35, a36, a37, a38, a39, a40, a41, a42, a43, a44, a45, a46, a47, a48, a49, a50, a51, a52, a53, a54, a55))) := by
   unfold ProjTypeLoop0Loop0Spec
   intros
   rename_i hfn
@@ -3652,7 +3630,7 @@ theorem of_post.Engine_constructor_of_family {W : World} {F : In Engine.construc
 
 theorem post_of.Engine_structure_eta {W : World} {F : In Engine.structure_eta.index → Core pureSignature (Out Engine.structure_eta.index)}
     {q mid : Cursor pureSignature} {x : In Engine.structure_eta.index} {w : Out Engine.structure_eta.index}
-    (hS : StructureEtaSpec W (fun a1 a2 a3 a4 => atCursor F q (show In Engine.structure_eta.index from (a1, a2, a3, a4)))) (hF : F x q = ok (w, mid)) : Post.Engine_structure_eta W x w := by
+    (hS : StructureEtaSpec W (fun a1 a2 a3 => atCursor F q (show In Engine.structure_eta.index from (a1, a2, a3)))) (hF : F x q = ok (w, mid)) : Post.Engine_structure_eta W x w := by
   unfold Post.Engine_structure_eta StructureEtaSpec at *
   intros
   rename_i hp
@@ -3663,7 +3641,7 @@ theorem post_of.Engine_structure_eta {W : World} {F : In Engine.structure_eta.in
 
 theorem of_post.Engine_structure_eta {W : World} {F : In Engine.structure_eta.index → Core pureSignature (Out Engine.structure_eta.index)}
     {q : Cursor pureSignature}
-    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.structure_eta.index x w) : StructureEtaSpec W (fun a1 a2 a3 a4 => atCursor F q (show In Engine.structure_eta.index from (a1, a2, a3, a4))) := by
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.structure_eta.index x w) : StructureEtaSpec W (fun a1 a2 a3 => atCursor F q (show In Engine.structure_eta.index from (a1, a2, a3))) := by
   unfold StructureEtaSpec
   intros
   rename_i hfn
@@ -3693,98 +3671,6 @@ theorem of_post.Engine_structure_eta_loop {W : World} {F : In Engine.structure_e
   obtain ⟨mid, hF⟩ := of_atCursor hfn
   have hP : Post.Engine_structure_eta_loop W _ _ := h _ _ _ hF
   unfold Post.Engine_structure_eta_loop StructureEtaLoopSpec at hP
-  apply hP <;> (try exact point_self _ _)
-  all_goals assumption
-
-theorem post_of.Engine_proof_only_structure {W : World} {F : In Engine.proof_only_structure.index → Core pureSignature (Out Engine.proof_only_structure.index)}
-    {q mid : Cursor pureSignature} {x : In Engine.proof_only_structure.index} {w : Out Engine.proof_only_structure.index}
-    (hS : ProofOnlySpec W (fun a1 a2 a3 a4 => atCursor F q (show In Engine.proof_only_structure.index from (a1, a2, a3, a4)))) (hF : F x q = ok (w, mid)) : Post.Engine_proof_only_structure W x w := by
-  unfold Post.Engine_proof_only_structure ProofOnlySpec at *
-  intros
-  rename_i hp
-  obtain ⟨hx, hw⟩ := point_ok hp
-  subst hx; subst hw
-  apply hS <;> (try exact atCursor_of hF)
-  all_goals assumption
-
-theorem of_post.Engine_proof_only_structure {W : World} {F : In Engine.proof_only_structure.index → Core pureSignature (Out Engine.proof_only_structure.index)}
-    {q : Cursor pureSignature}
-    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.proof_only_structure.index x w) : ProofOnlySpec W (fun a1 a2 a3 a4 => atCursor F q (show In Engine.proof_only_structure.index from (a1, a2, a3, a4))) := by
-  unfold ProofOnlySpec
-  intros
-  rename_i hfn
-  obtain ⟨mid, hF⟩ := of_atCursor hfn
-  have hP : Post.Engine_proof_only_structure W _ _ := h _ _ _ hF
-  unfold Post.Engine_proof_only_structure ProofOnlySpec at hP
-  apply hP <;> (try exact point_self _ _)
-  all_goals assumption
-
-theorem post_of.Engine_proof_only_structure_loop {W : World} {F : In Engine.proof_only_structure_loop.index → Core pureSignature (Out Engine.proof_only_structure_loop.index)}
-    {q mid : Cursor pureSignature} {x : In Engine.proof_only_structure_loop.index} {w : Out Engine.proof_only_structure_loop.index}
-    (hS : ProofOnlyLoopSpec W (fun a1 a2 a3 a4 => atCursor F q (show In Engine.proof_only_structure_loop.index from (a1, a2, a3, a4)))) (hF : F x q = ok (w, mid)) : Post.Engine_proof_only_structure_loop W x w := by
-  unfold Post.Engine_proof_only_structure_loop ProofOnlyLoopSpec at *
-  intros
-  rename_i hp
-  obtain ⟨hx, hw⟩ := point_ok hp
-  subst hx; subst hw
-  apply hS <;> (try exact atCursor_of hF)
-  all_goals assumption
-
-theorem of_post.Engine_proof_only_structure_loop {W : World} {F : In Engine.proof_only_structure_loop.index → Core pureSignature (Out Engine.proof_only_structure_loop.index)}
-    {q : Cursor pureSignature}
-    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.proof_only_structure_loop.index x w) : ProofOnlyLoopSpec W (fun a1 a2 a3 a4 => atCursor F q (show In Engine.proof_only_structure_loop.index from (a1, a2, a3, a4))) := by
-  unfold ProofOnlyLoopSpec
-  intros
-  rename_i hfn
-  obtain ⟨mid, hF⟩ := of_atCursor hfn
-  have hP : Post.Engine_proof_only_structure_loop W _ _ := h _ _ _ hF
-  unfold Post.Engine_proof_only_structure_loop ProofOnlyLoopSpec at hP
-  apply hP <;> (try exact point_self _ _)
-  all_goals assumption
-
-theorem post_of.Engine_fields_are_proofs {W : World} {F : In Engine.fields_are_proofs.index → Core pureSignature (Out Engine.fields_are_proofs.index)}
-    {q mid : Cursor pureSignature} {x : In Engine.fields_are_proofs.index} {w : Out Engine.fields_are_proofs.index}
-    (hS : FieldsAreProofsSpec W (fun a1 a2 => atCursor F q (show In Engine.fields_are_proofs.index from (a1, a2)))) (hF : F x q = ok (w, mid)) : Post.Engine_fields_are_proofs W x w := by
-  unfold Post.Engine_fields_are_proofs FieldsAreProofsSpec at *
-  intros
-  rename_i hp
-  obtain ⟨hx, hw⟩ := point_ok hp
-  subst hx; subst hw
-  apply hS <;> (try exact atCursor_of hF)
-  all_goals assumption
-
-theorem of_post.Engine_fields_are_proofs {W : World} {F : In Engine.fields_are_proofs.index → Core pureSignature (Out Engine.fields_are_proofs.index)}
-    {q : Cursor pureSignature}
-    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.fields_are_proofs.index x w) : FieldsAreProofsSpec W (fun a1 a2 => atCursor F q (show In Engine.fields_are_proofs.index from (a1, a2))) := by
-  unfold FieldsAreProofsSpec
-  intros
-  rename_i hfn
-  obtain ⟨mid, hF⟩ := of_atCursor hfn
-  have hP : Post.Engine_fields_are_proofs W _ _ := h _ _ _ hF
-  unfold Post.Engine_fields_are_proofs FieldsAreProofsSpec at hP
-  apply hP <;> (try exact point_self _ _)
-  all_goals assumption
-
-theorem post_of.Engine_fields_are_proofs_closure_Insts_CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail_call_once {W : World} {F : In Engine.fields_are_proofs.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index → Core pureSignature (Out Engine.fields_are_proofs.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index)}
-    {q mid : Cursor pureSignature} {x : In Engine.fields_are_proofs.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index} {w : Out Engine.fields_are_proofs.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index}
-    (hS : FieldsAreProofsClosureSpec W (fun a1 a2 => atCursor F q (show In Engine.fields_are_proofs.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index from (a1, a2)))) (hF : F x q = ok (w, mid)) : Post.Engine_fields_are_proofs_closure_Insts_CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail_call_once W x w := by
-  unfold Post.Engine_fields_are_proofs_closure_Insts_CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail_call_once FieldsAreProofsClosureSpec at *
-  intros
-  rename_i hp
-  obtain ⟨hx, hw⟩ := point_ok hp
-  subst hx; subst hw
-  apply hS <;> (try exact atCursor_of hF)
-  all_goals assumption
-
-theorem of_post.Engine_fields_are_proofs_closure_Insts_CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail_call_once {W : World} {F : In Engine.fields_are_proofs.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index → Core pureSignature (Out Engine.fields_are_proofs.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index)}
-    {q : Cursor pureSignature}
-    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.fields_are_proofs.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index x w) : FieldsAreProofsClosureSpec W (fun a1 a2 => atCursor F q (show In Engine.fields_are_proofs.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index from (a1, a2))) := by
-  unfold FieldsAreProofsClosureSpec
-  intros
-  rename_i hfn
-  obtain ⟨mid, hF⟩ := of_atCursor hfn
-  have hP : Post.Engine_fields_are_proofs_closure_Insts_CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail_call_once W _ _ := h _ _ _ hF
-  unfold Post.Engine_fields_are_proofs_closure_Insts_CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail_call_once FieldsAreProofsClosureSpec at hP
   apply hP <;> (try exact point_self _ _)
   all_goals assumption
 
@@ -4064,10 +3950,10 @@ theorem of_post.Engine_as_nat {W : World} {F : In Engine.as_nat.index → Core p
   apply hP <;> (try exact point_self _ _)
   all_goals assumption
 
-theorem post_of.Engine_string_list_loop {W : World} {F : In Engine.string_list_loop.index → Core pureSignature (Out Engine.string_list_loop.index)}
-    {q mid : Cursor pureSignature} {x : In Engine.string_list_loop.index} {w : Out Engine.string_list_loop.index}
-    (hS : StringListLoopSpec W (fun a1 a2 a3 a4 a5 a6 => atCursor F q (show In Engine.string_list_loop.index from (a1, a2, a3, a4, a5, a6)))) (hF : F x q = ok (w, mid)) : Post.Engine_string_list_loop W x w := by
-  unfold Post.Engine_string_list_loop StringListLoopSpec at *
+theorem post_of.Engine_byte_array_data_loop {W : World} {F : In Engine.byte_array_data_loop.index → Core pureSignature (Out Engine.byte_array_data_loop.index)}
+    {q mid : Cursor pureSignature} {x : In Engine.byte_array_data_loop.index} {w : Out Engine.byte_array_data_loop.index}
+    (hS : ByteArrayDataLoopSpec W (fun a1 a2 a3 a4 a5 a6 a7 a8 => atCursor F q (show In Engine.byte_array_data_loop.index from (a1, a2, a3, a4, a5, a6, a7, a8)))) (hF : F x q = ok (w, mid)) : Post.Engine_byte_array_data_loop W x w := by
+  unfold Post.Engine_byte_array_data_loop ByteArrayDataLoopSpec at *
   intros
   rename_i hp
   obtain ⟨hx, hw⟩ := point_ok hp
@@ -4075,15 +3961,15 @@ theorem post_of.Engine_string_list_loop {W : World} {F : In Engine.string_list_l
   apply hS <;> (try exact atCursor_of hF)
   all_goals assumption
 
-theorem of_post.Engine_string_list_loop {W : World} {F : In Engine.string_list_loop.index → Core pureSignature (Out Engine.string_list_loop.index)}
+theorem of_post.Engine_byte_array_data_loop {W : World} {F : In Engine.byte_array_data_loop.index → Core pureSignature (Out Engine.byte_array_data_loop.index)}
     {q : Cursor pureSignature}
-    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.string_list_loop.index x w) : StringListLoopSpec W (fun a1 a2 a3 a4 a5 a6 => atCursor F q (show In Engine.string_list_loop.index from (a1, a2, a3, a4, a5, a6))) := by
-  unfold StringListLoopSpec
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.byte_array_data_loop.index x w) : ByteArrayDataLoopSpec W (fun a1 a2 a3 a4 a5 a6 a7 a8 => atCursor F q (show In Engine.byte_array_data_loop.index from (a1, a2, a3, a4, a5, a6, a7, a8))) := by
+  unfold ByteArrayDataLoopSpec
   intros
   rename_i hfn
   obtain ⟨mid, hF⟩ := of_atCursor hfn
-  have hP : Post.Engine_string_list_loop W _ _ := h _ _ _ hF
-  unfold Post.Engine_string_list_loop StringListLoopSpec at hP
+  have hP : Post.Engine_byte_array_data_loop W _ _ := h _ _ _ hF
+  unfold Post.Engine_byte_array_data_loop ByteArrayDataLoopSpec at hP
   apply hP <;> (try exact point_self _ _)
   all_goals assumption
 
@@ -4193,6 +4079,198 @@ theorem of_post.Engine_constructor_of_family_loop {W : World} {F : In Engine.con
   have hP : Post.Engine_constructor_of_family_loop W _ _ := h _ _ _ hF
   unfold Post.Engine_constructor_of_family_loop ConstructorOfFamilyLoopSpec at hP
   exact @hP G Δ iter en a e aV eV aA eA o _ h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 (point_self _ _)
+
+theorem post_of.Engine_conv_partial_recursor {W : World} {F : In Engine.conv_partial_recursor.index → Core pureSignature (Out Engine.conv_partial_recursor.index)}
+    {q mid : Cursor pureSignature} {x : In Engine.conv_partial_recursor.index} {w : Out Engine.conv_partial_recursor.index}
+    (hS : ConvTypesSpec W (fun a1 a2 a3 => atCursor F q (show In Engine.conv_partial_recursor.index from (a1, a2, a3)))) (hF : F x q = ok (w, mid)) : Post.Engine_conv_partial_recursor W x w := by
+  unfold Post.Engine_conv_partial_recursor ConvTypesSpec at *
+  intros; rename_i hp; obtain ⟨hx, hw⟩ := point_ok hp; subst hx; subst hw
+  apply hS <;> (try exact atCursor_of hF); all_goals assumption
+
+theorem of_post.Engine_conv_partial_recursor {W : World} {F : In Engine.conv_partial_recursor.index → Core pureSignature (Out Engine.conv_partial_recursor.index)}
+    {q : Cursor pureSignature}
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.conv_partial_recursor.index x w) : ConvTypesSpec W (fun a1 a2 a3 => atCursor F q (show In Engine.conv_partial_recursor.index from (a1, a2, a3))) := by
+  unfold ConvTypesSpec; intros; rename_i hfn; obtain ⟨mid, hF⟩ := of_atCursor hfn
+  have hP : Post.Engine_conv_partial_recursor W _ _ := h _ _ _ hF
+  unfold Post.Engine_conv_partial_recursor ConvTypesSpec at hP
+  apply hP <;> (try exact point_self _ _); all_goals assumption
+
+theorem post_of.Engine_conv_partial_recursor_step {W : World} {F : In Engine.conv_partial_recursor_step.index → Core pureSignature (Out Engine.conv_partial_recursor_step.index)}
+    {q mid : Cursor pureSignature} {x : In Engine.conv_partial_recursor_step.index} {w : Out Engine.conv_partial_recursor_step.index}
+    (hS : ConvPartialRecStepSpec W (fun a1 a2 a3 a4 a5 a6 a7 a8 => atCursor F q (show In Engine.conv_partial_recursor_step.index from (a1, a2, a3, a4, a5, a6, a7, a8)))) (hF : F x q = ok (w, mid)) : Post.Engine_conv_partial_recursor_step W x w := by
+  unfold Post.Engine_conv_partial_recursor_step ConvPartialRecStepSpec at *
+  intros; rename_i hp; obtain ⟨hx, hw⟩ := point_ok hp; subst hx; subst hw
+  apply hS <;> (try exact atCursor_of hF); all_goals assumption
+
+theorem of_post.Engine_conv_partial_recursor_step {W : World} {F : In Engine.conv_partial_recursor_step.index → Core pureSignature (Out Engine.conv_partial_recursor_step.index)}
+    {q : Cursor pureSignature}
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.conv_partial_recursor_step.index x w) : ConvPartialRecStepSpec W (fun a1 a2 a3 a4 a5 a6 a7 a8 => atCursor F q (show In Engine.conv_partial_recursor_step.index from (a1, a2, a3, a4, a5, a6, a7, a8))) := by
+  unfold ConvPartialRecStepSpec; intros; rename_i hfn; obtain ⟨mid, hF⟩ := of_atCursor hfn
+  have hP : Post.Engine_conv_partial_recursor_step W _ _ := h _ _ _ hF
+  unfold Post.Engine_conv_partial_recursor_step ConvPartialRecStepSpec at hP
+  apply hP <;> (try exact point_self _ _); all_goals assumption
+
+theorem post_of.Engine_conv_partial_recursor_step_closure_Insts_CoreOpsFunctionFnOnceTupleMut9EngineResultBoolFail_call_once {W : World}
+    {F : In Engine.conv_partial_recursor_step.closure.Insts.CoreOpsFunctionFnOnceTupleMut9EngineResultBoolFail.call_once.index → Core pureSignature (Out Engine.conv_partial_recursor_step.closure.Insts.CoreOpsFunctionFnOnceTupleMut9EngineResultBoolFail.call_once.index)}
+    {q mid : Cursor pureSignature} {x : In Engine.conv_partial_recursor_step.closure.Insts.CoreOpsFunctionFnOnceTupleMut9EngineResultBoolFail.call_once.index} {w : Out Engine.conv_partial_recursor_step.closure.Insts.CoreOpsFunctionFnOnceTupleMut9EngineResultBoolFail.call_once.index}
+    (hS : ConvPartialRecStepClosureSpec W (fun a1 a2 => atCursor F q (show In Engine.conv_partial_recursor_step.closure.Insts.CoreOpsFunctionFnOnceTupleMut9EngineResultBoolFail.call_once.index from (a1, a2)))) (hF : F x q = ok (w, mid)) : Post.Engine_conv_partial_recursor_step_closure_Insts_CoreOpsFunctionFnOnceTupleMut9EngineResultBoolFail_call_once W x w := by
+  unfold Post.Engine_conv_partial_recursor_step_closure_Insts_CoreOpsFunctionFnOnceTupleMut9EngineResultBoolFail_call_once ConvPartialRecStepClosureSpec at *
+  intros; rename_i hp; obtain ⟨hx, hw⟩ := point_ok hp; subst hx; subst hw
+  apply hS <;> (try exact atCursor_of hF); all_goals assumption
+
+theorem of_post.Engine_conv_partial_recursor_step_closure_Insts_CoreOpsFunctionFnOnceTupleMut9EngineResultBoolFail_call_once {W : World}
+    {F : In Engine.conv_partial_recursor_step.closure.Insts.CoreOpsFunctionFnOnceTupleMut9EngineResultBoolFail.call_once.index → Core pureSignature (Out Engine.conv_partial_recursor_step.closure.Insts.CoreOpsFunctionFnOnceTupleMut9EngineResultBoolFail.call_once.index)}
+    {q : Cursor pureSignature}
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.conv_partial_recursor_step.closure.Insts.CoreOpsFunctionFnOnceTupleMut9EngineResultBoolFail.call_once.index x w) : ConvPartialRecStepClosureSpec W (fun a1 a2 => atCursor F q (show In Engine.conv_partial_recursor_step.closure.Insts.CoreOpsFunctionFnOnceTupleMut9EngineResultBoolFail.call_once.index from (a1, a2))) := by
+  unfold ConvPartialRecStepClosureSpec; intros; rename_i hfn; obtain ⟨mid, hF⟩ := of_atCursor hfn
+  have hP : Post.Engine_conv_partial_recursor_step_closure_Insts_CoreOpsFunctionFnOnceTupleMut9EngineResultBoolFail_call_once W _ _ := h _ _ _ hF
+  unfold Post.Engine_conv_partial_recursor_step_closure_Insts_CoreOpsFunctionFnOnceTupleMut9EngineResultBoolFail_call_once ConvPartialRecStepClosureSpec at hP
+  apply hP <;> (try exact point_self _ _); all_goals assumption
+
+theorem post_of.Engine_conv_partial_recursor_step_closure_closure'_Insts_CoreOpsFunctionFnOncePairMut9EngineVResultBoolFail_call_once {W : World}
+    {F : In Engine.conv_partial_recursor_step.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut9EngineVResultBoolFail.call_once.index → Core pureSignature (Out Engine.conv_partial_recursor_step.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut9EngineVResultBoolFail.call_once.index)}
+    {q mid : Cursor pureSignature} {x : In Engine.conv_partial_recursor_step.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut9EngineVResultBoolFail.call_once.index} {w : Out Engine.conv_partial_recursor_step.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut9EngineVResultBoolFail.call_once.index}
+    (hS : ConvPartialRecStepInnerClosureSpec W (fun a1 a2 => atCursor F q (show In Engine.conv_partial_recursor_step.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut9EngineVResultBoolFail.call_once.index from (a1, a2)))) (hF : F x q = ok (w, mid)) : Post.Engine_conv_partial_recursor_step_closure_closure'_Insts_CoreOpsFunctionFnOncePairMut9EngineVResultBoolFail_call_once W x w := by
+  unfold Post.Engine_conv_partial_recursor_step_closure_closure'_Insts_CoreOpsFunctionFnOncePairMut9EngineVResultBoolFail_call_once ConvPartialRecStepInnerClosureSpec at *
+  intros; rename_i hp; obtain ⟨hx, hw⟩ := point_ok hp; subst hx; subst hw
+  apply hS <;> (try exact atCursor_of hF); all_goals assumption
+
+theorem of_post.Engine_conv_partial_recursor_step_closure_closure'_Insts_CoreOpsFunctionFnOncePairMut9EngineVResultBoolFail_call_once {W : World}
+    {F : In Engine.conv_partial_recursor_step.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut9EngineVResultBoolFail.call_once.index → Core pureSignature (Out Engine.conv_partial_recursor_step.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut9EngineVResultBoolFail.call_once.index)}
+    {q : Cursor pureSignature}
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.conv_partial_recursor_step.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut9EngineVResultBoolFail.call_once.index x w) : ConvPartialRecStepInnerClosureSpec W (fun a1 a2 => atCursor F q (show In Engine.conv_partial_recursor_step.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut9EngineVResultBoolFail.call_once.index from (a1, a2))) := by
+  unfold ConvPartialRecStepInnerClosureSpec; intros; rename_i hfn; obtain ⟨mid, hF⟩ := of_atCursor hfn
+  have hP : Post.Engine_conv_partial_recursor_step_closure_closure'_Insts_CoreOpsFunctionFnOncePairMut9EngineVResultBoolFail_call_once W _ _ := h _ _ _ hF
+  unfold Post.Engine_conv_partial_recursor_step_closure_closure'_Insts_CoreOpsFunctionFnOncePairMut9EngineVResultBoolFail_call_once ConvPartialRecStepInnerClosureSpec at hP
+  apply hP <;> (try exact point_self _ _); all_goals assumption
+
+theorem post_of.Engine_is_unit_like {W : World} {F : In Engine.is_unit_like.index → Core pureSignature (Out Engine.is_unit_like.index)}
+    {q mid : Cursor pureSignature} {x : In Engine.is_unit_like.index} {w : Out Engine.is_unit_like.index}
+    (hS : IsUnitLikeSpec W (fun a1 a2 => atCursor F q (show In Engine.is_unit_like.index from (a1, a2)))) (hF : F x q = ok (w, mid)) : Post.Engine_is_unit_like W x w := by
+  unfold Post.Engine_is_unit_like IsUnitLikeSpec at *
+  intros; rename_i hp; obtain ⟨hx, hw⟩ := point_ok hp; subst hx; subst hw
+  apply hS <;> (try exact atCursor_of hF); all_goals assumption
+
+theorem of_post.Engine_is_unit_like {W : World} {F : In Engine.is_unit_like.index → Core pureSignature (Out Engine.is_unit_like.index)}
+    {q : Cursor pureSignature}
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.is_unit_like.index x w) : IsUnitLikeSpec W (fun a1 a2 => atCursor F q (show In Engine.is_unit_like.index from (a1, a2))) := by
+  unfold IsUnitLikeSpec; intros; rename_i hfn; obtain ⟨mid, hF⟩ := of_atCursor hfn
+  have hP : Post.Engine_is_unit_like W _ _ := h _ _ _ hF
+  unfold Post.Engine_is_unit_like IsUnitLikeSpec at hP
+  apply hP <;> (try exact point_self _ _); all_goals assumption
+
+theorem post_of.Engine_is_unit_like_closure_Insts_CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail_call_once {W : World}
+    {F : In Engine.is_unit_like.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once.index → Core pureSignature (Out Engine.is_unit_like.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once.index)}
+    {q mid : Cursor pureSignature} {x : In Engine.is_unit_like.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once.index} {w : Out Engine.is_unit_like.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once.index}
+    (hS : IsUnitLikeClosureSpec W (fun a1 a2 => atCursor F q (show In Engine.is_unit_like.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once.index from (a1, a2)))) (hF : F x q = ok (w, mid)) : Post.Engine_is_unit_like_closure_Insts_CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail_call_once W x w := by
+  unfold Post.Engine_is_unit_like_closure_Insts_CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail_call_once IsUnitLikeClosureSpec at *
+  intros; rename_i hp; obtain ⟨hx, hw⟩ := point_ok hp; subst hx; subst hw
+  apply hS <;> (try exact atCursor_of hF); all_goals assumption
+
+theorem of_post.Engine_is_unit_like_closure_Insts_CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail_call_once {W : World}
+    {F : In Engine.is_unit_like.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once.index → Core pureSignature (Out Engine.is_unit_like.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once.index)}
+    {q : Cursor pureSignature}
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.is_unit_like.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once.index x w) : IsUnitLikeClosureSpec W (fun a1 a2 => atCursor F q (show In Engine.is_unit_like.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once.index from (a1, a2))) := by
+  unfold IsUnitLikeClosureSpec; intros; rename_i hfn; obtain ⟨mid, hF⟩ := of_atCursor hfn
+  have hP : Post.Engine_is_unit_like_closure_Insts_CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail_call_once W _ _ := h _ _ _ hF
+  unfold Post.Engine_is_unit_like_closure_Insts_CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail_call_once IsUnitLikeClosureSpec at hP
+  apply hP <;> (try exact point_self _ _); all_goals assumption
+
+theorem post_of.Engine_is_unit_like_core_loop {W : World} {F : In Engine.is_unit_like_core_loop.index → Core pureSignature (Out Engine.is_unit_like_core_loop.index)}
+    {q mid : Cursor pureSignature} {x : In Engine.is_unit_like_core_loop.index} {w : Out Engine.is_unit_like_core_loop.index}
+    (hS : IsUnitLikeCoreLoopSpec W (fun a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 a41 a42 a43 a44 => atCursor F q (show In Engine.is_unit_like_core_loop.index from (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31, a32, a33, a34, a35, a36, a37, a38, a39, a40, a41, a42, a43, a44)))) (hF : F x q = ok (w, mid)) : Post.Engine_is_unit_like_core_loop W x w := by
+  unfold Post.Engine_is_unit_like_core_loop IsUnitLikeCoreLoopSpec at *
+  intros; rename_i hp; obtain ⟨hx, hw⟩ := point_ok hp; subst hx; subst hw
+  apply hS <;> (try exact atCursor_of hF); all_goals assumption
+
+theorem of_post.Engine_is_unit_like_core_loop {W : World} {F : In Engine.is_unit_like_core_loop.index → Core pureSignature (Out Engine.is_unit_like_core_loop.index)}
+    {q : Cursor pureSignature}
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.is_unit_like_core_loop.index x w) : IsUnitLikeCoreLoopSpec W (fun a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 a41 a42 a43 a44 => atCursor F q (show In Engine.is_unit_like_core_loop.index from (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31, a32, a33, a34, a35, a36, a37, a38, a39, a40, a41, a42, a43, a44))) := by
+  unfold IsUnitLikeCoreLoopSpec; intros; rename_i hfn; obtain ⟨mid, hF⟩ := of_atCursor hfn
+  have hP : Post.Engine_is_unit_like_core_loop W _ _ := h _ _ _ hF
+  unfold Post.Engine_is_unit_like_core_loop IsUnitLikeCoreLoopSpec at hP
+  apply hP <;> (try exact point_self _ _); all_goals assumption
+
+theorem post_of.Engine_is_unit_like_core {W : World} {F : In Engine.is_unit_like_core.index → Core pureSignature (Out Engine.is_unit_like_core.index)}
+    {q mid : Cursor pureSignature} {x : In Engine.is_unit_like_core.index} {w : Out Engine.is_unit_like_core.index}
+    (hS : IsUnitLikeSpec W (fun a1 a2 => atCursor F q (show In Engine.is_unit_like_core.index from (a1, a2)))) (hF : F x q = ok (w, mid)) : Post.Engine_is_unit_like_core W x w := by
+  unfold Post.Engine_is_unit_like_core IsUnitLikeSpec at *
+  intros; rename_i hp; obtain ⟨hx, hw⟩ := point_ok hp; subst hx; subst hw
+  apply hS <;> (try exact atCursor_of hF); all_goals assumption
+
+theorem of_post.Engine_is_unit_like_core {W : World} {F : In Engine.is_unit_like_core.index → Core pureSignature (Out Engine.is_unit_like_core.index)}
+    {q : Cursor pureSignature}
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.is_unit_like_core.index x w) : IsUnitLikeSpec W (fun a1 a2 => atCursor F q (show In Engine.is_unit_like_core.index from (a1, a2))) := by
+  unfold IsUnitLikeSpec; intros; rename_i hfn; obtain ⟨mid, hF⟩ := of_atCursor hfn
+  have hP : Post.Engine_is_unit_like_core W _ _ := h _ _ _ hF
+  unfold Post.Engine_is_unit_like_core IsUnitLikeSpec at hP
+  apply hP <;> (try exact point_self _ _); all_goals assumption
+
+theorem post_of.Engine_is_unit_like_core_closure_Insts_CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail_call_once {W : World}
+    {F : In Engine.is_unit_like_core.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index → Core pureSignature (Out Engine.is_unit_like_core.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index)}
+    {q mid : Cursor pureSignature} {x : In Engine.is_unit_like_core.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index} {w : Out Engine.is_unit_like_core.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index}
+    (hS : IsUnitLikeCoreClosureSpec W (fun a1 a2 => atCursor F q (show In Engine.is_unit_like_core.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index from (a1, a2)))) (hF : F x q = ok (w, mid)) : Post.Engine_is_unit_like_core_closure_Insts_CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail_call_once W x w := by
+  unfold Post.Engine_is_unit_like_core_closure_Insts_CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail_call_once IsUnitLikeCoreClosureSpec at *
+  intros; rename_i hp; obtain ⟨hx, hw⟩ := point_ok hp; subst hx; subst hw
+  apply hS <;> (try exact atCursor_of hF); all_goals assumption
+
+theorem of_post.Engine_is_unit_like_core_closure_Insts_CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail_call_once {W : World}
+    {F : In Engine.is_unit_like_core.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index → Core pureSignature (Out Engine.is_unit_like_core.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index)}
+    {q : Cursor pureSignature}
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.is_unit_like_core.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index x w) : IsUnitLikeCoreClosureSpec W (fun a1 a2 => atCursor F q (show In Engine.is_unit_like_core.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index from (a1, a2))) := by
+  unfold IsUnitLikeCoreClosureSpec; intros; rename_i hfn; obtain ⟨mid, hF⟩ := of_atCursor hfn
+  have hP : Post.Engine_is_unit_like_core_closure_Insts_CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail_call_once W _ _ := h _ _ _ hF
+  unfold Post.Engine_is_unit_like_core_closure_Insts_CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail_call_once IsUnitLikeCoreClosureSpec at hP
+  apply hP <;> (try exact point_self _ _); all_goals assumption
+
+theorem post_of.Engine_unit_like_fields {W : World} {F : In Engine.unit_like_fields.index → Core pureSignature (Out Engine.unit_like_fields.index)}
+    {q mid : Cursor pureSignature} {x : In Engine.unit_like_fields.index} {w : Out Engine.unit_like_fields.index}
+    (hS : UnitLikeFieldsSpec W (fun a1 a2 => atCursor F q (show In Engine.unit_like_fields.index from (a1, a2)))) (hF : F x q = ok (w, mid)) : Post.Engine_unit_like_fields W x w := by
+  unfold Post.Engine_unit_like_fields UnitLikeFieldsSpec at *
+  intros; rename_i hp; obtain ⟨hx, hw⟩ := point_ok hp; subst hx; subst hw
+  apply hS <;> (try exact atCursor_of hF); all_goals assumption
+
+theorem of_post.Engine_unit_like_fields {W : World} {F : In Engine.unit_like_fields.index → Core pureSignature (Out Engine.unit_like_fields.index)}
+    {q : Cursor pureSignature}
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.unit_like_fields.index x w) : UnitLikeFieldsSpec W (fun a1 a2 => atCursor F q (show In Engine.unit_like_fields.index from (a1, a2))) := by
+  unfold UnitLikeFieldsSpec; intros; rename_i hfn; obtain ⟨mid, hF⟩ := of_atCursor hfn
+  have hP : Post.Engine_unit_like_fields W _ _ := h _ _ _ hF
+  unfold Post.Engine_unit_like_fields UnitLikeFieldsSpec at hP
+  apply hP <;> (try exact point_self _ _); all_goals assumption
+
+theorem post_of.Engine_unit_like_fields_closure_Insts_CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail_call_once {W : World}
+    {F : In Engine.unit_like_fields.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once.index → Core pureSignature (Out Engine.unit_like_fields.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once.index)}
+    {q mid : Cursor pureSignature} {x : In Engine.unit_like_fields.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once.index} {w : Out Engine.unit_like_fields.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once.index}
+    (hS : UnitLikeFieldsClosureSpec W (fun a1 a2 => atCursor F q (show In Engine.unit_like_fields.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once.index from (a1, a2)))) (hF : F x q = ok (w, mid)) : Post.Engine_unit_like_fields_closure_Insts_CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail_call_once W x w := by
+  unfold Post.Engine_unit_like_fields_closure_Insts_CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail_call_once UnitLikeFieldsClosureSpec at *
+  intros; rename_i hp; obtain ⟨hx, hw⟩ := point_ok hp; subst hx; subst hw
+  apply hS <;> (try exact atCursor_of hF); all_goals assumption
+
+theorem of_post.Engine_unit_like_fields_closure_Insts_CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail_call_once {W : World}
+    {F : In Engine.unit_like_fields.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once.index → Core pureSignature (Out Engine.unit_like_fields.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once.index)}
+    {q : Cursor pureSignature}
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.unit_like_fields.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once.index x w) : UnitLikeFieldsClosureSpec W (fun a1 a2 => atCursor F q (show In Engine.unit_like_fields.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once.index from (a1, a2))) := by
+  unfold UnitLikeFieldsClosureSpec; intros; rename_i hfn; obtain ⟨mid, hF⟩ := of_atCursor hfn
+  have hP : Post.Engine_unit_like_fields_closure_Insts_CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail_call_once W _ _ := h _ _ _ hF
+  unfold Post.Engine_unit_like_fields_closure_Insts_CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail_call_once UnitLikeFieldsClosureSpec at hP
+  apply hP <;> (try exact point_self _ _); all_goals assumption
+
+theorem post_of.Engine_unit_like_fields_closure_closure'_Insts_CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail_call_once {W : World}
+    {F : In Engine.unit_like_fields.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index → Core pureSignature (Out Engine.unit_like_fields.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index)}
+    {q mid : Cursor pureSignature} {x : In Engine.unit_like_fields.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index} {w : Out Engine.unit_like_fields.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index}
+    (hS : UnitLikeFieldsInnerClosureSpec W (fun a1 a2 => atCursor F q (show In Engine.unit_like_fields.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index from (a1, a2)))) (hF : F x q = ok (w, mid)) : Post.Engine_unit_like_fields_closure_closure'_Insts_CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail_call_once W x w := by
+  unfold Post.Engine_unit_like_fields_closure_closure'_Insts_CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail_call_once UnitLikeFieldsInnerClosureSpec at *
+  intros; rename_i hp; obtain ⟨hx, hw⟩ := point_ok hp; subst hx; subst hw
+  apply hS <;> (try exact atCursor_of hF); all_goals assumption
+
+theorem of_post.Engine_unit_like_fields_closure_closure'_Insts_CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail_call_once {W : World}
+    {F : In Engine.unit_like_fields.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index → Core pureSignature (Out Engine.unit_like_fields.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index)}
+    {q : Cursor pureSignature}
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.unit_like_fields.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index x w) : UnitLikeFieldsInnerClosureSpec W (fun a1 a2 => atCursor F q (show In Engine.unit_like_fields.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.index from (a1, a2))) := by
+  unfold UnitLikeFieldsInnerClosureSpec; intros; rename_i hfn; obtain ⟨mid, hF⟩ := of_atCursor hfn
+  have hP : Post.Engine_unit_like_fields_closure_closure'_Insts_CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail_call_once W _ _ := h _ _ _ hF
+  unfold Post.Engine_unit_like_fields_closure_closure'_Insts_CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail_call_once UnitLikeFieldsInnerClosureSpec at hP
+  apply hP <;> (try exact point_self _ _); all_goals assumption
 
 /-- A member's run specification: it consumes a prefix, and on a legal cursor its value satisfies the member's
 contract. -/

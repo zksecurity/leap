@@ -36,6 +36,10 @@ def indBlockDecorMapHead {E₁ : Env ζ₁} {E₂ : Env ζ₂} {η : Head ζ₁ 
   ctorPerm := d.ctorPerm
   srcFields s c := (d.srcFields s c).mapHead r
   onlyProp := d.onlyProp
+  isImpredicative := d.isImpredicative
+  isK := d.isK
+  hasProjections := d.hasProjections
+  hasEta := d.hasEta
 
 /-- Head-renaming action on `LocalTele`. -/
 def localTeleMapHead (r : HeadRen ζ₁ ζ₂) : {n m : Nat} → LocalContext ζ₁ ℓ n m → LocalContext ζ₂ ℓ n m

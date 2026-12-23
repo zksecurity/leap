@@ -15,7 +15,7 @@
 #               that use their declarations, their boxed and reduced-arity (_redArg) forms, in calls and closures (from a
 #               module importing a module too), an auxiliary theorem, and auxiliary definitions that are stock's
 #               (mentioned, its own or a module's leap built over a conversion, or called: one of a hygienic name)
-#               convert, and run; ones that call a specialisation its compiler made, or mention an auxiliary definition
+#               and a matching compiler specialisation convert and run. Modules that mention an auxiliary definition
 #               stock's build has another of (LEAP_TEST_STOCK_AUX_OTHER), are refused
 #   overwritten one .olean's bytes changed in place: refused for its hash, the module built from source
 #   truncated   one .olean cut short: the same
@@ -28,6 +28,7 @@
 #               checkout's own build (`lake exe cache get`): over a toolchain set of this revision's Lean core every module
 #               converted, over one of an earlier core every module converted or refused with a reason, at least 870
 set -uo pipefail
+export LEAP_VERIFY_DEP_MEMO_KEY=1
 out=$(realpath -m "$1")
 repo=$(pwd)
 source "$repo/bench/lean-version.sh"
@@ -152,8 +153,11 @@ row mix-module $(( $? == 0 )) "Mix.ModB $(state Mix.ModB), calling ${uses//$'\n'
 uses=$(cd "$w/mix-base" && "$TC/lake" env "$TC/lean" --run IrUses.lean Mix.Lens lenFns 2>&1)
 taken Mix.Lens && [[ $uses == *"lenFns: #[lenA._redArg._boxed]"* ]]
 row mix-closure $(( $? == 0 )) "Mix.Lens $(state Mix.Lens), calling ${uses//$'\n'/; }"
-refused_for Mix.Spec "leap's compiler made in Mix.A"
-row mix-specialised $(( $? == 0 )) "Mix.Spec $(state Mix.Spec)"
+uses=$(cd "$w/mix-base" && "$TC/lake" env "$TC/lean" --run IrUses.lean Mix.Spec mapSome 2>&1)
+inner=$(cd "$w/mix-base" && "$TC/lake" env "$TC/lean" --run IrUses.lean Mix.A outerMap._at_.nestedWrap.spec_0 2>&1)
+inlined=$(cd "$w/mix-base" && "$TC/lake" env "$TC/lean" --run IrUses.lean Mix.Run importedMap 2>&1)
+taken Mix.Spec && ! taken Mix.Run && [[ $uses == *"outerMap._at_.nestedWrap.spec_0"* && $inner == *"List.mapM.loop._at_.wrapAll.spec_0"* && $inlined == *"outerMap._at_.nestedWrap.spec_0"* ]] && grep -Fq 'some [3, 5]' "$out/mix.log"
+spec=$?; spec_detail="Mix.Spec $(state Mix.Spec), calling $uses; $inner; $inlined"
 taken Mix.Q && taken Mix.R
 row mix-chain $(( $? == 0 )) "Mix.Q $(state Mix.Q); Mix.R $(state Mix.R)"
 # Mix.Hyg calls the reduced-arity form of Mix.A's definition of a hygienic name, which is stock's, and holds a closure
@@ -169,11 +173,15 @@ row mix-hygienic-extern $(( $? == 0 )) "Mix.HygExt $(state Mix.HygExt)"
 # Stock's ackA.match_1 read as another definition (LEAP_TEST_STOCK_AUX_OTHER): Mix.Q, which mentions it, is refused;
 # Mix.R, which mentions Mix.Q's qf.match_1, is taken over the Mix.Q leap built.
 cp -r "$w/mix-base" "$w/mix-other"
-HOME_NAME=mix-other build mix-other-a "$w/mix-other" --no-olean Mix.A
+MIX_OTHER_BODY=1 HOME_NAME=mix-other build mix-other-a "$w/mix-other" --no-olean Mix.A
 LEAP_TEST_STOCK_AUX_OTHER=ackA.match_1 HOME_NAME=mix-other build mix-other "$w/mix-other"
 q=$(refused mix-other Mix.Q); r=$(grep -h '"module":"Mix.R"' "$w/mix-other"/.lake/leap/build/status.jsonl)
 [[ $q == *"it mentions ackA.match_1, an auxiliary definition of Mix.A, which leap built: stock's is another"* && $r == *'"olean":true'* ]]
 row mix-aux-other $(( $? == 0 )) "Mix.Q: ${q#*not used: }; Mix.R: ${r:0:80}"
+# The stock caller still names the same specialisation, but Mix.A compiled it with another body.
+why=$(refused mix-other Mix.Spec)
+[ "$spec" = 0 ] && [[ $why == *"List.mapM.loop._at_.wrapAll.spec_0, which leap's compiler made in Mix.A: different exported Lean.Compiler.LCNF.baseExt entries"* ]]
+row mix-specialised $(( $? == 0 )) "$spec_detail; mismatch: ${why#*not used: }"
 rm -rf "$w/mix-other" "$w/home-mix-other"
 
 # Calls the fixture cannot write (LEAP_TEST_IR_USE adds one to each converted module's compiled code): of a function no
@@ -2539,12 +2547,25 @@ printf 'import' > "$w/la-scratch/sub/BadImport.lean"
 HOME_NAME=la-scratch la_run_lean la-bad-import "$w/la-scratch" ./sub/BadImport.lean; lake_error=$?
 (cd "$w/la-scratch" && HOME="$w/home-la-scratch" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
   bash -c 'exec -a leap "$0" env lean ./sub/BadImport.lean' "$BIN") > "$out/la-raw-import.log" 2>&1; raw_error=$?
-if [ "$lake_error" = 1 ] && [ "$raw_error" = 1 ] &&
+# The scanner can finish before an invalid import. The full header parser
+# reports the tab and stops before the first command.
+printf 'import\tInit\n#check List\n' > "$w/la-scratch/sub/BadTab.lean"
+HOME_NAME=la-scratch la_run_lean la-bad-tab "$w/la-scratch" ./sub/BadTab.lean; tab_error=$?
+# After a valid header the parser recovers a command token. Report both
+# errors, then elaborate the next command.
+printf 'import Lean\nimport\tStd\n#check List\n' > "$w/la-scratch/sub/LateImport.lean"
+HOME_NAME=la-scratch la_run_lean la-late-import "$w/la-scratch" ./sub/LateImport.lean; late_error=$?
+if [ "$lake_error" = 1 ] && [ "$raw_error" = 1 ] && [ "$tab_error" = 1 ] && [ "$late_error" = 1 ] &&
    grep -Fxq 'error: ./sub/BadImport.lean:1:6: unexpected end of input' "$out/la-bad-import.log" &&
-   grep -Fxq './sub/BadImport.lean:1:6: error: unexpected end of input; expected identifier' "$out/la-raw-import.log"; then
+   grep -Fxq './sub/BadImport.lean:1:6: error: unexpected end of input; expected identifier' "$out/la-raw-import.log" &&
+   grep -Fq 'BadTab.lean:1:6: tabs are not allowed; please configure your editor to expand them' "$out/la-bad-tab.log" &&
+   ! grep -Fq 'List.{' "$out/la-bad-tab.log" &&
+   grep -Fq 'LateImport.lean:2:6: tabs are not allowed' "$out/la-late-import.log" &&
+   grep -Fq 'LateImport.lean:2:0: unexpected command' "$out/la-late-import.log" &&
+   grep -Fq 'LateImport.lean:3:0: List.{' "$out/la-late-import.log"; then
   row scratch-import 1 "Lake and raw Lean diagnostics"
 else
-  row scratch-import 0 "Lake exit $lake_error, raw exit $raw_error, see la-bad-import.log and la-raw-import.log"
+  row scratch-import 0 "Lake exit $lake_error, raw exit $raw_error, tab exit $tab_error, late import exit $late_error, see la-bad-import.log, la-raw-import.log, la-bad-tab.log and la-late-import.log"
 fi
 # True standalone outside any Lake workspace must keep default 200k / no workspace options.
 HOME_NAME=la-standalone la_run_lean la-standalone-1 "$w/la-standalone" PureStandalone.lean; c_la_std=$?
@@ -2792,6 +2813,9 @@ LEAN
 
   # Prebuild stock `.olean`s and prime default workspace build
   (cd "$dashd_dir/ws" && "$TC/lake" build) >/dev/null 2>&1
+  # Let stock `.olean` mtimes settle past `plan_cache`'s 2s `RACY` window so `leap build`
+  # writes a settled `dependency-set.json` memo that later non-overridden `leap lean` calls hit.
+  sleep 3
   run_in "$dashd_dir/ws" "$LEAP" build >/dev/null
   set_before=$(cd "$dashd_dir/ws/.lake/leap" && sha256sum dependency-set.json set/modules.txt set/artifacts/* | sha256sum)
 
@@ -2989,6 +3013,9 @@ LEAN
 
   # Prebuild stock `.olean`s and warm default `leap build`
   (cd "$dashd_dir/ws-strict" && "$TC/lake" build App) >/dev/null 2>&1
+  # Let stock `.olean` mtimes settle past `plan_cache`'s 2s `RACY` window so `leap build`
+  # writes a settled `dependency-set.json` memo that later non-overridden `leap lean` calls hit.
+  sleep 3
   run_in "$dashd_dir/ws-strict" "$LEAP" build App >/dev/null
   strict_set_before=$(cd "$dashd_dir/ws-strict/.lake/leap" && sha256sum dependency-set.json set/modules.txt set/artifacts/* | sha256sum)
 
@@ -5973,9 +6000,18 @@ def appUsesPre : UInt32 := PreDep.preVal ()
 LEAN
 
   marker="$cdsr_dir/predep.marker"
+  cdsr_build() {
+    local log=$1 target=$2; shift 2
+    local args=(build --no-olean)
+    [ -z "$target" ] || args+=("$target")
+    if ! (cd "$cdsr_dir/app" && "$@" "$BIN" "${args[@]}") > "$log" 2>&1; then
+      tail -n 40 "$log"
+      return 1
+    fi
+  }
   # Full build: packs and warms the shared external dependency set (all Dep.* + PreDep).
-  (cd "$cdsr_dir/app" && LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
-    bash -c 'exec -a leap "$0" "$@"' "$BIN" build --no-olean) > "$cdsr_dir/leap-full.log" 2>&1
+  cdsr_build "$cdsr_dir/leap-full.log" "" env LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
+    bash -c 'exec -a leap "$0" "$@"'
   startup_before=$(ls -1 "$HOME/.cache/leap/startup" | sort)
   [ -n "$startup_before" ] || { echo "expected warmed startup/ entry after full build"; exit 1; }
 
@@ -5983,8 +6019,8 @@ LEAN
   # and must NOT load PreDep's native library constructor.
   rm -f "$marker"
   printf '\n-- edit plain\n' >> "$cdsr_dir/app/App/Plain.lean"
-  (cd "$cdsr_dir/app" && CDSR_PREDEP_MARKER="$marker" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
-    bash -c 'exec -a leap "$0" "$@"' "$BIN" build --no-olean App.Plain) > "$cdsr_dir/leap-plain.log" 2>&1
+  cdsr_build "$cdsr_dir/leap-plain.log" App.Plain env CDSR_PREDEP_MARKER="$marker" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
+    bash -c 'exec -a leap "$0" "$@"'
   startup_after_plain=$(ls -1 "$HOME/.cache/leap/startup" | sort)
   if [ "$startup_before" != "$startup_after_plain" ]; then
     echo "App.Plain created a new startup/ cache entry instead of reusing the canonical dependency set cache"
@@ -5999,8 +6035,8 @@ LEAN
   # 2. Edit App.Competing (imports CompA then CompB while CompZ imports CompA): CompB's macro must win
   # AND reuse the canonical startup/ cache without fallback.
   printf '\n-- edit competing\n' >> "$cdsr_dir/app/App/Competing.lean"
-  (cd "$cdsr_dir/app" && CDSR_PREDEP_MARKER="$marker" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
-    bash -c 'exec -a leap "$0" "$@"' "$BIN" build --no-olean App.Competing) > "$cdsr_dir/leap-competing.log" 2>&1
+  cdsr_build "$cdsr_dir/leap-competing.log" App.Competing env CDSR_PREDEP_MARKER="$marker" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
+    bash -c 'exec -a leap "$0" "$@"'
   startup_after_comp=$(ls -1 "$HOME/.cache/leap/startup" | sort)
   if [ "$startup_before" != "$startup_after_comp" ]; then
     echo "App.Competing created a new startup/ cache entry instead of reusing the canonical dependency set cache"
@@ -6014,8 +6050,8 @@ LEAN
   # 3. Edit App.OnlyB (imports CollideB, not CollideA): must fall back from canonical roots on the
   # cross-module IR collision and execute CollideB's body (answer = 2).
   printf '\n-- edit onlyb\n' >> "$cdsr_dir/app/App/OnlyB.lean"
-  (cd "$cdsr_dir/app" && CDSR_PREDEP_MARKER="$marker" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
-    bash -c 'exec -a leap "$0" "$@"' "$BIN" build --no-olean App.OnlyB) > "$cdsr_dir/leap-onlyb.log" 2>&1
+  cdsr_build "$cdsr_dir/leap-onlyb.log" App.OnlyB env CDSR_PREDEP_MARKER="$marker" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
+    bash -c 'exec -a leap "$0" "$@"'
   if [ -e "$marker" ]; then
     echo "App.OnlyB unexpectedly loaded unrelated precompiled dependency PreDep"
     exit 1
@@ -6024,8 +6060,8 @@ LEAN
   # 3b. Edit App.OnlyInitA (imports CollideInitA where CollideInitB later attaches [init] to the same name):
   # must fall back and evaluate CollideInitA's normal nullary declaration (41) instead of treating it uninitialized.
   printf '\n-- edit onlyinita\n' >> "$cdsr_dir/app/App/OnlyInitA.lean"
-  (cd "$cdsr_dir/app" && CDSR_PREDEP_MARKER="$marker" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
-    bash -c 'exec -a leap "$0" "$@"' "$BIN" build --no-olean App.OnlyInitA) > "$cdsr_dir/leap-onlyinita.log" 2>&1
+  cdsr_build "$cdsr_dir/leap-onlyinita.log" App.OnlyInitA env CDSR_PREDEP_MARKER="$marker" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
+    bash -c 'exec -a leap "$0" "$@"'
   if [ -e "$marker" ]; then
     echo "App.OnlyInitA unexpectedly loaded unrelated precompiled dependency PreDep"
     exit 1
@@ -6035,8 +6071,8 @@ LEAN
   # must NOT inherit unimported Dep.CollideA's head (1) AND must still reuse the canonical startup/ cache.
   startup_before_ws=$(ls -1 "$HOME/.cache/leap/startup" | sort)
   printf '\n-- edit wsshadow\n' >> "$cdsr_dir/app/App/WsShadowUse.lean"
-  (cd "$cdsr_dir/app" && CDSR_PREDEP_MARKER="$marker" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
-    bash -c 'exec -a leap "$0" "$@"' "$BIN" build --no-olean App.WsShadowUse) > "$cdsr_dir/leap-wsshadow.log" 2>&1
+  cdsr_build "$cdsr_dir/leap-wsshadow.log" App.WsShadowUse env CDSR_PREDEP_MARKER="$marker" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
+    bash -c 'exec -a leap "$0" "$@"'
   if [ -e "$marker" ]; then
     echo "App.WsShadowUse unexpectedly loaded unrelated precompiled dependency PreDep"
     exit 1
@@ -6095,8 +6131,8 @@ LEAN
 
   # 4b. Positive check: editing App.UsesPre (which DOES import PreDep) loads PreDep's native library.
   printf '\n-- edit usespre\n' >> "$cdsr_dir/app/App/UsesPre.lean"
-  (cd "$cdsr_dir/app" && CDSR_PREDEP_MARKER="$marker" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
-    bash -c 'exec -a leap "$0" "$@"' "$BIN" build --no-olean App.UsesPre) > "$cdsr_dir/leap-usespre.log" 2>&1
+  cdsr_build "$cdsr_dir/leap-usespre.log" App.UsesPre env CDSR_PREDEP_MARKER="$marker" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
+    bash -c 'exec -a leap "$0" "$@"'
   [ -s "$marker" ] || { echo "App.UsesPre failed to load PreDep native library"; exit 1; }
   echo "ok"
 ) 2>&1

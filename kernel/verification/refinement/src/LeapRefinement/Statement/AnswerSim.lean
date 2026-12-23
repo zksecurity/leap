@@ -552,13 +552,14 @@ theorem rowMatchesE_of_pred {es : List Entry} (h : Inv ⟨es, List.nil, false⟩
     obtain ⟨rc', _, _, _, hc, _, _, _, hden, _, hfor, hctor, hrec, _⟩ := hrowsT
     obtain rfl : rc = rc' := Option.some.inj (hrc.symm.trans hc)
     rcases (show BlockRows _ _ _ rs from hrows).kinds row hre with
-      ⟨_, _, _, _, _, _, _, _, _, hk⟩ | ⟨_, _, _, hk⟩ | ⟨_, _, _, _, _, _, _, hk⟩
-    · obtain ⟨ι, η, s, -, rfl, -, hnp, hni, -, ⟨hct, hctc⟩, -, -, -, ⟨hEq, -⟩⟩ :=
-        hfor _ _ _ _ _ _ _ _ _ hk
+      ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hk⟩ | ⟨_, _, _, hk⟩ | ⟨_, _, _, _, _, _, _, hk⟩
+    · obtain ⟨ι, η, s, d, rfl, hd, hnp, hni, -, himp, hisK, hproj, heta, hlarge, ⟨hct, hctc⟩, -, -, -, -, -, ⟨hEq, -⟩⟩ :=
+        hfor _ _ _ _ _ _ _ _ _ _ _ _ _ hk
       obtain ⟨hnst, ha, hac⟩ := Model.Provenance.former_extra hprov hmem₀ hk hc
       refine ⟨hflags.1, hflags.2, hnd, A, hh, u, hty, hhead, hhty, ?_⟩
       rw [hk]
-      exact ⟨ι, η, s, rfl, hEq.symm, hnp, hni, hnst, hct, fun c => hctc c.val c.isLt, ha, hac⟩
+      exact ⟨ι, η, s, d, rfl, hd, hEq.symm, hnp, hni, hnst, himp, hisK, hproj, heta, hlarge,
+        hct, fun c => hctc c.val c.isLt, ha, hac⟩
     · obtain ⟨ι, η, s, c, rfl, hind, hnp, hnf, -⟩ := hctor _ _ _ hk
       obtain ⟨t, ht, -⟩ := hden (ownLevels row.params.length) (ownLevels_spec _).1
       have hlen : row.params.length = ι.nlevels := by
@@ -568,7 +569,7 @@ theorem rowMatchesE_of_pred {es : List Entry} (h : Inv ⟨es, List.nil, false⟩
       refine ⟨hflags.1, hflags.2, hnd, A, hh, u, hty, hhead, hhty, ?_⟩
       rw [hk]
       exact ⟨ι, η, s, c, rfl, hind, hlen, hnp, hnf⟩
-    · obtain ⟨ι, η, idx, dec, hps, rfl, hdec, -, hnp, hni, hnm, hnmin, -, hrules⟩ :=
+    · obtain ⟨ι, η, idx, dec, hps, rfl, hdec, -, hnp, hni, hnm, hnmin, hkm, hrules⟩ :=
         hrec _ _ _ _ _ _ _ hk
       have htable := Model.Provenance.recursor_rules_oriented hprov hmem₀ hk hc hdec
       have hT := Model.Provenance.recursor_head_typed hprov hmem₀ hk hc hdec hps
@@ -579,7 +580,7 @@ theorem rowMatchesE_of_pred {es : List Entry} (h : Inv ⟨es, List.nil, false⟩
         Tele.Forall.nil
       refine ⟨hflags.1, hflags.2, hnd, A, hh, u, hty, hhead, hhty, ?_⟩
       rw [hk]
-      refine ⟨ι, η, idx, dec, hps, rfl, hdec, hnp, hni, hnm, hnmin, ?_⟩
+      refine ⟨ι, η, idx, dec, hps, rfl, hdec, hkm, hnp, hni, hnm, hnmin, ?_⟩
       intro ls l
       refine ⟨?_, ?_⟩
       · have hden := denote_recr_ownLevels (Roles.ofModel P.ρ) idx hdec hps

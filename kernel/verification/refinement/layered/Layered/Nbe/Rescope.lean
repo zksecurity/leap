@@ -25,6 +25,7 @@ mutual
     | const {n us cls} : (∀ u ∈ us, Lvl.AllowedIn [] u) → CHeadMono (.const n us cls)
     | proj {owner field recv} : CValMono recv → CHeadMono (.proj owner field recv)
     | stuck {fn} : CValMono fn → CHeadMono (.stuck fn)
+    | letVal {v ty} : CValMono v → CValMono ty → CHeadMono (.letVal v ty)
 
   inductive CValMono : CVal → Prop where
     | neutral {h args} : CHeadMono h → (∀ (i : Nat) (hi : i < args.length), CValMono (args[i]'hi)) →
@@ -32,6 +33,7 @@ mutual
     | sort {u} : Lvl.AllowedIn [] u → CValMono (.sort u)
     | nat {n} : CValMono (.nat n)
     | str {e} : CValMono (.str e)
+    | byteArray {bs} : CValMono (.byteArray bs)
     | unused : CValMono .unused
 end
 
@@ -46,63 +48,6 @@ private theorem Lvl.allowedIn_of_nil {u : Lvl} {ps : List Std.U32}
   exact h φ₁ φ₂ (fun _ hm => by cases hm)
 
 private theorem Lvl.allowedIn_zero : Lvl.AllowedIn [] Lvl.zero := fun _ _ _ => rfl
-
-private theorem CValMono_of_named {W : World} {n us v}
-    (h : W.Named n us v) (hus : ∀ u ∈ us, Lvl.AllowedIn [] u) : CValMono v := by
-  rcases h with ⟨c, _, rfl⟩
-  exact .neutral (.const hus) (fun _ hi => by cases hi)
-
-private theorem CValMono_of_apply_neutral {W : World} {Δ f a r}
-    (hf : CValMono f) (ha : CValMono a)
-    (hneu : f.IsNeutral) (hd : Derives W Δ (.apply f a r)) : CValMono r := by
-  cases hd with
-  | beta _ => cases hneu
-  | stuckApp hs => cases f <;> simp [StuckHead] at hs <;> simp [CVal.IsNeutral] at hneu
-  | @neutralApp _ h args _ _ =>
-    cases hf with
-    | neutral hh hargs =>
-      refine .neutral hh (fun i hi => ?_)
-      simp only [List.length_append, List.length_singleton] at hi
-      by_cases hlt : i < args.length
-      · rw [List.getElem_append_left hlt]; exact hargs i hlt
-      · have heq : i = args.length := by omega
-        subst heq
-        simpa using ha
-
-private theorem CValMono_of_strList {W : World} {Δ check cs r}
-    (h : Derives W Δ (.strList check cs r)) : CValMono r := by
-  generalize hf : Form.strList check cs r = f at h
-  induction h generalizing check cs r with
-  | strNil _ _ _ _ _ hchN hniN happ _ _ _ =>
-    cases hf
-    have hniM : CValMono _ := CValMono_of_named hniN (fun u hu => by
-      cases List.mem_singleton.mp hu; exact Lvl.allowedIn_zero)
-    have hchM : CValMono _ := CValMono_of_named hchN (fun _ hu => by cases hu)
-    rcases hniN with ⟨_, _, rfl⟩
-    exact CValMono_of_apply_neutral hniM hchM trivial happ
-  | @strCons Δ check c cs ch co cn chC coC cnC L C1 Ch P r T hL h1 h2 h3 h4 h5 h6 ha1 ha2 ha3 ha4 hvt
-      ihL ih1 ih2 ih3 ih4 ihV =>
-    cases hf
-    have hcoM : CValMono coC := CValMono_of_named h5 (fun u hu => by
-      cases List.mem_singleton.mp hu; exact Lvl.allowedIn_zero)
-    have hchM : CValMono chC := CValMono_of_named h4 (fun _ hu => by cases hu)
-    have hcnM : CValMono cnC := CValMono_of_named h6 (fun _ hu => by cases hu)
-    rcases h5 with ⟨_, _, rfl⟩
-    rcases h6 with ⟨_, _, rfl⟩
-    have hC1M := CValMono_of_apply_neutral hcoM hchM trivial ha1
-    have hChM := CValMono_of_apply_neutral hcnM .nat trivial ha2
-    have hC1Neu : C1.IsNeutral := by
-      cases ha1 with
-      | stuckApp hs => cases hs
-      | neutralApp _ => trivial
-    have hPM := CValMono_of_apply_neutral hC1M hChM hC1Neu ha3
-    have hPNeu : P.IsNeutral := by
-      cases ha3 with
-      | beta _ => cases hC1Neu
-      | stuckApp hs => cases C1 <;> simp [StuckHead] at hs <;> simp [CVal.IsNeutral] at hC1Neu
-      | neutralApp _ => trivial
-    exact CValMono_of_apply_neutral hPM (ihL rfl) hPNeu ha4
-  | _ => cases hf
 
 private def TagRelMonoProp : (k : TagKind) → k.Code → k.Code → Prop
   | .val => fun (x y : CVal) => CValMono x → CValMono y
@@ -121,12 +66,14 @@ private theorem CValMono_of_tagRel {fits}
   | sort => intro hm; exact hm
   | nat => intro _; exact .nat
   | str => intro _; exact .str
+  | byteArray => intro _; exact .byteArray
   | unused => intro _; exact .unused
   | rigid _ iht => intro hm; cases hm with | rigid h => exact .rigid (iht h)
   | loc _ iht => intro hm; cases hm with | loc h => exact .loc (iht h)
   | const _ _ => intro hm; cases hm with | const h => exact .const h
   | proj _ ihr => intro hm; cases hm with | proj h => exact .proj (ihr h)
   | stuck _ ihf => intro hm; cases hm with | stuck h => exact .stuck (ihf h)
+  | letVal _ _ ihv iht => intro hm; cases hm with | letVal hv ht => exact .letVal (ihv hv) (iht ht)
   | nil => intro _ _ hi; cases hi
   | cons _ _ iha ihr =>
     intro hm i hi
@@ -147,7 +94,7 @@ def RescopeOk (W : World) (Δ : Ctx) : Form → Prop
   | .projType .full _ _ _ _ _ => Δ.unsafe_ = false
   | .spine .full _ _ args _ => Δ.unsafe_ = false ∧ ∀ a ∈ args, CValMono a
   | .stringType .full _ _ => Δ.unsafe_ = false
-  | .strList true _ _ => Δ.unsafe_ = false
+  | .byteArrayType .full _ _ => Δ.unsafe_ = false
   | .checkValue _ _ v t => Δ.unsafe_ = false ∧ TermMonomorphic W v ∧ TermMonomorphic W t
   | _ => True
 
@@ -161,6 +108,7 @@ theorem derives_rescope_aux {W : World} {Δ : Ctx} {f : Form}
   | const h1 h2 h3 h4 => intro _ _ _ _ _; exact .const h1 h2 h3 h4
   | nat h1 => intro _ _ _ _ _; exact .nat h1
   | str h1 => intro _ _ _ _ _; exact .str h1
+  | byteArray h1 => intro _ _ _ _ _; exact .byteArray h1
   | lam h1 h2 h3 => intro _ _ _ _ _; exact .lam h1 h2 h3
   | pi h1 h2 h3 => intro _ _ _ _ _; exact .pi h1 h2 h3
   | app h1 _ _ _ ih1 ih2 ih3 =>
@@ -180,43 +128,20 @@ theorem derives_rescope_aux {W : World} {Δ : Ctx} {f : Form}
     intro ps sc u p _
     exact .ctorProjChecked h1 h2 h3 h4 (by simpa [Ctx.rescope] using hv) (by simpa [Ctx.rescope] using hpt)
   | neutralProj h1 => intro _ _ _ _ _; exact .neutralProj h1
-  | strProj _ _ _ ih1 ih2 ih3 =>
-    intro ps sc u p _; exact .strProj (ih1 ps sc u p trivial) (ih2 ps sc u p trivial) (ih3 ps sc u p trivial)
-  | @strNil Δ check ch ni co cn ol chC niC r T h1 h2 h3 h4 h5 h6 h7 happ hvt ihA ihV =>
-    intro ps sc u p hok
-    refine @Derives.strNil W (Δ.rescope ps sc u p) check ch ni co cn ol chC niC r T
-      h1 h2 h3 h4 h5 h6 h7 (ihA ps sc u p trivial) ?_
-    intro hck; subst hck
-    have hniM : CValMono niC := CValMono_of_named h7 (fun lv hlv => by
-      cases List.mem_singleton.mp hlv; exact Lvl.allowedIn_zero)
-    have hchM : CValMono chC := CValMono_of_named h6 (fun _ hlv => by cases hlv)
-    rcases h7 with ⟨_, _, rfl⟩
-    exact ihV rfl ps sc u p ⟨hok, CValMono_of_apply_neutral hniM hchM trivial happ⟩
-  | @strCons Δ check c cs ch co cn chC coC cnC L C1 Ch P r T hL h1 h2 h3 h4 h5 h6 ha1 ha2 ha3 ha4 hvt
-      ihL ih1 ih2 ih3 ih4 ihV =>
-    intro ps sc u p hok
-    have hL' : Derives W (Δ.rescope ps sc u p) (.strList check cs L) := by
-      cases check
-      · exact ihL ps sc u p trivial
-      · exact ihL ps sc u p hok
-    refine @Derives.strCons W (Δ.rescope ps sc u p) check c cs ch co cn chC coC cnC L C1 Ch P r T
-      hL' h1 h2 h3 h4 h5 h6 (ih1 ps sc u p trivial) (ih2 ps sc u p trivial)
-      (ih3 ps sc u p trivial) (ih4 ps sc u p trivial) ?_
-    intro hck; subst hck
-    have hcoM : CValMono coC := CValMono_of_named h5 (fun lv hlv => by
-      cases List.mem_singleton.mp hlv; exact Lvl.allowedIn_zero)
-    have hchM : CValMono chC := CValMono_of_named h4 (fun _ hlv => by cases hlv)
-    have hcnM : CValMono cnC := CValMono_of_named h6 (fun _ hlv => by cases hlv)
-    rcases h5 with ⟨_, _, rfl⟩
-    rcases h6 with ⟨_, _, rfl⟩
-    have hC1M := CValMono_of_apply_neutral hcoM hchM trivial ha1
-    have hChM := CValMono_of_apply_neutral hcnM .nat trivial ha2
-    have hC1Neu : C1.IsNeutral := by cases ha1 with | stuckApp hs => cases hs | neutralApp _ => trivial
-    have hPM := CValMono_of_apply_neutral hC1M hChM hC1Neu ha3
-    have hPNeu : P.IsNeutral := by cases ha3 with | beta _ => cases hC1Neu | stuckApp hs => (cases C1 <;> simp [StuckHead] at hs <;> simp [CVal.IsNeutral] at hC1Neu) | neutralApp _ => trivial
-    exact ihV rfl ps sc u p ⟨hok, CValMono_of_apply_neutral hPM (CValMono_of_strList hL) hPNeu ha4⟩
-  | strCtor h1 _ h3 h4 _ ihL ihA =>
-    intro ps sc u p _; exact .strCtor h1 (ihL ps sc u p trivial) h3 h4 (ihA ps sc u p trivial)
+  | strProjBytes h1 h2 h3 h4 h5 => intro _ _ _ _ _; exact .strProjBytes h1 h2 h3 h4 h5
+  | byteArrayProj h1 _ _ ih1 ih2 =>
+    intro ps sc u p _; exact .byteArrayProj h1 (ih1 ps sc u p trivial) (ih2 ps sc u p trivial)
+  | byteListNil h1 h2 h3 h4 _ ih =>
+    intro ps sc u p _; exact .byteListNil h1 h2 h3 h4 (ih ps sc u p trivial)
+  | byteListCons _ h2 h3 h4 h5 h6 h7 _ _ _ _ ih1 ih2 ih3 ih4 ih5 =>
+    intro ps sc u p _
+    exact .byteListCons (ih1 ps sc u p trivial) h2 h3 h4 h5 h6 h7
+      (ih2 ps sc u p trivial) (ih3 ps sc u p trivial) (ih4 ps sc u p trivial) (ih5 ps sc u p trivial)
+  | byteArrayData h1 h2 h3 h4 h5 _ _ ih1 ih2 =>
+    intro ps sc u p _
+    exact .byteArrayData h1 h2 h3 h4 h5 (ih1 ps sc u p trivial) (ih2 ps sc u p trivial)
+  | byteArrayTypeIO h1 h2 h3 => intro _ _ _ _ _; exact .byteArrayTypeIO h1 h2 h3
+  | byteArrayTypeFull h1 h2 h3 => intro _ _ _ _ _; exact .byteArrayTypeFull h1 h2 h3
   | stringIO h1 h2 h3 => intro _ _ _ _ _; exact .stringIO h1 h2 h3
   | stringFullSchema h1 h2 h3 => intro _ _ _ _ _; exact .stringFullSchema h1 h2 h3
   | asNatLit _ ih => intro ps sc u p _; exact .asNatLit (ih ps sc u p trivial)
@@ -225,12 +150,17 @@ theorem derives_rescope_aux {W : World} {Δ : Ctx} {f : Form}
   | whnfRefl => intro _ _ _ _ _; exact .whnfRefl
   | whnfStep _ _ ih1 ih2 => intro ps sc u p _; exact .whnfStep (ih1 ps sc u p trivial) (ih2 ps sc u p trivial)
   | stepLocal _ _ h3 ih1 ih2 => intro ps sc u p _; exact .stepLocal (ih1 ps sc u p trivial) (ih2 ps sc u p trivial) h3
+  | stepLet _ ih => intro ps sc u p _; exact .stepLet (ih ps sc u p trivial)
   | stepProj _ _ _ ih1 ih2 ih3 =>
     intro ps sc u p _; exact .stepProj (ih1 ps sc u p trivial) (ih2 ps sc u p trivial) (ih3 ps sc u p trivial)
   | stepSucc h1 h2 h3 h4 h5 _ ih =>
     intro ps sc u p _; exact .stepSucc h1 h2 h3 h4 h5 (ih ps sc u p trivial)
   | stepNative h1 h2 h3 _ _ h6 ih1 ih2 =>
     intro ps sc u p _; exact .stepNative h1 h2 h3 (ih1 ps sc u p trivial) (ih2 ps sc u p trivial) h6
+  | stepByteSize h1 h2 h3 _ ih =>
+    intro ps sc u p _; exact .stepByteSize h1 h2 h3 (ih ps sc u p trivial)
+  | stepByteGet h1 h2 h3 _ _ ih1 ih2 =>
+    intro ps sc u p _; exact .stepByteGet h1 h2 h3 (ih1 ps sc u p trivial) (ih2 ps sc u p trivial)
   | stepDelta h1 h2 h3 h4 h5 _ _ ih1 ih2 =>
     intro ps sc u p _; exact .stepDelta h1 h2 h3 h4 h5 (ih1 ps sc u p trivial) (ih2 ps sc u p trivial)
   | stepIota h1 h2 h3 h4 _ _ _ _ h9 h10 h11 h12 h13 _ h14 _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 =>
@@ -247,7 +177,6 @@ theorem derives_rescope_aux {W : World} {Δ : Ctx} {f : Form}
   | etaExpand h1 _ ih => intro ps sc u p _; exact .etaExpand h1 (ih ps sc u p trivial)
   | litSame => intro _ _ _ _ _; exact .litSame
   | litNat h1 => intro _ _ _ _ _; exact .litNat h1
-  | litStr _ _ ih1 ih2 => intro ps sc u p _; exact .litStr (ih1 ps sc u p trivial) (ih2 ps sc u p trivial)
   | checkK => intro _ _ _ _ _; exact .checkK
   | checkPositive _ _ _ h4 h5 h6 h7 _ h9 _ ih1 ih2 ih3 ih4 ih5 =>
     intro ps sc u p _
@@ -266,22 +195,13 @@ theorem derives_rescope_aux {W : World} {Δ : Ctx} {f : Form}
     exact .kCtor (ih1 ps sc u p trivial) (ih2 ps sc u p trivial) h3 h4 h5 h6 h7 h8
       (ih3 ps sc u p trivial) (ih4 ps sc u p trivial)
       (fun hd => ih5 hd ps sc u p trivial) (fun hd => ih6 hd ps sc u p trivial)
-  | structEta h1 h2 hv _ _ h6 h7 h8 h9 h10 h11 h12 h13 _ _ _ ihW ihE ihS ihF =>
+  | structEta h1 h2 hv _ h5 h6 h7 h8 h9 h10 h11 _ _ _ ihW ihS ihF =>
     intro ps sc u p _
     exact .structEta h1 h2 (by simpa [Ctx.rescope] using hv) (ihW ps sc u p trivial)
-      (ihE ps sc u p trivial) h6 h7 h8 h9 h10 h11 h12 h13 (ihS ps sc u p trivial) (ihF ps sc u p trivial)
-  | etaNotProp _ ih => intro ps sc u p _; exact .etaNotProp (ih ps sc u p trivial)
-  | etaProofOnly _ _ ih1 ih2 => intro ps sc u p _; exact .etaProofOnly (ih1 ps sc u p trivial) (ih2 ps sc u p trivial)
+      h5 h6 h7 h8 h9 h10 h11 (ihS ps sc u p trivial) (ihF ps sc u p trivial)
   | etaFieldsDone => intro _ _ _ _ _; exact .etaFieldsDone
   | etaFieldsNext h1 _ _ _ ih1 ih2 ih3 =>
     intro ps sc u p _; exact .etaFieldsNext h1 (ih1 ps sc u p trivial) (ih2 ps sc u p trivial) (ih3 ps sc u p trivial)
-  | proofOnly h1 h2 h3 h4 _ _ _ ih1 ih2 ih3 =>
-    intro ps sc u p _; exact .proofOnly h1 h2 h3 h4 (ih1 ps sc u p trivial) (ih2 ps sc u p trivial) (ih3 ps sc u p trivial)
-  | fieldsEnd _ h2 ih => intro ps sc u p _; exact .fieldsEnd (ih ps sc u p trivial) h2
-  | fieldsStep _ h2 _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
-    intro ps sc u p _
-    exact .fieldsStep (ih1 ps sc u p trivial) h2 (ih2 ps sc u p trivial) (ih3 ps sc u p trivial)
-      h5 h6 (ih4 ps sc u p trivial) (ih5 ps sc u p trivial)
   | instManyNil => intro _ _ _ _ _; exact .instManyNil
   | instManyCons _ h2 _ _ ih1 ih2 ih3 =>
     intro ps sc u p _; exact .instManyCons (ih1 ps sc u p trivial) h2 (ih2 ps sc u p trivial) (ih3 ps sc u p trivial)
@@ -344,32 +264,24 @@ theorem derives_rescope_aux {W : World} {Δ : Ctx} {f : Form}
     intro ps sc u p _
     exact .convProof h1 h2 (ih1 ps sc u p trivial) (ih2 ps sc u p trivial) (ih3 ps sc u p trivial)
       (fun hd => ih4 hd ps sc u p trivial) (fun hd => ih5 hd ps sc u p trivial)
-  | convEta _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ hf1 hf2 _ _ _ _
-      ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 _ _ ih9 ih10 ih11 ih12 =>
+  | convEta _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _
+      ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 =>
     intro ps sc u p _
     exact .convEta (ih1 ps sc u p trivial) (ih2 ps sc u p trivial) h3
       (ih3 ps sc u p trivial) (ih4 ps sc u p trivial)
       (fun hd => ih5 hd ps sc u p trivial) (fun hd => ih6 hd ps sc u p trivial)
       h8 h9 h10 h11 h12 (ih7 ps sc u p trivial) (ih8 ps sc u p trivial)
-      (by simpa [Ctx.rescope] using hf1) (by simpa [Ctx.rescope] using hf2)
       (fun hd => ih9 hd ps sc u p trivial) (fun hd => ih10 hd ps sc u p trivial)
-      (fun hd => ih11 hd ps sc u p trivial) (fun hd => ih12 hd ps sc u p trivial)
-  | convEtaR _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ hf1 hf2 _ _ _ _
-      ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 _ _ ih9 ih10 ih11 ih12 =>
+  | convEtaR _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _
+      ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 =>
     intro ps sc u p _
     exact .convEtaR (ih1 ps sc u p trivial) (ih2 ps sc u p trivial) h3
       (ih3 ps sc u p trivial) (ih4 ps sc u p trivial)
       (fun hd => ih5 hd ps sc u p trivial) (fun hd => ih6 hd ps sc u p trivial)
       h8 h9 h10 h11 h12 (ih7 ps sc u p trivial) (ih8 ps sc u p trivial)
-      (by simpa [Ctx.rescope] using hf1) (by simpa [Ctx.rescope] using hf2)
       (fun hd => ih9 hd ps sc u p trivial) (fun hd => ih10 hd ps sc u p trivial)
-      (fun hd => ih11 hd ps sc u p trivial) (fun hd => ih12 hd ps sc u p trivial)
   | convNatL h1 _ ih => intro ps sc u p _; exact .convNatL h1 (ih ps sc u p trivial)
   | convNatR h1 _ ih => intro ps sc u p _; exact .convNatR h1 (ih ps sc u p trivial)
-  | convStrL _ _ _ ih1 ih2 ih3 =>
-    intro ps sc u p _; exact .convStrL (ih1 ps sc u p trivial) (ih2 ps sc u p trivial) (ih3 ps sc u p trivial)
-  | convStrR _ _ _ ih1 ih2 ih3 =>
-    intro ps sc u p _; exact .convStrR (ih1 ps sc u p trivial) (ih2 ps sc u p trivial) (ih3 ps sc u p trivial)
   | convStructEta _ ih => intro ps sc u p _; exact .convStructEta (ih ps sc u p trivial)
   | convStructEtaR _ ih => intro ps sc u p _; exact .convStructEtaR (ih ps sc u p trivial)
   | convUnit h1 h2 _ _ h5 h6 h7 h8 h9 h10 h11 _ _ _ ih1 ih2 ih3 ih4 ih5 =>
@@ -470,6 +382,7 @@ theorem derives_rescope_aux {W : World} {Δ : Ctx} {f : Form}
       rcases hok with ⟨hu, hm⟩
       cases hm with
       | stuck hf => exact .headStuck (ihV ps sc u p ⟨hu, hf⟩)
+  | headLet => intro _ _ _ _ _; exact .headLet
   | inferBound h1 h2 _ ih => intro ps sc u p _; exact .inferBound h1 h2 (ih ps sc u p trivial)
   | inferFree h1 h2 h3 => intro _ _ _ _ _; exact .inferFree h1 h2 h3
   | @inferSort Δ g σ e j u0 h1 h2 hgate =>
@@ -518,6 +431,11 @@ theorem derives_rescope_aux {W : World} {Δ : Ctx} {f : Form}
     cases g with
     | io => exact .inferStr h1 (ih ps sc u p trivial)
     | full => exact .inferStr h1 (ih ps sc u p hok.1)
+  | @inferByteArray Δ g σ e bs τ h1 _ ih =>
+    intro ps sc u p hok
+    cases g with
+    | io => exact .inferByteArray h1 (ih ps sc u p trivial)
+    | full => exact .inferByteArray h1 (ih ps sc u p hok.1)
   | appIOUses h1 _ _ h4 _ _ ih1 ih2 ih3 ih4 =>
     intro ps sc u p _
     exact .appIOUses h1 (ih1 ps sc u p trivial) (ih2 ps sc u p trivial) h4
@@ -617,6 +535,11 @@ theorem derives_rescope_aux {W : World} {Δ : Ctx} {f : Form}
     cases g with
     | io => exact .vStr (ih ps sc u p trivial)
     | full => exact .vStr (ih ps sc u p hok.1)
+  | @vByteArray Δ g bs τ _ ih =>
+    intro ps sc u p hok
+    cases g with
+    | io => exact .vByteArray (ih ps sc u p trivial)
+    | full => exact .vByteArray (ih ps sc u p hok.1)
   | vLamIO _ ih => intro ps sc u p _; exact .vLamIO (ih ps sc u p trivial)
   | vLamFull => intro _ _ _ _ ⟨_, hm⟩; cases hm
   | vPiIO h1 _ ih => intro ps sc u p _; exact .vPiIO h1 (ih ps sc u p trivial)
@@ -669,25 +592,19 @@ theorem derives_rescope_aux {W : World} {Δ : Ctx} {f : Form}
     intro ps sc u p _; exact .propYes (ih1 ps sc u p trivial) (ih2 ps sc u p trivial) (ih3 ps sc u p trivial) h4
   | propNo _ _ _ h4 ih1 ih2 ih3 =>
     intro ps sc u p _; exact .propNo (ih1 ps sc u p trivial) (ih2 ps sc u p trivial) (ih3 ps sc u p trivial) h4
-  | propGuardSkip => intro _ _ _ _ _; exact .propGuardSkip
-  | propGuardCheck _ ih => intro ps sc u p _; exact .propGuardCheck (ih ps sc u p trivial)
-  | projPropIO => intro _ _ _ _ _; exact .projPropIO
-  | projPropDeclared h1 => intro _ _ _ _ _; exact .projPropDeclared h1
-  | projPropCheck h1 _ ih => intro ps sc u p _; exact .projPropCheck h1 (ih ps sc u p trivial)
-  | @projType Δ g s st n i τ ls cs sargs d params indices ctors rec refl nst all res idx
-      ctor prop T0 T1 T2 P _ h2 hs h3 h4 h5 _ _ _ _ _ h11 _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
+  | @projType Δ g s st n i τ ls cs sargs d params indices ctors rec nst all res idx
+      isImp isK hasEta hasLarge ctor T0 T1 T2 P _ h2 hs h3 h4 h5 _ _ _ _ h10 _ ih1 ih2 ih3 ih4 ih5 ih6 =>
     intro ps sc u p hok
     exact .projType (ih1 ps sc u p trivial) h2
       (fun hg _ => by cases g with | io => cases hg | full => exact hs rfl hok)
       h3 h4 h5 (ih2 ps sc u p trivial)
       (ih3 ps sc u p trivial) (ih4 ps sc u p trivial) (ih5 ps sc u p trivial)
-      (ih6 ps sc u p trivial) h11 (ih7 ps sc u p trivial) (ih8 ps sc u p trivial)
+      h10 (ih6 ps sc u p trivial)
   | projFieldsDone => intro _ _ _ _ _; exact .projFieldsDone
-  | projFieldsUses h1 _ h3 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 =>
+  | projFieldsUses h1 _ h3 _ _ _ ih1 ih2 ih3 ih4 =>
     intro ps sc u p _
     exact .projFieldsUses h1 (ih1 ps sc u p trivial) h3
-      (fun hp => ih2 hp ps sc u p trivial) (fun hp => ih3 hp ps sc u p trivial)
-      (ih4 ps sc u p trivial) (ih5 ps sc u p trivial) (ih6 ps sc u p trivial)
+      (ih2 ps sc u p trivial) (ih3 ps sc u p trivial) (ih4 ps sc u p trivial)
   | projFieldsAvoids h1 _ h3 h4 _ _ ih1 ih2 ih3 =>
     intro ps sc u p _
     exact .projFieldsAvoids h1 (ih1 ps sc u p trivial) h3 h4 (ih2 ps sc u p trivial) (ih3 ps sc u p trivial)
@@ -720,6 +637,46 @@ theorem derives_rescope_aux {W : World} {Δ : Ctx} {f : Form}
           h10 h11 (ih7 ps sc u p ⟨hu, hmb, hmtb⟩)
       | _ => simp_all
     | _ => simp_all
+  | unitLikePi _ h2 _ h4 h5 _ _ ih1 ih2 ih3 ih4 =>
+    intro ps sc u p _
+    exact .unitLikePi (ih1 ps sc u p trivial) h2 (ih2 ps sc u p trivial) h4 h5
+      (ih3 ps sc u p trivial) (ih4 ps sc u p trivial)
+  | unitLikeStruct _ h2 h3 _ _ _ ih1 ih2 ih3 ih4 =>
+    intro ps sc u p _
+    exact .unitLikeStruct (ih1 ps sc u p trivial) h2 h3
+      (ih2 ps sc u p trivial) (ih3 ps sc u p trivial) (ih4 ps sc u p trivial)
+  | unitFieldsEnd _ h2 ih1 =>
+    intro ps sc u p _; exact .unitFieldsEnd (ih1 ps sc u p trivial) h2
+  | unitFieldsProp _ h2 _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
+    intro ps sc u p _
+    exact .unitFieldsProp (ih1 ps sc u p trivial) h2 (ih2 ps sc u p trivial)
+      (ih3 ps sc u p trivial) h5 h6 (ih4 ps sc u p trivial) (ih5 ps sc u p trivial)
+  | unitFieldsUnit _ h2 _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
+    intro ps sc u p _
+    exact .unitFieldsUnit (ih1 ps sc u p trivial) h2 (ih2 ps sc u p trivial)
+      (ih3 ps sc u p trivial) h5 h6 (ih4 ps sc u p trivial) (ih5 ps sc u p trivial)
+  | convUnitLike h1 h2 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 =>
+    intro ps sc u p _
+    exact .convUnitLike h1 h2 (ih1 ps sc u p trivial) (ih2 ps sc u p trivial)
+      (ih3 ps sc u p trivial) (fun hd => ih4 hd ps sc u p trivial) (fun hd => ih5 hd ps sc u p trivial)
+  | partialRecBase h1 _ _ _ ih1 ih2 ih3 =>
+    intro ps sc u p _
+    exact .partialRecBase h1 (ih1 ps sc u p trivial)
+      (fun hd => ih2 hd ps sc u p trivial) (fun hd => ih3 hd ps sc u p trivial)
+  | partialRecStep _ h2 _ h4 _ _ _ _ h9 h10 h11 h12 h13 h14 h15 h16 _ _ _ _ _ _ _
+      ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 =>
+    intro ps sc u p _
+    exact .partialRecStep (ih1 ps sc u p trivial) h2 (ih2 ps sc u p trivial) h4
+      (ih3 ps sc u p trivial) (ih4 ps sc u p trivial)
+      (fun hd => ih5 hd ps sc u p trivial) (fun hd => ih6 hd ps sc u p trivial)
+      h9 h10 h11 h12 h13 h14 h15 h16
+      (ih7 ps sc u p trivial) (ih8 ps sc u p trivial)
+      (ih9 ps sc u p trivial) (ih10 ps sc u p trivial)
+      (ih11 ps sc u p trivial) (ih12 ps sc u p trivial) (ih13 ps sc u p trivial)
+  | convPartialRec _ _ _ _ ih1 ih2 ih3 ih4 =>
+    intro ps sc u p _
+    exact .convPartialRec (ih1 ps sc u p trivial) (ih2 ps sc u p trivial)
+      (fun hd => ih3 hd ps sc u p trivial) (fun hd => ih4 hd ps sc u p trivial)
 
 
 /-- Direct monomorphic rescoping corollary of `derives_rescope_aux` for `ANY_SCOPE` caching. -/

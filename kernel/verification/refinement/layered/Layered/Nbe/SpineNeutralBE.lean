@@ -68,6 +68,12 @@ theorem head_eq_true {a b : nbe.Head}
   · simp only [lift] at h
     have h1' : _ = _ := of_decide_eq_true (by simpa [core.cmp.impls.PartialEqU32.eq] using Result.ok_injective h)
     subst h1'; rfl
+  · obtain ⟨b1, hb1, h⟩ := bind_eq_ok h
+    cases b1
+    · simp at h
+    · have h1 := v_eq_true hb1
+      have h2 := v_eq_true h
+      subst h1; subst h2; rfl
   · simp only [lift, bind_ok] at h
     split at h
     · rename_i h1
@@ -285,7 +291,7 @@ theorem view_nat_value_spec {vw : nbe.View} {v : nbe.V} {a : CVal}
       obtain ⟨b', hb', hk⟩ := hn
       rw [hget] at hb'; cases hb'
       exact ⟨fun b he => by cases he; exact congrArg CVal.nat hk.symm, by simp⟩
-  | neutral hs _ _ | lam hs _ | pi hs _ | lamType hs _ _ | sort hs _ | str hs | unused hs =>
+  | neutral hs _ _ | lam hs _ | pi hs _ | lamType hs _ _ | sort hs _ | str hs | byteArray hs _ | unused hs =>
     rw [hs] at hslot; cases hslot
     cases Result.ok_injective h
     exact ⟨by simp, by intros; simp⟩
@@ -325,7 +331,7 @@ theorem StoreExtends.of_neutral_alloc {s s' : nbe.Store} {env : env.Environment}
     (henvs : s'.envs = s.envs) (hframes : s'.frame_values = s.frame_values)
     (hlists : s'.lists = s.lists) (hnats : s'.nats = s.nats)
     (hsubsts : s'.substs = s.substs) (hlocals : s'.locals = s.locals)
-    (hu : s'.u = s.u) :
+    (hu : s'.u = s.u) (hba : s'.byte_arrays = s.byte_arrays := by rfl) :
     StoreExtends ⟨s, env⟩ ⟨s', env⟩ where
   levels := by rw [hu]; exact fun _ _ h => h
   vals := fun i x hx => by
@@ -338,6 +344,7 @@ theorem StoreExtends.of_neutral_alloc {s s' : nbe.Store} {env : env.Environment}
   frame_values := by rw [hframes]; exact fun _ _ h => h
   lists := by rw [hlists]; exact fun _ _ h => h
   nats := by rw [hnats]; exact fun _ _ h => h
+  byte_arrays := by rw [hba]; exact fun _ _ h => h
   substs := by rw [hsubsts]; exact fun _ _ h => h
   locals := by rw [hlocals]; exact fun _ _ h => h
 

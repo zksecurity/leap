@@ -913,21 +913,27 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `MVarId.byCasesDec` at the `dite` universe `u`.
     pub(super) fn by_cases_dec(&mut self, g: u32, p: Expr, inst: Expr, u: crate::level::Level, name: Name, tags: (Name, Name)) -> R<(u32, u32)> {
+        let ((gp, _), (gn, _)) = self.by_cases_dec_with_fvars(g, p, inst, u, name, tags)?;
+        Ok((gp, gn))
+    }
+
+    pub(super) fn by_cases_dec_with_fvars(&mut self, g: u32, p: Expr, inst: Expr, u: crate::level::Level, name: Name, tags: (Name, Name)) -> R<((u32, u32), (u32, u32))> {
         let target = self.goal_type(g);
         let lctx = self.m.lctx();
-        let branch = |me: &mut Self, ty: Expr, tag: Name| -> R<(Expr, u32)> {
+        let branch = |me: &mut Self, ty: Expr, tag: Name| -> R<(Expr, u32, u32)> {
             let h = me.m.push_local(name, ty, None, BI::Default, false);
+            let hf = me.m.fvar_id(h);
             let m = me.m.new_mvar_named(target, MKind::SyntheticOpaque, tag);
             let l = me.m.mk_lambda(&[h], m)?;
             me.m.set_lctx(lctx);
-            Ok((l, me.mvar_id(m)))
+            Ok((l, me.mvar_id(m), hf))
         };
-        let (pos, gp) = branch(self, p, tags.0)?;
+        let (pos, gp, pf) = branch(self, p, tags.0)?;
         let notp = self.mk_const_app("Not", &[], &[p]);
-        let (neg, gn) = branch(self, notp, tags.1)?;
+        let (neg, gn, nf) = branch(self, notp, tags.1)?;
         let v = self.mk_const_app("dite", &[u], &[target, p, inst, pos, neg]);
         self.m.assign(g, v);
-        Ok((gp, gn))
+        Ok(((gp, pf), (gn, nf)))
     }
 
     /// Lean's `evalDecideCore`.
@@ -1018,6 +1024,7 @@ impl<C: Core> Elab<C> {
             let mut ps = Vec::new();
             self.collect_lparams_pub(p, &mut ps);
             let lps: Vec<Name> = self.level_names.iter().copied().filter(|n| ps.contains(n)).collect();
+            self.checked_prefix()?;
             let saved = self.save_env();
             let made = self.module_aux_lemmas.len();
             let n = self.mk_aux_lemma_kind(lps.clone(), p, v, "_proof", true, false, false)?;
@@ -1065,6 +1072,7 @@ impl<C: Core> Elab<C> {
                 if let Err(e) = verdict {
                     let report = self.m.take_kernel_report();
                     self.restore_env(&saved);
+                    if self.m.kernel_internal_failure().is_some() { return Err(e); }
                     return self.decide_kernel_failure(g, d, e, report.as_ref());
                 }
             }

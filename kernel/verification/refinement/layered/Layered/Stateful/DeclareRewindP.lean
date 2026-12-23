@@ -66,63 +66,73 @@ local macro "replayArenaRewind " excl:term : tactic => `(tactic| (
 private theorem truncatePacked_src {s : verified_arena.Arena scope_backend.PackedNode} {n : Usize}
     {out : Bool × verified_arena.Arena scope_backend.PackedNode} {o : Option InputId}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.verified_arena.Arena.truncate.i3887574319.LeapRefinement.Host.Twin.Bodies.L003_7 s n).eval
-      (Twin.Body.Kernel.verified_arena.Arena.truncate.i3887574319.LeapRefinement.Host.Twin.Bodies.L003_7 s n).entry q =
+    (run : (Twin.Body.Kernel.verified_arena.Arena.truncate.i3887574319.LeapRefinement.Host.Twin.Bodies.L004_7 s n).eval
+      (Twin.Body.Kernel.verified_arena.Arena.truncate.i3887574319.LeapRefinement.Host.Twin.Bodies.L004_7 s n).entry q =
         Result.ok (out, rest)) :
     s.truncate n = Result.ok out := by
-  rw [Twin.Body.Kernel.verified_arena.Arena.truncate.i3887574319.LeapRefinement.Host.Twin.Bodies.L003_7.eq_body] at run
+  rw [Twin.Body.Kernel.verified_arena.Arena.truncate.i3887574319.LeapRefinement.Host.Twin.Bodies.L004_7.eq_body] at run
   rw [verified_arena.Arena.truncate.eq_def]
   replayArenaRewind .packedBase
 
 private theorem truncatePairs_src {s : verified_arena.Arena (Array U32 2#usize)} {n : Usize}
     {out : Bool × verified_arena.Arena (Array U32 2#usize)} {o : Option InputId}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.verified_arena.Arena.truncate.i4015360133.LeapRefinement.Host.Twin.Bodies.L003_7 s n).eval
-      (Twin.Body.Kernel.verified_arena.Arena.truncate.i4015360133.LeapRefinement.Host.Twin.Bodies.L003_7 s n).entry q = Result.ok (out, rest)) :
+    (run : (Twin.Body.Kernel.verified_arena.Arena.truncate.i3042683445.LeapRefinement.Host.Twin.Bodies.L004_7 s n).eval
+      (Twin.Body.Kernel.verified_arena.Arena.truncate.i3042683445.LeapRefinement.Host.Twin.Bodies.L004_7 s n).entry q = Result.ok (out, rest)) :
     s.truncate n = Result.ok out := by
-  rw [Twin.Body.Kernel.verified_arena.Arena.truncate.i4015360133.LeapRefinement.Host.Twin.Bodies.L003_7.eq_body] at run
+  rw [Twin.Body.Kernel.verified_arena.Arena.truncate.i3042683445.LeapRefinement.Host.Twin.Bodies.L004_7.eq_body] at run
   rw [verified_arena.Arena.truncate.eq_def]
   replayArenaRewind .pairBase
 
 private theorem truncateLevelArgs_src {s : verified_arena.Arena U32} {n : Usize}
     {out : Bool × verified_arena.Arena U32} {o : Option InputId}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.verified_arena.Arena.truncate.i2891131025.LeapRefinement.Host.Twin.Bodies.L003_7 s n).eval
-      (Twin.Body.Kernel.verified_arena.Arena.truncate.i2891131025.LeapRefinement.Host.Twin.Bodies.L003_7 s n).entry q = Result.ok (out, rest)) :
+    (run : (Twin.Body.Kernel.verified_arena.Arena.truncate.i2891131025.LeapRefinement.Host.Twin.Bodies.L004_7 s n).eval
+      (Twin.Body.Kernel.verified_arena.Arena.truncate.i2891131025.LeapRefinement.Host.Twin.Bodies.L004_7 s n).entry q = Result.ok (out, rest)) :
     s.truncate n = Result.ok out := by
-  rw [Twin.Body.Kernel.verified_arena.Arena.truncate.i2891131025.LeapRefinement.Host.Twin.Bodies.L003_7.eq_body] at run
+  rw [Twin.Body.Kernel.verified_arena.Arena.truncate.i2891131025.LeapRefinement.Host.Twin.Bodies.L004_7.eq_body] at run
   rw [verified_arena.Arena.truncate.eq_def]
   replayArenaRewind .levelArgsBase
 
 private theorem truncateWideMasks_src {s : verified_arena.Arena U64} {n : Usize}
     {out : Bool × verified_arena.Arena U64} {o : Option InputId}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.verified_arena.Arena.truncate.i4153866241.LeapRefinement.Host.Twin.Bodies.L003_7 s n).eval
-      (Twin.Body.Kernel.verified_arena.Arena.truncate.i4153866241.LeapRefinement.Host.Twin.Bodies.L003_7 s n).entry q = Result.ok (out, rest)) :
+    (run : (Twin.Body.Kernel.verified_arena.Arena.truncate.i4153866241.LeapRefinement.Host.Twin.Bodies.L004_7 s n).eval
+      (Twin.Body.Kernel.verified_arena.Arena.truncate.i4153866241.LeapRefinement.Host.Twin.Bodies.L004_7 s n).entry q = Result.ok (out, rest)) :
     s.truncate n = Result.ok out := by
-  rw [Twin.Body.Kernel.verified_arena.Arena.truncate.i4153866241.LeapRefinement.Host.Twin.Bodies.L003_7.eq_body] at run
+  rw [Twin.Body.Kernel.verified_arena.Arena.truncate.i4153866241.LeapRefinement.Host.Twin.Bodies.L004_7.eq_body] at run
   rw [verified_arena.Arena.truncate.eq_def]
   replayArenaRewind .wideMasksBase
 
 private theorem truncateNats_src {s : verified_arena.Arena (alloc.sync.Arc num_bigint.biguint.BigUint)} {n : Usize}
     {out : Bool × verified_arena.Arena (alloc.sync.Arc num_bigint.biguint.BigUint)} {o : Option InputId}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.verified_arena.Arena.truncate.i2608252555.LeapRefinement.Host.Twin.Bodies.L003_7 s n).eval
-      (Twin.Body.Kernel.verified_arena.Arena.truncate.i2608252555.LeapRefinement.Host.Twin.Bodies.L003_7 s n).entry q = Result.ok (out, rest)) :
+    (run : (Twin.Body.Kernel.verified_arena.Arena.truncate.i2608252555.LeapRefinement.Host.Twin.Bodies.L004_7 s n).eval
+      (Twin.Body.Kernel.verified_arena.Arena.truncate.i2608252555.LeapRefinement.Host.Twin.Bodies.L004_7 s n).entry q = Result.ok (out, rest)) :
     s.truncate n = Result.ok out := by
-  rw [Twin.Body.Kernel.verified_arena.Arena.truncate.i2608252555.LeapRefinement.Host.Twin.Bodies.L003_7.eq_body] at run
+  rw [Twin.Body.Kernel.verified_arena.Arena.truncate.i2608252555.LeapRefinement.Host.Twin.Bodies.L004_7.eq_body] at run
   rw [verified_arena.Arena.truncate.eq_def]
   replayArenaRewind .natsBase
 
 private theorem truncateStrs_src {s : verified_arena.Arena (alloc.sync.Arc String)} {n : Usize}
     {out : Bool × verified_arena.Arena (alloc.sync.Arc String)} {o : Option InputId}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.verified_arena.Arena.truncate.i1644426685.LeapRefinement.Host.Twin.Bodies.L003_7 s n).eval
-      (Twin.Body.Kernel.verified_arena.Arena.truncate.i1644426685.LeapRefinement.Host.Twin.Bodies.L003_7 s n).entry q = Result.ok (out, rest)) :
+    (run : (Twin.Body.Kernel.verified_arena.Arena.truncate.i1644426685.LeapRefinement.Host.Twin.Bodies.L004_7 s n).eval
+      (Twin.Body.Kernel.verified_arena.Arena.truncate.i1644426685.LeapRefinement.Host.Twin.Bodies.L004_7 s n).entry q = Result.ok (out, rest)) :
     s.truncate n = Result.ok out := by
-  rw [Twin.Body.Kernel.verified_arena.Arena.truncate.i1644426685.LeapRefinement.Host.Twin.Bodies.L003_7.eq_body] at run
+  rw [Twin.Body.Kernel.verified_arena.Arena.truncate.i1644426685.LeapRefinement.Host.Twin.Bodies.L004_7.eq_body] at run
   rw [verified_arena.Arena.truncate.eq_def]
   replayArenaRewind .strsBase
+
+private theorem truncateByteArrays_src {s : verified_arena.Arena (alloc.sync.Arc (alloc.vec.Vec U8))} {n : Usize}
+    {out : Bool × verified_arena.Arena (alloc.sync.Arc (alloc.vec.Vec U8))} {o : Option InputId}
+    {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
+    (run : (Twin.Body.Kernel.verified_arena.Arena.truncate.i3811300053.LeapRefinement.Host.Twin.Bodies.L004_7 s n).eval
+      (Twin.Body.Kernel.verified_arena.Arena.truncate.i3811300053.LeapRefinement.Host.Twin.Bodies.L004_7 s n).entry q = Result.ok (out, rest)) :
+    s.truncate n = Result.ok out := by
+  rw [Twin.Body.Kernel.verified_arena.Arena.truncate.i3811300053.LeapRefinement.Host.Twin.Bodies.L004_7.eq_body] at run
+  rw [verified_arena.Arena.truncate.eq_def]
+  replayArenaRewind .byteArraysBase
 
 set_option hygiene false in
 local macro "rewindBind" : tactic => `(tactic| (
@@ -168,12 +178,12 @@ local macro "rewindBranch" : tactic => `(tactic| (
 ))
 
 private theorem hint_clear_local_src {s out : InternerU32} {q rest : Cursor pureSignature}
-    (run : let b := Twin.Body.Kernel.verified_interner.Interner.clear_local.i3263919803.LeapRefinement.Host.Twin.Bodies.L003_7 s
+    (run : let b := Twin.Body.Kernel.verified_interner.Interner.clear_local.i3263919803.LeapRefinement.Host.Twin.Bodies.L004_7 s
       b.eval b.entry q = .ok (out, rest)) :
     verified_interner.Interner.clear_local U32.Insts.CoreHashHash core.cmp.EqU32
       U32.Insts.Leap_kernelStorageStableHash core.clone.CloneU32 s = .ok out := by
   dsimp only at run
-  rw [Twin.Body.Kernel.verified_interner.Interner.clear_local.i3263919803.LeapRefinement.Host.Twin.Bodies.L003_7.eq_body] at run
+  rw [Twin.Body.Kernel.verified_interner.Interner.clear_local.i3263919803.LeapRefinement.Host.Twin.Bodies.L004_7.eq_body] at run
   obtain ⟨_, _, _, run⟩ := body_bind_ok run
   have source := (body_lift_ok run).1
   unfold verified_interner.Interner.clear_local
@@ -187,7 +197,7 @@ private theorem hint_clear_local_src {s out : InternerU32} {q rest : Cursor pure
   split at source <;> split <;> exact source
 
 set_option hygiene false in
-/-- Replay the column truncations of the rewind fast path. -/
+/-- Replay the column truncations shared by both rewind paths. -/
 local macro "rewindCols" : tactic => `(tactic| exact rewind_cols_src legal run)
 
 set_option hygiene false in
@@ -201,13 +211,14 @@ local macro "rewindCall" : tactic => `(tactic| (
     | exact verified_cache.Cache.release_src run
     | exact hint_clear_local_src run
     | exact scope_backend.Storage.free_bounds_prefix_below_src wf.free_bounds.base legal run
+    | exact scope_backend.Storage.rewind_loop_src wf.packed wf.extra wf.level_args wf.nats wf.strs wf.byte_arrays legal run
     | exact truncatePacked_src legal run
     | exact truncatePairs_src legal run
     | exact truncateLevelArgs_src legal run
     | exact truncateWideMasks_src legal run
     | exact truncateNats_src legal run
     | exact truncateStrs_src legal run
-    | exact scope_backend.Storage.rewind_loop_src wf.packed wf.extra wf.level_args wf.nats wf.strs legal run))
+    | exact truncateByteArrays_src legal run))
 
 set_option hygiene false in
 /-- Split the lifted hint-clearing pair of `Storage.rewind`. -/
@@ -234,14 +245,16 @@ local macro "rewindValue" : tactic => `(tactic| (
     | dsimp only [Aeneas.Std.uncurry, Function.uncurry] at run ⊢))
 
 #decompose scope_backend.Storage.rewind RewindC.split
-  afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (letAt 0 (branch 0 (letAt 0 (branch 0 (afterLets (branch 0 (letAt 2 (full))))))))))))))))))))) => RewindC.cols
-  afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (letAt 0 (full))))))))))))))) => RewindC.fast
-  afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (full))))))))))))))) => RewindC.tail
+  afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (letAt 0 (branch 0 (letAt 0 (branch 0 (afterLets (branch 0 (letAt 2 (full))))))))))))))))))))))) => RewindC.cols
+  afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (letAt 2 (full))))))))))))))))))))) => RewindC.cols
+  afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (letAt 0 (full))))))))))))))))) => RewindC.fast
+  afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (full))))))))))))))))) => RewindC.tail
 
 #decompose Twin.Body.Kernel.scope_backend.Storage.rewind RewindT.split
-  argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 3 (argArg 3 (lam 1 (argArg 3 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 3 (full))))))))))))))))))))))))))))))))))))))))))))))))))))) => RewindT.cols
-  argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 3 (full))))))))))))))))))))))))))))))))))))))) => RewindT.fast
-  argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (full)))))))))))))))))))))))))))))))))))))))) => RewindT.tail
+  argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 3 (argArg 3 (lam 1 (argArg 3 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 3 (full))))))))))))))))))))))))))))))))))))))))))))))))))))))))) => RewindT.cols
+  argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 3 (full))))))))))))))))))))))))))))))))))))))))))))))))))))))))) => RewindT.cols
+  argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 3 (full))))))))))))))))))))))))))))))))))))))))))) => RewindT.fast
+  argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (argArg 3 (lam 1 (argArg 4 (lam 1 (full)))))))))))))))))))))))))))))))))))))))))))) => RewindT.tail
 
 open Lean Elab Tactic Meta in
 /-- One replay step of `Storage.rewind`, chosen by the shape of the twin body in `run`. -/
@@ -275,14 +288,15 @@ local elab "rewindStep" : tactic => withMainContext do
     evalTactic (← `(tactic| first | rewindCall | rewindValue))
   else evalTactic (← `(tactic| rewindValue))
 
-/-- The column truncations of the rewind fast path, each guarded by the previous one. -/
+/-- The column truncations shared by both rewind paths, each guarded by the previous one. -/
 private theorem rewind_cols_src
     {s : scope_backend.Storage} {cp : scope_backend.StorageCheckpoint} {keep : Usize} {b7 : Bool}
     {a : verified_arena.Arena scope_backend.PackedNode} {o : Option InputId} {q rest : Cursor pureSignature}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
     {x : verified_arena.Arena (Std.Array U32 2#usize) × verified_arena.Arena U32 ×
       verified_arena.Arena U64 × verified_arena.Arena (alloc.sync.Arc num_bigint.biguint.BigUint) ×
-      verified_arena.Arena (alloc.sync.Arc String) × verified_arena.Arena (Std.Array U32 2#usize) × Bool}
+      verified_arena.Arena (alloc.sync.Arc String) × verified_arena.Arena (alloc.sync.Arc (alloc.vec.Vec U8)) ×
+      verified_arena.Arena (Std.Array U32 2#usize) × Bool}
     (run : (RewindT.cols s cp keep (b7, a)).eval (RewindT.cols s cp keep (b7, a)).entry q =
       Result.ok (x, rest)) :
     RewindC.cols s cp keep b7 = Result.ok x := by
