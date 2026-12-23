@@ -1395,6 +1395,24 @@ impl Exts {
         }
     }
 
+    pub(super) fn push_enclosing_scope(&mut self, scope: EnclosingScope) {
+        let saved_cache = std::mem::take(&mut self.closure_bind_cache);
+        let saved_key = std::mem::replace(&mut self.closure_bind_cache_key, (0, 0));
+        self.enclosing_scopes.push(scope);
+        self.enclosing_bind_caches.push((saved_cache, saved_key));
+    }
+
+    pub(super) fn pop_enclosing_scope(&mut self) {
+        self.enclosing_scopes.pop();
+        if let Some((saved_cache, saved_key)) = self.enclosing_bind_caches.pop() {
+            self.closure_bind_cache = saved_cache;
+            self.closure_bind_cache_key = saved_key;
+        } else {
+            self.closure_bind_cache.clear();
+            self.closure_bind_cache_key = (0, 0);
+        }
+    }
+
     fn cached_ir_decl(
         &self,
         name: Ref<'_>,
@@ -1443,6 +1461,17 @@ pub struct Exts {
     /// Enclosing elaboration scopes temporarily suspended by `realize::isolated_scope`,
     /// `run_in_command_scope`, or `with_command_context` (outermost first; not swapped by `View::swap`).
     pub(super) enclosing_scopes: Vec<EnclosingScope>,
+    /// Per-scope cache of `bind_isolated_closure_target` answers (`g -> bound_fid`, where `bound_fid == g`
+    /// caches a negative "no binding needed" result) for the currently active isolated scope.
+    closure_bind_cache: FxHashMap<u32, u32>,
+    /// `(cur_decl_map_addr, artifacts.owners_revision)` for which `closure_bind_cache` is valid.
+    closure_bind_cache_key: (usize, usize),
+    /// Saved `(closure_bind_cache, closure_bind_cache_key)` for each frame pushed onto `enclosing_scopes`.
+    enclosing_bind_caches: Vec<(FxHashMap<u32, u32>, (usize, usize))>,
+    /// Re-entrancy guard while `bind_isolated_closure_target` scopes a closure's reachable IR.
+    binding_closure_target: bool,
+    /// Function IDs installed under unique `_leap_eval.<k>` names by `scope_ir_decls`.
+    scoped_fids: FxHashSet<u32>,
     /// The import roots running programs' `importModules` made (`import_modules`), which number the next one's name.
     import_roots: usize,
     /// The evaluations that installed declarations of an environment of their own (`load_reachable`), which number the
@@ -12967,6 +12996,26 @@ pub fn visible_build_ir_decl<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> Option<R
     None
 }
 
+/// Look up `n` (borrowed) in a live `Lean.IR.declMapExt` state (`SimplePersistentEnvExtension.State`),
+/// returning the persisted local `IR.Decl` if present.
+fn local_ir_decl_in_base(base: &ExtensionStates, ei: usize, name_typed: Ref<'_, lean::Name>, hash: u64) -> Option<Ref<'static>> {
+    let st = base.get(&ei)?;
+    let st_ref = st.ref_handle();
+    if st_ref.is_scalar() || st_ref.num_objs() < 2 {
+        return None;
+    }
+    let decl_pair = st_ref.field(1);
+    if decl_pair.is_scalar() || decl_pair.num_objs() < 2 {
+        return None;
+    }
+    let local = decl_pair.field(1).downcast::<lean::PersistentHashMap<lean::Name, Any>>().ok()?;
+    let entry = super::phm::phm_find(local, hash, |other| {
+        Ok::<_, std::convert::Infallible>(lean_rt::name::eq(name_typed, other))
+    })
+    .unwrap();
+    entry.map(|(_, value)| value.to_owned().persist())
+}
+
 /// Look up `n` (borrowed) in any enclosing elaboration scope's live `Lean.IR.declMapExt` state
 /// (innermost first), for closures compiled in the outer module itself and invoked inside an
 /// isolated scope (e.g. `mkEmptyEnvironment`).
@@ -12979,27 +13028,235 @@ pub fn enclosing_local_ir_decl<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> Option
     let name_typed = n.downcast::<lean::Name>().ok()?;
     let hash = lean_rt::name::hash(name_typed);
     for scope in rt.host.exts.enclosing_scopes.iter().rev() {
-        let Some(st) = scope.base.get(&ei) else { continue };
-        let st_ref = st.ref_handle();
-        if st_ref.is_scalar() || st_ref.num_objs() < 2 {
-            continue;
-        }
-        let decl_pair = st_ref.field(1);
-        if decl_pair.is_scalar() || decl_pair.num_objs() < 2 {
-            continue;
-        }
-        let Ok(local) = decl_pair.field(1).downcast::<lean::PersistentHashMap<lean::Name, Any>>() else {
-            continue;
-        };
-        let entry = super::phm::phm_find(local, hash, |other| {
-            Ok::<_, std::convert::Infallible>(lean_rt::name::eq(name_typed, other))
-        })
-        .unwrap();
-        if let Some((_, value)) = entry {
-            return Some(value.to_owned().persist());
+        if let Some(d) = local_ir_decl_in_base(&scope.base, ei, name_typed, hash) {
+            return Some(d);
         }
     }
     None
+}
+
+/// Run host bookkeeping inside closure binding without charging the elaborator's heartbeat budget
+/// (stock Lean does no such work), while leaving instructions counted normally.
+fn uncounted_host_work<C: Core, T>(rt: &mut Rt<H<C>>, work: impl FnOnce(&mut Rt<H<C>>) -> T) -> T {
+    let mark = rt.elab().m.import_work_begin();
+    let r = work(rt);
+    rt.elab().m.import_work_end(mark);
+    r
+}
+
+/// When creating a closure inside an isolated scope (`realize::isolated_scope`,
+/// `run_in_command_scope`, or `with_command_context`), bind its target function and any reachable
+/// callees not uniquely visible in every enclosing scope (local declarations absent or differing in
+/// an enclosing scope, multi-owner declarations, or imports of modules hidden from an enclosing
+/// scope) under unique `_leap_eval.<k>` runtime names before the closure can escape. Matches stock
+/// Lean's `mk_stub_closure` for callees not visible in every enclosing scope at creation; callees
+/// visible in every enclosing scope stay unbound and resolve where the closure is called.
+#[cold]
+#[inline(never)]
+pub(super) fn bind_isolated_closure_target<C: Core>(rt: &mut Rt<H<C>>, g: u32) -> R<u32> {
+    if rt.host.exts.binding_closure_target || !rt.host.has_elab() {
+        return Ok(g);
+    }
+    let fun = &rt.fns[g as usize];
+    if fun.host || fun.kind.is_prim() || rt.host.exts.scoped_fids.contains(&g) {
+        return Ok(g);
+    }
+    let cur = rt.elab().module;
+    if cur == Name::ANON {
+        return Ok(g);
+    }
+    let decl_map_ei = compiler::cached_ir_decl_map_ext(rt).map(|ext| ext_idx(ext.field(0)));
+    let cur_decl_map_addr = decl_map_ei
+        .and_then(|ei| rt.host.exts.base.get(&ei))
+        .map_or(0, |st| st.ref_handle().addr());
+    let cur_has_local_decl_map = if decl_map_ei.is_some() {
+        cur_decl_map_addr != 0
+    } else {
+        !rt.host.exts.base.is_empty()
+    };
+    // Empty isolated scopes (e.g. `Lean.mkEmptyEnvironment`) with no local IR declarations cannot
+    // supply any function that is not already visible in an enclosing scope.
+    if !cur_has_local_decl_map
+        && rt.host.exts.project.is_empty()
+        && rt.host.exts.visible.as_ref().is_some_and(|v| v.is_empty())
+    {
+        return Ok(g);
+    }
+    // Same-module scopes (`with_command_context`, `run_in_command_scope`, same-module realizations)
+    // whose `declMapExt` and visible module sets are pointer-identical to every enclosing scope
+    // resolve every function identically to their enclosing scopes.
+    if let Some(ei) = decl_map_ei
+        && rt.host.exts.enclosing_scopes.iter().all(|s| {
+            s.module == cur
+                && s.base.get(&ei).map_or(0, |st| st.ref_handle().addr()) == cur_decl_map_addr
+                && Shared::ptr_eq(&s.project, &rt.host.exts.project)
+                && match (&s.visible, &rt.host.exts.visible) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => Shared::ptr_eq(a, b),
+                    _ => false,
+                }
+        })
+    {
+        return Ok(g);
+    }
+    // Single-owner imported dependency functions are globally resolved in `rt.fns` and cannot call
+    // workspace build modules, so they need no scoping when no IR name collides and the isolated
+    // scope has no local IR declarations.
+    if (g as usize) < rt.fns.imported_len()
+        && !rt.host.exts.has_multi_owner_ir()
+        && !cur_has_local_decl_map
+    {
+        return Ok(g);
+    }
+    let cache_key = (cur_decl_map_addr, rt.host.exts.artifacts.owners_revision);
+    if rt.host.exts.closure_bind_cache_key != cache_key {
+        rt.host.exts.closure_bind_cache.clear();
+        rt.host.exts.closure_bind_cache_key = cache_key;
+    } else if let Some(&bound) = rt.host.exts.closure_bind_cache.get(&g) {
+        return Ok(bound);
+    }
+    rt.host.exts.binding_closure_target = true;
+    let res = uncounted_host_work(rt, |rt| bind_isolated_closure_target_inner(rt, g, cur));
+    rt.host.exts.binding_closure_target = false;
+    if let Ok(bound) = res {
+        let new_decl_map_addr = compiler::cached_ir_decl_map_ext(rt)
+            .and_then(|ext| rt.host.exts.base.get(&ext_idx(ext.field(0))))
+            .map_or(0, |st| st.ref_handle().addr());
+        let new_key = (new_decl_map_addr, rt.host.exts.artifacts.owners_revision);
+        if rt.host.exts.closure_bind_cache_key != new_key {
+            rt.host.exts.closure_bind_cache.clear();
+            rt.host.exts.closure_bind_cache_key = new_key;
+        }
+        rt.host.exts.closure_bind_cache.insert(g, bound);
+    }
+    res
+}
+
+fn bind_isolated_closure_target_inner<C: Core>(rt: &mut Rt<H<C>>, g: u32, cur: Name) -> R<u32> {
+    let raw = rt.fns[g as usize].raw_name();
+    let Ok(g_name) = raw.downcast::<lean::Name>() else {
+        return Ok(g);
+    };
+    let g_name = g_name.lasting();
+    let decl_map_ei = compiler::ir_decl_map_ext(rt)?
+        .map(|ext| ext_idx(ext.field(0)));
+    let cur_decl_map_addr = decl_map_ei
+        .and_then(|ei| rt.host.exts.base.get(&ei))
+        .map_or(0, |st| st.ref_handle().addr());
+
+    // Whether function `(f, m)` resolved in `cur` is already uniquely visible in every enclosing
+    // scope (so leaving the isolated scope cannot hide or rebind it).
+    let visible_in_all_enclosing = |rt: &mut Rt<H<C>>, f: u32, m: Ref<'_, lean::Name>| -> R<bool> {
+        let fun = &rt.fns[f as usize];
+        if fun.host || fun.kind.is_prim() || rt.host.exts.scoped_fids.contains(&f) || rt.has_init(f) {
+            return Ok(true);
+        }
+        if let Some(ei) = decl_map_ei
+            && cur_decl_map_addr != 0
+            && let Some(cur_decl) = local_ir_decl_in_base(&rt.host.exts.base, ei, m, lean_rt::name::hash(m))
+        {
+            let hash = lean_rt::name::hash(m);
+            let same_in_all = rt.host.exts.enclosing_scopes.iter().all(|s| {
+                s.base.get(&ei).is_some_and(|st| st.ref_handle().addr() == cur_decl_map_addr)
+                    || local_ir_decl_in_base(&s.base, ei, m, hash)
+                        .is_some_and(|d| d.addr() == cur_decl.addr())
+            });
+            return Ok(same_in_all);
+        }
+        if is_multi_owner_fun(rt, f, m.erase()) {
+            return Ok(false);
+        }
+        if rt.is_constant(f) {
+            return Ok(true);
+        }
+        if let Some(k) = lean_module_idx(rt, m.erase())? {
+            let src = rt.host.exts.headers.get(&cur.0).and_then(|h| h.srcs.get(k).copied());
+            return Ok(match src {
+                Some((Src::Image(i), _)) => {
+                    let img = i as usize;
+                    rt.host.exts.enclosing_scopes.iter().all(|s| rt.host.exts.scope_sees_image(s, img))
+                }
+                Some((Src::Build(_, mod_id), _)) => {
+                    rt.host.exts.enclosing_scopes.iter().all(|s| rt.host.exts.scope_sees_build_module(s, mod_id))
+                }
+                None => true,
+            });
+        }
+        Ok(true)
+    };
+
+    if visible_in_all_enclosing(rt, g, g_name)? {
+        return Ok(g);
+    }
+
+    let env = resolve_environment(rt, cur)?;
+    let find_in_cur = |rt: &mut Rt<H<C>>, m: Ref<'_, lean::Name>| -> R<Option<Obj<lean::IrDecl>>> {
+        let d = lean_rt::calls::find_ir_decl(rt, env.clone().into_obj(), m.to_owned())?;
+        if let Some(found) = d.borrow().get() {
+            return Ok(Some(found.to_owned()));
+        }
+        if let Some(k) = lean_module_idx(rt, m.erase())?
+            && let Some((src, _)) = rt.host.exts.headers.get(&cur.0).and_then(|h| h.srcs.get(k).copied())
+        {
+            match src {
+                Src::Build(_, id) => {
+                    ensure_module_ir_by_id(rt, id);
+                    if let Some(ir) = find_ir_decl_in_module(rt, id, m.erase()) {
+                        return Ok(Some(ir.downcast::<lean::IrDecl>().map_err(Trap)?.to_owned()));
+                    }
+                }
+                Src::Image(i) => {
+                    if let Some(decls) = Images::ir_decls(&rt.host.im.modules()[i as usize])
+                        && let Some(ir) = lookup_ir_decl(decls.erase(), m.erase())
+                    {
+                        return Ok(Some(ir.downcast::<lean::IrDecl>().map_err(Trap)?.to_owned()));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    };
+
+    let mut seen: FxHashSet<u32> = Default::default();
+    let mut own: Vec<Obj<lean::IrDecl>> = Vec::new();
+    let mut todo = vec![g_name];
+    while let Some(m) = todo.pop() {
+        let f = rt.fun_id_of(m);
+        if !seen.insert(f) {
+            continue;
+        }
+        if !m.same(g_name) && visible_in_all_enclosing(rt, f, m)? {
+            continue;
+        }
+        let Some(d) = find_in_cur(rt, m)? else {
+            continue;
+        };
+        own.push(d.clone());
+        let uses = lean_rt::calls::ir_uses(rt, env.ref_handle(), d)?.persist();
+        todo.extend(uses.iter());
+    }
+    if own.is_empty() {
+        return Ok(g);
+    }
+    let own: Vec<Ref<'static, lean::IrDecl>> = own.into_iter().map(Obj::persist).collect();
+    let key = (g, own.iter().map(|d| d.addr()).collect::<Vec<_>>());
+    if let Some(&scoped) = rt.host.exts.eval_scoped.get(&key) {
+        return Ok(rt.fun_id_of(scoped));
+    }
+    let k = rt.host.exts.eval_scopes;
+    rt.host.exts.eval_scopes += 1;
+    let decls = Obj::<lean_rt::view::Array<lean::IrDecl>>::array_of(own.iter().map(|&d| d.to_owned()));
+    let out = lean_rt::calls::scope_ir_decls(rt, Obj::<lean_rt::view::Nat>::small(k), decls, g_name.to_owned())?.persist();
+    let (decls, scoped) = (out.fst(), out.snd());
+    for d in decls.iter() {
+        let decl_name = d.erase().field(0).downcast::<lean::Name>().map_err(Trap)?;
+        let fid = rt.fun_id_of(decl_name);
+        rt.host.exts.scoped_fids.insert(fid);
+        rt.add_ir_decl(d);
+    }
+    rt.refuse_signature_errors();
+    rt.host.exts.eval_scoped.insert(key, scoped);
+    Ok(rt.fun_id_of(scoped))
 }
 
 /// Unmapped `Section::Ir` descriptor for a build module, mapped on first IR access.
@@ -15557,6 +15814,10 @@ fn load_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Nam
     let out = lean_rt::calls::scope_ir_decls(rt, Obj::<lean_rt::view::Nat>::small(k), decls, n.to_owned())?.persist();
     let (decls, scoped) = (out.fst(), out.snd());
     for d in decls.iter() {
+        if let Ok(decl_name) = d.erase().field(0).downcast::<lean::Name>() {
+            let fid = rt.fun_id_of(decl_name);
+            rt.host.exts.scoped_fids.insert(fid);
+        }
         rt.add_ir_decl(d);
     }
     rt.refuse_signature_errors();
@@ -15978,12 +16239,26 @@ pub(super) fn imported_parser_first_tokens<C: Core>(
     rt: &mut Rt<H<C>>,
     decl: Name,
 ) -> R<Option<crate::parse::engine::First>> {
+    Ok(imported_parser_info(rt, None, decl)?.map(|(_, first)| first))
+}
+
+/// Leading flag and `First` tokens recorded in `Lean.Parser.parserExtension`'s imported `OLeanEntry.parser`
+/// for `decl` (optionally naming its defining module `module_hint` when `decl` itself is invisible in `env`).
+pub(super) fn imported_parser_info<C: Core>(
+    rt: &mut Rt<H<C>>,
+    module_hint: Option<&str>,
+    decl: Name,
+) -> R<Option<(bool, crate::parse::engine::First)>> {
     // A module currently being elaborated has not yet exported its `OLeanEntry.parser` entries,
     // so its own parsers must be evaluated eagerly. When warming an already-restored module's
     // parsers in the zygote (`is_restore_view()`), its entries are already installed, so keep
     // them lazy rather than evaluating them eagerly.
-    let Some(owner) = rt.elab().m.defining_module_of(decl) else {
-        return Ok(None);
+    let owner = match module_hint {
+        Some(m) => rt.elab().m.st().names.of(m),
+        None => match rt.elab().m.defining_module_of(decl) {
+            Some(owner) => owner,
+            None => return Ok(None),
+        },
     };
     let current = rt.elab().module;
     let restoring = rt.elab().m.is_restore_view();
@@ -16063,7 +16338,7 @@ pub(super) fn imported_parser_first_tokens<C: Core>(
                     lean::FirstTokensView::Tokens(t) => crate::parse::engine::First::Tokens(names(t.field0())),
                     lean::FirstTokensView::OptTokens(t) => crate::parse::engine::First::Opt(names(t.field0())),
                 };
-                return Ok(Some(first));
+                return Ok(Some((p.leading(), first)));
             }
         }
     }
@@ -18724,6 +18999,40 @@ mod import_tests {
         exts.enclosing_scopes.clear();
         assert_eq!(exts.module_visibility_rank_for(None, None, "Sib.B"), Some(0));
         assert_eq!(exts.module_visibility_rank_for(None, None, "Dep.B"), Some(0));
+    }
+
+    #[test]
+    fn enclosing_scope_push_pop_isolates_closure_bind_cache() {
+        let mut exts = Exts::default();
+        exts.closure_bind_cache.insert(10, 10);
+        exts.closure_bind_cache_key = (111, 1);
+
+        let scope = |module| EnclosingScope {
+            module,
+            self_mod: None,
+            visible: Some(Shared::from(FxHashMap::default())),
+            project: Shared::default(),
+            base: ExtensionStates::default(),
+        };
+        exts.push_enclosing_scope(scope(Name(1)));
+        assert!(exts.closure_bind_cache.is_empty());
+        assert_eq!(exts.closure_bind_cache_key, (0, 0));
+        exts.closure_bind_cache.insert(20, 99);
+        exts.closure_bind_cache_key = (222, 2);
+
+        exts.push_enclosing_scope(scope(Name(2)));
+        assert!(exts.closure_bind_cache.is_empty());
+        exts.closure_bind_cache.insert(30, 30);
+        exts.pop_enclosing_scope();
+
+        assert_eq!(exts.closure_bind_cache.get(&20), Some(&99));
+        assert_eq!(exts.closure_bind_cache.get(&30), None);
+        assert_eq!(exts.closure_bind_cache_key, (222, 2));
+
+        exts.pop_enclosing_scope();
+        assert_eq!(exts.closure_bind_cache.get(&10), Some(&10));
+        assert_eq!(exts.closure_bind_cache.get(&20), None);
+        assert_eq!(exts.closure_bind_cache_key, (111, 1));
     }
 
     #[test]
