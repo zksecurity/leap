@@ -142,7 +142,7 @@ crate::prim! {
 pub fn thunk_force<H: Host>(rt: &mut Rt<H>, t: Ref<'_>) -> R<Obj> {
     mark_impure();
     if let Some(v) = t.thunk_value_owned() { return Ok(v); }
-    if t.is_shared_cell() || t.is_task_shared_cell() || t.is_imported_thunk() {
+    if t.is_shared_cell() {
         return force_shared_thunk(rt, t);
     }
     let f = t.thunk_take_local_closure();
@@ -155,38 +155,24 @@ pub fn thunk_force<H: Host>(rt: &mut Rt<H>, t: Ref<'_>) -> R<Obj> {
 fn force_shared_thunk<H: Host>(rt: &mut Rt<H>, thunk: Ref<'_>) -> R<Obj> {
     loop {
         if let Some(v) = thunk.thunk_value_owned() { return Ok(v); }
-        let shared = thunk.is_shared_cell();
-        let local = shared && rt.reader_forces_locally(thunk)?;
-        let function = if shared {
-            let Some(f) = thunk.thunk_take_shared_closure() else {
-                std::thread::yield_now();
-                continue;
-            };
-            if local {
-                // Release the slot before calling Lean. A nested force or
-                // reference operation must never wait for this evaluation.
-                thunk.thunk_restore_closure(f.clone());
-                let apply = |rt: &mut Rt<H>| rt.apply_obj::<Obj>(f, [Obj::scalar(0)]);
-                return if thunk.is_imported_thunk() { rt.with_imported_thunks(apply) } else { apply(rt) };
-            }
-            f
-        } else {
-            thunk.thunk_take_local_closure()
+        let local = rt.reader_forces_locally(thunk)?;
+        let Some(function) = thunk.thunk_take_shared_closure() else {
+            std::thread::yield_now();
+            continue;
         };
-        // A shared thunk can be forced by any reader (Lean's lean_thunk_get_core).
+        if local {
+            // Release the slot before calling Lean. A nested force or
+            // reference operation must never wait for this evaluation.
+            thunk.thunk_restore_closure(function.clone());
+            return rt.apply_obj::<Obj>(function, [Obj::scalar(0)]);
+        }
+        // In Lean 4.36, `lean_thunk_get_core` counts shared/persistent thunk evaluation toward the
+        // forcing thread's heartbeats (heartbeat isolation for shared thunks was added in 4.37).
         // Keep the closure for a retry if the application traps.
-        let result = rt.initialize_shared(|rt| {
-            let apply = |rt: &mut Rt<H>| rt.apply_obj::<Obj>(function.clone(), [Obj::scalar(0)]);
-            let value = if thunk.is_imported_thunk() { rt.with_imported_thunks(apply) } else { apply(rt) }?;
-            if shared { retain_stored(rt, thunk.addr(), value, bx(0) as usize) } else { stored(rt, thunk, value) }
-        });
-        let now_shared = thunk.is_shared_cell();
+        let result = rt.apply_obj::<Obj>(function.clone(), [Obj::scalar(0)])
+            .and_then(|value| retain_stored(rt, thunk.addr(), value, bx(0) as usize));
         match result {
-            Ok(value) => return Ok(if now_shared {
-                thunk.thunk_publish_shared_value(value)
-            } else {
-                thunk.thunk_set_local_value(value)
-            }),
+            Ok(value) => return Ok(thunk.thunk_publish_shared_value(value)),
             Err(error) => {
                 thunk.thunk_restore_closure(function);
                 return Err(error);
@@ -433,9 +419,8 @@ crate::prim! {
 
 // `Runtime`: marks that tell Lean's runtime how a value is shared; one thread runs here.
 crate::prim! {
-    /// `Runtime.markMultiThreaded (a)`: share the value as for a scheduled task.
+    /// `Runtime.markMultiThreaded (a)`: `a`.
     pub(crate) fn mark_multi_threaded(rt, _t: Erased, a: Obj, _w: Erased) -> Obj {
-        a.borrow().mark_task_shared();
         Ok(a)
     }
 }

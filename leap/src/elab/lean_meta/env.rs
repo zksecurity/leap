@@ -6127,8 +6127,7 @@ lean_rt::prim! {
             return rt.fallback_fn((env, decl_name));
         }
         let _meter = super::meters::enter(super::meters::Kind::Environment);
-        let exporting = checked.exporting() && checked.is_module();
-        let lookup = |rt: &mut Rt<H<C>>| current_module_idx(rt, decl_name, exporting);
+        let lookup = |rt: &mut Rt<H<C>>| current_module_idx(rt, decl_name);
         let id = checked.scope();
         if id == 0 || rt.host.exts.realizations.active() == id {
             return Ok(match lookup(rt)? {
@@ -6153,7 +6152,7 @@ lean_rt::prim! {
 
 /// Lean 4.36's `getModuleIdxFor?`: `publicBase` shares `privateBase.const2ModIdx`
 /// (`Lean/Environment.lean:994, 2742`), so the lookup does not filter by `exporting`.
-fn current_module_idx<C: Core>(rt: &mut Rt<H<C>>, decl_name: Ref<'_>, _exporting: bool) -> R<Option<usize>> {
+fn current_module_idx<C: Core>(rt: &mut Rt<H<C>>, decl_name: Ref<'_>) -> R<Option<usize>> {
     lean_module_idx(rt, decl_name)
 }
 
@@ -14375,7 +14374,7 @@ fn is_imported_for_eval<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lea
     if id != 0 && rt.host.exts.realizations.active() != id && realize::context_module(rt, id) != rt.elab().module {
         return Ok(false);
     }
-    Ok(current_module_idx(rt, n.erase(), checked.exporting() && checked.is_module())?.is_some())
+    Ok(current_module_idx(rt, n.erase())?.is_some())
 }
 
 fn eval_const_in<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Name>) -> R<Obj> {

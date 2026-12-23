@@ -5790,51 +5790,26 @@ mod tests {
     }
 
     #[test]
-    fn imported_thunk_restores_a_trapping_initializer_and_keeps_captures_local() {
+    fn shared_thunk_force_charges_heartbeats_in_lean_4_36() {
         use crate::prims::sys::thunk_force;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
 
-        fn evaluate(rt: &mut Rt<TestHost>, args: &[u64]) -> R<u64> {
-            let capture = obj_word(args[0]);
-            assert!(rt.import_thunks);
-            assert!(!capture.borrow().is_imported_thunk());
-            assert!(!capture.borrow().is_task_shared_cell());
+        fn evaluate(_: &mut Rt<TestHost>, _: &[u64]) -> R<u64> {
             let value = Obj::ctor(0, [Obj::scalar(37)], 0);
-            if ATTEMPTS.fetch_add(1, Ordering::Relaxed) == 0 { return trap("initialization"); }
             Ok(value.into_raw() as u64)
         }
         let mut rt = Rt::new(TestHost);
-        rt.prim("imported_thunk_fixture", evaluate, Own::Decl);
-        let f = named(&mut rt, "imported_thunk_fixture");
-        let params = (0..2).map(|x| Param { x, borrow: false, ty: Ty::Object }).collect();
+        rt.prim("shared_thunk_hb_fixture", evaluate, Own::Decl);
+        let f = named(&mut rt, "shared_thunk_hb_fixture");
+        let params = (0..1).map(|x| Param { x, borrow: false, ty: Ty::Object }).collect();
         rt.fns[f as usize].head = Some(DeclHead::new(rt.fns[f as usize].name(), params, Ty::Object, None).into());
-        let local = Obj::new_thunk_in(Obj::closure(0, 1), 7);
-        let thunk = Obj::new_imported_thunk(Obj::closure_of(f, 2, vec![local.clone()]), 7);
-        let t = thunk.borrow();
-        assert_eq!(t.cell_context(), 7);
-        t.set_cell_context(crate::obj::ESCAPED_CONTEXT);
-        assert!(t.is_imported_thunk());
+        let thunk = Obj::new_thunk_in(Obj::closure(f, 1), 0);
+        thunk.mark_mt();
         let start = crate::obj::heartbeats();
-        assert_eq!(thunk_force(&mut rt, t).err().unwrap().0, "initialization");
-        assert!(!rt.import_thunks);
-        assert_eq!(crate::obj::heartbeats(), start);
-        for _ in 0..2 {
-            assert_eq!(thunk_force(&mut rt, t).unwrap().borrow().field(0).unbox(), 37);
-            assert_eq!(crate::obj::heartbeats(), start);
-            assert!(!rt.import_thunks);
-        }
-        assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 2);
-        assert_eq!(local.borrow().cell_context(), 7);
-        assert!(!local.borrow().is_task_shared_cell());
-
-        let pending = Obj::new_imported_thunk(Obj::closure(0, 1), 7);
-        pending.borrow().mark_task_shared();
-        assert!(pending.borrow().is_imported_thunk());
-        assert!(pending.borrow().is_task_shared_cell());
-        assert_eq!(pending.borrow().cell_context(), crate::obj::ESCAPED_CONTEXT);
-        pending.mark_mt();
-        assert!(pending.borrow().is_imported_thunk());
+        assert_eq!(thunk_force(&mut rt, thunk.borrow()).unwrap().borrow().field(0).unbox(), 37);
+        assert!(crate::obj::heartbeats() > start, "Lean 4.36 charges shared thunk evaluation to the forcing thread");
+        let after = crate::obj::heartbeats();
+        assert_eq!(thunk_force(&mut rt, thunk.borrow()).unwrap().borrow().field(0).unbox(), 37);
+        assert_eq!(crate::obj::heartbeats(), after);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 import CompPoly.Bivariate.Bytes
 
-/- A thunk crossing a task boundary excludes its evaluation from the forcing thread's heartbeats. -/
+/- In Lean 4.36, forcing a thunk counts toward the forcing thread's heartbeats even after crossing a task boundary. -/
 @[noinline] def delayedLength (n : Nat) : Thunk Nat := .mk fun _ => (List.range n).length
 
 @[noinline] def nestedLength (n : Nat) : Thunk (Thunk Nat) := .mk fun _ => delayedLength (n + 1)
@@ -10,7 +10,7 @@ import CompPoly.Bivariate.Bytes
   unless t.get == expected do throw <| IO.userError "unexpected length"
   return (← IO.getNumHeartbeats) - before
 
-/-- info: (true, [true, true, true, true, true, true, true, true]) -/
+/-- info: (true, [false, false, false, false, false, false, false, false]) -/
 #guard_msgs in
 #eval show IO _ from do
   let n := (← IO.getRandomBytes 0).size + 10000
@@ -44,7 +44,7 @@ import CompPoly.Bivariate.Bytes
   return (localCost > baseline && eager > baseline,
     [captured, written, pureResult, nested, returned, pending, resolved, marked].map (· == baseline))
 
-/-- info: [true, true, true, true, true] -/
+/-- info: [false, false, false, false, false] -/
 #guard_msgs in
 #eval show IO _ from do
   let n := (← IO.getRandomBytes 0).size + 10000
@@ -65,7 +65,7 @@ import CompPoly.Bivariate.Bytes
   let baseline ← cost prior n
   return [swapped, modified, bound, submitted, mapped].map (· == baseline)
 
-/-- info: [true, true, true, true] -/
+/-- info: [true, false, false, false] -/
 #guard_msgs in
 #eval show IO _ from do
   let n := (← IO.getRandomBytes 0).size + 10000
