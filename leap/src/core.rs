@@ -217,6 +217,8 @@ pub trait Core: 'static {
     fn set_const_export(&mut self, n: Name, export: crate::modules::Exported) -> bool;
     /// Exact lossless type recorded when the current lossless module adopted a lossy owner's constant `n`.
     fn current_adopted_exact_ty(&self, n: Name) -> Option<Expr>;
+    /// Whether this view was entered only for artifact/stand-in restoration rather than live elaboration.
+    fn is_restore_view(&self) -> bool { false }
     /// The declarations of `n`'s well-founded recursion clique, when an import defined `n` by it (Lean's
     /// `WF.eqnInfoExt`).
     fn wf_decl_names(&self, n: Name) -> Option<&[Name]>;
@@ -1166,6 +1168,9 @@ impl Core for Meta {
     }
     fn repoint_const(&mut self, n: Name, kept: Option<u32>) -> Result<bool, String> {
         let preliminary = self.env.index_of(n).is_some_and(|i| self.kernel.as_ref().is_some_and(|k| k.preliminary_only(i)));
+        // An answer found since either constant of the name was added can depend on it.
+        let added = self.earliest_const_index(n).min(kept.map_or(usize::MAX, |i| i as usize));
+        self.forget_answers_since(added);
         let retracted = self.kernel.as_mut().map(|k| k.retract(&self.env, &[n])).unwrap_or_default();
         if let Some(later) = self.env.index_of(n) {
             self.env.unlist(n, |i| i != later);
@@ -1205,6 +1210,9 @@ impl Core for Meta {
                 return Err(format!("{} was dropped with its environment after the kernel declared it", self.st.names.display(n)));
             }
             self.kernel_pending.retain(|&x| x != n);
+            // An answer found since the constant was added can depend on it, and another can take its name.
+            let added = self.earliest_const_index(n);
+            self.forget_answers_since(added);
             self.env.forget(n);
             // Its earlier installations, which branches Lean code went back from had, leave with it.
             let base = self.module_base_len();
@@ -1230,6 +1238,9 @@ impl Core for Meta {
     }
     fn current_adopted_exact_ty(&self, n: Name) -> Option<Expr> {
         Meta::current_adopted_exact_ty(self, n)
+    }
+    fn is_restore_view(&self) -> bool {
+        self.restore_view_only
     }
     fn wf_decl_names(&self, n: Name) -> Option<&[Name]> {
         self.wf_eqn_info(n).map(|i| i.decl_names.as_slice())
@@ -1479,6 +1490,7 @@ impl Core for Meta {
                 crate::meta::localinst::LightSaved { simp: saved_simp, red: saved_red, hints: saved_hints, xcache: None },
             ));
             self.overlay_entries.push(Vec::new());
+            self.overlay_touched.push(false);
             if has_simp {
                 self.apply_entered_records(simp, defeq_tags, simp_erased, &[]);
             }
@@ -1504,6 +1516,7 @@ impl Core for Meta {
             xcache: None,
         };
         self.overlay_entries.push(Vec::new());
+        self.overlay_touched.push(false);
         // The caller's records are its environment's, in force for the native run only.
         self.apply_entered_records(simp, defeq_tags, simp_erased, other);
         if let Some(instances) = instances {
@@ -1541,6 +1554,8 @@ impl Core for Meta {
                 crate::meta::localinst::SimpOnlyOverlay::Saved(saved) => {
                     let added = self.overlay_entries.pop().expect("exit_entries without enter_entries");
                     debug_assert!(added.is_empty());
+                    let touched = self.overlay_touched.pop().expect("exit_entries without enter_entries");
+                    debug_assert!(!touched, "a record promotes the overlay");
                     self.entries_changed();
                     if let Some(saved_simp) = saved.simp {
                         self.info.restore_simp_state(saved_simp);
@@ -1566,6 +1581,7 @@ impl Core for Meta {
             EntriesSaved::Full { entries, hints, overlay_red_changes, overlay_red_hash, xcache } => (entries, hints, overlay_red_changes, overlay_red_hash, xcache),
         };
         let added = self.overlay_entries.pop().expect("exit_entries without enter_entries");
+        let touched = self.overlay_touched.pop().expect("exit_entries without enter_entries");
         let (hidden, journal_xcache) = self.close_entry_journal(self.overlay_entries.len());
         self.restore_entries(entries);
         self.xcache.red_version = self.info.red.version();
@@ -1576,6 +1592,8 @@ impl Core for Meta {
             xc.red_version = self.info.red.version();
             self.xcache = xc;
         }
+        // Those in force and those a layer set aside were found with changes the restored entries don't have.
+        if touched { self.xcache.clear_answers(); }
         // The caller's entries go; what the native run added stays, also for an enclosing overlay.
         for (layer, r) in &added {
             self.take_overlay_entry(*layer, r, hidden.sees(*layer));

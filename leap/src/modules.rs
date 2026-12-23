@@ -2865,6 +2865,11 @@ impl Modules {
     pub fn loaded(&self, m: u32) -> ModuleSet {
         self.import_closure(m, ImportAccess::Legacy, false)
     }
+    /// Like [`Modules::loaded`], without retaining the result in `self.closures`.
+    pub fn loaded_uncached(&self, m: u32) -> ModuleSet {
+        if let Some(s) = self.closures.lock().unwrap().get(&(m, ImportAccess::Legacy, false)) { return s.clone(); }
+        self.compute_closure(m, ImportAccess::Legacy, false)
+    }
     fn import_closure(&self, m: u32, level: ImportAccess, exported: bool) -> ModuleSet {
         const MAX_CLOSURES: usize = 256;
         let key = (m, level, exported);

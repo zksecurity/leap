@@ -1022,12 +1022,12 @@ fn scoped_evaluation_checks_imported_callees_in_a_lane() {
             let previous = caller.borrow().copy_ctor();
             rt.host.exts.resolved_ir.insert(f, previous.borrow().addr());
             rt.host.exts.resolved_ir.insert(g, body.borrow().addr());
-            let first = load_reachable(rt, env, root).unwrap();
+            let first = load_reachable(rt, env, root).unwrap().expect("scoped root");
             assert!(!first.same(root));
             assert!(rt.host.exts.eval_scoped.contains_key(&(f, vec![caller.borrow().addr()])));
             let alternate = body.borrow().copy_ctor();
             rt.host.exts.resolved_ir.insert(g, alternate.borrow().addr());
-            let second = load_reachable(rt, env, root).unwrap();
+            let second = load_reachable(rt, env, root).unwrap().expect("scoped root");
             assert!(!second.same(first));
             assert!(rt.host.exts.eval_scoped.contains_key(&(f, vec![caller.borrow().addr(), body.borrow().addr()])));
         });
