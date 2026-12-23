@@ -10515,13 +10515,21 @@ pub(super) fn is_module_visible_by_name<C: Core>(host: &H<C>, module: &str) -> b
 /// Whether function `f` (with Lean name `raw`) has more than one IR owner across loaded modules or shadows an
 /// imported dependency image function.
 #[inline]
-fn is_multi_owner_fun<C: Core>(rt: &Rt<H<C>>, f: u32, raw: Ref<'_>) -> bool {
+pub(super) fn is_multi_owner_fun<C: Core>(rt: &Rt<H<C>>, f: u32, raw: Ref<'_>) -> bool {
     if !rt.host.exts.has_multi_owner_ir() {
         return false;
     }
     rt.host.exts.dep_dup_owners.contains_key(&f)
         || rt.host.exts.shadowed_imported_fids.contains(&f)
         || (rt.host.exts.artifacts.ir_owners.has_multi() && rt.host.exts.artifacts.ir_owners.is_multi(ir_name_key_ref(raw)))
+}
+
+/// Whether function ID `f` has more than one IR owner across loaded modules or shadows an imported dependency image.
+#[inline]
+pub(super) fn is_multi_owner_fid<C: Core>(rt: &Rt<H<C>>, f: u32) -> bool {
+    rt.host.exts.has_multi_owner_ir()
+        && (f as usize) < rt.fns.len()
+        && is_multi_owner_fun(rt, f, rt.fns[f as usize].raw_name())
 }
 
 /// Whether an [`lean_rt::native::encode_name`]-encoded function name is multi-owner (skipped by `save_learned` /
@@ -10579,14 +10587,24 @@ pub(super) fn register_dep_dup_fids<C: Core>(rt: &mut Rt<H<C>>) {
             }
         }
     }
+    let mut fids: Vec<u32> = Vec::new();
     for (f, a, b) in entries {
         let owners = rt.host.exts.dep_dup_owners.entry(f).or_default();
+        if owners.is_empty() {
+            fids.push(f);
+        }
         if !owners.contains(&a) {
             owners.push(a);
         }
         if !owners.contains(&b) {
             owners.push(b);
         }
+    }
+    // Colliding dependency functions have no single process-wide body: clear the arbitrary
+    // first-loaded binding in the zygote so learned-constant absorption cannot execute one
+    // sibling's declaration on behalf of another sibling's caller.
+    for f in fids {
+        rt.reset_fun_for_rebind(f);
     }
 }
 
@@ -10657,8 +10675,10 @@ pub fn visible_build_ir_decl<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> Option<R
         owner_ids.into_iter()
             .filter(|id| bp.map_or_else(|| rt.host.exts.project.iter().any(|&(m, _)| m == *id), |bp| bp.contains_key(id)))
             .collect()
-    } else {
+    } else if owner_ids.len() == 1 {
         owner_ids
+    } else {
+        return None;
     };
     for id in visible_owners {
         ensure_module_ir_by_id(rt, id);
