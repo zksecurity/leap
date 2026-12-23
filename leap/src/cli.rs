@@ -10791,9 +10791,9 @@ fn quiet_build_with_poll(
 /// the user's store, so that their modules build from source, as they would without the cache, and the command runs
 /// again. Each artifact counts once, and a run that evicts none ends the command with the failure's message, so the
 /// command ends. A build that could not restore a module while others were restored over a baseline runs again too, once,
-/// without baselines (`build::partial::restart_without_baselines`). The run shares this process's terminal and process group, which a terminal's signal reaches whole: this
-/// process waits for the run to end on it; a signal to this process alone ends the run after a grace period, and this
-/// process's end, the run. Its exit status is the command's.
+/// without baselines (`build::partial::restart_without_baselines`). The run shares this process's terminal and process
+/// group, which a terminal's signal reaches whole: this process waits for the run to end on it; a signal to this process
+/// alone ends the run after a grace period, and this process's end, the run. Its exit status is the command's.
 fn rerun_past_cache_misses() -> i32 {
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     let evict = std::env::temp_dir().join(format!("leap-cache-evict-{}", unique_suffix()));
