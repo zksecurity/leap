@@ -1597,7 +1597,11 @@ impl PrecomputedUserCache {
 
 /// Trial (`LEAP_TRIAL_IMAGE_BELOW=H`): the build's kernel image holds the workspace's modules of a height below H, where a
 /// module that imports none of the workspace has height 0 and any other one more than its highest import.
-pub(super) fn image_below() -> Option<usize> { std::env::var("LEAP_TRIAL_IMAGE_BELOW").ok().map(|h| h.parse().expect("a height")) }
+/// `LEAP_TRIAL_IMAGE_WITHOUT=M`: all but the module M and what imports it.
+pub(super) fn image_below() -> Option<usize> {
+    if std::env::var_os("LEAP_TRIAL_IMAGE_WITHOUT").is_some() { return Some(usize::MAX); }
+    std::env::var("LEAP_TRIAL_IMAGE_BELOW").ok().map(|h| h.parse().expect("a height"))
+}
 
 /// Trial (`LEAP_TRIAL_NO_CAPTURE`): the build writes no workspace kernel image.
 fn no_capture() -> bool { std::env::var_os("LEAP_TRIAL_NO_CAPTURE").is_some() }
@@ -2312,7 +2316,12 @@ impl<'a> Zygote<'a> {
                 Some(below) => {
                     let mut height = vec![0usize; self.layout.names.len()];
                     for k in self.layout.deps..height.len() { height[k] = self.lane.imports[k].iter().filter(|&&j| j >= self.layout.deps).map(|&j| height[j] + 1).max().unwrap_or(0); }
-                    prefix_indices.into_iter().filter(|&k| height[k] < below).collect()
+                    let mut out = vec![false; height.len()];
+                    if let Ok(m) = std::env::var("LEAP_TRIAL_IMAGE_WITHOUT") {
+                        let m = self.layout.names.iter().position(|n| *n == m).expect("the module the image leaves out");
+                        for k in m..out.len() { out[k] = k == m || self.lane.imports[k].iter().any(|&j| out[j]); }
+                    }
+                    prefix_indices.into_iter().filter(|&k| height[k] < below && !out[k]).collect()
                 }
             };
             lean_rt::interp::trial_mark(&format!("image of {} modules", if no_capture() { 0 } else { targets.len() }));
