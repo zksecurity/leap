@@ -8608,8 +8608,12 @@ fn run_build_streaming(
                         SeenRow::Cached(index)
                     };
                     seen_modules.insert(module.to_owned(), now);
-                    if matches!(now, SeenRow::Held(_)) { continue; }
-                    failed.extend(emit_status_row(display_root, files, &plan_warnings, out, &row, index, total, cfg, is_deps, scope));
+                    failed.extend(match now {
+                        SeenRow::Held(_) => continue,
+                        // Without a look at its messages: a lane may write some now, which the final row tells.
+                        SeenRow::Cached(_) => emit_status_row_with_messages(display_root, files, &plan_warnings, &row, "", index, total, cfg, is_deps, scope),
+                        SeenRow::Final => emit_status_row(display_root, files, &plan_warnings, out, &row, index, total, cfg, is_deps, scope),
+                    });
                 } else if let Some(msg) = format_phase_progress(&row) {
                     *startup_noted = true;
                     log_progress(cfg, &msg);
