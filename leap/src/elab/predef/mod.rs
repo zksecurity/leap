@@ -224,7 +224,7 @@ impl<C: Core> Elab<C> {
             self.ensure_no_unassigned_mvars_at_pre_def(p)?;
             p.value = self.recover_predef_levels(p.name, p.value)?;
         }
-        let preds = self.beta_reduce_let_rec_apps(preds);
+        let edges = self.reduce_and_collect_calls(&mut preds);
         // Lifted declarations inherit the enclosing definition's compute kind.
         for p in &preds {
             if p.name != target {
@@ -233,12 +233,13 @@ impl<C: Core> Elab<C> {
         }
         let mut out = None;
         let mut groups = Vec::new();
-        for clique in self.partition_pre_defs(&preds) {
+        for clique in Self::partition_pre_defs(&edges) {
+            let recursive = clique.len() > 1 || edges[clique[0]].contains(&clique[0]);
             let clique: Vec<PreDef> = clique.into_iter().map(|i| preds[i].clone()).collect();
             let members = clique.iter().map(|p| (p.name, p.modifiers.attrs.clone())).collect();
             let docs = clique.iter().filter_map(|p| p.modifiers.doc.clone().map(|d| (p.name, d, p.binders.clone()))).collect();
             let mut group = PreDefGroup { members, docs, ..Default::default() };
-            if clique.len() == 1 && !self.mentions_any(clique[0].value, &[clique[0].name]) {
+            if !recursive {
                 let mut p = clique.into_iter().next().unwrap();
                 // The declaration may refer to a different member of the original mutual block.
                 p.value = self.erase_rec_app_syntax(p.value);
@@ -798,11 +799,13 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `betaReduceLetRecApps`: `(fun ..) d` where every argument is an application of a definition of the
     /// command is beta-reduced, so that `let rec` closures disappear before recursion is eliminated.
-    fn beta_reduce_let_rec_apps(&mut self, mut preds: Vec<PreDef>) -> Vec<PreDef> {
+    /// Collect edges after reduction, since a reduct can discard a call. A body with no calls needs neither
+    /// reduction nor a second traversal to build its part of the call graph.
+    fn reduce_and_collect_calls(&mut self, preds: &mut [PreDef]) -> Vec<Vec<usize>> {
         let names: Vec<Name> = preds.iter().map(|p| p.name).collect();
-        for p in preds.iter_mut() {
+        preds.iter_mut().map(|p| {
             if !self.mentions_any(p.value, &names) {
-                continue;
+                return Vec::new();
             }
             p.value = self.m.st().replace(p.value, &mut |st, e, _| {
                 let (f, args) = st.app_args(e);
@@ -817,8 +820,10 @@ impl<C: Core> Elab<C> {
                 let r = st.head_beta(e);
                 Some(beta_visit(st, r, &names))
             });
-        }
-        preds
+            // Lean's `foldConsts` prepends each successor, reversing first-occurrence order.
+            self.used_among(p.value, &names).into_iter().rev()
+                .map(|c| names.iter().position(|&n| n == c).unwrap()).collect()
+        }).collect()
     }
 
     /// Whether `e` mentions one of the constants `names`.
@@ -885,21 +890,11 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `partitionPreDefs`: the strongly connected components of the call graph, as `Lean.SCC.scc` orders
     /// them (dependencies first, each component in discovery order), as indices into `preds`.
-    fn partition_pre_defs(&self, preds: &[PreDef]) -> Vec<Vec<usize>> {
-        let names: Vec<Name> = preds.iter().map(|p| p.name).collect();
-        // `foldConsts` with `declName :: successors` lists the successors in reverse first-occurrence order.
-        let succs: Vec<Vec<usize>> = preds
-            .iter()
-            .map(|p| {
-                let mut u = self.used_among(p.value, &names);
-                u.reverse();
-                u.iter().map(|c| names.iter().position(|n| n == c).unwrap()).collect()
-            })
-            .collect();
-        let mut t = Tarjan { index: vec![None; preds.len()], low: vec![0; preds.len()], on_stack: vec![false; preds.len()], stack: Vec::new(), next: 0, sccs: Vec::new() };
-        for v in 0..preds.len() {
+    fn partition_pre_defs(succs: &[Vec<usize>]) -> Vec<Vec<usize>> {
+        let mut t = Tarjan { index: vec![None; succs.len()], low: vec![0; succs.len()], on_stack: vec![false; succs.len()], stack: Vec::new(), next: 0, sccs: Vec::new() };
+        for v in 0..succs.len() {
             if t.index[v].is_none() {
-                t.visit(v, &succs);
+                t.visit(v, succs);
             }
         }
         t.sccs
@@ -960,5 +955,32 @@ impl Tarjan {
             scc.reverse();
             self.sccs.push(scc);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{env::{Env, Store}, expr::BI, meta::Meta};
+
+    #[test]
+    fn predef_edges_follow_reduction_and_reverse_first_occurrence() {
+        let mut m = Meta::new(Store::empty(), Env::new(vec![]), Default::default());
+        let (a, b, c, d) = (m.n("a"), m.n("b"), m.n("c"), m.n("d"));
+        let [fa, fb, fc, fd] = [a, b, c, d].map(|n| m.st.cnst(n, &[]));
+        let ty = m.st.prop();
+        let x = m.n("x");
+        let ignore = m.st.lam(x, BI::Default, ty, fb);
+        let dropped = m.st.app(ignore, fa);
+        let calls = m.st.apps(fc, &[fd, fc]);
+        let mut preds = [(a, dropped), (b, calls), (c, fb), (d, fd)].map(|(name, value)| PreDef {
+            ref_: Syntax::missing(), kind: DeclKind::Def, example: false, lparams: vec![], modifiers: Modifiers::default(),
+            name, binders: Syntax::missing(), num_section_vars: 0, ty, value, termination: TerminationHints::none(),
+        });
+        let mut elab = Elab::new(m);
+        let edges = elab.reduce_and_collect_calls(&mut preds);
+        assert_eq!(preds[0].value, fb);
+        assert_eq!(edges, [vec![1], vec![3, 2], vec![1], vec![3]]);
+        assert_eq!(Elab::<Meta>::partition_pre_defs(&edges), [vec![3], vec![1, 2], vec![0]]);
     }
 }
