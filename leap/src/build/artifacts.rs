@@ -73,7 +73,8 @@ impl Artifacts {
     pub(super) fn closure_present(&self, k: usize) -> Vec<(&str, Hash)> {
         let (mut seen, mut stack) = (vec![false; self.names.len()], vec![k]);
         while let Some(j) = stack.pop() { for &(i, _) in &self.direct[j] { if !std::mem::replace(&mut seen[i], true) { stack.push(i); } } }
-        (0..seen.len()).filter(|&j| seen[j]).map(|j| (self.names[j].as_str(), self.present[j].expect("an imported module's artifact").0)).collect()
+        let artifact = |j: usize| self.dep_artifacts.get(j).copied().or(self.present[j]).unwrap_or_else(|| panic!("{} has no artifact", self.names[j])).0;
+        (0..seen.len()).filter(|&j| seen[j]).map(|j| (self.names[j].as_str(), artifact(j))).collect()
     }
 
     pub(super) fn new(
