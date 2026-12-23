@@ -824,9 +824,9 @@ impl BuildKernel {
             };
             worker.request(&req);
             worker.pending_imports += 1;
+            worker.pending_cached.push_back(None);
             if worker.pending_imports >= 16 {
-                worker.pending_imports -= 1;
-                worker.answer()??;
+                worker.drain_one_import()?;
             }
         }
         worker.finish_pending()?;
@@ -1627,6 +1627,7 @@ impl BuildKernel {
                 let (index, hash, len) = (module.index, section.hash, section.len);
                 w.request(&Request::ImportSection(module, section));
                 w.pending_imports += 1;
+                w.pending_cached.push_back(None);
                 w.installed.push((index, hash));
                 w.replayed += len;
                 Ok(())
@@ -1666,8 +1667,10 @@ impl BuildKernel {
                 }
                 let section = crate::build::partial::kernel_section(&section);
                 let (index, hash, len) = (module.index, section.hash, section.len);
+                let cached = crate::artifact::hash_of(&section.path).map(|artifact| (artifact, module.name.clone()));
                 w.request(&Request::ImportCachedSection(module, section));
                 w.pending_imports += 1;
+                w.pending_cached.push_back(cached);
                 w.installed.push((index, hash));
                 w.replayed += len;
                 Ok(())
@@ -1757,9 +1760,13 @@ impl BuildKernel {
                     bincode::deserialize(&w.answer()??).map_err(|e| format!("kernel image section order: {e}"))?
                 };
                 w.request(&Request::WriteBootstrapImage(path.to_path_buf(), sections.clone(), base));
-                if let Some(order) = order(w)? { return Ok(order); }
-                w.request(&Request::WriteBootstrapImage(path.to_path_buf(), complete_from(sections, 0), None));
-                order(w)?.ok_or_else(|| BootstrapImageError::Kernel("a kernel image without a base refused its base".into()))
+                let mut written = order(w);
+                if let Ok(None) = written {
+                    w.request(&Request::WriteBootstrapImage(path.to_path_buf(), complete_from(sections.clone(), 0), None));
+                    written = order(w);
+                }
+                if let Err(BootstrapImageError::Kernel(_)) = written { give_up_damaged(&named_sections(&sections.sections)); }
+                written?.ok_or_else(|| BootstrapImageError::Kernel("a kernel image without a base refused its base".into()))
             }
             #[cfg(test)]
             Self::Local(_) => unreachable!("file builds use the kernel process"),
@@ -1828,6 +1835,8 @@ impl BuildKernel {
         match self {
             Self::Background(w) => {
                 w.finish_pending()?;
+                let covered = base.as_ref().map_or(0, |(_, order)| order.len()).min(sections.sections.len());
+                w.pending_replay = named_sections(&sections.sections[covered..]);
                 w.request(&Request::LoadAndReplayBootstrap(base, sections));
                 w.pending_bootstrap = Some(order);
                 Ok(())
@@ -2229,6 +2238,7 @@ impl BuildKernel {
                 let idx = module.index;
                 w.request(&Request::BeginModule(module));
                 w.pending_imports += 1;
+                w.pending_cached.push_back(None);
                 w.active_module = Some(idx);
                 w.kept.begin_module();
                 w.absent.clear();
@@ -2484,6 +2494,8 @@ pub struct Worker {
     submitted: u64,
     /// Pipelined `Request::ImportSection` / `Request::ImportCachedSection` requests awaiting their `Ok(())` replies.
     pending_imports: usize,
+    /// For each pending import, in order, the artifact of the user's cache whose section it is, and its module's name.
+    pending_cached: VecDeque<Option<(crate::artifact::Hash, String)>>,
     /// Unexposed definitions by module, registered before the next request ([`Self::send_unexposed`]).
     unexposed: Vec<(u32, HiddenNames)>,
     /// In-flight `Request::BeginModule` started by [`BuildKernel::begin_module_start`], awaiting its single reply.
@@ -2493,6 +2505,8 @@ pub struct Worker {
     settled_begin_module: Option<Result<(), RequestError>>,
     /// In-flight `Request::LoadBootstrapImage` awaiting its `Ok(())` reply, carrying the sections to record on success.
     pending_bootstrap: Option<Vec<(u32, crate::artifact::Hash)>>,
+    /// The sections an image load in flight replays past its base ([`BuildKernel::load_and_replay_bootstrap_async`]).
+    pending_replay: Vec<(String, SectionAt)>,
     /// First error returned by a pipelined import reply; never cleared on module rollback so a failed async import
     /// can never be dropped and leave `installed` / `replayed_count` out of sync with the worker.
     import_failure: Option<String>,
@@ -2971,7 +2985,7 @@ impl Worker {
     /// The worker on these pipes, once it reports that it is ready.
     fn ready(child: Option<Child>, input: Box<dyn Write + Send>, output: Box<dyn Read + Send>, fd: std::os::fd::RawFd) -> Result<BuildKernel, String> {
         let mut worker = Worker {
-            output: BufReader::new(output), input: BufWriter::new(input), fd, endpoint: EndpointId { pid: 0, slot: 0, serial: 0 }, child, pending: VecDeque::new(), submitted: 0, pending_imports: 0, unexposed: Vec::new(), pending_begin_module: None, settled_begin_module: None, pending_bootstrap: None, import_failure: None, deferred_failure: None, lost: None, child_exited: None,
+            output: BufReader::new(output), input: BufWriter::new(input), fd, endpoint: EndpointId { pid: 0, slot: 0, serial: 0 }, child, pending: VecDeque::new(), submitted: 0, pending_imports: 0, pending_cached: VecDeque::new(), pending_replay: Vec::new(), unexposed: Vec::new(), pending_begin_module: None, settled_begin_module: None, pending_bootstrap: None, import_failure: None, deferred_failure: None, lost: None, child_exited: None,
             kept: Kept::default(), absent: FxHashSet::default(), branch: None, revision: None, own_from: 0, report: None, refused: Vec::new(), refused_before: Default::default(), limits: Default::default(),
             installed: Vec::new(), replayed: 0, active_module: None, registered: Vec::new(), retired: Vec::new(),
             trust_log: None, owns_trust_log: false, ended: false,
@@ -3103,11 +3117,17 @@ impl Worker {
             Err(RequestError::Irreversible(reason)) => Err(format!("kernel module installed before failure: {reason}")),
         }
     }
+    /// Take the reply to the import sent first. The first refusal of a section of the user's cache ends the process as a
+    /// cache failure (`build::partial::refused`): the caller waits for other requests, and the kernel lacks the module.
     fn drain_one_import(&mut self) -> Result<(), String> {
         self.pending_imports -= 1;
+        let cached = self.pending_cached.pop_front().flatten();
         match self.answer() {
             Ok(Ok(_)) => Ok(()),
             Ok(Err(e)) => {
+                if let Some((artifact, module)) = cached && self.import_failure.is_none() && self.internal_failure().is_none() {
+                    crate::build::partial::refused(&artifact, Some(&module), &e);
+                }
                 self.import_failure.get_or_insert_with(|| e.clone());
                 Err(e)
             }
@@ -3154,6 +3174,7 @@ impl Worker {
             let _ = self.drain_one_import();
             if self.lost.is_some() {
                 self.pending_imports = 0;
+                self.pending_cached.clear();
                 break;
             }
         }
@@ -3174,7 +3195,8 @@ impl Worker {
     }
     fn finish_bootstrap(&mut self) -> Result<(), String> {
         let Some(sections) = self.pending_bootstrap.take() else { return Ok(()) };
-        self.answer()??;
+        let replayed = std::mem::take(&mut self.pending_replay);
+        self.answer()?.inspect_err(|_| give_up_damaged(&replayed))?;
         self.installed = sections;
         self.replayed = 0;
         self.registered.clear();
@@ -6164,6 +6186,36 @@ fn read_section_bytes(at: &SectionAt) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+fn named_sections(sections: &[(NativeModule<u32>, SectionAt)]) -> Vec<(String, SectionAt)> {
+    sections.iter().map(|(module, at)| (module.name.clone(), at.clone())).collect()
+}
+
+/// After the kernel refused one of `sections`, without naming it: end the process as a cache failure on the damaged ones
+/// (`build::partial::refused_all`), if any.
+fn give_up_damaged(sections: &[(String, SectionAt)]) {
+    let damaged = damaged_sections(sections);
+    if !damaged.is_empty() { crate::build::partial::refused_all(&damaged); }
+}
+
+/// The artifacts, modules and damage of those of `sections` that cannot be read or have other bytes than their hashes name.
+/// A partial artifact, whose file ends before its kernel section as its record says, is as it should be: a base image
+/// stands for the section.
+pub(crate) fn damaged_sections(sections: &[(String, SectionAt)]) -> Vec<(crate::artifact::Hash, Option<String>, String)> {
+    let damage = |(module, at): &(String, SectionAt)| {
+        let artifact = crate::artifact::hash_of(&at.path)?;
+        if !in_file(at) && std::fs::metadata(&at.path).is_ok_and(|m| matches!(crate::artifact::recorded_cut(&artifact), Ok(Some(cut)) if cut as u64 == m.len())) {
+            return None;
+        }
+        let cause = match read_section_bytes(at) {
+            Ok(bytes) if *blake3::hash(&bytes).as_bytes() == at.hash => return None,
+            Ok(_) => format!("{}: its kernel section has other bytes", at.path.display()),
+            Err(e) => e,
+        };
+        Some((artifact, Some(module.clone()), cause))
+    };
+    crate::build::par::map(sections, damage).into_iter().flatten().collect()
+}
+
 /// Install `module` from the kernel section at `at`. The kernel validates and replays the bytes it is handed.
 fn import_section(kernel: &mut Kernel, module: &NativeModule, at: &SectionAt) -> Result<(), String> {
     let bytes = read_section_bytes(at)?;
@@ -7285,6 +7337,39 @@ mod tests {
         assert!(matches!(error, RequestError::Irreversible(reason) if reason.starts_with(LOST_IN_REQUEST)));
         assert!(!kernel.alive());
         assert!(kernel.rollback_module().is_err());
+    }
+
+    /// The kernel's refusal of a section of the user's cache, imported ahead, ends the process as a cache failure that names
+    /// the module, whichever request waits for the reply.
+    #[test]
+    fn a_refused_cached_import_is_a_cache_failure() {
+        use crate::build::partial;
+        let name = "kernel::worker::tests::a_refused_cached_import_is_a_cache_failure";
+        let stderr = partial::tests::in_home(name, partial::EXIT, &[], || {
+            use std::os::fd::AsRawFd;
+            let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();
+            let reader = client.try_clone().unwrap();
+            let fd = reader.as_raw_fd();
+            std::thread::spawn(move || {
+                let mut ep = Endpoint::local();
+                let mut inp = BufReader::new(server.try_clone().unwrap());
+                let mut out = BufWriter::new(server);
+                send(&mut out, &ep.response(Ok(ep.id.bytes()), None, false)).unwrap();
+                let trust = std::sync::Mutex::new(TrustState { build_started: true, ..TrustState::new() });
+                requests(&mut test_kernel(), &mut inp, &mut out, &mut ep, &mut None, &trust).unwrap();
+            });
+            let mut kernel = Worker::ready(None, Box::new(client), Box::new(reader), fd).unwrap();
+            let outside = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            let path = crate::artifact::path(&outside, &[7; 32]);
+            std::fs::write(&path, b"section").unwrap();
+            kernel.import_cached_section_async(native(0), SectionAt { path, offset: 0, len: 7, hash: [1; 32] }).unwrap();
+            let _ = kernel.begin_module(native(1));
+            panic!("the refusal went unnoticed");
+        });
+        let Some(stderr) = stderr else { return };
+        let line = partial::failure_in(&stderr).unwrap_or_else(|| panic!("no cache failure in:\n{stderr}"));
+        assert!(line.contains("module Module0 (artifact 0707") && line.contains("outside user cache"), "{line}");
     }
 
     #[test]

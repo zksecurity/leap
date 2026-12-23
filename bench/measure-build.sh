@@ -17,6 +17,15 @@ step() {
   echo "build step $name: exit $status after $((SECONDS - start)) s"
   return "$status"
 }
-step cargo env RUSTFLAGS=-Ctarget-cpu=x86-64-v3 cargo build --profile measure -q --bin leap-elab --bin leap-launch --target-dir "$target" &&
+cargo_args=(build --profile measure -q --bin leap-elab --bin leap-launch --target-dir "$target")
+flags=-Ctarget-cpu=x86-64-v3
+# Validation also runs this script against revisions predating the training profile.
+if [[ -d pgo ]]; then
+  source pgo/profile.sh || exit 1
+  pgo_kernel || exit 1
+  profile=$(pgo_profile "$target") || exit 1
+  flags+=" -Cprofile-use=$profile"
+fi
+step cargo env RUSTFLAGS="$flags" cargo "${cargo_args[@]}" &&
   step lean-meta bash -c 'cd lean-meta && lake build -q' &&
   step native ./native.sh "$target/measure/leap-elab"
