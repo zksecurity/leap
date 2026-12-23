@@ -2,7 +2,8 @@
 # Library builds (`leap build`) after an edit whose importers need not see it, here another proof term: the importers stay
 # cached, and the next edit above them finds the kernel's baseline (`resolve_kernel_baseline`), so that the kernel checks
 # only the modules built from source, also with `import all` edges between cached importers and with an importer that an
-# exact build brought up to date in between. A module that sees the edited one privately is built from source each time.
+# exact build brought up to date in between. A module that sees the edited one privately is built again with it, and is
+# not built from source once more by the next edit above.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -67,19 +68,28 @@ expect("another proof in Base", build("base"), ["Base"])
 edited("Top", top(1))
 expect("then an edit above", build("top"), ["Top"])
 
-# Side's importers brought up to date by an exact build, the others not: none is built from source again.
+# Side brought up to date by an exact build, its importer Hub not: both take part in the baseline.
 edited("Base", base(2))
 expect("a third proof", build("base again"), ["Base"])
 build("exact", "Proj.Side", exact=True)
 edited("Top", top(2))
-got = build("mixed")
-print(f"baseline: after an exact build of Side: built {' '.join(got[0])}, {got[1]} repacked, {got[2]} renewed")
-assert got[0] == ["Top"], "a cached importer was built from source again"
+expect("after an exact build of Side", build("mixed"), ["Top"])
+
+# Seer sees Base privately and is built again with it. Above it, Top finds Seer over the present Base and Other over the
+# earlier one: Other is checked again, and Seer is not built from source a second time.
+edited("Seer", "module\nimport all Proj.Base\npublic import Proj.Base\npublic theorem seer (n : Nat) : n + 0 = n := step n\n")
+build("seer")
+edited("Base", base(3))
+expect("a proof that Seer sees", build("base seen"), ["Base", "Seer"])
+edited("Top", top(3).replace("public import Proj.Hub", "public import Proj.Hub\npublic import Proj.Seer"))
+got = build("above seer")
+print(f"baseline: then an edit above Seer: built {' '.join(got[0])}, {got[1]} repacked, {got[2]} renewed")
+assert got[0] == ["Top"] and got[1] == 3, got
 
 # Top sees Base privately: Base's present artifact is the one it is built over.
 edited("Top", "module\nimport all Proj.Base\npublic import Proj.Hub\npublic theorem priv (n : Nat) : n + shown = n + 1 := rfl\n")
 assert build("private")[0] == ["Top"]
-edited("Base", base(3))
-assert build("a proof below a private import")[0] == ["Base", "Top"], "a module that sees the proof was left cached"
+edited("Base", base(4))
+assert build("a proof below a private import")[0] == ["Base", "Seer", "Top"], "a module that sees the proof was left cached"
 print("leap-build baseline: pass")
 PY

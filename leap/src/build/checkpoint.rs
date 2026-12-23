@@ -6605,9 +6605,8 @@ fn repacked_status_row(row: &Value, new_hash: &crate::artifact::Hash, on_baselin
 /// When a private edit changed a `module` file `k` (`V_0 -> V_1`) without changing `pub_hash` or `kernel_pub_hash`,
 /// downstream `iface_hit` modules still carry consistent manifests over `V_0`. If no unpublished module sees the private
 /// part of `k` ([`sees_present_bodies`]), `k` is not required to hold an exact manifest via `LEAP_EXACT_SET=1` or
-/// `LEAP_EXACT_TARGETS`, and no cached importer of `k` has its artifact over `V_1` already, substitute `V_0` as `k`'s
-/// kernel/restore baseline so all downstream `iface_hit` modules and any cached `ws_kernel_image` match without
-/// kernel-only repacking.
+/// `LEAP_EXACT_TARGETS`, and no cached importer stays on an artifact over `V_1`, substitute `V_0` as `k`'s kernel/restore
+/// baseline so all downstream `iface_hit` modules and any cached `ws_kernel_image` match without kernel-only repacking.
 fn resolve_kernel_baseline(
     layout: &Layout,
     selected: &[bool],
@@ -6695,96 +6694,104 @@ fn resolve_kernel_baseline_with(
         }
     }
 
-    // Collect candidate baseline hash `V_0` referenced by `iface_needed` direct importers for each exact-hit boundary.
-    let mut candidate_v0: Vec<Option<Option<crate::artifact::Hash>>> = vec![None; n];
-    for (&d, manifest) in &iface_manifests {
-        for &(j, _) in &layout.imports[d] {
-            if j < layout.dep_end || !needed[j] || present[j] {
-                continue;
-            }
-            let Some(Some(hj)) = hits[j].as_ref() else { continue };
-            if hj.from_iface {
-                continue;
-            }
-            let Some(v0) = manifest.iter().find(|imp| imp.module == layout.names[j]).map(|imp| imp.hash) else {
-                continue;
-            };
-            if v0 == hj.entry.artifact {
-                continue;
-            }
-            match candidate_v0[j] {
-                None => candidate_v0[j] = Some(Some(v0)),
-                Some(Some(prev)) if prev == v0 => {}
-                _ => candidate_v0[j] = Some(None),
+    loop {
+        // Collect candidate baseline hash `V_0` referenced by `iface_needed` direct importers for each exact-hit boundary.
+        let mut candidate_v0: Vec<Option<Option<crate::artifact::Hash>>> = vec![None; n];
+        for (&d, manifest) in &iface_manifests {
+            for &(j, _) in &layout.imports[d] {
+                if j < layout.dep_end || !needed[j] || present[j] {
+                    continue;
+                }
+                let Some(Some(hj)) = hits[j].as_ref() else { continue };
+                if hj.from_iface {
+                    continue;
+                }
+                let Some(v0) = manifest.iter().find(|imp| imp.module == layout.names[j]).map(|imp| imp.hash) else {
+                    continue;
+                };
+                if v0 == hj.entry.artifact {
+                    continue;
+                }
+                match candidate_v0[j] {
+                    None => candidate_v0[j] = Some(Some(v0)),
+                    Some(Some(prev)) if prev == v0 => {}
+                    _ => candidate_v0[j] = Some(None),
+                }
             }
         }
-    }
 
-    // An importer that an exact build brought up to date names `V_1`: over `V_0` it would be stale and built again.
-    for d in layout.dep_end..n {
-        let Some(Some(hd)) = hits[d].as_ref() else { continue };
-        if !needed[d] || hd.from_iface { continue; }
-        for &(j, _) in &layout.imports[d] { candidate_v0[j] = None; }
-    }
-
-    let mut effective_art: Vec<Option<crate::artifact::Hash>> = vec![None; n];
-    let mut name_to_effective: rustc_hash::FxHashMap<&str, crate::artifact::Hash> =
-        rustc_hash::FxHashMap::with_capacity_and_hasher(n, Default::default());
-    for (j, &h) in c.set_hashes.iter().take(layout.deps).enumerate() {
-        effective_art[j] = Some(h);
-        name_to_effective.insert(layout.names[j].as_str(), h);
-    }
-    let mut baseline_overrides = vec![None; n];
-    let mut baseline_consistent = vec![false; n];
-    let mut any_consistent = false;
-
-    for k in layout.deps..n {
-        if !needed[k] {
-            continue;
+        let mut effective_art: Vec<Option<crate::artifact::Hash>> = vec![None; n];
+        let mut name_to_effective: rustc_hash::FxHashMap<&str, crate::artifact::Hash> =
+            rustc_hash::FxHashMap::with_capacity_and_hasher(n, Default::default());
+        for (j, &h) in c.set_hashes.iter().take(layout.deps).enumerate() {
+            effective_art[j] = Some(h);
+            name_to_effective.insert(layout.names[j].as_str(), h);
         }
-        let Some(Some(hk)) = hits[k].as_ref() else { continue };
-        if !hk.from_iface {
-            let mut chosen = hk.entry.artifact;
-            if let Some(Some(v0)) = candidate_v0[k]
-                && let Ok(v0_art) = Artifact::open(store, &v0)
-                && let Ok(mod_bytes) = v0_art.section(Section::Module)
-                && let Ok(data) = crate::json::from_slice_deep::<ModuleData>(mod_bytes)
-                && let Some(v0_self) = data.self_digests
-                && v0_self.pub_hash == hk.digests.self_d.pub_hash
-                && v0_self.meta_hash == hk.digests.self_d.meta_hash
-                && v0_self.kernel_pub_hash == hk.digests.self_d.kernel_pub_hash
-                && v0_art.header.module == layout.names[k]
-                && v0_art.header.direct.len() == layout.imports[k].len()
-                && v0_art.header.direct.iter().zip(&layout.imports[k]).all(|(d, (j, flags))| {
-                    d.module == layout.names[*j]
-                        && d.public == flags.contains('p')
-                        && d.all == flags.contains('a')
-                        && d.meta == flags.contains('m')
-                })
-                && v0_art.manifest().is_ok_and(|m| {
-                    m.iter().all(|imp| imp.module == layout.names[k] || name_to_effective.get(imp.module.as_str()) == Some(&imp.hash))
-                })
+        let mut baseline_overrides = vec![None; n];
+        let mut baseline_consistent = vec![false; n];
+        let mut any_consistent = false;
+
+        for k in layout.deps..n {
+            if !needed[k] {
+                continue;
+            }
+            let Some(Some(hk)) = hits[k].as_ref() else { continue };
+            if !hk.from_iface {
+                let mut chosen = hk.entry.artifact;
+                if let Some(Some(v0)) = candidate_v0[k]
+                    && let Ok(v0_art) = Artifact::open(store, &v0)
+                    && let Ok(mod_bytes) = v0_art.section(Section::Module)
+                    && let Ok(data) = crate::json::from_slice_deep::<ModuleData>(mod_bytes)
+                    && let Some(v0_self) = data.self_digests
+                    && v0_self.pub_hash == hk.digests.self_d.pub_hash
+                    && v0_self.meta_hash == hk.digests.self_d.meta_hash
+                    && v0_self.kernel_pub_hash == hk.digests.self_d.kernel_pub_hash
+                    && v0_art.header.module == layout.names[k]
+                    && v0_art.header.direct.len() == layout.imports[k].len()
+                    && v0_art.header.direct.iter().zip(&layout.imports[k]).all(|(d, (j, flags))| {
+                        d.module == layout.names[*j]
+                            && d.public == flags.contains('p')
+                            && d.all == flags.contains('a')
+                            && d.meta == flags.contains('m')
+                    })
+                    && v0_art.manifest().is_ok_and(|m| {
+                        m.iter().all(|imp| imp.module == layout.names[k] || name_to_effective.get(imp.module.as_str()) == Some(&imp.hash))
+                    })
+                {
+                    baseline_overrides[k] = Some(v0);
+                    chosen = v0;
+                }
+                effective_art[k] = Some(chosen);
+                name_to_effective.insert(layout.names[k].as_str(), chosen);
+            } else if let Some(manifest) = iface_manifests.get(&k)
+                && layout.imports[k].iter().all(|&(j, _)| effective_art[j].is_some())
+                && manifest.iter().all(|imp| imp.module == layout.names[k] || name_to_effective.get(imp.module.as_str()) == Some(&imp.hash))
             {
-                baseline_overrides[k] = Some(v0);
-                chosen = v0;
+                baseline_consistent[k] = true;
+                any_consistent = true;
+                effective_art[k] = Some(hk.entry.artifact);
+                name_to_effective.insert(layout.names[k].as_str(), hk.entry.artifact);
             }
-            effective_art[k] = Some(chosen);
-            name_to_effective.insert(layout.names[k].as_str(), chosen);
-        } else if let Some(manifest) = iface_manifests.get(&k)
-            && layout.imports[k].iter().all(|&(j, _)| effective_art[j].is_some())
-            && manifest.iter().all(|imp| imp.module == layout.names[k] || name_to_effective.get(imp.module.as_str()) == Some(&imp.hash))
-        {
-            baseline_consistent[k] = true;
-            any_consistent = true;
-            effective_art[k] = Some(hk.entry.artifact);
-            name_to_effective.insert(layout.names[k].as_str(), hk.entry.artifact);
+        }
+
+        // An exact hit names the present artifacts of its imports. One that stays while an import goes back to `V_0` would
+        // be stale over it, and built again over a private part it may see: that import stays too, and with it all it
+        // rested on, so settle the others anew.
+        let mut settled = true;
+        for d in layout.dep_end..n {
+            let exact = hits[d].as_ref().and_then(|o| o.as_ref()).is_some_and(|h| !h.from_iface);
+            if !needed[d] || !exact || baseline_overrides[d].is_some() { continue; }
+            for &(j, _) in &layout.imports[d] {
+                if baseline_overrides[j].is_some() {
+                    present[j] = true;
+                    settled = false;
+                }
+            }
+        }
+        if settled {
+            return if any_consistent { (baseline_overrides, baseline_consistent) } else { empty() };
         }
     }
-
-    if !any_consistent {
-        return empty();
-    }
-    (baseline_overrides, baseline_consistent)
 }
 
 /// Scan `ws_kernel_root(cache_source)` for a cached workspace kernel image compatible with `dep_sections` and the
@@ -7818,6 +7825,65 @@ mod tests {
         check(&[true; 5], &[&[], &[(0, "p")], &[(1, "p")], &[(2, "a")], &[(3, "p")]], &[4], &[]);
         // The cached importer that sees it privately is to be built again: its key names the whole content of 0.
         check(&[true; 5], &[&[], &[(0, "a")], &[(1, "p")], &[(2, "a")], &[(3, "p")]], &[1, 4], &[0]);
+    }
+
+    /// A second build after a private edit of F (`F_0` to `F_1`): M was built again over `F_1` and is an exact hit now, B an
+    /// interface hit over `F_0`, and U, which imports both, is to be built. F goes back to `F_0` only when M does as well.
+    #[test]
+    fn a_baseline_leaves_no_exact_hit_over_another_artifact_than_the_chosen_one() {
+        use crate::artifact::{DirectImport, Hash, Header, Import, Origin, Section, store};
+        use super::super::interface::{ModuleDigests, SelfDigests, TransDigests};
+        let dir = std::env::temp_dir().join(format!("leap-baseline-exact-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cache = super::super::user_cache::UserCache::open_in(dir.join("cache"), None);
+        let digests = |public: u8, all: u8| SelfDigests { pub_hash: [public; 32], meta_hash: [public; 32], all_hash: [all; 32], kernel_pub_hash: [public; 32] };
+        let write = |module: &str, direct: &[(&str, bool)], manifest: &[(&str, Hash)], d: SelfDigests| {
+            let header = Header { module: module.into(), origin: Origin::Built, base: [0; 32],
+                direct: direct.iter().map(|&(m, all)| DirectImport { module: m.into(), public: !all, all, meta: false }).collect() };
+            let manifest: Vec<Import> = manifest.iter().map(|&(m, hash)| Import { module: m.into(), hash, stand_in: false }).collect();
+            let data = serde_json::json!({"imports": [], "parser": [], "recursion": null, "renames": [], "visibility": {"module": true},
+                "partial_axioms": [], "self_digests": d}).to_string();
+            store(cache.store(), &header, &manifest, &[(Section::Module, data.as_bytes())]).unwrap()
+        };
+        let hit = |artifact: Hash, from_iface: bool, self_d: SelfDigests| Some(Some(PrecomputedHit {
+            entry: super::super::user_cache::Entry { artifact, messages: String::new(), reads: Vec::new(), missing_reads: Vec::new(), stock_files: Vec::new(),
+                path_dependent: false, has_external_abs: false, stand_in: None, self_digests: Some(self_d) },
+            from_iface, iface_key: None,
+            digests: ModuleDigests { self_d, trans_d: TransDigests { pub_hash: [0; 32], meta_hash: [0; 32], all_hash: [0; 32], legacy_hash: [0; 32] } },
+        }));
+        let (settings, native_keys, preferred_stand_ins) = Default::default();
+        let ci = CacheInputs { cache: &cache, base: [0; 32], set_hashes: &[], set_digests: &[], settings: &settings, native_keys: &native_keys,
+            leap_only: false, preferred_stand_ins: &preferred_stand_ins };
+        let (f0, f1) = (digests(1, 1), digests(1, 2));
+        let (f_0, f_1) = (write("F", &[], &[], f0), write("F", &[], &[], f1));
+        let b = write("B", &[("F", false)], &[("F", f_0)], digests(3, 3));
+        for private in [false, true] {
+            let flags = if private { "a" } else { "p" };
+            let (m0, m1) = (digests(4, 4), digests(4, 5));
+            let m_0 = write("M", &[("F", private)], &[("F", f_0)], m0);
+            let m_1 = write("M", &[("F", private)], &[("F", f_1)], m1);
+            // U imports B and M: nothing cached names `M_0`, so M stays, and F with it.
+            let resolve = |names: &[&str], imports: Vec<Vec<(usize, &'static str)>>, hits: Vec<Option<Option<PrecomputedHit>>>| {
+                let n = names.len();
+                let layout = Layout { names: names.iter().map(|m| m.to_string()).collect(), imports, stock: vec![usize::MAX; n], files: vec![PathBuf::new(); n],
+                    module: vec![true; n], deps: 0, dep_end: 0, unbuildable: Default::default(), sourceless: vec![false; n], oleans: vec![None; n] };
+                resolve_kernel_baseline_with(&layout, &vec![true; n], &ci, &hits, false, vec![false; n])
+            };
+            let (overrides, consistent) = resolve(&["F", "B", "M", "U"], vec![vec![], vec![(0, "p")], vec![(0, flags)], vec![(1, "p"), (2, "p")]],
+                vec![hit(f_1, false, f1), hit(b, true, digests(3, 3)), hit(m_1, false, m1), Some(None)]);
+            assert_eq!((overrides, consistent), (vec![None; 4], vec![false; 4]), "private: {private}");
+            // Without M, B's `F_0` serves.
+            let (overrides, consistent) = resolve(&["F", "B", "U"], vec![vec![], vec![(0, "p")], vec![(1, "p")]],
+                vec![hit(f_1, false, f1), hit(b, true, digests(3, 3)), Some(None)]);
+            assert_eq!((overrides, consistent), (vec![Some(f_0), None, None], vec![false, true, false]));
+            // H, an interface hit, names `M_0`: M and F both go back.
+            let h = write("H", &[("B", false), ("M", false)], &[("F", f_0), ("B", b), ("M", m_0)], digests(6, 6));
+            let (overrides, consistent) = resolve(&["F", "B", "M", "H", "U"],
+                vec![vec![], vec![(0, "p")], vec![(0, flags)], vec![(1, "p"), (2, "p")], vec![(3, "p")]],
+                vec![hit(f_1, false, f1), hit(b, true, digests(3, 3)), hit(m_1, false, m1), hit(h, true, digests(6, 6)), Some(None)]);
+            assert_eq!((overrides, consistent), (vec![Some(f_0), None, Some(m_0), None, None], vec![false, true, false, true, false]), "private: {private}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
