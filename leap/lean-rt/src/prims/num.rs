@@ -977,7 +977,7 @@ mod tests {
                 .map(|i| Obj::<IrArg>::var(Obj::<Nat>::small(i)).erase())
                 .collect();
             let ys: Obj<crate::view::Array<IrArg>> = Obj::array(args.into_iter()).downcast().unwrap();
-            let e = Obj::<IrExpr>::fap(Obj::<Name>::of_str(callee), ys);
+            let e = Obj::<IrExpr>::fap(Obj::<Name>::of_str(callee), ys, Obj::<Name>::anonymous_impl());
             let res_var = Obj::<Nat>::small(params.len());
             let body = Obj::<IrFnBody>::vdecl(
                 res_var.clone(),

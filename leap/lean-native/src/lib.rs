@@ -361,7 +361,7 @@ mod tests {
         let xs: Obj<Array<IrParam>> = Obj::array([p.erase()].into_iter()).downcast().unwrap();
         let arg = Obj::<IrArg>::var(Obj::<Nat>::small(0));
         let ys: Obj<Array<IrArg>> = Obj::array([arg.erase()].into_iter()).downcast().unwrap();
-        let e = Obj::<IrExpr>::fap(Obj::<Name>::of_str(callee), ys);
+        let e = Obj::<IrExpr>::fap(Obj::<Name>::of_str(callee), ys, Obj::<Name>::anonymous_impl());
         let body = Obj::<IrFnBody>::vdecl(
             Obj::<Nat>::small(1),
             Obj::<IrType>::object(),
@@ -534,7 +534,7 @@ mod tests {
         let xs: Obj<Array<IrParam>> = Obj::array([p.erase()].into_iter()).downcast().unwrap();
         let arg = Obj::<IrArg>::var(Obj::<Nat>::small(0));
         let ys: Obj<Array<IrArg>> = Obj::array([arg.erase()].into_iter()).downcast().unwrap();
-        let e = Obj::<IrExpr>::fap(Obj::<Name>::of_str(callee), ys);
+        let e = Obj::<IrExpr>::fap(Obj::<Name>::of_str(callee), ys, Obj::<Name>::anonymous_impl());
         let body = Obj::<IrFnBody>::vdecl(
             Obj::<Nat>::small(1),
             Obj::<IrType>::uint64(),
@@ -789,7 +789,7 @@ mod tests {
             let p = Obj::<IrParam>::new(Obj::<Nat>::small(0), true, Obj::<IrType>::object());
             let xs: Obj<Array<IrParam>> = Obj::array([p.erase()].into_iter()).downcast().unwrap();
             let ys: Obj<Array<IrArg>> = Obj::array(std::iter::empty()).downcast().unwrap();
-            let e = Obj::<IrExpr>::fap(Obj::<Name>::of_str(callee), ys);
+            let e = Obj::<IrExpr>::fap(Obj::<Name>::of_str(callee), ys, Obj::<Name>::anonymous_impl());
             let body = Obj::<IrFnBody>::vdecl(
                 Obj::<Nat>::small(1),
                 Obj::<IrType>::object(),
@@ -814,7 +814,7 @@ mod tests {
             let p = Obj::<IrParam>::new(Obj::<Nat>::small(0), false, Obj::<IrType>::object());
             let xs: Obj<Array<IrParam>> = Obj::array([p.erase()].into_iter()).downcast().unwrap();
             let ys: Obj<Array<IrArg>> = Obj::array([Obj::<IrArg>::var(Obj::<Nat>::small(0)).erase()].into_iter()).downcast().unwrap();
-            let e = Obj::<IrExpr>::pap(Obj::<Name>::of_str(callee), ys);
+            let e = Obj::<IrExpr>::pap(Obj::<Name>::of_str(callee), ys, Obj::<Name>::anonymous_impl());
             let body = Obj::<IrFnBody>::vdecl(
                 Obj::<Nat>::small(1),
                 Obj::<IrType>::object(),
@@ -921,7 +921,7 @@ mod tests {
 
         // A shared constant owns one reference and each native call must own another.
         let args = Obj::array(std::iter::empty()).downcast().unwrap();
-        let shared = mk_nullary("InterpConst.val", Obj::<IrExpr>::fap(Obj::<Name>::of_str("InterpConst.makeShared"), args));
+        let shared = mk_nullary("InterpConst.val", Obj::<IrExpr>::fap(Obj::<Name>::of_str("InterpConst.makeShared"), args, Obj::<Name>::anonymous_impl()));
         rt2.replace_ir_decl(shared.borrow());
         let mut read = || rt2.call_values(f_get2, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap();
         let first = read();
@@ -950,7 +950,7 @@ mod tests {
                 .map(|i| Obj::<IrArg>::var(Obj::<Nat>::small(i)).erase())
                 .collect();
             let ys: Obj<Array<IrArg>> = Obj::array(args.into_iter()).downcast().unwrap();
-            let e = Obj::<IrExpr>::fap(Obj::<Name>::of_str(callee), ys);
+            let e = Obj::<IrExpr>::fap(Obj::<Name>::of_str(callee), ys, Obj::<Name>::anonymous_impl());
             let res_var = Obj::<Nat>::small(params.len());
             let body = Obj::<IrFnBody>::vdecl(
                 res_var.clone(),
@@ -1147,7 +1147,7 @@ mod tests {
                 .map(|i| Obj::<IrArg>::var(Obj::<Nat>::small(i)).erase())
                 .collect();
             let ys: Obj<Array<IrArg>> = Obj::array(args.into_iter()).downcast().unwrap();
-            let e = Obj::<IrExpr>::fap(Obj::<Name>::of_str(callee), ys);
+            let e = Obj::<IrExpr>::fap(Obj::<Name>::of_str(callee), ys, Obj::<Name>::anonymous_impl());
             let res_var = Obj::<Nat>::small(params.len());
             let body = Obj::<IrFnBody>::vdecl(
                 res_var.clone(),
@@ -1512,11 +1512,11 @@ mod tests {
             Obj::<IrFnBody>::vdecl(
                 Obj::<Nat>::small(4),
                 Obj::<IrType>::object(),
-                Obj::<IrExpr>::fap(Obj::<Name>::of_str("Nat.sub"), sub_args),
+                Obj::<IrExpr>::fap(Obj::<Name>::of_str("Nat.sub"), sub_args, Obj::<Name>::anonymous_impl()),
                 Obj::<IrFnBody>::vdecl(
                     Obj::<Nat>::small(5),
                     Obj::<IrType>::object(),
-                    Obj::<IrExpr>::fap(Obj::<Name>::of_str("T.countdown"), rec_args),
+                    Obj::<IrExpr>::fap(Obj::<Name>::of_str("T.countdown"), rec_args, Obj::<Name>::anonymous_impl()),
                     Obj::<IrFnBody>::ret(Obj::<IrArg>::var(Obj::<Nat>::small(5))),
                 ),
             ),
@@ -1533,7 +1533,7 @@ mod tests {
             Obj::<IrFnBody>::vdecl(
                 Obj::<Nat>::small(2),
                 Obj::<IrType>::uint8(),
-                Obj::<IrExpr>::fap(Obj::<Name>::of_str("Nat.decEq"), zero_args),
+                Obj::<IrExpr>::fap(Obj::<Name>::of_str("Nat.decEq"), zero_args, Obj::<Name>::anonymous_impl()),
                 Obj::<IrFnBody>::case(Obj::<Name>::of_str("Bool"), Obj::<Nat>::small(2), Obj::<IrType>::uint8(), alts),
             ),
         );
@@ -1581,7 +1581,7 @@ mod tests {
         let args = |xs: &[usize]| -> Obj<Array<IrArg>> {
             Obj::array(xs.iter().map(|&x| Obj::<IrArg>::var(nat(x)).erase())).downcast().unwrap()
         };
-        let call = |f: &str, xs: &[usize]| Obj::<IrExpr>::fap(Obj::<Name>::of_str(f), args(xs));
+        let call = |f: &str, xs: &[usize]| Obj::<IrExpr>::fap(Obj::<Name>::of_str(f), args(xs), Obj::<Name>::anonymous_impl());
         let tuple = |xs: &[usize]| {
             Obj::<IrExpr>::ctor_(Obj::<IrCtorInfo>::new(Obj::<Name>::of_str("T.mk"), nat(0), nat(xs.len()), nat(0), nat(0)), args(xs))
         };
@@ -1689,7 +1689,7 @@ mod tests {
                 .map(|i| Obj::<IrArg>::var(Obj::<Nat>::small(i)).erase())
                 .collect();
             let ys: Obj<Array<IrArg>> = Obj::array(args.into_iter()).downcast().unwrap();
-            let e = Obj::<IrExpr>::fap(Obj::<Name>::of_str(callee), ys);
+            let e = Obj::<IrExpr>::fap(Obj::<Name>::of_str(callee), ys, Obj::<Name>::anonymous_impl());
             let res_var = Obj::<Nat>::small(params.len());
             let body = Obj::<IrFnBody>::vdecl(
                 res_var.clone(),

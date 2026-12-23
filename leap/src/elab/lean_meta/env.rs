@@ -14891,6 +14891,54 @@ fn search_declaration_entries(entries: Ref<'_>, name: Ref<'_>, keys: Declaration
     Lookup::Imported(search_declaration_entries_opt(entries, name, keys))
 }
 
+fn option_mod_idx(o: Ref<'_>) -> Option<Option<usize>> {
+    if o.is_scalar() {
+        Some(None)
+    } else if o.field(0).is_scalar() {
+        Some(Some(o.field(0).unbox()))
+    } else {
+        None
+    }
+}
+
+fn declaration_entry_for_mod<C: Core>(
+    rt: &mut Rt<H<C>>,
+    ext: Ref<'_>,
+    env: Env<'_>,
+    name: Ref<'_>,
+    mod_idx: Option<usize>,
+    keys: DeclarationKeys,
+) -> R<Lookup> {
+    if !env.engine() { return Ok(Lookup::Lean); }
+    let Some(i) = mod_idx else { return Ok(Lookup::Local); };
+    let exts = env.exts();
+    if !lean_states(exts) {
+        let module = rt.elab().module;
+        let ei = ext_idx(ext.field(0));
+        if rt.host.exts.decl_entries_mod != Some(module) {
+            rt.host.exts.clear_decl_entries_cache();
+            rt.host.exts.decl_entries_mod = Some(module);
+        }
+        if let Some(cached) = rt.host.exts.decl_entries_cache.get(&(ei, i)) {
+            let entry = cached.as_ref().and_then(|arr| search_declaration_entries_opt(arr.ref_handle(), name, keys));
+            return Ok(Lookup::Imported(entry));
+        }
+        match single_module_decl_entries(rt, module, ei, i)? {
+            SingleModule::Entries(opt) => {
+                let entry = opt.as_ref().and_then(|arr| search_declaration_entries_opt(arr.ref_handle(), name, keys));
+                rt.host.exts.decl_entries_cache.insert((ei, i), opt);
+                return Ok(Lookup::Imported(entry));
+            }
+            SingleModule::OutOfRange => return Ok(Lookup::Lean),
+            SingleModule::Fallback => {}
+        }
+    }
+    let s = state_from_array(rt, ext.field(0), exts)?;
+    let modules = s.ref_handle().field(0);
+    if i >= modules.array_size() { return Ok(Lookup::Lean); }
+    Ok(search_declaration_entries(modules.array_get(i), name, keys))
+}
+
 fn declaration_entry<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, name: Ref<'_>, level: u64, keys: DeclarationKeys) -> R<Lookup> {
     if !env.engine() { return Ok(Lookup::Lean); }
     let exts = if level == 0 { env.exts() } else { env.get().field(1) };
@@ -15297,10 +15345,17 @@ lean_rt::prim! {
         let checked = checked_env;
         let (env, name) = (env.borrow(), name.borrow());
         let a = lean_rt::typed::Args::words((ext, env, name, async_mode, mod_idx));
-        Ok(kept_query::<_, u64>(rt, checked_env, 2, ext, name, 0, 0,
-            |rt| imported_contains(rt, ext, checked_env, name, DeclarationKeys::Names), |rt| {
+        let Some(mod_idx) = option_mod_idx(mod_idx) else {
+            return Ok(rt.fallback(&a)? as u8);
+        };
+        let extra = mod_idx.map_or(u64::MAX, |i| i as u64);
+        Ok(kept_query::<_, u64>(rt, checked_env, 2, ext, name, extra, 0,
+            |rt| Ok(match declaration_entry_for_mod(rt, ext, checked_env, name, mod_idx, DeclarationKeys::Names)? {
+                Lookup::Imported(found) => Some(found.is_some() as u64),
+                Lookup::Local | Lookup::Lean => None,
+            }), |rt| {
             // A `SimplePersistentEnvExtension`'s state is `(entries, state)`.
-            match declaration_entry(rt, ext, checked_env, name, 0, DeclarationKeys::Names)? {
+            match declaration_entry_for_mod(rt, ext, checked_env, name, mod_idx, DeclarationKeys::Names)? {
                 Lookup::Imported(found) => Ok(found.is_some() as u64),
                 Lookup::Local => match local_contains(rt, ext, checked, name, async_mode, |s| s.field(1))? { Some(r) => Ok(r), None => rt.fallback(&a) },
                 Lookup::Lean => rt.fallback(&a),
@@ -15336,7 +15391,15 @@ fn parametric_attribute_get<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
     }
     let i = a.len() - 5;
     // The primitive's borrowed arguments: the extension, its order flag, the environment, the name and `modIdx?`.
-    let (Some(ext), Some(env), Some(name)) = (rt.object_arg(a, i), rt.object_arg(a, i + 2), rt.object_arg(a, i + 3)) else {
+    let (Some(ext), Some(env), Some(name), Some(mod_idx_obj)) = (
+        rt.object_arg(a, i),
+        rt.object_arg(a, i + 2),
+        rt.object_arg(a, i + 3),
+        rt.object_arg(a, i + 4),
+    ) else {
+        return rt.fallback(a);
+    };
+    let Some(mod_idx) = option_mod_idx(mod_idx_obj) else {
         return rt.fallback(a);
     };
     let preserve_order = a[i + 1] != 0;
@@ -15349,8 +15412,15 @@ fn parametric_attribute_get<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
         }).collect();
         rt.call_ir_values(rt.current(), values)
     };
-    kept_query(rt, checked_env, 4, ext, name, preserve_order as u64, 0, |rt| imported_value(rt, ext, checked_env, name, 0, keys), |rt| {
-        match declaration_entry(rt, ext, checked_env, name, 0, keys)? {
+    let extra = (preserve_order as u64) | (mod_idx.map_or(0, |m| (m as u64) + 1) << 1);
+    kept_query(rt, checked_env, 4, ext, name, extra, 0, |rt| {
+        Ok(match declaration_entry_for_mod(rt, ext, checked_env, name, mod_idx, keys)? {
+            Lookup::Imported(Some(entry)) => Some(entry_value(&entry)),
+            Lookup::Imported(None) => Some(Obj::scalar(0)),
+            Lookup::Local | Lookup::Lean => None,
+        })
+    }, |rt| {
+        match declaration_entry_for_mod(rt, ext, checked_env, name, mod_idx, keys)? {
             Lookup::Imported(Some(entry)) => Ok(entry_value(&entry)),
             Lookup::Imported(None) => Ok(Obj::scalar(0)),
             // The state is `(declarations, values)`.

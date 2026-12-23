@@ -40,7 +40,7 @@ pub const FORMAT: [(&str, &str); 6] = [
     ("constants", "bccb79f1abd6f7a6cdd7aed15163588b24a8d821ff2d1c27fe54acbb011bdd8d"),
     ("records", "c5bbd43c92d5b90603275ead7d0da0c92c7c900e7c28e3147984fca24d47e837"),
     ("module", "ef773ea0d975e4f35e3d6f1e4966c662c4589a7a18b37389994b9e0d5d015f7e"),
-    ("kernel", "389a12c32fa3478993641e9f211e2392efef3d4accb12577918bf8c8fa28f113"),
+    ("kernel", "50cea3a0099275b7f31046bf6087cff60acd6b326af79143419a07fae8b1e09e"),
 ];
 
 /// The digest of the artifacts' format: the Lean version the stack implements, the container's version and [`FORMAT`].
@@ -58,7 +58,7 @@ fn format_digest() -> blake3::Hash {
 
 /// `bench/artifact-format.py` reads this digest to compare revisions without running BLAKE3.
 /// A test checks it against [`format_digest`].
-pub const FORMAT_DIGEST: &str = "1305e9cd83f4df91ab44477080a845953f7f19c80bd6d2b2934e94eaa293afee";
+pub const FORMAT_DIGEST: &str = "669d297dbd81165a0222b4094e4d8ec794800d8c9cf07578931fad5c09be3fe5";
 
 /// The toolchain identity every kernel section of the build names and every dependency set records: its format's
 /// digest, on x86-64; on another architecture that digest with the architecture's name, so that no artifact, set or

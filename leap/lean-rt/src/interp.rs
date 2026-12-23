@@ -5305,7 +5305,7 @@ mod tests {
             let body = match callee {
                 None => Obj::<IrFnBody>::ret(Obj::<IrArg>::erased()),
                 Some(g) => Obj::<IrFnBody>::vdecl(id(0), Obj::<IrType>::object(),
-                    Obj::<IrExpr>::fap(Obj::<Name>::of_str(g), Obj::array_of(std::iter::empty())),
+                    Obj::<IrExpr>::fap(Obj::<Name>::of_str(g), Obj::array_of(std::iter::empty()), Obj::<Name>::anonymous_impl()),
                     Obj::<IrFnBody>::ret(Obj::<IrArg>::var(id(0)))),
             };
             let info = Obj::<IrDeclInfo>::new(Obj::none(), id(0), id(1));
