@@ -3061,3 +3061,21 @@ fn damaged_dependency_image_replays_the_requested_modules() {
     assert!(!log.contains("kernel.image: replaying") && !log.contains("dependency kernel image unreadable"), "{log}");
     assert!(fs::read_dir(cache.join("ws-dep-staging")).unwrap().all(|e| !e.unwrap().path().is_dir()));
 }
+
+/// Check each kernel's spelling in the exception term and rendered diagnostic, then check rollback.
+#[test]
+fn nested_auxiliaries_in_kernel_exceptions() {
+    let source = include_str!("../fixtures/nested_auxiliary_errors.lean");
+    let project = fixture(&[("Aeneas", source)]);
+    let numeric = source.replace("let aux := `_nested.List_1", "let aux := Name.num `_nested 1");
+    assert_ne!(numeric, source);
+    std::fs::write(project.0.join("Aeneas.lean"), numeric).unwrap();
+    let out = project.0.join("out");
+    let stderr = run_build(&project, &out, "Aeneas", &[]);
+    assert_eq!(statuses(&out, &stderr), ["Aeneas"]);
+}
+
+#[test]
+fn visible_recursor_clashes_report_the_declaration_name() {
+    check_project(&[("Aeneas", include_str!("../fixtures/recursor_name_clash.lean"))]);
+}
