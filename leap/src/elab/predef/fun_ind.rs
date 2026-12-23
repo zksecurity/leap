@@ -2663,15 +2663,29 @@ mod reserved_tests {
         });
         e.command.definitions.rec_eqn_infos.insert((only_in_b, sib_b), b_info);
 
-        // Also put `onlyInB` in a `BaseRecEqnIndex` owned by `sib_b_id`.
-        let clique_json = serde_json::json!([{
-            "structural": ["onlyInB"],
+        // Also put `onlyInB` (owned by `sib_b_id`) and `shared` (owned by `dep_id` and `sib_b_id`)
+        // in a `BaseRecEqnIndex`.
+        let clique_b_json = serde_json::json!([
+            {
+                "structural": [["onlyInB"]],
+                "recArgPos": [0],
+                "perms": { "numFixed": 0, "perms": [[]], "revDeps": [[]] }
+            },
+            {
+                "structural": [["shared"]],
+                "recArgPos": [1],
+                "perms": { "numFixed": 0, "perms": [[]], "revDeps": [[]] }
+            }
+        ]);
+        let clique_dep_json = serde_json::json!([{
+            "structural": [["shared"]],
             "recArgPos": [0],
             "perms": { "numFixed": 0, "perms": [[]], "revDeps": [[]] }
         }]);
         let mut blob = Vec::new();
         let mut index = Vec::new();
-        encode_cliques_json_into(sib_b_id, &clique_json, &mut blob, &mut index);
+        encode_cliques_json_into(sib_b_id, &clique_b_json, &mut blob, &mut index);
+        encode_cliques_json_into(dep_id, &clique_dep_json, &mut blob, &mut index);
         index.sort_unstable();
         let mut raw = Vec::new();
         let blob_start = 0;
@@ -2704,5 +2718,10 @@ mod reserved_tests {
         assert_eq!(e.m.defining_module_of(shared), Some(dep));
         assert_eq!(e.m.module_of(shared), Some(dep));
         assert!(e.is_imported_const(shared));
+        assert!(e.has_rec_eqn_info(shared));
+        match e.rec_eqn_info(shared).as_deref() {
+            Some(RecEqnInfo::Structural { rec_arg_pos, .. }) => assert_eq!(rec_arg_pos, &[0]),
+            other => panic!("expected Dep's structural RecEqnInfo for shared, got {other:?}"),
+        }
     }
 }
