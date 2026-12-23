@@ -1156,7 +1156,7 @@ impl UserCache {
         let artifact = crate::artifact::of_hex(entry.artifact.as_str().expect("an index entry's artifact"))
             .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let stored = crate::artifact::path(&self.read_store, &artifact);
-        if !stored.is_file() || crate::build::partial::evicted(&artifact, &stored) {
+        if regular_file(&stored).is_none() || crate::build::partial::evicted(&artifact, &stored) {
             return None;
         }
         let reads = entry.reads.expect("an index entry's reads");
@@ -1329,9 +1329,13 @@ impl UserCache {
 
     /// The store's artifact `artifact` in the build's store `build` as well.
     pub(crate) fn fetch(&self, artifact: &Hash, build: &Path) {
-        let target = crate::artifact::path(build, artifact);
-        link(&crate::artifact::path(&self.read_store, artifact), &target)
-            .unwrap_or_else(|e| output::fatal(format_args!("fetch artifact into {}", target.display()), e));
+        let (source, target) = (crate::artifact::path(&self.read_store, artifact), crate::artifact::path(build, artifact));
+        let Err(e) = link(&source, &target) else { return };
+        // A copy, across filesystems, reads the artifact: one that cannot be read is made again.
+        if let Err(unreadable) = std::fs::File::open(&source) {
+            super::partial::refused(artifact, None, &format!("{}: {unreadable}", source.display()));
+        }
+        output::fatal(format_args!("fetch artifact into {}", target.display()), e)
     }
 
     /// Record the artifact `artifact` of the build's store `build` as `key`'s, a key of module key `module`, with the
@@ -2052,6 +2056,12 @@ fn relative(dir: &Path, path: &Path) -> PathBuf {
     out
 }
 
+/// The file at `path`, when there is one and `path` is no symbolic link: an artifact's place in a store holds the artifact.
+/// A link may name a file outside the user's cache, whose kernel section the kernel does not take.
+fn regular_file(path: &Path) -> Option<std::fs::Metadata> {
+    std::fs::symlink_metadata(path).ok().filter(|m| m.is_file())
+}
+
 /// `to` as a hard link to `from`, or a copy across filesystems or where the link is refused (`fs.protected_hardlinks`,
 /// when another user owns `from`), unless it exists; a copy is written beside its place and renamed into it.
 fn link(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -2061,7 +2071,7 @@ fn link(from: &Path, to: &Path) -> std::io::Result<()> {
     };
     if link_err.kind() == std::io::ErrorKind::NotFound {
         // The build may already hold the artifact when a concurrent prune removes the cache's copy.
-        if std::fs::metadata(to).is_ok() {
+        if regular_file(to).is_some() {
             return Ok(());
         }
         std::fs::create_dir_all(to.parent().expect("a store's directory"))?;
@@ -2073,14 +2083,14 @@ fn link(from: &Path, to: &Path) -> std::io::Result<()> {
     match link_err.kind() {
         std::io::ErrorKind::AlreadyExists => {
             // A whole artifact replaces a partial prefix atomically, preserving existing mappings of the prefix.
-            if let Ok(had) = std::fs::metadata(to)
+            if let Some(had) = regular_file(to)
                 && !std::fs::metadata(from).is_ok_and(|m| m.len() > had.len())
             {
                 return Ok(());
             }
         }
         std::io::ErrorKind::CrossesDevices | std::io::ErrorKind::PermissionDenied => {
-            if let Ok(had) = std::fs::metadata(to) {
+            if let Some(had) = regular_file(to) {
                 if !std::fs::metadata(from).is_ok_and(|m| m.len() > had.len()) {
                     return Ok(());
                 }
@@ -3583,6 +3593,25 @@ mod tests {
             let p = Path::new(case);
             assert_eq!(super::normalize_source(p), reference(p), "case {case:?}");
         }
+    }
+
+    /// A symbolic link at an artifact's place in a store gives way to the artifact.
+    #[test]
+    fn an_artifact_replaces_a_link_at_its_place() {
+        let root = std::env::temp_dir().join(format!("leap-link-replaced-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (made, elsewhere) = (root.join("made"), root.join("elsewhere"));
+        std::fs::write(&made, b"artifact").unwrap();
+        std::fs::write(&elsewhere, b"artifact").unwrap();
+        for (name, target) in [("link", &elsewhere), ("dangling", &root.join("none"))] {
+            let place = root.join(name);
+            std::os::unix::fs::symlink(target, &place).unwrap();
+            super::link(&made, &place).unwrap();
+            assert!(super::regular_file(&place).is_some() && std::fs::read(&place).unwrap() == b"artifact", "{name}");
+        }
+        assert!(super::regular_file(&elsewhere).is_some(), "what the link named stays");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
