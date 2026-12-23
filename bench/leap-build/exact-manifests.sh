@@ -38,17 +38,21 @@ def base(doc="The number.", comment="-- one line\n", proof="Nat.add_zero n", bod
 public def number : Nat := {body}
 @[expose] public def exposed : Nat := 42
 def helper (n : Nat) : Nat := n + 1
+public partial def search (n : Nat) : Nat := if n % 7 = 0 then n else search (n + 1)
 public theorem step (n : Nat) : n + 0 = n := {proof}
 """
 
-# A chain, a diamond, importers with forms of their own to export, and one that sees everything.
+# A chain and a diamond of importers, with unexposed and partial definitions exported as axioms below and among them.
 (proj / "Proj/Base.lean").write_text(base())
 (proj / "Proj/Left.lean").write_text("module\npublic import Proj.Base\n/-- Left. -/\npublic def left : Nat := number + 1\npublic theorem left_step (n : Nat) : n + 0 = n := step n\n")
 (proj / "Proj/Right.lean").write_text("module\npublic import Proj.Base\n@[expose] public def right : Nat := exposed\npublic theorem right_eq : right = 42 := rfl\n")
 (proj / "Proj/Join.lean").write_text("module\npublic import Proj.Left\npublic import Proj.Right\npublic theorem join (n : Nat) : n + 0 = n := left_step n\n")
 (proj / "Proj/Top.lean").write_text("module\npublic import Proj.Join\ninductive Tree where | leaf | node (l r : Tree)\npublic theorem top : right = 42 := right_eq\n")
+(proj / "Proj/Loop.lean").write_text("module\npublic import Proj.Base\npublic partial def twice (n : Nat) : Nat := if n = 0 then search 1 else twice (n / 2)\n")
+(proj / "Proj/Uses.lean").write_text("module\npublic import Proj.Loop\npublic def uses : Nat := twice 3 + search 2\npublic theorem uses_eq : uses = twice 3 + search 2 := by unfold uses; rfl\n")
 KERNEL = 5
-importers = ["Proj.Left", "Proj.Right", "Proj.Join", "Proj.Top"]
+importers = ["Proj.Left", "Proj.Right", "Proj.Join", "Proj.Top", "Proj.Loop", "Proj.Uses"]
+with_unsafe = ["Proj.Top", "Proj.Loop"]  # an inductive type's `ctorIdx` and a partial definition have unsafe ones
 
 def build(label):
     env = dict(os.environ, LEAP_EXACT_SET="1")
@@ -111,9 +115,8 @@ for label, change in (("a doc string", dict(doc="Another number.")), ("a comment
     assert checked["Proj.Base"]["artifact"] == rows["Proj.Base"]["artifact"], label
     for m in importers:
         header, found = sections(checked[m]["artifact"])
-        # `Proj.Top` has the unsafe definition of its inductive type's `ctorIdx`.
         other = [kind for kind in found if found[kind] != made[m][1].get(kind)]
-        assert header == made[m][0] and found.keys() == made[m][1].keys() and other == ([KERNEL] if m == "Proj.Top" else []), f"{label}: {m} differs from what a check writes in {other}"
+        assert header == made[m][0] and found.keys() == made[m][1].keys() and (not other or other == [KERNEL] and m in with_unsafe), f"{label}: {m} differs from what a check writes in {other}"
         assert len(found[KERNEL]) == len(made[m][1][KERNEL]), f"{label}: {m}"
     print(f"{label}: {len(importers)} manifests renewed, the artifacts a check writes")
 
