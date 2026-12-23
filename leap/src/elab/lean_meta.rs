@@ -267,11 +267,11 @@ pub struct MetaHost<C: Core> {
     diagnostic_runs: usize,
     /// Nesting depth of read-only diagnostic/linter frames (inherited by tasks they spawn).
     in_diagnostic_run: usize,
-    /// Disjoint run counter for isolated realization scopes (`realize::isolated_scope`) so on-demand realizations
-    /// triggered inside a proof body never shift `runs` or that proof's own run-ID slice.
-    realize_runs: usize,
-    /// Nesting depth of isolated realization scopes (inherited by tasks they spawn).
-    in_realize_run: usize,
+    /// Active isolated realization scope (`realize::isolated_scope`), shared with tasks forked inside it so each
+    /// scope starts from a fixed depth-sliced base without repeating run IDs across tasks or nested scopes.
+    realize_scope: Option<std::rc::Rc<std::cell::RefCell<RealizeRunScope>>>,
+    /// Overflow counter when an isolated scope exceeds `REALIZE_MAX_DEPTH` or `REALIZE_DEPTH_STRIDE` runs.
+    realize_overflow_runs: usize,
     /// Active top-level asynchronous theorem proof epoch, isolating proof-body Lean runs from `runs`.
     proof_run_epoch: Option<u32>,
     /// Per-epoch counter of Lean runs executed inside each top-level theorem proof body.
@@ -283,9 +283,8 @@ pub struct MetaHost<C: Core> {
     run_lmvar_counts: Vec<u32>,
     /// The engine's universe metavariable count when each diagnostic/linter Lean run started (`LMVarOrder`).
     diagnostic_run_lmvar_counts: Vec<u32>,
-    /// The engine's universe metavariable count when each isolated realization Lean run started (`LMVarOrder`).
-    realize_run_lmvar_counts: Vec<u32>,
-    /// The engine's universe metavariable count when each proof-body Lean run started (`LMVarOrder`), keyed by run ID.
+    /// The engine's universe metavariable count when each proof-body or overflow Lean run started (`LMVarOrder`),
+    /// keyed by run ID.
     proof_run_lmvar_counts: FxHashMap<usize, u32>,
     /// The images the interpreter's objects live in.
     im: Images,
@@ -511,12 +510,21 @@ impl<C: Core> Drop for TaskElaboration<C> {
     fn drop(&mut self) { self.sync.end_declaration(); }
 }
 
+/// Per-`isolated_scope` Lean run counter and lmvar table, shared via `Rc` with any Lean `Task` forked inside the
+/// scope so a task polled during a nested scope or after the scope exits continues advancing its own scope's
+/// monotonic counter rather than colliding with another scope's reset counter.
+pub(super) struct RealizeRunScope {
+    pub(super) depth: usize,
+    pub(super) runs: usize,
+    pub(super) lmvar_counts: Vec<u32>,
+}
+
 /// The host's state of the native calls running in a task (`MetaHost`'s fields of the same names).
 struct TaskCalls<C: Core> {
     tasks: Vec<Option<TaskMark>>,
     core_depth: u32,
     in_diagnostic_run: usize,
-    in_realize_run: usize,
+    realize_scope: Option<std::rc::Rc<std::cell::RefCell<RealizeRunScope>>>,
     proof_run_epoch: Option<u32>,
     simp_runs: Vec<simp::ActiveRun>,
     parsing: parser::Parsing<C>,
@@ -567,7 +575,7 @@ impl<C: Core> TaskContext<C> {
                 tasks: Vec::new(),
                 core_depth: h.core_depth,
                 in_diagnostic_run: h.in_diagnostic_run,
-                in_realize_run: h.in_realize_run,
+                realize_scope: h.realize_scope.clone(),
                 proof_run_epoch: h.proof_run_epoch,
                 simp_runs: Vec::new(),
                 parsing: Default::default(),
@@ -640,7 +648,7 @@ impl<C: Core> TaskContext<C> {
         let h = &mut rt.host;
         let c = &mut self.calls;
         macro_rules! fields { ($($f:ident),* $(,)?) => { $(swap(&mut h.$f, &mut c.$f);)* } }
-        fields!(tasks, core_depth, in_diagnostic_run, in_realize_run, proof_run_epoch, simp_runs, parsing, info_conv, realizing, command, lean_frames, command_aux, adds_native, eval_envs,
+        fields!(tasks, core_depth, in_diagnostic_run, realize_scope, proof_run_epoch, simp_runs, parsing, info_conv, realizing, command, lean_frames, command_aux, adds_native, eval_envs,
             eval_envs_held, term_states, unfold_failure, fresh_marks, message_scope, forward_depth, formatting_message, format_names,
             unfold_reducible_caches);
         // Native code holds the cell; the task's Lean caller is its value.
@@ -2859,14 +2867,13 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         runs: 0,
         diagnostic_runs: 0,
         in_diagnostic_run: 0,
-        realize_runs: 0,
-        in_realize_run: 0,
+        realize_scope: None,
+        realize_overflow_runs: 0,
         proof_run_epoch: None,
         proof_run_counts: FxHashMap::default(),
         proof_overflow_runs: 0,
         run_lmvar_counts: Vec::new(),
         diagnostic_run_lmvar_counts: Vec::new(),
-        realize_run_lmvar_counts: Vec::new(),
         proof_run_lmvar_counts: FxHashMap::default(),
         im: Images::new(Vec::new()),
         simp_counts: simp::Counts::default(),
@@ -5236,14 +5243,13 @@ pub fn begin_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, settings: 
     rt.host.runs = 0;
     rt.host.diagnostic_runs = 0;
     rt.host.in_diagnostic_run = 0;
-    rt.host.realize_runs = 0;
-    rt.host.in_realize_run = 0;
+    rt.host.realize_scope = None;
+    rt.host.realize_overflow_runs = 0;
     rt.host.proof_run_epoch = None;
     rt.host.proof_run_counts.clear();
     rt.host.proof_overflow_runs = 0;
     rt.host.run_lmvar_counts.clear();
     rt.host.diagnostic_run_lmvar_counts.clear();
-    rt.host.realize_run_lmvar_counts.clear();
     rt.host.proof_run_lmvar_counts.clear();
     rt.host.info_epoch = 0;
     rt.host.frozen_mctxs.clear();
@@ -5308,14 +5314,13 @@ pub fn begin_stand_in_module<C: Core>(
     rt.host.runs = 0;
     rt.host.diagnostic_runs = 0;
     rt.host.in_diagnostic_run = 0;
-    rt.host.realize_runs = 0;
-    rt.host.in_realize_run = 0;
+    rt.host.realize_scope = None;
+    rt.host.realize_overflow_runs = 0;
     rt.host.proof_run_epoch = None;
     rt.host.proof_run_counts.clear();
     rt.host.proof_overflow_runs = 0;
     rt.host.run_lmvar_counts.clear();
     rt.host.diagnostic_run_lmvar_counts.clear();
-    rt.host.realize_run_lmvar_counts.clear();
     rt.host.proof_run_lmvar_counts.clear();
     rt.host.info_epoch = 0;
     rt.host.frozen_mctxs.clear();

@@ -1578,6 +1578,21 @@ def runProbeTerm : MetaM String := do
   | .lit (.strVal s) => return s
   | _ => return toString e
 
+elab "probe_first_fvar" : term => do
+  let n ← withLocalDeclD `x (mkConst ``Nat) fun x => return toString x.fvarId!.name
+  return mkStrLit n
+
+def runFirstFVar : MetaM String := do
+  let e ← (Lean.Elab.Term.elabTerm (← `(probe_first_fvar)) none).run'
+  match e with
+  | .lit (.strVal s) => return s
+  | _ => return toString e
+
+structure ProbeTask where
+  first : String
+  task : Task String
+  deriving TypeName
+
 def pairLists {α β} : List α → List β → List (α × β)
   | [], _ => []
   | _, [] => []
@@ -1588,12 +1603,14 @@ def anchorT1 : Nat := 0
 def anchorA : Nat := 1
 def anchorB : Nat := 2
 def anchorInner : Nat := 3
+def anchorExit : Nat := 4
 
 run_cmd liftCoreM do
   enableRealizationsForConst ``anchorT1
   enableRealizationsForConst ``anchorA
   enableRealizationsForConst ``anchorB
   enableRealizationsForConst ``anchorInner
+  enableRealizationsForConst ``anchorExit
 
 elab "warm_realize_in_t1" : tactic => do
   let _ : ProbeVal ← Lean.Meta.realizeValue ``anchorT1 (ProbeKey.mk 0) do
@@ -1601,10 +1618,20 @@ elab "warm_realize_in_t1" : tactic => do
 
 elab "probe_realize_in_proof" : tactic => do
   let val : ProbeVal ← Lean.Meta.realizeValue ``anchorA (ProbeKey.mk 1) do
+    let first ← runFirstFVar
+    let ctx ← readThe Core.Context
+    let st ← getThe Core.State
+    let task ← BaseIO.asTask do
+      match ← (runFirstFVar.run').toIO ctx st |>.toBaseIO with
+      | .ok (s, _) => return s
+      | .error _ => return "err"
     let inner : ProbeVal ← Lean.Meta.realizeValue ``anchorInner (ProbeKey.mk 10) do
       return ⟨← runProbeTerm⟩
+    let taskFVar := task.get
+    if taskFVar == first || taskFVar == "err" then
+      throwError "task inside isolated_scope repeated or failed: first={first} task={taskFVar}"
     let outer ← runProbeTerm
-    return ⟨inner.order ++ "|" ++ outer⟩
+    return ⟨inner.order ++ "|" ++ outer ++ "|" ++ toString (first != taskFVar)⟩
   logInfo m!"proof realize order {val.order}"
 
 theorem t1 {α β} (xs : List α) (ys : List β) :
@@ -1619,7 +1646,19 @@ theorem t2 : 1 = 1 := by
 run_cmd do
   let val : ProbeVal ← liftTermElabM <| Lean.Meta.realizeValue ``anchorB (ProbeKey.mk 2) do
     return ⟨← runProbeTerm⟩
-  logInfo m!"cmd realize order {val.order}"
+  let pt : ProbeTask ← liftTermElabM <| Lean.Meta.realizeValue ``anchorExit (ProbeKey.mk 3) do
+    let first ← runFirstFVar
+    let ctx ← readThe Core.Context
+    let st ← getThe Core.State
+    let task ← BaseIO.asTask do
+      match ← (runFirstFVar.run').toIO ctx st |>.toBaseIO with
+      | .ok (s, _) => return s
+      | .error _ => return "err"
+    return ⟨first, task⟩
+  let afterExit := pt.task.get
+  if afterExit == pt.first || afterExit == "err" then
+    throwError "post-exit task inside isolated_scope repeated or failed: first={pt.first} task={afterExit}"
+  logInfo m!"cmd realize order {val.order} postExitDistinct={pt.first != afterExit}"
 "#;
     let project = fixture_header_references(&[("Aeneas", source)]);
     let mut reference = None;
@@ -1627,9 +1666,9 @@ run_cmd do
         let out = project.0.join(width);
         let log = run_build_header_references(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
         let row = rows(&out).remove(0);
-        assert_eq!(row["status"], "built", "{width}: {log}");
+        let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap_or_default();
+        assert_eq!(row["status"], "built", "{width}: {messages}\n{log}");
         assert_eq!(log.contains("proof reader: completed=2 resumed=0 "), width != "0", "{width}: {log}");
-        let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap();
         assert!(messages.contains("proof realize order ") && messages.contains("cmd realize order "), "{width}: {messages}");
         match &reference {
             None => reference = Some((messages, row["artifact"].clone())),
