@@ -141,6 +141,8 @@ checks() {
   # A merge whose code lowers a file's unsafe count carries the lowered budget in its own table (the lines in the log).
   python3 -B bench/gate/unsafe-budget.py lowered "$BASE" HEAD ||
     result failure "Lower bench/gate/unsafe-budget.tsv as this job's log lists (unsafe-budget.py lowered origin/main HEAD), commit and push"
+  (cd leap && source pgo/profile.sh && pgo_profile target >/dev/null) ||
+    result failure "Release profile failed validation against the pinned Rust toolchain. Retrain with bench/pgo.sh."
   (cd leap && cargo check -q --all-targets && cd lean-meta && lake build -q) ||
     result failure "Compilation failed (cargo check --all-targets or LeapMeta build)"
   (cd kernel && RUSTUP_TOOLCHAIN=$(cd ../leap && rustup show active-toolchain | cut -d' ' -f1) cargo check -q --all-targets) ||

@@ -18,7 +18,7 @@ static int full(const char *path) {
         if (getenv("LEAP_BUILD_ERROR_SOCKET") && strstr(path, "/lsp-server/") && strstr(path, "/build")) {
             int fd = open(getenv("LEAP_CACHE_EVICT"), O_CREAT | O_WRONLY | O_APPEND, 0600);
             const char msg[] = "{\"artifact\":\"0000000000000000000000000000000000000000000000000000000000000000\","
-                "\"module\":\"LeapServer\",\"cause\":\"offline\",\"message\":\"error: the leap cache: LeapServer is offline\"}\n";
+                "\"module\":\"LeapServer\",\"cause\":\"offline\",\"message\":\"error: the leap cache: LeapServer is offline\",\"refused\":false}\n";
             if (fd < 0 || syscall(SYS_write, fd, msg, sizeof msg - 1) != sizeof msg - 1) _exit(1);
             _exit(76);
         }
