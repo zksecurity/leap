@@ -2004,6 +2004,11 @@ impl Env {
     pub fn imported_len(&self) -> usize {
         self.tables.imported.len()
     }
+    /// Whether any constant name has more than one copy in this environment.
+    #[inline]
+    pub fn has_repeated(&self) -> bool {
+        !self.tables.repeated.is_empty()
+    }
     /// Whether more than one constant has name `n`.
     pub fn is_repeated(&self, n: Name) -> bool {
         self.tables.repeated.contains_key(&n)

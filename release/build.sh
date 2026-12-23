@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# release/build.sh SRC SET OUT: leap's release tarball of the checkout SRC, a Linux x86_64 build, into OUT:
-# leap-COMMIT-linux-x86_64.tar.gz (COMMIT the checkout's commit, ten hex digits), its SHA256SUMS and metadata.json. SET is
+# release/build.sh SRC SET OUT: leap's release tarball of the checkout SRC for the platform it runs on, PLATFORM
+# (linux-x86_64 or linux-aarch64), into OUT: leap-COMMIT-PLATFORM.tar.gz (COMMIT the checkout's commit, ten hex digits),
+# its SHA256SUMS and metadata.json. SET is
 # the artifact toolchain set of that commit's LeapMeta (Lean core and LeapMeta built by leap, with cadical in bin/), the
 # base every build runs on. The build names no release: release/publish.sh gives it its tag when it publishes it, so a
 # build serves whatever tag it is published as.
 #
-# The tarball's directory leap-COMMIT-linux-x86_64/:
+# The tarball's directory leap-COMMIT-PLATFORM/:
 #   bin/leap          symlink to leap-elab (`bin/lean` and `bin/lake` likewise); leap-elab dispatches on argv[0],
 #                     finds its release root from its own executable path, and configures ELAN_HOME and LLVM tools
-#   bin/leap-elab     the binary (cargo's `measure` profile: fat LTO, x86-64-v3)
+#   bin/leap-elab     the binary (cargo's `measure` profile: fat LTO; x86-64-v3 on x86-64, ARMv8.0-A on aarch64)
 #   bin/leap-launch   version-free front (installed as ~/.leap/bin/leap and ~/.leap/front/bin/{leap,lean,lake}) and
 #                     stub for compiled Lean executables
 #   bin/native/       the toolchain's native library, built for this binary over SET (`leap-elab native-env`)
@@ -18,7 +19,7 @@
 #                     pinned Rust toolchain, found directly relative to bin/leap-elab
 #   src/lean/         Lean's sources of the toolchain's version, as a stock toolchain has them
 #   elan/             an empty elan installation of the toolchain, whose prefix leap gives Lake and reads nothing of
-#   metadata.json     the commit, the toolchain, the artifact format (SET/format), LeapMeta's key, and the binary's
+#   metadata.json     the commit, the platform, the toolchain, the artifact format (SET/format), LeapMeta's key, and the binary's
 #                     build identity and toolchain set's key (buildId, baseKey: `leap-elab cache-identity`, which the
 #                     binary cache's keys hash); publishing adds the tag, which `leap --version` reports
 #
@@ -31,7 +32,7 @@
 # invocation.
 #
 # Needs SRC's Rust toolchain (leap/rust-toolchain.toml) with the llvm-tools component and elan's stock toolchain of the
-# version, on a Linux x86_64 machine.
+# version.
 set -euo pipefail
 repo=$(realpath "$1")
 set=$(realpath "$2")
@@ -44,7 +45,15 @@ for f in format modules.txt leapmeta-key bin/cadical; do
 done
 [ ! -e "$out" ] || { echo "release/build.sh: $out exists" >&2; exit 1; }
 revision=$(git -C "$repo" rev-parse HEAD)
-name=leap-${revision:0:10}-linux-x86_64
+arch=$(uname -m)
+# What the binaries may assume of the CPU, over the target's own baseline.
+case $arch in
+  x86_64) cpu=(RUSTFLAGS=-Ctarget-cpu=x86-64-v3) ;;
+  aarch64) cpu=() ;;
+  *) echo "release/build.sh: leap has no release for $arch" >&2; exit 1 ;;
+esac
+platform=linux-$arch
+name=leap-${revision:0:10}-$platform
 [ -z "$(git -C "$repo" status --porcelain --untracked-files=no)" ] || { echo "release/build.sh: the checkout has changes" >&2; exit 1; }
 [ ! -e "$repo/leap/target/measure" ] || { echo "release/build.sh: $repo/leap/target/measure exists: the build's record needs every crate compiled" >&2; exit 1; }
 
@@ -54,7 +63,7 @@ cargo_args=(build --profile measure -v --bin leap-elab --bin leap-launch)
 # The build's own settings, over the caller's environment (whose RUSTC_WRAPPER, for one, cargo applies). Its time is the
 # commit's (SOURCE_DATE_EPOCH, which C sources' `__DATE__`/`__TIME__` take, mimalloc's among them), so that the
 # binaries are the same bytes in every build of the commit with the recorded toolchain.
-build_env=(LEAP_COMMIT="${revision:0:10}" RUSTFLAGS=-Ctarget-cpu=x86-64-v3
+build_env=(LEAP_COMMIT="${revision:0:10}" "${cpu[@]}"
   SOURCE_DATE_EPOCH="$(git -C "$repo" log -1 --format=%ct "$revision")")
 (cd "$repo/leap" && env "${build_env[@]}" cargo "${cargo_args[@]}") 2> "$stage/cargo-build.log" || { tail -40 "$stage/cargo-build.log" >&2; exit 1; }
 root=$stage/$name
@@ -67,7 +76,7 @@ ls "$root/bin/native/"*.so > /dev/null
 
 # SRC's pinned Rust toolchain's (leap/rust-toolchain.toml, which applies in leap/), not the machine's default one.
 host_sysroot=$(cd "$repo/leap" && rustc --print sysroot)
-tools=lib/rustlib/x86_64-unknown-linux-gnu/bin
+tools=lib/rustlib/$arch-unknown-linux-gnu/bin
 mkdir -p "$root/sysroot/$tools"
 cp "$host_sysroot/$tools/opt" "$host_sysroot/$tools/llc" "$host_sysroot/$tools/rust-lld" "$root/sysroot/$tools/"
 # Each tool finds libLLVM through its RUNPATH, relative to itself: copy what they resolve to at the same places.
@@ -99,14 +108,14 @@ HOME=$stage/home LEAP_TOOLCHAIN=$root/toolchain "$root/bin/leap-elab" bundle-pro
 
 # What the binary's keys in the release server's cache hash besides a package's own (release/cache-key.py reads them).
 LEAP_TOOLCHAIN=$root/toolchain "$root/bin/leap-elab" cache-identity > "$stage/identity.json"
-python3 - "$root/metadata.json" "$revision" "$set" "$lean_toolchain" "$stage/identity.json" <<'META'
+python3 - "$root/metadata.json" "$revision" "$platform" "$set" "$lean_toolchain" "$stage/identity.json" <<'META'
 import json, sys
 from pathlib import Path
-out, revision, set_, toolchain, identity = sys.argv[1:]
+out, revision, platform, set_, toolchain, identity = sys.argv[1:]
 s = Path(set_)
 Path(out).write_text(json.dumps({
     "revision": revision,
-    "platform": "linux-x86_64",
+    "platform": platform,
     "toolchain": toolchain,
     "artifactFormat": (s / "format").read_text().strip(),
     "leapmetaKey": (s / "leapmeta-key").read_text().strip(),
@@ -134,7 +143,7 @@ profile = {'measure': profiles['measure'], 'release': profiles.get('release', {}
 # is recorded (it may hold credentials, such as cargo's registry tokens).
 read = re.compile(r'^(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_BUILD_TARGET|RUSTC|RUSTC_WRAPPER|'
                   r'RUSTC_WORKSPACE_WRAPPER|RUSTC_BOOTSTRAP|RUSTUP_TOOLCHAIN|CARGO_PROFILE_(MEASURE|RELEASE)_[A-Z_]+|'
-                  r'CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_(LINKER|RUSTFLAGS)|CARGO_INCREMENTAL|CC|CXX|AR|CFLAGS|CXXFLAGS|'
+                  r'CARGO_TARGET_(X86_64|AARCH64)_UNKNOWN_LINUX_GNU_(LINKER|RUSTFLAGS)|CARGO_INCREMENTAL|CC|CXX|AR|CFLAGS|CXXFLAGS|'
                   r'LDFLAGS|SOURCE_DATE_EPOCH|LEAP_COMMIT)$')
 def elf(path):
     data = Path(path).read_bytes()

@@ -37,10 +37,13 @@ pub(crate) mod termcache;
 mod visible;
 pub mod layers;
 pub(crate) use visible::alpha_eq;
+pub use visible::ParserVisibilitySaved;
 #[cfg(test)]
 mod assignment_tests;
 #[cfg(test)]
 mod unit_tests;
+#[cfg(test)]
+mod stale_answers;
 
 use crate::env::{Env, Store};
 use crate::expr::{Expr, BI, E};
@@ -1980,6 +1983,9 @@ pub struct Meta {
     pub(crate) kernel_preinstalled: rustc_hash::FxHashSet<u32>,
     /// Workspace module indices preinstalled from a cached workspace-prefix kernel image.
     pub(crate) ws_kernel_preinstalled: rustc_hash::FxHashSet<u32>,
+    /// Whether a record made while each open overlay is the innermost changed what instance answers outside it depend on,
+    /// besides the instances, which each answer names (`XEntry::class_sigs`).
+    pub(crate) overlay_touched: Vec<bool>,
     /// The records `add_entry` added since each open overlay (`Core::enter_entries`) began, innermost last, each with
     /// its layer: what the native run itself added, which stays when the overlay's entries go.
     pub overlay_entries: Vec<Vec<(crate::record::RecordLayer, crate::record::Record)>>,
@@ -2280,6 +2286,7 @@ impl Meta {
             kernel_preinstalled: Default::default(),
             ws_kernel_preinstalled: Default::default(),
             overlay_entries: Vec::new(),
+            overlay_touched: Vec::new(),
             simp_only_overlay: None,
             record_layer: crate::record::MODULE_LAYER,
             layer_used: false,

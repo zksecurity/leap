@@ -862,9 +862,10 @@ impl Meta {
     /// Go back to the entries `save_entries` saved, its local instances in force again.
     pub fn restore_entries(&mut self, saved: EntriesSnapshot) {
         let xcache_unchanged = self.info.red.version() == saved.info.red.version()
+            && self.info.instance_version() == saved.info.instance_version()
             && self.info.instances.len() == saved.info.instances.len()
-            && self.info.default_instance_record_count() == saved.info.default_instance_record_count()
             && self.info.unification_hints.version() == saved.info.unification_hints.version()
+            && self.info.class_version() == saved.info.class_version()
             && self.info.classes.len() == saved.info.classes.len()
             && self.local.scope.iter().filter(|e| matches!(e.action, InstanceScopeAction::View(_)))
                 .eq(saved.local.scope.iter().filter(|e| matches!(e.action, InstanceScopeAction::View(_))));
