@@ -983,7 +983,7 @@ impl<H: Host> Functions<H> {
 
     pub fn len(&self) -> usize { self.imported.len() + self.added.len() }
     /// The imported functions are the first this many.
-    pub(crate) fn imported_len(&self) -> usize { self.imported.len() }
+    pub fn imported_len(&self) -> usize { self.imported.len() }
     /// The name of function `id` of the imported directory. While the rest of the imports load over a restored prefix
     /// directory, before [`Functions::finish_imports`], the directory's functions are still added ones.
     #[inline(always)]
@@ -998,7 +998,7 @@ impl<H: Host> Functions<H> {
 
     /// Declaration address of function `id` without materializing lazy `Mapped` chunks when unchanged.
     #[inline(always)]
-    pub(crate) fn quick_decl_addr(&self, id: usize) -> Option<usize> {
+    pub fn quick_decl_addr(&self, id: usize) -> Option<usize> {
         let n = self.imported.len();
         if id < n {
             if !self.is_changed(id) {
@@ -1313,6 +1313,10 @@ pub trait Host: Sized {
     fn resolve(_: &mut Rt<Self>, _f: u32) -> R<bool> {
         Ok(false)
     }
+    /// Resolve an `@[export]` C symbol scoped to the current module's visible imports:
+    /// `None` means `sym` is not a loaded Lean `@[export]` symbol (fall back to process `dlsym`),
+    /// `Some(addr)` is authoritative (`Some(Some(p))` = visible export address, `Some(None)` = hidden).
+    fn resolve_export_symbol(&self, _sym: &str) -> Option<Option<usize>> { None }
     /// Bits 40..64 of `Expr.data`, including variable flags and the loose bound variable range.
     fn ext_expr_flags(rt: &mut Rt<Self>, o: Ref<'_>) -> R<u64> {
         Self::ext_sproj(rt, o, 0, 0).map(|data| data & (u64::MAX << 40))
@@ -2688,6 +2692,15 @@ impl<H: Host> Rt<H> {
         }
     }
 
+    /// Undo an `@[export]` link created by [`Self::export`] when a later-loaded module exports the same symbol.
+    pub fn unlink_export(&mut self, f: u32) {
+        if matches!(self.fns[f as usize].kind, Kind::Alias(_)) {
+            self.fns[f as usize].kind = Kind::Missing;
+            self.reset_entry(f);
+        }
+        self.exported_original.remove(&f);
+    }
+
     /// Add an IR declaration (a `Lean.IR.Decl` object).
     pub fn add_ir_decl(&mut self, d: Ref<'_, crate::views::IrDecl>) {
         let _ = self.add_ir_decl_checked(d);
@@ -2772,6 +2785,26 @@ impl<H: Host> Rt<H> {
     #[inline(always)]
     pub(crate) fn cache_entry_native(&mut self, f: u32, n: crate::native::NativeFn) {
         self.entry[f as usize] = Entry::Native(n);
+    }
+
+    /// Clear a multi-owner function's installed declaration, compiled/native code, and cached constant state
+    /// so the next module resolves its own visible owner cleanly.
+    pub fn reset_fun_for_rebind(&mut self, id: u32) {
+        self.revoke_decl_module_for(id);
+        let f = &mut self.fns[id as usize];
+        f.head = None;
+        f.code = None;
+        f.native = None;
+        f.const_failed = false;
+        if !f.host && !f.kind.is_prim() && !matches!(f.kind, Kind::Expand(_)) {
+            f.kind = Kind::Missing;
+        }
+        self.fallback_native.remove(&id);
+        self.pure_constants.remove(&id);
+        self.inits.remove(&id);
+        self.uninitialized.remove(&id);
+        self.primitive_builtins.borrow_mut().remove(&id);
+        self.reset_entry(id);
     }
 
     /// Clear cached fast dispatch, inlining, and native call-slot state for `f` so a subsequent call
@@ -2989,7 +3022,10 @@ impl<H: Host> Rt<H> {
     /// The address of the C function an `extern` declaration `f` names, when a loaded native library defines it.
     fn foreign_address(&self, f: u32) -> Option<usize> {
         let ext = self.fns[f as usize].head.as_ref()?.ext.clone()?;
-        ext.iter().find_map(|sym| crate::capi::symbol_address(sym))
+        ext.iter().find_map(|sym| match self.host.resolve_export_symbol(sym) {
+            Some(addr) => addr,
+            None => crate::capi::symbol_address(sym),
+        })
     }
 
     /// Call the C function at `p` that `extern` declaration `f` names, as stock's `emitSimpleExternalCall` does: with
@@ -3099,6 +3135,11 @@ impl<H: Host> Rt<H> {
 
     /// The id of the function named `name`, if it has one.
     #[inline]
+    /// Look up a function ID by [`crate::native::encode_name`] bytes without allocating a Lean `Name`.
+    pub fn find_name_encoded(&self, bytes: &[u8]) -> Option<u32> {
+        self.find_encoded(bytes)
+    }
+
     pub fn find_name(&self, name: Ref<'_, crate::views::Name>) -> Option<u32> {
         if !self.by_name.is_empty()
             && let Some(&id) = self.by_name.get(&NameRef(name))
@@ -8621,6 +8662,95 @@ mod tests {
             assert_eq!(rt2.call(f2, &[0, 5]).unwrap(), 5);
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn unlink_export_clears_alias_and_exported_original() {
+        let mut rt = Rt::new(TestHost);
+        let imp_n = Obj::<crate::views::Name>::of_str("Test.exportImpl").persist();
+        let ext_n = Obj::<crate::views::Name>::of_str("Test.externCaller").persist();
+        let host_n = Obj::<crate::views::Name>::of_str("Test.hostCaller").persist();
+        let imp = rt.fun_id_of(imp_n);
+        let ext = rt.fun_id_of(ext_n);
+        let host = rt.fun_id_of(host_n);
+        rt.fns[host as usize].host = true;
+        rt.fns[host as usize].kind = Kind::Ir;
+        rt.export(ext, imp);
+        rt.export(host, imp);
+        assert!(matches!(rt.fns[ext as usize].kind, Kind::Alias(id) if id == imp));
+        assert_eq!(rt.exported_original.get(&host), Some(&imp));
+        rt.unlink_export(ext);
+        rt.unlink_export(host);
+        assert!(matches!(rt.fns[ext as usize].kind, Kind::Missing));
+        assert!(!rt.exported_original.contains_key(&host));
+    }
+
+    #[test]
+    fn reset_fun_for_rebind_clears_constant_pure_and_failed_state() {
+        let mut rt = Rt::new(TestHost);
+        let n = Obj::<crate::views::Name>::of_str("Test.rebindConst").persist();
+        let f = rt.fun_id_of(n);
+        rt.fns[f as usize].kind = Kind::Ir;
+        rt.fns[f as usize].const_failed = true;
+        rt.pure_constants.insert(f);
+        rt.entry[f as usize] = Entry::Const(bx(7) as u64);
+        rt.reset_fun_for_rebind(f);
+        assert!(rt.fns[f as usize].head.is_none());
+        assert!(rt.fns[f as usize].code.is_none());
+        assert!(rt.fns[f as usize].native.is_none());
+        assert!(!rt.fns[f as usize].const_failed);
+        assert!(!rt.pure_constants.contains(&f));
+        assert!(matches!(rt.fns[f as usize].kind, Kind::Missing));
+        assert!(matches!(rt.entry[f as usize], Entry::Slow));
+    }
+
+    #[test]
+    fn foreign_address_respects_host_export_visibility() {
+        struct ExportHost {
+            override_addr: Option<Option<usize>>,
+        }
+        impl Host for ExportHost {
+            fn can_hold_local_handles(&self) -> bool { false }
+            fn ext_tag(_: &mut Rt<Self>, _: Ref<'_>) -> R<usize> { unreachable!() }
+            fn ext_proj<'a>(_: &mut Rt<Self>, _: Ref<'a>, _: usize) -> R<Ref<'a>> { unreachable!() }
+            fn ext_sproj(_: &mut Rt<Self>, _: Ref<'_>, _: usize, _: usize) -> R<u64> { unreachable!() }
+            fn resolve_export_symbol(&self, sym: &str) -> Option<Option<usize>> {
+                (sym == "strlen").then_some(self.override_addr?)
+            }
+        }
+        let make_rt = |override_addr| {
+            let mut rt = Rt::new(ExportHost { override_addr });
+            let anon = Obj::<crate::views::Name>::anonymous_impl();
+            let ext_name = crate::name::mk_str(anon.clone(), "extSym");
+            let entry = Obj::ctor(
+                2,
+                [
+                    crate::name::mk_str(anon, "all").erase(),
+                    Obj::<crate::view::Str>::string_of("strlen").erase(),
+                ],
+                0,
+            );
+            let ext_list = Obj::ctor(1, [entry, Obj::scalar(0)], 0);
+            let decl = Obj::ctor(
+                1,
+                [ext_name.clone().erase(), Obj::array_of(std::iter::empty::<Obj>()).erase(), Obj::scalar(7), ext_list],
+                0,
+            )
+            .downcast::<crate::views::IrDecl>()
+            .unwrap();
+            rt.add_ir_decl(decl.borrow());
+            let f = rt.fun_id_of(ext_name.borrow());
+            (rt, f)
+        };
+        // `None` falls back to process `dlsym` (`strlen` is exported by libc).
+        let (rt_fallback, f1) = make_rt(None);
+        assert!(rt_fallback.foreign_address(f1).is_some());
+        // `Some(None)` blocks hidden `@[export]` symbols without falling back to `RTLD_DEFAULT`.
+        let (rt_hidden, f2) = make_rt(Some(None));
+        assert_eq!(rt_hidden.foreign_address(f2), None);
+        // `Some(Some(addr))` routes directly to the visible module's handle address.
+        let (rt_visible, f3) = make_rt(Some(Some(0x1234)));
+        assert_eq!(rt_visible.foreign_address(f3), Some(0x1234));
     }
 
 }
