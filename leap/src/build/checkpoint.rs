@@ -849,6 +849,9 @@ fn install_prefetched_artifact_timed(
             crate::elab::lean_meta::warm_restored_module_caches(&mut cx.e, module);
         }
     }
+    if is_zygote {
+        cx.e.module = crate::name::Name::ANON;
+    }
     Some(([delta(t1, t0), delta(t2, t1), delta(crate::instr::count_with_workers(), t2)], repacked_hash))
 }
 
@@ -1015,6 +1018,7 @@ fn install_repack_only_artifact(
     let self_d = output.self_digests.unwrap_or_else(|| super::interface::SelfDigests::opaque(*hash));
     cx.artifacts.set_digests(k, is_module, self_d);
     cx.e.reset();
+    cx.e.module = crate::name::Name::ANON;
     let t2 = crate::instr::count_with_workers();
     Some(([delta(t1, t0), delta(t2, t1), 0], mapped_mod))
 }
@@ -1032,7 +1036,10 @@ fn finish_elaborator_restore(
     debug_assert!(!super::recovery::in_lane(), "upgrade restore is zygote-only");
     let PrefetchedArtifact { artifact, verified: _, mut output, records } = prefetched;
     let t0 = crate::instr::count_with_workers();
-    super::driver::enter_module_restore(cx, module, false);
+    super::driver::enter_module_restore(cx, module, warm_zygote);
+    if warm_zygote {
+        super::driver::enter_module_lean_meta(cx);
+    }
     crate::elab::lean_meta::install_module_entries(
         &mut cx.e, module, &artifact, output.entries_immutable,
         output.cold_entries_immutable, output.cold_entries_exts.take(),
@@ -1099,6 +1106,7 @@ fn finish_elaborator_restore(
     } else if crate::elab::lean_meta::is_precompiled_module(module) {
         crate::elab::lean_meta::warm_restored_module_caches(&mut cx.e, module);
     }
+    cx.e.module = crate::name::Name::ANON;
     [delta(t1, t0), 0, delta(crate::instr::count_with_workers(), t1)]
 }
 
@@ -2371,6 +2379,7 @@ impl<'a> Zygote<'a> {
                 self.cx.ps.import_aliases(aliases);
             }
             crate::elab::lean_meta::on_zygote_restore(&self.cx.e, "", true);
+            self.cx.e.module = crate::name::Name::ANON;
             self.cx.e.m.root_kernels.close();
         }
         if self.pending_inst_restage.is_none() {
@@ -2447,11 +2456,14 @@ impl<'a> Zygote<'a> {
         {
             return;
         }
+        let prev_module = self.cx.e.module;
+        self.cx.e.module = crate::meta::discr::parse_name(&mut self.cx.e.m.st.names, m);
         self.cx.e.m.ensure_restore_visibility();
         super::driver::enter_module_lean_meta(self.cx);
         let boot = self.cx.parser_boot.as_deref().map(|(ex, env)| (ex, env));
         let mut src = crate::parse::parsers::Src::new(&mut self.cx.e, boot);
         self.cx.ps.compile_module(&mut src, &self.cx.export, m);
+        self.cx.e.module = prev_module;
     }
 
     /// The identity of modules `0..n`, the base a kernel image is over ([`base_identity`]).

@@ -9355,6 +9355,7 @@ pub fn finish_terminal_lane_write<C: Core>(rt: &mut Rt<H<C>>, module: &str) {
 }
 
 pub fn on_zygote_restore<C: Core>(rt: &mut Rt<H<C>>, module: &str, warmed_parser: bool) {
+    rebind_multi_owner_fns(rt);
     rt.host.exts.advance_import_plan(module);
     if !warmed_parser {
         return;
