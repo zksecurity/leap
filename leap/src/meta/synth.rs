@@ -461,6 +461,7 @@ impl Meta {
         if let Some(c) = xhit
             && self.answer_levels_in_goal(&c, ty)
         {
+            self.own_answer_read();
             self.synth.cache.insert(key, (c.clone(), hit_deps));
             let plain = matches!(&c, Some(a) if a.num_mvars == 0 && a.lparams.is_empty());
             let result = self.trace_cached(ty, c)?;
@@ -560,13 +561,14 @@ impl Meta {
                 }
             }
             if !searched_hidden {
+                let owner = self.answer_owner();
                 if let Some(k) = xk
                     && (k.alpha || !nested)
                 {
-                    self.xcache_put_sized(k, &v, summary.size, sc_classes, &deps);
+                    self.xcache_put_sized(k, &v, summary.size, sc_classes, &deps, &owner);
                 }
                 if xcache_allowed && alpha_ok {
-                    self.xcache_put_relevant(key_ty, own_insts.as_deref().unwrap_or(&key.1), &v, summary.size, sc_classes, &deps)?;
+                    self.xcache_put_relevant(key_ty, own_insts.as_deref().unwrap_or(&key.1), &v, summary.size, sc_classes, &deps, &owner)?;
                 }
             }
             self.synth.cache.insert(key, (v, deps));
@@ -1638,7 +1640,8 @@ impl Meta {
                             if can_x && self.xcache_len() < 16384
                                 && let Some(xk) = entry.subgoal_xkey.take()
                             {
-                                self.xcache_put_sized(xk, &None, 1, subtree_classes, &deps);
+                                let owner = self.answer_owner();
+                                self.xcache_put_sized(xk, &None, 1, subtree_classes, &deps, &owner);
                             }
                         }
                     }
@@ -1842,7 +1845,8 @@ impl Meta {
             if !self.searched_hidden.get() && self.synth.searches == s.start_searches && self.xcache_len() < 16384
                 && let Some(xk) = subgoal_xkey
             {
-                self.xcache_put_sized(xk, &None, 1, 0, &deps);
+                let owner = self.answer_owner();
+                self.xcache_put_sized(xk, &None, 1, 0, &deps, &owner);
             }
             return Ok(());
         }
@@ -2274,7 +2278,8 @@ impl Meta {
             if !self.searched_hidden.get() && self.synth.searches == s.start_searches && self.xcache_len() < 16384
                 && let Some(xk) = cache_keys.1
             {
-                self.xcache_put_sized(xk, &Some(ans.res.clone()), ans.size, subtree_classes, &deps);
+                let owner = self.answer_owner();
+                self.xcache_put_sized(xk, &Some(ans.res.clone()), ans.size, subtree_classes, &deps, &owner);
             }
         }
         Ok(())

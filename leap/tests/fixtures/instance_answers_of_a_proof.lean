@@ -111,3 +111,21 @@ theorem again : True ∧ Plain 60 := ⟨trivial, inferInstance⟩
 abbrev found50 : Plain 50 := inferInstance
 set_option synthInstance.maxHeartbeats 1 in
 theorem limitedAfterDefinition : True ∧ Plain 50 := ⟨trivial, inferInstance⟩
+
+-- Whoever finds such an answer again has it in their environment: a definition's stays.
+theorem found40 : True ∧ Plain 40 := ⟨trivial, inferInstance⟩
+abbrev kept40 : Plain 40 := inferInstance
+/--
+trace: [Meta.synthInstance.cache] cached: OfNat Nat 40
+---
+trace: [Meta.synthInstance.cache] cached: Plain 40
+-/
+#guard_msgs in
+set_option trace.Meta.synthInstance.cache true in
+theorem tracedAfterKept : True ∧ Plain 40 := ⟨trivial, inferInstance⟩
+set_option synthInstance.maxHeartbeats 1 in
+theorem limitedAfterKept : True ∧ Plain 40 := ⟨trivial, inferInstance⟩
+theorem found30 : True ∧ Plain 30 := ⟨trivial, inferInstance⟩
+abbrev kept30 : Plain 30 := inferInstance
+set_option synthInstance.maxHeartbeats 1 in
+theorem limitedWithoutTrace : True ∧ Plain 30 := ⟨trivial, inferInstance⟩
