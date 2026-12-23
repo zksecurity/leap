@@ -361,23 +361,25 @@ local macro "release_arena_lemma " declName:ident " for " elem:term
     release_arena_visit $visit $wrapper $arc at run with cache, legal)
 
 release_arena_lemma trimPackedNodes for scope_backend.PackedNode by
-  i4227463359.LeapRefinement.Host.Twin.Bodies.L000_10 i3134639538.LeapRefinement.Host.Twin.Bodies.L000_10 i4120713175.LeapRefinement.Host.Twin.Bodies.L000_10
+  i4227463359.LeapRefinement.Host.Twin.Bodies.L000_11 i3134639538.LeapRefinement.Host.Twin.Bodies.L000_11 i4120713175.LeapRefinement.Host.Twin.Bodies.L000_11
 release_arena_lemma trimPairs for (Array U32 2#usize) by
-  i2163598328.LeapRefinement.Host.Twin.Bodies.L000_10 i734584529.LeapRefinement.Host.Twin.Bodies.L000_10 i1458559391.LeapRefinement.Host.Twin.Bodies.L000_10
+  i2163598328.LeapRefinement.Host.Twin.Bodies.L000_11 i734584529.LeapRefinement.Host.Twin.Bodies.L000_11 i1458559391.LeapRefinement.Host.Twin.Bodies.L000_11
 release_arena_lemma trimLevelArgs for U32 by
-  i1273455923.LeapRefinement.Host.Twin.Bodies.L000_10 i1585774436.LeapRefinement.Host.Twin.Bodies.L000_10 i1685856456.LeapRefinement.Host.Twin.Bodies.L000_10
+  i1273455923.LeapRefinement.Host.Twin.Bodies.L000_11 i1585774436.LeapRefinement.Host.Twin.Bodies.L000_11 i1685856456.LeapRefinement.Host.Twin.Bodies.L000_11
 release_arena_lemma trimWideMasks for U64 by
-  i3390629112.LeapRefinement.Host.Twin.Bodies.L000_10 i4002152244.LeapRefinement.Host.Twin.Bodies.L000_10 i1788638063.LeapRefinement.Host.Twin.Bodies.L000_10
+  i3390629112.LeapRefinement.Host.Twin.Bodies.L000_11 i4002152244.LeapRefinement.Host.Twin.Bodies.L000_11 i1788638063.LeapRefinement.Host.Twin.Bodies.L000_11
 release_arena_lemma trimNats for (alloc.sync.Arc num_bigint.biguint.BigUint) by
-  i2867786309.LeapRefinement.Host.Twin.Bodies.L000_10 i3656721854.LeapRefinement.Host.Twin.Bodies.L000_10 i1688405007.LeapRefinement.Host.Twin.Bodies.L000_10
+  i2867786309.LeapRefinement.Host.Twin.Bodies.L000_11 i3656721854.LeapRefinement.Host.Twin.Bodies.L000_11 i1688405007.LeapRefinement.Host.Twin.Bodies.L000_11
 release_arena_lemma trimStrs for (alloc.sync.Arc String) by
-  i4170767556.LeapRefinement.Host.Twin.Bodies.L000_10 i3759648656.LeapRefinement.Host.Twin.Bodies.L000_10 i2189042690.LeapRefinement.Host.Twin.Bodies.L000_10
+  i4170767556.LeapRefinement.Host.Twin.Bodies.L000_11 i3759648656.LeapRefinement.Host.Twin.Bodies.L000_11 i2189042690.LeapRefinement.Host.Twin.Bodies.L000_11
+release_arena_lemma trimBytes for (alloc.sync.Arc (alloc.vec.Vec U8)) by
+  i3043381895.LeapRefinement.Host.Twin.Bodies.L000_11 i3780790392.LeapRefinement.Host.Twin.Bodies.L000_11 i2100825847.LeapRefinement.Host.Twin.Bodies.L000_11
 release_arena_lemma trimNames for (alloc.sync.Arc Str) by
   i2295365121.LeapRefinement.Host.Twin.Bodies.L000_1 i2066494994.LeapRefinement.Host.Twin.Bodies.L000_1 i1762170487.LeapRefinement.Host.Twin.Bodies.L000_1
 release_arena_lemma trimNameKeys for env.NameKey by
   i2545694986.LeapRefinement.Host.Twin.Bodies.L000_1 i242107515.LeapRefinement.Host.Twin.Bodies.L000_1 i2267234824.LeapRefinement.Host.Twin.Bodies.L000_1
 release_arena_lemma trimLevels for level_ast.Univ by
-  i1226498283.LeapRefinement.Host.Twin.Bodies.L001_4 i3409193514.LeapRefinement.Host.Twin.Bodies.L001_4 i3310733411.LeapRefinement.Host.Twin.Bodies.L001_4
+  i1226498283.LeapRefinement.Host.Twin.Bodies.L001_5 i3409193514.LeapRefinement.Host.Twin.Bodies.L001_5 i3310733411.LeapRefinement.Host.Twin.Bodies.L001_5
 
 private structure ScopeSamePages (src out : scope_backend.Storage) : Prop where
   shape : out = { src with
@@ -387,6 +389,7 @@ private structure ScopeSamePages (src out : scope_backend.Storage) : Prop where
     wide_masks := out.wide_masks
     nats := out.nats
     strs := out.strs
+    byte_arrays := out.byte_arrays
     free_bounds := out.free_bounds }
   packed : ArenaSamePages src.packed out.packed
   extra : ArenaSamePages src.extra out.extra
@@ -394,13 +397,14 @@ private structure ScopeSamePages (src out : scope_backend.Storage) : Prop where
   masks : ArenaSamePages src.wide_masks out.wide_masks
   nats : ArenaSamePages src.nats out.nats
   strs : ArenaSamePages src.strs out.strs
+  bytes : ArenaSamePages src.byte_arrays out.byte_arrays
   bounds : ArenaSamePages src.free_bounds out.free_bounds
 
 private theorem ScopeSamePages.trans {a b c : scope_backend.Storage} (ab : ScopeSamePages a b)
     (bc : ScopeSamePages b c) : ScopeSamePages a c :=
   ⟨by rw [bc.shape, ab.shape], ab.packed.trans bc.packed, ab.extra.trans bc.extra,
     ab.args.trans bc.args, ab.masks.trans bc.masks, ab.nats.trans bc.nats, ab.strs.trans bc.strs,
-    ab.bounds.trans bc.bounds⟩
+    ab.bytes.trans bc.bytes, ab.bounds.trans bc.bounds⟩
 
 private theorem trimScope {o : Option InputId} {q rest : Cursor pureSignature}
     {s : scope_backend.Storage} {budget : parse.pages.Budget} {out} {after : parse.pages.Budget}
@@ -427,10 +431,13 @@ private theorem trimScope {o : Option InputId} {q rest : Cursor pureSignature}
   obtain ⟨⟨_, strs⟩, _, step, run⟩ := body_bind_ok run
   have strsFrame : ArenaSamePages s.strs strs := trimStrs legal step
   have legal := releaseSuffix legal step
+  obtain ⟨⟨_, bytes⟩, _, step, run⟩ := body_bind_ok run
+  have bytesFrame : ArenaSamePages s.byte_arrays bytes := trimBytes legal step
+  have legal := releaseSuffix legal step
   obtain ⟨⟨_, free_bounds⟩, _, step, run⟩ := body_bind_ok run
   have free_boundsFrame : ArenaSamePages s.free_bounds free_bounds := trimPairs legal step
   cases Result.ok_injective (body_lift_ok run).1
-  exact ⟨rfl, packedFrame, extraFrame, level_argsFrame, wide_masksFrame, natsFrame, strsFrame, free_boundsFrame⟩
+  exact ⟨rfl, packedFrame, extraFrame, level_argsFrame, wide_masksFrame, natsFrame, strsFrame, bytesFrame, free_boundsFrame⟩
 
 private structure EnvSamePages (src out : env.Environment) : Prop where
   shape : out = { src with
@@ -519,21 +526,21 @@ private theorem trimInterner {o : Option InputId} {q rest : Cursor pureSignature
     {cache : verified_interner.Interner level_ast.Univ U32}
     {budget : parse.pages.Budget} {out : parse.pages.Budget × verified_interner.Interner level_ast.Univ U32}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : evalRelease (i2808477289.LeapRefinement.Host.Twin.Bodies.L001_4 budget cache) q =
+    (run : evalRelease (i2808477289.LeapRefinement.Host.Twin.Bodies.L001_5 budget cache) q =
       .ok (out, rest)) :
     MapSamePages cache.base out.2.base ∧ out.2 = {cache with base := out.2.base} := by
-  unfold i2808477289.LeapRefinement.Host.Twin.Bodies.L001_4 at run
+  unfold i2808477289.LeapRefinement.Host.Twin.Bodies.L001_5 at run
   let rel (a b : verified_interner.Interner level_ast.Univ U32) :=
     MapSamePages a.base b.base ∧ b = {a with base := b.base}
   have refl : rel cache cache := ⟨MapSamePages.refl _, rfl⟩
   refine visitFrame (R := rel) legal refl ?_ ?_ ?_ run
   · intro p tail hmut
-    unfold i3170974163.LeapRefinement.Host.Twin.Bodies.L001_4 at hmut
+    unfold i3170974163.LeapRefinement.Host.Twin.Bodies.L001_5 at hmut
     refine loanFrameBind (rel := MapSamePages) (rel' := rel)
       (wrap := fun x => {cache with base := x}) ?_ (fun h => ⟨h, rfl⟩) hmut
     intro result remain harc
-    release_arc_map i1516972294.LeapRefinement.Host.Twin.Bodies.L001_4
-      i3513541095.LeapRefinement.Host.Twin.Bodies.L001_4 at harc with cache.base, legal
+    release_arc_map i1516972294.LeapRefinement.Host.Twin.Bodies.L001_5
+      i3513541095.LeapRefinement.Host.Twin.Bodies.L001_5 at harc with cache.base, legal
   · intro loan p q rest r hlegal hp frame h
     exact visitPageFrame hlegal refl hp frame h
   · intro cache p q rest out h
@@ -647,6 +654,7 @@ private theorem ScopeSamePages.storeSame {src out : scope_backend.Storage}
     wide_masks := pages.masks.reads wf.wide_masks
     nats := pages.nats.reads wf.nats
     strs := pages.strs.reads wf.strs
+    byte_arrays := pages.bytes.reads wf.byte_arrays
     free_bounds := pages.bounds.reads wf.free_bounds
     freeTail := by rw [pages.shape]
     freeTailBase := fun _ => by rw [pages.shape]
@@ -662,13 +670,14 @@ private theorem ScopeSamePages.storeSame {src out : scope_backend.Storage}
       exact store.terms.freeBounds.baseBelowTail h
   }
   have grow : TermArenasExtend src out := by
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> intro i x read
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> intro i x read
     · rwa [same.packed.cell]
     · rwa [same.extra.cell]
     · rwa [same.level_args.cell]
     · rwa [same.wide_masks.cell]
     · rwa [same.nats.cell]
     · rwa [same.strs.cell]
+    · rwa [same.byte_arrays.cell]
   exact ⟨same, by rw [pages.shape], by rw [pages.shape], by rw [pages.shape], by rw [pages.shape],
     by rw [pages.shape], store.hints.of_arenas_extend grow same.termLen.ge (by rw [pages.shape]) (by rw [pages.shape])⟩
 
@@ -748,11 +757,11 @@ private theorem MapSamePages.flatDecls {s out : parse.Input} {img : flat.Image}
 private theorem InputSamePages.baseImage {s out : parse.Input} {img : Option (alloc.sync.Arc flat.Image)}
     (same : InputSamePages s out) (src : SingleBaseImage s img) :
     SingleBaseImage out img := by
-  obtain ⟨p, e, a, w, nat, str, bound, l, nm, nk, lm, nd, ni, d, hi⟩ := src
+  obtain ⟨p, e, a, w, nat, str, bytes, bound, l, nm, nk, lm, nd, ni, d, hi⟩ := src
   have hints : out.t.scope.hints = s.t.scope.hints := by rw [same.scope.shape]
   exact ⟨same.scope.packed.1.baseImage p, same.scope.extra.1.baseImage e,
     same.scope.args.1.baseImage a, same.scope.masks.1.baseImage w, same.scope.nats.1.baseImage nat,
-    same.scope.strs.1.baseImage str, same.scope.bounds.1.baseImage bound, same.levels.1.baseImage l,
+    same.scope.strs.1.baseImage str, same.scope.bytes.1.baseImage bytes, same.scope.bounds.1.baseImage bound, same.levels.1.baseImage l,
     same.env.names.1.baseImage nm, same.env.keys.1.baseImage nk, same.levelMap.mapImage lm,
     same.env.display.mapImage nd, same.env.intern.mapImage ni, same.env.decls.mapImage d,
     fun h hp => hi h (by rwa [hints] at hp)⟩
@@ -770,18 +779,19 @@ private theorem InputSamePages.grow {s out : parse.Input} {rows : U32 → Option
   have old := packed.terms.phys
   have terms := (frame.scope.storeSame old.store).terms
   have names := packed.keys.keys.tables
-  exact arenasExtendFromReads terms.packed terms.extra terms.level_args terms.wide_masks terms.nats terms.strs
+  exact arenasExtendFromReads terms.packed terms.extra terms.level_args terms.wide_masks terms.nats terms.strs terms.byte_arrays
     (frame.levels.reads old.levels.mem) (frame.env.names.reads names.1) (frame.env.keys.reads names.2.1)
     old.store.terms.store old.levels.mem names.1 names.2.1
 
 private theorem InputSamePages.unleased {s out : parse.Input}
     (frame : InputSamePages s out) (src : Unleased s) : Unleased out := by
-  obtain ⟨de, nm, an, ak, ap, ae, aa, aw, anats, astrs, ab, head, prev, lv, mp, undo⟩ := src
+  obtain ⟨de, nm, an, ak, ap, ae, aa, aw, anats, astrs, abytes, ab, head, prev, lv, mp, undo⟩ := src
   exact ⟨by rw [frame.env.shape]; exact de, by rw [frame.env.shape]; exact nm,
     by rw [frame.env.names.2]; exact an, by rw [frame.env.keys.2]; exact ak,
     by rw [frame.scope.packed.2]; exact ap, by rw [frame.scope.extra.2]; exact ae,
     by rw [frame.scope.args.2]; exact aa, by rw [frame.scope.masks.2]; exact aw,
     by rw [frame.scope.nats.2]; exact anats, by rw [frame.scope.strs.2]; exact astrs,
+    by rw [frame.scope.bytes.2]; exact abytes,
     by rw [frame.scope.bounds.2]; exact ab, by rw [frame.scope.shape]; exact head,
     by rw [frame.scope.shape]; exact prev, by rw [frame.levels.2]; exact lv,
     by rw [frame.levelsShape]; exact mp, by rw [frame.env.shape]; exact undo⟩
@@ -807,7 +817,7 @@ private theorem InputSamePages.repPacked {s out : parse.Input} {rows : U32 → O
     keys := newKeysOK
     terms := ⟨hs, fun i str h => p.terms.strsUtf8 i str (by rwa [terms.strs.cell] at h)⟩
     bounded := ⟨hsStore.packed.bounded, hsStore.extra.bounded, hsStore.level_args.bounded,
-      hsStore.wide_masks.bounded, hsStore.nats.bounded, hsStore.strs.bounded, hsStore.free_bounds.bounded,
+      hsStore.wide_masks.bounded, hsStore.nats.bounded, hsStore.strs.bounded, hsStore.byte_arrays.bounded, hsStore.free_bounds.bounded,
       hs.levels.mem.bounded, newNames.bounded, newKeys.bounded⟩
     termNames := ⟨fun i u read => by rw [names.len]; exact p.termNames.levels i u (by rwa [levels.cell] at read),
       fun i node read => by rw [names.len]; exact p.termNames.nodes i node (by rwa [terms.termCell] at read)⟩
@@ -822,6 +832,7 @@ private theorem InputSamePages.repPacked {s out : parse.Input} {rows : U32 → O
     wideMasksBase := hsStore.wide_masks.base
     natsBase := hsStore.nats.base
     strsBase := hsStore.strs.base
+    byteArraysBase := hsStore.byte_arrays.base
     freeBoundsBase := hsStore.free_bounds.base
     levelsBase := hs.levels.mem.base
     namesBase := newNames.base
@@ -841,7 +852,7 @@ private theorem InputSamePages.repPacked {s out : parse.Input} {rows : U32 → O
     refine ⟨image, frame.baseImage coherence, fun img eq => ?_⟩
     obtain ⟨witness⟩ := extending img eq
     exact extendingBaseOfThaw witness terms.packed terms.extra terms.level_args terms.wide_masks
-      terms.nats terms.strs levels names keys terms.termCell (frame.env.decls.flatDecls witness)
+      terms.nats terms.strs terms.byte_arrays levels names keys terms.termCell (frame.env.decls.flatDecls witness)
   · have hints : out.t.scope.hints = s.t.scope.hints := by rw [frame.scope.shape]
     simpa only [HintIndexOK, hints, terms.termLen, names.len] using p.hintsOK
   · have h := hs.store.hints
@@ -920,7 +931,8 @@ private theorem trimLiterals {s out : parse.Input} {rows : U32 → Option env.De
     (frame : InputSamePages s out) (p : RepPacked s rows) (p' : RepPacked out rows)
     (h : LiteralAdmission s) : LiteralAdmission out := by
   have cells := (frame.scope.storeSame p.terms.phys.store).terms.termCell
-  refine ⟨fun flag nm hnm => trimSpells frame p p' nm (h.cached (by rwa [frame.shape] at flag) nm hnm), ?_⟩
+  refine ⟨fun flag nm hnm => trimSpells frame p p' nm (h.cached (by rwa [frame.shape] at flag) nm hnm),
+    fun flag nm hnm => trimSpells frame p p' nm (h.cachedBytes (by rwa [frame.shape] at flag) nm hnm), ?_⟩
   intro rootNode nm marked literalRead
   have same : DepMarked out rootNode ↔ DepMarked s rootNode := by unfold DepMarked; rw [frame.shape]
   exact trimSpells frame p p' nm (h.memo rootNode nm (same.mp marked) (cells ▸ literalRead))
@@ -937,18 +949,18 @@ private theorem trimSpelling {s out : parse.Input} {rows : U32 → Option env.De
     env.Environment.impl.name_map env.Environment.impl.decls storage.Map.contains_key
   simp only [views, alloc.sync.Arc.deref, bind_ok, read, decls]
 
-private theorem trimStringPackage {s out : parse.Input} {rows : U32 → Option env.Decl}
+private theorem trimLiteralPackages {s out : parse.Input} {rows : U32 → Option env.Decl}
     (frame : InputSamePages s out) (p : RepPacked s rows) (p' : RepPacked out rows)
-    (grow : ArenasExtend s out) (h : StringPackageOK s) : StringPackageOK out := by
-  have flag : out.string_package = s.string_package := by rw [frame.shape]
+    (grow : ArenasExtend s out) (h : LiteralPackagesOK s) : LiteralPackagesOK out := by
+  intro pkg; have flag := congrArg pkg.flag (show packageFlags out = packageFlags s by rw [frame.shape]; rfl)
   refine ⟨fun on nm hnm => ?_, fun e x hdep hcell => ?_⟩
   · obtain ⟨text, n, d, hst, hcell, hspell, hdecl, hu, hp, hden⟩ :=
-      h.1 (flag ▸ on) nm hnm
+      (h pkg).1 (flag ▸ on) nm hnm
     exact ⟨text, n, d, hst, (frame.env.names.reads p.keys.keys.tables.1).cell.symm ▸ hcell,
       (trimSpelling frame p p' text).trans hspell,
       (trimDeclRead p.envRows p'.envRows n).trans hdecl, hu, hp, hden.mono grow⟩
   · have old : DepMarked s e := by unfold DepMarked at hdep ⊢; rwa [frame.shape] at hdep
-    exact flag.trans (h.2 e x old ((frame.scope.storeSame p.terms.phys.store).terms.termCell ▸ hcell))
+    exact flag.trans ((h pkg).2 e x old ((frame.scope.storeSame p.terms.phys.store).terms.termCell ▸ hcell))
 
 private theorem trimNatVisible {s out : parse.Input} {rows : U32 → Option env.Decl}
     (frame : InputSamePages s out) (p : RepPacked s rows) (p' : RepPacked out rows)
@@ -1018,7 +1030,7 @@ private theorem rebaseSavedMark_frame {s : parse.Input} {live : env.Environment}
   have journal := before.journaled
   refine ⟨rfl, rfl, rfl, ?_, ArenaSamePages.refl _, MapSamePages.refl _, ?_⟩
   · exact ⟨rfl, ArenaSamePages.refl _, ArenaSamePages.refl _, ArenaSamePages.refl _,
-      ArenaSamePages.refl _, ArenaSamePages.refl _, ArenaSamePages.refl _, ArenaSamePages.refl _⟩
+      ArenaSamePages.refl _, ArenaSamePages.refl _, ArenaSamePages.refl _, ArenaSamePages.refl _, ArenaSamePages.refl _⟩
   · exact ⟨rfl, ArenaSamePages.refl _, ArenaSamePages.refl _,
       frame.display.rebaseFlat (h.agrees.2.2.2.1.trans (journal.2.2.2.1 _ atEnv)),
       frame.intern.rebaseFlat (h.agrees.2.2.2.2.2.1.trans (journal.2.2.2.2.2.1 _ atEnv)),
@@ -1034,7 +1046,7 @@ private theorem trimSavedMark {live : env.Environment} {m : SavedMark} {depth : 
     live := trimEnvOK frame h.packed new h.live
     entry := trimEntry frame h.packed new grow h.entry
     literals := trimLiterals frame h.packed new h.literals
-    stringPackageSafe := trimStringPackage frame h.packed new grow h.stringPackageSafe
+    literalPackagesSafe := trimLiteralPackages frame h.packed new grow h.literalPackagesSafe
     natLitVisible := trimNatVisible frame h.packed new grow h.natLitVisible
     idle := h.idle
     declsClosed := trimClosed frame h.packed new h.declsClosed
@@ -1044,7 +1056,7 @@ private theorem trimSavedMark {live : env.Environment} {m : SavedMark} {depth : 
     names := h.names
     memoLen := h.memoLen
     count := h.count
-    stringFlag := h.stringFlag
+    literalFlags := h.literalFlags
     agrees := rebaseSavedEnv_agrees h.agrees
     viewsMark := h.viewsMark }
 
@@ -1131,8 +1143,8 @@ private theorem rebaseMarkImageBack {live : env.Environment} {m : SavedMark}
     {img : Option (alloc.sync.Arc flat.Image)}
     (frame : InputSamePages m.inpC (rebaseSavedMark live m).inpC)
     (new : SingleBaseImage (rebaseSavedMark live m).inpC img) : SingleBaseImage m.inpC img := by
-  obtain ⟨p, e, a, w, nat, str, bound, l, nm, nk, lm, nd, ni, d, hi⟩ := new
-  exact ⟨p, e, a, w, nat, str, bound, l, nm, nk, lm, frame.env.display.imageBack nd,
+  obtain ⟨p, e, a, w, nat, str, bytes, bound, l, nm, nk, lm, nd, ni, d, hi⟩ := new
+  exact ⟨p, e, a, w, nat, str, bytes, bound, l, nm, nk, lm, frame.env.display.imageBack nd,
     frame.env.intern.imageBack ni, frame.env.decls.imageBack d, hi⟩
 
 private theorem trimRepMarks {s out : parse.Input} {g : RepGhost} {k : Model.KM} {ctr : Nat}
@@ -1326,6 +1338,17 @@ private theorem trimPoolEntry {s out : parse.Input} {rows : U32 → Option env.D
       have world := staticWorld_extends_grow (kn := s.context.known) (tagCtx ▸ dead) env newEnv
         grow.2.2.1 grow.2.2.2.1 grow.2.2.2.2.1 grow.2.2.2.2.2 (fun _ _ h => h)
       have moved := inv.mono_world world (fun _ _ _ hop => by rwa [trimNatOp frame p p'] at hop)
+        (fun n op hit hop => by
+          obtain ⟨_, cell⟩ := arenaCell_of_lt env.namesWF (handles n hit)
+          change byteOpAt out.env n = some op at hop
+          change byteOpAt s.env n = some op
+          unfold byteOpAt at hop ⊢
+          rwa [grow.2.2.2.2.1 _ _ cell, ← cell] at hop)
+        (fun n _ hsol => by
+          refine ⟨hsol.1, ?_⟩
+          have present := hsol.2
+          rw [staticWorld_decl_rows newEnv.table] at present
+          rwa [staticWorld_decl_rows env.table])
       have newInv := StoreInv.env_congr_rows moved env newEnv
       refine ⟨tagCtx.trans context.symm, rows, ghost, fun _ => rfl, ?_, context.symm ▸ newEnv,
         context.symm ▸ newInv, locals⟩
@@ -1371,7 +1394,7 @@ private theorem trimCaches {s out : parse.Input} {g g' : RepGhost}
     poolPhys := ?_
     entry := trimEntry frame p p' grow h.entry
     literals := trimLiterals frame p p' h.literals
-    stringPackageSafe := trimStringPackage frame p p' grow h.stringPackageSafe
+    literalPackagesSafe := trimLiteralPackages frame p p' grow h.literalPackagesSafe
     natLitVisible := trimNatVisible frame p p' grow h.natLitVisible
     declsClosed := trimClosed frame p p' h.declsClosed
     fingerprints := trimFingerprint frame p p' grow h.fingerprints
@@ -1428,7 +1451,7 @@ private theorem repM_release_loop {s released : parse.Input} {k : Model.KM} {g :
     refine { rep.caches with
       pool := ?_
       poolPhys := ?_
-      literals := ⟨rep.caches.literals.cached, rep.caches.literals.memo⟩
+      literals := ⟨rep.caches.literals.cached, rep.caches.literals.cachedBytes, rep.caches.literals.memo⟩
       fingerprints := ?_ }
     · intro st mem
       have valid := (release_loop_pool loop).entries rep.caches.pool st mem

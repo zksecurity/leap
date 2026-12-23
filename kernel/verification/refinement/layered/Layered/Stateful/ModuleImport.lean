@@ -39,6 +39,9 @@ import LeapRefinement.Transfer.Twin.NbeStore
 import Layered.Stateful.EvalPollSimIndHelpers
 import LeapRefinement.Transfer.Twin.BuiltinsM4
 import LeapRefinement.Transfer.Twin.TermLevels
+import LeapRefinement.Transfer.Twin.VerifiedInterner
+import LeapRefinement.Transfer.Twin.LevelStoreWF
+import LeapRefinement.Transfer.Twin.TermLevels
 import LeapRefinement.Transfer.Twin.ArtifactEncode
 
 /-!
@@ -897,7 +900,7 @@ private theorem levelArenaStep {s : parse.Input} {u : term.Universes}
     (wf : LevelArenaWF s.t.u.levels) (wf' : LevelArenaWF u.levels)
     (grow : ArenaExtends s.t.u.levels u.levels) :
     ArenasExtend s { s with t := { s.t with u := u } } := by
-  refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, arenaVals_prefix_of_extends wf.mem wf'.mem grow⟩, ?_,
+  refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, arenaVals_prefix_of_extends wf.mem wf'.mem grow⟩, ?_,
     TermArenasExtend.refl _, grow, ArenaExtends.refl _, ArenaExtends.refl _⟩
   all_goals first | exact List.prefix_rfl | exact ⟨List.prefix_rfl, List.prefix_rfl⟩
 
@@ -938,6 +941,7 @@ private theorem tableBaseCoherence {s s' : parse.Input} {img : Option (alloc.syn
       wideMasksLe := by rw [scope]; exact w.wideMasksLe
       natsLe := by rw [scope]; exact w.natsLe
       strsLe := by rw [scope]; exact w.strsLe
+      byteArraysLe := by rw [scope]; exact w.byteArraysLe
       namesLe := w.namesLe.trans namesLe
       levelsLe := w.levelsLe.trans levelsLe
       prefixKeys := ?_
@@ -950,6 +954,7 @@ private theorem tableBaseCoherence {s s' : parse.Input} {img : Option (alloc.syn
       prefixWideMasks := by rw [scope]; exact w.prefixWideMasks
       prefixNats := by rw [scope]; exact w.prefixNats
       prefixStrs := by rw [scope]; exact w.prefixStrs
+      prefixByteArrays := by rw [scope]; exact w.prefixByteArrays
       declsFlat := by rw [decls]; exact w.declsFlat }⟩
     · intro j hj
       obtain ⟨key, read, dec⟩ := Option.bind_eq_some_iff.mp (w.prefixKeys j hj)
@@ -1759,7 +1764,7 @@ private theorem resolvedReplayNameBound {s : parse.Input} {arows : parse.artifac
 
 private def replayArenaBases (t : term.Terms) :=
   (t.scope.packed.base, t.scope.extra.base, t.scope.level_args.base, t.scope.wide_masks.base,
-    t.scope.nats.base, t.scope.strs.base, t.scope.free_bounds.base, t.u.levels.base)
+    t.scope.nats.base, t.scope.strs.base, t.scope.byte_arrays.base, t.scope.free_bounds.base, t.u.levels.base)
 
 /-! Exact backing equalities for replay under an open checkpoint. -/
 
@@ -1830,8 +1835,8 @@ private theorem replay_base_image {s s' : parse.Input} {img : Option (alloc.sync
     (prior : SingleBaseImage s img) : SingleBaseImage s' img := by
   have bases := terms.bases
   simp only [replayArenaBases, Prod.mk.injEq] at bases
-  obtain ⟨p, e, l, w, n, st, f, u⟩ := bases
-  simpa only [SingleBaseImage, p, e, l, w, n, st, f, u, terms.levelMap, terms.hints,
+  obtain ⟨p, e, l, w, n, st, bs, f, u⟩ := bases
+  simpa only [SingleBaseImage, p, e, l, w, n, st, bs, f, u, terms.levelMap, terms.hints,
     env.names, env.keys, env.display, env.intern, env.decls] using prior
 
 private theorem replayNameRecordPacked {s s' : parse.Input} {arows : parse.artifact.arena.Rows}
@@ -2117,6 +2122,7 @@ private theorem RepPacked.store_congr {s s' : parse.Input} {rows : U32 → Optio
     wideMasksBase := by simpa only [terms] using prior.wideMasksBase
     natsBase := by simpa only [terms] using prior.natsBase
     strsBase := by simpa only [terms] using prior.strsBase
+    byteArraysBase := by simpa only [terms] using prior.byteArraysBase
     freeBoundsBase := by simpa only [terms] using prior.freeBoundsBase
     levelsBase := by simpa only [terms] using prior.levelsBase
     namesBase := by simpa only [env] using prior.namesBase
@@ -2136,7 +2142,7 @@ private theorem RepPacked.store_congr {s s' : parse.Input} {rows : U32 → Optio
   }
   exact ⟨by rw [terms]; exact prior.bounded.packed, by rw [terms]; exact prior.bounded.extra,
     by rw [terms]; exact prior.bounded.levelArgs, by rw [terms]; exact prior.bounded.wideMasks,
-    by rw [terms]; exact prior.bounded.nats, by rw [terms]; exact prior.bounded.strs,
+    by rw [terms]; exact prior.bounded.nats, by rw [terms]; exact prior.bounded.strs, by rw [terms]; exact prior.bounded.byteArrays,
     by rw [terms]; exact prior.bounded.freeBounds, by rw [terms]; exact prior.bounded.levels,
     by rw [env]; exact prior.bounded.names, by rw [env]; exact prior.bounded.nameKeys⟩
 
@@ -2751,7 +2757,7 @@ private theorem fixedNames_noCopy : ∀ n ∈ Model.fixedNames, NoCopyComponent 
   rcases mem with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
     | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
     | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-    | rfl | rfl | rfl | rfl | rfl
+    | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   all_goals simp [NoCopyComponent]
 
 private theorem ViewNamePlacement.eq_of_noCopy {d a : Model.Name} (placement : ViewNamePlacement d a)
@@ -3797,13 +3803,14 @@ private theorem artifactBaseCoherence {s : parse.Input} {sc : scope_backend.Stor
     (levelArgs : sc.level_args.base = s.t.scope.level_args.base)
     (wideMasks : sc.wide_masks.base = s.t.scope.wide_masks.base)
     (nats : sc.nats.base = s.t.scope.nats.base) (strs : sc.strs.base = s.t.scope.strs.base)
+    (byteArrays : sc.byte_arrays.base = s.t.scope.byte_arrays.base)
     (freeBounds : sc.free_bounds.base = s.t.scope.free_bounds.base)
     (hints : sc.hints.packed = s.t.scope.hints.packed) :
     let s' := { s with t := { s.t with scope := sc } }
     SingleBaseImage s' img ∧ ∀ i, img = some i → ExtendingBaseOK s' i := by
   dsimp only
   refine ⟨?_, ?_⟩
-  · simpa only [SingleBaseImage, packed, extra, levelArgs, wideMasks, nats, strs, freeBounds, hints] using prior
+  · simpa only [SingleBaseImage, packed, extra, levelArgs, wideMasks, nats, strs, byteArrays, freeBounds, hints] using prior
   · intro img' eq
     obtain ⟨old⟩ := witness img' eq
     refine ⟨{
@@ -3821,6 +3828,7 @@ private theorem artifactBaseCoherence {s : parse.Input} {sc : scope_backend.Stor
       wideMasksLe := old.wideMasksLe.trans (arenaLen_le_of_extends hw.wide_masks hw'.wide_masks grow.wide_masks)
       natsLe := old.natsLe.trans (arenaLen_le_of_extends hw.nats hw'.nats grow.nats)
       strsLe := old.strsLe.trans (arenaLen_le_of_extends hw.strs hw'.strs grow.strs)
+      byteArraysLe := old.byteArraysLe.trans (arenaLen_le_of_extends hw.byte_arrays hw'.byte_arrays grow.byte_arrays)
       levelsLe := old.levelsLe
       namesLe := old.namesLe
       prefixKeys := old.prefixKeys
@@ -3833,6 +3841,7 @@ private theorem artifactBaseCoherence {s : parse.Input} {sc : scope_backend.Stor
       prefixWideMasks := ?_
       prefixNats := ?_
       prefixStrs := ?_
+      prefixByteArrays := ?_
       declsFlat := old.declsFlat }⟩
     · intro i inImage
       obtain ⟨nd, read, equal⟩ := Option.bind_eq_some_iff.mp (old.prefixNodes i inImage)
@@ -3857,6 +3866,9 @@ private theorem artifactBaseCoherence {s : parse.Input} {sc : scope_backend.Stor
     · intro i bound p read
       exact old.prefixStrs i bound p
         (arenaCell_before_extension hw.strs grow.strs (bound.trans_le old.strsLe) read)
+    · intro i bound p read
+      exact old.prefixByteArrays i bound p
+        (arenaCell_before_extension hw.byte_arrays grow.byte_arrays (bound.trans_le old.byteArraysLe) read)
 
 private theorem artifactPackedFrame {s : parse.Input} {sc : scope_backend.Storage} {rows : U32 → Option env.Decl}
     {nd : expr_ast.Node} {poly : Bool} {key : U32} (prior : RepPacked s rows)
@@ -3869,6 +3881,7 @@ private theorem artifactPackedFrame {s : parse.Input} {sc : scope_backend.Storag
     (levelArgs : sc.level_args.base = s.t.scope.level_args.base)
     (wideMasks : sc.wide_masks.base = s.t.scope.wide_masks.base)
     (nats : sc.nats.base = s.t.scope.nats.base) (strs : sc.strs.base = s.t.scope.strs.base)
+    (byteArrays : sc.byte_arrays.base = s.t.scope.byte_arrays.base)
     (freeBounds : sc.free_bounds.base = s.t.scope.free_bounds.base)
     (strsUtf8 : ∀ i (str : alloc.sync.Arc String), arenaCell sc.strs i = some str →
       ∃ bs v, alloc.string.String.as_bytes str = .ok bs ∧
@@ -3890,7 +3903,8 @@ private theorem artifactPackedFrame {s : parse.Input} {sc : scope_backend.Storag
       arenaVals_prefix_of_extends hw.level_args nextWF.level_args termGrow.level_args,
       arenaVals_prefix_of_extends hw.wide_masks nextWF.wide_masks termGrow.wide_masks,
       arenaVals_prefix_of_extends hw.nats nextWF.nats termGrow.nats,
-      arenaVals_prefix_of_extends hw.strs nextWF.strs termGrow.strs, List.prefix_refl _⟩
+      arenaVals_prefix_of_extends hw.strs nextWF.strs termGrow.strs,
+      arenaVals_prefix_of_extends hw.byte_arrays nextWF.byte_arrays termGrow.byte_arrays, List.prefix_refl _⟩
   have shape : ScopeOnly s.t { s.t with scope := sc } := by
     repeat' constructor
   have inst := prior.terms.phys.inst.scope_grow shape termGrow
@@ -3899,8 +3913,7 @@ private theorem artifactPackedFrame {s : parse.Input} {sc : scope_backend.Storag
     ⟨prior.termNames.levels, node_push_names_ph prior.terms.phys.store nodeSpec prior.termNames.nodes names⟩
   have arenas : ArenasExtend s { s with t := { s.t with scope := sc } } :=
     ⟨pfx, (ArenasExtend.refl s).2.1, termGrow, .refl _, .refl _, .refl _⟩
-  have hintsAt := backing
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hints, _⟩ := hintsAt
+  have hints := packedHintsKept backing
   obtain ⟨img, paired, base⟩ := prior.baseCoherence
   refine ⟨arenas, { prior with
     terms := { prior.terms with phys := phys, strsUtf8 := strsUtf8 }
@@ -3911,6 +3924,7 @@ private theorem artifactPackedFrame {s : parse.Input} {sc : scope_backend.Storag
       wideMasks := nextWF.wide_masks.bounded
       nats := nextWF.nats.bounded
       strs := nextWF.strs.bounded
+      byteArrays := nextWF.byte_arrays.bounded
       freeBounds := nextWF.free_bounds.bounded }
     termNames := termNames
     envHandles := envHandlesIn_mono_terms hw nextWF hLevels.mem hLevels.mem prior.envHandles pfx
@@ -3921,9 +3935,10 @@ private theorem artifactPackedFrame {s : parse.Input} {sc : scope_backend.Storag
     wideMasksBase := wideMasks.symm ▸ prior.wideMasksBase
     natsBase := nats.symm ▸ prior.natsBase
     strsBase := strs.symm ▸ prior.strsBase
+    byteArraysBase := byteArrays.symm ▸ prior.byteArraysBase
     freeBoundsBase := freeBounds.symm ▸ prior.freeBoundsBase
     baseCoherence := ⟨img, artifactBaseCoherence paired base hw nextWF termGrow
-      packed extra levelArgs wideMasks nats strs freeBounds hints⟩
+      packed extra levelArgs wideMasks nats strs byteArrays freeBounds hints⟩
     hintsOK := ?_
     hintChains := hintChains
     hintBasesUnpacked := hintBases }⟩
@@ -3945,10 +3960,10 @@ private theorem artifactImportFrame {s : parse.Input} {sc : scope_backend.Storag
   have wf := prior.terms.phys.store.terms.store
   obtain ⟨chains, heads, prev⟩ :=
     constructArtifact_hintChains wf prior.hintChains prior.hintBasesUnpacked.1 prior.hintBasesUnpacked.2 call
-  obtain ⟨backing, packed, extra, levelArgs, wideMasks, nats, strs, freeBounds⟩ :=
+  obtain ⟨backing, packed, extra, levelArgs, wideMasks, nats, strs, byteArrays, freeBounds⟩ :=
     construct_artifact_backing call
   obtain ⟨grows, after⟩ := artifactPackedFrame prior names live closed call backing
-    packed extra levelArgs wideMasks nats strs freeBounds
+    packed extra levelArgs wideMasks nats strs byteArrays freeBounds
     (operand.construct_strs_utf8 wf prior.terms.strsUtf8 call) chains ⟨heads, prev⟩
   exact ⟨grows, after⟩
 
@@ -3984,8 +3999,7 @@ private theorem ReplayTermBacking.of_parts {t t' : term.Terms}
     (kept : TermsBackingKept t t') (bases : replayArenaBases t' = replayArenaBases t)
     (map : t'.u.map.base.flat = t.u.map.base.flat) :
     ReplayTermBacking t t' := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hints, baseLen, _, _, _, _, _⟩ := kept
-  exact ⟨bases, map, hints, baseLen⟩
+  exact ⟨bases, map, packedHintsKept kept, baseLenKept kept⟩
 
 private theorem TermRowsRead.backing
     {imports s rd arows needs literals records s' rd' arows' needs' literals'}
@@ -3994,8 +4008,8 @@ private theorem TermRowsRead.backing
   induction trace with
   | nil => exact .refl _
   | cons _ _ _ intern _ _ _ ih =>
-    obtain ⟨kept, p, e, l, w, n, st, f⟩ := construct_artifact_backing intern
-    have step := ReplayTermBacking.of_parts kept (by simp only [replayArenaBases, p, e, l, w, n, st, f]) rfl
+    obtain ⟨kept, p, e, l, w, n, st, bs, f⟩ := construct_artifact_backing intern
+    have step := ReplayTermBacking.of_parts kept (by simp only [replayArenaBases, p, e, l, w, n, st, bs, f]) rfl
     exact step.trans ih
 
 private theorem TermRowsRead.replayPacked {imports s rd arows needs literals records s' rd' arows' needs' literals'}
@@ -4070,6 +4084,7 @@ private def decodeTermRecord (levels : Array Model.ULevel) (terms : Array Model.
   | .proj o f a => return .proj (Model.decodeDRef o) f (← Model.lookupSelf terms a)
   | .natLit words => some (.natLit (Model.bigUintVal words))
   | .strLit text => some (.strLit text)
+  | .byteArrayLit bytes => some (.byteArrayLit bytes)
 
 private def decodeTermsFrom (levels : Array Model.ULevel) (terms : Array Model.STerm)
     (recs : List ModuleWire.TermRec) : Option (Array Model.STerm) :=
@@ -4253,6 +4268,12 @@ private theorem termRecordDenotes {s : parse.Input} {arows : parse.artifact.aren
     simp only [NodeSame] at same
     rw [Model.STerm.inst, ← value, ← same]
     exact .strLit cell
+  case byteArrayLit.ByteArray.ByteArray =>
+    cases Option.some.inj decode
+    simp only [NodeSame] at same
+    simp only [TermNodeAt] at operand
+    rw [Model.STerm.inst, operand, ← same]
+    exact .byteArrayLit cell
 
 private theorem termRowsImport {imports : Slice parse.artifact.InstalledRows}
     {s rd arows needs literals records s' rd' arows' needs' literals'}
@@ -4399,10 +4420,11 @@ def DenotesArtifactIdentity (s : parse.Input) (own : Nat → Model.Name)
       ∃ body, alloc.sync.Arc.deref id = .Body body false ∧ DenotesTerm s body (value.inst own deps)
   | .theoremFingerprint value, some id =>
       ∃ fp, alloc.sync.Arc.deref id = .Theorem fp ∧ value = fp.val
-  | .former np ni ctors all nested rec refl unsafeFlag, some id =>
-      ∃ params indices cs family n r f u,
-        alloc.sync.Arc.deref id = .Inductive params indices cs family n r f u ∧
-        np = params.val ∧ ni = indices.val ∧ nested = n.val ∧ rec = r ∧ refl = f ∧ unsafeFlag = u ∧
+  | .former np ni ctors all nested rec unsafeFlag isImp isK hasProj hasEta hasLarge, some id =>
+      ∃ params indices cs family n r u imp kF proj eta large,
+        alloc.sync.Arc.deref id = .Inductive params indices cs family n r u imp kF proj eta large ∧
+        np = params.val ∧ ni = indices.val ∧ nested = n.val ∧ rec = r ∧ unsafeFlag = u ∧
+        isImp = imp ∧ isK = kF ∧ hasProj = proj ∧ hasEta = eta ∧ hasLarge = large ∧
         List.Forall₂ (DenotesName s) cs.val (ctors.map (·.inst own deps)) ∧
         List.Forall₂ (DenotesName s) family.val (all.map (·.inst own deps))
   | .ctor parent np nf unsafeFlag, some id =>
@@ -4460,20 +4482,22 @@ theorem DenotesArtifactIdentity.declIdentityAt {s : parse.Input} {raw : env.Decl
     rw [show id = .Theorem fp from shape]
     obtain ⟨body, decl⟩ := certificate
     exact ⟨e, entry, sig, body, decl, sigDen⟩
-  case former.some np ni ctors family nested rec refl uf id =>
-    obtain ⟨p, n, cs, all, nest, recId, reflId, u, shape, hnp, hni, _, _, _, hu, hctors, hall⟩ := identity
-    rw [show id = .Inductive p n cs all nest recId reflId u from shape]
-    obtain ⟨flag, recur, reflex, nested, res, idx, kind⟩ := certificate
+  case former.some np ni ctors family nested rec uf impF kF projF etaF largeF id =>
+    obtain ⟨p, n, cs, all, nest, recId, u, impId, kId, projId, etaId, largeId,
+      shape, hnp, hni, _, _, hu, himp, hk, hproj, heta, hlarge, hctors, hall⟩ := identity
+    rw [show id = .Inductive p n cs all nest recId u impId kId projId etaId largeId from shape]
+    obtain ⟨flag, recur, nst, res, idx, kind⟩ := certificate
     have dKind := row.kind
     rw [kind] at dKind
     cases actual : raw.kind <;> rw [actual] at dKind <;> try exact dKind.elim
-    case Inductive params indices ctors rec' refl' nest' family res' idx' =>
-      obtain ⟨hp, hi, hcs, _, _, _, hfam, _, _⟩ := dKind
+    case Inductive params indices ctors rec' nest' family res' idx' imp' k' proj' eta' large' =>
+      obtain ⟨hp, hi, hcs, _, _, hfam, _, _, himp', hk', hproj', heta', hlarge'⟩ := dKind
       have ep : params = p := UScalar.eq_of_val_eq (hp.trans hnp)
       have ei : indices = n := UScalar.eq_of_val_eq (hi.trans hni)
       have ec := artifactIdentityVec_inj keys hcs hctors
       have ea := artifactIdentityVec_inj keys hfam hall
-      exact ⟨rec', refl', nest', res', idx', by rw [ep, ei, ec, ea],
+      exact ⟨rec', nest', res', idx', by rw [ep, ei, ec, ea,
+        himp'.trans himp, hk'.trans hk, hproj'.trans hproj, heta'.trans heta, hlarge'.trans hlarge],
         row.unsafeEq.trans (flag.trans hu)⟩
   case ctor.some par np nf uf id =>
     obtain ⟨parent, p, f, u, shape, hp, hf, hu, parentDen⟩ := identity
@@ -4620,9 +4644,10 @@ private theorem PayloadDenotation.kind (ctx : PayloadDenotation s arows imports 
     obtain ⟨result, resultAt, following⟩ := Option.bind_eq_some_iff.mp decode
     obtain ⟨index, indexAt, made⟩ := Option.bind_eq_some_iff.mp following
     cases Option.some.inj made
-    obtain ⟨params, indices, rec, reflexive, nest, ctors, all, resAt, idxAt⟩ := read
-    refine ⟨params.symm, indices.symm, ?_, rec.symm, reflexive.symm, nest.symm, ?_,
-      ctx.levelOperand resAt resultAt, ctx.levelOperand idxAt indexAt⟩
+    obtain ⟨params, indices, rec, nest, ctors, all, resAt, idxAt, imp, kF, proj, eta, large⟩ := read
+    refine ⟨params.symm, indices.symm, ?_, rec.symm, nest.symm, ?_,
+      ctx.levelOperand resAt resultAt, ctx.levelOperand idxAt indexAt,
+      imp.symm, kF.symm, proj.symm, eta.symm, large.symm⟩
     · rw [List.map_map, List.forall₂_map_right_iff]
       exact ctors.flip.imp (fun _ _ h => ctx.declOperand h)
     · rw [List.map_map, List.forall₂_map_right_iff]
@@ -4661,8 +4686,8 @@ private theorem PayloadDenotation.identity (ctx : PayloadDenotation s arows impo
     exact read
   case former.some =>
     cases Option.some.inj decode
-    obtain ⟨p, i, cs, a, n, rec, refl, u, tag, pp, pi, pn, pr, pf, pu, ctors, all⟩ := read
-    refine ⟨p, i, cs, a, n, rec, refl, u, tag, pp, pi, pn, pr, pf, pu, ?_, ?_⟩
+    obtain ⟨p, i, cs, a, n, rec, u, imp, kF, proj, eta, large, tag, pp, pi, pn, pr, pu, piF, pkF, pproj, peta, plarge, ctors, all⟩ := read
+    refine ⟨p, i, cs, a, n, rec, u, imp, kF, proj, eta, large, tag, pp, pi, pn, pr, pu, piF, pkF, pproj, peta, plarge, ?_, ?_⟩
     · rw [List.map_map, List.forall₂_map_right_iff]
       exact ctors.flip.imp (fun _ _ h => ctx.declOperand h)
     · rw [List.map_map, List.forall₂_map_right_iff]
@@ -4841,8 +4866,8 @@ private theorem readPackedDecl {br : parse.artifact.decls.BlockReader}
     ⟨blockTermIn phys tyRead, ?_⟩, ?_⟩
   · cases kind : d.kind <;> simp only [kind] at kindRead ⊢
     all_goals cases wire : payload.kind <;> simp only [wire, PayloadKindRead] at kindRead
-    · exact ⟨payloadForall₂_right kindRead.2.2.2.2.2.1 (fun _ _ h => refs h),
-        payloadForall₂_right kindRead.2.2.2.2.2.2.1 (fun _ _ h => refs h)⟩
+    · exact ⟨payloadForall₂_right kindRead.2.2.2.2.1 (fun _ _ h => refs h),
+        payloadForall₂_right kindRead.2.2.2.2.2.1 (fun _ _ h => refs h)⟩
     · exact refs kindRead.1
     · exact ⟨refs kindRead.2.2.2.2.2.1,
         payloadForall₂_right kindRead.2.2.2.2.2.2 (fun _ _ h => refs h.1)⟩
@@ -4850,7 +4875,7 @@ private theorem readPackedDecl {br : parse.artifact.decls.BlockReader}
     · obtain ⟨ref, allowed, read⟩ := termReads
       exact blockTermIn phys read
     · cases wire : payload.kind <;> simp only [wire, PayloadKindRead] at kindRead
-      exact ⟨univs kindRead.2.2.2.2.2.2.2.1, univs kindRead.2.2.2.2.2.2.2.2⟩
+      exact ⟨univs kindRead.2.2.2.2.2.2.1, univs kindRead.2.2.2.2.2.2.2.1⟩
     · intro rule mem
       obtain ⟨ref, read⟩ := termReads rule mem
       exact blockTermIn phys read
@@ -6148,9 +6173,9 @@ open Lean.Parser.Tactic in
 local macro "keep_scope_support " prior:ident : tactic => `(tactic|
   (have source := $prior:ident
    refine ⟨⟨source.store.packed, source.store.extra, source.store.level_args,
-    source.store.wide_masks, source.store.nats, source.store.strs,
+    source.store.wide_masks, source.store.nats, source.store.strs, source.store.byte_arrays,
     source.store.free_bounds, source.store.packedBound, source.store.extraLe,
-    source.store.natsLe, source.store.strsLe, source.store.levelArgsBound,
+    source.store.natsLe, source.store.strsLe, source.store.byteArraysLe, source.store.levelArgsBound,
     source.store.wideMasksBound⟩, ?_, source.heads, source.previous, source.strings⟩
    exact ⟨source.chains.headsIn, source.chains.prevDown, source.chains.prevKeysIn,
      source.chains.prevInj, source.chains.headNotPrev,
@@ -6994,7 +7019,18 @@ private theorem quotient_type_frame
     keeps ck.en.t checked.en.t := by
   unfold quotient.check_quotient_type at call
   simp only [lift, bind_ok] at call
+  have succFrame : ∀ {t : term.Terms} {l : U32} {out : U32 × term.Terms},
+      term.Terms.succ t l = .ok out → keeps t out.2 := by
+    intro t l out h
+    unfold term.Terms.succ term.Universes.succ at h
+    obtain ⟨⟨i, u⟩, hlv, h⟩ := bind_eq_ok h
+    have hlv' : term.Terms.level t (.Succ l) = .ok (i, { t with u }) := by
+      simp only [term.Terms.level, hlv, bind_ok, Aeneas.Std.uncurry_apply_pair]
+    cases Result.ok_injective h
+    exact laws.level hlv'
   have kept : keeps ck.en.t ck.en.t := laws.sameStores rfl rfl
+  quotient_type_frame_step call kept laws succFrame => one terms
+  quotient_type_frame_step call kept laws laws.level => w terms
   quotient_type_frame_step call kept laws laws.node => sort terms
   quotient_type_frame_step call kept laws laws.node => prop terms
   quotient_type_frame_step call kept laws localFrame => alpha opened
@@ -7008,9 +7044,10 @@ private theorem quotient_type_frame
   obtain ⟨⟨stage, expected⟩, shaped, call⟩ := bind_eq_ok call
   have branch : keeps terms stage.en.t := by
     split at shaped
-    · obtain ⟨⟨_, _⟩, wrote, shaped⟩ := bind_eq_ok shaped
+    · obtain ⟨⟨_, t6⟩, hsw, shaped⟩ := bind_eq_ok shaped
+      obtain ⟨⟨_, _⟩, wrote, shaped⟩ := bind_eq_ok shaped
       cases Result.ok_injective shaped
-      exact bindFrame wrote
+      exact laws.trans (laws.node hsw) (bindFrame wrote)
     · obtain ⟨_, _, shaped⟩ := bind_eq_ok shaped
       split at shaped
       · obtain ⟨⟨_, _⟩, wrote, shaped⟩ := bind_eq_ok shaped
@@ -7351,7 +7388,7 @@ private theorem ReplayTermLayout.of_growth {a b : term.Terms} (grow : TermArenaG
     (levelMap : ReplayLevelMapFrame a.u.map b.u.map) : ReplayTermLayout a b :=
   ⟨by simp only [replayArenaBases, grow.scope.packed.base, grow.scope.extra.base,
     grow.scope.level_args.base, grow.scope.wide_masks.base, grow.scope.nats.base,
-    grow.scope.strs.base, grow.scope.freeBounds, grow.levels.base], levelMap⟩
+    grow.scope.strs.base, grow.scope.byte_arrays.base, grow.scope.freeBounds, grow.levels.base], levelMap⟩
 
 private theorem replayLevelMap {a : term.Terms} {node : level_ast.Univ} {out : U32 × term.Terms}
     (call : term.Terms.level a node = Result.ok out) : ReplayLevelMapFrame a.u.map out.2.u.map := by
@@ -7375,8 +7412,8 @@ private theorem replayTermLayout : CheckerTermFrame ReplayTermLayout where
   instantiate := fun run => .of_growth (terms_instantiate_levels_growth run) (replayInstantiateMap run)
   substMany := by
     intro _ _ _ _ _ call
-    obtain ⟨packed, extra, args, masks, nats, strs, bounds, u⟩ := terms_subst_many_bases call
-    exact ⟨by simp only [replayArenaBases, packed, extra, args, masks, nats, strs, bounds, u],
+    obtain ⟨packed, extra, args, masks, nats, strs, byteArrays, bounds, u⟩ := terms_subst_many_bases call
+    exact ⟨by simp only [replayArenaBases, packed, extra, args, masks, nats, strs, byteArrays, bounds, u],
       .of_eq (congrArg term.Universes.map u)⟩
 
 private theorem extendArenaCells {α : Type} [ArenaRecord α] {a b : verified_arena.Arena α}
@@ -7465,17 +7502,17 @@ private theorem replayTermsPacked {s : parse.Input} {t : term.Terms} {rows : U32
       extendArenaCells before.level_args after.level_args initial.level_args,
       extendArenaCells before.wide_masks after.wide_masks initial.wide_masks,
       extendArenaCells before.nats after.nats initial.nats,
-      extendArenaCells before.strs after.strs initial.strs⟩
+      extendArenaCells before.strs after.strs initial.strs,
+      extendArenaCells before.byte_arrays after.byte_arrays initial.byte_arrays⟩
   have levelsGrow : ArenaExtends s.t.u.levels t.u.levels :=
     extendArenaCells prior.terms.phys.levels.mem phys.levels.mem initial.levels
   have bases := layout.bases
   simp only [replayArenaBases, Prod.mk.injEq] at bases
-  obtain ⟨packedBase, extraBase, argsBase, masksBase, natsBase, strsBase, freeBase, levelsBase⟩ := bases
+  obtain ⟨packedBase, extraBase, argsBase, masksBase, natsBase, strsBase, byteArraysBase, freeBase, levelsBase⟩ := bases
   have grow : ArenasExtend s { s with t } :=
     ⟨initial, (ArenasExtend.refl s).2.1, termGrow, levelsGrow, .refl _, .refl _⟩
   obtain ⟨img, paired, base⟩ := prior.baseCoherence
-  have hintsAt := backing
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hintPacked, _⟩ := hintsAt
+  have hintPacked := packedHintsKept backing
   have levelsLe := arenaLen_le_of_extends prior.terms.phys.levels.mem phys.levels.mem levelsGrow
   let mid : parse.Input := { s with t := { s.t with u := t.u } }
   have midGrow : ArenasExtend s mid := levelArenaStep prior.terms.phys.levels phys.levels levelsGrow
@@ -7483,7 +7520,7 @@ private theorem replayTermsPacked {s : parse.Input} {t : term.Terms} {rows : U32
     levelsBase rfl rfl layout.levelMap.flat midGrow le_rfl levelsLe
   have ⟨coherent, extending⟩ := artifactBaseCoherence (s := mid) midImage midBase before after termGrow
     packedBase extraBase argsBase masksBase
-    natsBase strsBase freeBase hintPacked
+    natsBase strsBase byteArraysBase freeBase hintPacked
   have extending' (i : alloc.sync.Arc flat.Image) (same : img = some i) :
       ExtendingBaseOK { s with t } i := by
     obtain ⟨old⟩ := extending i same
@@ -7497,6 +7534,7 @@ private theorem replayTermsPacked {s : parse.Input} {t : term.Terms} {rows : U32
       wideMasks := after.wide_masks.bounded
       nats := after.nats.bounded
       strs := after.strs.bounded
+      byteArrays := after.byte_arrays.bounded
       freeBounds := after.free_bounds.bounded
       levels := phys.levels.mem.bounded }
     termNames := termNames
@@ -7508,6 +7546,7 @@ private theorem replayTermsPacked {s : parse.Input} {t : term.Terms} {rows : U32
     wideMasksBase := masksBase.symm ▸ prior.wideMasksBase
     natsBase := natsBase.symm ▸ prior.natsBase
     strsBase := strsBase.symm ▸ prior.strsBase
+    byteArraysBase := byteArraysBase.symm ▸ prior.byteArraysBase
     freeBoundsBase := freeBase.symm ▸ prior.freeBoundsBase
     levelsBase := levelsBase.symm ▸ prior.levelsBase
     levelMapFlat := layout.levelMap.packed prior.levelMapFlat
@@ -8021,7 +8060,7 @@ private theorem quotient_type_verdict_packed
   unfold quotientTypeVerdict
   obtain ⟨same, _, check, run⟩ := body_bind_ok run
   have store := stageWF.storeWF
-  erw [Leap.Host.Transfer.term.Terms.same_structure_src store.packed store.extra store.level_args store.nats store.strs legal check, bind_ok]
+  erw [Leap.Host.Transfer.term.Terms.same_structure_src store.packed store.extra store.level_args store.nats store.strs store.byte_arrays legal check, bind_ok]
   have legal := quotientSourceRest legal check
   by_cases matching : same = true
   · rw [ite_eq_left matching]
@@ -8071,10 +8110,11 @@ private theorem quotient_type_verdict_packed
     cases refused
 
 private noncomputable def quotientExpectedBranch (ck : check.Checker) (kind : Str) (isType : Bool)
-    (alpha rel a b qTy prop sortU u v mk eq : U32) : Result (check.Checker × U32) := do
+    (alpha rel a b qTy prop _sortU u v w mk eq : U32) : Result (check.Checker × U32) := do
   if isType = true then
+    let (sw, t6) ← ck.en.t.node (.Sort w)
     let args ← lift (Array.to_slice (Array.make 2#usize ((alpha :: rel :: List.nil) : List U32)))
-    let (expected, out) ← ck.bind args sortU false
+    let (expected, out) ← check.Checker.bind { ck with en := { ck.en with t := t6 } } args sw false
     Result.ok (out, expected)
   else
     let ctor ← Str.Insts.CoreCmpPartialEqStr.eq kind (toStr "ctor")
@@ -8090,11 +8130,12 @@ private noncomputable def quotientExpectedBranch (ck : check.Checker) (kind : St
         quotientIndExpected ck kind alpha rel a qTy prop u mk
 
 private noncomputable def quotientExpectedBranchBody (ck : check.Checker) (kind : Str) (isType : Bool)
-    (alpha rel a b qTy prop sortU u v mk eq : U32) : Body pureSignature (check.Checker × U32) :=
+    (alpha rel a b qTy prop _sortU u v w mk eq : U32) : Body pureSignature (check.Checker × U32) :=
   if isType = true then
-    (Body.lift (lift (Array.to_slice (Array.make 2#usize ((alpha :: rel :: List.nil) : List U32))))).bind fun args =>
-      (Twin.Body.Kernel.check.Checker.bind ck args sortU false).bind fun out =>
-        Body.lift (let (ty, stage) := out; Result.ok (stage, ty))
+    (Twin.Body.Kernel.term.Terms.node ck.en.t (.Sort w)).bind fun sw =>
+      (Body.lift (lift (Array.to_slice (Array.make 2#usize ((alpha :: rel :: List.nil) : List U32))))).bind fun args =>
+        (Twin.Body.Kernel.check.Checker.bind { ck with en := { ck.en with t := sw.2 } } args sw.1 false).bind fun out =>
+          Body.lift (let (ty, stage) := out; Result.ok (stage, ty))
   else
     (Body.lift (Str.Insts.CoreCmpPartialEqStr.eq kind (toStr "ctor"))).bind fun ctor =>
       if ctor = true then
@@ -8109,17 +8150,17 @@ private noncomputable def quotientExpectedBranchBody (ck : check.Checker) (kind 
 private theorem quotient_expected_branch_packed
     {owner : Option InputId} {q rest : Cursor pureSignature}
     {rows : U32 → Option env.Decl} {start current stage : check.Checker} {roots : List U32}
-    {alpha rel a b qTy prop sortU u v mk eq expected : U32} {kind : Str} {isType : Bool}
+    {alpha rel a b qTy prop sortU u v w mk eq expected : U32} {kind : Str} {isType : Bool}
     (tok : limits.CancelToken) (wf : EvalTransferWF current.en) (ready : RecordedModeOK current.en)
     (built : QuotientReplayBuild rows (withTokenChecker tok start) (withTokenChecker tok current) roots)
     (alphaAt : alpha ∈ roots) (relAt : rel ∈ roots) (aAt : a ∈ roots) (bAt : b ∈ roots)
-    (qAt : qTy ∈ roots) (propAt : prop ∈ roots) (sortAt : sortU ∈ roots)
+    (qAt : qTy ∈ roots) (propAt : prop ∈ roots) (_sortAt : sortU ∈ roots)
     (mkBound : mk.val < arenaLen start.en.env.names) (eqBound : eq.val < arenaLen start.en.env.names)
     (legal : AllReplies (LegalReply pureClosures owner) q)
-    (build : (quotientExpectedBranchBody current kind isType alpha rel a b qTy prop sortU u v mk eq).eval
-      (quotientExpectedBranchBody current kind isType alpha rel a b qTy prop sortU u v mk eq).entry q =
+    (build : (quotientExpectedBranchBody current kind isType alpha rel a b qTy prop sortU u v w mk eq).eval
+      (quotientExpectedBranchBody current kind isType alpha rel a b qTy prop sortU u v w mk eq).entry q =
         .ok ((stage, expected), rest)) :
-    quotientExpectedBranch (withTokenChecker tok current) kind isType alpha rel a b qTy prop sortU u v mk eq =
+    quotientExpectedBranch (withTokenChecker tok current) kind isType alpha rel a b qTy prop sortU u v w mk eq =
       .ok (withTokenChecker tok stage, expected) ∧ EvalTransferWF stage.en ∧ RecordedModeOK stage.en ∧
         ∃ roots, QuotientReplayBuild rows (withTokenChecker tok start) (withTokenChecker tok stage) roots := by
   unfold quotientExpectedBranchBody at build
@@ -8127,6 +8168,17 @@ private theorem quotient_expected_branch_packed
   by_cases typeKind : isType = true
   · rw [ite_eq_left typeKind]
     replace build := (body_dite_pos typeKind).symm.trans build
+    obtain ⟨⟨sw, t6⟩, _, hsw, build⟩ := body_bind_ok build
+    obtain ⟨eqSw, termsSw, levelsSw, grownSw⟩ :=
+      term_node_flat_src (TermsFlatWF.of_evalTransferWF wf) legal hsw
+    erw [eqSw, bind_ok]
+    simp only [Aeneas.Std.uncurry_apply_pair]
+    have legal := quotientSourceRest legal hsw
+    have wf := EvalTransferWF.withTerms wf termsSw levelsSw
+    have built : QuotientReplayBuild rows (withTokenChecker tok start)
+        (withTokenChecker tok { current with en := { current.en with t := t6 } }) (sw :: roots) :=
+      ⟨built.phys.sort eqSw, built.layout.trans (replayNodeLayout eqSw),
+        built.support.trans (replayNodeSupport eqSw)⟩
     obtain ⟨_, made, build⟩ := body_bind_lift_ok build
     rw [made, bind_ok]
     quotient_finish_build_packed made
@@ -8154,22 +8206,24 @@ private theorem quotient_expected_branch_packed
 
 private noncomputable def quotientCheckTypeBody (ck : check.Checker) (d : env.Decl) (kind : Str)
     (quot mk eq u v : U32) : Body pureSignature (BlockVerdict × check.Checker) :=
-  (Twin.Body.Kernel.term.Terms.node ck.en.t (.Sort u)).bind fun sort =>
-    (Twin.Body.Kernel.term.Terms.node sort.2 (.Sort 0#u32)).bind fun prop =>
-      (Twin.Body.Kernel.check.Checker.local { ck with en := { ck.en with t := prop.2 } } sort.1 none none).bind fun alpha =>
-        (Twin.Body.Kernel.check.Checker.local alpha.2 alpha.1 none none).bind fun a =>
-          (Twin.Body.Kernel.check.Checker.local a.2 alpha.1 none none).bind fun b =>
-            (Body.lift (lift (Array.to_slice (Array.make 2#usize ([a.1, b.1] : List U32))))).bind fun args =>
-              (Twin.Body.Kernel.check.Checker.bind b.2 args prop.1 false).bind fun related =>
-                (Twin.Body.Kernel.check.Checker.local related.2 related.1 none none).bind fun rel =>
-                  (Body.lift (lift (Array.to_slice (Array.make 1#usize ([u] : List U32))))).bind fun levels =>
-                    (Twin.Body.Kernel.term.Terms.constant rel.2.en.t quot levels).bind fun head =>
-                      (Body.lift (lift (Array.to_slice (Array.make 2#usize ([alpha.1, rel.1] : List U32))))).bind fun args =>
-                        (Twin.Body.Kernel.term.Terms.apps head.2 head.1 args).bind fun applied =>
-                          (Body.lift (Str.Insts.CoreCmpPartialEqStr.eq kind (toStr "type"))).bind fun isType =>
-                            (quotientExpectedBranchBody { rel.2 with en := { rel.2.en with t := applied.2 } }
-                                kind isType alpha.1 rel.1 a.1 b.1 applied.1 prop.1 sort.1 u v mk eq).bind fun stage =>
-                              quotientTypeVerdictBody stage.1 d.ty stage.2
+  (Twin.Body.Kernel.term.Terms.succ ck.en.t 0#u32).bind fun one =>
+    (Twin.Body.Kernel.term.Terms.level one.2 (.Max one.1 u)).bind fun w =>
+      (Twin.Body.Kernel.term.Terms.node w.2 (.Sort u)).bind fun sort =>
+        (Twin.Body.Kernel.term.Terms.node sort.2 (.Sort 0#u32)).bind fun prop =>
+          (Twin.Body.Kernel.check.Checker.local { ck with en := { ck.en with t := prop.2 } } sort.1 none none).bind fun alpha =>
+            (Twin.Body.Kernel.check.Checker.local alpha.2 alpha.1 none none).bind fun a =>
+              (Twin.Body.Kernel.check.Checker.local a.2 alpha.1 none none).bind fun b =>
+                (Body.lift (lift (Array.to_slice (Array.make 2#usize ([a.1, b.1] : List U32))))).bind fun args =>
+                  (Twin.Body.Kernel.check.Checker.bind b.2 args prop.1 false).bind fun related =>
+                    (Twin.Body.Kernel.check.Checker.local related.2 related.1 none none).bind fun rel =>
+                      (Body.lift (lift (Array.to_slice (Array.make 1#usize ([u] : List U32))))).bind fun levels =>
+                        (Twin.Body.Kernel.term.Terms.constant rel.2.en.t quot levels).bind fun head =>
+                          (Body.lift (lift (Array.to_slice (Array.make 2#usize ([alpha.1, rel.1] : List U32))))).bind fun args =>
+                            (Twin.Body.Kernel.term.Terms.apps head.2 head.1 args).bind fun applied =>
+                              (Body.lift (Str.Insts.CoreCmpPartialEqStr.eq kind (toStr "type"))).bind fun isType =>
+                                (quotientExpectedBranchBody { rel.2 with en := { rel.2.en with t := applied.2 } }
+                                    kind isType alpha.1 rel.1 a.1 b.1 applied.1 prop.1 sort.1 u v w.1 mk eq).bind fun stage =>
+                                  quotientTypeVerdictBody stage.1 d.ty stage.2
 
 private theorem quotient_check_type_body_eq (ck : check.Checker) (d : env.Decl) (kind : Str)
     (quot mk eq u v : U32) :
@@ -8178,7 +8232,9 @@ private theorem quotient_check_type_body_eq (ck : check.Checker) (d : env.Decl) 
 
 private noncomputable def quotientCheckTypeSource (ck : check.Checker) (d : env.Decl) (kind : Str)
     (quot mk eq u v : U32) : Result (BlockVerdict × check.Checker) := do
-  let (sort, terms) ← ck.en.t.node (.Sort u)
+  let (one, terms) ← ck.en.t.succ 0#u32
+  let (w, terms) ← terms.level (.Max one u)
+  let (sort, terms) ← terms.node (.Sort u)
   let (prop, terms) ← terms.node (.Sort 0#u32)
   let (alpha, ck) ← check.Checker.local { ck with en := { ck.en with t := terms } } sort none none
   let (a, ck) ← ck.local alpha none none
@@ -8192,7 +8248,7 @@ private noncomputable def quotientCheckTypeSource (ck : check.Checker) (d : env.
   let (applied, terms) ← terms.apps head args
   let isType ← Str.Insts.CoreCmpPartialEqStr.eq kind (toStr "type")
   let (stage, expected) ← quotientExpectedBranch { ck with en := { ck.en with t := terms } }
-    kind isType alpha rel a b applied prop sort u v mk eq
+    kind isType alpha rel a b applied prop sort u v w mk eq
   quotientTypeVerdict stage d.ty expected
 
 private theorem quotient_check_type_source_eq (ck : check.Checker) (d : env.Decl) (kind : Str)
@@ -8227,6 +8283,65 @@ private theorem quotientCheckTypeRunPacked
   unfold quotientCheckTypeBody at run
   rw [quotient_check_type_source_eq]
   unfold quotientCheckTypeSource
+  obtain ⟨⟨one, t1⟩, _, hsucc, run⟩ := body_bind_ok run
+  have eqSucc : ck.en.t.succ 0#u32 = .ok (one, t1) :=
+    Leap.Host.Transfer.term.Terms.succ_src wf.termLevelsWF wf.termLevelMapFlat legal hsucc
+  erw [eqSucc, bind_ok]
+  simp only [Aeneas.Std.uncurry_apply_pair]
+  have legal := quotientSourceRest legal hsucc
+  have hsuccLv : term.Terms.level ck.en.t (.Succ 0#u32) = .ok (one, t1) := by
+    unfold term.Terms.succ term.Universes.succ at eqSucc
+    obtain ⟨⟨i, u'⟩, hlv, eqSucc⟩ := bind_eq_ok eqSucc
+    cases Result.ok_injective eqSucc
+    simp only [term.Terms.level, hlv, bind_ok, Aeneas.Std.uncurry_apply_pair]
+  have hsuccWf : ArenaWF t1.u.levels ∧ ∀ fm, (alloc.sync.Arc.deref t1.u.map.base).flat = some fm →
+      FlatBaseOK PairUnivU32.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries := by
+    have hsuccU : term.Universes.level ck.en.t.u (.Succ 0#u32) = .ok (one, t1.u) := by
+      unfold term.Terms.level at hsuccLv
+      obtain ⟨⟨_, _⟩, hlv, hsuccLv⟩ := bind_eq_ok hsuccLv
+      cases Result.ok_injective hsuccLv; exact hlv
+    unfold term.Universes.level at hsuccU
+    obtain ⟨⟨_, _, _⟩, hint, hsuccU⟩ := bind_eq_ok hsuccU
+    obtain ⟨_, _, hsuccU⟩ := bind_eq_ok hsuccU
+    rw [← (Prod.mk.inj (Result.ok_injective hsuccU)).2]
+    exact Leap.Host.Transfer.verified_level_store.intern_wf wf.termLevelsWF wf.termLevelMapFlat hint
+  have hsuccScope : t1.scope = ck.en.t.scope := by
+    unfold term.Terms.succ at eqSucc
+    obtain ⟨⟨_, _⟩, _, eqSucc⟩ := bind_eq_ok eqSucc
+    cases Result.ok_injective eqSucc; rfl
+  have wf : EvalTransferWF { ck.en with t := t1 } :=
+    { wf with storeWF := hsuccScope ▸ wf.storeWF, termLevelsWF := hsuccWf.1, termLevelMapFlat := hsuccWf.2 }
+  have built : QuotientReplayBuild rows (withTokenChecker tok ck)
+      (withTokenChecker tok { ck with en := { ck.en with t := t1 } }) ([]) :=
+    ⟨built.phys.succ eqSucc, built.layout.trans (replayTermLayout.level hsuccLv),
+      built.support.trans (levelSupport hsuccLv)⟩
+  obtain ⟨⟨w, t2⟩, _, hmax, run⟩ := body_bind_ok run
+  have eqMax : t1.level (.Max one u) = .ok (w, t2) :=
+    Leap.Host.Transfer.term.Terms.level_src wf.termLevelsWF wf.termLevelMapFlat legal hmax
+  erw [eqMax, bind_ok]
+  simp only [Aeneas.Std.uncurry_apply_pair]
+  have legal := quotientSourceRest legal hmax
+  have hmaxWf : ArenaWF t2.u.levels ∧ ∀ fm, (alloc.sync.Arc.deref t2.u.map.base).flat = some fm →
+      FlatBaseOK PairUnivU32.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries := by
+    have hmaxU : term.Universes.level t1.u (.Max one u) = .ok (w, t2.u) := by
+      unfold term.Terms.level at eqMax
+      obtain ⟨⟨_, _⟩, hlv, eqMax⟩ := bind_eq_ok eqMax
+      cases Result.ok_injective eqMax; exact hlv
+    unfold term.Universes.level at hmaxU
+    obtain ⟨⟨_, _, _⟩, hint, hmaxU⟩ := bind_eq_ok hmaxU
+    obtain ⟨_, _, hmaxU⟩ := bind_eq_ok hmaxU
+    rw [← (Prod.mk.inj (Result.ok_injective hmaxU)).2]
+    exact Leap.Host.Transfer.verified_level_store.intern_wf wf.termLevelsWF wf.termLevelMapFlat hint
+  have hmaxScope : t2.scope = t1.scope := by
+    unfold term.Terms.level at eqMax
+    obtain ⟨⟨_, _⟩, _, eqMax⟩ := bind_eq_ok eqMax
+    cases Result.ok_injective eqMax; rfl
+  have wf : EvalTransferWF { ck.en with t := t2 } :=
+    { wf with storeWF := hmaxScope ▸ wf.storeWF, termLevelsWF := hmaxWf.1, termLevelMapFlat := hmaxWf.2 }
+  have built : QuotientReplayBuild rows (withTokenChecker tok ck)
+      (withTokenChecker tok { ck with en := { ck.en with t := t2 } }) ([]) :=
+    ⟨built.phys.level (node := .Max one u) trivial eqMax, built.layout.trans (replayTermLayout.level eqMax),
+      built.support.trans (levelSupport eqMax)⟩
   quotient_term_build term_node_flat_src, (QuotBuild.sort built.phys), replayNodeLayout, replayNodeSupport
   let sortU := result
   quotient_term_build term_node_flat_src, (QuotBuild.sort built.phys), replayNodeLayout, replayNodeSupport
@@ -8259,12 +8374,12 @@ private theorem quotientCheckTypeRunPacked
   refine quotientBindAcceptingPostFrame (a := (withTokenChecker tok stage, expected))
     (P := EvalTransferWF stage.en ∧ RecordedModeOK stage.en ∧
       ∃ roots, QuotientReplayBuild rows (withTokenChecker tok ck) (withTokenChecker tok stage) roots) ?_ ?_
-  · change (quotientExpectedBranchBody current kind isType alpha rel a b qTy prop sortU u v mk eqName).eval
-      (quotientExpectedBranchBody current kind isType alpha rel a b qTy prop sortU u v mk eqName).entry _ =
+  · change (quotientExpectedBranchBody current kind isType alpha rel a b qTy prop sortU u v w mk eqName).eval
+      (quotientExpectedBranchBody current kind isType alpha rel a b qTy prop sortU u v w mk eqName).entry _ =
         .ok ((stage, expected), _) at build
     exact quotient_expected_branch_packed (start := ck) (current := current) (stage := stage)
       (alpha := alpha) (rel := rel) (a := a) (b := b) (qTy := qTy) (prop := prop) (sortU := sortU)
-      (u := u) (v := v) (mk := mk) (eq := eqName) (expected := expected)
+      (u := u) (v := v) (w := w) (mk := mk) (eq := eqName) (expected := expected)
       (kind := kind) (isType := isType) tok wf ready built
       (by quotient_replay_mem) (by quotient_replay_mem) (by quotient_replay_mem) (by quotient_replay_mem)
       (by quotient_replay_mem) (by quotient_replay_mem) (by quotient_replay_mem)
@@ -8604,7 +8719,7 @@ private noncomputable def quotientEqFormer (cfg : limits.Config) (s : parse.Inpu
   match found with
   | .Ok row =>
     match row.kind with
-    | .Inductive params fields ctors _ _ nested all _ _ =>
+    | .Inductive params fields ctors _ nested all _ _ _ _ _ _ _ =>
       match params.val with
       | 2 =>
         match fields.val with
@@ -8634,8 +8749,9 @@ private noncomputable def quotientEqFormerBody (cfg : limits.Config) (s : parse.
     env.Kind.casesOn row.kind badInductive (Function.const _ (Function.const _ badInductive))
       badInductive
       (fun params fields ctors =>
-        Function.const _ (Function.const _ (fun nested all =>
-          Function.const _ (Function.const _ (
+        Function.const _ (fun nested all =>
+          Function.const _ (Function.const _ (Function.const _ (Function.const _
+            (Function.const _ (Function.const _ (Function.const _ (
             if params.val = 2 then
               if fields.val = 1 then
                 (Body.lift (alloc.vec.Vec.as_slice alloc.alloc.Global all)).bind fun members =>
@@ -8650,7 +8766,7 @@ private noncomputable def quotientEqFormerBody (cfg : limits.Config) (s : parse.
                         (Twin.Body.Kernel.env.Environment.get s.env ctor).bind fun found =>
                           checkQuotientEqCtorBody cfg s t key row found
               else badInductive
-            else badInductive)))))
+            else badInductive)))))))))
       (Function.const _ (Function.const _ (Function.const _ badInductive)))
       (Function.const _ (Function.const _ (Function.const _ (Function.const _
         (Function.const _ (Function.const _ (Function.const _ badInductive)))))))
@@ -8677,7 +8793,7 @@ private theorem quotient_eq_former_frame {cfg : limits.Config} {owner : Option I
     rcases info with ⟨eqName, eqParams, eqTy, familyKind, eqUnsafe, eqPartial, eqIdentity⟩
     cases familyKind
     all_goals try (dsimp only at eqRun ⊢; quotient_gate_return eqRun)
-    case Inductive params fields ctors types positions nested all refineCount reflexive =>
+    case Inductive params fields ctors rec nested all res idx imp kF proj eta large =>
       dsimp only at eqRun ⊢
       by_cases paramsAt : params.val = 2
       · replace eqRun := (body_dite_pos paramsAt).symm.trans eqRun
@@ -9851,7 +9967,7 @@ private theorem replayNameFresh {s t : parse.Input} {k : Model.KM} {rows after :
     rw [same, vacant] at found
     cases found
   refine ⟨nonanon, absent, ?_⟩
-  rintro ⟨former, member, np, ni, ctors, rec, refl, nst, all, res, idx, kind, generated⟩
+  rintro ⟨former, member, np, ni, ctors, rec, nst, all, res, idx, imp, isK, proj, eta, large, kind, generated⟩
   have entries : k.toK.entries = k₀.flushed.toK.entries := by
     simp only [openInv.2.2.2.2.2.2.2, Model.KM.toK]
   rw [entries] at member absent
@@ -10030,7 +10146,7 @@ private theorem decodeTermRecord_refs {P : Model.DRef → Prop} {levels : _root_
   have child {w : ModuleWire.WireRow} {t : Model.STerm} (atChild : Model.lookupSelf terms w = some t) :
       ∀ ref ∈ t.refs, P ref := all _ (lookupSelf_mem atChild)
   cases rec with
-  | bound | natLit | strLit =>
+  | bound | natLit | strLit | byteArrayLit =>
     cases Option.some.inj decoded
     simp [Model.STerm.refs]
   | sort =>
@@ -10093,7 +10209,8 @@ private theorem decodeTermsFrom_all {P : Model.STerm → Prop} {levels : _root_.
 private abbrev ReplayTermLiterals (lits : parse.artifact.arena.Needs) (ν : Nat → Model.Name)
     (deps : Nat → Nat → Model.Name) (t : Model.STerm) : Prop :=
   (Model.TermHasNatTree (t.inst ν deps) → lits.nat = true) ∧
-  (Model.TermHasStrTree (t.inst ν deps) → lits.string = true)
+  (Model.TermHasStrTree (t.inst ν deps) → lits.string = true) ∧
+  (Model.TermHasByteArrayTree (t.inst ν deps) → lits.byte_array = true)
 
 private theorem decodeTermRecord_literals
     {lits : parse.artifact.arena.Needs} {ν : Nat → Model.Name} {deps : Nat → Nat → Model.Name}
@@ -10102,6 +10219,7 @@ private theorem decodeTermRecord_literals
     (prior : ∀ t ∈ terms.toList, ReplayTermLiterals lits ν deps t)
     (nat : ∀ words, rec = .natLit words → lits.nat = true)
     (str : ∀ text, rec = .strLit text → lits.string = true)
+    (bytes : ∀ bs, rec = .byteArrayLit bs → lits.byte_array = true)
     (decode : decodeTermRecord levels terms rec = some tm) :
     ReplayTermLiterals lits ν deps tm := by
   unfold ReplayTermLiterals
@@ -10110,19 +10228,20 @@ private theorem decodeTermRecord_literals
   cases rec
   case bound =>
     cases Option.some.inj decode
-    simp [Model.STerm.inst, Model.TermHasNatTree, Model.TermHasStrTree]
+    simp [Model.STerm.inst, Model.TermHasNatTree, Model.TermHasStrTree, Model.TermHasByteArrayTree]
   case sort | const =>
     obtain ⟨_, _, eq⟩ := Option.bind_eq_some_iff.mp decode
     cases Option.some.inj eq
-    simp [Model.STerm.inst, Model.TermHasNatTree, Model.TermHasStrTree]
+    simp [Model.STerm.inst, Model.TermHasNatTree, Model.TermHasStrTree, Model.TermHasByteArrayTree]
   case app | lam | pi =>
     obtain ⟨_, left, after⟩ := Option.bind_eq_some_iff.mp decode
     obtain ⟨_, right, eq⟩ := Option.bind_eq_some_iff.mp after
     cases Option.some.inj eq
     have l := child left
     have r := child right
-    simp only [Model.STerm.inst, Model.TermHasNatTree, Model.TermHasStrTree]
-    exact ⟨fun has => has.elim l.1 r.1, fun has => has.elim l.2 r.2⟩
+    simp only [Model.STerm.inst, Model.TermHasNatTree, Model.TermHasStrTree, Model.TermHasByteArrayTree]
+    exact ⟨fun has => has.elim l.1 r.1, fun has => has.elim l.2.1 r.2.1,
+      fun has => has.elim l.2.2 r.2.2⟩
   case letE =>
     obtain ⟨_, ty, after⟩ := Option.bind_eq_some_iff.mp decode
     obtain ⟨_, val, after⟩ := Option.bind_eq_some_iff.mp after
@@ -10131,20 +10250,24 @@ private theorem decodeTermRecord_literals
     have t := child ty
     have v := child val
     have b := child body
-    simp only [Model.STerm.inst, Model.TermHasNatTree, Model.TermHasStrTree]
+    simp only [Model.STerm.inst, Model.TermHasNatTree, Model.TermHasStrTree, Model.TermHasByteArrayTree]
     exact ⟨fun has => has.elim t.1 (fun rest => rest.elim v.1 b.1),
-      fun has => has.elim t.2 (fun rest => rest.elim v.2 b.2)⟩
+      fun has => has.elim t.2.1 (fun rest => rest.elim v.2.1 b.2.1),
+      fun has => has.elim t.2.2 (fun rest => rest.elim v.2.2 b.2.2)⟩
   case proj =>
     obtain ⟨_, subject, eq⟩ := Option.bind_eq_some_iff.mp decode
     cases Option.some.inj eq
-    simpa only [ReplayTermLiterals, Model.STerm.inst, Model.TermHasNatTree, Model.TermHasStrTree]
+    simpa only [ReplayTermLiterals, Model.STerm.inst, Model.TermHasNatTree, Model.TermHasStrTree, Model.TermHasByteArrayTree]
       using child subject
   case natLit =>
     cases Option.some.inj decode
-    exact ⟨fun _ => nat _ rfl, False.elim⟩
+    exact ⟨fun _ => nat _ rfl, False.elim, False.elim⟩
   case strLit =>
     cases Option.some.inj decode
-    exact ⟨False.elim, fun _ => str _ rfl⟩
+    exact ⟨False.elim, fun _ => str _ rfl, False.elim⟩
+  case byteArrayLit =>
+    cases Option.some.inj decode
+    exact ⟨False.elim, False.elim, fun _ => bytes _ rfl⟩
 
 private theorem decodeRow_literals
     {names : _root_.Array Model.Name} {levels : _root_.Array Model.ULevel}
@@ -10154,7 +10277,8 @@ private theorem decodeRow_literals
     (termsLit : ∀ t ∈ terms.toList, ReplayTermLiterals lits ν deps t)
     (decode : Model.decodeRow names levels terms dm pl = some row) :
     (Model.RowHasNatTree (row.inst ν deps i) → lits.nat = true) ∧
-    (Model.RowHasStrTree (row.inst ν deps i) → lits.string = true) := by
+    (Model.RowHasStrTree (row.inst ν deps i) → lits.string = true) ∧
+    (Model.RowHasByteArrayTree (row.inst ν deps i) → lits.byte_array = true) := by
   obtain ⟨_, _, decode⟩ := Option.bind_eq_some_iff.mp decode
   obtain ⟨_, _, decode⟩ := Option.bind_eq_some_iff.mp decode
   obtain ⟨_, ty, decode⟩ := Option.bind_eq_some_iff.mp decode
@@ -10167,8 +10291,9 @@ private theorem decodeRow_literals
     obtain ⟨_, value, same⟩ := Option.bind_eq_some_iff.mp kd
     cases Option.some.inj same
     have valueLit := termsLit _ (lookupSelf_mem value)
-    simp only [Model.SRow.inst, Model.SKind.inst, Model.RowHasNatTree, Model.RowHasStrTree]
-    tauto
+    simp only [Model.SRow.inst, Model.SKind.inst, Model.RowHasNatTree, Model.RowHasStrTree, Model.RowHasByteArrayTree]
+    exact ⟨fun h => h.elim tyLit.1 valueLit.1, fun h => h.elim tyLit.2.1 valueLit.2.1,
+      fun h => h.elim tyLit.2.2 valueLit.2.2⟩
   case recursor =>
     obtain ⟨rules, decoded, same⟩ := Option.bind_eq_some_iff.mp kd
     cases Option.some.inj same
@@ -10178,24 +10303,28 @@ private theorem decodeRow_literals
       obtain ⟨_, rhs, result⟩ := Option.bind_eq_some_iff.mp read
       cases Option.some.inj result
       exact termsLit _ (lookupSelf_mem rhs)
-    constructor
+    refine ⟨?_, ?_, ?_⟩
     · rintro (type | ⟨rl, ruleMem, rhs⟩)
       · exact tyLit.1 type
       · obtain ⟨raw, member, rfl⟩ := List.mem_map.mp ruleMem
         exact (ruleLit raw member).1 rhs
     · rintro (type | ⟨rl, ruleMem, rhs⟩)
-      · exact tyLit.2 type
+      · exact tyLit.2.1 type
       · obtain ⟨raw, member, rfl⟩ := List.mem_map.mp ruleMem
-        exact (ruleLit raw member).2 rhs
+        exact (ruleLit raw member).2.1 rhs
+    · rintro (type | ⟨rl, ruleMem, rhs⟩)
+      · exact tyLit.2.2 type
+      · obtain ⟨raw, member, rfl⟩ := List.mem_map.mp ruleMem
+        exact (ruleLit raw member).2.2 rhs
   case «inductive» =>
     obtain ⟨_, _, rest⟩ := Option.bind_eq_some_iff.mp kd
     obtain ⟨_, _, same⟩ := Option.bind_eq_some_iff.mp rest
     cases Option.some.inj same
-    simpa only [ReplayTermLiterals, Model.SRow.inst, Model.SKind.inst, Model.RowHasNatTree, Model.RowHasStrTree,
+    simpa only [ReplayTermLiterals, Model.SRow.inst, Model.SKind.inst, Model.RowHasNatTree, Model.RowHasStrTree, Model.RowHasByteArrayTree,
       or_false] using tyLit
   all_goals
     cases Option.some.inj kd
-    simpa only [ReplayTermLiterals, Model.SRow.inst, Model.SKind.inst, Model.RowHasNatTree, Model.RowHasStrTree,
+    simpa only [ReplayTermLiterals, Model.SRow.inst, Model.SKind.inst, Model.RowHasNatTree, Model.RowHasStrTree, Model.RowHasByteArrayTree,
       or_false] using tyLit
 
 private theorem payloadKindRefsBound {rows : parse.artifact.arena.Rows}
@@ -10232,7 +10361,7 @@ private theorem payloadKindRefsBound {rows : parse.artifact.arena.Rows}
     obtain ⟨_, _, after⟩ := Option.bind_eq_some_iff.mp decode
     obtain ⟨_, _, eq⟩ := Option.bind_eq_some_iff.mp after
     cases Option.some.inj eq
-    obtain ⟨_, _, _, _, _, ctors, all, _, _⟩ := read
+    obtain ⟨_, _, _, _, ctors, all, _⟩ := read
     intro r mem
     rcases List.mem_append.mp mem with left | right
     · exact refs ctors r left
@@ -10295,7 +10424,7 @@ private theorem payloadIdentityRefsBound {rows : parse.artifact.arena.Rows}
     exact termsRefs _ (lookupSelf_mem atTerm)
   case former.some =>
     cases Option.some.inj decode
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, ctors, all⟩ := read
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, ctors, all⟩ := read
     intro r mem
     rcases List.mem_append.mp mem with left | right
     · exact refs ctors r left
@@ -11103,7 +11232,8 @@ theorem import_replay_sim_with_tables {cfgAt : Std.Usize → limits.Config} {s s
         DirectoryDisplays s' observed.directory arows ∧
         ∀ r ∈ new.flatMap (·.wireRows),
           (Model.RowHasNatTree r → ∀ nm ∈ natLitNames, Spelled s'.env nm) ∧
-          (Model.RowHasStrTree r → ∀ nm ∈ strLitNames, Spelled s'.env nm) := by
+          (Model.RowHasStrTree r → ∀ nm ∈ strLitNames, Spelled s'.env nm) ∧
+          (Model.RowHasByteArrayTree r → ∀ nm ∈ byteArrayLitNames, Spelled s'.env nm) := by
   obtain ⟨call⟩ := replay_binds hcall
   obtain ⟨manifest, parsedManifest, sameName, _, direct⟩ := hpre
   obtain ⟨records, decodedRecords, decodedSection⟩ := Option.bind_eq_some_iff.mp henc
@@ -11272,7 +11402,8 @@ theorem import_replay_sim_with_tables {cfgAt : Std.Usize → limits.Config} {s s
     intro terms rec tm prior mem read
     exact decodeTermRecord_literals prior
       (fun words same => termTrace.literal_records.1 words (same ▸ mem))
-      (fun text same => termTrace.literal_records.2 text (same ▸ mem)) read
+      (fun text same => termTrace.literal_records.2.1 text (same ▸ mem))
+      (fun bytes same => termTrace.literal_records.2.2 bytes (same ▸ mem)) read
   obtain ⟨rawBlocks, rawBlockCount, payloadTrace⟩ := read_blocks_payloads call.readBlocks
   obtain ⟨rawPayloads, foundPayloads, payloadFields⟩ := replayPayloadFields payloadTrace hdirLen.1.symm
     (by simpa only [show (0#usize : Usize).val = 0 from rfl, Nat.sub_zero] using rawBlockCount)
@@ -11521,15 +11652,22 @@ theorem import_replay_sim_with_tables {cfgAt : Std.Usize → limits.Config} {s s
       obtain ⟨i, inside, rfl⟩ := replayInstRow member
       obtain ⟨_, _, _, _, _, _, _, _, _, decode⟩ := decodeAtIndex i inside
       have flags := decodeRow_literals (i := i) termLiterals decode
-      constructor
+      have bytesSupport (used : call.literals.byte_array = true) : ∀ nm ∈ byteArrayLitNames, Spelled s'.env nm := by
+        cases string : call.literals.string
+        · exact byteArray_dependencies_spelled hpFinish.keys.keys.tables (call.byteArraySupport string used)
+        · exact fun nm member => string_dependencies_spelled hpFinish.keys.keys.tables
+            (call.stringSupport string) nm (byteArrayLit_strLit _ member)
+      refine ⟨?_, ?_, fun uses => bytesSupport (flags.2.2 uses)⟩
       · intro uses nm member
         cases string : call.literals.string
-        · exact nat_dependencies_spelled hpFinish.keys.keys.tables
-            (call.natSupport string (flags.1 uses)) nm member
+        · cases bytes : call.literals.byte_array
+          · exact nat_dependencies_spelled hpFinish.keys.keys.tables
+              (call.natSupport string bytes (flags.1 uses)) nm member
+          · exact bytesSupport bytes nm (natLit_byteArray _ member)
         · exact string_dependencies_spelled hpFinish.keys.keys.tables
-            (call.stringSupport string) nm (List.mem_append_right _ member)
+            (call.stringSupport string) nm (natLit_strLit _ member)
       · intro uses
-        exact string_dependencies_spelled hpFinish.keys.keys.tables (call.stringSupport (flags.2 uses))
+        exact string_dependencies_spelled hpFinish.keys.keys.tables (call.stringSupport (flags.2.1 uses))
 end
 
 
@@ -12243,14 +12381,6 @@ private theorem ReplayEnvBacking.of_insert {ev ev' : env.Environment} {d : env.D
     cases Result.ok_injective call
     exact kept
 
-private theorem string_literal_support_rootView {s s' : parse.Input}
-    {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
-    (hcall : parse.Input.string_literal_support s = .ok (r, s')) :
-    s'.root_view = s.root_view := by
-  unfold parse.Input.string_literal_support at hcall
-  unwind hcall
-  all_goals cases Result.ok_injective hcall; rfl
-
 private def rootViewOut (res : _root_.Sum parse.Input (core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.Input)) : Option U32 :=
   match res with | .inl out => out.root_view | .inr (_, out) => out.root_view
 
@@ -12384,7 +12514,12 @@ private theorem check_uninterpreted_expr_loop0_rootView (params : Slice U32)
         cases view
         case Str =>
           obtain ⟨⟨status, next⟩, support, visited⟩ := bind_eq_ok visited
-          cases status <;> exact uninterpreted_visit_return visited (string_literal_support_rootView support)
+          obtain ⟨_, _, rfl⟩ := Layered.Check.string_literal_support_package support
+          cases status <;> exact uninterpreted_visit_return visited rfl
+        case ByteArray =>
+          obtain ⟨⟨status, next⟩, support, visited⟩ := bind_eq_ok visited
+          obtain ⟨_, rfl⟩ := Layered.Check.byte_array_literal_support_package support
+          cases status <;> exact uninterpreted_visit_return visited rfl
         case Const =>
           iterate 3 obtain ⟨_, _, visited⟩ := bind_eq_ok visited
           split at visited
@@ -13432,8 +13567,8 @@ private theorem replay_payload_meta
   all_goals cases wire : record.kind <;> simp only [wire, PayloadKindRead] at kindRead
   · intro h mem
     rcases List.mem_append.mp mem with left | right
-    · exact payloadForall₂_right kindRead.2.2.2.2.2.1 (fun _ _ read => resolve read) h left
-    · exact payloadForall₂_right kindRead.2.2.2.2.2.2.1 (fun _ _ read => resolve read) h right
+    · exact payloadForall₂_right kindRead.2.2.2.2.1 (fun _ _ read => resolve read) h left
+    · exact payloadForall₂_right kindRead.2.2.2.2.2.1 (fun _ _ read => resolve read) h right
   · intro h mem
     cases List.mem_singleton.mp mem
     exact resolve kindRead.1
@@ -13541,7 +13676,7 @@ theorem import_replay_env_invariants
     tyClosed := fun h d read => types h d ((byKey h).symm ▸ read)
     valueClosed := fun h d val hints read kind => ?_
     rhsClosed := fun h d np ni nm nmin rules kindFlag ind rule read kind mem => ?_
-    resLevel := fun h d np ni ctors rec refl nst all res idx read kind => ?_
+    resLevel := fun h d np ni ctors rec nst all res idx imp isK proj eta large read kind => ?_
     ctorFields := fun h d parent params fields read kind => ?_
     reservedSafe := import_replay_reserved_safe rep growth packed coverage origins safe
     reservedNamed := fun text h _ read => ?_
@@ -13922,6 +14057,12 @@ private noncomputable def replayPostBlockBody (status : BlockVerdict) (after : p
                   Body.lift (match checked with
                     | .Ok _ => .ok (.Ok (rows, addresses), after)
                     | .Err err => .ok (.Err err, after))
+            else if _ : literals.byte_array = true then
+              (Body.lift (lift (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES))).bind fun names =>
+                (Twin.Body.Kernel.parse.Input.literal_dependencies after names).bind fun checked =>
+                  Body.lift (match checked with
+                    | .Ok _ => .ok (.Ok (rows, addresses), after)
+                    | .Err err => .ok (.Err err, after))
             else if _ : literals.nat = true then
               (Body.lift (lift (Array.to_slice term.NAT_LITERAL_NAMES))).bind fun names =>
                 (Twin.Body.Kernel.parse.Input.literal_dependencies after names).bind fun checked =>
@@ -13954,13 +14095,19 @@ private theorem replay_post_block_input
         obtain ⟨checked, _, _, run⟩ := body_bind_ok run
         cases checked <;> exact (Prod.mk.inj (Result.ok_injective (body_lift_ok run).1)).2.symm
       · replace run := (body_dite_neg string).symm.trans run
-        by_cases nat : literals.nat = true
-        · replace run := (body_dite_pos nat).symm.trans run
+        by_cases bytes : literals.byte_array = true
+        · replace run := (body_dite_pos bytes).symm.trans run
           obtain ⟨_, _, run⟩ := body_bind_lift_ok run
           obtain ⟨checked, _, _, run⟩ := body_bind_ok run
           cases checked <;> exact (Prod.mk.inj (Result.ok_injective (body_lift_ok run).1)).2.symm
-        · replace run := (body_dite_neg nat).symm.trans run
-          exact (Prod.mk.inj (Result.ok_injective (body_lift_ok run).1)).2.symm
+        · replace run := (body_dite_neg bytes).symm.trans run
+          by_cases nat : literals.nat = true
+          · replace run := (body_dite_pos nat).symm.trans run
+            obtain ⟨_, _, run⟩ := body_bind_lift_ok run
+            obtain ⟨checked, _, _, run⟩ := body_bind_ok run
+            cases checked <;> exact (Prod.mk.inj (Result.ok_injective (body_lift_ok run).1)).2.symm
+          · replace run := (body_dite_neg nat).symm.trans run
+            exact (Prod.mk.inj (Result.ok_injective (body_lift_ok run).1)).2.symm
 
 private theorem replay_prefix_refusal_or_block_continuation {cfgAt : Std.Usize → limits.Config} {owner : Option InputId}
     {input : parse.Input} {reader : parse.artifact.wire.Reader}
@@ -15279,9 +15426,9 @@ theorem import_replay_success_src {owner : Option InputId}
                   (body_lift_ok finish).1)
               · replace run := (body_dite_neg isString).symm.trans run
                 simp only [isString]
-                by_cases isNat : required.nat = true
-                · replace run := (body_dite_pos isNat).symm.trans run
-                  simp only [isNat]
+                by_cases isBytes : required.byte_array = true
+                · replace run := (body_dite_pos isBytes).symm.trans run
+                  simp only [isBytes]
                   obtain ⟨_, namesAt, run⟩ := body_bind_lift_ok run
                   obtain ⟨_, _, literalsRun, finish⟩ := body_bind_ok run
                   exact Layered.Check.bind_ok_of namesAt (Layered.Check.bind_ok_of
@@ -15292,9 +15439,24 @@ theorem import_replay_success_src {owner : Option InputId}
                     packedBlocks.keys.keys.tables.1
                     legal literalsRun)
                     (body_lift_ok finish).1)
-                · replace run := (body_dite_neg isNat).symm.trans run
-                  simp only [isNat]
-                  exact (body_lift_ok run).1
+                · replace run := (body_dite_neg isBytes).symm.trans run
+                  simp only [isBytes]
+                  by_cases isNat : required.nat = true
+                  · replace run := (body_dite_pos isNat).symm.trans run
+                    simp only [isNat]
+                    obtain ⟨_, namesAt, run⟩ := body_bind_lift_ok run
+                    obtain ⟨_, _, literalsRun, finish⟩ := body_bind_ok run
+                    exact Layered.Check.bind_ok_of namesAt (Layered.Check.bind_ok_of
+                      (Leap.Host.Transfer.parse.Input.literal_dependencies_src
+                      (fun fm hf => (packedBlocks.nameMapFlat.flatOK fm hf).1)
+                      (fun fm hf => (packedBlocks.declsFlat.flatOK fm hf).1)
+                      (fun _ _ => closureBlocks)
+                      packedBlocks.keys.keys.tables.1
+                      legal literalsRun)
+                      (body_lift_ok finish).1)
+                  · replace run := (body_dite_neg isNat).symm.trans run
+                    simp only [isNat]
+                    exact (body_lift_ok run).1
 
 end
 

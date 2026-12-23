@@ -628,8 +628,8 @@ def SRow.IdentityAgrees (r : SRow) (own : Nat → Name) (deps : Nat → Nat → 
   | .absent => True
   | .opaqueBody value => d = .opaque sig (value.inst own deps) row.unsafeFlag
   | .theoremFingerprint _ => ∃ body, d = .theorem sig body
-  | .former np ni ctors all nested rec unsafeFlag imp isK hasProj hasEta large =>
-      row.unsafeFlag = unsafeFlag ∧ ∃ res index,
+  | .former np ni ctors all _ _ unsafeFlag imp isK hasProj hasEta large =>
+      row.unsafeFlag = unsafeFlag ∧ ∃ rec nested res index,
         row.kind = .former np ni (ctors.map (·.inst own deps)) rec nested
           (all.map (·.inst own deps)) res index imp isK hasProj hasEta large
   | .ctor parent np nf unsafeFlag =>
@@ -656,8 +656,8 @@ theorem SRow.IdentityAgrees.rename {r : SRow} {own : Nat → Name} {deps : Nat �
     obtain ⟨body, shape⟩ := h
     exact ⟨body.rename φ, congrArg (Decl.rename φ) shape⟩
   case former =>
-    obtain ⟨safety, res, index, shape⟩ := h
-    exact ⟨safety, res, index, by
+    obtain ⟨safety, rec, nested, res, index, shape⟩ := h
+    exact ⟨safety, rec, nested, res, index, by
       simp only [Row.rename, shape, Kind.rename, List.map_map, Function.comp_def,
         DRef.inst_rename]⟩
   case ctor =>
