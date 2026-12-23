@@ -8600,11 +8600,12 @@ fn run_build_streaming(
                         Some(&SeenRow::Cached(index)) if !cached || tells() => index,
                         Some(_) => continue,
                     };
-                    let live = path == progress_path;
-                    let now = match (live && cached, live && cached && tells()) {
-                        (_, true) => SeenRow::Held(index),
-                        (true, false) => SeenRow::Cached(index),
-                        (false, false) => SeenRow::Final,
+                    let now = if !cached || path != progress_path {
+                        SeenRow::Final
+                    } else if tells() {
+                        SeenRow::Held(index)
+                    } else {
+                        SeenRow::Cached(index)
                     };
                     seen_modules.insert(module.to_owned(), now);
                     if matches!(now, SeenRow::Held(_)) { continue; }
