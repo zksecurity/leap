@@ -2,7 +2,8 @@
 # release/aarch64/site.sh RELEASE SITE: the release build RELEASE (release/build.sh's output) as a release site at SITE,
 # laid out as install.sh reads it (SITE/release/tags.txt, SITE/download/TAG/), so that the binary cache's scripts
 # (release/cache-package.sh, release/cache-dependency.sh) install it before it is published. Prints the TAG it has there,
-# X.Y-999.0, which no release has and which those scripts take for a newer one than all; the checkout's release/tags.txt lists it too, for those scripts.
+# X.Y-999.0, which no release has and those scripts take for one newer than all; the checkout's release/tags.txt lists it
+# too, for them.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 release=$(realpath "$1") site=$(realpath -m "$2")
