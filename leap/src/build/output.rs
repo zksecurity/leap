@@ -122,10 +122,13 @@ fn stop(parent: Option<&str>, message: &str) -> ! {
     leap_sys::process::exit_now(EXIT)
 }
 
+pub(crate) fn fatal_message(message: &str) -> ! {
+    fail_if_supervised(message);
+    stop(None, message)
+}
+
 pub(crate) fn fatal(what: impl std::fmt::Display, error: io::Error) -> ! {
-    let message = format!("{what}: {error}");
-    fail_if_supervised(&message);
-    stop(None, &message)
+    fatal_message(&format!("{what}: {error}"))
 }
 
 /// Make `dir`, a folder leap keeps files of its own in. One that cannot be made stops the process with an error that
