@@ -19,7 +19,7 @@
 #   core-tests    Lean core and the Lean tests (bench/gate/shard-core-tests.sh), then CompPoly's,
 #                 CompStark's and Aeneas's guard modules (bench/gate/shard-projects.sh) with the same release build,
 #                 over the projects' published baseline when it fits (bench/ci/baseline.sh), judged together by verdict.py
-#   unit          the checks job's work, then the elaborator's, lean-rt's and the kernel's unit tests
+#   unit          the checks job's work, then the elaborator's, lean-rt's, lean-native's and the kernel's unit tests
 #                 (bench/gate/unit-tests.sh), judged by verdict.py
 #   fixtures      the elaborator's checkpoint and fixture tests (bench/gate/shard-fixtures.sh) with a release build;
 #                 a test that stops only for want of stock's export of a new fixture is unchecked until validation
@@ -27,6 +27,8 @@
 #   cli           the CLI smoke test and the paired performance comparison with BASE (bench/gate/shard-cli.sh,
 #                 bench/gate/pr-performance.py), each over its own artifact toolchain set (needs names BASE's too)
 set -uo pipefail
+# As the base image's builds are, for every cargo of the job: one with another setting compiles leap again.
+export CARGO_INCREMENTAL=0
 command=$1 job=$2
 scratch=$HOME/code/leap-scratch
 toolchain=$(cat leap/lean-meta/lean-toolchain)
@@ -105,7 +107,7 @@ result() {
   exit 0
 }
 build() {
-  (cd leap && CARGO_INCREMENTAL=0 cargo build --release -q && cd lean-meta && lake build -q) ||
+  (cd leap && cargo build --release -q && cd lean-meta && lake build -q) ||
     result failure "Release build failed (cargo build --release or LeapMeta build)"
 }
 inputs() {

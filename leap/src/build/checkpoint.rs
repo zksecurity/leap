@@ -264,6 +264,8 @@ impl RestoreWarmup {
 pub(super) struct PrefetchedArtifact {
     artifact: Artifact,
     verified: bool,
+    /// The kernel has the module already ([`Zygote::renew_manifest`]).
+    in_kernel: bool,
     output: ModuleData,
     records: Vec<u8>,
 }
@@ -283,6 +285,8 @@ struct RepackModuleData {
 struct PrefetchedRepack {
     artifact: Artifact,
     verified: bool,
+    /// As [`PrefetchedArtifact::in_kernel`].
+    in_kernel: bool,
     output: RepackModuleData,
 }
 
@@ -311,6 +315,15 @@ impl PrefetchedForRepack {
             Self::Full(p) => &p.output.visibility,
             Self::RepackOnly(p) => &p.output.visibility,
         }
+    }
+
+    /// The same module from `artifact`, which this build wrote of it, `in_kernel` or not yet.
+    fn rewritten(mut self, artifact: Artifact, in_kernel: bool) -> Self {
+        match &mut self {
+            Self::Full(p) => (p.artifact, p.verified, p.in_kernel) = (artifact, false, in_kernel),
+            Self::RepackOnly(p) => (p.artifact, p.verified, p.in_kernel) = (artifact, false, in_kernel),
+        }
+        self
     }
 
     /// Its artifact completed when partial (`partial::whole_artifact`); a failure to complete it ends the process.
@@ -345,7 +358,7 @@ fn prefetch_repack_artifact(store: &Path, module: &str, hash: &crate::artifact::
     let output: RepackModuleData = crate::json::from_slice_deep(
         artifact.section(Section::Module).unwrap_or_else(|e| panic!("{module}: {e}")),
     ).expect("repack module data");
-    PrefetchedRepack { artifact, verified, output }
+    PrefetchedRepack { artifact, verified, in_kernel: false, output }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -373,7 +386,7 @@ pub(super) fn prefetch_artifact(store: &Path, module: &str, hash: &crate::artifa
         artifact.section(Section::Module).unwrap_or_else(|e| panic!("{module}: {e}")),
     ).expect("module data");
     let records = artifact.section(Section::Records).unwrap_or_else(|e| panic!("{module}: {e}")).to_vec();
-    PrefetchedArtifact { artifact, verified, output, records }
+    PrefetchedArtifact { artifact, verified, in_kernel: false, output, records }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -449,7 +462,7 @@ fn install_prefetched_artifact_timed(
     pipeline_kernel: bool,
     mut timings: Option<&mut RestoreTimings>,
 ) -> Option<([u64; 3], Option<crate::artifact::Hash>)> {
-    let PrefetchedArtifact { artifact, verified: verified_manifest, mut output, records } = prefetched;
+    let PrefetchedArtifact { artifact, verified: verified_manifest, in_kernel, mut output, records } = prefetched;
     let mut needs_repack = false;
     if verified_manifest {
         if artifact.header != cx.artifacts.header(k, artifact.header.origin) {
@@ -551,7 +564,7 @@ fn install_prefetched_artifact_timed(
         }
     }
     let already_in_dep_kernel = is_zygote && meta.kernel_preinstalled.remove(&(k as u32));
-    let already_in_ws_kernel = is_zygote && meta.ws_kernel_preinstalled.remove(&(k as u32));
+    let already_in_ws_kernel = in_kernel || is_zygote && meta.ws_kernel_preinstalled.remove(&(k as u32));
     let prev_partial_axioms = cx.artifacts.partial_axioms().len();
     let prev_unexposed_defs = cx.artifacts.unexposed_defs().clone();
     let restored_unexposed = if already_in_dep_kernel {
@@ -704,7 +717,7 @@ fn install_prefetched_artifact_timed(
         }
         if !restored_unexposed.is_empty() {
             let mapped_k = meta.root_kernels.sources.image_index(k as u32);
-            if let Some(res) = meta.with_live_kernel(|kernel| kernel.register_unexposed_defs(&[(mapped_k, restored_unexposed.clone())])) {
+            if let Some(res) = meta.with_live_kernel(|kernel| kernel.register_unexposed_defs(mapped_k, restored_unexposed.clone())) {
                 res.unwrap_or_else(|e| panic!("{module}: registering unexposed defs after repack: {e}"));
             }
         }
@@ -731,7 +744,7 @@ fn install_prefetched_artifact_timed(
         assert_eq!(cx.artifacts.kernel_hash(k), Some(kernel_hash), "{module}: preinstalled workspace kernel section hash mismatch");
         if !restored_unexposed.is_empty() {
             let mapped_k = meta.root_kernels.sources.image_index(k as u32);
-            if let Some(res) = meta.with_live_kernel(|kernel| kernel.register_unexposed_defs(&[(mapped_k, restored_unexposed.clone())])) {
+            if let Some(res) = meta.with_live_kernel(|kernel| kernel.register_unexposed_defs(mapped_k, restored_unexposed.clone())) {
                 res.unwrap_or_else(|e| panic!("{module}: registering preinstalled ws unexposed defs: {e}"));
             }
         }
@@ -867,7 +880,7 @@ fn install_repack_only_artifact(
     defer_kernel: bool,
 ) -> Option<([u64; 3], u32)> {
     debug_assert!(!super::recovery::in_lane(), "repack-only restore is zygote-only");
-    let PrefetchedRepack { artifact, verified: verified_manifest, output } = prefetched;
+    let PrefetchedRepack { artifact, verified: verified_manifest, in_kernel, output } = prefetched;
     if verified_manifest {
         if artifact.header != cx.artifacts.header(k, artifact.header.origin) {
             return None;
@@ -923,7 +936,7 @@ fn install_repack_only_artifact(
         }
     }
     let already_in_dep_kernel = meta.kernel_preinstalled.remove(&(k as u32));
-    let already_in_ws_kernel = meta.ws_kernel_preinstalled.remove(&(k as u32));
+    let already_in_ws_kernel = in_kernel || meta.ws_kernel_preinstalled.remove(&(k as u32));
     let prev_partial_axioms = cx.artifacts.partial_axioms().len();
     let restored_unexposed = if already_in_dep_kernel {
         Default::default()
@@ -971,7 +984,7 @@ fn install_repack_only_artifact(
         assert_eq!(cx.artifacts.kernel_hash(k), Some(kernel_hash), "{module}: preinstalled workspace kernel section hash mismatch");
         if !restored_unexposed.is_empty() {
             let mapped_k = meta.root_kernels.sources.image_index(k as u32);
-            if let Some(res) = meta.with_live_kernel(|kernel| kernel.register_unexposed_defs(&[(mapped_k, restored_unexposed.clone())])) {
+            if let Some(res) = meta.with_live_kernel(|kernel| kernel.register_unexposed_defs(mapped_k, restored_unexposed.clone())) {
                 res.unwrap_or_else(|e| panic!("{module}: registering preinstalled ws unexposed defs: {e}"));
             }
         }
@@ -1030,7 +1043,7 @@ fn finish_elaborator_restore(
     warm_zygote: bool,
 ) -> [u64; 3] {
     debug_assert!(!super::recovery::in_lane(), "upgrade restore is zygote-only");
-    let PrefetchedArtifact { artifact, verified: _, mut output, records } = prefetched;
+    let PrefetchedArtifact { artifact, verified: _, in_kernel: _, mut output, records } = prefetched;
     let t0 = crate::instr::count_with_workers();
     super::driver::enter_module_restore(cx, module, false);
     crate::elab::lean_meta::install_module_entries(
@@ -1355,6 +1368,12 @@ pub(super) struct Zygote<'a> {
     last_frozen_replayed: usize,
     /// Cumulative parallel repack stats: `(count, sum_ms, max_ms, dispatch_ms)`.
     repack_stats: (usize, u64, u64, u64),
+    /// How many interface hits got a present manifest without a check ([`Zygote::renew_manifest`]), and how many did not,
+    /// by reason.
+    renewed: usize,
+    not_renewed: std::collections::BTreeMap<&'static str, usize>,
+    /// [`import_changed_for_kernel`] of each pair of an import's artifacts it compared.
+    compared_imports: FxHashMap<(crate::artifact::Hash, crate::artifact::Hash), Option<&'static str>>,
     /// Multi-lane zygote warm-up deferred (`Some(defer_dep_parsers)`) while at most one unpublished module is
     /// ready to elaborate (avoiding upfront parser/extension/image-cache warming when early-cutoff eliminates
     /// downstream work).
@@ -1511,6 +1530,13 @@ struct WsKernelCapture {
 }
 
 impl WsKernelCapture {
+    /// A cold workspace capture covers the imported modules, leaving only the last
+    /// leaves to build. Keep compacting while a substantial batch could still use it.
+    fn near_final_capture(&self, remaining: usize) -> bool {
+        !self.started && !self.cached_prefix_only && self.target_indices.len() >= 256
+            && remaining < MIN_WS_KERNEL_IMAGE_MODULES
+    }
+
     fn new(
         cache_source: std::path::PathBuf,
         target_indices: Vec<usize>,
@@ -1591,13 +1617,17 @@ struct PendingKernelRestage {
     ws_staging: Option<super::cache::WsKernelStaging>,
 }
 
-fn staged_tmp_path(dest: &Path, worker_pid: u32) -> PathBuf {
+pub(super) fn staged_tmp_path(dest: &Path, worker_pid: u32) -> PathBuf {
     let mut s = dest.as_os_str().to_os_string();
     s.push(format!(".{worker_pid}.tmp"));
     PathBuf::from(s)
 }
 
 impl PendingKernelRestage {
+    fn progress(&self) -> super::driver::ImageWrite<'_> {
+        super::driver::ImageWrite { image: &self.image, worker_pid: self.worker_pid }
+    }
+
     fn cleanup(&self) {
         let _ = fs::remove_file(staged_tmp_path(&self.image, self.worker_pid));
         let _ = fs::remove_file(self.image.with_extension("err"));
@@ -1605,29 +1635,27 @@ impl PendingKernelRestage {
     }
 }
 
-/// Detached workspace-prefix `StartWriteImage` handle that overlaps with single-module in-process elaboration.
-pub(super) struct DetachedWsKernelRestage(Option<PendingKernelRestage>);
+/// Keep the staging directory and its lease alive until the writer finishes or the kernel exits.
+pub(super) struct DetachedKernelRestage(PendingKernelRestage);
 
-impl DetachedWsKernelRestage {
-    pub(super) fn finish(
-        mut self,
+impl DetachedKernelRestage {
+    pub(super) fn finish_workspace(
+        self,
         kernel: &mut Option<crate::kernel::worker::BuildKernel>,
         artifacts: &super::artifacts::Artifacts,
-    ) {
-        let Some(pending) = self.0.take() else { return };
-        let err_path = pending.image.with_extension("err");
-        loop {
-            output::check();
-            if output::skip_cache_writes() { break; }
-            let alive = kernel.as_mut()
-                .is_some_and(|k| k.worker_pid() == Some(pending.worker_pid) && k.alive());
-            if pending.image.exists() || err_path.exists() || !alive {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
+        out: &Path,
+    ) -> Option<Self> {
+        let pending = &self.0;
+        // A temporary write or a stalled dependency write only needs cleanup after shutdown.
+        let Some(KernelCacheTarget::Workspace { cache_source, cache_key, dep_end, prefix_artifacts, manifest }) = &pending.cache_target else {
+            return Some(self);
+        };
+        if !pending.progress().wait(kernel, out) {
+            return Some(self);
         }
+        let err_path = pending.image.with_extension("err");
         if pending.image.exists() {
-            if !output::skip_cache_writes() && let Some(KernelCacheTarget::Workspace { cache_source, cache_key, dep_end, prefix_artifacts, manifest }) = &pending.cache_target
+            if !output::skip_cache_writes()
                 && validate_ws_sections_for_capture(&pending.snapshot_sections, *dep_end, prefix_artifacts, manifest, artifacts)
             {
                 if let Err(e) = publish_ws_kernel_image_file(cache_source, cache_key, &pending.image, &pending.snapshot_sections, manifest) {
@@ -1638,15 +1666,13 @@ impl DetachedWsKernelRestage {
             let msg = fs::read_to_string(&err_path).unwrap_or_else(|_| "unknown error".into());
             output::cache_failure(&pending.image, msg);
         }
-        pending.cleanup();
+        None
     }
 }
 
-impl Drop for DetachedWsKernelRestage {
+impl Drop for DetachedKernelRestage {
     fn drop(&mut self) {
-        if let Some(k) = self.0.take() {
-            k.cleanup();
-        }
+        self.0.cleanup();
     }
 }
 
@@ -1661,11 +1687,7 @@ struct PendingFileRestage {
 
 impl Drop for Zygote<'_> {
     fn drop(&mut self) {
-        for helper in [self.pending_simp_restage.take(), self.pending_inst_restage.take()].into_iter().flatten() {
-            leap_sys::process::kill_and_reap(helper.pid);
-            let _ = fs::remove_file(helper.path.with_extension("tmp"));
-            let _ = fs::remove_file(&helper.path);
-        }
+        self.stop_file_restages();
         if let Some(k) = self.pending_kernel_restage.take() {
             k.cleanup();
         }
@@ -1763,7 +1785,7 @@ impl<'a> Zygote<'a> {
             module_digests, iface_hit: vec![false; n], iface_keys: vec![None; n],
             exact_all, exact_required,
             baseline_overrides, baseline_consistent,
-            in_flight_repacks: Default::default(), active_lanes: 0, last_frozen_replayed, repack_stats: (0, 0, 0, 0),
+            in_flight_repacks: Default::default(), active_lanes: 0, last_frozen_replayed, repack_stats: (0, 0, 0, 0), renewed: 0, not_renewed: Default::default(), compared_imports: Default::default(),
             deferred_multi_lane_warm: None,
             published_on_stand_ins: vec![None; n] }
     }
@@ -1956,13 +1978,11 @@ impl<'a> Zygote<'a> {
         self.pending_dep_write.take()
     }
 
-    /// Wait briefly for and publish any still-pending background dependency kernel image write at successful
-    /// shutdown. Returns `Some(write)` if the write did not finish within the exit grace window so the caller
-    /// shuts down the kernel worker before dropping the staging directory.
+    /// Publish at successful shutdown, retaining a stalled write until after worker shutdown.
     pub(super) fn finish_pending_dep_write(&mut self) -> Option<super::driver::DetachedDepKernelWrite> {
         self.pending_dep_write
             .take()
-            .and_then(|dep_write| dep_write.finish_bounded(&mut self.cx.e.m.kernel))
+            .and_then(|dep_write| dep_write.finish_bounded(&mut self.cx.e.m.kernel, &self.cx.out))
     }
 
     /// Transfer any on-demand fallback dependency image lease out of `Zygote` so the caller keeps it alive
@@ -3064,6 +3084,71 @@ impl<'a> Zygote<'a> {
         Some(false)
     }
 
+    /// The artifact `old` of module `k` written again over the present artifacts of its imports, with the kernel section
+    /// `kernel` and every other section unchanged.
+    fn store_over_current_imports(&self, k: usize, old: &Artifact, kernel: &[u8]) -> Artifact {
+        let m = &self.layout.names[k];
+        let artifacts = &self.cx.artifacts;
+        let mut sections: Vec<(Section, &[u8])> = [Section::Constants, Section::Records, Section::Module]
+            .map(|kind| (kind, old.section(kind).unwrap_or_else(|e| panic!("{m}: {e}")))).to_vec();
+        sections.push((Section::Kernel, kernel));
+        sections.extend([Section::Entries, Section::ColdEntries, Section::Ir].into_iter().filter_map(|kind| Some((kind, old.section(kind).ok()?))));
+        let hash = crate::artifact::store_refs(&artifacts.dir, &artifacts.header(k, old.header.origin), &artifacts.manifest_refs(k), &sections)
+            .unwrap_or_else(|e| output::fatal(format_args!("store repacked artifact for {m} in {}", artifacts.dir.display()), e));
+        Artifact::open(&artifacts.dir, &hash).unwrap_or_else(|e| panic!("{m}: opening repacked artifact: {e}"))
+    }
+
+    /// Why the kernel must check module `k` again over its imports' present artifacts, going by its artifact `old`; none
+    /// when each import has the kernel section it had, and what a section does not bind is the same too: how the import
+    /// imports others, and the forms in which it exports its declarations ([`import_changed_for_kernel`]). `k` is an
+    /// interface hit: its source, its settings and the interfaces of its imports are those it was built with.
+    fn kernel_inputs_changed(&mut self, k: usize, old: &Artifact) -> Option<&'static str> {
+        let was = old.manifest().unwrap_or_else(|e| panic!("{}: {e}", self.layout.names[k]));
+        let is = self.cx.artifacts.manifest_refs(k);
+        if was.len() != is.len() || was.iter().zip(&is).any(|(a, b)| a.module != b.module || a.stand_in != b.stand_in) {
+            return Some("other imports");
+        }
+        let changed: Vec<_> = was.iter().zip(&is).filter(|(a, b)| a.hash != b.hash).map(|(a, b)| (a.hash, b.hash)).collect();
+        let cache = self.cache.as_ref().expect("the user's cache the module came from").cache.store();
+        let stores = [self.cx.artifacts.dir.as_path(), cache];
+        changed.into_iter().find_map(|pair| *self.compared_imports.entry(pair).or_insert_with(|| import_changed_for_kernel(&stores, &pair.0, &pair.1)))
+    }
+
+    /// Bring the manifest of module `k`, an interface hit whose imports have other artifacts now, up to date without
+    /// checking its declarations again: the kernel imports the section of the user's cache's artifact as it is over the
+    /// present imports, which it accepts only if every kernel section the section names is the installed one, and then
+    /// the artifact is written again with that section and the present manifest. The module as it was when the kernel has
+    /// to check it again.
+    fn renew_manifest(&mut self, k: usize, prefetched: PrefetchedForRepack, from_user_cache: bool) -> Result<PrefetchedForRepack, PrefetchedForRepack> {
+        let changed = if from_user_cache { self.kernel_inputs_changed(k, prefetched.artifact()) } else { Some("not from the user's cache") };
+        if let Some(why) = changed {
+            *self.not_renewed.entry(why).or_insert(0) += 1;
+            return Err(prefetched);
+        }
+        let prefetched = prefetched.into_whole();
+        let artifact = prefetched.artifact();
+        let m = &self.layout.names[k];
+        let (offset, len, hash) = artifact.place(Section::Kernel).unwrap_or_else(|e| panic!("{m}: {e}"));
+        let at = crate::kernel::worker::SectionAt { path: artifact.path.clone(), offset: offset as u64, len: len as u64, hash };
+        self.flush_deferred_workspace_kernel();
+        let native = self.cx.artifacts.native(k, self.cx.e.m.modules.as_ref().expect("the build's modules"));
+        let mapped = self.cx.e.m.root_kernels.sources.image_module(native.clone());
+        let imported = self.cx.e.m.with_live_kernel(|kernel| kernel.import_cached_section(mapped.clone(), at.clone())).expect("the build's kernel");
+        if let Err(why) = imported {
+            eprintln!("{m}: the kernel does not take its section over its imports now, checking it again: {why}");
+            *self.not_renewed.entry("refused by the kernel").or_insert(0) += 1;
+            return Err(prefetched);
+        }
+        let meta = &mut self.cx.e.m;
+        meta.kernel_replayed.push((native.index, at.clone(), true));
+        meta.root_kernels.sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, true));
+        self.cx.artifacts.set_kernel(k, hash);
+        let kernel = artifact.section(Section::Kernel).unwrap_or_else(|e| panic!("{m}: {e}"));
+        let renewed = self.store_over_current_imports(k, artifact, kernel);
+        self.renewed += 1;
+        Ok(prefetched.rewritten(renewed, true))
+    }
+
     /// Collect transitive kernel imports of `modules` in `kernel_replayed[frozen_count..] ∪ kernel_deferred`,
     /// preserving topological import order. The frozen prefix is downward-closed under imports, so the
     /// search only needs to visit modules outside that prefix, including deferred workspace sections.
@@ -3235,36 +3320,16 @@ impl<'a> Zygote<'a> {
             let elapsed_ms = item.started_at.elapsed().as_millis() as u64;
             match item.session.finish() {
                 Ok((new_kernel_hash, new_kernel_bytes)) => {
-                    let new_hash = {
-                        let art = item.prefetched.artifact();
-                        let header = self.cx.artifacts.header(k, art.header.origin);
-                        let new_manifest = self.cx.artifacts.manifest_refs(k);
-                        let mut sections: Vec<(Section, &[u8])> = vec![
-                            (Section::Constants, art.section(Section::Constants).unwrap_or_else(|e| panic!("{m}: {e}"))),
-                            (Section::Records, art.section(Section::Records).unwrap_or_else(|e| panic!("{m}: {e}"))),
-                            (Section::Module, art.section(Section::Module).unwrap_or_else(|e| panic!("{m}: {e}"))),
-                            (Section::Kernel, &new_kernel_bytes),
-                        ];
-                        for sec_kind in [Section::Entries, Section::ColdEntries, Section::Ir] {
-                            if let Ok(bytes) = art.section(sec_kind) {
-                                sections.push((sec_kind, bytes));
-                            }
-                        }
-                        crate::artifact::store_refs(&self.cx.artifacts.dir, &header, &new_manifest, &sections)
-                            .unwrap_or_else(|e| output::fatal(format_args!("store repacked artifact for {m} in {}", self.cx.artifacts.dir.display()), e))
-                    };
-                    let new_artifact = Artifact::open(&self.cx.artifacts.dir, &new_hash)
-                        .unwrap_or_else(|e| panic!("{m}: opening repacked artifact: {e}"));
+                    let new_artifact = self.store_over_current_imports(k, item.prefetched.artifact(), &new_kernel_bytes);
+                    let new_hash = new_artifact.hash;
                     let (_, _, stored_k_hash) = new_artifact.place(Section::Kernel).unwrap_or_else(|e| panic!("{m}: {e}"));
                     debug_assert_eq!(stored_k_hash, new_kernel_hash);
 
                     let start = (crate::instr::count_with_workers(), crate::instr::cycles_with_workers());
                     let defer_kernel = self.defer_workspace_kernel() && k >= self.layout.dep_end;
                     let all_imports_held = self.lane.imports[k].iter().all(|&j| j < self.layout.deps || self.held.present[j]);
-                    match item.prefetched {
-                        PrefetchedForRepack::Full(mut pf) if all_imports_held => {
-                            pf.artifact = new_artifact;
-                            pf.verified = false;
+                    match item.prefetched.rewritten(new_artifact, false) {
+                        PrefetchedForRepack::Full(pf) if all_imports_held => {
                             let (install, _) = self.stripe.install_prefetched(
                                 self.cx, self.layout, k, &item.row, &new_hash, pf, self.held,
                                 false, defer_kernel, item.warm_zygote, false,
@@ -3295,14 +3360,11 @@ impl<'a> Zygote<'a> {
                         }
                         other => {
                             let rpf = match other {
-                                PrefetchedForRepack::RepackOnly(mut r) => {
-                                    r.artifact = new_artifact;
-                                    r.verified = false;
-                                    r
-                                }
+                                PrefetchedForRepack::RepackOnly(r) => r,
                                 PrefetchedForRepack::Full(p) => PrefetchedRepack {
-                                    artifact: new_artifact,
-                                    verified: false,
+                                    artifact: p.artifact,
+                                    verified: p.verified,
+                                    in_kernel: p.in_kernel,
                                     output: RepackModuleData {
                                         visibility: p.output.visibility,
                                         partial_axioms: p.output.partial_axioms,
@@ -3494,31 +3556,42 @@ impl<'a> Zygote<'a> {
                     self.withdraw_stale_install(k);
                     return false;
                 };
+                let mut pf = pf;
+                let mut renewed = false;
                 if self.iface_hit[k] && self.baseline_overrides[k].is_none() && self.cx.e.m.kernel.is_some() {
                     match self.classify_async_repack(k, &pf) {
                         None => {
                             self.withdraw_stale_install(k);
                             return false;
                         }
-                        Some(true) => {
-                            repack_wave.push(PendingRepack { k, old_hash: hash, row: item.row, prefetched: pf, warm_zygote });
-                            return false;
-                        }
+                        Some(true) => match self.renew_manifest(k, pf, item.from_user_cache) {
+                            Ok(new) => (pf, renewed) = (new, true),
+                            Err(prefetched) => {
+                                repack_wave.push(PendingRepack { k, old_hash: hash, row: item.row, prefetched, warm_zygote });
+                                return false;
+                            }
+                        },
                         Some(false) => {}
                     }
                 }
                 let PrefetchedForRepack::RepackOnly(rpf) = pf else {
                     unreachable!("RepackOnly batch item always prefetches RepackOnly");
                 };
+                let current = rpf.artifact.hash;
                 let Some(mapped_mod) = self.stripe.install_repack_only(
-                    self.cx, self.layout, k, &item.row, &hash, rpf, item.from_user_cache, defer_kernel,
+                    self.cx, self.layout, k, &item.row, &current, rpf, item.from_user_cache && !renewed, defer_kernel,
                 ) else {
+                    assert!(!renewed, "{}: the kernel has it, but its restore was refused", self.layout.names[k]);
                     self.withdraw_stale_install(k);
                     return false;
                 };
-                let updated = self.clear_iface_hit_if_exact(k, &item.row);
+                let (updated, store) = if renewed {
+                    (self.on_repacked(k, hash, current, &item.row), self.cx.artifacts.dir.clone())
+                } else {
+                    (self.clear_iface_hit_if_exact(k, &item.row), item.store)
+                };
                 self.published_rows[k] = Some(updated);
-                self.repack_settled[k] = Some(RepackSettled { store: item.store, hash, mapped_mod });
+                self.repack_settled[k] = Some(RepackSettled { store, hash: current, mapped_mod });
                 *installed_kernel = true;
                 if !defer_kernel {
                     self.note_non_target_kernel_install(k);
@@ -3535,11 +3608,19 @@ impl<'a> Zygote<'a> {
                 if self.iface_hit[k] && self.baseline_overrides[k].is_none() && self.cx.e.m.kernel.is_some()
                     && let Some(hash) = item.hash
                 {
-                    let Some(pf) = prefetched else {
+                    let Some(mut pf) = prefetched else {
                         self.withdraw_stale_install(k);
                         return false;
                     };
-                    match self.classify_async_repack(k, &pf) {
+                    let mut class = self.classify_async_repack(k, &pf);
+                    let mut renewed = false;
+                    if class == Some(true) && self.lane.imports[k].iter().all(|&j| j < self.layout.deps || self.held.present[j]) {
+                        match self.renew_manifest(k, pf, item.from_user_cache) {
+                            Ok(new) => (pf, renewed, class) = (new, true, Some(false)),
+                            Err(old) => pf = old,
+                        }
+                    }
+                    match class {
                         None => {
                             self.withdraw_stale_install(k);
                             return false;
@@ -3552,16 +3633,18 @@ impl<'a> Zygote<'a> {
                             let PrefetchedForRepack::Full(full_pf) = pf else {
                                 unreachable!("Full batch item always prefetches Full");
                             };
-                            let (install, repacked) = self.stripe.install_prefetched(
-                                self.cx, self.layout, k, &item.row, &hash, full_pf, self.held,
-                                item.from_user_cache, defer_kernel, warm_zygote, false,
+                            let current = full_pf.artifact.hash;
+                            let (install, _) = self.stripe.install_prefetched(
+                                self.cx, self.layout, k, &item.row, &current, full_pf, self.held,
+                                item.from_user_cache && !renewed, defer_kernel, warm_zygote, false,
                             );
                             if install == Install::Stale {
+                                assert!(!renewed, "{}: the kernel has it, but its restore was refused", self.layout.names[k]);
                                 self.withdraw_stale_install(k);
                                 return false;
                             }
-                            if let Some(new_hash) = repacked {
-                                let _ = self.on_repacked(k, hash, new_hash, &item.row);
+                            if renewed {
+                                let _ = self.on_repacked(k, hash, current, &item.row);
                             } else if install == Install::Installed {
                                 let _ = self.clear_iface_hit_if_exact(k, &item.row);
                             }
@@ -3984,7 +4067,7 @@ impl<'a> Zygote<'a> {
         if let Some(res) = self.cx.e.m.with_live_kernel(|kernel| kernel.drain_ready()) {
             res.unwrap_or_else(|e| panic!("zygote kernel import failed: {e}"));
         }
-        if self.pending_dep_write.as_ref().is_some_and(|w| w.is_done(&mut self.cx.e.m.kernel)) {
+        if self.pending_dep_write.as_ref().is_some_and(|w| w.progress().is_done(&mut self.cx.e.m.kernel)) {
             let dep_write = self.pending_dep_write.take().unwrap();
             dep_write.finish(&mut self.cx.e.m.kernel);
         }
@@ -4235,6 +4318,13 @@ impl<'a> Zygote<'a> {
         if self.has_reachable_ws_preinstalled() { return; }
         if self.ws_kernel_capture.as_ref().is_some_and(|c| !c.started && c.defer_non_targets) { return; }
         if self.defer_workspace_kernel() && self.all_deps_published() { return; }
+        // A temporary image this close to final capture is unlikely to serve a lane.
+        // Leave the worker's replayed delta in place for the reusable image instead.
+        if !self.exact_all && self.ws_kernel_capture.as_ref().is_some_and(|c| c.near_final_capture(remaining))
+            && std::env::var_os("LEAP_KERNEL_RESTAGE_BYTES").is_none()
+        {
+            return;
+        }
         let Some(threshold) = restage_threshold(remaining) else { return };
         let Some(kernel) = self.cx.e.m.kernel.as_mut() else { return };
         if kernel.has_retired_alive() { return; }
@@ -4678,10 +4768,12 @@ impl<'a> Zygote<'a> {
         if !at_shutdown && self.dep_kernel_cache.is_some() && !self.dep_kernel_boundary_done {
             return;
         }
-        if self.cx.e.m.kernel.as_mut().is_some_and(|k| k.has_retired_alive()) {
+        // A retiring worker only limits concurrent lane dispatch and worker swaps.
+        // At shutdown the current worker writes its own snapshot without a swap.
+        if !ws_capture_worker_ready(at_shutdown, || self.cx.e.m.kernel.as_mut().unwrap().has_retired_alive()) {
             return;
         }
-        if self.pending_dep_write.as_ref().is_some_and(|w| w.is_done(&mut self.cx.e.m.kernel)) {
+        if self.pending_dep_write.as_ref().is_some_and(|w| w.progress().is_done(&mut self.cx.e.m.kernel)) {
             let dep_write = self.pending_dep_write.take().unwrap();
             dep_write.finish(&mut self.cx.e.m.kernel);
         }
@@ -4834,76 +4926,58 @@ impl<'a> Zygote<'a> {
     /// Wait for an in-flight dependency-boundary `StartWriteImage` at build shutdown and publish it directly
     /// without spawning a replacement kernel worker.
     fn finish_pending_dep_kernel_restage(&mut self) -> bool {
-        if !self.pending_kernel_restage.as_ref().is_some_and(|p| matches!(p.cache_target, Some(KernelCacheTarget::Dep { .. }))) {
-            return false;
+        let Some(pending) = &self.pending_kernel_restage else { return false };
+        let Some(KernelCacheTarget::Dep { cache_source, cache_key, manifest }) = &pending.cache_target else { return false };
+        if !pending.progress().wait(&mut self.cx.e.m.kernel, &self.cx.out) {
+            return true;
         }
-        self.finish_pending_cached_kernel_restage();
-        true
-    }
-
-    /// Start (if eligible) and detach an in-flight workspace-prefix `StartWriteImage` so single-module
-    /// in-process elaboration runs concurrently with the kernel worker's background write thread and publishes
-    /// the image once elaboration finishes.
-    pub(super) fn start_and_detach_ws_kernel_restage(&mut self) -> Option<DetachedWsKernelRestage> {
-        if self.pending_kernel_restage.is_none() {
-            self.try_capture_ws_kernel_image_inner(true, false);
-        }
-        if !self.pending_kernel_restage.as_ref().is_some_and(|p| matches!(p.cache_target, Some(KernelCacheTarget::Workspace { .. }))) {
-            return None;
-        }
-        self.pending_kernel_restage.take().map(|p| DetachedWsKernelRestage(Some(p)))
-    }
-
-    /// Wait for an in-flight workspace-prefix `StartWriteImage` at build shutdown (or start one if enough
-    /// workspace modules settled without an earlier trigger) and publish it.
-    pub(super) fn finish_pending_ws_kernel_restage(&mut self) {
-        if self.pending_kernel_restage.is_none() {
-            self.try_capture_ws_kernel_image_inner(true, false);
-        }
-        if !self.pending_kernel_restage.as_ref().is_some_and(|p| matches!(p.cache_target, Some(KernelCacheTarget::Workspace { .. }))) {
-            return;
-        }
-        self.finish_pending_cached_kernel_restage();
-    }
-
-    fn finish_pending_cached_kernel_restage(&mut self) {
-        while let Some(pending) = &self.pending_kernel_restage {
-            output::check();
-            if output::skip_cache_writes() { break; }
-            let err_path = pending.image.with_extension("err");
-            let alive = self.cx.e.m.kernel.as_mut()
-                .is_some_and(|k| k.worker_pid() == Some(pending.worker_pid) && k.alive());
-            if pending.image.exists() || err_path.exists() || !alive {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let pending = self.pending_kernel_restage.take().unwrap();
         let err_path = pending.image.with_extension("err");
         if pending.image.exists() {
-            match &pending.cache_target {
-                _ if output::skip_cache_writes() => {}
-                Some(KernelCacheTarget::Dep { cache_source, cache_key, manifest }) => {
-                    if validate_dep_sections(&pending.snapshot_sections, self.layout.dep_end, &self.cx.artifacts) {
-                        if let Err(e) = publish_kernel_image_file(cache_source, cache_key, &pending.image, &pending.snapshot_sections, manifest.as_ref()) {
-                            output::cache_failure(&super::cache::cache_root(cache_source).join(cache_key), e);
-                        }
-                    }
+            if !output::skip_cache_writes() && validate_dep_sections(&pending.snapshot_sections, self.layout.dep_end, &self.cx.artifacts) {
+                if let Err(e) = publish_kernel_image_file(cache_source, cache_key, &pending.image, &pending.snapshot_sections, manifest.as_ref()) {
+                    output::cache_failure(&super::cache::cache_root(cache_source).join(cache_key), e);
                 }
-                Some(KernelCacheTarget::Workspace { cache_source, cache_key, dep_end, prefix_artifacts, manifest }) => {
-                    if validate_ws_sections_for_capture(&pending.snapshot_sections, *dep_end, prefix_artifacts, manifest, &self.cx.artifacts) {
-                        if let Err(e) = publish_ws_kernel_image_file(cache_source, cache_key, &pending.image, &pending.snapshot_sections, manifest) {
-                            output::cache_failure(&super::cache::ws_kernel_root(cache_source).join(cache_key), e);
-                        }
-                    }
-                }
-                None => {}
             }
         } else if err_path.exists() {
             let msg = fs::read_to_string(&err_path).unwrap_or_else(|_| "unknown error".into());
             output::cache_failure(&pending.image, msg);
         }
-        pending.cleanup();
+        self.pending_kernel_restage.take().unwrap().cleanup();
+        true
+    }
+
+    /// The caller can overlap a workspace write with single-module elaboration. Any
+    /// unfinished write stays with the caller across zygote teardown.
+    pub(super) fn detach_kernel_restage(&mut self, allow_capture: bool) -> Option<DetachedKernelRestage> {
+        if allow_capture && self.pending_kernel_restage.is_none() {
+            self.try_capture_ws_kernel_image_inner(true, false);
+        }
+        self.pending_kernel_restage.take().map(DetachedKernelRestage)
+    }
+
+    fn stop_file_restages(&mut self) {
+        for helper in [self.pending_simp_restage.take(), self.pending_inst_restage.take()].into_iter().flatten() {
+            leap_sys::process::kill_and_reap(helper.pid);
+            let _ = fs::remove_file(helper.path.with_extension("tmp"));
+            let _ = fs::remove_file(&helper.path);
+        }
+    }
+
+    /// Once the last lane has exited, the zygote will never use another compacted table
+    /// or switch kernel workers. Free the writer for a final workspace capture without
+    /// promoting a temporary restage that can omit the last modules.
+    pub(super) fn prepare_final_capture(&mut self) {
+        if output::skip_cache_writes() || self.exact_all || self.ws_kernel_capture.as_ref().is_none_or(|c| c.started) {
+            return;
+        }
+        self.stop_file_restages();
+        if let Some(p) = &self.pending_kernel_restage
+            && p.cache_target.is_none()
+        {
+            if p.progress().wait(&mut self.cx.e.m.kernel, &self.cx.out) && p.image.exists() {
+                self.pending_kernel_restage.take().unwrap().cleanup();
+            }
+        }
     }
 
     /// When this build completed a contiguous canonical-order dependency set (`layout.deps..dep_end`),
@@ -5318,6 +5392,29 @@ impl<'a> Zygote<'a> {
                 sum_ms as f64 / 1e3, max_ms as f64 / 1e3, dispatch_ms as f64 / 1e3,
             );
         }
+        if self.renewed > 0 || !self.not_renewed.is_empty() {
+            let checked: Vec<String> = self.not_renewed.iter().map(|(why, n)| format!("{n} {why}")).collect();
+            eprintln!("renewed {} manifests; checked again: {}", self.renewed, if checked.is_empty() { "none".into() } else { checked.join(", ") });
+        }
+    }
+}
+
+/// What the kernel sees differently of an import whose artifact was `was` and is `is`, each in one of `stores`: its
+/// section, the flags of its own imports, or the forms in which it exports its declarations (`None` when none changed).
+fn import_changed_for_kernel(stores: &[&Path], was: &crate::artifact::Hash, is: &crate::artifact::Hash) -> Option<&'static str> {
+    let open = |hash| stores.iter().find_map(|store| Artifact::open(store, hash).ok());
+    let (Some(was), Some(is)) = (open(was), open(is)) else { return Some("an import's earlier artifact is gone") };
+    let section = |a: &Artifact, kind| a.place(kind).map(|(_, _, hash)| hash);
+    match (section(&was, Section::Kernel), section(&is, Section::Kernel)) {
+        (Ok(a), Ok(b)) if a == b => {}
+        _ => return Some("an import's kernel section changed"),
+    }
+    if was.header.direct != is.header.direct { return Some("an import imports others in another way"); }
+    if section(&was, Section::Module) == section(&is, Section::Module) { return None; }
+    let forms = |a: &Artifact| crate::json::from_slice_deep::<RepackModuleData>(a.section(Section::Module).ok()?).ok().map(|m| (m.visibility, m.partial_axioms));
+    match (forms(&was), forms(&is)) {
+        (Some(a), Some(b)) if a == b => None,
+        _ => Some("an import exports in other forms"),
     }
 }
 
@@ -6803,6 +6900,12 @@ fn build_dep_kernel_manifest_with(
         .then_some(manifest)
 }
 
+/// A short tail is cheaper to replay than to capture. Require a whole image for small
+/// closures and at least one capture's worth of hits when projecting a larger one.
+pub(super) fn workspace_projection_min_matches(count: usize) -> usize {
+    count.saturating_sub(MIN_WS_KERNEL_IMAGE_MODULES - 1).max(MIN_WS_KERNEL_IMAGE_MODULES).min(count)
+}
+
 /// A cached workspace kernel image over the base whose kernel sections are `dep_sections` and whose artifacts' identity is
 /// `base_artifacts` ([`super::deps::DependencySet::key_of`]), covering the selected modules `selected_by_name`.
 pub(super) fn find_ws_kernel(
@@ -7336,6 +7439,37 @@ mod tests {
         assert!(lane.is_published(1));
         assert_eq!(stripe.load(1, false).unwrap()["module"], "M1");
         assert!(stripe.load(1, false).unwrap().get("again").is_none());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An import's new artifact asks for no new check of its importers when its kernel section, its own imports' flags and
+    /// the forms it exports its declarations in are the old one's, whatever else differs.
+    #[test]
+    fn an_import_changes_for_the_kernel_by_its_section_its_imports_and_its_forms() {
+        use crate::artifact::{DirectImport, Header, Origin, store};
+        let dir = std::env::temp_dir().join(format!("leap-import-changed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (one, two) = (dir.join("one"), dir.join("two"));
+        let make = |at: &Path, kernel: &[u8], module: serde_json::Value| {
+            let header = Header { module: "M".into(), origin: Origin::Built, base: [0; 32], direct: Vec::new() };
+            store(at, &header, &[], &[(Section::Module, module.to_string().as_bytes()), (Section::Kernel, kernel)]).unwrap()
+        };
+        let forms = |axioms: serde_json::Value| serde_json::json!({"module": true, "axioms": axioms});
+        let was = make(&one, b"section", serde_json::json!({"visibility": forms(serde_json::json!([])), "parser": 1}));
+        let compare = |is: &crate::artifact::Hash| import_changed_for_kernel(&[&one, &two], &was, is);
+        assert_eq!(compare(&make(&two, b"section", serde_json::json!({"visibility": forms(serde_json::json!([])), "parser": 2}))), None);
+        assert_eq!(compare(&make(&two, b"another", serde_json::json!({"visibility": forms(serde_json::json!([])), "parser": 1}))),
+            Some("an import's kernel section changed"));
+        assert_eq!(compare(&make(&two, b"section", serde_json::json!({"visibility": forms(serde_json::json!([["M", "hidden"]]))}))),
+            Some("an import exports in other forms"));
+        assert_eq!(compare(&make(&two, b"section", serde_json::json!({"visibility": forms(serde_json::json!([])), "partial_axioms": [["M", "loop"]]}))),
+            Some("an import exports in other forms"));
+        let direct = vec![DirectImport { module: "N".into(), public: true, all: false, meta: false }];
+        let header = Header { module: "M".into(), origin: Origin::Built, base: [0; 32], direct };
+        let module = serde_json::json!({"visibility": forms(serde_json::json!([])), "parser": 1}).to_string();
+        let other = store(&two, &header, &[], &[(Section::Module, module.as_bytes()), (Section::Kernel, b"section")]).unwrap();
+        assert_eq!(compare(&other), Some("an import imports others in another way"));
+        assert_eq!(compare(&[7; 32]), Some("an import's earlier artifact is gone"));
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -7982,7 +8116,10 @@ mod tests {
         assert!(find_ws_kernel(&export_src, &dep_sections, &base_artifacts, &wanted, n_shared).is_some());
         wanted.insert("AnotherImport", Some(make_hash(0xaa)));
         assert!(find_ws_kernel(&export_src, &dep_sections, &base_artifacts, &wanted, n_shared + 1).is_none());
-        assert!(find_ws_kernel(&export_src, &dep_sections, &base_artifacts, &wanted, n_shared).is_some());
+        let needed = workspace_projection_min_matches(n_shared + 1);
+        assert!(find_ws_kernel(&export_src, &dep_sections, &base_artifacts, &wanted, needed).is_some());
+        assert_eq!(workspace_projection_min_matches(8), 8);
+        assert!(workspace_projection_min_matches(2 * n_shared) > n_shared);
         wanted.insert("Extra0", None);
         assert!(find_ws_kernel(&export_src, &dep_sections, &base_artifacts, &wanted, n_shared).is_none());
 
@@ -8710,6 +8847,28 @@ mod stand_in_validation_tests {
     }
 
     #[test]
+    fn ws_capture_reserves_the_last_restage_only_for_a_large_cold_prefix() {
+        let mut cap = WsKernelCapture::new(PathBuf::new(), (0..256).collect(), Vec::new(), false, false);
+        assert!(cap.near_final_capture(11));
+        assert!(!cap.near_final_capture(MIN_WS_KERNEL_IMAGE_MODULES));
+        cap.cached_prefix_only = true;
+        assert!(!cap.near_final_capture(11));
+        cap.cached_prefix_only = false;
+        cap.started = true;
+        assert!(!cap.near_final_capture(11));
+        cap.started = false;
+        cap.target_indices.pop();
+        assert!(!cap.near_final_capture(11));
+    }
+
+    #[test]
+    fn ws_capture_waits_for_retirement_only_during_dispatch() {
+        assert!(!ws_capture_worker_ready(false, || true));
+        assert!(ws_capture_worker_ready(false, || false));
+        assert!(ws_capture_worker_ready(true, || panic!("final capture does not swap workers")));
+    }
+
+    #[test]
     fn ws_capture_refuses_worker_swap_while_preinstalled_modules_remain_unverified() {
         let large_replayed = 256 << 20;
         // Partial-image capture with unverified preinstalled modules still pending must never swap workers
@@ -9049,7 +9208,7 @@ mod stand_in_validation_tests {
     }
 
     #[test]
-    fn pending_kernel_restage_cleanup_removes_nested_staged_tmp_files() {
+    fn ws_capture_defers_staging_cleanup_until_the_writer_stops() {
         let dir = std::env::temp_dir().join(format!("leap-pending-restage-clean-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -9072,7 +9231,9 @@ mod stand_in_validation_tests {
             swap_worker: false,
             ws_staging: None,
         };
-        pending.cleanup();
+        let guard = DetachedKernelRestage(pending);
+        assert!(nested_image_tmp.exists());
+        drop(guard);
         for p in [&image, &nested_image_tmp, &err_file] {
             assert!(!p.exists(), "cleanup must remove {}", p.display());
         }
@@ -9405,6 +9566,10 @@ fn module_on_stand_ins_with(
     }
     memo[j] = Some(v);
     v
+}
+
+fn ws_capture_worker_ready(at_shutdown: bool, retiring: impl FnOnce() -> bool) -> bool {
+    at_shutdown || !retiring()
 }
 
 /// Whether an asynchronous workspace-prefix image capture may swap the live kernel worker (draining

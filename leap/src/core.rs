@@ -81,6 +81,10 @@ pub trait Core: 'static {
     fn st(&mut self) -> &mut Store;
     fn st_ref(&self) -> &Store;
     fn env(&self) -> &Env;
+    /// Constant count right after entering the current module (all imported modules, snapshot and build).
+    fn module_base_len(&self) -> usize;
+    /// Constants added on the current module/realization branch since [`Self::module_base_len`].
+    fn local_const_len(&self) -> usize;
     fn info(&self) -> &Info;
     fn info_mut(&mut self) -> &mut Info;
     fn k(&self) -> &Known;
@@ -326,10 +330,10 @@ pub trait Core: 'static {
     fn restore_xcache(&mut self, xcache: crate::meta::xcache::XCache);
 
     /// Bring into force what the environment of Lean code calling the engine has beyond the module's: the simp
-    /// records `simp`, `defeq`/`backward_defeq` tags `defeq_tags`, the other records `other`, and the scoped extension
-    /// views, until `exit_entries` brings the engine's back.
+    /// records `simp`, `defeq`/`backward_defeq` tags `defeq_tags`, newly erased simp origins `simp_erased`, the other
+    /// records `other`, and the scoped extension views, until `exit_entries` brings the engine's back.
     fn enter_entries(&mut self, simp: &std::rc::Rc<[crate::record::Record]>, defeq_tags: &std::rc::Rc<[(bool, Name)]>,
-        other: &[crate::record::Record],
+        simp_erased: &[(Name, Name, bool)], other: &[crate::record::Record],
         instances: Option<&std::sync::Arc<crate::info::InstanceViewChange>>,
         hints: Option<&crate::info::UnificationHintView>, reducibility: &[(Name, crate::info::Red)],
     ) -> EntriesSaved;
@@ -941,6 +945,12 @@ impl Core for Meta {
     fn env(&self) -> &Env {
         &self.env
     }
+    fn module_base_len(&self) -> usize {
+        self.import_revision.map_or(self.env.imported_len(), |(_, n)| n)
+    }
+    fn local_const_len(&self) -> usize {
+        self.env.len().min(self.environment_limit).saturating_sub(self.module_base_len())
+    }
     fn info(&self) -> &Info {
         &self.info
     }
@@ -1156,6 +1166,9 @@ impl Core for Meta {
     }
     fn repoint_const(&mut self, n: Name, kept: Option<u32>) -> Result<bool, String> {
         let preliminary = self.env.index_of(n).is_some_and(|i| self.kernel.as_ref().is_some_and(|k| k.preliminary_only(i)));
+        // An answer found since either constant of the name was added can depend on it.
+        let added = self.earliest_const_index(n).min(kept.map_or(usize::MAX, |i| i as usize));
+        self.forget_answers_since(added);
         let retracted = self.kernel.as_mut().map(|k| k.retract(&self.env, &[n])).unwrap_or_default();
         if let Some(later) = self.env.index_of(n) {
             self.env.unlist(n, |i| i != later);
@@ -1195,10 +1208,13 @@ impl Core for Meta {
                 return Err(format!("{} was dropped with its environment after the kernel declared it", self.st.names.display(n)));
             }
             self.kernel_pending.retain(|&x| x != n);
+            // An answer found since the constant was added can depend on it, and another can take its name.
+            let added = self.earliest_const_index(n);
+            self.forget_answers_since(added);
             self.env.forget(n);
             // Its earlier installations, which branches Lean code went back from had, leave with it.
-            let imported = self.env.imported_len();
-            self.env.unlist(n, |i| i < imported);
+            let base = self.module_base_len();
+            self.env.unlist(n, |i| i < base);
         }
         retracted.retain(|installation| !names.contains(&installation.name));
         // The caches keyed by the names or by terms naming them answer for the constants that left.
@@ -1447,14 +1463,14 @@ impl Core for Meta {
         self.xcache = xcache;
     }
     fn enter_entries(&mut self, simp: &std::rc::Rc<[crate::record::Record]>, defeq_tags: &std::rc::Rc<[(bool, Name)]>,
-        other: &[crate::record::Record],
+        simp_erased: &[(Name, Name, bool)], other: &[crate::record::Record],
         instances: Option<&std::sync::Arc<crate::info::InstanceViewChange>>,
         hints: Option<&crate::info::UnificationHintView>, reducibility: &[(Name, crate::info::Red)],
     ) -> EntriesSaved {
         if self.overlay_entries.is_empty() && self.entry_journals.is_empty()
             && other.is_empty() && instances.is_none()
         {
-            let has_simp = !simp.is_empty() || !defeq_tags.is_empty();
+            let has_simp = !simp.is_empty() || !defeq_tags.is_empty() || !simp_erased.is_empty();
             let saved_simp = has_simp.then(|| self.info.save_simp_state());
             let actual_red: smallvec::SmallVec<[(Name, crate::info::Red); 4]> = reducibility.iter()
                 .copied()
@@ -1469,8 +1485,9 @@ impl Core for Meta {
                 crate::meta::localinst::LightSaved { simp: saved_simp, red: saved_red, hints: saved_hints, xcache: None },
             ));
             self.overlay_entries.push(Vec::new());
+            self.overlay_touched.push(false);
             if has_simp {
-                self.apply_entered_records(simp, defeq_tags, &[]);
+                self.apply_entered_records(simp, defeq_tags, simp_erased, &[]);
             }
             if let Some(hints) = hints {
                 self.enter_hint_overlay(hints);
@@ -1494,8 +1511,9 @@ impl Core for Meta {
             xcache: None,
         };
         self.overlay_entries.push(Vec::new());
+        self.overlay_touched.push(false);
         // The caller's records are its environment's, in force for the native run only.
-        self.apply_entered_records(simp, defeq_tags, other);
+        self.apply_entered_records(simp, defeq_tags, simp_erased, other);
         if let Some(instances) = instances {
             self.enter_instance_view_change(instances.clone());
         }
@@ -1531,6 +1549,8 @@ impl Core for Meta {
                 crate::meta::localinst::SimpOnlyOverlay::Saved(saved) => {
                     let added = self.overlay_entries.pop().expect("exit_entries without enter_entries");
                     debug_assert!(added.is_empty());
+                    let touched = self.overlay_touched.pop().expect("exit_entries without enter_entries");
+                    debug_assert!(!touched, "a record promotes the overlay");
                     self.entries_changed();
                     if let Some(saved_simp) = saved.simp {
                         self.info.restore_simp_state(saved_simp);
@@ -1556,6 +1576,7 @@ impl Core for Meta {
             EntriesSaved::Full { entries, hints, overlay_red_changes, overlay_red_hash, xcache } => (entries, hints, overlay_red_changes, overlay_red_hash, xcache),
         };
         let added = self.overlay_entries.pop().expect("exit_entries without enter_entries");
+        let touched = self.overlay_touched.pop().expect("exit_entries without enter_entries");
         let (hidden, journal_xcache) = self.close_entry_journal(self.overlay_entries.len());
         self.restore_entries(entries);
         self.xcache.red_version = self.info.red.version();
@@ -1566,6 +1587,8 @@ impl Core for Meta {
             xc.red_version = self.info.red.version();
             self.xcache = xc;
         }
+        // Those in force and those a layer set aside were found with changes the restored entries don't have.
+        if touched { self.xcache.clear_answers(); }
         // The caller's entries go; what the native run added stays, also for an enclosing overlay.
         for (layer, r) in &added {
             self.take_overlay_entry(*layer, r, hidden.sees(*layer));
