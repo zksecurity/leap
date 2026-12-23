@@ -1505,6 +1505,8 @@ assert lk2 in imported_all, f"lsp imported mismatch: want {lk2}, got {imported_a
 # 5. Release dependency pack isolation: Pure + IncludeOnly (2 modules) packed, EmbedLen + UsesEmbed + SymDep (3 path-dependent) omitted.
 pack_txt = (out / "psym-pack.log").read_text()
 assert "2 modules, 3 path-dependent omitted" in pack_txt, f"unexpected pack output: {pack_txt}"
+tied = next(l for l in pack_txt.splitlines() if l.startswith("left out as path-dependent"))
+assert "EmbedLen" in tied and "Pure" not in tied and "IncludeOnly" not in tied, f"unexpected modules left out: {tied}"
 
 # 6. Symlinked package dir (`ws/Pkg -> ext/Pkg`) workspace-relative read (`data.txt`): portable hit from real dir
 # with A, then changing ONLY ws-sym/data.txt -> B (while ext/data.txt stays A) MUST miss and observe B.
