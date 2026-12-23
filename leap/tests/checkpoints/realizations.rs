@@ -1453,6 +1453,58 @@ theorem self_imp2 (p : Prop) : p → p := by
         }
     }
 
+    // Two proofs sharing an on-demand `fun_induction` realization (`pairLists.induct`): inline warms the
+    // realization in the first proof while parallel proof readers realize it independently; isolating realization
+    // frames keeps the second proof's `probe_order` identical across widths 0, 1, 2.
+    let shared_realization = [r#"import Lean
+open Lean Elab Command Meta Tactic
+
+elab "probe_order" : tactic => do
+  let mut order := #[]
+  for _ in [:5] do
+    let pair ← withLocalDeclD `x (mkConst ``Nat) fun x =>
+      withLocalDeclD `y (mkConst ``Nat) fun y => do
+        let ids : Std.HashSet FVarId := ({} : Std.HashSet FVarId).insert x.fvarId! |>.insert y.fvarId!
+        return ids.toArray.map fun id => if id == x.fvarId! then 0 else 1
+    order := order.push pair
+  logInfo m!"proof order {order}"
+
+def pairLists {α β} : List α → List β → List (α × β)
+  | [], _ => []
+  | _, [] => []
+  | a :: as, b :: bs => (a, b) :: pairLists as bs
+termination_by structural x => x
+
+theorem pairLength {α β} (xs : List α) (ys : List β) :
+    (pairLists xs ys).length = xs.length.min ys.length := by
+  induction xs, ys using pairLists.induct <;> simp [pairLists, *]
+
+theorem pairBound {α β} (xs : List α) (ys : List β) :
+    (pairLists xs ys).length ≤ xs.length := by
+  induction xs, ys using pairLists.induct
+  · probe_order; simp [pairLists]
+  · simp [pairLists]
+  · simp [pairLists, *]
+"#, probe].concat();
+    let project = fixture_header_references(&[("Aeneas", &shared_realization)]);
+    let mut reference = None;
+    for width in ["0", "1", "2"] {
+        let out = project.0.join(width);
+        let log = run_build_header_references(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
+        let row = rows(&out).remove(0);
+        assert_eq!(row["status"], "built", "{width}: {log}");
+        assert_eq!(log.contains("proof reader: completed=2 resumed=0 "), width != "0", "{width}: {log}");
+        let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap();
+        assert!(messages.contains("proof order ") && messages.contains("binder order "), "{width}: {messages}");
+        match &reference {
+            None => reference = Some((messages, row["artifact"].clone())),
+            Some((ref_messages, ref_artifact)) => {
+                assert_eq!(&messages, ref_messages, "{width}: shared-realization messages differed from inline");
+                assert_eq!(&row["artifact"], ref_artifact, "{width}: shared-realization artifact differed from inline");
+            }
+        }
+    }
+
     let resumed = [r#"import Lean
 open Lean Elab Command Meta Tactic
 

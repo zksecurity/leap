@@ -475,6 +475,9 @@ impl Reader {
             rt.host.proof_run_counts.clear();
             rt.host.proof_overflow_runs = 0;
             rt.host.proof_run_lmvar_counts.clear();
+            rt.host.realize_runs = 0;
+            rt.host.in_realize_run = 0;
+            rt.host.realize_run_lmvar_counts.clear();
         }
         if self.verify {
             let layer = Meta::<NativeMeta>::enter(&mut e).expect("reader runtime");

@@ -267,6 +267,11 @@ pub struct MetaHost<C: Core> {
     diagnostic_runs: usize,
     /// Nesting depth of read-only diagnostic/linter frames (inherited by tasks they spawn).
     in_diagnostic_run: usize,
+    /// Disjoint run counter for isolated realization scopes (`realize::isolated_scope`) so on-demand realizations
+    /// triggered inside a proof body never shift `runs` or that proof's own run-ID slice.
+    realize_runs: usize,
+    /// Nesting depth of isolated realization scopes (inherited by tasks they spawn).
+    in_realize_run: usize,
     /// Active top-level asynchronous theorem proof epoch, isolating proof-body Lean runs from `runs`.
     proof_run_epoch: Option<u32>,
     /// Per-epoch counter of Lean runs executed inside each top-level theorem proof body.
@@ -278,6 +283,8 @@ pub struct MetaHost<C: Core> {
     run_lmvar_counts: Vec<u32>,
     /// The engine's universe metavariable count when each diagnostic/linter Lean run started (`LMVarOrder`).
     diagnostic_run_lmvar_counts: Vec<u32>,
+    /// The engine's universe metavariable count when each isolated realization Lean run started (`LMVarOrder`).
+    realize_run_lmvar_counts: Vec<u32>,
     /// The engine's universe metavariable count when each proof-body Lean run started (`LMVarOrder`), keyed by run ID.
     proof_run_lmvar_counts: FxHashMap<usize, u32>,
     /// The images the interpreter's objects live in.
@@ -509,6 +516,7 @@ struct TaskCalls<C: Core> {
     tasks: Vec<Option<TaskMark>>,
     core_depth: u32,
     in_diagnostic_run: usize,
+    in_realize_run: usize,
     proof_run_epoch: Option<u32>,
     simp_runs: Vec<simp::ActiveRun>,
     parsing: parser::Parsing<C>,
@@ -559,6 +567,7 @@ impl<C: Core> TaskContext<C> {
                 tasks: Vec::new(),
                 core_depth: h.core_depth,
                 in_diagnostic_run: h.in_diagnostic_run,
+                in_realize_run: h.in_realize_run,
                 proof_run_epoch: h.proof_run_epoch,
                 simp_runs: Vec::new(),
                 parsing: Default::default(),
@@ -631,7 +640,7 @@ impl<C: Core> TaskContext<C> {
         let h = &mut rt.host;
         let c = &mut self.calls;
         macro_rules! fields { ($($f:ident),* $(,)?) => { $(swap(&mut h.$f, &mut c.$f);)* } }
-        fields!(tasks, core_depth, in_diagnostic_run, proof_run_epoch, simp_runs, parsing, info_conv, realizing, command, lean_frames, command_aux, adds_native, eval_envs,
+        fields!(tasks, core_depth, in_diagnostic_run, in_realize_run, proof_run_epoch, simp_runs, parsing, info_conv, realizing, command, lean_frames, command_aux, adds_native, eval_envs,
             eval_envs_held, term_states, unfold_failure, fresh_marks, message_scope, forward_depth, formatting_message, format_names,
             unfold_reducible_caches);
         // Native code holds the cell; the task's Lean caller is its value.
@@ -2850,11 +2859,14 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         runs: 0,
         diagnostic_runs: 0,
         in_diagnostic_run: 0,
+        realize_runs: 0,
+        in_realize_run: 0,
         proof_run_epoch: None,
         proof_run_counts: FxHashMap::default(),
         proof_overflow_runs: 0,
         run_lmvar_counts: Vec::new(),
         diagnostic_run_lmvar_counts: Vec::new(),
+        realize_run_lmvar_counts: Vec::new(),
         proof_run_lmvar_counts: FxHashMap::default(),
         im: Images::new(Vec::new()),
         simp_counts: simp::Counts::default(),
@@ -5224,11 +5236,14 @@ pub fn begin_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, settings: 
     rt.host.runs = 0;
     rt.host.diagnostic_runs = 0;
     rt.host.in_diagnostic_run = 0;
+    rt.host.realize_runs = 0;
+    rt.host.in_realize_run = 0;
     rt.host.proof_run_epoch = None;
     rt.host.proof_run_counts.clear();
     rt.host.proof_overflow_runs = 0;
     rt.host.run_lmvar_counts.clear();
     rt.host.diagnostic_run_lmvar_counts.clear();
+    rt.host.realize_run_lmvar_counts.clear();
     rt.host.proof_run_lmvar_counts.clear();
     rt.host.info_epoch = 0;
     rt.host.frozen_mctxs.clear();
@@ -5293,11 +5308,14 @@ pub fn begin_stand_in_module<C: Core>(
     rt.host.runs = 0;
     rt.host.diagnostic_runs = 0;
     rt.host.in_diagnostic_run = 0;
+    rt.host.realize_runs = 0;
+    rt.host.in_realize_run = 0;
     rt.host.proof_run_epoch = None;
     rt.host.proof_run_counts.clear();
     rt.host.proof_overflow_runs = 0;
     rt.host.run_lmvar_counts.clear();
     rt.host.diagnostic_run_lmvar_counts.clear();
+    rt.host.realize_run_lmvar_counts.clear();
     rt.host.proof_run_lmvar_counts.clear();
     rt.host.info_epoch = 0;
     rt.host.frozen_mctxs.clear();
@@ -7409,30 +7427,34 @@ pub(in crate::elab) fn with_proof_body_runs<C: Core, T>(
     f: impl FnOnce(&mut Elab<C>) -> T,
 ) -> T {
     let Some(epoch) = epoch else { return f(e); };
-    let prev = if let Some(mut meta) = Meta::<C>::enter(e) {
+    let entered = Meta::<C>::enter_alone().map(|mut meta| {
         let prev = meta.rt.host.proof_run_epoch;
-        if prev.is_none() {
+        let fresh = prev.is_none();
+        if fresh {
             meta.rt.host.proof_run_epoch = Some(epoch);
             meta.rt.host.proof_run_counts.remove(&epoch);
         }
-        Some(prev)
-    } else {
-        None
-    };
+        (prev, fresh)
+    });
     struct Reset<C: Core> {
-        prev: Option<Option<u32>>,
+        entered: Option<(Option<u32>, bool)>,
+        epoch: u32,
         _marker: std::marker::PhantomData<fn() -> C>,
     }
     impl<C: Core> Drop for Reset<C> {
         fn drop(&mut self) {
-            if let Some(prev) = self.prev
-                && let Some(mut meta) = Meta::<C>::enter_alone()
-            {
+            if let Some((prev, fresh)) = self.entered {
+                let mut meta = Meta::<C>::enter_alone().expect("meta layer loaded on proof-body exit");
                 meta.rt.host.proof_run_epoch = prev;
+                if fresh && (self.epoch as usize) <= frame::PROOF_RUN_MAX_EPOCHS {
+                    let lo = frame::PROOF_RUN_BASE + (self.epoch as usize - 1) * frame::PROOF_RUN_STRIDE;
+                    let hi = lo + frame::PROOF_RUN_STRIDE;
+                    meta.rt.host.proof_run_lmvar_counts.retain(|&id, _| id < lo || id >= hi);
+                }
             }
         }
     }
-    let _reset = Reset::<C> { prev, _marker: std::marker::PhantomData };
+    let _reset = Reset::<C> { entered, epoch, _marker: std::marker::PhantomData };
     f(e)
 }
 
