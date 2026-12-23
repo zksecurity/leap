@@ -7486,6 +7486,11 @@ impl Workspace {
         if all.is_empty() { fail(&format!("`@{package}` has no modules")); }
         let mine: Vec<usize> = all.iter().copied().filter(|i| kept.contains(i)).collect();
         let omitted = all.len() - mine.len();
+        if omitted > 0 {
+            // Those that depend on their path themselves, also another package's, which take the modules that import them along.
+            let tied: Vec<&str> = entries.iter().filter(|(_, _, e)| e.path_dependent || e.has_external_abs).map(|(m, _, _)| m.as_str()).collect();
+            eprintln!("left out as path-dependent, with the modules that import them: {}", tied.join(", "));
+        }
         // The cache the entries are read from: the home cache, also when this run caches apart from it.
         let root = crate::elab::lean_meta::cache_base_dir().unwrap_or_else(crate::elab::lean_meta::cache_dir);
         let mut manifest = crate::build::dependency_cache::Manifest::default();
