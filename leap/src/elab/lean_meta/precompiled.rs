@@ -26,6 +26,26 @@ thread_local! {
     /// When set, limits eager startup `precompiled::install` to modules in the target's actual import closure
     /// so unrelated dependencies loaded only for shared `startup/` caches never run native constructors.
     static STARTUP_SCOPE: RefCell<Option<FxHashSet<String>>> = RefCell::new(None);
+    /// Loaded `@[export]` C symbols, mapped to `(owner_module, exports_key, fn_addr)` so sibling modules exporting
+    /// the same C symbol stay isolated per importer and never leak into unrelated modules via `RTLD_GLOBAL`.
+    static LOADED_EXPORTS: RefCell<rustc_hash::FxHashMap<String, Vec<(String, String, usize)>>> = RefCell::new(Default::default());
+    /// Live `dlopen` handles keeping `LOADED_EXPORTS` function addresses valid for the process lifetime.
+    static EXPORT_HANDLES: RefCell<Vec<lean_rt::capi::Dynlib>> = RefCell::new(Vec::new());
+}
+
+/// Resolve an `@[export]` C symbol scoped to the modules visible in `host`.
+/// Returns `None` when `sym` is not a loaded Lean `@[export]` symbol (caller falls back to `dlsym`),
+/// `Some(Some(addr))` when a visible module exports `sym`, and `Some(None)` when only unimported modules do.
+pub(super) fn resolve_export_symbol<C: Core>(host: &MetaHost<C>, sym: &str) -> Option<Option<usize>> {
+    LOADED_EXPORTS.with(|map| {
+        let map = map.borrow();
+        let owners = map.get(sym)?;
+        let addr = owners
+            .iter()
+            .find(|(module, _, _)| super::env::is_module_visible_by_name(host, module))
+            .map(|&(_, _, addr)| addr);
+        Some(addr)
+    })
 }
 
 /// The shared library of the link inputs of each module's library (`moreLinkObjs`, `moreLinkLibs`, `extern_lib`s), which
@@ -178,7 +198,43 @@ pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref
                 .0.unwrap_or_else(|e| panic!("{module}'s @[export] declarations: {e}"));
         }); }
         if load_into_rt {
-            lean_rt::capi::load_exports(&lib).unwrap_or_else(|e| panic!("{module}'s @[export] declarations: {e}"));
+            let conflicting_sym = LOADED_EXPORTS.with(|map| {
+                let map = map.borrow();
+                exports.iter().find_map(|(_, sym)| {
+                    map.get(sym).and_then(|owners| {
+                        owners
+                            .iter()
+                            .find(|(prev_mod, prev_key, _)| prev_mod != module && prev_key != &code.key)
+                            .map(|(prev_mod, _, _)| (sym.clone(), prev_mod.clone()))
+                    })
+                })
+            });
+            if let Some((sym, prev_mod)) = &conflicting_sym
+                && NATIVES.with(|n| {
+                    let n = n.borrow();
+                    n.contains_key(module) || n.contains_key(prev_mod)
+                })
+            {
+                let msg = format!(
+                    "cannot load {module}'s @[export] symbol '{sym}': collides with already-loaded module '{prev_mod}' under linked native C libraries (unsupported)"
+                );
+                crate::build::output::fatal_message(&msg);
+            }
+            let global = conflicting_sym.is_none();
+            let handle = lean_rt::capi::load_exports_handle(&lib, global)
+                .unwrap_or_else(|e| panic!("{module}'s @[export] declarations: {e}"));
+            LOADED_EXPORTS.with(|map| {
+                let mut map = map.borrow_mut();
+                for (_, sym) in exports {
+                    if let Some(addr) = handle.symbol_addr(sym) {
+                        let owners = map.entry(sym.clone()).or_default();
+                        if !owners.iter().any(|(m, _, _)| m == module) {
+                            owners.push((module.to_string(), code.key.clone(), addr));
+                        }
+                    }
+                }
+            });
+            EXPORT_HANDLES.with(|h| h.borrow_mut().push(handle));
         }
     }
     if load_into_rt {
