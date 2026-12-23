@@ -4,7 +4,7 @@
 
 - **Sound:** every safe declaration it accepts follows Lean's typing rules, as formalized in [metalean](https://github.com/intgrah/metalean).
 - **Consistent:** with only Lean's three standard axioms, you can't prove `False`, and everything you prove is true in a set-theoretic model.
-- **Fast:** it checks all of Mathlib in 25 seconds on the [Lean Kernel Arena](https://arena.lean-lang.org/), using 4 threads. The official kernel takes 11 minutes.
+- **Fast:** it checks all of Mathlib in under 30 seconds on the [Lean Kernel Arena](https://arena.lean-lang.org/), using 4 threads. The official kernel takes 11 minutes.
 - **The real thing:** the proof is about the optimized Rust code that Leap runs, not a slower reference version.
 
 The proof covers the kernel as Leap calls it, through its [Rust API](#rust-library-api). The standalone command-line reader for exported files is not covered. The [proof page](verification/README.md) has the exact statements and assumptions.
