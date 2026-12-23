@@ -121,7 +121,7 @@ pub struct Environment {
     hint_overlay: Option<std::sync::Arc<super::unification_hint::Overlay>>,
     overlay_red_changes: smallvec::SmallVec<[(Name, crate::info::Red); 4]>,
     overlay_red_hash: u64,
-    local_instances: Vec<(Name, crate::record::InstancePriority)>,
+    local_instances: Vec<std::sync::Arc<crate::info::LocalInstance>>,
     erased: Vec<Name>,
 }
 
@@ -183,11 +183,13 @@ pub struct Checkpoint {
     /// Searches can populate both answer indexes between checkpoints that share their tables.
     xcache_stored: u64,
     active: Vec<Name>,
+    /// The instance view (`synth::State::view`) of these tables.
+    view: u64,
     unification_hint_scope: UnificationHintScopes,
     hint_overlay: Option<std::sync::Arc<super::unification_hint::Overlay>>,
     overlay_red_changes: smallvec::SmallVec<[(Name, crate::info::Red); 4]>,
     overlay_red_hash: u64,
-    instances: Vec<(Name, crate::record::InstancePriority)>,
+    instances: Vec<std::sync::Arc<crate::info::LocalInstance>>,
     erased: Vec<Name>,
     pending: crate::shared::Shared<Vec<Name>>,
     branch: super::BranchState,
@@ -292,7 +294,7 @@ impl Meta {
             exporting: self.exporting, revision: self.env.revision(), generation: self.environment_generation,
             entries_version: self.entries_version, tables,
             xcache_stored: self.xcache_stored(),
-            active: self.active_ns.clone(), instances: self.local_insts.clone(), erased: self.erased_insts.clone(),
+            active: self.active_ns.clone(), view: self.synth.view, instances: self.local_insts.clone(), erased: self.erased_insts.clone(),
             unification_hint_scope: self.unification_hint_scope.clone(),
             hint_overlay: self.hint_overlay.clone(),
             overlay_red_changes: self.overlay_red_changes.clone(),
@@ -352,9 +354,9 @@ impl Meta {
         {
             return false;
         }
-        let keep_xcache = self.info.instances.len() == saved.tables.info.instances.len()
-            && self.info.default_instance_record_count() == saved.tables.info.default_instance_record_count()
-            && self.info.classes.len() == saved.tables.info.classes.len()
+        let keep_xcache = self.info.instance_version() == saved.tables.info.instance_version()
+            && self.info.class_version() == saved.tables.info.class_version()
+            && self.info.instances.len() == saved.tables.info.instances.len()
             && self.info.red.version() == saved.tables.info.red.version()
             && self.info.unification_hints.version() == saved.tables.info.unification_hints.version()
             && self.unification_hint_scope == saved.unification_hint_scope
@@ -393,6 +395,7 @@ impl Meta {
         self.dq.fun_info.clear();
         self.synth.clear_answers();
         self.synth.clear_scope_caches();
+        self.synth.view = saved.view;
         self.environment_generation += 1;
         true
     }
@@ -704,8 +707,10 @@ mod tests {
             let key = m.xkey(goal, &[], true).unwrap();
             let mut deps = crate::meta::synth::SynthDeps::default();
             deps.classes.push(class);
-            m.xcache_put_sized(key, &None, 1, 0, &deps);
-            m.xcache_put_relevant(goal, &[], &None, 1, 0, &deps).unwrap();
+            let search = m.number_search();
+            m.xcache_put_sized(key, &None, 1, 0, &deps, search);
+            let search = m.number_search();
+            m.xcache_put_relevant(goal, &[], &None, 1, 0, &deps, search).unwrap();
             goal
         };
         let check = |m: &mut Meta, goal, present| {

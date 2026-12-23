@@ -571,6 +571,8 @@ impl<C: Core> GlobalNames for Elab<C> {
 pub(crate) struct EnvNames<'a> {
     pub names: &'a mut crate::name::Names,
     pub env: &'a crate::env::Env,
+    pub modules: Option<&'a crate::modules::Modules>,
+    pub visible: Option<&'a crate::modules::ModuleSet>,
     pub info: Option<&'a crate::info::Info>,
     pub private_modules: Vec<Name>,
     pub opens: std::sync::Arc<Vec<OpenDecl>>,
@@ -581,10 +583,14 @@ impl GlobalNames for EnvNames<'_> {
         self.names
     }
     fn contains(&mut self, n: Name) -> bool {
-        self.env.contains(n)
+        let Some(i) = self.env.index_of(n) else { return false };
+        match (self.modules, self.visible) {
+            (Some(ms), Some(v)) => ms.seen_as(v, i, || false).is_some(),
+            _ => true,
+        }
     }
     fn has_decl(&mut self, n: Name) -> bool {
-        self.env.contains(n)
+        self.contains(n)
     }
     fn is_protected(&self, n: Name) -> bool {
         self.info.is_some_and(|i| i.protected.contains(&n))
@@ -761,6 +767,29 @@ mod tests {
     use super::*;
     use crate::env::{Const, Env, Kind, Store};
     use crate::meta::Meta;
+
+    #[test]
+    fn bare_root_requires_a_registered_namespace_and_survives_import() {
+        let empty = || {
+            let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+            let mut modules = crate::modules::Modules::empty();
+            modules.current = Some(modules.add_module(m.st.names.of("Example"), &[], false));
+            m.modules = Some(modules);
+            Elab::new(m)
+        };
+        let mut producer = empty();
+        let root = producer.m.st.names.of("_root_");
+        assert!(producer.resolve_namespace(root).is_err());
+        producer.register_namespace(Name::ANON).unwrap();
+        producer.finish_command().unwrap();
+
+        let mut consumer = empty();
+        for entry in producer.effects.entries.visible_since(0) {
+            consumer.m.install_entry(entry);
+        }
+        let root = consumer.m.st.names.of("_root_");
+        assert_eq!(consumer.resolve_namespace(root).unwrap(), [Name::ANON]);
+    }
 
     fn imported_private() -> (Elab<Meta>, Name, Name) {
         let mut st = Store::empty();

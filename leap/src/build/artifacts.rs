@@ -22,6 +22,8 @@ fn pack_direct_flags(flags: &str) -> u8 {
 pub(super) struct Artifacts {
     /// The store the build's artifacts are named by hash in.
     pub(super) dir: PathBuf,
+    /// The user's cache's store, which holds the artifacts of the modules the build takes from there.
+    pub(super) cached: Option<PathBuf>,
     /// The identity of the toolchain's set the build lies over (`DependencySet::toolchain_key`).
     base: Hash,
     names: Vec<String>,
@@ -113,12 +115,20 @@ impl Artifacts {
                 }
             }
         }
-        Artifacts { dir, base: set.toolchain_key(), names: layout.names.clone(), deps: layout.deps, dep_end: layout.dep_end, toolchain: set.toolchain_len(),
+        Artifacts { dir, cached: None, base: set.toolchain_key(), names: layout.names.clone(), deps: layout.deps, dep_end: layout.dep_end, toolchain: set.toolchain_len(),
             dep_artifacts, direct, order: std::cell::RefCell::new(None), closure_bits: std::cell::RefCell::new(vec![None; n]),
             present: vec![None; n], kernel: vec![None; n], digests, own_self_digests: vec![None; n],
             baseline_override: vec![false; n], open: vec![false; n], partial_axioms, partial_axioms_gen: 0, unexposed_defs,
             dep_vis: std::cell::RefCell::new(None),
             dep_vis_queries: std::cell::Cell::new((0, 0)) }
+    }
+
+    /// The store that holds the artifact `hash` of a published module: the build's, or the user's cache's.
+    pub(super) fn store_of(&self, hash: &Hash) -> &std::path::Path {
+        match &self.cached {
+            Some(cached) if !crate::artifact::path(&self.dir, hash).is_file() => cached,
+            _ => &self.dir,
+        }
     }
 
     /// Drop the per-module graph tables (`names`, `direct`, `order`, `dep_artifacts`) in a template before forking:
@@ -826,6 +836,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let artifacts = Artifacts {
             dir: dir.clone(),
+            cached: None,
             base: [0; 32],
             names: names.clone(),
             deps: 3,
@@ -877,6 +888,7 @@ mod tests {
         let ax1 = vec![crate::kernel::worker::Component::Str("ax1".into())];
         let artifacts = Artifacts {
             dir: PathBuf::new(),
+            cached: None,
             base: [0; 32],
             names: mod_names,
             deps: 0,
@@ -1029,6 +1041,7 @@ mod tests {
         let n = mod_names.len();
         let mut artifacts = Artifacts {
             dir: PathBuf::new(),
+            cached: None,
             base: [0; 32],
             names: mod_names,
             deps: 0,

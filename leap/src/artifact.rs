@@ -38,7 +38,7 @@ pub const FORMAT: [(&str, &str); 6] = [
     ("container", "213746db4e38ef8fce4dd160e8b4d4d19eeb212a30dcf428399af7928656cfee"),
     ("entries", "7d1751a009f297ede637ebe0e726325306d0dbe338a5971388d6815ccd03f917"),
     ("constants", "e7308e45322134fd0d0abaa24f05c8ce169a811ac3c9c531e708da1ec3d12542"),
-    ("records", "d4377d902f193d10bcb1fb22283106832c110e1d690b5602104ce7e09019c11b"),
+    ("records", "c5bbd43c92d5b90603275ead7d0da0c92c7c900e7c28e3147984fca24d47e837"),
     ("module", "ef773ea0d975e4f35e3d6f1e4966c662c4589a7a18b37389994b9e0d5d015f7e"),
     ("kernel", "389a12c32fa3478993641e9f211e2392efef3d4accb12577918bf8c8fa28f113"),
 ];
@@ -58,7 +58,7 @@ fn format_digest() -> blake3::Hash {
 
 /// `bench/artifact-format.py` reads this digest to compare revisions without running BLAKE3.
 /// A test checks it against [`format_digest`].
-pub const FORMAT_DIGEST: &str = "0d2181ae5165dcb095bda3843d3ac12f7ebe5c2b749d2e6596deca1bc2c5d142";
+pub const FORMAT_DIGEST: &str = "c79a102faeeea8b1ab48116e7399a20b5b6e8297ee8a1ccb83289e7367e9191c";
 
 /// The toolchain identity every kernel section of the build names and every dependency set records: its format's
 /// digest, on x86-64; on another architecture that digest with the architecture's name, so that no artifact, set or
@@ -323,6 +323,11 @@ pub fn path(dir: &Path, hash: &Hash) -> PathBuf {
 
 pub fn hex(hash: &Hash) -> String {
     blake3::Hash::from_bytes(*hash).to_hex().to_string()
+}
+
+/// The hash that names the artifact at `path` in a store ([`path`]), if one does.
+pub fn hash_of(path: &Path) -> Option<Hash> {
+    path.file_stem().and_then(|s| s.to_str()).and_then(|s| of_hex(s).ok())
 }
 
 pub fn of_hex(s: &str) -> Result<Hash, String> {

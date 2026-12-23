@@ -289,6 +289,9 @@ pub struct MetaHost<C: Core> {
     /// state back (grind's simp calls): the engine terms they hold live until the declaration ends.
     simp_state_caches: Option<(Obj<lean_rt::views::MetaSimpState>, crate::elab::simp::SimpCaches)>,
     grind_simprocs: grind::Simprocs,
+    grind_symbol_prios: Option<grind::SymbolPrioCache>,
+    grind_attr_simprocs: Option<grind::GrindAttrSimprocsCache>,
+    grind_ext_names: FxHashMap<crate::name::Name, Obj<lean_rt::views::Name>>,
     grind_parents: FxHashMap<usize, grind::ParentIndex>,
     /// Instructions synchronizing the engine and Lean's metavariable contexts in the declaration.
     sync_instr: u64,
@@ -645,6 +648,7 @@ impl<C: Core> Host for MetaHost<C> {
         proof_worker::Owners::resume(rt)
     }
     fn can_hold_local_handles(&self) -> bool { self.has_elab() }
+    fn resolve_export_symbol(&self, sym: &str) -> Option<Option<usize>> { precompiled::resolve_export_symbol(self, sym) }
     fn cell_context(rt: &Rt<Self>) -> &usize { env::cell_context(rt) }
     /// Printed output goes into the message lines of the module elaborating.
     fn console(rt: &mut Rt<Self>, fd: i32, b: &[u8]) -> std::io::Result<()> {
@@ -768,6 +772,9 @@ impl<C: Core> Host for MetaHost<C> {
                 None if !rt.host.has_elab() => return Ok(false),
                 None => {
                     let module = rt.elab().module;
+                    if module == Name::ANON && env::is_multi_owner_fun(rt, f, rt.fns[f as usize].raw_name()) {
+                        return Ok(false);
+                    }
                     env::resolve_environment(rt, module)?
                 }
             };
@@ -781,19 +788,22 @@ impl<C: Core> Host for MetaHost<C> {
                     if let Ok(Some(ir)) = env::precompiled_build_ir_decl(rt, env.ref_handle(), raw)
                         && ir.tag() == 0
                     {
+                        let ir_addr = ir.addr();
                         let ir = ir.downcast::<lean_rt::views::IrDecl>().map_err(Trap)?;
                         rt.add_ir_decl(ir);
                         rt.refuse_signature_errors();
+                        rt.host.exts.resolved_ir.insert(id, ir_addr);
+                        env::note_build_decl_resolved(rt, id);
                         return Ok(true);
                     }
                 }
                 let n = rt.fns[id as usize].name().to_owned();
                 let d = rt.call_values(rt.host.fns.find_ir_decl, vec![lean_rt::typed::Value::Obj(env.clone().into_obj()), lean_rt::typed::Value::Obj(n.erase())])?;
-                // Code a finished build module compiled may be absent from the calling environment's declarations: a closure
-                // an earlier module's initializers registered in the build's process, which its later modules call.
+                // Code a finished build module imported by this module compiled may be absent from a narrow
+                // calling environment's declarations (e.g. an imported initializer's closure).
                 let found = !d.borrow().is_scalar();
                 let pending_precompiled = rt.has_pending_decl_native(id);
-                let (decl, found_addr) = if !found {
+                let (decl, found_addr, from_build) = if !found {
                     let raw = rt.fns[id as usize].raw_name();
                     let decl = if pending_precompiled {
                         env::precompiled_build_ir_decl(rt, env.ref_handle(), raw).ok().flatten()
@@ -802,16 +812,18 @@ impl<C: Core> Host for MetaHost<C> {
                     };
                     let decl = match decl {
                         Some(decl) => decl,
-                        None => match env::build_ir_decl(rt, raw) {
+                        None => match env::visible_build_ir_decl(rt, raw)
+                            .or_else(|| env::visible_dep_ir_decl(rt, id, raw))
+                        {
                             Some(decl) => decl,
                             None => return Ok(false),
                         },
                     };
-                    (decl, 0)
+                    (decl, 0, true)
                 } else {
                     let found_decl = d.borrow().field(0).to_owned().persist();
                     let found_addr = found_decl.addr();
-                    let decl = if pending_precompiled && found_decl.tag() == 0 {
+                    let (decl, from_build) = if pending_precompiled && found_decl.tag() == 0 {
                         match env::precompiled_build_ir_decl(rt, env.ref_handle(), rt.fns[id as usize].raw_name()) {
                             Ok(Some(ir)) if ir.tag() == 0 => {
                                 debug_assert!(
@@ -819,20 +831,23 @@ impl<C: Core> Host for MetaHost<C> {
                                     "Section::Entries and Section::Ir fdecl differ for {}",
                                     rt.name_of(id)
                                 );
-                                ir
+                                (ir, true)
                             }
-                            _ => found_decl,
+                            _ => (found_decl, false),
                         }
                     } else {
-                        found_decl
+                        (found_decl, false)
                     };
-                    (decl, found_addr)
+                    (decl, found_addr, from_build)
                 };
                 let ir = decl.downcast::<lean_rt::views::IrDecl>().map_err(Trap)?;
                 rt.add_ir_decl(ir);
                 rt.refuse_signature_errors();
                 if found {
                     rt.host.exts.resolved_ir.insert(id, found_addr);
+                }
+                if (id as usize) < rt.fns.imported_len() {
+                    env::note_build_decl_resolved(rt, id);
                 }
                 Ok(true)
             };
@@ -2837,6 +2852,9 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         simp_congr_cache: None,
         simp_state_caches: None,
         grind_simprocs: grind::Simprocs::default(),
+        grind_symbol_prios: None,
+        grind_attr_simprocs: None,
+        grind_ext_names: FxHashMap::default(),
         grind_parents: FxHashMap::default(),
         sync_instr: 0,
         core_state: Default::default(),
@@ -3135,6 +3153,9 @@ impl<C: Core> Meta<C> {
         TERM_ELAB_KINDS_READY.set(false);
         TERM_ELAB_KIND_CACHE.with(|c| c.borrow_mut().clear());
         rt.host.im = im;
+        if !rt.ir_dup_collisions.is_empty() {
+            env::register_dep_dup_fids(&mut rt);
+        }
         // `getCurrNamespace` takes the context and state, the others an argument too.
         let methods = [("expandMacro?", 3), ("getCurrNamespace", 2), ("hasDecl", 3), ("resolveNamespace", 3), ("resolveGlobalName", 3)]
             .map(|(m, arity)| Obj::closure_of(rt.fun_id_of(Obj::<lean_rt::views::Name>::of_str(&format!("leap.macro.{m}")).borrow()), arity, Vec::new()));
@@ -4196,7 +4217,10 @@ pub fn save_learned(dir: &std::path::Path, module: &str, misses: Vec<(u32, crate
     let (images, regions) = INHERITED.get();
     let region_bounds: Vec<(usize, usize)> = meta.rt.host.exts.mapped_build_regions()[..regions].iter().map(|r| (r.begin, r.size)).collect();
     let ranges = inherited_ranges(&meta.rt.host.im.modules()[..images], &region_bounds);
-    let learned: Vec<_> = raw_learned.into_iter().map(|(n, a, c)| (n, inherited_address(&ranges, a), c)).collect();
+    let learned: Vec<_> = raw_learned.into_iter()
+        .filter(|(n, _, _)| !env::is_multi_owner_encoded(&meta.rt, n))
+        .map(|(n, a, c)| (n, inherited_address(&ranges, a), c))
+        .collect();
     let bytes = bincode::serialize(&(learned, slots, tables, misses)).expect("encode what a process learned");
     std::fs::create_dir_all(dir)?;
     let path = dir.join(format!("{module}.bin"));
@@ -4214,6 +4238,9 @@ pub type Learned = (Vec<lean_rt::learned::Learned>, Vec<(usize, u32, u32)>, Vec<
 /// Filter the lanes' reports against the zygote's function directory before absorption.
 pub fn retain_new_learned(set: &mut lean_rt::learned::LearnedSet, rows: &mut Vec<lean_rt::learned::Learned>) {
     if !rows.is_empty() && let Some(meta) = Meta::<crate::meta::Meta>::enter_alone() {
+        if meta.rt.host.exts.has_multi_owner_ir() {
+            rows.retain(|(n, _, _)| !env::is_multi_owner_encoded(&meta.rt, n));
+        }
         set.retain_new(&meta.rt, rows);
     }
 }
@@ -4241,9 +4268,19 @@ pub fn absorb_learned<C: Core>(
     let Some(mut meta) = Meta::enter(e) else { return (0, 0, 0, 0) };
     let regions: Vec<(usize, usize)> = meta.rt.host.exts.mapped_build_regions().iter().map(|r| (r.begin, r.size)).collect();
     let ranges = inherited_ranges(meta.rt.host.im.modules(), &regions);
-    let learned: Vec<_> = learned.iter().map(|(n, a, c)| (n.clone(), inherited_address(&ranges, *a), *c)).collect();
+    let learned: Vec<_> = learned.iter()
+        .filter(|(n, _, _)| !env::is_multi_owner_encoded(&meta.rt, n))
+        .map(|(n, a, c)| (n.clone(), inherited_address(&ranges, *a), *c))
+        .collect();
     let (added, prepared) = meta.rt.absorb(&learned);
-    let resolved = meta.rt.absorb_slots(slots);
+    let resolved = if meta.rt.host.exts.has_multi_owner_ir() {
+        let filtered: Vec<_> = slots.iter().copied()
+            .filter(|&(_, _, w)| w == 0 || !env::is_multi_owner_fid(&meta.rt, w - 1))
+            .collect();
+        meta.rt.absorb_slots(&filtered)
+    } else {
+        meta.rt.absorb_slots(slots)
+    };
     let tables_added = meta.rt.absorb_tables(tables);
     (added, prepared, resolved, tables_added)
 }
@@ -9583,9 +9620,6 @@ impl<C: Core> Elab<C> {
     pub(super) fn lean_meta_grind_attribute(&mut self, decl: crate::name::Name, inst: &Stx, name: &str) -> R<()> {
         if Meta::enter(self).is_none() {
             return err(format!("attribute {name} needs the meta layer"));
-        }
-        if matches!(self.m.env_get(decl).map(|c| &c.kind), Some(crate::env::Kind::Def { .. })) {
-            self.eqns_for(decl)?;
         }
         let barriers = self.realization_barriers.len();
         if let Some(block) = self.realizations_off.remove(&decl) {

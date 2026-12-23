@@ -876,7 +876,7 @@ impl Drop for TempDir {
     }
 }
 
-fn cleanup_temp_dirs() {
+pub(crate) fn cleanup_temp_dirs() {
     let dirs = {
         let mut guard = TEMP_DIRS.lock().unwrap_or_else(|e| e.into_inner());
         std::mem::take(&mut *guard)
@@ -2972,7 +2972,7 @@ fn publish_cached_plan(cached: &Path, path: &Path) -> std::io::Result<()> {
 }
 
 /// Publish a file only after its writer has finished, including a copy across filesystems.
-fn publish_file(path: &Path, write: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
+pub(crate) fn publish_file(path: &Path, write: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let tmp = path.with_file_name(format!("{name}.tmp-{}", unique_suffix()));
     let result = write(&tmp).and_then(|()| std::fs::rename(&tmp, path));
@@ -4905,7 +4905,8 @@ impl Workspace {
         if (hits.len() == unbuilt.len() || still_open) && !any_required_iface_hit {
             let hits: Vec<(String, crate::build::user_cache::Entry, bool)> =
                 hits.into_iter().map(|(m, _, entry, is_iface)| (m, entry, is_iface)).collect();
-            cached_build(&cache, plan, out, &hits);
+            let base_stand_ins = base_on_stand_ins(&base_set, plan);
+            cached_build(&cache, plan, &base_stand_ins, out, &hits);
             if still_open {
                 use std::io::Write;
                 let mut status = std::fs::File::options().append(true).open(out.join("status.jsonl")).expect("the build's rows");
@@ -5009,7 +5010,9 @@ impl Workspace {
                         .collect();
                     let plan_imports: rustc_hash::FxHashMap<&str, &[crate::build::plan::Import]> =
                         plan.modules.iter().map(|m| (m.name.as_str(), m.imports.as_slice())).collect();
-                    let mut ws_on_stand_ins: rustc_hash::FxHashSet<&str> = Default::default();
+                    let base_stand_ins = base_on_stand_ins(&base_set, plan);
+                    let mut ws_on_stand_ins: rustc_hash::FxHashSet<&str> =
+                        base_stand_ins.iter().map(String::as_str).collect();
                     for &(m, entry) in &exact_hits {
                         if !ws.covered.contains(m) {
                             continue;
@@ -7981,7 +7984,9 @@ fn pack_canonical_dependency_set_in(
     }
     key.update(crate::build::deps::Layers::over(base).text().as_bytes());
     let dir = sets_root.join(key.finalize().to_hex().as_str());
-    if !crate::build::deps::DependencySet::is_complete(&dir) {
+    if crate::build::deps::DependencySet::is_complete(&dir) {
+        crate::build::deps::DependencySet::renew(&dir);
+    } else {
         crate::build::deps::DependencySet::write(
             &dir,
             base,
@@ -9484,22 +9489,59 @@ fn cached_prefix(cache: &crate::build::user_cache::UserCache, base: crate::build
     entries
 }
 
-/// The build in `out` of modules the user's cache has (`cached_artifacts`): each one's artifact in its store, its
-/// messages and its status row, as the build of a plan writes them for a module it takes from the cache.
+/// Non-toolchain modules in `base_set` that are stand-ins (`Origin::StandIn`) or transitively import one
+/// within `base_set`'s non-toolchain layer (`layers.toolchain..`), propagated over `plan`'s import graph
+/// in `base_set` build order.
+fn base_on_stand_ins(
+    base_set: &crate::build::deps::SetManifest,
+    plan: &crate::build::plan::Plan,
+) -> rustc_hash::FxHashSet<String> {
+    let direct = base_set.non_toolchain_stand_ins();
+    if direct.is_empty() {
+        return Default::default();
+    }
+    let tc = base_set.layers.map_or(base_set.modules.len(), |l| l.toolchain);
+    let tail = &base_set.modules[tc..];
+    let base_non_tc: rustc_hash::FxHashSet<&str> = tail.iter().map(|(n, _)| n.as_str()).collect();
+    let plan_imports: rustc_hash::FxHashMap<&str, &[crate::build::plan::Import]> =
+        plan.modules.iter().map(|m| (m.name.as_str(), m.imports.as_slice())).collect();
+    assert!(
+        plan.modules.iter().all(|m| {
+            m.imports
+                .iter()
+                .all(|i| !base_non_tc.contains(i.module.as_str()) || plan_imports.contains_key(i.module.as_str()))
+        }),
+        "plan must contain every imported non-toolchain module of base_set"
+    );
+    let mut on_stand_ins: rustc_hash::FxHashSet<String> = Default::default();
+    for (name, _) in tail {
+        let is_stand_in = direct.contains(name.as_str());
+        let upstream = plan_imports
+            .get(name.as_str())
+            .is_some_and(|imps| imps.iter().any(|i| on_stand_ins.contains(i.module.as_str())));
+        if is_stand_in || upstream {
+            on_stand_ins.insert(name.clone());
+        }
+    }
+    on_stand_ins
+}
+
+/// The build in `out` of modules the user's cache has (`cached_artifacts`): each one's messages and status row, as the
+/// build of a plan writes them for a module it takes from the cache, whose store keeps the artifact.
 fn cached_build(
     cache: &crate::build::user_cache::UserCache,
     plan: &crate::build::plan::Plan,
+    base_stand_ins: &rustc_hash::FxHashSet<String>,
     out: &Path,
     hits: &[(String, crate::build::user_cache::Entry, bool)],
 ) {
-    let store = out.join("artifacts");
-    std::fs::create_dir_all(&store).unwrap_or_else(|e| fail(&format!("{}: {e}", store.display())));
+    std::fs::create_dir_all(out).unwrap_or_else(|e| fail(&format!("{}: {e}", out.display())));
     let stand_ins: Vec<bool> = if hits.len() >= 4 && hits.iter().any(|(_, e, _)| e.stand_in.is_none()) {
         crate::build::par::map(hits, |(_, entry, _)| crate::build::user_cache::stand_in(cache, entry))
     } else {
         hits.iter().map(|(_, entry, _)| crate::build::user_cache::stand_in(cache, entry)).collect()
     };
-    let has_any_stand_in = stand_ins.iter().any(|&s| s);
+    let has_any_stand_in = !base_stand_ins.is_empty() || stand_ins.iter().any(|&s| s);
     let plan_imports: rustc_hash::FxHashMap<&str, &[crate::build::plan::Import]> = if has_any_stand_in {
         plan.modules.iter().map(|m| (m.name.as_str(), m.imports.as_slice())).collect()
     } else {
@@ -9520,10 +9562,10 @@ fn cached_build(
         #[serde(rename = "selfDigests", skip_serializing_if = "Option::is_none")]
         self_digests: Option<crate::build::interface::SelfDigests>,
     }
-    let mut on_stand_ins: rustc_hash::FxHashSet<&str> = Default::default();
+    let mut on_stand_ins: rustc_hash::FxHashSet<&str> =
+        base_stand_ins.iter().map(String::as_str).collect();
     let mut status = Vec::with_capacity(hits.len().saturating_mul(256));
     for ((m, entry, is_iface), is_stand_in) in hits.iter().zip(stand_ins) {
-        cache.fetch(&entry.artifact, &store);
         if !entry.messages.is_empty() {
             let file = out.join(format!("{m}.messages"));
             std::fs::write(&file, &entry.messages).unwrap_or_else(|e| fail(&format!("{}: {e}", file.display())));
@@ -9834,6 +9876,7 @@ fn choose_ws_prefix_set_in(
             }
         }
         if let Some((_, _, chosen)) = best {
+            crate::build::deps::DependencySet::renew(&chosen.dir);
             let _ = std::fs::File::options()
                 .write(true)
                 .open(chosen.dir.join("ws-meta.bin"))
@@ -9863,6 +9906,7 @@ fn choose_ws_prefix_set_in(
         && meta.base_key == base_key
     {
         let lease = crate::build::deps::acquire_reader_lease(&dir);
+        crate::build::deps::DependencySet::renew(&dir);
         let _ = std::fs::File::options()
             .write(true)
             .open(dir.join("ws-meta.bin"))
@@ -10837,7 +10881,8 @@ fn build_program_set(
         }
         return Err(error_with_log(&format!("leap's build of {module} failed"), &log).into());
     }
-    crate::build::deps::DependencySet::write(&work.join("set"), base_set, &out.join("artifacts"), &built, &base.join("head.jsonl"),
+    crate::build::deps::DependencySet::write_from_stores(&work.join("set"), base_set,
+        &[&out.join("artifacts"), crate::build::user_cache::UserCache::open().store()], &built, &base.join("head.jsonl"),
         Some(crate::build::deps::Layers::over(base_set)))?;
     publish_program_dir(&work, dir)?;
     Ok(dir.join("set"))
@@ -15387,7 +15432,7 @@ package dep
             ("TransitiveIface".into(), mk_entry(h_trans, Some(false)), true),
         ];
 
-        super::cached_build(&cache, &plan, &out_dir, &hits);
+        super::cached_build(&cache, &plan, &Default::default(), &out_dir, &hits);
 
         let rows: std::collections::HashMap<String, serde_json::Value> = std::fs::read_to_string(out_dir.join("status.jsonl"))
             .expect("status.jsonl")
@@ -15419,6 +15464,178 @@ package dep
         assert_eq!(rows["TransitiveIface"]["ifaceHit"], true);
         assert!(rows["TransitiveIface"].get("olean").is_none());
         assert_eq!(rows["TransitiveIface"]["onStandIns"], true);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn base_on_stand_ins_and_cached_build_propagate_external_dep_stand_ins() {
+        use crate::artifact::{DirectImport, Header, Origin, Section};
+        use crate::build::deps::{DependencySet, Layers, SetManifest};
+        let dir = std::env::temp_dir().join(format!("leap-dep-standin-prov-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache_dir = dir.join("cache");
+        let out_dir = dir.join("out");
+        let cache = crate::build::user_cache::UserCache::open_in(cache_dir, None);
+
+        let head = dir.join("head.jsonl");
+        let parse = dir.join("parse.jsonl");
+        std::fs::write(&head, "").unwrap();
+        std::fs::write(&parse, "{\"builtin\":{\"inits\":[],\"kinds\":[]}}\n").unwrap();
+        let empty_dir = dir.join("empty");
+        crate::build::deps::empty(&head, &parse, &empty_dir);
+        let empty_set = DependencySet::load(&empty_dir);
+
+        let store_art = |name: &str, origin: Origin, direct: &[&str], tag: &[u8]| -> crate::artifact::Hash {
+            let hdr = Header {
+                module: name.into(),
+                origin,
+                base: [0; 32],
+                direct: direct
+                    .iter()
+                    .map(|m| DirectImport { module: (*m).into(), public: true, all: false, meta: false })
+                    .collect(),
+            };
+            crate::artifact::store(cache.store(), &hdr, &[], &[(Section::Constants, tag)]).expect("store")
+        };
+
+        // Toolchain set (unlayered, layers == None): even an Origin::StandIn module in the toolchain must not
+        // mark non-toolchain builds `onStandIns`.
+        let h_tc = store_art("Tc.Core", Origin::StandIn, &[], b"tc");
+        let tc_dir = dir.join("tc");
+        DependencySet::write(&tc_dir, &empty_set, cache.store(), &[("Tc.Core".into(), h_tc)], &head, None).unwrap();
+        let tc_set = DependencySet::load(&tc_dir);
+        let tc_manifest = SetManifest::load(&tc_dir);
+        assert!(tc_manifest.non_toolchain_stand_ins().is_empty());
+
+        // Layered external dependency set over `tc_set`:
+        // - Dep.Seed: Origin::StandIn (converted stock .olean)
+        // - Dep.Mid: Origin::Built importing Dep.Seed
+        // - Dep.Clean: Origin::Built importing Tc.Core
+        let h_seed = store_art("Dep.Seed", Origin::StandIn, &["Tc.Core"], b"seed");
+        let h_mid = store_art("Dep.Mid", Origin::Built, &["Dep.Seed"], b"mid");
+        let h_dep_clean = store_art("Dep.Clean", Origin::Built, &["Tc.Core"], b"dep-clean");
+        let dep_dir = dir.join("deps");
+        DependencySet::write(
+            &dep_dir,
+            &tc_set,
+            cache.store(),
+            &[
+                ("Dep.Seed".into(), h_seed),
+                ("Dep.Mid".into(), h_mid),
+                ("Dep.Clean".into(), h_dep_clean),
+            ],
+            &head,
+            Some(Layers::over(&tc_set)),
+        )
+        .unwrap();
+
+        let dep_manifest = SetManifest::load(&dep_dir);
+        assert_eq!(dep_manifest.non_toolchain_stand_ins().len(), 1);
+        assert!(dep_manifest.non_toolchain_stand_ins().contains("Dep.Seed"));
+        assert!(!dep_manifest.non_toolchain_stand_ins().contains("Tc.Core"));
+
+        let mk_mod = |name: &str, pkg: &str, imports: &[&str]| crate::build::plan::Module {
+            name: name.into(),
+            file: dir.join(format!("{name}.lean")),
+            package: Some(pkg.into()),
+            module: false,
+            imports: imports
+                .iter()
+                .map(|m| crate::build::plan::Import {
+                    module: (*m).into(),
+                    import_all: false,
+                    is_exported: true,
+                    is_meta: false,
+                })
+                .collect(),
+            settings: serde_json::value::RawValue::from_string("[]".into()).unwrap(),
+            precompile: false,
+            warnings: Vec::new(),
+            olean: None,
+            lean_args: Vec::new(),
+            weak_lean_args: Vec::new(),
+            server_options: None,
+            skip_stock_olean: false,
+            cli_defines: Vec::new(),
+            raw_lean: false,
+            by_src_owner: false,
+        };
+        let mk_entry = |artifact: crate::artifact::Hash| crate::build::user_cache::Entry {
+            artifact,
+            messages: String::new(),
+            reads: Vec::new(),
+            missing_reads: Vec::new(),
+            stock_files: Vec::new(),
+            path_dependent: false,
+            has_external_abs: false,
+            stand_in: Some(false),
+            self_digests: Some(crate::build::interface::SelfDigests::opaque(artifact)),
+        };
+
+        let h_app_direct = store_art("App.Direct", Origin::Built, &["Dep.Seed"], b"app-direct");
+        let h_app_trans = store_art("App.Trans", Origin::Built, &["Dep.Mid"], b"app-trans");
+        let h_app_clean = store_art("App.Clean", Origin::Built, &["Dep.Clean"], b"app-clean");
+
+        let full_plan = super::Plan {
+            root: Some("app".into()),
+            targets: Vec::new(),
+            modules: vec![
+                mk_mod("Dep.Seed", "dep", &["Tc.Core"]),
+                mk_mod("Dep.Mid", "dep", &["Dep.Seed"]),
+                mk_mod("Dep.Clean", "dep", &["Tc.Core"]),
+                mk_mod("App.Direct", "app", &["Dep.Seed"]),
+                mk_mod("App.Trans", "app", &["Dep.Mid"]),
+                mk_mod("App.Clean", "app", &["Dep.Clean"]),
+            ],
+            env: Vec::new(),
+            natives: Vec::new(),
+            leap_only: false,
+            olean_only: false,
+            custom_targets: Vec::new(),
+            elab_only_targets: Vec::new(),
+            native_files: None,
+            root_lean_options: None,
+            root_lean_args: Vec::new(),
+            more_global_server_args: Vec::new(),
+            root_server_options: None,
+            source_hash: None,
+        };
+
+        let base_stand_ins = super::base_on_stand_ins(&dep_manifest, &full_plan);
+        assert!(base_stand_ins.contains("Dep.Seed"));
+        assert!(base_stand_ins.contains("Dep.Mid"));
+        assert!(!base_stand_ins.contains("Dep.Clean"));
+        assert!(!base_stand_ins.contains("Tc.Core"));
+
+        let hits = vec![
+            ("App.Direct".into(), mk_entry(h_app_direct), false),
+            ("App.Trans".into(), mk_entry(h_app_trans), false),
+            ("App.Clean".into(), mk_entry(h_app_clean), false),
+        ];
+        super::cached_build(&cache, &full_plan, &base_stand_ins, &out_dir, &hits);
+
+        let rows: std::collections::HashMap<String, serde_json::Value> =
+            std::fs::read_to_string(out_dir.join("status.jsonl"))
+                .expect("status.jsonl")
+                .lines()
+                .map(|l| {
+                    let v: serde_json::Value = serde_json::from_str(l).expect("status row json");
+                    (v["module"].as_str().unwrap().to_owned(), v)
+                })
+                .collect();
+
+        assert_eq!(rows["App.Direct"]["cached"], true);
+        assert!(rows["App.Direct"].get("olean").is_none());
+        assert_eq!(rows["App.Direct"]["onStandIns"], true);
+
+        assert_eq!(rows["App.Trans"]["cached"], true);
+        assert!(rows["App.Trans"].get("olean").is_none());
+        assert_eq!(rows["App.Trans"]["onStandIns"], true);
+
+        assert_eq!(rows["App.Clean"]["cached"], true);
+        assert!(rows["App.Clean"].get("olean").is_none());
+        assert_eq!(rows["App.Clean"]["onStandIns"], false);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -15710,7 +15927,7 @@ package dep
             ("WithMsg".into(), mk_entry(h_msg, Some(false), msg_json), false),
             ("StandIn".into(), mk_entry(h_si, Some(true), ""), false),
         ];
-        super::cached_build(&cache, &plan, &out_dir, &hits);
+        super::cached_build(&cache, &plan, &Default::default(), &out_dir, &hits);
 
         let targets = vec!["Clean".to_owned(), "WithMsg".to_owned(), "StandIn".to_owned()];
         let scope = super::ReportScope::new(&plan, &targets, None);

@@ -1308,7 +1308,8 @@ impl<C: Core> Elab<C> {
                     if local {
                         let prio = self.instance_priority(&attr)?;
                         for &n in targets.iter().flatten() {
-                            self.scope_instance_event(crate::info::InstanceScopeAction::Local(n, prio.clone()));
+                            let record = self.instance_record(n, prio.clone())?;
+                            self.scope_instance_event(crate::info::InstanceScopeAction::Local(super::instances::local_instance(&record)));
                         }
                     }
                     continue;
@@ -2305,10 +2306,12 @@ impl<C: Core> Elab<C> {
         // Core.wrapAsync gives the task a copy of the macro scope supply.
         // Attributes on the parent resume at the end of the signature.
         let n = self.m.st_ref().ex.len();
+        let answers = self.m.engine().enter_proof_answers();
         let value = self.with_scopes_restored(|me| {
             let proof = me.elaborate_decl_body(inputs)?;
             me.commit_async_decl_body(proof, commit)
         });
+        self.m.engine().leave_proof_answers(answers);
         if let Some(nodes) = &mut self.proof_nodes {
             *nodes = self.m.st_ref().ex.len().saturating_sub(n);
         }

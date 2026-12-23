@@ -1285,3 +1285,28 @@ fn comparisons_forget_an_earlier_calls_results_in_every_setting() {
 fn instance_answers_tell_registrations_with_other_keys_apart() {
     check_project(&[("CompPoly", include_str!("../fixtures/scoped_instance_keys.lean"))]);
 }
+
+/// The keys of a local instance follow the reducibility statuses at each of its attributes, not only at the first.
+#[test]
+fn local_instances_have_the_keys_of_their_own_attribute() {
+    check_project(&[("CompPoly", include_str!("../fixtures/local_instance_keys.lean"))]);
+}
+
+/// Erasures of different instances are told apart also where the instances' type no longer unfolds to their class.
+#[test]
+fn erased_instances_leave_the_class_they_were_registered_for() {
+    check_project(&[("CompPoly", include_str!("../fixtures/erased_instances_of_a_folded_class.lean"))]);
+}
+
+/// An instance answer keeps the binder names of the goal it was found for: a proof's answers are not those of later
+/// declarations.
+#[test]
+fn instance_answers_of_a_proof_end_with_it() {
+    check_project(&[("CompPoly", include_str!("../fixtures/instance_answers_of_a_proof.lean"))]);
+}
+
+/// A bare root in a renaming declaration needs the anonymous namespace from imports.
+#[test]
+fn open_root_renaming() {
+    check_project(&[("CompPoly", include_str!("../fixtures/open_root_renaming.lean"))]);
+}
