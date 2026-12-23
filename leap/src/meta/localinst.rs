@@ -891,12 +891,13 @@ impl Meta {
 
     /// Go back to the entries `save_entries` saved, its local instances in force again.
     pub fn restore_entries(&mut self, saved: EntriesSnapshot) {
-        let xcache_unchanged = self.info.default_instance_record_count() == saved.info.default_instance_record_count()
-            && self.info.classes.len() == saved.info.classes.len();
+        let xcache_unchanged = self.info.class_version() == saved.info.class_version();
+        let hints_unchanged = self.info.unification_hints.version() == saved.info.unification_hints.version();
         let inst_unchanged = xcache_unchanged
             && self.info.red.version() == saved.info.red.version()
+            && self.info.instance_version() == saved.info.instance_version()
             && self.info.instances.len() == saved.info.instances.len()
-            && self.info.unification_hints.version() == saved.info.unification_hints.version()
+            && hints_unchanged
             && self.synth.view == saved.view
             && self.local.base == saved.local.base
             && self.local.local_count == saved.local.local_count
@@ -916,6 +917,7 @@ impl Meta {
             self.truncate_instance_lparams(self.local.base);
             self.prepare_instance_indexes();
             self.invalidate_instance_scope_inner(!xcache_unchanged);
+            if !hints_unchanged { self.xcache.drop_consulted_hints(); }
         } else {
             self.prepare_instance_lparams();
             if gen_changed {
