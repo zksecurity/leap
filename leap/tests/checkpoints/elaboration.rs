@@ -1392,3 +1392,150 @@ fn instance_answers_of_a_proof_end_with_it() {
 fn open_root_renaming() {
     check_project(&[("CompPoly", include_str!("../fixtures/open_root_renaming.lean"))]);
 }
+
+/// Stock `addAuxRecs` (`Lean/Elab/MutualInductive.lean`) walks `T.rec_1`, `T.rec_2`, ... in
+/// `env.toKernelEnv` for every non-coinductive inductive type until a name is absent and commits
+/// each as `.recursor`, rejecting any pre-existing non-recursor at the next index (#644).
+#[test]
+fn inductive_aux_rec_name_collision() {
+    let fixture = Project::temporary("ind_aux_rec_collision");
+    let root = &fixture.0;
+    let (leap, home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+    let lakefile = "name = \"auxrec\"\ndefaultTargets = [\"Test\"]\n\n[[lean_lib]]\nname = \"Test\"\nglobs = [\"Test.+\"]\n";
+    let defs = concat!(
+        "def T.rec_2 : Nat := 0\n",
+        "def U.rec_1 : Nat := 0\n",
+        "axiom V.rec_2 : Nat\n",
+        "def C.rec_1 : Nat := 0\n",
+        "def S.rec_1 : Nat := 0\n",
+        "def B.rec_1 : Nat := 0\n",
+    );
+    let consumer = concat!(
+        "import Test.Defs\n",
+        "inductive T | mk (xs : List T)\n",
+        "#check T\n",
+        "#check @T.rec_1\n",
+        "#check @T.casesOn\n",
+        "#check @T.mk.injEq\n",
+        "#check (sizeOf : T → Nat)\n",
+        "#check @T.sizeOf\n",
+        "inductive U | mk\n",
+        "inductive V | mk (xs : List V)\n",
+        "structure S where x : Nat\n",
+        "mutual\n",
+        "inductive A | mk (b : B)\n",
+        "inductive B | mk (a : A)\n",
+        "end\n",
+        "def LocalT.rec_2 : Nat := 0\n",
+        "inductive LocalT | mk (xs : List LocalT)\n",
+        "coinductive C : Prop where | mk : C → C\n",
+        "def cOk : Prop := C\n",
+    );
+    let mod_defs = concat!(
+        "module\n",
+        "public def M.rec_2 : Nat := 0\n",
+        "@[expose] public def E.rec_2 : Nat := 0\n",
+        "private def P.rec_2 : Nat := 0\n",
+    );
+    let mod_consumer = concat!(
+        "module\n",
+        "import Test.ModDefs\n",
+        "public inductive M | mk (xs : List M)\n",
+        "public inductive E | mk (xs : List E)\n",
+        "public inductive P | mk (xs : List P)\n",
+    );
+    let write_ws = |dir: &std::path::Path| {
+        std::fs::create_dir_all(dir.join("Test")).unwrap();
+        for (rel, src) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+            ("lakefile.toml", lakefile),
+            ("Test/Defs.lean", defs),
+            ("Test/Use.lean", consumer),
+            ("Test/ModDefs.lean", mod_defs),
+            ("Test/ModUse.lean", mod_consumer),
+        ] {
+            std::fs::write(dir.join(rel), src).unwrap();
+        }
+    };
+
+    let extract_errors = |text: &str, ws: &std::path::Path| -> Vec<String> {
+        let prefix = format!("{}/", ws.display());
+        text.lines()
+            .filter_map(|s| {
+                let rest = s.strip_prefix("error: ")?;
+                if rest == "build failed" {
+                    return None;
+                }
+                Some(rest.replace(&prefix, ""))
+            })
+            .collect()
+    };
+    let extract_info = |text: &str, ws: &std::path::Path| -> Vec<String> {
+        let prefix = format!("{}/", ws.display());
+        text.lines()
+            .filter_map(|s| {
+                let rest = s.strip_prefix("info: ")?.replace(&prefix, "");
+                if !rest.starts_with("Test/") || rest.contains("PANIC at ") {
+                    return None;
+                }
+                Some(rest)
+            })
+            .collect()
+    };
+
+    // 1. Verify stock Lean's errors (file, line, column, message) and post-error state probes.
+    let ws_stock = root.join("stock");
+    write_ws(&ws_stock);
+    let lake = elan.join("toolchains").join(toolchain).join("bin/lake");
+    let run_lake = |target: &str| {
+        let mut cmd = Command::new(&lake);
+        cmd.current_dir(&ws_stock)
+            .args(["build", target])
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        run_fixture_command(&mut cmd)
+    };
+    let s_use = run_lake("Test.Use");
+    assert!(!s_use.status.success(), "stock Test.Use unexpectedly succeeded");
+    let s_use_out = format!("{}\n{}", String::from_utf8_lossy(&s_use.stdout), String::from_utf8_lossy(&s_use.stderr));
+    let s_use_errors = extract_errors(&s_use_out, &ws_stock);
+    let s_use_info = extract_info(&s_use_out, &ws_stock);
+    assert_eq!(s_use_errors.len(), 9, "stock Test.Use:\n{s_use_out}");
+
+    let s_mod = run_lake("Test.ModUse");
+    assert!(!s_mod.status.success(), "stock Test.ModUse unexpectedly succeeded");
+    let s_mod_out = format!("{}\n{}", String::from_utf8_lossy(&s_mod.stdout), String::from_utf8_lossy(&s_mod.stderr));
+    let s_mod_errors = extract_errors(&s_mod_out, &ws_stock);
+    assert_eq!(s_mod_errors.len(), 2, "stock Test.ModUse:\n{s_mod_out}");
+
+    // 2. Verify Leap matches stock's exact error lines (including positions) and probes on both files.
+    let ws_leap = root.join("leap");
+    write_ws(&ws_leap);
+    let run_leap = |target: &str| {
+        let mut cmd = Command::new(&leap);
+        cmd.current_dir(&ws_leap)
+            .args(["build", target])
+            .env("HOME", &home)
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
+            .env("LEAP_BUILD_LANES", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH")
+            .env_remove("LEAP_BUILD_CACHE");
+        run_fixture_command(&mut cmd)
+    };
+    let l_use = run_leap("Test.Use");
+    assert!(!l_use.status.success(), "leap Test.Use unexpectedly succeeded");
+    let l_use_out = format!("{}\n{}", String::from_utf8_lossy(&l_use.stdout), String::from_utf8_lossy(&l_use.stderr));
+    assert_eq!(extract_errors(&l_use_out, &ws_leap), s_use_errors, "leap Test.Use:\n{l_use_out}");
+    assert_eq!(extract_info(&l_use_out, &ws_leap), s_use_info, "leap Test.Use:\n{l_use_out}");
+
+    let l_mod = run_leap("Test.ModUse");
+    assert!(!l_mod.status.success(), "leap Test.ModUse unexpectedly succeeded");
+    let l_mod_out = format!("{}\n{}", String::from_utf8_lossy(&l_mod.stdout), String::from_utf8_lossy(&l_mod.stderr));
+    assert_eq!(extract_errors(&l_mod_out, &ws_leap), s_mod_errors, "leap Test.ModUse:\n{l_mod_out}");
+}
