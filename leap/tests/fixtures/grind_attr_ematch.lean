@@ -334,4 +334,69 @@ error: invalid `grind` theorem `nonPropVal`, type is not a proposition
 #guard_msgs in
 attribute [grind inj] nonPropVal
 
+-- 13. Lean 4.37 deprecated automation-attribute checks (`checkDeprecatedAutomationAttr`):
+-- guarded by a deprecated symbol (silent) vs unguarded (warns) for `@[grind =]`,
+-- `attribute [grind =]`, and `@[grind inj]`.
+@[deprecated "old" (since := "2025-01-01")]
+opaque depF : Nat → Nat
+@[deprecated "old" (since := "2025-01-01")]
+opaque depInjF : Nat → Nat
+
+set_option linter.deprecated false in
+axiom ax_depF_eq (x : Nat) : depF (depF x) = depF x
+set_option linter.deprecated false in
+axiom ax_depInjF : Function.Injective depInjF
+
+#guard_msgs in
+@[deprecated "old" (since := "2025-01-01"), grind =]
+theorem dep_thm_about_dep (x : Nat) : depF (depF x) = depF x := ax_depF_eq x
+
+/--
+warning: `GrindAttrEmatchTest.dep_thm_no_dep_sym` is deprecated, but the `[grind]` attribute lets automation use it without a deprecation warning
+
+Hint: Remove the attribute:
+  @[deprecated "old" (since := "2025-01-01"),̵ ̵g̵r̵i̵n̵d̵ ̵=̵]
+
+Note: Removing the attribute may break proofs that rely on it. If it needs to be kept for now, this warning can be disabled with `set_option linter.deprecated.automationAttr false in`
+-/
+#guard_msgs in
+@[deprecated "old" (since := "2025-01-01"), grind =]
+theorem dep_thm_no_dep_sym (x : Nat) : f (f x) = f x := ax_f_eq x
+
+@[deprecated "old" (since := "2025-01-01")]
+theorem dep_thm_about_dep_attr (x : Nat) : depF (depF x) = depF x := ax_depF_eq x
+
+#guard_msgs in
+attribute [grind =] dep_thm_about_dep_attr
+
+@[deprecated "old" (since := "2025-01-01")]
+theorem dep_thm_no_dep_sym_attr (x : Nat) : f (f x) = f x := ax_f_eq x
+
+/--
+warning: `GrindAttrEmatchTest.dep_thm_no_dep_sym_attr` is deprecated, but the `[grind]` attribute lets automation use it without a deprecation warning
+
+Hint: Remove the attribute:
+  a̵t̵t̵r̵i̵b̵u̵t̵e̵ ̵[̵g̵r̵i̵n̵d̵ ̵=̵]̵ ̵d̵e̵p̵_̵t̵h̵m̵_̵n̵o̵_̵d̵e̵p̵_̵s̵y̵m̵_̵a̵t̵t̵r̵
+
+Note: Removing the attribute may break proofs that rely on it. If it needs to be kept for now, this warning can be disabled with `set_option linter.deprecated.automationAttr false in`
+-/
+#guard_msgs in
+attribute [grind =] dep_thm_no_dep_sym_attr
+
+#guard_msgs in
+@[deprecated "old" (since := "2025-01-01"), grind inj]
+theorem dep_inj_guarded : Function.Injective depInjF := ax_depInjF
+
+/--
+warning: `GrindAttrEmatchTest.dep_inj_unguarded` is deprecated, but the `[grind]` attribute lets automation use it without a deprecation warning
+
+Hint: Remove the attribute:
+  @[deprecated "old" (since := "2025-01-01"),̵ ̵g̵r̵i̵n̵d̵ ̵i̵n̵j̵]
+
+Note: Removing the attribute may break proofs that rely on it. If it needs to be kept for now, this warning can be disabled with `set_option linter.deprecated.automationAttr false in`
+-/
+#guard_msgs in
+@[deprecated "old" (since := "2025-01-01"), grind inj]
+theorem dep_inj_unguarded : Function.Injective injFn := injFn_inj
+
 end GrindAttrEmatchTest
