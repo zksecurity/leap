@@ -20,6 +20,8 @@ Install Leap, and use it with the same commands as `lake` in any Lean project:
 curl -fsSL https://raw.githubusercontent.com/zksecurity/leap/main/install.sh | sh
 ```
 
+Leap runs on Linux, on x86-64 (with AVX2) and on aarch64.
+
 ```sh
 leap build
 ```
