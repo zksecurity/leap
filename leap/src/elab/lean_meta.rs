@@ -676,6 +676,13 @@ impl<C: Core> Host for MetaHost<C> {
     }
     fn can_hold_local_handles(&self) -> bool { self.has_elab() }
     fn resolve_export_symbol(&self, sym: &str) -> Option<Option<usize>> { precompiled::resolve_export_symbol(self, sym) }
+    #[inline(always)]
+    fn bind_closure_target(rt: &mut Rt<Self>, g: u32) -> lean_rt::interp::R<u32> {
+        if rt.host.exts.enclosing_scopes.is_empty() {
+            return Ok(g);
+        }
+        env::bind_isolated_closure_target(rt, g)
+    }
     fn cell_context(rt: &Rt<Self>) -> &usize { env::cell_context(rt) }
     /// Printed output goes into the message lines of the module elaborating.
     fn console(rt: &mut Rt<Self>, fd: i32, b: &[u8]) -> std::io::Result<()> {
