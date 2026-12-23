@@ -707,8 +707,10 @@ mod tests {
             let key = m.xkey(goal, &[], true).unwrap();
             let mut deps = crate::meta::synth::SynthDeps::default();
             deps.classes.push(class);
-            m.xcache_put_sized(key, &None, 1, 0, &deps);
-            m.xcache_put_relevant(goal, &[], &None, 1, 0, &deps).unwrap();
+            let search = m.number_search();
+            m.xcache_put_sized(key, &None, 1, 0, &deps, search);
+            let search = m.number_search();
+            m.xcache_put_relevant(goal, &[], &None, 1, 0, &deps, search).unwrap();
             goal
         };
         let check = |m: &mut Meta, goal, present| {
