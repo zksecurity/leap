@@ -70,7 +70,7 @@ private theorem BlockResolutionWitness.of_lowered {s s₁ out : parse.Input} {ro
     (declared : ∀ h, Declared s₁ h ↔ Declared s h) (w : BlockResolutionWitness s₁ out rows b sp rs) :
     BlockResolutionWitness s out rows b sp rs := by
   have views : s₁.views = s.views := by rw [shape]
-  refine ⟨fun n hn => ?_, fun n hn => ?_, fun hn nm hnm => ?_, fun hn nm hnm => ?_⟩
+  refine ⟨fun n hn => ?_, fun n hn => ?_, fun hn nm hnm => ?_, fun hn nm hnm => ?_, fun hn nm hnm => ?_⟩
   · obtain ⟨fixed, spelled, h, den, dec⟩ := w.spelled n hn
     exact ⟨fixed, spelled, h, den, (declared h).mp dec⟩
   · rcases w.deps n hn with mem | ⟨h, den, dec⟩
@@ -79,6 +79,8 @@ private theorem BlockResolutionWitness.of_lowered {s s₁ out : parse.Input} {ro
   · obtain ⟨h, d0, den, row, u, p, vis⟩ := w.natLit hn nm hnm
     exact ⟨h, d0, den, row, u, p, views ▸ vis⟩
   · obtain ⟨h, d0, den, row, u, p, vis⟩ := w.strLit hn nm hnm
+    exact ⟨h, d0, den, row, u, p, views ▸ vis⟩
+  · obtain ⟨h, d0, den, row, u, p, vis⟩ := w.byteArrayLit hn nm hnm
     exact ⟨h, d0, den, row, u, p, views ▸ vis⟩
 
 /-- The records a successful lowering of `block` at `s` builds (`inductive.rs:724-759`). Each type
@@ -93,7 +95,10 @@ structure LoweredBlock (s : parse.Input) (block : declaration.InductiveBlock) (i
       declaration.Signature.into_decl tyb.signature s .Axiom tyb.unsafe_ false = .ok (.Ok ind.d) ∧
       ind.params.val = block.params.val ∧ ind.indices.val = tyb.indices.val ∧
       ind.ctors.val = tyb.constructors.val.map (·.signature.name) ∧ ind.nested.val = 0 ∧
-      ind.recursive = false ∧ ind.reflexive = false ∧ ind.all.val = block.types.val.map (·.signature.name))
+      ind.recursive = false ∧ ind.all.val = block.types.val.map (·.signature.name) ∧
+      ind.is_impredicative = tyb.is_impredicative ∧ ind.is_k = tyb.is_k ∧
+      ind.has_projections = tyb.has_projections ∧ ind.has_eta = tyb.has_eta ∧
+      ind.has_large_elim = tyb.has_large_elim)
     block.types.val inds.val
   submitted : List.Forall₂
     (fun (p : declaration.Inductive × Nat × declaration.Constructor) (c : inductive.Ctor) =>
@@ -111,7 +116,10 @@ private def LoweredInd (s : parse.Input) (np : U32) (names : List U32) (tyb : de
   declaration.Signature.into_decl tyb.signature s .Axiom tyb.unsafe_ false = .ok (.Ok ind.d) ∧
     ind.params.val = np.val ∧ ind.indices.val = tyb.indices.val ∧
     ind.ctors.val = tyb.constructors.val.map (·.signature.name) ∧ ind.nested.val = 0 ∧
-    ind.recursive = false ∧ ind.reflexive = false ∧ ind.all.val = names
+    ind.recursive = false ∧ ind.all.val = names ∧
+    ind.is_impredicative = tyb.is_impredicative ∧ ind.is_k = tyb.is_k ∧
+    ind.has_projections = tyb.has_projections ∧ ind.has_eta = tyb.has_eta ∧
+    ind.has_large_elim = tyb.has_large_elim
 
 /-- The `Ctor` the lowering builds at `s` from the constructor `p.2.2` at position `p.2.1` of the type `p.1`. -/
 private def LoweredSubmitted (s : parse.Input) (np : U32)
@@ -185,6 +193,7 @@ private theorem add_typed_loop_run {rows : U32 → Option env.Decl} {o : Option 
     store legal
   intro _ ⟨iter, s, np, names, inds, ctors⟩ cc ih cursor out tail run store legal
   have wf := store.terms.store.terms.store
+  clear * - store legal run ih wf
   obtain ⟨⟨item, nextIter⟩, iterRun, run⟩ := bind_lift_ok run
   rcases intoIter_next iterRun with ⟨rfl, empty⟩ | ⟨tyb, rfl, order⟩
   · obtain ⟨⟨r, s₁⟩, mid, headerRun, run⟩ := bind_body_ok run
@@ -204,10 +213,12 @@ private theorem add_typed_loop_run {rows : U32 → Option env.Decl} {o : Option 
         exact .inr ⟨[], [], inds, ctors, hdr, s₁, by simp, by simp, by simp [empty],
           by simp [empty, submittedOf], header, .inl ⟨err, orderRun, rfl, rfl⟩⟩
       | Ok ctorsO =>
+        dsimp only at run
+        have checked := MBody.evalWith_ofBody_ok run
         exact .inr ⟨[], [], inds, ctors, hdr, s₁, by simp, by simp, by simp [empty],
           by simp [empty, submittedOf], header,
           .inr ⟨ctorsO, mid, orderRun, ⟨used, rfl⟩, allReplies_suffix legal,
-            bodyAt_of (MBody.evalWith_ofBody_ok run)⟩⟩
+            bodyAt_of checked⟩⟩
   · obtain ⟨sl, slRun, run⟩ := bind_lift_ok run
     obtain ⟨m, mapRun, run⟩ := bind_lift_ok run
     obtain ⟨ctorNames, collectRun, run⟩ := bind_lift_ok run
@@ -250,12 +261,12 @@ private theorem add_typed_loop_run {rows : U32 → Option env.Decl} {o : Option 
         (fun _ _ => ⟨(), rfl⟩) collectRun
       cases branch with
       | inr r =>
-        obtain ⟨err, rfl⟩ := add_typed_ctors_err _ _ _ _ _ _ _ _ _ _ _ ctorSrc
+        obtain ⟨err, rfl⟩ := add_typed_ctors_err _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ ctorSrc
         obtain ⟨eq, -⟩ := MBody.evalWith_lift_ok run
         obtain rfl := Result.ok_injective eq
         exact .inl ⟨err, rfl, rfl⟩
       | inl v1 =>
-        obtain ⟨added, addedEq, records⟩ := add_typed_ctors_records _ _ _ _ _ _ _ _ _ _ _ ctorSrc
+        obtain ⟨added, addedEq, records⟩ := add_typed_ctors_records _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ ctorSrc
         have next := ih () (nextIter, s, np, names, inds1, v1) _ _ _ (MBody.evalWith_call_ok run) store legalMid2
         rcases next with refused | ⟨indsA, ctorsA, inds', ctors', hdr, s₁, indsEq, ctorsEq, indRows, ctorRows,
           header, finish⟩
@@ -263,10 +274,13 @@ private theorem add_typed_loop_run {rows : U32 → Option env.Decl} {o : Option 
         rw [order]
         let ind : inductive.Ind :=
           { d := d, params := UScalar.cast .Usize np, indices := UScalar.cast .Usize tyb.indices,
-            ctors := ctorNames, nested := 0#usize, recursive := false, reflexive := false, all := names }
+            ctors := ctorNames, nested := 0#usize, recursive := false, all := names,
+            is_impredicative := tyb.is_impredicative, is_k := tyb.is_k,
+            has_projections := tyb.has_projections, has_eta := tyb.has_eta,
+            has_large_elim := tyb.has_large_elim }
         refine .inr ⟨ind :: indsA, added ++ ctorsA, inds', ctors', hdr, s₁, ?_, ?_,
           .cons ⟨lowered, Layered.Terms.cast_usize_val np, Layered.Terms.cast_usize_val tyb.indices,
-            by simpa [sliceRest, vec_deref_val] using namesEq, rfl, rfl, rfl, rfl⟩ indRows, ?_, header, ?_⟩
+            by simpa [sliceRest, vec_deref_val] using namesEq, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ indRows, ?_, header, ?_⟩
         · rw [indsEq, Layered.Nbe.vec_push push, List.append_assoc]
           rfl
         · rw [ctorsEq, addedEq, List.append_assoc]
@@ -297,7 +311,7 @@ theorem BlockInputNeutral.param_levels {s : parse.Input} {k : Model.K} {g : RepG
     exact valid
   have grow : ArenasExtend s { s with t } := arenasExtend_terms_of_prefix hin.store.terms terms termPrefix
   have store : RepStoreCore { s with t } g.rows :=
-    hin.store.of_terms_growth terms termNames termPrefix backing bases.2.2.2.2.2.2.2.2
+    hin.store.of_terms_growth terms termNames termPrefix backing bases.2.2.2.2.2.2.2.2.2
   have frame := BlockPackedFrame.of_terms_growth (s := s) hin.store.terms terms termPrefix backing bases utf8
   have envGrow : ∀ {ctx : synthetic.Context}, EnvOK s.t s.env ctx g.rows → EnvOK t s.env ctx g.rows :=
     fun h => h.grow grow.2.2.1 hin.store.terms.store.terms.levelsWF terms.store.terms.levelsWF grow.2.2.2.1
@@ -387,7 +401,7 @@ theorem add_typed_lowering_runP {s s' : parse.Input} {k : Model.K} {g : RepGhost
   refine .inr ⟨inds, ctors0, ctors, header, s₁, q₁, used, legal₁, check, ⟨?_, ?_, headerRun, orderRun⟩, shape,
     fun h => ?_, hin₁, grow, packed, physStep⟩
   · rw [indsVal]
-    exact indRows.imp fun _ _ ⟨a, b, c, d, e, f, g', h'⟩ => ⟨a, b, c, d, e, f, g', h'.trans namesEq⟩
+    exact indRows.imp fun _ _ ⟨a, b, c, d, e, f, g', h'⟩ => ⟨a, b, c, d, e, f, g'.trans namesEq, h'⟩
   · rw [ctorsVal]
     exact ctorRows
   · rw [shape]
@@ -426,7 +440,7 @@ private theorem LoweredBlock.inputsWF {s₀ s : parse.Input} {block : declaratio
     intro ind mem
     obtain ⟨tyb, tybMem, rel⟩ := List.Forall₂.mem_right lowered.types _ mem
     obtain ⟨h, n, nm, -, -⟩ := lowered_axiom_bounds keys terms rel.1
-    exact ⟨tyb, tybMem, h, n, nm, rel.2.2.2.1, rel.2.2.2.2.2.2.2⟩
+    exact ⟨tyb, tybMem, h, n, nm, rel.2.2.2.1, rel.2.2.2.2.2.2.1⟩
   have typeName : ∀ tyb ∈ block.types.val, tyb.signature.name.val < arenaLen s₀.env.names := by
     intro tyb mem
     obtain ⟨ind, -, rel⟩ := List.Forall₂.mem_right lowered.types.flip _ mem
@@ -514,7 +528,10 @@ private def LoweredFormer (s : parse.Input) (np : U32) (names : List U32)
   group.1.params.val = np.val ∧ group.1.indices.val = raw.indices.val ∧
   group.1.all.val = names ∧
   group.1.ctors.val = raw.constructors.val.map (·.signature.name) ∧
-  List.Forall₂ (LoweredCtor s np raw.signature.name) raw.constructors.val.zipIdx group.2
+  List.Forall₂ (LoweredCtor s np raw.signature.name) raw.constructors.val.zipIdx group.2 ∧
+  group.1.is_impredicative = raw.is_impredicative ∧ group.1.is_k = raw.is_k ∧
+  group.1.has_projections = raw.has_projections ∧ group.1.has_eta = raw.has_eta ∧
+  group.1.has_large_elim = raw.has_large_elim
 
 private theorem lowered_group_names {s : parse.Input} {np : U32} {names : List U32}
     {source : List declaration.Inductive} {groups : List (inductive.Ind × List inductive.Ctor)}
@@ -535,7 +552,7 @@ private theorem lowered_group_ctor_names {s : parse.Input} {np : U32} {names : L
     have aligned := List.Forall₂.imp
       (S := fun (pair : declaration.Constructor × Nat) (c : inductive.Ctor) =>
         pair.1.signature.name = c.d.name) (fun _ _ h => (into_decl_ok h.1).1.symm)
-      first.2.2.2.2.2
+      first.2.2.2.2.2.1
     have groupNames : raw.constructors.val.map (·.signature.name) = group.2.map (·.d.name) := by
       have namesEq : ∀ {xs ys}, List.Forall₂
           (fun (pair : declaration.Constructor × Nat) (c : inductive.Ctor) => pair.1.signature.name = c.d.name) xs ys →
@@ -726,7 +743,7 @@ private theorem lowered_parent {s : parse.Input} {np : U32} {names : List U32}
     ∀ g ∈ groups, ∀ c ∈ g.2, c.induct = g.1.d.name := by
   intro g hg c hc
   obtain ⟨raw, _, lower⟩ := List.Forall₂.mem_right lowered _ hg
-  obtain ⟨_, _, step⟩ := List.Forall₂.mem_right lower.2.2.2.2.2 _ hc
+  obtain ⟨_, _, step⟩ := List.Forall₂.mem_right lower.2.2.2.2.2.1 _ hc
   exact step.2.1.trans (into_decl_ok lower.1).1.symm
 
 private theorem filter_lowered_group
@@ -803,6 +820,9 @@ private theorem lowered_formers_denote {s after : parse.Input}
           DenotesSig after ind.d t.sig ∧ ind.d.params.val.Nodup ∧ ind.d.«partial» = false ∧
           ind.all.val = names ∧ ind.ctors.val = (ctors.filter (fun c => c.induct == ind.d.name)).map (·.d.name) ∧
           ind.params.val = np.val ∧ ind.indices.val = t.indices ∧ ind.d.unsafe_ = t.unsafeFlag ∧
+          ind.is_impredicative = t.isImpredicative ∧ ind.is_k = t.isK ∧
+          ind.has_projections = t.hasProjections ∧ ind.has_eta = t.hasEta ∧
+          ind.has_large_elim = t.hasLargeElim ∧
           List.Forall₂ (fun (p : inductive.Ctor × Nat) (cd : Model.CtorDecl) =>
             DenotesSig after p.1.d cd.sig ∧ p.1.d.params.val.Nodup ∧ p.1.d.«partial» = false ∧
             p.1.induct = ind.d.name ∧ p.1.index.val = p.2 ∧ p.1.params.val = np.val ∧
@@ -816,15 +836,18 @@ private theorem lowered_formers_denote {s after : parse.Input}
     intro filtering
     obtain ⟨sig, rawDen, den, nodup, _, safe, part, _⟩ := into_decl_denotes_of_arenas phys h.1
     have nameEq := (into_decl_ok h.1).1
-    obtain ⟨ctorsModel, rawCtors, ctorDen⟩ := lowered_ctors_denote phys grow _ _ 0 h.2.2.2.2.2
+    obtain ⟨ctorsModel, rawCtors, ctorDen⟩ := lowered_ctors_denote phys grow _ _ 0 h.2.2.2.2.2.1
     have ctorNames := lowered_group_ctor_names
       (List.Forall₂.cons h (List.Forall₂.nil : List.Forall₂ (LoweredFormer s np names) ([]) ([])))
     simp only [List.flatMap_cons, List.flatMap_nil, List.append_nil] at ctorNames
     have same := filtering g List.mem_cons_self
     obtain ⟨rest, rawRest, denRest⟩ := ih (fun other ho => filtering other (List.mem_cons_of_mem _ ho))
-    refine ⟨⟨sig, raw.indices.val, ctorsModel, raw.unsafe_⟩ :: rest,
-      .cons ⟨rawDen, rfl, rawCtors, rfl⟩ rawRest, .cons ?_ denRest⟩
-    refine ⟨den.mono grow, nodup, part, h.2.2.2.1, ?_, h.2.1, h.2.2.1, safe, ?_⟩
+    refine ⟨⟨sig, raw.indices.val, ctorsModel, raw.unsafe_, raw.is_impredicative, raw.is_k,
+      raw.has_projections, raw.has_eta, raw.has_large_elim⟩ :: rest,
+      .cons ⟨rawDen, rfl, rawCtors, rfl, rfl, rfl, rfl, rfl, rfl⟩ rawRest, .cons ?_ denRest⟩
+    refine ⟨den.mono grow, nodup, part, h.2.2.2.1, ?_, h.2.1, h.2.2.1, safe,
+      h.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.1,
+      h.2.2.2.2.2.2.2.2.2.2, ?_⟩
     · rw [same]; exact ctorNames
     · rw [same, nameEq]; exact ctorDen
 
@@ -845,8 +868,9 @@ private theorem lowered_submission_groups {s : parse.Input} {np : U32} {names : 
     obtain ⟨cs, rest, rfl, first, tail⟩ := forall₂_append_left_inv submitted
     rw [List.forall₂_map_left_iff] at first
     obtain ⟨gs, other, rfl, rfl⟩ := ih tail
-    exact ⟨(ind, cs) :: gs, .cons ⟨step.1, step.2.1, step.2.2.1, step.2.2.2.2.2.2.2,
-      step.2.2.2.1, first⟩ other, rfl, rfl⟩
+    exact ⟨(ind, cs) :: gs, .cons ⟨step.1, step.2.1, step.2.2.1, step.2.2.2.2.2.2.1,
+      step.2.2.2.1, first, step.2.2.2.2.2.2.2.1, step.2.2.2.2.2.2.2.2.1, step.2.2.2.2.2.2.2.2.2.1,
+      step.2.2.2.2.2.2.2.2.2.2.1, step.2.2.2.2.2.2.2.2.2.2.2⟩ other, rfl, rfl⟩
 
 /-- Distinct names make the submitted family order stable under sorting and recover each group by filtering. -/
 private theorem LoweredBlock.group_order {s₀ s : parse.Input} {block : declaration.InductiveBlock}
@@ -932,7 +956,7 @@ private theorem check_block_with_store_accepted_runs {cfg : limits.Config} {s s'
       (Twin.Body.Kernel.inductive.check_block_with_store s cfg checks inds ctors header .Generated).entry q =
         .ok ((.Ok (), s', checks'), rest)) :
     ∃ (first : inductive.Ind) (input1 input3 input4 input5 : parse.Input) (used : NameSet)
-      (recnames : alloc.vec.Vec U32) (generated : alloc.vec.Vec env.Decl) (recursive reflexive : Bool) (nested : Usize)
+      (recnames : alloc.vec.Vec U32) (generated : alloc.vec.Vec env.Decl) (recursive : Bool) (nested : Usize)
       (result : U32) (idx : alloc.vec.Vec U32) (used' : NameSet) (recs : Slice inductive.Rec)
       (q₁ q₂ q₃ q₄ q₅ q₆ q₇ q₈ q₉ : Cursor pureSignature),
       alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice inductive.Ind) inds 0#usize = .ok first ∧
@@ -965,11 +989,11 @@ private theorem check_block_with_store_accepted_runs {cfg : limits.Config} {s s'
           .Generated).eval
         (Twin.Body.Kernel.inductive.generate_nested input3 cfg checks inds.deref ctors.deref recnames.deref
           .Generated).entry q₇ =
-          .ok ((.Ok (generated, recursive, reflexive, nested, result, idx), input4, checks'), q₈) ∧
+          .ok ((.Ok (generated, recursive, nested, result, idx), input4, checks'), q₈) ∧
       inductive.check_block_with_store_loop { slice := generated.slice, i := 0 } used = .ok used' ∧
-      (Twin.Body.Kernel.inductive.install_inductive_metadata input4 inds.deref recursive reflexive nested result
+      (Twin.Body.Kernel.inductive.install_inductive_metadata input4 inds.deref recursive nested result
           idx.deref).eval
-        (Twin.Body.Kernel.inductive.install_inductive_metadata input4 inds.deref recursive reflexive nested result
+        (Twin.Body.Kernel.inductive.install_inductive_metadata input4 inds.deref recursive nested result
           idx.deref).entry q₈ = .ok (input5, q₉) ∧
       (Twin.Body.Kernel.inductive.validate_all input5 used').eval
         (Twin.Body.Kernel.inductive.validate_all input5 used').entry q₉ = .ok ((.Ok (), s'), rest) := by
@@ -1016,7 +1040,7 @@ private theorem check_block_with_store_accepted_runs {cfg : limits.Config} {s s'
   cases answer with
   | Err _ => obtain ⟨h, -⟩ := body_lift_ok hrun; cases Result.ok_injective h
   | Ok package =>
-  obtain ⟨generated, recursive, reflexive, nested, result, idx⟩ := package
+  obtain ⟨generated, recursive, nested, result, idx⟩ := package
   dsimp only at hrun
   obtain ⟨iter, startIter, hrun⟩ := body_bind_lift_ok hrun
   obtain ⟨used', extend, hrun⟩ := body_bind_lift_ok hrun
@@ -1036,16 +1060,21 @@ private theorem check_block_with_store_accepted_runs {cfg : limits.Config} {s s'
   cases Result.ok_injective h
   unfold SharedAVec.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter core.slice.Slice.iter at startIter
   cases Result.ok_injective startIter
-  exact ⟨first, input1, input3, input4, input5, used, recnames, generated, recursive, reflexive, nested, result,
+  dsimp only at generate extend install validate
+  refine ⟨first, input1, input3, input4, input5, used, recnames, generated, recursive, nested, result,
     idx, used', recs, q₁, q₂, q₃, q₄, q₅, q₆, q₇, q₈, q₉, hfirst, hrecs, closed, lit,
-    names, hmeta, params, noNested, recRun, validRec, generate, extend, install, validate⟩
+    names, hmeta, params, noNested, recRun, validRec, ?_, ?_, ?_, ?_⟩
+  · exact generate
+  · exact extend
+  · exact install
+  · exact validate
 
 private theorem declNamesIn_mono_bound {n m : Nat} {d : env.Decl} (hd : DeclNamesIn n d) (hle : n ≤ m) :
     DeclNamesIn m d := by
   refine ⟨hd.1.trans_le hle, fun p hp => (hd.2.1 p hp).trans_le hle, ?_⟩
   have hk := hd.2.2
   cases hkind : d.kind with
-  | Inductive _ _ cs _ _ _ al _ _ =>
+  | Inductive _ _ cs _ _ al _ _ _ _ _ _ _ =>
     rw [hkind] at hk; exact ⟨fun c hc => (hk.1 c hc).trans_le hle, fun x hx => (hk.2 x hx).trans_le hle⟩
   | Constructor _ _ _ => rw [hkind] at hk; exact hk.trans_le hle
   | Recursor _ _ _ _ rs _ _ =>
@@ -1099,10 +1128,10 @@ private noncomputable abbrev mapErrBody (f : error_ast.Error error.Diagnostic �
 
 private noncomputable abbrev postDepsBody (cfg : limits.Config) (input9 : parse.Input) (checks6 : nbe.Store)
     (inds : Slice inductive.Ind) (ctors : Slice inductive.Ctor)
-    (restored : alloc.vec.Vec env.Decl) (recursive reflexive : Bool) (nnested : Usize)
+    (restored : alloc.vec.Vec env.Decl) (recursive : Bool) (nnested : Usize)
     (result : U32) (index_levels : alloc.vec.Vec U32) :
     Body pureSignature
-      (core.result.Result (alloc.vec.Vec env.Decl × Bool × Bool × Usize × U32 × alloc.vec.Vec U32)
+      (core.result.Result (alloc.vec.Vec env.Decl × Bool × Usize × U32 × alloc.vec.Vec U32)
         (error_ast.Error error.Diagnostic) × parse.Input × nbe.Store) :=
   (Body.lift (inductive.without_rules restored.deref)).bind fun v =>
     (Twin.Body.Kernel.inductive.declare input9 v.deref).bind fun a10 =>
@@ -1118,7 +1147,7 @@ private noncomputable abbrev postDepsBody (cfg : limits.Config) (input9 : parse.
                         core.result.Result.casesOn r21
                           (fun _ =>
                             (Twin.Body.Kernel.inductive.install_rules a12.2.1 a12.2.2 restored.deref).bind fun a13 =>
-                              Body.lift (Result.ok (core.result.Result.Ok (restored, recursive, reflexive, nnested, result, index_levels), a13.1, a13.2)))
+                              Body.lift (Result.ok (core.result.Result.Ok (restored, recursive, nnested, result, index_levels), a13.1, a13.2)))
                           (fun e => Body.lift (Result.ok (core.result.Result.Err e, a12.2.1, a12.2.2))))
                   (fun e => Body.lift (Result.ok (core.result.Result.Err e, a11.2.1, a11.2.2))))
           (fun e => Body.lift (Result.ok (core.result.Result.Err e, a10.2, checks6)))
@@ -1128,8 +1157,8 @@ private theorem generate_nested_post_deps_twin {cfg : limits.Config} {s₀ input
     {rows9 : U32 → Option env.Decl}
     {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor}
     {restored : alloc.vec.Vec env.Decl}
-    {recursive reflexive : Bool} {nnested : Usize} {result : U32} {index_levels : alloc.vec.Vec U32}
-    {r : core.result.Result (alloc.vec.Vec env.Decl × Bool × Bool × Usize × U32 × alloc.vec.Vec U32)
+    {recursive : Bool} {nnested : Usize} {result : U32} {index_levels : alloc.vec.Vec U32}
+    {r : core.result.Result (alloc.vec.Vec env.Decl × Bool × Usize × U32 × alloc.vec.Vec U32)
       (error_ast.Error error.Diagnostic)}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (hstage4 : BlockStageCore s₀ g rows List.nil input4 checks3)
@@ -1146,11 +1175,11 @@ private theorem generate_nested_post_deps_twin {cfg : limits.Config} {s₀ input
     (hrecs4 : ∀ d ∈ restored.val, DeclNamesIn (arenaLen input4.env.names) d ∧ DeclHandlesIn input4.t d ∧
       (∀ str, d.kind ≠ .Quot str) ∧ ∀ row ∈ rows, ¬ DenotesName input4 d.name row.name)
     (leg10m : AllReplies (LegalReply pureClosures o) q)
-    (hrun : (postDepsBody cfg input9 checks6 inds ctors restored recursive reflexive nnested result index_levels).eval
-      (postDepsBody cfg input9 checks6 inds ctors restored recursive reflexive nnested result index_levels).entry q =
+    (hrun : (postDepsBody cfg input9 checks6 inds ctors restored recursive nnested result index_levels).eval
+      (postDepsBody cfg input9 checks6 inds ctors restored recursive nnested result index_levels).entry q =
         .ok ((r, s', checks'), rest)) :
     ArenasExtend input9 s' ∧ NeutralFailCore s₀ s' g rows ∧ BlockPackedFrame s₀ s' ∧
-    (∀ recs rec refl nst res idx, r = .Ok (recs, rec, refl, nst, res, idx) →
+    (∀ recs rec nst res idx, r = .Ok (recs, rec, nst, res, idx) →
       CacheTracked s' ∧ (∀ ind ∈ inds.val, ∃ x, lookupDeclInMap s'.env.decls ind.d.«name» = .ok (some x)) ∧
       (∀ n d, g.rows n = some d → lookupDeclInMap s'.env.decls n = .ok (some d)) ∧
       (∀ d ∈ recs.val, DeclNamesIn (arenaLen s'.env.names) d ∧ DeclHandlesIn s'.t d) ∧
@@ -1190,7 +1219,7 @@ private theorem generate_nested_post_deps_twin {cfg : limits.Config} {s₀ input
     cases Result.ok_injective (body_lift_ok mapDRecRun).1
     obtain ⟨hret, _⟩ := body_lift_ok hrun
     obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hret)
-    exact ⟨hgrow10, hcore10, hpackTo10, fun _ _ _ _ _ _ hc => by cases hc⟩
+    exact ⟨hgrow10, hcore10, hpackTo10, fun _ _ _ _ _ hc => by cases hc⟩
   | Ok u16 =>
     cases u16
     cases Result.ok_injective (body_lift_ok mapDRecRun).1
@@ -1223,7 +1252,7 @@ private theorem generate_nested_post_deps_twin {cfg : limits.Config} {s₀ input
       cases Result.ok_injective (body_lift_ok mapCarRun).1
       obtain ⟨hret, _⟩ := body_lift_ok hrun
       obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hret)
-      exact ⟨hgrow911, hcore11, hpackTo11, fun _ _ _ _ _ _ hc => by cases hc⟩
+      exact ⟨hgrow911, hcore11, hpackTo11, fun _ _ _ _ _ hc => by cases hc⟩
     | Ok u18 =>
       cases u18
       cases Result.ok_injective (body_lift_ok mapCarRun).1
@@ -1249,7 +1278,7 @@ private theorem generate_nested_post_deps_twin {cfg : limits.Config} {s₀ input
         cases Result.ok_injective (body_lift_ok mapCcrRun).1
         obtain ⟨hret, _⟩ := body_lift_ok hrun
         obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hret)
-        exact ⟨hgrow912, hcore12, hpackTo12, fun _ _ _ _ _ _ hc => by cases hc⟩
+        exact ⟨hgrow912, hcore12, hpackTo12, fun _ _ _ _ _ hc => by cases hc⟩
       | Ok u20 =>
         cases u20
         cases Result.ok_injective (body_lift_ok mapCcrRun).1
@@ -1284,9 +1313,9 @@ private theorem generate_nested_post_deps_twin {cfg : limits.Config} {s₀ input
         have htrack13 : CacheTracked input13 := install_rules_trackP cacheTracked_trackPred hir htrack12 hpres12
         have htab12 : EnvRows input12.env rows10e := by rw [henv1012]; exact htab10e
         refine ⟨hgrow912.trans hgrow13, hcore13, hpackTo12.trans hpack13, ?_⟩
-        intro recs' rec' refl' nst' res' idx' hok
+        intro recs' rec' nst' res' idx' hok
         simp only [core.result.Result.Ok.injEq, Prod.mk.injEq] at hok
-        rcases hok with ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+        rcases hok with ⟨rfl, rfl, rfl, rfl, rfl⟩
         obtain ⟨rows13, hphys13, _⟩ := hcore13.table
         have hgrow413 := hgrow412.trans hgrow13
         have hlv413 := arenaLen_le_of_extends hstage4.store.terms.levels.mem hphys13.terms.levels.mem hgrow413.2.2.2.1
@@ -1303,21 +1332,21 @@ private theorem generate_nested_post_deps_twin {cfg : limits.Config} {s₀ input
 
 private noncomputable abbrev postZeroRankBody (cfg : limits.Config) (input5 : parse.Input) (checks3 : nbe.Store)
     (inds : Slice inductive.Ind) (ctors : Slice inductive.Ctor) (nst2 : inductive.Nested)
-    (restored : alloc.vec.Vec env.Decl) (recursive reflexive : Bool) (nnested : Usize)
+    (restored : alloc.vec.Vec env.Decl) (recursive : Bool) (nnested : Usize)
     (result : U32) (index_levels : alloc.vec.Vec U32) :
     Body pureSignature
-      (core.result.Result (alloc.vec.Vec env.Decl × Bool × Bool × Usize × U32 × alloc.vec.Vec U32)
+      (core.result.Result (alloc.vec.Vec env.Decl × Bool × Usize × U32 × alloc.vec.Vec U32)
         (error_ast.Error error.Diagnostic) × parse.Input × nbe.Store) :=
   (Twin.Body.Kernel.nbe.Store.reset_keeping_verdicts checks3).bind fun checks4 =>
     (Twin.Body.Kernel.inductive.declare_inductives input5 inds recursive result index_levels.deref).bind fun a6 =>
       (mapErrBody (fun e => Twin.Body.Kernel.inductive.generate_nested.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once (a6.2, inds, ctors, restored) e) a6.1).bind fun r7 =>
         core.result.Result.casesOn r7
           (fun _ =>
-            (Twin.Body.Kernel.inductive.Nested.check_original_ctors nst2 a6.2 checks4 inds ctors result).bind fun a7 =>
+            (Twin.Body.Kernel.inductive.Nested.check_occurrences nst2 a6.2 checks4).bind fun a7 =>
               (mapErrBody (fun e => Twin.Body.Kernel.inductive.generate_nested.closure_3.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once (a7.2.1, inds, ctors, restored) e) a7.1).bind fun r9 =>
                 core.result.Result.casesOn r9
                   (fun _ =>
-                    (Twin.Body.Kernel.inductive.Nested.check_occurrences nst2 a7.2.1 a7.2.2).bind fun a8 =>
+                    (Twin.Body.Kernel.inductive.Nested.check_original_ctors nst2 a7.2.1 a7.2.2 inds ctors result).bind fun a8 =>
                       (mapErrBody (fun e => Twin.Body.Kernel.inductive.generate_nested.closure_4.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once (a8.2.1, inds, ctors, restored) e) a8.1).bind fun r11 =>
                         core.result.Result.casesOn r11
                           (fun _ =>
@@ -1332,7 +1361,7 @@ private noncomputable abbrev postZeroRankBody (cfg : limits.Config) (input5 : pa
                                             (Twin.Body.Kernel.inductive.dependencies.check a9.2 known inds ctors restored.deref).bind fun r14 =>
                                               (mapErrBody (fun e => Twin.Body.Kernel.inductive.generate_nested.closure_6.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once (a9.2, inds, ctors, restored) e) r14).bind fun r15 =>
                                                 core.result.Result.casesOn r15
-                                                  (fun _ => postDepsBody cfg a9.2 a8.2.2 inds ctors restored recursive reflexive nnested result index_levels)
+                                                  (fun _ => postDepsBody cfg a9.2 a8.2.2 inds ctors restored recursive nnested result index_levels)
                                                   (fun e => Body.lift (Result.ok (core.result.Result.Err e, a9.2, a8.2.2))))
                                     (fun e => Body.lift (Result.ok (core.result.Result.Err e, a9.2, a8.2.2))))
                           (fun e => Body.lift (Result.ok (core.result.Result.Err e, a8.2.1, a8.2.2))))
@@ -1343,8 +1372,8 @@ private theorem generate_nested_post_zero_rank_twin {cfg : limits.Config} {s₀ 
     {checks3 checks' : nbe.Store} {g : RepGhost} {rows : List Model.Row}
     {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor}
     {nst2 : inductive.Nested} {restored : alloc.vec.Vec env.Decl}
-    {recursive reflexive : Bool} {nnested : Usize} {result : U32} {index_levels : alloc.vec.Vec U32}
-    {r : core.result.Result (alloc.vec.Vec env.Decl × Bool × Bool × Usize × U32 × alloc.vec.Vec U32)
+    {recursive : Bool} {nnested : Usize} {result : U32} {index_levels : alloc.vec.Vec U32}
+    {r : core.result.Result (alloc.vec.Vec env.Decl × Bool × Usize × U32 × alloc.vec.Vec U32)
       (error_ast.Error error.Diagnostic)}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (hstage4 : BlockStageCore s₀ g rows List.nil input4 checks3)
@@ -1358,11 +1387,11 @@ private theorem generate_nested_post_zero_rank_twin {cfg : limits.Config} {s₀ 
     (hrecs4 : ∀ d ∈ restored.val, DeclNamesIn (arenaLen input4.env.names) d ∧ DeclHandlesIn input4.t d ∧
       (∀ str, d.kind ≠ .Quot str) ∧ ∀ row ∈ rows, ¬ DenotesName input4 d.name row.name)
     (hq : AllReplies (LegalReply pureClosures o) q)
-    (hrun : (postZeroRankBody cfg input5 checks3 inds ctors nst2 restored recursive reflexive nnested result index_levels).eval
-      (postZeroRankBody cfg input5 checks3 inds ctors nst2 restored recursive reflexive nnested result index_levels).entry q =
+    (hrun : (postZeroRankBody cfg input5 checks3 inds ctors nst2 restored recursive nnested result index_levels).eval
+      (postZeroRankBody cfg input5 checks3 inds ctors nst2 restored recursive nnested result index_levels).entry q =
         .ok ((r, s', checks'), rest)) :
     ArenasExtend input5 s' ∧ NeutralFailCore s₀ s' g rows ∧ BlockPackedFrame s₀ s' ∧
-    (∀ recs rec refl nst res idx, r = .Ok (recs, rec, refl, nst, res, idx) →
+    (∀ recs rec nst res idx, r = .Ok (recs, rec, nst, res, idx) →
       CacheTracked s' ∧ (∀ ind ∈ inds.val, ∃ x, lookupDeclInMap s'.env.decls ind.d.«name» = .ok (some x)) ∧
       (∀ n d, g.rows n = some d → lookupDeclInMap s'.env.decls n = .ok (some d)) ∧
       (∀ d ∈ recs.val, DeclNamesIn (arenaLen s'.env.names) d ∧ DeclHandlesIn s'.t d) ∧
@@ -1402,7 +1431,7 @@ private theorem generate_nested_post_zero_rank_twin {cfg : limits.Config} {s₀ 
     cases Result.ok_injective (body_lift_ok mapDiRun).1
     obtain ⟨hret, _⟩ := body_lift_ok hrun
     obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hret)
-    exact ⟨hgrow6, hcore6, hpackTo6, fun _ _ _ _ _ _ hc => by cases hc⟩
+    exact ⟨hgrow6, hcore6, hpackTo6, fun _ _ _ _ _ hc => by cases hc⟩
   | Ok u6 =>
     cases u6
     cases Result.ok_injective (body_lift_ok mapDiRun).1
@@ -1418,52 +1447,53 @@ private theorem generate_nested_post_zero_rank_twin {cfg : limits.Config} {s₀ 
     have hnst6 := nestedWF_grow_bounds hnst4 hstage4.store.terms hphys6.terms hstage4.store.keys.tables.1 hphys6.keys.tables.1 hgrow46
     have hwf6 := hwf5.extend hstage5.store hphys6 hgrow6
     have hres6 : result.val < arenaLen input6.t.u.levels := by rw [ht6]; exact hres5
-    -- Step 9: check_original_ctors
-    obtain ⟨⟨r8, input7, checks5⟩, _, ocRun, hrun⟩ := body_bind_ok hrun
+    -- Step 9: check_occurrences
+    obtain ⟨⟨r8, input7, checks5⟩, _, occRun, hrun⟩ := body_bind_ok hrun
     obtain ⟨hsh7, hgrow7, hphys7, hpack7, hchk7, hL5, hM5⟩ :=
-      nested_check_original_ctors_twin_frame hphys6 htrack6 hnst6 hwf6 hchk6 hL4 hM4 leg6m ocRun
+      nested_check_occurrences_twin_frame hphys6 htrack6 hnst6 hchk6 hL4 hM4 leg6m occRun
     have hcore7 := hcore6.of_terms_growth hphys7 (by rw [hsh7]) (by rw [hsh7]) hgrow7
-    obtain ⟨_, preOc⟩ := body_prefix _ _ ocRun
-    have leg7 := allReplies_suffix (preOc ▸ leg6m)
+    obtain ⟨_, preOcc⟩ := body_prefix _ _ occRun
+    have leg7 := allReplies_suffix (preOcc ▸ leg6m)
     have hgrow57 := hgrow6.trans hgrow7
     have hpackTo7 := hpackTo6.trans hpack7
-    obtain ⟨r9, _, mapOcRun, hrun⟩ := body_bind_ok hrun
-    obtain ⟨_, preMapOc⟩ := body_prefix _ _ mapOcRun
-    have leg7m := allReplies_suffix (preMapOc ▸ leg7)
+    obtain ⟨r9, _, mapOccRun, hrun⟩ := body_bind_ok hrun
+    obtain ⟨_, preMapOcc⟩ := body_prefix _ _ mapOccRun
+    have leg7m := allReplies_suffix (preMapOcc ▸ leg7)
     cases r8 with
     | Err _ =>
-      obtain ⟨_, _, _, mapOcRun⟩ := body_bind_ok mapOcRun
-      cases Result.ok_injective (body_lift_ok mapOcRun).1
+      obtain ⟨_, _, _, mapOccRun⟩ := body_bind_ok mapOccRun
+      cases Result.ok_injective (body_lift_ok mapOccRun).1
       obtain ⟨hret, _⟩ := body_lift_ok hrun
       obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hret)
-      exact ⟨hgrow57, hcore7, hpackTo7, fun _ _ _ _ _ _ hc => by cases hc⟩
+      exact ⟨hgrow57, hcore7, hpackTo7, fun _ _ _ _ _ hc => by cases hc⟩
     | Ok u8 =>
       cases u8
-      cases Result.ok_injective (body_lift_ok mapOcRun).1
+      cases Result.ok_injective (body_lift_ok mapOccRun).1
       have htrack7 : CacheTracked input7 := htrack6.congr (by rw [hsh7]) (by rw [hsh7]) (by rw [hsh7]) (by rw [hsh7])
       have hnst7 := nestedWF_grow_bounds hnst6 hphys6.terms hphys7.terms hphys6.keys.tables.1 hphys7.keys.tables.1 hgrow7
-      -- Step 10: check_occurrences
-      obtain ⟨⟨r10, input8, checks6⟩, _, occRun, hrun⟩ := body_bind_ok hrun
+      have hwf7 := hwf6.extend hphys6 hphys7 hgrow7
+      -- Step 10: check_original_ctors
+      obtain ⟨⟨r10, input8, checks6⟩, _, ocRun, hrun⟩ := body_bind_ok hrun
       obtain ⟨hsh8, hgrow8, hphys8, hpack8, hchk8, hL6, hM6⟩ :=
-        nested_check_occurrences_twin_frame hphys7 htrack7 hnst7 hchk7 hL5 hM5 leg7m occRun
+        nested_check_original_ctors_twin_frame hphys7 htrack7 hnst7 hwf7 hchk7 hL5 hM5 leg7m ocRun
       have hcore8 := hcore7.of_terms_growth hphys8 (by rw [hsh8]) (by rw [hsh8]) hgrow8
-      obtain ⟨_, preOcc⟩ := body_prefix _ _ occRun
-      have leg8 := allReplies_suffix (preOcc ▸ leg7m)
+      obtain ⟨_, preOc⟩ := body_prefix _ _ ocRun
+      have leg8 := allReplies_suffix (preOc ▸ leg7m)
       have hgrow58 := hgrow57.trans hgrow8
       have hpackTo8 := hpackTo7.trans hpack8
-      obtain ⟨r11, _, mapOccRun, hrun⟩ := body_bind_ok hrun
-      obtain ⟨_, preMapOcc⟩ := body_prefix _ _ mapOccRun
-      have leg8m := allReplies_suffix (preMapOcc ▸ leg8)
+      obtain ⟨r11, _, mapOcRun, hrun⟩ := body_bind_ok hrun
+      obtain ⟨_, preMapOc⟩ := body_prefix _ _ mapOcRun
+      have leg8m := allReplies_suffix (preMapOc ▸ leg8)
       cases r10 with
       | Err _ =>
-        obtain ⟨_, _, _, mapOccRun⟩ := body_bind_ok mapOccRun
-        cases Result.ok_injective (body_lift_ok mapOccRun).1
+        obtain ⟨_, _, _, mapOcRun⟩ := body_bind_ok mapOcRun
+        cases Result.ok_injective (body_lift_ok mapOcRun).1
         obtain ⟨hret, _⟩ := body_lift_ok hrun
         obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hret)
-        exact ⟨hgrow58, hcore8, hpackTo8, fun _ _ _ _ _ _ hc => by cases hc⟩
+        exact ⟨hgrow58, hcore8, hpackTo8, fun _ _ _ _ _ hc => by cases hc⟩
       | Ok u10 =>
         cases u10
-        cases Result.ok_injective (body_lift_ok mapOccRun).1
+        cases Result.ok_injective (body_lift_ok mapOcRun).1
         have htrack8 : CacheTracked input8 := htrack7.congr (by rw [hsh8]) (by rw [hsh8]) (by rw [hsh8]) (by rw [hsh8])
         have h6v : input6.views = input5.views := by
           have hloop (ns : alloc.vec.Vec U32) : ∀ it inp out,
@@ -1506,7 +1536,7 @@ private theorem generate_nested_post_zero_rank_twin {cfg : limits.Config} {s₀ 
           cases Result.ok_injective (body_lift_ok mapDcRun).1
           obtain ⟨hret, _⟩ := body_lift_ok hrun
           obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hret)
-          exact ⟨hgrow59, hcore9, hpackTo9, fun _ _ _ _ _ _ hc => by cases hc⟩
+          exact ⟨hgrow59, hcore9, hpackTo9, fun _ _ _ _ _ hc => by cases hc⟩
         | Ok u12 =>
           cases u12
           cases Result.ok_injective (body_lift_ok mapDcRun).1
@@ -1538,7 +1568,7 @@ private theorem generate_nested_post_zero_rank_twin {cfg : limits.Config} {s₀ 
             cases Result.ok_injective (body_lift_ok mapDepRun).1
             obtain ⟨hret, _⟩ := body_lift_ok hrun
             obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hret)
-            exact ⟨hgrow59, hcore9, hpackTo9, fun _ _ _ _ _ _ hc => by cases hc⟩
+            exact ⟨hgrow59, hcore9, hpackTo9, fun _ _ _ _ _ hc => by cases hc⟩
           | Ok u14 =>
             cases u14
             cases Result.ok_injective (body_lift_ok mapDepRun).1
@@ -1575,7 +1605,7 @@ the cache track, every lookup of the entry table and a row for every former, and
 theorem generate_nested_run_frame {cfg : limits.Config} {s₀ s s' : parse.Input} {checks checks' : nbe.Store} {g : RepGhost}
     {rows : List Model.Row} {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor}
     {recnames : Slice U32}
-    {r : core.result.Result (alloc.vec.Vec env.Decl × Bool × Bool × Usize × U32 × alloc.vec.Vec U32)
+    {r : core.result.Result (alloc.vec.Vec env.Decl × Bool × Usize × U32 × alloc.vec.Vec U32)
       (error_ast.Error error.Diagnostic)}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (hstage : BlockStageCore s₀ g rows List.nil s checks)
@@ -1589,7 +1619,7 @@ theorem generate_nested_run_frame {cfg : limits.Config} {s₀ s s' : parse.Input
     (hrun : let body := Twin.Body.Kernel.inductive.generate_nested s cfg checks inds ctors recnames .Generated
       body.eval body.entry q = .ok ((r, s', checks'), rest)) :
     ArenasExtend s s' ∧ NeutralFailCore s₀ s' g rows ∧ BlockPackedFrame s₀ s' ∧
-    (∀ recs rec refl nst res idx, r = .Ok (recs, rec, refl, nst, res, idx) →
+    (∀ recs rec nst res idx, r = .Ok (recs, rec, nst, res, idx) →
       CacheTracked s' ∧ (∀ ind ∈ inds.val, ∃ x, lookupDeclInMap s'.env.decls ind.d.«name» = .ok (some x)) ∧
       (∀ n d, g.rows n = some d → lookupDeclInMap s'.env.decls n = .ok (some d)) ∧
       (∀ d ∈ recs.val, DeclNamesIn (arenaLen s'.env.names) d ∧ DeclHandlesIn s'.t d) ∧
@@ -1608,15 +1638,15 @@ theorem generate_nested_run_frame {cfg : limits.Config} {s₀ s s' : parse.Input
     | Err _ =>
       obtain ⟨hret, _⟩ := body_lift_ok hrun
       obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hret)
-      exact ⟨hgrow, hcore, hpack, fun _ _ _ _ _ _ hc => by cases hc⟩
+      exact ⟨hgrow, hcore, hpack, fun _ _ _ _ _ hc => by cases hc⟩
     | Ok val =>
-      obtain ⟨gen, rec, refl, res, idx⟩ := val
+      obtain ⟨gen, rec, res, idx⟩ := val
       obtain ⟨hret, _⟩ := body_lift_ok hrun
       obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hret)
-      refine ⟨hgrow, hcore, hpack, fun recs' rec' refl' nst' res' idx' h0 => ?_⟩
+      refine ⟨hgrow, hcore, hpack, fun recs' rec' nst' res' idx' h0 => ?_⟩
       simp only [core.result.Result.Ok.injEq, Prod.mk.injEq] at h0
-      rcases h0 with ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
-      exact hok _ _ _ _ _ rfl
+      rcases h0 with ⟨rfl, rfl, rfl, rfl, rfl⟩
+      exact hok _ _ _ _ rfl
   | true =>
     replace hrun := (body_dite_pos (rfl : true = true)).symm.trans hrun
     -- Step 1: Nested.new
@@ -1628,7 +1658,7 @@ theorem generate_nested_run_frame {cfg : limits.Config} {s₀ s s' : parse.Input
     | Err _ =>
       obtain ⟨hret, _⟩ := body_lift_ok hrun
       obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hret)
-      exact ⟨hgrow1, hstage1.neutralFailCore, hstage1.packed, fun _ _ _ _ _ _ hc => by cases hc⟩
+      exact ⟨hgrow1, hstage1.neutralFailCore, hstage1.packed, fun _ _ _ _ _ hc => by cases hc⟩
     | Ok nst0 =>
       -- Step 2: Nested.replace_ctors
       obtain ⟨⟨rRc, nst1, input2⟩, _, rcRun, hrun⟩ := body_bind_ok hrun
@@ -1644,7 +1674,7 @@ theorem generate_nested_run_frame {cfg : limits.Config} {s₀ s s' : parse.Input
       | Err _ =>
         obtain ⟨hret, _⟩ := body_lift_ok hrun
         obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hret)
-        exact ⟨hgrow12, hstage2.neutralFailCore, hstage2.packed, fun _ _ _ _ _ _ hc => by cases hc⟩
+        exact ⟨hgrow12, hstage2.neutralFailCore, hstage2.packed, fun _ _ _ _ _ hc => by cases hc⟩
       | Ok uRc =>
         cases uRc
         -- Step 3: Nested.group_order
@@ -1655,7 +1685,7 @@ theorem generate_nested_run_frame {cfg : limits.Config} {s₀ s s' : parse.Input
         | Err _ =>
           obtain ⟨hret, _⟩ := body_lift_ok hrun
           obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hret)
-          exact ⟨hgrow12, hstage2.neutralFailCore, hstage2.packed, fun _ _ _ _ _ _ hc => by cases hc⟩
+          exact ⟨hgrow12, hstage2.neutralFailCore, hstage2.packed, fun _ _ _ _ _ hc => by cases hc⟩
         | Ok uGo =>
           cases uGo
           -- Step 4: records = .Generated → Sum.inl checks1, then nnested = 0 check
@@ -1667,7 +1697,7 @@ theorem generate_nested_run_frame {cfg : limits.Config} {s₀ s s' : parse.Input
             obtain ⟨hret, _⟩ := body_lift_ok hrun
             obtain ⟨_, _, hret⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hret
             obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hret)
-            exact ⟨hgrow12, hstage2.neutralFailCore, hstage2.packed, fun _ _ _ _ _ _ hc => by cases hc⟩
+            exact ⟨hgrow12, hstage2.neutralFailCore, hstage2.packed, fun _ _ _ _ _ hc => by cases hc⟩
           · replace hrun := (body_dite_neg hzero).symm.trans hrun
             -- Step 5: set_nested_count + recursor_names
             obtain ⟨nst2, hcnt, hrun⟩ := body_bind_lift_ok hrun
@@ -1686,7 +1716,7 @@ theorem generate_nested_run_frame {cfg : limits.Config} {s₀ s s' : parse.Input
             | Err _ =>
               obtain ⟨hret, _⟩ := body_lift_ok hrun
               obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hret)
-              exact ⟨hgrow123, hstage3.neutralFailCore, hstage3.packed, fun _ _ _ _ _ _ hc => by cases hc⟩
+              exact ⟨hgrow123, hstage3.neutralFailCore, hstage3.packed, fun _ _ _ _ _ hc => by cases hc⟩
             | Ok allocated =>
               obtain ⟨aux, recmap⟩ := allocated
               obtain ⟨hauxNames, hauxB, hmapB⟩ := hallocOK aux recmap rfl
@@ -1702,11 +1732,11 @@ theorem generate_nested_run_frame {cfg : limits.Config} {s₀ s s' : parse.Input
                 obtain ⟨hgrow4, hcore4, hpack4, _⟩ := hauxErr err rfl
                 obtain ⟨hret, _⟩ := body_lift_ok hrun
                 obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hret)
-                exact ⟨hgrow123.trans hgrow4, hcore4, hpack4, fun _ _ _ _ _ _ hc => by cases hc⟩
+                exact ⟨hgrow123.trans hgrow4, hcore4, hpack4, fun _ _ _ _ _ hc => by cases hc⟩
               | Ok valAux =>
-                obtain ⟨recursive, reflexive, result, index_levels, restored⟩ := valAux
+                obtain ⟨recursive, result, index_levels, restored⟩ := valAux
                 obtain ⟨hgrow4, hstage4, hnst4, hres4, hidxLen4, hidx4, hrest4, hnames4⟩ :=
-                  hauxOk recursive reflexive result index_levels restored rfl
+                  hauxOk recursive result index_levels restored rfl
                 have hgrow1234 := hgrow123.trans hgrow4
                 -- Step 7: check_zero_rank
                 obtain ⟨⟨rZr, input5⟩, _, zrRun, hrun⟩ := body_bind_ok hrun
@@ -1718,7 +1748,7 @@ theorem generate_nested_run_frame {cfg : limits.Config} {s₀ s s' : parse.Input
                 | Err _ =>
                   obtain ⟨hret, _⟩ := body_lift_ok hrun
                   obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hret)
-                  exact ⟨hgrow12345, hstage5.neutralFailCore, hstage5.packed, fun _ _ _ _ _ _ hc => by cases hc⟩
+                  exact ⟨hgrow12345, hstage5.neutralFailCore, hstage5.packed, fun _ _ _ _ _ hc => by cases hc⟩
                 | Ok uZr =>
                   cases uZr
                   dsimp only at hrun
@@ -1738,33 +1768,44 @@ theorem generate_nested_run_frame {cfg : limits.Config} {s₀ s s' : parse.Input
                     exact ⟨h0.1, h0.2.1, h0.2.2, fresh_names_extend (hfresh3 d.name hmem) hstage3.store.keys hn3 hgrow4⟩
                   obtain ⟨hgrowPost, hcorePost, hpackPost, hokPost⟩ :=
                     generate_nested_post_zero_rank_twin
-                      (recursive := recursive) (reflexive := reflexive) (nnested := alloc.vec.Vec.len nst1.mapping)
+                      (recursive := recursive) (nnested := alloc.vec.Vec.len nst1.mapping)
                       hstage4 hstage5 hgrow5
                       (hwf.extend hstage.store hstage5.store hgrow12345) hnst4 hres4 hidxLen4 hidx4 hrecs4 leg7 hrun
                   exact ⟨hgrow12345.trans hgrowPost, hcorePost, hpackPost, hokPost⟩
 
 /-- An accepted legal generated `generate_nested` run on the flat branch (`may_have_nested = false`)
-replays to `generateNestedReply deviceReply`, using only the stage and store invariants. -/
+replays with a legal reply that uses the observed inner reply at `s.env` and `deviceReply` elsewhere. -/
 private theorem generate_nested_accepted_replay_flat {cfg : limits.Config} {s₀ s s' : parse.Input} {checks checks' : nbe.Store} {g : RepGhost}
     {rows : List Model.Row} {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor} {recnames : Slice U32}
-    {generated : alloc.vec.Vec env.Decl} {recursive reflexive : Bool} {nested : Usize} {result : U32}
+    {generated : alloc.vec.Vec env.Decl} {recursive : Bool} {nested : Usize} {result : U32}
     {idx : alloc.vec.Vec U32} {o : Option InputId} {q rest : Cursor pureSignature}
     (hstage : BlockStageCore s₀ g rows List.nil s checks)
     (hstoreLevels : ArenaWF checks.u.levels) (hstoreMap : Layered.Nbe.LevelMapFlatOK checks.u)
     (hflat : inductive.may_have_nested s inds ctors .Generated = .ok false)
     (hq : AllReplies (LegalReply pureClosures o) q)
     (hrun : let body := Twin.Body.Kernel.inductive.generate_nested s cfg checks inds ctors recnames .Generated
-      body.eval body.entry q = .ok ((.Ok (generated, recursive, reflexive, nested, result, idx), s', checks'), rest)) :
+      body.eval body.entry q = .ok ((.Ok (generated, recursive, nested, result, idx), s', checks'), rest)) :
     ∃ reply : env.Environment → DeclMapReply, (∀ ev, Leap.Host.Transfer.ArcReplyOK ev.decls (reply ev)) ∧
       generateNestedReply reply s cfg checks inds ctors recnames .Generated =
-        .ok (.Ok (generated, recursive, reflexive, nested, result, idx), s', checks') := by
-  refine ⟨deviceReply, deviceReply_arcReplyOK, ?_⟩
-  rw [generate_nested_eq_deviceReply]
+        .ok (.Ok (generated, recursive, nested, result, idx), s', checks') := by
   have hterms : EvalPollSim.TermsFlatWF s.t :=
     ⟨hstage.store.terms.store.terms.store, hstage.store.terms.levels.mem⟩
-  exact EvalPollSim.inductive_generate_nested_flat_accepted hterms hstage.store.levelMap hstage.store.keys.tables.1
-    hstage.store.keys.tables.2.1.base hstage.store.nameIntern hstage.store.declMap hstage.store.nameMap
-    hstage.views.closures hstoreLevels hstoreMap hflat hq hrun
+  obtain ⟨rfl, rInner, hrInner, hgen⟩ :=
+    EvalPollSim.inductive_generate_nested_flat_accepted hterms hstage.store.levelMap hstage.store.keys.tables.1
+      hstage.store.keys.tables.2.1.base hstage.store.nameIntern hstage.store.declMap hstage.store.nameMap
+      hstage.views.closures hstoreLevels hstoreMap hflat hq hrun
+  let reply : env.Environment → DeclMapReply :=
+    fun ev => @ite _ (ev = s.env) (Classical.propDecidable _) rInner (deviceReply ev)
+  refine ⟨reply, fun ev => ?_, ?_⟩
+  · dsimp only [reply]
+    split
+    · next he => exact he ▸ hrInner
+    · exact deviceReply_arcReplyOK ev
+  · have hrep : reply s.env = rInner := by simp [reply]
+    unfold generateNestedReply
+    rw [hflat, bind_ok]
+    simp only [Bool.false_eq_true, ↓reduceIte, hrep, hgen, bind_ok]
+    rfl
 
 private theorem genInnerInputs_of_declare_inductives {s s' : parse.Input} {checks : nbe.Store}
     {inds : Slice inductive.Ind} {recursive : Bool} {result : U32} {indexLevels : Slice U32}
@@ -1795,7 +1836,7 @@ private theorem generate_nested_reply_of_steps {cfg : limits.Config} {reply : en
     {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor} {recnames : Slice U32}
     {nst0 nst1 nst2 : inductive.Nested} {goOrd : alloc.vec.Vec Usize}
     {aux : alloc.vec.Vec U32} {recmap : alloc.vec.Vec (U32 × U32)}
-    {recV reflV : Bool} {resV : U32} {idxV : alloc.vec.Vec U32} {restored vWr : alloc.vec.Vec env.Decl}
+    {recV : Bool} {resV : U32} {idxV : alloc.vec.Vec U32} {restored vWr : alloc.vec.Vec env.Decl}
     {cap' : inductive.generate_nested.closure_1}
     {i0 : inductive.Ind} {aCtx : alloc.sync.Arc synthetic.Context} {cCtx : synthetic.Context}
     {known : nbe.Known}
@@ -1806,13 +1847,13 @@ private theorem generate_nested_reply_of_steps {cfg : limits.Config} {reply : en
     (hzero : alloc.vec.Vec.len nst1.mapping ≠ 0#usize)
     (hcnt : inductive.Nested.set_nested_count nst1 (alloc.vec.Vec.len nst1.mapping) = .ok nst2)
     (hrn : inductive.Nested.recursor_names nst2 input2 inds recnames = .ok (.Ok (aux, recmap), input3))
-    (haux : withSavedDeclsGenAuxReply (reply input3.env) input3 (cfg, checks1, nst2, inds, ctors, aux, recmap) =
-      .ok (.Ok (recV, reflV, resV, idxV, restored), input4, cap'))
+    (haux : withSavedDeclsGenAuxReply reply input3 (cfg, checks1, nst2, inds, ctors, aux, recmap) =
+      .ok (.Ok (recV, resV, idxV, restored), input4, cap'))
     (hzr : inductive.Nested.check_zero_rank nst2 input4 resV = .ok (.Ok (), input5))
     (hreset : nbe.Store.reset_keeping_verdicts cap'.2.1 = .ok checks4)
     (hdi : inductive.declare_inductives input5 inds recV resV idxV.deref = .ok (.Ok (), input6))
-    (hoc : inductive.Nested.check_original_ctors nst2 input6 checks4 inds ctors resV = .ok (.Ok (), input7, checks5))
-    (hocc : inductive.Nested.check_occurrences nst2 input7 checks5 = .ok (.Ok (), input8, checks6))
+    (hocc : inductive.Nested.check_occurrences nst2 input6 checks4 = .ok (.Ok (), input7, checks5))
+    (hoc : inductive.Nested.check_original_ctors nst2 input7 checks5 inds ctors resV = .ok (.Ok (), input8, checks6))
     (hi0 : Slice.index_usize inds 0#usize = .ok i0)
     (hdc : inductive.declare_constructors input8 ctors i0.params = .ok (.Ok (), input9))
     (haCtx : parse.views.Input.context input9 = .ok aCtx)
@@ -1825,7 +1866,7 @@ private theorem generate_nested_reply_of_steps {cfg : limits.Config} {reply : en
     (hccr : inductive.check_computation_rules input11 cfg checks7 restored.deref = .ok (.Ok (), input12, checks8))
     (hir : inductive.install_rules input12 checks8 restored.deref = .ok (input13, checks9)) :
     generateNestedReply reply s cfg checks inds ctors recnames .Generated =
-      .ok (.Ok (restored, recV, reflV, alloc.vec.Vec.len nst1.mapping, resV, idxV), input13, checks9) := by
+      .ok (.Ok (restored, recV, alloc.vec.Vec.len nst1.mapping, resV, idxV), input13, checks9) := by
   unfold generateNestedReply
   refine EvalPollSim.bind_ok_of hmay ?_
   refine (ite_eq_left rfl).trans ?_
@@ -1841,9 +1882,9 @@ private theorem generate_nested_reply_of_steps {cfg : limits.Config} {reply : en
   refine EvalPollSim.bind_ok_of hreset ?_
   refine EvalPollSim.bind_ok_of hdi ?_
   refine EvalPollSim.bind_ok_of rfl ?_
-  refine EvalPollSim.bind_ok_of hoc ?_
-  refine EvalPollSim.bind_ok_of rfl ?_
   refine EvalPollSim.bind_ok_of hocc ?_
+  refine EvalPollSim.bind_ok_of rfl ?_
+  refine EvalPollSim.bind_ok_of hoc ?_
   refine EvalPollSim.bind_ok_of rfl ?_
   refine EvalPollSim.bind_ok_of hi0 ?_
   refine EvalPollSim.bind_ok_of hdc ?_
@@ -1864,21 +1905,21 @@ private theorem generate_nested_reply_of_steps {cfg : limits.Config} {reply : en
 
 private theorem generate_nested_accepted_post_deps {cfg : limits.Config} {input9 s' : parse.Input} {checks6 checks' : nbe.Store}
     {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor}
-    {restored generated : alloc.vec.Vec env.Decl} {recV reflV recursive reflexive : Bool}
+    {restored generated : alloc.vec.Vec env.Decl} {recV recursive : Bool}
     {nnested nested : Usize} {resV result : U32} {idxV idx : alloc.vec.Vec U32}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (wf9 : EvalPollSim.GenInnerInputs input9 checks6)
     (hq : AllReplies (LegalReply pureClosures o) q)
-    (hrun : (postDepsBody cfg input9 checks6 inds ctors restored recV reflV nnested resV idxV).eval
-      (postDepsBody cfg input9 checks6 inds ctors restored recV reflV nnested resV idxV).entry q =
-        .ok ((.Ok (generated, recursive, reflexive, nested, result, idx), s', checks'), rest)) :
+    (hrun : (postDepsBody cfg input9 checks6 inds ctors restored recV nnested resV idxV).eval
+      (postDepsBody cfg input9 checks6 inds ctors restored recV nnested resV idxV).entry q =
+        .ok ((.Ok (generated, recursive, nested, result, idx), s', checks'), rest)) :
     ∃ vWr input10 input11 checks7 input12 checks8,
       inductive.without_rules restored.deref = .ok vWr ∧
       inductive.declare input9 vWr.deref = .ok (.Ok (), input10) ∧
       inductive.check_all_restored input10 cfg checks6 restored.deref = .ok (.Ok (), input11, checks7) ∧
       inductive.check_computation_rules input11 cfg checks7 restored.deref = .ok (.Ok (), input12, checks8) ∧
       inductive.install_rules input12 checks8 restored.deref = .ok (s', checks') ∧
-      generated = restored ∧ recursive = recV ∧ reflexive = reflV ∧
+      generated = restored ∧ recursive = recV ∧
       nested = nnested ∧ result = resV ∧ idx = idxV := by
   dsimp only [postDepsBody, mapErrBody] at hrun
   obtain ⟨vWr, hvWr, hrun⟩ := body_bind_lift_ok hrun
@@ -1944,26 +1985,26 @@ private theorem generate_nested_accepted_post_deps {cfg : limits.Config} {input9
           (fun fm hf => wf11.decls fm (henv12 ▸ hf)) leg15m irRun
         obtain ⟨hValEq, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective (body_lift_ok hrun).1)
         simp only [core.result.Result.Ok.injEq, Prod.mk.injEq] at hValEq
-        rcases hValEq with ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+        rcases hValEq with ⟨rfl, rfl, rfl, rfl, rfl⟩
         exact ⟨vWr, input10, input11, checks7, input12, checks8, hvWr, hdecSrc, hcarSrc, hccrSrc, hirSrc,
-          rfl, rfl, rfl, rfl, rfl, rfl⟩
+          rfl, rfl, rfl, rfl, rfl⟩
 
 private theorem generate_nested_accepted_post_zero_rank {cfg : limits.Config} {s₀ input5 s' : parse.Input} {g : RepGhost}
     {rows : List Model.Row} {checks checks3 checks' : nbe.Store}
     {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor} {nst2 : inductive.Nested}
-    {restored generated : alloc.vec.Vec env.Decl} {recV reflV recursive reflexive : Bool}
+    {restored generated : alloc.vec.Vec env.Decl} {recV recursive : Bool}
     {nnested nested : Usize} {resV result : U32} {idxV idx : alloc.vec.Vec U32}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (hstage5 : BlockStageCore s₀ g rows List.nil input5 checks)
     (hq : AllReplies (LegalReply pureClosures o) q)
-    (hrun : (postZeroRankBody cfg input5 checks3 inds ctors nst2 restored recV reflV nnested resV idxV).eval
-      (postZeroRankBody cfg input5 checks3 inds ctors nst2 restored recV reflV nnested resV idxV).entry q =
-        .ok ((.Ok (generated, recursive, reflexive, nested, result, idx), s', checks'), rest)) :
+    (hrun : (postZeroRankBody cfg input5 checks3 inds ctors nst2 restored recV nnested resV idxV).eval
+      (postZeroRankBody cfg input5 checks3 inds ctors nst2 restored recV nnested resV idxV).entry q =
+        .ok ((.Ok (generated, recursive, nested, result, idx), s', checks'), rest)) :
     ∃ checks4 input6 input7 checks5 input8 checks6 i0 input9 aCtx cCtx known vWr input10 input11 checks7 input12 checks8,
       nbe.Store.reset_keeping_verdicts checks3 = .ok checks4 ∧
       inductive.declare_inductives input5 inds recV resV idxV.deref = .ok (.Ok (), input6) ∧
-      inductive.Nested.check_original_ctors nst2 input6 checks4 inds ctors resV = .ok (.Ok (), input7, checks5) ∧
-      inductive.Nested.check_occurrences nst2 input7 checks5 = .ok (.Ok (), input8, checks6) ∧
+      inductive.Nested.check_occurrences nst2 input6 checks4 = .ok (.Ok (), input7, checks5) ∧
+      inductive.Nested.check_original_ctors nst2 input7 checks5 inds ctors resV = .ok (.Ok (), input8, checks6) ∧
       Slice.index_usize inds 0#usize = .ok i0 ∧
       inductive.declare_constructors input8 ctors i0.params = .ok (.Ok (), input9) ∧
       parse.views.Input.context input9 = .ok aCtx ∧
@@ -1975,7 +2016,7 @@ private theorem generate_nested_accepted_post_zero_rank {cfg : limits.Config} {s
       inductive.check_all_restored input10 cfg checks6 restored.deref = .ok (.Ok (), input11, checks7) ∧
       inductive.check_computation_rules input11 cfg checks7 restored.deref = .ok (.Ok (), input12, checks8) ∧
       inductive.install_rules input12 checks8 restored.deref = .ok (s', checks') ∧
-      generated = restored ∧ recursive = recV ∧ reflexive = reflV ∧
+      generated = restored ∧ recursive = recV ∧
       nested = nnested ∧ result = resV ∧ idx = idxV := by
   dsimp only [postZeroRankBody, mapErrBody] at hrun
   obtain ⟨checks4, _, resetRun, hrun⟩ := body_bind_ok hrun
@@ -2017,23 +2058,23 @@ private theorem generate_nested_accepted_post_zero_rank {cfg : limits.Config} {s
     cases u6
     cases Result.ok_injective (body_lift_ok mapDiRun).1
     have wf6 := genInnerInputs_of_declare_inductives wf5 hdiSrc
-    obtain ⟨⟨r8, input7, checks5⟩, _, ocRun, hrun⟩ := body_bind_ok hrun
-    obtain ⟨_, preOc⟩ := body_prefix _ _ ocRun
-    have leg9 := allReplies_suffix (preOc ▸ leg8m)
-    obtain ⟨r9, _, mapOcRun, hrun⟩ := body_bind_ok hrun
-    obtain ⟨_, preMapOc⟩ := body_prefix _ _ mapOcRun
-    have leg9m := allReplies_suffix (preMapOc ▸ leg9)
+    obtain ⟨⟨r8, input7, checks5⟩, _, occRun, hrun⟩ := body_bind_ok hrun
+    obtain ⟨_, preOcc⟩ := body_prefix _ _ occRun
+    have leg9 := allReplies_suffix (preOcc ▸ leg8m)
+    obtain ⟨r9, _, mapOccRun, hrun⟩ := body_bind_ok hrun
+    obtain ⟨_, preMapOcc⟩ := body_prefix _ _ mapOccRun
+    have leg9m := allReplies_suffix (preMapOcc ▸ leg9)
     cases r8 with
     | Err _ =>
-      obtain ⟨_, _, _, mapOcRun⟩ := body_bind_ok mapOcRun
-      cases Result.ok_injective (body_lift_ok mapOcRun).1
+      obtain ⟨_, _, _, mapOccRun⟩ := body_bind_ok mapOccRun
+      cases Result.ok_injective (body_lift_ok mapOccRun).1
       cases (Prod.mk.inj (Result.ok_injective (body_lift_ok hrun).1)).1
     | Ok u8 =>
       cases u8
-      cases Result.ok_injective (body_lift_ok mapOcRun).1
-      obtain ⟨hocSrc, henv7, hviews7, hT7, hLM7, hL5, hM5⟩ :=
-        EvalPollSim.inductive_nested_check_original_ctors_accepted wf6.terms wf6.levelMap wf6.names
-          wf6.decls wf6.nameMap wf6.storeLevels wf6.storeMap leg8m ocRun
+      cases Result.ok_injective (body_lift_ok mapOccRun).1
+      obtain ⟨hoccSrc, henv7, hviews7, hT7, hLM7, hL5, hM5⟩ :=
+        EvalPollSim.inductive_nested_check_occurrences_accepted wf6.terms wf6.levelMap wf6.names
+          wf6.decls wf6.nameMap wf6.storeLevels wf6.storeMap leg8m occRun
       have wf7 : EvalPollSim.GenInnerInputs input7 checks5 :=
         { terms := hT7, levelMap := hLM7, names := henv7.symm ▸ wf6.names,
           nameKeys := henv7.symm ▸ wf6.nameKeys,
@@ -2041,23 +2082,23 @@ private theorem generate_nested_accepted_post_zero_rank {cfg : limits.Config} {s
           decls := fun fm hf => wf6.decls fm (henv7 ▸ hf),
           nameMap := fun fm hf => wf6.nameMap fm (henv7 ▸ hf),
           closures := hviews7.symm ▸ wf6.closures, storeLevels := hL5, storeMap := hM5 }
-      obtain ⟨⟨r10, input8, checks6⟩, _, occRun, hrun⟩ := body_bind_ok hrun
-      obtain ⟨_, preOcc⟩ := body_prefix _ _ occRun
-      have leg10 := allReplies_suffix (preOcc ▸ leg9m)
-      obtain ⟨r11, _, mapOccRun, hrun⟩ := body_bind_ok hrun
-      obtain ⟨_, preMapOcc⟩ := body_prefix _ _ mapOccRun
-      have leg10m := allReplies_suffix (preMapOcc ▸ leg10)
+      obtain ⟨⟨r10, input8, checks6⟩, _, ocRun, hrun⟩ := body_bind_ok hrun
+      obtain ⟨_, preOc⟩ := body_prefix _ _ ocRun
+      have leg10 := allReplies_suffix (preOc ▸ leg9m)
+      obtain ⟨r11, _, mapOcRun, hrun⟩ := body_bind_ok hrun
+      obtain ⟨_, preMapOc⟩ := body_prefix _ _ mapOcRun
+      have leg10m := allReplies_suffix (preMapOc ▸ leg10)
       cases r10 with
       | Err _ =>
-        obtain ⟨_, _, _, mapOccRun⟩ := body_bind_ok mapOccRun
-        cases Result.ok_injective (body_lift_ok mapOccRun).1
+        obtain ⟨_, _, _, mapOcRun⟩ := body_bind_ok mapOcRun
+        cases Result.ok_injective (body_lift_ok mapOcRun).1
         cases (Prod.mk.inj (Result.ok_injective (body_lift_ok hrun).1)).1
       | Ok u10 =>
         cases u10
-        cases Result.ok_injective (body_lift_ok mapOccRun).1
-        obtain ⟨hoccSrc, henv8, hviews8, hT8, hLM8, hL6, hM6⟩ :=
-          EvalPollSim.inductive_nested_check_occurrences_accepted wf7.terms wf7.levelMap wf7.names
-            wf7.decls wf7.nameMap wf7.storeLevels wf7.storeMap leg9m occRun
+        cases Result.ok_injective (body_lift_ok mapOcRun).1
+        obtain ⟨hocSrc, henv8, hviews8, hT8, hLM8, hL6, hM6⟩ :=
+          EvalPollSim.inductive_nested_check_original_ctors_accepted wf7.terms wf7.levelMap wf7.names
+            wf7.decls wf7.nameMap wf7.storeLevels wf7.storeMap leg9m ocRun
         have wf8 : EvalPollSim.GenInnerInputs input8 checks6 :=
           { terms := hT8, levelMap := hLM8, names := henv8.symm ▸ wf7.names,
             nameKeys := henv8.symm ▸ wf7.nameKeys,
@@ -2104,18 +2145,18 @@ private theorem generate_nested_accepted_post_zero_rank {cfg : limits.Config} {s
             cases u14
             cases Result.ok_injective (body_lift_ok mapDepRun).1
             obtain ⟨vWr, input10, input11, checks7, input12, checks8, hvWr, hdecSrc, hcarSrc, hccrSrc, hirSrc,
-                h1, h2, h3, h4, h5, h6⟩ :=
+                h1, h2, h3, h4, h5⟩ :=
               generate_nested_accepted_post_deps wf9 leg12m hrun
             exact ⟨checks4, input6, input7, checks5, input8, checks6, i0, input9, aCtx, cCtx, known,
               vWr, input10, input11, checks7, input12, checks8,
-              hreset, hdiSrc, hocSrc, hoccSrc, hi0, hdcSrc, haCtx, hcCtx, hkn, hdepSrc,
-              hvWr, hdecSrc, hcarSrc, hccrSrc, hirSrc, h1, h2, h3, h4, h5, h6⟩
+              hreset, hdiSrc, hoccSrc, hocSrc, hi0, hdcSrc, haCtx, hcCtx, hkn, hdepSrc,
+              hvWr, hdecSrc, hcarSrc, hccrSrc, hirSrc, h1, h2, h3, h4, h5⟩
 
 /-- An accepted legal generated `generate_nested` run replays to `generateNestedReply` for some
 observed `ArcReplyOK` borrow reply, on both the flat and nested branches. -/
 private theorem generate_nested_accepted_replay {cfg : limits.Config} {s₀ s s' : parse.Input} {checks checks' : nbe.Store} {g : RepGhost}
     {rows : List Model.Row} {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor} {recnames : Slice U32}
-    {generated : alloc.vec.Vec env.Decl} {recursive reflexive : Bool} {nested : Usize} {result : U32}
+    {generated : alloc.vec.Vec env.Decl} {recursive : Bool} {nested : Usize} {result : U32}
     {idx : alloc.vec.Vec U32} {o : Option InputId} {q rest : Cursor pureSignature}
     (hstage : BlockStageCore s₀ g rows List.nil s checks)
     (hwf : BlockInputsWF s inds.val ctors.val)
@@ -2123,10 +2164,10 @@ private theorem generate_nested_accepted_replay {cfg : limits.Config} {s₀ s s'
     (hstoreLevels : ArenaWF checks.u.levels) (hstoreMap : Layered.Nbe.LevelMapFlatOK checks.u)
     (hq : AllReplies (LegalReply pureClosures o) q)
     (hrun : let body := Twin.Body.Kernel.inductive.generate_nested s cfg checks inds ctors recnames .Generated
-      body.eval body.entry q = .ok ((.Ok (generated, recursive, reflexive, nested, result, idx), s', checks'), rest)) :
+      body.eval body.entry q = .ok ((.Ok (generated, recursive, nested, result, idx), s', checks'), rest)) :
     ∃ reply : env.Environment → DeclMapReply, (∀ ev, Leap.Host.Transfer.ArcReplyOK ev.decls (reply ev)) ∧
       generateNestedReply reply s cfg checks inds ctors recnames .Generated =
-        .ok (.Ok (generated, recursive, reflexive, nested, result, idx), s', checks') := by
+        .ok (.Ok (generated, recursive, nested, result, idx), s', checks') := by
   have hrun' := hrun
   rw [Twin.Body.Kernel.inductive.generate_nested.eq_body] at hrun'
   obtain ⟨b, _, mayRun, hrun'⟩ := body_bind_ok hrun'
@@ -2166,7 +2207,8 @@ private theorem generate_nested_accepted_replay {cfg : limits.Config} {s₀ s s'
         have hgoSrc := Leap.Host.Transfer.inductive.Nested.group_order_src
           hstage2.store.terms.store.terms.store.packed.base hstage2.store.terms.store.terms.store.extra.base
           hstage2.store.terms.store.terms.store.level_args.base hstage2.store.terms.store.terms.store.nats.base
-          hstage2.store.terms.store.terms.store.strs.base hstage2.store.terms.levels.mem.base
+          hstage2.store.terms.store.terms.store.strs.base hstage2.store.terms.store.terms.store.byte_arrays.base
+          hstage2.store.terms.levels.mem.base
           hstage2.store.declMap hstage2.store.keys.tables.1 leg3 goRun
         obtain ⟨_, preGo⟩ := body_prefix _ _ goRun
         have leg4 := allReplies_suffix (preGo ▸ leg3)
@@ -2206,12 +2248,12 @@ private theorem generate_nested_accepted_replay {cfg : limits.Config} {s₀ s s'
               cases rAux with
               | Err _ => cases (Prod.mk.inj (Result.ok_injective (body_lift_ok hrun').1)).1
               | Ok valAux =>
-                obtain ⟨recV, reflV, resV, idxV, restored⟩ := valAux
-                obtain ⟨r0, hr0Ok, hauxSrc⟩ := with_saved_decls_gen_aux_accepted_of_twin
+                obtain ⟨recV, resV, idxV, restored⟩ := valAux
+                obtain ⟨reply, hreplyOk, hauxSrc⟩ := with_saved_decls_gen_aux_accepted_of_twin
                   ⟨hstage3.store.terms.store.terms.store, hstage3.store.terms.levels.mem⟩ hstage3.store.levelMap
                   hstage3.store.keys.tables.1 hstage3.store.keys.tables.2.1.base hstage3.store.nameIntern
                   hstage3.store.declMap hstage3.store.nameMap hstage3.views.closures hstL1 hstM1 leg5 auxRun
-                obtain ⟨_, hstage4, hnst4, _⟩ := hauxOk recV reflV resV idxV restored rfl
+                obtain ⟨_, hstage4, hnst4, _⟩ := hauxOk recV resV idxV restored rfl
                 obtain ⟨⟨rZr, input5⟩, _, zrRun, hrun'⟩ := body_bind_ok hrun'
                 obtain ⟨_, preZr⟩ := body_prefix _ _ zrRun
                 have leg7 := allReplies_suffix (preZr ▸ leg6)
@@ -2223,20 +2265,12 @@ private theorem generate_nested_accepted_replay {cfg : limits.Config} {s₀ s s'
                   have hzrSrc := nested_check_zero_rank_accepted hstage4 hnst4.terms leg6 zrRun
                   obtain ⟨checks4, input6, input7, checks5, input8, checks6, i0, input9, aCtx, cCtx, known,
                       vWr, input10, input11, checks7, input12, checks8,
-                      hreset, hdiSrc, hocSrc, hoccSrc, hi0, hdcSrc, haCtx, hcCtx, hkn, hdepSrc,
-                      hvWr, hdecSrc, hcarSrc, hccrSrc, hirSrc, rfl, rfl, rfl, rfl, rfl, rfl⟩ :=
+                      hreset, hdiSrc, hoccSrc, hocSrc, hi0, hdcSrc, haCtx, hcCtx, hkn, hdepSrc,
+                      hvWr, hdecSrc, hcarSrc, hccrSrc, hirSrc, rfl, rfl, rfl, rfl, rfl⟩ :=
                     generate_nested_accepted_post_zero_rank hstage5 leg7 hrun'
-                  let reply : env.Environment → DeclMapReply :=
-                    fun ev => @ite _ (ev = input3.env) (Classical.propDecidable _) r0 (deviceReply ev)
-                  refine ⟨reply, fun ev => ?_, ?_⟩
-                  · dsimp only [reply]
-                    split
-                    · next he => exact he ▸ hr0Ok
-                    · exact deviceReply_arcReplyOK ev
-                  · have hrep : reply input3.env = r0 := by simp [reply]
-                    exact generate_nested_reply_of_steps hmay hnewSrc hrcSrc hgoSrc hzero hcnt hrnSrc
-                      (hrep.symm ▸ hauxSrc) hzrSrc hreset hdiSrc hocSrc hoccSrc hi0 hdcSrc haCtx hcCtx
-                      hkn hdepSrc hvWr hdecSrc hcarSrc hccrSrc hirSrc
+                  exact ⟨reply, hreplyOk, generate_nested_reply_of_steps hmay hnewSrc hrcSrc hgoSrc hzero hcnt hrnSrc
+                    hauxSrc hzrSrc hreset hdiSrc hoccSrc hocSrc hi0 hdcSrc haCtx hcCtx
+                    hkn hdepSrc hvWr hdecSrc hcarSrc hccrSrc hirSrc⟩
 
 /-- Accepted name reservation leaves the formers and constructors untaken, so no caller row
 denotes or holds them. -/
@@ -2359,7 +2393,7 @@ private theorem check_block_with_store_stages {s taken : parse.Input} {k : Model
       inductive.check_recursor_names input3 (alloc.vec.Vec.deref recnames) (alloc.vec.Vec.deref header.names)
         (alloc.vec.Vec.deref ctors) = .ok r ∧
       (r = .Ok () → ∀ n ∈ recnames.val, ∀ row ∈ rows, ¬ DenotesName input3 n row.name)) ∧
-    (∀ input3 input4 input5 (recursive reflexive : Bool) (nested : Usize) (result : U32) (idx : alloc.vec.Vec U32)
+    (∀ input3 input4 input5 (recursive : Bool) (nested : Usize) (result : U32) (idx : alloc.vec.Vec U32)
         q q₉,
       BlockStageCore taken g rows List.nil input3 checks →
       BlockInputsWF input3 (alloc.vec.Vec.deref inds).val (alloc.vec.Vec.deref ctors).val →
@@ -2371,11 +2405,11 @@ private theorem check_block_with_store_stages {s taken : parse.Input} {k : Model
       (∀ lv ∈ idx.val, lv.val < arenaLen input4.t.u.levels) →
       (∀ ind ∈ (alloc.vec.Vec.deref inds).val, ∀ row ∈ rows, ¬ DenotesName input3 ind.d.«name» row.name) →
       AllReplies (LegalReply pureClosures o) q →
-      (Twin.Body.Kernel.inductive.install_inductive_metadata input4 (alloc.vec.Vec.deref inds) recursive reflexive
+      (Twin.Body.Kernel.inductive.install_inductive_metadata input4 (alloc.vec.Vec.deref inds) recursive
           nested result (alloc.vec.Vec.deref idx)).eval
-        (Twin.Body.Kernel.inductive.install_inductive_metadata input4 (alloc.vec.Vec.deref inds) recursive reflexive
+        (Twin.Body.Kernel.inductive.install_inductive_metadata input4 (alloc.vec.Vec.deref inds) recursive
           nested result (alloc.vec.Vec.deref idx)).entry q = .ok (input5, q₉) →
-      inductive.install_inductive_metadata input4 (alloc.vec.Vec.deref inds) recursive reflexive nested result
+      inductive.install_inductive_metadata input4 (alloc.vec.Vec.deref inds) recursive nested result
         (alloc.vec.Vec.deref idx) = .ok input5 ∧
       ArenasExtend input4 input5 ∧ NeutralFailCore taken input5 g rows ∧ BlockPackedFrame input4 input5 ∧
       CacheTracked input5) ∧
@@ -2429,7 +2463,7 @@ private theorem check_block_with_store_stages {s taken : parse.Input} {k : Model
     refine ⟨recOk, fun hr => ?_⟩
     subst hr
     simpa only [vec_deref_val] using stage3.check_recursor_names_fresh recOk
-  · intro input3 input4 input5 recursive reflexive nested result idx q q₉ stage3 wf3 grow4 core4 track4
+  · intro input3 input4 input5 recursive nested result idx q q₉ stage3 wf3 grow4 core4 track4
       present4 kept4 baseFresh resultBound idxBound formers3 hq install
     obtain ⟨_, store4, _⟩ := core4.table
     have installSrc := Leap.Host.Transfer.inductive.install_inductive_metadata_src store4.declMap hq install
@@ -2566,9 +2600,9 @@ private theorem check_block_with_store_run_frame {cfg : limits.Config} {s taken 
     cases Result.ok_injective h
     exact ⟨core4, packed4⟩
   | Ok package =>
-  obtain ⟨generated, recursive, reflexive, nested, result, idx⟩ := package
+  obtain ⟨generated, recursive, nested, result, idx⟩ := package
   dsimp only at hrun
-  obtain ⟨track4, present4, kept4, -, resultBound, idxBound⟩ := settledDecls _ _ _ _ _ _ rfl
+  obtain ⟨track4, present4, kept4, -, resultBound, idxBound⟩ := settledDecls _ _ _ _ _ rfl
   obtain ⟨iter, startIter, hrun⟩ := body_bind_lift_ok hrun
   unfold SharedAVec.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter core.slice.Slice.iter at startIter
   cases Result.ok_injective startIter
@@ -2576,7 +2610,7 @@ private theorem check_block_with_store_run_frame {cfg : limits.Config} {s taken 
   obtain ⟨input5, q₉, install, hrun⟩ := body_bind_ok hrun
   obtain ⟨_, cut₉⟩ := body_prefix _ _ install
   have hq₉ : AllReplies (LegalReply pureClosures o) q₉ := allReplies_suffix (cut₉ ▸ hq₈)
-  obtain ⟨-, -, core5, packed5, track5⟩ := hInstallStage input3 input4 input5 recursive reflexive nested result idx
+  obtain ⟨-, -, core5, packed5, track5⟩ := hInstallStage input3 input4 input5 recursive nested result idx
     q₈ q₉ stage3 wf3 grow4 core4 track4 present4 kept4 baseFresh resultBound idxBound formers3 hq₈ install
   obtain ⟨⟨answer, out⟩, q₁₀, validate, hrun⟩ := body_bind_ok hrun
   obtain ⟨-, core6, packed6⟩ := hValStage input5 _ answer out q₉ q₁₀ core5 track5 hq₉ validate
@@ -2611,7 +2645,7 @@ private theorem check_block_with_store_accepted_src {cfg : limits.Config} {s tak
           (Twin.Body.Kernel.inductive.generate_nested input3 cfg checks (alloc.vec.Vec.deref inds)
             (alloc.vec.Vec.deref ctors) (alloc.vec.Vec.deref recnames) .Generated).entry q' =
             .ok ((.Ok pkg, out, outStore), rest')) := by
-  obtain ⟨first, input1, input3, input4, input5, used, recnames, generated, recursive, reflexive, nested, result,
+  obtain ⟨first, input1, input3, input4, input5, used, recnames, generated, recursive, nested, result,
     idx, used', recs, q₁, q₂, q₃, q₄, q₅, q₆, q₇, q₈, q₉, hfirst, hrecs, closed, lit, names, hmeta, params,
     noNested, recRun, validRec, generate, extend, install, validate⟩ := check_block_with_store_accepted_runs hrun
   obtain ⟨_, cut₁⟩ := body_prefix _ _ closed
@@ -2652,10 +2686,10 @@ private theorem check_block_with_store_accepted_src {cfg : limits.Config} {s tak
     (by simpa only [vec_deref_val] using recBound)
     ⟨formers3, ctors3, by simpa only [vec_deref_val] using recFresh⟩
     storeInv.levels.mem storeInv.clearable.uFlat hq₇ generate
-  obtain ⟨track4, present4, kept4, -, resultBound, idxBound⟩ := settledDecls _ _ _ _ _ _ rfl
+  obtain ⟨track4, present4, kept4, -, resultBound, idxBound⟩ := settledDecls _ _ _ _ _ rfl
   obtain ⟨reply, hreply, genSrc⟩ := generate_nested_accepted_replay stage3 wf3
     (by simpa only [vec_deref_val] using recBound) storeInv.levels.mem storeInv.clearable.uFlat hq₇ generate
-  obtain ⟨installSrc, -, core5, -, track5⟩ := hInstallStage input3 input4 input5 recursive reflexive nested result idx
+  obtain ⟨installSrc, -, core5, -, track5⟩ := hInstallStage input3 input4 input5 recursive nested result idx
     q₈ q₉ stage3 wf3 grow4 core4 track4 present4 kept4 baseFresh resultBound idxBound formers3 hq₈ install
   obtain ⟨validateSrc, -, -⟩ := hValStage input5 used' (.Ok ()) checked q₉ rest core5 track5 hq₉ validate
   refine ⟨reply, hreply, ?_, ?_⟩
@@ -2708,7 +2742,7 @@ private theorem check_block_accepted_split {cfg : limits.Config} {s₀ s taken c
       body.eval body.entry q = .ok ((.Ok (), checked, checks'), rest))
     (hreturn : parse.Input.return_package_verdicts checked checks' = .ok s') :
     ∃ b : Model.BlockDecl, DenotesInductiveBlock s₀ block b ∧
-      ∃ (first : inductive.Ind) (recursive reflexive : Bool) (nested : Usize) (result : U32)
+      ∃ (first : inductive.Ind) (recursive : Bool) (nested : Usize) (result : U32)
         (idx : alloc.vec.Vec U32) (generated : alloc.vec.Vec env.Decl) (sp : List Model.Name) (rs : List Model.Row),
         sp ⊆ Model.spelledNames ∧
         Model.RowsOf k.entries (.inductive b.params b.types) rs ∧
@@ -2716,23 +2750,23 @@ private theorem check_block_accepted_split {cfg : limits.Config} {s₀ s taken c
         (blockSafeB b = true → Model.RefsInCone sp k.entries (.inductive b.params b.types) rs) ∧
         BlockResolutionWitness s s' g.rows b sp rs ∧
         DeclCountGrowth s.env s'.env
-          (blockFinalFormerRows inds.val recursive reflexive nested result idx.val ++
+          (blockFinalFormerRows inds.val recursive nested result idx.val ++
             blockCtorRows first (alloc.vec.Vec.deref ctors) ++ generated.val).length ∧
         ∃ rows' : U32 → Option env.Decl,
           List.Forall₂ (DenotesRow s')
-            (blockFinalFormerRows inds.val recursive reflexive nested result idx.val ++
+            (blockFinalFormerRows inds.val recursive nested result idx.val ++
               blockCtorRows first (alloc.vec.Vec.deref ctors) ++ generated.val) rs ∧
-          (∀ d ∈ blockFinalFormerRows inds.val recursive reflexive nested result idx.val ++
+          (∀ d ∈ blockFinalFormerRows inds.val recursive nested result idx.val ++
               blockCtorRows first (alloc.vec.Vec.deref ctors) ++ generated.val, g.rows d.«name» = none) ∧
           (∀ h d, rows' h = some d ↔ g.rows h = some d ∨
-            (d ∈ blockFinalFormerRows inds.val recursive reflexive nested result idx.val ++
+            (d ∈ blockFinalFormerRows inds.val recursive nested result idx.val ++
               blockCtorRows first (alloc.vec.Vec.deref ctors) ++ generated.val ∧ d.«name» = h)) ∧
-          ((blockFinalFormerRows inds.val recursive reflexive nested result idx.val ++
+          ((blockFinalFormerRows inds.val recursive nested result idx.val ++
               blockCtorRows first (alloc.vec.Vec.deref ctors) ++ generated.val).map (·.«name»)).Nodup ∧
           Model.BlockFresh (Model.logical k.entries) (Model.flaggedNames k.entries) rs ∧
           (∀ r ∈ rs, Model.ReservedOK (Model.logical k.entries) r) ∧
           SafeRowRefs (Model.logical (k.entries ++ [⟨.inductive b.params b.types, rs, true, sp⟩])) ∧
-          (∀ d ∈ blockFinalFormerRows inds.val recursive reflexive nested result idx.val ++
+          (∀ d ∈ blockFinalFormerRows inds.val recursive nested result idx.val ++
               blockCtorRows first (alloc.vec.Vec.deref ctors) ++ generated.val,
             d.unsafe_ = false → (isInductiveKind d.kind ∨ isConstructorKind d.kind) →
             ∀ m, MentionsName s'.t d.ty m → ∃ d', rows' m = some d' ∧ d'.unsafe_ = false ∧ d'.«partial» = false) ∧
@@ -2744,7 +2778,7 @@ private theorem check_block_accepted_split {cfg : limits.Config} {s₀ s taken c
           (RepPhys s g.rows → RepPhys s' rows') := by
   have wf := LoweredBlock.inputsWF hin₀.store.keys hin₀.store.terms hin₀.store.termNames lowered
   obtain ⟨reply, hreply, hcheck, hgenRun⟩ := check_block_with_store_accepted_src hin hsplit wf.1 wf.2 hq hrun
-  obtain ⟨_, recs, _, _, _, _, _, _, _, _, _, _, _, _, _, -, hrecs, -, -, hreserve, -⟩ :=
+  obtain ⟨_, recs, _, _, _, _, _, _, _, _, _, _, _, _, -, hrecs, -, -, hreserve, -⟩ :=
     check_block_with_store_reply_accepted hcheck
   have hdistinct : (blockNames inds.val ctors.val List.nil).Nodup := by
     simpa only [vec_deref_val, hrecs] using (reserve_names_sound hreserve).1
@@ -2821,7 +2855,7 @@ theorem check_block_neutral_runP {s s' : parse.Input} {k : Model.K} {g : RepGhos
         RepJobs s' { k with entries := k.entries ++ [⟨.inductive b.params b.types, rs, true, sp⟩] }
           { g with rows := rows' } ∧
         DeclIdentityOK s' (k.entries ++ [⟨.inductive b.params b.types, rs, true, sp⟩]) rows' ∧
-        StringPackageOK s' ∧ CachedContextOK s' ∧
+        LiteralPackagesOK s' ∧ CachedContextOK s' ∧
         ArenasExtend s s' ∧ BlockFrame s s' ∧ BlockMarksReads s' g ∧ BlockMarksKept s s' ∧
         BlockPackedFrame s s' ∧
         (∀ n, Layered.Session.mapLen s.env.decls = .ok n → n.val + raws.length ≤ Usize.max →
@@ -2849,13 +2883,13 @@ theorem check_block_neutral_runP {s s' : parse.Input} {k : Model.K} {g : RepGhos
     obtain ⟨writeback, -⟩ := body_lift_ok run2
     obtain ⟨s₃, returned, eq⟩ := Leap.Refinement.Fixpoint.bind_eq_ok writeback
     cases Result.ok_injective eq
-    obtain ⟨b, denBlock, first, recursive, reflexive, nested, result, idx, generated, sp, rs, spelled, rowsOf, checksM,
+    obtain ⟨b, denBlock, first, recursive, nested, result, idx, generated, sp, rs, spelled, rowsOf, checksM,
       cone, witness, count, rows', denote, fresh, table, nodup, -, -, safeRefs, mentions, store, partialShape, live,
       caches, jobs, identity, physKeep⟩ :=
       check_block_accepted_split hin₀ hin hinv lowered shape split (allReplies_suffix hq) contRun returned
     exact ⟨b, sp, rs, _, rows', denBlock, spelled, core.unpoisoned, denote, fresh, table, nodup, rowsOf, checksM,
       cone, safeRefs, mentions, witness, store, partialShape, live, caches, jobs, identity,
-      caches.stringPackageSafe, caches.cached, core.grow, core.frame, core.marks, core.kept, packed, count, physKeep⟩
+      caches.literalPackagesSafe, caches.cached, core.grow, core.frame, core.marks, core.kept, packed, count, physKeep⟩
   · obtain ⟨rows', store, forward⟩ := core.table
     exact ⟨rows', phys.core.of_core_frame store packed, forward⟩
 
@@ -2892,7 +2926,7 @@ theorem inductive_checked_block_runP {s s' : parse.Input} {k : Model.K} {g : Rep
         RepJobs s' { k with entries := k.entries ++ [⟨.inductive b.params b.types, rs, true, sp⟩] }
           { g with rows := rows' } ∧
         DeclIdentityOK s' (k.entries ++ [⟨.inductive b.params b.types, rs, true, sp⟩]) rows' ∧
-        StringPackageOK s' ∧ CachedContextOK s' ∧
+        LiteralPackagesOK s' ∧ CachedContextOK s' ∧
         ArenasExtend s s' ∧ BlockFrame s s' ∧ BlockMarksReads s' g ∧ BlockMarksKept s s' ∧
         BlockPackedFrame s s' ∧
         (∀ n, Layered.Session.mapLen s.env.decls = .ok n → n.val + raws.length ≤ Usize.max →

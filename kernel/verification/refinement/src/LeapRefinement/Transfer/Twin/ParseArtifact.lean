@@ -725,10 +725,18 @@ private theorem BlockReader.term_agree {own : Option InputId}
       · cases s1 with
         | inr _ => exact PrefixAgreement.lift
         | inl _ =>
-          refine PrefixAgreement.dite (fun _ => ?_) (fun _ => PrefixAgreement.lift)
-          refine PrefixAgreement.bind PrefixAgreement.lift fun _ _ _ _ => ?_
-          exact PrefixAgreement.bind (literal_dependencies_agree hnameMap hdecls hclosures hnames)
-            fun _ _ _ _ => PrefixAgreement.lift
+          refine PrefixAgreement.bind ?_ fun s2 _ _ _ => ?_
+          · refine PrefixAgreement.dite (fun _ => ?_) (fun _ => PrefixAgreement.lift)
+            refine PrefixAgreement.bind PrefixAgreement.lift fun _ _ _ _ => ?_
+            exact PrefixAgreement.bind (literal_dependencies_agree hnameMap hdecls hclosures hnames)
+              fun _ _ _ _ => PrefixAgreement.lift
+          · cases s2 with
+            | inr _ => exact PrefixAgreement.lift
+            | inl _ =>
+              refine PrefixAgreement.dite (fun _ => ?_) (fun _ => PrefixAgreement.lift)
+              refine PrefixAgreement.bind PrefixAgreement.lift fun _ _ _ _ => ?_
+              exact PrefixAgreement.bind (literal_dependencies_agree hnameMap hdecls hclosures hnames)
+                fun _ _ _ _ => PrefixAgreement.lift
     · cases s with
       | inr _ => exact PrefixAgreement.lift
       | inl _ =>
