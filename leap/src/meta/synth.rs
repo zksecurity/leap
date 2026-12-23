@@ -446,15 +446,7 @@ impl Meta {
         } else {
             None
         };
-        let xhit = match xhit {
-            Some(c) => Ok(Some(c)),
-            None if xcache_allowed && alpha_ok => {
-                self.xcache_get_relevant(key_ty, own_insts.as_deref().unwrap_or(&key.1))
-            }
-            None => Ok(None),
-        };
         let hit_deps = std::mem::replace(&mut self.synth.deps, outer_deps_before_hit);
-        let xhit = xhit?;
         if xhit.is_some() && self.records_deps() {
             self.synth.merge_deps(&hit_deps);
         }
@@ -566,9 +558,6 @@ impl Meta {
                     && (k.alpha || !nested)
                 {
                     self.xcache_put_sized(k, &v, summary.size, sc_classes, &deps, search);
-                }
-                if xcache_allowed && alpha_ok {
-                    self.xcache_put_relevant(key_ty, own_insts.as_deref().unwrap_or(&key.1), &v, summary.size, sc_classes, &deps, search)?;
                 }
             }
             self.synth.cache.insert(key, (v, deps));

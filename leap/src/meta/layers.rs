@@ -178,12 +178,7 @@ impl Meta {
                 kept.keep_older_than(cut);
                 kept
             }
-            Take::Entry(Record::UnificationHint { .. }) => {
-                let mut kept = self.xcache.clone();
-                kept.drop_consulted_hints();
-                kept
-            }
-            Take::Entry(Record::Instance { .. }) => self.xcache.clone(),
+            // Lean 4.36 `Environment.synthCache` resets whenever `instanceExtension` or `unificationHintsExt` bumps `trackedGen`.
             _ => self.xcache.environment(),
         }
     }
@@ -245,10 +240,6 @@ impl Meta {
                         let cut = self.earliest_const_index(*name);
                         kept.keep_older_than(cut);
                     }
-                    (Take::Entry(Record::UnificationHint { .. }), Some(kept)) => {
-                        kept.drop_consulted_hints();
-                    }
-                    (Take::Entry(Record::Instance { .. }), Some(_)) => {}
                     (_, None) => layered = Some(self.layer_xcache(t)),
                     _ => {
                         layered = Some(self.xcache.environment());
