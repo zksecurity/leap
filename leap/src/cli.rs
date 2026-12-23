@@ -4928,6 +4928,7 @@ impl Workspace {
                 .iter()
                 .any(|m| !present.contains(m.as_str()) && !exact_names.contains(m.as_str()));
             lean_rt::interp::trial_mark(&format!("front hits known: {} exact, {} to build", exact_hits.len(), uncached_names.len()));
+            let mut beside: Option<Vec<(String, crate::build::user_cache::Entry)>> = None;
             let ws_set = if !is_deps
                 && !cfg.olean_only
                 && has_uncovered_scheduled
@@ -4939,8 +4940,12 @@ impl Workspace {
                     None
                 } else {
                     let min = if covered { prefix_hits.len() } else { WS_PREFIX_MIN_MODULES };
-                    select_or_create_ws_prefix_set_in(&ws_sets_root(), workspace_hash(&self.dir), base_view,
-                        cache.store(), &prefix_hits, cfg.no_olean, min)
+                    let set = select_or_create_ws_prefix_set_in(&ws_sets_root(), workspace_hash(&self.dir), base_view,
+                        cache.store(), &prefix_hits, cfg.no_olean, min);
+                    if pack_beside() && prefix_hits.len() >= min && set.as_ref().is_none_or(|s| s.covered.len() * 4 < prefix_hits.len() * 3) {
+                        beside = Some(prefix_hits.iter().map(|&(m, e)| (m.to_owned(), e.clone())).collect());
+                    }
+                    set
                 }
             } else {
                 None
@@ -5045,6 +5050,23 @@ impl Workspace {
             let mut build = Command::new(std::env::current_exe().expect("this executable"));
             own_build(&mut build);
             build.arg("build").arg("--plan").arg(run_plan_guard.path()).arg(&build_base).arg(out);
+            let packing = beside.map(|hits| {
+                let (base, store, workspace, no_olean) = (base.to_path_buf(), cache.store().to_path_buf(), workspace_hash(&self.dir), cfg.no_olean);
+                let (plan, dir, target) = (run_plan_guard.path().to_path_buf(), self.dir.clone(), targets[0].to_owned());
+                std::thread::spawn(move || {
+                    let set = load_set(&base);
+                    let hits: Vec<(&str, &crate::build::user_cache::Entry)> = hits.iter().map(|(m, e)| (m.as_str(), e)).collect();
+                    let Some(ws) = choose_ws_prefix_set_in(&ws_sets_root(), workspace, crate::build::deps::SetView::Full(&set), &store, &hits, no_olean, WS_PREFIX_MIN_MODULES, false) else { return };
+                    lean_rt::interp::trial_mark("beside: packed the base");
+                    let temp = TempDir::new("leap-beside");
+                    let mut prepare = Command::new(std::env::current_exe().expect("this executable"));
+                    own_build(&mut prepare);
+                    let done = prepare.arg("build").arg("--plan").arg(&plan).arg(&ws.dir).arg(temp.path().join("out")).arg("--startup-only").arg(&target)
+                        .current_dir(&dir).stdin(Stdio::null()).output().expect("prepare the base");
+                    lean_rt::interp::trial_mark(&format!("beside: prepared the base, {}", done.status));
+                    if !done.status.success() { eprintln!("beside: {}", String::from_utf8_lossy(&done.stderr)); }
+                })
+            });
             if targets.len() > 16 {
                 let targets_file = out.with_extension("targets");
                 std::fs::write(&targets_file, format!("{}\n", targets.join("\n")))
@@ -5168,6 +5190,8 @@ impl Workspace {
             );
             drop(ws_lease);
             drop(stand_ins_spill);
+            if let Some(packing) = packing { packing.join().expect("pack beside"); }
+            lean_rt::interp::trial_mark("front joined the packing");
             if let Some(oleans) = original_oleans {
                 let run_plan = Plan::load(run_plan_guard.path());
                 assert_eq!(run_plan.modules.len(), oleans.len(), "run plan module count changed");
@@ -9673,6 +9697,10 @@ fn common_ws_prefix_hits<'a>(
         .collect()
 }
 
+/// Trial (`LEAP_TRIAL_PACK_BESIDE`): the build uses the best base there is, and what would have been a new one is packed
+/// beside it, with its startup caches, for the next edit.
+fn pack_beside() -> bool { std::env::var_os("LEAP_TRIAL_PACK_BESIDE").is_some() }
+
 fn select_or_create_ws_prefix_set_in(
     root: &Path,
     workspace: crate::artifact::Hash,
@@ -9681,6 +9709,21 @@ fn select_or_create_ws_prefix_set_in(
     exact_hits: &[(&str, &crate::build::user_cache::Entry)],
     no_olean: bool,
     min_modules: usize,
+) -> Option<SelectedWsSet> {
+    let old_only = pack_beside() || std::env::var_os("LEAP_TRIAL_NO_NEW_BASE").is_some();
+    choose_ws_prefix_set_in(root, workspace, base_set, store, exact_hits, no_olean, min_modules, old_only)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn choose_ws_prefix_set_in(
+    root: &Path,
+    workspace: crate::artifact::Hash,
+    base_set: crate::build::deps::SetView<'_>,
+    store: &Path,
+    exact_hits: &[(&str, &crate::build::user_cache::Entry)],
+    no_olean: bool,
+    min_modules: usize,
+    old_only: bool,
 ) -> Option<SelectedWsSet> {
     if exact_hits.len() < min_modules {
         return None;
@@ -9726,7 +9769,7 @@ fn select_or_create_ws_prefix_set_in(
                 }
             }
             // Trial (`LEAP_TRIAL_NO_NEW_BASE`): any compatible base there is, and never a new one.
-            if !ok || covered_count < min_modules || covered_count * 4 < exact_hits.len() * 3 && std::env::var_os("LEAP_TRIAL_NO_NEW_BASE").is_none() {
+            if !ok || covered_count < min_modules || covered_count * 4 < exact_hits.len() * 3 && !old_only {
                 continue;
             }
             let mtime = std::fs::metadata(dir.join("ws-meta.bin"))
@@ -9757,7 +9800,7 @@ fn select_or_create_ws_prefix_set_in(
         }
     }
 
-    if std::env::var_os("LEAP_TRIAL_NO_NEW_BASE").is_some() { return None; }
+    if old_only { return None; }
     // 2. Pack a new ws-set containing all exact-hit workspace modules over `base_set`.
     if std::fs::create_dir_all(root).is_err() {
         return None;
