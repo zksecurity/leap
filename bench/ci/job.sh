@@ -27,6 +27,8 @@
 #   cli           the CLI smoke test and the paired performance comparison with BASE (bench/gate/shard-cli.sh,
 #                 bench/gate/pr-performance.py), each over its own artifact toolchain set (needs names BASE's too)
 set -uo pipefail
+# As the base image's builds are, for every cargo of the job: one with another setting compiles leap again.
+export CARGO_INCREMENTAL=0
 command=$1 job=$2
 scratch=$HOME/code/leap-scratch
 toolchain=$(cat leap/lean-meta/lean-toolchain)
@@ -105,7 +107,7 @@ result() {
   exit 0
 }
 build() {
-  (cd leap && CARGO_INCREMENTAL=0 cargo build --release -q && cd lean-meta && lake build -q) ||
+  (cd leap && cargo build --release -q && cd lean-meta && lake build -q) ||
     result failure "Release build failed (cargo build --release or LeapMeta build)"
 }
 inputs() {
