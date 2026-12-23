@@ -204,17 +204,18 @@ pub(crate) fn forward_failures(file: &Path) -> bool {
 /// Evict the partial artifact `hash` of the user's cache `cache`: marked evicted beside its record
 /// (`partial/HASH.evicted`), its prefix and record kept. While it stays partial, a lookup of the module whose artifact it
 /// is misses ([`evicted`]), and the module builds from source; a build that makes the artifact again puts it whole at its
-/// place in the user's store (`user_cache::link`), which the record's other links then become ([`whole`]).
+/// place in the user's store (`user_cache::link`), which the record's other links then become ([`whole`]). A file that is
+/// neither the record's prefix nor the whole artifact, which another process may have put there, is forgotten
+/// ([`forget`]).
 pub(crate) fn evict(cache: &Path, hash: &Hash) -> Result<Eviction, String> {
-    let _lock = lock(cache, hash)?;
-    // Without its record, it was never partial here, or its record is gone: nothing to evict.
-    let Some(record) = record(cache, hash)? else { return Ok(Eviction::Stuck) };
+    let lock = lock(cache, hash)?;
     let path = crate::artifact::path(&cache.join("artifacts"), hash);
-    match std::fs::metadata(&path) {
-        Ok(m) if m.len() == record.cut => {}
-        Ok(_) => return Ok(Eviction::Settled),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Eviction::Settled),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
+    let cut = record(cache, hash)?.map(|r| r.cut);
+    if cut.is_none() || std::fs::metadata(&path).map(|m| m.len()).ok() != cut {
+        if !is_whole(&path, hash) { return forget_locked(cache, hash, &lock); }
+        // The one that could not be completed may be a set's.
+        log_eviction(cache, hash)?;
+        return Ok(Eviction::Settled);
     }
     let mark = evicted_mark(cache, hash);
     if mark.exists() { return Ok(Eviction::Marked); }
@@ -227,13 +228,22 @@ pub(crate) fn evict(cache: &Path, hash: &Hash) -> Result<Eviction, String> {
 /// the link there, not what that names. A lookup of the module misses, and what the build makes of it takes the place, and
 /// that of the links that sets have to the file ([`given_up`]): it may be one of those that cannot be used.
 fn forget(cache: &Path, hash: &Hash) -> Result<Eviction, String> {
-    let _lock = lock(cache, hash)?;
+    forget_locked(cache, hash, &lock(cache, hash)?)
+}
+
+/// [`forget`], under the artifact's lock.
+fn forget_locked(cache: &Path, hash: &Hash, _lock: &super::cache::ExclusiveLock) -> Result<Eviction, String> {
     log_eviction(cache, hash)?;
     match std::fs::remove_file(crate::artifact::path(&cache.join("artifacts"), hash)) {
         Ok(()) => Ok(Eviction::Marked),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Eviction::Settled),
         Err(_) => Ok(Eviction::Stuck),
     }
+}
+
+/// Whether the file at `path`, no link, is the whole artifact `hash`, each of its bytes checked.
+pub(crate) fn is_whole(path: &Path, hash: &Hash) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) && Artifact::map(path, hash).is_ok_and(|a| !a.is_partial() && a.verify().is_ok())
 }
 
 /// Count the eviction of the artifact `hash` ([`evictions`]): what a build chose from the cache before (a dependency set it
@@ -290,9 +300,7 @@ pub(crate) fn evict_failures(failures: &[Failed], retried: &mut std::collections
     for f in failures {
         if retried.contains(&f.artifact) { continue; }
         let Ok(hash) = crate::artifact::of_hex(&f.artifact) else { continue };
-        // A file cut short that no record admits as a prefix is no partial artifact, but one that cannot be used.
-        let unusable = f.refused || matches!(record(&cache, &hash), Ok(None));
-        match if unusable { forget(&cache, &hash) } else { evict(&cache, &hash) } {
+        match if f.refused { forget(&cache, &hash) } else { evict(&cache, &hash) } {
             Ok(Eviction::Marked) => {
                 let module = f.module.as_deref().map_or_else(String::new, |m| format!("{m} "));
                 let why = if f.refused { "cannot be used" } else { "could not be completed" };
@@ -1073,10 +1081,16 @@ pub(crate) mod tests {
             let damaged: Vec<Hash> = crate::kernel::worker::damaged_sections(&sections).into_iter().map(|(hash, _, _)| hash).collect();
             assert_eq!(damaged, [short, other]);
 
-            let e = try_kernel_section(&sections[1].1).unwrap_err();
-            let failed = Failed { artifact: crate::artifact::hex(&e.artifact), module: None, cause: e.cause, message: "error".into(), refused: false };
-            evict_failures(&[failed], &mut Default::default(), |_| {}).unwrap();
-            assert!(!sections[1].1.path.exists() && path.exists() && sections[3].1.path.exists());
+            // Neither a short file without a record nor one that ends elsewhere than its record says is a prefix.
+            let prefix = std::fs::read(&path).unwrap();
+            std::fs::write(&path, &prefix[..prefix.len() - 1]).unwrap();
+            for (_, at) in &sections[..2] {
+                let e = try_kernel_section(at).unwrap_err();
+                let failed = Failed { artifact: crate::artifact::hex(&e.artifact), module: None, cause: e.cause, message: "error".into(), refused: false };
+                evict_failures(&[failed], &mut Default::default(), |_| {}).unwrap();
+                assert!(!at.path.exists() && given_up(&cache).contains(&e.artifact));
+            }
+            assert!(record(&cache, &partial).unwrap().is_some() && sections[3].1.path.exists());
         });
     }
 

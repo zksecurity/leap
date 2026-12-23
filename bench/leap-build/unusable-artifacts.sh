@@ -83,6 +83,9 @@ for label, spoil in [("a link out of the cache", link), ("cut short", cut), ("ot
 assert len(list(outside.iterdir())) > 0, "what the links named is gone"
 
 # The same file in the user's cache and in a set, damaged where it is.
+def given_up(out):
+    return out.count("building it from source")
+
 def in_place(path):
     with path.open("r+b") as f:
         f.seek(-100, os.SEEK_END)
@@ -132,7 +135,7 @@ for label, spoil in [("no permission", unreadable), ("cut short", cut_in_place),
     out = leap("lean", "Use.lean")
     leap("build", "--no-cache", "--offline", LEAP_EXACT_SET="1")
     assert all(f.read_bytes() == good for f in linked), f"{label}: the damaged file stays: {out}"
-    print(f"unusable-artifacts: {label}, in the workspace's set: {out.count('cannot be used')} restarts")
+    print(f"unusable-artifacts: {label}, in the workspace's set: {given_up(out)} given up")
 
 # A dependency's module. A build takes the bytes of a set's artifacts as they are, but the kernel checks its own section.
 dep = work / "dep"
@@ -165,7 +168,7 @@ for k, (label, spoil, forget) in enumerate([("no permission", unreadable, forget
     for edit in (1, 2):
         use(10 * k + edit)
         out = leap("build", "--no-cache", "--offline", cwd=user)
-        print(f"unusable-artifacts: {label}, in a dependency's set, edit {edit}: {out.count('cannot be used')} restarts")
+        print(f"unusable-artifacts: {label}, in a dependency's set, edit {edit}: {given_up(out)} given up")
     left = [f for f, b in good.items() if f.exists() and (not os.access(f, os.R_OK) or f.read_bytes() != b)]
     assert not left, f"{label}: damaged files stay: {left}"
 
@@ -180,7 +183,7 @@ if shm.is_dir() and os.access(shm, os.W_OK) and shm.stat().st_dev != work.stat()
         leap("build", "--no-cache", "--offline", home=home)
         unreadable(home / f".cache/leap/artifacts/{artifacts['M2']}.oleap")
         out = leap("build", "--no-cache", "--offline", home=home)
-        print(f"unusable-artifacts: no permission, on another filesystem: {out.count('cannot be used')} restarts")
+        print(f"unusable-artifacts: no permission, on another filesystem: {given_up(out)} given up")
     finally:
         shutil.rmtree(home)
 print("leap-build unusable-artifacts: pass")

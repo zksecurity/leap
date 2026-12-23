@@ -1561,9 +1561,8 @@ fn renew_given_up(dir: &Path, given_up: &std::collections::BTreeSet<Hash>) {
     let (artifacts, store) = (dir.join("artifacts"), crate::artifact::user_cache().join("artifacts"));
     for hash in given_up {
         let (from, to) = (crate::artifact::path(&store, hash), crate::artifact::path(&artifacts, hash));
-        let whole = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
-            && Artifact::map(path, hash).is_ok_and(|a| !a.is_partial() && a.verify().is_ok());
-        if std::fs::symlink_metadata(&to).is_err() || whole(&to) { continue; }
+        let whole = |path: &Path| super::partial::is_whole(path, hash);
+        if std::fs::symlink_metadata(&to).is_err() || whole(&to) || !std::fs::symlink_metadata(&from).is_ok_and(|m| m.is_file()) { continue; }
         let Ok(bytes) = std::fs::read(&from) else { continue };
         let put = crate::cli::publish_file(&to, |staged| {
             std::fs::write(staged, &bytes)?;
@@ -2654,6 +2653,8 @@ mod tests {
             let (hash, other) = (partial::tests::artifact(&store, b"records"), partial::tests::artifact(&store, b"others"));
             let (kept, elsewhere) = (crate::artifact::path(&store, &hash), crate::artifact::path(&store, &other));
             let good = std::fs::read(&kept).unwrap();
+            let copy = cache.join("copy");
+            std::fs::write(&copy, &good).unwrap();
             let dir = cache.join("set");
             let held = crate::artifact::path(&dir.join("artifacts"), &hash);
             std::fs::create_dir_all(held.parent().unwrap()).unwrap();
@@ -2663,8 +2664,9 @@ mod tests {
 
             let mut flipped = good.clone();
             *flipped.last_mut().unwrap() ^= 1;
-            let sources: [(&str, &dyn Fn()); 5] = [
+            let sources: [(&str, &dyn Fn()); 6] = [
                 ("none", &|| {}),
+                ("a link to a copy", &|| std::os::unix::fs::symlink(&copy, &kept).unwrap()),
                 ("a link to another", &|| std::os::unix::fs::symlink(&elsewhere, &kept).unwrap()),
                 ("another's bytes", &|| { std::fs::copy(&elsewhere, &kept).unwrap(); }),
                 ("cut short", &|| std::fs::write(&kept, &good[..good.len() / 2]).unwrap()),
