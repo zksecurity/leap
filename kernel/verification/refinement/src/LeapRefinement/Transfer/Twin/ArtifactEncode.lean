@@ -446,7 +446,7 @@ private theorem literal_dependency_names_agree {own : Option InputId}
   refine PrefixAgreement.bind ?_ fun _ _ _ _ => PrefixAgreement.lift
   rw [Twin.Body.Kernel.nbe.Known.new.eq_body, Twin.Body.Kernel.synthetic.known.eq_body]
   refine PrefixAgreement.dite (fun _ => ?_) (fun _ => PrefixAgreement.lift)
-  rw [Twin.Body.Kernel.nbe.Known.resolved.i4227437266.LeapRefinement.Host.Twin.Bodies.L003_6.eq_body]
+  rw [Twin.Body.Kernel.nbe.Known.resolved.i4227437266.LeapRefinement.Host.Twin.Bodies.L003_7.eq_body]
   have hcl : ∀ s, PureReplyAgreement own
       ((Twin.Body.Kernel.synthetic.known.closure.Insts.CoreOpsFunctionFnTupleShared1StrOptionU32.call env1 s).eval
         (Twin.Body.Kernel.synthetic.known.closure.Insts.CoreOpsFunctionFnTupleShared1StrOptionU32.call env1 s).entry) := by
@@ -718,7 +718,7 @@ private theorem Encoder.level_loop_agree {own : Option InputId}
     refine AgreePost.mbind (AgreePost.mlift fun _ _ => trivial) fun _ _ => ?_
     refine AgreePost.mbind
       (AgreePost.membed (AgreePost.of_agree (by
-        rw [Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i432752367.LeapRefinement.Host.Twin.Bodies.L000_4.eq_body]
+        rw [Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i432752367.LeapRefinement.Host.Twin.Bodies.L000_3.eq_body]
         exact verified_arena.Arena.get_univ_encode_src.agreement (hst ▸ hlevels))))
       fun node _ => ?_
     refine AgreePost.mdite (fun _ => ?_) fun _ => ?_

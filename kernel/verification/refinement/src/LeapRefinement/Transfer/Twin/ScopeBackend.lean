@@ -330,7 +330,7 @@ theorem scope_backend.Storage.view_packed_src {own : Option InputId} {self : sco
       (Leap.Host.Twin.Body.Kernel.scope_backend.Storage.view_packed self p).entry q = ok (r, rest)) :
     scope_backend.Storage.view_packed self p = ok r := by
   rw [Leap.Host.Twin.Body.Kernel.scope_backend.Storage.view_packed.eq_body] at h
-  simp only [Leap.Host.Twin.Body.Kernel.scope_backend.PackedNode.decode_view.i2288779563.LeapRefinement.Host.Twin.Bodies.L002_5]
+  simp only [Leap.Host.Twin.Body.Kernel.scope_backend.PackedNode.decode_view.i2288779563.LeapRefinement.Host.Twin.Bodies.L002_6]
     at h
   unfold scope_backend.Storage.view_packed scope_backend.PackedNode.decode_view
   obtain ⟨pa, pb, pu, kind, flags, rng⟩ := p

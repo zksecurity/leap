@@ -37615,9 +37615,9 @@ private theorem freeze_arena_freeze_level_args {o : Option InputId} {a : verifie
 private theorem freeze_base_append_wide_masks {base : storage.Base U64}
     {tail : alloc.vec.Vec U64} {q rest : Cursor pureSignature}
     {out : storage.Base U64 × alloc.vec.Vec U64}
-    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.append.i590386116.LeapRefinement.Host.Twin.Bodies.L003_5 base tail) q out rest) :
+    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.append.i590386116.LeapRefinement.Host.Twin.Bodies.L003_6 base tail) q out rest) :
     storage.Base.append base tail = .ok out := by
-  freeze_replay_base_append .wideMasks using Leap.Host.Twin.Body.Kernel.storage.Base.append.i590386116.LeapRefinement.Host.Twin.Bodies.L003_5.eq_body
+  freeze_replay_base_append .wideMasks using Leap.Host.Twin.Body.Kernel.storage.Base.append.i590386116.LeapRefinement.Host.Twin.Bodies.L003_6.eq_body
 
 private theorem freeze_arena_freeze_wide_masks {o : Option InputId} {a : verified_arena.Arena U64}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena U64}
@@ -37643,16 +37643,16 @@ private theorem freeze_arena_freeze_nats {o : Option InputId} {a : verified_aren
 private theorem freeze_base_append_strs {base : storage.Base (alloc.sync.Arc String)}
     {tail : alloc.vec.Vec (alloc.sync.Arc String)} {q rest : Cursor pureSignature}
     {out : storage.Base (alloc.sync.Arc String) × alloc.vec.Vec (alloc.sync.Arc String)}
-    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.append.i3031011712.LeapRefinement.Host.Twin.Bodies.L003_5 base tail) q out rest) :
+    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.append.i3031011712.LeapRefinement.Host.Twin.Bodies.L003_6 base tail) q out rest) :
     storage.Base.append base tail = .ok out := by
-  freeze_replay_base_append .strs using Leap.Host.Twin.Body.Kernel.storage.Base.append.i3031011712.LeapRefinement.Host.Twin.Bodies.L003_5.eq_body
+  freeze_replay_base_append .strs using Leap.Host.Twin.Body.Kernel.storage.Base.append.i3031011712.LeapRefinement.Host.Twin.Bodies.L003_6.eq_body
 
 private theorem freeze_arena_freeze_strs {o : Option InputId} {a : verified_arena.Arena (alloc.sync.Arc String)}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena (alloc.sync.Arc String)}
     (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.verified_arena.Arena.freeze.i303975177.LeapRefinement.Host.Twin.Bodies.L003_5 a) q out rest) :
+    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.verified_arena.Arena.freeze.i303975177.LeapRefinement.Host.Twin.Bodies.L003_6 a) q out rest) :
     verified_arena.Arena.freeze a = .ok out := by
-  freeze_replay_arena_freeze .strsBase with freeze_base_append_strs using Leap.Host.Twin.Body.Kernel.verified_arena.Arena.freeze.i303975177.LeapRefinement.Host.Twin.Bodies.L003_5.eq_body
+  freeze_replay_arena_freeze .strsBase with freeze_base_append_strs using Leap.Host.Twin.Body.Kernel.verified_arena.Arena.freeze.i303975177.LeapRefinement.Host.Twin.Bodies.L003_6.eq_body
 
 private theorem freeze_base_append_level {base : storage.Base level_ast.Univ}
     {tail : alloc.vec.Vec level_ast.Univ} {q rest : Cursor pureSignature}
@@ -37754,11 +37754,11 @@ private theorem freeze_base_share_strs {o : Option InputId} {b out : storage.Bas
 
 private theorem freeze_base_share_level {o : Option InputId} {b out : storage.Base level_ast.Univ}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.share.i3373905221.LeapRefinement.Host.Twin.Bodies.L006_4 b) q out rest) :
+    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.share.i3373905221.LeapRefinement.Host.Twin.Bodies.L006_5 b) q out rest) :
     ∃ bSrc, storage.Base.share b = .ok bSrc ∧ BaseSamePages bSrc out := by
   freeze_replay_base_share using
-    Leap.Host.Twin.Body.Kernel.storage.Base.share.i3373905221.LeapRefinement.Host.Twin.Bodies.L006_4.eq_body and
-    Leap.Host.Twin.Body.Kernel.storage.page_cache.Pages.share.Insts.CoreOpsFunctionFnOnceTupleShared0PagesPages.call_once.i753219589.LeapRefinement.Host.Twin.Bodies.L006_4.eq_body
+    Leap.Host.Twin.Body.Kernel.storage.Base.share.i3373905221.LeapRefinement.Host.Twin.Bodies.L006_5.eq_body and
+    Leap.Host.Twin.Body.Kernel.storage.page_cache.Pages.share.Insts.CoreOpsFunctionFnOnceTupleShared0PagesPages.call_once.i753219589.LeapRefinement.Host.Twin.Bodies.L006_5.eq_body
 
 private theorem freeze_base_share_name_L000_0 {o : Option InputId} {b out : storage.Base (alloc.sync.Arc Str)}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
@@ -37810,35 +37810,35 @@ private theorem freeze_base_share_identities {o : Option InputId} {b out : stora
 
 private theorem freeze_base_share_pair_univ {o : Option InputId} {b out : storage.Base (level_ast.Univ × U32)}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.share.i897049608.LeapRefinement.Host.Twin.Bodies.L001_8 b) q out rest) :
+    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.share.i897049608.LeapRefinement.Host.Twin.Bodies.L001_7 b) q out rest) :
     ∃ bSrc, storage.Base.share b = .ok bSrc ∧ BaseSamePages bSrc out := by
   freeze_replay_base_share using
-    Leap.Host.Twin.Body.Kernel.storage.Base.share.i897049608.LeapRefinement.Host.Twin.Bodies.L001_8.eq_body and
-    Leap.Host.Twin.Body.Kernel.storage.page_cache.Pages.share.Insts.CoreOpsFunctionFnOnceTupleShared0PagesPages.call_once.i1030448840.LeapRefinement.Host.Twin.Bodies.L001_8.eq_body
+    Leap.Host.Twin.Body.Kernel.storage.Base.share.i897049608.LeapRefinement.Host.Twin.Bodies.L001_7.eq_body and
+    Leap.Host.Twin.Body.Kernel.storage.page_cache.Pages.share.Insts.CoreOpsFunctionFnOnceTupleShared0PagesPages.call_once.i1030448840.LeapRefinement.Host.Twin.Bodies.L001_7.eq_body
 
 private theorem freeze_base_share_pair_arcstr {o : Option InputId} {b out : storage.Base (alloc.sync.Arc Str × U32)}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.share.i3960253637.LeapRefinement.Host.Twin.Bodies.L001_8 b) q out rest) :
+    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.share.i3960253637.LeapRefinement.Host.Twin.Bodies.L001_7 b) q out rest) :
     ∃ bSrc, storage.Base.share b = .ok bSrc ∧ BaseSamePages bSrc out := by
   freeze_replay_base_share using
-    Leap.Host.Twin.Body.Kernel.storage.Base.share.i3960253637.LeapRefinement.Host.Twin.Bodies.L001_8.eq_body and
-    Leap.Host.Twin.Body.Kernel.storage.page_cache.Pages.share.Insts.CoreOpsFunctionFnOnceTupleShared0PagesPages.call_once.i1788632965.LeapRefinement.Host.Twin.Bodies.L001_8.eq_body
+    Leap.Host.Twin.Body.Kernel.storage.Base.share.i3960253637.LeapRefinement.Host.Twin.Bodies.L001_7.eq_body and
+    Leap.Host.Twin.Body.Kernel.storage.page_cache.Pages.share.Insts.CoreOpsFunctionFnOnceTupleShared0PagesPages.call_once.i1788632965.LeapRefinement.Host.Twin.Bodies.L001_7.eq_body
 
 private theorem freeze_base_share_pair_namekey {o : Option InputId} {b out : storage.Base (env.NameKey × U32)}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.share.i1908743577.LeapRefinement.Host.Twin.Bodies.L001_8 b) q out rest) :
+    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.share.i1908743577.LeapRefinement.Host.Twin.Bodies.L001_7 b) q out rest) :
     ∃ bSrc, storage.Base.share b = .ok bSrc ∧ BaseSamePages bSrc out := by
   freeze_replay_base_share using
-    Leap.Host.Twin.Body.Kernel.storage.Base.share.i1908743577.LeapRefinement.Host.Twin.Bodies.L001_8.eq_body and
-    Leap.Host.Twin.Body.Kernel.storage.page_cache.Pages.share.Insts.CoreOpsFunctionFnOnceTupleShared0PagesPages.call_once.i358404185.LeapRefinement.Host.Twin.Bodies.L001_8.eq_body
+    Leap.Host.Twin.Body.Kernel.storage.Base.share.i1908743577.LeapRefinement.Host.Twin.Bodies.L001_7.eq_body and
+    Leap.Host.Twin.Body.Kernel.storage.page_cache.Pages.share.Insts.CoreOpsFunctionFnOnceTupleShared0PagesPages.call_once.i358404185.LeapRefinement.Host.Twin.Bodies.L001_7.eq_body
 
 private theorem freeze_base_share_pair_decl {o : Option InputId} {b out : storage.Base (U32 × alloc.sync.Arc env.Decl)}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.share.i2235043018.LeapRefinement.Host.Twin.Bodies.L001_8 b) q out rest) :
+    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.share.i2235043018.LeapRefinement.Host.Twin.Bodies.L001_7 b) q out rest) :
     ∃ bSrc, storage.Base.share b = .ok bSrc ∧ BaseSamePages bSrc out := by
   freeze_replay_base_share using
-    Leap.Host.Twin.Body.Kernel.storage.Base.share.i2235043018.LeapRefinement.Host.Twin.Bodies.L001_8.eq_body and
-    Leap.Host.Twin.Body.Kernel.storage.page_cache.Pages.share.Insts.CoreOpsFunctionFnOnceTupleShared0PagesPages.call_once.i1326385674.LeapRefinement.Host.Twin.Bodies.L001_8.eq_body
+    Leap.Host.Twin.Body.Kernel.storage.Base.share.i2235043018.LeapRefinement.Host.Twin.Bodies.L001_7.eq_body and
+    Leap.Host.Twin.Body.Kernel.storage.page_cache.Pages.share.Insts.CoreOpsFunctionFnOnceTupleShared0PagesPages.call_once.i1326385674.LeapRefinement.Host.Twin.Bodies.L001_7.eq_body
 
 private def FreezeOptionalBaseSamePages {α : Type} (src out : Option (storage.Base α)) : Prop :=
   match src, out with
@@ -38393,80 +38393,80 @@ private theorem freeze_base_renew_strs {o : Option InputId} {b out : storage.Bas
 
 private theorem freeze_base_renew_level {o : Option InputId} {b out : storage.Base level_ast.Univ}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i3037709318.LeapRefinement.Host.Twin.Bodies.L001_8 b) q out rest) :
+    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i3037709318.LeapRefinement.Host.Twin.Bodies.L001_7 b) q out rest) :
     BaseSamePages b out := by
   freeze_replay_base_renew using
-    Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i3037709318.LeapRefinement.Host.Twin.Bodies.L001_8.eq_body
+    Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i3037709318.LeapRefinement.Host.Twin.Bodies.L001_7.eq_body
 
 private theorem freeze_base_renew_name {o : Option InputId} {b out : storage.Base (alloc.sync.Arc Str)}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i788685854.LeapRefinement.Host.Twin.Bodies.L001_8 b) q out rest) :
+    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i788685854.LeapRefinement.Host.Twin.Bodies.L001_7 b) q out rest) :
     BaseSamePages b out := by
   freeze_replay_base_renew using
-    Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i788685854.LeapRefinement.Host.Twin.Bodies.L001_8.eq_body
+    Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i788685854.LeapRefinement.Host.Twin.Bodies.L001_7.eq_body
 
 private theorem freeze_base_renew_name_key {o : Option InputId} {b out : storage.Base env.NameKey}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i2931060191.LeapRefinement.Host.Twin.Bodies.L001_8 b) q out rest) :
+    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i2931060191.LeapRefinement.Host.Twin.Bodies.L001_7 b) q out rest) :
     BaseSamePages b out := by
   freeze_replay_base_renew using
-    Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i2931060191.LeapRefinement.Host.Twin.Bodies.L001_8.eq_body
+    Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i2931060191.LeapRefinement.Host.Twin.Bodies.L001_7.eq_body
 
 private theorem freeze_base_renew_pair_univ {o : Option InputId} {b out : storage.Base (level_ast.Univ × U32)}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i2942959427.LeapRefinement.Host.Twin.Bodies.L001_8 b) q out rest) :
+    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i2942959427.LeapRefinement.Host.Twin.Bodies.L001_7 b) q out rest) :
     BaseSamePages b out := by
   freeze_replay_base_renew using
-    Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i2942959427.LeapRefinement.Host.Twin.Bodies.L001_8.eq_body
+    Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i2942959427.LeapRefinement.Host.Twin.Bodies.L001_7.eq_body
 
 private theorem freeze_base_renew_pair_arcstr {o : Option InputId} {b out : storage.Base (alloc.sync.Arc Str × U32)}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i1264372870.LeapRefinement.Host.Twin.Bodies.L001_8 b) q out rest) :
+    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i1264372870.LeapRefinement.Host.Twin.Bodies.L001_7 b) q out rest) :
     BaseSamePages b out := by
   freeze_replay_base_renew using
-    Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i1264372870.LeapRefinement.Host.Twin.Bodies.L001_8.eq_body
+    Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i1264372870.LeapRefinement.Host.Twin.Bodies.L001_7.eq_body
 
 private theorem freeze_base_renew_pair_namekey {o : Option InputId} {b out : storage.Base (env.NameKey × U32)}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i3668204466.LeapRefinement.Host.Twin.Bodies.L001_8 b) q out rest) :
+    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i3668204466.LeapRefinement.Host.Twin.Bodies.L001_7 b) q out rest) :
     BaseSamePages b out := by
   freeze_replay_base_renew using
-    Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i3668204466.LeapRefinement.Host.Twin.Bodies.L001_8.eq_body
+    Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i3668204466.LeapRefinement.Host.Twin.Bodies.L001_7.eq_body
 
 private theorem freeze_base_renew_pair_decl {o : Option InputId} {b out : storage.Base (U32 × alloc.sync.Arc env.Decl)}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i2570390529.LeapRefinement.Host.Twin.Bodies.L001_8 b) q out rest) :
+    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i2570390529.LeapRefinement.Host.Twin.Bodies.L001_7 b) q out rest) :
     BaseSamePages b out := by
   freeze_replay_base_renew using
-    Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i2570390529.LeapRefinement.Host.Twin.Bodies.L001_8.eq_body
+    Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i2570390529.LeapRefinement.Host.Twin.Bodies.L001_7.eq_body
 
 private theorem freeze_map_renew_level {o : Option InputId} {m out : storage.Map level_ast.Univ U32}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Map.renew_pages.i1572799049.LeapRefinement.Host.Twin.Bodies.L001_8 m) q out rest) :
+    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Map.renew_pages.i1572799049.LeapRefinement.Host.Twin.Bodies.L001_7 m) q out rest) :
     MapSamePages m out := by
   freeze_replay_map_renew with freeze_base_share_pair_univ and freeze_base_renew_pair_univ using
-    Leap.Host.Twin.Body.Kernel.storage.Map.renew_pages.i1572799049.LeapRefinement.Host.Twin.Bodies.L001_8.eq_body
+    Leap.Host.Twin.Body.Kernel.storage.Map.renew_pages.i1572799049.LeapRefinement.Host.Twin.Bodies.L001_7.eq_body
 
 private theorem freeze_map_renew_name_map {o : Option InputId} {m out : storage.Map (alloc.sync.Arc Str) U32}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Map.renew_pages.i2746478974.LeapRefinement.Host.Twin.Bodies.L001_8 m) q out rest) :
+    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Map.renew_pages.i2746478974.LeapRefinement.Host.Twin.Bodies.L001_7 m) q out rest) :
     MapSamePages m out := by
   freeze_replay_map_renew with freeze_base_share_pair_arcstr and freeze_base_renew_pair_arcstr using
-    Leap.Host.Twin.Body.Kernel.storage.Map.renew_pages.i2746478974.LeapRefinement.Host.Twin.Bodies.L001_8.eq_body
+    Leap.Host.Twin.Body.Kernel.storage.Map.renew_pages.i2746478974.LeapRefinement.Host.Twin.Bodies.L001_7.eq_body
 
 private theorem freeze_map_renew_name_intern {o : Option InputId} {m out : storage.Map env.NameKey U32}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Map.renew_pages.i3222827502.LeapRefinement.Host.Twin.Bodies.L001_8 m) q out rest) :
+    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Map.renew_pages.i3222827502.LeapRefinement.Host.Twin.Bodies.L001_7 m) q out rest) :
     MapSamePages m out := by
   freeze_replay_map_renew with freeze_base_share_pair_namekey and freeze_base_renew_pair_namekey using
-    Leap.Host.Twin.Body.Kernel.storage.Map.renew_pages.i3222827502.LeapRefinement.Host.Twin.Bodies.L001_8.eq_body
+    Leap.Host.Twin.Body.Kernel.storage.Map.renew_pages.i3222827502.LeapRefinement.Host.Twin.Bodies.L001_7.eq_body
 
 private theorem freeze_map_renew_decls {o : Option InputId} {m out : storage.Map U32 (alloc.sync.Arc env.Decl)}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Map.renew_pages.i1722432694.LeapRefinement.Host.Twin.Bodies.L001_8 m) q out rest) :
+    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Map.renew_pages.i1722432694.LeapRefinement.Host.Twin.Bodies.L001_7 m) q out rest) :
     MapSamePages m out := by
   freeze_replay_map_renew with freeze_base_share_pair_decl and freeze_base_renew_pair_decl using
-    Leap.Host.Twin.Body.Kernel.storage.Map.renew_pages.i1722432694.LeapRefinement.Host.Twin.Bodies.L001_8.eq_body
+    Leap.Host.Twin.Body.Kernel.storage.Map.renew_pages.i1722432694.LeapRefinement.Host.Twin.Bodies.L001_7.eq_body
 
 private theorem freeze_storage_renew_pages {o : Option InputId} {fs out : scope_backend.FrozenStorage}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
