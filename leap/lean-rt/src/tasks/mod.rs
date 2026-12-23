@@ -76,19 +76,35 @@ pub(crate) fn notify_shared_completion() {
 pub struct HostState(pub Option<Box<dyn std::any::Any>>);
 
 /// The runtime state a fiber runs with, kept here while it is suspended: the interpreter's frames and stack, the
-/// heartbeat count, the standard streams (thread-local in stock) and the host's state.
+/// heartbeat count, the standard streams (thread-local in stock), the native context's active runtime, cell context
+/// and trap state, and the host's state.
 struct Context {
     stack: crate::interp::Stack,
     frames: Vec<u32>,
     beats: u64,
     import_thunks: bool,
     streams: [Option<Obj>; 3],
+    native_rt: *mut (),
+    native_cell_context: *const usize,
+    native_trapped: u64,
+    native_trap: Option<Trap>,
     host: HostState,
 }
 
 impl Context {
     fn new(stack: crate::interp::Stack) -> Context {
-        Context { stack, frames: Vec::new(), beats: 0, import_thunks: false, streams: [None, None, None], host: HostState::default() }
+        Context {
+            stack,
+            frames: Vec::new(),
+            beats: 0,
+            import_thunks: false,
+            streams: [None, None, None],
+            native_rt: std::ptr::null_mut(),
+            native_cell_context: &ESCAPED_CONTEXT,
+            native_trapped: 0,
+            native_trap: None,
+            host: HostState::default(),
+        }
     }
 }
 
@@ -268,6 +284,14 @@ fn swap_context<H: Host>(rt: &mut Rt<H>, ctx: &mut Context, saving: bool) {
     std::mem::swap(&mut rt.stack, &mut ctx.stack);
     std::mem::swap(&mut rt.frames, &mut ctx.frames);
     std::mem::swap(&mut rt.import_thunks, &mut ctx.import_thunks);
+    // `file_name_ptr` and `file_name_observed` are intentionally shared across fibers of the module:
+    // any task observing the module's `fileName` marks it observed for the module.
+    if let Some(st) = rt.native.as_mut() {
+        ctx.native_rt = st.ctx.rt.replace(ctx.native_rt);
+        ctx.native_cell_context = st.ctx.cell_context.replace(ctx.native_cell_context);
+        ctx.native_trapped = st.ctx.trapped.replace(ctx.native_trapped);
+        std::mem::swap(&mut st.trap, &mut ctx.native_trap);
+    }
     let beats = if saving { H::heartbeats(rt) } else { 0 };
     // The host swaps each fiber's fractional work with its registers.
     // Only the whole counter is thread-local. IO.setNumHeartbeats would
@@ -1255,5 +1279,126 @@ mod tests {
         state.runtimes.insert(my_id + 2, (here, false));
         assert!(!task_may_complete_remotely(task.borrow(), my_id, here, &state));
         drop(promise);
+    }
+
+    /// Two concurrent fibers entering and exiting native code must each keep their own `NativeCtx.rt` and
+    /// `NativeCtx.cell_context`: when the first fiber exits its outermost native frame and restores null /
+    /// `ESCAPED_CONTEXT`, the second fiber resuming inside native code still sees its own active runtime pointer and
+    /// cell context.
+    #[test]
+    fn native_ctx_rt_and_cell_context_are_saved_per_fiber() {
+        static CELL_CTX_1: usize = 101;
+        static CELL_CTX_2: usize = 202;
+        let mut rt = Rt::new(NoHost);
+        rt.native = Some(crate::native::State::new_for_test::<NoHost>());
+
+        let p1 = new_promise(&mut rt);
+        let p2 = new_promise(&mut rt);
+        let p1_wait = p1.borrow().task().to_owned();
+        let p2_wait = p2.borrow().task().to_owned();
+
+        let t1 = pending_task(&mut rt, Obj::scalar(0));
+        let t1_handle = t1.clone();
+        let t2 = pending_task(&mut rt, Obj::scalar(0));
+        let t2_handle = t2.clone();
+
+        spawn(&mut rt, t1.clone(), HostState::default(), move |rt| {
+            let me = rt as *mut Rt<NoHost> as *mut ();
+            let (outer_rt, outer_ctx) = {
+                let st = rt.native.as_ref().unwrap();
+                assert!(st.ctx.rt.get().is_null());
+                assert_eq!(st.ctx.cell_context.get(), &ESCAPED_CONTEXT as *const usize);
+                (st.ctx.rt.replace(me), st.ctx.cell_context.replace(&CELL_CTX_1))
+            };
+            // Suspend while inside an active native frame so fiber 2 enters native code.
+            let _ = task_value(rt, p1_wait)?;
+            {
+                let st = rt.native.as_ref().unwrap();
+                assert_eq!(st.ctx.rt.get(), me);
+                assert_eq!(st.ctx.cell_context.get(), &CELL_CTX_1 as *const usize);
+                st.ctx.rt.set(outer_rt);
+                st.ctx.cell_context.set(outer_ctx);
+            }
+            resolve(rt, p2.borrow(), Obj::scalar(0))?;
+            complete(rt, t1_handle.borrow(), Obj::scalar(1))
+        });
+
+        spawn(&mut rt, t2.clone(), HostState::default(), move |rt| {
+            let me = rt as *mut Rt<NoHost> as *mut ();
+            let (outer_rt, outer_ctx) = {
+                let st = rt.native.as_ref().unwrap();
+                assert!(st.ctx.rt.get().is_null());
+                assert_eq!(st.ctx.cell_context.get(), &ESCAPED_CONTEXT as *const usize);
+                (st.ctx.rt.replace(me), st.ctx.cell_context.replace(&CELL_CTX_2))
+            };
+            // Wake fiber 1 so it exits its native frame (restoring null / ESCAPED_CONTEXT), then resume here.
+            resolve(rt, p1.borrow(), Obj::scalar(0))?;
+            let _ = task_value(rt, p2_wait)?;
+            {
+                let st = rt.native.as_ref().unwrap();
+                assert_eq!(st.ctx.rt.get(), me);
+                assert_eq!(st.ctx.cell_context.get(), &CELL_CTX_2 as *const usize);
+                st.ctx.rt.set(outer_rt);
+                st.ctx.cell_context.set(outer_ctx);
+            }
+            complete(rt, t2_handle.borrow(), Obj::scalar(2))
+        });
+
+        assert_eq!(task_value(&mut rt, t1).unwrap().borrow().unbox(), 1);
+        assert_eq!(task_value(&mut rt, t2).unwrap().borrow().unbox(), 2);
+        let st = rt.native.as_ref().unwrap();
+        assert!(st.ctx.rt.get().is_null());
+        assert_eq!(st.ctx.cell_context.get(), &ESCAPED_CONTEXT as *const usize);
+    }
+
+    /// Pending native trap state (`NativeCtx.trapped` and `native::State.trap`) belongs to the fiber that raised it
+    /// and never leaks across fiber switches or outlives a finished fiber.
+    #[test]
+    fn native_trap_state_is_isolated_per_fiber() {
+        let mut rt = Rt::new(NoHost);
+        rt.native = Some(crate::native::State::new_for_test::<NoHost>());
+
+        let p1 = new_promise(&mut rt);
+        let p1_wait = p1.borrow().task().to_owned();
+        let t1 = pending_task(&mut rt, Obj::scalar(0));
+        let t1_handle = t1.clone();
+        let t2 = pending_task(&mut rt, Obj::scalar(0));
+        let t2_handle = t2.clone();
+
+        spawn(&mut rt, t1.clone(), HostState::default(), move |rt| {
+            {
+                let st = rt.native.as_mut().unwrap();
+                st.ctx.trapped.set(1);
+                st.trap = Some(Trap("fiber 1 trap".into()));
+            }
+            let _ = task_value(rt, p1_wait)?;
+            {
+                let st = rt.native.as_mut().unwrap();
+                assert_eq!(st.ctx.trapped.get(), 1);
+                assert_eq!(st.trap.as_ref().map(|t| t.0.as_str()), Some("fiber 1 trap"));
+                st.ctx.trapped.set(0);
+                st.trap = None;
+            }
+            complete(rt, t1_handle.borrow(), Obj::scalar(1))
+        });
+
+        spawn(&mut rt, t2.clone(), HostState::default(), move |rt| {
+            {
+                let st = rt.native.as_mut().unwrap();
+                assert_eq!(st.ctx.trapped.get(), 0);
+                assert!(st.trap.is_none());
+                st.ctx.trapped.set(1);
+                st.trap = Some(Trap("fiber 2 trap".into()));
+            }
+            resolve(rt, p1.borrow(), Obj::scalar(0))?;
+            // Leave fiber 2's trap state set when it finishes; it must be discarded rather than leaking to fiber 0/1.
+            complete(rt, t2_handle.borrow(), Obj::scalar(2))
+        });
+
+        assert_eq!(task_value(&mut rt, t1).unwrap().borrow().unbox(), 1);
+        assert_eq!(task_value(&mut rt, t2).unwrap().borrow().unbox(), 2);
+        let st = rt.native.as_ref().unwrap();
+        assert_eq!(st.ctx.trapped.get(), 0);
+        assert!(st.trap.is_none());
     }
 }
