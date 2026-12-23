@@ -740,6 +740,11 @@ fn outer_tactic_info_resumes_after_nested_commands() {
     assert!(!messages.contains("is not explicitly referenced"), "{messages}");
 }
 
+#[test]
+fn focused_tactic_goals_keep_shared_assignments() {
+    check_project(&[("Aeneas", include_str!("../fixtures/focused_tactic_assignments.lean"))]);
+}
+
 /// Lean starts each liftTermElabM with its own Core budget, including native Meta calls.
 #[test]
 fn lifted_term_uses_its_own_heartbeat_origin() {

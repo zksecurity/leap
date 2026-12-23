@@ -984,6 +984,90 @@ fn sibling_isolation_env_ext() {
 }
 
 #[test]
+fn sibling_isolation_env_ext_isolated_scope() {
+    check_sibling_isolation(&SiblingCase {
+        name: "sib_env_ext_iso",
+        files_a: &[
+            (
+                "S/DefA.lean",
+                "module\npublic import Lean\npublic def isoHelper (x : Nat) : Nat := x + 10\npublic initialize sharedIsoExt : Lean.EnvExtension Nat ← Lean.registerEnvExtension (pure (isoHelper 1))\n",
+            ),
+            (
+                "S/BridgeA.lean",
+                "module\npublic meta import S.DefA\npublic meta def runIsoExt (f : Nat → Nat) : Lean.CoreM Nat := do\n  let e ← Lean.mkEmptyEnvironment\n  let e := sharedIsoExt.modifyState e f\n  return sharedIsoExt.getState e\n",
+            ),
+            (
+                "S/UseA.lean",
+                "module\npublic meta import S.BridgeA\npublic meta import Lean\nopen Lean Elab Term\npublic meta def localIsoHelper : Nat := 7\nelab \"read_iso_ext%\" : term => do\n  let n ← runIsoExt (· + localIsoHelper)\n  return mkNatLit n\n@[expose] public def useA : Nat := read_iso_ext%\nexample : useA = 18 := rfl\n",
+            ),
+            ("S/LateA.lean", "module\nimport S.UseA\ndef lateA : Nat := read_iso_ext%\nexample : useA = 18 ∧ lateA = 18 := ⟨rfl, rfl⟩\n"),
+        ],
+        files_b: &[
+            (
+                "S/DefB.lean",
+                "module\npublic import Lean\npublic def isoHelper (x : Nat) : Nat := x + 20\npublic initialize sharedIsoExt : Lean.EnvExtension Nat ← Lean.registerEnvExtension (pure (isoHelper 2))\n",
+            ),
+            (
+                "S/BridgeB.lean",
+                "module\npublic meta import S.DefB\npublic meta def runIsoExt (f : Nat → Nat) : Lean.CoreM Nat := do\n  let e ← Lean.mkEmptyEnvironment\n  let e := sharedIsoExt.modifyState e f\n  return sharedIsoExt.getState e\n",
+            ),
+            (
+                "S/UseB.lean",
+                "module\npublic meta import S.BridgeB\npublic meta import Lean\nopen Lean Elab Term\npublic meta def localIsoHelper : Nat := 9\nelab \"read_iso_ext%\" : term => do\n  let n ← runIsoExt (· + localIsoHelper)\n  return mkNatLit n\n@[expose] public def useB : Nat := read_iso_ext%\nexample : useB = 31 := rfl\n",
+            ),
+            ("S/LateB.lean", "module\nimport S.UseB\ndef lateB : Nat := read_iso_ext%\nexample : useB = 31 ∧ lateB = 31 := ⟨rfl, rfl⟩\n"),
+        ],
+        precompile: false,
+    });
+}
+
+#[test]
+fn sibling_isolation_env_ext_isolated_scope_precompiled() {
+    check_sibling_isolation(&SiblingCase {
+        name: "sib_env_ext_iso_pre",
+        files_a: &[
+            (
+                "S/DefA.lean",
+                "module\npublic import Lean\n@[export sib_iso_c_sym] public def expIso (n : Nat) : Nat := n + 10\n",
+            ),
+            (
+                "S/WrapA.lean",
+                "module\npublic import S.DefA\npublic import Lean\n@[extern \"sib_iso_c_sym\"] public opaque callExpIso (n : Nat) : Nat\npublic initialize sharedIsoExt : Lean.EnvExtension Nat ← Lean.registerEnvExtension (pure (callExpIso 1))\n",
+            ),
+            (
+                "S/BridgeA.lean",
+                "module\npublic meta import S.WrapA\npublic meta def runIsoExt (f : Nat → Nat) : Lean.CoreM Nat := do\n  let e ← Lean.mkEmptyEnvironment\n  let e := sharedIsoExt.modifyState e f\n  return sharedIsoExt.getState e\n",
+            ),
+            (
+                "S/UseA.lean",
+                "module\npublic meta import S.BridgeA\npublic meta import Lean\nopen Lean Elab Term\npublic meta def localIsoHelper : Nat := 7\nelab \"read_iso_ext%\" : term => do\n  let n ← runIsoExt (· + localIsoHelper)\n  return mkNatLit n\n@[expose] public def useA : Nat := read_iso_ext%\nexample : useA = 18 := rfl\n",
+            ),
+            ("S/LateA.lean", "module\nimport S.UseA\ndef lateA : Nat := read_iso_ext%\nexample : useA = 18 ∧ lateA = 18 := ⟨rfl, rfl⟩\n"),
+        ],
+        files_b: &[
+            (
+                "S/DefB.lean",
+                "module\npublic import Lean\n@[export sib_iso_c_sym] public def expIso (n : Nat) : Nat := n + 20\n",
+            ),
+            (
+                "S/WrapB.lean",
+                "module\npublic import S.DefB\npublic import Lean\n@[extern \"sib_iso_c_sym\"] public opaque callExpIso (n : Nat) : Nat\npublic initialize sharedIsoExt : Lean.EnvExtension Nat ← Lean.registerEnvExtension (pure (callExpIso 2))\n",
+            ),
+            (
+                "S/BridgeB.lean",
+                "module\npublic meta import S.WrapB\npublic meta def runIsoExt (f : Nat → Nat) : Lean.CoreM Nat := do\n  let e ← Lean.mkEmptyEnvironment\n  let e := sharedIsoExt.modifyState e f\n  return sharedIsoExt.getState e\n",
+            ),
+            (
+                "S/UseB.lean",
+                "module\npublic meta import S.BridgeB\npublic meta import Lean\nopen Lean Elab Term\npublic meta def localIsoHelper : Nat := 9\nelab \"read_iso_ext%\" : term => do\n  let n ← runIsoExt (· + localIsoHelper)\n  return mkNatLit n\n@[expose] public def useB : Nat := read_iso_ext%\nexample : useB = 31 := rfl\n",
+            ),
+            ("S/LateB.lean", "module\nimport S.UseB\ndef lateB : Nat := read_iso_ext%\nexample : useB = 31 ∧ lateB = 31 := ⟨rfl, rfl⟩\n"),
+        ],
+        precompile: true,
+    });
+}
+
+#[test]
 fn sibling_isolation_simproc() {
     check_sibling_isolation(&SiblingCase {
         name: "sib_simproc",
