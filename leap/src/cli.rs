@@ -5783,6 +5783,8 @@ impl Workspace {
         let include = sysroot.join("include/lean");
         std::fs::create_dir_all(&include).unwrap_or_else(|e| fail(&format!("{}: {e}", include.display())));
         for (name, text) in LEAN_HEADERS {
+            // `version.h` names stock's x86-64 platform (`LEAN_PLATFORM_TARGET`): C code gets the host's.
+            let text = &*text.replace("x86_64-unknown-linux-gnu", lean_rt::TARGET_TRIPLE);
             let dest = include.join(name);
             if std::fs::read_to_string(&dest).ok().as_deref() != Some(text) {
                 write_atomic(&dest, text.as_bytes()).unwrap_or_else(|e| fail(&format!("{}: {e}", dest.display())));
@@ -8485,6 +8487,9 @@ fn report_build_rows_to_writers(
 
 fn format_phase_progress(row: &serde_json::Value) -> Option<String> {
     let phase = row["phase"].as_str()?;
+    if phase == "save-ws-kernel" {
+        return Some("Saving workspace kernel image...".into());
+    }
     let done = row["done"].as_u64()?;
     let total = row["total"].as_u64()?;
     let label = match phase {
@@ -10165,13 +10170,13 @@ pub fn bundle_programs_command(args: &[String]) -> i32 {
             work_home.clone(),
             (crate::build::startup_files::CAPTURE, capture.display().to_string()),
         ];
+        let key = program_set_key(&base_set, module, source);
         let stage = TempPath::new(crate::build::deps::sibling_temp(&out.join("helpers"), "capture"));
-        let dir = stage.path().join(kind).join("program");
+        let dir = stage.path().join(kind).join(&key);
         let set_dir = build_program_set(&base_set, &dir, module, source, &env).unwrap_or_else(|e| e.exit());
         captures.push(capture);
         let built_set = crate::build::deps::DependencySet::load(&set_dir);
-        let key = program_set_key(&base_set, module, source);
-        let dest = out.join(kind).join(key);
+        let dest = out.join(kind).join(&key);
         let store = dest.join("artifacts");
         std::fs::create_dir_all(&store)
             .unwrap_or_else(|e| fail(&format!("{}: {e}", store.display())));
@@ -10206,6 +10211,11 @@ pub fn bundle_programs_command(args: &[String]) -> i32 {
                 .unwrap_or_else(|e| fail(&format!("bundle-programs: invalid frontend-options JSON: {e}")));
             let fe_path = out.join("frontend-options.json");
             write_output(&fe_path, &output);
+            assert_eq!(
+                resolver_githash(&set_dir),
+                format!("leap-{key}"),
+                "bundle-programs must stage the resolver set under its program key"
+            );
             bundle_prebuilt_pkg_configs(&set_dir, &base_set, &out, &on, &work_home);
         }
     }
@@ -11268,7 +11278,7 @@ pub fn lean_main(args: &[String]) -> i32 {
         return 0;
     }
     if args.iter().any(|a| a == "--version" || a == "-v") {
-        println!("Lean (version {LEAN_VERSION_TAG}, x86_64-unknown-linux-gnu, commit {LEAP_COMMIT}, leap)");
+        println!("Lean (version {LEAN_VERSION_TAG}, {}, commit {LEAP_COMMIT}, leap)", lean_rt::TARGET_TRIPLE);
         return 0;
     }
     if args.iter().any(|a| a == "--print-prefix") {
@@ -13148,6 +13158,10 @@ mod tests {
         let err = super::format_status_header("✖ [1/2] Building Foo", true, true, true, Some(super::LogLevel::Error));
         assert_eq!(err, "\x1B[1;31m✖ [1/2] Building Foo\x1B[m");
 
+        assert_eq!(
+            super::format_phase_progress(&serde_json::json!({"phase": "save-ws-kernel"})).as_deref(),
+            Some("Saving workspace kernel image..."),
+        );
         assert_eq!(
             super::format_phase_progress(&serde_json::json!({"phase": "restore", "done": 128, "total": 500})).as_deref(),
             Some("Restoring cached modules (128/500)..."),

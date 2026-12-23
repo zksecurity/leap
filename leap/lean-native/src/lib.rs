@@ -26,6 +26,10 @@ pub fn toolchain_key<S: AsRef<str>>(binary: &[u8], modules: impl IntoIterator<It
     hex(&h.finalize().as_bytes()[..16])
 }
 
+/// The folders below the native cache `dir` that a compilation writes in: the object files' and the compiler's work
+/// files'. They exist before one starts.
+pub fn folders(dir: &Path) -> [PathBuf; 2] { [dir.join("objects"), dir.join("work")] }
+
 /// Compile the IR of the modules of `images` to the library `lib`, each function marking that it ran with `profile`
 /// (`Rt::native_ran`), the modules' calls of one another's
 /// functions direct (`emit::exported`). Each module's object file is kept in `dir/objects` by the hash of this compiler
@@ -33,10 +37,7 @@ pub fn toolchain_key<S: AsRef<str>>(binary: &[u8], modules: impl IntoIterator<It
 /// compiled. `image_hash` names each module's image (its name and file) as the runtime loading the library does.
 pub fn build_env(images: &Images, image_hash: &dyn Fn(&str, &Path) -> Result<[u8; 32], String>, profile: bool, indirect: rustc_hash::FxHashSet<String>,
                  dir: &Path, lib: &Path) -> Result<(), String> {
-    let objects_dir = dir.join("objects");
-    let work = dir.join("work");
-    std::fs::create_dir_all(&objects_dir).map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    let [objects_dir, work] = folders(dir);
     let id = compiler_id();
     let bin = tools();
     let modules: Vec<(String, Ref<'_, lean_rt::views::Name>, std::path::PathBuf, (usize, usize), Vec<Ref<'_, IrDecl>>)> = images.modules().iter().enumerate().filter_map(|(i, m)| {
@@ -106,12 +107,12 @@ pub struct ModuleCode {
     prims: Vec<(String, String)>,
 }
 
-/// Module `name`'s code from its IR declarations `decls`, the functions the runtime does not run from their IR
-/// (`indirect`) called through its table.
-pub fn module_code(name: Ref<'_, lean_rt::views::Name>, decls: &[Ref<'_, IrDecl>], indirect: rustc_hash::FxHashSet<String>) -> ModuleCode {
+/// Module `name`'s code from its IR declarations `decls` of content hash `content`, the functions the
+/// runtime does not run from their IR (`indirect`) called through its table.
+pub fn module_code(name: Ref<'_, lean_rt::views::Name>, decls: &[Ref<'_, IrDecl>], content: [u8; 32], indirect: rustc_hash::FxHashSet<String>) -> ModuleCode {
     let symbol = format!("leap_desc_{}", hex(&blake3::hash(lean_rt::name::to_string(name).as_bytes()).as_bytes()[..16]));
     let layout = emit::Layout { profile: false, indirect, exported: Default::default() };
-    let emitted = emit::emit_module(name, &[0; 32], emit::Source::Declarations, decls, &symbol, &layout);
+    let emitted = emit::emit_module(name, &content, emit::Source::Declarations, decls, &symbol, &layout);
     let mut h = blake3::Hasher::new();
     h.update(&compiler_id());
     h.update(b"\0fast\0");
@@ -160,10 +161,7 @@ pub fn build_exports(code: &ExportCode, dir: &Path, lib: &Path) -> Result<(), St
 /// compiled unless kept. Uses direct `llc -O1` (`LLC_FAST`) rather than `opt -O3` + `llc -O3` so build-time native
 /// compilation avoids `alwaysinline` CFG expansion while preserving register allocation and `tailcc` tail calls.
 fn object(bin: &Path, ll: &str, key: &str, dir: &Path) -> Result<PathBuf, String> {
-    let objects_dir = dir.join("objects");
-    let work = dir.join("work");
-    std::fs::create_dir_all(&objects_dir).map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    let [objects_dir, work] = folders(dir);
     let obj = objects_dir.join(format!("{key}.o"));
     if !used(&obj) {
         let file = work.join(format!("{key}-{}.ll", std::process::id()));
@@ -246,12 +244,27 @@ pub fn compiler_id() -> [u8; 32] {
     *h.finalize().as_bytes()
 }
 
+#[cfg(target_arch = "x86_64")]
 const OPT: &[&str] = &["-O3", "-mtriple=x86_64-unknown-linux-gnu", "-mcpu=x86-64-v3"];
+#[cfg(target_arch = "x86_64")]
 const LLC: &[&str] = &["-O3", "-mtriple=x86_64-unknown-linux-gnu", "-mcpu=x86-64-v3", "-relocation-model=pic", "-filetype=obj"];
+#[cfg(target_arch = "x86_64")]
 const LLC_FAST: &[&str] = &["-O1", "-mtriple=x86_64-unknown-linux-gnu", "-mcpu=x86-64-v3", "-relocation-model=pic", "-filetype=obj"];
+#[cfg(target_arch = "x86_64")]
 const LLC_INDEX: &[&str] = &["-O0", "-mtriple=x86_64-unknown-linux-gnu", "-mcpu=x86-64-v3", "-relocation-model=pic", "-filetype=obj"];
-
+#[cfg(target_arch = "x86_64")]
 const RUSTLIB_BIN: &str = "lib/rustlib/x86_64-unknown-linux-gnu/bin";
+
+#[cfg(target_arch = "aarch64")]
+const OPT: &[&str] = &["-O3", "-mtriple=aarch64-unknown-linux-gnu", "-mcpu=generic"];
+#[cfg(target_arch = "aarch64")]
+const LLC: &[&str] = &["-O3", "-mtriple=aarch64-unknown-linux-gnu", "-mcpu=generic", "-relocation-model=pic", "-filetype=obj"];
+#[cfg(target_arch = "aarch64")]
+const LLC_FAST: &[&str] = &["-O1", "-mtriple=aarch64-unknown-linux-gnu", "-mcpu=generic", "-relocation-model=pic", "-filetype=obj"];
+#[cfg(target_arch = "aarch64")]
+const LLC_INDEX: &[&str] = &["-O0", "-mtriple=aarch64-unknown-linux-gnu", "-mcpu=generic", "-relocation-model=pic", "-filetype=obj"];
+#[cfg(target_arch = "aarch64")]
+const RUSTLIB_BIN: &str = "lib/rustlib/aarch64-unknown-linux-gnu/bin";
 
 fn has_llvm_tools(dir: &Path) -> bool {
     dir.join("opt").is_file() && dir.join("llc").is_file() && dir.join("rust-lld").is_file()
@@ -268,7 +281,7 @@ fn resolve_tools(exe: Option<&Path>, build_tools: &Path) -> PathBuf {
 }
 
 /// Where the toolchain's LLVM tools are, found once per process.
-/// A packaged release bundles `opt`, `llc` and `rust-lld` under `<release>/sysroot/lib/rustlib/x86_64-unknown-linux-gnu/bin`
+/// A packaged release bundles `opt`, `llc` and `rust-lld` under `<release>/sysroot/` [`RUSTLIB_BIN`]
 /// beside `bin/leap-elab`; development builds use the sysroot of the `rustc` that compiled the binary,
 /// independent of `cwd`, `PATH`, `HOME`, or `rustup` state.
 pub fn tools() -> PathBuf {
@@ -494,14 +507,17 @@ mod tests {
 
         // Fourth runtime: `Source::Declarations` (precompiled module) also uses zero relocs & lazy table init.
         let decl_pre = mk_decl_str_lit("ModPre.val", "precompiled-lazy");
-        let pre_code = module_code(Obj::<Name>::of_str("ModPre").borrow(), &[decl_pre.borrow()], Default::default());
+        let pre_content = [4u8; 32];
+        let pre_code = module_code(Obj::<Name>::of_str("ModPre").borrow(), &[decl_pre.borrow()], pre_content, Default::default());
         let pre_lib = dir.join("test_pre.so");
+        for folder in folders(&dir.join("pre_work")) { std::fs::create_dir_all(folder).unwrap(); }
         build_module(&pre_code, &dir.join("pre_work"), &pre_lib).unwrap();
         let pre_relocs = Command::new("readelf").args(["-r", "-W"]).arg(&pre_lib).output().expect("readelf");
         assert!(String::from_utf8_lossy(&pre_relocs.stdout).contains("no relocations"));
         let mut rt4 = Rt::new(TestHost);
         rt4.add_ir_decl(decl_pre.borrow());
-        let loaded4 = rt4.load_native(&pre_lib, &mut |n| (lean_rt::name::to_string(n) == "ModPre").then_some(ModuleSource::Declarations)).unwrap();
+        let pre_decls = [decl_pre.borrow()];
+        let loaded4 = rt4.load_native(&pre_lib, &mut |n| (lean_rt::name::to_string(n) == "ModPre").then_some(ModuleSource::Declarations { content: pre_content, decls: &pre_decls })).unwrap();
         assert_eq!(loaded4.modules, 1);
         assert_eq!(loaded4.functions, 1);
         assert_eq!(rt4.initialized_native_tables(), 0);
@@ -1526,8 +1542,10 @@ mod tests {
         let decl = Obj::<IrDecl>::fdecl(Obj::<Name>::of_str("T.countdown"), params, Obj::<IrType>::object(), body, info);
 
         let mod_name = Obj::<Name>::of_str("ModFastPrecompile");
-        let code = module_code(mod_name.borrow(), &[decl.borrow()], Default::default());
+        let fast_content = [7u8; 32];
+        let code = module_code(mod_name.borrow(), &[decl.borrow()], fast_content, Default::default());
         let lib = dir.join("mod.so");
+        for folder in folders(&dir) { std::fs::create_dir_all(folder).unwrap(); }
         build_module(&code, &dir, &lib).unwrap();
 
         let exp_name = Obj::<Name>::of_str("T.countdown");
@@ -1540,7 +1558,8 @@ mod tests {
         lean_rt::externs::register(&mut rt);
         rt.add_ir_decl(decl.borrow());
         rt.finish_imports();
-        let mut src = |n: Ref<'_, Name>| (lean_rt::name::to_string(n) == "ModFastPrecompile").then_some(ModuleSource::Declarations);
+        let fast_decls = [decl.borrow()];
+        let mut src = |n: Ref<'_, Name>| (lean_rt::name::to_string(n) == "ModFastPrecompile").then_some(ModuleSource::Declarations { content: fast_content, decls: &fast_decls });
         let loaded = rt.load_native(&lib, &mut src).unwrap();
         assert_eq!(loaded.functions, 1);
 
@@ -1548,6 +1567,84 @@ mod tests {
         let out = rt.call_values(f, vec![lean_rt::typed::Value::Obj(Obj::<Nat>::of_u64(250_000).erase())]).unwrap();
         assert_eq!(out.borrow().downcast::<Nat>().unwrap().small(), Some(0));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Calls whose arguments do not all fit in registers, in tail position and with values live across them, of
+    /// functions of 5 to 13 parameters: on AArch64 these are the calls the emitter pads and shims
+    /// (`emit::tail_shimmed`), the module's stubs' own (two words more) among them.
+    #[test]
+    fn calls_with_stack_arguments_keep_every_argument_and_live_value() {
+        use lean_rt::views::IrCtorInfo;
+
+        let nat = |n: usize| Obj::<Nat>::small(n);
+        let args = |xs: &[usize]| -> Obj<Array<IrArg>> {
+            Obj::array(xs.iter().map(|&x| Obj::<IrArg>::var(nat(x)).erase())).downcast().unwrap()
+        };
+        let call = |f: &str, xs: &[usize]| Obj::<IrExpr>::fap(Obj::<Name>::of_str(f), args(xs));
+        let tuple = |xs: &[usize]| {
+            Obj::<IrExpr>::ctor_(Obj::<IrCtorInfo>::new(Obj::<Name>::of_str("T.mk"), nat(0), nat(xs.len()), nat(0), nat(0)), args(xs))
+        };
+        // The function `name` of `params` borrowed parameters, which binds `lets` to the variables after them and
+        // returns the last.
+        let decl = |name: &str, params: usize, lets: Vec<Obj<IrExpr>>| {
+            let last = params + lets.len() - 1;
+            let ret = Obj::<IrFnBody>::ret(Obj::<IrArg>::var(nat(last)));
+            let body = lets.into_iter().enumerate().rev().fold(ret, |b, (i, e)| Obj::<IrFnBody>::vdecl(nat(params + i), Obj::<IrType>::object(), e, b));
+            let ps: Obj<Array<IrParam>> = Obj::array((0..params).map(|i| Obj::<IrParam>::new(nat(i), true, Obj::<IrType>::object()).erase())).downcast().unwrap();
+            let none: Obj<Opt<Name>> = Obj::scalar(0).downcast().unwrap();
+            Obj::<IrDecl>::fdecl(Obj::<Name>::of_str(name), ps, Obj::<IrType>::object(), body, Obj::<IrDeclInfo>::new(none, nat(0), nat(1)))
+        };
+        let widths = 5..=13usize;
+        let mut decls = Vec::new();
+        for n in widths.clone() {
+            let (wide, wrap) = (format!("T.wide{n}"), format!("T.wrap{n}"));
+            let mixed: Vec<usize> = (0..n).map(|i| [0, 1, 2][i % 3]).collect();
+            let swapped: Vec<usize> = (0..n).map(|i| [1, 0][i % 2]).collect();
+            decls.push(decl(&wide, n, vec![tuple(&(0..n).collect::<Vec<_>>())]));
+            // Small enough to be inlined into `T.user`, where its tail call is no longer one.
+            decls.push(decl(&wrap, 2, vec![Obj::<IrExpr>::lit(Obj::<IrLitVal>::num_(nat(7))), call(&wide, &mixed)]));
+            decls.push(decl(&format!("T.user{n}"), 2, vec![call(&wrap, &[0, 1]), call(&wrap, &[1, 0]), call(&wide, &swapped), tuple(&[2, 3, 4, 0, 1])]));
+        }
+        let refs: Vec<_> = decls.iter().map(|d| d.borrow()).collect();
+        let content = [9u8; 32];
+        let through_stubs: rustc_hash::FxHashSet<String> = widths.clone().flat_map(|n| [format!("T.wide{n}"), format!("T.wrap{n}")]).collect();
+        let dir = std::env::temp_dir().join(format!("leap-native-stack-arguments-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (k, (indirect, optimized)) in [(Default::default(), true), (through_stubs.clone(), true), (Default::default(), false), (through_stubs, false)].into_iter().enumerate() {
+            let code = module_code(Obj::<Name>::of_str("ModWide").borrow(), &refs, content, indirect);
+            let work = dir.join(k.to_string());
+            for folder in folders(&work) { std::fs::create_dir_all(folder).unwrap(); }
+            let lib = work.join("mod.so");
+            if optimized {
+                let (ll, obj) = (work.join("mod.ll"), work.join("mod.o"));
+                std::fs::write(&ll, &code.ll).unwrap();
+                compile(&tools(), &ll, &obj, false).unwrap();
+                link(&tools(), &work.join("work"), std::slice::from_ref(&code.symbol), &code.prims, &[obj], &lib, false).unwrap();
+            } else {
+                build_module(&code, &work, &lib).unwrap();
+            }
+            let mut rt = Rt::new(TestHost);
+            for d in &refs { rt.add_ir_decl(*d); }
+            rt.finish_imports();
+            let loaded = rt.load_native(&lib, &mut |n| (lean_rt::name::to_string(n) == "ModWide").then_some(ModuleSource::Declarations { content, decls: &refs })).unwrap();
+            assert_eq!(loaded.functions, decls.len());
+            for n in widths.clone() {
+                let f = rt.fun_id_of(Obj::<Name>::of_str(&format!("T.user{n}")).borrow());
+                // Twice: a slot's first call goes through its stub.
+                for _ in 0..2 {
+                    let (x, y) = (1001usize, 2002usize);
+                    let out = rt.call_values(f, vec![lean_rt::typed::Value::Obj(Obj::scalar(x)), lean_rt::typed::Value::Obj(Obj::scalar(y))]).unwrap();
+                    let fields = |o: Ref<'_>| (0..o.num_objs()).map(|i| o.field(i).unbox()).collect::<Vec<_>>();
+                    let out = out.borrow();
+                    let mixed = |x, y| (0..n).map(|i| [x, y, 7][i % 3]).collect::<Vec<_>>();
+                    assert_eq!(fields(out.field(0)), mixed(x, y), "variant {k}, {n} arguments");
+                    assert_eq!(fields(out.field(1)), mixed(y, x), "variant {k}, {n} arguments");
+                    assert_eq!(fields(out.field(2)), (0..n).map(|i| [y, x][i % 2]).collect::<Vec<_>>(), "variant {k}, {n} arguments");
+                    assert_eq!((out.field(3).unbox(), out.field(4).unbox()), (x, y), "variant {k}, {n} arguments");
+                }
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1764,6 +1861,276 @@ mod tests {
         assert_eq!(t_bang.borrow().cell_context(), lean_rt::obj::ESCAPED_CONTEXT);
 
         drop((tracked, t_push, t_uset, t_set, t_bang));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn mk_decl_str_lit_2(name: &str, text: &str) -> Obj<IrDecl> {
+        let p0 = Obj::<IrParam>::new(Obj::<Nat>::small(0), true, Obj::<IrType>::object());
+        let p1 = Obj::<IrParam>::new(Obj::<Nat>::small(1), true, Obj::<IrType>::object());
+        let xs: Obj<Array<IrParam>> = Obj::array([p0.erase(), p1.erase()].into_iter()).downcast().unwrap();
+        let s = Obj::<Str>::string_of(text);
+        let e = Obj::<IrExpr>::lit(Obj::<IrLitVal>::str_(s));
+        let body = Obj::<IrFnBody>::vdecl(
+            Obj::<Nat>::small(2),
+            Obj::<IrType>::object(),
+            e,
+            Obj::<IrFnBody>::ret(Obj::<IrArg>::var(Obj::<Nat>::small(2))),
+        );
+        let none: Obj<Opt<Name>> = Obj::scalar(0).downcast().unwrap();
+        let info = Obj::<IrDeclInfo>::new(none, Obj::<Nat>::small(0), Obj::<Nat>::small(2));
+        Obj::<IrDecl>::fdecl(Obj::<Name>::of_str(name), xs, Obj::<IrType>::object(), body, info)
+    }
+
+    fn build_decl_lib(dir: &std::path::Path, mod_name: &str, decls: &[Ref<'_, IrDecl>], content: [u8; 32], indirect: rustc_hash::FxHashSet<String>) -> std::path::PathBuf {
+        let code = module_code(Obj::<Name>::of_str(mod_name).borrow(), decls, content, indirect);
+        let lib = dir.join(format!("{mod_name}_{}.so", code.key));
+        let work = dir.join("work");
+        for folder in folders(&work) { std::fs::create_dir_all(folder).unwrap(); }
+        build_module(&code, &work, &lib).unwrap();
+        lib
+    }
+
+    #[test]
+    fn decl_binding_rejects_cross_module_and_intra_module_duplicates_both_orders() {
+        let dir = std::env::temp_dir().join(format!("leap-decl-dup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let dup_name = "_private.ModDup.0.helper";
+        let a_decl = mk_decl_str_lit(dup_name, "from-a");
+        let b_decl = mk_decl_str_lit(dup_name, "from-b");
+        let a_hash = [11u8; 32];
+        let b_hash = [12u8; 32];
+        let a_lib = build_decl_lib(&dir, "ModA", &[a_decl.borrow()], a_hash, Default::default());
+        let b_lib = build_decl_lib(&dir, "ModB", &[b_decl.borrow()], b_hash, Default::default());
+
+        // Import order A then B: A owns `_private.ModDup.0.helper`, loading B must not overwrite it.
+        let mut rt_ab = Rt::new(TestHost);
+        rt_ab.add_ir_decl(a_decl.borrow());
+        rt_ab.add_ir_decl(b_decl.borrow());
+        let b_decls = [b_decl.borrow()];
+        let loaded_b = rt_ab.load_native(&b_lib, &mut |n| (lean_rt::name::to_string(n) == "ModB").then_some(ModuleSource::Declarations { content: b_hash, decls: &b_decls })).unwrap();
+        assert_eq!(loaded_b.modules, 0);
+        assert_eq!(loaded_b.stale, vec!["ModB"]);
+        let f_ab = rt_ab.fun_id_of(Obj::<Name>::of_str(dup_name).borrow());
+        let res_ab = rt_ab.call_values(f_ab, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap();
+        assert_eq!(res_ab.borrow().str(), "from-a");
+
+        // Reverse import order B then A: B owns `_private.ModDup.0.helper`, loading A must not overwrite it.
+        let mut rt_ba = Rt::new(TestHost);
+        rt_ba.add_ir_decl(b_decl.borrow());
+        rt_ba.add_ir_decl(a_decl.borrow());
+        let a_decls = [a_decl.borrow()];
+        let loaded_a = rt_ba.load_native(&a_lib, &mut |n| (lean_rt::name::to_string(n) == "ModA").then_some(ModuleSource::Declarations { content: a_hash, decls: &a_decls })).unwrap();
+        assert_eq!(loaded_a.modules, 0);
+        assert_eq!(loaded_a.stale, vec!["ModA"]);
+        let f_ba = rt_ba.fun_id_of(Obj::<Name>::of_str(dup_name).borrow());
+        let res_ba = rt_ba.call_values(f_ba, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap();
+        assert_eq!(res_ba.borrow().str(), "from-b");
+
+        // Intra-module duplicate: two declarations of the same name keep the module interpreted (first-wins).
+        let intra_first = mk_decl_str_lit("ModIntra.f", "first");
+        let intra_second = mk_decl_str_lit("ModIntra.f", "second");
+        let intra_decls = [intra_first.borrow(), intra_second.borrow()];
+        let intra_hash = [13u8; 32];
+        let intra_lib = build_decl_lib(&dir, "ModIntra", &intra_decls, intra_hash, Default::default());
+        let mut rt_intra = Rt::new(TestHost);
+        rt_intra.add_ir_decl(intra_first.borrow());
+        rt_intra.add_ir_decl(intra_second.borrow());
+        assert!(!lean_rt::native::decls_eligible(&rt_intra, &intra_decls));
+        let loaded_intra = rt_intra.load_native(&intra_lib, &mut |n| (lean_rt::name::to_string(n) == "ModIntra").then_some(ModuleSource::Declarations { content: intra_hash, decls: &intra_decls })).unwrap();
+        assert_eq!(loaded_intra.modules, 0);
+        assert_eq!(loaded_intra.stale, vec!["ModIntra"]);
+        let f_intra = rt_intra.fun_id_of(Obj::<Name>::of_str("ModIntra.f").borrow());
+        let res_intra = rt_intra.call_values(f_intra, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap();
+        assert_eq!(res_intra.borrow().str(), "first");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn decl_binding_pending_named_rejects_foreign_owner_and_revokes_direct_caller() {
+        let dir = std::env::temp_dir().join(format!("leap-decl-pending-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let caller_a = mk_decl_call("ModPending.caller", "ModPending.callee");
+        let callee_a = mk_decl_str_lit("ModPending.callee", "from-a");
+        let callee_b = mk_decl_str_lit("ModPending.callee", "from-b");
+        let a_decls = [caller_a.borrow(), callee_a.borrow()];
+        let a_hash = [14u8; 32];
+        let a_lib = build_decl_lib(&dir, "ModPending", &a_decls, a_hash, Default::default());
+
+        // Load ModPending BEFORE any declaration is added: direct callee is pending, so caller stays inactive.
+        let mut rt = Rt::new(TestHost);
+        let loaded = rt.load_native(&a_lib, &mut |n| (lean_rt::name::to_string(n) == "ModPending").then_some(ModuleSource::Declarations { content: a_hash, decls: &a_decls })).unwrap();
+        assert_eq!(loaded.modules, 1);
+        assert_eq!(loaded.functions, 0, "module with pending direct callee must not activate early");
+
+        // Add caller first (still awaiting callee_a), then add foreign callee_b: ModPending must be revoked.
+        rt.add_ir_decl(caller_a.borrow());
+        let f_caller = rt.fun_id_of(Obj::<Name>::of_str("ModPending.caller").borrow());
+        assert!(rt.fns[f_caller as usize].native.is_none(), "caller must not activate before direct callee");
+        rt.add_ir_decl(callee_b.borrow());
+        let f_callee = rt.fun_id_of(Obj::<Name>::of_str("ModPending.callee").borrow());
+        assert!(rt.fns[f_caller as usize].native.is_none());
+        assert!(rt.fns[f_callee as usize].native.is_none());
+
+        let res = rt.call_values(f_caller, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap();
+        assert_eq!(res.borrow().str(), "from-b", "direct caller must not bypass foreign callee");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn decl_binding_lazy_activation_and_late_replacement_revokes_direct_and_cross_callers() {
+        let dir = std::env::temp_dir().join(format!("leap-decl-replace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let caller_a = mk_decl_call("ModDyn.caller", "ModDyn.callee");
+        let callee_a = mk_decl_str_lit("ModDyn.callee", "orig-callee");
+        let ext_caller = mk_decl_call("ModExt.entry", "ModDyn.caller");
+        let a_decls = [caller_a.borrow(), callee_a.borrow()];
+        let ext_decls = [ext_caller.borrow()];
+        let a_hash = [15u8; 32];
+        let ext_hash = [16u8; 32];
+        let a_lib = build_decl_lib(&dir, "ModDyn", &a_decls, a_hash, Default::default());
+        let ext_lib = build_decl_lib(&dir, "ModExt", &ext_decls, ext_hash, Default::default());
+
+        let mut rt = Rt::new(TestHost);
+        rt.add_ir_decl(ext_caller.borrow());
+        let loaded_ext = rt.load_native(&ext_lib, &mut |n| (lean_rt::name::to_string(n) == "ModExt").then_some(ModuleSource::Declarations { content: ext_hash, decls: &ext_decls })).unwrap();
+        assert_eq!(loaded_ext.functions, 1);
+
+        // Load ModDyn before its declarations are added, then add them in caller-first order.
+        let loaded_a = rt.load_native(&a_lib, &mut |n| (lean_rt::name::to_string(n) == "ModDyn").then_some(ModuleSource::Declarations { content: a_hash, decls: &a_decls })).unwrap();
+        assert_eq!(loaded_a.modules, 1);
+        assert_eq!(loaded_a.functions, 0);
+        rt.add_ir_decl(caller_a.borrow());
+        let f_caller = rt.fun_id_of(Obj::<Name>::of_str("ModDyn.caller").borrow());
+        assert!(rt.fns[f_caller as usize].native.is_none());
+        rt.add_ir_decl(callee_a.borrow());
+        let f_callee = rt.fun_id_of(Obj::<Name>::of_str("ModDyn.callee").borrow());
+        assert!(rt.fns[f_caller as usize].native.is_some(), "caller activates once direct callee matches");
+        assert!(rt.fns[f_callee as usize].native.is_some());
+
+        // Cross-module native call resolves ModExt.entry -> ModDyn.caller -> (direct) ModDyn.callee.
+        let f_ext = rt.fun_id_of(Obj::<Name>::of_str("ModExt.entry").borrow());
+        let r1 = rt.call_values(f_ext, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap();
+        assert_eq!(r1.borrow().str(), "orig-callee");
+
+        // Late replacement of ModDyn.callee must revoke ModDyn and relink ModExt's slot.
+        let callee_new = mk_decl_str_lit("ModDyn.callee", "replaced-callee");
+        rt.replace_ir_decl(callee_new.borrow());
+        assert!(rt.fns[f_caller as usize].native.is_none(), "direct caller must be revoked on callee replace");
+        assert!(rt.fns[f_callee as usize].native.is_none());
+        let r2 = rt.call_values(f_caller, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap();
+        assert_eq!(r2.borrow().str(), "replaced-callee");
+        let r3 = rt.call_values(f_ext, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap();
+        assert_eq!(r3.borrow().str(), "replaced-callee");
+
+        // Scoped evalConst-style fresh declaration does not collide with active precompiled modules.
+        let scoped = mk_decl_str_lit("_eval_scope_0.ModExt.entry", "scoped-eval");
+        rt.add_ir_decl(scoped.borrow());
+        let f_scoped = rt.fun_id_of(Obj::<Name>::of_str("_eval_scope_0.ModExt.entry").borrow());
+        let r_scoped = rt.call_values(f_scoped, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap();
+        assert_eq!(r_scoped.borrow().str(), "scoped-eval");
+        let r_ext = rt.call_values(f_ext, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap();
+        assert_eq!(r_ext.borrow().str(), "replaced-callee");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn decl_binding_rejects_stale_content_abi_mismatch_and_direct_host_bypass() {
+        let dir = std::env::temp_dir().join(format!("leap-decl-abi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Stale content hash and ABI mismatch (even under matching content hash).
+        let v1 = mk_decl_str_lit("ModVer.f", "v1");
+        let v2 = mk_decl_str_lit("ModVer.f", "v2");
+        let arity2 = mk_decl_str_lit_2("ModVer.f", "arity2");
+        let h1 = [21u8; 32];
+        let h2 = [22u8; 32];
+        let v1_lib = build_decl_lib(&dir, "ModVer", &[v1.borrow()], h1, Default::default());
+
+        let mut rt_v2 = Rt::new(TestHost);
+        rt_v2.add_ir_decl(v2.borrow());
+        let v2_decls = [v2.borrow()];
+        let loaded_v2 = rt_v2.load_native(&v1_lib, &mut |n| (lean_rt::name::to_string(n) == "ModVer").then_some(ModuleSource::Declarations { content: h2, decls: &v2_decls })).unwrap();
+        assert_eq!(loaded_v2.modules, 0);
+        assert_eq!(loaded_v2.stale, vec!["ModVer"]);
+        let f_v2 = rt_v2.fun_id_of(Obj::<Name>::of_str("ModVer.f").borrow());
+        assert_eq!(rt_v2.call_values(f_v2, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap().borrow().str(), "v2");
+
+        // Same content hash, mismatched arity: per-function ABI validation still rejects it.
+        let mut rt_a2 = Rt::new(TestHost);
+        rt_a2.add_ir_decl(arity2.borrow());
+        let a2_decls = [arity2.borrow()];
+        let loaded_a2 = rt_a2.load_native(&v1_lib, &mut |n| (lean_rt::name::to_string(n) == "ModVer").then_some(ModuleSource::Declarations { content: h1, decls: &a2_decls })).unwrap();
+        assert_eq!(loaded_a2.modules, 0);
+        assert_eq!(loaded_a2.stale, vec!["ModVer"]);
+
+        // Host override: direct call to overridden callee must be rejected, while indirect routing
+        // installs caller natively and binds callee as fallback native for `call_ir`.
+        let h_caller = mk_decl_call("ModHost.caller", "ModHost.callee");
+        let h_callee = mk_decl_str_lit("ModHost.callee", "ir-body");
+        let h_decls = [h_caller.borrow(), h_callee.borrow()];
+        let host_hash = [23u8; 32];
+        let direct_lib = build_decl_lib(&dir, "ModHost", &h_decls, host_hash, Default::default());
+        let indirect_lib = build_decl_lib(&dir, "ModHost", &h_decls, host_hash, ["ModHost.callee".to_owned()].into_iter().collect());
+
+        fn host_override(_rt: &mut Rt<TestHost>, _args: &[u64]) -> R<u64> {
+            Ok(Obj::string("host-override").into_raw() as u64)
+        }
+
+        let mut rt_bad = Rt::new(TestHost);
+        rt_bad.over("ModHost.callee", host_override, lean_rt::interp::Own::Borrow);
+        rt_bad.add_ir_decl(h_caller.borrow());
+        rt_bad.add_ir_decl(h_callee.borrow());
+        let loaded_bad = rt_bad.load_native(&direct_lib, &mut |n| (lean_rt::name::to_string(n) == "ModHost").then_some(ModuleSource::Declarations { content: host_hash, decls: &h_decls })).unwrap();
+        assert_eq!(loaded_bad.modules, 0, "direct intra-module call to host override must be rejected");
+        let f_bad_caller = rt_bad.fun_id_of(Obj::<Name>::of_str("ModHost.caller").borrow());
+        assert_eq!(rt_bad.call_values(f_bad_caller, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap().borrow().str(), "host-override");
+
+        let mut rt_ok = Rt::new(TestHost);
+        rt_ok.over("ModHost.callee", host_override, lean_rt::interp::Own::Borrow);
+        rt_ok.add_ir_decl(h_caller.borrow());
+        rt_ok.add_ir_decl(h_callee.borrow());
+        let loaded_ok = rt_ok.load_native(&indirect_lib, &mut |n| (lean_rt::name::to_string(n) == "ModHost").then_some(ModuleSource::Declarations { content: host_hash, decls: &h_decls })).unwrap();
+        assert_eq!(loaded_ok.modules, 1);
+        assert_eq!(loaded_ok.functions, 1, "caller bound natively; callee bound as fallback");
+        let f_ok_caller = rt_ok.fun_id_of(Obj::<Name>::of_str("ModHost.caller").borrow());
+        let f_ok_callee = rt_ok.fun_id_of(Obj::<Name>::of_str("ModHost.callee").borrow());
+        assert_eq!(rt_ok.call_values(f_ok_caller, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap().borrow().str(), "host-override");
+        let ir_obj = rt_ok.call_ir_values(f_ok_callee, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap();
+        assert_eq!(ir_obj.borrow().str(), "ir-body");
+
+        // `Rt::absorb` adds all declarations before preparing IR code, so a pending `Declarations`
+        // module activates on pass 1 instead of preparing IR code for functions waiting on direct callees.
+        let ab_caller = mk_decl_call("ModAbsorb.caller", "ModAbsorb.callee");
+        let ab_callee = mk_decl_str_lit("ModAbsorb.callee", "absorbed-native");
+        let ab_decls = [ab_caller.borrow(), ab_callee.borrow()];
+        let ab_hash = [24u8; 32];
+        let ab_lib = build_decl_lib(&dir, "ModAbsorb", &ab_decls, ab_hash, Default::default());
+        let mut rt_ab = Rt::new(TestHost);
+        let loaded_ab = rt_ab.load_native(&ab_lib, &mut |n| {
+            (lean_rt::name::to_string(n) == "ModAbsorb").then_some(ModuleSource::Declarations { content: ab_hash, decls: &ab_decls })
+        }).unwrap();
+        assert_eq!(loaded_ab.modules, 1);
+        assert_eq!(loaded_ab.functions, 0, "pending direct callee defers activation");
+        let learned = vec![
+            (lean_rt::native::encode_name(Obj::<Name>::of_str("ModAbsorb.caller").borrow()), ab_caller.borrow().addr(), false),
+            (lean_rt::native::encode_name(Obj::<Name>::of_str("ModAbsorb.callee").borrow()), ab_callee.borrow().addr(), false),
+        ];
+        let (added, prepared) = rt_ab.absorb(&learned);
+        assert_eq!((added, prepared), (2, 0), "absorb activates pending Declarations module before preparing IR");
+        let f_ab = rt_ab.fun_id_of(Obj::<Name>::of_str("ModAbsorb.caller").borrow());
+        assert_eq!(rt_ab.call_values(f_ab, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap().borrow().str(), "absorbed-native");
+        assert!(rt_ab.ran_from_ir().is_empty(), "absorbed precompiled module runs natively");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -2766,6 +2766,7 @@ impl<H: Host> Rt<H> {
             crate::views::IrDeclView::Extern(x) => x.f(),
         };
         let id = self.fun_id_of(name);
+        self.revoke_decl_module_for(id);
         let f = &mut self.fns[id as usize];
         f.head = None;
         f.code = None;

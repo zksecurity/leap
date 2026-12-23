@@ -372,16 +372,14 @@ fn parametric_attribute_queries_match_lean_for_both_export_orders() {
                 let init = super::super::fun(rt, attr_name);
                 let attr = rt.call_objs(init, Vec::new()).unwrap();
                 let ext = attr.borrow().field(1).to_owned();
-                let ver = exts_version(crate::elab::lean_meta::env::Env::of(env_root.ref_handle()).unwrap().exts()).unwrap();
-                let st = state(rt, ext.borrow().field(0), ver).unwrap();
-                let modules = st.ref_handle().field(0);
+                let table = image_entry_table(rt, attr_name).unwrap();
                 let mut names = vec![local.clone(), absent.clone()];
                 rt.host.exts.extra_owners.insert(NameKey::from_any(absent.borrow()), 0);
-                for (position, (source, _)) in sources.iter().enumerate() {
+                for (source, _) in &sources {
                     let Src::Image(image) = source else { continue };
-                    let entries = modules.array_get(position);
-                    for i in 0..entries.array_size().min(2) {
-                        let name = entries.array_get(i).field(0);
+                    let Some(entries) = visible_image_entries(rt, *image as usize, &table) else { continue };
+                    for i in 0..entries.get().array_size().min(2) {
+                        let name = entries.get().array_get(i).field(0);
                         rt.host.exts.extra_owners.insert(NameKey::from_any(name), *image as usize);
                         names.push(name.to_owned());
                         present += 1;
@@ -1297,6 +1295,74 @@ fn ignored_and_spec_cache_extension_names_are_registered() {
                 assert!(ignores_imported_entries(name), "not ignored: {name}");
                 assert!(registered.contains(name), "missing registered extension: {name}");
             }
+        });
+    }).unwrap().join().unwrap();
+}
+
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn sync_command_roots_and_resolve_preserve_heartbeats_with_prior_workspace_modules() {
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+        type Native = crate::meta::Meta;
+        super::super::set_imports(&["Lean".into()]);
+        let mut layer = super::super::Meta::<Native>::load().expect("meta image");
+        let mut meta = Native::new(Store::empty(), Env::new(Vec::new()), Info::default());
+        let mod_a = meta.n("ModA");
+        let mod_b = meta.n("ModB");
+        let c_a = meta.n("ModA.prior");
+        let c_b = meta.n("ModB.local");
+        let prop = meta.st.prop();
+        let mk_const = |name| Const { name, lparams: vec![], ty: prop, kind: crate::env::Kind::Axiom, unsafe_: false };
+        let mut modules = crate::modules::Modules::empty();
+        let a_id = modules.add_module(mod_a, &[], false);
+        modules.add_module(mod_b, &[(a_id, true, false, false)], false);
+        meta.modules = Some(modules);
+        meta.enter_module(mod_a);
+        meta.add_const(mk_const(c_a), Exported::AsIs);
+        meta.enter_module(mod_b);
+        let mut elab = Elab::new(meta);
+        elab.module = mod_b;
+        layer.rt.with_test_elab(&mut elab, |rt| {
+            let env = environment(rt, mod_b).unwrap();
+            let gen0 = env.ref_handle().field(12).downcast::<lean_rt::view::Nat>().unwrap().to_machine::<usize>().unwrap();
+            assert_eq!(gen0, 0, "prior workspace module constants must not bump constGen");
+            let synced = sync_command_roots(rt, mod_b, env.clone());
+            assert!(synced.ref_handle().same(env.ref_handle()), "sync_command_roots must not allocate at local_len == 0");
+
+            let ln_a = super::super::syntax::lean_name_owned(&mut rt.host, c_a);
+            assert_eq!(native_const_added_gen(rt, env.ref_handle(), ln_a.borrow().erase()).unwrap(), 0);
+
+            rt.elab().m.add_const(mk_const(c_b), Exported::AsIs);
+            let synced1 = sync_command_roots(rt, mod_b, env.clone());
+            let gen1 = synced1.ref_handle().field(12).downcast::<lean_rt::view::Nat>().unwrap().to_machine::<usize>().unwrap();
+            assert_eq!(gen1, 1);
+            let ln_b = super::super::syntax::lean_name_owned(&mut rt.host, c_b);
+            assert_eq!(native_const_added_gen(rt, synced1.ref_handle(), ln_b.borrow().erase()).unwrap(), 1);
+
+            // `Host::resolve` on an uncached module must not populate `exts.envs` or leak entries into
+            // `async_views`/`versions`/`checked_views`/`realizations`, and must reuse `resolve_env` across calls.
+            rt.host.exts.clear_envs();
+            let before = (
+                rt.host.exts.async_views.len(),
+                rt.host.exts.versions.len(),
+                rt.host.exts.checked_views.len(),
+                rt.host.exts.realizations.retained_contexts(),
+            );
+            let missing1 = rt.fun_id_of(Obj::<lean::Name>::of_str("NoSuchDeclForResolveTest1").borrow());
+            let _ = <H<Native> as lean_rt::interp::Host>::resolve(rt, missing1).unwrap();
+            assert!(!rt.host.exts.envs.contains_key(&mod_b.0));
+            let first_resolve_addr = rt.host.exts.resolve_env.as_ref().expect("resolve_env cached").1.addr();
+            let missing2 = rt.fun_id_of(Obj::<lean::Name>::of_str("NoSuchDeclForResolveTest2").borrow());
+            let _ = <H<Native> as lean_rt::interp::Host>::resolve(rt, missing2).unwrap();
+            assert!(!rt.host.exts.envs.contains_key(&mod_b.0));
+            assert_eq!(rt.host.exts.resolve_env.as_ref().expect("resolve_env reused").1.addr(), first_resolve_addr);
+            let after = (
+                rt.host.exts.async_views.len(),
+                rt.host.exts.versions.len(),
+                rt.host.exts.checked_views.len(),
+                rt.host.exts.realizations.retained_contexts(),
+            );
+            assert_eq!(before, after, "resolve_environment must leave no entries behind in exts");
         });
     }).unwrap().join().unwrap();
 }
