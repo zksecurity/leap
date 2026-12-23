@@ -12,7 +12,7 @@ pub(in crate::elab::lean_meta) mod lazy;
 pub(in crate::elab::lean_meta) mod map;
 
 pub(super) trait Value: 'static {
-    type Lean: 'static;
+    type Lean: lean_rt::verified::Shape + lean_rt::obj::Erasable + 'static;
     /// Whether an import fold defers this trie's root subtrees ([`lazy`]).
     const LAZY: bool = false;
     /// Whether inserting a value under a root value defers ([`lazy::defers`]).

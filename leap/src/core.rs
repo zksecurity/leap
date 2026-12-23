@@ -130,6 +130,7 @@ pub trait Core: 'static {
     /// See `Meta::replace_branch_view`.
     fn replace_branch_view(&mut self, hidden: crate::meta::BranchView) -> crate::meta::BranchState;
     fn swap_branch_view(&mut self, saved: &mut crate::meta::BranchState);
+    fn leave_branch_view(&mut self, saved: crate::meta::BranchState);
     /// See `Meta::finds_imported`.
     fn finds_imported(&self, n: Name) -> bool;
     /// See `Meta::find_revision`.
@@ -179,6 +180,7 @@ pub trait Core: 'static {
 
     // The declaration being elaborated.
     fn reset(&mut self);
+    fn has_large_scratch(&self) -> bool { false }
     /// `reset` of a declaration's settings only, its terms, contexts and metavariables kept.
     fn reset_settings(&mut self);
     /// Hide the declaration being elaborated and the constants its command added (the target first).
@@ -419,6 +421,8 @@ pub trait Core: 'static {
     /// The last declaration of `c` and its persistent prefix.
     fn ctx_tail(&self, c: Ctx) -> Option<(Ctx, u32)>;
     fn ctx_insts(&self, c: Ctx) -> Vec<u32>;
+    fn ctx_filter_insts(&mut self, c: Ctx, allowed_roots: &[u32]) -> Ctx;
+    fn is_custom_inst_ctx(&self, c: Ctx) -> bool;
     fn ctx_erase(&mut self, c: Ctx, xs: &[u32]) -> Ctx;
     /// The context with the types after `base` stripped of binder annotations.
     fn cleanup_lctx_types(&mut self, c: Ctx, base: Ctx) -> Ctx;
@@ -660,7 +664,7 @@ pub trait Core: 'static {
     /// Take up the Meta settings of Lean code calling the engine: the `Meta.Config` its key packs, `zetaDeltaSet`,
     /// `univApprox`, `inTypeClassResolution`, `trackZetaDelta` and `customCanUnfoldPredicate?`, until
     /// `exit_meta_config` brings the engine's back.
-    fn enter_meta_config(&mut self, key: u64, zeta_set: rustc_hash::FxHashSet<u32>, univ_approx: bool, in_tc: bool, track_zeta: bool, can_unfold: Option<crate::meta::CanUnfold>) -> MetaConfigSaved;
+    fn enter_meta_config(&mut self, key: u64, zeta_set: rustc_hash::FxHashSet<u32>, univ_approx: bool, in_tc: bool, track_zeta: bool, can_unfold: Option<(crate::meta::CanUnfold, u64)>) -> MetaConfigSaved;
     /// Bring back the engine's settings; the let variables `whnf` unfolded under `trackZetaDelta`.
     fn exit_meta_config(&mut self, saved: MetaConfigSaved) -> rustc_hash::FxHashSet<u32>;
     fn is_def_eq(&mut self, t: Expr, s: Expr) -> R<bool>;
@@ -714,6 +718,7 @@ pub trait Core: 'static {
     fn check_exponent(&mut self, n: &BigUint, warning: bool) -> bool;
     /// The exponents refused with a warning since the last call, for the caller's message log.
     fn take_refused_exponents(&mut self) -> Vec<BigUint>;
+    fn restore_refused_exponents(&mut self, refused: Vec<BigUint>);
     /// Whether `whnf` reached `maxRecDepth` (`Timeout::RecDepth`), which then no longer fails `tick`.
     fn take_rec_depth_exceeded(&mut self) -> bool;
     /// Lean's `synthPending` on metavariable `m` at `synthPendingDepth` `depth`: synthesize an instance
@@ -793,11 +798,15 @@ pub trait Core: 'static {
     /// The module that declared the constant `n` when an import did (Lean's `findModuleOf?`); `None` for one of the
     /// current module, or with no modules.
     fn module_of(&self, n: Name) -> Option<Name>;
+    /// The module that declared the constant `n`, regardless of `modules.current` (which in the zygote still names
+    /// the last restored module while `Elab::module` is `Name::ANON`).
+    fn defining_module_of(&self, n: Name) -> Option<Name>;
     /// The imported modules whose data the module loads that hold the constant `n`: the module that declared it and
     /// those that realized it independently (an auxiliary declaration such as `Ne.eq_def` that several imports made),
     /// over every copy of the name the module loads; none for one of the current module.
     fn module_holders(&self, n: Name) -> Vec<Name>;
     fn module_holder_pos(&self, n: Name, current: Name, positions: &rustc_hash::FxHashMap<Name, usize>) -> Option<Option<usize>>;
+    fn public_module_holder_pos(&self, n: Name, current: Name, positions: &rustc_hash::FxHashMap<Name, usize>) -> Option<Option<usize>>;
     /// Module `module`'s direct imports in source order, when the modules are known.
     fn module_imports(&self, module: Name) -> Option<(bool, Vec<(Name, bool, bool, bool)>)>;
     /// The header Lean's import gives module `module`, when the modules are known.
@@ -814,6 +823,8 @@ pub trait Core: 'static {
     fn namespace_exported(&mut self, n: Name) -> bool;
     /// The constants of module `module` in its private part, or in its exported one, in the environment's order.
     fn module_constants(&self, module: Name, private: bool) -> Vec<Name>;
+    /// The installed module directory backing imported `ModuleData`, independent of the current realization.
+    fn installed_modules(&self) -> Option<&crate::modules::Modules>;
     /// The names of module `module`'s constants as its `.olean` part of level `private` holds them, without decoding
     /// any constant ([`crate::modules::Modules::part_form`]).
     fn module_part_constant_names(&self, module: Name, private: bool) -> Vec<Name>;
@@ -848,6 +859,8 @@ pub enum EntriesSaved {
     Full {
         entries: crate::meta::localinst::EntriesSnapshot,
         hints: Option<std::sync::Arc<crate::meta::unification_hint::Overlay>>,
+        overlay_red_changes: smallvec::SmallVec<[(Name, crate::info::Red); 4]>,
+        overlay_red_hash: u64,
         xcache: Option<crate::meta::xcache::XCache>,
     },
     SimpOnly,
@@ -1055,6 +1068,9 @@ impl Core for Meta {
     fn swap_branch_view(&mut self, saved: &mut crate::meta::BranchState) {
         Meta::swap_branch_view(self, saved)
     }
+    fn leave_branch_view(&mut self, saved: crate::meta::BranchState) {
+        Meta::leave_branch_view(self, saved)
+    }
     fn branch_take_up(&mut self, n: Name) {
         Meta::branch_take_up(self, n)
     }
@@ -1096,6 +1112,9 @@ impl Core for Meta {
 
     fn reset(&mut self) {
         Meta::reset(self)
+    }
+    fn has_large_scratch(&self) -> bool {
+        self.fvars.capacity() > 1 << 15 || self.ctx_nodes.capacity() > 1 << 15
     }
     fn reset_settings(&mut self) {
         Meta::reset_settings(self)
@@ -1144,6 +1163,9 @@ impl Core for Meta {
     }
     fn repoint_const(&mut self, n: Name, kept: Option<u32>) -> Result<bool, String> {
         let preliminary = self.env.index_of(n).is_some_and(|i| self.kernel.as_ref().is_some_and(|k| k.preliminary_only(i)));
+        // An answer found since either constant of the name was added can depend on it.
+        let added = self.earliest_const_index(n).min(kept.map_or(usize::MAX, |i| i as usize));
+        self.forget_answers_since(added);
         let retracted = self.kernel.as_mut().map(|k| k.retract(&self.env, &[n])).unwrap_or_default();
         if let Some(later) = self.env.index_of(n) {
             self.env.unlist(n, |i| i != later);
@@ -1183,6 +1205,9 @@ impl Core for Meta {
                 return Err(format!("{} was dropped with its environment after the kernel declared it", self.st.names.display(n)));
             }
             self.kernel_pending.retain(|&x| x != n);
+            // An answer found since the constant was added can depend on it, and another can take its name.
+            let added = self.earliest_const_index(n);
+            self.forget_answers_since(added);
             self.env.forget(n);
             // Its earlier installations, which branches Lean code went back from had, leave with it.
             let base = self.module_base_len();
@@ -1412,7 +1437,7 @@ impl Core for Meta {
     }
     fn note_aux_reducibility(&mut self, name: Name, red_before: u64) {
         if self.xcache.red_version == red_before {
-            let cut = self.env.index_of(name).unwrap_or_else(|| self.env.len());
+            let cut = self.earliest_const_index(name);
             self.xcache.keep_older_than(cut);
             self.xcache.red_version = self.info.red.version();
         }
@@ -1420,7 +1445,7 @@ impl Core for Meta {
     fn reconcile_aux_reducibility(&mut self, red_before: u64, changed: &[Name]) {
         if self.xcache.red_version == red_before {
             for &name in changed {
-                let cut = self.env.index_of(name).unwrap_or_else(|| self.env.len());
+                let cut = self.earliest_const_index(name);
                 self.xcache.keep_older_than(cut);
             }
             self.xcache.red_version = self.info.red.version();
@@ -1444,16 +1469,20 @@ impl Core for Meta {
         {
             let has_simp = !simp.is_empty() || !defeq_tags.is_empty() || !simp_erased.is_empty();
             let saved_simp = has_simp.then(|| self.info.save_simp_state());
-            let red_changes = !reducibility.is_empty()
-                && reducibility.iter().any(|&(name, status)| self.info.red.get(&name).copied() != Some(status));
-            let saved_red = red_changes.then(|| (self.info.red.clone(), self.synth.view));
+            let actual_red: smallvec::SmallVec<[(Name, crate::info::Red); 4]> = reducibility.iter()
+                .copied()
+                .filter(|&(name, status)| self.info.red.get(&name).copied() != Some(status))
+                .collect();
+            let red_changes = !actual_red.is_empty();
+            let saved_red = red_changes.then(|| {
+                (self.info.red.clone(), self.synth.view, self.overlay_red_changes.clone(), self.overlay_red_hash)
+            });
             let saved_hints = hints.is_some().then(|| self.hint_overlay.clone());
-            let saved_xcache = (hints.is_some() || !reducibility.is_empty())
-                .then(|| { let env = self.xcache.environment(); std::mem::replace(&mut self.xcache, env) });
             self.simp_only_overlay = Some(crate::meta::localinst::SimpOnlyOverlay::Saved(
-                crate::meta::localinst::LightSaved { simp: saved_simp, red: saved_red, hints: saved_hints, xcache: saved_xcache },
+                crate::meta::localinst::LightSaved { simp: saved_simp, red: saved_red, hints: saved_hints, xcache: None },
             ));
             self.overlay_entries.push(Vec::new());
+            self.overlay_touched.push(false);
             if has_simp {
                 self.apply_entered_records(simp, defeq_tags, simp_erased, &[]);
             }
@@ -1461,24 +1490,25 @@ impl Core for Meta {
                 self.enter_hint_overlay(hints);
             }
             if red_changes {
-                for &(name, status) in reducibility {
-                    self.info.red.insert_if_changed(name, status);
+                for &(name, status) in &actual_red {
+                    self.info.red.insert(name, status);
                     self.info.red.add_extra(None, name, status);
                 }
-                self.reducibility_view_changed();
+                self.push_overlay_reducibility(&actual_red);
+                self.reducibility_overlay_changed();
             }
             return EntriesSaved::SimpOnly;
         }
         self.promote_simp_only();
-        let isolates_xcache = instances.is_some() || hints.is_some() || !reducibility.is_empty()
-            || other.iter().any(|r| matches!(r,
-                crate::record::Record::Instance { .. }
-                | crate::record::Record::Reducibility { .. }
-                | crate::record::Record::UnificationHint { .. }));
-        let saved_xcache = isolates_xcache
-            .then(|| { let env = self.xcache.environment(); std::mem::replace(&mut self.xcache, env) });
-        let saved = EntriesSaved::Full { entries: self.save_entries(), hints: self.hint_overlay.clone(), xcache: saved_xcache };
+        let saved = EntriesSaved::Full {
+            entries: self.save_entries(),
+            hints: self.hint_overlay.clone(),
+            overlay_red_changes: self.overlay_red_changes.clone(),
+            overlay_red_hash: self.overlay_red_hash,
+            xcache: None,
+        };
         self.overlay_entries.push(Vec::new());
+        self.overlay_touched.push(false);
         // The caller's records are its environment's, in force for the native run only.
         self.apply_entered_records(simp, defeq_tags, simp_erased, other);
         if let Some(instances) = instances {
@@ -1487,13 +1517,17 @@ impl Core for Meta {
         if let Some(hints) = hints {
             self.enter_hint_overlay(hints);
         }
-        let red_before = self.info.red.version();
-        for &(name, status) in reducibility {
-            self.info.red.insert_if_changed(name, status);
-            self.info.red.add_extra(None, name, status);
-        }
-        if self.info.red.version() != red_before {
-            self.reducibility_view_changed();
+        let actual_red: smallvec::SmallVec<[(Name, crate::info::Red); 4]> = reducibility.iter()
+            .copied()
+            .filter(|&(name, status)| self.info.red.get(&name).copied() != Some(status))
+            .collect();
+        if !actual_red.is_empty() {
+            for &(name, status) in &actual_red {
+                self.info.red.insert(name, status);
+                self.info.red.add_extra(None, name, status);
+            }
+            self.push_overlay_reducibility(&actual_red);
+            self.reducibility_overlay_changed();
         }
         saved
     }
@@ -1507,11 +1541,13 @@ impl Core for Meta {
         )
     }
     fn exit_entries(&mut self, saved: EntriesSaved) {
-        let (entries, hints, xcache) = match saved {
+        let (entries, hints, overlay_red_changes, overlay_red_hash, xcache) = match saved {
             EntriesSaved::SimpOnly => match self.simp_only_overlay.take().expect("exit_entries SimpOnly without enter_entries") {
                 crate::meta::localinst::SimpOnlyOverlay::Saved(saved) => {
                     let added = self.overlay_entries.pop().expect("exit_entries without enter_entries");
                     debug_assert!(added.is_empty());
+                    let touched = self.overlay_touched.pop().expect("exit_entries without enter_entries");
+                    debug_assert!(!touched, "a record promotes the overlay");
                     self.entries_changed();
                     if let Some(saved_simp) = saved.simp {
                         self.info.restore_simp_state(saved_simp);
@@ -1519,9 +1555,11 @@ impl Core for Meta {
                     if let Some(saved_hints) = saved.hints {
                         self.restore_hint_overlay(saved_hints);
                     }
-                    if let Some((saved_red, saved_view)) = saved.red {
+                    if let Some((saved_red, saved_view, saved_red_changes, saved_red_hash)) = saved.red {
                         self.info.red = saved_red;
-                        self.reducibility_view_changed();
+                        self.overlay_red_changes = saved_red_changes;
+                        self.overlay_red_hash = saved_red_hash;
+                        self.reducibility_overlay_changed();
                         self.synth.view = saved_view;
                     }
                     if let Some(mut xc) = saved.xcache {
@@ -1530,18 +1568,24 @@ impl Core for Meta {
                     }
                     return;
                 }
-                crate::meta::localinst::SimpOnlyOverlay::Promoted(entries, hints, xcache) => (entries, hints, xcache),
+                crate::meta::localinst::SimpOnlyOverlay::Promoted(entries, hints, rc, rh, xcache) => (entries, hints, rc, rh, xcache),
             },
-            EntriesSaved::Full { entries, hints, xcache } => (entries, hints, xcache),
+            EntriesSaved::Full { entries, hints, overlay_red_changes, overlay_red_hash, xcache } => (entries, hints, overlay_red_changes, overlay_red_hash, xcache),
         };
         let added = self.overlay_entries.pop().expect("exit_entries without enter_entries");
+        let touched = self.overlay_touched.pop().expect("exit_entries without enter_entries");
         let (hidden, journal_xcache) = self.close_entry_journal(self.overlay_entries.len());
         self.restore_entries(entries);
+        self.xcache.red_version = self.info.red.version();
+        self.overlay_red_changes = overlay_red_changes;
+        self.overlay_red_hash = overlay_red_hash;
         self.restore_hint_overlay(hints);
         if let Some(mut xc) = xcache.or(journal_xcache) {
             xc.red_version = self.info.red.version();
             self.xcache = xc;
         }
+        // Those in force and those a layer set aside were found with changes the restored entries don't have.
+        if touched { self.xcache.clear_answers(); }
         // The caller's entries go; what the native run added stays, also for an enclosing overlay.
         for (layer, r) in &added {
             self.take_overlay_entry(*layer, r, hidden.sees(*layer));
@@ -1562,6 +1606,7 @@ impl Core for Meta {
     fn reset_command_caches(&mut self) {
         self.view_epoch += 1;
         self.synth.clear_answers();
+        self.xcache.clear_custom_unfold();
         self.caches.diagnostic_whnf.clear();
     }
     fn enter_smart_unfolding(&mut self, enabled: bool) -> Option<Box<crate::meta::SmartUnfoldingSaved>> {
@@ -1713,6 +1758,12 @@ impl Core for Meta {
     }
     fn ctx_insts(&self, c: Ctx) -> Vec<u32> {
         Meta::ctx_insts(self, c)
+    }
+    fn ctx_filter_insts(&mut self, c: Ctx, allowed_roots: &[u32]) -> Ctx {
+        Meta::ctx_filter_insts(self, c, allowed_roots)
+    }
+    fn is_custom_inst_ctx(&self, c: Ctx) -> bool {
+        Meta::is_custom_inst_ctx(self, c)
     }
     fn ctx_erase(&mut self, c: Ctx, xs: &[u32]) -> Ctx {
         Meta::ctx_erase(self, c, xs)
@@ -2118,7 +2169,7 @@ impl Core for Meta {
             | b(!c.no_beta, 13) | b(!c.no_zeta, 14) | b(self.zeta_delta, 15) | b(true, 16) | eta << 17 | proj << 19
             | b(!c.no_zeta_have, 21) | b(!c.no_zeta_unused, 22) | b(self.at_matcher, 23)
     }
-    fn enter_meta_config(&mut self, key: u64, zeta_set: rustc_hash::FxHashSet<u32>, univ_approx: bool, in_tc: bool, track_zeta: bool, can_unfold: Option<crate::meta::CanUnfold>) -> MetaConfigSaved {
+    fn enter_meta_config(&mut self, key: u64, zeta_set: rustc_hash::FxHashSet<u32>, univ_approx: bool, in_tc: bool, track_zeta: bool, can_unfold: Option<(crate::meta::CanUnfold, u64)>) -> MetaConfigSaved {
         let b = |i: u32| key >> i & 1 == 1;
         let transparency = match key & 7 {
             0 => Transparency::All,
@@ -2148,7 +2199,7 @@ impl Core for Meta {
             at_matcher: std::mem::replace(&mut self.at_matcher, b(23)),
             // The Lean context's predicate, or none: a context without one unfolds by the transparency alone.
             can_unfold: match can_unfold {
-                Some(p) => Some(self.enter_can_unfold(p)),
+                Some((p, id)) => Some(self.enter_can_unfold_with_id(p, id)),
                 None => self.suspend_can_unfold(),
             },
             track: track_zeta.then(|| self.enter_zeta_tracking()),
@@ -2292,6 +2343,9 @@ impl Core for Meta {
     fn take_refused_exponents(&mut self) -> Vec<BigUint> {
         Meta::take_refused_exponents(self)
     }
+    fn restore_refused_exponents(&mut self, refused: Vec<BigUint>) {
+        Meta::restore_refused_exponents(self, refused)
+    }
     fn take_rec_depth_exceeded(&mut self) -> bool {
         let exceeded = self.hb.timeout == Some(crate::meta::Timeout::RecDepth);
         if exceeded { self.hb.timeout = None; }
@@ -2410,19 +2464,20 @@ impl Core for Meta {
     fn visible_entry(&self, m: u32, n: Name) -> bool {
         Meta::visible_entry(self, m, n)
     }
+    fn installed_modules(&self) -> Option<&crate::modules::Modules> { Meta::installed_modules(self) }
     fn module_part_constant_names(&self, module: Name, private: bool) -> Vec<Name> {
-        let Some(modules) = self.modules.as_ref() else { return Vec::new() };
+        let Some(modules) = self.installed_modules() else { return Vec::new() };
         let Some(m) = modules.index(module) else { return Vec::new() };
-        let limit = self.env.len().min(self.environment_limit);
+        let limit = self.env.len();
         modules.held_constants(m)
             .filter(|&i| i < limit && modules.part_form(m, i, private).is_some())
             .map(|i| self.env.name_at(i))
             .collect()
     }
     fn module_part_forms(&self, module: Name, private: bool) -> Vec<(usize, bool)> {
-        let Some(modules) = self.modules.as_ref() else { return Vec::new() };
+        let Some(modules) = self.installed_modules() else { return Vec::new() };
         let Some(m) = modules.index(module) else { return Vec::new() };
-        let limit = self.env.len().min(self.environment_limit);
+        let limit = self.env.len();
         modules.held_constants(m)
             .filter(|&i| i < limit)
             .filter_map(|i| Some((i, modules.part_form(m, i, private)?)))
@@ -2479,6 +2534,11 @@ impl Core for Meta {
         let m = modules.of_const(i);
         (Some(m) != modules.current).then(|| modules.name(m))
     }
+    fn defining_module_of(&self, n: Name) -> Option<Name> {
+        let modules = self.modules.as_ref()?;
+        let i = self.env.index_of(n)?;
+        Some(modules.name(modules.of_const(i)))
+    }
     fn module_holders(&self, n: Name) -> Vec<Name> {
         let Some(modules) = self.modules.as_ref() else { return Vec::new() };
         let Some(i) = self.env.index_of(n) else { return Vec::new() };
@@ -2495,6 +2555,21 @@ impl Core for Meta {
         holders
     }
     fn module_holder_pos(&self, n: Name, current: Name, positions: &rustc_hash::FxHashMap<Name, usize>) -> Option<Option<usize>> {
+        self.module_holder_pos_in(n, current, positions, false)
+    }
+    fn public_module_holder_pos(&self, n: Name, current: Name, positions: &rustc_hash::FxHashMap<Name, usize>) -> Option<Option<usize>> {
+        self.module_holder_pos_in(n, current, positions, true)
+    }
+    fn dt_path(&mut self, e: Expr, no_index_at_args: bool) -> R<Vec<crate::meta::discr::Key>> {
+        Meta::dt_path(self, e, no_index_at_args)
+    }
+}
+
+
+impl Meta {
+    fn module_holder_pos_in(
+        &self, n: Name, current: Name, positions: &rustc_hash::FxHashMap<Name, usize>, public_only: bool,
+    ) -> Option<Option<usize>> {
         let modules = self.modules.as_ref()?;
         let i = self.env.index_of(n)?;
         let owner_id = modules.of_const(i);
@@ -2506,9 +2581,9 @@ impl Core for Meta {
         let mut all_current = true;
         let copies = std::iter::once(i).chain(self.env.copies(n).into_iter().flatten().map(|&j| j as usize));
         for j in copies {
-            for m in modules.holders(self.visible_constants.as_ref(), j) {
+            let mut visit = |m: u32| {
                 if Some(m) == modules.current || !self.loads_module_data(m) {
-                    continue;
+                    return;
                 }
                 let name = modules.name(m);
                 if name != current {
@@ -2520,6 +2595,11 @@ impl Core for Meta {
                         None => p,
                     });
                 }
+            };
+            if public_only {
+                for m in modules.public_holders(self.visible_constants.as_ref(), j) { visit(m); }
+            } else {
+                for m in modules.holders(self.visible_constants.as_ref(), j) { visit(m); }
             }
         }
         if min_pos.is_some() {
@@ -2529,9 +2609,6 @@ impl Core for Meta {
             return Some(None);
         }
         None
-    }
-    fn dt_path(&mut self, e: Expr, no_index_at_args: bool) -> R<Vec<crate::meta::discr::Key>> {
-        Meta::dt_path(self, e, no_index_at_args)
     }
 }
 

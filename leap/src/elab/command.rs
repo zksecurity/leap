@@ -808,24 +808,6 @@ impl<C: Core> Elab<C> {
         })
     }
 
-    /// Lean 4.37 `isDeprecatedDeclSyntax`: whether `cmd` is a declaration with `@[deprecated]`,
-    /// possibly preceded by further `in` commands.
-    fn is_deprecated_decl_stx(&mut self, mut cmd: &Stx) -> bool {
-        while cmd.node_kind() == Some(self.k.in_cmd) {
-            let Some(next) = cmd.args().get(2) else { return false };
-            cmd = next;
-        }
-        if cmd.node_kind() != Some(self.k.declaration) {
-            return false;
-        }
-        let Some(mods) = cmd.args().first() else { return false };
-        let Some(opt_attrs) = mods.args().get(1) else { return false };
-        let Some(attrs) = opt_attrs.args().first() else { return false };
-        let Some(sep) = attrs.args().get(1) else { return false };
-        let deprecated = self.m.n("Lean.deprecated");
-        sep.args().iter().step_by(2).any(|a| a.args().get(1).and_then(|x| x.node_kind()) == Some(deprecated))
-    }
-
     /// `elabCommand` past `expandMacroImpl?` for `stx`; `builtin_macros` when the native elaborator stands for the
     /// builtin macros of a `declaration` or `mutual` command (their expansions' scopes are its).
     fn elab_command_kind(&mut self, stx: &Stx, syntax: &Syntax, builtin_macros: bool, schedule: Schedule<'_, C>) -> R<()> {
@@ -843,34 +825,15 @@ impl<C: Core> Elab<C> {
                 None
             }
         };
-        // `Lean.Parser.Command.InternalSyntax.without_check_deprecated` (Lean 4.37):
-        // disables deprecation warnings while elaborating the inner command.
-        if stx.node_kind() == Some(self.m.n("Lean.Parser.Command.InternalSyntax.without_check_deprecated")) {
-            let prev = std::mem::replace(&mut self.check_deprecated, false);
-            let r = self.elab_nested_command(&stx.args()[1]);
-            self.check_deprecated = prev;
-            return r;
-        }
         // `cmd₁ in cmd₂` is Lean's macro for `section cmd₁ end_local_scope 1 cmd₂ end`: the local attribute entries
         // `cmd₂` adds reach the enclosing scope too (`ScopedEnvExtension.addLocalEntry` past a non-delimiting scope).
         // Its scopes are those of `elabCommand` on the expansion: `expandInCmd`'s attempt, the sequence and `section`
         // before `cmd₁`, `end_local_scope` before `cmd₂`, and `end`.
-        // In Lean 4.37, if `cmd₂` is a `@[deprecated]` declaration (possibly preceded by further `in` commands),
-        // `cmd₁` is wrapped in `without_check_deprecated`.
         if stx.node_kind() == Some(self.k.in_cmd) {
             let ns = self.command.scope.ns;
-            let dep_cmd2 = self.is_deprecated_decl_stx(&stx.args()[2]);
             self.take_macro_scopes(3);
             self.push_scope(Name::ANON, ns)?;
-            let r = (if dep_cmd2 {
-                self.take_macro_scopes(1);
-                let prev = std::mem::replace(&mut self.check_deprecated, false);
-                let res = self.elab_nested_command(&stx.args()[0]);
-                self.check_deprecated = prev;
-                res
-            } else {
-                self.elab_nested_command(&stx.args()[0])
-            }).and_then(|_| {
+            let r = self.elab_nested_command(&stx.args()[0]).and_then(|_| {
                 self.take_macro_scopes(1);
                 self.end_local_scope(1);
                 self.elab_nested_command(&stx.args()[2])
@@ -3468,6 +3431,7 @@ impl<C: Core> Elab<C> {
         debug_assert_eq!(self.effects.entries.layer, crate::record::MODULE_LAYER, "a file's command ends in the module's layer");
         if std::mem::take(&mut self.read_selected) { self.restore_frame_selection(); }
         self.new_entries.discard_hidden();
+        self.command.mod_uses.settle();
         self.m.settle_record_layers();
         if super::lean_meta::settle_record_layers::<C>() {
             self.settle_scope_layers();
@@ -3491,8 +3455,7 @@ impl<C: Core> Elab<C> {
         }
         // `mkMapDeclarationExtension`'s export: the entries of the declarations the module's environment contains.
         if !self.command.branch_only_realized.is_empty() {
-            let branch = &self.command.branch_only_realized;
-            effects.entries.retain(|r| !matches!(r, crate::record::Record::FunIndInfo { name, .. } | crate::record::Record::CongrKinds { name, .. } if branch.contains(name)));
+            effects.entries.retain(|r| self.command.exports_declaration_entry(r));
         }
         effects
     }

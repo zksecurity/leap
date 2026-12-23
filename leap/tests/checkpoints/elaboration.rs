@@ -292,6 +292,12 @@ fn synth_cache_spans_cleaned_locals() {
     check_project(&[("Aeneas", include_str!("../fixtures/synth_cache_cleaned_locals.lean"))]);
 }
 
+/// Typeclass search stays within the default heartbeat budget when a local `let` or `have` carries a delayed proof.
+#[test]
+fn delayed_let_value_does_not_exhaust_synth_heartbeats() {
+    check_project(&[("Aeneas", include_str!("../fixtures/delayed_let_synth_budget.lean"))]);
+}
+
 /// Instance retrieval keeps a goal's candidates per reduction settings: a let-bound type a search under simp's
 /// `zetaDelta := false` left folded unfolds in a later search under `zetaDelta := true`.
 #[test]
@@ -1262,6 +1268,25 @@ fn open_root_renaming() {
     check_project(&[("CompPoly", include_str!("../fixtures/open_root_renaming.lean"))]);
 }
 
+/// Native Meta and simp entries take over environment additions and erasures a metaprogram made in the same command.
+#[test]
+fn metaprogram_environment_overlay_reaches_native_meta_and_simp() {
+    check_project(&[("Aeneas", include_str!("../fixtures/meta_env_overlay.lean"))]);
+}
+
+/// An instance answer found through a `local unif_hint` ends with the hint, also when its search took the comparison
+/// that used the hint from an earlier one.
+#[test]
+fn instance_answers_end_with_the_unification_hint_they_used() {
+    check_project(&[("CompPoly", include_str!("../fixtures/local_unification_hint.lean"))]);
+}
+
+/// A comparison that ran an instance search depends on the instances it found, and so does an answer that reuses it.
+#[test]
+fn instance_answers_end_with_the_local_instance_their_unification_hint_used() {
+    check_project(&[("CompPoly", include_str!("../fixtures/local_instance_of_a_unification_hint.lean"))]);
+}
+
 /// A comparison of closed terms that ran an instance search is not reused where the local instances differ.
 #[test]
 fn comparisons_with_instance_searches_follow_the_local_instances() {
@@ -1274,14 +1299,28 @@ fn comparisons_forget_an_earlier_calls_results_in_every_setting() {
     check_project(&[("Aeneas", include_str!("../fixtures/comparison_cache_sets.lean"))]);
 }
 
-/// Typeclass search stays within the default heartbeat budget when a local `let` or `have` carries a delayed proof.
+/// Two scoped registrations of one instance, before and after its type's constant became reducible, have different
+/// keys, and an answer found with one is no answer for the other.
 #[test]
-fn delayed_let_value_does_not_exhaust_synth_heartbeats() {
-    check_project(&[("Aeneas", include_str!("../fixtures/delayed_let_synth_budget.lean"))]);
+fn instance_answers_tell_registrations_with_other_keys_apart() {
+    check_project(&[("CompPoly", include_str!("../fixtures/scoped_instance_keys.lean"))]);
 }
 
-/// Native Meta and simp entries take over environment additions and erasures a metaprogram made in the same command.
+/// The keys of a local instance follow the reducibility statuses at each of its attributes, not only at the first.
 #[test]
-fn metaprogram_environment_overlay_reaches_native_meta_and_simp() {
-    check_project(&[("Aeneas", include_str!("../fixtures/meta_env_overlay.lean"))]);
+fn local_instances_have_the_keys_of_their_own_attribute() {
+    check_project(&[("CompPoly", include_str!("../fixtures/local_instance_keys.lean"))]);
+}
+
+/// Erasures of different instances are told apart also where the instances' type no longer unfolds to their class.
+#[test]
+fn erased_instances_leave_the_class_they_were_registered_for() {
+    check_project(&[("CompPoly", include_str!("../fixtures/erased_instances_of_a_folded_class.lean"))]);
+}
+
+/// An instance answer keeps the binder names of the goal it was found for: a proof's answers are not those of later
+/// declarations.
+#[test]
+fn instance_answers_of_a_proof_end_with_it() {
+    check_project(&[("CompPoly", include_str!("../fixtures/instance_answers_of_a_proof.lean"))]);
 }

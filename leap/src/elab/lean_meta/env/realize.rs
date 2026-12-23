@@ -320,7 +320,7 @@ impl Exts {
 /// Convert the value written into a cell that outlives its invocation, replacing `previous`: as a changed extension
 /// state is, sharing the parts earlier writes already certified, so that a cell updated once per command (a module's
 /// list of commands, linter states) costs what changed, not what it holds.
-pub(in crate::elab::lean_meta) fn retain_cell_value<C: Core>(rt: &mut Rt<H<C>>, value: Ref<'_>, previous: usize) -> R<Obj> {
+pub(in crate::elab::lean_meta) fn retain_cell_value<C: Core>(rt: &mut Rt<H<C>>, target: usize, value: Ref<'_>, previous: usize) -> R<Obj> {
     if rt.host.exts.realizations.invocation == BOOTSTRAP_CONTEXT {
         // Before the elaborator attaches, values cannot contain its local handles. Any cells
         // reachable from them will have a different context from later elaboration calls.
@@ -328,14 +328,14 @@ pub(in crate::elab::lean_meta) fn retain_cell_value<C: Core>(rt: &mut Rt<H<C>>, 
         return Ok(value.to_owned());
     }
     let mut objects = std::mem::take(&mut rt.host.exts.realizations.objects);
-    let r = objects.copy_cell(rt, value, previous);
+    let r = objects.copy_cell(rt, target, value, previous);
     rt.host.exts.realizations.objects = objects;
     r
 }
 
 /// `o` (borrowed) made lasting with its immutable compound values published, so that later values sharing them
 /// convert only what they add.
-pub(in crate::elab::lean_meta) fn published<C: Core, T: lean_rt::verified::Shape>(rt: &mut Rt<H<C>>, o: Ref<'_, T>) -> R<Obj<T>> {
+pub(in crate::elab::lean_meta) fn published<C: Core, T: lean_rt::verified::Shape + lean_rt::obj::Erasable>(rt: &mut Rt<H<C>>, o: Ref<'_, T>) -> R<Obj<T>> {
     let mut objects = std::mem::take(&mut rt.host.exts.realizations.objects);
     let r = objects.copy_published(rt, o.erase());
     rt.host.exts.realizations.objects = objects;
@@ -352,7 +352,7 @@ pub(super) fn version_state_value<C: Core>(rt: &mut Rt<H<C>>, v: usize, o: Obj) 
 }
 
 /// Freeze a borrowed value's declaration-local handles without indexing transient nodes in `Published`.
-pub(in crate::elab::lean_meta) fn transient<C: Core, T: lean_rt::verified::Shape>(rt: &mut Rt<H<C>>, value: Ref<'_, T>) -> R<Obj<T>> {
+pub(in crate::elab::lean_meta) fn transient<C: Core, T: lean_rt::verified::Shape + lean_rt::obj::Erasable>(rt: &mut Rt<H<C>>, value: Ref<'_, T>) -> R<Obj<T>> {
     let mut objects = std::mem::take(&mut rt.host.exts.realizations.objects);
     let r = objects.copy_immutable(rt, value.erase());
     rt.host.exts.realizations.objects = objects;
@@ -360,7 +360,7 @@ pub(in crate::elab::lean_meta) fn transient<C: Core, T: lean_rt::verified::Shape
 }
 
 /// Make a borrowed value lasting, preserving immutable or persistent objects and copying shared mutable objects.
-pub(in crate::elab::lean_meta) fn owned<C: Core, T: lean_rt::verified::Shape>(rt: &mut Rt<H<C>>, value: Ref<'_, T>) -> R<Obj<T>> {
+pub(in crate::elab::lean_meta) fn owned<C: Core, T: lean_rt::verified::Shape + lean_rt::obj::Erasable>(rt: &mut Rt<H<C>>, value: Ref<'_, T>) -> R<Obj<T>> {
     owned_state(rt, value.erase())?.0.downcast::<T>().map_err(Trap)
 }
 
@@ -392,20 +392,64 @@ pub(super) fn imported_state_checked<C: Core>(rt: &mut Rt<H<C>>, input: Ref<'_>,
     r
 }
 
+pub(super) fn imported_state_checked_escaped<C: Core>(rt: &mut Rt<H<C>>, input: Ref<'_>, previous: Ref<'_>) -> R<(Obj, bool, super::super::handles::EscapedKind)> {
+    let mut objects = std::mem::take(&mut rt.host.exts.realizations.objects);
+    let r = objects.copy_import_checked_escaped(rt, input, previous);
+    rt.host.exts.realizations.objects = objects;
+    r
+}
+
 pub(in crate::elab::lean_meta) fn check_global_constant<C: Core>(rt: &mut Rt<H<C>>, value: Ref<'_>) -> bool {
     rt.host.exts.realizations.objects.is_immutable_graph(value, &mut rt.host.hs, &rt.host.im)
 }
 
-pub(super) fn is_certified<C: Core>(rt: &mut Rt<H<C>>, value: Ref<'_>) -> bool {
+pub(in crate::elab::lean_meta) fn is_certified<C: Core>(rt: &mut Rt<H<C>>, value: Ref<'_>) -> bool {
     rt.host.exts.realizations.objects.is_certified(value, &mut rt.host.hs, &rt.host.im)
 }
 
-pub(super) fn is_immutable_graph<C: Core>(rt: &mut Rt<H<C>>, value: Ref<'_>) -> bool {
+pub(in crate::elab::lean_meta) fn is_immutable_graph<C: Core>(rt: &mut Rt<H<C>>, value: Ref<'_>) -> bool {
     rt.host.exts.realizations.objects.is_immutable_graph(value, &mut rt.host.hs, &rt.host.im)
 }
 
-pub(super) fn certify_pure_root<C: Core>(rt: &mut Rt<H<C>>, root: Ref<'_>) {
+pub(in crate::elab::lean_meta) fn certify_pure_root<C: Core>(rt: &mut Rt<H<C>>, root: Ref<'_>) {
     rt.host.exts.realizations.objects.certify_pure_root(root, &mut rt.host.hs, &rt.host.im);
+}
+
+pub(in crate::elab::lean_meta) fn note_escaped_cell<C: Core>(rt: &mut Rt<H<C>>, addr: usize) {
+    rt.host.exts.realizations.objects.note_escaped_cell(addr);
+}
+
+pub(in crate::elab::lean_meta) fn note_escaped_ref_cell<C: Core>(rt: &mut Rt<H<C>>, addr: usize) {
+    rt.host.exts.realizations.objects.note_escaped_ref_cell(addr);
+}
+
+pub(in crate::elab::lean_meta) fn certify_escaped<C: Core>(rt: &mut Rt<H<C>>, root: Ref<'_>) {
+    rt.host.exts.realizations.objects.certify_escaped(root, &mut rt.host.hs, &rt.host.im);
+}
+
+pub(in crate::elab::lean_meta) fn certify_escaped_with_refs<C: Core>(rt: &mut Rt<H<C>>, root: Ref<'_>) {
+    rt.host.exts.realizations.objects.certify_escaped_with_refs(root, &mut rt.host.hs, &rt.host.im);
+}
+
+pub(in crate::elab::lean_meta) fn verify_pure_publish() -> bool {
+    super::super::handles::verify_pure_publish()
+}
+
+pub(in crate::elab::lean_meta) fn certify_escaped_batch<C: Core, const ALLOW_REFS: bool>(
+    rt: &mut Rt<H<C>>,
+    verify_roots: &[Ref<'_>],
+    visit: impl FnOnce(&mut dyn FnMut(Ref<'_>) -> bool),
+) {
+    rt.host.exts.realizations.objects.certify_escaped_batch::<ALLOW_REFS>(&mut rt.host.hs, &rt.host.im, verify_roots, visit);
+}
+
+pub(in crate::elab::lean_meta) fn is_escaped<C: Core>(rt: &Rt<H<C>>, value: Ref<'_>) -> bool {
+    rt.host.exts.realizations.objects.is_escaped(value)
+}
+
+#[cfg(test)]
+pub(in crate::elab::lean_meta) fn end_module_for_test<C: Core>(rt: &mut Rt<H<C>>) {
+    rt.host.exts.realizations.objects.end_module();
 }
 
 pub(super) fn certify_imported_pair<C: Core>(rt: &mut Rt<H<C>>, entries: Ref<'_>, whole: Ref<'_>, payload_stable: bool) {
@@ -428,6 +472,9 @@ impl Scopes {
     pub(super) fn memo_cells_len(&self) -> usize { self.memo_cells.len() }
     pub(super) fn end_declaration(&mut self) { self.objects.end_declaration(); }
     pub(super) fn active(&self) -> usize { self.active }
+    pub(super) fn is_import_root(&self, module: Name) -> bool {
+        self.import_roots.values().any(|c| c.module == module)
+    }
     pub(super) fn finish_initializers(&mut self, module: Name) { self.imported.remove(&module.0); }
     pub(super) fn end_module(&mut self) {
         self.objects.end_module();
@@ -514,7 +561,7 @@ pub(super) fn context_module<C: Core>(rt: &mut Rt<H<C>>, id: usize) -> Name {
 pub(super) fn in_import_root<C: Core>(rt: &Rt<H<C>>, id: usize) -> bool {
     if id == 0 { return false; }
     let module = rt.host.exts.realizations.context(id).module;
-    rt.host.exts.realizations.import_roots.values().any(|c| c.module == module)
+    rt.host.exts.realizations.is_import_root(module)
 }
 
 /// Whether the running context's extensions have their imported states ([`Context::extensions_loaded`]).
@@ -677,7 +724,7 @@ fn freeze_context<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>, imported: boo
         let current_id = rt.host.exts.artifacts.module_names.ids.get(current.as_str()).copied();
         let mut changed_project = false;
         if let Some(cid) = current_id {
-            if view.project.iter().any(|(m, _)| *m == cid) {
+            if Some(cid) != view.main_module && view.project.iter().any(|(m, _)| *m == cid) {
                 view.project.retain(|(m, _)| *m != cid);
                 changed_project = true;
             }
@@ -1363,7 +1410,7 @@ pub(super) fn with_environment<C: Core, T>(rt: &mut Rt<H<C>>, env: super::Env<'_
 }
 
 /// A write to a saved environment creates a new branch, leaving its declaration-time context intact.
-pub(super) fn with_core_environment<C: Core>(rt: &mut Rt<H<C>>, state: super::CoreRef<'_>, f: impl FnOnce(&mut Rt<H<C>>) -> R<Obj>) -> R<Obj> {
+pub(super) fn with_core_environment<C: Core, T>(rt: &mut Rt<H<C>>, state: super::CoreRef<'_>, f: impl FnOnce(&mut Rt<H<C>>) -> R<T>) -> R<T> {
     let id = state.with_value(rt, |st| super::Env::lean(st.env()).scope());
     if id == 0 || rt.host.exts.realizations.active == id { return f(rt); }
     isolated_scope(rt, id, false, |rt| {

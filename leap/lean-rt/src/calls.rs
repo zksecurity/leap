@@ -3423,6 +3423,48 @@ pub fn lazy_discr_pre_push<H: Host>(rt: &mut Rt<H>, field0: Erased, d: Obj<LazyP
     rt.call_stub(568, (field0, d, k, e, ))
 }
 
+/// `Lean.Core.instantiateValueLevelParams : Lean.ConstantInfo → List Lean.Level → optParam Bool Bool.false → Lean.Core.CoreM Lean.Expr`
+#[inline(always)]
+pub fn core_instantiate_value_level_params<H: Host>(rt: &mut Rt<H>, c: Ref<'_, ConstantInfo>, us: Obj<List<Level>>, allow_opaque: bool, a: Ref<'_, CoreContext>, a4: Ref<'_, StRef<CoreState>>, field5: Erased) -> R<Obj<EstOut<Any, Any, Expr>>> {
+    rt.call_stub(569, (c, us, allow_opaque, a, a4, field5, ))
+}
+
+/// `Lean.Expr.betaRev : Lean.Expr → Array Lean.Expr → optParam Bool Bool.false → optParam Bool Bool.false → Lean.Expr`
+#[inline(always)]
+pub fn expr_beta_rev<H: Host>(rt: &mut Rt<H>, f: Obj<Expr>, rev_args: Ref<'_, Array<Expr>>, use_zeta: bool, preserve_m_data: bool) -> R<Obj<Expr>> {
+    rt.call_stub(570, (f, rev_args, use_zeta, preserve_m_data, ))
+}
+
+/// `_private.Lean.Environment.0.Lean.AsyncConsts.find? : Lean.AsyncConsts✝ → Lean.Name → Option Lean.AsyncConst✝`
+#[inline(always)]
+pub fn async_consts_find<H: Host>(rt: &mut Rt<H>, aconsts: Ref<'_, Any>, decl_name: Ref<'_, Name>) -> R<Obj<Opt<Any>>> {
+    rt.call_stub(571, (aconsts, decl_name, ))
+}
+
+/// `_private.Lean.Environment.0.Lean.AsyncConsts.findRecAndParent? : Lean.AsyncConsts✝ → Lean.Name → Option (Prod Lean.AsyncConst✝ (Option Lean.AsyncConst✝))`
+#[inline(always)]
+pub fn async_consts_find_parent<H: Host>(rt: &mut Rt<H>, aconsts: Obj<Any>, decl_name: Obj<Name>) -> R<Obj<Opt<Prod<Any, Opt<Any>>>>> {
+    rt.call_stub(572, (aconsts, decl_name, ))
+}
+
+/// `Std.DTreeMap.Internal.Impl.Const.get?._at_.Lean.NameMap.find?.spec_0._redArg`, of `Std.DTreeMap.Internal.Impl.Const.get? : {α : Type u} → {δ : Type w} → [Ord α] → (Std.DTreeMap.Internal.Impl α fun x => δ) → α → Option δ`
+#[inline(always)]
+pub fn realization_find<H: Host>(rt: &mut Rt<H>, t: Ref<'_, TreeImpl<Name, Any>>, k: Ref<'_, Name>) -> R<Obj<Opt<Any>>> {
+    rt.call_stub(573, (t, k, ))
+}
+
+/// `_private.Lean.Environment.0.Lean.EnvExtension.getStateImpl._redArg`, of `_private.Lean.Environment.0.Lean.EnvExtension.getStateImpl : {σ : Type} → [Inhabited σ] → Lean.EnvExtension σ → Array Lean.EnvExtensionState → σ`
+#[inline(always)]
+pub fn env_ext_state_impl<H: Host>(rt: &mut Rt<H>, field0: Ref<'_, Any>, ext: Ref<'_, EnvExtension<Any>>, exts: Ref<'_, Array<Any>>) -> R<Obj<Any>> {
+    rt.call_stub(574, (field0, ext, exts, ))
+}
+
+/// `_private.Lean.Meta.Tactic.Simp.Main.0.Lean.Meta.Simp.recordSimpUses : Lean.Meta.Simp.State → Lean.Meta.MetaM Unit`
+#[inline(always)]
+pub fn record_simp_uses<H: Host>(rt: &mut Rt<H>, s: Ref<'_, MetaSimpState>, a: Ref<'_, MetaContext>, a2: Ref<'_, StRef<MetaState>>, a3: Ref<'_, CoreContext>, a4: Ref<'_, StRef<CoreState>>, field5: Erased) -> R<Obj<EstOut<Any, Any, Any>>> {
+    rt.call_stub(575, (s, a, a2, a3, a4, field5, ))
+}
+
 /// Each function's name and signature, by its index.
 pub const CALLS: &[(&str, Sig)] = &[
     ("Leap.nativeFixedTerm", Sig { params: &[<Obj<Nat> as Param>::PASS], result: <Obj<Any> as Param>::PASS }),
@@ -3994,4 +4036,11 @@ pub const CALLS: &[(&str, Sig)] = &[
     ("Lean.Meta.LazyDiscrTree.blacklistInsertion", Sig { params: &[<Obj<Any> as Param>::PASS, <Obj<Name> as Param>::PASS], result: <bool as Param>::PASS }),
     ("Lean.Linter.isDeprecated", Sig { params: &[<Obj<Any> as Param>::PASS, <Obj<Name> as Param>::PASS], result: <bool as Param>::PASS }),
     ("Lean.Meta.LazyDiscrTree.PreDiscrTree.push", Sig { params: &[<Erased as Param>::PASS, <Obj<LazyPreDiscrTree<Any>> as Param>::PASS, <Obj<LazyDiscrKey> as Param>::PASS, <Obj<Prod<Array<Expr>, Prod<Prod<LocalContext, Array<LocalInstance>>, Any>>> as Param>::PASS], result: <Obj<LazyPreDiscrTree<Any>> as Param>::PASS }),
+    ("Lean.Core.instantiateValueLevelParams", Sig { params: &[<Ref<'static, ConstantInfo> as Param>::PASS, <Obj<List<Level>> as Param>::PASS, <bool as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Expr>> as Param>::PASS }),
+    ("Lean.Expr.betaRev", Sig { params: &[<Obj<Expr> as Param>::PASS, <Ref<'static, Array<Expr>> as Param>::PASS, <bool as Param>::PASS, <bool as Param>::PASS], result: <Obj<Expr> as Param>::PASS }),
+    ("_private.Lean.Environment.0.Lean.AsyncConsts.find?", Sig { params: &[<Ref<'static, Any> as Param>::PASS, <Ref<'static, Name> as Param>::PASS], result: <Obj<Opt<Any>> as Param>::PASS }),
+    ("_private.Lean.Environment.0.Lean.AsyncConsts.findRecAndParent?", Sig { params: &[<Obj<Any> as Param>::PASS, <Obj<Name> as Param>::PASS], result: <Obj<Opt<Prod<Any, Opt<Any>>>> as Param>::PASS }),
+    ("Std.DTreeMap.Internal.Impl.Const.get?._at_.Lean.NameMap.find?.spec_0._redArg", Sig { params: &[<Ref<'static, TreeImpl<Name, Any>> as Param>::PASS, <Ref<'static, Name> as Param>::PASS], result: <Obj<Opt<Any>> as Param>::PASS }),
+    ("_private.Lean.Environment.0.Lean.EnvExtension.getStateImpl._redArg", Sig { params: &[<Ref<'static, Any> as Param>::PASS, <Ref<'static, EnvExtension<Any>> as Param>::PASS, <Ref<'static, Array<Any>> as Param>::PASS], result: <Obj<Any> as Param>::PASS }),
+    ("_private.Lean.Meta.Tactic.Simp.Main.0.Lean.Meta.Simp.recordSimpUses", Sig { params: &[<Ref<'static, MetaSimpState> as Param>::PASS, <Ref<'static, MetaContext> as Param>::PASS, <Ref<'static, StRef<MetaState>> as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Any>> as Param>::PASS }),
 ];

@@ -1579,10 +1579,16 @@ fn build_with(
                     && (in_process_single || stripe.is_none() || lane.is_none())
                     && sequential.len() == 0
                     && cx.reference.is_none();
-                let s = module(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, &mut stages, None);
+                let forget_lane_state = recovery::in_lane()
+                    && !batch_has_more
+                    && run_main.is_none()
+                    && cx.reference.is_none();
+                let s = module(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, forget_lane_state, &mut stages, None);
                 let reads = if cache.is_some() { crate::elab::lean_meta::take_file_reads(&mut cx.e) } else { None };
                 let file_name = if cache.is_some() { crate::elab::lean_meta::take_file_name_verdict(&mut cx.e) } else { None };
-                cx.e.leave_local_simp_scope(0);
+                if !(forget_lane_state && matches!(s, Status::Built { .. })) {
+                    cx.e.leave_local_simp_scope(0);
+                }
                 // The module's messages (`M.messages`, `line:column: severity: text`), as Lean's build prints them.
                 let msgs = cx.e.take_module_messages();
                 let messages = if msgs.is_empty() { String::new() } else { msgs.join("\n") + "\n" };
@@ -2986,7 +2992,10 @@ fn replay_projected_modules(cx: &mut Cx, replay: Vec<(usize, crate::kernel::work
         let registration = (mapped.index, mapped.name.clone());
         kernel.register_modules(std::slice::from_ref(&registration)).expect("register a workspace dependency");
         kernel.import_cached_section(mapped, at.clone())
-            .unwrap_or_else(|e| panic!("replaying workspace dependency {}: {e}", native.name));
+            .unwrap_or_else(|e| match crate::artifact::hash_of(&at.path) {
+                Some(artifact) if kernel.alive() => super::partial::refused(&artifact, Some(&native.name), &e),
+                _ => panic!("replaying workspace dependency {}: {e}", native.name),
+            });
         sources.registered.push(registration);
         meta.kernel_replayed.push((native.index, at.clone(), true));
         native.partial_axioms.clear();
@@ -3738,8 +3747,8 @@ fn cache_scope(
     }
     Some(match verdict {
         FileNameVerdict::Unobserved => Scope::Portable,
-        FileNameVerdict::Prefix { last, digest } => Scope::Conditional { prefix: Some((last, digest)) },
-        FileNameVerdict::Full => Scope::Conditional { prefix: None },
+        FileNameVerdict::Prefix { last, digest } => Scope::Conditional { prefix: Some((last, digest)), named: false },
+        FileNameVerdict::Full { named } => Scope::Conditional { prefix: None, named },
     })
 }
 
@@ -3837,7 +3846,7 @@ pub(super) fn enter_module_lean_meta(cx: &Cx) {
 /// With `stop_after`, it stops after that top-level command and its linters, as [`Status::Probed`], its declarations
 /// not submitted to the kernel.
 #[allow(clippy::too_many_arguments)]
-fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usize, settings: Option<&str>, drop_export_after_start: bool, stages: &mut Stages, stop_after: Option<usize>) -> Status {
+fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usize, settings: Option<&str>, drop_export_after_start: bool, forget_lane_state: bool, stages: &mut Stages, stop_after: Option<usize>) -> Status {
     use crate::parse::module::Frontend;
     use crate::parse::parsers::Src;
     let mut mod_phase = crate::instr::raw();
@@ -3916,6 +3925,29 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             cx.retire_kernel(why);
         }
     };
+    // Lean's frontend stops at a header whose parse logged errors: they are the module's messages, and neither its
+    // imports nor its commands are processed. The messages are positioned in the file without importing anything.
+    if !fe.file.errors.is_empty() {
+        if let Err(reason) = crate::elab::lean_meta::diagnostic_file(&mut cx.e, &file.to_string_lossy(), &text) {
+            drain_pending_begin(cx);
+            return Status::Failed { stage: "parse", command: None, line: None, kind: None, reason };
+        }
+        for (pos, end, msg) in std::mem::take(&mut fe.file.errors) {
+            if let Err(x) = cx.e.log_parse_error(pos, end, msg) {
+                let reason = message(&mut cx.e, x);
+                drain_pending_begin(cx);
+                return Status::Failed { stage: "parse", command: None, line: None, kind: None, reason };
+            }
+        }
+        let errors = cx.e.command_logged_errors();
+        drain_pending_begin(cx);
+        return Status::Failed { stage: "parse", command: None, line: None, kind: None, reason: errors.join("\n") };
+    }
+    // Lean's environment construction finds a declaration two imports both define, once the header is processed.
+    if let Some(reason) = cx.e.m.import_conflict() {
+        drain_pending_begin(cx);
+        return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
+    }
     if let Err(reason) = crate::elab::lean_meta::begin_module(&mut cx.e, &file.to_string_lossy(), &text, settings) {
         drain_pending_begin(cx);
         return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
@@ -4542,7 +4574,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         }
         return failed;
     }
-    let imports = fe.imports.clone();
+    let imports = std::mem::take(&mut fe.imports);
     if drop_export_after_start {
         fe.scopes.clear();
         fe.scopes.shrink_to_fit();
@@ -4552,6 +4584,10 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         cx.ps = Lent::new(empty_ps);
         crate::elab::return_freed_memory();
         startup_phase("module drop parsers", &mut mod_phase);
+    } else if forget_lane_state {
+        // Single-module forked lanes `_exit` right after publishing without dropping `cx`: forgetting `fe` avoids
+        // CoW-dirtying inherited zygote `Arc`/`Rc` refcounts in `fe.scopes` (`discr::Node`, `TokenStr`) on drop.
+        std::mem::forget(fe);
     }
     let e = &mut cx.e;
     let mut entries = std::mem::take(&mut e.module_records);
@@ -4564,6 +4600,11 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     entries.retain(|r| !matches!(r, crate::record::Record::ExtraModUse { .. }));
     entries.extend(uses.into_iter().map(|(module, exported, meta)| crate::record::Record::ExtraModUse { module, exported, meta }));
     let entries = module_records(e, entries, &own);
+    if let Some(kernel) = &mut e.m.kernel {
+        let i0 = crate::instr::count_with_workers();
+        kernel.keep_module(&e.m.env, &own);
+        stages.check += delta(crate::instr::count_with_workers(), i0);
+    }
     let refs: Vec<&crate::env::Const> = consts.iter().collect();
     if !refs.is_empty() {
         // The kernel checks while the caller writes the module's persistent-extension entries.
@@ -4624,7 +4665,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     let parser = crate::parse::state::Module { imports, entries: parser_entries };
     let s = finish(cx, m, k, stock, start, &refs, &entries, &parser, region, drop_export_after_start, stages);
     startup_phase("module finish", &mut mod_phase);
-    if !drop_export_after_start && !matches!(s, Status::Incompatible { .. }) {
+    if !drop_export_after_start && !forget_lane_state && !matches!(s, Status::Incompatible { .. }) {
         cx.export.add(m.to_string(), parser);
     }
     s
@@ -5214,7 +5255,7 @@ fn verify_prefix(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, star
     // holds; a command that asks the kernel for a check or query fails the verification.
     let kernel = cx.e.m.kernel.take();
     cx.e.m.kernel_missed = false;
-    let s = module(cx, file, m, k, stock, start, settings, false, stages, Some(last));
+    let s = module(cx, file, m, k, stock, start, settings, false, false, stages, Some(last));
     cx.e.m.kernel = kernel;
     let kernel_missed = std::mem::take(&mut cx.e.m.kernel_missed);
     let reads = crate::elab::lean_meta::take_file_reads(&mut cx.e);
@@ -6236,7 +6277,7 @@ impl crate::elab::ParserFrontend<crate::meta::Meta> for CommandParser {
             if *visible && !selected
                 && let crate::elab::command::ParserEffect::Register(crate::parse::state::Entry::Parser { decl, .. }, ..) = effect
             {
-                self.ps.forget_decl(*decl);
+                self.ps.forget_decl_for_owner(*decl, e.module);
             }
             *visible = selected;
         }
@@ -6568,7 +6609,7 @@ fn store_artifact_opt(cx: &mut Cx, k: usize, origin: crate::artifact::Origin, co
     if !unexposed.is_empty() {
         let mapped_k = cx.e.m.root_kernels.sources.image_index(k as u32);
         if let Some(kernel) = cx.e.m.kernel.as_mut() {
-            kernel.register_unexposed_defs(&[(mapped_k, unexposed)])
+            kernel.register_unexposed_defs(mapped_k, unexposed)
                 .unwrap_or_else(|e| panic!("registering unexposed definitions for {}: {e}", cx.artifacts.name(k)));
         }
     }
@@ -6976,20 +7017,22 @@ mod tests {
         let missing_hash = [0xAA; 32];
         assert_eq!(scope(None, &missing_hash, ""), None);
         assert_eq!(scope(Some(Unobserved), &missing_hash, ""), None);
-        assert_eq!(scope(Some(Full), &missing_hash, ""), None);
+        assert_eq!(scope(Some(Full { named: true }), &missing_hash, ""), None);
 
         let hdr = Header { module: "Mod".into(), origin: Origin::Built, base: [1; 32], direct: Vec::new() };
         let pure_hash = crate::artifact::store(&store, &hdr, &[], &[(Section::Constants, b"pure body")]).unwrap();
         assert_eq!(scope(None, &pure_hash, ""), None);
         assert_eq!(scope(Some(Unobserved), &pure_hash, ""), Some(Scope::Portable));
-        assert_eq!(scope(Some(Full), &pure_hash, ""), Some(Scope::Conditional { prefix: None }));
-        assert_eq!(scope(Some(Prefix { last: 3, digest: [7; 32] }), &pure_hash, ""), Some(Scope::Conditional { prefix: Some((3, [7; 32])) }));
+        for named in [true, false] {
+            assert_eq!(scope(Some(Full { named }), &pure_hash, ""), Some(Scope::Conditional { prefix: None, named }));
+        }
+        assert_eq!(scope(Some(Prefix { last: 3, digest: [7; 32] }), &pure_hash, ""), Some(Scope::Conditional { prefix: Some((3, [7; 32])), named: false }));
         assert_eq!(scope(Some(Unobserved), &pure_hash, &format!("1:0: info: {}\n", canon.display())), Some(Scope::PathDependent));
 
         let embedded = format!("prefix {} suffix", canon.display());
         let embed_hash = crate::artifact::store(&store, &hdr, &[], &[(Section::Constants, embedded.as_bytes())]).unwrap();
         assert_eq!(scope(Some(Unobserved), &embed_hash, ""), Some(Scope::PathDependent));
-        assert_eq!(scope(Some(Full), &embed_hash, ""), Some(Scope::PathDependent));
+        assert_eq!(scope(Some(Full { named: true }), &embed_hash, ""), Some(Scope::PathDependent));
         let ws_embedded = format!("ws {}", root.canonicalize().unwrap().display());
         let ws_hash = crate::artifact::store(&store, &hdr, &[], &[(Section::Constants, ws_embedded.as_bytes())]).unwrap();
         assert_eq!(scope(Some(Unobserved), &ws_hash, ""), Some(Scope::PathDependent));

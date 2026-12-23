@@ -567,3 +567,10 @@ Leap.collectGuardedCommand as collect_guarded_command
 Lean.Meta.LazyDiscrTree.blacklistInsertion as lazy_discr_blacklist
 Lean.Linter.isDeprecated as library_deprecated
 Lean.Meta.LazyDiscrTree.PreDiscrTree.push as lazy_discr_pre_push
+Lean.Core.instantiateValueLevelParams as core_instantiate_value_level_params
+Lean.Expr.betaRev as expr_beta_rev
+_private.Lean.Environment.0.Lean.AsyncConsts.find? as async_consts_find
+_private.Lean.Environment.0.Lean.AsyncConsts.findRecAndParent? as async_consts_find_parent
+Std.DTreeMap.Internal.Impl.Const.get?._at_.Lean.NameMap.find?.spec_0._redArg as realization_find
+_private.Lean.Environment.0.Lean.EnvExtension.getStateImpl._redArg as env_ext_state_impl
+_private.Lean.Meta.Tactic.Simp.Main.0.Lean.Meta.Simp.recordSimpUses as record_simp_uses

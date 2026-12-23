@@ -10,6 +10,23 @@ use crate::modules::Exported;
 use lean_rt::typed::Value;
 
 #[test]
+fn found_allocates_on_insert_and_clones_keep_their_own_names() {
+    let a = Obj::<lean_rt::views::Name>::of_str("found");
+    let b = Obj::<lean_rt::views::Name>::of_str("found");
+    let mut found = Found::default();
+    assert!(!found.contains(a.borrow().erase()));
+    assert!(found.0.is_none());
+    found.insert(a.borrow().erase());
+    let saved = found.clone();
+    assert!(saved.contains(b.borrow().erase()));
+    found.clear();
+    assert!(!found.contains(a.borrow().erase()));
+    assert!(saved.contains(a.borrow().erase()));
+    drop(a);
+    assert!(saved.contains(b.borrow().erase()));
+}
+
+#[test]
 fn sparse_image_entries_preserve_module_order_and_visibility() {
     let array = Some(Persistent::empty_array());
     let entries = [(0, [array, None]), (63, [None, array]), (64, [array; 2]), (202, [array, None])];
@@ -36,7 +53,7 @@ fn wide_inductive_parameter_counts_cannot_wrap() {
             let count = Obj::of_big(num_bigint::BigInt::from(count)).erase();
             let declaration = Obj::ctor(6, [Obj::scalar(0), count, Obj::scalar(0)], 1);
             let (_, nparams, _, _) = decode_inductive(&mut layer.rt, declaration.borrow()).unwrap();
-            assert!(nparams.is_none());
+            assert!(matches!(nparams, InductParams::Wide { .. }));
         }
     }).unwrap().join().unwrap();
 }
@@ -234,7 +251,7 @@ fn check_attribute_declarations() {
             lctx: crate::meta::Ctx(0), roots: &[], ref_stx: Obj::<lean_rt::views::Syntax>::missing(), command: true,
         }).unwrap();
         let out = lean_rt::calls::frame_spec_core_context(rt, spec.clone(), Erased).unwrap();
-        let core_ctx: Obj<lean::CoreContext> = est_value_obj(rt, out.erase(), "core context").unwrap().downcast().unwrap();
+        let core_ctx: Obj<lean::CoreContext> = super::super::io_value(rt, out, "core context").unwrap();
         let mut core = lean_rt::calls::frame_spec_core_state(rt, spec.borrow(), Erased).unwrap().erase().unshared();
         let env_root = environment(rt, Name(0)).unwrap();
         core.set(0, env_root.ref_handle().to_owned());
@@ -911,6 +928,22 @@ fn contains_imported_fast_path_respects_exporting_extra_and_async_realized() {
             assert_eq!(call_contains(rt, &env_priv, &nat_name, 1), 1);
             assert_eq!(call_contains(rt, &env_pub, &nat_name, 1), 1);
 
+            // `resolve_environment` builds an environment with `with_async_consts = false`, leaving
+            // `Environment.ofKernelEnv`'s empty `AsyncConsts`: it must report `has_lean_async == false`
+            // on both private and exporting views so fast paths (`FastParserDecoder`, etc.) stay active.
+            let cur_mod = rt.elab().module;
+            let (res_env_priv, fresh) = build_module_environment(rt, cur_mod, false).unwrap();
+            assert!(fresh, "test expects a fresh resolve_environment without active realization");
+            let res_env_priv = res_env_priv.into_obj();
+            assert!(!res_env_priv.borrow().field(3).field(0).is_external(),
+                "with_async_consts = false must leave Lean's empty AsyncConsts (not a View)");
+            let mut res_env_pub = res_env_priv.borrow().copy_ctor();
+            res_env_pub.set_scalar_field::<u8>(13, 0, 1);
+            assert!(!has_lean_async(super::Env::of(res_env_priv.borrow()).unwrap()),
+                "resolve_environment (empty AsyncConsts) must report has_lean_async == false");
+            assert!(!has_lean_async(super::Env::of(res_env_pub.borrow()).unwrap()),
+                "exporting view of resolve_environment must report has_lean_async == false");
+
             // Real Lean `asyncConstsMap` (`has_lean_async(env) == true` via `Lean.Environment.addConstAsync`):
             // imported hits stay fast, Lean-only async constants are found, misses stay false,
             // repeated lookups against the same environment (hitting `checked_env` with `no_lean_async = false`)
@@ -988,7 +1021,10 @@ fn realize_const_replays_and_advances_aux_name_idx_after_core_state_rollback() {
         rt.elab().realize_const(owner, key, |me| {
             let ty = me.m.st().prop();
             let c = Const { name: key, lparams: vec![], ty, kind: crate::env::Kind::Thm { value: ty.into(), all: crate::env::Block::Alone }, unsafe_: false };
-            me.add_realized_const(owner, c)
+            me.add_realized_const(owner, c)?;
+            me.set_inline(key, 0);
+            me.queue_realization_compile(vec![key], crate::elab::CompileErrors::Ignore, owner);
+            Ok(())
         }).unwrap();
         assert_eq!(rt.elab().aux_name_idx, 2);
         assert!(!core_ref.borrow().with_value(rt, |st| hidden(rt, super::Env::lean(st.env()), key)));
@@ -1024,6 +1060,8 @@ fn realize_const_replays_and_advances_aux_name_idx_after_core_state_rollback() {
         let epoch0 = super::Env::of(env0.borrow()).unwrap().epoch();
         super::super::frame::finish_environment(rt, &env0_state, env0.borrow(), epoch0).unwrap();
         assert!(rt.elab().command.held_realizations.contains_key(&key));
+        assert!(rt.elab().compile_queue.is_empty());
+        assert!(rt.elab().inline_marks.is_empty());
         assert!(!rt.elab().contains_on_branch(key));
         assert!(rt.host.exts.added_at.get(&key.0).is_some_and(|b| !rt.host.exts.sees_epoch(rt.host.exts.current_epoch, b.epoch)));
 
@@ -1031,7 +1069,11 @@ fn realize_const_replays_and_advances_aux_name_idx_after_core_state_rollback() {
         let saved_native = rt.elab().save_env();
         rt.elab().realize_const(owner, key, |_| panic!("speculative held replay must not re-run closure")).unwrap();
         assert!(rt.elab().contains_on_branch(key));
+        assert_eq!(rt.elab().compile_queue.len(), 1);
+        assert_eq!(rt.elab().inline_marks, [(key, 0, false)]);
         rt.elab().restore_env(&saved_native);
+        assert!(rt.elab().compile_queue.is_empty());
+        assert!(rt.elab().inline_marks.is_empty());
         assert!(rt.elab().command.held_realizations.contains_key(&key));
         assert!(!rt.elab().contains_on_branch(key));
         // Reset `aux_name_idx` back to 3 and roll back `exts.current_epoch` to `epoch0` before the kept replay.
@@ -1049,6 +1091,9 @@ fn realize_const_replays_and_advances_aux_name_idx_after_core_state_rollback() {
         // Repeating in native mode does not advance again or re-run the closure.
         rt.elab().realize_const(owner, key, |_| panic!("post-native-replay must not re-run closure")).unwrap();
         assert_eq!(rt.elab().aux_name_idx, 4);
+        assert_eq!(rt.elab().compile_queue.len(), 1);
+        assert_eq!(rt.elab().compile_queue[0].names, [key]);
+        assert_eq!(rt.elab().inline_marks, [(key, 0, false)]);
 
         // Two-declaration parity check: even when a held entry was empty (no constants re-added to
         // `effects.consts`), `take_effects` drops held entries that were replayed onto `branch_realized`.

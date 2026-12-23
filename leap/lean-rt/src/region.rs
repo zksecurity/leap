@@ -6,6 +6,7 @@
 //! parts of a module-system module (`.olean`, `.olean.server`, `.olean.private`; `.ir.sig`, `.ir`) are
 //! written as one compaction, so later parts point into earlier ones, which are given as dependencies.
 use crate::obj::*;
+use leap_sys::mmap::page_size;
 use std::fs::File;
 use std::os::unix::io::AsRawFd;
 use std::os::unix::fs::{FileExt, MetadataExt};
@@ -25,9 +26,14 @@ pub const CLOSURE_VERSION: u8 = 0x83;
 pub struct Region {
     /// The address the file asks to be mapped at.
     pub base: usize,
-    /// Where it is mapped.
+    /// First byte of the image. A mapping that starts on an earlier page has this above [`Self::map_begin`].
     pub begin: usize,
     pub size: usize,
+    /// Page-aligned address passed to `mmap`. `munmap` uses this, not [`Self::begin`], when the file offset was
+    /// rounded down to the host page.
+    pub map_begin: usize,
+    /// Length passed to `mmap` and `munmap`.
+    pub map_len: usize,
     pub root: O,
     /// File identity of this image and the images its pointers refer to.
     pub fingerprint: [u8; 32],
@@ -80,9 +86,12 @@ pub struct RegionRange {
 impl RegionRange {
     pub fn begin(self) -> usize { self.begin }
     pub fn size(self) -> usize { self.size }
+    /// Advise the pages that hold the range. A section inside a pack starts on a 4 KiB boundary, which may be inside a
+    /// host page: that page's other sections are the pack's too, and as clean.
     fn advise(self, advice: libc::c_int) {
+        let before = self.begin % page_size();
         // SAFETY: constructed only from an un-displaced permanent `Region` (`begin == base`, `size > 0`).
-        unsafe { libc::madvise(self.begin as *mut libc::c_void, self.size, advice); }
+        unsafe { libc::madvise((self.begin - before) as *mut libc::c_void, before + self.size, advice); }
     }
     /// Release clean file-backed pages back to the OS (`MADV_DONTNEED`).
     pub fn release_pages(self) {
@@ -136,10 +145,14 @@ impl CompactedMapping {
     pub fn of_object(o: crate::obj::Ref<'_>) -> CompactedMapping {
         let root = o.field(1);
         let (size, base, offset) = (o.scalar_field::<usize>(2, 0), o.scalar_field::<usize>(2, 8), o.scalar_field::<usize>(2, 16));
+        let begin = root.addr() - offset;
         CompactedMapping(Region {
             base,
-            begin: root.addr() - offset,
+            begin,
             size,
+            // Whole-file images are mapped at offset 0, so the image starts on the mapping.
+            map_begin: begin,
+            map_len: size,
             root: std::ptr::with_exposed_provenance_mut(root.addr()),
             fingerprint: [0; 32],
         })
@@ -164,7 +177,7 @@ impl CompactedMapping {
         // contract) and no Rust reference outlives (this value is consumed); the mapping is this region's.
         unsafe {
             ctor_set(std::ptr::with_exposed_provenance_mut(object.addr()), 1, bx(0));
-            libc::munmap(self.0.begin as *mut _, self.0.size);
+            libc::munmap(self.0.map_begin as *mut _, self.0.map_len);
         }
     }
 }
@@ -246,8 +259,9 @@ pub fn decode_ptr(region: &Region, rel: usize) -> Option<O> {
     Some(std::ptr::with_exposed_provenance_mut(addr))
 }
 
-/// Map the region of `size` bytes at the page-aligned `offset` of `file` (at `path`), whose bytes hash to `content`
-/// and point into nothing outside it.
+/// Map the region of `size` bytes at `offset` of `file` (at `path`), whose bytes hash to `content`
+/// and point into nothing outside it. `offset` is a multiple of 8, as the objects' words are read in place; another is
+/// refused. It need not be a host-page multiple: the mapping starts at the page that contains it.
 pub fn map_section(path: &std::path::Path, file: &File, offset: usize, size: usize, content: &[u8; 32]) -> Result<Region, Error> {
     map_section_cached(path, file, offset, size, content, None)
 }
@@ -258,6 +272,9 @@ pub fn map_section_cached(
     path: &std::path::Path, file: &File, offset: usize, size: usize, content: &[u8; 32],
     cached: Option<CachedHeader>,
 ) -> Result<Region, Error> {
+    if !offset.is_multiple_of(8) {
+        return Err(Error::Format(format!("{}: a region at offset {offset}, not a multiple of 8", path.display())));
+    }
     let mut hash = blake3::Hasher::new();
     hash.update(content);
     hash.update(&0u64.to_le_bytes());
@@ -265,9 +282,9 @@ pub fn map_section_cached(
     if let Some(hdr) = cached
         && size >= HEADER + 8
         && hdr.base != 0
-        && hdr.base % 4096 == 0
+        && hdr.base % page_size() == 0
     {
-        let probe = Region { base: hdr.base, begin: hdr.base, size, root: std::ptr::null_mut(), fingerprint };
+        let probe = Region { base: hdr.base, begin: hdr.base, size, map_begin: hdr.base, map_len: size, root: std::ptr::null_mut(), fingerprint };
         if let Some(root) = decode_ptr(&probe, hdr.root_rel) {
             return map_region_bytes(path, file, offset, size, hdr.base, root, fingerprint, &[]);
         }
@@ -275,34 +292,55 @@ pub fn map_section_cached(
     map_file(path, file, offset, size, fingerprint, &[])
 }
 
-fn map_file_range(f: &File, offset: usize, size: usize, base: usize, readonly_shared: bool) -> Result<usize, Error> {
+struct FileMap {
+    /// First byte of the requested range.
+    begin: usize,
+    /// Page-aligned address passed to `mmap`.
+    map_begin: usize,
+    /// Length passed to `mmap`.
+    map_len: usize,
+}
+
+fn map_file_range(f: &File, offset: usize, size: usize, base: usize, readonly_shared: bool) -> Result<FileMap, Error> {
     let fd = f.as_raw_fd();
     let prot = if readonly_shared { libc::PROT_READ } else { libc::PROT_READ | libc::PROT_WRITE };
     let flags = if readonly_shared { libc::MAP_SHARED } else { libc::MAP_PRIVATE };
-    let at = offset as libc::off_t;
+    // Round the file offset down to a host page and map that prefix with the requested bytes. The image stays
+    // file-backed. A fixed address can put the first requested byte at `base` only when `offset` is already a
+    // multiple of the page (so `base - prefix` is page-aligned). Otherwise the mapping is placed anywhere and the
+    // caller relocates.
+    let page = page_size();
+    let prefix = offset % page;
+    let map_off = offset - prefix;
+    let map_len = prefix.checked_add(size).ok_or_else(|| Error::Format(format!("a region of {size} bytes at offset {offset}")))?;
+    let fixed = if prefix == 0 && base != 0 && base.is_multiple_of(page) { base } else { 0 };
     // SAFETY: `fd` is an open file descriptor; `mmap` + `MADV_RANDOM` establishes a process-lifetime mapping.
     unsafe {
-        let mut begin = libc::mmap(base as *mut libc::c_void, size, prot, flags | libc::MAP_FIXED_NOREPLACE, fd, at);
-        if begin == libc::MAP_FAILED || begin as usize != base {
-            if begin != libc::MAP_FAILED {
-                libc::munmap(begin, size);
+        let mut map_begin = if fixed == 0 {
+            libc::MAP_FAILED
+        } else {
+            libc::mmap(fixed as *mut libc::c_void, map_len, prot, flags | libc::MAP_FIXED_NOREPLACE, fd, map_off as libc::off_t)
+        };
+        if map_begin == libc::MAP_FAILED || map_begin as usize != fixed {
+            if map_begin != libc::MAP_FAILED {
+                libc::munmap(map_begin, map_len);
             }
             if readonly_shared {
                 return Err(std::io::Error::last_os_error().into());
             }
-            begin = libc::mmap(std::ptr::null_mut(), size, prot, flags, fd, at);
-            if begin == libc::MAP_FAILED {
+            map_begin = libc::mmap(std::ptr::null_mut(), map_len, prot, flags, fd, map_off as libc::off_t);
+            if map_begin == libc::MAP_FAILED {
                 return Err(std::io::Error::last_os_error().into());
             }
         }
         // Importers read a region's objects scattered over it: readahead around each fault would read the rest of the
         // file into the page cache with them.
-        if libc::madvise(begin, size, libc::MADV_RANDOM) != 0 {
+        if libc::madvise(map_begin, map_len, libc::MADV_RANDOM) != 0 {
             let e = std::io::Error::last_os_error();
-            libc::munmap(begin, size);
+            libc::munmap(map_begin, map_len);
             return Err(e.into());
         }
-        Ok(begin as usize)
+        Ok(FileMap { begin: map_begin as usize + prefix, map_begin: map_begin as usize, map_len })
     }
 }
 
@@ -310,8 +348,9 @@ fn map_region_bytes(
     path: &std::path::Path, f: &File, offset: usize, size: usize,
     base: usize, unrelocated_root: O, fingerprint: [u8; 32], deps: &[Region],
 ) -> Result<Region, Error> {
-    let begin = map_file_range(f, offset, size, base, false)?;
-    let mut r = Region { base, begin, size, root: std::ptr::null_mut(), fingerprint };
+    let mapped = map_file_range(f, offset, size, base, false)?;
+    let begin = mapped.begin;
+    let mut r = Region { base, begin, size, map_begin: mapped.map_begin, map_len: mapped.map_len, root: std::ptr::null_mut(), fingerprint };
     if begin == base && deps.iter().all(|d| d.begin == d.base) {
         // The root word follows the header. Using the header/cached root leaves unused
         // image parts (including relocation dependencies) out of the resident set.
@@ -330,9 +369,9 @@ fn map_region_bytes(
 /// Map a pre-relocated packed region file read-only (`PROT_READ | MAP_SHARED`) at fixed address `base`
 /// and register the whole range once as an immutable compacted region.
 pub fn map_pack_readonly(f: &File, base: usize, size: usize) -> Result<RegionRange, Error> {
-    let begin = map_file_range(f, 0, size, base, true)?;
-    crate::obj::register_immutable_range(begin, size);
-    Ok(RegionRange { begin, size })
+    let mapped = map_file_range(f, 0, size, base, true)?;
+    crate::obj::register_immutable_range(mapped.begin, size);
+    Ok(RegionRange { begin: mapped.begin, size })
 }
 
 /// Construct a [`Region`] view over an already-mapped packed section at `begin` (pre-relocated to `begin`).
@@ -341,7 +380,7 @@ pub fn packed_region(begin: usize, size: usize, root_rel: usize, content: &[u8; 
     hash.update(content);
     hash.update(&0u64.to_le_bytes());
     let fingerprint = *hash.finalize().as_bytes();
-    let probe = Region { base: begin, begin, size, root: std::ptr::null_mut(), fingerprint };
+    let probe = Region { base: begin, begin, size, map_begin: begin, map_len: size, root: std::ptr::null_mut(), fingerprint };
     let root = decode_ptr(&probe, root_rel)?;
     Some(Region { root, ..probe })
 }
@@ -364,6 +403,8 @@ pub fn prepare_packed_section(buf: &mut [u8], target_base: usize) -> Result<Opti
         base: old_base,
         begin: buf.as_ptr() as usize,
         size: buf.len(),
+        map_begin: buf.as_ptr() as usize,
+        map_len: buf.len(),
         root: std::ptr::null_mut(),
         fingerprint: [0; 32],
     };
@@ -425,11 +466,11 @@ impl RegionArena {
         let path = dir.join(format!(".zygote-pack-{owner_pid}-{id}.tmp"));
         let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;
         let _ = std::fs::remove_file(&path);
-        let begin = map_file_range(&file, 0, cap, base, true)?;
+        let mapped = map_file_range(&file, 0, cap, base, true)?;
         if register_immutable {
-            crate::obj::register_immutable_range(begin, cap);
+            crate::obj::register_immutable_range(mapped.begin, cap);
         }
-        Ok(Self { file, base: begin, cap, cursor: 0, owner_pid })
+        Ok(Self { file, base: mapped.begin, cap, cursor: 0, owner_pid })
     }
 
     pub fn open(dir: &std::path::Path, base: usize, cap: usize) -> Result<Self, Error> {
@@ -468,7 +509,7 @@ impl RegionArena {
         if !self.is_owner() {
             return Ok(None);
         }
-        let aligned = len.next_multiple_of(4096);
+        let aligned = len.next_multiple_of(page_size());
         if aligned == 0 || self.cursor.saturating_add(aligned) > self.cap {
             return Ok(None);
         }
@@ -488,7 +529,7 @@ impl RegionArena {
         if !self.is_owner() {
             return Ok(None);
         }
-        let aligned = len.next_multiple_of(4096);
+        let aligned = len.next_multiple_of(page_size());
         if aligned == 0 || self.cursor.saturating_add(aligned) > self.cap {
             return Ok(None);
         }
@@ -505,7 +546,7 @@ impl RegionArena {
 
 /// Release clean pages of a page-aligned arena slice back to the OS (`MADV_DONTNEED`).
 pub fn release_arena_slice(bytes: &[u8]) {
-    let aligned = bytes.len().next_multiple_of(4096);
+    let aligned = bytes.len().next_multiple_of(page_size());
     if aligned == 0 { return; }
     RegionRange { begin: bytes.as_ptr() as usize, size: aligned }.release_pages();
 }
@@ -597,7 +638,7 @@ fn relocate_to<const REJECT_MUTABLE: bool, const SELF_ONLY: bool>(
                         *slot = fix_ptr(p)?;
                     }
                 }
-                sz = (*o).cs_sz as usize;
+                sz = (*o).size() as usize;
             } else {
                 let r_o = Ref::from_word(o as u64);
                 match t {
@@ -658,7 +699,7 @@ fn for_each_object(r: &Region, mut f: impl FnMut(O, u8) -> bool) {
             let o: O = std::ptr::with_exposed_provenance_mut(next);
             let r_o = Ref::from_word(o as u64);
             let t = tag(o);
-            let sz = if t <= MAX_CTOR_TAG { (*o).cs_sz as usize } else {
+            let sz = if t <= MAX_CTOR_TAG { (*o).size() as usize } else {
                 match t {
                     ARRAY => 24 + 8 * r_o.array_cap(),
                     SCALAR_ARRAY => 24 + (((*o).other & !LINEAR_MARK) as usize) * r_o.array_cap(),
@@ -732,27 +773,6 @@ impl AddrMap {
         (k >> 3).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> shift
     }
 
-    #[inline(always)]
-    fn get(&self, k: usize) -> Option<usize> {
-        let slots = self.slots.as_slice();
-        let cap = slots.len();
-        if cap == 0 {
-            return None;
-        }
-        let mask = cap - 1;
-        let mut i = Self::idx(k, self.shift) & mask;
-        loop {
-            let (ek, ev) = slots[i];
-            if ek == k {
-                return Some(ev);
-            }
-            if ek == 0 {
-                return None;
-            }
-            i = (i + 1) & mask;
-        }
-    }
-
     #[cold]
     #[inline(never)]
     fn grow(&mut self) {
@@ -762,7 +782,7 @@ impl AddrMap {
         let mut new_slots = vec![(0usize, 0usize); new_cap];
         for &(k, v) in &self.slots {
             if k != 0 {
-                let mut i = Self::idx(k, new_shift) & new_mask;
+                let mut i = Self::idx(k, new_shift);
                 while new_slots[i].0 != 0 {
                     i = (i + 1) & new_mask;
                 }
@@ -781,7 +801,7 @@ impl AddrMap {
         let cap = self.slots.len();
         let mask = cap - 1;
         let slots = self.slots.as_mut_slice();
-        let mut i = Self::idx(k, self.shift) & mask;
+        let mut i = Self::idx(k, self.shift);
         loop {
             let ek = slots[i].0;
             if ek == 0 {
@@ -800,8 +820,10 @@ impl AddrMap {
     /// Update the value of `k` in O(1) without probing if the table has not grown since `(slot, cap)` was recorded.
     #[inline(always)]
     fn update_slot(&mut self, slot: usize, cap: usize, k: usize, v: usize) {
-        if self.slots.len() == cap && slot < cap {
-            self.slots[slot].1 = v;
+        if self.slots.len() == cap
+            && let Some(entry) = self.slots.get_mut(slot)
+        {
+            entry.1 = v;
         } else {
             self.insert(k, v);
         }
@@ -816,7 +838,7 @@ impl AddrMap {
         let cap = self.slots.len();
         let mask = cap - 1;
         let slots = self.slots.as_mut_slice();
-        let mut i = Self::idx(k, self.shift) & mask;
+        let mut i = Self::idx(k, self.shift);
         loop {
             let (ek, ev) = slots[i];
             if ek == k {
@@ -834,40 +856,34 @@ impl AddrMap {
 
 /// Open-addressed hash table for `max_sharing` deduplication of 8-byte-aligned compacted objects.
 struct SharedMap {
-    /// `(non_zero_hash, byte_offset, word_len)`, with `non_zero_hash == 0` marking an empty slot.
-    slots: Vec<(u64, u32, u32)>,
+    /// Packed `(hash_hi32 << 32) | (byte_offset >> 3)`, with `0` marking an empty slot.
+    /// Every compacted object starts at `byte_offset >= FIRST_OBJ > 0` on an 8-byte boundary,
+    /// so non-empty slots are always non-zero even when `hash_hi32 == 0`.
+    /// The top `log2(cap)` bits index the table and the remaining `32 - log2(cap)` bits filter byte compares.
+    slots: Vec<u64>,
     len: usize,
     shift: u32,
 }
 
 impl SharedMap {
+    const HASH_MASK: u64 = 0xffff_ffff_0000_0000;
+
     fn new() -> Self {
         let cap = 2048usize;
         Self {
-            slots: vec![(0, 0, 0); cap],
+            slots: vec![0; cap],
             len: 0,
             shift: 64 - cap.trailing_zeros(),
         }
     }
 
     #[inline(always)]
-    fn hash_words(words: &[u64]) -> u64 {
+    fn hash_hi(words: &[u64]) -> u64 {
         let mut h: u64 = 0x517c_c1b7_2722_0a95;
         for &w in words {
             h = h.wrapping_add(w).wrapping_mul(0xf135_7aea_2e62_a9c5);
         }
-        (h ^ (h >> 32)) | 1
-    }
-
-    #[inline(always)]
-    fn eq_words(out: &[u8], off: usize, words: &[u64]) -> bool {
-        let bytes = &out[off..off + words.len() * 8];
-        for (chunk, &w) in bytes.chunks_exact(8).zip(words.iter()) {
-            if u64::from_ne_bytes(chunk.try_into().unwrap()) != w {
-                return false;
-            }
-        }
-        true
+        (h ^ (h >> 32)).wrapping_mul(0x9e37_79b9_7f4a_7c15) & Self::HASH_MASK
     }
 
     #[cold]
@@ -876,14 +892,15 @@ impl SharedMap {
         let new_cap = self.slots.len() * 2;
         let new_mask = new_cap - 1;
         let new_shift = 64 - new_cap.trailing_zeros();
-        let mut new_slots = vec![(0u64, 0u32, 0u32); new_cap];
-        for &(h, off, wlen) in &self.slots {
-            if h != 0 {
-                let mut i = ((h >> new_shift) as usize) & new_mask;
-                while new_slots[i].0 != 0 {
+        assert!(new_shift >= 32, "SharedMap exceeded 2^32 slots");
+        let mut new_slots = vec![0u64; new_cap];
+        for &slot in &self.slots {
+            if slot != 0 {
+                let mut i = (slot >> new_shift) as usize;
+                while new_slots[i] != 0 {
                     i = (i + 1) & new_mask;
                 }
-                new_slots[i] = (h, off, wlen);
+                new_slots[i] = slot;
             }
         }
         self.slots = new_slots;
@@ -892,26 +909,31 @@ impl SharedMap {
 
     #[inline(always)]
     fn intern(&mut self, out: &mut Vec<u8>, words: &[u64], word_bytes: &[u8]) -> Result<usize, Error> {
-        let wlen = words.len() as u32;
-        let h = Self::hash_words(words);
+        let h_hi = Self::hash_hi(words);
         if (self.len + 1) * 3 > self.slots.len() * 2 {
             self.grow();
         }
         let slots = self.slots.as_mut_slice();
         let mask = slots.len() - 1;
-        let mut i = ((h >> self.shift) as usize) & mask;
+        let mut i = (h_hi >> self.shift) as usize;
         loop {
-            let (sh, soff, sw) = slots[i];
-            if sh == 0 {
+            let slot = slots[i];
+            if slot == 0 {
                 let off = out.len();
-                let off32 = u32::try_from(off).map_err(|_| Error::Format("a part of 4 GiB or more".into()))?;
+                debug_assert!(off >= HEADER + 8 && off % 8 == 0);
+                let off_w = u32::try_from(off >> 3).map_err(|_| Error::Format("a part of 32 GiB or more".into()))?;
                 out.extend_from_slice(word_bytes);
-                slots[i] = (h, off32, wlen);
+                slots[i] = h_hi | (off_w as u64);
                 self.len += 1;
                 return Ok(off);
             }
-            if sh == h && sw == wlen && Self::eq_words(out, soff as usize, words) {
-                return Ok(soff as usize);
+            if (slot & Self::HASH_MASK) == h_hi {
+                let soff = ((slot as u32) as usize) << 3;
+                if let Some(cand) = out.get(soff..soff + word_bytes.len())
+                    && cand == word_bytes
+                {
+                    return Ok(soff);
+                }
             }
             i = (i + 1) & mask;
         }
@@ -925,9 +947,13 @@ pub struct Compactor {
     base: usize,
     /// The image's size so far.
     size: usize,
-    /// The image address of each object written so far (an external's stands for its replacement's).
+    /// The image address of each object written so far (an external maps to its replacement's address,
+    /// or to the odd scalar word when replaced by a scalar).
     at: AddrMap,
     deps: Vec<Region>,
+    /// Bounding address range `[deps_min, deps_min + deps_span)` covering all `deps`, for O(1) negative filtering.
+    deps_min: usize,
+    deps_span: usize,
     /// The objects written for externals, kept so that their addresses keep standing for them.
     replacements: Vec<crate::obj::Obj>,
 }
@@ -936,23 +962,28 @@ const PART_ALIGN: usize = 1 << 16;
 
 impl Compactor {
     pub fn new(base: usize, deps: Vec<Region>) -> Compactor {
-        Compactor { base, size: 0, at: AddrMap::new(), deps, replacements: Vec::new() }
+        let (deps_min, deps_span) = if deps.is_empty() {
+            (0, 0)
+        } else {
+            let min = deps.iter().map(|d| d.begin).min().unwrap_or(0);
+            let max = deps.iter().map(|d| d.begin.saturating_add(d.size)).max().unwrap_or(min);
+            (min, max - min)
+        };
+        Compactor { base, size: 0, at: AddrMap::new(), deps, deps_min, deps_span, replacements: Vec::new() }
     }
 
     /// Sentinel stored in `self.at` while an object's children are on the traversal stack (cycle detection).
-    const IN_PROGRESS: usize = usize::MAX;
+    /// Even and not 8-byte aligned, so it cannot collide with any aligned pointer or any odd tagged scalar.
+    const IN_PROGRESS: usize = 2;
 
-    /// The address object `o` is written at: a dependency's base-relative address, or one this compactor gave.
+    /// The dependency's base-relative address for object address `a`, when `a` lies in one of `self.deps`.
     #[inline(always)]
-    fn known(&self, o: O) -> Option<usize> {
-        let a = o as usize;
-        if let Some(x) = self.at.get(a) {
-            return (x != Self::IN_PROGRESS).then_some(x);
+    fn dep_addr(&self, a: usize) -> Option<usize> {
+        if a.wrapping_sub(self.deps_min) < self.deps_span {
+            self.deps.iter().find(|d| a >= d.begin && a < d.begin + d.size).map(|d| d.base + (a - d.begin))
+        } else {
+            None
         }
-        if self.deps.is_empty() {
-            return None;
-        }
-        self.deps.iter().find(|d| a >= d.begin && a < d.begin + d.size).map(|d| d.base + (a - d.begin))
     }
 
     /// Write the next part to `path` ([`Compactor::compact`]).
@@ -985,6 +1016,7 @@ impl Compactor {
             Ref { off: usize },
             ThunkTask,
             Closure { fixed: usize, arity: u16, fun_name: O },
+            Alias,
         }
         struct Frame {
             o: O,
@@ -1000,7 +1032,7 @@ impl Compactor {
         let fail = Error::Format;
         let start = self.size.div_ceil(PART_ALIGN) * PART_ALIGN;
         let part_base = self.base + start;
-        let mut replaced: rustc_hash::FxHashMap<usize, (O, crate::obj::Obj)> = rustc_hash::FxHashMap::default();
+        let mut replaced: Vec<crate::obj::Obj> = Vec::new();
         let mut ref_values: Vec<crate::obj::Obj> = Vec::new();
         let mut shared = SharedMap::new();
         let mut out = Vec::with_capacity(16384);
@@ -1011,7 +1043,6 @@ impl Compactor {
         let mut vals: Vec<u64> = Vec::with_capacity(256);
         let mut scratch: Vec<u64> = Vec::with_capacity(64);
         let mut buf: [u64; 16] = [0; 16];
-        let has_deps = !self.deps.is_empty();
 
         #[inline(always)]
         fn pack_header(cs_sz: u16, other: u8, tag: u8) -> u64 {
@@ -1031,63 +1062,32 @@ impl Compactor {
                         resolved_opt = Some(cur as u64);
                         break 'step_a;
                     }
-                    let mut o = cur;
-                    let mut a = o as usize;
-                    let slot_opt = cur_slot.take();
-                    if slot_opt.is_none() {
-                        if let Some(x) = self.at.get(a) {
-                            if x == Self::IN_PROGRESS {
-                                return Err(fail("a cycle of objects not through a reference".into()));
-                            }
-                            resolved_opt = Some(x as u64);
-                            break 'step_a;
-                        }
-                        if has_deps {
-                            if let Some(d) = self.deps.iter().find(|d| a >= d.begin && a < d.begin + d.size) {
-                                resolved_opt = Some((d.base + (a - d.begin)) as u64);
-                                break 'step_a;
-                            }
-                        }
-                        if tag(o) == EXTERNAL {
-                            let r = match replaced.get(&a) {
-                                Some(r) => r.0,
-                                None => {
-                                    let r = external(crate::obj::Ref::from_word(o as u64)).map_err(fail)?;
-                                    let raw: O = std::ptr::with_exposed_provenance_mut(r.borrow().addr());
-                                    replaced.insert(a, (raw, r));
-                                    raw
-                                }
-                            };
-                            if is_scalar(r) {
-                                resolved_opt = Some(r as u64);
-                                break 'step_a;
-                            }
-                            let ra = r as usize;
-                            if let Some(x) = self.at.get(ra) {
-                                if x == Self::IN_PROGRESS {
-                                    return Err(fail("a cycle of objects not through a reference".into()));
-                                }
-                                self.at.insert(a, x);
+                    let o = cur;
+                    let a = o as usize;
+                    let (at_slot, at_cap) = match cur_slot.take() {
+                        Some(sc) => sc,
+                        None => {
+                            if let Some(x) = self.dep_addr(a) {
                                 resolved_opt = Some(x as u64);
                                 break 'step_a;
                             }
-                            if has_deps {
-                                if let Some(d) = self.deps.iter().find(|d| ra >= d.begin && ra < d.begin + d.size) {
-                                    let x = d.base + (ra - d.begin);
-                                    self.at.insert(a, x);
+                            match self.at.get_or_insert_in_progress(a) {
+                                Ok(x) => {
+                                    if x == Self::IN_PROGRESS {
+                                        return Err(fail("a cycle of objects not through a reference".into()));
+                                    }
                                     resolved_opt = Some(x as u64);
                                     break 'step_a;
                                 }
+                                Err(sc) => sc,
                             }
-                            o = r;
-                            a = ra;
                         }
-                    }
+                    };
                     let t = tag(o);
                     match t {
                         _ if t <= MAX_CTOR_TAG => {
                             let n = (*o).other as usize;
-                            let size = (*o).cs_sz as usize;
+                            let size = (*o).size() as usize;
                             if n == 0 {
                                 let wlen = (size + 7) >> 3;
                                 let words: &mut [u64] = if wlen <= buf.len() {
@@ -1096,7 +1096,7 @@ impl Compactor {
                                     scratch.resize(wlen, 0);
                                     &mut scratch[..wlen]
                                 };
-                                words[0] = pack_header((*o).cs_sz, (*o).other, t);
+                                words[0] = pack_header(size as u16, 0, t);
                                 if size > 8 {
                                     words[wlen - 1] = 0;
                                     let dst = words.as_mut_ptr().cast::<u8>().add(8);
@@ -1105,17 +1105,10 @@ impl Compactor {
                                 let bytes = std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), wlen * 8);
                                 let off = shared.intern(&mut out, words, bytes)?;
                                 let addr = part_base + off;
-                                match slot_opt {
-                                    Some((sl, cp)) => self.at.update_slot(sl, cp, a, addr),
-                                    None => { self.at.insert(a, addr); }
-                                }
+                                self.at.update_slot(at_slot, at_cap, a, addr);
                                 resolved_opt = Some(addr as u64);
                                 break 'step_a;
                             }
-                            let (at_slot, at_cap) = match slot_opt {
-                                Some(s) => s,
-                                None => self.at.insert(a, Self::IN_PROGRESS),
-                            };
                             let vals_start = vals.len();
                             vals.resize(vals_start + n, 0);
                             frames.push(Frame { o, tag: t, kind: FrameKind::Ctor { n, size }, next: n, vals_start, at_slot, at_cap });
@@ -1129,17 +1122,10 @@ impl Compactor {
                                 let bytes = std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), 24);
                                 let off = shared.intern(&mut out, &buf[..3], bytes)?;
                                 let addr = part_base + off;
-                                match slot_opt {
-                                    Some((sl, cp)) => self.at.update_slot(sl, cp, a, addr),
-                                    None => { self.at.insert(a, addr); }
-                                }
+                                self.at.update_slot(at_slot, at_cap, a, addr);
                                 resolved_opt = Some(addr as u64);
                                 break 'step_a;
                             }
-                            let (at_slot, at_cap) = match slot_opt {
-                                Some(s) => s,
-                                None => self.at.insert(a, Self::IN_PROGRESS),
-                            };
                             let vals_start = vals.len();
                             vals.resize(vals_start + n, 0);
                             frames.push(Frame { o, tag: t, kind: FrameKind::Array { n }, next: n, vals_start, at_slot, at_cap });
@@ -1167,10 +1153,7 @@ impl Compactor {
                             let bytes = std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), wlen * 8);
                             let off = shared.intern(&mut out, words, bytes)?;
                             let addr = part_base + off;
-                            match slot_opt {
-                                Some((sl, cp)) => self.at.update_slot(sl, cp, a, addr),
-                                None => { self.at.insert(a, addr); }
-                            }
+                            self.at.update_slot(at_slot, at_cap, a, addr);
                             resolved_opt = Some(addr as u64);
                             break 'step_a;
                         }
@@ -1197,10 +1180,7 @@ impl Compactor {
                             let bytes = std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), wlen * 8);
                             let off = shared.intern(&mut out, words, bytes)?;
                             let addr = part_base + off;
-                            match slot_opt {
-                                Some((sl, cp)) => self.at.update_slot(sl, cp, a, addr),
-                                None => { self.at.insert(a, addr); }
-                            }
+                            self.at.update_slot(at_slot, at_cap, a, addr);
                             resolved_opt = Some(addr as u64);
                             break 'step_a;
                         }
@@ -1222,10 +1202,7 @@ impl Compactor {
                                 b[24 + 8 * i..32 + 8 * i].copy_from_slice(&l.to_le_bytes());
                             }
                             let addr = part_base + off;
-                            match slot_opt {
-                                Some((sl, cp)) => self.at.update_slot(sl, cp, a, addr),
-                                None => { self.at.insert(a, addr); }
-                            }
+                            self.at.update_slot(at_slot, at_cap, a, addr);
                             resolved_opt = Some(addr as u64);
                             break 'step_a;
                         }
@@ -1252,21 +1229,56 @@ impl Compactor {
                             if t == REF {
                                 let ref_off = out.len();
                                 let addr = part_base + ref_off;
-                                match slot_opt {
-                                    Some((sl, cp)) => self.at.update_slot(sl, cp, a, addr),
-                                    None => { self.at.insert(a, addr); }
+                                self.at.update_slot(at_slot, at_cap, a, addr);
+                                // Publish the cell's address to any enclosing external aliases before walking its value,
+                                // so cycles from the cell back through those externals resolve to this `Ref`.
+                                for f in frames.iter().rev() {
+                                    if !matches!(f.kind, FrameKind::Alias) {
+                                        break;
+                                    }
+                                    self.at.update_slot(f.at_slot, f.at_cap, f.o as usize, addr);
                                 }
                                 out.resize(ref_off + 16, 0);
                                 frames.push(Frame { o, tag: t, kind: FrameKind::Ref { off: ref_off }, next: 0, vals_start, at_slot: 0, at_cap: 0 });
                             } else {
-                                let (at_slot, at_cap) = match slot_opt {
-                                    Some(s) => s,
-                                    None => self.at.insert(a, Self::IN_PROGRESS),
-                                };
                                 frames.push(Frame { o, tag: t, kind: FrameKind::ThunkTask, next: 0, vals_start, at_slot, at_cap });
                             }
                             cur = v;
                             continue 'outer;
+                        }
+                        EXTERNAL => {
+                            let r_obj = external(crate::obj::Ref::from_word(o as u64)).map_err(fail)?;
+                            let r: O = std::ptr::with_exposed_provenance_mut(r_obj.borrow().addr());
+                            replaced.push(r_obj);
+                            if is_scalar(r) {
+                                self.at.update_slot(at_slot, at_cap, a, r as usize);
+                                resolved_opt = Some(r as u64);
+                                break 'step_a;
+                            }
+                            let ra = r as usize;
+                            if let Some(x) = self.dep_addr(ra) {
+                                self.at.update_slot(at_slot, at_cap, a, x);
+                                resolved_opt = Some(x as u64);
+                                break 'step_a;
+                            }
+                            match self.at.get_or_insert_in_progress(ra) {
+                                Ok(x) => {
+                                    if x == Self::IN_PROGRESS {
+                                        return Err(fail("a cycle of objects not through a reference".into()));
+                                    }
+                                    self.at.update_slot(at_slot, at_cap, a, x);
+                                    resolved_opt = Some(x as u64);
+                                    break 'step_a;
+                                }
+                                Err(r_slot) => {
+                                    let vals_start = vals.len();
+                                    vals.push(0);
+                                    frames.push(Frame { o, tag: t, kind: FrameKind::Alias, next: 0, vals_start, at_slot, at_cap });
+                                    cur = r;
+                                    cur_slot = Some(r_slot);
+                                    continue 'outer;
+                                }
+                            }
                         }
                         CLOSURE => {
                             let Some(name_of) = closure_name.as_mut() else {
@@ -1276,10 +1288,6 @@ impl Compactor {
                             has_closures = true;
                             let fixed = closure_fixed(o);
                             let arity = closure_arity(o) as u16;
-                            let (at_slot, at_cap) = match slot_opt {
-                                Some(s) => s,
-                                None => self.at.insert(a, Self::IN_PROGRESS),
-                            };
                             let vals_start = vals.len();
                             vals.resize(vals_start + fixed + 1, 0);
                             frames.push(Frame {
@@ -1315,40 +1323,32 @@ impl Compactor {
                             FrameKind::Closure { fun_name, .. } => {
                                 if idx == 0 { fun_name } else { *closure_args(parent.o).add(idx - 1) }
                             }
-                            FrameKind::Ref { .. } | FrameKind::ThunkTask => unreachable!(),
+                            FrameKind::Ref { .. } | FrameKind::ThunkTask | FrameKind::Alias => unreachable!(),
                         };
                         if is_scalar(c) {
                             vals[parent.vals_start + idx] = c as u64;
                             continue;
                         }
-                        // Fast fused 1-probe check+mark when `!has_deps` and not EXTERNAL.
-                        if !has_deps && tag(c) != EXTERNAL {
-                            match self.at.get_or_insert_in_progress(c as usize) {
-                                Ok(x) => {
-                                    if x == Self::IN_PROGRESS {
-                                        return Err(fail("a cycle of objects not through a reference".into()));
-                                    }
-                                    vals[parent.vals_start + idx] = x as u64;
-                                    continue;
-                                }
-                                Err(slot_cap) => {
-                                    cur = c;
-                                    cur_slot = Some(slot_cap);
-                                    descended = true;
-                                    break;
-                                }
-                            }
-                        } else {
-                            if let Some(x) = self.at.get(c as usize) {
+                        let ca = c as usize;
+                        if let Some(x) = self.dep_addr(ca) {
+                            vals[parent.vals_start + idx] = x as u64;
+                            continue;
+                        }
+                        // Probe `self.at` before dereferencing `*c` so shared children avoid reading `(*c).tag`.
+                        match self.at.get_or_insert_in_progress(ca) {
+                            Ok(x) => {
                                 if x == Self::IN_PROGRESS {
                                     return Err(fail("a cycle of objects not through a reference".into()));
                                 }
                                 vals[parent.vals_start + idx] = x as u64;
                                 continue;
                             }
-                            cur = c;
-                            descended = true;
-                            break;
+                            Err(slot_cap) => {
+                                cur = c;
+                                cur_slot = Some(slot_cap);
+                                descended = true;
+                                break;
+                            }
                         }
                     }
                     if descended {
@@ -1365,7 +1365,7 @@ impl Compactor {
                                 scratch.resize(wlen, 0);
                                 &mut scratch[..wlen]
                             };
-                            words[0] = pack_header((*f.o).cs_sz, (*f.o).other, f.tag);
+                            words[0] = pack_header(size as u16, n as u8, f.tag);
                             words[1..1 + n].copy_from_slice(&child_vals[..n]);
                             let scalar = 8 + 8 * n;
                             if size > scalar {
@@ -1434,26 +1434,24 @@ impl Compactor {
                             self.at.update_slot(f.at_slot, f.at_cap, f.o as usize, addr);
                             addr as u64
                         }
+                        FrameKind::Alias => {
+                            let val = child_vals[0];
+                            self.at.update_slot(f.at_slot, f.at_cap, f.o as usize, val as usize);
+                            val
+                        }
                     };
                     vals.truncate(f.vals_start);
                     resolved_opt = Some(res);
                 }
             }
         };
-        // An external's address stands for its replacement's.
-        for (&x, replacement) in &replaced {
-            let r = replacement.0;
-            if let Some(a) = (!is_scalar(r)).then(|| self.at.get(r as usize)).flatten() {
-                self.at.insert(x, a);
-            }
-        }
         out[..5].copy_from_slice(b"olean");
         out[5] = if has_closures { CLOSURE_VERSION } else { 2 };
         out[7..7 + LEAN_VERSION.len()].copy_from_slice(LEAN_VERSION.as_bytes());
         out[80..88].copy_from_slice(&part_base.to_le_bytes());
         out[HEADER..HEADER + 8].copy_from_slice(&root_ptr.to_le_bytes());
         let end = out.len();
-        self.replacements.extend(replaced.into_values().map(|(_, o)| o));
+        self.replacements.extend(replaced);
         self.replacements.extend(ref_values);
         self.size = start + end;
         Ok(Compacted { bytes: out, has_mutable_cells })
@@ -1828,7 +1826,7 @@ mod tests {
 
     fn unmap(r: Region) {
         crate::obj::unregister_immutable_range(r.begin, r.size);
-        unsafe { libc::munmap(r.begin as *mut libc::c_void, r.size); }
+        unsafe { libc::munmap(r.map_begin as *mut libc::c_void, r.map_len); }
     }
 
     #[test]
@@ -1900,12 +1898,14 @@ mod tests {
         let arr = Obj::array([s.clone(), big, ext, Obj::scalar(5)].into_iter());
         let root = Obj::ctor(1, [arr, s], 0);
         let entries = compact(root.borrow(), 0x5a5a_0000_0000, &mut |o| Ok(if o.external_word().map(|(k, _)| k) == Some(7) { Obj::string("handle") } else { Obj::scalar(0) })).unwrap();
-        // The region at a page boundary inside a larger file, as module artifacts hold it.
-        let mut file = vec![9u8; 8192];
+        // The region at a host-page boundary inside a larger file, as module artifacts hold it.
+        let page = page_size();
+        let mut file = vec![9u8; page];
         file.extend_from_slice(&entries.bytes);
         std::fs::write(&path, &file).unwrap();
         let content = *blake3::hash(&entries.bytes).as_bytes();
-        let r = map_section(&path, &File::open(&path).unwrap(), 8192, entries.bytes.len(), &content).unwrap();
+        let r = map_section(&path, &File::open(&path).unwrap(), page, entries.bytes.len(), &content).unwrap();
+        assert_eq!(r.begin, r.map_begin);
         assert!(!holds_mutable_cells(&r));
         let root_rel = encode_ptr(&r, r.root).expect("encoded root");
         assert_eq!(decode_ptr(&r, root_rel), Some(r.root));
@@ -1913,7 +1913,7 @@ mod tests {
         assert_eq!(decode_ptr(&r, bx(5) as usize), Some(bx(5)));
         let cached = CachedHeader { base: r.base, root_rel };
         // Displaced cached map (while `r` still occupies `r.base`) must relocate and match.
-        let displaced = map_section_cached(&path, &File::open(&path).unwrap(), 8192, entries.bytes.len(), &content, Some(cached)).unwrap();
+        let displaced = map_section_cached(&path, &File::open(&path).unwrap(), page, entries.bytes.len(), &content, Some(cached)).unwrap();
         assert_ne!(displaced.begin, displaced.base);
         assert_eq!(displaced.root().field(0).array_get(0).str(), "entry");
         let root = r.root();
@@ -1928,11 +1928,31 @@ mod tests {
         unmap(displaced);
         unmap(r);
         // Un-displaced cached map after freeing `r.base` must map at `base` with exact root.
-        let direct = map_section_cached(&path, &File::open(&path).unwrap(), 8192, entries.bytes.len(), &content, Some(cached)).unwrap();
+        let direct = map_section_cached(&path, &File::open(&path).unwrap(), page, entries.bytes.len(), &content, Some(cached)).unwrap();
         assert_eq!(direct.begin, direct.base);
         assert_eq!(direct.root, r.root);
         assert_eq!(direct.root().field(0).array_get(0).str(), "entry");
         unmap(direct);
+        // An offset inside a host page still maps, file-backed, and relocates (8192 is one on larger pages than 4 KiB);
+        // one that would misalign the region's words is refused. Both with and without a cached header.
+        for offset in [8, 8192, 1, 4, page + 1] {
+            let path = dir.join(format!("at-{offset}.olean"));
+            let mut file = vec![9u8; offset];
+            file.extend_from_slice(&entries.bytes);
+            std::fs::write(&path, &file).unwrap();
+            for cached in [None, Some(cached)] {
+                let r = map_section_cached(&path, &File::open(&path).unwrap(), offset, entries.bytes.len(), &content, cached);
+                if offset % 8 != 0 {
+                    assert!(matches!(r, Err(Error::Format(_))), "offset {offset}");
+                    continue;
+                }
+                let r = r.unwrap();
+                assert_eq!(r.map_begin + offset % page, r.begin);
+                assert_eq!(r.begin == r.base, offset % page == 0);
+                assert_eq!(r.root().field(0).array_get(0).str(), "entry");
+                unmap(r);
+            }
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2092,5 +2112,131 @@ mod tests {
         assert_eq!(h1, h2, "hash must ignore base, extension order, skipped/empty extensions, and server/private siblings");
         assert_ne!(h1, h3, "hash must change when an exported entry changes");
         assert_eq!(he, None, "skipped + empty extensions only must yield None");
+    }
+
+    #[test]
+    fn compactor_handles_repeated_scalar_chained_externals_and_shared_map_growth() {
+        struct Tag(u8);
+        impl crate::containers::ExternalKind for Tag {
+            const KIND: usize = 243;
+        }
+        let dir = std::env::temp_dir().join(format!("leap-region-ext-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Repeated scalar external (including max 63-bit small nat whose tagged word is `usize::MAX`)
+        // and chained external -> external -> heap value.
+        let ext_max = Obj::<crate::containers::External<Tag>>::new(Tag(1)).erase();
+        let ext_chain_inner = Obj::<crate::containers::External<Tag>>::new(Tag(2)).erase();
+        let ext_chain_outer = Obj::<crate::containers::External<Tag>>::new(Tag(3)).erase();
+        let root = Obj::ctor(0, [
+            ext_max.clone(),
+            ext_max.clone(),
+            ext_chain_outer.clone(),
+            ext_chain_outer.clone(),
+        ], 0);
+        let max_small = usize::MAX >> 1;
+        let calls = std::cell::RefCell::new([0usize; 4]);
+        let p1 = dir.join("p1.olean");
+        let p2 = dir.join("p2.olean");
+        let mut comp = Compactor::new(0x5a60_0000_0000, Vec::new());
+        let mut replace = |r: Ref<'_>| -> Result<Obj, String> {
+            let tag = r.external::<Tag>().expect("Tag").get().0;
+            calls.borrow_mut()[tag as usize] += 1;
+            match tag {
+                1 => Ok(Obj::scalar(max_small)),
+                2 => Ok(Obj::string("chained-leaf")),
+                3 => Ok(ext_chain_inner.clone()),
+                _ => Err("unexpected".into()),
+            }
+        };
+        comp.save(&p1, root.borrow(), &mut replace, None).unwrap();
+        // Each external must be translated once even when referenced twice in the same part.
+        assert_eq!(*calls.borrow(), [0, 1, 1, 1]);
+        // Second part referencing the same externals reuses `self.at` without calling `replace` again.
+        let root2 = Obj::ctor(0, [ext_max.clone(), ext_chain_outer.clone()], 0);
+        comp.save(&p2, root2.borrow(), &mut replace, None).unwrap();
+        assert_eq!(*calls.borrow(), [0, 1, 1, 1]);
+
+        let r1 = read(&p1, &[]).unwrap();
+        let r2 = read(&p2, &[r1.clone()]).unwrap();
+        assert_eq!(r1.root().field(0).unbox(), max_small);
+        assert_eq!(r1.root().field(1).unbox(), max_small);
+        assert_eq!(r1.root().field(2).str(), "chained-leaf");
+        assert!(r1.root().field(2).same(r1.root().field(3)));
+        assert_eq!(r2.root().field(0).unbox(), max_small);
+        assert!(r2.root().field(1).same(r1.root().field(2)));
+
+        // Dependency region fast path: compact a fresh object referencing `r1` and `r2` via `deps`.
+        let p3 = dir.join("p3.olean");
+        let dep_holder = Obj::ctor(0, [r1.root().field(2).to_owned(), Obj::string("fresh")], 0);
+        Compactor::new(0x5a61_0000_0000, vec![r1.clone(), r2.clone()])
+            .save(&p3, dep_holder.borrow(), &mut |_| unreachable!(), None)
+            .unwrap();
+        drop(dep_holder);
+        let r3 = read(&p3, &[r1.clone(), r2.clone()]).unwrap();
+        assert!(r3.root().field(0).same(r1.root().field(2)));
+        assert_eq!(r3.root().field(1).str(), "fresh");
+
+        // Self-replacing external must fail with a cycle error.
+        let ext_cycle = Obj::<crate::containers::External<Tag>>::new(Tag(4)).erase();
+        let cyc = Compactor::new(0x5a62_0000_0000, Vec::new())
+            .compact(ext_cycle.borrow(), &mut |_| Ok(ext_cycle.clone()), None);
+        assert!(cyc.is_err());
+
+        // External (including a chain of externals) replaced by a `Ref` cell whose value points back
+        // to the outer external must resolve the cycle to the `Ref` cell's address.
+        let ext_ref_outer = Obj::<crate::containers::External<Tag>>::new(Tag(5)).erase();
+        let ext_ref_inner = Obj::<crate::containers::External<Tag>>::new(Tag(6)).erase();
+        let cyclic_cell = Obj::new_cell(Obj::ctor(0, [ext_ref_outer.clone()], 0));
+        let p_ref = dir.join("p_ref.olean");
+        Compactor::new(0x5a64_0000_0000, Vec::new())
+            .save(
+                &p_ref,
+                ext_ref_outer.borrow(),
+                &mut |r| match r.external::<Tag>().expect("Tag").get().0 {
+                    5 => Ok(ext_ref_inner.clone()),
+                    6 => Ok(cyclic_cell.clone()),
+                    _ => Err("unexpected".into()),
+                },
+                None,
+            )
+            .unwrap();
+        // Break the cycle in the local `Ref` cell before dropping it.
+        cyclic_cell.borrow().set_cell(Obj::scalar(0));
+        drop(cyclic_cell);
+        let r_ref = read(&p_ref, &[]).unwrap();
+        assert!(r_ref.root().is_shared_cell());
+        let val = r_ref.root().read_ref_cell(false);
+        assert!(val.borrow().field(0).same(r_ref.root()));
+        drop(val);
+        unmap(r_ref);
+
+        // SharedMap growth (> 2048 unique objects) and max-sharing deduplication of identical fresh objects.
+        let mut elems = Vec::with_capacity(5000);
+        for i in 0..2500usize {
+            let s = format!("item-{i}");
+            elems.push(Obj::ctor(0, [Obj::string(&s), Obj::scalar(i)], 0));
+            elems.push(Obj::ctor(0, [Obj::string(&s), Obj::scalar(i)], 0));
+        }
+        let arr = Obj::array_of(elems.into_iter());
+        let p4 = dir.join("p4.olean");
+        Compactor::new(0x5a63_0000_0000, Vec::new())
+            .save(&p4, arr.borrow().erase(), &mut |_| unreachable!(), None)
+            .unwrap();
+        let r4 = read(&p4, &[]).unwrap();
+        let out_arr = r4.root();
+        assert_eq!(out_arr.array_size(), 5000);
+        for i in 0..2500usize {
+            let a = out_arr.array_get(2 * i);
+            let b = out_arr.array_get(2 * i + 1);
+            assert!(a.same(b), "duplicate pair {i} should be max-shared");
+            assert_eq!(a.field(1).unbox(), i);
+        }
+
+        unmap(r4);
+        unmap(r3);
+        unmap(r2);
+        unmap(r1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

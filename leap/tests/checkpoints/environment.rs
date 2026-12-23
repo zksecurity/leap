@@ -2722,7 +2722,6 @@ fn asynchronous_lint_timing_preserves_heartbeat_reads() {
     assert_eq!(expected, read("defer"));
     assert_eq!(expected, read("worker"));
 }
-
 /// A packaged distribution's `programs/lake-config` entries must carry the resolver's real `leap-<key>`
 /// githash so cold builds reuse the shipped `mathlib`/`proofwidgets` configurations, seed `.lake/leap/natives-check`
 /// on the cold build, and skip native rebuilds on the first edit.

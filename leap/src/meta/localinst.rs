@@ -1,8 +1,7 @@
 //! The imported instance index and the current module's activations and local attribute operations.
 use super::discr::{InstTrie, Key};
-use super::{MKind, Meta, Transparency as T, R};
-use crate::expr::E;
-use crate::info::{Info, InstanceScope, InstanceScopeAction, InstanceScopeEvent, InstanceViewChange};
+use super::Meta;
+use crate::info::{Info, InstanceScope, InstanceScopeAction, InstanceScopeEvent, InstanceViewChange, LocalInstance};
 use crate::name::Name;
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
@@ -22,6 +21,9 @@ struct OpenPrefixCache {
     order: im::HashMap<u32, InstanceOrder, rustc_hash::FxBuildHasher>,
     next: u32,
     active_ns: Vec<Name>,
+    class_sig: im::HashMap<Name, u64, rustc_hash::FxBuildHasher>,
+    all_classes_sig: u64,
+    global_sig: u64,
 }
 
 #[derive(Clone, Default)]
@@ -38,10 +40,18 @@ pub struct LocalInsts {
     next: u32,
     /// The current view's registrations made since importing.
     records: im::Vector<u32>,
-    /// The keys and class of a constant as an instance, `None` when its type is not a class.
-    keys: FxHashMap<Name, Option<(Vec<Key>, Name)>>,
+    /// The classes of an instance's imported registrations.
+    imported_classes: FxHashMap<Name, smallvec::SmallVec<[Name; 1]>>,
     /// Cached result of the leading `Open`-only prefix of `scope`, shared across snapshots of the same module view.
     open_prefix: Arc<std::sync::Mutex<Option<OpenPrefixCache>>>,
+    /// Per-class hash of instance activations/erasures since import (Lean 4.37's `Instances.classChanges`),
+    /// so adding, erasing, or opening/closing scoped instances of one class leaves cached searches that never
+    /// consulted that class valid, and toggling a scope back restores the same signature.
+    class_sig: im::HashMap<Name, u64, rustc_hash::FxBuildHasher>,
+    /// Cumulative hash across all classes (fallback when an entry has no recorded consulted classes).
+    pub(super) all_classes_sig: u64,
+    /// Hash of the erasures and restorations of constants without a registration.
+    pub(super) global_sig: u64,
 }
 
 impl Meta {
@@ -70,18 +80,17 @@ impl Meta {
         // A scope that differs only in opening namespaces without scoped instances (a declaration's own namespace)
         // has the same instance index: the namespaces change, and the caches across declarations stay.
         let same_index = self.instance_index_events(scope) == self.instance_index_events(&self.local.scope);
-        let prev_scope = std::mem::replace(&mut self.local.scope, scope.clone());
+        self.local.scope = scope.clone();
         if same_index {
             self.active_ns = scope_namespaces(scope);
             self.environment_generation += 1;
             self.synth.clear_scope_caches();
             return;
         }
-        // Lean's activation of a namespace's scoped instances, and its end with the scope, change the instance extension
-        // and so drop the persistent instance cache; a local instance or an erasure (`classical`) does not.
-        let kept = |e: &&InstanceScopeEvent| matches!(e.action, InstanceScopeAction::View(_) | InstanceScopeAction::Open(_));
-        let keep_xcache = scope.iter().filter(kept).eq(prev_scope.iter().filter(kept));
-        self.rebuild_instance_view_inner(keep_xcache);
+        // Lean 4.37 tracks instance changes per class (`Instances.classChanges`), so opening/closing
+        // namespaces, local instances, erasures, and `View` overlays keep the persistent cache (entries
+        // validate their consulted classes against `LocalInsts::class_sig` and `global_sig`).
+        self.rebuild_instance_view_inner(true);
         self.synth.change_view(&**scope);
     }
 
@@ -106,7 +115,7 @@ impl Meta {
             self.local.base = self.info.instances.len();
         }
         self.apply_instance_view_change(&change);
-        self.invalidate_instance_scope();
+        self.invalidate_instance_scope_inner(false);
         self.synth.change_view(&**self.local.scope);
     }
 
@@ -114,10 +123,20 @@ impl Meta {
     pub(crate) fn set_scope(&mut self, active: &[Name], local: &[(Name, u32)], erased: &[Name]) {
         let after = self.info.instance_record_count();
         let effects = active.iter().copied().map(InstanceScopeAction::Open)
-            .chain(local.iter().map(|&(name, prio)| InstanceScopeAction::Local(name, prio.into())))
+            .chain(local.iter().map(|&(name, prio)| self.local_instance(name, prio)))
             .chain(erased.iter().copied().map(InstanceScopeAction::Erase));
         let scope = Arc::new(effects.map(|action| InstanceScopeEvent { after, action }).collect());
         self.set_instance_scope(&scope);
+    }
+
+    /// `name`, whose type is a class without arguments, as a local instance.
+    #[cfg(test)]
+    fn local_instance(&self, name: Name, priority: u32) -> InstanceScopeAction {
+        let class = self.st.head_const(self.env.get(&self.st, name).unwrap().ty).unwrap();
+        InstanceScopeAction::Local(Arc::new(LocalInstance {
+            name, priority: priority.into(), class: Some(class), synth_order: vec![],
+            keys: vec![format!("const:{}:0", self.st.names.display(class))],
+        }))
     }
 
     pub(super) fn clear_local_instance_suffix(&mut self) {
@@ -157,9 +176,9 @@ impl Meta {
     pub(super) fn extend_instance_view(&mut self, first: usize, rebuild: bool) {
         self.prepare_instance_indexes();
         if rebuild {
-            self.rebuild_instance_view();
+            self.rebuild_instance_view_inner(true);
         } else {
-            self.invalidate_instance_scope();
+            self.invalidate_instance_scope_inner(false);
             for index in first..self.info.instances.len() {
                 if self.info.instances.at(index).scope.is_none_or(|ns| self.active_ns.contains(&ns)) {
                     self.activate_instance(index as u32);
@@ -200,13 +219,16 @@ impl Meta {
                     && c.opens.iter().zip(&scope[..prefix_len]).all(|(&ns, e)| {
                         matches!(e.action, InstanceScopeAction::Open(n) if n == ns)
                     });
-                same.then(|| (c.trie.clone(), c.order.clone(), c.next, c.active_ns.clone()))
+                same.then(|| (c.trie.clone(), c.order.clone(), c.next, c.active_ns.clone(), c.class_sig.clone(), c.all_classes_sig, c.global_sig))
             });
-            if let Some((trie, order, next, active_ns)) = hit {
+            if let Some((trie, order, next, active_ns, class_sig, all_classes_sig, global_sig)) = hit {
                 self.inst_trie = trie;
                 self.local.order = order;
                 self.local.next = next;
                 self.active_ns = active_ns;
+                self.local.class_sig = class_sig;
+                self.local.all_classes_sig = all_classes_sig;
+                self.local.global_sig = global_sig;
                 start = prefix_len;
             }
         }
@@ -215,6 +237,9 @@ impl Meta {
             self.local.order.clear();
             self.local.next = 0;
             self.active_ns.clear();
+            self.local.class_sig.clear();
+            self.local.all_classes_sig = 0;
+            self.local.global_sig = 0;
             if prefix_len > 0 {
                 let mut opens = Vec::with_capacity(prefix_len);
                 for event in &scope[..prefix_len] {
@@ -244,6 +269,9 @@ impl Meta {
                     order: self.local.order.clone(),
                     next: self.local.next,
                     active_ns: self.active_ns.clone(),
+                    class_sig: self.local.class_sig.clone(),
+                    all_classes_sig: self.local.all_classes_sig,
+                    global_sig: self.local.global_sig,
                 });
                 start = prefix_len;
             }
@@ -269,13 +297,14 @@ impl Meta {
                     }
                 }
                 InstanceScopeAction::Open(_) => {}
-                InstanceScopeAction::Local(name, priority) => {
+                InstanceScopeAction::Local(instance) => {
                     self.invalidate_instance_scope_inner(!keep_xcache);
-                    self.local_insts.push((*name, priority.clone()));
-                    self.push_local_instance_entry(*name, priority.clone());
+                    self.local_insts.push(instance.clone());
+                    self.push_local_instance_entry(instance);
                 }
                 InstanceScopeAction::Erase(name) => {
                     self.erased_insts.push(*name);
+                    self.mix_instance_change(2, *name);
                 }
                 InstanceScopeAction::View(change) => self.apply_instance_view_change(change),
             }
@@ -294,10 +323,14 @@ impl Meta {
             }
         }
         self.erased_insts.retain(|name| !change.restored.contains(name));
+        for &name in &change.restored {
+            self.mix_instance_change(5, name);
+        }
         for &name in &change.erased {
             if !self.erased_insts.contains(&name) {
                 self.erased_insts.push(name);
             }
+            self.mix_instance_change(4, name);
         }
         for leaf in &change.leaves {
             let keys: Vec<_> = leaf.keys.iter().map(|key| {
@@ -311,6 +344,17 @@ impl Meta {
                 index
             }).collect();
             self.inst_trie.replace_leaf(&keys, values);
+            use std::hash::{Hash, Hasher};
+            let mut h = rustc_hash::FxHasher::default();
+            (&leaf.keys, &leaf.values).hash(&mut h);
+            let leaf_sig = h.finish();
+            if class != Name::ANON {
+                self.local.mix_class_sig_u64(class, 3, leaf_sig);
+            } else {
+                let mut gh = rustc_hash::FxHasher::default();
+                (self.local.global_sig, leaf_sig).hash(&mut gh);
+                self.local.global_sig = gh.finish().max(1);
+            }
         }
     }
 
@@ -328,7 +372,8 @@ impl Meta {
     }
 
     fn insert_active_instance(&mut self, index: u32, keys: &[Key]) {
-        let name = self.info.instances.at(index as usize).name;
+        let e = self.info.instances.at(index as usize);
+        let (name, class) = (e.name, e.class);
         let order = &self.local.order;
         let info = &self.info;
         let rank = &self.import_rank;
@@ -348,6 +393,19 @@ impl Meta {
         let position = first.unwrap_or_else(|| self.next_instance_order());
         self.local.order.insert(index, position);
         self.erased_insts.retain(|old| *old != name);
+        // The keys and the order of the arguments were computed under the reducibility statuses of the registration.
+        use std::hash::{Hash, Hasher};
+        let e = self.info.instances.at(index as usize);
+        let mut h = rustc_hash::FxHasher::default();
+        (name, &e.prio, &e.synth_order, keys).hash(&mut h);
+        let sig = h.finish();
+        if class != Name::ANON {
+            self.local.mix_class_sig_u64(class, 1, sig);
+        } else {
+            let mut gh = rustc_hash::FxHasher::default();
+            (self.local.global_sig, 1u8, sig).hash(&mut gh);
+            self.local.global_sig = gh.finish().max(1);
+        }
     }
 
     fn next_instance_order(&mut self) -> InstanceOrder {
@@ -360,12 +418,13 @@ impl Meta {
         self.local.order.get(&index).copied().unwrap_or_else(|| import_order(&self.info, &self.import_rank, index))
     }
 
-    fn push_local_instance_entry(&mut self, name: Name, prio: crate::record::InstancePriority) {
-        let Some((keys, class)) = self.local_instance_keys(name) else { return };
-        if self.env.index_of(name).is_none() { return; }
-        let order = self.new_depth(|m| m.scoped(|m| m.compute_synth_order(name, false, false)));
-        let Ok(super::synth_order::SynthOrder::Ready { order, .. }) = order else { return };
-        let index = self.allocate_instance(name, class, prio, order);
+    fn push_local_instance_entry(&mut self, instance: &LocalInstance) {
+        let class = instance.class.unwrap_or(Name::ANON);
+        if self.env.index_of(instance.name).is_none() { return; }
+        let keys: Vec<_> = instance.keys.iter().map(|key| {
+            super::discr::parse_key(&mut self.st.names, &mut self.info.big_lits, key)
+        }).collect();
+        let index = self.allocate_instance(instance.name, class, instance.priority.clone(), instance.synth_order.clone());
         self.insert_active_instance(index, &keys);
     }
 
@@ -380,52 +439,29 @@ impl Meta {
         index
     }
 
-    /// `mkInstanceKey`: the keys of `n`'s type with its binders as fresh metavariables, at reducible transparency.
-    /// The metavariables are made and dropped here, with the epochs moved on, and no query is logged: the state the
-    /// declaration sees is unchanged.
-    fn local_instance_keys(&mut self, n: Name) -> Option<(Vec<Key>, Name)> {
-        if let Some(k) = self.local.keys.get(&n) {
-            return k.clone();
-        }
-        let ty = self.env.get(&self.st, n)?.ty;
-        let (nm, nl, lctx) = (self.mvars.len(), self.lmvars.len(), self.lctx);
-        let user_names = self.user_names.clone();
-        let r = self.with_transparency(T::Reducible, |m| -> R<Option<(Vec<Key>, Name)>> {
-            let mut t = ty;
-            loop {
-                if !matches!(m.st.get(t), E::Pi(..)) {
-                    t = m.whnf(t)?;
-                }
-                let E::Pi(_, _, d, b) = m.st.get(t) else { break };
-                let x = m.new_mvar_in(d, lctx, MKind::Natural, Name::ANON);
-                t = m.st.instantiate1(b, x);
-            }
-            let class = crate::or_none!(m.is_class(t)?);
-            Ok(Some((m.dt_path(t, false)?, class)))
+    /// An erasure or restoration of instance `name`, by its `tag`: the classes are those it was registered for, which
+    /// its type alone does not tell once the reducibility statuses have changed.
+    fn mix_instance_change(&mut self, tag: u8, name: Name) {
+        let instances = &self.info.instances;
+        let of = |indices: std::ops::Range<usize>| indices.filter_map(|i| {
+            let instance = instances.at(i);
+            (instance.name == name).then_some(instance.class)
         });
-        // An instance whose keys fail is one Lean's `addInstance` refused when the attribute ran: it is in no scope.
-        let r = r.ok().flatten();
-        self.mvars.truncate(nm);
-        self.user_names = user_names;
-        self.massign.truncate(nm);
-        self.massign_epoch.truncate(nm);
-        self.lmvars.truncate(nl);
-        if self.lassign.len() > nl {
-            self.lassign.truncate(nl);
-            self.lassign_epoch.truncate(nl);
-            self.assign_epoch += 1;
-            self.last_lassign_change = self.imv_epoch();
+        let imported = instances.base_len();
+        let mut classes = self.local.imported_classes.entry(name).or_insert_with(|| of(0..imported).collect()).clone();
+        classes.extend(of(imported..instances.len()));
+        classes.sort_unstable();
+        classes.dedup();
+        if classes.is_empty() { self.local.mix_global_sig(tag, name); }
+        for class in classes {
+            if class != Name::ANON {
+                self.local.mix_class_sig(class, tag, name, &[]);
+            } else {
+                self.local.mix_global_sig(tag, name);
+            }
         }
-        self.freeze_points_undone_m(nm as u32);
-        self.freeze_points_undone_l(nl as u32);
-        self.undone.0.forget_from(nm as u32);
-        self.undone.1.forget_from(nl as u32);
-        self.bump_epoch();
-        self.local.keys.insert(n, r.clone());
-        r
     }
 }
-
 
 /// The namespaces open after `scope`'s events, as `Meta::rebuild_instance_view` opens them.
 fn scope_namespaces(scope: &InstanceScope) -> Vec<Name> {
@@ -472,8 +508,47 @@ impl LocalInsts {
             base: self.base, local_count: self.local_count, scope: self.scope.clone(),
             imports: self.imports.clone(), scoped_imports: self.scoped_imports.clone(),
             imported_records: self.imported_records, order: self.order.clone(), next: self.next,
-            records: self.records.clone(), open_prefix: self.open_prefix.clone(), ..Self::default()
+            records: self.records.clone(), open_prefix: self.open_prefix.clone(),
+            class_sig: self.class_sig.clone(), all_classes_sig: self.all_classes_sig,
+            global_sig: self.global_sig, ..Self::default()
         }
+    }
+
+    #[inline]
+    pub(super) fn class_sig(&self, class: Name) -> u64 {
+        self.class_sig.get(&class).copied().unwrap_or(0)
+    }
+
+    /// A change to instance `name`, which has no class.
+    fn mix_global_sig(&mut self, tag: u8, name: Name) {
+        use std::hash::{Hash, Hasher};
+        let mut h = rustc_hash::FxHasher::default();
+        (self.global_sig, tag, name).hash(&mut h);
+        self.global_sig = h.finish().max(1);
+    }
+
+    fn mix_class_sig(&mut self, class: Name, tag: u8, name: Name, prio: &[u32]) {
+        use std::hash::{Hash, Hasher};
+        let cur = self.class_sig(class);
+        let mut h = rustc_hash::FxHasher::default();
+        (cur, tag, name, prio).hash(&mut h);
+        let next = h.finish().max(1);
+        self.class_sig.insert(class, next);
+        let mut ah = rustc_hash::FxHasher::default();
+        (self.all_classes_sig, class, tag, name, prio).hash(&mut ah);
+        self.all_classes_sig = ah.finish().max(1);
+    }
+
+    fn mix_class_sig_u64(&mut self, class: Name, tag: u8, val: u64) {
+        use std::hash::{Hash, Hasher};
+        let cur = self.class_sig(class);
+        let mut h = rustc_hash::FxHasher::default();
+        (cur, tag, val).hash(&mut h);
+        let next = h.finish().max(1);
+        self.class_sig.insert(class, next);
+        let mut ah = rustc_hash::FxHasher::default();
+        (self.all_classes_sig, class, tag, val).hash(&mut ah);
+        self.all_classes_sig = ah.finish().max(1);
     }
 }
 
@@ -683,7 +758,7 @@ mod tests {
         m.env.push(Const { name: local, lparams: vec![], ty, kind: Kind::Axiom, unsafe_: false });
         m.set_instance_scope(&Arc::new(vec![InstanceScopeEvent {
             after: m.info.instance_record_count(),
-            action: InstanceScopeAction::Local(local, 1000.into()),
+            action: m.local_instance(local, 1000),
         }]));
         assert!(m.local.base < m.info.instances.len());
         let last = (m.info.instances.len() - 1) as u32;
@@ -711,7 +786,7 @@ mod tests {
         let before = m.local.scope.clone();
         let with_local = Arc::new(vec![InstanceScopeEvent {
             after: m.info.instance_record_count(),
-            action: InstanceScopeAction::Local(local, 10.into()),
+            action: m.local_instance(local, 10),
         }]);
         m.set_instance_scope(&with_local);
         let k_local = m.xkey(ty, &[], true).unwrap();
@@ -725,10 +800,10 @@ mod tests {
         let after = m.info.instance_record_count();
         let open_then_local = Arc::new(vec![
             InstanceScopeEvent { after, action: InstanceScopeAction::Open(ns) },
-            InstanceScopeEvent { after, action: InstanceScopeAction::Local(local, 1000.into()) },
+            InstanceScopeEvent { after, action: m.local_instance(local, 1000) },
         ]);
         let local_then_open = Arc::new(vec![
-            InstanceScopeEvent { after, action: InstanceScopeAction::Local(local, 1000.into()) },
+            InstanceScopeEvent { after, action: m.local_instance(local, 1000) },
             InstanceScopeEvent { after, action: InstanceScopeAction::Open(ns) },
         ]);
         m.set_instance_scope(&open_then_local);
@@ -743,7 +818,7 @@ mod tests {
 /// Pre-overlay state for a lightweight overlay that only touches simp/defeq, reducibility, and/or unification hints.
 pub(crate) struct LightSaved {
     pub(crate) simp: Option<crate::info::SimpSaved>,
-    pub(crate) red: Option<(crate::info::Reducibility, u64)>,
+    pub(crate) red: Option<(crate::info::Reducibility, u64, smallvec::SmallVec<[(Name, crate::info::Red); 4]>, u64)>,
     pub(crate) hints: Option<Option<Arc<super::unification_hint::Overlay>>>,
     pub(crate) xcache: Option<super::xcache::XCache>,
 }
@@ -752,7 +827,7 @@ pub(crate) struct LightSaved {
 /// full pre-overlay snapshot.
 pub(crate) enum SimpOnlyOverlay {
     Saved(LightSaved),
-    Promoted(EntriesSnapshot, Option<Arc<super::unification_hint::Overlay>>, Option<super::xcache::XCache>),
+    Promoted(EntriesSnapshot, Option<Arc<super::unification_hint::Overlay>>, smallvec::SmallVec<[(Name, crate::info::Red); 4]>, u64, Option<super::xcache::XCache>),
 }
 
 /// The engine's environment entries `Meta::save_entries` saved: its records' effects on `Info` and the instance
@@ -763,7 +838,7 @@ pub struct EntriesSnapshot {
     inst_trie: super::discr::InstTrie,
     local: LocalInsts,
     active: Vec<Name>,
-    local_insts: Vec<(Name, crate::record::InstancePriority)>,
+    local_insts: Vec<Arc<LocalInstance>>,
     erased: Vec<Name>,
     view: u64,
     generation: u64,
@@ -785,26 +860,32 @@ impl Meta {
         if let Some(simp) = &mut saved.simp {
             self.info.swap_simp_state(simp);
         }
-        if let Some((red, view)) = &mut saved.red {
+        if let Some((red, view, overlay_red_changes, overlay_red_hash)) = &mut saved.red {
             std::mem::swap(&mut self.info.red, red);
             std::mem::swap(&mut self.synth.view, view);
+            std::mem::swap(&mut self.overlay_red_changes, overlay_red_changes);
+            std::mem::swap(&mut self.overlay_red_hash, overlay_red_hash);
         }
         if let Some(hints) = &mut saved.hints {
             std::mem::swap(&mut self.hint_overlay, hints);
         }
         let full = self.save_entries();
         let hints = self.hint_overlay.clone();
+        let promoted_red_changes = self.overlay_red_changes.clone();
+        let promoted_red_hash = self.overlay_red_hash;
         if let Some(simp) = &mut saved.simp {
             self.info.swap_simp_state(simp);
         }
-        if let Some((red, view)) = &mut saved.red {
+        if let Some((red, view, overlay_red_changes, overlay_red_hash)) = &mut saved.red {
             std::mem::swap(&mut self.info.red, red);
             std::mem::swap(&mut self.synth.view, view);
+            std::mem::swap(&mut self.overlay_red_changes, overlay_red_changes);
+            std::mem::swap(&mut self.overlay_red_hash, overlay_red_hash);
         }
         if let Some(hints) = &mut saved.hints {
             std::mem::swap(&mut self.hint_overlay, hints);
         }
-        self.simp_only_overlay = Some(SimpOnlyOverlay::Promoted(full, hints, saved.xcache));
+        self.simp_only_overlay = Some(SimpOnlyOverlay::Promoted(full, hints, promoted_red_changes, promoted_red_hash, saved.xcache));
     }
 
     /// Save the environment's entries, before records that last only until `restore_entries`.
@@ -823,14 +904,13 @@ impl Meta {
 
     /// Go back to the entries `save_entries` saved, its local instances in force again.
     pub fn restore_entries(&mut self, saved: EntriesSnapshot) {
-        let xcache_unchanged = self.info.red.version() == saved.info.red.version()
-            && self.info.instances.len() == saved.info.instances.len()
-            && self.info.default_instance_record_count() == saved.info.default_instance_record_count()
-            && self.info.unification_hints.version() == saved.info.unification_hints.version()
-            && self.info.classes.len() == saved.info.classes.len()
-            && self.local.scope.iter().filter(|e| matches!(e.action, InstanceScopeAction::View(_)))
-                .eq(saved.local.scope.iter().filter(|e| matches!(e.action, InstanceScopeAction::View(_))));
+        let xcache_unchanged = self.info.class_version() == saved.info.class_version();
+        let hints_unchanged = self.info.unification_hints.version() == saved.info.unification_hints.version();
         let inst_unchanged = xcache_unchanged
+            && self.info.red.version() == saved.info.red.version()
+            && self.info.instance_version() == saved.info.instance_version()
+            && self.info.instances.len() == saved.info.instances.len()
+            && hints_unchanged
             && self.synth.view == saved.view
             && self.local.base == saved.local.base
             && self.local.local_count == saved.local.local_count
@@ -850,6 +930,7 @@ impl Meta {
             self.truncate_instance_lparams(self.local.base);
             self.prepare_instance_indexes();
             self.invalidate_instance_scope_inner(!xcache_unchanged);
+            if !hints_unchanged { self.xcache.drop_consulted_hints(); }
         } else {
             self.prepare_instance_lparams();
             if gen_changed {

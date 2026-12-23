@@ -1505,6 +1505,8 @@ assert lk2 in imported_all, f"lsp imported mismatch: want {lk2}, got {imported_a
 # 5. Release dependency pack isolation: Pure + IncludeOnly (2 modules) packed, EmbedLen + UsesEmbed + SymDep (3 path-dependent) omitted.
 pack_txt = (out / "psym-pack.log").read_text()
 assert "2 modules, 3 path-dependent omitted" in pack_txt, f"unexpected pack output: {pack_txt}"
+tied = next(l for l in pack_txt.splitlines() if l.startswith("left out as path-dependent"))
+assert "EmbedLen" in tied and "Pure" not in tied and "IncludeOnly" not in tied, f"unexpected modules left out: {tied}"
 
 # 6. Symlinked package dir (`ws/Pkg -> ext/Pkg`) workspace-relative read (`data.txt`): portable hit from real dir
 # with A, then changing ONLY ws-sym/data.txt -> B (while ext/data.txt stays A) MUST miss and observe B.
@@ -2785,6 +2787,9 @@ LEAN
 
   # Prebuild stock `.olean`s and prime default workspace build
   (cd "$dashd_dir/ws" && "$TC/lake" build) >/dev/null 2>&1
+  # Let stock `.olean` mtimes settle past `plan_cache`'s 2s `RACY` window so `leap build`
+  # writes a settled `dependency-set.json` memo that later non-overridden `leap lean` calls hit.
+  sleep 3
   run_in "$dashd_dir/ws" "$LEAP" build >/dev/null
   set_before=$(cd "$dashd_dir/ws/.lake/leap" && sha256sum dependency-set.json set/modules.txt set/artifacts/* | sha256sum)
 
@@ -2982,6 +2987,9 @@ LEAN
 
   # Prebuild stock `.olean`s and warm default `leap build`
   (cd "$dashd_dir/ws-strict" && "$TC/lake" build App) >/dev/null 2>&1
+  # Let stock `.olean` mtimes settle past `plan_cache`'s 2s `RACY` window so `leap build`
+  # writes a settled `dependency-set.json` memo that later non-overridden `leap lean` calls hit.
+  sleep 3
   run_in "$dashd_dir/ws-strict" "$LEAP" build App >/dev/null
   strict_set_before=$(cd "$dashd_dir/ws-strict/.lake/leap" && sha256sum dependency-set.json set/modules.txt set/artifacts/* | sha256sum)
 

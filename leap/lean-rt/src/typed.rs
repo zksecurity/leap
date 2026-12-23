@@ -142,7 +142,7 @@ pub trait Plain: Param {
 pub(crate) fn lent_as<'a, T>(w: u64, is: impl FnOnce(Ref<'a>) -> bool, what: &'static str) -> crate::interp::R<Ref<'a, T>> {
     // SAFETY: the word of an object the call lends for its duration, used as a `T` only once `is` checked it is one.
     let o = unsafe { <Ref<'a, T> as Param>::take(w) };
-    if is(o.erase()) { Ok(o) } else { not_a(what) }
+    if is(o.erase_any()) { Ok(o) } else { not_a(what) }
 }
 
 /// The trap of a plain primitive's argument that is not `what`.
@@ -157,7 +157,7 @@ fn not_a<T>(what: &'static str) -> crate::interp::R<T> {
 pub(crate) fn given_as<T>(w: u64, is: impl FnOnce(Ref<'_>) -> bool, what: &'static str) -> crate::interp::R<Obj<T>> {
     // SAFETY: the word of an object the call gives, used as a `T` only once `is` checked it is one.
     let o = unsafe { <Obj<T> as Param>::take(w) };
-    if is(o.borrow().erase()) { Ok(o) } else { not_a(what) }
+    if is(o.borrow().erase_any()) { Ok(o) } else { not_a(what) }
 }
 
 impl<'a> Plain for Ref<'a> {
@@ -274,7 +274,7 @@ impl<T> Give for Obj<T> {
     const PASS: Pass = Pass::Owned;
     #[inline(always)]
     fn give(self) -> u64 {
-        self.into_raw() as u64
+        self.into_raw_any() as u64
     }
 }
 
@@ -345,17 +345,17 @@ pub trait Arg: Param {
     fn word(self) -> u64;
 }
 
-impl<T> Arg for Ref<'_, T> {
+impl<T: Erasable> Arg for Ref<'_, T> {
     #[inline(always)]
     fn word(self) -> u64 {
         self.addr() as u64
     }
 }
 
-impl<T> Arg for Obj<T> {
+impl<T: Erasable> Arg for Obj<T> {
     #[inline(always)]
     fn word(self) -> u64 {
-        self.into_raw() as u64
+        self.into_raw_any() as u64
     }
 }
 
@@ -590,7 +590,47 @@ fn result<T: Param>(w: u64) -> T {
     unsafe { T::take(w) }
 }
 
+/// A checked 2-object-argument function returning an object, with each parameter's borrow convention cached.
+#[derive(Clone, Copy)]
+pub struct Obj2Fn {
+    f: u32,
+    borrow0: bool,
+    borrow1: bool,
+}
+
 impl<H: Host> crate::interp::Rt<H> {
+    /// Function `f` if its declaration takes two object parameters and returns an object.
+    pub fn obj2_fn(&self, f: u32) -> Option<Obj2Fn> {
+        let idx = f as usize;
+        if idx >= self.fns.len() {
+            return None;
+        }
+        let (borrow0, borrow1) = self.fns[idx].head.as_ref()?.obj2_signature()?;
+        Some(Obj2Fn { f, borrow0, borrow1 })
+    }
+
+    /// Call a validated [`Obj2Fn`] without heap allocation, respecting each parameter's borrow convention.
+    #[inline(always)]
+    pub fn call_obj2(&mut self, f: Obj2Fn, a0: Obj, a1: Obj) -> crate::interp::R<Obj> {
+        match (f.borrow0, f.borrow1) {
+            (false, false) => self.call_fn(Fun::<(Obj, Obj), Obj>(f.f, std::marker::PhantomData), (a0, a1)),
+            (false, true) => self.call_fn(Fun::<(Obj, Ref<'_>), Obj>(f.f, std::marker::PhantomData), (a0, a1.borrow())),
+            (true, false) => self.call_fn(Fun::<(Ref<'_>, Obj), Obj>(f.f, std::marker::PhantomData), (a0.borrow(), a1)),
+            (true, true) => self.call_fn(Fun::<(Ref<'_>, Ref<'_>), Obj>(f.f, std::marker::PhantomData), (a0.borrow(), a1.borrow())),
+        }
+    }
+
+    /// Call a validated [`Obj2Fn`] with a borrowed second argument, cloning it only when `f` takes it owned.
+    #[inline(always)]
+    pub fn call_obj2_ref(&mut self, f: Obj2Fn, a0: Obj, a1: Ref<'_>) -> crate::interp::R<Obj> {
+        match (f.borrow0, f.borrow1) {
+            (false, false) => self.call_fn(Fun::<(Obj, Obj), Obj>(f.f, std::marker::PhantomData), (a0, a1.to_owned())),
+            (false, true) => self.call_fn(Fun::<(Obj, Ref<'_>), Obj>(f.f, std::marker::PhantomData), (a0, a1)),
+            (true, false) => self.call_fn(Fun::<(Ref<'_>, Obj), Obj>(f.f, std::marker::PhantomData), (a0.borrow(), a1.to_owned())),
+            (true, true) => self.call_fn(Fun::<(Ref<'_>, Ref<'_>), Obj>(f.f, std::marker::PhantomData), (a0.borrow(), a1)),
+        }
+    }
+
     /// Function `f`, which takes `A` and gives `T`: its declaration passes each parameter as `A` does (borrowed for a
     /// [`Ref`], owned for an [`Obj`], else a scalar) and returns an object exactly when `T` is one.
     pub fn typed_fn<A: Args, T: Param>(&self, f: u32) -> Fun<A, T> {

@@ -2972,7 +2972,7 @@ fn publish_cached_plan(cached: &Path, path: &Path) -> std::io::Result<()> {
 }
 
 /// Publish a file only after its writer has finished, including a copy across filesystems.
-fn publish_file(path: &Path, write: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
+pub(crate) fn publish_file(path: &Path, write: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let tmp = path.with_file_name(format!("{name}.tmp-{}", unique_suffix()));
     let result = write(&tmp).and_then(|()| std::fs::rename(&tmp, path));
@@ -5786,6 +5786,8 @@ impl Workspace {
         let include = sysroot.join("include/lean");
         std::fs::create_dir_all(&include).unwrap_or_else(|e| fail(&format!("{}: {e}", include.display())));
         for (name, text) in LEAN_HEADERS {
+            // `version.h` names stock's x86-64 platform (`LEAN_PLATFORM_TARGET`): C code gets the host's.
+            let text = &*text.replace("x86_64-unknown-linux-gnu", lean_rt::TARGET_TRIPLE);
             let dest = include.join(name);
             if std::fs::read_to_string(&dest).ok().as_deref() != Some(text) {
                 write_atomic(&dest, text.as_bytes()).unwrap_or_else(|e| fail(&format!("{}: {e}", dest.display())));
@@ -7487,6 +7489,11 @@ impl Workspace {
         if all.is_empty() { fail(&format!("`@{package}` has no modules")); }
         let mine: Vec<usize> = all.iter().copied().filter(|i| kept.contains(i)).collect();
         let omitted = all.len() - mine.len();
+        if omitted > 0 {
+            // Those that depend on their path themselves, also another package's, which take the modules that import them along.
+            let tied: Vec<&str> = entries.iter().filter(|(_, _, e)| e.path_dependent || e.has_external_abs).map(|(m, _, _)| m.as_str()).collect();
+            eprintln!("left out as path-dependent, with the modules that import them: {}", tied.join(", "));
+        }
         // The cache the entries are read from: the home cache, also when this run caches apart from it.
         let root = crate::elab::lean_meta::cache_base_dir().unwrap_or_else(crate::elab::lean_meta::cache_dir);
         let mut manifest = crate::build::dependency_cache::Manifest::default();
@@ -7906,7 +7913,9 @@ fn pack_canonical_dependency_set_in(
     }
     key.update(crate::build::deps::Layers::over(base).text().as_bytes());
     let dir = sets_root.join(key.finalize().to_hex().as_str());
-    if !crate::build::deps::DependencySet::is_complete(&dir) {
+    if crate::build::deps::DependencySet::is_complete(&dir) {
+        crate::build::deps::DependencySet::renew(&dir);
+    } else {
         crate::build::deps::DependencySet::write(
             &dir,
             base,
@@ -9237,7 +9246,7 @@ fn cached_prefix(cache: &crate::build::user_cache::UserCache, base: crate::build
         cache.preload_stamps(&canon_ws);
     }
     let validated_active: Vec<Option<crate::build::user_cache::Entry>> =
-        crate::build::par::map(&active_cands, |cand| {
+        crate::build::par::map_paths(&active_cands, |cand| {
             // Validate using borrowed references without cloning `CandidateEntry`.
             cache.validate_candidate_ref(cand, &canon_ws)
         });
@@ -9738,6 +9747,7 @@ fn select_or_create_ws_prefix_set_in(
             }
         }
         if let Some((_, _, chosen)) = best {
+            crate::build::deps::DependencySet::renew(&chosen.dir);
             let _ = std::fs::File::options()
                 .write(true)
                 .open(chosen.dir.join("ws-meta.bin"))
@@ -9766,6 +9776,7 @@ fn select_or_create_ws_prefix_set_in(
         && meta.base_key == base_key
     {
         let lease = crate::build::deps::acquire_reader_lease(&dir);
+        crate::build::deps::DependencySet::renew(&dir);
         let _ = std::fs::File::options()
             .write(true)
             .open(dir.join("ws-meta.bin"))
@@ -11318,7 +11329,7 @@ pub fn lean_main(args: &[String]) -> i32 {
         return 0;
     }
     if args.iter().any(|a| a == "--version" || a == "-v") {
-        println!("Lean (version {LEAN_VERSION_TAG}, x86_64-unknown-linux-gnu, commit {LEAP_COMMIT}, leap)");
+        println!("Lean (version {LEAN_VERSION_TAG}, {}, commit {LEAP_COMMIT}, leap)", lean_rt::TARGET_TRIPLE);
         return 0;
     }
     if args.iter().any(|a| a == "--print-prefix") {
@@ -12482,7 +12493,11 @@ mod tests {
         );
         assert_eq!(line, expected);
         assert!(line.starts_with("leap "));
-        assert!(line.contains(&format!(", Lean {}, artifact format ", super::LEAN_VERSION)));
+        let pin = include_str!("../lean-meta/lean-toolchain").trim();
+        assert_eq!(super::TOOLCHAIN, pin);
+        let version = pin.strip_prefix("leanprover/lean4:v").unwrap();
+        assert_eq!(lean_rt::region::lean_version(), version);
+        assert!(line.contains(&format!(", Lean {version}, artifact format ")));
     }
 
     #[test]

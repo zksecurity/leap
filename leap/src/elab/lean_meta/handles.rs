@@ -19,6 +19,7 @@ mod images;
 mod persistent;
 use images::ImageRanges;
 pub(crate) use own::Objects;
+pub(in crate::elab::lean_meta) use own::{EscapedKind, verify_pure_publish};
 use super::syntax::{lean_name_owned, native_name_ref};
 use crate::core::Core;
 use crate::expr::{BI, E, Expr, KV, KVal, ProjIndex};
@@ -232,7 +233,7 @@ pub struct Handles {
     lits: FxHashMap<u32, Obj>,
     /// Cached Lean `Expr.data` / `Level.data` words by store id, and `Name.hash` by native name,
     /// so `expr_data` / `level_data` never need to materialize child handles via `proj`.
-    expr_data_cache: crate::meta::memo::IdMemo<u64>,
+    expr_data_cache: crate::meta::memo::IdMemo32<u64>,
     level_data_cache: FxHashMap<u32, u64>,
     name_hash_cache: FxHashMap<crate::name::Name, u64>,
     /// The store terms of the Lean objects converted in this declaration, by address, each with a bitmask of
@@ -521,7 +522,7 @@ impl Handles {
 
     /// End the declaration: its handles become dead, its names are forgotten.
     pub fn end_declaration(&mut self) {
-        self.applications.clear();
+        crate::shared::clear_map(&mut self.applications);
         let _meter = super::meters::enter(super::meters::Kind::Terms);
         crate::shared::clear_set(&mut self.local_durable);
         // Drop host tables that may hold references to local handles before retiring them.
@@ -1509,8 +1510,11 @@ pub fn case_tag<C: Core>(rt: &mut Rt<MetaHost<C>>, o: Ref) -> R<usize> {
         return trap("use of an engine term from an earlier declaration");
     }
     match k {
-        // `ModuleData`'s one constructor.
-        super::env::K_MODULE_DATA | super::env::reader::K_SAVED_REALIZATION => Ok(0),
+        // Single-constructor env stand-ins (`ModuleData`, `ConstMap`, saved realizations).
+        super::env::K_MODULE_DATA
+        | super::env::K_CONSTS
+        | super::env::K_MODULES
+        | super::env::reader::K_SAVED_REALIZATION => Ok(0),
         // `DiscrTree.Trie` has two constructors (`chain` = 0, `node` = 1).
         super::simp::trie::lazy::K_LAZY_TRIE | super::simp::trie::lazy::K_LAZY_INST_TRIE => {
             super::simp::trie::lazy::tag(rt, o)
@@ -1995,7 +1999,7 @@ fn binding_data_words(ty: u64, value: Option<u64>, body: u64) -> u64 {
 /// Lean's `Expr.data` computed directly from `Exprs` without projecting child handles (`None` on rare big-index/bignat
 /// nodes that fall back to Lean's constructor).
 fn expr_data_native<C: Core>(h: &mut MetaHost<C>, root: Expr) -> R<Option<u64>> {
-    if let Some(v) = h.hs.expr_data_cache.get(root.0 as u64) {
+    if let Some(v) = h.hs.expr_data_cache.get(root.0) {
         return Ok(Some(v));
     }
     if h.hs.expr_data_cache.len() >= 65536 {
@@ -2006,7 +2010,7 @@ fn expr_data_native<C: Core>(h: &mut MetaHost<C>, root: Expr) -> R<Option<u64>> 
 
 fn expr_data_native_rec<C: Core>(h: &mut MetaHost<C>, e: Expr, depth: u32) -> R<Option<u64>> {
     use lean_rt::name::mix_hash;
-    if let Some(v) = h.hs.expr_data_cache.get(e.0 as u64) {
+    if let Some(v) = h.hs.expr_data_cache.get(e.0) {
         return Ok(Some(v));
     }
     if depth >= 256 {
@@ -2091,7 +2095,7 @@ fn expr_data_native_rec<C: Core>(h: &mut MetaHost<C>, e: Expr, depth: u32) -> R<
             hash | (d.min(255) << 32) | (ed & !((255u64 << 32) | 0xffff_ffff))
         }
     };
-    h.hs.expr_data_cache.put(e.0 as u64, v);
+    h.hs.expr_data_cache.put(e.0, v);
     Ok(Some(v))
 }
 
@@ -2106,7 +2110,7 @@ fn expr_data_native_iter<C: Core>(h: &mut MetaHost<C>, root: Expr) -> R<Option<u
     while let Some((e, ready)) = todo.pop() {
         let node = h.elab_held().m.st_ref().get(e);
         if !ready {
-            if let Some(v) = h.hs.expr_data_cache.get(e.0 as u64) {
+            if let Some(v) = h.hs.expr_data_cache.get(e.0) {
                 data.push(v);
                 continue;
             }
@@ -2170,7 +2174,7 @@ fn expr_data_native_iter<C: Core>(h: &mut MetaHost<C>, root: Expr) -> R<Option<u
                     continue;
                 }
             };
-            h.hs.expr_data_cache.put(e.0 as u64, v);
+            h.hs.expr_data_cache.put(e.0, v);
             data.push(v);
             continue;
         }
@@ -2208,7 +2212,7 @@ fn expr_data_native_iter<C: Core>(h: &mut MetaHost<C>, root: Expr) -> R<Option<u
             }
             _ => unreachable!("a leaf's data is pushed when it is visited"),
         };
-        h.hs.expr_data_cache.put(e.0 as u64, v);
+        h.hs.expr_data_cache.put(e.0, v);
         data.push(v);
     }
     Ok(data.pop())
@@ -3747,15 +3751,15 @@ mod tests {
             layer.rt.with_test_elab(&mut elab, |rt| {
                 let h = &mut rt.host;
                 let expected = expr_data_native(h, root).unwrap().unwrap();
-                let ad = h.hs.expr_data_cache.get(a.0 as u64).unwrap();
+                let ad = h.hs.expr_data_cache.get(a.0).unwrap();
                 for cached_arg in [true, false] {
                     // Keys outside the term ids, one below the memo's limit.
                     let cache = &mut h.hs.expr_data_cache;
                     cache.clear();
-                    for i in 0..((1u64 << 19) - 1) {
-                        cache.put((1u64 << 32) + i, 0);
+                    for i in 0..((1u32 << 19) - 1) {
+                        cache.put((1u32 << 31) + i, 0);
                     }
-                    if cached_arg { cache.put(a.0 as u64, ad); }
+                    if cached_arg { cache.put(a.0, ad); }
                     assert_eq!(expr_data_native_iter(h, root).unwrap(), Some(expected));
                     assert!(h.hs.expr_data_cache.len() <= 3, "the memo forgot its entries");
                 }
@@ -3772,10 +3776,10 @@ mod tests {
             let mut layer = super::super::Meta::<Native>::load().expect("meta image");
             let mut elab = crate::elab::Elab::new(Native::new(crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default()));
             let (levels, terms) = {
+                let v = elab.m.new_lmvar();
                 let st = elab.m.st();
                 let name = st.names.of("DataTest.x");
                 let u = st.lv.param(name);
-                let v = st.lv.mvar(3);
                 let mut levels = vec![crate::level::LevelStore::ZERO, u, v];
                 levels.push(st.lv.succ(u));
                 levels.push(st.lv.max_raw(u, v));

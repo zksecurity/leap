@@ -17,6 +17,16 @@ warning: `oldFn` has been deprecated: use newFn
 #guard_msgs in
 theorem nonDeprecatedUsesOld (n : Nat) : oldFn n = n := rfl
 
+/--
+warning: `oldFn` has been deprecated: use newFn
+---
+info: oldFn 1 : Nat
+-/
+#guard_msgs in
+#check oldFn 1 in
+@[deprecated "use newDef" (since := "2026-01-01")]
+def deprecatedAfterIn := 2
+
 open Lean Elab Command in
 elab "#run_nested_def" : command => do
   let id := mkIdent `nestedHelper

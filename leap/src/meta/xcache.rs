@@ -57,10 +57,66 @@ impl LayeredSet {
     }
 }
 
-/// The instance registrations at a command boundary.
+/// The most answers kept under one key: of a problem, and of a goal by its type alone.
+const BUCKET: usize = 8;
+const RELEVANT_BUCKET: usize = 16;
+
+#[derive(Clone)]
+struct XEntry {
+    answer: Option<Rc<XAnswer>>,
+    subtree_classes: u64,
+    found: super::Found,
+    consts: u32,
+    stored: u64,
+    /// `(class, class_sig)` for every class consulted during the search (or `(Name::ANON, all_classes_sig)`
+    /// when none were recorded, e.g. direct test seeding).
+    class_sigs: Box<[(Name, u64)]>,
+    consulted_hints: bool,
+    /// `maxSynthPendingDepth` value if the search actually read it via `synthPending`.
+    read_pending_depth: Option<u32>,
+    /// `Meta::overlay_hints_sig` when the entry was stored.
+    hints_sig: u64,
+    /// `Meta::overlay_red_hash` when the entry was stored (0 when no overlay reducibility changes were active).
+    overlay_red_hash: u64,
+    /// Active `branch_view` when the entry was stored (`None` when not branch-viewing).
+    branch_view: Option<super::BranchView>,
+    /// Whether the entry was computed under a custom `canUnfold` predicate (cleared at command end).
+    has_custom_unfold: bool,
+    /// The search that found it, one for its entries in both tables.
+    search: u64,
+    /// The proof that search was in (`Meta::running_proofs`), 0 outside one.
+    proof: u32,
+    /// The heartbeats its search could use (`Meta::search_budgets`).
+    budgets: [u64; 2],
+}
+
+#[derive(Clone)]
+struct RelevantEntry {
+    classes: Box<[Name]>,
+    rel_toks: Option<Rc<[u32]>>,
+    entry: XEntry,
+}
+
+/// The buckets in which a proof stored an answer with binder names, or made room for one, as they were at its signature.
+#[derive(Clone, Default)]
+struct ProofLog {
+    /// The proof (`Meta::running_proofs`).
+    proof: u32,
+    map: FxHashMap<Box<[u32]>, Vec<XEntry>>,
+    relevant: FxHashMap<Box<[u32]>, Vec<RelevantEntry>>,
+}
+
+/// What an asynchronous proof's answers end with (`Meta::enter_proof_answers`).
+pub(crate) struct ProofAnswers {
+    proof: u32,
+    stored: u64,
+}
+
+/// The instance registrations and rollback position at a command boundary.
 /// Answers, in-progress search keys and dependency tracking stay in the evaluator.
 #[derive(Clone)]
 pub(super) struct Registrations {
+    stored: u64,
     red_version: u64,
     inst_prefixes: LayeredSet,
     scoped: LayeredSet,
@@ -69,16 +125,26 @@ pub(super) struct Registrations {
 impl Registrations {
     pub(super) fn cache(&self) -> XCache {
         XCache { red_version: self.red_version, inst_prefixes: self.inst_prefixes.clone(),
-            scoped: self.scoped.clone(), ..XCache::default() }
+            scoped: self.scoped.clone(), stores: self.stored, ..XCache::default() }
     }
 }
 
 #[derive(Clone, Default)]
 pub struct XCache {
-    /// Answers by key, with the class-head mask of subgoals touched in its subtree (`u64::MAX` if not reusable as a
-    /// subgoal inside a larger search), the constants looked up by the declaration that found each, and the environment
-    /// size and write sequence number at the time of storage.
-    map: FxHashMap<Vec<u32>, (Option<XAnswer>, u64, super::Found, u32, u64)>,
+    /// Cached answers keyed by normalized goal + local-instance tokens, with a small bucket per key so entries
+    /// under distinct per-class instance signatures (e.g. before/after `open N`) coexist.
+    map: FxHashMap<Box<[u32]>, Vec<XEntry>>,
+    /// Type-only index for `.noMVars` queries (Lean 4.37's `relevant` tier): answers keyed by the goal type alone
+    /// and checked against only the local instances whose classes the search consulted.
+    relevant: FxHashMap<Box<[u32]>, Vec<RelevantEntry>>,
+    /// The changes to both by the proofs running, the innermost last. A proof that began while this cache was set aside
+    /// has none.
+    proofs: Vec<ProofLog>,
+    /// The answers taken over from proofs that had ended, by their search: when, by `XEntry::stored`'s count, and the
+    /// proof that has them, 0 outside one.
+    taken: FxHashMap<u64, (u64, u32)>,
+    /// The search of the answer read last, and the proof that has it.
+    read: Option<(u64, u32)>,
     /// The version of the reducibility statuses (`info::Reducibility::version`) the answers were found under.
     pub(crate) red_version: u64,
     /// The hidden target last checked, and whether it is an instance or a prefix of one.
@@ -104,6 +170,10 @@ pub struct XCache {
     pub stores: u64,
     /// Answers not read because the declaration that found them looked up the hidden target.
     pub refused: u64,
+    /// Reusable scratch buffers for DAG answer serialization and deserialization (always empty outside those calls).
+    answer_seen: FxHashMap<Expr, u32>,
+    answer_memo: Vec<Expr>,
+    answer_toks: Vec<u32>,
 }
 
 /// A block's tokens, variables, universe metavariables, and how many more tokens it has written as a tree.
@@ -122,11 +192,69 @@ impl XCache {
     /// reducibility leaves them valid, as stock's persistent tier keeps an entry whose logged declaration changes are
     /// all about declarations added after it (`Environment.checkDeclChangeLog`).
     pub(crate) fn keep_older_than(&mut self, index: usize) {
-        self.map.retain(|_, (_, _, _, consts, _)| *consts as usize <= index);
+        self.keep(|e| e.consts as usize <= index);
+    }
+    /// Drop only the cached answers whose search consulted unification hints (Lean 4.37's
+    /// `unificationHintsExtension` dependency tracking).
+    pub(crate) fn drop_consulted_hints(&mut self) {
+        self.keep(|e| !e.consulted_hints);
+    }
+    /// Drop entries computed under a custom `canUnfold` predicate (called at command end so closure
+    /// addresses cannot be reused across commands).
+    pub(crate) fn clear_custom_unfold(&mut self) {
+        self.keep(|e| !e.has_custom_unfold);
+    }
+    /// The proof whose environment has answer `e`, 0 for one outside.
+    fn owner(&self, e: &XEntry) -> u32 { self.taken.get(&e.search).map_or(e.proof, |&(_, proof)| proof) }
+    /// Keep only the answers `keep` holds of, also of those that come back when a running proof ends.
+    fn keep(&mut self, keep: impl Fn(&XEntry) -> bool) {
+        self.map.retain(|_, entries| {
+            entries.retain(|e| keep(e));
+            !entries.is_empty()
+        });
+        self.relevant.retain(|_, entries| {
+            entries.retain(|r| keep(&r.entry));
+            !entries.is_empty()
+        });
+        for log in &mut self.proofs {
+            for entries in log.map.values_mut() { entries.retain(|e| keep(e)); }
+            for entries in log.relevant.values_mut() { entries.retain(|r| keep(&r.entry)); }
+        }
+    }
+    /// A proof stores an answer under `key`. One without binder names is what a search for any goal equal up to them
+    /// finds, and stays when the proof ends, unless it takes the place of an earlier answer.
+    fn note_proof_store<T: Clone>(log: Option<&mut FxHashMap<Box<[u32]>, Vec<T>>>, table: &FxHashMap<Box<[u32]>, Vec<T>>,
+        key: &[u32], named: bool, limit: usize)
+    {
+        let Some(log) = log else { return };
+        let bucket = table.get(key);
+        if (named || bucket.is_some_and(|b| b.len() >= limit)) && !log.contains_key(key) {
+            log.insert(key.into(), bucket.cloned().unwrap_or_default());
+        }
+    }
+    /// The answers with binder names as they were at the signature of `proof`, which ends. Of a cache that was not in use
+    /// then, those since are dropped.
+    fn leave_proof(&mut self, proof: &ProofAnswers) {
+        if self.proofs.last().is_none_or(|log| log.proof < proof.proof) { return self.keep_stored_by(proof.stored); }
+        let log = self.proofs.pop().expect("the proof's changes");
+        debug_assert_eq!(log.proof, proof.proof, "a proof inside another ends first");
+        fn restore<T>(table: &mut FxHashMap<Box<[u32]>, Vec<T>>, before: FxHashMap<Box<[u32]>, Vec<T>>) {
+            for (key, entries) in before {
+                if entries.is_empty() { table.remove(&key); } else { table.insert(key, entries); }
+            }
+        }
+        restore(&mut self.map, log.map);
+        restore(&mut self.relevant, log.relevant);
     }
     /// Drop the answers kept for later declarations.
     pub fn clear_answers(&mut self) {
         crate::shared::clear_map(&mut self.map);
+        crate::shared::clear_map(&mut self.relevant);
+        self.taken.clear();
+        for log in &mut self.proofs {
+            log.map.clear();
+            log.relevant.clear();
+        }
         crate::shared::clear_map(&mut self.shapes);
         crate::shared::clear_vec(&mut self.shape_info);
         self.shape_generation += 1;
@@ -135,16 +263,17 @@ impl XCache {
     }
 }
 
-#[derive(Clone)]
 struct XAnswer {
-    expr: Vec<u32>,
+    expr: Box<[u32]>,
     num_mvars: u32,
-    lparams: Vec<Name>,
+    lparams: Box<[Name]>,
     size: u32,
+    dag: bool,
 }
 
 /// A problem's key, and its variables in key order: free variables and metavariables (`true` for free
 /// variables), and universe metavariables.
+#[derive(Clone)]
 pub struct XKey {
     /// The generation of the shapes `toks` names.
     generation: u32,
@@ -174,6 +303,10 @@ struct ShapeInfo {
 
 /// The tag of a term written by its shape.
 const SHAPE: u32 = 16;
+/// The tag of a shared subterm back-reference inside a DAG-encoded [`XAnswer`].
+const ANSWER_REF: u32 = 17;
+/// Maximum token count serialized as a plain tree before falling back to DAG encoding.
+const TREE_ANSWER_BUDGET: usize = 256;
 
 const TC_FVAR_BASE: u32 = 0xF000_0000;
 
@@ -248,15 +381,11 @@ impl Meta {
     }
 
     pub(crate) fn xkey(&mut self, key_ty: Expr, insts: &[u32], alpha_ok: bool) -> Option<XKey> {
-        // Stock 4.36 persists and normalizes `.noMVars` top-level queries (no expression/level metavariables before
-        // out-param erasure, and no let-bound fvars) with `BEq` (alpha-equivalence, ignoring binder names/info and fvar
-        // BinderInfo). Match that tier with alpha keys, and keep exact binder keys for queries stock does not normalize.
-        if alpha_ok {
-            if let Some(k) = self.xkey_mode(key_ty, insts, true) {
-                return Some(k);
-            }
-        }
-        self.xkey_mode(key_ty, insts, false)
+        // Stock 4.36/4.37 persists and normalizes `.noMVars` top-level queries (no expression/level metavariables
+        // before out-param erasure, and no let-bound fvars or unassigned-mvar fvar types) with `BEq`. If a
+        // `.noMVars` query cannot be normalized (bails on let-bound fvar or unassigned mvar in fvar type), stock
+        // does not share it across contexts either — do not fall back to `alpha = false`.
+        self.xkey_mode(key_ty, insts, alpha_ok)
     }
 
     fn xkey_mode(&mut self, key_ty: Expr, insts: &[u32], alpha: bool) -> Option<XKey> {
@@ -318,8 +447,6 @@ impl Meta {
         }
         toks.push(u32::MAX - 1);
         toks.push(self.synth.pending_depth);
-        // Whether synthPending may nest further depends on the option as well as the depth.
-        toks.push(self.opts.max_synth_pending_depth as u32);
         toks.push(self.cfg.bits());
         // Whether a let variable of the context unfolds.
         toks.push(self.zeta_delta as u32);
@@ -328,51 +455,12 @@ impl Meta {
         // is not answered by one that was not.
         toks.extend([self.opts.synth_max_size as u32, (self.opts.synth_max_size >> 32) as u32]);
         toks.push(self.opts.trace_meta.enabled(super::trace::Class::Synth) as u32);
-        // Effective scope events in activation order with their `after` positions relative to module-local instance
-        // registrations (order breaks priority ties). A `View` change clears `xcache`, so remaining entries share any
-        // `View` events and are distinguished by effective `Open` (with scoped instances), `Local`, and `Erase`.
-        let scoped = &self.xcache.scoped;
-        let scope_len_pos = toks.len();
-        toks.push(0);
-        let mut seen_open: smallvec::SmallVec<[Name; 8]> = smallvec::SmallVec::new();
-        let mut has_view = false;
-        for event in self.local.scope.iter() {
-            match &event.action {
-                crate::info::InstanceScopeAction::Open(ns) => {
-                    if scoped.contains(ns) && !seen_open.contains(ns) {
-                        seen_open.push(*ns);
-                        toks.extend([1, event.after as u32, ns.0]);
-                    }
-                }
-                crate::info::InstanceScopeAction::Local(n, prio) => {
-                    toks.extend([2, event.after as u32, n.0, prio.words().len() as u32]);
-                    toks.extend_from_slice(prio.words());
-                }
-                crate::info::InstanceScopeAction::Erase(n) => {
-                    toks.extend([3, n.0]);
-                }
-                crate::info::InstanceScopeAction::View(_) => {
-                    has_view = true;
-                }
-            }
+        if self.can_unfold_id != 0 {
+            toks.extend([self.can_unfold_id as u32, (self.can_unfold_id >> 32) as u32]);
         }
-        if has_view {
-            toks.push(4);
-            for n in &self.active_ns {
-                if scoped.contains(n) {
-                    toks.push(n.0);
-                }
-            }
-            toks.push(u32::MAX - 3);
-            toks.push(self.local_insts.len() as u32);
-            for (n, prio) in &self.local_insts {
-                toks.extend([n.0, prio.words().len() as u32]);
-                toks.extend_from_slice(prio.words());
-            }
-            toks.push(u32::MAX - 3);
-            toks.extend(self.erased_insts.iter().map(|n| n.0));
-        }
-        toks[scope_len_pos] = (toks.len() - scope_len_pos - 1) as u32;
+        // Per-class instance changes (`Open`, `Local`, `Erase`, `View`, global registrations) are validated against
+        // each entry's consulted `class_sigs`; unresolved erasures and non-const-head view leaves bump `global_sig`.
+        toks.extend([self.local.global_sig as u32, (self.local.global_sig >> 32) as u32]);
         toks.push(self.public_scope() as u32);
         toks.push(alpha as u32);
         Some(XKey { generation: self.xcache.shape_generation, alpha, toks, vars, lvars })
@@ -434,8 +522,8 @@ impl Meta {
             if fv {
                 let decl_id = if self.st.fvar_alias.is_empty() { i } else { self.local_fvar(self.lctx, i).unwrap_or(i) };
                 let d = &self.fvars[decl_id as usize];
-                let (ty, has_any_val, has_dep_val, bi) = (d.ty, d.val.is_some(), d.val.is_some() && !d.nondep, d.bi);
-                if alpha && has_any_val {
+                let (ty, has_dep_val, bi) = (d.ty, d.val.is_some() && !d.nondep, d.bi);
+                if alpha && has_dep_val {
                     return None;
                 }
                 let val = if !alpha && has_dep_val { self.fvar_let_val(decl_id) } else { None };
@@ -479,6 +567,147 @@ impl Meta {
         Some(())
     }
 
+    fn entry_class_sigs_match(&self, e: &XEntry) -> bool {
+        e.class_sigs.iter().all(|&(cls, sig)| {
+            if cls == Name::ANON {
+                self.local.all_classes_sig == sig
+            } else {
+                self.local.class_sig(cls) == sig
+            }
+        })
+    }
+
+    fn build_class_sigs(&self, deps: &super::synth::SynthDeps) -> Box<[(Name, u64)]> {
+        if deps.classes.is_empty() {
+            Box::from([(Name::ANON, self.local.all_classes_sig)])
+        } else {
+            deps.classes.iter().map(|&cls| (cls, self.local.class_sig(cls))).collect()
+        }
+    }
+
+    fn branch_views_same(a: Option<&super::BranchView>, b: Option<&super::BranchView>) -> bool {
+        match (a, b) {
+            (None, None) => true,
+            (Some(x), Some(y)) => std::sync::Arc::ptr_eq(x, y) || x == y,
+            _ => false,
+        }
+    }
+
+    /// Validate an `XEntry` against the current per-class instance signatures, hint/reducibility overlays,
+    /// recorded options, hidden constants, and branch view. Returns `(valid, refused_by_visibility)`.
+    fn proof_has_ended(&self, proof: u32) -> bool { proof != 0 && !self.running_proofs.contains(&proof) }
+
+    /// The number of a search whose answer is to be stored.
+    pub(crate) fn number_search(&mut self) -> u64 {
+        self.xcache_store_seq += 1;
+        self.xcache_store_seq
+    }
+
+    /// The last answer read stands for a search of its own: where the proof that found it has ended, the environment
+    /// that asks now has it from here on.
+    pub(crate) fn own_answer_read(&mut self) {
+        let Some((search, owner)) = self.xcache.read.take() else { return };
+        if self.proof_has_ended(owner) {
+            let at = self.number_search();
+            self.xcache.taken.insert(search, (at, self.running_proofs.last().copied().unwrap_or(0)));
+        }
+    }
+
+    /// `synthInstance.maxHeartbeats` and `maxHeartbeats`, the largest number for none.
+    fn search_budgets(&self) -> [u64; 2] {
+        [self.opts.synth_max_heartbeats, self.opts.max_heartbeats].map(|n| if n == 0 { u64::MAX } else { n as u64 })
+    }
+
+    fn entry_valid(&self, e: &XEntry) -> (bool, bool) {
+        // Stock searches again for what a proof that has ended found. The result is the same, but a trace shows the search
+        // and a smaller budget can end it.
+        if self.proof_has_ended(self.xcache.owner(e))
+            && (self.opts.trace_meta.any_enabled() || self.search_budgets().iter().zip(e.budgets).any(|(&now, then)| now < then))
+        {
+            return (false, false);
+        }
+        if !self.entry_class_sigs_match(e) {
+            return (false, false);
+        }
+        if e.consulted_hints && e.hints_sig != self.overlay_hints_sig {
+            return (false, false);
+        }
+        if let Some(d) = e.read_pending_depth && d != self.opts.max_synth_pending_depth {
+            return (false, false);
+        }
+        if e.overlay_red_hash != self.overlay_red_hash {
+            if e.overlay_red_hash != 0
+                || !self.overlay_red_changes.iter().all(|&(name, _)| {
+                    self.env.index_of(name).is_none_or(|idx| idx >= e.consts as usize)
+                        && self.env.copies(name).is_none_or(|cs| cs.iter().all(|&c| c >= e.consts))
+                })
+            {
+                return (false, false);
+            }
+        }
+        let f = e.found.borrow();
+        if self.hidden_names().any(|h| f.contains(h)) {
+            return (false, true);
+        }
+        let readable = match (&e.branch_view, self.branch_viewing) {
+            (None, false) => true,
+            (None, true) => self.branch_view.iter().all(|(&n, &ov)| {
+                !f.contains(n) || match ov {
+                    None => self.env.index_of(n).is_none_or(|i| i >= e.consts as usize)
+                        && self.env.copies(n).is_none_or(|cs| cs.iter().all(|&c| c >= e.consts)),
+                    Some(old) => old < e.consts && self.env.index_of(n).is_some_and(|i| i >= e.consts as usize),
+                }
+            }),
+            (Some(ebv), true) if std::sync::Arc::ptr_eq(ebv, &self.branch_view) || ebv == &self.branch_view => true,
+            (Some(ebv), false) => !ebv.keys().any(|&n| f.contains(n)),
+            (Some(ebv), true) => !ebv.keys().any(|&n| f.contains(n)) && !self.branch_view.keys().any(|&n| f.contains(n)),
+        };
+        if !readable {
+            return (false, true);
+        }
+        (true, false)
+    }
+
+    fn merge_entry_deps(&mut self, e: &XEntry) {
+        for &(cls, _) in &e.class_sigs {
+            if cls != Name::ANON {
+                self.synth.record_class(cls);
+            }
+        }
+        if e.consulted_hints {
+            self.synth.deps.hints = true;
+        }
+        if e.read_pending_depth.is_some() {
+            self.synth.deps.read_pending_depth = e.read_pending_depth;
+        }
+    }
+
+    /// A theorem's asynchronous proof starts: from the answers of its signature's environment, whose own ones Lean keeps
+    /// in the environment (`Environment.synthCache`). Setting the environment drops the declaration's `Meta.Cache`.
+    /// An answer has the binder names of the goal it was found for, so which ones a search finds shows in its result.
+    pub(crate) fn enter_proof_answers(&mut self) -> ProofAnswers {
+        self.leave_synth_environment();
+        self.proofs_started += 1;
+        let proof = self.proofs_started;
+        self.running_proofs.push(proof);
+        self.xcache.proofs.push(ProofLog { proof, ..Default::default() });
+        ProofAnswers { proof, stored: self.xcache_store_seq }
+    }
+
+    /// The proof ends, and with it the answers that have binder names: the main branch's environment is the signature's.
+    pub(crate) fn leave_proof_answers(&mut self, proof: ProofAnswers) {
+        self.leave_synth_environment();
+        self.running_proofs.retain(|&p| p < proof.proof);
+        self.xcache.leave_proof(&proof);
+        for cache in self.set_aside_answers() { cache.leave_proof(&proof); }
+    }
+
+    /// Drop the declaration's own answers in every view: another environment's state follows.
+    fn leave_synth_environment(&mut self) {
+        self.synth.leave_environment();
+        for (_, state) in self.stashed_views.iter_mut().flatten() { state.synth.leave_environment(); }
+    }
+
     pub(crate) fn xcache_get(&mut self, k: &XKey) -> Option<Option<Cached>> {
         self.xcache_get_sized(k).map(|(o, _)| o.map(|(c, _)| c))
     }
@@ -487,58 +716,316 @@ impl Meta {
         if k.generation != self.xcache.shape_generation {
             return None;
         }
-        let (a, subtree_classes, found, _, _) = self.xcache.map.get(&k.toks)?;
-        // Only searches that read no auxiliary declaration store answers (`searched_hidden`), so one the declaration
-        // read before or after them does not matter.
-        if !self.shared_readable_without_aux(found) {
-            self.xcache.refused += 1;
-            return None;
+        let entries = self.xcache.map.get(k.toks.as_slice())?;
+        let mut refused = false;
+        let mut matched: Option<XEntry> = None;
+        for e in entries {
+            let (ok, ref_vis) = self.entry_valid(e);
+            if !ok {
+                refused |= ref_vis;
+                continue;
+            }
+            matched = Some(e.clone());
+            break;
         }
-        let a = a.clone();
-        let subtree_classes = *subtree_classes;
+        let Some(e) = matched else {
+            if refused {
+                self.xcache.refused += 1;
+            }
+            return None;
+        };
+        self.merge_entry_deps(&e);
+        self.xcache.read = Some((e.search, self.xcache.owner(&e)));
+        let a = e.answer;
+        let subtree_classes = e.subtree_classes;
         self.xcache.hits += 1;
         Some((
             a.map(|a| {
-                let mut p = 0;
-                let expr = self.deser(&a.expr, &mut p, &k.vars, &k.lvars);
-                (Cached { expr, num_mvars: a.num_mvars, lparams: a.lparams }, a.size)
+                let expr = self.deser_xanswer(&a, &k.vars, &k.lvars);
+                (Cached { expr, num_mvars: a.num_mvars, lparams: a.lparams.to_vec() }, a.size)
             }),
             subtree_classes,
         ))
     }
 
-    pub(crate) fn xcache_put(&mut self, k: XKey, v: &Option<Cached>) {
-        self.xcache_put_sized(k, v, 1, u64::MAX);
+    /// Look up a `.noMVars` query by its type alone, matching entries whose consulted classes agree on the
+    /// relevant subset of local instances (Lean 4.37's `findRelevantResult?`).
+    pub(crate) fn xcache_get_relevant(&mut self, key_ty: Expr, insts: &[u32]) -> super::R<Option<Option<Cached>>> {
+        let Some(base_key) = self.xkey_mode(key_ty, &[], true) else {
+            return Ok(None);
+        };
+        if base_key.generation != self.xcache.shape_generation {
+            return Ok(None);
+        }
+        let candidates: smallvec::SmallVec<[RelevantEntry; 4]> = {
+            let Some(bucket) = self.xcache.relevant.get(base_key.toks.as_slice()) else {
+                return Ok(None);
+            };
+            bucket.iter()
+                .filter(|r| self.entry_valid(&r.entry).0)
+                .cloned()
+                .collect()
+        };
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        let mut inst_classes: Option<smallvec::SmallVec<[(u32, Option<Name>); 8]>> = None;
+        for r in candidates {
+            let rel_insts: smallvec::SmallVec<[u32; 8]> = if insts.is_empty() {
+                smallvec::SmallVec::new()
+            } else {
+                if inst_classes.is_none() {
+                    let mut v = smallvec::SmallVec::with_capacity(insts.len());
+                    for &x in insts {
+                        let decl_id = if self.st.fvar_alias.is_empty() { x } else { self.local_fvar(self.lctx, x).unwrap_or(x) };
+                        let xt = self.fvars[decl_id as usize].ty;
+                        let cls = self.is_class(xt)?;
+                        v.push((x, cls));
+                    }
+                    inst_classes = Some(v);
+                }
+                inst_classes.as_ref().expect("inst_classes").iter()
+                    .filter_map(|&(x, cls)| cls.is_some_and(|c| r.classes.contains(&c)).then_some(x))
+                    .collect()
+            };
+            let rel_key = if rel_insts.is_empty() {
+                Some(&base_key)
+            } else {
+                None
+            };
+            let owned_rel;
+            let rk = match rel_key {
+                Some(bk) => bk,
+                None => {
+                    let Some(k) = self.xkey_mode(key_ty, &rel_insts, true) else {
+                        continue;
+                    };
+                    owned_rel = k;
+                    &owned_rel
+                }
+            };
+            let expected_toks = r.rel_toks.as_deref().unwrap_or(base_key.toks.as_slice());
+            if rk.toks.as_slice() != expected_toks {
+                continue;
+            }
+            self.merge_entry_deps(&r.entry);
+            self.xcache.read = Some((r.entry.search, self.xcache.owner(&r.entry)));
+            self.xcache.hits += 1;
+            let res = r.entry.answer.map(|a| {
+                let expr = self.deser_xanswer(&a, &rk.vars, &rk.lvars);
+                Cached { expr, num_mvars: a.num_mvars, lparams: a.lparams.to_vec() }
+            });
+            return Ok(Some(res));
+        }
+        Ok(None)
     }
 
-    pub(crate) fn xcache_put_sized(&mut self, k: XKey, v: &Option<Cached>, size: u32, subtree_classes: u64) {
+    pub(crate) fn xcache_put(&mut self, k: XKey, v: &Option<Cached>) {
+        let deps = super::synth::SynthDeps::default();
+        let search = self.number_search();
+        self.xcache_put_sized(k, v, 1, u64::MAX, &deps, search);
+    }
+
+    fn serialize_answer(&mut self, k: &XKey, v: &Option<Cached>, size: u32) -> Option<Option<Rc<XAnswer>>> {
+        match v {
+            None => Some(None),
+            Some(c) => {
+                // An answer mentioning a metavariable of the problem depends on how it is solved.
+                if self.st.has_mvar(c.expr) {
+                    return None;
+                }
+                let mut toks = std::mem::take(&mut self.xcache.answer_toks);
+                toks.clear();
+                let mut vars = k.vars.clone();
+                let mut lvars = k.lvars.clone();
+                let (n, ln) = (vars.len(), lvars.len());
+                // Fast path: small answers serialize as plain trees without hash-table overhead.
+                let (ok, dag) = if self.ser(c.expr, &mut toks, &mut vars, &mut lvars, TREE_ANSWER_BUDGET).is_some() {
+                    (vars.len() == n && lvars.len() == ln, false)
+                } else {
+                    toks.clear();
+                    vars.truncate(n);
+                    lvars.truncate(ln);
+                    let mut seen = std::mem::take(&mut self.xcache.answer_seen);
+                    seen.clear();
+                    let mut next_id = 0u32;
+                    let dag_ok = self.ser_answer(c.expr, &mut toks, &mut vars, &mut lvars, MAX_KEY_TOKENS, &mut seen, &mut next_id).is_some()
+                        && vars.len() == n
+                        && lvars.len() == ln;
+                    if seen.capacity() <= 4096 {
+                        seen.clear();
+                        self.xcache.answer_seen = seen;
+                    }
+                    (dag_ok, true)
+                };
+                let expr = ok.then(|| toks.as_slice().into());
+                if toks.capacity() <= 4096 {
+                    toks.clear();
+                    self.xcache.answer_toks = toks;
+                }
+                let expr = expr?;
+                Some(Some(Rc::new(XAnswer {
+                    expr,
+                    num_mvars: c.num_mvars,
+                    lparams: c.lparams.as_slice().into(),
+                    size,
+                    dag,
+                })))
+            }
+        }
+    }
+
+    pub(crate) fn xcache_put_sized(&mut self, k: XKey, v: &Option<Cached>, size: u32, subtree_classes: u64, deps: &super::synth::SynthDeps,
+        search: u64,
+    ) {
         // A key made before the answers were cleared names forgotten shapes, which later ones may have taken.
         if k.generation != self.xcache.shape_generation {
             return;
         }
-        let a = match v {
-            None => None,
-            Some(c) => {
-                // An answer mentioning a metavariable of the problem depends on how it is solved.
-                if self.st.has_mvar(c.expr) {
-                    return;
-                }
-                let mut toks = Vec::with_capacity(64);
-                let mut vars = k.vars.clone();
-                let mut lvars = k.lvars.clone();
-                let (n, ln) = (vars.len(), lvars.len());
-                // An answer mentioning variables the key does not determine is not reused.
-                if self.ser(c.expr, &mut toks, &mut vars, &mut lvars, MAX_KEY_TOKENS).is_none() || vars.len() > n || lvars.len() > ln {
-                    return;
-                }
-                Some(XAnswer { expr: toks, num_mvars: c.num_mvars, lparams: c.lparams.clone(), size })
-            }
+        let Some(a) = self.serialize_answer(&k, v, size) else {
+            return;
         };
+        let class_sigs = self.build_class_sigs(deps);
         self.xcache.stores += 1;
         let found = self.found.clone();
         let consts = self.env.len() as u32;
         self.xcache_store_seq += 1;
-        self.xcache.map.insert(k.toks, (a, subtree_classes, found, consts, self.xcache_store_seq));
+        let branch_view = self.branch_viewing.then(|| self.branch_view.clone());
+        let entry = XEntry {
+            answer: a,
+            subtree_classes,
+            found,
+            consts,
+            stored: self.xcache_store_seq,
+            class_sigs,
+            consulted_hints: deps.hints,
+            read_pending_depth: deps.read_pending_depth,
+            hints_sig: self.overlay_hints_sig,
+            overlay_red_hash: self.overlay_red_hash,
+            branch_view,
+            has_custom_unfold: self.can_unfold_custom.is_some(),
+            search,
+            proof: self.running_proofs.last().copied().unwrap_or(0),
+            budgets: self.search_budgets(),
+        };
+        let named = v.as_ref().is_some_and(|c| self.expr_has_binder(c.expr));
+        XCache::note_proof_store(self.xcache.proofs.last_mut().map(|log| &mut log.map), &self.xcache.map, k.toks.as_slice(), named, BUCKET);
+        if let Some(bucket) = self.xcache.map.get_mut(k.toks.as_slice()) {
+            if let Some(slot) = bucket.iter_mut().find(|e| {
+                e.class_sigs == entry.class_sigs
+                    && e.overlay_red_hash == entry.overlay_red_hash
+                    && e.hints_sig == entry.hints_sig
+                    && e.read_pending_depth == entry.read_pending_depth
+                    && Self::branch_views_same(e.branch_view.as_ref(), entry.branch_view.as_ref())
+            }) {
+                *slot = entry;
+            } else {
+                if bucket.len() >= BUCKET {
+                    bucket.remove(0);
+                }
+                bucket.push(entry);
+            }
+        } else {
+            self.xcache.map.insert(k.toks.into_boxed_slice(), vec![entry]);
+        }
+    }
+
+    /// Store a `.noMVars` search answer under its type-only key with only the relevant local instances
+    /// (Lean 4.37's `cacheRelevantResult`).
+    pub(crate) fn xcache_put_relevant(
+        &mut self,
+        key_ty: Expr,
+        insts: &[u32],
+        v: &Option<Cached>,
+        size: u32,
+        subtree_classes: u64,
+        deps: &super::synth::SynthDeps,
+        search: u64,
+    ) -> super::R<()> {
+        if deps.classes.is_empty() {
+            return Ok(());
+        }
+        let Some(base_key) = self.xkey_mode(key_ty, &[], true) else {
+            return Ok(());
+        };
+        if base_key.generation != self.xcache.shape_generation {
+            return Ok(());
+        }
+        let mut rel_insts: smallvec::SmallVec<[u32; 8]> = smallvec::SmallVec::new();
+        for &x in insts {
+            let decl_id = if self.st.fvar_alias.is_empty() { x } else { self.local_fvar(self.lctx, x).unwrap_or(x) };
+            let xt = self.fvars[decl_id as usize].ty;
+            if self.is_class(xt)?.is_some_and(|c| deps.classes.contains(&c)) {
+                rel_insts.push(x);
+            }
+        }
+        let owned_rel_key;
+        let (rk, rel_toks): (&XKey, Option<Rc<[u32]>>) = if rel_insts.is_empty() {
+            (&base_key, None)
+        } else {
+            let Some(k) = self.xkey_mode(key_ty, &rel_insts, true) else {
+                return Ok(());
+            };
+            if k.generation != self.xcache.shape_generation {
+                return Ok(());
+            }
+            let rt: Rc<[u32]> = k.toks.as_slice().into();
+            owned_rel_key = k;
+            (&owned_rel_key, Some(rt))
+        };
+        let Some(a) = self.serialize_answer(rk, v, size) else {
+            return Ok(());
+        };
+        let class_sigs = self.build_class_sigs(deps);
+        let found = self.found.clone();
+        let consts = self.env.len() as u32;
+        self.xcache_store_seq += 1;
+        let branch_view = self.branch_viewing.then(|| self.branch_view.clone());
+        let entry = XEntry {
+            answer: a,
+            subtree_classes,
+            found,
+            consts,
+            stored: self.xcache_store_seq,
+            class_sigs,
+            consulted_hints: deps.hints,
+            read_pending_depth: deps.read_pending_depth,
+            hints_sig: self.overlay_hints_sig,
+            overlay_red_hash: self.overlay_red_hash,
+            branch_view,
+            has_custom_unfold: self.can_unfold_custom.is_some(),
+            search,
+            proof: self.running_proofs.last().copied().unwrap_or(0),
+            budgets: self.search_budgets(),
+        };
+        let rel_entry = RelevantEntry {
+            classes: deps.classes.as_slice().into(),
+            rel_toks,
+            entry,
+        };
+        let named = v.as_ref().is_some_and(|c| self.expr_has_binder(c.expr));
+        XCache::note_proof_store(self.xcache.proofs.last_mut().map(|log| &mut log.relevant), &self.xcache.relevant, base_key.toks.as_slice(), named, RELEVANT_BUCKET);
+        if let Some(bucket) = self.xcache.relevant.get_mut(base_key.toks.as_slice()) {
+            if let Some(slot) = bucket.iter_mut().find(|r| {
+                r.classes == rel_entry.classes
+                    && r.rel_toks == rel_entry.rel_toks
+                    && r.entry.class_sigs == rel_entry.entry.class_sigs
+                    && r.entry.overlay_red_hash == rel_entry.entry.overlay_red_hash
+                    && r.entry.hints_sig == rel_entry.entry.hints_sig
+                    && r.entry.read_pending_depth == rel_entry.entry.read_pending_depth
+                    && Self::branch_views_same(r.entry.branch_view.as_ref(), rel_entry.entry.branch_view.as_ref())
+            }) {
+                *slot = rel_entry;
+            } else {
+                if bucket.len() >= RELEVANT_BUCKET {
+                    bucket.remove(0);
+                }
+                bucket.push(rel_entry);
+            }
+        } else {
+            self.xcache.relevant.insert(base_key.toks.into_boxed_slice(), vec![rel_entry]);
+        }
+        Ok(())
     }
 
     #[inline]
@@ -775,6 +1262,117 @@ impl Meta {
         }
         Some(())
     }
+    /// DAG-encoded serialization for cached answers: repeated compound subterms emit `[ANSWER_REF, id]`
+    /// referencing their post-order index in the decoder's memo table, preventing exponential tree blowup.
+    fn ser_answer(
+        &mut self,
+        e: Expr,
+        out: &mut Vec<u32>,
+        vars: &mut Vec<(bool, u32)>,
+        lvars: &mut Vec<u32>,
+        max: usize,
+        seen: &mut FxHashMap<Expr, u32>,
+        next_id: &mut u32,
+    ) -> Option<()> {
+        if out.len() > max {
+            return None;
+        }
+        if self.st.ex.is_before_checkpoint(e) && !self.st.ex.has_fvar(e) && !self.st.ex.has_any_mvar(e) {
+            out.extend([14, e.0]);
+            return Some(());
+        }
+        let node = self.st.get(e);
+        let is_compound = matches!(node, E::App(..) | E::Lam(..) | E::Pi(..) | E::Let(..) | E::Proj(..));
+        if is_compound {
+            if let Some(&id) = seen.get(&e) {
+                out.extend([ANSWER_REF, id]);
+                return Some(());
+            }
+        }
+        match node {
+            E::BVar(i) => out.extend([0, i]),
+            E::FVar(i) if i >= TC_FVAR_BASE - 1 => out.extend([13, i]),
+            E::FVar(i) => {
+                let i = if self.st.fvar_alias.is_empty() { i } else { self.st.fvar_root(i) };
+                let k = number(vars, (true, i));
+                out.extend([1, k]);
+            }
+            E::MVar(i) => {
+                let k = number(vars, (false, i));
+                out.extend([2, k]);
+            }
+            E::Sort(l) => {
+                out.push(3);
+                self.ser_level_bounded(l, out, lvars, max)?;
+            }
+            E::Const(n, us) => {
+                let k = self.st.lv.list_get(us).len();
+                out.extend([4, n.0, k as u32]);
+                for i in 0..k {
+                    let l = self.st.lv.list_get(us)[i];
+                    self.ser_level_bounded(l, out, lvars, max)?;
+                }
+            }
+            E::App(f, a) => {
+                out.push(5);
+                self.ser_answer(f, out, vars, lvars, max, seen, next_id)?;
+                self.ser_answer(a, out, vars, lvars, max, seen, next_id)?;
+            }
+            E::Lam(x, bi, t, b) | E::Pi(x, bi, t, b) => {
+                out.extend([if matches!(node, E::Lam(..)) { 6 } else { 7 }, x.0, bi_code(bi)]);
+                self.ser_answer(t, out, vars, lvars, max, seen, next_id)?;
+                self.ser_answer(b, out, vars, lvars, max, seen, next_id)?;
+            }
+            E::Let(x, t, v, b, nd) => {
+                out.extend([8, x.0, nd as u32]);
+                self.ser_answer(t, out, vars, lvars, max, seen, next_id)?;
+                self.ser_answer(v, out, vars, lvars, max, seen, next_id)?;
+                self.ser_answer(b, out, vars, lvars, max, seen, next_id)?;
+            }
+            E::Nat(k) => out.extend([9, k as u32, (k >> 32) as u32]),
+            E::Proj(s, i, x) => {
+                out.extend([12, s.0, i.small()?]);
+                self.ser_answer(x, out, vars, lvars, max, seen, next_id)?;
+            }
+            E::BigNat(_) | E::Str(_) | E::MData(..) => return None,
+        }
+        if is_compound {
+            let id = *next_id;
+            *next_id += 1;
+            seen.insert(e, id);
+        }
+        Some(())
+    }
+    fn ser_level_bounded(&mut self, l: Level, out: &mut Vec<u32>, lvars: &mut Vec<u32>, max: usize) -> Option<()> {
+        if out.len() > max {
+            return None;
+        }
+        let l = self.instantiate_level(l);
+        self.ser_level_go_bounded(l, out, lvars, max)
+    }
+    fn ser_level_go_bounded(&self, l: Level, out: &mut Vec<u32>, lvars: &mut Vec<u32>, max: usize) -> Option<()> {
+        if out.len() > max {
+            return None;
+        }
+        match self.st.lv.get(l) {
+            LNode::Zero => out.push(0),
+            LNode::Succ(a) => {
+                out.push(1);
+                self.ser_level_go_bounded(a, out, lvars, max)?;
+            }
+            LNode::Max(a, b) | LNode::IMax(a, b) => {
+                out.push(if matches!(self.st.lv.get(l), LNode::Max(..)) { 2 } else { 3 });
+                self.ser_level_go_bounded(a, out, lvars, max)?;
+                self.ser_level_go_bounded(b, out, lvars, max)?;
+            }
+            LNode::Param(n) => out.extend([4, n.0]),
+            LNode::MVar(i) => {
+                let k = number(lvars, i);
+                out.extend([5, k]);
+            }
+        }
+        Some(())
+    }
     fn ser_level(&mut self, l: Level, out: &mut Vec<u32>, lvars: &mut Vec<u32>) -> Option<()> {
         let l = self.instantiate_level(l);
         self.ser_level_go(l, out, lvars);
@@ -803,6 +1401,16 @@ impl Meta {
                 };
                 out.extend([5, k as u32]);
             }
+        }
+    }
+
+    #[inline]
+    fn deser_xanswer(&mut self, a: &XAnswer, vars: &[(bool, u32)], lvars: &[u32]) -> Expr {
+        if a.dag {
+            self.deser_answer(&a.expr, vars, lvars)
+        } else {
+            let mut p = 0;
+            self.deser(&a.expr, &mut p, vars, lvars)
         }
     }
 
@@ -835,7 +1443,7 @@ impl Meta {
             4 => {
                 let n = Name(next(p));
                 let k = next(p) as usize;
-                let ls: Vec<Level> = (0..k).map(|_| self.deser_level(t, p, lvars)).collect();
+                let ls: smallvec::SmallVec<[Level; 4]> = (0..k).map(|_| self.deser_level(t, p, lvars)).collect();
                 self.st.cnst(n, &ls)
             }
             5 => {
@@ -870,6 +1478,93 @@ impl Meta {
                 self.st.proj(s, i, x)
             }
             _ => unreachable!("instance cache: bad token"),
+        }
+    }
+
+    fn deser_answer(&mut self, t: &[u32], vars: &[(bool, u32)], lvars: &[u32]) -> Expr {
+        let mut p = 0;
+        let mut memo = std::mem::take(&mut self.xcache.answer_memo);
+        memo.clear();
+        let e = self.deser_answer_go(t, &mut p, vars, lvars, &mut memo);
+        if memo.capacity() <= 4096 {
+            memo.clear();
+            self.xcache.answer_memo = memo;
+        }
+        e
+    }
+    fn deser_answer_go(&mut self, t: &[u32], p: &mut usize, vars: &[(bool, u32)], lvars: &[u32], memo: &mut Vec<Expr>) -> Expr {
+        let tag = t[*p];
+        *p += 1;
+        let next = |p: &mut usize| {
+            let x = t[*p];
+            *p += 1;
+            x
+        };
+        match tag {
+            0 => {
+                let i = next(p);
+                self.st.bvar(i)
+            }
+            1 | 2 => {
+                let (fv, i) = vars[next(p) as usize];
+                if fv { self.st.fvar(i) } else { self.st.mvar(i) }
+            }
+            13 => {
+                let i = next(p);
+                self.st.fvar(i)
+            }
+            14 => Expr(next(p)),
+            ANSWER_REF => memo[next(p) as usize],
+            3 => {
+                let l = self.deser_level(t, p, lvars);
+                self.st.sort(l)
+            }
+            4 => {
+                let n = Name(next(p));
+                let k = next(p) as usize;
+                let ls: smallvec::SmallVec<[Level; 4]> = (0..k).map(|_| self.deser_level(t, p, lvars)).collect();
+                self.st.cnst(n, &ls)
+            }
+            5 => {
+                let f = self.deser_answer_go(t, p, vars, lvars, memo);
+                let a = self.deser_answer_go(t, p, vars, lvars, memo);
+                let e = self.st.app(f, a);
+                memo.push(e);
+                e
+            }
+            6 | 7 => {
+                let x = Name(next(p));
+                let bi = BI::of_code(next(p) as u8);
+                let ty = self.deser_answer_go(t, p, vars, lvars, memo);
+                let b = self.deser_answer_go(t, p, vars, lvars, memo);
+                let e = if tag == 6 { self.st.lam(x, bi, ty, b) } else { self.st.pi(x, bi, ty, b) };
+                memo.push(e);
+                e
+            }
+            8 => {
+                let x = Name(next(p));
+                let nd = next(p) != 0;
+                let ty = self.deser_answer_go(t, p, vars, lvars, memo);
+                let v = self.deser_answer_go(t, p, vars, lvars, memo);
+                let b = self.deser_answer_go(t, p, vars, lvars, memo);
+                let e = self.st.mk(E::Let(x, ty, v, b, nd));
+                memo.push(e);
+                e
+            }
+            9 => {
+                let lo = next(p) as u64;
+                let hi = next(p) as u64;
+                self.st.nat_lit(lo | hi << 32)
+            }
+            12 => {
+                let s = Name(next(p));
+                let i = next(p);
+                let x = self.deser_answer_go(t, p, vars, lvars, memo);
+                let e = self.st.proj(s, i, x);
+                memo.push(e);
+                e
+            }
+            _ => unreachable!("instance cache: bad answer token"),
         }
     }
     fn deser_level(&mut self, t: &[u32], p: &mut usize, lvars: &[u32]) -> Level {
@@ -946,10 +1641,11 @@ impl XCache {
     }
     /// Drop answers written after the checkpoint, including replacements of older entries.
     pub(crate) fn keep_stored_by(&mut self, stored: u64) {
-        self.map.retain(|_, (_, _, _, _, at)| *at <= stored);
+        self.taken.retain(|_, (at, _)| *at <= stored);
+        self.keep(|e| e.stored <= stored);
     }
     pub(super) fn registrations(&self) -> Registrations {
-        Registrations { red_version: self.red_version,
+        Registrations { stored: self.stores, red_version: self.red_version,
             inst_prefixes: self.inst_prefixes.clone(), scoped: self.scoped.clone() }
     }
     pub(crate) fn environment(&self) -> Self {
@@ -1000,6 +1696,165 @@ mod tests {
         let key = m.xkey(goal, &[], true).unwrap();
 
         assert_eq!(m.xcache_get(&key).flatten().unwrap().expr, expr);
+    }
+
+    /// A proof starts from the answers of its signature's environment, and what it finds ends with it: new answers, one
+    /// in place of an earlier, and those it cleared the cache for.
+    #[test]
+    fn a_proofs_answers_end_with_it() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let [a, b] = ["A", "B"].map(|n| { let n = m.n(n); m.st.cnst(n, &[]) });
+        let [of_statement, of_proof] = ["statement", "proof"].map(|n| {
+            let (n, ty) = (m.n(n), m.st.prop());
+            let body = m.st.bvar(0);
+            m.st.lam(n, BI::Default, ty, body)
+        });
+        let put = |m: &mut Meta, goal, expr| {
+            let key = m.xkey(goal, &[], true).unwrap();
+            m.xcache_put(key, &Some(Cached { expr, num_mvars: 0, lparams: Vec::new() }));
+        };
+        let get = |m: &mut Meta, goal| { let key = m.xkey(goal, &[], true).unwrap(); m.xcache_get(&key).flatten().map(|c| c.expr) };
+        put(&mut m, a, of_statement);
+        let outer = m.enter_proof_answers();
+        assert_eq!(get(&mut m, a), Some(of_statement));
+        put(&mut m, b, of_proof);
+        let inner = m.enter_proof_answers();
+        put(&mut m, a, of_proof);
+        assert_eq!((get(&mut m, a), get(&mut m, b)), (Some(of_proof), Some(of_proof)));
+        m.leave_proof_answers(inner);
+        assert_eq!((get(&mut m, a), get(&mut m, b)), (Some(of_statement), Some(of_proof)));
+        m.leave_proof_answers(outer);
+        assert_eq!((get(&mut m, a), get(&mut m, b)), (Some(of_statement), None));
+        let proof = m.enter_proof_answers();
+        put(&mut m, a, of_proof);
+        m.xcache.clear_answers();
+        put(&mut m, b, of_proof);
+        m.leave_proof_answers(proof);
+        assert_eq!((get(&mut m, a), get(&mut m, b)), (None, None));
+    }
+
+    /// What is dropped inside a proof within a proof does not come back with either's end.
+    #[test]
+    fn dropped_answers_stay_dropped_when_nested_proofs_end() {
+        for clear in [true, false] {
+            let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+            let [a, b] = ["A", "B"].map(|n| { let n = m.n(n); m.st.cnst(n, &[]) });
+            let answers = ["statement", "outer"].map(|n| {
+                let (n, ty, body) = (m.n(n), m.st.prop(), m.st.bvar(0));
+                m.st.lam(n, BI::Default, ty, body)
+            });
+            let put = |m: &mut Meta, goal, expr| {
+                let key = m.xkey(goal, &[], true).unwrap();
+                m.xcache_put(key, &Some(Cached { expr, num_mvars: 0, lparams: Vec::new() }));
+            };
+            let get = |m: &mut Meta, goal| { let key = m.xkey(goal, &[], true).unwrap(); m.xcache_get(&key).flatten().map(|c| c.expr) };
+            put(&mut m, a, answers[0]);
+            let outer = m.enter_proof_answers();
+            put(&mut m, a, answers[1]);
+            let inner = m.enter_proof_answers();
+            if clear { m.xcache.clear_answers(); } else { m.xcache.keep(|_| false); }
+            m.leave_proof_answers(inner);
+            m.leave_proof_answers(outer);
+            // A cleared cache numbers the shapes of goals anew.
+            assert_eq!((get(&mut m, b), get(&mut m, a)), (None, None));
+        }
+    }
+
+    /// A cache set aside before the inner of two proofs began leaves the outer one's answers at the outer one's end.
+    #[test]
+    fn answers_set_aside_follow_the_proof_they_belong_to() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let goal = { let n = m.n("A"); m.st.cnst(n, &[]) };
+        let expr = { let (n, ty, body) = (m.n("outer"), m.st.prop(), m.st.bvar(0)); m.st.lam(n, BI::Default, ty, body) };
+        let get = |m: &mut Meta| { let key = m.xkey(goal, &[], true).unwrap(); m.xcache_get(&key).flatten().map(|c| c.expr) };
+        let outer = m.enter_proof_answers();
+        let key = m.xkey(goal, &[], true).unwrap();
+        m.xcache_put(key, &Some(Cached { expr, num_mvars: 0, lparams: Vec::new() }));
+        let layer = m.xcache.environment();
+        let mut aside = std::mem::replace(&mut m.xcache, layer);
+        let inner = m.enter_proof_answers();
+        aside.leave_proof(&inner);
+        m.leave_proof_answers(inner);
+        m.xcache = aside;
+        assert_eq!(get(&mut m), Some(expr));
+        m.leave_proof_answers(outer);
+        assert_eq!(get(&mut m), None);
+    }
+
+    /// An answer without binder names is the one any goal equal up to them has: it stays.
+    #[test]
+    fn a_proofs_answers_without_names_stay() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let [goal, expr] = ["Class", "instance"].map(|n| { let n = m.n(n); m.st.cnst(n, &[]) });
+        let proof = m.enter_proof_answers();
+        let key = m.xkey(goal, &[], true).unwrap();
+        m.xcache_put(key, &Some(Cached { expr, num_mvars: 0, lparams: Vec::new() }));
+        m.leave_proof_answers(proof);
+        let get = |m: &mut Meta| { let key = m.xkey(goal, &[], true).unwrap(); m.xcache_get(&key).flatten().map(|c| c.expr) };
+        assert_eq!(get(&mut m), Some(expr));
+        // With a smaller budget the search could fail.
+        let budget = std::mem::replace(&mut m.opts.synth_max_heartbeats, 1);
+        assert_eq!(get(&mut m), None);
+        m.opts.synth_max_heartbeats = budget;
+        assert_eq!(get(&mut m), Some(expr));
+        // Who reads it has found it, until the environment is one from before.
+        let before = m.xcache_stored();
+        m.own_answer_read();
+        m.opts.synth_max_heartbeats = 1;
+        assert_eq!(get(&mut m), Some(expr));
+        m.xcache_keep_stored_by(before);
+        assert_eq!(get(&mut m), None);
+        m.opts.synth_max_heartbeats = budget;
+        // A copy of the cache set aside keeps what it had.
+        let aside = m.xcache.clone();
+        assert_eq!(get(&mut m), Some(expr));
+        m.own_answer_read();
+        let taken = std::mem::replace(&mut m.xcache, aside);
+        m.opts.synth_max_heartbeats = 1;
+        assert_eq!(get(&mut m), None);
+        let aside = std::mem::replace(&mut m.xcache, taken);
+        assert_eq!(get(&mut m), Some(expr));
+        m.xcache = aside;
+        m.opts.synth_max_heartbeats = budget;
+        // Another proof has it to its own end.
+        let proof = m.enter_proof_answers();
+        assert_eq!(get(&mut m), Some(expr));
+        m.own_answer_read();
+        m.opts.synth_max_heartbeats = 1;
+        assert_eq!(get(&mut m), Some(expr));
+        m.leave_proof_answers(proof);
+        assert_eq!(get(&mut m), None);
+    }
+
+    /// Goals equal up to binder names share an answer, with the names of the one it was found for: a proof's own names.
+    #[test]
+    fn a_proof_starts_without_its_statements_goals() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let prop = m.st.prop();
+        let class = m.n("Class");
+        let class = m.st.cnst(class, &[]);
+        let body = m.st.bvar(0);
+        let [statement, proof] = ["statement", "proof"].map(|x| {
+            let x = m.n(x);
+            let f = m.st.lam(x, BI::Default, prop, body);
+            m.st.app(class, f)
+        });
+        assert_eq!((m.synth_alpha_key(statement), m.synth_alpha_key(proof)), (statement, statement));
+        let answers = m.enter_proof_answers();
+        assert_eq!((m.synth_alpha_key(proof), m.synth_alpha_key(statement)), (proof, proof));
+        m.leave_proof_answers(answers);
+        assert_eq!(m.synth_alpha_key(statement), statement);
+        // Each view has its own.
+        m.switch_view(super::super::View::Exported);
+        assert_eq!(m.synth_alpha_key(statement), statement);
+        m.switch_view(super::super::View::Declaration);
+        let answers = m.enter_proof_answers();
+        m.switch_view(super::super::View::Exported);
+        assert_eq!(m.synth_alpha_key(proof), proof);
+        m.switch_view(super::super::View::Declaration);
+        m.leave_proof_answers(answers);
+        m.switch_view(super::super::View::Exported);
+        assert_eq!(m.synth_alpha_key(statement), statement);
     }
 
     /// A key made before the answers are cleared is not stored: its shape ids may name other terms' shapes since.
@@ -1146,17 +2001,148 @@ mod tests {
         m.lassign.set(ui as usize, None);
         check(&mut m);
     }
+
+    #[test]
+    fn dag_answer_roundtrip_avoids_exponential_blowup() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let (fn_f, fn_x, fn_goal) = (m.n("f"), m.n("x"), m.n("Goal"));
+        let f = m.st.cnst(fn_f, &[]);
+        let x = m.st.cnst(fn_x, &[]);
+        // Build a depth-24 sharing diamond (2^24 leaves as a tree, 25 nodes as a DAG).
+        let mut dag = x;
+        for _ in 0..24 {
+            let fx = m.st.app(f, dag);
+            dag = m.st.app(fx, dag);
+        }
+        let goal = m.st.cnst(fn_goal, &[]);
+        let key = m.xkey(goal, &[], false).unwrap();
+        let ans = m.serialize_answer(&key, &Some(Cached { expr: dag, num_mvars: 0, lparams: vec![] }), 1)
+            .expect("DAG answer should serialize within MAX_KEY_TOKENS")
+            .expect("Some answer");
+        assert!(ans.dag, "large shared diamond should use DAG encoding");
+        assert!(ans.expr.len() < 300, "DAG answer should stay compact, got {} tokens", ans.expr.len());
+        let decoded = m.deser_xanswer(&ans, &key.vars, &key.lvars);
+        let small = m.st.app(f, x);
+        let small_ans = m.serialize_answer(&key, &Some(Cached { expr: small, num_mvars: 0, lparams: vec![] }), 1)
+            .unwrap().unwrap();
+        assert!(!small_ans.dag, "small answers should use the zero-hash tree fast path");
+        assert_eq!(m.deser_xanswer(&small_ans, &key.vars, &key.lvars), small);
+        assert_eq!(decoded, dag);
+        m.xcache_put(key.clone(), &Some(Cached { expr: dag, num_mvars: 0, lparams: vec![] }));
+        assert_eq!(m.xcache_get(&key).flatten().unwrap().expr, dag);
+
+        // Also test xcache_put_relevant with no relevant local instances (rel_toks == None).
+        let mut deps = super::super::synth::SynthDeps::default();
+        let cls = m.n("C");
+        deps.classes.push(cls);
+        let search = m.number_search();
+        m.xcache_put_relevant(goal, &[], &Some(Cached { expr: dag, num_mvars: 0, lparams: vec![] }), 1, 0, &deps, search).unwrap();
+        assert_eq!(m.xcache_get_relevant(goal, &[]).unwrap().flatten().unwrap().expr, dag);
+    }
+
+    #[test]
+    fn dag_answer_roundtrip_covers_all_compound_kinds_and_vars() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let (fn_f, fn_s, fn_goal, n_x, n_y, n_z) = (m.n("f"), m.n("S"), m.n("Goal"), m.n("x"), m.n("y"), m.n("z"));
+        let u = m.new_lmvar();
+        let u2 = m.new_lmvar();
+        let sort_u = m.st.sort(u);
+        let sort_u2 = m.st.sort(u2);
+        let e_fv1 = m.push_local(n_x, sort_u, None, BI::Default, false);
+        let e_fv2 = m.push_local(n_x, sort_u2, None, BI::Default, false);
+
+        let build = |m: &mut Meta, fv: Expr, lv: Level| {
+            let f = m.st.cnst(fn_f, &[lv]);
+            let sort_l = m.st.sort(lv);
+            let nat = m.st.nat_lit(42);
+            let b0 = m.st.bvar(0);
+            let shared_app = m.st.app(f, fv);
+            let shared_proj = m.st.proj(fn_s, 1, shared_app);
+            let lam_body = m.st.app(shared_proj, b0);
+            let shared_lam = m.st.lam(n_y, BI::Implicit, sort_l, lam_body);
+            let pi_body = m.st.app(shared_lam, b0);
+            let shared_pi = m.st.pi(n_z, BI::Inst, shared_proj, pi_body);
+            let let_body = m.st.app(shared_lam, nat);
+            let shared_let = m.st.mk(E::Let(n_y, shared_pi, shared_app, let_body, true));
+            // Share all five compound kinds in a diamond past TREE_ANSWER_BUDGET.
+            let mut acc = shared_let;
+            for _ in 0..8 {
+                let p = m.st.proj(fn_s, 0, acc);
+                let pa = m.st.app(p, acc);
+                let l = m.st.lam(n_y, BI::Default, shared_pi, pa);
+                let ab = m.st.app(acc, b0);
+                acc = m.st.mk(E::Let(n_z, shared_pi, l, ab, false));
+            }
+            acc
+        };
+
+        let g1 = m.st.cnst(fn_goal, &[u]);
+        let g2 = m.st.cnst(fn_goal, &[u2]);
+        let goal1 = m.st.app(g1, e_fv1);
+        let goal2 = m.st.app(g2, e_fv2);
+        let key1 = m.xkey(goal1, &[], false).unwrap();
+        let key2 = m.xkey(goal2, &[], false).unwrap();
+        let ans_expr1 = build(&mut m, e_fv1, u);
+        let ans_expr2 = build(&mut m, e_fv2, u2);
+        let ans = m.serialize_answer(&key1, &Some(Cached { expr: ans_expr1, num_mvars: 0, lparams: vec![] }), 1)
+            .expect("compound DAG answer should serialize")
+            .expect("Some answer");
+        assert!(ans.dag, "shared compound DAG should exceed TREE_ANSWER_BUDGET and use DAG encoding");
+        assert!(ans.expr.contains(&ANSWER_REF), "DAG encoding should emit ANSWER_REF back-references");
+        assert_eq!(m.deser_xanswer(&ans, &key1.vars, &key1.lvars), ans_expr1);
+        assert_eq!(m.deser_xanswer(&ans, &key2.vars, &key2.lvars), ans_expr2);
+        m.xcache_put(key1, &Some(Cached { expr: ans_expr1, num_mvars: 0, lparams: vec![] }));
+        assert_eq!(m.xcache_get(&key2).flatten().unwrap().expr, ans_expr2);
+
+        // Verify `ser` and `ser_answer` emit identical tokens for a tree without sharing across all supported kinds.
+        let tree = {
+            let f1 = m.st.cnst(fn_f, &[u]);
+            let f2 = m.st.cnst(fn_s, &[]);
+            let b0 = m.st.bvar(0);
+            let n7 = m.st.nat_lit(7);
+            let a = m.st.app(f1, e_fv1);
+            let p = m.st.proj(fn_s, 2, f2);
+            let l = m.st.lam(n_y, BI::Default, sort_u, b0);
+            let pi = m.st.pi(n_z, BI::StrictImplicit, n7, b0);
+            let la = m.st.app(l, a);
+            m.st.mk(E::Let(n_y, pi, p, la, false))
+        };
+        let (mut t1, mut v1, mut lv1) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut t2, mut v2, mut lv2) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut seen, mut next_id) = (FxHashMap::default(), 0u32);
+        assert!(m.ser(tree, &mut t1, &mut v1, &mut lv1, MAX_KEY_TOKENS).is_some());
+        assert!(m.ser_answer(tree, &mut t2, &mut v2, &mut lv2, MAX_KEY_TOKENS, &mut seen, &mut next_id).is_some());
+        assert_eq!(t1, t2);
+        assert_eq!(v1, v2);
+        assert_eq!(lv1, lv2);
+    }
 }
 
 #[cfg(test)]
 mod invalidation_tests {
-    use super::XCache;
+    use super::{XCache, XEntry};
 
     #[test]
     fn a_reducibility_change_keeps_the_answers_found_before_its_constant_existed() {
         let mut c = XCache::default();
         for (key, consts) in [(1u32, 5u32), (2, 7), (3, 10)] {
-            c.map.insert(vec![key], (None, 0, Default::default(), consts, 0));
+            c.map.insert(Box::from([key]), vec![XEntry {
+                answer: None,
+                subtree_classes: 0,
+                found: Default::default(),
+                consts,
+                stored: 0,
+                class_sigs: Box::default(),
+                consulted_hints: false,
+                read_pending_depth: None,
+                hints_sig: 0,
+                overlay_red_hash: 0,
+                branch_view: None,
+                has_custom_unfold: false,
+                search: 0,
+                proof: 0,
+                budgets: [u64::MAX; 2],
+            }]);
         }
         c.keep_older_than(7);
         let mut kept: Vec<u32> = c.map.keys().map(|k| k[0]).collect();
@@ -1164,14 +2150,86 @@ mod invalidation_tests {
         assert_eq!(kept, [1, 2]);
     }
     #[test]
-    fn xcache_clear_answers_releases_oversized_tables() {
+    fn alpha_xkey_bails_on_let_and_unassigned_mvar_type_without_fallback() {
+        use super::super::{MKind, Meta};
+        use crate::env::{Env, Store};
+        use crate::expr::{BI, E};
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let (nc, nat, one_n, n_name, aux_n) = (m.n("C"), m.n("Nat"), m.n("one"), m.n("n"), m.n("Aux"));
+        let cls = m.st.cnst(nc, &[]);
+        let ty_nat = m.st.cnst(nat, &[]);
+        let val_one = m.st.cnst(one_n, &[]);
+        let aux_c = m.st.cnst(aux_n, &[]);
+        // Dependent let-bound fvar bails under alpha_ok = true.
+        let fv_let = m.push_local(n_name, ty_nat, Some(val_one), BI::Default, false);
+        let q_let = m.st.app(cls, fv_let);
+        assert!(m.xkey(q_let, &[], true).is_none());
+        // Nondependent `have` fvar normalizes under alpha_ok = true.
+        let fv_have = m.push_local(n_name, ty_nat, Some(val_one), BI::Default, true);
+        let q_have = m.st.app(cls, fv_have);
+        assert!(m.xkey(q_have, &[], true).is_some());
+        // Local instance with unassigned mvar in its type bails under alpha_ok = true.
+        let mv = m.new_mvar(ty_nat, MKind::Natural);
+        let aux_ty = m.st.app(aux_c, mv);
+        let aux_fv = m.push_local(aux_n, aux_ty, None, BI::Inst, false);
+        let E::FVar(aux_id) = m.st.get(aux_fv) else { unreachable!() };
+        assert!(m.xkey(cls, &[aux_id], true).is_none());
+    }
+
+    #[test]
+    fn recorded_pending_depth_and_overlay_reducibility_validation() {
+        use super::super::Meta;
+        use super::super::synth::{Cached, SynthDeps};
+        use crate::env::{Const, Env, Kind, Store};
+        use crate::info::Red;
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let (nc, existing, fresh, inst) = (m.n("C"), m.n("Existing"), m.n("Fresh"), m.n("inst"));
+        let sort0 = m.st.sort(crate::level::Level(0));
+        m.env.push(Const { name: existing, lparams: vec![], ty: sort0, kind: Kind::Axiom, unsafe_: false });
+        let goal = m.st.cnst(nc, &[]);
+        let expr = m.st.cnst(inst, &[]);
+        let k1 = m.xkey(goal, &[], true).unwrap();
+        // Entry without recorded `maxSynthPendingDepth` hits even when option changes.
+        let search = m.number_search();
+        m.xcache_put_sized(k1, &Some(Cached { expr, num_mvars: 0, lparams: vec![] }), 1, u64::MAX, &SynthDeps::default(), search);
+        m.opts.max_synth_pending_depth = 2;
+        let k2 = m.xkey(goal, &[], true).unwrap();
+        assert_eq!(m.xcache_get(&k2).flatten().unwrap().expr, expr);
+        // Entry with recorded `maxSynthPendingDepth = 2` misses when changed to 3.
+        m.xcache.clear_answers();
+        let deps = SynthDeps { read_pending_depth: Some(2), ..Default::default() };
+        let k5 = m.xkey(goal, &[], true).unwrap();
+        let search = m.number_search();
+        m.xcache_put_sized(k5, &Some(Cached { expr, num_mvars: 0, lparams: vec![] }), 1, u64::MAX, &deps, search);
+        m.opts.max_synth_pending_depth = 3;
+        let k6 = m.xkey(goal, &[], true).unwrap();
+        assert!(m.xcache_get(&k6).is_none());
+        // Overlay reducibility on a newly added constant keeps the older entry; on an existing one invalidates it.
+        m.opts.max_synth_pending_depth = 2;
+        m.env.push(Const { name: fresh, lparams: vec![], ty: sort0, kind: Kind::Axiom, unsafe_: false });
+        m.push_overlay_reducibility(&[(fresh, Red::Reducible)]);
+        let k7 = m.xkey(goal, &[], true).unwrap();
+        assert_eq!(m.xcache_get(&k7).flatten().unwrap().expr, expr);
+        m.push_overlay_reducibility(&[(existing, Red::Reducible)]);
+        let k8 = m.xkey(goal, &[], true).unwrap();
+        assert!(m.xcache_get(&k8).is_none());
+    }
+
+    #[test]
+    fn xcache_buckets_stay_compact_and_release_on_clear() {
+        assert_eq!(std::mem::size_of::<Vec<super::RelevantEntry>>(), 24);
+        assert_eq!(std::mem::size_of::<Vec<XEntry>>(), 24);
+        assert!(std::mem::size_of::<XEntry>() <= 128, "XEntry grew to {}", std::mem::size_of::<XEntry>());
+        assert!(std::mem::size_of::<super::RelevantEntry>() <= 160, "RelevantEntry grew to {}", std::mem::size_of::<super::RelevantEntry>());
         let mut c = XCache::default();
         c.map.reserve(10_000);
+        c.relevant.reserve(10_000);
         c.shapes.reserve(20_000);
         c.shape_info.reserve(20_000);
-        assert!(c.map.capacity() >= 10_000);
+        assert!(c.map.capacity() >= 10_000 && c.relevant.capacity() >= 10_000);
         c.clear_answers();
         assert_eq!(c.map.capacity(), 0);
+        assert_eq!(c.relevant.capacity(), 0);
         assert_eq!(c.shapes.capacity(), 0);
         assert_eq!(c.shape_info.capacity(), 0);
     }
@@ -1208,33 +2266,29 @@ mod invalidation_tests {
         m.assign(p, big);
         let delayed_val = m.st.app(delayed, arg);
 
-        // 1. Dependent `let` whose value reaches a delayed assignment skips both `xkey(..., false)`
-        //    and `xkey(..., true)` (whose alpha fallback tries non-alpha) without expanding.
+        // 1. Dependent `let` whose value reaches a delayed assignment skips `xkey(..., false)`
+        //    without instantiating or expanding the delayed term.
         let dep_delayed = m.push_local(dep_del_n, prop, Some(delayed_val), BI::Default, false);
         let ex_len_before = m.st.ex.len();
         assert!(m.xkey(dep_delayed, &[], false).is_none());
-        assert!(m.xkey(dep_delayed, &[], true).is_none());
         assert_eq!(m.st.ex.len(), ex_len_before, "xkey must not expand delayed let values");
 
-        // 2. Non-dependent `have` (`nondep = true`) ignores its value in non-alpha mode without
-        //    expanding the delayed term (in 4.36 alpha mode bails on any local with a value, and
-        //    `xkey(..., true)` falls back to a non-alpha key).
+        // 2. Non-dependent `have` (`nondep = true`) ignores its value in both alpha and non-alpha
+        //    modes, so it still produces a key without expanding the delayed term.
         let have_delayed = m.push_local(have_del_n, prop, Some(delayed_val), BI::Default, true);
         let ex_len_before = m.st.ex.len();
         assert!(m.xkey(have_delayed, &[], false).is_some());
-        assert!(m.xkey_mode(have_delayed, &[], true).is_none());
-        assert!(m.xkey(have_delayed, &[], true).is_some_and(|k| !k.alpha));
+        assert!(m.xkey(have_delayed, &[], true).is_some());
         assert_eq!(m.st.ex.len(), ex_len_before, "xkey must not expand nondep have values");
 
         // 3. Dependent `let` whose value contains an ordinary (non-delayed) assigned metavariable
-        //    bails in alpha mode and still produces a non-alpha key (and falls back via `xkey`).
+        //    still produces a non-alpha key (while alpha mode bails on dependent lets as in stock).
         let direct_mv = m.new_mvar(prop, MKind::Natural);
         let E::MVar(dm) = m.st.get(direct_mv) else { unreachable!() };
         m.assign(dm, arg);
         let direct_val = m.st.app(f_cnst, direct_mv);
         let dep_direct = m.push_local(dep_dir_n, prop, Some(direct_val), BI::Default, false);
-        assert!(m.xkey_mode(dep_direct, &[], true).is_none());
-        assert!(m.xkey(dep_direct, &[], true).is_some_and(|k| !k.alpha));
+        assert!(m.xkey(dep_direct, &[], true).is_none());
         assert!(m.xkey(dep_direct, &[], false).is_some());
 
         // 4. Dependent `let` whose value reaches a delayed mvar indirectly through a direct mvar

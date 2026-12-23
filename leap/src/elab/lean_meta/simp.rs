@@ -129,6 +129,9 @@ pub struct ActiveRun {
     sref: usize,
     simp_theorems: usize,
     config: usize,
+    /// Local context when the callback entered Lean; nested `Simp.simp`/`Simp.dsimp` under a changed
+    /// local context (e.g. `withExistingLocalDecls` / `Simp.withNewLemmas`) isolates caches.
+    lctx: crate::meta::Ctx,
     ctx: SimpCtx,
 }
 
@@ -228,39 +231,57 @@ impl Hash for TreeKey<'_> {
 }
 
 
+/// Unpack `DiscrTrie` one step to `Chain` or `Node`.
+fn unpack_trie_step<C: Core, T: lean_rt::verified::Shape + 'static>(
+    _rt: Option<&mut Rt<H<C>>>,
+    node: Obj<DiscrTrie<T>>,
+) -> R<Obj<DiscrTrie<T>>> {
+    Ok(node)
+}
+
 /// The values a `DiscrTree` trie node `new` has that `old` lacks (by identity), children matched by key.
-fn trie_added<'a, T>(old: Option<Ref<'a, DiscrTrie<T>>>, new: Ref<'a, DiscrTrie<T>>, out: &mut Vec<Ref<'a, T>>) {
-    if old.is_some_and(|o| o.same(new)) {
-        return;
+fn trie_added<C: Core, T: lean_rt::verified::Shape + 'static>(
+    mut rt: Option<&mut Rt<H<C>>>,
+    old: Option<Obj<DiscrTrie<T>>>,
+    new: Obj<DiscrTrie<T>>,
+    out: &mut Vec<Obj<T>>,
+) -> R<()> {
+    if old.as_ref().is_some_and(|o| o.borrow().same(new.borrow())) {
+        return Ok(());
     }
-    match new.try_concrete().expect("a concrete trie node") {
+    let new = unpack_trie_step(rt.as_deref_mut(), new)?;
+    let old = match old {
+        Some(o) => Some(unpack_trie_step(rt.as_deref_mut(), o)?),
+        None => None,
+    };
+    match new.borrow().try_concrete().expect("an unpacked trie node") {
         lean_rt::containers::ConcreteDiscrTrie::Chain { key: nkey, child: nchild } => {
             let nk = TreeKey(nkey);
-            let old_child = old.and_then(|o| match o.try_concrete().expect("a concrete trie node") {
-                lean_rt::containers::ConcreteDiscrTrie::Chain { key: okey, child: ochild } => (TreeKey(okey) == nk).then_some(ochild),
-                lean_rt::containers::ConcreteDiscrTrie::Node { children: ocs, .. } => ocs.iter().find(|c| TreeKey(c.fst()) == nk).map(|c| c.snd()),
+            let old_child = old.as_ref().and_then(|o| match o.borrow().try_concrete().expect("an unpacked trie node") {
+                lean_rt::containers::ConcreteDiscrTrie::Chain { key: okey, child: ochild } => (TreeKey(okey) == nk).then(|| ochild.to_owned()),
+                lean_rt::containers::ConcreteDiscrTrie::Node { children: ocs, .. } => ocs.iter().find(|c| TreeKey(c.fst()) == nk).map(|c| c.snd().to_owned()),
             });
-            trie_added(old_child, nchild, out);
+            trie_added(rt.as_deref_mut(), old_child, nchild.to_owned(), out)?;
         }
         lean_rt::containers::ConcreteDiscrTrie::Node { vs, children: cs } => {
-            let ovs = old.and_then(|o| match o.try_concrete().expect("a concrete trie node") {
+            let ovs = old.as_ref().and_then(|o| match o.borrow().try_concrete().expect("an unpacked trie node") {
                 lean_rt::containers::ConcreteDiscrTrie::Node { vs, .. } => Some(vs),
                 lean_rt::containers::ConcreteDiscrTrie::Chain { .. } => None,
             });
             if !ovs.is_some_and(|o| o.same(vs)) {
                 for v in vs.iter() {
                     if !ovs.is_some_and(|ovs| ovs.iter().any(|w| w.same(v))) {
-                        out.push(v);
+                        out.push(v.to_owned());
                     }
                 }
             }
-            if cs.is_empty() { return; }
-            match old.map(|o| o.try_concrete().expect("a concrete trie node")) {
+            if cs.is_empty() { return Ok(()); }
+            match old.as_ref().map(|o| o.borrow().try_concrete().expect("an unpacked trie node")) {
                 Some(lean_rt::containers::ConcreteDiscrTrie::Chain { key: okey, child: ochild }) => {
                     let ok = TreeKey(okey);
                     for c in cs.iter() {
-                        let oc_match = (TreeKey(c.fst()) == ok).then_some(ochild);
-                        trie_added(oc_match, c.snd(), out);
+                        let oc_match = (TreeKey(c.fst()) == ok).then(|| ochild.to_owned());
+                        trie_added(rt.as_deref_mut(), oc_match, c.snd().to_owned(), out)?;
                     }
                 }
                 Some(lean_rt::containers::ConcreteDiscrTrie::Node { children: ocs, .. }) => {
@@ -269,36 +290,40 @@ fn trie_added<'a, T>(old: Option<Ref<'a, DiscrTrie<T>>>, new: Ref<'a, DiscrTrie<
                         old_children.entry(TreeKey(child.fst())).or_insert(child.snd());
                     }
                     for c in cs.iter() {
-                        trie_added(old_children.get(&TreeKey(c.fst())).copied(), c.snd(), out);
+                        let oc = old_children.get(&TreeKey(c.fst())).map(|x| (*x).to_owned());
+                        trie_added(rt.as_deref_mut(), oc, c.snd().to_owned(), out)?;
                     }
                 }
                 None => {
                     for c in cs.iter() {
-                        trie_added(None, c.snd(), out);
+                        trie_added(rt.as_deref_mut(), None, c.snd().to_owned(), out)?;
                     }
                 }
+                _ => unreachable!("unpack_trie_step yields chain or node"),
             }
         }
+        _ => unreachable!("unpack_trie_step yields chain or node"),
     }
+    Ok(())
 }
 
 /// The values a `DiscrTree` (its root map) has that `old` lacks.
-fn discr_added<'a, C: Core>(rt: &mut Rt<H<C>>, old: Option<Ref<'a, DiscrTree<lean::MetaSimpTheorem>>>, new: Ref<'a, DiscrTree<lean::MetaSimpTheorem>>, out: &mut Vec<Ref<'a, lean::MetaSimpTheorem>>) -> R<()> {
+fn discr_added<C: Core>(rt: &mut Rt<H<C>>, old: Option<Ref<'_, DiscrTree<lean::MetaSimpTheorem>>>, new: Ref<'_, DiscrTree<lean::MetaSimpTheorem>>, out: &mut Vec<Obj<lean::MetaSimpTheorem>>) -> R<()> {
     let mut ch = Vec::new();
     let mut removed = false;
     phm_diff(old, new, &key_eq, &mut ch, &mut removed);
     for (_, t, ot) in ch {
         let fast = trie::lazy::added_by(rt, ot, t)?;
         if let Some(added) = &fast && !trie::lazy::check_mode(rt) {
-            out.extend(added.iter().copied());
+            out.extend(added.iter().map(|v| (*v).to_owned()));
             continue;
         }
-        let t = trie::lazy::resolved(rt, t)?;
-        let ot = match ot { Some(ot) => Some(trie::lazy::resolved(rt, ot)?), None => None };
+        let t = trie::lazy::resolved(rt, t)?.to_owned();
+        let ot = match ot { Some(ot) => Some(trie::lazy::resolved(rt, ot)?.to_owned()), None => None };
         let from = out.len();
-        trie_added(ot, t, out);
+        trie_added(Some(rt), ot, t, out)?;
         if let Some(added) = fast
-            && (added.len() != out.len() - from || added.iter().zip(&out[from..]).any(|(a, b)| !a.same(*b)))
+            && (added.len() != out.len() - from || added.iter().zip(&out[from..]).any(|(a, b)| !a.same(b.borrow())))
         {
             return trap(format!("the lazy subtree diff found {} theorems where the built subtrees give {}", added.len(), out.len() - from));
         }
@@ -329,7 +354,7 @@ pub(super) fn hashmap_entries<'a, K, V>(m: Ref<'a, lean::HashMapRaw<K, V>>) -> V
 
 /// The state `σ` of a `ScopedEnvExtension` in `env`, when built: `PersistentEnvExtensionState.state` is the
 /// `StateStack`, whose first `State` holds it.
-fn scoped_state<C: Core, A: lean_rt::verified::Shape, B: lean_rt::verified::Shape, S: lean_rt::verified::Shape>(rt: &mut Rt<H<C>>, sext: Ref<'_, lean::ScopedEnvExtension<A, B, S>>, env: Ref<'_>) -> R<Option<Obj<S>>> {
+fn scoped_state<C: Core, A: lean_rt::verified::Shape + lean_rt::obj::Erasable, B: lean_rt::verified::Shape + lean_rt::obj::Erasable, S: lean_rt::verified::Shape + lean_rt::obj::Erasable>(rt: &mut Rt<H<C>>, sext: Ref<'_, lean::ScopedEnvExtension<A, B, S>>, env: Ref<'_>) -> R<Option<Obj<S>>> {
     let ext = sext.ext().to_env_extension();
     let Some(ps) = env::built_state(rt, ext.erase(), super::env::Env::of(env)?)? else { return Ok(None) };
     let ps: Ref<'_, lean::PersistentEnvExtensionState<lean::ScopedEntry<A>, lean::ScopedStateStack<A, B, S>>> =
@@ -345,7 +370,7 @@ type ExtensionMapRef<A, B, S> = Obj<StRef<lean::HashMapRaw<lean::Name, lean::Sco
 type Bases<S> = Vec<(Obj<lean::Name>, Obj<S>)>;
 
 /// The built states of the extensions in the extension map `map`.
-fn bases<C: Core, A: lean_rt::verified::Shape, B: lean_rt::verified::Shape, S: lean_rt::verified::Shape>(rt: &mut Rt<H<C>>, map: ExtensionMapRef<A, B, S>, env: Ref<'_>) -> R<(Bases<S>, Vec<(usize, Option<usize>)>)> {
+fn bases<C: Core, A: lean_rt::verified::Shape + lean_rt::obj::Erasable, B: lean_rt::verified::Shape + lean_rt::obj::Erasable, S: lean_rt::verified::Shape + lean_rt::obj::Erasable>(rt: &mut Rt<H<C>>, map: ExtensionMapRef<A, B, S>, env: Ref<'_>) -> R<(Bases<S>, Vec<(usize, Option<usize>)>)> {
     let m = map.borrow().get_owned();
     let mut v = Vec::new();
     let mut watched = Vec::new();
@@ -383,6 +408,17 @@ trait ErasingSet: Sized {
     fn erased(this: Ref<'_, Self>) -> Ref<'_, PhmNode<Self::K, Any>>;
     fn key_eq(a: Ref<'_, Self::K>, b: Ref<'_, Self::K>) -> bool;
     fn is_erased(erased: Ref<'_, PhmNode<Self::K, Any>>, k: Ref<'_, Self::K>) -> bool;
+    fn imported_compatible(_base: Ref<'_, Self>, _target: Ref<'_, Self>) -> bool { true }
+    fn removed_diff_ok(_base: Ref<'_, Self>, _target: Ref<'_, Self>, _removable: &impl Fn(Ref<'_, Self::K>) -> bool, _limit: usize, _changes: &mut usize) -> bool { true }
+}
+
+/// Whether a base without an index can be omitted from simplification.
+fn empty_simp_base(s: Ref<'_, lean::MetaSimpTheorems>) -> bool {
+    phm_empty(s.to_unfold())
+        && phm_empty(s.erased())
+        && phm_empty(s.pre())
+        && phm_empty(s.post())
+        && phm_empty(s.lemma_names())
 }
 
 /// `SimpTheorems`: `lemmaNames` and `erased`, by origin.
@@ -446,8 +482,10 @@ fn closest<S: ErasingSet>(bases: &[(Obj<lean::Name>, Obj<S>)], t: Ref<'_, S>) ->
             }
         };
         let base = bases[i].1.borrow();
+        if !S::imported_compatible(base, t) { continue; }
         let mut changes = 0;
         if !phm_extension(S::names(base), target, &S::key_eq, &removable, limit, &mut changes) { continue; }
+        if !S::removed_diff_ok(base, t, &removable, limit, &mut changes) { continue; }
         let better = match best {
             None => true,
             Some((best_i, best_changes)) => changes < best_changes || (changes == best_changes && i < best_i),
@@ -826,7 +864,7 @@ fn map<C: Core>(rt: &mut Rt<H<C>>, args: &MainCore<'_>, cfg: SimpCfg) -> Result<
                         }
                     }
                 }
-            } else if !(phm_empty(state.lemma_names()) && phm_empty(state.to_unfold())) {
+            } else if !empty_simp_base(state) {
                 return Err(format!("simp set {} with no native index", rt.elab().m.st_ref().names.display(n)));
             }
         }
@@ -837,6 +875,7 @@ fn map<C: Core>(rt: &mut Rt<H<C>>, args: &MainCore<'_>, cfg: SimpCfg) -> Result<
             return unmapped("theorems added to a later simp set");
         }
         for th in added {
+            let th = th.borrow();
             let (post, origin, lps, proof) = (th.post(), th.origin(), th.level_params(), th.proof());
             let Some(prio) = th.priority().to_machine() else {
                 return unmapped("a theorem priority beyond u32");
@@ -1029,8 +1068,8 @@ pub struct SimprocsOf {
     erased: Vec<Name>,
     natives: Vec<(Name, bool)>,
     procs: Vec<LeanSimproc>,
-    /// The table's simprocs with their discrimination trees, shared by the contexts that take them first.
-    indexes: std::cell::OnceCell<(Rc<Vec<LeanSimproc>>, crate::meta::discr::Trie, crate::meta::discr::Trie)>,
+    /// The table's simprocs with their discrimination trees, shared by every context that includes this table.
+    indexes: std::cell::OnceCell<crate::elab::simp::SimprocTable>,
 }
 
 /// Whether `sp` extends the default set in this environment's extension registry.
@@ -1101,10 +1140,11 @@ fn simprocs_of<C: Core>(rt: &mut Rt<H<C>>, sp: Ref<'_, lean::MetaSimpSimprocs>, 
     phm_all(sp.erased(), &mut erased);
     let erased: Vec<Name> = erased.into_iter().map(|(n, _)| native_name_ref(&mut rt.host, n)).collect();
     let mut entries = Vec::new();
-    trie_entries(sp.pre(), &mut entries);
-    trie_entries(sp.post(), &mut entries);
+    trie_entries(rt, sp.pre(), &mut entries).map_err(|e| format!("{e:?}"))?;
+    trie_entries(rt, sp.post(), &mut entries).map_err(|e| format!("{e:?}"))?;
     let (mut natives, mut procs) = (Vec::new(), Vec::new());
-    for e in entries {
+    for (e, _forced) in entries {
+        let e = e.borrow();
         let (ole, proc_) = (e.to_simproc_o_lean_entry(), e.proc());
         let name = native_name_ref(&mut rt.host, ole.decl_name());
         let display = rt.elab().m.st_ref().names.display(name);
@@ -1127,52 +1167,148 @@ fn simprocs_of<C: Core>(rt: &mut Rt<H<C>>, sp: Ref<'_, lean::MetaSimpSimprocs>, 
     Ok(SimprocsOf { default, erased, natives, procs, indexes: Default::default() })
 }
 
-/// Add the simprocs `s` gives to `ctx` (`SimprocsArray.erase` erases from every set): the native ones run only as the
-/// simprocs array has them, all with the default set, else the ones listed. Each of its simprocs, native and erased
-/// ones included, enters the run's discrimination trees, as each stays in the table's tree that Lean's
-/// `simprocCore` matches before it skips the erased ones: matching reduces the term's arguments along the keys,
-/// which unfolds the let variables of the run's `zetaDeltaSet` it meets.
-fn add_simprocs(ctx: &mut SimpCtx, s: &SimprocsOf) {
-    ctx.simprocs |= s.default;
-    ctx.erased_simprocs.extend(s.erased.iter().copied());
-    for &(n, post) in &s.natives {
-        if !ctx.erased_simprocs.contains(&n) {
+fn simproc_table_of(s: &SimprocsOf) -> crate::elab::simp::SimprocTable {
+    s.indexes.get_or_init(|| {
+        let (mut pre, mut post) = (crate::meta::discr::Trie::new(), crate::meta::discr::Trie::new());
+        for (i, sp) in s.procs.iter().enumerate() {
+            let trie = if sp.post { &mut post } else { &mut pre };
+            trie.insert(&sp.keys, i as u32);
+        }
+        let erased = Rc::new(s.erased.iter().copied().collect());
+        crate::elab::simp::SimprocTable { procs: Rc::new(s.procs.clone()), pre, post, erased }
+    }).clone()
+}
+
+/// Resolve `attr` to a registered simproc extension (`Simproc.lean:423–444`): direct key, else
+/// `simp -> simprocAttr`, `seval -> sevalprocAttr`, or `attr.appendAfter "_proc"`.
+fn is_registered_simproc_ext(
+    names: &mut crate::name::Names,
+    registered: &rustc_hash::FxHashSet<Name>,
+    attr: Name,
+) -> bool {
+    if registered.contains(&attr) {
+        return true;
+    }
+    let simp = names.of("simp");
+    let seval = names.of("seval");
+    let alias = if attr == simp {
+        names.of("simprocAttr")
+    } else if attr == seval {
+        names.of("sevalprocAttr")
+    } else {
+        names.append_after(attr, "_proc")
+    };
+    registered.contains(&alias)
+}
+
+fn install_simproc_table(ctx: &mut SimpCtx, is_default: bool, natives: &[(Name, bool)], table: crate::elab::simp::SimprocTable) {
+    if table.procs.is_empty() {
+        return;
+    }
+    ctx.simprocs |= is_default;
+    for &(n, post) in natives {
+        if !table.erased.contains(&n) {
             ctx.listed_simprocs.insert(n);
             ctx.native_phases.insert((n, post));
         }
     }
-    if ctx.lean_simprocs.is_empty() {
-        let (procs, pre, post) = s.indexes.get_or_init(|| {
-            let (mut pre, mut post) = (crate::meta::discr::Trie::new(), crate::meta::discr::Trie::new());
-            for (i, sp) in s.procs.iter().enumerate() {
-                if sp.post { post.insert(&sp.keys, i as u32); } else { pre.insert(&sp.keys, i as u32); }
-            }
-            (Rc::new(s.procs.clone()), pre, post)
-        });
-        ctx.lean_simproc_pre = pre.clone();
-        ctx.lean_simproc_post = post.clone();
-        ctx.lean_simprocs = procs.clone();
-        return;
-    }
-    for sp in &s.procs {
-        ctx.add_lean_simproc(sp.clone());
-    }
+    ctx.lean_simproc_tables.push(table);
 }
 
-/// The entries of every node of a `DiscrTree` (its root map).
-fn trie_entries<'a, T>(root: Ref<'a, DiscrTree<T>>, out: &mut Vec<Ref<'a, T>>) {
-    let mut ts = Vec::new();
-    phm_all(root, &mut ts);
-    let mut stack: Vec<Ref<'a, DiscrTrie<T>>> = ts.into_iter().map(|(_, t)| t).collect();
-    while let Some(t) = stack.pop() {
-        match t.try_concrete().expect("a concrete trie node") {
-            lean_rt::containers::ConcreteDiscrTrie::Chain { child, .. } => stack.push(child),
-            lean_rt::containers::ConcreteDiscrTrie::Node { vs, children } => {
-                out.extend(vs.iter());
-                stack.extend(children.iter().map(|c| c.snd()));
+/// Apply ordered `SimprocArg` erasure/re-addition semantics (`Elab/Tactic/Simp.lean:444–471`,
+/// `Simproc.lean:266–274`) to the tables already built in one Lean `simprocsArray` call:
+/// - `tables[0]` already has all `Add` entries inserted in order by Lean's `SimprocsArray.add`
+///   (with `DiscrTree.insertKeyValue` BEq replacement and forced suffix preservation).
+/// - `tables[1..]` holds each resolved `Ext` table in order (matching `getSimprocExtension?`).
+/// - Replaying `actions` updates only `.erased` sets: `Ext` activates the next table, `Erase(n)`
+///   erases `n` from tables `0..active`, and `Add { name, .. }` removes `name` from `tables[0].erased`.
+/// - Explicit `Add` names that survive `tables[0].erased` are kept in `ctx.listed_simprocs` /
+///   `ctx.native_phases` so non-`sp.native` native fast paths (`reduceBEq`, `reduceOrd`, `reduceCtorIdx`,
+///   literal dsimprocs) still dispatch via `simproc_listed`.
+fn apply_simproc_action_erasures(
+    ctx: &mut SimpCtx,
+    mut tables: Vec<(bool, &[(Name, bool)], crate::elab::simp::SimprocTable)>,
+    ext_active: &[bool],
+    actions: &[crate::elab::simp_args::SimprocArg],
+) {
+    use crate::elab::simp_args::SimprocArg;
+    if tables.is_empty() {
+        return;
+    }
+    let mut active = 1usize;
+    let mut ext_pos = 0usize;
+    for &action in actions {
+        match action {
+            SimprocArg::Ext(_) => {
+                if ext_active.get(ext_pos).copied().unwrap_or(false) && active < tables.len() {
+                    active += 1;
+                }
+                ext_pos += 1;
+            }
+            SimprocArg::Erase(n) => {
+                for (_, _, table) in &mut tables[..active] {
+                    if !table.erased.contains(&n) {
+                        Rc::make_mut(&mut table.erased).insert(n);
+                    }
+                }
+            }
+            SimprocArg::Add { name, .. } => {
+                if tables[0].2.erased.contains(&name) {
+                    Rc::make_mut(&mut tables[0].2.erased).remove(&name);
+                }
             }
         }
     }
+    ctx.simprocs = false;
+    ctx.erased_simprocs.clear();
+    ctx.listed_simprocs.clear();
+    ctx.native_phases.clear();
+    let base_erased = tables[0].2.erased.clone();
+    for (is_default, natives, table) in tables {
+        install_simproc_table(ctx, is_default, natives, table);
+    }
+    for &action in actions {
+        if let SimprocArg::Add { name, post } = action
+            && !base_erased.contains(&name)
+        {
+            ctx.listed_simprocs.insert(name);
+            ctx.native_phases.insert((name, post));
+        }
+    }
+}
+
+/// Add the simprocs `s` gives to `ctx`: each table stays separate in `ctx.lean_simproc_tables` with its own
+/// `erased` set so its discrimination tree matches and filters erased entries independently, as Lean's
+/// `simprocArrayCore` / `dsimprocArrayCore` do (`Simproc.lean:279-313`). Native and erased simprocs stay in the
+/// table's tree, as Lean matches the table before skipping erased entries.
+fn add_simprocs(ctx: &mut SimpCtx, s: &SimprocsOf) {
+    if s.procs.is_empty() {
+        return;
+    }
+    let table = simproc_table_of(s);
+    install_simproc_table(ctx, s.default, &s.natives, table);
+}
+
+/// The entries of every node of a `DiscrTree` (its root map), together with whether each entry came
+/// from a forced `Trie.node` (`true`) rather than a single-entry `.suffix` (`false`).
+fn trie_entries<C: Core, T: lean_rt::verified::Shape + 'static>(
+    _rt: &mut Rt<H<C>>,
+    root: Ref<'_, DiscrTree<T>>,
+    out: &mut Vec<(Obj<T>, bool)>,
+) -> R<()> {
+    let mut ts = Vec::new();
+    phm_all(root, &mut ts);
+    let mut stack: Vec<Obj<DiscrTrie<T>>> = ts.into_iter().map(|(_, t)| t.to_owned()).collect();
+    while let Some(t) = stack.pop() {
+        match t.borrow().try_concrete().expect("a concrete trie node") {
+            lean_rt::containers::ConcreteDiscrTrie::Chain { child, .. } => stack.push(child.to_owned()),
+            lean_rt::containers::ConcreteDiscrTrie::Node { vs, children } => {
+                out.extend(vs.iter().map(|v| (v.to_owned(), true)));
+                stack.extend(children.iter().map(|c| c.snd().to_owned()));
+            }
+        }
+    }
+    Ok(())
 }
 
 type MainOut = Obj<lean::EstOut<Any, Any, Prod<lean::MetaSimpResult, lean::MetaSimpState>>>;
@@ -1374,6 +1510,16 @@ fn main_core_in<C: Core>(rt: &mut Rt<H<C>>, args: &MainCore<'_>) -> R<MainOut> {
                 RecordedKind::Full(rec) => lean_rt::calls::simp_state_with(rt, args.s.clone(), rec.used.borrow(), rec.used_counts.borrow(), rec.tried_counts.borrow(),
                     rec.congr_counts.borrow(), rec.bad_keys.borrow(), rec.steps)?,
             };
+            // `mainCore` records the accumulated state in the caller's environment. Its local and
+            // checked updates must follow earlier writes even when the checked task is pending.
+            // Inside a native `Elab::realize_const` (outside Lean's `realize_const_body`, which
+            // restores `extraModUses` on exit), keep realization uses out of the caller's state.
+            if rt.elab().realizing.is_empty() || !rt.host.realizing.is_empty() {
+                let uses = lean_rt::calls::record_simp_uses(rt, state.borrow(), refs.ctx, refs.sref, refs.cctx, refs.csref, Erased)?;
+                if let Err(ex) = uses.into_result() {
+                    return Ok(MainOut::error(ex));
+                }
+            }
             // The run's caches are the returned state's, kept here under its identity (a reference-counted state's
             // address is its own while held): its Lean `cache`, `dsimpCache` and `congrCache` stay as the run was
             // handed them. Persistent values belong to their image and are not keys.
@@ -1562,10 +1708,7 @@ fn native_simp<C: Core>(rt: &mut Rt<H<C>>, m: &mut Mapped, senv: &Rc<SimpEnv>, e
     m.ctx.lean_env = Some(LeanEnv { run: senv.clone(), initial_locals: m.ctx.local.len() });
     let e = to_expr(&mut rt.host, e.erase())
         .map_err(|e| crate::meta::Ex::error(format!("meta layer: {}", e.0)))?;
-    let r = rt.elab().simp_catching_runtime(&mut m.ctx, e)?;
-    // `mainCore`'s `recordSimpUses`.
-    rt.elab().record_simp_uses(&m.ctx)?;
-    Ok(r)
+    rt.elab().simp_catching_runtime(&mut m.ctx, e)
 }
 
 /// A `Simp.Result`.
@@ -1908,12 +2051,14 @@ fn callback_in<C: Core, T>(rt: &mut Rt<H<C>>, f: &Obj, e: &Rc<SimpEnv>, ctx: &mu
         let t1 = if prof { crate::instr::count() } else { 0 };
         let used_before = e.sref.borrow().with_value(rt, |s| s.used_theorems().to_owned());
         boundary::decl_ngen_to_core(rt, e.cs_ref.borrow())?;
+        boundary::flush_refused_exponents(rt, core_ctx.borrow(), e.cs_ref.borrow())?;
         // The run's context goes with the callback, for the steps it continues the run with; it comes back after.
         rt.host.simp_runs.push(ActiveRun {
             methods: e.methods.borrow().addr(),
             sref: e.sref.borrow().addr(),
             simp_theorems: sctx_obj.borrow().simp_theorems().addr(),
             config: sctx_obj.borrow().config().addr(),
+            lctx: c,
             ctx: std::mem::take(ctx),
         });
         let args = [arg.erase(), e.methods.clone(), sctx_obj.erase(), e.sref.clone().erase(), meta_ctx_obj.erase(), e.ms_ref.clone().erase(),
@@ -2000,11 +2145,12 @@ impl<C: Core> Elab<C> {
         }
     }
 
-    /// The Lean simprocs a native `simp` call uses, as Lean's `mkSimpContext` and `elabSimpArgs` compute them (the
-    /// default simprocs unless `only`, those of the simp sets `sets` among its arguments, the simprocs `listed` among
-    /// them, each post unless `↓`), into `ctx`, without those `ctx` erases: those the native simp does not implement
-    /// are called back with `ctx`'s configuration.
-    pub(crate) fn lean_meta_simprocs(&mut self, ctx: &mut SimpCtx, only: bool, sets: &[Name], listed: &[(Name, bool)]) -> crate::meta::R<()> {
+    /// The Lean simprocs a native `simp` call uses, as Lean's `mkSimpContext` and `elabSimpArgs` compute them
+    /// (`Elab/Tactic/Simp.lean:444–471`, `Simproc.lean:266–274, 423–444`): built in a single `simprocsArray`
+    /// call (which resolves `getSimprocExtension?` aliases and runs Lean's `SimprocsArray.add` with in-place
+    /// `DiscrTree` deduplication), then applying ordered per-table erasures from `actions`.
+    pub(crate) fn lean_meta_simprocs(&mut self, ctx: &mut SimpCtx, only: bool, actions: &[crate::elab::simp_args::SimprocArg]) -> crate::meta::R<()> {
+        use crate::elab::simp_args::SimprocArg;
         let mut meta = super::Meta::enter(self).expect("the meta layer runs the simp that calls back");
         let rt = &mut meta.rt;
         let r = (|| -> R<crate::meta::R<()>> {
@@ -2015,27 +2161,73 @@ impl<C: Core> Elab<C> {
                 ctx.congr_view = Some(congr_view(rt, state)?);
             }
             let opts = super::options::caller(rt)?;
+            let sets: Vec<Name> = actions.iter().filter_map(|a| match *a {
+                SimprocArg::Ext(n) => Some(n),
+                _ => None,
+            }).collect();
+            let listed: Vec<(Name, bool)> = actions.iter().filter_map(|a| match *a {
+                SimprocArg::Add { name, post } => Some((name, post)),
+                _ => None,
+            }).collect();
             let (sets_n, listed_n) = (sets.len(), listed.len());
-            let sets: Vec<_> = sets.iter().map(|&n| super::syntax::lean_name_owned(&mut rt.host, n)).collect();
-            let listed: Vec<_> = listed.iter().map(|&(n, post)| Obj::pair(super::syntax::lean_name_owned(&mut rt.host, n), Obj::scalar(post as usize))).collect();
-            let out = lean_rt::calls::simprocs_array(rt, !only, Obj::array_of(sets.into_iter()), Obj::array_of(listed.into_iter()), env_root.ref_handle().to_owned(), opts, Erased)?;
+            let lean_sets: Vec<_> = sets.iter().map(|&n| super::syntax::lean_name_owned(&mut rt.host, n)).collect();
+            let lean_listed: Vec<_> = listed.iter()
+                .map(|&(n, post)| Obj::pair(super::syntax::lean_name_owned(&mut rt.host, n), Obj::scalar(post as usize)))
+                .collect();
+            let out = lean_rt::calls::simprocs_array(
+                rt, !only, Obj::array_of(lean_sets.into_iter()), Obj::array_of(lean_listed.into_iter()),
+                env_root.ref_handle().to_owned(), opts, Erased,
+            )?;
             let ex = super::io_value(rt, out, "the simprocs array")?;
             let simprocs = match ex.borrow().view() {
                 lean::ExceptView::Error(e) => return Ok(Err(crate::meta::Ex::error(e.field0().as_str().to_string()))),
                 lean::ExceptView::Ok(v) => v.field0(),
             };
             let map = lean_rt::calls::simproc_extension_map_ref(rt)?;
-            let (sp_bases, _) = bases(rt, map, env_root.ref_handle())?;
-            for sp in simprocs.iter() {
-                let s = match cached_simprocs_of(rt, sp, &sp_bases) {
-                    Ok(s) => s,
-                    Err(m) => return Ok(Err(crate::meta::Ex::error(m))),
-                };
-                add_simprocs(ctx, &s);
+            let (sp_bases, _) = bases(rt, map.clone(), env_root.ref_handle())?;
+            let has_erase = actions.iter().any(|a| matches!(a, SimprocArg::Erase(_)));
+            if !has_erase {
+                ctx.simprocs = false;
+                ctx.erased_simprocs.clear();
+                ctx.listed_simprocs.clear();
+                ctx.native_phases.clear();
+                for sp in simprocs.iter() {
+                    let s = match cached_simprocs_of(rt, sp, &sp_bases) {
+                        Ok(s) => s,
+                        Err(m) => return Ok(Err(crate::meta::Ex::error(m))),
+                    };
+                    add_simprocs(ctx, &s);
+                }
+                for &(name, post) in &listed {
+                    ctx.listed_simprocs.insert(name);
+                    ctx.native_phases.insert((name, post));
+                }
+            } else {
+                let map_val = map.borrow().get_owned();
+                let registered_exts: rustc_hash::FxHashSet<Name> = hashmap_entries(map_val.borrow())
+                    .into_iter()
+                    .map(|(k, _)| native_name_ref(&mut rt.host, k))
+                    .collect();
+                let ext_active: Vec<bool> = sets.iter()
+                    .map(|&n| is_registered_simproc_ext(&mut rt.elab().m.st().names, &registered_exts, n))
+                    .collect();
+                let mut fetched = Vec::with_capacity(simprocs.len());
+                for sp in simprocs.iter() {
+                    let s = match cached_simprocs_of(rt, sp, &sp_bases) {
+                        Ok(s) => s,
+                        Err(m) => return Ok(Err(crate::meta::Ex::error(m))),
+                    };
+                    fetched.push(s);
+                }
+                let tables: Vec<_> = fetched.iter().map(|s| (s.default, s.natives.as_slice(), simproc_table_of(s))).collect();
+                apply_simproc_action_erasures(ctx, tables, &ext_active, actions);
             }
             if rt.trace_frames {
                 let names = &rt.elab().m.st_ref().names;
-                let procs: Vec<String> = ctx.lean_simprocs.iter().map(|s| names.display(s.name).to_string()).collect();
+                let procs: Vec<String> = ctx.lean_simproc_tables.iter()
+                    .flat_map(|t| t.procs.iter())
+                    .map(|s| names.display(s.name).to_string())
+                    .collect();
                 eprintln!("[simp] simprocs (only {only}, sets {}, listed {}): {}", sets_n, listed_n, procs.join(" "));
             }
             Ok(Ok(()))
@@ -2336,6 +2528,7 @@ lean_rt::prim! {
         {
             return rt.fallback_fn((e, methods, ctx, sref, mctx, msref, cctx, csref, w));
         }
+        let outer_lctx = ar.lctx;
         let call_depth = ctx.borrow().discharge_depth();
         let call_in_dsimp = ctx.borrow().in_d_simp();
         let mut delta_used = crate::elab::simp_stats::UsedSimps::default();
@@ -2343,7 +2536,7 @@ lean_rt::prim! {
             let outer_depth = std::mem::replace(&mut rctx.discharge_depth, call_depth);
             let outer_in_dsimp = std::mem::replace(&mut rctx.in_dsimp, call_in_dsimp);
             let saved_used = std::mem::take(&mut rctx.stats.used);
-            let saved_cache = (call_depth > outer_depth).then(|| rctx.take_caches());
+            let saved_cache = (call_depth > outer_depth || m.m.lctx() != outer_lctx).then(|| rctx.take_caches());
             let res = m.simp(rctx, e);
             if let Some(cache) = saved_cache {
                 rctx.set_caches(cache);
@@ -2373,6 +2566,7 @@ lean_rt::prim! {
         {
             return rt.fallback_fn((e, methods, ctx, sref, mctx, msref, cctx, csref, w));
         }
+        let outer_lctx = ar.lctx;
         let call_depth = ctx.borrow().discharge_depth();
         let call_in_dsimp = ctx.borrow().in_d_simp();
         let mut delta_used = crate::elab::simp_stats::UsedSimps::default();
@@ -2380,7 +2574,11 @@ lean_rt::prim! {
             let outer_depth = std::mem::replace(&mut rctx.discharge_depth, call_depth);
             let outer_in_dsimp = std::mem::replace(&mut rctx.in_dsimp, call_in_dsimp);
             let saved_used = std::mem::take(&mut rctx.stats.used);
+            let saved_dsimp = (m.m.lctx() != outer_lctx).then(|| std::mem::take(&mut rctx.dsimp_cache));
             let res = m.dsimp(rctx, e);
+            if let Some(cache) = saved_dsimp {
+                rctx.dsimp_cache = cache;
+            }
             delta_used = std::mem::replace(&mut rctx.stats.used, saved_used);
             rctx.discharge_depth = outer_depth;
             rctx.in_dsimp = outer_in_dsimp;
@@ -2716,32 +2914,164 @@ mod tests {
             keys: vec![Key::Const(Name(i % 5 + 100), 1), Key::Star],
             h: Rc::new(LeanFn { f: Obj::scalar(0) }),
         };
-        let s = SimprocsOf { default: true, erased: vec![Name(2), Name(12)], natives: vec![(Name(1), true), (Name(2), true)],
-            procs: (0..40).map(make_proc).collect(), indexes: Default::default() };
-        let compare = |a: &SimpCtx, b: &SimpCtx| {
-            assert_eq!(a.lean_simprocs.iter().map(|sp| (sp.name, sp.native)).collect::<Vec<_>>(),
-                b.lean_simprocs.iter().map(|sp| (sp.name, sp.native)).collect::<Vec<_>>());
-            assert_eq!(serde_json::to_value(&a.lean_simproc_pre).unwrap(), serde_json::to_value(&b.lean_simproc_pre).unwrap());
-            assert_eq!(serde_json::to_value(&a.lean_simproc_post).unwrap(), serde_json::to_value(&b.lean_simproc_post).unwrap());
+        let make_native = |id: u32, post: bool| LeanSimproc {
+            name: Name(id), post, dsimp: false, native: true, grind: None,
+            keys: vec![Key::Const(Name(id + 200), 1), Key::Star],
+            h: Rc::new(LeanFn { f: Obj::scalar(0) }),
         };
+        let mut procs0: Vec<LeanSimproc> = (0..40).map(make_proc).collect();
+        procs0.push(make_native(1, true));
+        procs0.push(make_native(2, true));
+        let s = SimprocsOf { default: true, erased: vec![Name(2), Name(12)], natives: vec![(Name(1), true), (Name(2), true)],
+            procs: procs0, indexes: Default::default() };
         for erased in [None, Some(Name(13)), None] {
             let mut actual = SimpCtx::new(Vec::new(), SimpCfg::default());
             let mut expected = SimpCtx::new(Vec::new(), SimpCfg::default());
             if let Some(n) = erased { actual.erased_simprocs.insert(n); }
             add_simprocs(&mut actual, &s);
             for sp in &s.procs { expected.add_lean_simproc(sp.clone()); }
-            compare(&actual, &expected);
-            assert!(actual.erased_simprocs.contains(&Name(12)));
+            assert_eq!(actual.lean_simproc_tables.len(), 1);
+            assert_eq!(actual.lean_simproc_tables[0].procs.iter().map(|sp| (sp.name, sp.native)).collect::<Vec<_>>(),
+                expected.lean_simproc_tables[0].procs.iter().map(|sp| (sp.name, sp.native)).collect::<Vec<_>>());
+            assert_eq!(serde_json::to_value(&actual.lean_simproc_tables[0].pre).unwrap(),
+                serde_json::to_value(&expected.lean_simproc_tables[0].pre).unwrap());
+            assert_eq!(serde_json::to_value(&actual.lean_simproc_tables[0].post).unwrap(),
+                serde_json::to_value(&expected.lean_simproc_tables[0].post).unwrap());
+            assert!(actual.lean_simproc_tables[0].erased.contains(&Name(12)));
+            assert!(!actual.erased_simprocs.contains(&Name(12)));
             assert!(actual.listed_simprocs.contains(&Name(1)));
             assert!(!actual.listed_simprocs.contains(&Name(2)));
             actual.add_lean_simproc(make_proc(50));
-            expected.add_lean_simproc(make_proc(50));
-            // Appending a second set must keep its vector indices after those of the first set.
-            add_simprocs(&mut actual, &s);
-            for sp in &s.procs { expected.add_lean_simproc(sp.clone()); }
-            compare(&actual, &expected);
+            // Appending a second Simprocs table keeps its procs and erased set separate from the first table.
+            let mut procs2: Vec<LeanSimproc> = (0..40).map(make_proc).collect();
+            procs2.push(make_native(2, false));
+            let s2 = SimprocsOf { default: false, erased: vec![], natives: vec![(Name(2), false)],
+                procs: procs2, indexes: Default::default() };
+            add_simprocs(&mut actual, &s2);
+            assert_eq!(actual.lean_simproc_tables.len(), 2);
+            assert_eq!(actual.lean_simproc_tables[0].procs.len(), 43);
+            assert_eq!(actual.lean_simproc_tables[1].procs.len(), 41);
+            assert!(actual.lean_simproc_tables[0].erased.contains(&Name(2)));
+            assert!(!actual.lean_simproc_tables[1].erased.contains(&Name(2)));
+            assert!(actual.listed_simprocs.contains(&Name(2)));
+            assert!(actual.native_phases.contains(&(Name(2), false)));
+            assert!(!actual.native_phases.contains(&(Name(2), true)));
         }
         assert!(s.indexes.get().is_some());
+    }
+
+    #[test]
+    fn ordered_simproc_actions_scope_erasures_to_existing_tables() {
+        use crate::elab::simp_args::SimprocArg;
+        let mut names = crate::name::Names::new();
+        let reduce_ite = names.of("reduceIte");
+        let simp_attr = names.of("simp");
+        let simproc_attr = names.of("simprocAttr");
+        let seval_attr = names.of("seval");
+        let sevalproc_attr = names.of("sevalprocAttr");
+        let foo_attr = names.of("MyNs.foo");
+        let foo_proc = names.of("MyNs.foo_proc");
+        let plain_simp_set = names.of("plainOnly");
+        let registered: rustc_hash::FxHashSet<Name> = [simproc_attr, sevalproc_attr, foo_proc].into_iter().collect();
+        assert!(is_registered_simproc_ext(&mut names, &registered, simp_attr));
+        assert!(is_registered_simproc_ext(&mut names, &registered, simproc_attr));
+        assert!(is_registered_simproc_ext(&mut names, &registered, seval_attr));
+        assert!(is_registered_simproc_ext(&mut names, &registered, foo_attr));
+        assert!(!is_registered_simproc_ext(&mut names, &registered, plain_simp_set));
+
+        let mk_ite = || LeanSimproc {
+            name: reduce_ite, post: false, dsimp: false, native: true, grind: None,
+            keys: vec![Key::Const(Name(30), 1), Key::Star],
+            h: Rc::new(LeanFn { f: Obj::scalar(0) }),
+        };
+        let empty_table = || crate::elab::simp::SimprocTable {
+            procs: Default::default(),
+            pre: crate::meta::discr::Trie::new(),
+            post: crate::meta::discr::Trie::new(),
+            erased: Default::default(),
+        };
+        let ext_natives = [(reduce_ite, false)];
+        let ext_table = || {
+            let s = SimprocsOf {
+                default: true,
+                erased: vec![],
+                natives: ext_natives.to_vec(),
+                procs: vec![mk_ite()],
+                indexes: Default::default(),
+            };
+            (true, ext_natives.as_slice(), simproc_table_of(&s))
+        };
+
+        // `[-reduceIte, simp]`: erase hits only table 0, so later `simp` (`simprocAttr`) table stays active.
+        let mut ctx1 = SimpCtx::new(Vec::new(), SimpCfg::default());
+        apply_simproc_action_erasures(
+            &mut ctx1,
+            vec![(false, &[], empty_table()), ext_table()],
+            &[true],
+            &[SimprocArg::Erase(reduce_ite), SimprocArg::Ext(simp_attr)],
+        );
+        assert_eq!(ctx1.lean_simproc_tables.len(), 1);
+        assert!(!ctx1.lean_simproc_tables[0].erased.contains(&reduce_ite));
+        assert!(ctx1.listed_simprocs.contains(&reduce_ite));
+        assert!(ctx1.erased_simprocs.is_empty());
+
+        // `[simp, -reduceIte]`: erase hits `simp` (`simprocAttr`) too.
+        let mut ctx2 = SimpCtx::new(Vec::new(), SimpCfg::default());
+        apply_simproc_action_erasures(
+            &mut ctx2,
+            vec![(false, &[], empty_table()), ext_table()],
+            &[true],
+            &[SimprocArg::Ext(simp_attr), SimprocArg::Erase(reduce_ite)],
+        );
+        assert_eq!(ctx2.lean_simproc_tables.len(), 1);
+        assert!(ctx2.lean_simproc_tables[0].erased.contains(&reduce_ite));
+        assert!(!ctx2.listed_simprocs.contains(&reduce_ite));
+
+        // `[simprocAttr, -reduceIte, reduceIte]`: `tables[0]` already has `reduceIte` from Lean's `simprocsArray`,
+        // and replaying restores `reduceIte` on table 0 only.
+        let base_with_ite = (false, ext_natives.as_slice(), simproc_table_of(&SimprocsOf {
+            default: false, erased: vec![], natives: ext_natives.to_vec(), procs: vec![mk_ite()], indexes: Default::default(),
+        }));
+        let mut ctx3 = SimpCtx::new(Vec::new(), SimpCfg::default());
+        apply_simproc_action_erasures(
+            &mut ctx3,
+            vec![base_with_ite, ext_table()],
+            &[true],
+            &[SimprocArg::Ext(simproc_attr), SimprocArg::Erase(reduce_ite), SimprocArg::Add { name: reduce_ite, post: false }],
+        );
+        assert_eq!(ctx3.lean_simproc_tables.len(), 2);
+        assert!(!ctx3.lean_simproc_tables[0].erased.contains(&reduce_ite));
+        assert!(ctx3.lean_simproc_tables[1].erased.contains(&reduce_ite));
+        assert!(ctx3.listed_simprocs.contains(&reduce_ite));
+
+        // Explicit non-`sp.native` `Add` (`reduceBEq`) survives in `listed_simprocs` unless erased after.
+        let reduce_beq = names.of("reduceBEq");
+        let mk_beq = LeanSimproc {
+            name: reduce_beq, post: true, dsimp: false, native: false, grind: None,
+            keys: vec![Key::Const(Name(31), 1), Key::Star],
+            h: Rc::new(LeanFn { f: Obj::scalar(0) }),
+        };
+        let base_with_beq = || (false, [].as_slice(), simproc_table_of(&SimprocsOf {
+            default: false, erased: vec![], natives: vec![], procs: vec![mk_beq.clone()], indexes: Default::default(),
+        }));
+        let mut ctx4 = SimpCtx::new(Vec::new(), SimpCfg::default());
+        apply_simproc_action_erasures(
+            &mut ctx4,
+            vec![base_with_beq()],
+            &[],
+            &[SimprocArg::Erase(reduce_beq), SimprocArg::Add { name: reduce_beq, post: true }],
+        );
+        assert!(ctx4.listed_simprocs.contains(&reduce_beq));
+        assert!(ctx4.native_phases.contains(&(reduce_beq, true)));
+
+        let mut ctx5 = SimpCtx::new(Vec::new(), SimpCfg::default());
+        apply_simproc_action_erasures(
+            &mut ctx5,
+            vec![base_with_beq()],
+            &[],
+            &[SimprocArg::Add { name: reduce_beq, post: true }, SimprocArg::Erase(reduce_beq)],
+        );
+        assert!(!ctx5.listed_simprocs.contains(&reduce_beq));
     }
 
     fn key(name: &str) -> Obj<lean::DiscrKey> {
@@ -2768,8 +3098,8 @@ mod tests {
             child(key("Example.c"), trie(&[40], vec![])),
         ]);
         let mut added = Vec::new();
-        trie_added(Some(old.borrow()), new.borrow(), &mut added);
-        assert_eq!(added.iter().map(|v| v.small()).collect::<Vec<_>>(), [Some(21), Some(30), Some(40)]);
+        trie_added::<crate::meta::Meta, _>(None, Some(old), new, &mut added).unwrap();
+        assert_eq!(added.iter().map(|v| v.borrow().small()).collect::<Vec<_>>(), [Some(21), Some(30), Some(40)]);
     }
 
     #[test]

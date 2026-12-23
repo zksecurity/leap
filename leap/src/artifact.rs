@@ -38,7 +38,7 @@ pub const FORMAT: [(&str, &str); 6] = [
     ("container", "652f147203fb7ac7177d24b27a3218fb1da7d6224f9c86c7eb3b5ba0b10e9beb"),
     ("entries", "9f498b68b9dae4ef6165fd3649fbfb9d4574871272dbb1c5e299fdf25fb1da58"),
     ("constants", "e7308e45322134fd0d0abaa24f05c8ce169a811ac3c9c531e708da1ec3d12542"),
-    ("records", "d4377d902f193d10bcb1fb22283106832c110e1d690b5602104ce7e09019c11b"),
+    ("records", "c5bbd43c92d5b90603275ead7d0da0c92c7c900e7c28e3147984fca24d47e837"),
     ("module", "ef773ea0d975e4f35e3d6f1e4966c662c4589a7a18b37389994b9e0d5d015f7e"),
     ("kernel", "389a12c32fa3478993641e9f211e2392efef3d4accb12577918bf8c8fa28f113"),
 ];
@@ -58,12 +58,18 @@ fn format_digest() -> blake3::Hash {
 
 /// `bench/artifact-format.py` reads this digest to compare revisions without running BLAKE3.
 /// A test checks it against [`format_digest`].
-pub const FORMAT_DIGEST: &str = "f2e2a7454a9ba95500a009223ec003fc2b86f9aefde2671d9be97d1a6adf5b85";
+pub const FORMAT_DIGEST: &str = "1b80357ed43fefe58eb9e5cc4f357de1b43c69585c94e67c4ed446d37afb9da6";
 
 /// The toolchain identity every kernel section of the build names and every dependency set records: its format's
-/// digest.
+/// digest, on x86-64; on another architecture that digest with the architecture's name, so that no artifact, set or
+/// server directory (`build::dependency_cache`) of one architecture is another's, whatever they hold.
 pub fn toolchain() -> Hash {
-    *format_digest().as_bytes()
+    let digest = format_digest();
+    if cfg!(target_arch = "x86_64") { return *digest.as_bytes(); }
+    let mut h = blake3::Hasher::new_derive_key("leap artifact format of an architecture");
+    h.update(digest.as_bytes());
+    h.update(std::env::consts::ARCH.as_bytes());
+    *h.finalize().as_bytes()
 }
 
 #[test]
@@ -319,6 +325,11 @@ pub fn hex(hash: &Hash) -> String {
     blake3::Hash::from_bytes(*hash).to_hex().to_string()
 }
 
+/// The hash that names the artifact at `path` in a store ([`path`]), if one does.
+pub fn hash_of(path: &Path) -> Option<Hash> {
+    path.file_stem().and_then(|s| s.to_str()).and_then(|s| of_hex(s).ok())
+}
+
 pub fn of_hex(s: &str) -> Result<Hash, String> {
     const HEX_LUT: [u8; 256] = {
         let mut t = [0xffu8; 256];
@@ -555,10 +566,10 @@ pub fn map_immutable(file: &std::fs::File) -> io::Result<memmap2::Mmap> {
     leap_sys::mmap::map_immutable(file)
 }
 
-/// Map a byte range of an immutable file read-only, page-aligning the mapping offset and returning `(mmap, prefix)`
+/// Map a byte range of an immutable file read-only from the host page it starts in, returning `(mmap, prefix)`
 /// where `&mmap[prefix..prefix + len]` is the requested slice.
 pub fn map_immutable_range(file: &std::fs::File, offset: usize, len: usize) -> io::Result<(memmap2::Mmap, usize)> {
-    leap_sys::mmap::map_immutable_range(file, offset, len, PAGE)
+    leap_sys::mmap::map_immutable_range(file, offset, len)
 }
 
 /// An artifact's mapping reads only the pages its readers touch: a build maps a dependency's artifact to read a few of

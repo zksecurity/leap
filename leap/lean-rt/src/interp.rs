@@ -1286,7 +1286,7 @@ pub trait Host: Sized {
     /// address `previous`: the cell's value it retained before, or for a cell emptied by `ST.Ref.take` the value last
     /// taken from it, which may since have been freed (a scalar when there is neither). A host reads `previous` only
     /// once it has certified it itself: its address alone vouches for nothing.
-    fn retain_cell_value(_: &mut Rt<Self>, value: Ref<'_>, _previous: usize) -> R<Obj> { Ok(value.to_owned()) }
+    fn retain_cell_value(_: &mut Rt<Self>, _target: usize, value: Ref<'_>, _previous: usize) -> R<Obj> { Ok(value.to_owned()) }
 
     /// Expand runtime-owned representations in an initialized cell into Lean data.
     /// The caller checks the resulting graph before permitting a reader.
@@ -1348,11 +1348,9 @@ pub trait Host: Sized {
     fn task_begin(_: &mut Rt<Self>, _isolated: bool) {}
     /// The task's action has ended.
     fn task_end(_: &mut Rt<Self>) {}
-    /// Constant initialization begins (ideas/heartbeats.md, rules 5 and 6): the host saves its heartbeat state
-    /// alongside the runtime's until [`Host::constant_init_end`].
-    fn constant_init_begin(_: &mut Rt<Self>) {}
-    /// Constant initialization ends: restore the heartbeat state saved by [`Host::constant_init_begin`].
-    fn constant_init_end(_: &mut Rt<Self>) {}
+    /// Preserve the host's native unit counters and fractional heartbeat while
+    /// the runtime initializes a shared value (rules 5 and 6 of ideas/heartbeats.md).
+    fn with_shared_init<T>(rt: &mut Rt<Self>, init: impl FnOnce(&mut Rt<Self>) -> T) -> T { init(rt) }
     /// Current heartbeat count, flushing any host-side work units (`IO.getNumHeartbeats`).
     fn heartbeats(_: &mut Rt<Self>) -> u64 { crate::obj::heartbeats() }
     /// Set the heartbeat count and synchronize any host-side work-unit bookmark (`IO.setNumHeartbeats`).
@@ -1766,8 +1764,10 @@ pub struct Rt<H: Host> {
     primitive_builtins: std::cell::RefCell<FxHashMap<u32, Option<Bi>>>,
     /// The IR functions running, innermost last, for the context of a trap.
     pub frames: Vec<u32>,
+    /// The current fiber is constructing the lazy part of an import.
+    pub(crate) import_thunks: bool,
     /// The live stack at a trap's origin, retained while calls unwind.
-    trapped_frames: Vec<u32>,
+    pub(crate) trapped_frames: Vec<u32>,
     /// The number of `[init]` initializers running (`IO.initializing`).
     pub initializing: u32,
     /// The declarations with initializers (`IO Unit` ones and those giving a declaration's value), in the order stock
@@ -1799,6 +1799,10 @@ pub struct Rt<H: Host> {
     changed_cells: FxHashMap<usize, Obj>,
     /// What this forked process learns for its parent ([`crate::learned`]).
     pub(crate) learning: Option<Box<crate::learned::Learning>>,
+    /// The constants forked processes learned as computed without an effect, which [`Rt::absorb`] may compute.
+    pub(crate) pure_constants: rustc_hash::FxHashSet<u32>,
+    /// Whether [`Rt::absorb`] computes a constant now: one outside [`Self::pure_constants`] is not computed on the way.
+    pub(crate) absorbing: bool,
     /// The key of the function directory the imports were numbered by, when they come from or go to the directory
     /// cache: runs under the same key number every imported function alike.
     pub(crate) directory_key: Option<blake3::Hash>,
@@ -1866,7 +1870,7 @@ pub(crate) fn observe_str_capi(addr: usize) {
 
 impl<H: Host> Rt<H> {
     pub fn new(host: H) -> Self {
-        Rt { linked: Default::default(), registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), ir_dup_collisions: Vec::new(), extern_links: Vec::new(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), initialized_startup: Vec::new(), init_origins: Vec::new(), io: Default::default(), tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), shared_init_roots: FxHashMap::default(), changed_cells: FxHashMap::default(), learning: None, directory_key: None, slots_cache: Default::default(), file_name_ptr: 0, file_name_observed: false, ref_undo_active: false, ref_undo_local_context: None, ref_undo: None, ref_undo_stack: Vec::new(), shared_refs: None }
+        Rt { linked: Default::default(), registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), ir_dup_collisions: Vec::new(), extern_links: Vec::new(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), import_thunks: false, trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), initialized_startup: Vec::new(), init_origins: Vec::new(), io: Default::default(), tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), shared_init_roots: FxHashMap::default(), changed_cells: FxHashMap::default(), learning: None, pure_constants: Default::default(), absorbing: false, directory_key: None, slots_cache: Default::default(), file_name_ptr: 0, file_name_observed: false, ref_undo_active: false, ref_undo_local_context: None, ref_undo: None, ref_undo_stack: Vec::new(), shared_refs: None }
     }
 
     /// Configure where resolved native call-slot sidecars are read from and persisted.
@@ -2391,11 +2395,11 @@ impl<H: Host> Rt<H> {
                             return Err((root.borrow().addr(), ObjKind::Thunk));
                         };
                         if !f.borrow().is_shared_cell() || f.borrow().closure().is_none() {
-                            r.thunk_restore_shared_closure(f);
+                            r.thunk_restore_closure(f);
                             return Err((root.borrow().addr(), ObjKind::Thunk));
                         }
                         todo.push(f.clone());
-                        r.thunk_restore_shared_closure(f);
+                        r.thunk_restore_closure(f);
                         cells.insert(r.addr());
                     }
                     ObjKind::External | ObjKind::Promise | ObjKind::Thunk | ObjKind::Task => {
@@ -2731,6 +2735,7 @@ impl<H: Host> Rt<H> {
             crate::views::IrDeclView::Extern(x) => x.f(),
         };
         let id = self.fun_id_of(name);
+        self.revoke_decl_module_for(id);
         let f = &mut self.fns[id as usize];
         f.head = None;
         f.code = None;
@@ -3761,7 +3766,13 @@ impl<H: Host> Rt<H> {
                 }
                 let native = if !self.trace {
                     let cached = fun.native;
-                    cached.or_else(|| self.resolve_image_native(f).map(|(n, _)| n))
+                    // The entry keeps the native code an earlier call found. An image loaded later can add native
+                    // code for a function prepared as IR, so the lookup repeats until one is found.
+                    let known = match self.entry[f as usize] {
+                        Entry::Native(n) => Some(n),
+                        _ => None,
+                    };
+                    cached.or(known).or_else(|| self.resolve_image_native(f).map(|(n, _)| n))
                 } else {
                     None
                 };
@@ -3956,15 +3967,34 @@ impl<H: Host> Rt<H> {
             }
             _ => {}
         }
+        if self.absorbing && !self.pure_constants.contains(&f) {
+            return trap(format!("no process computed '{}' without an effect", self.fns[f as usize].name().to_string()));
+        }
         // Stock computes a module's constants when it initializes the module, at import: the computation is the
         // import's, and no command counts it, whichever first needs the constant in this process (ideas/heartbeats.md,
         // rules 5 and 6).
-        H::constant_init_begin(self);
-        let beats = crate::obj::heartbeats();
-        let r = self.compute_constant(f);
-        crate::obj::set_heartbeats(beats);
-        H::constant_init_end(self);
-        r
+        self.initialize_shared(|rt| rt.compute_constant(f))
+    }
+
+    /// Initialize a module constant or force a shared thunk. The reader keeps
+    /// its heartbeat count whether it initializes the value or finds it ready.
+    pub(crate) fn initialize_shared<T>(&mut self, init: impl FnOnce(&mut Self) -> T) -> T {
+        H::with_shared_init(self, |rt| {
+            let beats = crate::obj::heartbeats();
+            let result = init(rt);
+            crate::obj::set_heartbeats(beats);
+            result
+        })
+    }
+
+    /// Thunks constructed by an import, including further lazy merges made
+    /// while expanding a prefix, belong to the import. Captures keep their
+    /// own owners even when a closure closes over the current environment.
+    pub fn with_imported_thunks<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = std::mem::replace(&mut self.import_thunks, true);
+        let result = f(self);
+        self.import_thunks = saved;
+        result
     }
 
     fn compute_constant(&mut self, f: u32) -> R<Result<u64, Obj>> {
@@ -4003,7 +4033,7 @@ impl<H: Host> Rt<H> {
             // SAFETY: the constant's non-scalar object value, owned until marked persistent below.
             let obj = unsafe { Obj::from_word(v) };
             let obj = if self.host.can_hold_local_handles() && !obj.borrow().is_persistent() {
-                H::retain_cell_value(self, obj.borrow(), bx(0) as usize)?
+                H::retain_cell_value(self, 0, obj.borrow(), bx(0) as usize)?
             } else {
                 obj
             };
@@ -4016,7 +4046,9 @@ impl<H: Host> Rt<H> {
             v = obj.into_raw() as u64;
         }
         self.entry[f as usize] = if shared { Entry::ConstShared(v) } else { Entry::Const(v) };
-        self.learn_constant(f);
+        if crate::obj::impure_epoch() == impure_before {
+            self.learn_constant(f);
+        }
         Ok(Ok(v))
     }
 
@@ -5221,6 +5253,55 @@ mod tests {
     }
 
     #[test]
+    fn a_learned_constant_waits_for_one_no_process_learned() {
+        use crate::views::{IrArg, IrDecl, IrDeclInfo, IrExpr, IrFnBody, IrParam, IrType, Name};
+        fn message(rt: &mut Rt<TestHost>, _: &[u64]) -> R<u64> { crate::prims::io::eprintln(rt, "message").map(|()| bx(0) as u64) }
+        fn fail(_: &mut Rt<TestHost>, _: &[u64]) -> R<u64> { trap("another failure") }
+        let mut rt = Rt::new(TestHost);
+        let id = Obj::<crate::view::Nat>::small;
+        // `name := callee`, or `()` without one.
+        let constant = |rt: &mut Rt<TestHost>, name, callee: Option<&str>| {
+            let body = match callee {
+                None => Obj::<IrFnBody>::ret(Obj::<IrArg>::erased()),
+                Some(g) => Obj::<IrFnBody>::vdecl(id(0), Obj::<IrType>::object(),
+                    Obj::<IrExpr>::fap(Obj::<Name>::of_str(g), Obj::array_of(std::iter::empty())),
+                    Obj::<IrFnBody>::ret(Obj::<IrArg>::var(id(0)))),
+            };
+            let info = Obj::<IrDeclInfo>::new(Obj::none(), id(0), id(1));
+            let params = Obj::array_of(std::iter::empty::<Obj<IrParam>>());
+            rt.add_ir_decl(Obj::<IrDecl>::fdecl(Obj::<Name>::of_str(name), params, Obj::<IrType>::object(), body, info).borrow());
+            rt.find_str(name).unwrap()
+        };
+        let learned = |name| (crate::native::encode_name(Obj::<Name>::of_str(name).borrow()), 0, true);
+        let inner = constant(&mut rt, "inner", None);
+        let outer = constant(&mut rt, "outer", Some("inner"));
+        rt.absorb(&[learned("outer")]);
+        assert!(!rt.has_value(inner) && !rt.has_value(outer), "no process learned `inner`");
+        // The refusal leaves nothing for the next trap to report.
+        assert!(rt.trapped_frames.is_empty());
+        let failing = ir(&mut rt, "failing", 1, vec![], vec![]);
+        rt.fns[failing as usize].kind = Kind::prim(fail, Own::Borrow);
+        rt.fns[failing as usize].host = true;
+        assert_eq!(rt.call(failing, &[bx(0) as u64]).unwrap_err().0, "another failure");
+        assert_eq!(rt.trap_frames(), "failing");
+        // The process that needs `outer` computes it, and a report in either order gives both.
+        assert!(rt.constant(outer).is_ok() && rt.has_value(inner));
+        let first = constant(&mut rt, "first", None);
+        let second = constant(&mut rt, "second", Some("first"));
+        rt.absorb(&[learned("second"), learned("first")]);
+        assert!(rt.has_value(first) && rt.has_value(second));
+        // One learned wrongly prints nothing here.
+        let printing = constant(&mut rt, "printing", Some("message"));
+        let print = rt.fun_id_of(Obj::<Name>::of_str("message").borrow());
+        rt.fns[print as usize].kind = Kind::prim(message, Own::Decl);
+        rt.fns[print as usize].host = true;
+        rt.absorb(&[learned("printing"), learned("message")]);
+        assert!(!rt.has_value(printing) && rt.fns[printing as usize].const_failed);
+        rt.absorbing = true;
+        assert_eq!(rt.call(print, &[]).unwrap_err().0, "a constant computed ahead uses a standard stream");
+    }
+
+    #[test]
     fn file_name_observation_tracks_only_active_string_addr() {
         let mut rt = Rt::new(TestHost);
         let file = Obj::<crate::view::Str>::string_of("/checkout-a/Foo.lean");
@@ -5709,6 +5790,29 @@ mod tests {
     }
 
     #[test]
+    fn shared_thunk_force_charges_heartbeats_in_lean_4_36() {
+        use crate::prims::sys::thunk_force;
+
+        fn evaluate(_: &mut Rt<TestHost>, _: &[u64]) -> R<u64> {
+            let value = Obj::ctor(0, [Obj::scalar(37)], 0);
+            Ok(value.into_raw() as u64)
+        }
+        let mut rt = Rt::new(TestHost);
+        rt.prim("shared_thunk_hb_fixture", evaluate, Own::Decl);
+        let f = named(&mut rt, "shared_thunk_hb_fixture");
+        let params = (0..1).map(|x| Param { x, borrow: false, ty: Ty::Object }).collect();
+        rt.fns[f as usize].head = Some(DeclHead::new(rt.fns[f as usize].name(), params, Ty::Object, None).into());
+        let thunk = Obj::new_thunk_in(Obj::closure(f, 1), 0);
+        thunk.mark_mt();
+        let start = crate::obj::heartbeats();
+        assert_eq!(thunk_force(&mut rt, thunk.borrow()).unwrap().borrow().field(0).unbox(), 37);
+        assert!(crate::obj::heartbeats() > start, "Lean 4.36 charges shared thunk evaluation to the forcing thread");
+        let after = crate::obj::heartbeats();
+        assert_eq!(thunk_force(&mut rt, thunk.borrow()).unwrap().borrow().field(0).unbox(), 37);
+        assert_eq!(crate::obj::heartbeats(), after);
+    }
+
+    #[test]
     fn shared_thunk_publishes_one_success_after_an_evaluation_trap() {
         use std::sync::{Barrier, atomic::{AtomicUsize, Ordering}};
         static EVALUATIONS: AtomicUsize = AtomicUsize::new(0);
@@ -5785,6 +5889,92 @@ mod tests {
                 drop((result, cell));
             }
         }
+    }
+
+    #[test]
+    fn inlined_ref_take_checks_shared_ref_write() {
+        let mk_take_fn = |rt: &mut Rt<TestHost>| {
+            let take = crate::prims::sys::ref_take::<TestHost>();
+            rt.prim("ST.Prim.Ref.take", take.imp, Own::Typed(take.sig));
+            let g = named(rt, "ST.Prim.Ref.take");
+            rt.fns[g as usize].head = Some(DeclHead::new(
+                rt.fns[g as usize].name(),
+                (0..4).map(|x| Param { x, borrow: true, ty: if x == 2 { Ty::Object } else { Ty::Erased } }).collect(),
+                Ty::Object,
+                None,
+            ).into());
+            let f = ir(rt, "take_reference", 1, vec![], vec![]);
+            let code = Code {
+                params: vec![0],
+                nvars: 2,
+                jps: vec![],
+                body: Block {
+                    instrs: vec![Instr::VDecl(1, Ty::Object, Expr::Fap(g, vec![Arg::Erased, Arg::Erased, Arg::Var(0), Arg::Erased]))],
+                    term: Box::new(Term::Ret(Arg::Var(1))),
+                },
+            };
+            let p = Box::leak(Box::new(flatten(f, code, &|g| rt.builtin(g))));
+            assert!(matches!(p.ops[0], Op::RefRead { take: true, .. }));
+            rt.fns[f as usize].code = Some(p);
+            rt.entry[f as usize] = Entry::Ir(p);
+            f
+        };
+
+        let value = Obj::string("shared cell value");
+        let value_addr = value.borrow().addr();
+        let cell = Obj::new_cell(value);
+        cell.mark_mt();
+        let mut cells = rustc_hash::FxHashSet::default();
+        cells.insert(cell.borrow().addr());
+        let state = SharedRefState::new(cells, 0);
+
+        let mut reader_rt = Rt::new(TestHost);
+        let reader_f = mk_take_fn(&mut reader_rt);
+        reader_rt.set_shared_refs(std::sync::Arc::clone(&state), SharedRefRole::Reader);
+        let reader_job = state.begin_job().unwrap();
+        assert!(reader_rt.call(reader_f, &[cell.borrow().addr() as u64]).is_err());
+        assert_eq!(cell.borrow().cell_value_addr(), value_addr);
+        reader_job.finish(false);
+        reader_rt.clear_shared_refs();
+
+        let mut owner_cells = rustc_hash::FxHashSet::default();
+        owner_cells.insert(cell.borrow().addr());
+        let state = SharedRefState::new(owner_cells, 0);
+        let mut owner = Rt::new(TestHost);
+        let owner_f = mk_take_fn(&mut owner);
+        owner.set_shared_refs(std::sync::Arc::clone(&state), SharedRefRole::Owner);
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let reader_state = std::sync::Arc::clone(&state);
+        let reader = std::thread::spawn(move || {
+            let job = reader_state.begin_job().unwrap();
+            ready_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            assert!(!reader_state.interrupted());
+            assert!(reader_state.begin_job().is_none());
+            job.finish(true);
+        });
+        ready_rx.recv().unwrap();
+        let release_state = std::sync::Arc::clone(&state);
+        let releaser = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while !release_state.paused() && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            let paused = release_state.paused();
+            release_tx.send(()).unwrap();
+            paused
+        });
+        let taken = obj_word(owner.call(owner_f, &[cell.borrow().addr() as u64]).unwrap());
+        assert!(releaser.join().unwrap(), "inlined ref take did not pause reader before writing");
+        reader.join().unwrap();
+        assert!(state.quiesced());
+        assert_eq!(taken.borrow().addr(), value_addr);
+        assert_eq!(cell.borrow().cell_value_addr(), 0);
+        let put = crate::prims::sys::ref_put::<TestHost>();
+        (put.imp)(&mut owner, &[0, 0, cell.borrow().addr() as u64, bx(41) as u64, 0]).unwrap();
+        owner.clear_shared_refs();
+        drop((taken, cell));
     }
 
     #[test]
@@ -5869,7 +6059,7 @@ mod tests {
             fn ext_proj<'a>(_: &mut Rt<Self>, _: Ref<'a>, _: usize) -> R<Ref<'a>> { unreachable!() }
             fn ext_sproj(_: &mut Rt<Self>, _: Ref<'_>, _: usize, _: usize) -> R<u64> { unreachable!() }
             fn cell_context(_: &Rt<Self>) -> &usize { &7 }
-            fn retain_cell_value(rt: &mut Rt<Self>, value: Ref<'_>, _previous: usize) -> R<Obj> {
+            fn retain_cell_value(rt: &mut Rt<Self>, _target: usize, value: Ref<'_>, _previous: usize) -> R<Obj> {
                 rt.host.calls += 1;
                 if rt.host.fail { return trap("retaining escaped value"); }
                 Ok(value.to_owned())
