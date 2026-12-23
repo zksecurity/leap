@@ -221,24 +221,6 @@ impl Meta {
         }
         Some((i, axiom))
     }
-    /// Like [`Self::seen_form`] with exporting unset (`Environment.setExporting false`),
-    /// matching Lean's `resolveParserName (unsetExporting := true)` and `mkParserOfConstant`.
-    #[inline]
-    pub(crate) fn seen_form_unset_exporting(&self, n: Name) -> Option<(usize, bool)> {
-        if !self.exported_lookup && self.view != super::View::Public {
-            return self.seen_form::<false>(n);
-        }
-        let i = self.env.index_of(n)?;
-        if self.is_kernel_only(i) {
-            return None;
-        }
-        let axiom = match &self.visible_constants {
-            None => false,
-            Some(v) => self.modules.as_ref().expect("modules")
-                .seen_as(v, i, || self.env.kind_tag(&self.st, i) == Kind::AXIOM)?,
-        };
-        Some((i, axiom))
-    }
 
     /// The `i`-th constant, or its axiom form.
     #[inline]
@@ -1259,8 +1241,10 @@ impl Meta {
     pub(crate) fn enter_parser_visibility(&mut self, module: Name) -> Option<ParserVisibilitySaved> {
         let mod_idx = self.modules.as_ref()?.index(module)?;
         let visible = self.modules.as_ref()?.visible_uncached(mod_idx);
+        let loaded = self.modules.as_ref()?.loaded_uncached(mod_idx);
         let prev_current = self.modules.as_ref()?.current;
         let prev_visible = self.visible_constants.replace(visible.clone());
+        let prev_loaded = self.loaded.replace(loaded);
         let had_repeated = self.env.has_repeated();
         if had_repeated {
             self.repoint_repeated_for(mod_idx, &visible);
@@ -1268,6 +1252,7 @@ impl Meta {
         self.environment_generation += 1;
         Some(ParserVisibilitySaved {
             visible_constants: prev_visible,
+            loaded: prev_loaded,
             prev_current,
             had_repeated,
         })
@@ -1276,6 +1261,7 @@ impl Meta {
     /// Restore constant visibility saved by [`Self::enter_parser_visibility`].
     pub(crate) fn leave_parser_visibility(&mut self, saved: ParserVisibilitySaved) {
         self.visible_constants = saved.visible_constants;
+        self.loaded = saved.loaded;
         if saved.had_repeated
             && let (Some(cur), Some(vis)) = (saved.prev_current, self.visible_constants.clone())
         {
@@ -1298,6 +1284,7 @@ impl Meta {
 /// Saved constant visibility for [`Meta::enter_parser_visibility`] / [`Meta::leave_parser_visibility`].
 pub struct ParserVisibilitySaved {
     visible_constants: Option<ModuleSet>,
+    loaded: Option<ModuleSet>,
     prev_current: Option<u32>,
     had_repeated: bool,
 }
