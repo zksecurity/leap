@@ -1074,17 +1074,26 @@ impl Meta {
         let mod_idx = self.modules.as_ref()?.index(module)?;
         let visible = self.modules.as_ref()?.visible_uncached(mod_idx);
         let loaded = self.modules.as_ref()?.loaded_uncached(mod_idx);
+        let rank: std::sync::Arc<[u32]> = self.modules.as_ref()?.import_rank(mod_idx).into();
         let prev_current = self.modules.as_ref()?.current;
         let prev_visible = self.visible_constants.replace(visible.clone());
         let prev_loaded = self.loaded.replace(loaded);
+        let prev_import_rank = std::mem::replace(&mut self.import_rank, rank);
         let had_repeated = self.env.has_repeated();
         if had_repeated {
-            self.repoint_repeated_for(mod_idx, &visible);
+            let modules = self.modules.as_ref().expect("modules");
+            let repeated: Vec<usize> = self.env.repeated()
+                .filter_map(|(_, is)| select_visible_copy(&self.st.names, modules, &visible, &self.import_rank, is))
+                .collect();
+            for i in repeated {
+                self.env.point(i);
+            }
         }
         self.environment_generation += 1;
         Some(ParserVisibilitySaved {
             visible_constants: prev_visible,
             loaded: prev_loaded,
+            import_rank: prev_import_rank,
             prev_current,
             had_repeated,
         })
@@ -1094,6 +1103,7 @@ impl Meta {
     pub(crate) fn leave_parser_visibility(&mut self, saved: ParserVisibilitySaved) {
         self.visible_constants = saved.visible_constants;
         self.loaded = saved.loaded;
+        self.import_rank = saved.import_rank;
         if saved.had_repeated
             && let (Some(cur), Some(vis)) = (saved.prev_current, self.visible_constants.clone())
         {
@@ -1117,6 +1127,7 @@ impl Meta {
 pub struct ParserVisibilitySaved {
     visible_constants: Option<ModuleSet>,
     loaded: Option<ModuleSet>,
+    import_rank: std::sync::Arc<[u32]>,
     prev_current: Option<u32>,
     had_repeated: bool,
 }
