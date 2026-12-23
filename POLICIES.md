@@ -8,6 +8,8 @@ A release tag is `<lean version>-<major>.<minor>`: the Lean version leap builds,
 
 When a new release goes out, it will support at least one (the current latest) Lean version, plus optionally some older Lean versions that we still support with ongoing improvements. All the Lean versions that take part in such a leap release get the same leap version.
 
+A leap version is released for all maintained Lean versions together: `main`'s and those on the list of old-version branches below. It carries the same fixes and improvements on each of them, except for changes that only concern one Lean version.
+
 ## Branches
 
 `main` builds the newest released Lean version. When `main` moves to a new Lean version, the previous one continues on a `lean-X.Y` branch. The next Lean version is being prepared on the `next` branch before its release; it tracks upstream Lean developments and adapts to them quickly.
