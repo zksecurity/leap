@@ -1,16 +1,24 @@
 #!/usr/bin/env bash
-# `leap build`'s plan cache (`build::plan_cache`) on a copy of the smoke workspace (smoke.sh, whose toolchain set it
-# installs) with a globbed library `Extra` and a Git dependency `gdep` added: the resolver runs again after each change
-# of what it reads (a lakefile, the manifest, a globbed directory's listing, a module's header, a Git dependency's
-# working tree, a variable Lake reads, the targets), and not after an edit below a module's header or a run with nothing
-# changed. A run of the resolver writes its entry anew, so a miss shows as a changed entry and a hit as the same one.
+# `leap build`'s plan cache (`build::plan_cache`) on a copy of the smoke workspace (root/ and dep/) with a globbed library
+# `Extra` and a Git dependency `gdep` added, in an isolated HOME over the checkout's own toolchain set (as smoke.sh): the
+# plan is resolved again after each change of what it was made from (a lakefile, the manifest, a globbed directory's
+# listing, a module's header, a Git dependency's working tree, a variable Lake reads, the targets, the list of kept
+# dependencies), and not after an edit below a module's header, a build that cloned a dependency or one with nothing
+# changed. A plan resolved again writes its entry anew, so a miss shows as a changed entry and a hit as the same one.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
+source "$repo/bench/lean-version.sh"
+scratch=${SCRATCH:-$HOME/code/leap-scratch}
 leap=$repo/leap/target/release/leap-elab
-bash "$here/smoke.sh"
+name=$(cd "$repo" && python3 -B bench/leapmeta-key.py dir HEAD)
+[[ $name =~ ^[0-9a-f]{64}$ ]] || { echo "leapmeta-key.py dir HEAD: not a set name: $name" >&2; exit 2; }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+export ELAN_HOME=${ELAN_HOME:-$HOME/.elan}
+export HOME=$work/home
+mkdir -p "$HOME/.cache/leap/toolchains"
+ln -s "$scratch/deps/leap/$name" "$HOME/.cache/leap/toolchains/$LEAN_ELAN"
 cp -r "$here/root" "$here/dep" "$work/"
 cd "$work/root"
 mkdir Extra
@@ -22,7 +30,7 @@ echo "def g := 1" > "$work/gdep/Gdep.lean"
 echo "gdep" > "$work/gdep/README"
 git -C "$work/gdep" init -q -b main && git -C "$work/gdep" add -A && git -C "$work/gdep" -c user.name=t -c user.email=t@t commit -qm gdep
 printf '\nrequire gdep from git "%s" @ "main"\n' "$work/gdep" >> lakefile.lean
-unset LEAN_PATH LEAP_LEAN_PATH
+unset LEAN_PATH LEAP_LEAN_PATH LEAP_BUILD_CACHE
 # The entries, each by its observations' file and inode.
 entries() { find .lake/leap/plans -name observed.json -printf '%h %i\n' 2>/dev/null | sort; }
 fails=0
@@ -38,11 +46,19 @@ expect() {
   local got=hit; [ "$(entries)" = "$before" ] || got=miss
   if [ "$got" = "$want" ]; then echo "plan-cache: $what: $got"; else echo "plan-cache: $what: $got, expected $want" >&2; fails=$((fails + 1)); fi
 }
-# The first run clones gdep, which is not a query: it keeps no plan.
-run Extra
-[ -z "$(entries)" ] || { echo "plan-cache: a run that cloned a dependency kept its plan" >&2; fails=$((fails + 1)); }
-expect miss "first run"
-python3 -c 'import json, sys; o = json.load(open(sys.argv[1])); print("plan-cache: the resolver read the variables", " ".join(o["env"]), "and started", [" ".join([s["cmd"]] + s["args"]) for s in o["spawned"]])' .lake/leap/plans/*/observed.json
+# The first build clones gdep, which changes the workspace: it resolves once more and keeps the plan of that run, which
+# only queries the clone.
+expect miss "first build"
+[ -d .lake/packages/gdep/.git ] || { echo "plan-cache: the first build cloned no gdep" >&2; exit 1; }
+python3 - .lake/leap/plans/*/observed.json <<'PY'
+import json, sys
+[entry] = sys.argv[1:]
+o = json.load(open(entry))
+started = [" ".join([s["cmd"]] + s["args"]) for s in o["spawned"]]
+print("plan-cache: the resolver read the variables", " ".join(o["env"]), "and started", started)
+assert started and all(s.startswith(("git rev-parse ", "git remote get-url ", "git diff --exit-code ")) for s in started), "the kept plan is of a run that changed the workspace"
+PY
+expect hit "after a build that cloned a dependency"
 expect hit "nothing changed"
 echo "-- edited" >> lakefile.lean
 expect miss "root lakefile"
@@ -66,6 +82,11 @@ for var in LAKE_NO_CACHE=1 LAKE_ARTIFACT_CACHE=0 LEAN_CC=/bin/false LEAN_AR=/bin
 done
 expect miss "variables unset again"
 expect miss "the targets" -- Extra Root
-expect hit "the earlier targets' entry" -- Extra
+# Root imports Dep, which the workspace's plans keep from here on (dependencies.txt): Extra's plan takes it in, once.
+grep -qx Dep .lake/leap/dependencies.txt || { echo "plan-cache: Dep is not among the kept dependencies" >&2; fails=$((fails + 1)); }
+expect miss "the kept dependencies" -- Extra
+grep -q '"Dep"' .lake/leap/plan.json || { echo "plan-cache: the plan of Extra lacks the kept Dep" >&2; fails=$((fails + 1)); }
+expect hit "the earlier targets' entry" -- Extra Root
+expect hit "these targets' entry" -- Extra
 [ "$fails" = 0 ] || { echo "plan-cache: $fails failed" >&2; exit 1; }
 echo "plan-cache: pass"
