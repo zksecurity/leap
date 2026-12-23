@@ -1122,7 +1122,9 @@ impl<C: Core> Elab<C> {
                 E::Const(c, _) => {
                     // A height override takes precedence over the current target and
                     // the definition visible in the declaration's exporting context.
-                    if let Some(&height) = self.command.definitions.height_overrides.get(&c) {
+                    if !self.command.definitions.height_overrides.is_empty()
+                        && let Some(&height) = self.command.definitions.height_overrides.get(&(c, self.def_owner(c)))
+                    {
                         h = h.max(height);
                     } else if let Some((_, height)) = self.target_height.filter(|&(t, _)| t == c) {
                         h = h.max(height);

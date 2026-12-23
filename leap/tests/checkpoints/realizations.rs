@@ -1174,7 +1174,7 @@ theorem consumer : (fun (_ : (⟨0, p0⟩ : Fin 1) = ⟨0, p0⟩) => True) (by d
 }
 
 /// Functional induction and `mutual_induct` on recursive functions defined in a dependency package
-/// resolve through the dependency snapshot's lazy `set-data.bin` (`LSDT0002`) recursion index,
+/// resolve through the dependency snapshot's lazy `set-data.bin` (`LSDT0003`) recursion index,
 /// matching stock Lean.
 #[test]
 fn dependency_set_functional_and_mutual_induction() {
@@ -1284,18 +1284,18 @@ theorem depEven_mutual_unfold_self :
         }
     }
 
-    // Confirm the dependency snapshot wrote `set-data.bin` in LSDT0002 format.
+    // Confirm the dependency snapshot wrote `set-data.bin` in LSDT0003 format.
     let snaps = leap_home.join(".cache/leap/snapshots");
-    let mut found_lsdt2 = false;
+    let mut found_lsdt3 = false;
     if let Ok(rd) = fs::read_dir(&snaps) {
         for entry in rd.flatten() {
             let p = entry.path().join("set-data.bin");
-            if let Ok(bytes) = fs::read(&p) && bytes.starts_with(b"LSDT0002") {
-                found_lsdt2 = true;
+            if let Ok(bytes) = fs::read(&p) && bytes.starts_with(b"LSDT0003") {
+                found_lsdt3 = true;
             }
         }
     }
-    assert!(found_lsdt2, "expected an LSDT0002 set-data.bin snapshot under {}", snaps.display());
+    assert!(found_lsdt3, "expected an LSDT0003 set-data.bin snapshot under {}", snaps.display());
 }
 
 /// `#check` requests the induction principle and discards its environment.
