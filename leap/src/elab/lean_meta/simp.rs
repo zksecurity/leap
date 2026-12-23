@@ -370,7 +370,7 @@ type ExtensionMapRef<A, B, S> = Obj<StRef<lean::HashMapRaw<lean::Name, lean::Sco
 type Bases<S> = Vec<(Obj<lean::Name>, Obj<S>)>;
 
 /// The built states of the extensions in the extension map `map`.
-fn bases<C: Core, A: lean_rt::verified::Shape + lean_rt::obj::Erasable, B: lean_rt::verified::Shape + lean_rt::obj::Erasable, S: lean_rt::verified::Shape + lean_rt::obj::Erasable>(rt: &mut Rt<H<C>>, map: ExtensionMapRef<A, B, S>, env: Ref<'_>) -> R<(Bases<S>, Vec<(usize, Option<usize>)>)> {
+pub(super) fn bases<C: Core, A: lean_rt::verified::Shape + lean_rt::obj::Erasable, B: lean_rt::verified::Shape + lean_rt::obj::Erasable, S: lean_rt::verified::Shape + lean_rt::obj::Erasable>(rt: &mut Rt<H<C>>, map: ExtensionMapRef<A, B, S>, env: Ref<'_>) -> R<(Bases<S>, Vec<(usize, Option<usize>)>)> {
     let m = map.borrow().get_owned();
     let mut v = Vec::new();
     let mut watched = Vec::new();
@@ -1040,7 +1040,7 @@ fn take_simprocs<C: Core>(rt: &mut Rt<H<C>>, ctx: &mut SimpCtx, simprocs: Ref<'_
 }
 
 /// `simprocs_of` of `sp` (borrowed), cached per its trees and its default-set interpretation under `sp_bases`.
-fn cached_simprocs_of<C: Core>(rt: &mut Rt<H<C>>, sp: Ref<'_, lean::MetaSimpSimprocs>, sp_bases: &[(Obj<lean::Name>, Obj<lean::MetaSimpSimprocs>)]) -> Result<Rc<SimprocsOf>, String> {
+pub(super) fn cached_simprocs_of<C: Core>(rt: &mut Rt<H<C>>, sp: Ref<'_, lean::MetaSimpSimprocs>, sp_bases: &[(Obj<lean::Name>, Obj<lean::MetaSimpSimprocs>)]) -> Result<Rc<SimprocsOf>, String> {
     // A reference-counted state, held by the cache, keeps its address while the entry lives; a persistent one can be
     // reclaimed with its environment, so it is converted on each call.
     let cached = !sp.is_persistent();
@@ -1281,7 +1281,7 @@ fn apply_simproc_action_erasures(
 /// `erased` set so its discrimination tree matches and filters erased entries independently, as Lean's
 /// `simprocArrayCore` / `dsimprocArrayCore` do (`Simproc.lean:279-313`). Native and erased simprocs stay in the
 /// table's tree, as Lean matches the table before skipping erased entries.
-fn add_simprocs(ctx: &mut SimpCtx, s: &SimprocsOf) {
+pub(super) fn add_simprocs(ctx: &mut SimpCtx, s: &SimprocsOf) {
     if s.procs.is_empty() {
         return;
     }

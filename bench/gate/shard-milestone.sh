@@ -7,7 +7,9 @@
 # OUT/reference-build.log), measured by this checkout's run.sh. Each order pairs a head and a reference measurement next
 # to each other (head first, then head second), so that a host whose load changes over the hours slows both sides of
 # one of them (verdict.py, nightly-bisect.py). Each measurement has a home and caches of its own (run.sh's). REFERENCE
-# `none`: the head's measurement alone. The exit status is the head's first measurement's.
+# `none`: the head's measurement alone. The checkout's target directory holds the reference's crates afterwards, but for
+# the head's two binaries put back: nothing builds the head there again, and the VM goes with the shard. The exit status is
+# the head's first measurement's.
 set -uo pipefail
 shape=$1 out=$2 reference=$3
 here=$(pwd)
@@ -20,7 +22,10 @@ if [ "$reference" != none ]; then
   # LeapMeta build, which lake brings up to the reference's; this checkout's binaries are kept aside for its repeat.
   cp -a "$here/leap/target/measure/leap-elab" "$here/leap/target/measure/leap-launch" "$head_bin/"
   ref_crate=$([ -f "$ref/leap/Cargo.toml" ] && echo leap || echo elab)
+  # The reference's files count as changed since this checkout's build: Cargo names a crate in the shared target directory
+  # by its path in the workspace and takes it for built when its files are older, though they are another revision's.
   if [ "$(git -C "$ref" rev-parse HEAD 2> "$log")" = "$reference" ] &&
+     find "$ref" -name .git -prune -o -type f -exec touch {} + 2>> "$log" &&
      cp -a "$here/leap/lean-meta/.lake" "$ref/$ref_crate/lean-meta/" &&
      bash bench/measure-build.sh "$ref" "$here/leap/target" >> "$log" 2>&1 &&
      mkdir -p "$ref/$ref_crate/target/measure" &&

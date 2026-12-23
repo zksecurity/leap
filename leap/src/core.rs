@@ -217,6 +217,8 @@ pub trait Core: 'static {
     fn set_const_export(&mut self, n: Name, export: crate::modules::Exported) -> bool;
     /// Exact lossless type recorded when the current lossless module adopted a lossy owner's constant `n`.
     fn current_adopted_exact_ty(&self, n: Name) -> Option<Expr>;
+    /// Whether this view was entered only for artifact/stand-in restoration rather than live elaboration.
+    fn is_restore_view(&self) -> bool { false }
     /// The declarations of `n`'s well-founded recursion clique, when an import defined `n` by it (Lean's
     /// `WF.eqnInfoExt`).
     fn wf_decl_names(&self, n: Name) -> Option<&[Name]>;
@@ -1233,6 +1235,9 @@ impl Core for Meta {
     }
     fn current_adopted_exact_ty(&self, n: Name) -> Option<Expr> {
         Meta::current_adopted_exact_ty(self, n)
+    }
+    fn is_restore_view(&self) -> bool {
+        self.restore_view_only
     }
     fn wf_decl_names(&self, n: Name) -> Option<&[Name]> {
         self.wf_eqn_info(n).map(|i| i.decl_names.as_slice())

@@ -1176,7 +1176,7 @@ impl Conv {
         m = state::with_depth(m, projection.depth, projection.level_assign_depth);
         let (mut e_erases, mut e_inserts, mut e_new) = (0usize, 0usize, projection.fvar_assignments.len());
         let (mut d_erases, mut d_inserts, mut d_new) = (0usize, 0usize, 0usize);
-        for (old, new) in projection_delta(old_exprs, &projection.exprs, |d| d.0) {
+        for (old, new) in projection_rows(old_exprs, &projection.exprs, |d| d.0) {
             let nv = new.and_then(|d| d.2);
             if nv.is_some() { e_new += 1; }
             if nv != old.and_then(|d| d.2) {
@@ -1205,7 +1205,8 @@ impl Conv {
             };
             m = state::with_map_field(m, state::mctx::DASSIGNMENT, empty.borrow());
         }
-        for (old, new) in projection_delta(old_exprs, &projection.exprs, |d| d.0) {
+        for (old, new) in projection_rows(old_exprs, &projection.exprs, |d| d.0) {
+            if !reset_e && !reset_d && old == new { continue; }
             let i = new.or(old).expect("a declaration to update").0;
             let mut id_cache: Option<Obj<lean::Name>> = None;
             if let Some((_, d, _, _)) = new && !d.declared() {
@@ -1287,7 +1288,7 @@ impl Conv {
             }
         }
         let (mut l_erases, mut l_inserts, mut l_new) = (0usize, 0usize, 0usize);
-        for (old, new) in projection_delta(old_levels, &projection.levels, |d| d.0) {
+        for (old, new) in projection_rows(old_levels, &projection.levels, |d| d.0) {
             let nv = new.and_then(|d| d.2);
             if nv.is_some() { l_new += 1; }
             if nv != old.and_then(|d| d.2) {
@@ -1302,7 +1303,8 @@ impl Conv {
             };
             m = state::with_map_field(m, state::mctx::LASSIGNMENT, empty.borrow());
         }
-        for (old, new) in projection_delta(old_levels, &projection.levels, |d| d.0) {
+        for (old, new) in projection_rows(old_levels, &projection.levels, |d| d.0) {
+            if !reset_l && old == new { continue; }
             let i = new.or(old).expect("a universe declaration to update").0;
             let mut id_cache: Option<Obj<lean::Name>> = None;
             let make_id = |rt: &mut Rt<H<C>>| if self.live {
@@ -1771,24 +1773,25 @@ fn lean_holes(t: Ref<'_, lean_rt::views::InfoTree>, prefix: usize, base: u64, ou
     }
 }
 
-/// The changed entries of two projections sorted by declaration index.
-fn projection_delta<'a, T: PartialEq>(
+/// Align two projections by declaration index. Unchanged rows count towards the cost of
+/// rebuilding a map and must be copied into any map we rebuild from empty.
+fn projection_rows<'a, T>(
     mut old: &'a [T], mut new: &'a [T], id: impl Fn(&T) -> u32,
 ) -> impl Iterator<Item = (Option<&'a T>, Option<&'a T>)> {
     use std::cmp::Ordering;
-    std::iter::from_fn(move || loop {
+    std::iter::from_fn(move || {
         match (old.split_first(), new.split_first()) {
             (Some((a, xs)), Some((b, ys))) => match id(a).cmp(&id(b)) {
-                Ordering::Less => { old = xs; return Some((Some(a), None)); }
-                Ordering::Greater => { new = ys; return Some((None, Some(b))); }
+                Ordering::Less => { old = xs; Some((Some(a), None)) }
+                Ordering::Greater => { new = ys; Some((None, Some(b))) }
                 Ordering::Equal => {
                     (old, new) = (xs, ys);
-                    if a != b { return Some((Some(a), Some(b))); }
+                    Some((Some(a), Some(b)))
                 }
             },
-            (Some((a, xs)), None) => { old = xs; return Some((Some(a), None)); }
-            (None, Some((b, ys))) => { new = ys; return Some((None, Some(b))); }
-            (None, None) => return None,
+            (Some((a, xs)), None) => { old = xs; Some((Some(a), None)) }
+            (None, Some((b, ys))) => { new = ys; Some((None, Some(b))) }
+            (None, None) => None,
         }
     })
 }
@@ -2970,6 +2973,55 @@ pub(super) fn freeze_command_trees<C: Core>(rt: &mut Rt<H<C>>, cell: Ref<'_, lea
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+    fn shrinking_tactic_projection_keeps_shared_assignments() {
+        use crate::meta::{MKind, projection::TacticVersion};
+        std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+            super::super::set_imports(&["Lean".into()]);
+            let mut meta = super::super::Meta::<crate::meta::Meta>::load().expect("meta image");
+            let mut elab = crate::elab::Elab::new(crate::meta::Meta::new(
+                crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default(),
+            ));
+            meta.rt.with_test_elab(&mut elab, |rt| {
+                let prefix = Obj::<lean::Name>::of_str("_uniq");
+                let mut conv = Conv::new(std::array::from_fn(|_| prefix.clone()), [0; 3], Obj::scalar(0), None, None, false, false);
+                let m = &mut rt.elab().m;
+                let prop = m.st.prop();
+                let one = m.st.lv.succ(Level(0));
+                let ty = m.st.sort(one);
+                let pairs = [0, 1, 2].map(|_| {
+                    let x = m.new_mvar(ty, MKind::Natural);
+                    let y = m.new_mvar(ty, MKind::Natural);
+                    let E::MVar(a) = m.st.get(x) else { unreachable!() };
+                    let E::MVar(b) = m.st.get(y) else { unreachable!() };
+                    m.assign(a, prop);
+                    m.assign_delayed(b, vec![], a);
+                    (y, a, b)
+                });
+                let version = TacticVersion::capture(m);
+                let mut history = History::default();
+                for n in [3, 1, 3, 2] {
+                    let roots = pairs[..n].iter().map(|p| p.0).collect();
+                    let mut snapshot = version.project(&mut rt.elab().m, &mut history, roots, &[]);
+                    snapshot.levels = (0..n as u32).map(|i| (i, 0, Some(one))).collect();
+                    let mctx = conv.projected_context(rt, Rc::new(snapshot)).unwrap();
+                    for (i, &(_, a, b)) in pairs.iter().enumerate() {
+                        let x = conv.mvar(rt, a);
+                        let y = conv.mvar(rt, b);
+                        let u = Conv::var(&prefix, 0, i as u32);
+                        let m = mctx.borrow();
+                        assert_eq!(phm::id_value(m.e_assignment(), x.borrow()).is_some(), i < n, "expression {i}, size {n}");
+                        let delayed = phm::id_value(m.d_assignment(), y.borrow());
+                        assert_eq!(delayed.is_some(), i < n, "delayed {i}, size {n}");
+                        if let Some(d) = delayed { assert!(d.mvar_id_pending().eq(x.borrow())); }
+                        assert_eq!(phm::id_value(m.l_assignment(), u.borrow()).is_some(), i < n, "level {i}, size {n}");
+                    }
+                }
+            });
+        }).unwrap().join().unwrap();
+    }
 
     #[test]
     #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
