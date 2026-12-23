@@ -1250,7 +1250,7 @@ fn sibling_isolation_absorb_ownership_check() {
     let files: &[(&str, &str)] = &[
         (
             "S/Unrolled.lean",
-            "module\npublic meta import Lean\nopen Lean\n@[noinline] private meta def shapeOf (n : Name) : MacroM Nat :=\n  match n with\n  | .str _ \"a\" => pure 11\n  | _ => pure 22\npublic section\nsyntax \"p2_partial%\" ident : term\nmacro_rules\n  | `(p2_partial% $id:ident) => do\n    let n := id.getId\n    let a ← shapeOf n\n    let b ← shapeOf n\n    return Syntax.mkNumLit (toString (a + b))\nend\n",
+            "module\npublic meta import Lean\nopen Lean\n@[noinline] private meta def shapeOf (n : Name) : MacroM Nat :=\n  match n with\n  | .str _ \"a\" => pure 11\n  | _ => pure 22\npublic section\nsyntax \"p2_partial%\" ident : term\nmacro_rules\n  | `(p2_partial% $id:ident) => do\n    let n := id.getId\n    let a ← shapeOf n\n    let b ← shapeOf n\n    return Syntax.mkNumLit (toString (a + b))\nend\ndef selfUse : Nat := p2_partial% a\nexample : selfUse = 22 := rfl\n",
         ),
         (
             "S/SibA.lean",
@@ -1262,7 +1262,7 @@ fn sibling_isolation_absorb_ownership_check() {
         ),
         (
             "S/CallA.lean",
-            "module\npublic meta import S.SibA\npublic meta import Lean\nopen Lean\npublic section\nsyntax \"call_sib_a%\" ident : term\nmacro_rules\n  | `(call_sib_a% $id:ident) => do\n    let n := id.getId\n    let a ← sharedBorrow n\n    let b ← sharedBorrow n\n    return Syntax.mkNumLit (toString (a + b))\nend\n",
+            "module\npublic meta import S.SibA\npublic meta import Lean\nopen Lean\npublic section\nsyntax \"call_sib_a%\" ident : term\nmacro_rules\n  | `(call_sib_a% $id:ident) => do\n    let n := id.getId\n    let a ← sharedBorrow n\n    let b ← sharedBorrow n\n    return Syntax.mkNumLit (toString (a + b))\nend\ndef selfCallA : Nat := call_sib_a% a\nexample : selfCallA = 20 := rfl\n",
         ),
         (
             "S/CallB.lean",
