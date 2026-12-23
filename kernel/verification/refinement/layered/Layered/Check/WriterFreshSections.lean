@@ -298,7 +298,7 @@ theorem baseHashTableOK_of_slots {K : Type} {b : ByteArray} {d : Directory} {tab
     exact ⟨_, by omega, _, hread _ hs, hne, hmod⟩
 
 private theorem probe_step_eval {K : Type} [DecidableEq K]
-    {b : ByteArray} {d : Directory} {tableSec : Nat} {entry : Nat → Option K}
+    {pageLen : Nat} {b : ByteArray} {d : Directory} {tableSec : Nat} {entry : Nat → Option K}
     {keys : Array K} {hashFn : K → Nat} {tbl hashes : List Nat}
     (ht : TableSlotsOK tbl hashes)
     (hlen : d.countOf tableSec = tbl.length)
@@ -312,7 +312,7 @@ private theorem probe_step_eval {K : Type} [DecidableEq K]
         tbl[(start + j) % tbl.length]'(Nat.mod_lt _ ht.pos) / 2 ^ 32 = hashFn key →
         keys[tbl[(start + j) % tbl.length]'(Nat.mod_lt _ ht.pos) % 2 ^ 32 - 1]'(by
           have := (ht.entries _ (Nat.mod_lt _ ht.pos) hne).2.1; omega) ≠ key) →
-      probe b d tableSec entry keys.size (hashFn key) (· = key) rem start = .absent := by
+      probe pageLen b d tableSec entry keys.size (hashFn key) (· = key) rem start = .absent := by
   intro rem
   induction rem with
   | zero => intro _ _ _ _; rfl
@@ -326,7 +326,7 @@ private theorem probe_step_eval {K : Type} [DecidableEq K]
       by_cases hheq : tbl[start] / 2 ^ 32 = hashFn key
       · obtain ⟨hpos, hlt, _⟩ := ht.entries start hstart hz
         have hlt' : tbl[start] % 2 ^ 32 - 1 < keys.size := by omega
-        have hpg : pageGet entry keys.size (tbl[start] % 2 ^ 32 - 1) = some keys[tbl[start] % 2 ^ 32 - 1] := by
+        have hpg : pageGet pageLen entry keys.size (tbl[start] % 2 ^ 32 - 1) = some keys[tbl[start] % 2 ^ 32 - 1] := by
           rw [pageGet_of_all hlt' (fun j hj => by rw [hentry j hj]; rfl)]
           exact hentry _ hlt'
         have hneq : keys[tbl[start] % 2 ^ 32 - 1] ≠ key := by
@@ -350,7 +350,7 @@ private theorem probe_step_eval {K : Type} [DecidableEq K]
         simpa only [hmod] using this
 
 private theorem probe_step_hit {K : Type} [DecidableEq K]
-    {b : ByteArray} {d : Directory} {tableSec : Nat} {entry : Nat → Option K}
+    {pageLen : Nat} {b : ByteArray} {d : Directory} {tableSec : Nat} {entry : Nat → Option K}
     {keys : Array K} {hashFn : K → Nat} {tbl hashes : List Nat}
     (ht : TableSlotsOK tbl hashes)
     (hlen : d.countOf tableSec = tbl.length)
@@ -370,7 +370,7 @@ private theorem probe_step_hit {K : Type} [DecidableEq K]
         (tbl[s] / 2 ^ 32 = hashFn key →
           keys[tbl[s] % 2 ^ 32 - 1]'(by
             have := (ht.entries s hs hne).2.1; omega) ≠ key)) →
-      probe b d tableSec entry keys.size (hashFn key) (· = key) rem start = .present target := by
+      probe pageLen b d tableSec entry keys.size (hashFn key) (· = key) rem start = .present target := by
   intro k
   induction k with
   | zero =>
@@ -386,18 +386,18 @@ private theorem probe_step_hit {K : Type} [DecidableEq K]
       have hid : tbl[start] % 2 ^ 32 - 1 = target := by omega
       have hheq : tbl[start] / 2 ^ 32 = hashFn key := by
         rw [hdiv, hhash _ (by omega)]; simp only [hid, hkey]
-      have hpg : pageGet entry keys.size (tbl[start] % 2 ^ 32 - 1) = some key := by
+      have hpg : pageGet pageLen entry keys.size (tbl[start] % 2 ^ 32 - 1) = some key := by
         rw [hid, pageGet_of_all htarg (fun j hj => by rw [hentry j hj]; rfl), hentry target htarg, hkey]
       cases he : tbl[start] with
       | zero => exact absurd he hne
       | succ m =>
         rw [he] at hpos hheq hpg hid
         change (if (m + 1) / 2 ^ 32 = hashFn key then if (m + 1) % 2 ^ 32 = 0 then Readback.nonreturn
-          else match pageGet entry keys.size ((m + 1) % 2 ^ 32 - 1) with
+          else match pageGet pageLen entry keys.size ((m + 1) % 2 ^ 32 - 1) with
             | none => Readback.nonreturn
             | some k => if decide (k = key) = true then Readback.present ((m + 1) % 2 ^ 32 - 1)
-              else probe b d tableSec entry keys.size (hashFn key) (· = key) rem ((start + 1) % d.countOf tableSec)
-          else probe b d tableSec entry keys.size (hashFn key) (· = key) rem ((start + 1) % d.countOf tableSec)) = .present target
+              else probe pageLen b d tableSec entry keys.size (hashFn key) (· = key) rem ((start + 1) % d.countOf tableSec)
+          else probe pageLen b d tableSec entry keys.size (hashFn key) (· = key) rem ((start + 1) % d.countOf tableSec)) = .present target
         rw [ite_eq_left hheq, ite_eq_right (Nat.ne_of_gt hpos), hpg]
         simp only [decide_true, ↓reduceIte, hid]
   | succ k ih =>
@@ -412,7 +412,7 @@ private theorem probe_step_hit {K : Type} [DecidableEq K]
       obtain ⟨hne, hmiss⟩ := h0
       have hstep : ∀ (m : Nat), ((start + 1) % tbl.length + m) % tbl.length = (start + (m + 1)) % tbl.length := by
         intro m; rw [Nat.add_mod, Nat.mod_mod, ← Nat.add_mod, Nat.add_assoc, Nat.add_comm 1 m]
-      have hih : probe b d tableSec entry keys.size (hashFn key) (· = key) rem ((start + 1) % tbl.length) =
+      have hih : probe pageLen b d tableSec entry keys.size (hashFn key) (· = key) rem ((start + 1) % tbl.length) =
           .present target := by
         apply ih rem ((start + 1) % tbl.length) (Nat.mod_lt _ ht.pos) (by omega)
         · simpa only [hstep k] using hhit
@@ -422,7 +422,7 @@ private theorem probe_step_hit {K : Type} [DecidableEq K]
       by_cases hheq : tbl[start] / 2 ^ 32 = hashFn key
       · obtain ⟨hpos, hlt, _⟩ := ht.entries start hstart hne
         have hlt' : tbl[start] % 2 ^ 32 - 1 < keys.size := by omega
-        have hpg : pageGet entry keys.size (tbl[start] % 2 ^ 32 - 1) = some keys[tbl[start] % 2 ^ 32 - 1] := by
+        have hpg : pageGet pageLen entry keys.size (tbl[start] % 2 ^ 32 - 1) = some keys[tbl[start] % 2 ^ 32 - 1] := by
           rw [pageGet_of_all hlt' (fun j hj => by rw [hentry j hj]; rfl)]
           exact hentry _ hlt'
         have hneq : keys[tbl[start] % 2 ^ 32 - 1] ≠ key := hmiss hheq
@@ -435,7 +435,7 @@ private theorem probe_step_hit {K : Type} [DecidableEq K]
 /-- Generic hash-table lookup correctness (covering `LEVEL_TABLE`, `NAME_TABLE`, and `DISPLAY_TABLE`,
 with or without duplicate keys). -/
 theorem hashLookup_of_slots {K : Type} [DecidableEq K]
-    {b : ByteArray} {d : Directory} {tableSec : Nat} {entry : Nat → Option K}
+    {pageLen : Nat} {b : ByteArray} {d : Directory} {tableSec : Nat} {entry : Nat → Option K}
     {keys : Array K} {hashFn : K → Nat} {tbl hashes : List Nat}
     (ht : TableSlotsOK tbl hashes)
     (hlen : d.countOf tableSec = tbl.length)
@@ -444,7 +444,7 @@ theorem hashLookup_of_slots {K : Type} [DecidableEq K]
     (hhlen : hashes.length = keys.size)
     (hhash : ∀ i (hi : i < keys.size), hashes[i]'(by omega) = hashFn keys[i])
     (key : K) :
-    hashLookup b d tableSec entry keys.size (hashFn key) (· = key) =
+    hashLookup pageLen b d tableSec entry keys.size (hashFn key) (· = key) =
       firstIndex keys (· = key) := by
   unfold hashLookup firstIndex
   rw [hlen]
@@ -3737,7 +3737,7 @@ theorem writerTableRead {K : Type} [DecidableEq K] {B : ByteArray} {dir : Direct
     (hashesAgree : ∀ i (hi : i < entries.size),
       (hashes.val[i]'(length.symm ▸ hi)).val = hash entries[i]) :
     BaseHashTableOK B dir id entries hash ∧
-      ∀ key, hashLookup B dir id dec n (hash key) (· = key) = firstIndex entries (· = key) := by
+      ∀ {pageLen : Nat} (key : K), hashLookup pageLen B dir id dec n (hash key) (· = key) = firstIndex entries (· = key) := by
   have layout := tableSpec (alloc.vec.Vec.deref hashes) tbl tableRun
   rw [vec_deref_val] at layout
   have tableCount : dir.countOf id = (tbl.val.map (·.val)).length :=
@@ -3755,7 +3755,7 @@ theorem writerTableRead {K : Type} [DecidableEq K] {B : ByteArray} {dir : Direct
     exact hashesAgree i hi
   obtain ⟨entryCount, entryRead⟩ := decodeAll_at decoded
   refine ⟨baseHashTableOK_of_slots layout tableCount tableRead hashCount hashRead, ?_⟩
-  intro key
+  intro pageLen key
   rw [← entryCount]
   exact hashLookup_of_slots layout tableCount tableRead entryRead hashCount hashRead key
 
@@ -3872,7 +3872,7 @@ theorem writerFreeRows (input : parse.Input) (hok : WriterStoreOK input)
 
 theorem writerRegistryRead {input : parse.Input} {B : ByteArray} {boot : Bool}
     {reg : Option RegistryProjection} {V : ImageProjection} {source : U64 × U64} {fp : U64}
-    {bootstrap : Slice U8} {dir : Directory} {es : List (U32 × env.Decl)}
+    {bootstrapBytes : List U8} {dir : Directory} {es : List (U32 × env.Decl)}
     (hload : loadDirectory (formatOfWith boot source fp) B = .ok dir)
     (hrows : WriterRowsWith input reg V.rows)
     (hdeclsAsc : V.decls.toList.Pairwise (fun left right => left.name < right.name))
@@ -3883,7 +3883,7 @@ theorem writerRegistryRead {input : parse.Input} {B : ByteArray} {boot : Bool}
       (V.decls[j]'(hdeclSize.symm ▸ hj)).name = es[j].1.val)
     (hboot :
       match boot, reg with
-      | false, none => bootstrap.val = List.nil
+      | false, none => bootstrapBytes = List.nil
       | true, some R =>
         ∀ d V,
           loadDirectory (formatOfWith true source fp) B = .ok d →
@@ -3893,11 +3893,11 @@ theorem writerRegistryRead {input : parse.Input} {B : ByteArray} {boot : Bool}
           d.countOf NAMES = V.display.size →
           (∀ row ∈ V.decls, row.name < 2 ^ 32) →
           (∀ row ∈ V.decls, (declK row).isSome) →
-          decodeRegistry (u8ListToUInt8 bootstrap.val) (d.countOf DECLS) (d.countOf NAMES) = some R ∧
+          decodeRegistry (u8ListToUInt8 bootstrapBytes) (d.countOf DECLS) (d.countOf NAMES) = some R ∧
           RegistryOwnership V R ∧ RegistryLevelsClosed V R
       | _, _ => False) :
-    (if boot then (decodeRegistry (u8ListToUInt8 bootstrap.val) (dir.countOf DECLS) (dir.countOf NAMES)).map some
-      else if u8ListToUInt8 bootstrap.val = List.nil then some none else none) = some reg ∧
+    (if boot then (decodeRegistry (u8ListToUInt8 bootstrapBytes) (dir.countOf DECLS) (dir.countOf NAMES)).map some
+      else if u8ListToUInt8 bootstrapBytes = List.nil then some none else none) = some reg ∧
       ∀ R, reg = some R → RegistryOwnership V R ∧ RegistryLevelsClosed V R := by
   cases boot with
   | false =>
@@ -4053,21 +4053,305 @@ theorem finishByteRecords {W : Type} {wi : core.io.write.Write W} {si : core.io.
     | Err _ => cases Result.ok_injective hfin
     | Ok _ => exact False.elim written
 
+private theorem freshWriterReadback (hDecode : PackedDecodeRoundTripSpec) (hTable : StorageTableSpec)
+  (input : parse.Input) (bootstrapBytes : List U8) (source : U64 × U64) {fp : U64}
+  (boot : Bool) (reg : Option RegistryProjection) (hok : WriterStoreOK input)
+  (fnames fbounds lh : alloc.vec.Vec U32) (tn : Usize) (htnVal : ↑tn = arenaLen input.env.names)
+  (nh dh : alloc.vec.Vec U32) (pool4 : snapshot.encode.Pools) (idx : alloc.vec.Vec U32)
+  (nodeCount nameCount : U32) (hnodeCountVal : ↑nodeCount = arenaLen input.t.scope.packed)
+  (hnameCountVal : ↑nameCount = arenaLen input.env.names)
+  (ltbl : alloc.vec.Vec U64) (hltbl : storage.table lh.deref = Result.ok ltbl)
+  (ntbl : alloc.vec.Vec U64) (hntbl : storage.table nh.deref = Result.ok ntbl)
+  (dtbl : alloc.vec.Vec U64) (hdtbl : storage.table dh.deref = Result.ok dtbl)
+  (fnPairs : List (Nat × Nat)) (hfnLen : fnames.val.length = 2 * fnPairs.length)
+  (hfnGet : ∀ (k : Nat) (hk : k < fnPairs.length) (h0 : 2 * k < fnames.val.length)
+    (h1 : 2 * k + 1 < fnames.val.length),
+    (fnames.val[2 * k]'h0).val = (fnPairs[k]'hk).1 ∧ (fnames.val[2 * k + 1]'h1).val = (fnPairs[k]'hk).2)
+  (hfnPerm : fnPairs.Perm (List.filterMap (fun i =>
+    match termCell input.t.scope i with
+    | some (expr_ast.Node.Free v) => some (↑v, i)
+    | _ => none) (List.range (arenaLen input.t.scope.packed))))
+  (fbPairs : List (Nat × Nat)) (hfbLen : fbounds.val.length = 2 * fbPairs.length)
+  (hfbGet : ∀ (k : Nat) (hk : k < fbPairs.length) (h0 : 2 * k < fbounds.val.length)
+    (h1 : 2 * k + 1 < fbounds.val.length),
+    (fbounds.val[2 * k]'h0).val = (fbPairs[k]'hk).1 ∧ (fbounds.val[2 * k + 1]'h1).val = (fbPairs[k]'hk).2)
+  (hfbOK : freeBoundsOK (arenaLen input.t.scope.packed) fbPairs = true)
+  (hfbMem : ∀ i < arenaLen input.t.scope.packed, ∀ (p : scope_backend.PackedNode) (e f : U32),
+    ↑e = i → arenaCell input.t.scope.packed i = some p → ¬Terms.inlineFree p < scope_backend.FREE_SAT →
+    input.t.scope.free_bound_lookup e = Result.ok (some f) → (i, ↑f) ∈ fbPairs)
+  (hlhLen : lh.val.length = arenaLen input.t.u.levels)
+  (hlhHash : ∀ (i : Nat) (hi : i < lh.val.length) (u : level_ast.Univ),
+    arenaCell input.t.u.levels i = some u → (lh.val[i]'hi).val = levelHash (levelView u))
+  (hnhLen : nh.val.length = ↑tn) (hdhLen : dh.val.length = ↑tn)
+  (hnhHash : ∀ (i : Nat) (hi : i < nh.val.length) (k : env.NameKey) (kv : KeyView Nat),
+    arenaCell input.env.name_keys i = some k → keyView k = some kv → (nh.val[i]'hi).val = keyHash kv)
+  (hdhHash : ∀ (i : Nat) (hi : i < dh.val.length) (s : alloc.sync.Arc Str) (ds : String),
+    arenaCell input.env.names i = some s → displayView s = some ds → (dh.val[i]'hi).val = strHash ds)
+  (idx0 : alloc.vec.Vec U32) (hidx0 : idx0.val = List.replicate (↑tn) 0#u32)
+  (es : List (U32 × env.Decl)) (recs : List (List U32))
+  (hasc' : (es.map fun e => e.1.val).Pairwise (· < ·))
+  (hlook : ∀ k, (∀ d, (k, d) ∈ es → lookupDeclInMap input.env.decls k = Result.ok (some d)) ∧
+    ((∀ d, (k, d) ∉ es) → lookupDeclInMap input.env.decls k = Result.ok none))
+  (hF : List.Forall₂ (fun (rec : List U32) e => rec.length = 8 ∧ RecReads pool4 e.1 e.2 rec) recs es)
+  (hidxA : wordsN idx.val = idxAfter (wordsN idx0.val) 0 es)
+  (hkeys : ∀ e ∈ es, e.1.val < idx0.val.length)
+  (hintWs htblWs : List U32)
+  (hHintsPost : ∀ (b : ByteArray) (dir : Directory) (V : ImageProjection),
+    dir.countOf PACKED_NODES = ↑nodeCount → dir.countOf NAMES = ↑nameCount →
+    dir.countOf HINTS = hintWs.length / 2 → dir.countOf HINT_TABLE = htblWs.length →
+    (∀ (j : Nat) (hj : j < hintWs.length), u32At b dir HINTS j = some (hintWs[j]'hj).val) →
+    (∀ (j : Nat) (hj : j < htblWs.length), u32At b dir HINT_TABLE j = some (htblWs[j]'hj).val) →
+    List.map (fun x => x.bind nodeView) (termList input.t.scope) = List.map some V.nodes.toList →
+    V.keys.size = ↑nameCount →
+    BaseHintTableOK b dir V ∧ ∃ ids, hintIds b dir = some ids ∧
+      ∀ id ∈ ids, ∃ n, V.nodes[id]? = some n ∧ (hintKey V.nodes.size V.keys.size n).isSome = true)
+  (sections : List (List U8)) (h21 : sections.length = 21) (B : ByteArray)
+  (streamBytes : B = bytesOfL (streamOf fp source (u64of input.count.val) sections))
+  (hboot : match boot, reg with
+    | false, none => bootstrapBytes = List.nil
+    | true, some R =>
+      ∀ (d : Directory) (V : ImageProjection),
+        loadDirectory (formatOfWith true source fp) B = Except.ok d →
+        WriterRowsWith input (some R) V.rows →
+        List.Pairwise (fun a b => a.name < b.name) V.decls.toList →
+        d.countOf DECLS = V.decls.size → d.countOf NAMES = V.display.size →
+        (∀ row ∈ V.decls, row.name < 2 ^ 32) → (∀ row ∈ V.decls, (declK row).isSome = true) →
+        decodeRegistry (u8ListToUInt8 bootstrapBytes) (d.countOf DECLS) (d.countOf NAMES) = some R ∧
+          RegistryOwnership V R ∧ RegistryLevelsClosed V R
+    | _, _ => False)
+  (dir : Directory) (hload : loadDirectory (formatOfWith boot source fp) B = Except.ok dir)
+  (hmax : (streamOf fp source (u64of ↑input.count) sections).length ≤ Usize.max)
+  (hdd : streamDir (↑(u64of ↑input.count)) sections = dir)
+  (hdcount : dir.count = ↑input.count)
+  (hsec8 : sections.getD (DECLS - 1) List.nil = leBytes32 recs.flatten)
+  (hsec16 : sections.getD (DECL_INDEX - 1) List.nil = leBytes32 idx.val)
+  (hsec19 : sections.getD (BOOTSTRAP - 1) List.nil = bootstrapBytes)
+  (Wd : List Nat) (Bd : List UInt8) (hreads : PoolReads B dir Wd Bd) (hin4 : PoolIn Wd Bd pool4)
+  (hcPacked : dir.countOf PACKED_NODES = arenaLen input.t.scope.packed)
+  (hcExtra : dir.countOf EXTRA = arenaLen input.t.scope.extra)
+  (hcLA : dir.countOf LEVEL_ARGS = arenaLen input.t.scope.level_args)
+  (hcWM : dir.countOf WIDE_MASKS = arenaLen input.t.scope.wide_masks)
+  (hcNats : dir.countOf NATS = arenaLen input.t.scope.nats)
+  (hcStrs : dir.countOf STRS = arenaLen input.t.scope.strs)
+  (hcByteArrays : dir.countOf BYTE_ARRAYS = arenaLen input.t.scope.byte_arrays)
+  (hcLevels : dir.countOf LEVELS = arenaLen input.t.u.levels)
+  (hcNames : dir.countOf NAMES = ↑tn)
+  (hcHints : dir.countOf HINTS = hintWs.length / 2)
+  (hu32Hints : ∀ (j : Nat) (hj : j < hintWs.length), u32At B dir HINTS j = some (hintWs[j]'hj).val)
+  (hcHtbl : dir.countOf HINT_TABLE = htblWs.length)
+  (hu32Htbl : ∀ (j : Nat) (hj : j < htblWs.length), u32At B dir HINT_TABLE j = some (htblWs[j]'hj).val)
+  (hcLtbl : dir.countOf LEVEL_TABLE = ltbl.val.length)
+  (hu64Ltbl : ∀ (j : Nat) (hj : j < ltbl.val.length), u64At B dir LEVEL_TABLE j = some (ltbl.val[j]'hj).val)
+  (hcNtbl : dir.countOf NAME_TABLE = ntbl.val.length)
+  (hu64Ntbl : ∀ (j : Nat) (hj : j < ntbl.val.length), u64At B dir NAME_TABLE j = some (ntbl.val[j]'hj).val)
+  (hcDtbl : dir.countOf DISPLAY_TABLE = dtbl.val.length)
+  (hu64Dtbl : ∀ (j : Nat) (hj : j < dtbl.val.length), u64At B dir DISPLAY_TABLE j = some (dtbl.val[j]'hj).val)
+  (hcFNames : dir.countOf FREE_NAMES = fnPairs.length)
+  (hu32FNames : ∀ (j : Nat) (hj : j < fnames.val.length), u32At B dir FREE_NAMES j = some (fnames.val[j]'hj).val)
+  (hcFBounds : dir.countOf FREE_BOUNDS = fbPairs.length)
+  (hu32FBounds : ∀ (j : Nat) (hj : j < fbounds.val.length), u32At B dir FREE_BOUNDS j = some (fbounds.val[j]'hj).val)
+  (hpackRec : ∀ i < arenaLen input.t.scope.packed, ∀ (p : scope_backend.PackedNode) (rw : Std.Array U32 4#usize),
+    arenaCell input.t.scope.packed i = some p → p.to_raw_words = Result.ok rw →
+    record B dir PACKED_NODES 4 i = some (wordsN rw.val))
+  (hextraRec : ∀ i < arenaLen input.t.scope.extra, ∀ (w : Std.Array U32 2#usize),
+    arenaCell input.t.scope.extra i = some w → record B dir EXTRA 2 i = some (wordsN w.val))
+  (hlaRead : ∀ i < arenaLen input.t.scope.level_args, ∀ (w : U32),
+    arenaCell input.t.scope.level_args i = some w → u32At B dir LEVEL_ARGS i = some w.val)
+  (hwmRead : ∀ i < arenaLen input.t.scope.wide_masks, ∀ (w : U64),
+    arenaCell input.t.scope.wide_masks i = some w → u64At B dir WIDE_MASKS i = some w.val)
+  (hdecNat : ∀ i < arenaLen input.t.scope.nats, ∀ (n : alloc.sync.Arc _root_.num_bigint.biguint.BigUint),
+    arenaCell input.t.scope.nats i = some n → decodeNat B dir i = some n.val)
+  (hdecStr : ∀ i < arenaLen input.t.scope.strs, ∀ (s : alloc.sync.Arc String),
+    arenaCell input.t.scope.strs i = some s → decodeStr B dir i = some s)
+  (hdecBytes : ∀ i < arenaLen input.t.scope.byte_arrays, ∀ (bs : alloc.sync.Arc (alloc.vec.Vec U8)),
+    arenaCell input.t.scope.byte_arrays i = some bs → decodeByteArray B dir i = some (bytesN bs.val))
+  (hdecLvl : ∀ i < arenaLen input.t.u.levels, ∀ (u : level_ast.Univ),
+    arenaCell input.t.u.levels i = some u → decodeLevel B dir i = some (levelView u))
+  (hdecName : ∀ i < ↑tn, ∀ (k : env.NameKey) (kv : KeyView Nat),
+    arenaCell input.env.name_keys i = some k → keyView k = some kv → decodeName B dir i = some kv)
+  (hdecDisp : ∀ i < ↑tn, ∀ (s : alloc.sync.Arc Str) (ds : String),
+    arenaCell input.env.names i = some s → displayView s = some ds → decodeDisplay B dir i = some ds) :
+    ∃ d V,
+      loadDirectory (formatOfWith boot source fp) B = .ok d ∧
+      decodeProjection (formatOfWith boot source fp) B = some V ∧
+      DerivedAgree (formatOfWith boot source fp) B V ∧
+      EncoderTablesOK B d V ∧
+      WriterRowsWith input reg V.rows ∧
+      WriterSectionsAgree input B d (u8ListToUInt8 bootstrapBytes) := by
+  have hdecAllNats : ∃ natsArr, decodeAll (decodeNat B dir) (dir.countOf NATS) = some natsArr := by
+    have decode i (hi : i < arenaLen input.t.scope.nats) : ∃ v, decodeNat B dir i = some v := by
+      obtain ⟨n, hn⟩ := arena_cells_of_uncached hok.natsUncached hi
+      exact ⟨n.val, hdecNat i hi n hn⟩
+    rw [hcNats]
+    exact ⟨_, decodeAll_indexed (fun i hi => (decode i hi).choose)
+      (fun i hi => (decode i hi).choose_spec)⟩
+  have hdecAllStrs : ∃ strsArr, decodeAll (decodeStr B dir) (dir.countOf STRS) = some strsArr := by
+    have decode i (hi : i < arenaLen input.t.scope.strs) : ∃ v, decodeStr B dir i = some v := by
+      obtain ⟨s, hs⟩ := arena_cells_of_uncached hok.strsUncached hi
+      exact ⟨s, hdecStr i hi s hs⟩
+    rw [hcStrs]
+    exact ⟨_, decodeAll_indexed (fun i hi => (decode i hi).choose)
+      (fun i hi => (decode i hi).choose_spec)⟩
+  have hdecAllBytes : ∃ arr, decodeAll (decodeByteArray B dir) (dir.countOf BYTE_ARRAYS) = some arr := by
+    have decode i (hi : i < arenaLen input.t.scope.byte_arrays) : ∃ v, decodeByteArray B dir i = some v := by
+      obtain ⟨bs, hbs⟩ := arena_cells_of_uncached hok.byteArraysUncached hi
+      exact ⟨_, hdecBytes i hi bs hbs⟩
+    rw [hcByteArrays]
+    exact ⟨_, decodeAll_indexed (fun i hi => (decode i hi).choose)
+      (fun i hi => (decode i hi).choose_spec)⟩
+  have hfbPairsDec : freeBoundPairs B dir = some fbPairs :=
+    writerPairsRead hcFBounds hfbLen hu32FBounds hfbGet
+  have hfnPairsDec : freeNamePairs B dir = some fnPairs :=
+    writerPairsRead hcFNames hfnLen hu32FNames hfnGet
+  obtain ⟨levelsView, hdecAllLvls, hlvlsRows, hlvlLen, levelSource⟩ :=
+    writerDecodedLevels input hok hcLevels hdecLvl
+  obtain ⟨keysView, displayViewRows, hdecAllKeys, hdecAllDisp, hkeysRows, hdispRows,
+    hkeyLen, hdispLen, keySource, displaySource⟩ :=
+    writerDecodedNames input hok htnVal hcNames hdecName hdecDisp
+  -- Decode DECLS (reusing FreshProof)
+  have hrl : recs.length = es.length := hF.length_eq
+  have hallD : ∀ i (hi : i < recs.length),
+      (recs[i]'hi).length = 8 ∧ RecReads pool4 (es[i]'(hrl ▸ hi)).1 (es[i]'(hrl ▸ hi)).2 (recs[i]'hi) :=
+    fun i hi => (List.forall₂_iff_get.mp hF).2 i hi (hrl ▸ hi)
+  have hl8 : ∀ r ∈ recs, r.length = 8 := by
+    intro r hr; obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hr; exact (hallD i hi).1
+  have hflen := flatten_length8 recs hl8
+  have hdivD : (leBytes32 recs.flatten).length % widths.getD (DECLS - 1) 0 = 0 := by
+    rw [leBytes32_length, hflen]; simp [DECLS, widths]; omega
+  have hrecD : ∀ i (hi : i < recs.length), record B dir DECLS 8 i = some (wordsN recs[i]) := by
+    intro i hi; unfold record
+    rw [streamBytes, ← hdd, u32Slice_sec h21 hmax (by decide) (by decide) hsec8 hdivD (by rw [hflen]; omega),
+      Nat.mul_comm, flatten_record recs hl8 i hi]
+  have hdecodeD : ∀ i (hi : i < es.length), ∃ row, decodeDecl B dir i = some (es[i].1.val, row) ∧
+      declK row = some { es[i].2 with «name» := es[i].1 } :=
+    fun i hi => (hallD i (by omega)).2 _ _ _ _ i hreads hin4 (hrecD i (by omega))
+  have hcD : dir.countOf DECLS = es.length := by
+    rw [← hdd, streamDir_count _ _ _ (by decide) (by decide), hsec8, leBytes32_length, hflen, ← hrl]
+    simp [DECLS, widths]; omega
+  obtain ⟨declPairs, hdecAllDecls, hdeclSize, hdeclK⟩ := writerDeclRows hcD hdecodeD
+  let declArr := declPairs.map (·.2)
+  obtain ⟨nodesArr, metaArr, hdecNodes, hdecMeta, hnodesRows, hmetaAgree⟩ :=
+    hDecode input B dir keysView displayViewRows levelsView declArr input.count.val reg
+      fbPairs hok hcPacked hcExtra hcLA hcWM hcNats hcStrs hcByteArrays hpackRec hextraRec
+      hlaRead hwmRead hdecNat hdecStr hdecBytes hfbPairsDec hfbOK hfbMem hlvlsRows
+  -- Assemble the projection V and WriterRowsWith
+  let V : ImageProjection := ⟨keysView, displayViewRows, levelsView, nodesArr,
+    metaArr, declArr, input.count.val, reg⟩
+  have hVk : V.keys = keysView := rfl
+  have hVd : V.display = displayViewRows := rfl
+  have hVl : V.levels = levelsView := rfl
+  have hVn : V.nodes = nodesArr := rfl
+  have hVdc : V.decls = declArr := rfl
+  -- Decls pairwise ascending and lookup matching (from FreshProof)
+  have hdeclsAsc : V.decls.toList.Pairwise (fun r s => r.name < s.name) :=
+    writerDeclOrder hdeclSize hasc' (fun i hi => (hdeclK i hi).2)
+  have hdeclEq := writerDeclLookup input hok hdeclSize hlook hdeclK
+  have hrows : WriterRowsWith input reg V.rows :=
+    ⟨hkeysRows, hdispRows, hlvlsRows, hnodesRows, hdeclEq, rfl, rfl⟩
+  -- Bootstrap section decode + RegistryOwnership/RegistryLevelsClosed
+  have hbootSec : sectionBytes B dir BOOTSTRAP = some (u8ListToUInt8 bootstrapBytes) := by
+    rw [streamBytes, ← hdd, ← bytesN_eq_u8ListToUInt8]
+    have hdivB : (sections.getD (BOOTSTRAP - 1) List.nil).length % widths.getD (BOOTSTRAP - 1) 0 = 0 := by
+      rw [show widths.getD (BOOTSTRAP - 1) 0 = 1 by decide]; exact Nat.mod_one _
+    have hsb := sectionBytes_sec h21 hmax (by decide) (by decide) hdivB
+    rw [hsec19] at hsb; exact hsb
+  have hbootDec := writerRegistryRead hload hrows hdeclsAsc hcD hdeclSize
+    (hcNames.trans hdispLen.symm) hdeclK hboot
+  have hdecProj : decodeProjection (formatOfWith boot source fp) B = some V := by
+    have result := writerProjectionRead hload hdecAllKeys hdecAllDisp hdecAllLvls hdecAllNats hdecAllStrs hdecAllBytes
+      hfbPairsDec (hcPacked.symm ▸ hfbOK) hdecNodes hdecMeta hdecAllDecls hbootSec hbootDec.1
+    rw [hdcount] at result
+    exact result
+  have levelHashes : ∀ i (hi : i < levelsView.size),
+      (lh.val[i]'((hlhLen.trans hlvlLen.symm).symm ▸ hi)).val = levelHash levelsView[i] := by
+    intro i hi
+    have within : i < arenaLen input.t.u.levels := hlvlLen ▸ hi
+    obtain ⟨u, cell, view⟩ := levelSource i within
+    exact (hlhHash i (hlhLen.symm ▸ within) u cell).trans (congrArg levelHash view)
+  have nameHashes : ∀ i (hi : i < keysView.size),
+      (nh.val[i]'((hnhLen.trans hkeyLen.symm).symm ▸ hi)).val = keyHash keysView[i] := by
+    intro i hi
+    have within : i < tn.val := hkeyLen ▸ hi
+    obtain ⟨k, cell, view⟩ := keySource i within
+    exact hnhHash i (hnhLen.symm ▸ within) k keysView[i] cell view
+  have displayHashes : ∀ i (hi : i < displayViewRows.size),
+      (dh.val[i]'((hdhLen.trans hdispLen.symm).symm ▸ hi)).val = strHash displayViewRows[i] := by
+    intro i hi
+    have within : i < tn.val := hdispLen ▸ hi
+    obtain ⟨nameCell, cell, view⟩ := displaySource i within
+    exact hdhHash i (hdhLen.symm ▸ within) nameCell displayViewRows[i] cell view
+  obtain ⟨hbaseL, hlookL⟩ := writerTableRead hTable hltbl hdecAllLvls hcLtbl hu64Ltbl
+    (hlhLen.trans hlvlLen.symm) levelHashes
+  obtain ⟨hbaseN, hlookN⟩ := writerTableRead hTable hntbl hdecAllKeys hcNtbl hu64Ntbl
+    (hnhLen.trans hkeyLen.symm) nameHashes
+  obtain ⟨hbaseD, hlookD⟩ := writerTableRead hTable hdtbl hdecAllDisp hcDtbl hu64Dtbl
+    (hdhLen.trans hdispLen.symm) displayHashes
+  -- Hints postcondition
+  have hHn : dir.countOf PACKED_NODES = nodeCount.val := hcPacked.trans hnodeCountVal.symm
+  have hHm : dir.countOf NAMES = nameCount.val := hcNames.trans (htnVal.trans hnameCountVal.symm)
+  have hHr : (termList input.t.scope).map (·.bind nodeView) = V.nodes.toList.map some := by
+    rw [hVn]; exact hnodesRows
+  have hHk : V.keys.size = nameCount.val := by
+    rw [hVk, hkeyLen, htnVal, hnameCountVal]
+  have hHP := hHintsPost B dir V hHn hHm hcHints hcHtbl
+  have hHP2 := hHP hu32Hints
+  have hHP3 := hHP2 hu32Htbl
+  obtain ⟨hbaseH, hhintIds⟩ := hHP3 hHr hHk
+  have indexWords : wordsN idx.val = idxAfter (List.replicate tn.val 0) 0 es := by
+    simpa only [hidx0, wordsN, List.map_replicate, show (0#u32 : U32).val = 0 from rfl,
+      show (0#usize : Usize).val = 0 from rfl] using hidxA
+  have indexLength : idx.val.length = tn.val := by
+    simpa only [wordsN, List.length_map, idxAfter_length, List.length_replicate]
+      using congrArg List.length indexWords
+  obtain ⟨hcI, indexRead, -⟩ := writtenSection32 streamBytes
+    hdd h21 hmax (by decide) (by decide) hsec16 (stride := 1) rfl (by decide)
+    (by simpa only [Nat.one_mul] using indexLength)
+  have nameBounds : ∀ e ∈ es, e.1.val < tn.val := fun e he => by
+    simpa only [hidx0, List.length_replicate] using hkeys e he
+  obtain ⟨hdeclBound, hdeclIdx⟩ := writerDeclIndex hcI indexLength indexWords indexRead
+    (hasc'.imp Nat.ne_of_lt) nameBounds hdeclSize (fun i hi => (hdeclK i hi).2)
+  -- FREE_NAMES and key Nodup
+  have hkeysNodup : V.keys.toList.Nodup := by
+    apply nodup_of_inj_get
+    intro i j hi hj heq
+    have withinI : i < tn.val := hkeyLen ▸ (Array.length_toList ▸ hi)
+    have withinJ : j < tn.val := hkeyLen ▸ (Array.length_toList ▸ hj)
+    obtain ⟨ki, cellI, viewI⟩ := keySource i withinI
+    obtain ⟨kj, cellJ, viewJ⟩ := keySource j withinJ
+    simp only [Array.getElem_toList, hVk] at heq
+    have equal : ki = kj := keyView_injective viewI (heq ▸ viewJ)
+    exact hok.nameKeysNodup i j ki (hok.namesLenEq ▸ (htnVal ▸ withinI))
+      (hok.namesLenEq ▸ (htnVal ▸ withinJ)) cellI (equal ▸ cellJ)
+  obtain ⟨hfreePairwise, hfnAgree⟩ := writerFreeRows input hok hnodesRows hfnPerm
+  -- Final assembly
+  refine ⟨dir, V, hload, hdecProj, ?_, ⟨hbaseL, hbaseN, hbaseD, hbaseH⟩, hrows,
+    ⟨hcPacked, hcExtra, hcLA, hcWM, hcNats, hcStrs, hcByteArrays, hcLevels, hcNames.trans htnVal,
+     hpackRec, hextraRec, hlaRead, hwmRead, hdecNat, hdecStr, hdecBytes, hbootSec⟩⟩
+  refine ⟨⟨dir, hload, hkeysNodup, hlookN, hlookD, hlookL, hdeclsAsc, hdeclBound, hdeclIdx,
+    hhintIds, hfreePairwise, fnPairs, hfnPairsDec, hfnAgree⟩, hmetaAgree, hbootDec.2⟩
+
 private theorem freshWriterFromWrites (hPacked : WritePackedNodesFreshSpec) (hExtra : WriteExtraFreshSpec)
   (hLevelArgs : WriteLevelArgsFreshSpec) (hWideMasks : WriteWideMasksFreshSpec) (hNats : WriteNatsFreshSpec)
   (hStrs : WriteStrsFreshSpec) (hDecode : PackedDecodeRoundTripSpec) (hLevels : WriteLevelsFreshSpec)
   (hNames : WriteNamesFreshSpec) (hTable : StorageTableSpec) (hHints : WriteHintsFreshSpec) (hkl : Leap.Statement.SortUnstableByKeyLaw)
   {W : Type} (wi : core.io.write.Write W) (si : core.io.seek.Seek W) (abs : W → FileSink) (input : parse.Input)
-  (bootstrap : Slice U8) (source : U64 × U64) (w : W) (val : flat.writer.Writer W) {fp : U64} (boot : Bool)
+  (bootstrap : Slice U8) (sections : Slice (U32 × Array U8 32#usize)) (tailBytes : List U8)
+  (source : U64 × U64) (w : W) (val : flat.writer.Writer W) {fp : U64} (boot : Bool)
   (reg : Option RegistryProjection) (hs : SinkFollows wi si abs) (hfp : flat.fingerprint = Result.ok fp)
   (hok : WriterStoreOK input)
+  (hstream : ∀ (x19 x20 : flat.writer.Writer W) d19 c19,
+    WriterAt abs x19 d19 c19 →
+    parse.artifact.io.bootstrap.stream_bootstrap_modules wi si x19 input sections = Result.ok (.Ok (), x20) →
+    ∃ dF cF, WriterAt abs x20 dF cF ∧
+      ∀ j, secView dF cF j =
+        if j = flat.BOOTSTRAP.val - 1 then secView d19 c19 j ++ tailBytes else secView d19 c19 j)
   (hchk :
     ∀ (c : U64) (secs : List (List U8)),
       secs.length = 21 →
         (abs w).bytes = streamOf fp source c secs → DirChecks (streamDir (↑c) secs) (bytesOfL (abs w).bytes))
   (hboot :
     match boot, reg with
-    | false, none => bootstrap.val = List.nil
+    | false, none => bootstrap.val ++ tailBytes = List.nil
     | true, some R =>
       ∀ (d : Directory) (V : ImageProjection),
         loadDirectory (formatOfWith true source fp) (bytesOfL (abs w).bytes) = Except.ok d →
@@ -4077,7 +4361,7 @@ private theorem freshWriterFromWrites (hPacked : WritePackedNodesFreshSpec) (hEx
                 d.countOf NAMES = V.display.size →
                   (∀ row ∈ V.decls, row.name < 2 ^ 32) →
                     (∀ row ∈ V.decls, (declK row).isSome = true) →
-                      decodeRegistry (u8ListToUInt8 bootstrap.val) (d.countOf DECLS) (d.countOf NAMES) = some R ∧
+                      decodeRegistry (u8ListToUInt8 (bootstrap.val ++ tailBytes)) (d.countOf DECLS) (d.countOf NAMES) = some R ∧
                         RegistryOwnership V R ∧ RegistryLevelsClosed V R
     | _, _ => False)
   (hx0 : WriterAt abs val List.nil List.nil) (pool0 : snapshot.encode.Pools)
@@ -4131,9 +4415,11 @@ private theorem freshWriterFromWrites (hPacked : WritePackedNodesFreshSpec) (hEx
     flat.writer.Writer.u32s wi si x17 flat.FREE_BOUNDS fbounds.deref = Result.ok (.Ok (), x18))
   (x19 : flat.writer.Writer W)
   (h19 : flat.writer.Writer.put wi si x18 flat.BOOTSTRAP bootstrap = Result.ok (.Ok (), x19))
+  (x20 : flat.writer.Writer W)
+  (h20s : parse.artifact.io.bootstrap.stream_bootstrap_modules wi si x19 input sections = Result.ok (.Ok (), x20))
   (hTail : (do
     let iter ← alloc.vec.IntoIteratorVec.into_iter ranges
-    let tail ← snapshot.encode.encode_loop1 wi si iter input x19
+    let tail ← snapshot.encode.encode_loop1 wi si iter input x20
     match tail with
     | .inl pair => let (inp, last) := pair; flat.writer.Writer.finish wi si last inp.count source
     | .inr err => Result.ok err) = Result.ok (.Ok w)) :
@@ -4143,7 +4429,7 @@ private theorem freshWriterFromWrites (hPacked : WritePackedNodesFreshSpec) (hEx
       DerivedAgree (formatOfWith boot source fp) (bytesOfL (abs w).bytes) V ∧
       EncoderTablesOK (bytesOfL (abs w).bytes) d V ∧
       WriterRowsWith input reg V.rows ∧
-      WriterSectionsAgree input (bytesOfL (abs w).bytes) d (u8ListToUInt8 bootstrap.val) := by
+      WriterSectionsAgree input (bytesOfL (abs w).bytes) d (u8ListToUInt8 (bootstrap.val ++ tailBytes)) := by
   -- Apply all 10 fresh section specs + FreshProof's decls visit
   obtain ⟨d1, c1, packedWs, hx1, _, hv1, hs1, hpl, hpRaw, ⟨fnPairs, hfnLen, hfnGet, hfnPerm⟩,
     ⟨fbPairs, hfbLen, hfbGet, hfbOK, hfbMem⟩⟩ := hPacked wi si abs input val x1 fnames fbounds hs hok h1 _ _ hx0
@@ -4183,13 +4469,22 @@ private theorem freshWriterFromWrites (hPacked : WritePackedNodesFreshSpec) (hEx
   obtain ⟨d16, c16, hx16, -, -, hv16⟩ := u32s_view hs hx15 h16
   obtain ⟨d17, c17, hx17, -, -, hv17⟩ := u32s_view hs hx16 h17
   obtain ⟨d18, c18, hx18, -, -, hv18⟩ := u32s_view hs hx17 h18
-  obtain ⟨d19, c19, hx19, -, -, hv19⟩ := put_view hs hx18 h19
+  obtain ⟨d19, c19, hx19, -, -, hv19'⟩ := put_view hs hx18 h19
+  obtain ⟨dStream, cStream, hxStream, hvStream⟩ := hstream x19 x20 d19 c19 hx19 h20s
+  have hv19 : ∀ j, secView dStream cStream j =
+      if j = flat.BOOTSTRAP.val - 1 then secView d18 c18 j ++ (bootstrap.val ++ tailBytes)
+      else secView d18 c18 j := by
+    intro j
+    rw [hvStream j, hv19' j]
+    split
+    · exact List.append_assoc _ _ _
+    · rfl
   obtain ⟨hextBytes, byteWs, hflat, hbyteLen, hbyteRead⟩ :=
     byte_ranges_readback hok _ _ _ _ _ hnb hRanges
   change (ranges.val.map (·.val)).flatten = [] ++ byteWs at hflat
   rw [List.nil_append] at hflat
   simp only [hnb, show (0#usize : Usize).val = 0 from rfl, Nat.sub_zero] at hbyteLen hbyteRead
-  obtain ⟨last, dF, cF, hxF, hv20, hs20, hfin⟩ := finishByteRecords hs hx19 hTail
+  obtain ⟨last, dF, cF, hxF, hv20, hs20, hfin⟩ := finishByteRecords hs hxStream hTail
   rw [hflat] at hs20
   -- Finished stream and directory
   obtain ⟨hw, h21, hint, hm⟩ := writer_finish_ok hs hxF hfp hfin
@@ -4286,192 +4581,38 @@ private theorem freshWriterFromWrites (hPacked : WritePackedNodesFreshSpec) (hEx
   obtain ⟨hcFBounds, hu32FBounds, -⟩ :=
     writtenSection32 (hBdef.trans streamBytes) hdd h21 hmax (by decide) (by decide) hsec18 (stride := 2) rfl
       (by decide) hfbLen
-  clear * - hBdef hDecode hTable input bootstrap source w val fp boot reg hs hok lh tn htnVal nh dh pool4
-    idx nodeCount nameCount hnodeCountVal hnameCountVal ltbl hltbl ntbl hntbl dtbl hdtbl hpl hpRaw
-    fnPairs hfnLen hfnGet hfnPerm fbPairs hfbLen hfbGet hfbOK hfbMem hel heGet hlaGet hwmGet hnatl
-    hnatDec hstrl hstrDec hlhLen hlhHash hlvll hlvlDec hnhLen hdhLen hnhHash hdhHash hnml hnmDec vSrc
-    idx0 hidx0 es recs hvSrc hS hF hidxA hkeys hHintsPost dF cF hw h21 hb B hboot dir hload hmax
-    hdd hdcount hsec8 hsec16 hsec19 hcByteArrays hdecBytes hreads hin4 hin3 hin2 hin1 hcPacked hu32Packed hrangePacked hcExtra
-    hu32Extra hrangeExtra hcLA hu32LA hlal hcWM hu64WM hwml hcNats hu32Nats hrangeNats hcStrs hu32Strs hrangeStrs
-    hcLevels hu32Levels hrangeLevels hcNames hu32Names hrangeNames hcHints hu32Hints hcHtbl hu32Htbl
-    hcLtbl hu64Ltbl hcNtbl hu64Ntbl hcDtbl hu64Dtbl hcFNames hu32FNames hcFBounds hu32FBounds
-  -- Decode NATS, STRS, FREE_BOUNDS, FREE_NAMES
-  have hdecNat : ∀ i (_ : i < arenaLen input.t.scope.nats) (n : alloc.sync.Arc _root_.num_bigint.biguint.BigUint),
+  have hdecNat : ∀ i < arenaLen input.t.scope.nats, ∀ (n : alloc.sync.Arc _root_.num_bigint.biguint.BigUint),
       arenaCell input.t.scope.nats i = some n → decodeNat B dir i = some n.val :=
     hnatDec B dir _ _ hreads hin1 hcNats (fun i hi => u32Slice_of_drop hu32Nats (by rw [hrangeNats, hnatl]) hnatl hi)
-  have hdecStr : ∀ i (_ : i < arenaLen input.t.scope.strs) (s : alloc.sync.Arc String),
+  have hdecStr : ∀ i < arenaLen input.t.scope.strs, ∀ (s : alloc.sync.Arc String),
       arenaCell input.t.scope.strs i = some s → decodeStr B dir i = some s :=
     hstrDec B dir _ _ hreads hin2 hcStrs (fun i hi => u32Slice_of_drop hu32Strs (by rw [hrangeStrs, hstrl]) hstrl hi)
-  have hdecAllNats : ∃ natsArr, decodeAll (decodeNat B dir) (dir.countOf NATS) = some natsArr := by
-    have decode i (hi : i < arenaLen input.t.scope.nats) : ∃ v, decodeNat B dir i = some v := by
-      obtain ⟨n, hn⟩ := arena_cells_of_uncached hok.natsUncached hi
-      exact ⟨n.val, hdecNat i hi n hn⟩
-    rw [hcNats]
-    exact ⟨_, decodeAll_indexed (fun i hi => (decode i hi).choose)
-      (fun i hi => (decode i hi).choose_spec)⟩
-  have hdecAllStrs : ∃ strsArr, decodeAll (decodeStr B dir) (dir.countOf STRS) = some strsArr := by
-    have decode i (hi : i < arenaLen input.t.scope.strs) : ∃ v, decodeStr B dir i = some v := by
-      obtain ⟨s, hs⟩ := arena_cells_of_uncached hok.strsUncached hi
-      exact ⟨s, hdecStr i hi s hs⟩
-    rw [hcStrs]
-    exact ⟨_, decodeAll_indexed (fun i hi => (decode i hi).choose)
-      (fun i hi => (decode i hi).choose_spec)⟩
-  have hdecAllBytes : ∃ arr, decodeAll (decodeByteArray B dir) (dir.countOf BYTE_ARRAYS) = some arr := by
-    have decode i (hi : i < arenaLen input.t.scope.byte_arrays) : ∃ v, decodeByteArray B dir i = some v := by
-      obtain ⟨bs, hbs⟩ := arena_cells_of_uncached hok.byteArraysUncached hi
-      exact ⟨_, hdecBytes i hi bs hbs⟩
-    rw [hcByteArrays]
-    exact ⟨_, decodeAll_indexed (fun i hi => (decode i hi).choose)
-      (fun i hi => (decode i hi).choose_spec)⟩
-  have hfbPairsDec : freeBoundPairs B dir = some fbPairs :=
-    writerPairsRead hcFBounds hfbLen hu32FBounds hfbGet
-  have hfnPairsDec : freeNamePairs B dir = some fnPairs :=
-    writerPairsRead hcFNames hfnLen hu32FNames hfnGet
-  -- Decode LEVELS
-  have hdecLvl : ∀ i (_ : i < arenaLen input.t.u.levels) (u : level_ast.Univ),
+  have hdecLvl : ∀ i < arenaLen input.t.u.levels, ∀ (u : level_ast.Univ),
       arenaCell input.t.u.levels i = some u → decodeLevel B dir i = some (levelView u) :=
     hlvlDec B dir hcLevels (fun i hi => u32Slice_of_drop hu32Levels (by rw [hrangeLevels, hlvll]) hlvll hi)
-  obtain ⟨levelsView, hdecAllLvls, hlvlsRows, hlvlLen, levelSource⟩ :=
-    writerDecodedLevels input hok hcLevels hdecLvl
-  -- Decode NAMES (keys and display)
   obtain ⟨hdecName, hdecDisp⟩ := hnmDec B dir _ _ hreads hin3 hcNames
     (fun i hi => u32Slice_of_drop hu32Names (by rw [hrangeNames, hnml]) hnml hi)
-  obtain ⟨keysView, displayViewRows, hdecAllKeys, hdecAllDisp, hkeysRows, hdispRows,
-    hkeyLen, hdispLen, keySource, displaySource⟩ :=
-    writerDecodedNames input hok htnVal hcNames hdecName hdecDisp
-  -- Decode DECLS (reusing FreshProof)
-  have hrl : recs.length = es.length := hF.length_eq
-  have hallD : ∀ i (hi : i < recs.length),
-      (recs[i]'hi).length = 8 ∧ RecReads pool4 (es[i]'(hrl ▸ hi)).1 (es[i]'(hrl ▸ hi)).2 (recs[i]'hi) :=
-    fun i hi => (List.forall₂_iff_get.mp hF).2 i hi (hrl ▸ hi)
-  have hl8 : ∀ r ∈ recs, r.length = 8 := by
-    intro r hr; obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hr; exact (hallD i hi).1
-  have hflen := flatten_length8 recs hl8
-  have hdivD : (leBytes32 recs.flatten).length % widths.getD (DECLS - 1) 0 = 0 := by
-    rw [leBytes32_length, hflen]; simp [DECLS, widths]; omega
-  have hrecD : ∀ i (hi : i < recs.length), record B dir DECLS 8 i = some (wordsN recs[i]) := by
-    intro i hi; unfold record; simp only [hBdef, hb]
-    rw [← hdd, u32Slice_sec h21 hmax (by decide) (by decide) hsec8 hdivD (by rw [hflen]; omega),
-      Nat.mul_comm, flatten_record recs hl8 i hi]
-  have hdecodeD : ∀ i (hi : i < es.length), ∃ row, decodeDecl B dir i = some (es[i].1.val, row) ∧
-      declK row = some { es[i].2 with «name» := es[i].1 } :=
-    fun i hi => (hallD i (by omega)).2 _ _ _ _ i hreads hin4 (hrecD i (by omega))
-  have hcD : dir.countOf DECLS = es.length := by
-    rw [← hdd, streamDir_count _ _ _ (by decide) (by decide), hsec8, leBytes32_length, hflen, ← hrl]
-    simp [DECLS, widths]; omega
-  obtain ⟨declPairs, hdecAllDecls, hdeclSize, hdeclK⟩ := writerDeclRows hcD hdecodeD
-  let declArr := declPairs.map (·.2)
   have hpackRec := writerPackedRecord hu32Packed hrangePacked hpl hpRaw
   have hextraRec := writerExtraRecord hu32Extra hrangeExtra hel heGet
-  obtain ⟨nodesArr, metaArr, hdecNodes, hdecMeta, hnodesRows, hmetaAgree⟩ :=
-    hDecode input B dir keysView displayViewRows levelsView declArr input.count.val reg
-      fbPairs hok hcPacked hcExtra hcLA (hcWM.trans hwml) hcNats hcStrs hcByteArrays hpackRec hextraRec
-      (fun i hi w hw => (hu32LA i (hlal.symm ▸ hi)).trans
-        (congrArg (fun word => some word.val) (hlaGet i (hlal.symm ▸ hi) w hw)))
-      (fun i hi w hw => (hu64WM i (hwml.symm ▸ hi)).trans
-        (congrArg (fun word => some word.val) (hwmGet i (hwml.symm ▸ hi) w hw)))
-      hdecNat hdecStr hdecBytes hfbPairsDec hfbOK hfbMem hlvlsRows
-  -- Assemble the projection V and WriterRowsWith
-  let V : ImageProjection := ⟨keysView, displayViewRows, levelsView, nodesArr,
-    metaArr, declArr, input.count.val, reg⟩
-  have hVk : V.keys = keysView := rfl
-  have hVd : V.display = displayViewRows := rfl
-  have hVl : V.levels = levelsView := rfl
-  have hVn : V.nodes = nodesArr := rfl
-  have hVdc : V.decls = declArr := rfl
-  -- Decls pairwise ascending and lookup matching (from FreshProof)
+  have hlaRead : ∀ i < arenaLen input.t.scope.level_args, ∀ (w : U32),
+      arenaCell input.t.scope.level_args i = some w → u32At B dir LEVEL_ARGS i = some w.val :=
+    fun i hi w hw => (hu32LA i (hlal.symm ▸ hi)).trans
+      (congrArg (fun word => some word.val) (hlaGet i (hlal.symm ▸ hi) w hw))
+  have hwmRead : ∀ i < arenaLen input.t.scope.wide_masks, ∀ (w : U64),
+      arenaCell input.t.scope.wide_masks i = some w → u64At B dir WIDE_MASKS i = some w.val :=
+    fun i hi w hw => (hu64WM i (hwml.symm ▸ hi)).trans
+      (congrArg (fun word => some word.val) (hwmGet i (hwml.symm ▸ hi) w hw))
   obtain ⟨hasc', hlook⟩ := writerFreshLookups input hok vSrc hvSrc hS
-  have hdeclsAsc : V.decls.toList.Pairwise (fun r s => r.name < s.name) :=
-    writerDeclOrder hdeclSize hasc' (fun i hi => (hdeclK i hi).2)
-  have hdeclEq := writerDeclLookup input hok hdeclSize hlook hdeclK
-  have hrows : WriterRowsWith input reg V.rows :=
-    ⟨hkeysRows, hdispRows, hlvlsRows, hnodesRows, hdeclEq, rfl, rfl⟩
-  -- Bootstrap section decode + RegistryOwnership/RegistryLevelsClosed
-  have hbootSec : sectionBytes B dir BOOTSTRAP = some (u8ListToUInt8 bootstrap.val) := by
-    simp only [hBdef, hb]; rw [← hdd, ← bytesN_eq_u8ListToUInt8]
-    have hdivB : ((closedSecs dF cF).getD (BOOTSTRAP - 1) List.nil).length % widths.getD (BOOTSTRAP - 1) 0 = 0 := by
-      rw [show widths.getD (BOOTSTRAP - 1) 0 = 1 by decide]; exact Nat.mod_one _
-    have hsb := sectionBytes_sec h21 hmax (by decide) (by decide) hdivB
-    rw [hsec19] at hsb; exact hsb
-  have hbootDec := writerRegistryRead hload hrows hdeclsAsc hcD hdeclSize
-    (hcNames.trans hdispLen.symm) hdeclK hboot
-  have hdecProj : decodeProjection (formatOfWith boot source fp) B = some V := by
-    have result := writerProjectionRead hload hdecAllKeys hdecAllDisp hdecAllLvls hdecAllNats hdecAllStrs hdecAllBytes
-      hfbPairsDec (hcPacked.symm ▸ hfbOK) hdecNodes hdecMeta hdecAllDecls hbootSec hbootDec.1
-    rw [hdcount] at result
-    exact result
-  have levelHashes : ∀ i (hi : i < levelsView.size),
-      (lh.val[i]'((hlhLen.trans hlvlLen.symm).symm ▸ hi)).val = levelHash levelsView[i] := by
-    intro i hi
-    have within : i < arenaLen input.t.u.levels := hlvlLen ▸ hi
-    obtain ⟨u, cell, view⟩ := levelSource i within
-    exact (hlhHash i (hlhLen.symm ▸ within) u cell).trans (congrArg levelHash view)
-  have nameHashes : ∀ i (hi : i < keysView.size),
-      (nh.val[i]'((hnhLen.trans hkeyLen.symm).symm ▸ hi)).val = keyHash keysView[i] := by
-    intro i hi
-    have within : i < tn.val := hkeyLen ▸ hi
-    obtain ⟨k, cell, view⟩ := keySource i within
-    exact hnhHash i (hnhLen.symm ▸ within) k keysView[i] cell view
-  have displayHashes : ∀ i (hi : i < displayViewRows.size),
-      (dh.val[i]'((hdhLen.trans hdispLen.symm).symm ▸ hi)).val = strHash displayViewRows[i] := by
-    intro i hi
-    have within : i < tn.val := hdispLen ▸ hi
-    obtain ⟨nameCell, cell, view⟩ := displaySource i within
-    exact hdhHash i (hdhLen.symm ▸ within) nameCell displayViewRows[i] cell view
-  obtain ⟨hbaseL, hlookL⟩ := writerTableRead hTable hltbl hdecAllLvls hcLtbl hu64Ltbl
-    (hlhLen.trans hlvlLen.symm) levelHashes
-  obtain ⟨hbaseN, hlookN⟩ := writerTableRead hTable hntbl hdecAllKeys hcNtbl hu64Ntbl
-    (hnhLen.trans hkeyLen.symm) nameHashes
-  obtain ⟨hbaseD, hlookD⟩ := writerTableRead hTable hdtbl hdecAllDisp hcDtbl hu64Dtbl
-    (hdhLen.trans hdispLen.symm) displayHashes
-  -- Hints postcondition
-  have hHn : dir.countOf PACKED_NODES = nodeCount.val := hcPacked.trans hnodeCountVal.symm
-  have hHm : dir.countOf NAMES = nameCount.val := hcNames.trans (htnVal.trans hnameCountVal.symm)
-  have hHr : (termList input.t.scope).map (·.bind nodeView) = V.nodes.toList.map some := by
-    rw [hVn]; exact hnodesRows
-  have hHk : V.keys.size = nameCount.val := by
-    rw [hVk, hkeyLen, htnVal, hnameCountVal]
-  have hHP := hHintsPost B dir V hHn hHm hcHints hcHtbl
-  have hHP2 := hHP hu32Hints
-  have hHP3 := hHP2 hu32Htbl
-  obtain ⟨hbaseH, hhintIds⟩ := hHP3 hHr hHk
-  have indexWords : wordsN idx.val = idxAfter (List.replicate tn.val 0) 0 es := by
-    simpa only [hidx0, wordsN, List.map_replicate, show (0#u32 : U32).val = 0 from rfl,
-      show (0#usize : Usize).val = 0 from rfl] using hidxA
-  have indexLength : idx.val.length = tn.val := by
-    simpa only [wordsN, List.length_map, idxAfter_length, List.length_replicate]
-      using congrArg List.length indexWords
-  obtain ⟨hcI, indexRead, -⟩ := writtenSection32 (hBdef.trans (congrArg bytesOfL hb))
-    hdd h21 hmax (by decide) (by decide) hsec16 (stride := 1) rfl (by decide)
-    (by simpa only [Nat.one_mul] using indexLength)
-  have nameBounds : ∀ e ∈ es, e.1.val < tn.val := fun e he => by
-    simpa only [hidx0, List.length_replicate] using hkeys e he
-  obtain ⟨hdeclBound, hdeclIdx⟩ := writerDeclIndex hcI indexLength indexWords indexRead
-    (hasc'.imp Nat.ne_of_lt) nameBounds hdeclSize (fun i hi => (hdeclK i hi).2)
-  -- FREE_NAMES and key Nodup
-  have hkeysNodup : V.keys.toList.Nodup := by
-    apply nodup_of_inj_get
-    intro i j hi hj heq
-    have withinI : i < tn.val := hkeyLen ▸ (Array.length_toList ▸ hi)
-    have withinJ : j < tn.val := hkeyLen ▸ (Array.length_toList ▸ hj)
-    obtain ⟨ki, cellI, viewI⟩ := keySource i withinI
-    obtain ⟨kj, cellJ, viewJ⟩ := keySource j withinJ
-    simp only [Array.getElem_toList, hVk] at heq
-    have equal : ki = kj := keyView_injective viewI (heq ▸ viewJ)
-    exact hok.nameKeysNodup i j ki (hok.namesLenEq ▸ (htnVal ▸ withinI))
-      (hok.namesLenEq ▸ (htnVal ▸ withinJ)) cellI (equal ▸ cellJ)
-  obtain ⟨hfreePairwise, hfnAgree⟩ := writerFreeRows input hok hnodesRows hfnPerm
-  -- Final assembly
-  refine ⟨dir, V, hload, hdecProj, ?_, ⟨hbaseL, hbaseN, hbaseD, hbaseH⟩, hrows,
-    ⟨hcPacked, hcExtra, hcLA, hcWM.trans hwml, hcNats, hcStrs, hcByteArrays, hcLevels, hcNames.trans htnVal,
-     hpackRec, hextraRec,
-     fun i hi w hw => (hu32LA i (hlal.symm ▸ hi)).trans
-       (congrArg (fun word => some word.val) (hlaGet i (hlal.symm ▸ hi) w hw)),
-     fun i hi w hw => (hu64WM i (hwml.symm ▸ hi)).trans
-       (congrArg (fun word => some word.val) (hwmGet i (hwml.symm ▸ hi) w hw)),
-     hdecNat, hdecStr, hdecBytes, hbootSec⟩⟩
-  refine ⟨⟨dir, hload, hkeysNodup, hlookN, hlookD, hlookL, hdeclsAsc, hdeclBound, hdeclIdx,
-    hhintIds, hfreePairwise, fnPairs, hfnPairsDec, hfnAgree⟩, hmetaAgree, hbootDec.2⟩
+  exact freshWriterReadback hDecode hTable input (bootstrap.val ++ tailBytes) source boot reg hok
+    fnames fbounds lh tn htnVal nh dh pool4 idx nodeCount nameCount hnodeCountVal hnameCountVal
+    ltbl hltbl ntbl hntbl dtbl hdtbl fnPairs hfnLen hfnGet hfnPerm fbPairs hfbLen hfbGet hfbOK hfbMem
+    hlhLen hlhHash hnhLen hdhLen hnhHash hdhHash idx0 hidx0 es recs hasc' hlook hF hidxA hkeys
+    hintWs htblWs hHintsPost (closedSecs dF cF) h21 B (hBdef.trans streamBytes) hboot dir hload hmax
+    hdd hdcount hsec8 hsec16 hsec19 (wordsN pool5.words.val) (bytesN pool5.bytes.val) hreads hin4
+    hcPacked hcExtra hcLA (hcWM.trans hwml) hcNats hcStrs hcByteArrays hcLevels hcNames
+    hcHints hu32Hints hcHtbl hu32Htbl hcLtbl hu64Ltbl hcNtbl hu64Ntbl hcDtbl hu64Dtbl
+    hcFNames hu32FNames hcFBounds hu32FBounds hpackRec hextraRec hlaRead hwmRead
+    hdecNat hdecStr hdecBytes hdecLvl hdecName hdecDisp
 
 /-- Complete assembly of `FreshWriterDecodes` from the 10 decomposed fresh section/table/hints specs
 plus `FreshProof`'s declaration visit (`decls_fresh`, `decls_loop0_writes`, `sorted_sources_agrees`). -/
@@ -4488,7 +4629,7 @@ theorem fresh_writer_decodes_of_sections
     (hTable : StorageTableSpec)
     (hHints : WriteHintsFreshSpec) :
     FreshWriterDecodes := by
-  intro hkl W wi si abs input bootstrap source w0 w val fp boot reg hs hfp hok hnew hbody hchk hboot
+  intro hkl W wi si abs input bootstrap sections tailBytes source w0 w val fp boot reg hs hfp hok hnew hbody hstream hchk hboot
   have hx0 := writer_new hs hnew
   unfold encodeBody at hbody
   obtain ⟨pool0, hp0, more⟩ := bind_eq_ok hbody
@@ -4709,16 +4850,21 @@ theorem fresh_writer_decodes_of_sections
   clear hbody
   have hbody := more
   clear more
-  obtain ⟨⟨r19, x19⟩, h19, hfin⟩ := bind_eq_ok hbody
-  obtain ⟨⟨⟩, rfl⟩ := writer_successful_result r19 hfin (by intro failure refused; rw [refused]; rfl)
+  obtain ⟨⟨r19, x19⟩, h19, more⟩ := bind_eq_ok hbody
+  clear hbody
+  have hbody := more
+  clear more
+  obtain ⟨⟨⟩, rfl⟩ := writer_successful_result r19 hbody (by intro failure refused; rw [refused]; rfl)
+  obtain ⟨⟨r20, x20⟩, h20s, hfin⟩ := bind_eq_ok hbody
+  obtain ⟨⟨⟩, rfl⟩ := writer_successful_result r20 hfin (by intro failure refused; rw [refused]; rfl)
   simp only [Std.bind_ok] at hfin
   exact freshWriterFromWrites hPacked hExtra hLevelArgs hWideMasks hNats hStrs hDecode hLevels hNames
-    hTable hHints hkl wi si abs input bootstrap source w val boot reg hs hfp hok hchk hboot hx0 pool0
+    hTable hHints hkl wi si abs input bootstrap sections tailBytes source w val boot reg hs hfp hok hstream hchk hboot hx0 pool0
     hp0 x1 fnames fbounds h1 x2 h2 x3 h3 x4 h4 x5 pool1 h5 x6 pool2 h6 x7 lh h7 tn htnVal x8 pool3 nh
     dh h8 x9 pool4 idx h9 nb hnb pool5 ranges hRanges
     x10 h10 x11 h11 nodeCount nameCount hnameCount hnodeCountVal
     hnameCountVal totalKeys htotVal x12 h12 ltbl hltbl x13 h13 ntbl hntbl x14 h14 dtbl hdtbl x15
-    h15 x16 h16 x17 h17 x18 h18 x19 h19 hfin
+    h15 x16 h16 x17 h17 x18 h18 x19 h19 x20 h20s hfin
 
 /-! ### 4. Proved section specs: `writePackedNodesFreshSpec`, `packedDecodeRoundTripSpec`, `writeHintsFreshSpec` -/
 

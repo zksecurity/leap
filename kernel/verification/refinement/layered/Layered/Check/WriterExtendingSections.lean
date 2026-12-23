@@ -2197,7 +2197,7 @@ private theorem writerExtendedPools {fp : U64} {source : U64 × U64} {c : U64}
   exact ⟨wsW, hreads, hin4, hbpp, hxB⟩
 
 private theorem extendingWriterReadback (hDecode : PackedDecodeRoundTripSpec) (hTable : StorageTableSpec)
-  (input : parse.Input) (baseImg : alloc.sync.Arc flat.Image) (bootstrap : Slice U8)
+  (input : parse.Input) (baseImg : alloc.sync.Arc flat.Image) (bootstrapBytes : List U8)
   (source : U64 × U64) {fp : U64} (boot : Bool) (reg : Option RegistryProjection) (hok : WriterStoreOK input)
   (fnames fbounds lh : alloc.vec.Vec U32) (tn : Usize) (htnVal : ↑tn = arenaLen input.env.names)
   (nh dh : alloc.vec.Vec U32) (pool4 pool5 : snapshot.encode.Pools) (idx : alloc.vec.Vec U32) (sbB : Slice U8)
@@ -2273,7 +2273,7 @@ private theorem extendingWriterReadback (hDecode : PackedDecodeRoundTripSpec) (h
   (streamBytes : B = bytesOfL (streamOf fp source (u64of input.count.val) sections))
   (hboot :
     match boot, reg with
-    | false, none => bootstrap.val = List.nil
+    | false, none => bootstrapBytes = List.nil
     | true, some R =>
       ∀ (d : Directory) (V : ImageProjection),
         loadDirectory (formatOfWith true source fp) B = Except.ok d →
@@ -2283,14 +2283,14 @@ private theorem extendingWriterReadback (hDecode : PackedDecodeRoundTripSpec) (h
                 d.countOf NAMES = V.display.size →
                   (∀ row ∈ V.decls, row.name < 2 ^ 32) →
                     (∀ row ∈ V.decls, (declK row).isSome = true) →
-                      decodeRegistry (u8ListToUInt8 bootstrap.val) (d.countOf DECLS) (d.countOf NAMES) = some R ∧
+                      decodeRegistry (u8ListToUInt8 bootstrapBytes) (d.countOf DECLS) (d.countOf NAMES) = some R ∧
                         RegistryOwnership V R ∧ RegistryLevelsClosed V R
     | _, _ => False)
   (dir : Directory) (hload : loadDirectory (formatOfWith boot source fp) B = Except.ok dir)
   (hmax : (streamOf fp source (u64of ↑input.count) sections).length ≤ Usize.max)
   (hdd : streamDir (↑(u64of ↑input.count)) sections = dir)
   (hdcount : dir.count = ↑input.count) (hsec8 : sections.getD (DECLS - 1) List.nil = leBytes32 recs.flatten)
-  (hsec19 : sections.getD (BOOTSTRAP - 1) List.nil = bootstrap.val)
+  (hsec19 : sections.getD (BOOTSTRAP - 1) List.nil = bootstrapBytes)
   (hsec16 : sections.getD (DECL_INDEX - 1) List.nil = leBytes32 ↑idx)
   (hcPacked : dir.countOf PACKED_NODES = arenaLen input.t.scope.packed)
   (hcExtra : dir.countOf EXTRA = arenaLen input.t.scope.extra)
@@ -2357,7 +2357,7 @@ private theorem extendingWriterReadback (hDecode : PackedDecodeRoundTripSpec) (h
       decodeProjection (formatOfWith boot source fp) B = some V ∧
         DerivedAgree (formatOfWith boot source fp) B V ∧
           EncoderTablesOK B d V ∧
-            WriterRowsWith input reg V.rows ∧ WriterSectionsAgree input B d (u8ListToUInt8 bootstrap.val) := by
+            WriterRowsWith input reg V.rows ∧ WriterSectionsAgree input B d (u8ListToUInt8 bootstrapBytes) := by
   -- Decode the NATS and STRS arrays, FREE_BOUNDS and FREE_NAMES
   have hdecAllNats : ∃ natsArr, decodeAll (decodeNat B dir) (dir.countOf NATS) = some natsArr := by
     have decode i (hi : i < arenaLen input.t.scope.nats) : ∃ v, decodeNat B dir i = some v := by
@@ -2439,7 +2439,7 @@ private theorem extendingWriterReadback (hDecode : PackedDecodeRoundTripSpec) (h
   have hrows : WriterRowsWith input reg V.rows :=
     ⟨hkeysRows, hdispRows, hlvlsRows, hnodesRows, hdeclEq, rfl, rfl⟩
   -- Bootstrap section decode + RegistryOwnership/RegistryLevelsClosed
-  have hbootSec : sectionBytes B dir BOOTSTRAP = some (u8ListToUInt8 bootstrap.val) := by
+  have hbootSec : sectionBytes B dir BOOTSTRAP = some (u8ListToUInt8 bootstrapBytes) := by
     rw [streamBytes, ← hdd, ← bytesN_eq_u8ListToUInt8]
     have hdivB : (sections.getD (BOOTSTRAP - 1) List.nil).length % widths.getD (BOOTSTRAP - 1) 0 = 0 := by
       rw [show widths.getD (BOOTSTRAP - 1) 0 = 1 by decide]; exact Nat.mod_one _
@@ -2524,16 +2524,24 @@ private theorem extendingWriterFromWrites (hPacked : WritePackedNodesExtendingSp
   (hNames : WriteNamesExtendingSpec) (hDecls : WriteDeclsExtendingSpec) (hTable : StorageTableSpec)
   (hHints : WriteHintsExtendingSpec) (hkl : Leap.Statement.SortUnstableByKeyLaw) (hsl : Leap.Statement.SortUnstableByLaw) {W : Type}
   (wi : core.io.write.Write W) (si : core.io.seek.Seek W) (abs : W → FileSink) (input : parse.Input)
-  (baseImg : alloc.sync.Arc flat.Image) (bootstrap : Slice U8) (source : U64 × U64) (w : W) (val : flat.writer.Writer W)
+  (baseImg : alloc.sync.Arc flat.Image) (bootstrap : Slice U8)
+  (sections : Slice (U32 × Array U8 32#usize)) (tailBytes : List U8)
+  (source : U64 × U64) (w : W) (val : flat.writer.Writer W)
   {fp : U64} (boot : Bool) (reg : Option RegistryProjection) (hs : SinkFollows wi si abs)
   (hfp : flat.fingerprint = Result.ok fp) (hok : WriterStoreOK input)
+  (hstream : ∀ (x19 x20 : flat.writer.Writer W) d19 c19,
+    WriterAt abs x19 d19 c19 →
+    parse.artifact.io.bootstrap.stream_bootstrap_modules wi si x19 input sections = Result.ok (.Ok (), x20) →
+    ∃ dF cF, WriterAt abs x20 dF cF ∧
+      ∀ j, secView dF cF j =
+        if j = flat.BOOTSTRAP.val - 1 then secView d19 c19 j ++ tailBytes else secView d19 c19 j)
   (hchk :
     ∀ (c : U64) (secs : List (List U8)),
       secs.length = 21 →
         (abs w).bytes = streamOf fp source c secs → DirChecks (streamDir (↑c) secs) (bytesOfL (abs w).bytes))
   (hboot :
     match boot, reg with
-    | false, none => bootstrap.val = List.nil
+    | false, none => bootstrap.val ++ tailBytes = List.nil
     | true, some R =>
       ∀ (d : Directory) (V : ImageProjection),
         loadDirectory (formatOfWith true source fp) (bytesOfL (abs w).bytes) = Except.ok d →
@@ -2543,7 +2551,7 @@ private theorem extendingWriterFromWrites (hPacked : WritePackedNodesExtendingSp
                 d.countOf NAMES = V.display.size →
                   (∀ row ∈ V.decls, row.name < 2 ^ 32) →
                     (∀ row ∈ V.decls, (declK row).isSome = true) →
-                      decodeRegistry (u8ListToUInt8 bootstrap.val) (d.countOf DECLS) (d.countOf NAMES) = some R ∧
+                      decodeRegistry (u8ListToUInt8 (bootstrap.val ++ tailBytes)) (d.countOf DECLS) (d.countOf NAMES) = some R ∧
                         RegistryOwnership V R ∧ RegistryLevelsClosed V R
     | _, _ => False)
   (Wt : ExtendingBaseWitness input baseImg) (hbase : ExtendingBaseOK input baseImg) (hx0 : WriterAt abs val List.nil List.nil)
@@ -2612,9 +2620,11 @@ private theorem extendingWriterFromWrites (hPacked : WritePackedNodesExtendingSp
     flat.writer.Writer.u32s wi si x17 flat.FREE_BOUNDS fbounds.deref = Result.ok (.Ok (), x18))
   (x19 : flat.writer.Writer W)
   (h19 : flat.writer.Writer.put wi si x18 flat.BOOTSTRAP bootstrap = Result.ok (.Ok (), x19))
+  (x20 : flat.writer.Writer W)
+  (h20s : parse.artifact.io.bootstrap.stream_bootstrap_modules wi si x19 input sections = Result.ok (.Ok (), x20))
   (sb20 : Slice U8) (hsb20 : flat.Image.section_bytes baseImg flat.BYTE_ARRAYS = Result.ok sb20)
   (xPrefix : flat.writer.Writer W)
-  (hPrefix : flat.writer.Writer.put wi si x19 flat.BYTE_ARRAYS sb20 = Result.ok (.Ok (), xPrefix))
+  (hPrefix : flat.writer.Writer.put wi si x20 flat.BYTE_ARRAYS sb20 = Result.ok (.Ok (), xPrefix))
   (hTail : (do
     let iter ← alloc.vec.IntoIteratorVec.into_iter ranges
     let tail ← snapshot.encode.encode_loop1 wi si iter input xPrefix
@@ -2627,7 +2637,7 @@ private theorem extendingWriterFromWrites (hPacked : WritePackedNodesExtendingSp
       DerivedAgree (formatOfWith boot source fp) (bytesOfL (abs w).bytes) V ∧
       EncoderTablesOK (bytesOfL (abs w).bytes) d V ∧
       WriterRowsWith input reg V.rows ∧
-      WriterSectionsAgree input (bytesOfL (abs w).bytes) d (u8ListToUInt8 bootstrap.val) := by
+      WriterSectionsAgree input (bytesOfL (abs w).bytes) d (u8ListToUInt8 (bootstrap.val ++ tailBytes)) := by
   -- Section specs
   obtain ⟨d1, c1, n1, packedWs, hx1, hBA1, hn1, hpl, hpRaw, ⟨fnPairs, hfnLen, hfnGet, hfnPerm⟩,
     ⟨fbPairs, hfbLen, hfbGet, hfbOK, hfbMem⟩⟩ :=
@@ -2662,18 +2672,25 @@ private theorem extendingWriterFromWrites (hPacked : WritePackedNodesExtendingSp
   obtain ⟨d16, c16, hx16, -, -, hv16⟩ := u32s_view hs hx15 h16
   obtain ⟨d17, c17, hx17, -, -, hv17⟩ := u32s_view hs hx16 h17
   obtain ⟨d18, c18, hx18, -, -, hv18⟩ := u32s_view hs hx17 h18
-  obtain ⟨d19, c19, hx19, -, -, hv19⟩ := put_view hs hx18 h19
+  obtain ⟨d19, c19, hx19, -, -, hv19'⟩ := put_view hs hx18 h19
+  obtain ⟨dStream, cStream, hxStream, hvStream⟩ := hstream x19 x20 d19 c19 hx19 h20s
+  have hv19 : ∀ j, secView dStream cStream j =
+      if j = flat.BOOTSTRAP.val - 1 then secView d18 c18 j ++ (bootstrap.val ++ tailBytes)
+      else secView d18 c18 j := by
+    intro j
+    rw [hvStream j, hv19' j]
+    by_cases hj : j = flat.BOOTSTRAP.val - 1 <;> simp only [hj, ↓reduceIte, List.append_assoc]
   obtain ⟨hextBytes, byteWs, hflat, hbyteLen, hbyteRead⟩ :=
     byte_ranges_readback hok _ _ _ _ _ hnb hRanges
   change (ranges.val.map (·.val)).flatten = [] ++ byteWs at hflat
   rw [List.nil_append] at hflat
   simp only [hnb] at hbyteLen hbyteRead
-  obtain ⟨dp, cp, hxp, -, -, hvp⟩ := put_view hs hx19 hPrefix
+  obtain ⟨dp, cp, hxp, -, -, hvp⟩ := put_view hs hxStream hPrefix
   obtain ⟨last, dF, cF, hxF, hvTail, hsTail, hfin⟩ := finishByteRecords hs hxp hTail
   simp only [sec_BYTE_ARRAYS_val, Nat.reduceSub] at hvp
-  have hv20 (j : Nat) (hj : j ≠ 20) : secView dF cF j = secView d19 c19 j := by
+  have hv20 (j : Nat) (hj : j ≠ 20) : secView dF cF j = secView dStream cStream j := by
     rw [hvTail j hj, hvp, ite_eq_right hj]
-  have hs20 : secView dF cF 20 = secView d19 c19 20 ++ (sb20.val ++ leBytes32 byteWs) := by
+  have hs20 : secView dF cF 20 = secView dStream cStream 20 ++ (sb20.val ++ leBytes32 byteWs) := by
     rw [hsTail, hvp, ite_eq_left rfl, hflat, List.append_assoc]
   -- Finished stream and directory
   obtain ⟨hw, h21, hint, hm⟩ := writer_finish_ok hs hxF hfp hfin
@@ -2809,7 +2826,7 @@ private theorem extendingWriterFromWrites (hPacked : WritePackedNodesExtendingSp
       (by rw [leBytes32_length, hnml, ← Nat.mul_assoc]) hn8
   obtain ⟨hcHints, hu32Hints, -⟩ :=
     writtenSection32 streamBytes hdd h21 hmax (by decide) (by decide) hsec11 (count := hintWs.length / 2) (stride := 2) rfl
-      (by decide) (by omega)
+      (by decide) (Nat.mul_div_cancel' (Nat.dvd_of_mod_eq_zero hhintEven)).symm
   obtain ⟨hcHtbl, hu32Htbl, -⟩ :=
     writtenSection32 streamBytes hdd h21 hmax (by decide) (by decide) hsec12 (count := htblWs.length) (stride := 1) rfl
       (by decide) (by rw [Nat.one_mul])
@@ -2841,7 +2858,7 @@ private theorem extendingWriterFromWrites (hPacked : WritePackedNodesExtendingSp
     intro i hi p rw hp hrw
     by_cases hni : i < n1
     · exact record_prefix hbS1 hnS1 (Wt.prefixPacked i (hbn1 ▸ hni) p rw hp hrw)
-    · obtain ⟨rw', hrw', hdrop⟩ := hpRaw i p (by omega) hi hp
+    · obtain ⟨rw', hrw', hdrop⟩ := hpRaw i p (Nat.le_of_not_lt hni) hi hp
       rw [hrw] at hrw'; cases Result.ok_injective hrw'
       rw [← hdrop]
       exact writerRecordSuffix streamBytes hdd h21 hmax (by decide) (by decide) hsec0 hdiv1 rfl
@@ -2883,7 +2900,7 @@ private theorem extendingWriterFromWrites (hPacked : WritePackedNodesExtendingSp
     by_cases hni : i < n5
     · exact decodeNat_ext ⟨_, _, hbS5, hnS5⟩ hxB
         (Wt.prefixNats i (hbn5 ▸ hni) nv hnv)
-    · refine hnatDec B dir _ _ hreads hin1 hcNats (fun i hni hi => ?_) i nv (by omega) hi hnv
+    · refine hnatDec B dir _ _ hreads hin1 hcNats (fun i hni hi => ?_) i nv (Nat.le_of_not_lt hni) hi hnv
       exact writerRecordSuffix streamBytes hdd h21 hmax (by decide) (by decide) hsec4 hdiv5 rfl
         (by rw [hsb5l]) hnatl i hni hi
   have hdecStr : ∀ i (_ : i < arenaLen input.t.scope.strs) (s : alloc.sync.Arc String),
@@ -2892,7 +2909,7 @@ private theorem extendingWriterFromWrites (hPacked : WritePackedNodesExtendingSp
     by_cases hni : i < n6
     · exact decodeStr_ext ⟨_, _, hbS6, hnS6⟩ hxB
         (Wt.prefixStrs i (hbn6 ▸ hni) sv hsv)
-    · refine hstrDec B dir _ _ hreads hin2 hcStrs (fun i hni hi => ?_) i sv (by omega) hi hsv
+    · refine hstrDec B dir _ _ hreads hin2 hcStrs (fun i hni hi => ?_) i sv (Nat.le_of_not_lt hni) hi hsv
       exact writerRecordSuffix streamBytes hdd h21 hmax (by decide) (by decide) hsec5 hdiv6 rfl
         (by rw [hsb6l]) hstrl i hni hi
   have hdecBytes : ∀ i < arenaLen input.t.scope.byte_arrays, ∀ bs : alloc.sync.Arc (alloc.vec.Vec U8),
@@ -2901,7 +2918,7 @@ private theorem extendingWriterFromWrites (hPacked : WritePackedNodesExtendingSp
     by_cases hpre : i < first.val
     · exact decodeByteArray_ext ⟨_, _, hbS20, hnS20⟩ hxB
         (Wt.prefixByteArrays i (hfirstCount ▸ hpre) bs hbs)
-    · refine hbyteRead B dir _ _ hreads hin5 (fun j hj hj' => ?_) i bs (by omega) hi hbs
+    · refine hbyteRead B dir _ _ hreads hin5 (fun j hj hj' => ?_) i bs (Nat.le_of_not_lt hpre) hi hbs
       exact writerRecordSuffix streamBytes hdd h21 hmax (by decide) (by decide) hsec20 hdiv20 rfl
         (by rw [hsb20l]) hbyteLen j hj hj'
   have hdecLvl : ∀ i, i < arenaLen input.t.u.levels → ∀ u : level_ast.Univ,
@@ -2922,7 +2939,7 @@ private theorem extendingWriterFromWrites (hPacked : WritePackedNodesExtendingSp
     writerExtendedNameRow (hbDSize.trans hbn8.symm) Wt.prefixDisplay hbD
       (fun i row => decodeDisplay_ext (i := i) (v := row) nameSection hxB)
       (fun i after within cell row => hdecDispS i cell row after within)
-  exact extendingWriterReadback hDecode hTable input baseImg bootstrap source boot reg hok fnames fbounds lh tn htnVal nh dh pool4 pool5 idx sbB nodeCount nameCount hnodeCountVal
+  exact extendingWriterReadback hDecode hTable input baseImg (bootstrap.val ++ tailBytes) source boot reg hok fnames fbounds lh tn htnVal nh dh pool4 pool5 idx sbB nodeCount nameCount hnodeCountVal
     hnameCountVal ltbl hltbl ntbl hntbl dtbl hdtbl fnPairs hfnLen hfnGet hfnPerm fbPairs hfbLen hfbGet
     hfbOK hfbMem hlhLen hlhHash hnhLen hdhLen hnhHash hdhHash es recs hasc hesMem habsent hrl hl8 hidxA
     hdeclDec hintWs htblWs hHintsPost (closedSecs dF cF) h21 B streamBytes hboot dir hload hmax hdd hdcount hsec8
@@ -2944,8 +2961,8 @@ theorem extending_writer_decodes_of_sections
     (hDecls : WriteDeclsExtendingSpec) (hTable : StorageTableSpec)
     (hHints : WriteHintsExtendingSpec) :
     ExtendingWriterDecodes := by
-  intro hkl hsl W wi si abs input baseImg bootstrap source w0 w val fp boot reg hs hfp hok hbase hnew
-    hbody hchk hboot
+  intro hkl hsl W wi si abs input baseImg bootstrap sections tailBytes source w0 w val fp boot reg hs hfp hok hbase hnew
+    hbody hstream hchk hboot
   obtain ⟨Wt⟩ := hbase
   have hbase : ExtendingBaseOK input baseImg := ⟨Wt⟩
   have hx0 := writer_new hs hnew
@@ -3197,8 +3214,13 @@ theorem extending_writer_decodes_of_sections
   clear hbody
   have hbody := more
   clear more
-  obtain ⟨⟨r19, x19⟩, h19, hfin⟩ := bind_eq_ok hbody
-  obtain ⟨⟨⟩, rfl⟩ := writer_successful_result r19 hfin (by intro failure refused; rw [refused]; rfl)
+  obtain ⟨⟨r19, x19⟩, h19, more⟩ := bind_eq_ok hbody
+  clear hbody
+  have hbody := more
+  clear more
+  obtain ⟨⟨⟩, rfl⟩ := writer_successful_result r19 hbody (by intro failure refused; rw [refused]; rfl)
+  obtain ⟨⟨r20, x20⟩, h20s, hfin⟩ := bind_eq_ok hbody
+  obtain ⟨⟨⟩, rfl⟩ := writer_successful_result r20 hfin (by intro failure refused; rw [refused]; rfl)
   obtain ⟨pref, hpref, htail⟩ := bind_eq_ok hfin
   simp only [lift, Std.bind_ok, alloc.sync.Arc.deref] at hpref
   obtain ⟨sb20, hsb20, hpref⟩ := bind_eq_ok hpref
@@ -3209,13 +3231,13 @@ theorem extending_writer_decodes_of_sections
   cases returned
   cases Result.ok_injective hpref
   exact extendingWriterFromWrites hPacked hExtra hLevelArgs hWideMasks hNats hStrs hDecode hLevels
-    hNames hDecls hTable hHints hkl hsl wi si abs input baseImg bootstrap source w val boot reg hs hfp
-    hok hchk hboot Wt hbase hx0 rW0 hrW0 nW0 hnW0 rB0 hrB0 x1 fnames fbounds h1 x2 h2 x3 h3 x4 h4 x5
+    hNames hDecls hTable hHints hkl hsl wi si abs input baseImg bootstrap sections tailBytes source w val boot reg hs hfp
+    hok hstream hchk hboot Wt hbase hx0 rW0 hrW0 nW0 hnW0 rB0 hrB0 x1 fnames fbounds h1 x2 h2 x3 h3 x4 h4 x5
     pool1 h5 x6 pool2 h6 x7 lh h7 tn htnVal x8 pool3 nh dh h8 x9 pool4 idx h9 first hfirstRead nb hnb pool5 ranges hRanges
     sbW hsbW xW hWput x10
     h10 sbB hsbB xB hBput x11 h11 nodeCount nameCount hnodeCountVal hnameCountVal totalKeys
     htotVal x12 h12 ltbl hltbl x13 h13 ntbl hntbl x14 h14 dtbl hdtbl x15 h15 x16 h16 x17 h17
-    x18 h18 x19 h19 sb20 hsb20 xPrefix hPrefix htail
+    x18 h18 x19 h19 x20 h20s sb20 hsb20 xPrefix hPrefix htail
 
 /-! ### 7. Proof of `writeDeclsExtendingSpec` -/
 
@@ -7855,8 +7877,8 @@ private theorem nodup_length_le_of_subset {α : Type} :
     simp only [List.length_cons]
     omega
 
-/-- Complete `WriteBootstrapDecodes` pipeline theorem assembled from `encodeBootstrapLayoutSpec`,
-`encode_bootstrap_registry_of_parts`, `freshWriterDecodes_proved`, and
+/-- Complete `WriteBootstrapDecodes` pipeline theorem assembled from `encodeBootstrapHeadLayoutSpec`,
+`streamBootstrapModules_spec`, `encode_bootstrap_registry_of_parts`, `freshWriterDecodes_proved`, and
 `extendingWriterDecodes_proved`. -/
 theorem writeBootstrapDecodes_proved : WriteBootstrapDecodes := by
   intro hk hb W r wi si abs input sections toolchain reg w0 w fp hs hfp hst hviews
@@ -7918,9 +7940,11 @@ theorem writeBootstrapDecodes_proved : WriteBootstrapDecodes := by
       refine List.mem_filterMap.mpr ⟨k.val, List.mem_range.mpr (by omega), ?_⟩
       simp only [hlt32, ↓reduceDIte, hkEq]
       exact ite_eq_left ⟨d, hd⟩
+  obtain ⟨tailBytes, htailSpec, hstream⟩ :=
+    streamBootstrapModules_spec hs hviews
   obtain ⟨R, hdecReg, hbootReg, hregProps⟩ :=
-    encode_bootstrap_registry_of_parts encodeBootstrapLayoutSpec hk input sections toolchain reg
-      hviews hreg ds.length ⟨ds, hdsNodup, rfl, hdsMem⟩
+    encode_bootstrap_registry_of_parts encodeBootstrapHeadLayoutSpec hk input sections toolchain reg
+      tailBytes hviews hreg htailSpec ds.length ⟨ds, hdsNodup, rfl, hdsMem⟩
   have hbootPrem :
       ∀ (d : Directory) (V : ImageProjection),
         loadDirectory (formatOfWith true snapshot.BOOTSTRAP_SOURCE fp) (bytesOfL (abs w).bytes) = .ok d →
@@ -7928,7 +7952,7 @@ theorem writeBootstrapDecodes_proved : WriteBootstrapDecodes := by
         V.decls.toList.Pairwise (fun a b => a.name < b.name) →
         d.countOf DECLS = V.decls.size → d.countOf NAMES = V.display.size →
         (∀ row ∈ V.decls, row.name < 2 ^ 32) → (∀ row ∈ V.decls, (declK row).isSome) →
-        decodeRegistry (u8ListToUInt8 (alloc.vec.Vec.deref reg).val) (d.countOf DECLS) (d.countOf NAMES) = some R ∧
+        decodeRegistry (u8ListToUInt8 ((alloc.vec.Vec.deref reg).val ++ tailBytes)) (d.countOf DECLS) (d.countOf NAMES) = some R ∧
         RegistryOwnership V R ∧ RegistryLevelsClosed V R := by
     intro d V _ hrows hpw hcD hcN hlt32 hdeclK
     have hnamesEq : V.display.size = arenaLen input.env.names := by
@@ -7999,18 +8023,18 @@ theorem writeBootstrapDecodes_proved : WriteBootstrapDecodes := by
     cases bimg with
     | none =>
       obtain ⟨d, V, hd, hproj, hder, htab, hrows, hsecs⟩ :=
-        freshWriterDecodes_proved hk wi si abs input (alloc.vec.Vec.deref reg)
-          snapshot.BOOTSTRAP_SOURCE w0 w val true (some R) hs hfp hst hrw henc hchk hbootPrem
+        freshWriterDecodes_proved hk wi si abs input (alloc.vec.Vec.deref reg) sections tailBytes
+          snapshot.BOOTSTRAP_SOURCE w0 w val true (some R) hs hfp hst hrw henc hstream hchk hbootPrem
       rw [hregDeref] at hsecs
-      exact ⟨d, V, R, hd, hproj, hder, Leap.Image.decode_eq_some.mpr ⟨V, hproj, hder, rfl⟩,
-        htab, hrows, hsecs, hbootReg⟩
+      exact ⟨d, V, R, tailBytes, hd, hproj, hder, Leap.Image.decode_eq_some.mpr ⟨V, hproj, hder, rfl⟩,
+        htab, hrows, hsecs, hbootReg, htailSpec⟩
     | some img =>
       have hbi : baseOpt = some img := shared_base_image_reply_coherent hcoh hbimg
       obtain ⟨d, V, hd, hproj, hder, htab, hrows, hsecs⟩ :=
-        extendingWriterDecodes_proved hk hb wi si abs input img (alloc.vec.Vec.deref reg)
-          snapshot.BOOTSTRAP_SOURCE w0 w val true (some R) hs hfp hst (hbase img hbi) hrw henc hchk hbootPrem
+        extendingWriterDecodes_proved hk hb wi si abs input img (alloc.vec.Vec.deref reg) sections tailBytes
+          snapshot.BOOTSTRAP_SOURCE w0 w val true (some R) hs hfp hst (hbase img hbi) hrw henc hstream hchk hbootPrem
       rw [hregDeref] at hsecs
-      exact ⟨d, V, R, hd, hproj, hder, Leap.Image.decode_eq_some.mpr ⟨V, hproj, hder, rfl⟩,
-        htab, hrows, hsecs, hbootReg⟩
+      exact ⟨d, V, R, tailBytes, hd, hproj, hder, Leap.Image.decode_eq_some.mpr ⟨V, hproj, hder, rfl⟩,
+        htab, hrows, hsecs, hbootReg, htailSpec⟩
 
 end Layered.Check

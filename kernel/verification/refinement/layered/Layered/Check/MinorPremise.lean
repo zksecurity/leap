@@ -18,6 +18,8 @@ open Leap.Refinement.Terms Leap.Refinement.Levels Layered.Terms Layered.Nbe Laye
 
 namespace Layered.Check
 
+variable {scope : CheckScope}
+
 variable {rows : U32 → Option env.Decl}
 
 /-- The raw data of a recursive field: the field local, the family index, the index arguments of
@@ -161,10 +163,10 @@ theorem length_lt_of_pairwise_pos {qs : List (U32 × RawTerm)} (hp : qs.Pairwise
 
 /-- `Terms::app` on the engine's terms as a checker step. -/
 theorem app_post {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {f a i : U32} {t' : term.Terms} {rf ra : RawTerm}
-    (hinv : Inv (engineWorld en) G Δ en) (ho : OuterOK rows en)
+    (hinv : Inv (scopedEngineWorld scope en) G Δ en) (ho : OuterOK rows en)
     (hf : RawTermDenotes (termCell en.t.scope) f rf) (ha : RawTermDenotes (termCell en.t.scope) a ra)
     (h : term.Terms.app en.t f a = Result.ok (i, t')) :
-    QuotePost rows G Δ en { en with t := t' } G ∧ RawTermDenotes (termCell t'.scope) i (.app rf ra) := by
+    QuotePost scope rows G Δ en { en with t := t' } G ∧ RawTermDenotes (termCell t'.scope) i (.app rf ra) := by
   unfold term.Terms.app at h
   obtain ⟨hinv', ho', hX, hxN, hxL, hr⟩ :=
     hinv.node_step ho (n := .App f a) (r := .app rf ra) ⟨rf, ra, rfl, hf, ha⟩ h
@@ -179,7 +181,7 @@ theorem minor_premise_loop_ok (inds : Slice inductive.Ind) (params levels motive
       inductive.minor_premise_loop inds params levels motives c c1 fields ret idx is cf cv cv1 mt mt1 ihs
         recursive opened s iter i s1 s2 s3 s4 e c2 s5 s6 s7 e1 c3 = Result.ok out →
       ∀ z recs ck', out = .inr (z, recs, ck') →
-      ∀ (G : Ghost) (Δ : Ctx), Inv (engineWorld c.en) G Δ c.en → OuterOK rows c.en → c.en.locals.val ≠ [] → GadgetsInv c.en.t rows c.gadgets →
+      ∀ (G : Ghost) (Δ : Ctx), Inv (scopedEngineWorld scope c.en) G Δ c.en → OuterOK rows c.en → c.en.locals.val ≠ [] → GadgetsInv c.en.t rows c.gadgets →
       ∀ mqs, List.Forall₂ (VarOK c.en.t.scope c.en.locals) motives.val mqs →
       ∀ pqs, List.Forall₂ (VarOK c.en.t.scope c.en.locals) params.val pqs →
       ∀ fqs, OpenedRun c.en.t.scope c.en.locals fields.val fqs → (∀ q ∈ fqs, 0 < q.1.val) →
@@ -188,7 +190,7 @@ theorem minor_premise_loop_ok (inds : Slice inductive.Ind) (params levels motive
       ∀ shR, List.Forall₂ (ShapeDen c.en.t.scope) (sliceRest iter.snd) shR → fqR.length = shR.length →
       ∀ ihqs, OpenedRun c.en.t.scope c.en.locals ihs.val ihqs → (∀ q ∈ ihqs, 0 < q.1.val) →
       ∀ rmt, RawTermDenotes (termCell c.en.t.scope) mt1 rmt →
-      ∃ G' w zq new, QuotePost rows G Δ c.en ck'.en G' ∧ GadgetsInv ck'.en.t rows ck'.gadgets ∧ GadgetsStep c ck' ∧
+      ∃ G' w zq new, QuotePost scope rows G Δ c.en ck'.en G' ∧ GadgetsInv ck'.en.t rows ck'.gadgets ∧ GadgetsStep c ck' ∧
         MinorWalk ck'.gadgets params.val.length inds.val levels.val pqs mqs oqs fqR shR w ∧
         recs.val = recursive.val ++ new ∧ List.Forall₂ (RecEntry ck'.en.t.scope ck'.en.locals) new (w.map Prod.fst) ∧
         VarOK ck'.en.t.scope ck'.en.locals z zq ∧
@@ -196,7 +198,7 @@ theorem minor_premise_loop_ok (inds : Slice inductive.Ind) (params levels motive
         (∃ hs, OpenedRun ck'.en.t.scope ck'.en.locals hs (ihqs ++ w.map Prod.snd)) ∧
         (recOpened w ++ [zq]).Pairwise (fun a b => a.1.val < b.1.val) ∧
         (∀ q ∈ recOpened w ++ [zq], c.en.locals.val.length ≤ q.1.val) ∧
-        NewLocalsReplayed c.en ck'.en G' Δ := by
+        NewLocalsReplayed scope c.en ck'.en G' Δ := by
   partial_induct inductive.minor_premise_loop
   intro loop ih c c1 fields ret idx is cf cv cv1 mt mt1 ihs recursive opened s iter i s1 s2 s3 s4 e c2 s5 sq6 sq7 e1 c3
     out h z recs ck' hout G Δ hinv ho hne hgI mqs hmq pqs hps fqs hfq hfpos oqs hoq fqR hfR shR hsR hlenR ihqs hih
@@ -473,12 +475,12 @@ theorem minor_premise_loop_ok (inds : Slice inductive.Ind) (params levels motive
       have hlocTB : ck2.en.locals = ckT.en.locals := by
         obtain ⟨_, hck2, -⟩ := checker_bind_scope hbd
         rw [hck2]
-      have hrep03 : NewLocalsReplayed c.en ck3.en G3 Δ :=
+      have hrep03 : NewLocalsReplayed scope c.en ck3.en G3 Δ :=
         ((hrep1.trans (hxT.trans hqB) (.of_same_locals hlocTB)).trans hq3 (.of_push hloc3 hrep3))
       have hst03 : GadgetsStep c ck3 :=
-        hstT.trans (.inl hg3eq) hT3.xN hT3.xL hT3.env hT3.context
+        hstT.trans (.inl hg3eq) hq1.outer.store.terms.store hq3.outer.store.terms.store hT3.xN hT3.xL hT3.env hT3.context
       refine ⟨G', ((fq, idx1.val, _, xq), (x2, _)) :: w, zq, (f, idx1, is1, xs) :: new, h03.trans hq',
-        hgR, hst03.trans hstR hq'.xN hq'.xL hq'.env hq'.context,
+        hgR, hst03.trans hstR hq3.outer.store.terms.store hq'.outer.store.terms.store hq'.xN hq'.xL hq'.env hq'.context,
         .recur ⟨rfl, rbM, rbF, ind, mq, by simpa [hlo] using hpeel,
           hfp.gadgets_mono fun _ hg => hstR.keep (by rw [hg3eq]; exact hg), by rw [← hrun.1.length_eq, hwsl, hn0],
           hind, hmqi, hhead, hlenS, forall₂_rtd_functional hpS
@@ -560,14 +562,14 @@ theorem minor_premise_ok {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker} {c : in
     {shapes : Slice (Option (U32 × Usize))} {inds : Slice inductive.Ind} {params levels motives : Slice U32}
     {z : U32} {fields : alloc.vec.Vec U32} {recs : alloc.vec.Vec (U32 × Usize × alloc.vec.Vec U32 × alloc.vec.Vec U32)}
     (h : inductive.minor_premise ck c shapes inds params levels motives = Result.ok (.Ok (z, fields, recs), ck'))
-    (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
+    (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
     (hne : ck.en.locals.val ≠ [])
     {rc : RawTerm} (hrc : RawTermDenotes (termCell ck.en.t.scope) c.d.ty rc)
     {pqs : List (U32 × RawTerm)} (hps : List.Forall₂ (VarOK ck.en.t.scope ck.en.locals) params.val pqs)
     {mqs : List (U32 × RawTerm)} (hmq : List.Forall₂ (VarOK ck.en.t.scope ck.en.locals) motives.val mqs)
     {shR : List (Option (RawTerm × Nat))} (hsh : List.Forall₂ (ShapeDen ck.en.t.scope) shapes.val shR)
     (hgI : GadgetsInv ck.en.t rows ck.gadgets) :
-    ∃ G' rbP fqs rbF w zq, ∃ (idx : Nat) (ind : inductive.Ind) (mq : U32 × RawTerm), QuotePost rows G Δ ck.en ck'.en G' ∧ GadgetsInv ck'.en.t rows ck'.gadgets ∧ GadgetsStep ck ck' ∧
+    ∃ G' rbP fqs rbF w zq, ∃ (idx : Nat) (ind : inductive.Ind) (mq : U32 × RawTerm), QuotePost scope rows G Δ ck.en ck'.en G' ∧ GadgetsInv ck'.en.t rows ck'.gadgets ∧ GadgetsStep ck ck' ∧
       PeelRaw rc params.val.length rbP ∧
       (∃ h, RawTermDenotes (termCell ck'.en.t.scope) h (rbP.substBlock (pqs.map fun q => RawTerm.free q.1) 0)) ∧
       OpenedRun ck'.en.t.scope ck'.en.locals fields.val fqs ∧
@@ -596,7 +598,7 @@ theorem minor_premise_ok {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker} {c : in
             ((pqs.map fun q => RawTerm.free q.1).foldl .app (.const c.d.name levels.val))))) ∧
       (minorOpened fqs w zq).Pairwise (fun a b => a.1.val < b.1.val) ∧
       (∀ q ∈ minorOpened fqs w zq, ck.en.locals.val.length ≤ q.1.val) ∧
-      NewLocalsReplayed ck.en ck'.en G' Δ := by
+      NewLocalsReplayed scope ck.en ck'.en G' Δ := by
   unfold inductive.minor_premise at h
   obtain ⟨⟨r, ck1⟩, hcf, h⟩ := bind_eq_ok h
   simp only [Aeneas.Std.uncurry_apply_pair] at h
@@ -708,7 +710,7 @@ theorem minor_premise_ok {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker} {c : in
   have hl01 : ck.en.locals.val.length ≤ ck1.en.locals.val.length := by
     obtain ⟨ad, had⟩ := hq1.locals; rw [had]; simp
   refine ⟨G', rbP, fqs, rbF, w, zq, idx.val, ind, mq, h04.trans hq', hgR,
-    hst1.trans (show GadgetsStep ck1 ck' from hstR) hT.xN hT.xL hT.env hT.context,
+    hst1.trans (show GadgetsStep ck1 ck' from hstR) hq1.outer.store.terms.store hq'.outer.store.terms.store hT.xN hT.xL hT.env hT.context,
     hpeel, ⟨hP, hhP.mono hT.xN.cells⟩, hrun.grow hT.xN hT.locals, hfresh, hfp.gadgets_mono fun _ hg => hstR.keep hg, hind, hmqi, hhead, hlenS, forall₂_rtd_functional hpS (varOK_args hps1), hw, ?_, hz,
     by rw [hzq]; simp, by simpa using hhs, ⟨_, hret.mono hT.xN.cells⟩, ⟨_, hrA.mono hq'.xN.cells⟩, ?_, ?_,
     (hrep1.trans hx1 (.of_same_locals rfl)).trans hq' hrep'⟩
@@ -796,12 +798,12 @@ theorem minor_premises_loop_ok (inds : Slice inductive.Ind) (params levels motiv
     ∀ iter ck minors ctor_args out,
       inductive.minor_premises_loop inds params levels motives iter ck minors ctor_args = Result.ok out →
       ∀ ms cas ck', out = (.Ok (ms, cas), ck') →
-      ∀ (G : Ghost) (Δ : Ctx), Inv (engineWorld ck.en) G Δ ck.en → OuterOK rows ck.en → ck.en.locals.val ≠ [] → GadgetsInv ck.en.t rows ck.gadgets →
+      ∀ (G : Ghost) (Δ : Ctx), Inv (scopedEngineWorld scope ck.en) G Δ ck.en → OuterOK rows ck.en → ck.en.locals.val ≠ [] → GadgetsInv ck.en.t rows ck.gadgets →
       ∀ pqs, List.Forall₂ (VarOK ck.en.t.scope ck.en.locals) params.val pqs →
       ∀ mqs, List.Forall₂ (VarOK ck.en.t.scope ck.en.locals) motives.val mqs →
       ∀ crs, List.Forall₂ (CtorRaw ck.en.t.scope) ((sliceRest iter.fst).zip (sliceRest iter.snd)) crs →
         (sliceRest iter.fst).length = (sliceRest iter.snd).length →
-      ∃ G' newM newA, QuotePost rows G Δ ck.en ck'.en G' ∧ GadgetsInv ck'.en.t rows ck'.gadgets ∧ GadgetsStep ck ck' ∧
+      ∃ G' newM newA, QuotePost scope rows G Δ ck.en ck'.en G' ∧ GadgetsInv ck'.en.t rows ck'.gadgets ∧ GadgetsStep ck ck' ∧
         ms.val = minors.val ++ newM ∧ cas.val = ctor_args.val ++ newA ∧ newM.length = newA.length ∧
         ∃ opens : List (List (U32 × RawTerm)), opens.length = newM.length ∧
         List.Forall₂ (fun cr x => MinorCert ck'.en.t.scope ck'.en.locals ck'.gadgets ck.en.locals.val.length
@@ -809,7 +811,7 @@ theorem minor_premises_loop_ok (inds : Slice inductive.Ind) (params levels motiv
         opens.flatten.Pairwise (fun a b => a.1.val < b.1.val) ∧ (∀ q ∈ opens.flatten, ck.en.locals.val.length ≤ q.1.val) ∧
         (∃ Mq, List.Forall₂ (VarOK ck'.en.t.scope ck'.en.locals) newM Mq ∧
           Mq.Pairwise (fun a b => a.1.val < b.1.val) ∧ ∀ q ∈ Mq, ck.en.locals.val.length ≤ q.1.val) ∧
-        NewLocalsReplayed ck.en ck'.en G' Δ := by
+        NewLocalsReplayed scope ck.en ck'.en G' Δ := by
   partial_induct inductive.minor_premises_loop
   intro loop ih iter ck minors ctor_args out h ms cas ck' hout G Δ hinv ho hne hgI pqs hps mqs hmq crs hcr hlen
   subst hout
@@ -857,7 +859,7 @@ theorem minor_premises_loop_ok (inds : Slice inductive.Ind) (params levels motiv
       obtain ⟨ad, had⟩ := hq1.locals; rw [had]; simp
     have hzlt : zq.1.val < ck1.en.locals.val.length := hz.lt_len
     refine ⟨G', minor :: newM, (fields, recursive) :: newA, hq1.trans hq', hgR,
-      hst1.trans hstR hq'.xN hq'.xL hq'.env hq'.context,
+      hst1.trans hstR hq1.outer.store.terms.store hq'.outer.store.terms.store hq'.xN hq'.xL hq'.env hq'.context,
       by rw [hms, Layered.Nbe.vec_push hm1v]; simp, by rw [has, Layered.Nbe.vec_push ha1v]; simp,
       by simp [hlMA], minorOpened fqs w zq :: opens, by simp [hlo],
       .cons ?_ (hcerts.imp fun _ _ hc => hc.mono (TermArenasExtend.refl _) ⟨[], by simp⟩ hl01 fun _ h => h), ?_, ?_,
@@ -888,14 +890,14 @@ theorem minor_premises_ok {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker} {ctors
     {params levels motives : Slice U32} {ms : alloc.vec.Vec U32}
     {cas : alloc.vec.Vec (alloc.vec.Vec U32 × alloc.vec.Vec (U32 × Usize × alloc.vec.Vec U32 × alloc.vec.Vec U32))}
     (h : inductive.minor_premises ck ctors shapes inds params levels motives = Result.ok (.Ok (ms, cas), ck'))
-    (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
+    (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
     (hne : ck.en.locals.val ≠ [])
     {pqs : List (U32 × RawTerm)} (hps : List.Forall₂ (VarOK ck.en.t.scope ck.en.locals) params.val pqs)
     {mqs : List (U32 × RawTerm)} (hmq : List.Forall₂ (VarOK ck.en.t.scope ck.en.locals) motives.val mqs)
     {crs : List (inductive.Ctor × RawTerm × List (Option (RawTerm × Nat)))}
     (hcr : List.Forall₂ (CtorRaw ck.en.t.scope) (ctors.val.zip shapes.val) crs)
     (hlen : ctors.val.length = shapes.val.length) (hgI : GadgetsInv ck.en.t rows ck.gadgets) :
-    ∃ G', QuotePost rows G Δ ck.en ck'.en G' ∧ GadgetsInv ck'.en.t rows ck'.gadgets ∧ GadgetsStep ck ck' ∧
+    ∃ G', QuotePost scope rows G Δ ck.en ck'.en G' ∧ GadgetsInv ck'.en.t rows ck'.gadgets ∧ GadgetsStep ck ck' ∧
       ms.val.length = cas.val.length ∧
       ∃ opens : List (List (U32 × RawTerm)), opens.length = ms.val.length ∧
       List.Forall₂ (fun cr x => MinorCert ck'.en.t.scope ck'.en.locals ck'.gadgets ck.en.locals.val.length
@@ -903,7 +905,7 @@ theorem minor_premises_ok {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker} {ctors
       opens.flatten.Pairwise (fun a b => a.1.val < b.1.val) ∧ (∀ q ∈ opens.flatten, ck.en.locals.val.length ≤ q.1.val) ∧
       (∃ Mq, List.Forall₂ (VarOK ck'.en.t.scope ck'.en.locals) ms.val Mq ∧
         Mq.Pairwise (fun a b => a.1.val < b.1.val) ∧ ∀ q ∈ Mq, ck.en.locals.val.length ≤ q.1.val) ∧
-      NewLocalsReplayed ck.en ck'.en G' Δ := by
+      NewLocalsReplayed scope ck.en ck'.en G' Δ := by
   unfold inductive.minor_premises at h
   obtain ⟨i, hi, h⟩ := bind_eq_ok h
   unfold core.slice.Slice.iter at hi

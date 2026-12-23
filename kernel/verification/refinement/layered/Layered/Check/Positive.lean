@@ -26,9 +26,12 @@ open Leap.Refinement.Levels Layered.Terms Layered.Nbe Layered.Nbe.Physical
 
 namespace Layered.Check
 
+variable {scope : CheckScope}
+
 theorem QuotePost.with_budget {rows : U32 → Option env.Decl} {G G' : Ghost} {Δ : Ctx} {en en' : nbe.Engine}
-    (h : QuotePost rows G Δ en en' G') (b : limits.Budget) : QuotePost rows G Δ en { en' with budget := b } G' := by
-  have hW : engineWorld { en' with budget := b } = engineWorld en' := engineWorld_congr rfl rfl rfl rfl
+    (h : QuotePost scope rows G Δ en en' G') (b : limits.Budget) : QuotePost scope rows G Δ en { en' with budget := b } G' := by
+  have hW : scopedEngineWorld scope { en' with budget := b } = scopedEngineWorld scope en' :=
+    congrArg scope.world (engineWorld_congr rfl rfl rfl rfl)
   refine ⟨?_, h.outer.with_budget b, h.ext, h.ghost, h.xN, h.xL, h.env, h.context, h.known, h.locals, h.d, ?_, h.generation, h.native,
     h.verdictKnown⟩
   · rw [hW]; exact h.inv.with_budget b
@@ -107,13 +110,13 @@ world of the checker's engine and appends the local; the engine invariant moves 
 written engine. -/
 theorem checked_local_ok {rows : U32 → Option env.Decl} {G : Ghost} {Δ : Ctx}
     {ck ck' : check.Checker} {ty r : U32} {binder : Option U32}
-    (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
+    (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
     (h : check.Checker.checked_local ck ty binder = Result.ok (.Ok r, ck')) :
     ∃ x : U32, x.val = ck.en.locals.val.length ∧ ck'.en.locals.val = ck.en.locals.val ++ [(ty, none)] ∧
       StoreOK ck'.en.t.u.levels ck'.en.t.scope ∧ TermArenasExtend ck.en.t.scope ck'.en.t.scope ∧
       ScopeOnly ck.en.t ck'.en.t ∧ termCell ck'.en.t.scope r.val = some (.Free x) ∧
       ck'.en.env = ck.en.env ∧ ck'.en.context = ck.en.context ∧ ck'.en.known = ck.en.known ∧
-      ck'.gadgets = ck.gadgets ∧ ∃ G', QuotePost rows G Δ ck.en ck'.en G' ∧ ∃ τ, Replays (engineWorld ck'.en) G'.locals Δ (.infer .full CEnv.empty ty τ) := by
+      ck'.gadgets = ck.gadgets ∧ ∃ G', QuotePost scope rows G Δ ck.en ck'.en G' ∧ ∃ τ, Replays (scopedEngineWorld scope ck'.en) G'.locals Δ (.infer .full CEnv.empty ty τ) := by
   unfold check.Checker.checked_local at h
   obtain ⟨⟨rr, en1⟩, hi, h⟩ := bind_eq_ok h
   cases rr with
@@ -124,7 +127,7 @@ theorem checked_local_ok {rows : U32 → Option env.Decl} {G : Ghost} {Δ : Ctx}
     have hroot : EnvRep (EngineRd ck.en) nbe.ROOT CEnv.empty := envRep_root_id hinv.cache.substRoots
     have hrootA : (G.handles.env nbe.ROOT).Allows Δ := by rw [hinv.cache.substRootsOrigin.1]; trivial
     obtain ⟨G1, hp1, hinfOut⟩ :=
-      engine_infer_sound (engineWorld ck.en) hinv hroot CEnv.Below.root hrootA hinf
+      engine_infer_sound (scopedEngineWorld scope ck.en) hinv hroot CEnv.Below.root hrootA hinf
     cases ri with
     | Err failure =>
       obtain ⟨_, he⟩ := verdict_err (f := failure) hi
@@ -132,13 +135,16 @@ theorem checked_local_ok {rows : U32 → Option env.Decl} {G : Ghost} {Δ : Ctx}
     | Ok val =>
       obtain ⟨-, rfl⟩ := verdict_ok (v := val) hi
       obtain ⟨τ, -, -, -, hvEv⟩ := hinfOut
-      have hvEv' : ScopedEvidence (engineWorld ck.en) G1 (evalOrigin (engineWorld ck.en) Δ G.handles nbe.ROOT ty)
+      have hvEv' : ScopedEvidence (scopedEngineWorld scope ck.en) G1 (evalOrigin (scopedEngineWorld scope ck.en) Δ G.handles nbe.ROOT ty)
           Δ.scope (.infer .full CEnv.empty ty τ) := hvEv
-      have hR : Replays (engineWorld ck.en) G1.locals Δ (.infer .full CEnv.empty ty τ) :=
+      have hR : Replays (scopedEngineWorld scope ck.en) G1.locals Δ (.infer .full CEnv.empty ty τ) :=
         Replays.of_frames (fun Δ' hf => ScopedEvidence.oreplay hp1.inv.frame.scopeEntry hvEv' (.refl _)
           (fun _ _ _ h => h) Δ' hf) (evalOrigin_allows_of_env hrootA)
       obtain ⟨ho1, hW1⟩ := ho.of_post hp1
-      have hinv1 : Inv (engineWorld en1) G1 Δ en1 := hW1 ▸ hp1.inv
+      have hinv1 : Inv (scopedEngineWorld scope en1) G1 Δ en1 := by
+        unfold scopedEngineWorld
+        rw [hW1]
+        exact hp1.inv
       obtain ⟨⟨i, self1⟩, hloc, h⟩ := bind_eq_ok h
       obtain ⟨hri, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
       cases hri
@@ -147,7 +153,7 @@ theorem checked_local_ok {rows : U32 → Option env.Decl} {G : Ghost} {Δ : Ctx}
         checker_local_ok (ck := { ck with en := en1 }) ho1.store hloc
       obtain ⟨hinv2, ho2, hX2⟩ := hinv1.term_step ho1 hlv hst (by rw [hu]; exact ho1.levels)
         (ho1.inst.scope_grow hsc hxt) hxt (by rw [hu]; exact ArenaExtends.refl _)
-      have hq2 : QuotePost rows G1 Δ en1 { en1 with t := t', locals := lv, local_binders := lb } G1 :=
+      have hq2 : QuotePost scope rows G1 Δ en1 { en1 with t := t', locals := lv, local_binders := lb } G1 :=
         ⟨hinv2, ho2, .refl _, .refl _ _, hxt, by rw [hu]; exact ArenaExtends.refl _, rfl, rfl, rfl, ⟨_, hlv⟩, rfl,
           hX2, rfl, rfl, rfl⟩
       have hq := (QuotePost.of_engine ho hp1).trans hq2
@@ -211,8 +217,8 @@ theorem positive_loop_ok (rows : U32 → Option env.Decl)
       ∀ o, r = .Ok o → c.en.env = ev → c.en.context = cx →
       StoreOK c.en.t.u.levels c.en.t.scope → LevelArenaWF c.en.t.u.levels → InstOK c.en.t →
       EnvOK c.en.t ev cx rows → TermArenasExtend nodes0 c.en.t.scope →
-      ∀ (G : Ghost) (Δ : Ctx), Inv (engineWorld c.en) G Δ c.en → OuterOK rows c.en → ∀ raw, RawTermDenotes (termCell c.en.t.scope) e raw →
-        (∃ G', QuotePost rows G Δ c.en ck'.en G') ∧
+      ∀ (G : Ghost) (Δ : Ctx), Inv (scopedEngineWorld scope c.en) G Δ c.en → OuterOK rows c.en → ∀ raw, RawTermDenotes (termCell c.en.t.scope) e raw →
+        (∃ G', QuotePost scope rows G Δ c.en ck'.en G') ∧
         PosState c ck' rows ∧
         PosOutcome c ck' rows
           (fun a => ¬ Occ (alloc.vec.Vec.deref names).val
@@ -252,7 +258,7 @@ theorem positive_loop_ok (rows : U32 → Option env.Decl)
         cases ri with
         | Err _ => simp [core.result.Result.is_ok] at hbb
         | Ok u =>
-          have havoid := has_occ_false hr hocc
+          have havoid := has_occ_false hok.terms.store hr hocc
           rw [hev] at havoid
           have hind := independent_sound hok.terms hr hri
           refine ⟨⟨G, QuotePost.refl hinv ho⟩, ⟨hok, hlw, hinst, by rw [hev, hcx]; exact hE, TermArenasExtend.refl _,
@@ -274,13 +280,13 @@ theorem positive_loop_ok (rows : U32 → Option env.Decl)
     have hE1 : EnvOK ck1.en.t ev cx rows := hE.grow hx1 hlw.mem hlw1.mem hl1
     have hr1 : RawTermDenotes (termCell ck1.en.t.scope) e raw := hr.mono hx1.cells
     have hx01 : TermArenasExtend nodes0 ck1.en.t.scope := hx0.trans hx1
-    have hq1 : QuotePost rows G Δ c.en ck1.en G := by
+    have hq1 : QuotePost scope rows G Δ c.en ck1.en G := by
       obtain ⟨hi, hoo, hX⟩ := Layered.Nbe.Physical.Inv.term_step hinv ho (t' := ck1.en.t) (lv := c.en.locals)
         (lb := c.en.local_binders) (xs := []) (by simp) hok1 hlw1 hinst1 hx1 hl1
       have he := congrArg check.Checker.en hck1
       rw [he]
       exact QuotePost.of_terms hi hoo hx1 hl1 hX
-    have hinv1 : Inv (engineWorld ck1.en) G Δ ck1.en ∧ OuterOK rows ck1.en := ⟨hq1.inv, hq1.outer⟩
+    have hinv1 : Inv (scopedEngineWorld scope ck1.en) G Δ ck1.en ∧ OuterOK rows ck1.en := ⟨hq1.inv, hq1.outer⟩
     obtain ⟨s2, hs2, h⟩ := bind_eq_ok h
     cases o1 with
     | some contractum =>
@@ -296,9 +302,9 @@ theorem positive_loop_ok (rows : U32 → Option env.Decl)
       | Ok _ =>
         cases Result.ok_injective hs2
         simp only [Aeneas.Std.uncurry_apply_pair] at h
-        have budgetWorld : engineWorld { ck1.en with budget := bud } = engineWorld ck1.en :=
-          engineWorld_congr rfl rfl rfl rfl
-        have budgetInv : Inv (engineWorld { ck1.en with budget := bud }) G Δ
+        have budgetWorld : scopedEngineWorld scope { ck1.en with budget := bud } = scopedEngineWorld scope ck1.en :=
+          congrArg scope.world (engineWorld_congr rfl rfl rfl rfl)
+        have budgetInv : Inv (scopedEngineWorld scope { ck1.en with budget := bud }) G Δ
             { ck1.en with budget := bud } := by
           rw [budgetWorld]
           exact hinv1.1.with_budget bud
@@ -308,7 +314,7 @@ theorem positive_loop_ok (rows : U32 → Option env.Decl)
             budgetInv (hinv1.2.with_budget bud) raw1 hraw1
         refine ⟨⟨GR, (hq1.with_budget bud).trans hqR⟩, ⟨hsok, hslw, hsinst, hsE, hx1.trans hsx, hl1.trans hsl, hsenv.trans henv1, hsctx.trans hctx1,
           hskn.trans hkn1, fun hg => hsG (hg.of_eq hgad1 hx1 hl1 : GadgetsInv ck1.en.t rows ck1.gadgets),
-          GadgetsStep.trans (.inl hgad1) cache hsx hsl hsenv hsctx, added,
+          GadgetsStep.trans (.inl hgad1) cache hok1.terms.store hsok.terms.store hsx hsl hsenv hsctx, added,
           by rw [hadded]; change ck1.en.locals.val ++ _ = _; rw [hloc1]⟩,
           raw', ps, .expose (hstep.mono hsx hsl) hsteps, fun k hk => ?_, hnone, hsome, fun hg => ?_⟩
         · rw [hfresh k hk]; change ck1.en.locals.val.length + k = _; rw [hloc1]
@@ -323,7 +329,7 @@ theorem positive_loop_ok (rows : U32 → Option env.Decl)
       split at hs2
       · -- `Π a b`: peel a clean domain
         rename_i a b
-        have view := view_node_cell hn hcell
+        have view := view_node_cell hok1.terms.store.packed hok1.terms.store.extra hn hcell
         subst node
         obtain ⟨ra, rb, rfl, hra, hrb⟩ := raw_inv hcell hr1
         obtain ⟨b1, hb1, hs2⟩ := bind_eq_ok hs2
@@ -373,13 +379,13 @@ theorem positive_loop_ok (rows : U32 → Option env.Decl)
               have hx13 : TermArenasExtend ck1.en.t.scope t3.scope := hx2.trans hx3
               have hl13 : ArenaExtends ck1.en.t.u.levels t3.u.levels := by rw [hu3]; exact ArenaExtends.refl _
               have hE3 : EnvOK t3 ev cx rows := hE1.grow hx13 hlw1.mem hlw3.mem hl13
-              have havoidA := has_occ_false hra hb1
+              have havoidA := has_occ_false hok1.terms.store hra hb1
               rw [henv1, hev] at havoidA
               have hindA := independent_sound hok1.terms hra hri
-              have hinv3 : Inv (engineWorld ({ ck2 with en := { ck2.en with t := t3 } } : check.Checker).en) G2 Δ
+              have hinv3 : Inv (scopedEngineWorld scope ({ ck2 with en := { ck2.en with t := t3 } } : check.Checker).en) G2 Δ
                     ({ ck2 with en := { ck2.en with t := t3 } } : check.Checker).en ∧
                   OuterOK rows ({ ck2 with en := { ck2.en with t := t3 } } : check.Checker).en ∧
-                  QuotePost rows G2 Δ ck2.en { ck2.en with t := t3 } G2 := by
+                  QuotePost scope rows G2 Δ ck2.en { ck2.en with t := t3 } G2 := by
                 obtain ⟨hi, hoo, hX⟩ := hq2.inv.term_step hq2.outer (t' := t3) (lv := ck2.en.locals)
                   (lb := ck2.en.local_binders) (xs := []) (by simp) hok3 hlw3 hinst3 hx3
                   (by rw [hso]; exact ArenaExtends.refl _)
@@ -401,17 +407,17 @@ theorem positive_loop_ok (rows : U32 → Option env.Decl)
                 ⟨hsok, hslw, hsinst, hsE, hx1.trans (hx13.trans hsx), hl1.trans (hl13.trans hsl),
                 hsenv.trans (henv2.trans henv1), hsctx.trans (hctx2.trans hctx1),
                 hskn.trans (hkn2.trans hkn1),
-                fun hg => hsG ((gadgets_after (by rw [henv1, hev]; exact hE1.table)
+                fun hg => hsG ((gadgets_after hok1.terms.store (by rw [henv1, hev]; exact hE1.table)
                   (hg.of_eq hgad1 hx1 hl1) hsomeg hnoneg).of_eq hgad2 hx13 hl13 : GadgetsInv t3 rows ck2.gadgets),
                 GadgetsStep.trans (.inl hgad1)
-                  (GadgetsStep.of_call hsomeg hnoneg (cache.keep hgad2) (hx13.trans hsx) (hl13.trans hsl)
+                  (GadgetsStep.of_call hsomeg hnoneg (cache.keep hgad2) hok1.terms.store hsok.terms.store (hx13.trans hsx) (hl13.trans hsl)
                     (hsenv.trans henv2) (hsctx.trans hctx2))
-                  (hx13.trans hsx) (hl13.trans hsl) (hsenv.trans henv2) (hsctx.trans hctx2), _, hlocs⟩,
+                  hok1.terms.store hsok.terms.store (hx13.trans hsx) (hl13.trans hsl) (hsenv.trans henv2) (hsctx.trans hctx2), _, hlocs⟩,
                 raw', (x, A1) :: ps, .peel havoidA (fun y hy i hi => hindA y hy i (hx01.cells _ _ hi)) ⟨_, _, hUn⟩ hsteps,
                 fun k hk => ?_, hnone, fun e' xs' hs => ?_, fun hg => ?_⟩
               rotate_left 2
               · have hgI3 : GadgetsInv t3 rows ck2.gadgets :=
-                  (gadgets_after (by rw [henv1, hev]; exact hE1.table)
+                  (gadgets_after hok1.terms.store (by rw [henv1, hev]; exact hE1.table)
                     (hg.of_eq hgad1 hx1 hl1) hsomeg hnoneg).of_eq hgad2 hx13 hl13
                 obtain ⟨ef, hw, hef⟩ := hwalk hgI3
                 exact ⟨ef, .peel ((hx13.trans hsx).cells _ _ hcell) (hra.mono (hx13.trans hsx).cells) (hrb.mono (hx13.trans hsx).cells)
@@ -484,9 +490,9 @@ theorem positive_ok {rows : U32 → Option env.Decl}
     (h : inductive.positive ck e inds params levels earlier xs argument = Result.ok (r, ck')) (hro : r = .Ok o)
     (hok : StoreOK ck.en.t.u.levels ck.en.t.scope) (hlw : LevelArenaWF ck.en.t.u.levels) (hinst : InstOK ck.en.t)
     (hE : EnvOK ck.en.t ck.en.env ck.en.context rows) {G : Ghost} {Δ : Ctx}
-    (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
+    (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
     {raw : RawTerm} (hr : RawTermDenotes (termCell ck.en.t.scope) e raw) :
-    (∃ G', QuotePost rows G Δ ck.en ck'.en G') ∧
+    (∃ G', QuotePost scope rows G Δ ck.en ck'.en G') ∧
     PosState ck ck' rows ∧ ∃ names : alloc.vec.Vec U32, names.val = inds.val.map (·.d.name) ∧
       PosOutcome ck ck' rows
         (fun a => ¬ Occ (alloc.vec.Vec.deref names).val

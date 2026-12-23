@@ -18,6 +18,8 @@ open Leap.Refinement.Terms Layered.Nbe Layered.Nbe.Physical
 
 namespace Layered.Check
 
+variable {scope : CheckScope}
+
 variable {rows : U32 → Option env.Decl}
 
 /-- The declaration name `c` occurs in a raw term, as a constant or as a projection's structure. -/
@@ -450,8 +452,8 @@ theorem cleanWorld_of_named {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {S : U32 �
   exact ⟨CleanVal.mono_free (fun i hi => hi.1) h1, fun e he => (h2 e he).mono_free (fun i hi => hi.1)⟩
 
 /-- A checker step whose result is clean wherever its input is keeps a scoped term's avoidance of `S`. -/
-theorem QuotePost.named {G G' : Ghost} {Δ : Ctx} {en en' : nbe.Engine} (hq : QuotePost rows G Δ en en' G')
-    {e w : U32} (hcl : ∀ W T S F, WorldExtends (engineWorld en') W → LocalTable.Grows G'.locals T →
+theorem QuotePost.named {G G' : Ghost} {Δ : Ctx} {en en' : nbe.Engine} (hq : QuotePost scope rows G Δ en en' G')
+    {e w : U32} (hcl : ∀ W T S F, WorldExtends (scopedEngineWorld scope en') W → LocalTable.Grows G'.locals T →
       CleanWorld W T Δ.context S F → CleanTerm W S F e → CleanTerm W S F w)
     (hw : w.val < termLen en'.t.scope) {S : U32 → Bool} {F : Nat → Prop} (ho : OuterOK rows en)
     (hfr : NamesFresh (engineWorld en) S) (hFlt : ∀ i, F i → i < en.locals.val.length)
@@ -460,8 +462,8 @@ theorem QuotePost.named {G G' : Ghost} {Δ : Ctx} {en en' : nbe.Engine} (hq : Qu
     RawConstIn en'.t.scope w (fun c => S c = false) := by
   obtain ⟨raw, hr⟩ := hq.outer.decodes hw
   have hfr' := hfr.engine ho.env hq.env hq.known hq.xN
-  exact RawConstIn.of_clean (F := F) hr (hcl _ _ _ F (WorldExtends.refl _) (fun _ _ _ h => h)
-    (cleanWorld_of_named hq.inv hfr' (hLS.grow hq.xN hq.locals hFlt) (hLN.grow hq.xN hq.locals hFlt))
+  exact RawConstIn.of_clean (F := F) hr (hcl _ _ _ F (scope.extends _) (fun _ _ _ h => h)
+    (cleanWorld_of_named hq.wideInv hfr' (hLS.grow hq.xN hq.locals hFlt) (hLN.grow hq.xN hq.locals hFlt))
     (RawConstIn.clean hfr'.2.2 (hRS.mono hq.xN fun _ h => h) (hRN.mono hq.xN)))
 
 

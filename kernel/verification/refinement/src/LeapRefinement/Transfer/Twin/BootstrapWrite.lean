@@ -3,23 +3,28 @@ module
 public import LeapRefinement.Transfer.AgreePost
 public import LeapRefinement.Transfer.Twin.ScopeBackend
 public import LeapRefinement.Host.Twin.Bodies.L001_7
-public import LeapRefinement.Host.Twin.Bodies.L003_5
+public import LeapRefinement.Host.Twin.Bodies.L001_8
+public import LeapRefinement.Host.Twin.Bodies.L003_4
 public import LeapRefinement.Host.Twin.Bodies.L003_7
+public import LeapRefinement.Host.Twin.Bodies.L000_10
 public import LeapRefinement.Host.Twin.Bodies.L006_5
 public import LeapRefinement.Host.Twin.Recovers.L000_5
+public import LeapRefinement.Host.Twin.Recovers.L000_7
 public import LeapRefinement.Host.Twin.Recovers.L000_8
-public import LeapRefinement.Host.Twin.Recovers.L000_11
-public import LeapRefinement.Host.Twin.Recovers.L001_4
-public import LeapRefinement.Host.Twin.Recovers.L001_6
+public import LeapRefinement.Host.Twin.Recovers.L000_9
+public import LeapRefinement.Host.Twin.Recovers.L000_10
 public import LeapRefinement.Host.Twin.Recovers.L001_7
+public import LeapRefinement.Host.Twin.Recovers.L001_8
+public import LeapRefinement.Host.Twin.Recovers.L001_4
+public import LeapRefinement.Host.Twin.Recovers.L002_3
 public import LeapRefinement.Host.Twin.Recovers.L002_4
 public import LeapRefinement.Host.Twin.Recovers.L002_6
-public import LeapRefinement.Host.Twin.Recovers.L003_5
+public import LeapRefinement.Host.Twin.Recovers.L003_4
 public import LeapRefinement.Host.Twin.Recovers.L003_7
 public import LeapRefinement.Host.Twin.Recovers.L006_5
 meta import LeapRefinement.Transfer.Derive
 
-/-! Legal-reply source transfers for `parse.artifact.io.bootstrap.encode_bootstrap_registry`
+/-! Legal-reply source transfers for `parse.artifact.io.bootstrap.encode_bootstrap_registry_head`
 and the pure/uncached read callees of `snapshot.encode.encode`. -/
 
 @[expose] public section
@@ -32,7 +37,7 @@ open Leap.Refinement.Terms Leap.Host.Accessors Leap.Host.Generated
 
 namespace Leap.Host.Transfer
 
-/-! ### 1. `parse.artifact.io.bootstrap.encode_bootstrap_registry_src` -/
+/-! ### 1. `parse.artifact.io.bootstrap.encode_bootstrap_registry_head_src` -/
 
 private theorem baseIndex_L000_7_PairU32ArcStr {own : Option InputId}
     {b : storage.Base (U32 × alloc.sync.Arc Str)} {i : Usize} :
@@ -91,8 +96,8 @@ private theorem mapGet_L000_7_PairU32U32 {own : Option InputId}
 private theorem mapIndex_L000_5_PairU32ArcInstalled {own : Option InputId}
     {m : storage.Map U32 (alloc.sync.Arc parse.artifact.Installed)} {key : U32} :
     PureReplyAgreement own
-      ((Twin.Body.Kernel.storage.Map.Insts.CoreOpsIndexIndexShared0QV.index.i1981876332.LeapRefinement.Host.Twin.Bodies.L000_6 m key).eval
-        (Twin.Body.Kernel.storage.Map.Insts.CoreOpsIndexIndexShared0QV.index.i1981876332.LeapRefinement.Host.Twin.Bodies.L000_6 m key).entry) := by
+      ((Twin.Body.Kernel.storage.Map.Insts.CoreOpsIndexIndexShared0QV.index.i1981876332.LeapRefinement.Host.Twin.Bodies.L000_5 m key).eval
+        (Twin.Body.Kernel.storage.Map.Insts.CoreOpsIndexIndexShared0QV.index.i1981876332.LeapRefinement.Host.Twin.Bodies.L000_5 m key).entry) := by
   have hget : PureReplyAgreement own
       ((Twin.Body.Kernel.storage.Map.get.i3282431651.LeapRefinement.Host.Twin.Bodies.L000_5 m key).eval
         (Twin.Body.Kernel.storage.Map.get.i3282431651.LeapRefinement.Host.Twin.Bodies.L000_5 m key).entry) := by
@@ -102,15 +107,34 @@ private theorem mapIndex_L000_5_PairU32ArcInstalled {own : Option InputId}
       Twin.Body.Kernel.storage.Map.get_base.i3637677487.LeapRefinement.Host.Twin.Bodies.L000_5
       Twin.Body.Kernel.storage.Map.get_base.i3637677487.LeapRefinement.Host.Twin.Bodies.L000_5.eq_body
       Twin.Body.Kernel.storage.Map.get.i3282431651.LeapRefinement.Host.Twin.Bodies.L000_5.eq_body
-  rw [Twin.Body.Kernel.storage.Map.Insts.CoreOpsIndexIndexShared0QV.index.i1981876332.LeapRefinement.Host.Twin.Bodies.L000_6.eq_body]
+  rw [Twin.Body.Kernel.storage.Map.Insts.CoreOpsIndexIndexShared0QV.index.i1981876332.LeapRefinement.Host.Twin.Bodies.L000_5.eq_body]
   exact PrefixAgreement.bind hget fun _ _ _ _ => PrefixAgreement.lift
+
+/-- A returning twin run of `storage.Map.index` on `U32 → Arc Installed` agrees unconditionally
+with the source lookup (its only view-map reads are panic-decoded). -/
+theorem storage.Map.index_L000_5_PairU32ArcInstalled_src {own : Option InputId}
+    {m : storage.Map U32 (alloc.sync.Arc parse.artifact.Installed)} {key : U32}
+    {q rest : Cursor pureSignature} {res : alloc.sync.Arc parse.artifact.Installed}
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (hrun : (Twin.Body.Kernel.storage.Map.Insts.CoreOpsIndexIndexShared0QV.index.i1981876332.LeapRefinement.Host.Twin.Bodies.L000_5
+      m key).eval
+      (Twin.Body.Kernel.storage.Map.Insts.CoreOpsIndexIndexShared0QV.index.i1981876332.LeapRefinement.Host.Twin.Bodies.L000_5
+      m key).entry q = .ok (res, rest)) :
+    storage.Map.Insts.CoreOpsIndexIndexShared0QV.index U32.Insts.CoreHashHash core.cmp.EqU32
+      U32.Insts.Leap_kernelStorageStableHash U32.Insts.CoreHashHash core.cmp.EqU32
+      U32.Insts.Leap_kernelStorageStableHash (core.borrow.Borrow.Blanket U32)
+      PairU32ArcInstalled.Insts.Leap_kernelStoragePageRecord m key = .ok res :=
+  PrefixAgreement.source_eq
+    (Twin.Body.Kernel.storage.Map.Insts.CoreOpsIndexIndexShared0QV.index.i1981876332.LeapRefinement.Host.Twin.Bodies.L000_5.recovers
+      m key)
+    mapIndex_L000_5_PairU32ArcInstalled hrun hq
 
 private theorem bootstrap_writable_all0_agree {own : Option InputId}
     {it : core.slice.iter.Iter (U32 × Array U8 32#usize)} {inp : parse.Input} :
     PureReplyAgreement own
-      ((Twin.Body.StdModel.all.i827400028.LeapRefinement.Host.Twin.Bodies.L002_5 it inp).eval
-        (Twin.Body.StdModel.all.i827400028.LeapRefinement.Host.Twin.Bodies.L002_5 it inp).entry) := by
-  rw [Twin.Body.StdModel.all.i827400028.LeapRefinement.Host.Twin.Bodies.L002_5.eq_body]
+      ((Twin.Body.StdModel.all.i827400028.LeapRefinement.Host.Twin.Bodies.L002_4 it inp).eval
+        (Twin.Body.StdModel.all.i827400028.LeapRefinement.Host.Twin.Bodies.L002_4 it inp).entry) := by
+  rw [Twin.Body.StdModel.all.i827400028.LeapRefinement.Host.Twin.Bodies.L002_4.eq_body]
   refine PrefixAgreement.mutual (fun _ _ => True) ?_ trivial
   intro i st; cases i; intro calls oracle
   refine MemberAgreement.introCore fun _ => ?_
@@ -135,9 +159,9 @@ private theorem bootstrap_writable_all1_agree {own : Option InputId}
     {it : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter (U32 × Array U8 32#usize))}
     {inp : parse.Input} :
     PureReplyAgreement own
-      ((Twin.Body.StdModel.all.i2302669535.LeapRefinement.Host.Twin.Bodies.L002_5 it inp).eval
-        (Twin.Body.StdModel.all.i2302669535.LeapRefinement.Host.Twin.Bodies.L002_5 it inp).entry) := by
-  rw [Twin.Body.StdModel.all.i2302669535.LeapRefinement.Host.Twin.Bodies.L002_5.eq_body]
+      ((Twin.Body.StdModel.all.i2302669535.LeapRefinement.Host.Twin.Bodies.L002_4 it inp).eval
+        (Twin.Body.StdModel.all.i2302669535.LeapRefinement.Host.Twin.Bodies.L002_4 it inp).entry) := by
+  rw [Twin.Body.StdModel.all.i2302669535.LeapRefinement.Host.Twin.Bodies.L002_4.eq_body]
   refine PrefixAgreement.mutual (fun _ _ => True) ?_ trivial
   intro i st; cases i; intro calls oracle
   refine MemberAgreement.introCore fun _ => ?_
@@ -178,16 +202,16 @@ private theorem bootstrap_layout_writable_agree {own : Option InputId}
   refine PrefixAgreement.bind bootstrap_writable_all1_agree fun _ _ _ _ => ?_
   exact PrefixAgreement.lift
 
-private theorem encode_bootstrap_registry_loop0_loop1_loop1_agree {own : Option InputId}
+private theorem encode_bootstrap_registry_head_loop0_loop1_loop1_agree {own : Option InputId}
     {iter : core.slice.iter.Iter (U32 × Array U8 32#usize)}
     {inp : parse.Input} {toolchain : Array U8 32#usize} {w : parse.artifact.wire.Writer}
-    {owners : alloc.vec.Vec (U32 × U32 × U32)} {s : Slice U8} :
+    {s : Slice U8} :
     PureReplyAgreement own
-      ((Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_loop0_loop1_loop1
-        iter inp toolchain w owners s).eval
-        (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_loop0_loop1_loop1
-        iter inp toolchain w owners s).entry) := by
-  rw [Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_loop0_loop1_loop1.eq_body]
+      ((Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_head_loop0_loop1_loop1
+        iter inp toolchain w s).eval
+        (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_head_loop0_loop1_loop1
+        iter inp toolchain w s).entry) := by
+  rw [Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_head_loop0_loop1_loop1.eq_body]
   refine PrefixAgreement.mutual (fun _ _ => True) ?_ trivial
   intro i st; cases i; intro calls oracle
   refine MemberAgreement.introCore fun _ => ?_
@@ -205,17 +229,17 @@ private theorem encode_bootstrap_registry_loop0_loop1_loop1_agree {own : Option 
     | inl _ => exact PrefixAgreement.mlift
     | inr _ => exact PrefixAgreement.mcall (oracle () _) trivial
 
-private theorem encode_bootstrap_registry_loop0_loop1_agree {own : Option InputId}
+private theorem encode_bootstrap_registry_head_loop0_loop1_agree {own : Option InputId}
     {sections : Slice (U32 × Array U8 32#usize)}
     {iter : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter (U32 × Array U8 32#usize))}
     {inp : parse.Input} {toolchain : Array U8 32#usize} {w : parse.artifact.wire.Writer}
     {owners : alloc.vec.Vec (U32 × U32 × U32)} {s : Slice U8} :
     PureReplyAgreement own
-      ((Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_loop0_loop1
+      ((Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_head_loop0_loop1
         sections iter inp toolchain w owners s).eval
-        (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_loop0_loop1
+        (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_head_loop0_loop1
         sections iter inp toolchain w owners s).entry) := by
-  rw [Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_loop0_loop1.eq_body]
+  rw [Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_head_loop0_loop1.eq_body]
   refine PrefixAgreement.mutual (fun _ _ => True) ?_ trivial
   intro i st; cases i; intro calls oracle
   refine MemberAgreement.introCore fun _ => ?_
@@ -231,7 +255,8 @@ private theorem encode_bootstrap_registry_loop0_loop1_agree {own : Option InputI
       refine PrefixAgreement.mbind PrefixAgreement.mlift fun _ _ _ _ _ => ?_
       refine PrefixAgreement.mbind PrefixAgreement.mlift fun _ _ _ _ _ => ?_
       refine PrefixAgreement.mbind PrefixAgreement.mlift fun _ _ _ _ _ => ?_
-      refine PrefixAgreement.mbind (PrefixAgreement.membed encode_bootstrap_registry_loop0_loop1_loop1_agree) fun _ _ _ _ _ => ?_
+      refine PrefixAgreement.mbind PrefixAgreement.mlift fun _ _ _ _ _ => ?_
+      refine PrefixAgreement.mbind (PrefixAgreement.membed encode_bootstrap_registry_head_loop0_loop1_loop1_agree) fun _ _ _ _ _ => ?_
       exact PrefixAgreement.mlift
   | some _ =>
     refine PrefixAgreement.mbind PrefixAgreement.mlift fun a1 _ _ _ _ => ?_
@@ -245,17 +270,17 @@ private theorem encode_bootstrap_registry_loop0_loop1_agree {own : Option InputI
       | inl _ => exact PrefixAgreement.mlift
       | inr _ => exact PrefixAgreement.mcall (oracle () _) trivial
 
-private theorem encode_bootstrap_registry_loop0_agree {own : Option InputId}
+private theorem encode_bootstrap_registry_head_loop0_agree {own : Option InputId}
     {sections : Slice (U32 × Array U8 32#usize)}
     {iter : core.slice.iter.Iter (U32 × Array U8 32#usize)}
     {inp : parse.Input} {toolchain : Array U8 32#usize}
     {writer : parse.artifact.wire.Writer} {s : Slice U8} :
     PureReplyAgreement own
-      ((Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_loop0
+      ((Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_head_loop0
         sections iter inp toolchain writer s).eval
-        (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_loop0
+        (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_head_loop0
         sections iter inp toolchain writer s).entry) := by
-  rw [Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_loop0.eq_body]
+  rw [Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_head_loop0.eq_body]
   refine PrefixAgreement.mutual (fun _ _ => True) ?_ trivial
   intro i st; cases i; intro calls oracle
   refine MemberAgreement.introCore fun _ => ?_
@@ -267,7 +292,7 @@ private theorem encode_bootstrap_registry_loop0_agree {own : Option InputId}
     refine PrefixAgreement.mbind PrefixAgreement.mlift fun _ _ _ _ _ => ?_
     refine PrefixAgreement.mbind PrefixAgreement.mlift fun _ _ _ _ _ => ?_
     refine PrefixAgreement.mbind PrefixAgreement.mlift fun _ _ _ _ _ => ?_
-    refine PrefixAgreement.mbind (PrefixAgreement.membed encode_bootstrap_registry_loop0_loop1_agree) fun _ _ _ _ _ => ?_
+    refine PrefixAgreement.mbind (PrefixAgreement.membed encode_bootstrap_registry_head_loop0_loop1_agree) fun _ _ _ _ _ => ?_
     exact PrefixAgreement.mlift
   | some _ =>
     refine PrefixAgreement.mbind (PrefixAgreement.membed mapIndex_L000_5_PairU32ArcInstalled) fun _ _ _ _ _ => ?_
@@ -278,26 +303,26 @@ private theorem encode_bootstrap_registry_loop0_agree {own : Option InputId}
     | inl _ => exact PrefixAgreement.mlift
     | inr _ => exact PrefixAgreement.mcall (oracle () _) trivial
 
-/-- A returning twin run of `encode_bootstrap_registry_loop0_loop1_loop1` agrees unconditionally with the source loop. -/
-theorem parse.artifact.io.bootstrap.encode_bootstrap_registry_loop0_loop1_loop1_src {own : Option InputId}
+/-- A returning twin run of `encode_bootstrap_registry_head_loop0_loop1_loop1` agrees unconditionally with the source loop. -/
+theorem parse.artifact.io.bootstrap.encode_bootstrap_registry_head_loop0_loop1_loop1_src {own : Option InputId}
     {iter : core.slice.iter.Iter (U32 × Array U8 32#usize)}
     {inp : parse.Input} {toolchain : Array U8 32#usize} {w : parse.artifact.wire.Writer}
-    {owners : alloc.vec.Vec (U32 × U32 × U32)} {s : Slice U8}
+    {s : Slice U8}
     {q rest : Cursor pureSignature}
     {res : Sum (alloc.vec.Vec U8) (core.result.Result (alloc.vec.Vec U8) (error_ast.Error error.Diagnostic))}
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (hrun : (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_loop0_loop1_loop1
-      iter inp toolchain w owners s).eval
-      (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_loop0_loop1_loop1
-      iter inp toolchain w owners s).entry q = .ok (res, rest)) :
-    parse.artifact.io.bootstrap.encode_bootstrap_registry_loop0_loop1_loop1 iter inp toolchain w owners s = .ok res :=
+    (hrun : (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_head_loop0_loop1_loop1
+      iter inp toolchain w s).eval
+      (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_head_loop0_loop1_loop1
+      iter inp toolchain w s).entry q = .ok (res, rest)) :
+    parse.artifact.io.bootstrap.encode_bootstrap_registry_head_loop0_loop1_loop1 iter inp toolchain w s = .ok res :=
   PrefixAgreement.source_eq
-    (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_loop0_loop1_loop1.recovers
-      iter inp toolchain w owners s)
-    encode_bootstrap_registry_loop0_loop1_loop1_agree hrun hq
+    (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_head_loop0_loop1_loop1.recovers
+      iter inp toolchain w s)
+    encode_bootstrap_registry_head_loop0_loop1_loop1_agree hrun hq
 
-/-- A returning twin run of `encode_bootstrap_registry_loop0_loop1` agrees unconditionally with the source loop. -/
-theorem parse.artifact.io.bootstrap.encode_bootstrap_registry_loop0_loop1_src {own : Option InputId}
+/-- A returning twin run of `encode_bootstrap_registry_head_loop0_loop1` agrees unconditionally with the source loop. -/
+theorem parse.artifact.io.bootstrap.encode_bootstrap_registry_head_loop0_loop1_src {own : Option InputId}
     {sections : Slice (U32 × Array U8 32#usize)}
     {iter : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter (U32 × Array U8 32#usize))}
     {inp : parse.Input} {toolchain : Array U8 32#usize} {w : parse.artifact.wire.Writer}
@@ -307,18 +332,18 @@ theorem parse.artifact.io.bootstrap.encode_bootstrap_registry_loop0_loop1_src {o
       (Sum (core.result.Result (alloc.vec.Vec U8) (error_ast.Error error.Diagnostic))
         (core.result.Result (alloc.vec.Vec U8) (error_ast.Error error.Diagnostic)))}
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (hrun : (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_loop0_loop1
+    (hrun : (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_head_loop0_loop1
       sections iter inp toolchain w owners s).eval
-      (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_loop0_loop1
+      (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_head_loop0_loop1
       sections iter inp toolchain w owners s).entry q = .ok (res, rest)) :
-    parse.artifact.io.bootstrap.encode_bootstrap_registry_loop0_loop1 sections iter inp toolchain w owners s = .ok res :=
+    parse.artifact.io.bootstrap.encode_bootstrap_registry_head_loop0_loop1 sections iter inp toolchain w owners s = .ok res :=
   PrefixAgreement.source_eq
-    (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_loop0_loop1.recovers
+    (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_head_loop0_loop1.recovers
       sections iter inp toolchain w owners s)
-    encode_bootstrap_registry_loop0_loop1_agree hrun hq
+    encode_bootstrap_registry_head_loop0_loop1_agree hrun hq
 
-/-- A returning twin run of `encode_bootstrap_registry_loop0` agrees unconditionally with the source loop. -/
-theorem parse.artifact.io.bootstrap.encode_bootstrap_registry_loop0_src {own : Option InputId}
+/-- A returning twin run of `encode_bootstrap_registry_head_loop0` agrees unconditionally with the source loop. -/
+theorem parse.artifact.io.bootstrap.encode_bootstrap_registry_head_loop0_src {own : Option InputId}
     {sections : Slice (U32 × Array U8 32#usize)}
     {iter : core.slice.iter.Iter (U32 × Array U8 32#usize)}
     {inp : parse.Input} {toolchain : Array U8 32#usize}
@@ -326,31 +351,31 @@ theorem parse.artifact.io.bootstrap.encode_bootstrap_registry_loop0_src {own : O
     {q rest : Cursor pureSignature}
     {res : Sum (alloc.vec.Vec U8) (core.result.Result (alloc.vec.Vec U8) (error_ast.Error error.Diagnostic))}
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (hrun : (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_loop0
+    (hrun : (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_head_loop0
       sections iter inp toolchain writer s).eval
-      (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_loop0
+      (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_head_loop0
       sections iter inp toolchain writer s).entry q = .ok (res, rest)) :
-    parse.artifact.io.bootstrap.encode_bootstrap_registry_loop0 sections iter inp toolchain writer s = .ok res :=
+    parse.artifact.io.bootstrap.encode_bootstrap_registry_head_loop0 sections iter inp toolchain writer s = .ok res :=
   PrefixAgreement.source_eq
-    (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_loop0.recovers
+    (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_head_loop0.recovers
       sections iter inp toolchain writer s)
-    encode_bootstrap_registry_loop0_agree hrun hq
+    encode_bootstrap_registry_head_loop0_agree hrun hq
 
-/-- A returning twin run of `encode_bootstrap_registry` agrees unconditionally with the source
+/-- A returning twin run of `encode_bootstrap_registry_head` agrees unconditionally with the source
 encoder (its only view-map reads are panic-decoded). -/
-theorem parse.artifact.io.bootstrap.encode_bootstrap_registry_src {own : Option InputId}
+theorem parse.artifact.io.bootstrap.encode_bootstrap_registry_head_src {own : Option InputId}
     {inp : parse.Input} {sections : Slice (U32 × Array U8 32#usize)} {toolchain : Array U8 32#usize}
     {q rest : Cursor pureSignature}
     {res : core.result.Result (alloc.vec.Vec U8) (error_ast.Error error.Diagnostic)}
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (hrun : (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry inp sections toolchain).eval
-      (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry inp sections toolchain).entry q =
+    (hrun : (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_head inp sections toolchain).eval
+      (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_head inp sections toolchain).entry q =
       .ok (res, rest)) :
-    parse.artifact.io.bootstrap.encode_bootstrap_registry inp sections toolchain = .ok res := by
+    parse.artifact.io.bootstrap.encode_bootstrap_registry_head inp sections toolchain = .ok res := by
   have hagree : PureReplyAgreement own
-      ((Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry inp sections toolchain).eval
-        (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry inp sections toolchain).entry) := by
-    rw [Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry.eq_body]
+      ((Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_head inp sections toolchain).eval
+        (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_head inp sections toolchain).entry) := by
+    rw [Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_head.eq_body]
     refine PrefixAgreement.bind bootstrap_layout_writable_agree fun _ _ _ _ => ?_
     refine PrefixAgreement.dite (fun _ => ?_) (fun _ => PrefixAgreement.lift)
     refine PrefixAgreement.bind PrefixAgreement.lift fun _ _ _ _ => ?_
@@ -362,29 +387,13 @@ theorem parse.artifact.io.bootstrap.encode_bootstrap_registry_src {own : Option 
     | Err _ => exact PrefixAgreement.lift
     | Ok _ =>
       refine PrefixAgreement.bind PrefixAgreement.lift fun _ _ _ _ => ?_
-      refine PrefixAgreement.bind encode_bootstrap_registry_loop0_agree fun _ _ _ _ => ?_
+      refine PrefixAgreement.bind encode_bootstrap_registry_head_loop0_agree fun _ _ _ _ => ?_
       exact PrefixAgreement.lift
   exact PrefixAgreement.source_eq
-    (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry.recovers inp sections toolchain)
+    (Twin.Body.Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_head.recovers inp sections toolchain)
     hagree hrun hq
 
 /-! ### 2. Pure and uncached read transfers for `snapshot.encode.encode` -/
-
-derive_transfer_source Leap.Host.Transfer.scope_backend.Storage.packed_uncached_src
-  from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.packed_uncached
-  with "0.0.0"
-
-derive_transfer_source Leap.Host.Transfer.scope_backend.Storage.extra_uncached_src
-  from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.extra_uncached
-  with "0.1.0"
-
-derive_transfer_source Leap.Host.Transfer.scope_backend.Storage.level_args_uncached_src
-  from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.level_args_uncached
-  with "0.2.0"
-
-derive_transfer_source Leap.Host.Transfer.scope_backend.Storage.wide_masks_uncached_src
-  from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.wide_masks_uncached
-  with "0.3.0"
 
 derive_transfer_source Leap.Host.Transfer.scope_backend.Storage.nat_uncached_src
   from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.nat_uncached
@@ -411,7 +420,7 @@ derive_transfer_source Leap.Host.Transfer.private_unpack_uncached_loop_src
   with "0.2.0"
 
 derive_transfer_source Leap.Host.Transfer.private_arena_get_uncached_packed_src
-  from Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.i547887043.LeapRefinement.Host.Twin.Bodies.L000_10
+  from Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.i547887043.LeapRefinement.Host.Twin.Bodies.L000_9
   with "0.0"
 
 derive_transfer_source Leap.Host.Transfer.private_arena_get_uncached_level_args_src
@@ -419,11 +428,11 @@ derive_transfer_source Leap.Host.Transfer.private_arena_get_uncached_level_args_
   with "0.0"
 
 derive_transfer_source Leap.Host.Transfer.private_arena_get_uncached_nats_src
-  from Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.i3551584243.LeapRefinement.Host.Twin.Bodies.L000_10
+  from Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.i3551584243.LeapRefinement.Host.Twin.Bodies.L000_8
   with "0.0"
 
 derive_transfer_source Leap.Host.Transfer.private_arena_get_uncached_strs_src
-  from Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.i1761229317.LeapRefinement.Host.Twin.Bodies.L000_10
+  from Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.i1761229317.LeapRefinement.Host.Twin.Bodies.L000_9
   with "0.0"
 
 derive_transfer_source Leap.Host.Transfer.private_arena_get_uncached_bytes_src
@@ -492,7 +501,7 @@ theorem scope_backend.Storage.unpack_uncached_src
     (unpack_uncached_agree hp he hla hwm hn hs hb) hrun hq
 
 derive_transfer_source Leap.Host.Transfer.storage.producer.Arena.get_uncached_names_src
-  from Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.i1531538340.LeapRefinement.Host.Twin.Bodies.L006_5
+  from Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.i1531538340.LeapRefinement.Host.Twin.Bodies.L000_10
   with "0.0"
 
 derive_transfer_source Leap.Host.Transfer.storage.producer.Arena.get_uncached_name_keys_src
@@ -558,9 +567,9 @@ theorem storage.producer.Map.get_sorted_value_uncached_decls_src
 private theorem interner_get_U32_agree {own : Option InputId}
     {self : verified_interner.Interner U32 U32} {key : U32} :
     PureReplyAgreement own
-      ((Twin.Body.Kernel.verified_interner.Interner.get.i2660750862.LeapRefinement.Host.Twin.Bodies.L000_11 self key).eval
-        (Twin.Body.Kernel.verified_interner.Interner.get.i2660750862.LeapRefinement.Host.Twin.Bodies.L000_11 self key).entry) := by
-  rw [Twin.Body.Kernel.verified_interner.Interner.get.i2660750862.LeapRefinement.Host.Twin.Bodies.L000_11.eq_body]
+      ((Twin.Body.Kernel.verified_interner.Interner.get.i2660750862.LeapRefinement.Host.Twin.Bodies.L000_9 self key).eval
+        (Twin.Body.Kernel.verified_interner.Interner.get.i2660750862.LeapRefinement.Host.Twin.Bodies.L000_9 self key).entry) := by
+  rw [Twin.Body.Kernel.verified_interner.Interner.get.i2660750862.LeapRefinement.Host.Twin.Bodies.L000_9.eq_body]
   refine PrefixAgreement.bind PrefixAgreement.lift fun o _ _ _ => ?_
   cases o with
   | some _ => exact PrefixAgreement.lift

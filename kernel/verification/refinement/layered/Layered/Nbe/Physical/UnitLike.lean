@@ -4,7 +4,7 @@ import Layered.Nbe.Physical.ContractsP3
 import Layered.Nbe.Physical.CoreBodiesE
 import Layered.Nbe.Physical.PureHelpers
 import LeapRefinement.Host.PureRun
-import LeapRefinement.Host.Twin.Bodies.L015_0
+import LeapRefinement.Host.Twin.Bodies.L016_1
 
 /-!
 # Physical-Half Step Theorems for Dependent Unit-Like Types
@@ -52,7 +52,7 @@ private theorem neu_spine_info_ul {W G Δ} {en : nbe.Engine} {v : nbe.V} {hd : n
   | neutral hsv _ hspR =>
     rw [hslot] at hsv; cases hsv
     obtain ⟨vs, hvsH, hfor⟩ := SpineHandles.of_reads hspR
-    obtain ⟨_, huVs⟩ := hinv.neuOrigin v hd sp vs hslot hvsH
+    obtain ⟨_, huVs, _⟩ := hinv.neuOrigin v hd sp vs hslot hvsH
     refine ⟨vs, hvsH, hfor, huVs, fun k hB a ha => ?_⟩
     cases hB with | neutral _ hargs => exact hargs a ha
 

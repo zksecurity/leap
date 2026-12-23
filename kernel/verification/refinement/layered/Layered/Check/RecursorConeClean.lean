@@ -10,11 +10,11 @@ import Layered.Check.InferHeads
 # Cone Closure of Generated Recursors (`inductive.rs`: `recursor_declarations`)
 
 Proves that every leaf (constant, projection owner, nat, string, or byte-array literal) occurring in
-a generated recursor's type or computation rule right-hand side satisfies `AllowedLeaf (engineWorld ck.en)
-K AllowNat AllowStr AllowBytes`, assuming `ConeWorld (engineWorld ck.en) K AllowNat AllowStr AllowBytes`, `Δ.unsafe_ = false`,
+a generated recursor's type or computation rule right-hand side satisfies `AllowedLeaf (scopedEngineWorld scope ck.en)
+K AllowNat AllowStr AllowBytes`, assuming `ConeWorld (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes`, `Δ.unsafe_ = false`,
 and leaf closure of the block's former and constructor types, names, and safe non-partial definition rows
 unfolded during positivity checking (`ExposeStep`). The constant-only specialization
-`recursor_declarations_cone` instantiates `ConeWorld (engineWorld ck.en) K True True True`.
+`recursor_declarations_cone` instantiates `ConeWorld (scopedEngineWorld scope ck.en) K True True True`.
 -/
 
 set_option autoImplicit false
@@ -25,6 +25,8 @@ open Leap.Refinement.Fixpoint
 open Leap.Refinement.Terms Leap.Refinement.Levels Layered.Terms Layered.Nbe Layered.Nbe.Physical
 
 namespace Layered.Check
+
+variable {scope : CheckScope}
 
 /-- A leaf of a raw term tracked by cone and literal closure: a constant/projection owner,
 a natural, string, or byte-array literal. -/
@@ -894,7 +896,7 @@ private theorem LocalsLeafIn.push {a : scope_backend.Storage} {L : List (U32 × 
     exact ⟨hty, fun _ he => by cases he⟩
 
 private theorem engineWorld_decl_eq_of_env {en₁ en₂ : nbe.Engine} (h : en₁.env = en₂.env) :
-    (engineWorld en₁).decl = (engineWorld en₂).decl := by
+    (scopedEngineWorld scope en₁).decl = (scopedEngineWorld scope en₂).decl := by
   funext n
   classical
   have hg : ∀ e₁ e₂ : env.Environment, e₁ = e₂ →
@@ -912,7 +914,7 @@ private theorem allowedLeaf_of_decl_eq {W₁ W₂ : World} {K : U32 → Prop}
 
 private theorem allowedLeaf_of_env_eq {en₁ en₂ : nbe.Engine} {K : U32 → Prop}
     {AllowNat AllowStr AllowBytes : Prop} (h : en₁.env = en₂.env) {x : ConeLeaf} :
-    AllowedLeaf (engineWorld en₁) K AllowNat AllowStr AllowBytes x ↔ AllowedLeaf (engineWorld en₂) K AllowNat AllowStr AllowBytes x :=
+    AllowedLeaf (scopedEngineWorld scope en₁) K AllowNat AllowStr AllowBytes x ↔ AllowedLeaf (scopedEngineWorld scope en₂) K AllowNat AllowStr AllowBytes x :=
   allowedLeaf_of_decl_eq (engineWorld_decl_eq_of_env h)
 
 private theorem evalAllowed_of_decl_known_eq {W₁ W₂ : World} {K : U32 → Prop} {AllowNat : Prop}
@@ -931,8 +933,8 @@ private theorem evalLeaf_of_decl_known_eq {W₁ W₂ : World} {K : U32 → Prop}
 
 private theorem evalLeaf_of_env_known_eq {en₁ en₂ : nbe.Engine} {K : U32 → Prop}
     {AllowNat AllowStr AllowBytes : Prop} (he : en₁.env = en₂.env) (hk : en₁.known = en₂.known) {x : ConeLeaf} :
-    EvalLeaf (engineWorld en₁) K AllowNat AllowStr AllowBytes x ↔ EvalLeaf (engineWorld en₂) K AllowNat AllowStr AllowBytes x :=
-  evalLeaf_of_decl_known_eq (engineWorld_decl_eq_of_env he) (by simp only [engineWorld, hk])
+    EvalLeaf (scopedEngineWorld scope en₁) K AllowNat AllowStr AllowBytes x ↔ EvalLeaf (scopedEngineWorld scope en₂) K AllowNat AllowStr AllowBytes x :=
+  evalLeaf_of_decl_known_eq (engineWorld_decl_eq_of_env he) (by simp only [scopedEngineWorld, CheckScope.world, engineWorld, hk])
 
 private theorem goodVal_mono_free_aux {W : World} {K P_proj : U32 → Prop} {AllowNat AllowStr AllowBytes : Prop}
     {F₁ F₂ : Nat → Prop} (hF : ∀ i, F₁ i → F₂ i) :
@@ -961,6 +963,7 @@ private theorem goodVal_mono_free_aux {W : World} {K P_proj : U32 → Prop} {All
       | const _ _ _ => exact hg
       | proj _ _ recv => exact ⟨hg.1, ihV recv (by simp at hs; omega) hg.2⟩
       | stuck fn => exact ihV fn (by simp at hs; omega) hg
+      | letVal v ty => exact ⟨ihV v (by simp at hs; omega) hg.1, ihV ty (by simp at hs; omega) hg.2⟩
     · intro v hs hg
       cases v with
       | neutral h args =>
@@ -971,6 +974,7 @@ private theorem goodVal_mono_free_aux {W : World} {K P_proj : U32 → Prop} {All
         | loc _ _ _ _ => exact ihS args (by simp at hs; omega) hg.2
         | proj _ _ _ => exact ihS args (by simp at hs; omega) hg.2
         | stuck _ => exact ihS args (by simp at hs; omega) hg.2
+        | letVal _ _ => exact ihS args (by simp at hs; omega) hg.2
       | lam _ σ _ =>
         cases σ with
         | mk _ cs =>
@@ -1116,22 +1120,22 @@ private theorem cTermConsts_back {n₁ n₂ : U32 → Option expr_ast.Node} {nod
 /-- `ConeEvalWorld` is preserved across any `QuotePost` when `P_proj` is preserved pointwise. -/
 private theorem ConeEvalWorld.of_quotePost {rows : U32 → Option env.Decl} {G G' : Ghost} {Δ : Ctx}
     {en en' : nbe.Engine} {K P P' : U32 → Prop} {AllowNat AllowStr AllowBytes : Prop}
-    (hCW : ConeEvalWorld (engineWorld en) K P AllowNat AllowStr AllowBytes) (ho : OuterOK rows en)
-    (hq : QuotePost rows G Δ en en' G') (hP : ∀ c, P c → P' c) :
-    ConeEvalWorld (engineWorld en') K P' AllowNat AllowStr AllowBytes := by
-  have hdeclEq : (engineWorld en').decl = (engineWorld en).decl :=
+    (hCW : ConeEvalWorld (scopedEngineWorld scope en) K P AllowNat AllowStr AllowBytes) (ho : OuterOK rows en)
+    (hq : QuotePost scope rows G Δ en en' G') (hP : ∀ c, P c → P' c) :
+    ConeEvalWorld (scopedEngineWorld scope en') K P' AllowNat AllowStr AllowBytes := by
+  have hdeclEq : (scopedEngineWorld scope en').decl = (scopedEngineWorld scope en).decl :=
     engineWorld_decl_eq_of_env hq.env
-  have hknownEq : (engineWorld en').known = (engineWorld en).known := by
-    simp only [engineWorld, hq.known]
-  have hSafeEq : ∀ c, SafeDecl (engineWorld en') c ↔ SafeDecl (engineWorld en) c := by
+  have hknownEq : (scopedEngineWorld scope en').known = (scopedEngineWorld scope en).known := by
+    simp only [scopedEngineWorld, CheckScope.world, engineWorld, hq.known]
+  have hSafeEq : ∀ c, SafeDecl (scopedEngineWorld scope en') c ↔ SafeDecl (scopedEngineWorld scope en) c := by
     intro c; simp only [SafeDecl, hdeclEq]
-  have hSafeAlEq : ∀ c, SafeAllowed (engineWorld en') K c ↔ SafeAllowed (engineWorld en) K c := by
+  have hSafeAlEq : ∀ c, SafeAllowed (scopedEngineWorld scope en') K c ↔ SafeAllowed (scopedEngineWorld scope en) K c := by
     intro c; simp only [SafeAllowed, hSafeEq]
-  have hEvalAlEq : ∀ c, EvalAllowed (engineWorld en') K AllowNat c ↔ EvalAllowed (engineWorld en) K AllowNat c :=
+  have hEvalAlEq : ∀ c, EvalAllowed (scopedEngineWorld scope en') K AllowNat c ↔ EvalAllowed (scopedEngineWorld scope en) K AllowNat c :=
     fun c => evalAllowed_of_decl_known_eq hdeclEq hknownEq
   have hCA : ∀ e, TermClosed en.t e →
-      Allowed (engineWorld en) K P AllowNat AllowStr AllowBytes (fun _ => False) e →
-      Allowed (engineWorld en') K P' AllowNat AllowStr AllowBytes (fun _ => False) e := by
+      Allowed (scopedEngineWorld scope en) K P AllowNat AllowStr AllowBytes (fun _ => False) e →
+      Allowed (scopedEngineWorld scope en') K P' AllowNat AllowStr AllowBytes (fun _ => False) e := by
     intro e hcl hal
     obtain ⟨raw, hr, hfb⟩ := hcl
     have hsc := RawScoped.of_closed (F := fun _ => False) ⟨raw, hr, hfb⟩ hq.xN
@@ -1212,28 +1216,35 @@ private theorem ConeEvalWorld.of_quotePost {rows : U32 → Option env.Decl} {G G
       fun n hn => (hSafeAlEq n).mpr (hS.2.2.2.2.1 n (by rwa [hknownEq] at hn)),
       fun n hn => (hSafeAlEq n).mpr (hS.2.2.2.2.2 n (by rwa [hknownEq] at hn))⟩
   · intro n hnAl hcls hauth
-    change NativeMatch en'.t en'.env en'.context n at hauth
+    have current : NativeMatch en'.t en'.env en'.context n :=
+      (scope.extends (engineWorld en')).authorized n hauth
     have hmatch0 : NativeMatch en.t en.env en.context n :=
-      NativeMatch.shrink ho.store ho.levels ho.env hq.xN hq.xL (by rwa [hq.env, hq.context] at hauth)
-    have hcls0 : (engineWorld en).ClassIs n .Definition := by
+      NativeMatch.shrink ho.store ho.levels ho.env hq.xN hq.xL (by rwa [hq.env, hq.context] at current)
+    have hcls0 : (scopedEngineWorld scope en).ClassIs n .Definition := by
       unfold Nbe.World.ClassIs Nbe.World.cls at hcls ⊢
       rwa [hdeclEq] at hcls
-    exact hCW.nativeToNat n ((hSafeAlEq n).mp hnAl) hcls0 hmatch0
+    apply hCW.nativeToNat n ((hSafeAlEq n).mp hnAl) hcls0
+    cases scope with
+    | full => exact hmatch0
+    | package eligible =>
+      have entry : eligible en'.known n := hauth.2
+      rw [hq.known] at entry
+      exact ⟨hmatch0, entry⟩
 
 /-- `ConeWorld` is preserved across any `QuotePost` (term/level arena growth with unchanged
 environment and known-name table). -/
 private theorem ConeWorld.of_quotePost {rows : U32 → Option env.Decl} {G G' : Ghost} {Δ : Ctx}
     {en en' : nbe.Engine} {K : U32 → Prop} {AllowNat AllowStr AllowBytes : Prop}
-    (hCW : ConeWorld (engineWorld en) K AllowNat AllowStr AllowBytes) (ho : OuterOK rows en)
-    (hq : QuotePost rows G Δ en en' G') :
-    ConeWorld (engineWorld en') K AllowNat AllowStr AllowBytes := by
-  have hdeclEq : (engineWorld en').decl = (engineWorld en).decl :=
+    (hCW : ConeWorld (scopedEngineWorld scope en) K AllowNat AllowStr AllowBytes) (ho : OuterOK rows en)
+    (hq : QuotePost scope rows G Δ en en' G') :
+    ConeWorld (scopedEngineWorld scope en') K AllowNat AllowStr AllowBytes := by
+  have hdeclEq : (scopedEngineWorld scope en').decl = (scopedEngineWorld scope en).decl :=
     engineWorld_decl_eq_of_env hq.env
-  have hknownEq : (engineWorld en').known = (engineWorld en).known := by
-    simp only [engineWorld, hq.known]
-  have hSafeEq : ∀ c, SafeDecl (engineWorld en') c ↔ SafeDecl (engineWorld en) c := by
+  have hknownEq : (scopedEngineWorld scope en').known = (scopedEngineWorld scope en).known := by
+    simp only [scopedEngineWorld, CheckScope.world, engineWorld, hq.known]
+  have hSafeEq : ∀ c, SafeDecl (scopedEngineWorld scope en') c ↔ SafeDecl (scopedEngineWorld scope en) c := by
     intro c; simp only [SafeDecl, hdeclEq]
-  have hEvalAlEq : ∀ c, EvalAllowed (engineWorld en') K AllowNat c ↔ EvalAllowed (engineWorld en) K AllowNat c :=
+  have hEvalAlEq : ∀ c, EvalAllowed (scopedEngineWorld scope en') K AllowNat c ↔ EvalAllowed (scopedEngineWorld scope en) K AllowNat c :=
     fun c => evalAllowed_of_decl_known_eq hdeclEq hknownEq
   refine {
     toConeEvalWorld := hCW.toConeEvalWorld.of_quotePost ho hq (fun _ h => h),
@@ -1264,22 +1275,22 @@ private abbrev ConeHyp (W : World) (K : U32 → Prop) (AllowNat AllowStr AllowBy
 
 private theorem ConeHyp.of_quotePost {rows : U32 → Option env.Decl} {G G' : Ghost} {Δ : Ctx}
     {en en' : nbe.Engine} {K : U32 → Prop} {AllowNat AllowStr AllowBytes : Prop}
-    (hCH : ConeHyp (engineWorld en) K AllowNat AllowStr AllowBytes) (ho : OuterOK rows en)
-    (hq : QuotePost rows G Δ en en' G') :
-    ConeHyp (engineWorld en') K AllowNat AllowStr AllowBytes :=
+    (hCH : ConeHyp (scopedEngineWorld scope en) K AllowNat AllowStr AllowBytes) (ho : OuterOK rows en)
+    (hq : QuotePost scope rows G Δ en en' G') :
+    ConeHyp (scopedEngineWorld scope en') K AllowNat AllowStr AllowBytes :=
   match hCH with
   | .inl hCW => .inl (hCW.of_quotePost ho hq)
   | .inr hCE => .inr (hCE.of_quotePost ho hq (fun c hc =>
-      (evalAllowed_of_decl_known_eq (engineWorld_decl_eq_of_env hq.env) (by simp [engineWorld, hq.known])).mpr hc))
+      (evalAllowed_of_decl_known_eq (engineWorld_decl_eq_of_env hq.env) (by simp only [scopedEngineWorld, CheckScope.world, engineWorld, hq.known])).mpr hc))
 
 /-- A scoped term with `RawLeafIn (EvalLeaf W K AllowNat AllowStr AllowBytes)` satisfies `TermAllowed`. -/
 private theorem rawLeafIn_to_termAllowed {en : nbe.Engine} {e : U32} {K : U32 → Prop}
     {AllowNat AllowStr AllowBytes : Prop} {F : Nat → Prop}
     (hR : RawScoped en.t.scope e F)
-    (hC : RawLeafIn en.t.scope e (EvalLeaf (engineWorld en) K AllowNat AllowStr AllowBytes)) :
-    TermAllowed (engineWorld en) K AllowNat AllowStr AllowBytes F e := by
+    (hC : RawLeafIn en.t.scope e (EvalLeaf (scopedEngineWorld scope en) K AllowNat AllowStr AllowBytes)) :
+    TermAllowed (scopedEngineWorld scope en) K AllowNat AllowStr AllowBytes F e := by
   obtain ⟨raw, hr, hf⟩ := hR
-  have hn : ∀ u : U32, (engineWorld en).node u = termCell en.t.scope u.val := fun _ => rfl
+  have hn : ∀ u : U32, (scopedEngineWorld scope en).node u = termCell en.t.scope u.val := fun _ => rfl
   refine ⟨fun c hc => hC.of_raw hr (.const c) (leafIn_const_iff.mpr (constIn_of_cTermNames hn hc hr)),
     fun i hi => ?_,
     fun hnat => hC.of_raw hr .nat ((termHasLit_nat_iff_leafIn hn hr).mp hnat),
@@ -1294,9 +1305,9 @@ private theorem rawLeafIn_to_termAllowed {en : nbe.Engine} {e : U32} {K : U32 �
 private theorem rawLeafIn_of_termAllowed {en : nbe.Engine} {e : U32} {raw : RawTerm}
     {K : U32 → Prop} {AllowNat AllowStr AllowBytes : Prop} {F : Nat → Prop}
     (hr : RawTermDenotes (termCell en.t.scope) e raw)
-    (h : TermAllowed (engineWorld en) K AllowNat AllowStr AllowBytes F e) :
-    RawLeafIn en.t.scope e (EvalLeaf (engineWorld en) K AllowNat AllowStr AllowBytes) := by
-  have hn : ∀ u : U32, (engineWorld en).node u = termCell en.t.scope u.val := fun _ => rfl
+    (h : TermAllowed (scopedEngineWorld scope en) K AllowNat AllowStr AllowBytes F e) :
+    RawLeafIn en.t.scope e (EvalLeaf (scopedEngineWorld scope en) K AllowNat AllowStr AllowBytes) := by
+  have hn : ∀ u : U32, (scopedEngineWorld scope en).node u = termCell en.t.scope u.val := fun _ => rfl
   refine ⟨raw, hr, fun x hx => ?_⟩
   cases x with
   | const c => exact h.1 c (cTermNames_of_constIn hn hr (leafIn_const_iff.mp hx))
@@ -1308,14 +1319,14 @@ private theorem rawLeafIn_of_termAllowed {en : nbe.Engine} {e : U32} {raw : RawT
 `LocalsAllowedFor` on `G.locals` in any `ConeEvalWorld`. -/
 private theorem localsAllowed_of_rawLeafIn {G : Ghost} {Δ : Ctx} {en : nbe.Engine}
     {K P_proj : U32 → Prop} {AllowNat AllowStr AllowBytes : Prop} {F : Nat → Prop}
-    (hinv : Inv (engineWorld en) G Δ en)
-    (hCW : ConeEvalWorld (engineWorld en) K P_proj AllowNat AllowStr AllowBytes)
+    (hinv : Inv (scopedEngineWorld scope en) G Δ en)
+    (hCW : ConeEvalWorld (scopedEngineWorld scope en) K P_proj AllowNat AllowStr AllowBytes)
     (hs : LocalsScoped en.t.scope en.locals.val F)
-    (hc : LocalsLeafIn en.t.scope en.locals.val (EvalLeaf (engineWorld en) K AllowNat AllowStr AllowBytes) F) :
-    LocalsAllowedFor (engineWorld en) G.locals Δ.context K P_proj AllowNat AllowStr AllowBytes F := by
+    (hc : LocalsLeafIn en.t.scope en.locals.val (EvalLeaf (scopedEngineWorld scope en) K AllowNat AllowStr AllowBytes) F) :
+    LocalsAllowedFor (scopedEngineWorld scope en) G.locals Δ.context K P_proj AllowNat AllowStr AllowBytes F := by
   have hk : ∀ k, ∀ lid l, G.locals Δ.context lid = some l → l.index = k → F k →
-      GoodVal (engineWorld en) K P_proj AllowNat AllowStr AllowBytes (fun i => F i ∧ i < k) l.ty ∧
-        ∀ e, l.value = some e → Allowed (engineWorld en) K P_proj AllowNat AllowStr AllowBytes (fun i => F i ∧ i < k) e := by
+      GoodVal (scopedEngineWorld scope en) K P_proj AllowNat AllowStr AllowBytes (fun i => F i ∧ i < k) l.ty ∧
+        ∀ e, l.value = some e → Allowed (scopedEngineWorld scope en) K P_proj AllowNat AllowStr AllowBytes (fun i => F i ∧ i < k) e := by
     intro k
     induction k using Nat.strong_induction_on with
     | _ k ih =>
@@ -1324,14 +1335,14 @@ private theorem localsAllowed_of_rawLeafIn {G : Ghost} {Δ : Ctx} {en : nbe.Engi
       rw [hlk] at hget
       obtain ⟨hty, hval⟩ := hs k tyExpr l.value hget hFk
       obtain ⟨cty, cval⟩ := hc k tyExpr l.value hget hFk
-      have hLoc : LocalsAllowedFor (engineWorld en) G.locals Δ.context K P_proj AllowNat AllowStr AllowBytes (fun i => F i ∧ i < k) := by
+      have hLoc : LocalsAllowedFor (scopedEngineWorld scope en) G.locals Δ.context K P_proj AllowNat AllowStr AllowBytes (fun i => F i ∧ i < k) := by
         intro lid' l' hl' hF'
         obtain ⟨h1, h2⟩ := ih l'.index hF'.2 lid' l' hl' rfl hF'.1
         have hm : ∀ i, (F i ∧ i < l'.index) → F i ∧ i < k := fun i hi => ⟨hi.1, by omega⟩
         exact ⟨goodVal_mono_free hm _ h1, fun e he => ⟨constAllowed_mono_free hm (h2 e he).1, (h2 e he).2⟩⟩
-      have htyC : Allowed (engineWorld en) K P_proj AllowNat AllowStr AllowBytes (fun i => F i ∧ i < k) tyExpr :=
+      have htyC : Allowed (scopedEngineWorld scope en) K P_proj AllowNat AllowStr AllowBytes (fun i => F i ∧ i < k) tyExpr :=
         Allowed.of_termAllowed (rawLeafIn_to_termAllowed hty cty)
-      have hgv : GoodVal (engineWorld en) K P_proj AllowNat AllowStr AllowBytes (fun i => F i ∧ i < k) l.ty :=
+      have hgv : GoodVal (scopedEngineWorld scope en) K P_proj AllowNat AllowStr AllowBytes (fun i => F i ∧ i < k) l.ty :=
         (derives_goodVal hCW ((Evidence.replays hev rfl) { Δ with locals := G.locals Δ.context } ⟨fun _ => rfl, rfl, rfl, rfl, rfl, rfl⟩) (F := fun i => F i ∧ i < k) hLoc).1 htyC (goodEnvFor_empty _ _ _ _ _ _ _ tyExpr)
       refine ⟨hgv, fun e he => Allowed.of_termAllowed (rawLeafIn_to_termAllowed (hval e he) (cval e he))⟩
   intro lid l hl hF
@@ -1340,30 +1351,30 @@ private theorem localsAllowed_of_rawLeafIn {G : Ghost} {Δ : Ctx} {en : nbe.Engi
 
 private theorem checker_whnf_cone_of_hyp {rows : U32 → Option env.Decl} {G : Ghost} {Δ : Ctx}
     {ck ck' : check.Checker} {e w : U32} {K : U32 → Prop} {AllowNat AllowStr AllowBytes : Prop}
-    (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
+    (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
     (he : e.val < termLen ck.en.t.scope) (hu : Δ.unsafe_ = false)
-    (hCH : ConeHyp (engineWorld ck.en) K AllowNat AllowStr AllowBytes)
+    (hCH : ConeHyp (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes)
     (h : check.Checker.whnf ck e = Result.ok (.Ok w, ck')) :
-    ∃ G', QuotePost rows G Δ ck.en ck'.en G' ∧ ck' = { ck with en := ck'.en } ∧
+    ∃ G', QuotePost scope rows G Δ ck.en ck'.en G' ∧ ck' = { ck with en := ck'.en } ∧
       w.val < termLen ck'.en.t.scope ∧
       ∀ F, (∀ i, F i → i < ck.en.locals.val.length) →
         LocalsScoped ck.en.t.scope ck.en.locals.val F →
-        LocalsLeafIn ck.en.t.scope ck.en.locals.val (EvalLeaf (engineWorld ck.en) K AllowNat AllowStr AllowBytes) F →
+        LocalsLeafIn ck.en.t.scope ck.en.locals.val (EvalLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes) F →
         RawScoped ck.en.t.scope e F →
-        RawLeafIn ck.en.t.scope e (EvalLeaf (engineWorld ck.en) K AllowNat AllowStr AllowBytes) →
-        TermAllowed (engineWorld ck'.en) K AllowNat AllowStr AllowBytes F w := by
-  have mkArgs : ∀ {G1 : Ghost} (hq : QuotePost rows G Δ ck.en ck'.en G1) {F : Nat → Prop},
+        RawLeafIn ck.en.t.scope e (EvalLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes) →
+        TermAllowed (scopedEngineWorld scope ck'.en) K AllowNat AllowStr AllowBytes F w := by
+  have mkArgs : ∀ {G1 : Ghost} (hq : QuotePost scope rows G Δ ck.en ck'.en G1) {F : Nat → Prop},
       (∀ i, F i → i < ck.en.locals.val.length) →
       LocalsScoped ck.en.t.scope ck.en.locals.val F →
-      LocalsLeafIn ck.en.t.scope ck.en.locals.val (EvalLeaf (engineWorld ck.en) K AllowNat AllowStr AllowBytes) F →
+      LocalsLeafIn ck.en.t.scope ck.en.locals.val (EvalLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes) F →
       RawScoped ck.en.t.scope e F →
-      RawLeafIn ck.en.t.scope e (EvalLeaf (engineWorld ck.en) K AllowNat AllowStr AllowBytes) →
+      RawLeafIn ck.en.t.scope e (EvalLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes) →
       LocalsScoped ck'.en.t.scope ck'.en.locals.val F ∧
-      LocalsLeafIn ck'.en.t.scope ck'.en.locals.val (EvalLeaf (engineWorld ck'.en) K AllowNat AllowStr AllowBytes) F ∧
-      TermAllowed (engineWorld ck'.en) K AllowNat AllowStr AllowBytes F e := by
+      LocalsLeafIn ck'.en.t.scope ck'.en.locals.val (EvalLeaf (scopedEngineWorld scope ck'.en) K AllowNat AllowStr AllowBytes) F ∧
+      TermAllowed (scopedEngineWorld scope ck'.en) K AllowNat AllowStr AllowBytes F e := by
     intro G1 hq F hF hLS hLC hRS hRC
     have hLS1 := hLS.grow hq.xN hq.locals hF
-    have hLC1 : LocalsLeafIn ck'.en.t.scope ck'.en.locals.val (EvalLeaf (engineWorld ck'.en) K AllowNat AllowStr AllowBytes) F := by
+    have hLC1 : LocalsLeafIn ck'.en.t.scope ck'.en.locals.val (EvalLeaf (scopedEngineWorld scope ck'.en) K AllowNat AllowStr AllowBytes) F := by
       have h1 := hLC.grow hq.xN hq.locals hF
       intro k ty val hk hFk
       obtain ⟨⟨rt, hrt, hpt⟩, hv⟩ := h1 k ty val hk hFk
@@ -1371,7 +1382,7 @@ private theorem checker_whnf_cone_of_hyp {rows : U32 → Option env.Decl} {G : G
         obtain ⟨re, hre, hpe⟩ := hv e0 he0
         exact ⟨re, hre, fun c hc => (evalLeaf_of_env_known_eq hq.env hq.known).mpr (hpe c hc)⟩⟩
     have hRS1 := hRS.mono hq.xN (fun _ hi => hi)
-    have hRC1 : RawLeafIn ck'.en.t.scope e (EvalLeaf (engineWorld ck'.en) K AllowNat AllowStr AllowBytes) := by
+    have hRC1 : RawLeafIn ck'.en.t.scope e (EvalLeaf (scopedEngineWorld scope ck'.en) K AllowNat AllowStr AllowBytes) := by
       obtain ⟨re, hre, hpe⟩ := hRC.mono hq.xN
       exact ⟨re, hre, fun c hc => (evalLeaf_of_env_known_eq hq.env hq.known).mpr (hpe c hc)⟩
     exact ⟨hLS1, hLC1, rawLeafIn_to_termAllowed hRS1 hRC1⟩
@@ -1385,9 +1396,9 @@ private theorem checker_whnf_cone_of_hyp {rows : U32 → Option env.Decl} {G : G
   · obtain ⟨G1, hq, hck, hlt, hcone⟩ := checker_whnf_cone_eval hinv ho he hu h
     refine ⟨G1, hq, hck, hlt, fun F hF hLS hLC hRS hRC => ?_⟩
     obtain ⟨hLS1, hLC1, hTAe⟩ := mkArgs hq hF hLS hLC hRS hRC
-    have hCE1 : ConeEvalWorld (engineWorld ck'.en) K (EvalAllowed (engineWorld ck'.en) K AllowNat) AllowNat AllowStr AllowBytes :=
+    have hCE1 : ConeEvalWorld (scopedEngineWorld scope ck'.en) K (EvalAllowed (scopedEngineWorld scope ck'.en) K AllowNat) AllowNat AllowStr AllowBytes :=
       hCE.of_quotePost ho hq (fun c hc =>
-        (evalAllowed_of_decl_known_eq (engineWorld_decl_eq_of_env hq.env) (by simp [engineWorld, hq.known])).mpr hc)
+        (evalAllowed_of_decl_known_eq (engineWorld_decl_eq_of_env hq.env) (by simp only [scopedEngineWorld, CheckScope.world, engineWorld, hq.known])).mpr hc)
     exact hcone (WorldExtends.refl _) (fun _ _ _ h => h) hCE1
       (localsAllowed_of_rawLeafIn hq.inv hCE1 hLS1 hLC1) hTAe
 
@@ -1396,19 +1407,19 @@ private theorem checker_whnf_cone_of_hyp {rows : U32 → Option env.Decl} {G : G
 /-- `Checker::pi` in a safe frame preserves `RawLeafIn (EvalLeaf W K AllowNat AllowStr AllowBytes)` alongside `RawScoped`. -/
 private theorem checker_pi_cone {rows : U32 → Option env.Decl} {G : Ghost} {Δ : Ctx}
     {ck ck' : check.Checker} {e w a b : U32} {K : U32 → Prop} {AllowNat AllowStr AllowBytes : Prop}
-    (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
+    (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
     (he : e.val < termLen ck.en.t.scope) (hu : Δ.unsafe_ = false)
-    (hCW : ConeHyp (engineWorld ck.en) K AllowNat AllowStr AllowBytes)
+    (hCW : ConeHyp (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes)
     (h : check.Checker.pi ck e = Result.ok (.Ok (w, a, b), ck')) :
-    ∃ G', QuotePost rows G Δ ck.en ck'.en G' ∧ ck' = { ck with en := ck'.en } ∧
+    ∃ G', QuotePost scope rows G Δ ck.en ck'.en G' ∧ ck' = { ck with en := ck'.en } ∧
       termCell ck'.en.t.scope w.val = some (.Pi a b) ∧
       ∀ F, (∀ i, F i → i < ck.en.locals.val.length) →
         LocalsScoped ck.en.t.scope ck.en.locals.val F →
-        LocalsLeafIn ck.en.t.scope ck.en.locals.val (EvalLeaf (engineWorld ck.en) K AllowNat AllowStr AllowBytes) F →
+        LocalsLeafIn ck.en.t.scope ck.en.locals.val (EvalLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes) F →
         RawScoped ck.en.t.scope e F →
-        RawLeafIn ck.en.t.scope e (EvalLeaf (engineWorld ck.en) K AllowNat AllowStr AllowBytes) →
+        RawLeafIn ck.en.t.scope e (EvalLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes) →
         RawScoped ck'.en.t.scope w F ∧
-        RawLeafIn ck'.en.t.scope w (EvalLeaf (engineWorld ck'.en) K AllowNat AllowStr AllowBytes) := by
+        RawLeafIn ck'.en.t.scope w (EvalLeaf (scopedEngineWorld scope ck'.en) K AllowNat AllowStr AllowBytes) := by
   unfold check.Checker.pi at h
   obtain ⟨⟨r0, ck1⟩, hw, h⟩ := bind_eq_ok h
   simp only [Aeneas.Std.uncurry_apply_pair] at h
@@ -1425,7 +1436,7 @@ private theorem checker_pi_cone {rows : U32 → Option env.Decl} {G : Ghost} {Δ
       obtain ⟨⟨rfl, rfl, rfl⟩, rfl⟩ := h'
       obtain ⟨rawW, hrawW⟩ := hq.outer.store.terms.decodes _ hlt
       obtain ⟨node, hcell⟩ := rawTermDenotes_cell hrawW
-      refine ⟨G1, hq, hck, (view_node_cell hn hcell) ▸ hcell, fun F hF hLS hLC hRS hRC => ?_⟩
+      refine ⟨G1, hq, hck, (view_node_cell hq.outer.store.terms.store.packed hq.outer.store.terms.store.extra hn hcell) ▸ hcell, fun F hF hLS hLC hRS hRC => ?_⟩
       have hTAw := hcone F hF hLS hLC hRS hRC
       refine ⟨⟨rawW, hrawW, fun v hv => hTAw.2.1 v.val (cTermFrees_of_freeIn (fun _ => rfl) hrawW hv)⟩,
         rawLeafIn_of_termAllowed hrawW hTAw⟩
@@ -1438,13 +1449,13 @@ via its full-inference replay (`replays_full_infer_safe_rows`). -/
 private theorem checked_local_constIn_K {rows : U32 → Option env.Decl} {K : U32 → Prop}
     {ck ck2 : check.Checker} {T : LocalTable} {Δ : Ctx} {a1 : U32} {ra1 : RawTerm} {τ : CVal}
     (htab1 : EnvRows ck.en.env rows) (htab2 : EnvRows ck2.en.env rows)
-    (hu : Δ.unsafe_ = false) (hInf : Replays (engineWorld ck2.en) T Δ (.infer .full CEnv.empty a1 τ))
+    (hu : Δ.unsafe_ = false) (hInf : Replays (scopedEngineWorld scope ck2.en) T Δ (.infer .full CEnv.empty a1 τ))
     (hra : RawTermDenotes (termCell ck2.en.t.scope) a1 ra1)
-    (hSA : ∀ cn, ConstIn cn ra1 → SafeAllowed (engineWorld ck.en) K cn) :
+    (hSA : ∀ cn, ConstIn cn ra1 → SafeAllowed (scopedEngineWorld scope ck.en) K cn) :
     ∀ cn, ConstIn cn ra1 → K cn := fun cn hcn => by
   obtain ⟨d, hdR, hdU, hdP⟩ := replays_full_infer_safe_rows htab2 hu hInf
     (cTermNames_of_constIn (fun _ => rfl) hra hcn)
-  exact hSA cn hcn ⟨declInfo d, by rw [engineWorld_decl_rows htab1, hdR]; rfl, ⟨hdU, hdP⟩⟩
+  exact hSA cn hcn ⟨declInfo d, by change (engineWorld ck.en).decl cn = _; rw [engineWorld_decl_rows htab1, hdR]; rfl, ⟨hdU, hdP⟩⟩
 
 /-- `inductive::binder_locals` loop preserves cone closure of opened parameter domains. -/
 private theorem binder_locals_loop_cone {rows : U32 → Option env.Decl} {K : U32 → Prop} {AllowNat AllowStr AllowBytes : Prop} :
@@ -1452,21 +1463,21 @@ private theorem binder_locals_loop_cone {rows : U32 → Option env.Decl} {K : U3
       (out : (core.result.Result (alloc.vec.Vec U32) (error_ast.Error error.Diagnostic)) × check.Checker),
       inductive.binder_locals_loop iter c ty locals = Result.ok out →
       ∀ vs ck', out = (.Ok vs, ck') →
-      ∀ (G : Ghost) (Δ : Ctx), Inv (engineWorld c.en) G Δ c.en → OuterOK rows c.en →
+      ∀ (G : Ghost) (Δ : Ctx), Inv (scopedEngineWorld scope c.en) G Δ c.en → OuterOK rows c.en →
         ty.val < termLen c.en.t.scope → Δ.unsafe_ = false →
-        ConeHyp (engineWorld c.en) K AllowNat AllowStr AllowBytes → GadgetsInv c.en.t rows c.gadgets →
+        ConeHyp (scopedEngineWorld scope c.en) K AllowNat AllowStr AllowBytes → GadgetsInv c.en.t rows c.gadgets →
       ∀ qs, OpenedRun c.en.t.scope c.en.locals locals.val qs →
       ∀ F, (∀ i, F i → i < c.en.locals.val.length) →
         LocalsScoped c.en.t.scope c.en.locals.val F →
-        LocalsLeafIn c.en.t.scope c.en.locals.val (EvalLeaf (engineWorld c.en) K AllowNat AllowStr AllowBytes) F →
+        LocalsLeafIn c.en.t.scope c.en.locals.val (EvalLeaf (scopedEngineWorld scope c.en) K AllowNat AllowStr AllowBytes) F →
         RawScoped c.en.t.scope ty F →
-        RawLeafIn c.en.t.scope ty (EvalLeaf (engineWorld c.en) K AllowNat AllowStr AllowBytes) →
-      ∃ G' qs', QuotePost rows G Δ c.en ck'.en G' ∧
+        RawLeafIn c.en.t.scope ty (EvalLeaf (scopedEngineWorld scope c.en) K AllowNat AllowStr AllowBytes) →
+      ∃ G' qs', QuotePost scope rows G Δ c.en ck'.en G' ∧
         OpenedRun ck'.en.t.scope ck'.en.locals vs.val (qs ++ qs') ∧
-        (∀ q ∈ qs', (∀ cn, LeafIn cn q.2 → EvalLeaf (engineWorld c.en) K AllowNat AllowStr AllowBytes cn) ∧
+        (∀ q ∈ qs', (∀ cn, LeafIn cn q.2 → EvalLeaf (scopedEngineWorld scope c.en) K AllowNat AllowStr AllowBytes cn) ∧
           ∀ cn, ConstIn cn q.2 → K cn) ∧
         LocalsScoped ck'.en.t.scope ck'.en.locals.val (addQs F qs') ∧
-        LocalsLeafIn ck'.en.t.scope ck'.en.locals.val (EvalLeaf (engineWorld ck'.en) K AllowNat AllowStr AllowBytes) (addQs F qs') := by
+        LocalsLeafIn ck'.en.t.scope ck'.en.locals.val (EvalLeaf (scopedEngineWorld scope ck'.en) K AllowNat AllowStr AllowBytes) (addQs F qs') := by
   partial_induct inductive.binder_locals_loop
   intro loop ih iter c ty locals out h vs ck' hout G Δ hinv ho hty hu hCW hgI qs hopen F hF hLS hLC hRS hRC
   subst hout
@@ -1502,7 +1513,7 @@ private theorem binder_locals_loop_cone {rows : U32 → Option env.Decl} {K : U3
       | Ok val1 =>
         obtain ⟨x, hxlen, hloc2, -, hx2, -, hcellx, -, -, -, hg2, G2, hq2, τ, hInf⟩ :=
           checked_local_ok (ck := { ck with gadgets := some g }) hq1.inv hq1.outer hcl
-        have hq2' : QuotePost rows G1 Δ ck.en ck2.en G2 := hq2
+        have hq2' : QuotePost scope rows G1 Δ ck.en ck2.en G2 := hq2
         have hloc2' : ck2.en.locals.val = ck.en.locals.val ++ [(a1, none)] := hloc2
         have hxlen' : x.val = ck.en.locals.val.length := hxlen
         obtain ⟨locals1, hpush, h⟩ := bind_eq_ok h
@@ -1523,7 +1534,7 @@ private theorem binder_locals_loop_cone {rows : U32 → Option env.Decl} {K : U3
         have hpiF := hRSw.of_raw hrbd
         have hpiC := hRCw.of_raw hrbd
         have hra1F : ∀ i, FreeIn i ra1 → F i.val := fun i hi => hpiF i (.inl (freeIn_unannotates hUn hi))
-        have hra1C : ∀ cn, LeafIn cn ra1 → EvalLeaf (engineWorld ck.en) K AllowNat AllowStr AllowBytes cn :=
+        have hra1C : ∀ cn, LeafIn cn ra1 → EvalLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes cn :=
           fun cn hcn => hpiC cn (.inl (leafIn_unannotates hUn hcn))
         have hFx : ∀ i, F i → i < ck.en.locals.val.length := fun i hi => lt_of_lt_of_le (hF i hi) hq1.locals_le
         have hF2 : ∀ i, (F i ∨ i = x.val) → i < ck2.en.locals.val.length := fun i hi => by
@@ -1534,8 +1545,8 @@ private theorem binder_locals_loop_cone {rows : U32 → Option env.Decl} {K : U3
           have hp := (hLS.grow hq1.xN hq1.locals hF).push hFx ⟨ra1, hra1, hra1F⟩
           rw [← hxlen', ← hloc2'] at hp
           exact hp.grow hx2 ⟨[], by simp⟩ hF2
-        have hLC2 : LocalsLeafIn ck2.en.t.scope ck2.en.locals.val (EvalLeaf (engineWorld ck2.en) K AllowNat AllowStr AllowBytes) (fun i => F i ∨ i = x.val) := by
-          have hLC1 : LocalsLeafIn ck.en.t.scope ck.en.locals.val (EvalLeaf (engineWorld ck.en) K AllowNat AllowStr AllowBytes) F := by
+        have hLC2 : LocalsLeafIn ck2.en.t.scope ck2.en.locals.val (EvalLeaf (scopedEngineWorld scope ck2.en) K AllowNat AllowStr AllowBytes) (fun i => F i ∨ i = x.val) := by
+          have hLC1 : LocalsLeafIn ck.en.t.scope ck.en.locals.val (EvalLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes) F := by
             have h1 := hLC.grow hq1.xN hq1.locals hF
             intro k ty0 val0 hk hFk
             obtain ⟨⟨rt, hrt, hpt⟩, hv⟩ := h1 k ty0 val0 hk hFk
@@ -1554,7 +1565,7 @@ private theorem binder_locals_loop_cone {rows : U32 → Option env.Decl} {K : U3
           rcases freeIn_substBlock hi with h0 | ⟨a0, ha0, h0⟩
           · exact .inl (hpiF i (.inr h0))
           · simp only [List.mem_singleton] at ha0; subst ha0; simp only [FreeIn] at h0; exact .inr (by rw [h0])⟩
-        have hRC3 : RawLeafIn t.scope ty1 (EvalLeaf (engineWorld { ck2.en with t }) K AllowNat AllowStr AllowBytes) := ⟨_, hr3, fun cn hcn => by
+        have hRC3 : RawLeafIn t.scope ty1 (EvalLeaf (scopedEngineWorld scope { ck2.en with t }) K AllowNat AllowStr AllowBytes) := ⟨_, hr3, fun cn hcn => by
           rcases leafIn_substBlock hcn with h0 | ⟨a0, ha0, h0⟩
           · exact (evalLeaf_of_env_known_eq hq13.env hq13.known).mpr ((evalLeaf_of_env_known_eq hq1.env hq1.known).mp (hpiC cn (.inr h0)))
           · simp only [List.mem_singleton] at ha0; subst ha0; cases h0⟩
@@ -1587,20 +1598,20 @@ private theorem instantiate_pis_loop_cone {rows : U32 → Option env.Decl} {K : 
       (out : (core.result.Result U32 (error_ast.Error error.Diagnostic)) × check.Checker),
       inductive.instantiate_pis_loop iter c ty = Result.ok out →
       ∀ ty' ck', out = (.Ok ty', ck') →
-      ∀ (G : Ghost) (Δ : Ctx), Inv (engineWorld c.en) G Δ c.en → OuterOK rows c.en →
+      ∀ (G : Ghost) (Δ : Ctx), Inv (scopedEngineWorld scope c.en) G Δ c.en → OuterOK rows c.en →
         ty.val < termLen c.en.t.scope → Δ.unsafe_ = false →
-        ConeHyp (engineWorld c.en) K AllowNat AllowStr AllowBytes →
+        ConeHyp (scopedEngineWorld scope c.en) K AllowNat AllowStr AllowBytes →
       ∀ ps, List.Forall₂ (VarOK c.en.t.scope c.en.locals) (sliceRest iter) ps →
       ∀ F, (∀ i, F i → i < c.en.locals.val.length) →
         LocalsScoped c.en.t.scope c.en.locals.val F →
-        LocalsLeafIn c.en.t.scope c.en.locals.val (EvalLeaf (engineWorld c.en) K AllowNat AllowStr AllowBytes) F →
+        LocalsLeafIn c.en.t.scope c.en.locals.val (EvalLeaf (scopedEngineWorld scope c.en) K AllowNat AllowStr AllowBytes) F →
         RawScoped c.en.t.scope ty F →
-        RawLeafIn c.en.t.scope ty (EvalLeaf (engineWorld c.en) K AllowNat AllowStr AllowBytes) →
+        RawLeafIn c.en.t.scope ty (EvalLeaf (scopedEngineWorld scope c.en) K AllowNat AllowStr AllowBytes) →
         (∀ q ∈ ps, F q.1.val) →
-      ∃ G', QuotePost rows G Δ c.en ck'.en G' ∧ ck'.gadgets = c.gadgets ∧
+      ∃ G', QuotePost scope rows G Δ c.en ck'.en G' ∧ ck'.gadgets = c.gadgets ∧
         ty'.val < termLen ck'.en.t.scope ∧
         RawScoped ck'.en.t.scope ty' F ∧
-        RawLeafIn ck'.en.t.scope ty' (EvalLeaf (engineWorld ck'.en) K AllowNat AllowStr AllowBytes) := by
+        RawLeafIn ck'.en.t.scope ty' (EvalLeaf (scopedEngineWorld scope ck'.en) K AllowNat AllowStr AllowBytes) := by
   partial_induct inductive.instantiate_pis_loop
   intro loop ih iter c ty out h ty' ck' hout G Δ hinv ho hty hu hCW ps hps F hF hLS hLC hRS hRC hpsF
   subst hout
@@ -1652,7 +1663,7 @@ private theorem instantiate_pis_loop_cone {rows : U32 → Option env.Decl} {K : 
         · exact hpiF i (.inr h0)
         · simp only [List.mem_singleton] at ha0; subst ha0
           simp only [FreeIn] at h0; rw [← h0]; exact hpsF q List.mem_cons_self⟩
-      have hRC2 : RawLeafIn t.scope ty1 (EvalLeaf (engineWorld { ck.en with t }) K AllowNat AllowStr AllowBytes) := ⟨_, hr2, fun cn hcn => by
+      have hRC2 : RawLeafIn t.scope ty1 (EvalLeaf (scopedEngineWorld scope { ck.en with t }) K AllowNat AllowStr AllowBytes) := ⟨_, hr2, fun cn hcn => by
         rcases leafIn_substBlock hcn with h0 | ⟨a0, ha0, h0⟩
         · exact (evalLeaf_of_env_known_eq hq12.env hq12.known).mpr ((evalLeaf_of_env_known_eq hq1.env hq1.known).mp (hpiC cn (.inr h0)))
         · simp only [List.mem_singleton] at ha0; subst ha0; cases h0⟩
@@ -1679,19 +1690,19 @@ private theorem index_locals_loop_cone {rows : U32 → Option env.Decl} {K : U32
       (out : (core.result.Result (alloc.vec.Vec U32) (error_ast.Error error.Diagnostic)) × check.Checker),
       inductive.index_locals_loop c ty indices e c1 = Result.ok out →
       ∀ vs ck', out = (.Ok vs, ck') →
-      ∀ (G : Ghost) (Δ : Ctx), Inv (engineWorld c.en) G Δ c.en → OuterOK rows c.en →
+      ∀ (G : Ghost) (Δ : Ctx), Inv (scopedEngineWorld scope c.en) G Δ c.en → OuterOK rows c.en →
         ty.val < termLen c.en.t.scope → Δ.unsafe_ = false →
-        ConeHyp (engineWorld c.en) K AllowNat AllowStr AllowBytes → GadgetsInv c.en.t rows c.gadgets →
+        ConeHyp (scopedEngineWorld scope c.en) K AllowNat AllowStr AllowBytes → GadgetsInv c.en.t rows c.gadgets →
       ∀ qs, OpenedRun c.en.t.scope c.en.locals indices.val qs →
       ∀ F, (∀ i, F i → i < c.en.locals.val.length) →
         LocalsScoped c.en.t.scope c.en.locals.val F →
-        LocalsLeafIn c.en.t.scope c.en.locals.val (EvalLeaf (engineWorld c.en) K AllowNat AllowStr AllowBytes) F →
+        LocalsLeafIn c.en.t.scope c.en.locals.val (EvalLeaf (scopedEngineWorld scope c.en) K AllowNat AllowStr AllowBytes) F →
         RawScoped c.en.t.scope ty F →
-        RawLeafIn c.en.t.scope ty (EvalLeaf (engineWorld c.en) K AllowNat AllowStr AllowBytes) →
-      ∃ G' qs', QuotePost rows G Δ c.en ck'.en G' ∧
+        RawLeafIn c.en.t.scope ty (EvalLeaf (scopedEngineWorld scope c.en) K AllowNat AllowStr AllowBytes) →
+      ∃ G' qs', QuotePost scope rows G Δ c.en ck'.en G' ∧
         GadgetsInv ck'.en.t rows ck'.gadgets ∧
         OpenedRun ck'.en.t.scope ck'.en.locals vs.val (qs ++ qs') ∧
-        (∀ q ∈ qs', (∀ cn, LeafIn cn q.2 → EvalLeaf (engineWorld c.en) K AllowNat AllowStr AllowBytes cn) ∧
+        (∀ q ∈ qs', (∀ cn, LeafIn cn q.2 → EvalLeaf (scopedEngineWorld scope c.en) K AllowNat AllowStr AllowBytes cn) ∧
           ∀ cn, ConstIn cn q.2 → K cn) := by
   partial_induct inductive.index_locals_loop
   intro loop ih c ty indices e c1 out h vs ck' hout G Δ hinv ho hty hu hCW hgI qs hopen F hF hLS hLC hRS hRC
@@ -1709,14 +1720,14 @@ private theorem index_locals_loop_cone {rows : U32 → Option env.Decl} {K : U32
     obtain ⟨nv, hview, hs⟩ := bind_eq_ok hs
     obtain ⟨rawW, hrawW⟩ := hq1.outer.store.terms.decodes _ hltw
     obtain ⟨nd, hcell0⟩ := rawTermDenotes_cell hrawW
-    have hnv := view_node_cell hview hcell0
+    have hnv := view_node_cell hq1.outer.store.terms.store.packed hq1.outer.store.terms.store.extra hview hcell0
     cases nv with
     | Pi a b =>
       subst nd
       obtain ⟨ra, rb, rfl, hra, hrb⟩ := raw_inv hcell0 hrawW
       have hTAw := hcone F hF hLS hLC hRS hRC
       have hpiF : ∀ i, FreeIn i (.pi ra rb) → F i.val := fun i hi => hTAw.2.1 i.val (cTermFrees_of_freeIn (fun _ => rfl) hrawW hi)
-      have hpiC : ∀ cn, LeafIn cn (.pi ra rb) → EvalLeaf (engineWorld ck.en) K AllowNat AllowStr AllowBytes cn :=
+      have hpiC : ∀ cn, LeafIn cn (.pi ra rb) → EvalLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes cn :=
         (rawLeafIn_of_termAllowed hrawW hTAw).of_raw hrawW
       obtain ⟨⟨a1, ckU⟩, hun, hs⟩ := bind_eq_ok hs
       simp only [Aeneas.Std.uncurry_apply_pair] at hs
@@ -1732,7 +1743,7 @@ private theorem index_locals_loop_cone {rows : U32 → Option env.Decl} {K : U32
       | Ok val1 =>
         obtain ⟨x, hxlen, hloc2, -, hx2, -, hcellx, -, -, -, hg2, G2, hq2, τ, hInf⟩ :=
           checked_local_ok (ck := { ck with gadgets := some g }) hq1.inv hq1.outer hcl
-        have hq2' : QuotePost rows G1 Δ ck.en ck2.en G2 := hq2
+        have hq2' : QuotePost scope rows G1 Δ ck.en ck2.en G2 := hq2
         have hloc2' : ck2.en.locals.val = ck.en.locals.val ++ [(a1, none)] := hloc2
         have hxlen' : x.val = ck.en.locals.val.length := hxlen
         obtain ⟨indices1, hpush, hs⟩ := bind_eq_ok hs
@@ -1752,7 +1763,7 @@ private theorem index_locals_loop_cone {rows : U32 → Option env.Decl} {K : U32
           obtain ⟨v, _, hv⟩ := List.Forall₂.mem_right hopen.1 _ hp
           have := hv.lt_len; have := hq1.locals_le; rw [hxlen']; omega
         have hra1F : ∀ i, FreeIn i ra1 → F i.val := fun i hi => hpiF i (.inl (freeIn_unannotates hUn hi))
-        have hra1C : ∀ cn, LeafIn cn ra1 → EvalLeaf (engineWorld ck.en) K AllowNat AllowStr AllowBytes cn :=
+        have hra1C : ∀ cn, LeafIn cn ra1 → EvalLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes cn :=
           fun cn hcn => hpiC cn (.inl (leafIn_unannotates hUn hcn))
         have hFx : ∀ i, F i → i < ck.en.locals.val.length := fun i hi => lt_of_lt_of_le (hF i hi) hq1.locals_le
         have hF2 : ∀ i, (F i ∨ i = x.val) → i < ck2.en.locals.val.length := fun i hi => by
@@ -1760,7 +1771,7 @@ private theorem index_locals_loop_cone {rows : U32 → Option env.Decl} {K : U32
           · have := hFx i hi; simp; omega
           · rw [hxlen']; simp
         have hLS1 := hLS.grow hq1.xN hq1.locals hF
-        have hLC1 : LocalsLeafIn ck.en.t.scope ck.en.locals.val (EvalLeaf (engineWorld ck.en) K AllowNat AllowStr AllowBytes) F := by
+        have hLC1 : LocalsLeafIn ck.en.t.scope ck.en.locals.val (EvalLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes) F := by
           have h1 := hLC.grow hq1.xN hq1.locals hF
           intro k ty0 val0 hk hFk
           obtain ⟨⟨rt, hrt, hpt⟩, hv⟩ := h1 k ty0 val0 hk hFk
@@ -1771,7 +1782,7 @@ private theorem index_locals_loop_cone {rows : U32 → Option env.Decl} {K : U32
           have hp := hLS1.push hFx ⟨ra1, hra1, hra1F⟩
           rw [← hxlen', ← hloc2'] at hp
           exact hp.grow hx2 ⟨[], by simp⟩ hF2
-        have hLC2 : LocalsLeafIn ck2.en.t.scope ck2.en.locals.val (EvalLeaf (engineWorld ck2.en) K AllowNat AllowStr AllowBytes) (fun i => F i ∨ i = x.val) := by
+        have hLC2 : LocalsLeafIn ck2.en.t.scope ck2.en.locals.val (EvalLeaf (scopedEngineWorld scope ck2.en) K AllowNat AllowStr AllowBytes) (fun i => F i ∨ i = x.val) := by
           have hp := hLC1.push hFx ⟨ra1, hra1, hra1C⟩
           rw [← hxlen', ← hloc2'] at hp
           have hp2 := hp.grow (L' := ck2.en.locals.val) hx2 ⟨[], by simp⟩ hF2
@@ -1784,7 +1795,7 @@ private theorem index_locals_loop_cone {rows : U32 → Option env.Decl} {K : U32
           rcases freeIn_substBlock hi with h0 | ⟨a0, ha0, h0⟩
           · exact .inl (hpiF i (.inr h0))
           · simp only [List.mem_singleton] at ha0; subst ha0; simp only [FreeIn] at h0; exact .inr (by rw [h0])⟩
-        have hRC3 : RawLeafIn t.scope ty1 (EvalLeaf (engineWorld { ck2.en with t }) K AllowNat AllowStr AllowBytes) := ⟨_, hr3, fun cn hcn => by
+        have hRC3 : RawLeafIn t.scope ty1 (EvalLeaf (scopedEngineWorld scope { ck2.en with t }) K AllowNat AllowStr AllowBytes) := ⟨_, hr3, fun cn hcn => by
           rcases leafIn_substBlock hcn with h0 | ⟨a0, ha0, h0⟩
           · exact (evalLeaf_of_env_known_eq hq13.env hq13.known).mpr ((evalLeaf_of_env_known_eq hq1.env hq1.known).mp (hpiC cn (.inr h0)))
           · simp only [List.mem_singleton] at ha0; subst ha0; cases h0⟩
@@ -1821,20 +1832,20 @@ private theorem motive_info_cone {rows : U32 → Option env.Decl} {G : Ghost} {�
     {ck ck' : check.Checker} {i : inductive.Ind} {params levels : Slice U32} {elim : U32}
     {info : inductive.Info} {pqs : List (U32 × RawTerm)} {K : U32 → Prop} {AllowNat AllowStr AllowBytes : Prop}
     (h : inductive.motive_info ck i params levels elim = Result.ok (.Ok info, ck'))
-    (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
+    (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
     (hty : i.d.ty.val < termLen ck.en.t.scope) (hu : Δ.unsafe_ = false)
-    (hCW : ConeHyp (engineWorld ck.en) K AllowNat AllowStr AllowBytes)
+    (hCW : ConeHyp (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes)
     (hps : List.Forall₂ (VarOK ck.en.t.scope ck.en.locals) params.val pqs)
     (hL : LocalsScoped ck.en.t.scope ck.en.locals.val (addQs (fun _ => False) pqs))
-    (hLC : LocalsLeafIn ck.en.t.scope ck.en.locals.val (EvalLeaf (engineWorld ck.en) K AllowNat AllowStr AllowBytes) (addQs (fun _ => False) pqs))
+    (hLC : LocalsLeafIn ck.en.t.scope ck.en.locals.val (EvalLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes) (addQs (fun _ => False) pqs))
     (hcl : RawScoped ck.en.t.scope i.d.ty (fun _ => False))
-    (hRC : RawLeafIn ck.en.t.scope i.d.ty (EvalLeaf (engineWorld ck.en) K AllowNat AllowStr AllowBytes))
+    (hRC : RawLeafIn ck.en.t.scope i.d.ty (EvalLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes))
     (hgI : GadgetsInv ck.en.t rows ck.gadgets) :
     ∃ (G' : Ghost) (qsI : List (U32 × RawTerm)),
-      QuotePost rows G Δ ck.en ck'.en G' ∧
+      QuotePost scope rows G Δ ck.en ck'.en G' ∧
       GadgetsInv ck'.en.t rows ck'.gadgets ∧
       OpenedRun ck'.en.t.scope ck'.en.locals info.indices.val qsI ∧
-      (∀ q ∈ qsI, (∀ cn, LeafIn cn q.2 → EvalLeaf (engineWorld ck.en) K AllowNat AllowStr AllowBytes cn) ∧
+      (∀ q ∈ qsI, (∀ cn, LeafIn cn q.2 → EvalLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes cn) ∧
         ∀ cn, ConstIn cn q.2 → K cn) := by
   have hPlt : ∀ j, addQs (fun _ => False) pqs j → j < ck.en.locals.val.length := fun j hj => by
     obtain ⟨q, hq, rfl⟩ := hj.resolve_left id
@@ -1926,7 +1937,7 @@ private theorem motive_info_cone {rows : U32 → Option env.Decl} {G : Ghost} {�
             hit1
           obtain ⟨xM, hxM, hlocM, -, hxM3, -, hcellM, -, -, -, hgM3, G3, hq3, -⟩ :=
             checked_local_ok (ck := { ck2 with en := { ck2.en with t := t2 } }) hqA2.inv hqA2.outer hcl3
-          have hq3' : QuotePost rows G2 Δ { ck2.en with t := t2 } ck3.en G3 := hq3
+          have hq3' : QuotePost scope rows G2 Δ { ck2.en with t := t2 } ck3.en G3 := hq3
           have hlocM' : ck3.en.locals.val = ck2.en.locals.val ++ [(it1, none)] := hlocM
           have hxM' : xM.val = ck2.en.locals.val.length := hxM
           obtain ⟨hiN, hoN, hXN, hxNN, hxLN, hrS⟩ :=
@@ -1972,19 +1983,19 @@ private theorem motive_infos_loop_cone {rows : U32 → Option env.Decl} {K : U32
       (out : (core.result.Result (alloc.vec.Vec inductive.Info) (error_ast.Error error.Diagnostic)) × check.Checker),
       inductive.motive_infos_loop params levels iter ck elim infos = Result.ok out →
       ∀ infos' ck', out = (.Ok infos', ck') →
-      ∀ (G : Ghost) (Δ : Ctx), Inv (engineWorld ck.en) G Δ ck.en → OuterOK rows ck.en →
+      ∀ (G : Ghost) (Δ : Ctx), Inv (scopedEngineWorld scope ck.en) G Δ ck.en → OuterOK rows ck.en →
         (∀ i ∈ sliceRest iter, i.d.ty.val < termLen ck.en.t.scope) → Δ.unsafe_ = false →
-        ConeHyp (engineWorld ck.en) K AllowNat AllowStr AllowBytes →
+        ConeHyp (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes →
       ∀ pqs, List.Forall₂ (VarOK ck.en.t.scope ck.en.locals) params.val pqs →
       LocalsScoped ck.en.t.scope ck.en.locals.val (addQs (fun _ => False) pqs) →
-      LocalsLeafIn ck.en.t.scope ck.en.locals.val (EvalLeaf (engineWorld ck.en) K AllowNat AllowStr AllowBytes) (addQs (fun _ => False) pqs) →
+      LocalsLeafIn ck.en.t.scope ck.en.locals.val (EvalLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes) (addQs (fun _ => False) pqs) →
       (∀ i ∈ sliceRest iter, RawScoped ck.en.t.scope i.d.ty (fun _ => False)) →
-      (∀ i ∈ sliceRest iter, RawLeafIn ck.en.t.scope i.d.ty (EvalLeaf (engineWorld ck.en) K AllowNat AllowStr AllowBytes)) →
+      (∀ i ∈ sliceRest iter, RawLeafIn ck.en.t.scope i.d.ty (EvalLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes)) →
       GadgetsInv ck.en.t rows ck.gadgets →
-      ∃ G' rest, QuotePost rows G Δ ck.en ck'.en G' ∧
+      ∃ G' rest, QuotePost scope rows G Δ ck.en ck'.en G' ∧
         infos'.val = infos.val ++ rest ∧
         ∀ info ∈ rest, ∃ qsI, OpenedRun ck'.en.t.scope ck'.en.locals info.indices.val qsI ∧
-          ∀ q ∈ qsI, (∀ cn, LeafIn cn q.2 → EvalLeaf (engineWorld ck.en) K AllowNat AllowStr AllowBytes cn) ∧
+          ∀ q ∈ qsI, (∀ cn, LeafIn cn q.2 → EvalLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes cn) ∧
             ∀ cn, ConstIn cn q.2 → K cn := by
   partial_induct inductive.motive_infos_loop
   intro loop ih iter ck infos out h infos' ck' hout G Δ hinv ho htys hu hCW pqs hps hLS hLC hRS hRC hgI
@@ -2058,7 +2069,7 @@ private theorem recursor_declarations_cone_finish
     (hcr : List.Forall₂ (CtorRaw ck2.en.t.scope) (ctors.zip shapes) crs)
     (hIs : List.Forall₂ (InfoIn ck2.en.t.scope ck2.en.locals) infos Is)
     (hcertsM : List.Forall₂ (fun i info => ∃ n0,
-      MotiveCert (engineWorld ck2.en) G2.locals Δ ck2.en ck2.gadgets n0 pqs levels elim i info) inds infos)
+      MotiveCert (scopedEngineWorld scope ck2.en) G2.locals Δ ck2.en ck2.gadgets n0 pqs levels elim i info) inds infos)
     (hRestConst : ∀ info ∈ infos, ∃ qsI, OpenedRun ck2.en.t.scope ck2.en.locals info.indices.val qsI ∧
       ∀ q ∈ qsI, ∀ cn, LeafIn cn q.2 → P cn)
     (hcertsMin : List.Forall₂ (fun cr x => MinorCert ck3.en.t.scope ck3.en.locals ck3.gadgets
@@ -2218,15 +2229,15 @@ private theorem recursor_declarations_cone_core {rows : U32 → Option env.Decl}
     {crs : List (inductive.Ctor × RawTerm × List (Option (RawTerm × Nat)))}
     {K : U32 → Prop} {AllowNat AllowStr AllowBytes : Prop}
     (h : inductive.recursor_declarations ck inds ctors shapes recnames recps levels k has_large_elim elim = Result.ok (.Ok decls, ck'))
-    (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
-    (hu : Δ.unsafe_ = false) (hCW : ConeHyp (engineWorld ck.en) K AllowNat AllowStr AllowBytes)
+    (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
+    (hu : Δ.unsafe_ = false) (hCW : ConeHyp (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes)
     (htys : ∀ i ∈ inds.val, i.d.ty.val < termLen ck.en.t.scope)
     (hcls : ∀ i ∈ inds.val, RawScoped ck.en.t.scope i.d.ty (fun _ => False))
     (hcr : List.Forall₂ (CtorRaw ck.en.t.scope) (ctors.val.zip shapes.val) crs)
     (hlen : ctors.val.length = shapes.val.length)
     (hnames : inds.val.length ≤ recnames.val.length)
     (hgI : GadgetsInv ck.en.t rows ck.gadgets)
-    (hIndConst : ∀ i ∈ inds.val, RawLeafIn ck.en.t.scope i.d.ty (EvalLeaf (engineWorld ck.en) K AllowNat AllowStr AllowBytes)) :
+    (hIndConst : ∀ i ∈ inds.val, RawLeafIn ck.en.t.scope i.d.ty (EvalLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes)) :
     (∃ (i0 : inductive.Ind) (pqs : List (U32 × RawTerm))
         (Is : List (List (U32 × RawTerm) × (U32 × RawTerm) × (U32 × RawTerm)))
         (Miv : List (U32 × RawTerm)),
@@ -2239,19 +2250,19 @@ private theorem recursor_declarations_cone_core {rows : U32 → Option env.Decl}
       (∀ (j : Nat), j < inds.val.length →
         ∃ d iq, decls.val[j]? = some d ∧ Is[j]? = some iq ∧
           RawTermDenotes (termCell ck'.en.t.scope) d.ty (recTyRaw pqs (Is.map (·.2.2)) Miv iq))) ∧
-    ((∀ i ∈ inds.val, SafeAllowed (engineWorld ck.en) K i.d.name) →
-      (∀ cr ∈ crs, ∀ x, LeafIn x cr.2.1 → AllowedLeaf (engineWorld ck.en) K AllowNat AllowStr AllowBytes x) →
-      (∀ cr ∈ crs, SafeAllowed (engineWorld ck.en) K cr.1.d.name) →
-      (∀ n ∈ recnames.val, SafeAllowed (engineWorld ck.en) K n) →
+    ((∀ i ∈ inds.val, SafeAllowed (scopedEngineWorld scope ck.en) K i.d.name) →
+      (∀ cr ∈ crs, ∀ x, LeafIn x cr.2.1 → AllowedLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes x) →
+      (∀ cr ∈ crs, SafeAllowed (scopedEngineWorld scope ck.en) K cr.1.d.name) →
+      (∀ n ∈ recnames.val, SafeAllowed (scopedEngineWorld scope ck.en) K n) →
       (∀ i0, inds.val[0]? = some i0 → ∀ cr ∈ crs,
         ∀ (idx : Nat) (rsh : RawTerm) (nargs : Nat), cr.2.2[idx]? = some (some (rsh, nargs)) →
-          ∀ rb, PeelRaw rsh (i0.params.val + idx) rb → ∀ x, LeafIn x rb → AllowedLeaf (engineWorld ck.en) K AllowNat AllowStr AllowBytes x) →
+          ∀ rb, PeelRaw rsh (i0.params.val + idx) rb → ∀ x, LeafIn x rb → AllowedLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes x) →
       ∀ d ∈ decls.val,
         (∀ tyRaw, RawTermDenotes (termCell ck'.en.t.scope) d.ty tyRaw →
-          ∀ x, LeafIn x tyRaw → AllowedLeaf (engineWorld ck.en) K AllowNat AllowStr AllowBytes x) ∧
+          ∀ x, LeafIn x tyRaw → AllowedLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes x) ∧
         (∀ np ni nm nmin rules k' ind, d.kind = .Recursor np ni nm nmin rules k' ind →
           ∀ r ∈ rules.val, ∀ rhsRaw, RawTermDenotes (termCell ck'.en.t.scope) r.rhs rhsRaw →
-            ∀ x, LeafIn x rhsRaw → AllowedLeaf (engineWorld ck.en) K AllowNat AllowStr AllowBytes x)) := by
+            ∀ x, LeafIn x rhsRaw → AllowedLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes x)) := by
   unfold inductive.recursor_declarations at h
   obtain ⟨⟨reclevels, t⟩, hpl, h⟩ := bind_eq_ok h
   obtain ⟨i0, hi0, h⟩ := bind_eq_ok h
@@ -2281,7 +2292,7 @@ private theorem recursor_declarations_cone_core {rows : U32 → Option env.Decl}
   subst hd hc4
   -- Level step `ck.en → { ck.en with t }`
   obtain ⟨hinvT, hoT, hXT, hsT, hxLT⟩ := hinv.level_step ho (terms_param_levels_steps hpl)
-  have hqT : QuotePost rows G Δ ck.en { ck.en with t := t } G :=
+  have hqT : QuotePost scope rows G Δ ck.en { ck.en with t := t } G :=
     QuotePost.of_terms hinvT hoT (by rw [hsT]; exact TermArenasExtend.refl _) hxLT hXT
   have hi0v : inds.val[0]? = some i0 := by
     have := Layered.Nbe.slice_index_usize_eq hi0; simpa using this
@@ -2438,7 +2449,7 @@ private theorem recursor_declarations_cone_core {rows : U32 → Option env.Decl}
 
 /-- Every leaf (constant, projection owner, or Nat/String/ByteArray literal) occurring in a recursor type or
 computation rule right-hand side produced by `inductive::recursor_declarations` in a safe
-`ConeWorld` satisfies `AllowedLeaf (engineWorld ck.en) K AllowNat AllowStr AllowBytes`, provided the formers,
+`ConeWorld` satisfies `AllowedLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes`, provided the formers,
 constructors, names, and peeled recursive field shapes are closed under `EvalLeaf`/`AllowedLeaf`. -/
 theorem recursor_declarations_leaf {rows : U32 → Option env.Decl} {G : Ghost} {Δ : Ctx}
     {ck ck' : check.Checker} {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor}
@@ -2447,34 +2458,34 @@ theorem recursor_declarations_leaf {rows : U32 → Option env.Decl} {G : Ghost} 
     {crs : List (inductive.Ctor × RawTerm × List (Option (RawTerm × Nat)))}
     {K : U32 → Prop} {AllowNat AllowStr AllowBytes : Prop}
     (h : inductive.recursor_declarations ck inds ctors shapes recnames recps levels k has_large_elim elim = Result.ok (.Ok decls, ck'))
-    (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
-    (hu : Δ.unsafe_ = false) (hCW : ConeWorld (engineWorld ck.en) K AllowNat AllowStr AllowBytes)
+    (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
+    (hu : Δ.unsafe_ = false) (hCW : ConeWorld (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes)
     (htys : ∀ i ∈ inds.val, i.d.ty.val < termLen ck.en.t.scope)
     (hcls : ∀ i ∈ inds.val, RawScoped ck.en.t.scope i.d.ty (fun _ => False))
     (hcr : List.Forall₂ (CtorRaw ck.en.t.scope) (ctors.val.zip shapes.val) crs)
     (hlen : ctors.val.length = shapes.val.length)
     (hnames : inds.val.length ≤ recnames.val.length)
     (hgI : GadgetsInv ck.en.t rows ck.gadgets)
-    (hIndConst : ∀ i ∈ inds.val, RawLeafIn ck.en.t.scope i.d.ty (EvalLeaf (engineWorld ck.en) K AllowNat AllowStr AllowBytes))
-    (hIndName : ∀ i ∈ inds.val, SafeAllowed (engineWorld ck.en) K i.d.name)
-    (hCtorConst : ∀ cr ∈ crs, ∀ x, LeafIn x cr.2.1 → AllowedLeaf (engineWorld ck.en) K AllowNat AllowStr AllowBytes x)
-    (hCtorName : ∀ cr ∈ crs, SafeAllowed (engineWorld ck.en) K cr.1.d.name)
-    (hRecName : ∀ n ∈ recnames.val, SafeAllowed (engineWorld ck.en) K n)
+    (hIndConst : ∀ i ∈ inds.val, RawLeafIn ck.en.t.scope i.d.ty (EvalLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes))
+    (hIndName : ∀ i ∈ inds.val, SafeAllowed (scopedEngineWorld scope ck.en) K i.d.name)
+    (hCtorConst : ∀ cr ∈ crs, ∀ x, LeafIn x cr.2.1 → AllowedLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes x)
+    (hCtorName : ∀ cr ∈ crs, SafeAllowed (scopedEngineWorld scope ck.en) K cr.1.d.name)
+    (hRecName : ∀ n ∈ recnames.val, SafeAllowed (scopedEngineWorld scope ck.en) K n)
     (hShapesConst : ∀ i0, inds.val[0]? = some i0 → ∀ cr ∈ crs,
       ∀ (idx : Nat) (rsh : RawTerm) (nargs : Nat), cr.2.2[idx]? = some (some (rsh, nargs)) →
-        ∀ rb, PeelRaw rsh (i0.params.val + idx) rb → ∀ x, LeafIn x rb → AllowedLeaf (engineWorld ck.en) K AllowNat AllowStr AllowBytes x) :
+        ∀ rb, PeelRaw rsh (i0.params.val + idx) rb → ∀ x, LeafIn x rb → AllowedLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes x) :
     ∀ d ∈ decls.val,
       (∀ tyRaw, RawTermDenotes (termCell ck'.en.t.scope) d.ty tyRaw →
-        ∀ x, LeafIn x tyRaw → AllowedLeaf (engineWorld ck.en) K AllowNat AllowStr AllowBytes x) ∧
+        ∀ x, LeafIn x tyRaw → AllowedLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes x) ∧
       (∀ np ni nm nmin rules k' ind, d.kind = .Recursor np ni nm nmin rules k' ind →
         ∀ r ∈ rules.val, ∀ rhsRaw, RawTermDenotes (termCell ck'.en.t.scope) r.rhs rhsRaw →
-          ∀ x, LeafIn x rhsRaw → AllowedLeaf (engineWorld ck.en) K AllowNat AllowStr AllowBytes x) :=
+          ∀ x, LeafIn x rhsRaw → AllowedLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes x) :=
   (recursor_declarations_cone_core h hinv ho hu (.inl hCW) htys hcls hcr hlen hnames hgI hIndConst).2
     hIndName hCtorConst hCtorName hRecName hShapesConst
 
 
 /-- Every constant occurring in a recursor type or computation rule right-hand side produced by
-`inductive::recursor_declarations` in a safe `ConeWorld` satisfies `SafeAllowed (engineWorld ck.en) K`,
+`inductive::recursor_declarations` in a safe `ConeWorld` satisfies `SafeAllowed (scopedEngineWorld scope ck.en) K`,
 provided the formers, constructors, names, and peeled recursive field shapes are closed under `SafeAllowed`. -/
 theorem recursor_declarations_cone {rows : U32 → Option env.Decl} {G : Ghost} {Δ : Ctx}
     {ck ck' : check.Checker} {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor}
@@ -2483,28 +2494,28 @@ theorem recursor_declarations_cone {rows : U32 → Option env.Decl} {G : Ghost} 
     {crs : List (inductive.Ctor × RawTerm × List (Option (RawTerm × Nat)))}
     {K : U32 → Prop}
     (h : inductive.recursor_declarations ck inds ctors shapes recnames recps levels k has_large_elim elim = Result.ok (.Ok decls, ck'))
-    (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
-    (hu : Δ.unsafe_ = false) (hCW : ConeWorld (engineWorld ck.en) K True True True)
+    (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
+    (hu : Δ.unsafe_ = false) (hCW : ConeWorld (scopedEngineWorld scope ck.en) K True True True)
     (htys : ∀ i ∈ inds.val, i.d.ty.val < termLen ck.en.t.scope)
     (hcls : ∀ i ∈ inds.val, RawScoped ck.en.t.scope i.d.ty (fun _ => False))
     (hcr : List.Forall₂ (CtorRaw ck.en.t.scope) (ctors.val.zip shapes.val) crs)
     (hlen : ctors.val.length = shapes.val.length)
     (hnames : inds.val.length ≤ recnames.val.length)
     (hgI : GadgetsInv ck.en.t rows ck.gadgets)
-    (hIndConst : ∀ i ∈ inds.val, RawConstIn ck.en.t.scope i.d.ty (SafeAllowed (engineWorld ck.en) K))
-    (hIndName : ∀ i ∈ inds.val, SafeAllowed (engineWorld ck.en) K i.d.name)
-    (hCtorConst : ∀ cr ∈ crs, ∀ c, ConstIn c cr.2.1 → SafeAllowed (engineWorld ck.en) K c)
-    (hCtorName : ∀ cr ∈ crs, SafeAllowed (engineWorld ck.en) K cr.1.d.name)
-    (hRecName : ∀ n ∈ recnames.val, SafeAllowed (engineWorld ck.en) K n)
+    (hIndConst : ∀ i ∈ inds.val, RawConstIn ck.en.t.scope i.d.ty (SafeAllowed (scopedEngineWorld scope ck.en) K))
+    (hIndName : ∀ i ∈ inds.val, SafeAllowed (scopedEngineWorld scope ck.en) K i.d.name)
+    (hCtorConst : ∀ cr ∈ crs, ∀ c, ConstIn c cr.2.1 → SafeAllowed (scopedEngineWorld scope ck.en) K c)
+    (hCtorName : ∀ cr ∈ crs, SafeAllowed (scopedEngineWorld scope ck.en) K cr.1.d.name)
+    (hRecName : ∀ n ∈ recnames.val, SafeAllowed (scopedEngineWorld scope ck.en) K n)
     (hShapesConst : ∀ i0, inds.val[0]? = some i0 → ∀ cr ∈ crs,
       ∀ (idx : Nat) (rsh : RawTerm) (nargs : Nat), cr.2.2[idx]? = some (some (rsh, nargs)) →
-        ∀ rb, PeelRaw rsh (i0.params.val + idx) rb → ∀ c, ConstIn c rb → SafeAllowed (engineWorld ck.en) K c) :
+        ∀ rb, PeelRaw rsh (i0.params.val + idx) rb → ∀ c, ConstIn c rb → SafeAllowed (scopedEngineWorld scope ck.en) K c) :
     ∀ d ∈ decls.val,
       (∀ tyRaw, RawTermDenotes (termCell ck'.en.t.scope) d.ty tyRaw →
-        ∀ c, ConstIn c tyRaw → SafeAllowed (engineWorld ck.en) K c) ∧
+        ∀ c, ConstIn c tyRaw → SafeAllowed (scopedEngineWorld scope ck.en) K c) ∧
       (∀ np ni nm nmin rules k' ind, d.kind = .Recursor np ni nm nmin rules k' ind →
         ∀ r ∈ rules.val, ∀ rhsRaw, RawTermDenotes (termCell ck'.en.t.scope) r.rhs rhsRaw →
-          ∀ c, ConstIn c rhsRaw → SafeAllowed (engineWorld ck.en) K c) := by
+          ∀ c, ConstIn c rhsRaw → SafeAllowed (scopedEngineWorld scope ck.en) K c) := by
   have hL := recursor_declarations_leaf (AllowNat := True) (AllowStr := True) (AllowBytes := True)
     h hinv ho hu hCW htys hcls hcr hlen hnames hgI
     (fun i hi => by
@@ -2521,7 +2532,7 @@ theorem recursor_declarations_cone {rows : U32 → Option env.Decl} {G : Ghost} 
     fun np ni nm nmin rules k' ind hk r hr rhsRaw hrr c hc =>
       h2 np ni nm nmin rules k' ind hk r hr rhsRaw hrr (.const c) (leafIn_const_iff.mpr hc)⟩
 
-/-- Upgrades `SafeAllowed (engineWorld en) K c` to `K c` for any constant or projection owner `c`
+/-- Upgrades `SafeAllowed (scopedEngineWorld scope en) K c` to `K c` for any constant or projection owner `c`
 occurring in a term `e` satisfying `SafeHeads` over the `clearRules`-updated environment table,
 given `K` on the generated declaration names. -/
 theorem safeAllowed_to_K_of_clearRules {rows : U32 → Option env.Decl} {en : nbe.Engine}
@@ -2533,7 +2544,7 @@ theorem safeAllowed_to_K_of_clearRules {rows : U32 → Option env.Decl} {en : nb
         (fun (r : U32 → Option env.Decl) (d : env.Decl) => Function.update r d.name (some d))
         rows) e)
     (hGen : ∀ dg ∈ decls, K dg.name)
-    (hSA : SafeAllowed (engineWorld en) K c) : K c := by
+    (hSA : SafeAllowed (scopedEngineWorld scope en) K c) : K c := by
   by_cases hInGen : ∃ dg ∈ decls, dg.name = c
   · obtain ⟨dg, hdgMem, rfl⟩ := hInGen
     exact hGen dg hdgMem
@@ -2545,7 +2556,7 @@ theorem safeAllowed_to_K_of_clearRules {rows : U32 → Option env.Decl} {en : nb
     obtain ⟨rowC, hRow4C, hRowU, hRowP⟩ := hSafeH c hNames
     have hRowC : rows c = some rowC :=
       (foldl_update_eq_of_forall_ne env.Decl.name id (decls.map clearRules) rows c hNoGen).symm.trans hRow4C
-    exact hSA ⟨declInfo rowC, by rw [engineWorld_decl_rows htab, hRowC]; rfl, ⟨hRowU, hRowP⟩⟩
+    exact hSA ⟨declInfo rowC, by change (engineWorld en).decl c = _; rw [engineWorld_decl_rows htab, hRowC]; rfl, ⟨hRowU, hRowP⟩⟩
 
 private theorem piDoms_close_constIn {x : U32} :
     ∀ (t : RawTerm) (k : Nat),
@@ -2572,7 +2583,7 @@ implications:
    recursor type over the rule-cleared environment table, every constant and projection owner
    (`ConstIn`) in `pqs`, `Is` (indices, major, motive), and `Miv` satisfies `K`;
 2. given only `Δ.unsafe_ = false`, a direct operational `ConeEvalWorld` for `K0` at
-   `P_proj := SafeAllowed (engineWorld ck.en) K0`, and `SafeAllowed` on the former types (with no
+   `P_proj := SafeAllowed (scopedEngineWorld scope ck.en) K0`, and `SafeAllowed` on the former types (with no
    `recnames`, constructor, shape, or `SafeHeads` premises), every constant and projection owner
    (`ConstIn`) in `pqs` and every sort’s index domains `iq.1` satisfies `K0`.
 The same parameter witnesses carry consecutive local IDs along the literal Π prefix, and every
@@ -2582,7 +2593,7 @@ theorem recursor_inputs_cone {rows : U32 → Option env.Decl} {G : Ghost} {Δ : 
     {ctors : Slice inductive.Ctor} {shapes : Slice (alloc.vec.Vec (Option (U32 × Usize)))}
     {recnames recps levels : Slice U32} {k has_large_elim : Bool} {elim : U32} {decls : alloc.vec.Vec env.Decl}
     (h : inductive.recursor_declarations ck inds ctors shapes recnames recps levels k has_large_elim elim = Result.ok (.Ok decls, ck'))
-    (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
+    (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
     (htys : ∀ i ∈ inds.val, i.d.ty.val < termLen ck.en.t.scope)
     {crs : List (inductive.Ctor × RawTerm × List (Option (RawTerm × Nat)))}
     (hcr : List.Forall₂ (CtorRaw ck.en.t.scope) (ctors.val.zip shapes.val) crs)
@@ -2594,13 +2605,13 @@ theorem recursor_inputs_cone {rows : U32 → Option env.Decl} {G : Ghost} {Δ : 
       (qsM : List (U32 × RawTerm)) (n0 : Nat) (ms : List U32) (cas : List CtorArgsT)
       (opens : List (List (U32 × RawTerm))) (Miv : List (U32 × RawTerm))
       (Rs : List (inductive.Ctor × List RawTerm × List (U32 × RawTerm) × List RecDec)),
-      QuotePost rows G Δ ck.en ck'.en G' ∧ GadgetsInv ck'.en.t rows ck'.gadgets ∧ GadgetsStep ck ck' ∧
+      QuotePost scope rows G Δ ck.en ck'.en G' ∧ GadgetsInv ck'.en.t rows ck'.gadgets ∧ GadgetsStep ck ck' ∧
       self.names = recnames ∧ self.universes = recps ∧ self.k = k ∧ inds.val[0]? = some i0 ∧
       List.Forall₂ (fun l p => arenaCell ck'.en.t.u.levels l.val = some (.Param p)) self.levels.val recps.val ∧
       pqs.length = i0.params.val ∧ List.Forall₂ (VarOK ck'.en.t.scope ck'.en.locals) self.params.val pqs ∧
-      (∃ e', PiPeel (engineWorld ck'.en) G'.locals Δ (termCell ck'.en.t.scope) ck'.gadgets i0.d.ty pqs e') ∧
+      (∃ e', PiPeel (scopedEngineWorld scope ck'.en) G'.locals Δ (termCell ck'.en.t.scope) ck'.gadgets i0.d.ty pqs e') ∧
       self.motives.val = infos.map (·.motive) ∧
-      List.Forall₂ (fun i info => ∃ n, MotiveCert (engineWorld ck'.en) G'.locals Δ ck'.en ck'.gadgets n pqs levels elim i info)
+      List.Forall₂ (fun i info => ∃ n, MotiveCert (scopedEngineWorld scope ck'.en) G'.locals Δ ck'.en ck'.gadgets n pqs levels elim i info)
         inds.val infos ∧
       List.Forall₂ (InfoIn ck'.en.t.scope ck'.en.locals) infos Is ∧ (∀ iq ∈ Is, InfoOrd iq) ∧
       qsM = Is.flatMap (fun iq => iq.1 ++ [iq.2.1, iq.2.2]) ∧
@@ -2616,16 +2627,16 @@ theorem recursor_inputs_cone {rows : U32 → Option env.Decl} {G : Ghost} {Δ : 
       TeleScoped (fun _ => False) pqs ∧
       (∀ {K : U32 → Prop},
         Δ.unsafe_ = false →
-        ConeWorld (engineWorld ck.en) K True True True →
-        (∀ i ∈ inds.val, RawConstIn ck.en.t.scope i.d.ty (SafeAllowed (engineWorld ck.en) K)) →
-        (∀ i ∈ inds.val, SafeAllowed (engineWorld ck.en) K i.d.name) →
-        (∀ cr ∈ crs, ∀ c, ConstIn c cr.2.1 → SafeAllowed (engineWorld ck.en) K c) →
-        (∀ cr ∈ crs, SafeAllowed (engineWorld ck.en) K cr.1.d.name) →
+        ConeWorld (scopedEngineWorld scope ck.en) K True True True →
+        (∀ i ∈ inds.val, RawConstIn ck.en.t.scope i.d.ty (SafeAllowed (scopedEngineWorld scope ck.en) K)) →
+        (∀ i ∈ inds.val, SafeAllowed (scopedEngineWorld scope ck.en) K i.d.name) →
+        (∀ cr ∈ crs, ∀ c, ConstIn c cr.2.1 → SafeAllowed (scopedEngineWorld scope ck.en) K c) →
+        (∀ cr ∈ crs, SafeAllowed (scopedEngineWorld scope ck.en) K cr.1.d.name) →
         (∀ n ∈ recnames.val, K n) →
         (∀ cr ∈ crs, ∀ (idx : Nat) (rsh : RawTerm) (nargs : Nat),
           cr.2.2[idx]? = some (some (rsh, nargs)) →
           ∀ rb, PeelRaw rsh (i0.params.val + idx) rb →
-            ∀ c, ConstIn c rb → SafeAllowed (engineWorld ck.en) K c) →
+            ∀ c, ConstIn c rb → SafeAllowed (scopedEngineWorld scope ck.en) K c) →
         (∀ d ∈ decls.val, SafeHeads (termCell ck'.en.t.scope)
           ((decls.val.map clearRules).foldl
             (fun (r : U32 → Option env.Decl) (d : env.Decl) => Function.update r d.name (some d))
@@ -2638,12 +2649,12 @@ theorem recursor_inputs_cone {rows : U32 → Option env.Decl} {G : Ghost} {Δ : 
         (∀ q ∈ Miv, ∀ c, ConstIn c q.2 → K c)) ∧
       (∀ {K0 : U32 → Prop},
         Δ.unsafe_ = false →
-        ConeEvalWorld (engineWorld ck.en) K0 (SafeAllowed (engineWorld ck.en) K0) True True True →
-        (∀ i ∈ inds.val, RawConstIn ck.en.t.scope i.d.ty (SafeAllowed (engineWorld ck.en) K0)) →
+        ConeEvalWorld (scopedEngineWorld scope ck.en) K0 (SafeAllowed (scopedEngineWorld scope ck.en) K0) True True True →
+        (∀ i ∈ inds.val, RawConstIn ck.en.t.scope i.d.ty (SafeAllowed (scopedEngineWorld scope ck.en) K0)) →
         (∀ q ∈ pqs, ∀ c, ConstIn c q.2 → K0 c) ∧
         (∀ iq ∈ Is, ∀ q ∈ iq.1, ∀ c, ConstIn c q.2 → K0 c)) ∧
       (∀ r, RawTermDenotes (termCell ck.en.t.scope) i0.d.ty r → LiteralBinderIds r ck.en.locals.val.length pqs) ∧
-      NewLocalsReplayed ck.en ck'.en G' Δ := by
+      NewLocalsReplayed scope ck.en ck'.en G' Δ := by
   obtain ⟨G', self, i0, pqs, infos, Is, qsM, n0, ms, cas, opens, Miv, Rs,
     hq, hgI', hgad, hselfN, hselfU, hselfK, hi0, hlv, hpLen, hPv, hPeel, hMotV, hMotC, hIs, hOrd,
     hqsM, hMinV, hMiv, hMivLen, hMivSmall, hn0, hMinC, hRs, hpw, hDecls, hTele, hlit, hrep⟩ :=
@@ -2703,7 +2714,7 @@ theorem recursor_inputs_cone {rows : U32 → Option env.Decl} {G : Ghost} {Δ : 
       exact hRecTy0 c (constIn_bindRaw.mpr (.inr (constIn_bindRaw.mpr (.inr
         (constIn_bindRaw.mpr (.inl ⟨q, hq, hc⟩))))))
   · intro K0 hu hCW0 hIndConst0
-    have hCW0' : ConeEvalWorld (engineWorld ck.en) K0 (EvalAllowed (engineWorld ck.en) K0 True) True True True :=
+    have hCW0' : ConeEvalWorld (scopedEngineWorld scope ck.en) K0 (EvalAllowed (scopedEngineWorld scope ck.en) K0 True) True True True :=
       hCW0.of_quotePost ho (QuotePost.refl hinv ho) (fun _ h => ⟨h, fun _ _ => trivial⟩)
     obtain ⟨i0', pqs', Is', Miv', hi0', hpLen', hIsLen', hMivLen', hPqs0, hIs0, hRawAt'⟩ :=
       (recursor_declarations_cone_core (AllowNat := True) (AllowStr := True) (AllowBytes := True) h hinv ho hu (.inr hCW0') htys hcls hcr hlen hnames hgI

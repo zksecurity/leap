@@ -200,13 +200,15 @@ def PayloadKindRead (rows : parse.artifact.arena.Rows) (imported : Slice parse.a
   | .definition body hint, .Definition value hints =>
     WireRefResolves rows imported .Terms body value ∧ PayloadHintRead hint hints
   | .opaque, .Opaque => True
-  | .inductive params indices ctors recursive reflexive nested all resultLevel indexLevel,
-      .Inductive p i cs rec refl n a res idx =>
-    params = p.val ∧ indices = i.val ∧ recursive = rec ∧ reflexive = refl ∧ nested = n.val ∧
+  | .inductive params indices ctors recursive nested all resultLevel indexLevel
+      isImpredicative isK hasProjections hasEta hasLargeElim,
+      .Inductive p i cs rec n a res idx imp k projs eta large =>
+    params = p.val ∧ indices = i.val ∧ recursive = rec ∧ nested = n.val ∧
     List.Forall₂ (WireRefResolves rows imported .Declarations) ctors cs.val ∧
     List.Forall₂ (WireRefResolves rows imported .Declarations) all a.val ∧
     WireRefResolves rows imported .Levels resultLevel res ∧
-    WireRefResolves rows imported .Levels indexLevel idx
+    WireRefResolves rows imported .Levels indexLevel idx ∧
+    isImpredicative = imp ∧ isK = k ∧ hasProjections = projs ∧ hasEta = eta ∧ hasLargeElim = large
   | .ctor owner params fields, .Constructor induct p f =>
     WireRefResolves rows imported .Declarations owner induct ∧ params = p.val ∧ fields = f.val
   | .recursor params indices motives minors k owner rules, .Recursor p i m n rs hasK induct =>
@@ -224,10 +226,12 @@ def PayloadIdentityRead (rows : parse.artifact.arena.Rows) (imported : Slice par
     ∃ value, alloc.sync.Arc.deref id = .Body value false ∧ WireRefResolves rows imported .Terms body value
   | .theoremFingerprint fp, some id =>
     ∃ raw, alloc.sync.Arc.deref id = .Theorem raw ∧ fp = raw.val
-  | .former params indices ctors all nested recursive reflexive unsafeFlag, some id =>
-    ∃ p i cs a n rec refl u, alloc.sync.Arc.deref id = .Inductive p i cs a n rec refl u ∧
-      params = p.val ∧ indices = i.val ∧ nested = n.val ∧ recursive = rec ∧
-      reflexive = refl ∧ unsafeFlag = u ∧
+  | .former params indices ctors all nested recursive unsafeFlag
+      isImpredicative isK hasProjections hasEta hasLargeElim, some id =>
+    ∃ p i cs a n rec u imp k projs eta large,
+      alloc.sync.Arc.deref id = .Inductive p i cs a n rec u imp k projs eta large ∧
+      params = p.val ∧ indices = i.val ∧ nested = n.val ∧ recursive = rec ∧ unsafeFlag = u ∧
+      isImpredicative = imp ∧ isK = k ∧ hasProjections = projs ∧ hasEta = eta ∧ hasLargeElim = large ∧
       List.Forall₂ (WireRefResolves rows imported .Declarations) ctors cs.val ∧
       List.Forall₂ (WireRefResolves rows imported .Declarations) all a.val
   | .ctor parent params fields unsafeFlag, some id =>
@@ -401,45 +405,82 @@ private noncomputable def readPayloadInductive (block : parse.artifact.decls.Blo
         match r9 with
         | core.result.Result.Ok val9 =>
           let (r10, reader11) ←
-            parse.artifact.wire.Reader.flag reader10
+            parse.artifact.wire.Reader.u32 reader10
           match r10 with
           | core.result.Result.Ok val10 =>
+            let i4 ← lift (UScalar.cast .Usize val10)
             let (r11, reader12) ←
-              parse.artifact.wire.Reader.u32 reader11
+              parse.artifact.decls.BlockReader.names
+                block reader11 true
             match r11 with
             | core.result.Result.Ok val11 =>
-              let i4 ← lift (UScalar.cast .Usize val11)
               let (r12, reader13) ←
-                parse.artifact.decls.BlockReader.names
-                  block reader12 true
+                parse.artifact.wire.Reader.row
+                  reader12
               match r12 with
               | core.result.Result.Ok val12 =>
-                let (r13, reader14) ←
-                  parse.artifact.wire.Reader.row
-                    reader13
+                let r13 ←
+                  parse.artifact.arena.resolve val12
+                    block.rows block.imported
+                    parse.artifact.arena.Table.Levels
                 match r13 with
                 | core.result.Result.Ok val13 =>
-                  let r14 ←
-                    parse.artifact.arena.resolve val13
-                      block.rows block.imported
-                      parse.artifact.arena.Table.Levels
+                  let (r14, reader14) ←
+                    parse.artifact.wire.Reader.row
+                      reader13
                   match r14 with
                   | core.result.Result.Ok val14 =>
-                    let (r15, reader15) ←
-                      parse.artifact.wire.Reader.row
-                        reader14
+                    let r15 ←
+                      parse.artifact.arena.resolve
+                        val14 block.rows block.imported
+                        parse.artifact.arena.Table.Levels
                     match r15 with
                     | core.result.Result.Ok val15 =>
-                      let r16 ←
-                        parse.artifact.arena.resolve
-                          val15 block.rows block.imported
-                          parse.artifact.arena.Table.Levels
+                      let (r16, reader15) ←
+                        parse.artifact.wire.Reader.flag
+                          reader14
                       match r16 with
                       | core.result.Result.Ok val16 =>
-                        Result.ok (Sum.inl (reader15,
-                          env.Kind.Inductive i2 i3 val8
-                          val9 val10 i4 val12 val14
-                          val16))
+                        let (r17, reader16) ←
+                          parse.artifact.wire.Reader.flag
+                            reader15
+                        match r17 with
+                        | core.result.Result.Ok val17 =>
+                          let (r18, reader17) ←
+                            parse.artifact.wire.Reader.flag
+                              reader16
+                          match r18 with
+                          | core.result.Result.Ok val18 =>
+                            let (r19, reader18) ←
+                              parse.artifact.wire.Reader.flag
+                                reader17
+                            match r19 with
+                            | core.result.Result.Ok val19 =>
+                              let (r20, reader19) ←
+                                parse.artifact.wire.Reader.flag
+                                  reader18
+                              match r20 with
+                              | core.result.Result.Ok val20 =>
+                                Result.ok (Sum.inl (reader19,
+                                  env.Kind.Inductive i2 i3 val8
+                                  val9 i4 val11 val13 val15
+                                  val16 val17 val18 val19 val20))
+                              | core.result.Result.Err e =>
+                                Result.ok (Sum.inr
+                                  (core.result.Result.Err e,
+                                  reader19))
+                            | core.result.Result.Err e =>
+                              Result.ok (Sum.inr
+                                (core.result.Result.Err e,
+                                reader18))
+                          | core.result.Result.Err e =>
+                            Result.ok (Sum.inr
+                              (core.result.Result.Err e,
+                              reader17))
+                        | core.result.Result.Err e =>
+                          Result.ok (Sum.inr
+                            (core.result.Result.Err e,
+                            reader16))
                       | core.result.Result.Err e =>
                         Result.ok (Sum.inr
                           (core.result.Result.Err e,
@@ -447,16 +488,17 @@ private noncomputable def readPayloadInductive (block : parse.artifact.decls.Blo
                     | core.result.Result.Err e =>
                       Result.ok (Sum.inr
                         (core.result.Result.Err e,
-                        reader15))
+                        reader14))
                   | core.result.Result.Err e =>
-                    Result.ok (Sum.inr (core.result.Result.Err
-                      e, reader14))
+                    Result.ok (Sum.inr
+                      (core.result.Result.Err e,
+                      reader14))
                 | core.result.Result.Err e =>
                   Result.ok (Sum.inr (core.result.Result.Err
-                    e, reader14))
+                    e, reader13))
               | core.result.Result.Err e =>
-                Result.ok (Sum.inr (core.result.Result.Err e,
-                  reader13))
+                Result.ok (Sum.inr (core.result.Result.Err
+                  e, reader13))
             | core.result.Result.Err e =>
               Result.ok (Sum.inr (core.result.Result.Err e,
                 reader12))
@@ -722,10 +764,46 @@ private noncomputable def readPayloadFormerIdentity (block : parse.artifact.decl
                     reader15
                 match r14 with
                 | core.result.Result.Ok val14 =>
-                  Result.ok (Sum.inl (reader16, some
-                    (env.Identity.Inductive i2 i3
-                    val9 val10 i4 val12 val13
-                    val14)))
+                  let (r15, reader17) ←
+                    parse.artifact.wire.Reader.flag
+                      reader16
+                  match r15 with
+                  | core.result.Result.Ok val15 =>
+                    let (r16, reader18) ←
+                      parse.artifact.wire.Reader.flag
+                        reader17
+                    match r16 with
+                    | core.result.Result.Ok val16 =>
+                      let (r17, reader19) ←
+                        parse.artifact.wire.Reader.flag
+                          reader18
+                      match r17 with
+                      | core.result.Result.Ok val17 =>
+                        let (r18, reader20) ←
+                          parse.artifact.wire.Reader.flag
+                            reader19
+                        match r18 with
+                        | core.result.Result.Ok val18 =>
+                          Result.ok (Sum.inl (reader20, some
+                            (env.Identity.Inductive i2 i3
+                            val9 val10 i4 val12 val13 val14
+                            val15 val16 val17 val18)))
+                        | core.result.Result.Err e =>
+                          Result.ok (Sum.inr
+                            (core.result.Result.Err e,
+                            reader20))
+                      | core.result.Result.Err e =>
+                        Result.ok (Sum.inr
+                          (core.result.Result.Err e,
+                          reader19))
+                    | core.result.Result.Err e =>
+                      Result.ok (Sum.inr
+                        (core.result.Result.Err e,
+                        reader18))
+                  | core.result.Result.Err e =>
+                    Result.ok (Sum.inr
+                      (core.result.Result.Err e,
+                      reader17))
                 | core.result.Result.Err e =>
                   Result.ok (Sum.inr
                     (core.result.Result.Err e,
@@ -891,7 +969,7 @@ noncomputable def approvePayloadKind (group : parse.artifact.decls.Group)
         do
         let s7 : _root_.Sum _ env.Kind ←
           match i2 with
-          | env.Identity.Inductive _ _ _ _ _ _ _ b4
+          | env.Identity.Inductive _ _ _ _ _ _ b4 _ _ _ _ _
             =>
             if b4
             then
@@ -964,20 +1042,46 @@ noncomputable def approvePayloadKind (group : parse.artifact.decls.Group)
           else Result.ok false
         Result.ok (Sum.inr (env.Kind.Opaque, allowed))
       | _ => Result.ok (Sum.inl env.Kind.Opaque)
-  | env.Kind.Inductive _ _ _ _ _ _ _ _ _ =>
+  | env.Kind.Inductive _ _ _ k_rec _ _ _ _ k_imp k_k k_projs k_eta k_large =>
     match identity with
     | none => Result.ok (Sum.inl kind)
     | some i2 =>
       match i2 with
-      | env.Identity.Inductive _ _ _ _ _ _ _ _ =>
+      | env.Identity.Inductive _ _ _ _ _ i_rec _ i_imp i_k i_projs i_eta i_large =>
         do
         let b4 ←
           parse.artifact.decls.Group.Insts.CoreCmpPartialEqGroup.eq
             group
             parse.artifact.decls.Group.Inductive
-        if b4
-        then Result.ok (Sum.inr (kind, !partialFlag))
-        else Result.ok (Sum.inr (kind, false))
+        let allowed ←
+          if b4
+          then
+            if partialFlag
+            then Result.ok false
+            else
+              do
+              let b5 ← core.cmp.impls.PartialEqBool.eq k_rec i_rec
+              if b5
+              then
+                let b6 ← core.cmp.impls.PartialEqBool.eq k_imp i_imp
+                if b6
+                then
+                  let b7 ← core.cmp.impls.PartialEqBool.eq k_k i_k
+                  if b7
+                  then
+                    let b8 ← core.cmp.impls.PartialEqBool.eq k_projs i_projs
+                    if b8
+                    then
+                      let b9 ← core.cmp.impls.PartialEqBool.eq k_eta i_eta
+                      if b9
+                      then core.cmp.impls.PartialEqBool.eq k_large i_large
+                      else Result.ok false
+                    else Result.ok false
+                  else Result.ok false
+                else Result.ok false
+              else Result.ok false
+          else Result.ok false
+        Result.ok (Sum.inr (kind, allowed))
       | _ => Result.ok (Sum.inl kind)
   | env.Kind.Constructor _ _ _ =>
     do
@@ -1108,31 +1212,41 @@ private theorem payload_wire_bind {α β : Type} {field : Leap.EndStatement.Modu
   exact next
 
 private theorem read_inductive_kind_wire {start body afterParams afterIndices afterCtors afterRecursive
-    afterReflexive afterNested afterAll afterResult tail : WireBytes}
-    {params indices nested : Nat} {ctors all : List WireRow} {recursive reflexive : Bool}
+    afterNested afterAll afterResult afterIndex afterImp afterK afterProjs afterEta tail : WireBytes}
+    {params indices nested : Nat} {ctors all : List WireRow}
+    {recursive isImpredicative isK hasProjections hasEta hasLargeElim : Bool}
     {result index : WireRow}
     (readTag : reads readByte start 3 body)
     (readParams : reads readU32 body params afterParams)
     (readIndices : reads readU32 afterParams indices afterIndices)
     (readCtors : reads (readVec 8 readRow) afterIndices ctors afterCtors)
     (readRecursive : reads readFlag afterCtors recursive afterRecursive)
-    (readReflexive : reads readFlag afterRecursive reflexive afterReflexive)
-    (readNested : reads readU32 afterReflexive nested afterNested)
+    (readNested : reads readU32 afterRecursive nested afterNested)
     (readAll : reads (readVec 8 readRow) afterNested all afterAll)
     (readResult : reads readRow afterAll result afterResult)
-    (readIndex : reads readRow afterResult index tail) :
-    reads readKind start (.inductive params indices ctors recursive reflexive nested all result index) tail := by
+    (readIndex : reads readRow afterResult index afterIndex)
+    (readImp : reads readFlag afterIndex isImpredicative afterImp)
+    (readK : reads readFlag afterImp isK afterK)
+    (readProjs : reads readFlag afterK hasProjections afterProjs)
+    (readEta : reads readFlag afterProjs hasEta afterEta)
+    (readLarge : reads readFlag afterEta hasLargeElim tail) :
+    reads readKind start (.inductive params indices ctors recursive nested all result index
+      isImpredicative isK hasProjections hasEta hasLargeElim) tail := by
   unfold readKind
   apply payload_wire_bind readTag
   apply payload_wire_bind readParams
   apply payload_wire_bind readIndices
   apply payload_wire_bind readCtors
   apply payload_wire_bind readRecursive
-  apply payload_wire_bind readReflexive
   apply payload_wire_bind readNested
   apply payload_wire_bind readAll
   apply payload_wire_bind readResult
   apply payload_wire_bind readIndex
+  apply payload_wire_bind readImp
+  apply payload_wire_bind readK
+  apply payload_wire_bind readProjs
+  apply payload_wire_bind readEta
+  apply payload_wire_bind readLarge
   rfl
 
 private theorem read_recursor_kind_wire {start body afterParams afterIndices afterMotives afterMinors
@@ -1162,8 +1276,9 @@ private theorem read_recursor_kind_wire {start body afterParams afterIndices aft
   rfl
 
 private theorem read_former_identity_wire {start body afterParams afterIndices afterCtors afterAll afterNested
-    afterRecursive afterReflexive tail : WireBytes}
-    {params indices nested : Nat} {ctors all : List WireRow} {recursive reflexive unsafeFlag : Bool}
+    afterRecursive afterUnsafe afterImp afterK afterProjs afterEta tail : WireBytes}
+    {params indices nested : Nat} {ctors all : List WireRow}
+    {recursive unsafeFlag isImpredicative isK hasProjections hasEta hasLargeElim : Bool}
     (readTag : reads readByte start 3 body)
     (readParams : reads readU32 body params afterParams)
     (readIndices : reads readU32 afterParams indices afterIndices)
@@ -1171,9 +1286,14 @@ private theorem read_former_identity_wire {start body afterParams afterIndices a
     (readAll : reads (readVec 8 readRow) afterCtors all afterAll)
     (readNested : reads readU32 afterAll nested afterNested)
     (readRecursive : reads readFlag afterNested recursive afterRecursive)
-    (readReflexive : reads readFlag afterRecursive reflexive afterReflexive)
-    (readUnsafe : reads readFlag afterReflexive unsafeFlag tail) :
-    reads readIdentity start (.former params indices ctors all nested recursive reflexive unsafeFlag) tail := by
+    (readUnsafe : reads readFlag afterRecursive unsafeFlag afterUnsafe)
+    (readImp : reads readFlag afterUnsafe isImpredicative afterImp)
+    (readK : reads readFlag afterImp isK afterK)
+    (readProjs : reads readFlag afterK hasProjections afterProjs)
+    (readEta : reads readFlag afterProjs hasEta afterEta)
+    (readLarge : reads readFlag afterEta hasLargeElim tail) :
+    reads readIdentity start (.former params indices ctors all nested recursive unsafeFlag
+      isImpredicative isK hasProjections hasEta hasLargeElim) tail := by
   unfold readIdentity
   apply payload_wire_bind readTag
   apply payload_wire_bind readParams
@@ -1182,8 +1302,12 @@ private theorem read_former_identity_wire {start body afterParams afterIndices a
   apply payload_wire_bind readAll
   apply payload_wire_bind readNested
   apply payload_wire_bind readRecursive
-  apply payload_wire_bind readReflexive
   apply payload_wire_bind readUnsafe
+  apply payload_wire_bind readImp
+  apply payload_wire_bind readK
+  apply payload_wire_bind readProjs
+  apply payload_wire_bind readEta
+  apply payload_wire_bind readLarge
   rfl
 
 private theorem read_payload_definition_kind
@@ -1244,13 +1368,17 @@ private theorem read_payload_inductive_kind
   read_payload_field readKindAt as indices, indicesAt
   read_payload_field readKindAt as ctors, ctorsAt
   read_payload_field readKindAt as recursive, recursiveAt
-  read_payload_field readKindAt as reflexive, reflexiveAt
   read_payload_field readKindAt as nested, nestedAt
   read_payload_field readKindAt as all, allAt
   read_payload_field readKindAt as resultRef, resultAt
   resolve_payload_field readKindAt as result, resultResolved
   read_payload_field readKindAt as indexRef, indexAt
   resolve_payload_field readKindAt as indexLevel, indexResolved
+  read_payload_field readKindAt as isImpredicative, impAt
+  read_payload_field readKindAt as isK, kAt
+  read_payload_field readKindAt as hasProjections, projsAt
+  read_payload_field readKindAt as hasEta, etaAt
+  read_payload_field readKindAt as hasLargeElim, largeAt
   cases Result.ok_injective readKindAt
   obtain ⟨ctorRefs, ctorWire, ctorReads, ctorVals⟩ := read_payload_names ctorsAt
   obtain ⟨allRefs, allWire, allReads, allVals⟩ := read_payload_names allAt
@@ -1258,17 +1386,23 @@ private theorem read_payload_inductive_kind
   have indicesWire := reader_u32_fields indicesAt
   have nestedWire := reader_u32_fields nestedAt
   have recursiveWire := reader_flag_fields recursiveAt
-  have reflexiveWire := reader_flag_fields reflexiveAt
   have resultWire := readRow_of_raw (reader_row_fields resultAt)
   have indexWire := readRow_of_raw (reader_row_fields indexAt)
+  have impWire := reader_flag_fields impAt
+  have kWire := reader_flag_fields kAt
+  have projsWire := reader_flag_fields projsAt
+  have etaWire := reader_flag_fields etaAt
+  have largeWire := reader_flag_fields largeAt
   refine ⟨.inductive params.val indices.val (ctorRefs.map (wireRow ∘ Prod.fst))
-    recursive reflexive nested.val (allRefs.map (wireRow ∘ Prod.fst))
-    (wireRow resultRef) (wireRow indexRef), ?_, ?_, trivial⟩
+    recursive nested.val (allRefs.map (wireRow ∘ Prod.fst))
+    (wireRow resultRef) (wireRow indexRef)
+    isImpredicative isK hasProjections hasEta hasLargeElim, ?_, ?_, trivial⟩
   · exact read_inductive_kind_wire tagWire paramsWire indicesWire ctorWire recursiveWire
-      reflexiveWire nestedWire allWire resultWire indexWire
+      nestedWire allWire resultWire indexWire impWire kWire projsWire etaWire largeWire
   · refine ⟨(cast_u32_to_usize_val params).symm, (cast_u32_to_usize_val indices).symm,
-      rfl, rfl, (cast_u32_to_usize_val nested).symm, ?_, ?_,
-      ⟨resultRef, rfl, resultResolved⟩, ⟨indexRef, rfl, indexResolved⟩⟩
+      rfl, (cast_u32_to_usize_val nested).symm, ?_, ?_,
+      ⟨resultRef, rfl, resultResolved⟩, ⟨indexRef, rfl, indexResolved⟩,
+      rfl, rfl, rfl, rfl, rfl⟩
     · rw [ctorVals]
       exact forall2_wireRefResolves_of_payloadNames ctorReads
     · rw [allVals]
@@ -1491,8 +1625,12 @@ private theorem read_payload_former_identity_decoded
   read_payload_field readIdAt as all, allAt
   read_payload_field readIdAt as nested, nestedAt
   read_payload_field readIdAt as recursive, recursiveAt
-  read_payload_field readIdAt as reflexive, reflexiveAt
   read_payload_field readIdAt as unsafeFlag, unsafeAt
+  read_payload_field readIdAt as isImpredicative, impAt
+  read_payload_field readIdAt as isK, kAt
+  read_payload_field readIdAt as hasProjections, projsAt
+  read_payload_field readIdAt as hasEta, etaAt
+  read_payload_field readIdAt as hasLargeElim, largeAt
   cases Result.ok_injective readIdAt
   obtain ⟨ctorRefs, ctorWire, ctorReads, ctorVals⟩ := read_payload_names ctorsAt
   obtain ⟨allRefs, allWire, allReads, allVals⟩ := read_payload_names allAt
@@ -1500,15 +1638,20 @@ private theorem read_payload_former_identity_decoded
   have indicesWire := reader_u32_fields indicesAt
   have nestedWire := reader_u32_fields nestedAt
   have recursiveWire := reader_flag_fields recursiveAt
-  have reflexiveWire := reader_flag_fields reflexiveAt
   have unsafeWire := reader_flag_fields unsafeAt
+  have impWire := reader_flag_fields impAt
+  have kWire := reader_flag_fields kAt
+  have projsWire := reader_flag_fields projsAt
+  have etaWire := reader_flag_fields etaAt
+  have largeWire := reader_flag_fields largeAt
   refine ⟨.former params.val indices.val (ctorRefs.map (wireRow ∘ Prod.fst))
-    (allRefs.map (wireRow ∘ Prod.fst)) nested.val recursive reflexive unsafeFlag, ?_, ?_⟩
+    (allRefs.map (wireRow ∘ Prod.fst)) nested.val recursive unsafeFlag
+    isImpredicative isK hasProjections hasEta hasLargeElim, ?_, ?_⟩
   · exact read_former_identity_wire tagWire paramsWire indicesWire ctorWire allWire nestedWire
-      recursiveWire reflexiveWire unsafeWire
-  · refine ⟨_, _, _, _, _, _, _, _, rfl,
+      recursiveWire unsafeWire impWire kWire projsWire etaWire largeWire
+  · refine ⟨_, _, _, _, _, _, _, _, _, _, _, _, rfl,
       (cast_u32_to_usize_val params).symm, (cast_u32_to_usize_val indices).symm,
-      (cast_u32_to_usize_val nested).symm, rfl, rfl, rfl, ?_, ?_⟩
+      (cast_u32_to_usize_val nested).symm, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_, ?_⟩
     · rw [ctorVals]
       exact forall2_wireRefResolves_of_payloadNames ctorReads
     · rw [allVals]
@@ -1827,9 +1970,12 @@ private theorem declaration_payload_header_with_terms {block : parse.artifact.de
                 | Ok kindTag =>
                   dsimp! only at call
                   obtain ⟨generated, _, call⟩ := bind_eq_ok call
-                  split at call
-                  · reject_replay call
-                  · obtain ⟨_, _, call⟩ := bind_eq_ok call
+                  by_cases badGen : (generated != Decidable.decide (kindTag = 5#u8)) = true
+                  · rw [ite_eq_left badGen] at call
+                    obtain ⟨err, _, call⟩ := bind_eq_ok call
+                    cases Result.ok_injective call
+                  · rw [ite_eq_right badGen] at call
+                    obtain ⟨_, _, call⟩ := bind_eq_ok call
                     obtain ⟨_, _, call⟩ := bind_eq_ok call
                     obtain ⟨allowOwnBlock, _, call⟩ := bind_eq_ok call
                     obtain ⟨ty, tyAt, call⟩ := bind_eq_ok call
@@ -1840,10 +1986,10 @@ private theorem declaration_payload_header_with_terms {block : parse.artifact.de
                       have unsafeWire := reader_flag_fields unsafeAt
                       have partialWire := reader_flag_fields partialAt
                       have typeWire := readRow_of_raw (reader_row_fields typeAt)
-                      simp only [reads] at unsafeWire partialWire paramsWire typeWire
                       refine ⟨unsafeFlag, partialFlag, params, operands, typeRef, kindStart, kindBody,
                         kindTag, allowOwnBlock, ty, ?_, kindAt, paramReads, handles, tyAt, ?_⟩
-                      · simp [reads, readPayloadHeader, Bind.bind, StateT.bind, Pure.pure, StateT.pure,
+                      · simp only [reads] at unsafeWire partialWire paramsWire typeWire
+                        simp [reads, readPayloadHeader, Bind.bind, StateT.bind, Pure.pure, StateT.pure,
                           unsafeWire, partialWire, paramsWire, typeWire]
                       · dsimp! only at call
                         obtain ⟨step, readKindAt, call⟩ := bind_eq_ok call
@@ -2024,8 +2170,15 @@ theorem single_block_calls {cfg : limits.Config} {block : parse.artifact.decls.B
     rw [readBlockLoop0At] at call <;>
       try (intro impossible; cases impossible)
     simp only [lt_irrefl, ↓reduceIte] at call
-    simp [parse.artifact.decls.Group.Insts.CoreCmpPartialEqGroup.eq,
-      parse.artifact.decls.Group.read_discriminant, lift, bind_ok] at call
+    have hSP : parse.artifact.decls.Group.Insts.CoreCmpPartialEqGroup.eq .Single .Partial = Result.ok false := by
+      simp [parse.artifact.decls.Group.Insts.CoreCmpPartialEqGroup.eq, parse.artifact.decls.Group.read_discriminant]
+    have hSI : parse.artifact.decls.Group.Insts.CoreCmpPartialEqGroup.eq .Single .Inductive = Result.ok false := by
+      simp [parse.artifact.decls.Group.Insts.CoreCmpPartialEqGroup.eq, parse.artifact.decls.Group.read_discriminant]
+    have hSB : parse.artifact.decls.Group.Insts.CoreCmpPartialEqGroup.eq .Single .BootstrapInductive = Result.ok false := by
+      simp [parse.artifact.decls.Group.Insts.CoreCmpPartialEqGroup.eq, parse.artifact.decls.Group.read_discriminant]
+    have hSS : parse.artifact.decls.Group.Insts.CoreCmpPartialEqGroup.eq .Single .Single = Result.ok true := by
+      simp [parse.artifact.decls.Group.Insts.CoreCmpPartialEqGroup.eq, parse.artifact.decls.Group.read_discriminant]
+    simp only [hSP, hSI, hSB, hSS, lift, bind_ok, Aeneas.Std.bind_assoc, Bool.false_eq_true, ↓reduceIte] at call
     have singleRow : rows.val = [row] := by
       simp [alloc.vec.Vec.push, alloc.vec.Vec.new] at pushed
       split at pushed

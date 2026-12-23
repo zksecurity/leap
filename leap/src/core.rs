@@ -107,6 +107,14 @@ pub trait Core: 'static {
     fn is_hidden(&self, n: Name) -> bool;
     /// See `Meta::branch_hides`.
     fn branch_hides(&self, n: Name) -> bool;
+    /// The installation selected by the current environment.
+    fn branch_installation(&self, n: Name) -> Option<u32>;
+    fn proof_parent(&self, n: Name) -> Option<(Name, usize)> {
+        self.env().proof_parent(self.st_ref(), n, |p| self.branch_installation(p))
+    }
+    fn proof_realization(&self, n: Name, public: bool) -> Option<(Name, usize, &Const)> {
+        self.env().proof_realization(n, public, |p| self.branch_installation(p))
+    }
     /// See `Meta::sees_name_in_view`.
     fn sees_name_in_view(&self, n: Name) -> bool;
     /// See `Meta::suspend_branch_view`.
@@ -215,7 +223,7 @@ pub trait Core: 'static {
     #[inline]
     fn const_value(&self, c: &Const) -> Option<Expr> { self.env().value(self.st_ref(), c) }
     #[inline]
-    fn thm_value(&self, v: &crate::env::LazyExpr) -> Expr { self.env().thm_value(self.st_ref(), v) }
+    fn thm_value(&self, v: &crate::env::LazyExpr) -> Option<Expr> { self.env().thm_value(self.st_ref(), v) }
     #[inline]
     fn wf_info(&self, n: Name) -> Option<&crate::env::WfEqnInfo> { self.env().wf_get(self.st_ref(), n) }
     #[inline]
@@ -261,6 +269,8 @@ pub trait Core: 'static {
     fn kernel_omit(&mut self, name: Name);
     /// See `Meta::abandon_commit`.
     fn abandon_commit(&mut self, name: Name);
+    /// A host failure precludes declaration recovery, even when Lean catches the error.
+    fn kernel_internal_failure(&self) -> Option<&str>;
     /// The structured exception of the last declaration the kernel refused, once.
     fn take_kernel_report(&mut self) -> Option<crate::kernel::report::Report>;
     /// Take up a record of `TermElab.lean meta` the current module adds (Lean's `modifyEnv` on an extension), in
@@ -268,7 +278,8 @@ pub trait Core: 'static {
     fn add_entry(&mut self, r: &crate::record::Record);
     /// Whether the current module's `extraModUses` has the dependency on `module` (exported, `meta`).
     fn has_extra_mod_use(&self, module: crate::name::Name, exported: bool, meta: bool) -> bool;
-    /// The current module's `extraModUses`: the dependencies' modules, whether exported and whether `meta`.
+    /// The current module's `extraModUses`, newest first (matching `extraModUses.getEntries`): the dependencies'
+    /// modules, whether exported and whether `meta`.
     fn extra_mod_uses(&self) -> Vec<(crate::name::Name, bool, bool)>;
     /// Whether the current module's `indirectModUseExt` entries have attribute `kind` on declaration `decl`.
     fn has_indirect_mod_use(&self, decl: crate::name::Name, kind: &str) -> bool;
@@ -319,7 +330,7 @@ pub trait Core: 'static {
     /// views, until `exit_entries` brings the engine's back.
     fn enter_entries(&mut self, simp: &std::rc::Rc<[crate::record::Record]>, defeq_tags: &std::rc::Rc<[(bool, Name)]>,
         other: &[crate::record::Record],
-        instances: Option<&std::rc::Rc<crate::info::InstanceViewChange>>,
+        instances: Option<&std::sync::Arc<crate::info::InstanceViewChange>>,
         hints: Option<&crate::info::UnificationHintView>, reducibility: &[(Name, crate::info::Red)],
     ) -> EntriesSaved;
     /// Bring the engine's entries back, with the records the native run added since `enter_entries`.
@@ -503,10 +514,22 @@ pub trait Core: 'static {
     fn delayed(&self, m: u32) -> Option<&Delayed>;
     fn assign_delayed(&mut self, m: u32, fvars: Vec<u32>, pending: u32);
     fn clear_delayed(&mut self, m: u32);
+    /// Replace a metavariable's direct assignment by an equivalent one (path compression).
     fn reassign_pub(&mut self, m: u32, v: Expr);
+    /// Replace a universe metavariable's assignment by an equivalent one (path compression).
     fn lreassign_pub(&mut self, m: u32, l: Level);
+    /// Current length of the metavariable undo trail.
     fn trail_len(&self) -> usize;
+    /// Expression and universe metavariables compressed since trail index `from`.
     fn reassigned_since(&self, from: usize) -> (Vec<u32>, Vec<u32>);
+    /// Whether any expression metavariable has an active `Undo::Reassign` entry on the trail.
+    fn has_reassigned_mvars(&self) -> bool;
+    /// Whether any universe metavariable has an active `Undo::LReassign` entry on the trail.
+    fn has_reassigned_lmvars(&self) -> bool;
+    /// Whether expression metavariable `m` has an active `Undo::Reassign` entry on the trail.
+    fn is_reassigned_mvar(&self, m: u32) -> bool;
+    /// Whether universe metavariable `m` has an active `Undo::LReassign` entry on the trail.
+    fn is_reassigned_lmvar(&self, m: u32) -> bool;
     fn assign(&mut self, m: u32, v: Expr);
     /// Assign after checking the candidate against the metavariable's local context and occurs check.
     fn checked_assign(&mut self, m: u32, value: Expr) -> R<bool>;
@@ -562,6 +585,7 @@ pub trait Core: 'static {
     /// `Meta::point`, `Meta::at_point`, `Meta::goto_point`, `Point::saved`.
     fn point(&mut self) -> Self::Point;
     fn at_point(&self, p: &Self::Point) -> bool;
+    fn assignments_unchanged(&self, p: &Self::Point) -> bool;
     fn goto_point(&mut self, p: &Self::Point) -> bool;
     fn point_saved(p: &Self::Point) -> &Self::Saved;
     /// Whether a restore undid metavariable or universe metavariable `id` (`Meta::undone`).
@@ -580,6 +604,8 @@ pub trait Core: 'static {
     /// `Meta::new_task_registers`, `Meta::swap_task_registers`.
     fn new_task_registers(&self) -> crate::meta::TaskRegisters;
     fn swap_task_registers(&mut self, r: &mut crate::meta::TaskRegisters);
+    /// Restart native accounting once the incoming task's world is installed.
+    fn resume_task_heartbeats(&mut self);
     /// `Meta::switch_task_caches`.
     fn switch_task_caches(&mut self, out: &mut crate::meta::TaskRegisters, finished: bool);
     /// `processPostponed (mayPostpone := true) (exceptionOnFailure := true)`: retry the postponed level constraints,
@@ -779,6 +805,7 @@ pub trait Core: 'static {
     /// over every copy of the name the module loads; none for one of the current module.
     fn module_holders(&self, n: Name) -> Vec<Name>;
     fn module_holder_pos(&self, n: Name, current: Name, positions: &rustc_hash::FxHashMap<Name, usize>) -> Option<Option<usize>>;
+    fn public_module_holder_pos(&self, n: Name, current: Name, positions: &rustc_hash::FxHashMap<Name, usize>) -> Option<Option<usize>>;
     /// Module `module`'s direct imports in source order, when the modules are known.
     fn module_imports(&self, module: Name) -> Option<(bool, Vec<(Name, bool, bool, bool)>)>;
     /// The header Lean's import gives module `module`, when the modules are known.
@@ -830,9 +857,10 @@ pub struct ImportRoot {
 pub enum EntriesSaved {
     Full {
         entries: crate::meta::localinst::EntriesSnapshot,
-        hints: Option<std::rc::Rc<crate::meta::unification_hint::Overlay>>,
+        hints: Option<std::sync::Arc<crate::meta::unification_hint::Overlay>>,
         overlay_red_changes: smallvec::SmallVec<[(Name, crate::info::Red); 4]>,
         overlay_red_hash: u64,
+        xcache: Option<crate::meta::xcache::XCache>,
     },
     SimpOnly,
 }
@@ -868,7 +896,7 @@ impl Core for Meta {
         if let Some((_, sections)) = &self.root_kernels.sources.image
             && let Some(&(i, ..)) = imports.iter().find(|&&(i, ..)| {
                 !sections.iter().any(|&(k, _)| k == self.root_kernels.sources.image_index(i))
-                    && !self.root_kernels.sources.imported.iter().any(|(m, _)| m.index == i)
+                    && !self.root_kernels.sources.imported.iter().any(|(m, _, _)| m.index == i)
             })
         {
             return Err(ImportRootError::NotLoaded(modules.name(i)));
@@ -880,9 +908,15 @@ impl Core for Meta {
         let sources = &self.root_kernels.sources;
         let partial_axioms = crate::build::artifacts::seen_as_axioms(&sources.partial_axioms, modules, &visible);
         let imports: Vec<u32> = imports.iter().map(|&(i, ..)| i).collect();
-        let sections = sources.closure(&imports).into_iter().map(|(module, at)| {
-            let partial_axioms = crate::build::artifacts::module_partial_axioms(&sources.partial_axioms, modules, module.index);
-            (crate::kernel::worker::NativeModule { partial_axioms, ..module.clone() }, at.clone())
+        let closure = sources.closure(&imports);
+        let batch_axioms = (!sources.partial_axioms.is_empty() && closure.len() >= crate::build::artifacts::PARTIAL_AXIOM_BATCH_THRESHOLD)
+            .then(|| crate::build::artifacts::PartialAxiomIndex::new(&sources.partial_axioms, modules));
+        let sections = closure.into_iter().map(|(module, at, from_user_cache)| {
+            let partial_axioms = match &batch_axioms {
+                Some(index) => index.seen_axioms(&sources.partial_axioms, modules, module.index),
+                None => crate::build::artifacts::module_partial_axioms(&sources.partial_axioms, modules, module.index),
+            };
+            (crate::kernel::worker::NativeModule { partial_axioms, ..module.clone() }, at.clone(), *from_user_cache)
         }).collect();
         let (expose_all, expose_private_of) = modules.body_visibility(r);
         self.root_kernels.add_root(r, crate::meta::realize::Root {
@@ -1009,6 +1043,9 @@ impl Core for Meta {
     fn branch_hides(&self, n: Name) -> bool {
         Meta::branch_hides(self, n)
     }
+    fn branch_installation(&self, n: Name) -> Option<u32> {
+        Meta::branch_installation(self, n)
+    }
     fn sees_name_in_view(&self, n: Name) -> bool {
         Meta::sees_name_in_view(self, n)
     }
@@ -1099,7 +1136,7 @@ impl Core for Meta {
         info.ty = self.st.persist(info.ty).expect("persistent structural type");
         info.value = self.st.persist(info.value).expect("persistent structural value");
         info.module = self.modules.as_ref().and_then(|modules| modules.current).unwrap_or(u32::MAX);
-        self.env.structural.insert(name, info);
+        self.env.tables.structural.insert(name, info);
         self.environment_generation += 1;
     }
     fn register_wf_eqn(&mut self, name: Name, mut info: crate::env::WfEqnInfo) {
@@ -1108,7 +1145,7 @@ impl Core for Meta {
         info.ty = self.st.persist(info.ty).expect("persistent well-founded recursion type");
         info.value = self.st.persist(info.value).expect("persistent well-founded recursion value");
         info.module = self.modules.as_ref().and_then(|modules| modules.current).unwrap_or(u32::MAX);
-        self.env.wf.insert(name, info);
+        self.env.tables.wf.insert(name, info);
         self.environment_generation += 1;
     }
     fn add_const(&mut self, c: Const, export: crate::modules::Exported) {
@@ -1154,7 +1191,7 @@ impl Core for Meta {
                 self.environment_generation += 1;
                 continue;
             }
-            if !self.kernel_pending.contains(&n) && self.kernel.as_mut().is_some_and(|k| k.declared(&self.st, n)) {
+            if !self.kernel_pending.contains(&n) && let Some(kernel) = self.kernel.as_mut() && kernel.try_declared(&self.st, n)? {
                 return Err(format!("{} was dropped with its environment after the kernel declared it", self.st.names.display(n)));
             }
             self.kernel_pending.retain(|&x| x != n);
@@ -1291,6 +1328,9 @@ impl Core for Meta {
         }).collect::<R<Vec<_>>>()?;
         kernel.probe_declarations(&mut self.st, &self.env, &pending, prefix, cs, mutual, limits).map(|_| ()).map_err(crate::meta::Ex::error)
     }
+    fn kernel_internal_failure(&self) -> Option<&str> {
+        self.kernel.as_ref().and_then(|k| k.internal_failure())
+    }
     fn take_kernel_report(&mut self) -> Option<crate::kernel::report::Report> {
         self.kernel.as_mut().and_then(|k| k.take_report())
     }
@@ -1303,7 +1343,10 @@ impl Core for Meta {
     }
     fn extra_mod_uses(&self) -> Vec<(crate::name::Name, bool, bool)> {
         let current = self.modules.as_ref().and_then(|m| m.current).expect("extra module uses outside a module");
-        self.info.extra_mod_uses.keys().filter(|e| e.0 == current).map(|&(_, m, x, meta)| (m, x, meta)).collect()
+        self.info.extra_mod_use_order.iter().rev()
+            .filter(|e| e.0 == current)
+            .map(|&(_, m, x, meta)| (m, x, meta))
+            .collect()
     }
     fn has_indirect_mod_use(&self, decl: crate::name::Name, kind: &str) -> bool {
         let current = self.modules.as_ref().and_then(|m| m.current).expect("an indirect module use outside a module");
@@ -1405,7 +1448,7 @@ impl Core for Meta {
     }
     fn enter_entries(&mut self, simp: &std::rc::Rc<[crate::record::Record]>, defeq_tags: &std::rc::Rc<[(bool, Name)]>,
         other: &[crate::record::Record],
-        instances: Option<&std::rc::Rc<crate::info::InstanceViewChange>>,
+        instances: Option<&std::sync::Arc<crate::info::InstanceViewChange>>,
         hints: Option<&crate::info::UnificationHintView>, reducibility: &[(Name, crate::info::Red)],
     ) -> EntriesSaved {
         if self.overlay_entries.is_empty() && self.entry_journals.is_empty()
@@ -1423,7 +1466,7 @@ impl Core for Meta {
             });
             let saved_hints = hints.is_some().then(|| self.hint_overlay.clone());
             self.simp_only_overlay = Some(crate::meta::localinst::SimpOnlyOverlay::Saved(
-                crate::meta::localinst::LightSaved { simp: saved_simp, red: saved_red, hints: saved_hints },
+                crate::meta::localinst::LightSaved { simp: saved_simp, red: saved_red, hints: saved_hints, xcache: None },
             ));
             self.overlay_entries.push(Vec::new());
             if has_simp {
@@ -1448,6 +1491,7 @@ impl Core for Meta {
             hints: self.hint_overlay.clone(),
             overlay_red_changes: self.overlay_red_changes.clone(),
             overlay_red_hash: self.overlay_red_hash,
+            xcache: None,
         };
         self.overlay_entries.push(Vec::new());
         // The caller's records are its environment's, in force for the native run only.
@@ -1482,7 +1526,7 @@ impl Core for Meta {
         )
     }
     fn exit_entries(&mut self, saved: EntriesSaved) {
-        let (entries, hints, overlay_red_changes, overlay_red_hash) = match saved {
+        let (entries, hints, overlay_red_changes, overlay_red_hash, xcache) = match saved {
             EntriesSaved::SimpOnly => match self.simp_only_overlay.take().expect("exit_entries SimpOnly without enter_entries") {
                 crate::meta::localinst::SimpOnlyOverlay::Saved(saved) => {
                     let added = self.overlay_entries.pop().expect("exit_entries without enter_entries");
@@ -1501,11 +1545,15 @@ impl Core for Meta {
                         self.reducibility_overlay_changed();
                         self.synth.view = saved_view;
                     }
+                    if let Some(mut xc) = saved.xcache {
+                        xc.red_version = self.info.red.version();
+                        self.xcache = xc;
+                    }
                     return;
                 }
-                crate::meta::localinst::SimpOnlyOverlay::Promoted(entries, hints, rc, rh) => (entries, hints, rc, rh),
+                crate::meta::localinst::SimpOnlyOverlay::Promoted(entries, hints, rc, rh, xcache) => (entries, hints, rc, rh, xcache),
             },
-            EntriesSaved::Full { entries, hints, overlay_red_changes, overlay_red_hash } => (entries, hints, overlay_red_changes, overlay_red_hash),
+            EntriesSaved::Full { entries, hints, overlay_red_changes, overlay_red_hash, xcache } => (entries, hints, overlay_red_changes, overlay_red_hash, xcache),
         };
         let added = self.overlay_entries.pop().expect("exit_entries without enter_entries");
         let (hidden, journal_xcache) = self.close_entry_journal(self.overlay_entries.len());
@@ -1514,7 +1562,7 @@ impl Core for Meta {
         self.overlay_red_changes = overlay_red_changes;
         self.overlay_red_hash = overlay_red_hash;
         self.restore_hint_overlay(hints);
-        if let Some(mut xc) = journal_xcache {
+        if let Some(mut xc) = xcache.or(journal_xcache) {
             xc.red_version = self.info.red.version();
             self.xcache = xc;
         }
@@ -1853,6 +1901,18 @@ impl Core for Meta {
     fn reassigned_since(&self, from: usize) -> (Vec<u32>, Vec<u32>) {
         Meta::reassigned_since(self, from)
     }
+    fn has_reassigned_mvars(&self) -> bool {
+        Meta::has_reassigned_mvars(self)
+    }
+    fn has_reassigned_lmvars(&self) -> bool {
+        Meta::has_reassigned_lmvars(self)
+    }
+    fn is_reassigned_mvar(&self, m: u32) -> bool {
+        Meta::is_reassigned_mvar(self, m)
+    }
+    fn is_reassigned_lmvar(&self, m: u32) -> bool {
+        Meta::is_reassigned_lmvar(self, m)
+    }
     fn checked_assign(&mut self, m: u32, value: Expr) -> R<bool> {
         let Some(value) = self.check_assignment(m, &[], value)? else { return Ok(false) };
         self.assign(m, value);
@@ -1946,6 +2006,9 @@ impl Core for Meta {
     fn at_point(&self, p: &std::rc::Rc<crate::meta::Point>) -> bool {
         Meta::at_point(self, p)
     }
+    fn assignments_unchanged(&self, p: &std::rc::Rc<crate::meta::Point>) -> bool {
+        Meta::assignments_unchanged(self, p)
+    }
     fn goto_point(&mut self, p: &std::rc::Rc<crate::meta::Point>) -> bool {
         Meta::goto_point(self, p)
     }
@@ -1984,6 +2047,9 @@ impl Core for Meta {
     }
     fn swap_task_registers(&mut self, r: &mut crate::meta::TaskRegisters) {
         Meta::swap_task_registers(self, r)
+    }
+    fn resume_task_heartbeats(&mut self) {
+        Meta::resume_task_heartbeats(self)
     }
     fn switch_task_caches(&mut self, out: &mut crate::meta::TaskRegisters, finished: bool) {
         Meta::switch_task_caches(self, out, finished)
@@ -2476,6 +2542,21 @@ impl Core for Meta {
         holders
     }
     fn module_holder_pos(&self, n: Name, current: Name, positions: &rustc_hash::FxHashMap<Name, usize>) -> Option<Option<usize>> {
+        self.module_holder_pos_in(n, current, positions, false)
+    }
+    fn public_module_holder_pos(&self, n: Name, current: Name, positions: &rustc_hash::FxHashMap<Name, usize>) -> Option<Option<usize>> {
+        self.module_holder_pos_in(n, current, positions, true)
+    }
+    fn dt_path(&mut self, e: Expr, no_index_at_args: bool) -> R<Vec<crate::meta::discr::Key>> {
+        Meta::dt_path(self, e, no_index_at_args)
+    }
+}
+
+
+impl Meta {
+    fn module_holder_pos_in(
+        &self, n: Name, current: Name, positions: &rustc_hash::FxHashMap<Name, usize>, public_only: bool,
+    ) -> Option<Option<usize>> {
         let modules = self.modules.as_ref()?;
         let i = self.env.index_of(n)?;
         let owner_id = modules.of_const(i);
@@ -2487,9 +2568,9 @@ impl Core for Meta {
         let mut all_current = true;
         let copies = std::iter::once(i).chain(self.env.copies(n).into_iter().flatten().map(|&j| j as usize));
         for j in copies {
-            for m in modules.holders(self.visible_constants.as_ref(), j) {
+            let mut visit = |m: u32| {
                 if Some(m) == modules.current || !self.loads_module_data(m) {
-                    continue;
+                    return;
                 }
                 let name = modules.name(m);
                 if name != current {
@@ -2501,6 +2582,11 @@ impl Core for Meta {
                         None => p,
                     });
                 }
+            };
+            if public_only {
+                for m in modules.public_holders(self.visible_constants.as_ref(), j) { visit(m); }
+            } else {
+                for m in modules.holders(self.visible_constants.as_ref(), j) { visit(m); }
             }
         }
         if min_pos.is_some() {
@@ -2511,7 +2597,69 @@ impl Core for Meta {
         }
         None
     }
-    fn dt_path(&mut self, e: Expr, no_index_at_args: bool) -> R<Vec<crate::meta::discr::Key>> {
-        Meta::dt_path(self, e, no_index_at_args)
+}
+
+#[cfg(test)]
+mod extra_mod_uses_tests {
+    use super::Core;
+    use crate::env::{Env, Store};
+    use crate::info::Info;
+    use crate::meta::Meta;
+    use crate::modules::Modules;
+    use crate::record::Record;
+
+    fn run_with_intern_order(pre_intern: &[&str]) -> Vec<(String, bool, bool)> {
+        let mut st = Store::empty();
+        for s in pre_intern {
+            st.names.of(s);
+        }
+        let mut m = Meta::new(st, Env::new(Vec::new()), Info::default());
+        let mut mods = Modules::from_import_graph(&[vec![]], &[false]);
+        mods.current = Some(0);
+        m.modules = Some(mods);
+        let logical = [
+            ("Mathlib.Data.Set.Basic", false, false),
+            ("Std.Data.DTreeMap.Internal.Balancing", false, false),
+            ("Std.Data.DTreeMap.Internal.Operations", true, false),
+            ("Init.Omega", false, true),
+            ("Mathlib.Data.Set.Basic", false, false), // duplicate: keeps first position
+            ("Init.Tactics", false, false),
+        ];
+        for (dep, exported, meta) in logical {
+            let dep_name = m.st.names.of(dep);
+            m.add_entry(&Record::ExtraModUse { module: dep_name, exported, meta });
+        }
+        Core::extra_mod_uses(&m)
+            .into_iter()
+            .map(|(n, x, meta)| (m.st_ref().names.display(n).to_string(), x, meta))
+            .collect()
+    }
+
+    #[test]
+    fn extra_mod_uses_order_is_newest_first_and_independent_of_name_ids() {
+        let expected = vec![
+            ("Init.Tactics".to_owned(), false, false),
+            ("Init.Omega".to_owned(), false, true),
+            ("Std.Data.DTreeMap.Internal.Operations".to_owned(), true, false),
+            ("Std.Data.DTreeMap.Internal.Balancing".to_owned(), false, false),
+            ("Mathlib.Data.Set.Basic".to_owned(), false, false),
+        ];
+        let a = run_with_intern_order(&[
+            "Mathlib.Data.Set.Basic",
+            "Std.Data.DTreeMap.Internal.Balancing",
+            "Std.Data.DTreeMap.Internal.Operations",
+            "Init.Omega",
+            "Init.Tactics",
+        ]);
+        let b = run_with_intern_order(&[
+            "Dummy.A", "Dummy.B", "Dummy.C",
+            "Init.Tactics",
+            "Init.Omega",
+            "Std.Data.DTreeMap.Internal.Operations",
+            "Std.Data.DTreeMap.Internal.Balancing",
+            "Mathlib.Data.Set.Basic",
+        ]);
+        assert_eq!(a, expected);
+        assert_eq!(b, expected);
     }
 }

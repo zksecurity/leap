@@ -129,7 +129,7 @@ impl<C: Core> Elab<C> {
         let value = self.m.const_value(&c);
         if self.mentions_any(c.ty, &pending) || value.is_some_and(|v| self.mentions_any(v, &pending)) {
             let (value, kind) = match c.kind {
-                Kind::Thm { value, .. } => (self.m.thm_value(&value), super::decl::AuxKind::Thm),
+                Kind::Thm { value, .. } => (self.m.thm_value(&value).ok_or_else(|| crate::meta::Ex::error("unfinished realized theorem"))?, super::decl::AuxKind::Thm),
                 Kind::Def { value, hints, .. } => (value, super::decl::AuxKind::Def(hints)),
                 _ => return err("a realized constant is a theorem or a definition"),
             };
@@ -152,7 +152,7 @@ impl<C: Core> Elab<C> {
         let name = c.name;
         // A realization already committed on the current module's main branch keeps its main-branch
         // export view (`asyncConstsMap.public` shadows `allRealizations` in Lean).
-        let existing_main_export = if self.async_proof && !self.command.dropped_realized.contains(&name) && !self.command.async_realized.contains(&name) {
+        let existing_main_export = if self.async_proof.is_some() && !self.command.dropped_realized.contains(&name) && !self.command.async_realized.contains(&name) {
             self.m.loaded_copy(name).and_then(|i| {
                 let modules = self.m.engine().modules.as_ref()?;
                 modules.exported_form(modules.current?, i)
@@ -165,18 +165,29 @@ impl<C: Core> Elab<C> {
         // binder names (a measurement on stand-ins).
         if self.m.branch_hides(name) || self.m.loaded_copy(name).is_none() {
             self.install_const(c, exported)?;
-        } else if !self.m.adopt_const(&c, exported) && !self.m.adopt_stand_in_realization(&c, exported) {
-            return err(format!("{} differs from the one another module realized", self.m.st_ref().names.display(name)));
+            let added = self.realized_installation(name);
+            self.effects.consts.push(added);
+        } else {
+            let added = self.adopt_realized_const(&c, exported)?;
+            self.effects.consts.push(added);
         }
-        let added = {
-            let mut added = self.m.env_get(name).cloned().expect("a realized constant");
-            if let Some(exact_ty) = self.m.current_adopted_exact_ty(name) {
-                added.ty = exact_ty;
-            }
-            added
-        };
-        self.effects.consts.push(added);
         Ok(())
+    }
+
+    /// The installation of a realization equal to `c`, which the module holds in the form `exported` from now on.
+    pub(super) fn adopt_realized_const(&mut self, c: &Const, exported: Exported) -> R<Const> {
+        if !self.m.adopt_const(c, exported) && !self.m.adopt_stand_in_realization(c, exported) {
+            return err(format!("{} differs from the one another module realized", self.m.st_ref().names.display(c.name)));
+        }
+        Ok(self.realized_installation(c.name))
+    }
+
+    fn realized_installation(&self, name: Name) -> Const {
+        let mut added = self.m.env_get(name).cloned().expect("a realized constant");
+        if let Some(exact_ty) = self.m.current_adopted_exact_ty(name) {
+            added.ty = exact_ty;
+        }
+        added
     }
 
     /// Hand this command's proof realizations to its linters. Later commands start with their own empty set.
@@ -204,14 +215,34 @@ impl<C: Core> Elab<C> {
         realizes
     }
 
-    /// Lean's `Environment.contains n` (`skipRealize := true`): `n` is a constant of this branch, not one an earlier
-    /// declaration's asynchronous proof realized only there (the command's frontend linters see those).
-    pub(in crate::elab) fn contains_on_branch(&self, n: Name) -> bool {
+    /// Like [`Self::realizes`], without consulting the ambient Lean `Core.State` (for callers such as `realizeConst`
+    /// that inspect their own `Core.State` environment directly).
+    pub(in crate::elab) fn realizes_native(&mut self, n: Name) -> bool {
+        let realizes = !self.contains_on_branch_native(n);
+        if !realizes && !self.command.held_realizations.is_empty() && let Some(made) = self.realization_of(n) {
+            for &c in made.iter() {
+                self.restore_held_realization(c);
+            }
+        }
+        realizes
+    }
+
+    /// Native branch check without the Lean caller's `Core.State` environment check.
+    pub(in crate::elab) fn contains_on_branch_native(&self, n: Name) -> bool {
         if self.in_imported_realization && self.m.module_of(n).is_none() && !self.realization_local_consts.contains(&n) {
             return false;
         }
+        if self.projected_realization(n) && !self.branch_realized.contains(&n)
+            && !self.command.main_projections.contains(&n) && !self.linter_realized.contains(&n) { return false; }
         self.m.find(n).is_some() && !self.command.dropped_realized.contains(&n)
             && !(self.command.async_realized.contains(&n) && !self.branch_realized.contains(&n) && !self.linter_realized.contains(&n))
+    }
+
+    /// Lean's `Environment.contains n` (`skipRealize := true`): `n` is a constant of this branch, not one an earlier
+    /// declaration's asynchronous proof realized only there (the command's frontend linters see those), and not hidden
+    /// in a Lean caller's rolled-back `Core.State` environment.
+    pub(in crate::elab) fn contains_on_branch(&mut self, n: Name) -> bool {
+        self.contains_on_branch_native(n) && !self.core_env_hides(n)
     }
 
     /// The constants of the memoized realization keyed on `n` that a request replays, as Lean's realization context
@@ -231,6 +262,11 @@ impl<C: Core> Elab<C> {
         self.note_realized(key);
     }
 
+    pub(in crate::elab) fn projected_realization(&self, n: Name) -> bool {
+        self.m.env().has_pending_theorems() && !self.m.sees_name_in_view(n)
+            && self.m.proof_realization(n, false).is_some()
+    }
+
     /// `n` realized on the current branch.
     pub(in crate::elab) fn note_realized(&mut self, n: Name) {
         if self.in_imported_realization {
@@ -240,8 +276,9 @@ impl<C: Core> Elab<C> {
         let old = (self.branch_realized.contains(&n), self.command.async_realized.contains(&n));
         let mut export = None;
         let mut proof_only = false;
+        let mut added_projection = false;
         self.branch_realized.insert(n);
-        if self.async_proof {
+        if self.async_proof.is_some() {
             let on_main = !self.command.dropped_realized.contains(&n)
                 && !self.command.async_realized.contains(&n)
                 && self.m.loaded_copy(n).and_then(|i| {
@@ -252,6 +289,8 @@ impl<C: Core> Elab<C> {
                 self.command.async_realized.insert(n);
             }
             self.unlinted_realizations.insert(n);
+        } else if !self.in_example && self.projected_realization(n) {
+            added_projection = self.command.main_projections.insert(n).is_none();
         } else if !self.in_example && self.command.async_realized.remove(&n).is_some() {
             proof_only = self.command.branch_only_realized.remove(&n).is_some();
             // Realized again on the main branch: its public view is this realization's (`asyncConstsMap.public`),
@@ -270,9 +309,9 @@ impl<C: Core> Elab<C> {
                 self.m.set_const_export(n, Exported::Axiom);
             }
         }
-        if old != (self.branch_realized.contains(&n), self.command.async_realized.contains(&n)) {
+        if added_projection || old != (self.branch_realized.contains(&n), self.command.async_realized.contains(&n)) {
             self.realized_undo.push(super::RealizationUndo {
-                name: n, branch: old.0, asynchronous: old.1, proof_only, export,
+                name: n, branch: old.0, asynchronous: old.1, added_projection, proof_only, export,
             });
         }
     }
@@ -282,6 +321,13 @@ impl<C: Core> Elab<C> {
     pub(super) fn restore_async_views(&mut self, mark: usize) {
         for undo in self.realized_undo.iter().skip(mark).rev() {
             let n = undo.name;
+            // The main branch may have read the pending proof in an
+            // earlier command. Only the request that created its public
+            // view can withdraw that view.
+            if undo.added_projection { self.command.main_projections.remove(&n); }
+            if !undo.branch && (undo.added_projection || self.command.main_projections.contains(&n)) {
+                self.branch_realized.remove(&n);
+            }
             if !undo.asynchronous || self.command.async_realized.insert(n).is_some() { continue; }
             if !undo.branch { self.branch_realized.remove(&n); }
             if undo.proof_only { self.command.branch_only_realized.insert(n); }
@@ -312,7 +358,7 @@ impl<C: Core> Elab<C> {
     /// the public view, and reserved names escaping an asynchronous theorem proof are found with their original info
     /// through `allRealizations`. Non-reserved realizations made in an asynchronous proof stay on that proof branch.
     pub(super) fn realized_export(&mut self, for_const: Name, c: &Const, lean_reserved: bool) -> Exported {
-        if !self.module_file && !self.async_proof {
+        if !self.module_file && self.async_proof.is_none() {
             return Exported::AsIs;
         }
         let action = self.reserved_name(c.name);
@@ -321,7 +367,7 @@ impl<C: Core> Elab<C> {
         let wf_induct = action.is_none() && self.wf_fun_ind_name(c.name);
         let reserved = lean_reserved || action.is_some() || wf_induct
             || (congr && self.m.contains_public(for_const));
-        let proof_local = self.async_proof && !reserved;
+        let proof_local = self.async_proof.is_some() && !reserved;
         if proof_local {
             // Congruence names under private parents are reserved in the private environment, where
             // map-declaration extensions export their entries even though the public constant is absent.
@@ -334,10 +380,10 @@ impl<C: Core> Elab<C> {
         }
         let private = self.m.st_ref().names.is_private(c.name);
         let fun_principle = reserved && (matches!(action, Some(Reserved::FunInd(..) | Reserved::FunCases(..))) || wf_induct);
-        // Under `Elab.async = false`, theorem proofs run synchronously (`self.async_proof == false`),
+        // Under `Elab.async = false`, theorem proofs run synchronously,
         // so non-exporting functional induction/cases realizations would weaken to `Axiom` whose
         // motive-returning conclusion fails `subsumesInfo`'s `isPropCheap` across diamond imports.
-        let original_view = private || self.async_proof || (fun_principle && !self.m.opts().elab_async && !self.exporting());
+        let original_view = private || self.async_proof.is_some() || (fun_principle && !self.m.opts().elab_async && !self.exporting());
         if proof_local {
             Exported::Absent
         } else if private && self.m.module_of(for_const).is_none() && self.m.contains_public(for_const) {
@@ -396,6 +442,9 @@ impl<C: Core> Elab<C> {
         let base = self.mk_private_name(m);
         let name = self.m.st().names.str(base, "_arg_pusher");
         if self.m.find(name).is_some() {
+            if !self.contains_on_branch(name) {
+                self.replay_found_realization(name);
+            }
             return Ok(name);
         }
         // `realizeConst` gives the pusher its own branch. Matcher equations realized while proving it
@@ -404,10 +453,10 @@ impl<C: Core> Elab<C> {
         self.async_branch = true;
         let r = self.realize_const(m, name, |me| me.mk_match_arg_pusher_core(matcher, name));
         self.async_branch = saved;
-        r
+        r.map(|()| name)
     }
 
-    fn mk_match_arg_pusher_core(&mut self, matcher: &super::predef::MatcherApp, name: Name) -> R<Name> {
+    fn mk_match_arg_pusher_core(&mut self, matcher: &super::predef::MatcherApp, name: Name) -> R<()> {
         let m = matcher.matcher_name;
         let Some(c) = self.m.find(m).cloned() else { return err("arg pusher: unknown matcher") };
         let (np, nd, na) = (matcher.num_params, matcher.num_discrs, matcher.alts.len());
@@ -545,7 +594,7 @@ impl<C: Core> Elab<C> {
         })();
         self.m.set_lctx(saved);
         self.add_realized_const(m, r?)?;
-        Ok(name)
+        Ok(())
     }
 
     /// `matcherPushArg` at `e`: the arg pusher's right side and the proof, with the matcher's further arguments.
@@ -877,6 +926,7 @@ impl<C: Core> Elab<C> {
         self.replay_realization_of(n);
         if let Some(made) = self.realization_of(n) {
             for &c in made.iter() {
+                self.restore_held_realization(c);
                 self.note_realized(c);
                 self.replayed.push(c);
             }

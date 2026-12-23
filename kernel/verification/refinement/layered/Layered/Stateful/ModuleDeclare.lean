@@ -64,7 +64,7 @@ private theorem mutual_declaration_inner_refusal
     ⟨rep.packed.keys.keys, rep.packed.terms.phys, rep.packed.termNames⟩
   rcases mutual_build_decls arenas inner with ⟨kept, _⟩ | ⟨built, values, u, p, _, _, _, _, len, lowered, install⟩
   · rw [kept]
-    exact ⟨g, rfl, ArenasExtend.refl s, poisonRepM rep s.string_package⟩
+    exact ⟨g, rfl, ArenasExtend.refl s, poisonRepM rep (packageFlags s)⟩
   have members := lowered_mutual_members arenas.keys arenas.terms len lowered
   exact mutual_definitions_refused_repM rep
     (fun p mem => (members p mem).1) (fun p mem => (members p mem).2) install
@@ -772,13 +772,13 @@ private theorem quotient_declaration_inner_refusal {s before : parse.Input} {k :
     ArenasExtend s before ∧
       RepMFailed { before with transaction_failed := true } { k with failed := true } g ctr := by
   rcases refused with rfl | ⟨d, sig, tag, spelling, denoted, kind, valid, trace⟩
-  · exact ⟨ArenasExtend.refl _, poisonRepM rep _⟩
+  · exact ⟨ArenasExtend.refl _, poisonRepM rep (packageFlags before)⟩
   have startBound := (packed_quotient_row ⟨rep.packed.keys.keys, rep.packed.terms.phys, rep.packed.termNames⟩
     denoted kind valid).names.1
   cases trace with
   | names trace =>
     obtain ⟨after, grow, _⟩ := quotient_name_trace_repM rep startBound trace
-    exact ⟨grow, poisonRepM after before.string_package⟩
+    exact ⟨grow, poisonRepM after (packageFlags before)⟩
   | checked trace qMem mkMem eqMem legal primitive =>
     obtain ⟨atNames, grow, bounds⟩ := quotient_name_trace_repM rep startBound trace
     have rowOK := packed_quotient_row
@@ -935,16 +935,17 @@ private theorem quotient_mentions
 private theorem canonical_quotient_no_literals
     (q : Model.QuotKind) (fam mk eq : Model.Name) (ps : List Model.Name) :
     ¬ Model.TermHasNatTree (Model.canonicalQuotTypeAt q fam mk eq ps) ∧
-    ¬ Model.TermHasStrTree (Model.canonicalQuotTypeAt q fam mk eq ps) := by
+    ¬ Model.TermHasStrTree (Model.canonicalQuotTypeAt q fam mk eq ps) ∧
+    ¬ Model.TermHasByteArrayTree (Model.canonicalQuotTypeAt q fam mk eq ps) := by
   cases ps with
-  | nil => cases q <;> simp [Model.canonicalQuotTypeAt, Model.TermHasNatTree, Model.TermHasStrTree]
+  | nil => cases q <;> simp [Model.canonicalQuotTypeAt, Model.TermHasNatTree, Model.TermHasStrTree, Model.TermHasByteArrayTree]
   | cons u ps =>
     cases ps with
-    | nil => cases q <;> simp [Model.canonicalQuotTypeAt, Model.TermHasNatTree, Model.TermHasStrTree]
+    | nil => cases q <;> simp [Model.canonicalQuotTypeAt, Model.TermHasNatTree, Model.TermHasStrTree, Model.TermHasByteArrayTree]
     | cons v ps =>
       cases ps with
-      | nil => cases q <;> simp [Model.canonicalQuotTypeAt, Model.TermHasNatTree, Model.TermHasStrTree]
-      | cons w ps => cases q <;> simp [Model.canonicalQuotTypeAt, Model.TermHasNatTree, Model.TermHasStrTree]
+      | nil => cases q <;> simp [Model.canonicalQuotTypeAt, Model.TermHasNatTree, Model.TermHasStrTree, Model.TermHasByteArrayTree]
+      | cons w ps => cases q <;> simp [Model.canonicalQuotTypeAt, Model.TermHasNatTree, Model.TermHasStrTree, Model.TermHasByteArrayTree]
 
 private theorem quotient_declare_view {k : Model.KM} {sig : Model.Signature}
     {q : Model.QuotKind} {fam mk eq : Model.Name}
@@ -957,7 +958,7 @@ private theorem quotient_declare_view {k : Model.KM} {sig : Model.Signature}
     (equality : eq ∈ (Model.allRows k.toK.entries).map Model.Row.name ∧ Model.Visible k eq) :
     Model.DeclareViewOK k (.quotient sig q) (List.nil : List Model.Name)
       (List.singleton ⟨sig.name, sig.params, sig.type, .quotient q fam eq, false, false⟩) := by
-  refine ⟨rootView, by simp, ?_, ?_, ?_, ?_⟩
+  refine ⟨rootView, by simp, ?_, ?_, ?_, ?_, ?_⟩
   · intro n read
     change n ∈ sig.type.mentions ++ ((sig.type.mentions ++ fam :: eq :: List.nil) ++ List.nil) at read
     have familyRef : (fam ∈ (Model.allRows k.toK.entries).map Model.Row.name ∧ Model.Visible k fam) ∨
@@ -991,8 +992,12 @@ private theorem quotient_declare_view {k : Model.KM} {sig : Model.Signature}
       simpa only [Model.RowHasNatTree, schema, or_false] using literal)).elim
   · rintro ⟨r, mem, _, literal⟩
     cases List.mem_singleton.mp mem
-    exact ((canonical_quotient_no_literals q fam mk eq sig.params).2 (by
+    exact ((canonical_quotient_no_literals q fam mk eq sig.params).2.1 (by
       simpa only [Model.RowHasStrTree, schema, or_false] using literal)).elim
+  · rintro ⟨r, mem, _, literal⟩
+    cases List.mem_singleton.mp mem
+    exact ((canonical_quotient_no_literals q fam mk eq sig.params).2.2 (by
+      simpa only [Model.RowHasByteArrayTree, schema, or_false] using literal)).elim
 
 private theorem quotient_type_model_step {blake3 : List UInt8 → Model.Digest}
     {k : Model.KM} {sig : Model.Signature} {eq : Model.Name}
@@ -1130,7 +1135,7 @@ private theorem reach_denotes_mention {s : parse.Input} {root : U32} {tm : Model
         exact ⟨n, den, by simp [Model.Term.mentions, member]⟩
       · obtain ⟨n, den, member⟩ := ihBody reach
         exact ⟨n, den, by simp [Model.Term.mentions, member]⟩
-  | bound cell | free cell | sort cell _ | natLit cell | strLit cell =>
+  | bound cell | free cell | sort cell _ | natLit cell | strLit cell | byteArrayLit cell =>
     cases reach with
     | here found mem =>
       rw [cell] at found
@@ -1151,7 +1156,7 @@ private theorem quotient_signature_no_literal {s : parse.Input} {root : U32} {tm
     | child _ cell mem ih =>
       obtain ⟨_, den, part⟩ := ih
       exact quotient_signature_child den part cell mem
-  rcases occurred with ⟨key, below, ⟨⟨n, cell⟩, _⟩ | ⟨⟨str, cell⟩, _⟩⟩
+  rcases occurred with ⟨key, below, ⟨⟨n, cell⟩, _⟩ | ⟨⟨str, cell⟩, _⟩ | ⟨⟨bytes, cell⟩, _⟩⟩
   all_goals
     obtain ⟨tm, den, good⟩ := subterm below
     cases den <;> simp only [QuotientSignature] at good
@@ -1200,19 +1205,34 @@ private theorem maskRow_of_fresh_name {k : Model.KM} {v : Model.View} {model : M
   · rfl
 
 private theorem protected_name_grown {s out : parse.Input} {key : U32} {nm : Model.Name}
-    (namesOK : NameTablesOK s.env) (denoted : DenotesName s key nm)
+    (namesOK : NameTablesOK s.env) (outNamesWF : ArenaWF out.env.names) (denoted : DenotesName s key nm)
     (growth : ArenasExtend s out) :
     synthetic.is_protected out.env key = synthetic.is_protected s.env key := by
   have lt : key.val < arenaLen s.env.names := by
     rw [namesOK.2.2.1]
     cases denoted <;> exact namesOK.2.1.some_lt ‹_›
   obtain ⟨text, atName⟩ := namesOK.1.cells _ lt
-  have indexed {inp : parse.Input} (cell : arenaCell inp.env.names key.val = some text) :
-      verified_arena.Arena.try_get alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord
-        inp.env.names (UScalar.cast .Usize key) = .ok (some text) :=
-    (arena_cell_try_get (i := UScalar.cast .Usize key)).mp (by rwa [cast_usize_val])
+  have hcast : (UScalar.cast .Usize key : Usize).val = key.val := cast_usize_val key
+  have atName' : arenaCell out.env.names key.val = some text := growth.2.2.2.2.1 _ _ atName
+  have ltOut : key.val < arenaLen out.env.names := outNamesWF.some_lt atName'
+  obtain ⟨er1, her1, hasRef1⟩ := namesOK.1.get_uncached_of_arenaCell (i := UScalar.cast .Usize key) (by rwa [hcast])
+  obtain ⟨er2, her2, hasRef2⟩ := outNamesWF.get_uncached_of_arenaCell (i := UScalar.cast .Usize key) (by rwa [hcast])
+  let nlen1 : Usize := s.env.names.base.len.wrapping_add s.env.names.tail.len
+  have hnlen1 : verified_arena.Arena.len s.env.names = .ok nlen1 := by
+    simp [nlen1, verified_arena.Arena.len, storage.Base.impl.len, alloc.sync.Arc.deref, lift, bind_ok]
+  have hnlenVal1 : nlen1.val = arenaLen s.env.names := arena_len_of_bounded namesOK.1.bounded hnlen1
+  let nlen2 : Usize := out.env.names.base.len.wrapping_add out.env.names.tail.len
+  have hnlen2 : verified_arena.Arena.len out.env.names = .ok nlen2 := by
+    simp [nlen2, verified_arena.Arena.len, storage.Base.impl.len, alloc.sync.Arc.deref, lift, bind_ok]
+  have hnlenVal2 : nlen2.val = arenaLen out.env.names := arena_len_of_bounded outNamesWF.bounded hnlen2
+  have hnotGe1 : ¬ (UScalar.cast .Usize key ≥ nlen1) := by
+    rw [ge_iff_le, UScalar.le_equiv, hnlenVal1, hcast]; omega
+  have hnotGe2 : ¬ (UScalar.cast .Usize key ≥ nlen2) := by
+    rw [ge_iff_le, UScalar.le_equiv, hnlenVal2, hcast]; omega
   unfold synthetic.is_protected env.Environment.impl.names
-  simp only [lift, bind_ok, indexed atName, indexed (growth.2.2.2.2.1 _ _ atName)]
+  simp only [lift, bind_ok, hnlen1, hnlen2, hnotGe1, hnotGe2, ↓reduceIte]
+  erw [her1, her2]
+  simp only [bind_ok, hasRef1, hasRef2]
 
 private theorem quotient_type_nonroot_inner_success {blake3 : List UInt8 → Model.Digest}
     {s before out : parse.Input} {k : Model.KM} {g : RepGhost} {ctr : Nat} {raw : declaration.Signature}
@@ -1499,7 +1519,7 @@ private theorem fresh_name_from_vacant {s : parse.Input} {k : Model.KM}
   · intro anon
     have root : DenotesName s 0#u32 .anonymous := .root keys.tables.2.2.2.1
     exact named (DenotesName.inj keys (anon ▸ den) root)
-  · rintro ⟨former, member, np, ni, ctor, rec, refl, nst, all, res, idx, kind, generated⟩
+  · rintro ⟨former, member, np, ni, ctor, rec, nst, all, res, idx, imp, isK, proj, eta, large, kind, generated⟩
     obtain ⟨e, inEntries, row⟩ := List.mem_flatMap.mp member
     obtain ⟨i, index⟩ := List.mem_iff_getElem?.mp inEntries
     obtain ⟨recRow, recMem, recName⟩ := Model.rowsOf_former_recRows (inv.base.rows i e index) row kind generated
@@ -1596,7 +1616,7 @@ private theorem mutual_declare_view_ok {s : parse.Input} {k : Model.KM} {g : Rep
         safety == .«unsafe», safety == .«partial»⟩) : r.safe = false := by
     obtain ⟨_, _, rfl⟩ := List.mem_map.mp mem
     rcases flagged with rfl | rfl <;> rfl
-  refine ⟨rootView, by simp, ?_, ?_, ?_, ?_⟩
+  refine ⟨rootView, by simp, ?_, ?_, ?_, ?_, ?_⟩
   · intro n refs
     simp only [Model.Decl.mentions, List.flatMap_map, Function.comp_def, Model.Row.refs, Model.Kind.refs,
       List.mem_append, or_self, List.mem_flatMap, List.map_map] at refs ⊢
@@ -1605,10 +1625,8 @@ private theorem mutual_declare_view_ok {s : parse.Input} {k : Model.KM} {g : Rep
   · intro r found _ _ _ kind _
     obtain ⟨_, _, rfl⟩ := List.mem_map.mp found
     cases kind
-  · rintro ⟨r, mem, safe, _⟩
-    rw [noSafe mem] at safe
-    cases safe
-  · rintro ⟨r, mem, safe, _⟩
+  all_goals
+    rintro ⟨r, mem, safe, _⟩
     rw [noSafe mem] at safe
     cases safe
 
@@ -1786,7 +1804,7 @@ private theorem mutual_declaration_inner_success {blake3 : List UInt8 → Model.
     rw [kind] at rhs
     exact rhs.1
   have roots := (mutual_definitions_roots arenas.keys.tables arenas.terms.store.terms.store
-    rep.caches.literals.cached flagged inserted).1
+    rep.caches.literals.packages flagged inserted).1
   have rootView : k.isRoot = true → k.view.isSome := by
     intro root
     have active := rootActive (rep.views.rootEq.trans root)
@@ -2156,13 +2174,14 @@ private theorem quotient_family_walk {s : parse.Input} {rows : U32 → Option en
         unfold scope_backend.Storage.view_node at run
         simp only [lift, bind_ok] at run
         obtain ⟨p, read, _⟩ := bind_eq_ok run
-        have hc := arenaCell_of_index (α := scope_backend.PackedNode) read
+        have hc := packed.terms.phys.store.terms.store.packed.arenaCell_of_packed_uncached read
         rw [cast_usize_val] at hc
         exact packed.terms.phys.store.terms.store.packed.some_lt hc
       obtain ⟨raw, decoded⟩ := packed.terms.phys.store.terms.decodes e stored
       obtain ⟨node, cell⟩ : ∃ node, termCell s.t.scope e.val = some node := by
         cases decoded <;> exact ⟨_, ‹_›⟩
-      have decoded := view_node_cell atView cell
+      have decoded := view_node_cell packed.terms.phys.store.terms.store.packed
+        packed.terms.phys.store.terms.store.extra atView cell
       cases view
       case Const n ls =>
         obtain ⟨_, _, us, _, _, _, rfl, _⟩ := decoded
@@ -2241,7 +2260,7 @@ private theorem quotient_family_walk {s : parse.Input} {rows : U32 → Option en
         refine ⟨_, cell, by simp [nodeFamily], (fun _ mem => mem), ?_⟩
         intro h mem
         exact .inr (order.symm ▸ List.mem_append_right _ mem)
-      case Nat | Str =>
+      case Nat | Str | ByteArray =>
         obtain ⟨_, rfl⟩ := decoded
         simp only [bind_ok] at call
         exact finish (List.nil : List U32) rest found (by simp) tracked id
@@ -2791,7 +2810,7 @@ private theorem quotient_member_family_readback {s : parse.Input}
     have den := (quotient_family_row_matches rep inv (liftLogical earlier) (isName.symm ▸ named) atKey).kind
     rw [tagged, isCtor] at den
     cases den
-  · obtain ⟨eqRow, _, earlier, _, isName, _, ⟨_, _, _, _, isFormer⟩, _⟩ := canonicalEq
+  · obtain ⟨eqRow, _, earlier, _, isName, _, ⟨_, _, _, _, _, _, _, _, isFormer⟩, _⟩ := canonicalEq
     have den := (quotient_family_row_matches rep inv (liftLogical earlier) (isName.symm ▸ named) atKey).kind
     rw [tagged, isFormer] at den
     exact den.elim
@@ -3815,14 +3834,19 @@ private theorem unprotected_model_name {s : parse.Input} {key : U32} {nm : Model
     have same : written = spelling :=
       Slice.ext _ _ (List.map_injective_iff.mpr (fun x y h => UScalar.eq_of_val_eq h) (bytes.trans eq.symm))
     subst written
-    have view : verified_arena.Arena.try_get alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord
-        s.env.names (UScalar.cast .Usize key) = .ok (some spelling) := by
-      apply (arena_cell_try_get (i := UScalar.cast .Usize key)).mp
-      rwa [cast_usize_val]
+    have hcast : (UScalar.cast .Usize key : Usize).val = key.val := cast_usize_val key
+    have hlt : key.val < arenaLen s.env.names := namesOK.1.some_lt atName
+    obtain ⟨er, her, hasRef⟩ := namesOK.1.get_uncached_of_arenaCell (i := UScalar.cast .Usize key) (by rwa [hcast])
+    let nlen : Usize := s.env.names.base.len.wrapping_add s.env.names.tail.len
+    have hnlen : verified_arena.Arena.len s.env.names = .ok nlen := by
+      simp [nlen, verified_arena.Arena.len, storage.Base.impl.len, alloc.sync.Arc.deref, lift, bind_ok]
+    have hnlenVal : nlen.val = arenaLen s.env.names := arena_len_of_bounded namesOK.1.bounded hnlen
+    have hnotGe : ¬ (UScalar.cast .Usize key ≥ nlen) := by
+      rw [ge_iff_le, UScalar.le_equiv, hnlenVal, hcast]; omega
     unfold synthetic.is_protected env.Environment.impl.names at call
-    simp only [lift, bind_ok, view, core.option.Option.is_some_and,
-      synthetic.is_protected.closure.Insts.CoreOpsFunctionFnOnceTupleShared0ArcStrBool.call_once,
-      alloc.sync.Arc.as_ref] at call
+    simp only [lift, bind_ok, hnlen, hnotGe, ↓reduceIte] at call
+    erw [her] at call
+    simp only [bind_ok, hasRef, alloc.sync.Arc.as_ref] at call
     obtain ⟨fixed, run, next⟩ := bind_eq_ok call
     cases fixed
     case true =>
@@ -4022,7 +4046,7 @@ private theorem quotient_member_root_inner_success {blake3 : List UInt8 → Mode
     have absent : lookupDeclInMap s.env.decls raw.name = .ok none := by
       rw [← rawName, ← declsEq, checkedRep.packed.envRows.map, vacant]
     have allowedChecked : synthetic.is_protected checked.env row.name = .ok false := by
-      rw [protected_name_grown arenas.keys.tables sigAt.1 grows, rawName]
+      rw [protected_name_grown arenas.keys.tables checkedRep.packed.keys.keys.tables.1 sigAt.1 grows, rawName]
       exact quotient_root_gate_unprotected rep.packed.envRows root absent named htaken hroot
     have hprefixSafe : PrefixSafeRowRefs (k.toK.entries ++ [entry.toEntry]) :=
       checkedRep.prefixSafeRowRefs.append_non_former_ctor fun r hr _ _ hkind => by
@@ -4306,14 +4330,14 @@ private theorem quotient_type_root_inner_success {blake3 : List UInt8 → Model.
     have noMask : Model.maskRow k.masked model = model := maskRow_of_fresh_name inv view actualFresh.2.1
     have owned : entry.owner = some v.module := by simp [entry, view]
     have allowedChecked : synthetic.is_protected checked.env row.name = .ok false := by
-      rw [protected_name_grown arenas.keys.tables sigAt.1 grows, rawName]
+      rw [protected_name_grown arenas.keys.tables checkedRep.packed.keys.keys.tables.1 sigAt.1 grows, rawName]
       exact unprotected
     obtain ⟨afterGrow, route, post⟩ := register_checked_single entry checkedRep inv view modelRow
       (fun _ _ _ _ _ kind other => (other (noMember out _ _ _ kind)).elim)
       noRec noMask rfl rfl owned (SPOnly.refl checked) installed (by rw [counted]) screenAt (fun _ => allowedChecked)
       (fun _ _ kind _ => by
         obtain ⟨_, _, rfl⟩ := Model.Kind.quotient.inj kind
-        obtain ⟨rEq, rRefl, hrEqLog, _, hrEqName, _, ⟨rec_, refl_, res_, idx_, hrEqKind⟩, _⟩ := eq
+        obtain ⟨rEq, rRefl, hrEqLog, _, hrEqName, _, ⟨rec_, refl_, res_, idx_, _, _, _, _, hrEqKind⟩, _⟩ := eq
         have hrEqEff : rEq ∈ k.effectiveRows :=
           (List.mem_filter.mp ((Model.KM.inv_effectiveRows_safe_eq inv).symm ▸ hrEqLog)).1
         obtain ⟨hEq, dEq, hdEq, hdenEq⟩ := checkedRep.views.effectiveForward rEq hrEqEff
@@ -4438,11 +4462,22 @@ theorem BlockInputNeutral.of_repM {s : parse.Input} {k : Model.KM} {g : RepGhost
         obtain ⟨eT, heT, hrxE⟩ := List.mem_flatMap.mp hrxFlat
         exact List.mem_map.mpr
           ⟨rx, List.mem_filter.mpr ⟨List.mem_flatMap.mpr ⟨eT, List.mem_of_mem_take heT, hrxE⟩, hrxS⟩, hrxNm⟩
+      byteArrayLitSafe := fun r hrLog hbytes nm hnm => by
+        obtain ⟨hrAll, hsafe⟩ := List.mem_filter.mp hrLog
+        obtain ⟨e0, he0, hre0⟩ := List.mem_flatMap.mp hrAll
+        obtain ⟨me, hme, rfl⟩ := List.mem_map.mp he0
+        obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hme
+        have hall := hinv.byteArrayLitSafe j _ (List.getElem?_eq_getElem hj) ⟨r, hre0, hsafe, hbytes⟩
+        obtain ⟨rx, hrxTake, hrxNm⟩ := List.mem_map.mp (hall nm hnm).1
+        obtain ⟨hrxFlat, hrxS⟩ := List.mem_filter.mp hrxTake
+        obtain ⟨eT, heT, hrxE⟩ := List.mem_flatMap.mp hrxFlat
+        exact List.mem_map.mpr
+          ⟨rx, List.mem_filter.mpr ⟨List.mem_flatMap.mpr ⟨eT, List.mem_of_mem_take heT, hrxE⟩, hrxS⟩, hrxNm⟩
       caches := hrep.caches
       jobs := hrep.jobs
       marks :=
         { holders := hrep.packed.unleased.1
-          savedUndo := hrep.packed.unleased.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2
+          savedUndo := hrep.packed.unleased.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2
           journaled := hrep.marks.journaled
           readers := hrep.marks.readers
           transaction := hrep.marks.transaction
@@ -4507,9 +4542,9 @@ theorem RepMarksM.of_block_frame_fail {s s' : parse.Input} {k : Model.KM} {g : R
     ⟨h1.trans bmk.1.symm, h2.trans bf.2.1.symm, h3.trans bmk.2.symm⟩
   natives := fun m hm => by rw [bf.1]; exact hmarks.natives m hm
   savedBaseLen := fun m hm =>
-    pf.terms.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1.trans (hmarks.savedBaseLen m hm)
+    (baseLenKept pf.terms).trans (hmarks.savedBaseLen m hm)
   savedPackedHints := fun m hm =>
-    pf.terms.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1.trans (hmarks.savedPackedHints m hm)
+    (packedHintsKept pf.terms).trans (hmarks.savedPackedHints m hm)
   savedBaseImage := fun m hm img himg =>
     (hmarks.savedBaseImage m hm img himg).of_blockPackedFrame pf
   model := { hmarks.model.of_same_entries_marks (k' := { k with failed := true }) rfl rfl rfl with }
@@ -4569,9 +4604,9 @@ theorem RepMarksM.of_block_frame_accept {s s' : parse.Input} {k : Model.KM} {g :
         ⟨h1.trans bmk.1.symm, h2.trans bf.2.1.symm, h3.trans bmk.2.symm⟩
       natives := fun m hm => by rw [bf.1]; exact hmarks.natives m hm
       savedBaseLen := fun m hm =>
-        pf.terms.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1.trans (hmarks.savedBaseLen m hm)
+        (baseLenKept pf.terms).trans (hmarks.savedBaseLen m hm)
       savedPackedHints := fun m hm =>
-        pf.terms.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1.trans (hmarks.savedPackedHints m hm)
+        (packedHintsKept pf.terms).trans (hmarks.savedPackedHints m hm)
       savedBaseImage := fun m hm img himg =>
         (hmarks.savedBaseImage m hm img himg).of_blockPackedFrame pf
       model :=
@@ -4615,7 +4650,7 @@ private theorem inductive_rowsOf_no_quotient_and_nonempty {es : List Model.Entry
         0 < rs.length ∧ ∀ r ∈ rs, ∀ qk fam eqName, r.kind ≠ .quotient qk fam eqName := by
     intro rs' hlay
     have hpos : 0 < rs'.length := by
-      rcases hlay with ⟨syn, hbl⟩ | ⟨_, _, _, _, _, _, hne, _, _, _, _, _, hlen, _⟩
+      rcases hlay with ⟨syn, hbl⟩ | ⟨_, _, _, _, _, hne, _, _, _, _, _, hlen, _⟩
       · have hne : 0 < b.types.length := List.length_pos_iff.mpr hbl.1
         have hlen := hbl.2.2.2.2.2.2.2.2.2.1
         omega
@@ -4623,7 +4658,7 @@ private theorem inductive_rowsOf_no_quotient_and_nonempty {es : List Model.Entry
         omega
     refine ⟨hpos, fun r hr qk fam eqName hq => ?_⟩
     obtain ⟨idx, hidx, hrAt⟩ := List.getElem_of_mem hr
-    rcases hlay with ⟨syn, hbl⟩ | ⟨ps, nst, rec_, refl_, res, idxLs, hne, _, _, _, _, _, hlen, hform, hctors, hprim, haux, _⟩
+    rcases hlay with ⟨syn, hbl⟩ | ⟨ps, nst, rec_, res, idxLs, hne, _, _, _, _, _, hlen, hform, hctors, hprim, haux, _⟩
     · have hlen := hbl.2.2.2.2.2.2.2.2.2.1
       have hform := hbl.2.2.2.2.2.2.2.2.2.2.1
       have hctors := hbl.2.2.2.2.2.2.2.2.2.2.2.1
@@ -4721,7 +4756,7 @@ private theorem declareViewOK_of_block_resolution {s out : parse.Input} {k : Mod
       rw [← hm, hr0Eq, hsame]
     refine ⟨List.mem_map.mpr ⟨r0, List.mem_filter.mpr ⟨hr0All, hsafe0⟩, hr0Nm⟩, ?_⟩
     exact (hrep.views.viewMatch.2.2.2 h nm (by simp [hrow]) (hsame ▸ hdenS)).mp hvis
-  refine ⟨hrootView, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨hrootView, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro n hn
     obtain ⟨hfix, hsp, h, hden, hdec⟩ := hw.spelled n hn
     obtain ⟨hmem, hvis⟩ := visOfDecl hden hdec
@@ -4737,6 +4772,10 @@ private theorem declareViewOK_of_block_resolution {s out : parse.Input} {k : Mod
     exact visOfSafeLit hden hrow hu hp hvis
   · intro hstr nm hnm
     obtain ⟨h, d0, hden, hrow, hu, hp, hvis⟩ := hw.strLit hstr nm hnm
+    exact visOfSafeLit hden hrow hu hp hvis
+
+  · intro hbytes nm hnm
+    obtain ⟨h, d0, hden, hrow, hu, hp, hvis⟩ := hw.byteArrayLit hbytes nm hnm
     exact visOfSafeLit hden hrow hu hp hvis
 
 /-- Extend `PrefixSafeRowRefs` when appending a checked inductive entry whose full logical rows
@@ -4904,8 +4943,9 @@ private theorem inductive_rowsOf_structure {es : List Model.Entry} {b : Model.Bl
       rs.length = b.types.length + Model.totalCtorsT b + b.types.length + nst ∧
       (∀ s : Fin b.types.length,
         ∃ r, rs[s.val]? = some r ∧ r.name = (b.types[s]).sig.name ∧
-          ∃ ctors rec refl all res idxL,
-            r.kind = .former b.params (b.types[s]).indices ctors rec refl nst all res idxL) ∧
+          ∃ ctors rec all res idxL imp isK hasProj hasEta large,
+            r.kind = .former b.params (b.types[s]).indices ctors rec nst all res idxL
+              imp isK hasProj hasEta large) ∧
       List.Forall₂ (fun (ic : Model.IndDecl × Model.CtorDecl) (r : Model.Row) =>
           r.name = ic.2.sig.name ∧ r.kind = .ctor ic.1.sig.name b.params ic.2.fields)
         (b.types.flatMap fun i => i.ctors.map (i, ·))
@@ -4923,13 +4963,13 @@ private theorem inductive_rowsOf_structure {es : List Model.Entry} {b : Model.Bl
   obtain ⟨hfreshB, _, hlay⟩ := hrows
   have hfresh := block_fresh_all hfreshB
   split at hlay
-  · obtain ⟨ps, nst, rec_, refl_, res, idxLs, hne, _, _, _, hnodup, _, hlen, hform, hctors, hprim, haux, _⟩ := hlay
+  · obtain ⟨ps, nst, rec_, res, idxLs, hne, _, _, _, hnodup, _, hlen, hform, hctors, hprim, haux, _⟩ := hlay
     have hlen' : rs.length = b.types.length + Model.totalCtorsT b + b.types.length + nst := by
       rw [hlen, ← Nat.add_assoc]
     refine ⟨nst, hne, hnodup, hfresh, hlen', ?_, ?_, ?_, haux⟩
     · intro s
       obtain ⟨r, idxL, hr, _, hsig, hk⟩ := hform s
-      exact ⟨r, hr, hsig.1.symm, _, _, _, _, _, _, hk⟩
+      exact ⟨r, hr, hsig.1.symm, _, _, _, _, _, _, _, _, _, _, hk⟩
     · exact hctors.imp fun _ _ ⟨hsig, hk⟩ => ⟨hsig.1.symm, hk⟩
     · intro s
       obtain ⟨r, hr, hnm, np, ni, nm, nmin, rules, kf, hk⟩ := hprim s
@@ -4946,11 +4986,12 @@ private theorem inductive_rowsOf_structure {es : List Model.Entry} {b : Model.Bl
     have hrecNames := Model.blockLayoutPos_recNames hbl hpos
     refine ⟨syn.registry.length, hne, hnodup, hfresh, hlen', ?_, ?_, ?_, ?_⟩
     · intro s
-      obtain ⟨r, hr, hsig, rec_, refl_, res, idxL, hk⟩ := hshape.formers s
-      exact ⟨r, hr, hsig.1.symm, _, _, _, _, _, _, hk⟩
+      obtain ⟨r, hr, hsig, rec_, res, idxL, imp, isK, hasProj, hasEta, large, hk⟩ := hshape.formers s
+      exact ⟨r, hr, hsig.1.symm, _, _, _, _, _, _, _, _, _, _, hk⟩
     · exact hshape.ctors.imp fun _ _ ⟨hsig, hk⟩ => ⟨hsig.1.symm, hk⟩
     · intro s
-      have hidx : b.types.length + Model.totalCtorsT b + s.val < rs.length := by omega
+      have hidx : b.types.length + Model.totalCtorsT b + s.val < rs.length := by
+        rw [hlen']; exact Nat.lt_of_lt_of_le (Nat.add_lt_add_left s.isLt _) (Nat.le_add_right _ _)
       refine ⟨rs[b.types.length + Model.totalCtorsT b + s.val]'hidx, List.getElem?_eq_getElem hidx, ?_, ?_⟩
       · have hg := congrArg (·[s.val]?) hrecNames
         have hltL : s.val < (List.ofFn fun s : Fin b.types.length => Lean.Name.str b.types[s].sig.name "rec").length := by
@@ -4962,7 +5003,7 @@ private theorem inductive_rowsOf_structure {es : List Model.Entry} {b : Model.Bl
       · exact hshape.recKinds _ (Model.mem_drop_iff_getElem.mpr ⟨s.val, hidx, rfl⟩)
     · intro a
       have hidx : b.types.length + Model.totalCtorsT b + b.types.length + a.val < rs.length := by
-        have := a.isLt; omega
+        rw [hlen']; exact Nat.add_lt_add_left a.isLt _
       have hb0 : b.types[0]? = some (b.types[0]'hpos) := List.getElem?_eq_getElem hpos
       refine ⟨rs[b.types.length + Model.totalCtorsT b + b.types.length + a.val]'hidx,
         b.types[0]'hpos, hb0, List.getElem?_eq_getElem hidx, ?_, ?_⟩
@@ -4970,10 +5011,10 @@ private theorem inductive_rowsOf_structure {es : List Model.Entry} {b : Model.Bl
         have hlenL : (List.ofFn fun s : Fin b.types.length => Lean.Name.str (b.types[s]).sig.name "rec").length =
             b.types.length := by simp
         have hgeL : (List.ofFn fun s : Fin b.types.length => Lean.Name.str (b.types[s]).sig.name "rec").length ≤
-            b.types.length + a.val := by rw [hlenL]; omega
+            b.types.length + a.val := by rw [hlenL]; exact Nat.le_add_right _ _
         rw [List.getElem?_map, List.getElem?_drop,
           show b.types.length + Model.totalCtorsT b + (b.types.length + a.val) =
-            b.types.length + Model.totalCtorsT b + b.types.length + a.val by omega,
+            b.types.length + Model.totalCtorsT b + b.types.length + a.val by exact (Nat.add_assoc _ _ _).symm,
           List.getElem?_eq_getElem hidx, Option.map_some,
           List.getElem?_append_right hgeL, hlenL, Nat.add_sub_cancel_left,
           List.getElem?_ofFn] at hg
@@ -5441,7 +5482,7 @@ private theorem inductive_register_installed_trace {before out : parse.Input}
   have hf0Den : DenotesName before f0 b0.sig.name := by
     have h0 := (List.forall₂_iff_get.mp htypesDen).2 0 htypesPos (by simp [hb0Pos])
     simpa only [f0, b0, List.get_eq_getElem, List.getElem_map] using h0
-  obtain ⟨r0, hr0At, hr0Nm, ctors0, rec0, refl0, all0, res0, idxL0, hr0Kind⟩ := hformRs ⟨0, hb0Pos⟩
+  obtain ⟨r0, hr0At, hr0Nm, ctors0, rec0, all0, res0, idxL0, imp0, isK0, hasProj0, hasEta0, large0, hr0Kind⟩ := hformRs ⟨0, hb0Pos⟩
   have hr0Lt : 0 < rs.length := by omega
   have hr0Eq : rs[0]'hr0Lt = r0 := Option.some.inj ((List.getElem?_eq_getElem hr0Lt).symm.trans hr0At)
   have hraw0Lt : 0 < raws.length := by rw [hfor2.length_eq]; exact hr0Lt
@@ -5459,9 +5500,9 @@ private theorem inductive_register_installed_trace {before out : parse.Input}
   have hraw0Kind := hraw0Den.kind
   rw [hr0Kind] at hraw0Kind
   cases hk0 : raw0.kind with
-  | Inductive np0 ni0 ct0 rc0 rf0 nested0 al0 rs0 ix0 =>
+  | Inductive np0 ni0 ct0 rc0 nested0 al0 rs0 ix0 imp0 isK0 hp0 he0 hl0 =>
     rw [hk0] at hraw0Kind
-    have hnstEq : nested0.val = nst := hraw0Kind.2.2.2.2.2.1
+    have hnstEq : nested0.val = nst := hraw0Kind.2.2.2.2.1
     simp only [hk0] at auxiliaries
     obtain ⟨auxKeys, hauxVec, hauxLen, hauxTrace⟩ :=
       Layered.Check.register_auxiliary_recursors _ _ _ _ _ _ _ _ _ auxiliaries
@@ -6916,8 +6957,9 @@ private theorem registered_recDisplaySuffix
         ∃ r,
           rs[s.val]? = some r ∧
             r.name = b.types[s].sig.name ∧
-              ∃ ctors rec refl all res idxL,
-                r.kind = Model.Kind.former b.params b.types[s].indices ctors rec refl nst all res idxL)
+              ∃ ctors rec all res idxL imp isK hasProj hasEta large,
+                r.kind = Model.Kind.former b.params b.types[s].indices ctors rec nst all res idxL
+                  imp isK hasProj hasEta large)
     (hctorsRs : List.Forall₂ (fun (ic : Model.IndDecl × Model.CtorDecl) (r : Model.Row) => r.name = ic.2.sig.name ∧ r.kind = Model.Kind.ctor ic.1.sig.name b.params ic.2.fields)
         (List.flatMap (fun i => List.map (fun x => (i, x)) i.ctors) b.types)
         (List.take (Model.totalCtorsT b) (List.drop b.types.length rs)))
@@ -6985,7 +7027,7 @@ private theorem registered_recDisplaySuffix
             ∀ np ni nm nmin rules kf ind, r0.kind ≠ .recursor np ni nm nmin rules kf ind := by
           intro idx hidx r0 hr0 np ni nm nmin rules kf ind hk
           by_cases h1 : idx < b.types.length
-          · obtain ⟨r1, hr1, _, _, _, _, _, _, _, hk1⟩ := hformRs ⟨idx, h1⟩
+          · obtain ⟨r1, hr1, _, _, _, _, _, _, _, _, _, _, _, hk1⟩ := hformRs ⟨idx, h1⟩
             cases Option.some.inj (hr0.symm.trans hr1); rw [hk] at hk1; cases hk1
           · have hsub : idx - b.types.length < ((rs.drop b.types.length).take (Model.totalCtorsT b)).length := by
               rw [List.length_take, List.length_drop]; omega
@@ -7722,10 +7764,7 @@ private theorem registered_active_views
     rw [hpackedOut.envRows.map, hkeeps i d0 hold]
   have hkeepSpelledLit : ∀ nm ∈ strLitNames, Spelled s.env nm → Spelled out.env nm := by
     intro nm hnm ⟨i, d0, hng, hnk, hld⟩
-    have hfixed : nm ∈ fixedSpellings := by
-      simp only [strLitNames, natLitNames, List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hnm
-      rcases hnm with (rfl | rfl | rfl | rfl | rfl | rfl | rfl) | (rfl | rfl | rfl) <;>
-        simp [fixedSpellings]
+    have hfixed : nm ∈ fixedSpellings := strLit_fixed nm hnm
     have hcellS := rep.packed.keys.keys.tables.2.2.2.2.2.1 _ i hng
     have hcellOut := hgrowOut.2.2.2.2.1 i.val _ hcellS
     have hnkOut := NameKeyDenotes.mono hgrowOut.2.2.2.2.2 hnk
@@ -8445,7 +8484,7 @@ theorem inductive_add_typed_repM_runP {blake3 : List UInt8 → Model.Digest}
       rw [hs₂]
       exact { hrep.marks.of_block_frame_accept hgrow hbf hpf hbmr hbmk with }
     have hcaches₂ : RepCaches s₂ g' :=
-      hcaches.of_repStep (hs₂.symm ▸ RepStep.of_count (Std.Usize.wrapping_add s₁.count 1#usize))
+      hcaches.of_repStep (namedDecls_of_rows hpacked₁.envRows) (hs₂.symm ▸ RepStep.of_count (Std.Usize.wrapping_add s₁.count 1#usize))
     have hjobs₂ : RepJobs s₂ k'.toK g' := by
       have htoK : k'.toK = { k.toK with entries := k.toK.entries ++ [entry.toEntry] } := by
         simp [k', Model.KM.toK]
@@ -8535,11 +8574,11 @@ private theorem declare_names_any_src {it : core.slice.iter.Iter U32} {ev : env.
     (hdecls : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Twin.Body.StdModel.any.i703758602.LeapRefinement.Host.Twin.Bodies.L045_0 it ev).eval
-      (Twin.Body.StdModel.any.i703758602.LeapRefinement.Host.Twin.Bodies.L045_0 it ev).entry q = .ok (r, rest)) :
+    (h : (Twin.Body.StdModel.any.i703758602.LeapRefinement.Host.Twin.Bodies.L047_0 it ev).eval
+      (Twin.Body.StdModel.any.i703758602.LeapRefinement.Host.Twin.Bodies.L047_0 it ev).entry q = .ok (r, rest)) :
     core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.any
       declaration.Input.declare.closure.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool it ev = .ok r := by
-  rw [Twin.Body.StdModel.any.i703758602.LeapRefinement.Host.Twin.Bodies.L045_0.eq_body] at h
+  rw [Twin.Body.StdModel.any.i703758602.LeapRefinement.Host.Twin.Bodies.L047_0.eq_body] at h
   have hmain : (∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
         FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries) →
       AllReplies (LegalReply pureClosures own) q →
@@ -9863,6 +9902,7 @@ private theorem repPacked_of_fields {s s' : parse.Input} {rows : U32 → Option 
       wideMasks := by rw [ht]; exact hp.bounded.wideMasks
       nats := by rw [ht]; exact hp.bounded.nats
       strs := by rw [ht]; exact hp.bounded.strs
+      byteArrays := by rw [ht]; exact hp.bounded.byteArrays
       freeBounds := by rw [ht]; exact hp.bounded.freeBounds
       levels := by rw [ht]; exact hp.bounded.levels
       names := by rw [he]; exact hp.bounded.names
@@ -9880,6 +9920,7 @@ private theorem repPacked_of_fields {s s' : parse.Input} {rows : U32 → Option 
     wideMasksBase := by rw [ht]; exact hp.wideMasksBase
     natsBase := by rw [ht]; exact hp.natsBase
     strsBase := by rw [ht]; exact hp.strsBase
+    byteArraysBase := by rw [ht]; exact hp.byteArraysBase
     freeBoundsBase := by rw [ht]; exact hp.freeBoundsBase
     levelsBase := by rw [ht]; exact hp.levelsBase
     namesBase := by rw [he]; exact hp.namesBase
@@ -9898,6 +9939,7 @@ private theorem repPacked_of_fields {s s' : parse.Input} {rows : U32 → Option 
           wideMasksLe := by rw [ht]; exact w.wideMasksLe
           natsLe := by rw [ht]; exact w.natsLe
           strsLe := by rw [ht]; exact w.strsLe
+          byteArraysLe := by rw [ht]; exact w.byteArraysLe
           levelsLe := by rw [ht]; exact w.levelsLe
           namesLe := by rw [he]; exact w.namesLe
           prefixKeys := by rw [he]; exact w.prefixKeys
@@ -9910,6 +9952,7 @@ private theorem repPacked_of_fields {s s' : parse.Input} {rows : U32 → Option 
           prefixWideMasks := by rw [ht]; exact w.prefixWideMasks
           prefixNats := by rw [ht]; exact w.prefixNats
           prefixStrs := by rw [ht]; exact w.prefixStrs
+          prefixByteArrays := by rw [ht]; exact w.prefixByteArrays
           declsFlat := by rw [he]; exact w.declsFlat }⟩⟩
     ownerMapOK := by rw [hv]; exact hp.ownerMapOK
     hintsOK := by rw [ht, he]; exact hp.hintsOK
@@ -9968,7 +10011,7 @@ private theorem repM_of_repStep {s s' : parse.Input} {k : Model.KM} {g : RepGhos
     live := f.t.symm ▸ f.env.symm ▸ hrep.live
     views := hviews
     marks := hmarks
-    caches := hrep.caches.of_repStep step
+    caches := hrep.caches.of_repStep (namedDecls_of_rows hrep.packed.envRows) step
     jobs := hrep.jobs.of_repFields f
     identityOK := hrep.identityOK.of_arenasExtend grow
     prefixSafeRowRefs := hrep.prefixSafeRowRefs }
@@ -10047,6 +10090,7 @@ private theorem check_dependencies_repM_frame {s s' : parse.Input} {k : Model.KM
       RootOK s self e ∧
       (∀ n ∈ tm.mentions, ∃ h, DenotesName s h n ∧ Declared s h) ∧
       (Model.TermHasStrTree tm → StringPackageAdmitted s) ∧
+      (Model.TermHasByteArrayTree tm → ByteArrayPackageAdmitted s) ∧
       (Model.TermHasNatTree tm → ∀ nm ∈ Model.natLitNames,
         ∃ h d, DenotesName s h nm ∧ g.rows h = some d ∧ s.views.visible h = .ok true)) ∧
     (∀ err, r = .Err err →
@@ -10058,6 +10102,7 @@ private theorem check_dependencies_repM_frame {s s' : parse.Input} {k : Model.KM
   let mid : parse.Input := { s with
     dependencies := s'.dependencies
     dependency_undo := s'.dependency_undo
+    byte_array_package := s'.byte_array_package
     string_package := s'.string_package }
   have fields : RepFieldsEq mid s' := ⟨ht, he, hn, hl, hx, th, jobs, plain'.trans plain.symm,
     st, pk, base, ctx, gen, rfl, tx, rfl, tf, cl, views, fp, rt⟩
@@ -10088,8 +10133,8 @@ private theorem check_dependencies_repM_frame {s s' : parse.Input} {k : Model.KM
       hrep.caches.literals success).2.1
     have rootLits := (plain_dependencies_literals plain hkt hw hcd hrep.caches.entry.1.2.2
       hrep.caches.literals success).2.2
-    have hdepNat := check_dependencies_stringPackageOK plain hkt hw hcd hrep.caches.entry.1.2.2
-      hrep.caches.stringPackageSafe hrep.caches.natLitVisible success
+    have hdepNat := check_dependencies_literalPackagesOK plain hkt (namedDecls_of_rows hrep.packed.envRows) hw hcd hrep.caches.entry.1.2.2
+      hrep.caches.literalPackagesSafe hrep.caches.natLitVisible success
     have midClosed : Layered.Check.DepClosed mid := by
       have closed := dep.2.2.2.2.1
       simp only [Layered.Check.DepClosed, plain', Bool.false_eq_true, ↓reduceIte] at closed
@@ -10102,11 +10147,11 @@ private theorem check_dependencies_repM_frame {s s' : parse.Input} {k : Model.KM
     have fieldsRev : RepFieldsEq s' mid := ⟨ht.symm, he.symm, hn.symm, hl.symm, hx.symm, th.symm, jobs.symm,
       plain.trans plain'.symm, st.symm, pk.symm, base.symm, ctx.symm, gen.symm, rfl, tx.symm, rfl, tf.symm,
       cl.symm, views.symm, fp.symm, rt.symm⟩
-    have lit : LiteralAdmission mid := (RepStep.of_fields_string fieldsRev rfl).lit plain' literals
-    have midSpOK : StringPackageOK mid := by
-      refine ⟨fun h => StringPackageAdmitted.of_repFields fieldsRev (hdepNat.1.1 h),
+    have lit : LiteralAdmission mid := (RepStep.of_fields_packages fieldsRev rfl).lit plain' literals
+    have midSpOK : LiteralPackagesOK mid := by
+      intro pkg; refine ⟨fun h => LiteralPackageAdmitted.of_repFields fieldsRev ((hdepNat.1 pkg).1 h),
         fun u x hm hc' => ?_⟩
-      apply hdepNat.1.2 u x _ (ht.symm ▸ hc')
+      apply (hdepNat.1 pkg).2 u x _ (ht.symm ▸ hc')
       unfold DepMarked at hm ⊢
       simp only [show mid.recording_deps = false from plain, plain', Bool.false_eq_true, ↓reduceIte,
         show mid.dependencies = s'.dependencies from rfl] at hm ⊢
@@ -10141,9 +10186,9 @@ private theorem check_dependencies_repM_frame {s s' : parse.Input} {k : Model.KM
         exact ⟨checked.row, checked.safe, checked.params, checked.dead, checked.known, checked.env, checked.closed⟩
       · intro i bounded
         obtain ⟨ent, index, checked, ⟨row, mem, slot, den⟩, body, mentions, spec, spelled,
-          hnatC, hboolC, hnatL, hstrL⟩ := hrep.jobs.model.2 i bounded
+          hnatC, hboolC, hnatL, hstrL, hbytesL⟩ := hrep.jobs.model.2 i bounded
         refine ⟨ent, index, checked, ⟨row, mem, slot, den.mono growMid⟩, ?_, mentions, ?_, ?_,
-          hnatC, hboolC, hnatL, hstrL⟩
+          hnatC, hboolC, hnatL, hstrL, hbytesL⟩
         · cases decl : ent.decl
           all_goals rw [decl] at body
           case' «axiom» _ u => cases u
@@ -10171,16 +10216,19 @@ private theorem check_dependencies_repM_frame {s s' : parse.Input} {k : Model.KM
         jobs := hmidJobs
         identityOK := hrep.identityOK.of_arenasExtend (ArenasExtend.refl s) }
     have hrep' : RepM s' k g ctr :=
-      repM_of_repStep hmidRep (RepStep.of_fields_string fields rfl) hrv
+      repM_of_repStep hmidRep (RepStep.of_fields_packages fields rfl) hrv
     have hgrowRev : ArenasExtend s' s := by
       unfold ArenasExtend NamesPrefix; rw [ht, he]; exact ArenasExtend.refl s
-    refine ⟨hrep', ⟨fun n reach => .inl (dep.2.2.2.2.2.1 n reach), rootLits⟩, ?_, ?_, ?_⟩
+    refine ⟨hrep', ⟨fun n reach => .inl (dep.2.2.2.2.2.1 n reach), rootLits⟩, ?_, ?_, ?_, ?_⟩
     · intro nm hnm
       obtain ⟨h, hdn, hreach⟩ := denotes_mentions_reach hden hnm
       exact ⟨h, hdn, dep.2.2.2.2.2.1 h hreach⟩
     · intro hstr
       obtain ⟨u, x, hnb, hcell⟩ := denotesTerm_hasStr_nodeBelow hden hstr
-      exact StringPackageAdmitted.congr he.symm views.symm (hdepNat.2.1 u x hnb hcell)
+      exact LiteralPackageAdmitted.congr he.symm views.symm (hdepNat.2.1 .str u x hnb hcell)
+    · intro hbytes
+      obtain ⟨u, x, hnb, hcell⟩ := denotesTerm_hasByteArray_nodeBelow hden hbytes
+      exact LiteralPackageAdmitted.congr he.symm views.symm (hdepNat.2.1 .byteArray u x hnb hcell)
     · intro hnat nm hnm
       obtain ⟨u, n, hnb, hcell⟩ := denotesTerm_hasNat_nodeBelow hden hnat
       obtain ⟨h, rawD, hdn', hdecl', hvis'⟩ := hdepNat.2.2.2 u n hnb hcell nm hnm
@@ -10267,8 +10315,8 @@ private theorem fingerprint_of_repM_frame {s s' : parse.Input} {k : Model.KM}
       savedBaseImage := fun m hm img himg => hrep.marks.savedBaseImage m hm img himg }
     caches := by
       refine ⟨hrep.caches.cached, hrep.caches.packageHolder, hrep.caches.baseHolder, ?_,
-        hrep.caches.poolPhys, hrep.caches.entry, ⟨hrep.caches.literals.cached, hrep.caches.literals.memo⟩,
-        hrep.caches.stringPackageSafe, hrep.caches.natLitVisible, hrep.caches.declsClosed, hfp,
+        hrep.caches.poolPhys, hrep.caches.entry, ⟨hrep.caches.literals.cached, hrep.caches.literals.cachedBytes, hrep.caches.literals.memo⟩,
+        hrep.caches.literalPackagesSafe, hrep.caches.natLitVisible, hrep.caches.declsClosed, hfp,
         hrep.caches.constant⟩
       intro st mem
       rcases hrep.caches.pool st mem with fresh | ⟨tag, gen, hlive, bounded, hold, names, atReader⟩
@@ -10281,9 +10329,9 @@ private theorem fingerprint_of_repM_frame {s s' : parse.Input} {k : Model.KM}
       refine ⟨fun job mem => ?_, hrep.jobs.gens, hrep.jobs.gensCached, hrep.jobs.model.lenEq, fun i hi => ?_⟩
       · have h := hrep.jobs.jobs job mem
         exact ⟨h.row, h.safe, h.params, h.dead, h.known, h.env, h.closed⟩
-      · obtain ⟨entry, idx, chk, ⟨row, one, hit, read⟩, body, mentions, spec, spelled, hnatC, hboolC, hnatL, hstrL⟩ :=
+      · obtain ⟨entry, idx, chk, ⟨row, one, hit, read⟩, body, mentions, spec, spelled, hnatC, hboolC, hnatL, hstrL, hbytesL⟩ :=
           hrep.jobs.model.entries i hi
-        refine ⟨entry, idx, chk, ⟨row, one, hit, read.mono grow⟩, ?_, mentions, ?_, ?_, hnatC, hboolC, hnatL, hstrL⟩
+        refine ⟨entry, idx, chk, ⟨row, one, hit, read.mono grow⟩, ?_, mentions, ?_, ?_, hnatC, hboolC, hnatL, hstrL, hbytesL⟩
         · cases decl : entry.decl <;> rw [decl] at body
           case' «axiom» _ flag => cases flag
           case' definition _ _ _ safety => cases safety
@@ -10323,6 +10371,7 @@ private theorem validate_signature_repM_frame {s : parse.Input} {k : Model.KM}
      arenaVals_prefix_of_extends w.wide_masks w'.wide_masks grow.nodesExt.wide_masks,
      arenaVals_prefix_of_extends w.nats w'.nats grow.nodesExt.nats,
      arenaVals_prefix_of_extends w.strs w'.strs grow.nodesExt.strs,
+     arenaVals_prefix_of_extends w.byte_arrays w'.byte_arrays grow.nodesExt.byte_arrays,
      arenaVals_prefix_of_extends orig.levels.mem ht.levels.mem grow.levelsExt⟩
   have keep := builtins_validate_backing validate
   have valBases : Layered.Session.TermsFlatBasesKept s.t checked :=
@@ -10363,13 +10412,14 @@ private theorem validate_signature_repM_frame {s : parse.Input} {k : Model.KM}
       orig.levels.mem ht'.levels.mem hrep.packed.envHandles fwd
     unleased := Unleased.of_backing hrep.packed.unleased eb kept
     hintBasesUnpacked := kept.hintBasesUnpacked hrep.packed.hintBasesUnpacked
-    levelMap := fun fm hf => hrep.packed.storeCore.levelMap fm (bases.2.2.2.2.2.2.2.2.symm.trans hf) }
+    levelMap := fun fm hf => hrep.packed.storeCore.levelMap fm (bases.2.2.2.2.2.2.2.2.2.symm.trans hf) }
   have hpacked' : RepPacked s' g.rows := RepPacked.of_blockPackedFrame hrep.packed core' pf bf
   have hviews' : RepViews s' k g.rows :=
     hrep.views.tables_grow growFwd rfl rfl rfl rfl (fun _ _ h => h) hrep.packed.envRows.names le_rfl
       (by rw [← arenaVals_length orig.levels.mem, ← arenaVals_length ht'.levels.mem, levels])
   have hmarks' : RepMarksM s' k g ctr := by
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hpackH, hbaseL, _⟩ := kept
+    have hpackH := packedHintsKept kept
+    have hbaseL := baseLenKept kept
     refine {
       hrep.marks with
       chain := ?_
@@ -10397,89 +10447,6 @@ private def OpaqueIdentityOK (kind : env.Kind) (val : Option U32) (isThm fp : Bo
     if fp then ∃ fpv, o = some (alloc.sync.Arc.new (.Theorem fpv))
     else o = some (alloc.sync.Arc.new (.Body v isThm))
   | _, _ => o = none
-
-private theorem deferred_row_literals {s : parse.Input} {rawRow : env.Decl}
-    {val : Option U32} {isThm : Bool} {d : Model.Decl} {row : Model.Row}
-    {o : Option (alloc.sync.Arc env.Identity)}
-    (hden : DenotesInstallInput s rawRow val isThm d) (hnotImm : ¬ Model.Immediate d)
-    (rowDen : DenotesRow s { rawRow with identity := o } row) :
-    (Model.RowHasNatTree row → Model.DeclHasNatTree d) ∧
-    (Model.RowHasStrTree row → Model.DeclHasStrTree d) := by
-  have hrowNatToDecl : Model.RowHasNatTree row → Model.DeclHasNatTree d := fun hnat => by
-    cases d with
-    | «axiom» sig0 flag =>
-      cases flag
-      · obtain ⟨ds, _, kd, _, _, _, _, _⟩ := hden
-        have hkd := rowDen.kind; rw [kd] at hkd
-        cases hrk : row.kind <;> rw [hrk] at hkd <;> simp [DenotesKind] at hkd
-        rcases hnat with h1 | h2
-        · dsimp only [Model.DeclHasNatTree]; rwa [← DenotesTerm.functional rowDen.type ds.2.2]
-        · simp [hrk] at h2
-      · exact (hnotImm trivial).elim
-    | definition sig0 v0 _ sf0 =>
-      cases sf0
-      · obtain ⟨_, _, ds, _, den0, _, kd, _, _, _, _, _⟩ := hden
-        have hkd := rowDen.kind; rw [kd] at hkd
-        cases hrk : row.kind <;> rw [hrk] at hkd <;> simp [DenotesKind] at hkd
-        rcases hnat with h1 | h2
-        · exact .inl (by rwa [← DenotesTerm.functional rowDen.type ds.2.2])
-        · simp only [hrk] at h2; exact .inr (by rwa [← DenotesTerm.functional hkd.1 den0])
-      all_goals exact (hnotImm trivial).elim
-    | «theorem» sig0 v0 =>
-      obtain ⟨_, ds, _, _, kd, _, _, _, _, _⟩ := hden
-      have hkd := rowDen.kind; rw [kd] at hkd
-      cases hrk : row.kind <;> rw [hrk] at hkd <;> simp [DenotesKind] at hkd
-      rcases hnat with h1 | h2
-      · exact .inl (by rwa [← DenotesTerm.functional rowDen.type ds.2.2])
-      · simp [hrk] at h2
-    | «opaque» sig0 v0 flag =>
-      cases flag
-      · obtain ⟨_, ds, _, _, kd, _, _, _, _, _⟩ := hden
-        have hkd := rowDen.kind; rw [kd] at hkd
-        cases hrk : row.kind <;> rw [hrk] at hkd <;> simp [DenotesKind] at hkd
-        rcases hnat with h1 | h2
-        · exact .inl (by rwa [← DenotesTerm.functional rowDen.type ds.2.2])
-        · simp [hrk] at h2
-      · exact (hnotImm trivial).elim
-    | «quotient» _ _ | «inductive» _ _ | mutualDefs _ _ => exact hden.elim
-  have hrowStrToDecl : Model.RowHasStrTree row → Model.DeclHasStrTree d := fun hstr => by
-    cases d with
-    | «axiom» sig0 flag =>
-      cases flag
-      · obtain ⟨ds, _, kd, _, _, _, _, _⟩ := hden
-        have hkd := rowDen.kind; rw [kd] at hkd
-        cases hrk : row.kind <;> rw [hrk] at hkd <;> simp [DenotesKind] at hkd
-        rcases hstr with h1 | h2
-        · dsimp only [Model.DeclHasStrTree]; rwa [← DenotesTerm.functional rowDen.type ds.2.2]
-        · simp [hrk] at h2
-      · exact (hnotImm trivial).elim
-    | definition sig0 v0 _ sf0 =>
-      cases sf0
-      · obtain ⟨_, _, ds, _, den0, _, kd, _, _, _, _, _⟩ := hden
-        have hkd := rowDen.kind; rw [kd] at hkd
-        cases hrk : row.kind <;> rw [hrk] at hkd <;> simp [DenotesKind] at hkd
-        rcases hstr with h1 | h2
-        · exact .inl (by rwa [← DenotesTerm.functional rowDen.type ds.2.2])
-        · simp only [hrk] at h2; exact .inr (by rwa [← DenotesTerm.functional hkd.1 den0])
-      all_goals exact (hnotImm trivial).elim
-    | «theorem» sig0 v0 =>
-      obtain ⟨_, ds, _, _, kd, _, _, _, _, _⟩ := hden
-      have hkd := rowDen.kind; rw [kd] at hkd
-      cases hrk : row.kind <;> rw [hrk] at hkd <;> simp [DenotesKind] at hkd
-      rcases hstr with h1 | h2
-      · exact .inl (by rwa [← DenotesTerm.functional rowDen.type ds.2.2])
-      · simp [hrk] at h2
-    | «opaque» sig0 v0 flag =>
-      cases flag
-      · obtain ⟨_, ds, _, _, kd, _, _, _, _, _⟩ := hden
-        have hkd := rowDen.kind; rw [kd] at hkd
-        cases hrk : row.kind <;> rw [hrk] at hkd <;> simp [DenotesKind] at hkd
-        rcases hstr with h1 | h2
-        · exact .inl (by rwa [← DenotesTerm.functional rowDen.type ds.2.2])
-        · simp [hrk] at h2
-      · exact (hnotImm trivial).elim
-    | «quotient» _ _ | «inductive» _ _ | mutualDefs _ _ => exact hden.elim
-  exact ⟨hrowNatToDecl, hrowStrToDecl⟩
 
 private theorem visible_safe_literal {s : parse.Input} {k : Model.KM} {g : RepGhost} {ctr : Nat}
     (hrepS : RepM s k g ctr) : ∀ {h rawD nm}, DenotesName s h nm → g.rows h = some rawD →
@@ -10511,18 +10478,21 @@ private theorem deferred_mentions {s : parse.Input} {k : Model.KM} {g : RepGhost
     (htypeMentions : ∀ tm, DenotesTerm s rawRow.ty tm →
       (∀ n ∈ tm.mentions, ∃ h, DenotesName s h n ∧ Declared s h) ∧
       (Model.TermHasStrTree tm → StringPackageAdmitted s) ∧
+      (Model.TermHasByteArrayTree tm → ByteArrayPackageAdmitted s) ∧
       (Model.TermHasNatTree tm → ∀ nm ∈ Model.natLitNames,
         ∃ h rawD, DenotesName s h nm ∧ g.rows h = some rawD ∧ s.views.visible h = .ok true))
     (hvalMentions : ∀ v, val = some v → ∀ tm, DenotesTerm s v tm →
       (∀ n ∈ tm.mentions, ∃ h, DenotesName s h n ∧ Declared s h) ∧
       (Model.TermHasStrTree tm → StringPackageAdmitted s) ∧
+      (Model.TermHasByteArrayTree tm → ByteArrayPackageAdmitted s) ∧
       (Model.TermHasNatTree tm → ∀ nm ∈ Model.natLitNames,
         ∃ h rawD, DenotesName s h nm ∧ g.rows h = some rawD ∧ s.views.visible h = .ok true)) :
     (∀ nm ∈ d.mentions ++ ([row]).flatMap Model.Row.refs,
       nm ∈ (Model.allRows k.toK.entries).map (·.name) ∧ Model.Visible k nm) ∧
     (Model.DeclHasNatTree d → ∀ nm ∈ Model.natLitNames,
       (∃ r0 ∈ Model.logical k.toK.entries, r0.name = nm) ∧ Model.Visible k nm) ∧
-    (Model.DeclHasStrTree d → StringPackageAdmitted s) := by
+    (Model.DeclHasStrTree d → StringPackageAdmitted s) ∧
+    (Model.DeclHasByteArrayTree d → ByteArrayPackageAdmitted s) := by
   obtain ⟨_, _, _, _, _, _, sig, denSig, _⟩ := deferred_install_inputs hden hnotImm
   have hmentBoth : ∀ nm ∈ d.mentions ++ ([row]).flatMap Model.Row.refs,
       nm ∈ (Model.allRows k.toK.entries).map (·.name) ∧ Model.Visible k nm := by
@@ -10586,19 +10556,19 @@ private theorem deferred_mentions {s : parse.Input} {k : Model.KM} {g : RepGhost
     intro hdNat nm hnm
     have hgot : ∃ h rawD, DenotesName s h nm ∧ g.rows h = some rawD ∧ s.views.visible h = .ok true := by
       cases d with
-      | «axiom» sig0 _ => exact (htypeMentions sig0.type hden.1.2.2).2.2 hdNat nm hnm
+      | «axiom» sig0 _ => exact (htypeMentions sig0.type hden.1.2.2).2.2.2 hdNat nm hnm
       | definition sig0 v0 _ _ =>
         obtain ⟨root, _, ds, _, den0, _, _, _, _, _, atVal, _⟩ := hden
-        exact hdNat.elim (fun h => (htypeMentions _ ds.2.2).2.2 h nm hnm)
-          (fun h => (hvalMentions root atVal _ den0).2.2 h nm hnm)
+        exact hdNat.elim (fun h => (htypeMentions _ ds.2.2).2.2.2 h nm hnm)
+          (fun h => (hvalMentions root atVal _ den0).2.2.2 h nm hnm)
       | «theorem» sig0 v0 =>
         obtain ⟨root, ds, _, den0, _, _, _, _, atVal, _⟩ := hden
-        exact hdNat.elim (fun h => (htypeMentions _ ds.2.2).2.2 h nm hnm)
-          (fun h => (hvalMentions root atVal _ den0).2.2 h nm hnm)
+        exact hdNat.elim (fun h => (htypeMentions _ ds.2.2).2.2.2 h nm hnm)
+          (fun h => (hvalMentions root atVal _ den0).2.2.2 h nm hnm)
       | «opaque» sig0 v0 _ =>
         obtain ⟨root, ds, _, den0, _, _, _, _, atVal, _⟩ := hden
-        exact hdNat.elim (fun h => (htypeMentions _ ds.2.2).2.2 h nm hnm)
-          (fun h => (hvalMentions root atVal _ den0).2.2 h nm hnm)
+        exact hdNat.elim (fun h => (htypeMentions _ ds.2.2).2.2.2 h nm hnm)
+          (fun h => (hvalMentions root atVal _ den0).2.2.2 h nm hnm)
       | «quotient» _ _ | «inductive» _ _ | mutualDefs _ _ => exact hden.elim
     obtain ⟨h, rawD, hdn, hrow, hvis⟩ := hgot
     have hnmSp : nm ∈ Model.spelledNames := by
@@ -10629,7 +10599,20 @@ private theorem deferred_mentions {s : parse.Input} {k : Model.KM} {g : RepGhost
       obtain ⟨root, ds, _, den0, _, _, _, _, atVal, _⟩ := hden
       exact hdStr.elim (htypeMentions _ ds.2.2).2.1 (hvalMentions root atVal _ den0).2.1
     | «quotient» _ _ | «inductive» _ _ | mutualDefs _ _ => exact hden.elim
-  exact ⟨hmentBoth, hnatOfDecl, hstrAdmOfDecl⟩
+  have hbytesAdmOfDecl : Model.DeclHasByteArrayTree d → ByteArrayPackageAdmitted s := fun hdBytes => by
+    cases d with
+    | «axiom» sig0 _ => exact (htypeMentions sig0.type hden.1.2.2).2.2.1 hdBytes
+    | definition sig0 v0 _ _ =>
+      obtain ⟨root, _, ds, _, den0, _, _, _, _, _, atVal, _⟩ := hden
+      exact hdBytes.elim (htypeMentions _ ds.2.2).2.2.1 (hvalMentions root atVal _ den0).2.2.1
+    | «theorem» sig0 v0 =>
+      obtain ⟨root, ds, _, den0, _, _, _, _, atVal, _⟩ := hden
+      exact hdBytes.elim (htypeMentions _ ds.2.2).2.2.1 (hvalMentions root atVal _ den0).2.2.1
+    | «opaque» sig0 v0 _ =>
+      obtain ⟨root, ds, _, den0, _, _, _, _, atVal, _⟩ := hden
+      exact hdBytes.elim (htypeMentions _ ds.2.2).2.2.1 (hvalMentions root atVal _ den0).2.2.1
+    | «quotient» _ _ | «inductive» _ _ | mutualDefs _ _ => exact hden.elim
+  exact ⟨hmentBoth, hnatOfDecl, hstrAdmOfDecl, hbytesAdmOfDecl⟩
 
 /-- Build `Model.KM.Step.declareDeferred` and post-`RepM` (handling both idle and active views)
 from a validated, inserted, and queued unflagged single constant (`Axiom false`, `Definition Safe`,
@@ -10653,11 +10636,13 @@ private theorem deferred_single_install_repM {blake3 : List UInt8 → Model.Dige
     (htypeMentions : ∀ tm, DenotesTerm s rawRow.ty tm →
       (∀ n ∈ tm.mentions, ∃ h, DenotesName s h n ∧ Declared s h) ∧
       (Model.TermHasStrTree tm → StringPackageAdmitted s) ∧
+      (Model.TermHasByteArrayTree tm → ByteArrayPackageAdmitted s) ∧
       (Model.TermHasNatTree tm → ∀ nm ∈ Model.natLitNames,
         ∃ h rawD, DenotesName s h nm ∧ g.rows h = some rawD ∧ s.views.visible h = .ok true))
     (hvalMentions : ∀ v, val = some v → ∀ tm, DenotesTerm s v tm →
       (∀ n ∈ tm.mentions, ∃ h, DenotesName s h n ∧ Declared s h) ∧
       (Model.TermHasStrTree tm → StringPackageAdmitted s) ∧
+      (Model.TermHasByteArrayTree tm → ByteArrayPackageAdmitted s) ∧
       (Model.TermHasNatTree tm → ∀ nm ∈ Model.natLitNames,
         ∃ h rawD, DenotesName s h nm ∧ g.rows h = some rawD ∧ s.views.visible h = .ok true))
     (hidOK : OpaqueIdentityOK rawRow.kind val isThm fp o)
@@ -10732,20 +10717,36 @@ private theorem deferred_single_install_repM {blake3 : List UInt8 → Model.Dige
   have hrowNotQuot : ∀ qk fam eq, row.kind ≠ .quotient qk fam eq := fun qk fam eq hk => by
     have hd := (rowDen o).kind; rw [hk] at hd
     cases hk' : rawRow.kind <;> simp [hk', plainKind, DenotesKind] at ordinary hd ⊢
-  obtain ⟨hmentBoth, hnatOfDecl, hstrAdmOfDecl⟩ :=
+  obtain ⟨hmentBoth, hnatOfDecl, hstrAdmOfDecl, hbytesAdmOfDecl⟩ :=
     deferred_mentions hrepS hden hnotImm (rowDen o) htypeMentions hvalMentions
-  obtain ⟨hrowNatToDecl, hrowStrToDecl⟩ := deferred_row_literals hden hnotImm (rowDen o)
+  have rowLiteral := deferred_row_literals hden hnotImm (rowDen o)
   have hviewOK : Model.DeclareViewOK k d sp ([row]) := by
     refine ⟨hrootView, hspProps, fun n hn => .inl (hmentBoth n hn),
       fun r hr qk fam eq hq _ => (hrowNotQuot qk fam eq (List.mem_singleton.mp hr ▸ hq)).elim,
-      ?_, ?_⟩
+      ?_, ?_, ?_⟩
     · rintro ⟨r, hr, _, hnat⟩ nm hnm
       rw [List.mem_singleton.mp hr] at hnat
-      obtain ⟨⟨r0, hr0, rfl⟩, hvis⟩ := hnatOfDecl (hrowNatToDecl hnat) nm hnm
+      have occurs : Model.DeclHasNatTree d := by
+        have found := rowLiteral Model.TermHasNatTree hnat
+        cases d <;> exact found
+      obtain ⟨⟨r0, hr0, rfl⟩, hvis⟩ := hnatOfDecl occurs nm hnm
       exact ⟨List.mem_map_of_mem hr0, hvis⟩
     · rintro ⟨r, hr, _, hstr⟩ nm hnm
       rw [List.mem_singleton.mp hr] at hstr
-      obtain ⟨_, n, rawD, _, _, hspell, hdecl, hu, hp, hdn⟩ := hstrAdmOfDecl (hrowStrToDecl hstr) nm hnm
+      have occurs : Model.DeclHasStrTree d := by
+        have found := rowLiteral Model.TermHasStrTree hstr
+        cases d <;> exact found
+      obtain ⟨_, n, rawD, _, _, hspell, hdecl, hu, hp, hdn⟩ := hstrAdmOfDecl occurs nm hnm
+      have hrow : g.rows n = some rawD := Result.ok_injective ((hrepS.packed.envRows.map n).symm.trans hdecl)
+      have hvis := (spelling_positive hrepS.packed.envRows hspell).2.2.2
+      obtain ⟨⟨r0, hr0, rfl⟩, hvisM⟩ := visible_safe_literal hrepS hdn hrow hu hp hvis
+      exact ⟨List.mem_map_of_mem hr0, hvisM⟩
+    · rintro ⟨r, hr, _, hbytes⟩ nm hnm
+      rw [List.mem_singleton.mp hr] at hbytes
+      have occurs : Model.DeclHasByteArrayTree d := by
+        have found := rowLiteral Model.TermHasByteArrayTree hbytes
+        cases d <;> exact found
+      obtain ⟨_, n, rawD, _, _, hspell, hdecl, hu, hp, hdn⟩ := hbytesAdmOfDecl occurs nm hnm
       have hrow : g.rows n = some rawD := Result.ok_injective ((hrepS.packed.envRows.map n).symm.trans hdecl)
       have hvis := (spelling_positive hrepS.packed.envRows hspell).2.2.2
       obtain ⟨⟨r0, hr0, rfl⟩, hvisM⟩ := visible_safe_literal hrepS hdn hrow hu hp hvis
@@ -10782,9 +10783,10 @@ private theorem deferred_single_install_repM {blake3 : List UInt8 → Model.Dige
         exact ⟨rP, hrP, hrPNm, hvP⟩
     obtain ⟨text, h, hspT, hspell, _, hdn⟩ := visible_fixedSupport_spelling hrepP hinv hfix hlog hvis hpar
     exact ⟨text, h, hspT, hspell, hdn⟩
-  obtain ⟨hNatC, hBoolC, hNatL, hStrL⟩ := module_deferred_jobs_support (sp := sp) (d := d) (rs := [row])
+  obtain ⟨hNatC, hBoolC, hNatL, hStrL, hBytesL⟩ := module_deferred_jobs_support (sp := sp) (d := d) (rs := [row])
     hrepP hinv hspIff (fun nm hm => (hspProps nm hm).2.2.2) (fun nm hm => (hmentBoth nm hm).2)
-    hnatSpellP (fun hstr => StringPackageAdmitted.congr hprepEnv hprepViews (hstrAdmOfDecl hstr))
+    hnatSpellP (fun hstr => LiteralPackageAdmitted.congr hprepEnv hprepViews (hstrAdmOfDecl hstr))
+    (fun hbytes => LiteralPackageAdmitted.congr hprepEnv hprepViews (hbytesAdmOfDecl hbytes))
   -- Build the common pre-registration frame at `before`.
   have hwellFormed : PackedDeclOK prep rowRaw :=
     ⟨namesOK, handlesOK, fun _ kind => by rw [kind] at ordinary; exact ordinary.elim⟩
@@ -10854,7 +10856,7 @@ private theorem deferred_single_install_repM {blake3 : List UInt8 → Model.Dige
       (fun q => hrepP.packed.nameMapFlat.total q trivial)
       hrepP.caches hliveIns hinsGrow ins before.jobs hcovered hdcIns
   have hcachesBefore : RepCaches before g' :=
-    hcachesJobs.of_repStep (hbeforeShape.symm ▸ RepStep.of_count before.count)
+    hcachesJobs.of_repStep (namedDecls_of_rows hliveIns.table) (hbeforeShape.symm ▸ RepStep.of_count before.count)
   have hmarksBefore : RepMarksM before k' g' ctr :=
     append_insert_marks entry hrepP.marks hrepP.packed.envRows (SPOnly.refl prep) ins hbeforeShape
   have hjobShape : k'.toK = { k.toK with entries := k.toK.entries ++ [entry.toEntry] } := by
@@ -10866,11 +10868,11 @@ private theorem deferred_single_install_repM {blake3 : List UInt8 → Model.Dige
     have hfixed : SpellingText text := by
       simp only [reservedTexts, List.mem_cons, List.not_mem_nil, or_false] at hresText
       rcases hresText with rfl | rfl | rfl | rfl | rfl
-      · exact ⟨11, by rw [synthetic.SPELLINGS, Array.make_val]; rfl⟩
-      · exact ⟨13, by rw [synthetic.SPELLINGS, Array.make_val]; rfl⟩
-      · exact ⟨12, by rw [synthetic.SPELLINGS, Array.make_val]; rfl⟩
-      · exact ⟨3, by rw [synthetic.SPELLINGS, Array.make_val]; rfl⟩
-      · exact ⟨2, by rw [synthetic.SPELLINGS, Array.make_val]; rfl⟩
+      · exact ⟨15, by rw [synthetic.SPELLINGS, Array.make_val]; rfl⟩
+      · exact ⟨17, by rw [synthetic.SPELLINGS, Array.make_val]; rfl⟩
+      · exact ⟨16, by rw [synthetic.SPELLINGS, Array.make_val]; rfl⟩
+      · exact ⟨5, by rw [synthetic.SPELLINGS, Array.make_val]; rfl⟩
+      · exact ⟨4, by rw [synthetic.SPELLINGS, Array.make_val]; rfl⟩
     exact (repM_cached_resolve_row hrepP hinv hfixed hres).choose_spec.2.1
   have hjobGood : JobOK inserted g'.rows job := by
     refine ⟨Function.update_self _ _ _, flags, params,
@@ -10911,7 +10913,7 @@ private theorem deferred_single_install_repM {blake3 : List UInt8 → Model.Dige
       (fun nm hfix => (hspIff nm hfix).trans
         ⟨fun ⟨t, h, hf, hr, hd⟩ => ⟨t, h, hf, (resolve_nonlive_env hdead t).trans hr, hd.mono hinsGrow⟩,
          fun ⟨t, h, hf, hr, hd⟩ => ⟨t, h, hf, (resolve_nonlive_env hdead t).symm.trans hr, hd.mono hinsBack⟩⟩)
-      hNatC hBoolC hNatL hStrL
+      hNatC hBoolC hNatL hStrL hBytesL
     rw [hjobShape]
     exact hjb.of_repFields (hbeforeShape.symm ▸ RepFieldsEq.of_count before.count)
   have hidentBefore : DeclIdentityOK before k'.toK.entries g'.rows := by
@@ -11082,11 +11084,13 @@ private theorem unflagged_check_phase {s : parse.Input} {row : env.Decl} {val : 
       (∀ tm, DenotesTerm s row.ty tm →
         (∀ n ∈ tm.mentions, ∃ h, DenotesName s h n ∧ Declared s h) ∧
         (Model.TermHasStrTree tm → StringPackageAdmitted s) ∧
+        (Model.TermHasByteArrayTree tm → ByteArrayPackageAdmitted s) ∧
         (Model.TermHasNatTree tm → ∀ nm ∈ Model.natLitNames,
           ∃ h rawD, DenotesName s h nm ∧ g.rows h = some rawD ∧ s.views.visible h = .ok true)) ∧
       (∀ v, val = some v → ∀ tm, DenotesTerm s v tm →
         (∀ n ∈ tm.mentions, ∃ h, DenotesName s h n ∧ Declared s h) ∧
         (Model.TermHasStrTree tm → StringPackageAdmitted s) ∧
+        (Model.TermHasByteArrayTree tm → ByteArrayPackageAdmitted s) ∧
         (Model.TermHasNatTree tm → ∀ nm ∈ Model.natLitNames,
           ∃ h rawD, DenotesName s h nm ∧ g.rows h = some rawD ∧ s.views.visible h = .ok true)) := by
   have hdepCall : ∀ {a b : parse.Input} {e0 : U32} {r0 : core.result.Result Unit (error_ast.Error error.Diagnostic)}
@@ -11131,15 +11135,16 @@ private theorem unflagged_check_phase {s : parse.Input} {row : env.Decl} {val : 
       hgrow1, htyDepErr e rfl⟩
   | Ok uTyDep =>
     cases uTyDep
-    obtain ⟨hrep1, htyRoot, htyMent, htyStr, htyNat⟩ := htyDepOk rfl
+    obtain ⟨hrep1, htyRoot, htyMent, htyStr, htyBytes, htyNat⟩ := htyDepOk rfl
     have htyAll : ∀ tm, DenotesTerm s row.ty tm →
         (∀ n ∈ tm.mentions, ∃ h, DenotesName s h n ∧ Declared s h) ∧
         (Model.TermHasStrTree tm → StringPackageAdmitted s) ∧
+        (Model.TermHasByteArrayTree tm → ByteArrayPackageAdmitted s) ∧
         (Model.TermHasNatTree tm → ∀ nm ∈ Model.natLitNames,
           ∃ h rawD, DenotesName s h nm ∧ g.rows h = some rawD ∧ s.views.visible h = .ok true) :=
       fun tm htm => by
         have heq := DenotesTerm.functional denTy htm
-        subst heq; exact ⟨htyMent, htyStr, htyNat⟩
+        subst heq; exact ⟨htyMent, htyStr, htyBytes, htyNat⟩
     obtain ⟨_, hpre6a⟩ := body_prefix _ _ htyDepRun
     have hq6a := allReplies_suffix (hpre6a ▸ hq5)
     obtain ⟨⟨rTySc, sTySc⟩, _, htyScRun, hphaseRun⟩ := body_bind_ok hphaseRun
@@ -11157,7 +11162,7 @@ private theorem unflagged_check_phase {s : parse.Input} {row : env.Decl} {val : 
     cases rTySc with
     | Err e =>
       exact .inl ⟨e, sTySc, (Result.ok_injective (body_lift_ok hphaseRun).1).symm,
-        hgrow2, by simpa only using poisonRepM hrep2 sTySc.string_package⟩
+        hgrow2, by exact poisonRepM hrep2 (packageFlags sTySc)⟩
     | Ok uTySc =>
       cases uTySc
       obtain ⟨_, hpre6b⟩ := body_prefix _ _ htyScRun
@@ -11186,7 +11191,7 @@ private theorem unflagged_check_phase {s : parse.Input} {row : env.Decl} {val : 
             hgrow3, hvDepErr e rfl⟩
         | Ok uVDep =>
           cases uVDep
-          obtain ⟨hrep3, hvRoot2, hvMent2, hvStr2, hvNat2⟩ := hvDepOk rfl
+          obtain ⟨hrep3, hvRoot2, hvMent2, hvStr2, hvBytes2, hvNat2⟩ := hvDepOk rfl
           have hvRoot : ∀ w, some v = some w → RootOK s row.name w := fun w hw => by
             cases Option.some.inj hw
             refine ⟨fun n hr => ?_, fun nm hlit => he2 ▸ hvRoot2.2 nm (ht2.symm ▸ hlit)⟩
@@ -11196,6 +11201,7 @@ private theorem unflagged_check_phase {s : parse.Input} {row : env.Decl} {val : 
           have hvAll : ∀ w, some v = some w → ∀ tm, DenotesTerm s w tm →
               (∀ n ∈ tm.mentions, ∃ h, DenotesName s h n ∧ Declared s h) ∧
               (Model.TermHasStrTree tm → StringPackageAdmitted s) ∧
+              (Model.TermHasByteArrayTree tm → ByteArrayPackageAdmitted s) ∧
               (Model.TermHasNatTree tm → ∀ nm ∈ Model.natLitNames,
                 ∃ h rawD, DenotesName s h nm ∧ g.rows h = some rawD ∧ s.views.visible h = .ok true) :=
             fun w hw tm htm => by
@@ -11203,7 +11209,8 @@ private theorem unflagged_check_phase {s : parse.Input} {row : env.Decl} {val : 
               have heq := DenotesTerm.functional hvDen htm
               subst heq
               refine ⟨fun n hn => ?_,
-                fun hstr => StringPackageAdmitted.congr he2.symm hv2.symm (hvStr2 hstr),
+                fun hstr => LiteralPackageAdmitted.congr he2.symm hv2.symm (hvStr2 hstr),
+                fun hbytes => LiteralPackageAdmitted.congr he2.symm hv2.symm (hvBytes2 hbytes),
                 fun hnat nm hnm => ?_⟩
               · obtain ⟨h, hdn, hdec⟩ := hvMent2 n hn
                 have hgrow2Rev : ArenasExtend sTySc s := by
@@ -11237,7 +11244,7 @@ private theorem unflagged_check_phase {s : parse.Input} {row : env.Decl} {val : 
             cases rVSc with
             | Err e =>
               exact .inl ⟨e, sVSc, (Result.ok_injective (body_lift_ok hphaseRun).1).symm,
-                hgrow4, by simpa only using poisonRepM hrep4 sVSc.string_package⟩
+                hgrow4, by exact poisonRepM hrep4 (packageFlags sVSc)⟩
             | Ok uVSc =>
               cases uVSc
               exact .inr ⟨sVSc, (Result.ok_injective (body_lift_ok hphaseRun).1).symm, hrep4,
@@ -11273,11 +11280,13 @@ private theorem install_unflagged_packed_run {s s₁ : parse.Input}
         (∀ tm, DenotesTerm s row.ty tm →
           (∀ n ∈ tm.mentions, ∃ h, DenotesName s h n ∧ Declared s h) ∧
           (Model.TermHasStrTree tm → StringPackageAdmitted s) ∧
+          (Model.TermHasByteArrayTree tm → ByteArrayPackageAdmitted s) ∧
           (Model.TermHasNatTree tm → ∀ nm ∈ Model.natLitNames,
             ∃ h rawD, DenotesName s h nm ∧ g.rows h = some rawD ∧ s.views.visible h = .ok true)) ∧
         (∀ v, val = some v → ∀ tm, DenotesTerm s v tm →
           (∀ n ∈ tm.mentions, ∃ h, DenotesName s h n ∧ Declared s h) ∧
           (Model.TermHasStrTree tm → StringPackageAdmitted s) ∧
+          (Model.TermHasByteArrayTree tm → ByteArrayPackageAdmitted s) ∧
           (Model.TermHasNatTree tm → ∀ nm ∈ Model.natLitNames,
             ∃ h rawD, DenotesName s h nm ∧ g.rows h = some rawD ∧ s.views.visible h = .ok true)) ∧
         OpaqueIdentityOK row.kind val isThm fp oId ∧
@@ -11305,11 +11314,13 @@ private theorem install_unflagged_packed_run {s s₁ : parse.Input}
         (∀ tm, DenotesTerm s row.ty tm →
           (∀ n ∈ tm.mentions, ∃ h, DenotesName s h n ∧ Declared s h) ∧
           (Model.TermHasStrTree tm → StringPackageAdmitted s) ∧
+          (Model.TermHasByteArrayTree tm → ByteArrayPackageAdmitted s) ∧
           (Model.TermHasNatTree tm → ∀ nm ∈ Model.natLitNames,
             ∃ h rawD, DenotesName s h nm ∧ g.rows h = some rawD ∧ s.views.visible h = .ok true)) ∧
         (∀ v, val = some v → ∀ tm, DenotesTerm s v tm →
           (∀ n ∈ tm.mentions, ∃ h, DenotesName s h n ∧ Declared s h) ∧
           (Model.TermHasStrTree tm → StringPackageAdmitted s) ∧
+          (Model.TermHasByteArrayTree tm → ByteArrayPackageAdmitted s) ∧
           (Model.TermHasNatTree tm → ∀ nm ∈ Model.natLitNames,
             ∃ h rawD, DenotesName s h nm ∧ g.rows h = some rawD ∧ s.views.visible h = .ok true)) ∧
         OpaqueIdentityOK row.kind val isThm fp oId ∧
@@ -11324,7 +11335,7 @@ private theorem install_unflagged_packed_run {s s₁ : parse.Input}
     ⟨fun _ _ => ⟨hs1 ▸ hgrow, hs1 ▸ hfail⟩, fun h => by rw [hans] at h; cases h⟩
   have hRefRep : ∀ {a : parse.Input} {e : error_ast.Error error.Diagnostic},
       ArenasExtend s a → RepM a k g ctr → answer = .Err e → s₁ = a → Post := fun {a e} hgrow hrepA hans hs1 =>
-    hRef hgrow (by simpa only using poisonRepM hrepA a.string_package) hans hs1
+    hRef hgrow (by exact poisonRepM hrepA (packageFlags a)) hans hs1
   rw [Twin.Body.Kernel.parse.Input.install.eq_body] at hrun
   obtain ⟨rScr, _, hscrRun, hrun⟩ := body_bind_ok hrun
   obtain ⟨_, hpre1⟩ := body_prefix _ _ hscrRun
@@ -11687,7 +11698,7 @@ private theorem declare_unflagged_inner_run {blake3 : List UInt8 → Model.Diges
     cases r1 with
     | Err e =>
       obtain ⟨hans, hs1⟩ := Prod.mk.inj (Result.ok_injective (body_lift_ok run).1)
-      exact hfinishErr hans.symm (hs1 ▸ ArenasExtend.refl s) (hs1 ▸ poisonRepM hrep s.string_package)
+      exact hfinishErr hans.symm (hs1 ▸ ArenasExtend.refl s) (hs1 ▸ poisonRepM hrep (packageFlags s))
     | Ok row =>
       obtain ⟨msig, hrawSig, hrowSig, hnd, hkd, hu, hp', hidN⟩ := into_decl_denotes_of_arenas hda hlowSrc
       obtain ⟨_, hpreL⟩ := body_prefix _ _ hlowRun
@@ -11702,7 +11713,7 @@ private theorem declare_unflagged_inner_run {blake3 : List UInt8 → Model.Diges
     cases vChk with
     | Err e =>
       obtain ⟨hans, hs1⟩ := Prod.mk.inj (Result.ok_injective (body_lift_ok run).1)
-      exact hfinishErr hans.symm (hs1 ▸ ArenasExtend.refl s) (hs1 ▸ poisonRepM hrep s.string_package)
+      exact hfinishErr hans.symm (hs1 ▸ ArenasExtend.refl s) (hs1 ▸ poisonRepM hrep (packageFlags s))
     | Ok uV =>
       cases uV
       have ⟨vTm, hvDen⟩ := valid_expr_denotes_of_arenas hda hvSrc
@@ -11719,7 +11730,7 @@ private theorem declare_unflagged_inner_run {blake3 : List UInt8 → Model.Diges
       cases r1 with
       | Err e =>
         obtain ⟨hans, hs1⟩ := Prod.mk.inj (Result.ok_injective (body_lift_ok run).1)
-        exact hfinishErr hans.symm (hs1 ▸ ArenasExtend.refl s) (hs1 ▸ poisonRepM hrep s.string_package)
+        exact hfinishErr hans.symm (hs1 ▸ ArenasExtend.refl s) (hs1 ▸ poisonRepM hrep (packageFlags s))
       | Ok row =>
         obtain ⟨msig, hrawSig, hrowSig, hnd, hkd, hu, hp', hidN⟩ := into_decl_denotes_of_arenas hda hlowSrc
         obtain ⟨_, hpreL⟩ := body_prefix _ _ hlowRun
@@ -11736,7 +11747,7 @@ private theorem declare_unflagged_inner_run {blake3 : List UInt8 → Model.Diges
     cases vChk with
     | Err e =>
       obtain ⟨hans, hs1⟩ := Prod.mk.inj (Result.ok_injective (body_lift_ok run).1)
-      exact hfinishErr hans.symm (hs1 ▸ ArenasExtend.refl s) (hs1 ▸ poisonRepM hrep s.string_package)
+      exact hfinishErr hans.symm (hs1 ▸ ArenasExtend.refl s) (hs1 ▸ poisonRepM hrep (packageFlags s))
     | Ok uV =>
       cases uV
       have ⟨vTm, hvDen⟩ := valid_expr_denotes_of_arenas hda hvSrc
@@ -11748,7 +11759,7 @@ private theorem declare_unflagged_inner_run {blake3 : List UInt8 → Model.Diges
       cases r1 with
       | Err e =>
         obtain ⟨hans, hs1⟩ := Prod.mk.inj (Result.ok_injective (body_lift_ok run).1)
-        exact hfinishErr hans.symm (hs1 ▸ ArenasExtend.refl s) (hs1 ▸ poisonRepM hrep s.string_package)
+        exact hfinishErr hans.symm (hs1 ▸ ArenasExtend.refl s) (hs1 ▸ poisonRepM hrep (packageFlags s))
       | Ok row =>
         obtain ⟨msig, hrawSig, hrowSig, hnd, hkd, hu, hp', hidN⟩ := into_decl_denotes_of_arenas hda hlowSrc
         obtain ⟨_, hpreL⟩ := body_prefix _ _ hlowRun
@@ -11765,7 +11776,7 @@ private theorem declare_unflagged_inner_run {blake3 : List UInt8 → Model.Diges
     cases vChk with
     | Err e =>
       obtain ⟨hans, hs1⟩ := Prod.mk.inj (Result.ok_injective (body_lift_ok run).1)
-      exact hfinishErr hans.symm (hs1 ▸ ArenasExtend.refl s) (hs1 ▸ poisonRepM hrep s.string_package)
+      exact hfinishErr hans.symm (hs1 ▸ ArenasExtend.refl s) (hs1 ▸ poisonRepM hrep (packageFlags s))
     | Ok uV =>
       cases uV
       have ⟨vTm, hvDen⟩ := valid_expr_denotes_of_arenas hda hvSrc
@@ -11777,7 +11788,7 @@ private theorem declare_unflagged_inner_run {blake3 : List UInt8 → Model.Diges
       cases r1 with
       | Err e =>
         obtain ⟨hans, hs1⟩ := Prod.mk.inj (Result.ok_injective (body_lift_ok run).1)
-        exact hfinishErr hans.symm (hs1 ▸ ArenasExtend.refl s) (hs1 ▸ poisonRepM hrep s.string_package)
+        exact hfinishErr hans.symm (hs1 ▸ ArenasExtend.refl s) (hs1 ▸ poisonRepM hrep (packageFlags s))
       | Ok row =>
         obtain ⟨msig, hrawSig, hrowSig, hnd, hkd, hu, hp', hidN⟩ := into_decl_denotes_of_arenas hda hlowSrc
         obtain ⟨_, hpreL⟩ := body_prefix _ _ hlowRun
@@ -11888,7 +11899,7 @@ theorem declare_noninductive_repM_runP {blake3 : List UInt8 → Model.Digest}
       subst hrEq
       have hs2Eq : s₂ = s₁ := hregSkip (.inl (fun h => by cases h))
       obtain ⟨sp, hsp⟩ := herrSP err rfl
-      have hs'Shape : s' = { s with transaction_failed := true, string_package := sp } := by
+      have hs'Shape : s' = { s with transaction_failed := true, byte_array_package := sp.1, string_package := sp.2 } := by
         rw [hs'Eq, hs2Eq, hsp]; rfl
       rw [hs'Shape]
       exact ⟨{ k with failed := true }, g, rfl, ArenasExtend.refl s, (fun h => by cases h), fun _ _ =>
@@ -12020,7 +12031,7 @@ theorem declare_repM_runP {blake3 : List UInt8 → Model.Digest}
         (k'.failed = false → k' = k ∧ RepM s' k' g' ctr) ∧
         (k'.failed = true → k' = { k with failed := true } ∧ RepMFailed s' k' g' ctr)) := by
   have hpoison : RepMFailed { s with transaction_failed := true } { k with failed := true } g ctr :=
-    poisonRepM hrep s.string_package
+    poisonRepM hrep (packageFlags s)
   rcases declare_wrapper_repM_P hrep hq hrun with
     ⟨err, rfl, href⟩ |
     ⟨names, types, taken, answer, s₁, s₂, pre, q₁, hnames, htaken, hroot, hscreen, hqEq, hinner, hregOk, hregSkip, htx⟩

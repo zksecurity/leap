@@ -2,13 +2,6 @@
 #![forbid(unsafe_code)]
 use super::*;
 
-struct Index {
-    /// Held so that its address stays the cache's key.
-    array: State,
-    /// Each name's entry, by its position in the array.
-    names: NameMap<usize>,
-}
-
 struct CompilerMemoEntry {
     name: State,
     ext_and_sig: usize,
@@ -30,16 +23,18 @@ impl Default for CompilerMemo {
 }
 
 impl CompilerMemo {
+    // A hit reuses the allocated Option.some. A collision must therefore
+    // depend only on the name and extension, even in a different process.
     #[inline(always)]
     fn slot(name: Ref<'_>, ext_and_sig: usize) -> usize {
-        (name.addr() ^ ext_and_sig.wrapping_mul(0x517c_c1b7_2722_0a95))
-            .wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (usize::BITS - COMPILER_MEMO_BITS)
+        let key = lean_rt::name::hash_any(name) ^ (ext_and_sig as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+        (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - COMPILER_MEMO_BITS)) as usize
     }
 
     #[inline(always)]
     fn get(&self, name: Ref<'_>, ext_and_sig: usize) -> Option<Option<&State>> {
         let e = self.slots[Self::slot(name, ext_and_sig)].as_ref()?;
-        (e.name.ref_handle().same(name) && e.ext_and_sig == ext_and_sig).then_some(e.result.as_ref())
+        (e.ext_and_sig == ext_and_sig && lean_rt::name::eq_any(e.name.ref_handle(), name)).then_some(e.result.as_ref())
     }
 
     fn insert(&mut self, name: Ref<'_>, ext_and_sig: usize, result: Option<State>) {
@@ -57,10 +52,13 @@ impl CompilerMemo {
     }
 }
 
+/// Imported compiler entry arrays (`baseExt`, `monoExt`, `impureSigExt`, `specExtension`, `declMapExt`)
+/// are sorted by `Name.quickLt`, so lookups binary-search them in place without faulting untouched pages.
 /// Imported entry arrays are immutable. Retaining them also makes their addresses stable cache keys.
+pub(super) type SimpEnvCacheKey = (Name, usize, usize, usize, usize, bool, bool);
+pub(super) type SimpDeclCacheKey = (SimpEnvCacheKey, u8, u64);
 #[derive(Default)]
 pub(super) struct Entries {
-    by_array: FxHashMap<(usize, bool), Index>,
     mod_key: Option<Name>,
     arrays: Vec<State>,
     by_mod: FxHashMap<(usize, usize), (Option<u32>, Option<u32>)>,
@@ -68,14 +66,21 @@ pub(super) struct Entries {
     base_ext: Option<Ref<'static>>,
     mono_ext: Option<Ref<'static>>,
     spec_ext: Option<Ref<'static>>,
+    spec_cache_ext: Option<Ref<'static>>,
     impure_sig_ext: Option<Ref<'static>>,
     ir_decl_map_ext: Option<Ref<'static>>,
     pub(super) instance_pext: Option<Ref<'static>>,
     trivial_struct_ext: Option<Ref<'static>>,
     mono_type_ext: Option<Ref<'static>>,
-    simp_decl_cache_key: Option<(Name, usize, usize, usize, usize, bool, u8, u64)>,
+    folder_ext: Option<Ref<'static>>,
+    builtin_folders: Option<Ref<'static, lean::SMap<lean::Name, Any>>>,
+    simp_decl_cache_key: Option<SimpDeclCacheKey>,
     simp_decl_cache_stamp: Option<super::BuiltStateStamp>,
     simp_decl_cache: hashbrown::HashTable<(Obj<lean::Name>, SimpDeclCacheEntry)>,
+    simp_env_cache_key: Option<SimpEnvCacheKey>,
+    simp_env_cache_stamp: Option<super::BuiltStateStamp>,
+    impl_by_cache: hashbrown::HashTable<(Obj<lean::Name>, Option<Obj<lean::Name>>)>,
+    simp_folders_cache: Option<(Obj<lean::SMap<lean::Name, Any>>, bool)>,
     to_lcnf_flags_key: Option<(Name, usize, usize, usize, usize, bool)>,
     to_lcnf_flags_stamp: Option<super::BuiltStateStamp>,
     to_lcnf_flags_cache: FxHashMap<Name, u8>,
@@ -86,6 +91,7 @@ pub(super) struct Entries {
 #[derive(Clone)]
 pub(in crate::elab::lean_meta) enum SimpDeclCacheEntry {
     None,
+    NotInlineNormal,
     Code {
         decl: Obj<lean::LcnfDecl>,
         is_if_reduce: bool,
@@ -93,11 +99,17 @@ pub(in crate::elab::lean_meta) enum SimpDeclCacheEntry {
     },
 }
 
+pub(in crate::elab::lean_meta) enum InlineDeclLookup {
+    Never,
+    NotInlineNormal,
+    Code(Obj<lean::LcnfDecl>),
+}
+
 impl Entries {
     pub(super) fn clear_module_cache(&mut self) {
         self.mod_key = None;
-        self.arrays.clear();
-        self.by_mod.clear();
+        crate::shared::clear_vec(&mut self.arrays);
+        crate::shared::clear_map(&mut self.by_mod);
         self.imported_memo.clear();
         if self.simp_decl_cache.capacity() > 256 {
             self.simp_decl_cache = hashbrown::HashTable::new();
@@ -106,6 +118,14 @@ impl Entries {
         }
         self.simp_decl_cache_key = None;
         self.simp_decl_cache_stamp = None;
+        if self.impl_by_cache.capacity() > 256 {
+            self.impl_by_cache = hashbrown::HashTable::new();
+        } else {
+            self.impl_by_cache.clear();
+        }
+        self.simp_folders_cache = None;
+        self.simp_env_cache_key = None;
+        self.simp_env_cache_stamp = None;
         crate::shared::clear_map(&mut self.to_lcnf_flags_cache);
         crate::shared::clear_map(&mut self.impl_by_cases_on_cache);
         self.to_lcnf_flags_key = None;
@@ -114,19 +134,63 @@ impl Entries {
 
     pub(super) fn simp_decl_cache_matches(
         &self,
-        key: (Name, usize, usize, usize, usize, bool, u8, u64),
+        key: SimpDeclCacheKey,
     ) -> Option<Option<&super::BuiltStateStamp>> {
         (self.simp_decl_cache_key == Some(key)).then_some(self.simp_decl_cache_stamp.as_ref())
     }
 
     pub(super) fn simp_decl_cache_reset(
         &mut self,
-        key: (Name, usize, usize, usize, usize, bool, u8, u64),
+        key: SimpDeclCacheKey,
         stamp: Option<super::BuiltStateStamp>,
     ) {
         self.simp_decl_cache.clear();
         self.simp_decl_cache_key = Some(key);
         self.simp_decl_cache_stamp = stamp;
+    }
+
+    pub(super) fn simp_env_cache_matches(
+        &self,
+        key: SimpEnvCacheKey,
+    ) -> Option<Option<&super::BuiltStateStamp>> {
+        (self.simp_env_cache_key == Some(key)).then_some(self.simp_env_cache_stamp.as_ref())
+    }
+
+    pub(super) fn simp_env_cache_reset(
+        &mut self,
+        key: SimpEnvCacheKey,
+        stamp: Option<super::BuiltStateStamp>,
+    ) {
+        self.impl_by_cache.clear();
+        self.simp_folders_cache = None;
+        self.simp_env_cache_key = Some(key);
+        self.simp_env_cache_stamp = stamp;
+    }
+
+    pub(super) fn impl_by_cache_get(&self, name: Ref<'_, lean::Name>) -> Option<Option<Obj<lean::Name>>> {
+        let h = name.hash();
+        self.impl_by_cache
+            .find(h, |(k, _)| k.borrow().same(name) || lean_rt::name::eq(k.borrow(), name))
+            .map(|(_, v)| v.clone())
+    }
+
+    pub(super) fn impl_by_cache_insert(&mut self, name: Obj<lean::Name>, val: Option<Obj<lean::Name>>) {
+        let h = name.borrow().hash();
+        if let Some((_, v)) = self.impl_by_cache.find_mut(h, |(k, _)| {
+            k.borrow().same(name.borrow()) || lean_rt::name::eq(k.borrow(), name.borrow())
+        }) {
+            *v = val;
+            return;
+        }
+        self.impl_by_cache.insert_unique(h, (name, val), |(k, _)| k.borrow().hash());
+    }
+
+    pub(super) fn simp_folders_cache_get(&self) -> Option<(Obj<lean::SMap<lean::Name, Any>>, bool)> {
+        self.simp_folders_cache.clone()
+    }
+
+    pub(super) fn simp_folders_cache_set(&mut self, folders: Obj<lean::SMap<lean::Name, Any>>, builtin_only: bool) {
+        self.simp_folders_cache = Some((folders, builtin_only));
     }
 
     pub(super) fn simp_decl_cache_get(&self, name: Ref<'_, lean::Name>) -> Option<&SimpDeclCacheEntry> {
@@ -184,70 +248,51 @@ impl Entries {
         id
     }
 
-    fn find_by_id(&mut self, id: u32, name: Ref<'_>, signature: bool) -> Option<Obj> {
-        let array = self.arrays[id as usize].ref_handle();
-        let len = array.array_size();
-        if len == 0 { return None; }
-        if len <= 8 {
-            let target = name.downcast::<lean::Name>().expect("a Lean.Name");
-            let th = lean_rt::name::hash(target);
-            for i in 0..len {
-                let entry = array.array_get(i);
-                let sig = if signature { entry } else { entry.field(0) };
-                let k = sig.field(0);
-                if k.same(name) || (super::name_raw_hash(k) == th && lean_rt::name::eq(k.downcast::<lean::Name>().expect("a Lean.Name"), target)) {
-                    return Some(entry.to_owned());
-                }
-            }
-            return None;
-        }
-        let index = self.by_array.entry((array.addr(), signature)).or_insert_with(|| {
-            let mut names = NameMap::default();
-            for i in 0..len {
-                let entry = array.array_get(i);
-                let sig = if signature { entry } else { entry.field(0) };
-                names.insert(NameKey::from_any(sig.field(0)), i);
-            }
-            Index { array: State::of(array), names }
-        });
-        let &i = index.names.get(&lean_rt::name::AnyNameRef(name))?;
-        Some(index.array.ref_handle().array_get(i).to_owned())
+    fn find_by_id(&self, id: u32, name: Ref<'_>, signature: bool) -> Option<Obj> {
+        Self::find_sorted(self.arrays[id as usize].ref_handle(), name, signature)
     }
 
-    fn find(&mut self, array: Ref<'_>, name: Ref<'_>, signature: bool) -> Option<Obj> {
+    /// Binary search a `Name.quickLt`-sorted compiler entry array (matching Lean's `Array.binSearchAux`),
+    /// avoiding full-array scans over deferred `Section::ColdEntries` / `Section::Ir` pages.
+    fn find_sorted(array: Ref<'_>, name: Ref<'_>, signature: bool) -> Option<Obj> {
         let len = array.array_size();
         if len == 0 { return None; }
-        if len <= 8 {
-            let target = name.downcast::<lean::Name>().expect("a Lean.Name");
-            let th = lean_rt::name::hash(target);
-            for i in 0..len {
-                let entry = array.array_get(i);
-                let sig = if signature { entry } else { entry.field(0) };
-                let k = sig.field(0);
-                if k.same(name) || (super::name_raw_hash(k) == th && lean_rt::name::eq(k.downcast::<lean::Name>().expect("a Lean.Name"), target)) {
-                    return Some(entry.to_owned());
+        let target = name.downcast::<lean::Name>().expect("a Lean.Name");
+        let th = lean_rt::name::hash(target);
+        let (mut lo, mut hi) = (0usize, len - 1);
+        loop {
+            let mid = lo + (hi - lo) / 2;
+            let entry = array.array_get(mid);
+            let k = if signature { entry } else { entry.field(0) }.field(0);
+            let ord = if k.same(name) {
+                std::cmp::Ordering::Equal
+            } else {
+                match super::name_raw_hash(k).cmp(&th) {
+                    std::cmp::Ordering::Equal => {
+                        lean_rt::name::quick_cmp_same_hash(k.downcast::<lean::Name>().expect("a Lean.Name"), target)
+                    }
+                    ord => ord,
                 }
+            };
+            match ord {
+                std::cmp::Ordering::Less => {
+                    if mid == hi { return None; }
+                    lo = mid + 1;
+                }
+                std::cmp::Ordering::Greater => {
+                    if mid == lo { return None; }
+                    hi = mid - 1;
+                }
+                std::cmp::Ordering::Equal => return Some(entry.to_owned()),
             }
-            return None;
         }
-        let index = self.by_array.entry((array.addr(), signature)).or_insert_with(|| {
-            let mut names = NameMap::default();
-            for i in 0..len {
-                let entry = array.array_get(i);
-                let sig = if signature { entry } else { entry.field(0) };
-                names.insert(NameKey::from_any(sig.field(0)), i);
-            }
-            Index { array: State::of(array), names }
-        });
-        let &i = index.names.get(&lean_rt::name::AnyNameRef(name))?;
-        Some(index.array.ref_handle().array_get(i).to_owned())
     }
 }
 
-fn module_entry<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_>, module: usize, name: Ref<'_>, sig: bool) -> Option<Obj> {
+fn module_entry<C: Core>(_rt: &mut Rt<H<C>>, state: Ref<'_>, module: usize, name: Ref<'_>, sig: bool) -> Option<Obj> {
     let modules = state.field(0);
     if module >= modules.array_size() { return None; }
-    rt.host.exts.compiler_entries.find(modules.array_get(module), name, sig)
+    Entries::find_sorted(modules.array_get(module), name, sig)
 }
 
 fn lookup_ext<C: Core>(
@@ -719,8 +764,9 @@ fn code_size_le_raw(root: Ref<'_>, max: u64) -> bool {
 }
 
 /// Raw pre-filter for `inline_candidate`: returns `Ok(None)` if extension lookup cannot answer,
-/// `Ok(Some(None))` if the decl is missing, extern, or rejected as non-inlinable when `!must_inline`
-/// (avoiding a full `LcnfDecl` `Shape` walk on large non-inlinable callees), or `Ok(Some(Some(decl)))`.
+/// `Ok(Some(InlineDeclLookup::Never))` if the decl is missing, extern, or non-`inlineIfReduce` recursive,
+/// `Ok(Some(InlineDeclLookup::NotInlineNormal))` if rejected as non-inlinable when `!must_inline`
+/// (avoiding a full `LcnfDecl` `Shape` walk on large non-inlinable callees), or `Ok(Some(InlineDeclLookup::Code(decl)))`.
 pub(in crate::elab::lean_meta) fn lookup_decl_for_inline_in_env<C: Core>(
     rt: &mut Rt<H<C>>,
     env: Ref<'_>,
@@ -728,7 +774,7 @@ pub(in crate::elab::lean_meta) fn lookup_decl_for_inline_in_env<C: Core>(
     phase: u8,
     small_threshold: u64,
     must_inline: bool,
-) -> R<Option<Option<Obj<lean::LcnfDecl>>>> {
+) -> R<Option<InlineDeclLookup>> {
     let ext = if phase == 0 {
         cached_ext(rt, |e| &mut e.base_ext, "Lean.Compiler.LCNF.baseExt")?
     } else {
@@ -739,12 +785,12 @@ pub(in crate::elab::lean_meta) fn lookup_decl_for_inline_in_env<C: Core>(
     };
     let opt_ref = opt.borrow();
     if opt_ref.is_scalar() {
-        return Ok(Some(None));
+        return Ok(Some(InlineDeclLookup::Never));
     }
     let decl = opt_ref.field(0);
     let val = decl.field(1);
     if val.is_scalar() || val.tag() != 0 {
-        return Ok(Some(None));
+        return Ok(Some(InlineDeclLookup::Never));
     }
     let inline_attr = decl.field(2);
     let attr_tag = if inline_attr.is_scalar() {
@@ -757,7 +803,7 @@ pub(in crate::elab::lean_meta) fn lookup_decl_for_inline_in_env<C: Core>(
     let is_if_reduce = attr_tag == Some(3);
     let recursive = decl.scalar_field::<bool>(3, 0);
     if !is_if_reduce && recursive {
-        return Ok(Some(None));
+        return Ok(Some(InlineDeclLookup::Never));
     }
     if !must_inline {
         let attr_or_small = match attr_tag {
@@ -766,11 +812,81 @@ pub(in crate::elab::lean_meta) fn lookup_decl_for_inline_in_env<C: Core>(
             _ => code_size_le_raw(val.field(0), small_threshold),
         };
         if !attr_or_small {
-            return Ok(Some(None));
+            return Ok(Some(InlineDeclLookup::NotInlineNormal));
         }
     }
     let typed = decl.to_owned().downcast::<lean::LcnfDecl>().map_err(Trap)?;
-    Ok(Some(Some(typed)))
+    Ok(Some(InlineDeclLookup::Code(typed)))
+}
+
+/// Resolve `(folders, builtin_only)` for `Lean.Compiler.LCNF.Decl.simp`, caching `folderExt`,
+/// `builtinFolders`, and the per-env result without walking `SMap`'s `Shape` when the state
+/// shares `builtinFolders`'s underlying maps.
+pub(in crate::elab::lean_meta) fn lookup_simp_folders_in_env<C: Core>(
+    rt: &mut Rt<H<C>>,
+    checked_env: Env<'_>,
+) -> R<Option<(Obj<lean::SMap<lean::Name, Any>>, bool)>> {
+    if let Some(cached) = rt.host.exts.compiler_entries.simp_folders_cache_get() {
+        return Ok(Some(cached));
+    }
+    let folder_ext = cached_ext(
+        rt,
+        |e| &mut e.folder_ext,
+        "Lean.Compiler.LCNF.Simp.ConstantFold.folderExt",
+    )?;
+    let folder_state = persistent_state_default_in(rt, folder_ext, checked_env)?;
+    let fs = folder_state.borrow();
+    if fs.is_scalar() || fs.tag() != 0 || fs.num_objs() < 2 {
+        return Ok(None);
+    }
+    let builtin_opt = if let Some(bf) = rt.host.exts.compiler_entries.builtin_folders {
+        Some(bf)
+    } else if let Some(f) = rt.find_str("Lean.Compiler.LCNF.Simp.ConstantFold.builtinFolders") {
+        let bf_obj = rt.call_values(f, Vec::new())?;
+        if let Ok(typed) = bf_obj.downcast::<lean::SMap<lean::Name, Any>>() {
+            let p = typed.persist();
+            rt.host.exts.compiler_entries.builtin_folders = Some(p);
+            Some(p)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let raw_folders = fs.field(1);
+    let (folders, builtin_only) = if let Some(bf) = builtin_opt
+        && !raw_folders.is_scalar()
+        && raw_folders.tag() == 0
+        && raw_folders.num_objs() == 2
+        && let Some(&stage1_byte) = raw_folders.scalars().first()
+        && raw_folders.field(0).same(bf.field1().erase())
+        && raw_folders.field(1).same(bf.field2().erase())
+    {
+        let stage1 = stage1_byte != 0;
+        let folders = if stage1 == bf.field0() {
+            bf.to_owned()
+        } else {
+            Obj::<lean::SMap<lean::Name, Any>>::new(
+                stage1,
+                bf.field1().to_owned(),
+                bf.field2().to_owned(),
+            )
+        };
+        (folders, true)
+    } else {
+        let Ok(pair) = folder_state
+            .borrow()
+            .downcast::<lean_rt::view::Prod<lean_rt::view::List<Any>, lean::SMap<lean::Name, Any>>>()
+        else {
+            return Ok(None);
+        };
+        (pair.snd().to_owned(), false)
+    };
+    rt.host
+        .exts
+        .compiler_entries
+        .simp_folders_cache_set(folders.clone(), builtin_only);
+    Ok(Some((folders, builtin_only)))
 }
 
 pub(in crate::elab::lean_meta) fn lookup_ir_decl_in_env<C: Core>(
@@ -813,6 +929,125 @@ pub(in crate::elab::lean_meta) fn lookup_spec_entry_in_env<C: Core>(
         Some(o) => Ok(Some(o.downcast().map_err(Trap)?)),
         None => Ok(None),
     }
+}
+
+/// Look up `key` in `Lean.Compiler.LCNF.Specialize.specCacheExt` (`SMap Expr Name`) without crossing
+/// into Lean IR or walking the whole map. Returns:
+/// - `Ok(None)` if native extension lookup cannot answer (caller should fall back to Lean `findSpecCache?`),
+/// - `Ok(Some(None))` on cache miss,
+/// - `Ok(Some(Some(decl_name)))` on cache hit.
+pub(in crate::elab::lean_meta) fn lookup_spec_cache_in_env<C: Core>(
+    rt: &mut Rt<H<C>>,
+    env: Ref<'_>,
+    key: Ref<'_, lean::Expr>,
+) -> R<Option<Option<Obj<lean::Name>>>> {
+    let ext = match rt.host.exts.compiler_entries.spec_cache_ext {
+        Some(e) => e,
+        None => {
+            let Some(f) = rt
+                .find_str("_private.Lean.Compiler.LCNF.Specialize.0.Lean.Compiler.LCNF.Specialize.specCacheExt")
+                .or_else(|| rt.find_str("Lean.Compiler.LCNF.Specialize.specCacheExt"))
+            else {
+                return Ok(None);
+            };
+            let p = rt.call_values(f, Vec::new())?.persist();
+            rt.host.exts.compiler_entries.spec_cache_ext = Some(p);
+            p
+        }
+    };
+    let checked_env = Env::resolve(rt, env)?;
+    let async_mode = ext.field(0).field(2);
+    let reported = !async_mode.is_scalar() && !async_consts::reports_no_states(checked_env);
+    let unrecorded = checked_env.is_recording_deps() && env_ext_unrecorded_disallowed(ext.field(0), false);
+    if reported || unrecorded || lean_states(checked_env.exts()) {
+        return Ok(None);
+    }
+    let smap_obj = simple_state_of(rt, ext, checked_env, async_mode)?;
+    let key_hash = crate::elab::lean_meta::handles::expr_data(rt, key.erase())? & 0xffff_ffff;
+    let sr = smap_obj.borrow();
+    let stage1 = sr.scalar_field::<u8>(2, 0) != 0;
+
+    let mut eq_key = |rt: &mut Rt<H<C>>, cand: Ref<'_>| -> R<bool> {
+        if cand.same(key.erase()) {
+            return Ok(true);
+        }
+        let ch = crate::elab::lean_meta::handles::expr_data(rt, cand)? & 0xffff_ffff;
+        if ch != key_hash {
+            return Ok(false);
+        }
+        let cand_e: Ref<'_, lean::Expr> = cand.downcast().map_err(Trap)?;
+        crate::elab::lean_meta::terms::expr_eq(rt, cand_e, key, false)
+    };
+
+    // In stage 2 (`!stage1`), `SMap.find?` checks `map₂` (`PHashMap`) before `map₁` (`Std.HashMap`).
+    if !stage1 {
+        let mut node = sr.field(1);
+        let mut h = key_hash;
+        loop {
+            match node.obj_tag() {
+                0 => {
+                    let entries = node.field(0);
+                    let entry = entries.array_get((h & 31) as usize);
+                    if entry.is_scalar() {
+                        break;
+                    }
+                    match entry.obj_tag() {
+                        0 => {
+                            if eq_key(rt, entry.field(0))? {
+                                let name: Obj<lean::Name> =
+                                    entry.field(1).to_owned().downcast().map_err(Trap)?;
+                                return Ok(Some(Some(name)));
+                            }
+                            break;
+                        }
+                        1 => {
+                            node = entry.field(0);
+                            h >>= 5;
+                        }
+                        _ => break,
+                    }
+                }
+                1 => {
+                    let ks = node.field(0);
+                    let vs = node.field(1);
+                    let n = ks.array_size();
+                    for i in 0..n {
+                        if eq_key(rt, ks.array_get(i))? {
+                            let name: Obj<lean::Name> =
+                                vs.array_get(i).to_owned().downcast().map_err(Trap)?;
+                            return Ok(Some(Some(name)));
+                        }
+                    }
+                    break;
+                }
+                _ => break,
+            }
+        }
+    }
+
+    // Check `map₁` (`Std.HashMap.Raw`).
+    let map1 = sr.field(0);
+    let size = map1.field(0);
+    if !(size.is_scalar() && size.unbox() == 0) {
+        let buckets = map1.field(1);
+        let cap = buckets.array_size();
+        if cap == 0 || !cap.is_power_of_two() {
+            return Ok(None);
+        }
+        let fold = key_hash ^ (key_hash >> 32);
+        let idx = ((fold ^ (fold >> 16)) as usize) & (cap - 1);
+        let mut list = buckets.array_get(idx);
+        while !list.is_scalar() {
+            if eq_key(rt, list.field(0))? {
+                let name: Obj<lean::Name> =
+                    list.field(1).to_owned().downcast().map_err(Trap)?;
+                return Ok(Some(Some(name)));
+            }
+            list = list.field(2);
+        }
+    }
+
+    Ok(Some(None))
 }
 
 lean_rt::prim! {
@@ -905,6 +1140,127 @@ mod tests {
     use lean_rt::typed::Value;
 
     #[test]
+    fn compiler_memo_shares_equal_names_and_checks_hash_collisions() {
+        let name = || lean_rt::name::mk_str(Obj::<lean::Name>::anonymous_impl(), "decl");
+        let (a, b) = (name(), name());
+        assert!(!a.borrow().same(b.borrow()));
+        let collision = Obj::<lean::Name>::str_impl(a.borrow().hash(), Obj::<lean::Name>::anonymous_impl(),
+            Obj::<lean_rt::view::Str>::string_of("other"));
+        let (a, b, collision) = (a.borrow().erase(), b.borrow().erase(), collision.borrow().erase());
+        let mut memo = CompilerMemo::default();
+        let entry = State::from(some_obj(a.to_owned()));
+        memo.insert(a, 2, Some(entry.clone()));
+        assert!(memo.get(b, 2).flatten() == Some(&entry));
+        assert!(memo.get(b, 3).is_none());
+        assert_eq!(CompilerMemo::slot(a, 2), CompilerMemo::slot(collision, 2));
+        assert!(memo.get(collision, 2).is_none());
+        memo.insert(collision, 2, None);
+        assert!(matches!(memo.get(collision, 2), Some(None)));
+        assert!(memo.get(a, 2).is_none());
+        memo.clear();
+        assert!(memo.get(collision, 2).is_none());
+    }
+
+    #[test]
+    fn find_sorted_matches_name_quick_cmp_for_sig_and_decl_entries() {
+        let mk_name = |parts: &[&str]| -> Obj {
+            let mut n = Obj::<lean::Name>::anonymous_impl();
+            for &p in parts {
+                n = lean_rt::name::mk_str(n, p);
+            }
+            n.erase()
+        };
+        let mut names: Vec<(usize, Obj)> = (0..40)
+            .map(|i| (i, mk_name(&["Test", "Mod", &format!("decl_{i:02}")])))
+            .collect();
+        // Also include synthetic hash collisions with identical stored hashes to exercise `quick_cmp_same_hash`.
+        let anon = Obj::<lean::Name>::anonymous_impl();
+        let collide_base = lean_rt::name::mk_str(lean_rt::name::mk_num(anon.clone(), 5), "x");
+        let h = collide_base.borrow().hash();
+        let c1 = Obj::<lean::Name>::str_impl(h, lean_rt::name::mk_num(anon.clone(), 6), Obj::<lean_rt::view::Str>::string_of("x")).erase();
+        let c2 = Obj::<lean::Name>::str_impl(h, lean_rt::name::mk_num(anon.clone(), 5), Obj::<lean_rt::view::Str>::string_of("y")).erase();
+        names.push((40, collide_base.erase()));
+        names.push((41, c1));
+        names.push((42, c2));
+        names.sort_by(|a, b| lean_rt::name::name_quick_cmp(a.1.borrow(), b.1.borrow()));
+
+        // Both signature entries `(name, payload)` and decl entries `((name, payload), body)`.
+        for signature in [true, false] {
+            for count in [0usize, 1, 5, 8, 9, names.len()] {
+                let slice = &names[..count];
+                let arr = Obj::array(slice.iter().map(|&(id, ref n)| {
+                    let sig = Obj::ctor(0, [n.clone(), Obj::scalar(id)], 0);
+                    if signature { sig } else { Obj::ctor(0, [sig, Obj::scalar(id + 100)], 0) }
+                }));
+                for &(id, ref n) in slice {
+                    let found = Entries::find_sorted(arr.borrow(), n.borrow(), signature)
+                        .unwrap_or_else(|| panic!("missing id={id} count={count} sig={signature}"));
+                    let got_sig = if signature { found.borrow() } else { found.borrow().field(0) };
+                    assert_eq!(got_sig.field(1).unbox(), id);
+                }
+                for absent in ["absent_a", "decl_99", "zzz"] {
+                    let miss = mk_name(&["Test", "Mod", absent]);
+                    assert!(
+                        Entries::find_sorted(arr.borrow(), miss.borrow(), signature).is_none(),
+                        "unexpected hit for {absent} count={count} sig={signature}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn simp_entries_cache_upgrade_and_invalidation() {
+        let mut entries = Entries::default();
+        let env_k1: SimpEnvCacheKey = (Name(1), 1, 0, 1, 0, false, false);
+        let env_k2: SimpEnvCacheKey = (Name(1), 1, 0, 2, 0, false, false);
+        let decl_k1: SimpDeclCacheKey = (env_k1, 0, 1);
+
+        entries.simp_decl_cache_reset(decl_k1, None);
+        entries.simp_env_cache_reset(env_k1, None);
+
+        let n_big = Obj::<lean::Name>::of_str("BigDef");
+        let n_imp = Obj::<lean::Name>::of_str("ImpTarget");
+
+        // Negative cache `NotInlineNormal` can later be upgraded to `None` or `Code` (in-place replace).
+        entries.simp_decl_cache_insert(n_big.clone(), SimpDeclCacheEntry::NotInlineNormal);
+        assert!(matches!(
+            entries.simp_decl_cache_get(n_big.borrow()),
+            Some(SimpDeclCacheEntry::NotInlineNormal)
+        ));
+        entries.simp_decl_cache_insert(n_big.clone(), SimpDeclCacheEntry::None);
+        assert!(matches!(
+            entries.simp_decl_cache_get(n_big.borrow()),
+            Some(SimpDeclCacheEntry::None)
+        ));
+
+        // `impl_by_cache` stores both `None` and `Some(target)` and clears on env key reset.
+        entries.impl_by_cache_insert(n_big.clone(), Some(n_imp.clone()));
+        assert!(entries
+            .impl_by_cache_get(n_big.borrow())
+            .flatten()
+            .is_some_and(|x| lean_rt::name::eq(x.borrow(), n_imp.borrow())));
+        let n_plain = Obj::<lean::Name>::of_str("PlainDef");
+        entries.impl_by_cache_insert(n_plain.clone(), None);
+        assert!(matches!(entries.impl_by_cache_get(n_plain.borrow()), Some(None)));
+
+        // Switching env key invalidates `impl_by_cache` and `simp_folders_cache`, but keeps `simp_decl_cache`
+        // until its own reset.
+        assert!(entries.simp_env_cache_matches(env_k1).is_some());
+        assert!(entries.simp_env_cache_matches(env_k2).is_none());
+        entries.simp_env_cache_reset(env_k2, None);
+        assert!(entries.impl_by_cache_get(n_big.borrow()).is_none());
+        assert!(entries.impl_by_cache_get(n_plain.borrow()).is_none());
+        assert!(entries.simp_folders_cache_get().is_none());
+
+        // `clear_module_cache` drops all keys and entries.
+        entries.clear_module_cache();
+        assert!(entries.simp_decl_cache_matches(decl_k1).is_none());
+        assert!(entries.simp_env_cache_matches(env_k2).is_none());
+        assert!(entries.simp_decl_cache_get(n_big.borrow()).is_none());
+    }
+
+    #[test]
     #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
     fn a_second_runtime_uses_the_same_imports_and_extension_indices() {
         use std::thread::Builder;
@@ -913,9 +1269,14 @@ mod tests {
             type Native = crate::meta::Meta;
             type Layer = super::super::super::Meta<Native>;
 
-            let path = std::env::var("LEAP_LEAN_PATH").unwrap();
-            let imports = super::super::super::load_images(&path, vec!["Batteries".into()]);
-            let mut main = Layer::from_images(&path, imports.clone());
+            use crate::elab::{Elab, command_worker::CommandWorker, lean_meta};
+            use crate::env::{Env, Store};
+            use crate::info::Info;
+            let fresh = || Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+            lean_meta::set_imports(&["Batteries".into()]);
+            let mut owner = fresh();
+            let runtime = lean_meta::CommandRuntime::capture(&mut owner).unwrap();
+            let mut main = Layer::enter(&mut owner).unwrap();
             let expected = extension_names(&mut main.rt).unwrap();
             let registry = lean_rt::calls::pexts_ref(&mut main.rt).unwrap().borrow().addr();
             let ignore = "Batteries.Linter.UnreachableTactic.ignoreTacticKindsRef";
@@ -924,11 +1285,18 @@ mod tests {
             let ignore_ref_addr = ignore_ref.borrow().addr();
             let ignore_value = ignore_ref.borrow().as_any_ref().expect("ST.Ref").get_owned().borrow().addr();
             assert!(!expected.is_empty());
-            let modules = imports.modules().as_ptr() as usize;
-            let worker = super::super::super::compiler_worker::CompilerWorker::start(&mut main.rt).unwrap();
+            let modules = main.rt.host.im.modules().as_ptr() as usize;
+            let worker = CommandWorker::start_native(runtime, fresh).unwrap();
             let (started, running) = std::sync::mpsc::channel();
             let (finish, release) = std::sync::mpsc::channel();
-            let task = worker.submit(&mut main.rt, move |rt| {
+            let (send, task) = lean_rt::tasks::background_task(&mut main.rt, move |_, actual: R<FxHashMap<usize, String>>| {
+                let actual = actual?;
+                assert_eq!(actual, expected);
+                Ok(Obj::scalar(actual.len()))
+            }).unwrap();
+            let job = worker.submit(move |reader| {
+                let mut layer = Layer::enter(reader).unwrap();
+                let rt = &mut layer.rt;
                 assert_eq!(rt.host.im.modules().as_ptr() as usize, modules);
                 assert_eq!(lean_rt::calls::pexts_ref(rt).unwrap().borrow().addr(), registry);
                 let ignore_fn = rt.find_str(ignore).unwrap();
@@ -937,16 +1305,14 @@ mod tests {
                 assert_eq!(worker_ref.borrow().as_any_ref().expect("ST.Ref").get_owned().borrow().addr(), ignore_value);
                 started.send(()).unwrap();
                 release.recv().unwrap();
-                extension_names(rt)
-            }, move |_, actual| {
-                assert_eq!(actual, expected);
-                Ok(Obj::scalar(actual.len()))
+                send.finish(extension_names(rt));
             }).unwrap();
             running.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
             finish.send(()).unwrap();
             let get = main.rt.find_str("Task.get").unwrap();
             let count = main.rt.call_values(get, vec![Value::Obj(Obj::scalar(0)), Value::Obj(task)]).unwrap();
             assert!(!count.borrow().same(Ref::scalar(0)));
+            job.wait().unwrap();
         }).unwrap().join().unwrap();
     }
 
@@ -1028,14 +1394,17 @@ mod tests {
                         let Src::Image(image) = src else { continue };
                         let Some((ir_entries, exported_entries)) = single_module_imported_entries(rt, module, envext, i).unwrap() else { continue };
                         for entries in [ir_entries, exported_entries].into_iter().flatten() {
-                            if entries.array_size() == 0 { continue; }
-                            let entry = entries.array_get(0);
-                            let signature = if sig { entry } else { entry.field(0) };
-                            let name = signature.field(0);
-                            rt.host.exts.extra_owners.insert(NameKey::from_any(name), *image as usize);
-                            names.push((name.to_owned(), Some(entry.to_owned())));
+                            let sz = entries.array_size();
+                            if sz == 0 { continue; }
+                            for idx in [0, sz / 2, sz - 1] {
+                                let entry = entries.array_get(idx);
+                                let signature = if sig { entry } else { entry.field(0) };
+                                let name = signature.field(0);
+                                rt.host.exts.extra_owners.insert(NameKey::from_any(name), *image as usize);
+                                names.push((name.to_owned(), Some(entry.to_owned())));
+                            }
                         }
-                        if names.len() >= 40 { break; }
+                        if names.len() >= 120 { break; }
                     }
                     assert!(!names.is_empty(), "{ext_name}");
                     let local = Obj::<lean::Name>::of_str("CompilerLookup.local").erase();

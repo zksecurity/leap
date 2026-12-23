@@ -3,19 +3,35 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L026_2
 public import LeapRefinement.Host.ReadsWithin
-public import LeapRefinement.Host.Twin.Reads.L001_3
-public import LeapRefinement.Host.Twin.Reads.L002_5
+public import LeapRefinement.Host.Twin.Reads.L000_3
+public import LeapRefinement.Host.Twin.Reads.L002_0
+public import LeapRefinement.Host.Twin.Reads.L002_6
+public import LeapRefinement.Host.Twin.Reads.L003_2
 public import LeapRefinement.Host.Twin.Reads.L003_7
-public import LeapRefinement.Host.Twin.Reads.L005_5
-public import LeapRefinement.Host.Twin.Reads.L006_3
-public import LeapRefinement.Host.Twin.Reads.L006_4
-public import LeapRefinement.Host.Twin.Reads.L007_3
-public import LeapRefinement.Host.Twin.Reads.L019_0
-public import LeapRefinement.Host.Twin.Reads.L025_2
+public import LeapRefinement.Host.Twin.Reads.L007_0
+public import LeapRefinement.Host.Twin.Reads.L011_0
+public import LeapRefinement.Host.Twin.Reads.L012_0
+public import LeapRefinement.Host.Twin.Reads.L012_1
+public import LeapRefinement.Host.Twin.Reads.L013_0
+public import LeapRefinement.Host.Twin.Reads.L014_0
+public import LeapRefinement.Host.Twin.Reads.L015_0
+public import LeapRefinement.Host.Twin.Reads.L016_0
+public import LeapRefinement.Host.Twin.Reads.L016_1
+public import LeapRefinement.Host.Twin.Reads.L017_0
+public import LeapRefinement.Host.Twin.Reads.L017_2
+public import LeapRefinement.Host.Twin.Reads.L019_1
+public import LeapRefinement.Host.Twin.Reads.L020_0
+public import LeapRefinement.Host.Twin.Reads.L020_1
+public import LeapRefinement.Host.Twin.Reads.L024_1
+public import LeapRefinement.Host.Twin.Reads.L025_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L026_2 Kernel.quotient.declare
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L026_2 Kernel.native.Verifier.unfolds_to_fix
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L026_2 Kernel.native.literals.Verifier.branch_schemas
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L026_2 Kernel.native.literals.Verifier.connective_schemas
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L026_2 Kernel.native.literals.Verifier.string_list_schemas
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L026_2 Kernel.quotient.check_primitive
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L026_2

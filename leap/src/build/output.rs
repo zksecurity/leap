@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! A lane cannot rely on its log, a checkpoint or even a new directory entry to report a full disk.
 //! Linux abstract sockets carry complete diagnostics from workers to the supervisor and from there to the
-//! CLI. Only the supervisor decides which warning to keep. A required write failure takes precedence.
+//! CLI. Only the supervisor decides which warning to keep. A fatal build error takes precedence.
 
 use std::io::{self, Write};
 use std::os::linux::net::SocketAddrExt;
@@ -124,11 +124,26 @@ fn stop(parent: Option<&str>, message: &str) -> ! {
 
 pub(crate) fn fatal(what: impl std::fmt::Display, error: io::Error) -> ! {
     let message = format!("{what}: {error}");
+    fail_if_supervised(&message);
+    stop(None, &message)
+}
+
+/// Abort a supervised build with a single diagnostic. An editor handles the error in its own session.
+pub(crate) fn fail_if_supervised(message: &str) {
     if let Some(s) = supervisor() {
         check();
-        stop(s.parent.as_deref(), &message);
+        stop(s.parent.as_deref(), message);
     }
-    stop(std::env::var(DESTINATION).ok().as_deref(), &message)
+    if let Ok(parent) = std::env::var(DESTINATION) {
+        stop(Some(&parent), message);
+    }
+}
+
+/// Preserve bad readings on the unit that used them, including the shared startup
+/// and zygote work that runs outside any module's own counters.
+pub(super) fn trace_line(mut unit: serde_json::Value) -> String {
+    if !crate::instr::counters_sound() { unit["countersSound"] = serde_json::json!(false); }
+    format!("{unit}\n")
 }
 
 pub(super) fn write(path: impl AsRef<Path>, data: impl AsRef<[u8]>) {
@@ -166,6 +181,16 @@ pub(crate) fn cache_failure(path: &Path, error: impl std::fmt::Display) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_preserves_bad_counters_across_a_lane_reset() {
+        crate::instr::invalidate();
+        let startup = trace_line(serde_json::json!({"unit": "startup", "instructions": 0}));
+        crate::instr::after_fork();
+        assert!(crate::instr::counters_sound());
+        let unit: serde_json::Value = serde_json::from_str(&startup).unwrap();
+        assert_eq!(unit["countersSound"], false);
+    }
 
     #[test]
     fn diagnostic_is_one_line_and_rejects_truncated_datagrams() {

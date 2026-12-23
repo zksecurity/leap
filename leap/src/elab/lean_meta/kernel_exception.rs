@@ -298,6 +298,8 @@ fn lean_error<C: Core>(rt: &mut Rt<H<C>>, ex: Obj, opts: Ref<'_, lean_rt::views:
 /// The Lean `Kernel.Exception` of `rep` (`Leap.kernelException`), or of the kernel's message `text` when it has no
 /// structured exception (`Kernel.Exception.other`).
 pub(super) fn exception_object<C: Core>(rt: &mut Rt<H<C>>, rep: Option<&Report>, text: &str) -> R<Obj> {
+    // An internal failure cannot be caught as a declaration or query refusal.
+    if let Some(reason) = rt.elab().m.kernel_internal_failure() { return lean_rt::interp::trap(reason); }
     // The kernel's view of the environment, as stock's exception carries `Environment.checked`.
     let env_root = env::checked_environment(rt)?;
     let Some(rep) = rep else {
@@ -358,19 +360,19 @@ fn record_sync_kernel_refusal<C: Core>(rt: &mut Rt<H<C>>, err: Ref<'_>, reason: 
 /// The error result of Lean's `addDecl` for a declaration `name` whose term `e` the kernel refuses for its
 /// metavariables (`declHasMVars`, `kind` 3) or its free variables (`declHasFVars`, 4), under the options `opts`
 /// (borrowed): `throwKernelException`'s error, `Leap.kernelError`.
-pub(super) fn decl_term_error<C: Core>(rt: &mut Rt<H<C>>, kind: usize, name: Name, e: Expr, opts: Ref<'_, lean_rt::views::Options>) -> R<Obj> {
+pub(super) fn decl_term_error<C: Core>(rt: &mut Rt<H<C>>, kind: usize, name: Name, e: Expr, opts: Ref<'_, lean_rt::views::Options>) -> R<Obj<lean_rt::view::IoResult<Any>>> {
     let ex = decl_term_exception(rt, kind, name, e)?;
     let err = lean_error(rt, ex, opts)?;
     let desc = if kind == 3 { "declaration has metavariables" } else { "declaration has free variables" };
     let reason = format!("(kernel) {}: {desc}", rt.elab().m.st_ref().names.display(name));
     record_sync_kernel_refusal(rt, err.borrow(), reason);
-    Ok(Obj::<lean_rt::view::IoResult<Any>>::error(err).erase())
+    Ok(Obj::<lean_rt::view::IoResult<Any>>::error(err))
 }
 
 /// The error result of Lean's `addDecl` for the kernel's refusal `rep` (or its message `text`) under the options
 /// `opts` (borrowed): `throwKernelException`'s error, `Leap.kernelError`.
-pub(super) fn kernel_error<C: Core>(rt: &mut Rt<H<C>>, rep: Option<&Report>, text: &str, opts: Ref<'_, lean_rt::views::Options>) -> R<Obj> {
-    kernel_result::<C, Any>(rt, rep, text, opts).map(Obj::erase)
+pub(super) fn kernel_error<C: Core>(rt: &mut Rt<H<C>>, rep: Option<&Report>, text: &str, opts: Ref<'_, lean_rt::views::Options>) -> R<Obj<lean_rt::view::IoResult<Any>>> {
+    kernel_result::<C, Any>(rt, rep, text, opts)
 }
 
 /// [`kernel_error`] at the result type `T`.

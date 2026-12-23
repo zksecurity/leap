@@ -80,13 +80,13 @@ theorem nbe.Known.resolved_byte_array_literal_support_src {s : parse.Input}
     (closures : ∀ current, s.views.current = some current →
       FlatBaseOK GetKind.VecU64.kind.record s.views.closures)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.nbe.Known.resolved.i339938490.LeapRefinement.Host.Twin.Bodies.L013_1 s).eval
-      (Twin.Body.Kernel.nbe.Known.resolved.i339938490.LeapRefinement.Host.Twin.Bodies.L013_1 s).entry q =
+    (run : (Twin.Body.Kernel.nbe.Known.resolved.i339938490.LeapRefinement.Host.Twin.Bodies.L014_1 s).eval
+      (Twin.Body.Kernel.nbe.Known.resolved.i339938490.LeapRefinement.Host.Twin.Bodies.L014_1 s).entry q =
         ok (out, rest)) :
     nbe.Known.resolved
       parse.Input.byte_array_literal_support.closure.Insts.CoreOpsFunctionFnTupleShared1StrOptionU32 s =
         ok out := by
-  rw [Twin.Body.Kernel.nbe.Known.resolved.i339938490.LeapRefinement.Host.Twin.Bodies.L013_1.eq_body] at run
+  rw [Twin.Body.Kernel.nbe.Known.resolved.i339938490.LeapRefinement.Host.Twin.Bodies.L014_1.eq_body] at run
   rw [nbe.Known.resolved.eq_def]
   simp only [parse.Input.byte_array_literal_support.closure.Insts.CoreOpsFunctionFnTupleShared1StrOptionU32.call.eq_def]
   iterate 20
@@ -108,13 +108,13 @@ theorem nbe.Known.resolved_string_literal_support_src {s : parse.Input}
     (closures : ∀ current, s.views.current = some current →
       FlatBaseOK GetKind.VecU64.kind.record s.views.closures)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.nbe.Known.resolved.i881570441.LeapRefinement.Host.Twin.Bodies.L014_0 s).eval
-      (Twin.Body.Kernel.nbe.Known.resolved.i881570441.LeapRefinement.Host.Twin.Bodies.L014_0 s).entry q =
+    (run : (Twin.Body.Kernel.nbe.Known.resolved.i881570441.LeapRefinement.Host.Twin.Bodies.L015_0 s).eval
+      (Twin.Body.Kernel.nbe.Known.resolved.i881570441.LeapRefinement.Host.Twin.Bodies.L015_0 s).entry q =
         ok (out, rest)) :
     nbe.Known.resolved
       parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnTupleShared1StrOptionU32 s =
         ok out := by
-  rw [Twin.Body.Kernel.nbe.Known.resolved.i881570441.LeapRefinement.Host.Twin.Bodies.L014_0.eq_body] at run
+  rw [Twin.Body.Kernel.nbe.Known.resolved.i881570441.LeapRefinement.Host.Twin.Bodies.L015_0.eq_body] at run
   rw [nbe.Known.resolved.eq_def]
   simp only [parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnTupleShared1StrOptionU32.call.eq_def]
   iterate 20

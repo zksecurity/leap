@@ -293,6 +293,7 @@ def SameHead (W : World) : CHead → CHead → Prop
       n₁ = n₂ ∧ us₁ = us₂ ∧ W.ClassFits n₁ c₁ ∧ W.ClassFits n₁ c₂
   | .proj o₁ f₁ r₁, .proj o₂ f₂ r₂ => o₁ = o₂ ∧ f₁ = f₂ ∧ r₁ = r₂
   | .stuck f₁, .stuck f₂ => f₁ = f₂
+  | .letVal v₁ ty₁, .letVal v₂ ty₂ => v₁ = v₂ ∧ ty₁ = ty₂
   | _, _ => False
 
 def IsPi : CVal → Prop | .pi .. | .lamType .. => True | _ => False
@@ -568,6 +569,9 @@ inductive Derives (W : World) : Ctx → Form → Prop
       Derives W Δ (.applySpine h args r) →
       Δ.locals lid = some ⟨i, ty, some value⟩ →
       Derives W Δ (.step (.neutral (.loc lid i ty (some value)) args) r)
+  | stepLet {Δ v tv args r} :
+      Derives W Δ (.applySpine v args r) →
+      Derives W Δ (.step (.neutral (.letVal v tv) args) r)
   | stepProj {Δ owner field recv recv' g args r} :
       Derives W Δ (.whnf recv recv') → Derives W Δ (.project recv' owner field g) →
       Derives W Δ (.applySpine g args r) →
@@ -759,28 +763,22 @@ inductive Derives (W : World) : Ctx → Form → Prop
       Derives W Δ (.vtype .io y ty) →
       (dir = true → Derives W Δ (.conv tx ty)) → (dir = false → Derives W Δ (.conv ty tx)) →
       Derives W Δ (.conv x y)
-  | convEta {Δ d σ b h args t P dl dt k bl bo ps sc u pa tl tb dirD dirT dirB} :
+  | convEta {Δ d σ b h args t P dl dt k bl bo dirD dirB} :
       Derives W Δ (.vtype .io (.neutral h args) t) → Derives W Δ (.whnf t P) → IsPi P →
       Derives W Δ (.dom (.lam d σ b) dl) → Derives W Δ (.dom P dt) →
       (dirD = true → Derives W Δ (.conv dl dt)) → (dirD = false → Derives W Δ (.conv dt dl)) →
       σ.Below k → (CVal.neutral h args).Below k → P.Below k → dl.Below k → dt.Below k →
       Derives W Δ (.apply (.lam d σ b) (.rigidVar k dl) bl) →
       Derives W Δ (.apply (.neutral h args) (.rigidVar k dl) bo) →
-      Derives W (Δ.rescope ps sc u pa) (.infer .full (σ.push (.rigidVar k dl)) b tl) →
-      Derives W (Δ.rescope ps sc u pa) (.vtype .full bo tb) →
-      (dirT = true → Derives W Δ (.conv tl tb)) → (dirT = false → Derives W Δ (.conv tb tl)) →
       (dirB = true → Derives W Δ (.conv bl bo)) → (dirB = false → Derives W Δ (.conv bo bl)) →
       Derives W Δ (.conv (.lam d σ b) (.neutral h args))
-  | convEtaR {Δ d σ b h args t P dl dt k bl bo ps sc u pa tl tb dirD dirT dirB} :
+  | convEtaR {Δ d σ b h args t P dl dt k bl bo dirD dirB} :
       Derives W Δ (.vtype .io (.neutral h args) t) → Derives W Δ (.whnf t P) → IsPi P →
       Derives W Δ (.dom (.lam d σ b) dl) → Derives W Δ (.dom P dt) →
       (dirD = true → Derives W Δ (.conv dl dt)) → (dirD = false → Derives W Δ (.conv dt dl)) →
       σ.Below k → (CVal.neutral h args).Below k → P.Below k → dl.Below k → dt.Below k →
       Derives W Δ (.apply (.lam d σ b) (.rigidVar k dl) bl) →
       Derives W Δ (.apply (.neutral h args) (.rigidVar k dl) bo) →
-      Derives W (Δ.rescope ps sc u pa) (.infer .full (σ.push (.rigidVar k dl)) b tl) →
-      Derives W (Δ.rescope ps sc u pa) (.vtype .full bo tb) →
-      (dirT = true → Derives W Δ (.conv tl tb)) → (dirT = false → Derives W Δ (.conv tb tl)) →
       (dirB = true → Derives W Δ (.conv bl bo)) → (dirB = false → Derives W Δ (.conv bo bl)) →
       Derives W Δ (.conv (.neutral h args) (.lam d σ b))
   | convNatL {Δ k c h args} : NatCtor W k c → Derives W Δ (.conv c (.neutral h args)) →
@@ -912,6 +910,7 @@ inductive Derives (W : World) : Ctx → Form → Prop
   | headStuck {Δ g f τ} :
       Derives W Δ (.vtype g f τ) →
       Derives W Δ (.headTy g (.stuck f) τ)
+  | headLet {Δ g v tv} : Derives W Δ (.headTy g (.letVal v tv) tv)
   /- Source inference (`inferConst` `.full` gated on `Δ.unsafe_ = false → d.Safe`; `inferNat` uses `ReservedSafe`) -/
   | inferBound {Δ g σ e i v τ} : W.node e = some (.Bound i) → σ.cell i.val = some v →
       Derives W Δ (.vtype .io v τ) → Derives W Δ (.infer g σ e τ)
@@ -979,11 +978,12 @@ inductive Derives (W : World) : Ctx → Form → Prop
       Derives W Δ (.infer g σ e (.sort (u₁.imax u₂)))
   | letIO {Δ σ e t v b x τ} : W.node e = some (.Let t v b) → Derives W Δ (.eval σ v x) →
       Derives W Δ (.infer .io (σ.push x) b τ) → Derives W Δ (.infer .io σ e τ)
-  | letFull {Δ σ e t v b tt u vt tv dir x τ} : W.node e = some (.Let t v b) →
+  | letFull {Δ σ e t v b tt u vt tv} {dir wrapped : Bool} {x τ} : W.node e = some (.Let t v b) →
       Derives W Δ (.infer .full σ t tt) → Derives W Δ (.whnf tt (.sort u)) →
       Derives W Δ (.infer .full σ v vt) → Derives W Δ (.eval σ t tv) →
       (dir = true → Derives W Δ (.conv tv vt)) → (dir = false → Derives W Δ (.conv vt tv)) →
-      Derives W Δ (.eval σ v x) → Derives W Δ (.infer .full (σ.push x) b τ) →
+      Derives W Δ (.eval σ v x) →
+      Derives W Δ (.infer .full (σ.push (if wrapped then .neutral (.letVal x tv) [] else x)) b τ) →
       Derives W Δ (.infer .full σ e τ)
   | inferProj {Δ g σ e n i s st sv τ} : W.node e = some (.Proj n i s) →
       Derives W Δ (.infer g σ s st) → Derives W Δ (.eval σ s sv) →
@@ -1205,6 +1205,7 @@ theorem Derives.mono_locals {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ 
   | whnfRefl => intro _ _; exact .whnfRefl
   | whnfStep _ _ ih1 ih2 => intro _ hE; exact .whnfStep (ih1 hE) (ih2 hE)
   | stepLocal _ _ h3 ih1 ih2 => intro _ hE; exact .stepLocal (ih1 hE) (ih2 hE) (hE _ _ h3)
+  | stepLet _ ih => intro _ hE; exact .stepLet (ih hE)
   | stepProj _ _ _ ih1 ih2 ih3 => intro _ hE; exact .stepProj (ih1 hE) (ih2 hE) (ih3 hE)
   | stepSucc h1 h2 h3 h4 h5 _ ih => intro _ hE; exact .stepSucc h1 h2 h3 h4 h5 (ih hE)
   | stepNative h1 h2 h3 _ _ h6 ih1 ih2 => intro _ hE; exact .stepNative h1 h2 h3 (ih1 hE) (ih2 hE) h6
@@ -1267,14 +1268,12 @@ theorem Derives.mono_locals {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ 
     intro _ hE; exact .convNatPred h1 h2 (fun hd => ih1 hd hE) (fun hd => ih2 hd hE)
   | convProof h1 h2 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 =>
     intro _ hE; exact .convProof h1 h2 (ih1 hE) (ih2 hE) (ih3 hE) (fun hd => ih4 hd hE) (fun hd => ih5 hd hE)
-  | convEta _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14 =>
+  | convEta _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 =>
     intro _ hE; exact .convEta (ih1 hE) (ih2 hE) h3 (ih3 hE) (ih4 hE) (fun hd => ih5 hd hE) (fun hd => ih6 hd hE)
-      h8 h9 h10 h11 h12 (ih7 hE) (ih8 hE) (ih9 hE) (ih10 hE)
-      (fun hd => ih11 hd hE) (fun hd => ih12 hd hE) (fun hd => ih13 hd hE) (fun hd => ih14 hd hE)
-  | convEtaR _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14 =>
+      h8 h9 h10 h11 h12 (ih7 hE) (ih8 hE) (fun hd => ih9 hd hE) (fun hd => ih10 hd hE)
+  | convEtaR _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 =>
     intro _ hE; exact .convEtaR (ih1 hE) (ih2 hE) h3 (ih3 hE) (ih4 hE) (fun hd => ih5 hd hE) (fun hd => ih6 hd hE)
-      h8 h9 h10 h11 h12 (ih7 hE) (ih8 hE) (ih9 hE) (ih10 hE)
-      (fun hd => ih11 hd hE) (fun hd => ih12 hd hE) (fun hd => ih13 hd hE) (fun hd => ih14 hd hE)
+      h8 h9 h10 h11 h12 (ih7 hE) (ih8 hE) (fun hd => ih9 hd hE) (fun hd => ih10 hd hE)
   | convNatL h1 _ ih => intro _ hE; exact .convNatL h1 (ih hE)
   | convNatR h1 _ ih => intro _ hE; exact .convNatR h1 (ih hE)
   | convStructEta _ ih => intro _ hE; exact .convStructEta (ih hE)
@@ -1329,6 +1328,7 @@ theorem Derives.mono_locals {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ 
   | headConst h1 h2 h3 _ ih => intro _ hE; exact .headConst h1 h2 h3 (ih hE)
   | headProj _ _ ih1 ih2 => intro _ hE; exact .headProj (ih1 hE) (ih2 hE)
   | headStuck _ ih => intro _ hE; exact .headStuck (ih hE)
+  | headLet => intro _ _; exact .headLet
   | inferBound h1 h2 _ ih => intro _ hE; exact .inferBound h1 h2 (ih hE)
   | inferFree h1 h2 h3 => intro _ hE; exact .inferFree h1 (hE _ _ h2) h3
   | inferSort h1 h2 h3 => intro _ _; exact .inferSort h1 h2 h3

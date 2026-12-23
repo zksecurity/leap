@@ -15,25 +15,72 @@ use crate::artifact::Hash;
 use crate::build::plan_cache::Stamp;
 use lean_rt::prims::io::ObservedRead;
 use rustc_hash::FxHashMap;
+use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock, atomic::{AtomicU64, Ordering}};
 
-const STAMP_MAGIC: &[u8; 8] = b"LFSC0002";
+const STAMP_MAGIC: &[u8; 8] = b"LFSC0003";
+const STAMP_ENTRY_BYTES: usize = 128;
 const MAX_STAMP_ENTRIES: usize = 65_536;
 const MAX_STAMP_WORKSPACES: usize = 16;
 static STAMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct VerifiedFile {
     stat: Stamp,
     lstat: Stamp,
     hash: Hash,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct StampEntry {
     path_hash: Hash,
     file: VerifiedFile,
+}
+
+fn encode_stamp(s: Stamp, out: &mut Vec<u8>) {
+    let (len, modified, dev, ino) = s.parts();
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&modified.to_le_bytes());
+    out.extend_from_slice(&dev.to_le_bytes());
+    out.extend_from_slice(&ino.to_le_bytes());
+}
+
+fn decode_stamp(b: &[u8]) -> Stamp {
+    let len = u64::from_le_bytes(b[0..8].try_into().unwrap());
+    let modified = i64::from_le_bytes(b[8..16].try_into().unwrap());
+    let dev = u64::from_le_bytes(b[16..24].try_into().unwrap());
+    let ino = u64::from_le_bytes(b[24..32].try_into().unwrap());
+    Stamp::from_parts(len, modified, dev, ino)
+}
+
+fn encode_stamp_entries(entries: &[StampEntry]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(STAMP_MAGIC.len() + entries.len() * STAMP_ENTRY_BYTES);
+    out.extend_from_slice(STAMP_MAGIC);
+    for e in entries {
+        out.extend_from_slice(&e.path_hash);
+        encode_stamp(e.file.stat, &mut out);
+        encode_stamp(e.file.lstat, &mut out);
+        out.extend_from_slice(&e.file.hash);
+    }
+    out
+}
+
+fn decode_stamp_entries(bytes: &[u8]) -> Option<Vec<StampEntry>> {
+    let rest = bytes.strip_prefix(STAMP_MAGIC)?;
+    if rest.len() % STAMP_ENTRY_BYTES != 0 {
+        return None;
+    }
+    let count = (rest.len() / STAMP_ENTRY_BYTES).min(MAX_STAMP_ENTRIES);
+    let mut out = Vec::with_capacity(count);
+    for chunk in rest.chunks_exact(STAMP_ENTRY_BYTES).take(count) {
+        let path_hash: Hash = chunk[0..32].try_into().unwrap();
+        let stat = decode_stamp(&chunk[32..64]);
+        let lstat = decode_stamp(&chunk[64..96]);
+        let hash: Hash = chunk[96..128].try_into().unwrap();
+        out.push(StampEntry { path_hash, file: VerifiedFile { stat, lstat, hash } });
+    }
+    Some(out)
 }
 
 // Parallel validators can each encounter large stock artifacts. Keep only a
@@ -53,8 +100,8 @@ fn path_stamp_key(path: &Path) -> Hash {
 /// `~/.cache/leap/file-stamps/<ws_hash>.bin`. Keys are BLAKE3 hashes of paths stored in a single
 /// sorted flat `Vec<StampEntry>` (zero per-entry heap allocations) so loading, binary search, and
 /// releasing before `fork()` keep memory minimal. Only files already older than `plan_cache::RACY`
-/// whose `(lstat, stat)` held unchanged across the read are ever persisted, so a warm repeat
-/// edit validates unchanged `.olean`/`.ir`/`.trace` and read files via `lstat`+`stat` alone
+/// whose `(lstat, stat)` held unchanged across the read are ever persisted, so a warm repeat edit
+/// validates unchanged `.lean`/`.olean`/`.ir`/`.trace` and read files via `lstat`+`stat` alone
 /// while any edit, truncation, atomic replace, deletion, or symlink retargeting forces re-hashing.
 struct FileStampStore {
     path: PathBuf,
@@ -68,11 +115,7 @@ impl FileStampStore {
         let path = stamps_dir.join(format!("{}.bin", &ws_hash[..32]));
         let mut loaded: Vec<StampEntry> = std::fs::read(&path)
             .ok()
-            .and_then(|bytes| bytes.strip_prefix(STAMP_MAGIC).and_then(|rest| bincode::deserialize::<Vec<StampEntry>>(rest).ok()))
-            .map(|mut items| {
-                items.truncate(MAX_STAMP_ENTRIES);
-                items
-            })
+            .and_then(|bytes| decode_stamp_entries(&bytes))
             .unwrap_or_default();
         if !loaded.is_sorted_by_key(|e| e.path_hash) {
             loaded.sort_unstable_by_key(|e| e.path_hash);
@@ -88,27 +131,24 @@ impl FileStampStore {
             .map(|idx| self.loaded[idx].file)
     }
 
-    fn verify_blake3(&self, path: &Path, expected_hex: &str) -> bool {
-        let Ok(expected) = crate::artifact::of_hex(expected_hex) else { return false };
-        let Some((cur_lstat, cur_stat)) = crate::build::plan_cache::file_stamps(path) else {
-            return false;
-        };
+    fn digest_for_file(&self, path: &Path) -> Option<Hash> {
+        let (cur_lstat, cur_stat) = crate::build::plan_cache::file_stamps(path)?;
         let key = path_stamp_key(path);
         if let Some(rec) = self.lookup_loaded(&key)
             && rec.lstat == cur_lstat
             && rec.stat == cur_stat
         {
-            return rec.hash == expected;
+            return Some(rec.hash);
         }
         if let Ok(dirty) = self.dirty.lock()
             && let Some(rec) = dirty.get(&key)
             && rec.lstat == cur_lstat
             && rec.stat == cur_stat
         {
-            return rec.hash == expected;
+            return Some(rec.hash);
         }
         let before = crate::build::plan_cache::now();
-        let Some(actual) = file_digest(path) else { return false };
+        let actual = file_digest(path)?;
         if cur_stat.settled(before)
             && cur_lstat.settled(before)
             && crate::build::plan_cache::file_stamps(path) == Some((cur_lstat, cur_stat))
@@ -117,7 +157,13 @@ impl FileStampStore {
         {
             dirty.insert(key, VerifiedFile { stat: cur_stat, lstat: cur_lstat, hash: actual });
         }
-        actual == expected
+        Some(actual)
+    }
+
+    #[cfg(test)]
+    fn verify_blake3(&self, path: &Path, expected_hex: &str) -> bool {
+        let Ok(expected) = crate::artifact::of_hex(expected_hex) else { return false };
+        self.digest_for_file(path).is_some_and(|actual| actual == expected)
     }
 
     fn flush(&self) {
@@ -143,10 +189,7 @@ impl FileStampStore {
         if std::fs::create_dir_all(dir).is_err() {
             return;
         }
-        let Ok(body) = bincode::serialize(&merged) else { return };
-        let mut out = Vec::with_capacity(STAMP_MAGIC.len() + body.len());
-        out.extend_from_slice(STAMP_MAGIC);
-        out.extend_from_slice(&body);
+        let out = encode_stamp_entries(&merged);
         let seq = STAMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let staging = self.path.with_extension(format!("bin.tmp-{}-{seq}", std::process::id()));
         if std::fs::write(&staging, &out).is_ok() {
@@ -219,13 +262,422 @@ pub(crate) struct Unverified {
     scoped: serde_json::Value,
 }
 
+#[derive(Default)]
+enum RawReadHash {
+    #[default]
+    Missing,
+    Null,
+    Str(String),
+    Invalid,
+}
+
+fn drain_seq<'de, A: serde::de::SeqAccess<'de>>(mut seq: A) -> Result<(), A::Error> {
+    while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+    Ok(())
+}
+
+fn drain_map<'de, A: serde::de::MapAccess<'de>>(mut map: A) -> Result<(), A::Error> {
+    while map.next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?.is_some() {}
+    Ok(())
+}
+
+macro_rules! ignore_non_matching_json {
+    ($ret:expr, $($kind:ident),* $(,)?) => {
+        $(ignore_non_matching_json!(@one $kind, $ret);)*
+    };
+    (@one bool, $ret:expr) => {
+        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok($ret) }
+    };
+    (@one i64, $ret:expr) => {
+        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok($ret) }
+    };
+    (@one u64, $ret:expr) => {
+        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok($ret) }
+    };
+    (@one f64, $ret:expr) => {
+        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok($ret) }
+    };
+    (@one str, $ret:expr) => {
+        fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok($ret) }
+    };
+    (@one bytes, $ret:expr) => {
+        fn visit_bytes<E: serde::de::Error>(self, _: &[u8]) -> Result<Self::Value, E> { Ok($ret) }
+    };
+    (@one unit, $ret:expr) => {
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok($ret) }
+    };
+    (@one seq, $ret:expr) => {
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            drain_seq(seq)?;
+            Ok($ret)
+        }
+    };
+    (@one map, $ret:expr) => {
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            drain_map(map)?;
+            Ok($ret)
+        }
+    };
+}
+
+fn deserialize_raw_hash<'de, D>(de: D) -> Result<RawReadHash, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct V;
+    impl<'de> serde::de::Visitor<'de> for V {
+        type Value = RawReadHash;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a string, null, or ignored JSON value")
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(RawReadHash::Null)
+        }
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            Ok(RawReadHash::Str(v.to_owned()))
+        }
+        fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+            Ok(RawReadHash::Str(v))
+        }
+        ignore_non_matching_json!(RawReadHash::Invalid, bool, i64, u64, f64, bytes, seq, map);
+    }
+    de.deserialize_any(V)
+}
+
+struct RawReadHashField(RawReadHash);
+
+impl<'de> serde::Deserialize<'de> for RawReadHashField {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        deserialize_raw_hash(de).map(Self)
+    }
+}
+
+enum NullableStrField {
+    Null,
+    Str(String),
+    Invalid,
+}
+
+impl<'de> serde::Deserialize<'de> for NullableStrField {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = NullableStrField;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a string, null, or ignored JSON value")
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(NullableStrField::Null)
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(NullableStrField::Str(v.to_owned()))
+            }
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(NullableStrField::Str(v))
+            }
+            ignore_non_matching_json!(NullableStrField::Invalid, bool, i64, u64, f64, bytes, seq, map);
+        }
+        de.deserialize_any(V)
+    }
+}
+
+struct RawReadEntry {
+    kind: Option<String>,
+    path: Option<String>,
+    hash: RawReadHash,
+}
+
+enum RawReadItem {
+    Obj(RawReadEntry),
+    Invalid,
+}
+
+impl<'de> serde::Deserialize<'de> for RawReadItem {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = RawReadItem;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a read object or ignored JSON value")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut kind = None;
+                let mut path = None;
+                let mut hash = RawReadHash::Missing;
+                let mut seen_kind = false;
+                let mut seen_path = false;
+                let mut seen_hash = false;
+                let mut invalid = false;
+                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "kind" => {
+                            if seen_kind {
+                                invalid = true;
+                                let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                            } else {
+                                seen_kind = true;
+                                match map.next_value::<NullableStrField>()? {
+                                    NullableStrField::Null => kind = None,
+                                    NullableStrField::Str(s) => kind = Some(s),
+                                    NullableStrField::Invalid => invalid = true,
+                                }
+                            }
+                        }
+                        "path" => {
+                            if seen_path {
+                                invalid = true;
+                                let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                            } else {
+                                seen_path = true;
+                                match map.next_value::<NullableStrField>()? {
+                                    NullableStrField::Null => path = None,
+                                    NullableStrField::Str(s) => path = Some(s),
+                                    NullableStrField::Invalid => invalid = true,
+                                }
+                            }
+                        }
+                        "hash" => {
+                            if seen_hash {
+                                invalid = true;
+                                let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                            } else {
+                                seen_hash = true;
+                                hash = map.next_value::<RawReadHashField>()?.0;
+                            }
+                        }
+                        _ => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                if invalid {
+                    Ok(RawReadItem::Invalid)
+                } else {
+                    Ok(RawReadItem::Obj(RawReadEntry { kind, path, hash }))
+                }
+            }
+            ignore_non_matching_json!(RawReadItem::Invalid, bool, i64, u64, f64, str, bytes, unit, seq);
+        }
+        de.deserialize_any(V)
+    }
+}
+
+enum RawStockItem {
+    Pair(String, String),
+    Invalid,
+}
+
+impl<'de> serde::Deserialize<'de> for RawStockItem {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = RawStockItem;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a [path, hash] pair or ignored JSON value")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let first = match seq.next_element::<RawOptStringField>()? {
+                    Some(RawOptStringField(RawOptString::Str(s))) => s,
+                    Some(_) => {
+                        drain_seq(seq)?;
+                        return Ok(RawStockItem::Invalid);
+                    }
+                    None => return Ok(RawStockItem::Invalid),
+                };
+                let second = match seq.next_element::<RawOptStringField>()? {
+                    Some(RawOptStringField(RawOptString::Str(s))) => s,
+                    Some(_) => {
+                        drain_seq(seq)?;
+                        return Ok(RawStockItem::Invalid);
+                    }
+                    None => return Ok(RawStockItem::Invalid),
+                };
+                if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                    drain_seq(seq)?;
+                    return Ok(RawStockItem::Invalid);
+                }
+                Ok(RawStockItem::Pair(first, second))
+            }
+            ignore_non_matching_json!(RawStockItem::Invalid, bool, i64, u64, f64, str, bytes, unit, map);
+        }
+        de.deserialize_any(V)
+    }
+}
+
+#[derive(Default)]
+enum RawOptString {
+    #[default]
+    Missing,
+    Str(String),
+    Other,
+}
+
+impl RawOptString {
+    fn is_present(&self) -> bool {
+        !matches!(self, Self::Missing)
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Str(s) => Some(s.as_str()),
+            Self::Missing | Self::Other => None,
+        }
+    }
+}
+
+fn deserialize_raw_opt_string<'de, D>(de: D) -> Result<RawOptString, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct V;
+    impl<'de> serde::de::Visitor<'de> for V {
+        type Value = RawOptString;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a string or ignored JSON value")
+        }
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            Ok(RawOptString::Str(v.to_owned()))
+        }
+        fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+            Ok(RawOptString::Str(v))
+        }
+        ignore_non_matching_json!(RawOptString::Other, bool, i64, u64, f64, bytes, unit, seq, map);
+    }
+    de.deserialize_any(V)
+}
+
+struct RawOptStringField(RawOptString);
+
+impl<'de> serde::Deserialize<'de> for RawOptStringField {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        deserialize_raw_opt_string(de).map(Self)
+    }
+}
+
+fn deserialize_opt_bool<'de, D>(de: D) -> Result<Option<bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct V;
+    impl<'de> serde::de::Visitor<'de> for V {
+        type Value = Option<bool>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a boolean or ignored JSON value")
+        }
+        fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
+            Ok(Some(v))
+        }
+        ignore_non_matching_json!(None, i64, u64, f64, str, bytes, unit, seq, map);
+    }
+    de.deserialize_any(V)
+}
+
+fn deserialize_opt_vec<'de, D, T>(de: D) -> Result<Option<Vec<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    struct V<T>(std::marker::PhantomData<T>);
+    impl<'de, T: serde::Deserialize<'de>> serde::de::Visitor<'de> for V<T> {
+        type Value = Option<Vec<T>>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an array or ignored JSON value")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+            while let Some(item) = seq.next_element::<T>()? {
+                out.push(item);
+            }
+            Ok(Some(out))
+        }
+        ignore_non_matching_json!(None, bool, i64, u64, f64, str, bytes, unit, map);
+    }
+    de.deserialize_any(V(std::marker::PhantomData))
+}
+
+fn deserialize_opt_self_digests<'de, D>(de: D) -> Result<Option<crate::build::interface::SelfDigests>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct V;
+    impl<'de> serde::de::Visitor<'de> for V {
+        type Value = Option<crate::build::interface::SelfDigests>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a 3- or 4-element array of hex digests or ignored JSON value")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut hashes = [[0u8; 32]; 4];
+            let mut count = 0usize;
+            let mut valid = true;
+            while let Some(RawOptStringField(s)) = seq.next_element::<RawOptStringField>()? {
+                if valid && count < 4 {
+                    if let RawOptString::Str(hex) = s
+                        && let Ok(h) = crate::artifact::of_hex(&hex)
+                    {
+                        hashes[count] = h;
+                    } else {
+                        valid = false;
+                    }
+                } else {
+                    valid = false;
+                }
+                count += 1;
+            }
+            if !valid {
+                return Ok(None);
+            }
+            match count {
+                3 => Ok(Some(crate::build::interface::SelfDigests {
+                    pub_hash: hashes[0],
+                    meta_hash: hashes[1],
+                    all_hash: hashes[2],
+                    kernel_pub_hash: hashes[2],
+                })),
+                4 => Ok(Some(crate::build::interface::SelfDigests {
+                    pub_hash: hashes[0],
+                    meta_hash: hashes[1],
+                    all_hash: hashes[2],
+                    kernel_pub_hash: hashes[3],
+                })),
+                _ => Ok(None),
+            }
+        }
+        ignore_non_matching_json!(None, bool, i64, u64, f64, str, bytes, unit, map);
+    }
+    de.deserialize_any(V)
+}
+
+#[derive(serde::Deserialize)]
+struct RawIndexEntry {
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    path_dependent: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_raw_opt_string")]
+    artifact: RawOptString,
+    #[serde(default, deserialize_with = "deserialize_raw_opt_string")]
+    messages: RawOptString,
+    #[serde(default, deserialize_with = "deserialize_opt_vec")]
+    reads: Option<Vec<RawReadItem>>,
+    #[serde(default, deserialize_with = "deserialize_opt_vec")]
+    stock_files: Option<Vec<RawStockItem>>,
+    #[serde(default, deserialize_with = "deserialize_raw_opt_string")]
+    source_path: RawOptString,
+    #[serde(default, deserialize_with = "deserialize_raw_opt_string")]
+    real_source_path: RawOptString,
+    #[serde(default, deserialize_with = "deserialize_raw_opt_string")]
+    workspace: RawOptString,
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    stand_in: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_opt_self_digests")]
+    self_digests: Option<crate::build::interface::SelfDigests>,
+}
+
 /// Candidate entry read from an index file before validating its `stock_files` and `reads` hashes,
 /// enabling `cached_prefix` to walk topological artifact hashes first and validate files in parallel.
 pub(crate) struct CandidateEntry {
     pub(crate) artifact: Hash,
     messages: String,
-    reads_json: Vec<serde_json::Value>,
-    stock_files_json: Vec<(String, String)>,
+    reads: Vec<RawReadItem>,
+    stock_files: Vec<(String, Hash)>,
     norm_src: PathBuf,
     path_dependent: bool,
     pub(crate) from_stand_in: bool,
@@ -236,8 +688,8 @@ pub(crate) struct CandidateEntry {
 impl CandidateEntry {
     /// Whether validating this candidate can consult the workspace's `FileStampStore` (`verify_blake3`).
     pub(crate) fn needs_file_stamps(&self) -> bool {
-        !self.stock_files_json.is_empty()
-            || self.reads_json.iter().any(|r| r.get("hash").is_some_and(|h| h.is_string()))
+        !self.stock_files.is_empty()
+            || self.reads.iter().any(|r| matches!(r, RawReadItem::Obj(e) if matches!(e.hash, RawReadHash::Str(_))))
     }
 }
 
@@ -341,12 +793,12 @@ impl UserCache {
         std::fs::read_dir(&self.read_index).ok().and_then(|mut it| it.next()).is_some()
     }
 
-    fn verify_blake3(&self, path: &Path, expected_hex: &str, canon_ws: Option<&Path>) -> bool {
+    fn digest_for_file(&self, path: &Path, canon_ws: Option<&Path>) -> Option<Hash> {
         if let (Some(dir), Some(ws)) = (&self.stamps_dir, canon_ws) {
             if let Ok(guard) = self.file_stamps.read()
                 && let Some(store) = guard.as_ref()
             {
-                return store.verify_blake3(path, expected_hex);
+                return store.digest_for_file(path);
             }
             if let Ok(mut w) = self.file_stamps.write()
                 && w.is_none()
@@ -356,11 +808,36 @@ impl UserCache {
             if let Ok(guard) = self.file_stamps.read()
                 && let Some(store) = guard.as_ref()
             {
-                return store.verify_blake3(path, expected_hex);
+                return store.digest_for_file(path);
             }
         }
-        std::fs::metadata(path).is_ok_and(|m| m.is_file())
-            && file_digest(path).is_some_and(|hash| blake3::Hash::from(hash).to_hex().as_str() == expected_hex)
+        std::fs::metadata(path).ok().filter(|m| m.is_file())?;
+        file_digest(path)
+    }
+
+    fn verify_blake3_hash(&self, path: &Path, expected: &Hash, canon_ws: Option<&Path>) -> bool {
+        self.digest_for_file(path, canon_ws).is_some_and(|actual| actual == *expected)
+    }
+
+    fn verify_blake3(&self, path: &Path, expected_hex: &str, canon_ws: Option<&Path>) -> bool {
+        let Ok(expected) = crate::artifact::of_hex(expected_hex) else { return false };
+        self.verify_blake3_hash(path, &expected, canon_ws)
+    }
+
+    /// Compute a module's key from `path`, reusing the workspace's settled `(lstat, stat) -> blake3`
+    /// file-stamp store when `stamps_dir` is active so unchanged `.lean` files avoid `open`/`read`/BLAKE3
+    /// on repeat builds while sharing one per-path digest entry across binaries, toolchains, and settings.
+    pub(crate) fn module_key_for_file(
+        &self,
+        path: &Path,
+        base: &Hash,
+        module: &str,
+        settings: &str,
+        native_key: Option<&str>,
+        canon_ws: &Path,
+    ) -> Option<Hash> {
+        let source_digest = self.digest_for_file(path, Some(canon_ws))?;
+        Some(Self::module_key_with_natives_from_digest(base, module, &source_digest, settings, native_key))
     }
 
     /// The module key of module `module`, built over the toolchain's set `base` (its identity), with source `source` and
@@ -379,9 +856,22 @@ impl UserCache {
         settings: &str,
         native_key: Option<&str>,
     ) -> Hash {
-        let mk = Self::module_key(base, module, source, settings);
+        let source_digest = *blake3::hash(source).as_bytes();
+        Self::module_key_with_natives_from_digest(base, module, &source_digest, settings, native_key)
+    }
+
+    fn module_key_with_natives_from_digest(
+        base: &Hash,
+        module: &str,
+        source_digest: &Hash,
+        settings: &str,
+        native_key: Option<&str>,
+    ) -> Hash {
+        let mk = Self::module_key_of_digest(env!("LEAP_BUILD_ID"), base, module, source_digest, settings);
         let Some(nk) = native_key else { return mk };
-        let mut h = blake3::Hasher::new_derive_key("leap module cache v3: module+natives");
+        static H: std::sync::LazyLock<blake3::Hasher> =
+            std::sync::LazyLock::new(|| blake3::Hasher::new_derive_key("leap module cache v3: module+natives"));
+        let mut h = H.clone();
         h.update(&mk);
         h.update(&(nk.len() as u64).to_le_bytes());
         h.update(nk.as_bytes());
@@ -390,10 +880,17 @@ impl UserCache {
 
     /// [`UserCache::module_key`] as the binary of build identity `build` computes it.
     fn module_key_of(build: &str, base: &Hash, module: &str, source: &[u8], settings: &str) -> Hash {
-        let mut h = blake3::Hasher::new_derive_key("leap module cache v3: module");
+        let source_digest = *blake3::hash(source).as_bytes();
+        Self::module_key_of_digest(build, base, module, &source_digest, settings)
+    }
+
+    fn module_key_of_digest(build: &str, base: &Hash, module: &str, source_digest: &Hash, settings: &str) -> Hash {
+        static H: std::sync::LazyLock<blake3::Hasher> =
+            std::sync::LazyLock::new(|| blake3::Hasher::new_derive_key("leap module cache v4: module"));
+        let mut h = H.clone();
         h.update(build.as_bytes());
         h.update(base);
-        for part in [module.as_bytes(), source, settings.as_bytes()] {
+        for part in [module.as_bytes(), source_digest.as_slice(), settings.as_bytes()] {
             h.update(&(part.len() as u64).to_le_bytes());
             h.update(part);
         }
@@ -402,7 +899,9 @@ impl UserCache {
 
     /// The key of the module of module key `module` with direct imports' artifacts `imports`.
     pub(crate) fn key(module: &Hash, imports: &[Hash]) -> Hash {
-        let mut h = blake3::Hasher::new_derive_key("leap module cache v3");
+        static H: std::sync::LazyLock<blake3::Hasher> =
+            std::sync::LazyLock::new(|| blake3::Hasher::new_derive_key("leap module cache v3"));
+        let mut h = H.clone();
         h.update(module);
         for import in imports {
             h.update(import);
@@ -413,7 +912,9 @@ impl UserCache {
     /// The interface-keyed cache key of the module of module key `module`, module-system flag `is_module`, and
     /// visibility-projected `import_trace` (`build::interface::compute_import_and_trans`).
     pub(crate) fn interface_key(module: &Hash, is_module: bool, import_trace: &Hash) -> Hash {
-        let mut h = blake3::Hasher::new_derive_key("leap module cache v3: iface");
+        static H: std::sync::LazyLock<blake3::Hasher> =
+            std::sync::LazyLock::new(|| blake3::Hasher::new_derive_key("leap module cache v3: iface"));
+        let mut h = H.clone();
         h.update(module);
         h.update(&[u8::from(is_module)]);
         h.update(import_trace);
@@ -497,43 +998,15 @@ impl UserCache {
         canon_ws: &Path,
         expected_artifact: Option<&Hash>,
     ) -> StandInLookup {
-        let skey = stand_in_key(key, canon_ws, norm_src, real_src);
-        let Some((path, entry)) = self.read_index(&skey) else {
+        let Some(cand) = self.read_stand_in_candidate(key, norm_src, real_src, canon_ws) else {
             return StandInLookup::Miss;
         };
-        if entry.get("workspace").and_then(|v| v.as_str()) != Some(canon_ws.to_string_lossy().as_ref()) {
-            return StandInLookup::Miss;
+        if let Some(expected) = expected_artifact
+            && cand.artifact != *expected
+        {
+            return StandInLookup::OtherArtifact;
         }
-        if let Some(expected) = expected_artifact {
-            let Some(hex) = entry.get("artifact").and_then(|v| v.as_str()) else {
-                return StandInLookup::Miss;
-            };
-            let Ok(artifact) = crate::artifact::of_hex(hex) else {
-                return StandInLookup::Miss;
-            };
-            if artifact != *expected {
-                return StandInLookup::OtherArtifact;
-            }
-        }
-        let Some(stock_files_json) = entry.get("stock_files").and_then(|v| v.as_array()) else {
-            return StandInLookup::Miss;
-        };
-        if stock_files_json.is_empty() {
-            return StandInLookup::Miss;
-        }
-        let mut stock_files = Vec::with_capacity(stock_files_json.len());
-        for item in stock_files_json {
-            let (Some(file), Some(hash)) = (item[0].as_str(), item[1].as_str()) else {
-                return StandInLookup::Miss;
-            };
-            // Verify the recorded current path directly (without canonicalizing away symlinks) so retargeting a
-            // symlink invalidates even if the old target file still exists on disk.
-            if !self.verify_blake3(Path::new(file), hash, Some(canon_ws)) {
-                return StandInLookup::Miss;
-            }
-            stock_files.push(PathBuf::from(file));
-        }
-        match self.validate_entry(&entry, &path, norm_src, Some(canon_ws), Some((norm_src, real_src)), stock_files, true) {
+        match self.validate_candidate_ref(&cand, canon_ws) {
             Some(entry) => StandInLookup::Hit(entry),
             None => StandInLookup::Miss,
         }
@@ -566,17 +1039,17 @@ impl UserCache {
                 other_stand_in = Some(cand);
             }
         }
-        if let Some((path, entry)) = self.read_index(key) {
-            let (cand_path, cand_entry, scoped) = if entry.get("path_dependent").and_then(|v| v.as_bool()) == Some(true) {
+        if let Some((path, entry)) = self.read_index_typed(key) {
+            let (cand_path, cand_entry, scoped) = if entry.path_dependent == Some(true) {
                 let path_key = key_for_path(key, norm_src, real_src);
-                self.read_index(&path_key).map(|(p, e)| (p, e, true))
+                self.read_index_typed(&path_key).map(|(p, e)| (p, e, true))
             } else {
                 Some((path, entry, false))
             }
             .map_or((None, None, false), |(p, e, s)| (Some(p), Some(e), s));
             if let (Some(cand_path), Some(cand_entry)) = (cand_path, cand_entry)
                 && let Some(cand) = self.parse_candidate(
-                    &cand_entry,
+                    cand_entry,
                     &cand_path,
                     norm_src,
                     scoped.then_some((norm_src, real_src)),
@@ -609,33 +1082,40 @@ impl UserCache {
         canon_ws: &Path,
     ) -> Option<CandidateEntry> {
         let skey = stand_in_key(key, canon_ws, norm_src, real_src);
-        let (path, entry) = self.read_index(&skey)?;
-        if entry.get("workspace").and_then(|v| v.as_str()) != Some(canon_ws.to_string_lossy().as_ref()) {
+        let (path, mut entry) = self.read_index_typed(&skey)?;
+        if entry.workspace.as_str() != Some(canon_ws.to_string_lossy().as_ref()) {
             return None;
         }
-        let stock_files_json = entry.get("stock_files").and_then(|v| v.as_array())?;
-        if stock_files_json.is_empty() {
+        let stock_files_raw = entry.stock_files.take()?;
+        if stock_files_raw.is_empty() {
             return None;
         }
-        let mut stock_files = Vec::with_capacity(stock_files_json.len());
-        for item in stock_files_json {
-            let (Some(file), Some(hash)) = (item[0].as_str(), item[1].as_str()) else { return None };
-            stock_files.push((file.to_owned(), hash.to_owned()));
+        let mut stock_files = Vec::with_capacity(stock_files_raw.len());
+        for item in stock_files_raw {
+            let RawStockItem::Pair(file, hash_hex) = item else { return None };
+            let hash = crate::artifact::of_hex(&hash_hex).ok()?;
+            stock_files.push((file, hash));
         }
-        self.parse_candidate(&entry, &path, norm_src, Some((norm_src, real_src)), stock_files, true, true)
+        self.parse_candidate(entry, &path, norm_src, Some((norm_src, real_src)), stock_files, true, true)
     }
 
     /// Phase 2 of batch lookup: validate `stock_files`, `reads`, and `missing_reads` of a [`CandidateEntry`].
     pub(crate) fn validate_candidate_ref(&self, cand: &CandidateEntry, canon_ws: &Path) -> Option<Entry> {
-        let mut stock_files = Vec::with_capacity(cand.stock_files_json.len());
-        for (file, hash) in &cand.stock_files_json {
-            if !self.verify_blake3(Path::new(file), hash, Some(canon_ws)) {
+        self.validate_candidate_ref_in(cand, Some(canon_ws))
+    }
+
+    fn validate_candidate_ref_in(&self, cand: &CandidateEntry, canon_ws: Option<&Path>) -> Option<Entry> {
+        let mut stock_files = Vec::with_capacity(cand.stock_files.len());
+        for (file, hash) in &cand.stock_files {
+            // Verify the recorded current path directly (without canonicalizing away symlinks) so retargeting a
+            // symlink invalidates even if the old target file still exists on disk.
+            if !self.verify_blake3_hash(Path::new(file), hash, canon_ws) {
                 return None;
             }
             stock_files.push(PathBuf::from(file));
         }
         let (reads, missing_reads, has_external_abs) =
-            self.validate_reads(&cand.reads_json, &cand.norm_src, Some(canon_ws), cand.path_dependent)?;
+            self.validate_reads_typed(&cand.reads, &cand.norm_src, canon_ws, cand.path_dependent)?;
         Some(Entry {
             artifact: cand.artifact,
             messages: cand.messages.clone(),
@@ -652,46 +1132,49 @@ impl UserCache {
     #[allow(clippy::too_many_arguments)]
     fn parse_candidate(
         &self,
-        entry: &serde_json::Value,
+        entry: RawIndexEntry,
         path: &Path,
         source: &Path,
         expected_source_path: Option<(&Path, &Path)>,
-        stock_files_json: Vec<(String, String)>,
+        stock_files: Vec<(String, Hash)>,
         path_dependent: bool,
         from_stand_in: bool,
     ) -> Option<CandidateEntry> {
         if let Some((norm_src, real_src)) = expected_source_path {
-            if entry.get("source_path").and_then(|v| v.as_str()) != Some(norm_src.to_string_lossy().as_ref()) {
+            if entry.source_path.as_str() != Some(norm_src.to_string_lossy().as_ref()) {
                 return None;
             }
-            if entry.get("real_source_path").and_then(|v| v.as_str()) != Some(real_src.to_string_lossy().as_ref()) {
+            if entry.real_source_path.as_str() != Some(real_src.to_string_lossy().as_ref()) {
                 return None;
             }
-        } else if entry.get("source_path").is_some()
-            || entry.get("real_source_path").is_some()
-            || entry.get("workspace").is_some()
+        } else if entry.source_path.is_present()
+            || entry.real_source_path.is_present()
+            || entry.workspace.is_present()
         {
             return None;
         }
-        let artifact = crate::artifact::of_hex(entry["artifact"].as_str().expect("an index entry's artifact"))
+        let artifact = crate::artifact::of_hex(entry.artifact.as_str().expect("an index entry's artifact"))
             .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let stored = crate::artifact::path(&self.read_store, &artifact);
         if !stored.is_file() || crate::build::partial::evicted(&artifact, &stored) {
             return None;
         }
-        let reads_json = entry["reads"].as_array().expect("an index entry's reads").clone();
-        let messages = entry["messages"].as_str().expect("an index entry's messages").to_owned();
-        let self_digests = entry.get("self_digests").and_then(|v| serde_json::from_value(v.clone()).ok());
+        let reads = entry.reads.expect("an index entry's reads");
+        let messages = match entry.messages {
+            RawOptString::Str(s) => s,
+            RawOptString::Missing | RawOptString::Other => panic!("an index entry's messages"),
+        };
+        let self_digests = entry.self_digests;
         let stand_in = if from_stand_in {
             Some(true)
         } else {
-            entry.get("stand_in").and_then(|v| v.as_bool())
+            entry.stand_in
         };
         Some(CandidateEntry {
             artifact,
             messages,
-            reads_json,
-            stock_files_json,
+            reads,
+            stock_files,
             norm_src: source.to_path_buf(),
             path_dependent,
             from_stand_in,
@@ -718,8 +1201,8 @@ impl UserCache {
         real_src: Option<&Path>,
         canon_ws: Option<&Path>,
     ) -> Option<Entry> {
-        let (path, entry) = self.read_index(key)?;
-        if entry.get("path_dependent").and_then(|v| v.as_bool()) == Some(true) {
+        let (path, entry) = self.read_index_typed(key)?;
+        let cand = if entry.path_dependent == Some(true) {
             let owned_real;
             let real_src = match real_src {
                 Some(r) => r,
@@ -729,18 +1212,15 @@ impl UserCache {
                 }
             };
             let path_key = key_for_path(key, norm_src, real_src);
-            let (scoped_path, scoped_entry) = self.read_index(&path_key)?;
-            return self.validate_entry(&scoped_entry, &scoped_path, norm_src, canon_ws, Some((norm_src, real_src)), Vec::new(), true);
-        }
-        self.validate_entry(&entry, &path, norm_src, canon_ws, None, Vec::new(), false)
+            let (scoped_path, scoped_entry) = self.read_index_typed(&path_key)?;
+            self.parse_candidate(scoped_entry, &scoped_path, norm_src, Some((norm_src, real_src)), Vec::new(), true, false)?
+        } else {
+            self.parse_candidate(entry, &path, norm_src, None, Vec::new(), false, false)?
+        };
+        self.validate_candidate_ref_in(&cand, canon_ws)
     }
 
-    fn read_index(&self, key: &Hash) -> Option<(PathBuf, serde_json::Value)> {
-        let read = |path: PathBuf| match std::fs::read_to_string(&path) {
-            Ok(text) => Some((path, text)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => panic!("{}: {e}", path.display()),
-        };
+    fn read_index_text(&self, key: &Hash) -> Option<(PathBuf, String)> {
         let name = crate::artifact::hex(key);
         let local = self.read_index.join(&name);
         // An archive's staged entry is read where the cache has none, and over a path-dependent marker, which admitting
@@ -749,68 +1229,28 @@ impl UserCache {
             Some(staged) if !local.exists() || yields_to(&local, &staged) => staged,
             _ => local,
         };
-        let (path, text) = read(path)?;
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Some((path, text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => panic!("{}: {e}", path.display()),
+        }
+    }
+
+    fn read_index(&self, key: &Hash) -> Option<(PathBuf, serde_json::Value)> {
+        let (path, text) = self.read_index_text(key)?;
         let entry: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         Some((path, entry))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn validate_entry(
-        &self,
-        entry: &serde_json::Value,
-        path: &Path,
-        source: &Path,
-        canon_ws: Option<&Path>,
-        expected_source_path: Option<(&Path, &Path)>,
-        stock_files: Vec<PathBuf>,
-        path_dependent: bool,
-    ) -> Option<Entry> {
-        if let Some((norm_src, real_src)) = expected_source_path {
-            if entry.get("source_path").and_then(|v| v.as_str()) != Some(norm_src.to_string_lossy().as_ref()) {
-                return None;
-            }
-            if entry.get("real_source_path").and_then(|v| v.as_str()) != Some(real_src.to_string_lossy().as_ref()) {
-                return None;
-            }
-        } else if entry.get("source_path").is_some()
-            || entry.get("real_source_path").is_some()
-            || entry.get("workspace").is_some()
-        {
-            return None;
-        }
-        let artifact = crate::artifact::of_hex(entry["artifact"].as_str().expect("an index entry's artifact"))
-            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        // An artifact the store no longer has (pruned) leaves the module to build.
-        let stored = crate::artifact::path(&self.read_store, &artifact);
-        if !stored.is_file() || crate::build::partial::evicted(&artifact, &stored) { return None; }
-        let (reads, missing_reads, has_external_abs) = self.validate_reads(
-            entry["reads"].as_array().expect("an index entry's reads"),
-            source,
-            canon_ws,
-            expected_source_path.is_some(),
-        )?;
-        let self_digests = entry.get("self_digests").and_then(|v| serde_json::from_value(v.clone()).ok());
-        let stand_in = if !stock_files.is_empty() {
-            Some(true)
-        } else {
-            entry.get("stand_in").and_then(|v| v.as_bool())
-        };
-        Some(Entry {
-            artifact,
-            messages: entry["messages"].as_str().expect("an index entry's messages").to_owned(),
-            reads,
-            missing_reads,
-            stock_files,
-            path_dependent,
-            has_external_abs,
-            stand_in,
-            self_digests,
-        })
+    fn read_index_typed(&self, key: &Hash) -> Option<(PathBuf, RawIndexEntry)> {
+        let (path, text) = self.read_index_text(key)?;
+        let entry: RawIndexEntry = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        Some((path, entry))
     }
 
-    fn validate_reads(
+    fn validate_reads_typed(
         &self,
-        reads_json: &[serde_json::Value],
+        reads_raw: &[RawReadItem],
         source: &Path,
         canon_ws: Option<&Path>,
         allow_abs: bool,
@@ -819,17 +1259,17 @@ impl UserCache {
         let mut reads = Vec::new();
         let mut missing_reads = Vec::new();
         let mut has_external_abs = false;
-        for read in reads_json {
-            let obj = read.as_object()?;
-            let kind = obj.get("kind").and_then(|v| v.as_str())?;
-            let raw_path = obj.get("path").and_then(|v| v.as_str())?;
+        for item in reads_raw {
+            let RawReadItem::Obj(entry) = item else { return None };
+            let kind = entry.kind.as_deref()?;
+            let raw_path = entry.path.as_deref()?;
             if raw_path.is_empty() {
                 return None;
             }
-            let hash = match obj.get("hash") {
-                Some(serde_json::Value::String(s)) => Some(s.as_str()),
-                Some(serde_json::Value::Null) => None,
-                _ => return None,
+            let hash = match &entry.hash {
+                RawReadHash::Str(s) => Some(s.as_str()),
+                RawReadHash::Null => None,
+                RawReadHash::Missing | RawReadHash::Invalid => return None,
             };
             let rel = Path::new(raw_path);
             let file = match kind {
@@ -1131,14 +1571,22 @@ impl UserCache {
             p => Some((p.get(0)?.as_u64()? as usize, crate::artifact::of_hex(p.get(1)?.as_str()?).ok()?)),
         };
         let (other_src, other_real) = (Path::new(other_src), Path::new(other_real));
-        let (path, scoped) = self.read_index(&key_for_path(key, other_src, other_real))?;
-        if scoped["reads"].as_array()?.iter().any(|r| r.get("kind").and_then(|k| k.as_str()) == Some("abs")) {
+        let (path, text) = self.read_index_text(&key_for_path(key, other_src, other_real))?;
+        let raw_entry: RawIndexEntry = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        if raw_entry
+            .reads
+            .as_ref()?
+            .iter()
+            .any(|r| matches!(r, RawReadItem::Obj(e) if e.kind.as_deref() == Some("abs")))
+        {
             return None;
         }
-        let mut entry = self.validate_entry(&scoped, &path, &norm_src, Some(&canon_ws), Some((other_src, other_real)), Vec::new(), true)?;
+        let cand = self.parse_candidate(raw_entry, &path, &norm_src, Some((other_src, other_real)), Vec::new(), true, false)?;
+        let mut entry = self.validate_candidate_ref(&cand, &canon_ws)?;
         if leap_only && !leap_built(self, &entry) {
             return None;
         }
+        let scoped: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         entry.path_dependent = true;
         Some(Unverified { entry, prefix, scoped })
     }
@@ -1425,7 +1873,35 @@ pub(crate) fn module_source_root(source: &Path, module_name: &str) -> Option<Pat
     Some(cur.to_path_buf())
 }
 
+fn is_clean_abs_path(bytes: &[u8]) -> bool {
+    if bytes.is_empty() || bytes[0] != b'/' {
+        return false;
+    }
+    if bytes.len() == 1 {
+        return true;
+    }
+    if bytes[bytes.len() - 1] == b'/' {
+        return false;
+    }
+    let mut i = 1usize;
+    while i < bytes.len() {
+        let start = i;
+        while i < bytes.len() && bytes[i] != b'/' {
+            i += 1;
+        }
+        let seg = &bytes[start..i];
+        if seg.is_empty() || seg == b"." || seg == b".." {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 pub(crate) fn normalize_source(source: &Path) -> PathBuf {
+    if is_clean_abs_path(source.as_os_str().as_encoded_bytes()) {
+        return source.to_path_buf();
+    }
     let abs = std::path::absolute(source).unwrap_or_else(|_| source.to_path_buf());
     let mut out = PathBuf::new();
     for comp in abs.components() {
@@ -1470,20 +1946,24 @@ pub(crate) fn canonicalize_sources(sources: &[&Path]) -> Vec<(PathBuf, PathBuf)>
     }
     let norms: Vec<PathBuf> = super::par::map(sources, |p| normalize_source(p));
     let mut unique_parents: Vec<&Path> = Vec::new();
-    let mut seen_parents: rustc_hash::FxHashSet<&Path> = rustc_hash::FxHashSet::default();
+    let mut seen_parents: rustc_hash::FxHashSet<&[u8]> = rustc_hash::FxHashSet::default();
     for norm in &norms {
         if let Some((parent, _, _)) = split_normal(norm)
-            && seen_parents.insert(parent)
+            && seen_parents.insert(parent.as_os_str().as_encoded_bytes())
         {
             unique_parents.push(parent);
         }
     }
-    let resolved_parents = super::par::map(&unique_parents, |dir| std::fs::canonicalize(dir).ok());
-    let parent_map: rustc_hash::FxHashMap<&Path, Option<PathBuf>> =
-        unique_parents.into_iter().zip(resolved_parents).collect();
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let resolved_parents = super::plan_cache::canonicalize_parents(&unique_parents, &never);
+    let parent_map: rustc_hash::FxHashMap<&[u8], Option<PathBuf>> = unique_parents
+        .into_iter()
+        .map(|p| p.as_os_str().as_encoded_bytes())
+        .zip(resolved_parents)
+        .collect();
     let reals: Vec<PathBuf> = super::par::map(&norms, |norm| {
         if let Some((parent, name, trailing_slash)) = split_normal(norm)
-            && let Some(Some(real_parent)) = parent_map.get(parent)
+            && let Some(Some(real_parent)) = parent_map.get(parent.as_os_str().as_encoded_bytes())
         {
             let candidate = real_parent.join(name);
             if let Ok(meta) = std::fs::symlink_metadata(&candidate)
@@ -1499,7 +1979,9 @@ pub(crate) fn canonicalize_sources(sources: &[&Path]) -> Vec<(PathBuf, PathBuf)>
 }
 
 fn key_for_path(key: &Hash, source: &Path, real_source: &Path) -> Hash {
-    let mut h = blake3::Hasher::new_derive_key("leap module cache v3: path");
+    static H: std::sync::LazyLock<blake3::Hasher> =
+        std::sync::LazyLock::new(|| blake3::Hasher::new_derive_key("leap module cache v3: path"));
+    let mut h = H.clone();
     h.update(key);
     for part in [source.as_os_str().as_encoded_bytes(), real_source.as_os_str().as_encoded_bytes()] {
         h.update(&(part.len() as u64).to_le_bytes());
@@ -1509,7 +1991,9 @@ fn key_for_path(key: &Hash, source: &Path, real_source: &Path) -> Hash {
 }
 
 fn stand_in_key(key: &Hash, workspace: &Path, source: &Path, real_source: &Path) -> Hash {
-    let mut h = blake3::Hasher::new_derive_key("leap module cache v4: stand-in");
+    static H: std::sync::LazyLock<blake3::Hasher> =
+        std::sync::LazyLock::new(|| blake3::Hasher::new_derive_key("leap module cache v4: stand-in"));
+    let mut h = H.clone();
     h.update(key);
     for part in [
         workspace.as_os_str().as_encoded_bytes(),
@@ -1560,18 +2044,40 @@ fn relative(dir: &Path, path: &Path) -> PathBuf {
 /// `to` as a hard link to `from`, or a copy across filesystems or where the link is refused (`fs.protected_hardlinks`,
 /// when another user owns `from`), unless it exists; a copy is written beside its place and renamed into it.
 fn link(from: &Path, to: &Path) -> std::io::Result<()> {
-    if let Ok(had) = std::fs::metadata(to) {
-        // A whole artifact replaces a partial prefix atomically, preserving existing mappings of the prefix.
+    let mut link_err = match std::fs::hard_link(from, to) {
+        Ok(()) => return Ok(()),
+        Err(e) => e,
+    };
+    if link_err.kind() == std::io::ErrorKind::NotFound {
         // The build may already hold the artifact when a concurrent prune removes the cache's copy.
-        if !std::fs::metadata(from).is_ok_and(|m| m.len() > had.len()) { return Ok(()); }
-    } else {
+        if std::fs::metadata(to).is_ok() {
+            return Ok(());
+        }
         std::fs::create_dir_all(to.parent().expect("a store's directory"))?;
         match std::fs::hard_link(from, to) {
             Ok(()) => return Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::CrossesDevices | std::io::ErrorKind::PermissionDenied) => {}
-            Err(e) => return Err(e),
+            Err(e) => link_err = e,
         }
+    }
+    match link_err.kind() {
+        std::io::ErrorKind::AlreadyExists => {
+            // A whole artifact replaces a partial prefix atomically, preserving existing mappings of the prefix.
+            if let Ok(had) = std::fs::metadata(to)
+                && !std::fs::metadata(from).is_ok_and(|m| m.len() > had.len())
+            {
+                return Ok(());
+            }
+        }
+        std::io::ErrorKind::CrossesDevices | std::io::ErrorKind::PermissionDenied => {
+            if let Ok(had) = std::fs::metadata(to) {
+                if !std::fs::metadata(from).is_ok_and(|m| m.len() > had.len()) {
+                    return Ok(());
+                }
+            } else {
+                std::fs::create_dir_all(to.parent().expect("a store's directory"))?;
+            }
+        }
+        _ => return Err(link_err),
     }
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2846,13 +3352,229 @@ mod tests {
     }
 
     #[test]
+    fn file_stamp_store_flat_format_and_module_key_for_file_cache_settled_sources() {
+        let root = std::env::temp_dir().join(format!("leap-source-key-stamps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let ws = root.join("ws");
+        let dir_a = ws.join("a");
+        let dir_b = ws.join("b");
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+        let src = dir_a.join("Mod.lean");
+        let alt = dir_b.join("Mod.lean");
+        std::fs::write(&src, b"def x : Nat := 1\n").unwrap();
+        std::fs::write(&alt, b"def x : Nat := 2\n").unwrap();
+        let link_dir = ws.join("link");
+        std::os::unix::fs::symlink(&dir_a, &link_dir).unwrap();
+        let via_link = link_dir.join("Mod.lean");
+
+        // Flat codec round-trips and rejects wrong magic or truncated payloads.
+        let sample = vec![super::StampEntry {
+            path_hash: [3u8; 32],
+            file: super::VerifiedFile {
+                stat: crate::build::plan_cache::Stamp::from_parts(17, 123_456, 7, 99),
+                lstat: crate::build::plan_cache::Stamp::from_parts(18, 123_457, 7, 100),
+                hash: [9u8; 32],
+            },
+        }];
+        let encoded = super::encode_stamp_entries(&sample);
+        assert_eq!(encoded.len(), super::STAMP_MAGIC.len() + super::STAMP_ENTRY_BYTES);
+        assert_eq!(super::decode_stamp_entries(&encoded).as_deref(), Some(sample.as_slice()));
+        assert!(super::decode_stamp_entries(&encoded[..encoded.len() - 1]).is_none());
+        assert!(super::decode_stamp_entries(b"LFSC0002garbage").is_none());
+
+        let base = [11u8; 32];
+        let base2 = [12u8; 32];
+        let expected_v1 = UserCache::module_key_with_natives(&base, "Mod", b"def x : Nat := 1\n", "opts=1", Some("n:abc"));
+        let expected_v2 = UserCache::module_key_with_natives(&base, "Mod", b"def x : Nat := 2\n", "opts=1", Some("n:abc"));
+        let expected_opts = UserCache::module_key_with_natives(&base, "Mod", b"def x : Nat := 1\n", "opts=2", Some("n:abc"));
+        let expected_nat = UserCache::module_key_with_natives(&base, "Mod", b"def x : Nat := 1\n", "opts=1", None);
+        let expected_base = UserCache::module_key_with_natives(&base2, "Mod", b"def x : Nat := 1\n", "opts=1", Some("n:abc"));
+
+        let cache = UserCache::open_in(root.join("cache"), None);
+        // Racy (<2s) file computes accurately without persisting to the stamp file.
+        assert_eq!(cache.module_key_for_file(&src, &base, "Mod", "opts=1", Some("n:abc"), &ws), Some(expected_v1));
+        cache.flush_and_release_stamps();
+        let stamps_dir = root.join("cache").join("file-stamps");
+        assert!(!stamps_dir.exists() || std::fs::read_dir(&stamps_dir).unwrap().next().is_none());
+
+        // Settled file (> RACY) persists and reloads across sessions, and stays distinct across settings/native/base.
+        let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+        for p in [&src, &alt] {
+            std::fs::File::options().write(true).open(p).unwrap().set_modified(old_time).unwrap();
+        }
+        assert_eq!(cache.module_key_for_file(&src, &base, "Mod", "opts=1", Some("n:abc"), &ws), Some(expected_v1));
+        assert_eq!(cache.module_key_for_file(&via_link, &base, "Mod", "opts=1", Some("n:abc"), &ws), Some(expected_v1));
+        cache.flush_and_release_stamps();
+
+        let reloaded = UserCache::open_in(root.join("cache"), None);
+        reloaded.preload_stamps(&ws);
+        let key_hash = super::path_stamp_key(&src);
+        let expected_digest = *blake3::hash(b"def x : Nat := 1\n").as_bytes();
+        {
+            let guard = reloaded.file_stamps.read().unwrap();
+            let store = guard.as_ref().unwrap();
+            assert_eq!(store.loaded.len(), 2, "only one per-path digest entry per settled file");
+            assert_eq!(store.lookup_loaded(&key_hash).map(|v| v.hash), Some(expected_digest));
+        }
+        // Varying settings, native_key, or base reuses the same single per-path digest entry without adding orphans.
+        assert_eq!(reloaded.module_key_for_file(&src, &base, "Mod", "opts=1", Some("n:abc"), &ws), Some(expected_v1));
+        assert_eq!(reloaded.module_key_for_file(&src, &base, "Mod", "opts=2", Some("n:abc"), &ws), Some(expected_opts));
+        assert_eq!(reloaded.module_key_for_file(&src, &base, "Mod", "opts=1", None, &ws), Some(expected_nat));
+        assert_eq!(reloaded.module_key_for_file(&src, &base2, "Mod", "opts=1", Some("n:abc"), &ws), Some(expected_base));
+        assert!(reloaded.verify_blake3_hash(&src, &expected_digest, Some(&ws)));
+        assert!(reloaded.file_stamps.read().unwrap().as_ref().unwrap().dirty.lock().unwrap().is_empty());
+
+        // Editing the file or retargeting an ancestor symlink invalidates the cached module key.
+        std::fs::write(&src, b"def x : Nat := 2\n").unwrap();
+        assert_eq!(reloaded.module_key_for_file(&src, &base, "Mod", "opts=1", Some("n:abc"), &ws), Some(expected_v2));
+        std::fs::remove_file(&link_dir).unwrap();
+        std::os::unix::fs::symlink(&dir_b, &link_dir).unwrap();
+        assert_eq!(reloaded.module_key_for_file(&via_link, &base, "Mod", "opts=1", Some("n:abc"), &ws), Some(expected_v2));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn typed_candidate_read_matches_untyped_lookup_and_rejects_malformed_reads() {
+        use crate::artifact::{Header, Origin, Section};
+        let root = std::env::temp_dir().join(format!("leap-typed-cand-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let build = root.join("build");
+        let ws = root.join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let src = ws.join("A.lean");
+        let data = ws.join("data.txt");
+        std::fs::write(&src, b"-- a").unwrap();
+        std::fs::write(&data, b"payload").unwrap();
+
+        let cache = UserCache::open_in(root.join("cache"), None);
+        let hdr = Header { module: "A".into(), origin: Origin::Built, base: [2; 32], direct: Vec::new() };
+        let art = crate::artifact::store(&build, &hdr, &[], &[(Section::Constants, b"body")]).unwrap();
+        let data_hash = blake3::hash(b"payload").to_hex().to_string();
+        let canon_ws = super::canonical_path(&ws);
+        let norm_src = super::normalize_source(&src);
+        let real_src = super::canonical_path(&norm_src);
+
+        // Record a valid portable entry with both an existing read and a missing-read probe.
+        let key_ok = [61u8; 32];
+        let target = crate::artifact::path(&cache.store, &art);
+        super::link(&crate::artifact::path(&build, &art), &target).unwrap();
+        cache.write_index(&key_ok, &serde_json::json!({
+            "artifact": crate::artifact::hex(&art),
+            "messages": "ok",
+            "reads": [
+                {"kind": "source_rel", "path": "data.txt", "hash": data_hash},
+                {"kind": "source_rel", "path": "absent.txt", "hash": serde_json::Value::Null},
+            ],
+        }));
+        let cand = cache.read_candidate(&key_ok, &norm_src, &real_src, &canon_ws, false, None).unwrap();
+        assert!(cand.needs_file_stamps());
+        let entry_typed = cache.validate_candidate_ref(&cand, &canon_ws).unwrap();
+        let entry_untyped = cache.lookup_in(&key_ok, &src, &ws, false).unwrap();
+        assert_eq!(entry_typed.artifact, entry_untyped.artifact);
+        assert_eq!(entry_typed.messages, entry_untyped.messages);
+        assert_eq!(entry_typed.reads, entry_untyped.reads);
+        assert_eq!(entry_typed.missing_reads, entry_untyped.missing_reads);
+
+        // Malformed read items (missing hash, numeric hash, non-object item, bad kind) and null source_path on
+        // a portable entry must be rejected identically to `lookup_in`.
+        for (idx, bad_entry) in [
+            serde_json::json!({
+                "artifact": crate::artifact::hex(&art), "messages": "",
+                "reads": [{"kind": "source_rel", "path": "data.txt"}],
+            }),
+            serde_json::json!({
+                "artifact": crate::artifact::hex(&art), "messages": "",
+                "reads": [{"kind": "source_rel", "path": "data.txt", "hash": 123}],
+            }),
+            serde_json::json!({
+                "artifact": crate::artifact::hex(&art), "messages": "",
+                "reads": ["not-an-object"],
+            }),
+            serde_json::json!({
+                "artifact": crate::artifact::hex(&art), "messages": "",
+                "reads": [{"kind": "unknown", "path": "data.txt", "hash": serde_json::Value::Null}],
+            }),
+            serde_json::json!({
+                "artifact": crate::artifact::hex(&art), "messages": "",
+                "reads": [], "source_path": serde_json::Value::Null,
+            }),
+        ].into_iter().enumerate() {
+            let k = [70u8 + idx as u8; 32];
+            cache.write_index(&k, &bad_entry);
+            assert!(cache.lookup_in(&k, &src, &ws, false).is_none(), "untyped case {idx}");
+            let typed_ok = cache
+                .read_candidate(&k, &norm_src, &real_src, &canon_ws, false, None)
+                .and_then(|c| cache.validate_candidate_ref(&c, &canon_ws))
+                .is_some();
+            assert!(!typed_ok, "typed case {idx}");
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn normalize_source_fast_path_matches_component_walk() {
+        use std::path::{Path, PathBuf};
+        let reference = |source: &Path| {
+            let abs = std::path::absolute(source).unwrap_or_else(|_| source.to_path_buf());
+            let mut out = PathBuf::new();
+            for comp in abs.components() {
+                if !matches!(comp, std::path::Component::CurDir) {
+                    out.push(comp.as_os_str());
+                }
+            }
+            out
+        };
+        for case in [
+            "/",
+            "/a",
+            "/a/b/c.lean",
+            "/a/.hidden/..dots/file.lean",
+            "/a/b/",
+            "/a//b/c.lean",
+            "/a/./b.lean",
+            "/a/.",
+            "/a/../b.lean",
+            "relative/path.lean",
+            "./relative.lean",
+        ] {
+            let p = Path::new(case);
+            assert_eq!(super::normalize_source(p), reference(p), "case {case:?}");
+        }
+    }
+
+    #[test]
     fn fetch_keeps_an_existing_artifact_when_the_cache_copy_is_gone() {
         let root = std::env::temp_dir().join(format!("leap-pruned-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let target = root.join("artifact");
         std::fs::write(&target, b"present").unwrap();
         super::link(&root.join("pruned"), &target).unwrap();
-        assert_eq!(std::fs::read(target).unwrap(), b"present");
+        assert_eq!(std::fs::read(&target).unwrap(), b"present");
+
+        // Fresh link into a missing parent directory creates the parent and links.
+        let src = root.join("src.oleap");
+        std::fs::write(&src, b"small").unwrap();
+        let nested = root.join("nested/dir/dst.oleap");
+        super::link(&src, &nested).unwrap();
+        assert_eq!(std::fs::read(&nested).unwrap(), b"small");
+
+        // A whole (larger) artifact atomically replaces a partial (smaller) one at `nested`.
+        let whole = root.join("whole.oleap");
+        std::fs::write(&whole, b"larger-whole-artifact").unwrap();
+        super::link(&whole, &nested).unwrap();
+        assert_eq!(std::fs::read(&nested).unwrap(), b"larger-whole-artifact");
+
+        // A smaller/equal source does not overwrite an existing whole artifact.
+        super::link(&src, &nested).unwrap();
+        assert_eq!(std::fs::read(&nested).unwrap(), b"larger-whole-artifact");
+
+        // Missing source with missing target still errors.
+        assert!(super::link(&root.join("missing"), &root.join("also-missing")).is_err());
+
         std::fs::remove_dir_all(root).unwrap();
     }
 }

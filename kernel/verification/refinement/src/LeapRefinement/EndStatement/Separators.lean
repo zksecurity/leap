@@ -1407,6 +1407,178 @@ theorem sep_B5_sortZeroRuleRhs
       omega
     · simp [rawAppSpine, a, mkSimpleArenas, enumUSig, idx0, c0]
 
+/-- Prop-only nullary inductive `U : Prop | U.mk : U` (`is_k = false`, `has_large_elim = false`). -/
+def propUBlock : Kernel.declaration.InductiveBlock where
+  params := 0#u32
+  types := alloc.vec.Vec.from [{
+    signature := { «name» := 1#u32, params := alloc.vec.Vec.new U32, ty := 0#u32 }
+    indices := 0#u32
+    constructors := alloc.vec.Vec.from [{
+      signature := { «name» := 2#u32, params := alloc.vec.Vec.new U32, ty := 0#u32 }
+      fields := 0#u32
+      unsafe_ := false
+    }] (small_le_usize_max 1 (by decide))
+    unsafe_ := false
+    is_impredicative := false
+    is_k := false
+    has_projections := false
+    has_eta := false
+    has_large_elim := false
+  }] (small_le_usize_max 1 (by decide))
+
+/-- Negative & positive separator (M1·B5 — checked recursor computation table, K flag, and
+decoration flag binding in `GeneratedRecCorresp` and `PositionalIndCorresp`):
+1. For Prop-only `propUBlock` (`has_large_elim = false`), a non-empty rule list `[dummyRule]`
+   refutes both `GeneratedRecCorresp` and `PositionalIndCorresp` for every `decor` (`flagsMatch`
+   pins `decor.onlyProp = true`, so `RecursorConvention.checked.Table` requires `rules.val = []`).
+2. For large-eliminating `enumUBlock` (`has_large_elim = true`), an empty rule list `[]` refutes
+   both `GeneratedRecCorresp` and `PositionalIndCorresp` for every `decor` (`flagsMatch` pins
+   `decor.onlyProp = false`, so `RecursorConvention.checked.Table` requires `rules.val.length = 1`).
+3. For `propUBlock` (`is_k = false`), setting `kFlag = true` on `U.rec` refutes
+   `GeneratedRecCorresp` for every `decor` even when `I` satisfies the K shape (`∀ ν, I.level.eval ν = 0`).
+4. Recursor universe arity is tied to `decor.onlyProp` in both `GeneratedRecCorresp` and
+   `PositionalIndCorresp`: adding an extra motive universe (`psRec = [10#u32]`) on `propUBlock`
+   or omitting the motive universe (`psRec = []`) on `enumUBlock` refutes both correspondences.
+5. Positive control: under `decor.onlyProp = true` and `decor.isK = false`, `rules = []` satisfies
+   `RecursorConvention.checked.Table true [] _` and `kFlag = false` satisfies
+   `RecursorConvention.checked.KMatches false false _`. -/
+theorem sep_B5_checkedRecursorTableAndK
+    {ζ₀ : Sigs} {E₀ : Env ζ₀} (I : Inductive ζ₀ enumUSig)
+    {pre₁ : punitEnv.as ⟶ (E₀.snoc (.«inductive» I)).as}
+    (B₁ : BindingTable (E₀.snoc (.«inductive» I)) pre₁)
+    (pres : SessionTheory.SourcePresentation SessionTheory.SessionHead) :
+    let a := mkSimpleArenas cKeys
+    let dU := { emptyDecl 1#u32 false .Axiom with ty := 0#u32 }
+    let dMk := { emptyDecl 2#u32 false .Axiom with ty := 0#u32 }
+    let dummyRule : Kernel.env.Rule := { ctor := 2#u32, nfields := 0#usize, rhs := 4#u32 }
+    let oneRule := alloc.vec.Vec.from [dummyRule] (small_le_usize_max 1 (by decide))
+    let noRules := alloc.vec.Vec.new Kernel.env.Rule
+    let oneParam := alloc.vec.Vec.from [10#u32] (small_le_usize_max 1 (by decide))
+    let dRecNonEmpty := emptyDecl 3#u32 false (.Recursor 0#usize 0#usize 1#usize 1#usize oneRule false 1#u32)
+    let dRecEmpty := { emptyDecl 3#u32 false (.Recursor 0#usize 0#usize 1#usize 1#usize noRules false 1#u32) with
+      params := oneParam }
+    let dRecBadK := emptyDecl 3#u32 false (.Recursor 0#usize 0#usize 1#usize 1#usize noRules true 1#u32)
+    let dRecPropExtraUniv := { emptyDecl 3#u32 false (.Recursor 0#usize 0#usize 1#usize 1#usize noRules false 1#u32) with
+      params := oneParam }
+    let dRecLargeNoUniv := emptyDecl 3#u32 false (.Recursor 0#usize 0#usize 1#usize 1#usize oneRule false 1#u32)
+    let deltaNonEmpty : RowDelta := { rows := [(1#u32, dU), (2#u32, dMk), (3#u32, dRecNonEmpty)], removed := [], postArenas := a }
+    let deltaEmpty : RowDelta := { rows := [(1#u32, dU), (2#u32, dMk), (3#u32, dRecEmpty)], removed := [], postArenas := a }
+    let deltaBadK : RowDelta := { rows := [(1#u32, dU), (2#u32, dMk), (3#u32, dRecBadK)], removed := [], postArenas := a }
+    let deltaPropExtraUniv : RowDelta := { rows := [(1#u32, dU), (2#u32, dMk), (3#u32, dRecPropExtraUniv)], removed := [], postArenas := a }
+    let deltaLargeNoUniv : RowDelta := { rows := [(1#u32, dU), (2#u32, dMk), (3#u32, dRecLargeNoUniv)], removed := [], postArenas := a }
+    (∀ decor, ¬ GeneratedRecCorresp E₀ I B₁ decor propUBlock a deltaNonEmpty pres) ∧
+    (∀ decor, ¬ PositionalIndCorresp E₀ I B₁ decor propUBlock a deltaNonEmpty) ∧
+    (∀ decor, ¬ GeneratedRecCorresp E₀ I B₁ decor enumUBlock a deltaEmpty pres) ∧
+    (∀ decor, ¬ PositionalIndCorresp E₀ I B₁ decor enumUBlock a deltaEmpty) ∧
+    (∀ decor, ¬ GeneratedRecCorresp E₀ I B₁ decor propUBlock a deltaBadK pres) ∧
+    (∀ decor, ¬ GeneratedRecCorresp E₀ I B₁ decor propUBlock a deltaPropExtraUniv pres) ∧
+    (∀ decor, ¬ PositionalIndCorresp E₀ I B₁ decor propUBlock a deltaPropExtraUniv) ∧
+    (∀ decor, ¬ GeneratedRecCorresp E₀ I B₁ decor enumUBlock a deltaLargeNoUniv pres) ∧
+    (∀ decor, ¬ PositionalIndCorresp E₀ I B₁ decor enumUBlock a deltaLargeNoUniv) ∧
+    (∀ (P : Prop), RecursorConvention.checked.Table true noRules.val P) ∧
+    (∀ (S : Prop), RecursorConvention.checked.KMatches false false S) := by
+  intro a dU dMk dummyRule oneRule noRules oneParam dRecNonEmpty dRecEmpty dRecBadK
+    dRecPropExtraUniv dRecLargeNoUniv deltaNonEmpty deltaEmpty deltaBadK
+    deltaPropExtraUniv deltaLargeNoUniv
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro decor h
+    have hfl := h.flagsMatch ⟨0, by decide⟩
+    simp [propUBlock] at hfl
+    obtain ⟨recNameFor, _, _, hmatch⟩ := h.recursorsMatch
+    obtain ⟨recDecl, nP, nI, nM, nMin, rules, kFlag, indName, psRec, _, _, _, hrow,
+      _, _, _, hkind, _, _, _, _, _, _, _, _, hTab⟩ := hmatch (.inl ⟨0, by decide⟩)
+    simp [indRecrOrd, indTotalCtors, propUBlock, deltaNonEmpty] at hrow
+    obtain ⟨-, rfl⟩ := hrow
+    simp only [dRecNonEmpty, emptyDecl] at hkind
+    cases hkind
+    simp [RecursorConvention.Table, RecursorConvention.restricted, hfl.2, oneRule] at hTab
+  · intro decor h
+    have hfl := h.flagsMatch ⟨0, by decide⟩
+    simp [propUBlock] at hfl
+    obtain ⟨recName, recDecl, nP, nI, nM, nMin, rules, kFlag, indName, psRec, _, _, hrow,
+      _, _, hkind, _, _, _, _, _, hTab⟩ := h.recursorRulesTyped (.inl ⟨0, by decide⟩)
+    simp [indRecrOrd, indTotalCtors, propUBlock, deltaNonEmpty] at hrow
+    obtain ⟨-, rfl⟩ := hrow
+    simp only [dRecNonEmpty, emptyDecl] at hkind
+    cases hkind
+    simp [RecursorConvention.Table, RecursorConvention.restricted, hfl.2, oneRule] at hTab
+  · intro decor h
+    have hfl := h.flagsMatch ⟨0, by decide⟩
+    simp [enumUBlock] at hfl
+    obtain ⟨recNameFor, _, _, hmatch⟩ := h.recursorsMatch
+    obtain ⟨recDecl, nP, nI, nM, nMin, rules, kFlag, indName, psRec, _, _, _, hrow,
+      _, _, _, hkind, _, _, _, _, _, _, _, _, hTab⟩ := hmatch (.inl ⟨0, by decide⟩)
+    simp [indRecrOrd, indTotalCtors, enumUBlock, deltaEmpty] at hrow
+    obtain ⟨-, rfl⟩ := hrow
+    simp only [dRecEmpty, emptyDecl] at hkind
+    cases hkind
+    simp [RecursorConvention.Table, RecursorConvention.restricted, hfl.2, noRules,
+      enumUSig, IndSig.allNctors] at hTab
+  · intro decor h
+    have hfl := h.flagsMatch ⟨0, by decide⟩
+    simp [enumUBlock] at hfl
+    obtain ⟨recName, recDecl, nP, nI, nM, nMin, rules, kFlag, indName, psRec, _, _, hrow,
+      _, _, hkind, _, _, _, _, _, hTab⟩ := h.recursorRulesTyped (.inl ⟨0, by decide⟩)
+    simp [indRecrOrd, indTotalCtors, enumUBlock, deltaEmpty] at hrow
+    obtain ⟨-, rfl⟩ := hrow
+    simp only [dRecEmpty, emptyDecl] at hkind
+    cases hkind
+    simp [RecursorConvention.Table, RecursorConvention.restricted, hfl.2, noRules,
+      enumUSig, IndSig.allNctors] at hTab
+  · intro decor h
+    have hfl := h.flagsMatch ⟨0, by decide⟩
+    simp [propUBlock] at hfl
+    obtain ⟨recNameFor, _, _, hmatch⟩ := h.recursorsMatch
+    obtain ⟨recDecl, nP, nI, nM, nMin, rules, kFlag, indName, psRec, _, _, _, hrow,
+      _, _, _, hkind, _, _, _, _, hK, _, _, _, _⟩ := hmatch (.inl ⟨0, by decide⟩)
+    simp [indRecrOrd, indTotalCtors, propUBlock, deltaBadK] at hrow
+    obtain ⟨-, rfl⟩ := hrow
+    simp only [dRecBadK, emptyDecl] at hkind
+    cases hkind
+    simp [RecursorConvention.KMatches, hfl.1] at hK
+  · intro decor h
+    have hfl := h.flagsMatch ⟨0, by decide⟩
+    simp [propUBlock] at hfl
+    obtain ⟨recNameFor, _, _, hmatch⟩ := h.recursorsMatch
+    obtain ⟨recDecl, nP, nI, nM, nMin, rules, kFlag, indName, psRec, _, _, hpsLen, hrow,
+      _, hparams, _, _, _, _, _, _, _, _, _, _, _⟩ := hmatch (.inl ⟨0, by decide⟩)
+    simp [indRecrOrd, indTotalCtors, propUBlock, deltaPropExtraUniv] at hrow
+    obtain ⟨-, rfl⟩ := hrow
+    simp [dRecPropExtraUniv, oneParam] at hparams
+    simp [hparams.symm, hfl.2, enumUSig] at hpsLen
+  · intro decor h
+    have hfl := h.flagsMatch ⟨0, by decide⟩
+    simp [propUBlock] at hfl
+    obtain ⟨recName, recDecl, nP, nI, nM, nMin, rules, kFlag, indName, psRec, _, hpsLen, hrow,
+      _, hparams, _, _, _, _, _, _, _⟩ := h.recursorRulesTyped (.inl ⟨0, by decide⟩)
+    simp [indRecrOrd, indTotalCtors, propUBlock, deltaPropExtraUniv] at hrow
+    obtain ⟨-, rfl⟩ := hrow
+    simp [dRecPropExtraUniv, oneParam] at hparams
+    simp [hparams.symm, hfl.2, enumUSig] at hpsLen
+  · intro decor h
+    have hfl := h.flagsMatch ⟨0, by decide⟩
+    simp [enumUBlock] at hfl
+    obtain ⟨recNameFor, _, _, hmatch⟩ := h.recursorsMatch
+    obtain ⟨recDecl, nP, nI, nM, nMin, rules, kFlag, indName, psRec, _, _, hpsLen, hrow,
+      _, hparams, _, _, _, _, _, _, _, _, _, _, _⟩ := hmatch (.inl ⟨0, by decide⟩)
+    simp [indRecrOrd, indTotalCtors, enumUBlock, deltaLargeNoUniv] at hrow
+    obtain ⟨-, rfl⟩ := hrow
+    simp [dRecLargeNoUniv, emptyDecl] at hparams
+    simp [hparams, hfl.2, enumUSig] at hpsLen
+  · intro decor h
+    have hfl := h.flagsMatch ⟨0, by decide⟩
+    simp [enumUBlock] at hfl
+    obtain ⟨recName, recDecl, nP, nI, nM, nMin, rules, kFlag, indName, psRec, _, hpsLen, hrow,
+      _, hparams, _, _, _, _, _, _, _⟩ := h.recursorRulesTyped (.inl ⟨0, by decide⟩)
+    simp [indRecrOrd, indTotalCtors, enumUBlock, deltaLargeNoUniv] at hrow
+    obtain ⟨-, rfl⟩ := hrow
+    simp [dRecLargeNoUniv, emptyDecl] at hparams
+    simp [hparams, hfl.2, enumUSig] at hpsLen
+  · intro P
+    simp [RecursorConvention.Table, RecursorConvention.restricted, noRules]
+  · intro S
+    simp [RecursorConvention.KMatches]
+
 /-- Negative separator (self-redex):
 in `U | U.mk`, storing the self-redex `λ M m => U.rec M m U.mk` refutes `OrientedRuleRhs`
 (and therefore `GeneratedRecCorresp`) BEFORE any conversion, because the spine head under the

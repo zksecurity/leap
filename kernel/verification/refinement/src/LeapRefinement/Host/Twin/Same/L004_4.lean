@@ -5,32 +5,28 @@ public import LeapRefinement.Host.Twin.Bodies.L004_4
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_1
-public import LeapRefinement.Host.Twin.Same.L000_4
-public import LeapRefinement.Host.Twin.Same.L000_5
 public import LeapRefinement.Host.Twin.Same.L001_3
-public import LeapRefinement.Host.Twin.Same.L001_7
-public import LeapRefinement.Host.Twin.Same.L002_3
-public import LeapRefinement.Host.Twin.Same.L002_5
-public import LeapRefinement.Host.Twin.Same.L002_6
+public import LeapRefinement.Host.Twin.Same.L002_2
+public import LeapRefinement.Host.Twin.Same.L002_4
+public import LeapRefinement.Host.Twin.Same.L003_0
+public import LeapRefinement.Host.Twin.Same.L003_3
 public import LeapRefinement.Host.Twin.Same.L003_4
-public import LeapRefinement.Host.Twin.Same.L003_5
 public import LeapRefinement.Host.Twin.Same.L003_6
-public import LeapRefinement.Host.Twin.Same.L003_7
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.nbe.string_schema.byte_shape.closure_12.closure_1.closure_1'.closure_1''.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.nbe.string_schema.byte_shape.closure_13.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.nbe.string_schema.byte_shape.closure_13.closure_1.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.nbe.string_schema.byte_shape.closure_14.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.nbe.string_schema.byte_shape.closure_15.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.nbe.string_schema.byte_shape.closure_15.closure_1.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.nbe.string_schema.byte_shape.closure_2.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.nbe.string_schema.byte_shape.closure_2.closure_1.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.nbe.string_schema.ground
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.nested_key.same_key
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.nbe.string_schema.Syntax.type_one
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.nbe.string_schema.byte_shape.closure_1.Insts.CoreOpsFunctionFnTupleShared3DeclBool.call
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.nbe.string_schema.byte_shape.closure_4.Insts.CoreOpsFunctionFnPairU32U32Bool.call
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.nbe.string_schema.of_list_shape_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.parse.Input.byte_array_literal_support.closure.Insts.CoreOpsFunctionFnMutTupleShared1StrOptionU32.call_mut
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.parse.Input.literal_dependencies_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.parse.Input.num_name
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.parse.Input.params_within_fast.closure.Insts.CoreOpsFunctionFnOnceTupleShared4SliceU32TupleBoolBoolU128.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.parse.Input.params_within_fast.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared4SliceU32TupleBoolBoolU128.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.parse.Input.str_name
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnMutTupleShared1StrOptionU32.call_mut
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.parse.Input.visible_operations
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L004_4

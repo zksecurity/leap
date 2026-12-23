@@ -12,7 +12,7 @@ impl Store {
 impl<'v, 'a> View<'v, 'a> {
     #[inline(always)]
     fn meta(self, e: Expr) -> Meta {
-        self.t.meta_from_packed(e, *self.packed(e))
+        self.t.meta_from_packed(e, self.packed(e))
     }
 
     #[inline(always)]
@@ -4968,12 +4968,1023 @@ mod tests {
     }
 
     #[test]
+    fn store_nats_bytes_tracks_dedup_clear_release_and_saturation() {
+        let mut t = Terms::new();
+        let env = Environment::new();
+        t.freeze();
+        let mut en = Engine::new(
+            crate::limits::Config::DEFAULT,
+            t,
+            None,
+            &env,
+            &crate::synthetic::Context::LIVE,
+            Store::default(),
+            vec![],
+            false,
+            false,
+        );
+        let base_live = Store::default().live_size();
+        assert_eq!(en.s.nats_bytes, 0);
+        assert_eq!(en.s.expected_nats_bytes(), 0);
+        assert_eq!(en.s.live_size(), en.s.table_live_size());
+
+        // Zero charges 8 bytes; 2^1024 has 1025 bits -> 17 limbs -> 136 bytes.
+        let z0 = en.nat(BigUint::zero());
+        assert_eq!(en.s.nats_bytes, 8);
+        assert_eq!(en.s.expected_nats_bytes(), 8);
+        let big = BigUint::one() << 1024usize;
+        let b0 = en.nat(big.clone());
+        assert_eq!(en.s.nats_bytes, 8 + 136);
+        assert_eq!(en.s.expected_nats_bytes(), 144);
+        assert_eq!(en.s.live_size(), en.s.table_live_size() + 144);
+        assert!(en.s.size() >= en.s.live_size());
+
+        // Deduplicated hits do not double-charge.
+        assert_eq!(en.nat(BigUint::zero()), z0);
+        assert_eq!(en.nat(big), b0);
+        assert_eq!(en.s.nats_bytes, 144);
+        assert_eq!(en.s.expected_nats_bytes(), 144);
+
+        // Saturation cannot wrap `nats_bytes`, `size()`, or `live_size()`.
+        en.s.nats_bytes = usize::MAX - 4;
+        let _ = en.nat(BigUint::from(7u32));
+        assert_eq!(en.s.nats_bytes, usize::MAX);
+        assert_eq!(en.s.live_size(), usize::MAX);
+        assert_eq!(en.s.size(), usize::MAX);
+
+        // `clear()` resets `nats_bytes` and `live_size()` to baseline.
+        en.s.clear();
+        assert_eq!(en.s.nats_bytes, 0);
+        assert_eq!(en.s.expected_nats_bytes(), 0);
+        assert_eq!(en.s.live_size(), base_live);
+
+        // `release_values()` and `for_context()` (new generation) also reset `nats_bytes`.
+        let _ = en.nat(BigUint::one() << 2048usize);
+        assert_eq!(en.s.nats_bytes, 264);
+        en.s.release_values();
+        assert_eq!(en.s.nats_bytes, 0);
+        assert_eq!(en.s.expected_nats_bytes(), 0);
+        assert_eq!(en.s.live_size(), base_live);
+
+        let _ = en.nat(BigUint::one() << 2048usize);
+        assert_eq!(en.s.nats_bytes, 264);
+        let ctx1 =
+            crate::synthetic::Context::new(1, [None; crate::synthetic::SPELLINGS.len()], None);
+        let ctx2 =
+            crate::synthetic::Context::new(2, [None; crate::synthetic::SPELLINGS.len()], None);
+        let kept = std::mem::take(&mut en.s).for_context(&ctx1);
+        assert_eq!(kept.nats_bytes, 264);
+        let fresh = kept.for_context(&ctx2);
+        assert_eq!(fresh.nats_bytes, 0);
+        assert_eq!(fresh.expected_nats_bytes(), 0);
+        assert_eq!(fresh.live_size(), base_live);
+    }
+
+    #[test]
+    fn store_nat_charges_and_byte_arrays_restore_across_checkpoint_and_regions() {
+        let mut t = Terms::new();
+        let env = Environment::new();
+        t.freeze();
+        let mut en = Engine::new(
+            crate::limits::Config::DEFAULT,
+            t,
+            None,
+            &env,
+            &crate::synthetic::Context::LIVE,
+            Store::default(),
+            vec![],
+            false,
+            false,
+        );
+        let pre_val = BigUint::one() << 512usize; // 9 limbs -> 72 B
+        let pre = en.nat(pre_val.clone());
+        assert_eq!(en.s.nats_bytes, 72);
+
+        let base_bytes = Arc::new(vec![255u8]);
+        let base = en.byte_array(base_bytes.clone());
+        // Restore the byte-array table and numeric limb charge together.
+        let cp = reduction::ReductionCheckpoint::new(&en);
+        let _ = en.nat(BigUint::one() << 4096usize); // 65 limbs -> 520 B
+        let _ = en.nat(BigUint::one() << 8192usize); // 129 limbs -> 1032 B
+        assert_eq!(en.s.nats_bytes, 72 + 520 + 1032);
+        let _ = en.byte_array(Arc::new(vec![0]));
+        cp.restore(&mut en, pre, base);
+        assert_eq!(en.s.byte_arrays.as_slice(), std::slice::from_ref(&base_bytes));
+        assert_eq!(en.s.nats_bytes, 72);
+        assert_eq!(en.s.expected_nats_bytes(), 72);
+
+        // Region checkpoint drops dead scratch numerals, deduplicates survivors across repeated
+        // checkpoints, and leaves exact `nats_bytes` on exit.
+        en.open_region();
+        let surv_big = BigUint::one() << 2048usize; // 33 limbs -> 264 B
+        let dead_big = BigUint::one() << 4096usize; // 65 limbs -> 520 B
+        let pre_hit = en.nat(pre_val.clone());
+        assert_eq!(pre_hit, pre);
+        assert_eq!(en.s.nats_bytes, 72);
+        let surv = en.nat(surv_big.clone());
+        let surv_dup = en.nat(surv_big.clone());
+        assert_eq!(surv, surv_dup);
+        let _dead = en.nat(dead_big.clone());
+        assert_eq!(en.s.nats_bytes, 72 + 264 + 520);
+        en.assert_region_roots();
+
+        // First checkpoint: dead scratch numeral is dropped; survivor counted once.
+        let _ = en.byte_array(Arc::new(vec![1]));
+        let kept = Arc::new(vec![2, 3]);
+        let bytes = en.byte_array(kept.clone());
+        let roots = en.checkpoint_region(&[surv, surv_dup, pre, bytes]);
+        assert_eq!(en.s.byte_arrays, [base_bytes.clone(), kept.clone()]);
+        assert_eq!(en.s.nats_bytes, 72 + 264);
+        assert_eq!(en.s.expected_nats_bytes(), 72 + 264);
+        en.assert_region_roots();
+
+        // Second checkpoint with another dead scratch numeral + survivor dedup.
+        let _dead2 = en.nat(BigUint::one() << 8192usize);
+        let surv_again = en.nat(surv_big);
+        assert_eq!(surv_again, roots[0]);
+        assert_eq!(en.s.nats_bytes, 72 + 264 + 1032);
+        let roots = en.checkpoint_region(&roots);
+        assert_eq!(en.s.byte_arrays, [base_bytes.clone(), kept]);
+        assert_eq!(en.s.nats_bytes, 72 + 264);
+        assert_eq!(en.s.expected_nats_bytes(), 72 + 264);
+        en.assert_region_roots();
+
+        // Region exit reinstalls surviving root and drops any scratch tail.
+        let _dead3 = en.nat(dead_big);
+        assert_eq!(en.s.nats_bytes, 72 + 264 + 520);
+        let out = en.exit_whnf_region(Ok(roots[0]), &[]).unwrap();
+        assert_eq!(en.s.byte_arrays.as_slice(), std::slice::from_ref(&base_bytes));
+        assert_eq!(en.view().nat_value(out), Some(&(BigUint::one() << 2048usize)));
+        assert_eq!(en.s.nats_bytes, 72 + 264);
+        assert_eq!(en.s.expected_nats_bytes(), 72 + 264);
+        en.assert_region_roots();
+    }
+
+    #[test]
+    fn observe_whnf_100mb_guard_uses_table_live_size_on_finite_path() {
+        let mut t = Terms::new();
+        let mut env = Environment::new();
+        let prop = t.node(Node::Sort(0));
+        let l1 = t.succ(0);
+        let type0 = t.node(Node::Sort(l1));
+        let head = env.str_name(0, "c");
+        env.insert(Decl {
+            name: head,
+            params: vec![],
+            ty: type0,
+            kind: Kind::Definition { value: prop, hints: Hints::Regular(1) },
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        t.freeze();
+        let mut en = Engine::new(
+            crate::limits::Config::DEFAULT,
+            t,
+            None,
+            &env,
+            &crate::synthetic::Context::LIVE,
+            Store::default(),
+            vec![],
+            false,
+            false,
+        );
+        // Finite heartbeat attempt: push `nats_bytes` past 100 MiB using 800 distinct ~128 KiB numerals.
+        en.start_attempt(crate::limits::Budget::fixed(1_000_000));
+        let seed = BigUint::one() << (128 * 1024 * 8); // 128 KiB + 8 B per numeral
+        for k in 0u32..800 {
+            let _ = en.nat(&seed + k);
+        }
+        assert!(en.s.nats_bytes > 100 * 1024 * 1024);
+        assert!(en.s.live_size() > 100 * 1024 * 1024);
+        // Table-only live size stays far below 100 MiB, so `observe_whnf` keeps its exact
+        // pre-change admission decision on finite checks and still enters `scoped_whnf`.
+        assert!(en.s.table_live_size() < 100 * 1024 * 1024);
+        let target = en.named(head, &[]);
+        en.admission.head = Some(head);
+        en.admission.observe_at = 0;
+        en.in_whnf = true;
+        let out = en.observe_whnf(target, head, 128 * 1024).unwrap();
+        en.in_whnf = false;
+        assert!(matches!(en.s.vals[out.0 as usize].val, Val::Sort(0)));
+        // Entering `scoped_whnf` saw `can_reclaim == false` (0 new values) and cleared `admission.head`.
+        assert_eq!(en.admission.head, None);
+        assert_eq!(en.s.nats_bytes, en.s.expected_nats_bytes());
+    }
+
+    #[test]
+    fn deep_spines_use_only_visible_absent_slots() {
+        std::thread::Builder::new().stack_size(64 << 20).spawn(check_deep_spines).unwrap().join().unwrap();
+    }
+
+    fn check_deep_spines() {
+        use crate::synthetic::{Context, OpaqueMask, SPELLINGS};
+        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
+        let one = input.t.succ(0);
+        let nat = input.t.constant(input.env.name_map()["Nat"], &[]);
+        let zero = input.t.constant(input.env.name_map()["Nat.zero"], &[]);
+        let add = input.env.name_map()["Nat.add"];
+        let c = input.env.name("discard");
+        let ty = input.t.node(Node::Pi(nat, nat));
+        let value = input.t.node(Node::Lam(nat, zero));
+        input.declare(crate::declaration::Declaration::Definition {
+            signature: crate::declaration::Signature { name: c, params: vec![], ty },
+            value,
+            hints: Hints::Regular(1),
+            safety: crate::declaration::Safety::Safe,
+        }).unwrap();
+        input.flush().unwrap();
+        input.t.freeze();
+        let mut owners = vec![0; c as usize + 1];
+        owners[c as usize] = 1;
+        let mask = OpaqueMask {
+            unexposed_owner: owners.into(), unexposed_native: vec![], current: 1, private_visible: vec![],
+        };
+        let names = SPELLINGS.map(|n| input.env.name_map().get(n).copied());
+        let hidden = Context::new(1, names, Some(mask.into()));
+        for (context, visible) in [(&Context::LIVE, true), (&hidden, false)] {
+            let (terms, lease) = input.t.fork_leased();
+            let mut en = Engine::new(
+                crate::limits::Config::DEFAULT, terms, None, &input.env,
+                context, Store::default(), vec![], false, false,
+            );
+            let plus = en.named(add, &[]);
+            let discard = en.named(c, &[]);
+            let a = en.nat(BigUint::zero());
+            let b = en.nat(BigUint::one());
+            let ca = en.neutral_apply(discard, a);
+            let cb = en.neutral_apply(discard, b);
+            assert_eq!(en.absent_pair(ca, cb), visible);
+            // Synthetic heads exercise the comparison independently of typing.
+            let low = en.named(c, &[0]);
+            let high = en.named(c, &[one]);
+            assert!(!en.absent_pair(low, high));
+            assert!(!en.congruent_chain(low, high));
+            let pa = en.push(Val::Neutral(Head::Proj(c, 0, a), 0));
+            let pb = en.push(Val::Neutral(Head::Proj(c, 0, b), 0));
+            assert!(!en.congruent_chain(pa, pb));
+            // The only difference is in the first, absent slot. The side
+            // comparison declines applications wider than the mask.
+            let (mut wide_a, mut wide_b) = (ca, cb);
+            for _ in 1..64 {
+                wide_a = en.neutral_apply(wide_a, a);
+                wide_b = en.neutral_apply(wide_b, a);
+            }
+            assert_eq!(en.absent_pair(wide_a, wide_b), visible);
+            let over_a = en.neutral_apply(wide_a, a);
+            let over_b = en.neutral_apply(wide_b, a);
+            assert!(!en.absent_pair(over_a, over_b));
+            let extend = |en: &mut Engine<'_>, left, right| {
+                let partial = en.neutral_apply(plus, left);
+                en.neutral_apply(partial, right)
+            };
+            let (mut x, mut y, mut z) = (a, a, b);
+            for _ in 0..20_000 {
+                x = extend(&mut en, x, ca);
+                y = extend(&mut en, y, cb);
+                z = extend(&mut en, z, cb);
+            }
+            // One real difference at the bottom, or two at the top, cannot
+            // establish conversion. A miss records no negative verdict.
+            assert!(!en.congruent_chain(x, z));
+            for (l1, l2, r1, r2) in [(a, x, b, y), (x, a, y, b)] {
+                let left = extend(&mut en, l1, l2);
+                let right = extend(&mut en, r1, r2);
+                assert!(!en.congruent_chain(left, right));
+            }
+            assert!(!en.is_unequal(0, pack(x.0, z.0)));
+            assert_eq!(en.congruent_chain(x, y), visible);
+            if visible {
+                // Directly enter the same stage under an exhausted probe. The
+                // regular spine comparison must respect its existing limit.
+                en.budget = crate::limits::Budget::fixed(100);
+                en.probe = Some(0);
+                assert!(en.conv_delta(x, y, false).is_err());
+                assert!(en.aborted);
+                en.probe = None;
+                en.aborted = false;
+                en.failure = None;
+                // After unfolding, a second scan is unavailable.
+                en.budget = crate::limits::Budget::fixed(1);
+                assert!(en.conv_delta(x, y, true).is_err());
+                en.failure = None;
+                en.budget = crate::limits::Budget::fixed(1);
+                assert_eq!(en.conv(x, y).ok(), Some(true));
+                assert_eq!(en.s.vals[x.0 as usize].red, NONE);
+                assert_eq!(en.s.vals[y.0 as usize].red, NONE);
+            }
+            drop(en);
+            input.t.retire(lease);
+        }
+    }
+
+    #[test]
     fn nbe_result_stays_compact() {
         assert_eq!(std::mem::size_of::<Fail>(), 0);
         assert_eq!(std::mem::size_of::<Result<V>>(), 8);
         assert_eq!(std::mem::size_of::<Result<EnvId>>(), 8);
         assert_eq!(std::mem::size_of::<Result<bool>>(), 1);
         assert_eq!(std::mem::size_of::<Result<()>>(), 1);
+        assert_eq!(std::mem::size_of::<Head>(), 16);
+    }
+
+    #[test]
+    fn head_let_rigid_only_in_declared_type_and_leave_binder() {
+        let mut t = Terms::new();
+        let mut env = Environment::new();
+        let one = t.succ(0);
+        let type0 = t.node(Node::Sort(one));
+        let b0 = t.node(Node::Bound(0));
+
+        let a_ty_nm = env.name("A");
+        env.insert(Decl {
+            name: a_ty_nm,
+            params: vec![],
+            ty: type0,
+            kind: Kind::Axiom,
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let a_ty = t.constant(a_ty_nm, &[]);
+
+        let a0_nm = env.name("a0");
+        env.insert(Decl {
+            name: a0_nm,
+            params: vec![],
+            ty: a_ty,
+            kind: Kind::Axiom,
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let a0 = t.constant(a0_nm, &[]);
+
+        let id_ty_nm = env.name("idTy");
+        let id_ty_ty = t.node(Node::Pi(a_ty, type0));
+        let id_ty_val = t.node(Node::Lam(a_ty, a_ty));
+        env.insert(Decl {
+            name: id_ty_nm,
+            params: vec![],
+            ty: id_ty_ty,
+            kind: Kind::Definition {
+                value: id_ty_val,
+                hints: Hints::Regular(1),
+            },
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let id_ty = t.constant(id_ty_nm, &[]);
+
+        // `fun (x : A) => let h : idTy x := a0 in h`
+        let id_ty_x = t.app(id_ty, b0);
+        let let_e = t.node(Node::Let(id_ty_x, a0, b0));
+        let lam_e = t.node(Node::Lam(a_ty, let_e));
+        t.freeze();
+
+        let mut en = Engine::new(
+            crate::limits::Config::DEFAULT,
+            t,
+            None,
+            &env,
+            &crate::synthetic::Context::LIVE,
+            Store::default(),
+            vec![],
+            false,
+            false,
+        );
+        // Check under binder: `h`'s declared type mentions rigid `x`, while `a0` is closed.
+        let a_ty_v = en.eval(ROOT, a_ty).ok().unwrap();
+        let a0_v = en.eval(ROOT, a0).ok().unwrap();
+        let x_v = en.fresh(0, a_ty_v);
+        let id_ty_v = en.eval(ROOT, id_ty).ok().unwrap();
+        let id_ty_x_v = en.apply(id_ty_v, x_v).ok().unwrap();
+        let wrapped = en.neutral_apply_head(Head::Let(a0_v, id_ty_x_v), &[]);
+        assert!(en.closed(a0_v));
+        assert!(!en.closed(id_ty_x_v));
+        assert!(!en.closed(wrapped));
+
+        // Full check of `lam_e`, then leave the binder and check both `infer` and
+        // `checked_type` on the raw evaluated `a0_v` handle at ROOT (so any stray
+        // `s.checked` entry pointing at `id_ty_x_v` would be caught directly).
+        let lam_ty = en.infer(true, ROOT, lam_e).ok().unwrap();
+        let a0_ty_after = en.infer(true, ROOT, a0).ok().unwrap();
+        assert_eq!(a0_ty_after, a_ty_v);
+        assert!(en.closed(a0_ty_after));
+        let a0_checked_after = en.checked_type(a0_v).ok().unwrap();
+        assert_eq!(a0_checked_after, a_ty_v);
+        assert!(en.closed(a0_checked_after));
+        // Instantiating `lam_ty` at `a0` yields a well-typed result equal to `A`.
+        let inst = en.instantiate(lam_ty, a0_v).ok().unwrap();
+        assert_eq!(en.conv_types(inst, a_ty_v), Ok(true));
+    }
+
+    #[test]
+    fn head_let_local_only_in_declared_type() {
+        let mut t = Terms::new();
+        let mut env = Environment::new();
+        let one = t.succ(0);
+        let type0 = t.node(Node::Sort(one));
+        let b0 = t.node(Node::Bound(0));
+
+        let a_ty_nm = env.name("A");
+        env.insert(Decl {
+            name: a_ty_nm,
+            params: vec![],
+            ty: type0,
+            kind: Kind::Axiom,
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let a_ty = t.constant(a_ty_nm, &[]);
+
+        let a0_nm = env.name("a0");
+        env.insert(Decl {
+            name: a0_nm,
+            params: vec![],
+            ty: a_ty,
+            kind: Kind::Axiom,
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let a0 = t.constant(a0_nm, &[]);
+
+        let id_ty_nm = env.name("idTy");
+        let id_ty_ty = t.node(Node::Pi(a_ty, type0));
+        let id_ty_val = t.node(Node::Lam(a_ty, a_ty));
+        env.insert(Decl {
+            name: id_ty_nm,
+            params: vec![],
+            ty: id_ty_ty,
+            kind: Kind::Definition {
+                value: id_ty_val,
+                hints: Hints::Regular(1),
+            },
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let id_ty = t.constant(id_ty_nm, &[]);
+
+        let loc0 = t.node(Node::Free(0));
+        let id_ty_loc0 = t.app(id_ty, loc0);
+        let let_e = t.node(Node::Let(id_ty_loc0, a0, b0));
+        t.freeze();
+
+        let mut store = Store::default();
+        store.new_local_context();
+        let (t, mut store) = {
+            let mut en = Engine::new(
+                crate::limits::Config::DEFAULT,
+                t,
+                None,
+                &env,
+                &crate::synthetic::Context::LIVE,
+                store,
+                vec![],
+                false,
+                false,
+            );
+            en.push_local(a_ty, None);
+            let res_ty = en.infer(true, ROOT, let_e).ok().unwrap();
+            let id_ty_loc0_v = en.eval(ROOT, id_ty_loc0).ok().unwrap();
+            assert_eq!(res_ty, id_ty_loc0_v);
+            en.into_parts()
+        };
+        // In a fresh local context without `loc0`, `a0` still infers `A` with no stale local.
+        store.new_local_context();
+        let mut en2 = Engine::new(
+            crate::limits::Config::DEFAULT,
+            t,
+            None,
+            &env,
+            &crate::synthetic::Context::LIVE,
+            store,
+            vec![],
+            false,
+            false,
+        );
+        let a_ty_v = en2.eval(ROOT, a_ty).ok().unwrap();
+        let a0_v = en2.eval(ROOT, a0).ok().unwrap();
+        let a0_ty = en2.infer(true, ROOT, a0).ok().unwrap();
+        assert_eq!(a0_ty, a_ty_v);
+        let a0_checked = en2.checked_type(a0_v).ok().unwrap();
+        assert_eq!(a0_checked, a_ty_v);
+    }
+
+    #[test]
+    fn head_let_same_value_distinct_annotations() {
+        let mut t = Terms::new();
+        let mut env = Environment::new();
+        let one = t.succ(0);
+        let type0 = t.node(Node::Sort(one));
+        let b0 = t.node(Node::Bound(0));
+        let b1 = t.node(Node::Bound(1));
+
+        let a_ty_nm = env.name("A");
+        env.insert(Decl {
+            name: a_ty_nm,
+            params: vec![],
+            ty: type0,
+            kind: Kind::Axiom,
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let a_ty = t.constant(a_ty_nm, &[]);
+
+        let a0_nm = env.name("a0");
+        env.insert(Decl {
+            name: a0_nm,
+            params: vec![],
+            ty: a_ty,
+            kind: Kind::Axiom,
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let a0 = t.constant(a0_nm, &[]);
+
+        let t1_nm = env.name("T1");
+        let t2_nm = env.name("T2");
+        for nm in [t1_nm, t2_nm] {
+            env.insert(Decl {
+                name: nm,
+                params: vec![],
+                ty: type0,
+                kind: Kind::Definition {
+                    value: a_ty,
+                    hints: Hints::Regular(1),
+                },
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            })
+            .unwrap();
+        }
+        let t1 = t.constant(t1_nm, &[]);
+        let t2 = t.constant(t2_nm, &[]);
+
+        // `let h1 : T1 := a0 in let h2 : T2 := a0 in h1` vs `... in h2`
+        let inner_h1 = t.node(Node::Let(t2, a0, b1));
+        let inner_h2 = t.node(Node::Let(t2, a0, b0));
+        let ret_h1 = t.node(Node::Let(t1, a0, inner_h1));
+        let ret_h2 = t.node(Node::Let(t1, a0, inner_h2));
+        t.freeze();
+
+        let mut en = Engine::new(
+            crate::limits::Config::DEFAULT,
+            t,
+            None,
+            &env,
+            &crate::synthetic::Context::LIVE,
+            Store::default(),
+            vec![],
+            false,
+            false,
+        );
+        let t1_v = en.eval(ROOT, t1).ok().unwrap();
+        let t2_v = en.eval(ROOT, t2).ok().unwrap();
+        let a0_v = en.eval(ROOT, a0).ok().unwrap();
+        assert_eq!(en.infer(true, ROOT, ret_h1).ok().unwrap(), t1_v);
+        assert_eq!(en.infer(true, ROOT, ret_h2).ok().unwrap(), t2_v);
+        let w1 = en.neutral_apply_head(Head::Let(a0_v, t1_v), &[]);
+        let w2 = en.neutral_apply_head(Head::Let(a0_v, t2_v), &[]);
+        assert_ne!(w1, w2);
+        assert_eq!(en.conv(w1, w2), Ok(true));
+    }
+
+    #[test]
+    fn head_let_region_evacuation_and_restore() {
+        let mut t = Terms::new();
+        let mut env = Environment::new();
+        let one = t.succ(0);
+        let type0 = t.node(Node::Sort(one));
+        let b0 = t.node(Node::Bound(0));
+
+        let a_ty_nm = env.name("A");
+        env.insert(Decl {
+            name: a_ty_nm,
+            params: vec![],
+            ty: type0,
+            kind: Kind::Axiom,
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let a_ty = t.constant(a_ty_nm, &[]);
+
+        let a0_nm = env.name("a0");
+        env.insert(Decl {
+            name: a0_nm,
+            params: vec![],
+            ty: a_ty,
+            kind: Kind::Axiom,
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let a0 = t.constant(a0_nm, &[]);
+
+        let fn_ty = t.node(Node::Pi(a_ty, a_ty));
+        let id_lam = t.node(Node::Lam(a_ty, b0));
+        t.freeze();
+
+        let mut en = Engine::new(
+            crate::limits::Config::DEFAULT,
+            t,
+            None,
+            &env,
+            &crate::synthetic::Context::LIVE,
+            Store::default(),
+            vec![],
+            false,
+            false,
+        );
+        en.open_region();
+        let v_lam = en.eval(ROOT, id_lam).ok().unwrap();
+        let v_ty = en.eval(ROOT, fn_ty).ok().unwrap();
+        let v_a0 = en.eval(ROOT, a0).ok().unwrap();
+        let bare = en.neutral_apply_head(Head::Let(v_lam, v_ty), &[]);
+        let app = en.neutral_apply_head(Head::Let(v_lam, v_ty), &[v_a0]);
+        let remapped = en.checkpoint_region(&[bare, app]);
+        let bare2 = remapped[0];
+        let app2 = remapped[1];
+        // Exercise the evacuated non-empty-spine `Head::Let` handle while still live in the region.
+        assert_eq!(en.quote(app2).ok().unwrap(), a0);
+        let a0_live = en.eval(ROOT, a0).ok().unwrap();
+        assert_eq!(en.conv_types(app2, a0_live), Ok(true));
+        let bare_out = en.exit_whnf_region(Ok(bare2), &[]).ok().unwrap();
+        en.assert_region_roots();
+        assert_eq!(en.checked_type(bare_out).ok().unwrap(), en.eval(ROOT, fn_ty).ok().unwrap());
+        let a0_eval = en.eval(ROOT, a0).ok().unwrap();
+        let app_v = en.apply(bare_out, a0_eval).ok().unwrap();
+        let a0_eval2 = en.eval(ROOT, a0).ok().unwrap();
+        assert_eq!(en.whnf(app_v).ok().unwrap(), a0_eval2);
+        let quoted = en.read_back(app_v).unwrap();
+        assert_eq!(quoted, a0);
+    }
+
+    #[test]
+    fn head_let_nonempty_spine_dependent_codomain_and_read_back() {
+        let mut t = Terms::new();
+        let mut env = Environment::new();
+        let one = t.succ(0);
+        let type0 = t.node(Node::Sort(one));
+        let b0 = t.node(Node::Bound(0));
+
+        let a_nm = env.name("A");
+        let b_nm = env.name("B");
+        for nm in [a_nm, b_nm] {
+            env.insert(Decl {
+                name: nm,
+                params: vec![],
+                ty: type0,
+                kind: Kind::Axiom,
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            })
+            .unwrap();
+        }
+        let a_ty = t.constant(a_nm, &[]);
+        let b_ty = t.constant(b_nm, &[]);
+
+        let a0_nm = env.name("a0");
+        let b0_nm = env.name("b0");
+        env.insert(Decl {
+            name: a0_nm,
+            params: vec![],
+            ty: a_ty,
+            kind: Kind::Axiom,
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        env.insert(Decl {
+            name: b0_nm,
+            params: vec![],
+            ty: b_ty,
+            kind: Kind::Axiom,
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let a0 = t.constant(a0_nm, &[]);
+        let b0_c = t.constant(b0_nm, &[]);
+
+        let fam_nm = env.name("Fam");
+        env.insert(Decl {
+            name: fam_nm,
+            params: vec![],
+            ty: t.node(Node::Pi(a_ty, type0)),
+            kind: Kind::Axiom,
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let fam = t.constant(fam_nm, &[]);
+
+        let mk_nm = env.name("mkFam");
+        let fam_b0 = t.app(fam, b0);
+        let dep_pi = t.node(Node::Pi(a_ty, fam_b0));
+        env.insert(Decl {
+            name: mk_nm,
+            params: vec![],
+            ty: dep_pi,
+            kind: Kind::Axiom,
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let mk_fam = t.constant(mk_nm, &[]);
+
+        // `let f : ∀ (x : A), Fam x := fun x => mkFam x in f a0`
+        let mk_fam_b0 = t.app(mk_fam, b0);
+        let f_val = t.node(Node::Lam(a_ty, mk_fam_b0));
+        let b0_a0 = t.app(b0, a0);
+        let b0_b0c = t.app(b0, b0_c);
+        let good = t.node(Node::Let(dep_pi, f_val, b0_a0));
+        let bad_arg = t.node(Node::Let(dep_pi, f_val, b0_b0c));
+        let expected_fam_a0 = t.app(fam, a0);
+        t.freeze();
+
+        let mut en = Engine::new(
+            crate::limits::Config::DEFAULT,
+            t,
+            None,
+            &env,
+            &crate::synthetic::Context::LIVE,
+            Store::default(),
+            vec![],
+            false,
+            false,
+        );
+        let ty = en.infer(true, ROOT, good).ok().unwrap();
+        let exp = en.eval(ROOT, expected_fam_a0).ok().unwrap();
+        assert_eq!(ty, exp);
+        assert!(en.infer(true, ROOT, bad_arg).is_err());
+
+        // Direct nonempty-spine `checked_type` check on `Head::Let(f_val, dep_pi)` with good & wrong args.
+        let fv = en.eval(ROOT, f_val).ok().unwrap();
+        let dv = en.eval(ROOT, dep_pi).ok().unwrap();
+        let a0v = en.eval(ROOT, a0).ok().unwrap();
+        let b0v = en.eval(ROOT, b0_c).ok().unwrap();
+        let good_sp = en.neutral_apply_head(Head::Let(fv, dv), &[a0v]);
+        let bad_sp = en.neutral_apply_head(Head::Let(fv, dv), &[b0v]);
+        assert_eq!(en.checked_type(good_sp).ok().unwrap(), exp);
+        assert!(en.checked_type(bad_sp).is_err());
+        // Read-back reduces the applied let-bound lambda rather than printing `(fun x => mkFam x) a0`.
+        let quoted = en.read_back(good_sp).unwrap();
+        assert_eq!(quoted, en.t.app(mk_fam, a0));
+    }
+
+    #[test]
+    fn head_let_long_alias_chain_and_invalid_annotation() {
+        let mut t = Terms::new();
+        let mut env = Environment::new();
+        let one = t.succ(0);
+        let type0 = t.node(Node::Sort(one));
+        let b0 = t.node(Node::Bound(0));
+
+        let a_nm = env.name("A");
+        let b_nm = env.name("B");
+        for nm in [a_nm, b_nm] {
+            env.insert(Decl {
+                name: nm,
+                params: vec![],
+                ty: type0,
+                kind: Kind::Axiom,
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            })
+            .unwrap();
+        }
+        let a_ty = t.constant(a_nm, &[]);
+        let b_ty = t.constant(b_nm, &[]);
+
+        let a0_nm = env.name("a0");
+        env.insert(Decl {
+            name: a0_nm,
+            params: vec![],
+            ty: a_ty,
+            kind: Kind::Axiom,
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let a0 = t.constant(a0_nm, &[]);
+
+        let mut prev = a_ty;
+        for depth in 1u32..=20 {
+            let nm = env.name(&format!("Alias{depth}"));
+            env.insert(Decl {
+                name: nm,
+                params: vec![],
+                ty: type0,
+                kind: Kind::Definition {
+                    value: prev,
+                    hints: Hints::Regular(depth),
+                },
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            })
+            .unwrap();
+            prev = t.constant(nm, &[]);
+        }
+        let good = t.node(Node::Let(prev, a0, b0));
+        let bad = t.node(Node::Let(b_ty, a0, b0));
+        t.freeze();
+
+        let mut en = Engine::new(
+            crate::limits::Config::DEFAULT,
+            t,
+            None,
+            &env,
+            &crate::synthetic::Context::LIVE,
+            Store::default(),
+            vec![],
+            false,
+            false,
+        );
+        let prev_v = en.eval(ROOT, prev).ok().unwrap();
+        assert_eq!(en.infer(true, ROOT, good).ok().unwrap(), prev_v);
+        assert!(en.infer(true, ROOT, bad).is_err());
+    }
+
+    #[test]
+    fn head_let_declared_type_avoids_rechecking_body_at_concrete_arg() {
+        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
+        let mut env = input.env;
+        let mut t = std::mem::take(&mut input.t);
+
+        let prop = t.node(Node::Sort(0));
+        let b0 = t.node(Node::Bound(0));
+        let b1 = t.node(Node::Bound(1));
+        let nat_ty = t.constant(env.name_map()["Nat"], &[]);
+        let nat_zero = t.constant(env.name_map()["Nat.zero"], &[]);
+        let nat_rec = t.constant(env.name_map()["Nat.rec"], &[0]);
+
+        // `heavy : Nat := Nat.zero` must never be unfolded when `cont` keeps its declared type.
+        let heavy_nm = env.name("heavy");
+        env.insert(Decl {
+            name: heavy_nm,
+            params: vec![],
+            ty: nat_ty,
+            kind: Kind::Definition {
+                value: nat_zero,
+                hints: Hints::Regular(10),
+            },
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let heavy = t.constant(heavy_nm, &[]);
+
+        let base_nm = env.name("baseProp");
+        env.insert(Decl {
+            name: base_nm,
+            params: vec![],
+            ty: prop,
+            kind: Kind::Axiom,
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let base_prop = t.constant(base_nm, &[]);
+
+        // `cleanPred n := Nat.rec (fun _ => Prop) baseProp (fun _ _ => baseProp) n` (height 2);
+        // `messyPred n := cleanPred n` (height 1). Unfolding `cleanPred` before `messyPred`
+        // at concrete `heavy` forces `Nat.rec` to reduce `heavy`.
+        let motive = t.node(Node::Lam(nat_ty, prop));
+        let succ_inner = t.node(Node::Lam(prop, base_prop));
+        let succ_case = t.node(Node::Lam(nat_ty, succ_inner));
+        let r1 = t.app(nat_rec, motive);
+        let r2 = t.app(r1, base_prop);
+        let r3 = t.app(r2, succ_case);
+        let rec_body = t.app(r3, b0);
+
+        let clean_nm = env.name("cleanPred");
+        let clean_ty = t.node(Node::Pi(nat_ty, prop));
+        let clean_val = t.node(Node::Lam(nat_ty, rec_body));
+        env.insert(Decl {
+            name: clean_nm,
+            params: vec![],
+            ty: clean_ty,
+            kind: Kind::Definition {
+                value: clean_val,
+                hints: Hints::Regular(2),
+            },
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let clean_pred = t.constant(clean_nm, &[]);
+
+        let messy_nm = env.name("messyPred");
+        let messy_ty = t.node(Node::Pi(nat_ty, prop));
+        let clean_b0 = t.app(clean_pred, b0);
+        let messy_val = t.node(Node::Lam(nat_ty, clean_b0));
+        env.insert(Decl {
+            name: messy_nm,
+            params: vec![],
+            ty: messy_ty,
+            kind: Kind::Definition {
+                value: messy_val,
+                hints: Hints::Regular(1),
+            },
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let messy_pred = t.constant(messy_nm, &[]);
+
+        let mk_messy_nm = env.name("mkMessy");
+        let messy_b0 = t.app(messy_pred, b0);
+        let mk_messy_ty = t.node(Node::Pi(nat_ty, messy_b0));
+        env.insert(Decl {
+            name: mk_messy_nm,
+            params: vec![],
+            ty: mk_messy_ty,
+            kind: Kind::Axiom,
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let mk_messy = t.constant(mk_messy_nm, &[]);
+
+        // `useClean : ∀ (p : Nat), cleanPred p → Nat`
+        let use_clean_nm = env.name("useClean");
+        let use_clean_inner = t.node(Node::Pi(clean_b0, nat_ty));
+        let use_clean_ty = t.node(Node::Pi(nat_ty, use_clean_inner));
+        env.insert(Decl {
+            name: use_clean_nm,
+            params: vec![],
+            ty: use_clean_ty,
+            kind: Kind::Axiom,
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let use_clean = t.constant(use_clean_nm, &[]);
+
+        // `let P : Nat := heavy in let cont : ∀ p, cleanPred p := fun p => mkMessy p in useClean P (cont P)`
+        let cont_ty = t.node(Node::Pi(nat_ty, clean_b0));
+        let mk_messy_b0 = t.app(mk_messy, b0);
+        let cont_val = t.node(Node::Lam(nat_ty, mk_messy_b0));
+        let use_p = t.app(use_clean, b1);
+        let cont_p = t.app(b0, b1);
+        let call = t.app(use_p, cont_p);
+        let inner_let = t.node(Node::Let(cont_ty, cont_val, call));
+        let expr = t.node(Node::Let(nat_ty, heavy, inner_let));
+        t.freeze();
+
+        let mut en = Engine::new(
+            crate::limits::Config::DEFAULT,
+            t,
+            None,
+            &env,
+            &crate::synthetic::Context::LIVE,
+            Store::default(),
+            vec![],
+            false,
+            false,
+        );
+        let nat_ty_v = en.eval(ROOT, nat_ty).ok().unwrap();
+        assert_eq!(en.infer(true, ROOT, expr).ok().unwrap(), nat_ty_v);
+        assert!(
+            !en.s.unfolded.contains_key(&(heavy_nm, List(0))),
+            "heavy must not be unfolded when cont retains its declared type"
+        );
     }
 }
 

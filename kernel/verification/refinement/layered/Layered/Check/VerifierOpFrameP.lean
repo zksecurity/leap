@@ -353,14 +353,16 @@ private theorem open_else_head {iter : core.ops.range.Range I32} {dite n body he
 
 /-- A successful handle comes from substituting into the operand of the
 application under the lambda. Every refusal keeps the input verifier. -/
-private theorem open_else_read {self out : native.Verifier} {value dite n : U32}
+theorem open_else_read {self out : native.Verifier} {value dite n : U32}
     {o : Option InputId} {q rest : Cursor pureSignature} {res : Option U32}
     (store : StoreOK self.en.t.u.levels self.en.t.scope)
     (legal : AllReplies (LegalReply pureClosures o) q)
     (call : (Twin.Body.Kernel.native.literals.Verifier.open_else self value dite n).eval
       (Twin.Body.Kernel.native.literals.Verifier.open_else self value dite n).entry q =
         Result.ok ((res, out), rest)) :
-    (res = none ∧ out = self) ∨ ∃ other i t a b, Live self other ∧
+    (res = none ∧ out = self) ∨ ∃ domain body head other i t a b,
+      termCell self.en.t.scope value.val = some (.Lam domain body) ∧
+      termCell self.en.t.scope body.val = some (.App head other) ∧ Live self other ∧
       AllReplies (LegalReply pureClosures o) a ∧
       (Twin.Body.Kernel.term.Terms.subst self.en.t other n).eval
         (Twin.Body.Kernel.term.Terms.subst self.en.t other n).entry a = Result.ok ((i, t), b) ∧
@@ -369,12 +371,18 @@ private theorem open_else_read {self out : native.Verifier} {value dite n : U32}
   obtain ⟨_, hd, h⟩ := body_bind_lift_ok call
   cases terms_deref_eq hd
   obtain ⟨nv, _, view, h⟩ := body_bind_ok h
+  have lamCell := view_node_spec store.terms.store.packed store.terms.store.extra
+    (Leap.Host.Transfer.scope_backend.Storage.view_node_src
+      store.terms.store.packed store.terms.store.extra legal view)
   obtain ⟨_, cut⟩ := body_prefix _ _ view
   have hq := allReplies_suffix (cut ▸ legal)
   cases nv <;> try (obtain ⟨h, _⟩ := body_lift_ok h; cases Result.ok_injective h; exact .inl ⟨rfl, rfl⟩)
   obtain ⟨_, hd, h⟩ := body_bind_lift_ok h
   cases terms_deref_eq hd
   obtain ⟨nv, _, app, h⟩ := body_bind_ok h
+  have appCell := view_node_spec store.terms.store.packed store.terms.store.extra
+    (Leap.Host.Transfer.scope_backend.Storage.view_node_src
+      store.terms.store.packed store.terms.store.extra hq app)
   obtain ⟨_, cut⟩ := body_prefix _ _ app
   have hq' := allReplies_suffix (cut ▸ hq)
   cases nv <;> try (obtain ⟨h, _⟩ := body_lift_ok h; cases Result.ok_injective h; exact .inl ⟨rfl, rfl⟩)
@@ -385,7 +393,7 @@ private theorem open_else_read {self out : native.Verifier} {value dite n : U32}
   rcases r with ⟨i, t⟩ | (x | x)
   · obtain ⟨a, b, good, sub⟩ := post
     cases Result.ok_injective h
-    exact .inr ⟨_, i, t, a, b, live, good, sub, rfl, rfl⟩
+    exact .inr ⟨_, _, _, _, i, t, a, b, lamCell, appCell, live, good, sub, rfl, rfl⟩
   all_goals
     change x = none at post
     subst x
@@ -400,7 +408,8 @@ theorem open_else {rows Δ} {self out : native.Verifier} {value dite n : U32}
         Result.ok ((res, out), rest))
     (hn : Live self n := by vlive) :
     Step self out ∧ VS rows Δ out ∧ ∀ x, res = some x → Live out x := by
-  rcases open_else_read hv.store legal call with ⟨rfl, rfl⟩ | ⟨other, i, t, _, _, live, good, sub, rfl, rfl⟩
+  rcases open_else_read hv.store legal call with ⟨rfl, rfl⟩ |
+    ⟨_, _, _, other, i, t, _, _, _, _, live, good, sub, rfl, rfl⟩
   · exact ⟨Step.refl hv, hv, by intro x h; cases h⟩
   obtain ⟨step, state, hi⟩ := VFP.subst hv good sub live hn
   exact ⟨step, state, by rintro x h; cases h; exact hi⟩

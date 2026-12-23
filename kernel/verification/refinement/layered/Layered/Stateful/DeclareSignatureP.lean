@@ -44,7 +44,7 @@ theorem check_signature_from_expected_src {ck : check.Checker} {nm : Str} {u ty 
     obtain ⟨same, _, equality, run⟩ := body_bind_ok run
     change (Aeneas.Std.bind (next.en.t.same_structure ty e) _) = Result.ok out
     have arenas := store e rfl
-    rw [term.Terms.same_structure_src arenas.packed arenas.extra arenas.level_args arenas.nats arenas.strs
+    rw [term.Terms.same_structure_src arenas.packed arenas.extra arenas.level_args arenas.nats arenas.strs arenas.byte_arrays
       (allReplies_suffix (pre ▸ legal)) equality, bind_ok]
     exact (body_lift_ok run).1
 
@@ -165,7 +165,7 @@ private theorem check_signature_for_budget_of_expected_post {ck : check.Checker}
     refine ⟨?_, ?_⟩
     · change (Aeneas.Std.bind (next.en.t.same_structure ty e) _) = _
       have arenas := wf e rfl
-      rw [term.Terms.same_structure_src arenas.packed arenas.extra arenas.level_args arenas.nats arenas.strs
+      rw [term.Terms.same_structure_src arenas.packed arenas.extra arenas.level_args arenas.nats arenas.strs arenas.byte_arrays
         (allReplies_suffix (pre ▸ legal)) comparison, bind_ok]
       have applied := congrArg (fun x : Result _ =>
         Aeneas.Std.bind x (fun p => Result.ok (p.1, withBudget p.2 budget))) (body_lift_ok run).1
@@ -932,8 +932,9 @@ private noncomputable def expectedIffGroupBody (ck : check.Checker) (nm : Str) (
       (fun e => Body.lift (Result.ok (Sum.inr (core.result.Result.Err e, r.2))))
 
 private noncomputable def expectedQuotSoundDef (ck : check.Checker) (t3 : term.Terms)
-    (u prop sort_u : U32) : Result (Sum term.Terms ExpectedOut) := do
-  let (a, ck1) ← check.Checker.local { ck with en := { ck.en with t := t3 } } sort_u none none
+    (one u prop sort_u : U32) : Result (Sum term.Terms ExpectedOut) := do
+  let (w, t4w) ← term.Terms.level t3 (.Max one u)
+  let (a, ck1) ← check.Checker.local { ck with en := { ck.en with t := t4w } } sort_u none none
   let (x, ck2) ← check.Checker.local ck1 a none none
   let (y, ck3) ← check.Checker.local ck2 a none none
   let s4 ← lift (Array.to_slice (Array.make 2#usize (x :: y :: [])))
@@ -956,7 +957,7 @@ private noncomputable def expectedQuotSoundDef (ck : check.Checker) (t3 : term.T
       let (qx, t6) ← term.Terms.apps ck8.en.t val1 s9
       let s10 ← lift (Array.to_slice (Array.make 3#usize (a :: relation :: y :: [])))
       let (qy, t7) ← term.Terms.apps t6 val1 s10
-      let s11 ← lift (Array.to_slice (Array.make 1#usize (u :: [])))
+      let s11 ← lift (Array.to_slice (Array.make 1#usize (w :: [])))
       let (r2, ck9) ← check.Checker.named_const { ck8 with en := { ck8.en with t := t7 } } (toStr "Eq") s11
       match r2 with
       | .Ok val2 =>
@@ -970,8 +971,9 @@ private noncomputable def expectedQuotSoundDef (ck : check.Checker) (t3 : term.T
   | .Err _ => Result.ok (Sum.inr (r, ck7))
 
 private noncomputable def expectedQuotSoundBody (ck : check.Checker) (t3 : term.Terms)
-    (u prop sort_u : U32) : Body pureSignature (Sum term.Terms ExpectedOut) :=
-  (Twin.Body.Kernel.check.Checker.local { ck with en := { ck.en with t := t3 } } sort_u none none).bind fun a =>
+    (one u prop sort_u : U32) : Body pureSignature (Sum term.Terms ExpectedOut) :=
+  (Twin.Body.Kernel.term.Terms.level t3 (.Max one u)).bind fun wt =>
+  (Twin.Body.Kernel.check.Checker.local { ck with en := { ck.en with t := wt.2 } } sort_u none none).bind fun a =>
   (Twin.Body.Kernel.check.Checker.local a.2 a.1 none none).bind fun x =>
   (Twin.Body.Kernel.check.Checker.local x.2 a.1 none none).bind fun y =>
   (Body.lift (lift (Array.to_slice (Array.make 2#usize (x.1 :: y.1 :: []))))).bind fun s4 =>
@@ -994,7 +996,7 @@ private noncomputable def expectedQuotSoundBody (ck : check.Checker) (t3 : term.
           (Twin.Body.Kernel.term.Terms.apps r1.2.en.t val1 s9).bind fun qx =>
           (Body.lift (lift (Array.to_slice (Array.make 3#usize (a.1 :: rel.1 :: y.1 :: []))))).bind fun s10 =>
           (Twin.Body.Kernel.term.Terms.apps qx.2 val1 s10).bind fun qy =>
-          (Body.lift (lift (Array.to_slice (Array.make 1#usize (u :: []))))).bind fun s11 =>
+          (Body.lift (lift (Array.to_slice (Array.make 1#usize (wt.1 :: []))))).bind fun s11 =>
           (Twin.Body.Kernel.check.Checker.named_const { r1.2 with en := { r1.2.en with t := qy.2 } } (toStr "Eq") s11).bind fun r2 =>
           core.result.Result.casesOn r2.1
             (fun val2 =>
@@ -1822,7 +1824,7 @@ private theorem expected_def_quot_sound {ck : check.Checker} {u one prop type_ s
     (h1 : t.node (.Sort 0#u32) = Result.ok (prop, t1))
     (h2 : t1.node (.Sort one) = Result.ok (type_, t2))
     (h3 : t2.node (.Sort u) = Result.ok (sort_u, t3))
-    (hbranch : expectedQuotSoundDef ck t3 u prop sort_u = Result.ok (Sum.inr out)) :
+    (hbranch : expectedQuotSoundDef ck t3 one u prop sort_u = Result.ok (Sum.inr out)) :
     builtins.expected_type ck (toStr "Quot.sound") u = Result.ok out := by
   rw [builtins.expected_type.eq_def]
   refine expected_bind_trans h0 <| expected_bind_trans h1 <| expected_bind_trans h2 <| expected_bind_trans h3 ?_
@@ -1846,8 +1848,8 @@ private theorem expected_body_quot_sound {ck : check.Checker} {u : U32} {out : E
         (Twin.Body.Kernel.term.Terms.node t1 (.Sort one)).entry q₂ = Result.ok ((type_, t2), q₃) ∧
       (Twin.Body.Kernel.term.Terms.node t2 (.Sort u)).eval
         (Twin.Body.Kernel.term.Terms.node t2 (.Sort u)).entry q₃ = Result.ok ((sort_u, t3), q₄) ∧
-      (expectedQuotSoundBody ck t3 u prop sort_u).eval
-        (expectedQuotSoundBody ck t3 u prop sort_u).entry q₄ = Result.ok (s, mid) ∧
+      (expectedQuotSoundBody ck t3 one u prop sort_u).eval
+        (expectedQuotSoundBody ck t3 one u prop sort_u).entry q₄ = Result.ok (s, mid) ∧
       (∀ p, s = Sum.inr p → p = out) := by
   rw [Twin.Body.Kernel.builtins.expected_type.eq_body] at run
   obtain ⟨⟨one, t⟩, q₁, h0, run⟩ := body_bind_ok run
@@ -2122,7 +2124,7 @@ private theorem expected_reserved_axiom_classical_choice_src {ck : check.Checker
     exact expected_bind_trans (checker_local_budget (budget := budget) sh) <|
       expected_bind_trans hs4 <| expected_bind_trans (checker_bind_budget (budget := budget) sbd) rfl
 
-private noncomputable def expectedQuotSoundTailDef (ck6 : check.Checker) (u a rel x y h : U32)
+private noncomputable def expectedQuotSoundTailDef (ck6 : check.Checker) (u w a rel x y h : U32)
     (s6 : Slice U32) : Result (Sum term.Terms ExpectedOut) := do
   let (r, ck7) ← check.Checker.named_const ck6 (toStr "Quot") s6
   match r with
@@ -2137,7 +2139,7 @@ private noncomputable def expectedQuotSoundTailDef (ck6 : check.Checker) (u a re
       let (qx, t6) ← term.Terms.apps ck8.en.t val1 s9
       let s10 ← lift (Array.to_slice (Array.make 3#usize (a :: rel :: y :: [])))
       let (qy, t7) ← term.Terms.apps t6 val1 s10
-      let s11 ← lift (Array.to_slice (Array.make 1#usize (u :: [])))
+      let s11 ← lift (Array.to_slice (Array.make 1#usize (w :: [])))
       let (r2, ck9) ← check.Checker.named_const { ck8 with en := { ck8.en with t := t7 } } (toStr "Eq") s11
       match r2 with
       | .Ok val2 =>
@@ -2150,7 +2152,7 @@ private noncomputable def expectedQuotSoundTailDef (ck6 : check.Checker) (u a re
     | .Err _ => Result.ok (Sum.inr (r1, ck8))
   | .Err _ => Result.ok (Sum.inr (r, ck7))
 
-private noncomputable def expectedQuotSoundTailBody (ck6 : check.Checker) (u a rel x y h : U32)
+private noncomputable def expectedQuotSoundTailBody (ck6 : check.Checker) (u w a rel x y h : U32)
     (s6 : Slice U32) : Body pureSignature (Sum term.Terms ExpectedOut) :=
   (Twin.Body.Kernel.check.Checker.named_const ck6 (toStr "Quot") s6).bind fun r =>
   core.result.Result.casesOn r.1
@@ -2165,7 +2167,7 @@ private noncomputable def expectedQuotSoundTailBody (ck6 : check.Checker) (u a r
           (Twin.Body.Kernel.term.Terms.apps r1.2.en.t val1 s9).bind fun qx =>
           (Body.lift (lift (Array.to_slice (Array.make 3#usize (a :: rel :: y :: []))))).bind fun s10 =>
           (Twin.Body.Kernel.term.Terms.apps qx.2 val1 s10).bind fun qy =>
-          (Body.lift (lift (Array.to_slice (Array.make 1#usize (u :: []))))).bind fun s11 =>
+          (Body.lift (lift (Array.to_slice (Array.make 1#usize (w :: []))))).bind fun s11 =>
           (Twin.Body.Kernel.check.Checker.named_const { r1.2 with en := { r1.2.en with t := qy.2 } } (toStr "Eq") s11).bind fun r2 =>
           core.result.Result.casesOn r2.1
             (fun val2 =>
@@ -2179,17 +2181,17 @@ private noncomputable def expectedQuotSoundTailBody (ck6 : check.Checker) (u a r
     (fun e => Body.lift (Result.ok (Sum.inr (core.result.Result.Err e, r.2))))
 
 private theorem expected_reserved_axiom_quot_sound_tail {ck6 : check.Checker}
-    {u a rel x y h : U32} {s6 : Slice U32}
+    {u w a rel x y h : U32} {s6 : Slice U32}
     {out : ExpectedOut} {o : Option InputId} {q : Cursor pureSignature} {budget : limits.Budget}
     (close : AbstractReplay o)
     (names : ArenaWF ck6.en.env.names) (unpackedNames : ck6.en.env.name_map.flat = none)
     (unpackedDecls : ck6.en.env.decls.flat = none)
     (pre : TermReplayOK ck6.en.t) (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
     {s : Sum term.Terms ExpectedOut} {mid : Cursor pureSignature}
-    (hx : (expectedQuotSoundTailBody ck6 u a rel x y h s6).eval
-      (expectedQuotSoundTailBody ck6 u a rel x y h s6).entry q = Result.ok (s, mid))
+    (hx : (expectedQuotSoundTailBody ck6 u w a rel x y h s6).eval
+      (expectedQuotSoundTailBody ck6 u w a rel x y h s6).entry q = Result.ok (s, mid))
     (hcont : ∀ p, s = Sum.inr p → p = out) :
-    expectedQuotSoundTailDef (withBudget ck6 budget) u a rel x y h s6 =
+    expectedQuotSoundTailDef (withBudget ck6 budget) u w a rel x y h s6 =
       Result.ok (Sum.inr (out.1, withBudget out.2 budget)) ∧ TermReplayOK out.2.en.t := by
   unfold expectedQuotSoundTailBody at hx
   unfold expectedQuotSoundTailDef
@@ -2277,9 +2279,12 @@ private theorem expected_reserved_axiom_quot_sound_src {ck : check.Checker} {u :
     expected_body_quot_sound run
   obtain ⟨s0, s1, s2, s3, p3, l4⟩ := expected_prefix_unpacked_src pre legal h0 h1 h2 h3
   unfold expectedQuotSoundBody at hx
+  obtain ⟨⟨w, t4w⟩, _, cw, hx⟩ := body_bind_ok hx
+  have ⟨sw, pw⟩ := TermReplayOK.level_src p3 l4 cw
+  have lw := legal_after_body l4 cw
   obtain ⟨⟨a, ck1⟩, _, ca, hx⟩ := body_bind_ok hx
-  have ⟨sa, pa, ea⟩ := TermReplayOK.local_src p3 l4 ca
-  have la := legal_after_body l4 ca
+  have ⟨sa, pa, ea⟩ := TermReplayOK.local_src pw lw ca
+  have la := legal_after_body lw ca
   obtain ⟨⟨x, ck2⟩, _, cx, hx⟩ := body_bind_ok hx
   have ⟨sx, px, ex⟩ := TermReplayOK.local_src pa la cx
   have lx := legal_after_body la cx
@@ -2306,7 +2311,8 @@ private theorem expected_reserved_axiom_quot_sound_src {ck : check.Checker} {u :
     (hEnv.symm ▸ names) (hEnv.symm ▸ unpackedNames) (hEnv.symm ▸ unpackedDecls) ph lh hx hcont
   refine ⟨expected_def_quot_sound s0 s1 s2 s3 ?_, ptail⟩
   unfold expectedQuotSoundDef
-  exact expected_bind_trans (checker_local_budget (budget := budget) sa) <|
+  exact expected_bind_trans sw <|
+    expected_bind_trans (checker_local_budget (budget := budget) sa) <|
     expected_bind_trans (checker_local_budget (budget := budget) sx) <|
     expected_bind_trans (checker_local_budget (budget := budget) sy) <|
     expected_bind_trans hs4 <| expected_bind_trans (checker_bind_budget (budget := budget) srty) <|
@@ -2378,7 +2384,7 @@ open Leap.Refinement.Levels (LevelArenaWF)
 private theorem universes_step_prefix {t t' : term.Terms}
     (scope : t'.scope = t.scope) (old : ArenaWF t.u.levels) (next : ArenaWF t'.u.levels)
     (growth : ArenaExtends t.u.levels t'.u.levels) : TermsPrefix t t' := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, Layered.Check.arenaVals_prefix_of_extends old next growth⟩ <;>
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, Layered.Check.arenaVals_prefix_of_extends old next growth⟩ <;>
     rw [scope]
 
 private theorem expected_succ_flat_src {ck : check.Checker} {out : U32 × term.Terms}
@@ -3134,15 +3140,34 @@ private theorem expected_type_axiom_flat_classical_choice_src {ck : check.Checke
     rw [ite_eq_right Bool.false_ne_true]
     exact expected_bind_trans sh <| expected_bind_trans hs4 <| expected_bind_trans sbd rfl
 
+private theorem expected_level_flat_src {ck : check.Checker} {node : level_ast.Univ} {out : U32 × term.Terms}
+    {o : Option InputId} {q rest : Cursor pureSignature}
+    (pre : EvalTransferWF ck.en) (levels : LevelArenaWF ck.en.t.u.levels)
+    (legal : AllReplies (LegalReply pureClosures o) q)
+    (run : (Twin.Body.Kernel.term.Terms.level ck.en.t node).eval
+      (Twin.Body.Kernel.term.Terms.level ck.en.t node).entry q = Result.ok (out, rest)) :
+    ck.en.t.level node = Result.ok out ∧ EvalTransferWF { ck.en with t := out.2 } ∧
+      EngineStepFrame ck.en { ck.en with t := out.2 } := by
+  rw [Twin.Body.Kernel.term.Terms.level.eq_body] at run
+  rw [term.Terms.level.eq_def]
+  obtain ⟨⟨_, _⟩, _, lv, run⟩ := body_bind_ok run
+  have source := term.Universes.level_src pre.termLevelsWF pre.termLevelMapFlat legal lv
+  rw [source, bind_ok]
+  cases Result.ok_injective (body_lift_ok run).1
+  obtain ⟨nextLevels, growth, _⟩ := Layered.Nbe.universes_level_spec levels source
+  have flat := Layered.Nbe.universes_level_uFlat pre.termLevelMapFlat source
+  exact ⟨rfl, { pre with termLevelsWF := nextLevels.mem, termLevelMapFlat := flat },
+    rfl, rfl, universes_step_prefix rfl levels.mem nextLevels.mem growth⟩
+
 private theorem expected_type_axiom_flat_quot_sound_tail {ck6 : check.Checker}
-    {u a rel x y h : U32} {s6 : Slice U32}
+    {u w a rel x y h : U32} {s6 : Slice U32}
     {out : ExpectedOut} {o : Option InputId} {q : Cursor pureSignature} {budget : limits.Budget}
     (pre : EvalTransferWF ck6.en) (legal : AllReplies (LegalReply pureClosures o) q)
     {s : Sum term.Terms ExpectedOut} {mid : Cursor pureSignature}
-    (hx : (expectedQuotSoundTailBody ck6 u a rel x y h s6).eval
-      (expectedQuotSoundTailBody ck6 u a rel x y h s6).entry q = Result.ok (s, mid))
+    (hx : (expectedQuotSoundTailBody ck6 u w a rel x y h s6).eval
+      (expectedQuotSoundTailBody ck6 u w a rel x y h s6).entry q = Result.ok (s, mid))
     (hcont : ∀ p, s = Sum.inr p → p = out) :
-    expectedQuotSoundTailDef (withBudget ck6 budget) u a rel x y h s6 =
+    expectedQuotSoundTailDef (withBudget ck6 budget) u w a rel x y h s6 =
       Result.ok (Sum.inr (out.1, withBudget out.2 budget)) ∧
       EvalTransferWF out.2.en ∧ EngineStepFrame ck6.en out.2.en := by
   unfold expectedQuotSoundTailBody at hx
@@ -3221,9 +3246,26 @@ private theorem expected_type_axiom_flat_quot_sound_src {ck : check.Checker} {u 
   obtain ⟨one, t, q₁, prop, t1, q₂, type_, t2, q₃, sort_u, t3, q₄, s, mid, h0, h1, h2, h3, hx, hcont⟩ :=
     expected_body_quot_sound run
   obtain ⟨s0, s1, s2, s3, p3, f3, l4⟩ := expected_prefix_mapped_src pre levels legal h0 h1 h2 h3
+  have levels3 : LevelArenaWF t3.u.levels := by
+    have hsuccLv : term.Universes.level ck.en.t.u (.Succ 0#u32) = .ok (one, t.u) := by
+      unfold term.Terms.succ term.Universes.succ at s0
+      obtain ⟨⟨_, _⟩, hlv, s0⟩ := bind_eq_ok s0
+      cases Result.ok_injective s0; exact hlv
+    have hnu : ∀ {ta tb : term.Terms} {nd : expr_ast.Node} {r : U32},
+        term.Terms.node ta nd = .ok (r, tb) → tb.u = ta.u := by
+      intro ta tb nd r hn
+      unfold term.Terms.node at hn
+      obtain ⟨⟨_, _⟩, _, hn⟩ := bind_eq_ok hn
+      obtain ⟨_, _, hn⟩ := bind_eq_ok hn
+      cases Result.ok_injective hn; rfl
+    rw [hnu s3, hnu s2, hnu s1]
+    exact (Layered.Nbe.universes_level_spec levels hsuccLv).1
   unfold expectedQuotSoundBody at hx
+  obtain ⟨⟨w, t4w⟩, _, cw, hx⟩ := body_bind_ok hx
+  obtain ⟨sw, pw, fw⟩ := expected_level_flat_src (ck := { ck with en := { ck.en with t := t3 } }) p3 levels3 l4 cw
+  have lw := legal_after_body l4 cw
   obtain ⟨⟨a, ck1⟩, _, ca, hx⟩ := body_bind_ok hx
-  obtain ⟨sa, pa, fa, la⟩ := expected_local_flat_src (budget := budget) p3 l4 ca
+  obtain ⟨sa, pa, fa, la⟩ := expected_local_flat_src (budget := budget) pw lw ca
   obtain ⟨⟨x, ck2⟩, _, cx, hx⟩ := body_bind_ok hx
   obtain ⟨sx, px, fx, lx⟩ := expected_local_flat_src (budget := budget) pa la cx
   obtain ⟨⟨y, ck3⟩, _, cy, hx⟩ := body_bind_ok hx
@@ -3241,9 +3283,9 @@ private theorem expected_type_axiom_flat_quot_sound_src {ck : check.Checker} {u 
   obtain ⟨s6, hs6, hx⟩ := body_bind_lift_ok hx
   obtain ⟨stail, ptail, ftail⟩ := expected_type_axiom_flat_quot_sound_tail (budget := budget) ph lh hx hcont
   refine ⟨expected_def_quot_sound s0 s1 s2 s3 ?_, ptail,
-    f3.trans (fa.trans (fx.trans (fy.trans (frty.trans (frel.trans (frxy.trans (fh.trans ftail)))))))⟩
+    f3.trans (fw.trans (fa.trans (fx.trans (fy.trans (frty.trans (frel.trans (frxy.trans (fh.trans ftail))))))))⟩
   unfold expectedQuotSoundDef
-  exact expected_bind_trans sa <| expected_bind_trans sx <| expected_bind_trans sy <|
+  exact expected_bind_trans sw <| expected_bind_trans sa <| expected_bind_trans sx <| expected_bind_trans sy <|
     expected_bind_trans hs4 <| expected_bind_trans srty <| expected_bind_trans srel <|
     expected_bind_trans hs5 <| expected_bind_trans srxy <| expected_bind_trans sh <|
     expected_bind_trans hs6 stail
@@ -3630,7 +3672,7 @@ theorem builtins.validate_flat_run {t : term.Terms} {ev : env.Environment}
           have h1 := (body_lift_ok shapeMatch).1
           exact ⟨h1, fun _ hfb => by have hcontra := (Result.ok_injective h1).trans hfb; cases hcontra⟩
         | _ =>
-          intro shapeMatch; dsimp only at shapeMatch ⊢
+          intro shapeMatch
           have h1 := (body_lift_ok shapeMatch).1
           exact ⟨h1, bind5_inr_terms h1⟩
       | Constructor parent np nf =>
@@ -3662,7 +3704,7 @@ theorem builtins.validate_flat_run {t : term.Terms} {ev : env.Environment}
               · rw [ite_eq_right h3] at hret
                 exact fun _ hfb => by have hcontra := (Result.ok_injective hret).trans hfb; cases hcontra
         | _ =>
-          intro shapeMatch; dsimp only at shapeMatch ⊢
+          intro shapeMatch
           have h1 := (body_lift_ok shapeMatch).1
           exact ⟨h1, bind5_inr_terms h1⟩
       | Inductive np ni expected =>
@@ -3701,7 +3743,7 @@ theorem builtins.validate_flat_run {t : term.Terms} {ev : env.Environment}
                 · rw [ite_eq_right h4] at hret
                   exact bind5_inr_terms hret
         | _ =>
-          intro shapeMatch; dsimp only at shapeMatch ⊢
+          intro shapeMatch
           have h1 := (body_lift_ok shapeMatch).1
           exact ⟨h1, bind5_inr_terms h1⟩
 

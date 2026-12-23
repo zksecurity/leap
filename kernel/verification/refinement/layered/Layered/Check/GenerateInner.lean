@@ -110,7 +110,7 @@ theorem param_domains_tele_loop_ok (np : Usize) (params : Slice U32) (c0 : induc
   simp only [term.Terms.Insts.CoreOpsDerefDerefStorage.deref, bind_ok] at h
   obtain ⟨nv, hview, h⟩ := bind_eq_ok h
   obtain ⟨n, hcell⟩ := rawTermDenotes_cell hrb
-  have node := view_node_cell hview hcell
+  have node := view_node_cell ho.store.terms.store.packed ho.store.terms.store.extra hview hcell
   have hdv : (alloc.vec.Vec.deref values).val = params.val.take m := by
     rw [← hvals]; simp [alloc.vec.Vec.deref]
   have hlen : values.val.length = m := by rw [hvals]; simp; omega
@@ -338,7 +338,7 @@ private theorem has_recursive_ctor_binders_decoded (t : term.Terms) :
         ∃ ra rb, raw = .pi ra rb ∧ RawTermDenotes (termCell t.scope) a ra ∧
           RawTermDenotes (termCell t.scope) b rb := by
       obtain ⟨n, hn⟩ := rawTermDenotes_cell hr
-      have hn' := view_node_cell hview hn
+      have hn' := view_node_cell hw.packed hw.extra hview hn
       subst n
       exact raw_inv hn hr
     refine ⟨fun x hx => hkeep x (vals ▸ List.mem_append_left _ hx), ?_, ?_⟩
@@ -362,7 +362,7 @@ private theorem has_recursive_ctor_binders_decoded (t : term.Terms) :
     intro raw hr dom hdom
     cases raw <;> simp only [piDoms, List.not_mem_nil] at hdom
     cases hr
-    have hn := view_node_cell hview ‹_›
+    have hn := view_node_cell hw.packed hw.extra hview ‹_›
     simp only [reduceCtorEq, and_false, false_and, exists_false] at hn
 
 private theorem has_recursive_ctor_domains_decoded (t : term.Terms) :
@@ -427,7 +427,7 @@ theorem has_recursive_ctor_false {t : term.Terms} {ev : env.Environment}
     obtain ⟨seen, hs, h⟩ := bind_eq_ok h
     obtain ⟨⟨b, todo', seen'⟩, hwalk, h⟩ := bind_eq_ok h
     have hb : b = false := Result.ok_injective h
-    exact has_occ_walk_false hs hwalk hb den he hre
+    exact has_occ_walk_false hw hs hwalk hb den he hre
   · have hn : todo.val = [] := by
       unfold alloc.vec.Vec.is_empty at hempty
       simpa using Result.ok_injective hempty

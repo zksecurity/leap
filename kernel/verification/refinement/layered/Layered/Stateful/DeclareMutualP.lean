@@ -206,7 +206,7 @@ private theorem MutualReads.of_rep {s : parse.Input} {k : Model.K} {g : RepGhost
     (hrep : Rep s k g ctr) : MutualReads s := by
   have phys := hrep.2.2.1.core
   have views := hrep.2.2.2.2.1.views
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, names, _, decls⟩ := phys.unpacked
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, names, _, decls⟩ := phys.unpacked
   refine ⟨phys.keys.tables.1, phys.keys.tables.2.1, phys.terms.store.terms.store,
     phys.terms.levels.mem, ?_, ?_, ?_⟩
   · intro fm hf

@@ -102,7 +102,10 @@ pub(super) struct EnvSaved {
     marked_meta: usize,
     effects: (usize, usize, usize, usize),
     realized: usize,
+    replayed: usize,
     eqn_thm_owner: super::PersistentMap<Name, Name>,
+    main_projections: super::PersistentSet<Name>,
+    mod_uses: super::command_state::ModUses,
 }
 
 /// An overloaded alternative's state (Lean's `observing`): its metavariable assignments, pending problems, level
@@ -183,6 +186,7 @@ pub(super) struct EnvForward {
     effects: (Vec<crate::env::Const>, super::command::TaggedEntries, Vec<super::command::ParserEffect>, Vec<(super::command::HandlerCommand, super::command::HandlerScope)>),
     realized: Vec<super::RealizationUndo>,
     realized_now: Vec<(Name, bool, bool)>,
+    replayed: Vec<Name>,
     branch_decls: Vec<Name>,
     registrations: Vec<super::decl::AuxRestore>,
 }
@@ -285,7 +289,10 @@ impl<C: Core> Elab<C> {
             marked_meta: self.command.marked_meta.len(),
             effects: (self.effects.consts.len(), self.effects.entries.len(), self.effects.parser.len(), self.effects.commands.len()),
             realized: self.realized_undo.len(),
+            replayed: self.replayed.len(),
             eqn_thm_owner: self.command.eqn_thm_owner.clone(),
+            main_projections: self.command.main_projections.clone(),
+            mod_uses: self.command.mod_uses.clone(),
         }
     }
     /// What was added to the environment since `base`, to replay with [`Self::replay_env`].
@@ -315,9 +322,9 @@ impl<C: Core> Elab<C> {
             entries_since: self.m.branch_entries(&base.environment),
             aux_decls,
             command_aux_commits,
-            aux_lemmas: self.module_aux_lemmas[base.aux_lemmas..].to_vec(),
+            aux_lemmas: self.module_aux_lemmas.iter().skip(base.aux_lemmas).copied().collect(),
             aux_restore: self.aux_restore[base.aux_restore..].to_vec(),
-            matchers: self.module_matchers[base.matchers..].to_vec(),
+            matchers: self.module_matchers.iter().skip(base.matchers).copied().collect(),
             entries: self.new_entries.since(base.entries),
             compile_queue,
             inline_marks,
@@ -331,6 +338,7 @@ impl<C: Core> Elab<C> {
             ),
             realized,
             realized_now,
+            replayed: self.replayed[base.replayed.min(self.replayed.len())..].to_vec(),
             branch_decls,
             registrations: self.aux_registrations(base.aux_restore),
         }
@@ -360,6 +368,7 @@ impl<C: Core> Elab<C> {
         self.effects.parser.extend(f.effects.2.iter().cloned());
         self.effects.commands.extend(f.effects.3.iter().cloned());
         self.realized_undo.extend(f.realized.iter().copied());
+        self.replayed.extend(f.replayed.iter().copied());
         for &(n, branch, asynchronous) in &f.realized_now {
             if branch { self.branch_realized.insert(n); } else { self.branch_realized.remove(&n); }
             if asynchronous { self.command.async_realized.insert(n); } else { self.command.async_realized.remove(&n); }
@@ -367,6 +376,8 @@ impl<C: Core> Elab<C> {
         }
         self.branch_decls.extend(f.branch_decls.iter().copied());
         self.command.eqn_thm_owner = f.after.eqn_thm_owner.clone();
+        self.command.main_projections = f.after.main_projections.clone();
+        self.command.mod_uses = f.after.mod_uses.clone();
         self.restore_hint_scopes(&f.after);
         self.new_entries.restore_visibility(&f.after.layers.0);
         self.effects.entries.restore_visibility(&f.after.layers.1);
@@ -420,6 +431,8 @@ impl<C: Core> Elab<C> {
         self.restore_hint_scopes(s);
         self.restore_environment_storage(s);
         self.command.eqn_thm_owner = s.eqn_thm_owner.clone();
+        self.command.main_projections = s.main_projections.clone();
+        self.command.mod_uses = s.mod_uses.clone();
         self.command.marked_meta.truncate(s.marked_meta);
         let mut undone = Vec::new();
         while self.realized_undo.len() > s.realized {
@@ -467,6 +480,7 @@ impl<C: Core> Elab<C> {
         self.effects.entries.truncate(s.effects.1);
         self.effects.parser.truncate(s.effects.2);
         self.effects.commands.truncate(s.effects.3);
+        self.replayed.truncate(s.replayed);
         let aux = self.m.aux_len();
         let native_restored = self.m.restore_environment(&s.environment);
         if native_restored {
@@ -541,8 +555,10 @@ impl<C: Core> Elab<C> {
         for c in self.m.env().since(self.m.st_ref(), consts0) {
             if let crate::env::Kind::Def { value, .. } = c.kind {
                 added.push((c.name, c.lparams.clone(), value));
-            } else if let crate::env::Kind::Thm { ref value, .. } = c.kind {
-                added.push((c.name, c.lparams.clone(), self.m.thm_value(value)));
+            } else if let crate::env::Kind::Thm { ref value, .. } = c.kind
+                && let Some(proof) = self.m.thm_value(value)
+            {
+                added.push((c.name, c.lparams.clone(), proof));
             }
         }
         self.restore_command_aux_commits(s.command_aux_commits);
@@ -1775,6 +1791,7 @@ impl<C: Core> Elab<C> {
             Some(c) => !self.m.info().elab_without_expected_type.contains(&c),
             None => true,
         };
+        let has_coe_m = self.has_constant(self.m.k().coe_m);
         let mut s = AppState {
             f,
             ftype: ft,
@@ -1790,7 +1807,7 @@ impl<C: Core> Elab<C> {
             explicit,
             ellipsis,
             num_implicit,
-            out_param_support: result_out_param_support && !explicit,
+            out_param_support: has_coe_m && result_out_param_support && !explicit,
             found_named: Vec::new(),
         };
         let saved = self.m.lctx();
@@ -2489,9 +2506,7 @@ mod replay_tests {
                 exported: Exported::AsIs, unsafe_: false, partial: false,
                 check_limit: None, kernel_replacement: None, all: crate::env::Block::Alone,
             }, None, None);
-            el.compile_queue.push(super::super::CompileGroup {
-                names: vec![name], errors: super::super::CompileErrors::Ignore, reference: Syntax::missing(), realized_for: None,
-            });
+            el.queue_compile(vec![name], super::super::CompileErrors::Ignore);
             el.inline_marks.push((name, 1, false));
         };
         let simulate_commit = |el: &mut Elab<Meta>, mark: usize| {

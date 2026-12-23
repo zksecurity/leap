@@ -181,7 +181,7 @@ theorem op_of_str_eq {a b : String}
     Str.Insts.CoreCmpPartialEqStr.eq (toStr a) (toStr b) = .ok (decide (a = b)) := by
   simp only [Str.Insts.CoreCmpPartialEqStr.eq, Layered.Check.toStr_eq_iff ha hb]
 
-private theorem op_of_spelling (dep : native.Op) {text : Str}
+theorem op_of_spelling (dep : native.Op) {text : Str}
     (h : dep.spelling = Result.ok text) : native.Op.of text = Result.ok (some dep) := by
   have step : ∀ (suffix : String) (op : native.Op),
       suffix.length ≤ 990 →
@@ -328,6 +328,19 @@ private theorem op_of_strOfString_eq_toStr {s : String} {text : Str} {op : nativ
       omega
     · simp at hderef
   exact (Layered.Check.strOfString_eq_toStr hderef hsFits).mpr rfl
+
+theorem verifier_spelling {s : String} {text : Str} {op : Option native.Op}
+    (hderef : StdModel.strOfString s = Result.ok text)
+    (hop : native.Op.of text = Result.ok op)
+    (names : op = none → Layered.Check.LiteralVerifierName text) :
+    text = toStr s := by
+  cases op with
+  | some op => exact op_of_strOfString_eq_toStr hderef hop
+  | none =>
+    have literal {b : String} (heq : text = toStr b) (fits : b.toByteArray.size ≤ U32.max) :
+        text = toStr s := by
+      rwa [(Layered.Check.strOfString_eq_toStr hderef fits).mp heq]
+    rcases names rfl with h | h | h <;> exact literal h (Layered.Check.lit_fits _ (by decide))
 
 private theorem op_deps_mem {op : native.Op} {deps : Slice native.Op}
     (hdeps : op.dependencies = Result.ok deps) :
@@ -563,7 +576,7 @@ theorem verifier_op_soundP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe
 
 /-! ### 3. Twin transfers (`spelling`, `boolean`, `Closure.of`) and closure footprint -/
 
-/-- Operation recognized by `native.verify` from `native.spelling ev n` (`native.rs:168`).
+/-- Operation recognized by `native.verify` from `native.spelling ev n`.
 Covers copied (`._leap_copy.k`) and private (`_private.M.0.`) dependency names in addition to
 plain `Nat.<op>` spellings. -/
 def opOfSpelling (ev : env.Environment) (n : U32) (op : native.Op) : Prop :=
@@ -582,7 +595,7 @@ structure VerifyPhysOK (t : term.Terms) (ev : env.Environment)
   knownRes : Layered.Check.KnownResolutions ev ctx kn
   declsMap : DeclsMapAgree ev
 
-private theorem native_spelling_srcP {ev : env.Environment} {n : U32} {out : String}
+theorem native_spelling_srcP {ev : env.Environment} {n : U32} {out : String}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (hkeys : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord ev.name_keys.base)
     (legal : AllReplies (LegalReply pureClosures o) q)
@@ -680,7 +693,7 @@ private theorem native_spelling_loop1_irrel
       exact ih e1 res h3
   · simp only [hgt] at h ⊢; exact h
 
-private theorem native_spelling_mono {ev₁ ev₂ : env.Environment}
+theorem native_spelling_mono {ev₁ ev₂ : env.Environment}
     (hExt : Layered.Check.IndexExtends ev₁.name_keys ev₂.name_keys) {n : U32} {s : String}
     (h : native.spelling ev₁ n = .ok s) : native.spelling ev₂ n = .ok s := by
   unfold native.spelling at h ⊢
@@ -860,14 +873,14 @@ private theorem native_boolean_srcP {ev : env.Environment} {kn : nbe.Known}
           exact (body_lift_ok run).1
 
 private abbrev ClosureLoop0Args :=
-  alloc.vec.Vec U32 × term.Terms × env.Environment × U32 ×
+  alloc.vec.Vec U32 × term.Terms × env.Environment ×
   std.collections.hash.map.HashMap String (Option U32) rustc_hash.FxBuildHasher alloc.alloc.Global ×
   std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global ×
   std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global ×
   alloc.vec.Vec U32
 
-private theorem native_Closure_of_loop0_srcP
-    {todo : alloc.vec.Vec U32} {t : term.Terms} {ev : env.Environment} {root : U32}
+private theorem native_Closure_roots_loop0_srcP
+    {todo : alloc.vec.Vec U32} {t : term.Terms} {ev : env.Environment}
     {constants : std.collections.hash.map.HashMap String (Option U32)
       rustc_hash.FxBuildHasher alloc.alloc.Global}
     {names : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global}
@@ -880,27 +893,27 @@ private theorem native_Closure_of_loop0_srcP
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (hkeys : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord ev.name_keys.base)
     (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : (Twin.Body.Kernel.native.Closure.of_loop0 todo t ev root constants names exprs terms).eval
-      (Twin.Body.Kernel.native.Closure.of_loop0 todo t ev root constants names exprs terms).entry q =
+    (run : (Twin.Body.Kernel.native.Closure.roots_loop0 todo t ev constants names exprs terms).eval
+      (Twin.Body.Kernel.native.Closure.roots_loop0 todo t ev constants names exprs terms).entry q =
       .ok (out, rest)) :
-    native.Closure.of_loop0 todo t ev root constants names exprs terms = .ok out := by
-  rw [Twin.Body.Kernel.native.Closure.of_loop0.eq_body] at run
+    native.Closure.roots_loop0 todo t ev constants names exprs terms = .ok out := by
+  rw [Twin.Body.Kernel.native.Closure.roots_loop0.eq_body] at run
   refine Body.mutual_spec
     (spec := fun (_ : Unit) (p : ClosureLoop0Args) qc res _ =>
-      let (todo, t, ev, root, constants, names, exprs, terms) := p
+      let (todo, t, ev, constants, names, exprs, terms) := p
       FlatBaseOK scope_backend.PackedNode.Insts.Leap_kernelStoragePageRecord t.scope.packed.base →
       FlatBaseOK ArrayU322.Insts.Leap_kernelStoragePageRecord t.scope.extra.base →
       (∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
         FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries) →
       FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord ev.name_keys.base →
       AllReplies (LegalReply pureClosures o) qc →
-      native.Closure.of_loop0 todo t ev root constants names exprs terms = .ok res)
+      native.Closure.roots_loop0 todo t ev constants names exprs terms = .ok res)
     _
     (fun _ p calls ih qc res rest' run' => by
-      rcases p with ⟨todo, t, ev, root, constants, names, exprs, terms⟩
+      rcases p with ⟨todo, t, ev, constants, names, exprs, terms⟩
       intro hp he hd hk hleg
       dsimp only at run'
-      rw [native.Closure.of_loop0]
+      rw [native.Closure.roots_loop0]
       obtain ⟨⟨opt, todo1⟩, _, hpop, run1⟩ := MBody.evalWith_bind_ok run'
       obtain ⟨hpopEq, rfl⟩ := MBody.evalWith_lift_ok hpop
       rw [hpopEq, bind_ok]
@@ -944,27 +957,27 @@ private theorem native_Closure_of_loop0_srcP
                         U32.Insts.Leap_kernelStorageStableHash (core.borrow.Borrow.Blanket U32)
                         PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord m n
                       match o1 with
-                      | none => Result.ok (Sum.inl (constants1, names1, todo1))
+                      | none => Result.ok (Sum.inl (todo1, constants1, names1))
                       | some decl => do
                         let d ← lift (alloc.sync.Arc.deref decl)
                         match d.kind with
                         | env.Kind.Definition value _ => do
                           let terms1 ← alloc.vec.Vec.push terms value
-                          let (exprs1, todo2, terms2) ←
-                            native.Closure.of_loop0_loop0 terms1 t ev root constants1 names1 exprs
-                              todo1 n n decl value native.CLOSURE m
-                          Result.ok (Sum.inr (Sum.inl (t, ev, root, constants1, names1, exprs1, todo2, terms2)))
-                        | _ => Result.ok (Sum.inl (constants1, names1, todo1)))
-              else Result.ok (Sum.inl (constants, names1, todo1)))
+                          let (todo2, exprs1, terms2) ←
+                            native.Closure.roots_loop0_loop0 terms1 t ev todo1 constants1 names1 exprs
+                              n n decl value native.CLOSURE m
+                          Result.ok (Sum.inr (Sum.inl (t, ev, todo2, constants1, names1, exprs1, terms2)))
+                        | _ => Result.ok (Sum.inl (todo1, constants1, names1)))
+              else Result.ok (Sum.inl (todo1, constants, names1)))
             (fun s => match s with
             | Sum.inl t1 =>
-              let (constants1, names2, todo2) := t1
-              native.Closure.of_loop0 todo2 t ev root constants1 names2 exprs terms
+              let (todo2, constants1, names2) := t1
+              native.Closure.roots_loop0 todo2 t ev constants1 names2 exprs terms
             | Sum.inr s1 =>
               match s1 with
               | Sum.inl t1 =>
-                let (t2, e, i, hm, hs, hs1, v, v1) := t1
-                native.Closure.of_loop0 v t2 e i hm hs hs1 v1
+                let (t2, e, v, hm, hs, hs1, v1) := t1
+                native.Closure.roots_loop0 v t2 e hm hs hs1 v1
               | Sum.inr o1 => Result.ok o1)) = .ok res
         obtain ⟨⟨b, names1⟩, _, hins, run2⟩ := MBody.evalWith_bind_ok run1
         obtain ⟨hinsEq, rfl⟩ := MBody.evalWith_lift_ok hins
@@ -999,27 +1012,27 @@ private theorem native_Closure_of_loop0_srcP
                     U32.Insts.Leap_kernelStorageStableHash (core.borrow.Borrow.Blanket U32)
                     PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord m n
                   match o1 with
-                  | none => Result.ok (Sum.inl (constants1, names1, todo1))
+                  | none => Result.ok (Sum.inl (todo1, constants1, names1))
                   | some decl => do
                     let d ← lift (alloc.sync.Arc.deref decl)
                     match d.kind with
                     | env.Kind.Definition value _ => do
                       let terms1 ← alloc.vec.Vec.push terms value
-                      let (exprs1, todo2, terms2) ←
-                        native.Closure.of_loop0_loop0 terms1 t ev root constants1 names1 exprs
-                          todo1 n n decl value native.CLOSURE m
-                      Result.ok (Sum.inr (Sum.inl (t, ev, root, constants1, names1, exprs1, todo2, terms2)))
-                    | _ => Result.ok (Sum.inl (constants1, names1, todo1)))
-          else Result.ok (Sum.inl (constants, names1, todo1)))
+                      let (todo2, exprs1, terms2) ←
+                        native.Closure.roots_loop0_loop0 terms1 t ev todo1 constants1 names1 exprs
+                          n n decl value native.CLOSURE m
+                      Result.ok (Sum.inr (Sum.inl (t, ev, todo2, constants1, names1, exprs1, terms2)))
+                    | _ => Result.ok (Sum.inl (todo1, constants1, names1)))
+          else Result.ok (Sum.inl (todo1, constants, names1)))
           (fun s => match s with
           | Sum.inl t1 =>
-            let (constants1, names2, todo2) := t1
-            native.Closure.of_loop0 todo2 t ev root constants1 names2 exprs terms
+            let (todo2, constants1, names2) := t1
+            native.Closure.roots_loop0 todo2 t ev constants1 names2 exprs terms
           | Sum.inr s1 =>
             match s1 with
             | Sum.inl t1 =>
-              let (t2, e, i, hm, hs, hs1, v, v1) := t1
-              native.Closure.of_loop0 v t2 e i hm hs hs1 v1
+              let (t2, e, v, hm, hs, hs1, v1) := t1
+              native.Closure.roots_loop0 v t2 e hm hs hs1 v1
             | Sum.inr o1 => Result.ok o1) = .ok res
         obtain ⟨s, qS, hS, run3⟩ := MBody.evalWith_bind_ok run2
         have hSsrc : (if b = true then do
@@ -1052,18 +1065,18 @@ private theorem native_Closure_of_loop0_srcP
                     U32.Insts.Leap_kernelStorageStableHash (core.borrow.Borrow.Blanket U32)
                     PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord m n
                   match o1 with
-                  | none => Result.ok (Sum.inl (constants1, names1, todo1))
+                  | none => Result.ok (Sum.inl (todo1, constants1, names1))
                   | some decl => do
                     let d ← lift (alloc.sync.Arc.deref decl)
                     match d.kind with
                     | env.Kind.Definition value _ => do
                       let terms1 ← alloc.vec.Vec.push terms value
-                      let (exprs1, todo2, terms2) ←
-                        native.Closure.of_loop0_loop0 terms1 t ev root constants1 names1 exprs
-                          todo1 n n decl value native.CLOSURE m
-                      Result.ok (Sum.inr (Sum.inl (t, ev, root, constants1, names1, exprs1, todo2, terms2)))
-                    | _ => Result.ok (Sum.inl (constants1, names1, todo1)))
-          else Result.ok (Sum.inl (constants, names1, todo1))) = .ok s ∧
+                      let (todo2, exprs1, terms2) ←
+                        native.Closure.roots_loop0_loop0 terms1 t ev todo1 constants1 names1 exprs
+                          n n decl value native.CLOSURE m
+                      Result.ok (Sum.inr (Sum.inl (t, ev, todo2, constants1, names1, exprs1, terms2)))
+                    | _ => Result.ok (Sum.inl (todo1, constants1, names1)))
+          else Result.ok (Sum.inl (todo1, constants, names1))) = .ok s ∧
             AllReplies (LegalReply pureClosures o) qS := by
           by_cases hb : b = true
           · simp only [hb, ↓reduceIte]
@@ -1120,9 +1133,9 @@ private theorem native_Closure_of_loop0_srcP
                   obtain ⟨terms1, _, hpush, hS9⟩ := MBody.evalWith_bind_ok hS8
                   obtain ⟨hpushEq, rfl⟩ := MBody.evalWith_lift_ok hpush
                   rw [hpushEq, bind_ok]
-                  obtain ⟨⟨exprs1, todo2, terms2⟩, q3, hinner, hS10⟩ := MBody.evalWith_bind_ok hS9
+                  obtain ⟨⟨todo2, exprs1, terms2⟩, q3, hinner, hS10⟩ := MBody.evalWith_bind_ok hS9
                   have hinnerBody := MBody.evalWith_ofBody_ok hinner
-                  rw [Leap.Host.Transfer.native.Closure.of_loop0_loop0_src hp he hleg2 hinnerBody,
+                  rw [Leap.Host.Transfer.native.Closure.roots_loop0_loop0_src hp he hleg2 hinnerBody,
                     bind_ok]
                   obtain ⟨_, cut3⟩ := body_prefix _ _ hinnerBody
                   have hleg3 := allReplies_suffix (cut3 ▸ hleg2)
@@ -1141,16 +1154,16 @@ private theorem native_Closure_of_loop0_srcP
         cases s with
         | inl t1 =>
           simp only at run3
-          rcases t1 with ⟨constants1, names2, todo2⟩
-          change native.Closure.of_loop0 todo2 t ev root constants1 names2 exprs terms = .ok res
+          rcases t1 with ⟨todo2, constants1, names2⟩
+          change native.Closure.roots_loop0 todo2 t ev constants1 names2 exprs terms = .ok res
           exact ih () _ _ _ _ (MBody.evalWith_call_ok run3) hp he hd hk hSsrc.2
         | inr s1 =>
           simp only at run3
           cases s1 with
           | inl t1 =>
             simp only at run3
-            rcases t1 with ⟨t2, e2, i2, hm2, hs2, hs12, v2, v12⟩
-            change native.Closure.of_loop0 v2 t2 e2 i2 hm2 hs2 hs12 v12 = .ok res
+            rcases t1 with ⟨t2, e2, v2, hm2, hs2, hs12, v12⟩
+            change native.Closure.roots_loop0 v2 t2 e2 hm2 hs2 hs12 v12 = .ok res
             -- Notice `t2 = t` and `e2 = ev` from `hSsrc.1`; recover them from the branch:
             by_cases hb : b = true
             · simp only [hb, ↓reduceIte] at hSsrc
@@ -1182,10 +1195,31 @@ private theorem native_Closure_of_loop0_srcP
           | inr o1 =>
             simp only at run3
             exact (MBody.evalWith_lift_ok run3).1)
-    () (todo, t, ev, root, constants, names, exprs, terms) q out rest run
+    () (todo, t, ev, constants, names, exprs, terms) q out rest run
     hpacked hextra hdecls hkeys legal
 
-private theorem native_Closure_of_srcP {t : term.Terms} {ev : env.Environment} {root : U32}
+theorem native_Closure_roots_srcP {t : term.Terms} {ev : env.Environment} {roots : alloc.vec.Vec U32}
+    {out : Option native.Closure} {o : Option InputId} {q rest : Cursor pureSignature}
+    (hpacked : FlatBaseOK scope_backend.PackedNode.Insts.Leap_kernelStoragePageRecord t.scope.packed.base)
+    (hextra : FlatBaseOK ArrayU322.Insts.Leap_kernelStoragePageRecord t.scope.extra.base)
+    (hdecls : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
+      FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
+    (hkeys : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord ev.name_keys.base)
+    (legal : AllReplies (LegalReply pureClosures o) q)
+    (run : (Twin.Body.Kernel.native.Closure.roots t ev roots).eval
+      (Twin.Body.Kernel.native.Closure.roots t ev roots).entry q = .ok (out, rest)) :
+    native.Closure.roots t ev roots = .ok out := by
+  rw [Twin.Body.Kernel.native.Closure.roots.eq_body] at run
+  unfold native.Closure.roots
+  obtain ⟨w1, h1, run⟩ := body_bind_lift_ok run
+  obtain ⟨w2, h2, run⟩ := body_bind_lift_ok run
+  obtain ⟨w3, h3, run⟩ := body_bind_lift_ok run
+  have h23 : w2 = w3 := Result.ok_injective (h2.symm.trans h3)
+  subst h23
+  rw [h1, bind_ok, h2, bind_ok, bind_ok]
+  exact native_Closure_roots_loop0_srcP hpacked hextra hdecls hkeys legal run
+
+theorem native_Closure_of_srcP {t : term.Terms} {ev : env.Environment} {root : U32}
     {out : Option native.Closure} {o : Option InputId} {q rest : Cursor pureSignature}
     (hpacked : FlatBaseOK scope_backend.PackedNode.Insts.Leap_kernelStoragePageRecord t.scope.packed.base)
     (hextra : FlatBaseOK ArrayU322.Insts.Leap_kernelStoragePageRecord t.scope.extra.base)
@@ -1198,14 +1232,9 @@ private theorem native_Closure_of_srcP {t : term.Terms} {ev : env.Environment} {
     native.Closure.of t ev root = .ok out := by
   rw [Twin.Body.Kernel.native.Closure.of.eq_body] at run
   unfold native.Closure.of
-  obtain ⟨w1, h1, run⟩ := body_bind_lift_ok run
-  obtain ⟨w2, h2, run⟩ := body_bind_lift_ok run
-  obtain ⟨w3, h3, run⟩ := body_bind_lift_ok run
-  obtain ⟨w4, h4, run⟩ := body_bind_lift_ok run
-  have h23 : w2 = w3 := Result.ok_injective (h2.symm.trans h3)
-  subst h23
-  rw [h1, bind_ok, h2, bind_ok, bind_ok, h4, bind_ok]
-  exact native_Closure_of_loop0_srcP hpacked hextra hdecls hkeys legal run
+  obtain ⟨y, hy, run⟩ := body_bind_lift_ok run
+  rw [hy, bind_ok]
+  exact native_Closure_roots_srcP hpacked hextra hdecls hkeys legal run
 
 private theorem vec_pop_mem {α : Type} {v v' : alloc.vec.Vec α} {x : α}
     (h : alloc.vec.Vec.pop alloc.alloc.Global v = .ok (some x, v')) :
@@ -1285,28 +1314,33 @@ private theorem hashmap_get_string_str_mem {V : Type}
     obtain ⟨hstr, hmem⟩ := aux m.contents.entries p hsearch
     exact ⟨p.1, hstr, hmem⟩
 
-private theorem closure_of_loop0_loop0_defWalk {t : term.Terms} {ev : env.Environment}
-    {kn : nbe.Known} {root : U32}
+/-- Each visited declaration is reached from one of the initial closure roots. -/
+private def WalkFrom (W : Layered.Nbe.World) (roots : List U32) (d : U32) : Prop :=
+  ∃ root ∈ roots, DefWalk W root d
+
+private theorem closure_roots_loop0_loop0_defWalk {t : term.Terms} {ev : env.Environment}
+    {kn : nbe.Known} {roots : List U32}
     (hstore : Layered.Terms.StoreOK t.u.levels t.scope)
-    (ev0 : env.Environment) (r0 : U32)
+    (ev0 : env.Environment)
     (constants : std.collections.hash.map.HashMap String (Option U32)
       rustc_hash.FxBuildHasher alloc.alloc.Global)
     (names : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global)
     (n n1 : U32) (decl : alloc.sync.Arc env.Decl)
     (value : U32) (i : Usize) (m : storage.Map U32 (alloc.sync.Arc env.Decl)) :
     ∀ (terms : alloc.vec.Vec U32)
-      (exprs : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global)
       (todo : alloc.vec.Vec U32)
-      (res : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global ×
-        alloc.vec.Vec U32 × alloc.vec.Vec U32),
-      native.Closure.of_loop0_loop0 terms t ev0 r0 constants names exprs todo n n1 decl value i m = .ok res →
+      (exprs : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global)
+      (res : alloc.vec.Vec U32 ×
+        std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global ×
+        alloc.vec.Vec U32),
+      native.Closure.roots_loop0_loop0 terms t ev0 todo constants names exprs n n1 decl value i m = .ok res →
       (∀ e ∈ terms.val, e.val < termLen t.scope ∧
         ∀ c, CTermNames (fun x => termCell t.scope x.val) e c →
-          DefWalk (natFreeWorld t ev kn) root c) →
-      (∀ k ∈ todo.val, DefWalk (natFreeWorld t ev kn) root k) →
-      (∀ k ∈ res.2.1.val, DefWalk (natFreeWorld t ev kn) root k) ∧ res.2.2.val = [] := by
-  partial_induct native.Closure.of_loop0_loop0
-  intro loop ih terms exprs todo res hcall hterms htodo
+          WalkFrom (natFreeWorld t ev kn) roots c) →
+      (∀ k ∈ todo.val, WalkFrom (natFreeWorld t ev kn) roots k) →
+      (∀ k ∈ res.1.val, WalkFrom (natFreeWorld t ev kn) roots k) ∧ res.2.2.val = [] := by
+  partial_induct native.Closure.roots_loop0_loop0
+  intro loop ih terms todo exprs res hcall hterms htodo
   obtain ⟨⟨opt, terms1⟩, hpop, hcall⟩ := bind_eq_ok hcall
   cases opt with
   | none =>
@@ -1318,7 +1352,7 @@ private theorem closure_of_loop0_loop0_defWalk {t : term.Terms} {ev : env.Enviro
     obtain ⟨heLt, heWalk⟩ := hterms e heMem
     have hterms1 : ∀ x ∈ terms1.val, x.val < termLen t.scope ∧
         ∀ c, CTermNames (fun y => termCell t.scope y.val) x c →
-          DefWalk (natFreeWorld t ev kn) root c :=
+          WalkFrom (natFreeWorld t ev kn) roots c :=
       fun x hx => hterms x (hterms1Sub x hx)
     obtain ⟨⟨b, exprs1⟩, -, hcall⟩ := bind_eq_ok hcall
     by_cases hb : b = true
@@ -1331,7 +1365,7 @@ private theorem closure_of_loop0_loop0_defWalk {t : term.Terms} {ev : env.Enviro
       have hcellE : ∃ nd, termCell t.scope e.val = some nd := by
         cases hrawE <;> exact ⟨_, ‹_›⟩
       obtain ⟨nd, hnd⟩ := hcellE
-      have hvc := Layered.Check.view_node_cell hview hnd
+      have hvc := Layered.Check.view_node_cell hstore.terms.store.packed hstore.terms.store.extra hview hnd
       have childLt : ∀ {x : U32}, x ∈ Layered.Check.nodeChildren nd → x.val < termLen t.scope := by
         intro x hx
         obtain ⟨nd', hnd', hch⟩ := Layered.Check.rawDenotes_children hrawE
@@ -1339,11 +1373,11 @@ private theorem closure_of_loop0_loop0_defWalk {t : term.Terms} {ev : env.Enviro
         obtain ⟨rx, hrx⟩ := hch x hx
         exact Layered.Check.rawTermDenotes_lt hstore.terms.store hrx
       obtain ⟨s1, hs1, hcall⟩ := bind_eq_ok hcall
-      obtain ⟨⟨exprs2, todo1, terms2⟩, hs2, hcall⟩ := bind_eq_ok hcall
+      obtain ⟨⟨todo1, exprs2, terms2⟩, hs2, hcall⟩ := bind_eq_ok hcall
       have hstep : (∀ x ∈ terms2.val, x.val < termLen t.scope ∧
           ∀ c, CTermNames (fun y => termCell t.scope y.val) x c →
-            DefWalk (natFreeWorld t ev kn) root c) ∧
-          (∀ k ∈ todo1.val, DefWalk (natFreeWorld t ev kn) root k) := by
+            WalkFrom (natFreeWorld t ev kn) roots c) ∧
+          (∀ k ∈ todo1.val, WalkFrom (natFreeWorld t ev kn) roots k) := by
         cases nv with
         | Const c _ =>
           obtain ⟨p, ls, us, _, _, _, rfl, _⟩ := hvc
@@ -1418,35 +1452,35 @@ private theorem closure_of_loop0_loop0_defWalk {t : term.Terms} {ev : env.Enviro
           · rcases vec_push_mem hpT k hk with hkEq | hk0
             · subst k; exact heWalk s2 (.projOwner hnd)
             · exact htodo k hk0
-        | Bound _ | Free _ | «Sort» _ | Nat | Str =>
+        | Bound _ | Free _ | «Sort» _ | Nat | Str | ByteArray =>
           cases Result.ok_injective hs1
           obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hs2)
           exact ⟨hterms1, htodo⟩
-      exact ih terms2 exprs2 todo1 res hcall hstep.1 hstep.2
+      exact ih terms2 todo1 exprs2 res hcall hstep.1 hstep.2
     · simp only [hb] at hcall
-      exact ih terms1 exprs1 todo res hcall hterms1 htodo
+      exact ih terms1 todo exprs1 res hcall hterms1 htodo
 
-private theorem closure_of_loop0_defWalk {t : term.Terms} {ev : env.Environment}
-    {kn : nbe.Known} {root : U32}
+private theorem closure_roots_loop0_defWalk {t : term.Terms} {ev : env.Environment}
+    {kn : nbe.Known} {roots : List U32}
     (hstore : Layered.Terms.StoreOK t.u.levels t.scope)
     (hmap : DeclsMapAgree ev)
     (hvalLt : ∀ m d val hints, (natFreeWorld t ev kn).decl m = some d →
       d.kind = .Definition val hints → val.val < termLen t.scope) :
-    ∀ (todo : alloc.vec.Vec U32) (t0 : term.Terms) (ev0 : env.Environment) (r0 : U32)
+    ∀ (todo : alloc.vec.Vec U32) (t0 : term.Terms) (ev0 : env.Environment)
       (constants : std.collections.hash.map.HashMap String (Option U32)
         rustc_hash.FxBuildHasher alloc.alloc.Global)
       (names : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global)
       (exprs : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global)
       (terms : alloc.vec.Vec U32) (c : native.Closure),
-      native.Closure.of_loop0 todo t0 ev0 r0 constants names exprs terms = .ok (some c) →
+      native.Closure.roots_loop0 todo t0 ev0 constants names exprs terms = .ok (some c) →
       t0 = t → ev0 = ev → terms.val = [] →
-      (∀ k ∈ todo.val, DefWalk (natFreeWorld t ev kn) root k) →
+      (∀ k ∈ todo.val, WalkFrom (natFreeWorld t ev kn) roots k) →
       (∀ s d, (s, some d) ∈ constants.contents.entries →
-        DefWalk (natFreeWorld t ev kn) root d ∧ native.spelling ev d = .ok s) →
+        WalkFrom (natFreeWorld t ev kn) roots d ∧ native.spelling ev d = .ok s) →
       ∀ s d, (s, some d) ∈ c.constants.contents.entries →
-        DefWalk (natFreeWorld t ev kn) root d ∧ native.spelling ev d = .ok s := by
-  partial_induct native.Closure.of_loop0
-  intro loop ih todo t0 ev0 r0 constants names exprs terms c hcall ht0 hev0 htermsNil htodo hconst
+        WalkFrom (natFreeWorld t ev kn) roots d ∧ native.spelling ev d = .ok s := by
+  partial_induct native.Closure.roots_loop0
+  intro loop ih todo t0 ev0 constants names exprs terms c hcall ht0 hev0 htermsNil htodo hconst
   subst t0 ev0
   obtain ⟨⟨opt, todo1⟩, hpop, hcall⟩ := bind_eq_ok hcall
   cases opt with
@@ -1455,8 +1489,8 @@ private theorem closure_of_loop0_defWalk {t : term.Terms} {ev : env.Environment}
     exact hconst
   | some n =>
     obtain ⟨hnMem, htodo1Sub⟩ := vec_pop_mem hpop
-    have hnWalk : DefWalk (natFreeWorld t ev kn) root n := htodo n hnMem
-    have htodo1 : ∀ k ∈ todo1.val, DefWalk (natFreeWorld t ev kn) root k :=
+    have hnWalk : WalkFrom (natFreeWorld t ev kn) roots n := htodo n hnMem
+    have htodo1 : ∀ k ∈ todo1.val, WalkFrom (natFreeWorld t ev kn) roots k :=
       fun k hk => htodo k (htodo1Sub k hk)
     obtain ⟨⟨b, names1⟩, -, hcall⟩ := bind_eq_ok hcall
     obtain ⟨s, hs, hcall⟩ := bind_eq_ok hcall
@@ -1472,7 +1506,7 @@ private theorem closure_of_loop0_defWalk {t : term.Terms} {ev : env.Environment}
         obtain ⟨b1, -, hs⟩ := bind_eq_ok hs
         obtain ⟨constants1, hc1, hs⟩ := bind_eq_ok hs
         have hconst1 : ∀ s d, (s, some d) ∈ constants1.contents.entries →
-            DefWalk (natFreeWorld t ev kn) root d ∧ native.spelling ev d = .ok s := by
+            WalkFrom (natFreeWorld t ev kn) roots d ∧ native.spelling ev d = .ok s := by
           intro s' d' hmem
           by_cases hb1 : b1 = true
           · simp only [hb1, ↓reduceIte] at hc1
@@ -1492,7 +1526,7 @@ private theorem closure_of_loop0_defWalk {t : term.Terms} {ev : env.Environment}
         cases o1 with
         | none =>
           cases Result.ok_injective hs
-          exact ih todo1 t ev r0 constants1 names1 exprs terms c hcall rfl rfl htermsNil htodo1 hconst1
+          exact ih todo1 t ev constants1 names1 exprs terms c hcall rfl rfl htermsNil htodo1 hconst1
         | some decl =>
           obtain ⟨d, hd, hs⟩ := bind_eq_ok hs
           have hgetEnv : env.Environment.get ev n = .ok (.Ok d) := by
@@ -1513,29 +1547,31 @@ private theorem closure_of_loop0_defWalk {t : term.Terms} {ev : env.Environment}
           | Definition value hints =>
             simp only [hdk] at hs
             obtain ⟨terms1, hpush, hs⟩ := bind_eq_ok hs
-            obtain ⟨⟨exprs1, todo2, terms2⟩, hinner, hok⟩ := bind_eq_ok hs
+            obtain ⟨⟨todo2, exprs1, terms2⟩, hinner, hok⟩ := bind_eq_ok hs
             cases Result.ok_injective hok
             have hterms1 : ∀ e ∈ terms1.val, e.val < termLen t.scope ∧
                 ∀ k, CTermNames (fun x => termCell t.scope x.val) e k →
-                  DefWalk (natFreeWorld t ev kn) root k := by
+                  WalkFrom (natFreeWorld t ev kn) roots k := by
               intro e he
               rcases vec_push_mem hpush e he with heEq | he0
               · subst e
                 exact ⟨hvalLt n (declInfoOf d) value hints hdeclW hdk,
-                  fun k hk => .step hnWalk hdeclW hdk hk⟩
+                  fun k hk => by
+                    obtain ⟨root, mem, path⟩ := hnWalk
+                    exact ⟨root, mem, .step path hdeclW hdk hk⟩⟩
               · rw [htermsNil] at he0; cases he0
             obtain ⟨htodo2, hterms2Nil⟩ :=
-              closure_of_loop0_loop0_defWalk (kn := kn) (root := root) hstore
-                ev r0 constants1 names1 n n decl value native.CLOSURE m
-                terms1 exprs todo1 (exprs1, todo2, terms2) hinner hterms1 htodo1
-            exact ih todo2 t ev r0 constants1 names1 exprs1 terms2 c hcall rfl rfl hterms2Nil htodo2 hconst1
+              closure_roots_loop0_loop0_defWalk (kn := kn) (roots := roots) hstore
+                ev constants1 names1 n n decl value native.CLOSURE m
+                terms1 todo1 exprs (todo2, exprs1, terms2) hinner hterms1 htodo1
+            exact ih todo2 t ev constants1 names1 exprs1 terms2 c hcall rfl rfl hterms2Nil htodo2 hconst1
           | _ =>
             simp only [hdk] at hs
             cases Result.ok_injective hs
-            exact ih todo1 t ev r0 constants1 names1 exprs terms c hcall rfl rfl htermsNil htodo1 hconst1
+            exact ih todo1 t ev constants1 names1 exprs terms c hcall rfl rfl htermsNil htodo1 hconst1
     · simp only [hb] at hs
       cases Result.ok_injective hs
-      exact ih todo1 t ev r0 constants names1 exprs terms c hcall rfl rfl htermsNil htodo1 hconst
+      exact ih todo1 t ev constants names1 exprs terms c hcall rfl rfl htermsNil htodo1 hconst
 
 private theorem exprDenotes_cTermNames_resolved {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
     {pre : Metalean.Checker.Value.punitEnv.as ⟶ E.as} {B : BindingTable E pre}
@@ -1606,7 +1642,7 @@ private theorem exprDenotes_cTermNames_resolved {ζ : Sigs} {E : Env ζ} {K : He
     | letE h1 _ _ hb => rw [hcell] at h1; cases h1; exact ih hb
     | _ => simp only [hcell, Option.some.injEq, reduceCtorEq] at *
 
-private theorem defWalk_safe_footprint {t : term.Terms} {ev : env.Environment} {kn : nbe.Known}
+theorem defWalk_safe_footprint {t : term.Terms} {ev : env.Environment} {kn : nbe.Known}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop} {L : LogicalWorld} {root d : U32}
     (hsub : Layered.Check.WorldSubClosed
       (Layered.Check.maskWorld (natFreeWorld t ev kn) S_drop) (natFreeWorld t ev kn) S_drop)
@@ -1635,9 +1671,48 @@ private theorem defWalk_safe_footprint {t : term.Terms} {ev : env.Environment} {
     obtain ⟨dk, hdk, hdkSafe⟩ := hLagrees.resolveSafe k occK hresK
     rw [hrow] at hdk; cases hdk; exact hdkSafe
 
+/-- A successful lookup in a closure has an input root, a definition path and the queried spelling. -/
+theorem closure_roots_read {t : term.Terms} {ev : env.Environment} {kn : nbe.Known}
+    {roots : alloc.vec.Vec U32} {c : native.Closure}
+    (hstore : Layered.Terms.StoreOK t.u.levels t.scope)
+    (hmap : DeclsMapAgree ev)
+    (hvalLt : ∀ m d val hints, (natFreeWorld t ev kn).decl m = some d →
+      d.kind = .Definition val hints → val.val < termLen t.scope)
+    (hcall : native.Closure.roots t ev roots = Result.ok (some c)) :
+    ∀ text d, native.Closure.get c text = Result.ok (some d) →
+      (∃ root ∈ roots.val, DefWalk (natFreeWorld t ev kn) root d) ∧
+      ∃ s : String, native.spelling ev d = Result.ok s ∧ StdModel.strOfString s = Result.ok text := by
+  unfold native.Closure.roots at hcall
+  obtain ⟨constants, hcDef, hcall⟩ := bind_eq_ok hcall
+  obtain ⟨names, -, hcall⟩ := bind_eq_ok hcall
+  obtain ⟨exprs, -, hcall⟩ := bind_eq_ok hcall
+  have hcEmpty : constants.contents.entries = [] := by
+    simp only [std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default] at hcDef
+    obtain ⟨_, _, hcDef⟩ := bind_eq_ok hcDef
+    cases Result.ok_injective hcDef; rfl
+  have htodo0 : ∀ k ∈ roots.val, WalkFrom (natFreeWorld t ev kn) roots.val k :=
+    fun k hk => ⟨k, hk, .root⟩
+  have hloop := closure_roots_loop0_defWalk (kn := kn) (roots := roots.val) hstore hmap hvalLt
+    _ t ev constants names exprs (alloc.vec.Vec.new U32) c hcall rfl rfl rfl htodo0
+    (fun s d hmem => by rw [hcEmpty] at hmem; cases hmem)
+  intro text d hget
+  unfold native.Closure.get at hget
+  obtain ⟨opt, hmapGet, hget⟩ := bind_eq_ok hget
+  cases opt with
+  | none => cases Result.ok_injective hget
+  | some o1 =>
+    cases o1 with
+    | none => cases Result.ok_injective hget
+    | some d' =>
+      have hdEq : d' = d := Option.some.inj (Result.ok_injective hget)
+      subst hdEq
+      obtain ⟨s, htoStr, hmem⟩ := hashmap_get_string_str_mem hmapGet
+      obtain ⟨hw, hsp⟩ := hloop s d' hmem
+      exact ⟨hw, s, hsp, htoStr⟩
+
 /-- Every handle returned by `native.Closure.get` on `native.Closure.of t ev root` lies in
 `DefWalk` of `root` (hence in `CFootprint`, retained by `S_drop`, and safe under `WorldAgreesC`)
-and has `native.spelling ev d` equal to the looked-up key (`native.rs:275-334`). -/
+and has `native.spelling ev d` equal to the looked-up key. -/
 theorem closure_of_in_footprint {t : term.Terms} {ev : env.Environment} {kn : nbe.Known}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop} {L : LogicalWorld}
     {root : U32} {c : native.Closure}
@@ -1659,43 +1734,16 @@ theorem closure_of_in_footprint {t : term.Terms} {ev : env.Environment} {kn : nb
       (∀ row, (Layered.Check.maskWorld (natFreeWorld t ev kn) S_drop).decl d = some row → row.Safe) ∧
       ∃ s : String, native.spelling ev d = Result.ok s ∧ StdModel.strOfString s = Result.ok text := by
   unfold native.Closure.of at hcall
-  obtain ⟨constants, hcDef, hcall⟩ := bind_eq_ok hcall
-  obtain ⟨names, -, hcall⟩ := bind_eq_ok hcall
-  obtain ⟨exprs, -, hcall⟩ := bind_eq_ok hcall
   obtain ⟨y, hy, hcall⟩ := bind_eq_ok hcall
   simp only [lift] at hy
   cases Result.ok_injective hy
-  have hcEmpty : constants.contents.entries = [] := by
-    simp only [std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default] at hcDef
-    obtain ⟨_, _, hcDef⟩ := bind_eq_ok hcDef
-    cases Result.ok_injective hcDef; rfl
-  have htodo0 : ∀ k ∈ (alloc.slice.Slice.into_vec
-      (Std.Array.to_slice (Array.make 1#usize ([root]) : Array U32 1#usize))).val,
-      DefWalk (natFreeWorld t ev kn) root k := by
-    intro k hk
-    have : k = root := by
-      simp only [alloc.slice.Slice.into_vec, Layered.Check.to_slice_make_val,
-        alloc.vec.Vec.val, List.mem_singleton] at hk
-      exact hk
-    subst this; exact .root
-  have hloop := closure_of_loop0_defWalk (kn := kn) (root := root) hstore hmap hvalLt
-    _ t ev root constants names exprs (alloc.vec.Vec.new U32) c hcall rfl rfl rfl htodo0
-    (fun s d hmem => by rw [hcEmpty] at hmem; cases hmem)
   intro text d hget
-  unfold native.Closure.get at hget
-  obtain ⟨opt, hmapGet, hget⟩ := bind_eq_ok hget
-  cases opt with
-  | none => cases Result.ok_injective hget
-  | some o1 =>
-    cases o1 with
-    | none => cases Result.ok_injective hget
-    | some d' =>
-      have hdEq : d' = d := Option.some.inj (Result.ok_injective hget)
-      subst hdEq
-      obtain ⟨s, htoStr, hmem⟩ := hashmap_get_string_str_mem hmapGet
-      obtain ⟨hw, hsp⟩ := hloop s d' hmem
-      obtain ⟨hkD, hfD, hsD⟩ := defWalk_safe_footprint hsub hkept hfoot hrootSafe hLagrees hw
-      exact ⟨hw, hkD, hfD, hsD, s, hsp, htoStr⟩
+  obtain ⟨⟨r, hr, hw⟩, spelling⟩ := closure_roots_read hstore hmap hvalLt hcall text d hget
+  simp only [alloc.slice.Slice.into_vec, Layered.Check.to_slice_make_val,
+    alloc.vec.Vec.val, List.mem_singleton] at hr
+  subst r
+  obtain ⟨hkD, hfD, hsD⟩ := defWalk_safe_footprint hsub hkept hfoot hrootSafe hLagrees hw
+  exact ⟨hw, hkD, hfD, hsD, spelling⟩
 
 /-! ### 4. Masked verifier initialization (`verifier_init_state_world`) -/
 
@@ -1749,6 +1797,7 @@ private theorem exprDenotes_mono_levels {ζ : Sigs} {E : Env ζ} {K : HeadRuleSe
     exact .proj hc h1 h2 h3 h4 h5 h6 ih h8 h9 h10
   | natLit hc h1 => exact .natLit hc h1
   | strLit hc h1 => exact .strLit hc h1
+  | byteArrayLit hc h1 => exact .byteArrayLit hc h1
 
 private theorem rowReadsAsC_mono_levels {L : LogicalWorld} {src₁ : Nat → Option level_ast.Univ}
     (hExt : ∀ i u, L.srcLevels i = some u → src₁ i = some u)
@@ -1756,13 +1805,13 @@ private theorem rowReadsAsC_mono_levels {L : LogicalWorld} {src₁ : Nat → Opt
     RowReadsAsC { L with srcLevels := src₁ } d occ := by
   obtain ⟨rc, hnd, ty₀, u, hco, hden, hpt, htyp, hcoord, hdef, hind, hctor, hrec, hquot⟩ := h
   refine ⟨rc, hnd, ty₀, u, hco, exprDenotes_mono_levels hExt hden, hpt, htyp, hcoord,
-    fun val hints hk hsafe => ?_, fun np ni ctors rec refl nst all res idx hk => ?_,
+    fun val hints hk hsafe => ?_, fun np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hk => ?_,
     hctor, fun np ni nm nmin rules k ind hk => ?_, hquot⟩
   · obtain ⟨v₀, hv, hp, ht, hc⟩ := hdef val hints hk hsafe
     exact ⟨v₀, exprDenotes_mono_levels hExt hv, hp, ht, hc⟩
-  · obtain ⟨ι, η, sSort, dec, e1, e2, e3, e4, e5, e6, e7, e8, e9, u_res, hEq, hresEv, hresDen⟩ :=
-      hind np ni ctors rec refl nst all res idx hk
-    exact ⟨ι, η, sSort, dec, e1, e2, e3, e4, e5, e6, e7, e8, e9,
+  · obtain ⟨ι, η, sSort, dec, e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, e11, u_res, hEq, hresEv, hresDen⟩ :=
+      hind np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hk
+    exact ⟨ι, η, sSort, dec, e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, e11,
       u_res, hEq, rawUnivEval_mono hExt hresEv, hresDen⟩
   · obtain ⟨ι, η, sSort, dec, occInd, hpsLen, e1, e2, e3, e4, e5, e6, e7, e8, e9, f⟩ :=
       hrec np ni nm nmin rules k ind hk
@@ -1785,7 +1834,7 @@ private theorem crowEdge_of_node_decl_eq {W₁ W₂ : Layered.Nbe.World}
   | indCtor h1 h2 h3 => exact .indCtor (hDecl.symm ▸ h1) h2 h3
   | indAll h1 h2 h3 => exact .indAll (hDecl.symm ▸ h1) h2 h3
 
-private theorem cfootprint_of_node_decl_eq {W₁ W₂ : Layered.Nbe.World}
+theorem cfootprint_of_node_decl_eq {W₁ W₂ : Layered.Nbe.World}
     {g : GenContextC} {K₀ : U32 → Prop}
     (hNode : W₂.node = W₁.node) (hDecl : W₂.decl = W₁.decl) {m : U32}
     (hf : CFootprint W₁ g K₀ m) : CFootprint W₂ g K₀ m := by
@@ -1801,8 +1850,7 @@ private theorem worldAgreesC_of_level_update {W₁ W₂ : Layered.Nbe.World}
     (hNode : W₂.node = W₁.node)
     (hDecl : W₂.decl = W₁.decl)
     (hKnown : W₂.known = W₁.known)
-    (hNatOp : W₂.natOp = W₁.natOp)
-    (hAuth : W₂.authorized = W₁.authorized)
+    (hAuth : W₂.authorized = fun _ => False)
     (hSrcExt : ∀ i u, L₁.srcLevels i = some u → src₂ i = some u)
     (hSrcAg : ∀ i u, W₂.srcLevel i = some u → src₂ i = some u)
     (hLevAg : ∀ l u, W₂.level l = some u → RawUnivEval src₂ l u)
@@ -1812,8 +1860,8 @@ private theorem worldAgreesC_of_level_update {W₁ W₂ : Layered.Nbe.World}
   have hFoot : ∀ {n}, CFootprint W₂ g K₀ n → CFootprint W₁ g K₀ n :=
     cfootprint_of_node_decl_eq hNode.symm hDecl.symm
   cases W₁; cases W₂
-  dsimp only at hNode hDecl hKnown hNatOp hAuth hSrcAg hLevAg hFoot
-  subst hNode hDecl hKnown hNatOp hAuth
+  dsimp only at hNode hDecl hKnown hAuth hSrcAg hLevAg hFoot
+  subst hNode hDecl hKnown hAuth
   exact
     { declSound := fun n d occ hdn hocc =>
         rowReadsAsC_mono_levels hSrcExt (hAg.declSound n d occ hdn hocc)
@@ -1831,6 +1879,12 @@ private theorem worldAgreesC_of_level_update {W₁ W₂ : Layered.Nbe.World}
           list := hAg.knownMatch.list
           list_nil := hAg.knownMatch.list_nil
           list_cons := hAg.knownMatch.list_cons
+          array := hAg.knownMatch.array
+          array_mk := hAg.knownMatch.array_mk
+          byte_array := hAg.knownMatch.byte_array
+          byte_array_mk := hAg.knownMatch.byte_array_mk
+          uint8 := hAg.knownMatch.uint8
+          uint8_of_nat := hAg.knownMatch.uint8_of_nat
           bool_true := hAg.knownMatch.bool_true
           bool_false := hAg.knownMatch.bool_false
           eager_reduce := hAg.knownMatch.eager_reduce
@@ -1841,7 +1895,9 @@ private theorem worldAgreesC_of_level_update {W₁ W₂ : Layered.Nbe.World}
       srcLevelsAgree := hSrcAg
       levelsAgree := hLevAg
       reservedBuiltins := hAg.reservedBuiltins
-      nativeSound := hAg.nativeSound
+      nativeSound := fun _ _ _ _ _ _ _ _ _ hauth => hauth.elim
+      byteOpSound := ⟨fun _ _ _ _ _ _ hauth => hauth.elim, fun _ _ _ _ _ _ _ hauth => hauth.elim⟩
+      strProjSound := by intro _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hauth; exact hauth.elim
       propProjMotiveOK := hAg.propProjMotiveOK }
 
 private theorem worldSubClosed_of_level_update {W₁ W₂ : Layered.Nbe.World} {S_drop : U32 → Bool}
@@ -1849,6 +1905,7 @@ private theorem worldSubClosed_of_level_update {W₁ W₂ : Layered.Nbe.World} {
     (hDecl : W₂.decl = W₁.decl)
     (hKnown : W₂.known = W₁.known)
     (hNatOp : W₂.natOp = W₁.natOp)
+    (hByteOp : W₂.byteOp = W₁.byteOp)
     (hAuth : W₂.authorized = W₁.authorized)
     (hsub : Layered.Check.WorldSubClosed (Layered.Check.maskWorld W₁ S_drop) W₁ S_drop) :
     Layered.Check.WorldSubClosed (Layered.Check.maskWorld W₂ S_drop) W₂ S_drop := by
@@ -1858,14 +1915,15 @@ private theorem worldSubClosed_of_level_update {W₁ W₂ : Layered.Nbe.World} {
       (by simp only [Layered.Check.maskWorld, hNode.symm])
       (by funext m; simp only [Layered.Check.maskWorld, hDecl.symm])
   cases W₁; cases W₂
-  dsimp only at hNode hDecl hKnown hNatOp hAuth hEdge
-  subst hNode hDecl hKnown hNatOp hAuth
+  dsimp only at hNode hDecl hKnown hNatOp hByteOp hAuth hEdge
+  subst hNode hDecl hKnown hNatOp hByteOp hAuth
   exact
     { node_eq := rfl
       srcLevel_eq := rfl
       level_eq := rfl
       known_eq := rfl
       natOp_eq := rfl
+      byteOp_eq := rfl
       authorized_clean := hsub.authorized_clean
       decl_clean := hsub.decl_clean
       decl_new := hsub.decl_new
@@ -1886,15 +1944,6 @@ private theorem maskWorld_natFreeWorld_known (t : term.Terms) (ev : env.Environm
     (kn : nbe.Known) (S_drop : U32 → Bool) :
     (Layered.Check.maskWorld (natFreeWorld t ev kn) S_drop).known = kn := rfl
 
-private theorem maskWorld_natFreeWorld_natOp (t : term.Terms) (ev : env.Environment)
-    (kn : nbe.Known) (S_drop : U32 → Bool) :
-    (Layered.Check.maskWorld (natFreeWorld t ev kn) S_drop).natOp =
-      fun n =>
-        @dite (Option native.Op)
-          (∃ op s, arenaCell ev.names n.val = some s ∧ native.Op.of s = Result.ok (some op))
-          (Classical.propDecidable _)
-          (fun h => some h.choose) (fun _ => none) := rfl
-
 private theorem maskWorld_natFreeWorld_authorized (t : term.Terms) (ev : env.Environment)
     (kn : nbe.Known) (S_drop : U32 → Bool) :
     (Layered.Check.maskWorld (natFreeWorld t ev kn) S_drop).authorized = fun _ => False := rfl
@@ -1907,10 +1956,7 @@ private theorem maskWorld_natFreeWorld_fields_eq {t₁ t₂ : term.Terms} {ev : 
       (Layered.Check.maskWorld (natFreeWorld t₁ ev kn) S_drop).decl ∧
     (Layered.Check.maskWorld (natFreeWorld t₂ ev kn) S_drop).known =
       (Layered.Check.maskWorld (natFreeWorld t₁ ev kn) S_drop).known ∧
-    (Layered.Check.maskWorld (natFreeWorld t₂ ev kn) S_drop).natOp =
-      (Layered.Check.maskWorld (natFreeWorld t₁ ev kn) S_drop).natOp ∧
-    (Layered.Check.maskWorld (natFreeWorld t₂ ev kn) S_drop).authorized =
-      (Layered.Check.maskWorld (natFreeWorld t₁ ev kn) S_drop).authorized ∧
+    (Layered.Check.maskWorld (natFreeWorld t₂ ev kn) S_drop).authorized = (fun _ => False) ∧
     (∀ i u, (Layered.Check.maskWorld (natFreeWorld t₂ ev kn) S_drop).srcLevel i = some u →
       arenaCell t₂.u.levels i = some u) ∧
     (∀ l u, (Layered.Check.maskWorld (natFreeWorld t₂ ev kn) S_drop).level l = some u →
@@ -1918,8 +1964,7 @@ private theorem maskWorld_natFreeWorld_fields_eq {t₁ t₂ : term.Terms} {ev : 
   refine ⟨by funext e; simp only [Layered.Check.maskWorld, natFreeWorld, hscope],
     (maskWorld_natFreeWorld_decl t₂ ev kn S_drop).trans (maskWorld_natFreeWorld_decl t₁ ev kn S_drop).symm,
     (maskWorld_natFreeWorld_known t₂ ev kn S_drop).trans (maskWorld_natFreeWorld_known t₁ ev kn S_drop).symm,
-    (maskWorld_natFreeWorld_natOp t₂ ev kn S_drop).trans (maskWorld_natFreeWorld_natOp t₁ ev kn S_drop).symm,
-    (maskWorld_natFreeWorld_authorized t₂ ev kn S_drop).trans (maskWorld_natFreeWorld_authorized t₁ ev kn S_drop).symm,
+    maskWorld_natFreeWorld_authorized t₂ ev kn S_drop,
     fun _ _ h => h, fun l u hl => ?_⟩
   unfold Layered.Check.maskWorld natFreeWorld at hl
   dsimp only at hl
@@ -1944,10 +1989,10 @@ private theorem worldAgreesC_mono_levels {t built : term.Terms} {ev : env.Enviro
   have hL : withTerms (withTermsLevels L built) built =
       { withTerms L t with srcLevels := arenaCell built.u.levels } := by
     simp only [withTerms, withTermsLevels, hscope]
-  obtain ⟨hN, hD, hK, hOp, hA, hS, hLev⟩ := maskWorld_natFreeWorld_fields_eq (ev := ev) (kn := knW) (S_drop := S_drop) hscope
-  exact worldAgreesC_of_level_update hL hN hD hK hOp hA hExt hS hLev hAg
+  obtain ⟨hN, hD, hK, hA, hS, hLev⟩ := maskWorld_natFreeWorld_fields_eq (ev := ev) (kn := knW) (S_drop := S_drop) hscope
+  exact worldAgreesC_of_level_update hL hN hD hK hA hExt hS hLev hAg
 
-private theorem declsTermsIn_of_envOK {t : term.Terms} {ev : env.Environment}
+theorem declsTermsIn_of_envOK {t : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {kn : nbe.Known} {rows : U32 → Option env.Decl}
     (hstore : Layered.Terms.StoreOK t.u.levels t.scope)
     (henvOK : Layered.Check.EnvOK t ev ctx rows) :
@@ -2048,7 +2093,7 @@ theorem verifier_init_state_world {t built : term.Terms} {ev : env.Environment}
     rw [hEq1, hEq2]
     exact worldSubClosed_of_level_update
       (W₁ := natFreeWorld t ev knW)
-      (by funext e; simp [natFreeWorld, hscopeEq]) rfl rfl rfl rfl hsub
+      (by funext e; simp [natFreeWorld, hscopeEq]) rfl rfl rfl rfl rfl hsub
   have hAgBuilt : WorldAgreesC (maskedNatFreeAt v S_drop knW) g K₀ (withTerms (withTermsLevels L built) v.en.t) := by
     have hEq1 : maskedNatFreeAt v S_drop knW =
         Layered.Check.maskWorld (natFreeWorld built ev knW) S_drop := by
@@ -2155,7 +2200,7 @@ private theorem boolean_unpack {ev : env.Environment} {kn : nbe.Known} {b ff tt 
             | _ => simp only [hdkF] at hbool; cases Result.ok_injective hbool
         | _ => simp only [hdkT] at hbool; cases Result.ok_injective hbool
 
-private theorem boolean_kept_of_clean {t : term.Terms} {ev : env.Environment}
+theorem boolean_kept_of_clean {t : term.Terms} {ev : env.Environment}
     {kn knW : nbe.Known} {S_drop : U32 → Bool} {b ff tt : U32}
     (hmap : DeclsMapAgree ev) (hknExt : KnownExtends kn knW)
     (hsub : Layered.Check.WorldSubClosed
@@ -2181,7 +2226,7 @@ private theorem boolean_kept_of_clean {t : term.Terms} {ev : env.Environment}
     hsub.row_closed tt (declInfoOf dT) b hdeclM (.ctorInduct hdeclM hdkT)
   exact ⟨hkB, hkF, hkT⟩
 
-private theorem natFreeWorld_decl_of_lookup {t : term.Terms} {ev : env.Environment}
+theorem natFreeWorld_decl_of_lookup {t : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {kn : nbe.Known} {rows : U32 → Option env.Decl}
     (henv : Layered.Check.EnvOK t ev ctx rows) {m : U32} {d : env.Decl}
     (hlook : lookupDeclInMap ev.decls m = Result.ok (some d)) :
@@ -2269,19 +2314,26 @@ start_proof native_verify_rank {ev : env.Environment}
     intro t t' vs vs' n op hOp owner used hrank hcall hphys hLsrc hsub hclean hkept hLagrees
       hsp hfoot hrootSafe hhead hPeano hBools hvs
     obtain ⟨rows, envOK⟩ := hphys.envOK
-    obtain ⟨spelling, text, readOp, closure, deps, afterName, afterRow, beforeLoop,
-      spellRun, deref, recognized, legalRow, closureRun, opDeps, legalLoop, loop⟩ :=
+    obtain ⟨spelling, text, readOp, slots, closure, deps, afterName, afterRow, afterKnown, beforeLoop,
+      spellRun, deref, recognized, legalRow, hknRun, legalKnown, selected, legalLoop, loop⟩ :=
       Layered.Check.nativeVerify_dependencies_startP hcall.legal hcall.returns
     have hspellSrc : native.spelling ev n = .ok spelling :=
       native_spelling_srcP hphys.nameKeysFlat hcall.legal spellRun
     have htextEq : text = toStr spelling :=
-      op_of_strOfString_eq_toStr deref recognized
-    have hreadOp : opOfSpelling ev n readOp := ⟨spelling, hspellSrc, htextEq ▸ recognized⟩
-    have hopEq : readOp = op := opOfSpelling_unique hreadOp hsp
+      verifier_spelling deref recognized (by rintro rfl; exact selected.spelling)
+    have hopEq : readOp = some op := by
+      obtain ⟨s, hs, ho⟩ := hsp
+      obtain rfl := Result.ok_injective (hs.symm.trans hspellSrc)
+      rw [htextEq] at recognized
+      exact Result.ok_injective (recognized.symm.trans ho)
     subst readOp
+    obtain ⟨closureRun, opDeps⟩ := selected
+    have hslots : slots = kn :=
+      Result.ok_injective ((Leap.Host.Transfer.nbe.Known.new_src envOK.nameMapFlat legalRow hknRun).symm.trans hkn)
+    subst slots
     have hclosSrc : native.Closure.of t ev n = .ok (some closure) :=
       native_Closure_of_srcP hphys.storeOK.terms.store.packed.base hphys.storeOK.terms.store.extra.base
-        envOK.declsFlat hphys.nameKeysFlat legalRow closureRun
+        envOK.declsFlat hphys.nameKeysFlat legalKnown closureRun
     have hvalLt : ∀ m d val hints, (natFreeWorld t ev knW).decl m = some d →
         d.kind = .Definition val hints → val.val < termLen t.scope := by
       intro m d val hints hd hk
@@ -2398,17 +2450,13 @@ start_proof native_verify_rank {ev : env.Environment}
 resume_proof native_verify_rank := by
   have legalEnd := hDepRuns.legal legalLoop
   obtain ⟨hvsEndEq, hTail⟩ := Layered.Check.nativeVerifyLoop_tailP hNotLt hLoopEnd
-  have hTailAny : Layered.Check.VerifyTailAny tEnd ev ctx n op closure (some ()) t' curEnd List.nil := hTail
-  obtain ⟨kn', nat, zero, succ, _, _, _, en, one, built, boolean, checked, _,
-    afterKnown, beforeEngine, afterEngine, afterOne, afterBool, afterOp,
-    hknRun, hnat, hzero, hsucc, _, _, hdefRun, henRun, hsuccRun, hboolRun, hopRun,
+  have hTailAny := hTail
+  obtain ⟨nat, zero, succ, _, _, _, en, one, built, boolean, checked, _,
+    beforeEngine, afterEngine, afterOne, afterBool, afterOp,
+    hnat, hzero, hsucc, _, _, hdefRun, henRun, hsuccRun, hboolRun, hopRun,
     _, _⟩ := hTail
   obtain ⟨rowsEnd, envOKEnd⟩ := hpEnd.envOK
-  have hknEq : kn' = kn :=
-    Result.ok_injective
-      ((Leap.Host.Transfer.nbe.Known.new_src envOKEnd.nameMapFlat legalEnd hknRun).symm.trans hkn)
-  subst kn'
-  obtain ⟨_, cut0⟩ := body_prefix _ _ hknRun; have legal1 := allReplies_suffix (cut0 ▸ legalEnd)
+  have legal1 := legalEnd
   obtain ⟨_, cut1⟩ := body_prefix _ _ hdefRun; have legal2 := allReplies_suffix (cut1 ▸ legal1)
   obtain ⟨_, cut2⟩ := body_prefix _ _ henRun; have legal3 := allReplies_suffix (cut2 ▸ legal2)
   obtain ⟨_, cut3⟩ := body_prefix _ _ hsuccRun; have legal4 := allReplies_suffix (cut3 ▸ legal3)
@@ -2599,7 +2647,8 @@ noncomputable def restrictTable {ζ : Sigs} {E : Env ζ} {pre : Metalean.Checker
 
 private def knownNameList : List Lean.Name :=
   [`Nat, `Nat.zero, `Nat.succ, `String, `String.ofList, `Char, `Char.ofNat,
-   `List, `List.nil, `List.cons, `Bool.true, `Bool.false, `eagerReduce, `And]
+   `List, `List.nil, `List.cons, `Bool.true, `Bool.false, `eagerReduce, `And,
+   `Array, `Array.mk, `ByteArray, `ByteArray.mk, `UInt8, `UInt8.ofNat]
 
 private theorem arenaExtends_of_indexExtends {α : Type} [Leap.EndStatement.ArenaRecord α]
     {a b : verified_arena.Arena α} (h : Layered.Check.IndexExtends a b) : ArenaExtends a b := by
@@ -2651,8 +2700,8 @@ private def RetainedRoot (d : env.Decl) (root : U32) : Prop :=
 
 /-- Inductive result-level root of an origin declaration that `RowKept` preserves. -/
 private def RetainedLevelRoot (d : env.Decl) (l : U32) : Prop :=
-  ∃ np ni ctors rec refl nst all idx,
-    d.kind = .Inductive np ni ctors rec refl nst all l idx ∧ d.«partial» = false
+  ∃ np ni ctors rec nst all idx isImp isK hasProj hasEta hasLarge,
+    d.kind = .Inductive np ni ctors rec nst all l idx isImp isK hasProj hasEta hasLarge ∧ d.«partial» = false
 
 private theorem retainedRoot_mem_declRoots {d : env.Decl} {root : U32}
     (h : RetainedRoot d root) : root ∈ Layered.Check.declRoots d := by
@@ -2680,12 +2729,12 @@ private theorem retainedRoot_of_rowKept {d d' : env.Decl} {root : U32}
 
 private theorem retainedLevelRoot_of_rowKept {d d' : env.Decl} {l : U32}
     (hkept : Layered.Check.RowKept d d') (h : RetainedLevelRoot d l) : RetainedLevelRoot d' l := by
-  obtain ⟨np, ni, ctors, rec, refl, nst, all, idx, hk, hp⟩ := h
+  obtain ⟨np, ni, ctors, rec, nst, all, idx, isImp, isK, hasProj, hasEta, hasLarge, hk, hp⟩ := h
   by_cases hs : Layered.Check.declSafe d
-  · rw [hkept.1 hs]; exact ⟨np, ni, ctors, rec, refl, nst, all, idx, hk, hp⟩
+  · rw [hkept.1 hs]; exact ⟨np, ni, ctors, rec, nst, all, idx, isImp, isK, hasProj, hasEta, hasLarge, hk, hp⟩
   · have hnp : ¬ Layered.Check.plainKind d.kind := by simp [Layered.Check.plainKind, hk]
     obtain ⟨hk', hp'⟩ := (hkept.2 hs).2.2 hnp hp
-    exact ⟨np, ni, ctors, rec, refl, nst, all, idx, hk'.trans hk, hp'⟩
+    exact ⟨np, ni, ctors, rec, nst, all, idx, isImp, isK, hasProj, hasEta, hasLarge, hk'.trans hk, hp'⟩
 
 private theorem rowKept_trans {d₁ d₂ d₃ : env.Decl}
     (h12 : Layered.Check.RowKept d₁ d₂) (h23 : Layered.Check.RowKept d₂ d₃) :
@@ -2794,7 +2843,7 @@ private theorem level_lt_of_nodeCell {t : term.Terms}
     subst hl₀; exact hmem
   | Const _ us =>
     exact hmem l₀ hl₀
-  | Bound _ | Free _ | App _ _ | Lam _ _ | Pi _ _ | Let _ _ _ | Proj _ _ _ | Nat _ | Str _ =>
+  | Bound _ | Free _ | App _ _ | Lam _ _ | Pi _ _ | Let _ _ _ | Proj _ _ _ | Nat _ | Str _ | ByteArray _ =>
     simp [nodeLevels] at hl₀
 
 private theorem level_child_lt {levels : verified_arena.Arena level_ast.Univ}
@@ -2907,10 +2956,10 @@ private theorem receiptSim_pre_shrink {ts tt t_c : term.Terms} {ev ev_c : env.En
     exact (hsim.levels m d hd).1 root hr e nd l₀ l uv hbT hndT hl₀ hlbT (hlEq uv huv)
   · intro l₀ l uv hr hlb huv
     have hrow : rows m = some d := Result.ok_injective ((henv.table.map m).symm.trans hd)
-    obtain ⟨np, ni, ctors, rec, refl, nst, all, idx, hdk, _⟩ := hr
-    have hl₀Lt := henv.resLevel m d np ni ctors rec refl nst all l₀ idx hrow hdk
+    obtain ⟨np, ni, ctors, rec, nst, all, idx, isImp, isK, hasProj, hasEta, hasLarge, hdk, _⟩ := hr
+    have hl₀Lt := henv.resLevel m d np ni ctors rec nst all l₀ idx isImp isK hasProj hasEta hasLarge hrow hdk
     obtain ⟨_, hlbT, hlEq⟩ := hlevelShrink l₀ hl₀Lt l hlb
-    exact (hsim.levels m d hd).2 l₀ l uv ⟨np, ni, ctors, rec, refl, nst, all, idx, hdk, ‹_›⟩ hlbT (hlEq uv huv)
+    exact (hsim.levels m d hd).2 l₀ l uv ⟨np, ni, ctors, rec, nst, all, idx, isImp, isK, hasProj, hasEta, hasLarge, hdk, ‹_›⟩ hlbT (hlEq uv huv)
 
 private theorem receiptSim_node_eq {t₀ t_c : term.Terms} {ev₀ ev_c : env.Environment}
     {ctx₀ ctx_c : synthetic.Context} {rows₀ : U32 → Option env.Decl}
@@ -3024,14 +3073,15 @@ private theorem cTermFrees_of_nodeEq {n₁ n₂ : Nat → Option expr_ast.Node} 
   | projRecv h _ ih =>
     exact .projRecv ((hEq _ hb).trans h) (ih (.child hb h (by simp [Layered.Check.nodeChildren])))
 
-private theorem cTermHasStr_of_nodeEq {n₁ n₂ : Nat → Option expr_ast.Node} {root : U32}
+private theorem cTermHasLiteral_of_nodeEq {n₁ n₂ : Nat → Option expr_ast.Node} {root : U32} {kind : Layered.Check.LiteralFamily}
     (hEq : ∀ e, Layered.Check.NodeBelow n₁ root e → n₂ e.val = n₁ e.val) :
     ∀ {e : U32}, Layered.Check.NodeBelow n₁ root e →
-      Layered.Check.CTermHasStr (fun x => n₁ x.val) e →
-      Layered.Check.CTermHasStr (fun x => n₂ x.val) e := by
+      Layered.Check.CTermHasLiteral (fun x => n₁ x.val) e kind →
+      Layered.Check.CTermHasLiteral (fun x => n₂ x.val) e kind := by
   intro e hb hc
   induction hc with
   | str h => exact .str ((hEq _ hb).trans h)
+  | byteArray h => exact .byteArray ((hEq _ hb).trans h)
   | appL h _ ih =>
     exact .appL ((hEq _ hb).trans h) (ih (.child hb h (by simp [Layered.Check.nodeChildren])))
   | appR h _ ih =>
@@ -3242,6 +3292,35 @@ private theorem litS_restrict_of_some {ζ : Sigs} {E : Env ζ}
       simp only [Bind.bind, Option.bind, litL_restrict_of_some hAll hl]
       exact h
 
+private theorem litB_restrict {ζ : Sigs} {E : Env ζ}
+    {pre : Metalean.Checker.Value.punitEnv.as ⟶ E.as}
+    {B : BindingTable E pre} {safeAt : U32 → Prop} {kept : Lean.Name → Prop} {ℓ : Nat}
+    (hAll : ∀ nm ∈ Layered.Check.byteArrayLitNames, (∃ occ, B.support nm = some occ) → kept nm)
+    (bs : List UInt8) :
+    litB (ℓ := ℓ) E (restrictTable B safeAt kept) bs = litB (ℓ := ℓ) E B bs := by
+  have hc : ∀ nm ∈ Layered.Check.byteArrayLitNames, ∀ ls : List (Level ℓ),
+      litC E (restrictTable B safeAt kept) nm ls = litC E B nm ls := by
+    intro nm hm ls
+    by_cases hk : kept nm
+    · exact litC_restrict hk
+    · have hnone : B.support nm = none := by
+        cases h : B.support nm with
+        | none => rfl
+        | some occ => exact (hk (hAll nm hm ⟨occ, h⟩)).elim
+      simp [litC, restrictTable, hk, hnone]
+  have hn : ∀ k, litN (ℓ := ℓ) E (restrictTable B safeAt kept) k = litN (ℓ := ℓ) E B k := by
+    intro k
+    induction k with
+    | zero => exact hc `Nat.zero (by decide) List.nil
+    | succ k ih => simp only [litN, hc `Nat.succ (by decide), ih]
+  have hl : litU8List (ℓ := ℓ) E (restrictTable B safeAt kept) bs = litU8List (ℓ := ℓ) E B bs := by
+    induction bs with
+    | nil => simp only [litU8List, hc `List.nil (by decide), hc `UInt8 (by decide)]
+    | cons b bs ih =>
+      simp only [litU8List, hc `List.cons (by decide), hc `UInt8 (by decide),
+        hc `UInt8.ofNat (by decide), hn, ih]
+  simp only [litB, hc `ByteArray.mk (by decide), hc `Array.mk (by decide), hc `UInt8 (by decide), hl]
+
 private theorem exprDenotes_restrict {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
     {pre : Metalean.Checker.Value.punitEnv.as ⟶ E.as}
     {B : BindingTable E pre} {safeAt : U32 → Prop} {kept : Lean.Name → Prop}
@@ -3257,7 +3336,9 @@ private theorem exprDenotes_restrict {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet �
     (hNat : ∀ e k, Layered.Check.NodeBelow nodes₂ root e → nodes₂ e.val = some (.Nat k) →
       ∀ nm ∈ Layered.Check.natLitNames, kept nm)
     (hStr : ∀ e s, Layered.Check.NodeBelow nodes₂ root e → nodes₂ e.val = some (.Str s) →
-      ∀ nm ∈ Layered.Check.strLitNames, (∃ occ, B.support nm = some occ) → kept nm) :
+      ∀ nm ∈ Layered.Check.strLitNames, (∃ occ, B.support nm = some occ) → kept nm)
+    (hBytes : ∀ e bs, Layered.Check.NodeBelow nodes₂ root e → nodes₂ e.val = some (.ByteArray bs) →
+      ∀ nm ∈ Layered.Check.byteArrayLitNames, (∃ occ, B.support nm = some occ) → kept nm) :
     ∀ {e : U32} {n m : Nat} {Ξ : Leap.EndStatement.LocalContext ζ ps.length n m} {φ : U32 → Option (Var n)}
       {t : Expr ζ ps.length n},
       Layered.Check.NodeBelow nodes₂ root e →
@@ -3318,6 +3399,9 @@ private theorem exprDenotes_restrict {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet �
   | strLit hc hlit =>
     have hc2 := (hNodes _ hb).trans hc
     exact .strLit hc2 (litS_restrict_of_some (hStr _ _ hb hc2) hlit)
+  | byteArrayLit hc hlit =>
+    have hc2 := (hNodes _ hb).trans hc
+    exact .byteArrayLit hc2 ((litB_restrict (hBytes _ _ hb hc2) _).trans hlit)
   | proj hc hr hco hdec huniq hlt hidx _ hty hok htele ih =>
     have hc2 := (hNodes _ hb).trans hc
     have hsafeC := hRes _ _ _ hb (.inr ⟨_, _, hc2⟩) hr
@@ -3343,6 +3427,7 @@ private theorem exprProjTeleOK_restrict {ζ : Sigs} {E : Env ζ}
   | const hc => exact .const ((hNodes _ hb).trans hc)
   | natLit hc => exact .natLit ((hNodes _ hb).trans hc)
   | strLit hc => exact .strLit ((hNodes _ hb).trans hc)
+  | byteArrayLit hc => exact .byteArrayLit ((hNodes _ hb).trans hc)
   | app hc _ _ ih1 ih2 =>
     have hc2 := (hNodes _ hb).trans hc
     exact .app hc2
@@ -3500,6 +3585,12 @@ private theorem knownExtends_of_headsKept {ev₀ ev_c : env.Environment}
       list := fun m hm => by simpa [Layered.Check.knownOptions] using hslot 7 m (by simp [Layered.Check.knownOptions, hm])
       list_nil := fun m hm => by simpa [Layered.Check.knownOptions] using hslot 8 m (by simp [Layered.Check.knownOptions, hm])
       list_cons := fun m hm => by simpa [Layered.Check.knownOptions] using hslot 9 m (by simp [Layered.Check.knownOptions, hm])
+      array := fun m hm => by simpa [Layered.Check.knownOptions] using hslot 14 m (by simp [Layered.Check.knownOptions, hm])
+      array_mk := fun m hm => by simpa [Layered.Check.knownOptions] using hslot 15 m (by simp [Layered.Check.knownOptions, hm])
+      byte_array := fun m hm => by simpa [Layered.Check.knownOptions] using hslot 16 m (by simp [Layered.Check.knownOptions, hm])
+      byte_array_mk := fun m hm => by simpa [Layered.Check.knownOptions] using hslot 17 m (by simp [Layered.Check.knownOptions, hm])
+      uint8 := fun m hm => by simpa [Layered.Check.knownOptions] using hslot 18 m (by simp [Layered.Check.knownOptions, hm])
+      uint8_of_nat := fun m hm => by simpa [Layered.Check.knownOptions] using hslot 19 m (by simp [Layered.Check.knownOptions, hm])
       bool_true := fun m hm => by simpa [Layered.Check.knownOptions] using hslot 10 m (by simp [Layered.Check.knownOptions, hm])
       bool_false := fun m hm => by simpa [Layered.Check.knownOptions] using hslot 11 m (by simp [Layered.Check.knownOptions, hm])
       eager_reduce := fun m hm => by simpa [Layered.Check.knownOptions] using hslot 12 m (by simp [Layered.Check.knownOptions, hm])
@@ -3722,6 +3813,7 @@ private theorem origin_worldSubClosed {t₀ t_c : term.Terms} {ev₀ ev_c : env.
     level_eq := rfl
     known_eq := rfl
     natOp_eq := rfl
+    byteOp_eq := rfl
     authorized_clean := fun _ _ => Iff.rfl
     decl_clean := fun m hm => by simp only [Layered.Check.maskWorld, hm, Bool.false_eq_true, ↓reduceIte]
     decl_new := fun m hm => by simp only [Layered.Check.maskWorld, hm, ↓reduceIte]
@@ -3747,11 +3839,11 @@ private theorem origin_worldSubClosed {t₀ t_c : term.Terms} {ev₀ ev_c : env.
         fun i hi => hcC.2.1 i (by
           change Layered.Check.CTermFrees (fun x => termCell t_c.scope x.val) rawC.ty i
           rw [htyEq]; exact cTermFrees_of_nodeEq hnodeEq .root hi),
-        fun hstr => ?_⟩
-      have hsC := hcC.2.2 (by
-        change Layered.Check.CTermHasStr (fun x => termCell t_c.scope x.val) rawC.ty
-        rw [htyEq]; exact cTermHasStr_of_nodeEq hnodeEq .root hstr)
-      exact stringKnownClean_of_known_eq
+        fun {kind} hstr => ?_⟩
+      have hsC := @hcC.2.2 kind (by
+        change Layered.Check.CTermHasLiteral (fun x => termCell t_c.scope x.val) rawC.ty kind
+        rw [htyEq]; exact cTermHasLiteral_of_nodeEq hnodeEq .root hstr)
+      exact Layered.Check.LiteralKnownClean.of_known_eq
         ((maskWorld_natFreeWorld_known t₀ ev₀ kn_c S_drop).trans
           (maskWorld_natFreeWorld_known t_c ev_c kn_c S_drop).symm) hsC
     decl_def_clean := fun m d val hints hdm hsafe hkind => by
@@ -3762,9 +3854,9 @@ private theorem origin_worldSubClosed {t₀ t_c : term.Terms} {ev₀ ev_c : env.
         (receiptSim_node_eq hs₀ he₀ hsim hlook (.inr (.inl ⟨val, hints, hkind, hsafe, rfl⟩)) e hb).2
       refine ⟨fun c hc => hcC.1 c (cTermNames_of_nodeEq hnodeEq .root hc),
         fun i hi => hcC.2.1 i (cTermFrees_of_nodeEq hnodeEq .root hi),
-        fun hstr => ?_⟩
-      have hsC := hcC.2.2 (cTermHasStr_of_nodeEq hnodeEq .root hstr)
-      exact stringKnownClean_of_known_eq
+        fun {kind} hstr => ?_⟩
+      have hsC := hcC.2.2 (cTermHasLiteral_of_nodeEq hnodeEq .root hstr)
+      exact Layered.Check.LiteralKnownClean.of_known_eq
         ((maskWorld_natFreeWorld_known t₀ ev₀ kn_c S_drop).trans
           (maskWorld_natFreeWorld_known t_c ev_c kn_c S_drop).symm) hsC
     decl_rec_clean := fun m d np ni nm nmin rules k ind r hdm hkind hr => by
@@ -3786,9 +3878,9 @@ private theorem origin_worldSubClosed {t₀ t_c : term.Terms} {ev₀ ev_c : env.
         (receiptSim_node_eq hs₀ he₀ hsim hlook (.inr (.inr ⟨np, ni, nm, nmin, rules, k, ind, r, hkind, hp, hr, rfl⟩)) e hb).2
       refine ⟨fun c hc => hcC.1 c (cTermNames_of_nodeEq hnodeEq .root hc),
         fun i hi => hcC.2.1 i (cTermFrees_of_nodeEq hnodeEq .root hi),
-        fun hstr => ?_⟩
-      have hsC := hcC.2.2 (cTermHasStr_of_nodeEq hnodeEq .root hstr)
-      exact stringKnownClean_of_known_eq
+        fun {kind} hstr => ?_⟩
+      have hsC := hcC.2.2 (cTermHasLiteral_of_nodeEq hnodeEq .root hstr)
+      exact Layered.Check.LiteralKnownClean.of_known_eq
         ((maskWorld_natFreeWorld_known t₀ ev₀ kn_c S_drop).trans
           (maskWorld_natFreeWorld_known t_c ev_c kn_c S_drop).symm) hsC }
 
@@ -3924,6 +4016,8 @@ private theorem origin_worldAgreesC {t₀ t_c : term.Terms} {ev₀ ev_c : env.En
       reservedBuiltins := ?_
       nativeSound := fun _ _ _ _ _ _ _ _ _ hauth => by
         simp only [MOr0, Layered.Check.maskWorld, natFreeWorld] at hauth
+      byteOpSound := ⟨fun _ _ _ _ _ _ hauth => hauth.elim, fun _ _ _ _ _ _ _ hauth => hauth.elim⟩
+      strProjSound := by intro _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hauth; exact hauth.elim
       propProjMotiveOK := hAg_c.propProjMotiveOK }
   -- declSound
   · intro m d occ hdm hres
@@ -3954,7 +4048,11 @@ private theorem origin_worldAgreesC {t₀ t_c : term.Terms} {ev₀ ev_c : env.En
           (∀ e s, Layered.Check.NodeBelow (termCell t₀.scope) root e →
             termCell t₀.scope e.val = some (.Str s) →
             ∀ nm ∈ Layered.Check.strLitNames,
-              (∃ occS, L.B.support nm = some occS) → kept nm) := by
+              (∃ occS, L.B.support nm = some occS) → kept nm) ∧
+          (∀ e bs, Layered.Check.NodeBelow (termCell t₀.scope) root e →
+            termCell t₀.scope e.val = some (.ByteArray bs) →
+            ∀ nm ∈ Layered.Check.byteArrayLitNames,
+              (∃ occB, L.B.support nm = some occB) → kept nm) := by
         intro root hr
         refine ⟨fun e hb => (receiptSim_node_eq hs₀ he₀ hsim hlook hr e hb).2.symm,
           fun e nd l₀ l hb hndE hl₀Mem hlb => ?_,
@@ -3966,7 +4064,11 @@ private theorem origin_worldAgreesC {t₀ t_c : term.Terms} {ev₀ ev_c : env.En
           fun e s hb hndE nm hnm ⟨occS, hsupS⟩ =>
             hkept_of_spelled hnm
               (hcl₀.str m raw hlook root (retainedRoot_mem_declRoots hr) e s hb hndE nm hnm)
-              occS hsupS⟩
+              occS hsupS,
+          fun e bs hb hndE nm hnm ⟨occB, hsupB⟩ =>
+            hkept_of_spelled (Layered.Session.byteArrayLit_strLit nm hnm)
+              (hcl₀.byteArray m raw hlook root (retainedRoot_mem_declRoots hr) e bs hb hndE nm hnm)
+              occB hsupB⟩
         · have hl₀Lt : l₀.val < arenaLen t₀.u.levels := by
             have hlin := hs₀.terms.levelsIn e.val nd hndE
             cases nd <;> simp [nodeLevels, Layered.Terms.NodeLevelsOK] at hl₀Mem hlin
@@ -3988,7 +4090,7 @@ private theorem origin_worldAgreesC {t₀ t_c : term.Terms} {ev₀ ev_c : env.En
           ExprDenotes L.E .all BOr0 (termCell t₀.scope) (arenaCell t₀.u.levels)
             raw.params.val hnd .nil (fun _ => none) root t := by
         intro root hr t hdT
-        obtain ⟨hN, hL, hR, _, hStr⟩ := hrootTransport hr
+        obtain ⟨hN, hL, hR, _, hStr, hBytes⟩ := hrootTransport hr
         have hNatK : ∀ e k, Layered.Check.NodeBelow (termCell t₀.scope) root e →
             termCell t₀.scope e.val = some (.Nat k) → ∀ nm ∈ Layered.Check.natLitNames, kept nm := by
           intro _ _ _ _ nm hnm
@@ -3997,7 +4099,7 @@ private theorem origin_worldAgreesC {t₀ t_c : term.Terms} {ev₀ ev_c : env.En
           · exact ⟨by decide, nat₀, hAg_c.knownMatch.nat.symm.trans (hknExt.nat nat₀ hnat₀), hsafeNat⟩
           · exact hkeptZero
           · exact hkeptSucc
-        exact exprDenotes_restrict hN hL hR hNatK hStr .root hdT
+        exact exprDenotes_restrict hN hL hR hNatK hStr hBytes .root hdT
       have hprojTransport : ∀ {root : U32} (hr : RetainedRoot raw root) {t : Expr L.ζ raw.params.val.length 0},
           ExprProjTeleOK L.E L.B (termCell t_c.scope) root t →
           ExprProjTeleOK L.E BOr0 (termCell t₀.scope) root t := by
@@ -4014,9 +4116,9 @@ private theorem origin_worldAgreesC {t₀ t_c : term.Terms} {ev₀ ev_c : env.En
         have hr : RetainedRoot raw val := .inr (.inl ⟨val, hints, hkind, hsf, rfl⟩)
         exact ⟨v₀, hdenTransport hr hvDen, hprojTransport hr hvProj, hvTy, hvEq⟩
       -- ind
-      · intro np ni ctors rec refl nst all res idx hkind
-        obtain ⟨ι, η, sSort, dec, hrc, hdec, hnp, hni, hall, ⟨hctLen, hct⟩, hrecF, hrfx, hlev, ⟨u_res, hEq, hresEv, hresDen⟩⟩ :=
-          hind np ni ctors rec refl nst all res idx hkind
+      · intro np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hkind
+        obtain ⟨ι, η, sSort, dec, hrc, hdec, hnp, hni, hall, ⟨hctLen, hct⟩, hrecF, hexchange, hlev, hprojFlag, hetaFlag, ⟨u_res, hEq, hresEv, hresDen⟩⟩ :=
+          hind np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hkind
         dsimp only [declInfoOf] at hkind
         simp only [withTerms, hLsrc] at hresEv
         have hp : raw.«partial» = false := by
@@ -4024,14 +4126,14 @@ private theorem origin_worldAgreesC {t₀ t_c : term.Terms} {ev₀ ev_c : env.En
           | false => rfl
           | true => have := hcl₀.partialShape m raw hlook h; simp [Layered.Check.plainKind, hkind] at this
         have hrow₀ : rows₀ m = some raw := Result.ok_injective ((he₀.table.map m).symm.trans hlook)
-        have hresLt := he₀.resLevel m raw np ni ctors rec refl nst all res idx hrow₀ hkind
+        have hresLt := he₀.resLevel m raw np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge hrow₀ hkind
         have hresEq : ∀ l, LevelBelow (arenaCell t₀.u.levels) res l →
             arenaCell t₀.u.levels l.val = arenaCell t_c.u.levels l.val := fun l hlb =>
           (receiptSim_level_eq_of_lt hl₀ hresLt
             (fun l' uv' hlb' huv' => (hsim.levels m raw hlook).2 res l' uv'
-              ⟨np, ni, ctors, rec, refl, nst, all, idx, hkind, hp⟩ hlb' huv') l hlb).2.symm
+              ⟨np, ni, ctors, rec, nst, all, idx, isImp, isK, hasProj, hasEta, hasLarge, hkind, hp⟩ hlb' huv') l hlb).2.symm
         refine ⟨ι, η, sSort, dec, hrc, hdec, hnp, hni, hall, ⟨hctLen, fun j hj => ?_⟩,
-          hrecF, hrfx, hlev, ⟨u_res, hEq, rawUnivEval_of_levelEq hresEq .root hresEv, hresDen⟩⟩
+          hrecF, hexchange, hlev, hprojFlag, hetaFlag, ⟨u_res, hEq, rawUnivEval_of_levelEq hresEq .root hresEv, hresDen⟩⟩
         obtain ⟨occC, hresC, hcoC⟩ := hct j hj
         dsimp only [withTerms] at hresC
         have hmem : ctors.val[j]'hj ∈ Layered.Check.declMeta raw := by
@@ -4130,8 +4232,8 @@ private theorem origin_worldAgreesC {t₀ t_c : term.Terms} {ev₀ ev_c : env.En
     · have hnk : ¬ kept sp := fun ⟨h, _⟩ => hkn h
       simp [hkn, hnk]
   -- knownMatch
-  · obtain ⟨k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12, k13, k14⟩ := hAg_c.knownMatch
-    exact ⟨k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12, k13, k14⟩
+  · obtain ⟨k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12, k13, k14, k15, k16, k17, k18, k19, k20⟩ := hAg_c.knownMatch
+    exact ⟨k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12, k13, k14, k15, k16, k17, k18, k19, k20⟩
   -- reservedBuiltins
   · refine ⟨?_, ?_, ?_, ?_⟩
     · intro m d hgres hdm hsf
@@ -4153,6 +4255,266 @@ private theorem origin_worldAgreesC {t₀ t_c : term.Terms} {ev₀ ev_c : env.En
       exact ⟨tS, (litC_restrict (safeAt := safeAt) hkS).trans htS⟩
     · intro m d hgres
       simp [originGenCtx, knownNameList] at hgres
+
+section
+open Layered.Check Layered.Terms
+
+/-- Arithmetic readings shared by the literal verifiers at the start of a run.
+The agreement key can extend the verifier's own captured key. -/
+structure LiteralWorld (t : term.Terms) (ev : env.Environment) (ctx : synthetic.Context)
+    (k kw : nbe.Known) (S : U32 → Bool) (g : GenContextC) (K : U32 → Prop)
+    (L : LogicalWorld) (P : Peano L.E) (Bl : Option (Bools L.E)) : Prop where
+  phys : VerifyPhysOK t ev ctx k
+  known : nbe.Known.new ev ctx = .ok k
+  ext : KnownExtends k kw
+  ps : L.ps = List.nil
+  safe : L.unsafe_ = false
+  levels : L.srcLevels = arenaCell t.u.levels
+  sub : WorldSubClosed (maskWorld (natFreeWorld t ev kw) S) (natFreeWorld t ev kw) S
+  clean : KnownClean (maskWorld (natFreeWorld t ev kw) S) S
+  agree : WorldAgreesC (maskWorld (natFreeWorld t ev kw) S) g K (withTerms L t)
+  peano : ∀ nat zero succ, k.nat = some nat → k.nat_zero = some zero → k.nat_succ = some succ →
+    CFootprint (maskWorld (natFreeWorld t ev kw) S) g K nat ∧
+    CFootprint (maskWorld (natFreeWorld t ev kw) S) g K zero ∧
+    CFootprint (maskWorld (natFreeWorld t ev kw) S) g K succ ∧
+    DenotesHead L nat 0 P.nat ∧ DenotesHead L zero 0 P.zero ∧
+    DenotesHead L succ 0 P.succ ∧ ∀ i, litN L.E L.B i = some (P.lit i)
+  bools : ∀ b ff tt, native.boolean ev k = .ok (some (b, ff, tt)) →
+    ∃ B, Bl = some B ∧
+      CFootprint (maskWorld (natFreeWorld t ev kw) S) g K b ∧
+      CFootprint (maskWorld (natFreeWorld t ev kw) S) g K ff ∧
+      CFootprint (maskWorld (natFreeWorld t ev kw) S) g K tt ∧
+      DenotesHead L b 0 B.bool ∧ DenotesHead L ff 0 B.ff ∧ DenotesHead L tt 0 B.tt
+
+/-- The arithmetic and literal verifiers share the same restricted origin table.
+For arithmetic the interpretation is needed for the incoming verdicts. For
+literal calls it is needed for the receipts produced by the dependency loop. -/
+private theorem receipt_origin {t₀ out t_c : term.Terms} {ev₀ ev_c : env.Environment}
+    {ctx₀ ctx_c : synthetic.Context} {kn₀ kn_c : nbe.Known} {n : U32}
+    {rows₀ : U32 → Option env.Decl} {vs₀ after : NativeVerdicts} {owner : Option InputId}
+    {used : Cursor pureSignature} {g_c : GenContextC} {K₀ : U32 → Prop} {S_drop : U32 → Bool}
+    {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)} {s : String} {hOp : Expr L.ζ 0 0}
+    (hs₀ : StoreOK t₀.u.levels t₀.scope) (hl₀ : LevelArenaWF t₀.u.levels) (hi₀ : InstOK t₀)
+    (he₀ : EnvOK t₀ ev₀ ctx₀ rows₀)
+    (hk₀ : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord ev₀.name_keys.base)
+    (hkn₀ : nbe.Known.new ev₀ ctx₀ = .ok kn₀) (hres₀ : KnownResolutions ev₀ ctx₀ kn₀)
+    (hcl₀ : DeclsClosed t₀ ev₀) (hvs₀ : VerdictsOK t₀ ev₀ ctx₀ vs₀)
+    (hrun₀ : NativeVerifierRun t₀ ev₀ ctx₀ vs₀ n out after owner used)
+    (hsim : ReceiptSim t₀ ev₀ ctx₀ t_c ev_c ctx_c)
+    (world : LiteralWorld t_c ev_c ctx_c kn_c kn_c S_drop g_c K₀ L P Bl)
+    (hkeyInj : ∀ sp ∈ strLitNames, ∀ m₁ m₂,
+      NameKeyDenotes (arenaCell ev_c.name_keys) m₁ sp → g_c.resolve sp = some m₂ → m₁ = m₂)
+    (hkept : S_drop n = false) (hsp_c : native.spelling ev_c n = .ok s)
+    (hfoot_c : CFootprint (maskWorld (natFreeWorld t_c ev_c kn_c) S_drop) g_c K₀ n)
+    (hhead_c : DenotesHead L n 0 hOp)
+    (R : U32 → Prop) (members : ∀ m, R m → NativeMatch t₀ ev₀ ctx₀ m)
+    (interpret : ∀ m, R m → ∀ opM hM, S_drop m = false → opOfSpelling ev_c m opM →
+      CFootprint (maskWorld (natFreeWorld t_c ev_c kn_c) S_drop) g_c K₀ m →
+      (∀ d, (maskWorld (natFreeWorld t_c ev_c kn_c) S_drop).decl m = some d → d.Safe) →
+      DenotesHead L m 0 hM → VerifiedClosed P Bl (opToNatBinOp opM) hM) :
+    ∃ g K safeAt kept,
+      let L₀ := { L with B := restrictTable L.B safeAt kept, srcLevels := arenaCell t₀.u.levels }
+      let W₀ := maskWorld (natFreeWorld t₀ ev₀ kn_c) S_drop
+      LiteralWorld t₀ ev₀ ctx₀ kn₀ kn_c S_drop g K L₀ P Bl ∧
+      native.spelling ev₀ n = .ok s ∧ CFootprint W₀ g K n ∧
+      (∀ d, W₀.decl n = some d → d.Safe) ∧ DenotesHead L₀ n 0 hOp ∧
+      ∀ m opM, R m → opOfSpelling ev₀ m opM → S_drop m = false → CFootprint W₀ g K m →
+        ∃ hM : Expr L₀.ζ 0 0, DenotesHead L₀ m 0 hM ∧ VerifiedClosed P Bl (opToNatBinOp opM) hM := by
+  obtain ⟨hphys_c, -, -, hLps, hLsafe, hLsrc, hsub_c, hclean_c, hAg_c, hPeano_c, hBools_c⟩ := world
+  classical
+  obtain ⟨rows_c, envOK_c⟩ := hphys_c.envOK
+  let WOr0 := natFreeWorld t₀ ev₀ kn_c
+  let MOr0 := Layered.Check.maskWorld WOr0 S_drop
+  let W_c := natFreeWorld t_c ev_c kn_c
+  let M_c := Layered.Check.maskWorld W_c S_drop
+  have hmap₀ : DeclsMapAgree ev₀ := declsMapAgree_of_envRows he₀.table
+  have hphys₀ : VerifyPhysOK t₀ ev₀ ctx₀ kn₀ :=
+    ⟨hs₀, hl₀, hi₀, ⟨rows₀, he₀⟩, hk₀, hres₀, hmap₀⟩
+  obtain ⟨kn₀', nat₀, zero₀, succ₀, hkn₀', hnat₀, hzero₀, hsucc₀⟩ :=
+    Layered.Check.nativeVerify_knownNatP he₀.nameMapFlat hrun₀.legal hrun₀.returns
+  have hkn₀Eq : kn₀' = kn₀ := Result.ok_injective (hkn₀'.symm.trans hkn₀)
+  subst kn₀'
+  have hknExt : KnownExtends kn₀ kn_c :=
+    knownExtends_of_headsKept hres₀ hsim.heads hphys_c.knownRes ⟨succ₀, hsucc₀⟩
+  have hEdgeToC : ∀ {m k}, CRowEdge MOr0 m k → CRowEdge M_c m k :=
+    fun he => origin_crowEdge_to_consumer hs₀ he₀ hcl₀ envOK_c hsim he
+  have hsubOr0 : Layered.Check.WorldSubClosed MOr0 WOr0 S_drop :=
+    origin_worldSubClosed hs₀ he₀ hcl₀ envOK_c hsim hsub_c
+  have hcleanOr0 : Layered.Check.KnownClean MOr0 S_drop :=
+    knownClean_of_known_eq (maskWorld_natFreeWorld_known t₀ ev₀ kn_c S_drop) hclean_c
+  let safeAt : U32 → Prop := fun m => ∃ d, MOr0.decl m = some d ∧ d.Safe
+  let kept : Lean.Name → Prop := fun sp => sp ∈ knownNameList ∧ ∃ m, g_c.resolve sp = some m ∧ safeAt m
+  let gOr0 : GenContextC := originGenCtx g_c
+  let BOr0 := restrictTable L.B safeAt kept
+  let LOr0 : LogicalWorld := { L with B := BOr0, srcLevels := arenaCell t₀.u.levels }
+  let K₀Or0 : U32 → Prop := fun m => CFootprint M_c g_c K₀ m ∧ safeAt m
+  have hMC_of_safe₀ : ∀ {m d}, MOr0.decl m = some d → d.Safe → M_c.decl m = some d := by
+    intro m d hdm hsafe
+    obtain ⟨hsd, raw, hlook, rfl⟩ := lookup_of_maskWorld_decl he₀ hdm
+    exact maskWorld_decl_of_lookup envOK_c hsd (hsim.rows.safe hlook hsafe)
+  have hsafe₀_of_lookup_and_C : ∀ {m raw dC}, lookupDeclInMap ev₀.decls m = .ok (some raw) →
+      M_c.decl m = some dC → dC.Safe → MOr0.decl m = some (declInfoOf raw) ∧ (declInfoOf raw).Safe := by
+    intro m raw dC hlook₀ hMC hsC
+    obtain ⟨hsd, rawC, hlookC, rfl⟩ := lookup_of_maskWorld_decl envOK_c hMC
+    obtain ⟨rawC', hlookC', hk⟩ := hsim.rows m raw hlook₀
+    have heq : rawC' = rawC := Option.some.inj (Result.ok_injective (hlookC'.symm.trans hlookC))
+    subst heq
+    have hsafe₀ : Layered.Check.declSafe raw := by
+      by_contra hns
+      exact (hk.2 hns).1 hsC
+    exact ⟨maskWorld_decl_of_lookup he₀ hsd hlook₀, hsafe₀⟩
+  have hsafeAt_of_resolve : ∀ {m raw occ}, lookupDeclInMap ev₀.decls m = .ok (some raw) →
+      L.B.resolve m = some occ → safeAt m := by
+    intro m raw occ hlook₀ hresL
+    obtain ⟨dC, hMC, hsC⟩ := hAg_c.resolveSafe m occ hresL
+    exact ⟨declInfoOf raw, hsafe₀_of_lookup_and_C hlook₀ hMC hsC⟩
+  have hnm₀ : Layered.Check.NativeMatch t₀ ev₀ ctx₀ n :=
+    .run hs₀ hl₀ hi₀ he₀ hk₀ hkn₀ hres₀ hcl₀ hvs₀ hrun₀
+  have hnatRes₀ := hnm₀.natReservedOK he₀ hres₀.knownOK
+  have hsafeZero : safeAt zero₀ := by
+    obtain ⟨_, dz, hdz, _⟩ := hnatRes₀.1 zero₀ hzero₀
+    obtain ⟨dZ, hgetZ⟩ : ∃ d : env.Decl, ev₀.get_opt zero₀ = .ok (some d) := by
+      unfold Layered.Check.staticWorld at hdz; dsimp only at hdz
+      split at hdz
+      · rename_i hex; exact hex
+      · cases hdz
+    have hrowZ : ∃ raw, lookupDeclInMap ev₀.decls zero₀ = .ok (some raw) := by
+      rw [Layered.Check.env_get_opt_rows he₀.table] at hgetZ
+      cases h : rows₀ zero₀ with
+      | none => rw [h] at hgetZ; cases Result.ok_injective hgetZ
+      | some raw => exact ⟨raw, by rw [he₀.table.map zero₀, h]⟩
+    obtain ⟨raw, hlook⟩ := hrowZ
+    obtain ⟨_, _, _, _, hZhead, _, _⟩ :=
+      hPeano_c nat₀ zero₀ succ₀ (hknExt.nat nat₀ hnat₀) (hknExt.nat_zero zero₀ hzero₀)
+        (hknExt.nat_succ.trans hsucc₀)
+    obtain ⟨occZ, _, hresZ, _, _⟩ := hZhead
+    exact hsafeAt_of_resolve hlook hresZ
+  have hsafeSucc : safeAt succ₀ := by
+    obtain ⟨_, ds, hds, _⟩ := hnatRes₀.2 succ₀ hsucc₀
+    obtain ⟨dS, hgetS⟩ : ∃ d : env.Decl, ev₀.get_opt succ₀ = .ok (some d) := by
+      unfold Layered.Check.staticWorld at hds; dsimp only at hds
+      split at hds
+      · rename_i hex; exact hex
+      · cases hds
+    have hrowS : ∃ raw, lookupDeclInMap ev₀.decls succ₀ = .ok (some raw) := by
+      rw [Layered.Check.env_get_opt_rows he₀.table] at hgetS
+      cases h : rows₀ succ₀ with
+      | none => rw [h] at hgetS; cases Result.ok_injective hgetS
+      | some raw => exact ⟨raw, by rw [he₀.table.map succ₀, h]⟩
+    obtain ⟨raw, hlook⟩ := hrowS
+    obtain ⟨_, _, _, _, _, hShead, _⟩ :=
+      hPeano_c nat₀ zero₀ succ₀ (hknExt.nat nat₀ hnat₀) (hknExt.nat_zero zero₀ hzero₀)
+        (hknExt.nat_succ.trans hsucc₀)
+    obtain ⟨occS, _, hresS, _, _⟩ := hShead
+    exact hsafeAt_of_resolve hlook hresS
+  have hsafeNat : safeAt nat₀ := by
+    obtain ⟨nat₁, rawN, hresN1, hlookN⟩ := hnm₀.natDecl
+    have hresN0 := hres₀ 0 (toStr "Nat") (some nat₀) rfl (by simp [Layered.Check.knownOptions, hnat₀])
+    have hnatEq : nat₁ = nat₀ := Option.some.inj (Result.ok_injective (hresN1.symm.trans hresN0))
+    subst hnatEq
+    obtain ⟨_, _, _, hNhead, _, _, _⟩ :=
+      hPeano_c nat₁ zero₀ succ₀ (hknExt.nat nat₁ hnat₀) (hknExt.nat_zero zero₀ hzero₀)
+        (hknExt.nat_succ.trans hsucc₀)
+    obtain ⟨occN, _, hresN, _, _⟩ := hNhead
+    exact hsafeAt_of_resolve hlookN hresN
+  have hkeptZero : kept `Nat.zero :=
+    ⟨by decide, zero₀, hAg_c.knownMatch.nat_zero.symm.trans (hknExt.nat_zero zero₀ hzero₀), hsafeZero⟩
+  have hkeptSucc : kept `Nat.succ :=
+    ⟨by decide, succ₀, hAg_c.knownMatch.nat_succ.symm.trans (hknExt.nat_succ.trans hsucc₀), hsafeSucc⟩
+  have hFootToC : ∀ {m}, CFootprint MOr0 gOr0 K₀Or0 m → CFootprint M_c g_c K₀ m := by
+    intro m hf
+    induction hf with
+    | ofKey hk => exact hk.1
+    | ofSpelling hs =>
+      obtain ⟨sp, hsp, hres⟩ := hs
+      dsimp only [gOr0, originGenCtx] at hres
+      split at hres
+      · exact .ofSpelling ⟨sp, hsp, hres⟩
+      · cases hres
+    | step _ he ih => exact .step ih (hEdgeToC he)
+  have hAgOr0 : WorldAgreesC MOr0 gOr0 K₀Or0 (withTerms LOr0 t₀) :=
+    origin_worldAgreesC hs₀ hl₀ he₀ hcl₀ envOK_c hsim hkeyInj hLsrc hAg_c hEdgeToC
+      hnat₀ hknExt hsafeNat hkeptZero hkeptSucc
+  have hM_of_lookup₀ : ∀ {m raw}, S_drop m = false → lookupDeclInMap ev₀.decls m = .ok (some raw) →
+      MOr0.decl m = some (declInfoOf raw) := fun hsd hlook => maskWorld_decl_of_lookup he₀ hsd hlook
+  have hspOr0 : native.spelling ev₀ n = .ok s := by
+    obtain ⟨spelling, _, _, _, _, _, _, _, _, _, spellRun, _⟩ :=
+      Layered.Check.nativeVerify_dependencies_startP hrun₀.legal hrun₀.returns
+    have hsp0 := native_spelling_srcP hk₀ hrun₀.legal spellRun
+    have hsp0C := native_spelling_mono hsim.nameKeys hsp0
+    exact (Result.ok_injective (hsp0C.symm.trans hsp_c)) ▸ hsp0
+  obtain ⟨rawRoot, hlookRoot, _, hsafeRoot⟩ := hrun₀.queryRow he₀
+  have hsafeAtRoot : safeAt n := ⟨declInfoOf rawRoot, hM_of_lookup₀ hkept hlookRoot, hsafeRoot⟩
+  have hfootOr0 : CFootprint MOr0 gOr0 K₀Or0 n := .ofKey ⟨hfoot_c, hsafeAtRoot⟩
+  have hrootSafeOr0 : ∀ d, MOr0.decl n = some d → d.Safe := fun d hd => by
+    rw [hM_of_lookup₀ hkept hlookRoot] at hd; cases hd; exact hsafeRoot
+  have hdenHeadMove : ∀ {m k hM}, safeAt m → DenotesHead L m k hM → DenotesHead LOr0 m k hM := by
+    intro m k hM hsm ⟨occ, rc, hres, hco, hden⟩
+    exact ⟨occ, rc, by simp [LOr0, BOr0, restrictTable, hsm, hres], hco, hden⟩
+  have hheadOr0 : DenotesHead LOr0 n 0 hOp := hdenHeadMove hsafeAtRoot hhead_c
+  have hPeanoOr0 : ∀ nat zero succ, kn₀.nat = some nat → kn₀.nat_zero = some zero →
+      kn₀.nat_succ = some succ →
+      CFootprint MOr0 gOr0 K₀Or0 nat ∧ CFootprint MOr0 gOr0 K₀Or0 zero ∧ CFootprint MOr0 gOr0 K₀Or0 succ ∧
+      DenotesHead LOr0 nat 0 P.nat ∧ DenotesHead LOr0 zero 0 P.zero ∧
+      DenotesHead LOr0 succ 0 P.succ ∧ ∀ k, litN LOr0.E LOr0.B k = some (P.lit k) := by
+    intro nat zero succ hn hz hs
+    have hnatEq : nat = nat₀ := Option.some.inj (hn.symm.trans hnat₀)
+    have hzeroEq : zero = zero₀ := Option.some.inj (hz.symm.trans hzero₀)
+    have hsuccEq : succ = succ₀ := Option.some.inj (hs.symm.trans hsucc₀)
+    subst hnatEq hzeroEq hsuccEq
+    obtain ⟨hfN, hfZ, hfS, hdN, hdZ, hdS, hlit⟩ :=
+      hPeano_c nat zero succ (hknExt.nat nat hn) (hknExt.nat_zero zero hz) (hknExt.nat_succ.trans hs)
+    exact ⟨.ofKey ⟨hfN, hsafeNat⟩, .ofKey ⟨hfZ, hsafeZero⟩, .ofKey ⟨hfS, hsafeSucc⟩,
+      hdenHeadMove hsafeNat hdN, hdenHeadMove hsafeZero hdZ, hdenHeadMove hsafeSucc hdS,
+      fun k => (litN_restrict (safeAt := safeAt) hkeptZero hkeptSucc k).trans (hlit k)⟩
+  have hBoolsOr0 : ∀ b ff tt, native.boolean ev₀ kn₀ = Result.ok (some (b, ff, tt)) →
+      ∃ B, Bl = some B ∧
+        CFootprint MOr0 gOr0 K₀Or0 b ∧ CFootprint MOr0 gOr0 K₀Or0 ff ∧ CFootprint MOr0 gOr0 K₀Or0 tt ∧
+        DenotesHead LOr0 b 0 B.bool ∧ DenotesHead LOr0 ff 0 B.ff ∧ DenotesHead LOr0 tt 0 B.tt := by
+    intro b ff tt hbool₀
+    have hrowsC_get : ∀ m d, lookupDeclInMap ev_c.decls m = .ok (some d) → env.Environment.get ev_c m = .ok (.Ok d) := by
+      intro m d hl; rw [Layered.Check.env_get_rows envOK_c.table]; exact Result.ok_injective ((envOK_c.table.map m).symm.trans hl)
+    have hget_look₀ : ∀ m d, env.Environment.get ev₀ m = .ok (.Ok d) → lookupDeclInMap ev₀.decls m = .ok (some d) := by
+      intro m d hg; rw [Layered.Check.env_get_rows he₀.table] at hg
+      rw [he₀.table.map m, hg]
+    obtain ⟨hboolC, ⟨dT, npT, nfT, hlookT, hdkT⟩, ⟨dF, npF, nfF, hlookF, hdkF⟩⟩ :=
+      boolean_mono_receipt hmap₀ hphys_c.declsMap hrowsC_get hget_look₀
+        hcl₀.partialShape hsim.rows hknExt hbool₀
+    obtain ⟨B, hBl, hfB, hfF, hfT, hdB, hdF, hdT⟩ := hBools_c b ff tt hboolC
+    obtain ⟨dB, hlookB⟩ := hcl₀.blockMeta tt dT hlookT b (by simp [Layered.Check.declMeta, hdkT])
+    have ⟨occB, _, hresB, _, _⟩ := hdB
+    have ⟨occF, _, hresF, _, _⟩ := hdF
+    have ⟨occT, _, hresT, _, _⟩ := hdT
+    have hsafeB : safeAt b := hsafeAt_of_resolve hlookB hresB
+    have hsafeF : safeAt ff := hsafeAt_of_resolve hlookF hresF
+    have hsafeT : safeAt tt := hsafeAt_of_resolve hlookT hresT
+    exact ⟨B, hBl, .ofKey ⟨hfB, hsafeB⟩, .ofKey ⟨hfF, hsafeF⟩, .ofKey ⟨hfT, hsafeT⟩,
+      hdenHeadMove hsafeB hdB, hdenHeadMove hsafeF hdF, hdenHeadMove hsafeT hdT⟩
+  have hvsOr0 : ∀ (m : U32) (opM : native.Op),
+      R m → opOfSpelling ev₀ m opM → S_drop m = false →
+      CFootprint MOr0 gOr0 K₀Or0 m →
+      ∃ hM : Expr LOr0.ζ 0 0, DenotesHead LOr0 m 0 hM ∧ VerifiedClosed P Bl (opToNatBinOp opM) hM := by
+    intro m opM hmem hspM hkM hfM
+    have hnmM := members m hmem
+    obtain ⟨rawM, hlookM, hparamsM, hsafeM⟩ := hnmM.queryRow
+    have hdmM := hM_of_lookup₀ hkM hlookM
+    have hsmM : safeAt m := ⟨declInfoOf rawM, hdmM, hsafeM⟩
+    obtain ⟨hM, hhMOr0⟩ := denotesHead_of_safe_row hAgOr0 hfM hdmM hsafeM (by simp [declInfoOf, hparamsM])
+    have hhMC : DenotesHead L m 0 hM := by
+      obtain ⟨occ, rc, hres, hco, hden⟩ := hhMOr0
+      simp only [LOr0, BOr0, restrictTable, hsmM, ↓reduceIte] at hres
+      exact ⟨occ, rc, hres, hco, hden⟩
+    have hspMC : opOfSpelling ev_c m opM := by
+      obtain ⟨s, hs, ho⟩ := hspM
+      exact ⟨s, native_spelling_mono hsim.nameKeys hs, ho⟩
+    have hrootSafeM : ∀ d, M_c.decl m = some d → d.Safe := fun d hd => by
+      rw [hMC_of_safe₀ hdmM hsafeM] at hd; cases hd; exact hsafeM
+    have hvM := interpret m hmem opM hM hkM hspMC (hFootToC hfM) hrootSafeM hhMC
+    exact ⟨hM, hhMOr0, hvM⟩
+  exact ⟨gOr0, K₀Or0, safeAt, kept, ⟨hphys₀, hkn₀, hknExt, hLps, hLsafe, rfl, hsubOr0,
+    hcleanOr0, hAgOr0, hPeanoOr0, hBoolsOr0⟩, hspOr0, hfootOr0, hrootSafeOr0, hheadOr0, hvsOr0⟩
+
+end
 
 private theorem nativeMatch_verifiedClosed_aux {t₀ : term.Terms} {ev₀ : env.Environment}
     {ctx₀ : synthetic.Context} {n : U32}
@@ -4200,205 +4562,19 @@ private theorem nativeMatch_verifiedClosed_aux {t₀ : term.Terms} {ev₀ : env.
   | @run t₀ t₀' ev₀ ctx₀ rows₀ kn₀ vs₀ vs₀' n owner used hs₀ hl₀ hi₀ he₀ hk₀ hkn₀ hres₀ hcl₀ hvs₀ hrun₀ ihvs =>
     intro t_c ev_c ctx_c kn_c g_c K₀ S_drop L P Bl op hOp hsim hphys_c hkn_c hkeyInj
       hLps hLsafe hLsrc hsub_c hclean_c hkept hAg_c hsp_c hfoot_c hrootSafe_c hhead_c hPeano_c hBools_c
-    classical
-    obtain ⟨rows_c, envOK_c⟩ := hphys_c.envOK
-    let WOr0 := natFreeWorld t₀ ev₀ kn_c
-    let MOr0 := Layered.Check.maskWorld WOr0 S_drop
-    let W_c := natFreeWorld t_c ev_c kn_c
-    let M_c := Layered.Check.maskWorld W_c S_drop
-    have hmap₀ : DeclsMapAgree ev₀ := declsMapAgree_of_envRows he₀.table
-    have hphys₀ : VerifyPhysOK t₀ ev₀ ctx₀ kn₀ :=
-      ⟨hs₀, hl₀, hi₀, ⟨rows₀, he₀⟩, hk₀, hres₀, hmap₀⟩
-    obtain ⟨kn₀', nat₀, zero₀, succ₀, hkn₀', hnat₀, hzero₀, hsucc₀⟩ :=
-      Layered.Check.nativeVerify_knownNatP he₀.nameMapFlat hrun₀.legal hrun₀.returns
-    have hkn₀Eq : kn₀' = kn₀ := Result.ok_injective (hkn₀'.symm.trans hkn₀)
-    subst kn₀'
-    have hknExt : KnownExtends kn₀ kn_c :=
-      knownExtends_of_headsKept hres₀ hsim.heads hphys_c.knownRes ⟨succ₀, hsucc₀⟩
-    have hEdgeToC : ∀ {m k}, CRowEdge MOr0 m k → CRowEdge M_c m k :=
-      fun he => origin_crowEdge_to_consumer hs₀ he₀ hcl₀ envOK_c hsim he
-    have hsubOr0 : Layered.Check.WorldSubClosed MOr0 WOr0 S_drop :=
-      origin_worldSubClosed hs₀ he₀ hcl₀ envOK_c hsim hsub_c
-    have hcleanOr0 : Layered.Check.KnownClean MOr0 S_drop :=
-      knownClean_of_known_eq (maskWorld_natFreeWorld_known t₀ ev₀ kn_c S_drop) hclean_c
-    let safeAt : U32 → Prop := fun m => ∃ d, MOr0.decl m = some d ∧ d.Safe
-    let kept : Lean.Name → Prop := fun sp => sp ∈ knownNameList ∧ ∃ m, g_c.resolve sp = some m ∧ safeAt m
-    let gOr0 : GenContextC := originGenCtx g_c
-    let BOr0 := restrictTable L.B safeAt kept
-    let LOr0 : LogicalWorld := { L with B := BOr0, srcLevels := arenaCell t₀.u.levels }
-    let K₀Or0 : U32 → Prop := fun m => CFootprint M_c g_c K₀ m ∧ safeAt m
-    have hMC_of_safe₀ : ∀ {m d}, MOr0.decl m = some d → d.Safe → M_c.decl m = some d := by
-      intro m d hdm hsafe
-      obtain ⟨hsd, raw, hlook, rfl⟩ := lookup_of_maskWorld_decl he₀ hdm
-      exact maskWorld_decl_of_lookup envOK_c hsd (hsim.rows.safe hlook hsafe)
-    have hsafe₀_of_lookup_and_C : ∀ {m raw dC}, lookupDeclInMap ev₀.decls m = .ok (some raw) →
-        M_c.decl m = some dC → dC.Safe → MOr0.decl m = some (declInfoOf raw) ∧ (declInfoOf raw).Safe := by
-      intro m raw dC hlook₀ hMC hsC
-      obtain ⟨hsd, rawC, hlookC, rfl⟩ := lookup_of_maskWorld_decl envOK_c hMC
-      obtain ⟨rawC', hlookC', hk⟩ := hsim.rows m raw hlook₀
-      have heq : rawC' = rawC := Option.some.inj (Result.ok_injective (hlookC'.symm.trans hlookC))
-      subst heq
-      have hsafe₀ : Layered.Check.declSafe raw := by
-        by_contra hns
-        exact (hk.2 hns).1 hsC
-      exact ⟨maskWorld_decl_of_lookup he₀ hsd hlook₀, hsafe₀⟩
-    have hsafeAt_of_resolve : ∀ {m raw occ}, lookupDeclInMap ev₀.decls m = .ok (some raw) →
-        L.B.resolve m = some occ → safeAt m := by
-      intro m raw occ hlook₀ hresL
-      obtain ⟨dC, hMC, hsC⟩ := hAg_c.resolveSafe m occ hresL
-      exact ⟨declInfoOf raw, hsafe₀_of_lookup_and_C hlook₀ hMC hsC⟩
-    have hnm₀ : Layered.Check.NativeMatch t₀ ev₀ ctx₀ n :=
-      .run hs₀ hl₀ hi₀ he₀ hk₀ hkn₀ hres₀ hcl₀ hvs₀ hrun₀
-    have hnatRes₀ := hnm₀.natReservedOK he₀ hres₀.knownOK
-    have hsafeZero : safeAt zero₀ := by
-      obtain ⟨_, dz, hdz, _⟩ := hnatRes₀.1 zero₀ hzero₀
-      obtain ⟨dZ, hgetZ⟩ : ∃ d : env.Decl, ev₀.get_opt zero₀ = .ok (some d) := by
-        unfold Layered.Check.staticWorld at hdz; dsimp only at hdz
-        split at hdz
-        · rename_i hex; exact hex
-        · cases hdz
-      have hrowZ : ∃ raw, lookupDeclInMap ev₀.decls zero₀ = .ok (some raw) := by
-        rw [Layered.Check.env_get_opt_rows he₀.table] at hgetZ
-        cases h : rows₀ zero₀ with
-        | none => rw [h] at hgetZ; cases Result.ok_injective hgetZ
-        | some raw => exact ⟨raw, by rw [he₀.table.map zero₀, h]⟩
-      obtain ⟨raw, hlook⟩ := hrowZ
-      obtain ⟨_, _, _, _, hZhead, _, _⟩ :=
-        hPeano_c nat₀ zero₀ succ₀ (hknExt.nat nat₀ hnat₀) (hknExt.nat_zero zero₀ hzero₀)
-          (hknExt.nat_succ.trans hsucc₀)
-      obtain ⟨occZ, _, hresZ, _, _⟩ := hZhead
-      exact hsafeAt_of_resolve hlook hresZ
-    have hsafeSucc : safeAt succ₀ := by
-      obtain ⟨_, ds, hds, _⟩ := hnatRes₀.2 succ₀ hsucc₀
-      obtain ⟨dS, hgetS⟩ : ∃ d : env.Decl, ev₀.get_opt succ₀ = .ok (some d) := by
-        unfold Layered.Check.staticWorld at hds; dsimp only at hds
-        split at hds
-        · rename_i hex; exact hex
-        · cases hds
-      have hrowS : ∃ raw, lookupDeclInMap ev₀.decls succ₀ = .ok (some raw) := by
-        rw [Layered.Check.env_get_opt_rows he₀.table] at hgetS
-        cases h : rows₀ succ₀ with
-        | none => rw [h] at hgetS; cases Result.ok_injective hgetS
-        | some raw => exact ⟨raw, by rw [he₀.table.map succ₀, h]⟩
-      obtain ⟨raw, hlook⟩ := hrowS
-      obtain ⟨_, _, _, _, _, hShead, _⟩ :=
-        hPeano_c nat₀ zero₀ succ₀ (hknExt.nat nat₀ hnat₀) (hknExt.nat_zero zero₀ hzero₀)
-          (hknExt.nat_succ.trans hsucc₀)
-      obtain ⟨occS, _, hresS, _, _⟩ := hShead
-      exact hsafeAt_of_resolve hlook hresS
-    have hsafeNat : safeAt nat₀ := by
-      obtain ⟨nat₁, rawN, hresN1, hlookN⟩ := hnm₀.natDecl
-      have hresN0 := hres₀ 0 (toStr "Nat") (some nat₀) rfl (by simp [Layered.Check.knownOptions, hnat₀])
-      have hnatEq : nat₁ = nat₀ := Option.some.inj (Result.ok_injective (hresN1.symm.trans hresN0))
-      subst hnatEq
-      obtain ⟨_, _, _, hNhead, _, _, _⟩ :=
-        hPeano_c nat₁ zero₀ succ₀ (hknExt.nat nat₁ hnat₀) (hknExt.nat_zero zero₀ hzero₀)
-          (hknExt.nat_succ.trans hsucc₀)
-      obtain ⟨occN, _, hresN, _, _⟩ := hNhead
-      exact hsafeAt_of_resolve hlookN hresN
-    have hkeptZero : kept `Nat.zero :=
-      ⟨by decide, zero₀, hAg_c.knownMatch.nat_zero.symm.trans (hknExt.nat_zero zero₀ hzero₀), hsafeZero⟩
-    have hkeptSucc : kept `Nat.succ :=
-      ⟨by decide, succ₀, hAg_c.knownMatch.nat_succ.symm.trans (hknExt.nat_succ.trans hsucc₀), hsafeSucc⟩
-    have hFootToC : ∀ {m}, CFootprint MOr0 gOr0 K₀Or0 m → CFootprint M_c g_c K₀ m := by
-      intro m hf
-      induction hf with
-      | ofKey hk => exact hk.1
-      | ofSpelling hs =>
-        obtain ⟨sp, hsp, hres⟩ := hs
-        dsimp only [gOr0, originGenCtx] at hres
-        split at hres
-        · exact .ofSpelling ⟨sp, hsp, hres⟩
-        · cases hres
-      | step _ he ih => exact .step ih (hEdgeToC he)
-    have hAgOr0 : WorldAgreesC MOr0 gOr0 K₀Or0 (withTerms LOr0 t₀) :=
-      origin_worldAgreesC hs₀ hl₀ he₀ hcl₀ envOK_c hsim hkeyInj hLsrc hAg_c hEdgeToC
-        hnat₀ hknExt hsafeNat hkeptZero hkeptSucc
-    have hM_of_lookup₀ : ∀ {m raw}, S_drop m = false → lookupDeclInMap ev₀.decls m = .ok (some raw) →
-        MOr0.decl m = some (declInfoOf raw) := fun hsd hlook => maskWorld_decl_of_lookup he₀ hsd hlook
-    -- 7. Origin spelling, root safety, footprint, head, Peano, Bools, and incoming cache invariant
-    have hspOr0 : opOfSpelling ev₀ n op := by
-      obtain ⟨spelling, text, readOp, _, _, _, _, _, spellRun, deref, recognized, _, _, _, _, _⟩ :=
-        Layered.Check.nativeVerify_dependencies_startP hrun₀.legal hrun₀.returns
-      have hsp0 := native_spelling_srcP hk₀ hrun₀.legal spellRun
-      have htextEq : text = toStr spelling :=
-        op_of_strOfString_eq_toStr deref recognized
-      have hsp0C := native_spelling_mono hsim.nameKeys hsp0
-      have hopEq : readOp = op := opOfSpelling_unique ⟨spelling, hsp0C, htextEq ▸ recognized⟩ hsp_c
-      subst hopEq
-      exact ⟨spelling, hsp0, htextEq ▸ recognized⟩
-    obtain ⟨rawRoot, hlookRoot, _, hsafeRoot⟩ := hrun₀.queryRow he₀
-    have hsafeAtRoot : safeAt n := ⟨declInfoOf rawRoot, hM_of_lookup₀ hkept hlookRoot, hsafeRoot⟩
-    have hfootOr0 : CFootprint MOr0 gOr0 K₀Or0 n := .ofKey ⟨hfoot_c, hsafeAtRoot⟩
-    have hrootSafeOr0 : ∀ d, MOr0.decl n = some d → d.Safe := fun d hd => by
-      rw [hM_of_lookup₀ hkept hlookRoot] at hd; cases hd; exact hsafeRoot
-    have hdenHeadMove : ∀ {m k hM}, safeAt m → DenotesHead L m k hM → DenotesHead LOr0 m k hM := by
-      intro m k hM hsm ⟨occ, rc, hres, hco, hden⟩
-      exact ⟨occ, rc, by simp [LOr0, BOr0, restrictTable, hsm, hres], hco, hden⟩
-    have hheadOr0 : DenotesHead LOr0 n 0 hOp := hdenHeadMove hsafeAtRoot hhead_c
-    have hPeanoOr0 : ∀ nat zero succ, kn₀.nat = some nat → kn₀.nat_zero = some zero →
-        kn₀.nat_succ = some succ →
-        CFootprint MOr0 gOr0 K₀Or0 nat ∧ CFootprint MOr0 gOr0 K₀Or0 zero ∧ CFootprint MOr0 gOr0 K₀Or0 succ ∧
-        DenotesHead LOr0 nat 0 P.nat ∧ DenotesHead LOr0 zero 0 P.zero ∧
-        DenotesHead LOr0 succ 0 P.succ ∧ ∀ k, litN LOr0.E LOr0.B k = some (P.lit k) := by
-      intro nat zero succ hn hz hs
-      have hnatEq : nat = nat₀ := Option.some.inj (hn.symm.trans hnat₀)
-      have hzeroEq : zero = zero₀ := Option.some.inj (hz.symm.trans hzero₀)
-      have hsuccEq : succ = succ₀ := Option.some.inj (hs.symm.trans hsucc₀)
-      subst hnatEq hzeroEq hsuccEq
-      obtain ⟨hfN, hfZ, hfS, hdN, hdZ, hdS, hlit⟩ :=
-        hPeano_c nat zero succ (hknExt.nat nat hn) (hknExt.nat_zero zero hz) (hknExt.nat_succ.trans hs)
-      exact ⟨.ofKey ⟨hfN, hsafeNat⟩, .ofKey ⟨hfZ, hsafeZero⟩, .ofKey ⟨hfS, hsafeSucc⟩,
-        hdenHeadMove hsafeNat hdN, hdenHeadMove hsafeZero hdZ, hdenHeadMove hsafeSucc hdS,
-        fun k => (litN_restrict (safeAt := safeAt) hkeptZero hkeptSucc k).trans (hlit k)⟩
-    have hBoolsOr0 : ∀ b ff tt, native.boolean ev₀ kn₀ = Result.ok (some (b, ff, tt)) →
-        ∃ B, Bl = some B ∧
-          CFootprint MOr0 gOr0 K₀Or0 b ∧ CFootprint MOr0 gOr0 K₀Or0 ff ∧ CFootprint MOr0 gOr0 K₀Or0 tt ∧
-          DenotesHead LOr0 b 0 B.bool ∧ DenotesHead LOr0 ff 0 B.ff ∧ DenotesHead LOr0 tt 0 B.tt := by
-      intro b ff tt hbool₀
-      have hrowsC_get : ∀ m d, lookupDeclInMap ev_c.decls m = .ok (some d) → env.Environment.get ev_c m = .ok (.Ok d) := by
-        intro m d hl; rw [Layered.Check.env_get_rows envOK_c.table]; exact Result.ok_injective ((envOK_c.table.map m).symm.trans hl)
-      have hget_look₀ : ∀ m d, env.Environment.get ev₀ m = .ok (.Ok d) → lookupDeclInMap ev₀.decls m = .ok (some d) := by
-        intro m d hg; rw [Layered.Check.env_get_rows he₀.table] at hg
-        rw [he₀.table.map m, hg]
-      obtain ⟨hboolC, ⟨dT, npT, nfT, hlookT, hdkT⟩, ⟨dF, npF, nfF, hlookF, hdkF⟩⟩ :=
-        boolean_mono_receipt hmap₀ hphys_c.declsMap hrowsC_get hget_look₀
-          hcl₀.partialShape hsim.rows hknExt hbool₀
-      obtain ⟨B, hBl, hfB, hfF, hfT, hdB, hdF, hdT⟩ := hBools_c b ff tt hboolC
-      obtain ⟨dB, hlookB⟩ := hcl₀.blockMeta tt dT hlookT b (by simp [Layered.Check.declMeta, hdkT])
-      have ⟨occB, _, hresB, _, _⟩ := hdB
-      have ⟨occF, _, hresF, _, _⟩ := hdF
-      have ⟨occT, _, hresT, _, _⟩ := hdT
-      have hsafeB : safeAt b := hsafeAt_of_resolve hlookB hresB
-      have hsafeF : safeAt ff := hsafeAt_of_resolve hlookF hresF
-      have hsafeT : safeAt tt := hsafeAt_of_resolve hlookT hresT
-      exact ⟨B, hBl, .ofKey ⟨hfB, hsafeB⟩, .ofKey ⟨hfF, hsafeF⟩, .ofKey ⟨hfT, hsafeT⟩,
-        hdenHeadMove hsafeB hdB, hdenHeadMove hsafeF hdF, hdenHeadMove hsafeT hdT⟩
-    have hvsOr0 : ∀ (m : U32) (opM : native.Op),
-        (m, true) ∈ vs₀.contents.entries → opOfSpelling ev₀ m opM → S_drop m = false →
-        CFootprint MOr0 gOr0 K₀Or0 m →
-        ∃ hM : Expr LOr0.ζ 0 0, DenotesHead LOr0 m 0 hM ∧ VerifiedClosed P Bl (opToNatBinOp opM) hM := by
-      intro m opM hmem hspM hkM hfM
-      have hnmM := hvs₀ m hmem
-      obtain ⟨rawM, hlookM, hparamsM, hsafeM⟩ := hnmM.queryRow
-      have hdmM := hM_of_lookup₀ hkM hlookM
-      have hsmM : safeAt m := ⟨declInfoOf rawM, hdmM, hsafeM⟩
-      obtain ⟨hM, hhMOr0⟩ := denotesHead_of_safe_row hAgOr0 hfM hdmM hsafeM (by simp [declInfoOf, hparamsM])
-      have hhMC : DenotesHead L m 0 hM := by
-        obtain ⟨occ, rc, hres, hco, hden⟩ := hhMOr0
-        simp only [LOr0, BOr0, restrictTable, hsmM, ↓reduceIte] at hres
-        exact ⟨occ, rc, hres, hco, hden⟩
-      have hspMC : opOfSpelling ev_c m opM := by
-        obtain ⟨s, hs, ho⟩ := hspM
-        exact ⟨s, native_spelling_mono hsim.nameKeys hs, ho⟩
-      have hrootSafeM : ∀ d, M_c.decl m = some d → d.Safe := fun d hd => by
-        rw [hMC_of_safe₀ hdmM hsafeM] at hd; cases hd; exact hsafeM
-      have hvM := ihvs m hmem hsim hphys_c hkn_c hkeyInj hLps hLsafe hLsrc hsub_c hclean_c
-        hkM hAg_c hspMC (hFootToC hfM) hrootSafeM hhMC hPeano_c hBools_c
-      exact ⟨hM, hhMOr0, hvM⟩
-    exact (native_verify_verifiedClosed (L := LOr0) (P := P) (Bl := Bl)
-      hrun₀ hphys₀ hkn₀ hknExt hLps hLsafe rfl hsubOr0 hcleanOr0 hkept hAgOr0 hspOr0 hfootOr0 hrootSafeOr0
-      hheadOr0 hPeanoOr0 hBoolsOr0 hvsOr0).1
+    have consumer : LiteralWorld t_c ev_c ctx_c kn_c kn_c S_drop g_c K₀ L P Bl :=
+      ⟨hphys_c, hkn_c, .refl _, hLps, hLsafe, hLsrc, hsub_c, hclean_c, hAg_c, hPeano_c, hBools_c⟩
+    obtain ⟨s, spelling, opRead⟩ := hsp_c
+    obtain ⟨g, K, safeAt, kept, w, sp, foot, safe, head, arith⟩ :=
+      receipt_origin hs₀ hl₀ hi₀ he₀ hk₀ hkn₀ hres₀ hcl₀ hvs₀ hrun₀ hsim consumer
+        hkeyInj hkept spelling hfoot_c hhead_c (fun m => (m, true) ∈ vs₀.contents.entries) hvs₀
+        (fun m mem opM hM => fun km sm fm okM dm =>
+          ihvs m mem (op := opM) (hOp := hM) hsim hphys_c hkn_c hkeyInj hLps hLsafe hLsrc
+            hsub_c hclean_c km hAg_c sm fm okM dm hPeano_c hBools_c)
+    let L₀ := { L with B := restrictTable L.B safeAt kept, srcLevels := arenaCell t₀.u.levels }
+    exact (native_verify_verifiedClosed (L := L₀) (P := P) (Bl := Bl) (op := op)
+      hrun₀ w.phys w.known w.ext w.ps w.safe w.levels w.sub w.clean hkept w.agree
+      ⟨s, sp, opRead⟩ foot safe head w.peano w.bools arith).1
 
 /-- End-to-end induction over `Layered.Check.NativeMatch` (`.run`, `.grow`, `.shrink`):
 interprets any `NativeMatch t ev ctx n` receipt at the caller's current `LogicalWorld` `L`
@@ -4543,4 +4719,55 @@ theorem worldAgrees_nativeSound_of_verified {W : Layered.Nbe.World} {L : Logical
         (fun bname cls h => by rw [h] at hEq; cases hEq; exact ⟨bocc, brc, hrb, hcb, hdb⟩),
         hdef⟩
 
+section
+open Layered.Check
+
+def ArithmeticReceipts (t : term.Terms) (ev : env.Environment) (ctx : synthetic.Context)
+    (kw : nbe.Known) (S : U32 → Bool) (g : GenContextC) (K : U32 → Prop)
+    (L : LogicalWorld) (P : Peano L.E) (Bl : Option (Bools L.E)) : Prop :=
+  ∀ m op, NativeMatch t ev ctx m → opOfSpelling ev m op → S m = false →
+    CFootprint (maskWorld (natFreeWorld t ev kw) S) g K m →
+    ∃ f : Expr L.ζ 0 0, DenotesHead L m 0 f ∧ VerifiedClosed P Bl (opToNatBinOp op) f
+
+/-- Recover the successful run that produced a retained receipt. The origin
+agrees with a restriction of the consumer table. Every retained arithmetic
+dependency can be interpreted there, including ones first checked in the run. -/
+theorem nativeMatch_literal_origin {goal : Prop} {t : term.Terms} {ev : env.Environment}
+    {ctx : synthetic.Context} {k : nbe.Known} {g : GenContextC} {K : U32 → Prop}
+    {S : U32 → Bool} {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
+    {n : U32} {s : String} {f : Expr L.ζ 0 0}
+    (receipt : NativeMatch t ev ctx n) (w : LiteralWorld t ev ctx k k S g K L P Bl)
+    (inj : ∀ sp ∈ strLitNames, ∀ m₁ m₂,
+      NameKeyDenotes (arenaCell ev.name_keys) m₁ sp → g.resolve sp = some m₂ → m₁ = m₂)
+    (visible : S n = false) (spell : native.spelling ev n = .ok s)
+    (foot : CFootprint (maskWorld (natFreeWorld t ev k) S) g K n)
+    (head : DenotesHead L n 0 f)
+    (use : ∀ t₀ ev₀ ctx₀ k₀ g₀ K₀ safeAt kept vs out after owner used,
+      let L₀ := { L with B := restrictTable L.B safeAt kept, srcLevels := arenaCell t₀.u.levels }
+      LiteralWorld t₀ ev₀ ctx₀ k₀ k S g₀ K₀ L₀ P Bl →
+      ArithmeticReceipts t₀ ev₀ ctx₀ k S g₀ K₀ L₀ P Bl →
+      DeclsClosed t₀ ev₀ → VerdictsOK t₀ ev₀ ctx₀ vs →
+      NativeVerifierRun t₀ ev₀ ctx₀ vs n out after owner used → native.spelling ev₀ n = .ok s →
+      CFootprint (maskWorld (natFreeWorld t₀ ev₀ k) S) g₀ K₀ n → DenotesHead L₀ n 0 f → goal) : goal := by
+  suffices ∀ {ts es cs}, NativeMatch ts es cs n → ReceiptSim ts es cs t ev ctx → goal from
+    this receipt (receiptSim_refl t ev ctx)
+  clear receipt
+  intro ts es cs r
+  induction r with
+  | grow hn hl hk hm heads rows _ ih =>
+    exact fun sim => ih visible spell foot head use (receiptSim_pre_grow sim hn hl hk hm heads rows)
+  | shrink hs hl envOK hn hl' _ ih =>
+    exact fun sim => ih visible spell foot head use (receiptSim_pre_shrink sim hs hl envOK hn hl')
+  | @run t₀ out ev₀ ctx₀ rows k₀ vs after n owner used hs hl hi he hk known res cl prior run _ =>
+    intro sim
+    obtain ⟨g₀, K₀, safeAt, kept, world, spelling, originFoot, _, originHead, arith⟩ :=
+      receipt_origin hs hl hi he hk known res cl prior run sim w inj visible spell foot head
+        (NativeMatch t₀ ev₀ ctx₀) (fun _ h => h)
+        (fun _ h op x km sm fm okM dm =>
+          nativeMatch_verifiedClosed_aux h (op := op) (hOp := x) sim w.phys w.known inj w.ps w.safe
+            w.levels w.sub w.clean km w.agree sm fm okM dm w.peano w.bools)
+    exact use t₀ ev₀ ctx₀ k₀ g₀ K₀ safeAt kept vs out after owner used
+      world arith cl prior run spelling originFoot originHead
+
+end
 end Layered.Stateful.Native

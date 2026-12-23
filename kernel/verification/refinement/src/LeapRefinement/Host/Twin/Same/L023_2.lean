@@ -5,15 +5,17 @@ public import LeapRefinement.Host.Twin.Bodies.L023_2
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L016_1
+public import LeapRefinement.Host.Twin.Same.L017_1
+public import LeapRefinement.Host.Twin.Same.L018_2
 public import LeapRefinement.Host.Twin.Same.L020_0
 public import LeapRefinement.Host.Twin.Same.L022_0
-public import LeapRefinement.Host.Twin.Same.L022_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L023_2 Kernel.inductive.package_error
-derive_same_for LeapRefinement.Host.Twin.Bodies.L023_2 Kernel.native.Verifier.bits_lam
-derive_same_for LeapRefinement.Host.Twin.Bodies.L023_2 Kernel.native.Verifier.holds
+derive_same_for LeapRefinement.Host.Twin.Bodies.L023_2 Kernel.nbe.Engine.level_of_sort
+derive_same_for LeapRefinement.Host.Twin.Bodies.L023_2 Kernel.nbe.Engine.read_back
+derive_same_for LeapRefinement.Host.Twin.Bodies.L023_2 Kernel.nbe.Engine.types_agree
+derive_same_for LeapRefinement.Host.Twin.Bodies.L023_2 Kernel.nbe.Engine.weak_head
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L023_2

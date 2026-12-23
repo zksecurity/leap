@@ -2380,7 +2380,7 @@ private theorem hostSim_input {hst : HostState} {k : InputId → Model.K} {g : I
 private theorem mapsFlat {s : parse.Input} {rows : U32 → Option env.Decl}
     (hp : RepPhysFailed s rows) :
     s.env.name_map.flat = none ∧ s.env.name_intern.flat = none ∧ s.env.decls.flat = none := by
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, map, intern, decls⟩ := hp.unpacked
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, map, intern, decls⟩ := hp.unpacked
   exact ⟨map, intern, decls⟩
 
 /-- The nontrivial source equations for the ordinary public entries, on legal replies and represented inputs. -/
@@ -2403,8 +2403,8 @@ private theorem otherTransferSource {c : Call} {args : SimpleArgs c} {out : Simp
       simp only [dite_eq_left hsize, Option.some.injEq, Subtype.mk.injEq] at he
       simpa only [he] using hf
     obtain ⟨hphys, _⟩ := hostSim_input hsim hin
-    obtain ⟨-, -, -, -, -, -, -, -, -, -, -, hmap, hintern, -⟩ := hphys.unpacked
-    obtain ⟨-, -, -, -, -, -, -, _, hnamesWF, hkeysWF⟩ := repPhysFailed_arenas_wf hphys
+    obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, hmap, hintern, -⟩ := hphys.unpacked
+    obtain ⟨-, -, -, -, -, -, -, -, _, hnamesWF, hkeysWF⟩ := repPhysFailed_arenas_wf hphys
     have hrun' : (Twin.Body.Kernel.parse.Input.str_name inp pfx (utf8Slice text hsize)).eval
         (Twin.Body.Kernel.parse.Input.str_name inp pfx (utf8Slice text hsize)).entry q = Result.ok (out, []) := by
       simpa only [pureSessionProgram, pureSessionImpl, Occurrence.BodyImplementation.implementation,
@@ -2416,8 +2416,8 @@ private theorem otherTransferSource {c : Call} {args : SimpleArgs c} {out : Simp
   case mkNumName iid pfx k =>
     have hin : hst.inputs iid = some args := hresolve
     obtain ⟨hphys, _⟩ := hostSim_input hsim hin
-    obtain ⟨-, -, -, -, -, -, -, -, -, -, -, hmap, hintern, -⟩ := hphys.unpacked
-    obtain ⟨-, -, -, -, -, -, -, _, hnamesWF, hkeysWF⟩ := repPhysFailed_arenas_wf hphys
+    obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, hmap, hintern, -⟩ := hphys.unpacked
+    obtain ⟨-, -, -, -, -, -, -, -, _, hnamesWF, hkeysWF⟩ := repPhysFailed_arenas_wf hphys
     have hrun' : (Twin.Body.Kernel.parse.Input.num_name args pfx k).eval
         (Twin.Body.Kernel.parse.Input.num_name args pfx k).entry q = Result.ok (out, []) := by
       simpa only [pureSessionProgram, pureSessionImpl, Occurrence.BodyImplementation.implementation,
@@ -2449,7 +2449,7 @@ private theorem otherTransferSource {c : Call} {args : SimpleArgs c} {out : Simp
     case nameKey n =>
       have hin : hst.inputs iid = some args := hresolve
       obtain ⟨hphys, _⟩ := hostSim_input hsim hin
-      obtain ⟨-, -, -, -, -, -, -, _, -, hkeysWF⟩ := repPhysFailed_arenas_wf hphys
+      obtain ⟨-, -, -, -, -, -, -, -, _, -, hkeysWF⟩ := repPhysFailed_arenas_wf hphys
       have hrun' : (Twin.Body.Kernel.parse.Input.name_key args n).eval
           (Twin.Body.Kernel.parse.Input.name_key args n).entry q = Result.ok (out, []) := by
         simpa only [pureSessionProgram, pureSessionImpl, Occurrence.BodyImplementation.implementation,
@@ -2458,7 +2458,7 @@ private theorem otherTransferSource {c : Call} {args : SimpleArgs c} {out : Simp
     case nameText n =>
       have hin : hst.inputs iid = some args := hresolve
       obtain ⟨hphys, _⟩ := hostSim_input hsim hin
-      obtain ⟨-, -, -, -, -, -, -, -, hnamesWF, -⟩ := repPhysFailed_arenas_wf hphys
+      obtain ⟨-, -, -, -, -, -, -, -, -, hnamesWF, -⟩ := repPhysFailed_arenas_wf hphys
       have hrun' : (Twin.Body.Kernel.parse.Input.name_text args n).eval
           (Twin.Body.Kernel.parse.Input.name_text args n).entry q = Result.ok (out, []) := by
         simpa only [pureSessionProgram, pureSessionImpl, Occurrence.BodyImplementation.implementation,
@@ -2467,7 +2467,7 @@ private theorem otherTransferSource {c : Call} {args : SimpleArgs c} {out : Simp
     case getLevel l =>
       have hin : hst.inputs iid = some args := hresolve
       obtain ⟨hphys, _⟩ := hostSim_input hsim hin
-      obtain ⟨-, -, -, -, -, -, -, hlevelsWF, -, -⟩ := repPhysFailed_arenas_wf hphys
+      obtain ⟨-, -, -, -, -, -, -, -, hlevelsWF, -, -⟩ := repPhysFailed_arenas_wf hphys
       have hrun' : (Twin.Body.Kernel.parse.Input.get_level args l).eval
           (Twin.Body.Kernel.parse.Input.get_level args l).entry q = Result.ok (out, []) := by
         simpa only [pureSessionProgram, pureSessionImpl, Occurrence.BodyImplementation.implementation,
@@ -2476,7 +2476,7 @@ private theorem otherTransferSource {c : Call} {args : SimpleArgs c} {out : Simp
     case getNode e =>
       have hin : hst.inputs iid = some args := hresolve
       obtain ⟨hphys, _⟩ := hostSim_input hsim hin
-      obtain ⟨hpacked, hextra, hlevelArgs, hwide, hnats, hstrs, -, -, -, -, -⟩ :=
+      obtain ⟨hpacked, hextra, hlevelArgs, hwide, hnats, hstrs, hbytes, -, -, -, -⟩ :=
         repPhysFailed_arenas_wf hphys
       have hrun' : (Twin.Body.Kernel.parse.Input.get_node args e).eval
           (Twin.Body.Kernel.parse.Input.get_node args e).entry q = Result.ok (out, []) := by
@@ -2485,11 +2485,11 @@ private theorem otherTransferSource {c : Call} {args : SimpleArgs c} {out : Simp
       exact Leap.Host.Transfer.parse.Input.get_node_src
         (fun s hs => by
           cases Result.ok_injective hs
-          exact ⟨hpacked, hextra, hlevelArgs, hnats, hstrs⟩) hq hrun'
+          exact ⟨hpacked, hextra, hlevelArgs, hnats, hstrs, hbytes⟩) hq hrun'
     case getDecl n =>
       have hin : hst.inputs iid = some args := hresolve
       obtain ⟨hphys, _⟩ := hostSim_input hsim hin
-      obtain ⟨-, -, -, -, -, -, -, -, hnamesWF, -⟩ := repPhysFailed_arenas_wf hphys
+      obtain ⟨-, -, -, -, -, -, -, -, -, hnamesWF, -⟩ := repPhysFailed_arenas_wf hphys
       obtain ⟨-, -, hdecls⟩ := mapsFlat hphys
       have hrun' : (Twin.Body.Kernel.parse.Input.get_decl args n).eval
           (Twin.Body.Kernel.parse.Input.get_decl args n).entry q = Result.ok (out, []) := by
@@ -2531,7 +2531,7 @@ private theorem otherTransferSource {c : Call} {args : SimpleArgs c} {out : Simp
     case declarationName n =>
       have hin : hst.inputs iid = some args := hresolve
       obtain ⟨hphys, hidle⟩ := hostSim_input hsim hin
-      obtain ⟨-, -, -, -, -, -, -, -, hnamesWF, hkeysWF⟩ := repPhysFailed_arenas_wf hphys
+      obtain ⟨-, -, -, -, -, -, -, -, -, hnamesWF, hkeysWF⟩ := repPhysFailed_arenas_wf hphys
       obtain ⟨hmap, hintern, hdecls⟩ := mapsFlat hphys
       have hrun' : (Twin.Body.Kernel.parse.views.Input.declaration_name args n).eval
           (Twin.Body.Kernel.parse.views.Input.declaration_name args n).entry q = Result.ok (out, []) := by
@@ -2548,7 +2548,7 @@ private theorem otherTransferSource {c : Call} {args : SimpleArgs c} {out : Simp
     case displayName n =>
       have hin : hst.inputs iid = some args := hresolve
       obtain ⟨hphys, _⟩ := hostSim_input hsim hin
-      obtain ⟨-, -, -, -, -, -, -, -, hnamesWF, hkeysWF⟩ := repPhysFailed_arenas_wf hphys
+      obtain ⟨-, -, -, -, -, -, -, -, -, hnamesWF, hkeysWF⟩ := repPhysFailed_arenas_wf hphys
       obtain ⟨hmap, hintern, -⟩ := mapsFlat hphys
       have hrun' : (Twin.Body.Kernel.parse.views.Input.display_name args n).eval
           (Twin.Body.Kernel.parse.views.Input.display_name args n).entry q = Result.ok (out, []) := by

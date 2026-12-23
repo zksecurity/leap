@@ -273,7 +273,7 @@ theorem sound_inferNat {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : 
 /-! ### 2. `stringFullSchema` (`Derives.stringFullSchema` → `MotiveStringType .full`) -/
 
 /-- Helper: extract the `litC` constant and its `RowReadsAsC` type for a safe known constant. -/
-private theorem known_row_litC {W : World} {g : GenContextC} {K : Std.U32 → Prop}
+theorem known_row_litC {W : World} {g : GenContextC} {K : Std.U32 → Prop}
     {L : LogicalWorld} (hL : WorldAgreesC W g K L)
     {sp : Lean.Name} (hsp : sp ∈ fixedSpellings)
     {slot : Option Std.U32} {n : Std.U32} {d : DeclInfo}
@@ -299,7 +299,7 @@ private theorem known_row_litC {W : World} {g : GenContextC} {K : Std.U32 → Pr
   simp [litC, hsupOcc, hco, hden]
 
 /-- Helper: decode a `SchemaTypeOne` declaration's `ty₀` to `.sort (.succ .zero)`. -/
-private theorem decode_schemaTypeOne {W : World} {g : GenContextC} {K : Std.U32 → Prop}
+theorem decode_schemaTypeOne {W : World} {g : GenContextC} {K : Std.U32 → Prop}
     {L : LogicalWorld} (hL : WorldAgreesC W g K L) {d : DeclInfo}
     (hsch : W.SchemaTypeOne d) (hnd : d.params.Nodup)
     {ty₀ : Expr L.ζ d.params.length 0}
@@ -385,7 +385,7 @@ private theorem decode_schemaListType {W : World} {g : GenContextC} {K : Std.U32
     | _ => simp_all only [Option.some.injEq, reduceCtorEq]
   | _ => simp_all only [Option.some.injEq, reduceCtorEq]
 
-private theorem decode_ofNat {W : World} {g : GenContextC} {K : Std.U32 → Prop}
+theorem decode_ofNat {W : World} {g : GenContextC} {K : Std.U32 → Prop}
     {L : LogicalWorld} (hL : WorldAgreesC W g K L)
     {nNat nChar : Std.U32} {occNat occChar : Occurrence} {rcNat rcChar : RoleCoord (ζ := L.ζ)}
     {natT charT ofNatT : Expr L.ζ L.ps.length 0}
@@ -435,7 +435,7 @@ private theorem decode_ofNat {W : World} {g : GenContextC} {K : Std.U32 → Prop
     | _ => simp_all only [Option.some.injEq, reduceCtorEq]
   | _ => simp_all only [Option.some.injEq, reduceCtorEq]
 
-private theorem decode_nil {W : World} {g : GenContextC} {K : Std.U32 → Prop}
+theorem decode_nil {W : World} {g : GenContextC} {K : Std.U32 → Prop}
     {L : LogicalWorld} (hL : WorldAgreesC W g K L)
     {nList uN : Std.U32} {occList : Occurrence} {rcList : RoleCoord (ζ := L.ζ)}
     {listT0 nilT0 : Expr L.ζ L.ps.length 0}
@@ -466,7 +466,7 @@ private theorem decode_nil {W : World} {g : GenContextC} {K : Std.U32 → Prop}
            Expr.wkClosed, Level.inst_succ, Level.inst_param, hls0, hls0'] using hty
   | _ => simp_all only [Option.some.injEq, reduceCtorEq]
 
-private theorem decode_cons {W : World} {g : GenContextC} {K : Std.U32 → Prop}
+theorem decode_cons {W : World} {g : GenContextC} {K : Std.U32 → Prop}
     {L : LogicalWorld} (hL : WorldAgreesC W g K L)
     {nList uC : Std.U32} {occList : Occurrence} {rcList : RoleCoord (ζ := L.ζ)}
     {listT0 consT0 : Expr L.ζ L.ps.length 0}
@@ -524,7 +524,7 @@ private theorem decode_cons {W : World} {g : GenContextC} {K : Std.U32 → Prop}
     | _ => simp_all only [Option.some.injEq, reduceCtorEq]
   | _ => simp_all only [Option.some.injEq, reduceCtorEq]
 
-private theorem decode_ofList {W : World} {g : GenContextC} {K : Std.U32 → Prop}
+theorem decode_ofList {W : World} {g : GenContextC} {K : Std.U32 → Prop}
     {L : LogicalWorld} (hL : WorldAgreesC W g K L)
     {nList nChar nStr : Std.U32} {occList occChar occStr : Occurrence}
     {rcList rcChar rcStr : RoleCoord (ζ := L.ζ)}
@@ -598,7 +598,7 @@ private theorem decode_ofList {W : World} {g : GenContextC} {K : Std.U32 → Pro
     | _ => simp_all only [Option.some.injEq, reduceCtorEq]
   | _ => simp_all only [Option.some.injEq, reduceCtorEq]
 
-private theorem decode_arrayMk {W : World} {g : GenContextC} {K : Std.U32 → Prop}
+theorem decode_arrayMk {W : World} {g : GenContextC} {K : Std.U32 → Prop}
     {L : LogicalWorld} (hL : WorldAgreesC W g K L)
     {nList nArray uA : Std.U32} {occList occArray : Occurrence}
     {rcList rcArray : RoleCoord (ζ := L.ζ)}
@@ -856,6 +856,197 @@ theorem sound_byteArrayTypeFull {BInv : BindingPred} {W : World} {g : GenContext
       RepC.neutral (args' := List.nil) (.const hresBA hcoBA .nil hdenBA) rfl (fun _ hi => by cases hi),
       Defeq.wkClosed_defeq hΓ hbTy⟩
 
+/-- The declared universe-polymorphic type constructor, instantiated at zero. -/
+theorem decodeTypeConstructor {W : Layered.Nbe.World} {g : GenContextC} {K : Std.U32 → Prop}
+    {L : LogicalWorld} (hL : WorldAgreesC W g K L) {ℓ : Nat} {u : Std.U32} {ps : List Std.U32}
+    (nd : ps.Nodup) (params : ps = [u]) (ls : Param ps.length → Level ℓ)
+    (level : ls ⟨0, by simp [params]⟩ = .zero)
+    {e : Std.U32} {ty : Expr L.ζ ps.length 0} {f : Expr L.ζ ℓ 0}
+    (read : Leap.EndStatement.ExprDenotes L.E .all L.B L.nodes L.srcLevels ps nd .nil (fun _ => none) e ty)
+    (typed : L.E[.nil] ⊢ f : ty{ls})
+    (shape : ∃ a b, W.node e = some (.Pi a b) ∧ W.SchemaDomain a u ∧ W.SchemaDomain b u) :
+    L.E[.nil] ⊢ f : .forallE (.sort Level.zero.succ) (.sort Level.zero.succ) := by
+  subst params
+  obtain ⟨a, b, node, dom, rng⟩ := shape
+  have cell := hL.nodesAgree e _ node
+  cases read with
+  | pi pi ra rb =>
+    rw [cell] at pi; cases pi
+    rw [decode_schemaDomain hL dom nd ra, decode_schemaDomain hL rng nd rb] at typed
+    change L.E[.nil] ⊢ f : .forallE (.sort (ls ⟨0, by simp⟩).succ)
+      (.sort (ls ⟨0, by simp⟩).succ) at typed
+    rwa [level] at typed
+  | _ => simp_all only [Option.some.injEq, reduceCtorEq]
+
+/-- The selected string and character declarations give typed heads before the
+literal is instantiated. The list constructor and its two operations are read
+at universe zero. -/
+theorem stringTypeRows {W : World} {g : GenContextC} {K : Std.U32 → Prop}
+    {L : LogicalWorld} {e n : Std.U32} (hL : WorldAgreesC W g K L)
+    (hknStr : W.known.string = some n) (hsch : W.StringTypeSchema e) :
+    ∃ (s : String) (str nat char ofNat list nil cons ofList : Expr L.ζ L.ps.length 0)
+      (occ : Occurrence) (rc : RoleCoord (ζ := L.ζ)),
+      W.node e = some (.Str s) ∧ L.B.resolve n = some occ ∧ L.B.coord occ = some rc ∧
+      denoteCoord L.E L.B rc List.nil = some str ∧ litC L.E L.B `Nat List.nil = some nat ∧
+      (∀ k : Nat, ∃ t, litN L.E L.B k = some t ∧ (L.E[.nil] ⊢ t : nat)) ∧
+      litC L.E L.B `Char List.nil = some char ∧ litC L.E L.B `Char.ofNat List.nil = some ofNat ∧
+      litC L.E L.B `List ([Level.zero]) = some list ∧ litC L.E L.B `List.nil ([Level.zero]) = some nil ∧
+      litC L.E L.B `List.cons ([Level.zero]) = some cons ∧ litC L.E L.B `String.ofList List.nil = some ofList ∧
+      (L.E[.nil] ⊢ char : .sort Level.zero.succ) ∧ (L.E[.nil] ⊢ ofNat : .forallE nat char.wk) ∧
+      (L.E[.nil] ⊢ .app list char : .sort Level.zero.succ) ∧
+      (L.E[.nil] ⊢ .app nil char : .app list char) ∧
+      (L.E[.nil] ⊢ .app cons char : .forallE char (.forallE (.app list.wk char.wk) (.app list.wk.wk char.wk.wk))) ∧
+      (L.E[.nil] ⊢ ofList : .forallE (.app list char) str.wk) := by
+  have hkm := hL.knownMatch
+  obtain ⟨⟨s, hndStr⟩, hbaSch,
+    nStr, _nCtor, nOfList, nChar, nOfNat, nList', nNat', _nBytes',
+    dStr, _dCtor, dOfList, dChar, dOfNat,
+    hkStr, hdStr, hsStr, _hstStr,
+    hkOfList, hdOfList, hsOfList,
+    hkChar, hdChar, hsChar,
+    hkOfNat, hdOfNat, hsOfNat,
+    hkList', hkNat', _hkBytes',
+    hSchStr, hSchChar, _hSchCtor, hSchOfNat', hSchOfList'⟩ := hsch
+  obtain ⟨nNat, _nZero, _nSucc, nList, nNil, nCons, _nByte, _nU8OfNat, _nArray, _nArrayMk, _nBytes, _nBaMk,
+    dNat, _dZero, _dSucc, dList, dNil, dCons, _dByte, _dU8OfNat, _dArray, _dArrayMk, _dBytes, _dBaMk,
+    hkNat, hdNat, hsNat, _hkZero, _hdZero, _hsZero, _hkSucc, _hdSucc, _hsSucc,
+    hkList, hdList, hsList, hkNil, hdNil, hsNil, hkCons, hdCons, hsCons,
+    _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
+    _, _, _, _, _, _, _, _, _, hSchList, hSchNil, hSchCons⟩ := hbaSch
+  have hnStrEq : nStr = n := Option.some.inj (hkStr.symm.trans hknStr); subst nStr
+  have hnListEq : nList' = nList := Option.some.inj (hkList'.symm.trans hkList); subst nList'
+  have hnNatEq : nNat' = nNat := Option.some.inj (hkNat'.symm.trans hkNat); subst nNat'
+  have hSchOfNat : dOfNat.params = [] ∧ ∃ a b usNat usCh,
+      W.node dOfNat.ty = some (.Pi a b) ∧ W.node a = some (.Const nNat usNat) ∧ W.args usNat = some [] ∧
+      W.node b = some (.Const nChar usCh) ∧ W.args usCh = some [] := by
+    obtain ⟨hp, a, b, hpi, ⟨usN, hna, haa⟩, ⟨usC, hnb, hab⟩⟩ := hSchOfNat'
+    exact ⟨hp, a, b, usN, usC, hpi, hna, haa, hnb, hab⟩
+  have hSchOfList : dOfList.params = [] ∧ ∃ a b f ch usList usCh usStr,
+      W.node dOfList.ty = some (.Pi a b) ∧ W.node a = some (.App f ch) ∧
+      W.node f = some (.Const nList usList) ∧ W.args usList = some [Lvl.zero] ∧
+      W.node ch = some (.Const nChar usCh) ∧ W.args usCh = some [] ∧
+      W.node b = some (.Const n usStr) ∧ W.args usStr = some [] := by
+    obtain ⟨hp, a, b, hpi, ⟨f, ch, usL, happ, hnf, hal, ⟨usC, hnch, hach⟩⟩, ⟨usS, hnb, hab⟩⟩ := hSchOfList'
+    exact ⟨hp, a, b, f, ch, usL, usC, usS, hpi, happ, hnf, hal, hnch, hach, hnb, hab⟩
+  have hmStr : (`String : Lean.Name) ∈ fixedSpellings := by decide
+  have hmOfList : (`String.ofList : Lean.Name) ∈ fixedSpellings := by decide
+  have hmChar : (`Char : Lean.Name) ∈ fixedSpellings := by decide
+  have hmOfNat : (`Char.ofNat : Lean.Name) ∈ fixedSpellings := by decide
+  have hmList : (`List : Lean.Name) ∈ fixedSpellings := by decide
+  have hmNil : (`List.nil : Lean.Name) ∈ fixedSpellings := by decide
+  have hmCons : (`List.cons : Lean.Name) ∈ fixedSpellings := by decide
+  have hmNat : (`Nat : Lean.Name) ∈ fixedSpellings := by decide
+  obtain ⟨occStr, rcStr, hndStrP, tyStr, _, hresStr, hsupStr, hcoStr, hdenStrTy, _, hinstStr⟩ :=
+    known_row_litC hL hmStr hkm.string hknStr hdStr hsStr
+  obtain ⟨occOfList, rcOfList, hndOfListP, tyOfList, _, hresOfList, hsupOfList, hcoOfList, hdenOfListTy, _, hinstOfList⟩ :=
+    known_row_litC hL hmOfList hkm.string_of_list hkOfList hdOfList hsOfList
+  obtain ⟨occChar, rcChar, hndCharP, tyChar, _, hresChar, hsupChar, hcoChar, hdenCharTy, _, hinstChar⟩ :=
+    known_row_litC hL hmChar hkm.char_ hkChar hdChar hsChar
+  obtain ⟨occOfNat, rcOfNat, hndOfNatP, tyOfNat, _, hresOfNat, hsupOfNat, hcoOfNat, hdenOfNatTy, _, hinstOfNat⟩ :=
+    known_row_litC hL hmOfNat hkm.char_of_nat hkOfNat hdOfNat hsOfNat
+  obtain ⟨occList, rcList, hndListP, tyList, _, hresList, hsupList, hcoList, hdenListTy, _, hinstList⟩ :=
+    known_row_litC hL hmList hkm.list hkList hdList hsList
+  obtain ⟨occNil, rcNil, hndNilP, tyNil, _, hresNil, hsupNil, hcoNil, hdenNilTy, _, hinstNil⟩ :=
+    known_row_litC hL hmNil hkm.list_nil hkNil hdNil hsNil
+  obtain ⟨occCons, rcCons, hndConsP, tyCons, _, hresCons, hsupCons, hcoCons, hdenConsTy, _, hinstCons⟩ :=
+    known_row_litC hL hmCons hkm.list_cons hkCons hdCons hsCons
+  obtain ⟨occNat, hresNat, hsupNat⟩ :=
+    resolve_known_safe hL hmNat hkm.nat hkNat hdNat hsNat
+  obtain ⟨natT0, hlitNatC0, hnatAll0⟩ :=
+    hL.reservedBuiltins.1 nNat dNat (hkm.nat.symm.trans hkNat) hdNat hsNat
+  let ls0 : Param 0 → Level L.ps.length := Fin.elim0
+  let natT : Expr L.ζ L.ps.length 0 := natT0{ls0}
+  have hlitNatC : litC L.E L.B `Nat List.nil = some natT := by
+    simpa [natT] using litC_instL ls0 hlitNatC0
+  have hnatAll : ∀ k : Nat, ∃ t : Expr L.ζ L.ps.length 0, litN L.E L.B k = some t ∧ (L.E[.nil] ⊢ t : natT) :=
+    fun k => let ⟨t0, ht0, hty0⟩ := hnatAll0 k; ⟨t0{ls0}, litN_instL ls0 ht0, hty0.instLevel ls0⟩
+  have hcoNat_rc : ∃ rcNat, L.B.coord occNat = some rcNat ∧ denoteCoord L.E L.B rcNat List.nil = some natT := by
+    unfold litC at hlitNatC
+    rw [hsupNat] at hlitNatC
+    simp only [Bind.bind, Option.bind] at hlitNatC
+    cases hco : L.B.coord occNat with
+    | none => simp [hco] at hlitNatC
+    | some rcNat => simp only [hco] at hlitNatC; exact ⟨rcNat, rfl, hlitNatC⟩
+  obtain ⟨rcNat, hcoNat, hdenNat⟩ := hcoNat_rc
+  -- 1. `String : Type 0`
+  have htyStrEq := decode_schemaTypeOne hL hSchStr hndStrP hdenStrTy
+  have hStrLen : ([] : List (Level L.ps.length)).length = dStr.params.length := by simp [hSchStr.1]
+  obtain ⟨strT, _hlitStr, hdenStr, _hstrTy⟩ := hinstStr [] hStrLen
+  -- 3. `Char : Type 0`
+  have htyCharEq := decode_schemaTypeOne hL hSchChar hndCharP hdenCharTy
+  have hCharLen : ([] : List (Level L.ps.length)).length = dChar.params.length := by simp [hSchChar.1]
+  obtain ⟨charT, hlitChar, hdenChar, hcharTy⟩ := hinstChar [] hCharLen
+  rw [htyCharEq] at hcharTy
+  simp only [instL_sort_eq, Level.inst_succ, Level.inst_zero] at hcharTy
+  -- 5. `List.{0}`
+  obtain ⟨_uL, hListParams, listShape⟩ := hSchList
+  have hListLen : ([Level.zero] : List (Level L.ps.length)).length = dList.params.length := by
+    simp [hListParams]
+  obtain ⟨listT0, hlitList0, hdenList0, listTyped⟩ := hinstList [Level.zero] hListLen
+  -- 4. `Char.ofNat : Nat → Char`
+  obtain ⟨hOfNatParams, hOfNatBody⟩ := hSchOfNat
+  have hOfNatLen : ([] : List (Level L.ps.length)).length = dOfNat.params.length := by
+    simp [hOfNatParams]
+  obtain ⟨ofNatT, hlitOfNat, _, hofNatTy⟩ := hinstOfNat [] hOfNatLen
+  have hofNatTy' : L.E[.nil] ⊢ ofNatT : .forallE natT charT.wk :=
+    decode_ofNat hL hresNat hcoNat hdenNat hresChar hcoChar hdenChar hndOfNatP hOfNatParams _ hdenOfNatTy hofNatTy hOfNatBody
+  -- 6. `List.nil.{0} : (α : Type 0) → List.{0} α`
+  obtain ⟨uN, hNilParams, hNilBody⟩ := hSchNil
+  have hNilLen : ([Level.zero] : List (Level L.ps.length)).length = dNil.params.length := by
+    simp [hNilParams]
+  obtain ⟨nilT0, hlitNil0, _, hnilTy⟩ := hinstNil [Level.zero] hNilLen
+  have hnilTy' : L.E[.nil] ⊢ nilT0 : .forallE (.sort Level.zero.succ) (.app listT0.wk (.var ⟨0, by omega⟩)) :=
+    decode_nil hL hresList hcoList hdenList0 hndNilP hNilParams _ rfl hdenNilTy hnilTy hNilBody
+  -- 7. `List.cons.{0} : (α : Type 0) → α → List.{0} α → List.{0} α`
+  obtain ⟨uC, hConsParams, hConsBody⟩ := hSchCons
+  have hConsLen : ([Level.zero] : List (Level L.ps.length)).length = dCons.params.length := by
+    simp [hConsParams]
+  obtain ⟨consT0, hlitCons0, _, hconsTy⟩ := hinstCons [Level.zero] hConsLen
+  have hconsTy' : L.E[.nil] ⊢ consT0 :
+      .forallE (.sort Level.zero.succ)
+        (.forallE (.var ⟨0, by omega⟩)
+          (.forallE (.app listT0.wk.wk (.var ⟨0, by omega⟩))
+            (.app listT0.wk.wk.wk (.var ⟨0, by omega⟩)))) :=
+    decode_cons hL hresList hcoList hdenList0 hndConsP hConsParams _ rfl hdenConsTy hconsTy hConsBody
+  -- 2. `String.ofList : List.{0} Char → String`
+  obtain ⟨hOfListParams, hOfListBody⟩ := hSchOfList
+  have hOfListLen : ([] : List (Level L.ps.length)).length = dOfList.params.length := by
+    simp [hOfListParams]
+  obtain ⟨ofListT, hlitOfList, _, hofListTy⟩ := hinstOfList [] hOfListLen
+  have hofListTy' : L.E[.nil] ⊢ ofListT : .forallE (.app listT0 charT) strT.wk :=
+    decode_ofList hL hresList hcoList hdenList0 hresChar hcoChar hdenChar hresStr hcoStr hdenStr
+      hndOfListP hOfListParams _ hdenOfListTy hofListTy hOfListBody
+  have wk1_s : ∀ {m : Nat} (x : Expr L.ζ L.ps.length 0) (σ : Subst L.ζ L.ps.length 1 m),
+      x.wk.subst σ = x.wkClosed := fun x σ => Expr.wkClosed_subst x σ
+  have wk2_s : ∀ {m : Nat} (x : Expr L.ζ L.ps.length 0) (σ : Subst L.ζ L.ps.length 2 m),
+      x.wk.wk.subst σ = x.wkClosed := fun x σ => Expr.wkClosed_subst x σ
+  have wk3_s : ∀ {m : Nat} (x : Expr L.ζ L.ps.length 0) (σ : Subst L.ζ L.ps.length 3 m),
+      x.wk.wk.wk.subst σ = x.wkClosed := fun x σ => Expr.wkClosed_subst x σ
+  have hconsChar : L.E[.nil] ⊢ .app consT0 charT :
+      .forallE charT (.forallE (.app listT0.wk charT.wk) (.app listT0.wk.wk charT.wk.wk)) := by
+    have h1 := Defeq.app_typed hconsTy' hcharTy
+    have hinst :
+        (Expr.forallE (.var ⟨0, by omega⟩)
+          (.forallE (.app listT0.wk.wk (.var ⟨0, by omega⟩))
+            (.app listT0.wk.wk.wk (.var ⟨0, by omega⟩)))).inst charT =
+        .forallE charT (.forallE (.app listT0.wk charT.wk) (.app listT0.wk.wk charT.wk.wk)) := by
+      simp only [Expr.inst, Expr.subst_forallE, Expr.subst_app, Expr.subst_var, wk2_s, wk3_s, Expr.wkClosed, Subst.extend, Subst.lift]
+      rfl
+    rw [hinst] at h1
+    exact h1
+  have nilChar : L.E[.nil] ⊢ .app nilT0 charT : .app listT0 charT := by
+    have h1 := Defeq.app_typed hnilTy' hcharTy
+    simp only [Expr.inst, Expr.subst_app, Expr.subst_var, wk1_s, Expr.wkClosed, Subst.extend] at h1
+    have hsn : Fin.snoc (α := fun _ => Expr L.ζ L.ps.length 0)
+        (Subst.id (ζ := L.ζ) (ℓ := L.ps.length) (n := 0)) charT ⟨0, by omega⟩ = charT := by
+      simp [Fin.snoc]
+    rwa [hsn] at h1
+  have listTy := decodeTypeConstructor hL hndListP hListParams _ rfl hdenListTy listTyped listShape
+  exact ⟨s, strT, natT, charT, ofNatT, listT0, nilT0, consT0, ofListT, occStr, rcStr,
+    hndStr, hresStr, hcoStr, hdenStr, hlitNatC, hnatAll, hlitChar, hlitOfNat,
+    hlitList0, hlitNil0, hlitCons0, hlitOfList, hcharTy, hofNatTy', Defeq.app_typed listTy hcharTy,
+    nilChar, hconsChar, hofListTy'⟩
+
 theorem sound_stringFullSchema {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {e n : Std.U32} {τ : CVal}
     (hkm : GenKnownMatch W g)
@@ -884,143 +1075,14 @@ theorem sound_stringFullSchema {BInv : BindingPred} {W : World} {g : GenContextC
         litS L.E L.B s = some sT ∧
         (L.E[.nil] ⊢ sT : strT) := by
     intro L hL
-    obtain ⟨⟨s, hndStr⟩, hbaSch,
-      nStr, _nCtor, nOfList, nChar, nOfNat, nList', nNat', _nBytes',
-      dStr, _dCtor, dOfList, dChar, dOfNat,
-      hkStr, hdStr, hsStr, _hstStr,
-      hkOfList, hdOfList, hsOfList,
-      hkChar, hdChar, hsChar,
-      hkOfNat, hdOfNat, hsOfNat,
-      hkList', hkNat', _hkBytes',
-      hSchStr, hSchChar, _hSchCtor, hSchOfNat', hSchOfList'⟩ := hsch
-    obtain ⟨nNat, _nZero, _nSucc, nList, nNil, nCons, _nByte, _nU8OfNat, _nArray, _nArrayMk, _nBytes, _nBaMk,
-      dNat, _dZero, _dSucc, dList, dNil, dCons, _dByte, _dU8OfNat, _dArray, _dArrayMk, _dBytes, _dBaMk,
-      hkNat, hdNat, hsNat, _hkZero, _hdZero, _hsZero, _hkSucc, _hdSucc, _hsSucc,
-      hkList, hdList, hsList, hkNil, hdNil, hsNil, hkCons, hdCons, hsCons,
-      _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
-      _, _, _, _, _, _, _, _, _, hSchList, hSchNil, hSchCons⟩ := hbaSch
-    have hnStrEq : nStr = n := Option.some.inj (hkStr.symm.trans hknStr); subst nStr
-    have hnListEq : nList' = nList := Option.some.inj (hkList'.symm.trans hkList); subst nList'
-    have hnNatEq : nNat' = nNat := Option.some.inj (hkNat'.symm.trans hkNat); subst nNat'
-    have hSchOfNat : dOfNat.params = [] ∧ ∃ a b usNat usCh,
-        W.node dOfNat.ty = some (.Pi a b) ∧ W.node a = some (.Const nNat usNat) ∧ W.args usNat = some [] ∧
-        W.node b = some (.Const nChar usCh) ∧ W.args usCh = some [] := by
-      obtain ⟨hp, a, b, hpi, ⟨usN, hna, haa⟩, ⟨usC, hnb, hab⟩⟩ := hSchOfNat'
-      exact ⟨hp, a, b, usN, usC, hpi, hna, haa, hnb, hab⟩
-    have hSchOfList : dOfList.params = [] ∧ ∃ a b f ch usList usCh usStr,
-        W.node dOfList.ty = some (.Pi a b) ∧ W.node a = some (.App f ch) ∧
-        W.node f = some (.Const nList usList) ∧ W.args usList = some [Lvl.zero] ∧
-        W.node ch = some (.Const nChar usCh) ∧ W.args usCh = some [] ∧
-        W.node b = some (.Const n usStr) ∧ W.args usStr = some [] := by
-      obtain ⟨hp, a, b, hpi, ⟨f, ch, usL, happ, hnf, hal, ⟨usC, hnch, hach⟩⟩, ⟨usS, hnb, hab⟩⟩ := hSchOfList'
-      exact ⟨hp, a, b, f, ch, usL, usC, usS, hpi, happ, hnf, hal, hnch, hach, hnb, hab⟩
-    have hmStr : (`String : Lean.Name) ∈ fixedSpellings := by decide
-    have hmOfList : (`String.ofList : Lean.Name) ∈ fixedSpellings := by decide
-    have hmChar : (`Char : Lean.Name) ∈ fixedSpellings := by decide
-    have hmOfNat : (`Char.ofNat : Lean.Name) ∈ fixedSpellings := by decide
-    have hmList : (`List : Lean.Name) ∈ fixedSpellings := by decide
-    have hmNil : (`List.nil : Lean.Name) ∈ fixedSpellings := by decide
-    have hmCons : (`List.cons : Lean.Name) ∈ fixedSpellings := by decide
-    have hmNat : (`Nat : Lean.Name) ∈ fixedSpellings := by decide
-    obtain ⟨occStr, rcStr, hndStrP, tyStr, _, hresStr, hsupStr, hcoStr, hdenStrTy, _, hinstStr⟩ :=
-      known_row_litC hL.toWorldAgreesC hmStr hkm.string hknStr hdStr hsStr
-    obtain ⟨occOfList, rcOfList, hndOfListP, tyOfList, _, hresOfList, hsupOfList, hcoOfList, hdenOfListTy, _, hinstOfList⟩ :=
-      known_row_litC hL.toWorldAgreesC hmOfList hkm.string_of_list hkOfList hdOfList hsOfList
-    obtain ⟨occChar, rcChar, hndCharP, tyChar, _, hresChar, hsupChar, hcoChar, hdenCharTy, _, hinstChar⟩ :=
-      known_row_litC hL.toWorldAgreesC hmChar hkm.char_ hkChar hdChar hsChar
-    obtain ⟨occOfNat, rcOfNat, hndOfNatP, tyOfNat, _, hresOfNat, hsupOfNat, hcoOfNat, hdenOfNatTy, _, hinstOfNat⟩ :=
-      known_row_litC hL.toWorldAgreesC hmOfNat hkm.char_of_nat hkOfNat hdOfNat hsOfNat
-    obtain ⟨occList, rcList, hndListP, tyList, _, hresList, hsupList, hcoList, hdenListTy, _, hinstList⟩ :=
-      known_row_litC hL.toWorldAgreesC hmList hkm.list hkList hdList hsList
-    obtain ⟨occNil, rcNil, hndNilP, tyNil, _, hresNil, hsupNil, hcoNil, hdenNilTy, _, hinstNil⟩ :=
-      known_row_litC hL.toWorldAgreesC hmNil hkm.list_nil hkNil hdNil hsNil
-    obtain ⟨occCons, rcCons, hndConsP, tyCons, _, hresCons, hsupCons, hcoCons, hdenConsTy, _, hinstCons⟩ :=
-      known_row_litC hL.toWorldAgreesC hmCons hkm.list_cons hkCons hdCons hsCons
-    obtain ⟨occNat, hresNat, hsupNat⟩ :=
-      resolve_known_safe hL.toWorldAgreesC hmNat hkm.nat hkNat hdNat hsNat
-    obtain ⟨natT0, hlitNatC0, hnatAll0⟩ :=
-      hL.reservedBuiltins.1 nNat dNat (hkm.nat.symm.trans hkNat) hdNat hsNat
-    let ls0 : Param 0 → Level L.ps.length := Fin.elim0
-    let natT : Expr L.ζ L.ps.length 0 := natT0{ls0}
-    have hlitNatC : litC L.E L.B `Nat List.nil = some natT := by
-      simpa [natT] using litC_instL ls0 hlitNatC0
-    have hnatAll : ∀ k : Nat, ∃ t : Expr L.ζ L.ps.length 0, litN L.E L.B k = some t ∧ (L.E[.nil] ⊢ t : natT) :=
-      fun k => let ⟨t0, ht0, hty0⟩ := hnatAll0 k; ⟨t0{ls0}, litN_instL ls0 ht0, hty0.instLevel ls0⟩
-    have hcoNat_rc : ∃ rcNat, L.B.coord occNat = some rcNat ∧ denoteCoord L.E L.B rcNat List.nil = some natT := by
-      unfold litC at hlitNatC
-      rw [hsupNat] at hlitNatC
-      simp only [Bind.bind, Option.bind] at hlitNatC
-      cases hco : L.B.coord occNat with
-      | none => simp [hco] at hlitNatC
-      | some rcNat => simp only [hco] at hlitNatC; exact ⟨rcNat, rfl, hlitNatC⟩
-    obtain ⟨rcNat, hcoNat, hdenNat⟩ := hcoNat_rc
-    -- 1. `String : Type 0`
-    have htyStrEq := decode_schemaTypeOne hL.toWorldAgreesC hSchStr hndStrP hdenStrTy
-    have hStrLen : ([] : List (Level L.ps.length)).length = dStr.params.length := by simp [hSchStr.1]
-    obtain ⟨strT, _hlitStr, hdenStr, _hstrTy⟩ := hinstStr [] hStrLen
-    -- 3. `Char : Type 0`
-    have htyCharEq := decode_schemaTypeOne hL.toWorldAgreesC hSchChar hndCharP hdenCharTy
-    have hCharLen : ([] : List (Level L.ps.length)).length = dChar.params.length := by simp [hSchChar.1]
-    obtain ⟨charT, hlitChar, hdenChar, hcharTy⟩ := hinstChar [] hCharLen
-    rw [htyCharEq] at hcharTy
-    simp only [instL_sort_eq, Level.inst_succ, Level.inst_zero] at hcharTy
-    -- 5. `List.{0}`
-    obtain ⟨_uL, hListParams, _, _, _, _, _⟩ := hSchList
-    have hListLen : ([Level.zero] : List (Level L.ps.length)).length = dList.params.length := by
-      simp [hListParams]
-    obtain ⟨listT0, _hlitList0, hdenList0, _⟩ := hinstList [Level.zero] hListLen
-    -- 4. `Char.ofNat : Nat → Char`
-    obtain ⟨hOfNatParams, hOfNatBody⟩ := hSchOfNat
-    have hOfNatLen : ([] : List (Level L.ps.length)).length = dOfNat.params.length := by
-      simp [hOfNatParams]
-    obtain ⟨ofNatT, hlitOfNat, _, hofNatTy⟩ := hinstOfNat [] hOfNatLen
-    have hofNatTy' : L.E[.nil] ⊢ ofNatT : .forallE natT charT.wk :=
-      decode_ofNat hL.toWorldAgreesC hresNat hcoNat hdenNat hresChar hcoChar hdenChar hndOfNatP hOfNatParams _ hdenOfNatTy hofNatTy hOfNatBody
-    -- 6. `List.nil.{0} : (α : Type 0) → List.{0} α`
-    obtain ⟨uN, hNilParams, hNilBody⟩ := hSchNil
-    have hNilLen : ([Level.zero] : List (Level L.ps.length)).length = dNil.params.length := by
-      simp [hNilParams]
-    obtain ⟨nilT0, hlitNil0, _, hnilTy⟩ := hinstNil [Level.zero] hNilLen
-    have hnilTy' : L.E[.nil] ⊢ nilT0 : .forallE (.sort Level.zero.succ) (.app listT0.wk (.var ⟨0, by omega⟩)) :=
-      decode_nil hL.toWorldAgreesC hresList hcoList hdenList0 hndNilP hNilParams _ rfl hdenNilTy hnilTy hNilBody
-    -- 7. `List.cons.{0} : (α : Type 0) → α → List.{0} α → List.{0} α`
-    obtain ⟨uC, hConsParams, hConsBody⟩ := hSchCons
-    have hConsLen : ([Level.zero] : List (Level L.ps.length)).length = dCons.params.length := by
-      simp [hConsParams]
-    obtain ⟨consT0, hlitCons0, _, hconsTy⟩ := hinstCons [Level.zero] hConsLen
-    have hconsTy' : L.E[.nil] ⊢ consT0 :
-        .forallE (.sort Level.zero.succ)
-          (.forallE (.var ⟨0, by omega⟩)
-            (.forallE (.app listT0.wk.wk (.var ⟨0, by omega⟩))
-              (.app listT0.wk.wk.wk (.var ⟨0, by omega⟩)))) :=
-      decode_cons hL.toWorldAgreesC hresList hcoList hdenList0 hndConsP hConsParams _ rfl hdenConsTy hconsTy hConsBody
-    -- 2. `String.ofList : List.{0} Char → String`
-    obtain ⟨hOfListParams, hOfListBody⟩ := hSchOfList
-    have hOfListLen : ([] : List (Level L.ps.length)).length = dOfList.params.length := by
-      simp [hOfListParams]
-    obtain ⟨ofListT, hlitOfList, _, hofListTy⟩ := hinstOfList [] hOfListLen
-    have hofListTy' : L.E[.nil] ⊢ ofListT : .forallE (.app listT0 charT) strT.wk :=
-      decode_ofList hL.toWorldAgreesC hresList hcoList hdenList0 hresChar hcoChar hdenChar hresStr hcoStr hdenStr
-        hndOfListP hOfListParams _ hdenOfListTy hofListTy hOfListBody
-    -- Build `litL L.E L.B cs : List.{0} Char` by induction on `cs : List Char`
+    obtain ⟨s, strT, natT, charT, ofNatT, listT0, nilT0, consT0, ofListT, occStr, rcStr,
+      hndStr, hresStr, hcoStr, hdenStr, _, hnatAll, hlitChar, hlitOfNat,
+      _, hlitNil0, hlitCons0, hlitOfList, _, hofNatTy', _, nilChar, hconsChar, hofListTy'⟩ :=
+      stringTypeRows hL.toWorldAgreesC hknStr hsch
     have wk1_s : ∀ {m : Nat} (x : Expr L.ζ L.ps.length 0) (σ : Subst L.ζ L.ps.length 1 m),
         x.wk.subst σ = x.wkClosed := fun x σ => Expr.wkClosed_subst x σ
     have wk2_s : ∀ {m : Nat} (x : Expr L.ζ L.ps.length 0) (σ : Subst L.ζ L.ps.length 2 m),
         x.wk.wk.subst σ = x.wkClosed := fun x σ => Expr.wkClosed_subst x σ
-    have wk3_s : ∀ {m : Nat} (x : Expr L.ζ L.ps.length 0) (σ : Subst L.ζ L.ps.length 3 m),
-        x.wk.wk.wk.subst σ = x.wkClosed := fun x σ => Expr.wkClosed_subst x σ
-    have hconsChar : L.E[.nil] ⊢ .app consT0 charT :
-        .forallE charT (.forallE (.app listT0.wk charT.wk) (.app listT0.wk.wk charT.wk.wk)) := by
-      have h1 := Defeq.app_typed hconsTy' hcharTy
-      have hinst :
-          (Expr.forallE (.var ⟨0, by omega⟩)
-            (.forallE (.app listT0.wk.wk (.var ⟨0, by omega⟩))
-              (.app listT0.wk.wk.wk (.var ⟨0, by omega⟩)))).inst charT =
-          .forallE charT (.forallE (.app listT0.wk charT.wk) (.app listT0.wk.wk charT.wk.wk)) := by
-        simp only [Expr.inst, Expr.subst_forallE, Expr.subst_app, Expr.subst_var, wk2_s, wk3_s, Expr.wkClosed, Subst.extend, Subst.lift]
-        rfl
-      rw [hinst] at h1
-      exact h1
     have hlitL_typed : ∀ cs : List Char,
         ∃ lT : Expr L.ζ L.ps.length 0, litL L.E L.B cs = some lT ∧
           (L.E[.nil] ⊢ lT : .app listT0 charT) := by
@@ -1029,12 +1091,7 @@ theorem sound_stringFullSchema {BInv : BindingPred} {W : World} {g : GenContextC
       | nil =>
         refine ⟨.app nilT0 charT, ?_, ?_⟩
         · simp [litL, hlitNil0, hlitChar]
-        · have h1 := Defeq.app_typed hnilTy' hcharTy
-          simp only [Expr.inst, Expr.subst_app, Expr.subst_var, wk1_s, Expr.wkClosed, Subst.extend] at h1
-          have hsn : Fin.snoc (α := fun _ => Expr L.ζ L.ps.length 0)
-              (Subst.id (ζ := L.ζ) (ℓ := L.ps.length) (n := 0)) charT ⟨0, by omega⟩ = charT := by
-            simp [Fin.snoc]
-          rwa [hsn] at h1
+        · exact nilChar
       | cons c rest ih =>
         obtain ⟨tl, hlitTl, htlTy⟩ := ih
         obtain ⟨nt, hlitNt, hntTy⟩ := hnatAll c.toNat

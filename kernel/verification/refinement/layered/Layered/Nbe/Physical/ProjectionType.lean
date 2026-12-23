@@ -1,4 +1,4 @@
-import LeapRefinement.Host.Twin.Bodies.L015_0
+import LeapRefinement.Host.Twin.Bodies.L016_1
 import LeapRefinement.Host.PureRun
 import Layered.Nbe.Physical.Contracts
 import Layered.Nbe.Physical.CoreBodiesD
@@ -667,7 +667,7 @@ theorem projection_type_step {W : World} {fs : Proof.Core.Functions}
                               have hkA : k < sargs.length := hforAll.length_eq ▸ hk
                               have hru := List.Forall₂.getElem hforAll k hk hkA
                               rw [hp2.ghost.valOrigin hru]
-                              exact ((hp1.inv.neuOrigin stVal (.Const sn ls cls) sp vs hsv hbvs).2 _ hu).trans huBJoin
+                              exact ((hp1.inv.neuOrigin stVal (.Const sn ls cls) sp vs hsv hbvs).2.1 _ hu).trans huBJoin
                             have hsargsBel : ∀ x ∈ sargs, ScopedBy A.Below x := fun x hx k hAK => by
                               cases hscB k hAK with | neutral _ h2 => exact h2 x hx
                             have hrec := hc.projection_type_loop0 hp2.inv (hsR.mono hp12.ext)
@@ -1351,7 +1351,7 @@ theorem projection_type_stepP {W : World} {cl : PureClosures} {own : Option Inpu
                         have hsUs2 : UsableBy ((G.handles.val s).join (G.handles.val st)) (G2.handles.val s) := by
                           rw [hp12.ghost.valOrigin hsR]; exact hsUsJoin
                         have hargUs2 := spineArgs_usable hforAll hp2.ghost
-                          (fun u mem => ((hp1.inv.neuOrigin stVal (.Const sn ls cls) sp vs hsv hbvs).2 u mem).trans huBJoin)
+                          (fun u mem => ((hp1.inv.neuOrigin stVal (.Const sn ls cls) sp vs hsv hbvs).2.1 u mem).trans huBJoin)
                         have hsargsBel : ∀ x ∈ sargs, ScopedBy A.Below x := fun x hx k hAK => by
                           cases hscB k hAK with | neutral _ h2 => exact h2 x hx
                         have hrec := hLoop qCt legalCt hp2.inv (hsR.mono hp12.ext)

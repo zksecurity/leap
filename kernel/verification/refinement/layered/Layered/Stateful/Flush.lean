@@ -58,8 +58,8 @@ def EnvSnapshotOf (ev ev₀ : env.Environment) : Prop :=
   ev.name_map = ev₀.name_map ∧
   NamesCellsEq ev ev₀
 
-/-- Every lease counter on `t : term.Terms` (the 7 packed storage arenas, 2 hint interners,
-level arena, and level interner; `Types.lean:3668-3686`) equals `n`. -/
+/-- The eight storage arenas, two hint interners, level arena and level interner
+all have the same lease count. -/
 def TermsLeasesEq (t : term.Terms) (n : Nat) : Prop :=
   t.scope.packed.leases.val = n ∧
   t.scope.extra.leases.val = n ∧
@@ -67,6 +67,7 @@ def TermsLeasesEq (t : term.Terms) (n : Nat) : Prop :=
   t.scope.wide_masks.leases.val = n ∧
   t.scope.nats.leases.val = n ∧
   t.scope.strs.leases.val = n ∧
+  t.scope.byte_arrays.leases.val = n ∧
   t.scope.free_bounds.leases.val = n ∧
   t.scope.hints.heads.leases.val = n ∧
   t.scope.hints.previous.leases.val = n ∧
@@ -352,11 +353,11 @@ theorem release_batch_frame {s out : parse.Input} {rows : U32 → Option env.Dec
     obtain ⟨hd₁, hd₂, hm₁, hm₂, hi₁, hi₂, hp⟩ := journaled
     exact ⟨hd₁, hd₂, hm₁, hm₂, hi₁, hi₂, pairwise_snoc_replace hp rfl rfl⟩
   have hunleased : Unleased { s with env := ev' } := by
-    obtain ⟨p, x, a, w, n, str, f, h, prev, lv, m⟩ := termLeases
+    obtain ⟨p, x, a, w, n, str, bytes, f, h, prev, lv, m⟩ := termLeases
     exact ⟨hdl', hnl', rfl, rfl,
       UScalar.eq_of_val_eq p, UScalar.eq_of_val_eq x, UScalar.eq_of_val_eq a,
       UScalar.eq_of_val_eq w, UScalar.eq_of_val_eq n, UScalar.eq_of_val_eq str,
-      UScalar.eq_of_val_eq f, UScalar.eq_of_val_eq h, UScalar.eq_of_val_eq prev,
+      UScalar.eq_of_val_eq bytes, UScalar.eq_of_val_eq f, UScalar.eq_of_val_eq h, UScalar.eq_of_val_eq prev,
       UScalar.eq_of_val_eq lv, UScalar.eq_of_val_eq m, hundo⟩
   exact ⟨declsLedger, namesLedger, rfl, hrows, hkeys', hjour, hunleased⟩
 

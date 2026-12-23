@@ -699,8 +699,9 @@ theorem _root_.Layered.Stateful.HeldOwnersDistinctProof.TxFrames.Kernel.parse.In
 derive_tx_frame Kernel.parse.Input.flush_with_order
 derive_tx_frame Kernel.parse.Input.flush
 derive_tx_frame Kernel.parse.Input.string_literal_support
-derive_tx_frame Kernel.parse.Input.check_string_literals_loop
-derive_tx_frame Kernel.parse.Input.check_string_literals
+derive_tx_frame Kernel.parse.Input.byte_array_literal_support
+derive_tx_frame Kernel.parse.Input.check_literal_packages_loop
+derive_tx_frame Kernel.parse.Input.check_literal_packages
 derive_tx_frame Kernel.parse.query.Input.query_loop0_loop0
 derive_tx_frame Kernel.parse.query.Input.query_loop0
 derive_tx_frame Kernel.parse.query.Input.query'
@@ -831,6 +832,11 @@ derive_tx_frame Kernel.inductive.declare_checked_inductives
 derive_tx_frame Kernel.inductive.replace
 derive_tx_frame Kernel.inductive.install_rules_loop
 derive_tx_frame Kernel.inductive.install_rules
+derive_tx_frame Kernel.inductive.declare_inductive_formers_as_axioms_loop
+derive_tx_frame Kernel.inductive.declare_inductive_formers_as_axioms
+derive_tx_frame Kernel.inductive.generate_inner.closure_5.Insts.CoreOpsFunctionFnOnceTupleMut10InputResultVecVecOptionPairU32UsizeErrorDiagnostic.call_once
+derive_tx_frame Kernel.parse.Input.guarded0VecVecOptionPairU32Usizegenerate_innerclosure_5
+derive_tx_frame Kernel.parse.Input.with_restored_decls0VecVecOptionPairU32Usizegenerate_innerclosure_5
 derive_tx_frame Kernel.inductive.generate_inner
 derive_tx_frame Kernel.inductive.generate
 derive_tx_frame Kernel.inductive.Nested.check_container_levels_loop0
@@ -908,9 +914,9 @@ derive_tx_frame Kernel.inductive.Nested.restore_recursor
 derive_tx_frame Kernel.inductive.Nested.restore_recursors_loop
 derive_tx_frame Kernel.inductive.Nested.restore_recursors
 derive_tx_frame Kernel.inductive.generate_auxiliary
-derive_tx_frame Kernel.inductive.generate_nested.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut7InputResultTupleBoolBoolU32VecU32VecDeclErrorDiagnostic.call_once
-derive_tx_frame Kernel.parse.Input.guarded0TupleBoolBoolU32VecU32VecDeclgenerate_nestedclosure_1
-derive_tx_frame Kernel.parse.Input.with_saved_decls0TupleBoolBoolU32VecU32VecDeclgenerate_nestedclosure_1
+derive_tx_frame Kernel.inductive.generate_nested.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut7InputResultTupleBoolU32VecU32VecDeclErrorDiagnostic.call_once
+derive_tx_frame Kernel.parse.Input.guarded0TupleBoolU32VecU32VecDeclgenerate_nestedclosure_1
+derive_tx_frame Kernel.parse.Input.with_saved_decls0TupleBoolU32VecU32VecDeclgenerate_nestedclosure_1
 derive_tx_frame Kernel.inductive.generate_nested
 derive_tx_frame Kernel.inductive.install_inductive_metadata_loop
 derive_tx_frame Kernel.inductive.install_inductive_metadata
@@ -2772,7 +2778,7 @@ private theorem allPresent_of_identical_lookup {observed installed : List Entry}
     simp only [Decl.sigs, List.map_flatMap, List.mem_flatMap, List.map_cons, List.mem_cons,
       List.map_map] at hn
     obtain ⟨t, ht, hn⟩ := hn
-    obtain ⟨r, hf, -, -, -, ⟨rec, refl, nst, res, idx, hk⟩, hctors⟩ := hall t ht
+    obtain ⟨r, hf, -, -, -, ⟨rec, nst, res, idx, hk⟩, hctors⟩ := hall t ht
     rcases hn with rfl | hn
     · exact found _ r hf fun _ _ _ _ _ _ _ h => by rw [hk] at h; cases h
     · obtain ⟨c, hc, rfl⟩ := List.mem_map.mp hn
@@ -3312,6 +3318,7 @@ private theorem denotesTerm_congr {s₁ s₂ : parse.Input}
     | proj hk hnm _ iha => exact .proj (by rw [← ht _]; exact hk) ((nameKeyDenotes_congr hn).mp hnm) iha
     | natLit hk => exact .natLit (by rw [← ht _]; exact hk)
     | strLit hk => exact .strLit (by rw [← ht _]; exact hk)
+    | byteArrayLit hk => exact .byteArrayLit (by rw [← ht _]; exact hk)
   · intro hd
     induction hd with
     | bound hk => exact .bound (by rw [ht _]; exact hk)
@@ -3327,6 +3334,7 @@ private theorem denotesTerm_congr {s₁ s₂ : parse.Input}
     | proj hk hnm _ iha => exact .proj (by rw [ht _]; exact hk) ((nameKeyDenotes_congr hn).mpr hnm) iha
     | natLit hk => exact .natLit (by rw [ht _]; exact hk)
     | strLit hk => exact .strLit (by rw [ht _]; exact hk)
+    | byteArrayLit hk => exact .byteArrayLit (by rw [ht _]; exact hk)
 
 private theorem funext_option {α β : Type} {f g : α → Option β}
     (h : ∀ a b, f a = some b ↔ g a = some b) : f = g := by
@@ -3894,7 +3902,7 @@ private theorem import_err_failed_same {s s' : parse.Input} {rawMod : parse.arti
       s rawMod rawBytes rawHash) used rest (.Err err, s')) :
     s' = s := by
   rw [BodyRun, Leap.Host.Twin.Body.Kernel.parse.artifact.io.Input.import_module_artifact.eq_body,
-    Leap.Host.Twin.Body.Kernel.parse.artifact.Input.import_hashed_artifact.i3512048904.LeapRefinement.Host.Twin.Bodies.L046_0.eq_body] at hrun
+    Leap.Host.Twin.Body.Kernel.parse.artifact.Input.import_hashed_artifact.i3512048904.LeapRefinement.Host.Twin.Bodies.L048_0.eq_body] at hrun
   obtain ⟨_, _, hrun⟩ := BodyRun.lift_bind hrun
   obtain ⟨b, _, hrun⟩ := BodyRun.lift_bind hrun
   cases b with
@@ -7054,12 +7062,12 @@ private theorem dag_step_local_commitModule {F : List MultiProcess.Transcript} {
     have hboot : (kPre j).failed = false → MultiProcess.abiProvenance prov ≠ .StockBootstrap →
         ∀ h ∈ s.views.installed_blocks.val.flatMap (·.val),
           ∀ d, (gPre j).rows h = some d → NotBootstrapInductiveDecl d := by
-      intro hnf _ h _ d hd ⟨hkindAx, np, ni, cs, all, nst, rec, refl, hid⟩
+      intro hnf _ h _ d hd ⟨hkindAx, np, ni, cs, all, nst, rec, imp, kF, proj, eta, large, hid⟩
       have hl := hsim.liveInv j s live
       simp only [hnf, Bool.false_eq_true, ↓reduceIte] at hl
       have hok := hl.identityOK h d hd
       rw [hid] at hok
-      obtain ⟨_, _, _, _, _, hkindInd, _⟩ := hok
+      obtain ⟨_, _, _, _, hkindInd, _⟩ := hok
       rw [hkindAx] at hkindInd; cases hkindInd
     obtain ⟨k', g', hok, herr⟩ := commit_encodes (hsim.liveInv j s live) (hsim.allModelInv j).1
       (hsim.allModelInv j).2.1 replies hmod hkind hboot hrun'
@@ -8819,7 +8827,7 @@ private theorem dag_step_local_session_inspect {F : List MultiProcess.Transcript
                 Leap.Host.Transfer.parse.Input.get_node_src
                   (fun st hst => by
                     cases Result.ok_injective hst
-                    exact ⟨hts.packed, hts.extra, hts.level_args, hts.nats, hts.strs⟩)
+                    exact ⟨hts.packed, hts.extra, hts.level_args, hts.nats, hts.strs, hts.byte_arrays⟩)
                   hlegal hrun'
               obtain ⟨sc1, hsc1, hop⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hop
               have hsc1Eq : sc1 = s.t.scope := (Result.ok_injective hsc1).symm
@@ -8840,6 +8848,7 @@ private theorem dag_step_local_session_inspect {F : List MultiProcess.Transcript
               | proj hc hn ha => rw [hcell] at hc; cases hc; exact ⟨_, _, hn, ha, rfl⟩
               | natLit hc => rw [hcell] at hc; cases hc; rfl
               | strLit hc => rw [hcell] at hc; cases hc; rfl
+              | byteArrayLit hc => rw [hcell] at hc; cases hc; rfl
             | getDecl _ | nameText _ | nameCount | termCounts | visibleConstant _
             | declared _ | repeated _ | viewGeneration => simp only [InspectionAgrees]
           named := fun _ _ _ h => by cases h
@@ -9139,11 +9148,11 @@ private theorem repM_of_terms_growth {s : parse.Input} {t' : term.Terms}
   have grow : ArenasExtend s s' := arenasExtend_terms_of_prefix orig ht' hpre
   have pf : BlockPackedFrame s s' := BlockPackedFrame.of_terms_growth orig ht' hpre hkept hbases hutf8
   have core' : RepStoreCore s' g.rows :=
-    hp.storeCore.of_terms_growth ht' htn hpre hkept hbases.2.2.2.2.2.2.2.2
+    hp.storeCore.of_terms_growth ht' htn hpre hkept hbases.2.2.2.2.2.2.2.2.2
   have hpacked' : RepPacked s' g.rows :=
     RepPacked.of_blockPackedFrame hp core' pf ⟨rfl, rfl, rfl, rfl, rfl⟩
   have hmarks' : RepMarksM s' k g ctr := by
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hpackH, hbaseL, _⟩ := hkept
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hpackH, hbaseL, _⟩ := hkept
     refine {
       hm with
       chain := ?_
@@ -9239,7 +9248,7 @@ private theorem dag_step_local_session_level {F : List MultiProcess.Transcript} 
       exact Layered.Session.universes_level_flat hmade
     have hbases : Layered.Session.TermsFlatBasesKept s.t out.t :=
       ⟨by rw [hscopeEq], by rw [hscopeEq], by rw [hscopeEq], by rw [hscopeEq],
-       by rw [hscopeEq], by rw [hscopeEq], by rw [hscopeEq],
+       by rw [hscopeEq], by rw [hscopeEq], by rw [hscopeEq], by rw [hscopeEq],
        congrArg (·.flat) (Layered.Check.term_level_arena_growth htl).levels.base,
        hmapFlat⟩
     obtain ⟨hExt0, hrep0⟩ := repM_of_terms_growth (hsim.liveInv j s hlive) ht' hpre hkept hbases
@@ -11283,7 +11292,8 @@ private theorem repM_with_large_checking_release {s : parse.Input} {k : Model.KM
   have hfeq : RepFieldsEq s s' :=
     ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
       rfl, rfl, rfl⟩
-  have hstep : RepStep s s' := ⟨hfeq, fun _ hl => ⟨hl.cached, hl.memo⟩, Or.inl, id⟩
+  have hstep : RepStep s s' := ⟨hfeq, fun _ hl => ⟨hl.cached, hl.cachedBytes, hl.memo⟩,
+    fun _ _ h => Or.inl h, fun _ => id⟩
   have hgrow : ArenasExtend s s' := ArenasExtend.refl s
   have hpack : ∀ {rows}, RepPacked s rows → RepPacked s' rows := by
     intro rows hp
@@ -11302,7 +11312,7 @@ private theorem repM_with_large_checking_release {s : parse.Input} {k : Model.KM
         views := RepViews.tables_grow h.views hgrow rfl rfl rfl rfl (fun _ _ hg => hg)
           h.packed.envRows.names le_rfl le_rfl
         marks := hmarks h.marks
-        caches := h.caches.of_repStep hstep
+        caches := h.caches.of_repStep (namedDecls_of_rows h.packed.envRows) hstep
         jobs := h.jobs.of_repFields hfeq
         identityOK := h.identityOK.of_arenasExtend hgrow
         prefixSafeRowRefs := h.prefixSafeRowRefs }
@@ -12466,7 +12476,8 @@ private theorem repM_with_checkers {s : parse.Input} {k : Model.KM} {g : RepGhos
   have hfeq : RepFieldsEq s s' :=
     ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
       rfl, rfl, rfl⟩
-  have hstep : RepStep s s' := ⟨hfeq, fun _ hl => ⟨hl.cached, hl.memo⟩, Or.inl, id⟩
+  have hstep : RepStep s s' := ⟨hfeq, fun _ hl => ⟨hl.cached, hl.cachedBytes, hl.memo⟩,
+    fun _ _ h => Or.inl h, fun _ => id⟩
   have hgrow : ArenasExtend s s' := ArenasExtend.refl s
   have hpack : ∀ {rows}, RepPacked s rows → RepPacked s' rows := by
     intro rows hp
@@ -12485,7 +12496,7 @@ private theorem repM_with_checkers {s : parse.Input} {k : Model.KM} {g : RepGhos
         views := RepViews.tables_grow h.views hgrow rfl rfl rfl rfl (fun _ _ hg => hg)
           h.packed.envRows.names le_rfl le_rfl
         marks := hmarks h.marks
-        caches := h.caches.of_repStep hstep
+        caches := h.caches.of_repStep (namedDecls_of_rows h.packed.envRows) hstep
         jobs := h.jobs.of_repFields hfeq
         identityOK := h.identityOK.of_arenasExtend hgrow
         prefixSafeRowRefs := h.prefixSafeRowRefs }
@@ -15236,8 +15247,9 @@ private theorem decl_is_ind_type_of_former {es : List Model.Entry}
     (hR : Realizes P.E (Roles.ofModel P.ρ) (es.map (·.decl)))
     {k : Nat} (hk_lt : k < es.length) {r : Model.Row}
     (hrE : r ∈ (es[k]).rows) (hrL : r ∈ Model.logical es)
-    {np ni nst : Nat} {ctors all : List Model.Name} {rec refl : Bool} {res idx : Model.ULevel}
-    (hkind : r.kind = .former np ni ctors rec refl nst all res idx) :
+    {np ni nst : Nat} {ctors all : List Model.Name} {rec : Bool} {res idx : Model.ULevel}
+    {imp isK hasProj hasEta large : Bool}
+    (hkind : r.kind = .former np ni ctors rec nst all res idx imp isK hasProj hasEta large) :
     ∃ ps types t, (es[k]).decl = .inductive ps types ∧ t ∈ types ∧ t.sig.name = r.name := by
   have hrows := h.rows k _ (List.getElem?_eq_getElem hk_lt)
   have hsafe_r : r.unsafeFlag = false ∧ r.partialFlag = false := by
@@ -15257,9 +15269,9 @@ private theorem decl_is_ind_type_of_former {es : List Model.Entry}
     rcases hname with hname | ⟨c, hc, hname⟩
     · exact ⟨ps, types, t, rfl, ht, hname.symm⟩
     · exfalso
-      obtain ⟨ι, η, hs, _, _, htypes, _⟩ := hkindOK
+      obtain ⟨ι, η, hs, _, _, _, htypes, _⟩ := hkindOK
       obtain ⟨ti, hti, rfl⟩ := List.getElem_of_mem ht
-      obtain ⟨_, _, _, hclen, hctors⟩ := htypes ⟨ti, hti⟩
+      obtain ⟨_, _, _, _, _, _, _, _, hclen, hctors⟩ := htypes ⟨ti, hti⟩
       obtain ⟨ci, hci, rfl⟩ := List.getElem_of_mem hc
       have hcoord := (hctors ⟨ci, hci⟩).1
       change P.ρ.coord (types[ti].ctors[ci]).sig.name = some (.ctor η _ _) at hcoord
@@ -15367,7 +15379,7 @@ private theorem owner_mem_of_nonInd_ref_m6 {es : List Model.Entry} {ds' : List M
                 (by rw [hd, hrQn]; simpa [Model.Decl.mentions] using hfamMem)
             obtain ⟨sQ, hsQ⟩ := decl_is_quot_type_of_row (h.rows kQ _ (List.getElem?_eq_getElem hkQ'.2)) hrQE hrQk
             exact ⟨sQ, hsQ ▸ hdsQ⟩
-        obtain ⟨rEq, rRefl, hrEqL, _, hrEqName, _, ⟨rec_, refl_, res_, idx_, hrEqKind⟩, _, _, _, _⟩ := hcanEq
+        obtain ⟨rEq, rRefl, hrEqL, _, hrEqName, _, ⟨rec_, res_, idx_, imp_, isK_, hasProj_, hasEta_, large_, hrEqKind⟩, _, _, _, _⟩ := hcanEq
         have hrEqAll : rEq ∈ Model.allRows es := by
           obtain ⟨ha, _⟩ := List.mem_filter.mp hrEqL
           obtain ⟨E', hE', hx'⟩ := List.mem_flatMap.mp ha

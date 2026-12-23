@@ -193,14 +193,14 @@ theorem parse.validate_signature_constant_src {s : parse.Input} {row : env.Decl}
     parse.validate_signature s.t s.env ctx row = Result.ok out := by
   have phys := hrep.2.2.1.core
   rcases kind with axiomKind | plain
-  · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, names, _, decls⟩ := phys.unpacked
+  · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, names, _, decls⟩ := phys.unpacked
     refine parse.validate_signature_of_src (builtins.validate_axiom_unpacked_src axiomKind
       phys.keys.tables.1 names decls (TermReplayOK.fromPhys phys)) ?_ legal run
     intro checked rewound cp q rest _ validation legal rewind
     obtain ⟨verdict, validation⟩ := validation
     have grow := Layered.Check.builtins_validate_priv_ext phys.terms.store phys.terms.levels phys.terms.inst validation
     have kept := Layered.Stateful.builtins_validate_backing validation
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, map, _⟩ := kept
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, map, _⟩ := kept
     have levels : checked.u.map.base.flat = none :=
       Option.isNone_iff_eq_none.mp (map.trans (Option.isNone_iff_eq_none.mpr (TermReplayOK.fromPhys phys).universeMap))
     exact term.Terms.rewind_unpacked_src grow.1.terms.store levels legal rewind

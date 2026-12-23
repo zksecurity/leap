@@ -30,6 +30,8 @@ Lean.Meta.isExprDefEqAux as MetaIsExprDefEqAux
 Lean.Meta.isLevelDefEqAux as MetaIsLevelDefEqAux
 Lean.Meta.synthPending as MetaSynthPending
 Lean.instantiateExprMVarsImp as InstantiateExprMVarsImp
+Lean.instantiateMVarsCore as InstantiateMVarsCore
+Lean.instantiateMVarsCore._lam_0 as InstantiateMVarsCoreST
 Lean.instantiateLevelMVarsImp as InstantiateLevelMVarsImp
 Lean.Expr.findImpl? as ExprFindImpl
 Lean.Expr.findExtImpl? as ExprFindExtImpl
@@ -100,6 +102,7 @@ Lean.Elab.Term.SavedState.restore as TermSavedStateRestore
 Lean.Meta.Simp.mainCore as SimpMainCore
 Lean.Meta.Simp.simpImpl as SimpImpl
 _private.Lean.Meta.Tactic.Simp.Main.0.Lean.Meta.Simp.dsimpImpl as DsimpImpl
+_private.Lean.Meta.Tactic.Simp.Main.0.Lean.Meta.Simp.recordSimpUses as SimpRecordSimpUses
 Leap.nativeSimpStep as NativeSimpStep
 Leap.nativeDischarge as NativeDischarge
 Lean.isReservedName as IsReservedName
@@ -405,3 +408,10 @@ Lean.Elab.InfoTree.substitute as InfoTreeSubstitute
 Lean.Elab.Tactic.GuardMsgs.revealTrailingWhitespace as GuardReveal
 Lean.Elab.Tactic.GuardMsgs.removeTrailingWhitespaceMarker as GuardRemove
 Lean.Elab.Tactic.GuardMsgs.WhitespaceMode.apply as GuardWhitespace
+Lean.Syntax.hasMissing as SyntaxHasMissing
+_private.Lean.Linter.GlobalAttributeIn.0.Lean.Linter.globalAttributeIn._lam_0 as GlobalAttributeIn
+Lean.mkAppB as MkAppB
+String.Slice.trimAscii as TrimAscii
+Lean.registerPersistentEnvExtensionUnsafe._redArg as RegisterPersistentExtension
+Lean.Syntax.Traverser.left as SyntaxLeft
+Lean.PrettyPrinter.Formatter.concat as FormatterConcat

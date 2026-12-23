@@ -16,6 +16,8 @@ open Leap.Refinement.Levels Layered.Terms Layered.Nbe Layered.Nbe.Physical
 
 namespace Layered.Check
 
+variable {scope : CheckScope}
+
 theorem freeIn_frees {i : U32} {qs : List (U32 × RawTerm)} {x : RawTerm}
     (hx : x ∈ qs.map fun q => RawTerm.free q.1) (h : FreeIn i x) : ∃ q ∈ qs, q.1 = i := by
   obtain ⟨q, hq, rfl⟩ := List.mem_map.mp hx
@@ -137,8 +139,8 @@ theorem recursive_argument_loop_ok (rows : U32 → Option env.Decl)
       (ck' : check.Checker),
       inductive.recursive_argument_loop inds params levels c e xs e1 c1 = Result.ok (r, ck') →
       ∀ o, r = .Ok o →
-      ∀ (G : Ghost) (Δ : Ctx), Inv (engineWorld c.en) G Δ c.en → OuterOK rows c.en → e.val < termLen c.en.t.scope →
-        (∃ G', QuotePost rows G Δ c.en ck'.en G') ∧
+      ∀ (G : Ghost) (Δ : Ctx), Inv (scopedEngineWorld scope c.en) G Δ c.en → OuterOK rows c.en → e.val < termLen c.en.t.scope →
+        (∃ G', QuotePost scope rows G Δ c.en ck'.en G') ∧
         (GadgetsInv c.en.t rows c.gadgets → GadgetsInv ck'.en.t rows ck'.gadgets) ∧
         GadgetsStep c ck' ∧ RecOutcome c ck' xs o := by
   partial_induct inductive.recursive_argument_loop
@@ -159,7 +161,7 @@ theorem recursive_argument_loop_ok (rows : U32 → Option env.Decl)
     simp only [term.Terms.Insts.CoreOpsDerefDerefStorage.deref, bind_ok] at hs
     obtain ⟨nv, hview, hs⟩ := bind_eq_ok hs
     obtain ⟨n, hcell⟩ := rawTermDenotes_cell hrv
-    have hnv := view_node_cell hview hcell
+    have hnv := view_node_cell hwf1.packed hwf1.extra hview hcell
     cases nv with
     | Pi a b =>
       subst n
@@ -193,10 +195,10 @@ theorem recursive_argument_loop_ok (rows : U32 → Option env.Decl)
         have hinst3 : InstOK t3 := (hq1.outer.inst.scope_grow hsc2 hx2).scope_grow hso hx3
         have hx13 : TermArenasExtend ck.en.t.scope t3.scope := hx2.trans hx3
         have hl13 : ArenaExtends ck.en.t.u.levels t3.u.levels := by rw [hu3]; exact ArenaExtends.refl _
-        have hinv3 : Inv (engineWorld ({ ck2 with en := { ck2.en with t := t3 } } : check.Checker).en) G2 Δ
+        have hinv3 : Inv (scopedEngineWorld scope ({ ck2 with en := { ck2.en with t := t3 } } : check.Checker).en) G2 Δ
               ({ ck2 with en := { ck2.en with t := t3 } } : check.Checker).en ∧
             OuterOK rows ({ ck2 with en := { ck2.en with t := t3 } } : check.Checker).en ∧
-            QuotePost rows G2 Δ ck2.en { ck2.en with t := t3 } G2 := by
+            QuotePost scope rows G2 Δ ck2.en { ck2.en with t := t3 } G2 := by
           obtain ⟨hi, hoo, hX⟩ := hq2.inv.term_step hq2.outer (t' := t3) (lv := ck2.en.locals)
             (lb := ck2.en.local_binders) (xs := []) (by simp) hok3 hlw3 hinst3 hx3
             (by rw [hso]; exact ArenaExtends.refl _)
@@ -220,11 +222,11 @@ theorem recursive_argument_loop_ok (rows : U32 → Option env.Decl)
         have hxf : TermArenasExtend ck2.en.t.scope ck'.en.t.scope := hx3.trans hqR.xN
         refine ⟨⟨GR, hq1.trans (hq2.trans (hinv3.2.2.trans hqR))⟩, fun hg => hgR ?_,
           GadgetsStep.trans (.inl hgad1)
-            (GadgetsStep.of_call hsomeg hnoneg (cache.keep hgad2) (hx13.trans hqR.xN) (hl13.trans hqR.xL)
+            (GadgetsStep.of_call hsomeg hnoneg (cache.keep hgad2) hwf1 hqR.outer.store.terms.store (hx13.trans hqR.xN) (hl13.trans hqR.xL)
               (hqR.env.trans henv2) (hqR.context.trans hctx2))
-            (hx13.trans hqR.xN) (hl13.trans hqR.xL) (hqR.env.trans henv2) (hqR.context.trans hctx2),
+            hwf1 hqR.outer.store.terms.store (hx13.trans hqR.xN) (hl13.trans hqR.xL) (hqR.env.trans henv2) (hqR.context.trans hctx2),
           (x, A1) :: ps, ?_, fun p hp => ?_, fun e' xs' hs' => ?_⟩
-        · exact (gadgets_after hq1.outer.env.table
+        · exact (gadgets_after hwf1 hq1.outer.env.table
             (hg.of_eq hgad1 hq1.xN hq1.xL) hsomeg hnoneg).of_eq hgad2 hx13 hl13
         · simp only [List.map_cons]
           refine List.pairwise_cons.mpr ⟨fun b hb => ?_, hpwR⟩
@@ -282,8 +284,8 @@ theorem recursive_argument_ok {rows : U32 → Option env.Decl}
     {r : core.result.Result (Option (U32 × alloc.vec.Vec U32)) (error_ast.Error error.Diagnostic)}
     {o : Option (U32 × alloc.vec.Vec U32)}
     (h : inductive.recursive_argument ck e inds params levels = Result.ok (r, ck')) (hro : r = .Ok o)
-    {G : Ghost} {Δ : Ctx} (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en) (he : e.val < termLen ck.en.t.scope) :
-    (∃ G', QuotePost rows G Δ ck.en ck'.en G') ∧
+    {G : Ghost} {Δ : Ctx} (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en) (he : e.val < termLen ck.en.t.scope) :
+    (∃ G', QuotePost scope rows G Δ ck.en ck'.en G') ∧
       (GadgetsInv ck.en.t rows ck.gadgets → GadgetsInv ck'.en.t rows ck'.gadgets) ∧
       GadgetsStep ck ck' ∧ RecOutcome ck ck' (alloc.vec.Vec.new U32) o := by
   unfold inductive.recursive_argument at h
@@ -341,7 +343,7 @@ theorem recursive_argument_loop_scope (rows : U32 → Option env.Decl)
       (ck' : check.Checker),
       inductive.recursive_argument_loop inds params levels c e xs e1 c1 = Result.ok (r, ck') →
       ∀ o, r = .Ok o →
-      ∀ (G : Ghost) (Δ : Ctx), Inv (engineWorld c.en) G Δ c.en → OuterOK rows c.en → e.val < termLen c.en.t.scope →
+      ∀ (G : Ghost) (Δ : Ctx), Inv (scopedEngineWorld scope c.en) G Δ c.en → OuterOK rows c.en → e.val < termLen c.en.t.scope →
       ∀ F : Nat → Prop, (∀ i, F i → i < c.en.locals.val.length) → LocalsScoped c.en.t.scope c.en.locals.val F →
       RawScoped c.en.t.scope e F →
       (∃ added, ck'.en.locals.val = c.en.locals.val ++ added) ∧
@@ -370,7 +372,7 @@ theorem recursive_argument_loop_scope (rows : U32 → Option env.Decl)
     simp only [term.Terms.Insts.CoreOpsDerefDerefStorage.deref, bind_ok] at hs
     obtain ⟨nv, hview, hs⟩ := bind_eq_ok hs
     obtain ⟨n, hcell⟩ := rawTermDenotes_cell hrv
-    have hnv := view_node_cell hview hcell
+    have hnv := view_node_cell hwf1.packed hwf1.extra hview hcell
     cases nv with
     | Pi a b =>
       subst n
@@ -403,7 +405,7 @@ theorem recursive_argument_loop_scope (rows : U32 → Option env.Decl)
         have hlw3 : LevelArenaWF t3.u.levels := by rw [hu3]; exact hq1.outer.levels
         have hinst3 : InstOK t3 := (hq1.outer.inst.scope_grow hsc2 hx2).scope_grow hso3 hx3
         have hx13 : TermArenasExtend ck.en.t.scope t3.scope := hx2.trans hx3
-        have hinv3 : Inv (engineWorld ({ ck2 with en := { ck2.en with t := t3 } } : check.Checker).en) G2 Δ
+        have hinv3 : Inv (scopedEngineWorld scope ({ ck2 with en := { ck2.en with t := t3 } } : check.Checker).en) G2 Δ
               ({ ck2 with en := { ck2.en with t := t3 } } : check.Checker).en ∧
             OuterOK rows ({ ck2 with en := { ck2.en with t := t3 } } : check.Checker).en := by
           obtain ⟨hi, hoo, -⟩ := hq2.inv.term_step hq2.outer (t' := t3) (lv := ck2.en.locals)
@@ -504,7 +506,7 @@ theorem recursive_argument_scope {rows : U32 → Option env.Decl}
     {r : core.result.Result (Option (U32 × alloc.vec.Vec U32)) (error_ast.Error error.Diagnostic)}
     {o : Option (U32 × alloc.vec.Vec U32)}
     (h : inductive.recursive_argument ck e inds params levels = Result.ok (r, ck')) (hro : r = .Ok o)
-    {G : Ghost} {Δ : Ctx} (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en) (he : e.val < termLen ck.en.t.scope) {raw : RawTerm}
+    {G : Ghost} {Δ : Ctx} (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en) (he : e.val < termLen ck.en.t.scope) {raw : RawTerm}
     (hr : RawTermDenotes (termCell ck.en.t.scope) e raw) {vs : List U32} {qs : List (U32 × RawTerm)}
     (hopen : OpenedRun ck.en.t.scope ck.en.locals vs qs) (hvf : ValueFree ck.en.locals qs) :
     ShapeScope ck' qs raw o := fun hT hra fam xs' hpo => by

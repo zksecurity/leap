@@ -2,8 +2,8 @@ import Layered.Nbe.Physical.KnotSteps1
 import Layered.Nbe.Physical.KnotSteps2
 import Layered.Nbe.Physical.KnotSteps3
 import Layered.Nbe.Physical.KnotStepsP3
-import LeapRefinement.Host.Twin.Bodies.L016_2
 import LeapRefinement.Host.Twin.Bodies.L017_1
+import LeapRefinement.Host.Twin.Bodies.L018_2
 
 /-!
 # Evaluator Mutual Fixed-Point Soundness on Pure Twin Bodies (`Knot`)
@@ -536,6 +536,11 @@ theorem engine_apply_soundP (W : World) (o : Option InputId) (q : Cursor pureSig
     (hq : AllReplies (LegalReply pureClosures o) q) :
     ApplySpec W (fun en f a => bodyAt (Leap.Host.Twin.Body.Kernel.nbe.Engine.apply en f a) q) :=
   of_post.Engine_apply (fun x w mid h => (evaluator_twin_spec W o Engine.apply.index x q w mid h).2 hq)
+
+theorem engine_apply_spine_soundP (W : World) (o : Option InputId) (q : Cursor pureSignature)
+    (hq : AllReplies (LegalReply pureClosures o) q) :
+    ApplySpineSpec W (fun en f sp => bodyAt (Leap.Host.Twin.Body.Kernel.nbe.Engine.apply_spine en f sp) q) :=
+  of_post.Engine_apply_spine (fun x w mid h => (evaluator_twin_spec W o Engine.apply_spine.index x q w mid h).2 hq)
 
 theorem engine_project_soundP (W : World) (o : Option InputId) (q : Cursor pureSignature)
     (hq : AllReplies (LegalReply pureClosures o) q) :

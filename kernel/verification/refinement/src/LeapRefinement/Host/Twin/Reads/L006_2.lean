@@ -4,31 +4,27 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L006_2
 public import LeapRefinement.Host.ReadsWithin
 public import LeapRefinement.Host.Twin.Reads.L000_3
-public import LeapRefinement.Host.Twin.Reads.L001_2
-public import LeapRefinement.Host.Twin.Reads.L001_7
-public import LeapRefinement.Host.Twin.Reads.L002_6
 public import LeapRefinement.Host.Twin.Reads.L003_2
-public import LeapRefinement.Host.Twin.Reads.L003_3
+public import LeapRefinement.Host.Twin.Reads.L003_6
 public import LeapRefinement.Host.Twin.Reads.L004_3
-public import LeapRefinement.Host.Twin.Reads.L005_1
 public import LeapRefinement.Host.Twin.Reads.L005_2
 public import LeapRefinement.Host.Twin.Reads.L005_3
-public import LeapRefinement.Host.Twin.Reads.L005_6
+public import LeapRefinement.Host.Twin.Reads.L005_4
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.inductive.reject_omitted_reductions_loop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.inductive.uniform
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.inductive.zero_rank_scan_field
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.native.Closure.of
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.native.fix_functional
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.Engine.is_level_zero
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.Engine.levels_eq_loop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.Engine.sparse_key
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.Engine.pi_uses_binder
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.Engine.subst_list_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.Engine.without_native
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.string_schema.Syntax.applied
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.string_schema.byte_shape.closure_12.closure_1.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.string_schema.Syntax.applied.closure_1.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.string_schema.byte_shape.closure_10.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.string_schema.byte_shape.closure_11.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.string_schema.byte_shape.closure_12.closure_1.closure_1'.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.string_schema.byte_shape.closure_13.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.string_schema.byte_shape.closure_2.Insts.CoreOpsFunctionFnTupleU32U32U32Bool.call
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.string_schema.byte_shape.closure_5.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.string_schema.byte_shape.closure_6.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L006_2

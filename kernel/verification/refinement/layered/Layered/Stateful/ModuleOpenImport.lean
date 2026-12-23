@@ -685,7 +685,7 @@ private structure ImportSuccessRun
   packLegal : Leap.Host.AllReplies (Leap.Host.PureRun.LegalReply Leap.Statement.pureClosures (some iid)) usedPack
   ownName : alloc.sync.ArcStr.Insts.CoreConvertFromShared0Str.from arg.name = .ok ownedName
   insert : BodyRun
-    (Leap.Host.Twin.Body.Kernel.storage.Map.insert.i4233408301.LeapRefinement.Host.Twin.Bodies.L006_3
+    (Leap.Host.Twin.Body.Kernel.storage.Map.insert.i4233408301.LeapRefinement.Host.Twin.Bodies.L006_4
       closed.views.artifacts arg.index
       (alloc.sync.Arc.new ⟨ownedName, hash, arg.toolchain, provenance, imports.direct, packed⟩))
     usedInsert restInsert registry
@@ -706,7 +706,7 @@ private theorem import_success_run
       s arg bytes hash) used rest (.Ok tag, out)) :
     Nonempty (ImportSuccessRun s out arg bytes hash tag iid rs) := by
   rw [Leap.Host.Twin.Body.Kernel.parse.artifact.io.Input.import_module_artifact.eq_body,
-    Leap.Host.Twin.Body.Kernel.parse.artifact.Input.import_hashed_artifact.i3512048904.LeapRefinement.Host.Twin.Bodies.L046_0.eq_body] at ran
+    Leap.Host.Twin.Body.Kernel.parse.artifact.Input.import_hashed_artifact.i3512048904.LeapRefinement.Host.Twin.Bodies.L048_0.eq_body] at ran
   obtain ⟨actual, hashAt, hashing⟩ := BodyRun.lift_bind ran
   obtain ⟨marked, compared, checked⟩ := BodyRun.lift_bind hashing
   by_cases differs : marked = true
@@ -1689,7 +1689,7 @@ private theorem manifest_prefix_suffix : ReadsSuffix readManifestPrefix := by
   intro _
   apply suffix_bind suffix_readU32
   intro version
-  apply suffix_bind (suffix_guard (version = 2))
+  apply suffix_bind (suffix_guard (version = 4))
   intro _
   apply suffix_bind suffix_readDigest
   intro toolchain
@@ -2352,36 +2352,33 @@ private theorem replay_decl_root {s : parse.Input} {d : env.Decl} {row : Model.S
     ∃ tm : Model.STerm, DenotesTerm s root (tm.inst own deps) ∧
       (∀ ref ∈ tm.refs, ref ∈ row.refs) ∧
       (Model.TermHasNatTree (tm.inst own deps) → Model.RowHasNatTree (row.inst own deps i)) ∧
-      (Model.TermHasStrTree (tm.inst own deps) → Model.RowHasStrTree (row.inst own deps i)) := by
+      (Model.TermHasStrTree (tm.inst own deps) → Model.RowHasStrTree (row.inst own deps i)) ∧
+      (Model.TermHasByteArrayTree (tm.inst own deps) → Model.RowHasByteArrayTree (row.inst own deps i)) := by
   rw [declRoots, List.mem_cons] at member
   rcases member with rfl | member
   · exact ⟨row.type, denotes.type, fun _ found => List.mem_append_left _ (List.mem_append_left _ found),
-      Or.inl, Or.inl⟩
+      Or.inl, Or.inl, Or.inl⟩
   have kind := denotes.kind
   change DenotesKind s d.kind (row.kind.inst own deps) at kind
   cases h : d.kind <;> simp only [h, List.not_mem_nil] at member kind
   all_goals cases sk : row.kind <;> simp only [sk, Model.SKind.inst, DenotesKind] at kind
   · cases List.mem_singleton.mp member
-    refine ⟨_, kind.1, ?_, ?_, ?_⟩
+    refine ⟨_, kind.1, ?_, ?_, ?_, ?_⟩
     · intro ref found
       simp [Model.SRow.refs, sk, Model.SKind.refs, found]
-    · intro found
-      exact .inr (by simpa only [Model.SRow.inst, sk, Model.SKind.inst] using found)
-    · intro found
+    all_goals
+      intro found
       exact .inr (by simpa only [Model.SRow.inst, sk, Model.SKind.inst] using found)
   · obtain ⟨rule, inRules, rfl⟩ := List.mem_map.mp member
     obtain ⟨rl, rlMem, read⟩ := List.Forall₂.mem_left kind.2.2.2.2.1 inRules
     obtain ⟨source, sourceMem, rfl⟩ := List.mem_map.mp rlMem
-    refine ⟨source.rhs, read.2.2, ?_, ?_, ?_⟩
+    refine ⟨source.rhs, read.2.2, ?_, ?_, ?_, ?_⟩
     · intro ref found
       apply List.mem_append_left _ (List.mem_append_right _ ?_)
       rw [sk, Model.SKind.refs]
       exact List.mem_cons_of_mem _ (List.mem_flatMap.mpr ⟨source, sourceMem, List.mem_cons_of_mem _ found⟩)
-    · intro found
-      apply Or.inr
-      simp only [Model.SRow.inst, sk, Model.SKind.inst]
-      exact ⟨source.inst own deps, List.mem_map_of_mem sourceMem, found⟩
-    · intro found
+    all_goals
+      intro found
       apply Or.inr
       simp only [Model.SRow.inst, sk, Model.SKind.inst]
       exact ⟨source.inst own deps, List.mem_map_of_mem sourceMem, found⟩
@@ -2389,18 +2386,19 @@ private theorem replay_decl_root {s : parse.Input} {d : env.Decl} {row : Model.S
 private theorem replay_term_below {s : parse.Input} {root e : U32} {tm : Model.Term}
     (denotes : DenotesTerm s root tm) (below : NodeBelow (termCell s.t.scope) root e) :
     ∃ sub, DenotesTerm s e sub ∧ (Model.TermHasNatTree sub → Model.TermHasNatTree tm) ∧
-      (Model.TermHasStrTree sub → Model.TermHasStrTree tm) := by
+      (Model.TermHasStrTree sub → Model.TermHasStrTree tm) ∧
+      (Model.TermHasByteArrayTree sub → Model.TermHasByteArrayTree tm) := by
   induction below with
-  | root => exact ⟨tm, denotes, id, id⟩
+  | root => exact ⟨tm, denotes, id, id, id⟩
   | @child e node c parent atCell child ih =>
-    obtain ⟨sub, read, nat, str⟩ := ih
+    obtain ⟨sub, read, nat, str, bytes⟩ := ih
     cases read <;> rename_i cell <;>
       have same := Option.some.inj (atCell.symm.trans cell) <;> subst node
     all_goals simp_all only [nodeChildren, List.mem_cons, List.not_mem_nil, or_false,
-      Model.TermHasNatTree, Model.TermHasStrTree]
+      Model.TermHasNatTree, Model.TermHasStrTree, Model.TermHasByteArrayTree]
     all_goals repeat' first | (rcases child with rfl | child) | (cases child)
     all_goals
-      refine ⟨_, by assumption, fun hit => nat ?_, fun hit => str ?_⟩
+      refine ⟨_, by assumption, fun hit => nat ?_, fun hit => str ?_, fun hit => bytes ?_⟩
       all_goals first
       | exact hit
       | exact Or.inl hit
@@ -2420,9 +2418,17 @@ private theorem replay_term_str {s : parse.Input} {root e : U32} {tm : Model.Ter
     {value : alloc.sync.Arc String}
     (denotes : DenotesTerm s root tm) (below : NodeBelow (termCell s.t.scope) root e)
     (cell : termCell s.t.scope e.val = some (.Str value)) : Model.TermHasStrTree tm := by
-  obtain ⟨_, read, _, hasStr⟩ := replay_term_below denotes below
+  obtain ⟨_, read, _, hasStr, _⟩ := replay_term_below denotes below
   apply hasStr
   cases read <;> simp_all only [Option.some.injEq, reduceCtorEq, Model.TermHasStrTree]
+
+private theorem replay_term_bytes {s : parse.Input} {root e : U32} {tm : Model.Term}
+    {value : alloc.sync.Arc (alloc.vec.Vec U8)}
+    (denotes : DenotesTerm s root tm) (below : NodeBelow (termCell s.t.scope) root e)
+    (cell : termCell s.t.scope e.val = some (.ByteArray value)) : Model.TermHasByteArrayTree tm := by
+  obtain ⟨_, read, _, _, hasBytes⟩ := replay_term_below denotes below
+  apply hasBytes
+  cases read <;> simp_all only [Option.some.injEq, reduceCtorEq, Model.TermHasByteArrayTree]
 
 private theorem replay_decls_closed
     {opened replayed : parse.Input} {k₀ k : Model.KM} {g : RepGhost} {ctr : Nat}
@@ -2437,7 +2443,8 @@ private theorem replay_decls_closed
       keys (installed.flatMap (·.wireRows)))
     (literalNames : ∀ r ∈ installed.flatMap (·.wireRows),
       (Model.RowHasNatTree r → ∀ nm ∈ natLitNames, Spelled replayed.env nm) ∧
-      (Model.RowHasStrTree r → ∀ nm ∈ strLitNames, Spelled replayed.env nm))
+      (Model.RowHasStrTree r → ∀ nm ∈ strLitNames, Spelled replayed.env nm) ∧
+      (Model.RowHasByteArrayTree r → ∀ nm ∈ byteArrayLitNames, Spelled replayed.env nm))
     (kept : ∀ h d, g.rows h = some d → after h = some d)
     (origins : ∀ h d, after h = some d → g.rows h = some d ∨ h ∈ keys)
     (partialShape : PartialShape replayed.env)
@@ -2499,7 +2506,7 @@ private theorem replay_decls_closed
     rw [realized.2.2.2.2.2.1]
     exact List.mem_of_getElem? (Model.ASection.inst_getElem? σ ν (Model.depRowOf k σ) i inside)
   have oldClosed := rep.caches.declsClosed.grow rep.live growth.2.2.1
-  refine ⟨partialShape, ?_, blockMeta, ?_, ?_⟩
+  refine ⟨partialShape, ?_, blockMeta, ?_, ?_, ?_⟩
   · intro h d lookup root inRoots key reach
     rcases locate h d lookup with old | ⟨i, within, denotes⟩
     · obtain ⟨d', found⟩ := oldClosed.consts h d old root inRoots key reach
@@ -2528,8 +2535,14 @@ private theorem replay_decls_closed
   · intro h d lookup root inRoots e str below cell nm member
     rcases locate h d lookup with old | ⟨i, within, denotes⟩
     · exact spellings nm (oldClosed.str h d old root inRoots e str below cell nm member)
-    obtain ⟨_, rootAt, _, _, string⟩ := replay_decl_root denotes inRoots
-    exact (literalNames _ (installedAt i within)).2 (string (replay_term_str rootAt below cell)) nm member
+    obtain ⟨_, rootAt, _, _, string, _⟩ := replay_decl_root denotes inRoots
+    exact (literalNames _ (installedAt i within)).2.1 (string (replay_term_str rootAt below cell)) nm member
+
+  · intro h d lookup root inRoots e bytes below cell nm member
+    rcases locate h d lookup with old | ⟨i, within, denotes⟩
+    · exact spellings nm (oldClosed.byteArray h d old root inRoots e bytes below cell nm member)
+    obtain ⟨_, rootAt, _, _, _, bytesAt⟩ := replay_decl_root denotes inRoots
+    exact (literalNames _ (installedAt i within)).2.2 (bytesAt (replay_term_bytes rootAt below cell)) nm member
 
 private theorem import_replay_close_backing
     {opened replayed : parse.Input} {k : Model.KM} {g : RepGhost} {ctr : Nat}
@@ -2592,6 +2605,17 @@ private theorem import_replay_close_backing
               exact (Layered.Check.StoreInv.env_grow inv envOK envNew kept).mono_world world
                 (fun key op read hop => staticWorld_natOp_back_of_lt envOK.namesWF namesGrow key op
                   (handles key read) hop)
+                (fun key op read hop => by
+                  obtain ⟨_, cell⟩ := arenaCell_of_lt envOK.namesWF (handles key read)
+                  change byteOpAt replayed.env key = some op at hop
+                  change byteOpAt opened.env key = some op
+                  unfold byteOpAt at hop ⊢
+                  rwa [namesGrow _ _ cell, ← cell] at hop)
+                (fun key read hsol => by
+                  refine ⟨hsol.1, ?_⟩
+                  obtain ⟨_, found⟩ := receipt.has_decl read
+                  have prior := Result.ok_injective ((rep.packed.envRows.map key).symm.trans found)
+                  simp only [staticWorld_decl_rows envOK.table, prior, Option.map_some, Option.isSome_some])
           · have equal := congrArg (fun x : U64 => x.val) gen
             change tag.generation.val = replayed.context.generation.val at equal
             omega
@@ -2972,7 +2996,7 @@ private inductive ImportLateFailureRun (s out : parse.Input) (arg : parse.artifa
       (packLegal : SimpleReplies pureSessionProgram.closures (some iid) closeEnd usePack packEnd)
       (ownsName : alloc.sync.ArcStr.Insts.CoreConvertFromShared0Str.from arg.name = .ok rawName)
       (insertRun : BodyRun
-        (Twin.Body.Kernel.storage.Map.insert.i4233408301.LeapRefinement.Host.Twin.Bodies.L006_3
+        (Twin.Body.Kernel.storage.Map.insert.i4233408301.LeapRefinement.Host.Twin.Bodies.L006_4
           closed.views.artifacts arg.index
           (alloc.sync.Arc.new ⟨rawName, hash, arg.toolchain, prepared.tag, prepared.imports.direct, encoded⟩))
         useInsert tailInsert registry)
@@ -2999,7 +3023,7 @@ private theorem import_failure_run {s out : parse.Input} {arg : parse.artifact.M
     (ran : BodyRun (Twin.Body.Kernel.parse.artifact.io.Input.import_module_artifact s arg bytes hash)
       used rest (.Err err, out)) : ImportFailureRun s out arg bytes hash iid rs rs' := by
   rw [Twin.Body.Kernel.parse.artifact.io.Input.import_module_artifact.eq_body,
-    Twin.Body.Kernel.parse.artifact.Input.import_hashed_artifact.i3512048904.LeapRefinement.Host.Twin.Bodies.L046_0.eq_body] at ran
+    Twin.Body.Kernel.parse.artifact.Input.import_hashed_artifact.i3512048904.LeapRefinement.Host.Twin.Bodies.L048_0.eq_body] at ran
   obtain ⟨actual, hashAt, hashing⟩ := BodyRun.lift_bind ran
   obtain ⟨marked, compared, checked⟩ := BodyRun.lift_bind hashing
   by_cases differs : marked = true

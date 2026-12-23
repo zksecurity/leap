@@ -34,7 +34,7 @@ theorem FlushFrame.modulePhysical {s out : parse.Input} {g : RepGhost}
     envRows := p.envRows
     keys := ⟨p.keys, fun i nm hit => old.keys.displayUtf8 i nm (by rwa [← nameCells])⟩
     bounded := ⟨wf.packed.bounded, wf.extra.bounded, wf.level_args.bounded, wf.wide_masks.bounded,
-      wf.nats.bounded, wf.strs.bounded, wf.free_bounds.bounded, p.terms.levels.mem.bounded,
+      wf.nats.bounded, wf.strs.bounded, wf.byte_arrays.bounded, wf.free_bounds.bounded, p.terms.levels.mem.bounded,
       keys.1.bounded, keys.2.1.bounded⟩
     terms := ⟨p.terms, h.strings old.terms.strsUtf8⟩
     termNames := p.termNames
@@ -49,6 +49,7 @@ theorem FlushFrame.modulePhysical {s out : parse.Input} {g : RepGhost}
     wideMasksBase := wf.wide_masks.base
     natsBase := wf.nats.base
     strsBase := wf.strs.base
+    byteArraysBase := wf.byte_arrays.base
     freeBoundsBase := wf.free_bounds.base
     levelsBase := p.terms.levels.mem.base
     namesBase := keys.1.base
@@ -176,9 +177,7 @@ theorem FlushFrame.moduleMarks {s out : parse.Input} {k k' : Model.KM} {g : RepG
     constant := ?_
     natives := ?_
     savedBaseLen := fun m hm => (baseLenKept h.termsBacking).trans (old.savedBaseLen m hm)
-    savedPackedHints := fun m hm => by
-      obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, eq, -⟩ := h.termsBacking
-      exact eq.trans (old.savedPackedHints m hm)
+    savedPackedHints := fun m hm => (packedHintsKept h.termsBacking).trans (old.savedPackedHints m hm)
     savedBaseImage := fun m hm img hi => h.image img (old.savedBaseImage m hm img hi)
     model := model
     markViews := savedViews
@@ -423,7 +422,7 @@ private theorem dispatch_loop_1_root_view {iter : core.ops.range.Range Usize} {s
     {work : parse.Input.dispatch_batch.closure_1} {dispatched : alloc.vec.Vec parse.Dispatched}
     {r : core.result.Result (alloc.vec.Vec parse.Dispatched) String}
     {used rest : Cursor pureSignature}
-    (hrun : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.dispatch_loop.i2535383966.LeapRefinement.Host.Twin.Bodies.L008_1
+    (hrun : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.dispatch_loop.i2535383966.LeapRefinement.Host.Twin.Bodies.L009_1
       iter s work dispatched) used rest (r, s')) :
     s'.root_view = s.root_view := by
   let spec := fun (_ : Unit)
@@ -431,7 +430,7 @@ private theorem dispatch_loop_1_root_view {iter : core.ops.range.Range Usize} {s
       (_ : Cursor pureSignature) (out : core.result.Result (alloc.vec.Vec parse.Dispatched) String × parse.Input)
       (_ : Cursor pureSignature) =>
     out.2.root_view = args.2.1.root_view
-  rw [Leap.Host.Twin.Body.Kernel.parse.Input.dispatch_loop.i2535383966.LeapRefinement.Host.Twin.Bodies.L008_1.eq_body] at hrun
+  rw [Leap.Host.Twin.Body.Kernel.parse.Input.dispatch_loop.i2535383966.LeapRefinement.Host.Twin.Bodies.L009_1.eq_body] at hrun
   refine Body.mutual_spec (spec := spec) _ ?_ () (iter, s, work, dispatched) (used ++ rest) (r, s') rest hrun
   intro _ ⟨it, inp, wk, disp⟩ calls ih start out tail run
   dsimp only [spec] at run ⊢
@@ -470,7 +469,7 @@ private theorem dispatch_loop_3_root_view {iter : core.ops.range.Range Usize} {s
     {work : parse.Input.dispatch_batch.closure_3} {dispatched : alloc.vec.Vec parse.Dispatched}
     {r : core.result.Result (alloc.vec.Vec parse.Dispatched) String}
     {used rest : Cursor pureSignature}
-    (hrun : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.dispatch_loop.i777748072.LeapRefinement.Host.Twin.Bodies.L008_1
+    (hrun : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.dispatch_loop.i777748072.LeapRefinement.Host.Twin.Bodies.L009_1
       iter s work dispatched) used rest (r, s')) :
     s'.root_view = s.root_view := by
   let spec := fun (_ : Unit)
@@ -478,7 +477,7 @@ private theorem dispatch_loop_3_root_view {iter : core.ops.range.Range Usize} {s
       (_ : Cursor pureSignature) (out : core.result.Result (alloc.vec.Vec parse.Dispatched) String × parse.Input)
       (_ : Cursor pureSignature) =>
     out.2.root_view = args.2.1.root_view
-  rw [Leap.Host.Twin.Body.Kernel.parse.Input.dispatch_loop.i777748072.LeapRefinement.Host.Twin.Bodies.L008_1.eq_body] at hrun
+  rw [Leap.Host.Twin.Body.Kernel.parse.Input.dispatch_loop.i777748072.LeapRefinement.Host.Twin.Bodies.L009_1.eq_body] at hrun
   refine Body.mutual_spec (spec := spec) _ ?_ () (iter, s, work, dispatched) (used ++ rest) (r, s') rest hrun
   intro _ ⟨it, inp, wk, disp⟩ calls ih start out tail run
   dsimp only [spec] at run ⊢
@@ -547,7 +546,7 @@ private theorem dispatch_batch_body_root_view {s s' : parse.Input}
     · obtain ⟨⟨d1, s2⟩, hd1, hret⟩ := BodyRun.bind_lift hdisp
       obtain ⟨h2, _⟩ := Prod.mk.inj (Result.ok_injective hret)
       rw [← h2]
-      erw [Leap.Host.Twin.Body.Kernel.parse.Input.dispatch.i957972759.LeapRefinement.Host.Twin.Bodies.L008_1.eq_body] at hd1
+      erw [Leap.Host.Twin.Body.Kernel.parse.Input.dispatch.i957972759.LeapRefinement.Host.Twin.Bodies.L009_1.eq_body] at hd1
       have h := dispatch_loop_1_root_view hd1
       exact h
     · obtain ⟨_, _, hdisp⟩ := BodyRun.lift_bind hdisp
@@ -556,7 +555,7 @@ private theorem dispatch_batch_body_root_view {s s' : parse.Input}
       obtain ⟨⟨d1, s2⟩, hd1, hret⟩ := BodyRun.bind_lift hdisp
       obtain ⟨h2, _⟩ := Prod.mk.inj (Result.ok_injective hret)
       rw [← h2]
-      erw [Leap.Host.Twin.Body.Kernel.parse.Input.dispatch.i3750508433.LeapRefinement.Host.Twin.Bodies.L008_1.eq_body] at hd1
+      erw [Leap.Host.Twin.Body.Kernel.parse.Input.dispatch.i3750508433.LeapRefinement.Host.Twin.Bodies.L009_1.eq_body] at hd1
       have h := dispatch_loop_3_root_view hd1
       exact h
   obtain ⟨hfin, -⟩ := BodyRun.lift hfin
@@ -566,6 +565,10 @@ private theorem dispatch_batch_body_root_view {s s' : parse.Input}
     rw [← hOut]; exact hs1
   | Err _ =>
     obtain ⟨s2, hs2, hfin⟩ := bind_eq_ok hfin
+    obtain ⟨_, _, hfin⟩ := bind_eq_ok hfin
+    obtain ⟨_, _, hfin⟩ := bind_eq_ok hfin
+    obtain ⟨_, _, hfin⟩ := bind_eq_ok hfin
+    obtain ⟨_, _, hfin⟩ := bind_eq_ok hfin
     obtain ⟨_, _, hfin⟩ := bind_eq_ok hfin
     obtain ⟨_, hOut⟩ := Prod.mk.inj (Result.ok_injective hfin)
     rw [← hOut]; exact (release_batch_root_view hs2).trans hs1
@@ -747,7 +750,7 @@ private theorem flush_body_root_view {s s' : parse.Input}
         rw [← hOut]
       | false =>
         rw [dite_eq_right Bool.false_ne_true] at hcheck
-        erw [Leap.Host.Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L041_0.eq_body] at hcheck
+        erw [Leap.Host.Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L043_0.eq_body] at hcheck
         obtain ⟨⟨_, g1⟩, hbody, hret⟩ := BodyRun.bind_lift hcheck
         simp only [core.mem.replace] at hret
         obtain ⟨_, hOut⟩ := Prod.mk.inj (Result.ok_injective hret)
@@ -806,21 +809,53 @@ private theorem string_literal_support_root_view {s s' : parse.Input}
         obtain ⟨_, hOut⟩ := Prod.mk.inj (Result.ok_injective hfin)
         rw [← hOut]
 
-private def sumRootView (res : _root_.Sum parse.Input (core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.Input)) : Option U32 :=
-  match res with | .inl s1 => s1.root_view | .inr (_, s1) => s1.root_view
-
-private theorem check_string_literals_body_root_view {s s' : parse.Input} {root : U32}
+private theorem byte_array_literal_support_root_view {s s' : parse.Input}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     {used rest : Cursor pureSignature}
-    (hrun : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.check_string_literals s root) used rest (r, s')) :
+    (hrun : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.byte_array_literal_support s) used rest (r, s')) :
     s'.root_view = s.root_view := by
-  rw [Leap.Host.Twin.Body.Kernel.parse.Input.check_string_literals.eq_body] at hrun
+  rw [Leap.Host.Twin.Body.Kernel.parse.Input.byte_array_literal_support.eq_body] at hrun
   split at hrun
   · obtain ⟨hfin, -⟩ := BodyRun.lift hrun
     obtain ⟨_, hOut⟩ := Prod.mk.inj (Result.ok_injective hfin)
     rw [← hOut]
-  · obtain ⟨todo, _, hrun⟩ := BodyRun.lift_bind hrun
-    obtain ⟨seen, _, hrun⟩ := BodyRun.lift_bind hrun
+  · obtain ⟨_, _, hrun⟩ := BodyRun.lift_bind hrun
+    obtain ⟨rl, _, _, rfl, _, hrun⟩ := BodyRun.bind hrun
+    cases rl with
+    | Err _ =>
+      obtain ⟨hfin, -⟩ := BodyRun.lift hrun
+      obtain ⟨_, hOut⟩ := Prod.mk.inj (Result.ok_injective hfin)
+      rw [← hOut]
+    | Ok _ =>
+      obtain ⟨_, _, _, rfl, _, hrun⟩ := BodyRun.bind hrun
+      obtain ⟨b, _, _, rfl, _, hrun⟩ := BodyRun.bind hrun
+      cases b with
+      | true =>
+        obtain ⟨hfin, -⟩ := BodyRun.lift hrun
+        obtain ⟨_, hOut⟩ := Prod.mk.inj (Result.ok_injective hfin)
+        rw [← hOut]
+      | false =>
+        obtain ⟨hfin, -⟩ := BodyRun.lift hrun
+        simp only [Bool.false_eq_true, ↓reduceIte] at hfin
+        obtain ⟨_, _, hfin⟩ := bind_eq_ok hfin
+        obtain ⟨_, hOut⟩ := Prod.mk.inj (Result.ok_injective hfin)
+        rw [← hOut]
+
+private def sumRootView (res : _root_.Sum parse.Input (core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.Input)) : Option U32 :=
+  match res with | .inl s1 => s1.root_view | .inr (_, s1) => s1.root_view
+
+private theorem check_literal_packages_body_root_view {s s' : parse.Input} {root : U32}
+    {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    {used rest : Cursor pureSignature}
+    (hrun : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.check_literal_packages s root) used rest (r, s')) :
+    s'.root_view = s.root_view := by
+  rw [Leap.Host.Twin.Body.Kernel.parse.Input.check_literal_packages.eq_body] at hrun
+  split at hrun
+  · obtain ⟨hfin, -⟩ := BodyRun.lift hrun
+    obtain ⟨_, hOut⟩ := Prod.mk.inj (Result.ok_injective hfin)
+    rw [← hOut]
+  · obtain ⟨seen, _, hrun⟩ := BodyRun.lift_bind hrun
+    obtain ⟨slice, _, hrun⟩ := BodyRun.lift_bind hrun
     obtain ⟨res, hloop, hfin⟩ := BodyRun.bind_lift hrun
     have hloopRv : sumRootView res = s.root_view := by
       let spec := fun (_ : Unit)
@@ -830,9 +865,9 @@ private theorem check_string_literals_body_root_view {s s' : parse.Input} {root 
           (out : _root_.Sum parse.Input (core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.Input))
           (_ : Cursor pureSignature) =>
         sumRootView out = args.2.1.root_view
-      rw [Leap.Host.Twin.Body.Kernel.parse.Input.check_string_literals_loop.eq_body] at hloop
-      have hspec : spec () (alloc.slice.Slice.into_vec seen, s, todo) (used ++ rest) res rest := by
-        refine Body.mutual_spec (spec := spec) _ ?_ () (alloc.slice.Slice.into_vec seen, s, todo) (used ++ rest) res rest hloop
+      rw [Leap.Host.Twin.Body.Kernel.parse.Input.check_literal_packages_loop.eq_body] at hloop
+      have hspec : spec () (alloc.slice.Slice.into_vec slice, s, seen) (used ++ rest) res rest := by
+        refine Body.mutual_spec (spec := spec) _ ?_ () (alloc.slice.Slice.into_vec slice, s, seen) (used ++ rest) res rest hloop
         intro _ ⟨ret, inp, seen⟩ calls ih start out tail run
         dsimp only [spec] at run ⊢
         obtain ⟨⟨o, ret1⟩, _, run1⟩ := bind_lift_ok run
@@ -846,44 +881,81 @@ private theorem check_string_literals_body_root_view {s s' : parse.Input} {root 
           · replace run2 := (evalWith_dite_pos hb).symm.trans run2
             obtain ⟨_, _, run3⟩ := bind_lift_ok run2
             obtain ⟨nv, _, _, run4⟩ := bind_body_ok run3
-            obtain ⟨s1, _, hs1, run5⟩ := MBody.evalWith_bind_ok run4
-            have hs1Rv : ∀ r0 inp0, s1 = .inr (.inr (r0, inp0)) → inp0.root_view = inp.root_view := by
-              cases nv <;> intro r0 inp0 heq
-              all_goals
-                try (obtain ⟨hLift, -⟩ := MBody.evalWith_lift_ok hs1; rw [heq] at hLift; cases Result.ok_injective hLift)
-              · obtain ⟨hLift, -⟩ := MBody.evalWith_lift_ok hs1
-                obtain ⟨_, _, hLift⟩ := bind_eq_ok hLift
-                obtain ⟨_, _, hLift⟩ := bind_eq_ok hLift
-                obtain ⟨_, _, hLift⟩ := bind_eq_ok hLift
-                rw [heq] at hLift; cases Result.ok_injective hLift
-              · obtain ⟨hLift, -⟩ := MBody.evalWith_lift_ok hs1
-                obtain ⟨_, _, hLift⟩ := bind_eq_ok hLift
-                rw [heq] at hLift; cases Result.ok_injective hLift
-              · obtain ⟨⟨rS, inpS⟩, _, hsup, hs1b⟩ := bind_body_ok hs1
-                obtain ⟨hLift, -⟩ := MBody.evalWith_lift_ok hs1b
-                rw [heq] at hLift; cases Result.ok_injective hLift
-                obtain ⟨uS, rfl⟩ := body_prefix _ _ hsup
-                exact string_literal_support_root_view hsup
-            obtain ⟨s2, _, hs2, run6⟩ := MBody.evalWith_bind_ok run5
-            have hs2Rv : ∀ r0 inp0, s2 = .inr (r0, inp0) → inp0.root_view = inp.root_view := by
-              intro r0 inp0 heq
-              cases s1 with
-              | inl _ =>
-                obtain ⟨hLift, -⟩ := MBody.evalWith_lift_ok hs2
-                obtain ⟨_, _, hLift⟩ := bind_eq_ok hLift
-                obtain ⟨_, _, hLift⟩ := bind_eq_ok hLift
-                rw [heq] at hLift; cases Result.ok_injective hLift
-              | inr s1' =>
-                obtain ⟨hLift, -⟩ := MBody.evalWith_lift_ok hs2
-                have hEq := Result.ok_injective hLift
-                rw [heq] at hEq
-                exact hs1Rv r0 inp0 (by rw [← hEq])
-            cases s2 with
-            | inl _ => exact ih () _ _ _ _ (MBody.evalWith_call_ok run6)
-            | inr p =>
-              obtain ⟨hEnd, -⟩ := MBody.evalWith_lift_ok run6
-              cases Result.ok_injective hEnd
-              exact hs2Rv p.1 p.2 rfl
+            cases nv
+            all_goals
+              dsimp only at run4
+              obtain ⟨step, _, visit, run5⟩ := MBody.evalWith_bind_ok run4
+            case Str =>
+              obtain ⟨⟨verdict, next⟩, _, support, afterSupport⟩ := bind_body_ok visit
+              obtain ⟨_, rfl⟩ := body_prefix _ _ support
+              have kept := string_literal_support_root_view support
+              obtain ⟨returned, rfl⟩ := MBody.evalWith_lift_ok afterSupport
+              cases Result.ok_injective returned
+              obtain ⟨_, step2, run5⟩ := bind_lift_ok run5
+              cases Result.ok_injective step2
+              obtain ⟨_, step3, run5⟩ := bind_lift_ok run5
+              cases Result.ok_injective step3
+              cases Result.ok_injective (MBody.evalWith_lift_ok run5).1
+              exact kept
+            case ByteArray =>
+              obtain ⟨⟨verdict, next⟩, _, support, afterSupport⟩ := bind_body_ok visit
+              obtain ⟨_, rfl⟩ := body_prefix _ _ support
+              have kept := byte_array_literal_support_root_view support
+              obtain ⟨returned, rfl⟩ := MBody.evalWith_lift_ok afterSupport
+              cases verdict with
+              | Ok _ =>
+                cases Result.ok_injective returned
+                obtain ⟨_, step2, run5⟩ := bind_lift_ok run5
+                cases Result.ok_injective step2
+                obtain ⟨_, step3, run5⟩ := bind_lift_ok run5
+                cases Result.ok_injective step3
+                exact (ih () (ret1, next, seen1) _ _ _ (MBody.evalWith_call_ok run5)).trans kept
+              | Err _ =>
+                cases Result.ok_injective returned
+                obtain ⟨_, step2, run5⟩ := bind_lift_ok run5
+                cases Result.ok_injective step2
+                obtain ⟨_, step3, run5⟩ := bind_lift_ok run5
+                cases Result.ok_injective step3
+                cases Result.ok_injective (MBody.evalWith_lift_ok run5).1
+                exact kept
+            case App | Lam | Pi =>
+              obtain ⟨returned, rfl⟩ := MBody.evalWith_lift_ok visit
+              cases Result.ok_injective returned
+              obtain ⟨_, step2, run5⟩ := bind_lift_ok run5
+              obtain ⟨_, _, step2⟩ := bind_eq_ok step2
+              obtain ⟨_, _, step2⟩ := bind_eq_ok step2
+              cases Result.ok_injective step2
+              obtain ⟨_, step3, run5⟩ := bind_lift_ok run5
+              cases Result.ok_injective step3
+              exact ih () (_, inp, seen1) _ _ _ (MBody.evalWith_call_ok run5)
+            case Let =>
+              obtain ⟨returned, rfl⟩ := MBody.evalWith_lift_ok visit
+              obtain ⟨_, _, returned⟩ := bind_eq_ok returned
+              obtain ⟨_, _, returned⟩ := bind_eq_ok returned
+              obtain ⟨_, _, returned⟩ := bind_eq_ok returned
+              cases Result.ok_injective returned
+              obtain ⟨_, step2, run5⟩ := bind_lift_ok run5
+              cases Result.ok_injective step2
+              obtain ⟨_, step3, run5⟩ := bind_lift_ok run5
+              cases Result.ok_injective step3
+              exact ih () (_, inp, seen1) _ _ _ (MBody.evalWith_call_ok run5)
+            case Proj =>
+              obtain ⟨returned, rfl⟩ := MBody.evalWith_lift_ok visit
+              obtain ⟨_, _, returned⟩ := bind_eq_ok returned
+              cases Result.ok_injective returned
+              obtain ⟨_, step2, run5⟩ := bind_lift_ok run5
+              cases Result.ok_injective step2
+              obtain ⟨_, step3, run5⟩ := bind_lift_ok run5
+              cases Result.ok_injective step3
+              exact ih () (_, inp, seen1) _ _ _ (MBody.evalWith_call_ok run5)
+            all_goals
+              obtain ⟨returned, rfl⟩ := MBody.evalWith_lift_ok visit
+              cases Result.ok_injective returned
+              obtain ⟨_, step2, run5⟩ := bind_lift_ok run5
+              cases Result.ok_injective step2
+              obtain ⟨_, step3, run5⟩ := bind_lift_ok run5
+              cases Result.ok_injective step3
+              exact ih () (_, inp, seen1) _ _ _ (MBody.evalWith_call_ok run5)
           · replace run2 := (evalWith_dite_neg hb).symm.trans run2
             exact ih () _ _ _ _ (MBody.evalWith_call_ok run2)
       exact hspec
@@ -1038,7 +1110,7 @@ private theorem query_body_root_view {s s' : parse.Input}
                   obtain ⟨⟨r1, inp3⟩, _, hc1, hs3e⟩ := MBody.evalWith_bind_ok hs3d
                   have hinp3 : inp3.root_view = inp2.root_view := by
                     have ⟨u1, h1⟩ := bodyRun_of_evalWith_ofBody hc1
-                    exact check_string_literals_body_root_view h1
+                    exact check_literal_packages_body_root_view h1
                   cases r1 with
                   | Err _ =>
                     obtain ⟨hL, -⟩ := MBody.evalWith_lift_ok hs3e; cases Result.ok_injective hL; exact hinp3
@@ -1046,7 +1118,7 @@ private theorem query_body_root_view {s s' : parse.Input}
                     obtain ⟨⟨r2, inp4⟩, _, hc2, hs3f⟩ := MBody.evalWith_bind_ok hs3e
                     have hinp4 : inp4.root_view = inp3.root_view := by
                       have ⟨u2, h2⟩ := bodyRun_of_evalWith_ofBody hc2
-                      exact check_string_literals_body_root_view h2
+                      exact check_literal_packages_body_root_view h2
                     cases r2 with
                     | Err _ =>
                       obtain ⟨hL, -⟩ := MBody.evalWith_lift_ok hs3f; cases Result.ok_injective hL; exact hinp4.trans hinp3
@@ -1070,7 +1142,7 @@ private theorem query_body_root_view {s s' : parse.Input}
                 obtain ⟨⟨r1, inp3⟩, _, hc1, hs4c⟩ := MBody.evalWith_bind_ok hs4b
                 have hinp3 : inp3.root_view = inp2.root_view := by
                   have ⟨u1, h1⟩ := bodyRun_of_evalWith_ofBody hc1
-                  exact check_string_literals_body_root_view h1
+                  exact check_literal_packages_body_root_view h1
                 cases r1 with
                 | Err _ =>
                   obtain ⟨hL, -⟩ := MBody.evalWith_lift_ok hs4c; cases Result.ok_injective hL; exact hinp3

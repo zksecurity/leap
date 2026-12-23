@@ -57,6 +57,15 @@ private theorem string_support_reads {s t : parse.Input} {r : DepsResult}
     cases Result.ok_injective run
     exact wf.congr rfl rfl rfl
 
+private theorem byte_array_support_reads {s t : parse.Input} {r : DepsResult}
+    (wf : DepsReads s) (run : parse.Input.byte_array_literal_support s = .ok (r, t)) :
+    DepsReads t := by
+  unfold parse.Input.byte_array_literal_support at run
+  unwind run
+  all_goals
+    cases Result.ok_injective run
+    exact wf.congr rfl rfl rfl
+
 private theorem deps_body_suffix {α : Type} {body : Body pureSignature α}
     {own : Option InputId} {cursor tail : Cursor pureSignature} {out : α}
     (legal : AllReplies (LegalReply pureSessionProgram.closures own) cursor)
@@ -74,6 +83,16 @@ private theorem string_support_replay {s next : parse.Input} {out : DepsResult}
   have source := parse.Input.string_literal_support_src wf.packed wf.extra wf.levelArgs wf.levels
     wf.names wf.nameMap wf.declMap wf.closures legal run
   exact ⟨source, string_support_reads wf source⟩
+
+private theorem byte_array_support_replay {s next : parse.Input} {out : DepsResult}
+    {own : Option InputId} {cursor tail : Cursor pureSignature}
+    (wf : DepsReads s) (legal : AllReplies (LegalReply pureSessionProgram.closures own) cursor)
+    (run : (Twin.Body.Kernel.parse.Input.byte_array_literal_support s).eval
+      (Twin.Body.Kernel.parse.Input.byte_array_literal_support s).entry cursor = .ok ((out, next), tail)) :
+    s.byte_array_literal_support = .ok (out, next) ∧ DepsReads next := by
+  have source := parse.Input.byte_array_literal_support_src wf.packed wf.extra wf.levelArgs wf.levels
+    wf.names wf.nameMap wf.declMap wf.closures legal run
+  exact ⟨source, byte_array_support_reads wf source⟩
 
 private abbrev DepsOut := DepsResult × parse.Input × DepsTodo
 private abbrev DepsJump := (parse.Input × DepsTodo) ⊕ DepsOut
@@ -220,6 +239,21 @@ private theorem ordinaryDepsStr :
   replace legal := deps_body_suffix legal inspect
   cases res <;> deps_continue after
 
+private theorem ordinaryDepsByteArray :
+    DepsNodeSpec parse.Input.check_dependencies_loop_loop ordinaryDepsSource ordinaryDepsTwin .ByteArray := by
+  open_deps_node ordinaryDepsSource ordinaryDepsTwin
+  have splitRun := MBody.evalWith_bind_ok run
+  clear run
+  obtain ⟨first, afterAction, actionRun, run⟩ := splitRun
+  have peeledRun := bind_body_ok actionRun
+  clear actionRun
+  obtain ⟨⟨res, next⟩, readTail, inspect, actionRun⟩ := peeledRun
+  obtain ⟨source, after⟩ := @byte_array_support_replay s next res own mid readTail wf legal inspect
+  rw [source, bind_ok]
+  simp only [Aeneas.Std.uncurry_apply_pair]
+  replace legal := deps_body_suffix legal inspect
+  cases res <;> deps_continue after
+
 private theorem ordinaryDepsProj (n i a : U32) :
     DepsNodeSpec parse.Input.check_dependencies_loop_loop ordinaryDepsSource ordinaryDepsTwin (.Proj n i a) := by
   open_deps_node ordinaryDepsSource ordinaryDepsTwin
@@ -258,6 +292,7 @@ private theorem ordinaryDepsNode (node : scope_backend.NodeView) :
   case Const n empty => exact ordinaryDepsConst n empty
   case Nat => exact ordinaryDepsNat
   case Str => exact ordinaryDepsStr
+  case ByteArray => exact ordinaryDepsByteArray
   case Proj n i a => exact ordinaryDepsProj n i a
   all_goals open_deps_node ordinaryDepsSource ordinaryDepsTwin
   case Bound _ | Free _ | «Sort» _ | App _ _ | Lam _ _ | Pi _ _ | Let _ _ _ =>
@@ -337,6 +372,21 @@ private theorem monotonicDepsStr :
   replace legal := deps_body_suffix legal inspect
   cases res <;> deps_continue after
 
+private theorem monotonicDepsByteArray :
+    DepsNodeSpec parse.Input.check_dependencies_monotonic_loop_loop monotonicDepsSource monotonicDepsTwin .ByteArray := by
+  open_deps_node monotonicDepsSource monotonicDepsTwin
+  have splitRun := MBody.evalWith_bind_ok run
+  clear run
+  obtain ⟨first, afterAction, actionRun, run⟩ := splitRun
+  have peeledRun := bind_body_ok actionRun
+  clear actionRun
+  obtain ⟨⟨res, next⟩, readTail, inspect, actionRun⟩ := peeledRun
+  obtain ⟨source, after⟩ := @byte_array_support_replay s next res own mid readTail wf legal inspect
+  rw [source, bind_ok]
+  simp only [Aeneas.Std.uncurry_apply_pair]
+  replace legal := deps_body_suffix legal inspect
+  cases res <;> deps_continue after
+
 private theorem monotonicDepsProj (n i a : U32) :
     DepsNodeSpec parse.Input.check_dependencies_monotonic_loop_loop monotonicDepsSource monotonicDepsTwin (.Proj n i a) := by
   open_deps_node monotonicDepsSource monotonicDepsTwin
@@ -367,6 +417,7 @@ private theorem monotonicDepsNode (node : scope_backend.NodeView) :
   case Const n empty => exact monotonicDepsConst n empty
   case Nat => exact monotonicDepsNat
   case Str => exact monotonicDepsStr
+  case ByteArray => exact monotonicDepsByteArray
   case Proj n i a => exact monotonicDepsProj n i a
   all_goals open_deps_node monotonicDepsSource monotonicDepsTwin
   case Bound _ | Free _ | «Sort» _ | App _ _ | Lam _ _ | Pi _ _ | Let _ _ _ =>
@@ -540,8 +591,7 @@ theorem parse.Input.check_dependencies_monotonic_loop_loop_src {s : parse.Input}
     rw [derefRun, bind_ok, scope_backend.Storage.view_node_src wf.packed wf.extra legal inspect, bind_ok]
     replace legal := deps_body_suffix legal inspect
     clear derefRun inspect
-    exact monotonicDepsNode node (s := s) (todo := todo) (own := o) (call := cc)
-      (mid := mid) (out := out) (tail := tail) wf legal ih run
+    close_deps_node monotonicDepsNode with [node, s, todo, o, cc, mid, out, tail, wf, legal, ih, run]
 
 /-- The wrapper returns the same dependency memo, traversal stack and verdict as the source. -/
 theorem parse.Input.check_dependencies_monotonic_loop_src {s : parse.Input} {todo : alloc.vec.Vec U32}

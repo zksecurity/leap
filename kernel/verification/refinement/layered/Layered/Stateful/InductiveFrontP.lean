@@ -1,5 +1,6 @@
 import Layered.Stateful.DeclareInstallP
 import Layered.Stateful.NativeBackingP
+import Layered.Check.PackageAuthorization
 
 /-! The recorded package-store prefix and literal checks of the generated inductive block. -/
 
@@ -136,13 +137,13 @@ private theorem recorded_core_frame {s : parse.Input} {t : term.Terms}
   have levelLength := congrArg List.length levelValues
   rw [arenaVals_length post.levels.mem, arenaVals_length phys.terms.levels.mem] at levelLength
   have packedHints : t.scope.hints.packed = s.t.scope.hints.packed := by
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h, _, _, _, _, _, _⟩ := kept
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h, _, _, _, _, _, _⟩ := kept
     exact h
   have hints := post.store.hints
   refine ⟨extend, rewind, nextCore, {
     terms := kept
     termBases := ⟨post.packing.packed, post.packing.extra, post.packing.level_args, post.packing.wide_masks,
-      post.packing.nats, post.packing.strs, post.packing.free_bounds, post.packing.levels, map⟩
+      post.packing.nats, post.packing.strs, post.packing.byte_arrays, post.packing.free_bounds, post.packing.levels, map⟩
     envBases := (BlockPackedFrame.refl s).envBases
     strsUtf8 := fun valid i value read => valid i value (rewind.2.2.1.strs i value read)
     displayUtf8 := id
@@ -176,11 +177,11 @@ theorem package_store_packed_backingP {s₁ s : parse.Input}
       Layered.Nbe.Physical.StoreInv W G checks s.env ∧
       ((checks.generation = none ∨ checks.generation = some s.context.generation) →
         ∀ kn, nbe.Known.new s.env s.context = .ok kn →
-          Layered.Nbe.WorldExtends W (staticWorld s.t s.env s.context kn))) ∧
+          Layered.Nbe.WorldExtends W (packageWorld s₁.env (staticWorld s.t s.env s.context kn)))) ∧
     RepStoreCore s rows ∧ BlockPackedFrame s₁ s := by
   obtain ⟨ctx, empty, seeded, staged, _, _, _, _, _, _, capture, ⟨_, seedRun⟩,
     selectRun, selectLegal, recordLegal, recorded, storeEq, shape⟩ := take_package_store_fieldsP legal run
-  obtain ⟨sameEnv, sameCtx, _, _, post, _⟩ :=
+  obtain ⟨sameEnv, sameCtx, _, known, post, holder⟩ :=
     take_package_store_frameP phys.terms.store phys.terms.levels phys.terms.inst envOK phys.keys.tables.2.1.base cached closed package base legal run
   have captureEq : ctx = s₁.context := by
     unfold parse.views.Input.context at capture
@@ -193,9 +194,12 @@ theorem package_store_packed_backingP {s₁ s : parse.Input}
       verdict_known := checks.verdict_known
       generation := checks.generation } := by
     rw [storeEq, stagedShape]
-  let world := staticWorld s.t s.env s.context s.context.known
+  let world := packageWorld s₁.env (staticWorld s.t s.env s.context s.context.known)
+  have entryHolder : EntryHolder s₁.env checks.verdict_known checks.native :=
+    EntryHolder.of_holder holder
   have native : Layered.Nbe.Physical.NativeOK world ⟨checks, s.env⟩ :=
-    VerdictsOK.nativeOK_static (sameEnv.symm ▸ sameCtx.symm ▸ post.verdicts)
+    EntryHolder.nativeOK_static entryHolder (known.trans (congrArg synthetic.Context.known sameCtx.symm))
+      (sameCtx.symm ▸ cached.1) (sameEnv.symm ▸ sameCtx.symm ▸ post.verdicts)
   have storeInv : Layered.Nbe.Physical.StoreInv world Layered.Nbe.Physical.Ghost.init checks s.env := by
     rw [storeShape] at native ⊢
     have inv := (Layered.Nbe.Physical.store_default_inv (W := world) (env := s.env) freshDefault).1
@@ -273,35 +277,16 @@ theorem package_store_split_runP {s₁ s : parse.Input} {g : RepGhost} {modelRow
       exact ⟨rfl, rfl, rfl, rfl, rfl⟩
   exact ⟨⟨empty, shape⟩, known, record, holder, package_store_tagP run, rewind, store, storeInv, core, packed⟩
 
-/-- The literal walk carries the receipt of `string_support_receipt_lit`. -/
-theorem check_string_walk_lit (s : parse.Input) (tables : NameTablesOK s.env)
-    (cached : s.string_package = true → ∀ nm ∈ strLitNames, Spelled s.env nm) :
-    ∀ (todo : alloc.vec.Vec U32)
-      (seen : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global)
-      (out : Sum parse.Input (core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.Input)),
-      parse.Input.check_string_literals_loop todo s seen = .ok out →
-        litOut out = { s with string_package := (litOut out).string_package } ∧
-          ((litOut out).string_package = true → ∀ nm ∈ strLitNames, Spelled s.env nm) := by
-  partial_induct parse.Input.check_string_literals_loop
-  intro loop ih todo seen out h
-  have receipt {r out} (hr : parse.Input.string_literal_support s = .ok (r, out)) :=
-    string_support_receipt_lit tables cached hr
-  unwind h using [receipt]
-  all_goals first
-    | exact ih _ _ _ h
-    | (cases Result.ok_injective h; exact ⟨rfl, cached⟩)
-    | (cases Result.ok_injective h; assumption)
-
-/-- A `check_string_literals` run changes only the string-package flag, and a set flag certifies that the fixed
-literal names are spelled in the entry environment. -/
-theorem check_string_literals_lit {s out : parse.Input} {root : U32}
+/-- The literal walk changes only the two package flags. Each set flag certifies the
+corresponding names in the entry environment. -/
+theorem check_literal_packages_lit {s out : parse.Input} {root : U32}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     (tables : NameTablesOK s.env)
-    (cached : s.string_package = true → ∀ nm ∈ strLitNames, Spelled s.env nm)
-    (run : s.check_string_literals root = .ok (r, out)) :
-    out = { s with string_package := out.string_package } ∧
-      (out.string_package = true → ∀ nm ∈ strLitNames, Spelled s.env nm) := by
-  unfold parse.Input.check_string_literals at run
+    (cached : CachedPackages s.env (packageFlags s))
+    (run : s.check_literal_packages root = .ok (r, out)) :
+    out = { s with byte_array_package := out.byte_array_package, string_package := out.string_package } ∧
+      CachedPackages s.env (packageFlags out) := by
+  unfold parse.Input.check_literal_packages at run
   by_cases hsp : s.string_package = true
   · rw [ite_eq_left hsp] at run
     cases Result.ok_injective run
@@ -310,26 +295,26 @@ theorem check_string_literals_lit {s out : parse.Input} {root : U32}
     obtain ⟨seen, _, run⟩ := bind_eq_ok run
     obtain ⟨y, _, run⟩ := bind_eq_ok run
     obtain ⟨lo, loopRun, run⟩ := bind_eq_ok run
-    have walk := check_string_walk_lit s tables cached _ _ lo loopRun
+    have walk := check_literal_walk _ _ _ lo loopRun tables cached
     cases lo with
     | inl i =>
       obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective run)
-      exact ⟨walk.1, walk.2⟩
+      exact ⟨walk.1, walk.2.1⟩
     | inr p =>
       obtain ⟨r', o'⟩ := p
       obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective run)
-      exact ⟨walk.1, walk.2⟩
+      exact ⟨walk.1, walk.2.1⟩
 
-/-- The literal loop changes only the string-package flag, and a set flag certifies that the fixed literal
+/-- The literal loop changes only the literal package flags, and a set flag certifies that the fixed literal
 names are spelled in the entry environment. -/
 theorem check_block_literals_loop0_lit {core : parse.Input}
     (tables : NameTablesOK core.env) :
     ∀ iter (input : parse.Input) s,
       inductive.check_block_literals_loop0 iter input = Result.ok s →
       input.env = core.env →
-      (input.string_package = true → ∀ nm ∈ strLitNames, Spelled core.env nm) →
-      litOut s = { input with string_package := (litOut s).string_package } ∧
-      ((litOut s).string_package = true → ∀ nm ∈ strLitNames, Spelled core.env nm) := by
+      CachedPackages core.env (packageFlags input) →
+      litOut s = { input with byte_array_package := (litOut s).byte_array_package, string_package := (litOut s).string_package } ∧
+      CachedPackages core.env (packageFlags (litOut s)) := by
   partial_induct inductive.check_block_literals_loop0
   intro loop ih iter input s h henv hcached
   obtain ⟨⟨o, iter1⟩, -, h1⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
@@ -342,28 +327,28 @@ theorem check_block_literals_loop0_lit {core : parse.Input}
     simp only at h1
     obtain ⟨⟨r, input1⟩, hcs, h2⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h1
     simp only [Aeneas.Std.uncurry_apply_pair] at h2
-    have hf := check_string_literals_lit (s := input) (henv.symm ▸ tables)
-      (fun (hh : input.string_package = true) => henv.symm ▸ hcached hh) hcs
+    have hf := check_literal_packages_lit (s := input) (henv.symm ▸ tables)
+      (by rw [henv]; exact hcached) hcs
     cases r with
     | Ok _ =>
       have henv1 : input1.env = core.env := by rw [hf.1]; exact henv
-      have hrec := ih iter1 input1 s h2 henv1 (fun hh => henv ▸ hf.2 hh)
+      have hrec := ih iter1 input1 s h2 henv1 (by rw [← henv]; exact hf.2)
       refine ⟨?_, hrec.2⟩
       rw [hrec.1, hf.1]
     | Err _ =>
       cases Result.ok_injective h2
-      refine ⟨hf.1, fun hh => henv ▸ hf.2 hh⟩
+      exact ⟨hf.1, by rw [← henv]; exact hf.2⟩
 
-/-- `inductive.check_block_literals` at `.Generated` changes only the string-package flag, and a set flag
+/-- `inductive.check_block_literals` at `.Generated` changes only the literal package flags, and a set flag
 certifies that the fixed literal names are spelled in the entry environment. -/
 theorem check_block_literals_lit {s s' : parse.Input} {inds : Slice inductive.Ind}
     {ctors : Slice inductive.Ctor}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     (tables : NameTablesOK s.env)
-    (cached : s.string_package = true → ∀ nm ∈ strLitNames, Spelled s.env nm)
+    (cached : CachedPackages s.env (packageFlags s))
     (hcall : inductive.check_block_literals s inds ctors .Generated = .ok (r, s')) :
-    s' = { s with string_package := s'.string_package } ∧
-      (s'.string_package = true → ∀ nm ∈ strLitNames, Spelled s.env nm) := by
+    s' = { s with byte_array_package := s'.byte_array_package, string_package := s'.string_package } ∧
+      CachedPackages s.env (packageFlags s') := by
   unfold inductive.check_block_literals at hcall
   unwind hcall
   all_goals first
@@ -371,7 +356,7 @@ theorem check_block_literals_lit {s s' : parse.Input} {inds : Slice inductive.In
        exact check_block_literals_loop0_lit (core := s) tables _ s _ ‹_› rfl cached)
 
 /-- A `.Generated` `check_block_literals` call that returns keeps the literal admission: it changes only the
-string-package flag, and a flipped flag certifies the literal names. -/
+literal package flags, and a flipped flag certifies the literal names. -/
 theorem check_block_literals_litAdmission {s s' : parse.Input} {rows : U32 → Option env.Decl}
     {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
@@ -379,24 +364,27 @@ theorem check_block_literals_litAdmission {s s' : parse.Input} {rows : U32 → O
     (hcall : inductive.check_block_literals s inds ctors .Generated = .ok (r, s')) :
     Layered.Session.LiteralAdmission s' := by
   obtain ⟨sp, hsp⟩ := check_block_literals_spk hcall
-  have lit := check_block_literals_lit hp.keys.tables hadm.cached hcall
-  refine ⟨fun hf nm hmem => ?_, fun root nm hdep hlt => ?_⟩
-  · rw [hsp]
-    exact lit.2 hf nm hmem
+  have lit := check_block_literals_lit hp.keys.tables hadm.packages hcall
+  have envEq : s'.env = s.env := by rw [hsp]
+  refine ⟨?_, ?_, fun root nm hdep hlt => ?_⟩
+  · rw [envEq]
+    exact lit.2.1
+  · rw [envEq]
+    exact lit.2.2
   · rw [hsp] at hdep hlt ⊢
     exact hadm.memo root nm hdep hlt
 
 open Leap.Host.Occurrence Leap.Host.Accessors in
-private theorem check_string_literals_src_of_fields {inp input input1 : parse.Input}
+private theorem check_literal_packages_src_of_fields {inp input input1 : parse.Input}
     {rows : U32 → Option env.Decl} {d : U32}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (hp : RepStoreCore inp rows) (hv : BlockViewReads inp)
     (ht : input.t = inp.t) (henv : input.env = inp.env) (hvw : input.views = inp.views)
     (legal : AllReplies (LegalReply pureClosures o) q)
-    (clRun : (Twin.Body.Kernel.parse.Input.check_string_literals input d).eval
-      (Twin.Body.Kernel.parse.Input.check_string_literals input d).entry q = Result.ok ((r, input1), rest)) :
-    input.check_string_literals d = Result.ok (r, input1) := by
+    (clRun : (Twin.Body.Kernel.parse.Input.check_literal_packages input d).eval
+      (Twin.Body.Kernel.parse.Input.check_literal_packages input d).entry q = Result.ok ((r, input1), rest)) :
+    input.check_literal_packages d = Result.ok (r, input1) := by
   have hpk : ArenaWF input.t.scope.packed := by rw [ht]; exact hp.terms.store.terms.store.packed
   have hex : ArenaWF input.t.scope.extra := by rw [ht]; exact hp.terms.store.terms.store.extra
   have hla : ArenaWF input.t.scope.level_args := by rw [ht]; exact hp.terms.store.terms.store.level_args
@@ -413,7 +401,7 @@ private theorem check_string_literals_src_of_fields {inp input input1 : parse.In
   have hcl : ∀ current, input.views.current = some current →
       FlatBaseOK GetKind.VecU64.kind.record input.views.closures := by
     rw [hvw]; exact hv.closures
-  exact parse.Input.check_string_literals_src hpk hex hla hlv hnm hnmM hdcM hcl legal clRun
+  exact parse.Input.check_literal_packages_src hpk hex hla hlv hnm hnmM hdcM hcl legal clRun
 
 open Leap.Host.Occurrence Leap.Host.Accessors in
 theorem check_block_literals_loop0_src {inp : parse.Input} {rows : U32 → Option env.Decl}
@@ -454,13 +442,13 @@ theorem check_block_literals_loop0_src {inp : parse.Input} {rows : U32 → Optio
     dsimp only
     obtain ⟨⟨r, input1⟩, midB, bodyRun, run⟩ := Occurrence.MBody.evalWith_bind_ok run
     have clRun := Occurrence.MBody.evalWith_ofBody_ok bodyRun
-    have srcEq := check_string_literals_src_of_fields hp hv ht henv hvw legal clRun
+    have srcEq := check_literal_packages_src_of_fields hp hv ht henv hvw legal clRun
     obtain ⟨uB, preB⟩ := body_prefix _ _ clRun
     have legalB := allReplies_suffix (preB ▸ legal)
     rw [srcEq, bind_ok]
     cases r with
     | Ok u =>
-      obtain ⟨sp, hsp⟩ := check_string_literals_spk srcEq
+      obtain ⟨sp, hsp⟩ := check_literal_packages_spk srcEq
       have ht1 : input1.t = inp.t := by rw [hsp]; exact ht
       have henv1 : input1.env = inp.env := by rw [hsp]; exact henv
       have hvw1 : input1.views = inp.views := by rw [hsp]; exact hvw
@@ -500,10 +488,10 @@ theorem check_block_literals_src {inp s' : parse.Input} {rows : U32 → Option e
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h1)
     rfl
 
-/-- S0 literal check on the generated run (`inductive.rs:838-853`, `.Generated`): a run on a legal cursor is
-the source call for the same result and input (so it changes only the string-package flag,
+/-- S0 literal check on the generated run (`inductive.check_block_literals`, `.Generated`): a run on a legal cursor is
+the source call for the same result and input (so it changes only the literal package flags,
 `check_block_literals_spk`), and an accepting run keeps the literal admission of its input. The common core and the
-view reads supply the guarded backing of the row T transfer of `check_string_literals`; on a false-to-true flag change the
+view reads supply the guarded backing of the row T transfer of `check_literal_packages`; on a false-to-true flag change the
 common core's key tables and the flag receipt certify the literal names. -/
 theorem check_block_literals_runP {s s' : parse.Input} {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor}
     {rows : U32 → Option env.Decl} {o : Option InputId} {q : Cursor pureSignature}
@@ -638,7 +626,7 @@ private theorem validate_rules_src {s : parse.Input} {rows : U32 → Option env.
       exact ih () _ _ _ _ (MBody.evalWith_call_ok run0) (sameEnv.trans env0) (sameViews.trans views0)
         (sameT ▸ scope0) (sameT ▸ levels0) legal1
 
-/-- `inductive.validate_all` (`inductive.rs:1038-1055`): a returning legal twin run is the source's result. Each used
+/-- `inductive.validate_all`: a returning legal twin run is the source's result. Each used
 row is looked up, the dependencies of its type and of every rule right-hand side are walked, and the row is validated
 against the reserved signatures on the updated input. -/
 theorem inductive.validate_all_src {s out : parse.Input} {rows : U32 → Option env.Decl}

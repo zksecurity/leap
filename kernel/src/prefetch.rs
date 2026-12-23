@@ -15,7 +15,10 @@ impl Source for Prefetch {
         if !spent.is_empty() {
             let _ = self.recycle.send(spent);
         }
-        self.blocks.recv().expect("input reader disconnected")
+        match self.blocks.recv() {
+            Ok(block) => block,
+            Err(_) => Err("input reader panicked".into()),
+        }
     }
 }
 

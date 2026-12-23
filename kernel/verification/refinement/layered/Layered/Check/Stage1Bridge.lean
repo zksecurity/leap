@@ -60,6 +60,7 @@ def retagHead (S_new : Std.U32 → Bool) : CHead → CHead
   | .const n us c => .const n us (retagClass S_new n c)
   | .proj o f r => .proj o f (retagVal S_new r)
   | .stuck fn => .stuck (retagVal S_new fn)
+  | .letVal v ty => .letVal (retagVal S_new v) (retagVal S_new ty)
 
 def retagVal (S_new : Std.U32 → Bool) : CVal → CVal
   | .neutral h args => .neutral (retagHead S_new h) (retagSpine S_new args)
@@ -396,6 +397,7 @@ theorem retagHead_below (S_new : Std.U32 → Bool) (k : Nat) :
   | .const _ _ _, .const => .const
   | .proj _ _ recv, .proj hr => .proj (retagVal_below S_new k recv hr)
   | .stuck fn, .stuck hf => .stuck (retagVal_below S_new k fn hf)
+  | .letVal v ty, .letVal hv hty => .letVal (retagVal_below S_new k v hv) (retagVal_below S_new k ty hty)
 
 theorem retagSpine_below (S_new : Std.U32 → Bool) (k : Nat) :
     ∀ xs : List CVal, (∀ a ∈ xs, a.Below k) → ∀ a ∈ retagSpine S_new xs, a.Below k
@@ -544,6 +546,15 @@ theorem retagHead_names_iff (node : Std.U32 → Option expr_ast.Node) (S_new : S
   | .stuck fn, c =>
       ⟨fun h => by cases h with | stuck h1 => exact .stuck ((retagVal_names_iff node S_new fn c).mp h1),
        fun h => by cases h with | stuck h1 => exact .stuck ((retagVal_names_iff node S_new fn c).mpr h1)⟩
+  | .letVal v ty, c =>
+      ⟨fun h => by
+          cases h with
+          | letVal h1 => exact .letVal ((retagVal_names_iff node S_new v c).mp h1)
+          | letTy h1 => exact .letTy ((retagVal_names_iff node S_new ty c).mp h1),
+       fun h => by
+          cases h with
+          | letVal h1 => exact .letVal ((retagVal_names_iff node S_new v c).mpr h1)
+          | letTy h1 => exact .letTy ((retagVal_names_iff node S_new ty c).mpr h1)⟩
 termination_by structural h => h
 
 theorem retagVal_names_iff (node : Std.U32 → Option expr_ast.Node) (S_new : Std.U32 → Bool) :
@@ -616,6 +627,7 @@ mutual
 theorem retagHead_clean_iff (W : World) (H S : Std.U32 → Bool) (F : Nat → Prop) :
     ∀ h : CHead, CleanHead (rekindWorld H W) S F (retagHead H h) ↔ CleanHead W S F h
   | .rigid _ ty => retagVal_clean_iff W H S F ty
+  | .letVal v ty => and_congr (retagVal_clean_iff W H S F v) (retagVal_clean_iff W H S F ty)
   | .loc _ _ ty _ => by
       simp only [retagHead, CleanHead, retagVal_clean_iff W H S F ty, cleanTerm_rekind_iff]
   | .const _ _ _ => Iff.rfl
@@ -682,6 +694,8 @@ theorem retagHead_maskHead_comm (W : World) (H S : Std.U32 → Bool) (F : Nat �
     ∀ h : CHead,
       retagHead H (maskHead W S F h) = maskHead (rekindWorld H W) S F (retagHead H h)
   | .rigid _ ty => by simp only [maskHead, retagHead, retagVal_maskVal_comm W H S F ty]
+  | .letVal v ty => by
+      simp only [maskHead, retagHead, retagVal_maskVal_comm W H S F v, retagVal_maskVal_comm W H S F ty]
   | .loc _ _ ty _ => by simp only [maskHead, retagHead, retagVal_maskVal_comm W H S F ty]
   | .const _ _ _ => rfl
   | .proj _ _ recv => by simp only [maskHead, retagHead, retagVal_maskVal_comm W H S F recv]
@@ -874,6 +888,7 @@ theorem sameHead_retag {W : World} {S_new : Std.U32 → Bool} (hS1 : Stage1World
     exact ⟨rfl, rfl, hS1.classFits_retag hf1, hS1.classFits_retag hf2⟩
   · rcases hs with ⟨rfl, rfl, rfl⟩; exact ⟨rfl, rfl, rfl⟩
   · subst hs; rfl
+  · rcases hs with ⟨rfl, rfl⟩; exact ⟨rfl, rfl⟩
 
 theorem neutralApp_retag {W : World} {S_new : Std.U32 → Bool} (hS1 : Stage1World W S_new)
     {h : CHead} {args : List CVal} {a : CVal} (hna : NeutralApplication W h args a) :
@@ -1110,6 +1125,7 @@ theorem tagRel_retag {W : World} {S_new : Std.U32 → Bool} (hS1 : Stage1World W
   | const hf1 hf2 => exact .const (hS1.classFits_retag hf1) (hS1.classFits_retag hf2)
   | proj _ ih => exact .proj ih
   | stuck _ ih => exact .stuck ih
+  | letVal _ _ ihv iht => exact .letVal ihv iht
   | nil => exact .nil
   | cons _ _ ih1 ih2 => exact .cons ih1 ih2
   | env _ ih => exact .env ih
@@ -1306,6 +1322,7 @@ theorem derives_rekind_stage1 {W : World} {S_new : Std.U32 → Bool}
   | whnfStep _ _ ih1 ih2 => exact .whnfStep ih1 ih2
   | stepLocal _ _ h3 ih1 ih2 =>
     exact .stepLocal ih1 ih2 (by simp [retagCtx, retagLocals, h3, retagLocal])
+  | stepLet _ ih => exact .stepLet ih
   | stepProj _ _ _ ih1 ih2 ih3 => exact .stepProj ih1 ih2 ih3
   | stepNative h1 h2 h3 _ _ h6 ih1 ih2 =>
     have hfn := hS1.not_new_of_cls_ne_ind h1 ⟨(fun h => by cases h), (fun h => by cases h)⟩
@@ -1461,20 +1478,18 @@ theorem derives_rekind_stage1 {W : World} {S_new : Std.U32 → Bool}
   | convProof h1 h2 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 =>
     exact .convProof (fun h => h1 ((isTypeOrLit_retag_iff S_new _).mp h))
       (fun h => h2 ((isTypeOrLit_retag_iff S_new _).mp h)) ih1 ih2 ih3 ih4 ih5
-  | convEta _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ _ _ _ _
-      ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14 =>
+  | convEta _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _
+      ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 =>
     exact .convEta ih1 ih2 ((isPi_retag_iff S_new _).mpr h3) ih3 ih4 ih5 ih6
       (retagEnv_below S_new _ _ h8) (retagVal_below S_new _ _ h9) (retagVal_below S_new _ _ h10)
       (retagVal_below S_new _ _ h11) (retagVal_below S_new _ _ h12)
-      ih7 ih8 (by dsimp only [RekindMotive, retagForm] at ih9; rw [retagEnv_push] at ih9; exact ih9)
-      ih10 ih11 ih12 ih13 ih14
-  | convEtaR _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ _ _ _ _
-      ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14 =>
+      ih7 ih8 ih9 ih10
+  | convEtaR _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _
+      ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 =>
     exact .convEtaR ih1 ih2 ((isPi_retag_iff S_new _).mpr h3) ih3 ih4 ih5 ih6
       (retagEnv_below S_new _ _ h8) (retagVal_below S_new _ _ h9) (retagVal_below S_new _ _ h10)
       (retagVal_below S_new _ _ h11) (retagVal_below S_new _ _ h12)
-      ih7 ih8 (by dsimp only [RekindMotive, retagForm] at ih9; rw [retagEnv_push] at ih9; exact ih9)
-      ih10 ih11 ih12 ih13 ih14
+      ih7 ih8 ih9 ih10
   | convNatL h1 _ ih => exact .convNatL (hS1.natCtor_retag h1) ih
   | convNatR h1 _ ih => exact .convNatR (hS1.natCtor_retag h1) ih
   | convStructEta _ ih => exact .convStructEta ih
@@ -1569,6 +1584,7 @@ theorem derives_rekind_stage1 {W : World} {S_new : Std.U32 → Bool}
       (fun hg => ⟨fun hu => (rekindDecl_safe S_new n d).mpr ((h3 hg).1 hu), (h3 hg).2⟩) ih
   | headProj _ _ ih1 ih2 => exact .headProj ih1 ih2
   | headStuck _ ih => exact .headStuck ih
+  | headLet => exact .headLet
   | inferBound h1 h2 _ ih => exact .inferBound h1 (by simp [retagEnv_cell, h2]) ih
   | @inferFree Δ g σ e i lid l h1 h2 h3 =>
     exact .inferFree (lid := lid) (l := retagLocal S_new l) h1 (by simp [retagCtx, retagLocals, h2]) h3
@@ -1611,7 +1627,12 @@ theorem derives_rekind_stage1 {W : World} {S_new : Std.U32 → Bool}
   | letIO h1 _ _ ih1 ih2 =>
     exact .letIO h1 ih1 (by simpa [RekindMotive, retagForm, retagEnv_push] using ih2)
   | letFull h1 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
-    exact .letFull h1 ih1 ih2 ih3 ih4 ih5 ih6 ih7 (by simpa [RekindMotive, retagForm, retagEnv_push] using ih8)
+    simp only [RekindMotive, retagForm] at ih8
+    split at ih8
+    · exact .letFull (wrapped := true) h1 ih1 ih2 ih3 ih4 ih5 ih6 ih7 (by
+        simpa [retagEnv_push, retagVal, retagHead, retagSpine] using ih8)
+    · exact .letFull (wrapped := false) h1 ih1 ih2 ih3 ih4 ih5 ih6 ih7 (by
+        simpa [retagEnv_push] using ih8)
   | inferProj h1 _ _ _ ih1 ih2 ih3 => exact .inferProj h1 ih1 ih2 ih3
   | ioOfFull _ ih => exact .ioOfFull ih
   | vSortIO => exact .vSortIO
@@ -2073,6 +2094,7 @@ theorem derives_rekind_sound {W : World} {S_new : Std.U32 → Bool} {g : GenCont
   | whnfStep _ _ ih1 ih2 => exact Layered.Nbe.Sound.sound_whnfStep ih1 ih2
   | stepLocal _ _ h3 ih1 ih2 =>
     exact Layered.Nbe.Sound.sound_stepLocal ih1 ih2 (by dsimp only [retagCtx, retagLocals]; rw [h3]; rfl)
+  | stepLet _ ih => exact Layered.Nbe.Sound.sound_stepLet ih
   | stepProj _ _ _ ih1 ih2 ih3 => exact Layered.Nbe.Sound.sound_stepProj ih1 ih2 ih3
   | stepNative h1 h2 h3 _ _ h6 ih1 ih2 =>
     exact Layered.Nbe.Sound.sound_stepNative hkm
@@ -2172,16 +2194,16 @@ theorem derives_rekind_sound {W : World} {S_new : Std.U32 → Bool} {g : GenCont
     exact Layered.Nbe.Sound.sound_convNatPred (Stage1World.natPredV_retag h1) (Stage1World.natPredV_retag h2) ih1 ih2
   | convProof _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 =>
     exact Layered.Nbe.Sound.sound_convProof ih1 ih2 ih3 ih4 ih5
-  | convEta _ _ h3 _ _ _ _ h8 h9 _ h11 _ _ _ _ _ _ _ _ _
-      ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14 =>
+  | convEta _ _ h3 _ _ _ _ h8 h9 _ h11 _ _ _ _ _
+      ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 =>
     exact Layered.Nbe.Sound.sound_convEta ih1 ih2 ((isPi_retag_iff S_new _).mpr h3) ih3 ih4 ih5 ih6
       (retagEnv_below S_new _ _ h8) (retagVal_below S_new _ _ h9) (retagVal_below S_new _ _ h11)
-      ih7 ih8 (motive_cast (congrArg (fun σ => Form.infer .full σ _ _) (retagEnv_push_rigid S_new _ _ _)) ih9) ih10 ih11 ih12 ih13 ih14
-  | convEtaR _ _ h3 _ _ _ _ h8 h9 _ h11 _ _ _ _ _ _ _ _ _
-      ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14 =>
+      ih7 ih8 ih9 ih10
+  | convEtaR _ _ h3 _ _ _ _ h8 h9 _ h11 _ _ _ _ _
+      ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 =>
     exact Layered.Nbe.Sound.sound_convEtaR ih1 ih2 ((isPi_retag_iff S_new _).mpr h3) ih3 ih4 ih5 ih6
       (retagEnv_below S_new _ _ h8) (retagVal_below S_new _ _ h9) (retagVal_below S_new _ _ h11)
-      ih7 ih8 (motive_cast (congrArg (fun σ => Form.infer .full σ _ _) (retagEnv_push_rigid S_new _ _ _)) ih9) ih10 ih11 ih12 ih13 ih14
+      ih7 ih8 ih9 ih10
   | convNatL h1 _ ih => exact Layered.Nbe.Sound.sound_convNatL (hS1.natCtor_retag h1) ih
   | convNatR h1 _ ih => exact Layered.Nbe.Sound.sound_convNatR (hS1.natCtor_retag h1) ih
   | convStructEta _ ih => exact Layered.Nbe.Sound.sound_convStructEta ih
@@ -2268,6 +2290,7 @@ theorem derives_rekind_sound {W : World} {S_new : Std.U32 → Bool} {g : GenCont
       (by rw [rekindDecl_params]; exact h2) (by rw [rekindDecl_params]; exact retagEnv_isRoot (S_new := S_new) h3)
       (motive_cast (congrArg (fun ty => Form.eval _ ty _) (rekindDecl_ty S_new n d).symm) ih)
   | headRigid => exact Layered.Nbe.Sound.sound_headRigid
+  | headLet => exact Layered.Nbe.Sound.sound_headLet
   | headLoc => exact Layered.Nbe.Sound.sound_headLoc
   | @headConst Δ g n us c d T h1 h2 h3 _ ih =>
     exact Layered.Nbe.Sound.sound_headConst (d := rekindDecl S_new n d) (by dsimp only [rekindWorld]; rw [h1]; rfl)
@@ -2339,7 +2362,8 @@ theorem derives_rekind_sound {W : World} {S_new : Std.U32 → Bool} {g : GenCont
     exact Layered.Nbe.Sound.sound_letIO h1 ih1 (motive_cast (congrArg (fun σ => Form.infer .io σ _ _) (retagEnv_push S_new _ _)) ih2)
   | letFull h1 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
     exact Layered.Nbe.Sound.sound_letFull h1 ih1 ih2 ih3 ih4 ih5 ih6 ih7
-      (motive_cast (congrArg (fun σ => Form.infer .full σ _ _) (retagEnv_push S_new _ _)) ih8)
+      (motive_cast (congrArg (fun σ => Form.infer .full σ _ _)
+        ((retagEnv_push S_new _ _).trans (congrArg _ (apply_ite (retagVal S_new) _ _ _)))) ih8)
   | inferProj h1 _ _ _ ih1 ih2 ih3 => exact Layered.Nbe.Sound.sound_inferProj h1 ih1 ih2 ih3
   | ioOfFull _ ih => exact Layered.Nbe.Sound.sound_ioOfFull ih
   | vSortIO => exact Layered.Nbe.Sound.sound_vSortIO
@@ -2527,23 +2551,24 @@ theorem derives_inferFull_app_inv {W : World} {Δ : Ctx} {σ : CEnv} {e f a : St
 /-- Inversion of `.infer .full σ e τ` on a `Let` node (`W.node e = some (.Let t v b)`). -/
 theorem derives_inferFull_let_inv {W : World} {Δ : Ctx} {σ : CEnv} {e t v b : Std.U32} {τ : CVal}
     (h : Derives W Δ (.infer .full σ e τ)) (hnd : W.node e = some (.Let t v b)) :
-    ∃ σ' tt u vt tv x,
+    ∃ σ' tt u vt tv, ∃ wrapped : Bool, ∃ x,
       Agree W e σ' σ ∧ σ'.Restricts σ ∧
       Derives W Δ (.infer .full σ' t tt) ∧ Derives W Δ (.whnf tt (.sort u)) ∧
       Derives W Δ (.infer .full σ' v vt) ∧ Derives W Δ (.eval σ' t tv) ∧
       (Derives W Δ (.conv tv vt) ∨ Derives W Δ (.conv vt tv)) ∧
-      Derives W Δ (.eval σ' v x) ∧ Derives W Δ (.infer .full (σ'.push x) b τ) := by
+      Derives W Δ (.eval σ' v x) ∧
+      Derives W Δ (.infer .full (σ'.push (if wrapped then .neutral (.letVal x tv) List.nil else x)) b τ) := by
   generalize hf : Form.infer .full σ e τ = fm at h
   induction h generalizing σ with
   | inferAgree ha hr _ ih =>
     cases hf
-    obtain ⟨σ', tt, u, vt, tv, x, ha', hr', h1, h2, h3, h4, h5, h6, h7⟩ := ih rfl
-    exact ⟨σ', tt, u, vt, tv, x,
+    obtain ⟨σ', tt, u, vt, tv, wrapped, x, ha', hr', h1, h2, h3, h4, h5, h6, h7⟩ := ih rfl
+    exact ⟨σ', tt, u, vt, tv, wrapped, x,
       ⟨ha'.1.trans ha.1, fun i hna => (ha'.2 i hna).trans (ha.2 i hna)⟩,
       hr'.trans hr, h1, h2, h3, h4, h5, h6, h7⟩
-  | @letFull _ _ _ _ _ _ _ _ _ _ dir _ _ h1 h2 h3 h4 h5 h6 h7 h8 h9 =>
+  | @letFull _ _ _ _ _ _ _ _ _ _ dir wrapped _ _ h1 h2 h3 h4 h5 h6 h7 h8 h9 =>
     cases hf; rw [hnd] at h1; cases h1
-    refine ⟨_, _, _, _, _, _, ⟨rfl, fun _ _ => rfl⟩, .refl _, h2, h3, h4, h5, ?_, h8, h9⟩
+    refine ⟨_, _, _, _, _, wrapped, _, ⟨rfl, fun _ _ => rfl⟩, .refl _, h2, h3, h4, h5, ?_, h8, h9⟩
     cases dir
     · exact .inr (h7 rfl)
     · exact .inl (h6 rfl)

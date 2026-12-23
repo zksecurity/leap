@@ -5779,12 +5779,12 @@ axiom flat.mapped.Mapped.Insts.CoreCloneClone.clone
   : flat.mapped.Mapped → Result flat.mapped.Mapped
 
 /-- [leap_kernel::parse::artifact::io::section_hash]:
-    Source: 'src/artifact/io.rs', lines 17:0-19:1 -/
+    Source: 'src/artifact/io.rs', lines 21:0-23:1 -/
 axiom parse.artifact.io.section_hash
   : Slice Std.U8 → Result (Array Std.U8 32#usize)
 
 /-- [leap_kernel::parse::catch_worker]:
-    Source: 'src/parse.rs', lines 3569:0-3571:1 -/
+    Source: 'src/parse.rs', lines 3571:0-3573:1 -/
 axiom parse.catch_worker
   {S : Type _} {O : Type _} {R : Type _} {F : Type _}
   (coreopsfunctionFnOnceFPairSMut0ORInst : core.ops.function.FnOnce F (S × O)
@@ -5940,14 +5940,14 @@ axiom main : Result Unit
 axiom snapshot.thaw.refused : Str → Result core.io.error.Error
 
 /-- [leap_kernel::prefetch::{impl leap_kernel::ingest::Source for leap_kernel::prefetch::Prefetch}::next]:
-    Source: 'src/prefetch.rs', lines 14:4-19:5 -/
+    Source: 'src/prefetch.rs', lines 14:4-22:5 -/
 axiom prefetch.Prefetch.Insts.Leap_kernelIngestSource.next
   :
   prefetch.Prefetch → alloc.vec.Vec Std.U8 → Result ((core.result.Result
     (Option (alloc.vec.Vec Std.U8)) String) × prefetch.Prefetch)
 
 /-- [leap_kernel::snapshot::path]:
-    Source: 'src/snapshot.rs', lines 41:0-46:1
+    Source: 'src/snapshot.rs', lines 44:0-49:1
     Visibility: public -/
 axiom snapshot.path : std.path.Path → Result std.path.PathBuf
 

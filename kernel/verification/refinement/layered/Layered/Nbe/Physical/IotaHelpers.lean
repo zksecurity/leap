@@ -1,7 +1,7 @@
 import Layered.Nbe.Physical.PureHelpers
 import Layered.Nbe.Physical.Contracts
 import LeapRefinement.Host.PureRun
-import LeapRefinement.Host.Twin.Bodies.L015_0
+import LeapRefinement.Host.Twin.Bodies.L016_1
 import Layered.Nbe.Physical.CoreBodiesC2
 
 /-!
@@ -226,7 +226,7 @@ theorem k_constructor_step {W : World} {fs : Proof.Core.Functions}
               | const hlvls =>
                 rename_i targs us
                 obtain ⟨bvs, hbvs, hforBvs⟩ := SpineHandles.of_reads hspR
-                obtain ⟨_, hNeuU⟩ := hp2.inv.neuOrigin tyW (.Const i ls ci) sp bvs hsv hbvs
+                obtain ⟨_, hNeuU, _⟩ := hp2.inv.neuOrigin tyW (.Const i ls ci) sp bvs hsv hbvs
                 obtain ⟨i1, hi1, h⟩ := bind_eq_ok h
                 simp only [lift, bind_ok] at h
                 have hi1Eq : i1.val = bvs.length := view_spine_len_spec hvw hbvs hi1
@@ -499,7 +499,7 @@ theorem k_constructor_stepP {W : World} {c : PureClosures} {own : Option InputId
               | const hlvls =>
                 rename_i targs us
                 obtain ⟨bvs, hbvs, hforBvs⟩ := SpineHandles.of_reads hspR
-                obtain ⟨_, hNeuU⟩ := hp2.inv.neuOrigin tyW (.Const i ls ci) sp bvs hsv hbvs
+                obtain ⟨_, hNeuU, _⟩ := hp2.inv.neuOrigin tyW (.Const i ls ci) sp bvs hsv hbvs
                 obtain ⟨vwB, hvwB, h⟩ := bind_lift_ok h
                 have hvwBv : vwB = vw := Result.ok_injective (hvwB.symm.trans hvw)
                 obtain ⟨i1, hi1, h⟩ := bind_lift_ok h
@@ -1018,7 +1018,7 @@ theorem structure_eta_step {W : World} {fs : Proof.Core.Functions}
                   | const hlvls =>
                     rename_i targs us
                     obtain ⟨bvs, hbvs, hforBvs⟩ := SpineHandles.of_reads hspR
-                    obtain ⟨_, hNeuU⟩ := hp2.inv.neuOrigin tyW (.Const i ls ci) sp bvs hsv3 hbvs
+                    obtain ⟨_, hNeuU, _⟩ := hp2.inv.neuOrigin tyW (.Const i ls ci) sp bvs hsv3 hbvs
                     obtain ⟨⟨rDecl, enD⟩, hrDecl, h⟩ := bind_eq_ok h
                     obtain ⟨hpD, hokD⟩ := hp2.inv.of_decl hrDecl
                     cases rDecl with
@@ -1799,7 +1799,7 @@ theorem constructor_of_family_step {W : World} {fs : Proof.Core.Functions}
             | const helR =>
               rename_i iargs eus
               obtain ⟨eVs, heVs, hforE⟩ := SpineHandles.of_reads hespR
-              obtain ⟨_, hNeuU⟩ := hp1.inv.neuOrigin expW (.Const induct el cls) esp eVs hsv heVs
+              obtain ⟨_, hNeuU, _⟩ := hp1.inv.neuOrigin expW (.Const induct el cls) esp eVs hsv heVs
               obtain ⟨iLen, hiLen, h⟩ := bind_eq_ok h
               simp only [lift, bind_ok] at h
               have hiLenEq : iLen.val = eVs.length := view_spine_len_spec hvw heVs hiLen
@@ -1962,7 +1962,7 @@ theorem constructor_of_family_stepP {W : World} {c : PureClosures} {own : Option
             | const helR =>
               rename_i iargs eus
               obtain ⟨eVs, heVs, hforE⟩ := SpineHandles.of_reads hespR
-              obtain ⟨_, hNeuU⟩ := hp1.inv.neuOrigin expW (.Const induct el cls) esp eVs hsv heVs
+              obtain ⟨_, hNeuU, _⟩ := hp1.inv.neuOrigin expW (.Const induct el cls) esp eVs hsv heVs
               obtain ⟨vwB, hvwB, h⟩ := bind_lift_ok h
               have hvwBv : vwB = vw := Result.ok_injective (hvwB.symm.trans hvw)
               obtain ⟨iLen, hiLen, h⟩ := bind_lift_ok h
@@ -2256,8 +2256,8 @@ theorem same_family_instance_step {W : World} {fs : Proof.Core.Functions}
                         rename_i eargs eus
                         obtain ⟨aVs, haVs, hforA⟩ := SpineHandles.of_reads haspR
                         obtain ⟨eVs, heVs, hforE⟩ := SpineHandles.of_reads hespR
-                        obtain ⟨_, hNeuAU⟩ := hp2.inv.neuOrigin actW (.Const an al c1) asp aVs hsv1 haVs
-                        obtain ⟨_, hNeuEU⟩ := hp2.inv.neuOrigin expW (.Const an el c2) esp eVs hsv2 heVs
+                        obtain ⟨_, hNeuAU, _⟩ := hp2.inv.neuOrigin actW (.Const an al c1) asp aVs hsv1 haVs
+                        obtain ⟨_, hNeuEU, _⟩ := hp2.inv.neuOrigin expW (.Const an el c2) esp eVs hsv2 heVs
                         obtain ⟨i1, hi1, h⟩ := bind_eq_ok h
                         obtain ⟨i2, hi2, h⟩ := bind_eq_ok h
                         have hi1Eq : i1.val = aVs.length := view_spine_len_spec hvw haVs hi1
@@ -2679,7 +2679,7 @@ theorem structure_eta_stepP {W : World} {cl : PureClosures} {own : Option InputI
                   | const hlvls =>
                     rename_i targs us
                     obtain ⟨bvs, hbvs, hforBvs⟩ := SpineHandles.of_reads hspR
-                    obtain ⟨_, hNeuU⟩ := hp2.inv.neuOrigin tyW (.Const i ls ci) sp bvs hsv3 hbvs
+                    obtain ⟨_, hNeuU, _⟩ := hp2.inv.neuOrigin tyW (.Const i ls ci) sp bvs hsv3 hbvs
                     obtain ⟨⟨rDecl, enD⟩, qDecl, declRun, afterDecl⟩ := bind_body_ok whnfView
                     have hrDecl := hDeclSrc hp2.inv legalWh (bodyAt_of declRun)
                     have legalDecl : AllReplies (LegalReply cl own) qDecl := by
@@ -2962,8 +2962,8 @@ theorem same_family_instance_stepP {W : World} {c : PureClosures} {own : Option 
                         rename_i eargs eus
                         obtain ⟨aVs, haVs, hforA⟩ := SpineHandles.of_reads haspR
                         obtain ⟨eVs, heVs, hforE⟩ := SpineHandles.of_reads hespR
-                        obtain ⟨_, hNeuAU⟩ := hp2.inv.neuOrigin actW (.Const an al c1) asp aVs hsv1 haVs
-                        obtain ⟨_, hNeuEU⟩ := hp2.inv.neuOrigin expW (.Const an el c2) esp eVs hsv2 heVs
+                        obtain ⟨_, hNeuAU, _⟩ := hp2.inv.neuOrigin actW (.Const an al c1) asp aVs hsv1 haVs
+                        obtain ⟨_, hNeuEU, _⟩ := hp2.inv.neuOrigin expW (.Const an el c2) esp eVs hsv2 heVs
                         obtain ⟨vwC, hvwC, h⟩ := bind_lift_ok h
                         have hvwCv : vwC = vw := Result.ok_injective (hvwC.symm.trans hvw)
                         obtain ⟨i1, hi1, h⟩ := bind_lift_ok h

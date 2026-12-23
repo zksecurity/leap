@@ -2,9 +2,10 @@ import Layered.Check.VerifierHoldsP
 import Layered.Check.VerifierFramePrim
 import LeapRefinement.Transfer.Twin.FixedInputReplay
 import LeapRefinement.Transfer.Twin.Native
-import LeapRefinement.Host.Twin.Bodies.L030_0
-import LeapRefinement.Host.Twin.Bodies.L028_0
-import LeapRefinement.Host.Twin.Bodies.L024_2
+import LeapRefinement.Host.Twin.Bodies.L031_0
+import LeapRefinement.Host.Twin.Bodies.L029_0
+import LeapRefinement.Host.Twin.Bodies.L025_0
+import LeapRefinement.Host.Twin.Bodies.L025_1
 
 /-!
 # Run-level primitive frames and `vrunP` automation for `Twin.Body.Kernel.native.Verifier.*`
@@ -350,8 +351,9 @@ theorem view_operands {v : native.Verifier} {e : U32} {nv : scope_backend.NodeVi
     (call : (Twin.Body.Kernel.scope_backend.Storage.view_node v.en.t.scope e).eval
       (Twin.Body.Kernel.scope_backend.Storage.view_node v.en.t.scope e).entry q = Result.ok (nv, rest)) :
     (∀ a b, nv = .App a b → Live v b) ∧ (∀ a b, nv = .Pi a b → Live v a) := by
-  have shape := view_node_spec (Leap.Host.Transfer.scope_backend.Storage.view_node_src
-    store.terms.store.packed store.terms.store.extra legal call)
+  have shape := view_node_spec store.terms.store.packed store.terms.store.extra
+    (Leap.Host.Transfer.scope_backend.Storage.view_node_src
+      store.terms.store.packed store.terms.store.extra legal call)
   constructor
   · rintro a b rfl
     change termCell v.en.t.scope e.val = some (.App a b) at shape

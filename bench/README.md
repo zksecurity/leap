@@ -20,14 +20,14 @@ The workloads leap is tested and measured against, and the harnesses that build,
 - [memory-census/](memory-census): where a build's memory goes (by mapping, page faults, copy-on-write), peak Pss A/Bs against a base tree and stock.
 - [heartbeats/](heartbeats): leap's heartbeat counts per command against stock's.
 - [breadth/](breadth): the breadth screen, a candidate's speed over the nightly's Lake projects.
-- [qualified/](qualified): a qualified speed session's measurement (`session.py`) and score (`score.py`).
+- [qualified/](qualified): the measured builds of a qualified speed session (`build.py`), stock's and leap's, of the verification projects and Mathlib.
 - `measure-build.sh`, `measured.sh`, `window.py`, `cgroup-anon-peak.py`, `span.py`, `performance.py`, `stock-wall.py`, `cpu-id.sh`: the measured release build, a command's peak memory and wall time in a cgroup of its own, the 8-core span, the regression bounds, stock's wall time, and the processor a measurement ran on.
 - `pgo.sh`, `bolt.sh`: the profiles for profile-guided optimisation and BOLT of the measured build.
 
 ## Checks and their inputs
 
 - [ci/](ci): the pull request checks' plan (`pr.json`) and job (`job.sh`), run on a fresh VM in the PR's merge with main.
-- [gate/](gate): the landing gate's shards (`shard-*.sh`), its verdict (`verdict.py`) and the commands to rerun a failure (`rerun.sh`), the inputs a shard reads (`inputs.txt`), the selected Mathlib shards and Lean tests (`select.py`), and the landing guards (`landing-guards.sh`: silent reverts, generated call stubs, heartbeat sites, the unsafe budget).
+- [gate/](gate): the landing gate's shards (`shard-*.sh`), its verdict (`verdict.py`) and the commands to rerun a failure (`rerun.sh`), the inputs a shard reads (`inputs.txt`), the selected Mathlib shards and Lean tests (`select-contents.py`), and the landing guards (`landing-guards.sh`: silent reverts, generated call stubs, heartbeat sites, shell scripts that do not parse, the unsafe budget).
 - `validate-part.sh`, `validate-builds.sh`: one part of the validation suites on a VM, and its performance builds.
 - [lanes/](lanes): the lanes' parts that run on a VM in the checkout: a dependency part (`deps-part.sh`) and the first artifact toolchain set of a format (`leap-seed.sh`) or a refreshed one (`leap-refresh.sh`), the module exports and CompPoly's snapshot regenerated (`export-snapshots.sh`), and the Mathlib closure check's build (`mathlib-check.sh`).
 - `ignored-tests.sh`, `restage-check.sh`, `startup-lists.py`, `vm-only.sh`: the elaborator's tests that need built data, the kernel worker's restage check, the learned startup lists, and the guard that keeps whole-machine scripts off a shared host.

@@ -19,7 +19,7 @@ theorem worker_type_verdict {ty r}
   unfold nbe.Engine.check_decl_type at call
   obtain ⟨⟨inner, mid⟩, run, diag⟩ := bind_eq_ok call
   obtain ⟨G1, pre, levels, failure⟩ := check_telescope_sound _ inv run
-  obtain ⟨G', post, success⟩ := read_engine_verdictIn (outer.toIn true) pre failure diag
+  obtain ⟨G', post, success⟩ := read_engine_verdictIn (outer.toIn (some .full)) pre failure diag
   refine ⟨G', post, fun l accepted => ?_⟩
   obtain ⟨hi, rfl, _⟩ := success l accepted
   obtain ⟨_, u, reads, _⟩ := levels l hi
@@ -34,7 +34,7 @@ theorem worker_infer_verdict {e r}
   have root := envRep_root_id inv.cache.substRoots
   have allows : (G.handles.env nbe.ROOT).Allows Δ := by rw [inv.cache.substRootsOrigin.1]; trivial
   obtain ⟨G1, pre, result⟩ := engine_infer_sound _ inv root CEnv.Below.root allows run
-  obtain ⟨G', post, success⟩ := read_engine_verdictIn (outer.toIn true) pre (fun f eq => by cases eq; exact result) diag
+  obtain ⟨G', post, success⟩ := read_engine_verdictIn (outer.toIn (some .full)) pre (fun f eq => by cases eq; exact result) diag
   refine ⟨G', post, fun v okV => ?_⟩
   obtain ⟨rfl, rfl, rfl⟩ := success v okV
   obtain ⟨a, read, bound, use, _⟩ := result
@@ -99,7 +99,7 @@ theorem worker_check_typed_frame {d value thm result}
           | Ok b => cases b <;> cases Result.ok_injective hb <;> exact ⟨_, p₃⟩
           | Err err =>
             cases err with
-            | Unsupported msg => cases Result.ok_injective hb; exact ⟨_, p₃⟩
+            | Unsupported msg | Internal msg => cases Result.ok_injective hb; exact ⟨_, p₃⟩
             | Invalid msg =>
               obtain ⟨⟨ri, ei⟩, hi, hb⟩ := bind_eq_ok hb
               obtain ⟨_, pi, values⟩ := worker_infer_verdict p₃.inv p₃.outer.toOuter hi
