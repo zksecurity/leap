@@ -249,7 +249,7 @@ pub fn eval_parser<C: Core>(e: &mut Elab<C>, parser: LeanParser, args: &[Obj]) -
     let mut m = meta(e)?;
     let rt = &mut m.rt;
     if args.is_empty()
-        && let LeanParser::Declaration(decl) = parser
+        && let LeanParser::Declaration(decl, _) = parser
         && let Some(first) = super::env::imported_parser_first_tokens(rt, decl).map_err(msg)?
     {
         let info = PInfo { first, tokens: Vec::new(), kinds: Vec::new() };
