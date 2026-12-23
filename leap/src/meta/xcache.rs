@@ -82,18 +82,12 @@ struct XEntry {
     branch_view: Option<super::BranchView>,
     /// Whether the entry was computed under a custom `canUnfold` predicate (cleared at command end).
     has_custom_unfold: bool,
-    owner: Rc<AnswerOwner>,
+    /// The search that found it, one for its entries in both tables.
+    search: u64,
+    /// The proof that search was in (`Meta::running_proofs`), 0 outside one.
+    proof: u32,
     /// The heartbeats its search could use (`Meta::search_budgets`).
     budgets: [u64; 2],
-}
-
-/// Whose environment has an answer, one for the entries of a search.
-#[derive(Default)]
-pub(crate) struct AnswerOwner {
-    /// The proof (`Meta::running_proofs`), 0 outside one.
-    proof: std::cell::Cell<u32>,
-    /// When it was taken over from a proof that had ended, by `XEntry::stored`'s count, and that proof.
-    taken: std::cell::Cell<Option<(u64, u32)>>,
 }
 
 #[derive(Clone)]
@@ -146,8 +140,11 @@ pub struct XCache {
     /// The changes to both by the proofs running, the innermost last. A proof that began while this cache was set aside
     /// has none.
     proofs: Vec<ProofLog>,
-    /// The owner of the answer read last.
-    read: Option<Rc<AnswerOwner>>,
+    /// The answers taken over from proofs that had ended, by their search: when, by `XEntry::stored`'s count, and the
+    /// proof that has them, 0 outside one.
+    taken: FxHashMap<u64, (u64, u32)>,
+    /// The search of the answer read last, and the proof that has it.
+    read: Option<(u64, u32)>,
     /// The version of the reducibility statuses (`info::Reducibility::version`) the answers were found under.
     pub(crate) red_version: u64,
     /// The hidden target last checked, and whether it is an instance or a prefix of one.
@@ -207,6 +204,8 @@ impl XCache {
     pub(crate) fn clear_custom_unfold(&mut self) {
         self.keep(|e| !e.has_custom_unfold);
     }
+    /// The proof whose environment has answer `e`, 0 for one outside.
+    fn owner(&self, e: &XEntry) -> u32 { self.taken.get(&e.search).map_or(e.proof, |&(_, proof)| proof) }
     /// Keep only the answers `keep` holds of, also of those that come back when a running proof ends.
     fn keep(&mut self, keep: impl Fn(&XEntry) -> bool) {
         self.map.retain(|_, entries| {
@@ -251,6 +250,7 @@ impl XCache {
     pub fn clear_answers(&mut self) {
         crate::shared::clear_map(&mut self.map);
         crate::shared::clear_map(&mut self.relevant);
+        self.taken.clear();
         for log in &mut self.proofs {
             log.map.clear();
             log.relevant.clear();
@@ -597,20 +597,19 @@ impl Meta {
     /// recorded options, hidden constants, and branch view. Returns `(valid, refused_by_visibility)`.
     fn proof_has_ended(&self, proof: u32) -> bool { proof != 0 && !self.running_proofs.contains(&proof) }
 
-    /// The owner of what a search finds now.
-    pub(crate) fn answer_owner(&self) -> Rc<AnswerOwner> {
-        Rc::new(AnswerOwner { proof: self.running_proofs.last().copied().unwrap_or(0).into(), taken: Default::default() })
+    /// The number of a search whose answer is to be stored.
+    pub(crate) fn number_search(&mut self) -> u64 {
+        self.xcache_store_seq += 1;
+        self.xcache_store_seq
     }
 
     /// The last answer read stands for a search of its own: where the proof that found it has ended, the environment
     /// that asks now has it from here on.
     pub(crate) fn own_answer_read(&mut self) {
-        let Some(owner) = self.xcache.read.take() else { return };
-        let before = owner.proof.get();
-        if self.proof_has_ended(before) {
-            self.xcache_store_seq += 1;
-            owner.taken.set(Some((self.xcache_store_seq, before)));
-            owner.proof.set(self.running_proofs.last().copied().unwrap_or(0));
+        let Some((search, owner)) = self.xcache.read.take() else { return };
+        if self.proof_has_ended(owner) {
+            let at = self.number_search();
+            self.xcache.taken.insert(search, (at, self.running_proofs.last().copied().unwrap_or(0)));
         }
     }
 
@@ -622,7 +621,7 @@ impl Meta {
     fn entry_valid(&self, e: &XEntry) -> (bool, bool) {
         // Stock searches again for what a proof that has ended found. The result is the same, but a trace shows the search
         // and a smaller budget can end it.
-        if self.proof_has_ended(e.owner.proof.get())
+        if self.proof_has_ended(self.xcache.owner(e))
             && (self.opts.trace_meta.any_enabled() || self.search_budgets().iter().zip(e.budgets).any(|(&now, then)| now < then))
         {
             return (false, false);
@@ -736,7 +735,7 @@ impl Meta {
             return None;
         };
         self.merge_entry_deps(&e);
-        self.xcache.read = Some(e.owner);
+        self.xcache.read = Some((e.search, self.xcache.owner(&e)));
         let a = e.answer;
         let subtree_classes = e.subtree_classes;
         self.xcache.hits += 1;
@@ -810,7 +809,7 @@ impl Meta {
                 continue;
             }
             self.merge_entry_deps(&r.entry);
-            self.xcache.read = Some(r.entry.owner);
+            self.xcache.read = Some((r.entry.search, self.xcache.owner(&r.entry)));
             self.xcache.hits += 1;
             let res = r.entry.answer.map(|a| {
                 let expr = self.deser_xanswer(&a, &rk.vars, &rk.lvars);
@@ -823,8 +822,8 @@ impl Meta {
 
     pub(crate) fn xcache_put(&mut self, k: XKey, v: &Option<Cached>) {
         let deps = super::synth::SynthDeps::default();
-        let owner = self.answer_owner();
-        self.xcache_put_sized(k, v, 1, u64::MAX, &deps, &owner);
+        let search = self.number_search();
+        self.xcache_put_sized(k, v, 1, u64::MAX, &deps, search);
     }
 
     fn serialize_answer(&mut self, k: &XKey, v: &Option<Cached>, size: u32) -> Option<Option<Rc<XAnswer>>> {
@@ -877,7 +876,7 @@ impl Meta {
     }
 
     pub(crate) fn xcache_put_sized(&mut self, k: XKey, v: &Option<Cached>, size: u32, subtree_classes: u64, deps: &super::synth::SynthDeps,
-        owner: &Rc<AnswerOwner>,
+        search: u64,
     ) {
         // A key made before the answers were cleared names forgotten shapes, which later ones may have taken.
         if k.generation != self.xcache.shape_generation {
@@ -905,7 +904,8 @@ impl Meta {
             overlay_red_hash: self.overlay_red_hash,
             branch_view,
             has_custom_unfold: self.can_unfold_custom.is_some(),
-            owner: owner.clone(),
+            search,
+            proof: self.running_proofs.last().copied().unwrap_or(0),
             budgets: self.search_budgets(),
         };
         let named = v.as_ref().is_some_and(|c| self.expr_has_binder(c.expr));
@@ -940,7 +940,7 @@ impl Meta {
         size: u32,
         subtree_classes: u64,
         deps: &super::synth::SynthDeps,
-        owner: &Rc<AnswerOwner>,
+        search: u64,
     ) -> super::R<()> {
         if deps.classes.is_empty() {
             return Ok(());
@@ -994,7 +994,8 @@ impl Meta {
             overlay_red_hash: self.overlay_red_hash,
             branch_view,
             has_custom_unfold: self.can_unfold_custom.is_some(),
-            owner: owner.clone(),
+            search,
+            proof: self.running_proofs.last().copied().unwrap_or(0),
             budgets: self.search_budgets(),
         };
         let rel_entry = RelevantEntry {
@@ -1640,13 +1641,8 @@ impl XCache {
     }
     /// Drop answers written after the checkpoint, including replacements of older entries.
     pub(crate) fn keep_stored_by(&mut self, stored: u64) {
-        self.keep(|e| {
-            if let Some((at, before)) = e.owner.taken.get() && at > stored {
-                e.owner.proof.set(before);
-                e.owner.taken.set(None);
-            }
-            e.stored <= stored
-        });
+        self.taken.retain(|_, (at, _)| *at <= stored);
+        self.keep(|e| e.stored <= stored);
     }
     pub(super) fn registrations(&self) -> Registrations {
         Registrations { stored: self.stores, red_version: self.red_version,
@@ -1808,6 +1804,17 @@ mod tests {
         assert_eq!(get(&mut m), Some(expr));
         m.xcache_keep_stored_by(before);
         assert_eq!(get(&mut m), None);
+        m.opts.synth_max_heartbeats = budget;
+        // A copy of the cache set aside keeps what it had.
+        let aside = m.xcache.clone();
+        assert_eq!(get(&mut m), Some(expr));
+        m.own_answer_read();
+        let taken = std::mem::replace(&mut m.xcache, aside);
+        m.opts.synth_max_heartbeats = 1;
+        assert_eq!(get(&mut m), None);
+        let aside = std::mem::replace(&mut m.xcache, taken);
+        assert_eq!(get(&mut m), Some(expr));
+        m.xcache = aside;
         m.opts.synth_max_heartbeats = budget;
         // Another proof has it to its own end.
         let proof = m.enter_proof_answers();
@@ -2028,8 +2035,8 @@ mod tests {
         let mut deps = super::super::synth::SynthDeps::default();
         let cls = m.n("C");
         deps.classes.push(cls);
-        let owner = m.answer_owner();
-        m.xcache_put_relevant(goal, &[], &Some(Cached { expr: dag, num_mvars: 0, lparams: vec![] }), 1, 0, &deps, &owner).unwrap();
+        let search = m.number_search();
+        m.xcache_put_relevant(goal, &[], &Some(Cached { expr: dag, num_mvars: 0, lparams: vec![] }), 1, 0, &deps, search).unwrap();
         assert_eq!(m.xcache_get_relevant(goal, &[]).unwrap().flatten().unwrap().expr, dag);
     }
 
@@ -2132,7 +2139,8 @@ mod invalidation_tests {
                 overlay_red_hash: 0,
                 branch_view: None,
                 has_custom_unfold: false,
-                owner: Default::default(),
+                search: 0,
+                proof: 0,
                 budgets: [u64::MAX; 2],
             }]);
         }
@@ -2182,8 +2190,8 @@ mod invalidation_tests {
         let expr = m.st.cnst(inst, &[]);
         let k1 = m.xkey(goal, &[], true).unwrap();
         // Entry without recorded `maxSynthPendingDepth` hits even when option changes.
-        let owner = m.answer_owner();
-        m.xcache_put_sized(k1, &Some(Cached { expr, num_mvars: 0, lparams: vec![] }), 1, u64::MAX, &SynthDeps::default(), &owner);
+        let search = m.number_search();
+        m.xcache_put_sized(k1, &Some(Cached { expr, num_mvars: 0, lparams: vec![] }), 1, u64::MAX, &SynthDeps::default(), search);
         m.opts.max_synth_pending_depth = 2;
         let k2 = m.xkey(goal, &[], true).unwrap();
         assert_eq!(m.xcache_get(&k2).flatten().unwrap().expr, expr);
@@ -2191,8 +2199,8 @@ mod invalidation_tests {
         m.xcache.clear_answers();
         let deps = SynthDeps { read_pending_depth: Some(2), ..Default::default() };
         let k5 = m.xkey(goal, &[], true).unwrap();
-        let owner = m.answer_owner();
-        m.xcache_put_sized(k5, &Some(Cached { expr, num_mvars: 0, lparams: vec![] }), 1, u64::MAX, &deps, &owner);
+        let search = m.number_search();
+        m.xcache_put_sized(k5, &Some(Cached { expr, num_mvars: 0, lparams: vec![] }), 1, u64::MAX, &deps, search);
         m.opts.max_synth_pending_depth = 3;
         let k6 = m.xkey(goal, &[], true).unwrap();
         assert!(m.xcache_get(&k6).is_none());
