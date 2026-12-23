@@ -1344,46 +1344,53 @@ impl Exts {
 
     fn module_visibility_rank_for(&self, cur: Option<Name>, im: Option<&Images>, module: &str) -> Option<usize> {
         if let Some(&mod_id) = self.artifacts.module_names.ids.get(module) {
+            if let Some(depth) = self
+                .enclosing_scopes
+                .iter()
+                .enumerate()
+                .find_map(|(depth, scope)| self.scope_sees_build_module(scope, mod_id).then_some(depth))
+            {
+                return Some(depth);
+            }
             if self.project.iter().any(|&(m, _)| m == mod_id) {
-                return Some(0);
+                return Some(self.enclosing_scopes.len());
             }
             if let Some(cur) = cur
                 && let Some(h) = self.headers.get(&cur.0)
                 && h.from_modules
                 && h.build_pos.contains_key(&mod_id)
             {
-                return Some(0);
+                return Some(self.enclosing_scopes.len());
             }
-            return self
-                .enclosing_scopes
-                .iter()
-                .rev()
-                .enumerate()
-                .find_map(|(depth, scope)| self.scope_sees_build_module(scope, mod_id).then_some(1 + depth));
+            return None;
         }
         match &self.visible {
-            None => Some(0),
+            None => Some(self.enclosing_scopes.len()),
             Some(vis) => {
                 let idx = self.module_indices.get(module).copied().or_else(|| {
                     im?.modules().iter().enumerate().find_map(|(i, m)| {
                         (lean_rt::name::to_string(m.name) == module).then_some(i)
                     })
                 })?;
+                if let Some(depth) = self
+                    .enclosing_scopes
+                    .iter()
+                    .enumerate()
+                    .find_map(|(depth, scope)| self.scope_sees_image(scope, idx).then_some(depth))
+                {
+                    return Some(depth);
+                }
                 if vis.contains_key(&idx) {
-                    return Some(0);
+                    return Some(self.enclosing_scopes.len());
                 }
                 if let Some(cur) = cur
                     && let Some(h) = self.headers.get(&cur.0)
                     && h.from_modules
                     && h.image_pos.contains_key(&idx)
                 {
-                    return Some(0);
+                    return Some(self.enclosing_scopes.len());
                 }
-                self.enclosing_scopes
-                    .iter()
-                    .rev()
-                    .enumerate()
-                    .find_map(|(depth, scope)| self.scope_sees_image(scope, idx).then_some(1 + depth))
+                None
             }
         }
     }
@@ -12717,10 +12724,11 @@ fn ir_name_key_encoded(bytes: &[u8]) -> IrNameKey {
     ir_name_key(&text)
 }
 
-/// Visibility rank of `module` (a build module or dependency image name) in `host`:
-/// `Some(0)` when visible in the current scope, `Some(1 + depth)` when visible only in an
-/// enclosing elaboration scope suspended around an isolated scope (`depth = 0` is innermost),
-/// or `None` when not visible in either.
+/// Visibility rank of `module` (a build module or dependency image name) in `host`, ordered
+/// outermost scope first (`Some(0)` is the module being built when inside isolated scopes, falling
+/// inward to `Some(enclosing_scopes.len())` for the active scope, or `None` when not visible).
+/// Matches stock Lean's `dlsym(RTLD_DEFAULT, sym)` over the dynlibs loaded by the frontend for
+/// the module being built.
 pub(super) fn module_visibility_rank<C: Core>(host: &H<C>, module: &str) -> Option<usize> {
     let cur = host.has_elab().then(|| host.elab_ref().module).filter(|&m| m != Name::ANON);
     host.exts.module_visibility_rank_for(cur, Some(&host.im), module)
@@ -18670,7 +18678,7 @@ mod import_tests {
     }
 
     #[test]
-    fn module_visibility_rank_prefers_current_then_innermost_enclosing() {
+    fn module_visibility_rank_prefers_outermost_then_current() {
         let mut exts = Exts::default();
         let mod_a = exts.intern_module("Sib.A");
         let mod_b = exts.intern_module("Sib.B");
@@ -18687,7 +18695,7 @@ mod import_tests {
 
         let mut outer_vis = FxHashMap::default();
         outer_vis.insert(10, false);
-        // Outermost enclosing scope imports Sib.C and Dep.A; innermost imports Sib.A.
+        // Outermost enclosing scope imports Sib.C and Dep.A; innermost imports Sib.A; current imports Sib.B and Dep.B.
         exts.enclosing_scopes.push(EnclosingScope {
             module: Name(1),
             self_mod: None,
@@ -18703,14 +18711,19 @@ mod import_tests {
             base: ExtensionStates::default(),
         });
 
-        assert_eq!(exts.module_visibility_rank_for(None, None, "Sib.B"), Some(0));
+        assert_eq!(exts.module_visibility_rank_for(None, None, "Sib.C"), Some(0));
         assert_eq!(exts.module_visibility_rank_for(None, None, "Sib.A"), Some(1));
-        assert_eq!(exts.module_visibility_rank_for(None, None, "Sib.C"), Some(2));
+        assert_eq!(exts.module_visibility_rank_for(None, None, "Sib.B"), Some(2));
         assert_eq!(exts.module_visibility_rank_for(None, None, "Sib.Unimported"), None);
 
-        assert_eq!(exts.module_visibility_rank_for(None, None, "Dep.B"), Some(0));
-        assert_eq!(exts.module_visibility_rank_for(None, None, "Dep.A"), Some(2));
+        assert_eq!(exts.module_visibility_rank_for(None, None, "Dep.A"), Some(0));
+        assert_eq!(exts.module_visibility_rank_for(None, None, "Dep.B"), Some(2));
         assert_eq!(exts.module_visibility_rank_for(None, None, "Dep.Unimported"), None);
+
+        // Without enclosing scopes, the current scope is outermost (rank 0).
+        exts.enclosing_scopes.clear();
+        assert_eq!(exts.module_visibility_rank_for(None, None, "Sib.B"), Some(0));
+        assert_eq!(exts.module_visibility_rank_for(None, None, "Dep.B"), Some(0));
     }
 
     #[test]

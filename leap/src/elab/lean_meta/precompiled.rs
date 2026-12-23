@@ -33,8 +33,9 @@ thread_local! {
     static EXPORT_HANDLES: RefCell<Vec<lean_rt::capi::Dynlib>> = RefCell::new(Vec::new());
 }
 
-/// Resolve an `@[export]` C symbol scoped to the modules visible in `host`, preferring the current
-/// scope over suspended enclosing scopes (and innermost enclosing scope first).
+/// Resolve an `@[export]` C symbol scoped to the modules visible in `host`, preferring the
+/// outermost scope first (the module being built, whose dynlibs stock Lean's frontend loads for
+/// `dlsym(RTLD_DEFAULT, sym)`), falling inward only when no outer scope sees an owner.
 /// Returns `None` when `sym` is not a loaded Lean `@[export]` symbol (caller falls back to `dlsym`),
 /// `Some(Some(addr))` when a visible module exports `sym`, and `Some(None)` when only unimported modules do.
 pub(super) fn resolve_export_symbol<C: Core>(host: &MetaHost<C>, sym: &str) -> Option<Option<usize>> {
