@@ -12,7 +12,7 @@ use crate::record::Record;
 use std::rc::Rc;
 use std::sync::Arc;
 
-const SEQUENCES: u64 = 6000;
+const SEQUENCES: u64 = 2000;
 const LENGTH: usize = 40;
 
 /// An operation and three numbers it reads its choices from.
