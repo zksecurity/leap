@@ -22,7 +22,7 @@ mkdir -p "$(dirname "$base")" "$work/proj/Proj" "$work/outside"
 ln -s "$scratch/deps/leap/$name" "$base"
 cp "$here/root/lean-toolchain" "$work/proj/lean-toolchain"
 python3 -B - "$leap" "$work" <<'PY'
-import json, os, shutil, subprocess, sys, tempfile
+import fcntl, json, os, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 binary, work = sys.argv[1], Path(sys.argv[2])
@@ -137,6 +137,31 @@ for label, spoil in [("no permission", unreadable), ("cut short", cut_in_place),
     assert all(f.read_bytes() == good for f in linked), f"{label}: the damaged file stays: {out}"
     print(f"unusable-artifacts: {label}, in the workspace's set: {given_up(out)} given up")
 
+# An artifact that leaves the cache between the build that takes it from there and the set that links it.
+def leave_before_set(edit):
+    """Hold the set's lock until the build has M2's row, and take M2's artifact away meanwhile."""
+    if edit: (proj / "Proj/Top.lean").write_text(f"module\npublic import Proj.M5\npublic theorem late{edit} (n : Nat) : n + 0 = n := t5 n\n")
+    shutil.rmtree(proj / ".lake/leap/set")
+    gone = store / f"{artifacts['M2']}.oleap"
+    good = gone.read_bytes()
+    with (proj / ".lake/leap/.set.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        p = subprocess.Popen(["leap", "build", "--no-cache", "--offline"], executable=binary, cwd=proj, env=dict(os.environ, LEAP_EXACT_SET="1"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        until = time.monotonic() + 60
+        def taken():
+            rows = [f.read_text() for f in (proj / ".lake/leap").glob("build-*/status.jsonl")]
+            return any('"Proj.M2"' in r and '"Proj.Top"' in r for r in rows)
+        while not taken():
+            assert p.poll() is None and time.monotonic() < until, f"the build did not come to the set: {p.communicate()[0] if p.poll() is not None else 'still running'}"
+            time.sleep(0.01)
+        gone.unlink()
+    out = p.communicate(timeout=120)[0]
+    assert p.returncode == 0 and "Built Proj.M2" in out, f"exit {p.returncode}\n{out}"
+    assert gone.read_bytes() == good and (proj / f".lake/leap/set/artifacts/{gone.name}").read_bytes() == good, out
+
+for edit in (0, 1): leave_before_set(edit)
+print("unusable-artifacts: gone before the set links it: all cached, one built")
+
 # A dependency's module. A build takes the bytes of a set's artifacts as they are, but the kernel checks its own section.
 dep = work / "dep"
 (dep / "Dep").mkdir(parents=True)
@@ -184,6 +209,24 @@ if shm.is_dir() and os.access(shm, os.W_OK) and shm.stat().st_dev != work.stat()
         unreadable(home / f".cache/leap/artifacts/{artifacts['M2']}.oleap")
         out = leap("build", "--no-cache", "--offline", home=home)
         print(f"unusable-artifacts: no permission, on another filesystem: {given_up(out)} given up")
+        # First read as a set takes it: a set made afresh, and one brought up to date with what a build of the same project
+        # elsewhere put in the cache.
+        kept = proj / f".lake/leap/set/artifacts/{artifacts['M2']}.oleap"
+        good = kept.read_bytes()
+        shutil.rmtree(proj / ".lake/leap/set")
+        unreadable(home / f".cache/leap/artifacts/{kept.name}")
+        out = leap("build", "--no-cache", "--offline", home=home)
+        assert given_up(out) == 1 and kept.read_bytes() == good, out
+        other = work / "other"
+        shutil.copytree(proj, other, symlinks=True)
+        with (proj / "Proj/M3.lean").open("a") as f: f.write("public theorem also (n : Nat) : n + 0 = n := t3 n\n")
+        leap("build", "--no-cache", "--offline", home=home)
+        shutil.copy(proj / "Proj/M3.lean", other / "Proj/M3.lean")
+        m3 = next(r["artifact"] for r in map(json.loads, (proj / ".lake/leap/build/status.jsonl").open()) if r["module"] == "Proj.M3")
+        unreadable(home / f".cache/leap/artifacts/{m3}.oleap")
+        out = leap("build", "--no-cache", "--offline", cwd=other, home=home)
+        assert given_up(out) == 1 and os.access(other / f".lake/leap/set/artifacts/{m3}.oleap", os.R_OK), out
+        print("unusable-artifacts: no permission, on another filesystem, first read for a set: made afresh, brought up to date")
     finally:
         shutil.rmtree(home)
 print("leap-build unusable-artifacts: pass")

@@ -3,8 +3,9 @@
 # Rust symbols in the training checkout and in a release checkout.
 pgo_kernel() {
   mkdir -p target
-  ln -sT ../../kernel target/kernel 2>/dev/null || [[ -L target/kernel && target/kernel -ef ../kernel ]] ||
-    { echo "unexpected kernel source at target/kernel" >&2; return 1; }
+  [[ ! -e target/kernel || -L target/kernel ]] || { echo "unexpected kernel source at target/kernel" >&2; return 1; }
+  # Absolute, as target itself may be a link to a directory elsewhere.
+  ln -sfnT "$(realpath ../kernel)" target/kernel || return 1
   cargo_args+=(--config 'paths=["target/kernel"]')
 }
 
