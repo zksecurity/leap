@@ -282,15 +282,18 @@ impl Meta {
         true
     }
 
+    /// The answers set aside for the time no layer is visible.
+    pub(super) fn set_aside_answers(&mut self) -> impl Iterator<Item = &mut super::xcache::XCache> {
+        // Without any, the journals stay shared.
+        let any = self.entry_journals.iter().any(|journal| journal.base_xcache.is_some());
+        any.then(|| self.entry_journals.iter_mut().filter_map(|journal| journal.base_xcache.as_mut())).into_iter().flatten()
+    }
+
     /// Drop what instance searches found since the constant at `index` was added, which leaves or stands for another now:
     /// the answers in force, those set aside for the time no layer is visible, and the declaration's own.
     pub(crate) fn forget_answers_since(&mut self, index: usize) {
         self.xcache.keep_older_than(index);
-        if self.entry_journals.iter().any(|journal| journal.base_xcache.is_some()) {
-            for outer in self.entry_journals.iter_mut().filter_map(|journal| journal.base_xcache.as_mut()) {
-                outer.keep_older_than(index);
-            }
-        }
+        for outer in self.set_aside_answers() { outer.keep_older_than(index); }
         self.synth.clear_answers();
         self.synth.clear_scope_caches();
         self.xcands.clear();
