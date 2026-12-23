@@ -1042,6 +1042,7 @@ impl Objects {
 
     /// Reclaim unreferenced conversion-cache entries on LSP rollback, where `end_module` never runs.
     pub(crate) fn collect_rollback(&mut self) {
+        self.published.declarations = None;
         self.handoff_pure.clear();
         self.escaped.clear();
         self.escaped_cells.clear();

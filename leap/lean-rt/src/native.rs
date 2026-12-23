@@ -173,12 +173,46 @@ fn module_index(d: LoadedDesc) -> u64 {
 /// A loaded module: its descriptor, where its IR image is mapped, its per-thread call/literal table
 /// (allocated lazily when the module's native code first runs), and its library and position in the
 /// library's index.
+struct ReadyDeclNative {
+    f: u32,
+    native: NativeFn,
+    has_params: bool,
+    fallback: bool,
+}
+
+struct ValidatedDeclFun {
+    encoded_name: &'static [u8],
+    decl_addr: usize,
+    native: NativeFn,
+    nparams: usize,
+    direct: bool,
+}
+
+pub(crate) struct PendingDeclNative {
+    decl_addr: usize,
+    module: usize,
+    native: NativeFn,
+    nparams: usize,
+    direct: bool,
+}
+
+/// A loaded module: its descriptor, the base of its IR image (`0` for a module compiled from its
+/// declarations), its per-thread call/literal table (initialized lazily on first use), and its
+/// library's index.
 struct Module {
     desc: LoadedDesc,
     begin: usize,
     table: Option<Box<[u64]>>,
     library: usize,
     position: usize,
+    /// Functions owned by a `Source::Declarations` module (`begin == 0`), for atomic revocation.
+    decl_fns: Vec<u32>,
+    /// Direct intra-module callees still awaiting their exact declaration address before activation.
+    pending_direct_callees: usize,
+    /// Verified bindings queued while `pending_direct_callees > 0`.
+    ready_fns: Vec<ReadyDeclNative>,
+    /// True after a `Source::Declarations` module has been revoked due to a collision or replacement.
+    revoked: bool,
 }
 
 /// A mapped IR image range owned by one loaded native module, kept sorted by `begin` for O(log M)
@@ -287,7 +321,9 @@ pub struct State {
     checked_prims: rustc_hash::FxHashSet<(&'static [u8], &'static [u8])>,
     pub trap: Option<Trap>,
     /// The native code of a module compiled from its declarations whose function has no declaration yet, by function.
-    pub(crate) pending_named: rustc_hash::FxHashMap<u32, (NativeFn, bool)>,
+    pub(crate) pending_named: rustc_hash::FxHashMap<u32, PendingDeclNative>,
+    /// Active `Source::Declarations` module owning each bound or pending function, for atomic revocation.
+    decl_fn_owner: rustc_hash::FxHashMap<u32, usize>,
     /// Slots resolved during this process (`(desc_addr, slot_k, fn_id + 1)`), so `save_resolved_slots`
     /// and `learned_slots`/`absorb_slots` work cleanly even when a child lazily initializes tables after `fork`.
     newly_resolved: Vec<(usize, u32, u32)>,
@@ -349,6 +385,7 @@ impl State {
             checked_prims: Default::default(),
             trap: None,
             pending_named: Default::default(),
+            decl_fn_owner: Default::default(),
             newly_resolved: Vec::new(),
             newly_initialized: Vec::new(),
         })
@@ -363,11 +400,61 @@ pub struct Image {
 }
 
 /// Where a library's module comes from, as the host knows it: an IR image (its native code matched by the image's
-/// hash and its declarations' offsets), or the declarations of a module the host built, which the library was
-/// chosen for (its native code matched by function name).
-pub enum ModuleSource {
+/// hash and its declarations' offsets), or the live IR declarations of a module the host built with its content
+/// hash (matched in constant time by `content`, then validated by declaration index, name, owner address, and ABI).
+pub enum ModuleSource<'a> {
     Image(Image),
-    Declarations,
+    Declarations {
+        content: [u8; 32],
+        decls: &'a [Ref<'a, crate::views::IrDecl>],
+    },
+}
+
+fn ir_decl_name<'a>(d: Ref<'a, crate::views::IrDecl>) -> Ref<'a, crate::views::Name> {
+    match d.view() {
+        crate::views::IrDeclView::Fdecl(x) => x.f(),
+        crate::views::IrDeclView::Extern(x) => x.f(),
+    }
+}
+
+/// Whether every IR declaration in `decls` has a distinct name.
+pub fn decls_unique(decls: &[Ref<'_, crate::views::IrDecl>]) -> bool {
+    let mut seen: rustc_hash::FxHashSet<Vec<u8>> = rustc_hash::FxHashSet::default();
+    decls.iter().all(|d| seen.insert(encode_name(ir_decl_name(*d))))
+}
+
+/// Whether a module's IR declarations are free of intra-module name duplicates and cross-module
+/// owner collisions in `rt`, so compiling or loading it natively via [`ModuleSource::Declarations`]
+/// can bind cleanly.
+pub fn decls_eligible<H: Host>(rt: &Rt<H>, decls: &[Ref<'_, crate::views::IrDecl>]) -> bool {
+    let mut seen: rustc_hash::FxHashSet<Vec<u8>> = rustc_hash::FxHashSet::default();
+    for d in decls {
+        let name = ir_decl_name(*d);
+        let encoded = encode_name(name);
+        if !seen.insert(encoded.clone()) {
+            return false;
+        }
+        if let Some(f) = rt.find_encoded(&encoded) {
+            if let Some(existing) = rt.fns.quick_decl_addr(f as usize)
+                && existing != d.addr()
+            {
+                return false;
+            }
+            if let Some(st) = rt.native.as_ref() {
+                if let Some(p) = st.pending_named.get(&f)
+                    && p.decl_addr != d.addr()
+                {
+                    return false;
+                }
+                if st.decl_fn_owner.contains_key(&f)
+                    && rt.fns.quick_decl_addr(f as usize) != Some(d.addr())
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 /// The process's resident bytes.
@@ -531,7 +618,7 @@ impl<H: Host> Rt<H> {
     /// one compiled. Library-wide inline-primitive assumptions are validated up front before admitting any module.
     /// Image-backed modules are indexed by their IR address range without touching `lean_funs` or `lean_lazy` pages;
     /// each module's call/literal table is initialized lazily on first use.
-    pub fn load_native(&mut self, lib: &std::path::Path, source: &mut dyn FnMut(Ref<'_, crate::views::Name>) -> Option<ModuleSource>) -> Result<Loaded, String> {
+    pub fn load_native<'a>(&mut self, lib: &std::path::Path, source: &mut dyn FnMut(Ref<'_, crate::views::Name>) -> Option<ModuleSource<'a>>) -> Result<Loaded, String> {
         if self.native.is_none() {
             let st = State::new::<H>();
             st.ctx.file_name_ptr.set(self.file_name_ptr as u64);
@@ -541,12 +628,18 @@ impl<H: Host> Rt<H> {
         let before = resident();
         let (modules, lib_prims) = Index::load(lib)?;
         let mut loaded = Loaded { resident_open: resident().saturating_sub(before), ..Loaded::default() };
+        enum Matched<'a> {
+            Image(Image),
+            Declarations(&'a [Ref<'a, crate::views::IrDecl>]),
+        }
         let mut found = Vec::new();
         for (i, &d) in modules.iter().enumerate() {
             let name = decode_name(d.name());
             match source(name) {
-                Some(ModuleSource::Image(im)) if Some(&im.hash) == d.image_hash() => found.push((d, Some(im), i)),
-                Some(ModuleSource::Declarations) => found.push((d, None, i)),
+                Some(ModuleSource::Image(im)) if Some(&im.hash) == d.image_hash() => found.push((d, Matched::Image(im), i)),
+                Some(ModuleSource::Declarations { content, decls }) if Some(&content) == d.image_hash() => {
+                    found.push((d, Matched::Declarations(decls), i));
+                }
                 _ => loaded.stale.push(crate::name::to_string(name)),
             }
         }
@@ -569,60 +662,116 @@ impl<H: Host> Rt<H> {
         });
         let mut new_ranges: Vec<(usize, usize)> = Vec::new();
         let mut decl_installed = 0usize;
-        for (d, im, position) in found {
-            if let Some(im) = im {
-                let st = self.native.as_mut().unwrap();
-                if !st.by_desc.contains_key(&d.addr()) {
-                    let m_idx = st.modules.len();
-                    st.by_desc.insert(d.addr(), m_idx);
-                    st.modules.push(Module {
-                        desc: d,
-                        begin: im.begin,
-                        table: None,
-                        library,
-                        position,
-                    });
-                    if im.size > 0 && d.nfuns() > 0 {
-                        let end = im.begin.saturating_add(im.size);
-                        st.image_ranges.push(ImageRange {
+        for (d, matched, position) in found {
+            match matched {
+                Matched::Image(im) => {
+                    let st = self.native.as_mut().unwrap();
+                    if !st.by_desc.contains_key(&d.addr()) {
+                        let m_idx = st.modules.len();
+                        st.by_desc.insert(d.addr(), m_idx);
+                        st.modules.push(Module {
+                            desc: d,
                             begin: im.begin,
-                            end,
-                            module: m_idx,
+                            table: None,
+                            library,
+                            position,
+                            decl_fns: Vec::new(),
+                            pending_direct_callees: 0,
+                            ready_fns: Vec::new(),
+                            revoked: false,
                         });
-                        new_ranges.push((im.begin, end));
+                        if im.size > 0 && d.nfuns() > 0 {
+                            let end = im.begin.saturating_add(im.size);
+                            st.image_ranges.push(ImageRange {
+                                begin: im.begin,
+                                end,
+                                module: m_idx,
+                            });
+                            new_ranges.push((im.begin, end));
+                        }
+                    }
+                    loaded.functions += d.nfuns();
+                    loaded.modules += 1;
+                }
+                Matched::Declarations(decls) => {
+                    if let Some(&existing_m) = self.native.as_ref().unwrap().by_desc.get(&d.addr()) {
+                        if self.native.as_ref().unwrap().modules[existing_m].revoked {
+                            loaded.stale.push(crate::name::to_string(decode_name(d.name())));
+                        } else {
+                            loaded.modules += 1;
+                        }
+                        continue;
+                    }
+                    match self.validate_decl_module(d, decls) {
+                        Err(conflicts) => {
+                            for prev_m in conflicts {
+                                self.revoke_decl_module(prev_m);
+                            }
+                            loaded.stale.push(crate::name::to_string(decode_name(d.name())));
+                        }
+                        Ok(plan) => {
+                            let st = self.native.as_mut().unwrap();
+                            let m_idx = st.modules.len();
+                            st.by_desc.insert(d.addr(), m_idx);
+                            st.modules.push(Module {
+                                desc: d,
+                                begin: 0,
+                                table: None,
+                                library,
+                                position,
+                                decl_fns: Vec::with_capacity(plan.len()),
+                                pending_direct_callees: 0,
+                                ready_fns: Vec::new(),
+                                revoked: false,
+                            });
+                            let mut pending_direct = 0usize;
+                            for entry in plan {
+                                let f = self.fun_id_encoded(entry.encoded_name);
+                                {
+                                    let st = self.native.as_mut().unwrap();
+                                    st.modules[m_idx].decl_fns.push(f);
+                                    st.decl_fn_owner.insert(f, m_idx);
+                                }
+                                if self.fns.quick_decl_addr(f as usize) == Some(entry.decl_addr) {
+                                    let fun = &self.fns[f as usize];
+                                    if matches!(fun.kind, Kind::Ir) && !fun.host {
+                                        self.native.as_mut().unwrap().modules[m_idx].ready_fns.push(ReadyDeclNative {
+                                            f,
+                                            native: entry.native,
+                                            has_params: entry.nparams > 0,
+                                            fallback: false,
+                                        });
+                                    } else if fun.host || matches!(fun.kind, Kind::Expand(_)) {
+                                        self.native.as_mut().unwrap().modules[m_idx].ready_fns.push(ReadyDeclNative {
+                                            f,
+                                            native: entry.native,
+                                            has_params: false,
+                                            fallback: true,
+                                        });
+                                    }
+                                } else {
+                                    if entry.direct {
+                                        pending_direct += 1;
+                                    }
+                                    self.native.as_mut().unwrap().pending_named.insert(f, PendingDeclNative {
+                                        decl_addr: entry.decl_addr,
+                                        module: m_idx,
+                                        native: entry.native,
+                                        nparams: entry.nparams,
+                                        direct: entry.direct,
+                                    });
+                                }
+                            }
+                            self.native.as_mut().unwrap().modules[m_idx].pending_direct_callees = pending_direct;
+                            if pending_direct == 0 {
+                                let installed = self.activate_decl_module_ready(m_idx);
+                                loaded.functions += installed;
+                                decl_installed += installed;
+                            }
+                            loaded.modules += 1;
+                        }
                     }
                 }
-                loaded.functions += d.nfuns();
-                loaded.modules += 1;
-            } else {
-                // Precompiled module matched by function name: small, eager by name.
-                for fd in d.funs() {
-                    let n = fd.native();
-                    let f = self.fun_id_encoded(fd.name().expect("a function's name"));
-                    let fun = &self.fns[f as usize];
-                    if fun.head.is_some() && matches!(fun.kind, Kind::Ir) && !fun.host {
-                        self.set_native(f, n, fd.nparams > 0);
-                        loaded.functions += 1;
-                        decl_installed += 1;
-                    } else if fun.head.is_some() && (fun.host || matches!(fun.kind, Kind::Expand(_))) {
-                        self.set_fallback_native(f, n);
-                    } else {
-                        self.native.as_mut().unwrap().pending_named.insert(f, (n, fd.nparams > 0));
-                    }
-                }
-                let st = self.native.as_mut().unwrap();
-                if !st.by_desc.contains_key(&d.addr()) {
-                    let m_idx = st.modules.len();
-                    st.by_desc.insert(d.addr(), m_idx);
-                    st.modules.push(Module {
-                        desc: d,
-                        begin: 0,
-                        table: None,
-                        library,
-                        position,
-                    });
-                }
-                loaded.modules += 1;
             }
         }
         if !new_ranges.is_empty() {
@@ -702,7 +851,7 @@ impl<H: Host> Rt<H> {
         };
         let fd = &funs[j];
         let native = fd.native();
-        let has_params = fd.nparams > 0;
+        let has_params = fd.arity() > 0;
         if let Ok(module) = u32::try_from(r.module) {
             st.decl_cache[dslot].set(DeclCacheEntry {
                 decl_addr,
@@ -839,24 +988,245 @@ impl<H: Host> Rt<H> {
         Some(n)
     }
 
-    /// Install the native code of `f`, whose declaration was just added, if a precompiled module registered it by name.
-    pub(crate) fn native_for_added(&mut self, f: u32, _d_addr: usize) {
-        let Some(st) = self.native.as_mut() else { return };
-        if st.pending_named.is_empty() {
-            return;
-        }
-        let fun = &self.fns[f as usize];
-        if fun.host || matches!(fun.kind, Kind::Expand(_)) {
-            if let Some((n, _)) = st.pending_named.remove(&f) {
-                self.set_fallback_native(f, n);
+    /// Validate a `Source::Declarations` module atomically against `decls` and `self` before
+    /// installing any binding. Returns conflicting earlier `Source::Declarations` module indices
+    /// on rejection so ambiguous duplicates are kept interpreted on both sides.
+    fn validate_decl_module(
+        &mut self,
+        d: LoadedDesc,
+        decls: &[Ref<'_, crate::views::IrDecl>],
+    ) -> Result<Vec<ValidatedDeclFun>, Vec<usize>> {
+        let mut seen_names: rustc_hash::FxHashSet<Vec<u8>> = rustc_hash::FxHashSet::default();
+        let mut conflicts: Vec<usize> = Vec::new();
+        let mut ok = true;
+        for decl in decls {
+            let encoded = encode_name(ir_decl_name(*decl));
+            if !seen_names.insert(encoded.clone()) {
+                ok = false;
             }
+            if let Some(f) = self.find_encoded(&encoded) {
+                if let Some(existing_addr) = self.fns.quick_decl_addr(f as usize)
+                    && existing_addr != decl.addr()
+                {
+                    ok = false;
+                }
+                if let Some(st) = self.native.as_ref()
+                    && let Some(&prev_m) = st.decl_fn_owner.get(&f)
+                {
+                    let same_decl = self.fns.quick_decl_addr(f as usize) == Some(decl.addr())
+                        || st.pending_named.get(&f).is_some_and(|p| p.decl_addr == decl.addr());
+                    if !same_decl {
+                        ok = false;
+                        if !conflicts.contains(&prev_m) {
+                            conflicts.push(prev_m);
+                        }
+                    } else {
+                        // Already bound by another loaded `Declarations` module: refuse duplicate install.
+                        ok = false;
+                    }
+                }
+            }
+        }
+        let mut plan = Vec::with_capacity(d.funs().len());
+        let mut seen_indices: rustc_hash::FxHashSet<usize> = rustc_hash::FxHashSet::default();
+        for fd in d.funs() {
+            let Some(encoded_name) = fd.name() else {
+                ok = false;
+                continue;
+            };
+            let idx = fd.decl as usize;
+            if idx >= decls.len() || !seen_indices.insert(idx) {
+                ok = false;
+                continue;
+            }
+            let decl = decls[idx];
+            let crate::views::IrDeclView::Fdecl(fdecl) = decl.view() else {
+                ok = false;
+                continue;
+            };
+            let nparams = fd.arity();
+            if fdecl.xs().len() != nparams || !encoded_is(encoded_name, fdecl.f()) {
+                ok = false;
+                continue;
+            }
+            let direct = fd.is_direct_callee();
+            let decl_addr = decl.addr();
+            if let Some(f) = self.find_encoded(encoded_name) {
+                let fun = &self.fns[f as usize];
+                if let Some(existing_addr) = self.fns.quick_decl_addr(f as usize) {
+                    if existing_addr != decl_addr || self.arity(f) != Some(nparams) {
+                        ok = false;
+                    }
+                }
+                if direct {
+                    let runs_ir = if self.fns.has_head(f as usize) {
+                        !fun.host && matches!(fun.kind, Kind::Ir)
+                    } else {
+                        !fun.host && matches!(fun.kind, Kind::Ir | Kind::Missing)
+                    };
+                    if !runs_ir {
+                        ok = false;
+                    }
+                }
+            } else if direct {
+                let (kind, host) = self.registered_kind(fdecl.f());
+                if host || kind.is_prim() {
+                    ok = false;
+                }
+            }
+            plan.push(ValidatedDeclFun {
+                encoded_name,
+                decl_addr,
+                native: fd.native(),
+                nparams,
+                direct,
+            });
+        }
+        if ok { Ok(plan) } else { Err(conflicts) }
+    }
+
+    fn activate_decl_module_ready(&mut self, m_idx: usize) -> usize {
+        let ready = {
+            let st = self.native.as_mut().expect("native state");
+            if st.modules[m_idx].revoked || st.modules[m_idx].pending_direct_callees > 0 {
+                return 0;
+            }
+            std::mem::take(&mut st.modules[m_idx].ready_fns)
+        };
+        let mut installed = 0usize;
+        for b in ready {
+            let fun = &self.fns[b.f as usize];
+            if b.fallback {
+                if fun.host || matches!(fun.kind, Kind::Expand(_)) {
+                    self.set_fallback_native(b.f, b.native);
+                } else {
+                    self.revoke_decl_module(m_idx);
+                    return 0;
+                }
+            } else if matches!(fun.kind, Kind::Ir) && !fun.host {
+                self.set_native(b.f, b.native, b.has_params);
+                installed += 1;
+            } else {
+                self.revoke_decl_module(m_idx);
+                return 0;
+            }
+        }
+        installed
+    }
+
+    /// Revoke all installed and pending bindings of `Source::Declarations` module `m_idx` and relink
+    /// any call-table slots pointing at its functions, so direct intra-module calls inside `m_idx`
+    /// can never bypass a colliding or replaced declaration.
+    fn revoke_decl_module(&mut self, m_idx: usize) {
+        let decl_fns = {
+            let Some(st) = self.native.as_mut() else { return };
+            let m = &mut st.modules[m_idx];
+            if m.revoked {
+                return;
+            }
+            m.revoked = true;
+            m.pending_direct_callees = 0;
+            m.ready_fns.clear();
+            let fns = std::mem::take(&mut m.decl_fns);
+            for &g in &fns {
+                if st.decl_fn_owner.get(&g) == Some(&m_idx) {
+                    st.decl_fn_owner.remove(&g);
+                }
+                if st.pending_named.get(&g).is_some_and(|p| p.module == m_idx) {
+                    st.pending_named.remove(&g);
+                }
+            }
+            fns
+        };
+        for &g in &decl_fns {
+            self.fns[g as usize].native = None;
+            self.fallback_native.remove(&g);
+        }
+        for g in decl_fns {
+            self.reset_entry(g);
+        }
+    }
+
+    /// Revoke the `Source::Declarations` module owning `f`, if any (called when `f` is replaced
+    /// or when a pending direct callee cannot be resolved to the owning module's declaration).
+    pub fn revoke_decl_module_for(&mut self, f: u32) {
+        let owner = self.native.as_ref().and_then(|st| st.decl_fn_owner.get(&f).copied());
+        if let Some(m_idx) = owner {
+            self.revoke_decl_module(m_idx);
+        }
+    }
+
+    /// Whether `f` has a pending `Source::Declarations` native binding awaiting its IR declaration.
+    #[inline]
+    pub fn has_pending_decl_native(&self, f: u32) -> bool {
+        self.native.as_ref().is_some_and(|st| st.pending_named.contains_key(&f))
+    }
+
+    /// Whether the `Source::Declarations` module owning `f` still has unverified direct callees.
+    pub fn has_pending_direct_callees(&self, f: u32) -> bool {
+        let Some(st) = self.native.as_ref() else { return false };
+        let Some(&m_idx) = st.decl_fn_owner.get(&f) else { return false };
+        let m = &st.modules[m_idx];
+        !m.revoked && m.pending_direct_callees > 0
+    }
+
+    /// Pending direct intra-module callees still blocking activation of the `Source::Declarations`
+    /// module that owns `f`, if any.
+    pub fn pending_direct_callees(&self, f: u32) -> Vec<u32> {
+        let Some(st) = self.native.as_ref() else { return Vec::new() };
+        let Some(&m_idx) = st.decl_fn_owner.get(&f) else { return Vec::new() };
+        let m = &st.modules[m_idx];
+        if m.revoked || m.pending_direct_callees == 0 {
+            return Vec::new();
+        }
+        m.decl_fns
+            .iter()
+            .copied()
+            .filter(|g| st.pending_named.get(g).is_some_and(|p| p.module == m_idx && p.direct))
+            .collect()
+    }
+
+    /// Install the native code of `f`, whose declaration was just added at `d_addr`, if a precompiled
+    /// module registered a matching pending binding for `(f, d_addr)`. A mismatched declaration owner
+    /// or ABI revokes the pending module wholesale.
+    pub(crate) fn native_for_added(&mut self, f: u32, d_addr: usize) {
+        let pending = {
+            let Some(st) = self.native.as_mut() else { return };
+            if st.pending_named.is_empty() {
+                return;
+            }
+            st.pending_named.remove(&f)
+        };
+        let Some(p) = pending else { return };
+        let actual_arity = self.arity(f);
+        let fun = &self.fns[f as usize];
+        let is_fallback = fun.host || matches!(fun.kind, Kind::Expand(_));
+        let is_pure_ir = matches!(fun.kind, Kind::Ir) && !fun.host;
+        let owner_ok = p.decl_addr == d_addr && actual_arity == Some(p.nparams);
+        let routing_ok = if p.direct { is_pure_ir } else { is_pure_ir || is_fallback };
+        if !owner_ok || !routing_ok {
+            self.revoke_decl_module(p.module);
             return;
         }
-        if !matches!(fun.kind, Kind::Ir) {
-            return;
-        }
-        if let Some((n, params)) = st.pending_named.remove(&f) {
-            self.set_native(f, n, params);
+        let should_activate = {
+            let st = self.native.as_mut().unwrap();
+            let m = &mut st.modules[p.module];
+            if m.revoked {
+                return;
+            }
+            m.ready_fns.push(ReadyDeclNative {
+                f,
+                native: p.native,
+                has_params: p.nparams > 0,
+                fallback: is_fallback,
+            });
+            if p.direct {
+                m.pending_direct_callees = m.pending_direct_callees.saturating_sub(1);
+            }
+            m.pending_direct_callees == 0
+        };
+        if should_activate {
+            self.activate_decl_module_ready(p.module);
         }
     }
 
