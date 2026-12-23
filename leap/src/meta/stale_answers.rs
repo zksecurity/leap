@@ -34,6 +34,15 @@ const KINDS: [Kinds; 23] = {
         Forget, AddAgain, Repoint, Options, Exporting]
 };
 
+/// The changes to definitions and what makes an answer depend on one.
+const DEFINITION_KINDS: [Kinds; 6] = {
+    use Kinds::*;
+    [Instance, Reducibility, Select, Forget, AddAgain, Repoint]
+};
+
+/// The choice that has each of `DEFINITION_KINDS` change the same definition, its reducibility or its instance.
+const SAME_DEFINITION: u8 = 7;
+
 const NOTHING: Op = (Kinds::Nothing, [0; 3]);
 
 struct Random(u64);
@@ -420,12 +429,16 @@ fn kept_answers_are_those_a_new_search_finds() {
     for seed in 0..SEQUENCES {
         let mut random = Random(seed);
         // Instances and a few other kinds of changes for each sequence, which reach longer chains of them
-        // than all kinds do.
-        let kinds: Vec<_> = std::iter::once(Kinds::Instance)
-            .chain((0..5).map(|_| KINDS[random.next() as usize % KINDS.len()])).collect();
+        // than all kinds do. Every fourth sequence changes definitions, mostly one: an answer about it takes several
+        // changes together.
+        let definitions = seed % 4 == 0;
+        let kinds: Vec<_> = if definitions { DEFINITION_KINDS.to_vec() } else {
+            std::iter::once(Kinds::Instance).chain((0..5).map(|_| KINDS[random.next() as usize % KINDS.len()])).collect()
+        };
         let ops: Vec<Op> = (0..LENGTH).map(|_| {
             let r = random.next().to_le_bytes();
-            (kinds[r[0] as usize % kinds.len()], [r[1], r[2], r[3]])
+            let x = if definitions && r[4] % 4 != 0 { SAME_DEFINITION } else { r[1] };
+            (kinds[r[0] as usize % kinds.len()], [x, r[2], r[3]])
         }).collect();
         if let Some(first) = stale_among(&ops, seed, &mut outcomes) {
             let ops = shrink(ops, seed);
@@ -463,15 +476,39 @@ fn answers_tell_registrations_with_other_keys_apart() {
     assert_eq!(found, ["memberB", "none"]);
 }
 
-/// Pointing a name at its earlier constant changes what the answers about it are, as forgetting it does.
-#[test]
-fn answers_follow_a_repointed_constant() {
+/// The answers about a definition after it was forgotten and added with another value, and after the steps `then`.
+fn answers_of_a_replaced_definition(then: &[Op]) -> [String; 2] {
     use Kinds::*;
     let mut w = World::new();
     let goal = w.goals[5].1;
     for op in [(Instance, [7, 0, 0]), (Reducibility, [1, 0, 0]), (Forget, [1, 0, 0]), (AddAgain, [1, 1, 0])] { w.step(op); }
-    assert_eq!(w.search(goal), "none");
-    w.step((Repoint, [1, 0, 0]));
-    w.step((NextDeclaration, [0; 3]));
-    assert_eq!(w.search(goal), "member");
+    let before = w.search(goal);
+    for &op in then { w.step(op); }
+    [before, w.search(goal)]
+}
+
+/// Pointing a name at its earlier constant changes what the answers about it are, in the declaration that found them
+/// and in the next.
+#[test]
+fn answers_follow_a_repointed_constant() {
+    use Kinds::*;
+    assert_eq!(answers_of_a_replaced_definition(&[(Repoint, [1, 0, 0])]), ["none", "member"]);
+    assert_eq!(answers_of_a_replaced_definition(&[(Repoint, [1, 0, 0]), (NextDeclaration, [0; 3])]), ["none", "member"]);
+}
+
+/// So does forgetting it and adding it as it was.
+#[test]
+fn answers_follow_a_definition_added_again() {
+    use Kinds::*;
+    assert_eq!(answers_of_a_replaced_definition(&[(Forget, [1, 0, 0]), (AddAgain, [1, 0, 0])]), ["none", "member"]);
+}
+
+/// The answers set aside while a layer's instance is visible follow the constant too.
+#[test]
+fn answers_a_layer_set_aside_follow_a_repointed_constant() {
+    use Kinds::*;
+    let steps = [(Instance, [0, 0, 1]), (Repoint, [1, 0, 0]), (Select, [0; 3]), (NextDeclaration, [0; 3])];
+    assert_eq!(answers_of_a_replaced_definition(&steps), ["none", "member"]);
+    let steps = [(Instance, [0, 0, 1]), (Forget, [1, 0, 0]), (AddAgain, [1, 0, 0]), (Select, [0; 3]), (NextDeclaration, [0; 3])];
+    assert_eq!(answers_of_a_replaced_definition(&steps), ["none", "member"]);
 }

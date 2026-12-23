@@ -282,6 +282,20 @@ impl Meta {
         true
     }
 
+    /// Drop what instance searches found since the constant at `index` was added, which leaves or stands for another now:
+    /// the answers in force, those set aside for the time no layer is visible, and the declaration's own.
+    pub(crate) fn forget_answers_since(&mut self, index: usize) {
+        self.xcache.keep_older_than(index);
+        if self.entry_journals.iter().any(|journal| journal.base_xcache.is_some()) {
+            for outer in self.entry_journals.iter_mut().filter_map(|journal| journal.base_xcache.as_mut()) {
+                outer.keep_older_than(index);
+            }
+        }
+        self.synth.clear_answers();
+        self.synth.clear_scope_caches();
+        self.xcands.clear();
+    }
+
     /// The records taken so far are the module's: no Lean environment layer drops them any more.
     pub fn settle_record_layers(&mut self) {
         if !self.entry_journals.is_empty() {

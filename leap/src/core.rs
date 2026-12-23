@@ -1168,7 +1168,7 @@ impl Core for Meta {
         let preliminary = self.env.index_of(n).is_some_and(|i| self.kernel.as_ref().is_some_and(|k| k.preliminary_only(i)));
         // An answer found since either constant of the name was added can depend on it.
         let added = self.earliest_const_index(n).min(kept.map_or(usize::MAX, |i| i as usize));
-        self.xcache.keep_older_than(added);
+        self.forget_answers_since(added);
         let retracted = self.kernel.as_mut().map(|k| k.retract(&self.env, &[n])).unwrap_or_default();
         if let Some(later) = self.env.index_of(n) {
             self.env.unlist(n, |i| i != later);
@@ -1210,7 +1210,7 @@ impl Core for Meta {
             self.kernel_pending.retain(|&x| x != n);
             // An answer found since the constant was added can depend on it, and another can take its name.
             let added = self.earliest_const_index(n);
-            self.xcache.keep_older_than(added);
+            self.forget_answers_since(added);
             self.env.forget(n);
             // Its earlier installations, which branches Lean code went back from had, leave with it.
             let base = self.module_base_len();
