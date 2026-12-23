@@ -6442,11 +6442,15 @@ cat > "$pp_dir/ws-aa/Pkg/Base.lean" <<'LEAN'
 import Lean
 open Lean Elab Command
 elab "diag_const_fn" : command => do
-  let _ ← getFileName
-  logInfo "prefix-const-ok"
+  let f ← getFileName
+  if f.endsWith ".lean" then
+    logInfo "prefix-const-ok"
 elab "diag_path_fn" : command => do
   let f ← getFileName
-  logInfo s!"prefix-path={f}"
+  if (f.splitOn "ws-aa").length > 1 then
+    logInfo "prefix-branch-aa"
+  else
+    logInfo "prefix-branch-bb"
 LEAN
 cat > "$pp_dir/ws-aa/Pkg/A.lean" <<'LEAN'
 import Pkg.Base
@@ -6506,6 +6510,19 @@ pp_detail=$(
   }
 
   run_pp "$pp_dir/ws-aa" aa
+  python3 - "$pp_home" <<'PY'
+import json, pathlib, sys
+idx = pathlib.Path(sys.argv[1]) / ".cache/leap/index"
+prefix_markers = 0
+for p in idx.iterdir():
+    try:
+        j = json.loads(p.read_text())
+    except Exception:
+        continue
+    if j.get("path_dependent") is True and isinstance(j.get("verify"), dict) and j["verify"].get("prefix") is not None:
+        prefix_markers += 1
+assert prefix_markers >= 7, f"expected >= 7 FileNameVerdict::Prefix markers after ws-aa, got {prefix_markers}"
+PY
   cp -a "$pp_dir/ws-aa" "$pp_dir/ws-bb"
   rm -rf "$pp_dir/ws-bb/.lake"
   run_pp "$pp_dir/ws-bb" bb1
@@ -6524,14 +6541,16 @@ log_bb1 = (d / "leap-bb1.log").read_text()
 
 for m in ("Pkg.Base", "Pkg.A", "Pkg.B", "Pkg.Port", "Pkg.C", "Pkg.Sib1", "Pkg.Sib2"):
     assert bb1[m].get("cached") is True, (m, bb1[m])
+    assert bb1[m].get("elapsedMs") is None, (m, bb1[m])
     assert bb1[m]["artifact"] == aa[m]["artifact"], (m, aa[m], bb1[m])
 
 assert bb1["Pkg.Diff"].get("cached") is not True, bb1["Pkg.Diff"]
 assert bb1["Pkg.Diff"]["status"] == "built", bb1["Pkg.Diff"]
 assert bb1["Pkg.DownDiff"]["status"] == "built", bb1["Pkg.DownDiff"]
+assert bb1["Pkg.DownDiff"].get("elapsedMs") is not None, bb1["Pkg.DownDiff"]
 assert bb1["Pkg"]["status"] == "built", bb1["Pkg"]
-assert "ws-bb/Pkg/Diff.lean" in log_bb1, log_bb1
-assert "ws-aa/Pkg/Diff.lean" not in log_bb1, log_bb1
+assert "prefix-branch-bb" in log_bb1, log_bb1
+assert "prefix-branch-aa" not in log_bb1, log_bb1
 
 for m in ("Pkg.Base", "Pkg.A", "Pkg.B", "Pkg.Port", "Pkg.C", "Pkg.Sib1", "Pkg.Sib2", "Pkg.Diff", "Pkg.DownDiff", "Pkg"):
     assert bb2[m].get("cached") is True, (m, bb2[m])
