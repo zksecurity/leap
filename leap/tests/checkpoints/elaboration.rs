@@ -1312,3 +1312,16 @@ fn instance_answers_end_with_the_local_instance_their_unification_hint_used() {
 fn comparisons_with_instance_searches_follow_the_local_instances() {
     check_project(&[("CompPoly", include_str!("../fixtures/instance_search_in_a_comparison.lean"))]);
 }
+
+/// A comparison's results end with its call in the caches of every setting, those the call switches to among them.
+#[test]
+fn comparisons_forget_an_earlier_calls_results_in_every_setting() {
+    check_project(&[("Aeneas", include_str!("../fixtures/comparison_cache_sets.lean"))]);
+}
+
+/// Two scoped registrations of one instance, before and after its type's constant became reducible, have different
+/// keys, and an answer found with one is no answer for the other.
+#[test]
+fn instance_answers_tell_registrations_with_other_keys_apart() {
+    check_project(&[("CompPoly", include_str!("../fixtures/scoped_instance_keys.lean"))]);
+}
