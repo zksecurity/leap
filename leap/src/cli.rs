@@ -876,7 +876,7 @@ impl Drop for TempDir {
     }
 }
 
-fn cleanup_temp_dirs() {
+pub(crate) fn cleanup_temp_dirs() {
     let dirs = {
         let mut guard = TEMP_DIRS.lock().unwrap_or_else(|e| e.into_inner());
         std::mem::take(&mut *guard)

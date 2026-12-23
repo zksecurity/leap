@@ -45,9 +45,12 @@ impl CachedRows {
     fn refresh(&mut self, dir: &Path) {
         use std::os::unix::fs::FileExt;
         let path = dir.join(CACHED_ROWS);
-        let Ok(meta) = fs::metadata(&path) else { return };
-        if meta.len() == self.read { return; }
-        let mut text = vec![0; (meta.len() - self.read) as usize];
+        let len = match fs::metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            meta => meta.required("read", || path.clone()).len(),
+        };
+        if len == self.read { return; }
+        let mut text = vec![0; len.checked_sub(self.read).expect("cached modules' rows were cut short") as usize];
         fs::File::open(&path).and_then(|f| f.read_exact_at(&mut text, self.read)).required("read", || path.clone());
         text.truncate(text.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1));
         self.read += text.len() as u64;
