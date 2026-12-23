@@ -3013,3 +3013,97 @@ fn bundled_programs_lake_configs_hit_on_cold_build_and_first_rebuild() {
         "first rebuild must not re-run Building native libraries:\n{log_edit1}",
     );
 }
+
+/// A dependency image can hold a different order or a strict superset. After
+/// a refused load, only this build's dependencies belong in the kernel.
+#[test]
+fn damaged_dependency_image_replays_the_requested_modules() {
+    use std::fs;
+    use std::os::unix::process::CommandExt;
+
+    let project = Project::temporary("App");
+    let dir = &project.0;
+    let write = |path: &str, body: &str| fs::write(dir.join(path), body).unwrap();
+    fs::create_dir_all(dir.join("dep/Lib")).unwrap();
+    fs::create_dir(dir.join("App")).unwrap();
+    write("lean-toolchain", include_str!("../../lean-meta/lean-toolchain"));
+    write("lakefile.toml", "name = \"App\"\n[[require]]\nname = \"lib\"\npath = \"dep\"\n[[lean_lib]]\nname = \"App\"\n");
+    write("dep/lakefile.toml", "name = \"lib\"\n[[lean_lib]]\nname = \"Lib\"\n");
+    let build = |target: &str, jobs: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_leap-elab"));
+        cmd.arg0("leap").args(["build", "--offline", "--no-olean", "-j", jobs, target]).current_dir(dir)
+            .env("HOME", dir).env("LEAP_TOOLCHAIN", toolchain_set()).env("LEAP_NATIVE", "off")
+            .env_remove("LEAP_BUILD_CACHE").env_remove("LEAP_RUN_CACHE_DIR")
+            .env("LEAP_LOG_STARTUP", "1").env("LEAP_NO_INSTR", "1");
+        let output = run_fixture_command(&mut cmd);
+        assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        let messages = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        (fs::read_to_string(dir.join(".lake/leap/build.log")).unwrap(), messages)
+    };
+
+    // The minimum partial set has 64 modules. Install Z before A, which
+    // sorts first in the compact set, to force a nontrivial slot map.
+    let mut imports = String::from("module\n");
+    for i in 0..64 {
+        write(&format!("dep/Lib/Z{i}.lean"), &format!("module\npublic abbrev z{i} := {i}\n"));
+        imports.push_str(&format!("public import Lib.Z{i}\n"));
+    }
+    write("App/Seed.lean", &imports);
+    build("+App.Seed", "3");
+    write("dep/Lib/A.lean", "module\npublic abbrev a := 42\n");
+    let full = |i| write("App/Test.lean", &format!("{imports}public import Lib.A\npublic theorem test{i} : a + z0 = 42 := rfl\n"));
+    full(0);
+    build("+App.Test", "3");
+
+    let cache = dir.join(".cache/leap");
+    let toolchain = fs::read_to_string(toolchain_set().join("modules.txt")).unwrap().lines().count();
+    let image = |extra: usize| {
+        fs::read_dir(cache.join("snapshots")).unwrap().map(|e| e.unwrap().path())
+            .find(|p| fs::metadata(p.join("sections.bin")).is_ok_and(|m| m.len() == 36 * (toolchain + extra) as u64))
+            .expect("dependency image")
+    };
+    // Preserve the sealed file length so the kernel must detect the damage.
+    let damage = |dir: &std::path::Path| {
+        let path = dir.join("kernel.image");
+        let bad = dir.join("bad.image");
+        fs::File::create(&bad).unwrap().set_len(fs::metadata(&path).unwrap().len()).unwrap();
+        fs::rename(bad, path).unwrap();
+    };
+    fs::remove_dir_all(image(64)).unwrap();
+    let refused = image(65);
+    damage(&refused);
+    // A concurrent reader keeps its files. The warning must reach the CLI.
+    let reader = fs::File::open(refused.with_extension("lease")).unwrap();
+    reader.lock_shared().unwrap();
+    full(1);
+    let (log, messages) = build("+App.Test", "1");
+    assert!(log.contains("kernel.image: projected 65/65") && log.contains("dependency kernel image unreadable"), "{log}");
+    assert!(log.contains(&format!("replaying 65/{} modules (prefix {toolchain})", toolchain + 65)), "{log}");
+    assert!(messages.contains(&format!("warning: cannot repair kernel image {}", refused.join("kernel.image").display())), "{messages}");
+    assert!(!messages.contains("Skipping further cache writes"), "{messages}");
+    assert!(refused.join("kernel.image").exists());
+    drop(reader);
+
+    // A compact replay of the subset must leave the name from Lib.A free.
+    let subset = |i| write("App/Test.lean", &format!("{imports}public abbrev a := z0\npublic theorem test{i} : a = 0 := rfl\n"));
+    subset(2);
+    let (log, messages) = build("+App.Test", "3");
+    assert!(log.contains("kernel.image: projected 64/65") && log.contains("dependency kernel image unreadable"), "{log}");
+    assert!(!messages.contains("cannot repair kernel image"), "{messages}");
+    assert!(!refused.exists());
+    assert!(image(64).join("kernel.image").is_file());
+    subset(3);
+    let (log, _) = build("+App.Test", "3");
+    assert!(!log.contains("kernel.image: replaying") && !log.contains("dependency kernel image unreadable"), "{log}");
+
+    damage(&image(0));
+    write("App/Small.lean", "theorem tiny : True := by trivial\n");
+    let (log, messages) = build("+App.Small", "1");
+    assert!(log.contains("dependency kernel image unreadable"), "{log}");
+    assert!(log.contains(&format!("replaying {toolchain}/{toolchain} modules (prefix 0)")), "{log}");
+    assert!(!messages.contains("cannot repair kernel image"), "{messages}");
+    write("App/Small.lean", "theorem nextTiny : True := by trivial\n");
+    let (log, _) = build("+App.Small", "1");
+    assert!(!log.contains("kernel.image: replaying") && !log.contains("dependency kernel image unreadable"), "{log}");
+    assert!(fs::read_dir(cache.join("ws-dep-staging")).unwrap().all(|e| !e.unwrap().path().is_dir()));
+}
