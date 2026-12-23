@@ -5,7 +5,7 @@ use super::{Meta, realize::Checkpoint};
 use crate::core::{Core, EntriesSaved};
 use crate::env::{Const, Env, Hints, Kind, Store};
 use crate::expr::{BI, E, Expr};
-use crate::info::{InstanceScopeAction, InstanceScopeEvent, Red, UnificationHintAction, UnificationHintScope, UnificationHintView};
+use crate::info::{InstanceLeafChange, InstanceScopeAction, InstanceScopeEvent, InstanceViewChange, Red, UnificationHintAction, UnificationHintScope, UnificationHintView};
 use crate::modules::Exported;
 use crate::name::Name;
 use crate::record::Record;
@@ -176,10 +176,31 @@ impl World {
     }
 
     fn instance(&self, i: u8, priority: u8, scope: Option<Name>) -> Option<Record> {
-        let (name, class, keys, order) = self.instances[i as usize % self.instances.len()].clone();
+        let (name, class, mut keys, order) = self.instances[i as usize % self.instances.len()].clone();
         self.m.env.index_of(name)?;
+        // The keys of a registration depend on the reducibility statuses then.
+        if let Some(key) = keys.get_mut(1) { *key = ["*", "const:a:0", "const:b:0"][priority as usize / 3 % 3].into(); }
         Some(Record::Instance { name, class: Some(class), priority: [1000u32, 10, 2000][priority as usize % 3].into(), scope,
             synth_order: order, keys })
+    }
+
+    /// A change of the instance view an overlay makes: a leaf of the tree with an instance or without, a namespace
+    /// opened, an instance erased or restored. A namespace never closes by itself: Lean restores the tree from before it
+    /// was opened, so its instances' leaves change too.
+    fn view_change(&self, kind: u8, z: u8) -> Option<Arc<InstanceViewChange>> {
+        let mut change = InstanceViewChange { leaves: vec![], opened: vec![], closed: vec![], erased: vec![], restored: vec![] };
+        let (name, _, keys, order) = self.instances[z as usize / 3 % self.instances.len()].clone();
+        self.m.env.index_of(name)?;
+        let namespace = self.namespaces[z as usize % 2];
+        match kind % 8 {
+            1 => change.leaves.push(InstanceLeafChange { keys, values: vec![(name, [1000u32, 10, 2000][z as usize % 3].into(), order)] }),
+            2 => change.leaves.push(InstanceLeafChange { keys, values: vec![] }),
+            3 => change.opened.push(namespace),
+            4 => change.erased.push(name),
+            5 => change.restored.push(name),
+            _ => return None,
+        }
+        Some(Arc::new(change))
     }
 
     fn step(&mut self, (kind, [x, y, z]): Op) {
@@ -236,7 +257,8 @@ impl World {
                 let view = UnificationHintView { entries: vec![(self.hint, vec!["*".into()])], active: vec![] };
                 let statuses = [(self.alias, if y % 2 == 0 { Red::Reducible } else { Red::Irreducible })];
                 let empty: (Rc<[Record]>, Rc<[(bool, Name)]>) = (Rc::from([]), Rc::from([]));
-                let saved = Core::enter_entries(&mut self.m, &empty.0, &empty.1, &[], &records, None,
+                let change = self.view_change(x / 18, z);
+                let saved = Core::enter_entries(&mut self.m, &empty.0, &empty.1, &[], &records, change.as_ref(),
                     (x / 2 % 3 == 0).then_some(&view), if x / 6 % 3 == 0 { &statuses } else { &[] });
                 self.overlays += 1;
                 self.open.push((saved, self.overlays));
@@ -419,4 +441,37 @@ fn kept_answers_are_those_a_new_search_finds() {
         assert!(results.values().filter(|&&n| n > 50).count() > 1, "{goal} has one result: {outcomes:?}");
     }
     assert_eq!(outcomes.len(), World::new().goals.len());
+}
+
+/// Two registrations that differ in their keys alone find different goals.
+#[test]
+fn answers_tell_registrations_with_other_keys_apart() {
+    let mut w = World::new();
+    let goal = w.goals[5].1;
+    let name = w.m.n("memberB");
+    axiom(&mut w.m, name, goal);
+    let class = w.m.n("Family");
+    let found = ["b", "a"].map(|key| {
+        let record = Record::Instance { name, class: Some(class), priority: 1000u32.into(), scope: None, synth_order: vec![],
+            keys: vec!["const:Family:1".into(), format!("const:{key}:0")] };
+        let saved = Core::enter_entries(&mut w.m, &Rc::from([]), &Rc::from([]), &[], &[record], None, None, &[]);
+        w.step((Kinds::NextDeclaration, [0; 3]));
+        let found = w.search(goal);
+        Core::exit_entries(&mut w.m, saved);
+        found
+    });
+    assert_eq!(found, ["memberB", "none"]);
+}
+
+/// Pointing a name at its earlier constant changes what the answers about it are, as forgetting it does.
+#[test]
+fn answers_follow_a_repointed_constant() {
+    use Kinds::*;
+    let mut w = World::new();
+    let goal = w.goals[5].1;
+    for op in [(Instance, [7, 0, 0]), (Reducibility, [1, 0, 0]), (Forget, [1, 0, 0]), (AddAgain, [1, 1, 0])] { w.step(op); }
+    assert_eq!(w.search(goal), "none");
+    w.step((Repoint, [1, 0, 0]));
+    w.step((NextDeclaration, [0; 3]));
+    assert_eq!(w.search(goal), "member");
 }

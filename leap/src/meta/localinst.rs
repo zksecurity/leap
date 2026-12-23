@@ -399,8 +399,12 @@ impl Meta {
         let position = first.unwrap_or_else(|| self.next_instance_order());
         self.local.order.insert(index, position);
         self.erased_insts.retain(|old| *old != name);
-        let prio = self.info.instances.at(index as usize).prio;
-        self.local.mix_class_sig(class, 1, name, prio);
+        // The keys and the order of the arguments were computed under the reducibility statuses of the registration.
+        use std::hash::{Hash, Hasher};
+        let e = self.info.instances.at(index as usize);
+        let mut h = rustc_hash::FxHasher::default();
+        (name, &e.prio, &e.synth_order, keys).hash(&mut h);
+        self.local.mix_class_sig_u64(class, 1, h.finish());
     }
 
     fn next_instance_order(&mut self) -> InstanceOrder {
@@ -420,8 +424,6 @@ impl Meta {
         let Ok(super::synth_order::SynthOrder::Ready { order, .. }) = order else { return };
         let index = self.allocate_instance(name, class, prio, order);
         self.insert_active_instance(index, &keys);
-        // Its keys are those of its type now. A registration of the same name and priority has its own.
-        self.local.mix_class_sig(class, 6, name, &[]);
     }
 
     fn allocate_instance(&mut self, name: Name, class: Name, prio: crate::record::InstancePriority, order: Vec<u32>) -> u32 {
