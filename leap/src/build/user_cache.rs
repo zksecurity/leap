@@ -249,8 +249,8 @@ pub(crate) enum Scope {
     PathDependent,
     /// Its own source path, and another one once the module is verified there ([`UserCache::lookup_unverified`]).
     /// `prefix` is the module's top-level command and digest of `FileNameVerdict::Prefix`, none for
-    /// `FileNameVerdict::Full`.
-    Conditional { prefix: Option<(usize, Hash)> },
+    /// `FileNameVerdict::Full`, whose `named` is this one's.
+    Conditional { prefix: Option<(usize, Hash)>, named: bool },
 }
 
 /// A module's entry made at another source path, which serves this one once the module is verified here: its
@@ -1358,7 +1358,10 @@ impl UserCache {
 
     /// Like [`UserCache::record`], with the entry's [`Scope`] `scope`, additionally publishing under `iface_key` and
     /// storing `self_digests` so downstream `module` builds can reuse this artifact across private edits to its
-    /// imports. An absolute read of the module's own tree makes it [`Scope::PathDependent`].
+    /// imports. An absolute read of the module's own tree makes it [`Scope::PathDependent`], but for one of its package by a
+    /// module that learnt its checkout's path from `fileName` alone and whose build at another path decides whether it is
+    /// portable ([`Scope::Conditional`], `named`, without a prefix): that read is recorded relative to the module, and the
+    /// entries of two checkouts are the same only when both read the same file of the package.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record_with_interface(
         &self,
@@ -1382,6 +1385,7 @@ impl UserCache {
         let norm_ws = normalize_source(workspace);
         let mod_root = module_name.and_then(|n| module_source_root(&norm_src, n));
         let canon_mod_root = mod_root.as_ref().map(|r| canonical_path(r));
+        let by_name = scope == Scope::Conditional { prefix: None, named: true };
         let mut scope = scope;
         let mut recorded_reads: Vec<serde_json::Value> = Vec::with_capacity(reads.len());
         for read in reads {
@@ -1401,7 +1405,12 @@ impl UserCache {
                 let in_mod_tree = in_ws
                     || mod_root.as_ref().is_some_and(|r| clean_abs.starts_with(r))
                     || canon_mod_root.as_ref().is_some_and(|r| clean_abs.starts_with(r));
-                if read.source_relative {
+                // By a path in the package without `..`, which could lead out of it.
+                let in_package = by_name
+                    && clean_raw == clean_abs
+                    && !clean_abs.components().any(|c| c == std::path::Component::ParentDir)
+                    && mod_root.as_ref().is_some_and(|r| clean_abs.starts_with(r));
+                if read.source_relative || in_package {
                     if clean_raw != clean_abs {
                         return false;
                     }
@@ -1487,7 +1496,7 @@ impl UserCache {
                     self.write_index(k, &serde_json::json!({"path_dependent": true}));
                 }
             }
-            Scope::Conditional { prefix } => self.write_conditional(key, iface_key, entry, site, prefix),
+            Scope::Conditional { prefix, .. } => self.write_conditional(key, iface_key, entry, site, prefix),
         }
     }
 
@@ -1503,10 +1512,12 @@ impl UserCache {
     /// Write the [`Scope::Conditional`] entry `entry` (unscoped) of the module at `site` under `key`: scoped to its
     /// source path, with a marker at `key` naming it for verification at other paths. When the marker names an entry
     /// that is this one, made at another site whose paths all differ from this one's with lengths of the other parity,
-    /// `key` gets the entry, portable. This two-sample opposite-parity promotion is a heuristic (not a proof of
-    /// path-independence): it relies on checkouts whose paths differ in length parity (such as the release archive
-    /// builder's second checkout at a path one character longer) agreeing on the output, matching stock Lean's
-    /// path-independent build cache. A portable entry the cache has for `key` stays.
+    /// `key` gets the entry, portable: the module's elaboration was the same at both, as far as its `fileName`, its
+    /// resolved path and its working directory could tell them apart. This two-sample opposite-parity promotion is a
+    /// heuristic (not a proof of path-independence): what the two paths have in common proves nothing — checkouts of a
+    /// package mostly share the name of its directory (`.lake/packages/NAME`), and that a module does not depend on
+    /// that name, in what it makes or in how it finds the package's files, is assumed. A portable entry the cache has
+    /// for `key` stays.
     /// The interface key `iface_key` gets the portable entry when `key` does, else a scoped one.
     fn write_conditional(&self, key: &Hash, iface_key: Option<&Hash>, entry: serde_json::Value, site: &Site<'_>, prefix: Option<(usize, Hash)>) {
         let scoped = self.write_scoped(key, entry.clone(), site.source);
@@ -2242,7 +2253,7 @@ mod tests {
         let (art, other_art) = (write_art(b"artifact"), write_art(b"other artifact"));
         let module = [1; 32];
         let record = |key: &Hash, c: &str, art: &Hash, prefix: Option<(usize, Hash)>| {
-            assert!(cache.record_with_interface(&module, key, None, None, art, "", &[], &src(c), &ws(c), Some("Pkg.M"), &build, Scope::Conditional { prefix }));
+            assert!(cache.record_with_interface(&module, key, None, None, art, "", &[], &src(c), &ws(c), Some("Pkg.M"), &build, Scope::Conditional { prefix, named: true }));
         };
 
         // Prefix: a hit in its own checkout, unverified in another, portable once verified there.
@@ -2277,6 +2288,35 @@ mod tests {
         record(&key, "bb", &other_art, None);
         assert!(cache.lookup(&key, &src("ccc")).is_none());
         assert!(cache.lookup(&key, &src("bb")).is_some_and(|e| e.artifact == other_art));
+
+        // With a file of the package read by its absolute path, found from the module's: the same file at the other
+        // checkout, or another one, or another content.
+        for (n, (file, content, portable)) in [("d", "one", true), ("e", "one", false), ("d", "two", false)].into_iter().enumerate() {
+            let key = [20 + n as u8; 32];
+            for (c, file, content) in [("a", "d", "one"), ("bb", file, content)] {
+                std::fs::write(ws(c).join("Pkg").join(file), content).unwrap();
+                let path = ws(c).join("Pkg").join(file);
+                let read = ObservedRead { raw: path.clone(), abs: path, source_relative: false, redirected_from: None };
+                assert!(cache.record_with_interface(&module, &key, None, None, &art, "", &[read], &src(c), &ws(c), Some("Pkg.M"), &build, Scope::Conditional { prefix: None, named: true }));
+                assert!(cache.lookup(&key, &src(c)).is_some_and(|e| e.artifact == art), "its own checkout's");
+            }
+            assert_eq!(cache.lookup(&key, &src("bb")).unwrap().path_dependent, !portable, "{file} {content}");
+        }
+        // Not one of the workspace outside the package, nor by `..`, nor one of a module that learnt a path from elsewhere
+        // too (the current directory, a resolved link), nor one of a module whose entry a build at another path does not decide.
+        let (whole, other_paths) = (Scope::Conditional { prefix: None, named: true }, Scope::Conditional { prefix: None, named: false });
+        std::fs::write(root.join("x"), "one").unwrap();
+        for (n, (file, scope)) in [("../x", whole), ("Pkg/../y", whole), ("Pkg/d", other_paths), ("Pkg/d", Scope::Conditional { prefix: Some((0, [5; 32])), named: false }), ("Pkg/d", Scope::Portable)].into_iter().enumerate() {
+            let key = [30 + n as u8; 32];
+            for c in ["a", "bb"] {
+                let path = if file == "../x" { root.join("x") } else { ws(c).join(file) };
+                std::fs::write(&path, "one").unwrap();
+                let read = ObservedRead { raw: path.clone(), abs: path, source_relative: false, redirected_from: None };
+                assert!(cache.record_with_interface(&module, &key, None, None, &art, "", &[read], &src(c), &root, Some("Pkg.M"), &build, scope));
+            }
+            // Kept to its path for good: a marker that no build elsewhere verifies.
+            assert_eq!(cache.read_index(&key).unwrap().1, serde_json::json!({"path_dependent": true}), "{file}");
+        }
 
         // A portable entry that is the same stays; another (its reads changed since) gives way.
         let key = [7; 32];

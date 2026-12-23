@@ -81,9 +81,11 @@ dir=${dir}2
 # module twice: the first build there verifies the dependencies' path-scoped entries and makes the whole dependency set
 # only after it compiles, the second derives that set's snapshot and startup caches, as a user's next build does.
 (cd "$dir" && "$leap" build "@$name") >> "$log" 2>&1 || { echo "release/cache-package.sh: $name did not build again ($log)" >&2; exit 4; }
-# A module that read its package's files by absolute paths is kept to its path even so: portable where the builds agree.
-python3 -B "$here/cache-portable.py" "$HOME/.cache/leap" "$name" "${dir%2}" "$dir" >> "$log" 2>&1 ||
-  { echo "release/cache-package.sh: comparing the two builds of $name failed ($log)" >&2; exit 4; }
+# leap up to 0.14 keeps a module to its path for reading its package's files by absolute paths, which later ones compare.
+if [ "$(printf '%s\n' "${tag##*-}" 0.14 | sort -V | tail -n 1)" = 0.14 ]; then
+  python3 -B "$here/cache-portable.py" "$HOME/.cache/leap" "$name" "${dir%2}" "$dir" >> "$log" 2>&1 ||
+    { echo "release/cache-package.sh: comparing the two builds of $name failed ($log)" >&2; exit 4; }
+fi
 for _ in 1 2; do
   printf '\n' >> "$dir/Cache.lean"
   (cd "$dir" && "$leap" build) >> "$log" 2>&1 ||
@@ -96,8 +98,7 @@ grep -q "with the set's snapshot and kernel image" "$log" ||
 # With a module left out as path-dependent, a user's leap lacks part of the set the snapshot and kernel image are of and
 # takes neither: every first build would make them again.
 omitted=$(sed -n 's/.*, \([0-9][0-9]*\) path-dependent omitted.*/\1/p' "$log" | tail -1)
-[ "${omitted:-0}" = 0 ] ||
-  { echo "release/cache-package.sh: $name's cache leaves out $omitted modules, these and those that import them ($log):" >&2
-    grep '^release/cache-portable.py: .* stays at its path: ' "$log" >&2 || true; exit 4; }
+[ "${omitted:-0}" = 0 ] || { echo "release/cache-package.sh: $name's cache leaves out $omitted modules ($log):" >&2
+  grep -E '^left out as path-dependent|^release/cache-portable.py: .* stays at its path: ' "$log" >&2 || true; exit 4; }
 [ -e "$out/$lean/$published" ] || { echo "release/cache-package.sh: the pack wrote no $archive ($log)" >&2; exit 4; }
 echo "release/cache-package.sh: $name at v$lean for $tag built and packed in $((SECONDS - start)) s: $lean/$archive"
