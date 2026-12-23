@@ -52,6 +52,7 @@ theorem denotesTerm_raw {s : parse.Input} {e : U32} {tm : Model.Term} (h : Denot
     obtain ⟨_, a⟩ := iha; exact ⟨_, .proj c a⟩
   | natLit c => exact ⟨_, .natLit c⟩
   | strLit c => exact ⟨_, .strLit c⟩
+  | byteArrayLit c => exact ⟨_, .byteArrayLit c⟩
 
 /-- The handles of a raw row's type and rule right-hand sides. -/
 def rowTermHandles (raw : env.Decl) : List U32 :=

@@ -419,7 +419,7 @@ private theorem identical_redeclaration_roundP {o : Option InputId} {s : parse.I
         exact allReplies_suffix legalMid
       rw [newEq, bind_ok, derefRun, bind_ok,
         declaration.identical.Equal.signature_src scope.packed.base scope.extra.base
-          scope.level_args.base scope.nats.base scope.strs.base levels.base legalMid sigRun, bind_ok]
+          scope.level_args.base scope.nats.base scope.strs.base scope.byte_arrays.base levels.base legalMid sigRun, bind_ok]
       simp only [Aeneas.Std.uncurry_apply_pair]
       first
       | simpa only [Aeneas.Std.uncurry_apply_pair, derefRun] using (MBody.evalWith_lift_ok compare).1
@@ -463,7 +463,7 @@ private theorem identical_redeclaration_roundP {o : Option InputId} {s : parse.I
                     rw [ite_eq_left sameHints]
                     obtain ⟨_, _, exprRun, finish⟩ := bind_body_ok afterHints
                     rw [declaration.identical.Equal.expr_src scope.packed.base scope.extra.base
-                        scope.level_args.base scope.nats.base scope.strs.base levels.base legalSig exprRun, bind_ok]
+                        scope.level_args.base scope.nats.base scope.strs.base scope.byte_arrays.base levels.base legalSig exprRun, bind_ok]
                     exact (MBody.evalWith_lift_ok finish).1
                   · replace afterHints := (evalWith_dite_neg sameHints).symm.trans afterHints
                     rw [ite_eq_right sameHints]
@@ -533,7 +533,7 @@ private theorem identical_redeclaration_roundP {o : Option InputId} {s : parse.I
                       all_goals try exact (MBody.evalWith_lift_ok compareIdentity).1
                       obtain ⟨_, _, exprRun, finish⟩ := bind_body_ok compareIdentity
                       rw [declaration.identical.Equal.expr_src scope.packed.base scope.extra.base
-                          scope.level_args.base scope.nats.base scope.strs.base levels.base legalSig exprRun, bind_ok]
+                          scope.level_args.base scope.nats.base scope.strs.base scope.byte_arrays.base levels.base legalSig exprRun, bind_ok]
                       exact (MBody.evalWith_lift_ok finish).1
             · replace afterKind := (evalWith_dite_neg opaqueRow).symm.trans afterKind
               rw [ite_eq_right opaqueRow]
@@ -624,7 +624,7 @@ theorem identical_redeclaration_src {s : parse.Input} {raw : declaration.Declara
     declaration.identical.Input.identical_redeclaration s raw = .ok out := by
   have phys := hrep.2.2.1.core
   have noFlat : s.env.decls.flat = none := by
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, flat⟩ := phys.unpacked
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, flat⟩ := phys.unpacked
     exact flat
   exact identical_redeclaration_reads_src
     ⟨phys.terms.levels.mem, phys.terms.store.terms.store, phys.keys.tables.2.1, phys.keys.tables.1,

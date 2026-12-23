@@ -10,6 +10,7 @@ import Layered.Check.InputShape
 import Layered.Check.InstallDecls
 import Layered.Check.InstallUninterpreted
 import Layered.Check.RecordedStore
+import Layered.Check.PooledNameRows
 import Layered.Check.SpellTrack
 import Layered.Check.StageTrack
 import Layered.Check.Unwind
@@ -97,7 +98,12 @@ def DenotesIndDecl (s : parse.Input) (raw : declaration.Inductive) (t : Model.In
   DenotesDeclSig s raw.signature t.sig ∧
   raw.indices.val = t.indices ∧
   List.Forall₂ (DenotesCtorDecl s) raw.constructors.val t.ctors ∧
-  raw.unsafe_ = t.unsafeFlag
+  raw.unsafe_ = t.unsafeFlag ∧
+  raw.is_impredicative = t.isImpredicative ∧
+  raw.is_k = t.isK ∧
+  raw.has_projections = t.hasProjections ∧
+  raw.has_eta = t.hasEta ∧
+  raw.has_large_elim = t.hasLargeElim
 
 /-- Raw `declaration.InductiveBlock` denotes `Model.BlockDecl` in `s`. -/
 def DenotesInductiveBlock (s : parse.Input) (raw : declaration.InductiveBlock)
@@ -718,7 +724,7 @@ theorem denotes_mentions_reach {s : parse.Input} {root : U32} {tm : Model.Term}
     obtain ⟨n, den, reach⟩ := h
     exact ⟨n, den, .child cell child reach⟩
   induction den with
-  | bound _ | free _ | sort _ _ | natLit _ | strLit _ => simp [Model.Term.mentions] at member
+  | bound _ | free _ | sort _ _ | natLit _ | strLit _ | byteArrayLit _ => simp [Model.Term.mentions] at member
   | const cell named _ =>
     simp only [Model.Term.mentions, List.mem_singleton] at member
     subst nm
@@ -783,7 +789,7 @@ theorem denotesTerm_hasNat_nodeBelow {s : parse.Input} {e : U32} {tm : Model.Ter
   | proj hc _ hs ihs =>
     obtain ⟨u, k, hnb, hu⟩ := ihs hnat
     exact ⟨u, k, nodeBelow_cons hc (by simp [nodeChildren]) hnb, hu⟩
-  | bound _ | free _ | sort _ _ | const _ _ _ | strLit _ => cases hnat
+  | bound _ | free _ | sort _ _ | const _ _ _ | strLit _ | byteArrayLit _ => cases hnat
 
 theorem denotesTerm_hasStr_nodeBelow {s : parse.Input} {e : U32} {tm : Model.Term}
     (hden : DenotesTerm s e tm) (hstr : Model.TermHasStrTree tm) :
@@ -813,7 +819,37 @@ theorem denotesTerm_hasStr_nodeBelow {s : parse.Input} {e : U32} {tm : Model.Ter
   | proj hc _ hs ihs =>
     obtain ⟨u, x, hnb, hu⟩ := ihs hstr
     exact ⟨u, x, nodeBelow_cons hc (by simp [nodeChildren]) hnb, hu⟩
-  | bound _ | free _ | sort _ _ | const _ _ _ | natLit _ => cases hstr
+  | bound _ | free _ | sort _ _ | const _ _ _ | natLit _ | byteArrayLit _ => cases hstr
+
+theorem denotesTerm_hasByteArray_nodeBelow {s : parse.Input} {e : U32} {tm : Model.Term}
+    (hden : DenotesTerm s e tm) (hbytes : Model.TermHasByteArrayTree tm) :
+    ∃ u x, NodeBelow (termCell s.t.scope) e u ∧ termCell s.t.scope u.val = some (.ByteArray x) := by
+  induction hden with
+  | byteArrayLit hc => exact ⟨_, _, .root, hc⟩
+  | app hc hf ha ihf iha =>
+    rcases hbytes with h1 | h2
+    · obtain ⟨u, x, hnb, hu⟩ := ihf h1
+      exact ⟨u, x, nodeBelow_cons hc (by simp [nodeChildren]) hnb, hu⟩
+    · obtain ⟨u, x, hnb, hu⟩ := iha h2
+      exact ⟨u, x, nodeBelow_cons hc (by simp [nodeChildren]) hnb, hu⟩
+  | lam hc hf ha ihf iha | pi hc hf ha ihf iha =>
+    rcases hbytes with h1 | h2
+    · obtain ⟨u, x, hnb, hu⟩ := ihf h1
+      exact ⟨u, x, nodeBelow_cons hc (by simp [nodeChildren]) hnb, hu⟩
+    · obtain ⟨u, x, hnb, hu⟩ := iha h2
+      exact ⟨u, x, nodeBelow_cons hc (by simp [nodeChildren]) hnb, hu⟩
+  | letE hc ht hv hb iht ihv ihb =>
+    rcases hbytes with h1 | h2 | h3
+    · obtain ⟨u, x, hnb, hu⟩ := iht h1
+      exact ⟨u, x, nodeBelow_cons hc (by simp [nodeChildren]) hnb, hu⟩
+    · obtain ⟨u, x, hnb, hu⟩ := ihv h2
+      exact ⟨u, x, nodeBelow_cons hc (by simp [nodeChildren]) hnb, hu⟩
+    · obtain ⟨u, x, hnb, hu⟩ := ihb h3
+      exact ⟨u, x, nodeBelow_cons hc (by simp [nodeChildren]) hnb, hu⟩
+  | proj hc _ hs ihs =>
+    obtain ⟨u, x, hnb, hu⟩ := ihs hbytes
+    exact ⟨u, x, nodeBelow_cons hc (by simp [nodeChildren]) hnb, hu⟩
+  | bound _ | free _ | sort _ _ | const _ _ _ | natLit _ | strLit _ => cases hbytes
 
 theorem check_dependencies_rep_frame {s s' : parse.Input} {k : Model.K} {g : RepGhost} {ctr : Nat}
     {e : U32} {tm : Model.Term}
@@ -832,10 +868,11 @@ theorem check_dependencies_rep_frame {s s' : parse.Input} {k : Model.K} {g : Rep
   let mid : parse.Input := { s with
     dependencies := s'.dependencies
     dependency_undo := s'.dependency_undo
+    byte_array_package := s'.byte_array_package
     string_package := s'.string_package }
   have fields : RepFieldsEq mid s' := ⟨ht, he, hn, hl, hx, th, jobs, plain'.trans plain.symm,
     st, pk, base, ctx, gen, rfl, tx, rfl, tf, cl, views, fp, rt⟩
-  have reframe : RepStep mid s' := RepStep.of_fields_string fields rfl
+  have reframe : RepStep mid s' := RepStep.of_fields_packages fields rfl
   have core : RepPhysFailed mid g.rows :=
     { hp.core with depsTail := tail }
   have live : RepPhys mid g.rows := ⟨core, hp.partialShape, hp.live⟩
@@ -871,15 +908,15 @@ theorem check_dependencies_rep_frame {s s' : parse.Input} {k : Model.K} {g : Rep
       rcases closed.closed u x hu hx with pending | ⟨found, child⟩
       · exact .inl pending
       · exact .inr ⟨fun n hn => (declared_congr (inp := mid) views he).mp (found n hn), child⟩
-    have lit := (RepStep.of_fields_string (fields_reverse fields) rfl).lit plain' literals
-    have hdepNat := check_dependencies_stringPackageOK plain hp.core.keys.tables hp.core.terms.store.terms.store
-      hp.core.terms.store.cellsDecode hc.entry.1.2.2 hc.stringPackageSafe hc.natLitVisible success
+    have lit := (RepStep.of_fields_packages (fields_reverse fields) rfl).lit plain' literals
+    have hdepNat := check_dependencies_literalPackagesOK plain hp.core.keys.tables (namedDecls_of_rows hp.core.envRows) hp.core.terms.store.terms.store
+      hp.core.terms.store.cellsDecode hc.entry.1.2.2 hc.literalPackagesSafe hc.natLitVisible success
     have spOK' := hdepNat.1
     have natVis' := hdepNat.2.2.1
-    have midSpOK : StringPackageOK mid := by
-      refine ⟨fun h => StringPackageAdmitted.of_repFields (fields_reverse fields) (spOK'.1 h),
+    have midSpOK : LiteralPackagesOK mid := by
+      intro pkg; refine ⟨fun h => LiteralPackageAdmitted.of_repFields (fields_reverse fields) ((spOK' pkg).1 h),
         fun u x hm hc' => ?_⟩
-      apply spOK'.2 u x _ (ht.symm ▸ hc')
+      apply (spOK' pkg).2 u x _ (ht.symm ▸ hc')
       unfold DepMarked at hm ⊢
       simp only [show mid.recording_deps = false from plain, plain', Bool.false_eq_true, ↓reduceIte,
         show mid.dependencies = s'.dependencies from rfl] at hm ⊢
@@ -909,8 +946,8 @@ theorem check_dependencies_rep_frame {s s' : parse.Input} {k : Model.K} {g : Rep
       · have checked := hj.jobs job mem
         exact ⟨checked.row, checked.safe, checked.params, checked.dead, checked.known, checked.env, checked.closed⟩
       · intro i bounded
-        obtain ⟨ent, index, checked, ⟨row, mem, slot, den⟩, body, mentions, spec, spelled, hnatC, hboolC, hnatL, hstrL⟩ := hj.model.2 i bounded
-        refine ⟨ent, index, checked, ⟨row, mem, slot, den.mono grow⟩, ?_, mentions, ?_, ?_, hnatC, hboolC, hnatL, hstrL⟩
+        obtain ⟨ent, index, checked, ⟨row, mem, slot, den⟩, body, mentions, spec, spelled, hnatC, hboolC, hnatL, hstrL, hbytesL⟩ := hj.model.2 i bounded
+        refine ⟨ent, index, checked, ⟨row, mem, slot, den.mono grow⟩, ?_, mentions, ?_, ?_, hnatC, hboolC, hnatL, hstrL, hbytesL⟩
         · cases decl : ent.decl
           all_goals rw [decl] at body
           case' «axiom» _ u => cases u
@@ -1281,10 +1318,12 @@ theorem rootOK_mono_terms {a b : parse.Input} {self root : U32}
     have hcell : ∀ z, termCell b.t.scope e.val = some z → termCell a.t.scope e.val = some z :=
       fun z hz => by rw [hx', Option.some.inj ((hx.cells _ _ hx').symm.trans hz)]
     have needs' : ((∃ k, termCell a.t.scope e.val = some (.Nat k)) ∧ nm ∈ natLitNames) ∨
-        ((∃ s, termCell a.t.scope e.val = some (.Str s)) ∧ nm ∈ strLitNames) := by
-      rcases needs with ⟨⟨k, hc⟩, hm⟩ | ⟨⟨s, hc⟩, hm⟩
+        ((∃ s, termCell a.t.scope e.val = some (.Str s)) ∧ nm ∈ strLitNames) ∨
+        ((∃ bs, termCell a.t.scope e.val = some (.ByteArray bs)) ∧ nm ∈ byteArrayLitNames) := by
+      rcases needs with ⟨⟨k, hc⟩, hm⟩ | ⟨⟨s, hc⟩, hm⟩ | ⟨⟨bs, hc⟩, hm⟩
       · exact .inl ⟨⟨k, hcell _ hc⟩, hm⟩
-      · exact .inr ⟨⟨s, hcell _ hc⟩, hm⟩
+      · exact .inr (.inl ⟨⟨s, hcell _ hc⟩, hm⟩)
+      · exact .inr (.inr ⟨⟨bs, hcell _ hc⟩, hm⟩)
     exact he ▸ h.2 nm ⟨e, hb', needs'⟩
 
 theorem declsClosed_insert_rootOK {s s' : parse.Input} {rows : U32 → Option env.Decl} {d : env.Decl}
@@ -1312,17 +1351,17 @@ private structure RepCachesOpen (s : parse.Input) (g : RepGhost) : Prop where
   poolPhys : ∀ st ∈ s.stores.val, StorePhysOK st s.t.scope s.env.names
   entry : EntryPhys s
   literals : LiteralAdmission s
-  stringPackageSafe : StringPackageOK s
+  literalPackagesSafe : LiteralPackagesOK s
   natLitVisible : NatLiteralVisibleOK s
   fingerprints : FingerprintsValidFor s s.fingerprints
   constant : s.recording_deps = false ∧ s.env.written = none
 
 private theorem RepCaches.toOpen {s : parse.Input} {g : RepGhost} (h : RepCaches s g) : RepCachesOpen s g :=
-  ⟨h.cached, h.packageHolder, h.baseHolder, h.pool, h.poolPhys, h.entry, h.literals, h.stringPackageSafe, h.natLitVisible, h.fingerprints, h.constant⟩
+  ⟨h.cached, h.packageHolder, h.baseHolder, h.pool, h.poolPhys, h.entry, h.literals, h.literalPackagesSafe, h.natLitVisible, h.fingerprints, h.constant⟩
 
 private theorem RepCachesOpen.toRepCaches {s : parse.Input} {g : RepGhost} (h : RepCachesOpen s g)
     (hdc : DeclsClosed s.t s.env) : RepCaches s g :=
-  ⟨h.cached, h.packageHolder, h.baseHolder, h.pool, h.poolPhys, h.entry, h.literals, h.stringPackageSafe, h.natLitVisible, hdc, h.fingerprints, h.constant⟩
+  ⟨h.cached, h.packageHolder, h.baseHolder, h.pool, h.poolPhys, h.entry, h.literals, h.literalPackagesSafe, h.natLitVisible, hdc, h.fingerprints, h.constant⟩
 
 private def RepOpen (s : parse.Input) (k : Model.K) (g : RepGhost) (ctr : Nat) : Prop :=
   s.transaction_failed = false ∧
@@ -1385,18 +1424,20 @@ private theorem install_caches_jobs_frame_open_of_routes {s s' : parse.Input} {g
     rw [hv, visible, bind_ok]
     simpa only [↓reduceIte, bind_ok] using declared'
   have lits : LiteralAdmission { s' with jobs := jobs' } := by
-    refine ⟨fun flag nm mem => ?_, fun root nm marked lit => ?_⟩
+    refine ⟨fun flag nm mem => ?_, fun flag nm mem => ?_, fun root nm marked lit => ?_⟩
     · have hflag : s.string_package = true := by rw [record] at flag; exact flag
       exact spelled_insert inputRows ins (hc.literals.cached hflag nm mem)
+    · have hflag : s.byte_array_package = true := by rw [record] at flag; exact flag
+      exact spelled_insert inputRows ins (hc.literals.cachedBytes hflag nm mem)
     · apply spelled_insert inputRows ins
       rw [terms] at lit
       unfold DepMarked at marked
       rw [recEq, stream, deps] at marked
       exact hc.literals.memo root nm marked lit
-  have spOK : StringPackageOK { s' with jobs := jobs' } := by
-    refine ⟨fun flag nm hnm => ?_, fun e x marked cell => ?_⟩
-    · have hflag : s.string_package = true := by rw [record] at flag; exact flag
-      obtain ⟨text, h, d0, hsp, hcell, hspell, hdecl, hu, hp0, hden⟩ := hc.stringPackageSafe.1 hflag nm hnm
+  have spOK : LiteralPackagesOK { s' with jobs := jobs' } := by
+    intro pkg; refine ⟨fun flag nm hnm => ?_, fun e x marked cell => ?_⟩
+    · have hflag : pkg.flag (packageFlags s) = true := by rw [record] at flag; exact flag
+      obtain ⟨text, h, d0, hsp, hcell, hspell, hdecl, hu, hp0, hden⟩ := (hc.literalPackagesSafe pkg).1 hflag nm hnm
       have hrow0 : g.rows h = some d0 := Result.ok_injective ((inputRows.map h).symm.trans hdecl)
       have hrow' : lookupDeclInMap s'.env.decls h = Result.ok (some d0) :=
         (table.map h).trans (congrArg Result.ok (keep h d0 hrow0))
@@ -1444,8 +1485,8 @@ private theorem install_caches_jobs_frame_open_of_routes {s s' : parse.Input} {g
               rw [hvis', bind_ok]; rfl
           · simp [hb1t, core.bool.Bool.then_some] at hspell3
         · simp [heq, core.bool.Bool.then_some] at hspell2
-    · rw [show ({ s' with jobs := jobs' } : parse.Input).string_package = s.string_package by rw [record]]
-      apply hc.stringPackageSafe.2 e x _ (terms ▸ cell)
+    · rw [show packageFlags { s' with jobs := jobs' } = packageFlags s by rw [record]; rfl]
+      apply (hc.literalPackagesSafe pkg).2 e x _ (terms ▸ cell)
       unfold DepMarked at marked ⊢
       simpa only [recEq, stream, deps] using marked
   have natVis : NatLiteralVisibleOK { s' with jobs := jobs' } :=
@@ -1503,6 +1544,17 @@ private theorem install_caches_jobs_frame_open_of_routes {s s' : parse.Input} {g
         rw [read]
       have inv' := (Layered.Check.StoreInv.env_grow inv envOK afterSame keep).mono_world world
         (fun n op _ h => by rwa [natOpEq] at h)
+        (fun n op _ h => by
+          change byteOpAt s'.env n = some op at h
+          change byteOpAt s.env n = some op
+          unfold byteOpAt at h ⊢
+          rwa [names] at h)
+        (fun n hit h => by
+          obtain ⟨row, found⟩ := hold.has_decl hit
+          have present := Result.ok_injective ((envOK.table.map n).symm.trans found)
+          refine ⟨h.1, ?_⟩
+          rw [staticWorld_decl_rows envOK.table, present]
+          rfl)
       have known' : KnownOK s'.env tag tag.known := by
         intro slot text mem
         rw [resolve_nonlive_env dead text (ev := s.env)]
@@ -1538,7 +1590,7 @@ private theorem install_caches_jobs_frame_open {s s' : parse.Input} {g : RepGhos
       U32.Insts.Leap_kernelStorageStableHash s.views.local = Result.ok 0#usize := views.localMap.1
   exact install_caches_jobs_frame_open_of_routes phys.core.envRows phys.core.keys.tables
     (SpellingRouteTotal.idle views.current localLen)
-    (NameMapTotal.of_unpacked phys.core.unpacked.2.2.2.2.2.2.2.2.2.2.2.1)
+    (NameMapTotal.of_unpacked phys.core.unpacked.2.2.2.2.2.2.2.2.2.2.2.2.1)
     hc out.live grow call jobs' covered
 
 /-- Inserting a row and appending jobs covered by existing or captured contexts preserves caches. -/
@@ -1612,8 +1664,9 @@ private theorem rep_rows_insert_single {s s' : parse.Input} {k : Model.K} {g : R
     (fresh : g.rows d.name = none) (den : DenotesRow s' d r) (single : entry.rows = [r])
     (ordinary : ¬ (isInductiveKind d.kind ∨ isConstructorKind d.kind))
     (identity : DeclIdentityOK s' (k.entries ++ [entry]) (Function.update (fun _ => none) d.name (some d)))
-    (strSafe : r.safe = true → Model.RowHasStrTree r →
-      ∀ nm ∈ Model.strLitNames, nm ∈ (Model.logical k.entries).map (·.name)) :
+    (litSafe : r.safe = true →
+      (Model.RowHasStrTree r → ∀ nm ∈ Model.strLitNames, nm ∈ (Model.logical k.entries).map (·.name)) ∧
+      (Model.RowHasByteArrayTree r → ∀ nm ∈ Model.byteArrayLitNames, nm ∈ (Model.logical k.entries).map (·.name))) :
     RepRows s' { k with entries := k.entries ++ [entry] }
       { g with rows := Function.update g.rows d.name (some d) } := by
   have memRows (row : Model.Row) :
@@ -1632,7 +1685,7 @@ private theorem rep_rows_insert_single {s s' : parse.Input} {k : Model.K} {g : R
     intro n oldD present
     obtain ⟨_, _, h⟩ := old.sound n oldD present
     exact ⟨_, h.type⟩)
-  refine ⟨table, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨table, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro row member
     rcases (memRows row).mp member with back | rfl
     · obtain ⟨n, raw, found, read⟩ := old.complete row back
@@ -1679,7 +1732,21 @@ private theorem rep_rows_insert_single {s s' : parse.Input} {k : Model.K} {g : R
     · split at hnew
       · rename_i hsafe
         cases List.mem_singleton.mp hnew
-        obtain ⟨x, hx, rfl⟩ := List.mem_map.mp (strSafe hsafe hstr nm hnm)
+        obtain ⟨x, hx, rfl⟩ := List.mem_map.mp ((litSafe hsafe).1 hstr nm hnm)
+        exact List.mem_map.mpr ⟨x, List.mem_append_left _ hx, rfl⟩
+      · cases hnew
+  · intro row hmem hbytes nm hnm
+    have hlog : Model.logical (k.entries ++ [entry]) = Model.logical k.entries ++ (if r.safe then [r] else []) := by
+      cases hu : r.unsafeFlag <;> cases hp : r.partialFlag <;>
+        simp [Model.logical, Model.Row.safe, single, List.filter_append, hu, hp]
+    rw [hlog] at hmem ⊢
+    rcases List.mem_append.mp hmem with hold | hnew
+    · obtain ⟨x, hx, rfl⟩ := List.mem_map.mp (old.byteArrayLitSafe row hold hbytes nm hnm)
+      exact List.mem_map.mpr ⟨x, List.mem_append_left _ hx, rfl⟩
+    · split at hnew
+      · rename_i hsafe
+        cases List.mem_singleton.mp hnew
+        obtain ⟨x, hx, rfl⟩ := List.mem_map.mp ((litSafe hsafe).2 hbytes nm hnm)
         exact List.mem_map.mpr ⟨x, List.mem_append_left _ hx, rfl⟩
       · cases hnew
 
@@ -1707,7 +1774,7 @@ private theorem install_fresh_name {s s' : parse.Input} {k : Model.K} {g : RepGh
   · intro anon
     have root : DenotesName s 0#u32 .anonymous := .root phys.keys.tables.2.2.2.1
     exact named (DenotesName.inj phys.keys (anon ▸ den) root)
-  · rintro ⟨former, member, np, ni, ctor, rec, refl, nst, all, res, idx, kind, generated⟩
+  · rintro ⟨former, member, np, ni, ctor, rec, nst, all, res, idx, _, _, _, _, _, kind, generated⟩
     obtain ⟨e, inEntries, row⟩ := List.mem_flatMap.mp member
     obtain ⟨i, index⟩ := List.mem_iff_getElem?.mp inEntries
     obtain ⟨recRow, recMem, recName⟩ := Model.rowsOf_former_recRows (inv.rows i e index) row kind generated
@@ -1809,7 +1876,7 @@ theorem insert_decl_keeps_jobs_of_rows {s s' : parse.Input} {k : Model.K} {g : R
         (deferredIndices k.entries)[j]'(jobs.model.lenEq ▸ inside) := by simp [ix]
     have mem : jOld ∈ s.jobs.val := List.getElem_mem inside
     have dead := (jobs.jobs jOld mem).dead.1
-    obtain ⟨entry, index, checked, ⟨row, one, hit, read⟩, body, mentions, spec, spelled, hnatC, hboolC, hnatL, hstrL⟩ :=
+    obtain ⟨entry, index, checked, ⟨row, one, hit, read⟩, body, mentions, spec, spelled, hnatC, hboolC, hnatL, hstrL, hbytesL⟩ :=
       jobs.model.entries j inside
     rw [jEq, idxEq]
     have oldIndex : j < (deferredIndices k.entries).length := jobs.model.lenEq ▸ inside
@@ -1818,7 +1885,7 @@ theorem insert_decl_keeps_jobs_of_rows {s s' : parse.Input} {k : Model.K} {g : R
         k.entries.take (deferredIndices k.entries)[j] :=
       List.take_append_of_le_length (Nat.le_of_lt room)
     refine ⟨entry, ?_, checked, ⟨row, one, keep _ _ hit, read.mono grow⟩, ?_, ?_, ?_, ?_,
-      take.symm ▸ hnatC, take.symm ▸ hboolC, take.symm ▸ hnatL, take.symm ▸ hstrL⟩
+      take.symm ▸ hnatC, take.symm ▸ hboolC, take.symm ▸ hnatL, take.symm ▸ hstrL, take.symm ▸ hbytesL⟩
     · exact (List.getElem?_append_left room).trans index
     · cases decl : entry.decl <;> rw [decl] at body
       case' «axiom» _ flag => cases flag
@@ -2136,8 +2203,9 @@ private theorem install_checked_row {s s' : parse.Input} {k : Model.K} {g : RepG
     (denotes : DenotesRow s d row) (one : entry.rows = [row]) (done : entry.checked = true)
     (identity : DeclIdentityOK s (k.entries ++ [entry])
       (Function.update (fun _ => none) d.name (some d)))
-    (strSafe : row.safe = true → Model.RowHasStrTree row →
-      ∀ nm ∈ Model.strLitNames, nm ∈ (Model.logical k.entries).map (·.name))
+    (litSafe : row.safe = true →
+      (Model.RowHasStrTree row → ∀ nm ∈ Model.strLitNames, nm ∈ (Model.logical k.entries).map (·.name)) ∧
+      (Model.RowHasByteArrayTree row → ∀ nm ∈ Model.byteArrayLitNames, nm ∈ (Model.logical k.entries).map (·.name)))
     (hdc' : DeclsClosed s'.t s'.env) :
     ArenasExtend s s' ∧ Rep s' { k with entries := k.entries ++ [entry] }
       { g with rows := Function.update g.rows d.name (some d) } ctr := by
@@ -2148,7 +2216,7 @@ private theorem install_checked_row {s s' : parse.Input} {k : Model.K} {g : RepG
   have failed' : s'.transaction_failed = false := by rw [record]; exact failed
   exact ⟨grow, failed', ready, newPhys,
     rep_rows_insert_single oldRows grow newPhys.core.envRows fresh (denotes.mono grow) one noBlock
-      (identity.of_arenasExtend grow) strSafe,
+      (identity.of_arenasExtend grow) litSafe,
     install_marks_frame marks oldPhys.core.envRows call entry,
     install_caches_frame oldPhys marks.views caches newPhys grow call hdc',
     install_keeps_jobs oldPhys jobs done admissible grow call⟩
@@ -2161,8 +2229,9 @@ private theorem install_checked_single {s s' : parse.Input} {k : Model.K} {g : R
     (denotes : DenotesRow s d row) (one : entry.rows = [row]) (done : entry.checked = true)
     (identity : DeclIdentityOK s (k.entries ++ [entry])
       (Function.update (fun _ => none) d.name (some d)))
-    (strSafe : row.safe = true → Model.RowHasStrTree row →
-      ∀ nm ∈ Model.strLitNames, nm ∈ (Model.logical k.entries).map (·.name))
+    (litSafe : row.safe = true →
+      (Model.RowHasStrTree row → ∀ nm ∈ Model.strLitNames, nm ∈ (Model.logical k.entries).map (·.name)) ∧
+      (Model.RowHasByteArrayTree row → ∀ nm ∈ Model.byteArrayLitNames, nm ∈ (Model.logical k.entries).map (·.name)))
     (hdc' : DeclsClosed s'.t s'.env) :
     ArenasExtend s s' ∧ Rep s' { k with entries := k.entries ++ [entry] }
       { g with rows := Function.update g.rows d.name (some d) } ctr := by
@@ -2172,7 +2241,7 @@ private theorem install_checked_single {s s' : parse.Input} {k : Model.K} {g : R
 
   exact install_checked_row hrep call namesOK handlesOK (fun _ => ordinary) (fun q eq => by rw [eq] at ordinary; exact ordinary.elim)
     noBlock admissible
-    denotes one done identity strSafe hdc'
+    denotes one done identity litSafe hdc'
 
 theorem immediate_install_model {s : parse.Input} {raw : env.Decl} {value : Option U32}
     {isThm : Bool} {d : Model.Decl} (keys : NameKeysOK s.env)
@@ -2327,7 +2396,7 @@ theorem fingerprint_of_rep {a b : parse.Input} {k : Model.K} {g : RepGhost} {ctr
       marks.parents, marks.owners, marks.journaled, marks.chain, marks.nameChain,
       marks.depUndo, marks.outermost, marks.depUndoDesc, marks.outermostUndo, marks.constant, marks.model⟩
   · refine ⟨caches.cached, caches.packageHolder, caches.baseHolder, ?_, caches.poolPhys,
-      caches.entry, ⟨caches.literals.cached, caches.literals.memo⟩, caches.stringPackageSafe,
+      caches.entry, ⟨caches.literals.cached, caches.literals.cachedBytes, caches.literals.memo⟩, caches.literalPackagesSafe,
       caches.natLitVisible, caches.declsClosed, hfp, caches.constant⟩
     intro store mem
     rcases caches.pool store mem with fresh | ⟨tag, gen, hlive, bounded, hold, names, atReader⟩
@@ -2339,9 +2408,9 @@ theorem fingerprint_of_rep {a b : parse.Input} {k : Model.K} {g : RepGhost} {ctr
   · refine ⟨fun job mem => ?_, jobs.gens, jobs.gensCached, jobs.model.lenEq, fun i bounded => ?_⟩
     · have h := jobs.jobs job mem
       exact ⟨h.row, h.safe, h.params, h.dead, h.known, h.env, h.closed⟩
-    · obtain ⟨entry, index, checked, ⟨row, one, hit, read⟩, body, mentions, spec, spelled, hnatC, hboolC, hnatL, hstrL⟩ :=
+    · obtain ⟨entry, index, checked, ⟨row, one, hit, read⟩, body, mentions, spec, spelled, hnatC, hboolC, hnatL, hstrL, hbytesL⟩ :=
         jobs.model.entries i bounded
-      refine ⟨entry, index, checked, ⟨row, one, hit, read.mono grow⟩, ?_, mentions, ?_, ?_, hnatC, hboolC, hnatL, hstrL⟩
+      refine ⟨entry, index, checked, ⟨row, one, hit, read.mono grow⟩, ?_, mentions, ?_, ?_, hnatC, hboolC, hnatL, hstrL, hbytesL⟩
       · cases decl : entry.decl <;> rw [decl] at body
         case' «axiom» _ flag => cases flag
         case' definition _ _ _ safety => cases safety
@@ -2364,10 +2433,12 @@ abbrev DeferredInstallPass {s s' : parse.Input} {k : Model.K} {g : RepGhost} {ct
   (∀ v, val = some v → parse.Input.check_closed s rawRow.name v = .ok (.Ok ())) ∧
   (∀ tm, DenotesTerm s rawRow.ty tm →
     (∀ nm ∈ tm.mentions, ∃ row ∈ Model.allRows k.entries, row.name = nm) ∧
-    (Model.TermHasStrTree tm → StringPackageAdmitted s)) ∧
+    (Model.TermHasStrTree tm → StringPackageAdmitted s) ∧
+    (Model.TermHasByteArrayTree tm → ByteArrayPackageAdmitted s)) ∧
   (∀ v, val = some v → ∀ tm, DenotesTerm s v tm →
     (∀ nm ∈ tm.mentions, ∃ row ∈ Model.allRows k.entries, row.name = nm) ∧
-    (Model.TermHasStrTree tm → StringPackageAdmitted s)) ∧
+    (Model.TermHasStrTree tm → StringPackageAdmitted s) ∧
+    (Model.TermHasByteArrayTree tm → ByteArrayPackageAdmitted s)) ∧
   RootOK s rawRow.name rawRow.ty ∧
   (∀ v, val = some v → RootOK s rawRow.name v) ∧
   ∃ a t out lim o,
@@ -2580,7 +2651,7 @@ private theorem flagged_checks {s : parse.Input} {k : Model.K} {g : RepGhost} {c
       (call : parse.Input.check_uninterpreted_expr a e params scope rejects = .ok (.Ok (), b)) :
       RootOK s d.name e := by
     have hnt := ha.2.1.2.2.1.core.keys.tables
-    have hlit := ha.2.1.2.2.2.2.2.1.literals.cached
+    have hlit := ha.2.1.2.2.2.2.2.1.literals.packages
     obtain ⟨_, _, hreach, hlits⟩ := uninterp_ok hnt hlit call
     have ht := ha.2.2.1
     have he := ha.2.2.2.1
@@ -2624,7 +2695,8 @@ private theorem flagged_checks {s : parse.Input} {k : Model.K} {g : RepGhost} {c
 private def installMentions (s : parse.Input) (k : Model.K) (root : U32) :=
   ∀ tm, DenotesTerm s root tm →
     (∀ nm ∈ tm.mentions, ∃ row ∈ Model.allRows k.entries, row.name = nm) ∧
-    (Model.TermHasStrTree tm → StringPackageAdmitted s)
+    (Model.TermHasStrTree tm → StringPackageAdmitted s) ∧
+    (Model.TermHasByteArrayTree tm → ByteArrayPackageAdmitted s)
 
 private theorem safe_checks {s : parse.Input} {k : Model.K} {g : RepGhost} {ctr : Nat}
     {rawRow : env.Decl} {val : Option U32} {checked}
@@ -2664,10 +2736,10 @@ private theorem safe_checks {s : parse.Input} {k : Model.K} {g : RepGhost} {ctr 
       check_dependencies_rep_frame pre.2.1 (den.mono pre.1) call
     have dep := dep_ok pre.2.1.2.2.1.core.terms.store.terms.store pre.2.1.2.2.1.core.terms.store.cellsDecode
       pre.2.1.2.2.2.2.2.1.entry.1.2.2 call
-    have hsp := (check_dependencies_stringPackageOK pre.2.1.2.2.2.2.2.1.constant.1
-      pre.2.1.2.2.1.core.keys.tables pre.2.1.2.2.1.core.terms.store.terms.store
+    have hsp := (check_dependencies_literalPackagesOK pre.2.1.2.2.2.2.2.1.constant.1
+      pre.2.1.2.2.1.core.keys.tables (namedDecls_of_rows pre.2.1.2.2.1.core.envRows) pre.2.1.2.2.1.core.terms.store.terms.store
       pre.2.1.2.2.1.core.terms.store.cellsDecode pre.2.1.2.2.2.2.2.1.entry.1.2.2
-      pre.2.1.2.2.2.2.2.1.stringPackageSafe pre.2.1.2.2.2.2.2.1.natLitVisible call).2.1
+      pre.2.1.2.2.2.2.2.1.literalPackagesSafe pre.2.1.2.2.2.2.2.1.natLitVisible call).2.1
     have hlits := (plain_dependencies_literals pre.2.1.2.2.2.2.2.1.constant.1
       pre.2.1.2.2.1.core.keys.tables pre.2.1.2.2.1.core.terms.store.terms.store
       pre.2.1.2.2.1.core.terms.store.cellsDecode pre.2.1.2.2.2.2.2.1.entry.1.2.2 pre.2.1.2.2.2.2.2.1.literals call).2.2
@@ -2684,8 +2756,12 @@ private theorem safe_checks {s : parse.Input} {k : Model.K} {g : RepGhost} {ctr 
       fun tm denote => ⟨fun nm mem => (success rfl).1 nm ((DenotesTerm.functional den denote).symm ▸ mem),
         fun hstr => by
           obtain ⟨eStr, xStr, hnb, hcell⟩ := denotesTerm_hasStr_nodeBelow (denote.mono pre.1) hstr
-          exact StringPackageAdmitted.congr (stableE.trans pre.2.2.2.1).symm
-            (dep.2.2.1.trans pre.2.2.2.2).symm (hsp eStr xStr hnb hcell)⟩, rootOK⟩
+          exact LiteralPackageAdmitted.congr (stableE.trans pre.2.2.2.1).symm
+            (dep.2.2.1.trans pre.2.2.2.2).symm (hsp .str eStr xStr hnb hcell),
+        fun hbytes => by
+          obtain ⟨eBytes, xBytes, hnb, hcell⟩ := denotesTerm_hasByteArray_nodeBelow (denote.mono pre.1) hbytes
+          exact LiteralPackageAdmitted.congr (stableE.trans pre.2.2.2.1).symm
+            (dep.2.2.1.trans pre.2.2.2.2).symm (hsp .byteArray eBytes xBytes hnb hcell)⟩, rootOK⟩
   unfold installSafeChecks at run
   obtain ⟨⟨r, a⟩, tyRun, run⟩ := bind_eq_ok run
   cases r
@@ -3095,7 +3171,10 @@ theorem deferred_jobs_append {out : parse.Input} {jobs : alloc.vec.Vec parse.Job
       ∀ sp ∈ Model.natLitNames, sp ∈ e.spelled ∧ ∃ r ∈ Model.logical k.entries, r.name = sp)
     (hStrL : ((∃ r ∈ Model.cone e.spelled k.entries e.decl e.rows, Model.RowHasStrTree r) ∨
         Model.DeclHasStrTree e.decl) →
-      ∀ sp ∈ Model.strLitNames, sp ∈ e.spelled ∧ ∃ r ∈ Model.logical k.entries, r.name = sp) :
+      ∀ sp ∈ Model.strLitNames, sp ∈ e.spelled ∧ ∃ r ∈ Model.logical k.entries, r.name = sp)
+    (hBytesL : ((∃ r ∈ Model.cone e.spelled k.entries e.decl e.rows, Model.RowHasByteArrayTree r) ∨
+        Model.DeclHasByteArrayTree e.decl) →
+      ∀ sp ∈ Model.byteArrayLitNames, sp ∈ e.spelled ∧ ∃ r ∈ Model.logical k.entries, r.name = sp) :
     RepJobs { out with jobs := jobs } { k with entries := k.entries ++ [e] } g := by
   let prev := k.entries ++ [{ e with checked := true }]
   let next := k.entries ++ [e]
@@ -3160,7 +3239,7 @@ theorem deferred_jobs_append {out : parse.Input} {jobs : alloc.vec.Vec parse.Job
       have prevEq : (deferredIndices prev)[i]'(old.model.lenEq ▸ h) = index := by simp [index, ixPrev]
       have nextEq : (deferredIndices next)[i]'(lengthEq ▸ hi) = index := by simp [index, ixNext, List.getElem_append_left hOld]
       obtain ⟨entry, atEntry, checked, den, oldBody, oldMentions, oldSpec, oldSpelled,
-        oldNatC, oldBoolC, oldNatL, oldStrL⟩ := old.model.entries i h
+        oldNatC, oldBoolC, oldNatL, oldStrL, oldBytesL⟩ := old.model.entries i h
       change prev[(deferredIndices prev)[i]'(old.model.lenEq ▸ h)]? = some entry at atEntry
       rw [prevEq, List.getElem?_append_left idxRoom] at atEntry
       have prefixP : prev.take index = k.entries.take index :=
@@ -3168,12 +3247,12 @@ theorem deferred_jobs_append {out : parse.Input} {jobs : alloc.vec.Vec parse.Job
       have prefixN : next.take index = k.entries.take index :=
         List.take_append_of_le_length (Nat.le_of_lt idxRoom)
       have oldEq : (deferredIndices prev)[i]'(old.model.lenEq ▸ h) = index := prevEq
-      change _ at oldMentions oldSpec oldNatC oldBoolC oldNatL oldStrL
-      rw [oldEq, prefixP] at oldMentions oldSpec oldNatC oldBoolC oldNatL oldStrL
+      change _ at oldMentions oldSpec oldNatC oldBoolC oldNatL oldStrL oldBytesL
+      rw [oldEq, prefixP] at oldMentions oldSpec oldNatC oldBoolC oldNatL oldStrL oldBytesL
       change ∃ ent, next[(deferredIndices next)[i]'(lengthEq ▸ hi)]? = some ent ∧ _
       rw [nextEq, List.getElem?_append_left idxRoom]
       refine ⟨entry, atEntry, checked, ?_, ?_, ?_, ?_, ?_,
-        prefixN.symm ▸ oldNatC, prefixN.symm ▸ oldBoolC, prefixN.symm ▸ oldNatL, prefixN.symm ▸ oldStrL⟩
+        prefixN.symm ▸ oldNatC, prefixN.symm ▸ oldBoolC, prefixN.symm ▸ oldNatL, prefixN.symm ▸ oldStrL, prefixN.symm ▸ oldBytesL⟩
       · rw [jobEq]
         exact keepRow _ _ den
       · rw [jobEq]
@@ -3197,7 +3276,7 @@ theorem deferred_jobs_append {out : parse.Input} {jobs : alloc.vec.Vec parse.Job
       have takeBefore : next.take k.entries.length = k.entries :=
         (List.take_append_of_le_length (Nat.le_refl _)).trans List.take_length
       refine ⟨e, ?_, unchecked, ?_, ?_, ?_, ?_, ?_,
-        takeBefore.symm ▸ hNatC, takeBefore.symm ▸ hBoolC, takeBefore.symm ▸ hNatL, takeBefore.symm ▸ hStrL⟩
+        takeBefore.symm ▸ hNatC, takeBefore.symm ▸ hBoolC, takeBefore.symm ▸ hNatL, takeBefore.symm ▸ hStrL, takeBefore.symm ▸ hBytesL⟩
       · simp [next]
       · rw [jobEq]
         exact keepRow _ _ jobRow
@@ -3219,8 +3298,9 @@ private theorem install_deferred_single {s out : parse.Input} {jobs : alloc.vec.
     (denotes : DenotesRow s d row) (one : entry.rows = [row]) (waiting : entry.checked = false)
     (identity : DeclIdentityOK s (k.entries ++ [entry])
       (Function.update (fun _ => none) d.name (some d)))
-    (strSafe : row.safe = true → Model.RowHasStrTree row →
-      ∀ nm ∈ Model.strLitNames, nm ∈ (Model.logical k.entries).map (·.name))
+    (litSafe : row.safe = true →
+      (Model.RowHasStrTree row → ∀ nm ∈ Model.strLitNames, nm ∈ (Model.logical k.entries).map (·.name)) ∧
+      (Model.RowHasByteArrayTree row → ∀ nm ∈ Model.byteArrayLitNames, nm ∈ (Model.logical k.entries).map (·.name)))
     (append : jobs.val = out.jobs.val ++ [job])
     (isDecl : job.decl = d) (context : job.context = s.context)
     (safe : d.unsafe_ = false ∧ d.«partial» = false) (params : d.params.val.Nodup)
@@ -3246,6 +3326,9 @@ private theorem install_deferred_single {s out : parse.Input} {jobs : alloc.vec.
     (hStrL : ((∃ r ∈ Model.cone entry.spelled k.entries entry.decl entry.rows, Model.RowHasStrTree r) ∨
         Model.DeclHasStrTree entry.decl) →
       ∀ sp ∈ Model.strLitNames, sp ∈ entry.spelled ∧ ∃ r ∈ Model.logical k.entries, r.name = sp)
+    (hBytesL : ((∃ r ∈ Model.cone entry.spelled k.entries entry.decl entry.rows, Model.RowHasByteArrayTree r) ∨
+        Model.DeclHasByteArrayTree entry.decl) →
+      ∀ sp ∈ Model.byteArrayLitNames, sp ∈ entry.spelled ∧ ∃ r ∈ Model.logical k.entries, r.name = sp)
     (captured : EnvOK s.t s.env job.context g.rows)
     (hdc' : DeclsClosed out.t out.env) :
     ArenasExtend s { out with jobs := jobs } ∧
@@ -3271,7 +3354,7 @@ private theorem install_deferred_single {s out : parse.Input} {jobs : alloc.vec.
     cases kind : d.kind <;> simp only [kind, plainKind, isInductiveKind, isConstructorKind, or_false,
       not_false_eq_true] at ordinary ⊢
   have nextRows := rep_rows_insert_single oldRows grow newPhys.core.envRows fresh (denotes.mono grow) one
-    noBlock (identity.of_arenasExtend grow) strSafe
+    noBlock (identity.of_arenasExtend grow) litSafe
   have nextMarks := install_marks_frame marks oldPhys.core.envRows call entry
   have nextCaches := install_caches_jobs_frame oldPhys marks.views caches newPhys grow call jobs covered hdc'
   have prefixJobs := install_keeps_jobs (e := { entry with checked := true })
@@ -3336,7 +3419,7 @@ private theorem install_deferred_single {s out : parse.Input} {jobs : alloc.vec.
       rw [same] at bound
       exact (not_lt_of_ge bound freshContext).elim
   have nextJobs := deferred_jobs_append prefixJobs waiting append sameOld sameCached
-    jobGood jobRows body' mentions spec' spelled' hNatC hBoolC hNatL hStrL
+    jobGood jobRows body' mentions spec' spelled' hNatC hBoolC hNatL hStrL hBytesL
   have jobsGrow : ArenasExtend out final := ArenasExtend.refl out
   have finalPhys : RepPhys final rows'.rows := by
     obtain ⟨core, partialShape, live⟩ := newPhys
@@ -3396,14 +3479,14 @@ private def propextRaw (iff eq one : U32) : RawTerm :=
 private def choiceRaw (nonempty u : U32) : RawTerm :=
   .pi (.sort u) (.pi (.app (.const nonempty ([u])) (.bound 0)) (.bound 1))
 
-private def quotSoundRaw (quot mk eq u : U32) : RawTerm :=
+private def quotSoundRaw (quot mk eq u w : U32) : RawTerm :=
   .pi (.sort u)
     (.pi (.pi (.bound 0) (.pi (.bound 1) (.sort 0#u32)))
       (.pi (.bound 1) (.pi (.bound 2)
         (.pi (.app (.app (.bound 2) (.bound 1)) (.bound 0))
           (.app
             (.app
-              (.app (.const eq ([u])) (.app (.app (.const quot ([u])) (.bound 4)) (.bound 3)))
+              (.app (.const eq ([w])) (.app (.app (.const quot ([u])) (.bound 4)) (.bound 3)))
               (.app (.app (.app (.const mk ([u])) (.bound 4)) (.bound 3)) (.bound 2)))
             (.app (.app (.app (.const mk ([u])) (.bound 4)) (.bound 3)) (.bound 1)))))))
 
@@ -3572,7 +3655,7 @@ private theorem expected_propext_raw {ck ck' : check.Checker} {u out : U32}
           u32_eq_false, eq_self, ↓reduceIte, Nat.reduceAdd, to_slice_make_val] at read
         exact read
 
-private noncomputable def quotSoundConclusion (ck6 : check.Checker) (u a x y relation h : U32) :
+private noncomputable def quotSoundConclusion (ck6 : check.Checker) (u w a x y relation h : U32) :
     Result (term.Terms ⊕ (core.result.Result U32 (error_ast.Error error.Diagnostic) × check.Checker)) := do
   let us := (Array.make 1#usize ([u])).to_slice
   let (r, ck7) ← ck6.named_const (toStr "Quot") us
@@ -3584,7 +3667,8 @@ private noncomputable def quotSoundConclusion (ck6 : check.Checker) (u a x y rel
     | .Ok mk =>
       let (qx, t6) ← ck8.en.t.apps mk (Array.make 3#usize ([a, relation, x])).to_slice
       let (qy, t7) ← t6.apps mk (Array.make 3#usize ([a, relation, y])).to_slice
-      let (r2, ck9) ← check.Checker.named_const { ck8 with en := { ck8.en with t := t7 } } (toStr "Eq") us
+      let ws := (Array.make 1#usize ([w])).to_slice
+      let (r2, ck9) ← check.Checker.named_const { ck8 with en := { ck8.en with t := t7 } } (toStr "Eq") ws
       match r2 with
       | .Ok eq =>
         let (body, t8) ← ck9.en.t.apps eq (Array.make 3#usize ([q, qx, qy])).to_slice
@@ -3595,9 +3679,10 @@ private noncomputable def quotSoundConclusion (ck6 : check.Checker) (u a x y rel
     | .Err _ => Result.ok (.inr (r1, ck8))
   | .Err _ => Result.ok (.inr (r, ck7))
 
-private noncomputable def quotSoundBody (ck : check.Checker) (prop sort_u u : U32) :
+private noncomputable def quotSoundBody (ck : check.Checker) (one prop sort_u u : U32) :
     Result (term.Terms ⊕ (core.result.Result U32 (error_ast.Error error.Diagnostic) × check.Checker)) := do
-  let (a, ck1) ← ck.local sort_u none none
+  let (w, t4w) ← ck.en.t.level (.Max one u)
+  let (a, ck1) ← check.Checker.local { ck with en := { ck.en with t := t4w } } sort_u none none
   let (x, ck2) ← ck1.local a none none
   let (y, ck3) ← ck2.local a none none
   let xy := (Array.make 2#usize ([x, y])).to_slice
@@ -3605,14 +3690,14 @@ private noncomputable def quotSoundBody (ck : check.Checker) (prop sort_u u : U3
   let (relation, ck5) ← ck4.local ty none none
   let (rxy, t4) ← ck5.en.t.apps relation xy
   let (h, ck6) ← check.Checker.local { ck5 with en := { ck5.en with t := t4 } } rxy none none
-  quotSoundConclusion ck6 u a x y relation h
+  quotSoundConclusion ck6 u w a x y relation h
 
 private theorem expected_quot_selected {ck ck' : check.Checker} {u out : U32}
     (run : builtins.expected_type ck (toStr "Quot.sound") u = .ok (.Ok out, ck')) :
     ∃ one t prop t1 type_ t2 sort_u t3 result,
       ck.en.t.succ 0#u32 = .ok (one, t) ∧ t.node (.Sort 0#u32) = .ok (prop, t1) ∧
       t1.node (.Sort one) = .ok (type_, t2) ∧ t2.node (.Sort u) = .ok (sort_u, t3) ∧
-      quotSoundBody { ck with en := { ck.en with t := t3 } } prop sort_u u = .ok result ∧
+      quotSoundBody { ck with en := { ck.en with t := t3 } } one prop sort_u u = .ok result ∧
       ∀ {p}, Result.ok (.inr p) = .ok result → p = (.Ok out, ck') := by
   unfold builtins.expected_type at run
   obtain ⟨⟨one, t⟩, hsucc, run⟩ := bind_eq_ok run
@@ -3634,7 +3719,7 @@ private theorem expected_quot_selected {ck ck' : check.Checker} {u out : U32}
   exact ⟨_, _, _, _, _, _, _, _, _, hsucc, hprop, htype, hsort, run, @finish⟩
 
 private theorem quotSoundConclusion_raw {hCk ck' : check.Checker} {t : term.Terms}
-    {u a x y relation h rxy relationType ar xr yr rr hr out : U32} {rs : List (U32 × RawTerm)} {n : Nat}
+    {u w a x y relation h rxy relationType ar xr yr rr hr out : U32} {rs : List (U32 × RawTerm)} {n : Nat}
     (qh : QS t hCk.en.t hCk.en.locals
       ((h, .free hr) :: (rxy, .app (.app (.free rr) (.free xr)) (.free yr)) :: (relation, .free rr) ::
         (relationType, bindRaw false ([(xr, .free ar), (yr, .free ar)]) (.sort 0#u32)) ::
@@ -3644,7 +3729,7 @@ private theorem quotSoundConclusion_raw {hCk ck' : check.Checker} {t : term.Term
        (y, yr, .free ar), (x, xr, .free ar), (a, ar, .sort u)]))
     (atA : ar.val = n) (atX : xr.val = n + 1) (atY : yr.val = n + 2)
     (atR : rr.val = n + 3) (atH : hr.val = n + 4)
-    {result} (run : quotSoundConclusion hCk u a x y relation h = .ok result)
+    {result} (run : quotSoundConclusion hCk u w a x y relation h = .ok result)
     (finish : ∀ {p}, Result.ok (.inr p) = .ok result → p = (.Ok out, ck')) :
     StoreOK ck'.en.t.u.levels ck'.en.t.scope ∧ TermArenasExtend t.scope ck'.en.t.scope ∧
     ck'.en.t.u = t.u ∧
@@ -3652,7 +3737,7 @@ private theorem quotSoundConclusion_raw {hCk ck' : check.Checker} {t : term.Term
       synthetic.resolve hCk.en.env hCk.en.context (toStr "Quot") = .ok (some quot) ∧
       synthetic.resolve hCk.en.env hCk.en.context (toStr "Quot.mk") = .ok (some mk) ∧
       synthetic.resolve hCk.en.env hCk.en.context (toStr "Eq") = .ok (some eq) ∧
-      RawTermDenotes (termCell ck'.en.t.scope) out (quotSoundRaw quot mk eq u) := by
+      RawTermDenotes (termCell ck'.en.t.scope) out (quotSoundRaw quot mk eq u w) := by
   unfold quotSoundConclusion at run
   peel run as ⟨stepQuot, mkQuot⟩
   obtain ⟨quotResult, quotCk⟩ := stepQuot
@@ -3716,24 +3801,35 @@ private theorem expected_quot_sound_raw {ck ck' : check.Checker} {u out : U32}
     StoreOK ck'.en.t.u.levels ck'.en.t.scope ∧ TermArenasExtend ck.en.t.scope ck'.en.t.scope ∧
     ArenaExtends ck.en.t.u.levels ck'.en.t.u.levels ∧
     arenaCell ck'.en.t.u.levels 0 = some .Zero ∧
-    ∃ quot mk eq,
+    ∃ one w quot mk eq,
       synthetic.resolve ck.en.env ck.en.context (toStr "Quot") = .ok (some quot) ∧
       synthetic.resolve ck.en.env ck.en.context (toStr "Quot.mk") = .ok (some mk) ∧
       synthetic.resolve ck.en.env ck.en.context (toStr "Eq") = .ok (some eq) ∧
-      RawTermDenotes (termCell ck'.en.t.scope) out (quotSoundRaw quot mk eq u) := by
+      arenaCell ck'.en.t.u.levels one.val = some (.Succ 0#u32) ∧
+      arenaCell ck'.en.t.u.levels w.val = some (.Max one u) ∧
+      RawTermDenotes (termCell ck'.en.t.scope) out (quotSoundRaw quot mk eq u w) := by
   obtain ⟨one, t, prop, t1, type_, t2, sort_u, t3, result, hsucc, hprop, htype, hsort, run, finish⟩ :=
     expected_quot_selected run
   unfold quotSoundBody at run
-  obtain ⟨shape, store, levelsWF, _, levels, _⟩ := terms_level_ok phys.store phys.levels phys.inst (succ_is_level hsucc)
+  obtain ⟨shape, store, levelsWF, _, levels, atOne⟩ := terms_level_ok phys.store phys.levels phys.inst (succ_is_level hsucc)
   have tScope : t.scope = ck.en.t.scope := by rw [shape]
   have start : QS t t ck.en.locals List.nil List.nil :=
     ⟨store, by simp, by simp, TermArenasExtend.refl _, ScopeOnly.refl _⟩
   have q1 := qs_node start (n := .Sort 0#u32) rfl hprop
   have q2 := qs_node q1 (n := .Sort one) rfl htype
   have q3 := qs_node q2 (n := .Sort u) rfl hsort
+  have hE0 := TermsPrivExt.of_base phys.store phys.levels phys.inst
+  have hEt := terms_succ_priv_ext hE0 hsucc
+  obtain ⟨hEt1, _⟩ := terms_node_priv_ext hEt hprop (r := .sort 0#u32) rfl
+  obtain ⟨hEt2, _⟩ := terms_node_priv_ext hEt1 htype (r := .sort one) rfl
+  obtain ⟨hEt3, _⟩ := terms_node_priv_ext hEt2 hsort (r := .sort u) rfl
+  obtain ⟨⟨w, t4w⟩, hmax, run⟩ := bind_eq_ok run
+  obtain ⟨shapeW, storeW, levelsW, _, levelsExtW, atW⟩ := terms_level_ok hEt3.1 hEt3.2.1 hEt3.2.2.1 hmax
+  have q4 : QS t4w t4w ck.en.locals ([(sort_u, .sort u), (type_, .sort one), (prop, .sort 0#u32)]) List.nil :=
+    ⟨storeW, fun p hp => shapeW ▸ q3.raws p hp, by simp, TermArenasExtend.refl _, ScopeOnly.refl _⟩
   peel run as ⟨stepA, mkA⟩
   obtain ⟨a, aCk⟩ := stepA
-  obtain ⟨ar, atA, lenA, qa, ga, _⟩ := qs_local (ck := { ck with en := { ck.en with t := t3 } }) q3 (by qmem) mkA
+  obtain ⟨ar, atA, lenA, qa, ga, _⟩ := qs_local (ck := { ck with en := { ck.en with t := t4w } }) q4 (by qmem) mkA
   peel run as ⟨stepX, mkX⟩
   obtain ⟨x, xCk⟩ := stepX
   obtain ⟨xr, atX, lenX, qx, gx, _⟩ := qs_local qa (by qmem) mkX
@@ -3764,9 +3860,12 @@ private theorem expected_quot_sound_raw {ck ck' : check.Checker} {u out : U32}
   obtain ⟨okEnd, ext, ueq, qk, mkKey, ek, qRes, mkRes, eqRes, read⟩ :=
     quotSoundConclusion_raw (hCk := hCk) qh atA atX atY atR atH' run finish
   have g := ((((ga.trans gx).trans gy).trans grty).trans gr).withT rxyT |>.trans gh
-  exact ⟨okEnd, tScope ▸ ext, ueq ▸ levels, ueq ▸ levelsWF.zeroAt0, qk, mkKey, ek,
+  have hScopeW : t4w.scope = t3.scope := by rw [shapeW]
+  have hExtW : ArenaExtends t.u.levels t4w.u.levels := q3.scope.u ▸ levelsExtW
+  exact ⟨okEnd, tScope ▸ q3.ext.trans (hScopeW ▸ ext), ueq ▸ levels.trans hExtW, ueq ▸ levelsW.zeroAt0,
+    one, w, qk, mkKey, ek,
     (grown_resolution g _).symm ▸ qRes, (grown_resolution g _).symm ▸ mkRes,
-    (grown_resolution g _).symm ▸ eqRes, read⟩
+    (grown_resolution g _).symm ▸ eqRes, ueq ▸ hExtW _ _ atOne, ueq ▸ atW, read⟩
 
 abbrev ReservedReads (s : parse.Input) (raw : RawTerm) (tm : Model.Term) : Prop :=
   ∀ e, RawTermDenotes (termCell s.t.scope) e raw → DenotesTerm s e tm
@@ -3809,6 +3908,7 @@ theorem reserved_terms_extend {s : parse.Input} {t : term.Terms}
     arenaVals_prefix_of_extends hw.wide_masks hw'.wide_masks hx.wide_masks,
     arenaVals_prefix_of_extends hw.nats hw'.nats hx.nats,
     arenaVals_prefix_of_extends hw.strs hw'.strs hx.strs,
+    arenaVals_prefix_of_extends hw.byte_arrays hw'.byte_arrays hx.byte_arrays,
     arenaVals_prefix_of_extends pre.levels.mem post.2.1.mem hl⟩,
     NamesPrefix.refl _, hx, hl, ArenaExtends.refl _, ArenaExtends.refl _⟩
 
@@ -4142,7 +4242,7 @@ private theorem reserved_trust_model {s : parse.Input} {entries : List Model.Ent
   obtain ⟨_, _, key, resolve, raw⟩ := expected_trust_raw ⟨start.1, start.2.1, start.2.2.1⟩ expected
   rw [ev, ctx] at resolve
   obtain ⟨trueName, member⟩ := reserved_resolved_name (nm := `True) keys hresolve "True"
-    ⟨19, by rw [synthetic.SPELLINGS, Array.make_val]; rfl⟩ (by decide) (by decide) (by decide) (by decide) resolve
+    ⟨23, by rw [synthetic.SPELLINGS, Array.make_val]; rfl⟩ (by decide) (by decide) (by decide) (by decide) resolve
   have params : row.params = List.nil := List.length_eq_zero_iff.mp length
   refine ⟨kind, length, member, reserved_type_eq terms last den.type closed same raw ?_⟩
   rw [params]
@@ -4176,7 +4276,7 @@ private theorem reserved_choice_model {s : parse.Input} {entries : List Model.En
         ⟨TermsPrivExt.of_base start.1 start.2.1 start.2.2.1, by simp [empty]⟩ expected).1
   rw [ev, ctx] at resolve
   obtain ⟨nonemptyName, member⟩ := reserved_resolved_name (nm := `Nonempty) keys hresolve "Nonempty"
-    ⟨14, by rw [synthetic.SPELLINGS, Array.make_val]; rfl⟩ (by decide) (by decide) (by decide) (by decide) resolve
+    ⟨18, by rw [synthetic.SPELLINGS, Array.make_val]; rfl⟩ (by decide) (by decide) (by decide) (by decide) resolve
   refine ⟨kind, length, member, reserved_type_eq terms last den.type closed same raw ?_⟩
   rw [params]
   unfold choiceRaw Model.expectedType
@@ -4208,9 +4308,9 @@ private theorem reserved_propext_model {s : parse.Input} {entries : List Model.E
     expected_propext_raw ⟨start.1, start.2.1, start.2.2.1⟩ expected
   rw [ev, ctx] at iffFound eqFound
   obtain ⟨iffDen, iffMember⟩ := reserved_resolved_name (nm := `Iff) keys hresolve "Iff"
-    ⟨7, by rw [synthetic.SPELLINGS, Array.make_val]; rfl⟩ (by decide) (by decide) (by decide) (by decide) iffFound
+    ⟨11, by rw [synthetic.SPELLINGS, Array.make_val]; rfl⟩ (by decide) (by decide) (by decide) (by decide) iffFound
   obtain ⟨eqDen, eqMember⟩ := reserved_resolved_name (nm := `Eq) keys hresolve "Eq"
-    ⟨6, by rw [synthetic.SPELLINGS, Array.make_val]; rfl⟩ (by decide) (by decide) (by decide) (by decide) eqFound
+    ⟨10, by rw [synthetic.SPELLINGS, Array.make_val]; rfl⟩ (by decide) (by decide) (by decide) (by decide) eqFound
   have params : row.params = List.nil := List.length_eq_zero_iff.mp length
   refine ⟨kind, length, iffMember, eqMember, reserved_type_eq terms last den.type closed same raw ?_⟩
   rw [params]
@@ -4246,15 +4346,15 @@ private theorem reserved_quot_sound_model {s : parse.Input} {entries : List Mode
       reservedShape_Quot_sound
       flags run
   obtain ⟨nm, params, uDen⟩ := param rfl
-  obtain ⟨_, _, _, zeroCell, quotKey, mkKey, eqKey, quotFound, mkFound, eqFound, raw⟩ :=
+  obtain ⟨_, _, _, zeroCell, one, w, quotKey, mkKey, eqKey, quotFound, mkFound, eqFound, oneCell, wCell, raw⟩ :=
     expected_quot_sound_raw ⟨start.1, start.2.1, start.2.2.1⟩ expected
   rw [ev, ctx] at quotFound mkFound eqFound
   obtain ⟨quotDen, quotMember⟩ := reserved_resolved_name (nm := `Quot) keys hresolve "Quot"
-    ⟨15, by rw [synthetic.SPELLINGS, Array.make_val]; rfl⟩ (by decide) (by decide) (by decide) (by decide) quotFound
+    ⟨19, by rw [synthetic.SPELLINGS, Array.make_val]; rfl⟩ (by decide) (by decide) (by decide) (by decide) quotFound
   obtain ⟨mkDen, mkMember⟩ := reserved_resolved_name (nm := `Quot.mk) keys hresolve "Quot.mk"
-    ⟨16, by rw [synthetic.SPELLINGS, Array.make_val]; rfl⟩ (by decide) (by decide) (by decide) (by decide) mkFound
+    ⟨20, by rw [synthetic.SPELLINGS, Array.make_val]; rfl⟩ (by decide) (by decide) (by decide) (by decide) mkFound
   obtain ⟨eqDen, eqMember⟩ := reserved_resolved_name (nm := `Eq) keys hresolve "Eq"
-    ⟨6, by rw [synthetic.SPELLINGS, Array.make_val]; rfl⟩ (by decide) (by decide) (by decide) (by decide) eqFound
+    ⟨10, by rw [synthetic.SPELLINGS, Array.make_val]; rfl⟩ (by decide) (by decide) (by decide) (by decide) eqFound
   refine ⟨kind, length, eqMember, quotMember, mkMember,
     reserved_type_eq terms last den.type closed same raw ?_⟩
   rw [params]
@@ -4264,11 +4364,14 @@ private theorem reserved_quot_sound_model {s : parse.Input} {entries : List Mode
     ⟨TermsPrivExt.of_base phys.store phys.levels phys.inst, by simp [empty]⟩ expected).1
   have uDen' := uDen.mono (reserved_terms_extend (s := { s with t := ck.en.t }) phys grow)
   have z : DenotesLevel { s with t := finish.en.t } 0#u32 .zero := .zero zeroCell
+  have oneDen : DenotesLevel { s with t := finish.en.t } one (.succ .zero) := .succ oneCell z
+  have wDen : DenotesLevel { s with t := finish.en.t } w (.max (.succ .zero) (.param nm)) :=
+    .max wCell oneDen uDen'
   repeat first
     | exact reserved_bound
     | exact reserved_sort z
     | exact reserved_sort uDen'
-    | exact reserved_const eqDen (.cons uDen' .nil)
+    | exact reserved_const eqDen (.cons wDen .nil)
     | exact reserved_const quotDen (.cons uDen' .nil)
     | exact reserved_const mkDen (.cons uDen' .nil)
     | apply reserved_pi
@@ -4295,7 +4398,7 @@ theorem deferred_model_reserved {s : parse.Input} {entries : List Model.Entry}
       (atName : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index ArenaRecord.record s.env.names
         (UScalar.cast .Usize d.name) = .ok text)
       (test : builtins.reserved_shape text = .ok (some (arity, .Inductive np ni ctors))) : False := by
-    obtain ⟨np', ni', ctors', rec, refl, nest, all, res, idx, kind, _⟩ := validate_shape_kind atName test run
+    obtain ⟨np', ni', ctors', rec, nest, all, res, idx, _, _, _, _, _, kind, _⟩ := validate_shape_kind atName test run
     rw [kind] at ordinary
     exact ordinary
   have noCtor {text parent : Str} {arity np nf : Usize}
@@ -4392,7 +4495,8 @@ def PredecessorSupport (sp : List Model.Name) (before : List Model.Entry) (d : M
   (Ready `Nat → Ready `Nat.zero ∧ Ready `Nat.succ) ∧
   (Ready `Bool → Ready `Bool.true ∧ Ready `Bool.false) ∧
   ((∃ r ∈ C, Model.RowHasNatTree r) → ∀ nm ∈ Model.natLitNames, Ready nm) ∧
-  ((∃ r ∈ C, Model.RowHasStrTree r) → ∀ nm ∈ Model.strLitNames, Ready nm)
+  ((∃ r ∈ C, Model.RowHasStrTree r) → ∀ nm ∈ Model.strLitNames, Ready nm) ∧
+  ((∃ r ∈ C, Model.RowHasByteArrayTree r) → ∀ nm ∈ Model.byteArrayLitNames, Ready nm)
 
 private theorem session_ready_of_logical {s : parse.Input} {k : Model.K} {g : RepGhost} {ctr : Nat}
     {sp : List Model.Name} (rep : Rep s k g ctr)
@@ -4405,7 +4509,7 @@ private theorem session_ready_of_logical {s : parse.Input} {k : Model.K} {g : Re
   have readyRows := rep.2.2.2.1
   have marks := rep.2.2.2.2.1
   have caches := rep.2.2.2.2.2.1
-  have namesTotal := NameMapTotal.of_unpacked phys.unpacked.2.2.2.2.2.2.2.2.2.2.2.1
+  have namesTotal := NameMapTotal.of_unpacked phys.unpacked.2.2.2.2.2.2.2.2.2.2.2.2.1
   have spec := cached_context_rows readyRows phys.keys caches.cached namesTotal marks.views
   intro nm fixed hspMem hlog
   obtain ⟨r, hrLog, rfl⟩ := hlog
@@ -4446,9 +4550,9 @@ private theorem session_string_ready {s : parse.Input} {k : Model.K} {g : RepGho
       ∃ text h, SpellingText text ∧ synthetic.resolve s.env s.context text = .ok (some h) ∧ DenotesName s h nm))
     (nm : Model.Name) (hnm : nm ∈ Model.strLitNames) (hlog : ∃ r ∈ Model.logical k.entries, r.name = nm) :
     nm ∈ sp ∧ ∃ r ∈ Model.logical k.entries, r.name = nm := by
-  refine session_ready_of_logical rep spelled nm ?_ ?_ hlog <;>
-    simp only [Model.strLitNames, List.mem_cons, List.not_mem_nil, or_false] at hnm <;>
-    rcases hnm with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
+  have fixed : ∀ n ∈ Model.strLitNames, n ∈ Model.fixedNames := by decide
+  have spelledName : ∀ n ∈ Model.strLitNames, n ∈ Model.spelledNames := by decide
+  exact session_ready_of_logical rep spelled nm (fixed nm hnm) (spelledName nm hnm) hlog
 
 /-- In a session, the cached context resolves the support of every logical predecessor cone. -/
 theorem session_predecessor_support {s : parse.Input} {k : Model.K} {g : RepGhost} {ctr : Nat}
@@ -4458,7 +4562,7 @@ theorem session_predecessor_support {s : parse.Input} {k : Model.K} {g : RepGhos
     (hinv : Model.Inv k) (d : Model.Decl) (rs : List Model.Row) : PredecessorSupport sp k.entries d rs := by
   have readyRows := rep.2.2.2.1
   have caches := rep.2.2.2.2.2.1
-  refine ⟨?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · rintro ⟨_, r, hrLog, hrNm⟩
     have hrAll := (List.mem_filter.mp hrLog).1
     obtain ⟨e, he, hre⟩ := List.mem_flatMap.mp hrAll
@@ -4522,6 +4626,66 @@ theorem session_predecessor_support {s : parse.Input} {k : Model.K} {g : RepGhos
   · rintro ⟨r, hrC, hrStr⟩ nm hnm
     apply session_string_ready rep spelled nm hnm
     exact List.mem_map.mp (readyRows.strLitSafe r ((Model.cone_sublist sp k.entries d rs).subset hrC) hrStr nm hnm)
+  · rintro ⟨r, hrC, hrBytes⟩ nm hnm
+    have sub : ∀ n ∈ Model.byteArrayLitNames, n ∈ Model.strLitNames := by decide
+    apply session_string_ready rep spelled nm (sub nm hnm)
+    exact List.mem_map.mp (readyRows.byteArrayLitSafe r ((Model.cone_sublist sp k.entries d rs).subset hrC) hrBytes nm hnm)
+
+/-- A literal property of a deferred singleton row comes from the declaration
+type or the submitted definition body. -/
+theorem deferred_row_literals {s : parse.Input} {rawRow : env.Decl}
+    {val : Option U32} {isThm : Bool} {d : Model.Decl} {row : Model.Row}
+    {o : Option (alloc.sync.Arc env.Identity)}
+    (hden : DenotesInstallInput s rawRow val isThm d) (hnotImm : ¬ Model.Immediate d)
+    (rowDen : DenotesRow s { rawRow with identity := o } row) :
+    ∀ P : Model.Term → Prop,
+      (P row.type ∨ match row.kind with
+       | .definition v _ => P v
+       | .recursor _ _ _ _ rules _ _ => ∃ rl ∈ rules, P rl.rhs
+       | _ => False) →
+      match d with
+      | .axiom sig _ | .quotient sig _ => P sig.type
+      | .definition sig v _ _ | .theorem sig v | .opaque sig v _ => P sig.type ∨ P v
+      | .inductive _ types =>
+          ∃ t ∈ types, P t.sig.type ∨ ∃ ctor ∈ t.ctors, P ctor.sig.type
+      | .mutualDefs defs _ => ∃ m ∈ defs, P m.sig.type ∨ P m.value := by
+  intro P occurs
+  cases d with
+  | «axiom» sig0 flag =>
+    cases flag
+    · obtain ⟨ds, _, kd, _, _, _, _, _⟩ := hden
+      have hkd := rowDen.kind; rw [kd] at hkd
+      cases hrk : row.kind <;> rw [hrk] at hkd <;> simp [DenotesKind] at hkd
+      rcases occurs with h1 | h2
+      · change P sig0.type; rwa [← DenotesTerm.functional rowDen.type ds.2.2]
+      · simp [hrk] at h2
+    · exact (hnotImm trivial).elim
+  | definition sig0 v0 _ sf0 =>
+    cases sf0
+    · obtain ⟨_, _, ds, _, den0, _, kd, _, _, _, _, _⟩ := hden
+      have hkd := rowDen.kind; rw [kd] at hkd
+      cases hrk : row.kind <;> rw [hrk] at hkd <;> simp [DenotesKind] at hkd
+      rcases occurs with h1 | h2
+      · exact .inl (by rwa [← DenotesTerm.functional rowDen.type ds.2.2])
+      · simp only [hrk] at h2; exact .inr (by rwa [← DenotesTerm.functional hkd.1 den0])
+    all_goals exact (hnotImm trivial).elim
+  | «theorem» sig0 v0 =>
+    obtain ⟨_, ds, _, _, kd, _, _, _, _, _⟩ := hden
+    have hkd := rowDen.kind; rw [kd] at hkd
+    cases hrk : row.kind <;> rw [hrk] at hkd <;> simp [DenotesKind] at hkd
+    rcases occurs with h1 | h2
+    · exact .inl (by rwa [← DenotesTerm.functional rowDen.type ds.2.2])
+    · simp [hrk] at h2
+  | «opaque» sig0 v0 flag =>
+    cases flag
+    · obtain ⟨_, ds, _, _, kd, _, _, _, _, _⟩ := hden
+      have hkd := rowDen.kind; rw [kd] at hkd
+      cases hrk : row.kind <;> rw [hrk] at hkd <;> simp [DenotesKind] at hkd
+      rcases occurs with h1 | h2
+      · exact .inl (by rwa [← DenotesTerm.functional rowDen.type ds.2.2])
+      · simp [hrk] at h2
+    · exact (hnotImm trivial).elim
+  | «quotient» _ _ | «inductive» _ _ | mutualDefs _ _ => exact hden.elim
 
 /-- The model step and represented state after the checks and insertion of a deferred declaration. -/
 theorem install_deferred_sim_of_pass {s s' : parse.Input} {k : Model.K} {g : RepGhost} {ctr : Nat}
@@ -4538,7 +4702,7 @@ theorem install_deferred_sim_of_pass {s s' : parse.Input} {k : Model.K} {g : Rep
       Model.RowsOf k.entries d rs ∧
       g'.marks = g.marks ∧
       Rep s' { k with entries := k.entries ++ [⟨d, rs, false, sp⟩] } g' ctr := by
-  obtain ⟨flags, _, ordinary, params, defValue, _, sig, denSig, _⟩ :=
+  obtain ⟨flags, _, ordinary, params, defValue, _⟩ :=
     deferred_install_inputs hden hnotImm
   obtain ⟨row, rowDen, layout, identityOK⟩ := deferred_model_row hrep.2.2.1.core.keys hden hnotImm hfp
   obtain ⟨typeCall, valueCall, typeDeps, valueDeps, tyRoot, valRoot, a, t, out, lim, o,
@@ -4566,7 +4730,7 @@ theorem install_deferred_sim_of_pass {s s' : parse.Input} {k : Model.K} {g : Rep
   have reserved := deferred_model_reserved (entries := k.entries) repA.2.2.1.core.keys repA.2.2.1.core.terms
     (fun text slot n resolved =>
       (cached_context_rows repA.2.2.2.1 repA.2.2.1.core.keys repA.2.2.2.2.2.1.cached
-        (NameMapTotal.of_unpacked repA.2.2.1.core.unpacked.2.2.2.2.2.2.2.2.2.2.2.1)
+        (NameMapTotal.of_unpacked repA.2.2.1.core.unpacked.2.2.2.2.2.2.2.2.2.2.2.2.1)
         repA.2.2.2.2.1.views text slot n).mp resolved)
     ((rowDen o).mono growA) ordinary closedAtValidation flags validated
   let job : parse.Job := ⟨alloc.sync.Arc.new rowRaw, val, isThm, lim, a.context⟩
@@ -4602,27 +4766,41 @@ theorem install_deferred_sim_of_pass {s s' : parse.Input} {k : Model.K} {g : Rep
   have readyRows := repT.2.2.2.1
   have marks := repT.2.2.2.2.1
   have caches := repT.2.2.2.2.2.1
-  have namesTotal := NameMapTotal.of_unpacked phys.unpacked.2.2.2.2.2.2.2.2.2.2.2.1
+  have namesTotal := NameMapTotal.of_unpacked phys.unpacked.2.2.2.2.2.2.2.2.2.2.2.2.1
   obtain ⟨sp, subset, spelled⟩ := cached_context_spelled readyRows phys.keys caches.cached namesTotal marks.views
   have spec := cached_context_rows readyRows phys.keys caches.cached namesTotal marks.views
   have strAdmOfDecl : Model.DeclHasStrTree d → StringPackageAdmitted s := by
     intro hstr
     cases d with
-    | «axiom» sig _ => exact (typeDeps sig.type hden.1.2.2).2 hstr
+    | «axiom» sig _ => exact (typeDeps sig.type hden.1.2.2).2.1 hstr
     | definition sig v h sf =>
       obtain ⟨root, _, ds, _, den, _, _, _, _, _, atVal, _⟩ := hden
-      exact hstr.elim (typeDeps sig.type ds.2.2).2 (valueDeps root atVal v den).2
+      exact hstr.elim (typeDeps sig.type ds.2.2).2.1 (valueDeps root atVal v den).2.1
     | «theorem» sig v =>
       obtain ⟨root, ds, _, den, _, _, _, _, atVal, _⟩ := hden
-      exact hstr.elim (typeDeps sig.type ds.2.2).2 (valueDeps root atVal v den).2
+      exact hstr.elim (typeDeps sig.type ds.2.2).2.1 (valueDeps root atVal v den).2.1
     | «opaque» sig v _ =>
       obtain ⟨root, ds, _, den, _, _, _, _, atVal, _⟩ := hden
-      exact hstr.elim (typeDeps sig.type ds.2.2).2 (valueDeps root atVal v den).2
+      exact hstr.elim (typeDeps sig.type ds.2.2).2.1 (valueDeps root atVal v den).2.1
     | «quotient» _ _ | «inductive» _ _ | mutualDefs _ _ => exact hden.elim
-  have strAdmLogical : StringPackageAdmitted s →
-      ∀ nm ∈ Model.strLitNames, ∃ r ∈ Model.logical k.entries, r.name = nm := by
-    intro hadm nm hnm
-    have hadmP := StringPackageAdmitted.congr aE aV hadm
+  have bytesAdmOfDecl : Model.DeclHasByteArrayTree d → ByteArrayPackageAdmitted s := by
+    intro hbytes
+    cases d with
+    | «axiom» sig _ => exact (typeDeps sig.type hden.1.2.2).2.2 hbytes
+    | definition sig v h sf =>
+      obtain ⟨root, _, ds, _, den, _, _, _, _, _, atVal, _⟩ := hden
+      exact hbytes.elim (typeDeps sig.type ds.2.2).2.2 (valueDeps root atVal v den).2.2
+    | «theorem» sig v =>
+      obtain ⟨root, ds, _, den, _, _, _, _, atVal, _⟩ := hden
+      exact hbytes.elim (typeDeps sig.type ds.2.2).2.2 (valueDeps root atVal v den).2.2
+    | «opaque» sig v _ =>
+      obtain ⟨root, ds, _, den, _, _, _, _, atVal, _⟩ := hden
+      exact hbytes.elim (typeDeps sig.type ds.2.2).2.2 (valueDeps root atVal v den).2.2
+    | «quotient» _ _ | «inductive» _ _ | mutualDefs _ _ => exact hden.elim
+  have admLogical : ∀ {names : List Model.Name}, LiteralPackageAdmitted s names →
+      ∀ nm ∈ names, ∃ r ∈ Model.logical k.entries, r.name = nm := by
+    intro names hadm nm hnm
+    have hadmP := LiteralPackageAdmitted.congr aE aV hadm
     obtain ⟨_, n, rawD, _, _, _, hdecl, hu, hp, hdenN⟩ := hadmP nm hnm
     have hrow : g.rows n = some rawD := Result.ok_injective ((readyRows.envRows.map n).symm.trans hdecl)
     obtain ⟨r, hrAll, hrDen⟩ := readyRows.sound n rawD hrow
@@ -4631,56 +4809,27 @@ theorem install_deferred_sim_of_pass {s s' : parse.Input} {k : Model.K} {g : Rep
     have hrSafe : r.safe = true := by
       simp [Model.Row.safe, ← hrDen.unsafeEq, ← hrDen.partialEq, hu, hp]
     exact ⟨r, List.mem_filter.mpr ⟨hrAll, hrSafe⟩, hrNm⟩
-  have strSafeRow : row.safe = true → Model.RowHasStrTree row →
-      ∀ nm ∈ Model.strLitNames, nm ∈ (Model.logical k.entries).map (·.name) := by
-    intro _ hstr nm hnm
-    have hdeclStr : Model.DeclHasStrTree d := by
-      have htyEq : row.type = sig.type := DenotesTerm.functional (rowDen o).type denSig.2.2
-      cases d with
-      | «axiom» sig0 flag =>
-        cases flag
-        · obtain ⟨ds, _, kd, _, _, _, _, _⟩ := hden
-          have hkd := (rowDen o).kind; rw [kd] at hkd
-          cases hrk : row.kind <;> rw [hrk] at hkd <;> simp [DenotesKind] at hkd
-          rcases hstr with h1 | h2
-          · have hte := DenotesTerm.functional (rowDen o).type ds.2.2
-            dsimp only [Model.DeclHasStrTree]; rwa [← hte]
-          · simp [hrk] at h2
-        · exact (hnotImm trivial).elim
-      | definition sig0 v0 h0 sf0 =>
-        cases sf0
-        · obtain ⟨root0, _, ds, _, den0, _, kd, _, _, _, _, _⟩ := hden
-          have hkd := (rowDen o).kind; rw [kd] at hkd
-          cases hrk : row.kind <;> rw [hrk] at hkd <;> simp [DenotesKind] at hkd
-          rcases hstr with h1 | h2
-          · have hte := DenotesTerm.functional (rowDen o).type ds.2.2
-            exact Or.inl (by rwa [← hte])
-          · simp only [hrk] at h2
-            have hve := DenotesTerm.functional hkd.1 den0
-            exact Or.inr (by rwa [← hve])
-        all_goals exact (hnotImm trivial).elim
-      | «theorem» sig0 v0 =>
-        obtain ⟨_, ds, _, _, kd, _, _, _, _, _⟩ := hden
-        have hkd := (rowDen o).kind; rw [kd] at hkd
-        cases hrk : row.kind <;> rw [hrk] at hkd <;> simp [DenotesKind] at hkd
-        rcases hstr with h1 | h2
-        · have hte := DenotesTerm.functional (rowDen o).type ds.2.2
-          exact Or.inl (by rwa [← hte])
-        · simp [hrk] at h2
-      | «opaque» sig0 v0 flag =>
-        cases flag
-        · obtain ⟨_, ds, _, _, kd, _, _, _, _, _⟩ := hden
-          have hkd := (rowDen o).kind; rw [kd] at hkd
-          cases hrk : row.kind <;> rw [hrk] at hkd <;> simp [DenotesKind] at hkd
-          rcases hstr with h1 | h2
-          · have hte := DenotesTerm.functional (rowDen o).type ds.2.2
-            exact Or.inl (by rwa [← hte])
-          · simp [hrk] at h2
-        · exact (hnotImm trivial).elim
-      | «quotient» _ _ | «inductive» _ _ | mutualDefs _ _ => exact hden.elim
-    obtain ⟨r, hrLog, rfl⟩ := strAdmLogical (strAdmOfDecl hdeclStr) nm hnm
-    exact List.mem_map_of_mem hrLog
-  obtain ⟨hNatC, hBoolC, predNat, predStr⟩ :=
+  have rowLiteral := deferred_row_literals hden hnotImm (rowDen o)
+  have litSafeRow : row.safe = true →
+      (Model.RowHasStrTree row → ∀ nm ∈ Model.strLitNames, nm ∈ (Model.logical k.entries).map (·.name)) ∧
+      (Model.RowHasByteArrayTree row → ∀ nm ∈ Model.byteArrayLitNames, nm ∈ (Model.logical k.entries).map (·.name)) := by
+    intro _
+    constructor
+    · intro hstr nm hnm
+      have occurs : Model.DeclHasStrTree d := by
+        have found := rowLiteral Model.TermHasStrTree hstr
+        cases d <;> exact found
+      have adm := strAdmOfDecl occurs
+      obtain ⟨r, hrLog, rfl⟩ := admLogical adm nm hnm
+      exact List.mem_map_of_mem hrLog
+    · intro hbytes nm hnm
+      have occurs : Model.DeclHasByteArrayTree d := by
+        have found := rowLiteral Model.TermHasByteArrayTree hbytes
+        cases d <;> exact found
+      have adm := bytesAdmOfDecl occurs
+      obtain ⟨r, hrLog, rfl⟩ := admLogical adm nm hnm
+      exact List.mem_map_of_mem hrLog
+  obtain ⟨hNatC, hBoolC, predNat, predStr, predBytes⟩ :=
     session_predecessor_support repT (sp := sp) (fun n _ _ => spelled n) hinv d ([row])
   have hNatL : ((∃ r ∈ Model.cone sp k.entries d ([row]), Model.RowHasNatTree r) ∨
       Model.DeclHasNatTree d) →
@@ -4713,7 +4862,13 @@ theorem install_deferred_sim_of_pass {s s' : parse.Input} {k : Model.K} {g : Rep
       ∀ nm ∈ Model.strLitNames, nm ∈ sp ∧ ∃ r ∈ Model.logical k.entries, r.name = nm := by
     rintro (hc | hdStr) nm hnm
     · exact predStr hc nm hnm
-    exact session_string_ready repT (sp := sp) (fun n _ _ => spelled n) nm hnm (strAdmLogical (strAdmOfDecl hdStr) nm hnm)
+    exact session_string_ready repT (sp := sp) (fun n _ _ => spelled n) nm hnm (admLogical (strAdmOfDecl hdStr) nm hnm)
+  have hBytesL : ((∃ r ∈ Model.cone sp k.entries d ([row]), Model.RowHasByteArrayTree r) ∨
+      Model.DeclHasByteArrayTree d) →
+      ∀ nm ∈ Model.byteArrayLitNames, nm ∈ sp ∧ ∃ r ∈ Model.logical k.entries, r.name = nm := by
+    rintro (hc | hdBytes) nm hnm
+    · exact predBytes hc nm hnm
+    exact session_string_ready repT (sp := sp) (fun n _ _ => spelled n) nm (byteArrayLit_strLit _ hnm) (admLogical (bytesAdmOfDecl hdBytes) nm hnm)
   have closed : TermClosed prepared.t rowRaw.ty ∧ ∀ e ∈ job.value.toList, TermClosed prepared.t e := by
     refine ⟨typeClosed, fun e mem => ?_⟩
     exact termClosed_mono (check_closed_ok hrep.2.2.1.core.terms.store
@@ -4724,11 +4879,11 @@ theorem install_deferred_sim_of_pass {s s' : parse.Input} {k : Model.K} {g : Rep
     have fixed : SpellingText text := by
       simp only [reservedTexts, List.mem_cons, List.not_mem_nil, or_false] at reserved
       rcases reserved with rfl | rfl | rfl | rfl | rfl
-      · refine ⟨11, ?_⟩; rw [synthetic.SPELLINGS, Array.make_val]; rfl
-      · refine ⟨13, ?_⟩; rw [synthetic.SPELLINGS, Array.make_val]; rfl
-      · refine ⟨12, ?_⟩; rw [synthetic.SPELLINGS, Array.make_val]; rfl
-      · refine ⟨3, ?_⟩; rw [synthetic.SPELLINGS, Array.make_val]; rfl
-      · refine ⟨2, ?_⟩; rw [synthetic.SPELLINGS, Array.make_val]; rfl
+      · refine ⟨15, ?_⟩; rw [synthetic.SPELLINGS, Array.make_val]; rfl
+      · refine ⟨17, ?_⟩; rw [synthetic.SPELLINGS, Array.make_val]; rfl
+      · refine ⟨16, ?_⟩; rw [synthetic.SPELLINGS, Array.make_val]; rfl
+      · refine ⟨5, ?_⟩; rw [synthetic.SPELLINGS, Array.make_val]; rfl
+      · refine ⟨4, ?_⟩; rw [synthetic.SPELLINGS, Array.make_val]; rfl
     exact ((spec text fixed n).mp resolved).choose_spec.2.1
   have hdcOut : DeclsClosed out.t out.env := by
     have hord : plainKind rowRaw.kind := ordinary
@@ -4765,9 +4920,9 @@ theorem install_deferred_sim_of_pass {s s' : parse.Input} {k : Model.K} {g : Rep
   let entry : Model.Entry := ⟨d, [row], false, sp⟩
   obtain ⟨growOut, repOut⟩ := install_deferred_single (entry := entry) (job := job)
       repT ins names handles ordinary admitted denPrep rfl rfl ((identityOK o id k.entries sp).of_arenasExtend growPrep)
-      strSafeRow appended rfl rfl flags params closed bodyPrep mentions
+      litSafeRow appended rfl rfl flags params closed bodyPrep mentions
       (fun text fixed h hr => (spec text fixed h).mp hr) (fun nm _ => spelled nm)
-      hNatC hBoolC hNatL hStrL ctx hdcOut
+      hNatC hBoolC hNatL hStrL hBytesL ctx hdcOut
   have countStep : RepStep { out with jobs := s'.jobs } s' := result.symm ▸ RepStep.of_count s'.count
   exact ⟨growPrep.trans (growOut.trans (ArenasExtend.of_repFields countStep.fields)),
     ⟨sp, [row], { g with rows := Function.update g.rows rowRaw.name (some rowRaw) }, subset,
@@ -5223,7 +5378,8 @@ private theorem regroup_rows {s : parse.Input} {k : Model.K} {g : RepGhost}
   have hlogEq : Model.logical (k.entries ++ extra) = Model.logical (k.entries ++ [entry]) :=
     congrArg (List.filter Model.Row.safe) eq
   exact ⟨h.envRows, eq ▸ h.complete, eq ▸ h.sound, regroup_identity defs h.identityOK, h.safeBlockRefs,
-    fun row hmem hstr nm hnm => hlogEq ▸ h.strLitSafe row (hlogEq ▸ hmem) hstr nm hnm⟩
+    fun row hmem hstr nm hnm => hlogEq ▸ h.strLitSafe row (hlogEq ▸ hmem) hstr nm hnm,
+    fun row hmem hbytes nm hnm => hlogEq ▸ h.byteArrayLitSafe row (hlogEq ▸ hmem) hbytes nm hnm⟩
 
 private theorem deferredIndices_of_all_checked (es extra : List Model.Entry)
     (checks : ∀ e ∈ extra, e.checked = true) : deferredIndices (es ++ extra) = deferredIndices es := by
@@ -5262,7 +5418,7 @@ theorem regroup_jobs {s : parse.Input} {k : Model.K} {g : RepGhost}
     rw [← a]
     exact List.getElem_mem (h.model.lenEq ▸ hi)
   have lt := deferredIndices_mem_lt present
-  obtain ⟨e, lookup, waiting, rows, body, mentions, spec, spelled, hnatC, hboolC, hnatL, hstrL⟩ := h.model.entries i hi
+  obtain ⟨e, lookup, waiting, rows, body, mentions, spec, spelled, hnatC, hboolC, hnatL, hstrL, hbytesL⟩ := h.model.entries i hi
   have eRead : (k.entries ++ [entry])[idx]? = some e := by
     rw [List.getElem?_append_left lt]
     rw [← List.getElem?_append_left (l₂ := extra) lt]
@@ -5270,7 +5426,7 @@ theorem regroup_jobs {s : parse.Input} {k : Model.K} {g : RepGhost}
   have takeEq : (k.entries ++ [entry]).take idx = (k.entries ++ extra).take idx := by
     rw [List.take_append_of_le_length lt.le, List.take_append_of_le_length lt.le]
   exact ⟨e, eRead, waiting, rows, body, takeEq.symm ▸ mentions, takeEq.symm ▸ spec, spelled,
-    takeEq.symm ▸ hnatC, takeEq.symm ▸ hboolC, takeEq.symm ▸ hnatL, takeEq.symm ▸ hstrL⟩
+    takeEq.symm ▸ hnatC, takeEq.symm ▸ hboolC, takeEq.symm ▸ hnatL, takeEq.symm ▸ hstrL, takeEq.symm ▸ hbytesL⟩
 
 private theorem install_checked_single_open {s s' : parse.Input} {k : Model.K} {g : RepGhost} {ctr : Nat}
     {d : env.Decl} {row : Model.Row} {entry : Model.Entry}
@@ -5280,8 +5436,9 @@ private theorem install_checked_single_open {s s' : parse.Input} {k : Model.K} {
     (denotes : DenotesRow s d row) (one : entry.rows = [row]) (done : entry.checked = true)
     (identity : DeclIdentityOK s (k.entries ++ [entry])
       (Function.update (fun _ => none) d.name (some d)))
-    (strSafe : row.safe = true → Model.RowHasStrTree row →
-      ∀ nm ∈ Model.strLitNames, nm ∈ (Model.logical k.entries).map (·.name)) :
+    (litSafe : row.safe = true →
+      (Model.RowHasStrTree row → ∀ nm ∈ Model.strLitNames, nm ∈ (Model.logical k.entries).map (·.name)) ∧
+      (Model.RowHasByteArrayTree row → ∀ nm ∈ Model.byteArrayLitNames, nm ∈ (Model.logical k.entries).map (·.name))) :
     ArenasExtend s s' ∧ RepOpen s' { k with entries := k.entries ++ [entry] }
       { g with rows := Function.update g.rows d.name (some d) } ctr := by
   have noBlock : ¬ (isInductiveKind d.kind ∨ isConstructorKind d.kind) := by
@@ -5296,7 +5453,7 @@ private theorem install_checked_single_open {s s' : parse.Input} {k : Model.K} {
   have failed' : s'.transaction_failed = false := by rw [record]; exact failed
   exact ⟨grow, failed', ready, newPhys,
     rep_rows_insert_single oldRows grow newPhys.core.envRows fresh (denotes.mono grow) one noBlock
-      (identity.of_arenasExtend grow) strSafe,
+      (identity.of_arenasExtend grow) litSafe,
     install_marks_frame marks oldPhys.core.envRows call entry,
     install_caches_frame_open oldPhys marks.views caches newPhys grow call,
     install_keeps_jobs oldPhys jobs done admissible grow call⟩
@@ -5311,7 +5468,7 @@ private theorem RepOpen.of_count {s : parse.Input} {k : Model.K} {g : RepGhost} 
       marks.owners, marks.journaled, marks.chain, marks.nameChain, marks.depUndo, marks.outermost,
       marks.depUndoDesc, marks.outermostUndo, marks.constant, marks.model⟩,
     ⟨caches.cached, caches.packageHolder, caches.baseHolder, ?_, caches.poolPhys,
-      caches.entry, ⟨caches.literals.cached, caches.literals.memo⟩, caches.stringPackageSafe,
+      caches.entry, ⟨caches.literals.cached, caches.literals.cachedBytes, caches.literals.memo⟩, caches.literalPackagesSafe,
       caches.natLitVisible,
       caches.fingerprints.mono ⟨fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, fun _ _ h => h⟩, caches.constant⟩,
     ⟨fun job mem => ?_, jobs.gens, jobs.gensCached, jobs.model.lenEq, fun i bounded => ?_⟩⟩
@@ -5324,9 +5481,9 @@ private theorem RepOpen.of_count {s : parse.Input} {k : Model.K} {g : RepGhost} 
       | queued hj => exact atReader _ _ (.queued hj) num
   · have hj := jobs.jobs job mem
     exact ⟨hj.row, hj.safe, hj.params, hj.dead, hj.known, hj.env, hj.closed⟩
-  · obtain ⟨entry, index, checked, ⟨row, one, hit, read⟩, body, mentions, spec, spelled, hnatC, hboolC, hnatL, hstrL⟩ :=
+  · obtain ⟨entry, index, checked, ⟨row, one, hit, read⟩, body, mentions, spec, spelled, hnatC, hboolC, hnatL, hstrL, hbytesL⟩ :=
       jobs.model.entries i bounded
-    refine ⟨entry, index, checked, ⟨row, one, hit, read.mono ext⟩, ?_, mentions, spec, spelled, hnatC, hboolC, hnatL, hstrL⟩
+    refine ⟨entry, index, checked, ⟨row, one, hit, read.mono ext⟩, ?_, mentions, spec, spelled, hnatC, hboolC, hnatL, hstrL, hbytesL⟩
     cases decl : entry.decl <;> rw [decl] at body
     case' «axiom» _ flag => cases flag
     case' definition _ _ _ sf => cases sf
@@ -5659,7 +5816,7 @@ private theorem mutual_insert_cache_fold {names : alloc.vec.Vec U32}
             | queued job => exact atReader _ _ (.queued job) num
         have cachesPost : RepCachesOpen post g' :=
           { cachesNext with pool := poolPost
-                            literals := ⟨cachesNext.literals.cached, cachesNext.literals.memo⟩
+                            literals := ⟨cachesNext.literals.cached, cachesNext.literals.cachedBytes, cachesNext.literals.memo⟩
                             fingerprints := cachesNext.fingerprints.mono
                               ⟨fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, fun _ _ h => h⟩ }
         have jobsNext := insert_decl_keeps_jobs_of_rows live.table jobs rowOK.2 rowOK.1 grow inserted
@@ -5708,7 +5865,7 @@ theorem mutual_definitions_caches_jobs {s out : parse.Input} {k : Model.K} {g : 
       have liveMid : EnvOK mid.t mid.env synthetic.Context.LIVE g.rows := by
         rwa [step.fields.t, step.fields.env]
       have routeMid : SpellingRouteTotal mid := route.of_frame step.fields.views (fun _ _ => by rw [step.fields.env])
-      have cache := caches.of_repStep step
+      have cache := caches.of_repStep (namedDecls_of_rows live.table) step
       have midJobs := jobs.of_repFields step.fields
       have insertRows : List.Forall₂ (fun q e => RowOK mid.t mid.env q.1 ∧ e.checked = true) iter.val entries := by
         rwa [step.fields.t, step.fields.env, members]
@@ -6143,6 +6300,19 @@ theorem QuotBuild.named_const_any {rows : U32 → Option env.Decl} {start ck nex
   | Ok out => exact ⟨_, (pre.named_const run).1 out rfl⟩
   | Err err => exact ⟨roots, (pre.named_const run).2 err rfl ▸ pre⟩
 
+/-- Interning a level keeps a build and its roots. -/
+theorem QuotBuild.level {rows : U32 → Option env.Decl} {start ck : check.Checker} {roots : List U32}
+    {t : term.Terms} {node : level_ast.Univ} {out : U32} (pre : QuotBuild rows start ck roots)
+    (bound : UnivNamesIn (arenaLen ck.en.env.names) node)
+    (run : term.Terms.level ck.en.t node = .ok (out, t)) :
+    QuotBuild rows start { ck with en := { ck.en with t } } roots := by
+  obtain ⟨phys, names, pref, -⟩ :=
+    terms_level_phys_frame pre.phys.terms.terms pre.phys.names.tNames bound run
+  refine ⟨⟨pre.phys.terms.withTerms phys pref, pre.phys.names.withTerms names⟩, pre.pref.trans pref, pre.env,
+    pre.backing.trans (terms_level_backing run).2, fun x mem => ?_⟩
+  exact (pre.inRange x mem).trans_le (termLen_le_of_prefix pre.phys.terms.terms.store.terms.store
+    phys.store.terms.store pref)
+
 /-- Interning a successor level keeps a build and its roots. -/
 theorem QuotBuild.succ {rows : U32 → Option env.Decl} {start ck : check.Checker} {roots : List U32}
     {t : term.Terms} {l one : U32} (pre : QuotBuild rows start ck roots)
@@ -6187,8 +6357,12 @@ start_proof quotientTypePhysicalFrame {rows : U32 → Option env.Decl} {ck ck' :
   have start : QuotBuild rows ck ck ([d.ty]) := ⟨pre, Layered.Check.TermsPrefix.refl _, rfl, by simp [TermsBackingKept], by simpa⟩
   unfold quotient.check_quotient_type at run
   simp only [lift, bind_ok] at run
+  obtain ⟨⟨one, t0⟩, hone, run⟩ := bind_eq_ok run
+  have bOne := start.succ hone
+  obtain ⟨⟨w, t1w⟩, hw, run⟩ := bind_eq_ok run
+  have bW := bOne.level (node := .Max one u) trivial hw
   obtain ⟨⟨su,t⟩, hsu, run⟩ := bind_eq_ok run
-  have bSort := start.sort hsu
+  have bSort := bW.sort hsu
   obtain ⟨⟨prop,t1⟩, hProp, run⟩ := bind_eq_ok run
   have bProp := bSort.sort hProp
   obtain ⟨⟨alpha,ck1⟩, hAlpha, run⟩ := bind_eq_ok run
@@ -6207,19 +6381,21 @@ start_proof quotientTypePhysicalFrame {rows : U32 → Option env.Decl} {ck ck' :
   have bq1 := bq.apps (by qmem) hq1
   obtain ⟨isType, -, run⟩ := bind_eq_ok run
   obtain ⟨⟨ck6, expected⟩, build, run⟩ := bind_eq_ok run
-  have ready : ∃ roots, QuotBuild rows ck ck6 roots ∧ d.ty ∈ roots := by
+  have ready : ∃ roots, QuotBuild rows ck ck6 roots := by
     by_cases atType : isType = true
     · simp only [atType, ↓reduceIte] at build
+      obtain ⟨⟨sw, t6⟩, hsw, build⟩ := bind_eq_ok build
+      have bSw := bq1.sort hsw
       obtain ⟨⟨_,_⟩, h, build⟩ := bind_eq_ok build
       cases Result.ok_injective build
-      exact ⟨_, bq1.bind (by qmem) (by quot_vars) h, by qmem⟩
+      exact ⟨_, bSw.bind (by qmem) (by quot_vars) h⟩
     · simp only [atType] at build
       obtain ⟨isCtor, -, build⟩ := bind_eq_ok build
       by_cases atCtor : isCtor = true
       · simp only [atCtor, ↓reduceIte] at build
         obtain ⟨⟨_,_⟩, h, build⟩ := bind_eq_ok build
         cases Result.ok_injective build
-        exact ⟨_, bq1.bind (by qmem) (by quot_vars) h, by qmem⟩
+        exact ⟨_, bq1.bind (by qmem) (by quot_vars) h⟩
       · simp only [atCtor] at build
         obtain ⟨isLift, hLift, build⟩ := bind_eq_ok build
         by_cases atLift : isLift = true
@@ -6253,7 +6429,7 @@ start_proof quotientTypePhysicalFrame {rows : U32 → Option env.Decl} {ck ck' :
           have bx := bH1.local_ (by qmem) hx
           obtain ⟨⟨_,_⟩, h, build⟩ := bind_eq_ok build
           cases Result.ok_injective build
-          exact ⟨_, bx.bind (by qmem) (by quot_vars) h, by qmem⟩
+          exact ⟨_, bx.bind (by qmem) (by quot_vars) h⟩
         · simp only [atLift] at build
           obtain ⟨isInd, _, build⟩ := bind_eq_ok build
           obtain ⟨_, _, build⟩ := bind_eq_ok build
@@ -6279,11 +6455,11 @@ start_proof quotientTypePhysicalFrame {rows : U32 → Option env.Decl} {ck ck' :
           have bBx := bX1.app hBx
           obtain ⟨⟨_,_⟩, h, build⟩ := bind_eq_ok build
           cases Result.ok_injective build
-          exact ⟨_, bBx.bind (by qmem) (by quot_vars) h, by qmem⟩
+          exact ⟨_, bBx.bind (by qmem) (by quot_vars) h⟩
   clear * - ready run
 
 finish_proof quotientTypePhysicalFrame := by
-  obtain ⟨roots, ready, -⟩ := ready
+  obtain ⟨_, ready⟩ := ready
   obtain ⟨sameShape, _, run⟩ := bind_eq_ok run
   cases sameShape with
   | false =>
@@ -6319,15 +6495,16 @@ theorem quotientWireStrings :
       strToUTF8? (toStr "lift") = some "lift" ∧ strToUTF8? (toStr "ind") = some "ind" := by
   refine ⟨?_, ?_, ?_, ?_⟩ <;> exact quotientWireString (by decide) (by decide)
 
-private theorem quotient_schema_reads {s : parse.Input} {quot mk eq u v : U32}
+private theorem quotient_schema_reads {s : parse.Input} {quot mk eq u v w : U32}
     {quotNm mkNm eqNm uNm vNm : Model.Name} {qk : Model.QuotKind}
     (qKey : DenotesName s quot quotNm) (mkKey : DenotesName s mk mkNm)
     (eqKey : qk = .lift → DenotesName s eq eqNm)
     (du : DenotesLevel s u (.param uNm)) (dv : qk = .lift → DenotesLevel s v (.param vNm))
+    (dw : qk = .type → DenotesLevel s w (.max (.succ .zero) (.param uNm)))
     (zero : DenotesLevel s 0#u32 .zero) :
     ReservedReads s
       (quotSigRaw (toStr (match qk with | .type => "type" | .ctor => "ctor" | .lift => "lift" | .ind => "ind"))
-        quot mk eq u v)
+        quot mk eq u v w)
       (Model.canonicalQuotTypeAt qk quotNm mkNm eqNm (if qk = .lift then [uNm, vNm] else [uNm])) := by
   cases qk
   all_goals
@@ -6338,15 +6515,48 @@ private theorem quotient_schema_reads {s : parse.Input} {quot mk eq u v : U32}
       | exact reserved_sort zero
       | exact reserved_sort du
       | exact reserved_sort (dv rfl)
+      | exact reserved_sort (dw rfl)
       | exact reserved_const qKey (.cons du .nil)
       | exact reserved_const mkKey (.cons du .nil)
       | exact reserved_const (eqKey rfl) (.cons (dv rfl) .nil)
       | apply reserved_pi
       | apply reserved_app
 
+private theorem denotesLevel_of_ext {s : parse.Input} {t₀ t₁ : term.Terms}
+    (hlv : ArenaExtends t₀.u.levels t₁.u.levels)
+    {l : U32} {u : Model.ULevel} (h : DenotesLevel { s with t := t₀ } l u) :
+    DenotesLevel { s with t := t₁ } l u := by
+  induction h with
+  | zero hl => exact .zero (hlv _ _ hl)
+  | param hl hn => exact .param (hlv _ _ hl) hn
+  | succ hl _ ih => exact .succ (hlv _ _ hl) ih
+  | max hl _ _ iha ihb => exact .max (hlv _ _ hl) iha ihb
+  | imax hl _ _ iha ihb => exact .imax (hlv _ _ hl) iha ihb
+
+private theorem denotesTerm_of_ext {s : parse.Input} {t₀ t₁ : term.Terms}
+    (htm : TermArenasExtend t₀.scope t₁.scope) (hlv : ArenaExtends t₀.u.levels t₁.u.levels)
+    {e : U32} {tm : Model.Term} (h : DenotesTerm { s with t := t₀ } e tm) :
+    DenotesTerm { s with t := t₁ } e tm := by
+  have hc := htm.cells
+  induction h with
+  | bound he => exact .bound (hc _ _ he)
+  | free he => exact .free (hc _ _ he)
+  | sort he hl => exact .sort (hc _ _ he) (denotesLevel_of_ext hlv hl)
+  | const he hn hls => exact .const (hc _ _ he) hn (hls.imp fun _ _ x => denotesLevel_of_ext hlv x)
+  | app he _ _ ihf iha => exact .app (hc _ _ he) ihf iha
+  | lam he _ _ iht ihb => exact .lam (hc _ _ he) iht ihb
+  | pi he _ _ iht ihb => exact .pi (hc _ _ he) iht ihb
+  | letE he _ _ _ iht ihv ihb => exact .letE (hc _ _ he) iht ihv ihb
+  | proj he hn _ iha => exact .proj (hc _ _ he) hn iha
+  | natLit he => exact .natLit (hc _ _ he)
+  | strLit he => exact .strLit (hc _ _ he)
+  | byteArrayLit he => exact .byteArrayLit (hc _ _ he)
+
 private theorem quotient_type_meaning {s : parse.Input} {ck ck' : check.Checker} {d : env.Decl} {kind : Str}
     {quot mk eq u v : U32} {qk : Model.QuotKind} {quotNm mkNm eqNm uNm vNm : Model.Name} {dTy : Model.Term}
-    (store : StoreOK ck.en.t.u.levels ck.en.t.scope) (bound : d.ty.val < termLen ck.en.t.scope)
+    (store : StoreOK ck.en.t.u.levels ck.en.t.scope)
+    (hwf : LevelArenaWF ck.en.t.u.levels) (hinst : InstOK ck.en.t)
+    (bound : d.ty.val < termLen ck.en.t.scope)
     (hdTy : DenotesTerm { s with t := ck.en.t } d.ty dTy)
     (hquot : DenotesName s quot quotNm) (hmk : DenotesName s mk mkNm)
     (heq : qk = .lift → DenotesName s eq eqNm)
@@ -6358,9 +6568,17 @@ private theorem quotient_type_meaning {s : parse.Input} {ck ck' : check.Checker}
     (run : quotient.check_quotient_type ck d kind quot mk eq u v = .ok (.Ok (), ck')) :
     dTy = Model.canonicalQuotTypeAt qk quotNm mkNm eqNm (if qk = .lift then [uNm, vNm] else [uNm]) := by
   obtain ⟨raw, read⟩ := store.terms.decodes d.ty bound
-  have same := (check_quotient_type_sig store read run).1
-  have decode := quotient_schema_reads (s := { s with t := ck.en.t }) (qk := qk)
-    hquot hmk heq hu hv (.zero zero)
+  obtain ⟨one, w, ck6, _, same, _, _, hxt, hlv, _, _, _, hOne, hW, read6, _⟩ :=
+    check_quotient_type_sig store hwf hinst read run
+  have hdTy6 : DenotesTerm { s with t := ck6.en.t } d.ty dTy := denotesTerm_of_ext hxt hlv hdTy
+  have hu6 : DenotesLevel { s with t := ck6.en.t } u (.param uNm) := denotesLevel_of_ext hlv hu
+  have hv6 : qk = .lift → DenotesLevel { s with t := ck6.en.t } v (.param vNm) :=
+    fun h => denotesLevel_of_ext hlv (hv h)
+  have z6 : DenotesLevel { s with t := ck6.en.t } 0#u32 .zero := .zero (hlv _ _ zero)
+  have dw6 : qk = .type → DenotesLevel { s with t := ck6.en.t } w (.max (.succ .zero) (.param uNm)) :=
+    fun _ => .max hW (.succ hOne z6) hu6
+  have decode := quotient_schema_reads (s := { s with t := ck6.en.t }) (qk := qk)
+    hquot hmk heq hu6 hv6 dw6 z6
   obtain ⟨ty, ct, lf, ind⟩ := quotientWireStrings
   cases qk
   case' type => have which := strToUTF8?_inj hkind ty
@@ -6369,8 +6587,8 @@ private theorem quotient_type_meaning {s : parse.Input} {ck ck' : check.Checker}
   case' ind => have which := strToUTF8?_inj hkind ind
   all_goals
     rw [which] at same
-    rw [same] at read
-    exact DenotesTerm.functional hdTy (decode _ read)
+    rw [same] at read6
+    exact DenotesTerm.functional hdTy6 (decode _ read6)
 
 theorem quotientNameBound {s : parse.Input} {n : U32} {nm : Model.Name}
     (keys : NameKeysOK s.env) (den : DenotesName s n nm) : n.val < arenaLen s.env.names := by
@@ -6578,7 +6796,8 @@ theorem quotient_check_quotient_type_sim {s : parse.Input} {rows : U32 → Optio
   obtain ⟨post, pref, env, _⟩ := quotientTypePhysical hp hdH.1.1 (bound hquot) (bound hmk) eqBound hcall
   refine ⟨post, pref, env, fun accepted => ?_⟩
   subst r
-  exact quotient_type_meaning hp.terms.terms.store hdH.1.1 hdTy hquot hmk heq hu hv
+  exact quotient_type_meaning hp.terms.terms.store hp.terms.terms.levels hp.terms.terms.inst
+    hdH.1.1 hdTy hquot hmk heq hu hv
     hp.terms.terms.levels.zeroAt0 hkind hcall
 
 private theorem model_same_row {k : Model.K} (inv : Model.Inv k) {a b : Model.Row}
@@ -6596,9 +6815,9 @@ private theorem model_same_row {k : Model.K} (inv : Model.Inv k) {a b : Model.Ro
 
 private theorem safeBlockCtorParams {before : List Model.Entry} {np : Nat} {types : List Model.IndDecl}
     {rows : List Model.Row} {f : Model.Row} {np' ni nst : Nat} {cs all : List Model.Name}
-    {rec refl : Bool} {res idx : Model.ULevel} {n : Model.Name}
+    {rec imp isK hasProj hasEta large : Bool} {res idx : Model.ULevel} {n : Model.Name}
     (layout : Model.RowsOf before (.inductive np types) rows) (mem : f ∈ rows) (safe : f.unsafeFlag = false)
-    (kind : f.kind = .former np' ni cs rec refl nst all res idx) (member : n ∈ cs) :
+    (kind : f.kind = .former np' ni cs rec nst all res idx imp isK hasProj hasEta large) (member : n ∈ cs) :
     ∃ c ∈ rows, c.name = n ∧ c.params = f.params := by
   let block : Model.BlockDecl := ⟨np, types⟩
   change Model.BlockRows (Model.logical before) (Model.flaggedNames before) block rows at layout
@@ -6606,13 +6825,13 @@ private theorem safeBlockCtorParams {before : List Model.Entry} {np : Nat} {type
   have pos := layout.2.2
   by_cases flagged : block.isUnsafe = true
   · simp only [flagged, ↓reduceIte] at pos
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, flags, _⟩ := pos
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, flags, _⟩ := pos
     have no := (flags f mem).1
     rw [safe] at no
     cases no
   simp only [flagged] at pos
   obtain ⟨syn, pos⟩ := pos
-  rcases shape.cases mem with ⟨index, sig, rec₀, refl₀, res₀, idx₀, k⟩ |
+  rcases shape.cases mem with ⟨index, sig, rec₀, res₀, idx₀, imp₀, isK₀, hasProj₀, hasEta₀, large₀, k⟩ |
     ⟨t, hT, ctor, hC, sig, k⟩ | ⟨_, _, _, _, _, _, _, _, k⟩
   · have eq : (block.types[index]).ctors.map (·.sig.name) = cs := by
       rw [k] at kind
@@ -6633,9 +6852,10 @@ private theorem safeBlockCtorParams {before : List Model.Entry} {np : Nat} {type
     cases k
 
 private theorem safeFormerCtorParams {k : Model.K} (inv : Model.Inv k) {f c : Model.Row}
-    {np ni nst : Nat} {cs all : List Model.Name} {rec refl : Bool} {res idx : Model.ULevel}
+    {np ni nst : Nat} {cs all : List Model.Name} {rec imp isK hasProj hasEta large : Bool}
+    {res idx : Model.ULevel}
     (hF : f ∈ Model.allRows k.entries) (hC : c ∈ Model.allRows k.entries) (safe : f.unsafeFlag = false)
-    (kind : f.kind = .former np ni cs rec refl nst all res idx) (member : c.name ∈ cs) : c.params = f.params := by
+    (kind : f.kind = .former np ni cs rec nst all res idx imp isK hasProj hasEta large) (member : c.name ∈ cs) : c.params = f.params := by
   obtain ⟨entry, present, fromEntry⟩ := List.mem_flatMap.mp hF
   obtain ⟨i, index⟩ := List.mem_iff_getElem?.mp present
   have layout := inv.rows i entry index
@@ -6735,7 +6955,7 @@ theorem QuotTerms.rep {s : parse.Input} {k : Model.K} {g : RepGhost} {ctr : Nat}
   have envBacking : EnvBackingKept s.env s.env := by simp [EnvBackingKept]
   have unpacked : InputUnpacked { s with t } := InputUnpacked.of_backing phys.core.unpacked envBacking state.backing
   have unleased : Unleased { s with t } := Unleased.of_backing phys.core.unleased envBacking state.backing
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hint, base, _⟩ := state.backing
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hint, base, _⟩ := state.backing
   obtain ⟨out, marks', caches', jobs'⟩ := rep_phys_after_refused_query phys marks caches jobs state.terms
     state.names state.pref unpacked ⟨hint.trans phys.core.freshBase.1, base.trans phys.core.freshBase.2⟩ unleased
     (state.backing.hintBasesUnpacked phys.core.hintBasesUnpacked)
@@ -6881,12 +7101,13 @@ private theorem quotientLogicalRow {s : parse.Input} {d : env.Decl} {row : Model
 
 private theorem quotientEqRows {s : parse.Input} {k : Model.K} {rows : U32 → Option env.Decl}
     {eq ctor p : U32} {info constructor : env.Decl} {nm : Model.Name}
-    {np ni : Usize} {ctors all : alloc.vec.Vec U32} {rec refl : Bool} {nst : Usize} {res idx : U32}
+    {np ni : Usize} {ctors all : alloc.vec.Vec U32} {rec : Bool} {nst : Usize} {res idx : U32}
+    {isImp isK hasProj hasEta hasLarge : Bool}
     {pn fields : Usize}
     (inv : Model.Inv k) (table : EnvRows s.env rows) (sound : SafeQuotientRows s rows k.entries)
     (keys : NameKeysOK s.env)
     (eqName : DenotesName s eq nm) (infoGet : rows eq = some info) (ctorGet : rows ctor = some constructor)
-    (infoKind : info.kind = .Inductive np ni ctors rec refl nst all res idx)
+    (infoKind : info.kind = .Inductive np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge)
     (infoShape : np.val = 2 ∧ ni.val = 1 ∧ ctors.val = [ctor] ∧ nst.val = 0 ∧ all.val = [eq])
     (ctorKind : constructor.kind = .Constructor eq pn fields) (ctorShape : pn.val = 2 ∧ fields.val = 0)
     (infoSafe : info.unsafe_ = false ∧ info.«partial» = false)
@@ -6894,7 +7115,8 @@ private theorem quotientEqRows {s : parse.Input} {k : Model.K} {rows : U32 → O
     ∃ rEq rCtor pNm, DenotesRow s info rEq ∧ DenotesRow s constructor rCtor ∧
       DenotesName s p pNm ∧ rEq ∈ Model.logical k.entries ∧ rCtor ∈ Model.logical k.entries ∧
       rEq.name = nm ∧ rEq.params = [pNm] ∧ rCtor.params = [pNm] ∧ constructor.params.val = [p] ∧
-      (∃ rec refl res idx, rEq.kind = .former 2 1 ([rCtor.name]) rec refl 0 ([nm]) res idx) ∧
+      (∃ rec res idx isImp isK hasProj hasEta hasLarge,
+        rEq.kind = .former 2 1 ([rCtor.name]) rec 0 ([nm]) res idx isImp isK hasProj hasEta hasLarge) ∧
       rCtor.kind = .ctor nm 2 0 := by
   obtain ⟨rEq, eqMem, dEq⟩ := sound eq info infoGet infoSafe.1
   obtain ⟨rCtor, ctorMem, dCtor⟩ := sound ctor constructor ctorGet ctorSafe.1
@@ -6905,10 +7127,12 @@ private theorem quotientEqRows {s : parse.Input} {k : Model.K} {rows : U32 → O
   have ctShape := dCtor.kind
   rw [infoKind] at eqShape
   rw [ctorKind] at ctShape
-  have qEq : ∃ rec refl res idx, rEq.kind = .former 2 1 ([rCtor.name]) rec refl 0 ([nm]) res idx := by
+  have qEq : ∃ rec res idx isImp isK hasProj hasEta hasLarge,
+      rEq.kind = .former 2 1 ([rCtor.name]) rec 0 ([nm]) res idx isImp isK hasProj hasEta hasLarge := by
     cases kk : rEq.kind <;> simp only [kk, DenotesKind] at eqShape
-    rename_i npModel niModel ctorNames recModel reflModel nestedModel allNames resModel idxModel
-    obtain ⟨npEq, niEq, ctorReads, _, _, nstEq, allReads, _, _⟩ := eqShape
+    rename_i npModel niModel ctorNames recModel nestedModel allNames resModel idxModel
+      impModel kModel projModel etaModel largeModel
+    obtain ⟨npEq, niEq, ctorReads, _, nstEq, allReads, _, _, _, _, _, _, _⟩ := eqShape
     obtain ⟨npv, niv, ctorOne, nstZero, allOne⟩ := infoShape
     rw [ctorOne] at ctorReads
     rw [allOne] at allReads
@@ -6916,7 +7140,7 @@ private theorem quotientEqRows {s : parse.Input} {k : Model.K} {rows : U32 → O
     obtain ⟨anm, rfl, an⟩ := quotientSingletonName allReads
     have ctorName := DenotesName.functional cn atCtor
     have allName := DenotesName.functional an eqName
-    refine ⟨recModel, reflModel, resModel, idxModel, ?_⟩
+    refine ⟨recModel, resModel, idxModel, impModel, kModel, projModel, etaModel, largeModel, ?_⟩
     simp only [← npEq, ← niEq, ← nstEq, npv, niv, nstZero, ctorName, allName]
   have qCtor : rCtor.kind = .ctor nm 2 0 := by
     cases kk : rCtor.kind <;> simp only [kk, DenotesKind] at ctShape
@@ -6924,7 +7148,7 @@ private theorem quotientEqRows {s : parse.Input} {k : Model.K} {rows : U32 → O
     have same := DenotesName.functional parent eqName
     simp only [same, ← npEq, ← fieldsEq, ctorShape.1, ctorShape.2]
   have equalParams : rCtor.params = rEq.params := by
-    obtain ⟨r, f, u, v, eq⟩ := qEq
+    obtain ⟨r, u, v, a, b, c, d, e, eq⟩ := qEq
     exact safeFormerCtorParams inv eqMem ctorMem (dEq.unsafeEq.symm.trans infoSafe.1) eq (by simp)
   have rawEq : constructor.params.val = info.params.val :=
     forall₂_functional (R := fun m n => DenotesName s n m) (fun _ _ _ a b => DenotesName.inj keys a b)
@@ -6938,13 +7162,14 @@ private theorem quotientEqRows {s : parse.Input} {k : Model.K} {rows : U32 → O
 
 private theorem quotientEqChecked {cfg : limits.Config} {s : parse.Input} {k : Model.K} {rows : U32 → Option env.Decl}
     {t checkT tArg : term.Terms} {eq ctor p eu : U32} {info constructor : env.Decl} {nm : Model.Name}
-    {np ni : Usize} {ctors all : alloc.vec.Vec U32} {refl rec : Bool} {nst : Usize} {res idx : U32}
+    {np ni : Usize} {ctors all : alloc.vec.Vec U32} {rec : Bool} {nst : Usize} {res idx : U32}
+    {isImp isK hasProj hasEta hasLarge : Bool}
     {pn fields : Usize} {st : nbe.Store} {ps : alloc.vec.Vec U32} {ck ck' : check.Checker} {r : DeclareVerdict}
     (termsOK : TermsPhysOK s.t) (keys : NameKeysOK s.env) (table : EnvRows s.env rows)
     (envNames : EnvNamesIn rows (arenaLen s.env.names)) (envHandles : EnvHandlesIn s.t rows)
     (sound : SafeQuotientRows s rows k.entries) (inv : Model.Inv k) (current : QuotTerms s t)
     (denName : DenotesName s eq nm) (infoGet : rows eq = some info) (ctorGet : rows ctor = some constructor)
-    (infoKind : info.kind = .Inductive np ni ctors rec refl nst all res idx)
+    (infoKind : info.kind = .Inductive np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge)
     (infoShape : np.val = 2 ∧ ni.val = 1 ∧ ctors.val = [ctor] ∧ nst.val = 0 ∧ all.val = [eq])
     (ctorKind : constructor.kind = .Constructor eq pn fields) (ctorShape : pn.val = 2 ∧ fields.val = 0)
     (infoSafe : info.unsafe_ = false ∧ info.«partial» = false)
@@ -7039,7 +7264,8 @@ private theorem quotientCheckSignature {cfg : limits.Config} {s : parse.Input} {
   rw [params]
   have tDen : DenotesTerm { s with t := ck.en.t } d.ty sig.type := terms.symm ▸ den.2.2.mono (arenasExtend_terms_of_prefix termsOK current.terms current.pref)
   exact quotient_type_meaning (s := s) (ck := ck) (ck' := ck') (d := d) (kind := kind)
-    (qk := qk) (eq := eq.getD 0#u32) (u := u) (v := v) checkPhys.terms.terms.store tyIn tDen quotName mkName
+    (qk := qk) (eq := eq.getD 0#u32) (u := u) (v := v)
+    checkPhys.terms.terms.store checkPhys.terms.terms.levels checkPhys.terms.terms.inst tyIn tDen quotName mkName
     (fun _ => by simpa only [eqAt, Option.getD_some] using denName)
     (terms.symm ▸ typeU) (fun h => terms.symm ▸ typeV h) checkPhys.terms.terms.levels.zeroAt0 (by cases qk <;> exact tag) run
 
@@ -7070,7 +7296,7 @@ private theorem primitive_eq_gate {cfg : limits.Config} {s : parse.Input} {k : M
         all_goals try (obtain ⟨err, _, eqRun⟩ := bind_eq_ok eqRun
                        cases Result.ok_injective eqRun
                        exact ⟨err, rfl, rfl, universeStage⟩)
-        rename_i np ni ctors recursive reflexive nst all res idx
+        rename_i np ni ctors recursive nst all res idx isImp isK hasProj hasEta hasLarge
         split at eqRun
         case h_2 =>
           obtain ⟨err, _, eqRun⟩ := bind_eq_ok eqRun
@@ -7859,7 +8085,7 @@ private theorem quotientBuiltinDenotes {s : parse.Input} {key : U32}
   exact display_denotes tables plain nonempty read bytes
 
 private def quotTermNoLit : Model.Term → Prop
-  | .natLit _ | .strLit _ => False
+  | .natLit _ | .strLit _ | .byteArrayLit _ => False
   | .app f a | .lam f a | .pi f a => quotTermNoLit f ∧ quotTermNoLit a
   | .letE t v b => quotTermNoLit t ∧ quotTermNoLit v ∧ quotTermNoLit b
   | .proj _ _ a => quotTermNoLit a
@@ -8044,7 +8270,7 @@ private theorem quotient_subterm {checked : parse.Input} : ∀ (tm : Model.Term)
   | child _ hcell hch ih =>
     obtain ⟨sub, hsub, hm, hnl⟩ := ih
     cases hsub with
-    | bound hx | free hx | sort hx _ | const hx _ _ | natLit hx | strLit hx =>
+    | bound hx | free hx | sort hx _ | const hx _ _ | natLit hx | strLit hx | byteArrayLit hx =>
       rw [hcell] at hx; cases hx; simp [nodeChildren] at hch
     | app hx hf ha =>
       rw [hcell] at hx; cases hx
@@ -8184,7 +8410,7 @@ private theorem quotient_closed {checked s' : parse.Input} {k : Model.K} {g : Re
         simp only [nodeConsts, List.mem_singleton] at hmem
         subst hmem
         exact ⟨_, hdn, hmentions _ (by simp [Model.Term.mentions])⟩
-      | bound hc | free hc | sort hc _ | app hc _ _ | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | natLit hc | strLit hc =>
+      | bound hc | free hc | sort hc _ | app hc _ _ | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | natLit hc | strLit hc | byteArrayLit hc =>
         rw [hx] at hc; cases hc; simp [nodeConsts] at hmem
     obtain ⟨r0, hr0In, hr0Nm⟩ := quotient_mention schema canonicalEq family ctor hnm
     obtain ⟨n0, raw0, hrow0, hden0⟩ := checkedRep.2.2.2.1.complete r0 hr0In
@@ -8203,15 +8429,19 @@ private theorem quotient_closed {checked s' : parse.Input} {k : Model.K} {g : Re
         | nil => simp [quotTermNoLit, Model.canonicalQuotTypeAt]
         | cons v tl2 => cases tl2 <;> simp [quotTermNoLit, Model.canonicalQuotTypeAt]
     have hsubNL := hnl hno
-    rcases needs with ⟨⟨k0, hk0⟩, _⟩ | ⟨⟨s0, hs0⟩, _⟩
+    rcases needs with ⟨⟨k0, hk0⟩, _⟩ | ⟨⟨s0, hs0⟩, _⟩ | ⟨⟨bs0, hb0⟩, _⟩
     · cases hsub with
       | natLit _ => exact hsubNL
       | bound hc | free hc | sort hc _ | const hc _ _ | app hc _ _ | lam hc _ _ | pi hc _ _
-        | letE hc _ _ _ | proj hc _ _ | strLit hc => rw [hk0] at hc; cases hc
+        | letE hc _ _ _ | proj hc _ _ | strLit hc | byteArrayLit hc => rw [hk0] at hc; cases hc
     · cases hsub with
       | strLit _ => exact hsubNL
       | bound hc | free hc | sort hc _ | const hc _ _ | app hc _ _ | lam hc _ _ | pi hc _ _
-        | letE hc _ _ _ | proj hc _ _ | natLit hc => rw [hs0] at hc; cases hc
+        | letE hc _ _ _ | proj hc _ _ | natLit hc | byteArrayLit hc => rw [hs0] at hc; cases hc
+    · cases hsub with
+      | byteArrayLit _ => exact hsubNL
+      | bound hc | free hc | sort hc _ | const hc _ _ | app hc _ _ | lam hc _ _ | pi hc _ _
+        | letE hc _ _ _ | proj hc _ _ | natLit hc | strLit hc => rw [hb0] at hc; cases hc
   have ins := insert_decl_env hcall
   obtain ⟨record, _⟩ := insert_decl_frame hcall
   obtain ⟨fresh0, outRows, _, nameMap, keys, _⟩ := env_insert_rows checkedPhys.envRows ins
@@ -8237,6 +8467,16 @@ private theorem quotient_no_str {qk : Model.QuotKind} {params : List Model.Name}
     cases tl with
     | nil => simp [ps, Model.canonicalQuotTypeAt, Model.TermHasStrTree] at htyStr
     | cons v tl2 => cases tl2 <;> simp [ps, Model.canonicalQuotTypeAt, Model.TermHasStrTree] at htyStr
+
+private theorem quotient_no_bytes {qk : Model.QuotKind} {params : List Model.Name} :
+    ¬ Model.TermHasByteArrayTree (Model.canonicalQuotTypeAt qk `Quot `Quot.mk `Eq params) := by
+  intro htyBytes
+  cases qk <;> cases ps : params with
+  | nil => simp [ps, Model.canonicalQuotTypeAt, Model.TermHasByteArrayTree] at htyBytes
+  | cons u tl =>
+    cases tl with
+    | nil => simp [ps, Model.canonicalQuotTypeAt, Model.TermHasByteArrayTree] at htyBytes
+    | cons v tl2 => cases tl2 <;> simp [ps, Model.canonicalQuotTypeAt, Model.TermHasByteArrayTree] at htyBytes
 
 /-- Immediate quotient declaration (`quotient.declare`, all four kinds `.type`, `.ctor`, `.lift`,
 `.ind`): with a primitive check `prim` satisfying `QuotientPrimitiveSound` and any membership check `member`: chains `check_closed`, `primitive_name`, `prerequisite`, `prim`,
@@ -8562,11 +8802,16 @@ theorem quotient_declare_sim {s s' : parse.Input} {k : Model.K} {g : RepGhost} {
       (fun impossible => by rw [hrowSafe.2] at impossible; cases impossible)
       (fun q knd => Option.isSome_iff_exists.mpr ⟨qk, code q knd⟩)
       noBlock acceptedRow rowDen rfl rfl identity
-      (fun _ hstr => by
+      (fun _ => ⟨fun hstr => by
         rcases hstr with htyStr | hkdStr
         · exact (quotient_no_str (qk := qk) (params := sig.params)
             (schema ▸ (show Model.TermHasStrTree sig.type from htyStr))).elim
-        · simp [row] at hkdStr) hdcOut
+        · simp [row] at hkdStr,
+       fun hbytes => by
+        rcases hbytes with htyBytes | hkdBytes
+        · exact (quotient_no_bytes (qk := qk) (params := sig.params)
+            (schema ▸ (show Model.TermHasByteArrayTree sig.type from htyBytes))).elim
+        · simp [row] at hkdBytes⟩) hdcOut
     exact ⟨growth.trans outGrow, fun _ => ⟨canonicalName, _, _,
       { g with rows := Function.update g.rows rawRow.name (some rawRow) }, fun _ a => a, layout, checks, rfl, post⟩,
       fun _ impossible => by cases impossible⟩
