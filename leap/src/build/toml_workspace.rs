@@ -1,6 +1,7 @@
-//! Native Rust workspace resolution for `lakefile.toml` workspaces, matching Lake 4.36's `Lake.loadWorkspace`
-//! (`Lake/Load/{Workspace,Package,Toml,Resolve,Manifest,Materialize}.lean` and `Lake/Config/*.lean`) without
-//! preparing or running the Lean `LakeOptions` resolver.
+//! Resolve Lake workspaces from TOML and evaluated Lean package configurations.
+//! Follow Lake's dependency order to find missing pinned Git sources. The CLI
+//! asks Lake to materialize those checkouts and repeats the walk under the
+//! workspace lock. Only complete observations can supply a cached plan.
 #![forbid(unsafe_code)]
 
 use crate::build::plan::{ExeMeta, GlobMeta, LibMeta, PkgMeta, SeedModuleMeta, WorkspaceCatalog};

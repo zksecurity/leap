@@ -3693,7 +3693,7 @@ impl Workspace {
     }
 
     /// Recompute the reachable missing sources after each batch, always under the
-    /// workspace lock. Leave an unchanged checkout to Lake rather than looping.
+    /// workspace lock. Return control to Lake if a checkout makes no progress.
     fn fetch_missing_sources(
         &self, set: &Path, leap: &Path, given: &[(&str, String)], cfg: BuildCfg,
         mut next: impl FnMut() -> Option<Vec<String>>,
