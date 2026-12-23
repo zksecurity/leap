@@ -1271,5 +1271,5 @@ fn comparisons_with_instance_searches_follow_the_local_instances() {
 /// A comparison's results end with its call in the caches of every setting, those the call switches to among them.
 #[test]
 fn comparisons_forget_an_earlier_calls_results_in_every_setting() {
-    check_project(&[("CompPoly", include_str!("../fixtures/comparison_cache_sets.lean"))]);
+    check_project(&[("Aeneas", include_str!("../fixtures/comparison_cache_sets.lean"))]);
 }
