@@ -3463,9 +3463,18 @@ mod tests {
                         nat_ty.clone(),
                         cases_code,
                     );
+                    let target2 = Obj::<Name>::of_str("CaseTarget");
+                    let us2 = Obj::list_of(std::iter::empty());
+                    let arg_mask2 = Obj::array_of(
+                        [
+                            Obj::some(Obj::<LcnfArg>::fvar(p_case_fv.clone())),
+                            Obj::some(Obj::<LcnfArg>::fvar(fun_case_fv.clone())),
+                        ]
+                        .into_iter(),
+                    );
                     let body2 = Obj::<LcnfLetValue>::const_(
-                        Obj::<Name>::of_str("CaseTarget"),
-                        Obj::list_of(std::iter::empty()),
+                        target2.clone(),
+                        us2.clone(),
                         Obj::array_of(
                             [
                                 Obj::<LcnfArg>::fvar(p_case_fv),
@@ -3486,7 +3495,9 @@ mod tests {
                             vec![
                                 Value::Obj(params2.clone().erase()),
                                 Value::Obj(decls2.clone().erase()),
-                                Value::Obj(body2.clone().erase()),
+                                Value::Obj(target2.clone().erase()),
+                                Value::Obj(us2.clone().erase()),
+                                Value::Obj(arg_mask2.clone().erase()),
                                 Value::Obj(comp_ctx_obj.clone().erase()),
                                 Value::Obj(comp_st_ref.clone().erase()),
                                 Value::Obj(c_ctx.clone().erase()),
@@ -3544,9 +3555,18 @@ mod tests {
                         nat_ty.clone(),
                         Obj::<LcnfLetValue>::lit(Obj::<LcnfLitValue>::nat(Obj::<Nat>::of_u64(42))),
                     );
+                    let target3 = Obj::<Name>::of_str("AltTarget");
+                    let us3 = Obj::list_of(std::iter::empty());
+                    let arg_mask3 = Obj::array_of(
+                        [
+                            Obj::some(Obj::<LcnfArg>::type_(old_fv_handle.clone())),
+                            Obj::some(Obj::<LcnfArg>::fvar(alt_fv.clone())),
+                        ]
+                        .into_iter(),
+                    );
                     let body3 = Obj::<LcnfLetValue>::const_(
-                        Obj::<Name>::of_str("AltTarget"),
-                        Obj::list_of(std::iter::empty()),
+                        target3.clone(),
+                        us3.clone(),
                         Obj::array_of(
                             [
                                 Obj::<LcnfArg>::type_(old_fv_handle),
@@ -3563,7 +3583,9 @@ mod tests {
                             vec![
                                 Value::Obj(empty_params.clone().erase()),
                                 Value::Obj(decls3.clone().erase()),
-                                Value::Obj(body3.clone().erase()),
+                                Value::Obj(target3.clone().erase()),
+                                Value::Obj(us3.clone().erase()),
+                                Value::Obj(arg_mask3.clone().erase()),
                                 Value::Obj(comp_ctx_obj.clone().erase()),
                                 Value::Obj(comp_st_ref.clone().erase()),
                                 Value::Obj(c_ctx.clone().erase()),
