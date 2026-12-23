@@ -11137,13 +11137,12 @@ fn run_program_core(
 /// The shared library of a library's link inputs, `objects` (its `moreLinkObjs` and its package's `extern_lib`s) and
 /// `libraries` (its `moreLinkLibs`), linked by the system's C compiler as Lake links a library's shared library: kept
 /// in the user cache by their contents.
-/// Lean v4.35.0's C headers (`include/lean`), which leap's runtime objects and C API follow.
-const LEAN_HEADERS: [(&str, &str); 6] = [
+/// Lean v4.38.0's C headers (`include/lean`), which leap's runtime objects and C API follow.
+const LEAN_HEADERS: [(&str, &str); 5] = [
     ("lean.h", include_str!("../lean-sysroot/include/lean/lean.h")),
     ("config.h", include_str!("../lean-sysroot/include/lean/config.h")),
     ("mimalloc.h", include_str!("../lean-sysroot/include/lean/mimalloc.h")),
     ("version.h", include_str!("../lean-sysroot/include/lean/version.h")),
-    ("lean_gmp.h", include_str!("../lean-sysroot/include/lean/lean_gmp.h")),
     ("lean_libuv.h", include_str!("../lean-sysroot/include/lean/lean_libuv.h")),
 ];
 

@@ -134,7 +134,6 @@ fn objects<'a>(
     if a.is_scalar() || b.is_scalar() {
         return false;
     }
-    let big = |n: Ref<'_>| n.downcast::<lean_rt::view::Nat>().expect("a number").big();
     let equal = match (a.object_kind(), b.object_kind()) {
         (ObjKind::Ctor(t), ObjKind::Ctor(u)) => {
             let n = a.num_objs();
@@ -153,7 +152,6 @@ fn objects<'a>(
         }
         (ObjKind::String, _) => a.bytes() == b.bytes(),
         (ObjKind::ScalarArray, _) => a.scalar_array() == b.scalar_array(),
-        (ObjKind::BigNum, _) => big(a) == big(b),
         _ => false,
     };
     if equal && data { equal_data.insert(key); }

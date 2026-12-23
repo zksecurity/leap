@@ -279,7 +279,7 @@ fn genuine<C: Core>(rt: &mut Rt<H<C>>, e: Expr) -> R<Obj> {
                 let y = name(rt, y);
                 rt.call_values(ctor[tags::LET], vec![y, kid(&exprs, t), kid(&exprs, v), kid(&exprs, b), Value::Scalar(nondep as u64)])?
             }
-            E::Nat(_) | E::BigNat(_) | E::Str(_) => {
+            E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) => {
                 let l = Value::Obj(handles::literal(&mut rt.host, x, n).erase());
                 rt.call_values(ctor[tags::LIT], vec![l])?
             }

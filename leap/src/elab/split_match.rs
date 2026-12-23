@@ -460,6 +460,10 @@ impl<C: Core> Elab<C> {
         self.simp_match_target_with(g, UnfoldPre::Matchers)
     }
 
+    pub(super) fn simp_match_eqn_target(&mut self, g: u32) -> R<u32> {
+        self.simp_match_target_with(g, UnfoldPre::MatchersEqn)
+    }
+
     /// Run Lean's split simplifier with the same congruence rules and local hypotheses
     /// for an entire target or for the selected alternative of one matcher.
     fn simp_match_target_with(&mut self, g: u32, pre: UnfoldPre) -> R<u32> {

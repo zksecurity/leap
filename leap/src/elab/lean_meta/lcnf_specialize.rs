@@ -512,7 +512,7 @@ impl SpecializeFns {
             mk_key: lookup_priv(
                 "_private.Lean.Compiler.LCNF.Specialize.0.Lean.Compiler.LCNF.Specialize.mkKey",
                 "Lean.Compiler.LCNF.Specialize.mkKey",
-                8,
+                10,
             )?,
             find_spec_cache: lookup("Lean.Compiler.LCNF.Specialize.findSpecCache?", 4)?,
             cache_spec: lookup("Lean.Compiler.LCNF.Specialize.cacheSpec", 5)?,
@@ -920,6 +920,10 @@ fn lit_value_to_native<C: Core>(rt: &mut Rt<H<C>>, lit: Ref<'_, LcnfLitValue>) -
             let text = std::str::from_utf8(s.val().bytes()).map_err(|e| Trap(e.to_string()))?;
             let idx = st.ex.strs.intern(text.into());
             Ok(st.mk(NativeE::Str(idx)))
+        }
+        LcnfLitValueView::ByteArray(ba) => {
+            let idx = st.ex.byte_arrays.intern(ba.val().as_slice().into());
+            Ok(st.mk(NativeE::ByteArray(idx)))
         }
         LcnfLitValueView::Uint8(x) => {
             let fn_name = st.names.of("UInt8.ofNat");
@@ -1898,11 +1902,31 @@ impl<'a> SpecializeRunner<'a> {
             return Err(Trap("Specialize Collector.collect failed".into()));
         };
 
-        let key_args: Vec<Obj<LcnfArg>> = arg_mask_vec.iter().filter_map(|x| x.clone()).collect();
-        let key_body = Obj::<LcnfLetValue>::const_(
-            dn.to_owned(),
-            c.us().to_owned(),
-            Obj::array_of(key_args.into_iter()),
+        let mut trimmed_len = arg_mask_vec.len();
+        while trimmed_len > 0 && arg_mask_vec[trimmed_len - 1].is_none() {
+            trimmed_len -= 1;
+        }
+        let mut key_args_vec: Vec<Obj<LcnfArg>> = Vec::with_capacity(trimmed_len);
+        for opt in &arg_mask_vec[..trimmed_len] {
+            match opt {
+                Some(a) => key_args_vec.push(a.clone()),
+                None => {
+                    let e = terms::mk_const(
+                        rt,
+                        Obj::<Name>::of_str("lcUnusedSpec"),
+                        Obj::list_of(std::iter::empty()),
+                    )?;
+                    key_args_vec.push(Obj::<LcnfArg>::type_(e));
+                }
+            }
+        }
+        let arg_mask_arr: Obj<Array<Opt<LcnfArg>>> = Obj::array_of(
+            arg_mask_vec
+                .into_iter()
+                .map(|opt| match opt {
+                    Some(a) => Obj::<Opt<LcnfArg>>::some(a),
+                    None => Obj::<Opt<LcnfArg>>::none(),
+                }),
         );
         let params_arr = Obj::array_of(params_vec.iter().cloned());
         let decls_arr = Obj::array_of(decls_vec.into_iter());
@@ -1930,6 +1954,12 @@ impl<'a> SpecializeRunner<'a> {
         let us_owned = c.us().to_owned();
         let dn_owned = dn.to_owned();
 
+        let key_body = Obj::<LcnfLetValue>::const_(
+            dn_owned.clone(),
+            us_owned.clone(),
+            Obj::array_of(key_args_vec.into_iter()),
+        );
+
         // Step 1: compute `(key_obj, level_params_new)` natively when possible, else via Lean IR.
         let curr_rec_depth = self.core_ctx.curr_rec_depth().to_machine::<u64>();
         let max_rec_depth = self.core_ctx.to_cold().max_rec_depth().to_machine::<u64>();
@@ -1955,7 +1985,9 @@ impl<'a> SpecializeRunner<'a> {
                     vec![
                         Value::Obj(params_arr.clone().erase()),
                         Value::Obj(decls_arr.clone().erase()),
-                        Value::Obj(key_body.erase()),
+                        Value::Obj(dn_owned.clone().erase()),
+                        Value::Obj(us_owned.clone().erase()),
+                        Value::Obj(arg_mask_arr.clone().erase()),
                         Value::Obj(self.c_ctx.to_owned().erase()),
                         Value::Obj(self.c_st.to_owned().erase()),
                         Value::Obj(self.core_ctx.to_owned().erase()),
@@ -2039,14 +2071,6 @@ impl<'a> SpecializeRunner<'a> {
         // Sync `processedDecls` & `workingDecls` counts into `spec_state_ref` for `mkSpecDecl`'s name index.
         let st_ref = self.sync_state_ref(rt, false)?;
         let spec_ctx = mk_minimal_spec_ctx(self.cur_decl_name.clone());
-        let arg_mask_arr: Obj<Array<Opt<LcnfArg>>> = Obj::array_of(
-            arg_mask_vec
-                .into_iter()
-                .map(|opt| match opt {
-                    Some(a) => Obj::<Opt<LcnfArg>>::some(a),
-                    None => Obj::<Opt<LcnfArg>>::none(),
-                }),
-        );
 
         self.overlay.flush_for_lean(rt, self.c_st, self.core_st)?;
 

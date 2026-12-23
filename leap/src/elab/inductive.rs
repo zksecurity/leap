@@ -484,6 +484,7 @@ impl<C: Core> Elab<C> {
         let nparams = (used.len() + params.len() + promoted) as u32;
         let param_ids: Vec<u32> = params.iter().map(|&x| self.m.fvar_id(x)).collect();
         let all: Vec<Name> = views.iter().map(|v| v.name).collect();
+        let flags_of = self.infer_inductive_flags(nparams as usize, promoted, &ind_ids, &headers, &ctors_of)?;
         let mut out = Vec::new();
         for (vi, v) in views.iter().enumerate() {
             out.push(Const {
@@ -496,7 +497,7 @@ impl<C: Core> Elab<C> {
                     all: all.clone(),
                     ctors: ctors_of[vi].iter().map(|c| c.name).collect(),
                     is_rec: false,
-                    reflexive: false,
+                    flags: flags_of[vi],
                     nnested: 0,
                 },
                 unsafe_,
@@ -985,6 +986,25 @@ impl<C: Core> Elab<C> {
     fn check_structure_defaults(&mut self, state: &StructureState) -> R<()> {
         let outer = self.m.lctx();
         self.m.set_lctx(state.field_context);
+        // Lean 4.38 `checkOtherParents`: check non-subobject parents for unassigned (level) metavariables.
+        let mut parent_terms = Vec::new();
+        let mut parent_levels = Vec::new();
+        let mut parent_seen = Default::default();
+        for parent in &state.parents {
+            if let Some([pty, _]) = parent.copied {
+                let pty = self.m.instantiate_mvars(pty);
+                parent_terms.push(pty);
+                self.collect_level_mvars(pty, &mut parent_levels, &mut parent_seen);
+            }
+        }
+        let parent_goals = self.m.st_ref().expr_mvars(parent_terms);
+        let parent_result = self.log_unassigned_using_error_infos(&parent_goals, None).and_then(|logged| {
+            if logged { Ok(()) } else { self.log_unassigned_levels(&parent_levels).map(|_| ()) }
+        });
+        if let Err(ex) = parent_result {
+            self.m.set_lctx(outer);
+            return Err(ex);
+        }
         let mut terms = Vec::new();
         let mut levels = Vec::new();
         let mut seen = Default::default();
@@ -1115,6 +1135,16 @@ impl<C: Core> Elab<C> {
                 return self.with_ref(&p.ty, |me| Err(Ex::error(me.message_from_parts(parts))));
             }
         };
+        // Lean 4.38 `registerFailedToInferParent`.
+        self.register_level_error_data(
+            t,
+            &p.reference,
+            MsgData::Compose(vec![
+                MsgData::Text("Failed to infer universe levels for parent `".into()),
+                MsgData::ConstName(pn),
+                MsgData::Text("`".into()),
+            ]),
+        );
         let (raw_proj, proj) = p.names.unwrap_or_else(|| {
             let names = &self.m.st_ref().names;
             let last = names.last_str(names.erase_macro_scopes(pn)).unwrap_or_default();
@@ -1871,5 +1901,250 @@ impl<C: Core> Elab<C> {
         }
         let field = *margs.get((p.nparams + p.i) as usize)?;
         Some(self.m.st().apps(field, &args[p.nparams as usize + 1..]))
+    }
+
+    /// Lean 4.38's `inferInductiveFlags` (`Lean/Elab/MutualInductive.lean:1426-1492`).
+    fn infer_inductive_flags(
+        &mut self,
+        nparams: usize,
+        promoted: usize,
+        ind_ids: &[u32],
+        headers: &[Expr],
+        ctors_of: &[Vec<Constructor>],
+    ) -> R<Vec<crate::env::InductFlags>> {
+        let exporting = self.exporting();
+        self.set_exporting(false);
+        let res = self.infer_inductive_flags_go(nparams, promoted, ind_ids, headers, ctors_of);
+        self.set_exporting(exporting);
+        res
+    }
+
+    fn type_former_type_level(&mut self, ty: Expr) -> R<Option<Level>> {
+        let saved = self.m.lctx();
+        let res = (|| -> R<Option<Level>> {
+            let (_, body) = self.m.forall_telescope_reducing(ty)?;
+            let body = self.m.whnf(body)?;
+            Ok(match self.m.st_ref().get(body) {
+                E::Sort(l) => Some(l),
+                _ => None,
+            })
+        })();
+        self.m.set_lctx(saved);
+        res
+    }
+
+    fn expr_mentions_any_fvar(&self, root: Expr, fvars: &[u32]) -> bool {
+        let st = self.m.st_ref();
+        if !st.ex.has_fvar(root) {
+            return false;
+        }
+        let mut stack = vec![root];
+        let mut seen = rustc_hash::FxHashSet::default();
+        while let Some(e) = stack.pop() {
+            if !st.ex.has_fvar(e) || !seen.insert(e) {
+                continue;
+            }
+            match st.get(e) {
+                E::FVar(x) if fvars.contains(&x) => return true,
+                E::App(f, a) => {
+                    stack.push(a);
+                    stack.push(f);
+                }
+                E::Lam(_, _, t, b) | E::Pi(_, _, t, b) => {
+                    stack.push(b);
+                    stack.push(t);
+                }
+                E::Let(_, t, v, b, _) => {
+                    stack.push(b);
+                    stack.push(v);
+                    stack.push(t);
+                }
+                E::Proj(_, _, y) | E::MData(_, y) => stack.push(y),
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn collect_nested_occs(&self, ind_ids: &[u32], ctors_of: &[Vec<Constructor>]) -> rustc_hash::FxHashSet<Name> {
+        let st = self.m.st_ref();
+        let mut nested = rustc_hash::FxHashSet::default();
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut stack = Vec::new();
+        for ctors in ctors_of {
+            for ctor in ctors {
+                stack.push(ctor.ty);
+            }
+        }
+        while let Some(e) = stack.pop() {
+            if !st.ex.has_fvar(e) || !seen.insert(e) {
+                continue;
+            }
+            let (fn_, args) = st.app_args(e);
+            if let E::Const(c, _) = st.get(fn_)
+                && args.iter().any(|&a| self.expr_mentions_any_fvar(a, ind_ids))
+            {
+                nested.insert(c);
+            }
+            match st.get(e) {
+                E::App(f, a) => {
+                    stack.push(a);
+                    stack.push(f);
+                }
+                E::Lam(_, _, t, b) | E::Pi(_, _, t, b) => {
+                    stack.push(b);
+                    stack.push(t);
+                }
+                E::Let(_, t, v, b, _) => {
+                    stack.push(b);
+                    stack.push(v);
+                    stack.push(t);
+                }
+                E::Proj(_, _, y) | E::MData(_, y) => stack.push(y),
+                _ => {}
+            }
+        }
+        nested
+    }
+
+    fn infer_inductive_flags_go(
+        &mut self,
+        nparams: usize,
+        promoted: usize,
+        ind_ids: &[u32],
+        headers: &[Expr],
+        ctors_of: &[Vec<Constructor>],
+    ) -> R<Vec<crate::env::InductFlags>> {
+        let mut flags = vec![crate::env::InductFlags::default(); headers.len()];
+        let Some(ind_sort0) = self.type_former_type_level(headers[0])? else {
+            return err("Internal error: inductive type header is not a type family");
+        };
+
+        // inferImpredicative
+        let is_impred = if !self.m.st_ref().lv.is_zero(ind_sort0) {
+            false
+        } else {
+            let mut impred = false;
+            for nested_occ in self.collect_nested_occs(ind_ids, ctors_of) {
+                if let Some(c) = self.m.find(nested_occ)
+                    && let Kind::Induct { flags: nf, .. } = &c.kind
+                    && nf.is_impredicative
+                {
+                    impred = true;
+                    break;
+                }
+            }
+            if !impred {
+                'outer: for ctors in ctors_of {
+                    for ctor in ctors {
+                        let saved = self.m.lctx();
+                        let res = (|| -> R<bool> {
+                            let (xs, _) = self.m.forall_telescope_reducing(ctor.ty)?;
+                            for &fvar in xs.iter().skip(promoted) {
+                                let fty = self.m.infer(fvar)?;
+                                let fsort = self.m.infer(fty)?;
+                                let fsort = self.m.whnf(fsort)?;
+                                if let E::Sort(flvl) = self.m.st_ref().get(fsort) {
+                                    let st = self.m.st();
+                                    if !st.lv.geq(&st.names, ind_sort0, flvl) {
+                                        return Ok(true);
+                                    }
+                                }
+                            }
+                            Ok(false)
+                        })();
+                        self.m.set_lctx(saved);
+                        if res? {
+                            impred = true;
+                            break 'outer;
+                        }
+                    }
+                }
+            }
+            impred
+        };
+        if is_impred {
+            for f in &mut flags {
+                f.is_impredicative = true;
+            }
+        }
+
+        // inferIsK
+        let is_k = if headers.len() == 1 && ctors_of[0].len() == 1 && !flags[0].is_impredicative {
+            if self.m.st_ref().lv.is_zero(ind_sort0) {
+                let saved = self.m.lctx();
+                let res = self.m.forall_telescope_reducing(ctors_of[0][0].ty);
+                self.m.set_lctx(saved);
+                let (xs, _) = res?;
+                xs.len() == promoted
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if is_k {
+            for f in &mut flags {
+                f.is_k = true;
+            }
+        }
+
+        // inferHasProjs
+        for vi in 0..headers.len() {
+            if ctors_of[vi].len() == 1 && !flags[vi].is_impredicative {
+                let saved = self.m.lctx();
+                let res = self.m.forall_telescope_reducing(headers[vi]);
+                self.m.set_lctx(saved);
+                let (xs, _) = res?;
+                flags[vi].has_projections = xs.len() == nparams;
+            }
+        }
+
+        // inferHasEta
+        let has_eta = if headers.len() == 1 && flags[0].has_projections {
+            let mut ok = true;
+            for ctor in &ctors_of[0] {
+                let saved = self.m.lctx();
+                let res = (|| -> R<bool> {
+                    let (xs, _) = self.m.forall_telescope_reducing(ctor.ty)?;
+                    for &fvar in xs.iter().skip(promoted) {
+                        let fty = self.m.infer(fvar)?;
+                        if self.expr_mentions_any_fvar(fty, ind_ids) {
+                            return Ok(false);
+                        }
+                    }
+                    Ok(true)
+                })();
+                self.m.set_lctx(saved);
+                if !res? {
+                    ok = false;
+                    break;
+                }
+            }
+            ok
+        } else {
+            false
+        };
+        if has_eta {
+            for f in &mut flags {
+                f.has_eta = true;
+            }
+        }
+
+        // inferLargeElim
+        let has_large_elim = if self.m.st_ref().lv.is_never_zero(ind_sort0) {
+            true
+        } else if headers.len() == 1 && !flags[0].is_impredicative {
+            ctors_of[0].is_empty() || flags[0].has_eta || flags[0].is_k
+        } else {
+            false
+        };
+        if has_large_elim {
+            for f in &mut flags {
+                f.has_large_elim = true;
+            }
+        }
+
+        Ok(flags)
     }
 }

@@ -396,7 +396,7 @@ impl<C: Core> Elab<C> {
             E::Lam(..) => 6,
             E::Pi(..) => 7,
             E::Let(..) => 8,
-            E::Nat(_) | E::BigNat(_) | E::Str(_) => 9,
+            E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) => 9,
             E::MData(..) => 10,
             E::Proj(..) => 11,
         };
@@ -413,6 +413,13 @@ impl<C: Core> Elab<C> {
             (E::Nat(i), E::Nat(j)) => i < j,
             (E::Nat(_), _) => true,
             (_, E::Nat(_)) => false,
+            (E::BigNat(i), E::BigNat(j)) => self.m.st_ref().ex.bignats[i as usize] < self.m.st_ref().ex.bignats[j as usize],
+            (E::BigNat(_), _) => true,
+            (_, E::BigNat(_)) => false,
+            (E::Str(i), E::Str(j)) => self.m.st_ref().ex.strs[i as usize] < self.m.st_ref().ex.strs[j as usize],
+            (E::Str(_), E::ByteArray(_)) => true,
+            (E::ByteArray(_), E::Str(_)) => false,
+            (E::ByteArray(i), E::ByteArray(j)) => self.m.st_ref().ex.byte_arrays[i as usize] < self.m.st_ref().ex.byte_arrays[j as usize],
             (E::Const(c, us), E::Const(d, vs)) => if c != d { names(self, c, d) } else { self.ac_levels_lt(us, vs) },
             (E::App(f, x), E::App(g, y)) => if !self.ac_struct_eq(f, g) { self.ac_expr_lt(f, g) } else { self.ac_expr_lt(x, y) },
             (E::Lam(_, _, d1, b1), E::Lam(_, _, d2, b2)) | (E::Pi(_, _, d1, b1), E::Pi(_, _, d2, b2)) => {

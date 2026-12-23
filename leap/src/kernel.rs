@@ -345,6 +345,7 @@ impl ToKernel {
             E::Nat(n) => Node::Nat(std::sync::Arc::new(n.into())),
             E::BigNat(i) => Node::Nat(std::sync::Arc::new(st.ex.bignats[i as usize].clone())),
             E::Str(i) => Node::Str(std::sync::Arc::new(st.ex.strs[i as usize].to_string())),
+            E::ByteArray(i) => Node::ByteArray(std::sync::Arc::new(st.ex.byte_arrays[i as usize].to_vec())),
             E::FVar(_) | E::MVar(_) => panic!("free or meta variable in a term for the kernel"),
         };
         let h = k.node(n);
@@ -470,6 +471,7 @@ impl ToKernel {
                 E::Nat(n) => Node::Nat(std::sync::Arc::new(n.into())),
                 E::BigNat(i) => Node::Nat(std::sync::Arc::new(st.ex.bignats[i as usize].clone())),
                 E::Str(i) => Node::Str(std::sync::Arc::new(st.ex.strs[i as usize].to_string())),
+                E::ByteArray(i) => Node::ByteArray(std::sync::Arc::new(st.ex.byte_arrays[i as usize].to_vec())),
                 E::FVar(_) | E::MVar(_) => panic!("free or meta variable in a term for the kernel"),
             };
             let h = k.node(n);
@@ -583,7 +585,7 @@ impl ToKernel {
                     let signatures: Vec<Signature> = all.iter().map(|x| self.signature(st, k, by_name[x])).collect();
                     for (x, signature) in all.iter().zip(signatures) {
                         let t = by_name[x];
-                        let Kind::Induct { nparams, nindices, ctors, .. } = &t.kind else { unreachable!() };
+                        let Kind::Induct { nparams, nindices, ctors, flags, .. } = &t.kind else { unreachable!() };
                         params = *nparams;
                         let constructors = (ctors.iter())
                             .map(|x| {
@@ -594,7 +596,17 @@ impl ToKernel {
                             })
                             .collect();
                         done.insert(*x);
-                        types.push(Inductive { signature, indices: *nindices, constructors, unsafe_: t.unsafe_ });
+                        types.push(Inductive {
+                            signature,
+                            indices: *nindices,
+                            constructors,
+                            unsafe_: t.unsafe_,
+                            is_impredicative: flags.is_impredicative,
+                            is_k: flags.is_k,
+                            has_projections: flags.has_projections,
+                            has_eta: flags.has_eta,
+                            has_large_elim: flags.has_large_elim,
+                        });
                     }
                     // The block's recursors are the kernel's.
                     for r in cs.iter().filter(|r| matches!(&r.kind, Kind::Rec { all: a, .. } if a == all)) {
@@ -871,6 +883,10 @@ impl FromKernel {
                 Node::Str(s) => {
                     let i = st.ex.strs.intern(s.as_str().into());
                     st.mk(E::Str(i))
+                }
+                Node::ByteArray(bs) => {
+                    let i = st.ex.byte_arrays.intern(bs.as_slice().into());
+                    st.mk(E::ByteArray(i))
                 }
                 Node::Free(_) => unreachable!("no free variables in the kernel's recursors"),
             };
@@ -1192,6 +1208,7 @@ pub const fn kernel_rules() -> leap_kernel::limits::Rules {
     match env!("LEAN_VERSION").as_bytes() {
         [b'4', b'.', b'3', b'6', b'.', ..] => leap_kernel::limits::Rules {},
         [b'4', b'.', b'3', b'7', b'.', ..] => leap_kernel::limits::Rules {},
+        [b'4', b'.', b'3', b'8', b'.', ..] => leap_kernel::limits::Rules {},
         _ => panic!("unsupported LEAN_VERSION for kernel rules"),
     }
 }
@@ -1303,10 +1320,20 @@ impl Kernel {
             let h = self.to.name(st, &mut self.input, t.name);
             let h = self.input.visible_constant(h);
             let d = self.input.get_decl(h).map_err(|e| e.to_string())?;
-            let leap_kernel::env::Kind::Inductive { recursive, reflexive, nested: n, .. } = d.kind else { unreachable!() };
+            let leap_kernel::env::Kind::Inductive {
+                recursive,
+                nested: n,
+                is_impredicative,
+                is_k,
+                has_projections,
+                has_eta,
+                has_large_elim,
+                ..
+            } = d.kind else { unreachable!() };
             nested = n;
             let Kind::Induct { nparams, nindices, all, ctors, .. } = t.kind.clone() else { unreachable!() };
-            let kind = Kind::Induct { nparams, nindices, all, ctors, is_rec: recursive, reflexive, nnested: n as u32 };
+            let flags = crate::env::InductFlags { is_impredicative, is_k, has_projections, has_eta, has_large_elim };
+            let kind = Kind::Induct { nparams, nindices, all, ctors, is_rec: recursive, flags, nnested: n as u32 };
             out.push(Const { kind, ..(*t).clone() });
         }
         out.extend(block.iter().filter(|c| matches!(c.kind, Kind::Ctor { .. })).cloned());
@@ -1424,18 +1451,31 @@ impl crate::meta::Meta {
         let rec_doms = domains(&self.st, recs[0].ty, start_minor + nminors as usize);
         let minor_doms = &rec_doms[start_minor..];
         let mut occurrences = nested_occurrences(&mut self.st, recs[0].ty, nparams, nmotives as usize, types.len(), &self.env);
-        // The kernel builds minor premises in recursor order, one for each recursor rule. The rules retain
-        // their constructor names even when a nested occurrence cannot be recovered from the motive type.
-        let minor_names: Vec<Name> = recs.iter().flat_map(|rec| {
-            let Kind::Rec { rules, .. } = &rec.kind else { unreachable!() };
-            rules.iter().map(|rule| rule.ctor)
-        }).map(|ctor| {
-            let owner = by_name.get(&ctor).copied().or_else(|| self.env.get(&self.st, ctor)).and_then(|c| {
+        // The kernel builds minor premises in recursor order, one for each recursor rule when large
+        // elimination is enabled (retaining constructor names even if a nested occurrence cannot be
+        // recovered from the motive type). Without large elimination, Lean 4.38 emits no rules, so
+        // minor premises follow the block's constructors and then the recovered nested occurrences.
+        let short_ctor_name = |st: &mut Store, env: &crate::env::Env, ctor: Name| {
+            let owner = by_name.get(&ctor).copied().or_else(|| env.get(st, ctor)).and_then(|c| {
                 let Kind::Ctor { induct, .. } = &c.kind else { return None };
                 Some(*induct)
-            }).unwrap_or_else(|| self.st.names.prefix(ctor));
-            self.st.names.strip_prefix(owner, ctor).unwrap_or(ctor)
+            }).unwrap_or_else(|| st.names.prefix(ctor));
+            st.names.strip_prefix(owner, ctor).unwrap_or(ctor)
+        };
+        let rule_ctors: Vec<Name> = recs.iter().flat_map(|rec| {
+            let Kind::Rec { rules, .. } = &rec.kind else { unreachable!() };
+            rules.iter().map(|rule| rule.ctor)
         }).collect();
+        let minor_names: Vec<Name> = if !rule_ctors.is_empty() {
+            rule_ctors.into_iter().map(|ctor| short_ctor_name(&mut self.st, &self.env, ctor)).collect()
+        } else {
+            types.iter().flat_map(|t| {
+                let Kind::Induct { ctors, .. } = &t.kind else { unreachable!() };
+                ctors.iter().copied()
+            }).chain(occurrences.iter().flatten().flat_map(|occ| occ.ctors.iter().copied()))
+                .map(|ctor| short_ctor_name(&mut self.st, &self.env, ctor))
+                .collect()
+        };
         if minor_names.len() != nminors as usize {
             return Err("checked recursor rules do not match its minor premises".to_owned());
         }
@@ -1941,7 +1981,7 @@ mod recursor_tests {
         let inductive = |name, ctor, unsafe_| Const {
             name, ty: former_ty, lparams: vec![], unsafe_,
             kind: Kind::Induct { nparams: 1, nindices: 0, all: vec![name], ctors: vec![ctor],
-                is_rec: false, reflexive: false, nnested: 0 },
+                is_rec: false, flags: crate::env::InductFlags { has_large_elim: true, ..crate::env::InductFlags::default() }, nnested: 0 },
         };
         let constructor = |name, ty, induct, nfields, unsafe_| Const {
             name, ty, lparams: vec![], unsafe_,
@@ -2030,7 +2070,7 @@ mod recursor_tests {
         let block = [
             Const { name, lparams: vec![], ty, unsafe_: false,
                 kind: Kind::Induct { nparams: 1, nindices: 0, all: vec![name], ctors: vec![ctor],
-                    is_rec: false, reflexive: false, nnested: 0 } },
+                    is_rec: false, flags: crate::env::InductFlags { has_large_elim: true, ..crate::env::InductFlags::default() }, nnested: 0 } },
             Const { name: ctor, lparams: vec![], ty: ctor_ty, unsafe_: false,
                 kind: Kind::Ctor { induct: name, cidx: 0, nparams: 1, nfields: 0 } },
         ];
@@ -2081,7 +2121,7 @@ mod recursor_tests {
         let block = [
             Const { name, lparams: vec![], ty, unsafe_: false,
                 kind: Kind::Induct { nparams: 0, nindices: 1, all: vec![name], ctors: vec![ctor],
-                    is_rec: true, reflexive: true, nnested: 0 } },
+                    is_rec: true, flags: crate::env::InductFlags { has_large_elim: true, ..crate::env::InductFlags::default() }, nnested: 0 } },
             Const { name: ctor, lparams: vec![], ty: ctor_ty, unsafe_: false,
                 kind: Kind::Ctor { induct: name, cidx: 0, nparams: 0, nfields: 1 } },
         ];

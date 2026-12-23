@@ -2,7 +2,7 @@
 //! the signal's number, once or on every delivery when repeating.
 #![forbid(unsafe_code)]
 use leap_sys::uv::uv_handle_t;
-use super::{Handle, UvHandle, UvState, handle_ref, in_callback, new_handle, ok_value, uv_fail};
+use super::{Handle, UvHandle, UvState, except_ok, handle_ref, in_callback, new_handle, ok_value, uv_fail};
 use crate::interp::{Host, R, Rt};
 use crate::obj::*;
 use crate::prims::io::unit;
@@ -61,7 +61,7 @@ extern "C" fn on_signal<H: Host>(h: *mut uv_handle_t, _signum: i32) {
             if s.finished() {
                 s.received.set(true);
             } else if let Some(p) = s.promise() {
-                resolve(rt, p.borrow(), Obj::scalar(signum as usize))?;
+                resolve(rt, p.borrow(), except_ok(Obj::scalar(signum as usize)))?;
             }
         } else {
             s.uv.signal_stop();
@@ -79,7 +79,7 @@ extern "C" fn on_signal<H: Host>(h: *mut uv_handle_t, _signum: i32) {
                 }
             };
             if !promise.borrow().is_resolved() {
-                resolve(rt, promise.borrow(), Obj::scalar(signum as usize))?;
+                resolve(rt, promise.borrow(), except_ok(Obj::scalar(signum as usize)))?;
             }
         }
         Ok(())
@@ -161,7 +161,7 @@ crate::prim! {
                     }
                     let p = new_promise(rt);
                     if s.received.replace(false) {
-                        resolve(rt, p.borrow(), Obj::scalar(s.lean_signum as usize))?;
+                        resolve(rt, p.borrow(), except_ok(Obj::scalar(s.lean_signum as usize)))?;
                     }
                     s.promise.set(Some(p));
                 }

@@ -285,6 +285,7 @@ impl<C: Core> Printer<'_, C> {
             ExprView::Lit(l) => match l.field0(self.rt)?.view() {
                 LiteralView::NatVal(n) => write!(self.out, "{}", n.val().big()).unwrap(),
                 LiteralView::StrVal(s) => { self.out.push('"'); escaped(&mut self.out, s.val().as_str()); self.out.push('"'); }
+                LiteralView::ByteArrayVal(b) => { write!(self.out, "b{:?}", b.val().as_slice()).unwrap(); }
             },
         }
         Ok(())

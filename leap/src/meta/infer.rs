@@ -225,6 +225,10 @@ impl Meta {
                 let n = self.k.string;
                 Ok(self.st.cnst(n, &[]))
             }
+            E::ByteArray(_) => {
+                let n = self.st.names.of("ByteArray");
+                Ok(self.st.cnst(n, &[]))
+            }
             E::Const(c, us) => self.instantiate_type(c, us).ok_or_else(|| self.invalid_constant(e, c)),
             _ => {
                 if !self.cache_infer_type {
@@ -715,8 +719,8 @@ impl Meta {
         };
         let Some(i) = i.small() else { return Err(invalid(self)) };
         let E::Const(c, us) = self.st.get(tf) else { return Err(invalid(self)) };
-        let Some(Kind::Induct { nparams, nindices, .. }) = self.const_kind(c) else { return Err(invalid(self)) };
-        if s != c || targs.len() != *nparams as usize + *nindices as usize {
+        let Some(Kind::Induct { nparams, nindices, flags, .. }) = self.const_kind(c) else { return Err(invalid(self)) };
+        if s != c || !flags.has_projections || targs.len() != *nparams as usize + *nindices as usize {
             return Err(invalid(self));
         }
         let Some((ctor, nparams, _)) = self.one_ctor_induct(c) else { return Err(invalid(self)) };
@@ -918,7 +922,7 @@ impl Meta {
     }
     fn is_prop_quick_sub(&mut self, e: Expr, sub: &LSub) -> LB3 {
         match self.st.get(e) {
-            E::Nat(_) | E::BigNat(_) | E::Str(_) | E::Sort(_) | E::Lam(..) => LB3::False,
+            E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) | E::Sort(_) | E::Lam(..) => LB3::False,
             E::Let(_, _, _, b, _) | E::Pi(_, _, _, b) => self.is_prop_quick_sub(b, sub),
             E::Const(..) | E::FVar(_) | E::MVar(_) => {
                 let e = self.sub_head(e, sub);
@@ -996,7 +1000,7 @@ impl Meta {
     pub fn is_proof_quick(&mut self, e: Expr) -> LB3 {
         match self.st.get(e) {
             E::BVar(_) | E::Proj(..) => LB3::Undef,
-            E::Nat(_) | E::BigNat(_) | E::Str(_) | E::Sort(_) | E::Pi(..) => LB3::False,
+            E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) | E::Sort(_) | E::Pi(..) => LB3::False,
             E::Lam(_, _, _, b) | E::Let(_, _, _, b, _) => self.is_proof_quick(b),
             E::Const(..) | E::FVar(_) | E::MVar(_) => match self.quick_head_type(e) {
                 Some((t, s2)) => self.is_arrow_proposition(t, 0, &s2).unwrap_or(LB3::Undef),

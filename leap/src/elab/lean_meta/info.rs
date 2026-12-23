@@ -523,6 +523,12 @@ impl Conv {
                 let data = lean_rt::name::mix_hash(3, sh) as u32 as u64;
                 Obj::<lean::Expr>::lit_impl(data, l)
             }
+            E::ByteArray(i) => {
+                let bh = lean_rt::name::string_hash(&rt.elab().m.st_ref().ex.byte_arrays[i as usize]);
+                let l = typed(handles::literal(&mut rt.host, e, n))?;
+                let data = lean_rt::name::mix_hash(3, bh) as u32 as u64;
+                Obj::<lean::Expr>::lit_impl(data, l)
+            }
             E::App(f, a) => {
                 let f = self.expr_rec(rt, f, depth + 1, record)?;
                 let a = self.expr_rec(rt, a, depth + 1, record)?;
@@ -622,6 +628,12 @@ impl Conv {
                         let sh = lean_rt::name::string_hash(rt.elab().m.st_ref().ex.strs[i as usize].as_bytes());
                         let l = typed(handles::literal(&mut rt.host, x, n))?;
                         let data = lean_rt::name::mix_hash(3, sh) as u32 as u64;
+                        Some(Obj::<lean::Expr>::lit_impl(data, l))
+                    }
+                    E::ByteArray(i) => {
+                        let bh = lean_rt::name::string_hash(&rt.elab().m.st_ref().ex.byte_arrays[i as usize]);
+                        let l = typed(handles::literal(&mut rt.host, x, n))?;
+                        let data = lean_rt::name::mix_hash(3, bh) as u32 as u64;
                         Some(Obj::<lean::Expr>::lit_impl(data, l))
                     }
                     E::App(f, a) => {

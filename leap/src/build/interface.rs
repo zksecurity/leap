@@ -517,6 +517,7 @@ enum CanonExpr {
     Nat(u64),
     BigNat(u32),
     Str(u32),
+    ByteArray(u32),
     ProjSmall(u32, u32, u32),
     ProjBig(u32, u32, u32),
     MData(u32, u32),
@@ -541,6 +542,9 @@ struct ConstHasher<'a> {
     str_id: FxHashMap<u32, u32>,
     canon_str: FxHashMap<&'a str, u32>,
     next_str: u32,
+    byte_array_id: FxHashMap<u32, u32>,
+    canon_byte_array: FxHashMap<&'a [u8], u32>,
+    next_byte_array: u32,
     bignat_id: FxHashMap<u32, u32>,
     canon_bignat: FxHashMap<&'a BigUint, u32>,
     next_bignat: u32,
@@ -565,6 +569,7 @@ const STREAM_BIGNAT: u8 = 0x05;
 const STREAM_KV: u8 = 0x06;
 const STREAM_EXPR: u8 = 0x07;
 const STREAM_CONST: u8 = 0x08;
+const STREAM_BYTE_ARRAY: u8 = 0x09;
 
 struct BufHasher {
     h: blake3::Hasher,
@@ -623,6 +628,9 @@ impl<'a> ConstHasher<'a> {
             str_id: FxHashMap::default(),
             canon_str: FxHashMap::default(),
             next_str: 0,
+            byte_array_id: FxHashMap::default(),
+            canon_byte_array: FxHashMap::default(),
+            next_byte_array: 0,
             bignat_id: FxHashMap::default(),
             canon_bignat: FxHashMap::default(),
             next_bignat: 0,
@@ -843,6 +851,26 @@ impl<'a> ConstHasher<'a> {
         id
     }
 
+    fn byte_array_id(&mut self, h: &mut BufHasher, idx: u32) -> u32 {
+        if let Some(&id) = self.byte_array_id.get(&idx) {
+            return id;
+        }
+        let bs: &'a [u8] = &self.st.ex.byte_arrays[idx as usize];
+        let id = if let Some(&existing) = self.canon_byte_array.get(bs) {
+            existing
+        } else {
+            let id = self.next_byte_array;
+            self.next_byte_array += 1;
+            self.canon_byte_array.insert(bs, id);
+            h.update(&[STREAM_BYTE_ARRAY]);
+            h.update(&(bs.len() as u64).to_le_bytes());
+            h.update(bs);
+            id
+        };
+        self.byte_array_id.insert(idx, id);
+        id
+    }
+
     fn bignat_id(&mut self, h: &mut BufHasher, idx: u32) -> u32 {
         if let Some(&id) = self.bignat_id.get(&idx) {
             return id;
@@ -1012,6 +1040,7 @@ impl<'a> ConstHasher<'a> {
                     E::Nat(k) => CanonExpr::Nat(k),
                     E::BigNat(i) => CanonExpr::BigNat(self.bignat_id(h, i)),
                     E::Str(i) => CanonExpr::Str(self.str_id(h, i)),
+                    E::ByteArray(i) => CanonExpr::ByteArray(self.byte_array_id(h, i)),
                     E::Proj(s, idx, y) => {
                         if let Some(yid) = self.get_expr_id(y) {
                             let sid = self.name_id(h, s);
@@ -1148,6 +1177,11 @@ impl<'a> ConstHasher<'a> {
                             buf[2..6].copy_from_slice(&si.to_le_bytes());
                             6
                         }
+                        CanonExpr::ByteArray(bi) => {
+                            buf[1] = 12;
+                            buf[2..6].copy_from_slice(&bi.to_le_bytes());
+                            6
+                        }
                         CanonExpr::ProjSmall(s, idx, y) => {
                             buf[1] = 10;
                             buf[2..6].copy_from_slice(&s.to_le_bytes());
@@ -1241,7 +1275,7 @@ impl<'a> ConstHasher<'a> {
             Quot(u8),
             Induct {
                 is_rec: bool,
-                reflexive: bool,
+                flags: crate::env::InductFlags,
                 nparams: u32,
                 nindices: u32,
                 nnested: u32,
@@ -1311,12 +1345,12 @@ impl<'a> ConstHasher<'a> {
                         ResolvedBody::Opaque { vid, block }
                     }
                     Kind::Quot(k) => ResolvedBody::Quot(*k),
-                    Kind::Induct { nparams, nindices, all, ctors, is_rec, reflexive, nnested } => {
+                    Kind::Induct { nparams, nindices, all, ctors, is_rec, flags, nnested } => {
                         let all = self.resolve_name_slice(&mut h, all);
                         let ctors = self.resolve_name_slice(&mut h, ctors);
                         ResolvedBody::Induct {
                             is_rec: *is_rec,
-                            reflexive: *reflexive,
+                            flags: *flags,
                             nparams: *nparams,
                             nindices: *nindices,
                             nnested: *nnested,
@@ -1423,8 +1457,8 @@ impl<'a> ConstHasher<'a> {
                     Self::write_block(&mut h, block);
                 }
                 ResolvedBody::Quot(k) => h.update(&[4, *k]),
-                ResolvedBody::Induct { is_rec, reflexive, nparams, nindices, nnested, all, ctors } => {
-                    h.update(&[5, u8::from(*is_rec), u8::from(*reflexive)]);
+                ResolvedBody::Induct { is_rec, flags, nparams, nindices, nnested, all, ctors } => {
+                    h.update(&[5, u8::from(*is_rec), flags.to_bits()]);
                     h.update(&nparams.to_le_bytes());
                     h.update(&nindices.to_le_bytes());
                     h.update(&nnested.to_le_bytes());
@@ -1813,7 +1847,7 @@ fn collect_expr_consts(st: &Store, root: Expr, out: &mut FxHashSet<Name>, seen: 
                 stack.push(b);
             }
             E::MData(_, y) => stack.push(y),
-            E::BVar(_) | E::FVar(_) | E::MVar(_) | E::Sort(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) => {}
+            E::BVar(_) | E::FVar(_) | E::MVar(_) | E::Sort(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) => {}
         }
     }
 }

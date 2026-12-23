@@ -171,7 +171,7 @@ fn constructor_prime<C: Core, T: CtorResult>(rt: &mut Rt<H<C>>, e: Obj<lean::Exp
         return Ok(io_ok(Obj::some(T::applied(rt, value, ctor, n)?)));
     }
     drop(converted);
-    let normalized = meta_call!(owned rt, calls::whnf, ctx, e)?;
+    let normalized = meta_call!(rt, calls::whnf, ctx, e)?;
     // Lean's `try whnf e catch _ => return none`, whose `catch` (`Core.tryCatch`) lets a runtime exception
     // (`maxRecDepth`, heartbeats, an interrupt) through.
     let value = match super::super::frame::ok_or_runtime(rt, normalized.borrow())? {
@@ -756,7 +756,7 @@ fn is_prop<C: Core>(rt: &mut Rt<H<C>>, e: Obj<lean::Expr>, ctx: MetaArgs<'_>) ->
     if let Some(res) = super::super::boundary::is_prop_slow_native(rt, e.borrow(), mrefs)? {
         return Ok(res);
     }
-    let ty = meta_call!(owned rt, calls::infer_type, ctx, e)?;
+    let ty = meta_call!(rt, calls::infer_type, ctx, e)?;
     let Some(value) = ty.borrow().ok() else { return Ok(ty.rethrow()); };
     let normalized = meta_call!(rt, calls::whnf_d, ctx, value.to_owned())?;
     let Some(value) = normalized.borrow().ok() else { return Ok(normalized.rethrow()); };
@@ -780,7 +780,7 @@ fn is_proof<C: Core>(rt: &mut Rt<H<C>>, e: Obj<lean::Expr>, ctx: MetaArgs<'_>) -
     if let Some(res) = super::super::boundary::is_proof_slow_native(rt, e.borrow(), mrefs)? {
         return Ok(res);
     }
-    let ty = meta_call!(owned rt, calls::infer_type, ctx, e)?;
+    let ty = meta_call!(rt, calls::infer_type, ctx, e)?;
     let Some(value) = ty.borrow().ok() else { return Ok(ty.rethrow()); };
     let prop = is_prop(rt, value.to_owned(), ctx)?;
     let Some(answer) = prop.borrow().ok() else { return Ok(prop.rethrow()); };
@@ -959,7 +959,7 @@ fn grind_proof_fallback<C: Core>(
     let mrefs = super::super::boundary::MetaRefs {
         ctx: ctx.ctx, sref: ctx.state, cctx: ctx.core_ctx, csref: ctx.core_state,
     };
-    let typed = meta_call!(owned rt, calls::infer_type, ctx, e.to_owned())?;
+    let typed = meta_call!(rt, calls::infer_type, ctx, e.to_owned())?;
     let Some(ty) = typed.borrow().ok() else { return Ok(typed.rethrow()); };
     if proof_known { return Ok(io_ok(Obj::<Result>::proof(ty.to_owned()))); }
     // Fast syntactic checks on `ty` before entering Meta.
@@ -1616,7 +1616,7 @@ mod tests {
             let succ = elab.m.st.names.of("Nat.succ");
             elab.m.add_const(crate::env::Const { name: nat, lparams: vec![], ty: type_, unsafe_: false,
                 kind: crate::env::Kind::Induct { nparams: 0, nindices: 0, all: vec![nat], ctors: vec![zero, succ],
-                    is_rec: true, reflexive: false, nnested: 0 } }, crate::modules::Exported::AsIs);
+                    is_rec: true, flags: crate::env::InductFlags::default(), nnested: 0 } }, crate::modules::Exported::AsIs);
             let nat_type = elab.m.st.cnst(nat, &[]);
             elab.m.add_const(crate::env::Const { name: zero, lparams: vec![], ty: nat_type, unsafe_: false,
                 kind: crate::env::Kind::Ctor { induct: nat, cidx: 0, nparams: 0, nfields: 0 } }, crate::modules::Exported::AsIs);

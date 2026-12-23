@@ -858,6 +858,8 @@ pub struct Opts {
     pub cleanup_let_to_have: bool,
     /// `warn.sorry`
     pub warn_sorry: bool,
+    /// `trustEvalAsAxioms`
+    pub trust_eval_as_axioms: bool,
     /// `backward.proofsInPublic`
     pub proofs_in_public: bool,
     pub check_synth_order: bool,
@@ -877,8 +879,6 @@ pub struct Opts {
     pub max_universe_offset: u64,
     /// `inductive.autoPromoteIndices`
     pub inductive_auto_promote_indices: bool,
-    /// `bootstrap.inductiveCheckResultingUniverse`
-    pub inductive_check_resulting_universe: bool,
     pub strict_resolution_order: bool,
     pub trace_resolution_order: bool,
     pub trace_definition_body: bool,
@@ -964,6 +964,7 @@ impl Default for Opts {
             skip_assigned_instances: true,
             cleanup_let_to_have: true,
             warn_sorry: true,
+            trust_eval_as_axioms: false,
             proofs_in_public: false,
             check_synth_order: true,
             trace_synth_order: false,
@@ -976,7 +977,6 @@ impl Default for Opts {
             max_rec_depth: 512,
             max_universe_offset: 32,
             inductive_auto_promote_indices: true,
-            inductive_check_resulting_universe: true,
             strict_resolution_order: false,
             trace_resolution_order: false,
             trace_definition_body: false,
@@ -1095,7 +1095,6 @@ impl Opts {
             "synthInstance.maxSize" => self.synth_max_size = nat_option(name, value),
             "maxRecDepth" => self.max_rec_depth = nat_option(name, value).min(u32::MAX as u64) as u32,
             "maxUniverseOffset" => self.max_universe_offset = nat_option(name, value),
-            "bootstrap.inductiveCheckResultingUniverse" => self.inductive_check_resulting_universe = on,
             "inductive.autoPromoteIndices" => self.inductive_auto_promote_indices = on,
             "structure.strictResolutionOrder" => self.strict_resolution_order = on,
             "trace.Elab.instance.mkInstanceName" => self.trace_instance_name = on,
@@ -1124,6 +1123,7 @@ impl Opts {
             "linter.unusedSimpArgs" => self.linter_unused_simp_args = Some(on),
             "linter.all" => self.linter_all = Some(on),
             "warn.sorry" => self.warn_sorry = on,
+            "trustEvalAsAxioms" => self.trust_eval_as_axioms = on,
             _ => {}
         }
     }

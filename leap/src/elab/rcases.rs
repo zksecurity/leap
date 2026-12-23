@@ -266,7 +266,8 @@ impl<C: Core> Elab<C> {
                 let (mut r, subs) = match self.m.const_kind(ind).cloned() {
                     Some(crate::env::Kind::Induct { nparams, ctors, .. }) => {
                         let (names, r) = self.process_constructors(nparams as usize, &ctors, &pat.as_alts());
-                        (r, self.meta_cases(g, x, &names, true, None)?)
+                        // Lean 4.38 `RCases`: `g.cases e.fvarId! altVarNames (useNatCasesAuxOn := true) (invertBijections := true)`.
+                        (r, self.meta_cases_with(g, x, &names, true, None, true)?)
                     }
                     Some(crate::env::Kind::Quot(0)) => {
                         let pat = pat.as_alts().into_iter().next().unwrap_or_else(|| Pat::One(self.m.n("_")));

@@ -795,12 +795,12 @@ fn log_refused_exponents_to<C: Core>(
         let r = match w {
             crate::meta::SafeOpWarning::Exponent(n) => {
                 let n = Obj::<Nat>::of_big(num_bigint::BigInt::from(n));
-                lean_rt::calls::warn_exponent(rt, n, cctx, csref, Erased)?
+                lean_rt::calls::warn_exponent(rt, n.borrow(), cctx, csref, Erased)?
             }
             crate::meta::SafeOpWarning::ShiftLeft(a, n) => {
                 let a = Obj::<Nat>::of_big(num_bigint::BigInt::from(a));
                 let n = Obj::<Nat>::of_big(num_bigint::BigInt::from(n));
-                lean_rt::calls::warn_shift_left(rt, a.borrow(), n, cctx, csref, Erased)?
+                lean_rt::calls::warn_shift_left(rt, a.borrow(), n.borrow(), cctx, csref, Erased)?
             }
         };
         if r.borrow().tag() != 0 { return trap("logging an exponent/shift warning threw an exception"); }
@@ -1524,6 +1524,7 @@ fn infer_type_of<C: Core>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>, view: ExprV
             let name = match v.field0(rt)?.view() {
                 lean::LiteralView::NatVal(_) => Obj::<lean::Name>::of_str("Nat"),
                 lean::LiteralView::StrVal(_) => Obj::<lean::Name>::of_str("String"),
+                lean::LiteralView::ByteArrayVal(_) => Obj::<lean::Name>::of_str("ByteArray"),
             };
             Some(super::terms::constructors::mk_const(rt, name, Obj::list_of(std::iter::empty()))?)
         }
@@ -1590,7 +1591,7 @@ fn native_grind_decidable<C: Core>(m: &mut C, ty: Expr) -> crate::meta::R<Option
         return Ok(None);
     };
     match m.st_ref().get(ty) {
-        E::Sort(_) | E::Pi(..) | E::Lam(..) | E::Nat(_) | E::BigNat(_) | E::Str(_) => return Ok(None),
+        E::Sort(_) | E::Pi(..) | E::Lam(..) | E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) => return Ok(None),
         E::App(f, p) => {
             if let E::Const(c, us) = m.st_ref().get(f)
                 && c == decidable
@@ -4090,7 +4091,7 @@ lean_rt::prim! {
 lean_rt::prim! {
     /// `inferType (e)` in `MetaM`.
     pub(super) fn infer_type[C: Core](rt: H<C>) for lean_rt::overrides::MetaInferType => (e, ctx, sref, cctx, csref, w) -> Obj<IoResult<lean::Expr>> {
-        let m = MetaRefs::of(&ctx, &sref, &cctx, &csref);
+        let m = MetaRefs { ctx, sref, cctx, csref };
         let Some(view) = native_infer_view(rt, e.borrow(), m)? else {
             return rt.fallback_fn((e, ctx, sref, cctx, csref, w));
         };
@@ -4113,27 +4114,29 @@ lean_rt::prim! {
 lean_rt::prim! {
     /// `isLevelDefEqAux (u v)` in `MetaM`.
     pub(super) fn is_level_def_eq[C: Core](rt: H<C>) for lean_rt::overrides::MetaIsLevelDefEqAux => (u, v, ctx, sref, cctx, csref, w) -> Obj<IoResult<Any>> {
-        if !MetaRefs::of(&ctx, &sref, &cctx, &csref).native(rt) {
+        let m = MetaRefs { ctx, sref, cctx, csref };
+        if !m.native(rt) {
             return rt.fallback_fn((u, v, ctx, sref, cctx, csref, w));
         }
-        is_level_def_eq_of(rt, u.borrow(), v.borrow(), MetaRefs::of(&ctx, &sref, &cctx, &csref))
+        is_level_def_eq_of(rt, u.borrow(), v.borrow(), m)
     }
 }
 
 lean_rt::prim! {
     /// `synthPending (mvarId)` in `MetaM`.
     pub(super) fn synth_pending[C: Core](rt: H<C>) for lean_rt::overrides::MetaSynthPending => (mvar, ctx, sref, cctx, csref, w) -> Obj<IoResult<Any>> {
-        if !MetaRefs::of(&ctx, &sref, &cctx, &csref).native(rt) {
+        let m = MetaRefs { ctx, sref, cctx, csref };
+        if !m.native(rt) {
             return rt.fallback_fn((mvar, ctx, sref, cctx, csref, w));
         }
-        synth_pending_of(rt, mvar.borrow(), MetaRefs::of(&ctx, &sref, &cctx, &csref))
+        synth_pending_of(rt, mvar.borrow(), m)
     }
 }
 
 lean_rt::prim! {
     /// `whnf (e)` in `MetaM`.
     pub(super) fn whnf[C: Core](rt: H<C>) for lean_rt::overrides::MetaWhnf => (e, ctx, sref, cctx, csref, w) -> Obj<IoResult<lean::Expr>> {
-        let m = MetaRefs::of(&ctx, &sref, &cctx, &csref);
+        let m = MetaRefs { ctx, sref, cctx, csref };
         match whnf_of(rt, e, m, m.ctx.keyed_config().config().transparency())? {
             Ok(value) => Ok(value),
             Err(e) => rt.fallback_fn((e, ctx, sref, cctx, csref, w)),
@@ -4296,10 +4299,11 @@ lean_rt::prim! {
 lean_rt::prim! {
     /// `Match.getEquationsForImpl (matchDeclName)` in `MetaM`.
     fn get_match_equations[C: Core](rt: H<C>) for lean_rt::overrides::MatchGetEquationsForImpl => (name, ctx, sref, cctx, csref, w) -> Obj<IoResult<lean::MetaMatchMatchEqns>> {
-        if !MetaRefs::of(&ctx, &sref, &cctx, &csref).native(rt) {
+        let m = MetaRefs { ctx, sref, cctx, csref };
+        if !m.native(rt) {
             return rt.fallback_fn((name, ctx, sref, cctx, csref, w));
         }
-        get_match_equations_of(rt, name.borrow(), MetaRefs::of(&ctx, &sref, &cctx, &csref))
+        get_match_equations_of(rt, name.borrow(), m)
     }
 }
 
@@ -4885,7 +4889,7 @@ mod expression_tests {
                         let args = (e.clone(), base.borrow(), ms.borrow(), cc.borrow(), cs.borrow(), Erased);
                         let d = calls::whnf_d(rt, e.clone(), args.1, args.2, args.3, args.4, Erased);
                         for result in [
-                            calls::whnf(rt, e.clone(), base.clone(), ms.clone(), cc.clone(), cs.clone(), Erased),
+                            calls::whnf(rt, e.clone(), base.borrow(), ms.borrow(), cc.borrow(), cs.borrow(), Erased),
                             d, rt.call_fn(whnf_r, args.clone()), rt.call_fn(whnf_i, args),
                         ] {
                             let actual = result.unwrap();
@@ -4931,7 +4935,7 @@ mod expression_tests {
                     let actual = rt.new_ref(state);
                     let args = (hole.clone(), ctx.clone(), oracle.clone(), core.clone(), cs.clone(), Erased);
                     let expected = terms::testing::lean(rt, imp, &[easy], args).unwrap();
-                    let result = calls::whnf(rt, hole.clone(), ctx.clone(), actual.clone(), core.clone(), cs.clone(), Erased).unwrap();
+                    let result = calls::whnf(rt, hole.clone(), ctx.borrow(), actual.borrow(), core.borrow(), cs.borrow(), Erased).unwrap();
                     let unfolded = !nondep && (kind != 0 || zeta || selected);
                     let got = result.borrow().ok().expect("whnf");
                     assert!(terms::eq(rt, got, expected.borrow().ok().expect("Lean whnf"), false).unwrap());
@@ -5017,7 +5021,7 @@ mod expression_tests {
                         if !terms::eq(rt, core.borrow().ok().unwrap(), want, false).unwrap() {
                             failures.push(("whnfCore", label, nondep));
                         }
-                        let actual = calls::whnf(rt, expr.clone(), ctx.clone(), ms.clone(), m.cctx.to_owned(), cs.clone(), Erased).unwrap();
+                        let actual = calls::whnf(rt, expr.clone(), ctx.borrow(), ms.borrow(), m.cctx, cs.borrow(), Erased).unwrap();
                         if !terms::eq(rt, actual.borrow().ok().unwrap(), want, false).unwrap() {
                             failures.push(("whnf", label, nondep));
                         }
@@ -5136,7 +5140,7 @@ mod expression_tests {
                     let ctx = &contexts[nondep as usize];
                     let args = (term.clone(), ctx.clone(), ms.clone(), core.clone(), cs.clone(), Erased);
                     let expected = terms::testing::lean(rt, imp, &ir, args).unwrap();
-                    let actual = calls::whnf(rt, term.clone(), ctx.clone(), ms.clone(), core.clone(), cs.clone(), Erased).unwrap();
+                    let actual = calls::whnf(rt, term.clone(), ctx.borrow(), ms.borrow(), core.borrow(), cs.borrow(), Erased).unwrap();
                     let want = if nondep { var.borrow() } else { prop.borrow() };
                     assert!(terms::eq(rt, expected.borrow().ok().unwrap(), want, false).unwrap(), "Lean whnf, nondep = {nondep}");
                     assert!(terms::eq(rt, actual.borrow().ok().unwrap(), want, false).unwrap(), "native whnf, nondep = {nondep}");
@@ -5206,7 +5210,7 @@ mod expression_tests {
                     rt.call_fn(f, (term.clone(), m.ctx, m.sref, m.cctx, m.csref, Erased))
                 };
                 for reduced in [
-                    lean_rt::calls::whnf(rt, term.clone(), ctx.clone(), inner.clone(), cctx.clone(), csref.clone(), Erased),
+                    lean_rt::calls::whnf(rt, term.clone(), ctx.borrow(), inner.borrow(), cctx.borrow(), csref.borrow(), Erased),
                     lean_rt::calls::whnf_d(rt, term.clone(), m.ctx, m.sref, m.cctx, m.csref, Erased),
                     reduce(rt, "Lean.Meta.whnfR"),
                     reduce(rt, "Lean.Meta.whnfI"),
@@ -5254,7 +5258,7 @@ mod expression_tests {
                 let imp = rt.typed_fn::<_, Obj<IoResult<lean::Expr>>>(imp);
                 let expected = rt.call_fn(imp, args.clone()).unwrap();
                 let (term, ctx, ms, core, cs, w) = args;
-                let actual = calls::infer_type(rt, term, ctx, ms, core, cs, w).unwrap();
+                let actual = calls::infer_type(rt, term, ctx.borrow(), ms.borrow(), core.borrow(), cs.borrow(), w).unwrap();
                 for value in [expected, actual] {
                     let ty = value.borrow().ok().expect("a disabled limit permits the nested inference");
                     assert!(terms::eq(rt, ty, arrow.borrow(), true).unwrap());
@@ -5307,7 +5311,7 @@ mod expression_tests {
                     let mut at = core_at_depth(core.borrow(), depth).into_mut();
                     at.set_ref(Obj::<lean::Syntax>::atom(Obj::<lean::SourceInfo>::none_(), Obj::string_of("call-site")));
                     let at = at.into_obj();
-                    let actual = calls::infer_type(rt, term.clone(), ctx.clone(), ms.clone(), at.clone(), cs.clone(), Erased).unwrap();
+                    let actual = calls::infer_type(rt, term.clone(), ctx.borrow(), ms.borrow(), at.borrow(), cs.borrow(), Erased).unwrap();
                     let expected = rt.call_fn(imp, (term.clone(), ctx.clone(), ms.clone(), at, cs.clone(), Erased)).unwrap();
                     for value in [expected, actual] {
                         let Err(error) = frame::ok_or_runtime(rt, value.borrow()).unwrap() else { panic!("expected maxRecDepth on the application head or its type") };
@@ -5315,7 +5319,7 @@ mod expression_tests {
                         assert_eq!(msg.reference().and_then(|r| r.atom_val()), Some("call-site"));
                     }
                     let deeper = core_at_depth(core.borrow(), depth - 1);
-                    let actual = calls::infer_type(rt, term, ctx.clone(), ms.clone(), deeper, cs.clone(), Erased).unwrap();
+                    let actual = calls::infer_type(rt, term, ctx.borrow(), ms.borrow(), deeper.borrow(), cs.borrow(), Erased).unwrap();
                     let target = lean_expr(&mut rt.host, prop);
                     assert!(terms::eq(rt, actual.borrow().ok().expect("one more level suffices"), target.borrow(), true).unwrap());
                 }

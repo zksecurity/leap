@@ -968,16 +968,17 @@ pub(in crate::elab::lean_meta) fn lookup_spec_cache_in_env<C: Core>(
         }
     };
     let checked_env = Env::resolve(rt, env)?;
-    let async_mode = ext.field(0).field(2);
+    // Lean 4.38: `specCacheExt` is `EnvExtension (PHashMap Expr Name)` (not `SimplePersistentEnvExtension`).
+    let async_mode = ext.field(2);
     let reported = !async_mode.is_scalar() && !async_consts::reports_no_states(checked_env);
-    let unrecorded = checked_env.is_recording_deps() && env_ext_unrecorded_disallowed(ext.field(0), false);
+    let unrecorded = checked_env.is_recording_deps() && env_ext_unrecorded_disallowed(ext, false);
     if reported || unrecorded || lean_states(checked_env.exts()) {
         return Ok(None);
     }
-    let smap_obj = simple_state_of(rt, ext, checked_env, async_mode)?;
+    let checked = async_mode.is_scalar() && async_mode.unbox() == 0;
+    let v = if checked { checked_exts_version(rt, checked_env.get())? } else { exts_version(checked_env.exts())? };
+    let phm_obj = env_state(rt, ext, v, checked_env)?;
     let key_hash = crate::elab::lean_meta::handles::expr_data(rt, key.erase())? & 0xffff_ffff;
-    let sr = smap_obj.borrow();
-    let stage1 = sr.scalar_field::<u8>(2, 0) != 0;
 
     let mut eq_key = |rt: &mut Rt<H<C>>, cand: Ref<'_>| -> R<bool> {
         if cand.same(key.erase()) {
@@ -991,71 +992,46 @@ pub(in crate::elab::lean_meta) fn lookup_spec_cache_in_env<C: Core>(
         crate::elab::lean_meta::terms::expr_eq(rt, cand_e, key, false)
     };
 
-    // In stage 2 (`!stage1`), `SMap.find?` checks `map₂` (`PHashMap`) before `map₁` (`Std.HashMap`).
-    if !stage1 {
-        let mut node = sr.field(1);
-        let mut h = key_hash;
-        loop {
-            match node.obj_tag() {
-                0 => {
-                    let entries = node.field(0);
-                    let entry = entries.array_get((h & 31) as usize);
-                    if entry.is_scalar() {
-                        break;
-                    }
-                    match entry.obj_tag() {
-                        0 => {
-                            if eq_key(rt, entry.field(0))? {
-                                let name: Obj<lean::Name> =
-                                    entry.field(1).to_owned().downcast().map_err(Trap)?;
-                                return Ok(Some(Some(name)));
-                            }
-                            break;
-                        }
-                        1 => {
-                            node = entry.field(0);
-                            h >>= 5;
-                        }
-                        _ => break,
-                    }
-                }
-                1 => {
-                    let ks = node.field(0);
-                    let vs = node.field(1);
-                    let n = ks.array_size();
-                    for i in 0..n {
-                        if eq_key(rt, ks.array_get(i))? {
-                            let name: Obj<lean::Name> =
-                                vs.array_get(i).to_owned().downcast().map_err(Trap)?;
-                            return Ok(Some(Some(name)));
-                        }
-                    }
+    let mut node = phm_obj.ref_handle();
+    let mut h = key_hash;
+    loop {
+        match node.obj_tag() {
+            0 => {
+                let entries = node.field(0);
+                let entry = entries.array_get((h & 31) as usize);
+                if entry.is_scalar() {
                     break;
                 }
-                _ => break,
+                match entry.obj_tag() {
+                    0 => {
+                        if eq_key(rt, entry.field(0))? {
+                            let name: Obj<lean::Name> =
+                                entry.field(1).to_owned().downcast().map_err(Trap)?;
+                            return Ok(Some(Some(name)));
+                        }
+                        break;
+                    }
+                    1 => {
+                        node = entry.field(0);
+                        h >>= 5;
+                    }
+                    _ => break,
+                }
             }
-        }
-    }
-
-    // Check `map₁` (`Std.HashMap.Raw`).
-    let map1 = sr.field(0);
-    let size = map1.field(0);
-    if !(size.is_scalar() && size.unbox() == 0) {
-        let buckets = map1.field(1);
-        let cap = buckets.array_size();
-        if cap == 0 || !cap.is_power_of_two() {
-            return Ok(None);
-        }
-        let fold = key_hash ^ (key_hash >> 32);
-        let idx = ((fold ^ (fold >> 16)) as usize) & (cap - 1);
-        let mut list = buckets.array_get(idx);
-        while !list.is_scalar() {
-            if eq_key(rt, list.field(0))? {
-                let name: Obj<lean::Name> =
-                    list.field(1).to_owned().downcast().map_err(Trap)?;
-                return Ok(Some(Some(name)));
+            1 => {
+                let ks = node.field(0);
+                let vs = node.field(1);
+                let n = ks.array_size();
+                for i in 0..n {
+                    if eq_key(rt, ks.array_get(i))? {
+                        let name: Obj<lean::Name> =
+                            vs.array_get(i).to_owned().downcast().map_err(Trap)?;
+                        return Ok(Some(Some(name)));
+                    }
+                }
+                break;
             }
-            list = list.field(2);
+            _ => break,
         }
     }
 

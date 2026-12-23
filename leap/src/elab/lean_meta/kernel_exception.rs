@@ -103,6 +103,10 @@ impl Reader<'_> {
                 let k = m.st().ex.strs.intern(s.as_str().into());
                 m.st().mk(E::Str(k))
             }
+            Term::ByteArray(bs) => {
+                let k = m.st().ex.byte_arrays.intern(bs.as_slice().into());
+                m.st().mk(E::ByteArray(k))
+            }
         };
         self.terms[i as usize] = Some(e);
         e
@@ -271,7 +275,7 @@ pub(super) fn log<C: Core>(rt: &mut Rt<H<C>>, stx: Ref<'_, lean_rt::views::Synta
         let (exprs, names) = (Obj::array_of(exprs.into_iter()), Obj::array_of(names.into_iter()));
         let kind = Obj::<lean_rt::view::Nat>::small(r.kind);
         rt.elab().m.set_lctx(r.saved);
-        lean_rt::calls::log_kernel_exception(rt, stx, env_root.into_obj(), lctx, kind.borrow(), names.borrow(), exprs.borrow(),
+        lean_rt::calls::log_kernel_exception(rt, stx, env_root.into_obj().borrow(), lctx, kind.borrow(), names.borrow(), exprs.borrow(),
             Obj::string_of(&r.msg), cctx, csref, lean_rt::typed::Erased)
     })();
     release(rt, r);
@@ -287,7 +291,7 @@ fn lean_exception<C: Core>(
 ) -> R<Obj> {
     let (names, exprs) = (Obj::array_of(names.into_iter()), Obj::array_of(exprs.into_iter()));
     let kind = Obj::<lean_rt::view::Nat>::small(kind);
-    lean_rt::calls::kernel_exception(rt, env_root.into_obj(), lctx, kind.borrow(), names.borrow(), exprs.borrow(), Obj::string_of(msg))
+    lean_rt::calls::kernel_exception(rt, env_root.into_obj().borrow(), lctx, kind.borrow(), names.borrow(), exprs.borrow(), Obj::string_of(msg))
 }
 
 /// `Leap.kernelError` of the kernel exception `ex` (owned) under the options `opts` (borrowed).
@@ -342,7 +346,7 @@ pub(super) fn decl_term_exception<C: Core>(rt: &mut Rt<H<C>>, kind: usize, name:
 pub(super) fn decl_term_text<C: Core>(rt: &mut Rt<H<C>>, kind: usize, name: Name, e: Expr, opts: Ref<'_, lean_rt::views::Options>) -> R<String> {
     let ex = decl_term_exception(rt, kind, name, e)?;
     let err = lean_error(rt, ex, opts)?;
-    let Ok(text) = lean_rt::calls::exception_to_string(rt, err, lean_rt::typed::Erased)?.into_result() else {
+    let Ok(text) = lean_rt::calls::exception_to_string(rt, err.borrow(), lean_rt::typed::Erased)?.into_result() else {
         return lean_rt::interp::trap("formatting a kernel exception failed");
     };
     let text = text.borrow().as_str();

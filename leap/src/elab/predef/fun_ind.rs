@@ -724,12 +724,12 @@ impl<C: Core> Elab<C> {
         r
     }
 
-    /// `M.exec`: the induction hypotheses `f` collects from none.
-    fn m_exec(&mut self, st: &Cell, f: impl FnOnce(&mut Self) -> R<Expr>) -> R<Vec<Expr>> {
+    /// `M.run`: runs `f` from empty induction hypotheses, returning `(result, collected_ihs)`.
+    fn m_run<T>(&mut self, st: &Cell, f: impl FnOnce(&mut Self) -> R<T>) -> R<(T, Vec<Expr>)> {
         let saved = std::mem::take(&mut st.borrow_mut().ihs);
         let r = f(self);
         let out = std::mem::replace(&mut st.borrow_mut().ihs, saved);
-        r.map(|_| out)
+        r.map(|v| (v, out))
     }
 
     /// `M.branch`: the induction hypotheses `f` collects are dropped afterwards.
@@ -767,107 +767,14 @@ impl<C: Core> Elab<C> {
         Ok((xs[0], b))
     }
 
-    /// Lean's `foldAndCollect`: applications of `old_ih` in `e` rewritten back to recursive calls, the induction
-    /// hypotheses they give (with `new_ih` for `old_ih`) collected.
+    /// Lean 4.38's `foldAndCollect`: applications of `old_ih` in `e` rewritten back to recursive calls, the induction
+    /// hypotheses they give (with `new_ih` for `old_ih`) collected. Handles partial recursive calls and single-pass
+    /// matcher folding.
     fn fold_and_collect(&mut self, st: &Cell, old: Expr, new: Expr, rc: &RecCall, e: Expr) -> R<Expr> {
         if !self.has_local(e, old) {
             return Ok(e);
         }
-        let e2 = self.fold_and_collect_core(st, old, new, rc, e)?;
-        if self.has_local(e2, old) {
-            return self.throw_msg(crate::md!["Failed to eliminate ", old, " from:", crate::meta::msg_data::MsgData::Indent(e2)]);
-        }
-        let t = self.m.infer(e2)?;
-        let t = self.m.whnf(t)?;
-        if let Some(call) = self.is_rec_call(rc, t) {
-            let ih = self.mk_expected_type_hint(e2, t)?;
-            st.borrow_mut().ihs.push(ih);
-            return Ok(call);
-        }
-        Ok(e2)
-    }
-
-    fn fold_and_collect_core(&mut self, st: &Cell, old: Expr, new: Expr, rc: &RecCall, e: Expr) -> R<Expr> {
-        if let Some(ma) = self.match_matcher_app(e, true)
-            && ma.remaining.len() == 1
-            && ma.remaining[0] == old
-        {
-            let ih_ma = self.matcher_app_transform(
-                &ma,
-                false,
-                false,
-                &mut |me, p| me.m_eval(st, |me| me.fold_and_collect(st, old, new, rc, p)),
-                &mut |me, xs, _| {
-                    // The old induction hypothesis `mkFix` added, abstracted over the discriminants.
-                    let id = me.m.fvar_id(new);
-                    let mut t = me.m.fdecl(id).ty;
-                    for i in (0..ma.discrs.len()).rev() {
-                        let a = me.m.kabstract(t, ma.discrs[i], &Occurrences::All)?;
-                        t = me.m.st().instantiate1(a, xs[i]);
-                    }
-                    let tru = me.mk_const_app("True", &[], &[]);
-                    me.mk_arrow(t, tru)
-                },
-                &mut |me, _, alt_type, _, alt| {
-                    me.scoped(|me| {
-                        let (old2, alt) = me.lambda_telescope1(alt)?;
-                        let (new2, _) = me.forall_bounded(alt_type, 1)?;
-                        let new2 = new2[0];
-                        let ihs = me.m_exec(st, |me| me.fold_and_collect(st, old2, new2, rc, alt))?;
-                        let ih = me.pprod_mk(Level(0), &ihs)?;
-                        me.m.mk_lambda(&[new2], ih)
-                    })
-                },
-                &mut |_, _| Ok(vec![new]),
-            )?;
-            let ih_ma = self.matcher_app_infer_match_type(&ih_ma)?;
-            let ih = self.matcher_app_to_expr(&ih_ma);
-            st.borrow_mut().ihs.push(ih);
-            let ma2 = self.matcher_app_transform(
-                &ma,
-                false,
-                false,
-                &mut |me, p| me.m_eval(st, |me| me.fold_and_collect(st, old, new, rc, p)),
-                &mut |me, _, body| {
-                    let E::Pi(_, _, _, b) = me.m.st_ref().get(body) else { return err("motive not an arrow") };
-                    if me.m.st_ref().has_loose_bvar(b, 0) {
-                        return err("motive not an arrow");
-                    }
-                    let b = me.m.st().lower_loose(b, 0, 1);
-                    me.m_eval(st, |me| me.fold_and_collect(st, old, new, rc, b))
-                },
-                &mut |me, _, _, _, alt| {
-                    me.scoped(|me| {
-                        let (old2, alt) = me.lambda_telescope1(alt)?;
-                        let t = me.m.infer(old2)?;
-                        let fake = me.local_named("fakeNewIH", t);
-                        me.m_eval(st, |me| me.fold_and_collect(st, old2, fake, rc, alt))
-                    })
-                },
-                &mut |_, _| Ok(Vec::new()),
-            )?;
-            return Ok(self.matcher_app_to_expr(&ma2));
-        }
-        let (f, args) = self.m.st_ref().app_args(e);
-        if args.contains(&old) {
-            // `mkFix` may abstract over `old_ih` in a proof definition: unfolded, theorems included.
-            if let E::Const(c, us) = self.m.st_ref().get(f)
-                && let Some(k) = self.m.find(c).cloned()
-                && let Some(v) = self.m.const_value(&k)
-            {
-                let us = self.m.st_ref().lv.list_get(us).to_vec();
-                let v = self.m.st().instantiate_lparams(v, &k.lparams, &us);
-                let e2 = self.m.st().beta(v, &args);
-                return self.fold_and_collect(st, old, new, rc, e2);
-            }
-            return self.throw_msg(crate::md!["Internal error in `foldAndCollect`: Cannot reduce application of `", f, "` in:", crate::meta::msg_data::MsgData::Indent(e)]);
-        }
         match self.m.st_ref().get(e) {
-            E::App(g, a) => {
-                let g = self.fold_and_collect(st, old, new, rc, g)?;
-                let a = self.fold_and_collect(st, old, new, rc, a)?;
-                Ok(self.m.st().app(g, a))
-            }
             E::Lam(n, bi, t, b) | E::Pi(n, bi, t, b) => {
                 let lam = matches!(self.m.st_ref().get(e), E::Lam(..));
                 let t = self.fold_and_collect(st, old, new, rc, t)?;
@@ -905,24 +812,214 @@ impl<C: Core> Elab<C> {
                 let b = self.fold_and_collect(st, old, new, rc, b)?;
                 Ok(self.m.st().mdata(m, b))
             }
+            E::App(..) | E::Proj(..) | E::FVar(_) => self.fold_and_collect_app(st, old, new, rc, e),
+            _ => unreachable!("closed terms are returned unchanged"),
+        }
+    }
+
+    /// Lean 4.38 `foldAndCollect.foldApp`.
+    fn fold_and_collect_app(&mut self, st: &Cell, old: Expr, new: Expr, rc: &RecCall, e: Expr) -> R<Expr> {
+        if let Some((matcher_folded, extra_args)) = self.fold_and_collect_matcher(st, old, new, rc, e)? {
+            return self.fold_and_collect_finish_app(st, old, new, rc, matcher_folded, &extra_args);
+        }
+        let (f, args) = self.m.st_ref().app_args(e);
+        if args.contains(&old) {
+            // `mkFix` may abstract over `old_ih` in a proof definition: unfolded, theorems included.
+            if let E::Const(c, us) = self.m.st_ref().get(f)
+                && let Some(k) = self.m.find(c).cloned()
+                && let Some(v) = self.m.const_value(&k)
+            {
+                let us = self.m.st_ref().lv.list_get(us).to_vec();
+                let v = self.m.st().instantiate_lparams(v, &k.lparams, &us);
+                let e2 = self.m.st().beta(v, &args);
+                return self.fold_and_collect(st, old, new, rc, e2);
+            }
+            return self.throw_msg(crate::md!["Internal error in `foldAndCollect`: Cannot reduce application of `", f, "` in:", crate::meta::msg_data::MsgData::Indent(e)]);
+        }
+        let f2 = match self.m.st_ref().get(f) {
+            E::FVar(_) => {
+                debug_assert!(f == old);
+                new
+            }
             E::Proj(s, i, x) => {
                 let x = self.fold_and_collect(st, old, new, rc, x)?;
                 // `PProd` projections can change type (to `And`): their arguments re-inferred.
                 if self.m.st_ref().names.display(s) == "PProd" {
                     match i.small() {
-                        Some(0) => return self.mk_pprod_fst_m(x),
-                        Some(1) => return self.mk_pprod_snd_m(x),
-                        _ => {}
+                        Some(0) => self.mk_pprod_fst_m(x)?,
+                        Some(1) => self.mk_pprod_snd_m(x)?,
+                        _ => self.m.st().mk(E::Proj(s, i, x)),
                     }
+                } else {
+                    self.m.st().mk(E::Proj(s, i, x))
                 }
-                Ok(self.m.st().mk(E::Proj(s, i, x)))
             }
-            E::FVar(_) => {
-                debug_assert!(e == old);
-                Ok(new)
+            _ => self.fold_and_collect(st, old, new, rc, f)?,
+        };
+        self.fold_and_collect_finish_app(st, old, new, rc, f2, &args)
+    }
+
+    /// Lean 4.38 `foldAndCollect.finishApp`.
+    fn fold_and_collect_finish_app(&mut self, st: &Cell, old: Expr, new: Expr, rc: &RecCall, f2: Expr, args: &[Expr]) -> R<Expr> {
+        if !self.has_local(f2, new) {
+            let mut folded = Vec::with_capacity(args.len());
+            for &a in args {
+                folded.push(self.fold_and_collect(st, old, new, rc, a)?);
             }
-            _ => unreachable!("closed terms are returned unchanged"),
+            return Ok(self.m.st().apps(f2, &folded));
         }
+        let mut r = f2;
+        let mut ty = self.m.infer(f2)?;
+        for i in 0..=args.len() {
+            let ty2 = self.m.whnf(ty)?;
+            if let Some(call) = self.is_rec_call(rc, ty2) {
+                let ih = self.mk_expected_type_hint(r, ty2)?;
+                st.borrow_mut().ihs.push(ih);
+                let mut rest = Vec::with_capacity(args.len() - i);
+                for &a in &args[i..] {
+                    rest.push(self.fold_and_collect(st, old, new, rc, a)?);
+                }
+                return Ok(self.m.st().apps(call, &rest));
+            }
+            if i < args.len() {
+                let a2 = self.fold_and_collect(st, old, new, rc, args[i])?;
+                r = self.m.st().app(r, a2);
+                let E::Pi(_, _, _, body) = self.m.st_ref().get(ty2) else {
+                    return self.throw_msg(crate::md![
+                        "Internal error in `foldAndCollect`: ", r, " has type",
+                        crate::meta::msg_data::MsgData::Indent(ty2), "\nwhich is not a function type"
+                    ]);
+                };
+                ty = self.m.st().instantiate1(body, a2);
+            } else {
+                ty = ty2;
+            }
+        }
+        // With well-founded recursion, an under-applied `newIH` still awaits the termination proof,
+        // and is not a recursive call yet.
+        if matches!(self.m.st_ref().get(ty), E::Pi(..)) && f2 != new {
+            let call_opt = self.scoped(|me| {
+                let (xs, body) = me.m.forall_telescope_reducing(ty)?;
+                let body = me.m.whnf(body)?;
+                let Some(call) = me.is_rec_call(rc, body) else { return Ok(None) };
+                let lam = me.m.mk_lambda(&xs, call)?;
+                Ok(Some(me.eta_fi(lam)))
+            })?;
+            if let Some(call) = call_opt {
+                let ih = self.mk_expected_type_hint(r, ty)?;
+                st.borrow_mut().ihs.push(ih);
+                return Ok(call);
+            }
+        }
+        Ok(r)
+    }
+
+    /// Lean 4.38 `foldAndCollect.foldMatcher?`.
+    fn fold_and_collect_matcher(&mut self, st: &Cell, old: Expr, new: Expr, rc: &RecCall, e: Expr) -> R<Option<(Expr, Vec<Expr>)>> {
+        let Some(mut ma) = self.match_matcher_app(e, true) else { return Ok(None) };
+        let Some(&ih) = ma.remaining.first() else { return Ok(None) };
+        if ih != old {
+            return Ok(None);
+        }
+        let extra_args = ma.remaining[1..].to_vec();
+        ma.remaining = vec![ih];
+
+        let mut alt_ihs: Vec<Expr> = Vec::new();
+        let ma1 = self.matcher_app_transform(
+            &ma,
+            false,
+            false,
+            &mut |me, p| me.m_eval(st, |me| me.fold_and_collect(st, old, new, rc, p)),
+            &mut |me, xs, motive_body| {
+                let E::Pi(_, _, _, body) = me.m.st_ref().get(motive_body) else { return err("motive not an arrow") };
+                if me.m.st_ref().has_loose_bvar(body, 0) {
+                    return err("motive not an arrow");
+                }
+                let body = me.m.st().lower_loose(body, 0, 1);
+                let id = me.m.fvar_id(new);
+                let mut t = me.m.fdecl(id).ty;
+                for i in (0..ma.discrs.len()).rev() {
+                    let a = me.m.kabstract(t, ma.discrs[i], &Occurrences::All)?;
+                    t = me.m.st().instantiate1(a, xs[i]);
+                }
+                let body2 = me.m_eval(st, |me| me.fold_and_collect(st, old, new, rc, body))?;
+                me.mk_arrow(t, body2)
+            },
+            &mut |me, _, alt_type, alt_fvars, alt| {
+                me.scoped(|me| {
+                    let (old2, alt) = me.lambda_telescope1(alt)?;
+                    let (new2, _) = me.forall_bounded(alt_type, 1)?;
+                    let new2 = new2[0];
+                    let (alt2, ihs) = me.m_run(st, |me| me.fold_and_collect(st, old2, new2, rc, alt))?;
+                    let mut all_vars = Vec::with_capacity(
+                        alt_fvars.fields.len() + alt_fvars.overlaps.len() + alt_fvars.discr_eqs.len() + alt_fvars.extra_eqs.len() + 1,
+                    );
+                    all_vars.extend_from_slice(&alt_fvars.fields);
+                    all_vars.extend_from_slice(&alt_fvars.overlaps);
+                    all_vars.extend_from_slice(&alt_fvars.discr_eqs);
+                    all_vars.extend_from_slice(&alt_fvars.extra_eqs);
+                    all_vars.push(new2);
+                    let ih_prod = me.pprod_mk(Level(0), &ihs)?;
+                    let alt_ih = me.m.mk_lambda(&all_vars, ih_prod)?;
+                    alt_ihs.push(alt_ih);
+                    me.m.mk_lambda(&[new2], alt2)
+                })
+            },
+            &mut |_, _| Ok(vec![new]),
+        )?;
+
+        let ih_ma = self.matcher_app_transform(
+            &ma1,
+            false,
+            false,
+            &mut |_, p| Ok(p),
+            &mut |me, _, motive_body| {
+                let E::Pi(_, _, ih_type, body) = me.m.st_ref().get(motive_body) else { return err("motive not an arrow") };
+                if me.m.st_ref().has_loose_bvar(body, 0) {
+                    return err("motive not an arrow");
+                }
+                let tru = me.mk_const_app("True", &[], &[]);
+                me.mk_arrow(ih_type, tru)
+            },
+            &mut |me, alt_idx, _, alt_fvars, _| {
+                let mut all_vars = Vec::with_capacity(
+                    alt_fvars.fields.len() + alt_fvars.overlaps.len() + alt_fvars.discr_eqs.len() + alt_fvars.extra_eqs.len(),
+                );
+                all_vars.extend_from_slice(&alt_fvars.fields);
+                all_vars.extend_from_slice(&alt_fvars.overlaps);
+                all_vars.extend_from_slice(&alt_fvars.discr_eqs);
+                all_vars.extend_from_slice(&alt_fvars.extra_eqs);
+                me.instantiate_lambda(alt_ihs[alt_idx], &all_vars)
+            },
+            &mut |_, r| Ok(r.to_vec()),
+        )?;
+        let ih_ma = self.matcher_app_infer_match_type(&ih_ma)?;
+        st.borrow_mut().ihs.push(self.matcher_app_to_expr(&ih_ma));
+
+        let ma2 = self.matcher_app_transform(
+            &ma1,
+            false,
+            false,
+            &mut |_, p| Ok(p),
+            &mut |me, _, motive_body| {
+                let E::Pi(_, _, _, body) = me.m.st_ref().get(motive_body) else { return err("motive not an arrow") };
+                if me.m.st_ref().has_loose_bvar(body, 0) {
+                    return err("motive not an arrow");
+                }
+                Ok(me.m.st().lower_loose(body, 0, 1))
+            },
+            &mut |me, _, _, _, alt| {
+                me.scoped(|me| {
+                    let (new2, alt) = me.lambda_telescope1(alt)?;
+                    if me.has_local(alt, new2) {
+                        return me.throw_msg(crate::md!["Failed to eliminate ", new2, " from:", crate::meta::msg_data::MsgData::Indent(alt)]);
+                    }
+                    Ok(alt)
+                })
+            },
+            &mut |_, _| Ok(Vec::new()),
+        )?;
+        Ok(Some((self.matcher_app_to_expr(&ma2), extra_args)))
     }
 
     /// Lean's `deduplicateIHs`: the induction hypotheses with their types, the first of each type.
@@ -976,32 +1073,20 @@ impl<C: Core> Elab<C> {
         g
     }
 
-    /// Lean's `mkLambdaFVarsMasked`: the lambda over those of `xs` that are non-`let` locals occurring in `e`, and
-    /// which ones. With `check_type_correct`, skips variables whose abstraction yields a type-incorrect term.
+    /// Lean's `mkLambdaFVarsMasked`: the lambda over those of `xs` that are non-`let` locals occurring in `e`
+    /// and not in `skip`, and which ones. With `check_type_correct`, skips variables whose abstraction yields
+    /// a type-incorrect term.
     fn mk_lambda_masked(&mut self, xs: &[Expr], e: Expr) -> R<(Vec<bool>, Expr)> {
-        self.mk_lambda_masked_checked(xs, e, false)
+        let empty = rustc_hash::FxHashSet::default();
+        self.mk_lambda_masked_go(xs, e, false, &empty)
     }
 
-    fn mk_lambda_masked_checked(&mut self, xs: &[Expr], e: Expr, check_type_correct: bool) -> R<(Vec<bool>, Expr)> {
-        let r = self.mk_lambda_masked_go(xs, e, false)?;
-        if !check_type_correct {
-            return Ok(r);
-        }
-        let saved = self.m.save();
-        let ok = self.m.check(r.1).is_ok();
-        self.m.restore(saved);
-        if ok {
-            return Ok(r);
-        }
-        self.mk_lambda_masked_go(xs, e, true)
-    }
-
-    fn mk_lambda_masked_go(&mut self, xs: &[Expr], mut e: Expr, check: bool) -> R<(Vec<bool>, Expr)> {
+    fn mk_lambda_masked_go(&mut self, xs: &[Expr], mut e: Expr, check: bool, skip: &rustc_hash::FxHashSet<u32>) -> R<(Vec<bool>, Expr)> {
         let mut mask = Vec::new();
         for &x in xs.iter().rev() {
             if matches!(self.m.st_ref().get(x), E::FVar(_)) && self.has_local(e, x) {
                 let id = self.m.fvar_id(x);
-                if self.m.fdecl(id).val.is_none() {
+                if !skip.contains(&id) && self.m.fdecl(id).val.is_none() {
                     let e2 = self.m.mk_lambda(&[x], e)?;
                     let ok = if check {
                         let saved = self.m.save();
@@ -1022,6 +1107,43 @@ impl<C: Core> Elab<C> {
         }
         mask.reverse();
         Ok((mask, e))
+    }
+
+    /// Lean 4.38 `abstractDiscrs`: abstracts discriminants in `goal`, excluding any discriminant whose type
+    /// depends on an unabstracted discriminant.
+    fn abstract_discrs(&mut self, discrs: &[Expr], goal: Expr) -> R<(Vec<bool>, Expr)> {
+        let r = self.abstract_discrs_closed(discrs, goal, false)?;
+        let saved = self.m.save();
+        let ok = self.m.check(r.1).is_ok();
+        self.m.restore(saved);
+        if ok {
+            return Ok(r);
+        }
+        self.abstract_discrs_closed(discrs, goal, true)
+    }
+
+    fn abstract_discrs_closed(&mut self, discrs: &[Expr], goal: Expr, check: bool) -> R<(Vec<bool>, Expr)> {
+        let mut skip = rustc_hash::FxHashSet::default();
+        loop {
+            let (mask, e) = self.mk_lambda_masked_go(discrs, goal, check, &skip)?;
+            let unabstracted: Vec<u32> = discrs.iter().zip(&mask)
+                .filter_map(|(&x, &m)| (!m && matches!(self.m.st_ref().get(x), E::FVar(_))).then(|| self.m.fvar_id(x)))
+                .collect();
+            let mut bad = Vec::new();
+            for (&x, &m) in discrs.iter().zip(&mask) {
+                if m {
+                    let id = self.m.fvar_id(x);
+                    let ty = self.m.fdecl(id).ty;
+                    if unabstracted.iter().any(|&u| self.depends_on(ty, u)) {
+                        bad.push(id);
+                    }
+                }
+            }
+            if bad.is_empty() {
+                return Ok((mask, e));
+            }
+            skip.extend(bad);
+        }
     }
 
     /// Lean's `Meta.mkEqMPR` (`Eq.mpr h e`).
@@ -1315,8 +1437,8 @@ impl<C: Core> Elab<C> {
         let ghead = self.m.st_ref().const_name(gf).map(|n| self.m.st_ref().names.display(n));
         if ghead.as_deref() == Some("And") && gargs.len() == 2 {
             if head.as_deref() == Some("PProd.mk") && args.len() == 4 {
-                let e1 = self.build_induction_body(st, to_erase, to_clear, gargs[0], old, new, rc, args[2])?;
-                let e2 = self.build_induction_body(st, to_erase, to_clear, gargs[1], old, new, rc, args[3])?;
+                let e1 = self.m_branch(st, |me| me.build_induction_body(st, to_erase, to_clear, gargs[0], old, new, rc, args[2]))?;
+                let e2 = self.m_branch(st, |me| me.build_induction_body(st, to_erase, to_clear, gargs[1], old, new, rc, args[3]))?;
                 return Ok(self.mk_const_app("And.intro", &[], &[gargs[0], gargs[1], e1, e2]));
             }
             return self.throw_msg(crate::md!["Goal is PProd, but expression is:", crate::meta::msg_data::MsgData::Indent(e)]);
@@ -1328,18 +1450,23 @@ impl<C: Core> Elab<C> {
             let discr_fvars: Vec<Expr> = ma.discrs.iter().copied().filter(|&d| matches!(self.m.st_ref().get(d), E::FVar(_))).collect();
             if ma.remaining.len() == 1 && ma.remaining[0] == old {
                 // A match refining the parameter, which `mkFix` made refine the induction hypothesis too.
-                let id = self.m.fvar_id(new);
-                let et = self.m.fdecl(id).ty;
-                let motive_body = self.mk_arrow(et, goal)?;
-                let (mask, abs) = self.mk_lambda_masked_checked(&ma.discrs, motive_body, true)?;
+                // Refine `newIH` like `Fix.lean` refined `oldIH`, even if the goal cannot be refined.
+                let (mask, abs_goal) = self.abstract_discrs(&ma.discrs, goal)?;
                 let ma2 = self.matcher_app_transform(
                     &ma,
                     true,
                     true,
                     &mut |me, p| me.fold_and_collect(st, old, new, rc, p),
                     &mut |me, xs, _| {
+                        let id = me.m.fvar_id(new);
+                        let mut et = me.m.fdecl(id).ty;
+                        for i in (0..ma.discrs.len()).rev() {
+                            let a = me.m.kabstract(et, ma.discrs[i], &Occurrences::All)?;
+                            et = me.m.st().instantiate1(a, xs[i]);
+                        }
                         let ys: Vec<Expr> = xs.iter().zip(&mask).filter(|(_, m)| **m).map(|(x, _)| *x).collect();
-                        Ok(me.m.st().beta(abs, &ys))
+                        let g = me.m.st().beta(abs_goal, &ys);
+                        me.mk_arrow(et, g)
                     },
                     &mut |me, alt_idx, exp_alt_type, _, alt| {
                         me.m_branch(st, |me| {
@@ -1364,7 +1491,7 @@ impl<C: Core> Elab<C> {
             }
             if ma.remaining.is_empty() {
                 // A match that does not refine the parameter, still split into cases.
-                let (mask, abs) = self.mk_lambda_masked_checked(&ma.discrs, goal, true)?;
+                let (mask, abs) = self.abstract_discrs(&ma.discrs, goal)?;
                 let ma2 = self.matcher_app_transform(
                     &ma,
                     true,
@@ -2247,28 +2374,30 @@ impl<C: Core> Elab<C> {
             for ((&minor, &goal), &nt) in minors.iter().zip(&minor_types).zip(&num_targetss) {
                 let m2 = me.scoped(|me| {
                     let (zs, goal) = me.m.forall_telescope(goal);
-                    if zs.len() < nt + 1 {
-                        return err(".brecOn argument has too few parameters");
-                    }
-                    let tgts = zs[..nt].to_vec();
-                    let gen_ih = zs[nt];
-                    let extra = zs[nt + 1..].to_vec();
-                    let b = me.instantiate_lambda(minor, &tgts)?;
-                    me.scoped(|me| {
-                        let (old, b) = me.lambda_telescope1(b)?;
-                        let b = me.instantiate_lambda(b, &extra)?;
-                        let r = me.in_prod_lambda_last_arg(&mut |me, x| me.rw_fun(names, x), goal)?;
-                        let b2 = me.build_induction_body(&st, &[old, gen_ih], &[], r.expr, old, gen_ih, &rc, b)?;
-                        let b2 = me.rewrite_mk_eq_mpr(goal, &r, b2)?;
-                        if me.has_local(b2, old) {
-                            return me.throw_msg(crate::md![
-                                "Did not fully eliminate `", old, "` from induction principle body:", MsgData::Indent(b),
-                            ]);
+                    me.m_branch(&st, |me| {
+                        if zs.len() < nt + 1 {
+                            return err(".brecOn argument has too few parameters");
                         }
-                        let b2 = me.m.mk_lambda(&extra, b2)?;
-                        let mut tg = tgts.clone();
-                        tg.push(gen_ih);
-                        me.m.mk_lambda(&tg, b2)
+                        let tgts = zs[..nt].to_vec();
+                        let gen_ih = zs[nt];
+                        let extra = zs[nt + 1..].to_vec();
+                        let b = me.instantiate_lambda(minor, &tgts)?;
+                        me.scoped(|me| {
+                            let (old, b) = me.lambda_telescope1(b)?;
+                            let b = me.instantiate_lambda(b, &extra)?;
+                            let r = me.in_prod_lambda_last_arg(&mut |me, x| me.rw_fun(names, x), goal)?;
+                            let b2 = me.build_induction_body(&st, &[old, gen_ih], &[], r.expr, old, gen_ih, &rc, b)?;
+                            let b2 = me.rewrite_mk_eq_mpr(goal, &r, b2)?;
+                            if me.has_local(b2, old) {
+                                return me.throw_msg(crate::md![
+                                    "Did not fully eliminate `", old, "` from induction principle body:", MsgData::Indent(b),
+                                ]);
+                            }
+                            let b2 = me.m.mk_lambda(&extra, b2)?;
+                            let mut tg = tgts.clone();
+                            tg.push(gen_ih);
+                            me.m.mk_lambda(&tg, b2)
+                        })
                     })
                 })?;
                 minors2.push(m2);

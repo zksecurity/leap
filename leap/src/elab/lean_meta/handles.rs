@@ -1012,7 +1012,7 @@ fn expr_tag(n: E) -> usize {
         E::Lam(..) => tags::LAM,
         E::Pi(..) => tags::FORALL,
         E::Let(..) => tags::LET,
-        E::Nat(_) | E::BigNat(_) | E::Str(_) => tags::LIT,
+        E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) => tags::LIT,
         E::Proj(..) => tags::PROJ,
         E::MData(..) => tags::MDATA,
     }
@@ -1620,7 +1620,7 @@ fn proj_go<C: Core>(h: &mut MetaHost<C>, k: usize, id: u32, i: usize) -> R<Obj> 
                 (E::Let(_, t, ..), 1) => expr(h, t),
                 (E::Let(_, _, v, ..), 2) => expr(h, v),
                 (E::Let(_, _, _, b, _), 3) => expr(h, b),
-                (E::Nat(_) | E::BigNat(_) | E::Str(_), 0) => literal(h, e, n),
+                (E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_), 0) => literal(h, e, n),
                 (E::Proj(s, _, _), 0) => name_obj(h, s),
                 (E::Proj(_, j, _), 1) => projection_index(h, j),
                 (E::Proj(_, _, y), 2) => expr(h, y),
@@ -1668,6 +1668,7 @@ pub(super) fn literal<C: Core>(h: &mut MetaHost<C>, e: Expr, n: E) -> Obj {
             E::Nat(k) => (0, Obj::<lean_rt::view::Nat>::of_u64(k).erase()),
             E::BigNat(i) => (0, Obj::<lean_rt::view::Nat>::of_big(num_bigint::BigInt::from(st.ex.bignats[i as usize].clone())).erase()),
             E::Str(i) => (1, Obj::string(&st.ex.strs[i as usize])),
+            E::ByteArray(i) => (2, Obj::<lean_rt::containers::ByteArray>::of_slice(&st.ex.byte_arrays[i as usize]).erase()),
             _ => unreachable!(),
         };
         (Obj::ctor(t, [v], 0), st.ex.is_stable(e))
@@ -2057,6 +2058,10 @@ fn expr_data_native_rec<C: Core>(h: &mut MetaHost<C>, e: Expr, depth: u32) -> R<
             let sh = lean_rt::name::string_hash(h.elab_held().m.st_ref().ex.strs[i as usize].as_bytes());
             mix_hash(3, sh) as u32 as u64
         }
+        E::ByteArray(i) => {
+            let bh = lean_rt::name::string_hash(&h.elab_held().m.st_ref().ex.byte_arrays[i as usize]);
+            mix_hash(3, bh) as u32 as u64
+        }
         E::BigNat(i) => {
             let k = super::terms::constructors::bignat_hash(&h.elab_held().m.st_ref().ex.bignats[i as usize]);
             mix_hash(3, k) as u32 as u64
@@ -2151,6 +2156,10 @@ fn expr_data_native_iter<C: Core>(h: &mut MetaHost<C>, root: Expr) -> R<Option<u
                 E::Str(i) => {
                     let sh = lean_rt::name::string_hash(h.elab_held().m.st_ref().ex.strs[i as usize].as_bytes());
                     mix_hash(3, sh) as u32 as u64
+                }
+                E::ByteArray(i) => {
+                    let bh = lean_rt::name::string_hash(&h.elab_held().m.st_ref().ex.byte_arrays[i as usize]);
+                    mix_hash(3, bh) as u32 as u64
                 }
                 E::BigNat(i) => {
                     let k = super::terms::constructors::bignat_hash(&h.elab_held().m.st_ref().ex.bignats[i as usize]);
@@ -2710,11 +2719,16 @@ fn to_expr_go<C: Core>(h: &mut MetaHost<C>, o: Ref) -> R<Expr> {
                     let n = n.to_biguint().unwrap();
                     h.elab_held().m.mk_nat_big(n)
                 }
-            } else {
+            } else if l.tag() == 1 {
                 let s = v.str();
                 let st = h.elab_held().m.st();
                 let i = st.ex.strs.intern(s.into());
                 st.mk(E::Str(i))
+            } else {
+                let bs = v.scalar_array().1.to_vec().into_boxed_slice();
+                let st = h.elab_held().m.st();
+                let i = st.ex.byte_arrays.intern(bs);
+                st.mk(E::ByteArray(i))
             }
         }
         tags::MDATA => {

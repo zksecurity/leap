@@ -349,12 +349,12 @@ fn inline_form(name: &str, nargs: usize) -> Option<Form> {
 }
 
 struct Lits {
-    items: Vec<(u64, String)>,
-    by_text: FxHashMap<(u64, String), u32>,
+    items: Vec<(u64, Vec<u8>)>,
+    by_text: FxHashMap<(u64, Vec<u8>), u32>,
 }
 
 impl Lits {
-    fn get(&mut self, kind: u64, s: String) -> u32 {
+    fn get(&mut self, kind: u64, s: Vec<u8>) -> u32 {
         if let Some(&j) = self.by_text.get(&(kind, s.clone())) {
             return j;
         }
@@ -3214,8 +3214,15 @@ impl Fun<'_> {
             }
             Expr::Lit(Lit::Str(s)) => {
                 let j = match self.image_offset(s.addr()) {
-                    Some(off) => self.lits.get(2, off.to_string()),
-                    None => self.lits.get(0, s.as_str().to_string()),
+                    Some(off) => self.lits.get(2, off.to_string().into_bytes()),
+                    None => self.lits.get(0, s.as_str().as_bytes().to_vec()),
+                };
+                self.lit(j)
+            }
+            Expr::Lit(Lit::ByteArray(b)) => {
+                let j = match self.image_offset(b.addr()) {
+                    Some(off) => self.lits.get(2, off.to_string().into_bytes()),
+                    None => self.lits.get(3, b.as_slice().to_vec()),
                 };
                 self.lit(j)
             }
@@ -3225,8 +3232,8 @@ impl Fun<'_> {
                         (n.addr() as u64).to_string()
                     } else {
                         let j = match self.image_offset(n.addr()) {
-                            Some(off) => self.lits.get(2, off.to_string()),
-                            None => self.lits.get(1, n.big().to_string()),
+                            Some(off) => self.lits.get(2, off.to_string().into_bytes()),
+                            None => self.lits.get(1, n.big().to_string().into_bytes()),
                         };
                         self.lit(j)
                     }
@@ -4178,7 +4185,7 @@ ask:
         cstr(&mut out, &format!("slot.name.{k}"), &bytes, "lean_lazy");
     }
     for (j, (kind, s)) in lits.items.iter().enumerate() {
-        if *kind != 2 { cstr(&mut out, &format!("lit.{j}"), s.as_bytes(), "lean_lazy"); }
+        if *kind != 2 { cstr(&mut out, &format!("lit.{j}"), s, "lean_lazy"); }
     }
     // Arrays of self-relative offsets (`lean_rt::native::rel`): the offset of a field is its target's address minus its own.
     let rel = |target: &str, at: String| format!("i64 sub (i64 ptrtoint (ptr {target} to i64), i64 ptrtoint (ptr {at} to i64))");
@@ -4212,7 +4219,7 @@ ask:
     let lty = "{ i64, i64, i64 }";
     if nl > 0 {
         let lit_entries: Vec<String> = lits.items.iter().enumerate().map(|(j, (kind, s))| {
-            let len = if *kind == 2 { s.clone() } else { s.len().to_string() };
+            let len = if *kind == 2 { std::str::from_utf8(s).expect("decimal offset").to_string() } else { s.len().to_string() };
             let bytes = if *kind == 2 { "i64 0".to_string() } else { rel(&format!("@lit.{j}"), format!("getelementptr ([{nl} x {lty}], ptr @lits, i64 0, i64 {j}, i32 1)")) };
             format!("{lty} {{ i64 {kind}, {bytes}, i64 {len} }}")
         }).collect();

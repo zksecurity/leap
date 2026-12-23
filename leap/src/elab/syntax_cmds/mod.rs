@@ -400,6 +400,42 @@ pub fn decode_char_lit(src: &str) -> Option<char> {
     decode_quoted(body, false)?.chars().next()
 }
 
+/// Lean 4.38's `decodeByteStrLit` (`Init/Meta/Defs.lean:1235-1262`): decodes `b"..."` into raw bytes.
+/// ASCII characters `< 128`, escapes `\\`, `\"`, `\'`, `\n`, `\t`, `\r`, `\xHH`, and string gaps `\<newline><ws>`; rejects `\u`.
+pub fn decode_byte_str_lit(src: &str) -> Option<Vec<u8>> {
+    let body = src.strip_prefix("b\"")?.strip_suffix('"')?;
+    let mut out = Vec::with_capacity(body.len());
+    let mut it = body.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            if (c as u32) < 128 {
+                out.push(c as u8);
+                continue;
+            }
+            return None;
+        }
+        match it.next()? {
+            '\\' => out.push(b'\\'),
+            '"' => out.push(b'"'),
+            '\'' => out.push(b'\''),
+            'n' => out.push(b'\n'),
+            't' => out.push(b'\t'),
+            'r' => out.push(b'\r'),
+            'x' => {
+                let h: String = [it.next()?, it.next()?].iter().collect();
+                out.push(u8::from_str_radix(&h, 16).ok()?);
+            }
+            '\n' => {
+                while it.peek().is_some_and(|c| c.is_whitespace()) {
+                    it.next();
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
 /// The characters of a string literal's body (`decodeQuotedChar`, `decodeInterpStrQuotedChar` when `interp`).
 fn decode_quoted(body: &str, interp: bool) -> Option<String> {
     let mut out = String::new();

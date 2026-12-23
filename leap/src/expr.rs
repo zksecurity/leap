@@ -81,6 +81,8 @@ pub enum E {
     /// A larger natural number literal, an index into the store's big numbers.
     BigNat(u32),
     Str(u32),
+    /// A byte array literal (`b"..."`), an index into the store's byte arrays.
+    ByteArray(u32),
     Proj(Name, ProjIndex, Expr),
     /// A term annotated with metadata, an index into the store's metadata maps.
     MData(KV, Expr),
@@ -152,6 +154,7 @@ const T_BIGNAT: u32 = 10;
 const T_STR: u32 = 11;
 pub(crate) const T_PROJ: u32 = 12;
 pub(crate) const T_MDATA: u32 = 13;
+const T_BYTEARRAY: u32 = 14;
 
 impl Node {
     #[inline]
@@ -176,6 +179,7 @@ impl Node {
             E::Nat(k) => n(T_NAT, k as u32, (k >> 32) as u32, 0, 0),
             E::BigNat(i) => n(T_BIGNAT, i, 0, 0, 0),
             E::Str(i) => n(T_STR, i, 0, 0, 0),
+            E::ByteArray(i) => n(T_BYTEARRAY, i, 0, 0, 0),
             E::Proj(s, ProjIndex::Small(i), x) => n(T_PROJ, s.0, i, x.0, 0),
             E::Proj(s, ProjIndex::Big(i), x) => n(T_PROJ, s.0, i, x.0, 1),
             E::MData(kv, x) => n(T_MDATA, kv.0, x.0, 0, 0),
@@ -234,6 +238,7 @@ trait NodeFields {
             T_NAT => E::Nat(self.a() as u64 | (self.b() as u64) << 32),
             T_BIGNAT => E::BigNat(self.a()),
             T_STR => E::Str(self.a()),
+            T_BYTEARRAY => E::ByteArray(self.a()),
             T_PROJ => {
                 let index = if self.d() == 0 { ProjIndex::Small(self.b()) } else { ProjIndex::Big(self.b()) };
                 E::Proj(Name(self.a()), index, Expr(self.c()))
@@ -795,10 +800,11 @@ pub(crate) struct PublishedExpressions {
     base_info: &'static [Info],
     base_properties: &'static [u16],
     base_table: &'static [u32],
-    base_limits: [u32; 5],
+    base_limits: [u32; 6],
     inherited: ExprPrefix,
     bignats: PublishedPool<BigUint>,
     strs: PublishedPool<Box<str>>,
+    byte_arrays: PublishedPool<Box<[u8]>>,
     kvs: PublishedPool<Box<[(Name, KVal)]>>,
 }
 
@@ -886,7 +892,7 @@ impl PublishedExpressions {
         let base = Base {
             nodes: self.base, info: self.base_info, properties: self.base_properties, table: self.base_table,
         };
-        let mut ex = Exprs::from_parts(base, self.bignats.branch(), self.strs.branch(), self.kvs.branch(),
+        let mut ex = Exprs::from_parts(base, self.bignats.branch(), self.strs.branch(), self.byte_arrays.branch(), self.kvs.branch(),
             Some(Box::new(self.inherited)), buffers);
         ex.base_limits = self.base_limits;
         ex.persist_closed();
@@ -962,6 +968,7 @@ pub struct Exprs {
     inst1_gen: u32,
     pub bignats: Pool<BigUint>,
     pub strs: Pool<Box<str>>,
+    pub byte_arrays: Pool<Box<[u8]>>,
     /// The metadata maps (of the environment's terms, the compiler's `borrowed` annotations).
     pub kvs: Pool<Box<[(Name, KVal)]>>,
     base_len: u32,
@@ -969,10 +976,10 @@ pub struct Exprs {
     /// splits both segments between the published prefix and its private
     /// suffix, so its direct interval is empty.
     direct_start: u32,
-    /// Counts of the names, levels, level lists, big numbers and strings the
+    /// Counts of the names, levels, level lists, big numbers, strings and byte arrays the
     /// base can mention: a node mentioning a later one is not in the base.
-    pub base_limits: [u32; 5],
-    checkpoint: (usize, usize, usize, usize),
+    pub base_limits: [u32; 6],
+    checkpoint: (usize, usize, usize, usize, usize),
     /// The persisted terms the current declaration has counted as made: those it persisted and those it used by
     /// interning. Its first use of any other persisted term (made by an earlier declaration, the zygote, a module the
     /// lane elaborated before, or by decoding an imported constant) counts as making it, as it would have made the
@@ -993,10 +1000,20 @@ impl Exprs {
     pub fn census_node_bytes() -> usize { std::mem::size_of::<StoredNode>() + 4 }
 
     pub fn new(base: Base<'static>, bignats: Vec<BigUint>, strs: Vec<Box<str>>, kvs: Vec<Box<[(Name, KVal)]>>) -> Exprs {
-        Exprs::from_parts(base, Pool::new(bignats), Pool::new(strs), Pool::new(kvs), None, ExprBuffers::default())
+        Self::with_byte_arrays(base, bignats, strs, Vec::new(), kvs)
     }
 
-    fn from_parts(base: Base<'static>, bignats: Pool<BigUint>, strs: Pool<Box<str>>, kvs: Pool<Box<[(Name, KVal)]>>, prefix: Option<Box<ExprPrefix>>, buffers: ExprBuffers) -> Exprs {
+    pub fn with_byte_arrays(
+        base: Base<'static>,
+        bignats: Vec<BigUint>,
+        strs: Vec<Box<str>>,
+        byte_arrays: Vec<Box<[u8]>>,
+        kvs: Vec<Box<[(Name, KVal)]>>,
+    ) -> Exprs {
+        Exprs::from_parts(base, Pool::new(bignats), Pool::new(strs), Pool::new(byte_arrays), Pool::new(kvs), None, ExprBuffers::default())
+    }
+
+    fn from_parts(base: Base<'static>, bignats: Pool<BigUint>, strs: Pool<Box<str>>, byte_arrays: Pool<Box<[u8]>>, kvs: Pool<Box<[(Name, KVal)]>>, prefix: Option<Box<ExprPrefix>>, buffers: ExprBuffers) -> Exprs {
         assert_eq!(base.nodes.len(), base.info.len(), "a base with a node count unlike its info count");
         assert_eq!(base.nodes.len(), base.properties.len());
         let base_len = u32::try_from(base.nodes.len()).expect("the base fits in an expression ID");
@@ -1039,16 +1056,16 @@ impl Exprs {
             inst1_shift: 64 - CACHE_MIN_BITS,
             inst1_puts: 0,
             inst1_gen: 1,
-            bignats, strs, kvs,
+            bignats, strs, byte_arrays, kvs,
             base_len,
-            base_limits: [u32::MAX; 5],
-            checkpoint: (0, 0, 0, 0),
+            base_limits: [u32::MAX; 6],
+            checkpoint: (0, 0, 0, 0, 0),
             owned: Vec::new(),
             owned_words: Vec::new(),
             closed_persisted: false,
             local_has_closed: false,
         };
-        e.checkpoint = (0, e.bignats.len(), e.strs.len(), e.kvs.len());
+        e.checkpoint = (0, e.bignats.len(), e.strs.len(), e.kvs.len(), e.byte_arrays.len());
         e
     }
     #[inline(always)]
@@ -1213,7 +1230,7 @@ impl Exprs {
 
     pub(crate) fn publish(&self) -> PublishedExpressions {
         assert!(self.prefix.is_none(), "only the command owner publishes expressions");
-        let (checkpoint, b, s, k) = self.checkpoint;
+        let (checkpoint, b, s, k, ba) = self.checkpoint;
         let checkpoint_index = (checkpoint != 0).then(|| self.checkpoint_index.get_or_init(|| {
             let mut table = LocalTable::new();
             table.rebuild(((checkpoint + 1) * 2).next_power_of_two(),
@@ -1228,7 +1245,7 @@ impl Exprs {
                 properties: Segment::new(&self.properties, checkpoint),
                 checkpoint_index, zygote: self.zygote_index.clone(), index: self.pindex.borrow().runs.clone(),
             },
-            bignats: self.bignats.publish(b), strs: self.strs.publish(s), kvs: self.kvs.publish(k),
+            bignats: self.bignats.publish(b), strs: self.strs.publish(s), byte_arrays: self.byte_arrays.publish(ba), kvs: self.kvs.publish(k),
         }
     }
 
@@ -1360,7 +1377,7 @@ impl Exprs {
                 let (x, y, z) = (self.properties(t), self.properties(v), self.properties(b));
                 (x.lbr().max(y.lbr()).max(under(z.lbr())), x.flags() | y.flags() | z.flags() | F_LET)
             }
-            E::Nat(_) | E::BigNat(_) | E::Str(_) => (0, 0),
+            E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) => (0, 0),
             E::Proj(_, index, x) => {
                 let x = self.properties(x);
                 let index_flags = if matches!(index, ProjIndex::Big(_)) { F_WIDE_PROJ } else { 0 };
@@ -1437,7 +1454,7 @@ impl Exprs {
     #[inline]
     fn may_be_base(&self, n: &Node) -> bool {
         let b = self.base_len;
-        let [names, levels, lists, nats, strs] = self.base_limits;
+        let [names, levels, lists, nats, strs, byte_arrays] = self.base_limits;
         match n.tag & 0xff {
             T_BVAR | T_NAT => true,
             T_FVAR | T_MVAR => false,
@@ -1448,6 +1465,7 @@ impl Exprs {
             T_LET => n.a < names && n.b < b && n.c < b && n.d < b,
             T_BIGNAT => n.a < nats,
             T_STR => n.a < strs,
+            T_BYTEARRAY => n.a < byte_arrays,
             T_PROJ => n.a < names && n.c < b && (n.d == 0 || n.b < nats),
             T_MDATA => false,
             _ => true,
@@ -1960,6 +1978,7 @@ impl Exprs {
             T_LET => expr(n.b) && expr(n.c) && expr(n.d),
             T_BIGNAT => pooled(n.a, self.checkpoint.1),
             T_STR => pooled(n.a, self.checkpoint.2),
+            T_BYTEARRAY => pooled(n.a, self.checkpoint.4),
             T_PROJ => expr(n.c) && (n.d == 0 || pooled(n.b, self.checkpoint.1)),
             T_MDATA => pooled(n.a, self.checkpoint.3) && expr(n.b),
             _ => true,
@@ -1977,12 +1996,14 @@ impl Exprs {
             || self.bignats.len() > self.checkpoint.1
             || self.strs.len() > self.checkpoint.2
             || self.kvs.len() > self.checkpoint.3
+            || self.byte_arrays.len() > self.checkpoint.4
         {
             self.local_has_closed = true;
         }
         self.closed_persisted = true;
         self.bignats.persists_new = true;
         self.strs.persists_new = true;
+        self.byte_arrays.persists_new = true;
         self.kvs.persists_new = true;
     }
 
@@ -2182,6 +2203,13 @@ impl Exprs {
         let v = self.strs[i as usize].clone();
         self.strs.persist_shared(v)
     }
+    pub(crate) fn persist_byte_array(&mut self, i: u32) -> u32 {
+        if i >= PERSIST_BASE || (i as usize) < self.checkpoint.4 {
+            return i;
+        }
+        let v = self.byte_arrays[i as usize].clone();
+        self.byte_arrays.persist_shared(v)
+    }
     pub(crate) fn persist_kv(&mut self, kv: KV) -> KV {
         if kv.0 >= PERSIST_BASE || (kv.0 as usize) < self.checkpoint.3 {
             return kv;
@@ -2201,7 +2229,7 @@ impl Exprs {
             self.spill_app_table();
         }
         self.checkpoint_index.take();
-        self.checkpoint = (self.nodes.len(), self.bignats.len(), self.strs.len(), self.kvs.len());
+        self.checkpoint = (self.nodes.len(), self.bignats.len(), self.strs.len(), self.kvs.len(), self.byte_arrays.len());
         self.local_has_closed = self.checkpoint.0 > 0;
         self.clear_front();
         self.clear_app_table(self.checkpoint.0 == 0);
@@ -2211,7 +2239,7 @@ impl Exprs {
         for w in self.owned_words.drain(..) {
             self.owned[w as usize] = 0;
         }
-        let (n, b, s, k) = self.checkpoint;
+        let (n, b, s, k, ba) = self.checkpoint;
         self.local_has_closed = n > 0;
         self.nodes.truncate(n);
         self.properties.truncate(n);
@@ -2240,6 +2268,7 @@ impl Exprs {
         self.bignats.truncate(b);
         self.strs.truncate(s);
         self.kvs.truncate(k);
+        self.byte_arrays.truncate(ba);
     }
 
     pub(crate) fn release_file_pages(&mut self) {

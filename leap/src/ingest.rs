@@ -176,7 +176,7 @@ impl Builder {
                 let l = self.lasting_level(l);
                 self.levels.push(l);
             }
-            t @ 10..=21 => {
+            t @ 10..=22 => {
                 let e = self.expr_record(t, r);
                 self.exprs.push(e);
             }
@@ -222,8 +222,16 @@ impl Builder {
                     let (nparams, nindices) = (r.u32(), r.u32());
                     let (all, ctors) = (self.decl_names(r), self.decl_names(r));
                     let nnested = r.u32();
-                    let (is_rec, reflexive, unsafe_) = (r.bool(), r.bool(), r.bool());
-                    let kind = Kind::Induct { nparams, nindices, all, ctors, is_rec, reflexive, nnested };
+                    let is_rec = r.bool();
+                    let unsafe_ = r.bool();
+                    let flags = crate::env::InductFlags {
+                        is_impredicative: r.bool(),
+                        is_k: r.bool(),
+                        has_projections: r.bool(),
+                        has_eta: r.bool(),
+                        has_large_elim: r.bool(),
+                    };
+                    let kind = Kind::Induct { nparams, nindices, all, ctors, is_rec, flags, nnested };
                     self.add(Const { name, lparams, ty, kind, unsafe_ });
                 }
                 for _ in 0..r.u() {
@@ -322,6 +330,11 @@ impl Builder {
                 let i = self.st.ex.strs.intern(s);
                 E::Str(if self.persist { self.st.ex.persist_str(i) } else { i })
             }
+            22 => {
+                let bytes = r.bytes().to_vec().into_boxed_slice();
+                let i = self.st.ex.byte_arrays.intern(bytes);
+                E::ByteArray(if self.persist { self.st.ex.persist_byte_array(i) } else { i })
+            }
             14 => E::Sort(self.level(r)),
             15 => {
                 let n = self.decl_name(r);
@@ -413,8 +426,18 @@ pub fn build(dir: &std::path::Path, snap: &std::path::Path) -> (Store, Env, Vec<
             }
         }
         let st = &b.st;
-        let bounds = [st.names.len(), st.names.sym_count(), st.lv.len(), st.lv.list_len(), st.ex.len(), st.ex.bignats.len(), st.ex.strs.len(), b.consts.len()];
-        recs.push(ModuleRec { hash: hashes[i], bounds: bounds.map(|x| x as u32) });
+        let bounds = [
+            st.names.len(),
+            st.names.sym_count(),
+            st.lv.len(),
+            st.lv.list_len(),
+            st.ex.len(),
+            st.ex.bignats.len(),
+            st.ex.strs.len(),
+            b.consts.len(),
+            st.ex.byte_arrays.len(),
+        ];
+        recs.push(ModuleRec { hash: hashes[i], bounds: bounds.map(|x| x as u32), _pad: 0 });
     }
     // The table of the snapshot's terms is the one a full build makes: its prefix's with the new terms inserted in
     // order, when it keeps its size.

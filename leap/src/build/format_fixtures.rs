@@ -111,7 +111,7 @@ fn constants() {
         c(n(&mut st, "Quot.mk"), &[u], sort, Kind::Quot(1)),
         c(n(&mut st, "Quot.lift"), &[u, v], sort, Kind::Quot(2)),
         c(n(&mut st, "Quot.ind"), &[u], sort, Kind::Quot(3)),
-        c(ind, &[u], sort, Kind::Induct { nparams: 1, nindices: 0, all: vec![ind], ctors: vec![mk], is_rec: true, reflexive: true, nnested: 2 }),
+        c(ind, &[u], sort, Kind::Induct { nparams: 1, nindices: 0, all: vec![ind], ctors: vec![mk], is_rec: true, flags: crate::env::InductFlags { is_impredicative: true, has_large_elim: true, ..Default::default() }, nnested: 2 }),
         c(mk, &[u], pi, Kind::Ctor { induct: ind, cidx: 0, nparams: 1, nfields: 2 }),
         c(rec, &[u, v], pi, Kind::Rec { all: vec![ind], nparams: 1, nindices: 0, nmotives: 1, nminors: 1,
             rules: vec![RecRule { ctor: mk, nfields: 2, rhs: lam }], k: true }),

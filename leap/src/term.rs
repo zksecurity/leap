@@ -121,6 +121,7 @@ impl Store {
                 E::Let(x, t, v, b, nd) => E::Let(x, p(t), p(v), p(b), nd),
                 E::BigNat(i) => E::BigNat(self.ex.persist_bignat(i)),
                 E::Str(i) => E::Str(self.ex.persist_str(i)),
+                E::ByteArray(i) => E::ByteArray(self.ex.persist_byte_array(i)),
                 E::Proj(s, i, y) => {
                     let y = p(y);
                     E::Proj(s, self.ex.persist_proj_index(i), y)
@@ -213,8 +214,18 @@ impl Store {
             _ => None,
         }
     }
+    /// Lean 4.38's `smartUnfoldingMatchInputs?`: `Some(None)` for `sunfoldMatch := true` (mask 0),
+    /// `Some(Some(inputs))` for `sunfoldMatchInputs := inputs`, else `None`.
+    pub fn smart_unfolding_match_inputs(&self, kv: KV) -> Option<Option<&num_bigint::BigUint>> {
+        match self.kv_entries(kv) {
+            [(key, KVal::Bool(true))] if self.names.prefix(*key).is_anon() && self.names.last_str(*key) == Some("sunfoldMatch") => Some(None),
+            [(key, KVal::Nat(inputs))] if self.names.prefix(*key).is_anon() && self.names.last_str(*key) == Some("sunfoldMatchInputs") => Some(Some(inputs)),
+            _ => None,
+        }
+    }
     pub fn is_exported_mdata(&self, kv: KV) -> bool {
         matches!(self.annotation_key(kv), Some("borrowed" | "noindex" | "sunfoldMatch" | "sunfoldMatchAlt" | "_inaccessible"))
+            || self.smart_unfolding_match_inputs(kv).is_some()
     }
     /// Whether `kv` is the compiler's `borrowed` annotation (`@&`), as Lean's `isMarkedBorrowed` reads it.
     pub fn is_borrowed(&self, kv: KV) -> bool {
@@ -303,6 +314,7 @@ impl Store {
             (E::BigNat(a), E::BigNat(b)) => self.ex.bignats[a as usize] == self.ex.bignats[b as usize],
             (E::Nat(a), E::BigNat(b)) | (E::BigNat(b), E::Nat(a)) => self.ex.bignats[b as usize].to_u64() == Some(a),
             (E::Str(a), E::Str(b)) => self.ex.strs[a as usize] == self.ex.strs[b as usize],
+            (E::ByteArray(a), E::ByteArray(b)) => self.ex.byte_arrays[a as usize] == self.ex.byte_arrays[b as usize],
             _ => false,
         }
     }

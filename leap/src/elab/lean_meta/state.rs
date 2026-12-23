@@ -4315,7 +4315,7 @@ mod prefix_tests {
                 assert_eq!(rt.elab().m.ctx_named(c3), rt.elab().m.ctx_named(c2));
                 // A context that renames an earlier declaration keeps the last slot, and only the prefix before it.
                 let w = persistent("w");
-                let renamed = lean_rt::calls::lctx_set_user_name(rt, l2.clone(), ids[0].clone(), w).unwrap();
+                let renamed = lean_rt::calls::lctx_set_user_name(rt, l2.clone(), ids[0].borrow(), w).unwrap();
                 assert_eq!(rt.host.sync.converted_prefix(&slots(renamed.borrow())), Some((40, c0)));
                 let c4 = to_ctx(rt, renamed.borrow().erase()).unwrap();
                 let named = rt.elab().m.ctx_named(c4);

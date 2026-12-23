@@ -260,11 +260,11 @@ fn offset_pattern_parts<'a, C: Core>(rt: &mut Rt<H<C>>, p: Ref<'a, lean::Expr>) 
     Ok(Some((a1.arg(rt)?, k.val())))
 }
 
-/// `Grind.Context.ematchDiag`: 12 object fields followed by 5 Bool scalar fields (`anchors`, `cheapCases`,
-/// `reportMVarIssue`, `debug`, `ematchDiag`). Falls back to `true` if layout ever differs.
+/// `Grind.Context.ematchDiag`: 13 object fields followed by 6 Bool scalar fields (`filterFacts`, `anchors`,
+/// `cheapCases`, `reportMVarIssue`, `debug`, `ematchDiag`). Falls back to `true` if layout ever differs.
 #[inline(always)]
 fn ematch_diag_enabled(grind_ctx: Ref<'_>) -> bool {
-    grind_ctx.num_objs() != 12 || grind_ctx.scalar_field::<u8>(12, 4) != 0
+    grind_ctx.num_objs() != 13 || grind_ctx.scalar_field::<u8>(13, 5) != 0
 }
 
 fn after_source<C: Core>(

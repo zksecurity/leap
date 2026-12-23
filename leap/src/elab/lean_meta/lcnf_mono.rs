@@ -1870,7 +1870,7 @@ impl<'a> ExtractClosedCtx<'a> {
     ) -> MonoR<bool> {
         match val.view() {
             LcnfLetValueView::Lit(l) => match l.value().view() {
-                LcnfLitValueView::Str(_) => Ok(true),
+                LcnfLitValueView::Str(_) | LcnfLitValueView::ByteArray(_) => Ok(true),
                 LcnfLitValueView::Nat(n) => {
                     if !is_root {
                         Ok(true)

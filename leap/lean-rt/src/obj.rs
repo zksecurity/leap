@@ -5,7 +5,6 @@
 //! start with Lean's header; a reference count of 0 marks a persistent object (from an image, or a
 //! cached constant), which reference counting never touches.
 use num_bigint::BigInt;
-use num_traits::ToPrimitive;
 use std::alloc::{Layout, alloc, dealloc};
 use std::ptr;
 use std::sync::atomic::{AtomicU16, AtomicI32, AtomicPtr, AtomicUsize, Ordering};
@@ -120,20 +119,6 @@ struct ExternalFieldsHeader {
     fields: [AtomicPtr<Header>; EXTERNAL_FIELD_COUNT],
 }
 
-#[repr(C)]
-struct MpzOurHeader {
-    header: Header,
-    value: BigInt,
-}
-
-#[repr(C)]
-struct MpzGmpHeader {
-    header: Header,
-    _alloc: i32,
-    size: i32,
-    _ptr: usize,
-}
-
 const _: () = {
     assert!(std::mem::size_of::<Header>() == layout::HEADER as usize);
     assert!(std::mem::offset_of!(ArrayHeader, size) == layout::ARRAY_SIZE as usize);
@@ -155,9 +140,6 @@ const _: () = {
     assert!(std::mem::size_of::<ExternalHeader>() == 24);
     assert!(std::mem::offset_of!(ExternalFieldsHeader, tag) == layout::EXTERNAL_TAG as usize);
     assert!(std::mem::offset_of!(ExternalFieldsHeader, fields) == layout::EXTERNAL_FIELDS as usize);
-    assert!(std::mem::offset_of!(MpzOurHeader, value) == layout::HEADER as usize);
-    assert!(std::mem::offset_of!(MpzGmpHeader, size) == 12);
-    assert!(std::mem::size_of::<MpzGmpHeader>() == 24);
 };
 
 /// A Lean value: an object pointer or a boxed scalar.
@@ -170,15 +152,11 @@ pub const ARRAY: u8 = 246;
 pub const STRUCT_ARRAY: u8 = 247;
 pub const SCALAR_ARRAY: u8 = 248;
 pub const STRING: u8 = 249;
-pub const MPZ: u8 = 250;
+// 250 is unused (formerly `LeanMPZ`; Lean 4.38 represents big `Nat`/`Int` as `SCALAR_ARRAY` bytes).
 pub const THUNK: u8 = 251;
 pub const TASK: u8 = 252;
 pub const REF: u8 = 253;
 pub const EXTERNAL: u8 = 254;
-
-/// `m_other` of a big number allocated here (its payload is a `BigInt`), as opposed to one of an image
-/// (GMP's layout).
-const MPZ_OURS: u8 = 0xab;
 
 #[inline(always)]
 pub fn is_scalar(o: O) -> bool {
@@ -1164,20 +1142,52 @@ fn alloc_external_fields(kind: usize, data: usize, tag: usize) -> O {
     p.cast()
 }
 
-/// A big number (`Nat` beyond `2^63 - 1`, `Int` beyond 32 bits).
-fn alloc_mpz(v: BigInt, permanent: bool) -> O {
-    let sz = std::mem::size_of::<MpzOurHeader>();
-    let p = if permanent { permanent_alloc(sz) } else { count_object(); raw_alloc(sz) } as *mut MpzOurHeader;
-    // SAFETY: `p` is a fresh exclusive cell of `size_of::<MpzOurHeader>()` bytes.
-    unsafe {
-        p.write(MpzOurHeader { header: Header::new(if permanent { 0 } else { 1 }, 0, MPZ_OURS, MPZ), value: v });
+/// Encode a big integer into Lean 4.38's `ByteArray` (`SCALAR_ARRAY`, `elem_size = 1`) layout:
+/// little-endian 64-bit magnitude limbs (`8 * k` bytes), plus a trailing `1u8` when negative.
+fn big_int_bytes(v: &BigInt) -> smallvec::SmallVec<[u8; 32]> {
+    let mut out = smallvec::SmallVec::<[u8; 32]>::new();
+    let (sign, limbs) = v.to_u64_digits();
+    for l in limbs {
+        out.extend_from_slice(&l.to_le_bytes());
     }
-    p.cast()
+    if sign == num_bigint::Sign::Minus {
+        out.push(1);
+    }
+    out
 }
 
-/// A persistent big-number object (`MPZ`) for runtime caches, allocated without charging heartbeats.
+/// Allocate a byte `SCALAR_ARRAY` (`elem_size = 1`) holding `bytes`, permanent (`rc = 0`) or owned (`rc = 1`).
+fn alloc_sarray_bytes(bytes: &[u8], permanent: bool) -> O {
+    let sz = layout::ARRAY_DATA as usize + bytes.len();
+    let p = if permanent { permanent_alloc(sz) } else { count_object(); raw_alloc(sz) };
+    // SAFETY: `p` is a fresh exclusive cell of `ARRAY_DATA + bytes.len()` bytes.
+    unsafe {
+        (p as *mut ArrayHeader).write(ArrayHeader {
+            header: Header::new(if permanent { 0 } else { 1 }, 0, 1, SCALAR_ARRAY),
+            size: bytes.len(),
+            capacity: bytes.len(),
+        });
+        if !bytes.is_empty() {
+            ptr::copy_nonoverlapping(bytes.as_ptr(), (p as *mut u8).add(layout::ARRAY_DATA as usize), bytes.len());
+        }
+    }
+    p
+}
+
+/// A big number (`Nat` beyond `2^63 - 1`, `Int` beyond 32 bits), stored as a byte `SCALAR_ARRAY`.
+fn alloc_big_int(v: BigInt, permanent: bool) -> O {
+    let bytes = big_int_bytes(&v);
+    alloc_sarray_bytes(&bytes, permanent)
+}
+
+/// A persistent big-number object (`SCALAR_ARRAY`) for runtime caches, allocated without charging heartbeats.
 pub fn cached_big_int(v: BigInt) -> Ref<'static> {
-    Ref(alloc_mpz(v, true), std::marker::PhantomData)
+    Ref(alloc_big_int(v, true), std::marker::PhantomData)
+}
+
+/// A persistent `ByteArray` (`SCALAR_ARRAY`, `elem_size = 1`) for runtime caches, allocated without charging heartbeats.
+pub fn cached_byte_array(bytes: &[u8]) -> Ref<'static> {
+    Ref(alloc_sarray_bytes(bytes, true), std::marker::PhantomData)
 }
 
 
@@ -1234,7 +1244,7 @@ impl<T> PublishedObj<T> {
             if o.is_scalar() || o.is_persistent() || !seen.insert(o.addr()) { continue; }
             match o.object_kind() {
                 ObjKind::Ctor(_) | ObjKind::Array => stack.extend(o.children()),
-                ObjKind::String | ObjKind::ScalarArray | ObjKind::BigNum => {}
+                ObjKind::String | ObjKind::ScalarArray => {}
                 k => return Err(format!("cannot publish {k:?} across runtimes")),
             }
         }
@@ -1302,10 +1312,10 @@ impl Obj {
     pub fn string(s: &str) -> Obj {
         Obj(alloc_string_cap(s.as_bytes(), s.len() + 1, s.chars().count()), std::marker::PhantomData)
     }
-    /// A big-number object (`MPZ`) holding `v`.
+    /// A big-number object (`SCALAR_ARRAY` byte representation) holding `v`.
     #[inline(always)]
     pub fn big_int(v: BigInt) -> Obj {
-        Obj(alloc_mpz(v, false), std::marker::PhantomData)
+        Obj(alloc_big_int(v, false), std::marker::PhantomData)
     }
     /// An array of `items`, which it takes over.
     pub fn array(items: impl ExactSizeIterator<Item = Obj>) -> Obj {
@@ -1799,8 +1809,6 @@ pub enum ObjKind {
     StructArray,
     ScalarArray,
     String,
-    /// A natural number or integer too large for a scalar.
-    BigNum,
     Thunk,
     Task,
     Ref,
@@ -2170,11 +2178,6 @@ impl<T> Clone for Ref<'_, T> {
 
 impl<T> Copy for Ref<'_, T> {}
 
-enum MpzRef<'a> {
-    Ours(&'a BigInt),
-    Gmp { size: i32, limbs: &'a [u64] },
-}
-
 impl<'a> Ref<'a> {
     /// Checked `ExternalHeader` view of a live `EXTERNAL` object.
     #[inline(always)]
@@ -2205,24 +2208,6 @@ impl<'a> Ref<'a> {
         if h.tag != EXTERNAL || h.other != EXTERNAL_FIELDS { return None; }
         // SAFETY: `self` is a live `EXTERNAL_FIELDS` object initialized as `ExternalFieldsHeader`.
         Some(unsafe { &*(self.0 as *const ExternalFieldsHeader) })
-    }
-    /// Checked `MPZ` view of a live big-number object (either our `BigInt` or GMP's layout).
-    #[inline(always)]
-    fn mpz_parts(self) -> Option<MpzRef<'a>> {
-        let h = self.header()?;
-        if h.tag != MPZ { return None; }
-        // SAFETY: `self` is a live `MPZ` object holding either `MpzOurHeader` (`other == MPZ_OURS`) or
-        // `MpzGmpHeader` followed by `|size|` 64-bit limbs.
-        unsafe {
-            if h.other == MPZ_OURS {
-                Some(MpzRef::Ours(&(*(self.0 as *const MpzOurHeader)).value))
-            } else {
-                let gmp = &*(self.0 as *const MpzGmpHeader);
-                let n = gmp.size.unsigned_abs() as usize;
-                let limbs = std::slice::from_raw_parts((self.0 as *const u8).add(std::mem::size_of::<MpzGmpHeader>()) as *const u64, n);
-                Some(MpzRef::Gmp { size: gmp.size, limbs })
-            }
-        }
     }
     /// Record field `i` of an `EXTERNAL_FIELDS` object (no-op for other externals or shared ones).
     #[inline(always)]
@@ -2668,7 +2653,6 @@ impl<'a, T> Ref<'a, T> {
             STRUCT_ARRAY => ObjKind::StructArray,
             SCALAR_ARRAY => ObjKind::ScalarArray,
             STRING => ObjKind::String,
-            MPZ => ObjKind::BigNum,
             THUNK => ObjKind::Thunk,
             TASK => ObjKind::Task,
             REF => ObjKind::Ref,
@@ -2692,7 +2676,6 @@ impl<'a, T> Ref<'a, T> {
                 CLOSURE => 24 + 8 * r.closure_parts().expect("closure").0.fixed as usize,
                 PROMISE | REF | THUNK | TASK => if h.other == CELL_CONTEXT_MARK { 32 } else { 24 },
                 EXTERNAL => h.size() as usize,
-                MPZ => 8 + std::mem::size_of::<BigInt>(),
                 t => unreachable!("byte size of an object with tag {t}"),
             }
         };
@@ -3132,7 +3115,7 @@ fn mark_mt_inner(o: O) {
     if root_count <= 0 && !matches!(root_h.tag, TASK | PROMISE) { return; }
     let root_t = root_h.tag;
     if root_count > 0 && ((root_t <= MAX_CTOR_TAG && root_h.other == 0)
-        || matches!(root_t, STRING | MPZ | SCALAR_ARRAY))
+        || matches!(root_t, STRING | SCALAR_ARRAY))
     {
         root_h.rc.store(-root_count, Ordering::Relaxed);
         return;
@@ -3188,7 +3171,7 @@ fn mark_mt_inner(o: O) {
                             continue;
                         }
                         let ct = ch.tag;
-                        if (ct <= MAX_CTOR_TAG && ch.other == 0) || matches!(ct, STRING | MPZ | SCALAR_ARRAY) {
+                        if (ct <= MAX_CTOR_TAG && ch.other == 0) || matches!(ct, STRING | SCALAR_ARRAY) {
                             ch.rc.store(-cc, Ordering::Relaxed);
                             continue;
                         }
@@ -3228,7 +3211,7 @@ fn mark_mt_inner(o: O) {
                             continue;
                         }
                         let ct = ch.tag;
-                        if (ct <= MAX_CTOR_TAG && ch.other == 0) || matches!(ct, STRING | MPZ | SCALAR_ARRAY) {
+                        if (ct <= MAX_CTOR_TAG && ch.other == 0) || matches!(ct, STRING | SCALAR_ARRAY) {
                             ch.rc.store(-cc, Ordering::Relaxed);
                             continue;
                         }
@@ -3282,7 +3265,7 @@ pub fn mark_persistent(o: O) {
     if root_count == 0 { return; }
     let root_t = root_h.tag;
     if root_count > 0 && ((root_t <= MAX_CTOR_TAG && root_h.other == 0)
-        || matches!(root_t, STRING | MPZ | SCALAR_ARRAY))
+        || matches!(root_t, STRING | SCALAR_ARRAY))
     {
         root_h.rc.store(0, Ordering::Relaxed);
         return;
@@ -3355,7 +3338,7 @@ pub fn mark_persistent(o: O) {
                     if cc == 0 { continue; }
                     if cc > 0 {
                         let ct = ch.tag;
-                        if (ct <= MAX_CTOR_TAG && ch.other == 0) || matches!(ct, STRING | MPZ | SCALAR_ARRAY) {
+                        if (ct <= MAX_CTOR_TAG && ch.other == 0) || matches!(ct, STRING | SCALAR_ARRAY) {
                             ch.rc.store(0, Ordering::Relaxed);
                             continue;
                         }
@@ -3781,9 +3764,7 @@ pub(crate) unsafe fn free_cell(o: O) {
     let sz = r.cell_size();
     // SAFETY: caller guarantees `o` is exclusively dead; drop any owned Rust payload before returning the cell of `sz` bytes.
     unsafe {
-        if tag == MPZ {
-            ptr::drop_in_place(&mut (*(o as *mut MpzOurHeader)).value);
-        } else if tag == EXTERNAL {
+        if tag == EXTERNAL {
             let (kind, data) = r.external_word().expect("an external");
             if let Some(class) = crate::capi::c_class(kind) {
                 (class.finalize)(data as *mut std::ffi::c_void);
@@ -4697,20 +4678,15 @@ impl Obj<crate::view::Array<Any>> {
 }
 
 impl<'a> Ref<'a> {
-    /// The value of a big number object (a `Nat` or `Int` too large for a scalar), `None` for another value.
+    /// The value of a big number object (a `Nat` or `Int` too large for a scalar, stored as a byte `SCALAR_ARRAY`),
+    /// `None` for another value.
     pub fn big_number(self) -> Option<BigInt> {
-        match self.mpz_parts()? {
-            MpzRef::Ours(v) => Some(v.clone()),
-            MpzRef::Gmp { size, limbs } => {
-                let mut digits = Vec::with_capacity(limbs.len() * 2);
-                for &l in limbs {
-                    digits.push(l as u32);
-                    digits.push((l >> 32) as u32);
-                }
-                let mag = num_bigint::BigUint::from_slice(&digits);
-                Some(BigInt::from_biguint(if size < 0 { num_bigint::Sign::Minus } else { num_bigint::Sign::Plus }, mag))
-            }
-        }
+        let (_, elem, bytes) = self.sarray_parts()?;
+        if elem != 1 { return None; }
+        let rem = bytes.len() & 7;
+        if rem > 1 || (rem == 1 && bytes[bytes.len() - 1] != 1) { return None; }
+        let mag = num_bigint::BigUint::from_bytes_le(&bytes[..bytes.len() - rem]);
+        Some(BigInt::from_biguint(if rem == 1 { num_bigint::Sign::Minus } else { num_bigint::Sign::Plus }, mag))
     }
 
     /// Conservative structural equality of two Lean values up to a bounded recursion depth.
@@ -4758,7 +4734,6 @@ impl<'a> Ref<'a> {
                     };
                     sa == sb
                 }
-                MPZ => a.big_number().is_some_and(|va| b.big_number().is_some_and(|vb| va == vb)),
                 CLOSURE => {
                     let (Some((ca, aa)), Some((cb, ab))) = (a.closure_parts(), b.closure_parts()) else {
                         return false;
@@ -4826,13 +4801,6 @@ impl<'a> Ref<'a> {
                     h.update(text.as_bytes());
                     true
                 }
-                MPZ => {
-                    let Some(v) = a.big_number() else { return false };
-                    let bytes = v.to_signed_bytes_le();
-                    h.update(&(bytes.len() as u64).to_le_bytes());
-                    h.update(&bytes);
-                    true
-                }
                 THUNK => a.thunk_value_ref().is_some_and(|v| go(v, h, next, budget)),
                 TASK => a.task_result().is_some_and(|v| go(v, h, next, budget)),
                 _ => false,
@@ -4844,20 +4812,25 @@ impl<'a> Ref<'a> {
     /// Read the whole value of a nonnegative, one-word big number without allocating.
     #[cold]
     pub(crate) fn mpz_to_u64(self) -> Option<u64> {
-        match self.mpz_parts().expect("a big number") {
-            MpzRef::Ours(v) => v.to_u64(),
-            MpzRef::Gmp { size: 0, .. } => Some(0),
-            MpzRef::Gmp { size: 1, limbs } => Some(limbs[0]),
-            MpzRef::Gmp { .. } => None,
+        let (_, elem, bytes) = self.sarray_parts().expect("a big number");
+        debug_assert_eq!(elem, 1);
+        if bytes.is_empty() {
+            Some(0)
+        } else if bytes.len() == 8 {
+            Some(u64::from_le_bytes(bytes.try_into().expect("8 bytes")))
+        } else {
+            None
         }
     }
     /// The low 64 bits of a nonnegative big number's value.
     #[cold]
     pub(crate) fn mpz_low_u64(self) -> u64 {
-        match self.mpz_parts().expect("a big number") {
-            MpzRef::Ours(v) => v.iter_u64_digits().next().unwrap_or(0),
-            MpzRef::Gmp { size: 0, .. } => 0,
-            MpzRef::Gmp { limbs, .. } => limbs[0],
+        let (_, elem, bytes) = self.sarray_parts().expect("a big number");
+        debug_assert_eq!(elem, 1);
+        if bytes.len() >= 8 {
+            u64::from_le_bytes(bytes[..8].try_into().expect("8 bytes"))
+        } else {
+            0
         }
     }
     /// Whether this container (`ARRAY`, `SCALAR_ARRAY`, or `STRING`) has its linearity mark set.
@@ -5209,6 +5182,15 @@ impl<E: crate::containers::Elem> Obj<crate::containers::ScalarArray<E>> {
         ah.size += 1;
         a
     }
+    /// Truncate to at most `n` elements, in place when exclusive.
+    pub(crate) fn sarray_shrink(self, n: usize) -> Self {
+        if n >= self.borrow().sarray_slice().len() {
+            return self;
+        }
+        let mut a = self.sarray_reserve(0);
+        a.sarray_parts_mut().0.size = n;
+        a
+    }
     /// Copy `len` elements from `src[src_off..]` to `self[dest_off..]`, growing if needed.
     pub(crate) fn sarray_copy_slice(self, src: Ref<'_, crate::containers::ScalarArray<E>>, src_off: usize, dest_off: usize, len: usize, exact: bool) -> Self {
         let ssz = src.sarray_slice().len();
@@ -5317,9 +5299,6 @@ fn share_equal(a: Ref<'_>, b: Ref<'_>) -> bool {
     if ha.tag != hb.tag {
         return false;
     }
-    if ha.tag == MPZ {
-        return a.big_number() == b.big_number();
-    }
     if ha.tag == CLOSURE {
         let (ca, args_a) = a.closure_parts().expect("closure");
         let (cb, args_b) = b.closure_parts().expect("closure");
@@ -5371,12 +5350,6 @@ fn share_hash(r: Ref<'_>) -> u64 {
         return r.0 as u64;
     };
     let t = h.tag;
-    if t == MPZ {
-        let (sign, digits) = r.big_number().expect("a big number").to_u32_digits();
-        let low = digits.first().copied().unwrap_or(0);
-        let low = if sign == num_bigint::Sign::Minus { low.wrapping_neg() } else { low };
-        return combine_hash(t as u64, low as u64);
-    }
     let seed = combine_hash(t as u64, h.other as u64) as u32 as u64;
     if t == CLOSURE {
         let (c, args) = r.closure_parts().expect("closure");
@@ -5415,8 +5388,7 @@ impl<'a> Ref<'a> {
                 dst
             }
             Some(STRING) => Obj(alloc_string_cap(self.bytes(), self.bytes().len() + 1, self.str_char_count()), std::marker::PhantomData),
-            Some(MPZ) => Obj::big_int(self.big_number().expect("a big number")),
-            _ => misuse("copying a value that is not a string, scalar array or big number", self.0),
+            _ => misuse("copying a value that is not a string or scalar array", self.0),
         }
     }
 }

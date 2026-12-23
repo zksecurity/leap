@@ -276,6 +276,10 @@ impl<E: Elem> Obj<ScalarArray<E>> {
     pub fn push(self, v: E) -> Self {
         self.sarray_push(v)
     }
+    /// `shrink`: truncated to at most `n` elements, in place when exclusive.
+    pub fn shrink(self, n: usize) -> Self {
+        self.sarray_shrink(n)
+    }
     /// `set!` without its panic: element `i` replaced by `v` when the array has one, else the array as it is.
     pub fn set(mut self, i: usize, v: E) -> Self {
         if i < self.borrow().len() {
@@ -345,7 +349,8 @@ fn checked_boxed(r: Ref<'_>, n: usize) {
 impl crate::verified::Shape for Int {
     fn shape<'a>(o: Ref<'a>, _: &mut crate::verified::Shapes<'a>) -> Result<(), String> {
         match crate::verified::Ctor::of(o) {
-            crate::verified::Ctor::Scalar(_) | crate::verified::Ctor::Other(MPZ) => Ok(()),
+            crate::verified::Ctor::Scalar(_) => Ok(()),
+            crate::verified::Ctor::Other(SCALAR_ARRAY) if o.is_scalar_array_of(1) && (o.scalar_array().1.len() & 7) <= 1 => Ok(()),
             c => Err(format!("an Int: {c}")),
         }
     }
@@ -488,8 +493,8 @@ macro_rules! plain_container {
 }
 plain_container! {
     [] Str, "a string", |o| !o.is_scalar() && o.tag() == STRING;
-    [] crate::view::Nat, "a natural number", |o| o.is_scalar() || o.tag() == MPZ;
-    [] Int, "an integer", |o| o.is_scalar() || o.tag() == MPZ;
+    [] crate::view::Nat, "a natural number", |o| o.is_scalar() || (o.is_scalar_array_of(1) && (o.scalar_array().1.len() & 7) == 0);
+    [] Int, "an integer", |o| o.is_scalar() || (o.is_scalar_array_of(1) && (o.scalar_array().1.len() & 7) <= 1);
     [] Array<Any>, "an array", |o| !o.is_scalar() && o.tag() == ARRAY;
     [E: Elem] ScalarArray<E>, "a scalar array of its element size", |o| o.is_scalar_array_of(size_of::<E>());
     [T: ExternalKind] External<T>, "an external object of its kind", |o| o.external::<T>().is_some();

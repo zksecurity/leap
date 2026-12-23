@@ -1481,6 +1481,10 @@ impl Fl<'_> {
                     self.wide(WideOp::IsShared { x, y: *y })
                 }
             }
+            Expr::Lit(Lit::ByteArray(b)) => {
+                let v = b.addr() as u64;
+                if let Some(x) = u16_opt(x) { Op::Val { x, v } } else { self.wide(WideOp::Val { x, v }) }
+            }
         };
         self.op(o);
     }

@@ -168,8 +168,15 @@ fn constant<C: Core>(h: &mut H<C>, info: Ref<lean::ConstantInfo>) -> Result<Cons
         }
         V::InductInfo(c) => {
             let v = c.val();
+            let flags = crate::env::InductFlags {
+                is_impredicative: v.is_impredicative(),
+                is_k: v.is_k(),
+                has_projections: v.has_projections(),
+                has_eta: v.has_eta(),
+                has_large_elim: v.has_large_elim(),
+            };
             (Kind::Induct { nparams: count(v.num_params(), "numParams")?, nindices: count(v.num_indices(), "numIndices")?,
-                all: names(h, v.all()), ctors: names(h, v.ctors()), is_rec: v.is_rec(), reflexive: v.is_reflexive(),
+                all: names(h, v.all()), ctors: names(h, v.ctors()), is_rec: v.is_rec(), flags,
                 nnested: count(v.num_nested(), "numNested")? }, v.is_unsafe())
         }
         V::CtorInfo(c) => {

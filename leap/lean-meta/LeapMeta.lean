@@ -1503,20 +1503,23 @@ def inductiveUniverseWarning (s : FrameSpec) (levels : Array Level) : IO (Out Un
   logWarning <| m!"Inferred universe level for type may be unnecessarily high. The inferred resulting universe is{indentD <| mkSort result}\nbut it possibly could be{indentD <| mkSort ideal}\nExplicitly providing a resulting universe with no metavariables will silence this warning."
     ++ .note m!"The elaborated resulting universe after constructor elaboration is{indentD <| mkSort u}\nThe inference algorithm attempts to compute the smallest level for `{r}` such that all universe constraints for all constructor fields are satisfied, with some approximations. The following derived constraint(s) are the cause of this possible unnecessarily high universe:{MessageData.joinSep constraints.toList ""}\nFor example, if the resulting universe is of the form `Sort (?r + 1)` and a constructor field is in universe `Sort u`, the constraint `u ≤ ?r + 1` leads to the unnecessarily high resulting universe `Sort (u + 1)`. Using `Sort (max 1 u)` avoids this universe bump, if using it is possible."
 
-/-- `addDecl`'s `warnIfUsesSorry (decl)`: under `Elab.async`, a single definition, theorem, opaque or axiom is checked
-in a task (`addDeclCore`'s `addConstAsync` cases) whose snapshot has the warning, logged on top of the messages so
-far (`wrapAsyncAsSnapshot`'s `markAllReported`); other declarations are checked in place. -/
+/-- `addDecl`'s `warnIfUsesSorry (decl)` and `checkTrustEvalAsAxioms (decl)`: under `Elab.async`, a single
+definition, theorem, opaque or axiom is checked in a task (`addDeclCore`'s `addConstAsync` cases) whose snapshot
+has the warning/error, logged on top of the messages so far (`wrapAsyncAsSnapshot`'s `markAllReported`); other
+declarations are checked in place. -/
 def addDeclWarnIfUsesSorry (markerId : Nat) (decl : Declaration) : CoreM Bool := do
   let inTask := Elab.async.get (← getOptions) && match decl with
     | .thmDecl _ | .defnDecl _ | .mutualDefnDecl [_] | .opaqueDecl _ | .axiomDecl _ => true
     | _ => false
   unless inTask do
     warnIfUsesSorry decl
+    checkTrustEvalAsAxioms decl
     return false
   let messages := (← get).messages
   modify fun s => { s with messages := messages.markAllReported }
   try
     warnIfUsesSorry decl
+    checkTrustEvalAsAxioms decl
     let logged := (← get).messages
     if logged.hasUnreported then
       let diagnostics ← Language.Snapshot.Diagnostics.ofMessageLog logged
@@ -1525,6 +1528,41 @@ def addDeclWarnIfUsesSorry (markerId : Nat) (decl : Declaration) : CoreM Bool :=
     return false
   finally
     modify fun s => { s with messages }
+
+/-- `addDecl`'s `checkTrustEvalAsAxioms` for declarations added by the native elaborator whose expressions mention
+native computation axioms (`isNativeComputationAxiomName`). -/
+def nativeCheckTrustEvalAsAxioms (s : FrameSpec) (declNames : Array Name) (axs : Array Name) : IO (Out Unit) :=
+  runFrame s do
+    if trustEvalAsAxioms.get (← getOptions) || axs.isEmpty then
+      return
+    let refs := nativeComputationRefExt.getState (← getEnv)
+    let names := declNames.toList.map (privateToUserName ·.eraseMacroScopes)
+    let isLocal (ax : Name) : Bool := Id.run do
+      let some p := nativeComputationAxiomPrefix? ax | return false
+      return names.any (privateToUserName p).isPrefixOf
+    let mut byRef : Array (Syntax × Array Name) := #[]
+    for ax in axs do
+      let some ref := if isLocal ax then refs.find? ax else none | continue
+      let key := (ref.getPos?, ref.getTailPos?)
+      if let some i := byRef.findIdx? (fun (r, _) => key.1.isSome && (r.getPos?, r.getTailPos?) == key) then
+        byRef := byRef.modify i fun (r, axs) => (r, axs.push ax)
+      else
+        byRef := byRef.push (ref, #[ax])
+    for (ref, axs) in byRef do
+      let axsMsg := MessageData.joinSep (axs.toList.map (m!"`{.ofConstName ·}`")) ", "
+      let axsMsg := if axs.size == 1 then m!"the axiom {axsMsg}" else m!"the axioms {axsMsg}"
+      logErrorAt ref m!"`{ref}` uses native computation, which requires trusting the Lean \
+        compiler\n\n\
+        It proves the goal by evaluating code like `#eval` does, following `@[implemented_by]` and \
+        `@[extern]` implementations, and asserting the result as a new axiom, instead of \
+        constructing a proof that the kernel can check. Relying on such a proof means trusting the \
+        Lean compiler and all `@[implemented_by]` and `@[extern]` implementations involved, \
+        including those introduced by `unsafe` terms, in addition to the kernel. `#print axioms` \
+        lists {axsMsg} for this declaration and every declaration depending on it, and \
+        `lake comparator` and `lake check` fail on them.\n\n\
+        If this is acceptable, native computation can be allowed for a single declaration using \
+        `set_option trustEvalAsAxioms true in`, or for an entire project by setting \
+        `trustEvalAsAxioms` to `true` in the `leanOptions` of the Lake package configuration."
 
 /-- The kernel's refusal of a declaration it checked after the command that added it (`addDeclCore`'s checking task):
 `Kernel.Exception.toMessageData` of `kernelException`, logged as an error at the reference. -/
@@ -1983,9 +2021,10 @@ structure DoControlResult where
 def runDoControlInfo (s : FrameSpec) : IO (Out DoControlResult) := runFrame s do
   markTermStateRoot
   let kind := s.ref.getKind
+  let cache ← Do.ControlInfoCache.new
   for handler in Do.controlInfoElemAttribute.getEntries (← getEnv) kind do
     let result ← catchInternalId unsupportedSyntaxExceptionId
-      (some <$> handler.value ⟨s.ref⟩) (fun _ => pure none)
+      (some <$> handler.value ⟨s.ref⟩ cache) (fun _ => pure none)
     if let some info := result then
       return ⟨info.numRegularExits, info.reassigns.toList.toArray, info.breaks, info.continues,
         info.returnsEarly, info.noFallthrough⟩
@@ -1998,19 +2037,23 @@ opaque runNativeDoAction (id : Nat) (reader : @& Do.Context) (arg : Option Expr)
 
 def nativeDoReader (m : Expr) (u v : Level) (muts : Array Do.MutVar) (blockType retType : Expr)
     (retId : Nat) (breakId continueId : Option Nat) (liveness : Do.CodeLiveness)
-    (ops : Option Do.DoOpsRef) : Do.Context :=
+    (ops : Option Do.DoOpsRef) : BaseIO Do.Context := do
   let cont : Do.ContInfo := {
     returnCont := ⟨retType, fun value reader => runNativeDoAction retId reader (some value)⟩
     breakCont := breakId.map fun id reader => runNativeDoAction id reader none
     continueCont := continueId.map fun id reader => runNativeDoAction id reader none
   }
-  { monadInfo := { m, u, v }
+  let controlInfoCache ← Do.ControlInfoCache.new
+  return {
+    monadInfo := { m, u, v }
     mutVars := muts
     mutVarDefs := muts.foldl (fun defs mutVar => defs.insert mutVar.getId mutVar) {}
     doBlockResultType := blockType
     contInfo := cont.toContInfoRef
     deadCode := liveness
-    ops := ops.getD Do.DoOps.default.toDoOpsRef }
+    ops := ops.getD Do.DoOps.default.toDoOpsRef
+    controlInfoCache
+  }
 
 def runDoAction (s : FrameSpec) (reader : Do.Context) (action : Do.DoElabM Expr) : IO (Out Expr) :=
   runFrame s do
@@ -2036,7 +2079,8 @@ def doIsPure (ops : Do.DoOpsRef) (value : Expr) : Option Expr :=
 abbrev DoBuiltinTable := KeyedDeclsAttribute.Table Do.DoElab
 
 def doElemBuiltinTable : IO DoBuiltinTable := do
-  return ← Do.doElemElabAttribute.tableRef.get
+  return (← Do.doElemElabAttribute.builtinsRef.get).reverse.foldl (init := {}) fun table v =>
+    table.insert v.key (v :: table.findD v.key [])
 
 private def isDoBuiltin (builtins : DoBuiltinTable) (kind decl : Name) : Bool :=
   (builtins.findD kind []).any (·.declName == decl)
@@ -2517,6 +2561,7 @@ def keyToString : DiscrTree.Key → String
   | .fvar .. => "fvar"
   | .lit (.natVal v) => s!"lit:{v}"
   | .lit (.strVal v) => s!"lit:{v.quote}"
+  | .lit (.byteArrayVal v) => s!"lit:{reprStr v}"
   | .star => "*"
   | .other => "other"
   | .arrow => "arrow"
@@ -2903,6 +2948,7 @@ partial def exprJson : Expr → Json
   | .letE _ t v b _ => Json.mkObj [("letE", Json.arr #[exprJson t, exprJson v, exprJson b])]
   | .lit (.natVal k) => Json.mkObj [("natVal", toString k)]
   | .lit (.strVal s) => Json.mkObj [("strVal", s)]
+  | .lit (.byteArrayVal b) => Json.mkObj [("byteArrayVal", Json.arr (b.data.map fun x => (x.toNat : Json)))]
   | .mdata d e =>
     let data := d.entries.toArray.map fun (k, v) =>
       let v := match v with
@@ -2923,6 +2969,7 @@ def headJson : HeadIndex → Json
   | .proj s i => Json.mkObj [("proj", Json.arr #[nameToJson s, i])]
   | .lit (.natVal k) => Json.mkObj [("lit", toString k)]
   | .lit (.strVal s) => Json.mkObj [("lit", s)]
+  | .lit (.byteArrayVal b) => Json.mkObj [("lit", Json.arr (b.data.map fun x => (x.toNat : Json)))]
   | .fvar _ => "fvar"
   | .mvar _ => "mvar"
   | .sort => "sort"
@@ -4687,15 +4734,15 @@ partial def irVia (d : IR.Decl) : Option String :=
   | .extern .. => none
 where
   reduced (r : Name) : IR.FnBody → Option (Array IR.Arg)
-    | .vdecl _ _ (.fap c ys) b => if c == r then some ys else reduced r b
+    | .vdecl _ _ (.fap c ys _) b => if c == r then some ys else reduced r b
     | .jdecl _ _ v b => reduced r v <|> reduced r b
     | .case _ _ _ alts => alts.findSome? (reduced r ·.body)
     | b => if b.isTerminal then none else reduced r b.body
 
 /-- The IR function body `b` with the functions it calls and partially applies renamed by `r`. -/
 partial def renameIRBody (r : Name → Name) : IR.FnBody → IR.FnBody
-  | .vdecl x ty (.fap c ys) b => .vdecl x ty (.fap (r c) ys) (renameIRBody r b)
-  | .vdecl x ty (.pap c ys) b => .vdecl x ty (.pap (r c) ys) (renameIRBody r b)
+  | .vdecl x ty (.fap c ys m) b => .vdecl x ty (.fap (r c) ys m) (renameIRBody r b)
+  | .vdecl x ty (.pap c ys m) b => .vdecl x ty (.pap (r c) ys m) (renameIRBody r b)
   | .vdecl x ty e b => .vdecl x ty e (renameIRBody r b)
   | .jdecl j xs v b => .jdecl j xs (renameIRBody r v) (renameIRBody r b)
   | .set x i y b => .set x i y (renameIRBody r b)
@@ -5209,7 +5256,7 @@ private def useArg (acc : Uses) : Arg → Uses
   | .erased => acc
 
 private def usesExpr (acc : Uses) : IR.Expr → Uses
-  | .ctor _ ys | .fap _ ys | .pap _ ys => ys.foldl useArg acc
+  | .ctor _ ys | .fap _ ys _ | .pap _ ys _ => ys.foldl useArg acc
   | .reuse x _ _ ys | .ap x ys => ys.foldl useArg (useVar acc x)
   | .reset _ x | .proj _ x | .uproj _ x | .sproj _ _ x | .box _ x | .unbox x | .isShared x => useVar acc x
   | .lit _ => acc
@@ -5501,8 +5548,8 @@ private def normExpr : IR.Expr → NormM IR.Expr
   | .proj i x => return .proj i (← normVar x)
   | .uproj i x => return .uproj i (← normVar x)
   | .sproj n o x => return .sproj n o (← normVar x)
-  | .fap c ys => return .fap c (← normArgs ys)
-  | .pap c ys => return .pap c (← normArgs ys)
+  | .fap c ys m => return .fap c (← normArgs ys) m
+  | .pap c ys m => return .pap c (← normArgs ys) m
   | .ap x ys => return .ap (← normVar x) (← normArgs ys)
   | .box t x => return .box t (← normVar x)
   | .unbox x => return .unbox (← normVar x)
@@ -5610,7 +5657,7 @@ private abbrev ClosureOrders := Std.HashMap Name (Array Nat)
 private partial def directCalls (b : FnBody) (calls : Array (Name × Nat)) :
     Array (Name × Nat) :=
   match b with
-  | .vdecl _ _ (.fap f args) b | .vdecl _ _ (.pap f args) b =>
+  | .vdecl _ _ (.fap f args _) b | .vdecl _ _ (.pap f args _) b =>
     directCalls b (calls.push (f, args.size))
   | .jdecl _ _ v b => directCalls b (directCalls v calls)
   | .case _ _ _ alts => alts.foldl (fun calls alt => directCalls alt.body calls) calls
@@ -5626,8 +5673,8 @@ private partial def reorderClosureCalls (orders : ClosureOrders) (b : FnBody) : 
     | some order => permutePrefix order args
     | none => args
   match b with
-  | .vdecl x ty (.fap f args) b => .vdecl x ty (.fap f (reorder f args)) (reorderClosureCalls orders b)
-  | .vdecl x ty (.pap f args) b => .vdecl x ty (.pap f (reorder f args)) (reorderClosureCalls orders b)
+  | .vdecl x ty (.fap f args m) b => .vdecl x ty (.fap f (reorder f args) m) (reorderClosureCalls orders b)
+  | .vdecl x ty (.pap f args m) b => .vdecl x ty (.pap f (reorder f args) m) (reorderClosureCalls orders b)
   | .jdecl j xs v b => .jdecl j xs (reorderClosureCalls orders v) (reorderClosureCalls orders b)
   | .case t x ty alts => .case t x ty (alts.map (·.modifyBody (reorderClosureCalls orders)))
   | b => if b.isTerminal then b else b.setBody (reorderClosureCalls orders b.body)
@@ -5723,9 +5770,6 @@ unsafe def stockCompilerUses (d : ModuleData) : Array Name × Array Name := Id.r
   for ext in [Compiler.LCNF.baseExt.name, Compiler.LCNF.monoExt.name] do
     for decl in stockEntries (Compiler.LCNF.Decl .pure) d ext do
       if let .code c := decl.value then uses := lcnfUses c uses
-  for e in stockEntries Compiler.LCNF.Specialize.CacheEntry d specCacheExtName do
-    uses := uses.insert e.declName
-    keys := e.key.getUsedConstants.foldl (·.insert ·) keys
   return (uses.toArray, keys.toArray)
 
 /-- The names of the IR declarations of a stock module's IR data `d` (`declMapExt`'s entries). -/

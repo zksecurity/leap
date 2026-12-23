@@ -1298,7 +1298,7 @@ impl<C: Core> Elab<C> {
                 self.m.assign(g, v);
                 return Ok(true);
             }
-            // `(h : Nat.hasNotBit mask i)` with that bit set.
+            // `(h : Lean.HasNotBit mask i)` with that bit set.
             if let Some(prf) = self.refutable_has_not_bit(t)? {
                 let p = self.m.infer(prf)?;
                 let v = self.mk_const_app("absurd", &[u], &[p, target, prf, h]);
@@ -1441,10 +1441,10 @@ impl<C: Core> Elab<C> {
         Ok(true)
     }
 
-    /// Lean's `refutableHasNotBit?`: a proof that the bit `Nat.hasNotBit mask i` denies is set, for a closed `i`.
+    /// Lean's `refutableHasNotBit?`: a proof that the bit `Lean.HasNotBit mask i` denies is set, for a closed `i`.
     fn refutable_has_not_bit(&mut self, t: Expr) -> R<Option<Expr>> {
         let (f, args) = self.m.st_ref().app_args(t);
-        let hnb = self.m.n("Nat.hasNotBit");
+        let hnb = self.m.n("Lean.HasNotBit");
         if self.m.st_ref().const_name(f) != Some(hnb) || args.len() != 2 {
             return Ok(None);
         }
@@ -1453,7 +1453,7 @@ impl<C: Core> Elab<C> {
         if self.m.st_ref().has_fvar(bit) {
             return Ok(None);
         }
-        let t2 = self.mk_const_app("Nat.hasNotBit", &[], &[mask, bit]);
+        let t2 = self.mk_const_app("Lean.HasNotBit", &[], &[mask, bit]);
         let Some(ne) = self.m.unfold_definition(t2)? else { return Ok(None) };
         let ne = self.m.st().head_beta(ne);
         let (_, nargs) = self.m.st_ref().app_args(ne);

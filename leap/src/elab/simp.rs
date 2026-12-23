@@ -185,6 +185,8 @@ pub enum UnfoldPre {
     Local(u32),
     /// `Split.simpMatch` visits every matcher in the target.
     Matchers,
+    /// Lean 4.38 `Eqns.simpMatchEqn?`: tries match equations before `reduceRecMatcher?`.
+    MatchersEqn,
     /// SplitIf reduces a conditional before visiting its branches.
     Conditionals { use_decide: bool },
     /// `split`'s `simpMatchCore`: an application of the matcher reduced, or else rewritten by its equation.
@@ -495,7 +497,7 @@ impl SimpCtx {
     /// `Simp.Methods.wellBehavedDischarge`: false for a tactic discharger (`simpLocation`'s discharger), for the
     /// `backward.split` semantics' `SplitIf` discharger, and as the methods of the Lean code that calls `Simp.main` say.
     fn well_behaved_discharge(&self) -> bool {
-        self.disch.is_none() && !self.split_disch_discharges && self.lean_well_behaved_discharge
+        self.disch.is_none() && self.lean_well_behaved_discharge
     }
 
     pub fn add_lean_simproc(&mut self, sp: super::lean_meta::LeanSimproc) {
@@ -1108,10 +1110,22 @@ impl<C: Core> Elab<C> {
                     if let crate::meta::whnf::Matcher::Reduced(r) = self.m.reduce_matcher(e)? {
                         return Ok(Step::Done(SRes::same(r)));
                     }
-                    return Ok(match self.try_match_equations(ctx, e, app.matcher_name, app.remaining.len())? {
+                    let mi = self.m.info().matchers.get(&app.matcher_name).map(|m| m.to_owned());
+                    return Ok(match self.try_match_equations(ctx, e, app.matcher_name, mi.as_ref(), app.remaining.len())? {
                         Some(r) => Step::Done(r),
                         None => Step::Continue(None),
                     });
+                }
+                UnfoldPre::MatchersEqn => {
+                    let Some(app) = self.match_matcher_app(e, false) else { return Ok(Step::Continue(None)) };
+                    let mi = self.m.info().matchers.get(&app.matcher_name).map(|m| m.to_owned());
+                    if let Some(r) = self.try_match_equations(ctx, e, app.matcher_name, mi.as_ref(), app.remaining.len())? {
+                        return Ok(Step::Done(r));
+                    }
+                    if let Some(r) = self.m.reduce_rec_matcher(e)? {
+                        return Ok(Step::Done(SRes::same(r)));
+                    }
+                    return Ok(Step::Continue(None));
                 }
                 UnfoldPre::Match { matcher, eqn, arity } => {
                     let f = self.m.st_ref().app_fn(e);
@@ -1125,7 +1139,8 @@ impl<C: Core> Elab<C> {
                     let old = self.m.transparency();
                     self.m.set_transparency(T::Reducible);
                     let extra = self.m.st_ref().app_args(e).1.len().saturating_sub(arity);
-                    let r = self.try_match_equation(ctx, e, eqn, extra);
+                    let mi = self.m.info().matchers.get(&matcher).map(|m| m.to_owned());
+                    let r = self.try_match_equation(ctx, e, eqn, mi.as_ref(), extra);
                     self.m.set_transparency(old);
                     return Ok(match r? {
                         Some(r) => Step::Done(r),
@@ -1192,16 +1207,16 @@ impl<C: Core> Elab<C> {
         if let Some(r) = self.simp_match_discrs(ctx, &mi, e)? {
             return Ok(Some(r));
         }
-        self.try_match_equations(ctx, e, c, args.len() - arity)
+        self.try_match_equations(ctx, e, c, Some(&mi), args.len() - arity)
     }
 
-    fn try_match_equations(&mut self, ctx: &mut SimpCtx, e: Expr, c: Name, extra: usize) -> R<Option<SRes>> {
+    fn try_match_equations(&mut self, ctx: &mut SimpCtx, e: Expr, c: Name, mi: Option<&crate::info::MatcherInfo>, extra: usize) -> R<Option<SRes>> {
         let eqns = self.match_eqns(c)?.eqn_names;
         let old = self.m.transparency();
         self.m.set_transparency(T::Reducible);
         let mut out = None;
         for eqn in eqns {
-            match self.try_match_equation(ctx, e, eqn, extra) {
+            match self.try_match_equation(ctx, e, eqn, mi, extra) {
                 Ok(None) => {}
                 r => {
                     out = Some(r);
@@ -1213,16 +1228,21 @@ impl<C: Core> Elab<C> {
         out.transpose().map(Option::flatten)
     }
 
-    /// `Simp.tryTheorem?` first matches the entire application, then the matcher without its trailing arguments.
-    fn try_match_equation(&mut self, ctx: &mut SimpCtx, e: Expr, eqn: Name, extra: usize) -> R<Option<SRes>> {
+    /// Lean 4.38's `Simp.tryMatchEqTheorem?`: instantiates parameters, motive, and alternatives
+    /// directly from `e` before matching the discriminants.
+    fn try_match_equation(&mut self, ctx: &mut SimpCtx, e: Expr, eqn: Name, mi: Option<&crate::info::MatcherInfo>, extra: usize) -> R<Option<SRes>> {
         let proof = LocalProof::Const(eqn);
         let rfl = self.rfl_or_backward(self.m.info().defeq.contains(&eqn), false, proof);
         let label = ThmLabel::decl(eqn);
-        let result = self.try_theorem(ctx, e, proof, false, rfl, 0, &label)?;
-        if result.is_some() || extra == 0 {
-            return Ok(result);
+        if let Some(mi) = mi {
+            self.try_theorem_with_arity_and_match(ctx, e, proof, false, rfl, RewriteArity::Extra(extra as u32), &label, Some(mi))
+        } else {
+            let result = self.try_theorem(ctx, e, proof, false, rfl, 0, &label)?;
+            if result.is_some() || extra == 0 {
+                return Ok(result);
+            }
+            self.try_theorem(ctx, e, proof, false, rfl, extra as u32, &label)
         }
-        self.try_theorem(ctx, e, proof, false, rfl, extra as u32, &label)
     }
 
     /// Lean's `simpMatchDiscrs?`: the matcher application with each discriminant simplified, or `dsimp`ed when later
@@ -3147,9 +3167,13 @@ impl<C: Core> Elab<C> {
     }
 
     fn try_theorem_with_arity(&mut self, ctx: &mut SimpCtx, e: Expr, proof: LocalProof, perm: bool, rfl: bool, arity: RewriteArity, label: &ThmLabel) -> R<Option<SRes>> {
+        self.try_theorem_with_arity_and_match(ctx, e, proof, perm, rfl, arity, label, None)
+    }
+
+    fn try_theorem_with_arity_and_match(&mut self, ctx: &mut SimpCtx, e: Expr, proof: LocalProof, perm: bool, rfl: bool, arity: RewriteArity, label: &ThmLabel, match_info: Option<&crate::info::MatcherInfo>) -> R<Option<SRes>> {
         let result = self.with_new_mctx_depth(|me| {
             let val = me.local_proof(proof)?;
-            me.try_theorem_core(ctx, e, val, perm, rfl, arity, label)
+            me.try_theorem_core(ctx, e, val, perm, rfl, arity, label, match_info)
         })?;
         let Some((mut r, extra_args)) = result else { return Ok(None) };
         for a in extra_args {
@@ -3187,7 +3211,7 @@ impl<C: Core> Elab<C> {
         result
     }
 
-    fn try_theorem_core(&mut self, ctx: &mut SimpCtx, e: Expr, val: Expr, perm: bool, rfl: bool, arity: RewriteArity, label: &ThmLabel) -> R<Option<(SRes, Vec<Expr>)>> {
+    fn try_theorem_core(&mut self, ctx: &mut SimpCtx, e: Expr, val: Expr, perm: bool, rfl: bool, arity: RewriteArity, label: &ThmLabel, match_info: Option<&crate::info::MatcherInfo>) -> R<Option<(SRes, Vec<Expr>)>> {
         let traces = self.simp_theorem_traces(ctx)?;
         // A constant at fresh universe levels over an inductive conclusion: its type's levels and binders are
         // substituted together.
@@ -3211,6 +3235,26 @@ impl<C: Core> Elab<C> {
         let ty = self.m.instantiate_mvars(ty);
         let ty = self.m.whnf(ty)?;
         let Some((_, lhs, rhs0, _)) = self.eq_parts(ty)? else { return Ok(None) };
+        if let Some(mi) = match_info {
+            let first_discr = mi.num_params as usize + 1;
+            let alt_start = first_discr + mi.num_discrs as usize;
+            let mi_arity = alt_start + mi.alt_num_params.len();
+            let (_, lhs_args) = self.m.st_ref().app_args(lhs);
+            if lhs_args.len() != mi_arity {
+                return Ok(None);
+            }
+            let (_, e_args) = self.m.st_ref().app_args(e);
+            if e_args.len() < mi_arity {
+                return Ok(None);
+            }
+            for i in (0..first_discr).chain(alt_start..mi_arity) {
+                if let E::MVar(mvar_id) = self.m.st_ref().get(lhs_args[i])
+                    && !self.m.is_assigned(mvar_id)
+                {
+                    self.m.assign(mvar_id, e_args[i]);
+                }
+            }
+        }
         let mut attempt = |me: &mut Self, extra: usize| -> R<Option<(SRes, Vec<Expr>)>> {
             if let RewriteArity::TryExtra(name) = arity {
                 me.record_tried_simp_theorem(ctx, &super::simp_stats::Origin::decl(name));
@@ -3913,7 +3957,7 @@ impl<C: Core> Elab<C> {
         let mv = self.m.new_mvar(e, crate::meta::MKind::SyntheticOpaque);
         let saved = self.m.save();
         let lctx = self.m.lctx();
-        let mut g = self.mvar_id(mv);
+        let mut g = self.mvar_cleanup_with(self.mvar_id(mv), false)?;
         let closed = loop {
             let Ok((xs, g2)) = self.intro_n(g, 1, &[], false, false) else { break false };
             let ty = self.m.fdecl(xs[0]).ty;
@@ -3997,7 +4041,7 @@ impl<C: Core> Elab<C> {
             E::MVar(_) => 2,
             E::Sort(_) => 3,
             E::Const(..) => 4,
-            E::Nat(_) | E::BigNat(_) | E::Str(_) => 5,
+            E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) => 5,
             E::MData(..) => 6,
             E::Proj(..) => 7,
             E::App(..) => 8,
@@ -6490,7 +6534,7 @@ mod rewrite_tests {
                 name: ops_n,
                 lparams: vec![],
                 ty: type1,
-                kind: Kind::Induct { nparams: 0, nindices: 0, all: vec![ops_n], ctors: vec![ops_mk_n], is_rec: false, reflexive: false, nnested: 0 },
+                kind: Kind::Induct { nparams: 0, nindices: 0, all: vec![ops_n], ctors: vec![ops_mk_n], is_rec: false, flags: crate::env::InductFlags { has_projections: true, ..Default::default() }, nnested: 0 },
                 unsafe_: false,
             },
             Const {

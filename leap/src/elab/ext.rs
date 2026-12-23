@@ -45,21 +45,24 @@ impl<C: Core> Elab<C> {
         if depth == 0 {
             return Ok((0, vec![g]));
         }
-        let s = self.save_elab();
-        match self.ext_1(g, pats, depth - 1) {
-            Err(ex) if !fail_if_unchanged && !ex.is_runtime() => {
-                self.restore_elab(&s);
-                Ok((0, vec![g]))
-            }
-            r => r,
-        }
+        self.ext_1(g, pats, depth - 1, fail_if_unchanged)
     }
 
     /// `withExt1`: one theorem, then the patterns, then `ext_n` on each new goal.
-    fn ext_1(&mut self, g: u32, pats: &[Pat], depth: u32) -> R<(usize, Goals)> {
+    /// In Lean 4.38, `failIfUnchanged` catches only `applyExtTheoremAt`, not `tryIntros`.
+    fn ext_1(&mut self, g: u32, pats: &[Pat], depth: u32, fail_if_unchanged: bool) -> R<(usize, Goals)> {
+        let s = self.save_elab();
+        let gs = match self.apply_ext_theorem_at(g) {
+            Ok(gs) => gs,
+            Err(ex) if !fail_if_unchanged && !ex.is_runtime() => {
+                self.restore_elab(&s);
+                return Ok((0, vec![g]));
+            }
+            Err(ex) => return Err(ex),
+        };
         let mut out = Vec::new();
         let mut used = 0;
-        for g2 in self.apply_ext_theorem_at(g)? {
+        for g2 in gs {
             let (n, gs) = self.ext_intros(g2, pats, depth)?;
             used = used.max(n);
             out.extend(gs);
@@ -124,6 +127,7 @@ impl<C: Core> Elab<C> {
         let mut cands: Vec<u32> = self.m.dt_get_match_with_extra(&trie, alpha)?.into_iter().filter(|&(_, extra)| extra == 0).map(|(i, _)| i).collect();
         cands.sort_by_key(|&i| theorems[i as usize].1);
         cands.reverse();
+        let mut first_error: Option<crate::meta::msg_data::MsgData> = None;
         for i in cands {
             let name = theorems[i as usize].0;
             let s = self.save_elab();
@@ -154,14 +158,29 @@ impl<C: Core> Elab<C> {
                         return Ok(gs);
                     }
                     Err(ex) if ex.is_runtime() => return Err(ex),
-                    Err(_) => {}
+                    Err(ex) => {
+                        if first_error.is_none() {
+                            let text = self.failure_text(ex);
+                            first_error = Some(crate::md![
+                                "\n\nCannot apply `", crate::meta::msg_data::MsgData::ConstName(name),
+                                "`. Error: ", text,
+                            ]);
+                        }
+                    }
                 }
             }
             self.restore_elab(&s);
         }
-        self.throw_msg(crate::md![
-            "No applicable extensionality theorem found for type", crate::meta::msg_data::MsgData::Indent(alpha),
-            crate::meta::msg_data::MsgData::note("Extensionality theorems can be registered by marking them with the `[ext]` attribute"),
-        ])
+        let mut parts = vec![
+            crate::meta::msg_data::MsgData::Text("No applicable extensionality theorem found for type".into()),
+            crate::meta::msg_data::MsgData::Indent(alpha),
+        ];
+        if let Some(err_md) = first_error {
+            parts.push(err_md);
+        }
+        parts.push(crate::meta::msg_data::MsgData::note(
+            "Extensionality theorems can be registered by marking them with the `[ext]` attribute",
+        ));
+        self.throw_msg(crate::meta::msg_data::MsgData::Compose(parts))
     }
 }

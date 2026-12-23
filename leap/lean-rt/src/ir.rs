@@ -3,6 +3,7 @@
 //! A body is a block of instructions ending in a terminator (`case`, `ret`, `jmp`, `unreachable`). Join
 //! points become numbered blocks of their function, so `jmp` is a jump to a block with parameters.
 #![forbid(unsafe_code)]
+use crate::containers::ByteArray;
 use crate::obj::*;
 use crate::view::{Array, Nat, Str};
 use crate::views::{IrAltView, IrArgView, IrDeclView, IrExprView, IrFnBodyView, IrLitValView, IrTypeView, NameView};
@@ -14,6 +15,15 @@ fn lasting_str(value: Ref<'_, Str>) -> Ref<'static, Str> {
         value.lasting()
     } else {
         Obj::<Str>::string_of(value.as_str()).persist()
+    }
+}
+
+/// An IR byte-array literal made persistent: an instruction borrows it on every execution.
+fn lasting_byte_array(value: Ref<'_, ByteArray>) -> Ref<'static, ByteArray> {
+    if value.is_persistent() || value.ref_count() > 0 {
+        value.lasting()
+    } else {
+        Obj::<ByteArray>::of_slice(value.as_slice()).persist()
     }
 }
 
@@ -70,6 +80,7 @@ pub struct CtorInfo {
 pub enum Lit {
     Num(Ref<'static, crate::view::Nat>),
     Str(Ref<'static, crate::view::Str>),
+    ByteArray(Ref<'static, ByteArray>),
 }
 
 impl std::fmt::Debug for Lit {
@@ -77,6 +88,7 @@ impl std::fmt::Debug for Lit {
         match self {
             Lit::Num(n) => write!(f, "Num({})", n.big()),
             Lit::Str(s) => write!(f, "Str({:?})", s.as_str()),
+            Lit::ByteArray(b) => write!(f, "ByteArray({:?})", b.as_slice()),
         }
     }
 }
@@ -85,6 +97,10 @@ impl Lit {
     /// The string literal `s`.
     pub fn string(s: &str) -> Lit {
         Lit::Str(Obj::<Str>::string_of(s).persist())
+    }
+    /// The byte-array literal `bytes`.
+    pub fn byte_array(bytes: &[u8]) -> Lit {
+        Lit::ByteArray(Obj::<ByteArray>::of_slice(bytes).persist())
     }
     /// The natural-number literal `n`.
     pub fn number(n: u64) -> Lit {
@@ -95,6 +111,7 @@ impl Lit {
         match self {
             Lit::Num(n) => n.erase(),
             Lit::Str(s) => s.erase(),
+            Lit::ByteArray(b) => b.erase(),
         }
     }
 }
@@ -804,6 +821,7 @@ impl<R: Resolve> Dec<'_, R> {
             IrExprView::Lit(x) => Expr::Lit(match x.v().view() {
                 IrLitValView::Num(n) => Lit::Num(lasting_nat(n.v())),
                 IrLitValView::Str(t) => Lit::Str(lasting_str(t.v())),
+                IrLitValView::ByteArray(b) => Lit::ByteArray(lasting_byte_array(b.v())),
             }),
             IrExprView::IsShared(x) => Expr::IsShared(self.var(x.x())),
         }

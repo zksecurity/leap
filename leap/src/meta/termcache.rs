@@ -93,6 +93,7 @@ pub(crate) struct ShapeKeys<const ALPHA: bool> {
     level_lists: FxHashMap<smallvec::SmallVec<[Level; 4]>, Levels>,
     numeric_literals: FxHashMap<num_bigint::BigUint, u32>,
     string_literals: FxHashMap<Box<str>, u32>,
+    byte_array_literals: FxHashMap<Box<[u8]>, u32>,
     metadata_maps: FxHashMap<Box<[(Name, KVal)]>, KV>,
 }
 
@@ -105,6 +106,7 @@ impl<const ALPHA: bool> ShapeKeys<ALPHA> {
         crate::shared::clear_map(&mut self.level_lists);
         crate::shared::clear_map(&mut self.numeric_literals);
         crate::shared::clear_map(&mut self.string_literals);
+        crate::shared::clear_map(&mut self.byte_array_literals);
         crate::shared::clear_map(&mut self.metadata_maps);
     }
 
@@ -137,6 +139,7 @@ impl<const ALPHA: bool> ShapeKeys<ALPHA> {
             E::Sort(level) => E::Sort(self.level_key(st, level)),
             E::BigNat(id) => E::BigNat(self.bignat_key(st, id)),
             E::Str(id) => E::Str(self.str_key(st, id)),
+            E::ByteArray(id) => E::ByteArray(self.byte_array_key(st, id)),
             E::MData(kv, arg) => {
                 let kv = self.kv_key(st, kv);
                 E::MData(kv, self.key(st, arg))
@@ -171,6 +174,11 @@ impl<const ALPHA: bool> ShapeKeys<ALPHA> {
     pub(crate) fn str_key(&mut self, st: &Store, id: u32) -> u32 {
         let value = &st.ex.strs[id as usize];
         *self.string_literals.entry(value.clone()).or_insert(id)
+    }
+
+    pub(crate) fn byte_array_key(&mut self, st: &Store, id: u32) -> u32 {
+        let value = &st.ex.byte_arrays[id as usize];
+        *self.byte_array_literals.entry(value.clone()).or_insert(id)
     }
 
     pub(crate) fn kv_key(&mut self, st: &Store, kv: KV) -> KV {

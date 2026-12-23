@@ -22,7 +22,7 @@ fn mk_decl_call(name: &str, callee: &str) -> Obj<IrDecl> {
     let xs: Obj<Array<IrParam>> = Obj::array([p.erase()].into_iter()).downcast().unwrap();
     let arg = Obj::<IrArg>::var(Obj::<Nat>::small(0));
     let ys: Obj<Array<IrArg>> = Obj::array([arg.erase()].into_iter()).downcast().unwrap();
-    let e = Obj::<IrExpr>::fap(Obj::<Name>::of_str(callee), ys);
+    let e = Obj::<IrExpr>::fap(Obj::<Name>::of_str(callee), ys, Obj::<Name>::anonymous_impl());
     let body = Obj::<IrFnBody>::vdecl(
         Obj::<Nat>::small(1),
         Obj::<IrType>::object(),

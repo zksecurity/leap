@@ -5,7 +5,7 @@
 //! - Expression nodes are partitioned with all non-proof nodes first (`0..num_non_proof_nodes`) and theorem-proof-only
 //!   nodes second (`num_non_proof_nodes..num_total_nodes`), so decoding types and definitions never faults in proof pages.
 //! - Each constant, `WfEqnInfo`, and `StructuralEqnInfo` has an O(1) offset for on-demand decoding in a lane.
-use crate::env::{Block, Const, Env, Hints, Kind, LazyExpr, RecRule, Store, StructuralEqnInfo, WfEqnInfo};
+use crate::env::{Block, Const, Env, Hints, InductFlags, Kind, LazyExpr, RecRule, Store, StructuralEqnInfo, WfEqnInfo};
 use crate::expr::{E, Expr, KV, KVal, Node, ProjIndex};
 use crate::level::{LNode, Level, LevelStore, Levels};
 use crate::name::{Name, Part};
@@ -17,7 +17,7 @@ use rustc_hash::FxHashMap;
 pub(crate) const UNDECODED_TYPE: Expr = Expr(u32::MAX);
 
 pub(crate) const MAGIC: &[u8; 8] = b"leapcst\0";
-const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 2;
 const HEADER_LEN: usize = 128;
 
 #[inline]
@@ -50,6 +50,7 @@ pub(crate) struct DecodeMemo {
     pub(crate) level_lists: MemoMap<Levels>,
     pub(crate) bignats: MemoMap<u32>,
     pub(crate) strs: MemoMap<u32>,
+    pub(crate) byte_arrays: MemoMap<u32>,
     pub(crate) kvs: MemoMap<KV>,
     pub(crate) exprs: MemoMap<Expr>,
 }
@@ -63,6 +64,7 @@ impl DecodeMemo {
         self.level_lists.freeze();
         self.bignats.freeze();
         self.strs.freeze();
+        self.byte_arrays.freeze();
         self.kvs.freeze();
         self.exprs.freeze();
     }
@@ -111,6 +113,7 @@ pub(crate) trait InternSink {
     fn intern_level_list(&mut self, ls: &[Level]) -> Levels;
     fn intern_bignat(&mut self, n: BigUint) -> u32;
     fn intern_str(&mut self, s: Box<str>) -> u32;
+    fn intern_byte_array(&mut self, bs: Box<[u8]>) -> u32;
     fn intern_kv(&mut self, entries: Box<[(Name, KVal)]>) -> KV;
     fn intern_node(&mut self, node: Node) -> Expr;
     fn rename_decl(&self, name: Name) -> Name { name }
@@ -137,6 +140,10 @@ struct Writer<'a> {
     str_map: FxHashMap<u32, u32>,
     str_offsets: Vec<u32>,
     str_bytes: Vec<u8>,
+
+    byte_array_map: FxHashMap<u32, u32>,
+    byte_array_offsets: Vec<u32>,
+    byte_array_bytes: Vec<u8>,
 
     kv_map: FxHashMap<KV, u32>,
     kv_offsets: Vec<u32>,
@@ -171,6 +178,9 @@ impl<'a> Writer<'a> {
             str_map: FxHashMap::default(),
             str_offsets: Vec::new(),
             str_bytes: Vec::new(),
+            byte_array_map: FxHashMap::default(),
+            byte_array_offsets: Vec::new(),
+            byte_array_bytes: Vec::new(),
             kv_map: FxHashMap::default(),
             kv_offsets: Vec::new(),
             kv_bytes: Vec::new(),
@@ -311,6 +321,20 @@ impl<'a> Writer<'a> {
         local
     }
 
+    fn byte_array_lit(&mut self, i: u32) -> u32 {
+        if let Some(&local) = self.byte_array_map.get(&i) {
+            return local;
+        }
+        let bytes = &self.st.ex.byte_arrays[i as usize];
+        let off = u32::try_from(self.byte_array_bytes.len()).expect("byte array bytes");
+        self.byte_array_bytes.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        self.byte_array_bytes.extend_from_slice(bytes);
+        let local = u32::try_from(self.byte_array_offsets.len()).expect("local byte array count");
+        self.byte_array_offsets.push(off);
+        self.byte_array_map.insert(i, local);
+        local
+    }
+
     fn kv(&mut self, kv: KV) -> u32 {
         if let Some(&local) = self.kv_map.get(&kv) {
             return local;
@@ -410,6 +434,7 @@ impl<'a> Writer<'a> {
                 E::Nat(k) => E::Nat(k),
                 E::BigNat(i) => E::BigNat(self.bignat(i)),
                 E::Str(i) => E::Str(self.str_lit(i)),
+                E::ByteArray(i) => E::ByteArray(self.byte_array_lit(i)),
                 E::Sort(l) => E::Sort(Level(self.level(l))),
                 E::Const(n, us) => E::Const(Name(self.name(n)), Levels(self.level_list(us))),
                 E::App(f, a) => E::App(Expr(self.expr_map[&f]), Expr(self.expr_map[&a])),
@@ -504,7 +529,7 @@ pub(crate) fn write(st: &Store, cs: &[&Const], env: &Env) -> Vec<u8> {
         Thm { value_expr: Expr, all: Vec<u32> },
         Opaque { value: u32, all: Vec<u32> },
         Quot(u8),
-        Induct { nparams: u32, nindices: u32, all: Vec<u32>, ctors: Vec<u32>, is_rec: bool, reflexive: bool, nnested: u32 },
+        Induct { nparams: u32, nindices: u32, all: Vec<u32>, ctors: Vec<u32>, is_rec: bool, flags: InductFlags, nnested: u32 },
         Ctor { induct: u32, cidx: u32, nparams: u32, nfields: u32 },
         Rec { all: Vec<u32>, nparams: u32, nindices: u32, nmotives: u32, nminors: u32, rules: Vec<(u32, u32, u32)>, k: bool },
     }
@@ -532,11 +557,11 @@ pub(crate) fn write(st: &Store, cs: &[&Const], env: &Env) -> Vec<u8> {
                 value: w.expr(*value), all: block_names(&mut w, all),
             },
             Kind::Quot(k) => PreKind::Quot(*k),
-            Kind::Induct { nparams, nindices, all, ctors, is_rec, reflexive, nnested } => PreKind::Induct {
+            Kind::Induct { nparams, nindices, all, ctors, is_rec, flags, nnested } => PreKind::Induct {
                 nparams: *nparams, nindices: *nindices,
                 all: all.iter().map(|&n| w.name(n)).collect(),
                 ctors: ctors.iter().map(|&n| w.name(n)).collect(),
-                is_rec: *is_rec, reflexive: *reflexive, nnested: *nnested,
+                is_rec: *is_rec, flags: *flags, nnested: *nnested,
             },
             Kind::Ctor { induct, cidx, nparams, nfields } => PreKind::Ctor {
                 induct: w.name(*induct), cidx: *cidx, nparams: *nparams, nfields: *nfields,
@@ -629,8 +654,8 @@ pub(crate) fn write(st: &Store, cs: &[&Const], env: &Env) -> Vec<u8> {
             PreKind::Quot(k) => {
                 push_u32(&mut const_records, 4 | unsafe_bit | (u32::from(k) << 16));
             }
-            PreKind::Induct { nparams, nindices, all, ctors, is_rec, reflexive, nnested } => {
-                push_u32(&mut const_records, 5 | unsafe_bit | (u32::from(is_rec) << 9) | (u32::from(reflexive) << 10));
+            PreKind::Induct { nparams, nindices, all, ctors, is_rec, flags, nnested } => {
+                push_u32(&mut const_records, 5 | unsafe_bit | (u32::from(is_rec) << 9) | (u32::from(flags.to_bits()) << 10));
                 push_u32(&mut const_records, nparams);
                 push_u32(&mut const_records, nindices);
                 push_u32(&mut const_records, nnested);
@@ -686,17 +711,19 @@ pub(crate) fn write(st: &Store, cs: &[&Const], env: &Env) -> Vec<u8> {
     let off_level_lists = emit(&mut out, 4, bytemuck::cast_slice(&w.level_lists));
     let off_level_list_data = emit(&mut out, 4, bytemuck::cast_slice(&w.level_list_data));
 
-    // Pools blob: bignat_offsets, bignat_bytes, str_offsets, str_bytes, kv_offsets, kv_bytes with a 24-byte subheader.
+    // Pools blob: bignat, str, kv, byte_array (offsets + bytes each) with a 32-byte subheader.
     let mut pools = Vec::new();
-    let mut psub = [0u32; 6];
-    pools.resize(24, 0);
+    let mut psub = [0u32; 8];
+    pools.resize(32, 0);
     psub[0] = emit(&mut pools, 4, bytemuck::cast_slice(&w.bignat_offsets));
     psub[1] = emit(&mut pools, 4, &w.bignat_bytes);
     psub[2] = emit(&mut pools, 4, bytemuck::cast_slice(&w.str_offsets));
     psub[3] = emit(&mut pools, 4, &w.str_bytes);
     psub[4] = emit(&mut pools, 4, bytemuck::cast_slice(&w.kv_offsets));
     psub[5] = emit(&mut pools, 4, &w.kv_bytes);
-    pools[..24].copy_from_slice(bytemuck::cast_slice(&psub));
+    psub[6] = emit(&mut pools, 4, bytemuck::cast_slice(&w.byte_array_offsets));
+    psub[7] = emit(&mut pools, 4, &w.byte_array_bytes);
+    pools[..32].copy_from_slice(bytemuck::cast_slice(&psub));
     let off_pools = emit(&mut out, 4, &pools);
 
     let off_nodes = emit(&mut out, 4, bytemuck::cast_slice(&w.nodes));
@@ -869,7 +896,7 @@ impl ConstSectionLayout {
         check(s.off_levels, s.num_levels, size_of::<LocalLevel>(), "levels")?;
         check(s.off_level_lists, s.num_level_lists, 8, "level_lists")?;
         check(s.off_level_list_data, s.num_level_list_data, 4, "level_list_data")?;
-        check(s.off_pools, 6, 4, "pools")?;
+        check(s.off_pools, 8, 4, "pools")?;
         within(len)(s.off_nodes, s.num_total_nodes, size_of::<Node>(), "nodes")?;
         if s.num_non_proof_nodes > s.num_total_nodes {
             return Err("non_proof_nodes exceeds total_nodes".into());
@@ -1119,6 +1146,17 @@ impl<'a> ConstSection<'a> {
         i
     }
 
+    fn decode_byte_array_lit(&self, id: u32, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> u32 {
+        if let Some(&i) = memo.byte_arrays.get(&id) { return i; }
+        let off = self.u32_at(self.pool_base(6), id as usize) as usize;
+        let mut c = Cursor(self.bytes, self.pool_base(7) + off);
+        let len = c.u32() as usize;
+        let bs: Box<[u8]> = c.take(len).to_vec().into_boxed_slice();
+        let i = sink.intern_byte_array(bs);
+        memo.byte_arrays.insert(id, i);
+        i
+    }
+
     fn decode_kv(&self, id: u32, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> KV {
         if let Some(&kv) = memo.kvs.get(&id) { return kv; }
         let off = self.u32_at(self.pool_base(4), id as usize) as usize;
@@ -1175,7 +1213,7 @@ impl<'a> ConstSection<'a> {
                 }
                 E::Let(_, t, v, b, _) => { stack.extend([b.0, v.0, t.0]); continue; }
                 E::MData(_, b) => { stack.push(b.0); continue; }
-                E::BVar(_) | E::Sort(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) => continue,
+                E::BVar(_) | E::Sort(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) => continue,
                 E::MVar(_) | E::FVar(_) => panic!("a variable in an imported expression"),
             };
             let name = self.decode_decl_name(n.0, sink, memo);
@@ -1225,6 +1263,7 @@ impl<'a> ConstSection<'a> {
                 E::Nat(k) => E::Nat(k),
                 E::BigNat(i) => E::BigNat(self.decode_bignat(i, sink, memo)),
                 E::Str(i) => E::Str(self.decode_str_lit(i, sink, memo)),
+                E::ByteArray(i) => E::ByteArray(self.decode_byte_array_lit(i, sink, memo)),
                 E::Sort(l) => E::Sort(self.decode_level(l.0, sink, memo)),
                 E::Const(n, us) => E::Const(self.decode_decl_name(n.0, sink, memo), self.decode_level_list(us.0, sink, memo)),
                 E::App(_, _) => {
@@ -1489,13 +1528,13 @@ impl<'a> ConstSection<'a> {
             4 => Kind::Quot(((flags >> 16) & 0xff) as u8),
             5 => {
                 let is_rec = (flags & (1 << 9)) != 0;
-                let reflexive = (flags & (1 << 10)) != 0;
+                let induct_flags = InductFlags::from_bits(((flags >> 10) & 0x1f) as u8);
                 let nparams = c.u32();
                 let nindices = c.u32();
                 let nnested = c.u32();
                 let all = c.u32s().into_iter().map(|id| self.decode_decl_name(id, sink, memo)).collect();
                 let ctors = c.u32s().into_iter().map(|id| self.decode_decl_name(id, sink, memo)).collect();
-                Kind::Induct { nparams, nindices, all, ctors, is_rec, reflexive, nnested }
+                Kind::Induct { nparams, nindices, all, ctors, is_rec, flags: induct_flags, nnested }
             }
             6 => {
                 let induct = self.decode_decl_name(c.u32(), sink, memo);
@@ -1581,6 +1620,10 @@ impl InternSink for MutStoreSink<'_> {
         let i = self.st.ex.strs.intern(s);
         if self.persist { self.st.ex.persist_str(i) } else { i }
     }
+    fn intern_byte_array(&mut self, bs: Box<[u8]>) -> u32 {
+        let i = self.st.ex.byte_arrays.intern(bs);
+        if self.persist { self.st.ex.persist_byte_array(i) } else { i }
+    }
     fn intern_kv(&mut self, entries: Box<[(Name, KVal)]>) -> KV {
         let kv = KV(self.st.ex.kvs.intern(entries));
         if self.persist { self.st.ex.persist_kv(kv) } else { kv }
@@ -1613,6 +1656,7 @@ impl InternSink for SharedStoreSink<'_> {
     }
     fn intern_bignat(&mut self, n: BigUint) -> u32 { self.st.ex.bignats.persist_shared(n) }
     fn intern_str(&mut self, s: Box<str>) -> u32 { self.st.ex.strs.persist_shared(s) }
+    fn intern_byte_array(&mut self, bs: Box<[u8]>) -> u32 { self.st.ex.byte_arrays.persist_shared(bs) }
     fn intern_kv(&mut self, entries: Box<[(Name, KVal)]>) -> KV { KV(self.st.ex.kvs.persist_shared(entries)) }
     fn intern_node(&mut self, node: Node) -> Expr {
         self.st.ex.intern_persisted_shared(&self.st.lv, node).expect("persistent expr segment full")
@@ -1796,7 +1840,7 @@ mod tests {
             Const { name: n(&mut st, "M.o"), lparams: vec![], ty: prop, kind: Kind::Opaque { value: prop, all: Block::Alone }, unsafe_: true },
             Const { name: n(&mut st, "Quot"), lparams: vec![u], ty: prop, kind: Kind::Quot(0), unsafe_: false },
             Const { name: t, lparams: vec![], ty: prop, kind: Kind::Induct { nparams: 0, nindices: 0, all: vec![t], ctors: vec![mk],
-                is_rec: false, reflexive: false, nnested: 0 }, unsafe_: false },
+                is_rec: false, flags: InductFlags::default(), nnested: 0 }, unsafe_: false },
             Const { name: mk, lparams: vec![], ty: t_e, kind: Kind::Ctor { induct: t, cidx: 0, nparams: 0, nfields: 0 }, unsafe_: false },
             Const { name: n(&mut st, "M.T.rec"), lparams: vec![u], ty: prop, kind: Kind::Rec { all: vec![t], nparams: 0, nindices: 0,
                 nmotives: 1, nminors: 1, rules: vec![RecRule { ctor: mk, nfields: 0, rhs: prop }], k: false }, unsafe_: false },
@@ -1845,7 +1889,7 @@ mod tests {
                 kind: Kind::Thm { value: LazyExpr::ready(value), all: Block::Alone }, unsafe_: false },
             Const { name: n(&mut st, "M.o"), lparams: vec![], ty: nat_e, kind: Kind::Opaque { value, all: Block::Alone }, unsafe_: true },
             Const { name: t, lparams: vec![], ty: prop, kind: Kind::Induct { nparams: 0, nindices: 0, all: vec![t], ctors: vec![mk],
-                is_rec: false, reflexive: false, nnested: 0 }, unsafe_: false },
+                is_rec: false, flags: InductFlags::default(), nnested: 0 }, unsafe_: false },
             Const { name: mk, lparams: vec![], ty: t_e, kind: Kind::Ctor { induct: t, cidx: 0, nparams: 0, nfields: 0 }, unsafe_: false },
             Const { name: n(&mut st, "M.T.rec"), lparams: vec![u], ty: prop, kind: Kind::Rec { all: vec![t], nparams: 0, nindices: 0,
                 nmotives: 1, nminors: 1, rules: vec![RecRule { ctor: mk, nfields: 0, rhs: value }], k: false }, unsafe_: false },

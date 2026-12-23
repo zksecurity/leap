@@ -2145,7 +2145,7 @@ fn load_snapshot(base_dir: &Path, prefix: &[SnapshotModule]) -> Option<LoadedBas
             let num_struct = u32::from_le_bytes(hdr[20..24].try_into().unwrap());
             let mod_start = if k == 0 { 0 } else { raw.module_recs[k - 1].bounds[7] as usize };
             let mod_consts = raw.module_recs[k].bounds[7] as usize - mod_start;
-            ver == 1
+            ver == super::const_section::VERSION
                 && mod_consts == num_consts
                 && max_wf.is_none_or(|w| w < num_wf)
                 && max_st.is_none_or(|s| s < num_struct)
@@ -2216,7 +2216,7 @@ fn try_extend_parser_export(
     let stamp_bytes = std::fs::read(base_dir.join("stamp.bin")).ok()?;
     let stamp = u64::from_le_bytes(stamp_bytes.try_into().ok()?);
     let env_bytes = std::fs::read(base_dir.join("env.bin")).ok()?;
-    if env_bytes.len() != 24 {
+    if env_bytes.len() != 28 {
         return None;
     }
     let env_names = u32::from_le_bytes(env_bytes[0..4].try_into().ok()?);
@@ -2538,7 +2538,7 @@ fn deps_snapshot_with_hook(
                     let name = sec.decode_name(sec.structural_name_id(i), &mut sink, &mut memo);
                     structural_map.insert(name, (k as u32, i as u32, k as u32));
                 }
-                module_recs.push(crate::env::ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, lazy_consts.len() as u32] });
+                module_recs.push(crate::env::ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, lazy_consts.len() as u32, 0], _pad: 0 });
                 info.load_bytes(&mut st.names, &rec_bytes, k as u32, &module.header.module);
             }
         }
@@ -4634,6 +4634,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             cx.e.m.install_checked_const(c.clone());
         }
     }
+    cx.e.finalize_module_exports();
     let i0 = crate::instr::raw();
     let names: Vec<crate::name::Name> = refs.iter().map(|c| c.name).collect();
     let region = crate::elab::lean_meta::export_module_entries(&mut cx.e, &names, &order);
@@ -6958,7 +6959,7 @@ mod tests {
         assert_eq!(stock_differs(&st, &same, &ours), None);
         for stock in &differing { assert!(stock_differs(&st, stock, &ours).is_some()); }
         let mut inductive = ours.clone();
-        inductive.kind = Kind::Induct { nparams: 0, nindices: 0, all: vec![], ctors: vec![], is_rec: false, reflexive: false, nnested: 0 };
+        inductive.kind = Kind::Induct { nparams: 0, nindices: 0, all: vec![], ctors: vec![], is_rec: false, flags: crate::env::InductFlags::default(), nnested: 0 };
         assert!(stock_differs(&st, &inductive, &ours).is_some());
         assert!(stock_differs(&st, &ours, &inductive).is_some());
     }

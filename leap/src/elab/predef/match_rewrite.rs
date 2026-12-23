@@ -297,19 +297,21 @@ impl<C: Core> Elab<C> {
                 let Some(tn) = self.m.st_ref().const_name(tf) else { return false };
                 let tn = self.m.st_ref().names.display(tn);
                 match (tn.as_str(), targs.as_slice()) {
-                    ("Nat" | "Int" | "UInt8" | "UInt16" | "UInt32" | "UInt64", &[]) => true,
+                    ("Nat" | "Int" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "Int8" | "Int16" | "Int32" | "Int64", &[]) => true,
                     ("Fin" | "BitVec", &[n]) => self.rw_is_numeral(n),
                     _ => false,
                 }
             }
-            ("Neg.neg", &[ty, _, _]) => self.m.st_ref().const_name(ty) == Some(self.m.n("Int")),
+            ("Neg.neg", &[ty, _, _]) => self.m.st_ref().const_name(ty).is_some_and(|n| {
+                matches!(self.m.st_ref().names.display(n).as_str(), "Int" | "Int8" | "Int16" | "Int32" | "Int64")
+            }),
             ("Char.ofNat", &[_]) => true,
             ("BitVec.ofNat", &[n, _]) => self.rw_is_numeral(n),
             _ => false,
         }
     }
 
-    fn rw_lit_value(&mut self, e: Expr) -> R<Option<Expr>> {
+    pub(super) fn rw_lit_value(&mut self, e: Expr) -> R<Option<Expr>> {
         if matches!(self.m.st_ref().get(e), E::Str(_)) {
             return Ok(Some(e));
         }
@@ -317,6 +319,60 @@ impl<C: Core> Elab<C> {
             return Ok(None);
         }
         Ok((self.norm_lit_value(e)? == e).then_some(e))
+    }
+
+    /// Lean 4.38 `matchesAnyTerm`: whether pattern `p` (from a matcher alternative type) matches any term.
+    fn matches_any_term(&self, p: Expr) -> bool {
+        let st = self.m.st_ref();
+        if matches!(st.get(p), E::BVar(_)) {
+            return true;
+        }
+        let (f, args) = st.app_args(p);
+        let Some(decl_name) = st.const_name(f) else { return false };
+        let Some(crate::env::Const { kind: crate::env::Kind::Ctor { induct, nparams, .. }, .. }) = self.m.find(decl_name) else {
+            return false;
+        };
+        let induct = *induct;
+        let nparams = *nparams as usize;
+        if !matches!(self.m.find(induct).map(|c| &c.kind), Some(crate::env::Kind::Induct { flags, .. }) if flags.has_eta) {
+            return false;
+        }
+        args.iter().skip(nparams).all(|&a| self.matches_any_term(a))
+    }
+
+    /// Lean 4.38 `skipMatcherReduction`: skip `reduceRecMatcher?` when every constrained discriminant is a
+    /// literal or non-let free variable and at least one discriminant has a non-wildcard pattern.
+    pub(super) fn skip_matcher_reduction(&mut self, app: &super::matcher_app::MatcherApp) -> R<bool> {
+        let Some(c) = self.m.find(app.matcher_name) else { return Ok(false) };
+        let mut ty = c.ty;
+        for _ in 0..(app.num_params + 1 + app.num_discrs) {
+            let E::Pi(_, _, _, b) = self.m.st_ref().get(ty) else { return Ok(false) };
+            ty = b;
+        }
+        let mut any_term = vec![true; app.num_discrs];
+        for _ in 0..app.alts.len() {
+            let E::Pi(_, _, d, b) = self.m.st_ref().get(ty) else { return Ok(false) };
+            let mut body = d;
+            while let E::Pi(_, _, _, inner) = self.m.st_ref().get(body) {
+                body = inner;
+            }
+            let (_, pats) = self.m.st_ref().app_args(body);
+            for (j, &pat) in pats.iter().enumerate() {
+                if j < any_term.len() && !self.matches_any_term(pat) {
+                    any_term[j] = false;
+                }
+            }
+            ty = b;
+        }
+        for (&discr, &any) in app.discrs.iter().zip(&any_term) {
+            if !any && self.rw_lit_value(discr)?.is_none() {
+                let E::FVar(fv) = self.m.st_ref().get(discr) else { return Ok(false) };
+                if self.m.fdecl(fv).val.is_some() {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(any_term.iter().any(|&a| !a))
     }
 
     fn rw_has_hyp(&mut self) -> R<bool> {

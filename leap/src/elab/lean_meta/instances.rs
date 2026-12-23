@@ -155,6 +155,16 @@ fn key_to_string(key: Ref<'_, DiscrKey>) -> String {
         DiscrKeyView::Lit(l) => match l.field0().view() {
             LiteralView::NatVal(v) => format!("lit:{}", format_nat(v.val())),
             LiteralView::StrVal(v) => format!("lit:{}", quote_string(v.val().as_str())),
+            LiteralView::ByteArrayVal(v) => {
+                let mut hex = String::with_capacity(v.val().as_slice().len() * 2 + 6);
+                hex.push_str("lit:b\"");
+                for &b in v.val().as_slice() {
+                    use std::fmt::Write;
+                    let _ = write!(&mut hex, "\\x{b:02x}");
+                }
+                hex.push('"');
+                hex
+            }
         },
         DiscrKeyView::Star => "*".into(),
         DiscrKeyView::Other => "other".into(),

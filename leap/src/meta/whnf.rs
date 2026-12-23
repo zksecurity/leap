@@ -220,7 +220,7 @@ impl Meta {
 
     pub fn whnf_core(&mut self, e: Expr) -> R<Expr> {
         match self.st.get(e) {
-            E::Pi(..) | E::Lam(..) | E::Sort(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) | E::BVar(_) | E::Const(..) => Ok(e),
+            E::Pi(..) | E::Lam(..) | E::Sort(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) | E::BVar(_) | E::Const(..) => Ok(e),
             E::FVar(x) => match self.unfold_let_value(x) {
                 Some(v) => self.whnf_core(v),
                 None => Ok(e),
@@ -382,12 +382,35 @@ impl Meta {
     }
 
     /// The `i`-th field of a constructor application (after turning a
-    /// literal into one).
+    /// Lean 4.38's `projectCore?`: projects field `i` of a constructor application or string/byte-array literal.
     pub fn project_core(&mut self, e: Expr, i: u32) -> R<Option<Expr>> {
         // A stopped reduction can return the unreduced target. Even if it
         // is a constructor or literal, Lean never enters its field in this case.
         if self.hb.timeout == Some(super::Timeout::RecDepth) {
             return Ok(None);
+        }
+        match self.st.get(e) {
+            E::Str(si) => {
+                if self.cfg.no_string_lit_to_ctor {
+                    return Err(Ex::string_lit_to_ctor());
+                }
+                if i != 0 {
+                    return Ok(None);
+                }
+                let bs: Box<[u8]> = self.st.ex.strs[si as usize].as_bytes().to_vec().into_boxed_slice();
+                let bi = self.st.ex.byte_arrays.intern(bs);
+                return Ok(Some(self.st.mk(E::ByteArray(bi))));
+            }
+            E::ByteArray(bi) => {
+                if self.cfg.no_string_lit_to_ctor {
+                    return Err(Ex::string_lit_to_ctor());
+                }
+                if i != 0 {
+                    return Ok(None);
+                }
+                return Ok(Some(self.byte_array_lit_data(bi)));
+            }
+            _ => {}
         }
         let e = self.to_ctor_if_lit(e)?;
         let (f, arity) = self.st.app_head(e);
@@ -396,6 +419,25 @@ impl Meta {
         let field = nparams + i;
         if field >= arity { return Ok(None); }
         Ok(Some(self.st.app_arg_rev(e, (arity - 1 - field) as usize)))
+    }
+
+    /// Lean 4.38's `Expr.byteArrayLitData`: `Array.mk [UInt8.ofNat b₁, …]`.
+    fn byte_array_lit_data(&mut self, bi: u32) -> Expr {
+        let bs: Vec<u8> = self.st.ex.byte_arrays[bi as usize].to_vec();
+        let z = crate::level::LevelStore::ZERO;
+        let [nu8, nof, ncons, nnil, narr] = ["UInt8", "UInt8.ofNat", "List.cons", "List.nil", "Array.mk"].map(|n| self.st.names.of(n));
+        let u8_ty = self.st.cnst(nu8, &[]);
+        let of_nat = self.st.cnst(nof, &[]);
+        let cons = self.st.cnst(ncons, &[z]);
+        let nil = self.st.cnst(nnil, &[z]);
+        let arr_mk = self.st.cnst(narr, &[z]);
+        let mut l = self.st.app(nil, u8_ty);
+        for &b in bs.iter().rev() {
+            let lit = self.st.nat_lit(b as u64);
+            let byte = self.st.app(of_nat, lit);
+            l = self.st.apps(cons, &[u8_ty, byte, l]);
+        }
+        self.st.apps(arr_mk, &[u8_ty, l])
     }
     pub fn project(&mut self, e: Expr, i: u32) -> R<Option<Expr>> {
         let e = self.whnf(e)?;
@@ -422,27 +464,25 @@ impl Meta {
                 let s = self.st.cnst(s, &[]);
                 Ok(self.st.app(s, p))
             }
-            // `String.ofList [Char.ofNat c, …]` in weak head normal form.
-            E::Str(i) => {
+            // Lean 4.38: `String.ofByteArray e.0 e.1` and `ByteArray.mk e.0`.
+            E::Str(_) => {
                 if self.cfg.no_string_lit_to_ctor {
                     return Err(Ex::string_lit_to_ctor());
                 }
-                let cs: Vec<u32> = self.st.ex.strs[i as usize].chars().map(|c| c as u32).collect();
-                let z = crate::level::LevelStore::ZERO;
-                let [nc, nof, ncons, nnil, nlist] = ["Char", "Char.ofNat", "List.cons", "List.nil", "String.ofList"].map(|n| self.st.names.of(n));
-                let char_ty = self.st.cnst(nc, &[]);
-                let of_nat = self.st.cnst(nof, &[]);
-                let cons = self.st.cnst(ncons, &[z]);
-                let nil = self.st.cnst(nnil, &[z]);
-                let mut l = self.st.app(nil, char_ty);
-                for &c in cs.iter().rev() {
-                    let lit = self.st.nat_lit(c as u64);
-                    let ch = self.st.app(of_nat, lit);
-                    l = self.st.apps(cons, &[char_ty, ch, l]);
+                let [ns, nof] = ["String", "String.ofByteArray"].map(|n| self.st.names.of(n));
+                let p0 = self.st.proj(ns, 0, e);
+                let p1 = self.st.proj(ns, 1, e);
+                let of_ba = self.st.cnst(nof, &[]);
+                Ok(self.st.apps(of_ba, &[p0, p1]))
+            }
+            E::ByteArray(_) => {
+                if self.cfg.no_string_lit_to_ctor {
+                    return Err(Ex::string_lit_to_ctor());
                 }
-                let of_list = self.st.cnst(nlist, &[]);
-                let s = self.st.app(of_list, l);
-                self.whnf(s)
+                let [nb, nmk] = ["ByteArray", "ByteArray.mk"].map(|n| self.st.names.of(n));
+                let p0 = self.st.proj(nb, 0, e);
+                let mk = self.st.cnst(nmk, &[]);
+                Ok(self.st.app(mk, p0))
             }
             _ => Ok(e),
         }
@@ -485,12 +525,15 @@ impl Meta {
     }
 
     /// Lean's `isMajorProof`: checks whether a recursor major premise is a proof without unfolding it.
-    fn is_major_proof(&mut self, induct: Option<Name>, us: crate::level::Levels, major: Expr) -> R<bool> {
+    fn is_major_proof(&mut self, first_induct: Option<Name>, ind_impred: bool, us: crate::level::Levels, major: Expr) -> R<bool> {
         match self.is_proof_quick(major) {
             super::infer::LB3::True => Ok(true),
             super::infer::LB3::False => Ok(false),
             super::infer::LB3::Undef => {
-                let Some(ind) = induct else { return Ok(false) };
+                if ind_impred {
+                    return Ok(true);
+                }
+                let Some(ind) = first_induct else { return Ok(false) };
                 let Some(ci) = self.find(ind) else { return Ok(false) };
                 let usv: SmallVec<[Level; 8]> = SmallVec::from_slice(self.st.lv.list_get(us));
                 if ci.lparams.len() == usv.len() {
@@ -508,7 +551,10 @@ impl Meta {
 
     pub(super) fn reduce_rec<const BETA: bool>(&mut self, rec: Name, us: crate::level::Levels, args: &[Expr]) -> R<Option<Expr>> {
         let ci = crate::or_none!(self.find(rec));
-        let Kind::Rec { ref all, nparams, nindices, nmotives, nminors, k, .. } = ci.kind else { return Ok(None) };
+        let Kind::Rec { ref all, nparams, nindices, nmotives, nminors, ref rules, k } = ci.kind else { return Ok(None) };
+        if rules.is_empty() {
+            return Ok(None);
+        }
         let first_induct = all.first().copied();
         let nlp = ci.lparams.len();
         let major_idx = (nparams + nmotives + nminors + nindices) as usize;
@@ -516,11 +562,17 @@ impl Meta {
             return Ok(None);
         }
         let induct = self.rec_major_induct(ci.ty, major_idx);
+        let ind_flags = induct.and_then(|ind| match self.find(ind).map(|c| &c.kind) {
+            Some(Kind::Induct { flags, .. }) => Some(*flags),
+            _ => None,
+        });
+        if let Some(flags) = ind_flags && !flags.has_large_elim {
+            return Ok(None);
+        }
+        let ind_impred = ind_flags.is_some_and(|f| f.is_impredicative);
+        let ind_has_eta = ind_flags.is_some_and(|f| f.has_eta);
         let mut major = args[major_idx];
-        let wf = rec == self.k.acc_rec || rec == self.k.wf_rec;
-        major = if wf && self.transparency == T::Default {
-            self.with_transparency(T::All, |m| m.whnf(major))?
-        } else if !self.is_major_proof(induct, us, major)? {
+        major = if !self.is_major_proof(first_induct, ind_impred, us, major)? {
             self.whnf(major)?
         } else {
             major
@@ -535,10 +587,11 @@ impl Meta {
         }
         major = self.to_ctor_if_lit(major)?;
         major = self.cleanup_nat_offset(major)?;
-        if let Some(ind) = induct
+        if ind_has_eta
+            && let Some(ind) = induct
             && self.use_eta_struct(ind)
         {
-            major = self.to_ctor_when_structure(first_induct, nlp, ind, major)?;
+            major = self.to_ctor_when_structure(ind, major)?;
         }
         let (mf, margs) = self.st.app_args(major);
         let E::Const(ctor, _) = self.st.get(mf) else { return Ok(None) };
@@ -572,7 +625,7 @@ impl Meta {
 
     /// Lean's `RecursorVal.getMajorInduct`. Nested recursors can eliminate a type
     /// outside the mutual block named by the recursor.
-    fn rec_major_induct(&mut self, ty: Expr, major_idx: usize) -> Option<Name> {
+    pub(super) fn rec_major_induct(&mut self, ty: Expr, major_idx: usize) -> Option<Name> {
         if let Some(&name) = self.syntactic.rec_major.get(&(ty, major_idx)) {
             return Some(name);
         }
@@ -723,15 +776,9 @@ impl Meta {
         }
     }
 
-    fn to_ctor_when_structure(&mut self, first_induct: Option<Name>, rec_nlp: usize, ind: Name, major: Expr) -> R<Expr> {
-        let Some((ctor, nparams, nfields)) = self.is_structure_like(ind) else { return Ok(major) };
+    fn to_ctor_when_structure(&mut self, ind: Name, major: Expr) -> R<Expr> {
+        let Some((ctor, nparams, nfields)) = self.one_ctor_induct(ind) else { return Ok(major) };
         if self.is_constructor_app(major).is_some() {
-            return Ok(major);
-        }
-        if let Some(non_nested) = first_induct
-            && let Some(ci) = self.find(non_nested)
-            && rec_nlp == ci.lparams.len()
-        {
             return Ok(major);
         }
         let t = self.infer(major)?;
@@ -1708,8 +1755,25 @@ impl Meta {
                 if pure { inert.insert(e); }
                 Ok(Some((if x == value { e } else { self.st.mk(E::Proj(s, i, value)) }, pure)))
             }
-            E::MData(kv, x) if self.st.annotation_key(kv) == Some("sunfoldMatch") => {
-                Ok(self.sunfold_match(x)?.map(|r| (r, false)))
+            E::MData(kv, x) if let Some(inputs) = self.st.smart_unfolding_match_inputs(kv).map(|o| o.cloned()) => {
+                let target = match inputs {
+                    None => x,
+                    Some(mask) if mask == BigUint::from(0u32) => x,
+                    Some(mask) => {
+                        let (f, args) = self.st.app_args(x);
+                        let mut new_args = SmallVec::<[Expr; 8]>::with_capacity(args.len());
+                        for (i, &arg) in args.iter().enumerate() {
+                            if mask.bit(i as u64) {
+                                let (v, _) = crate::or_none!(self.smart_unfolding_visit(arg, inert)?);
+                                new_args.push(v);
+                            } else {
+                                new_args.push(arg);
+                            }
+                        }
+                        self.st.apps(f, &new_args)
+                    }
+                };
+                Ok(self.sunfold_match(target)?.map(|r| (r, false)))
             }
             E::MData(kv, x) => {
                 let (value, pure) = crate::or_none!(self.smart_unfolding_visit(x, inert)?);
@@ -1740,9 +1804,54 @@ impl Meta {
         }
     }
 
+    fn with_byte_array_value(&mut self, a: Expr) -> R<Option<u32>> {
+        if self.st.has_fvar(a) && !self.st.has_mvar(a) {
+            return Ok(None);
+        }
+        let a = self.instantiate_mvars(a);
+        if self.st.has_mvar(a) || self.st.has_fvar(a) {
+            return Ok(None);
+        }
+        let a = self.whnf(a)?;
+        Ok(match self.st.get(a) {
+            E::ByteArray(bi) => Some(bi),
+            _ => None,
+        })
+    }
+
     pub fn reduce_nat(&mut self, e: Expr) -> R<Option<Expr>> {
         let c = crate::or_none!(self.st.head_const(e));
         if self.st.names.prefix(c) != self.k.nat {
+            // Lean 4.38: `ByteArray.size` and `ByteArray.getAsNat!` on byte array literals.
+            if self.st.names.prefix(c).is_anon() {
+                return Ok(None);
+            }
+            let pre = self.st.names.prefix(c);
+            if self.st.names.prefix(pre).is_anon() && self.st.names.last_str(pre) == Some("ByteArray") {
+                let (_, args) = self.st.app_args(e);
+                match (self.st.names.last_str(c), args.as_slice()) {
+                    (Some("size"), &[a]) => {
+                        let Some(bi) = self.with_byte_array_value(a)? else { return Ok(None) };
+                        let len = self.st.ex.byte_arrays[bi as usize].len() as u64;
+                        return Ok(Some(self.st.nat_lit(len)));
+                    }
+                    (Some("getAsNat!"), &[a1, a2]) => {
+                        let Some(bi) = self.with_byte_array_value(a1)? else { return Ok(None) };
+                        if self.st.has_fvar(a2) && !self.st.has_mvar(a2) { return Ok(None); }
+                        let a2 = self.instantiate_mvars(a2);
+                        if self.st.has_mvar(a2) || self.st.has_fvar(a2) { return Ok(None); }
+                        let a2 = self.whnf(a2)?;
+                        let idx = match self.st.get(a2) {
+                            E::Const(z, _) if z == self.k.nat_zero => BigUint::from(0u32),
+                            _ => crate::or_none!(self.nat_value(a2)),
+                        };
+                        let bs = &self.st.ex.byte_arrays[bi as usize];
+                        let val = usize::try_from(&idx).ok().and_then(|i| bs.get(i).copied()).unwrap_or(0) as u64;
+                        return Ok(Some(self.st.nat_lit(val)));
+                    }
+                    _ => {}
+                }
+            }
             return Ok(None);
         }
         let (_, args) = self.st.app_args(e);
@@ -1868,7 +1977,7 @@ impl Meta {
         }
         let r = loop {
             e = match self.st.get(e) {
-                E::Pi(..) | E::Lam(..) | E::Sort(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) | E::BVar(_) => break Ok(e),
+                E::Pi(..) | E::Lam(..) | E::Sort(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) | E::BVar(_) => break Ok(e),
                 E::MData(_, body) => body,
                 E::FVar(x) => match self.unfold_let_value(x) {
                     Some(v) => v,
@@ -2956,7 +3065,7 @@ mod tests {
         let ctor_ty = m.st.pi(Name::ANON, BI::Default, nat, box_ty);
         m.env.push(crate::env::Const {
             name: induct, ty: m.st.sort(one), lparams: vec![], unsafe_: false,
-            kind: Kind::Induct { all: vec![induct], nparams: 0, nindices: 0, ctors: vec![ctor], is_rec: false, reflexive: false, nnested: 0 },
+            kind: Kind::Induct { all: vec![induct], nparams: 0, nindices: 0, ctors: vec![ctor], is_rec: false, flags: crate::env::InductFlags::default(), nnested: 0 },
         });
         m.env.push(crate::env::Const {
             name: ctor, ty: ctor_ty, lparams: vec![], unsafe_: false,
@@ -3036,7 +3145,7 @@ mod tests {
         let ctor_ty = m.st.pi(Name::ANON, BI::Default, nat, box_ty);
         m.env.push(crate::env::Const {
             name: induct, ty: m.st.sort(one), lparams: vec![], unsafe_: false,
-            kind: Kind::Induct { all: vec![induct], nparams: 0, nindices: 0, ctors: vec![ctor], is_rec: false, reflexive: false, nnested: 0 },
+            kind: Kind::Induct { all: vec![induct], nparams: 0, nindices: 0, ctors: vec![ctor], is_rec: false, flags: crate::env::InductFlags::default(), nnested: 0 },
         });
         m.env.push(crate::env::Const {
             name: ctor, ty: ctor_ty, lparams: vec![], unsafe_: false,
@@ -3066,7 +3175,7 @@ mod tests {
         let ctor_ty = m.st.pi(Name::ANON, BI::Default, nat, box_ty);
         m.env.push(crate::env::Const {
             name: induct, ty: m.st.sort(one), lparams: vec![], unsafe_: false,
-            kind: Kind::Induct { all: vec![induct], nparams: 0, nindices: 0, ctors: vec![ctor], is_rec: false, reflexive: false, nnested: 0 },
+            kind: Kind::Induct { all: vec![induct], nparams: 0, nindices: 0, ctors: vec![ctor], is_rec: false, flags: crate::env::InductFlags::default(), nnested: 0 },
         });
         m.env.push(crate::env::Const {
             name: ctor, ty: ctor_ty, lparams: vec![], unsafe_: false,

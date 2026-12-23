@@ -60,7 +60,7 @@ impl Meta {
                 E::Sort(_) => return Some(HeadIndex::Sort),
                 E::Lam(..) => return Some(HeadIndex::Lambda),
                 E::Pi(..) => return Some(HeadIndex::Forall),
-                E::Nat(_) | E::BigNat(_) | E::Str(_) => return Some(HeadIndex::Literal(head)),
+                E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) => return Some(HeadIndex::Literal(head)),
                 E::App(..) => unreachable!("app_fn is an application head"),
             }
         }
@@ -75,6 +75,7 @@ impl Meta {
                 (E::Nat(i), E::Nat(j)) => i == j,
                 (E::BigNat(i), E::BigNat(j)) => ex.bignats[i as usize] == ex.bignats[j as usize],
                 (E::Str(i), E::Str(j)) => ex.strs[i as usize] == ex.strs[j as usize],
+                (E::ByteArray(i), E::ByteArray(j)) => ex.byte_arrays[i as usize] == ex.byte_arrays[j as usize],
                 _ => false,
             },
             _ => h == ph,

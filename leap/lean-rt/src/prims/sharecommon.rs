@@ -118,7 +118,7 @@ impl State {
                 let children = a.children().map(|c| self.resolved(rt, c)).collect::<R<Vec<Obj>>>()?;
                 Obj::array(children.into_iter())
             }
-            ObjKind::ScalarArray | ObjKind::String | ObjKind::BigNum => a.fresh_copy(),
+            ObjKind::ScalarArray | ObjKind::String => a.fresh_copy(),
             _ => {
                 let mut copy = a.copy_ctor();
                 for (i, c) in a.children().enumerate() {

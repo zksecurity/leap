@@ -1489,7 +1489,7 @@ mod tests {
         let block = [
             Const { name, lparams: vec![], ty,
                 kind: Kind::Induct { nparams: 0, nindices: 0, all: vec![name], ctors: vec![name],
-                    is_rec: false, reflexive: false, nnested: 0 }, unsafe_: false },
+                    is_rec: false, flags: crate::env::InductFlags::default(), nnested: 0 }, unsafe_: false },
             Const { name, lparams: vec![], ty,
                 kind: Kind::Ctor { induct: name, cidx: 0, nparams: 0, nfields: 0 }, unsafe_: false },
         ];
@@ -1595,7 +1595,7 @@ mod tests {
             name: ind_n,
             lparams: vec![],
             ty: type0,
-            kind: Kind::Induct { nparams: 0, nindices: 0, all: vec![ind_n], ctors: vec![], is_rec: false, reflexive: false, nnested: 0 },
+            kind: Kind::Induct { nparams: 0, nindices: 0, all: vec![ind_n], ctors: vec![], is_rec: false, flags: crate::env::InductFlags::default(), nnested: 0 },
             unsafe_: false,
         }, Exported::AsIs);
 
@@ -1667,7 +1667,7 @@ mod tests {
             name: ind_n,
             lparams: vec![],
             ty: type0,
-            kind: Kind::Induct { nparams: 0, nindices: 0, all: vec![ind_n], ctors: vec![], is_rec: false, reflexive: false, nnested: 0 },
+            kind: Kind::Induct { nparams: 0, nindices: 0, all: vec![ind_n], ctors: vec![], is_rec: false, flags: crate::env::InductFlags::default(), nnested: 0 },
             unsafe_: false,
         };
         assert!(meta.adopt_stand_in_const(&dup_ind, Exported::AsIs, false).is_err());

@@ -676,6 +676,7 @@ partial def exExpr (e : Expr) : ExportM Nat := do
     | .proj s k b => do pure ("proj", Json.mkObj [("idx", k), ("struct", ← exExpr b), ("typeName", ← exName s)])
     | .lit (.natVal k) => pure ("natVal", toJson (toString k))
     | .lit (.strVal str) => pure ("strVal", toJson str)
+    | .lit (.byteArrayVal bs) => pure ("byteArrayVal", toJson (bs.toList.map (·.toNat)))
     | _ => pure ("unexported", toJson (toString e))
   let i ← exFresh fun i => Json.mkObj [("ie", toJson i), body]
   modify fun s => { s with exprs := s.exprs.insert e i }
@@ -845,6 +846,7 @@ def keyToString : Meta.DiscrTree.Key → String
   | .fvar .. => "fvar"
   | .lit (.natVal v) => s!"lit:{v}"
   | .lit (.strVal v) => s!"lit:{v.quote}"
+  | .lit (.byteArrayVal bs) => s!"lit:b{bs.toList}"
   | .star => "*"
   | .other => "other"
   | .arrow => "arrow"
@@ -886,20 +888,22 @@ def MetaOut.emit (o : MetaOut) (fields : List (String × Json)) : IO Unit := do
   o.h.putStrLn s!"\{{body}}"
   o.counts.modify (·.alter kind (some <| ·.getD 0 + 1))
 
-/-- The reducibility status `n`'s own module gives it (`getReducibilityStatusCore` without the overrides of
+/-- The reducibility status module `i` gives `n` (`getReducibilityStatusCore` without the overrides of
 later modules, which `emitModuleEntries` writes where they are made). -/
-def declaredReducibilityStatus (env : Environment) (n : Name) : ReducibilityStatus :=
-  match env.getModuleIdxFor? n with
-  | some i =>
-    match (reducibilityCoreExt.getModuleEntries env i).binSearch (n, .semireducible) (fun a b => Name.quickLt a.1 b.1) with
-    | some (_, status) => status
-    | none => .semireducible
-  | none => (reducibilityCoreExt.getState (asyncDecl := n) env).find? n |>.getD .semireducible
+def declaredReducibilityStatus (env : Environment) (i : ModuleIdx) (n : Name) : ReducibilityStatus :=
+  match (reducibilityCoreExt.getModuleEntries env i).binSearch (n, .semireducible) (fun a b => Name.quickLt a.1 b.1) with
+  | some (_, status) => status
+  | none => .semireducible
 
-def emitConstant (o : MetaOut) (n : Name) : CoreM Unit := do
+/-- Whether module `i` tagged `n` with `attr` (avoids `env.getModuleIdxFor? n` returning an earlier
+module that also realized a withheld private copy of `n`). -/
+def hasTagInModule (attr : TagAttribute) (env : Environment) (i : ModuleIdx) (n : Name) : Bool :=
+  (attr.ext.getModuleEntries env i).binSearchContains n Name.quickLt
+
+def emitConstant (o : MetaOut) (i : ModuleIdx) (n : Name) : CoreM Unit := do
   let env ← getEnv
   let j := nameToJson n
-  let status := declaredReducibilityStatus env n
+  let status := declaredReducibilityStatus env i n
   if status != .semireducible then
     o.emit [("reducibility", j), ("status", reducibilityToString status), ("scope", Json.null)]
   if let some info := getStructureInfo? env n then
@@ -935,12 +939,12 @@ def emitConstant (o : MetaOut) (n : Name) : CoreM Unit := do
     o.emit [("sparseCasesOn", j), ("indName", nameToJson s.indName), ("majorPos", s.majorPos),
       ("arity", s.arity), ("ctors", Json.arr (s.insterestingCtors.map nameToJson))]
   else if isSparseCasesOn env n then o.emit [("ctorElim", j)]
-  if Elab.Term.elabAsElim.hasTag env n then o.emit [("elabAsElim", j)]
-  if Elab.Term.elabWithoutExpectedTypeAttr.hasTag env n then o.emit [("elabWithoutExpectedType", j)]
-  if Meta.coeDeclAttr.hasTag env n then o.emit [("coeDecl", j)]
+  if hasTagInModule Elab.Term.elabAsElim env i n then o.emit [("elabAsElim", j)]
+  if hasTagInModule Elab.Term.elabWithoutExpectedTypeAttr env i n then o.emit [("elabWithoutExpectedType", j)]
+  if hasTagInModule Meta.coeDeclAttr env i n then o.emit [("coeDecl", j)]
   if isProtected env n then o.emit [("protected", j)]
-  if defeqAttr.hasTag env n then o.emit [("defeq", j)]
-  if backwardDefeqAttr.hasTag env n then o.emit [("backwardDefeq", j)]
+  if hasTagInModule defeqAttr env i n then o.emit [("defeq", j)]
+  if hasTagInModule backwardDefeqAttr env i n then o.emit [("backwardDefeq", j)]
   if isAuxRecursor env n then o.emit [("auxRecursor", j)]
   if Meta.isMatcherLikeCore env n then o.emit [("matcherLike", j)]
   if Meta.completionBlackListExt.isTagged env n then o.emit [("completionBlackList", j)]
@@ -1120,6 +1124,7 @@ partial def exprJson : Expr → Json
   | .letE _ t v b _ => Json.mkObj [("letE", Json.arr #[exprJson t, exprJson v, exprJson b])]
   | .lit (.natVal k) => Json.mkObj [("natVal", toString k)]
   | .lit (.strVal s) => Json.mkObj [("strVal", s)]
+  | .lit (.byteArrayVal bs) => Json.mkObj [("byteArrayVal", toJson (bs.toList.map (·.toNat)))]
   | .mdata d e =>
     let data := d.entries.toArray.map fun (k, v) =>
       let v := match v with
@@ -1140,6 +1145,7 @@ def headJson : HeadIndex → Json
   | .proj s i => Json.mkObj [("proj", Json.arr #[nameToJson s, i])]
   | .lit (.natVal k) => Json.mkObj [("lit", toString k)]
   | .lit (.strVal s) => Json.mkObj [("lit", s)]
+  | .lit (.byteArrayVal bs) => Json.mkObj [("lit", s!"b{bs.toList}")]
   | .fvar _ => "fvar"
   | .mvar _ => "mvar"
   | .sort => "sort"
@@ -1255,7 +1261,7 @@ def exportMeta (dir : System.FilePath) (modules : List Name) (only? : Option (Li
       emitSimpEntries o env i
       emitGrindEntries o env i
       for n in env.header.moduleData[i]!.constNames do
-        emitConstant o n
+        emitConstant o i n
       for (a, t) in aliasExtension.getModuleEntries env i do
         o.emit [("alias", nameToJson a), ("target", nameToJson t)]
       for n in namespaceEntries env i do

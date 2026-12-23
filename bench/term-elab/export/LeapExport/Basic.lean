@@ -184,11 +184,15 @@ def dumpNames (uparams : List Name) : M Json := do
   let nameIdxs ← uparams.mapM dumpName
   return nameIdxs.toJson
 
-private def exportedAnnotation? (e : Expr) : Option Name :=
-  if Meta.DiscrTree.hasNoindexAnnotation e then some `noindex
-  else if (Meta.smartUnfoldingMatch? e).isSome then some `sunfoldMatch
-  else if (Meta.smartUnfoldingMatchAlt? e).isSome then some `sunfoldMatchAlt
-  else if (annotation? `_inaccessible e).isSome then some `_inaccessible
+private def exportedAnnotation? (e : Expr) : Option (Name × DataValue) :=
+  if Meta.DiscrTree.hasNoindexAnnotation e then some (`noindex, .ofBool true)
+  else if let .mdata d _ := e then
+    match d.entries with
+    | [(`sunfoldMatch, .ofBool true)] => some (`sunfoldMatch, .ofBool true)
+    | [(`sunfoldMatchInputs, .ofNat inputs)] => some (`sunfoldMatchInputs, .ofNat inputs)
+    | [(`sunfoldMatchAlt, .ofBool true)] => some (`sunfoldMatchAlt, .ofBool true)
+    | [(`_inaccessible, .ofBool true)] => some (`_inaccessible, .ofBool true)
+    | _ => none
   else none
 
 /-- Retain the metadata used by code generation, discrimination trees, smart unfolding and the inaccessible
@@ -228,9 +232,14 @@ public partial def dumpExprAux (e : Expr) : M Nat := do
     | .fvar .. | .mvar .. => panic! "cannot export free variables or metavariables"
     | .mdata a e' =>
       let x ← dumpExprAux e'
-      let bin ← if let some key := exportedAnnotation? e then
+      let bin ← if let some (key, val) := exportedAnnotation? e then
           let k ← dumpName key
-          pure fun (_ : Unit) => Binary.bool ((Binary.nat (Binary.nat (Binary.nat (Binary.tag 21) x) 1) k).push 1) true
+          match val with
+          | .ofBool b =>
+            pure fun (_ : Unit) => Binary.bool ((Binary.nat (Binary.nat (Binary.nat (Binary.tag 21) x) 1) k).push 1) b
+          | .ofNat n =>
+            pure fun (_ : Unit) => Binary.nat ((Binary.nat (Binary.nat (Binary.nat (Binary.tag 21) x) 1) k).push 3) n
+          | _ => unreachable!
         else pure fun (_ : Unit) => Binary.nat (Binary.tag 10) x
       record bin fun _ => .mkObj [
         ("mdata", .mkObj [
@@ -241,6 +250,7 @@ public partial def dumpExprAux (e : Expr) : M Nat := do
     | .bvar i => record (fun _ => Binary.nat (Binary.tag 11) i) fun _ => .mkObj [("bvar", i)]
     | .lit (.natVal i) => dumpNatDeps; record (fun _ => Binary.nat (Binary.tag 12) i) fun _ => .mkObj [("natVal", s!"{i}")]
     | .lit (.strVal s) => dumpStrDeps; record (fun _ => Binary.str (Binary.tag 13) s) fun _ => .mkObj [("strVal", s)]
+    | .lit (.byteArrayVal bs) => dumpByteArrayDeps; record (fun _ => Binary.bytes (Binary.tag 22) bs) fun _ => .mkObj [("byteArrayVal", toJson (bs.toList.map (·.toNat)))]
     | .sort l =>
       let l ← dumpLevel l
       record (fun _ => Binary.nat (Binary.tag 14) l) fun _ => .mkObj [("sort", l)]
@@ -322,6 +332,10 @@ where
     let stringOfList := ``String.ofList
     if (!(← get).visitedConstants.contains stringOfList) && ((← read).env.find? stringOfList).isSome
     then dumpConstant stringOfList
+  dumpByteArrayDeps : M Unit := do
+    let ba := ``ByteArray
+    if (!(← get).visitedConstants.contains ba) && ((← read).env.find? ba).isSome
+    then dumpConstant ba
 
 public partial def dumpExpr (e : Expr) : M Nat := do
     let aux (e : Expr) : M Expr := do
@@ -467,8 +481,12 @@ public partial def dumpConstant (c : Name) : M Unit := do
           ("ctors", ← dumpNames indVal.ctors),
           ("numNested", indVal.numNested),
           ("isRec", indVal.isRec),
-          ("isReflexive", indVal.isReflexive),
           ("isUnsafe", indVal.isUnsafe),
+          ("isImpredicative", indVal.isImpredicative),
+          ("isK", indVal.isK),
+          ("hasProjections", indVal.hasProjections),
+          ("hasEta", indVal.hasEta),
+          ("hasLargeElim", indVal.hasLargeElim),
       ]
     let ctorValsJson ← ctorVals.mapM <| fun ctorVal => do
       pure <| Json.mkObj [

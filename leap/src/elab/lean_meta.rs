@@ -141,6 +141,8 @@ pub struct HostFns {
     /// `ConfigWithKey.setTransparency`.
     /// `Leap.compileDeclsInPlace`, which `Lean.compileDecls` runs.
     compile_decls_in_place: u32,
+    /// `Leap.nativeCheckTrustEvalAsAxioms`, which native `addDecl` runs when a declaration mentions a native computation axiom.
+    check_trust_eval_as_axioms: u32,
     /// `Leap.realizationState` and `Leap.endRealizationState`, around a realization Lean code runs.
     realization_state: [u32; 4],
     never_extract_attr: u32,
@@ -798,49 +800,52 @@ impl<C: Core> Host for MetaHost<C> {
                     }
                 }
                 let n = rt.fns[id as usize].name().to_owned();
-                let d = rt.call_values(rt.host.fns.find_ir_decl, vec![lean_rt::typed::Value::Obj(env.clone().into_obj()), lean_rt::typed::Value::Obj(n.erase())])?;
+                let d = lean_rt::calls::find_ir_decl(rt, env.ref_handle(), n.borrow())?;
                 // Code a finished build module imported by this module compiled may be absent from a narrow
                 // calling environment's declarations (e.g. an imported initializer's closure).
-                let found = !d.borrow().is_scalar();
+                let found_decl = d.borrow().get().map(|pair| pair.fst().to_owned().erase().persist());
+                let found = found_decl.is_some();
                 let pending_precompiled = rt.has_pending_decl_native(id);
-                let (decl, found_addr) = if !found {
-                    let raw = rt.fns[id as usize].raw_name();
-                    let decl = if pending_precompiled {
-                        env::precompiled_build_ir_decl(rt, env.ref_handle(), raw).ok().flatten()
-                    } else {
-                        None
-                    };
-                    match decl {
-                        Some(decl) => (decl, 0),
-                        None => match env::visible_build_ir_decl(rt, raw)
-                            .or_else(|| env::visible_dep_ir_decl(rt, id, raw))
-                        {
+                let (decl, found_addr) = match found_decl {
+                    None => {
+                        let raw = rt.fns[id as usize].raw_name();
+                        let decl = if pending_precompiled {
+                            env::precompiled_build_ir_decl(rt, env.ref_handle(), raw).ok().flatten()
+                        } else {
+                            None
+                        };
+                        match decl {
                             Some(decl) => (decl, 0),
-                            None => match env::enclosing_local_ir_decl(rt, raw) {
-                                Some(decl) => (decl, decl.addr()),
-                                None => return Ok(false),
+                            None => match env::visible_build_ir_decl(rt, raw)
+                                .or_else(|| env::visible_dep_ir_decl(rt, id, raw))
+                            {
+                                Some(decl) => (decl, 0),
+                                None => match env::enclosing_local_ir_decl(rt, raw) {
+                                    Some(decl) => (decl, decl.addr()),
+                                    None => return Ok(false),
+                                },
                             },
-                        },
-                    }
-                } else {
-                    let found_decl = d.borrow().field(0).to_owned().persist();
-                    let found_addr = found_decl.addr();
-                    let decl = if pending_precompiled && found_decl.tag() == 0 {
-                        match env::precompiled_build_ir_decl(rt, env.ref_handle(), rt.fns[id as usize].raw_name()) {
-                            Ok(Some(ir)) if ir.tag() == 0 => {
-                                debug_assert!(
-                                    ir_compare::same(found_decl, ir),
-                                    "Section::Entries and Section::Ir fdecl differ for {}",
-                                    rt.name_of(id)
-                                );
-                                ir
-                            }
-                            _ => found_decl,
                         }
-                    } else {
-                        found_decl
-                    };
-                    (decl, found_addr)
+                    }
+                    Some(found_decl) => {
+                        let found_addr = found_decl.addr();
+                        let decl = if pending_precompiled && found_decl.tag() == 0 {
+                            match env::precompiled_build_ir_decl(rt, env.ref_handle(), rt.fns[id as usize].raw_name()) {
+                                Ok(Some(ir)) if ir.tag() == 0 => {
+                                    debug_assert!(
+                                        ir_compare::same(found_decl, ir),
+                                        "Section::Entries and Section::Ir fdecl differ for {}",
+                                        rt.name_of(id)
+                                    );
+                                    ir
+                                }
+                                _ => found_decl,
+                            }
+                        } else {
+                            found_decl
+                        };
+                        (decl, found_addr)
+                    }
                 };
                 let ir = decl.downcast::<lean_rt::views::IrDecl>().map_err(Trap)?;
                 rt.add_ir_decl(ir);
@@ -1498,17 +1503,11 @@ fn records_of(module: &str, from: usize) -> im::Vector<std::sync::Arc<Logged>> {
 /// `PersistentHashMap`) from syntax kind to a list of `AttributeEntry { key, declName; value }`: the syntax kind and
 /// the declaration.
 fn builtin_entries<H: Host>(rt: &mut Rt<H>, attr: Obj<lean_rt::views::KeyedDeclsAttribute<Any>>) -> Vec<(NameKey, u32)> {
-    let table = attr.borrow().table_ref().get_owned();
-    let table = table.borrow();
-    let mut kvs = simp::hashmap_entries(table.field1());
-    phm::phm_all(table.field2(), &mut kvs);
+    let entries = attr.borrow().builtins_ref().get_owned();
     let mut out = Vec::new();
-    for (k, l) in kvs {
-        // The table's names are the attribute's, which its `[builtin_init]` keeps for the run.
-        let key = NameKey::of(k);
-        for e in l.iter() {
-            out.push((key.clone(), rt.fun_id_of(e.to_o_lean_entry().decl_name())));
-        }
+    for e in entries.borrow().iter() {
+        let entry = e.to_o_lean_entry();
+        out.push((NameKey::of(entry.key()), rt.fun_id_of(entry.decl_name())));
     }
     out
 }
@@ -3194,7 +3193,7 @@ impl<C: Core> Meta<C> {
             hash_mvar: fun(&mut rt, "Lean.instHashableMVarId"),
         };
         rt.host.term_fns = Some(terms::Fns::resolve(&mut rt));
-        rt.host.fns = HostFns { deriving_command: fun(&mut rt, "Leap.derivingCommand._boxed"), def_deriving_command: fun(&mut rt, "Leap.defDerivingCommand._boxed"), compile_command: fun(&mut rt, "Leap.compileCommand._boxed"), aux_lemma_cache: ["Lean.Meta.auxLemmasExt", "Leap.cachedAuxLemma"].map(|n| fun(&mut rt, n)), find_ir_decl: fun(&mut rt, "_private.Lean.Compiler.IR.CompilerM.0.Lean.IR.findInterpDecl"), ir_uses: fun(&mut rt, "Leap.irUses"), export_ir_entries: fun(&mut rt, "_private.Lean.Compiler.IR.CompilerM.0.Lean.IR.exportIREntries"), decoded_extensions: fun(&mut rt, "Leap.decodedExtensions"), options_empty: fun(&mut rt, "Lean.Options.empty"), changed_native_options: fun(&mut rt, "Leap.changedNativeOptions"), core_options: fun(&mut rt, "Leap.coreOptions"), phm_empty: fun(&mut rt, "Lean.PersistentHashMap.empty"), pexts_ref: fun(&mut rt, "Lean.persistentEnvExtensionsRef"), run_module_inits: fun(&mut rt, "Leap.runModuleInits"), scope_ops: fun(&mut rt, "Leap.scopeOps"), scoped_exts_ref: fun(&mut rt, "Lean.scopedEnvExtensionsRef"), parser_entries_command: fun(&mut rt, "Leap.parserEntriesCommand._boxed"), original_kind: fun(&mut rt, "Lean.getOriginalConstKind?"), io_error_to_string: fun(&mut rt, "IO.Error.toString"), compile_decls_in_place: fun(&mut rt, "Leap.compileDeclsInPlace"), realization_state: ["Leap.realizationState", "Leap.endRealizationState", "Leap.realizationSnapshot?", "Leap.replayRealizationSnapshot"].map(|n| fun(&mut rt, n)),
+        rt.host.fns = HostFns { deriving_command: fun(&mut rt, "Leap.derivingCommand._boxed"), def_deriving_command: fun(&mut rt, "Leap.defDerivingCommand._boxed"), compile_command: fun(&mut rt, "Leap.compileCommand._boxed"), aux_lemma_cache: ["Lean.Meta.auxLemmasExt", "Leap.cachedAuxLemma"].map(|n| fun(&mut rt, n)), find_ir_decl: fun(&mut rt, "_private.Lean.Compiler.IR.CompilerM.0.Lean.IR.findInterpDecl"), ir_uses: fun(&mut rt, "Leap.irUses"), export_ir_entries: fun(&mut rt, "_private.Lean.Compiler.IR.CompilerM.0.Lean.IR.exportIREntries"), decoded_extensions: fun(&mut rt, "Leap.decodedExtensions"), options_empty: fun(&mut rt, "Lean.Options.empty"), changed_native_options: fun(&mut rt, "Leap.changedNativeOptions"), core_options: fun(&mut rt, "Leap.coreOptions"), phm_empty: fun(&mut rt, "Lean.PersistentHashMap.empty"), pexts_ref: fun(&mut rt, "Lean.persistentEnvExtensionsRef"), run_module_inits: fun(&mut rt, "Leap.runModuleInits"), scope_ops: fun(&mut rt, "Leap.scopeOps"), scoped_exts_ref: fun(&mut rt, "Lean.scopedEnvExtensionsRef"), parser_entries_command: fun(&mut rt, "Leap.parserEntriesCommand._boxed"), original_kind: fun(&mut rt, "Lean.getOriginalConstKind?"), io_error_to_string: fun(&mut rt, "IO.Error.toString"), compile_decls_in_place: fun(&mut rt, "Leap.compileDeclsInPlace"), check_trust_eval_as_axioms: fun(&mut rt, "Leap.nativeCheckTrustEvalAsAxioms"), realization_state: ["Leap.realizationState", "Leap.endRealizationState", "Leap.realizationSnapshot?", "Leap.replayRealizationSnapshot"].map(|n| fun(&mut rt, n)),
             pending_theorem_info: fun(&mut rt, "Leap.pendingTheoremInfo"),
             realization_helpers: ["Leap.realizationContext?", "Leap.emptyRealizationContexts", "Lean.Environment.enableRealizationsForConst", "Leap.insertRealizationContext", "Leap.realizeValueIsolated", "Leap.realizationNativeOptions"].map(|n| fun(&mut rt, n)),
             never_extract_attr: fun(&mut rt, "Lean.neverExtractAttr"),
@@ -9251,6 +9250,38 @@ impl<C: Core> Elab<C> {
         result.map_err(crate::meta::Ex::trap)
     }
 
+    /// Lean's `AddDecl.checkTrustEvalAsAxioms` for declarations added natively that mention native computation axioms.
+    pub(crate) fn check_trust_eval_as_axioms(
+        &mut self,
+        reference: &crate::syntax::Syntax,
+        decl_names: &[crate::name::Name],
+        axs: &[crate::name::Name],
+    ) -> R<()> {
+        if !self.meta_loaded() || axs.is_empty() {
+            return Ok(());
+        }
+        let lctx = self.m.lctx();
+        let Some(mut meta) = Meta::enter(self) else { return Ok(()) };
+        let rt = &mut meta.rt;
+        let result = messages::run_frame(rt, reference, lctx, &[], |rt, spec| {
+            let decl_names = Obj::array_of(decl_names.iter().map(|&n| syntax::lean_name_owned(&mut rt.host, n)));
+            let axs = Obj::array_of(axs.iter().map(|&n| syntax::lean_name_owned(&mut rt.host, n)));
+            let out = rt.call_values(
+                rt.host.fns.check_trust_eval_as_axioms,
+                vec![
+                    lean_rt::typed::Value::Obj(spec.erase()),
+                    lean_rt::typed::Value::Obj(decl_names.erase()),
+                    lean_rt::typed::Value::Obj(axs.erase()),
+                    lean_rt::typed::Value::Scalar(0),
+                ],
+            )?;
+            out.downcast::<lean_rt::view::IoResult<lean_rt::views::FrameOut<lean_rt::obj::Any>>>()
+                .map_err(lean_rt::interp::Trap)
+        });
+        drop(meta);
+        result.map(drop)
+    }
+
     /// Lean's `TryThis.addSuggestion`: the message and code action belong to `keyword`,
     /// and the edit replaces `original` with the pretty-printed tactic.
     pub(crate) fn add_tactic_suggestion(
@@ -10181,7 +10212,8 @@ impl<C: Core> Elab<C> {
         let rt = &mut meta.rt;
         let result = env::environment(rt, module).and_then(|env| {
             let name = syntax::lean_name_owned(&mut rt.host, n);
-            lean_rt::calls::is_marked_meta(rt, env.into_obj(), name)
+            let none_mod: Obj<lean_rt::view::Opt<lean_rt::view::Nat>> = Obj::none();
+            lean_rt::calls::is_marked_meta(rt, env.into_obj(), name, none_mod.borrow())
         });
         drop(meta);
         result.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}")))
@@ -10282,10 +10314,14 @@ impl<C: Core> Elab<C> {
 
     /// `withEqnOptions`'s change of the options: `eqnAffectingOptions` at their defaults, then `saved` over them.
     fn set_eqn_options(&mut self, saved: Vec<(String, String)>) {
-        const DEFAULTS: [(&str, &str); 3] = [
+        const DEFAULTS: [(&str, &str); 7] = [
             ("backward.eqns.nonrecursive", "true"),
             ("backward.eqns.deepRecursiveSplit", "true"),
             ("backward.defeqAttrib.useBackward", "false"),
+            ("backward.isDefEq.respectTransparency", "true"),
+            ("backward.isDefEq.respectTransparency.types", "true"),
+            ("backward.whnf.reducibleClassField", "true"),
+            ("smartUnfolding", "true"),
         ];
         let defaults = DEFAULTS.iter().map(|&(k, v)| (k.to_owned(), v.to_owned()));
         for (key, value) in defaults.chain(saved) {
@@ -10332,10 +10368,10 @@ impl<C: Core> Elab<C> {
     /// whatever its parameter count: each type and then its constructors free of metavariables (`declHasMVars`),
     /// free variables (`declHasFVars`) and loose bound variables, and of `_nested` names (`check_no_nested_aux`). The
     /// first refusal.
-    pub(super) fn inductive_term_refusal(&mut self, types: &[(Name, crate::expr::Expr, Vec<(Name, crate::expr::Expr)>)]) -> Option<InductRefusal> {
+    pub(super) fn inductive_term_refusal(&mut self, types: &[(Name, crate::expr::Expr, Vec<(Name, crate::expr::Expr)>, crate::env::InductFlags)]) -> Option<InductRefusal> {
         let nested = self.m.st().names.of("_nested");
         let st = self.m.st_ref();
-        let terms = types.iter().flat_map(|(n, t, cs)| std::iter::once((*n, *t)).chain(cs.iter().copied()));
+        let terms = types.iter().flat_map(|(n, t, cs, _)| std::iter::once((*n, *t)).chain(cs.iter().copied()));
         for (name, e) in terms {
             if st.ex.has_any_mvar(e) {
                 return Some(InductRefusal::Term(3, name, e));
@@ -10356,7 +10392,7 @@ impl<C: Core> Elab<C> {
     /// Lean's `addDecl` of an inductive block from a dependency's command elaborator: types `(name, type, ctors)` of
     /// `nparams` parameters, declared by the kernel as the native inductive elaborator declares a block, its names'
     /// namespaces registered. The block's constants, its recursors among them.
-    pub(super) fn add_lean_inductive(&mut self, lparams: Vec<crate::name::Name>, nparams: u32, types: Vec<(crate::name::Name, crate::expr::Expr, Vec<(crate::name::Name, crate::expr::Expr)>)>, unsafe_: bool) -> R<Vec<crate::name::Name>> {
+    pub(super) fn add_lean_inductive(&mut self, lparams: Vec<crate::name::Name>, nparams: u32, types: Vec<(crate::name::Name, crate::expr::Expr, Vec<(crate::name::Name, crate::expr::Expr)>, crate::env::InductFlags)>, unsafe_: bool) -> R<Vec<crate::name::Name>> {
         use crate::env::{Const, Kind};
         let binders = |me: &Self, mut t: crate::expr::Expr| {
             let mut k = 0u32;
@@ -10369,7 +10405,7 @@ impl<C: Core> Elab<C> {
         let all: Vec<crate::name::Name> = types.iter().map(|t| t.0).collect();
         let mut block = Vec::new();
         let mut ctor_consts = Vec::new();
-        for (name, ty, ctors) in &types {
+        for (name, ty, ctors, flags) in &types {
             let nindices = binders(self, *ty).saturating_sub(nparams);
             for (cidx, &(cn, ct)) in ctors.iter().enumerate() {
                 let nfields = binders(self, ct).saturating_sub(nparams);
@@ -10377,7 +10413,7 @@ impl<C: Core> Elab<C> {
             }
             block.push(Const {
                 name: *name, lparams: lparams.clone(), ty: *ty,
-                kind: Kind::Induct { nparams, nindices, all: all.clone(), ctors: ctors.iter().map(|c| c.0).collect(), is_rec: false, reflexive: false, nnested: 0 },
+                kind: Kind::Induct { nparams, nindices, all: all.clone(), ctors: ctors.iter().map(|c| c.0).collect(), is_rec: false, flags: *flags, nnested: 0 },
                 unsafe_,
             });
         }
@@ -10415,7 +10451,7 @@ impl<C: Core> Elab<C> {
     /// which no application has as many arguments as (the first occurrence in `for_each`'s order); a type at all, then
     /// the parameters of the first type, which has fewer binders (`elim_nested_inductive_fn`). The kernel exception's
     /// message.
-    pub(super) fn wide_inductive_refusal(&mut self, small: bool, types: &[(Name, crate::expr::Expr, Vec<(Name, crate::expr::Expr)>)]) -> String {
+    pub(super) fn wide_inductive_refusal(&mut self, small: bool, types: &[(Name, crate::expr::Expr, Vec<(Name, crate::expr::Expr)>, crate::env::InductFlags)]) -> String {
         if !small {
             return "invalid inductive datatype, number of parameters is too big".into();
         }
@@ -10649,7 +10685,7 @@ impl<C: Core> Elab<C> {
         let rt = &mut meta.rt;
         let result = env::environment(rt, module).and_then(|env| {
             let n = syntax::lean_name_owned(&mut rt.host, name);
-            lean_rt::calls::is_reserved_name(rt, env.into_obj(), n)
+            lean_rt::calls::is_reserved_name(rt, env.into_obj().borrow(), n.borrow())
         });
         drop(meta);
         result.map_err(|Trap(t)| crate::meta::Ex::error(t))

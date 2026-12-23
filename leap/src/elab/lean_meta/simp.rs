@@ -193,6 +193,7 @@ fn lit_eq(a: Ref<'_, lean::Literal>, b: Ref<'_, lean::Literal>) -> bool {
     match (a.view(), b.view()) {
         (LiteralView::NatVal(x), LiteralView::NatVal(y)) => x.val().eq(y.val()),
         (LiteralView::StrVal(x), LiteralView::StrVal(y)) => x.val().bytes() == y.val().bytes(),
+        (LiteralView::ByteArrayVal(x), LiteralView::ByteArrayVal(y)) => x.val().as_slice() == y.val().as_slice(),
         _ => false,
     }
 }
@@ -218,6 +219,7 @@ impl Hash for TreeKey<'_> {
                 match x.field0().view() {
                     LiteralView::NatVal(n) => nat(n.val()).hash(state),
                     LiteralView::StrVal(t) => t.val().bytes().hash(state),
+                    LiteralView::ByteArrayVal(b) => b.val().as_slice().hash(state),
                 }
             }
             K::Fvar(x) => { 3u8.hash(state); lean_rt::name::hash(x.field0()).hash(state); nat(x.field1()).hash(state); }
@@ -735,8 +737,8 @@ pub(super) fn cbv_key<C: Core>(rt: &mut Rt<H<C>>, k: Ref<'_, lean::DiscrKey>) ->
             };
             return Ok(Key::FVar(rt.elab().m.st_ref().fvar_root(var), arity));
         }
-        DiscrKeyView::Lit(x) => {
-            if let LiteralView::NatVal(v) = x.field0().view() {
+        DiscrKeyView::Lit(x) => match x.field0().view() {
+            LiteralView::NatVal(v) => {
                 if let Some(n) = v.val().to_machine() {
                     return Ok(Key::Lit(n));
                 }
@@ -745,7 +747,14 @@ pub(super) fn cbv_key<C: Core>(rt: &mut Rt<H<C>>, k: Ref<'_, lean::DiscrKey>) ->
                 let next = table.len() as u32;
                 return Ok(Key::BigLit(*table.entry(n).or_insert(next)));
             }
-        }
+            LiteralView::ByteArrayVal(b) => {
+                let bs: Box<[u8]> = b.val().as_slice().to_vec().into_boxed_slice();
+                let table = &mut *rt.elab().m.info_mut().byte_array_lits;
+                let next = table.len() as u32;
+                return Ok(Key::ByteArray(*table.entry(bs).or_insert(next)));
+            }
+            _ => {}
+        },
         _ => {}
     }
     native_key(rt, k)
@@ -765,6 +774,7 @@ fn native_key<C: Core>(rt: &mut Rt<H<C>>, k: Ref<'_, lean::DiscrKey>) -> Result<
                 Some(v) => Key::Lit(v),
                 None => return unmapped("a key literal beyond u64"),
             },
+            LiteralView::ByteArrayVal(_) => return unmapped("a byte array key literal"),
         },
         K::Fvar(_) => return unmapped("a key of a free variable"),
         K::Const(x) => Key::Const(native_name_ref(&mut rt.host, x.field0()), n(x.field1())?),
@@ -1676,6 +1686,10 @@ fn lean_discr_key<C: Core>(rt: &mut Rt<H<C>>, key: Key) -> Obj<lean::DiscrKey> {
             let (n, _) = rt.elab().m.info().big_lits.iter().find(|&(_, &v)| id == v).expect("a big literal key");
             K::lit(Obj::<lean::Literal>::nat_val(Obj::<Nat>::of_big(n.clone().into())))
         }
+        Key::ByteArray(id) => {
+            let (bs, _) = rt.elab().m.info().byte_array_lits.iter().find(|&(_, &v)| id == v).expect("a byte array literal key");
+            K::lit(Obj::<lean::Literal>::byte_array_val(Obj::<lean_rt::containers::ByteArray>::of_slice(bs)))
+        }
     }
 }
 
@@ -2586,21 +2600,21 @@ fn record_used_in_sref<C: Core>(
 lean_rt::prim! {
     /// `Simp.simp e` (`simpImpl`) in `SimpM`: the native run's simp when the methods are a native run's, else Lean's.
     fn simp_impl[C: Core](rt: H<C>) for lean_rt::overrides::SimpImpl => (e, methods, ctx, sref, mctx, msref, cctx, csref, w) -> Obj<lean_rt::views::EstOut<Any, Any, lean::MetaSimpResult>> {
-        let Some(run) = active_run(rt, methods.borrow()) else {
+        let Some(run) = active_run(rt, methods) else {
             return rt.fallback_fn((e, methods, ctx, sref, mctx, msref, cctx, csref, w));
         };
         let ar = &rt.host.simp_runs[run];
-        if sref.borrow().addr() != ar.sref
-            || ctx.borrow().simp_theorems().addr() != ar.simp_theorems
-            || ctx.borrow().config().addr() != ar.config
+        if sref.addr() != ar.sref
+            || ctx.simp_theorems().addr() != ar.simp_theorems
+            || ctx.config().addr() != ar.config
         {
             return rt.fallback_fn((e, methods, ctx, sref, mctx, msref, cctx, csref, w));
         }
         let outer_lctx = ar.lctx;
-        let call_depth = ctx.borrow().discharge_depth();
-        let call_in_dsimp = ctx.borrow().in_d_simp();
+        let call_depth = ctx.discharge_depth();
+        let call_in_dsimp = ctx.in_d_simp();
         let mut delta_used = crate::elab::simp_stats::UsedSimps::default();
-        let (caller, r) = continue_run(rt, e.borrow(), boundary::MetaRefs::of(&mctx, &msref, &cctx, &csref), run, res_roots, |m, rctx, e| {
+        let (caller, r) = continue_run(rt, e.borrow(), boundary::MetaRefs { ctx: mctx, sref: msref, cctx, csref }, run, res_roots, |m, rctx, e| {
             let outer_depth = std::mem::replace(&mut rctx.discharge_depth, call_depth);
             let outer_in_dsimp = std::mem::replace(&mut rctx.in_dsimp, call_in_dsimp);
             let saved_used = std::mem::take(&mut rctx.stats.used);
@@ -2615,7 +2629,7 @@ lean_rt::prim! {
             res
         })?;
         if r.is_ok() {
-            record_used_in_sref(rt, sref.borrow(), delta_used)?;
+            record_used_in_sref(rt, sref, delta_used)?;
         }
         step_out(rt, caller, r, lean_result)
     }
@@ -2624,21 +2638,21 @@ lean_rt::prim! {
 lean_rt::prim! {
     /// `Simp.dsimp e` (`dsimpImpl`), as `simp_impl`.
     fn dsimp_impl[C: Core](rt: H<C>) for lean_rt::overrides::DsimpImpl => (e, methods, ctx, sref, mctx, msref, cctx, csref, w) -> Obj<lean_rt::views::EstOut<Any, Any, lean::Expr>> {
-        let Some(run) = active_run(rt, methods.borrow()) else {
+        let Some(run) = active_run(rt, methods) else {
             return rt.fallback_fn((e, methods, ctx, sref, mctx, msref, cctx, csref, w));
         };
         let ar = &rt.host.simp_runs[run];
-        if sref.borrow().addr() != ar.sref
-            || ctx.borrow().simp_theorems().addr() != ar.simp_theorems
-            || ctx.borrow().config().addr() != ar.config
+        if sref.addr() != ar.sref
+            || ctx.simp_theorems().addr() != ar.simp_theorems
+            || ctx.config().addr() != ar.config
         {
             return rt.fallback_fn((e, methods, ctx, sref, mctx, msref, cctx, csref, w));
         }
         let outer_lctx = ar.lctx;
-        let call_depth = ctx.borrow().discharge_depth();
-        let call_in_dsimp = ctx.borrow().in_d_simp();
+        let call_depth = ctx.discharge_depth();
+        let call_in_dsimp = ctx.in_d_simp();
         let mut delta_used = crate::elab::simp_stats::UsedSimps::default();
-        let (caller, r) = continue_run(rt, e.borrow(), boundary::MetaRefs::of(&mctx, &msref, &cctx, &csref), run, |&e| vec![e], |m, rctx, e| {
+        let (caller, r) = continue_run(rt, e.borrow(), boundary::MetaRefs { ctx: mctx, sref: msref, cctx, csref }, run, |&e| vec![e], |m, rctx, e| {
             let outer_depth = std::mem::replace(&mut rctx.discharge_depth, call_depth);
             let outer_in_dsimp = std::mem::replace(&mut rctx.in_dsimp, call_in_dsimp);
             let saved_used = std::mem::take(&mut rctx.stats.used);
@@ -2653,7 +2667,7 @@ lean_rt::prim! {
             res
         })?;
         if r.is_ok() {
-            record_used_in_sref(rt, sref.borrow(), delta_used)?;
+            record_used_in_sref(rt, sref, delta_used)?;
         }
         step_out(rt, caller, r, |rt, e| boundary::lean_expr(&mut rt.host, e))
     }

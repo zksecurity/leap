@@ -1097,8 +1097,12 @@ impl Meta {
         let nt = self.ca_check(m, lctx, fvars, hcl, nt, cache)?;
         let nm = self.new_mvar_in(nt, new_lctx, MKind::Natural, Name::ANON);
         let nsa = self.mvars[n as usize].num_scope_args;
+        let inst_typed = self.mvars[n as usize].instance_typed;
         if let E::MVar(k) = self.st.get(nm) {
             self.mvars[k as usize].num_scope_args = nsa;
+            if inst_typed {
+                self.mvars[k as usize].instance_typed = true;
+            }
         }
         self.assign(n, nm);
         Ok(nm)
@@ -1162,6 +1166,11 @@ impl Meta {
             // application this check restricted to a constant function, which the type may mention.
             let mt = self.ca_check(m, lctx, fvars, hcl, et, cache)?;
             let nm = self.new_mvar_in(mt, lctx, MKind::Natural, Name::ANON);
+            if self.mvars[fm as usize].instance_typed
+                && let E::MVar(k) = self.st.get(nm)
+            {
+                self.mvars[k as usize].instance_typed = true;
+            }
             if self.assign_to_const_fun(f2, args.len(), nm).map_err(CA::Ex)? {
                 return Ok(nm);
             }
@@ -1640,7 +1649,7 @@ impl Meta {
         let t = self.consume_let(t);
         let s = self.consume_let(s);
         match (self.st.get(t), self.st.get(s)) {
-            (a @ (E::Nat(_) | E::BigNat(_) | E::Str(_)), b @ (E::Nat(_) | E::BigNat(_) | E::Str(_))) => {
+            (a @ (E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_)), b @ (E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_))) => {
                 Ok(lb(self.st.same_leaf(a, b)))
             }
             (E::Sort(u), E::Sort(v)) => Ok(lb(self.is_level_defeq(u, v)?)),
@@ -1790,6 +1799,11 @@ impl Meta {
             let ty = self.infer(app)?;
             let lctx = self.mvars[m as usize].lctx;
             let aux = self.new_mvar_in(ty, lctx, MKind::Natural, Name::ANON);
+            if self.mvars[m as usize].instance_typed
+                && let E::MVar(k) = self.st.get(aux)
+            {
+                self.mvars[k as usize].instance_typed = true;
+            }
             return self.assign_const(mvar, a1.len(), aux);
         }
         Ok(false)
@@ -1991,6 +2005,48 @@ impl Meta {
         }
     }
 
+    /// Lean 4.38's `etaReduceRecursor?`: partial recursor applications of k-like or eta-structure types
+    /// eta-expanded and iota-reduced.
+    fn eta_reduce_recursor(&mut self, a: Expr) -> R<Option<Expr>> {
+        let (afn, args) = self.st.app_args(a);
+        let E::Const(a_name, us) = self.st.get(afn) else { return Ok(None) };
+        let Some(ci) = self.find(a_name) else { return Ok(None) };
+        let Kind::Rec { nparams, nindices, nmotives, nminors, k, .. } = ci.kind else { return Ok(None) };
+        let major_idx = (nparams + nmotives + nminors + nindices) as usize;
+        if args.len() > major_idx {
+            return Ok(None);
+        }
+        let induct = self.rec_major_induct(ci.ty, major_idx);
+        let has_eta = induct.is_some_and(|ind| matches!(self.find(ind).map(|c| &c.kind), Some(Kind::Induct { flags, .. }) if flags.has_eta));
+        if !k && !has_eta {
+            return Ok(None);
+        }
+        let n_exps = major_idx + 1 - args.len();
+        let a_ty = self.infer(a)?;
+        self.with_transparency(T::Default, |me| {
+            let saved = me.lctx;
+            let res = (|| -> R<Option<Expr>> {
+                let mut xs = SmallVec::<[Expr; 8]>::with_capacity(n_exps);
+                let mut cur = a_ty;
+                for _ in 0..n_exps {
+                    cur = me.whnf(cur)?;
+                    let E::Pi(n, bi, d, b) = me.st.get(cur) else { return Ok(None) };
+                    let x = me.push_local(n, d, None, bi, false);
+                    xs.push(x);
+                    cur = me.st.instantiate1(b, x);
+                }
+                let mut full_args = args;
+                full_args.extend_from_slice(&xs);
+                if let Some(reduced) = me.reduce_rec::<true>(a_name, us, &full_args)? {
+                    return Ok(Some(me.mk_lambda(&xs, reduced)?));
+                }
+                Ok(None)
+            })();
+            me.lctx = saved;
+            res
+        })
+    }
+
     fn defeq_eta(&mut self, a: Expr, b: Expr) -> R<LB> {
         if matches!(self.st.get(a), E::Lam(..)) && !matches!(self.st.get(b), E::Lam(..)) {
             let bt = self.infer(b)?;
@@ -2002,6 +2058,8 @@ impl Meta {
                 let b2 = self.st.lam(n, bi, d, body);
                 return Ok(lb(self.defeq(a, b2)?));
             }
+        } else if let Some(b2) = self.eta_reduce_recursor(b)? {
+            return Ok(lb(self.defeq(a, b2)?));
         }
         Ok(LB::Undef)
     }
@@ -2243,7 +2301,7 @@ impl Meta {
     }
     fn is_simple(&self, e: Expr, allow_app: bool) -> bool {
         match self.st.get(e) {
-            E::BVar(_) | E::Sort(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) | E::FVar(_) | E::MVar(_) => true,
+            E::BVar(_) | E::Sort(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) | E::FVar(_) | E::MVar(_) => true,
             E::App(f, a) => self.is_simple(a, false) && self.is_simple(f, allow_app),
             E::Proj(_, _, b) => self.is_simple(b, false),
             E::MData(_, b) => self.is_simple(b, allow_app),
@@ -2567,7 +2625,7 @@ impl Meta {
         if bargs.len() > (nparams + nfields) as usize {
             return Ok(false);
         }
-        if self.is_structure_like(induct).is_none() {
+        if !matches!(self.find(induct).map(|c| &c.kind), Some(Kind::Induct { flags, .. }) if flags.has_eta) {
             return Ok(false);
         }
         // As Lean's `isDefEqEtaStruct`, through the full `isDefEq`: a failed comparison leaves no assignment.
@@ -2846,21 +2904,6 @@ impl Meta {
         Ok(LB::Undef)
     }
 
-    /// Lean's `isDefEqStringLit`: `"…" =?= String.ofList cs` through the literal's constructor form.
-    fn defeq_string_lit(&mut self, t: Expr, s: Expr) -> R<LB> {
-        let of_list = self.k.string_of_list;
-        let is_str = |me: &Self, e: Expr| matches!(me.st.get(e), E::Str(_));
-        if is_str(self, t) && self.st.head_const(s) == Some(of_list) {
-            let t2 = self.to_ctor_if_lit(t)?;
-            return Ok(lb(self.defeq(t2, s)?));
-        }
-        if self.st.head_const(t) == Some(of_list) && is_str(self, s) {
-            let s2 = self.to_ctor_if_lit(s)?;
-            return Ok(lb(self.defeq(t, s2)?));
-        }
-        Ok(LB::Undef)
-    }
-
     fn late_special(&mut self, t: Expr, s: Expr) -> R<LB> {
         if matches!(self.transparency, T::Instances | T::Implicit) {
             let t2 = self.unfold_proj_inst(t)?;
@@ -2868,10 +2911,6 @@ impl Meta {
             if t2.is_some() || s2.is_some() {
                 return Ok(lb(self.defeq(t2.unwrap_or(t), s2.unwrap_or(s))?));
             }
-        }
-        match self.defeq_string_lit(t, s)? {
-            LB::Undef => {}
-            r => return Ok(r),
         }
         Ok(if self.unit_like(t, s)? { LB::True } else { LB::Undef })
     }

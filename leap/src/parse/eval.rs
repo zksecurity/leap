@@ -90,6 +90,7 @@ pub enum Prim {
     ScientificLit,
     StrLit,
     CharLit,
+    ByteStrLit,
     NameLit,
     HexnumNoAntiquot,
     IdentNoAntiquot,
@@ -206,6 +207,7 @@ fn prim_table(n: &mut Names) -> FxHashMap<Name, (Prim, usize)> {
         ("scientificLitNoAntiquot", ScientificLit, 0),
         ("strLitNoAntiquot", StrLit, 0),
         ("charLitNoAntiquot", CharLit, 0),
+        ("byteStrLitNoAntiquot", ByteStrLit, 0),
         ("nameLitNoAntiquot", NameLit, 0),
         ("hexnumNoAntiquot", HexnumNoAntiquot, 0),
         ("identNoAntiquot", IdentNoAntiquot, 0),
@@ -465,6 +467,7 @@ impl<'a, 'b> Eval<'a, 'b> {
             E::Nat(k) => Ok(V::Nat(k)),
             E::BigNat(_) => Err("big literal".into()),
             E::Str(i) => Ok(V::Str(self.src.ex().strs[i as usize].to_string().into())),
+            E::ByteArray(_) => Err("byte array literal".into()),
             E::Proj(_, i, s) => {
                 let i = i.small().ok_or("invalid projection index")?;
                 let v = self.eval(env, s)?;
@@ -1117,6 +1120,7 @@ impl<'a, 'b> Eval<'a, 'b> {
             ScientificLit => return self.add(P::Lit(Box::new(super::engine::LitInfo { kind: k.scientific, key: "scientific".into(), desc: "scientific number".into() }))),
             StrLit => return self.add(P::Lit(Box::new(super::engine::LitInfo { kind: k.str, key: "str".into(), desc: "string literal".into() }))),
             CharLit => return self.add(P::Lit(Box::new(super::engine::LitInfo { kind: k.char, key: "char".into(), desc: "character literal".into() }))),
+            ByteStrLit => return self.add(P::Lit(Box::new(super::engine::LitInfo { kind: k.byte_str, key: "byteStr".into(), desc: "byte string literal".into() }))),
             NameLit => return self.add(P::Lit(Box::new(super::engine::LitInfo { kind: k.name, key: "name".into(), desc: "Name literal".into() }))),
             HexnumNoAntiquot => return self.add(P::HexnumNoAntiquot),
             IdentNoAntiquot => return self.add(P::IdentNoAntiquot),

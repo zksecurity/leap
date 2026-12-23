@@ -2195,7 +2195,7 @@ mod tests {
                 std::fs::create_dir_all(&dir).unwrap();
                 std::fs::write(dir.join("modules.txt"), "RealizeTests\nSource\n").unwrap();
                 std::fs::write(dir.join("imports.txt"), "\n0pa\n").unwrap();
-                let records = [1, 1].map(|n| crate::env::ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, n] });
+                let records = [1, 1].map(|n| crate::env::ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, n, 0], _pad: 0 });
                 std::fs::write(dir.join("modules.bin"), bytemuck::cast_slice(&records)).unwrap();
                 std::fs::write(dir.join("dups.bin"), []).unwrap();
                 std::fs::write(dir.join("visibility.jsonl"), "{\"module\":true}\n{\"module\":true}\n").unwrap();

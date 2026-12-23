@@ -10,7 +10,7 @@
 //!
 //! Well-formed is not well-typed: whether an object is the Lean value its reader takes it for rests on the trace, that
 //! stock Lean of this toolchain wrote these bytes.
-use crate::obj::{ARRAY, MAX_CTOR_TAG, MPZ, Ref, SCALAR_ARRAY, STRING, THUNK};
+use crate::obj::{ARRAY, MAX_CTOR_TAG, Ref, SCALAR_ARRAY, STRING, THUNK};
 use std::path::Path;
 
 /// A header's size (`olean_header` = 88 bytes), followed by `data_size` (8 bytes) and the root's word.
@@ -18,7 +18,7 @@ const HEADER: usize = 88;
 /// Byte offset where compacted data begins (after `olean_header` and `data_size: u64`).
 const DATA_OFFSET: usize = HEADER + 8;
 /// The format version of the images stock Lean writes and reads.
-const VERSION: u8 = 4;
+const VERSION: u8 = crate::region::OLEAN_VERSION;
 /// The header's flags: Lean's big numbers are GMP's.
 const GMP: u8 = 1;
 
@@ -227,17 +227,6 @@ fn verify(bytes: Vec<u8>, toolchain: &Toolchain, earlier: &[Part]) -> Result<Par
                     if s.chars().count() != chars { return bad(format!("{} characters, not {chars}", s.chars().count())); }
                     size
                 }
-                MPZ => {
-                    header(24)?;
-                    let limbs = i32::from_le_bytes(bytes[off + 12..off + 16].try_into().expect("4 bytes")).unsigned_abs() as usize;
-                    let Some(size) = limbs.checked_mul(8).and_then(|b| b.checked_add(24)).filter(|&s| s <= rest) else {
-                        return bad(format!("{limbs} limbs"));
-                    };
-                    if limbs == 0 { return bad("no limbs".into()); }
-                    if word(off + 16) != base + off + 24 { return bad("limbs not its own".into()); }
-                    pointers.push((off + 16) as u32);
-                    size
-                }
                 THUNK => {
                     header(24)?;
                     // A forced thunk: its value, and no closure.
@@ -430,7 +419,8 @@ impl Shape for crate::view::Nat {
     #[inline]
     fn shape<'a>(o: Ref<'a>, _: &mut Shapes<'a>) -> Result<(), String> {
         match Ctor::of(o) {
-            Ctor::Scalar(_) | Ctor::Other(MPZ) => Ok(()),
+            Ctor::Scalar(_) => Ok(()),
+            Ctor::Other(SCALAR_ARRAY) if o.is_scalar_array_of(1) && (o.scalar_array().1.len() & 7) == 0 => Ok(()),
             c => Err(bad_shape("a natural number", c)),
         }
     }

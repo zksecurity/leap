@@ -257,22 +257,16 @@ impl<C: Core> Elab<C> {
 
     fn unfold_eqn_for_core(&mut self, c: Name, non_rec: bool) -> R<Option<Name>> {
         let name = self.eq_like_name(c, "eq_def");
-        if self.m.find(name).is_some() {
-            // `env.contains` sees this branch's constants: the `eq_def` of a non-recursive definition that an earlier
-            // declaration's asynchronous proof realized is made again here only when asked to (`nonRec`).
-            if self.contains_on_branch(name) {
-                return Ok(Some(name));
-            }
-            if non_rec || self.is_recursive_definition(c) {
-                self.replay_realization_of(name);
-                return Ok(Some(name));
-            }
-            return Ok(None);
-        }
         if !self.should_generate_eqn_thms(c)? {
             return Ok(None);
         }
         if self.is_recursive_definition(c) {
+            if self.m.find(name).is_some() {
+                if !self.contains_on_branch(name) {
+                    self.replay_realization_of(name);
+                }
+                return Ok(Some(name));
+            }
             if self.m.info().structural_rec.contains_key(&c) {
                 return self.with_equation_options(c, |me| me.structural_unfold_eqn(c, name));
             }
@@ -298,7 +292,14 @@ impl<C: Core> Elab<C> {
             return Ok(self.pf_unfold_eq(c, name)?.then_some(name));
         }
         if !non_rec {
+            // An existing theorem must not be returned for `nonRec := false` (Lean 4.38 `getUnfoldEqnFor?`).
             return Ok(None);
+        }
+        if self.m.find(name).is_some() {
+            if !self.contains_on_branch(name) {
+                self.replay_realization_of(name);
+            }
+            return Ok(Some(name));
         }
         self.with_equation_options(c, |me| me.simple_equation(c, name))?;
         Ok(Some(name))
@@ -899,12 +900,17 @@ impl<C: Core> Elab<C> {
                 self.eqn_goal_refl(g, &[])?
             };
             if rfl_ok { continue; }
-            if self.contradiction_with_gen_diseq(g, true)? { continue; }
+            // Lean 4.38 `EqnsUtils.tryContradiction`: `contradictionCore { useDecide := false, genDiseq := true }`.
+            if self.contradiction_with_opts(g, false, true, true)? { continue; }
             if structural.is_some() && let Some(next) = self.whnf_equation_goal(g)? {
                 pending.push(next);
                 continue;
             }
-            let next = self.simp_match_target(g)?;
+            if structural.is_none() && let Some(next) = self.rw_lit_matcher_lhs(g)? {
+                pending.push(next);
+                continue;
+            }
+            let next = if structural.is_none() { self.simp_match_eqn_target(g)? } else { self.simp_match_target(g)? };
             if next != g { pending.push(next); continue; }
             let ite = self.m.k().ite;
             let dite = self.m.k().dite;
@@ -963,7 +969,17 @@ impl<C: Core> Elab<C> {
                 }
             }
             if let Some(gs) = self.split_target_with(g, true)? {
-                pending.extend(gs.into_iter().rev());
+                if structural.is_none() {
+                    let mut unified = Vec::with_capacity(gs.len());
+                    for branch in gs {
+                        if let Some(branch) = self.unify_discr_eqs(branch, None)? {
+                            unified.push(branch);
+                        }
+                    }
+                    pending.extend(unified.into_iter().rev());
+                } else {
+                    pending.extend(gs.into_iter().rev());
+                }
             } else if let Some(next) = self.rw_matcher_lhs(g)? {
                 pending.push(next);
             } else if structural.is_none() && self.eqn_goal_refl(g, &[])? {
@@ -973,6 +989,25 @@ impl<C: Core> Elab<C> {
             }
         }
         Ok(None)
+    }
+
+    /// Lean 4.38 `Eqns.rwLitMatcherLHS?`: `rw_matcher_lhs` only if a discriminant of the matcher is a literal.
+    fn rw_lit_matcher_lhs(&mut self, g: u32) -> R<Option<u32>> {
+        let target = self.goal_type(g);
+        let target = self.m.whnf(target)?;
+        let Some((_, lhs, _)) = self.match_eq(target)? else { return Ok(None) };
+        let Some(ma) = self.match_matcher_app(lhs, false) else { return Ok(None) };
+        let mut has_lit = false;
+        for &d in &ma.discrs {
+            if self.rw_lit_value(d)?.is_some() {
+                has_lit = true;
+                break;
+            }
+        }
+        if !has_lit {
+            return Ok(None);
+        }
+        self.rw_matcher_lhs(g)
     }
 
     /// Lean 4.37 `Eqns.rwMatcherLHS?`: rewrites a matcher application on the LHS of an equality goal

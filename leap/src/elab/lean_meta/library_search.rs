@@ -863,7 +863,7 @@ impl StaticExpr for SectionExpr<'_, '_> {
                     .or_insert_with(|| self.sec.find_name(n.0, &self.st.names));
                 HeadKind::Const(resolved)
             }
-            E::Nat(_) | E::BigNat(_) | E::Str(_) => HeadKind::Lit,
+            E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) => HeadKind::Lit,
             E::Sort(_) => HeadKind::Sort,
             E::Pi(_, _, _, _) => HeadKind::Pi,
             E::MData(_, _) | E::Let(_, _, _, _, _) | E::Lam(_, _, _, _) | E::Proj(_, _, _) => {
@@ -1022,7 +1022,7 @@ impl StaticExpr for StoreExpr<'_, '_> {
         match self.st.ex.get(id) {
             E::BVar(i) => HeadKind::BVar(i),
             E::Const(n, _) => HeadKind::Const(Some(n)),
-            E::Nat(_) | E::BigNat(_) | E::Str(_) => HeadKind::Lit,
+            E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) => HeadKind::Lit,
             E::Sort(_) => HeadKind::Sort,
             E::Pi(_, _, _, _) => HeadKind::Pi,
             E::MData(_, _) | E::Let(_, _, _, _, _) | E::Lam(_, _, _, _) | E::Proj(_, _, _) => {

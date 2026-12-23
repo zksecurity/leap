@@ -1252,7 +1252,7 @@ mod tests {
         let elim_ty = st.pi(Name::ANON, BI::Implicit, sort_u, inner);
         let false_elim_n = st.names.of("False.elim");
         let consts = vec![
-            Const { name: false_n, lparams: vec![], ty: prop, kind: Kind::Induct { nparams: 0, nindices: 0, ctors: vec![], all: vec![false_n], nnested: 0, is_rec: false, reflexive: false }, unsafe_: false },
+            Const { name: false_n, lparams: vec![], ty: prop, kind: Kind::Induct { nparams: 0, nindices: 0, ctors: vec![], all: vec![false_n], nnested: 0, is_rec: false, flags: crate::env::InductFlags::default() }, unsafe_: false },
             Const { name: false_elim_n, lparams: vec![u], ty: elim_ty, kind: Kind::Axiom, unsafe_: false },
         ];
         let mut el = Elab::new(Meta::new(st, Env::new(consts), Default::default()));

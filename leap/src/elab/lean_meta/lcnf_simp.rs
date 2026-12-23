@@ -1604,6 +1604,7 @@ impl AlphaEqvCtx {
                 Ok(match (l1.value().view(), l2.value().view()) {
                     (LcnfLitValueView::Nat(a), LcnfLitValueView::Nat(b)) => a.val().eq(b.val()),
                     (LcnfLitValueView::Str(a), LcnfLitValueView::Str(b)) => a.val().bytes() == b.val().bytes(),
+                    (LcnfLitValueView::ByteArray(a), LcnfLitValueView::ByteArray(b)) => a.val().as_slice() == b.val().as_slice(),
                     (LcnfLitValueView::Uint8(a), LcnfLitValueView::Uint8(b)) => a.val() == b.val(),
                     (LcnfLitValueView::Uint16(a), LcnfLitValueView::Uint16(b)) => a.val() == b.val(),
                     (LcnfLitValueView::Uint32(a), LcnfLitValueView::Uint32(b)) => a.val() == b.val(),
@@ -4127,6 +4128,7 @@ impl<'a> SimpRunner<'a> {
             LcnfLetValueView::Lit(l) => match l.value().view() {
                 LcnfLitValueView::Nat(_) => Ok(self.overlay.nat_expr(rt)?),
                 LcnfLitValueView::Str(_) => Ok(terms::mk_const(rt, Obj::<Name>::of_str("String"), Obj::list_of(std::iter::empty()))?),
+                LcnfLitValueView::ByteArray(_) => Ok(terms::mk_const(rt, Obj::<Name>::of_str("ByteArray"), Obj::list_of(std::iter::empty()))?),
                 LcnfLitValueView::Uint8(_) => Ok(terms::mk_const(rt, Obj::<Name>::of_str("UInt8"), Obj::list_of(std::iter::empty()))?),
                 LcnfLitValueView::Uint16(_) => Ok(terms::mk_const(rt, Obj::<Name>::of_str("UInt16"), Obj::list_of(std::iter::empty()))?),
                 LcnfLitValueView::Uint32(_) => Ok(terms::mk_const(rt, Obj::<Name>::of_str("UInt32"), Obj::list_of(std::iter::empty()))?),
@@ -6534,6 +6536,13 @@ fn hash_lit_cse(v: Ref<'_, LcnfLitValue>) -> u64 {
             }
             h
         }
+        LcnfLitValueView::ByteArray(bs) => {
+            let mut h = 0x5008u64;
+            for &b in bs.val().as_slice() {
+                h = hash_mix(h, b as u64);
+            }
+            h
+        }
         LcnfLitValueView::Uint8(x) => hash_mix(0x5003, x.val() as u64),
         LcnfLitValueView::Uint16(x) => hash_mix(0x5004, x.val() as u64),
         LcnfLitValueView::Uint32(x) => hash_mix(0x5005, x.val() as u64),
@@ -6628,6 +6637,7 @@ fn lit_cse_eq(a: Ref<'_, LcnfLitValue>, b: Ref<'_, LcnfLitValue>) -> bool {
     match (a.view(), b.view()) {
         (LcnfLitValueView::Nat(x), LcnfLitValueView::Nat(y)) => nat_eq_cse(x.val(), y.val()),
         (LcnfLitValueView::Str(x), LcnfLitValueView::Str(y)) => x.val().bytes() == y.val().bytes(),
+        (LcnfLitValueView::ByteArray(x), LcnfLitValueView::ByteArray(y)) => x.val().as_slice() == y.val().as_slice(),
         (LcnfLitValueView::Uint8(x), LcnfLitValueView::Uint8(y)) => x.val() == y.val(),
         (LcnfLitValueView::Uint16(x), LcnfLitValueView::Uint16(y)) => x.val() == y.val(),
         (LcnfLitValueView::Uint32(x), LcnfLitValueView::Uint32(y)) => x.val() == y.val(),

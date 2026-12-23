@@ -400,6 +400,7 @@ impl<'a, 'p> Renaming<'a, 'p> {
                 (E::Nat(x), E::Nat(y)) => x == y,
                 (E::BigNat(i), E::BigNat(j)) => ex.bignats[i as usize] == ex.bignats[j as usize],
                 (E::Str(i), E::Str(j)) => ex.strs[i as usize] == ex.strs[j as usize],
+                (E::ByteArray(i), E::ByteArray(j)) => ex.byte_arrays[i as usize] == ex.byte_arrays[j as usize],
                 (E::Proj(n, i, e), E::Proj(m, j, f)) => {
                     todo.push((e, f, at, Some(Step::Projected), in_arg));
                     ex.proj_index_eq(i, j) && self.name(n, m)
@@ -572,9 +573,9 @@ impl<'a, 'p> Renaming<'a, 'p> {
             }
             (Kind::Quot(x), Kind::Quot(y)) => x == y,
             (
-                Kind::Induct { nparams, nindices, all, ctors, is_rec, reflexive, nnested },
-                Kind::Induct { nparams: p, nindices: i, all: a2, ctors: c2, is_rec: r, reflexive: f, nnested: n },
-            ) => (nparams, nindices, is_rec, reflexive, nnested) == (p, i, r, f, n) && self.names(all, a2) && self.names(ctors, c2),
+                Kind::Induct { nparams, nindices, all, ctors, is_rec, flags, nnested },
+                Kind::Induct { nparams: p, nindices: i, all: a2, ctors: c2, is_rec: r, flags: f, nnested: n },
+            ) => (nparams, nindices, is_rec, flags, nnested) == (p, i, r, f, n) && self.names(all, a2) && self.names(ctors, c2),
             (Kind::Ctor { induct, cidx, nparams, nfields }, Kind::Ctor { induct: d, cidx: c, nparams: p, nfields: f }) => {
                 (cidx, nparams, nfields) == (c, p, f) && self.name(*induct, *d)
             }
@@ -1435,6 +1436,7 @@ fn locate_term(r: &mut Renaming<'_, '_>, a: Expr, b: Expr, path: &mut Vec<String
         (E::Nat(x),E::Nat(y)) => (x!=y).then_some("literal"),
         (E::BigNat(x),E::BigNat(y)) => (r.st.ex.bignats[x as usize]!=r.st.ex.bignats[y as usize]).then_some("literal"),
         (E::Str(x),E::Str(y)) => (r.st.ex.strs[x as usize]!=r.st.ex.strs[y as usize]).then_some("literal"),
+        (E::ByteArray(x),E::ByteArray(y)) => (r.st.ex.byte_arrays[x as usize]!=r.st.ex.byte_arrays[y as usize]).then_some("literal"),
         (E::Proj(n,i,x),E::Proj(m,j,y)) => if !r.st.ex.proj_index_eq(i, j) || !r.name(n,m) { Some("projection") } else { children.push(("structure",x,y)); None },
         _ => Some("expression constructor"),
     };
@@ -1463,6 +1465,7 @@ pub(crate) fn term_shape(st: &Store, e: Expr, fuel: u32, assignment: &impl Fn(u3
         E::Proj(_,i,x) => format!("(proj {} {})",st.ex.proj_index_value(i),child(x)),
         E::Nat(n) => n.to_string(), E::BigNat(i) => st.ex.bignats[i as usize].to_string(),
         E::Str(i) => serde_json::to_string(&*st.ex.strs[i as usize]).unwrap(),
+        E::ByteArray(i) => format!("b{:?}", &*st.ex.byte_arrays[i as usize]),
         E::MData(_,x) => term_shape(st,x,fuel,assignment),
     }
 }
@@ -1496,6 +1499,7 @@ fn first_difference_go(st: &Store, a: Expr, b: Expr, binders: &mut FxHashMap<Nam
         (E::Nat(x), E::Nat(y)) if x == y => Some(vec![]),
         (E::BigNat(i), E::BigNat(j)) if ex.bignats[i as usize] == ex.bignats[j as usize] => Some(vec![]),
         (E::Str(i), E::Str(j)) if ex.strs[i as usize] == ex.strs[j as usize] => Some(vec![]),
+        (E::ByteArray(i), E::ByteArray(j)) if ex.byte_arrays[i as usize] == ex.byte_arrays[j as usize] => Some(vec![]),
         (E::Proj(n, i, e), E::Proj(m, j, f)) if ex.proj_index_eq(i, j) && n == m => Some(vec![(e, f)]),
         (E::MData(_, e), _) => Some(vec![(e, b)]),
         (_, E::MData(_, f)) => Some(vec![(a, f)]),
@@ -1553,6 +1557,7 @@ pub(crate) fn show_expr(st: &Store, e: Expr, depth: u32) -> String {
         E::Nat(x) => x.to_string(),
         E::BigNat(i) => st.ex.bignats[i as usize].to_string(),
         E::Str(i) => format!("{:?}", st.ex.strs[i as usize]),
+        E::ByteArray(i) => format!("b{:?}", &*st.ex.byte_arrays[i as usize]),
         E::Proj(s, i, x) => format!("{}.{}#{}", show_expr(st, x, d), n(s), st.ex.proj_index_value(i)),
         E::MData(_, x) => format!("[mdata {}]", show_expr(st, x, d)),
     }
@@ -1666,7 +1671,7 @@ mod diagnostic_tests {
             let ctor_type = st.pi(Name::ANON, crate::expr::BI::Default, field_type, result);
             [
                 Const { name, ty, kind: Kind::Induct { nparams: 0, nindices: 0,
-                    all: vec![name], ctors: vec![ctor], is_rec: false, reflexive: false, nnested: 0 },
+                    all: vec![name], ctors: vec![ctor], is_rec: false, flags: crate::env::InductFlags::default(), nnested: 0 },
                     unsafe_: false, lparams: vec![] },
                 Const { name: ctor, ty: ctor_type, kind: Kind::Ctor {
                     induct: name, cidx: 0, nparams: 0, nfields: 1 }, unsafe_: false, lparams: vec![] },

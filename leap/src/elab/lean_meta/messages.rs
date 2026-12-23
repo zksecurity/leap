@@ -748,7 +748,8 @@ impl<C: Core> Elab<C> {
         let Some(mut meta) = Meta::enter(self) else { return false };
         let rt = &mut meta.rt;
         let pushed: RuntimeResult<()> = (|| {
-            let marker = lean_rt::calls::new_kernel_check_marker(rt, Obj::<Nat>::of_u64(id))?;
+            let id_obj = Obj::<Nat>::of_u64(id);
+            let marker = lean_rt::calls::new_kernel_check_marker(rt, id_obj.borrow())?;
             let tasks = take_owned_snapshot_tasks(rt)?;
             let next = lean_rt::calls::push_snapshot_task(rt, tasks, marker)?;
             rt.elab().messages.snapshot_tasks = Some(LeanSnapshotTasks(next));

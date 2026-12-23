@@ -243,7 +243,7 @@ fn local_simp_paths_index_domains_and_nonclass_receivers_after_wildcards() {
 
     let s = m.n("S");
     let mk = m.n("S.mk");
-    let kind = Kind::Induct { nparams: 0, nindices: 0, all: vec![s], ctors: vec![mk], is_rec: false, reflexive: false, nnested: 0 };
+    let kind = Kind::Induct { nparams: 0, nindices: 0, all: vec![s], ctors: vec![mk], is_rec: false, flags: crate::env::InductFlags { has_projections: true, ..Default::default() }, nnested: 0 };
     m.env.push(Const { name: s, lparams: vec![], ty: sort, kind, unsafe_: false });
     let st = m.st.cnst(s, &[]);
     let function = m.st.pi(Name::ANON, BI::Default, nat, nat);

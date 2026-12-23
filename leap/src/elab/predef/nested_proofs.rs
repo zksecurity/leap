@@ -54,6 +54,7 @@ fn shape_hash(st: &crate::env::Store, e: Expr, shapes: &mut rustc_hash::FxHashMa
         E::Nat(v) => (9u8, v).hash(&mut s),
         E::BigNat(_) => 10u8.hash(&mut s),
         E::Str(_) => 11u8.hash(&mut s),
+        E::ByteArray(_) => 14u8.hash(&mut s),
         E::Proj(n, _, x) => (12u8, n, shape_hash(st, x, shapes)).hash(&mut s),
         E::MData(_, x) => (13u8, shape_hash(st, x, shapes)).hash(&mut s),
     }
@@ -96,6 +97,17 @@ impl<C: Core> Elab<C> {
         Ok(!self.is_atomic_expr(f) || args2.iter().any(|&a| !self.is_atomic_expr(a)))
     }
 
+    /// `PSigma.mk`/`PProd.mk` (arity 4) can build proofs (e.g. packed proof arguments of well-founded
+    /// recursion): keep the constructor manifest so `casesOn` reduces (Lean 4.38 `AbstractNestedProofs`).
+    fn is_packed_proof_ctor(&mut self, e: Expr) -> bool {
+        let (f, args) = self.m.st_ref().app_args(e);
+        args.len() == 4 && {
+            let psigma = self.m.n("PSigma.mk");
+            let pprod = self.m.n("PProd.mk");
+            self.m.st_ref().const_name(f).is_some_and(|n| n == psigma || n == pprod)
+        }
+    }
+
     fn anp_visit(&mut self, e: Expr, base: Name, cache: bool, memo: &mut AnpMemo) -> R<Expr> {
         if self.is_atomic_expr(e) {
             return Ok(e);
@@ -103,7 +115,14 @@ impl<C: Core> Elab<C> {
         if let Some(r) = memo.get(self.m.st_ref(), e) {
             return Ok(r);
         }
-        let r = if self.is_non_trivial_proof(e)? && !self.has_sorry(e) {
+        let r = if self.is_packed_proof_ctor(e) {
+            let (f, args) = self.m.st_ref().app_args(e);
+            let mut out = Vec::with_capacity(args.len());
+            for &a in args.iter() {
+                out.push(self.anp_visit(a, base, cache, memo)?);
+            }
+            self.m.st().apps(f, &out)
+        } else if self.is_non_trivial_proof(e)? && !self.has_sorry(e) {
             self.abstract_proof(e, base, cache, memo)?
         } else {
             match self.m.st_ref().get(e) {
@@ -280,7 +299,8 @@ impl<C: Core> Elab<C> {
     /// (`forceExpose`); `defeq` tags it `@[defeq]`, `infer_rfl` when `inferDefEqAttr` gives the tag.
     pub(crate) fn mk_aux_lemma_kind(&mut self, lparams: Vec<Name>, ty: Expr, value: Expr, kind: &str, cache: bool, infer_rfl: bool, defeq: bool) -> R<Name> {
         let private = !(self.module_file && self.exporting());
-        if cache && let Some(n) = self.cached_aux_lemma(&lparams, ty, private, defeq) {
+        let uses_native = self.has_native_computation_axiom(value);
+        if cache && !uses_native && let Some(n) = self.cached_aux_lemma(&lparams, ty, private, defeq) {
             return Ok(n);
         }
         let n = self.mk_aux_decl_name(kind);
@@ -307,7 +327,7 @@ impl<C: Core> Elab<C> {
         if infer_rfl {
             self.infer_defeq_attr(n, ty, value)?;
         }
-        if !self.m.st_ref().ex.has_any_mvar(ty) && !self.m.st_ref().has_fvar(ty) {
+        if !uses_native && !self.m.st_ref().ex.has_any_mvar(ty) && !self.m.st_ref().has_fvar(ty) {
             let ty = self.m.st().persist(ty).expect("persistent auxiliary lemma type");
             self.module_aux_lemmas.push(super::super::AuxLemma { name: n, ty, private, defeq });
         }

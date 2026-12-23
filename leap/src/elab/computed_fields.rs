@@ -5,7 +5,7 @@
 //! stored value), all unsafe and opaque, implement `I.casesOn`, the constructors and the fields.
 use super::Elab;
 use crate::core::Core;
-use crate::env::{Const, Hints, Block, Kind};
+use crate::env::{Block, Const, Hints, InductFlags, Kind};
 use crate::expr::{BI, E, Expr};
 use crate::level::Level;
 use crate::meta::msg_data::MsgData;
@@ -22,6 +22,7 @@ struct Ctx {
     ty: Expr,
     nparams: u32,
     ctors: Vec<Name>,
+    flags: InductFlags,
     unsafe_: bool,
     params: Vec<Expr>,
     indices: Vec<Expr>,
@@ -72,7 +73,7 @@ impl<C: Core> Elab<C> {
         let Some(c) = self.m.env_get(ind).cloned() else {
             return err(format!("unknown constant '{}'", self.m.st_ref().names.display(ind)));
         };
-        let Kind::Induct { nparams, ctors, .. } = c.kind.clone() else {
+        let Kind::Induct { nparams, ctors, flags, .. } = c.kind.clone() else {
             return err(format!("'{}' is not an inductive type", self.m.st_ref().names.display(ind)));
         };
         if ctors.len() < 2 {
@@ -99,7 +100,7 @@ impl<C: Core> Elab<C> {
                 comp_field_vars.push(self.m.push_local(short, ty, None, BI::Default, false));
             }
             let cx = Ctx {
-                name: ind, lparam_names: c.lparams.clone(), lparams, ty: c.ty, nparams, ctors, unsafe_: c.unsafe_,
+                name: ind, lparam_names: c.lparams.clone(), lparams, ty: c.ty, nparams, ctors, flags, unsafe_: c.unsafe_,
                 params, indices, val, comp_fields: comp_fields.to_vec(), comp_field_vars,
             };
             self.validate_computed_fields(&cx)?;
@@ -197,7 +198,7 @@ impl<C: Core> Elab<C> {
             name,
             lparams: cx.lparam_names.clone(),
             ty: cx.ty,
-            kind: Kind::Induct { nparams: cx.nparams, nindices, all: vec![name], ctors, is_rec: false, reflexive: false, nnested: 0 },
+            kind: Kind::Induct { nparams: cx.nparams, nindices, all: vec![name], ctors, is_rec: false, flags: cx.flags, nnested: 0 },
             unsafe_: cx.unsafe_,
         }];
         block.extend(ctor_consts);

@@ -31,6 +31,11 @@ impl<C: Core> Elab<C> {
         self.register_level_message(ctx, expr, reference, LevelMessage::Site(site));
     }
 
+    pub(super) fn register_level_error_data(&mut self, expr: Expr, reference: &Syntax, data: crate::meta::msg_data::MsgData) {
+        let ctx = self.m.lctx();
+        self.register_level_message(ctx, expr, reference, LevelMessage::Lean(Some(std::rc::Rc::new(data))));
+    }
+
     fn register_level_message(&mut self, ctx: Ctx, expr: Expr, reference: &Syntax, message: LevelMessage) {
         let at = self.level_errors.len();
         self.insert_level_message(at, ctx, expr, reference, message);

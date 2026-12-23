@@ -464,7 +464,7 @@ partial def redArgOf (env : Environment) (name : Name) : Option (Name × Array (
   return (w, ys.map fun | .var x => xs.findIdx? (·.x == x) | .erased => none)
 where
   reduced : IR.FnBody → Option (Array IR.Arg)
-    | .vdecl _ _ (.fap c ys) b => if c == name then some ys else reduced b
+    | .vdecl _ _ (.fap c ys _) b => if c == name then some ys else reduced b
     | .jdecl _ _ v b => reduced v <|> reduced b
     | .case _ _ _ alts => alts.findSome? (reduced ·.body)
     | b => if b.isTerminal then none else reduced b.body

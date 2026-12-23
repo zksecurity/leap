@@ -1,4 +1,5 @@
 //! Mimalloc tuning, post-fork heap isolation, and page collection.
+extern crate libmimalloc_sys;
 
 // SAFETY: These functions take no pointers and are defined by `allocator.c`, `libmimalloc-sys` and `profile.c`.
 unsafe extern "C" {

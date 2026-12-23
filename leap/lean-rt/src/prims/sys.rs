@@ -383,6 +383,11 @@ crate::prim! {
     }
 }
 crate::prim! {
+    pub(crate) fn version_special_desc(rt, _u: Obj) -> Obj {
+        Ok(Obj::string(env!("LEAN_VERSION_SPECIAL_DESC")))
+    }
+}
+crate::prim! {
     pub(crate) fn empty_string(rt, _u: Obj) -> Obj {
         Ok(Obj::string(""))
     }
@@ -425,9 +430,9 @@ crate::prim! {
     }
 }
 crate::prim! {
-    /// `isScalarObj (a : α)`: whether `a` is a boxed scalar.
-    pub(crate) fn is_scalar_obj(rt, _t: Erased, a: Obj) -> bool {
-        Ok(a.borrow().is_scalar())
+    /// `isScalarObj (a : @& α)`: whether `a` is a boxed scalar.
+    pub(crate) fn is_scalar_obj(rt, _t: Erased, a: Ref) -> bool {
+        Ok(a.is_scalar())
     }
 }
 
@@ -450,6 +455,13 @@ crate::prim! {
     /// `Runtime.forget (a)`: `a` is never released.
     pub(crate) fn forget(rt, _t: Erased, a: Obj, _w: Erased) -> Obj {
         std::mem::forget(a);
+        Ok(Obj::scalar(0))
+    }
+}
+crate::prim! {
+    /// `Runtime.releaseFreeMemory : BaseIO Unit`.
+    pub(crate) fn runtime_release_free_memory(rt, _w: Erased) -> Obj {
+        leap_sys::allocator::collect(true);
         Ok(Obj::scalar(0))
     }
 }

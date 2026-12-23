@@ -875,6 +875,7 @@ const SIMP_ENTRIES: usize = 16;
 pub(crate) struct SimpSaved {
     simp_data: crate::shared::Shared<FxHashMap<Name, crate::shared::Shared<SimpSet>>>,
     big_lits: crate::shared::Shared<FxHashMap<num_bigint::BigUint, u32>>,
+    byte_array_lits: crate::shared::Shared<FxHashMap<Box<[u8]>, u32>>,
     saved_simp: crate::shared::Shared<Vec<SavedSimpSet>>,
     defeq: InfoNameSet,
     backward_defeq: InfoNameSet,
@@ -1959,6 +1960,8 @@ pub struct Info {
     view: Option<u64>,
     /// The literals beyond `u64` in discrimination tree keys, numbered.
     pub big_lits: crate::shared::Shared<FxHashMap<num_bigint::BigUint, u32>>,
+    /// Byte array literals in discrimination tree keys, numbered.
+    pub byte_array_lits: crate::shared::Shared<FxHashMap<Box<[u8]>, u32>>,
     /// The simp sets, mapped from `simp.bin`.
     pub simp_sets: crate::shared::Shared<SimpSets>,
     /// The simp sets while the data is read, which `save` writes to `simp.bin`; during a run, what the run adds to

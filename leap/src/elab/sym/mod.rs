@@ -196,6 +196,7 @@ impl<C: Core> Elab<C> {
             E::Sort(l) => (AKey::Leaf(crate::expr::Node::of(E::Sort(s.keys.level_key(st, l)))), e),
             E::BigNat(id) => (AKey::Leaf(crate::expr::Node::of(E::BigNat(s.keys.bignat_key(st, id)))), e),
             E::Str(id) => (AKey::Leaf(crate::expr::Node::of(E::Str(s.keys.str_key(st, id)))), e),
+            E::ByteArray(id) => (AKey::Leaf(crate::expr::Node::of(E::ByteArray(s.keys.byte_array_key(st, id)))), e),
             E::Const(c, us) => {
                 let key = AKey::Leaf(crate::expr::Node::of(E::Const(c, s.keys.level_list_key(st, us))));
                 if red && !s.set.contains_key(&key) && self.sym_is_unfold_reducible_candidate(&s.ns, c) {

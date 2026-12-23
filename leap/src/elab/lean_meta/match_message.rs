@@ -83,7 +83,7 @@ fn lean_alt<C: Core>(rt: &mut Rt<MetaHost<C>>, alt: &Alt) -> RuntimeResult<Obj<M
         let ctx = rt.elab().m.fdecl(x).home;
         let lctx = state::lean_lctx(rt, ctx)?;
         let id = handles::fvar_name(&mut rt.host, x);
-        lean_rt::calls::local_context_get(rt, lctx, id)
+        lean_rt::calls::local_context_get(rt, lctx.borrow(), id.borrow())
     }).collect();
     let decls = Obj::<List<lean::LocalDecl>>::list_of(decls?.into_iter());
     let host = &mut rt.host;

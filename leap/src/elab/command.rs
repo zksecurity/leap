@@ -2559,6 +2559,11 @@ impl<C: Core> Elab<C> {
         for p in &state.parents {
             let proj = self.m.st().names.append_scoped(s, p.field);
             if let Some(terms) = p.copied {
+                let pty = self.m.instantiate_mvars(terms[0]);
+                if self.m.st_ref().ex.has_any_mvar(pty) {
+                    // The error was already reported by `checkOtherParents`; skip creating this projection.
+                    continue;
+                }
                 self.without_sorry_warning(|me| me.add_copied_parent_projection(s, proj, p.structure, terms, &projs, &order[1..], state.class))?;
                 let range = self.declaration_range_entry(proj, &state.view.reference, &p.reference);
                 self.add_inductive_ranges(vec![range])?;
@@ -3318,12 +3323,15 @@ impl<C: Core> Elab<C> {
         let u = self.m.st().lv.param(u_name);
         let v = self.m.st().lv.param(v_name);
         let sort_u = self.m.st().sort(u);
+        let one = self.m.st().lv.succ(LevelStore::ZERO);
+        let max_1_u = self.m.st().lv.max(one, u);
+        let sort_max_1_u = self.m.st().sort(max_1_u);
         let sort_v = self.m.st().sort(v);
         let prop = self.m.st().sort(LevelStore::ZERO);
         let lctx = self.m.lctx();
         let build = (|| -> R<Vec<Const>> {
             let arrow = |st: &mut crate::env::Store, a, b| st.pi(a_n, BI::Default, a, b);
-            // `Quot.{u} {α : Sort u} (r : α → α → Prop) : Sort u`
+            // `Quot.{u} {α : Sort u} (r : α → α → Prop) : Sort (max 1 u)`
             let alpha = self.m.push_local(alpha_n, sort_u, None, BI::Implicit, false);
             let r_ty = {
                 let st = self.m.st();
@@ -3331,7 +3339,7 @@ impl<C: Core> Elab<C> {
                 arrow(st, alpha, a_prop)
             };
             let r = self.m.push_local(r_n, r_ty, None, BI::Default, false);
-            let quot_ty = self.m.mk_forall(&[alpha, r], sort_u)?;
+            let quot_ty = self.m.mk_forall(&[alpha, r], sort_max_1_u)?;
             let quot_c = self.m.st().cnst(quot, &[u]);
             let quot_r = self.m.st().apps(quot_c, &[alpha, r]);
             let a = self.m.push_local(a_n, alpha, None, BI::Default, false);

@@ -1314,19 +1314,127 @@ impl<C: Core> Elab<C> {
         self.add_term_info(&node, e, None, None, super::info_tree::Elaborator::Anonymous, false);
     }
 
-    /// `mkProjAndCheck`: no data projected out of a proof.
+    /// Lean 4.38's `mkProjUsingRec`: projects field `idx` of `e : eType` using the recursor when
+    /// `structVal.hasProjections == false` (impredicative `Prop` structures).
+    fn mk_proj_using_rec(&mut self, e_type: Expr, idx: u32, e: Expr) -> R<Option<Expr>> {
+        let e_type = self.m.instantiate_mvars(e_type);
+        let e_type = self.m.whnf(e_type)?;
+        let (mut fn_, e_args) = self.m.st_ref().app_args(e_type);
+        while let E::MData(_, inner) = self.m.st_ref().get(fn_) {
+            fn_ = inner;
+        }
+        let E::Const(struct_name, struct_lvls) = self.m.st_ref().get(fn_) else { return Ok(None) };
+        if self.m.is_structure_like(struct_name).is_none() {
+            return Ok(None);
+        }
+        let Some(c) = self.m.find(struct_name) else { return Ok(None) };
+        let crate::env::Kind::Induct { nparams, ref ctors, flags, .. } = c.kind else { return Ok(None) };
+        if flags.has_projections || ctors.len() != 1 {
+            return Ok(None);
+        }
+        let ctor_name = ctors[0];
+        let rec_name = self.m.st().names.str(struct_name, "rec");
+        let nparams = nparams as usize;
+        if e_args.len() < nparams {
+            return Ok(None);
+        }
+        let Some(ctor_info) = self.m.find(ctor_name) else { return Ok(None) };
+        let (ctor_lparams, ctor_raw_ty) = (ctor_info.lparams.clone(), ctor_info.ty);
+        let us: Vec<Level> = self.m.st_ref().lv.list_get(struct_lvls).to_vec();
+        let saved = self.m.lctx();
+        let res = (|| -> R<Option<Expr>> {
+            let mut prevs: Vec<Expr> = Vec::new();
+            let mut prev_ids: Vec<u32> = Vec::new();
+            let mk_type = |me: &mut Self, prevs: &[Expr], i: u32| -> R<Option<Expr>> {
+                let cf = me.m.st().cnst_l(ctor_name, struct_lvls);
+                let ctor_app = me.m.st().apps(cf, &e_args[..nparams]);
+                let mut ctor_ty = me.m.infer(ctor_app)?;
+                for j in 0..i as usize {
+                    ctor_ty = me.m.whnf(ctor_ty)?;
+                    let E::Pi(_, _, _, body) = me.m.st_ref().get(ctor_ty) else { return Ok(None) };
+                    ctor_ty = if me.m.st_ref().ex.lbr(body) > 0 {
+                        me.m.st().instantiate1(body, prevs[j])
+                    } else {
+                        body
+                    };
+                }
+                ctor_ty = me.m.whnf(ctor_ty)?;
+                let E::Pi(_, _, d, _) = me.m.st_ref().get(ctor_ty) else { return Ok(None) };
+                let d = me.m.consume_type_annotations(d);
+                Ok(Some(me.m.kabstract(d, e, &crate::meta::kabstract::Occurrences::All)?))
+            };
+            let mk_proj = |me: &mut Self, i: u32, ty: Expr| -> R<Option<Expr>> {
+                let e_name = me.m.st().names.of("e");
+                let motive = me.m.st().lam(e_name, BI::Default, e_type, ty);
+                let inst_ctor_ty = me.m.st().instantiate_lparams(ctor_raw_ty, &ctor_lparams, &us);
+                let lctx_m = me.m.lctx();
+                let minor_res = (|| -> R<Option<Expr>> {
+                    let (xs, _) = me.m.forall_telescope(inst_ctor_ty);
+                    let target_idx = nparams + i as usize;
+                    if target_idx >= xs.len() {
+                        return Ok(None);
+                    }
+                    let field_ids: Vec<u32> = xs[nparams..].iter().map(|&x| me.m.fvar_id(x)).collect();
+                    let minor_lam = me.m.mk_binding(true, &field_ids, xs[target_idx], false)?;
+                    let param_ids: Vec<u32> = xs[..nparams].iter().map(|&x| me.m.fvar_id(x)).collect();
+                    let minor_ab = me.m.st().abstract_fvars(minor_lam, &param_ids);
+                    let minor = me.m.st().instantiate_rev(minor_ab, &e_args[..nparams]);
+                    Ok(Some(minor))
+                })();
+                me.m.set_lctx(lctx_m);
+                let Some(minor) = minor_res? else { return Ok(None) };
+                let rec = me.m.st().cnst_l(rec_name, struct_lvls);
+                let mut rec_args: Vec<Expr> = e_args.to_vec();
+                rec_args.push(motive);
+                rec_args.push(minor);
+                rec_args.push(e);
+                Ok(Some(me.m.st().apps(rec, &rec_args)))
+            };
+            for i in 0..=idx {
+                let Some(ty) = mk_type(self, &prevs, i)? else { return Ok(None) };
+                if i < idx {
+                    let Some(prev) = mk_proj(self, i, ty)? else { return Ok(None) };
+                    let p_ty = self.m.infer(prev)?;
+                    let p_name = self.m.st().names.of("p");
+                    let p = self.m.push_local(p_name, p_ty, Some(prev), BI::Default, false);
+                    prev_ids.push(self.m.fvar_id(p));
+                    prevs.push(p);
+                } else {
+                    let Some(proj) = mk_proj(self, i, ty)? else { return Ok(None) };
+                    let r_type = self.m.st().instantiate1(ty, e);
+                    if !self.m.is_prop(r_type)? {
+                        use crate::meta::msg_data::MsgData;
+                        return self.throw_named(
+                            "lean.projNonPropFromProp",
+                            crate::md![
+                                "Invalid projection: Cannot project a value of non-propositional type",
+                                MsgData::Indent(r_type),
+                                "\nfrom the expression",
+                                MsgData::Indent(e),
+                                "\nwhich has propositional type",
+                                MsgData::Indent(e_type)
+                            ],
+                        );
+                    }
+                    let res = self.m.mk_binding(true, &prev_ids, proj, false)?;
+                    return Ok(Some(res));
+                }
+            }
+            Ok(None)
+        })();
+        self.m.set_lctx(saved);
+        res
+    }
+
+    /// `mkProjAndCheck`: Lean 4.38 projects impredicative `Prop` structures through `mkProjUsingRec`.
     fn mk_proj_and_check(&mut self, s: Name, idx: u32, e: Expr) -> R<Expr> {
-        let r = self.m.st().proj(s, idx, e);
         let et = self.m.infer(e)?;
         if self.m.is_prop(et)? {
-            let rt = self.m.infer(r)?;
-            if !self.m.is_prop(rt)? {
-                use crate::meta::msg_data::MsgData;
-                return self.throw_named("lean.projNonPropFromProp", crate::md!["Invalid projection: Cannot project a value of non-propositional type", MsgData::Indent(rt),
-                    "\nfrom the expression", MsgData::Indent(e), "\nwhich has propositional type", MsgData::Indent(et)]);
+            if let Some(fake_proj) = self.mk_proj_using_rec(et, idx, e)? {
+                return Ok(fake_proj);
             }
         }
-        Ok(r)
+        Ok(self.m.st().proj(s, idx, e))
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -63,6 +63,11 @@ impl<C: Core> Elab<C> {
             let e = self.with_macro_expansion_info(stx, &s, |me| me.elab_do_elem(ctx, &s, dec, true))?;
             return Ok(self.mk_save_info_annotation(e));
         }
+        let discr_hyps: Vec<Syntax> = discrs
+            .iter()
+            .filter_map(|d| (d.arg(0).nargs() > 0).then(|| d.arg(0).arg(0)).filter(|h| h.ident_name().is_some()))
+            .collect();
+        self.check_mut_shadowing(ctx, &discr_hyps)?;
         // `match d with | y => seq` with `y` a pattern variable: `let y := d; do seq`.
         if alts.len() == 1 && alts[0].patterns.len() == 1 && !discrs.is_empty() && discrs[0].arg(0).nargs() == 0 {
             let y = alts[0].patterns[0].clone();

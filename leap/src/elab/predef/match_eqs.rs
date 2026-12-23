@@ -836,7 +836,7 @@ mod tests {
         let opt_ty = e.m.st.pi(a_n, BI::Default, type_u, type_u);
         e.m.env.push(Const {
             name: opt_n, ty: opt_ty, lparams: vec![u], unsafe_: false,
-            kind: Kind::Induct { nparams: 1, nindices: 0, all: vec![opt_n], ctors: vec![opt_some_n], is_rec: false, reflexive: false, nnested: 0 },
+            kind: Kind::Induct { nparams: 1, nindices: 0, all: vec![opt_n], ctors: vec![opt_some_n], is_rec: false, flags: Default::default(), nnested: 0 },
         });
         let opt_c = e.m.st.cnst(opt_n, &[u_lv]);
         let opt_a = e.m.st.app(opt_c, b1);

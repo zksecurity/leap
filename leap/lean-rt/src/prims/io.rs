@@ -1859,7 +1859,6 @@ fn deep_copy_rec<H: Host>(rt: &Rt<H>, src: Ref<'_>, copies: &mut rustc_hash::FxH
             }
         }
         ObjKind::String => crate::prims::string::string_from_bytes(src.bytes()).erase(),
-        ObjKind::BigNum => Obj::big_int(src.big_number().expect("mpz big number")),
         ObjKind::Closure => {
             let c = src.closure().expect("closure view");
             let (fun, arity, fixed) = (c.fun_id(), c.arity(), c.fixed());
@@ -2059,8 +2058,8 @@ crate::prim! {
     }
 }
 crate::prim! {
-    /// `IO.Process.exit (code)`: the process ends, its output flushed.
-    pub(crate) fn exit(rt, _t: Erased, code: u8, _w: Erased) -> Obj {
+    /// `IO.Process.exit (code) (gracePeriodMs)`: the process ends, its output flushed.
+    pub(crate) fn exit(rt, _t: Erased, code: u8, _grace_period_ms: u32, _w: Erased) -> Obj {
         rt.check_reader_side_effect()?;
         let _ = std::io::stdout().flush();
         std::process::exit(code as i32)

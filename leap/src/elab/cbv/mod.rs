@@ -178,7 +178,7 @@ impl<C: Core> Elab<C> {
     fn cbv_pre_step(&mut self, cbv: &Cbv, cx: &mut SimpCx<'_, C>, e: Expr) -> R<SymRes> {
         match self.m.st_ref().get(e) {
             E::Nat(_) | E::BigNat(_) => self.cbv_fold_lit(cx, e),
-            E::Str(_) => Ok(SymRes::RFL),
+            E::Str(_) | E::ByteArray(_) => Ok(SymRes::RFL),
             E::Proj(..) => self.cbv_handle_proj(cbv, cx, e),
             E::Const(..) => {
                 let r1 = self.cbv_handle_opaque_const(cbv, cx, e)?;

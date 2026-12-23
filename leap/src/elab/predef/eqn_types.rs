@@ -248,12 +248,14 @@ impl<C: Core> Elab<C> {
             let expr = self.m.let_to_have(expr)?;
             return Ok(Step::Visit(SRes::new(expr, r.proof)));
         }
-        if self.match_matcher_app(e, false).is_some() {
+        if let Some(ma) = self.match_matcher_app(e, false) {
             // Lean's `withSimpContext` leaves `Meta.Config.zetaDelta` enabled so `reduceRecMatcher?` and
             // `rwMatcherApp?` unfold local `let` bindings pushed by `simpEqnTelescope` even under `neutralConfig`.
             let zeta = self.m.enter_zeta_delta(true, Default::default());
             let r = (|| -> R<Option<Step>> {
-                if let Some(e2) = self.m.reduce_rec_matcher(e)? {
+                if !self.skip_matcher_reduction(&ma)?
+                    && let Some(e2) = self.m.reduce_rec_matcher(e)?
+                {
                     return Ok(Some(Step::Visit(SRes::same(e2))));
                 }
                 if let Some(r) = self.rw_matcher_app(e)? {
@@ -577,6 +579,19 @@ impl<C: Core> Elab<C> {
             let saved = self.save_elab();
             let attempt = (|| -> R<Vec<u32>> {
                 let branches = self.refine_match(g, cand.decl_name, &cand.levels, &cand.params, &cand.discrs)?;
+                let branches = if cand.discrs.iter().all(|&d| matches!(self.m.st_ref().get(d), E::FVar(_))) {
+                    branches
+                } else {
+                    let mut filtered = Vec::with_capacity(branches.len());
+                    for branch in branches {
+                        let Some(branch) = self.unify_discr_eqs(branch, None)? else { continue };
+                        if self.contradiction_with_opts(branch, false, false, true)? {
+                            continue;
+                        }
+                        filtered.push(branch);
+                    }
+                    filtered
+                };
                 let mut normalized = Vec::with_capacity(branches.len());
                 for branch in branches {
                     let norm = self.normalize_eqn(branch)?;
@@ -702,6 +717,21 @@ impl<C: Core> Elab<C> {
                             continue;
                         }
                     }
+                    if !pending.is_empty() {
+                        pending.reverse();
+                        t = self.m.mk_forall(&pending, t)?;
+                        pending.clear();
+                    }
+                    if !self.has_local(t, y) {
+                        match self.simp_overlap_hyp(yt)? {
+                            None => continue,
+                            Some(yt2) if yt2 != yt => {
+                                t = self.mk_arrow(yt2, t)?;
+                                continue;
+                            }
+                            Some(_) => {}
+                        }
+                    }
                     pending.push(y);
                 }
             }
@@ -713,6 +743,107 @@ impl<C: Core> Elab<C> {
         })();
         self.m.set_lctx(saved);
         r
+    }
+
+    /// Lean 4.38 `unifyDiscrEqs`: unify non-variable `Eq` / `HEq` hypotheses left by splitting a matcher on
+    /// non-variable discriminants. Returns `Ok(None)` if the goal is closed.
+    pub(super) fn unify_discr_eqs(&mut self, mut g: u32, skip: Option<&FxHashSet<u32>>) -> R<Option<u32>> {
+        let saved_lctx = self.m.lctx();
+        let res = (|| {
+            loop {
+                let lctx = self.m.mdecl(g).lctx;
+                self.m.set_lctx(lctx);
+                let decls = self.m.ctx_fvars(lctx);
+                let mut next_goal = None;
+                for x in decls {
+                    let d = self.m.fdecl(x);
+                    if d.is_implementation_detail() || skip.is_some_and(|s| s.contains(&x)) {
+                        continue;
+                    }
+                    let ty = d.ty;
+                    if let Some((_, a, b)) = self.match_eq(ty)? {
+                        if matches!(self.m.st_ref().get(a), E::FVar(_)) || matches!(self.m.st_ref().get(b), E::FVar(_)) {
+                            continue;
+                        }
+                    } else if let Some((alpha, _, beta, _)) = self.match_heq(ty)? {
+                        if !self.m.is_def_eq(alpha, beta)? {
+                            continue;
+                        }
+                    } else {
+                        continue;
+                    }
+                    let saved = self.save_elab();
+                    let attempt = (|| -> R<Option<u32>> {
+                        let Some((g2, fsub, num_new)) = self.unify_eq(g, x, Default::default(), false, None)? else {
+                            return Ok(None);
+                        };
+                        Ok(self.unify_eqs(num_new, g2, fsub, None)?.map(|(g3, _)| g3))
+                    })();
+                    match attempt {
+                        Ok(None) => return Ok(None),
+                        Ok(Some(g3)) => {
+                            next_goal = Some(g3);
+                            break;
+                        }
+                        Err(ex) if !ex.is_runtime() => {
+                            self.restore_elab(&saved);
+                        }
+                        Err(ex) => return Err(ex),
+                    }
+                }
+                match next_goal {
+                    Some(g3) => g = g3,
+                    None => return Ok(Some(g)),
+                }
+            }
+        })();
+        self.m.set_lctx(saved_lctx);
+        res
+    }
+
+    /// Lean 4.38 `simpOverlapHyp?`: simplify an overlap hypothesis `∀ zs, e₁ → … → eₙ → False` via `unify_discr_eqs`.
+    fn simp_overlap_hyp(&mut self, ty: Expr) -> R<Option<Expr>> {
+        let mut body = ty;
+        let mut has_cand = false;
+        let eq = self.m.k().eq;
+        let heq = self.m.n("HEq");
+        let false_n = self.m.k().false_;
+        while let E::Pi(_, _, d, b) = self.m.st_ref().get(body) {
+            if !has_cand {
+                let (f, args) = self.m.st_ref().app_args(d);
+                if self.m.st_ref().const_name(f) == Some(eq) && args.len() == 3 {
+                    let is_var = |e: Expr| matches!(self.m.st_ref().get(e), E::FVar(_) | E::BVar(_));
+                    if !is_var(args[1]) && !is_var(args[2]) {
+                        has_cand = true;
+                    }
+                } else if self.m.st_ref().const_name(f) == Some(heq) && args.len() == 4 {
+                    has_cand = true;
+                }
+            }
+            body = b;
+        }
+        if !has_cand || self.m.st_ref().const_name(body) != Some(false_n) {
+            return Ok(Some(ty));
+        }
+        let outer: FxHashSet<u32> = self.m.ctx_fvars(self.m.lctx()).into_iter().collect();
+        let saved = self.save_elab();
+        let res = (|| -> R<Option<Expr>> {
+            let mv = self.m.new_mvar(ty, crate::meta::MKind::SyntheticOpaque);
+            let g = self.intros(self.mvar_id(mv))?;
+            let Some(g) = self.unify_discr_eqs(g, Some(&outer))? else { return Ok(None) };
+            let lctx = self.m.mdecl(g).lctx;
+            self.m.set_lctx(lctx);
+            let current = self.m.ctx_fvars(lctx);
+            if !outer.iter().all(|x| current.contains(x)) {
+                return Ok(Some(ty));
+            }
+            let fvars: Vec<Expr> = current.into_iter().filter(|x| !outer.contains(x)).map(|x| self.m.st().fvar(x)).collect();
+            let false_e = self.m.st().cnst(false_n, &[]);
+            let simplified = self.m.mk_forall(&fvars, false_e)?;
+            Ok(Some(self.m.instantiate_mvars(simplified)))
+        })();
+        self.restore_elab(&saved);
+        res
     }
 
     /// The locals `h` of the `namedPattern _ _ _ h` in `e`.

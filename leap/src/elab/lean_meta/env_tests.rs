@@ -395,6 +395,7 @@ fn parametric_attribute_queries_match_lean_for_both_export_orders() {
                                     Value::Scalar(preserve_order),
                                     Value::Obj(env_root.ref_handle().to_owned()),
                                     Value::Obj(name.clone()),
+                                    Value::Obj(Obj::scalar(0)), // Lean 4.38 trailing `modIdx? := none`
                                 ];
                                 if f == full {
                                     args.insert(0, Value::Scalar(0));
@@ -867,7 +868,7 @@ fn contains_imported_fast_path_respects_exporting_extra_and_async_realized() {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("modules.txt"), "ImportedMod\nCurrentMod\n").unwrap();
         std::fs::write(dir.join("imports.txt"), "\n0pa\n").unwrap();
-        let records = [1u32, 1u32].map(|n| crate::env::ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, n] });
+        let records = [1u32, 1u32].map(|n| crate::env::ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, n, 0], _pad: 0 });
         std::fs::write(dir.join("modules.bin"), bytemuck::cast_slice(&records)).unwrap();
         std::fs::write(dir.join("dups.bin"), []).unwrap();
         std::fs::write(dir.join("visibility.jsonl"), "{\"module\":true}\n{\"module\":true}\n").unwrap();
@@ -1022,8 +1023,8 @@ fn scoped_evaluation_checks_imported_callees_in_a_lane() {
             let env = environment(rt, module).unwrap();
             let env = env.ref_handle();
             let decl = |rt: &mut Rt<H<Native>>, n: Ref<'_, lean::Name>| {
-                let d = lean_rt::calls::find_ir_decl(rt, env.to_owned(), n.to_owned()).unwrap();
-                d.borrow().get().unwrap().to_owned()
+                let d = lean_rt::calls::find_ir_decl(rt, env, n).unwrap();
+                d.borrow().get().unwrap().fst().to_owned()
             };
             let root = Obj::<lean::Name>::of_str("Lean.IR.collectUsedDecls").persist();
             let f = rt.fun_id_of(root);
@@ -1306,7 +1307,8 @@ fn ignored_and_spec_cache_extension_names_are_registered() {
             let mut map = rustc_hash::FxHashMap::default();
             sync_pext_names(rt, &mut len, &mut map).unwrap();
             let registered: rustc_hash::FxHashSet<&str> = map.values().map(|(s, _)| s.as_str()).collect();
-            assert!(registered.contains(SPEC_CACHE_EXT), "missing registered extension: {SPEC_CACHE_EXT}");
+            // Lean 4.38: `specCacheExt` is a module-local `EnvExtension`, not a persistent extension.
+            assert!(rt.find_str(SPEC_CACHE_EXT).is_some(), "missing extension symbol: {SPEC_CACHE_EXT}");
             for &name in super::import_tests::VERIFIED_IGNORED_IMPORT_EXTS {
                 assert!(ignores_imported_entries(name), "not ignored: {name}");
                 assert!(registered.contains(name), "missing registered extension: {name}");

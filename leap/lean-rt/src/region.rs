@@ -17,8 +17,8 @@ const HEADER: usize = 88;
 /// sits at `DATA_OFFSET..FIRST_OBJ`, and compacted objects span `FIRST_OBJ..DATA_OFFSET + data_size`.
 const DATA_OFFSET: usize = HEADER + 8;
 const FIRST_OBJ: usize = DATA_OFFSET + 8;
-/// Stock Lean 4.37's `.olean` format version (`OLEAN_VERSION` in `src/library/module.cpp`).
-pub const OLEAN_VERSION: u8 = 4;
+/// Stock Lean 4.38's `.olean` format version (`OLEAN_VERSION` in `src/library/module.cpp`).
+pub const OLEAN_VERSION: u8 = 5;
 /// The Lean version whose images these are (`leap/lean-meta/lean-toolchain`), at offset 7 of the header (33-byte NUL-padded field).
 const LEAN_VERSION: &str = env!("LEAN_VERSION");
 const LEAN_GITHASH: &str = env!("LEAN_GITHASH");
@@ -670,12 +670,6 @@ fn relocate_to<const REJECT_MUTABLE: bool, const SELF_ONLY: bool>(
                     }
                     SCALAR_ARRAY => sz = 24 + (((*o).other & !LINEAR_MARK) as usize) * r_o.array_cap(),
                     STRING => sz = 32 + r_o.str_capacity(),
-                    MPZ => {
-                        let p = o as *mut u8;
-                        let n = (*(p.add(12) as *const i32)).unsigned_abs() as usize;
-                        *(p.add(16) as *mut usize) = target_base + (p as usize - r.begin) + 24;
-                        sz = 24 + 8 * n;
-                    }
                     THUNK | REF | TASK => {
                         if REJECT_MUTABLE {
                             return Ok(None);
@@ -720,7 +714,6 @@ fn for_each_object(r: &Region, mut f: impl FnMut(O, u8) -> bool) {
                     ARRAY => 24 + 8 * r_o.array_cap(),
                     SCALAR_ARRAY => 24 + (((*o).other & !LINEAR_MARK) as usize) * r_o.array_cap(),
                     STRING => 32 + r_o.str_capacity(),
-                    MPZ => 24 + 8 * (*((o as *const u8).add(12) as *const i32)).unsigned_abs() as usize,
                     REF => 16,
                     THUNK | TASK => 24,
                     CLOSURE => 24 + 8 * closure_fixed(o),
@@ -1200,28 +1193,6 @@ impl Compactor {
                             resolved_opt = Some(addr as u64);
                             break 'step_a;
                         }
-                        MPZ => {
-                            let v = Ref::from_word(o as u64).big_number().expect("a big number");
-                            let limbs = mpz_limbs(&v);
-                            let size = 24 + 8 * limbs.len();
-                            let padded = (size + 7) & !7;
-                            let off = out.len();
-                            out.resize(off + padded, 0);
-                            let b = &mut out[off..off + padded];
-                            b[7] = MPZ;
-                            let n = limbs.len() as i32;
-                            b[8..12].copy_from_slice(&n.to_le_bytes());
-                            let signed = if v.sign() == num_bigint::Sign::Minus { -n } else { n };
-                            b[12..16].copy_from_slice(&signed.to_le_bytes());
-                            b[16..24].copy_from_slice(&((part_base + off + 24) as u64).to_le_bytes());
-                            for (i, l) in limbs.iter().enumerate() {
-                                b[24 + 8 * i..32 + 8 * i].copy_from_slice(&l.to_le_bytes());
-                            }
-                            let addr = part_base + off;
-                            self.at.update_slot(at_slot, at_cap, a, addr);
-                            resolved_opt = Some(addr as u64);
-                            break 'step_a;
-                        }
                         THUNK | TASK | REF => {
                             has_mutable_cells = true;
                             let r_o = Ref::from_word(o as u64);
@@ -1480,11 +1451,6 @@ impl Compactor {
     }
 }
 
-/// The 64-bit limbs of `v`'s magnitude, least significant first.
-fn mpz_limbs(v: &num_bigint::BigInt) -> Vec<u64> {
-    v.magnitude().to_u64_digits()
-}
-
 /// `ModuleData`'s fields:`imports`, `constNames`, `constants`, `extraConstNames`, `entries`, `constTrie?`,
 /// `extraConstTrie?`, then the scalar `isModule`.
 pub mod module_data {
@@ -1516,10 +1482,6 @@ pub fn hash_exported_entries(bytes: &[u8], skip_ext: &str) -> Result<Option<[u8;
     let read_u16 = |off: usize| -> Result<u16, Error> {
         let slice = bytes.get(off..off + 2).ok_or_else(|| fail("truncated compacted header"))?;
         Ok(u16::from_le_bytes(slice.try_into().expect("2 bytes")))
-    };
-    let read_i32 = |off: usize| -> Result<i32, Error> {
-        let slice = bytes.get(off..off + 4).ok_or_else(|| fail("truncated compacted mpz"))?;
-        Ok(i32::from_le_bytes(slice.try_into().expect("4 bytes")))
     };
 
     if bytes.len() < FIRST_OBJ {
@@ -1583,29 +1545,18 @@ pub fn hash_exported_entries(bytes: &[u8], skip_ext: &str) -> Result<Option<[u8;
                         parts.push(Comp::Num((arg >> 1).to_string()));
                     } else {
                         let moff = resolve_off(arg)?;
-                        if bytes[moff + 7] != MPZ {
-                            return Err(fail("expected MPZ in Name.num"));
+                        if bytes[moff + 7] != SCALAR_ARRAY || bytes[moff + 6] != 1 {
+                            return Err(fail("expected ByteArray bignat in Name.num"));
                         }
-                        let signed = read_i32(moff + 12)?;
-                        let nlimbs = signed.unsigned_abs() as usize;
-                        let mut limbs = Vec::with_capacity(nlimbs);
-                        for i in 0..nlimbs {
-                            limbs.push(read_u64(moff + 24 + 8 * i)?);
-                        }
-                        let sign = if signed < 0 {
-                            num_bigint::Sign::Minus
-                        } else if nlimbs == 0 {
-                            num_bigint::Sign::NoSign
-                        } else {
-                            num_bigint::Sign::Plus
-                        };
-                        let big = num_bigint::BigInt::from_slice(
-                            sign,
-                            &limbs
-                                .iter()
-                                .flat_map(|&l| [l as u32, (l >> 32) as u32])
-                                .collect::<Vec<u32>>(),
-                        );
+                        let len = read_u64(moff + 8)? as usize;
+                        let end = moff
+                            .checked_add(24)
+                            .and_then(|p| p.checked_add(len))
+                            .ok_or_else(|| fail("bignat overflow in Name.num"))?;
+                        let payload = bytes
+                            .get(moff + 24..end)
+                            .ok_or_else(|| fail("truncated bignat in Name.num"))?;
+                        let big = num_bigint::BigUint::from_bytes_le(payload);
                         parts.push(Comp::Num(big.to_string()));
                     }
                 }
@@ -1709,23 +1660,6 @@ pub fn hash_exported_entries(bytes: &[u8], skip_ext: &str) -> Result<Option<[u8;
             }
             let off = resolve_off(w)?;
             let tag = bytes[off + 7];
-            if tag == MPZ {
-                // `MPZ` objects are not interned by `SharedMap`; hash their value inline.
-                let signed = read_i32(off + 12)?;
-                let nlimbs = signed.unsigned_abs() as usize;
-                let end = off
-                    .checked_add(24)
-                    .and_then(|p| p.checked_add(nlimbs.checked_mul(8)?))
-                    .ok_or_else(|| fail("mpz overflow"))?;
-                let payload = bytes.get(off + 24..end).ok_or_else(|| fail("truncated mpz limbs"))?;
-                let mut hdr = [0u8; 6];
-                hdr[0] = 2;
-                hdr[1] = MPZ;
-                hdr[2..6].copy_from_slice(&signed.to_le_bytes());
-                push_bytes(&mut h, &mut hbuf, &hdr);
-                push_bytes(&mut h, &mut hbuf, payload);
-                continue;
-            }
             let slot = &mut visited[off >> 3];
             let prev = *slot;
             if prev != 0 {
@@ -1894,7 +1828,7 @@ mod tests {
         std::fs::write(&path, &bytes).unwrap();
         let time = path.metadata().unwrap().modified().unwrap();
         let old = read(&path, &[]).unwrap();
-        bytes[15] = 1;
+        bytes[40] = 1;
         let replacement = dir.join("replacement");
         std::fs::write(&replacement, bytes).unwrap();
         File::options().write(true).open(&replacement).unwrap().set_modified(time).unwrap();

@@ -383,8 +383,8 @@ impl<C: Core> Elab<C> {
     pub(super) fn is_match_value(&mut self, e: Expr) -> R<bool> {
         let e = self.m.instantiate_mvars(e);
         Ok(self.nat_value(e)?.is_some() || self.int_value(e)?.is_some() || self.fin_value(e)?.is_some() || self.bitvec_value(e)?.is_some()
-            || matches!(self.m.st_ref().get(e), E::Str(_)) || self.char_value(e)?.is_some() || self.uint_value(e)?.is_some()
-            || self.is_float_match_value(e)?)
+            || matches!(self.m.st_ref().get(e), E::Str(_) | E::ByteArray(_)) || self.char_value(e)?.is_some()
+            || self.uint_value(e)?.is_some() || self.signed_int_value(e)?.is_some() || self.is_float_match_value(e)?)
     }
 
     /// Whether `getFloatValue?` or `getFloat32Value?` recognizes the term. `normLitValue` keeps the spelling
@@ -514,7 +514,7 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `getBitVecValue?`: `BitVec.ofNat w k`, `BitVec.ofNatLT w k _` or `OfNat.ofNat (BitVec w) k _` with `w`
     /// reducing to a literal, as `(w, k mod 2^w)`. Returns `None` if `w` is not safe to evaluate (`isSafeBitVecWidth`).
-    fn bitvec_value(&mut self, e: Expr) -> R<Option<(u64, u64)>> {
+    pub(super) fn bitvec_value(&mut self, e: Expr) -> R<Option<(u64, u64)>> {
         let e = self.m.st().strip_mdata(e);
         let (f, args) = self.m.st_ref().app_args(e);
         let head = self.m.st_ref().const_name(f);
@@ -540,7 +540,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// Lean's `getCharValue?`: `Char.ofNat n`.
-    fn char_value(&mut self, e: Expr) -> R<Option<u64>> {
+    pub(super) fn char_value(&mut self, e: Expr) -> R<Option<u64>> {
         let e = self.m.st().strip_mdata(e);
         let (f, args) = self.m.st_ref().app_args(e);
         let c = self.m.n("Char.ofNat");
@@ -551,10 +551,37 @@ impl<C: Core> Elab<C> {
     }
 
     /// Lean's `getUIntNValue?`: `OfNat.ofNat UIntN k _`, with the type's name.
-    fn uint_value(&mut self, e: Expr) -> R<Option<(&'static str, u64)>> {
+    pub(super) fn uint_value(&mut self, e: Expr) -> R<Option<(&'static str, u64)>> {
         for t in ["UInt8", "UInt16", "UInt32", "UInt64"] {
             if let Some((n, _)) = self.of_nat_lit_value(e, t)? {
                 return Ok(Some((t, n)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Lean's `getIntNValue?` (`Int8`/`Int16`/`Int32`/`Int64`): `OfNat.ofNat IntN k _` or its `Neg.neg`, wrapped.
+    pub(super) fn signed_int_value(&mut self, e: Expr) -> R<Option<(&'static str, i64)>> {
+        let e_stripped = self.m.st().strip_mdata(e);
+        let (neg, inner) = {
+            let (f, args) = self.m.st_ref().app_args(e_stripped);
+            if self.m.st_ref().const_name(f) == Some(self.m.n("Neg.neg")) && args.len() == 3 {
+                (true, args[2])
+            } else {
+                (false, e)
+            }
+        };
+        for t in ["Int8", "Int16", "Int32", "Int64"] {
+            if let Some((n, _)) = self.of_nat_lit_value(inner, t)? {
+                let raw = if neg { -(n as i128) } else { n as i128 };
+                let wrapped = match t {
+                    "Int8" => (raw as i8) as i64,
+                    "Int16" => (raw as i16) as i64,
+                    "Int32" => (raw as i32) as i64,
+                    "Int64" => raw as i64,
+                    _ => unreachable!(),
+                };
+                return Ok(Some((t, wrapped)));
             }
         }
         Ok(None)
@@ -591,7 +618,7 @@ impl<C: Core> Elab<C> {
             let (we, ke) = (self.mk_nat_lit(w), self.mk_nat_lit(k));
             return Ok(self.mk_const_app("BitVec.ofNat", &[], &[we, ke]));
         }
-        if let E::Str(_) = self.m.st_ref().get(e) {
+        if matches!(self.m.st_ref().get(e), E::Str(_) | E::ByteArray(_)) {
             return Ok(e);
         }
         if let Some(c) = self.char_value(e)? {
@@ -603,6 +630,17 @@ impl<C: Core> Elab<C> {
             let r = self.m.st().nat_lit(n);
             let inst = self.mk_const_app(&format!("{t}.instOfNat"), &[], &[r]);
             return Ok(self.mk_const_app("OfNat.ofNat", &[z], &[ty, r, inst]));
+        }
+        if let Some((t, v)) = self.signed_int_value(e)? {
+            let ty = self.mk_const_app(t, &[], &[]);
+            let r = self.m.st().nat_lit(v.unsigned_abs());
+            let inst = self.mk_const_app(&format!("{t}.instOfNat"), &[], &[r]);
+            let n = self.mk_const_app("OfNat.ofNat", &[z], &[ty, r, inst]);
+            if v >= 0 {
+                return Ok(n);
+            }
+            let neg = self.mk_const_app(&format!("{t}.instNeg"), &[], &[]);
+            return Ok(self.mk_const_app("Neg.neg", &[z], &[ty, neg, n]));
         }
         Ok(e)
     }
@@ -861,10 +899,10 @@ impl<C: Core> Elab<C> {
         Ok(false)
     }
 
-    /// Lean's `isCtorIdxHasNotBit?`: `x` of `Nat.hasNotBit mask (I.ctorIdx … x)`.
+    /// Lean's `isCtorIdxHasNotBit?`: `x` of `Lean.HasNotBit mask (I.ctorIdx … x)`.
     fn ctor_idx_has_not_bit(&mut self, t: Expr) -> Option<u32> {
         let (f, args) = self.m.st_ref().app_args(t);
-        let hnb = self.m.n("Nat.hasNotBit");
+        let hnb = self.m.n("Lean.HasNotBit");
         if self.m.st_ref().const_name(f) != Some(hnb) || args.len() != 2 {
             return None;
         }
@@ -1547,6 +1585,159 @@ impl<C: Core> Elab<C> {
         self.mk_const_app("OfNat.ofNat", &[crate::level::LevelStore::ZERO], &[nat, lit, inst])
     }
 
+    /// Lean 4.38 `Match.natValue?`: value of `T.ctorIdx (ctor ...)` or `evalNat`.
+    fn match_refute_nat_value(&mut self, e: Expr) -> Option<num_bigint::BigUint> {
+        let (fn_e, args) = self.m.st_ref().app_args(e);
+        if let Some(decl_name) = self.m.st_ref().const_name(fn_e) {
+            let is_ctor_idx = self.m.st_ref().names.last_str(decl_name) == Some("ctorIdx");
+            if is_ctor_idx {
+                let ind_name = self.m.st_ref().names.prefix(decl_name);
+                if let Some(crate::env::Kind::Induct { nparams, nindices, .. }) = self.m.const_kind(ind_name)
+                    && args.len() == *nparams as usize + *nindices as usize + 1
+                    && let Some(&arg) = args.last()
+                    && let Some(ctor_name) = self.constructor_app_of_lit(arg)
+                    && let Some(crate::env::Kind::Ctor { cidx, .. }) = self.m.const_kind(ctor_name)
+                {
+                    return Some(num_bigint::BigUint::from(*cidx));
+                }
+            }
+        }
+        self.m.eval_nat(e)
+    }
+
+    /// Lean 4.38 `Match.isInconsistentEq.isNatValueInconsistent`.
+    fn is_nat_value_inconsistent(&mut self, n: &num_bigint::BigUint, e: Expr) -> R<bool> {
+        if let Some(m) = self.match_refute_nat_value(e) {
+            return Ok(*n != m);
+        }
+        if let Some((_, k)) = self.m.is_nat_offset(e)? {
+            return Ok(*n < num_bigint::BigUint::from(k));
+        }
+        Ok(false)
+    }
+
+    /// Expand a `Nat` literal (`0`, `k + 1`, `OfNat.ofNat Nat k _`) to `Nat.zero` / `Nat.succ` for field inspection.
+    fn lit_to_ctor_nat(&mut self, e: Expr) -> Expr {
+        match self.nat_lit_of(e) {
+            Some(0) => self.mk_const_app("Nat.zero", &[], &[]),
+            Some(k) => {
+                let pred = self.m.st().nat_lit(k - 1);
+                self.mk_const_app("Nat.succ", &[], &[pred])
+            }
+            None => e,
+        }
+    }
+
+    /// Lean 4.38 `Match.isInconsistentEq`.
+    fn is_inconsistent_eq(&mut self, t: Expr, s: Expr) -> R<bool> {
+        if let Some(n) = self.match_refute_nat_value(t) {
+            return self.is_nat_value_inconsistent(&n, s);
+        }
+        if let Some(n) = self.match_refute_nat_value(s) {
+            return self.is_nat_value_inconsistent(&n, t);
+        }
+        let Some(t_ctor) = self.constructor_app_of_lit(t) else { return Ok(false) };
+        let Some(s_ctor) = self.constructor_app_of_lit(s) else { return Ok(false) };
+        let (Some(crate::env::Kind::Ctor { cidx: t_cidx, nparams: t_nparams, .. }), Some(crate::env::Kind::Ctor { cidx: s_cidx, .. })) =
+            (self.m.const_kind(t_ctor), self.m.const_kind(s_ctor))
+        else {
+            return Ok(false);
+        };
+        if t_cidx != s_cidx {
+            return Ok(true);
+        }
+        let np = *t_nparams as usize;
+        let t = self.lit_to_ctor_nat(t);
+        let s = self.lit_to_ctor_nat(s);
+        let (_, t_args) = self.m.st_ref().app_args(t);
+        let (_, s_args) = self.m.st_ref().app_args(s);
+        let limit = t_args.len().min(s_args.len());
+        for i in np..limit {
+            if self.is_inconsistent_eq(t_args[i], s_args[i])? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Lean 4.38 `Match.isRefutingType`.
+    fn is_refuting_type(&mut self, ty: Expr) -> R<bool> {
+        let ty = self.m.instantiate_mvars(ty);
+        let ty = self.whnf_default(ty)?;
+        let (fn_e, args) = self.m.st_ref().app_args(ty);
+        let Some(decl_name) = self.m.st_ref().const_name(fn_e) else { return Ok(false) };
+        if decl_name == self.m.k().eq && args.len() == 3 {
+            return self.is_inconsistent_eq(args[1], args[2]);
+        }
+        if decl_name == self.m.n("HEq") && args.len() == 4 {
+            return Ok(args[0] == args[2] && self.is_inconsistent_eq(args[1], args[3])?);
+        }
+        let us = match self.m.st_ref().get(fn_e) {
+            E::Const(_, us_id) => self.m.st_ref().lv.list_get(us_id).to_vec(),
+            _ => return Ok(false),
+        };
+        let Some(crate::env::Kind::Induct { ctors, nparams, nindices, .. }) = self.m.const_kind(decl_name).cloned() else {
+            return Ok(false);
+        };
+        if ctors.is_empty() {
+            return Ok(true);
+        }
+        if nindices == 0 {
+            return Ok(false);
+        }
+        let np = nparams as usize;
+        let ni = nindices as usize;
+        if args.len() < np + ni {
+            return Ok(false);
+        }
+        let params = &args[..np];
+        let indices = &args[np..];
+        for ctor_name in ctors {
+            let mut ty_inst = {
+                let ctor_c = self.m.st().cnst(ctor_name, &us);
+                self.m.infer(ctor_c)?
+            };
+            for &p in params {
+                let E::Pi(_, _, _, body) = self.m.st_ref().get(ty_inst) else { return Ok(false) };
+                ty_inst = self.m.st().instantiate1(body, p);
+            }
+            let saved = self.m.lctx();
+            let res = (|| -> R<bool> {
+                let (_, res_ty) = self.m.forall_telescope(ty_inst);
+                let (_, res_args) = self.m.st_ref().app_args(res_ty);
+                if res_args.len() < np + ni {
+                    return Ok(false);
+                }
+                let ctor_indices = &res_args[np..np + ni];
+                for (&i, &j) in indices.iter().zip(ctor_indices) {
+                    if self.is_inconsistent_eq(i, j)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            })();
+            self.m.set_lctx(saved);
+            if !res? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Lean 4.38 `Match.findRefutingVar?`.
+    fn find_refuting_var(&mut self, p: &Problem) -> R<Option<usize>> {
+        self.enter_goal(p.g);
+        for (i, &x) in p.vars.iter().enumerate() {
+            if let E::FVar(fv) = self.m.st_ref().get(x) {
+                let ty = self.m.fdecl(fv).ty;
+                if self.is_refuting_type(ty)? {
+                    return Ok(Some(i));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Lean's `isExFalsoTransition`.
     fn is_ex_falso_transition(&mut self, p: &Problem) -> bool {
         if !p.alts.is_empty() {
@@ -1693,6 +1884,9 @@ impl<C: Core> Elab<C> {
         if self.is_ex_falso_transition(&p) {
             let g = self.exfalso_goal(p.g)?;
             return self.process(Problem { g, ..p }, st);
+        }
+        if p.alts.is_empty() && let Some(i) = self.find_refuting_var(&p)? && i > 0 {
+            return self.process(Self::move_to_front(&p, i), st);
         }
         if self.has_independent_patterns(&p) {
             let q = self.process_independent_patterns(&p)?;

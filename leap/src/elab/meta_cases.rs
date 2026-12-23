@@ -540,8 +540,21 @@ impl<C: Core> Elab<C> {
     /// a sparse `casesOn` with arms for `interesting` and a catch-all when given and fewer than all constructors;
     /// the fields named by `names` as in `meta_induction`.
     pub(super) fn meta_cases(&mut self, g: u32, x: u32, names: &[(bool, Vec<Name>)], nat_aux: bool, interesting: Option<&[Name]>) -> R<Vec<CasesSubgoal>> {
+        self.meta_cases_with(g, x, names, nat_aux, interesting, false)
+    }
+
+    /// Lean 4.38 `MVarId.cases` with explicit `invertBijections`.
+    pub(super) fn meta_cases_with(
+        &mut self,
+        g: u32,
+        x: u32,
+        names: &[(bool, Vec<Name>)],
+        nat_aux: bool,
+        interesting: Option<&[Name]>,
+        invert_bijections: bool,
+    ) -> R<Vec<CasesSubgoal>> {
         // `throwNestedTacticEx`.
-        match self.meta_cases_core(g, x, names, nat_aux, interesting) {
+        match self.meta_cases_core(g, x, names, nat_aux, interesting, invert_bijections) {
             Err(ex) if ex.is_error() => {
                 let Ok(e) = ex.into_error() else { unreachable!("an error") };
                 self.throw_msg(crate::md!["Tactic `cases` failed with a nested error:\n", crate::meta::msg_data::MsgData::Captured(e)])
@@ -550,7 +563,15 @@ impl<C: Core> Elab<C> {
         }
     }
 
-    fn meta_cases_core(&mut self, g: u32, x: u32, names: &[(bool, Vec<Name>)], nat_aux: bool, interesting: Option<&[Name]>) -> R<Vec<CasesSubgoal>> {
+    fn meta_cases_core(
+        &mut self,
+        g: u32,
+        x: u32,
+        names: &[(bool, Vec<Name>)],
+        nat_aux: bool,
+        interesting: Option<&[Name]>,
+        invert_bijections: bool,
+    ) -> R<Vec<CasesSubgoal>> {
         self.goal_type(g);
         let ty = self.m.fdecl(x).ty;
         let ty = self.m.whnf(ty)?;
@@ -573,7 +594,7 @@ impl<C: Core> Elab<C> {
         let s2 = self.elim_aux_indices(&s1, s2);
         let mut out = Vec::new();
         for s in s2 {
-            if let Some((g, subst)) = self.unify_eqs(s1.num_eqs, s.g, s.subst, s.ctor)? {
+            if let Some((g, subst)) = self.unify_eqs_with(s1.num_eqs, s.g, s.subst, s.ctor, invert_bijections)? {
                 let fields = s.fields.iter().map(|&f| self.fsub_apply(&subst, f)).collect();
                 out.push(CasesSubgoal { g, fields, subst, ctor: s.ctor });
             }
@@ -677,11 +698,18 @@ impl<C: Core> Elab<C> {
         let us: Vec<Level> = self.m.st_ref().lv.list_get(us).to_vec();
         let Some(Kind::Induct { nparams, .. }) = self.m.const_kind(ind).cloned() else { unreachable!() };
         let params = args[..nparams as usize].to_vec();
+        let env_contains = |me: &Self, n: Name| -> bool {
+            if me.module_file && me.exporting() {
+                me.m.contains_public(n)
+            } else {
+                me.m.contains(n)
+            }
+        };
         if let Some(interesting) = interesting {
-            let hnb = self.m.n("Nat.hasNotBit");
-            let has_ne = self.m.find(hnb).is_some();
+            let hnb = self.m.n("Lean.HasNotBit");
+            let has_ne = env_contains(self, hnb);
             let ctor_idx = self.m.st().names.str(ind, "ctorIdx");
-            let has_ctor_idx = self.m.find(ctor_idx).is_some();
+            let has_ctor_idx = env_contains(self, ctor_idx);
             if has_ne && has_ctor_idx && !interesting.is_empty() && interesting.len() < ctors.len() {
                 let cases_on = self.mk_sparse_cases_on(ind, interesting)?;
                 let s = self.meta_induction(g, x, cases_on, names)?;
@@ -690,7 +718,7 @@ impl<C: Core> Elab<C> {
         }
         let nat = self.m.n("Nat");
         let aux = self.m.n("Nat.casesAuxOn");
-        let cases_on = if nat_aux && ind == nat && self.m.find(aux).is_some() { aux } else { self.m.st().names.str(ind, "casesOn") };
+        let cases_on = if nat_aux && ind == nat && env_contains(self, aux) { aux } else { self.m.st().names.str(ind, "casesOn") };
         let s = self.meta_induction(g, x, cases_on, names)?;
         Ok(self.to_cases_subgoals(s, ctors, x, &us, &params))
     }
@@ -714,7 +742,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// Lean's `mkSparseCasesOn`: a `casesOn` with arms for the constructors `ctors` and a catch-all taking
-    /// `Nat.hasNotBit mask (I.ctorIdx …)`, reused when the module made one for the same constructors.
+    /// `Lean.HasNotBit mask (I.ctorIdx …)`, reused when the module made one for the same constructors.
     pub(super) fn mk_sparse_cases_on(&mut self, ind: Name, ctors: &[Name]) -> R<Name> {
         let is_private = self.module_file && !self.exporting();
         if let Some(n) = self.find_sparse_cases_on(ind, ctors, is_private)? {
@@ -833,7 +861,7 @@ impl<C: Core> Elab<C> {
             kind: Kind::Def { value, hints: crate::env::Hints::Abbrev, all: crate::env::Block::Alone, partial: false } })
     }
 
-    /// Lean's `getSparseCasesOnEq`: the theorem `S.else_eq : ∀ xs (h : Nat.hasNotBit mask (I.ctorIdx … major)),
+    /// Lean's `getSparseCasesOnEq`: the theorem `S.else_eq : ∀ xs (h : Lean.HasNotBit mask (I.ctorIdx … major)),
     /// S xs = else h` of the sparse `casesOn` `S` (`else` its catch-all), proved by cases on the major premise: an arm's
     /// constructor refutes `h`, every other constructor reduces `S` to the catch-all.
     pub(crate) fn sparse_cases_on_eq_decl(&mut self, s: Name) -> R<crate::env::Const> {
@@ -1040,17 +1068,17 @@ impl<C: Core> Elab<C> {
         (xs, t)
     }
 
-    /// Lean's `mkHasNotBit`: `Nat.hasNotBit mask e` with the bits `ns` of `mask` set.
+    /// Lean's `mkHasNotBit`: `Lean.HasNotBit mask e` with the bits `ns` of `mask` set.
     fn mk_has_not_bit(&mut self, e: Expr, ns: &[usize]) -> R<Expr> {
         let mut mask = num_bigint::BigUint::default();
         for &k in ns {
             mask.set_bit(k as u64, true);
         }
         let m = self.m.mk_nat_big(mask);
-        Ok(self.mk_const_app("Nat.hasNotBit", &[], &[m, e]))
+        Ok(self.mk_const_app("Lean.HasNotBit", &[], &[m, e]))
     }
 
-    /// Lean's `mkHasNotBitProof`: `Nat.ne_of_beq_eq_false lhs rhs rfl` for `Nat.hasNotBit mask e`, unfolded to
+    /// Lean's `mkHasNotBitProof`: `Nat.ne_of_beq_eq_false lhs rhs rfl` for `Lean.HasNotBit mask e`, unfolded to
     /// `lhs ≠ rhs`.
     pub(super) fn mk_has_not_bit_proof(&mut self, e: Expr, ns: &[usize]) -> R<Expr> {
         let h = self.mk_has_not_bit(e, ns)?;

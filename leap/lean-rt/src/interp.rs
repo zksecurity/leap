@@ -5764,7 +5764,7 @@ mod tests {
             let info = Obj::<IrDeclInfo>::new(Obj::none(), id(0), id(1));
             Obj::<IrDecl>::fdecl(Obj::<Name>::of_str(name), params, Obj::<IrType>::object(), body, info)
         };
-        let call = |name| Obj::<IrExpr>::fap(name, Obj::array_of((0..4).map(|x| Obj::<IrArg>::var(id(x)))));
+        let call = |name| Obj::<IrExpr>::fap(name, Obj::array_of((0..4).map(|x| Obj::<IrArg>::var(id(x)))), Obj::<Name>::anonymous_impl());
         let ret = |x| Obj::<IrFnBody>::ret(Obj::<IrArg>::var(id(x)));
         let name = "Lean.Expr.FoldConstsImpl.fold._redArg";
         // An inlineable wrapper around the recursive visit, as in Lean's fold.

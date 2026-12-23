@@ -735,6 +735,19 @@ impl<C: Core> Elab<C> {
                 None => return err("a key's literal is not in the literal table"),
             },
             Key::Str(n) => format!("lit:{}", super::core_macros::quote_str(names.last_str(n).expect("literal string component"))),
+            Key::ByteArray(i) => match self.m.info().byte_array_lits.iter().find(|(_, j)| **j == i) {
+                Some((bs, _)) => {
+                    let mut hex = String::with_capacity(bs.len() * 2 + 6);
+                    hex.push_str("lit:b\"");
+                    for &b in bs.iter() {
+                        use std::fmt::Write;
+                        let _ = write!(&mut hex, "\\x{b:02x}");
+                    }
+                    hex.push('"');
+                    hex
+                }
+                None => return err("a key's byte array literal is not in the literal table"),
+            },
             Key::Star => "*".into(),
             Key::Other => "other".into(),
             Key::Arrow => "arrow".into(),

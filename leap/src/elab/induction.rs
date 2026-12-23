@@ -36,6 +36,22 @@ struct Alt {
     goal: u32,
 }
 
+/// Lean 4.38 `Lean.Meta.OneFieldStructure.Bijection`.
+#[derive(Clone)]
+struct OneFieldBijection {
+    is_ctor: bool,
+    induct: Name,
+    ctor_name: Name,
+    us: Vec<crate::level::Level>,
+    params: Vec<Expr>,
+}
+
+impl OneFieldBijection {
+    fn inv(&self) -> Self {
+        Self { is_ctor: !self.is_ctor, ..self.clone() }
+    }
+}
+
 /// Lean's `ElimApp.Result`.
 struct ElimApp {
     app: Expr,
@@ -438,10 +454,22 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `Cases.unifyEqs?`: introduce and solve `n` equations, in the case of constructor `case`; `None` when the
     /// goal is closed.
-    pub(super) fn unify_eqs(&mut self, mut n: usize, mut g: u32, mut fsub: FVarSubst, case: Option<Name>) -> R<Option<(u32, FVarSubst)>> {
+    pub(super) fn unify_eqs(&mut self, n: usize, g: u32, fsub: FVarSubst, case: Option<Name>) -> R<Option<(u32, FVarSubst)>> {
+        self.unify_eqs_with(n, g, fsub, case, false)
+    }
+
+    /// Lean 4.38 `Cases.unifyEqs?` with explicit `invertBijections`.
+    pub(super) fn unify_eqs_with(
+        &mut self,
+        mut n: usize,
+        mut g: u32,
+        mut fsub: FVarSubst,
+        case: Option<Name>,
+        invert_bijections: bool,
+    ) -> R<Option<(u32, FVarSubst)>> {
         while n > 0 {
             let (h, g2) = self.intro_n(g, 1, &[], false, false)?;
-            match self.unify_eq(g2, h[0], fsub, true, case)? {
+            match self.unify_eq_with(g2, h[0], fsub, true, case, invert_bijections)? {
                 None => return Ok(None),
                 Some((g3, s, k)) => {
                     g = g3;
@@ -455,7 +483,7 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `isConstructorApp?` (after `litToCtor`): the constructor of `e`, a natural number literal or
     /// `OfNat.ofNat Nat k _` being `Nat.zero` or `Nat.succ`.
-    fn constructor_app_of_lit(&mut self, e: Expr) -> Option<Name> {
+    pub(super) fn constructor_app_of_lit(&mut self, e: Expr) -> Option<Name> {
         match self.nat_lit_of(e) {
             Some(0) => Some(self.m.k().nat_zero),
             Some(_) => Some(self.m.k().nat_succ),
@@ -517,7 +545,19 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `unifyEq?`: the new goal, substitution and number of new equations, or `None` when
     /// the goal is closed.
-    fn unify_eq(&mut self, g: u32, h: u32, fsub: FVarSubst, try_acyclic: bool, case: Option<Name>) -> R<Option<(u32, FVarSubst, usize)>> {
+    pub(super) fn unify_eq(&mut self, g: u32, h: u32, fsub: FVarSubst, try_acyclic: bool, case: Option<Name>) -> R<Option<(u32, FVarSubst, usize)>> {
+        self.unify_eq_with(g, h, fsub, try_acyclic, case, false)
+    }
+
+    fn unify_eq_with(
+        &mut self,
+        g: u32,
+        h: u32,
+        fsub: FVarSubst,
+        try_acyclic: bool,
+        case: Option<Name>,
+        invert_bijections: bool,
+    ) -> R<Option<(u32, FVarSubst, usize)>> {
         self.goal_type(g);
         let hname = self.m.local_name(self.m.lctx(), h);
         let hty = self.m.fdecl(h).ty;
@@ -537,7 +577,7 @@ impl<C: Core> Elab<C> {
             return Ok(Some((g, fsub, 1)));
         }
         use crate::meta::msg_data::MsgData;
-        let Some((_, a, b)) = self.match_eq(hty)? else {
+        let Some((alpha, a, b)) = self.match_eq(hty)? else {
             return self.throw_msg(crate::md!["Expected an equality, but found", MsgData::indent_expr(hty)]);
         };
         let a = self.m.instantiate_mvars(a);
@@ -580,13 +620,25 @@ impl<C: Core> Elab<C> {
                     let g2 = self.clear(g, h)?;
                     return Ok(Some((g2, fsub, 0)));
                 }
-                if let Some(g) = self.injection_offset(g, h, a, b)? {
-                    return Ok(Some((g, fsub, 1)));
+                if let Some(hne) = self.mk_lit_ne_proof_unify(a, b)? {
+                    let target = self.goal_type(g);
+                    let he = self.m.st().fvar(h);
+                    let prf = self.mk_absurd(target, he, hne)?;
+                    self.m.assign(g, prf);
+                    return Ok(None);
+                }
+                if let Some(res) = self.injection_offset(g, h, a, b)? {
+                    return Ok(res.map(|g| (g, fsub, 1)));
                 }
                 let ac = self.constructor_app_of_lit(a);
                 let bc = self.constructor_app_of_lit(b);
                 if ac.is_some() && bc.is_some() {
                     return Ok(self.injection_core(g, h)?.map(|(g, k)| (g, fsub, k)));
+                }
+                if invert_bijections
+                    && let Some(res) = self.unify_eq_inverting_bijections(g, h, hname, &fsub, alpha, a, b)?
+                {
+                    return Ok(Some(res));
                 }
                 let a2 = self.m.whnf(a)?;
                 let b2 = self.m.whnf(b)?;
@@ -606,9 +658,338 @@ impl<C: Core> Elab<C> {
         }
     }
 
-    /// `unifyEq?`'s `injectionOffset?`: `h : x + ka = y + kb` (each side an offset or a ground natural number, both
-    /// offsets positive) replaced through `Nat.Internal.elimOffset` by `x' = y'` with the common offset removed.
-    fn injection_offset(&mut self, g: u32, h: u32, a: Expr, b: Expr) -> R<Option<u32>> {
+    fn mk_absurd(&mut self, target: Expr, h: Expr, h_not: Expr) -> R<Expr> {
+        let u = self.m.get_level(target)?;
+        let a = self.m.infer(h)?;
+        Ok(self.mk_const_app("absurd", &[u], &[a, target, h, h_not]))
+    }
+
+    /// Lean 4.38 `UnifyEq.mkLitNeProof?`: if `a` and `b` are distinct standard literals of a supported type,
+    /// return a proof of `a ≠ b`.
+    fn mk_lit_ne_proof_unify(&mut self, a: Expr, b: Expr) -> R<Option<Expr>> {
+        if let (E::Str(i1), E::Str(i2)) = (self.m.st_ref().get(a), self.m.st_ref().get(b)) {
+            if i1 == i2 {
+                return Ok(None);
+            }
+            let thm = self.m.n("String.Internal.ne_of_toByteArray_getAsNat!_beq_false");
+            if self.m.find(thm).is_none() {
+                return Ok(None);
+            }
+            let s1 = self.m.st_ref().ex.strs[i1 as usize].to_string();
+            let s2 = self.m.st_ref().ex.strs[i2 as usize].to_string();
+            return Ok(Some(self.mk_string_lit_ne_proof(&s1, &s2)));
+        }
+        if let (E::ByteArray(i1), E::ByteArray(i2)) = (self.m.st_ref().get(a), self.m.st_ref().get(b)) {
+            if i1 == i2 {
+                return Ok(None);
+            }
+            let thm = self.m.n("ByteArray.Internal.ne_of_getAsNat!_beq_false");
+            if self.m.find(thm).is_none() {
+                return Ok(None);
+            }
+            let b1 = self.m.st_ref().ex.byte_arrays[i1 as usize].to_vec();
+            let b2 = self.m.st_ref().ex.byte_arrays[i2 as usize].to_vec();
+            return Ok(Some(self.mk_byte_array_lit_ne_proof(&b1, &b2)));
+        }
+        if self.norm_lit_value(a)? != a || self.norm_lit_value(b)? != b {
+            return Ok(None);
+        }
+        let thm_name: Option<&'static str> = if let Some(x) = self.nat_value(a)? {
+            match self.nat_value(b)? {
+                Some(y) if x != y => Some("Nat.ne_of_beq_eq_false"),
+                _ => None,
+            }
+        } else if let Some(x) = self.int_value(a)? {
+            match self.int_value(b)? {
+                Some(y) if x != y => {
+                    if x.max(0) != y.max(0) {
+                        Some("Int.ne_of_toNat_beq_eq_false")
+                    } else {
+                        Some("Int.ne_of_neg_toNat_beq_eq_false")
+                    }
+                }
+                _ => None,
+            }
+        } else if let Some(x) = self.char_value(a)? {
+            match self.char_value(b)? {
+                Some(y) => {
+                    let cx = u32::try_from(x).ok().and_then(char::from_u32).unwrap_or('\0');
+                    let cy = u32::try_from(y).ok().and_then(char::from_u32).unwrap_or('\0');
+                    (cx != cy).then_some("Char.ne_of_toNat_beq_eq_false")
+                }
+                None => None,
+            }
+        } else if let Some((n, x)) = self.fin_value(a)? {
+            match self.fin_value(b)? {
+                Some((m, y)) if n == m && x != y => Some("Fin.ne_of_val_beq_eq_false"),
+                _ => None,
+            }
+        } else if let Some((n, x)) = self.bitvec_value(a)? {
+            match self.bitvec_value(b)? {
+                Some((m, y)) if n == m && x != y => Some("BitVec.ne_of_toNat_beq_eq_false"),
+                _ => None,
+            }
+        } else if let Some((t1, x)) = self.uint_value(a)? {
+            match self.uint_value(b)? {
+                Some((t2, y)) if t1 == t2 => {
+                    let (xw, yw, thm) = match t1 {
+                        "UInt8" => ((x as u8) as u64, (y as u8) as u64, "UInt8.ne_of_toNat_beq_eq_false"),
+                        "UInt16" => ((x as u16) as u64, (y as u16) as u64, "UInt16.ne_of_toNat_beq_eq_false"),
+                        "UInt32" => ((x as u32) as u64, (y as u32) as u64, "UInt32.ne_of_toNat_beq_eq_false"),
+                        "UInt64" => (x, y, "UInt64.ne_of_toNat_beq_eq_false"),
+                        _ => unreachable!(),
+                    };
+                    (xw != yw).then_some(thm)
+                }
+                _ => None,
+            }
+        } else if let Some((t1, x)) = self.signed_int_value(a)? {
+            match self.signed_int_value(b)? {
+                Some((t2, y)) if t1 == t2 && x != y => match t1 {
+                    "Int8" => Some("Int8.ne_of_toNat_beq_eq_false"),
+                    "Int16" => Some("Int16.ne_of_toNat_beq_eq_false"),
+                    "Int32" => Some("Int32.ne_of_toNat_beq_eq_false"),
+                    "Int64" => Some("Int64.ne_of_toNat_beq_eq_false"),
+                    _ => unreachable!(),
+                },
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let Some(thm_name) = thm_name else { return Ok(None) };
+        let thm_n = self.m.n(thm_name);
+        if self.m.find(thm_n).is_none() {
+            return Ok(None);
+        }
+        let one = self.m.st().lv.succ(crate::level::LevelStore::ZERO);
+        let bool_ty = self.mk_const_app("Bool", &[], &[]);
+        let bool_false = self.mk_const_app("Bool.false", &[], &[]);
+        let h = self.mk_const_app("Eq.refl", &[one], &[bool_ty, bool_false]);
+        let ty = self.m.infer(a)?;
+        let ty = self.m.whnf_r(ty)?;
+        let thm_const = self.m.st().cnst(thm_n, &[]);
+        let thm_app = match self.m.st_ref().get(ty) {
+            E::App(_, arg) => self.m.st().app(thm_const, arg),
+            _ => thm_const,
+        };
+        Ok(Some(self.m.st().apps(thm_app, &[a, b, h])))
+    }
+
+    /// Lean 4.38 `OneFieldStructure.oneFieldCtor?`.
+    fn one_field_ctor(&self, struct_name: Name) -> Option<(Name, usize)> {
+        if self.m.info().classes.contains_key(&struct_name) {
+            return None;
+        }
+        let Some(crate::env::Kind::Induct { is_rec: false, ctors, nindices: 0, nparams, .. }) = self.m.const_kind(struct_name) else {
+            return None;
+        };
+        let [ctor_name] = ctors.as_slice() else { return None };
+        let Some(crate::env::Kind::Ctor { nfields: 1, .. }) = self.m.const_kind(*ctor_name) else {
+            return None;
+        };
+        Some((*ctor_name, *nparams as usize))
+    }
+
+    /// Lean 4.38 `OneFieldStructure.buildBijection?`.
+    fn build_bijection(
+        &mut self,
+        is_ctor: bool,
+        induct: Name,
+        ctor_name: Name,
+        num_params: usize,
+        us: Vec<crate::level::Level>,
+        params: Vec<Expr>,
+    ) -> R<Option<OneFieldBijection>> {
+        if num_params != params.len() {
+            return Ok(None);
+        }
+        let ind_c = self.m.st().cnst(induct, &us);
+        let ind_app = self.m.st().apps(ind_c, &params);
+        if self.m.is_prop(ind_app)? {
+            let ctor_c = self.m.st().cnst(ctor_name, &us);
+            let mut ty = self.m.infer(ctor_c)?;
+            for &p in &params {
+                ty = self.m.with_transparency(crate::meta::Transparency::Default, |m| m.whnf(ty))?;
+                let E::Pi(_, _, _, body) = self.m.st_ref().get(ty) else { return Ok(None) };
+                ty = self.m.st().instantiate1(body, p);
+            }
+            let ty = self.m.with_transparency(crate::meta::Transparency::Default, |m| m.whnf(ty))?;
+            let E::Pi(_, _, field_ty, _) = self.m.st_ref().get(ty) else { return Ok(None) };
+            if !self.m.is_prop(field_ty)? {
+                return Ok(None);
+            }
+        }
+        Ok(Some(OneFieldBijection { is_ctor, induct, ctor_name, us, params }))
+    }
+
+    /// Lean 4.38 `OneFieldStructure.Bijection.mkApp`.
+    fn bijection_mk_app(&mut self, b: &OneFieldBijection, e: Expr) -> Expr {
+        if b.is_ctor {
+            let c = self.m.st().cnst(b.ctor_name, &b.us);
+            let f = self.m.st().apps(c, &b.params);
+            self.m.st().app(f, e)
+        } else {
+            let proj_fn = self.m.info().structures.get(&b.induct)
+                .and_then(|si| si.field_names.first().and_then(|&fnm| si.field(fnm)).map(|fi| fi.proj_fn));
+            match proj_fn {
+                Some(pf) => {
+                    let c = self.m.st().cnst(pf, &b.us);
+                    let f = self.m.st().apps(c, &b.params);
+                    self.m.st().app(f, e)
+                }
+                None => self.m.st().mk(E::Proj(b.induct, crate::expr::ProjIndex::Small(0), e)),
+            }
+        }
+    }
+
+    /// Lean 4.38 `OneFieldStructure.Bijection.unapply?`.
+    fn bijection_unapply(&mut self, b: &OneFieldBijection, e: Expr) -> R<Option<Expr>> {
+        let e = self.m.st().strip_mdata(e);
+        match self.m.st_ref().get(e) {
+            E::App(_, x) => Ok((self.bijection_mk_app(b, x) == e).then_some(x)),
+            E::Proj(sn, crate::expr::ProjIndex::Small(0), x) => {
+                if !b.is_ctor && sn == b.induct {
+                    let x_ty = self.m.infer(x)?;
+                    let x_ty = self.m.with_transparency(crate::meta::Transparency::Default, |m| m.whnf(x_ty))?;
+                    let c = self.m.st().cnst(b.induct, &b.us);
+                    let expected = self.m.st().apps(c, &b.params);
+                    if x_ty == expected {
+                        return Ok(Some(x));
+                    }
+                }
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Lean 4.38 `OneFieldStructure.Bijection.mkAppAndSimplify`.
+    fn bijection_mk_app_and_simplify(&mut self, b: &OneFieldBijection, e: Expr) -> R<Expr> {
+        let inv = b.inv();
+        if let Some(x) = self.bijection_unapply(&inv, e)? {
+            return Ok(x);
+        }
+        Ok(self.bijection_mk_app(b, e))
+    }
+
+    /// Lean 4.38 `OneFieldStructure.bijectionWrappedFVar?`.
+    fn bijection_wrapped_fvar(&mut self, e: Expr) -> R<Option<(u32, Vec<OneFieldBijection>)>> {
+        let mut cur = e;
+        let mut outer_to_inner: Vec<OneFieldBijection> = Vec::new();
+        loop {
+            cur = self.m.st().strip_mdata(cur);
+            match self.m.st_ref().get(cur) {
+                E::FVar(x) => {
+                    outer_to_inner.reverse();
+                    return Ok(Some((x, outer_to_inner)));
+                }
+                E::Proj(struct_name, crate::expr::ProjIndex::Small(0), x) => {
+                    let Some((ctor_name, num_params)) = self.one_field_ctor(struct_name) else { return Ok(None) };
+                    let x_ty = self.m.infer(x)?;
+                    let x_ty = self.m.with_transparency(crate::meta::Transparency::Default, |m| m.whnf(x_ty))?;
+                    let (fn_e, args) = self.m.st_ref().app_args(x_ty);
+                    let E::Const(decl_name, us_id) = self.m.st_ref().get(fn_e) else { return Ok(None) };
+                    if decl_name != struct_name {
+                        return Ok(None);
+                    }
+                    let us = self.m.st_ref().lv.list_get(us_id).to_vec();
+                    let Some(b) = self.build_bijection(false, struct_name, ctor_name, num_params, us, args.to_vec())? else {
+                        return Ok(None);
+                    };
+                    outer_to_inner.push(b);
+                    cur = x;
+                }
+                E::App(..) => {
+                    let (fn_e, args) = self.m.st_ref().app_args(cur);
+                    let E::Const(decl_name, us_id) = self.m.st_ref().get(fn_e) else { return Ok(None) };
+                    let us = self.m.st_ref().lv.list_get(us_id).to_vec();
+                    let step = if let Some(proj_info) = self.m.info().projections.get(&decl_name) {
+                        let ctor = proj_info.ctor;
+                        match self.m.const_kind(ctor) {
+                            Some(crate::env::Kind::Ctor { induct, .. }) => Some((false, *induct)),
+                            _ => None,
+                        }
+                    } else if let Some(crate::env::Kind::Ctor { induct, .. }) = self.m.const_kind(decl_name) {
+                        Some((true, *induct))
+                    } else {
+                        None
+                    };
+                    let Some((is_ctor, induct)) = step else { return Ok(None) };
+                    let Some((ctor_name, num_params)) = self.one_field_ctor(induct) else { return Ok(None) };
+                    if args.len() != num_params + 1 {
+                        return Ok(None);
+                    }
+                    let params = args[..num_params].to_vec();
+                    let arg = args[num_params];
+                    let Some(b) = self.build_bijection(is_ctor, induct, ctor_name, num_params, us, params)? else {
+                        return Ok(None);
+                    };
+                    outer_to_inner.push(b);
+                    cur = arg;
+                }
+                _ => return Ok(None),
+            }
+        }
+    }
+
+    /// Lean 4.38 `UnifyEq.unifyEqInvertingBijections?`.
+    fn unify_eq_inverting_bijections(
+        &mut self,
+        g: u32,
+        h: u32,
+        hname: Name,
+        fsub: &FVarSubst,
+        alpha: Expr,
+        a: Expr,
+        b: Expr,
+    ) -> R<Option<(u32, FVarSubst, usize)>> {
+        for (bx, t, symm) in [(a, b, false), (b, a, true)] {
+            let Some((x, bs)) = self.bijection_wrapped_fvar(bx)? else { continue };
+            let x_decl = self.m.fdecl(x);
+            if x_decl.val.is_some() || x_decl.is_implementation_detail() {
+                continue;
+            }
+            let mut deps: rustc_hash::FxHashSet<u32> = self.collect_forward_deps(&[x], false).into_iter().collect();
+            deps.insert(x);
+            let has_dep = {
+                let st = self.m.st();
+                let mut depends_on = |e: Expr| deps.iter().any(|&fv| st.contains_fvar(e, fv));
+                depends_on(t) || bs.iter().any(|bi| bi.params.iter().any(|&p| depends_on(p)))
+            };
+            if has_dep {
+                continue;
+            }
+            let apply_inv = |me: &mut Self, mut e: Expr| -> R<Expr> {
+                for bi in bs.iter().rev() {
+                    let inv = bi.inv();
+                    e = me.bijection_mk_app_and_simplify(&inv, e)?;
+                }
+                Ok(e)
+            };
+            let inv_t = apply_inv(self, t)?;
+            let he = self.m.st().fvar(h);
+            let prf = if symm { self.mk_eq_symm(he)? } else { he };
+            let saved = self.m.lctx();
+            let z_name = self.m.n("z");
+            let z = self.m.push_local(z_name, alpha, None, BI::Default, false);
+            let inv_z_res = apply_inv(self, z).and_then(|inv_z| self.m.mk_lambda(&[z], inv_z));
+            self.m.set_lctx(saved);
+            let fun_z = inv_z_res?;
+            let prf = self.mk_congr_arg(fun_z, prf)?;
+            let x_expr = self.m.st().fvar(x);
+            let new_eq = self.mk_eq(x_expr, inv_t)?;
+            let g2 = self.assert_hyp(g, hname, new_eq, prf)?;
+            let g2 = self.clear(g2, h)?;
+            return Ok(Some((g2, fsub.clone(), 1)));
+        }
+        Ok(None)
+    }
+
+    /// `unifyEq?`'s `injectionOffset?`: `h : x + ka = y + kb` (each side an offset or a ground natural number),
+    /// closing `x + k = 0` / `0 = x + k` via `Nat.succ_ne_zero`, or replacing `x + ka = y + kb` through
+    /// `Nat.Internal.elimOffset` by `x' = y'` with the common offset removed.
+    fn injection_offset(&mut self, g: u32, h: u32, a: Expr, b: Expr) -> R<Option<Option<u32>>> {
         let elim = self.m.n("Nat.Internal.elimOffset");
         if self.m.find(elim).is_none() { return Ok(None); }
         let mut to_offset = |me: &mut Self, e: Expr| -> R<Option<(Expr, u64)>> {
@@ -619,7 +1000,30 @@ impl<C: Core> Elab<C> {
         };
         let Some((xa, ka)) = to_offset(self, a)? else { return Ok(None) };
         let Some((xb, kb)) = to_offset(self, b)? else { return Ok(None) };
-        if ka == 0 || kb == 0 { return Ok(None); }
+        if ka == 0 || kb == 0 {
+            let succ_ne_zero = self.m.n("Nat.succ_ne_zero");
+            let ne_symm = self.m.n("Ne.symm");
+            if self.m.find(succ_ne_zero).is_none() || self.m.find(ne_symm).is_none() {
+                return Ok(None);
+            }
+            let hne = if ka > 0 && self.m.eval_nat(b).is_some_and(|v| v == 0u32.into()) {
+                let d = self.mk_nat_lit_expr(ka - 1);
+                let arg = self.m.mk_nat_add(xa, d);
+                self.mk_const_app("Nat.succ_ne_zero", &[], &[arg])
+            } else if kb > 0 && self.m.eval_nat(a).is_some_and(|v| v == 0u32.into()) {
+                let d = self.mk_nat_lit_expr(kb - 1);
+                let arg = self.m.mk_nat_add(xb, d);
+                let ne = self.mk_const_app("Nat.succ_ne_zero", &[], &[arg]);
+                self.mk_app_m("Ne.symm", &[ne])?
+            } else {
+                return Ok(None);
+            };
+            let target = self.goal_type(g);
+            let he = self.m.st().fvar(h);
+            let prf = self.mk_absurd(target, he, hne)?;
+            self.m.assign(g, prf);
+            return Ok(Some(None));
+        }
         let (x, y, k) = if ka < kb {
             let d = self.mk_nat_lit_expr(kb - ka);
             (xa, self.m.mk_nat_add(xb, d), ka)
@@ -642,7 +1046,7 @@ impl<C: Core> Elab<C> {
         let v = self.mk_const_app("Nat.Internal.elimOffset", &[u], &[target, x, y, lit, he, ng]);
         self.m.assign(g, v);
         let ng = self.mvar_id(ng);
-        Ok(Some(self.try_clear(ng, h)))
+        Ok(Some(Some(self.try_clear(ng, h))))
     }
 
     /// `injection e (with xs)?` (Lean's `evalInjection`): `injectionCore` on `e` (a hypothesis, or
@@ -1034,7 +1438,7 @@ impl<C: Core> Elab<C> {
     fn alt_goal(&mut self, alt: &Alt, vars: &[Name], explicit: bool, num_eqs: usize, generalized: usize, to_clear: &[u32]) -> R<((u32, Vec<u32>), Option<u32>)> {
         let (fields, g) = self.intro_n(alt.goal, alt.info.num_fields, vars, !explicit, false)?;
         let introduced = (g, fields);
-        let Some((g, fsub)) = self.unify_eqs(num_eqs, g, FVarSubst::default(), None)? else { return Ok((introduced, None)) };
+        let Some((g, fsub)) = self.unify_eqs_with(num_eqs, g, FVarSubst::default(), None, true)? else { return Ok((introduced, None)) };
         let mut g = g;
         if alt.info.proves_motive && generalized > 0 {
             g = self.intro_n(g, generalized, &[], false, true)?.1;
@@ -1219,6 +1623,8 @@ impl<C: Core> Elab<C> {
 
     /// `induction x (generalizing ys)? (with alts)?` (Lean's `evalInduction`).
     pub(super) fn tac_induction(&mut self, stx: &Syntax, goals: &mut Goals) -> R<()> {
+        let saved = self.save_elab();
+        let saved_goals = goals.clone();
         let g = self.main_goal_pub(goals)?;
         let incremental = std::mem::replace(&mut self.tac_incremental, false);
         let setup = (|| {
@@ -1232,22 +1638,29 @@ impl<C: Core> Elab<C> {
         })();
         self.tac_incremental = incremental;
         let (info, targets) = setup?;
-        self.eval_induction_core(stx, info, targets, 3, 4, goals)
+        self.eval_induction_core(stx, info, targets, 3, 4, saved, saved_goals, goals)
     }
 
     /// Lean's `evalInductionCore`: shared between `induction` and `fun_induction`.
     pub(super) fn eval_induction_core(
         &mut self, stx: &Syntax, info: ElimInfo, targets: Vec<Expr>,
-        gen_pos: usize, alts_pos: usize, goals: &mut Goals,
+        gen_pos: usize, alts_pos: usize, saved: super::app::ElabSaved<C>, saved_goals: Goals, goals: &mut Goals,
     ) -> R<()> {
         let g = self.main_goal_pub(goals)?;
         self.goal_type(g);
         let elim = info.elim;
-        // `checkInductionTargets`.
+        // `checkInductionTargets` (Lean 4.38: reparametrize bijection-wrapped fvar indices via Lean's `evalInduction`).
         let mut ids = Vec::new();
         for &t in &targets {
             use crate::meta::msg_data::MsgData;
             let E::FVar(x) = self.m.st_ref().get(t) else {
+                if self.meta_loaded() && self.bijection_wrapped_fvar(t)?.is_some() {
+                    self.restore_elab(&saved);
+                    *goals = saved_goals;
+                    if let Some(r) = self.lean_meta_tactic(stx, goals) {
+                        return r;
+                    }
+                }
                 return self.throw_msg(crate::md!["Invalid target: Index in target's type is not a variable (consider using the `cases` tactic instead)", MsgData::indent_expr(t)]);
             };
             if ids.contains(&x) {

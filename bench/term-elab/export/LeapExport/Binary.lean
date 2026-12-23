@@ -24,6 +24,9 @@ public partial def nat (b : ByteArray) (n : Nat) : ByteArray :=
 public def str (b : ByteArray) (s : String) : ByteArray :=
   nat b s.utf8ByteSize ++ s.toUTF8
 
+public def bytes (b : ByteArray) (bs : ByteArray) : ByteArray :=
+  nat b bs.size ++ bs
+
 public def bool (b : ByteArray) (x : Bool) : ByteArray :=
   b.push (if x then 1 else 0)
 
@@ -69,7 +72,8 @@ def list (j : Json) (b : ByteArray) (k : String) (f : Json → ByteArray → Byt
 
 def inductType (j : Json) (b : ByteArray) : ByteArray :=
   let b := nats (nats (nat (nat (common j b) (j.getN "numParams")) (j.getN "numIndices")) (j.getNs "all")) (j.getNs "ctors")
-  bool (bool (bool (nat b (j.getN "numNested")) (j.getB "isRec")) (j.getB "isReflexive")) (j.getB "isUnsafe")
+  let b := bool (bool (nat b (j.getN "numNested")) (j.getB "isRec")) (j.getB "isUnsafe")
+  bool (bool (bool (bool (bool b (j.getB "isImpredicative")) (j.getB "isK")) (j.getB "hasProjections")) (j.getB "hasEta")) (j.getB "hasLargeElim")
 
 def ctor (j : Json) (b : ByteArray) : ByteArray :=
   let b := nat (nat (nat (nat (common j b) (j.getN "induct")) (j.getN "cidx")) (j.getN "numParams")) (j.getN "numFields")

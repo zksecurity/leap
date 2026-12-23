@@ -274,7 +274,7 @@ impl Meta {
             E::App(..) => self.lth_cached(e, st, |me, st| me.lth_visit_app_args(e, st)),
             E::Pi(..) => self.lth_cached(e, st, |me, st| me.lth_visit_forall(e, st)),
             E::Lam(..) | E::Let(..) => self.lth_cached(e, st, |me, st| me.lth_visit_lambda_let(e, st)),
-            E::Nat(_) | E::BigNat(_) | E::Str(_) => Ok(Res { expr: e, ty: Some(self.infer(e)?) }),
+            E::Nat(_) | E::BigNat(_) | E::Str(_) | E::ByteArray(_) => Ok(Res { expr: e, ty: Some(self.infer(e)?) }),
             E::MData(kv, x) => {
                 let r = self.lth_visit(x, st)?;
                 let expr = if r.expr == x { e } else { self.st().mdata(kv, r.expr) };

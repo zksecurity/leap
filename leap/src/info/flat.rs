@@ -363,6 +363,7 @@ struct NsLinkRec {
 #[derive(serde::Serialize, serde::Deserialize)]
 struct InfoTail {
     big_lits: Shared<FxHashMap<num_bigint::BigUint, u32>>,
+    byte_array_lits: Shared<FxHashMap<Box<[u8]>, u32>>,
     simprocs: Shared<Vec<SimprocEntry>>,
     instance_records: usize,
     default_instance_records: usize,
@@ -2816,6 +2817,7 @@ pub(super) fn save_elab(info: &Info, path: &Path, stamp: u64, schema: u64, full_
         drop(red_latest);
         let tail = InfoTail {
             big_lits: info.big_lits.clone(),
+            byte_array_lits: info.byte_array_lits.clone(),
             simprocs: info.simprocs.clone(),
             instance_records: info.instance_records,
             default_instance_records: info.default_instance_records,
@@ -3398,6 +3400,7 @@ pub(super) fn try_read_elab(dir: &Path, stamp: u64, schema: u64, validate_conten
     Ok(Info {
         view: None,
         big_lits: tail.big_lits,
+        byte_array_lits: tail.byte_array_lits,
         simp_sets: simp_sets.into(),
         simp_data: Default::default(),
         saved_simp: Default::default(),

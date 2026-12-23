@@ -99,6 +99,7 @@ pub(super) enum HeadIndex {
     Proj(Name, u32),
     LitNat(BigUint),
     LitStr(Box<str>),
+    LitBytes(Box<[u8]>),
     Sort,
     Lam,
     ForallE,
@@ -1622,6 +1623,7 @@ impl<C: Core> Elab<C> {
                 E::Nat(k) => return HeadIndex::LitNat(BigUint::from(k)),
                 E::BigNat(i) => return HeadIndex::LitNat(store.ex.bignats[i as usize].clone()),
                 E::Str(s) => return HeadIndex::LitStr(store.ex.strs[s as usize].clone()),
+                E::ByteArray(i) => return HeadIndex::LitBytes(store.ex.byte_arrays[i as usize].clone()),
                 E::Sort(_) => return HeadIndex::Sort,
                 E::Lam(..) => return HeadIndex::Lam,
                 E::Pi(..) => return HeadIndex::ForallE,
@@ -2599,6 +2601,7 @@ fn expr_to_grind_json(st: &crate::env::Store, e: Expr) -> Value {
         E::Nat(k) => json!({ "natVal": k.to_string() }),
         E::BigNat(i) => json!({ "natVal": st.ex.bignats[i as usize].to_string() }),
         E::Str(s) => json!({ "strVal": st.ex.strs[s as usize].as_ref() }),
+        E::ByteArray(i) => json!({ "bytesVal": st.ex.byte_arrays[i as usize].as_ref() }),
         E::MData(kv, inner) => {
             let data: Vec<Value> = st.kv_entries(kv).iter().map(|(k, v)| {
                 let vj = match v {
@@ -2628,6 +2631,7 @@ fn head_to_grind_json(names: &crate::name::Names, h: &HeadIndex) -> Value {
         HeadIndex::Proj(s, i) => json!({ "proj": [crate::record::name_json(names, *s), i] }),
         HeadIndex::LitNat(k) => json!({ "lit": k.to_string() }),
         HeadIndex::LitStr(s) => json!({ "lit": s.as_ref() }),
+        HeadIndex::LitBytes(bs) => json!({ "litBytes": bs.as_ref() }),
         HeadIndex::FVar(_) => Value::String("fvar".to_string()),
         HeadIndex::MVar(_) => Value::String("mvar".to_string()),
         HeadIndex::Sort => Value::String("sort".to_string()),

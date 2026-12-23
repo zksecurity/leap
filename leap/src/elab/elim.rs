@@ -330,6 +330,13 @@ impl<C: Core> Elab<C> {
             for &d in discrs.iter().rev() {
                 let d = self.m.instantiate_mvars(d);
                 let body = self.m.kabstract(mval, d, &Occurrences::All)?;
+                if let E::App(m, a) = self.m.st_ref().get(body)
+                    && matches!(self.m.st_ref().get(a), E::BVar(0))
+                    && self.m.st_ref().ex.lbr(m) == 0
+                {
+                    mval = m;
+                    continue;
+                }
                 let dt = self.m.infer(d)?;
                 let dt = self.m.instantiate_mvars(dt);
                 let dt = self.drop_unused_lets(dt);

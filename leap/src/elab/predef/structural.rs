@@ -11,6 +11,7 @@ use crate::level::Level;
 use crate::meta::{MKind, R, err, msg_data::MsgData};
 use crate::name::Name;
 use rustc_hash::FxHashSet;
+use smallvec::SmallVec;
 
 /// A mutually inductive group with its universe levels and parameters (Lean's `IndGroupInst`).
 #[derive(Clone, Debug)]
@@ -162,10 +163,11 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `Structural.preprocess` on a value without `recApp` annotations: abstracted proofs over a recursive
     /// function unfolded (`unfoldIfArgIsAppOf`), and beta-redexes whose head mentions a recursive function reduced.
-    fn structural_preprocess(&mut self, e: Expr, names: &[Name], num_section_vars: usize) -> Expr {
-        let e = self.unfold_if_arg_is_app_of(e, names, num_section_vars);
+    fn structural_preprocess(&mut self, e: Expr, fns: &[(Name, usize)]) -> Expr {
+        let names: SmallVec<[Name; 4]> = fns.iter().map(|&(n, _)| n).collect();
+        let e = self.unfold_if_arg_is_app_of(e, fns);
         let mut cache = rustc_hash::FxHashMap::default();
-        self.beta_rec_visit(e, names, &mut cache)
+        self.beta_rec_visit(e, &names, &mut cache)
     }
 
     fn beta_rec_visit(&mut self, e: Expr, names: &[Name], cache: &mut rustc_hash::FxHashMap<Expr, Expr>) -> Expr {
@@ -214,9 +216,14 @@ impl<C: Core> Elab<C> {
         r
     }
 
-    /// Lean's `unfoldIfArgIsAppOf`: applications of a theorem to a recursive function applied to at most the
-    /// section variables are unfolded.
-    pub(super) fn unfold_if_arg_is_app_of(&mut self, e: Expr, names: &[Name], num_section_vars: usize) -> Expr {
+    /// Lean's `unfoldIfArgIsAppOf`: applications of a theorem to a recursive function applied to at most its
+    /// leading section/captured variables are unfolded.
+    pub(super) fn unfold_if_arg_is_app_of(&mut self, e: Expr, fns: &[(Name, usize)]) -> Expr {
+        let names: SmallVec<[Name; 4]> = fns.iter().map(|&(n, _)| n).collect();
+        self.unfold_if_arg_is_app_of_go(e, fns, &names)
+    }
+
+    fn unfold_if_arg_is_app_of_go(&mut self, e: Expr, fns: &[(Name, usize)], names: &[Name]) -> Expr {
         if !self.mentions_any(e, names) {
             return e;
         }
@@ -224,42 +231,42 @@ impl<C: Core> Elab<C> {
         if let E::Const(c, us) = self.m.st_ref().get(f) {
             let interesting = args.iter().any(|&a| {
                 let (af, axs) = self.m.st_ref().app_args(a);
-                self.m.st_ref().const_name(af).is_some_and(|n| names.contains(&n)) && axs.len() <= num_section_vars
+                self.m.st_ref().const_name(af).is_some_and(|n| fns.iter().any(|&(f, k)| f == n && axs.len() <= k))
             });
             if interesting && let Some(Const { kind: Kind::Thm { .. }, .. }) = self.m.find(c) {
                 let v = self.m.instantiate_value(c, us).expect("theorem value");
                 let r = self.m.st().beta(v, &args);
-                return self.unfold_if_arg_is_app_of(r, names, num_section_vars);
+                return self.unfold_if_arg_is_app_of_go(r, fns, names);
             }
         }
         match self.m.st_ref().get(e) {
             E::App(..) => {
-                let f2 = self.unfold_if_arg_is_app_of(f, names, num_section_vars);
-                let args2: Vec<Expr> = args.iter().map(|&a| self.unfold_if_arg_is_app_of(a, names, num_section_vars)).collect();
+                let f2 = self.unfold_if_arg_is_app_of_go(f, fns, names);
+                let args2: Vec<Expr> = args.iter().map(|&a| self.unfold_if_arg_is_app_of_go(a, fns, names)).collect();
                 self.m.st().apps(f2, &args2)
             }
             E::Lam(x, bi, t, b) => {
-                let t = self.unfold_if_arg_is_app_of(t, names, num_section_vars);
-                let b = self.unfold_if_arg_is_app_of(b, names, num_section_vars);
+                let t = self.unfold_if_arg_is_app_of_go(t, fns, names);
+                let b = self.unfold_if_arg_is_app_of_go(b, fns, names);
                 self.m.st().lam(x, bi, t, b)
             }
             E::Pi(x, bi, t, b) => {
-                let t = self.unfold_if_arg_is_app_of(t, names, num_section_vars);
-                let b = self.unfold_if_arg_is_app_of(b, names, num_section_vars);
+                let t = self.unfold_if_arg_is_app_of_go(t, fns, names);
+                let b = self.unfold_if_arg_is_app_of_go(b, fns, names);
                 self.m.st().pi(x, bi, t, b)
             }
             E::Let(x, t, v, b, nd) => {
-                let t = self.unfold_if_arg_is_app_of(t, names, num_section_vars);
-                let v = self.unfold_if_arg_is_app_of(v, names, num_section_vars);
-                let b = self.unfold_if_arg_is_app_of(b, names, num_section_vars);
+                let t = self.unfold_if_arg_is_app_of_go(t, fns, names);
+                let v = self.unfold_if_arg_is_app_of_go(v, fns, names);
+                let b = self.unfold_if_arg_is_app_of_go(b, fns, names);
                 self.m.st().mk(E::Let(x, t, v, b, nd))
             }
             E::MData(kv, x) => {
-                let x = self.unfold_if_arg_is_app_of(x, names, num_section_vars);
+                let x = self.unfold_if_arg_is_app_of_go(x, fns, names);
                 self.m.st().mdata(kv, x)
             }
             E::Proj(s, i, x) => {
-                let x = self.unfold_if_arg_is_app_of(x, names, num_section_vars);
+                let x = self.unfold_if_arg_is_app_of_go(x, fns, names);
                 self.m.st().mk(E::Proj(s, i, x))
             }
             _ => e,
@@ -537,12 +544,12 @@ impl<C: Core> Elab<C> {
     /// Lean's `inferRecArgPos` without termination hints: the clique's functions defined by `.brecOn`.
     pub(super) fn structural_non_rec(&mut self, preds: &[PreDef], measures: &[Option<TerminationMeasure>]) -> R<NonRec> {
         let names: Vec<Name> = preds.iter().map(|p| p.name).collect();
+        let fns: Vec<(Name, usize)> = preds.iter().map(|p| (p.name, p.num_section_vars)).collect();
         self.add_rec_funs_as_axioms(preds);
-        let num_section_vars = preds[0].num_section_vars;
         // Each `withRecFunsAsAxioms` adds the clique as axioms anew.
         self.fork_on_add_axioms(preds.len());
         let preds: Vec<PreDef> =
-            preds.iter().map(|p| PreDef { value: self.structural_preprocess(p.value, &names, num_section_vars), ..p.clone() }).collect();
+            preds.iter().map(|p| PreDef { value: self.structural_preprocess(p.value, &fns), ..p.clone() }).collect();
         self.fork_on_add_axioms(preds.len());
         let perms = self.fixed_param_perms(&preds)?;
         let saved = self.m.lctx();

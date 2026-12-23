@@ -387,6 +387,16 @@ fn json_native_expr(st: &mut crate::env::Store, v: &Value) -> R<Expr> {
         let idx = st.ex.strs.intern(s.into());
         return Ok(st.mk(E::Str(idx)));
     }
+    if let Some(arr) = o.get("bytesVal").and_then(Value::as_array) {
+        let mut bs = Vec::with_capacity(arr.len());
+        for item in arr {
+            let b = item.as_u64().and_then(|u| u8::try_from(u).ok())
+                .ok_or_else(|| Trap(format!("invalid bytesVal byte {item}")))?;
+            bs.push(b);
+        }
+        let idx = st.ex.byte_arrays.intern(bs.into_boxed_slice());
+        return Ok(st.mk(E::ByteArray(idx)));
+    }
     if let Some(inner) = o.get("mdata") {
         let body = json_native_expr(st, inner)?;
         let data = o
@@ -469,6 +479,16 @@ fn json_to_head_index(v: &Value) -> R<Obj> {
         } else {
             Obj::ctor(1, [Obj::<Str>::string_of(s).erase()], 0)
         };
+        return Ok(Obj::ctor(4, [lit], 0));
+    }
+    if let Some(arr) = o.get("litBytes").and_then(Value::as_array) {
+        let mut bs = Vec::with_capacity(arr.len());
+        for item in arr {
+            let b = item.as_u64().and_then(|u| u8::try_from(u).ok())
+                .ok_or_else(|| Trap(format!("invalid HeadIndex litBytes byte {item}")))?;
+            bs.push(b);
+        }
+        let lit = Obj::ctor(2, [Obj::<lean_rt::containers::ByteArray>::of_slice(&bs).erase()], 0);
         return Ok(Obj::ctor(4, [lit], 0));
     }
     trap(format!("unsupported grind HeadIndex JSON {v}"))

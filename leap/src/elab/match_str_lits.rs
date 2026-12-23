@@ -1,5 +1,5 @@
-//! Lean 4.37 `Meta/Match/MatchEqs`: the proofs of match equations about `String` literal patterns (`getStrLitCodes`,
-//! `mkStrLitNeProof`, `rwStringLitDite?`, `getStrLitChain?`, `getStrLitChainThm`, `proveUsingStrLitChain?`) and
+//! Lean 4.38 `Meta/Match/MatchEqs`: the proofs of match equations about `String` and `ByteArray` literal patterns
+//! (`mkStrLitNeProof`, `rwStringLitDite?`, `getStrLitChain?`, `getStrLitChainThm`, `proveUsingStrLitChain?`) and
 //! `contradictionForEqns`.
 use super::Elab;
 use crate::core::Core;
@@ -8,23 +8,26 @@ use crate::expr::{BI, E, Expr, ProjIndex};
 use crate::level::Level;
 use crate::meta::R;
 use crate::name::Name;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
-/// The codes of the `String` literals of a matcher: for a literal `s`, the numeral `n` with `String.Internal.code s = n`
-/// and a proof of that equation (`StrLitCodes`).
-pub(super) type StrLitCodes = FxHashMap<String, (Expr, Expr)>;
-
-/// `minStrLits`: the number of different literals from which the auxiliary theorems are generated.
+/// `minStrLits`: the number of different literals from which `strLitChain` is generated.
 const MIN_STR_LITS: usize = 32;
 
-/// A matcher whose definition starts with a chain of tests on `String` literals (`StrLitChain`).
+/// A `String` or `ByteArray` literal (`getStrLit?`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum StrOrByteLit {
+    Str(String),
+    ByteArray(Vec<u8>),
+}
+
+/// A matcher whose definition starts with a chain of tests on `String` or `ByteArray` literals (`StrLitChain`).
 struct StrLitChain {
     /// The number of arguments of the matcher.
     arity: usize,
     /// The position of the discriminant in the arguments of the matcher.
     discr_pos: usize,
     /// The literals tested by the chain.
-    lits: Vec<String>,
+    lits: Vec<StrOrByteLit>,
     /// `alt_pos[i]`: the position, in the arguments of the matcher, of the alternative for `lits[i]`.
     alt_pos: Vec<usize>,
     /// The term after the last test, under `arity` binders.
@@ -32,51 +35,24 @@ struct StrLitChain {
 }
 
 impl<C: Core> Elab<C> {
-    /// `hasStrLitCode`: a `String` literal of at most 256 characters, as its value.
-    fn str_lit_with_code(&self, e: Expr) -> Option<String> {
-        let s = self.sym_string_value(e)?;
-        (s.chars().count() <= 256).then_some(s)
+    /// Lean 4.38's `getStrLit?`: a `String` or `ByteArray` literal.
+    fn get_str_or_byte_lit(&self, e: Expr) -> Option<StrOrByteLit> {
+        let st = self.m.st_ref();
+        match st.get(e) {
+            E::Str(i) => Some(StrOrByteLit::Str(st.ex.strs[i as usize].to_string())),
+            E::ByteArray(i) => Some(StrOrByteLit::ByteArray(st.ex.byte_arrays[i as usize].to_vec())),
+            _ => None,
+        }
     }
 
-    /// `collectStrLits`: the literals with a code occurring in `e`, without duplicates, in the order `Expr.forEach`
-    /// visits them; with `limit`, `hasMinStrLits`' count, which stops once it has that many.
-    fn collect_str_lits(&self, e: Expr, limit: Option<usize>) -> Vec<String> {
-        let mut lits = Vec::new();
-        let mut seen = FxHashSet::default();
-        let mut visited = FxHashSet::default();
-        let mut stack = vec![e];
-        while let Some(e) = stack.pop() {
-            if limit.is_some_and(|l| lits.len() >= l) {
-                break;
-            }
-            if !visited.insert(e) {
-                continue;
-            }
-            if let Some(s) = self.str_lit_with_code(e) {
-                if seen.insert(s.clone()) {
-                    lits.push(s);
-                }
-                continue;
-            }
-            match self.m.st_ref().get(e) {
-                E::App(f, a) => {
-                    stack.push(a);
-                    stack.push(f);
-                }
-                E::Lam(_, _, t, b) | E::Pi(_, _, t, b) => {
-                    stack.push(b);
-                    stack.push(t);
-                }
-                E::Let(_, t, v, b, _) => {
-                    stack.push(b);
-                    stack.push(v);
-                    stack.push(t);
-                }
-                E::MData(_, b) | E::Proj(_, _, b) => stack.push(b),
-                _ => {}
+    fn mk_str_or_byte_lit(&mut self, lit: &StrOrByteLit) -> Expr {
+        match lit {
+            StrOrByteLit::Str(s) => self.mk_str_lit(s),
+            StrOrByteLit::ByteArray(b) => {
+                let i = self.m.st().ex.byte_arrays.intern(b.clone().into_boxed_slice());
+                self.m.st().mk(E::ByteArray(i))
             }
         }
-        lits
     }
 
     /// The value of definition `n`.
@@ -111,14 +87,6 @@ impl<C: Core> Elab<C> {
         Ok(())
     }
 
-    /// `String.Internal.code (mkStrLit s)`.
-    fn str_lit_code_term(&mut self, s: &str) -> Expr {
-        let code = self.m.n("String.Internal.code");
-        let code = self.m.st().cnst(code, &[]);
-        let lit = self.mk_str_lit(s);
-        self.m.st().app(code, lit)
-    }
-
     fn mk_and_expr(&mut self, a: Expr, b: Expr) -> Expr {
         self.mk_const_app("And", &[], &[a, b])
     }
@@ -128,94 +96,30 @@ impl<C: Core> Elab<C> {
         self.m.st().mk(E::Proj(and, ProjIndex::Small(i), e))
     }
 
-    /// `getStrLitCodes matchDeclName`: the codes of the literals of the matcher's definition, from the auxiliary
-    /// theorem `matchDeclName.strLitCodes : code "a" = n₁ ∧ code "b" = n₂ ∧ ...`; empty with fewer than `minStrLits`
-    /// alternatives or literals.
-    pub(super) fn str_lit_codes(&mut self, m: Name) -> R<StrLitCodes> {
-        let Some(num_alts) = self.m.info().matchers.get(&m).map(|mi| mi.alt_num_params.len()) else { return Ok(StrLitCodes::default()) };
-        if num_alts < MIN_STR_LITS {
-            return Ok(StrLitCodes::default());
-        }
-        let Some(value) = self.definition_value(m) else { return Ok(StrLitCodes::default()) };
-        if self.collect_str_lits(value, Some(MIN_STR_LITS)).len() < MIN_STR_LITS {
-            return Ok(StrLitCodes::default());
-        }
-        let private = self.mk_private_name(m);
-        let thm = self.m.st().names.str(private, "strLitCodes");
-        self.realize_matcher_aux(m, thm, |me| {
-            let lits = me.collect_str_lits(value, None);
-            let nat = me.m.n("Nat");
-            let nat = me.m.st().cnst(nat, &[]);
-            let one = me.m.st().lv.one();
-            let mut fact = |me: &mut Self, lit: &str| {
-                let (n, h) = me.mk_string_lit_code_proof(lit);
-                let code = me.str_lit_code_term(lit);
-                let eq = me.m.k().eq;
-                let eq = me.m.st().cnst(eq, &[one]);
-                (me.m.st().apps(eq, &[nat, code, n]), h)
-            };
-            let (last, rest) = lits.split_last().expect("at least `minStrLits` literals");
-            let (mut ty, mut val) = fact(me, last);
-            for lit in rest.iter().rev() {
-                let (f, h) = fact(me, lit);
-                let intro = me.mk_const_app("And.intro", &[], &[f, ty, h, val]);
-                ty = me.mk_and_expr(f, ty);
-                val = intro;
-            }
-            me.add_matcher_aux_thm(m, thm, Vec::new(), ty, val)
-        })?;
-        // The literals and their codes, from the statement of the theorem.
-        let Some(mut ty) = self.m.find(thm).map(|c| c.ty) else { return Ok(StrLitCodes::default()) };
-        let mut proof = self.m.st().cnst(thm, &[]);
-        let and = self.m.n("And");
-        let mut codes = StrLitCodes::default();
-        loop {
-            let Some(args) = self.let_expr_app(ty, and, 2) else { break };
-            let (lit, n) = self.str_lit_code_of_fact(args[0]);
-            let p0 = self.str_lit_and_proj(0, proof);
-            codes.insert(lit, (n, p0));
-            ty = args[1];
-            proof = self.str_lit_and_proj(1, proof);
-        }
-        let (lit, n) = self.str_lit_code_of_fact(ty);
-        codes.insert(lit, (n, proof));
-        Ok(codes)
-    }
-
-    /// The literal and the numeral of a fact `code lit = n` of the `strLitCodes` theorem.
-    fn str_lit_code_of_fact(&mut self, fact: Expr) -> (String, Expr) {
-        let (_, args) = self.m.st_ref().app_args(fact);
-        let (code_app, n) = (args[1], args[2]);
-        let E::App(_, lit) = self.m.st_ref().get(code_app) else { unreachable!("`code lit` in a fact of `strLitCodes`") };
-        let lit = self.sym_string_value(lit).expect("a literal in a fact of `strLitCodes`");
-        (lit, n)
-    }
-
-    /// `mkStrLitNeProof codes a b s₁ s₂`: a proof of `¬ a = b` for the distinct literals `a` (`s₁`) and `b` (`s₂`), by
-    /// their codes when both have one in `codes`, else `mkStringLitNeProof` under the expected proposition.
-    pub(super) fn mk_str_lit_ne_proof(&mut self, codes: &StrLitCodes, a: Expr, b: Expr, s1: &str, s2: &str) -> R<Expr> {
-        if let (Some(&(n1, h1)), Some(&(n2, h2))) = (codes.get(s1), codes.get(s2)) {
-            let h = self.eq_refl_false();
-            return Ok(self.mk_const_app("String.Internal.ne_of_code", &[], &[a, b, n1, n2, h1, h2, h]));
-        }
-        let p = self.mk_string_lit_ne_proof(s1, s2);
+    /// Lean 4.38's `mkStrLitNeProof a b l₁ l₂`: a proof of `¬ a = b` for distinct `String` or `ByteArray` literals.
+    pub(super) fn mk_str_lit_ne_proof(&mut self, a: Expr, b: Expr, l1: &StrOrByteLit, l2: &StrOrByteLit) -> R<Expr> {
+        let p = match (l1, l2) {
+            (StrOrByteLit::Str(s1), StrOrByteLit::Str(s2)) => self.mk_string_lit_ne_proof(s1, s2),
+            (StrOrByteLit::ByteArray(b1), StrOrByteLit::ByteArray(b2)) => self.mk_byte_array_lit_ne_proof(b1, b2),
+            _ => return crate::meta::err("unexpected literals in mkStrLitNeProof"),
+        };
         let eq = self.mk_eq(a, b)?;
         let not = self.mk_const_app("Not", &[], &[eq]);
         // `mkExpectedPropHint`.
         Ok(self.mk_const_app("id", &[Level(0)], &[not, p]))
     }
 
-    /// `rwStringLitDite? codes mvarId`: the goal `dite (a = b) t e = rhs` for `String` literals `a` and `b` rewritten
-    /// to its selected branch, `t h = rhs` by `dite_eq_left` or `e h = rhs` by `dite_eq_of_not`.
-    pub(super) fn rw_string_lit_dite(&mut self, codes: &StrLitCodes, g: u32) -> R<Option<u32>> {
+    /// `rwStringLitDite? mvarId`: the goal `dite (a = b) t e = rhs` for `String` or `ByteArray` literals `a` and `b`
+    /// rewritten to its selected branch, `t h = rhs` by `dite_eq_left` or `e h = rhs` by `dite_eq_of_not`.
+    pub(super) fn rw_string_lit_dite(&mut self, g: u32) -> R<Option<u32>> {
         let saved = self.m.lctx();
         self.m.set_lctx(self.m.mdecl(g).lctx);
-        let r = self.rw_string_lit_dite_in_context(codes, g);
+        let r = self.rw_string_lit_dite_in_context(g);
         self.m.set_lctx(saved);
         r
     }
 
-    fn rw_string_lit_dite_in_context(&mut self, codes: &StrLitCodes, g: u32) -> R<Option<u32>> {
+    fn rw_string_lit_dite_in_context(&mut self, g: u32) -> R<Option<u32>> {
         // `(← mvarId.getType).eq?`, then `let_expr dite@dite α c h t e := lhs` on the cleaned `lhs`.
         let target = self.m.mdecl(g).ty;
         let Some((lhs, rhs)) = self.syntactic_eq(target) else { return Ok(None) };
@@ -227,7 +131,7 @@ impl<C: Core> Elab<C> {
         let eq = self.m.k().eq;
         let Some(ca) = self.let_expr_app(c, eq, 3) else { return Ok(None) };
         let (a, b) = (ca[1], ca[2]);
-        let (Some(s1), Some(s2)) = (self.sym_string_value(a), self.sym_string_value(b)) else { return Ok(None) };
+        let (Some(s1), Some(s2)) = (self.get_str_or_byte_lit(a), self.get_str_or_byte_lit(b)) else { return Ok(None) };
         let us = self.m.st_ref().lv.list_get(us).to_vec();
         if s1 == s2 {
             let hc = self.mk_eq_refl(a)?;
@@ -239,7 +143,7 @@ impl<C: Core> Elab<C> {
             self.m.assign(g, v);
             Ok(Some(self.mvar_id(new)))
         } else {
-            let hc = self.mk_str_lit_ne_proof(codes, a, b, &s1, &s2)?;
+            let hc = self.mk_str_lit_ne_proof(a, b, &s1, &s2)?;
             let branch = self.m.st().beta(e, &[hc]);
             let ty = self.mk_eq(branch, rhs)?;
             let new = self.new_goal_of(g, ty);
@@ -361,7 +265,7 @@ impl<C: Core> Elab<C> {
             let (x, v) = (ca[1], ca[2]);
             let Some(nd) = self.let_expr_app(t, ndrec_symm, 5) else { break };
             let (motive, mm) = (nd[2], nd[3]);
-            let Some(lit) = self.sym_string_value(v) else { break };
+            let Some(lit) = self.get_str_or_byte_lit(v) else { break };
             let E::Lam(_, _, _, rest) = self.m.st_ref().get(e2) else { break };
             let E::App(alt, unit_arg) = self.m.st_ref().get(mm) else { break };
             let E::BVar(alt_idx) = self.m.st_ref().get(alt) else { break };
@@ -510,7 +414,7 @@ impl<C: Core> Elab<C> {
             all.push(refl);
             Ok(me.m.st().apps(f, &all))
         };
-        if let Some(lit) = self.sym_string_value(a) {
+        if let Some(lit) = self.get_str_or_byte_lit(a) {
             let Some(i) = chain.lits.iter().position(|l| *l == lit) else { return Ok(false) };
             let unit = self.mk_const_app("Unit.unit", &[], &[]);
             let expected = self.m.st().app(args[chain.alt_pos[i]], unit);
@@ -518,12 +422,10 @@ impl<C: Core> Elab<C> {
                 return Ok(false);
             }
             let mut proof = mk_chain_thm(self)?;
-            // The first case does not need the codes of the literals.
-            let codes = if i == 0 { StrLitCodes::default() } else { self.str_lit_codes(m)? };
             for j in 0..i {
                 let lit2 = chain.lits[j].clone();
-                let b = self.mk_str_lit(&lit2);
-                let ne = self.mk_str_lit_ne_proof(&codes, a, b, &lit, &lit2)?;
+                let b = self.mk_str_or_byte_lit(&lit2);
+                let ne = self.mk_str_lit_ne_proof(a, b, &lit, &lit2)?;
                 let p1 = self.str_lit_and_proj(1, proof);
                 proof = self.m.st().app(p1, ne);
             }
@@ -543,12 +445,12 @@ impl<C: Core> Elab<C> {
         // The hypotheses `a = "aᵢ" → False`.
         let eq = self.m.k().eq;
         let fls = self.m.n("False");
-        let mut hyps: FxHashMap<String, Expr> = FxHashMap::default();
+        let mut hyps: FxHashMap<StrOrByteLit, Expr> = FxHashMap::default();
         for x in self.m.ctx_fvars(self.m.lctx()) {
             let t = self.m.fdecl(x).ty;
             let E::Pi(_, _, d, b) = self.m.st_ref().get(t) else { continue };
             let Some(da) = self.let_expr_app(d, eq, 3) else { continue };
-            let Some(lit) = self.sym_string_value(da[2]) else { continue };
+            let Some(lit) = self.get_str_or_byte_lit(da[2]) else { continue };
             if da[1] == a && self.m.st_ref().const_name(b) == Some(fls) {
                 hyps.insert(lit, self.m.st().fvar(x));
             }

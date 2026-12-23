@@ -506,7 +506,7 @@ impl<C: Core> Writer<'_, C> {
         // constructor inside an input cannot also be one of those roots.
         match o.object_kind() {
             ObjKind::Ctor(_) | ObjKind::Array if o.is_sole_reference() => Ok(Access::Inspect),
-            ObjKind::ScalarArray | ObjKind::String | ObjKind::BigNum | ObjKind::StructArray => Ok(Access::Inspect),
+            ObjKind::ScalarArray | ObjKind::String | ObjKind::StructArray => Ok(Access::Inspect),
             _ => self.resource_access(o),
         }
     }

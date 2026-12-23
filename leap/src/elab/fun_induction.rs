@@ -305,6 +305,8 @@ impl<C: Core> Elab<C> {
 
     /// `fun_induction f ... (generalizing ys)? (with alts)?` (Lean's `evalFunInduction`).
     pub(super) fn tac_fun_induction(&mut self, stx: &Syntax, goals: &mut Goals) -> R<()> {
+        let saved = self.save_elab();
+        let saved_goals = goals.clone();
         let g = self.main_goal_pub(goals)?;
         let incremental = std::mem::replace(&mut self.tac_incremental, false);
         let setup = (|| {
@@ -315,7 +317,7 @@ impl<C: Core> Elab<C> {
         })();
         self.tac_incremental = incremental;
         let (info, targets) = setup?;
-        self.eval_induction_core(stx, info, targets, 2, 3, goals)
+        self.eval_induction_core(stx, info, targets, 2, 3, saved, saved_goals, goals)
     }
 
     /// `fun_cases f ... (with alts)?` (Lean's `evalFunCases`).

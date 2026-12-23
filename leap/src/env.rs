@@ -206,6 +206,36 @@ impl LazyExpr {
     }
 }
 
+/// The five inductive-type properties Lean 4.38 records on `InductiveType` and `InductiveVal`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct InductFlags {
+    pub is_impredicative: bool,
+    pub is_k: bool,
+    pub has_projections: bool,
+    pub has_eta: bool,
+    pub has_large_elim: bool,
+}
+
+impl InductFlags {
+    pub fn to_bits(self) -> u8 {
+        (self.is_impredicative as u8)
+            | ((self.is_k as u8) << 1)
+            | ((self.has_projections as u8) << 2)
+            | ((self.has_eta as u8) << 3)
+            | ((self.has_large_elim as u8) << 4)
+    }
+
+    pub fn from_bits(bits: u8) -> Self {
+        Self {
+            is_impredicative: (bits & 1) != 0,
+            is_k: (bits & 2) != 0,
+            has_projections: (bits & 4) != 0,
+            has_eta: (bits & 8) != 0,
+            has_large_elim: (bits & 16) != 0,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Kind {
     Axiom,
@@ -215,7 +245,7 @@ pub enum Kind {
     Opaque { value: Expr, all: Block },
     /// 0 type, 1 ctor, 2 lift, 3 ind
     Quot(u8),
-    Induct { nparams: u32, nindices: u32, all: Vec<Name>, ctors: Vec<Name>, is_rec: bool, reflexive: bool, nnested: u32 },
+    Induct { nparams: u32, nindices: u32, all: Vec<Name>, ctors: Vec<Name>, is_rec: bool, flags: InductFlags, nnested: u32 },
     Ctor { induct: Name, cidx: u32, nparams: u32, nfields: u32 },
     Rec { all: Vec<Name>, nparams: u32, nindices: u32, nmotives: u32, nminors: u32, rules: Vec<RecRule>, k: bool },
 }
@@ -2548,7 +2578,8 @@ pub fn read_wf(dir: &Path) -> Option<rustc_hash::FxHashMap<Name, WfEqnInfo>> {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct ModuleRec {
     pub hash: u64,
-    pub bounds: [u32; 8],
+    pub bounds: [u32; 9],
+    pub _pad: u32,
 }
 
 /// The constants of the snapshot in `dir` that several modules have (`dups.bin`), as (module, constant) for each
@@ -2570,8 +2601,8 @@ pub fn read_modules(dir: &Path) -> Vec<ModuleRec> {
 
 /// The snapshot state after the modules whose last record has `bounds`: the snapshot in `dir` up to them, with hash
 /// tables of their own, and their constants.
-pub fn load_prefix(dir: &Path, bounds: &[u32; 8]) -> (Store, Vec<Const>) {
-    let [names, syms, levels, lists, nodes, nbig, nstr, nconsts] = bounds.map(|x| x as usize);
+pub fn load_prefix(dir: &Path, bounds: &[u32; 9]) -> (Store, Vec<Const>) {
+    let [names, syms, levels, lists, nodes, nbig, nstr, nconsts, nbyte_arrays] = bounds.map(|x| x as usize);
     let data = std::fs::read(dir.join("env.bin")).expect("env.bin");
     let mut r = R(&data, 0);
     r.u32();
@@ -2595,12 +2626,17 @@ pub fn load_prefix(dir: &Path, bounds: &[u32; 8]) -> (Store, Vec<Const>) {
     }
     let mut bignats: Vec<BigUint> = (0..r.u32()).map(|_| BigUint::from_bytes_le(r.bytes())).collect();
     let mut lit_strs: Vec<Box<str>> = (0..r.u32()).map(|_| std::str::from_utf8(r.bytes()).unwrap().into()).collect();
+    let mut byte_arrays: Vec<Box<[u8]>> = (0..r.u32()).map(|_| r.bytes().to_vec().into_boxed_slice()).collect();
     let kvs = read_kvs(&mut r);
     bignats.truncate(nbig);
     lit_strs.truncate(nstr);
-    assert!(lv.len() == levels && lv.list_len() == lists && bignats.len() == nbig && lit_strs.len() == nstr, "a prefix beyond the snapshot");
-    let mut ex = load_exprs(dir, Some(nodes), bignats, lit_strs, kvs);
-    ex.base_limits = [names as u32, levels as u32, lists as u32, nbig as u32, nstr as u32];
+    byte_arrays.truncate(nbyte_arrays);
+    assert!(
+        lv.len() == levels && lv.list_len() == lists && bignats.len() == nbig && lit_strs.len() == nstr && byte_arrays.len() == nbyte_arrays,
+        "a prefix beyond the snapshot"
+    );
+    let mut ex = load_exprs(dir, Some(nodes), bignats, lit_strs, byte_arrays, kvs);
+    ex.base_limits = [names as u32, levels as u32, lists as u32, nbig as u32, nstr as u32, nbyte_arrays as u32];
     let mut r = R(const_records(dir), 0);
     let consts = (0..nconsts).map(|_| read_const::<true>(&mut r)).collect();
     (Store::from_parts(Names::map_prefix(dir, names, syms), lv, ex), consts)
@@ -2687,6 +2723,10 @@ pub fn save(dir: &Path, st: &Store, env: &Env, env_names: u32, export: &Path, mo
     w.u32(st.ex.strs.len() as u32);
     for s in &st.ex.strs {
         w.bytes(s.as_bytes());
+    }
+    w.u32(st.ex.byte_arrays.len() as u32);
+    for b in &st.ex.byte_arrays {
+        w.bytes(b);
     }
     // Metadata maps.
     w.u32(st.ex.kvs.len() as u32);
@@ -2792,10 +2832,17 @@ pub(crate) fn map(path: &Path) -> &'static [u8] {
     snapshot_mapping(path).map_or(&ALIGNED_EMPTY.0[..0], |map| &Box::leak(Box::new(map))[..])
 }
 
-fn load_exprs(dir: &Path, prefix: Option<usize>, bignats: Vec<BigUint>, strs: Vec<Box<str>>, kvs: Vec<Box<[(Name, KVal)]>>) -> Exprs {
+fn load_exprs(
+    dir: &Path,
+    prefix: Option<usize>,
+    bignats: Vec<BigUint>,
+    strs: Vec<Box<str>>,
+    byte_arrays: Vec<Box<[u8]>>,
+    kvs: Vec<Box<[(Name, KVal)]>>,
+) -> Exprs {
     let nodes = expr::BaseNodes::from_snapshot(snapshot_mapping(&dir.join("nodes.bin")), prefix);
     let (info, table, properties) = index::load(dir, nodes.len());
-    Exprs::new(Base { nodes, info, table, properties }, bignats, strs, kvs)
+    Exprs::with_byte_arrays(Base { nodes, info, table, properties }, bignats, strs, byte_arrays, kvs)
 }
 
 /// Write the name table of the snapshot in `dir` with a new stamp, which it returns.
@@ -2852,10 +2899,10 @@ pub struct LazyDepsSpec<'a> {
 pub fn save_lazy_deps(dir: &Path, names: &Names, env_names: u32, spec: &LazyDepsSpec<'_>) -> std::io::Result<u64> {
     std::fs::create_dir_all(dir)?;
     let stamp = save_names(dir, names)?;
-    // Minimal env.bin: env_names plus zero levels, level lists, bignats, strs, kvs.
-    let mut env_w = W(Vec::with_capacity(24));
+    // Minimal env.bin: env_names plus zero levels, level lists, bignats, strs, byte_arrays, kvs.
+    let mut env_w = W(Vec::with_capacity(28));
     env_w.u32(env_names);
-    for _ in 0..5 { env_w.u32(0); }
+    for _ in 0..6 { env_w.u32(0); }
     replace(&dir.join("env.bin"), &env_w.0)?;
     // Empty base term tables: `load_exprs` yields 0 base nodes and skips building `~/.cache/leap/term-index`.
     for empty in ["nodes.bin", "info.bin", "table.bin"] {
@@ -2939,12 +2986,12 @@ pub struct RawLazyDeps {
 /// Returns `None` if `dir` is not a lazy snapshot or any file is missing, truncated, or inconsistent.
 pub fn try_read_lazy_deps_raw(dir: &Path, expected_modules: &[(crate::artifact::Hash, u64, u64)]) -> Option<RawLazyDeps> {
     let env_bytes = std::fs::read(dir.join("env.bin")).ok()?;
-    if env_bytes.len() != 24 {
+    if env_bytes.len() != 28 {
         return None;
     }
     let env_names = u32::from_le_bytes(env_bytes[0..4].try_into().ok()?);
-    // Lazy snapshots write zero levels, level lists, bignats, strs, and kvs.
-    if env_names == 0 || env_bytes[4..24].iter().any(|&b| b != 0) {
+    // Lazy snapshots write zero levels, level lists, bignats, strs, byte_arrays, and kvs.
+    if env_names == 0 || env_bytes[4..28].iter().any(|&b| b != 0) {
         return None;
     }
     let stamp_bytes = std::fs::read(dir.join("stamp.bin")).ok()?;
@@ -2961,7 +3008,7 @@ pub fn try_read_lazy_deps_raw(dir: &Path, expected_modules: &[(crate::artifact::
     if mod_recs_bytes.len() % rec_sz != 0 || mod_recs_bytes.len() / rec_sz != expected_modules.len() {
         return None;
     }
-    let mut module_recs = vec![ModuleRec { hash: 0, bounds: [0; 8] }; mod_recs_bytes.len() / rec_sz];
+    let mut module_recs = vec![ModuleRec { hash: 0, bounds: [0; 9], _pad: 0 }; mod_recs_bytes.len() / rec_sz];
     bytemuck::cast_slice_mut::<ModuleRec, u8>(&mut module_recs).copy_from_slice(&mod_recs_bytes);
 
     let data = std::fs::read(dir.join(LAZY_DEPS_FILE)).ok()?;
@@ -3075,7 +3122,7 @@ pub fn try_read_lazy_deps_raw(dir: &Path, expected_modules: &[(crate::artifact::
     // Validate module boundaries (`module_recs`) and per-module constant ownership/ordering.
     let mut mod_start = 0usize;
     for (k, rec) in module_recs.iter().enumerate() {
-        if rec.bounds[..7].iter().any(|&b| b != 0) {
+        if rec.bounds[..7].iter().any(|&b| b != 0) || rec.bounds[8] != 0 {
             return None;
         }
         let mod_end = rec.bounds[7] as usize;
@@ -3217,12 +3264,14 @@ pub fn load_in(dir: &Path, artifacts_dir: Option<&Path>) -> (Store, Env, u64) {
     let bignats = (0..nb).map(|_| BigUint::from_bytes_le(r.bytes())).collect();
     let ns = r.u32();
     let lit_strs = (0..ns).map(|_| std::str::from_utf8(r.bytes()).unwrap().into()).collect();
+    let nba = r.u32();
+    let byte_arrays = (0..nba).map(|_| r.bytes().to_vec().into_boxed_slice()).collect();
     let kvs = read_kvs(&mut r);
     assert!(r.done());
-    let mut ex = load_exprs(dir, None, bignats, lit_strs, kvs);
+    let mut ex = load_exprs(dir, None, bignats, lit_strs, byte_arrays, kvs);
     // What the environment's terms can mention, so that interning probes the environment's table only for nodes
     // that may be there.
-    ex.base_limits = [env_names, lv.len() as u32, lv.list_len() as u32, ex.bignats.len() as u32, ex.strs.len() as u32];
+    ex.base_limits = [env_names, lv.len() as u32, lv.list_len() as u32, ex.bignats.len() as u32, ex.strs.len() as u32, ex.byte_arrays.len() as u32];
     let stamp = u64::from_le_bytes(std::fs::read(dir.join("stamp.bin")).expect("stamp.bin").try_into().expect("stamp"));
     let index_path = dir.join("const_index.bin");
     let index_file = std::fs::File::open(&index_path).unwrap_or_else(|e| panic!("{}: {e}", index_path.display()));
@@ -3290,14 +3339,14 @@ fn write_const(w: &mut W, env: &Env, st: &Store, c: &Const) {
             w.u32(4);
             w.u32(*k as u32);
         }
-        Kind::Induct { nparams, nindices, all, ctors, is_rec, reflexive, nnested } => {
+        Kind::Induct { nparams, nindices, all, ctors, is_rec, flags, nnested } => {
             w.u32(5);
             w.u32(*nparams);
             w.u32(*nindices);
             w.names(all);
             w.names(ctors);
             w.u32(*is_rec as u32);
-            w.u32(*reflexive as u32);
+            w.u32(flags.to_bits() as u32);
             w.u32(*nnested);
         }
         Kind::Ctor { induct, cidx, nparams, nfields } => {
@@ -3366,7 +3415,7 @@ fn read_const<const DECODE: bool>(r: &mut R) -> Const {
             all: record_array::<DECODE, _>(r, 1, |r| Name(r.u32())),
             ctors: record_array::<DECODE, _>(r, 1, |r| Name(r.u32())),
             is_rec: r.u32() != 0,
-            reflexive: r.u32() != 0,
+            flags: InductFlags::from_bits(r.u32() as u8),
             nnested: r.u32(),
         },
         6 => Kind::Ctor { induct: Name(r.u32()), cidx: r.u32(), nparams: r.u32(), nfields: r.u32() },
@@ -3640,7 +3689,7 @@ mod structural_source_tests {
             c(1, Kind::Rec { all: vec![Name(5)], nparams: 1, nindices: 2, nmotives: 3, nminors: 4,
                 rules: vec![RecRule { ctor: Name(7), nfields: 2, rhs: Expr(8) }], k: true }),
             c(2, Kind::Induct { nparams: 1, nindices: 0, all: vec![Name(5)], ctors: vec![Name(7), Name(8)],
-                is_rec: true, reflexive: false, nnested: 2 }),
+                is_rec: true, flags: InductFlags::default(), nnested: 2 }),
             c(3, Kind::Def { value: Expr(16), hints: Hints::Regular(9), all: Block::Alone, partial: false }),
             c(4, Kind::Def { value: Expr(17), hints: Hints::Opaque, all: Block::Mutual(vec![Name(4), Name(6)]), partial: true }),
             c(5, Kind::Thm { value: LazyExpr::ready(Expr(18)), all: Block::Mutual(vec![Name(9), Name(5)]) }),
@@ -3749,7 +3798,7 @@ mod structural_source_tests {
             fallback_artifacts_dir: &store, modules: &modules,
             consts: &[(name, 0, 0, 0), (name, 1, 0, 0)],
             wf_lazy: &[], structural_lazy: &[], const_index: &index,
-            module_recs: &[1, 2].map(|n| ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, n] }),
+            module_recs: &[1, 2].map(|n| ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, n, 0], _pad: 0 }),
             repeated: &[[0, 1]], modules_txt: "First\nSecond\n", imports_txt: "\n\n",
             visibility_jsonl: &"{\"module\":false}\n".repeat(2), export_format: "leap-artifact-test\n",
         }).unwrap();
@@ -3829,7 +3878,7 @@ mod structural_source_tests {
             wf_lazy: &[(a_name, 0, 0, 0)],
             structural_lazy: &[],
             const_index: &const_index,
-            module_recs: &[ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, 2] }],
+            module_recs: &[ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, 2, 0], _pad: 0 }],
             repeated: &[],
             modules_txt: "LazyDeps\n",
             imports_txt: "\n",
@@ -4012,8 +4061,8 @@ mod lazy_deps_raw_tests {
         let max_ci = consts.iter().map(|&(n, ..)| n.0 as usize + 1).max().unwrap();
         const_index.truncate(max_ci);
         let module_recs = [
-            ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, 1] },
-            ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, 3] },
+            ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, 1, 0], _pad: 0 },
+            ModuleRec { hash: 0, bounds: [0, 0, 0, 0, 0, 0, 0, 3, 0], _pad: 0 },
         ];
         let repeated = [[0u32, 2u32]];
         let spec = LazyDepsSpec {
