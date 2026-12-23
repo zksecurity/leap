@@ -3156,6 +3156,7 @@ pub(super) fn try_read_elab(dir: &Path, stamp: u64, schema: u64, validate_conten
     let path = dir.join("elab.bin");
     let file = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mmap = crate::artifact::map_immutable(&file).map_err(|e| format!("{}: {e}", path.display()))?;
+    mmap.advise(leap_sys::mmap::scattered_reads()).map_err(|e| format!("{}: {e}", path.display()))?;
     let mmap = Arc::new(mmap);
     let data: &[u8] = &mmap;
     if data.len() < 24 + 8 * NUM_SECTIONS {

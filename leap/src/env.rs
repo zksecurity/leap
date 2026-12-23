@@ -917,6 +917,7 @@ fn map_const_slice(file: &std::fs::File, offset: usize, len: usize) -> std::io::
         return Ok(MappedSlice::Arena(bytes));
     }
     let (mmap, prefix) = crate::artifact::map_immutable_range(file, offset, len)?;
+    let _ = mmap.advise(leap_sys::mmap::scattered_reads());
     Ok(MappedSlice::Mmap { mmap, prefix, len })
 }
 
@@ -2781,6 +2782,8 @@ fn snapshot_mapping(path: &Path) -> Option<memmap2::Mmap> {
         return None;
     }
     let m = crate::artifact::map_immutable(&f).expect("mmap");
+    // Lookups read a snapshot's tables scattered over them.
+    m.advise(leap_sys::mmap::scattered_reads()).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     Some(m)
 }
 

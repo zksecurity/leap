@@ -572,6 +572,12 @@ pub fn map_immutable_range(file: &std::fs::File, offset: usize, len: usize) -> i
     leap_sys::mmap::map_immutable_range(file, offset, len)
 }
 
+/// A build maps a dependency's artifact to read a few of its sections: their pages, and those around them when memory
+/// allows. A section read whole is requested whole ([`Artifact::section`]).
+fn advise(map: &memmap2::Mmap) -> io::Result<()> {
+    map.advise(leap_sys::mmap::scattered_reads())
+}
+
 /// Reusable buffer size for streaming artifact verification (sequential kernel readahead without mmap page faults).
 pub const VERIFY_BUF: usize = 256 * 1024;
 
@@ -598,6 +604,7 @@ impl Artifact {
         let fail = |e: String| format!("{}: {e}", path.display());
         let file = std::fs::File::open(path).map_err(|e| fail(e.to_string()))?;
         let map = map_immutable(&file).map_err(|e| fail(e.to_string()))?;
+        advise(&map).map_err(|e| fail(e.to_string()))?;
         let (header, manifest_at, entries, header_len) = Self::read_header_of(hash, &map, &map, 0, map.len()).map_err(fail)?;
         Ok(Artifact { path: path.to_path_buf(), file, map, hash: *hash, header, directory: Directory::new(manifest_at, header_len, entries) })
     }
@@ -663,6 +670,7 @@ impl Artifact {
         let fail = |e: String| format!("{}: {e}", path.display());
         let file = std::fs::File::open(path).map_err(|e| fail(e.to_string()))?;
         let map = map_immutable(&file).map_err(|e| fail(e.to_string()))?;
+        advise(&map).map_err(|e| fail(e.to_string()))?;
         directory.readable(hash, map.len()).map_err(fail)?;
         Ok(Artifact { path: path.to_path_buf(), file, map, hash: *hash, header: header.clone(), directory: directory.clone() })
     }
@@ -729,8 +737,8 @@ impl Artifact {
 
     /// Check that the header and directory hash to the artifact's name and every section to its directory entry.
     ///
-    /// Streams `self.file` sequentially with `read_at` into a bounded buffer rather than scanning `self.map`, so full
-    /// verification faults no lazy section into the process's page tables.
+    /// Streams `self.file` sequentially with `read_at` into a bounded buffer rather than scanning `self.map`, so
+    /// that full verification faults no lazy section into the process's page tables.
     pub fn verify(&self) -> Result<(), String> {
         let mut buf = vec![0u8; VERIFY_BUF];
         self.verify_with_buf(&mut buf)
@@ -948,7 +956,7 @@ impl Artifact {
     /// The bytes of `section`, requesting the whole section into page cache.
     pub fn section(&self, section: Section) -> Result<&[u8], String> {
         let e = self.readable_entry(section)?;
-        // Its caller reads it whole.
+        // Its caller reads it whole: one request for its pages.
         if e.len >= 64 * 1024 {
             let start = e.offset - e.offset % PAGE;
             self.map.advise_range(memmap2::Advice::WillNeed, start, e.offset + e.len - start).map_err(|err| err.to_string())?;

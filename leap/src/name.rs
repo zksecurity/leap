@@ -269,6 +269,7 @@ fn map(path: &Path) -> &'static [u8] {
         return &ALIGNED_EMPTY.0[..0];
     }
     let m = crate::artifact::map_immutable(&f).expect("mmap");
+    m.advise(leap_sys::mmap::scattered_reads()).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let m: &'static memmap2::Mmap = Box::leak(Box::new(m));
     &m[..]
 }
@@ -815,6 +816,7 @@ impl Names {
             if m.len() as u64 != len {
                 return None;
             }
+            let _ = m.advise(leap_sys::mmap::scattered_reads());
             Some(TableSlice::Mapped(Arc::new(m)))
         };
         let nodes = MapVec::<BNode>::try_of_file(&dir.join("name_nodes.bin"))?;

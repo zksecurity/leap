@@ -6,7 +6,24 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
-use std::sync::{Arc, Once};
+use std::sync::{Arc, Once, OnceLock};
+
+/// The available memory from which mapped files are read ahead: less may not hold what a build uses together with the
+/// pages read around it, and pages pushed out before their use are read again.
+const READ_AHEAD_MEMORY: u64 = 4 << 30;
+
+/// Whether the system reads ahead around the faults in mapped files whose readers touch pages scattered over them:
+/// with enough memory available when the process first maps one, so that a build whose files are not in memory waits for
+/// the disk far less often. With less, only the pages touched are read.
+pub fn reads_ahead() -> bool {
+    static READS_AHEAD: OnceLock<bool> = OnceLock::new();
+    *READS_AHEAD.get_or_init(|| crate::memory::available_memory() >= READ_AHEAD_MEMORY)
+}
+
+/// The advice for a mapped file whose readers touch pages scattered over it (see [`reads_ahead`]).
+pub fn scattered_reads() -> memmap2::Advice {
+    if reads_ahead() { memmap2::Advice::Normal } else { memmap2::Advice::Random }
+}
 
 /// The default capacity of a [`MapVec`].
 pub const MAPVEC_CAP: usize = 1 << 30;

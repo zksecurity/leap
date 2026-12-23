@@ -340,6 +340,12 @@ fn map_file_range(f: &File, offset: usize, size: usize, base: usize, readonly_sh
                 return Err(std::io::Error::last_os_error().into());
             }
         }
+        // Importers read a region's objects scattered over it.
+        if !leap_sys::mmap::reads_ahead() && libc::madvise(map_begin, map_len, libc::MADV_RANDOM) != 0 {
+            let e = std::io::Error::last_os_error();
+            libc::munmap(map_begin, map_len);
+            return Err(e.into());
+        }
         Ok(FileMap { begin: map_begin as usize + prefix, map_begin: map_begin as usize, map_len })
     }
 }
