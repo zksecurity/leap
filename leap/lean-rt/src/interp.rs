@@ -1771,7 +1771,7 @@ pub struct Rt<H: Host> {
     /// The IR functions running, innermost last, for the context of a trap.
     pub frames: Vec<u32>,
     /// The live stack at a trap's origin, retained while calls unwind.
-    trapped_frames: Vec<u32>,
+    pub(crate) trapped_frames: Vec<u32>,
     /// The number of `[init]` initializers running (`IO.initializing`).
     pub initializing: u32,
     /// The declarations with initializers (`IO Unit` ones and those giving a declaration's value), in the order stock
