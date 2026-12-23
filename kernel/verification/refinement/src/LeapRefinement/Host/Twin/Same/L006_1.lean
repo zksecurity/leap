@@ -19,6 +19,8 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.generation_error_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.has_occ
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.has_occ_any
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.has_recursive_ctor
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.independent
@@ -29,6 +31,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.unannota
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.native.Closure.of
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.nbe.Engine.absent_arguments
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.nbe.Engine.exact_vars
-derive_same_for LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.nbe.Engine.is_level_zero
-derive_same_for LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.nbe.Engine.levels_eq_loop
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L006_1

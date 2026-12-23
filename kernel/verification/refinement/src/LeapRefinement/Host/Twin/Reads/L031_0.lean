@@ -4,9 +4,8 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L031_0
 public import LeapRefinement.Host.ReadsWithin
 public import LeapRefinement.Host.Twin.Reads.L000_3
-public import LeapRefinement.Host.Twin.Reads.L001_2
+public import LeapRefinement.Host.Twin.Reads.L001_1
 public import LeapRefinement.Host.Twin.Reads.L003_4
-public import LeapRefinement.Host.Twin.Reads.L003_6
 public import LeapRefinement.Host.Twin.Reads.L003_7
 public import LeapRefinement.Host.Twin.Reads.L004_3
 public import LeapRefinement.Host.Twin.Reads.L005_4

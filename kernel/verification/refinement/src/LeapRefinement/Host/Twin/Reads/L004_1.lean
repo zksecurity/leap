@@ -5,8 +5,8 @@ public import LeapRefinement.Host.Twin.Bodies.L004_1
 public import LeapRefinement.Host.ReadsWithin
 public import LeapRefinement.Host.Twin.Reads.L001_0
 public import LeapRefinement.Host.Twin.Reads.L001_7
+public import LeapRefinement.Host.Twin.Reads.L002_0
 public import LeapRefinement.Host.Twin.Reads.L002_1
-public import LeapRefinement.Host.Twin.Reads.L002_5
 public import LeapRefinement.Host.Twin.Reads.L003_0
 public import LeapRefinement.Host.Twin.Reads.L003_1
 public import LeapRefinement.Host.Twin.Reads.L003_6
@@ -25,6 +25,6 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_1 Kernel.inductive.ma
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_1 Kernel.inductive.params_within.closure.Insts.CoreOpsFunctionFnOnceTupleShared2SliceU32Bool.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_1 Kernel.inductive.pi_arity_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_1 Kernel.inductive.reject_nested_names_loop
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_1 Kernel.inductive.reserve_names
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_1 Kernel.inductive.reserved_recursor_names_loop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_1 Kernel.inductive.same_term
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L004_1

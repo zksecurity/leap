@@ -6,7 +6,6 @@ public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_0
 public import LeapRefinement.Host.Twin.Same.L000_1
-public import LeapRefinement.Host.Twin.Same.L000_6
 public import LeapRefinement.Host.Twin.Same.L000_7
 public import LeapRefinement.Host.Twin.Same.L000_8
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -14,7 +13,6 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.views.ModuleViews.restore_partial_definitions_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.views.ModuleViews.select_partial_axioms_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.views.ModuleViews.visible
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.views.bootstrap.Input.bootstrap_layout_writable.closure.Insts.CoreOpsFunctionFnOnceTupleShared0PairU32ArrayU832Bool.call_once
@@ -26,4 +24,5 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.scope_backend.Stor
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.scope_backend.Storage.fingerprint_packed_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.scope_backend.Storage.flush_free_tail_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.scope_backend.Storage.free_bound_lookup_base
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.scope_backend.Storage.free_bounds_prefix_below
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L001_5

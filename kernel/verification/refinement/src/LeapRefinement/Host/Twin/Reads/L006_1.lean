@@ -18,6 +18,8 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.generation_error_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.has_occ
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.has_occ_any
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.has_recursive_ctor
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.independent
@@ -28,6 +30,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.un
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.native.Closure.of
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.nbe.Engine.absent_arguments
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.nbe.Engine.exact_vars
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.nbe.Engine.is_level_zero
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.nbe.Engine.levels_eq_loop
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L006_1

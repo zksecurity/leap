@@ -3,27 +3,28 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L002_1
 public import LeapRefinement.Host.ReadsWithin
-public import LeapRefinement.Host.Twin.Reads.L000_0
 public import LeapRefinement.Host.Twin.Reads.L000_2
 public import LeapRefinement.Host.Twin.Reads.L001_1
 public import LeapRefinement.Host.Twin.Reads.L001_2
+public import LeapRefinement.Host.Twin.Reads.L001_4
 public import LeapRefinement.Host.Twin.Reads.L001_5
+public import LeapRefinement.Host.Twin.Reads.L001_7
 public import LeapRefinement.Host.Twin.Reads.L001_8
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_1 Kernel.inductive.check_recursor_names_loop
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_1 Kernel.inductive.Nested.replace_uncached.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_1 Kernel.inductive.Nested.source_error_loop2
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_1 Kernel.inductive.Nested.source_error_loop3
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_1 Kernel.inductive.check_recursor_names.closure.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_1 Kernel.inductive.check_recursor_names.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0CtorBool.call_mut
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_1 Kernel.inductive.declare_supplied_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_1 Kernel.inductive.dependencies.DependencyWalk.declaration_resolving
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_1 Kernel.inductive.fresh_universe_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_1 Kernel.inductive.install_inductive_metadata_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_1 Kernel.inductive.install_rules_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_1 Kernel.inductive.params_within.closure.closure'.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_1 Kernel.inductive.reserve_names_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_1 Kernel.nbe.Engine.charge_probe
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_1 Kernel.nbe.Engine.check_constant.closure.Insts.CoreOpsFunctionFnMutTupleShared1U32Bool.call_mut
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_1 Kernel.nbe.Engine.check_constant.closure_1.Insts.CoreOpsFunctionFnMutTupleShared4Shared1U32Bool.call_mut
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_1 Kernel.nbe.Engine.decl
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L002_1

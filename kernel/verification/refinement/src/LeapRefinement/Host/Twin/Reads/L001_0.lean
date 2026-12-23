@@ -5,6 +5,7 @@ public import LeapRefinement.Host.Twin.Bodies.L001_0
 public import LeapRefinement.Host.ReadsWithin
 public import LeapRefinement.Host.Twin.Reads.L000_0
 public import LeapRefinement.Host.Twin.Reads.L000_1
+public import LeapRefinement.Host.Twin.Reads.L000_2
 public import LeapRefinement.Host.Twin.Reads.L000_6
 public import LeapRefinement.Host.Twin.Reads.L000_9
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -19,9 +20,9 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_0 Kernel.declaration.
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_0 Kernel.declaration.identical.Fingerprints.constant
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_0 Kernel.declaration.identical.Fingerprints.name_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_0 Kernel.declaration.identical.Input.identical_mutual_definitions.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared2Shared0MutualDefinitionBool.call_once
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_0 Kernel.env.Environment.append_after_loop0
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_0 Kernel.env.Environment.append_after_loop1
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_0 Kernel.env.Environment.get.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_0 Kernel.env.Environment.has_root
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_0 Kernel.env.Environment.insert_arc
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_0 Kernel.env.Environment.intern_name_in
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_0 Kernel.env.Environment.num_name_in_loop
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L001_0

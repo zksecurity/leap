@@ -12,10 +12,8 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_1 Kernel.env.Environment.intern_name_in
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_1 Kernel.env.Environment.num_name_in_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_1 Kernel.env.Environment.recursor_family
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_1 Kernel.env.Environment.str_name_in_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_1 Kernel.env.Environment.taken
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_1 Kernel.error.duplicate_mutual
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_1 Kernel.error.duplicate_universe
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_1 Kernel.error.undefined_universe
@@ -24,4 +22,6 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L001_1 Kernel.inductive.Nested.c
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_1 Kernel.inductive.fresh_universe.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_1 Kernel.inductive.literal_has_occ
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_1 Kernel.inductive.offset
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_1 Kernel.inductive.replace
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_1 Kernel.native.spelling
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L001_1

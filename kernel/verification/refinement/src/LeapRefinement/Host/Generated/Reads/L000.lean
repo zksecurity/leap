@@ -23,8 +23,9 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.env.
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.env.Environment.new
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.env.Environment.put
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.env.Environment.record_new_name
-derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.env.Environment.recursor_family
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.env.Environment.recursor_slot
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.env.Environment.replace_view_declaration
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.env.Environment.reserves_slot
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.env.Environment.rollback_transaction
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.env.Environment.save_decls
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.env.Environment.snapshot_for_checking
@@ -83,6 +84,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.pars
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.parse.transaction.next_checkpoint
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.parse.views.Input.committed_display_name
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.parse.views.Input.current_module_is.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.parse.views.Input.declaration_display.closure.Insts.CoreOpsFunctionFnOnceTupleOptionShared0U32.call_once
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.parse.views.Input.declaration_identity
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.parse.views.Input.display.closure.Insts.CoreOpsFunctionFnOnceTupleOptionShared0U32.call_once
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.parse.views.Input.is_current_view_copy

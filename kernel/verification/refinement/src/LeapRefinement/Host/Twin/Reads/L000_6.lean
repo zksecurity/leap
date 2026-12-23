@@ -8,8 +8,10 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_6 Kernel.parse.ns_lex_order.closure.Insts.CoreOpsFunctionFnMutTuplePairUsizeShared0JobTupleU64Shared1StrUsize.call_mut
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_6 Kernel.parse.views.Input.committed_display_name
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_6 Kernel.parse.views.Input.current_module_is.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_6 Kernel.parse.views.Input.declaration_display.closure.Insts.CoreOpsFunctionFnOnceTupleOptionShared0U32.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_6 Kernel.parse.views.Input.declaration_identity
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_6 Kernel.parse.views.Input.display.closure.Insts.CoreOpsFunctionFnOnceTupleOptionShared0U32.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_6 Kernel.parse.views.Input.is_current_view_copy
@@ -18,6 +20,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_6 Kernel.parse.views.
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_6 Kernel.parse.views.Input.native_module_name
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_6 Kernel.parse.views.Input.register_installed.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_6 Kernel.parse.views.Input.repeated
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_6 Kernel.parse.views.Input.visible_constant
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_6 Kernel.parse.views.ModuleViews.add_module_loop
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L000_6

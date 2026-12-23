@@ -3,9 +3,9 @@ module
 
 public import LeapRefinement.Host.Twin.Rules
 public import LeapRefinement.Host.Generated.Equations
-public import LeapRefinement.Host.Twin.Bodies.L003_1
+public import LeapRefinement.Host.Twin.Bodies.L003_2
 public import LeapRefinement.Host.Twin.Bodies.L005_1
-public import LeapRefinement.Host.Twin.Bodies.L006_1
+public import LeapRefinement.Host.Twin.Bodies.L006_2
 public import LeapRefinement.Host.Twin.Bodies.L007_0
 public import LeapRefinement.Host.Twin.Bodies.L012_0
 public import LeapRefinement.Host.Twin.Bodies.L017_0

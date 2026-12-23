@@ -8,6 +8,7 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_2 Kernel.env.format_str_display
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_2 Kernel.error.duplicate_mutual_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_2 Kernel.error.duplicate_universe_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_2 Kernel.error.undefined_universe_loop
@@ -19,5 +20,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_2 Kernel.inductive.ch
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_2 Kernel.inductive.dependencies.check_loop8_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_2 Kernel.inductive.fresh_universe.closure.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_2 Kernel.inductive.generation_error_loop1
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_2 Kernel.inductive.generation_error_loop2
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L000_2

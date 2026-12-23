@@ -8,13 +8,12 @@ public import LeapRefinement.Host.Twin.Same.L000_0
 public import LeapRefinement.Host.Twin.Same.L000_1
 public import LeapRefinement.Host.Twin.Same.L000_3
 public import LeapRefinement.Host.Twin.Same.L000_4
+public import LeapRefinement.Host.Twin.Same.L000_5
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.inductive.replace
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.native.spelling
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.Engine.constant
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.Engine.heartbeat
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.Engine.unknown_decl
@@ -25,4 +24,6 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.string_schema.
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.string_schema.matches_schema.closure_5.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.string_schema.matches_schema.closure_6.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleShared2SliceU32Bool.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.string_schema.supported.closure.Insts.CoreOpsFunctionFnMutTupleOptionU32OptionShared0ArcDecl.call_mut
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nested_key.same_levels_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.parse.Input.dispatch_batch.closure_2.Insts.CoreOpsFunctionFnOnceTupleUsizeMutexPairUsizeUsize.call_once
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L001_2

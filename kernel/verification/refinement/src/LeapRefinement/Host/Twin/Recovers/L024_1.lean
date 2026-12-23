@@ -5,7 +5,6 @@ public import LeapRefinement.Host.Twin.Bodies.L024_1
 public import LeapRefinement.Host.Twin.Recovers.L000_3
 public import LeapRefinement.Host.Twin.Recovers.L003_6
 public import LeapRefinement.Host.Twin.Recovers.L005_0
-public import LeapRefinement.Host.Twin.Recovers.L006_0
 public import LeapRefinement.Host.Twin.Recovers.L006_1
 public import LeapRefinement.Host.Twin.Recovers.L007_1
 public import LeapRefinement.Host.Twin.Recovers.L009_0

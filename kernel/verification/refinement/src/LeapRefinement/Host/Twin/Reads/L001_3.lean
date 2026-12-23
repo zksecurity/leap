@@ -14,8 +14,6 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_3 Kernel.nested_key.same_levels_loop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_3 Kernel.parse.Input.dispatch_batch.closure_2.Insts.CoreOpsFunctionFnOnceTupleUsizeMutexPairUsizeUsize.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_3 Kernel.parse.Input.flush_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_3 Kernel.parse.Input.freeze_views
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_3 Kernel.parse.Input.join_abandoned
@@ -26,4 +24,6 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_3 Kernel.parse.artifa
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_3 Kernel.parse.artifact.arena.Encoder.name_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_3 Kernel.parse.artifact.arena.Encoder.name_loop1
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_3 Kernel.parse.artifact.arena.read_tables_loop0_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_3 Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_head_loop0_loop1
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_3 Kernel.parse.artifact.io.bootstrap.read_module_loop0_loop0
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L001_3

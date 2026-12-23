@@ -25,10 +25,10 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.check.Checker.new
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.declaration.Input.valid_expr
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.declaration.identical.Equal.signature
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.declaration.identical.Fingerprints.expr_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.inductive.Nested.auxiliary_name
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.inductive.Nested.check_container_levels
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.inductive.Nested.check_zero_rank_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.inductive.Nested.has_own_prefix_loop0_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.inductive.Nested.recursor_names
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.inductive.Nested.replace_uncached.closure.Insts.CoreOpsFunctionFnOnceTupleShared3SliceU32Bool.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.inductive.Nested.replace_uncached.closure_2.Insts.CoreOpsFunctionFnMutTupleShared3Shared0PairU32U32Bool.call_mut
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.inductive.Nested.restore_recursor.closure_5.Insts.CoreOpsFunctionFnOnceTupleShared0PairU32U32U32.call_once

@@ -3,15 +3,19 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L003_4
 public import LeapRefinement.Host.ReadsWithin
-public import LeapRefinement.Host.Twin.Reads.L001_4
+public import LeapRefinement.Host.Twin.Reads.L001_3
 public import LeapRefinement.Host.Twin.Reads.L002_0
 public import LeapRefinement.Host.Twin.Reads.L002_3
 public import LeapRefinement.Host.Twin.Reads.L002_4
+public import LeapRefinement.Host.Twin.Reads.L002_5
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnTupleShared1StrOptionU32.call
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.parse.Input.visible_operations_loop
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.parse.artifact.Module.resolve_imports
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.parse.artifact.arena.Encoder.declaration
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.parse.artifact.arena.Encoder.level_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.parse.artifact.io.bootstrap.encode_bootstrap_registry_head
@@ -21,7 +25,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.parse.check_
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.parse.pages.trim_decoded_pages
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.parse.views.Input.artifact_has_copy_component
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.parse.views.Input.get_dependency
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.parse.views.Input.refresh_context_loop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.parse.views.Input.register_unexposed_defs
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_4 Kernel.parse.views.Input.screen_copy_name
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L003_4
