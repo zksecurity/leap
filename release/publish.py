@@ -137,7 +137,7 @@ def notes(release: Release) -> str:
 
 def check(release: Release) -> None:
     """RELEASE's commit is on its line and pins its Lean version, its TAG, if there is one, names it, and each build is what
-    its records say: a platform's build of that commit, by the tarball's own metadata too. The x86-64 build used the
+    its records say: a platform's build of that commit, by the tarball's own metadata and binaries too. The x86-64 build used the
     profile its commit has, trained on the same sources (check-pgo.py)."""
     if subprocess.run(["git", "-C", str(HERE), "merge-base", "--is-ancestor", release.revision, f"origin/{release.line}"]).returncode:
         raise Refused(f"{release.revision} is not on origin/{release.line}")
@@ -155,6 +155,10 @@ def check(release: Release) -> None:
             inside = tar.extractfile(f"{name}/metadata.json")
             if inside is None or json.loads(inside.read()) != json.loads((build / "metadata.json").read_text()):
                 raise Refused(f"{build}'s metadata.json is not its tarball's")
+            for binary, recorded in json.loads((build / "build.json").read_text())["binaries"].items():
+                packed = tar.extractfile(f"{name}/bin/{binary}")
+                if packed is None or hashlib.sha256(packed.read()).hexdigest() != recorded["sha256"]:
+                    raise Refused(f"{build}'s build.json is not of its tarball's {binary}")
     profile = subprocess.run([sys.executable, "-B", str(HERE / "check-pgo.py"), release.revision, str(release.builds["linux-x86_64"])],
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if profile.returncode:

@@ -1,6 +1,7 @@
 """python3 -m unittest test_publish, in release/: publish.py against a git repository of its own and a stand-in for gh."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -108,12 +109,15 @@ class Publish(unittest.TestCase):
         """release/build.sh's directory of REVISION."""
         d = self.t / f"build-{lean}-{platform}"
         name = f"leap-{revision[:10]}-{platform}"
-        (d / name).mkdir(parents=True)
+        (d / name / "bin").mkdir(parents=True)
         meta = json.dumps({"revision": revision, "toolchain": f"leanprover/lean4:v{lean}", "platform": platform})
         for f in (d / "metadata.json", d / name / "metadata.json"):
             f.write_text(meta)
-        (d / name / "leap").write_text(f"binary {lean} {platform}")
-        record: dict[str, Any] = {"environment": {"SOURCE_DATE_EPOCH": "1797989055"}, "target": "x86", "rustc": {"version": "rustc 1"}}
+        binaries = {b: f"{b} {lean} {platform}".encode() for b in ("leap-elab", "leap-launch")}
+        for binary, content in binaries.items():
+            (d / name / "bin" / binary).write_bytes(content)
+        record: dict[str, Any] = {"environment": {"SOURCE_DATE_EPOCH": "1797989055"}, "target": "x86", "rustc": {"version": "rustc 1"},
+                                  "binaries": {b: {"sha256": hashlib.sha256(content).hexdigest()} for b, content in binaries.items()}}
         if platform == "linux-x86_64" and self.git("ls-tree", revision, "--", "leap/pgo/training.txt"):
             sha, _, trained, host, *_ = self.git("show", f"{revision}:leap/pgo/training.txt").splitlines()
             record["pgo"] = {"hashMismatches": 0, "sha256": sha, "revision": trained, "host": host}
@@ -163,7 +167,7 @@ class Publish(unittest.TestCase):
         self.assertTrue(old["notes"].startswith("- Fast too.\n"))
         self.assertEqual(json.loads((self.out / "4.36-0.15/metadata.json").read_text())["tag"], "4.36-0.15")
         inside = subprocess.run(["tar", "-tzf", self.out / "4.36-0.15/leap-4.36-0.15-linux-x86_64.tar.gz"], capture_output=True, text=True, check=True).stdout
-        self.assertIn("leap-4.36-0.15-linux-x86_64/leap", inside)
+        self.assertIn("leap-4.36-0.15-linux-x86_64/bin/leap-elab\n", inside)
         self.assertEqual(self.listed(), "4.36.0 4.36-0.15 maintenance\n4.37.0 4.37-0.15 active\n")
         self.assertIn("4.36-0.15 and 4.37-0.15.\n\nThread: the-thread", (self.state / "pr-body").read_text())
         # Both drafts are there before the first is made public.
@@ -226,6 +230,19 @@ class Publish(unittest.TestCase):
             with self.subTest(why=why):
                 (self.b36 / "build.json").write_text(json.dumps({**record, **changed}))
                 self.refused(why, self.b36, self.b37)
+
+    def test_a_record_of_other_binaries_stops_both(self) -> None:
+        # build.json of another build of the same commit: its profile says nothing about the tarball's binaries.
+        arm = self.build(self.main, "4.37.0", "linux-aarch64")
+        for build in (self.b36, arm):
+            for binary in ("leap-elab", "leap-launch"):
+                with self.subTest(build=build.name, binary=binary):
+                    kept = (build / "build.json").read_text()
+                    record = json.loads(kept)
+                    record["binaries"][binary]["sha256"] = "0" * 64
+                    (build / "build.json").write_text(json.dumps(record))
+                    self.refused(f"build.json is not of its tarball's {binary}", self.b36, self.b37, arm)
+                    (build / "build.json").write_text(kept)
 
     def test_a_change_after_the_training_stops_both(self) -> None:
         self.write("leap/fix.rs", "a fix")
