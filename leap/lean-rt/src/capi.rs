@@ -287,15 +287,11 @@ fn dlerror_string() -> String {
 pub struct Dynlib(*mut c_void);
 
 impl Dynlib {
-    fn open_path(path: &std::path::Path, flags: libc::c_int) -> Result<Self, String> {
-        let p = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
-        // SAFETY: `p` is a NUL-terminated path.
-        let h = unsafe { libc::dlopen(p.as_ptr(), flags) };
-        if h.is_null() { Err(format!("loading {}: {}", path.display(), dlerror_string())) } else { Ok(Self(h)) }
-    }
-
     pub fn load(path: &str) -> Result<Self, String> {
-        Self::open_path(std::path::Path::new(path), libc::RTLD_LAZY | libc::RTLD_GLOBAL)
+        let p = std::ffi::CString::new(path).unwrap_or_default();
+        // SAFETY: `p` is a NUL-terminated path.
+        let h = unsafe { libc::dlopen(p.as_ptr(), libc::RTLD_LAZY | libc::RTLD_GLOBAL) };
+        if h.is_null() { Err(dlerror_string()) } else { Ok(Self(h)) }
     }
 
     pub fn get(&self, name: &str) -> Option<DynlibSymbol> {
@@ -306,11 +302,6 @@ impl Dynlib {
             let sym = libc::dlsym(self.0, n.as_ptr());
             if !libc::dlerror().is_null() { None } else { Some(DynlibSymbol(sym)) }
         }
-    }
-
-    /// Address of symbol `name` inside this loaded library handle, without consulting global process symbols.
-    pub fn symbol_addr(&self, name: &str) -> Option<usize> {
-        self.get(name).map(|s| s.0 as usize)
     }
 }
 
@@ -334,12 +325,10 @@ fn load_library(lib: &std::path::Path, lazy: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Load the C definitions of `@[export]` declarations at `lib` (`lean_native::build_exports`), returning the library
-/// handle for per-module symbol lookup. When `global` is true, symbols are also exposed via `RTLD_GLOBAL` so C code in
-/// linked native libraries resolves them; when false, the symbols stay local to the returned handle.
-pub fn load_exports_handle(lib: &std::path::Path, global: bool) -> Result<Dynlib, String> {
-    let flags = libc::RTLD_NOW | if global { libc::RTLD_GLOBAL } else { libc::RTLD_LOCAL };
-    Dynlib::open_path(lib, flags)
+/// Load the C definitions of `@[export]` declarations at `lib` (`lean_native::build_exports`), their symbols global so
+/// that the C code a build's native libraries hold resolves them.
+pub fn load_exports(lib: &std::path::Path) -> Result<(), String> {
+    load_library(lib, false)
 }
 
 /// Load a shared library of link inputs with global lazy symbol binding (`RTLD_LAZY | RTLD_GLOBAL`).

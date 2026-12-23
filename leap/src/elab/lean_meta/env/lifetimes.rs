@@ -752,9 +752,6 @@ fn warm_module_keyed_decodes<C: Core>(rt: &mut Rt<H<C>>, id: ModuleId) -> R<bool
     if todo.is_empty() {
         return Ok(false);
     }
-    // Reset any multi-owner functions before warming a restored module so a newly colliding sibling
-    // never inherits an earlier sibling's already-resolved body or cached 0-arg constant.
-    rebind_multi_owner_fns(rt);
     let module_name = rt.elab().module;
     let env = environment(rt, module_name)?;
     let opts = super::super::options::header(rt)?;

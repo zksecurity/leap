@@ -336,14 +336,6 @@ impl IrOwners {
 
     fn is_empty(&self) -> bool { self.zygote.is_empty() && self.own.is_empty() }
 
-    #[inline]
-    fn has_multi(&self) -> bool { !self.zygote_multi.is_empty() || !self.multi.is_empty() }
-
-    #[inline]
-    fn is_multi(&self, key: IrNameKey) -> bool {
-        self.own.get(&key).or_else(|| self.zygote.get(&key)).is_some_and(|&v| v >= IR_OWNER_MULTI_TAG)
-    }
-
     fn layer_for_lane(&mut self) {
         assert!(self.zygote.is_empty() && self.zygote_multi.is_empty(), "a lane forked from a lane");
         self.zygote = std::mem::take(&mut self.own);
@@ -1271,12 +1263,10 @@ pub(super) struct BuildImports {
 }
 
 /// Keep the full hash beside the declaration so probing an unrelated bucket or growing
-/// the table never reads a mapped name. The declaration itself holds the exact key, and
-/// `module` scopes cache hits to the current module's imports.
+/// the table never reads a mapped name. The declaration itself holds the exact key.
 #[derive(Clone, Copy)]
 struct CachedIrDecl {
     hash: u64,
-    module: ModuleId,
     decl: Ref<'static>,
 }
 
@@ -1294,39 +1284,16 @@ impl CachedIrDecl {
 }
 
 impl Exts {
-    fn cache_ir_decl(&mut self, module: ModuleId, decl: Ref<'static>) {
+    fn cache_ir_decl(&mut self, decl: Ref<'static>) {
         let name = decl.field(0);
         let hash = CachedIrDecl::hash(name);
         self.build_ir_cache.entry(hash, |e| e.matches(hash, name), |e| e.hash)
-            .or_insert(CachedIrDecl { hash, module, decl });
+            .or_insert(CachedIrDecl { hash, decl });
     }
 
-    fn cached_ir_decl(
-        &self,
-        name: Ref<'_>,
-        build_pos: Option<&FxHashMap<ModuleId, usize>>,
-        self_mod: Option<ModuleId>,
-    ) -> Option<Ref<'static>> {
+    fn cached_ir_decl(&self, name: Ref<'_>) -> Option<Ref<'static>> {
         let hash = CachedIrDecl::hash(name);
-        let e = self.build_ir_cache.find(hash, |e| e.matches(hash, name))?;
-        if self.artifacts.ir_owners.has_multi() && self.artifacts.ir_owners.is_multi(ir_name_key_ref(name)) {
-            return None;
-        }
-        if Some(e.module) != self_mod {
-            if let Some(bp) = build_pos {
-                if !bp.contains_key(&e.module) {
-                    return None;
-                }
-            } else if !self.project.is_empty() && !self.project.iter().any(|&(m, _)| m == e.module) {
-                return None;
-            }
-        }
-        Some(e.decl)
-    }
-
-    #[inline]
-    pub(super) fn has_multi_owner_ir(&self) -> bool {
-        self.artifacts.ir_owners.has_multi() || !self.dep_dup_owners.is_empty() || !self.shadowed_imported_fids.is_empty()
+        self.build_ir_cache.find(hash, |e| e.matches(hash, name)).map(|e| e.decl)
     }
 }
 
@@ -1336,6 +1303,7 @@ impl Exts {
 pub struct Exts {
     pub(super) artifacts: BuildImports,
     is_build_image: Vec<bool>,
+    ir_decl_map_cache: Option<(State, lean_rt::name::NameSet)>,
     compiler_entries: compiler::Entries,
     persistent_registry: Option<PersistentRegistry>,
     pub(super) builtin_attributes: reader::Attributes,
@@ -1376,13 +1344,8 @@ pub struct Exts {
     extra_owners: NameMap<usize>,
     /// The images' IR regions by address (begin, end, image), for the image that holds a declaration (`extra_owner`).
     ir_regions: Vec<(usize, usize, usize)>,
-    /// On-demand cache of IR declarations requested by `visible_build_ir_decl` (only decls actually queried by the interpreter).
+    /// On-demand cache of IR declarations requested by `build_ir_decl` (only decls actually queried by the interpreter).
     build_ir_cache: hashbrown::HashTable<CachedIrDecl>,
-    /// Function IDs in dependency images that collide across two dependency modules (`rt.ir_dup_collisions`),
-    /// mapped to their owning dependency image indices.
-    dep_dup_owners: FxHashMap<u32, smallvec::SmallVec<[usize; 2]>>,
-    /// Imported dependency function IDs shadowed by a build module's IR declaration (e.g. `MetaRuntime` shadowing).
-    shadowed_imported_fids: FxHashSet<u32>,
     /// `lean_module_idx`'s answers by native name, with the module, view and owners revision they hold for.
     module_idx_memo: Option<ModuleIdxMemo>,
     /// Realization queries alternate between the caller and a saved view. Keep the last view's
@@ -1593,6 +1556,7 @@ pub struct Exts {
     summary_merge_fns: Option<super::simp::trie::summary::SummaryMergeFns>,
     /// Persistent-array-keyed caches for `SimpModuleSummary` / `InstanceModuleSummary` imports.
     pub(in crate::elab::lean_meta) summary_cache: super::simp::trie::summary::SummaryImportCache,
+    ir_decl_map_ext_idx: Option<usize>,
     regular_init_ext_idx: Option<usize>,
     not_regular_init_key: Option<Option<State>>,
     not_regular_init: rustc_hash::FxHashSet<u32>,
@@ -1742,6 +1706,7 @@ impl Exts {
         self.artifacts.module_ir_entries.layer_for_lane();
         self.artifacts.pending_module_ir.layer_for_lane();
         self.realizations.objects_mut().layer_for_lane();
+        self.ir_decl_map_cache = None;
         self.resolve_env = None;
         self.decl_entries_memo_key = None;
         std::mem::forget(std::mem::take(&mut self.decl_entries_memo));
@@ -1970,6 +1935,7 @@ impl Exts {
     }
 
     pub fn forget_terms(&mut self) {
+        self.ir_decl_map_cache = None;
         self.resolve_env = None;
         self.retired_views.clear();
         if let Some(env) = &mut self.diagnostic_env {
@@ -2780,20 +2746,12 @@ fn build_module_data<C: Core>(rt: &mut Rt<H<C>>, m: Name, id: ModuleId, level: O
     root.set_scalar_field::<u8>(7, 0, is_module as u8);
     let source = if level.is_some() { ModuleDataSource::Build(m) } else { ModuleDataSource::Ir(m, id) };
     let d = State::of(module_data_external(rt, source, level == Some(OLeanLevel::Private), root.persist()));
-    let text = rt.elab().m.st_ref().names.display(m);
-    let content = rt.host.exts.artifacts.module_names.ids.get(text.as_str())
-        .and_then(|id| rt.host.exts.artifacts.module_entries_content.get(id))
-        .copied();
-    // Only cache `ModuleData` once the build module's entries have been installed: zygote pre-warming
-    // builds environments for unpublished targets whose workspace imports are not built yet, and
-    // caching a pre-build placeholder would skip `precompiled::load` once those imports finish.
-    if content.is_some() {
-        rt.host.exts.build_data.insert((m.0, level), d.clone());
-    }
+    rt.host.exts.build_data.insert((m.0, level), d.clone());
     // A module Lake precompiles runs from its native code in its importers; skip loading Section::Ir otherwise.
-    if let Some(content) = content
-        && super::precompiled::is_precompiled(&text)
+    let text = rt.elab().m.st_ref().names.display(m);
+    if super::precompiled::is_precompiled(&text)
         && let Some(decls) = module_ir_entries(rt, &text, "Lean.IR.declMapExt")
+        && let Some(&content) = rt.host.exts.artifacts.module_names.ids.get(text.as_str()).and_then(|id| rt.host.exts.artifacts.module_entries_content.get(id))
     {
         let n = super::syntax::lean_name_owned(&mut rt.host, m);
         let exports = super::precompiled::exports(module_private_entries(rt, &text, "Lean.exportAttr"));
@@ -6319,7 +6277,7 @@ fn current_module_idx<C: Core>(rt: &mut Rt<H<C>>, decl_name: Ref<'_>, exporting:
                 .and_then(|h| h.ir_loaded.get(k).copied())
                 .unwrap_or(false);
             let in_extra = (ir_loaded || rt.elab().m.st_ref().names.is_private(c))
-                && (extra_owner(rt, module, decl_name).is_some() || build_ir_owner(rt, module, decl_name, c).is_some());
+                && (extra_owner(rt, decl_name).is_some() || build_ir_owner(rt, module, decl_name, c).is_some());
             if !in_extra {
                 return Ok(None);
             }
@@ -6509,13 +6467,13 @@ impl ImportedLookup {
 fn imported_extra_mod_idx<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> R<Option<usize>> {
     let module = rt.elab().module;
     imported(rt, module)?;
-    if let Some(i) = extra_owner(rt, module, n)
-        && let Some(&pos) = rt.host.exts.headers[&module.0].image_pos.get(&i)
-    {
-        return Ok(Some(pos));
+    match extra_owner(rt, n) {
+        Some(i) => Ok(rt.host.exts.headers[&module.0].image_pos.get(&i).copied()),
+        None => {
+            let c = super::syntax::native_name_ref(&mut rt.host, n);
+            Ok(build_ir_owner(rt, module, n, c))
+        }
     }
-    let c = super::syntax::native_name_ref(&mut rt.host, n);
-    Ok(build_ir_owner(rt, module, n, c))
 }
 
 /// Lookup an entry in a real (non-engine) `ImportedConsts`, using `cache?` (or the host global cache) and
@@ -6661,12 +6619,10 @@ fn module_idx_of<C: Core>(rt: &mut Rt<H<C>>, module: Name, n: Ref<'_>, c: Name) 
     // A name no import whose data the module loads has: the module whose IR declares it (`extraConstNames`), an
     // auxiliary declaration of the compiler, or a declaration of an import loaded for its IR only, whose IR data names
     // every declaration it compiled.
-    if let Some(i) = extra_owner(rt, module, n)
-        && let Some(&pos) = rt.host.exts.headers[&module.0].image_pos.get(&i)
-    {
-        return Ok(Some(pos));
+    match extra_owner(rt, n) {
+        Some(i) => Ok(rt.host.exts.headers[&module.0].image_pos.get(&i).copied()),
+        None => Ok(build_ir_owner(rt, module, n, c)),
     }
-    Ok(build_ir_owner(rt, module, n, c))
 }
 
 /// Where module `module`'s imports define function `f`, which compiled code of the module may call: the import whose
@@ -6684,16 +6640,13 @@ pub(crate) fn ir_definer<C: Core>(rt: &mut Rt<H<C>>, module: Name, f: Name) -> R
 /// A module of this build's has its IR among the build's; one of the dependency set, in its image.
 pub(crate) fn ir_head<C: Core>(rt: &mut Rt<H<C>>, definer: Name, f: Name, via: bool) -> R<Option<(String, Option<String>)>> {
     let name = super::syntax::lean_name_owned(&mut rt.host, f);
-    let text = rt.elab().m.st_ref().names.display(definer).to_string();
-    if let Some(&id) = rt.host.exts.artifacts.module_names.ids.get(text.as_str()) {
-        ensure_module_ir_by_id(rt, id);
-        if let Some(d) = find_ir_decl_in_module(rt, id, name.borrow().erase()) {
-            let d = d.downcast::<lean_rt::views::IrDecl>().map_err(lean_rt::interp::Trap)?;
-            let sig = lean_rt::calls::ir_sig(rt, d)?.borrow().as_str().to_owned();
-            let via = if via { lean_rt::calls::ir_via(rt, d.to_owned())?.borrow().get().map(|v| v.as_str().to_owned()) } else { None };
-            return Ok(Some((sig, via)));
-        }
+    if let Some(d) = build_ir_decl(rt, name.borrow().erase()) {
+        let d = d.downcast::<lean_rt::views::IrDecl>().map_err(lean_rt::interp::Trap)?;
+        let sig = lean_rt::calls::ir_sig(rt, d)?.borrow().as_str().to_owned();
+        let via = if via { lean_rt::calls::ir_via(rt, d.to_owned())?.borrow().get().map(|v| v.as_str().to_owned()) } else { None };
+        return Ok(Some((sig, via)));
     }
+    let text = rt.elab().m.st_ref().names.display(definer).to_string();
     let Some(&i) = module_indices(rt).get(&text) else { return Ok(None) };
     let root = rt.host.im.modules()[i].ir.root();
     let data = root.downcast::<lean_rt::views::ModuleData>().map_err(|e| Trap(format!("{text}'s IR: {e}")))?;
@@ -7193,15 +7146,7 @@ impl Exts {
 /// The image whose IR declares `n` (a Lean name, borrowed), an auxiliary declaration of the compiler, when it is not
 /// a build module: the first in the images' order, as the runtime's directory of imported functions keeps a name's
 /// first declaration. The directory and the declaration's address answer it, so that no image's IR is read for it.
-fn extra_owner<C: Core>(rt: &mut Rt<H<C>>, module: Name, n: Ref<'_>) -> Option<usize> {
-    if !rt.host.exts.dep_dup_owners.is_empty()
-        && let Ok(n_name) = n.downcast::<lean::Name>()
-        && let Some(id) = rt.find_name(n_name)
-        && let Some(owners) = rt.host.exts.dep_dup_owners.get(&id)
-    {
-        let image_pos = &rt.host.exts.headers.get(&module.0)?.image_pos;
-        return owners.iter().copied().find(|i| image_pos.contains_key(i));
-    }
+fn extra_owner<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> Option<usize> {
     if let Some(&i) = rt.host.exts.extra_owners.get(&lean_rt::name::AnyNameRef(n)) { return Some(i); }
     let n_name = n.downcast::<lean::Name>().ok()?;
     let id = rt.find_name(n_name)? as usize;
@@ -11428,7 +11373,6 @@ impl Exts {
 }
 
 pub fn on_zygote_restore<C: Core>(rt: &mut Rt<H<C>>, module: &str, warmed_keyed: bool) {
-    rebind_multi_owner_fns(rt);
     rt.host.exts.advance_import_plan(module);
     if !warmed_keyed {
         return;
@@ -11524,7 +11468,6 @@ fn enter_module_resolved<C: Core>(
     // A module's own states start afresh, also after a module with the same view (a sibling with the same imports). A
     // file build's imported realization contexts are the module's, which a sibling does not use.
     if rt.host.exts.visible.as_deref() == Some(&visible) && *rt.host.exts.project == project && same_order {
-        rebind_multi_owner_fns(rt);
         forget_states(rt);
         rt.host.exts.forget_terms();
         if super::file_build() {
@@ -11533,7 +11476,6 @@ fn enter_module_resolved<C: Core>(
         }
         return;
     }
-    rebind_multi_owner_fns(rt);
     if let Some(&(id, _)) = compact_order.last() {
         let module = rt.host.exts.artifacts.module_names.names[id.0 as usize].clone();
         rt.host.exts.advance_import_plan(&module);
@@ -12512,7 +12454,7 @@ fn find_ir_decl_in_module<C: Core>(rt: &mut Rt<H<C>>, id: ModuleId, n: Ref<'_>) 
     let ext_id = rt.host.exts.artifacts.ext_names.get("Lean.IR.declMapExt")?;
     let decls = rt.host.exts.artifacts.module_ir_entries.get(&id).and_then(|part| lookup_entry_part(part, ext_id))?;
     let d = lookup_ir_decl(decls, n)?;
-    rt.host.exts.cache_ir_decl(id, d);
+    rt.host.exts.cache_ir_decl(d);
     Some(d)
 }
 
@@ -12605,242 +12547,17 @@ pub fn precompiled_build_ir_decl<C: Core>(
     Ok(find_ir_decl_in_module(rt, mod_id, n))
 }
 
-/// Hash an [`lean_rt::native::encode_name`] byte slice into the same `IrNameKey` as [`ir_name_key_ref`].
-fn ir_name_key_encoded(bytes: &[u8]) -> IrNameKey {
-    let (comps, _) = lean_rt::native::encoded_components(bytes);
-    if comps.is_empty() {
-        return ir_name_key(b"[anonymous]");
-    }
-    let mut text = smallvec::SmallVec::<[u8; 256]>::new();
-    for (idx, c) in comps.iter().enumerate() {
-        if idx > 0 {
-            text.push(b'.');
-        }
-        match c {
-            lean_rt::name::Comp::Str(s) => text.extend_from_slice(s.as_bytes()),
-            lean_rt::name::Comp::Num(k) => text.extend_from_slice(k.to_string().as_bytes()),
-        }
-    }
-    ir_name_key(&text)
-}
-
-/// Whether `module` (a build module or dependency image name) is visible in `host`'s current import view.
-pub(super) fn is_module_visible_by_name<C: Core>(host: &H<C>, module: &str) -> bool {
-    if let Some(&mod_id) = host.exts.artifacts.module_names.ids.get(module) {
-        return host.exts.project.iter().any(|&(m, _)| m == mod_id);
-    }
-    match &host.exts.visible {
-        None => true,
-        Some(vis) => {
-            if let Some(&idx) = host.exts.module_indices.get(module) {
-                vis.contains_key(&idx)
-            } else {
-                host.im.modules().iter().enumerate().any(|(i, m)| {
-                    vis.contains_key(&i) && lean_rt::name::to_string(m.name) == module
-                })
-            }
-        }
-    }
-}
-
-/// Whether function `f` (with Lean name `raw`) has more than one IR owner across loaded modules or shadows an
-/// imported dependency image function.
-#[inline]
-pub(super) fn is_multi_owner_fun<C: Core>(rt: &Rt<H<C>>, f: u32, raw: Ref<'_>) -> bool {
-    if !rt.host.exts.has_multi_owner_ir() {
-        return false;
-    }
-    rt.host.exts.dep_dup_owners.contains_key(&f)
-        || rt.host.exts.shadowed_imported_fids.contains(&f)
-        || (rt.host.exts.artifacts.ir_owners.has_multi() && rt.host.exts.artifacts.ir_owners.is_multi(ir_name_key_ref(raw)))
-}
-
-/// Whether function ID `f` has more than one IR owner across loaded modules or shadows an imported dependency image.
-#[inline]
-pub(super) fn is_multi_owner_fid<C: Core>(rt: &Rt<H<C>>, f: u32) -> bool {
-    rt.host.exts.has_multi_owner_ir()
-        && (f as usize) < rt.fns.len()
-        && is_multi_owner_fun(rt, f, rt.fns[f as usize].raw_name())
-}
-
-/// Whether an [`lean_rt::native::encode_name`]-encoded function name is multi-owner (skipped by `save_learned` /
-/// `absorb_learned` so lanes and zygote never share colliding declarations across sibling modules).
-pub(super) fn is_multi_owner_encoded<C: Core>(rt: &Rt<H<C>>, encoded: &[u8]) -> bool {
-    if !rt.host.exts.has_multi_owner_ir() {
-        return false;
-    }
-    if let Some(f) = rt.find_name_encoded(encoded) {
-        return is_multi_owner_fun(rt, f, rt.fns[f as usize].raw_name());
-    }
-    rt.host.exts.artifacts.ir_owners.has_multi() && rt.host.exts.artifacts.ir_owners.is_multi(ir_name_key_encoded(encoded))
-}
-
-/// Record an imported dependency function ID shadowed by a build module's IR declaration (e.g. `MetaRuntime`).
-pub(super) fn note_build_decl_resolved<C: Core>(rt: &mut Rt<H<C>>, id: u32) {
-    if (id as usize) < rt.fns.imported_len() && !rt.host.exts.artifacts.ir_owners.is_empty() {
-        let key = ir_name_key_ref(rt.fns[id as usize].raw_name());
-        if rt.host.exts.artifacts.ir_owners.get(key).is_some() {
-            rt.host.exts.shadowed_imported_fids.insert(id);
-        }
-    }
-}
-
-/// Collect function IDs shared across colliding dependency image pairs (`rt.ir_dup_collisions`) and
-/// their owning dependency image indices so `enter_module` rebinds them per importer without touching
-/// single-owner dependency functions.
-pub(super) fn register_dep_dup_fids<C: Core>(rt: &mut Rt<H<C>>) {
-    let pairs = rt.ir_dup_collisions.clone();
-    let mut entries: Vec<(u32, usize, usize)> = Vec::new();
-    for (a, b) in pairs {
-        let (Some(da), Some(db)) = (
-            Images::ir_decls(&rt.host.im.modules()[a as usize]),
-            Images::ir_decls(&rt.host.im.modules()[b as usize]),
-        ) else {
-            continue;
-        };
-        let (mut ia, mut ib) = (0usize, 0usize);
-        let (na, nb) = (da.len(), db.len());
-        while ia < na && ib < nb {
-            let ka = da.get(ia).unwrap().erase().field(0);
-            let kb = db.get(ib).unwrap().erase().field(0);
-            match lean_rt::name::name_quick_cmp(ka, kb) {
-                std::cmp::Ordering::Less => ia += 1,
-                std::cmp::Ordering::Greater => ib += 1,
-                std::cmp::Ordering::Equal => {
-                    if let Ok(name) = ka.downcast::<lean::Name>()
-                        && let Some(f) = rt.find_name(name)
-                    {
-                        entries.push((f, a as usize, b as usize));
-                    }
-                    ia += 1;
-                    ib += 1;
-                }
-            }
-        }
-    }
-    let mut fids: Vec<u32> = Vec::new();
-    for (f, a, b) in entries {
-        let owners = rt.host.exts.dep_dup_owners.entry(f).or_default();
-        if owners.is_empty() {
-            fids.push(f);
-        }
-        if !owners.contains(&a) {
-            owners.push(a);
-        }
-        if !owners.contains(&b) {
-            owners.push(b);
-        }
-    }
-    // Colliding dependency functions have no single process-wide body: clear the arbitrary
-    // first-loaded binding in the zygote so learned-constant absorption cannot execute one
-    // sibling's declaration on behalf of another sibling's caller.
-    for f in fids {
-        rt.reset_fun_for_rebind(f);
-    }
-}
-
-/// Reset any resolved multi-owner or shadowed runtime functions when entering a new module so the next call
-/// resolves the new module's visible owner. Zero cost when no IR name has multiple owners.
-fn rebind_multi_owner_fns<C: Core>(rt: &mut Rt<H<C>>) {
-    if !rt.host.exts.has_multi_owner_ir() {
-        return;
-    }
-    let mut to_reset: Vec<u32> = Vec::new();
-    if rt.host.exts.artifacts.ir_owners.has_multi() {
-        for idx in rt.fns.imported_len()..rt.fns.len() {
-            let f = idx as u32;
-            if (rt.fns.has_head(idx) || rt.has_pending_decl_native(f))
-                && rt.host.exts.artifacts.ir_owners.is_multi(ir_name_key_ref(rt.fns[idx].raw_name()))
-            {
-                to_reset.push(f);
-            }
-        }
-    }
-    for &f in rt.host.exts.dep_dup_owners.keys() {
-        if rt.fns.has_head(f as usize) || rt.has_pending_decl_native(f) {
-            to_reset.push(f);
-        }
-    }
-    for &f in &rt.host.exts.shadowed_imported_fids {
-        if rt.fns.has_head(f as usize) || rt.has_pending_decl_native(f) {
-            to_reset.push(f);
-        }
-    }
-    if to_reset.is_empty() {
-        return;
-    }
-    to_reset.sort_unstable();
-    to_reset.dedup();
-    for f in to_reset {
-        rt.reset_fun_for_rebind(f);
-        rt.host.exts.resolved_ir.remove(&f);
-    }
-    rt.host.exts.eval_scoped.clear();
-}
-
-/// The IR declaration named `n` (borrowed) exported by a colliding dependency image imported by the current module.
-pub fn visible_dep_ir_decl<C: Core>(rt: &mut Rt<H<C>>, f: u32, n: Ref<'_>) -> Option<Ref<'static>> {
-    let owners = rt.host.exts.dep_dup_owners.get(&f)?.clone();
-    let cur = rt.host.has_elab().then(|| rt.elab().module).filter(|&m| m != Name::ANON)?;
-    let header = imported(rt, cur).ok()?;
-    let img = owners.into_iter().find(|i| header.image_pos.contains_key(i))?;
-    let decls = Images::ir_decls(&rt.host.im.modules()[img])?;
-    lookup_ir_decl(decls.erase(), n)
-}
-
-/// The build `ModuleId` of the module currently being restored/warmed in the zygote (`is_restore_view()`),
-/// so zygote warming (`warm_module_keyed_decodes`, etc.) can see the restored module's own already-installed IR
-/// without exposing unimported siblings or uncommitted live-module IR.
-fn restored_current_module_id<C: Core>(rt: &Rt<H<C>>) -> Option<ModuleId> {
-    if !rt.host.has_elab() || !rt.host.elab_ref().m.is_restore_view() {
-        return None;
-    }
-    let cur = rt.host.elab_ref().module;
-    if cur == Name::ANON {
-        return None;
-    }
-    rt.host.exts.module_id_by_name.get(&cur).copied().or_else(|| {
-        let name = rt.host.elab_ref().m.st_ref().names.display(cur);
-        rt.host.exts.artifacts.module_names.ids.get(name.as_str()).copied()
-    })
-}
-
-/// The IR declaration named `n` (borrowed) exported by a finished build module imported by the current module
-/// (or by the just-restored module itself during zygote warming).
-pub fn visible_build_ir_decl<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> Option<Ref<'static>> {
-    let cur = rt.host.has_elab().then(|| rt.elab().module).filter(|&m| m != Name::ANON);
-    let self_mod = restored_current_module_id(rt);
-    let build_pos = cur.and_then(|m| rt.host.exts.headers.get(&m.0)).map(|h| &h.build_pos);
-    if let Some(d) = rt.host.exts.cached_ir_decl(n, build_pos, self_mod) {
+/// The IR declaration named `n` (borrowed) that a finished build module exports.
+pub fn build_ir_decl<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> Option<Ref<'static>> {
+    if let Some(d) = rt.host.exts.cached_ir_decl(n) {
         return Some(d);
     }
     let key = ir_name_key_ref(n);
     if rt.host.exts.has_unresolved_ir_unknown() && rt.host.exts.artifacts.ir_owners.get(key).is_none() {
-        ensure_ir_for_name(rt, n, key, cur);
+        ensure_ir_for_name(rt, n, key, None);
     }
     let owner_ids = smallvec::SmallVec::<[ModuleId; 1]>::from_slice(rt.host.exts.artifacts.ir_owners.get(key)?.as_slice());
-    let visible_owners: smallvec::SmallVec<[ModuleId; 1]> = if rt.host.exts.visible.is_some() {
-        let bp = cur.and_then(|m| rt.host.exts.headers.get(&m.0)).map(|h| &h.build_pos);
-        let mut out = smallvec::SmallVec::<[ModuleId; 1]>::new();
-        if let Some(sm) = self_mod && owner_ids.contains(&sm) {
-            out.push(sm);
-        }
-        for id in owner_ids {
-            if Some(id) != self_mod
-                && bp.map_or_else(|| rt.host.exts.project.iter().any(|&(m, _)| m == id), |bp| bp.contains_key(&id))
-            {
-                out.push(id);
-            }
-        }
-        out
-    } else if let Some(sm) = self_mod && owner_ids.contains(&sm) {
-        smallvec::smallvec![sm]
-    } else if owner_ids.len() == 1 {
-        owner_ids
-    } else {
-        return None;
-    };
-    for id in visible_owners {
+    for id in owner_ids {
         ensure_module_ir_by_id(rt, id);
         if let Some(d) = find_ir_decl_in_module(rt, id, n) {
             return Some(d);
@@ -15318,9 +15035,8 @@ fn run_main_in<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Nam
 /// Give the declarations local to this evaluation their own runtime names
 /// (`Leap.scopeIRDecls`). They include a lakefile's definitions in Lake's
 /// temporary environment and `#eval`'s `_eval` and its closed terms. Returns
-/// `Some(name)` under which to run `n`, or `None` when `n` has no IR declaration
-/// in `env` and is not a host primitive.
-fn load_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Name>) -> R<Option<Ref<'static, lean::Name>>> {
+/// the persistent name under which to run `n`.
+fn load_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Name>) -> R<Ref<'static, lean::Name>> {
     let module = rt.elab().module;
     let module_env = environment(rt, module)?;
     let find = |rt: &mut Rt<H<C>>, env: Ref<'_>, m: Ref<'_, lean::Name>| -> R<Option<Obj<lean::IrDecl>>> {
@@ -15338,16 +15054,8 @@ fn load_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Nam
             continue;
         }
         let decl = find(rt, env, m)?;
-        if decl.is_none() && m.same(n) {
-            let fun = &rt.fns[f as usize];
-            if !fun.host && !fun.kind.is_prim() {
-                return Ok(None);
-            }
-        }
         let changed = decl.as_ref().is_some_and(|d| {
             rt.host.exts.resolved_ir.get(&f).is_some_and(|&prev| prev != d.borrow().addr())
-                || (is_multi_owner_fun(rt, f, m.erase())
-                    && rt.fns.quick_decl_addr(f as usize).is_some_and(|prev| prev != d.borrow().addr()))
         });
         // An import cannot refer to this evaluation's local declarations. Stop at
         // that edge unless the runtime holds another environment's definition.
@@ -15357,7 +15065,7 @@ fn load_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Nam
         }
         let scoped = changed || (decl.is_some()
             && !env.same(module_env.ref_handle())
-            && visible_build_ir_decl(rt, m.erase()).is_none()
+            && build_ir_decl(rt, m.erase()).is_none()
             && find(rt, module_env.ref_handle(), m)?.is_none());
         if !scoped && (rt.fns[f as usize].head.is_some() || !<H<C> as lean_rt::interp::Host>::resolve(rt, f)?) {
             continue;
@@ -15370,12 +15078,12 @@ fn load_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Nam
         }
     }
     if own.is_empty() {
-        return Ok(Some(n));
+        return Ok(n);
     }
     let own: Vec<Ref<'static, lean::IrDecl>> = own.into_iter().map(Obj::persist).collect();
     let key = (rt.fun_id_of(n), own.iter().map(|d| d.addr()).collect::<Vec<_>>());
     if let Some(&scoped) = rt.host.exts.eval_scoped.get(&key) {
-        return Ok(Some(scoped));
+        return Ok(scoped);
     }
     let k = rt.host.exts.eval_scopes;
     rt.host.exts.eval_scopes += 1;
@@ -15387,7 +15095,7 @@ fn load_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Nam
     }
     rt.refuse_signature_errors();
     rt.host.exts.eval_scoped.insert(key, scoped);
-    Ok(Some(scoped))
+    Ok(scoped)
 }
 /// A `Except String _` error of `msg`.
 fn except_error(msg: &str) -> Obj {
@@ -15441,6 +15149,48 @@ fn ordinary_ext_state_addr<C: Core>(rt: &mut Rt<H<C>>, env_obj: Ref<'_>, idx: us
     Ok(ordinary_ext_state(rt, env_obj, idx)?.map(|s| s.map(|st| st.addr())))
 }
 
+/// Whether `n` is not defined locally in `env`'s `Lean.IR.declMapExt` (so an already-imported
+/// function can be evaluated directly without `ir_get_sorry_dep` / `load_reachable`).
+fn ir_decl_map_allows_direct<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Name>) -> R<bool> {
+    let idx = match rt.host.exts.ir_decl_map_ext_idx {
+        Some(i) => i,
+        None => {
+            let Some(i) = pext_idx_by_name(rt, "Lean.IR.declMapExt")? else { return Ok(false); };
+            rt.host.exts.ir_decl_map_ext_idx = Some(i);
+            i
+        }
+    };
+    let Some(s_env) = ordinary_ext_state(rt, env, idx)? else { return Ok(false); };
+    let base_addr = rt.host.exts.base.get(&idx).map(State::addr);
+    if s_env.as_ref().map(State::addr) == base_addr {
+        return Ok(true);
+    }
+    let Some(state) = s_env else { return Ok(false); };
+    let rebuild = rt.host.exts.ir_decl_map_cache.as_ref().is_none_or(|(cached, _)| cached.addr() != state.addr());
+    if rebuild {
+        let payload = state.ref_handle().field(1);
+        if payload.is_scalar() || payload.num_objs() < 1 {
+            return Ok(false);
+        }
+        let mut names = lean_rt::name::NameSet::default();
+        let mut list = payload.field(0);
+        while !list.is_scalar() {
+            let decl = list.field(0);
+            if decl.is_scalar() || decl.num_objs() < 1 {
+                return Ok(false);
+            }
+            let Ok(dname) = decl.field(0).downcast::<lean::Name>() else {
+                return Ok(false);
+            };
+            names.insert(NameKey::of(dname));
+            list = list.field(1);
+        }
+        rt.host.exts.ir_decl_map_cache = Some((state, names));
+    }
+    let (_, local_names) = rt.host.exts.ir_decl_map_cache.as_ref().expect("ir_decl_map_cache");
+    Ok(!local_names.contains(&NameRef(n)))
+}
+
 fn is_regular_init_cached<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, f: u32, n: Ref<'_, lean::Name>) -> R<bool> {
     let idx = match rt.host.exts.regular_init_ext_idx {
         Some(i) => Some(i),
@@ -15475,8 +15225,8 @@ fn is_regular_init_cached<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, f: u32, n: R
     regular_init_fn(rt, env, n)
 }
 
-/// Whether `n` is an imported constant visible in `env`'s module and not overridden locally in `env`,
-/// so `eval_const_in` and `load_reachable` can use the runtime's imported directory directly.
+/// Whether `n` is an imported constant of `env`'s module (whose IR comes solely from immutable imports,
+/// unaffected by local `Lean.IR.declMapExt` entries).
 fn is_imported_for_eval<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Name>) -> R<bool> {
     if !rt.host.has_elab() || rt.elab().module == Name::ANON {
         return Ok(false);
@@ -15489,33 +15239,14 @@ fn is_imported_for_eval<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lea
     if id != 0 && rt.host.exts.realizations.active() != id && realize::context_module(rt, id) != rt.elab().module {
         return Ok(false);
     }
-    if current_module_idx(rt, n.erase(), false)?.is_some() {
-        return Ok(true);
-    }
-    if let Some(self_id) = restored_current_module_id(rt) {
-        let cur = rt.elab().module;
-        let c = super::syntax::native_name_ref(&mut rt.host, n.erase());
-        if rt.elab().m.defining_module_of(c) == Some(cur) {
-            return Ok(true);
-        }
-        let key = ir_name_key_ref(n.erase());
-        if rt.host.exts.has_unresolved_ir_unknown() && rt.host.exts.artifacts.ir_owners.get(key).is_none() {
-            ensure_ir_for_name(rt, n.erase(), key, Some(cur));
-        }
-        if rt.host.exts.artifacts.ir_owners.get(key).is_some_and(|owners| owners.as_slice().contains(&self_id)) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    Ok(current_module_idx(rt, n.erase(), checked.exporting() && checked.is_module())?.is_some())
 }
 
 fn eval_const_in<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Name>) -> R<Obj> {
     let found_f = rt.find_name(n);
-    let is_multi = found_f.is_some_and(|f| is_multi_owner_fun(rt, f, n.erase()));
     let direct = super::file_build()
-        && !is_multi
         && (rt.host.exts.lane_mode || found_f.is_none_or(|f| !rt.host.exts.resolved_ir.contains_key(&f)))
-        && is_imported_for_eval(rt, env, n)?;
+        && (is_imported_for_eval(rt, env, n)? || ir_decl_map_allows_direct(rt, env, n)?);
     let f = if direct {
         match found_f {
             Some(f) if rt.fns.has_head(f as usize) => f,
@@ -15533,13 +15264,11 @@ fn eval_const_in<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Name
         if let Some(culprit) = dep.borrow().get() {
             return Ok(except_error(&format!("cannot evaluate code because '{}' uses 'sorry' and/or contains errors", culprit.to_string())));
         }
-        let Some(scoped) = load_reachable(rt, env, n)? else {
-            return Ok(except_error(&format!("(interpreter) unknown declaration '{}'", n.to_string())));
-        };
+        let scoped = load_reachable(rt, env, n)?;
         rt.fun_id_of(scoped)
     };
     if !rt.fns.has_head(f as usize) {
-        return Ok(except_error(&format!("(interpreter) unknown declaration '{}'", n.to_string())));
+        return Ok(except_error(&format!("unknown declaration '{}' (no IR)", n.to_string())));
     }
     if direct && let Some(culprit) = rt.fns.quick_sorry_dep(f as usize) {
         return Ok(except_error(&format!("cannot evaluate code because '{culprit}' uses 'sorry' and/or contains errors")));
@@ -15804,20 +15533,17 @@ pub(super) fn imported_parser_first_tokens<C: Core>(
     rt: &mut Rt<H<C>>,
     decl: Name,
 ) -> R<Option<crate::parse::engine::First>> {
-    // A module currently being elaborated has not yet exported its `OLeanEntry.parser` entries,
-    // so its own parsers must be evaluated eagerly. When warming an already-restored module's
-    // parsers in the zygote (`is_restore_view()`), its entries are already installed, so keep
-    // them lazy rather than evaluating them eagerly.
+    // Use `defining_module_of` rather than `module_of`: in the zygote right after `enter_module_for_restore`,
+    // `Elab::module` is `Name::ANON` while `modules.current` still points to the just-restored module; warming
+    // that module's parsers in the zygote must still keep them lazy instead of evaluating them eagerly.
     let Some(owner) = rt.elab().m.defining_module_of(decl) else {
         return Ok(None);
     };
     let current = rt.elab().module;
-    let restoring = rt.elab().m.is_restore_view();
-    if owner == current && !restoring {
+    if owner == current {
         return Ok(None);
     }
     let src_opt = if current != Name::ANON
-        && owner != current
         && let Ok(imp) = imported(rt, current)
     {
         imp.by_native_module.get(&owner).copied().and_then(|k| {
@@ -18455,29 +18181,19 @@ mod import_tests {
             Obj::<lean::Name>::anonymous_impl(), Obj::<lean_rt::view::Str>::string_of("other"));
         let first = Obj::ctor(0, [name().erase()], 0).persist();
         let other = Obj::ctor(0, [collision.erase()], 0).persist();
-        exts.cache_ir_decl(ModuleId(0), first);
-        assert!(exts.cached_ir_decl(other.field(0), None, None).is_none());
-        exts.cache_ir_decl(ModuleId(0), other);
+        exts.cache_ir_decl(first);
+        assert!(exts.cached_ir_decl(other.field(0)).is_none());
+        exts.cache_ir_decl(other);
         for i in 0..128 {
             let n = lean_rt::name::mk_num(Obj::<lean::Name>::anonymous_impl(), i);
-            exts.cache_ir_decl(ModuleId(0), Obj::ctor(0, [n.erase()], 0).persist());
+            exts.cache_ir_decl(Obj::ctor(0, [n.erase()], 0).persist());
         }
-        exts.cache_ir_decl(ModuleId(0), Obj::ctor(0, [name().erase()], 0).persist());
+        exts.cache_ir_decl(Obj::ctor(0, [name().erase()], 0).persist());
         assert_eq!(exts.build_ir_cache.len(), 130);
-        assert!(exts.cached_ir_decl(probe.borrow().erase(), None, None).unwrap().same(first));
-        assert!(exts.cached_ir_decl(other.field(0), None, None).unwrap().same(other));
-        // Scope hits to the current module's visible project imports (plus `self_mod` during restore) and bypass multi-owner names.
-        exts.project = Shared::from(vec![(ModuleId(1), false)]);
-        assert!(exts.cached_ir_decl(probe.borrow().erase(), None, None).is_none());
-        assert!(exts.cached_ir_decl(probe.borrow().erase(), None, Some(ModuleId(0))).unwrap().same(first));
-        exts.project = Shared::from(vec![(ModuleId(0), false)]);
-        assert!(exts.cached_ir_decl(probe.borrow().erase(), None, None).unwrap().same(first));
-        exts.artifacts.ir_owners.insert("decl", ModuleId(0));
-        exts.artifacts.ir_owners.insert("decl", ModuleId(1));
-        assert!(exts.cached_ir_decl(probe.borrow().erase(), None, None).is_none());
-        assert!(exts.cached_ir_decl(probe.borrow().erase(), None, Some(ModuleId(0))).is_none());
+        assert!(exts.cached_ir_decl(probe.borrow().erase()).unwrap().same(first));
+        assert!(exts.cached_ir_decl(other.field(0)).unwrap().same(other));
         exts.build_ir_cache.clear();
-        assert!(exts.cached_ir_decl(probe.borrow().erase(), None, None).is_none());
+        assert!(exts.cached_ir_decl(probe.borrow().erase()).is_none());
     }
 
     #[test]
