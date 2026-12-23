@@ -376,9 +376,20 @@ impl InstanceView {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum InstanceScopeAction {
     Open(Name),
-    Local(Name, crate::record::InstancePriority),
+    Local(std::sync::Arc<LocalInstance>),
     Erase(Name),
     View(std::sync::Arc<InstanceViewChange>),
+}
+
+/// A local instance as its attribute registered it: the keys and the order of the arguments depend on the reducibility
+/// statuses then.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct LocalInstance {
+    pub name: Name,
+    pub priority: crate::record::InstancePriority,
+    pub class: Option<Name>,
+    pub synth_order: Vec<u32>,
+    pub keys: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1964,6 +1975,10 @@ pub struct Info {
     /// Total instance records loaded or added (matches `instances.len()` outside local-only appends).
     instance_records: usize,
     default_instance_records: usize,
+    /// The versions of the instance records, and of the default instance and class records: tables of one version have
+    /// the same records, whatever branches of the environment they are from.
+    instance_version: u64,
+    class_version: u64,
     /// Discrimination tree keys for scoped instances and live-module registrations (unscoped imported
     /// instances are already in `inst_trie` and never re-activated via `inst_keys`).
     inst_keys: crate::shared::LayeredMap<u32, Box<[crate::meta::discr::Key]>>,
