@@ -457,11 +457,16 @@ pub fn install_managed_child_signals() {
 /// Defer signal exits across concurrent spawns, including the intervals when
 /// no child is registered yet. The caller checks the signal on return.
 pub fn join_managed_children<T>(work: impl FnOnce() -> T) -> T {
+    struct Joining;
+    impl Drop for Joining {
+        fn drop(&mut self) {
+            JOINING_CHILDREN.store(false, Ordering::Release);
+        }
+    }
     install_managed_child_signals();
     assert!(!JOINING_CHILDREN.swap(true, Ordering::AcqRel));
-    let result = work();
-    JOINING_CHILDREN.store(false, Ordering::Release);
-    result
+    let _joining = Joining;
+    work()
 }
 
 /// Register a managed child while the caller waits for it.

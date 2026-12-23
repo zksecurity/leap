@@ -10934,11 +10934,13 @@ fn quiet_build_with_poll(
             }
         }
     };
-    if !status.success() {
+    if status.success() {
+        on_poll(&mut stdin);
+    } else {
         // A failed helper may have left a Git subprocess in its group.
+        // Its last metadata file must not start another batch of checkouts.
         let _ = leap_sys::process::kill(guard.pgid, true);
     }
-    on_poll(&mut stdin);
     if let Some(f) = follow.as_mut() { f.pump(); }
     guard.disarm();
     if leap_sys::process::received_signal() != 0 { return Err("interrupted".to_string().into()); }
