@@ -1125,6 +1125,7 @@ impl<C: Core> Elab<C> {
     /// Restore registrations shadowed by local simp attributes in the scopes being left.
     pub(crate) fn leave_local_simp_scope(&mut self, depth: usize) {
         self.m.leave_local_simp_scope(depth);
+        self.grind_norm_gen = self.grind_norm_gen.wrapping_add(1);
     }
 
     /// Lean's `elabDeclaration`: elaborate a definition, axiom or inductive declaration with its modifiers,
@@ -3473,6 +3474,24 @@ impl<C: Core> Elab<C> {
     /// extension puts its entry in the environment it makes, and taken up natively when the command commits it
     /// (`publish_pending_entries`).
     pub(super) fn pend_entry(&mut self, rec: crate::record::Record) {
+        match &rec {
+            crate::record::Record::SimpThm { set, .. }
+            | crate::record::Record::SimpUnfold { set, .. }
+            | crate::record::Record::SimpUnfoldThms { set, .. } => {
+                if *set == self.m.n("Lean.Meta.Grind.normExt") {
+                    self.grind_norm_gen = self.grind_norm_gen.wrapping_add(1);
+                }
+            }
+            crate::record::Record::Simproc { set, .. } => {
+                if *set == self.m.n("seval") {
+                    self.grind_norm_gen = self.grind_norm_gen.wrapping_add(1);
+                }
+            }
+            crate::record::Record::GrindSymbolPrio { .. } => {
+                self.grind_prio_gen = self.grind_prio_gen.wrapping_add(1);
+            }
+            _ => {}
+        }
         let layer = self.m.log_entry(&rec);
         self.new_entries.push_at(layer, rec);
     }
