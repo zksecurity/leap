@@ -8,11 +8,10 @@ import Model.ProofParts
 A generated recursor row's type follows from the recursor declarations' certificates: it reads over the recursor's universe parameters as a type convertible to the public recursor head at the generic
 levels (`recrRow_build`), and every level instance follows by instantiating the levels.
 
-Every family former's type is read as a literal Π chain over the parameters and indices (`hLit`, the premise
-`FormersLiteral` of the typed admission). The minor premise group enters as `MinorsOblig`, which holds without
-constructors (`minors_nil`); for blocks with constructors it is an open premise of the admission (`RecrCtorOblig`),
-together with the computation rules. The minor premise readings of `RecursorMinor`, which are to discharge it, cover
-recursive fields with an empty argument telescope only.
+Every family former's type is read as a literal Π chain over the parameters and indices (`hLit`). The minor premise
+group enters as `MinorsOblig`, which holds without constructors (`minors_nil`); for blocks with constructors it is
+supplied as a premise together with the computation rules. The minor premise readings of `RecursorMinor`, which are to
+discharge it, cover recursive fields with an empty argument telescope only.
 -/
 
 set_option autoImplicit false
