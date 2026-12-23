@@ -1136,6 +1136,40 @@ fn damage_kernel_image(dir: &std::path::Path) {
     fs::rename(bad, path).unwrap();
 }
 
+/// One image during a long build. The last module and its imports need
+/// no second write at shutdown, even if a later short edit misses the image.
+#[test]
+fn halfway_workspace_image() {
+    use std::fs;
+    let project = Project::temporary("App");
+    let dir = &project.0;
+    let write = |path: &str, body: &str| fs::write(dir.join(path), body).unwrap();
+    fs::create_dir(dir.join("App")).unwrap();
+    write("lean-toolchain", include_str!("../../lean-meta/lean-toolchain"));
+    write("lakefile.toml", "name = \"App\"\n[[lean_lib]]\nname = \"App\"\n");
+    let mut imports = String::from("module\n");
+    for i in 0..40 {
+        let prev = if i < 2 { String::new() } else { format!("public import App.B{}\n", i - 2) };
+        write(&format!("App/B{i}.lean"), &format!("module\n{prev}public abbrev b{i} := {i}\n"));
+        imports.push_str(&format!("public import App.B{i}\n"));
+    }
+    write("App/Test.lean", &format!("{imports}public theorem test : b0 + b39 = 39 := rfl\n"));
+    build_projected_fixture(dir, "+App.Test");
+    let root = dir.join(".cache/leap/ws-kernels");
+    let images = || fs::read_dir(&root).unwrap().map(|e| e.unwrap().path()).filter(|p| p.join("kernel.image").is_file());
+    let image = images().next().expect("a halfway image");
+    assert_eq!(images().count(), 1);
+    let tc_len = fs::read_to_string(toolchain_set().join("modules.txt")).unwrap().lines().count();
+    let sections = fs::metadata(image.join("sections.bin")).unwrap().len() as usize / 36;
+    assert!((20..40).contains(&(sections - tc_len)), "{sections} sections over {tc_len} dependencies");
+
+    fs::remove_dir_all(image).unwrap();
+    write("App/Other.lean", "module\npublic abbrev other := 1\n");
+    write("App/Test.lean", &format!("{imports}public import App.Other\npublic theorem test : b0 + b39 + other = 40 := rfl\n"));
+    build_projected_fixture(dir, "+App.Test");
+    assert_eq!(images().count(), 0);
+}
+
 #[test]
 fn shared_project_image_over_projected_dependencies() {
     use std::fs;
@@ -1145,11 +1179,12 @@ fn shared_project_image_over_projected_dependencies() {
     write("App/Warm.lean", "module\npublic import App.Seed\npublic import Lib.A\n");
     build_projected_fixture(dir, "+App.Warm");
 
-    // A shared cold capture needs 128 workspace modules. Every one refers to the
-    // dependency whose physical slot differs from its elaborator index.
+    // Two chains let the worker install a partial prefix. Every module
+    // uses the dependency whose physical slot differs from its elaborator index.
     let mut imports = String::from("module\npublic import App.Seed\n");
-    for i in 0..128 {
-        write(&format!("App/B{i}.lean"), &format!("module\npublic import Lib.A\npublic abbrev b{i} := a + {i}\n"));
+    for i in 0..40 {
+        let prev = if i < 2 { String::new() } else { format!("public import App.B{}\n", i - 2) };
+        write(&format!("App/B{i}.lean"), &format!("module\npublic import Lib.A\n{prev}public abbrev b{i} := a + {i}\n"));
         imports.push_str(&format!("public import App.B{i}\n"));
     }
     write("App/Test.lean", &format!("{imports}public theorem test : b0 + z0 = 42 := rfl\n"));
