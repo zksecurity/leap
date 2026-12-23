@@ -841,8 +841,20 @@ impl Input {
         }
         // A package registers its generated recursor names also when it omits a recursor, so a hidden block's
         // reserved name gets a copy like a hidden declaration's.
-        if self.env.taken(n) && self.views.visible(n) {
+        if self.env.decls().contains_key(&n) && self.views.visible(n) {
             return n;
+        }
+        let recursor = self.env.recursor_slot(n);
+        if let Some((parent, slot)) = recursor {
+            let selected = self.visible_constant(parent);
+            if self.views.visible(selected) && self.env.reserves_slot(selected, slot) {
+                if parent == selected {
+                    return n;
+                }
+                if let NameKey::Str(_, suffix) = self.env.name_key(n).clone() {
+                    return self.env.str_name(selected, &suffix);
+                }
+            }
         }
         // Do not relocate names crafted with the reserved `_leap_copy` component: leave them to `screen_copy_name`.
         let relocated = if has_copy_component(&self.env, n) {
@@ -851,6 +863,7 @@ impl Input {
             self.minted_prefix(n)
         };
         let exact = relocated.is_none()
+            && recursor.is_none()
             && !self.env.taken(n)
             && !(protect && crate::synthetic::is_protected(&self.env, n));
         if exact {
@@ -858,7 +871,7 @@ impl Input {
         }
         let copy = match relocated {
             Some(candidate)
-                if !self.env.taken(candidate) && !self.views.minted.contains_key(&candidate) =>
+                if recursor.is_none() && !self.env.taken(candidate) && !self.views.minted.contains_key(&candidate) =>
             {
                 candidate
             }
@@ -956,6 +969,14 @@ impl Input {
     pub fn declared(&self, n: Name) -> bool {
         let c = self.visible_constant(n);
         self.env.decls().contains_key(&c) && self.views.visible(c)
+    }
+    pub(crate) fn visible_reservation(&self, display: Name) -> bool {
+        let Some((parent, slot)) = self.env.recursor_slot(display) else { return false };
+        let selected = self.visible_constant(parent);
+        self.views.visible(selected) && self.env.reserves_slot(selected, slot)
+    }
+    pub(crate) fn declaration_display(&self, n: Name) -> Name {
+        self.views.minted.get(&n).or_else(|| self.views.copy_of.get(&n)).copied().unwrap_or(n)
     }
     /// The display name of `n`: a copy's original name, also inside the names generated from a copy (`T'.rec`).
     pub fn display_name(&mut self, n: Name) -> Name {

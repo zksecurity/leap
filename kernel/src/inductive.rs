@@ -1029,17 +1029,21 @@ fn reserved_recursor_names(input: &mut Input, names: &[Name]) -> Vec<Name> {
     recnames
 }
 fn check_recursor_names(
-    input: &Input,
+    input: &mut Input,
     recnames: &[Name],
     names: &[Name],
     ctors: &[Ctor],
 ) -> Result<()> {
     for &rn in recnames {
+        let display = input.display_name(rn);
         if input.env.taken(rn)
+            || input.declared(display) || input.visible_reservation(display)
+            || names.iter().any(|&n| input.declaration_display(n) == display)
+            || ctors.iter().any(|c| input.declaration_display(c.d.name) == display)
             || names.contains(&rn)
             || ctors.iter().any(|c| c.d.name == rn)
         {
-            return Err(Error::structured(crate::error::KernelException::AlreadyDeclared { name: rn }, "reserved recursor name collision"));
+            return Err(Error::structured(crate::error::KernelException::AlreadyDeclared { name: display }, "reserved recursor name collision"));
         }
     }
     Ok(())
@@ -2812,11 +2816,15 @@ impl Nested {
             let new = input.env.str_name(inds[0].d.name, &suffix);
             // Fresh in the environment and among the block's own declarations, as the
             // primary recursor names are (`check_recursor_names`).
+            let display = input.display_name(new);
             if input.env.taken(new)
+                || input.declared(display) || input.visible_reservation(display)
+                || inds.iter().any(|i| input.declaration_display(i.d.name) == display)
+                || self.ctors.iter().any(|c| input.declaration_display(c.d.name) == display)
                 || inds.iter().any(|i| i.d.name == new)
                 || self.ctors.iter().any(|c| c.d.name == new)
             {
-                return Err(Error::structured(crate::error::KernelException::AlreadyDeclared { name: new }, "nested recursor name collision"));
+                return Err(Error::structured(crate::error::KernelException::AlreadyDeclared { name: display }, "nested recursor name collision"));
             }
             auxrecnames.push(old);
             recmap.push((old, new));

@@ -688,10 +688,8 @@ impl Environment {
         }
         self.replace_prefix(n, base, out).expect("macro scope prefix")
     }
-    /// The installed family whose block generates a recursor named `n`: `I` for `I.rec`, and for `I.rec_k` the
-    /// block's first family `I` when `k` is at most its number of nested auxiliaries. The name belongs to that
-    /// block's package also when an export omits the recursor, so [`Environment::taken`] counts it.
-    pub(crate) fn recursor_family(&self, n: Name) -> Option<Name> {
+    /// Structural child key and slot of a possible primary or nested recursor.
+    pub(crate) fn recursor_slot(&self, n: Name) -> Option<(Name, usize)> {
         let NameKey::Str(family, part) = &self.name_keys[n as usize] else {
             return None;
         };
@@ -717,10 +715,19 @@ impl Environment {
             }
             val
         };
-        let Kind::Inductive { all, nested, .. } = &self.decls.get(family)?.kind else {
-            return None;
-        };
-        (slot == 0 || (all.first() == Some(family) && slot <= *nested)).then_some(*family)
+        Some((*family, slot))
+    }
+    pub(crate) fn reserves_slot(&self, family: Name, slot: usize) -> bool {
+        let Some(decl) = self.decls.get(&family) else { return false };
+        let Kind::Inductive { all, nested, .. } = &decl.kind else { return false };
+        slot == 0 || (all.first() == Some(&family) && slot <= *nested)
+    }
+    /// The installed family whose block generates a recursor named `n`: `I` for `I.rec`, and for `I.rec_k` the
+    /// block's first family `I` when `k` is at most its number of nested auxiliaries. The name belongs to that
+    /// block's package also when an export omits the recursor, so [`Environment::taken`] counts it.
+    pub(crate) fn recursor_family(&self, n: Name) -> Option<Name> {
+        let (family, slot) = self.recursor_slot(n)?;
+        self.reserves_slot(family, slot).then_some(family)
     }
     /// Whether a fresh declaration cannot have name `n`: a declaration has it, or it is a generated recursor name
     /// of an installed block ([`Environment::recursor_family`]).

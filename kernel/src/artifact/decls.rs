@@ -279,6 +279,7 @@ pub(super) fn read_directory(
         generated: Vec::new(),
     };
     let mut reserved = FxHashSet::default();
+    let mut children = FxHashSet::default();
     let mut block = 0;
     while block < count {
         block += 1;
@@ -288,6 +289,7 @@ pub(super) fn read_directory(
             imported,
             rows,
             &mut reserved,
+            &mut children,
             index32(block)?,
             provenance,
         )?;
@@ -303,6 +305,7 @@ impl Directory {
         imported: &[&InstalledRows],
         rows: &mut Rows,
         reserved: &mut FxHashSet<Name>,
+        children: &mut FxHashSet<Name>,
         block: u32,
         provenance: Provenance,
     ) -> Result<()> {
@@ -325,7 +328,17 @@ impl Directory {
                 return Err("invalid kernel artifact display name".into());
             }
             index32(input.env.names().len())?;
+            if input.env.has_root(display, "_nested") {
+                return Err("invalid kernel artifact display name with reserved prefix '_nested'".into());
+            }
             let generated = reader.flag()?;
+            if input.env.recursor_slot(display).is_some() {
+                if !children.insert(display) || input.declared(display) || input.visible_reservation(display) {
+                    return Err("duplicate kernel artifact declaration".into());
+                }
+            } else if generated {
+                return Err("invalid kernel artifact recursor suffix".into());
+            }
             let name = if generated {
                 let parent = reader.u32()? as usize;
                 if parent >= index {
