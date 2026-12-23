@@ -1331,13 +1331,27 @@ fn inductive_aux_rec_name_collision() {
         "def U.rec_1 : Nat := 0\n",
         "axiom V.rec_2 : Nat\n",
         "def C.rec_1 : Nat := 0\n",
+        "def S.rec_1 : Nat := 0\n",
+        "def B.rec_1 : Nat := 0\n",
     );
     let consumer = concat!(
         "import Test.Defs\n",
         "inductive T | mk (xs : List T)\n",
         "#check T\n",
+        "#check @T.rec_1\n",
+        "#check @T.casesOn\n",
+        "#check @T.mk.injEq\n",
+        "#check (sizeOf : T → Nat)\n",
+        "#check @T.sizeOf\n",
         "inductive U | mk\n",
         "inductive V | mk (xs : List V)\n",
+        "structure S where x : Nat\n",
+        "mutual\n",
+        "inductive A | mk (b : B)\n",
+        "inductive B | mk (a : A)\n",
+        "end\n",
+        "def LocalT.rec_2 : Nat := 0\n",
+        "inductive LocalT | mk (xs : List LocalT)\n",
         "coinductive C : Prop where | mk : C → C\n",
         "def cOk : Prop := C\n",
     );
@@ -1368,26 +1382,32 @@ fn inductive_aux_rec_name_collision() {
         }
     };
 
-    let extract_errors = |text: &str| -> Vec<String> {
+    let extract_errors = |text: &str, ws: &std::path::Path| -> Vec<String> {
+        let prefix = format!("{}/", ws.display());
         text.lines()
             .filter_map(|s| {
                 let rest = s.strip_prefix("error: ")?;
-                let (_, msg) = rest.split_once(": ")?;
-                Some(msg.to_owned())
+                if rest == "build failed" {
+                    return None;
+                }
+                Some(rest.replace(&prefix, ""))
             })
             .collect()
     };
-    let expected_plain = [
-        "AddConstAsyncResult.commitConst: constant has kind Lean.ConstantKind.defn but expected Lean.ConstantKind.recursor",
-        "AddConstAsyncResult.commitConst: constant has kind Lean.ConstantKind.defn but expected Lean.ConstantKind.recursor",
-        "AddConstAsyncResult.commitConst: constant has kind Lean.ConstantKind.axiom but expected Lean.ConstantKind.recursor",
-    ];
-    let expected_mod = [
-        "AddConstAsyncResult.commitConst: constant has kind Lean.ConstantKind.axiom but expected Lean.ConstantKind.recursor",
-        "AddConstAsyncResult.commitConst: constant has kind Lean.ConstantKind.defn but expected Lean.ConstantKind.recursor",
-    ];
+    let extract_info = |text: &str, ws: &std::path::Path| -> Vec<String> {
+        let prefix = format!("{}/", ws.display());
+        text.lines()
+            .filter_map(|s| {
+                let rest = s.strip_prefix("info: ")?.replace(&prefix, "");
+                if !rest.starts_with("Test/") || rest.contains("PANIC at ") {
+                    return None;
+                }
+                Some(rest)
+            })
+            .collect()
+    };
 
-    // 1. Verify stock Lean produces the exact same errors on both files.
+    // 1. Verify stock Lean's errors (file, line, column, message) and post-error state probes.
     let ws_stock = root.join("stock");
     write_ws(&ws_stock);
     let lake = elan.join("toolchains").join(toolchain).join("bin/lake");
@@ -1404,15 +1424,17 @@ fn inductive_aux_rec_name_collision() {
     let s_use = run_lake("Test.Use");
     assert!(!s_use.status.success(), "stock Test.Use unexpectedly succeeded");
     let s_use_out = format!("{}\n{}", String::from_utf8_lossy(&s_use.stdout), String::from_utf8_lossy(&s_use.stderr));
-    assert_eq!(extract_errors(&s_use_out), expected_plain, "stock Test.Use:\n{s_use_out}");
-    assert!(s_use_out.contains("T : Type"), "stock Test.Use:\n{s_use_out}");
+    let s_use_errors = extract_errors(&s_use_out, &ws_stock);
+    let s_use_info = extract_info(&s_use_out, &ws_stock);
+    assert_eq!(s_use_errors.len(), 9, "stock Test.Use:\n{s_use_out}");
 
     let s_mod = run_lake("Test.ModUse");
     assert!(!s_mod.status.success(), "stock Test.ModUse unexpectedly succeeded");
     let s_mod_out = format!("{}\n{}", String::from_utf8_lossy(&s_mod.stdout), String::from_utf8_lossy(&s_mod.stderr));
-    assert_eq!(extract_errors(&s_mod_out), expected_mod, "stock Test.ModUse:\n{s_mod_out}");
+    let s_mod_errors = extract_errors(&s_mod_out, &ws_stock);
+    assert_eq!(s_mod_errors.len(), 2, "stock Test.ModUse:\n{s_mod_out}");
 
-    // 2. Verify Leap matches stock on both files.
+    // 2. Verify Leap matches stock's exact error lines (including positions) and probes on both files.
     let ws_leap = root.join("leap");
     write_ws(&ws_leap);
     let run_leap = |target: &str| {
@@ -1432,11 +1454,11 @@ fn inductive_aux_rec_name_collision() {
     let l_use = run_leap("Test.Use");
     assert!(!l_use.status.success(), "leap Test.Use unexpectedly succeeded");
     let l_use_out = format!("{}\n{}", String::from_utf8_lossy(&l_use.stdout), String::from_utf8_lossy(&l_use.stderr));
-    assert_eq!(extract_errors(&l_use_out), expected_plain, "leap Test.Use:\n{l_use_out}");
-    assert!(l_use_out.contains("T : Type"), "leap Test.Use:\n{l_use_out}");
+    assert_eq!(extract_errors(&l_use_out, &ws_leap), s_use_errors, "leap Test.Use:\n{l_use_out}");
+    assert_eq!(extract_info(&l_use_out, &ws_leap), s_use_info, "leap Test.Use:\n{l_use_out}");
 
     let l_mod = run_leap("Test.ModUse");
     assert!(!l_mod.status.success(), "leap Test.ModUse unexpectedly succeeded");
     let l_mod_out = format!("{}\n{}", String::from_utf8_lossy(&l_mod.stdout), String::from_utf8_lossy(&l_mod.stderr));
-    assert_eq!(extract_errors(&l_mod_out), expected_mod, "leap Test.ModUse:\n{l_mod_out}");
+    assert_eq!(extract_errors(&l_mod_out, &ws_leap), s_mod_errors, "leap Test.ModUse:\n{l_mod_out}");
 }

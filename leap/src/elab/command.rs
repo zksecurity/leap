@@ -2012,7 +2012,7 @@ impl<C: Core> Elab<C> {
                 for &t in &types {
                     let mut i = 1usize;
                     loop {
-                        let aux_rec = me.m.st().names.str(t, &format!("rec_{i}"));
+                        let Some(aux_rec) = me.m.st_ref().names.find_str(t, &format!("rec_{i}")) else { break };
                         let Some(c) = me.m.find_kernel(aux_rec) else { break };
                         let found_kind = match c.kind {
                             crate::env::Kind::Rec { .. } => None,
