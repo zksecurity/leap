@@ -2777,12 +2777,20 @@ fn build_module_data<C: Core>(rt: &mut Rt<H<C>>, m: Name, id: ModuleId, level: O
     root.set_scalar_field::<u8>(7, 0, is_module as u8);
     let source = if level.is_some() { ModuleDataSource::Build(m) } else { ModuleDataSource::Ir(m, id) };
     let d = State::of(module_data_external(rt, source, level == Some(OLeanLevel::Private), root.persist()));
-    rt.host.exts.build_data.insert((m.0, level), d.clone());
-    // A module Lake precompiles runs from its native code in its importers; skip loading Section::Ir otherwise.
     let text = rt.elab().m.st_ref().names.display(m);
-    if super::precompiled::is_precompiled(&text)
+    let content = rt.host.exts.artifacts.module_names.ids.get(text.as_str())
+        .and_then(|id| rt.host.exts.artifacts.module_entries_content.get(id))
+        .copied();
+    // Only cache `ModuleData` once the build module's entries have been installed: zygote pre-warming
+    // builds environments for unpublished targets whose workspace imports are not built yet, and
+    // caching a pre-build placeholder would skip `precompiled::load` once those imports finish.
+    if content.is_some() {
+        rt.host.exts.build_data.insert((m.0, level), d.clone());
+    }
+    // A module Lake precompiles runs from its native code in its importers; skip loading Section::Ir otherwise.
+    if let Some(content) = content
+        && super::precompiled::is_precompiled(&text)
         && let Some(decls) = module_ir_entries(rt, &text, "Lean.IR.declMapExt")
-        && let Some(&content) = rt.host.exts.artifacts.module_names.ids.get(text.as_str()).and_then(|id| rt.host.exts.artifacts.module_entries_content.get(id))
     {
         let n = super::syntax::lean_name_owned(&mut rt.host, m);
         let exports = super::precompiled::exports(module_private_entries(rt, &text, "Lean.exportAttr"));
