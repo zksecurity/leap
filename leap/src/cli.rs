@@ -8518,6 +8518,19 @@ fn stream_poll_interval(elapsed: std::time::Duration, since_activity: std::time:
     }
 }
 
+/// What [`run_build_streaming`] made of a module's row, with the row's index. A row that a build writes as it runs is
+/// final once the module was built. One taken from the cache is not: a cached module that cannot be restored is built
+/// after all, with other messages or none. What such a row has to tell waits for the build's final rows.
+#[derive(Clone, Copy)]
+enum SeenRow {
+    /// Shown, and final.
+    Final,
+    /// Shown as cached, with nothing to tell.
+    Cached(usize),
+    /// Cached with messages or warnings, and not shown.
+    Held(usize),
+}
+
 /// Run a child `leap-elab build` process in a managed process group while streaming completed module
 /// rows live from `out/progress.jsonl` (multi-lane builds) or `out/status.jsonl` (single-lane builds).
 #[allow(clippy::too_many_arguments)]
@@ -8555,15 +8568,13 @@ fn run_build_streaming(
     let mut progress_offset: u64 = 0;
     let mut status_offset: u64 = 0;
     let mut seen: usize = 0;
-    // Each module whose row was shown, and whether that row took it from the cache: a cached module that could not be
-    // restored is built after all, and its row then shows how that ended.
-    let mut seen_modules: rustc_hash::FxHashMap<String, bool> = Default::default();
+    let mut seen_modules: rustc_hash::FxHashMap<String, SeenRow> = Default::default();
     let mut failed: Vec<String> = Vec::new();
     let started = std::time::Instant::now();
     let mut last_activity = started;
     let mut startup_noted = false;
 
-    let drain_file = |path: &Path, offset: &mut u64, seen: &mut usize, seen_modules: &mut rustc_hash::FxHashMap<String, bool>, failed: &mut Vec<String>, startup_noted: &mut bool| {
+    let drain_file = |path: &Path, offset: &mut u64, seen: &mut usize, seen_modules: &mut rustc_hash::FxHashMap<String, SeenRow>, failed: &mut Vec<String>, startup_noted: &mut bool| {
         let Ok(mut f) = std::fs::File::open(path) else { return };
         if f.seek(SeekFrom::Start(*offset)).is_err() { return; }
         let mut buf = String::new();
@@ -8576,13 +8587,28 @@ fn run_build_streaming(
             if let Ok(row) = serde_json::from_str::<serde_json::Value>(line) {
                 if let Some(module) = row["module"].as_str() {
                     let cached = row["cached"] == true;
-                    match seen_modules.get(module) {
-                        None => *seen += 1,
-                        Some(true) if !cached => {}
+                    let tells = || {
+                        plan_warnings.contains_key(module.replace(['«', '»'], "").as_str())
+                            || std::fs::metadata(out.join(format!("{module}.messages"))).is_ok_and(|m| m.len() > 0)
+                    };
+                    let index = match seen_modules.get(module) {
+                        None => {
+                            *seen += 1;
+                            index_offset + *seen
+                        }
+                        Some(&SeenRow::Held(index)) => index,
+                        Some(&SeenRow::Cached(index)) if !cached || tells() => index,
                         Some(_) => continue,
-                    }
-                    seen_modules.insert(module.to_owned(), cached);
-                    failed.extend(emit_status_row(display_root, files, &plan_warnings, out, &row, index_offset + *seen, total, cfg, is_deps, scope));
+                    };
+                    let live = path == progress_path;
+                    let now = match (live && cached, live && cached && tells()) {
+                        (_, true) => SeenRow::Held(index),
+                        (true, false) => SeenRow::Cached(index),
+                        (false, false) => SeenRow::Final,
+                    };
+                    seen_modules.insert(module.to_owned(), now);
+                    if matches!(now, SeenRow::Held(_)) { continue; }
+                    failed.extend(emit_status_row(display_root, files, &plan_warnings, out, &row, index, total, cfg, is_deps, scope));
                 } else if let Some(msg) = format_phase_progress(&row) {
                     *startup_noted = true;
                     log_progress(cfg, &msg);
@@ -10801,7 +10827,9 @@ fn quiet_build_with_poll(
 /// alone ends the run after a grace period, and this process's end, the run. Its exit status is the command's.
 fn rerun_past_cache_misses() -> i32 {
     use std::os::unix::process::{CommandExt, ExitStatusExt};
-    let evict = std::env::temp_dir().join(format!("leap-cache-evict-{}", unique_suffix()));
+    // Absolute: the processes it starts run in other directories.
+    let evict = std::path::absolute(std::env::temp_dir().join(format!("leap-cache-evict-{}", unique_suffix())))
+        .unwrap_or_else(|e| fail(&format!("the directory for temporary files: {e}")));
     crate::build::partial::forget_failures(&evict);
     let mut argv = std::env::args_os();
     let arg0 = argv.next().expect("the command's name");

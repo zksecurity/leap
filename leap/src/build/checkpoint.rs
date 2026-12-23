@@ -3022,7 +3022,8 @@ impl<'a> Zygote<'a> {
     ///
     /// The baselines were chosen for the modules that were to be built then ([`resolve_kernel_baseline`]). A withdrawn
     /// module may be built now as well, and see the private part of a module whose baseline is installed: a build with
-    /// baselines ends here and runs again without them.
+    /// baselines ends here and runs again without them. No cached module is built after all elsewhere: a lane's modules
+    /// are those that were to be built.
     fn withdraw_stale_install(&mut self, k: usize) {
         if self.baseline_overrides.iter().any(Option::is_some) {
             super::partial::restart_without_baselines(&self.layout.names[k]);
@@ -3053,6 +3054,8 @@ impl<'a> Zygote<'a> {
             self.needs_verify[m] = false;
             self.published[m] = None;
             self.published_rows[m] = None;
+            let messages = self.cx.out.join(format!("{}.messages", self.layout.names[m]));
+            super::recovery::remove_if_present(&messages).required("remove", || messages.clone());
             self.published_on_stand_ins[m] = None;
             if self.stripe.published(m) {
                 self.stripe.unpublish(m);

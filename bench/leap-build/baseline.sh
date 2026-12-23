@@ -118,14 +118,16 @@ def artifact(name):
     rows = [json.loads(l) for l in (proj / ".lake/leap/build/status.jsonl").open()]
     return next(r["artifact"] for r in rows if r["module"] == f"Proj.{name}")
 
-def spoil_stamp(present, early):
+def spoil_stamp(present, early, messages=None):
     entries = [p for p in (work / "home/.cache/leap/index").rglob("*") if p.is_file() and present in p.read_text()]
     assert present != early and entries, "no cache entry names Stamp's artifact"
     for p in entries:
-        p.write_text(p.read_text().replace(present, early))
+        entry = json.loads(p.read_text().replace(present, early))
+        if messages: entry["messages"] = messages
+        p.write_text(json.dumps(entry))
 
-def run(stamp, *targets):
-    return subprocess.run(["leap", "build", "--no-cache", "--offline", *targets], executable=leap, cwd=proj, env=dict(os.environ, STAMP=stamp), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+def run(stamp, *args, cwd=proj, tmp=os.environ.get("TMPDIR", "/tmp")):
+    return subprocess.run(["leap", *args], executable=leap, cwd=cwd, env=dict(os.environ, STAMP=stamp, TMPDIR=tmp), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
 def secret(n):
     return f"module\nnoncomputable def secret : Nat := {n}\npublic theorem open_ (n : Nat) : n + 0 = n := Nat.add_zero n\n"
@@ -156,19 +158,27 @@ expect("one more definition in Under", build("under"), ["Sees", "Stamp", "Under"
 # so does the build.
 spoil_stamp(artifact("Stamp"), early)
 edited("Also", "module\npublic import Proj.Stamp\n")
-out = run("2", "Proj.Sees", "Proj.Also")
+out = run("2", "build", "--no-cache", "--offline", "Proj.Sees", "Proj.Also")
 assert out.returncode == 1 and "- Proj.Sees" in out.stdout, f"a module's failure after its restore was not told: {out.stdout}"
 print("baseline: a cached module that fails when it is built again: the build failed")
 (proj / "Proj/Sees.lean").unlink()
+
+# The entry also has a warning, which Stamp's build does not give: the build has none to tell or to fail on.
+spoil_stamp(artifact("Stamp"), early, "1:0: warning: stale\n")
+edited("Also", "module\npublic import Proj.Stamp\npublic theorem also : 0 = 0 := rfl\n")
+out = run("4", "build", "--no-cache", "--offline", "--wfail", "Proj.Stamp", "Proj.Also")
+assert out.returncode == 0 and "stale" not in out.stdout, f"a warning of a module's earlier build was told: {out.stdout}"
+print("baseline: a cached module with a warning, built again without one: no warning")
 (proj / "Proj/Also.lean").unlink()
 
 # Use finds Hides cached over the earlier Secret, its baseline. No module to build sees Secret privately, until Stamp
-# cannot be restored: Watch must see the present Secret.
+# cannot be restored: Watch must see the present Secret. The command names its files relative to another directory.
 spoil_stamp(artifact("Stamp"), early)
 edited("Use", use(1))
-out = run("3")
+out = run("3", "-d", "proj", "build", "--no-cache", "--offline", cwd=work, tmp=".")
 assert out.returncode == 0, f"Watch was built over an earlier Secret: {out.stdout}"
 assert out.stdout.count("Proj.Stamp could not be restored") == 1, out.stdout
+assert not [p for d in (work, proj) for p in d.glob("leap-cache-evict-*")], "the command left its files"
 print("baseline: a module that cannot be restored over a baseline: built again over the present artifacts")
 edited("Use", use(2))
 expect("then an edit above", build("after the restart"), ["Use"])
