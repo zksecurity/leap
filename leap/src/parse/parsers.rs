@@ -835,7 +835,7 @@ impl Parsers {
             (ty == self.c.parser, p)
         } else if ty == self.c.descr || ty == self.c.trailing_descr {
             let val = val.expect("parser description");
-            let p = if src.boot().is_some() {
+            let r = if src.boot().is_some() {
                 let descr = if in_boot {
                     let mut bsrc = src.builtin();
                     let mut e = Eval::new(&mut bsrc, &mut self.g, &self.k, &mut self.memo);
@@ -849,19 +849,18 @@ impl Parsers {
                     self.failures.append(&mut e.failures);
                     r
                 };
-                match descr {
-                    Ok(descr) => self.compile_descr(src, cats, descr)?,
-                    Err(_) if src.runs_lean() => self.eval(src, |e| e.lean_parser(decl, Vec::new()))?,
-                    Err(e) => return Err(e),
-                }
+                descr.and_then(|descr| self.compile_descr(src, cats, descr))
             } else {
-                let r = self.eval(src, |e| e.eval(&Rc::new(Vec::new()), val))
-                    .and_then(|v| self.compile(src, cats, v));
-                match r {
-                    Ok(p) => p,
-                    Err(_) if src.runs_lean() => self.eval(src, |e| e.lean_parser(decl, Vec::new()))?,
-                    Err(e) => return Err(e),
+                self.eval(src, |e| e.eval(&Rc::new(Vec::new()), val))
+                    .and_then(|v| self.compile(src, cats, v))
+            };
+            let p = match r {
+                Ok(p) => p,
+                Err(err) if !in_boot && src.runs_lean() => {
+                    self.failures.push((decl, err));
+                    self.eval(src, |e| e.lean_parser(decl, Vec::new()))?
                 }
+                Err(e) => return Err(e),
             };
             (ty == self.c.descr, p)
         } else {

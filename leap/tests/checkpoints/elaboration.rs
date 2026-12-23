@@ -1330,6 +1330,11 @@ def discardAtom : String :=
 @[term_parser] def descrTerm : ParserDescr :=
   .node `descrTerm maxPrec (.symbol (dbg_trace "descr atom"; "descr_term"))
 @[macro descrTerm] def expandDescrTerm : Macro := fun _ => `(4)
+
+def macroConst : Nat := dbg_trace "macro const"; 1
+macro "use_macro_const" : term => do
+  let _ := macroConst
+  `(1)
 "#;
     let cmds_src = r#"import ImpureParity.Defs
 #eval inner + inner
@@ -1352,6 +1357,7 @@ def bumpEscaping : IO Nat := unsafe do
   return n
 #eval bumpEscaping
 #eval bumpEscaping
+example : use_macro_const + use_macro_const = 2 := rfl
 "#;
     let use1_src = r#"import ImpureParity.Defs
 example : traced_term = 1 := rfl
@@ -1413,6 +1419,7 @@ example : descr_term = 4 := rfl
         assert_eq!(log.matches("traced atom").count(), 3, "{name}: traced atom (Defs + Use1 + Use2):\n{log}");
         assert_eq!(log.matches("indirect atom").count(), 3, "{name}: indirect atom (Defs + Use1 + Use2):\n{log}");
         assert_eq!(log.matches("discarded let").count(), 0, "{name}: dead let must not print:\n{log}");
+        assert_eq!(log.matches("macro const").count(), 2, "{name}: macro expanded twice in one command:\n{log}");
     }
     let (_, leap_log) = &logs[1];
     assert!(leap_log.contains("Built ImpureParity.Use1") && leap_log.contains("Built ImpureParity.Use2"), "{leap_log}");

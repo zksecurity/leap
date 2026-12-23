@@ -300,6 +300,11 @@ pub struct MetaHost<C: Core> {
     /// Per-imported-module cache of declarations carrying `@[extern]`, `@[implemented_by]`,
     /// `@[init]`, or `@[builtin_init]`.
     runtime_attr_decls: FxHashMap<crate::name::Name, rustc_hash::FxHashSet<crate::name::Name>>,
+    /// Cached extension indices for the 4 runtime-attribute `ParametricAttribute` extensions.
+    runtime_attr_pext_idxs: Option<[Option<usize>; 4]>,
+    /// Cached local declarations carrying runtime attributes in the current module, keyed by
+    /// the 4 extensions' ordinary state addresses.
+    current_mod_runtime_attrs: Option<([Option<usize>; 4], rustc_hash::FxHashSet<crate::name::Name>)>,
     /// The `Core.State` reference of the Lean code running the native elaborator, whose macro scopes a Lean
     /// tactic the native elaborator runs in turn continues. A shared cell: the native elaborator reads it through the
     /// meta layer's own handle (`Meta::get`) while a primitive's `&mut Rt` is live, which a store through that
@@ -649,6 +654,9 @@ impl<C: Core> Host for MetaHost<C> {
         proof_worker::Owners::resume(rt)
     }
     fn can_hold_local_handles(&self) -> bool { self.has_elab() }
+    fn is_native_const(rt: &Rt<Self>, f: u32) -> bool {
+        rt.has_image_native(f) || rt.function_image_name(f).is_some_and(toolchain_module)
+    }
     fn cell_context(rt: &Rt<Self>) -> &usize { env::cell_context(rt) }
     /// Printed output goes into the message lines of the module elaborating.
     fn console(rt: &mut Rt<Self>, fd: i32, b: &[u8]) -> std::io::Result<()> {
@@ -2894,6 +2902,8 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         lean_parsers: Vec::new(),
         current_mod_parsers: FxHashMap::default(),
         runtime_attr_decls: FxHashMap::default(),
+        runtime_attr_pext_idxs: None,
+        current_mod_runtime_attrs: None,
     };
     let setup = |rt: &mut Rt<MetaHost<C>>| {
         rt.over_typed("leap.macro.expandMacro?", m_expand_macro::<C>());
@@ -3498,8 +3508,10 @@ impl<C: Core> Meta<C> {
         let (current, next) = scope.current_and_next();
         let ctx = self.macro_context(stx.clone(), current);
         let st = Obj::<lean_rt::views::MacroState>::new(Obj::<lean_rt::view::Nat>::small(next), Obj::list_of(std::iter::empty()), Obj::list_of(std::iter::empty()));
-        let r = self.rt.call_values(f, vec![Value::Obj(stx.clone().erase()), Value::Obj(ctx.erase()), Value::Obj(st.erase())])
-            .map_err(|Trap(t)| MacroError { message: format!("meta layer: {t}"), at: None })?;
+        let temp_scope = self.rt.push_temp_const_scope();
+        let r = self.rt.call_values(f, vec![Value::Obj(stx.clone().erase()), Value::Obj(ctx.erase()), Value::Obj(st.erase())]);
+        self.rt.pop_temp_const_scope(temp_scope);
+        let r = r.map_err(|Trap(t)| MacroError { message: format!("meta layer: {t}"), at: None })?;
         let r: Obj<MacroResult> = r.downcast().map_err(|t| MacroError { message: format!("meta layer: {t}"), at: None })?;
         let (value, state) = match r.borrow().view() {
             StateResultView::Ok(v) => (Ok(v.field0()), v.field1()),
@@ -3939,6 +3951,7 @@ pub fn enter_module<C: Core>(e: &Elab<C>, view: &[(crate::name::Name, bool)], or
     if let Some(mut m) = Meta::<C>::enter_alone() {
         m.rt.clear_temp_consts();
         m.rt.host.current_mod_parsers.clear();
+        m.rt.host.current_mod_runtime_attrs = None;
         env::enter_module_names(&mut m.rt, &e.m.st_ref().names, view, order, |module| e.m.loads_module(module));
     }
 }

@@ -58,6 +58,10 @@ impl<H: Host> Rt<H> {
 
 pub type Prim<H> = fn(&mut Rt<H>, &[u64]) -> R<u64>;
 
+/// Bit set in `Entry::Prim`'s ownership mask when the primitive has `Effect::Always` and must
+/// bump `effect_epoch` on each fast-path call without falling back to `Entry::Slow`.
+const PRIM_EFFECT_BIT: u64 = 1u64 << 63;
+
 /// How a call from IR runs a function. (`rc-check` builds call through [`Rt::call`], which checks borrowed arguments.)
 #[cfg_attr(feature = "rc-check", allow(dead_code))]
 pub(crate) enum Entry<H: Host> {
@@ -66,7 +70,7 @@ pub(crate) enum Entry<H: Host> {
     /// From its body.
     Ir(&'static Prog),
     /// A primitive, with the arguments it receives owned and the interpreter releases after it (bit `i` for argument
-    /// `i`).
+    /// `i`, and [`PRIM_EFFECT_BIT`] when it has `Effect::Always`).
     Prim(Prim<H>, u64),
     /// A constant's persistent value, once computed.
     Const(u64),
@@ -1313,6 +1317,9 @@ pub trait Host: Sized {
     fn share_cell_value(_: &mut Rt<Self>, _: Ref<'_>) -> R<Obj> { trap("runtime-local initialized value") }
     /// Whether an already-persistent global constant is pure-immutable (no Promise, unstable Task, or host version handle).
     fn check_global_constant(_: &mut Rt<Self>, _value: Ref<'_>) -> bool { true }
+    /// Whether constant `f` comes from a module that stock Lean runs natively (so its 0-arg constants
+    /// are initialized once per process and never scoped as `ConstTemp`).
+    fn is_native_const(_: &Rt<Self>, _f: u32) -> bool { false }
     fn ext_tag(rt: &mut Rt<Self>, o: Ref<'_>) -> R<usize>;
     /// Field `i` of an external object, as a value the object keeps alive.
     fn ext_proj<'a>(rt: &mut Rt<Self>, o: Ref<'a>, i: usize) -> R<Ref<'a>>;
@@ -2835,10 +2842,16 @@ impl<H: Host> Rt<H> {
         } else {
             self.call_metered_primitive(f, pf, args)
         };
-        while owned != 0 {
-            // SAFETY: `owned` marks parameters passed owned to an `Own::Borrow` primitive.
-            drop(unsafe { Obj::from_word(args[owned.trailing_zeros() as usize]) });
-            owned &= owned - 1;
+        if owned != 0 {
+            if (owned as i64) < 0 {
+                crate::obj::mark_effect();
+                owned &= !PRIM_EFFECT_BIT;
+            }
+            while owned != 0 {
+                // SAFETY: `owned` marks parameters passed owned to an `Own::Borrow` primitive.
+                drop(unsafe { Obj::from_word(args[owned.trailing_zeros() as usize]) });
+                owned &= owned - 1;
+            }
         }
         if result.is_ok() {
             self.frames.pop();
@@ -3628,10 +3641,9 @@ impl<H: Host> Rt<H> {
     fn resolve_primitive_entry(&mut self, f: u32) {
         let fun = &self.fns[f as usize];
         let Some((p, own)) = fun.kind.as_prim() else { return };
-        if fun.effect { return; }
         if !matches!(self.entry[f as usize], Entry::Slow) { return; }
         let Some(h) = &fun.head else { return };
-        if h.params.len() > 64 { return; }
+        if h.params.len() > 63 { return; }
         let mut owned = 0u64;
         if own == Own::Borrow {
             for (i, p) in h.params.iter().enumerate() {
@@ -3639,6 +3651,9 @@ impl<H: Host> Rt<H> {
                     owned |= 1 << i;
                 }
             }
+        }
+        if fun.effect {
+            owned |= PRIM_EFFECT_BIT;
         }
         self.entry[f as usize] = Entry::Prim(p, owned);
     }
@@ -3699,6 +3714,7 @@ impl<H: Host> Rt<H> {
             };
             if own == Own::Borrow {
                 if let Entry::Prim(_, mut owned) = self.entry[f as usize] {
+                    owned &= !PRIM_EFFECT_BIT;
                     while owned != 0 {
                         let i = owned.trailing_zeros() as usize;
                         // SAFETY: `owned` marks parameters passed owned to an `Own::Borrow` primitive.
@@ -4126,7 +4142,7 @@ impl<H: Host> Rt<H> {
         } else {
             None
         };
-        if !is_init {
+        if !is_init && !H::is_native_const(self, f) {
             let mut had_effect = crate::obj::effect_epoch() != effect_before
                 || crate::obj::addr_uses() != addr_before;
             if !had_effect

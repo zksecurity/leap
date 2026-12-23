@@ -14947,10 +14947,13 @@ lean_rt::prim! {
 /// interpreter failures remain traps.
 pub(super) fn eval_const_at<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_, lean::Name>) -> R<Obj> {
     // The functions it runs take their IR from `env` when the runtime lacks it (`Host::resolve`).
+    let same_env = rt.host.eval_envs.last().is_some_and(|e| e.ref_handle().addr() == env.addr());
     rt.host.eval_envs.push(State::of(env));
-    let scope = rt.push_temp_const_scope();
+    let scope = (!same_env).then(|| rt.push_temp_const_scope());
     let r = eval_const_in(rt, env, n);
-    rt.pop_temp_const_scope(scope);
+    if let Some(scope) = scope {
+        rt.pop_temp_const_scope(scope);
+    }
     rt.host.eval_envs.pop();
     if let Ok(ref out) = r && out.borrow().tag() == 1 {
         record_current_mod_parser(rt, n, out.borrow().field(0));
@@ -15568,21 +15571,80 @@ pub(super) fn has_runtime_attr<C: Core>(rt: &mut Rt<H<C>>, decl: Name) -> R<bool
         "Lean.regularInitAttr",
         "Lean.builtinInitAttr",
     ];
-    let lean_n = super::syntax::lean_name_owned(&mut rt.host, decl);
-    if let Some(f) = rt.find_name(lean_n.borrow()) {
-        if rt.inits.contains_key(&f) || rt.uninitialized.contains_key(&f) {
-            return Ok(true);
-        }
-        if rt.fns[f as usize].head.as_ref().is_some_and(|h| h.is_extern()) {
-            return Ok(true);
-        }
-    }
     let Some(owner) = rt.elab().m.defining_module_of(decl) else {
         return Ok(false);
     };
     let current = rt.elab().module;
     if owner == current {
+        let idxs = match rt.host.runtime_attr_pext_idxs {
+            Some(idxs) => idxs,
+            None => {
+                let idxs = [
+                    pext_idx_by_name(rt, RUNTIME_ATTR_EXTS[0])?,
+                    pext_idx_by_name(rt, RUNTIME_ATTR_EXTS[1])?,
+                    pext_idx_by_name(rt, RUNTIME_ATTR_EXTS[2])?,
+                    pext_idx_by_name(rt, RUNTIME_ATTR_EXTS[3])?,
+                ];
+                rt.host.runtime_attr_pext_idxs = Some(idxs);
+                idxs
+            }
+        };
         let env = environment(rt, current)?;
+        let mut states: [Option<State>; 4] = [None, None, None, None];
+        let mut all_ordinary = true;
+        for (slot, idx_opt) in idxs.iter().enumerate() {
+            let Some(idx) = *idx_opt else { continue; };
+            match ordinary_ext_state(rt, env.ref_handle(), idx)? {
+                Some(st) => states[slot] = st,
+                None => {
+                    all_ordinary = false;
+                    break;
+                }
+            }
+        }
+        if all_ordinary {
+            let addrs = [
+                states[0].as_ref().map(|s| s.addr()),
+                states[1].as_ref().map(|s| s.addr()),
+                states[2].as_ref().map(|s| s.addr()),
+                states[3].as_ref().map(|s| s.addr()),
+            ];
+            if addrs == [None, None, None, None] {
+                return Ok(false);
+            }
+            if let Some((cached_addrs, set)) = &rt.host.current_mod_runtime_attrs
+                && *cached_addrs == addrs
+            {
+                return Ok(set.contains(&decl));
+            }
+            let mut set = rustc_hash::FxHashSet::default();
+            for st in states.into_iter().flatten() {
+                // `ParametricAttribute` local state is `(List Entry, NameMap α)` where each entry
+                // is `(Name, _)` (or `Name` for `SimplePersistentEnvExtension`).
+                let payload = st.ref_handle().field(1);
+                if payload.is_scalar() || payload.num_objs() < 1 {
+                    continue;
+                }
+                let mut list = payload.field(0);
+                while !list.is_scalar() {
+                    let item = list.field(0);
+                    let name_opt = item.downcast::<lean::Name>().ok().or_else(|| {
+                        (!item.is_scalar() && item.num_objs() >= 1)
+                            .then(|| item.field(0).downcast::<lean::Name>().ok())
+                            .flatten()
+                    });
+                    if let Some(entry_name) = name_opt {
+                        let native = super::syntax::native_name_ref(&mut rt.host, entry_name);
+                        set.insert(native);
+                    }
+                    list = list.field(1);
+                }
+            }
+            let found = set.contains(&decl);
+            rt.host.current_mod_runtime_attrs = Some((addrs, set));
+            return Ok(found);
+        }
+        let lean_n = super::syntax::lean_name_owned(&mut rt.host, decl);
         if lean_rt::calls::lcnf_get_implemented_by(rt, env.ref_handle().to_owned(), lean_n.clone())?
             .borrow()
             .get()
@@ -15592,28 +15654,6 @@ pub(super) fn has_runtime_attr<C: Core>(rt: &mut Rt<H<C>>, decl: Name) -> R<bool
         }
         if regular_init_fn(rt, env.ref_handle(), lean_n.borrow())? {
             return Ok(true);
-        }
-        for ext_name in ["Lean.externAttr", "Lean.builtinInitAttr"] {
-            let Some(idx) = pext_idx_by_name(rt, ext_name)? else { continue; };
-            let Some(Some(state)) = ordinary_ext_state(rt, env.ref_handle(), idx)? else { continue; };
-            // `ParametricAttribute` local state is `(List Name, NameMap α)`.
-            let payload = state.ref_handle().field(1);
-            if payload.is_scalar() || payload.num_objs() < 1 {
-                continue;
-            }
-            let mut list = payload.field(0);
-            while !list.is_scalar() {
-                let item = list.field(0);
-                let name_opt = item.downcast::<lean::Name>().ok().or_else(|| {
-                    (!item.is_scalar() && item.num_objs() >= 1)
-                        .then(|| item.field(0).downcast::<lean::Name>().ok())
-                        .flatten()
-                });
-                if let Some(entry_name) = name_opt && lean_rt::name::eq(entry_name, lean_n.borrow()) {
-                    return Ok(true);
-                }
-                list = list.field(1);
-            }
         }
         return Ok(false);
     }

@@ -368,8 +368,19 @@ pub fn run_parser_fn<C: Core>(e: &mut Elab<C>, h: u32, input: &str, file: &str, 
         LeanParserSlot::Lazy { forced: Some((module, obj)), .. } if *module == current_module => obj.clone(),
         LeanParserSlot::Lazy { decl, .. } => {
             let decl = *decl;
+            let effect_before = lean_rt::obj::effect_epoch();
+            let addr_before = lean_rt::obj::addr_uses();
+            let impure_before = lean_rt::obj::impure_epoch();
             let obj = eval_parser_decl(rt, decl, &[])?;
-            rt.host.lean_parsers[h as usize] = LeanParserSlot::Lazy { decl, forced: Some((current_module, obj.clone())) };
+            let had_effect = lean_rt::obj::effect_epoch() != effect_before
+                || lean_rt::obj::addr_uses() != addr_before
+                || (lean_rt::obj::impure_epoch() != impure_before && obj.borrow().contains_new_mutable_cell());
+            if had_effect {
+                rt.host.lean_parsers[h as usize] = LeanParserSlot::Lazy { decl, forced: Some((current_module, obj.clone())) };
+            } else {
+                obj.mark_persistent();
+                rt.host.lean_parsers[h as usize] = LeanParserSlot::Ready(obj.clone());
+            }
             obj
         }
     };

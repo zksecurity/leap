@@ -395,6 +395,12 @@ impl<H: Host> Rt<H> {
         st.image_of(self.fns.quick_decl_addr(f as usize)?)
     }
 
+    /// The name of the imported image that owns `f`'s IR declaration, if `f` came from one.
+    pub fn function_image_name(&self, f: u32) -> Option<&str> {
+        let i = self.prepared_image(f)?;
+        Some(&self.prepared.as_ref()?.images[i as usize].name)
+    }
+
     /// `f`'s code from the store, if it has it for the images loaded.
     pub(crate) fn prepared_code(&mut self, f: u32) -> Option<Prog> {
         if self.trace || self.profile.is_some() {
