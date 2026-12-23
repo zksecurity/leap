@@ -3692,6 +3692,25 @@ impl Workspace {
         }
     }
 
+    /// Recompute the reachable missing sources after each batch, always under the
+    /// workspace lock. Leave an unchanged checkout to Lake rather than looping.
+    fn fetch_missing_sources(
+        &self, set: &Path, leap: &Path, given: &[(&str, String)], cfg: BuildCfg,
+        mut next: impl FnMut() -> Option<Vec<String>>,
+    ) -> Result<(), FetchError> {
+        let mut attempted = std::collections::HashSet::new();
+        while let Some(names) = next() {
+            if !names.iter().all(|name| attempted.insert(name.clone())) { break; }
+            let results = fetch_sources(set, &names, &self.prefix, leap, &self.dir, given);
+            for result in results {
+                let (code, output) = result.map_err(FetchError::Helper)?;
+                if code != 0 { return Err(FetchError::Lake(output)); }
+                print_resolver_output(cfg, &output);
+            }
+        }
+        Ok(())
+    }
+
     /// Resolve a `lakefile.toml` workspace in Rust, running Lake for missing Git checkouts.
     #[allow(clippy::too_many_arguments)]
     fn try_plan_from_native_toml(
@@ -3721,23 +3740,15 @@ impl Workspace {
             // Recheck under the same lock as Lake.loadWorkspace. Another resolver may
             // have finished a checkout or updated the manifest while we waited.
             let _lock = self.lock_workspace_dir()?;
-            let mut attempted = std::collections::HashSet::new();
-            result = resolve();
-            while let NativeTomlResult::MissingSources(names) = result {
-                if !names.iter().all(|name| attempted.insert(name.clone())) {
-                    return None;
-                }
-                // Each Lake process owns one new directory. Wait for all of them before
-                // releasing the lock, including on failure. Print diagnostics in Lake order.
-                let results = fetch_sources(&set, &names, &self.prefix, leap, &self.dir, given);
-                for result in results {
-                    let (code, output) = result.unwrap_or_else(|e| e.exit());
-                    if code != 0 { return Some(Err(PlanError::Failed(output))); }
-                    print_resolver_output(cfg, &output);
-                }
-                // Only cache observations made after the completed checkouts.
+            let fetched = self.fetch_missing_sources(&set, leap, given, cfg, || {
                 result = resolve();
-            }
+                match &result {
+                    NativeTomlResult::MissingSources(names) => Some(names.clone()),
+                    _ => None,
+                }
+            });
+            check_received_signal();
+            if let Err(e) = fetched { return Some(Err(e.into_plan_error())); }
         }
         let NativeTomlResult::Resolved {
             catalog, observed: catalog_obs, snapshot: catalog_snap_opt, mutated,
@@ -4010,6 +4021,25 @@ impl Workspace {
             let mut inline_natives_sent = false;
             let mut inline_natives_checked_only = false;
             let mut inline_stock_sent = false;
+            // On a fresh checkout only Lake knows a Lean root's requirements. Keep
+            // the lock in this process across the root handshake and the checkouts,
+            // even if the resolver dies while a sibling is starting Git.
+            let root_out = meta_out.with_extension("json.root");
+            let root_tmp = root_out.with_extension("root.tmp");
+            let mut source_lock = if !again && !cfg.reconfigure && self.dir.join("lakefile.lean").is_file()
+                && self.dir.join("lake-manifest.json").is_file() && !self.dir.join(".lake/packages").exists()
+                // A killed resolver may have left these files under a reused PID.
+                && !root_out.exists() && !root_tmp.exists()
+            {
+                self.lock_workspace_dir()
+            } else {
+                None
+            };
+            args[0] = if source_lock.is_some() { "meta-sources" } else { "meta" }.into();
+            let _root_guard = TempPath::new(root_out.clone());
+            let _root_tmp_guard = TempPath::new(root_tmp);
+            let mut root_handled = false;
+            let mut fetch_error = None;
             let (code, observed, output) = run_resolver_interactive(
                 &resolver,
                 &args,
@@ -4017,9 +4047,27 @@ impl Workspace {
                 &self.dir,
                 &run_env,
                 |stdin| {
+                    if source_lock.is_some() && !root_handled && root_out.is_file() {
+                        root_handled = true;
+                        if let Ok(bytes) = std::fs::read(&root_out)
+                            && let Ok(root) = serde_json::from_slice(&bytes)
+                        {
+                            let tc_key = crate::artifact::hex(&load_manifest(&self.base).key());
+                            fetch_error = self.fetch_missing_sources(&resolver, &leap, &given, cfg, || {
+                                crate::build::toml_workspace::missing_for_lean_root(&self.dir, &tc_key, &root)
+                            }).err();
+                        }
+                        if fetch_error.is_some() {
+                            drop(stdin.take());
+                        } else if let Some(pipe) = stdin {
+                            let _ = std::io::Write::write_all(pipe, b"continue\n");
+                        }
+                        return;
+                    }
                     if meta_handled || !meta_out.is_file() {
                         return;
                     }
+                    drop(source_lock.take());
                     meta_handled = true;
                     let res = std::fs::read(&meta_out)
                         .map_err(|e| format!("{}: {e}", meta_out.display()))
@@ -4149,6 +4197,8 @@ impl Workspace {
                     resolved = Some(res);
                 },
             );
+            drop(source_lock);
+            if let Some(e) = fetch_error { return Err(e.into_plan_error()); }
             let _ = std::fs::remove_file(&meta_out);
             if code == 0 { self.store_lake_configs(&githash); }
             if code != 0 {
@@ -4229,6 +4279,9 @@ impl Workspace {
                 let _ = std::fs::remove_file(stock_out);
                 *self.inline_stock.borrow_mut() = Some(map);
             }
+            // The first pass spans changes to the workspace. Cache observations
+            // only from the ordinary Lake load against the materialized sources.
+            if root_handled { continue; }
             let Some(mut meta_observed) = observed else { return Ok(plan) };
             let meta_tmp = PathBuf::from(format!("{}.tmp", meta_out.display()));
             let mut ephemeral_strip: Vec<PathBuf> = vec![meta_out.clone(), meta_tmp];
@@ -11033,6 +11086,21 @@ pub fn run_main_live(set: &Path, module: &str, args: &[String], app: &Path, cwd:
     run_program(set, module, args, app, cwd, &env, true).0
 }
 
+enum FetchError {
+    Lake(Vec<u8>),
+    Helper(ProgramError),
+}
+
+impl FetchError {
+    /// Called only after joining every helper and the enclosing resolver.
+    fn into_plan_error(self) -> PlanError {
+        match self {
+            Self::Lake(output) => PlanError::Failed(output),
+            Self::Helper(error) => error.exit(),
+        }
+    }
+}
+
 /// Run independent checkouts while the caller owns the workspace lock. A
 /// worker returns errors to the caller, which can exit only after all the
 /// children have stopped and their temporary directories have been dropped.
@@ -11042,13 +11110,12 @@ fn fetch_sources(
     let env: Vec<_> = given.iter().map(|(k, v)| ((*k).to_owned(), Some(v.clone()))).collect();
     plan_cache::invalidate_query_cache();
     let results = leap_sys::process::join_managed_children(|| {
-        crate::build::par::map(names, |name| {
+        crate::build::par::map_with_threads(names, leap_sys::process::SOURCE_FETCHES, |name| {
             let args = [String::from("fetch-source"), prefix.display().to_string(), name.clone()];
             run_program_core(set, "LakeOptions", &args, app, cwd, &env, false, false, true, |_| {})
                 .map(|(code, _, output)| (code, output))
         })
     });
-    check_received_signal();
     plan_cache::invalidate_query_cache();
     results
 }

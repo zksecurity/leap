@@ -1902,7 +1902,7 @@ fn missing_sources(
         if !names.contains(name) {
             names.push(name.clone());
             // Bound the number of simultaneous Lake processes and Git fetches.
-            if names.len() == leap_sys::process::MANAGED_CHILDREN { break; }
+            if names.len() == leap_sys::process::SOURCE_FETCHES { break; }
         }
     }
     names
@@ -2189,6 +2189,164 @@ fn build_augmented_env(
     Some(vars)
 }
 
+enum Packages {
+    Ready(Vec<ParsedPkgCfg>),
+    Missing(Vec<String>),
+    Fallback,
+}
+
+/// A root evaluated in the live Lake process is enough to find the next checkouts.
+/// Its observations belong to Lake, so only Lake can produce the final plan.
+pub fn missing_for_lean_root(ws_dir: &Path, toolchain_key: &str, root: &ExtractedPkgConfig) -> Option<Vec<String>> {
+    let mut obs = super::plan_cache::ObservedRecorder::new();
+    if get_env(&mut obs, "LAKE_OVERRIDE_LEAN").as_deref().and_then(env_to_bool).unwrap_or(false) {
+        return None;
+    }
+    let (pkg_url_map, _) = compute_pkg_url_map(&mut obs)?;
+    let root_pkg = cached_pkg_to_parsed(&root.pkg, ws_dir.to_path_buf(), 0, None)?;
+    match resolve_packages(&mut obs, ws_dir, toolchain_key, root_pkg, &pkg_url_map) {
+        Packages::Missing(names) => Some(names),
+        _ => None,
+    }
+}
+
+fn resolve_packages(
+    obs: &mut super::plan_cache::ObservedRecorder,
+    ws_dir: &Path,
+    toolchain_key: &str,
+    root_pkg: ParsedPkgCfg,
+    pkg_url_map: &FxHashMap<LeanName, String>,
+) -> Packages {
+    // 2. Load `lake-manifest.json` and `.lake/package-overrides.json`.
+    let manifest_path = ws_dir.join("lake-manifest.json");
+    let manifest = if path_exists_observed(obs, &manifest_path) {
+        let Some(text) = read_observed_file(obs, &manifest_path) else {
+            return Packages::Fallback;
+        };
+        let Some(m) = parse_manifest(&text) else {
+            return Packages::Fallback;
+        };
+        Some(m)
+    } else {
+        None
+    };
+
+    let overrides_path = ws_dir.join(".lake/package-overrides.json");
+    let overrides: Vec<ManifestEntry> = if path_exists_observed(obs, &overrides_path) {
+        let Some(text) = read_observed_file(obs, &overrides_path) else {
+            return Packages::Fallback;
+        };
+        // `Manifest.tryLoadEntries` reads a manifest or JSON array of `PackageEntry`.
+        let parsed = parse_manifest(&text).map(|m| m.packages).or_else(|| {
+            let arr: Vec<serde_json::Value> = serde_json::from_str(&text).ok()?;
+            arr.iter().map(parse_manifest_entry_v7).collect()
+        });
+        let Some(entries) = parsed else {
+            return Packages::Fallback;
+        };
+        entries
+    } else {
+        Vec::new()
+    };
+
+    let mut pkg_entries: FxHashMap<LeanName, ManifestEntry> = FxHashMap::default();
+    let rel_pkgs_dir = if let Some(ref m) = manifest {
+        if !m.packages.is_empty() && m.packages_dir.as_deref() != Some(root_pkg.packages_dir.as_str()) {
+            // Lake emits a warning when `packagesDir` changed; fall back so the warning is preserved.
+            return Packages::Fallback;
+        }
+        for e in &m.packages {
+            pkg_entries.insert(e.name.clone(), e.clone());
+        }
+        if !manifest_matches_root_deps(&pkg_entries, &root_pkg.deps) {
+            return Packages::Fallback;
+        }
+        m.packages_dir.clone().unwrap_or_else(|| root_pkg.packages_dir.clone())
+    } else {
+        if !root_pkg.deps.is_empty() {
+            // Missing manifest with dependencies: Lake runs `updateAndMaterialize`.
+            return Packages::Fallback;
+        }
+        root_pkg.packages_dir.clone()
+    };
+    let can_materialize = overrides.is_empty() && rel_pkgs_dir == ".lake/packages";
+    for e in overrides {
+        pkg_entries.insert(e.name.clone(), e);
+    }
+
+    // 3. BFS dependency resolution matching `Workspace.resolveDepsCore` (`foldrM` on `depConfigs`).
+    let mut pkgs: Vec<ParsedPkgCfg> = vec![root_pkg];
+    let mut queue_idx = 0;
+    while queue_idx < pkgs.len() {
+        let parent_base = pkgs[queue_idx].base_name.clone();
+        let dep_configs = pkgs[queue_idx].deps.clone();
+        for (i, dep) in dep_configs.iter().enumerate().rev() {
+            if pkgs.iter().any(|p| p.base_name == dep.name) {
+                continue;
+            }
+            if dep.name == parent_base {
+                return Packages::Fallback;
+            }
+            let Some(entry) = pkg_entries.get(&dep.name) else {
+                return Packages::Fallback;
+            };
+            let rel_pkg_dir = match &entry.src {
+                ManifestEntrySrc::Path { dir, copy } => {
+                    if *copy {
+                        let dst_rel = format!("{rel_pkgs_dir}/{}", entry.name.to_string_unescaped());
+                        let dst = join_relative(ws_dir, Path::new(&dst_rel));
+                        if !path_exists_observed(obs, &dst) {
+                            // Need to copy directory: let Lake handle materialization once.
+                            return Packages::Fallback;
+                        }
+                        dst_rel
+                    } else {
+                        dir.clone()
+                    }
+                }
+                ManifestEntrySrc::Git { url, rev, sub_dir, .. } => {
+                    let rel_git = format!("{rel_pkgs_dir}/{}", entry.name.to_string_unescaped());
+                    let git_dir = join_relative(ws_dir, Path::new(&rel_git));
+                    let eff_url = pkg_url_map.get(&entry.name).map(String::as_str).unwrap_or(url.as_str());
+                    if !verify_git_dep(obs, &git_dir, eff_url, rev) {
+                        if can_materialize {
+                            let missing = missing_sources(&ws_dir.join(&rel_pkgs_dir), &dep_configs[..=i], &pkgs, &pkg_entries);
+                            if !missing.is_empty() {
+                                return Packages::Missing(missing);
+                            }
+                        }
+                        return Packages::Fallback;
+                    }
+                    match sub_dir {
+                        Some(sub) => format!("{rel_git}/{sub}"),
+                        None => rel_git,
+                    }
+                }
+            };
+            let joined_pkg_dir = join_relative(ws_dir, Path::new(&rel_pkg_dir));
+            let Some(canon_pkg_dir) = canonicalize_observed(obs, &joined_pkg_dir) else {
+                return Packages::Fallback;
+            };
+            let ws_idx = pkgs.len() as u64;
+            let Some(dep_pkg) = load_pkg_config(
+                obs,
+                toolchain_key,
+                canon_pkg_dir,
+                &entry.config_file,
+                &dep.opts,
+                ws_idx,
+                Some(dep.name.clone()),
+            ) else {
+                return Packages::Fallback;
+            };
+            pkgs.push(dep_pkg);
+        }
+        queue_idx += 1;
+    }
+
+    Packages::Ready(pkgs)
+}
+
 /// Resolve a workspace in pure Rust into a [`WorkspaceCatalog`] + [`Observed`], reading `lakefile.toml`
 /// packages directly and `lakefile.lean` packages from the content-keyed package-config cache.
 pub fn resolve_workspace(
@@ -2216,132 +2374,11 @@ pub fn resolve_workspace(
         return NativeTomlResult::Fallback;
     };
 
-    // 2. Load `lake-manifest.json` and `.lake/package-overrides.json`.
-    let manifest_path = ws_dir.join("lake-manifest.json");
-    let manifest = if path_exists_observed(&mut obs, &manifest_path) {
-        let Some(text) = read_observed_file(&mut obs, &manifest_path) else {
-            return NativeTomlResult::Fallback;
-        };
-        let Some(m) = parse_manifest(&text) else {
-            return NativeTomlResult::Fallback;
-        };
-        Some(m)
-    } else {
-        None
+    let pkgs = match resolve_packages(&mut obs, ws_dir, toolchain_key, root_pkg, &pkg_url_map) {
+        Packages::Ready(pkgs) => pkgs,
+        Packages::Missing(names) => return NativeTomlResult::MissingSources(names),
+        Packages::Fallback => return NativeTomlResult::Fallback,
     };
-
-    let overrides_path = ws_dir.join(".lake/package-overrides.json");
-    let overrides: Vec<ManifestEntry> = if path_exists_observed(&mut obs, &overrides_path) {
-        let Some(text) = read_observed_file(&mut obs, &overrides_path) else {
-            return NativeTomlResult::Fallback;
-        };
-        // `Manifest.tryLoadEntries` reads a manifest or JSON array of `PackageEntry`.
-        let parsed = parse_manifest(&text).map(|m| m.packages).or_else(|| {
-            let arr: Vec<serde_json::Value> = serde_json::from_str(&text).ok()?;
-            arr.iter().map(parse_manifest_entry_v7).collect()
-        });
-        let Some(entries) = parsed else {
-            return NativeTomlResult::Fallback;
-        };
-        entries
-    } else {
-        Vec::new()
-    };
-
-    let mut pkg_entries: FxHashMap<LeanName, ManifestEntry> = FxHashMap::default();
-    let rel_pkgs_dir = if let Some(ref m) = manifest {
-        if !m.packages.is_empty() && m.packages_dir.as_deref() != Some(root_pkg.packages_dir.as_str()) {
-            // Lake emits a warning when `packagesDir` changed; fall back so the warning is preserved.
-            return NativeTomlResult::Fallback;
-        }
-        for e in &m.packages {
-            pkg_entries.insert(e.name.clone(), e.clone());
-        }
-        if !manifest_matches_root_deps(&pkg_entries, &root_pkg.deps) {
-            return NativeTomlResult::Fallback;
-        }
-        m.packages_dir.clone().unwrap_or_else(|| root_pkg.packages_dir.clone())
-    } else {
-        if !root_pkg.deps.is_empty() {
-            // Missing manifest with dependencies: Lake runs `updateAndMaterialize`.
-            return NativeTomlResult::Fallback;
-        }
-        root_pkg.packages_dir.clone()
-    };
-    let can_materialize = overrides.is_empty() && rel_pkgs_dir == ".lake/packages";
-    for e in overrides {
-        pkg_entries.insert(e.name.clone(), e);
-    }
-
-    // 3. BFS dependency resolution matching `Workspace.resolveDepsCore` (`foldrM` on `depConfigs`).
-    let mut pkgs: Vec<ParsedPkgCfg> = vec![root_pkg];
-    let mut queue_idx = 0;
-    while queue_idx < pkgs.len() {
-        let parent_base = pkgs[queue_idx].base_name.clone();
-        let dep_configs = pkgs[queue_idx].deps.clone();
-        for (i, dep) in dep_configs.iter().enumerate().rev() {
-            if pkgs.iter().any(|p| p.base_name == dep.name) {
-                continue;
-            }
-            if dep.name == parent_base {
-                return NativeTomlResult::Fallback;
-            }
-            let Some(entry) = pkg_entries.get(&dep.name) else {
-                return NativeTomlResult::Fallback;
-            };
-            let rel_pkg_dir = match &entry.src {
-                ManifestEntrySrc::Path { dir, copy } => {
-                    if *copy {
-                        let dst_rel = format!("{rel_pkgs_dir}/{}", entry.name.to_string_unescaped());
-                        let dst = join_relative(ws_dir, Path::new(&dst_rel));
-                        if !path_exists_observed(&mut obs, &dst) {
-                            // Need to copy directory: let Lake handle materialization once.
-                            return NativeTomlResult::Fallback;
-                        }
-                        dst_rel
-                    } else {
-                        dir.clone()
-                    }
-                }
-                ManifestEntrySrc::Git { url, rev, sub_dir, .. } => {
-                    let rel_git = format!("{rel_pkgs_dir}/{}", entry.name.to_string_unescaped());
-                    let git_dir = join_relative(ws_dir, Path::new(&rel_git));
-                    let eff_url = pkg_url_map.get(&entry.name).map(String::as_str).unwrap_or(url.as_str());
-                    if !verify_git_dep(&mut obs, &git_dir, eff_url, rev) {
-                        if can_materialize {
-                            let missing = missing_sources(&ws_dir.join(&rel_pkgs_dir), &dep_configs[..=i], &pkgs, &pkg_entries);
-                            if !missing.is_empty() {
-                                return NativeTomlResult::MissingSources(missing);
-                            }
-                        }
-                        return NativeTomlResult::Fallback;
-                    }
-                    match sub_dir {
-                        Some(sub) => format!("{rel_git}/{sub}"),
-                        None => rel_git,
-                    }
-                }
-            };
-            let joined_pkg_dir = join_relative(ws_dir, Path::new(&rel_pkg_dir));
-            let Some(canon_pkg_dir) = canonicalize_observed(&mut obs, &joined_pkg_dir) else {
-                return NativeTomlResult::Fallback;
-            };
-            let ws_idx = pkgs.len() as u64;
-            let Some(dep_pkg) = load_pkg_config(
-                &mut obs,
-                toolchain_key,
-                canon_pkg_dir,
-                &entry.config_file,
-                &dep.opts,
-                ws_idx,
-                Some(dep.name.clone()),
-            ) else {
-                return NativeTomlResult::Fallback;
-            };
-            pkgs.push(dep_pkg);
-        }
-        queue_idx += 1;
-    }
 
     // 4. Build `WorkspaceCatalog` in exact `LakeOptions.workspaceMeta` order and format.
     let mut packages_meta: Vec<PkgMeta> = Vec::with_capacity(pkgs.len());

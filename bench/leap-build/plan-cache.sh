@@ -114,11 +114,21 @@ manifest["packages"].append(dict(manifest["packages"][0], name="unused", url="/m
 with open(path, "w") as out:
     json.dump(manifest, out)
 PY
-expect miss "pinned siblings" -- --offline Pinned
-for pkg in left right; do
-  test "$(git -C ".lake/packages/$pkg" rev-parse HEAD)" = "$(git -C "$work/$pkg" rev-parse HEAD)"
+python3 "$here/checkout-lock.py" "$leap"
+for format in toml lean; do
+  if [ "$format" = lean ]; then
+    rm -rf .lake
+    printf 'import Lake\nopen Lake DSL\npackage pinned\nlean_lib Pinned\n' >lakefile.lean
+    for pkg in left right; do
+      printf 'require %s from git "%s" @ "main"\n' "$pkg" "$work/$pkg" >>lakefile.lean
+    done
+  fi
+  expect miss "pinned siblings ($format)" -- --offline Pinned
+  for pkg in left right; do
+    test "$(git -C ".lake/packages/$pkg" rev-parse HEAD)" = "$(git -C "$work/$pkg" rev-parse HEAD)"
+  done
+  test ! -e .lake/packages/unused
+  expect hit "after pinned checkouts ($format)" -- --offline Pinned
 done
-test ! -e .lake/packages/unused
-expect hit "after pinned checkouts" -- --offline Pinned
 [ "$fails" = 0 ] || { echo "plan-cache: $fails failed" >&2; exit 1; }
 echo "plan-cache: pass"

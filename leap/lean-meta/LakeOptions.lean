@@ -43,17 +43,18 @@ private def markConfigDiagnostics (config : LoadConfig) : IO Unit := do
     IO.FS.writeFile (dir / "has-messages") ""
 
 /-- Stream the command's output as Lake does. Both loading and updating can elaborate lakefiles. -/
-private def runConfigCLI (config : LoadConfig) (act : LoggerIO α) : IO α := do
+private def runConfigLocked (config : LoadConfig) (act : LoggerIO α) : IO α := do
   let logger ← ({} : LogConfig).getLogger (m := BaseIO)
-  let result ← withWorkspaceLock config.wsDir do
-    let reported ← IO.mkRef false
-    let result ← act.run?' fun e => do
-      if e.level ≥ .info then reported.set true
-      @MonadLog.logEntry _ logger e
-    if ← reported.get then markConfigDiagnostics config
-    return result
+  let reported ← IO.mkRef false
+  let result ← act.run?' fun e => do
+    if e.level ≥ .info then reported.set true
+    @MonadLog.logEntry _ logger e
+  if ← reported.get then markConfigDiagnostics config
   let some a := result | IO.Process.exit 1
   return a
+
+private def runConfigCLI (config : LoadConfig) (act : LoggerIO α) : IO α :=
+  withWorkspaceLock config.wsDir (runConfigLocked config act)
 
 /-- The workspace in the current directory as Lake loads it, with the toolchain installed at `installPath`. -/
 unsafe def loadWorkspaceHere (installPath : String) : IO Workspace := do
@@ -539,6 +540,24 @@ def pkgConfigJ (pkg : Package) (lakeOpts : NameMap String) : Json :=
       ("deps", Json.arr deps)
     ])
   ]
+
+/-- Lake.loadWorkspace with a pause after loading the root. The CLI holds the workspace lock
+while it materializes missing Git sources for this configuration. Lake still resolves every
+dependency against the same manifest, without elaborating the root a second time. -/
+unsafe def loadWorkspaceWithSources (installPath out : String) : IO Workspace := do
+  let config ← loadConfigHere installPath
+  runConfigLocked config do
+    let ws ← Lake.loadWorkspaceRoot config
+    if !config.updateDeps then
+      if let some manifest ← Manifest.load? ws.manifestFile then
+        if !ws.root.depConfigs.isEmpty && !manifest.packages.isEmpty &&
+            ws.manifestFile == config.wsDir / defaultManifestFile && config.packageOverrides.isEmpty then
+          let tmp := System.FilePath.mk (out ++ ".tmp")
+          IO.FS.writeFile tmp (pkgConfigJ ws.root config.lakeOpts).compress
+          IO.FS.rename tmp out
+          if (← (← IO.getStdin).getLine) != "continue\n" then failure
+        return ← ws.materializeDeps manifest config.leanOpts config.reconfigure config.packageOverrides
+    ws.updateAndMaterialize {} config.leanOpts config.updateToolchain
 
 /-- Evaluate a single standalone `lakefile.lean` package with `lakeOpts` and write `pkgConfigJ` to `out`. -/
 unsafe def pkgConfig (installPath out lakefile optsJson : String) : IO Unit := do
@@ -1136,6 +1155,9 @@ unsafe def runMain : List String → IO Unit
   | ["frontend-options"] => frontendOptions
   | ["pkg-config", out, installPath, lakefile, optsJson] => pkgConfig installPath out lakefile optsJson
   | ["options", targetList, installPath] => do options (← loadWorkspaceHere installPath) targetList
+  | "meta-sources" :: out :: installPath :: keep :: nativesSysroot :: nativesOut :: specs => do
+      let ws ← loadWorkspaceWithSources installPath (out ++ ".root")
+      workspaceMeta ws out keep nativesSysroot nativesOut specs
   | "meta" :: out :: installPath :: keep :: nativesSysroot :: nativesOut :: specs => do
       workspaceMeta (← loadWorkspaceForCLI installPath) out keep nativesSysroot nativesOut specs
   | ["natives", libraries, out, installPath, nativesSysroot] => do

@@ -410,9 +410,10 @@ pub fn remove_env_var(key: impl AsRef<OsStr>) {
     }
 }
 
-/// Maximum concurrent managed commands, each with its own process group. The
-/// signal handler must be able to visit all of them without taking a lock.
-pub const MANAGED_CHILDREN: usize = 4;
+/// The resolver can be waiting for a batch of concurrent checkouts. Each has
+/// its own process group, visited without a lock from the signal handler.
+pub const SOURCE_FETCHES: usize = 4;
+const MANAGED_CHILDREN: usize = 1 + SOURCE_FETCHES;
 static ACTIVE_CHILDREN: [AtomicI32; MANAGED_CHILDREN] = [const { AtomicI32::new(0) }; MANAGED_CHILDREN];
 static JOINING_CHILDREN: AtomicBool = AtomicBool::new(false);
 static RECEIVED_SIGNAL: AtomicI32 = AtomicI32::new(0);
