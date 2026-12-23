@@ -18,7 +18,7 @@ With step 1, the difference between the second and third column is the time befo
 - **The kernel replays the edited file's imports,** one after another at about 2.7 ms each. In Strata a file has 128 imports in the project on average, and up to 862.
 - **The elaborator's base is made:** packed, written to disk, loaded.
 
-The second can be left out. Loading modules one by one costs the elaborator little: with step 1, loading 393, 556 and 792 modules for the root file took 0.13, 0.18 and 0.29 s in three Strata builds, about 0.35 ms each. So the kernel's replay is what has to be prepared before the edit.
+The proposal prepares the first before the edit and leaves the second out: the elaborator loads the modules one by one instead. For a root file that is cheap: 393, 556 and 792 modules took 0.13, 0.18 and 0.29 s in three Strata builds, about 0.35 ms each. A root file has no commands, though. A file with code may also have to compile the project's syntax and run initializers that a base holds ready. Stage 1 measures that, and everything after it depends on the result.
 
 ## Proposal: a few images, each for many files
 
@@ -26,7 +26,7 @@ Give every file a height: 0 if it imports nothing from the project, otherwise on
 
 There are at most two images per project, and none where they don't pay. They are nested, so one pass over the project makes both. This is one mechanism with the speed worker's halfway image.
 
-Counted from the import graphs, for an edit in each file, with the cuts placed where they leave least to replay :
+Counted from the import graphs, for an edit in each file, with the cuts placed where they leave least to replay:
 
 | Sections to replay, mean / 90% of files / most | no image | 1 image | 2 images | 3 images |
 |---|---:|---:|---:|---:|
