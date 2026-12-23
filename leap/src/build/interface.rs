@@ -438,6 +438,7 @@ pub(crate) struct DigestInputs<'a> {
     pub(crate) header: &'a Header,
     pub(crate) st: &'a Store,
     pub(crate) env: &'a Env,
+    pub(crate) module: Option<u32>,
     pub(crate) consts: &'a [&'a Const],
     pub(crate) records: &'a [Record],
     pub(crate) parser: &'a ParseModule,
@@ -1232,7 +1233,7 @@ impl<'a> ConstHasher<'a> {
 
     /// Hash `consts` into a prefix-free stream of self-delimiting records (`STREAM_NAME`..`STREAM_EXPR` = `1..=7`
     /// followed by one `STREAM_CONST` = `8` record per constant after all of that constant's IDs are resolved).
-    fn hash_consts(&mut self, env: &Env, consts: &[(&Const, bool)], as_is: &FxHashSet<Name>) -> Hash {
+    fn hash_consts(&mut self, env: &Env, module: Option<u32>, consts: &[(&Const, bool)], as_is: &FxHashSet<Name>) -> Hash {
         enum ResolvedBody {
             Axiom,
             Def { partial: bool, hints: Hints, vid: u32, block: Option<SmallVec<[u32; 8]>> },
@@ -1350,7 +1351,7 @@ impl<'a> ConstHasher<'a> {
             };
             let include_eqns = as_is.contains(&c.name);
             let resolved_wf = if include_eqns {
-                env.wf_get(self.st, c.name).map(|info| {
+                env.wf_get_in(self.st, c.name, module).map(|info| {
                     let ty_id = self.expr_id(&mut h, info.ty);
                     let val_id = self.expr_id(&mut h, info.value);
                     let non_rec_id = self.name_id(&mut h, info.non_rec);
@@ -1371,7 +1372,7 @@ impl<'a> ConstHasher<'a> {
                 None
             };
             let resolved_structural = if include_eqns {
-                env.structural_get(self.st, c.name).map(|info| {
+                env.structural_get_in(self.st, c.name, module).map(|info| {
                     let ty_id = self.expr_id(&mut h, info.ty);
                     let val_id = self.expr_id(&mut h, info.value);
                     let lparams = self.resolve_name_slice(&mut h, &info.lparams);
@@ -1703,7 +1704,7 @@ pub(crate) fn compute_self_digests_with_hashes(input: &DigestInputs<'_>) -> (Sel
     public_axioms.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
 
     let mut hasher = ConstHasher::new(input.st, public_consts.len());
-    let public_consts_hash = hasher.hash_consts(input.env, &public_consts, &as_is_names);
+    let public_consts_hash = hasher.hash_consts(input.env, input.module, &public_consts, &as_is_names);
     let public_records_hash = hash_public_records(&input.st.names, input.records, &exported_names);
 
     let public_parser = ParseModule {
@@ -2211,7 +2212,7 @@ fn compute_kernel_pub_hash(
     }
     kernel_consts.sort_by(|a, b| cmp_name(&input.st.names, a.0.name, b.0.name));
     thm_axioms.sort_by(|a, b| a.0.cmp(&b.0));
-    let kernel_consts_hash = hasher.hash_consts(input.env, &kernel_consts, &kernel_needed);
+    let kernel_consts_hash = hasher.hash_consts(input.env, input.module, &kernel_consts, &kernel_needed);
 
     static H: std::sync::LazyLock<blake3::Hasher> =
         std::sync::LazyLock::new(|| blake3::Hasher::new_derive_key("leap interface self kernel pub v2"));
@@ -2310,12 +2311,12 @@ mod tests {
         let c1 = [&pub_def, &pub_thm_v1];
         let c2 = [&pub_def, &pub_thm_v2, &priv_thm];
         let d1 = compute_self_digests(&DigestInputs {
-            header: &header, st: &st, env: &env, consts: &c1, records: &rec_v1, parser: &parser,
+            header: &header, st: &st, env: &env, module: None, consts: &c1, records: &rec_v1, parser: &parser,
             visibility: &vis_v1, recursion: &serde_json::json!([]), partial_axioms: &[],
             constants_bytes: b"c1", records_bytes: b"r1", module_data_bytes: b"m1", regions: None,
         });
         let d2 = compute_self_digests(&DigestInputs {
-            header: &header, st: &st, env: &env, consts: &c2, records: &rec_v2, parser: &parser,
+            header: &header, st: &st, env: &env, module: None, consts: &c2, records: &rec_v2, parser: &parser,
             visibility: &vis_v2, recursion: &serde_json::json!([]), partial_axioms: &[],
             constants_bytes: b"c2", records_bytes: b"r2", module_data_bytes: b"m2", regions: None,
         });
@@ -2336,12 +2337,12 @@ mod tests {
             ..pub_def.clone()
         };
         let d_ne1 = compute_self_digests(&DigestInputs {
-            header: &header, st: &st, env: &env, consts: &[&pub_def, &pub_thm_v1], records: &rec_v1, parser: &parser,
+            header: &header, st: &st, env: &env, module: None, consts: &[&pub_def, &pub_thm_v1], records: &rec_v1, parser: &parser,
             visibility: &vis_nonexposed, recursion: &serde_json::json!([]), partial_axioms: &[],
             constants_bytes: b"ne1", records_bytes: b"r1", module_data_bytes: b"m1", regions: None,
         });
         let d_ne2 = compute_self_digests(&DigestInputs {
-            header: &header, st: &st, env: &env, consts: &[&pub_def_ne_v2, &pub_thm_v1], records: &rec_v1, parser: &parser,
+            header: &header, st: &st, env: &env, module: None, consts: &[&pub_def_ne_v2, &pub_thm_v1], records: &rec_v1, parser: &parser,
             visibility: &vis_nonexposed, recursion: &serde_json::json!([]), partial_axioms: &[],
             constants_bytes: b"ne2", records_bytes: b"r1", module_data_bytes: b"m1", regions: None,
         });
@@ -2356,7 +2357,7 @@ mod tests {
             ..pub_thm_v1.clone()
         };
         let d_sorry = compute_self_digests(&DigestInputs {
-            header: &header, st: &st, env: &env, consts: &[&pub_def, &pub_thm_sorry], records: &rec_v1, parser: &parser,
+            header: &header, st: &st, env: &env, module: None, consts: &[&pub_def, &pub_thm_sorry], records: &rec_v1, parser: &parser,
             visibility: &vis_v1, recursion: &serde_json::json!([]), partial_axioms: &[],
             constants_bytes: b"sorry", records_bytes: b"r1", module_data_bytes: b"m1", regions: None,
         });
@@ -2368,7 +2369,7 @@ mod tests {
         let other = Const { name: st.names.of("M.other"), ..pub_thm_sorry.clone() };
         let vis_both = serde_json::json!({"module": true, "absent": [], "axioms": [["M", "t"], ["M", "other"]]});
         let with_other = |theorem: &Const| compute_self_digests(&DigestInputs {
-            header: &header, st: &st, env: &env, consts: &[&other, theorem], records: &[], parser: &parser,
+            header: &header, st: &st, env: &env, module: None, consts: &[&other, theorem], records: &[], parser: &parser,
             visibility: &vis_both, recursion: &serde_json::json!([]), partial_axioms: &[],
             constants_bytes: b"two", records_bytes: b"", module_data_bytes: b"", regions: None,
         });
@@ -2384,7 +2385,7 @@ mod tests {
         };
         let c3 = [&pub_def_v2, &pub_thm_v1];
         let d3 = compute_self_digests(&DigestInputs {
-            header: &header, st: &st, env: &env, consts: &c3, records: &rec_v1, parser: &parser,
+            header: &header, st: &st, env: &env, module: None, consts: &c3, records: &rec_v1, parser: &parser,
             visibility: &vis_v1, recursion: &serde_json::json!([]), partial_axioms: &[],
             constants_bytes: b"c3", records_bytes: b"r1", module_data_bytes: b"m1", regions: None,
         });
@@ -2407,12 +2408,12 @@ mod tests {
         let parser = ParseModule::default();
         let vis = serde_json::json!({"module": false});
         let d1 = compute_self_digests(&DigestInputs {
-            header: &header, st: &st, env: &env, consts: &[], records: &[], parser: &parser,
+            header: &header, st: &st, env: &env, module: None, consts: &[], records: &[], parser: &parser,
             visibility: &vis, recursion: &serde_json::json!([]), partial_axioms: &[],
             constants_bytes: b"c1", records_bytes: b"r1", module_data_bytes: b"m1", regions: None,
         });
         let d2 = compute_self_digests(&DigestInputs {
-            header: &header, st: &st, env: &env, consts: &[&priv_thm], records: &[], parser: &parser,
+            header: &header, st: &st, env: &env, module: None, consts: &[&priv_thm], records: &[], parser: &parser,
             visibility: &vis, recursion: &serde_json::json!([]), partial_axioms: &[],
             constants_bytes: b"c2", records_bytes: b"r1", module_data_bytes: b"m1", regions: None,
         });
@@ -2594,12 +2595,12 @@ mod tests {
         let cs_standin = [&t_thm, &g_def, &f_standin];
         let cs_built = [&f_built, &g_def, &t_thm];
         let d_standin = compute_self_digests(&DigestInputs {
-            header: &hdr_standin, st: &st, env: &env, consts: &cs_standin, records: &recs_standin, parser: &parser,
+            header: &hdr_standin, st: &st, env: &env, module: None, consts: &cs_standin, records: &recs_standin, parser: &parser,
             visibility: &vis, recursion: &rec_a, partial_axioms: &pa_a,
             constants_bytes: b"s", records_bytes: b"rs", module_data_bytes: b"ms", regions: None,
         });
         let d_built = compute_self_digests(&DigestInputs {
-            header: &hdr_built, st: &st, env: &env, consts: &cs_built, records: &recs_built, parser: &parser,
+            header: &hdr_built, st: &st, env: &env, module: None, consts: &cs_built, records: &recs_built, parser: &parser,
             visibility: &vis, recursion: &rec_b, partial_axioms: &pa_b,
             constants_bytes: b"b", records_bytes: b"rb", module_data_bytes: b"mb", regions: None,
         });
@@ -2609,7 +2610,7 @@ mod tests {
 
         // Negative soundness checks:
         let digest = |cs: &[&Const], recs: &[Record]| compute_self_digests(&DigestInputs {
-            header: &hdr_built, st: &st, env: &env, consts: cs, records: recs, parser: &parser,
+            header: &hdr_built, st: &st, env: &env, module: None, consts: cs, records: recs, parser: &parser,
             visibility: &vis, recursion: &rec_b, partial_axioms: &pa_b,
             constants_bytes: b"b", records_bytes: b"rb", module_data_bytes: b"mb", regions: None,
         }).pub_hash;
