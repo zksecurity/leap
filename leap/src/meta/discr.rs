@@ -958,7 +958,7 @@ impl Default for Trie {
     }
 }
 
-/// Parse a name rendered by `Name.toString` (with `«»` escapes).
+/// Parse a name rendered by `Name.toString` (with `«»` escapes, in which another `«` is part of the name).
 pub fn parse_name(names: &mut Names, s: &str) -> Name {
     let mut n = Name::ANON;
     let mut cur = String::new();
@@ -966,7 +966,7 @@ pub fn parse_name(names: &mut Names, s: &str) -> Name {
     let mut escaped_comp = false;
     for ch in s.chars() {
         match ch {
-            '«' => {
+            '«' if !esc => {
                 esc = true;
                 escaped_comp = true;
             }

@@ -470,29 +470,35 @@ pub(crate) const fn import_flags_str(public: bool, all: bool, meta: bool) -> &'s
     }
 }
 
-/// Lightweight metadata for a [`DependencySet`] loaded from `format`, `modules.txt`, and `layers`
-/// without deserializing `set-index.bin` or opening `.oleap` headers. Holds a reader lease for `dir`
-/// so its artifacts remain unpruned while in use.
+/// Lightweight metadata for a [`DependencySet`] loaded from `format`, `modules.txt`, `layers`,
+/// and `stand-in-modules.txt` without deserializing `set-index.bin` or opening `.oleap` headers.
+/// Holds a reader lease for `dir` so its artifacts remain unpruned while in use.
 pub struct SetManifest {
     pub dir: PathBuf,
     pub modules: Vec<(String, Hash)>,
     pub layers: Option<Layers>,
     key: Hash,
     toolchain_key: Hash,
+    non_toolchain_stand_ins: rustc_hash::FxHashSet<String>,
     _reader_lease: Option<SetLock>,
 }
 
 impl SetManifest {
     pub fn load(dir: &Path) -> Self {
         let reader_lease = acquire_reader_lease(dir);
-        let (format, manifest, layers) = {
+        let (format, manifest, layers, stand_ins) = {
             let _update_guard = lock_update(dir, false);
             let format = std::fs::read_to_string(dir.join("format"))
                 .unwrap_or_else(|e| panic!("{}: {e}", dir.join("format").display()));
             let manifest = std::fs::read_to_string(dir.join("modules.txt"))
                 .unwrap_or_else(|e| panic!("{}: {e}", dir.join("modules.txt").display()));
             let layers = Layers::read(dir);
-            (format, manifest, layers)
+            let stand_ins = if layers.is_some() {
+                DependencySet::stand_in_hashes_locked(dir, &format, &manifest)
+            } else {
+                Default::default()
+            };
+            (format, manifest, layers, stand_ins)
         };
         let ours = crate::artifact::hex(&crate::artifact::toolchain());
         assert_eq!(format.trim(), ours, "{}: a dependency set of another artifact format than this binary's", dir.display());
@@ -511,7 +517,24 @@ impl SetManifest {
         } else {
             DependencySet::key_of(modules[..tc_len].iter().map(|(_, h)| h))
         };
-        Self { dir: dir.to_path_buf(), modules, layers, key, toolchain_key, _reader_lease: reader_lease }
+        let non_toolchain_stand_ins = if stand_ins.is_empty() || tc_len == modules.len() {
+            Default::default()
+        } else {
+            modules[tc_len..]
+                .iter()
+                .filter(|(name, _)| stand_ins.contains_key(name))
+                .map(|(name, _)| name.clone())
+                .collect()
+        };
+        Self {
+            dir: dir.to_path_buf(),
+            modules,
+            layers,
+            key,
+            toolchain_key,
+            non_toolchain_stand_ins,
+            _reader_lease: reader_lease,
+        }
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
@@ -528,6 +551,12 @@ impl SetManifest {
 
     pub fn toolchain_key(&self) -> Hash {
         self.toolchain_key
+    }
+
+    /// Non-toolchain modules in this set (`layers.toolchain..`) whose artifact header has
+    /// [`crate::artifact::Origin::StandIn`]. Empty for unlayered sets (`layers == None`).
+    pub fn non_toolchain_stand_ins(&self) -> &rustc_hash::FxHashSet<String> {
+        &self.non_toolchain_stand_ins
     }
 }
 
