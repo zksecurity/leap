@@ -292,6 +292,12 @@ fn synth_cache_spans_cleaned_locals() {
     check_project(&[("Aeneas", include_str!("../fixtures/synth_cache_cleaned_locals.lean"))]);
 }
 
+/// Typeclass search stays within the default heartbeat budget when a local `let` or `have` carries a delayed proof.
+#[test]
+fn delayed_let_value_does_not_exhaust_synth_heartbeats() {
+    check_project(&[("Aeneas", include_str!("../fixtures/delayed_let_synth_budget.lean"))]);
+}
+
 /// Instance retrieval keeps a goal's candidates per reduction settings: a let-bound type a search under simp's
 /// `zetaDelta := false` left folded unfolds in a later search under `zetaDelta := true`.
 #[test]
@@ -1271,6 +1277,25 @@ fn comparisons_with_instance_searches_follow_the_local_instances() {
 #[test]
 fn comparisons_forget_an_earlier_calls_results_in_every_setting() {
     check_project(&[("Aeneas", include_str!("../fixtures/comparison_cache_sets.lean"))]);
+}
+
+/// Two scoped registrations of one instance, before and after its type's constant became reducible, have different
+/// keys, and an answer found with one is no answer for the other.
+#[test]
+fn instance_answers_tell_registrations_with_other_keys_apart() {
+    check_project(&[("CompPoly", include_str!("../fixtures/scoped_instance_keys.lean"))]);
+}
+
+/// The keys of a local instance follow the reducibility statuses at each of its attributes, not only at the first.
+#[test]
+fn local_instances_have_the_keys_of_their_own_attribute() {
+    check_project(&[("CompPoly", include_str!("../fixtures/local_instance_keys.lean"))]);
+}
+
+/// Erasures of different instances are told apart also where the instances' type no longer unfolds to their class.
+#[test]
+fn erased_instances_leave_the_class_they_were_registered_for() {
+    check_project(&[("CompPoly", include_str!("../fixtures/erased_instances_of_a_folded_class.lean"))]);
 }
 
 /// A bare root in a renaming declaration needs the anonymous namespace from imports.

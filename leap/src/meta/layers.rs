@@ -11,8 +11,8 @@ pub struct EntryJournal {
     base: Rc<super::localinst::EntriesSnapshot>,
     takes: im::Vector<(RecordLayer, Take)>,
     hidden: RecordLayerMask,
-    /// Outer `xcache` stashed when a non-module Lean layer first alters instances, reducibility or unification hints,
-    /// restored if `select_record_layers` or `exit_entries` hides every such layer (e.g. `withoutModifyingEnv`).
+    /// Outer `xcache` stashed when a non-module Lean layer first alters instances, classes, reducibility or unification
+    /// hints, restored if `select_record_layers` or `exit_entries` hides every such layer (e.g. `withoutModifyingEnv`).
     base_xcache: Option<super::xcache::XCache>,
     base_xcache_dirty: bool,
 }
@@ -25,18 +25,25 @@ impl Clone for EntryJournal {
             takes: self.takes.clone(),
             hidden: self.hidden.clone(),
             base_xcache: None,
-            base_xcache_dirty: self.base_xcache_dirty,
+            // The outer answers stay with the original: the copy must not take its layers' answers for them.
+            base_xcache_dirty: self.base_xcache_dirty || self.base_xcache.is_some(),
         }
     }
 }
 
 fn take_affects_synth(t: &Take) -> bool {
-    matches!(t, Take::Entry(
+    matches!(t, Take::Entry(r) if affects_synth(r))
+}
+
+/// Whether instance answers can depend on record `r`.
+pub(crate) fn affects_synth(r: &Record) -> bool {
+    matches!(r,
         Record::Instance { .. }
         | Record::DefaultInstance { .. }
+        | Record::Class { .. }
         | Record::Reducibility { .. }
         | Record::UnificationHint { .. }
-    ))
+    )
 }
 
 /// A change to the engine's entries: a record (`add_held_entry`), a local simp record down to the scope at a depth
@@ -273,6 +280,20 @@ impl Meta {
         }
         self.environment_generation += 1;
         true
+    }
+
+    /// Drop what instance searches found since the constant at `index` was added, which leaves or stands for another now:
+    /// the answers in force, those set aside for the time no layer is visible, and the declaration's own.
+    pub(crate) fn forget_answers_since(&mut self, index: usize) {
+        self.xcache.keep_older_than(index);
+        if self.entry_journals.iter().any(|journal| journal.base_xcache.is_some()) {
+            for outer in self.entry_journals.iter_mut().filter_map(|journal| journal.base_xcache.as_mut()) {
+                outer.keep_older_than(index);
+            }
+        }
+        self.synth.clear_answers();
+        self.synth.clear_scope_caches();
+        self.xcands.clear();
     }
 
     /// The records taken so far are the module's: no Lean environment layer drops them any more.

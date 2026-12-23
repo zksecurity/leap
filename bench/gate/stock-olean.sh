@@ -1505,6 +1505,8 @@ assert lk2 in imported_all, f"lsp imported mismatch: want {lk2}, got {imported_a
 # 5. Release dependency pack isolation: Pure + IncludeOnly (2 modules) packed, EmbedLen + UsesEmbed + SymDep (3 path-dependent) omitted.
 pack_txt = (out / "psym-pack.log").read_text()
 assert "2 modules, 3 path-dependent omitted" in pack_txt, f"unexpected pack output: {pack_txt}"
+tied = next(l for l in pack_txt.splitlines() if l.startswith("left out as path-dependent"))
+assert "EmbedLen" in tied and "Pure" not in tied and "IncludeOnly" not in tied, f"unexpected modules left out: {tied}"
 
 # 6. Symlinked package dir (`ws/Pkg -> ext/Pkg`) workspace-relative read (`data.txt`): portable hit from real dir
 # with A, then changing ONLY ws-sym/data.txt -> B (while ext/data.txt stays A) MUST miss and observe B.
@@ -6288,3 +6290,134 @@ PY
 mcs_rc=$?
 row mixed-cache-stability $(( mcs_rc == 0 )) "$mcs_detail"
 rm -rf "$mcs_dir" "$mcs_home" "$mcs_home_stale"
+
+# External Lake dependency stand-in provenance: a converted stock `.olean` in an external dependency
+# (both direct and transitive through a source-built external dependency module) must keep
+# `onStandIns: true` across the cold build, a fully cached rebuild over the packed dependency set,
+# and a partial workspace rebuild (direct + Zygote-cached modules), while an independent workspace
+# module stays `onStandIns: false`, and `--no-olean` clears `onStandIns` for both that build and
+# the subsequent cached rebuild.
+dsp_dir="$w/dep-standin-prov"
+dsp_home="$w/home-dep-standin-prov"
+mkdir -p "$dsp_dir/app/.lake/packages/dep/Dep" "$dsp_dir/app/App" "$dsp_home/.cache/leap/toolchains"
+ln -sfn "$set" "$dsp_home/.cache/leap/toolchains/$LEAN_ELAN"
+printf '%s\n' "$LEAN_TOOLCHAIN" > "$dsp_dir/app/.lake/packages/dep/lean-toolchain"
+cat > "$dsp_dir/app/.lake/packages/dep/lakefile.toml" <<'TOML'
+name = "dep"
+defaultTargets = ["Dep"]
+
+[[lean_lib]]
+name = "Dep"
+TOML
+cat > "$dsp_dir/app/.lake/packages/dep/Dep/Seed.lean" <<'LEAN'
+def depSeedVal : Nat := 41
+LEAN
+cat > "$dsp_dir/app/.lake/packages/dep/Dep/Mid.lean" <<'LEAN'
+import Dep.Seed
+def depMidVal : Nat := depSeedVal + 1
+LEAN
+cat > "$dsp_dir/app/.lake/packages/dep/Dep/Clean.lean" <<'LEAN'
+def depCleanVal : Nat := 7
+LEAN
+cat > "$dsp_dir/app/.lake/packages/dep/Dep.lean" <<'LEAN'
+import Dep.Mid
+import Dep.Clean
+LEAN
+printf '%s\n' "$LEAN_TOOLCHAIN" > "$dsp_dir/app/lean-toolchain"
+cat > "$dsp_dir/app/lakefile.toml" <<'TOML'
+name = "app"
+defaultTargets = ["App"]
+
+[[require]]
+name = "dep"
+path = ".lake/packages/dep"
+
+[[lean_lib]]
+name = "App"
+TOML
+cat > "$dsp_dir/app/App/Direct.lean" <<'LEAN'
+import Dep.Seed
+theorem appDirect : depSeedVal = 41 := rfl
+LEAN
+cat > "$dsp_dir/app/App/Trans.lean" <<'LEAN'
+import Dep.Mid
+theorem appTrans : depMidVal = 42 := rfl
+LEAN
+cat > "$dsp_dir/app/App/Clean.lean" <<'LEAN'
+import Dep.Clean
+theorem appClean : depCleanVal = 7 := rfl
+LEAN
+cat > "$dsp_dir/app/App.lean" <<'LEAN'
+import App.Direct
+import App.Trans
+import App.Clean
+LEAN
+
+dsp_detail=$(
+  set -e
+  # Only Dep.Seed gets a stock `.olean`; Dep.Mid and Dep.Clean are built from source by leap.
+  (cd "$dsp_dir/app" && "$TC/lake" build Dep.Seed) > "$dsp_dir/lake.log" 2>&1 || {
+    echo "lake build Dep.Seed failed:"; cat "$dsp_dir/lake.log"; exit 1;
+  }
+  run_dsp() {
+    local tag=$1; shift
+    (cd "$dsp_dir/app" && HOME="$dsp_home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
+      bash -c 'exec -a leap "$0" "$@"' "$BIN" build "$@") > "$dsp_dir/leap-$tag.log" 2>&1 || {
+      echo "leap build ($tag) failed:"; cat "$dsp_dir/leap-$tag.log"; exit 1;
+    }
+    cp "$dsp_dir/app/.lake/leap/build/status.jsonl" "$dsp_dir/status-$tag.jsonl"
+  }
+
+  # 1. Cold build: Dep.Seed converted from stock .olean; Dep.Mid and App.* built from source.
+  run_dsp cold
+  # 2. Fully cached second build over packed dependency set (`cached_build`).
+  run_dsp cached
+  # 3. Partial workspace rebuild over packed dependency set (App.Direct and App.Clean edited; App.Trans cached).
+  printf '\ndef directBump : Nat := 1\n' >> "$dsp_dir/app/App/Direct.lean"
+  printf '\ndef cleanBump : Nat := 1\n' >> "$dsp_dir/app/App/Clean.lean"
+  run_dsp edit
+  # 4. `--no-olean` rebuilds Dep.Seed from source and clears `onStandIns` everywhere.
+  run_dsp no-olean --no-olean
+  # 5. Fully cached `--no-olean` rebuild keeps `onStandIns: false` everywhere on the source-built dep set.
+  run_dsp cached-no-olean --no-olean
+
+  python3 - "$dsp_dir" <<'PY'
+import json, pathlib, sys
+d = pathlib.Path(sys.argv[1])
+def load(tag):
+    return {r["module"]: r for r in map(json.loads, (d / f"status-{tag}.jsonl").read_text().splitlines())}
+
+cold = load("cold")
+assert cold["Dep.Seed"].get("olean") is True and cold["Dep.Seed"]["onStandIns"] is False, cold["Dep.Seed"]
+assert "olean" not in cold["Dep.Mid"] and cold["Dep.Mid"]["onStandIns"] is True, cold["Dep.Mid"]
+assert "olean" not in cold["Dep.Clean"] and cold["Dep.Clean"]["onStandIns"] is False, cold["Dep.Clean"]
+for m in ("App.Direct", "App.Trans", "App"):
+    assert "olean" not in cold[m] and cold[m]["onStandIns"] is True, (m, cold[m])
+assert "olean" not in cold["App.Clean"] and cold["App.Clean"]["onStandIns"] is False, cold["App.Clean"]
+
+cached = load("cached")
+assert "Dep.Seed" not in cached, cached.keys()
+for m in ("App.Direct", "App.Trans", "App"):
+    assert cached[m].get("cached") is True and cached[m]["onStandIns"] is True, (m, cached[m])
+assert cached["App.Clean"].get("cached") is True and cached["App.Clean"]["onStandIns"] is False, cached["App.Clean"]
+
+edit = load("edit")
+assert edit["App.Direct"].get("cached") is not True and edit["App.Direct"]["onStandIns"] is True, edit["App.Direct"]
+assert edit["App.Trans"].get("cached") is True and edit["App.Trans"]["onStandIns"] is True, edit["App.Trans"]
+assert edit["App"]["onStandIns"] is True, edit["App"]
+assert edit["App.Clean"].get("cached") is not True and edit["App.Clean"]["onStandIns"] is False, edit["App.Clean"]
+
+no_olean = load("no-olean")
+assert "olean" not in no_olean["Dep.Seed"] and no_olean["Dep.Seed"]["onStandIns"] is False, no_olean["Dep.Seed"]
+for m in ("Dep.Mid", "Dep.Clean", "App.Direct", "App.Trans", "App.Clean", "App"):
+    assert "olean" not in no_olean[m] and no_olean[m]["onStandIns"] is False, (m, no_olean[m])
+
+cached_no_olean = load("cached-no-olean")
+for m in ("App.Direct", "App.Trans", "App.Clean", "App"):
+    assert cached_no_olean[m].get("cached") is True and cached_no_olean[m]["onStandIns"] is False, (m, cached_no_olean[m])
+PY
+  echo "ok"
+) 2>&1
+dsp_rc=$?
+row dep-standin-provenance $(( dsp_rc == 0 )) "$dsp_detail"
+rm -rf "$dsp_dir" "$dsp_home"
