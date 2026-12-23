@@ -11417,6 +11417,7 @@ impl Exts {
 }
 
 pub fn on_zygote_restore<C: Core>(rt: &mut Rt<H<C>>, module: &str, warmed_keyed: bool) {
+    rebind_multi_owner_fns(rt);
     rt.host.exts.advance_import_plan(module);
     if !warmed_keyed {
         return;
