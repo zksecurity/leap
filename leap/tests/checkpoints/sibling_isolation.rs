@@ -1231,3 +1231,22 @@ fn sibling_isolation_simproc() {
         precompile: false,
     });
 }
+
+/// Ordinary declarations and generated recursors can share a display across unrelated imports.
+#[test]
+fn sibling_isolation_ordinary_recursor_names() {
+    check_sibling_isolation(&SiblingCase {
+        name: "sib_recursor_names",
+        files_a: &[
+            ("S/DefA.lean", "def T.rec : Nat := 7\ndef Tree.rec_1 : Nat := 9\n"),
+            ("S/UseA.lean", "import S.DefA\nexample : T.rec = 7 := rfl\nexample : Tree.rec_1 = 9 := rfl\n"),
+            ("S/LateA.lean", "import S.UseA\nexample : T.rec + 2 = Tree.rec_1 := rfl\n"),
+        ],
+        files_b: &[
+            ("S/DefB.lean", "inductive T where | mk\ninductive Tree where | mk (xs : List Tree)\n"),
+            ("S/UseB.lean", "import S.DefB\nnoncomputable def shape : T → Nat := T.rec (motive := fun _ => Nat) 2\n"),
+            ("S/LateB.lean", "import S.UseB\nexample : shape T.mk = 2 := rfl\n#check Tree.rec_1\n"),
+        ],
+        precompile: false,
+    });
+}
