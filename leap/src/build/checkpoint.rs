@@ -419,21 +419,24 @@ impl PrefetchedForRepack {
     }
 }
 
+/// The artifact `hash` of `module` in `store`, and whether `verify` had its bytes checked. One that cannot be read, or has
+/// other bytes, ends the process ([`super::partial::refused`]).
+fn open_verified(store: &Path, module: &str, hash: &crate::artifact::Hash, verify: Verify<'_>) -> (Artifact, bool) {
+    let opened = Artifact::open(store, hash).and_then(|artifact| {
+        let verified = match verify {
+            Verify::Skip => return Ok((artifact, false)),
+            Verify::Alloc => super::partial::verify(&artifact),
+            Verify::WithBuf(buf) => super::partial::verify_with_buf(&artifact, buf),
+        };
+        verified.map(|()| (artifact, true))
+    });
+    opened.unwrap_or_else(|e| super::partial::refused(hash, Some(module), &e))
+}
+
 fn prefetch_repack_artifact(store: &Path, module: &str, hash: &crate::artifact::Hash, verify: Verify<'_>) -> PrefetchedRepack {
-    let artifact = Artifact::open(store, hash).unwrap_or_else(|e| panic!("{module}: {e}"));
-    let verified = match verify {
-        Verify::Skip => false,
-        Verify::Alloc => {
-            super::partial::verify(&artifact).unwrap_or_else(|e| panic!("{module}: {e}"));
-            true
-        }
-        Verify::WithBuf(buf) => {
-            super::partial::verify_with_buf(&artifact, buf).unwrap_or_else(|e| panic!("{module}: {e}"));
-            true
-        }
-    };
+    let (artifact, verified) = open_verified(store, module, hash, verify);
     let output: RepackModuleData = crate::json::from_slice_deep(
-        artifact.section(Section::Module).unwrap_or_else(|e| panic!("{module}: {e}")),
+        artifact.section(Section::Module).unwrap_or_else(|e| super::partial::refused(hash, Some(module), &e)),
     ).expect("repack module data");
     PrefetchedRepack { artifact, verified, in_kernel: false, output }
 }
@@ -447,22 +450,11 @@ pub(super) struct RestoreTimings {
 }
 
 pub(super) fn prefetch_artifact(store: &Path, module: &str, hash: &crate::artifact::Hash, verify: Verify<'_>) -> PrefetchedArtifact {
-    let artifact = Artifact::open(store, hash).unwrap_or_else(|e| panic!("{module}: {e}"));
-    let verified = match verify {
-        Verify::Skip => false,
-        Verify::Alloc => {
-            super::partial::verify(&artifact).unwrap_or_else(|e| panic!("{module}: {e}"));
-            true
-        }
-        Verify::WithBuf(buf) => {
-            super::partial::verify_with_buf(&artifact, buf).unwrap_or_else(|e| panic!("{module}: {e}"));
-            true
-        }
-    };
+    let (artifact, verified) = open_verified(store, module, hash, verify);
     let output: ModuleData = crate::json::from_slice_deep(
-        artifact.section(Section::Module).unwrap_or_else(|e| panic!("{module}: {e}")),
+        artifact.section(Section::Module).unwrap_or_else(|e| super::partial::refused(hash, Some(module), &e)),
     ).expect("module data");
-    let records = artifact.section(Section::Records).unwrap_or_else(|e| panic!("{module}: {e}")).to_vec();
+    let records = artifact.section(Section::Records).unwrap_or_else(|e| super::partial::refused(hash, Some(module), &e)).to_vec();
     PrefetchedArtifact { artifact, verified, in_kernel: false, output, records }
 }
 
@@ -2382,7 +2374,7 @@ impl<'a> Zygote<'a> {
             } else {
                 self.cx.artifacts.store_of(&art_hash).to_path_buf()
             };
-            let artifact = Artifact::open(&store, &art_hash).unwrap_or_else(|e| panic!("{m}: {e}"));
+            let artifact = Artifact::open(&store, &art_hash).unwrap_or_else(|e| super::partial::refused(&art_hash, Some(m), &e));
             let (offset, len, k_hash) = artifact.place(Section::Kernel).unwrap_or_else(|e| panic!("{m}: {e}"));
             let at = crate::kernel::worker::SectionAt { path: artifact.path.clone(), offset: offset as u64, len: len as u64, hash: k_hash };
             let modules = self.cx.e.m.modules.as_ref().expect("the build's modules");

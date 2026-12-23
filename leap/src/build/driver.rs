@@ -456,14 +456,7 @@ fn build_with(
     }
     // The modules of the build this process holds: a lane's process inherits those its zygote installed.
     let mut held = super::checkpoint::Held::new(layout.names.len());
-    if is_ws_set && let Some(layers) = set.layers {
-        for j in layers.base..layout.deps.min(set.modules.len()) {
-            let is_stand_in = set.modules[j].header.origin == crate::artifact::Origin::StandIn;
-            held.stand_in[j] = is_stand_in;
-            held.on_stand_ins[j] = is_stand_in
-                || layout.imports[j].iter().any(|&(i, _)| i >= layers.base && held.on_stand_ins[i]);
-        }
-    }
+    seed_dep_stand_ins(&mut held, &set, &layout);
     let (order, mut lane) = stripe.as_ref().map_or_else(
         || ((full_deps..layout.names.len()).filter(|&k| selected[k]).collect(), None),
         |stripe| { let (order, lane) = stripe.plan(&layout, &selected, &held.present); (order, Some(lane)) },
@@ -2997,7 +2990,10 @@ fn replay_projected_modules(cx: &mut Cx, replay: Vec<(usize, crate::kernel::work
         let registration = (mapped.index, mapped.name.clone());
         kernel.register_modules(std::slice::from_ref(&registration)).expect("register a workspace dependency");
         kernel.import_cached_section(mapped, at.clone())
-            .unwrap_or_else(|e| panic!("replaying workspace dependency {}: {e}", native.name));
+            .unwrap_or_else(|e| match crate::artifact::hash_of(&at.path) {
+                Some(artifact) if kernel.alive() => super::partial::refused(&artifact, Some(&native.name), &e),
+                _ => panic!("replaying workspace dependency {}: {e}", native.name),
+            });
         sources.registered.push(registration);
         meta.kernel_replayed.push((native.index, at.clone(), true));
         native.partial_axioms.clear();
@@ -6743,6 +6739,42 @@ fn needs_dedicated_kernel(failure: Option<&recovery::Failure>, blocked: bool, th
         && failure.is_some_and(|f| f.kernel_lost && f.build.is_none() && f.stand_in.is_none())
 }
 
+/// Seed `held.stand_in` and `held.on_stand_ins` across every non-toolchain module in a layered dependency set
+/// (`layers.toolchain..layout.deps`), propagating stand-in provenance through imports within that range.
+/// Unlayered sets (`layers == None`, such as toolchain sets) leave `held` cleared.
+fn seed_dep_stand_ins(
+    held: &mut super::checkpoint::Held,
+    set: &super::deps::DependencySet,
+    layout: &Layout,
+) {
+    let Some(layers) = set.layers else { return };
+    let end = layout.deps.min(set.modules.len());
+    seed_dep_stand_ins_from(
+        held,
+        layers.toolchain,
+        end,
+        |j| set.modules[j].header.origin == crate::artifact::Origin::StandIn,
+        &layout.imports,
+    );
+}
+
+fn seed_dep_stand_ins_from(
+    held: &mut super::checkpoint::Held,
+    toolchain_len: usize,
+    end: usize,
+    is_stand_in: impl Fn(usize) -> bool,
+    imports: &[Vec<(usize, &'static str)>],
+) {
+    for j in toolchain_len..end {
+        let si = is_stand_in(j);
+        held.stand_in[j] = si;
+        held.on_stand_ins[j] = si
+            || imports[j]
+                .iter()
+                .any(|&(i, _)| i >= toolchain_len && held.on_stand_ins[i]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Head, compiled_form, first_difference, reads_no_argument, same_mask, same_sig, stock_differs};
@@ -7736,5 +7768,39 @@ mod tests {
         assert!(!fe.scope().deferred_scoped.contains_key(&ns_fresh));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn seed_dep_stand_ins_covers_layered_deps_and_ws_sets() {
+        // Layout:
+        // 0: Init (toolchain; even if marked StandIn in a reference set, must not taint non-toolchain modules)
+        // 1: Dep.Seed (external dep, Origin::StandIn)
+        // 2: Dep.Mid (external dep, Origin::Built, imports Dep.Seed)
+        // 3: Dep.Clean (external dep, Origin::Built, imports Init)
+        // 4: Ws.OnDep (ws-prefix module, Origin::Built, imports Dep.Mid)
+        // 5: Ws.Clean (ws-prefix module, Origin::Built, imports Dep.Clean)
+        let imports = vec![
+            vec![],
+            vec![(0, "p")],
+            vec![(1, "p")],
+            vec![(0, "p")],
+            vec![(2, "p")],
+            vec![(3, "p")],
+        ];
+        let is_si = |j: usize| j == 0 || j == 1;
+
+        // Layered dep_set (layers.toolchain = 1, deps = 4): Dep.Seed and transitive Dep.Mid are marked;
+        // toolchain module 0 and Dep.Clean stay false.
+        let mut held = super::super::checkpoint::Held::new(6);
+        super::seed_dep_stand_ins_from(&mut held, 1, 4, is_si, &imports);
+        assert_eq!(held.stand_in, vec![false, true, false, false, false, false]);
+        assert_eq!(held.on_stand_ins, vec![false, true, true, false, false, false]);
+
+        // Layered ws_set over dep_set (layers.toolchain = 1, layers.base = 4, deps = 6):
+        // Ws.OnDep inherits provenance from Dep.Mid (which got it from Dep.Seed); Ws.Clean stays false.
+        let mut held_ws = super::super::checkpoint::Held::new(6);
+        super::seed_dep_stand_ins_from(&mut held_ws, 1, 6, is_si, &imports);
+        assert_eq!(held_ws.stand_in, vec![false, true, false, false, false, false]);
+        assert_eq!(held_ws.on_stand_ins, vec![false, true, true, false, true, false]);
     }
 }
