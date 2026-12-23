@@ -2901,10 +2901,13 @@ fn lmvar_created_after(
     run: Option<usize>,
     run_lmvar_counts: &[u32],
     diagnostic_run_lmvar_counts: &[u32],
+    proof_run_lmvar_counts: &FxHashMap<usize, u32>,
     fallback: u32,
 ) -> u32 {
     run.and_then(|r| {
-        if r >= super::frame::DIAGNOSTIC_RUN_BASE {
+        if r >= super::frame::PROOF_RUN_BASE {
+            proof_run_lmvar_counts.get(&r)
+        } else if r >= super::frame::DIAGNOSTIC_RUN_BASE {
             r.checked_sub(super::frame::DIAGNOSTIC_RUN_BASE + 1)
                 .and_then(|i| diagnostic_run_lmvar_counts.get(i))
         } else {
@@ -2923,7 +2926,13 @@ pub(super) fn lmvar_order<C: Core>(h: &mut MetaHost<C>, lean_name: crate::name::
         let elab = h.elab_held();
         (lmvar_run_of(&elab.m.st_ref().names, lean_name), elab.m.num_lmvars() as u32)
     };
-    let created_after = lmvar_created_after(run, &h.run_lmvar_counts, &h.diagnostic_run_lmvar_counts, fallback);
+    let created_after = lmvar_created_after(
+        run,
+        &h.run_lmvar_counts,
+        &h.diagnostic_run_lmvar_counts,
+        &h.proof_run_lmvar_counts,
+        fallback,
+    );
     crate::meta::LMVarOrder { created_after, lean_name }
 }
 
@@ -2938,23 +2947,32 @@ mod tests {
     }
 
     #[test]
-    fn lmvar_order_resolves_diagnostic_run_counts() {
+    fn lmvar_order_resolves_diagnostic_and_proof_run_counts() {
         let mut names = crate::name::Names::new();
         let uniq = names.str(crate::name::Name::ANON, "_uniq");
         let elab_name = names.num(uniq, (super::super::frame::RUN_NAMES + 5) as u64);
         let diag1_a = names.num(uniq, ((super::super::frame::DIAGNOSTIC_RUN_BASE + 1) * super::super::frame::RUN_NAMES + 3) as u64);
         let diag1_b = names.num(uniq, ((super::super::frame::DIAGNOSTIC_RUN_BASE + 1) * super::super::frame::RUN_NAMES + 9) as u64);
         let diag2 = names.num(uniq, ((super::super::frame::DIAGNOSTIC_RUN_BASE + 2) * super::super::frame::RUN_NAMES + 1) as u64);
+        let proof1_run = super::super::frame::PROOF_RUN_BASE;
+        let proof2_run = super::super::frame::PROOF_RUN_BASE + super::super::frame::PROOF_RUN_STRIDE + 1;
+        let proof1_a = names.num(uniq, (proof1_run * super::super::frame::RUN_NAMES + 2) as u64);
+        let proof1_b = names.num(uniq, (proof1_run * super::super::frame::RUN_NAMES + 8) as u64);
+        let proof2 = names.num(uniq, (proof2_run * super::super::frame::RUN_NAMES + 4) as u64);
         let info_name = names.num(uniq, (1u64 << 62) + 1);
 
         let run_counts = [4, 7];
         let diag_counts = [10, 12];
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, elab_name), &run_counts, &diag_counts, 99), 4);
-        // Multiple universe metavariables from one diagnostic run share their run's `created_after` even as `fallback` grows.
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag1_a), &run_counts, &diag_counts, 20), 10);
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag1_b), &run_counts, &diag_counts, 21), 10);
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag2), &run_counts, &diag_counts, 22), 12);
-        assert_eq!(lmvar_created_after(lmvar_run_of(&names, info_name), &run_counts, &diag_counts, 99), 99);
+        let proof_counts = FxHashMap::from_iter([(proof1_run, 15), (proof2_run, 18)]);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, elab_name), &run_counts, &diag_counts, &proof_counts, 99), 4);
+        // Multiple universe metavariables from one diagnostic or proof run share their run's `created_after` even as `fallback` grows.
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag1_a), &run_counts, &diag_counts, &proof_counts, 20), 10);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag1_b), &run_counts, &diag_counts, &proof_counts, 21), 10);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, diag2), &run_counts, &diag_counts, &proof_counts, 22), 12);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, proof1_a), &run_counts, &diag_counts, &proof_counts, 30), 15);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, proof1_b), &run_counts, &diag_counts, &proof_counts, 31), 15);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, proof2), &run_counts, &diag_counts, &proof_counts, 32), 18);
+        assert_eq!(lmvar_created_after(lmvar_run_of(&names, info_name), &run_counts, &diag_counts, &proof_counts, 99), 99);
     }
 
     #[test]

@@ -1397,3 +1397,89 @@ fn proofs_sharing_a_branch_realization_export_no_entries() {
         assert!(entries.is_empty(), "{width}: {entries:?}");
     }
 }
+
+/// Top-level theorem proof bodies run in a schedule-independent Lean run-ID slice, so commands and attributes
+/// that iterate a `Std.HashSet FVarId` observe the same binder order and produce the same artifact whether proofs
+/// run inline, on proof readers, or resume on the owner.
+#[test]
+fn proof_body_runs_keep_fvar_hashset_order_schedule_independent() {
+    let probe = r#"
+run_cmd liftTermElabM do
+  let mut order := #[]
+  for _ in [:10] do
+    let pair ← withLocalDeclD `x (mkConst ``Nat) fun x =>
+      withLocalDeclD `y (mkConst ``Nat) fun y => do
+        let ids : Std.HashSet FVarId := ({} : Std.HashSet FVarId).insert x.fvarId! |>.insert y.fvarId!
+        return ids.toArray.map fun id => if id == x.fvarId! then 0 else 1
+    order := order.push pair
+  logInfo m!"binder order {order}"
+"#;
+    let completed = [r#"import Lean
+open Lean Elab Command Meta
+
+theorem self_imp (p : Prop) : p → p := by
+  run_tac do
+    let mut order := #[]
+    for _ in [:5] do
+      let pair ← withLocalDeclD `x (mkConst ``Nat) fun x =>
+        withLocalDeclD `y (mkConst ``Nat) fun y => do
+          let ids : Std.HashSet FVarId := ({} : Std.HashSet FVarId).insert x.fvarId! |>.insert y.fvarId!
+          return ids.toArray.map fun id => if id == x.fvarId! then 0 else 1
+      order := order.push pair
+    logInfo m!"proof order {order}"
+  intro h; exact h
+theorem self_imp2 (p : Prop) : p → p := by intro h; exact h
+"#, probe].concat();
+    let project = fixture_header_references(&[("Aeneas", &completed)]);
+    let mut reference = None;
+    for width in ["0", "1", "2"] {
+        let out = project.0.join(width);
+        let log = run_build_header_references(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
+        let row = rows(&out).remove(0);
+        assert_eq!(row["status"], "built", "{width}: {log}");
+        assert_eq!(log.contains("proof reader: completed=2 resumed=0 "), width != "0", "{width}: {log}");
+        let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap();
+        assert!(messages.contains("proof order ") && messages.contains("binder order "), "{width}: {messages}");
+        match &reference {
+            None => reference = Some((messages, row["artifact"].clone())),
+            Some((ref_messages, ref_artifact)) => {
+                assert_eq!(&messages, ref_messages, "{width}: messages differed from inline");
+                assert_eq!(&row["artifact"], ref_artifact, "{width}: artifact differed from inline");
+            }
+        }
+    }
+
+    let resumed = [r#"import Lean
+open Lean Elab Command Meta
+
+theorem needs_kernel : 1 + 1 = 2 := by
+  run_tac do
+    let mut order := #[]
+    for _ in [:5] do
+      let pair ← withLocalDeclD `x (mkConst ``Nat) fun x =>
+        withLocalDeclD `y (mkConst ``Nat) fun y => do
+          let ids : Std.HashSet FVarId := ({} : Std.HashSet FVarId).insert x.fvarId! |>.insert y.fvarId!
+          return ids.toArray.map fun id => if id == x.fvarId! then 0 else 1
+      order := order.push pair
+    logInfo m!"proof order {order}"
+  decide +kernel
+"#, probe].concat();
+    let project = fixture_header_references(&[("Aeneas", &resumed)]);
+    let mut reference = None;
+    for width in ["0", "1", "2"] {
+        let out = project.0.join(width);
+        let log = run_build_header_references(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
+        let row = rows(&out).remove(0);
+        assert_eq!(row["status"], "built", "{width}: {log}");
+        assert_eq!(log.contains("resumed=1 "), width != "0", "{width}: {log}");
+        let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap();
+        assert!(messages.contains("proof order ") && messages.contains("binder order "), "{width}: {messages}");
+        match &reference {
+            None => reference = Some((messages, row["artifact"].clone())),
+            Some((ref_messages, ref_artifact)) => {
+                assert_eq!(&messages, ref_messages, "{width}: messages differed from inline");
+                assert_eq!(&row["artifact"], ref_artifact, "{width}: artifact differed from inline");
+            }
+        }
+    }
+}
