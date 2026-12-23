@@ -6411,9 +6411,11 @@ fn build_ir_owner<C: Core>(rt: &mut Rt<H<C>>, module: Name, n: Ref<'_>, c: Name)
 
 /// Build the import caches that depend only on the images: by name, the image entry table of each
 /// extension the images hold entries of. The build's zygote builds them before it forks, so that
-/// every worker inherits them through copy-on-write instead of each worker scanning the images'
-/// extensions again.
+/// the processes it forks for the modules inherit them instead of each building its own. Per-module
+/// IR entries (`ir_entries`) stay lazy so unused IR sections are never faulted into the page cache.
 pub fn build_image_caches<C: Core>(rt: &mut Rt<H<C>>) -> R<()> {
+    // By name, for every extension the images hold entries of: one a module's header registers is registered only
+    // in the lane that builds the module, at an index of its own.
     let names = rt.host.im.extension_names().map_err(|e| Trap(e.to_string()))?;
     for name in names {
         image_entry_table(rt, &name)?;
