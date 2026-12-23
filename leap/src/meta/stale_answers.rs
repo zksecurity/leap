@@ -24,14 +24,14 @@ enum Kinds {
     Select, Open, Local, Erase, CloseScope, SwapScope,
     EnterOverlay, ExitOverlay, EquationView,
     Checkpoint, Restore, NextDeclaration,
-    Forget, AddAgain, Repoint, Options, Exporting, Nothing,
+    Forget, AddAgain, Repoint, Options, Exporting, EnterProof, LeaveProof, Nothing,
 }
 
-const KINDS: [Kinds; 23] = {
+const KINDS: [Kinds; 25] = {
     use Kinds::*;
     [Instance, ScopedInstance, Class, Hint, Reducibility, NewConstant, Select, Open, Local, Erase, CloseScope, SwapScope,
         EnterOverlay, ExitOverlay, EquationView, Checkpoint, Restore, NextDeclaration,
-        Forget, AddAgain, Repoint, Options, Exporting]
+        Forget, AddAgain, Repoint, Options, Exporting, EnterProof, LeaveProof]
 };
 
 /// The changes to definitions and what makes an answer depend on one.
@@ -73,6 +73,8 @@ struct World {
     open: Vec<(EntriesSaved, u32)>,
     /// Checkpoints with the overlays open then.
     checkpoints: Vec<(Checkpoint, Vec<u32>)>,
+    /// The running proofs, each with the overlays it started in.
+    proofs: Vec<(super::xcache::ProofAnswers, Vec<u32>)>,
     scopes: Vec<crate::info::InstanceScope>,
     overlays: u32,
     constants: u32,
@@ -148,7 +150,7 @@ impl World {
         axiom(&mut m, member, family_of[0]);
         instances.push((member, family, vec!["const:Family:1".into(), "*".into()], vec![]));
         let namespaces = ["N", "M"].map(|n| m.n(n));
-        World { m, goals, instances, class, late_class, alias, definitions, hint, namespaces, open: Vec::new(), checkpoints: Vec::new(),
+        World { m, goals, instances, class, late_class, alias, definitions, hint, namespaces, open: Vec::new(), checkpoints: Vec::new(), proofs: Vec::new(),
             scopes: Vec::new(), overlays: 0, constants: 0 }
     }
 
@@ -315,6 +317,17 @@ impl World {
                 _ => self.m.smart_unfolding = y % 2 == 0,
             },
             Kinds::Exporting => self.m.set_exporting(x % 2 == 0),
+            Kinds::EnterProof => {
+                let answers = self.m.enter_proof_answers();
+                self.proofs.push((answers, self.open_overlays()));
+            }
+            Kinds::LeaveProof => {
+                let open = self.open_overlays();
+                if self.proofs.last().is_some_and(|(_, overlays)| *overlays == open) {
+                    let (answers, _) = self.proofs.pop().unwrap();
+                    self.m.leave_proof_answers(answers);
+                }
+            }
             Kinds::Nothing => {}
         }
     }

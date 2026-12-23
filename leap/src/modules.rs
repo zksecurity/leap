@@ -1299,6 +1299,23 @@ impl ModuleSet {
     }
 }
 
+/// The modules whose private parts the module-system file `root` sees, and the kernel exposes to it: those it reaches
+/// along `import all` edges only, `all(m)` being the modules `m` imports so.
+pub(crate) fn bodies_seen<I: Iterator<Item = u32>>(root: u32, all: impl Fn(u32) -> I) -> Vec<u32> {
+    let mut seen = rustc_hash::FxHashSet::default();
+    let mut stack = vec![root];
+    let mut private = Vec::new();
+    while let Some(m) = stack.pop() {
+        for owner in all(m) {
+            if owner != root && seen.insert(owner) {
+                private.push(owner);
+                stack.push(owner);
+            }
+        }
+    }
+    private
+}
+
 /// Access to declarations along an import path. The root's private import level applies transitively.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum ImportAccess { Exported, All, Legacy }
@@ -2830,23 +2847,11 @@ impl Modules {
         self.import_closure(m, access, true)
     }
     /// Legacy files import every private part. In a module, only paths of `import all`
-    /// edges expose bodies. Visit just those edges, including upgrades along a second path.
+    /// edges expose bodies ([`bodies_seen`]).
     pub(crate) fn body_visibility(&self, root: u32) -> (bool, Vec<u32>) {
         if !self.is_module(root) { return (true, Vec::new()); }
-        let mut seen = rustc_hash::FxHashSet::default();
-        let mut stack = vec![root];
-        let mut private = Vec::new();
-        while let Some(m) = stack.pop() {
-            for edge in &self.imports[m as usize] {
-                if ImportAccess::All.through(edge) == Some(ImportAccess::All)
-                    && edge.module != root && seen.insert(edge.module)
-                {
-                    private.push(edge.module);
-                    stack.push(edge.module);
-                }
-            }
-        }
-        (false, private)
+        (false, bodies_seen(root, |m| self.imports[m as usize].iter()
+            .filter(|edge| ImportAccess::All.through(edge) == Some(ImportAccess::All)).map(|edge| edge.module)))
     }
 
     /// Like [`Modules::visible`], without retaining the result in `self.closures` (used during startup planning).
@@ -2859,6 +2864,11 @@ impl Modules {
     /// visibility, as the kernel's view of `m` does.
     pub fn loaded(&self, m: u32) -> ModuleSet {
         self.import_closure(m, ImportAccess::Legacy, false)
+    }
+    /// Like [`Modules::loaded`], without retaining the result in `self.closures`.
+    pub fn loaded_uncached(&self, m: u32) -> ModuleSet {
+        if let Some(s) = self.closures.lock().unwrap().get(&(m, ImportAccess::Legacy, false)) { return s.clone(); }
+        self.compute_closure(m, ImportAccess::Legacy, false)
     }
     fn import_closure(&self, m: u32, level: ImportAccess, exported: bool) -> ModuleSet {
         const MAX_CLOSURES: usize = 256;

@@ -1,0 +1,872 @@
+/// Cross-module sibling name isolation acceptance tests (#530).
+///
+/// Every test builds two unrelated module families `S.DefA -> S.UseA -> S.LateA` and
+/// `S.DefB -> S.UseB -> S.LateB` that declare colliding names in the same package (or in a
+/// dependency package), without importing each other. Each family is built in isolation (one
+/// process per family) and compared against whole-project builds (`-j 1`, `-j 4`, and warm
+/// incremental rebuild): every module's artifact hash and messages must match its isolated
+/// build identically, and stock `lake build` must accept the combined project.
+
+struct SiblingCase {
+    name: &'static str,
+    files_a: &'static [(&'static str, &'static str)],
+    files_b: &'static [(&'static str, &'static str)],
+    precompile: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct SiblingBuildResult {
+    artifacts: std::collections::BTreeMap<String, String>,
+    messages: std::collections::BTreeMap<String, String>,
+}
+
+fn run_sibling_leap_build(
+    leap: &std::path::Path,
+    leap_home: &std::path::Path,
+    elan: &std::path::Path,
+    ws: &std::path::Path,
+    lanes: &str,
+    label: &str,
+) -> SiblingBuildResult {
+    let mut cmd = Command::new(leap);
+    cmd.current_dir(ws)
+        .args(["build"])
+        .env("HOME", leap_home)
+        .env("ELAN_HOME", elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
+        .env("LEAP_BUILD_LANES", lanes)
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH")
+        .env_remove("LEAP_BUILD_CACHE");
+    let out = run_fixture_command(&mut cmd);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "{label}: leap build failed (exit {:?})\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        out.status.code()
+    );
+    // Find the newest `.lake/leap/*/status.jsonl`.
+    let leap_dir = ws.join(".lake/leap");
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in std::fs::read_dir(&leap_dir).unwrap().filter_map(Result::ok) {
+        let status = entry.path().join("status.jsonl");
+        if status.is_file() {
+            let mtime = status.metadata().unwrap().modified().unwrap();
+            if best.as_ref().is_none_or(|(t, _)| mtime >= *t) {
+                best = Some((mtime, entry.path()));
+            }
+        }
+    }
+    let build_dir = best
+        .unwrap_or_else(|| panic!("{label}: no status.jsonl under {}", leap_dir.display()))
+        .1;
+    let mut artifacts = std::collections::BTreeMap::new();
+    let mut messages = std::collections::BTreeMap::new();
+    for row in rows(&build_dir) {
+        let module = row["module"].as_str().unwrap().to_owned();
+        assert_eq!(row["status"], "built", "{label}: module {module} did not build: {row}");
+        let art = row["artifact"].as_str().unwrap().to_owned();
+        let msg = std::fs::read_to_string(build_dir.join(format!("{module}.messages"))).unwrap_or_default();
+        artifacts.insert(module.clone(), art);
+        messages.insert(module, msg);
+    }
+    SiblingBuildResult { artifacts, messages }
+}
+
+fn write_sibling_workspace(
+    ws: &std::path::Path,
+    files: &[(&str, &str)],
+    precompile: bool,
+) {
+    let pre = if precompile { "precompileModules = true\n" } else { "" };
+    let lakefile = format!(
+        "name = \"sib\"\ndefaultTargets = [\"S\"]\n\n[[lean_lib]]\nname = \"S\"\nglobs = [\"S.+\"]\n{pre}"
+    );
+    std::fs::create_dir_all(ws.join("S")).unwrap();
+    std::fs::write(ws.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    std::fs::write(ws.join("lakefile.toml"), lakefile).unwrap();
+    for &(rel, src) in files {
+        let path = ws.join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, src).unwrap();
+    }
+}
+
+fn check_sibling_isolation(case: &SiblingCase) {
+    let fixture = Project::temporary(case.name);
+    let root = &fixture.0;
+    let (leap, base_home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+
+    // Helper: fresh isolated HOME sharing only the read-only toolchain & native symlinks.
+    let fresh_home = |tag: &str| {
+        let h = root.join(format!("home-{tag}"));
+        let cache = h.join(".cache/leap");
+        std::fs::create_dir_all(cache.join("toolchains")).unwrap();
+        std::os::unix::fs::symlink(
+            base_home.join(".cache/leap/toolchains").join(toolchain),
+            cache.join("toolchains").join(toolchain),
+        ).unwrap();
+        std::os::unix::fs::symlink(
+            base_home.join(".cache/leap/native"),
+            cache.join("native"),
+        ).unwrap();
+        h
+    };
+
+    // 1. Verify stock Lean accepts the combined workspace.
+    let mut combined: Vec<(&str, &str)> = Vec::with_capacity(case.files_a.len() + case.files_b.len());
+    combined.extend_from_slice(case.files_a);
+    combined.extend_from_slice(case.files_b);
+    let ws_stock = root.join("stock");
+    write_sibling_workspace(&ws_stock, &combined, case.precompile);
+    let mut stock_cmd = Command::new(elan.join("toolchains").join(toolchain).join("bin/lake"));
+    stock_cmd
+        .current_dir(&ws_stock)
+        .args(["build"])
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let stock_out = run_fixture_command(&mut stock_cmd);
+    assert!(
+        stock_out.status.success(),
+        "{}: stock lake build failed\nstdout:\n{}\nstderr:\n{}",
+        case.name,
+        String::from_utf8_lossy(&stock_out.stdout),
+        String::from_utf8_lossy(&stock_out.stderr),
+    );
+
+    // 2. Build isolated A and isolated B (ground truth: one process per family).
+    let ws_a = root.join("iso-a");
+    write_sibling_workspace(&ws_a, case.files_a, case.precompile);
+    let res_a = run_sibling_leap_build(&leap, &fresh_home("iso-a"), &elan, &ws_a, "1", &format!("{}/iso-a", case.name));
+
+    let ws_b = root.join("iso-b");
+    write_sibling_workspace(&ws_b, case.files_b, case.precompile);
+    let res_b = run_sibling_leap_build(&leap, &fresh_home("iso-b"), &elan, &ws_b, "1", &format!("{}/iso-b", case.name));
+
+    let mut expected_artifacts = res_a.artifacts.clone();
+    expected_artifacts.extend(res_b.artifacts.clone());
+    let mut expected_messages = res_a.messages.clone();
+    expected_messages.extend(res_b.messages.clone());
+
+    // 3. Combined build at -j 1 and -j 4 (cold, fresh HOME each).
+    for lanes in ["1", "4"] {
+        let ws = root.join(format!("comb-j{lanes}"));
+        let home = fresh_home(&format!("comb-j{lanes}"));
+        write_sibling_workspace(&ws, &combined, case.precompile);
+        let got = run_sibling_leap_build(&leap, &home, &elan, &ws, lanes, &format!("{}/comb-j{lanes}", case.name));
+        assert_eq!(
+            got.artifacts, expected_artifacts,
+            "{}/comb-j{lanes}: artifact mismatch against isolated builds",
+            case.name
+        );
+        assert_eq!(
+            got.messages, expected_messages,
+            "{}/comb-j{lanes}: message mismatch against isolated builds",
+            case.name
+        );
+
+        // 4. Warm incremental build on the -j 4 workspace: add a fresh downstream module per family
+        //    so cached parser/runtime state from the cold build is exercised across siblings.
+        if lanes == "4" {
+            let warm_a = "import S.UseA\ndef warmSentinelA : Nat := 1\n";
+            let warm_b = "import S.UseB\ndef warmSentinelB : Nat := 2\n";
+            std::fs::write(ws_a.join("S/WarmA.lean"), warm_a).unwrap();
+            let iso_warm_a = run_sibling_leap_build(&leap, &fresh_home("iso-warm-a"), &elan, &ws_a, "1", &format!("{}/iso-warm-a", case.name));
+            std::fs::write(ws_b.join("S/WarmB.lean"), warm_b).unwrap();
+            let iso_warm_b = run_sibling_leap_build(&leap, &fresh_home("iso-warm-b"), &elan, &ws_b, "1", &format!("{}/iso-warm-b", case.name));
+
+            std::fs::write(ws.join("S/WarmA.lean"), warm_a).unwrap();
+            std::fs::write(ws.join("S/WarmB.lean"), warm_b).unwrap();
+            let got_warm = run_sibling_leap_build(&leap, &home, &elan, &ws, "4", &format!("{}/warm-j4", case.name));
+            let mut exp_warm_art = iso_warm_a.artifacts;
+            exp_warm_art.extend(iso_warm_b.artifacts);
+            let mut exp_warm_msg = iso_warm_a.messages;
+            exp_warm_msg.extend(iso_warm_b.messages);
+            assert_eq!(
+                got_warm.artifacts, exp_warm_art,
+                "{}/warm-j4: artifact mismatch against isolated warm builds",
+                case.name
+            );
+            assert_eq!(
+                got_warm.messages, exp_warm_msg,
+                "{}/warm-j4: message mismatch against isolated warm builds",
+                case.name
+            );
+        }
+    }
+}
+
+// =========================================================================
+// Layer 1: Native parser tables (active in CI)
+// =========================================================================
+
+#[test]
+fn sibling_isolation_infix() {
+    check_sibling_isolation(&SiblingCase {
+        name: "sib_infix",
+        files_a: &[
+            ("S/DefA.lean", "infixl:65 \" ⊞ \" => Nat.add\n"),
+            ("S/UseA.lean", "import S.DefA\ndef useA : Nat := 1 ⊞ 2 * 3\nexample : useA = 7 := rfl\n"),
+            ("S/LateA.lean", "import S.UseA\ndef lateA : Nat := 1 ⊞ 2 * 3\nexample : lateA = 7 := rfl\n"),
+        ],
+        files_b: &[
+            ("S/DefB.lean", "infixl:75 \" ⊞ \" => Nat.add\n"),
+            ("S/UseB.lean", "import S.DefB\ndef useB : Nat := 1 ⊞ 2 * 3\nexample : useB = 9 := rfl\n"),
+            ("S/LateB.lean", "import S.UseB\ndef lateB : Nat := 1 ⊞ 2 * 3\nexample : lateB = 9 := rfl\n"),
+        ],
+        precompile: false,
+    });
+}
+
+#[test]
+fn sibling_isolation_module_infix() {
+    check_sibling_isolation(&SiblingCase {
+        name: "sib_mod_infix",
+        files_a: &[
+            ("S/DefA.lean", "module\npublic section\ninfixl:65 \" ⊞ \" => Nat.add\n"),
+            ("S/UseA.lean", "module\npublic import S.DefA\n@[expose] public def useA : Nat := 1 ⊞ 2 * 3\nexample : useA = 7 := rfl\n"),
+            ("S/LateA.lean", "module\npublic import S.UseA\n@[expose] public def lateA : Nat := 1 ⊞ 2 * 3\nexample : lateA = 7 := by simp [lateA]\n"),
+        ],
+        files_b: &[
+            ("S/DefB.lean", "module\npublic section\ninfixl:75 \" ⊞ \" => Nat.add\n"),
+            ("S/UseB.lean", "module\npublic import S.DefB\n@[expose] public def useB : Nat := 1 ⊞ 2 * 3\nexample : useB = 9 := rfl\n"),
+            ("S/LateB.lean", "module\npublic import S.UseB\n@[expose] public def lateB : Nat := 1 ⊞ 2 * 3\nexample : lateB = 9 := by simp [lateB]\n"),
+        ],
+        precompile: false,
+    });
+}
+
+#[test]
+fn sibling_isolation_syntax() {
+    check_sibling_isolation(&SiblingCase {
+        name: "sib_syntax",
+        files_a: &[
+            ("S/DefA.lean", "syntax (name := sibSyn) \"sibkw\" term : term\nmacro_rules | `(sibSyn| sibkw $x) => `($x + 1)\n"),
+            ("S/UseA.lean", "import S.DefA\ndef useA : Nat := sibkw 10\nexample : useA = 11 := rfl\n"),
+            ("S/LateA.lean", "import S.UseA\ndef lateA : Nat := sibkw 20\nexample : lateA = 21 := rfl\n"),
+        ],
+        files_b: &[
+            ("S/DefB.lean", "syntax (name := sibSyn) \"sibkw\" term \"endk\" : term\nmacro_rules | `(sibSyn| sibkw $x endk) => `($x + 100)\n"),
+            ("S/UseB.lean", "import S.DefB\ndef useB : Nat := sibkw 10 endk\nexample : useB = 110 := rfl\n"),
+            ("S/LateB.lean", "import S.UseB\ndef lateB : Nat := sibkw 20 endk\nexample : lateB = 120 := rfl\n"),
+        ],
+        precompile: false,
+    });
+}
+
+#[test]
+fn sibling_isolation_syntax_cat() {
+    check_sibling_isolation(&SiblingCase {
+        name: "sib_syntax_cat",
+        files_a: &[
+            ("S/DefA.lean", "declare_syntax_cat sibCat\nsyntax \"ca\" : sibCat\nsyntax \"run_sib_cat \" sibCat : term\nmacro_rules | `(run_sib_cat ca) => `(11)\n"),
+            ("S/UseA.lean", "import S.DefA\ndef useA : Nat := run_sib_cat ca\nexample : useA = 11 := rfl\n"),
+            ("S/LateA.lean", "import S.UseA\ndef lateA : Nat := useA + 1\nexample : lateA = 12 := rfl\n"),
+        ],
+        files_b: &[
+            ("S/DefB.lean", "declare_syntax_cat sibCat\nsyntax \"cb\" : sibCat\nsyntax \"run_sib_cat \" sibCat : term\nmacro_rules | `(run_sib_cat cb) => `(22)\n"),
+            ("S/UseB.lean", "import S.DefB\ndef useB : Nat := run_sib_cat cb\nexample : useB = 22 := rfl\n"),
+            ("S/LateB.lean", "import S.UseB\ndef lateB : Nat := useB + 1\nexample : lateB = 23 := rfl\n"),
+        ],
+        precompile: false,
+    });
+}
+
+#[test]
+fn sibling_isolation_parser_of_stack() {
+    check_sibling_isolation(&SiblingCase {
+        name: "sib_parser_of_stack",
+        files_a: &[
+            (
+                "S/DefA.lean",
+                "import Lean\nopen Lean Parser\n\ndef sibAtom : ParserDescr := .symbol \"atom_a\"\nsyntax \"use_atom \" sibAtom : term\nmacro_rules | `(use_atom atom_a) => `(101)\n",
+            ),
+            ("S/UseA.lean", "import S.DefA\ndef useA : Nat := use_atom atom_a\nexample : useA = 101 := rfl\n"),
+            ("S/LateA.lean", "import S.UseA\ndef lateA : Nat := use_atom atom_a\nexample : lateA = 101 := rfl\n"),
+        ],
+        files_b: &[
+            (
+                "S/DefB.lean",
+                "import Lean\nopen Lean Parser\n\ndef sibAtom : ParserDescr := .symbol \"atom_b\"\nsyntax \"use_atom \" sibAtom : term\nmacro_rules | `(use_atom atom_b) => `(202)\n",
+            ),
+            ("S/UseB.lean", "import S.DefB\ndef useB : Nat := use_atom atom_b\nexample : useB = 202 := rfl\n"),
+            ("S/LateB.lean", "import S.UseB\ndef lateB : Nat := use_atom atom_b\nexample : lateB = 202 := rfl\n"),
+        ],
+        precompile: false,
+    });
+}
+
+/// Two sibling modules inside a dependency package declare colliding parsers (`infixl:65` vs `infixl:75`
+/// and colliding `syntax (name := ...)`). Exercises dependency `compile_modules`, `warm`, and `FlatParsers`
+/// cache round-trip across separate consumer builds.
+#[test]
+fn sibling_isolation_dep_parsers() {
+    let fixture = Project::temporary("sib_dep_parsers");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+
+    let dep_lakefile = "name = \"dep\"\ndefaultTargets = [\"Dep\"]\n\n[[lean_lib]]\nname = \"Dep\"\nglobs = [\"Dep.+\"]\n";
+    let app_lakefile = "name = \"app\"\ndefaultTargets = [\"App\"]\n\n[[require]]\nname = \"dep\"\npath = \"packages/dep\"\n\n[[lean_lib]]\nname = \"App\"\nglobs = [\"App.+\"]\n";
+    let dep_a = "infixl:65 \" ⊞ \" => Nat.add\nsyntax (name := depSyn) \"depkw\" term : term\nmacro_rules | `(depSyn| depkw $x) => `($x + 1)\n";
+    let dep_b = "infixl:75 \" ⊞ \" => Nat.add\nsyntax (name := depSyn) \"depkw\" term \"endk\" : term\nmacro_rules | `(depSyn| depkw $x endk) => `($x + 100)\n";
+    let app_a = "import Dep.A\ndef appA : Nat := (1 ⊞ 2 * 3) + depkw 5\nexample : appA = 13 := rfl\n";
+    let app_b = "import Dep.B\ndef appB : Nat := (1 ⊞ 2 * 3) + depkw 5 endk\nexample : appB = 114 := rfl\n";
+
+    // Stock sanity check.
+    let ws_stock = root.join("stock");
+    std::fs::create_dir_all(ws_stock.join("packages/dep/Dep")).unwrap();
+    std::fs::create_dir_all(ws_stock.join("App")).unwrap();
+    for (rel, src) in [
+        ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+        ("lakefile.toml", app_lakefile),
+        ("packages/dep/lakefile.toml", dep_lakefile),
+        ("packages/dep/Dep/A.lean", dep_a),
+        ("packages/dep/Dep/B.lean", dep_b),
+        ("App/UseA.lean", app_a),
+        ("App/UseB.lean", app_b),
+    ] {
+        std::fs::write(ws_stock.join(rel), src).unwrap();
+    }
+    let mut stock_cmd = Command::new(elan.join("toolchains").join(toolchain).join("bin/lake"));
+    stock_cmd
+        .current_dir(&ws_stock)
+        .args(["build"])
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let stock_out = run_fixture_command(&mut stock_cmd);
+    assert!(
+        stock_out.status.success(),
+        "sib_dep_parsers: stock lake build failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&stock_out.stdout),
+        String::from_utf8_lossy(&stock_out.stderr),
+    );
+
+    // Leap cold build (-j 1) builds the dependency set and `parsers-base.bin` with both Dep.A and Dep.B.
+    let ws_leap = root.join("leap");
+    std::fs::create_dir_all(ws_leap.join("packages/dep/Dep")).unwrap();
+    std::fs::create_dir_all(ws_leap.join("App")).unwrap();
+    for (rel, src) in [
+        ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+        ("lakefile.toml", app_lakefile),
+        ("packages/dep/lakefile.toml", dep_lakefile),
+        ("packages/dep/Dep/A.lean", dep_a),
+        ("packages/dep/Dep/B.lean", dep_b),
+        ("App/UseA.lean", app_a),
+        ("App/UseB.lean", app_b),
+    ] {
+        std::fs::write(ws_leap.join(rel), src).unwrap();
+    }
+    let cold = run_sibling_leap_build(&leap, &leap_home, &elan, &ws_leap, "1", "sib_dep_parsers/cold-j1");
+    assert!(cold.artifacts.contains_key("App.UseA") && cold.artifacts.contains_key("App.UseB"));
+
+    // Warm build (-j 4) reloads `parsers-base.bin` (`FlatParsers`) and compiles two new consumers against it.
+    std::fs::write(
+        ws_leap.join("App/WarmA.lean"),
+        "import Dep.A\ndef warmA : Nat := (1 ⊞ 2 * 3) + depkw 10\nexample : warmA = 18 := rfl\n",
+    ).unwrap();
+    std::fs::write(
+        ws_leap.join("App/WarmB.lean"),
+        "import Dep.B\ndef warmB : Nat := (1 ⊞ 2 * 3) + depkw 10 endk\nexample : warmB = 119 := rfl\n",
+    ).unwrap();
+    let warm = run_sibling_leap_build(&leap, &leap_home, &elan, &ws_leap, "4", "sib_dep_parsers/warm-j4");
+    assert!(warm.artifacts.contains_key("App.WarmA") && warm.artifacts.contains_key("App.WarmB"));
+}
+
+// =========================================================================
+// Layer 2: Runtime functions, learned tables, precompiled native, @[export]
+// =========================================================================
+
+#[test]
+fn sibling_isolation_lean_parser() {
+    check_sibling_isolation(&SiblingCase {
+        name: "sib_lean_parser",
+        files_a: &[
+            (
+                "S/DefA.lean",
+                "import Lean\nopen Lean Parser PrettyPrinter\ndef sibLeanFn : ParserFn := fun c s =>\n  let s := tokenFn [] c s\n  if s.hasError then s else\n  match s.stxStack.back with\n  | .ident _ _ `lpa _ => s\n  | _ => s.mkUnexpectedError \"expected lpa\"\ndef sibLeanP : Parser := { fn := sibLeanFn }\n@[combinator_formatter sibLeanP] def sibLeanP.formatter : Formatter := pure ()\n@[combinator_parenthesizer sibLeanP] def sibLeanP.parenthesizer : Parenthesizer := pure ()\nsyntax (name := sibLpA) \"use_lp \" sibLeanP : term\n@[macro sibLpA] def sibLpMacA : Macro := fun _ => `(11)\n",
+            ),
+            ("S/UseA.lean", "import S.DefA\ndef useA : Nat := use_lp lpa\nexample : useA = 11 := rfl\n"),
+            ("S/LateA.lean", "import S.UseA\ndef lateA : Nat := use_lp lpa\nexample : lateA = 11 := rfl\n"),
+        ],
+        files_b: &[
+            (
+                "S/DefB.lean",
+                "import Lean\nopen Lean Parser PrettyPrinter\ndef sibLeanFn : ParserFn := fun c s =>\n  let s := tokenFn [] c s\n  if s.hasError then s else\n  match s.stxStack.back with\n  | .ident _ _ `lpb _ => s\n  | _ => s.mkUnexpectedError \"expected lpb\"\ndef sibLeanP : Parser := { fn := sibLeanFn }\n@[combinator_formatter sibLeanP] def sibLeanP.formatter : Formatter := pure ()\n@[combinator_parenthesizer sibLeanP] def sibLeanP.parenthesizer : Parenthesizer := pure ()\nsyntax (name := sibLpB) \"use_lp \" sibLeanP : term\n@[macro sibLpB] def sibLpMacB : Macro := fun _ => `(22)\n",
+            ),
+            ("S/UseB.lean", "import S.DefB\ndef useB : Nat := use_lp lpb\nexample : useB = 22 := rfl\n"),
+            ("S/LateB.lean", "import S.UseB\ndef lateB : Nat := use_lp lpb\nexample : lateB = 22 := rfl\n"),
+        ],
+        precompile: false,
+    });
+}
+
+#[test]
+fn sibling_isolation_noinline_helper() {
+    check_sibling_isolation(&SiblingCase {
+        name: "sib_noinline",
+        files_a: &[
+            (
+                "S/DefA.lean",
+                "import Lean\nopen Lean\n@[noinline] def sharedFn (n : Nat) : Nat := n + 10\nmacro \"call_shared\" : term => return Syntax.mkNumLit (toString (sharedFn 1))\n",
+            ),
+            ("S/UseA.lean", "import S.DefA\ndef useA : Nat := call_shared\nexample : useA = 11 := rfl\n"),
+            ("S/LateA.lean", "import S.UseA\ndef lateA : Nat := call_shared\nexample : lateA = 11 := rfl\n"),
+        ],
+        files_b: &[
+            (
+                "S/DefB.lean",
+                "import Lean\nopen Lean\n@[noinline] def sharedFn (n : Nat) : Nat := n + 200\nmacro \"call_shared\" : term => return Syntax.mkNumLit (toString (sharedFn 1))\n",
+            ),
+            ("S/UseB.lean", "import S.DefB\ndef useB : Nat := call_shared\nexample : useB = 201 := rfl\n"),
+            ("S/LateB.lean", "import S.UseB\ndef lateB : Nat := call_shared\nexample : lateB = 201 := rfl\n"),
+        ],
+        precompile: false,
+    });
+}
+
+#[test]
+fn sibling_isolation_macro() {
+    check_sibling_isolation(&SiblingCase {
+        name: "sib_macro",
+        files_a: &[
+            (
+                "S/DefA.lean",
+                "import Lean\nopen Lean\nsyntax (name := mSynA) \"run_m\" : term\n@[macro mSynA] def myMacro : Macro := fun _ => `(10)\n",
+            ),
+            ("S/UseA.lean", "import S.DefA\ndef useA : Nat := run_m\nexample : useA = 10 := rfl\n"),
+            ("S/LateA.lean", "import S.UseA\ndef lateA : Nat := run_m\nexample : lateA = 10 := rfl\n"),
+        ],
+        files_b: &[
+            (
+                "S/DefB.lean",
+                "import Lean\nopen Lean\nsyntax (name := mSynB) \"run_m\" : term\n@[macro mSynB] def myMacro : Macro := fun _ => `(20)\n",
+            ),
+            ("S/UseB.lean", "import S.DefB\ndef useB : Nat := run_m\nexample : useB = 20 := rfl\n"),
+            ("S/LateB.lean", "import S.UseB\ndef lateB : Nat := run_m\nexample : lateB = 20 := rfl\n"),
+        ],
+        precompile: false,
+    });
+}
+
+#[test]
+fn sibling_isolation_precompile_modules() {
+    check_sibling_isolation(&SiblingCase {
+        name: "sib_precompile",
+        files_a: &[
+            (
+                "S/DefA.lean",
+                "import Lean\nopen Lean\n@[noinline] def sharedFn (n : Nat) : Nat := n + 10\nsyntax (name := pmSynA) \"run_pm\" : term\n@[macro pmSynA] def myMacro : Macro := fun _ => return Syntax.mkNumLit (toString (sharedFn 1))\n",
+            ),
+            ("S/UseA.lean", "import S.DefA\ndef useA : Nat := run_pm\nexample : useA = 11 := rfl\n"),
+            ("S/LateA.lean", "import S.UseA\ndef lateA : Nat := run_pm\nexample : lateA = 11 := rfl\n"),
+        ],
+        files_b: &[
+            (
+                "S/DefB.lean",
+                "import Lean\nopen Lean\n@[noinline] def sharedFn (n : Nat) : Nat := n + 200\nsyntax (name := pmSynB) \"run_pm\" : term\n@[macro pmSynB] def myMacro : Macro := fun _ => return Syntax.mkNumLit (toString (sharedFn 1))\n",
+            ),
+            ("S/UseB.lean", "import S.DefB\ndef useB : Nat := run_pm\nexample : useB = 201 := rfl\n"),
+            ("S/LateB.lean", "import S.UseB\ndef lateB : Nat := run_pm\nexample : lateB = 201 := rfl\n"),
+        ],
+        precompile: true,
+    });
+}
+
+#[test]
+fn sibling_isolation_export_attr() {
+    check_sibling_isolation(&SiblingCase {
+        name: "sib_export",
+        files_a: &[
+            ("S/DefA.lean", "@[export sib_c_sym] def expA (n : Nat) : Nat := n + 1\n"),
+            ("S/WrapA.lean", "import S.DefA\n@[extern \"sib_c_sym\"] opaque callExpA (n : Nat) : Nat\n"),
+            (
+                "S/UseA.lean",
+                "import Lean\nimport S.WrapA\nopen Lean\nmacro \"run_exp_a\" : term => return Syntax.mkNumLit (toString (callExpA 5))\ndef useA : Nat := run_exp_a\nexample : useA = 6 := rfl\n",
+            ),
+            ("S/LateA.lean", "import S.UseA\ndef lateA : Nat := run_exp_a + 1\nexample : lateA = 7 := rfl\n"),
+        ],
+        files_b: &[
+            ("S/DefB.lean", "@[export sib_c_sym] def expB (n : Nat) : Nat := n + 100\n"),
+            ("S/WrapB.lean", "import S.DefB\n@[extern \"sib_c_sym\"] opaque callExpB (n : Nat) : Nat\n"),
+            (
+                "S/UseB.lean",
+                "import Lean\nimport S.WrapB\nopen Lean\nmacro \"run_exp_b\" : term => return Syntax.mkNumLit (toString (callExpB 5))\ndef useB : Nat := run_exp_b\nexample : useB = 105 := rfl\n",
+            ),
+            ("S/LateB.lean", "import S.UseB\ndef lateB : Nat := run_exp_b + 1\nexample : lateB = 106 := rfl\n"),
+        ],
+        precompile: true,
+    });
+}
+
+#[test]
+fn sibling_isolation_eval_const_unimported() {
+    check_sibling_isolation(&SiblingCase {
+        name: "sib_eval_unimp",
+        files_a: &[
+            ("S/DefA.lean", "def onlyInDefA : Nat := 42\n"),
+            (
+                "S/UseA.lean",
+                "import Lean\nimport S.DefA\nopen Lean Elab Term\nelab \"eval_a\" : term => do\n  let env ← getEnv\n  match unsafe env.evalConst Nat {} `onlyInDefA with\n  | .ok n => return mkNatLit n\n  | .error e => throwError e\ndef useA : Nat := eval_a\nexample : useA = 42 := rfl\n",
+            ),
+            ("S/LateA.lean", "import S.UseA\ndef lateA : Nat := eval_a\nexample : lateA = 42 := rfl\n"),
+        ],
+        files_b: &[
+            ("S/DefB.lean", "def onlyInDefB : Nat := 7\n"),
+            (
+                "S/UseB.lean",
+                "import Lean\nimport S.DefB\nopen Lean Elab Term\nelab \"eval_unimp\" : term => do\n  let env ← getEnv\n  match unsafe env.evalConst Nat {} `onlyInDefA with\n  | .ok n => throwError s!\"leaked unimported constant: {n}\"\n  | .error e =>\n    if e != \"(interpreter) unknown declaration 'onlyInDefA'\" then\n      throwError s!\"unexpected evalConst error: {e}\"\n    logInfo e\n    return mkNatLit 1\ndef useB : Nat := eval_unimp\nexample : useB = 1 := rfl\n",
+            ),
+            ("S/LateB.lean", "import S.UseB\ndef lateB : Nat := eval_unimp\nexample : lateB = 1 := rfl\n"),
+        ],
+        precompile: true,
+    });
+}
+
+/// Two sibling modules inside a precompiled dependency package declare colliding `@[noinline]`
+/// helpers and macros. Exercises `rt.ir_dup_collisions`, `dep_dup_fids`, startup `dup_mods`
+/// skipping, and warm dependency-set reuse across separate consumers.
+#[test]
+fn sibling_isolation_dep_runtime() {
+    let fixture = Project::temporary("sib_dep_runtime");
+    let root = &fixture.0;
+    let (leap, base_home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+
+    let fresh_home = |tag: &str| {
+        let h = root.join(format!("home-{tag}"));
+        let cache = h.join(".cache/leap");
+        std::fs::create_dir_all(cache.join("toolchains")).unwrap();
+        std::os::unix::fs::symlink(
+            base_home.join(".cache/leap/toolchains").join(toolchain),
+            cache.join("toolchains").join(toolchain),
+        ).unwrap();
+        std::os::unix::fs::symlink(
+            base_home.join(".cache/leap/native"),
+            cache.join("native"),
+        ).unwrap();
+        h
+    };
+
+    let dep_lakefile = "name = \"dep_pkg\"\ndefaultTargets = [\"DepA\", \"DepB\"]\n\n[[lean_lib]]\nname = \"DepA\"\nprecompileModules = true\n\n[[lean_lib]]\nname = \"DepB\"\nprecompileModules = true\n";
+    let app_lakefile = "name = \"app\"\ndefaultTargets = [\"App\"]\n\n[[require]]\nname = \"dep_pkg\"\npath = \"packages/dep_pkg\"\n\n[[lean_lib]]\nname = \"App\"\nglobs = [\"App.+\"]\n";
+    let dep_a = "import Lean\nopen Lean\n@[noinline] def depShared (n : Nat) : Nat := n + 10\n@[noinline] def depTyped (n : Nat) : Nat := n + 1\ndef depConstA : Nat := depTyped 40\nsyntax (name := dSynA) \"run_dep\" : term\n@[macro dSynA] def depMac : Macro := fun _ => return Syntax.mkNumLit (toString (depShared 1 + depConstA))\n";
+    let dep_b = "import Lean\nopen Lean\n@[noinline] def depShared (n : Nat) : Nat := n + 200\n@[noinline] def depTyped (s : String) : String := s.trimAscii.copy\ndef depConstB : String := depTyped \"  hi  \"\nsyntax (name := dSynB) \"run_dep\" : term\n@[macro dSynB] def depMac : Macro := fun _ => return Syntax.mkNumLit (toString (depShared 1 + depConstB.length))\n";
+    let app_files = [
+        ("App/UseA.lean", "import DepA\ndef useA : Nat := run_dep\nexample : useA = 52 := rfl\n"),
+        ("App/UseB.lean", "import DepB\ndef useB : Nat := run_dep\nexample : useB = 203 := rfl\n"),
+        ("App/LateA.lean", "import DepA\ndef lateA : Nat := run_dep\nexample : lateA = 52 := rfl\n"),
+        ("App/LateB.lean", "import DepB\ndef lateB : Nat := run_dep\nexample : lateB = 203 := rfl\n"),
+    ];
+    let write_ws = |dir: &std::path::Path| {
+        std::fs::create_dir_all(dir.join("packages/dep_pkg")).unwrap();
+        std::fs::create_dir_all(dir.join("App")).unwrap();
+        for (rel, src) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+            ("lakefile.toml", app_lakefile),
+            ("packages/dep_pkg/lakefile.toml", dep_lakefile),
+            ("packages/dep_pkg/DepA.lean", dep_a),
+            ("packages/dep_pkg/DepB.lean", dep_b),
+        ] {
+            std::fs::write(dir.join(rel), src).unwrap();
+        }
+        for &(rel, body) in &app_files {
+            std::fs::write(dir.join(rel), body).unwrap();
+        }
+    };
+
+    let ws_stock = root.join("stock");
+    write_ws(&ws_stock);
+    let mut stock_cmd = Command::new(elan.join("toolchains").join(toolchain).join("bin/lake"));
+    stock_cmd
+        .current_dir(&ws_stock)
+        .args(["build"])
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let stock_out = run_fixture_command(&mut stock_cmd);
+    assert!(
+        stock_out.status.success(),
+        "sib_dep_runtime: stock lake build failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&stock_out.stdout),
+        String::from_utf8_lossy(&stock_out.stderr),
+    );
+
+    let ws_j1 = root.join("leap-j1");
+    write_ws(&ws_j1);
+    let r_j1 = run_sibling_leap_build(&leap, &fresh_home("j1"), &elan, &ws_j1, "1", "sib_dep_runtime/j1");
+    for m in ["App.UseA", "App.UseB", "App.LateA", "App.LateB"] {
+        assert!(r_j1.artifacts.contains_key(m), "missing {m} in sib_dep_runtime/j1");
+    }
+
+    let ws_j4 = root.join("leap-j4");
+    write_ws(&ws_j4);
+    let home_j4 = fresh_home("j4");
+    let r_j4 = run_sibling_leap_build(&leap, &home_j4, &elan, &ws_j4, "4", "sib_dep_runtime/j4");
+    assert_eq!(r_j1.artifacts, r_j4.artifacts, "sib_dep_runtime: -j 1 and -j 4 artifact hashes must match");
+    assert_eq!(r_j1.messages, r_j4.messages, "sib_dep_runtime: -j 1 and -j 4 messages must match");
+
+    // Warm incremental build over the cached dependency set.
+    std::fs::write(
+        ws_j4.join("App/WarmA.lean"),
+        "import DepA\ndef warmA : Nat := run_dep\nexample : warmA = 52 := rfl\n",
+    ).unwrap();
+    std::fs::write(
+        ws_j4.join("App/WarmB.lean"),
+        "import DepB\ndef warmB : Nat := run_dep\nexample : warmB = 203 := rfl\n",
+    ).unwrap();
+    let warm = run_sibling_leap_build(&leap, &home_j4, &elan, &ws_j4, "4", "sib_dep_runtime/warm-j4");
+    assert!(warm.artifacts.contains_key("App.WarmA") && warm.artifacts.contains_key("App.WarmB"));
+}
+
+// =========================================================================
+// Layer 3: Env::tables and Info (structures, classes, instances, recursion)
+// =========================================================================
+
+#[test]
+#[ignore = "tracked by #530 layer 3"]
+fn sibling_isolation_def() {
+    check_sibling_isolation(&SiblingCase {
+        name: "sib_def",
+        files_a: &[
+            ("S/DefA.lean", "def sharedVal : Nat := 11\n"),
+            ("S/UseA.lean", "import S.DefA\ndef useA : Nat := sharedVal\nexample : useA = 11 := rfl\n"),
+            ("S/LateA.lean", "import S.UseA\ndef lateA : Nat := sharedVal + 1\nexample : lateA = 12 := rfl\n"),
+        ],
+        files_b: &[
+            ("S/DefB.lean", "def sharedVal : Nat := 22\n"),
+            ("S/UseB.lean", "import S.DefB\ndef useB : Nat := sharedVal\nexample : useB = 22 := rfl\n"),
+            ("S/LateB.lean", "import S.UseB\ndef lateB : Nat := sharedVal + 1\nexample : lateB = 23 := rfl\n"),
+        ],
+        precompile: false,
+    });
+}
+
+#[test]
+#[ignore = "tracked by #530 layer 3"]
+fn sibling_isolation_structure() {
+    check_sibling_isolation(&SiblingCase {
+        name: "sib_structure",
+        files_a: &[
+            ("S/DefA.lean", "structure SharedFoo where x : Nat\n"),
+            ("S/UseA.lean", "import S.DefA\ndef useA : SharedFoo := { x := 1 }\nexample : useA.x = 1 := rfl\n"),
+            ("S/LateA.lean", "import S.UseA\ndef lateA (f : SharedFoo) : Nat := f.x\n"),
+        ],
+        files_b: &[
+            ("S/DefB.lean", "structure SharedFoo where y : String\n"),
+            ("S/UseB.lean", "import S.DefB\ndef useB : SharedFoo := { y := \"hi\" }\nexample : useB.y = \"hi\" := rfl\n"),
+            ("S/LateB.lean", "import S.UseB\ndef lateB (f : SharedFoo) : String := f.y\n"),
+        ],
+        precompile: false,
+    });
+}
+
+#[test]
+#[ignore = "tracked by #530 layer 3"]
+fn sibling_isolation_class_instance() {
+    check_sibling_isolation(&SiblingCase {
+        name: "sib_class_inst",
+        files_a: &[
+            ("S/DefA.lean", "class SharedC (α : Type) where val : Nat\ninstance : SharedC Nat := ⟨11⟩\n"),
+            ("S/UseA.lean", "import S.DefA\ndef useA : Nat := SharedC.val Nat\nexample : useA = 11 := rfl\n"),
+            ("S/LateA.lean", "import S.UseA\ndef lateA : Nat := SharedC.val Nat + 1\nexample : lateA = 12 := rfl\n"),
+        ],
+        files_b: &[
+            ("S/DefB.lean", "class SharedC (α : Type) where val : Nat\ninstance : SharedC Nat := ⟨22⟩\n"),
+            ("S/UseB.lean", "import S.DefB\ndef useB : Nat := SharedC.val Nat\nexample : useB = 22 := rfl\n"),
+            ("S/LateB.lean", "import S.UseB\ndef lateB : Nat := SharedC.val Nat + 1\nexample : lateB = 23 := rfl\n"),
+        ],
+        precompile: false,
+    });
+}
+
+#[test]
+#[ignore = "tracked by #530 layer 3"]
+fn sibling_isolation_wf_rec() {
+    check_sibling_isolation(&SiblingCase {
+        name: "sib_wf_rec",
+        files_a: &[
+            (
+                "S/DefA.lean",
+                "def sharedWf (n : Nat) : Nat := if h : n = 0 then 1 else 1 + sharedWf (n / 2)\ntermination_by n\n",
+            ),
+            ("S/UseA.lean", "import S.DefA\ntheorem useA : sharedWf 2 = 3 := by simp [sharedWf]\n"),
+            ("S/LateA.lean", "import S.UseA\ntheorem lateA : sharedWf 0 = 1 := by simp [sharedWf]\n"),
+        ],
+        files_b: &[
+            (
+                "S/DefB.lean",
+                "def sharedWf (n : Nat) : Nat := if h : n = 0 then 10 else 2 + sharedWf (n / 2)\ntermination_by n\n",
+            ),
+            ("S/UseB.lean", "import S.DefB\ntheorem useB : sharedWf 2 = 14 := by simp [sharedWf]\n"),
+            ("S/LateB.lean", "import S.UseB\ntheorem lateB : sharedWf 0 = 10 := by simp [sharedWf]\n"),
+        ],
+        precompile: false,
+    });
+}
+
+#[test]
+#[ignore = "tracked by #530 layer 3"]
+fn sibling_isolation_struct_rec() {
+    check_sibling_isolation(&SiblingCase {
+        name: "sib_struct_rec",
+        files_a: &[
+            ("S/DefA.lean", "def sharedSr : Nat → Nat | 0 => 1 | n + 1 => 1 + sharedSr n\n"),
+            ("S/UseA.lean", "import S.DefA\ndef useA : Nat := sharedSr 3\nexample : useA = 4 := rfl\n"),
+            ("S/LateA.lean", "import S.UseA\ntheorem lateA (n : Nat) : sharedSr (n + 1) = 1 + sharedSr n := by simp [sharedSr]\n"),
+        ],
+        files_b: &[
+            ("S/DefB.lean", "def sharedSr : Nat → Nat | 0 => 10 | n + 1 => 2 + sharedSr n\n"),
+            ("S/UseB.lean", "import S.DefB\ndef useB : Nat := sharedSr 3\nexample : useB = 16 := rfl\n"),
+            ("S/LateB.lean", "import S.UseB\ntheorem lateB (n : Nat) : sharedSr (n + 1) = 2 + sharedSr n := by simp [sharedSr]\n"),
+        ],
+        precompile: false,
+    });
+}
+
+#[test]
+#[ignore = "tracked by #530 layer 3"]
+fn sibling_isolation_matcher() {
+    check_sibling_isolation(&SiblingCase {
+        name: "sib_matcher",
+        files_a: &[
+            ("S/DefA.lean", "def sharedMatch (x : Option Nat) : Nat := match x with | none => 1 | some n => n + 1\n"),
+            ("S/UseA.lean", "import S.DefA\ndef useA : Nat := sharedMatch (some 5)\nexample : useA = 6 := rfl\n"),
+            ("S/LateA.lean", "import S.UseA\ntheorem lateA : sharedMatch none = 1 := by simp [sharedMatch]\n"),
+        ],
+        files_b: &[
+            ("S/DefB.lean", "def sharedMatch (x : Option Nat) : Nat := match x with | none => 100 | some n => n + 100\n"),
+            ("S/UseB.lean", "import S.DefB\ndef useB : Nat := sharedMatch (some 5)\nexample : useB = 105 := rfl\n"),
+            ("S/LateB.lean", "import S.UseB\ntheorem lateB : sharedMatch none = 100 := by simp [sharedMatch]\n"),
+        ],
+        precompile: false,
+    });
+}
+
+// =========================================================================
+// Layer 4: Process-wide Lean registries
+// =========================================================================
+
+#[test]
+fn sibling_isolation_initialize() {
+    check_sibling_isolation(&SiblingCase {
+        name: "sib_init",
+        files_a: &[
+            (
+                "S/DefA.lean",
+                "import Lean\nopen Lean Elab Term\ninitialize sharedRef : IO.Ref Nat ← IO.mkRef 11\nelab \"read_ref%\" : term => do return mkNatLit (← sharedRef.get)\n",
+            ),
+            ("S/UseA.lean", "import S.DefA\ndef useA : Nat := read_ref%\nexample : useA = 11 := rfl\n"),
+            ("S/LateA.lean", "import S.UseA\ndef lateA : Nat := read_ref%\nexample : lateA = 11 := rfl\n"),
+        ],
+        files_b: &[
+            (
+                "S/DefB.lean",
+                "import Lean\nopen Lean Elab Term\ninitialize sharedRef : IO.Ref Nat ← IO.mkRef 22\nelab \"read_ref%\" : term => do return mkNatLit (← sharedRef.get)\n",
+            ),
+            ("S/UseB.lean", "import S.DefB\ndef useB : Nat := read_ref%\nexample : useB = 22 := rfl\n"),
+            ("S/LateB.lean", "import S.UseB\ndef lateB : Nat := read_ref%\nexample : lateB = 22 := rfl\n"),
+        ],
+        precompile: false,
+    });
+}
+
+#[test]
+fn sibling_isolation_simp_attr() {
+    check_sibling_isolation(&SiblingCase {
+        name: "sib_simp_attr",
+        files_a: &[
+            ("S/DefA.lean", "import Lean\nregister_simp_attr sharedSimp\ndef fA : Nat := 11\n"),
+            ("S/UseA.lean", "import S.DefA\n@[sharedSimp] theorem fA_eq : fA = 11 := rfl\n"),
+            ("S/LateA.lean", "import S.UseA\ntheorem lateA : fA = 11 := by simp only [sharedSimp]\n"),
+        ],
+        files_b: &[
+            ("S/DefB.lean", "import Lean\nregister_simp_attr sharedSimp\ndef fB : Nat := 22\n"),
+            ("S/UseB.lean", "import S.DefB\n@[sharedSimp] theorem fB_eq : fB = 22 := rfl\n"),
+            ("S/LateB.lean", "import S.UseB\ntheorem lateB : fB = 22 := by simp only [sharedSimp]\n"),
+        ],
+        precompile: false,
+    });
+}
+
+#[test]
+fn sibling_isolation_option() {
+    check_sibling_isolation(&SiblingCase {
+        name: "sib_option",
+        files_a: &[
+            (
+                "S/DefA.lean",
+                "import Lean\nopen Lean Elab Term\nregister_option sharedOpt : Nat := { defValue := 11 }\nelab \"read_opt%\" : term => do return mkNatLit (sharedOpt.get (← getOptions))\n",
+            ),
+            ("S/UseA.lean", "import S.DefA\ndef useA : Nat := read_opt%\nexample : useA = 11 := rfl\n"),
+            ("S/LateA.lean", "import S.UseA\ndef lateA : Nat := read_opt%\nexample : lateA = 11 := rfl\n"),
+        ],
+        files_b: &[
+            (
+                "S/DefB.lean",
+                "import Lean\nopen Lean Elab Term\nregister_option sharedOpt : Nat := { defValue := 22 }\nelab \"read_opt%\" : term => do return mkNatLit (sharedOpt.get (← getOptions))\n",
+            ),
+            ("S/UseB.lean", "import S.DefB\ndef useB : Nat := read_opt%\nexample : useB = 22 := rfl\n"),
+            ("S/LateB.lean", "import S.UseB\ndef lateB : Nat := read_opt%\nexample : lateB = 22 := rfl\n"),
+        ],
+        precompile: false,
+    });
+}
+
+#[test]
+fn sibling_isolation_env_ext() {
+    check_sibling_isolation(&SiblingCase {
+        name: "sib_env_ext",
+        files_a: &[
+            (
+                "S/DefA.lean",
+                "import Lean\nopen Lean Elab Term\ninitialize sharedExt : SimplePersistentEnvExtension Nat Nat ← registerSimplePersistentEnvExtension { addImportedFn := fun _ => 11, addEntryFn := fun s n => s + n }\nelab \"read_ext%\" : term => do return mkNatLit (sharedExt.getState (← getEnv))\n",
+            ),
+            ("S/UseA.lean", "import S.DefA\ndef useA : Nat := read_ext%\nexample : useA = 11 := rfl\n"),
+            ("S/LateA.lean", "import S.UseA\ndef lateA : Nat := read_ext%\nexample : lateA = 11 := rfl\n"),
+        ],
+        files_b: &[
+            (
+                "S/DefB.lean",
+                "import Lean\nopen Lean Elab Term\ninitialize sharedExt : SimplePersistentEnvExtension Nat Nat ← registerSimplePersistentEnvExtension { addImportedFn := fun _ => 22, addEntryFn := fun s n => s + n }\nelab \"read_ext%\" : term => do return mkNatLit (sharedExt.getState (← getEnv))\n",
+            ),
+            ("S/UseB.lean", "import S.DefB\ndef useB : Nat := read_ext%\nexample : useB = 22 := rfl\n"),
+            ("S/LateB.lean", "import S.UseB\ndef lateB : Nat := read_ext%\nexample : lateB = 22 := rfl\n"),
+        ],
+        precompile: false,
+    });
+}
+
+#[test]
+fn sibling_isolation_simproc() {
+    check_sibling_isolation(&SiblingCase {
+        name: "sib_simproc",
+        files_a: &[
+            (
+                "S/DefA.lean",
+                "import Lean\nopen Lean Meta Simp\ndef tagA (n : Nat) : Nat := n\nsimproc sharedSimproc (tagA _) := fun e => do\n  match e with\n  | .app _ _ => return .visit { expr := mkNatLit 11, proof? := none }\n  | _ => return .continue\n",
+            ),
+            ("S/UseA.lean", "import S.DefA\ntheorem useA : tagA 11 = 11 := by simp only [sharedSimproc]\n"),
+            ("S/LateA.lean", "import S.UseA\ntheorem lateA : tagA 11 = 11 := by simp only [sharedSimproc]\n"),
+        ],
+        files_b: &[
+            (
+                "S/DefB.lean",
+                "import Lean\nopen Lean Meta Simp\ndef tagB (n : Nat) : Nat := n\nsimproc sharedSimproc (tagB _) := fun e => do\n  match e with\n  | .app _ _ => return .visit { expr := mkNatLit 22, proof? := none }\n  | _ => return .continue\n",
+            ),
+            ("S/UseB.lean", "import S.DefB\ntheorem useB : tagB 22 = 22 := by simp only [sharedSimproc]\n"),
+            ("S/LateB.lean", "import S.UseB\ntheorem lateB : tagB 22 = 22 := by simp only [sharedSimproc]\n"),
+        ],
+        precompile: false,
+    });
+}
