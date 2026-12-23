@@ -126,3 +126,66 @@ impl Host for Elab<Meta> {
         lp::run_parser_fn(self, h, input, "", c, s, &mut Native(native))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::Core;
+    use crate::env::{Const, Env, Kind, Store};
+    use crate::modules::{Exported, Modules};
+
+    /// A `module` file that `meta import`s a `module` must see transitive private/meta parser
+    /// helpers (`Exported::Absent`) in its loaded import closure while still excluding unimported
+    /// siblings and resolving repeated names to the imported copy.
+    #[test]
+    fn parser_host_sees_private_helpers_in_loaded_closure_and_isolates_siblings() {
+        let mut elab = Elab::new(Meta::new(Store::empty(), Env::new(Vec::new()), Default::default()));
+        let leaf = elab.m.n("Leaf");
+        let mid = elab.m.n("Mid");
+        let sibling = elab.m.n("Sibling");
+        let consumer = elab.m.n("Consumer");
+        let priv_helper = elab.m.n("Leaf.privHelper");
+        let sib_only = elab.m.n("Sibling.only");
+        let shared = elab.m.n("Shared.p");
+        let prop = elab.m.st.prop();
+        let mk_const = |name| Const { name, lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false };
+
+        let mut modules = Modules::empty();
+        let leaf_id = modules.add_module(leaf, &[], true);
+        let mid_id = modules.add_module(mid, &[(leaf_id, false, false, false)], true);
+        let _sib_id = modules.add_module(sibling, &[], true);
+        let _cons_id = modules.add_module(consumer, &[(mid_id, false, false, true)], true);
+        elab.m.modules = Some(modules);
+
+        elab.m.enter_module(leaf);
+        elab.m.add_const(mk_const(priv_helper), Exported::Absent);
+        let idx_priv = elab.m.env.index_of(priv_helper).expect("Leaf.privHelper") as u32;
+        elab.m.add_const(mk_const(shared), Exported::AsIs);
+        let idx_shared_leaf = elab.m.env.index_of(shared).expect("Leaf Shared.p") as u32;
+
+        elab.m.enter_module(sibling);
+        elab.m.add_const(mk_const(sib_only), Exported::AsIs);
+        elab.m.add_const(mk_const(shared), Exported::AsIs);
+        let idx_shared_sib = elab.m.env.index_of(shared).expect("Sibling Shared.p") as u32;
+        assert_ne!(idx_shared_leaf, idx_shared_sib);
+
+        elab.m.enter_module(consumer);
+        assert_eq!(Host::env_decl_id(&elab, priv_helper), Some((idx_priv, leaf)));
+        assert_eq!(Host::env_get_id(&elab, priv_helper).map(|(i, o, _)| (i, o)), Some((idx_priv, leaf)));
+        assert_eq!(Host::env_decl_id(&elab, sib_only), None);
+        assert_eq!(Host::env_get_id(&elab, sib_only).map(|(i, o, _)| (i, o)), None);
+        assert_eq!(Host::env_decl_id(&elab, shared), Some((idx_shared_leaf, leaf)));
+
+        // Outside an active module (zygote startup), `enter_parser_visibility` applies the same
+        // loaded-closure view for `consumer` and restores both `visible_constants` and `loaded`.
+        elab.m.visible_constants = None;
+        elab.m.loaded = None;
+        let saved = Host::enter_parser_visibility(&mut elab, consumer).expect("enter_parser_visibility");
+        assert_eq!(Host::env_decl_id(&elab, priv_helper), Some((idx_priv, leaf)));
+        assert_eq!(Host::env_decl_id(&elab, sib_only), None);
+        assert_eq!(Host::env_decl_id(&elab, shared), Some((idx_shared_leaf, leaf)));
+        Host::leave_parser_visibility(&mut elab, saved);
+        assert!(elab.m.visible_constants.is_none());
+        assert!(elab.m.loaded.is_none());
+    }
+}
