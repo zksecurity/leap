@@ -767,6 +767,9 @@ impl<C: Core> Host for MetaHost<C> {
                 None if !rt.host.has_elab() => return Ok(false),
                 None => {
                     let module = rt.elab().module;
+                    if module == Name::ANON && env::is_multi_owner_fun(rt, f, rt.fns[f as usize].raw_name()) {
+                        return Ok(false);
+                    }
                     env::resolve_environment(rt, module)?
                 }
             };
@@ -4254,7 +4257,14 @@ pub fn absorb_learned<C: Core>(
         .map(|(n, a, c)| (n.clone(), inherited_address(&ranges, *a), *c))
         .collect();
     let (added, prepared) = meta.rt.absorb(&learned);
-    let resolved = meta.rt.absorb_slots(slots);
+    let resolved = if meta.rt.host.exts.has_multi_owner_ir() {
+        let filtered: Vec<_> = slots.iter().copied()
+            .filter(|&(_, _, w)| w == 0 || !env::is_multi_owner_fid(&meta.rt, w - 1))
+            .collect();
+        meta.rt.absorb_slots(&filtered)
+    } else {
+        meta.rt.absorb_slots(slots)
+    };
     let tables_added = meta.rt.absorb_tables(tables);
     (added, prepared, resolved, tables_added)
 }

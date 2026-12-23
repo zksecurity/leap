@@ -559,13 +559,13 @@ fn sibling_isolation_dep_runtime() {
 
     let dep_lakefile = "name = \"dep_pkg\"\ndefaultTargets = [\"DepA\", \"DepB\"]\n\n[[lean_lib]]\nname = \"DepA\"\nprecompileModules = true\n\n[[lean_lib]]\nname = \"DepB\"\nprecompileModules = true\n";
     let app_lakefile = "name = \"app\"\ndefaultTargets = [\"App\"]\n\n[[require]]\nname = \"dep_pkg\"\npath = \"packages/dep_pkg\"\n\n[[lean_lib]]\nname = \"App\"\nglobs = [\"App.+\"]\n";
-    let dep_a = "import Lean\nopen Lean\n@[noinline] def depShared (n : Nat) : Nat := n + 10\nsyntax (name := dSynA) \"run_dep\" : term\n@[macro dSynA] def depMac : Macro := fun _ => return Syntax.mkNumLit (toString (depShared 1))\n";
-    let dep_b = "import Lean\nopen Lean\n@[noinline] def depShared (n : Nat) : Nat := n + 200\nsyntax (name := dSynB) \"run_dep\" : term\n@[macro dSynB] def depMac : Macro := fun _ => return Syntax.mkNumLit (toString (depShared 1))\n";
+    let dep_a = "import Lean\nopen Lean\n@[noinline] def depShared (n : Nat) : Nat := n + 10\n@[noinline] def depTyped (n : Nat) : Nat := n + 1\ndef depConstA : Nat := depTyped 40\nsyntax (name := dSynA) \"run_dep\" : term\n@[macro dSynA] def depMac : Macro := fun _ => return Syntax.mkNumLit (toString (depShared 1 + depConstA))\n";
+    let dep_b = "import Lean\nopen Lean\n@[noinline] def depShared (n : Nat) : Nat := n + 200\n@[noinline] def depTyped (s : String) : String := s.trimAscii.copy\ndef depConstB : String := depTyped \"  hi  \"\nsyntax (name := dSynB) \"run_dep\" : term\n@[macro dSynB] def depMac : Macro := fun _ => return Syntax.mkNumLit (toString (depShared 1 + depConstB.length))\n";
     let app_files = [
-        ("App/UseA.lean", "import DepA\ndef useA : Nat := run_dep\nexample : useA = 11 := rfl\n"),
-        ("App/UseB.lean", "import DepB\ndef useB : Nat := run_dep\nexample : useB = 201 := rfl\n"),
-        ("App/LateA.lean", "import DepA\ndef lateA : Nat := run_dep\nexample : lateA = 11 := rfl\n"),
-        ("App/LateB.lean", "import DepB\ndef lateB : Nat := run_dep\nexample : lateB = 201 := rfl\n"),
+        ("App/UseA.lean", "import DepA\ndef useA : Nat := run_dep\nexample : useA = 52 := rfl\n"),
+        ("App/UseB.lean", "import DepB\ndef useB : Nat := run_dep\nexample : useB = 203 := rfl\n"),
+        ("App/LateA.lean", "import DepA\ndef lateA : Nat := run_dep\nexample : lateA = 52 := rfl\n"),
+        ("App/LateB.lean", "import DepB\ndef lateB : Nat := run_dep\nexample : lateB = 203 := rfl\n"),
     ];
     let write_ws = |dir: &std::path::Path| {
         std::fs::create_dir_all(dir.join("packages/dep_pkg")).unwrap();
@@ -619,11 +619,11 @@ fn sibling_isolation_dep_runtime() {
     // Warm incremental build over the cached dependency set.
     std::fs::write(
         ws_j4.join("App/WarmA.lean"),
-        "import DepA\ndef warmA : Nat := run_dep\nexample : warmA = 11 := rfl\n",
+        "import DepA\ndef warmA : Nat := run_dep\nexample : warmA = 52 := rfl\n",
     ).unwrap();
     std::fs::write(
         ws_j4.join("App/WarmB.lean"),
-        "import DepB\ndef warmB : Nat := run_dep\nexample : warmB = 201 := rfl\n",
+        "import DepB\ndef warmB : Nat := run_dep\nexample : warmB = 203 := rfl\n",
     ).unwrap();
     let warm = run_sibling_leap_build(&leap, &home_j4, &elan, &ws_j4, "4", "sib_dep_runtime/warm-j4");
     assert!(warm.artifacts.contains_key("App.WarmA") && warm.artifacts.contains_key("App.WarmB"));
