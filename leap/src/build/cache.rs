@@ -157,19 +157,21 @@ fn process_gone(error: &std::io::Error) -> bool {
 struct Retention {
     keep: usize,
     idle: Option<Duration>,
+    /// Reserve a slot and the incoming image's bytes for this checkout.
+    workspace: Option<(blake3::Hash, u64)>,
 }
 
 /// A project's (`~/.cache/leap/projects`): two sets, idle ones lasting an hour.
-const PROJECT: Retention = Retention { keep: 2, idle: Some(Duration::from_secs(3600)) };
+const PROJECT: Retention = Retention { keep: 2, idle: Some(Duration::from_secs(3600)), workspace: None };
 /// The user's (`leap build`'s sets, `~/.cache/leap/snapshots`): the eight most recently used entries, four sets'
 /// snapshots and kernel images, however long ago.
-const USER: Retention = Retention { keep: 8, idle: None };
+const USER: Retention = Retention { keep: 8, idle: None, workspace: None };
 /// Workspace-prefix kernel images (`~/.cache/leap/ws-kernels`): keep the four most recently used images without
 /// competing with dependency snapshot retention.
-const WS_KERNEL: Retention = Retention { keep: 4, idle: None };
+const WS_KERNEL: Retention = Retention { keep: 4, idle: None, workspace: None };
 /// Workspace-prefix snapshots and kernel images (`~/.cache/leap/ws-snapshots`): keep sixteen entries (eight
 /// workspace-prefix snapshots + kernel images) without competing with external dependency snapshot retention.
-const WS_SNAPSHOT: Retention = Retention { keep: 16, idle: None };
+const WS_SNAPSHOT: Retention = Retention { keep: 16, idle: None, workspace: None };
 
 /// The cache of the project whose stock export or dependency set is `source`, and how long it keeps sets: for a set of
 /// the user's cache (`leap build`'s, content-addressed), the user's snapshot cache; a run's own cache,
@@ -333,11 +335,6 @@ impl Lease {
         Some(Lease { path, file: Some(file), writer: None, maker_slot: None, exclusive_lease: AtomicBool::new(false), owner: std::process::id() })
     }
 
-    pub fn try_acquire_ws_kernel(source: &Path, key: &str) -> io::Result<Self> {
-        let root = ws_kernel_root(source);
-        Self::try_in_project(&root, key, WS_KERNEL)
-    }
-
     #[cfg(test)]
     fn in_project(root: &Path, key: &str, retention: Retention) -> Self {
         Self::try_in_project(root, key, retention).expect("acquire project cache lease")
@@ -404,8 +401,10 @@ impl Lease {
         // concurrent `try_lease_existing` probe cannot take `LOCK_SH` in between and abort publication
         // after another snapshot was evicted.
         ex_lease.file().set_modified(SystemTime::now())?;
-        if !path.exists() && std::env::var_os(RUN_CACHE).is_none() {
-            prune(root, key, SystemTime::now(), retention)?;
+        if (retention.workspace.is_some() || !path.exists()) && std::env::var_os(RUN_CACHE).is_none()
+            && !prune(root, key, SystemTime::now(), retention)?
+        {
+            return Ok(None);
         }
         Ok(Some(Self {
             path,
@@ -565,6 +564,55 @@ pub(crate) fn ws_kernel_root(source: &Path) -> PathBuf {
     let identity = blake3::hash(source.as_os_str().as_encoded_bytes());
     let name = source.parent().and_then(Path::file_name).expect("export directory").to_string_lossy();
     user.join("projects").join(format!("{name}-{}-ws-kernels", &identity.to_hex()[..16]))
+}
+
+/// Shared between checkouts. A large dependency set can use the whole budget.
+const WS_KERNEL_BUDGET: u64 = 8 << 30;
+
+pub(super) fn ws_kernel_fits(bytes: u64, what: &str) -> bool {
+    if bytes <= WS_KERNEL_BUDGET { return true; }
+    eprintln!("workspace kernel image skipped: {what} ({bytes} bytes) exceeds the {WS_KERNEL_BUDGET} byte cache budget");
+    false
+}
+
+/// Keep up to four kernel images within the shared byte budget. A checkout's
+/// new image replaces its old one, except while another build is using it.
+/// The checkout identity only affects eviction. Any compatible build can read
+/// the image, including a different checkout with identical artifacts.
+pub(super) fn publish_ws_kernel(
+    source: &Path,
+    key: &str,
+    workspace: &Path,
+    image: &Path,
+    build: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let bytes = image.metadata()?.len();
+    if !ws_kernel_fits(bytes, "written image") { return Ok(()); }
+    let root = ws_kernel_root(source);
+    fs::create_dir_all(&root)?;
+    // Serialize the short publication step so concurrent publishers cannot
+    // both reserve the last slot. The worker has already written the image.
+    let _publish = match lock_exclusive_path(&root.join(".publish"), true) {
+        Ok(lock) => lock,
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+            eprintln!("workspace kernel image skipped: another image is being published");
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
+    let id = blake3::hash(workspace.as_os_str().as_encoded_bytes());
+    let retention = Retention { workspace: Some((id, bytes)), ..WS_KERNEL };
+    let Some(mut lease) = Lease::try_in_project_nonblocking(&root, key, retention)? else {
+        eprintln!("workspace kernel image skipped: cache busy or space held by active readers");
+        return Ok(());
+    };
+    if lease.try_prepare_snapshot_nonblocking(|staging| {
+        fs::write(staging.join("workspace"), id.as_bytes())?;
+        build(staging)
+    })? {
+        lease.try_published()?;
+    }
+    Ok(())
 }
 
 /// Separate staging directory on the same filesystem as `cache_root(source)` for background
@@ -990,9 +1038,16 @@ fn open_files_below(fds: fs::ReadDir, path: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
+fn workspace_id(path: &Path) -> Option<blake3::Hash> {
+    let file = path.join("workspace");
+    let metadata = file.symlink_metadata().ok()?;
+    if !metadata.is_file() || metadata.len() != 32 { return None; }
+    Some(blake3::Hash::from_bytes(fs::read(file).ok()?.try_into().ok()?))
+}
+
 /// Keep at most `retention.keep` sets per project, plus any held by running processes; idle sets expire after
-/// `retention.idle`.
-fn prune(root: &Path, current: &str, now: SystemTime, retention: Retention) -> std::io::Result<()> {
+/// `retention.idle`. False if admitting a workspace image would exceed the budget even after evicting every idle image.
+fn prune(root: &Path, current: &str, now: SystemTime, retention: Retention) -> std::io::Result<bool> {
     let mut sets = Vec::new();
     for entry in std::fs::read_dir(root)? {
         let entry = entry?;
@@ -1017,21 +1072,39 @@ fn prune(root: &Path, current: &str, now: SystemTime, retention: Retention) -> s
     let mut idle = Vec::new();
     // Count protected sets first, so an older active set takes precedence over a newer idle set.
     let mut retained: usize = 1;
+    let mut bytes = retention.workspace.map_or(0, |(_, incoming)| incoming);
     for (used, name, lease_path, lease) in sets {
         let path = root.join(&name);
-        if lock(&lease, libc::LOCK_EX | libc::LOCK_NB).is_err() {
-            retained += 1;
-            continue;
+        let size = if retention.workspace.is_some() {
+            match path.join("kernel.image").symlink_metadata() {
+                Ok(m) => m.len(),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
+                Err(e) => return Err(e),
+            }
+        } else { 0 };
+        if lock(&lease, libc::LOCK_EX | libc::LOCK_NB).is_ok() {
+            let lease = ExclusiveLock::from_locked(lease);
+            if process_holds(&path).is_ok_and(|held| !held) {
+                idle.push((used, name, lease_path, lease, size));
+                continue;
+            }
         }
-        let lease = ExclusiveLock::from_locked(lease);
-        match process_holds(&path) {
-            Ok(false) => idle.push((used, name, lease_path, lease)),
-            Ok(true) | Err(_) => retained += 1,
-        }
+        retained += 1;
+        bytes = bytes.saturating_add(size);
     }
-    for (used, name, lease_path, _lease) in idle {
+    let mut workspaces = rustc_hash::FxHashSet::default();
+    if let Some((id, _)) = retention.workspace {
+        if retained > retention.keep || bytes > WS_KERNEL_BUDGET { return Ok(false); }
+        workspaces.insert(id);
+    }
+    for (used, name, lease_path, _lease, size) in idle {
+        // A build can keep a superseded image leased across publication.
+        // Reclaim any such duplicates in most-recently-used order once idle.
+        let discard_image = retention.workspace.is_some() && !name.ends_with(".tmp")
+            && (size > WS_KERNEL_BUDGET - bytes
+                || workspace_id(&root.join(&name)).is_some_and(|id| !workspaces.insert(id)));
         let expired = retention.idle.is_some_and(|idle| now.duration_since(used).unwrap_or_default() >= idle);
-        if expired || retained >= retention.keep || name.ends_with(".tmp") {
+        if discard_image || expired || retained >= retention.keep || name.ends_with(".tmp") {
             std::fs::remove_dir_all(root.join(&name))?;
             // A transaction may share its key with the published set.
             if !name.ends_with(".tmp") {
@@ -1046,9 +1119,10 @@ fn prune(root: &Path, current: &str, now: SystemTime, retention: Retention) -> s
             continue;
         }
         retained += 1;
+        bytes += size;
     }
     sweep_ws_kernel_staging_in(root);
-    Ok(())
+    Ok(true)
 }
 
 struct Key(blake3::Hasher);
@@ -1312,6 +1386,75 @@ pub(crate) mod tests {
         prune(&project.0, "new", SystemTime::now(), retention).unwrap();
         let kept: Vec<_> = (0..16).filter(|n| project.0.join(format!("checkout-{n}")).exists()).collect();
         assert_eq!(kept, [0, 14, 15]); // The incoming image takes the fourth slot.
+    }
+
+    #[test]
+    fn workspace_retention_replaces_idle_images_and_preserves_readers() {
+        let project = Project::new();
+        let root = &project.0;
+        let a = blake3::hash(b"checkout A");
+        let b = blake3::hash(b"checkout B");
+        let c = blake3::hash(b"checkout C");
+        let add = |name, age, id: blake3::Hash| {
+            project.set(name, age);
+            fs::write(root.join(name).join("workspace"), id.as_bytes()).unwrap();
+        };
+        add("old-a", 500, a);
+        add("new-a", 10, a);
+        add("old-b", 200, b);
+        add("new-b", 100, b);
+        add("only-c", 300, c);
+        project.set("oversize", 40);
+        File::create(root.join("oversize/kernel.image")).unwrap().set_len(WS_KERNEL_BUDGET + 1).unwrap();
+        let reader = File::open(root.join("old-a.lease")).unwrap();
+        lock(&reader, libc::LOCK_SH).unwrap();
+        prune(root, "incoming-a", SystemTime::now(), Retention { workspace: Some((a, 1)), ..WS_KERNEL }).unwrap();
+        for name in ["old-a", "new-b", "only-c"] { assert!(root.join(name).is_dir(), "{name}"); }
+        for name in ["new-a", "old-b", "oversize"] { assert!(!root.join(name).exists(), "{name}"); }
+    }
+
+    #[test]
+    fn large_workspace_images_share_the_budget_and_never_displace_a_reader() {
+        let project = Project::new();
+        let root = &project.0;
+        for (key, age, gib) in [("active", 300, 2u64), ("warm", 100, 1), ("cold", 200, 1)] {
+            project.set(key, age);
+            File::create(root.join(key).join("kernel.image")).unwrap().set_len(gib << 30).unwrap();
+        }
+        let reader = File::open(root.join("active.lease")).unwrap();
+        lock(&reader, libc::LOCK_SH).unwrap();
+        let admit = |gib: u64| {
+            let workspace = Some((blake3::hash(b"new"), gib << 30));
+            prune(root, "new", SystemTime::now(), Retention { workspace, ..WS_KERNEL }).unwrap()
+        };
+        assert!(!admit(7));
+        assert!(root.join("cold").is_dir());
+        assert!(admit(5));
+        assert!(root.join("active").is_dir() && root.join("warm").is_dir());
+        assert!(!root.join("cold").exists());
+    }
+
+    #[test]
+    fn oversize_or_contended_workspace_publication_preserves_the_cache() {
+        let project = Project::new();
+        let source = &project.0;
+        let root = ws_kernel_root(source);
+        let image = source.join("image");
+        fs::write(&image, b"image").unwrap();
+        let publish = |key| publish_ws_kernel(source, key, source, &image, |dir| {
+            fs::hard_link(&image, dir.join("kernel.image"))
+        }).unwrap();
+        publish("keep");
+        let busy = lock_exclusive_path(&root.join(".publish"), true).unwrap();
+        publish("busy");
+        drop(busy);
+        fs::remove_file(&image).unwrap();
+        File::create(&image).unwrap().set_len(WS_KERNEL_BUDGET + 1).unwrap();
+        publish("large");
+        assert!(snapshot_complete(&root.join("keep"), "keep"));
+        assert!(!root.join("busy").exists());
+        assert!(!root.join("large").exists());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1625,7 +1768,7 @@ pub(crate) mod tests {
     fn nonblocking_acquire_does_not_prune_when_maker_slots_are_busy() {
         let project = Project::new();
         let root = &project.0;
-        let single_keep = Retention { keep: 1, idle: None };
+        let single_keep = Retention { keep: 1, idle: None, workspace: None };
         let mut existing = Lease::in_project(root, "existing", single_keep);
         existing.prepare_snapshot(|dir| {
             fs::write(dir.join("kernel.image"), b"keep-me").unwrap();

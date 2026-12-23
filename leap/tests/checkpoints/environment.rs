@@ -1046,8 +1046,8 @@ fn a_killed_kernel_process_costs_no_module() {
     }
 }
 
-/// A workspace capture omits its root. The root's replay must survive a lost kernel
-/// so that a later module can still use its theorem after the restart.
+/// The packed prefix extends one module past the halfway image. Its replay
+/// must survive a lost kernel so a later module can still use its theorem.
 #[test]
 fn a_killed_kernel_recovers_a_projected_workspace_root() {
     use std::os::unix::process::CommandExt;
@@ -1060,12 +1060,17 @@ fn a_killed_kernel_recovers_a_projected_workspace_root() {
     for subdir in ["Bytes", "Classes", "Option"] {
         std::fs::create_dir_all(dir.join("CompPoly/Data").join(subdir)).unwrap();
     }
-    // A cold capture requires at least 256 installed workspace modules.
+    // Of 32 imported modules, the first 16 (A0..A14 and Bias) must all
+    // be installed before LawfulBEq can build. Only the warm-up uses B0..B14.
     let mut imports = String::from("module\n");
-    for i in 0..256 {
+    let mut warm = String::from("module\n");
+    for i in 0..15 {
         write(&format!("CompPoly/Data/A{i}.lean"), &format!("module\npublic def part{i} := {i}\n"));
         imports.push_str(&format!("public import CompPoly.Data.A{i}\n"));
+        write(&format!("CompPoly/Data/B{i}.lean"), "module\npublic import CompPoly.Data.Classes.LawfulBEq\n");
+        warm.push_str(&format!("public import CompPoly.Data.B{i}\n"));
     }
+    write("CompPoly/Warm.lean", &warm);
     write("CompPoly/Data/Bytes/Bias.lean", &imports);
     write("CompPoly/Data/Classes/LawfulBEq.lean",
         "module\npublic import CompPoly.Data.Bytes.Bias\npublic theorem checkpointFixtureUsesDup : 2 + 2 = 4 := rfl\n");
@@ -1081,11 +1086,11 @@ fn a_killed_kernel_recovers_a_projected_workspace_root() {
         let output = run_fixture_command(&mut cmd);
         assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     };
-    build("+CompPoly.Data.Classes.LawfulBEq");
+    build("+CompPoly.Warm");
     build("+CompPoly");
     let log = std::fs::read_to_string(dir.join(".lake/leap/build.log")).unwrap();
     assert!(dir.join("killed").is_file(), "{log}");
-    assert!(log.contains("kernel.image: projected") && log.contains("replaying 1"), "{log}");
+    assert!(log.lines().any(|line| line.contains("kernel.image: projected 16/16 ") && line.ends_with("replaying 1")), "{log}");
     assert!(log.contains("starting one from its sources"), "{log}");
 }
 
@@ -1136,6 +1141,40 @@ fn damage_kernel_image(dir: &std::path::Path) {
     fs::rename(bad, path).unwrap();
 }
 
+/// One image during a long build. The last module and its imports need
+/// no second write at shutdown, even if a later short edit misses the image.
+#[test]
+fn halfway_workspace_image() {
+    use std::fs;
+    let project = Project::temporary("App");
+    let dir = &project.0;
+    let write = |path: &str, body: &str| fs::write(dir.join(path), body).unwrap();
+    fs::create_dir(dir.join("App")).unwrap();
+    write("lean-toolchain", include_str!("../../lean-meta/lean-toolchain"));
+    write("lakefile.toml", "name = \"App\"\n[[lean_lib]]\nname = \"App\"\n");
+    let mut imports = String::from("module\n");
+    for i in 0..40 {
+        let prev = if i < 2 { String::new() } else { format!("public import App.B{}\n", i - 2) };
+        write(&format!("App/B{i}.lean"), &format!("module\n{prev}public abbrev b{i} := {i}\n"));
+        imports.push_str(&format!("public import App.B{i}\n"));
+    }
+    write("App/Test.lean", &format!("{imports}public theorem test : b0 + b39 = 39 := rfl\n"));
+    build_projected_fixture(dir, "+App.Test");
+    let root = dir.join(".cache/leap/ws-kernels");
+    let images = || fs::read_dir(&root).unwrap().map(|e| e.unwrap().path()).filter(|p| p.join("kernel.image").is_file());
+    let image = images().next().expect("a halfway image");
+    assert_eq!(images().count(), 1);
+    let tc_len = fs::read_to_string(toolchain_set().join("modules.txt")).unwrap().lines().count();
+    let sections = fs::metadata(image.join("sections.bin")).unwrap().len() as usize / 36;
+    assert!((20..40).contains(&(sections - tc_len)), "{sections} sections over {tc_len} dependencies");
+
+    fs::remove_dir_all(image).unwrap();
+    write("App/Other.lean", "module\npublic abbrev other := 1\n");
+    write("App/Test.lean", &format!("{imports}public import App.Other\npublic theorem test : b0 + b39 + other = 40 := rfl\n"));
+    build_projected_fixture(dir, "+App.Test");
+    assert_eq!(images().count(), 0);
+}
+
 #[test]
 fn shared_project_image_over_projected_dependencies() {
     use std::fs;
@@ -1145,11 +1184,12 @@ fn shared_project_image_over_projected_dependencies() {
     write("App/Warm.lean", "module\npublic import App.Seed\npublic import Lib.A\n");
     build_projected_fixture(dir, "+App.Warm");
 
-    // A shared cold capture needs 128 workspace modules. Every one refers to the
-    // dependency whose physical slot differs from its elaborator index.
+    // Two chains let the worker install a partial prefix. Every module
+    // uses the dependency whose physical slot differs from its elaborator index.
     let mut imports = String::from("module\npublic import App.Seed\n");
-    for i in 0..128 {
-        write(&format!("App/B{i}.lean"), &format!("module\npublic import Lib.A\npublic abbrev b{i} := a + {i}\n"));
+    for i in 0..40 {
+        let prev = if i < 2 { String::new() } else { format!("public import App.B{}\n", i - 2) };
+        write(&format!("App/B{i}.lean"), &format!("module\npublic import Lib.A\n{prev}public abbrev b{i} := a + {i}\n"));
         imports.push_str(&format!("public import App.B{i}\n"));
     }
     write("App/Test.lean", &format!("{imports}public theorem test : b0 + z0 = 42 := rfl\n"));

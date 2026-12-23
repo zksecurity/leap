@@ -595,8 +595,6 @@ fn build_with(
             && let Some(plan) = packed_kernel_image_plan(&set, &layout, cache_source, Projection::Workspace)
                 .or_else(|| packed_kernel_image_plan(&set, &layout, cache_source, Projection::WorkspaceBase))
         {
-            // The packed prefix is itself the base of workspace captures. On subsequent
-            // edits the zygote can select an exact extension of the loaded base.
             projected_prefix = plan.projected_prefix;
             bootstrap_lease_early = Some(plan.image);
             early_kernel_hashes = Some(plan.sections);
@@ -1143,14 +1141,6 @@ fn build_with(
             && cached.is_some()
             && (sources.image_slots.is_none() || cached_prefix || shared_projection.is_some()))
             .then_some(cache_source);
-        let can_arm_ws_capture = !defer_kernel_init
-            && is_ws_set
-            && matches!(inputs, super::Inputs::Plan { .. })
-            && !toolchain
-            && parser_bootstrap.is_none()
-            && cached.is_some()
-            && cx.e.m.kernel.is_some()
-            && cx.e.m.root_kernels.sources.image_slots.is_none();
         let mut zygote = super::checkpoint::Zygote::new(&mut cx, &layout, &selected, lanes, &mut held, cached, dep_kernel_cache, defer_kernel_init, precomputed_user_cache);
                 lean_rt::interp::trial_mark("zygote new");
         zygote.set_pending_dep_write(deferred_dep_write.take());
@@ -1164,14 +1154,15 @@ fn build_with(
             let fallback_dep = preselected_ws_fallback_dep.take().unwrap_or_else(|| {
                 super::checkpoint::WsFallbackDep::Ready(bootstrap_lease.take().expect("the dependencies' kernel image"))
             });
+            if !is_ws_set && let Some(source) = ws_kernel_source {
+                zygote.arm_ws_kernel_capture(source);
+            }
             _ws_kernel_lease = zygote.init_kernel_image(
                 fallback_dep,
                 ws_kernel_source,
                 preselected_ws_kernel,
                 shared_projection,
             );
-        } else if can_arm_ws_capture {
-            zygote.arm_ws_kernel_capture(cache_source);
         }
                 lean_rt::interp::trial_mark("kernel image started");
         if zygote.remaining_unpublished() > 1 {
@@ -1211,7 +1202,7 @@ fn build_with(
             if only_k >= layout.dep_end && can_save_dep_kernel {
                 zygote.save_dependency_kernel_image(&set_hashes, dep_toolchain_len, cache_source, layout.dep_end);
             }
-            deferred_restage = zygote.detach_kernel_restage(true);
+            deferred_restage = zygote.detach_kernel_restage();
             deferred_dep_write = zygote.take_pending_dep_write();
             _fallback_dep_lease = zygote.take_fallback_dep_lease();
             drop(zygote);
@@ -1261,10 +1252,7 @@ fn build_with(
                 } else {
                     zygote.take_pending_dep_write()
                 };
-                if code == 0 && deferred_dep_write.is_none() {
-                    zygote.prepare_final_capture();
-                }
-                let restage = zygote.detach_kernel_restage(deferred_dep_write.is_none());
+                let restage = zygote.detach_kernel_restage();
                 lean_rt::interp::trial_mark("saved learned and images");
                 crate::elab::lean_meta::finish_run::<crate::meta::Meta>();
                 _fallback_dep_lease = zygote.take_fallback_dep_lease();
