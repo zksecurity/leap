@@ -1266,3 +1266,10 @@ fn instance_answers_end_with_the_local_instance_their_unification_hint_used() {
 fn comparisons_with_instance_searches_follow_the_local_instances() {
     check_project(&[("CompPoly", include_str!("../fixtures/instance_search_in_a_comparison.lean"))]);
 }
+
+/// Two scoped registrations of one instance, before and after its type's constant became reducible, have different
+/// keys, and an answer found with one is no answer for the other.
+#[test]
+fn instance_answers_tell_registrations_with_other_keys_apart() {
+    check_project(&[("CompPoly", include_str!("../fixtures/scoped_instance_keys.lean"))]);
+}
