@@ -577,9 +577,17 @@ impl Meta {
         })
     }
 
-    fn build_class_sigs(&self, _deps: &super::synth::SynthDeps) -> Box<[(Name, u64)]> {
-        // Lean 4.36 tracks `instanceExtension` as a single `trackedGen` (no per-class `Instances.classChanges`).
-        Box::from([(Name::ANON, self.local.all_classes_sig)])
+    fn build_class_sigs(&self, deps: &super::synth::SynthDeps) -> Box<[(Name, u64)]> {
+        // Lean 4.36 tracks `instanceExtension` as a single `trackedGen` (no per-class `Instances.classChanges`),
+        // so `(Name::ANON, all_classes_sig)` invalidates on any class change. Keep each consulted class alongside
+        // it so `merge_entry_deps` still records them in `synth.deps.classes` for enclosing comparisons
+        // (`defeq_closed` and `caches.binding` check `deps.has_searches()`).
+        let mut sigs = Vec::with_capacity(1 + deps.classes.len());
+        sigs.push((Name::ANON, self.local.all_classes_sig));
+        for &cls in &deps.classes {
+            sigs.push((cls, self.local.class_sig(cls)));
+        }
+        sigs.into_boxed_slice()
     }
 
     fn branch_views_same(a: Option<&super::BranchView>, b: Option<&super::BranchView>) -> bool {
@@ -2453,5 +2461,34 @@ mod invalidation_tests {
         let goal_b = m.st.app(my_lt_e, pi_b);
         let ans3 = m.synth_instance(goal_b).unwrap().expect("search after unification hint change");
         assert_eq!(synthesized_pi_binder(&m, ans3), b_n);
+    }
+
+    #[test]
+    fn synth_436_xcache_hit_preserves_consulted_classes_for_defeq_deps() {
+        let (mut m, my_lt, _my_dec, _my_sup, my_lt_e, _my_dec_e) = setup_pi_binder_synth();
+        let one = m.st.lv.one();
+        let type0 = m.st.sort(one);
+        let bv0 = m.st.bvar(0);
+        let iota_n = m.n("ι");
+        let pi_n = m.n("π");
+        let i_n = m.n("i");
+
+        let iota = m.push_local(iota_n, type0, None, BI::Implicit, false);
+        let pi_ty = m.st.pi(i_n, BI::Default, iota, type0);
+        let pi_f = m.push_local(pi_n, pi_ty, None, BI::Implicit, false);
+        let pi_body = m.st.app(pi_f, bv0);
+        let pi_i = m.st.pi(i_n, BI::Default, iota, pi_body);
+        let goal = m.st.app(my_lt_e, pi_i);
+
+        // Prime `xcache`, then clear per-declaration `synth.cache` so the second query hits `xcache`.
+        assert!(m.synth_instance(goal).unwrap().is_some());
+        m.synth.clear_answers();
+        let hits_before = m.xcache.hits;
+
+        let (res, deps) = m.with_own_deps(|m| m.synth_instance(goal));
+        assert!(res.unwrap().is_some());
+        assert_eq!(m.xcache.hits, hits_before + 1);
+        assert!(deps.has_searches(), "xcache hit must report consulted classes to enclosing defeq comparisons");
+        assert!(deps.classes.contains(&my_lt));
     }
 }
