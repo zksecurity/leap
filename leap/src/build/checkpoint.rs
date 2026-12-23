@@ -6605,7 +6605,8 @@ fn repacked_status_row(row: &Value, new_hash: &crate::artifact::Hash, on_baselin
 /// When a private edit changed a `module` file `k` (`V_0 -> V_1`) without changing `pub_hash` or `kernel_pub_hash`,
 /// downstream `iface_hit` modules still carry consistent manifests over `V_0`. Substitute `V_0` as `k`'s kernel/restore
 /// baseline, so that all of them and any cached `ws_kernel_image` match without kernel-only repacking, unless
-/// - an unpublished module sees the private part of `k` ([`sees_present_bodies`]),
+/// - an unpublished module or an exact hit, which was built over `V_1`, sees the private part of `k`
+///   ([`sees_present_bodies`]),
 /// - `k` is required to hold an exact manifest via `LEAP_EXACT_SET=1` or `LEAP_EXACT_TARGETS`,
 /// - an exact hit that imports `k` stays on its artifact, which is over `V_1`, or
 /// - an `iface_hit` module that no choice of baselines makes consistent, which the build therefore checks or builds
@@ -6620,12 +6621,12 @@ fn resolve_kernel_baseline(
     resolve_kernel_baseline_with(layout, selected, c, hits, exact_all, exact_required)
 }
 
-/// The modules whose private parts a module of `unpublished` sees when it is checked: those the kernel exposes to it
+/// The modules whose private parts a module of `modules` sees when it is checked: those the kernel exposes to it
 /// (`Modules::body_visibility`), which for a file outside the module system are all below it.
-fn sees_present_bodies(layout: &Layout, unpublished: &[usize]) -> Vec<bool> {
+fn sees_present_bodies(layout: &Layout, modules: &[usize]) -> Vec<bool> {
     let mut seen = vec![false; layout.names.len()];
     let mut below: Vec<usize> = Vec::new();
-    for &u in unpublished {
+    for &u in modules {
         if layout.module[u] {
             let all = |m: u32| layout.imports[m as usize].iter().filter(|(_, flags)| flags.contains('a')).map(|&(j, _)| j as u32);
             for owner in crate::modules::bodies_seen(u as u32, all) { seen[owner as usize] = true; }
@@ -6674,7 +6675,9 @@ fn resolve_kernel_baseline_with(
         for &(j, _) in &layout.imports[d] { needed[j] = true; }
     }
     // The modules whose present artifact the build needs as it is.
-    let mut present = sees_present_bodies(layout, &unpublished);
+    let exact = |k: usize| hits[k].as_ref().and_then(|o| o.as_ref()).is_some_and(|h| !h.from_iface);
+    let over_present: Vec<usize> = unpublished.into_iter().chain((layout.dep_end..n).filter(|&k| needed[k] && exact(k))).collect();
+    let mut present = sees_present_bodies(layout, &over_present);
     for (p, exact) in present.iter_mut().zip(exact_required) { *p |= exact; }
     let iface_needed: Vec<usize> = (layout.dep_end..n)
         .filter(|&k| needed[k] && hits[k].as_ref().and_then(|o| o.as_ref()).is_some_and(|h| h.from_iface))
@@ -6783,8 +6786,7 @@ fn resolve_kernel_baseline_with(
         // be stale over it. That import stays then, and what it rests on in turn.
         let mut settled = true;
         for d in (layout.dep_end..n).rev() {
-            let exact = hits[d].as_ref().and_then(|o| o.as_ref()).is_some_and(|h| !h.from_iface);
-            if !needed[d] || !exact || baseline_overrides[d].is_some() && !present[d] { continue; }
+            if !needed[d] || !exact(d) || baseline_overrides[d].is_some() && !present[d] { continue; }
             for &(j, _) in &layout.imports[d] {
                 if baseline_overrides[j].is_some() && !std::mem::replace(&mut present[j], true) { settled = false; }
             }
@@ -7834,7 +7836,8 @@ mod tests {
     }
 
     /// A second build after a private edit of F (`F_0` to `F_1`): M was built again over `F_1` and is an exact hit now, B an
-    /// interface hit over `F_0`, and U, which imports both, is to be built. F goes back to `F_0` only when M does as well.
+    /// interface hit over `F_0`, and U, which imports both, is to be built. F goes back to `F_0` only when M does as well,
+    /// which M does not when it sees F privately.
     #[test]
     fn a_baseline_leaves_no_exact_hit_over_another_artifact_than_the_chosen_one() {
         use crate::artifact::{DirectImport, Hash, Header, Import, Origin, Section, store};
@@ -7882,12 +7885,13 @@ mod tests {
             let (overrides, consistent) = resolve(&["F", "B", "U"], vec![vec![], vec![(0, "p")], vec![(1, "p")]],
                 vec![hit(f_1, false, f1), hit(b, true, digests(3, 3)), Some(None)]);
             assert_eq!((overrides, consistent), (vec![Some(f_0), None, None], vec![false, true, false]));
-            // H, an interface hit, names `M_0`: M and F both go back.
+            // H, an interface hit, names `M_0`: M and F both go back, unless M sees F privately.
             let h = write("H", &[("B", false), ("M", false)], &[("F", f_0), ("B", b), ("M", m_0)], digests(6, 6));
             let (overrides, consistent) = resolve(&["F", "B", "M", "H", "U"],
                 vec![vec![], vec![(0, "p")], vec![(0, flags)], vec![(1, "p"), (2, "p")], vec![(3, "p")]],
                 vec![hit(f_1, false, f1), hit(b, true, digests(3, 3)), hit(m_1, false, m1), hit(h, true, digests(6, 6)), Some(None)]);
-            assert_eq!((overrides, consistent), (vec![Some(f_0), None, Some(m_0), None, None], vec![false, true, false, true, false]), "private: {private}");
+            let both = (vec![Some(f_0), None, Some(m_0), None, None], vec![false, true, false, true, false]);
+            assert_eq!((overrides, consistent), if private { (vec![None; 5], vec![false; 5]) } else { both }, "private: {private}");
         }
 
         // Seer, an interface hit, sees F privately and was built over `F_1` and `G_0`; since then G got another proof.
