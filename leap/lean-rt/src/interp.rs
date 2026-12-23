@@ -3244,18 +3244,18 @@ impl<H: Host> Rt<H> {
         if self.fns[f as usize].code.is_some() {
             return true;
         }
-        let Some((p, _)) = self.code_checked(f, true) else {
+        let Some((p, _)) = self.code(f, true) else {
             return false;
         };
         self.install_cached_code(f, p);
         true
     }
 
-    fn code(&mut self, f: u32) -> Prog {
-        self.code_checked(f, false).expect("unchecked code returned").0
+    fn code_prog(&mut self, f: u32) -> Prog {
+        self.code(f, false).expect("unchecked code returned").0
     }
 
-    fn code_checked(&mut self, f: u32, defer_unchecked: bool) -> Option<(Prog, bool)> {
+    fn code(&mut self, f: u32, defer_unchecked: bool) -> Option<(Prog, bool)> {
         // Preparing an IR function body on first call (decoding literals / interning names) is runtime setup, not
         // command work (ideas/heartbeats.md, rule 6): restore the heartbeat counter on every exit from the slow path.
         struct RestoreBeats(u64);
@@ -3338,7 +3338,7 @@ impl<H: Host> Rt<H> {
         if let Some(c) = self.fns[f as usize].code {
             return c;
         }
-        let (p, checked) = self.code_checked(f, false).expect("unchecked code returned");
+        let (p, checked) = self.code(f, false).expect("unchecked code returned");
         if checked {
             self.install_cached_code(f, p)
         } else {
@@ -3971,7 +3971,7 @@ impl<H: Host> Rt<H> {
                 && !fun.head.as_ref().is_some_and(|h| args.is_empty() && h.params_is_empty())
             {
                 let metered = self.meter_switch(1);
-                let prog = self.code(f);
+                let prog = self.code_prog(f);
                 let r = self.enter(f, &prog, args);
                 self.meter_switch(metered);
                 return r;
@@ -4130,7 +4130,7 @@ impl<H: Host> Rt<H> {
         } else if let Some(code) = self.fns.quick_code(f as usize) {
             self.enter(f, code, &[])?
         } else {
-            let prog = self.code(f);
+            let prog = self.code_prog(f);
             self.enter(f, &prog, &[])?
         };
         let ret_obj = self.fns.quick_return_type(f as usize).unwrap().is_obj();
@@ -5852,7 +5852,7 @@ mod tests {
         rt.fns[result as usize].host = true;
         let body = rt.inline_body_of(caller).unwrap();
         assert!(matches!(&body.body.instrs[..], [Instr::VDecl(_, _, Expr::Fap(g, _))] if *g == result));
-        assert!(matches!(rt.code(caller).ops[0], Op::Tail { f, .. } if f == result));
+        assert!(matches!(rt.code_prog(caller).ops[0], Op::Tail { f, .. } if f == result));
 
         let other = crate::name::mk_str(Obj::<Name>::anonymous_impl(), name);
         rt.add_ir_decl(decl("other", project(other)).borrow());
