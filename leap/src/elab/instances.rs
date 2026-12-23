@@ -612,10 +612,10 @@ impl<C: Core> Elab<C> {
         self.check_instance_reducibility(decl)?;
         let synth_order = self.synth_order(decl)?;
         if class.is_none() {
-            let name = self.m.st_ref().names.display(decl);
+            use crate::meta::msg_data::MsgData;
             return self.throw_msg(crate::md![
-                format!("invalid instance `{name}`, its type does not reduce to an application of a constant at reducible transparency"),
-                crate::meta::msg_data::MsgData::indent_expr(ty),
+                "invalid instance `", MsgData::Name(decl),
+                "`, its type does not reduce to an application of a constant at reducible transparency", MsgData::indent_expr(ty),
             ]);
         }
         Ok(crate::record::Record::Instance { name: decl, class, priority: prio, synth_order, scope: None, keys })

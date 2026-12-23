@@ -53,16 +53,16 @@ theorem «global» : Family «a«b» := inferInstance
 
 -- A type without a constant at its root has no class to be found by.
 class Plain : Prop
-axiom rootless : no_index Plain
+axiom «root.less» : no_index Plain
 /--
-error: invalid instance `rootless`, its type does not reduce to an application of a constant at reducible transparency
+error: invalid instance `«root.less»`, its type does not reduce to an application of a constant at reducible transparency
   Plain
 -/
 #guard_msgs in
-attribute [local instance] rootless
+attribute [local instance] «root.less»
 /--
-error: invalid instance `rootless`, its type does not reduce to an application of a constant at reducible transparency
+error: invalid instance `«root.less»`, its type does not reduce to an application of a constant at reducible transparency
   Plain
 -/
 #guard_msgs in
-attribute [instance] rootless
+attribute [instance] «root.less»
