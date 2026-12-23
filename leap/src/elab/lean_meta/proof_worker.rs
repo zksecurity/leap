@@ -222,7 +222,7 @@ impl Realized {
                 exports.push(modules.exported_form(module, i).ok_or("missing proof export")?);
             }
             let declarations = e.effects.consts.iter().collect::<Vec<_>>();
-            crate::build::const_section::write(&e.m.st, &declarations, &e.m.env)
+            crate::build::const_section::write_in(&e.m.st, &declarations, &e.m.env, Some(module))
         };
         let packet = Arc::new(BranchRealizations { constants, exports });
         Ok(Self { packet, memos, owners, names })

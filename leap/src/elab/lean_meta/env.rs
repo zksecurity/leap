@@ -15978,12 +15978,26 @@ pub(super) fn imported_parser_first_tokens<C: Core>(
     rt: &mut Rt<H<C>>,
     decl: Name,
 ) -> R<Option<crate::parse::engine::First>> {
+    Ok(imported_parser_info(rt, None, decl)?.map(|(_, first)| first))
+}
+
+/// Leading flag and `First` tokens recorded in `Lean.Parser.parserExtension`'s imported `OLeanEntry.parser`
+/// for `decl` (optionally naming its defining module `module_hint` when `decl` itself is invisible in `env`).
+pub(super) fn imported_parser_info<C: Core>(
+    rt: &mut Rt<H<C>>,
+    module_hint: Option<&str>,
+    decl: Name,
+) -> R<Option<(bool, crate::parse::engine::First)>> {
     // A module currently being elaborated has not yet exported its `OLeanEntry.parser` entries,
     // so its own parsers must be evaluated eagerly. When warming an already-restored module's
     // parsers in the zygote (`is_restore_view()`), its entries are already installed, so keep
     // them lazy rather than evaluating them eagerly.
-    let Some(owner) = rt.elab().m.defining_module_of(decl) else {
-        return Ok(None);
+    let owner = match module_hint {
+        Some(m) => rt.elab().m.st().names.of(m),
+        None => match rt.elab().m.defining_module_of(decl) {
+            Some(owner) => owner,
+            None => return Ok(None),
+        },
     };
     let current = rt.elab().module;
     let restoring = rt.elab().m.is_restore_view();
@@ -16063,7 +16077,7 @@ pub(super) fn imported_parser_first_tokens<C: Core>(
                     lean::FirstTokensView::Tokens(t) => crate::parse::engine::First::Tokens(names(t.field0())),
                     lean::FirstTokensView::OptTokens(t) => crate::parse::engine::First::Opt(names(t.field0())),
                 };
-                return Ok(Some(first));
+                return Ok(Some((p.leading(), first)));
             }
         }
     }
