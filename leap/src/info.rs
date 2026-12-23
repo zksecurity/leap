@@ -1975,6 +1975,10 @@ pub struct Info {
     /// Total instance records loaded or added (matches `instances.len()` outside local-only appends).
     instance_records: usize,
     default_instance_records: usize,
+    /// The versions of the instance records, and of the default instance and class records: tables of one version have
+    /// the same records, whatever branches of the environment they are from.
+    instance_version: u64,
+    class_version: u64,
     /// Discrimination tree keys for scoped instances and live-module registrations (unscoped imported
     /// instances are already in `inst_trie` and never re-activated via `inst_keys`).
     inst_keys: crate::shared::LayeredMap<u32, Box<[crate::meta::discr::Key]>>,
