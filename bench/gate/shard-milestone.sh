@@ -20,6 +20,9 @@ if [ "$reference" != none ]; then
   # LeapMeta build, which lake brings up to the reference's; this checkout's binaries are kept aside for its repeat.
   cp -a "$here/leap/target/measure/leap-elab" "$here/leap/target/measure/leap-launch" "$head_bin/"
   ref_crate=$([ -f "$ref/leap/Cargo.toml" ] && echo leap || echo elab)
+  # Its files count as changed since this checkout's build: Cargo names a crate in the shared target directory by its path
+  # in the workspace and takes it for built when its files are older, though they are another revision's.
+  find "$ref" -type f -exec touch {} +
   if [ "$(git -C "$ref" rev-parse HEAD 2> "$log")" = "$reference" ] &&
      cp -a "$here/leap/lean-meta/.lake" "$ref/$ref_crate/lean-meta/" &&
      bash bench/measure-build.sh "$ref" "$here/leap/target" >> "$log" 2>&1 &&
