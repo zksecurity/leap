@@ -51,18 +51,20 @@ end
 attribute [instance] quoted
 theorem «global» : Family «a«b» := inferInstance
 
--- A type without a constant at its root has no class to be found by.
+-- Lean 4.36 accepts an instance without a constant at its root (`no_index`).
 class Plain : Prop
 axiom «root.less» : no_index Plain
-/--
-error: invalid instance `«root.less»`, its type does not reduce to an application of a constant at reducible transparency
-  Plain
--/
+section
+/-- -/
 #guard_msgs in
 attribute [local instance] «root.less»
-/--
-error: invalid instance `«root.less»`, its type does not reduce to an application of a constant at reducible transparency
-  Plain
--/
+/-- info: «root.less» -/
+#guard_msgs in
+#synth Plain
+end
+/-- -/
 #guard_msgs in
 attribute [instance] «root.less»
+/-- info: «root.less» -/
+#guard_msgs in
+#synth Plain

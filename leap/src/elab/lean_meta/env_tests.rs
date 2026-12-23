@@ -928,6 +928,21 @@ fn contains_imported_fast_path_respects_exporting_extra_and_async_realized() {
             assert_eq!(call_contains(rt, &env_priv, &nat_name, 1), 1);
             assert_eq!(call_contains(rt, &env_pub, &nat_name, 1), 1);
 
+            // `resolve_environment` builds an environment with `with_async_consts = false`, leaving
+            // `Environment.ofKernelEnv`'s empty `AsyncConsts`: it must report `has_lean_async == false`
+            // on both private and exporting views so fast paths (`FastParserDecoder`, etc.) stay active.
+            let (res_env_priv, fresh) = build_module_environment(rt, rt.elab().module, false).unwrap();
+            assert!(fresh, "test expects a fresh resolve_environment without active realization");
+            let res_env_priv = res_env_priv.into_obj();
+            assert!(!res_env_priv.borrow().field(3).field(0).is_external(),
+                "with_async_consts = false must leave Lean's empty AsyncConsts (not a View)");
+            let mut res_env_pub = res_env_priv.borrow().copy_ctor();
+            res_env_pub.set_scalar_field::<u8>(13, 0, 1);
+            assert!(!has_lean_async(super::Env::of(res_env_priv.borrow()).unwrap()),
+                "resolve_environment (empty AsyncConsts) must report has_lean_async == false");
+            assert!(!has_lean_async(super::Env::of(res_env_pub.borrow()).unwrap()),
+                "exporting view of resolve_environment must report has_lean_async == false");
+
             // Real Lean `asyncConstsMap` (`has_lean_async(env) == true` via `Lean.Environment.addConstAsync`):
             // imported hits stay fast, Lean-only async constants are found, misses stay false,
             // repeated lookups against the same environment (hitting `checked_env` with `no_lean_async = false`)

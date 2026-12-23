@@ -398,7 +398,14 @@ impl Meta {
         let e = self.info.instances.at(index as usize);
         let mut h = rustc_hash::FxHasher::default();
         (name, &e.prio, &e.synth_order, keys).hash(&mut h);
-        self.local.mix_class_sig_u64(class, 1, h.finish());
+        let sig = h.finish();
+        if class != Name::ANON {
+            self.local.mix_class_sig_u64(class, 1, sig);
+        } else {
+            let mut gh = rustc_hash::FxHasher::default();
+            (self.local.global_sig, 1u8, sig).hash(&mut gh);
+            self.local.global_sig = gh.finish().max(1);
+        }
     }
 
     fn next_instance_order(&mut self) -> InstanceOrder {
@@ -412,7 +419,7 @@ impl Meta {
     }
 
     fn push_local_instance_entry(&mut self, instance: &LocalInstance) {
-        let Some(class) = instance.class else { return };
+        let class = instance.class.unwrap_or(Name::ANON);
         if self.env.index_of(instance.name).is_none() { return; }
         let keys: Vec<_> = instance.keys.iter().map(|key| {
             super::discr::parse_key(&mut self.st.names, &mut self.info.big_lits, key)
@@ -446,7 +453,13 @@ impl Meta {
         classes.sort_unstable();
         classes.dedup();
         if classes.is_empty() { self.local.mix_global_sig(tag, name); }
-        for class in classes { self.local.mix_class_sig(class, tag, name, &[]); }
+        for class in classes {
+            if class != Name::ANON {
+                self.local.mix_class_sig(class, tag, name, &[]);
+            } else {
+                self.local.mix_global_sig(tag, name);
+            }
+        }
     }
 }
 
