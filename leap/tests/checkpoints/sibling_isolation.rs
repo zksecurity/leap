@@ -1269,24 +1269,24 @@ fn sibling_isolation_absorb_ownership_check() {
             "module\npublic meta import S.SibB\npublic meta import Lean\nopen Lean\npublic section\nsyntax \"call_sib_b%\" ident : term\nmacro_rules\n  | `(call_sib_b% $id:ident) => do\n    let n := id.getId\n    let a ← sharedBorrow n\n    let b ← sharedBorrow n\n    return Syntax.mkNumLit (toString (a + b))\nend\n",
         ),
         (
-            "S/Use1.lean",
-            "module\nimport S.Unrolled\nimport S.CallA\ndef use1 : Nat := (p2_partial% a) + (call_sib_a% a)\nexample : use1 = 42 := rfl\n",
+            "S/Warm.lean",
+            "module\nimport S.Unrolled\nimport S.CallA\ndef warmVal : Nat := (p2_partial% a) + (call_sib_a% a)\nexample : warmVal = 42 := rfl\n",
         ),
         (
             "S/Unrelated.lean",
             "module\n@[expose] public def unrelatedVal : Nat := 7\n",
         ),
         (
-            "S/Join.lean",
-            "module\nimport S.Use1\nimport S.Unrelated\nimport S.Unrolled\nimport S.CallA\ndef joinVal : Nat := (p2_partial% b) + (call_sib_a% b) + unrelatedVal\nexample : joinVal = 91 := rfl\n",
+            "S/Use1.lean",
+            "module\nimport S.Warm\nimport S.Unrelated\nimport S.Unrolled\nimport S.CallA\ndef use1 : Nat := (p2_partial% b) + (call_sib_a% b) + unrelatedVal\nexample : use1 = 91 := rfl\n",
         ),
         (
             "S/Leaf1.lean",
-            "module\nimport S.Join\nimport S.Unrolled\ndef leaf1 : Nat := p2_partial% a\nexample : leaf1 = 22 := rfl\n",
+            "module\nimport S.Use1\nimport S.Unrolled\ndef leaf1 : Nat := p2_partial% a\nexample : leaf1 = 22 := rfl\n",
         ),
         (
             "S/Leaf2.lean",
-            "module\nimport S.Unrelated\nimport S.CallB\ndef leaf2 : Nat := (call_sib_b% a) + unrelatedVal\nexample : leaf2 = 207 := rfl\n",
+            "module\nimport S.Leaf1\nimport S.Unrelated\nimport S.CallB\ndef leaf2 : Nat := (call_sib_b% a) + unrelatedVal\nexample : leaf2 = 207 := rfl\n",
         ),
     ];
 
@@ -1314,6 +1314,32 @@ fn sibling_isolation_absorb_ownership_check() {
         std::fs::create_dir_all(&inst).unwrap();
         let (leap, leap_home, elan) = leap_install(&inst);
         write_sibling_workspace(&ws, files, false);
+        // First build `S.Warm` so `S.Unrolled` and `S.CallA` are in the cache and restored into the
+        // zygote at the start of the full build; then `S.Unrelated` (which imports neither) is built
+        // and restored right before `S.Use1` runs and writes its learned report.
+        let mut pre = Command::new(&leap);
+        pre.current_dir(&ws)
+            .args(["build", "S.Warm", "S.CallB"])
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
+            .env("LEAP_BUILD_LANES", lanes)
+            .env("LEAP_CHECK_OWNERSHIP", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH")
+            .env_remove("LEAP_BUILD_CACHE");
+        if interp {
+            pre.env("LEAP_NATIVE", "off");
+        }
+        let pre_out = run_fixture_command(&mut pre);
+        assert!(
+            pre_out.status.success(),
+            "sib_absorb_rc/{label}: warm pre-build failed (exit {:?})\nstdout:\n{}\nstderr:\n{}",
+            pre_out.status.code(),
+            String::from_utf8_lossy(&pre_out.stdout),
+            String::from_utf8_lossy(&pre_out.stderr),
+        );
         let mut cmd = Command::new(&leap);
         cmd.current_dir(&ws)
             .args(["build"])
@@ -1332,12 +1358,12 @@ fn sibling_isolation_absorb_ownership_check() {
         let out = run_fixture_command(&mut cmd);
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
+        let build_log = std::fs::read_to_string(ws.join(".lake/leap/build.log")).unwrap_or_default();
         assert!(
             out.status.success(),
-            "sib_absorb_rc/{label}: leap build failed (exit {:?})\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            "sib_absorb_rc/{label}: leap build failed (exit {:?})\nstdout:\n{stdout}\nstderr:\n{stderr}\nbuild.log:\n{build_log}",
             out.status.code()
         );
-        let build_log = std::fs::read_to_string(ws.join(".lake/leap/build.log")).unwrap_or_default();
         assert!(
             build_log.contains("[learned] "),
             "sib_absorb_rc/{label}: expected zygote learned absorption to run\nbuild.log:\n{build_log}",
