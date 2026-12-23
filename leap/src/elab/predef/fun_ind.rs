@@ -2634,11 +2634,11 @@ mod reserved_tests {
         let only_in_b = meta.st.names.of("onlyInB");
         let shared = meta.st.names.of("shared");
 
-        let mut modules = Modules::new(0);
-        let dep_id = modules.add_module(dep, &[]);
-        let sib_b_id = modules.add_module(sib_b, &[]);
-        let _sib_a_id = modules.add_module(sib_a, &[dep_id]);
-        meta.install_modules(modules);
+        let mut modules = Modules::empty();
+        let dep_id = modules.add_module(dep, &[], false);
+        let sib_b_id = modules.add_module(sib_b, &[], false);
+        let _sib_a_id = modules.add_module(sib_a, &[(dep_id, false, false, false)], false);
+        meta.modules = Some(modules);
 
         let mk_def = |name| Const {
             name,
@@ -2649,10 +2649,10 @@ mod reserved_tests {
         };
 
         meta.enter_module(dep);
-        meta.add_const(mk_def(shared), Exported::Whole);
+        meta.add_const(mk_def(shared), Exported::AsIs);
         meta.enter_module(sib_b);
-        meta.add_const(mk_def(only_in_b), Exported::Whole);
-        meta.add_const(mk_def(shared), Exported::Whole);
+        meta.add_const(mk_def(only_in_b), Exported::AsIs);
+        meta.add_const(mk_def(shared), Exported::AsIs);
 
         let mut e = Elab::new(meta);
         e.module = sib_b;
@@ -2683,7 +2683,7 @@ mod reserved_tests {
             raw.extend_from_slice(&off.to_le_bytes());
             raw.extend_from_slice(&mod_idx.to_le_bytes());
         }
-        e.set_base_recursion(Some(std::sync::Arc::new(BaseRecEqnIndex::new(
+        e.set_base_recursion(Some(std::sync::Arc::new(BaseRecEqnIndex::from_validated(
             std::sync::Arc::from(raw),
             blob_start,
             blob_end,
