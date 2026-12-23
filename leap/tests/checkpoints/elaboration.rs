@@ -1328,7 +1328,7 @@ fn inductive_aux_rec_name_collision() {
         "def C.rec_1 : Nat := 0\n",
     );
     let consumer = concat!(
-        "import CompPoly.Bivariate.Bytes\n",
+        "import Aeneas.Command\n",
         "inductive T | mk (xs : List T)\n",
         "#check T\n",
         "inductive U | mk\n",
@@ -1337,14 +1337,14 @@ fn inductive_aux_rec_name_collision() {
         "def cOk : Prop := C\n",
     );
     let project = fixture_failing(&[
-        ("CompPoly.Bivariate.Bytes", defs),
-        ("CompPoly", consumer),
+        ("Aeneas.Command", defs),
+        ("Aeneas", consumer),
     ]);
     let out = project.0.join("out");
-    let stderr = run_build(&project, &out, "CompPoly", &[]);
-    let row = rows(&out).into_iter().find(|r| r["module"] == "CompPoly").unwrap_or_else(|| panic!("{stderr}"));
+    let stderr = run_build(&project, &out, "Aeneas", &[]);
+    let row = rows(&out).into_iter().find(|r| r["module"] == "Aeneas").unwrap_or_else(|| panic!("{stderr}"));
     assert_eq!(row["status"], "failed", "{row}\n{stderr}");
-    let messages = std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
+    let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap();
     let errors: Vec<_> = messages.lines().filter_map(|s| s.split_once(": error: ").map(|(_, msg)| msg)).collect();
     assert_eq!(errors, [
         "AddConstAsyncResult.commitConst: constant has kind Lean.ConstantKind.defn but expected Lean.ConstantKind.recursor",
@@ -1363,20 +1363,20 @@ fn inductive_aux_rec_name_collision() {
     );
     let mod_consumer = concat!(
         "module\n",
-        "import CompPoly.Bivariate.Bytes\n",
+        "import Aeneas.Command\n",
         "public inductive M | mk (xs : List M)\n",
         "public inductive E | mk (xs : List E)\n",
         "public inductive P | mk (xs : List P)\n",
     );
     let mod_project = fixture_failing(&[
-        ("CompPoly.Bivariate.Bytes", mod_defs),
-        ("CompPoly", mod_consumer),
+        ("Aeneas.Command", mod_defs),
+        ("Aeneas", mod_consumer),
     ]);
     let mod_out = mod_project.0.join("out");
-    let mod_stderr = run_build(&mod_project, &mod_out, "CompPoly", &[]);
-    let mod_row = rows(&mod_out).into_iter().find(|r| r["module"] == "CompPoly").unwrap_or_else(|| panic!("{mod_stderr}"));
+    let mod_stderr = run_build(&mod_project, &mod_out, "Aeneas", &[]);
+    let mod_row = rows(&mod_out).into_iter().find(|r| r["module"] == "Aeneas").unwrap_or_else(|| panic!("{mod_stderr}"));
     assert_eq!(mod_row["status"], "failed", "{mod_row}\n{mod_stderr}");
-    let mod_messages = std::fs::read_to_string(mod_out.join("CompPoly.messages")).unwrap();
+    let mod_messages = std::fs::read_to_string(mod_out.join("Aeneas.messages")).unwrap();
     let mod_errors: Vec<_> = mod_messages.lines().filter_map(|s| s.split_once(": error: ").map(|(_, msg)| msg)).collect();
     assert_eq!(mod_errors, [
         "AddConstAsyncResult.commitConst: constant has kind Lean.ConstantKind.axiom but expected Lean.ConstantKind.recursor",
