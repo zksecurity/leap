@@ -2185,7 +2185,8 @@ mod kernel_query_tests {
         let mut st = Store::empty();
         let dup = st.names.of("dup");
         let e1 = st.prop();
-        let e2 = st.sort(st.lv.succ(crate::level::LevelStore::ZERO));
+        let one = st.lv.succ(crate::level::LevelStore::ZERO);
+        let e2 = st.sort(one);
         let e3 = st.app(e1, e2);
         let e4 = st.app(e2, e1);
         st.ex.set_checkpoint();
@@ -2197,7 +2198,8 @@ mod kernel_query_tests {
         let mod_a = ArtifactModule { index: 0, name: "HiddenA", toolchain: [0; 32], imports: &[], partial_axioms: &[], expose_all: true, expose_private_of: &[] };
         let cp_a = k.begin_module_artifact(&mod_a).unwrap();
         let dup_a = k.str_name(0, "dup");
-        let prop_a = k.node(Node::Sort(k.level(Univ::Zero)));
+        let zero_a = k.level(Univ::Zero);
+        let prop_a = k.node(Node::Sort(zero_a));
         k.declare(Declaration::Axiom {
             signature: Signature { name: dup_a, params: Vec::new(), ty: prop_a },
             unsafe_: false,
@@ -2254,7 +2256,8 @@ mod kernel_query_tests {
         let mod_a = ArtifactModule { index: 0, name: "HiddenA", toolchain: [0; 32], imports: &[], partial_axioms: &[], expose_all: true, expose_private_of: &[] };
         let cp_a = k.begin_module_artifact(&mod_a).unwrap();
         let dup_a = k.str_name(0, "dup");
-        let prop_a = k.node(Node::Sort(k.level(Univ::Zero)));
+        let zero_a = k.level(Univ::Zero);
+        let prop_a = k.node(Node::Sort(zero_a));
         k.declare(Declaration::Axiom {
             signature: Signature { name: dup_a, params: Vec::new(), ty: prop_a },
             unsafe_: false,
