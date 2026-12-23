@@ -1082,7 +1082,9 @@ fn lazy_imported_parser_refuses_invisible_helper_and_missing_category() {
         [[lean_lib]]\nname = \"AppWithCat\"\n\
         [[lean_lib]]\nname = \"AppNoCat\"\n\
         [[lean_lib]]\nname = \"AppNoCatNative\"\n\
-        [[lean_lib]]\nname = \"AppNoCatOk\"\n";
+        [[lean_lib]]\nname = \"AppNoCatOk\"\n\
+        [[lean_lib]]\nname = \"AppPretty\"\n\
+        [[lean_lib]]\nname = \"AppNoLean\"\n";
 
     let dep_src = r#"module
 public import Lean.Parser.Types
@@ -1145,6 +1147,8 @@ run_cmd do
 "#;
     let app_no_cat_native_src = "module\npublic import DepCatParser\ndef failCat : Nat := cat_kw_refused_test 1\n";
     let app_no_cat_ok_src = "module\npublic import DepCatParser\ndef okCat : Nat := 1\n";
+    let app_pretty_src = "module\npublic import Dep\n#check (Nat.zero : Nat)\n";
+    let app_no_lean_src = "module\npublic section\ntheorem mod_without_lean (n k : Nat) : n + k = k + n := Nat.add_comm n k\n";
 
     for (name, bin) in [("stock", elan.join("toolchains").join(toolchain).join("bin/lake")), ("leap", leap)] {
         let workspace = root.join(name);
@@ -1164,6 +1168,8 @@ run_cmd do
             ("AppNoCat.lean", app_no_cat_src),
             ("AppNoCatNative.lean", app_no_cat_native_src),
             ("AppNoCatOk.lean", app_no_cat_ok_src),
+            ("AppPretty.lean", app_pretty_src),
+            ("AppNoLean.lean", app_no_lean_src),
         ] {
             fs::write(workspace.join(path), source).unwrap();
         }
@@ -1175,6 +1181,22 @@ run_cmd do
             command
                 .current_dir(&workspace)
                 .args(["build", target])
+                .env("LAKE_NO_CACHE", "1")
+                .env("LEAP_BUILD_LANES", "1")
+                .env_remove("LEAN_PATH")
+                .env_remove("LEAP_LEAN_PATH")
+                .env_remove("LEAP_BUILD_CACHE");
+            run_fixture_command(&mut command)
+        };
+        let run_many = |targets: &[&str]| {
+            let mut command = Command::new(&bin);
+            if name == "leap" {
+                command.env("HOME", &leap_home).env("ELAN_HOME", &elan);
+            }
+            command
+                .current_dir(&workspace)
+                .arg("build")
+                .args(targets)
                 .env("LAKE_NO_CACHE", "1")
                 .env("LEAP_BUILD_LANES", "1")
                 .env_remove("LEAN_PATH")
@@ -1268,6 +1290,15 @@ run_cmd do
         assert!(
             cat_nat_msg.contains("failed to load parser `pubCatParser`: unknown parser category `myRefusedCat`"),
             "{name} AppNoCatNative error mismatch:\n{cat_nat_msg}",
+        );
+
+        // 3. Sub-scenario C: a `module` file that does not import `Lean` built on the same lane after a
+        // module that pretty-prints an identifier must still dispatch builtin `Lean.Parser.Term.ident`.
+        let no_lean_out = run_many(&["AppPretty", "AppNoLean"]);
+        assert!(
+            no_lean_out.status.success(),
+            "{name} AppPretty + AppNoLean must succeed without importing Lean:\n{}",
+            log_of(&no_lean_out),
         );
     }
 }

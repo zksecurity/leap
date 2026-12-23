@@ -1175,6 +1175,7 @@ impl Parsers {
         decl: Name,
         out_deps: Option<&mut Vec<DeclDep>>,
     ) -> Result<(bool, Pid), ParserLoadErr> {
+        let pid_before = self.g.next_pid();
         let (in_boot, const_id, owner) = match if src.env_contains(decl) { src.env_decl_id(decl) } else { None } {
             Some((id, owner)) => (false, id, owner),
             None => match src.boot().and_then(|(_, benv)| benv.index_of(decl)) {
@@ -1241,9 +1242,10 @@ impl Parsers {
                 src.names().display(decl),
             )));
         };
-        // Give each compiled declaration its own `Pid` when it shares an underlying node (e.g. `.parser helper`)
-        // so lazy first-dispatch validation attributes errors to the registered declaration name.
-        let r = if self.pid_decl_get(r.1).is_some() {
+        // Give each compiled declaration its own `Pid` when it reuses an already-existing node
+        // (e.g. a builtin parser cached in `self.memo` or a `.parser helper` node), so lazy
+        // first-dispatch validation never attaches `pid_deps` to a builtin or another parser's `Pid`.
+        let r = if r.1 < pid_before || self.pid_decl_get(r.1).is_some() {
             (r.0, self.g.add(P::Alias(r.1)))
         } else {
             r
@@ -3096,6 +3098,54 @@ mod tests {
         assert!(anon_ps.g.is_lean_unreadable(verso, u32::MAX, Name::ANON));
         assert!(anon_ps.read_in_lean_pid(&mut src, foreign_hole, shared).is_err());
         assert!(!anon_ps.g.is_lean_unreadable(shared, id_a, mod_a));
+    }
+
+    #[test]
+    fn parser_of_decl_does_not_attach_deps_to_existing_builtin_pid() {
+        let mut st = crate::env::Store::empty();
+        let mut boot_st = crate::env::Store::empty();
+        let parser_ty_name = st.names.of("Lean.Parser.Parser");
+        let ident_no_antiquot = st.names.of("Lean.Parser.identNoAntiquot");
+        let term_ident = st.names.of("Lean.Parser.Term.ident");
+        let parser_ty = boot_st.cnst(parser_ty_name, &[]);
+        let val = boot_st.cnst(ident_no_antiquot, &[]);
+        let boot_env = Env::new(vec![crate::env::Const {
+            name: term_ident,
+            lparams: vec![],
+            ty: parser_ty,
+            kind: crate::env::Kind::Def {
+                value: val,
+                hints: crate::env::Hints::Opaque,
+                partial: false,
+                all: crate::env::Block::Alone,
+            },
+            unsafe_: false,
+        }]);
+        let empty_env = Env::new(vec![]);
+        let mut ps = Parsers::empty(&mut st.names);
+        let cats = FxHashSet::default();
+
+        // Simulate `Parsers::new` evaluating a builtin parser (`Lean.Parser.Term.ident`) into `ps.memo` and `ps.builtin`.
+        let p_builtin = {
+            let mut host = Plain { names: &mut st.names, ex: &st.ex, env: &empty_env, ns: &TopScope };
+            let mut src = Src::new(&mut host, Some((&boot_st.ex, &boot_env)));
+            let mut bsrc = src.builtin();
+            ps.eval(&mut bsrc, |e| e.parser_of(term_ident)).unwrap()
+        };
+
+        // Later, a caller (such as the pretty printer) loads `Lean.Parser.Term.ident` via `parser_of_decl`.
+        let (_, p_decl) = {
+            let mut host = Plain { names: &mut st.names, ex: &st.ex, env: &empty_env, ns: &TopScope };
+            let mut src = Src::new(&mut host, Some((&boot_st.ex, &boot_env)));
+            ps.parser_of_decl(&mut src, &cats, term_ident).unwrap()
+        };
+
+        // The builtin node must stay free of `pid_deps` so modules that do not import `Lean` can still dispatch it.
+        assert_ne!(p_decl, p_builtin);
+        assert!(ps.min_dep_pid() > p_builtin);
+        assert!(ps.check_pid_deps(&st.names, |_| false, |_| true, p_builtin).is_ok());
+        let err = ps.check_pid_deps(&st.names, |_| false, |_| true, p_decl).unwrap_err();
+        assert!(err.contains("Unknown constant `Lean.Parser.Term.ident`"), "unexpected error: {err}");
     }
 }
 
