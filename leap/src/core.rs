@@ -2551,13 +2551,13 @@ impl Core for Meta {
     }
     fn module_of(&self, n: Name) -> Option<Name> {
         let modules = self.modules.as_ref()?;
-        let i = self.env.index_of(n)?;
+        let i = self.loaded_copy(n)?;
         let m = modules.of_const(i);
         (Some(m) != modules.current).then(|| modules.name(m))
     }
     fn defining_module_of(&self, n: Name) -> Option<Name> {
         let modules = self.modules.as_ref()?;
-        let i = self.env.index_of(n)?;
+        let i = self.loaded_copy(n)?;
         Some(modules.name(modules.of_const(i)))
     }
     fn module_holders(&self, n: Name) -> Vec<Name> {

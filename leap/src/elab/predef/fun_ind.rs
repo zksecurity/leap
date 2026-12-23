@@ -2621,4 +2621,88 @@ mod reserved_tests {
             assert!(e.reserved_name(n).is_none());
         }
     }
+
+    #[test]
+    fn unimported_sibling_is_invisible_to_module_of_and_rec_eqn_info() {
+        use crate::modules::{Exported, Modules};
+
+        let mut meta = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let ty = meta.st.prop();
+        let dep = meta.st.names.of("Pkg.Dep");
+        let sib_b = meta.st.names.of("Pkg.SibB");
+        let sib_a = meta.st.names.of("Pkg.SibA");
+        let only_in_b = meta.st.names.of("onlyInB");
+        let shared = meta.st.names.of("shared");
+
+        let mut modules = Modules::new(0);
+        let dep_id = modules.add_module(dep, &[]);
+        let sib_b_id = modules.add_module(sib_b, &[]);
+        let _sib_a_id = modules.add_module(sib_a, &[dep_id]);
+        meta.install_modules(modules);
+
+        let mk_def = |name| Const {
+            name,
+            lparams: vec![],
+            ty,
+            kind: Kind::Def { value: ty, hints: Hints::Abbrev, all: Block::Alone, partial: false },
+            unsafe_: false,
+        };
+
+        meta.enter_module(dep);
+        meta.add_const(mk_def(shared), Exported::Whole);
+        meta.enter_module(sib_b);
+        meta.add_const(mk_def(only_in_b), Exported::Whole);
+        meta.add_const(mk_def(shared), Exported::Whole);
+
+        let mut e = Elab::new(meta);
+        e.module = sib_b;
+        let b_info = std::sync::Arc::new(RecEqnInfo::Structural {
+            decl_names: vec![only_in_b],
+            rec_arg_pos: vec![0],
+            perms: FixedParamPerms { num_fixed: 0, perms: vec![], rev_deps: vec![] },
+        });
+        e.command.definitions.rec_eqn_infos.insert((only_in_b, sib_b), b_info);
+
+        // Also put `onlyInB` in a `BaseRecEqnIndex` owned by `sib_b_id`.
+        let clique_json = serde_json::json!([{
+            "structural": ["onlyInB"],
+            "recArgPos": [0],
+            "perms": { "numFixed": 0, "perms": [[]], "revDeps": [[]] }
+        }]);
+        let mut blob = Vec::new();
+        let mut index = Vec::new();
+        encode_cliques_json_into(sib_b_id, &clique_json, &mut blob, &mut index);
+        index.sort_unstable();
+        let mut raw = Vec::new();
+        let blob_start = 0;
+        raw.extend_from_slice(&blob);
+        let blob_end = raw.len();
+        let index_start = raw.len();
+        for &(h, off, mod_idx) in &index {
+            raw.extend_from_slice(&h.to_le_bytes());
+            raw.extend_from_slice(&off.to_le_bytes());
+            raw.extend_from_slice(&mod_idx.to_le_bytes());
+        }
+        e.set_base_recursion(Some(std::sync::Arc::new(BaseRecEqnIndex::new(
+            std::sync::Arc::from(raw),
+            blob_start,
+            blob_end,
+            index_start,
+            index.len(),
+        ))));
+
+        // Switch to `SibA` (imports `Dep`, does NOT import `SibB`, has NOT defined `onlyInB`).
+        e.module = sib_a;
+        e.m.enter_module(sib_a);
+
+        assert_eq!(e.m.defining_module_of(only_in_b), None);
+        assert_eq!(e.m.module_of(only_in_b), None);
+        assert!(!e.is_imported_const(only_in_b));
+        assert!(!e.has_rec_eqn_info(only_in_b));
+        assert!(e.rec_eqn_info(only_in_b).is_none());
+
+        assert_eq!(e.m.defining_module_of(shared), Some(dep));
+        assert_eq!(e.m.module_of(shared), Some(dep));
+        assert!(e.is_imported_const(shared));
+    }
 }

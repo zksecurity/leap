@@ -258,7 +258,7 @@ impl Meta {
     /// The well-founded-recursion equation information of function `n` (Lean's `WF.eqnInfoExt`), if it has some.
     pub fn wf_eqn_info(&self, n: Name) -> Option<&crate::env::WfEqnInfo> {
         if let (Some(modules), Some(vis)) = (self.modules.as_ref(), self.visible_constants.as_ref()) {
-            let preferred = self.env.index_of(n).map(|i| modules.of_const(i)).filter(|&m| vis.contains(m));
+            let preferred = self.loaded_copy(n).map(|i| modules.of_const(i)).filter(|&m| vis.contains(m));
             self.env.wf_get_visible(&self.st, n, preferred, |m| m == u32::MAX || vis.contains(m))
         } else {
             self.env.wf_get(&self.st, n)
@@ -267,7 +267,7 @@ impl Meta {
     /// The structural-recursion equation information of function `n` (Lean's `Structural.eqnInfoExt`), if it has some.
     pub fn structural_eqn_info(&self, n: Name) -> Option<&crate::env::StructuralEqnInfo> {
         if let (Some(modules), Some(vis)) = (self.modules.as_ref(), self.visible_constants.as_ref()) {
-            let preferred = self.env.index_of(n).map(|i| modules.of_const(i)).filter(|&m| vis.contains(m));
+            let preferred = self.loaded_copy(n).map(|i| modules.of_const(i)).filter(|&m| vis.contains(m));
             self.env.structural_get_visible(&self.st, n, preferred, |m| m == u32::MAX || vis.contains(m))
         } else {
             self.env.structural_get(&self.st, n)
