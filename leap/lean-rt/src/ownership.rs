@@ -458,6 +458,16 @@ static OWNERSHIP_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU3
 static OWNERSHIP_CHECKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static OWNERSHIP_UNCHECKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+fn log_ownership_line(line: &str) {
+    use std::io::Write;
+    let Some(path) = std::env::var_os("LEAP_OWNERSHIP_LOG").filter(|p| !p.is_empty()) else {
+        return;
+    };
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
 struct OwnershipReportOnDrop;
 
 impl Drop for OwnershipReportOnDrop {
@@ -468,7 +478,7 @@ impl Drop for OwnershipReportOnDrop {
             let c = OWNERSHIP_CHECKED.load(Ordering::Relaxed);
             let u = OWNERSHIP_UNCHECKED.load(Ordering::Relaxed);
             if c > 0 || u > 0 {
-                eprintln!("[ownership-check] pid={pid} summary: checked={c} unchecked={u}");
+                log_ownership_line(&format!("[ownership-check] pid={pid} summary: checked={c} unchecked={u}\n"));
             }
         }
     }
@@ -545,10 +555,10 @@ impl<H: crate::interp::Host> crate::interp::Rt<H> {
         if !unresolved.is_empty() {
             let u = OWNERSHIP_UNCHECKED.fetch_add(1, Ordering::Relaxed) + 1;
             let c = OWNERSHIP_CHECKED.load(Ordering::Relaxed);
-            eprintln!(
-                "[ownership-check] pid={pid} unchecked {name}: unresolved callees [{}] (checked={c}, unchecked={u})",
+            log_ownership_line(&format!(
+                "[ownership-check] pid={pid} unchecked {name}: unresolved callees [{}] (checked={c}, unchecked={u})\n",
                 unresolved.join(", "),
-            );
+            ));
             return;
         }
         let own = self.fns[f as usize].head.as_ref().unwrap().params.clone();
@@ -562,7 +572,7 @@ impl<H: crate::interp::Host> crate::interp::Rt<H> {
         let c = OWNERSHIP_CHECKED.fetch_add(1, Ordering::Relaxed) + 1;
         if c == 1 || c % 200 == 0 {
             let u = OWNERSHIP_UNCHECKED.load(Ordering::Relaxed);
-            eprintln!("[ownership-check] pid={pid} progress: checked={c} unchecked={u}");
+            log_ownership_line(&format!("[ownership-check] pid={pid} progress: checked={c} unchecked={u}\n"));
         }
     }
 }
