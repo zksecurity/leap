@@ -3408,6 +3408,8 @@ pub(super) fn try_read_elab(dir: &Path, stamp: u64, schema: u64, validate_conten
         instances: InstVec::from_mapped(flat.clone()),
         instance_records: tail.instance_records,
         default_instance_records: tail.default_instance_records,
+        instance_version: 0,
+        class_version: 0,
         inst_keys: tail.inst_keys,
         added: AddedLog::from_mapped(flat.clone()),
         namespace_flat: Some(flat.clone()),
