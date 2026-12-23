@@ -1069,7 +1069,7 @@ impl<H: Host> Rt<H> {
                     }
                 }
             } else if direct {
-                let (kind, host) = self.registered_kind(fdecl.f());
+                let (kind, host, _) = self.registered_kind(fdecl.f());
                 if host || kind.is_prim() {
                     ok = false;
                 }
