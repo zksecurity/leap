@@ -18,7 +18,7 @@ use super::tokens::{FlatTrie, FlatTrieEdge, FlatTrieNode, TokenStr, TokenTable};
 use crate::name::{Name, NameDelta, NameSet, Names};
 
 const MAGIC: [u8; 8] = *b"LEAPPRS1";
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 const NUM_SECTIONS: usize = 30;
 
 const SEC_NAMES: usize = 0;
