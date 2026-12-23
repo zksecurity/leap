@@ -1579,6 +1579,7 @@ pub fn repeated_names(dir: &Path, roots: &[String]) {
     let repeated: Vec<(crate::name::Name, &smallvec::SmallVec<[(u32, u8); 2]>)> = declared.iter().filter(|(_, c)| c.len() > 1).map(|(&n, c)| (n, c)).collect();
     // Whether every copy has the first one's universe parameters and type: decoded into one store.
     let mut same: rustc_hash::FxHashMap<crate::name::Name, bool> = Default::default();
+    let mut types: Vec<(crate::name::Name, crate::expr::Expr)> = Vec::new();
     {
         let mut of_module: std::collections::BTreeMap<u32, Vec<crate::name::Name>> = Default::default();
         for (n, copies) in &repeated { for c in copies.iter() { of_module.entry(c.0).or_default().push(*n); } }
@@ -1596,10 +1597,28 @@ pub fn repeated_names(dir: &Path, roots: &[String]) {
             }
             for (name, c) in last {
                 let here = (c.lparams.to_vec(), c.ty);
+                types.push((name, c.ty));
                 match first.get(&name) {
                     None => { first.insert(name, here); same.entry(name).or_insert(true); }
                     Some(f) => { let eq = f.0 == here.0 && st.expr_eqv(f.1, here.1); if !eq { same.insert(name, false); } }
                 }
+            }
+        }
+    }
+    // The repeated names that each repeated name's statement mentions, in any of its copies.
+    let is_repeated: rustc_hash::FxHashSet<crate::name::Name> = repeated.iter().map(|(n, _)| *n).collect();
+    let mut mentions: rustc_hash::FxHashMap<crate::name::Name, rustc_hash::FxHashSet<crate::name::Name>> = Default::default();
+    for (n, ty) in &types {
+        let (mut todo, mut seen) = (vec![*ty], rustc_hash::FxHashSet::default());
+        while let Some(e) = todo.pop() {
+            if !seen.insert(e) { continue; }
+            match st.ex.get(e) {
+                crate::expr::E::Const(c, _) => { if is_repeated.contains(&c) { mentions.entry(*n).or_default().insert(c); } }
+                crate::expr::E::Proj(c, _, x) => { if is_repeated.contains(&c) { mentions.entry(*n).or_default().insert(c); } todo.push(x); }
+                crate::expr::E::App(a, b) | crate::expr::E::Lam(_, _, a, b) | crate::expr::E::Pi(_, _, a, b) => todo.extend([a, b]),
+                crate::expr::E::Let(_, t, v, b, _) => todo.extend([t, v, b]),
+                crate::expr::E::MData(_, x) => todo.push(x),
+                _ => {}
             }
         }
     }
@@ -1618,7 +1637,18 @@ pub fn repeated_names(dir: &Path, roots: &[String]) {
                 let c = cs.entry(w).or_insert_with(|| closure(w));
                 here.iter().all(|h| h.0 as usize == w || c[h.0 as usize])
             });
-            names.push(serde_json::json!({"name": st.names.display(*name), "copies": here.iter().map(|c| (set.modules[c.0 as usize].header.module.clone(), c.1)).collect::<Vec<_>>(),
+            // For each repeated name `q` in the statement: the copies of `q` that each copy's module has in its closure or is.
+            let inside: Vec<serde_json::Value> = mentions.get(name).into_iter().flatten().map(|q| {
+                let owners: Vec<u32> = declared[q].iter().map(|c| c.0).collect();
+                let views: Vec<Vec<String>> = here.iter().map(|h| {
+                    let mut cs = closures.borrow_mut();
+                    let c = cs.entry(h.0 as usize).or_insert_with(|| closure(h.0 as usize));
+                    owners.iter().filter(|&&o| o == h.0 || c[o as usize]).map(|&o| set.modules[o as usize].header.module.clone()).collect()
+                }).collect();
+                let in_root = owners.iter().filter(|&&o| seen[o as usize]).count();
+                serde_json::json!({"name": st.names.display(*q), "copies_in_root": in_root, "one_declaration": in_root < 2 || views.iter().all(|v| v.len() == 1 && *v == views[0]), "views": views})
+            }).collect();
+            names.push(serde_json::json!({"mentions": inside, "name": st.names.display(*name), "copies": here.iter().map(|c| (set.modules[c.0 as usize].header.module.clone(), c.1)).collect::<Vec<_>>(),
                 "same_statement": same[name], "witness": witness.map(|w| set.modules[w].header.module.clone())}));
         }
         let own = if r == usize::MAX { 0 } else { let a = set.modules[r].open(); super::const_section::ConstSection::of_artifact(&a).unwrap().const_count() };

@@ -16,6 +16,7 @@ pub mod equiv;
 pub(crate) mod export;
 #[cfg(test)]
 mod format_fixtures;
+pub(crate) mod kernel_names;
 pub(crate) mod interface;
 pub mod layout;
 pub(crate) mod lsp_env;
