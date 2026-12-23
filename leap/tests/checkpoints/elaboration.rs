@@ -1315,3 +1315,71 @@ fn instance_answers_of_a_proof_end_with_it() {
 fn open_root_renaming() {
     check_project(&[("CompPoly", include_str!("../fixtures/open_root_renaming.lean"))]);
 }
+
+/// Stock `addAuxRecs` (`Lean/Elab/MutualInductive.lean`) walks `T.rec_1`, `T.rec_2`, ... in
+/// `env.toKernelEnv` for every non-coinductive inductive type until a name is absent and commits
+/// each as `.recursor`, rejecting any pre-existing non-recursor at the next index (#644).
+#[test]
+fn inductive_aux_rec_name_collision() {
+    let defs = concat!(
+        "def T.rec_2 : Nat := 0\n",
+        "def U.rec_1 : Nat := 0\n",
+        "axiom V.rec_2 : Nat\n",
+        "def C.rec_1 : Nat := 0\n",
+    );
+    let consumer = concat!(
+        "import CompPoly.Bivariate.Bytes\n",
+        "inductive T | mk (xs : List T)\n",
+        "#check T\n",
+        "inductive U | mk\n",
+        "inductive V | mk (xs : List V)\n",
+        "coinductive C : Prop where | mk : C → C\n",
+        "def cOk : Prop := C\n",
+    );
+    let project = fixture_failing(&[
+        ("CompPoly.Bivariate.Bytes", defs),
+        ("CompPoly", consumer),
+    ]);
+    let out = project.0.join("out");
+    let stderr = run_build(&project, &out, "CompPoly", &[]);
+    let row = rows(&out).into_iter().find(|r| r["module"] == "CompPoly").unwrap_or_else(|| panic!("{stderr}"));
+    assert_eq!(row["status"], "failed", "{row}\n{stderr}");
+    let messages = std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
+    let errors: Vec<_> = messages.lines().filter_map(|s| s.split_once(": error: ").map(|(_, msg)| msg)).collect();
+    assert_eq!(errors, [
+        "AddConstAsyncResult.commitConst: constant has kind Lean.ConstantKind.defn but expected Lean.ConstantKind.recursor",
+        "AddConstAsyncResult.commitConst: constant has kind Lean.ConstantKind.defn but expected Lean.ConstantKind.recursor",
+        "AddConstAsyncResult.commitConst: constant has kind Lean.ConstantKind.axiom but expected Lean.ConstantKind.recursor",
+    ], "{messages}");
+    assert!(messages.contains("T : Type"), "{messages}");
+
+    // Module files: unexposed imported `public def` appears as `.axiom` in `toKernelEnv`,
+    // `@[expose] public def` and `import all` appear as `.defn`, and `private def` does not collide.
+    let mod_defs = concat!(
+        "module\n",
+        "public def M.rec_2 : Nat := 0\n",
+        "@[expose] public def E.rec_2 : Nat := 0\n",
+        "private def P.rec_2 : Nat := 0\n",
+    );
+    let mod_consumer = concat!(
+        "module\n",
+        "import CompPoly.Bivariate.Bytes\n",
+        "public inductive M | mk (xs : List M)\n",
+        "public inductive E | mk (xs : List E)\n",
+        "public inductive P | mk (xs : List P)\n",
+    );
+    let mod_project = fixture_failing(&[
+        ("CompPoly.Bivariate.Bytes", mod_defs),
+        ("CompPoly", mod_consumer),
+    ]);
+    let mod_out = mod_project.0.join("out");
+    let mod_stderr = run_build(&mod_project, &mod_out, "CompPoly", &[]);
+    let mod_row = rows(&mod_out).into_iter().find(|r| r["module"] == "CompPoly").unwrap_or_else(|| panic!("{mod_stderr}"));
+    assert_eq!(mod_row["status"], "failed", "{mod_row}\n{mod_stderr}");
+    let mod_messages = std::fs::read_to_string(mod_out.join("CompPoly.messages")).unwrap();
+    let mod_errors: Vec<_> = mod_messages.lines().filter_map(|s| s.split_once(": error: ").map(|(_, msg)| msg)).collect();
+    assert_eq!(mod_errors, [
+        "AddConstAsyncResult.commitConst: constant has kind Lean.ConstantKind.axiom but expected Lean.ConstantKind.recursor",
+        "AddConstAsyncResult.commitConst: constant has kind Lean.ConstantKind.defn but expected Lean.ConstantKind.recursor",
+    ], "{mod_messages}");
+}
