@@ -1273,3 +1273,9 @@ fn comparisons_with_instance_searches_follow_the_local_instances() {
 fn instance_answers_tell_registrations_with_other_keys_apart() {
     check_project(&[("CompPoly", include_str!("../fixtures/scoped_instance_keys.lean"))]);
 }
+
+/// The keys of a local instance follow the reducibility statuses at each of its attributes, not only at the first.
+#[test]
+fn local_instances_have_the_keys_of_their_own_attribute() {
+    check_project(&[("CompPoly", include_str!("../fixtures/local_instance_keys.lean"))]);
+}

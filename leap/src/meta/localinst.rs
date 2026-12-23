@@ -2,7 +2,7 @@
 use super::discr::{InstTrie, Key};
 use super::{MKind, Meta, Transparency as T, R};
 use crate::expr::E;
-use crate::info::{Info, InstanceScope, InstanceScopeAction, InstanceScopeEvent, InstanceViewChange};
+use crate::info::{Info, InstanceScope, InstanceScopeAction, InstanceScopeEvent, InstanceViewChange, LocalInstance};
 use crate::name::Name;
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
@@ -41,8 +41,8 @@ pub struct LocalInsts {
     next: u32,
     /// The current view's registrations made since importing.
     records: im::Vector<u32>,
-    /// The keys and class of a constant as an instance, `None` when its type is not a class.
-    keys: FxHashMap<Name, Option<(Vec<Key>, Name)>>,
+    /// The class of a constant as an instance, `None` when its type is not a class.
+    classes: FxHashMap<Name, Option<Name>>,
     /// Cached result of the leading `Open`-only prefix of `scope`, shared across snapshots of the same module view.
     open_prefix: Arc<std::sync::Mutex<Option<OpenPrefixCache>>>,
     /// Per-class hash of instance activations/erasures since import (Lean 4.37's `Instances.classChanges`),
@@ -124,10 +124,20 @@ impl Meta {
     pub(crate) fn set_scope(&mut self, active: &[Name], local: &[(Name, u32)], erased: &[Name]) {
         let after = self.info.instance_record_count();
         let effects = active.iter().copied().map(InstanceScopeAction::Open)
-            .chain(local.iter().map(|&(name, prio)| InstanceScopeAction::Local(name, prio.into())))
+            .chain(local.iter().map(|&(name, prio)| self.local_instance(name, prio)))
             .chain(erased.iter().copied().map(InstanceScopeAction::Erase));
         let scope = Arc::new(effects.map(|action| InstanceScopeEvent { after, action }).collect());
         self.set_instance_scope(&scope);
+    }
+
+    /// `name`, whose type is a class without arguments, as a local instance.
+    #[cfg(test)]
+    fn local_instance(&self, name: Name, priority: u32) -> InstanceScopeAction {
+        let class = self.st.head_const(self.env.get(&self.st, name).unwrap().ty).unwrap();
+        InstanceScopeAction::Local(Arc::new(LocalInstance {
+            name, priority: priority.into(), class: Some(class), synth_order: vec![],
+            keys: vec![format!("const:{}:0", self.st.names.display(class))],
+        }))
     }
 
     pub(super) fn clear_local_instance_suffix(&mut self) {
@@ -288,14 +298,14 @@ impl Meta {
                     }
                 }
                 InstanceScopeAction::Open(_) => {}
-                InstanceScopeAction::Local(name, priority) => {
+                InstanceScopeAction::Local(instance) => {
                     self.invalidate_instance_scope_inner(!keep_xcache);
-                    self.local_insts.push((*name, priority.clone()));
-                    self.push_local_instance_entry(*name, priority.clone());
+                    self.local_insts.push(instance.clone());
+                    self.push_local_instance_entry(instance);
                 }
                 InstanceScopeAction::Erase(name) => {
                     self.erased_insts.push(*name);
-                    if let Some((_, class)) = self.local_instance_keys(*name) {
+                    if let Some(class) = self.instance_class(*name) {
                         self.local.mix_class_sig(class, 2, *name, &[]);
                     } else {
                         self.local.global_sig += 1;
@@ -319,7 +329,7 @@ impl Meta {
         }
         self.erased_insts.retain(|name| !change.restored.contains(name));
         for &name in &change.restored {
-            if let Some((_, class)) = self.local_instance_keys(name) {
+            if let Some(class) = self.instance_class(name) {
                 self.local.mix_class_sig(class, 5, name, &[]);
             } else {
                 self.local.global_sig = self.local.global_sig.wrapping_add(1);
@@ -329,7 +339,7 @@ impl Meta {
             if !self.erased_insts.contains(&name) {
                 self.erased_insts.push(name);
             }
-            if let Some((_, class)) = self.local_instance_keys(name) {
+            if let Some(class) = self.instance_class(name) {
                 self.local.mix_class_sig(class, 4, name, &[]);
             } else {
                 self.local.global_sig = self.local.global_sig.wrapping_add(1);
@@ -414,12 +424,13 @@ impl Meta {
         self.local.order.get(&index).copied().unwrap_or_else(|| import_order(&self.info, &self.import_rank, index))
     }
 
-    fn push_local_instance_entry(&mut self, name: Name, prio: crate::record::InstancePriority) {
-        let Some((keys, class)) = self.local_instance_keys(name) else { return };
-        if self.env.index_of(name).is_none() { return; }
-        let order = self.new_depth(|m| m.scoped(|m| m.compute_synth_order(name, false, false)));
-        let Ok(super::synth_order::SynthOrder::Ready { order, .. }) = order else { return };
-        let index = self.allocate_instance(name, class, prio, order);
+    fn push_local_instance_entry(&mut self, instance: &LocalInstance) {
+        let Some(class) = instance.class else { return };
+        if self.env.index_of(instance.name).is_none() { return; }
+        let keys: Vec<_> = instance.keys.iter().map(|key| {
+            super::discr::parse_key(&mut self.st.names, &mut self.info.big_lits, key)
+        }).collect();
+        let index = self.allocate_instance(instance.name, class, instance.priority.clone(), instance.synth_order.clone());
         self.insert_active_instance(index, &keys);
     }
 
@@ -434,17 +445,17 @@ impl Meta {
         index
     }
 
-    /// `mkInstanceKey`: the keys of `n`'s type with its binders as fresh metavariables, at reducible transparency.
+    /// The class of `n`'s type with its binders as fresh metavariables, at reducible transparency.
     /// The metavariables are made and dropped here, with the epochs moved on, and no query is logged: the state the
     /// declaration sees is unchanged.
-    fn local_instance_keys(&mut self, n: Name) -> Option<(Vec<Key>, Name)> {
-        if let Some(k) = self.local.keys.get(&n) {
-            return k.clone();
+    fn instance_class(&mut self, n: Name) -> Option<Name> {
+        if let Some(&class) = self.local.classes.get(&n) {
+            return class;
         }
         let ty = self.env.get(&self.st, n)?.ty;
         let (nm, nl, lctx) = (self.mvars.len(), self.lmvars.len(), self.lctx);
         let user_names = self.user_names.clone();
-        let r = self.with_transparency(T::Reducible, |m| -> R<Option<(Vec<Key>, Name)>> {
+        let r = self.with_transparency(T::Reducible, |m| {
             let mut t = ty;
             loop {
                 if !matches!(m.st.get(t), E::Pi(..)) {
@@ -454,10 +465,8 @@ impl Meta {
                 let x = m.new_mvar_in(d, lctx, MKind::Natural, Name::ANON);
                 t = m.st.instantiate1(b, x);
             }
-            let class = crate::or_none!(m.is_class(t)?);
-            Ok(Some((m.dt_path(t, false)?, class)))
+            m.is_class(t)
         });
-        // An instance whose keys fail is one Lean's `addInstance` refused when the attribute ran: it is in no scope.
         let r = r.ok().flatten();
         self.mvars.truncate(nm);
         self.user_names = user_names;
@@ -475,7 +484,7 @@ impl Meta {
         self.undone.0.forget_from(nm as u32);
         self.undone.1.forget_from(nl as u32);
         self.bump_epoch();
-        self.local.keys.insert(n, r.clone());
+        self.local.classes.insert(n, r);
         r
     }
 }
@@ -768,7 +777,7 @@ mod tests {
         m.env.push(Const { name: local, lparams: vec![], ty, kind: Kind::Axiom, unsafe_: false });
         m.set_instance_scope(&Arc::new(vec![InstanceScopeEvent {
             after: m.info.instance_record_count(),
-            action: InstanceScopeAction::Local(local, 1000.into()),
+            action: m.local_instance(local, 1000),
         }]));
         assert!(m.local.base < m.info.instances.len());
         let last = (m.info.instances.len() - 1) as u32;
@@ -796,7 +805,7 @@ mod tests {
         let before = m.local.scope.clone();
         let with_local = Arc::new(vec![InstanceScopeEvent {
             after: m.info.instance_record_count(),
-            action: InstanceScopeAction::Local(local, 10.into()),
+            action: m.local_instance(local, 10),
         }]);
         m.set_instance_scope(&with_local);
         let k_local = m.xkey(ty, &[], true).unwrap();
@@ -810,10 +819,10 @@ mod tests {
         let after = m.info.instance_record_count();
         let open_then_local = Arc::new(vec![
             InstanceScopeEvent { after, action: InstanceScopeAction::Open(ns) },
-            InstanceScopeEvent { after, action: InstanceScopeAction::Local(local, 1000.into()) },
+            InstanceScopeEvent { after, action: m.local_instance(local, 1000) },
         ]);
         let local_then_open = Arc::new(vec![
-            InstanceScopeEvent { after, action: InstanceScopeAction::Local(local, 1000.into()) },
+            InstanceScopeEvent { after, action: m.local_instance(local, 1000) },
             InstanceScopeEvent { after, action: InstanceScopeAction::Open(ns) },
         ]);
         m.set_instance_scope(&open_then_local);
@@ -848,7 +857,7 @@ pub struct EntriesSnapshot {
     inst_trie: super::discr::InstTrie,
     local: LocalInsts,
     active: Vec<Name>,
-    local_insts: Vec<(Name, crate::record::InstancePriority)>,
+    local_insts: Vec<Arc<LocalInstance>>,
     erased: Vec<Name>,
     view: u64,
     generation: u64,

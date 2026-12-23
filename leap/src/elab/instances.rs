@@ -156,6 +156,14 @@ pub(super) fn eta_expanded_strict(st: &crate::env::Store, e: Expr) -> Option<Exp
     (st.ex.lbr(b) == 0).then_some(b)
 }
 
+/// The event of an instance record in a local scope.
+pub(super) fn local_instance(record: &crate::record::Record) -> std::sync::Arc<crate::info::LocalInstance> {
+    let crate::record::Record::Instance { name, class, priority, synth_order, keys, .. } = record else { unreachable!("an instance record") };
+    std::sync::Arc::new(crate::info::LocalInstance {
+        name: *name, priority: priority.clone(), class: *class, synth_order: synth_order.clone(), keys: keys.clone(),
+    })
+}
+
 impl<C: Core> Elab<C> {
     /// Build the instance view before elaborating its header: resolve its attribute priority
     /// in the enclosing scope and give anonymous declarations their hygienic name.
@@ -582,9 +590,9 @@ impl<C: Core> Elab<C> {
     /// `instanceExtension`, where Lean code finds it), or the instance record (`instanceExtension`'s entry), global or
     /// scoped to the current namespace.
     fn add_instance(&mut self, decl: Name, kind: AttrKind, prio: InstancePriority) -> R<()> {
-        let mut rec = self.instance_record(decl, prio.clone())?;
+        let mut rec = self.instance_record(decl, prio)?;
         if kind == AttrKind::Local {
-            self.scope_instance_event(crate::info::InstanceScopeAction::Local(decl, prio));
+            self.scope_instance_event(crate::info::InstanceScopeAction::Local(local_instance(&rec)));
             return self.lean_meta_local_entry(&rec, "Leap.addLocalInstanceEntry");
         }
         if kind == AttrKind::Scoped && let crate::record::Record::Instance { scope, .. } = &mut rec {
