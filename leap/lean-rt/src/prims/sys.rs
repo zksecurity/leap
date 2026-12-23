@@ -575,12 +575,8 @@ crate::prim! {
     }
 }
 konst!(
-    /// `Lean.openSSLVersionFn`: OpenSSL 4.1.0's `OPENSSL_VERSION_NUMBER`.
-    openssl_version, 0x4010_0000
-);
-konst!(
-    /// `Lean.openSSLLinkedVersionFn`: OpenSSL 4.1.0's `OpenSSL_version_num()`.
-    openssl_linked_version, 0x4010_0000
+    /// `Lean.openSSLVersionFn`: OpenSSL 3.6.0's `OPENSSL_VERSION_NUMBER`.
+    openssl_version, 0x3060_0000
 );
 
 // `Lean.Dynlib`: shared libraries, loaded with `RTLD_GLOBAL` as stock loads them.
