@@ -813,27 +813,29 @@ impl<C: Core> Host for MetaHost<C> {
                 // calling environment's declarations (e.g. an imported initializer's closure).
                 let found = !d.borrow().is_scalar();
                 let pending_precompiled = rt.has_pending_decl_native(id);
-                let (decl, found_addr, from_build) = if !found {
+                let (decl, found_addr) = if !found {
                     let raw = rt.fns[id as usize].raw_name();
                     let decl = if pending_precompiled {
                         env::precompiled_build_ir_decl(rt, env.ref_handle(), raw).ok().flatten()
                     } else {
                         None
                     };
-                    let decl = match decl {
-                        Some(decl) => decl,
+                    match decl {
+                        Some(decl) => (decl, 0),
                         None => match env::visible_build_ir_decl(rt, raw)
                             .or_else(|| env::visible_dep_ir_decl(rt, id, raw))
                         {
-                            Some(decl) => decl,
-                            None => return Ok(false),
+                            Some(decl) => (decl, 0),
+                            None => match env::enclosing_local_ir_decl(rt, raw) {
+                                Some(decl) => (decl, decl.addr()),
+                                None => return Ok(false),
+                            },
                         },
-                    };
-                    (decl, 0, true)
+                    }
                 } else {
                     let found_decl = d.borrow().field(0).to_owned().persist();
                     let found_addr = found_decl.addr();
-                    let (decl, from_build) = if pending_precompiled && found_decl.tag() == 0 {
+                    let decl = if pending_precompiled && found_decl.tag() == 0 {
                         match env::precompiled_build_ir_decl(rt, env.ref_handle(), rt.fns[id as usize].raw_name()) {
                             Ok(Some(ir)) if ir.tag() == 0 => {
                                 debug_assert!(
@@ -841,19 +843,19 @@ impl<C: Core> Host for MetaHost<C> {
                                     "Section::Entries and Section::Ir fdecl differ for {}",
                                     rt.name_of(id)
                                 );
-                                (ir, true)
+                                ir
                             }
-                            _ => (found_decl, false),
+                            _ => found_decl,
                         }
                     } else {
-                        (found_decl, false)
+                        found_decl
                     };
-                    (decl, found_addr, from_build)
+                    (decl, found_addr)
                 };
                 let ir = decl.downcast::<lean_rt::views::IrDecl>().map_err(Trap)?;
                 rt.add_ir_decl(ir);
                 rt.refuse_signature_errors();
-                if found {
+                if found || found_addr != 0 {
                     rt.host.exts.resolved_ir.insert(id, found_addr);
                 }
                 if (id as usize) < rt.fns.imported_len() {
