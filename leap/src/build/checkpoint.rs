@@ -1353,6 +1353,8 @@ pub(super) struct Zygote<'a> {
     /// Per-module downward-closed mask of modules that must end the build with exact (non-`ifaceHit`) manifests
     /// (all selected targets under `LEAP_EXACT_SET=1`, or executable target closures under `LEAP_EXACT_TARGETS`).
     exact_required: Vec<bool>,
+    /// Trial: the modules whose kernel sections nothing in the build needs: only open roots import them.
+    spared: Vec<bool>,
     /// Per-module kernel-equivalent baseline artifact substitutes (`V_0` for exact-hit `V_1`) used only for
     /// restoring into the zygote/kernel when all downstream unpublished modules are `module` files without
     /// `import all`, keeping `status.jsonl` at `V_1`.
@@ -1771,6 +1773,7 @@ impl<'a> Zygote<'a> {
             }
         }
         let (exact_all, exact_required) = exact_required_mask(layout, selected);
+        cx.artifacts.open = open_roots(layout, selected, exact_all, &exact_required);
         let last_frozen_replayed = cx.e.m.kernel_replayed.len();
         Zygote { cx, layout, stripe, lane, held, settled: vec![false; n], repack_settled: vec![None; n], trace, kernels: 0, root: lanes.root.clone(), restages: 0,
             simp_restages: 0, last_simp_file: None, inst_restages: 0, last_inst_file: None, installed_count: 0,
@@ -1786,7 +1789,7 @@ impl<'a> Zygote<'a> {
             exact_all, exact_required,
             baseline_overrides, baseline_consistent,
             in_flight_repacks: Default::default(), active_lanes: 0, last_frozen_replayed, repack_stats: (0, 0, 0, 0), renewed: 0, not_renewed: Default::default(), compared_imports: Default::default(),
-            deferred_multi_lane_warm: None,
+            deferred_multi_lane_warm: None, spared: vec![false; n],
             published_on_stand_ins: vec![None; n] }
     }
 
@@ -3335,7 +3338,7 @@ impl<'a> Zygote<'a> {
                     debug_assert_eq!(stored_k_hash, new_kernel_hash);
 
                     let start = (crate::instr::count_with_workers(), crate::instr::cycles_with_workers());
-                    let defer_kernel = self.defer_workspace_kernel() && k >= self.layout.dep_end;
+                    let defer_kernel = self.defer_workspace_kernel() && k >= self.layout.dep_end || self.spared[k];
                     let all_imports_held = self.lane.imports[k].iter().all(|&j| j < self.layout.deps || self.held.present[j]);
                     match item.prefetched.rewritten(new_artifact, false) {
                         PrefetchedForRepack::Full(pf) if all_imports_held => {
@@ -3560,7 +3563,7 @@ impl<'a> Zygote<'a> {
                     self.settled[k] = true;
                     return false;
                 };
-                let defer_kernel = self.defer_workspace_kernel() && k >= self.layout.dep_end;
+                let defer_kernel = self.defer_workspace_kernel() && k >= self.layout.dep_end || self.spared[k];
                 let Some(pf) = prefetched else {
                     self.withdraw_stale_install(k);
                     return false;
@@ -3613,7 +3616,7 @@ impl<'a> Zygote<'a> {
                     return false;
                 }
                 let start = (crate::instr::count_with_workers(), crate::instr::cycles_with_workers());
-                let defer_kernel = self.defer_workspace_kernel() && k >= self.layout.dep_end;
+                let defer_kernel = self.defer_workspace_kernel() && k >= self.layout.dep_end || self.spared[k];
                 if self.iface_hit[k] && self.baseline_overrides[k].is_none() && self.cx.e.m.kernel.is_some()
                     && let Some(hash) = item.hash
                 {
@@ -3769,6 +3772,16 @@ impl<'a> Zygote<'a> {
         let remaining_source = (self.layout.deps..n)
             .filter(|&k| self.lane.selected[k] && !self.lane.is_published(k) && self.layout.oleans[k].is_none())
             .count();
+        // Trial: only what a module that the kernel will commit imports goes to the kernel now.
+        if self.cx.artifacts.open.iter().any(|&o| o) {
+            let mut demanded = vec![false; n];
+            for d in (self.layout.deps..n).rev() {
+                if self.lane.selected[d] && (demanded[d] || needed_repack[d] || !self.lane.is_published(d) && !self.cx.artifacts.open[d]) {
+                    for &j in &self.lane.imports[d] { demanded[j] = true; }
+                }
+            }
+            self.spared = demanded.into_iter().map(|d| !d).collect();
+        }
         let warm_zygote = remaining_source > 1 && !self.is_remaining_chain();
         let installed_before = self.installed_count;
         let mut installed_elab = false;
@@ -5373,7 +5386,8 @@ impl<'a> Zygote<'a> {
         let name = format!("leap-kernel-{}-{lane}-{}", std::process::id(), self.kernels);
         let Some(forked) = self.cx.e.m.with_live_kernel(|kernel| kernel.fork_async(&name, threads)) else { return Ok(None) };
         let (session, frozen_count) = forked.map_err(|e| format!("open a kernel session for lane {lane}: {e}"))?;
-        self.cx.e.m.kernel_lane_extra = self.extra_imports_for(&self.lane_modules[lane], frozen_count);
+        let committed: Vec<usize> = self.lane_modules[lane].iter().copied().filter(|&k| !self.cx.artifacts.open[k]).collect();
+        self.cx.e.m.kernel_lane_extra = self.extra_imports_for(&committed, frozen_count);
         Ok(Some((name, session)))
     }
 
@@ -6598,6 +6612,54 @@ fn exact_required_mask_from(
         }
     }
     (false, mask)
+}
+
+/// Trial (`LEAP_TRIAL_OPEN_ROOTS`): the modules a library build elaborates without the kernel: their file has a header and
+/// nothing else, no module of the workspace imports them, and nothing needs their artifact.
+fn open_roots(layout: &Layout, selected: &[bool], exact_all: bool, exact_required: &[bool]) -> Vec<bool> {
+    let n = layout.names.len();
+    let mut open = vec![false; n];
+    if exact_all || std::env::var_os("LEAP_TRIAL_OPEN_ROOTS").is_none() { return open; }
+    let mut imported = vec![false; n];
+    for imports in &layout.imports { for &(j, _) in imports { imported[j] = true; } }
+    for k in layout.dep_end..n {
+        open[k] = selected[k] && !imported[k] && !exact_required[k] && layout.oleans[k].is_none() && fs::read_to_string(&layout.files[k]).is_ok_and(|t| only_imports(&t));
+    }
+    open
+}
+
+/// Whether `text` is a module header and comments, and nothing else.
+fn only_imports(text: &str) -> bool {
+    let (mut rest, mut code) = (text, String::new());
+    // Comments become blanks; `/--` and `/-!` are commands.
+    while !rest.is_empty() {
+        if let Some(line) = rest.strip_prefix("--") {
+            rest = line.find('\n').map_or("", |i| &line[i..]);
+        } else if rest.starts_with("/--") || rest.starts_with("/-!") {
+            return false;
+        } else if rest.starts_with("/-") {
+            let (mut depth, mut at) = (0usize, 0);
+            loop {
+                if rest[at..].starts_with("/-") { depth += 1; at += 2; }
+                else if rest[at..].starts_with("-/") { depth -= 1; at += 2; if depth == 0 { break; } }
+                else { match rest[at..].chars().next() { Some(c) => at += c.len_utf8(), None => return false } }
+            }
+            code.push(' '); rest = &rest[at..];
+        } else {
+            let c = rest.chars().next().unwrap(); code.push(c); rest = &rest[c.len_utf8()..];
+        }
+    }
+    let mut words = code.split_whitespace().peekable();
+    if words.peek() == Some(&"module") { words.next(); }
+    let mut any = false;
+    while let Some(mut w) = words.next() {
+        while matches!(w, "public" | "meta") { match words.next() { Some(x) => w = x, None => return false } }
+        if w != "import" { return false; }
+        if words.peek() == Some(&"all") { words.next(); }
+        if words.next().is_none_or(|m| !m.split('.').all(|p| p.starts_with('«') || p.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_'))) { return false; }
+        any = true;
+    }
+    any
 }
 
 fn repacked_status_row(row: &Value, new_hash: &crate::artifact::Hash, on_baseline_override: bool) -> Value {

@@ -63,6 +63,8 @@ enum Status {
     Incompatible { first_difference: String },
     Failed { stage: &'static str, command: Option<usize>, line: Option<usize>, kind: Option<String>, reason: String },
     Blocked { by: String },
+    /// Trial: elaborated, without declarations, and not committed: a kernel does that when something first needs it.
+    Open,
 }
 
 /// How a built module compares with stock's build of it.
@@ -1697,6 +1699,7 @@ lean_rt::interp::trial_mark("forked");
                     "artifact": crate::artifact::hex(&cx.artifacts.hash(k))})
             }
             Status::Built { compared: None } => json!({"module": m, "status": "built", "artifact": crate::artifact::hex(&cx.artifacts.hash(k))}),
+            Status::Open => json!({"module": m, "status": "built", "open": true}),
             Status::Incompatible { first_difference } => {
                 json!({"module": m, "status": "built", "compatible": false, "firstDifference": first_difference, "irCompatible": null, "irDifference": null})
             }
@@ -3915,7 +3918,8 @@ lean_rt::interp::trial_mark("entered");
         return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
     }
     let i0 = crate::instr::count_with_workers();
-    if let Some(kernel) = &mut cx.e.m.kernel {
+    let open = cx.artifacts.open[k];
+    if let Some(kernel) = &mut cx.e.m.kernel && !open {
         let modules = cx.e.m.modules.as_ref().expect("the build's modules");
         if let Err(error) = kernel.begin_module_start(cx.e.m.root_kernels.sources.image_module(cx.artifacts.native(k, modules))) {
             let reason = match error {
@@ -4002,6 +4006,7 @@ lean_rt::interp::trial_mark("settled");
     stages.parse += delta(crate::instr::raw(), i0);
     let i0 = crate::instr::count_with_workers();
     if let Some(kernel) = &mut cx.e.m.kernel
+        && !open
         && let Err(error) = kernel.begin_module_finish()
     {
         let reason = match error {
@@ -6506,6 +6511,10 @@ fn finish(cx: &mut Cx, m: &str, k: usize, stock: usize, start: usize, consts: &[
 fn commit_module(cx: &mut Cx, m: &str, k: usize, start: usize, consts: &[&crate::env::Const], records: &[crate::record::Record], parser: &crate::parse::state::Module,
     our_parser: &serde_json::Value, our_visibility: &serde_json::Value, region: Option<crate::elab::lean_meta::ExportedRegions>, terminal_single: bool, stages: &mut Stages) -> Result<(), Status> {
     let i0 = crate::instr::count_with_workers();
+    if cx.artifacts.open[k] {
+        assert!(consts.is_empty(), "{m}: an open root with declarations");
+        return Err(Status::Open);
+    }
     let section = match cx.e.m.kernel.as_mut().map(|kernel| kernel.commit_module(crate::kernel::worker::Provenance::Source)) {
         Some(Ok(section)) => section,
         Some(Err(error)) => {

@@ -52,6 +52,8 @@ pub(super) struct Artifacts {
     /// Modules whose installed artifact in this process is a kernel-equivalent baseline substitute (or transitively
     /// depends on one), so any newly built module over them marks `ifaceHit: true` to keep `ws.set` manifest-exact.
     baseline_override: Vec<bool>,
+    /// Trial: the modules this build leaves without a kernel section (`checkpoint::open_roots`).
+    pub(super) open: Vec<bool>,
     /// Partial definitions that their declaring module exports as axioms.
     partial_axioms: Vec<(u32, WireName)>,
     /// Monotonic generation bumped whenever `partial_axioms` changes (append or truncate),
@@ -106,7 +108,7 @@ impl Artifacts {
         Artifacts { dir, base: set.toolchain_key(), names: layout.names.clone(), deps: layout.deps, dep_end: layout.dep_end, toolchain: set.toolchain_len(),
             dep_artifacts, direct, order: std::cell::RefCell::new(None), closure_bits: std::cell::RefCell::new(vec![None; n]),
             present: vec![None; n], kernel: vec![None; n], digests, own_self_digests: vec![None; n],
-            baseline_override: vec![false; n], partial_axioms, partial_axioms_gen: 0, unexposed_defs,
+            baseline_override: vec![false; n], open: vec![false; n], partial_axioms, partial_axioms_gen: 0, unexposed_defs,
             dep_vis: std::cell::RefCell::new(None),
             dep_vis_queries: std::cell::Cell::new((0, 0)) }
     }
@@ -830,6 +832,7 @@ mod tests {
             digests: vec![None; names.len()],
             own_self_digests: vec![None; names.len()],
             baseline_override: vec![false; names.len()],
+            open: vec![false; names.len()],
             partial_axioms: Vec::new(),
             partial_axioms_gen: 0,
             unexposed_defs: Default::default(),
@@ -880,6 +883,7 @@ mod tests {
             digests: vec![None; n],
             own_self_digests: vec![None; n],
             baseline_override: vec![false; n],
+            open: vec![false; n],
             partial_axioms: vec![(m0, ax0.clone()), (m1, ax1.clone())],
             partial_axioms_gen: 0,
             unexposed_defs: Default::default(),
@@ -1031,6 +1035,7 @@ mod tests {
             digests: vec![None; n],
             own_self_digests: vec![None; n],
             baseline_override: vec![false; n],
+            open: vec![false; n],
             partial_axioms: Vec::new(),
             partial_axioms_gen: 0,
             unexposed_defs: Default::default(),
