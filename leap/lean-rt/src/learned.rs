@@ -167,7 +167,12 @@ impl<H: Host> Rt<H> {
     /// A function whose code [`Rt::absorb`] prepares: one run from its IR declaration.
     fn preparable(&self, f: u32) -> bool {
         let fun = &self.fns[f as usize];
-        matches!(fun.kind, Kind::Ir) && !fun.host && fun.native.is_none() && !self.has_image_native(f) && fun.head.is_some()
+        matches!(fun.kind, Kind::Ir)
+            && !fun.host
+            && fun.native.is_none()
+            && !self.has_image_native(f)
+            && !self.has_pending_direct_callees(f)
+            && fun.head.is_some()
     }
 
     /// Take what forked processes learned: add each declaration at the address a process kept (in an image or build
@@ -182,6 +187,8 @@ impl<H: Host> Rt<H> {
     /// of a function never called may not terminate. Returns the declarations added and the functions prepared.
     pub fn absorb(&mut self, learned: &[Learned]) -> (usize, usize) {
         let (mut added, mut prepared) = (0, 0);
+        // Add declarations first so pending precompiled modules activate before preparing IR code.
+        let mut entries = Vec::with_capacity(learned.len());
         let mut computed_ids = Vec::new();
         for (name, addr, computed) in learned {
             let f = if *addr != 0
@@ -195,18 +202,22 @@ impl<H: Host> Rt<H> {
                     self.add_ir_decl(decl);
                     added += 1;
                 }
-                f
+                Some(f)
             } else {
-                let Some(f) = self.find_encoded(name) else { continue };
-                f
+                self.find_encoded(name)
             };
+            if let Some(f) = f {
+                entries.push((f, *computed));
+            }
+        }
+        for (f, computed) in entries {
             // Decode the signature (`Head`'s `Deref`) here, before the fork, rather than in each process.
             if let Some(h) = &self.fns[f as usize].head { let _: &crate::ir::DeclHead = h; }
             if self.fns[f as usize].code.is_none() && self.preparable(f) {
                 self.code_of(f);
                 prepared += 1;
             }
-            if *computed {
+            if computed {
                 self.pure_constants.insert(f);
                 computed_ids.push(f);
             }

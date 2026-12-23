@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 use super::*;
 use super::super::env::State;
-use lean_rt::obj::{ObjId, Root};
+use lean_rt::obj::{GraphNode, ObjId, Root};
 
 /// LIFO cycle-detection path for `Published::immutable`: a small linear slice for typical tree depths
 /// (1-instruction `pop` and zero hashing), spilling into a reusable hash set only on deep graphs.
@@ -797,6 +797,64 @@ impl Published {
             }
         }
     }
+
+    /// Release indexed nodes to a fixpoint across unindexed wrappers and non-compound holders (`Task`/`Thunk`/`External`).
+    /// Kept separate from single-pass [`Self::collect`] so batch builds do not rescan `Published::nodes`; used on LSP
+    /// rollback where `end_module` never runs.
+    fn collect_fixpoint(&mut self, persistent: &mut super::persistent::Persistent) {
+        let mut dead: Vec<ObjId> = Vec::new();
+        loop {
+            self.nodes.retain(|node| {
+                let b = node.ref_handle();
+                let rc = b.ref_count();
+                if rc == 0 {
+                    persistent.insert(b.addr());
+                    return false;
+                }
+                if rc == 1 || rc == -1 { dead.push(node.id()); }
+                true
+            });
+            if dead.is_empty() || !release_root_set_fixpoint(&mut self.nodes, &mut dead) {
+                break;
+            }
+        }
+        self.live_after_sweep = self.nodes.len();
+    }
+}
+
+/// Drop `dead` roots from `set`, cascading immediately to indexed direct children that become sole-referenced.
+/// Returns `true` if any dropped root may have released an unindexed non-leaf or non-compound holder that owns
+/// other roots in `set`, signaling the caller to scan `set` again.
+fn release_root_set_fixpoint(set: &mut FxHashSet<Root>, dead: &mut Vec<ObjId>) -> bool {
+    let mut children: Vec<ObjId> = Vec::new();
+    let mut may_reach_indirect = false;
+    while let Some(id) = dead.pop() {
+        if let Some(root) = set.take(&id) {
+            children.clear();
+            match root.ref_handle().graph_node() {
+                GraphNode::Compound(fields) => {
+                    for &c in fields {
+                        if c.is_scalar() { continue; }
+                        let cid = c.id();
+                        if set.contains(&cid) {
+                            children.push(cid);
+                        } else if c.ref_count() != 0 && !matches!(c.graph_node(), GraphNode::Leaf) {
+                            may_reach_indirect = true;
+                        }
+                    }
+                }
+                GraphNode::Leaf => {}
+                GraphNode::Promise | GraphNode::Ref | GraphNode::Thunk | GraphNode::Task | GraphNode::External => {
+                    may_reach_indirect = true;
+                }
+            }
+            drop(root);
+            dead.extend(children.iter().copied().filter(|cid| {
+                set.get(cid).is_some_and(|n| n.ref_handle().is_sole_reference())
+            }));
+        }
+    }
+    may_reach_indirect
 }
 
 enum Shape {
@@ -980,6 +1038,23 @@ impl Objects {
         self.escaped_ref_cells.clear();
         self.escaped_with_refs_live_after_sweep = 0;
         self.published.collect(&mut self.persistent);
+    }
+
+    /// Reclaim unreferenced conversion-cache entries on LSP rollback, where `end_module` never runs.
+    pub(crate) fn collect_rollback(&mut self) {
+        self.published.declarations = None;
+        self.handoff_pure.clear();
+        self.escaped.clear();
+        self.escaped_cells.clear();
+        self.escaped_live_after_sweep = 0;
+        self.escaped_with_refs.clear();
+        self.escaped_ref_cells.clear();
+        self.escaped_with_refs_live_after_sweep = 0;
+        self.published.collect_fixpoint(&mut self.persistent);
+    }
+
+    pub(crate) fn published_lens(&self) -> (usize, usize, usize) {
+        (self.published.nodes.len(), self.escaped.len(), self.escaped_with_refs.len())
     }
 
     pub(crate) fn handoff_is_pure(&self, o: Ref<'_>) -> bool { self.handoff_pure.contains(&o.id()) }
@@ -2750,5 +2825,28 @@ mod tests {
         assert!(!published.immutable::<false>(root2.borrow(), Ref::scalar(0), &mut images, &mut persistent));
         assert!(!published.nodes.contains(&root2.borrow().id()));
         assert!(published.nodes.contains(&head_id));
+    }
+
+    #[test]
+    fn published_collect_fixpoint_releases_indexed_descendants_behind_unindexed_wrappers_and_tasks() {
+        let mut published = Published::default();
+        let mut persistent = super::super::persistent::Persistent::default();
+
+        let leaf = Obj::ctor(0, [Obj::string("kernel-env-leaf")], 0);
+        let leaf_id = leaf.borrow().id();
+        let pair = Obj::ctor(0, [leaf.clone(), leaf.clone()], 0);
+        let task = Obj::completed_task(leaf.clone(), 1);
+        let saved = Obj::ctor(0, [pair.clone(), pair, task], 0);
+        let saved_id = saved.borrow().id();
+
+        published.nodes.insert(Root::of(saved.borrow()));
+        published.nodes.insert(Root::of(leaf.borrow()));
+        drop((saved, leaf));
+
+        // Both `saved` and `leaf` (held only through unindexed `pair` and `task`) must be collected in one fixpoint sweep.
+        published.collect_fixpoint(&mut persistent);
+        assert!(!published.nodes.contains(&saved_id));
+        assert!(!published.nodes.contains(&leaf_id));
+        assert!(published.nodes.is_empty());
     }
 }
