@@ -424,17 +424,15 @@ pub(crate) unsafe fn encoded_at(p: *const u8) -> &'static [u8] {
     }
 }
 
-enum Advice { ReadOnTouch, ReleaseCode }
-
-/// Advise the segments of the permanently loaded native library containing `addr`.
-fn advise_library(addr: usize, advice: Advice) {
+/// Release the clean code pages of the permanently loaded native library containing `addr`.
+fn release_code(addr: usize) {
     unsafe extern "C" fn each(info: *mut libc::dl_phdr_info, _: usize, data: *mut libc::c_void) -> libc::c_int {
         // SAFETY: `dl_iterate_phdr` passes a loaded object's program headers and our live request.
         // Leap links position-independent code with self-relative references. Only whole pages
         // of file-backed, non-writable executable segments can be discarded and refaulted.
         unsafe {
             let (info, phdrs) = (&*info, std::slice::from_raw_parts((*info).dlpi_phdr, (*info).dlpi_phnum as usize));
-            let (at, advice) = &*data.cast::<(usize, Advice)>();
+            let at = &*data.cast::<usize>();
             let page = leap_sys::mmap::page_size();
             let loads = || phdrs.iter().filter(|h| h.p_type == libc::PT_LOAD);
             if !loads().any(|h| (info.dlpi_addr as usize + h.p_vaddr as usize..info.dlpi_addr as usize + (h.p_vaddr + h.p_memsz) as usize).contains(at)) {
@@ -442,19 +440,14 @@ fn advise_library(addr: usize, advice: Advice) {
             }
             for h in loads() {
                 let start = info.dlpi_addr as usize + h.p_vaddr as usize;
-                let (begin, end, mode) = match advice {
-                    Advice::ReadOnTouch => (start & !(page - 1), start + h.p_memsz as usize, libc::MADV_RANDOM),
-                    Advice::ReleaseCode => {
-                        if h.p_flags & (libc::PF_X | libc::PF_W) != libc::PF_X { continue; }
-                        (start.next_multiple_of(page), (start + h.p_filesz as usize) & !(page - 1), libc::MADV_DONTNEED)
-                    }
-                };
-                if begin < end { libc::madvise(begin as *mut libc::c_void, end - begin, mode); }
+                if h.p_flags & (libc::PF_X | libc::PF_W) != libc::PF_X { continue; }
+                let (begin, end) = (start.next_multiple_of(page), (start + h.p_filesz as usize) & !(page - 1));
+                if begin < end { libc::madvise(begin as *mut libc::c_void, end - begin, libc::MADV_DONTNEED); }
             }
             1
         }
     }
-    let mut request = (addr, advice);
+    let mut request = addr;
     // SAFETY: `each` borrows the request only during this synchronous traversal.
     unsafe { libc::dl_iterate_phdr(Some(each), std::ptr::from_mut(&mut request).cast()) };
 }
@@ -473,7 +466,7 @@ pub(crate) struct LoadedDesc {
 }
 
 impl LoadedDesc {
-    pub(crate) fn release_library_code(self) { advise_library(self.addr(), Advice::ReleaseCode); }
+    pub(crate) fn release_library_code(self) { release_code(self.addr()); }
     pub(crate) fn addr(&self) -> usize { self.raw_addr }
     pub(crate) fn name(&self) -> &'static [u8] { self.name }
     pub(crate) fn image_hash(&self) -> Option<&'static [u8; 32]> { self.image_hash }
@@ -508,8 +501,6 @@ impl Index {
             if p.is_null() {
                 return Err(format!("{} has no {INDEX_SYMBOL}", lib.display()));
             }
-            // Builds run scattered parts of the library. Avoid reading ahead across unused functions.
-            advise_library(p as usize, Advice::ReadOnTouch);
             let index = &*p;
             if index.version != VERSION {
                 return Err(format!("{} is of native version {}, not {VERSION}", lib.display(), index.version));

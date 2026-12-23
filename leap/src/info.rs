@@ -1696,7 +1696,6 @@ impl SimpSets {
     fn try_map(path: &std::path::Path, stamp: u64, validate_contents: bool) -> Result<SimpSets, String> {
         let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mmap = crate::artifact::map_immutable(&file).map_err(|e| format!("{}: {e}", path.display()))?;
-        mmap.advise(memmap2::Advice::Random).map_err(|e| format!("{}: {e}", path.display()))?;
         let mmap = std::sync::Arc::new(mmap);
         let data: &[u8] = &mmap;
         if data.len() < 16 + 15 * 8 {

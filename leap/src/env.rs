@@ -917,7 +917,6 @@ fn map_const_slice(file: &std::fs::File, offset: usize, len: usize) -> std::io::
         return Ok(MappedSlice::Arena(bytes));
     }
     let (mmap, prefix) = crate::artifact::map_immutable_range(file, offset, len)?;
-    let _ = mmap.advise(memmap2::Advice::Random);
     Ok(MappedSlice::Mmap { mmap, prefix, len })
 }
 
@@ -1006,8 +1005,7 @@ pub struct MappedModule {
     artifact_id: u32,
 }
 
-/// Map `Section::Constants` (`offset..offset+len`) of the artifact `artifact` at `path` with `MADV_RANDOM`, so that
-/// sparse lookups do not read ahead into unused constants or theorem proofs: the bytes the file has of it, which a
+/// Map `Section::Constants` (`offset..offset+len`) of the artifact `artifact` at `path`: the bytes the file has of it, which a
 /// partial artifact's record admits ending at its first theorem-proof node, and its layout checked against them.
 /// A file that is neither, shorter with no record of its cut (one removed meanwhile), is refused: a mapping past a file's
 /// end reads zeros or faults.
@@ -2783,8 +2781,6 @@ fn snapshot_mapping(path: &Path) -> Option<memmap2::Mmap> {
         return None;
     }
     let m = crate::artifact::map_immutable(&f).expect("mmap");
-    // Lookups read a snapshot's tables scattered over them: readahead around each fault would read most of each file.
-    m.advise(memmap2::Advice::Random).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     Some(m)
 }
 

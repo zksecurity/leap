@@ -6105,7 +6105,7 @@ fn replay_bootstrap_sections(
 
 /// The dependencies' kernel image at `path`, mapped.
 fn load_bootstrap_image(path: &std::path::Path, sections: &[(u32, crate::artifact::Hash)]) -> Result<(leap_kernel::parse::Input, std::sync::Arc<memmap2::Mmap>), String> {
-    load_bootstrap_image_with(path, sections, memmap2::Advice::Random)
+    load_bootstrap_image_with(path, sections, memmap2::Advice::Normal)
 }
 
 fn bootstrap_threads() -> std::num::NonZeroUsize {
@@ -6141,9 +6141,7 @@ fn load_root_image(path: &std::path::Path, sections: &[(u32, crate::artifact::Ha
 }
 
 fn map_image(path: &std::path::Path) -> Result<std::sync::Arc<memmap2::Mmap>, String> {
-    // Checks read the image's records scattered over it: readahead around each fault would leave most of the image
-    // resident in every worker.
-    map_image_with(path, memmap2::Advice::Random)
+    map_image_with(path, memmap2::Advice::Normal)
 }
 
 fn map_image_with(path: &std::path::Path, advice: memmap2::Advice) -> Result<std::sync::Arc<memmap2::Mmap>, String> {

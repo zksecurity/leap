@@ -321,7 +321,7 @@ fn map_file_range(f: &File, offset: usize, size: usize, base: usize, readonly_sh
     let map_off = offset - prefix;
     let map_len = prefix.checked_add(size).ok_or_else(|| Error::Format(format!("a region of {size} bytes at offset {offset}")))?;
     let fixed = if prefix == 0 && base != 0 && base.is_multiple_of(page) { base } else { 0 };
-    // SAFETY: `fd` is an open file descriptor; `mmap` + `MADV_RANDOM` establishes a process-lifetime mapping.
+    // SAFETY: `fd` is an open file descriptor; `mmap` establishes a process-lifetime mapping.
     unsafe {
         let mut map_begin = if fixed == 0 {
             libc::MAP_FAILED
@@ -339,13 +339,6 @@ fn map_file_range(f: &File, offset: usize, size: usize, base: usize, readonly_sh
             if map_begin == libc::MAP_FAILED {
                 return Err(std::io::Error::last_os_error().into());
             }
-        }
-        // Importers read a region's objects scattered over it: readahead around each fault would read the rest of the
-        // file into the page cache with them.
-        if libc::madvise(map_begin, map_len, libc::MADV_RANDOM) != 0 {
-            let e = std::io::Error::last_os_error();
-            libc::munmap(map_begin, map_len);
-            return Err(e.into());
         }
         Ok(FileMap { begin: map_begin as usize + prefix, map_begin: map_begin as usize, map_len })
     }
@@ -503,7 +496,7 @@ impl RegionArena {
 
     fn write_all_at_chunked(&self, buf: &[u8], mut offset: u64) -> Result<(), Error> {
         // Cap individual write(2) calls at 64 KiB so filesystems with large folios (e.g. ext4 on Linux 7.0)
-        // do not allocate 1-2 MiB folios that inflate subsequent `MADV_RANDOM` mmap PSS.
+        // do not allocate 1-2 MiB folios that inflate the PSS of later mappings.
         const CHUNK: usize = 64 << 10;
         for part in buf.chunks(CHUNK) {
             self.file.write_all_at(part, offset)?;
