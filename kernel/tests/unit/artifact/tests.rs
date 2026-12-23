@@ -3368,3 +3368,69 @@ fn pending_ordinary_and_generated_rows_cannot_claim_the_same_display() {
         assert_eq!(reader.count, 0);
     }
 }
+
+#[test]
+fn nested_constructor_and_former_cannot_collide_even_under_copied_containers() {
+    // Naming a temporary by its container and slot would give both A.B_2
+    // and the second former A_1.B the key _nested.A_1.B_2.
+    let mut producer = input();
+    let a = producer.env.name("A");
+    let b = producer.env.name("A_1.B");
+    let mut data = Vec::new();
+    for (index, label) in [(1, "Extra"), (2, "Containers")] {
+        let containers = module(index, label, &[]);
+        let cp = begin(&mut producer, &containers);
+        declare_container(&mut producer, a, "B_2");
+        declare_container(&mut producer, b, "val");
+        let section = producer.commit_module_artifact(cp, &containers, Provenance::Source).unwrap();
+        data.push((containers, section));
+    }
+    let imports = [Import { module: 2, hash: data[1].1.hash }];
+    let trees = module(3, "Trees", &imports);
+    let cp = begin(&mut producer, &trees);
+    assert_ne!(producer.visible_constant(a), a);
+    assert_ne!(producer.visible_constant(b), b);
+    declare_tree(&mut producer, "First", &[a, b]).unwrap();
+    declare_tree(&mut producer, "Second", &[b, a]).unwrap();
+    let checked = producer.commit_module_artifact(cp, &trees, Provenance::Source).unwrap();
+    let mut reader = input();
+    for (m, section) in data.iter().rev() {
+        import(&mut reader, m, section);
+    }
+    import(&mut reader, &trees, &checked);
+    for tree in ["First", "Second"] {
+        for suffix in ["rec", "rec_1", "rec_2"] {
+            let n = reader.env.name(&format!("{tree}.{suffix}"));
+            assert!(matches!(reader.env.get(n).unwrap().kind, Kind::Recursor { .. }));
+        }
+    }
+}
+
+#[test]
+fn an_import_root_sees_only_imported_ordinary_recursor_displays() {
+    let source = module(1, "Ordinary", &[]);
+    let mut producer = input();
+    let cp = begin(&mut producer, &source);
+    let ty = producer.t.node(Node::Sort(0));
+    axiom(&mut producer, "Tree.rec", ty);
+    let section = producer.commit_module_artifact(cp, &source, Provenance::Source).unwrap();
+
+    let mut root = Input::new_root(NonZeroUsize::MIN);
+    import(&mut root, &source, &section);
+    let display = root.env.name("Tree.rec");
+    for visible in [true, false] {
+        let cp = root.checkpoint().unwrap();
+        let imports: &[u32] = if visible { &[1] } else { &[] };
+        root.enter_root_view(2, "_leap_import_root_2", imports, &[], true, &[]).unwrap();
+        assert_eq!(root.declared(display), visible);
+        let result = declare_tree(&mut root, "Tree", &[]);
+        if visible {
+            let e = result.unwrap_err();
+            assert!(matches!(e.exception(), crate::error::KernelException::AlreadyDeclared { name } if *name == display));
+        } else {
+            result.unwrap();
+            assert!(matches!(root.env.get(root.visible_constant(display)).unwrap().kind, Kind::Recursor { .. }));
+        }
+        root.rollback(cp).unwrap();
+    }
+}
