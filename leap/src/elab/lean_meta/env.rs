@@ -16911,7 +16911,8 @@ mod import_tests {
                 let global = |e| Obj::<lean::ScopedEntry<Any>>::global(e).erase();
 
                 // A deferred scoped parser compiles against the category table of the complete global fold:
-                // `Lean.Json.termJson%_`'s `ParserDescr` references category `json`, declared only in `b`.
+                // `a` declares `json` (as required in topological import order), `b` adds a scoped parser
+                // referencing `json`, and `c` updates `categories` after `b` while `b` stays deferred.
                 let p = ext("Lean.Parser.parserExtension");
                 let i = ext_idx(p.field(0));
                 let descr = scoped_descr(rt, i).unwrap().unwrap();
@@ -16921,50 +16922,40 @@ mod import_tests {
                     Obj::<lean::ParserExtensionEntry>::parser(cat, Obj::of_str(name), true,
                         Obj::ctor(0, [info, Obj::scalar(0)], 0), Obj::small(1024)).erase()
                 };
+                let json_cat = Obj::<lean::ParserExtensionEntry>::category(Obj::of_str("json"), Obj::of_str("Lean.Json.json"), 0);
                 let entry = parser(Obj::of_str("term"), "Lean.Json.termJson%_");
-                let category = Obj::<lean::ParserExtensionEntry>::category(Obj::of_str("json"), Obj::of_str("Lean.Json.json"), 0);
-                let a = Obj::array([scoped(rt.apply_obj(to_entry.to_owned(), [entry]).unwrap())].into_iter()).persist();
-                let b = Obj::array([global(rt.apply_obj(to_entry.to_owned(), [category.erase()]).unwrap())].into_iter()).persist();
-                let image = |_: &mut Rt<H<Native>>, m: usize, _| Ok([a, b][m]);
-
-                // Without `b`, replaying `a`'s deferred entry sees no `json` category and fails.
-                let err = scoped_state(rt, p, descr.ref_handle(), ctx.borrow(), first, image).err().expect("missing json category");
-                assert!(format!("{err:?}").contains("unknown parser category"), "{err:?}");
-                let first_key = rt.host.exts.cached_entry_key(i, first).unwrap();
-                let first_prefix = &rt.host.exts.scoped_imports[&i].states[&first_key];
-                let first_deferred = first_prefix.deferred.ref_handle();
-                assert!(first_deferred.field(0).same(a.array_get(0)) && first_deferred.field(1).is_scalar());
-                let first_categories = first_prefix.global.ref_handle().downcast::<lean::ParserExtensionState>().unwrap().categories().erase().to_owned();
-
-                // With `b`, `a`'s deferred entry is replayed against the completed global state (which now has `json`).
-                let (got, _) = scoped_state(rt, p, descr.ref_handle(), ctx.borrow(), second, image).unwrap();
-                let second_key = rt.host.exts.cached_entry_key(i, second).unwrap();
-                let second_prefix = &rt.host.exts.scoped_imports[&i].states[&second_key];
-                let second_deferred = second_prefix.deferred.ref_handle();
-                assert!(second_deferred.field(0).same(a.array_get(0)) && second_deferred.field(1).is_scalar());
-                let second_categories = second_prefix.global.ref_handle().downcast::<lean::ParserExtensionState>().unwrap().categories();
-                assert!(!first_categories.borrow().same(second_categories.erase()));
-                let entries_ab = Obj::array([a, b].into_iter().map(|x| x.to_owned()));
-                let out_ab = rt.apply_obj(p.field(2).to_owned(), [entries_ab, ctx.clone(), Obj::scalar(0)]).unwrap();
-                let expected_ab = est_value_obj(rt, out_ab, "parser import ab").unwrap();
-                assert!(same(got.ref_handle().field(1), expected_ab.borrow().field(1)));
-
-                // Global parsers in `c` see the `json` category declared in the saved prefix (`second`).
-                let third = rt.host.exts.imports.extend(second, ImportSource::Image(2, false));
+                let a = Obj::array([global(rt.apply_obj(to_entry.to_owned(), [json_cat.erase()]).unwrap())].into_iter()).persist();
+                let b = Obj::array([scoped(rt.apply_obj(to_entry.to_owned(), [entry]).unwrap())].into_iter()).persist();
                 let cat = Obj::<lean::Name>::of_str("json");
-                let parsers = ["Lean.Json.jsonNull", "Lean.Json.jsonTrue"].map(|name| {
-                    global(rt.apply_obj(to_entry.to_owned(), [parser(cat.clone(), name)]).unwrap())
-                });
-                let c = Obj::array(parsers.into_iter()).persist();
-                let (got, _) = scoped_state(rt, p, descr.ref_handle(), ctx.borrow(), third,
-                    |_, m, _| Ok([a, b, c][m])).unwrap();
+                let extra_cat = Obj::<lean::ParserExtensionEntry>::category(Obj::of_str("newCategory"), Obj::of_str("ImportTest.newCategory"), 0);
+                let c_entries = [
+                    global(rt.apply_obj(to_entry.to_owned(), [extra_cat.erase()]).unwrap()),
+                    global(rt.apply_obj(to_entry.to_owned(), [parser(cat.clone(), "Lean.Json.jsonNull")]).unwrap()),
+                    global(rt.apply_obj(to_entry.to_owned(), [parser(cat.clone(), "Lean.Json.jsonTrue")]).unwrap()),
+                ];
+                let c = Obj::array(c_entries.into_iter()).persist();
+                let third = rt.host.exts.imports.extend(second, ImportSource::Image(2, false));
+                let image = |_: &mut Rt<H<Native>>, m: usize, _| Ok([a, b, c][m]);
+
+                let mut previous: Option<Obj> = None;
+                for (target, n) in [(second, 2usize), (third, 3usize)] {
+                    let (got, _) = scoped_state(rt, p, descr.ref_handle(), ctx.borrow(), target, image).unwrap();
+                    let key = rt.host.exts.cached_entry_key(i, target).unwrap();
+                    let prefix = &rt.host.exts.scoped_imports[&i].states[&key];
+                    let deferred = prefix.deferred.ref_handle();
+                    assert!(deferred.field(0).same(b.array_get(0)) && deferred.field(1).is_scalar());
+                    let categories = prefix.global.ref_handle().downcast::<lean::ParserExtensionState>().unwrap().categories();
+                    assert!(!previous.as_ref().is_some_and(|prev| prev.borrow().same(categories.erase())));
+                    previous = Some(categories.erase().to_owned());
+                    let entries = Obj::array([a, b, c].into_iter().take(n).map(|x| x.to_owned()));
+                    let out = rt.apply_obj(p.field(2).to_owned(), [entries, ctx.clone(), Obj::scalar(0)]).unwrap();
+                    let expected = est_value_obj(rt, out, "parser import").unwrap();
+                    assert!(same(got.ref_handle().field(1), expected.borrow().field(1)));
+                }
+                let (got, _) = scoped_state(rt, p, descr.ref_handle(), ctx.borrow(), third, image).unwrap();
                 let state = got.ref_handle().field(0).field(0).field(0).downcast::<lean::ParserExtensionState>().unwrap();
                 assert!(super::super::phm::phm_find(state.categories(), lean_rt::name::hash(cat.borrow()),
                     |k| Ok::<_, std::convert::Infallible>(lean_rt::name::eq(cat.borrow(), k))).unwrap().is_some());
-                let entries_abc = Obj::array([a, b, c].into_iter().map(|x| x.to_owned()));
-                let out_abc = rt.apply_obj(p.field(2).to_owned(), [entries_abc, ctx.clone(), Obj::scalar(0)]).unwrap();
-                let expected_abc = est_value_obj(rt, out_abc, "parser import abc").unwrap();
-                assert!(same(got.ref_handle().field(1), expected_abc.borrow().field(1)));
 
                 // A keyed cache hit after a miss must not be inserted ahead of the deferred entry.
                 let p = ext("Lean.Elab.Tactic.tacticElabAttribute");
