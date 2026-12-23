@@ -935,7 +935,8 @@ fn contains_imported_fast_path_respects_exporting_extra_and_async_realized() {
             // `resolve_environment` builds an environment with `with_async_consts = false`, leaving
             // `Environment.ofKernelEnv`'s empty `AsyncConsts`: it must report `has_lean_async == false`
             // on both private and exporting views so fast paths (`FastParserDecoder`, etc.) stay active.
-            let (res_env_priv, fresh) = build_module_environment(rt, rt.elab().module, false).unwrap();
+            let cur_mod = rt.elab().module;
+            let (res_env_priv, fresh) = build_module_environment(rt, cur_mod, false).unwrap();
             assert!(fresh, "test expects a fresh resolve_environment without active realization");
             let res_env_priv = res_env_priv.into_obj();
             assert!(!res_env_priv.borrow().field(3).field(0).is_external(),
