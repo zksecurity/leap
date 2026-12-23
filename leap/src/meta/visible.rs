@@ -229,7 +229,7 @@ impl Meta {
         }
         if let Some(i) = self.env.index_of(n) {
             if self.is_kernel_only(i) {
-                return true;
+                return false;
             }
             let Some(v) = &self.visible_constants else {
                 return true;

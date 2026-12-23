@@ -124,6 +124,10 @@ pub struct Parsers {
     /// Transitive `ParserDescr` dependencies (`Const` visibility in `env` and `Cat` presence) for each compiled
     /// non-builtin parser declaration, in `compileParserDescrCore` visit order.
     decl_deps: FxHashMap<Name, Arc<[DeclDep]>>,
+    /// Reverse index from compiled non-builtin parser `Pid` to its declaring `Name` (for lazy first-dispatch validation).
+    pid_decls: FxHashMap<Pid, Name>,
+    /// Minimum `Pid` across `pid_decls`, `lane_pid_decls`, and `flat` that has recorded `decl_deps`.
+    min_dep_pid: Pid,
     removed_decls: FxHashSet<Name>,
     /// The entries of the modules read so far.
     modules: FxHashMap<String, Rc<Vec<(Option<Name>, Scoped)>>>,
@@ -147,6 +151,7 @@ pub struct Parsers {
     lane_mode: bool,
     lane_decls: FxHashMap<Name, Option<(bool, Pid)>>,
     lane_decl_deps: FxHashMap<Name, Option<Arc<[DeclDep]>>>,
+    lane_pid_decls: FxHashMap<Pid, Option<Name>>,
     lane_modules: FxHashMap<String, Rc<Vec<(Option<Name>, Scoped)>>>,
     lane_aliases: FxHashMap<Name, V>,
     /// Placeholders upgraded via [`Parsers::read_in_lean`] to concrete token-indexed `First` sets and/or
@@ -428,6 +433,8 @@ impl Parsers {
             alias_info: Arc::default(),
             decls: FxHashMap::default(),
             decl_deps: FxHashMap::default(),
+            pid_decls: FxHashMap::default(),
+            min_dep_pid: u32::MAX,
             removed_decls: FxHashSet::default(),
             modules: FxHashMap::default(),
             scopes: FxHashMap::default(),
@@ -444,6 +451,7 @@ impl Parsers {
             lane_mode: false,
             lane_decls: FxHashMap::default(),
             lane_decl_deps: FxHashMap::default(),
+            lane_pid_decls: FxHashMap::default(),
             lane_modules: FxHashMap::default(),
             lane_aliases: FxHashMap::default(),
             upgraded_first: Vec::new(),
@@ -464,6 +472,7 @@ impl Parsers {
         command: Pid,
         failures: Vec<(Name, String)>,
     ) -> Parsers {
+        let min_dep_pid = flat.ps_min_dep_pid();
         Parsers {
             flat: Some(flat),
             g,
@@ -476,6 +485,8 @@ impl Parsers {
             alias_info,
             decls: FxHashMap::default(),
             decl_deps: FxHashMap::default(),
+            pid_decls: FxHashMap::default(),
+            min_dep_pid,
             removed_decls: FxHashSet::default(),
             modules: FxHashMap::default(),
             scopes: FxHashMap::default(),
@@ -492,6 +503,7 @@ impl Parsers {
             lane_mode: false,
             lane_decls: FxHashMap::default(),
             lane_decl_deps: FxHashMap::default(),
+            lane_pid_decls: FxHashMap::default(),
             lane_modules: FxHashMap::default(),
             lane_aliases: FxHashMap::default(),
             upgraded_first: Vec::new(),
@@ -503,9 +515,11 @@ impl Parsers {
         self.builtin.tokens = flat.builtin_tokens();
         self.builtin.kinds = flat.builtin_kinds();
         self.g.swap_flat(flat.clone(), live_lean_handles);
+        self.min_dep_pid = flat.ps_min_dep_pid();
         self.flat = Some(flat);
         self.decls = FxHashMap::default();
         self.decl_deps = FxHashMap::default();
+        self.pid_decls = FxHashMap::default();
         self.removed_decls = FxHashSet::default();
         self.modules = FxHashMap::default();
         self.dependencies = FxHashSet::default();
@@ -594,13 +608,42 @@ impl Parsers {
         }
     }
 
-    fn decl_deps_insert(&mut self, decl: Name, deps: Vec<DeclDep>) {
+    fn decl_deps_insert(&mut self, decl: Name, pid: Pid, deps: Vec<DeclDep>) {
+        if deps.is_empty() {
+            return;
+        }
         let deps: Arc<[DeclDep]> = deps.into();
+        self.min_dep_pid = self.min_dep_pid.min(pid);
         if self.lane_mode {
             self.lane_decl_deps.insert(decl, Some(deps));
+            self.lane_pid_decls.insert(pid, Some(decl));
         } else {
             self.decl_deps.insert(decl, deps);
+            self.pid_decls.insert(pid, decl);
         }
+    }
+
+    fn pid_decl_get(&self, pid: Pid) -> Option<Name> {
+        if self.lane_mode
+            && let Some(entry) = self.lane_pid_decls.get(&pid)
+        {
+            return *entry;
+        }
+        if let Some(&decl) = self.pid_decls.get(&pid) {
+            return Some(decl);
+        }
+        if let Some(flat) = &self.flat
+            && let Some((decl, _)) = flat.ps_pid_deps(pid)
+            && !self.removed_decls.contains(&decl)
+        {
+            return Some(decl);
+        }
+        None
+    }
+
+    #[inline]
+    pub(super) fn min_dep_pid(&self) -> Pid {
+        self.min_dep_pid
     }
 
     pub(super) fn decl_deps_for_save(&self, decl: Name) -> Option<Vec<DeclDep>> {
@@ -651,17 +694,32 @@ impl Parsers {
 
     fn check_decl_deps(&self, src: &Src, has_cat: impl Fn(Name) -> bool, decl: Name) -> Result<(), String> {
         let boot_env = src.boot().map(|(_, e)| e);
+        self.check_decl_deps_with(
+            src.names(),
+            |n| src.env_contains(n) || boot_env.is_some_and(|b| b.contains(n)),
+            has_cat,
+            decl,
+        )
+    }
+
+    fn check_decl_deps_with(
+        &self,
+        names: &Names,
+        env_contains: impl Fn(Name) -> bool,
+        has_cat: impl Fn(Name) -> bool,
+        decl: Name,
+    ) -> Result<(), String> {
         let check = |dep: DeclDep| match dep {
             DeclDep::Const(n) => {
-                if !src.env_contains(n) && !boot_env.is_some_and(|b| b.contains(n)) {
-                    Err(format!("Unknown constant `{}`", src.names().display(n)))
+                if !env_contains(n) {
+                    Err(format!("Unknown constant `{}`", names.display(n)))
                 } else {
                     Ok(())
                 }
             }
             DeclDep::Cat(c) => {
                 if !has_cat(c) {
-                    Err(format!("unknown parser category `{}`", src.names().display(c)))
+                    Err(format!("unknown parser category `{}`", names.display(c)))
                 } else {
                     Ok(())
                 }
@@ -696,65 +754,64 @@ impl Parsers {
         Ok(())
     }
 
+    /// Lazy first-dispatch dependency validation for a cached imported parser `pid`. Returns `Err`
+    /// formatted identically to Lean's `mkLazyImportedParser` when a recorded `Const` is invisible
+    /// or a recorded `Cat` is absent.
+    pub(super) fn check_pid_deps(
+        &self,
+        names: &Names,
+        env_contains: impl Fn(Name) -> bool,
+        has_cat: impl Fn(Name) -> bool,
+        pid: Pid,
+    ) -> Result<(), String> {
+        if self.lane_mode
+            && let Some(entry) = self.lane_pid_decls.get(&pid)
+        {
+            let Some(decl) = *entry else { return Ok(()) };
+            return self
+                .check_decl_deps_with(names, env_contains, has_cat, decl)
+                .map_err(|e| format!("failed to load parser `{}`: {e}", names.display(decl)));
+        }
+        if let Some(&decl) = self.pid_decls.get(&pid) {
+            return self
+                .check_decl_deps_with(names, env_contains, has_cat, decl)
+                .map_err(|e| format!("failed to load parser `{}`: {e}", names.display(decl)));
+        }
+        if let Some(flat) = &self.flat
+            && let Some((decl, deps)) = flat.ps_pid_deps(pid)
+        {
+            if !self.removed_decls.is_empty() && self.removed_decls.contains(&decl) {
+                return Ok(());
+            }
+            for &dep in deps {
+                match dep.into_dep() {
+                    DeclDep::Const(n) => {
+                        if !env_contains(n) {
+                            return Err(format!(
+                                "failed to load parser `{}`: Unknown constant `{}`",
+                                names.display(decl),
+                                names.display(n),
+                            ));
+                        }
+                    }
+                    DeclDep::Cat(c) => {
+                        if !has_cat(c) {
+                            return Err(format!(
+                                "failed to load parser `{}`: unknown parser category `{}`",
+                                names.display(decl),
+                                names.display(c),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn lazy_error_pid(&mut self, src: &Src, decl: Name, err: &str) -> Pid {
         let msg = format!("failed to load parser `{}`: {err}", src.names().display(decl));
         self.g.add(P::Error(msg.into()))
-    }
-
-    /// Replace any cached imported parser whose recorded `Const` or `Cat` dependencies are missing in
-    /// `src.env()` / `scope.cats` with a `P::Error` matching Lean's `mkLazyImportedParser`.
-    fn validate_scope(&mut self, src: &Src, scope: &mut Scope) {
-        let mut bad_cats: Vec<(Name, Name, Pid, String)> = Vec::new();
-        for (&cat_name, ct) in &scope.cats {
-            for (&decl, &pid) in &ct.decls {
-                if let Err(err) = self.check_decl_deps(src, |c| scope.cats.contains_key(&c), decl) {
-                    bad_cats.push((cat_name, decl, pid, err));
-                }
-            }
-        }
-        for (cat_name, decl, old_pid, err) in bad_cats {
-            let err_pid = self.lazy_error_pid(src, decl, &err);
-            if let Some(ct) = scope.cats.get_mut(&cat_name) {
-                ct.replace_pid(decl, old_pid, err_pid);
-            }
-        }
-        let mut bad_scoped: Vec<(Name, usize, Name, String)> = Vec::new();
-        for (&ns, entries) in &scope.scoped {
-            let mut extra_cats: smallvec::SmallVec<[Name; 2]> = smallvec::SmallVec::new();
-            for (idx, entry) in entries.iter().enumerate() {
-                match entry {
-                    Scoped::Category(c, _) => extra_cats.push(*c),
-                    Scoped::Parser { decl, .. } => {
-                        if let Err(err) = self.check_decl_deps(
-                            src,
-                            |c| scope.cats.contains_key(&c) || extra_cats.contains(&c),
-                            *decl,
-                        ) {
-                            bad_scoped.push((ns, idx, *decl, err));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        for (ns, idx, decl, err) in bad_scoped {
-            let err_pid = self.lazy_error_pid(src, decl, &err);
-            if let Some(entries) = scope.scoped.get_mut(&ns)
-                && let Some(Scoped::Parser { p, .. }) = entries.get_mut(idx)
-            {
-                *p = err_pid;
-            }
-        }
-    }
-
-    /// Validate one lazily materialized scoped parser entry against `src.env()` and `cats`, replacing
-    /// its parser node with `P::Error` if any recorded dependency is missing.
-    pub(super) fn validate_scoped_entry(&mut self, src: &Src, cats: &FxHashSet<Name>, entry: &mut Scoped) {
-        if let Scoped::Parser { decl, p, .. } = entry
-            && let Err(err) = self.check_decl_deps(src, |c| cats.contains(&c), *decl)
-        {
-            *p = self.lazy_error_pid(src, *decl, &err);
-        }
     }
 
     fn module_get(&self, m: &str) -> Option<&Rc<Vec<(Option<Name>, Scoped)>>> {
@@ -1064,7 +1121,17 @@ impl Parsers {
             };
             (ty == self.c.descr, p)
         } else {
-            return Err(format!("unexpected parser type of {}", src.names().display(decl)));
+            return Err(format!(
+                "unexpected parser type at `{}` (`ParserDescr`, `TrailingParserDescr`, `Parser` or `TrailingParser` expected)",
+                src.names().display(decl),
+            ));
+        };
+        // Give each compiled declaration its own `Pid` when it shares an underlying node (e.g. `.parser helper`)
+        // so lazy first-dispatch validation attributes errors to the registered declaration name.
+        let r = if self.pid_decl_get(r.1).is_some() {
+            (r.0, self.g.add(P::Alias(r.1)))
+        } else {
+            r
         };
         if let Some(out) = out_deps {
             for &dep in &deps {
@@ -1072,7 +1139,7 @@ impl Parsers {
             }
         }
         self.decl_insert(decl, r);
-        self.decl_deps_insert(decl, deps);
+        self.decl_deps_insert(decl, r.1, deps);
         self.g.info(r.1);
         self.g.decl_insert(decl, r.1);
         Ok(r)
@@ -1277,7 +1344,6 @@ impl Parsers {
                 self.apply_module(src, export, &mut scope, m, Failures::Keep);
             }
             self.apply_upgraded_first(&mut scope);
-            self.validate_scope(src, &mut scope);
             return scope;
         }
         let mut scope = match self.base(src, export, &prefix) {
@@ -1293,7 +1359,6 @@ impl Parsers {
             }
         };
         self.apply_upgraded_first(&mut scope);
-        self.validate_scope(src, &mut scope);
         scope
     }
     /// Build one module's starting scope directly without retaining intermediate prefix layers,
@@ -1324,7 +1389,6 @@ impl Parsers {
             scope.deferred_scoped.insert(ns, Arc::new(list));
         }
         self.apply_upgraded_first(&mut scope);
-        self.validate_scope(src, &mut scope);
         scope
     }
 
@@ -1813,7 +1877,9 @@ impl Parsers {
                     return Ok((Scoped::Parser { cat, decl, leading, p, prio, first }, false));
                 }
                 Err(err) => {
-                    if let Some((leading, first)) = src.imported_parser_info(module, decl) {
+                    if is_stock_lazy_load_error(&err)
+                        && let Some((leading, first)) = src.imported_parser_info(module, decl)
+                    {
                         let p = self.lazy_error_pid(src, decl, &err);
                         return Ok((Scoped::Parser { cat, decl, leading, p, prio, first }, true));
                     }
@@ -1847,15 +1913,17 @@ impl Parsers {
     pub fn forget_decl(&mut self, d: Name) {
         let removed = if self.lane_mode {
             let prev = self.decl_get(&d);
-            if prev.is_some() {
+            if let Some((_, pid)) = prev {
                 if self.decls.contains_key(&d)
                     || (!self.removed_decls.contains(&d) && self.flat.as_ref().is_some_and(|f| f.ps_decl_get(d).is_some()))
                 {
                     self.lane_decls.insert(d, None);
                     self.lane_decl_deps.insert(d, None);
+                    self.lane_pid_decls.insert(pid, None);
                 } else {
                     self.lane_decls.remove(&d);
                     self.lane_decl_deps.remove(&d);
+                    self.lane_pid_decls.remove(&pid);
                 }
             }
             prev
@@ -1863,6 +1931,9 @@ impl Parsers {
             let prev = self.decl_get(&d);
             self.decls.remove(&d);
             self.decl_deps.remove(&d);
+            if let Some((_, pid)) = prev {
+                self.pid_decls.remove(&pid);
+            }
             if self.flat.as_ref().is_some_and(|f| f.ps_decl_get(d).is_some()) {
                 self.removed_decls.insert(d);
             }
@@ -1941,6 +2012,12 @@ impl Parsers {
     pub fn ctx(scope: Arc<Scope>) -> Ctx {
         Ctx { prec: 0, quot_depth: 0, suppress_inside_quot: false, saved_pos: None, forbidden: Rc::new(Vec::new()), scope, opened: Rc::new(Vec::new()), verso: false, verso_module: None }
     }
+}
+
+fn is_stock_lazy_load_error(err: &str) -> bool {
+    err.starts_with("Unknown constant `")
+        || err.starts_with("unknown parser category `")
+        || err.starts_with("unexpected parser type at `")
 }
 
 fn push_dep(deps: &mut Vec<DeclDep>, dep: DeclDep) {
@@ -2450,9 +2527,9 @@ mod tests {
     }
 
     #[test]
-    fn decl_deps_roundtrip_and_validate_scope_replaces_inaccessible_parsers() {
-        use super::super::engine::{First, P};
-        use super::super::flat_parsers::PView;
+    fn decl_deps_roundtrip_and_lazy_dispatch_checks_visibility_and_categories() {
+        use super::super::engine::{DepCheck, Engine, First, P, St};
+        use super::super::eval::{Preds, Rt};
         use crate::env::{Const, Kind};
 
         let mut st = crate::env::Store::empty();
@@ -2462,8 +2539,7 @@ mod tests {
         let pub_decl = st.names.of("pubParser");
         let priv_helper = st.names.of("_private.Dep.0.depPrivHelper");
         let cat_decl = st.names.of("pubCatParser");
-        let scoped_ns = st.names.of("Dep.Scoped");
-        let scoped_decl = st.names.of("scopedParser");
+        let ok_decl = st.names.of("okParser");
 
         let mut ps = Parsers::empty(&mut st.names);
         ps.builtin.apply(&Scoped::Category(cat_term, Category {
@@ -2471,18 +2547,22 @@ mod tests {
         }.into()));
         let p_pub = ps.g.add(P::SymbolNoAntiquot("priv_kw".into()));
         let p_cat = ps.g.add(P::SymbolNoAntiquot("cat_kw".into()));
-        let p_sc = ps.g.add(P::SymbolNoAntiquot("sc_kw".into()));
+        let p_ok = ps.g.add(P::SymbolNoAntiquot("ok_kw".into()));
+        let p_term = ps.g.add(P::Category(cat_term, 0));
         ps.decl_insert(pub_decl, (true, p_pub));
-        ps.decl_deps_insert(pub_decl, vec![DeclDep::Const(pub_decl), DeclDep::Const(priv_helper)]);
+        ps.decl_deps_insert(pub_decl, p_pub, vec![DeclDep::Const(pub_decl), DeclDep::Const(priv_helper)]);
         ps.decl_insert(cat_decl, (true, p_cat));
-        ps.decl_deps_insert(cat_decl, vec![DeclDep::Const(cat_decl), DeclDep::Cat(cat_missing)]);
-        ps.decl_insert(scoped_decl, (true, p_sc));
-        ps.decl_deps_insert(scoped_decl, vec![DeclDep::Const(scoped_decl), DeclDep::Const(priv_helper)]);
+        ps.decl_deps_insert(cat_decl, p_cat, vec![DeclDep::Const(cat_decl), DeclDep::Cat(cat_missing)]);
+        ps.decl_insert(ok_decl, (true, p_ok));
+        ps.decl_deps_insert(ok_decl, p_ok, vec![DeclDep::Const(ok_decl)]);
 
         let dep_entries = Rc::new(vec![
+            (None, Scoped::Token("priv_kw".into())),
+            (None, Scoped::Token("cat_kw".into())),
+            (None, Scoped::Token("ok_kw".into())),
             (None, Scoped::Parser { cat: cat_term, decl: pub_decl, leading: true, p: p_pub, prio: 1024, first: First::Tokens(vec!["priv_kw".into()]) }),
             (None, Scoped::Parser { cat: cat_term, decl: cat_decl, leading: true, p: p_cat, prio: 1024, first: First::Tokens(vec!["cat_kw".into()]) }),
-            (Some(scoped_ns), Scoped::Parser { cat: cat_term, decl: scoped_decl, leading: true, p: p_sc, prio: 1024, first: First::Tokens(vec!["sc_kw".into()]) }),
+            (None, Scoped::Parser { cat: cat_term, decl: ok_decl, leading: true, p: p_ok, prio: 1024, first: First::Tokens(vec!["ok_kw".into()]) }),
         ]);
         ps.module_insert("Dep".into(), dep_entries);
 
@@ -2492,6 +2572,7 @@ mod tests {
         let mut restored = super::super::cache::load(&path, &mut fresh).unwrap();
         let _ = std::fs::remove_file(&path);
 
+        assert_eq!(restored.min_dep_pid(), p_pub);
         assert_eq!(
             restored.decl_deps_for_save(pub_decl),
             Some(vec![DeclDep::Const(pub_decl), DeclDep::Const(priv_helper)]),
@@ -2502,8 +2583,8 @@ mod tests {
         );
 
         let mk_const = |name: Name| Const { name, lparams: Vec::new(), ty: Expr(0), kind: Kind::Axiom, unsafe_: false };
-        let env_pub = Env::new(vec![mk_const(pub_decl), mk_const(cat_decl), mk_const(scoped_decl)]);
-        let env_all = Env::new(vec![mk_const(pub_decl), mk_const(priv_helper), mk_const(cat_decl), mk_const(scoped_decl)]);
+        let env_pub = Env::new(vec![mk_const(pub_decl), mk_const(cat_decl), mk_const(ok_decl)]);
+        let env_all = Env::new(vec![mk_const(pub_decl), mk_const(priv_helper), mk_const(cat_decl), mk_const(ok_decl)]);
 
         let mut export = Export::default();
         export.add("Dep".into(), Module {
@@ -2512,43 +2593,66 @@ mod tests {
         });
         let imports = [Import { module: "Dep".into(), exported: true, all: false }];
 
-        // 1. Importer without `priv_helper` and without `cat_missing` gets lazy `P::Error` placeholders.
-        let scope_restricted = {
+        let scope = Arc::new({
             let mut tables = PlainStore { st: &mut fresh, env: &env_pub, ns: &TopScope };
             let mut src = Src::new(&mut tables, None);
             restored.scope(&mut src, &export, &imports, true)
-        };
-        let pub_err_pid = scope_restricted.cats[&cat_term].tables.leading_table["priv_kw"][0].0;
-        assert_ne!(pub_err_pid, p_pub);
-        assert_eq!(scope_restricted.cats[&cat_term].decls[&pub_decl], pub_err_pid);
-        match restored.g.node_view(pub_err_pid) {
-            PView::Error(msg) => assert_eq!(msg, "failed to load parser `pubParser`: Unknown constant `_private.Dep.0.depPrivHelper`"),
-            _ => panic!("expected P::Error for pubParser"),
+        });
+        // Scope construction stays lazy: the shared scope keeps original `Pid`s untouched.
+        assert_eq!(scope.cats[&cat_term].tables.leading_table["priv_kw"][0].0, p_pub);
+        assert_eq!(scope.cats[&cat_term].tables.leading_table["cat_kw"][0].0, p_cat);
+
+        let imported_cats: FxHashSet<Name> = scope.cats.keys().copied().collect();
+        let local_pid_start = restored.g.next_pid();
+
+        // 1. Parsing `ok_kw` only checks `p_ok` (never touches `p_pub` or `p_cat`).
+        let mut checked = FxHashMap::default();
+        {
+            let mut tables = PlainStore { st: &mut fresh, env: &env_pub, ns: &TopScope };
+            let mut src = Src::new(&mut tables, None);
+            let mut preds = Preds::new(restored.command_memo());
+            let mut rt = Rt::new(&mut src, &restored.k, Arc::from("ok_kw"), &mut preds);
+            let c = Parsers::ctx(scope.clone());
+            let mut eng = Engine::new(&restored.g, &mut rt, &restored.k, "ok_kw", &[0], restored.antiquot_expr);
+            eng.dep_check = Some(DepCheck { ps: &restored, imported_cats: &imported_cats, local_pid_start, checked: &mut checked });
+            let mut s = St::new(5, 0);
+            eng.run(p_term, &c, &mut s);
+            assert!(!s.has_error(), "ok_kw should parse cleanly: {:?}", s.err);
         }
-        let cat_err_pid = scope_restricted.cats[&cat_term].tables.leading_table["cat_kw"][0].0;
-        assert_ne!(cat_err_pid, p_cat);
-        match restored.g.node_view(cat_err_pid) {
-            PView::Error(msg) => assert_eq!(msg, "failed to load parser `pubCatParser`: unknown parser category `myRefusedCat`"),
-            _ => panic!("expected P::Error for pubCatParser"),
-        }
-        match &scope_restricted.scoped[&scoped_ns][0] {
-            Scoped::Parser { p, .. } => match restored.g.node_view(*p) {
-                PView::Error(msg) => assert_eq!(msg, "failed to load parser `scopedParser`: Unknown constant `_private.Dep.0.depPrivHelper`"),
-                _ => panic!("expected P::Error for scopedParser"),
-            },
-            _ => panic!("expected Scoped::Parser"),
+        assert_eq!(checked.len(), 1);
+        assert_eq!(checked.get(&p_ok), Some(&None));
+
+        // 2. Dispatching `priv_kw` and `cat_kw` under `env_pub` fails with stock's `mkLazyImportedParser` errors.
+        for (input, expected) in [
+            ("priv_kw", "failed to load parser `pubParser`: Unknown constant `_private.Dep.0.depPrivHelper`"),
+            ("cat_kw", "failed to load parser `pubCatParser`: unknown parser category `myRefusedCat`"),
+        ] {
+            let mut tables = PlainStore { st: &mut fresh, env: &env_pub, ns: &TopScope };
+            let mut src = Src::new(&mut tables, None);
+            let mut preds = Preds::new(restored.command_memo());
+            let mut rt = Rt::new(&mut src, &restored.k, Arc::from(input), &mut preds);
+            let c = Parsers::ctx(scope.clone());
+            let mut eng = Engine::new(&restored.g, &mut rt, &restored.k, input, &[0], restored.antiquot_expr);
+            eng.dep_check = Some(DepCheck { ps: &restored, imported_cats: &imported_cats, local_pid_start, checked: &mut checked });
+            let mut s = St::new(input.len(), 0);
+            eng.run(p_term, &c, &mut s);
+            let err = s.err.expect("expected lazy parser load error");
+            assert_eq!(err.unexpected.as_ref(), expected);
         }
 
-        // 2. Subsequent importer with `priv_helper` visible still gets the original working parser (cache unpoisoned).
-        let scope_all = {
+        // 3. Reusing the exact same shared scope under `env_all` parses `priv_kw` cleanly (cache unpoisoned).
+        let mut checked_all = FxHashMap::default();
+        {
             let mut tables = PlainStore { st: &mut fresh, env: &env_all, ns: &TopScope };
             let mut src = Src::new(&mut tables, None);
-            restored.scope(&mut src, &export, &imports, true)
-        };
-        assert_eq!(scope_all.cats[&cat_term].tables.leading_table["priv_kw"][0].0, p_pub);
-        match &scope_all.scoped[&scoped_ns][0] {
-            Scoped::Parser { p, .. } => assert_eq!(*p, p_sc),
-            _ => panic!("expected Scoped::Parser"),
+            let mut preds = Preds::new(restored.command_memo());
+            let mut rt = Rt::new(&mut src, &restored.k, Arc::from("priv_kw"), &mut preds);
+            let c = Parsers::ctx(scope.clone());
+            let mut eng = Engine::new(&restored.g, &mut rt, &restored.k, "priv_kw", &[0], restored.antiquot_expr);
+            eng.dep_check = Some(DepCheck { ps: &restored, imported_cats: &imported_cats, local_pid_start, checked: &mut checked_all });
+            let mut s = St::new(7, 0);
+            eng.run(p_term, &c, &mut s);
+            assert!(!s.has_error(), "priv_kw should succeed under env_all: {:?}", s.err);
         }
     }
 }

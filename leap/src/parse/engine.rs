@@ -185,6 +185,10 @@ pub enum PpOp {
 pub trait Interp {
     fn names(&self) -> &Names;
     fn names_mut(&mut self) -> &mut Names;
+    /// Whether constant `n` is visible in the non-exporting environment (`Environment.find?`).
+    fn env_contains(&self, _n: Name) -> bool {
+        true
+    }
     fn pred(&mut self, f: &V, arg: Arg) -> Result<bool, String>;
     /// Whether `n` is a parser declaration (of type `Parser`, `TrailingParser`, `ParserDescr` or
     /// `TrailingParserDescr`).
@@ -1729,49 +1733,6 @@ impl Category {
         }
     }
 
-    /// Replace parser node `old` with `new` across this category's dispatch tables while preserving
-    /// token indexing, priorities, and registration order.
-    pub(super) fn replace_pid(&mut self, decl: Name, old: Pid, new: Pid) {
-        if self.decls.get(&decl) == Some(&old) {
-            self.decls.insert(decl, new);
-        }
-        let t = &mut self.tables;
-        for (leading, table) in [(true, &mut t.leading_table), (false, &mut t.trailing_table)] {
-            let mut moved_prios: smallvec::SmallVec<[u32; 2]> = smallvec::SmallVec::new();
-            let replacements: Vec<_> = table.iter()
-                .filter(|(_, row)| row.iter().any(|&(parser, _)| parser == old))
-                .map(|(key, row)| {
-                    let updated: Arc<[(Pid, u32)]> = row.iter().map(|&(parser, prio)| {
-                        if parser == old {
-                            if !moved_prios.contains(&prio) {
-                                moved_prios.push(prio);
-                            }
-                            (new, prio)
-                        } else {
-                            (parser, prio)
-                        }
-                    }).collect();
-                    (key.clone(), updated)
-                })
-                .collect();
-            for (key, candidates) in replacements {
-                table.insert(key, candidates);
-            }
-            for prio in moved_prios {
-                if let Some(seqs) = t.indexed_reg.remove(&(leading, old, prio)) {
-                    t.indexed_reg.insert((leading, new, prio), seqs);
-                }
-            }
-        }
-        for list in [&mut t.leading_parsers, &mut t.trailing_parsers] {
-            for (parser, _) in list.iter_mut() {
-                if *parser == old {
-                    *parser = new;
-                }
-            }
-        }
-    }
-
     pub(super) fn add_flat_tokens<'a>(&mut self, decl: Name, leading: bool, p: Pid, prio: u32, tks: impl Iterator<Item = &'a str>) {
         self.decls.insert(decl, p);
         let seq = self.tables.alloc_seq();
@@ -2015,6 +1976,17 @@ impl St {
     }
 }
 
+/// Lazy first-dispatch dependency validation for cached imported parsers, matching Lean's
+/// `ParserExtension.mkLazyImportedParser`: checks a non-builtin imported parser's recorded
+/// constant visibility and imported category dependencies only when a token dispatches to it,
+/// caching the verdict per module.
+pub(super) struct DepCheck<'a> {
+    pub(super) ps: &'a super::parsers::Parsers,
+    pub(super) imported_cats: &'a rustc_hash::FxHashSet<Name>,
+    pub(super) local_pid_start: Pid,
+    pub(super) checked: &'a mut FxHashMap<Pid, Option<Arc<str>>>,
+}
+
 pub struct Engine<'a> {
     pub g: &'a Graph,
     /// Borrow the typed node section once for the command, across all combinator calls.
@@ -2023,6 +1995,8 @@ pub struct Engine<'a> {
     pub k: &'a Kinds,
     /// Optional cached Verso syntax kinds (shared per `Parsers` to avoid re-interning per comment).
     pub verso_k: Option<&'a std::cell::OnceCell<super::verso::VersoKinds>>,
+    /// Optional lazy dependency validator for imported category candidates.
+    pub(super) dep_check: Option<DepCheck<'a>>,
     pub src: &'a str,
     /// The byte offsets of the line starts, for columns ([`line_starts`]).
     pub lines: &'a [u32],
@@ -2042,7 +2016,7 @@ pub struct Engine<'a> {
 
 impl<'a> Engine<'a> {
     pub fn new(g: &'a Graph, rt: &'a mut dyn Interp, k: &'a Kinds, src: &'a str, lines: &'a [u32], antiquot_expr: Pid) -> Engine<'a> {
-        Engine { g, mapped: g.flat_nodes(), rt, k, verso_k: None, src, lines, antiquot_expr, unsupported: FxHashMap::default(), lean_error: None, needed: Vec::new(), needed_scoped: Vec::new(), needed_lean_binds: Vec::new() }
+        Engine { g, mapped: g.flat_nodes(), rt, k, verso_k: None, dep_check: None, src, lines, antiquot_expr, unsupported: FxHashMap::default(), lean_error: None, needed: Vec::new(), needed_scoped: Vec::new(), needed_lean_binds: Vec::new() }
     }
 
     /// Run a predicate closure; one that fails to evaluate counts as unsupported and is false.
@@ -2729,6 +2703,7 @@ impl<'a> Engine<'a> {
                     return;
                 }
                 let (g, k, verso_k, src, lines, ae) = (self.g, self.k, self.verso_k, self.src, self.lines, self.antiquot_expr);
+                let mut dep_check = self.dep_check.take();
                 let (mut unsupported, mut needed, mut needed_scoped, mut needed_lean_binds): (FxHashMap<Name, u32>, Vec<Name>, Vec<Name>, Vec<Pid>) = (FxHashMap::default(), Vec::new(), Vec::new(), Vec::new());
                 let mut lean_error = None;
                 let mut native = |rt: &mut dyn Interp, id: Pid, input: &str, c: &Ctx, s: &mut St| {
@@ -2741,6 +2716,12 @@ impl<'a> Engine<'a> {
                     };
                     let mut e = Engine::new(g, rt, k, input, lines, ae);
                     e.verso_k = verso_k;
+                    e.dep_check = dep_check.as_mut().map(|dc| DepCheck {
+                        ps: dc.ps,
+                        imported_cats: dc.imported_cats,
+                        local_pid_start: dc.local_pid_start,
+                        checked: &mut *dc.checked,
+                    });
                     e.run(id, c, s);
                     for (n, k) in e.unsupported {
                         *unsupported.entry(n).or_default() += k;
@@ -2751,6 +2732,7 @@ impl<'a> Engine<'a> {
                     if lean_error.is_none() { lean_error = e.lean_error; }
                 };
                 let r = self.rt.lean_run(h, src, c, s, &mut native);
+                self.dep_check = dep_check;
                 for (n, k) in unsupported {
                     *self.unsupported.entry(n).or_default() += k;
                 }
@@ -3184,6 +3166,23 @@ impl<'a> Engine<'a> {
         Some([first, &[]])
     }
 
+    fn check_candidate_deps(&mut self, p: Pid) -> Option<Arc<str>> {
+        let dc = self.dep_check.as_mut()?;
+        if p >= dc.local_pid_start || p < dc.ps.min_dep_pid() {
+            return None;
+        }
+        if let Some(cached) = dc.checked.get(&p) {
+            return cached.clone();
+        }
+        let rt = &*self.rt;
+        let res = dc.ps
+            .check_pid_deps(rt.names(), |n| rt.env_contains(n), |c| dc.imported_cats.contains(&c), p)
+            .err()
+            .map(Arc::<str>::from);
+        dc.checked.insert(p, res.clone());
+        res
+    }
+
     /// `runLongestMatchParser`.
     fn run_longest(&mut self, left: Option<&Stx>, start_lhs: u32, p: Pid, c: &Ctx, s: &mut St) {
         s.lhs_prec = if left.is_some() { start_lhs } else { MAX_PREC };
@@ -3191,7 +3190,11 @@ impl<'a> Engine<'a> {
         if let Some(l) = left {
             s.stack.push(l.clone());
         }
-        self.run(p, c, s);
+        if let Some(err) = self.check_candidate_deps(p) {
+            s.mk_unexpected(&err, true);
+        } else {
+            self.run(p, c, s);
+        }
         if s.size() == start + 1 {
         } else if s.has_error() {
             s.shrink(start);
