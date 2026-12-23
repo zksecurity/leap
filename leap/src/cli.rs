@@ -9725,7 +9725,8 @@ fn select_or_create_ws_prefix_set_in(
                     }
                 }
             }
-            if !ok || covered_count < min_modules || covered_count * 4 < exact_hits.len() * 3 {
+            // Trial (`LEAP_TRIAL_NO_NEW_BASE`): any compatible base there is, and never a new one.
+            if !ok || covered_count < min_modules || covered_count * 4 < exact_hits.len() * 3 && std::env::var_os("LEAP_TRIAL_NO_NEW_BASE").is_none() {
                 continue;
             }
             let mtime = std::fs::metadata(dir.join("ws-meta.bin"))
@@ -9756,6 +9757,7 @@ fn select_or_create_ws_prefix_set_in(
         }
     }
 
+    if std::env::var_os("LEAP_TRIAL_NO_NEW_BASE").is_some() { return None; }
     // 2. Pack a new ws-set containing all exact-hit workspace modules over `base_set`.
     if std::fs::create_dir_all(root).is_err() {
         return None;
