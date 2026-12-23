@@ -1370,7 +1370,11 @@ fn inductive_aux_rec_name_collision() {
 
     let extract_errors = |text: &str| -> Vec<String> {
         text.lines()
-            .filter_map(|s| s.split_once(": error: ").map(|(_, msg)| msg.to_owned()))
+            .filter_map(|s| {
+                let rest = s.strip_prefix("error: ")?;
+                let (_, msg) = rest.split_once(": ")?;
+                Some(msg.to_owned())
+            })
             .collect()
     };
     let expected_plain = [
