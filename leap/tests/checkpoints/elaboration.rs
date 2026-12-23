@@ -1333,8 +1333,9 @@ def discardAtom : String :=
 
 def macroConst : Nat := dbg_trace "macro const"; 1
 macro "use_macro_const" : term => do
-  let _ := macroConst
-  `(1)
+  let n := macroConst
+  let stx := Syntax.mkNumLit (toString n)
+  `($stx)
 "#;
     let cmds_src = r#"import ImpureParity.Defs
 #eval inner + inner
