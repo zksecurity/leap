@@ -1,0 +1,207 @@
+"""python3 -m unittest test_publish, in release/: publish.py against a git repository of its own and a stand-in for gh."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+from typing import Any
+import unittest
+
+HERE = Path(__file__).resolve().parent
+
+# GitHub: its releases {tag: {draft, target, latest, files}} and calls in $STATE; `gh release edit` fails while
+# $STATE/fail-edit names the tag. A merged list pull request is on main at once, unless $STATE/dropped exists.
+GH = r'''#!/usr/bin/env python3
+import json, os, shutil, subprocess, sys
+from pathlib import Path
+S = Path(os.environ["STATE"]); args = sys.argv[1:]
+db = json.loads((S / "releases.json").read_text()) if (S / "releases.json").exists() else {}
+with open(S / "calls", "a") as f: f.write(" ".join(args[:3]) + "\n")
+def option(name): return args[args.index(name) + 1]
+def save(): (S / "releases.json").write_text(json.dumps(db))
+match args[:2]:
+    case ["release", "list"]: print(json.dumps([{"tagName": t, "isDraft": r["draft"]} for t, r in db.items()]))
+    case ["release", "create"]:
+        files = [Path(a) for a in args if a.startswith(os.environ["OUT"])]
+        store = S / "assets" / args[2]; shutil.rmtree(store, ignore_errors=True); store.mkdir(parents=True)
+        for f in files: shutil.copy(f, store)
+        db[args[2]] = {"draft": "--draft" in args, "target": option("--target"), "latest": False, "notes": Path(option("--notes-file")).read_text(),
+                       "files": sorted(f.name for f in files)}; save()
+    case ["release", "delete"]: del db[args[2]]; save()
+    case ["release", "edit"]:
+        if (S / "fail-edit").exists() and (S / "fail-edit").read_text() == args[2]: sys.exit("no network")
+        db[args[2]].update(draft=False, latest="--latest=true" in args); save()
+    case ["release", "view"]: print(json.dumps({"assets": [{"name": n} for n in db[args[2]]["files"]]}))
+    case ["release", "download"]:
+        for f in (S / "assets" / args[2]).iterdir():
+            if f.suffix == ".json" or f.name == "SHA256SUMS": shutil.copy(f, option("-D"))
+    case ["pr", "list"]: print((S / "pr").read_text() if (S / "pr").exists() else "")
+    case ["pr", "create"]:
+        (S / "pr").write_text("9"); (S / "pr-body").write_text(option("--body")); (S / "pr-branch").write_text(option("--head"))
+        print("https://github.com/zksecurity/leap/pull/9")
+    case ["pr", "merge"]: (S / "queued").touch()
+    case ["api", "graphql"]:
+        q, dropped = (S / "queued").exists(), (S / "dropped").exists()
+        if q and not dropped:
+            subprocess.run(["git", "-C", os.environ["ORIGIN"], "update-ref", "refs/heads/main", "refs/heads/" + (S / "pr-branch").read_text()], check=True)
+        print(json.dumps({"data": {"repository": {"pullRequest": {"merged": q and not dropped, "state": "OPEN",
+              "isInMergeQueue": q and not dropped, "autoMergeRequest": None}}}}))
+    case _: sys.exit(f"gh {args}")
+'''
+
+
+class Publish(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.t = Path(tmp.name)
+        self.state, self.out, self.repo = self.t / "state", self.t / "out", self.t / "repo"
+        for d in (self.state, self.t / "bin", self.repo / "release", self.repo / "leap/lean-meta"):
+            d.mkdir(parents=True)
+        (self.t / "bin/gh").write_text(GH)
+        (self.t / "bin/gh").chmod(0o755)
+        self.env = dict(os.environ, PATH=f"{self.t}/bin:{os.environ['PATH']}", STATE=str(self.state), OUT=str(self.out), ORIGIN=str(self.t / "origin.git"),
+                        T3CODE_THREAD_ID="the-thread", **{f"GIT_{w}_{k}": v for w in ("AUTHOR", "COMMITTER") for k, v in (("NAME", "t"), ("EMAIL", "t@t"))})
+        for name in ("publish.py", "index.sh"):
+            shutil.copy(HERE / name, self.repo / "release")
+        self.write("release/old-branches.txt", "lean-4.36\n")
+        self.write("release/tags.txt", "4.36-0.14 4.36.0\n4.37-0.14 4.37.0\n")
+        self.write("release/versions.txt", "4.36.0 4.36-0.14 maintenance\n4.37.0 4.37-0.14 active\n")
+        self.write("leap/lean-meta/lean-toolchain", "leanprover/lean4:v4.37.0\n")
+        self.write("CHANGELOG.md", "# Changelog\n\n## Unreleased\n\n## 4.37-0.15\n\n- Fast.\n\n## 4.36-0.15\n\n- Fast too.\n\n## 4.37-0.14\n\n- Old.\n")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", self.t / "origin.git"], check=True)
+        self.git("init", "-q", "-b", "main")
+        self.git("remote", "add", "origin", str(self.t / "origin.git"))
+        self.git("add", ".")
+        self.git("commit", "-qm", "main")
+        self.main = self.git("rev-parse", "HEAD")
+        self.git("push", "-q", "origin", "main")
+        self.git("switch", "-qc", "lean-4.36")
+        self.git("commit", "-q", "--allow-empty", "-m", "older")
+        self.old = self.git("rev-parse", "HEAD")
+        self.git("push", "-q", "origin", "lean-4.36")
+        self.git("switch", "-q", "main")
+        self.b37, self.b36 = self.build(self.main, "4.37.0"), self.build(self.old, "4.36.0")
+
+    def write(self, name: str, text: str) -> None:
+        (self.repo / name).write_text(text)
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True, text=True, env=self.env).stdout.strip()
+
+    def build(self, revision: str, lean: str, platform: str = "linux-x86_64") -> Path:
+        """release/build.sh's directory of REVISION."""
+        d = self.t / f"build-{lean}-{platform}"
+        name = f"leap-{revision[:10]}-{platform}"
+        (d / name).mkdir(parents=True)
+        meta = json.dumps({"revision": revision, "toolchain": f"leanprover/lean4:v{lean}", "platform": platform})
+        for f in (d / "metadata.json", d / name / "metadata.json"):
+            f.write_text(meta)
+        (d / name / "leap").write_text(f"binary {lean} {platform}")
+        (d / "build.json").write_text(json.dumps({"environment": {"SOURCE_DATE_EPOCH": "1797989055"}}))
+        subprocess.run(["tar", "-C", d, "-czf", d / f"{name}.tar.gz", name], check=True)
+        shutil.rmtree(d / name)
+        (d / "SHA256SUMS").write_text(subprocess.run(["sha256sum", f"{name}.tar.gz"], cwd=d, check=True, capture_output=True, text=True).stdout)
+        return d
+
+    def publish(self, *builds: Path) -> tuple[int, str]:
+        r = subprocess.run([sys.executable, "-B", str(self.repo / "release/publish.py"), "0.15", str(self.out), *map(str, builds)],
+                           capture_output=True, text=True, env=self.env, timeout=60)
+        return r.returncode, r.stderr
+
+    def releases(self) -> dict[str, Any]:
+        f = self.state / "releases.json"
+        found: dict[str, Any] = json.loads(f.read_text()) if f.exists() else {}
+        return found
+
+    def listed(self) -> str:
+        return subprocess.run(["git", "-C", str(self.t / "origin.git"), "show", "main:release/versions.txt"], check=True, capture_output=True, text=True).stdout
+
+    def refused(self, why: str, *builds: Path) -> None:
+        """The publication of BUILDS stops with WHY, before anything is on GitHub."""
+        status, err = self.publish(*builds)
+        self.assertEqual(status, 1, err)
+        self.assertIn(why, err)
+        self.assertEqual((self.releases(), (self.state / "pr").exists(), list(self.out.glob("*"))), ({}, False, []))
+
+    def test_every_lean_version_becomes_public_and_listed_together(self) -> None:
+        arm = self.build(self.main, "4.37.0", "linux-aarch64")
+        self.assertEqual(self.publish(self.b36, arm, self.b37), (0, "release/publish.py: waiting for pull request #9 to merge the lists of releases\n"))
+        new, old = self.releases()["4.37-0.15"], self.releases()["4.36-0.15"]
+        self.assertEqual((new["draft"], new["target"], new["latest"]), (False, self.main, True))
+        self.assertEqual((old["draft"], old["target"], old["latest"]), (False, self.old, False))
+        self.assertEqual(new["files"], ["SHA256SUMS", "build-linux-aarch64.json", "build.json", "leap-4.37-0.15-linux-aarch64.tar.gz",
+                                        "leap-4.37-0.15-linux-x86_64.tar.gz", "metadata-linux-aarch64.json", "metadata.json"])
+        self.assertTrue(new["notes"].startswith("- Fast.\n") and "sh -s -- 4.37-0.15" in new["notes"])
+        self.assertTrue(old["notes"].startswith("- Fast too.\n"))
+        self.assertEqual(json.loads((self.out / "4.36-0.15/metadata.json").read_text())["tag"], "4.36-0.15")
+        inside = subprocess.run(["tar", "-tzf", self.out / "4.36-0.15/leap-4.36-0.15-linux-x86_64.tar.gz"], capture_output=True, text=True, check=True).stdout
+        self.assertIn("leap-4.36-0.15-linux-x86_64/leap", inside)
+        self.assertEqual(self.listed(), "4.36.0 4.36-0.15 maintenance\n4.37.0 4.37-0.15 active\n")
+        self.assertIn("4.36-0.15 and 4.37-0.15.\n\nThread: the-thread", (self.state / "pr-body").read_text())
+        # Both drafts are there before the first is made public.
+        calls = (self.state / "calls").read_text().splitlines()
+        self.assertGreater(min(i for i, c in enumerate(calls) if c.startswith("release edit")), max(i for i, c in enumerate(calls) if c.startswith("release create")))
+
+    def test_one_lean_version_alone_is_refused(self) -> None:
+        self.refused("no linux-x86_64 build for Lean 4.36", self.b37)
+        self.refused("no linux-x86_64 build for Lean 4.37", self.b36, self.build(self.main, "4.37.0", "linux-aarch64"))
+
+    def test_builds_that_do_not_belong_are_refused(self) -> None:
+        self.refused("Lean 4.35.0, which leap does not maintain", self.b36, self.b37, self.build(self.main, "4.35.0"))
+        self.refused("two builds of Lean 4.37", self.b36, self.b37, self.b37)
+        self.refused(f"{self.old} is not on origin/main", self.b36, self.other(self.old))
+
+    def other(self, revision: str) -> Path:
+        shutil.rmtree(self.t / "build-4.37.0-linux-x86_64")
+        return self.build(revision, "4.37.0")
+
+    def test_a_missing_changelog_section_stops_both(self) -> None:
+        self.write("CHANGELOG.md", "# Changelog\n\n## 4.37-0.15\n\n- Fast.\n\n## 4.36-0.15\n\n## 4.37-0.14\n\n- Old.\n")
+        self.refused("CHANGELOG.md has no section 4.36-0.15", self.b36, self.b37)
+
+    def test_a_tag_of_another_commit_stops_both(self) -> None:
+        self.git("tag", "4.36-0.15", self.main)
+        self.git("push", "-q", "origin", "4.36-0.15")
+        self.refused(f"4.36-0.15 names {self.main}", self.b36, self.b37)
+
+    def test_a_damaged_build_stops_both(self) -> None:
+        with open(next(self.b36.glob("*.tar.gz")), "ab") as f:
+            f.write(b"x")
+        self.refused("sha256sum", self.b36, self.b37)
+
+    def test_a_run_after_a_failure_between_the_two_goes_on(self) -> None:
+        (self.state / "fail-edit").write_text("4.37-0.15")
+        self.assertEqual(self.publish(self.b36, self.b37)[0], 1)
+        self.assertEqual({t: r["draft"] for t, r in self.releases().items()}, {"4.36-0.15": False, "4.37-0.15": True})
+        self.assertNotIn("0.15", self.listed())
+        (self.state / "fail-edit").unlink()
+        self.assertEqual(self.publish(self.b36, self.b37)[0], 0)
+        self.assertEqual({t: r["draft"] for t, r in self.releases().items()}, {"4.36-0.15": False, "4.37-0.15": False})
+        self.assertIn("4.36-0.15 maintenance\n4.37.0 4.37-0.15 active", self.listed())
+
+    def test_a_published_tag_with_other_files_is_refused(self) -> None:
+        self.assertEqual(self.publish(self.b36, self.b37)[0], 0)
+        shutil.rmtree(self.out)
+        (self.b36 / "build.json").write_text(json.dumps({"environment": {"SOURCE_DATE_EPOCH": "1"}}))
+        status, err = self.publish(self.b36, self.b37)
+        self.assertEqual(status, 1)
+        self.assertIn("4.36-0.15 is published with another", err)
+
+    def test_lists_dropped_from_the_queue_fail_and_a_second_run_lands_them(self) -> None:
+        (self.state / "dropped").touch()
+        status, err = self.publish(self.b36, self.b37)
+        self.assertEqual(status, 1)
+        self.assertIn("left the merge queue unmerged", err)
+        (self.state / "dropped").unlink()
+        self.git("reset", "-q", "--hard", "origin/main")
+        self.assertEqual(self.publish(self.b36, self.b37)[0], 0)
+        self.assertIn("4.37-0.15 active", self.listed())
+
+
+if __name__ == "__main__":
+    unittest.main()

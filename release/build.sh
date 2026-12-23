@@ -3,7 +3,7 @@
 # (linux-x86_64 or linux-aarch64), into OUT: leap-COMMIT-PLATFORM.tar.gz (COMMIT the checkout's commit, ten hex digits),
 # its SHA256SUMS and metadata.json. SET is
 # the artifact toolchain set of that commit's LeapMeta (Lean core and LeapMeta built by leap, with cadical in bin/), the
-# base every build runs on. The build names no release: release/publish.sh gives it its tag when it publishes it, so a
+# base every build runs on. The build names no release: release/publish.py gives it its tag when it publishes it, so a
 # build serves whatever tag it is published as.
 #
 # The tarball's directory leap-COMMIT-PLATFORM/:
