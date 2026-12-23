@@ -11,7 +11,7 @@ X.Y.Z become the release TAG X.Y-VERSION. Nothing is public before all of it is 
    have builds, each of a commit that is on the version's line and pins it, by the records inside its tarball; no TAG
    names another commit; the CHANGELOG has a section of each TAG; and the lists of releases (step 5) can be made.
 2. Each TAG's files are made: each platform's tarball leap-TAG-PLATFORM.tar.gz, whose directory and metadata.json now carry TAG;
-   SHA256SUMS of the tarballs; each platform's metadata.json and build.json, linux-x86_64's under these names, another's as
+   leap-TAG-PLATFORM.debug and SHA256SUMS of both files for each platform; each platform's metadata.json and build.json, linux-x86_64's under these names, another's as
    metadata-PLATFORM.json and build-PLATFORM.json. A tarball is the same bytes in every publication of the build under TAG.
 3. Each TAG's GitHub Release is uploaded as a draft, at its commit, with its files and its CHANGELOG section as notes.
 4. The drafts are made public, one right after the other. When one cannot be, those of this run become drafts again.
@@ -71,8 +71,8 @@ class Release:
     def suffix(self, platform: str) -> str:
         return "" if platform == "linux-x86_64" else f"-{platform}"
 
-    def tarballs(self) -> list[str]:
-        return [f"leap-{self.tag}-{p}.tar.gz" for p in self.builds]
+    def downloads(self) -> list[str]:
+        return [f"leap-{self.tag}-{p}.{ext}" for p in self.builds for ext in ("tar.gz", "debug")]
 
     def records(self) -> list[str]:
         return ["SHA256SUMS", *(f"{kind}{self.suffix(p)}.json" for p in self.builds for kind in ("metadata", "build"))]
@@ -149,17 +149,26 @@ def check(release: Release) -> None:
     notes(release)
     for platform, build in release.builds.items():
         name = f"leap-{release.revision[:10]}-{platform}"
-        if (build / "SHA256SUMS").read_text() != f"{sha256(build / f'{name}.tar.gz')}  {name}.tar.gz\n":
-            raise Refused(f"{build}'s SHA256SUMS is not of its {name}.tar.gz")
-        with tarfile.open(build / f"{name}.tar.gz") as tar:
+        archive, debug = build / f"{name}.tar.gz", build / f"{name}.debug"
+        if not debug.is_file():
+            raise Refused(f"{build} lacks {debug.name}")
+        digest = sha256(debug)
+        if (build / "SHA256SUMS").read_text() != f"{sha256(archive)}  {archive.name}\n{digest}  {debug.name}\n":
+            raise Refused(f"{build}'s SHA256SUMS is not of its {archive.name} and {debug.name}")
+        with tarfile.open(archive) as tar:
             inside = tar.extractfile(f"{name}/metadata.json")
             if inside is None or json.loads(inside.read()) != json.loads((build / "metadata.json").read_text()):
                 raise Refused(f"{build}'s metadata.json is not its tarball's")
-            recorded = json.loads((build / "build.json").read_text())["binaries"]
+            record = json.loads((build / "build.json").read_text())
+            recorded = record["binaries"]
             for binary in ("leap-elab", "leap-launch"):
                 packed = tar.extractfile(f"{name}/bin/{binary}")
                 if packed is None or hashlib.sha256(packed.read()).hexdigest() != recorded.get(binary, {}).get("sha256"):
                     raise Refused(f"{build}'s build.json is not of its tarball's {binary}")
+        info = record.get("debug", {})
+        if (info.get("sha256") != digest or info.get("size") != debug.stat().st_size or
+                not info.get("buildId") or info["buildId"] != recorded["leap-elab"].get("buildId")):
+            raise Refused(f"{build}'s build.json does not match {debug.name} to leap-elab")
     profile = subprocess.run([sys.executable, "-B", str(HERE / "check-pgo.py"), release.revision, str(release.builds["linux-x86_64"])],
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if profile.returncode:
@@ -184,11 +193,12 @@ def make(release: Release, out: Path) -> None:
                 subprocess.run(["gzip", "-n"], stdin=tar.stdout, stdout=f, check=True)
                 if tar.wait():
                     raise Refused(f"packing {name} failed")
+            shutil.copyfile(build / f"{source}.debug", out / f"{name}.debug")
             suffix = release.suffix(platform)
             shutil.copy(metadata, out / f"metadata{suffix}.json")
             shutil.copy(build / "build.json", out / f"build{suffix}.json")
             shutil.rmtree(Path(tmp) / name)
-    (out / "SHA256SUMS").write_text(subprocess.run(["sha256sum", *release.tarballs()], cwd=out, check=True,
+    (out / "SHA256SUMS").write_text(subprocess.run(["sha256sum", *release.downloads()], cwd=out, check=True,
                                                    stdout=subprocess.PIPE, text=True).stdout)
 
 
@@ -202,7 +212,7 @@ def compare(release: Release, out: Path) -> None:
     """RELEASE's files on GitHub are OUT's, by the SHA-256 GitHub records of each file it stores."""
     found = json.loads(run("gh", "api", f"repos/{REPO}/releases/tags/{release.tag}"))["assets"]
     assets = {a["name"]: a["digest"] for a in found if a["state"] == "uploaded"}
-    for name in (*release.tarballs(), *release.records()):
+    for name in (*release.downloads(), *release.records()):
         if assets.pop(name, None) != f"sha256:{sha256(out / name)}":
             raise Refused(f"{release.tag} is published without this {name}")
     if assets:
@@ -221,7 +231,7 @@ def upload(release: Release, out: Path) -> bool:
         f.write(notes(release))
         f.flush()
         run("gh", "release", "create", release.tag, "-R", REPO, "--draft", "--target", release.revision, "--title", f"leap {release.tag}",
-            "--notes-file", f.name, *(out / name for name in (*release.tarballs(), *release.records())))
+            "--notes-file", f.name, *(out / name for name in (*release.downloads(), *release.records())))
     return True
 
 

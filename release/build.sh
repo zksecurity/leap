@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # release/build.sh SRC SET OUT: leap's release tarball of the checkout SRC for the platform it runs on, PLATFORM
 # (linux-x86_64 or linux-aarch64), into OUT: leap-COMMIT-PLATFORM.tar.gz (COMMIT the checkout's commit, ten hex digits),
-# its SHA256SUMS and metadata.json. SET is
+# leap-COMMIT-PLATFORM.debug, their SHA256SUMS and metadata.json. SET is
 # the artifact toolchain set of that commit's LeapMeta (Lean core and LeapMeta built by leap, with cadical in bin/), the
 # base every build runs on. The build names no release: release/publish.py gives it its tag when it publishes it, so a
 # build serves whatever tag it is published as.
@@ -80,6 +80,9 @@ fi
 root=$stage/$name
 mkdir -p "$root/bin" "$root/elan/toolchains/$toolchain"
 cp "$repo/leap/target/measure/leap-elab" "$repo/leap/target/measure/leap-launch" "$root/bin/"
+# Keep the symbols in the executable for backtraces. The debuglink checksum covers the compressed file.
+objcopy --only-keep-debug --compress-debug-sections=zlib "$root/bin/leap-elab" "$stage/leap-elab.debug"
+objcopy --strip-debug --add-gnu-debuglink="$stage/leap-elab.debug" "$root/bin/leap-elab"
 cp -a "$set" "$root/toolchain"
 # The native library is keyed by the binary's content and the toolchain's images: built for the copied binary.
 LEAP_TOOLCHAIN=$root/toolchain "$root/bin/leap-elab" native-env
@@ -91,12 +94,25 @@ tools=lib/rustlib/$arch-unknown-linux-gnu/bin
 mkdir -p "$root/sysroot/$tools"
 cp "$host_sysroot/$tools/opt" "$host_sysroot/$tools/llc" "$host_sysroot/$tools/rust-lld" "$root/sysroot/$tools/"
 # Each tool finds libLLVM through its RUNPATH, relative to itself: copy what they resolve to at the same places.
+# Several RUNPATHs can name identical bytes. GNU tar preserves hard links within the archive.
+libraries=()
 for tool in opt llc rust-lld; do
-  ldd "$host_sysroot/$tools/$tool" | awk '/libLLVM/ {print $3}' | while read -r lib; do
+  resolved=$(ldd "$host_sysroot/$tools/$tool" | awk '/libLLVM/ {print $3}')
+  while read -r lib; do
+    [ -n "$lib" ] || continue
     rel=$(realpath --relative-to="$host_sysroot" "$(dirname "$lib")")/$(basename "$lib")
-    mkdir -p "$root/sysroot/$(dirname "$rel")"
-    [ -e "$root/sysroot/$rel" ] || cp -L "$lib" "$root/sysroot/$rel"
-  done
+    dest=$root/sysroot/$rel
+    [ ! -e "$dest" ] || continue
+    mkdir -p "$(dirname "$dest")"
+    for other in "${libraries[@]}"; do
+      if cmp -s "$lib" "$other"; then
+        ln "$other" "$dest"
+        continue 2
+      fi
+    done
+    cp -L "$lib" "$dest"
+    libraries+=("$dest")
+  done <<< "$resolved"
 done
 for tool in opt llc rust-lld; do
   ! ldd "$root/sysroot/$tools/$tool" | grep -q 'not found' || { echo "release/build.sh: $tool misses a library" >&2; exit 1; }
@@ -138,7 +154,7 @@ META
 (cd "$repo/leap" && rustc -vV > "$stage/rustc-vV" && cargo -V > "$stage/cargo-V" &&
   rustup component list --installed > "$stage/rustup-components")
 env "${build_env[@]}" python3 - "$stage/build.json" "$repo/leap" "$root/bin" "$stage" "$arch" "${cargo_args[@]}" <<'RECORD'
-import hashlib, json, os, re, subprocess, sys, tomllib
+import hashlib, json, os, re, subprocess, sys, tomllib, zlib
 from pathlib import Path
 out, elab, bin_, stage, arch, *cargo_args = sys.argv[1:]
 rustc = dict(l.split(': ', 1) for l in Path(stage, 'rustc-vV').read_text().splitlines()[1:] if ': ' in l)
@@ -156,13 +172,26 @@ read = re.compile(r'^(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CA
                   r'RUSTC_WORKSPACE_WRAPPER|RUSTC_BOOTSTRAP|RUSTUP_TOOLCHAIN|CARGO_PROFILE_(MEASURE|RELEASE)_[A-Z_]+|'
                   r'CARGO_TARGET_(X86_64|AARCH64)_UNKNOWN_LINUX_GNU_(LINKER|RUSTFLAGS)|CARGO_INCREMENTAL|CC|CXX|AR|CFLAGS|CXXFLAGS|'
                   r'LDFLAGS|SOURCE_DATE_EPOCH|LEAP_COMMIT)$')
-def elf(path):
-    data = Path(path).read_bytes()
+def build_id(path):
     notes = subprocess.run(['readelf', '-n', path], capture_output=True, text=True, check=True).stdout
+    return re.search(r'Build ID: ([0-9a-f]+)', notes).group(1)
+def elf(path):
+    data = path.read_bytes()
     comment = subprocess.run(['readelf', '-p', '.comment', path], capture_output=True, text=True, check=True).stdout
     return {'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data),
-            'buildId': re.search(r'Build ID: ([0-9a-f]+)', notes).group(1),
+            'buildId': build_id(path),
             'rustc': re.search(r'(rustc version [^\n]*)', comment).group(1).strip()}
+binaries = {b: elf(Path(bin_, b)) for b in ['leap-elab', 'leap-launch']}
+debug = Path(stage, 'leap-elab.debug')
+sections = subprocess.run(['readelf', '-SW', debug], capture_output=True, text=True, check=True).stdout
+if '.debug_info ' not in sections or '.debug_line ' not in sections:
+    sys.exit('leap-elab.debug lacks debug information')
+debug_id = build_id(debug)
+data = debug.read_bytes()
+link = Path(stage, 'debuglink')
+subprocess.run(['objcopy', '--dump-section', f'.gnu_debuglink={link}', Path(bin_, 'leap-elab'), Path(stage, 'check')], check=True)
+if debug_id != binaries['leap-elab']['buildId'] or link.read_bytes() != b'leap-elab.debug\0' + zlib.crc32(data).to_bytes(4, 'little'):
+    sys.exit('leap-elab.debug does not match leap-elab')
 extra = {}
 if arch == "x86_64":
     sha, compiler, commit, host, *_ = Path(elab, "pgo/training.txt").read_text().splitlines()
@@ -177,12 +206,14 @@ Path(out).write_text(json.dumps({
     'target': rustc['host'],
     'profile': profile,
     'environment': {k: v for k, v in sorted(os.environ.items()) if read.match(k)},
-    'binaries': {b: elf(Path(bin_, b)) for b in ['leap-elab', 'leap-launch']},
+    'binaries': binaries,
+    'debug': {'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data), 'buildId': debug_id},
 }, indent=1) + '\n')
 RECORD
 
 mkdir -p "$out"
 tar -C "$stage" -czf "$out/$name.tar.gz" "$name"
 cp "$root/metadata.json" "$stage/build.json" "$stage/cargo-build.log" "$out/"
-(cd "$out" && sha256sum "$name.tar.gz" > SHA256SUMS)
+cp "$stage/leap-elab.debug" "$out/$name.debug"
+(cd "$out" && sha256sum "$name.tar.gz" "$name.debug" > SHA256SUMS)
 echo "release/build.sh: $out/$name.tar.gz ($(du -h "$out/$name.tar.gz" | cut -f1))"
