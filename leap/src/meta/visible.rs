@@ -1185,8 +1185,13 @@ impl Meta {
     }
 
     /// Set the zygote's current module. Artifact restore computes visibility on demand.
-    /// Before a parallel source fork, warm the import view so lanes can share its prefixes.
-    /// The lane still computes import ranks, resolves repeated constants and activates instances.
+    /// When `warm_views == false`, `visible` and `visible_constants` stay `None`: only artifact
+    /// installation writes (`restore_const`, `restore_recursion`, `restore_info`, `record_fun_ind_info`)
+    /// run in that state, never elaboration lookups, and `ensure_restore_visibility` populates
+    /// visibility lazily before any colliding constant name is resolved.
+    /// Before a parallel source fork (`warm_views == true`), warm the import view so lanes can share
+    /// its prefixes. The lane still computes import ranks, resolves repeated constants and activates
+    /// instances.
     pub fn enter_module_for_restore(&mut self, module: Name, warm_views: bool) {
         self.simp_entries.clear();
         self.settle_record_layers();

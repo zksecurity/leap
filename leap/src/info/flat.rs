@@ -193,15 +193,15 @@ fn pick_visible_rec_multi<T>(
     scope: Option<&InfoScope>,
     owner_of: impl Fn(&T) -> u32,
 ) -> Option<usize> {
-    let mut best: Option<(u32, usize)> = None;
+    let mut best: Option<(u32, u32, usize)> = None;
     let mut j = idx;
     loop {
         let raw = owner_of(&recs[j]);
         let owner = decode_flat_owner(raw);
         if scope_sees_ref(scope, owner) {
             let rank = scope_rank_ref(scope, owner);
-            if best.is_none_or(|(br, _)| rank >= br) {
-                best = Some((rank, j));
+            if best.is_none_or(|(br, bo, _)| (rank, owner) > (br, bo)) {
+                best = Some((rank, owner, j));
             }
         }
         if !flat_is_multi(raw) {
@@ -209,7 +209,7 @@ fn pick_visible_rec_multi<T>(
         }
         j += 1;
     }
-    best.map(|(_, i)| i)
+    best.map(|(_, _, i)| i)
 }
 
 #[derive(Clone, Copy)]
@@ -2472,18 +2472,18 @@ impl<K: Clone + Eq + std::hash::Hash + HasName, V: Clone> OverlayMap<K, V> {
             }
         }
         let scope = self.scope.as_deref();
-        let mut best: Option<(u32, MultiHit<'a, V>)> = None;
+        let mut best: Option<(u32, u32, MultiHit<'a, V>)> = None;
         for (owner, hit) in merged {
             let Some(hit) = hit else { continue };
             if !scope_sees_ref(scope, owner) {
                 continue;
             }
             let rank = scope_rank_ref(scope, owner);
-            if best.is_none_or(|(br, _)| rank >= br) {
-                best = Some((rank, hit));
+            if best.is_none_or(|(br, bo, _)| (rank, owner) > (br, bo)) {
+                best = Some((rank, owner, hit));
             }
         }
-        best.map(|(_, hit)| hit)
+        best.map(|(_, _, hit)| hit)
     }
 
     fn can_mut_zygote(&mut self) -> bool {
@@ -2826,6 +2826,9 @@ impl ClassMap {
     }
     pub fn remove(&mut self, key: &Name) -> Option<ClassInfo> {
         let owner = scope_current(self.0.scope.as_ref());
+        self.remove_in(key, owner)
+    }
+    pub(crate) fn remove_in(&mut self, key: &Name, owner: u32) -> Option<ClassInfo> {
         self.0.remove_with(
             key, owner, name_bloom(*key),
             |f, k| f.map_owner_state::<ClassRec>(MAP_CLASSES, SEC_CLASSES, *k, |r| r.key, |r| r.owner),
@@ -3282,17 +3285,17 @@ impl MethodSpecsMap {
         }
         if !self.multi.is_empty() && let Some(entries) = self.multi.get(key) {
             let scope = self.scope.as_deref();
-            let mut best: Option<(u32, &super::MethodSpecsAttr)> = None;
+            let mut best: Option<(u32, u32, &super::MethodSpecsAttr)> = None;
             for (owner, val) in entries {
                 if !scope_sees_ref(scope, *owner) {
                     continue;
                 }
                 let rank = scope_rank_ref(scope, *owner);
-                if best.is_none_or(|(br, _)| rank >= br) {
-                    best = Some((rank, val));
+                if best.is_none_or(|(br, bo, _)| (rank, *owner) > (br, bo)) {
+                    best = Some((rank, *owner, val));
                 }
             }
-            return best.map(|(_, val)| val);
+            return best.map(|(_, _, val)| val);
         }
         None
     }
@@ -5746,6 +5749,240 @@ mod tests {
         assert!(reloaded.wf_rec.contains(&only_a));
 
         let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn layered_tables_match_reference_model_across_flat_zygote_and_lane() {
+        use std::collections::{BTreeMap, BTreeSet};
+
+        struct Rng(u64);
+        impl Rng {
+            fn next(&mut self) -> u64 {
+                let mut x = self.0;
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                self.0 = x;
+                x
+            }
+            fn range(&mut self, n: usize) -> usize {
+                (self.next() as usize) % n
+            }
+        }
+
+        let mut rng = Rng(0x5eed_cafe_1234_5678);
+        let keys: Vec<Name> = (1..=12).map(Name).collect();
+        let owners: Vec<u32> = (0..6).collect();
+
+        let mut set_model: BTreeSet<(Name, u32)> = BTreeSet::new();
+        let mut map_model: BTreeMap<(Name, u32), u32> = BTreeMap::new();
+        let mut ms_model: BTreeMap<(Name, u32), (u32, bool)> = BTreeMap::new();
+
+        let check_all = |info: &mut Info,
+                         set_model: &BTreeSet<(Name, u32)>,
+                         map_model: &BTreeMap<(Name, u32), u32>,
+                         ms_model: &BTreeMap<(Name, u32), (u32, bool)>,
+                         rng: &mut Rng,
+                         phase: &str| {
+            // Check unscoped counts and full entry collection against reference models.
+            assert_eq!(info.wf_rec.len(), set_model.len(), "{phase}: wf_rec.len");
+            assert_eq!(info.classes.len(), map_model.len(), "{phase}: classes.len");
+
+            let mut got_set: Vec<(Name, u32)> = info.wf_rec.collect_owner_entries();
+            got_set.sort_unstable();
+            let exp_set: Vec<(Name, u32)> = set_model.iter().copied().collect();
+            assert_eq!(got_set, exp_set, "{phase}: wf_rec collect_owner_entries");
+
+            let mut got_map: Vec<(Name, u32, u32)> = info
+                .classes
+                .collect_entries()
+                .into_iter()
+                .map(|(k, o, c)| (k, o, c.out_params[0]))
+                .collect();
+            got_map.sort_unstable();
+            let exp_map: Vec<(Name, u32, u32)> = map_model.iter().map(|(&(k, o), &v)| (k, o, v)).collect();
+            assert_eq!(got_map, exp_map, "{phase}: classes collect_entries");
+
+            // Check random scopes: unscoped, empty rank slice (equal ranks -> highest owner wins),
+            // single-module, and multi-module with random rank permutations.
+            for case in 0..20 {
+                let (scope, visible_owners, rank_vec): (Option<Arc<InfoScope>>, Vec<u32>, Vec<u32>) = if case == 0 {
+                    (None, owners.clone(), Vec::new())
+                } else {
+                    let mut mods = crate::modules::Modules::empty();
+                    for &o in &owners {
+                        mods.add_module(Name(100 + o), &[], false);
+                    }
+                    let mut chosen = Vec::new();
+                    let mut imps = Vec::new();
+                    for &o in &owners {
+                        if (rng.next() & 1) == 0 {
+                            chosen.push(o);
+                            imps.push((o, false, false, true));
+                        }
+                    }
+                    let obs = mods.add_module(Name(200), &imps, false);
+                    let vis = mods.visible(obs);
+                    let current = owners[rng.range(owners.len())];
+                    // Include empty rank vector (cases 1..4) to exercise equal-rank tie-breaking by owner index.
+                    let ranks: Vec<u32> = if case < 4 {
+                        Vec::new()
+                    } else {
+                        let mut perm: Vec<u32> = (0..owners.len() as u32).collect();
+                        for i in (1..perm.len()).rev() {
+                            let j = rng.range(i + 1);
+                            perm.swap(i, j);
+                        }
+                        perm
+                    };
+                    let scope = Arc::new(InfoScope {
+                        visible: Some(vis),
+                        current,
+                        rank: crate::info::EntryRank::new(Some(current), ranks.clone().into()),
+                    });
+                    (Some(scope), chosen, ranks)
+                };
+
+                info.wf_rec.set_scope(scope.clone());
+                info.classes.set_scope(scope.clone());
+                info.method_specs.set_scope(scope.clone());
+
+                let sees = |o: u32| scope.is_none() || visible_owners.contains(&o);
+                let rank_of = |o: u32| -> u32 {
+                    if let Some(s) = &scope {
+                        if o == s.current {
+                            u32::MAX
+                        } else {
+                            rank_vec.get(o as usize).copied().unwrap_or(0)
+                        }
+                    } else {
+                        0
+                    }
+                };
+
+                let mut exp_to_vec: Vec<Name> = set_model
+                    .iter()
+                    .filter_map(|&(k, o)| sees(o).then_some(k))
+                    .collect();
+                exp_to_vec.sort_unstable();
+                exp_to_vec.dedup();
+                assert_eq!(info.wf_rec.to_vec(), exp_to_vec, "{phase}/case {case}: wf_rec.to_vec");
+
+                for &k in &keys {
+                    let exp_has = owners.iter().any(|&o| sees(o) && set_model.contains(&(k, o)));
+                    assert_eq!(info.wf_rec.contains(&k), exp_has, "{phase}/case {case}: wf_rec.contains({k:?})");
+
+                    let exp_val = owners
+                        .iter()
+                        .filter(|&&o| sees(o))
+                        .filter_map(|&o| map_model.get(&(k, o)).map(|&v| ((rank_of(o), o), v)))
+                        .max_by_key(|&(rk, _)| rk)
+                        .map(|(_, v)| v);
+                    assert_eq!(
+                        info.classes.contains_key(&k),
+                        exp_val.is_some(),
+                        "{phase}/case {case}: classes.contains_key({k:?})"
+                    );
+                    assert_eq!(
+                        info.classes.get(&k).map(|c| c.out_params[0]),
+                        exp_val,
+                        "{phase}/case {case}: classes.get({k:?})"
+                    );
+
+                    let exp_ms = owners
+                        .iter()
+                        .filter(|&&o| sees(o))
+                        .filter_map(|&o| ms_model.get(&(k, o)).map(|&v| ((rank_of(o), o), v)))
+                        .max_by_key(|&(rk, _)| rk)
+                        .map(|(_, v)| v);
+                    assert_eq!(
+                        info.method_specs.get(&k).map(|m| (m.class.0, m.private_specs)),
+                        exp_ms,
+                        "{phase}/case {case}: method_specs.get({k:?})"
+                    );
+                }
+            }
+            info.wf_rec.set_scope(None);
+            info.classes.set_scope(None);
+            info.method_specs.set_scope(None);
+        };
+
+        let mut apply_random_ops = |info: &mut Info,
+                                    set_model: &mut BTreeSet<(Name, u32)>,
+                                    map_model: &mut BTreeMap<(Name, u32), u32>,
+                                    ms_model: &mut BTreeMap<(Name, u32), (u32, bool)>,
+                                    rng: &mut Rng,
+                                    steps: usize| {
+            for step in 0..steps {
+                let k = keys[rng.range(keys.len())];
+                let o = owners[rng.range(owners.len())];
+                let op = rng.range(5);
+                match op {
+                    0 | 1 => {
+                        let exp_new = set_model.insert((k, o));
+                        let got_new = info.wf_rec.insert_in(k, o);
+                        assert_eq!(got_new, exp_new, "step {step}: wf_rec.insert_in({k:?}, {o})");
+
+                        let val = (rng.next() as u32) % 1000;
+                        let exp_old = map_model.insert((k, o), val);
+                        let got_old = info
+                            .classes
+                            .insert_in(k, ClassInfo { out_params: vec![val], out_level_params: vec![] }, o)
+                            .map(|c| c.out_params[0]);
+                        assert_eq!(got_old, exp_old, "step {step}: classes.insert_in({k:?}, {o})");
+                    }
+                    2 | 3 => {
+                        let exp_was = set_model.remove(&(k, o));
+                        let got_was = info.wf_rec.remove_in(&k, o);
+                        assert_eq!(got_was, exp_was, "step {step}: wf_rec.remove_in({k:?}, {o})");
+
+                        let exp_old = map_model.remove(&(k, o));
+                        let got_old = info.classes.remove_in(&k, o).map(|c| c.out_params[0]);
+                        assert_eq!(got_old, exp_old, "step {step}: classes.remove_in({k:?}, {o})");
+                    }
+                    _ => {
+                        let cls = (rng.next() as u32) % 500 + 1;
+                        let priv_s = (rng.next() & 1) != 0;
+                        let exp_old = ms_model.insert((k, o), (cls, priv_s));
+                        let got_old = info
+                            .method_specs
+                            .insert_in(k, crate::info::MethodSpecsAttr { class: Name(cls), private_specs: priv_s }, o)
+                            .map(|m| (m.class.0, m.private_specs));
+                        assert_eq!(got_old, exp_old, "step {step}: method_specs.insert_in({k:?}, {o})");
+                    }
+                }
+            }
+        };
+
+        let mut info = Info::default();
+        // Phase 1: populate base and serialize to flat `elab.bin`.
+        apply_random_ops(&mut info, &mut set_model, &mut map_model, &mut ms_model, &mut rng, 150);
+        check_all(&mut info, &set_model, &map_model, &ms_model, &mut rng, "pre-flat");
+
+        let dir1 = tmp_dir("model-flat");
+        info.save(&dir1, 77).unwrap();
+        assert!(Info::try_read(&dir1, 77).is_some(), "phase 1 elab.bin must pass deep validation");
+        let mut loaded = Info::read(&dir1, 77);
+        check_all(&mut loaded, &set_model, &map_model, &ms_model, &mut rng, "flat");
+
+        // Phase 2: mutate zygote overlay (including tombstones over single- and multi-owner flat keys).
+        apply_random_ops(&mut loaded, &mut set_model, &mut map_model, &mut ms_model, &mut rng, 150);
+        check_all(&mut loaded, &set_model, &map_model, &ms_model, &mut rng, "zygote");
+
+        // Phase 3: freeze into lane layer and mutate lane overlay (tombstones over zygote + flat).
+        loaded.layer_for_lane();
+        apply_random_ops(&mut loaded, &mut set_model, &mut map_model, &mut ms_model, &mut rng, 150);
+        check_all(&mut loaded, &set_model, &map_model, &ms_model, &mut rng, "lane");
+
+        // Phase 4: save merged 3-layer state and reload to verify round-trip equivalence.
+        let dir2 = tmp_dir("model-reloaded");
+        loaded.save(&dir2, 77).unwrap();
+        assert!(Info::try_read(&dir2, 77).is_some(), "phase 4 elab.bin must pass deep validation");
+        let mut reloaded = Info::read(&dir2, 77);
+        check_all(&mut reloaded, &set_model, &map_model, &ms_model, &mut rng, "reloaded");
+
+        let _ = std::fs::remove_dir_all(&dir1);
         let _ = std::fs::remove_dir_all(&dir2);
     }
 }

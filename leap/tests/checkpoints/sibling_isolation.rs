@@ -862,16 +862,31 @@ fn sibling_isolation_dep_info() {
     assert_eq!(r_j1.messages, r_j4.messages, "sib_dep_info: -j 1 and -j 4 messages must match");
 
     // Warm incremental build over cached elab.bin / lazy_deps.bin / set-data.bin.
-    std::fs::write(
-        ws_j4.join("App/WarmA.lean"),
-        "import DepA\ndef warmFooA : DepFoo := { x := 9 }\nexample : warmFooA.x = 9 := rfl\ntheorem warmWfA : depWf 0 = 1 := by simp [depWf]\n",
-    ).unwrap();
-    std::fs::write(
-        ws_j4.join("App/WarmB.lean"),
-        "import DepB\ndef warmFooB : DepFoo := { y := \"w\" }\nexample : warmFooB.y = \"w\" := rfl\ntheorem warmWfB : depWf 0 = 10 := by simp [depWf]\n",
-    ).unwrap();
+    let warm_a = "import DepA\ndef warmFooA : DepFoo := { x := 9 }\nexample : warmFooA.x = 9 := rfl\ntheorem warmWfA : depWf 0 = 1 := by simp [depWf]\n";
+    let warm_b = "import DepB\ndef warmFooB : DepFoo := { y := \"w\" }\nexample : warmFooB.y = \"w\" := rfl\ntheorem warmWfB : depWf 0 = 10 := by simp [depWf]\n";
+    std::fs::write(ws_j4.join("App/WarmA.lean"), warm_a).unwrap();
+    std::fs::write(ws_j4.join("App/WarmB.lean"), warm_b).unwrap();
     let warm = run_sibling_leap_build(&leap, &home_j4, &elan, &ws_j4, "4", "sib_dep_info/warm-j4");
     assert!(warm.artifacts.contains_key("App.WarmA") && warm.artifacts.contains_key("App.WarmB"));
+
+    // Compare the warm build's artifacts and messages for all four App modules against a fresh cold build.
+    let ws_final_cold = root.join("leap-final-cold");
+    write_ws(&ws_final_cold);
+    std::fs::write(ws_final_cold.join("App/WarmA.lean"), warm_a).unwrap();
+    std::fs::write(ws_final_cold.join("App/WarmB.lean"), warm_b).unwrap();
+    let cold_final = run_sibling_leap_build(&leap, &fresh_home("final-cold"), &elan, &ws_final_cold, "4", "sib_dep_info/final-cold");
+    for m in ["App.UseA", "App.UseB", "App.WarmA", "App.WarmB"] {
+        assert_eq!(
+            warm.artifacts.get(m),
+            cold_final.artifacts.get(m),
+            "sib_dep_info: warm vs cold artifact hash mismatch for {m}"
+        );
+        assert_eq!(
+            warm.messages.get(m),
+            cold_final.messages.get(m),
+            "sib_dep_info: warm vs cold messages mismatch for {m}"
+        );
+    }
 }
 
 // =========================================================================
