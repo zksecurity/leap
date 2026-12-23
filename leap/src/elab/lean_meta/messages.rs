@@ -1357,7 +1357,7 @@ pub(super) fn format_message<C: Core>(rt: &mut Rt<MetaHost<C>>, args: &[u64]) ->
     let mut owned = smallvec::SmallVec::<[Obj; 4]>::new();
     for (i, word) in words.iter_mut().enumerate() {
         if let Some(value) = rt.object_arg(args, i) {
-            let value = env::retain_value(rt, value)?;
+            let value = env::freeze_value(rt, value)?;
             *word = value.borrow().word();
             owned.push(value);
         }

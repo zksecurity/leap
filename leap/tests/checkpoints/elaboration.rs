@@ -1262,6 +1262,18 @@ fn open_root_renaming() {
     check_project(&[("CompPoly", include_str!("../fixtures/open_root_renaming.lean"))]);
 }
 
+/// A comparison of closed terms that ran an instance search is not reused where the local instances differ.
+#[test]
+fn comparisons_with_instance_searches_follow_the_local_instances() {
+    check_project(&[("CompPoly", include_str!("../fixtures/instance_search_in_a_comparison.lean"))]);
+}
+
+/// A comparison's results end with its call in the caches of every setting, those the call switches to among them.
+#[test]
+fn comparisons_forget_an_earlier_calls_results_in_every_setting() {
+    check_project(&[("Aeneas", include_str!("../fixtures/comparison_cache_sets.lean"))]);
+}
+
 /// Native Meta and simp entries take over environment additions and erasures a metaprogram made in the same command.
 #[test]
 fn metaprogram_environment_overlay_reaches_native_meta_and_simp() {
