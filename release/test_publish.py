@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -33,8 +34,9 @@ match args[:2]:
                        "files": sorted(f.name for f in files)}; save()
     case ["release", "delete"]: del db[args[2]]; save()
     case ["release", "edit"]:
-        if (S / "fail-edit").exists() and (S / "fail-edit").read_text() == args[2]: sys.exit("no network")
-        db[args[2]].update(draft=False, latest="--latest=true" in args); save()
+        if (S / "fail-edit").exists() and f"{args[2]} {args[5]}" in (S / "fail-edit").read_text().splitlines(): sys.exit("no network")
+        db[args[2]].update(draft="--draft=true" in args, latest="--latest=true" in args); save()
+        if (S / "kill-at").exists() and (S / "kill-at").read_text() == args[2]: os.kill(os.getppid(), int((S / "signal").read_text()))
     case ["release", "view"]: print(json.dumps({"assets": [{"name": n} for n in db[args[2]]["files"]]}))
     case ["release", "download"]:
         for f in (S / "assets" / args[2]).iterdir():
@@ -126,7 +128,15 @@ class Publish(unittest.TestCase):
         status, err = self.publish(*builds)
         self.assertEqual(status, 1, err)
         self.assertIn(why, err)
-        self.assertEqual((self.releases(), (self.state / "pr").exists(), list(self.out.glob("*"))), ({}, False, []))
+        self.assertEqual((self.releases(), (self.state / "pr").exists(), self.left()), ({}, False, []))
+
+    def left(self) -> list[str]:
+        return sorted(p.name for p in self.out.iterdir() if p.name != ".lock")
+
+    def pushed(self, message: str) -> None:
+        """The checkout's changes on origin's main."""
+        self.git("commit", "-qam", message)
+        self.git("push", "-q", "origin", "main")
 
     def test_every_lean_version_becomes_public_and_listed_together(self) -> None:
         arm = self.build(self.main, "4.37.0", "linux-aarch64")
@@ -162,6 +172,7 @@ class Publish(unittest.TestCase):
 
     def test_a_missing_changelog_section_stops_both(self) -> None:
         self.write("CHANGELOG.md", "# Changelog\n\n## 4.37-0.15\n\n- Fast.\n\n## 4.36-0.15\n\n## 4.37-0.14\n\n- Old.\n")
+        self.pushed("a section without a word")
         self.refused("CHANGELOG.md has no section 4.36-0.15", self.b36, self.b37)
 
     def test_a_tag_of_another_commit_stops_both(self) -> None:
@@ -174,19 +185,63 @@ class Publish(unittest.TestCase):
             f.write(b"x")
         self.refused("sha256sum", self.b36, self.b37)
 
-    def test_a_run_after_a_failure_between_the_two_goes_on(self) -> None:
-        (self.state / "fail-edit").write_text("4.37-0.15")
-        self.assertEqual(self.publish(self.b36, self.b37)[0], 1)
-        self.assertEqual({t: r["draft"] for t, r in self.releases().items()}, {"4.36-0.15": False, "4.37-0.15": True})
+    def drafts(self) -> dict[str, bool]:
+        return {t: r["draft"] for t, r in self.releases().items()}
+
+    def finishes(self) -> None:
+        """A run after a failure publishes both, and lists them."""
+        self.assertEqual(self.publish(self.b36, self.b37), (0, "release/publish.py: waiting for pull request #9 to merge the lists of releases\n"))
+        self.assertEqual(self.drafts(), {"4.36-0.15": False, "4.37-0.15": False})
+        self.assertIn("4.36-0.15 maintenance\n4.37.0 4.37-0.15 active", self.listed())
+        self.assertEqual(self.left(), ["4.36-0.15", "4.37-0.15"])
+
+    def test_when_the_second_cannot_be_public_the_first_is_a_draft_again(self) -> None:
+        (self.state / "fail-edit").write_text("4.37-0.15 --draft=false")
+        status, err = self.publish(self.b36, self.b37)
+        self.assertEqual((status, self.drafts(), self.left()), (1, {"4.36-0.15": True, "4.37-0.15": True}, []))
+        self.assertIn("none is public", err)
         self.assertNotIn("0.15", self.listed())
         (self.state / "fail-edit").unlink()
-        self.assertEqual(self.publish(self.b36, self.b37)[0], 0)
-        self.assertEqual({t: r["draft"] for t, r in self.releases().items()}, {"4.36-0.15": False, "4.37-0.15": False})
-        self.assertIn("4.36-0.15 maintenance\n4.37.0 4.37-0.15 active", self.listed())
+        self.finishes()
+
+    def test_a_first_release_that_stays_public_is_named_and_a_second_run_finishes(self) -> None:
+        (self.state / "fail-edit").write_text("4.37-0.15 --draft=false\n4.36-0.15 --draft=true")
+        status, err = self.publish(self.b36, self.b37)
+        self.assertEqual((status, self.drafts()), (1, {"4.36-0.15": False, "4.37-0.15": True}))
+        self.assertIn("4.36-0.15 may be public on GitHub: run this again", err)
+        (self.state / "fail-edit").unlink()
+        self.finishes()
+
+    def test_a_stop_or_a_kill_between_the_two(self) -> None:
+        # A stop waits until both are public; a kill (a lost host) leaves the first one, and the next run finishes.
+        for sent, status, first_run in ((signal.SIGTERM, 143, False), (signal.SIGKILL, -9, True)):
+            with self.subTest(sent=sent):
+                self.doCleanups()
+                self.setUp()
+                (self.state / "kill-at").write_text("4.36-0.15")
+                (self.state / "signal").write_text(str(int(sent)))
+                self.assertEqual(self.publish(self.b36, self.b37)[0], status)
+                self.assertEqual(self.drafts(), {"4.36-0.15": False, "4.37-0.15": first_run})
+                self.assertNotIn("0.15", self.listed())
+                (self.state / "kill-at").unlink()
+                self.finishes()
+
+    def test_the_maintained_versions_are_origin_mains(self) -> None:
+        self.write("release/old-branches.txt", "")
+        self.refused("this checkout is not origin/main's in release/old-branches.txt", self.b37)
+        self.git("checkout", "-q", "release/old-branches.txt")
+        # main gained an older line since this checkout.
+        self.git("switch", "-qc", "newer")
+        self.write("release/old-branches.txt", "lean-4.36\nlean-4.35\n")
+        self.git("commit", "-qam", "one more")
+        self.git("push", "-q", "origin", "newer:main")
+        self.git("switch", "-q", "main")
+        self.refused("this checkout is not origin/main's in release/old-branches.txt", self.b36, self.b37)
 
     def test_a_published_tag_with_other_files_is_refused(self) -> None:
         self.assertEqual(self.publish(self.b36, self.b37)[0], 0)
-        shutil.rmtree(self.out)
+        self.git("fetch", "-q", "origin")
+        self.git("reset", "-q", "--hard", "origin/main")
         (self.b36 / "build.json").write_text(json.dumps({"environment": {"SOURCE_DATE_EPOCH": "1"}}))
         status, err = self.publish(self.b36, self.b37)
         self.assertEqual(status, 1)
