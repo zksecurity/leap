@@ -1313,6 +1313,13 @@ pub trait Host: Sized {
     fn resolve(_: &mut Rt<Self>, _f: u32) -> R<bool> {
         Ok(false)
     }
+    /// Redirect a partial application's target function when creating a closure (`Expr.pap` /
+    /// `partial_application`) so hosts running isolated environment scopes can bind the target
+    /// (and its unreachable callees) to that scope before the closure escapes.
+    #[inline(always)]
+    fn bind_closure_target(_: &mut Rt<Self>, g: u32) -> R<u32> {
+        Ok(g)
+    }
     /// Resolve an `@[export]` C symbol scoped to the current module's visible imports:
     /// `None` means `sym` is not a loaded Lean `@[export]` symbol (fall back to process `dlsym`),
     /// `Some(addr)` is authoritative (`Some(Some(p))` = visible export address, `Some(None)` = hidden).
@@ -2976,6 +2983,7 @@ impl<H: Host> Rt<H> {
 
     /// A closure of `g` with the owned arguments `args` (the IR's `pap`).
     pub(crate) fn partial_application(&mut self, g: u32, args: &[u64]) -> R<u64> {
+        let g = H::bind_closure_target(self, g)?;
         // A function whose IR the runtime lacks is the host's to resolve, as for a call.
         let arity = match self.arity(g) {
             Some(arity) => arity,
@@ -4434,6 +4442,7 @@ impl<H: Host> Rt<H> {
 
     #[inline(never)]
     fn op_pap(&mut self, g: u32, fp: *mut u64, fields: &[u32]) -> R<u64> {
+        let g = H::bind_closure_target(self, g)?;
         // A function whose IR the runtime lacks is the host's to resolve, as for a call.
         let arity = match self.arity(g) {
             Some(arity) => arity,
