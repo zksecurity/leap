@@ -848,27 +848,58 @@ impl Meta {
     }
     /// The constant named `n` loaded in module `m`'s import closure `loaded` (preferring one visible whole in
     /// `visible`, then visible as axiom, then any loaded copy, breaking multi-copy ties by `m`'s import rank).
+    fn select_loaded_copy(
+        &self,
+        modules: &Modules,
+        loaded: &ModuleSet,
+        visible: Option<&ModuleSet>,
+        rank: &[u32],
+        copies: &[u32],
+    ) -> Option<usize> {
+        let mut best: Option<(u8, usize)> = None;
+        for &raw in copies {
+            let j = raw as usize;
+            if !loaded.contains(modules.of_const(j)) {
+                continue;
+            }
+            let tier = match visible.and_then(|v| modules.seen_as(v, j, || false)) {
+                Some(false) => 2u8,
+                Some(true) => 1u8,
+                None => 0u8,
+            };
+            if best.is_none_or(|(bt, bi)| {
+                tier.cmp(&bt).then_with(|| cmp_copy_rank(&self.st.names, modules, rank, j, bi)).is_gt()
+            }) {
+                best = Some((tier, j));
+            }
+        }
+        best.map(|(_, j)| j)
+    }
+
+    /// The constant named `n` loaded in module `m`'s import closure `loaded` (preferring one visible whole in
+    /// `visible`, then visible as axiom, then any loaded copy, breaking multi-copy ties by `m`'s import rank and
+    /// module name so selection does not depend on parallel build completion order).
     pub(crate) fn loaded_copy_in(&self, m: u32, loaded: &ModuleSet, visible: &ModuleSet, n: Name) -> Option<usize> {
         let modules = self.modules.as_ref()?;
         let i = self.env.index_of(n)?;
         if let Some(copies) = self.env.copies(n) {
-            let loaded_copies: Vec<usize> = copies.iter().map(|&j| j as usize)
-                .filter(|&j| loaded.contains(modules.of_const(j)))
-                .collect();
-            if loaded_copies.len() <= 1 {
-                return loaded_copies.into_iter().next();
+            let mut single = None;
+            let mut count = 0usize;
+            for &raw in copies {
+                let j = raw as usize;
+                if loaded.contains(modules.of_const(j)) {
+                    single = Some(j);
+                    count += 1;
+                    if count > 1 {
+                        break;
+                    }
+                }
+            }
+            if count <= 1 {
+                return single;
             }
             let rank = modules.import_rank(m);
-            let ranked = |j: usize| rank.get(modules.of_const(j) as usize).map_or(0, |&r| r.wrapping_add(1));
-            let score = |j: usize| {
-                let vis_tier = match modules.seen_as(visible, j, || false) {
-                    Some(false) => 2u8,
-                    Some(true) => 1u8,
-                    None => 0u8,
-                };
-                (vis_tier, ranked(j))
-            };
-            loaded_copies.into_iter().max_by_key(|&j| score(j))
+            self.select_loaded_copy(modules, loaded, Some(visible), &rank, copies)
         } else if loaded.contains(modules.of_const(i)) {
             Some(i)
         } else {
@@ -877,16 +908,41 @@ impl Meta {
     }
 
     /// The constant named `n` the current module's environment has, of a module in its whole import closure or the
-    /// module itself (Lean's import loads them all, its realizations found there): the one it resolves `n` to when
-    /// that one, else the one latest in its import order.
+    /// module itself (Lean's import loads them all, its realizations found there), chosen deterministically by
+    /// visibility tier, import rank, and module name regardless of parallel build order.
     pub fn loaded_copy(&self, n: Name) -> Option<usize> {
         let i = self.env.index_of(n)?;
-        if self.loads_const(i) {
+        let (Some(modules), Some(loaded)) = (self.modules.as_ref(), self.loaded.as_ref()) else {
             return Some(i);
+        };
+        let Some(copies) = self.env.copies(n) else {
+            return loaded.contains(modules.of_const(i)).then_some(i);
+        };
+        let mut single = None;
+        let mut count = 0usize;
+        for &raw in copies {
+            let j = raw as usize;
+            if loaded.contains(modules.of_const(j)) {
+                single = Some(j);
+                count += 1;
+                if count > 1 {
+                    break;
+                }
+            }
         }
-        let ms = self.modules.as_ref();
-        let ranked = |j: usize| ms.and_then(|ms| self.import_rank.get(ms.of_const(j) as usize)).map_or(0, |&r| r.wrapping_add(1));
-        self.env.copies(n)?.iter().map(|&j| j as usize).filter(|&j| self.loads_const(j)).max_by_key(|&j| ranked(j))
+        if count <= 1 {
+            return single;
+        }
+        let computed_rank;
+        let rank: &[u32] = if !self.import_rank.is_empty() {
+            &self.import_rank
+        } else if let Some(cur) = modules.current {
+            computed_rank = modules.import_rank(cur);
+            &computed_rank
+        } else {
+            &[]
+        };
+        self.select_loaded_copy(modules, loaded, self.visible_constants.as_ref(), rank, copies)
     }
     /// Whether the module loads module `m`'s data.
     pub(crate) fn loads_module_data(&self, m: u32) -> bool {

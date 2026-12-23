@@ -354,15 +354,19 @@ impl Meta {
     /// a nonempty set on fresh caches (`withFreshCache`), whose answers stay inside. The set enters as a hash of its
     /// sorted variables, above the flags' bits.
     pub(crate) fn synth_cache_flags(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
         let flags = u64::from(self.opts.synth_options_key()) << 1 | u64::from(self.public_scope());
-        if self.zeta_delta_set.is_empty() {
+        if self.zeta_delta_set.is_empty() && self.opts.synth_max_size == 128 {
             return flags;
         }
-        let mut set: Vec<u32> = self.zeta_delta_set.iter().copied().collect();
-        set.sort_unstable();
         let mut h = rustc_hash::FxHasher::default();
-        std::hash::Hash::hash(&set, &mut h);
-        flags | (std::hash::Hasher::finish(&h) | 1) << 17
+        (flags, self.opts.synth_max_size).hash(&mut h);
+        if !self.zeta_delta_set.is_empty() {
+            let mut set: Vec<u32> = self.zeta_delta_set.iter().copied().collect();
+            set.sort_unstable();
+            set.hash(&mut h);
+        }
+        flags | (h.finish() | 1) << 17
     }
 
     /// Whether something running collects dependencies: a search, or a comparison whose result is kept.

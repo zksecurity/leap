@@ -353,7 +353,7 @@ impl Meta {
                     toks.extend_from_slice(inst.priority.words());
                 }
                 crate::info::InstanceScopeAction::Erase(n) => {
-                    toks.extend([3, n.0]);
+                    toks.extend([3, event.after as u32, n.0]);
                 }
                 crate::info::InstanceScopeAction::View(_) => {
                     has_view = true;
