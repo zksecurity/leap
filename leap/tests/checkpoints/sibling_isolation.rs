@@ -1067,6 +1067,147 @@ fn sibling_isolation_env_ext_isolated_scope_precompiled() {
     });
 }
 
+/// Closures created inside an isolated `importModules` scope (e.g. `loadExts := true`
+/// initializers storing a closure into a shared `IO.Ref`, including nested closures, uncalled
+/// helpers, `[init]` refs, and workspace build modules) must keep their creation scope's callees
+/// after leaving the isolated scope, even when those callees collide across unrelated sibling
+/// dependencies and are not imported by the caller (#635).
+#[test]
+fn sibling_isolation_escaping_closure() {
+    let fixture = Project::temporary("sib_escape_closure");
+    let root = &fixture.0;
+    let (leap, home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+
+    let dep_lakefile = "name = \"dep_esc\"\ndefaultTargets = [\"Dep\"]\n\n[[lean_lib]]\nname = \"Dep\"\nglobs = [\"Dep.+\"]\n";
+    let app_lakefile = "name = \"app\"\ndefaultTargets = [\"App\"]\n\n[[require]]\nname = \"dep_esc\"\npath = \"packages/dep_esc\"\n\n[[lean_lib]]\nname = \"App\"\nglobs = [\"App.+\"]\n";
+    let dep_shared = concat!(
+        "import Lean\n",
+        "initialize hookRef : IO.Ref (Nat → Nat) ← IO.mkRef id\n",
+        "initialize nestedRef : IO.Ref (Nat → Nat → Nat) ← IO.mkRef (fun x y => x + y)\n",
+    );
+    let dep_target = concat!(
+        "import Dep.Shared\n",
+        "initialize targetLocalRef : IO.Ref Nat ← IO.mkRef 5\n",
+        "def onlyInTarget (x : Nat) : Nat := x + 3\n",
+        "def targetHelper (x : Nat) : Nat := onlyInTarget x + 41\n",
+        "initialize do\n",
+        "  let base ← targetLocalRef.get\n",
+        "  hookRef.set (fun x => targetHelper x + base + unsafe (unsafeBaseIO targetLocalRef.get))\n",
+        "  nestedRef.set (fun x => fun y => targetHelper (x + y))\n",
+    );
+    let dep_target2 = concat!(
+        "import Dep.Shared\n",
+        "def targetHelper (x : Nat) : Nat := x + 99\n",
+        "initialize do\n",
+        "  hookRef.set (fun x => targetHelper x)\n",
+        "  nestedRef.set (fun x => fun y => targetHelper (x + y))\n",
+    );
+    let app_local_target = concat!(
+        "import Dep.Shared\n",
+        "def localBuildHelper (x : Nat) : Nat := x + 7\n",
+        "initialize\n  hookRef.set (fun x => localBuildHelper x)\n",
+    );
+    let app_keep = "import Dep.Target\nimport App.LocalTarget\ndef keepDummy : Nat := 0\n";
+    let app_keep2 = "import Dep.Target2\ndef keepDummy2 : Nat := 0\n";
+    let app_wave0 = "import Dep.Shared\ndef wave0Dummy : Nat := 0\n";
+    let app_use = concat!(
+        "import Lean\n",
+        "import App.Wave0\n",
+        "open Lean Elab Term\n",
+        "elab \"run_escaped%\" : term => do\n",
+        "  unsafe enableInitializersExecution\n",
+        "  let _env1 ← importModules #[{ module := `Dep.Target }] {} (loadExts := true)\n",
+        "  let f1 ← hookRef.get\n",
+        "  let n1 ← nestedRef.get\n",
+        "  unsafe enableInitializersExecution\n",
+        "  let _env2 ← importModules #[{ module := `Dep.Target2 }] {} (loadExts := true)\n",
+        "  let f2 ← hookRef.get\n",
+        "  let n2 ← nestedRef.get\n",
+        "  unsafe enableInitializersExecution\n",
+        "  let _env3 ← importModules #[{ module := `App.LocalTarget }] {} (loadExts := true)\n",
+        "  let f3 ← hookRef.get\n",
+        "  let g1 := n1 1\n",
+        "  let g2 := n2 1\n",
+        "  return mkNatLit (f1 1 + f2 1 + f3 1 + g1 2 + g2 2)\n",
+        "def resEscaped : Nat := run_escaped%\n",
+        "example : resEscaped = 312 := rfl\n",
+    );
+
+    let write_ws = |dir: &std::path::Path| {
+        std::fs::create_dir_all(dir.join("packages/dep_esc/Dep")).unwrap();
+        std::fs::create_dir_all(dir.join("App")).unwrap();
+        for (rel, src) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+            ("lakefile.toml", app_lakefile),
+            ("packages/dep_esc/lakefile.toml", dep_lakefile),
+            ("packages/dep_esc/Dep/Shared.lean", dep_shared),
+            ("packages/dep_esc/Dep/Target.lean", dep_target),
+            ("packages/dep_esc/Dep/Target2.lean", dep_target2),
+            ("App/LocalTarget.lean", app_local_target),
+            ("App/Keep.lean", app_keep),
+            ("App/Keep2.lean", app_keep2),
+            ("App/Wave0.lean", app_wave0),
+            ("App/Use.lean", app_use),
+        ] {
+            std::fs::write(dir.join(rel), src).unwrap();
+        }
+    };
+
+    // Stock Lean builds Dep (via Keep/Keep2) and App.LocalTarget, then App.Use.
+    let ws_stock = root.join("stock");
+    write_ws(&ws_stock);
+    let lake = elan.join("toolchains").join(toolchain).join("bin/lake");
+    for args in [&["build", "App.Keep", "App.Keep2", "App.LocalTarget"][..], &["build", "App.Use"][..]] {
+        let mut stock_cmd = Command::new(&lake);
+        stock_cmd
+            .current_dir(&ws_stock)
+            .args(args)
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        let out = run_fixture_command(&mut stock_cmd);
+        assert!(
+            out.status.success(),
+            "sib_escape_closure: stock lake {:?} failed\nstdout:\n{}\nstderr:\n{}",
+            args,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    // Leap: first build App.Keep/App.Keep2/App.LocalTarget to populate dep_esc and App.LocalTarget,
+    // then rebuild App.Keep/App.Keep2/App.Wave0/App.Use in one process so Dep.Target, Dep.Target2,
+    // and workspace module App.LocalTarget are all loaded in the lane before App.Use runs.
+    let ws_leap = root.join("leap");
+    write_ws(&ws_leap);
+    let mut step1 = Command::new(&leap);
+    step1
+        .current_dir(&ws_leap)
+        .args(["build", "App.Keep", "App.Keep2", "App.LocalTarget"])
+        .env("HOME", &home)
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
+        .env("LEAP_BUILD_LANES", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH")
+        .env_remove("LEAP_BUILD_CACHE");
+    let out1 = run_fixture_command(&mut step1);
+    assert!(
+        out1.status.success(),
+        "sib_escape_closure: leap dep build failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out1.stdout),
+        String::from_utf8_lossy(&out1.stderr),
+    );
+    std::fs::write(ws_leap.join("App/Keep.lean"), format!("{app_keep}def keepBump : Nat := 1\n")).unwrap();
+    std::fs::write(ws_leap.join("App/Keep2.lean"), format!("{app_keep2}def keepBump2 : Nat := 1\n")).unwrap();
+    std::fs::write(ws_leap.join("App/Wave0.lean"), format!("{app_wave0}def wave0Bump : Nat := 1\n")).unwrap();
+    let res = run_sibling_leap_build(&leap, &home, &elan, &ws_leap, "1", "sib_escape_closure/j1");
+    assert!(res.artifacts.contains_key("App.Use"));
+}
+
 #[test]
 fn sibling_isolation_simproc() {
     check_sibling_isolation(&SiblingCase {
