@@ -57,6 +57,25 @@ An undo that selects an authorized exact match can use its existing slot. A sour
 
 For example, a changed doc string can require a new outer artifact yet yield the same committed section on that clean input. A later build can match the new artifact's kernel input to the installed section by the full comparison in step 3. A changed external file with identical source and imports can also propose the same name, yet produce a different section. Each such miss takes the ordinary path, potentially on every edit of that file. Exercise both cases, including removal and restoration of the external file.
 
+### Cost of a name collision
+
+For a comment or doc string edit, the token digest often proposes the name of the revision in the whole image. The ordinary source check still misses, even on a digits-only edit that will reproduce the entire artifact. Reject that image before starting work when the collision is known. Keep the best ordinary compatible prefix available across renewals. It must omit every occupied binding that requires a fresh registration. If none qualifies, start with the dependency image. Continue normal prefix capture there. Never extend the rejected input with a second copy under the same name.
+
+Count one decline per rejected image. For each replacement input, take the union of the workspace imports needed by the edited modules, other rebuilt modules and exact repacks. Subtract the modules being checked and the compatible sections already installed in that input. Shared ancestors cost one replay each, even if several names collide. Count any work discarded on a late decline separately. Measure loading the replacement, replay, repacks, image publication and the following dependent edit. A decline loses the whole image's potential saving. It adds no replays over the ordinary plan when both use the same prefix and need the same sections.
+
+These are counts from the named library targets of Clean (179 workspace modules) and Strata (863). They assume a dependency image with no workspace slots. The last column includes the root and assumes every dependent needs a fresh check.
+
+| Edited module | Imports replayed for the edit alone | Downstream checks if all repack | Unchanged sections replayed if all repack |
+|---|---:|---:|---:|
+| Clean.Utils.Bits | 5 | 50 | 128 |
+| Clean.Gadgets.Keccak.KeccakRound | 68 | 5 | 173 |
+| Strata.Languages.Core.Logic.TraceInterpUsingDenote | 86 | 61 | 801 |
+| Strata.Languages.Core.PipelineUnitChain | 464 | 6 | 856 |
+
+At the illustrative [13 ms per section](edit-base.md), the first column of counts ranges from 65 ms to about 6 s. A covering ordinary prefix can reduce it to zero. Use actual counts and paired timings for each target set. Module sizes, partial images and the ordinary plan's baseline substitutions matter.
+
+Separate two exact-build costs. When the ordinary build checks a dependent again, its proposed name must also be free. If a manifest-only refresh is available, count the imports it needs, including acceptance of the original authorized kernel section, but no new registration for checking that dependent. Charge the candidate for every refresh it turns into a check. A source digest covering the comment can force that change throughout the graph even on a digits-only repeat. The token digest can preserve those refreshes, at the cost of the occupied name on the edited module.
+
 ## Sessions and queries
 
 Keep the image input behind a build-side interface. Outside a module or root view allow only the administrative operations needed to load, register, import, freeze in memory, start sessions and shut down. Never answer a declaration or reduction query there. `ModuleViews::visible` permits a missing current view or owner. Require the ordinary complete bootstrap with all declarations owned and keep every installed owner intact.
