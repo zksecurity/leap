@@ -4512,63 +4512,80 @@ private theorem copies_index_lookup {mv : parse.views.ModuleViews} {display : U3
     cases Result.ok_injective hexp
     exact hget
 
-private theorem select_loop_mem (mv : parse.views.ModuleViews) (t : term.Terms) (env1 : env.Environment)
+namespace EnterViewProof
+
+theorem select_loop_mem_vis (mv : parse.views.ModuleViews) (t : term.Terms) (env1 : env.Environment)
     (display : U32) (copies : alloc.vec.Vec U32) :
     ∀ (ranks : Option (alloc.vec.Vec Usize)) (chosen : Option U32) (i : Usize)
       (r : core.result.Result (Option U32) (error_ast.Error error.Diagnostic))
       (ranks' : Option (alloc.vec.Vec Usize)),
       parse.views.ModuleViews.select_loop mv t env1 display ranks copies chosen i =
         Result.ok (r, ranks') →
-      (∀ c, chosen = some c → c ∈ copies.val) →
-      ∀ c, r = core.result.Result.Ok (some c) → c ∈ copies.val := by
+      (∀ c, chosen = some c → c ∈ copies.val ∧ parse.views.ModuleViews.visible mv c = Result.ok true) →
+      ∀ c, r = core.result.Result.Ok (some c) →
+        c ∈ copies.val ∧ parse.views.ModuleViews.visible mv c = Result.ok true := by
   partial_induct parse.views.ModuleViews.select_loop
   intro loop ih ranks chosen i r ranks' h hinv c hres
   dsimp only at h
   split at h
-  · obtain ⟨c0, hc0raw, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
+  · obtain ⟨c0, hc0raw, h⟩ := bind_eq_ok h
     have hc0 : alloc.vec.Vec.index_usize copies i = Result.ok c0 := by
-      simp only [alloc.vec.Vec.index_slice_index] at hc0raw
-      exact hc0raw
-    obtain ⟨i2, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-    obtain ⟨b, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
+      simp only [alloc.vec.Vec.index_slice_index] at hc0raw; exact hc0raw
+    obtain ⟨i2, -, h⟩ := bind_eq_ok h
+    obtain ⟨b, hb, h⟩ := bind_eq_ok h
     have hmem : c0 ∈ copies.val := by
       obtain ⟨hbound, hval⟩ := Leap.Refinement.Models.vec_index_val hc0
       exact hval ▸ List.getElem_mem hbound
-    by_cases hb : b = true
-    · simp only [hb, ↓reduceIte] at h
+    by_cases hbt : b = true
+    · simp only [hbt, ↓reduceIte] at h
+      have hvis : parse.views.ModuleViews.visible mv c0 = Result.ok true := hbt ▸ hb
       cases chosen with
       | none =>
-        exact ih ranks (some c0) i2 r ranks' h
-          (fun c' hc' => by cases hc'; exact hmem) c hres
+        exact ih ranks (some c0) i2 r ranks' h (fun c' hc' => by cases hc'; exact ⟨hmem, hvis⟩) c hres
       | some prev =>
-        obtain ⟨b1, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
+        obtain ⟨b1, -, h⟩ := bind_eq_ok h
         by_cases hb1 : b1 = true
         · simp only [hb1, ↓reduceIte] at h
-          obtain ⟨b2, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
+          obtain ⟨b2, -, h⟩ := bind_eq_ok h
           by_cases hb2 : b2 = true
           · simp only [hb2, ↓reduceIte] at h
-            obtain ⟨ranks1, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-            iterate 4 obtain ⟨_, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
+            obtain ⟨ranks1, -, h⟩ := bind_eq_ok h
+            iterate 4 obtain ⟨_, -, h⟩ := bind_eq_ok h
             split at h
-            · exact ih ranks1 (some c0) i2 r ranks' h
-                (fun c' hc' => by cases hc'; exact hmem) c hres
+            · exact ih ranks1 (some c0) i2 r ranks' h (fun c' hc' => by cases hc'; exact ⟨hmem, hvis⟩) c hres
             · exact ih ranks1 (some prev) i2 r ranks' h hinv c hres
           · simp only [hb2] at h
-            exact ih ranks (some c0) i2 r ranks' h
-              (fun c' hc' => by cases hc'; exact hmem) c hres
+            exact ih ranks (some c0) i2 r ranks' h (fun c' hc' => by cases hc'; exact ⟨hmem, hvis⟩) c hres
         · simp only [hb1] at h
-          obtain ⟨b2, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
+          obtain ⟨b2, -, h⟩ := bind_eq_ok h
           by_cases hb2 : b2 = true
           · simp only [hb2, ↓reduceIte] at h
             exact ih ranks (some prev) i2 r ranks' h hinv c hres
           · simp only [hb2] at h
-            iterate 8 obtain ⟨_, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
+            iterate 8 obtain ⟨_, -, h⟩ := bind_eq_ok h
             obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
             cases hres
-    · simp only [hb] at h
+    · simp only [hbt] at h
       exact ih ranks chosen i2 r ranks' h hinv c hres
   · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     exact hinv c (by injection hres)
+
+theorem select_one_mem_vis {mv : parse.views.ModuleViews} {t : term.Terms} {ev : env.Environment}
+    {display : U32} {ranks ranks' : Option (alloc.vec.Vec Usize)}
+    {r : core.result.Result (Option U32) (error_ast.Error error.Diagnostic)}
+    (hcall : parse.views.ModuleViews.select mv t ev display ranks = Result.ok (r, ranks')) :
+    ∀ chosen, r = .Ok (some chosen) →
+      ∃ cs, lookupCopiesMap mv.copies display = Result.ok (some cs) ∧
+        chosen ∈ cs.val ∧ parse.views.ModuleViews.visible mv chosen = Result.ok true := by
+  unfold parse.views.ModuleViews.select at hcall
+  obtain ⟨copies, hidx, hcall⟩ := bind_eq_ok hcall
+  have hlookup := copies_index_lookup hidx
+  intro chosen hres
+  obtain ⟨hmem, hvis⟩ := select_loop_mem_vis mv t ev display copies ranks none 0#usize r ranks'
+    hcall (fun _ hc => by cases hc) chosen hres
+  exact ⟨copies, hlookup, hmem, hvis⟩
+
+end EnterViewProof
 
 /-- View helper V3c (`ModuleViews.select`): read-only deterministic selection of the visible copy
 for one repeated display name `display`, using `subsumes` and `canonical_ranks`, preserving the
@@ -4580,13 +4597,9 @@ theorem select_one_sim {mv : parse.views.ModuleViews} {t : term.Terms} {ev : env
       ∀ h ∈ cs.val, h.val < arenaLen ev.names)
     (hcall : parse.views.ModuleViews.select mv t ev display ranks = .ok (r, ranks')) :
     ∀ chosen, r = .Ok (some chosen) → chosen.val < arenaLen ev.names := by
-  unfold parse.views.ModuleViews.select at hcall
-  obtain ⟨copies, hidx, hcall⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hcall
-  have hlookup := copies_index_lookup hidx
   intro chosen hres
-  exact hcopies display copies hlookup chosen
-    (select_loop_mem mv t ev display copies ranks none 0#usize r ranks' hcall
-      (fun c hc => by cases hc) chosen hres)
+  obtain ⟨copies, lookup, member, _⟩ := EnterViewProof.select_one_mem_vis hcall chosen hres
+  exact hcopies display copies lookup chosen member
 
 /-- The `select_all` loop returns its input views unchanged. -/
 private theorem select_all_loop_frame (views : parse.views.ModuleViews) (terms : term.Terms)
@@ -5951,85 +5964,6 @@ theorem restore_partial_definitions_full {mv mv' : parse.views.ModuleViews}
   exact ⟨hsim.2.2.2.1, hnd, hsim.2.2.1, hj, hlen, hsim.2.2.2.2, rfl⟩
 
 /-! ### 5. Full `select_all` spec (`local` displayRouting + field frame) -/
-
-theorem select_loop_mem_vis (mv : parse.views.ModuleViews) (t : term.Terms) (env1 : env.Environment)
-    (display : U32) (copies : alloc.vec.Vec U32) :
-    ∀ (ranks : Option (alloc.vec.Vec Usize)) (chosen : Option U32) (i : Usize)
-      (r : core.result.Result (Option U32) (error_ast.Error error.Diagnostic))
-      (ranks' : Option (alloc.vec.Vec Usize)),
-      parse.views.ModuleViews.select_loop mv t env1 display ranks copies chosen i =
-        Result.ok (r, ranks') →
-      (∀ c, chosen = some c → c ∈ copies.val ∧ parse.views.ModuleViews.visible mv c = Result.ok true) →
-      ∀ c, r = core.result.Result.Ok (some c) →
-        c ∈ copies.val ∧ parse.views.ModuleViews.visible mv c = Result.ok true := by
-  partial_induct parse.views.ModuleViews.select_loop
-  intro loop ih ranks chosen i r ranks' h hinv c hres
-  dsimp only at h
-  split at h
-  · obtain ⟨c0, hc0raw, h⟩ := bind_eq_ok h
-    have hc0 : alloc.vec.Vec.index_usize copies i = Result.ok c0 := by
-      simp only [alloc.vec.Vec.index_slice_index] at hc0raw; exact hc0raw
-    obtain ⟨i2, -, h⟩ := bind_eq_ok h
-    obtain ⟨b, hb, h⟩ := bind_eq_ok h
-    have hmem : c0 ∈ copies.val := by
-      obtain ⟨hbound, hval⟩ := Leap.Refinement.Models.vec_index_val hc0
-      exact hval ▸ List.getElem_mem hbound
-    by_cases hbt : b = true
-    · simp only [hbt, ↓reduceIte] at h
-      have hvis : parse.views.ModuleViews.visible mv c0 = Result.ok true := hbt ▸ hb
-      cases chosen with
-      | none =>
-        exact ih ranks (some c0) i2 r ranks' h (fun c' hc' => by cases hc'; exact ⟨hmem, hvis⟩) c hres
-      | some prev =>
-        obtain ⟨b1, -, h⟩ := bind_eq_ok h
-        by_cases hb1 : b1 = true
-        · simp only [hb1, ↓reduceIte] at h
-          obtain ⟨b2, -, h⟩ := bind_eq_ok h
-          by_cases hb2 : b2 = true
-          · simp only [hb2, ↓reduceIte] at h
-            obtain ⟨ranks1, -, h⟩ := bind_eq_ok h
-            iterate 4 obtain ⟨_, -, h⟩ := bind_eq_ok h
-            split at h
-            · exact ih ranks1 (some c0) i2 r ranks' h (fun c' hc' => by cases hc'; exact ⟨hmem, hvis⟩) c hres
-            · exact ih ranks1 (some prev) i2 r ranks' h hinv c hres
-          · simp only [hb2] at h
-            exact ih ranks (some c0) i2 r ranks' h (fun c' hc' => by cases hc'; exact ⟨hmem, hvis⟩) c hres
-        · simp only [hb1] at h
-          obtain ⟨b2, -, h⟩ := bind_eq_ok h
-          by_cases hb2 : b2 = true
-          · simp only [hb2, ↓reduceIte] at h
-            exact ih ranks (some prev) i2 r ranks' h hinv c hres
-          · simp only [hb2] at h
-            iterate 8 obtain ⟨_, -, h⟩ := bind_eq_ok h
-            obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-            cases hres
-    · simp only [hbt] at h
-      exact ih ranks chosen i2 r ranks' h hinv c hres
-  · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-    exact hinv c (by injection hres)
-
-theorem select_one_mem_vis {mv : parse.views.ModuleViews} {t : term.Terms} {ev : env.Environment}
-    {display : U32} {ranks ranks' : Option (alloc.vec.Vec Usize)}
-    {r : core.result.Result (Option U32) (error_ast.Error error.Diagnostic)}
-    (hcall : parse.views.ModuleViews.select mv t ev display ranks = Result.ok (r, ranks')) :
-    ∀ chosen, r = .Ok (some chosen) →
-      ∃ cs, lookupCopiesMap mv.copies display = Result.ok (some cs) ∧
-        chosen ∈ cs.val ∧ parse.views.ModuleViews.visible mv chosen = Result.ok true := by
-  unfold parse.views.ModuleViews.select at hcall
-  obtain ⟨copies, hidx, hcall⟩ := bind_eq_ok hcall
-  have hlookup : lookupCopiesMap mv.copies display = Result.ok (some copies) := by
-    unfold storage.Map.Insts.CoreOpsIndexIndexShared0QV.index at hidx
-    obtain ⟨o, hget, hexp⟩ := bind_eq_ok hidx
-    cases o with
-    | none => simp [core.option.Option.expect, Result.ofOption] at hexp
-    | some v =>
-      simp only [core.option.Option.expect, Result.ofOption] at hexp
-      cases Result.ok_injective hexp
-      exact hget
-  intro chosen hres
-  obtain ⟨hmem, hvis⟩ := select_loop_mem_vis mv t ev display copies ranks none 0#usize r ranks'
-    hcall (fun _ hc => by cases hc) chosen hres
-  exact ⟨copies, hlookup, hmem, hvis⟩
 
 theorem select_all_loop_full (mv : parse.views.ModuleViews) (t : term.Terms) (ev : env.Environment) :
     ∀ (localMap : storage.Map U32 U32) (i : Usize) (ranks : Option (alloc.vec.Vec Usize))
@@ -26091,78 +26025,10 @@ private theorem restorePackedMarks {s out : parse.Input} {k : Model.KM} {ctr : N
     rw [rollbackModel_twice le hmkArt leArt]
     exact frame
 
-private theorem selectLoopVisibleCopy (mv : parse.views.ModuleViews) (t : term.Terms) (env1 : env.Environment)
-    (display : U32) (copies : alloc.vec.Vec U32) :
-    ∀ (ranks : Option (alloc.vec.Vec Usize)) (chosen : Option U32) (i : Usize)
-      (r : core.result.Result (Option U32) (error_ast.Error error.Diagnostic))
-      (ranks' : Option (alloc.vec.Vec Usize)),
-      parse.views.ModuleViews.select_loop mv t env1 display ranks copies chosen i =
-        Result.ok (r, ranks') →
-      (∀ c, chosen = some c → c ∈ copies.val ∧ mv.visible c = .ok true) →
-      ∀ c, r = core.result.Result.Ok (some c) → c ∈ copies.val ∧ mv.visible c = .ok true := by
-  partial_induct parse.views.ModuleViews.select_loop
-  intro loop ih ranks chosen i r ranks' h hinv c hres
-  dsimp only at h
-  split at h
-  · obtain ⟨c0, hc0raw, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-    have hc0 : alloc.vec.Vec.index_usize copies i = Result.ok c0 := by
-      simp only [alloc.vec.Vec.index_slice_index] at hc0raw
-      exact hc0raw
-    obtain ⟨i2, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-    obtain ⟨b, visible, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-    have hmem : c0 ∈ copies.val := by
-      obtain ⟨hbound, hval⟩ := Leap.Refinement.Models.vec_index_val hc0
-      exact hval ▸ List.getElem_mem hbound
-    by_cases hb : b = true
-    · simp only [hb, ↓reduceIte] at h
-      rw [hb] at visible
-      cases chosen with
-      | none =>
-        exact ih ranks (some c0) i2 r ranks' h
-          (fun c' hc' => by cases hc'; exact ⟨hmem, visible⟩) c hres
-      | some prev =>
-        obtain ⟨b1, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-        by_cases hb1 : b1 = true
-        · simp only [hb1, ↓reduceIte] at h
-          obtain ⟨b2, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-          by_cases hb2 : b2 = true
-          · simp only [hb2, ↓reduceIte] at h
-            obtain ⟨ranks1, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-            iterate 4 obtain ⟨_, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-            split at h
-            · exact ih ranks1 (some c0) i2 r ranks' h
-                (fun c' hc' => by cases hc'; exact ⟨hmem, visible⟩) c hres
-            · exact ih ranks1 (some prev) i2 r ranks' h hinv c hres
-          · simp only [hb2] at h
-            exact ih ranks (some c0) i2 r ranks' h
-              (fun c' hc' => by cases hc'; exact ⟨hmem, visible⟩) c hres
-        · simp only [hb1] at h
-          obtain ⟨b2, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-          by_cases hb2 : b2 = true
-          · simp only [hb2, ↓reduceIte] at h
-            exact ih ranks (some prev) i2 r ranks' h hinv c hres
-          · simp only [hb2] at h
-            iterate 8 obtain ⟨_, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-            obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-            cases hres
-    · simp only [hb] at h
-      exact ih ranks chosen i2 r ranks' h hinv c hres
-  · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-    exact hinv c (by injection hres)
-
 private def SelectedViewLocal (views : parse.views.ModuleViews) (m : storage.Map U32 U32) : Prop :=
   m.flat = none ∧
   ∀ d c, lookupModU32 m d = .ok (some c) →
     ∃ cs, lookupCopiesMap views.copies d = .ok (some cs) ∧ c ∈ cs.val ∧ views.visible c = .ok true
-
-private theorem selectVisibleCopy {mv : parse.views.ModuleViews} {t : term.Terms} {ev : env.Environment}
-    {display copy : U32} {ranks ranks' : Option (alloc.vec.Vec Usize)}
-    (call : mv.select t ev display ranks = .ok (.Ok (some copy), ranks')) :
-    ∃ cs, lookupCopiesMap mv.copies display = .ok (some cs) ∧ copy ∈ cs.val ∧ mv.visible copy = .ok true := by
-  unfold parse.views.ModuleViews.select at call
-  obtain ⟨copies, indexed, loop⟩ := bind_eq_ok call
-  exact ⟨copies, copies_index_lookup indexed,
-    selectLoopVisibleCopy mv t ev display copies _ _ _ _ _ loop (fun _ bad => by cases bad) copy rfl⟩
 
 private theorem selectAllLoopLocal {views : parse.views.ModuleViews} {terms : term.Terms}
     {ev : env.Environment} :
@@ -26205,7 +26071,7 @@ private theorem selectAllLoopLocal {views : parse.views.ModuleViews} {terms : te
           · subst d
             rw [ite_eq_left rfl] at read
             cases Option.some.inj (Result.ok_injective read)
-            exact selectVisibleCopy select
+            exact EnterViewProof.select_one_mem_vis select _ rfl
           · rw [ite_eq_right eq] at read
             exact inv.2 _ _ read
         · cases Result.ok_injective nextAt
