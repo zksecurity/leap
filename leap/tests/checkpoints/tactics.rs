@@ -817,6 +817,14 @@ fn fun_induction_cases_matches_stock() {
     check_project(&[("CompPoly", include_str!("../fixtures/fun_induction_cases.lean"))]);
 }
 
+/// Native `@[grind]` E-matching pattern extraction and `@[grind inj]` match stock Lean across all
+/// modifiers, definitions, inductive predicates, symbol priorities, offset/ground/generalized patterns,
+/// scoped/local/lia sets, `by grind` round-trip execution, and `#guard_msgs` error parity.
+#[test]
+fn grind_attr_ematch_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/grind_attr_ematch.lean"))]);
+}
+
 /// Realizing functional induction and cases principles for imported `.olean` recursive definitions
 /// via `Lean.Meta.getFunInduct?` matches stock Lean.
 #[test]

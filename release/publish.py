@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+"""release/publish.py VERSION OUT BUILD...: publish leap VERSION (0.15) for every maintained Lean version together
+(POLICIES.md), as origin/main has them: the one main builds, and each older one whose branch release/old-branches.txt
+lists. It runs in a checkout of main as it is on origin.
+
+BUILD is a directory release/build.sh made: of one platform (linux-x86_64, which every Lean version has, or
+linux-aarch64), of its Lean version's one commit, which is on that version's line (main or lean-X.Y). The builds of Lean
+X.Y.Z become the release TAG X.Y-VERSION. Nothing is public before all of it is ready:
+
+1. Checked: this checkout's release scripts, lists and CHANGELOG are origin/main's; exactly the maintained Lean versions
+   have builds, each of a commit that is on the version's line and pins it, by the records inside its tarball; no TAG
+   names another commit; the CHANGELOG has a section of each TAG; and the lists of releases (step 5) can be made.
+2. Each TAG's files are made: each platform's tarball leap-TAG-PLATFORM.tar.gz, whose directory and metadata.json now carry TAG;
+   SHA256SUMS of the tarballs; each platform's metadata.json and build.json, linux-x86_64's under these names, another's as
+   metadata-PLATFORM.json and build-PLATFORM.json. A tarball is the same bytes in every publication of the build under TAG.
+3. Each TAG's GitHub Release is uploaded as a draft, at its commit, with its files and its CHANGELOG section as notes.
+4. The drafts are made public, one right after the other. When one cannot be, those of this run become drafts again.
+5. All the TAGs enter the lists of releases, release/tags.txt and release/versions.txt (release/index.sh), in one pull
+   request through main's merge queue, whose events go to the T3 thread T3CODE_THREAD_ID names. install.sh and
+   `leap update` read the lists: they offer VERSION for every Lean version at once. This is what publishes VERSION: GitHub
+   has no step that makes two releases public at once.
+6. The files are left in OUT/TAG.
+
+Run again after a failure, or after it was killed, it goes on: a public TAG's files never change, and are checked to be
+the same, by the SHA-256 GitHub records; a draft is made again. One run at a time works in OUT. The releases' binary caches are built apart, per package (release/cache-package.sh)."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+
+REPO = "zksecurity/leap"
+HERE = Path(__file__).resolve().parent
+PLATFORMS = ("linux-x86_64", "linux-aarch64")
+INPUTS = ("release", "CHANGELOG.md", "leap/lean-meta/lean-toolchain")  # what of the checkout a publication reads
+POLL = 60.0  # seconds between two looks at the lists' pull request
+
+
+class Refused(Exception):
+    """The publication stops; its text says why."""
+
+
+def run(*command: str | Path) -> str:
+    return subprocess.run([str(c) for c in command], check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+
+
+def git(*args: str) -> str:
+    return run("git", "-C", HERE, *args)
+
+
+@dataclass
+class Release:
+    """One Lean version's release: its TAG, commit, line and the build directory of each platform."""
+    tag: str
+    lean: str
+    line: str
+    revision: str
+    builds: dict[str, Path] = field(default_factory=dict)
+
+    def suffix(self, platform: str) -> str:
+        return "" if platform == "linux-x86_64" else f"-{platform}"
+
+    def tarballs(self) -> list[str]:
+        return [f"leap-{self.tag}-{p}.tar.gz" for p in self.builds]
+
+    def records(self) -> list[str]:
+        return ["SHA256SUMS", *(f"{kind}{self.suffix(p)}.json" for p in self.builds for kind in ("metadata", "build"))]
+
+
+def sha256(path: Path) -> str:
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def lines() -> dict[str, str]:
+    """The maintained Lean versions, X.Y to the branch that builds it, of origin/main just fetched."""
+    git("fetch", "-q", "origin", "refs/heads/main:refs/remotes/origin/main")
+    if differs := run("git", "-C", HERE.parent, "diff", "--name-only", "origin/main", "--", *INPUTS):
+        raise Refused(f"this checkout is not origin/main's in {', '.join(differs.splitlines())}")
+    current = (HERE.parent / "leap/lean-meta/lean-toolchain").read_text().strip()
+    m = re.fullmatch(r"leanprover/lean4:v(\d+\.\d+)\.\d+(-rc\d+)?", current)
+    if not m:
+        raise Refused(f"main's lean-toolchain is {current!r}")
+    old = (HERE / "old-branches.txt").read_text().split()
+    for branch in old:
+        if not re.fullmatch(r"lean-\d+\.\d+", branch):
+            raise Refused(f"old-branches.txt names {branch!r}")
+    return {m[1]: "main", **{b.removeprefix("lean-"): b for b in old}}
+
+
+def grouped(version: str, builds: list[Path]) -> list[Release]:
+    """The releases BUILDS make, one of each maintained Lean version."""
+    maintained, releases = lines(), dict[str, Release]()
+    for build in builds:
+        meta = json.loads((build / "metadata.json").read_text())
+        lean, platform, revision = meta["toolchain"].removeprefix("leanprover/lean4:v"), meta["platform"], meta["revision"]
+        minor = ".".join(lean.split(".")[:2])
+        if not re.fullmatch(r"\d+\.\d+\.\d+(-rc\d+)?", lean) or minor not in maintained:
+            raise Refused(f"{build} is of Lean {lean}, which leap does not maintain ({', '.join(maintained)})")
+        if platform not in PLATFORMS:
+            raise Refused(f"{build} is of another platform: {platform}")
+        release = releases.setdefault(minor, Release(f"{minor}-{version}", lean, maintained[minor], revision))
+        if (release.lean, release.revision) != (lean, revision):
+            raise Refused(f"the builds of Lean {minor} are of {release.revision} (Lean {release.lean}) and {revision} (Lean {lean})")
+        if platform in release.builds:
+            raise Refused(f"two builds of Lean {minor} for {platform}")
+        release.builds[platform] = build
+    for minor in maintained:
+        if minor not in releases or "linux-x86_64" not in releases[minor].builds:
+            raise Refused(f"leap {version} has no linux-x86_64 build for Lean {minor}: a version is published for every maintained Lean version together")
+    # The platforms in one order, the current Lean version last: its release becomes the latest one.
+    ordered = [releases[minor] for minor in reversed(maintained)]
+    for release in ordered:
+        release.builds = {p: release.builds[p] for p in PLATFORMS if p in release.builds}
+    return ordered
+
+
+def notes(release: Release) -> str:
+    """The release's notes: this checkout's CHANGELOG section of its TAG, and how to install it."""
+    section = re.search(rf"^## {re.escape(release.tag)}\n(.*?)(?=^## |\Z)", (HERE.parent / "CHANGELOG.md").read_text(), re.M | re.S)
+    if not section or not section[1].strip():
+        raise Refused(f"CHANGELOG.md has no section {release.tag}")
+    return (f"{section[1].strip()}\n\nLeap for Lean {release.lean}. Install it with\n\n```sh\n"
+            f"curl -fsSL https://raw.githubusercontent.com/{REPO}/main/install.sh | sh -s -- {release.tag}\n```\n")
+
+
+def check(release: Release) -> None:
+    """RELEASE's commit is on its line and pins its Lean version, its TAG, if there is one, names it, and each build is what
+    its records say: a platform's build of that commit, by the tarball's own metadata and binaries too. The x86-64 build used the
+    profile its commit has, trained on the same sources (check-pgo.py)."""
+    if subprocess.run(["git", "-C", str(HERE), "merge-base", "--is-ancestor", release.revision, f"origin/{release.line}"]).returncode:
+        raise Refused(f"{release.revision} is not on origin/{release.line}")
+    if (pinned := git("show", f"{release.revision}:leap/lean-meta/lean-toolchain")) != f"leanprover/lean4:v{release.lean}":
+        raise Refused(f"{release.revision} builds {pinned}, not Lean {release.lean}")
+    refs = git("ls-remote", "origin", f"refs/tags/{release.tag}^{{}}", f"refs/tags/{release.tag}").splitlines()
+    if refs and (tagged := refs[-1].split()[0]) != release.revision:
+        raise Refused(f"{release.tag} names {tagged}, not {release.revision}")
+    notes(release)
+    for platform, build in release.builds.items():
+        name = f"leap-{release.revision[:10]}-{platform}"
+        if (build / "SHA256SUMS").read_text() != f"{sha256(build / f'{name}.tar.gz')}  {name}.tar.gz\n":
+            raise Refused(f"{build}'s SHA256SUMS is not of its {name}.tar.gz")
+        with tarfile.open(build / f"{name}.tar.gz") as tar:
+            inside = tar.extractfile(f"{name}/metadata.json")
+            if inside is None or json.loads(inside.read()) != json.loads((build / "metadata.json").read_text()):
+                raise Refused(f"{build}'s metadata.json is not its tarball's")
+            recorded = json.loads((build / "build.json").read_text())["binaries"]
+            for binary in ("leap-elab", "leap-launch"):
+                packed = tar.extractfile(f"{name}/bin/{binary}")
+                if packed is None or hashlib.sha256(packed.read()).hexdigest() != recorded.get(binary, {}).get("sha256"):
+                    raise Refused(f"{build}'s build.json is not of its tarball's {binary}")
+    profile = subprocess.run([sys.executable, "-B", str(HERE / "check-pgo.py"), release.revision, str(release.builds["linux-x86_64"])],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if profile.returncode:
+        raise Refused(f"the profile of {release.builds['linux-x86_64']}: {profile.stdout.strip()}")
+
+
+def make(release: Release, out: Path) -> None:
+    """RELEASE's files, in OUT."""
+    out.mkdir()
+    with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+        for platform, build in release.builds.items():
+            source, name = f"leap-{release.revision[:10]}-{platform}", f"leap-{release.tag}-{platform}"
+            run("tar", "-C", tmp, "-xzf", build / f"{source}.tar.gz")
+            (Path(tmp) / source).rename(Path(tmp) / name)
+            metadata = Path(tmp) / name / "metadata.json"
+            metadata.write_text(json.dumps({"tag": release.tag, **json.loads(metadata.read_text())}, indent=1) + "\n")
+            # Its entries sorted, owned by root, at the commit's time (the build's SOURCE_DATE_EPOCH), and gzip's header without one.
+            epoch = json.loads((build / "build.json").read_text())["environment"]["SOURCE_DATE_EPOCH"]
+            with open(out / f"{name}.tar.gz", "wb") as f:
+                tar = subprocess.Popen(["tar", "-C", tmp, "--sort=name", f"--mtime=@{epoch}", "--owner=0", "--group=0",
+                                        "--numeric-owner", "-cf", "-", name], stdout=subprocess.PIPE)
+                subprocess.run(["gzip", "-n"], stdin=tar.stdout, stdout=f, check=True)
+                if tar.wait():
+                    raise Refused(f"packing {name} failed")
+            suffix = release.suffix(platform)
+            shutil.copy(metadata, out / f"metadata{suffix}.json")
+            shutil.copy(build / "build.json", out / f"build{suffix}.json")
+            shutil.rmtree(Path(tmp) / name)
+    (out / "SHA256SUMS").write_text(subprocess.run(["sha256sum", *release.tarballs()], cwd=out, check=True,
+                                                   stdout=subprocess.PIPE, text=True).stdout)
+
+
+def state(tag: str) -> str:
+    """TAG's GitHub Release: `none`, `draft` or `public`."""
+    releases = json.loads(run("gh", "release", "list", "-R", REPO, "--limit", "100", "--json", "tagName,isDraft"))
+    return next(("draft" if r["isDraft"] else "public" for r in releases if r["tagName"] == tag), "none")
+
+
+def compare(release: Release, out: Path) -> None:
+    """RELEASE's files on GitHub are OUT's, by the SHA-256 GitHub records of each file it stores."""
+    found = json.loads(run("gh", "api", f"repos/{REPO}/releases/tags/{release.tag}"))["assets"]
+    assets = {a["name"]: a["digest"] for a in found if a["state"] == "uploaded"}
+    for name in (*release.tarballs(), *release.records()):
+        if assets.pop(name, None) != f"sha256:{sha256(out / name)}":
+            raise Refused(f"{release.tag} is published without this {name}")
+    if assets:
+        raise Refused(f"{release.tag} is published with {', '.join(sorted(assets))} too")
+
+
+def upload(release: Release, out: Path) -> bool:
+    """RELEASE's draft with OUT's files, made afresh; false when it is public already, with the same files."""
+    match state(release.tag):
+        case "public":
+            compare(release, out)
+            return False
+        case "draft":
+            run("gh", "release", "delete", release.tag, "-R", REPO, "--yes")
+    with tempfile.NamedTemporaryFile("w", suffix=".md") as f:
+        f.write(notes(release))
+        f.flush()
+        run("gh", "release", "create", release.tag, "-R", REPO, "--draft", "--target", release.revision, "--title", f"leap {release.tag}",
+            "--notes-file", f.name, *(out / name for name in (*release.tarballs(), *release.records())))
+    return True
+
+
+def expose(releases: list[Release], drafts: list[Release]) -> None:
+    """DRAFTS made public, all or none: a stop meanwhile waits, and when one fails those before it are drafts again. The
+    others of RELEASES are public since an earlier run."""
+    stops: list[int] = []
+    before = signal.signal(signal.SIGTERM, lambda s, _: stops.append(s))
+    public: list[Release] = []
+    try:
+        for release in drafts:
+            public.append(release)
+            run("gh", "release", "edit", release.tag, "-R", REPO, "--draft=false", f"--latest={str(release.line == 'main').lower()}")
+    except subprocess.CalledProcessError as e:
+        stuck = [release.tag for release in releases if release not in drafts]
+        for release in public:
+            try:
+                run("gh", "release", "edit", release.tag, "-R", REPO, "--draft=true")
+            except subprocess.CalledProcessError:
+                stuck.append(release.tag)
+        raise Refused(f"{public[-1].tag} could not be made public ({e})" + (f"; {' and '.join(stuck)} may be public on GitHub: run this again" if stuck else "; none is public")) from e
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    if stops:
+        sys.exit(143)
+
+
+def keep(made: Path, out: Path) -> None:
+    """MADE, a TAG's files, as OUT, which an earlier run may have left: the same files then."""
+    if not out.exists():
+        made.rename(out)
+        return
+    names = {f.name for f in made.iterdir()}
+    if {f.name for f in out.iterdir()} != names or any((made / n).read_bytes() != (out / n).read_bytes() for n in names):
+        raise Refused(f"{out} holds other files than the published ones")
+
+
+def pull_request(number: str) -> dict[str, object]:
+    query = ('query($n: Int!) { repository(owner: "zksecurity", name: "leap") { pullRequest(number: $n) { '
+             'merged state isInMergeQueue autoMergeRequest { enabledAt } } } }')
+    found: dict[str, object] = json.loads(run("gh", "api", "graphql", "-F", f"n={number}", "-f", f"query={query}"))["data"]["repository"]["pullRequest"]
+    return found
+
+
+def queued(pr: dict[str, object]) -> bool:
+    return bool(pr["isInMergeQueue"]) or pr["autoMergeRequest"] is not None
+
+
+def listed(releases: list[Release]) -> dict[str, str]:
+    """The lists of releases with every TAG: main's Lean version first, which index.sh wants listed when it adds another."""
+    with tempfile.TemporaryDirectory() as tmp:
+        shutil.copy(HERE / "tags.txt", tmp)
+        for release in sorted(releases, key=lambda r: r.line != "main"):
+            run("bash", HERE / "index.sh", tmp, release.tag, release.lean)
+        lists = {name: (Path(tmp) / name).read_text() for name in ("tags.txt", "versions.txt")}
+    for release in releases:
+        if f"{release.tag} {release.lean}" not in lists["tags.txt"].splitlines() or not re.search(
+                rf"^{re.escape(release.lean)} {re.escape(release.tag)} {'active' if release.line == 'main' else 'maintenance'}$", lists["versions.txt"], re.M):
+            raise Refused(f"the lists of releases would not offer {release.tag} for Lean {release.lean}")
+    return lists
+
+
+def enlist(version: str, releases: list[Release], lists: dict[str, str]) -> None:
+    """LISTS landed on main as one pull request. A run again after a failure goes on with the branch release-lists-VERSION
+    and its open pull request."""
+    for name, text in lists.items():
+        (HERE / name).write_text(text)
+    if not git("status", "--porcelain", "--", "tags.txt", "versions.txt"):
+        return
+    branch, title = f"release-lists-{version}", f"release: leap {version} in the lists of releases"
+    git("commit", "-q", "-m", title, "--", "tags.txt", "versions.txt")
+    # The branch of a run before keeps its commits as parents, not its lists: these, made from the current main, replace them.
+    if git("ls-remote", "--heads", "origin", branch):
+        git("fetch", "-q", "origin", f"refs/heads/{branch}")
+        git("merge", "-q", "-s", "ours", "--no-edit", "FETCH_HEAD")
+    git("push", "-q", "origin", f"HEAD:refs/heads/{branch}")
+    number = run("gh", "pr", "list", "-R", REPO, "--head", branch, "--base", "main", "--state", "open", "--json", "number", "-q", ".[0].number")
+    if not number:
+        number = run("gh", "pr", "create", "-R", REPO, "--base", "main", "--head", branch, "--title", title, "--body",
+                     f"The lists of releases with {' and '.join(r.tag for r in releases)}.\n\nThread: {os.environ['T3CODE_THREAD_ID']}").rsplit("/", 1)[-1]
+    if not queued(pull_request(number)):
+        run("gh", "pr", "merge", number, "-R", REPO, "--auto", "--merge")
+    print(f"release/publish.py: waiting for pull request #{number} to merge the lists of releases", file=sys.stderr, flush=True)
+    while not (pr := pull_request(number))["merged"]:
+        if pr["state"] != "OPEN" or not queued(pr):
+            raise Refused(f"pull request #{number} of the lists of releases left the merge queue unmerged")
+        time.sleep(POLL)
+
+
+def main(args: list[str]) -> int:
+    if len(args) < 3 or not re.fullmatch(r"\d+\.\d+", args[0]):
+        print("usage: release/publish.py VERSION OUT BUILD...", file=sys.stderr)
+        return 2
+    version, out = args[0], Path(args[1]).resolve()
+    # A stop is an exit like any other: this run's staging goes.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    out.mkdir(parents=True, exist_ok=True)
+    lock = open(out / ".lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if "T3CODE_THREAD_ID" not in os.environ:
+            raise Refused("T3CODE_THREAD_ID names the thread the lists' pull request reports to")
+        for killed in out.glob(".staging-*"):
+            shutil.rmtree(killed)
+        releases = grouped(version, [Path(b).resolve() for b in args[2:]])
+        git("fetch", "-q", "origin", *(f"refs/heads/{r.line}:refs/remotes/origin/{r.line}" for r in releases))
+        for release in releases:
+            check(release)
+        lists = listed(releases)
+        with tempfile.TemporaryDirectory(prefix=".staging-", dir=out) as staging:
+            for release in releases:
+                make(release, Path(staging) / release.tag)
+            expose(releases, [release for release in releases if upload(release, Path(staging) / release.tag)])
+            enlist(version, releases, lists)
+            for release in releases:
+                keep(Path(staging) / release.tag, out / release.tag)
+    except BlockingIOError:
+        print(f"release/publish.py: another run works in {out}", file=sys.stderr)
+        return 1
+    except (Refused, subprocess.CalledProcessError, OSError, KeyError) as e:
+        print(f"release/publish.py: {e}", file=sys.stderr)
+        return 1
+    print(f"release/publish.py: {' and '.join(r.tag for r in releases)} published")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

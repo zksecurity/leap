@@ -889,6 +889,18 @@ pub(in crate::elab::lean_meta) fn lookup_simp_folders_in_env<C: Core>(
     Ok(Some((folders, builtin_only)))
 }
 
+pub(super) fn ir_decl_map_ext<C: Core>(rt: &mut Rt<H<C>>) -> R<Option<Ref<'static>>> {
+    if let Some(ext) = rt.host.exts.compiler_entries.ir_decl_map_ext {
+        return Ok(Some(ext));
+    }
+    let Some(f) = rt.find_str("Lean.IR.declMapExt") else {
+        return Ok(None);
+    };
+    let p = rt.call_values(f, Vec::new())?.persist();
+    rt.host.exts.compiler_entries.ir_decl_map_ext = Some(p);
+    Ok(Some(p))
+}
+
 pub(in crate::elab::lean_meta) fn lookup_ir_decl_in_env<C: Core>(
     rt: &mut Rt<H<C>>,
     env: Ref<'_>,

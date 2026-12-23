@@ -147,7 +147,7 @@ pub fn export_code(decls: &[Ref<'_, IrDecl>], exports: &[(Ref<'_, lean_rt::views
     Ok(ExportCode { key: hex(&h.finalize().as_bytes()[..16]), ll })
 }
 
-/// Compile `code` to the library `lib` (`lean_rt::capi::load_exports` loads it), its object kept in `dir/objects` by
+/// Compile `code` to the library `lib` (`lean_rt::capi::load_exports_handle` loads it), its object kept in `dir/objects` by
 /// its key.
 pub fn build_exports(code: &ExportCode, dir: &Path, lib: &Path) -> Result<(), String> {
     let bin = tools();

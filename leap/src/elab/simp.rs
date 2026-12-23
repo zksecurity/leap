@@ -438,6 +438,33 @@ impl Default for SimpCtx {
 }
 
 impl SimpCtx {
+    /// Reset per-run mutable state so a prepared `SimpCtx` (theorem sets + simprocs + cfg) can be reused.
+    pub(crate) fn clear_run_state(&mut self) {
+        self.cache.clear();
+        self.dsimp_cache.clear();
+        self.congr_cache.clear();
+        self.alpha_keys = Default::default();
+        self.steps = 0;
+        self.stats = Default::default();
+        self.parent = None;
+        self.discharge_depth = 0;
+        self.in_dsimp = false;
+        self.caller_zeta = None;
+        self.theorem_traces = None;
+        self.ground_trace = None;
+        self.lean_thms = None;
+        self.lctx_init = 0;
+        self.local.clear();
+        self.local_pre = Default::default();
+        self.local_post = Default::default();
+        self.local_scope_start = 0;
+        self.unfold_fvars.clear();
+        self.unfold_fvar_roots.clear();
+        self.zeta_delta_args.clear();
+        self.init_used_zeta_delta.clear();
+        self.index_zeta_set.clear();
+    }
+
     /// The run's caches, which it leaves empty.
     pub(crate) fn take_caches(&mut self) -> SimpCaches {
         SimpCaches {
