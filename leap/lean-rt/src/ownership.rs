@@ -454,10 +454,49 @@ impl Check<'_> {
     }
 }
 
+static OWNERSHIP_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static OWNERSHIP_CHECKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static OWNERSHIP_UNCHECKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct OwnershipReportOnDrop;
+
+impl Drop for OwnershipReportOnDrop {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering;
+        let pid = std::process::id();
+        if OWNERSHIP_PID.load(Ordering::Relaxed) == pid {
+            let c = OWNERSHIP_CHECKED.load(Ordering::Relaxed);
+            let u = OWNERSHIP_UNCHECKED.load(Ordering::Relaxed);
+            if c > 0 || u > 0 {
+                eprintln!("[ownership-check] pid={pid} summary: checked={c} unchecked={u}");
+            }
+        }
+    }
+}
+
+thread_local! {
+    static OWNERSHIP_REPORT: OwnershipReportOnDrop = OwnershipReportOnDrop;
+}
+
+fn collect_fap_callees(b: &Block, out: &mut Vec<u32>) {
+    for i in &b.instrs {
+        if let Instr::VDecl(_, _, Expr::Fap(g, ys)) = i
+            && ys.iter().any(|a| matches!(a, Arg::Var(_)))
+        {
+            out.push(*g);
+        }
+    }
+    if let Term::Case(_, _, _, alts) = &*b.term {
+        for (_, _, a) in alts { collect_fap_callees(a, out); }
+    }
+}
+
 impl<H: crate::interp::Host> crate::interp::Rt<H> {
     /// Check function `f`'s ownership discipline when it runs from an IR declaration: a violation ends the process
-    /// with a report.
+    /// with a report. When a called function with variable arguments has no resolved declaration, report `f` as
+    /// unchecked and count it rather than assuming all arguments are owned.
     pub(crate) fn check_function(&mut self, f: u32) {
+        use std::sync::atomic::Ordering;
         struct Res<'a, H: crate::interp::Host>(&'a mut crate::interp::Rt<H>, Vec<u32>);
         impl<H: crate::interp::Host> Resolve for Res<'_, H> {
             fn fun(&mut self, name: crate::obj::Ref<'_, crate::views::Name>) -> u32 {
@@ -471,6 +510,12 @@ impl<H: crate::interp::Host> crate::interp::Rt<H> {
         if !matches!(fun.kind, crate::interp::Kind::Ir) || fun.host || exempt(&name) || !fun.head.as_ref().is_some_and(|h| !h.is_extern()) {
             return;
         }
+        let pid = std::process::id();
+        if OWNERSHIP_PID.swap(pid, Ordering::Relaxed) != pid {
+            OWNERSHIP_CHECKED.store(0, Ordering::Relaxed);
+            OWNERSHIP_UNCHECKED.store(0, Ordering::Relaxed);
+        }
+        OWNERSHIP_REPORT.with(|_| {});
         let head = self.fns[f as usize].head.take().unwrap();
         let mut res = Res(self, Vec::new());
         let code = decode_code(&head, &mut res);
@@ -483,6 +528,29 @@ impl<H: crate::interp::Host> crate::interp::Rt<H> {
                 let _ = H::resolve(self, g);
             }
         }
+        let mut fap_callees = Vec::new();
+        collect_fap_callees(&code.body, &mut fap_callees);
+        for jp in &code.jps {
+            collect_fap_callees(&jp.body, &mut fap_callees);
+        }
+        let mut unresolved = Vec::new();
+        for g in fap_callees {
+            if self.fns[g as usize].head.is_none() {
+                let gname = self.fns[g as usize].name().to_string();
+                if !unresolved.contains(&gname) {
+                    unresolved.push(gname);
+                }
+            }
+        }
+        if !unresolved.is_empty() {
+            let u = OWNERSHIP_UNCHECKED.fetch_add(1, Ordering::Relaxed) + 1;
+            let c = OWNERSHIP_CHECKED.load(Ordering::Relaxed);
+            eprintln!(
+                "[ownership-check] pid={pid} unchecked {name}: unresolved callees [{}] (checked={c}, unchecked={u})",
+                unresolved.join(", "),
+            );
+            return;
+        }
         let own = self.fns[f as usize].head.as_ref().unwrap().params.clone();
         let params = |g: u32| self.fns[g as usize].head.as_ref().map(|h| h.params.clone());
         let callee = |g: u32| self.fns[g as usize].name().to_string();
@@ -490,6 +558,11 @@ impl<H: crate::interp::Host> crate::interp::Rt<H> {
         if let Err(e) = r {
             eprintln!("ownership: {name}: {e}");
             std::process::abort();
+        }
+        let c = OWNERSHIP_CHECKED.fetch_add(1, Ordering::Relaxed) + 1;
+        if c == 1 || c % 200 == 0 {
+            let u = OWNERSHIP_UNCHECKED.load(Ordering::Relaxed);
+            eprintln!("[ownership-check] pid={pid} progress: checked={c} unchecked={u}");
         }
     }
 }
