@@ -146,7 +146,7 @@ pub(super) mod compiler;
 mod epochs;
 pub(super) mod lifetimes;
 mod maps;
-pub(super) use realize::{BOOTSTRAP_CONTEXT, K_MODULES, cell_context, check_global_constant, enter_cell_invocation, leave_cell_invocation, owned as retain_value, published as publish_value, retain_cell_value};
+pub(super) use realize::{BOOTSTRAP_CONTEXT, K_MODULES, cell_context, check_global_constant, enter_cell_invocation, leave_cell_invocation, owned as retain_value, published as publish_value, retain_cell_value, transient as freeze_value};
 
 pub(super) use async_consts::{K_ASYNC_CONSTS, view_field as async_consts_field};
 
@@ -1756,10 +1756,34 @@ impl Exts {
         self.artifacts.resolved_ir_unknown.len() < self.artifacts.pending_module_ir_unknown.len()
     }
 
+    pub(super) fn declared_realizations(&self) -> Option<State> {
+        self.realizations.declared_clone()
+    }
+
+    pub(super) fn restore_declared_realizations(&mut self, declared: Option<State>) {
+        self.realizations.set_declared(declared);
+        self.clear_envs();
+        self.diagnostic_env = None;
+        self.async_cache = Default::default();
+        loop {
+            let views_before = self.async_views.len();
+            self.forget_terms();
+            self.retired_bindings.collect();
+            self.journal_payloads.collect();
+            self.collect_realizations();
+            let swept = self.realizations.sweep_rollback();
+            self.purge_retired();
+            if !swept && self.async_views.len() == views_before {
+                break;
+            }
+        }
+    }
+
     pub(super) fn memory_counts(&self) -> serde_json::Value {
         serde_json::json!({"baseStates": self.base.len(), "versions": self.versions.len(), "freeVersions": self.free_versions.len(),
             "environments": self.envs.len(), "constants": self.consts.len(), "importedConstants": self.imported_consts.len(),
             "realizationContexts": self.realizations.retained_contexts(),
+            "memoCells": self.realizations.memo_cells_len(),
             "dependencyStates": self.dependency_states.len(), "importedStates": self.imported_states.len(),
             "scopedStates": self.scoped_imports.values().map(|i| i.states.len()).sum::<usize>(),
             "scopedFinalized": self.scoped_imports.values().map(|i| i.finalized.len()).sum::<usize>(),
@@ -1933,6 +1957,7 @@ impl Exts {
         self.realizations.end_module();
         self.retired_bindings.collect();
         self.journal_payloads.collect();
+        self.collect_realizations();
     }
 
     /// Reclaim expired/retired realization contexts, extension versions and retired objects immediately.
@@ -6919,7 +6944,7 @@ pub fn warm_precompiled_module<C: Core>(rt: &mut Rt<H<C>>, module: &str) {
     {
         let n = super::syntax::lean_name_owned(&mut rt.host, native);
         let exports = super::precompiled::exports(module_private_entries(rt, module, "Lean.exportAttr"));
-        super::precompiled::load(rt, module, n.borrow(), decls, &exports, content);
+        super::precompiled::warm(rt, module, n.borrow(), decls, &exports, content);
     }
 }
 
@@ -12474,6 +12499,52 @@ pub(super) fn provider_entries<C: Core>(rt: &mut Rt<H<C>>, definer: Name, ext: &
     }
     let id = *rt.host.exts.artifacts.module_names.ids.get(text.as_str()).ok_or("no local compiler data")?;
     Ok([false, true].map(|private| module_entries(rt, id, private, ext)))
+}
+
+/// The IR declaration named `n` (borrowed) from the imported precompiled build module that `env`'s
+/// `getModuleIdxFor?` identifies as its owner, using that module's canonical `Section::Ir`.
+///
+/// For `module`-system build files imported without `meta import`, `findInterpDecl` returns the
+/// duplicate copy (or opaque non-meta stub) compacted into `Section::Entries`, whereas
+/// `precompiled::load` compiles `Section::Ir`. Scoping to precompiled owners avoids mapping
+/// deferred `Section::Ir` for non-precompiled modules while keeping precompiled declarations on
+/// the same object address without shadowing local declarations or cross-module collisions.
+pub fn precompiled_build_ir_decl<C: Core>(
+    rt: &mut Rt<H<C>>,
+    env: Ref<'_>,
+    n: Ref<'_>,
+) -> R<Option<Ref<'static>>> {
+    let checked = Env::resolve(rt, env)?;
+    if !checked.engine() {
+        return Ok(None);
+    }
+    let lookup = |rt: &mut Rt<H<C>>| -> R<Option<ModuleId>> {
+        let Some(k) = lean_module_idx(rt, n)? else {
+            return Ok(None);
+        };
+        let module = rt.elab().module;
+        let view = imported(rt, module)?;
+        Ok(match view.srcs.get(k).copied() {
+            Some((Src::Build(_, id), _)) => Some(id),
+            _ => None,
+        })
+    };
+    let id = checked.scope();
+    let owner = if id == 0 || rt.host.exts.realizations.active() == id
+        || realize::context_module(rt, id) == rt.elab().module
+    {
+        lookup(rt)?
+    } else {
+        realize::with_environment(rt, checked, lookup)?
+    };
+    let Some(mod_id) = owner else {
+        return Ok(None);
+    };
+    if !super::precompiled::is_precompiled(&rt.host.exts.artifacts.module_names.names[mod_id.0 as usize]) {
+        return Ok(None);
+    }
+    ensure_module_ir_by_id(rt, mod_id);
+    Ok(find_ir_decl_in_module(rt, mod_id, n))
 }
 
 /// The IR declaration named `n` (borrowed) that a finished build module exports.
