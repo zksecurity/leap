@@ -1964,3 +1964,84 @@ fn unexposed_unsafe_definition_keeps_axiom_safety() {
         }
     }
 }
+
+#[test]
+fn an_unsubmitted_recursor_request_does_not_shadow_generation() {
+    for copied in [false, true] {
+        let mut input = Input::new(NonZeroUsize::MIN);
+        if copied {
+            module(&mut input, 0, &[], |input| inductive(input, true)).unwrap();
+        }
+        let rec = input.env.name("T.rec");
+        let desc = input.env.name("T.rec.x");
+        let cp = input.checkpoint().unwrap();
+        input.enter_module(1, "Trees", &[]).unwrap();
+        let stale = input.declaration_name(rec);
+        let child = input.declaration_name(desc);
+        assert_ne!(rec, stale);
+        assert_ne!(desc, child);
+        assert!(!input.declared(rec));
+        let generation = input.view_generation();
+        inductive(&mut input, false).unwrap();
+        let installed = input.visible_constant(rec);
+        assert_eq!(installed != rec, copied);
+        assert_ne!(installed, stale);
+        assert!(input.declared(rec));
+        assert_eq!(input.declaration_name(rec), installed);
+        assert!(input.view_generation() > generation);
+        assert_eq!(input.declaration_display(stale), rec);
+        assert_eq!(input.display_name(child), desc);
+        let ty = input.t.node(Node::Sort(0));
+        let submit = |name| Declaration::Axiom { signature: Signature { name, params: vec![], ty }, unsafe_: false };
+        input.declare(submit(child)).unwrap();
+        let e = input.declare(submit(stale)).unwrap_err();
+        assert!(e.to_string().contains("reserved component"), "{e}");
+        input.rollback(cp).unwrap();
+        module(&mut input, 1, &[], |input| inductive(input, false)).unwrap();
+    }
+}
+
+#[test]
+fn recursor_markers_are_structural_and_only_for_canonical_slots() {
+    let mut input = Input::new(NonZeroUsize::MIN);
+    module(&mut input, 0, &[], |input| {
+        let parent = input.env.name("T");
+        for suffix in ["rec", "rec_1", "rec_23", "rec_18446744073709551615"] {
+            let display = input.env.str_name(parent, suffix);
+            let marked = input.declaration_name(display);
+            assert_ne!(marked, display);
+            assert_eq!(input.declaration_display(marked), display);
+            assert!(matches!(input.env.name_key(marked), NameKey::Num(..)));
+        }
+        for suffix in ["rec_", "rec_0", "rec_01", "rec_-1", "rec_1a", "rec_18446744073709551616", "T.rec"] {
+            let display = input.env.str_name(parent, suffix);
+            assert_eq!(input.declaration_name(display), display);
+        }
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn visible_ordinary_child_blocks_both_exact_and_copied_inductives() {
+    for copied in [false, true] {
+        let mut input = Input::new(NonZeroUsize::MIN);
+        let rec = input.env.name("T.rec");
+        module(&mut input, 0, &[], |input| {
+            let name = input.declaration_name(rec);
+            let ty = input.t.node(Node::Sort(0));
+            input.declare(Declaration::Axiom { signature: Signature { name, params: vec![], ty }, unsafe_: false })
+        }).unwrap();
+        if copied {
+            module(&mut input, 1, &[], |input| inductive(input, true)).unwrap();
+        }
+        let err = module(&mut input, 2, &[0], |input| inductive(input, false)).unwrap_err();
+        assert!(matches!(err.exception(), crate::error::KernelException::AlreadyDeclared { name } if *name == rec), "{err}");
+        module(&mut input, 2, &[], |input| inductive(input, false)).unwrap();
+        let generated = resolved(&mut input, 3, &[2], rec);
+        let ordinary = resolved(&mut input, 4, &[0], rec);
+        assert_ne!(ordinary, generated);
+        assert!(matches!(input.env.get(generated).unwrap().kind, Kind::Recursor { .. }));
+        assert!(matches!(input.env.get(ordinary).unwrap().kind, Kind::Axiom));
+        assert!(module(&mut input, 5, &[0, 2], |_| Ok(())).is_err());
+    }
+}

@@ -1697,3 +1697,21 @@ fn constructor_parameter_domains_are_typed_at_the_former_parameters() {
         );
     }
 }
+
+#[test]
+fn reserved_nested_root_is_checked_on_every_mutual_member() {
+    for safety in [Safety::Unsafe, Safety::Partial] {
+        for name in ["_nested", "_nested.List_1.nil", "_nested.List_1.rec"] {
+            let mut i = input();
+            let cp = i.checkpoint().unwrap();
+            let d = mutual(&mut i, &["first", name], &[name, "first"], safety);
+            let e = i.declare(d).unwrap_err();
+            assert!(e.to_string().contains("reserved prefix '_nested'"), "{e}");
+            assert_eq!(i.count, 0);
+            i.rollback(cp).unwrap();
+            let d = mutual(&mut i, &["first", "_nested_1.nil"], &["_nested_1.nil", "first"], safety);
+            i.declare(d).unwrap();
+            i.flush().unwrap();
+        }
+    }
+}

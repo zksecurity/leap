@@ -1037,7 +1037,8 @@ fn check_recursor_names(
     for &rn in recnames {
         let display = input.display_name(rn);
         if input.env.taken(rn)
-            || input.declared(display) || input.visible_reservation(display)
+            || input.declared(display)
+            || input.visible_reservation(display)
             || names.iter().any(|&n| input.declaration_display(n) == display)
             || ctors.iter().any(|c| input.declaration_display(c.d.name) == display)
             || names.contains(&rn)
@@ -2805,6 +2806,7 @@ impl Nested {
         &self,
         input: &mut Input,
         inds: &[Ind],
+        ctors: &[Ctor],
         recnames: &[Name],
     ) -> Result<(Vec<Name>, Vec<(Name, Name)>)> {
         let mut auxrecnames = recnames.to_vec();
@@ -2818,9 +2820,10 @@ impl Nested {
             // primary recursor names are (`check_recursor_names`).
             let display = input.display_name(new);
             if input.env.taken(new)
-                || input.declared(display) || input.visible_reservation(display)
+                || input.declared(display)
+                || input.visible_reservation(display)
                 || inds.iter().any(|i| input.declaration_display(i.d.name) == display)
-                || self.ctors.iter().any(|c| input.declaration_display(c.d.name) == display)
+                || ctors.iter().any(|c| input.declaration_display(c.d.name) == display)
                 || inds.iter().any(|i| i.d.name == new)
                 || self.ctors.iter().any(|c| c.d.name == new)
             {
@@ -3815,7 +3818,7 @@ fn generate_nested(
         return Err("nested inductive block had no nested occurrences".into());
     }
     nested.set_nested_count(nnested);
-    let (auxrecnames, recmap) = nested.recursor_names(input, inds, recnames)?;
+    let (auxrecnames, recmap) = nested.recursor_names(input, inds, ctors, recnames)?;
     // The declarations are saved while the auxiliary block is generated and restored once its recursors are; on an
     // error they stay as generation left them, as the error reports.
     let (recursive, reflexive, result, index_levels, restored) =

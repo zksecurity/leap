@@ -426,6 +426,7 @@ fn bootstrap_unsafe_inductives_replay_as_unsafe_axioms() {
     let box_name = producer.env.name("UnsafeBox");
     let mk_name = producer.env.str_name(box_name, "mk");
     let rec_name = producer.env.str_name(box_name, "rec");
+    let rec_name = producer.declaration_name(rec_name);
     let box_ty = producer.t.constant(box_name, &[]);
     let rec_ty = producer.t.node(Node::Pi(box_ty, box_ty));
     let rows = [
@@ -486,10 +487,16 @@ fn bootstrap_unsafe_inductives_replay_as_unsafe_axioms() {
         Provenance::StockBootstrap,
     );
     assert_eq!(lane.count, producer.count);
+    let cp = lane.checkpoint().unwrap();
+    lane.enter_module(2, "Consumer", &[module.index]).unwrap();
     for name in ["UnsafeBox", "UnsafeBox.mk", "UnsafeBox.rec"] {
-        let d = lane.env.get(lane.env.name_map()[name]).unwrap();
+        let display = lane.env.name_map()[name];
+        let key = lane.visible_constant(display);
+        assert_eq!(key != display, name == "UnsafeBox.rec");
+        let d = lane.env.get(key).unwrap();
         assert!(d.unsafe_ && matches!(d.kind, Kind::Axiom));
     }
+    lane.rollback(cp).unwrap();
 }
 
 #[test]
@@ -806,7 +813,10 @@ fn generated_names_relocate_independently_of_submitted_names() {
     assert_ne!(former, display);
     assert_eq!(recursor, replayed.env.str_name(former, "rec"));
     assert_eq!(constructor, replayed.env.str_name(former, "intro"));
-    assert_eq!(replayed.visible_constant(pre_existing), pre_existing);
+    let ordinary = replayed.visible_constant(pre_existing);
+    assert_ne!(ordinary, pre_existing);
+    assert_eq!(replayed.display_name(ordinary), pre_existing);
+    assert!(matches!(replayed.env.get(ordinary).unwrap().kind, Kind::Axiom));
     assert!(
         matches!(replayed.env.get(constructor).unwrap().kind, Kind::Constructor { induct, .. } if induct == former)
     );
@@ -1907,7 +1917,7 @@ fn a_bootstrap_image_has_its_golden_digest() {
     write_bootstrap(&replay, &file.0, &[(1, f.hash), (2, d.hash)], TOOLCHAIN).unwrap();
     let mut bytes = std::fs::read(&file.0).unwrap();
     bytes[40..48].fill(0);
-    assert_eq!(blake3::hash(&bytes).to_hex().as_str(), "52762117209a9bacc261b099d2d42cad8b749512f259a5e7a1bf6d2378b02884");
+    assert_eq!(blake3::hash(&bytes).to_hex().as_str(), "6d31f0d740c37261562ea7f73454122468910a36fc2635a4b7e3edce3da4ce83");
 }
 
 /// The writer's layout check refuses an input with a module view entered, whatever else holds.
@@ -3114,4 +3124,55 @@ fn a_quot_has_its_primitives_from_its_own_module() {
     let mut root = Input::new_root(NonZeroUsize::MIN);
     root.name_native_module(3, "QuotC").unwrap();
     root.import_module_artifact(&c_module, &c.bytes, c.hash).unwrap();
+}
+
+#[test]
+fn a_section_cannot_install_a_reserved_nested_display() {
+    let mut producer = input();
+    let m = module(1, "Scratch", &[]);
+    let cp = begin(&mut producer, &m);
+    let ty = producer.t.node(Node::Sort(0));
+    axiom(&mut producer, "_normal.C", ty);
+    let section = producer.commit_module_artifact(cp, &m, Provenance::Source).unwrap();
+    let mut bytes = section.bytes.to_vec();
+    let at = bytes.windows(7).position(|w| w == b"_normal").unwrap();
+    bytes[at..at + 7].copy_from_slice(b"_nested");
+    let mut reader = input();
+    reader.name_native_module(m.index, m.name).unwrap();
+    let e = reader.import_module_artifact(&m, &bytes, section_hash(&bytes)).unwrap_err();
+    assert!(e.to_string().contains("reserved prefix '_nested'"), "{e}");
+    assert_eq!(reader.count, 0);
+    reader.import_module_artifact(&m, &section.bytes, section.hash).unwrap();
+}
+
+#[test]
+fn ordinary_and_generated_recursor_sections_replay_in_either_order() {
+    let ordinary = module(1, "Ordinary", &[]);
+    let generated = module(2, "Generated", &[]);
+    let mut producer = input();
+    let cp = begin(&mut producer, &ordinary);
+    let prop = producer.t.node(Node::Sort(0));
+    axiom(&mut producer, "Witness.rec", prop);
+    let a = producer.commit_module_artifact(cp, &ordinary, Provenance::Source).unwrap();
+    let b = foundation(&mut input(), &generated);
+    for order in [[(&ordinary, &a), (&generated, &b)], [(&generated, &b), (&ordinary, &a)]] {
+        let mut reader = input();
+        for (m, section) in order {
+            import(&mut reader, m, section);
+        }
+        let display = reader.env.name("Witness.rec");
+        for m in [&ordinary, &generated] {
+            let cp = reader.checkpoint().unwrap();
+            reader.enter_module(3, "Consumer", &[m.index]).unwrap();
+            let key = reader.visible_constant(display);
+            assert_eq!(reader.display_name(key), display);
+            assert_eq!(key == display, m.index == generated.index);
+            assert_eq!(matches!(reader.env.get(key).unwrap().kind, Kind::Recursor { .. }), m.index == generated.index);
+            reader.rollback(cp).unwrap();
+        }
+        let cp = reader.checkpoint().unwrap();
+        let e = reader.enter_module(3, "Both", &[1, 2]).unwrap_err();
+        assert!(e.to_string().contains("Witness.rec"), "{e}");
+        reader.rollback(cp).unwrap();
+    }
 }

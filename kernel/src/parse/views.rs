@@ -512,6 +512,12 @@ impl ModuleViews {
                     self.copies.insert(display, copies);
                 }
             }
+            // An earlier request for this display can have minted a key without submitting
+            // it. Keep the reverse mint for descendants, but resolve the installed row.
+            if self.local.remove(&display) {
+                self.generation = self.generation.checked_add(1).expect("view generation overflow");
+                return true;
+            }
             return false;
         }
         let mut copies = match self.copies.get(&display) {
@@ -821,7 +827,9 @@ impl Input {
     /// [`Input::visible_constant`] returns for `n` from now on in this view. An import root's input declares a
     /// protected name ([`crate::synthetic::is_protected`]) under a fresh copy also when no declaration has it, so that
     /// nothing a running program declares is a builtin or resolves a spelling. A root's primitive quotients are copies
-    /// too, which the quotient check reads through the root's view (`quotient::declare`). Without a view, `n`.
+    /// too, which the quotient check reads through the root's view (`quotient::declare`). Ordinary declarations
+    /// ending in a recursor suffix always get a terminal marker, even under a relocated prefix. Only the
+    /// kernel's generated recursors use that suffix on their physical parent. Without a view, `n`.
     pub fn declaration_name(&mut self, n: Name) -> Name {
         let protect = self.root;
         self.view_declaration_name(n, protect)
@@ -836,14 +844,17 @@ impl Input {
         if self.views.current.is_none() {
             return n;
         }
-        if let Some(&c) = self.views.local.get(&n) {
+        let local = self.views.local.get(&n).copied();
+        if let Some(c) = local
+            && self.env.decls().contains_key(&c) && self.views.visible(c)
+        {
             return c;
         }
-        // A package registers its generated recursor names also when it omits a recursor, so a hidden block's
-        // reserved name gets a copy like a hidden declaration's.
         if self.env.decls().contains_key(&n) && self.views.visible(n) {
             return n;
         }
+        // An omitted recursor has no row whose owner we could check. Its family reserves
+        // the key only if that family is visible in this view.
         let recursor = self.env.recursor_slot(n);
         if let Some((parent, slot)) = recursor {
             let selected = self.visible_constant(parent);
@@ -856,12 +867,14 @@ impl Input {
                 }
             }
         }
-        // Do not relocate names crafted with the reserved `_leap_copy` component: leave them to `screen_copy_name`.
-        let relocated = if has_copy_component(&self.env, n) {
-            None
-        } else {
-            self.minted_prefix(n)
-        };
+        if let Some(c) = local {
+            return c;
+        }
+        // Never mint a copy on behalf of a display containing the reserved component.
+        if has_copy_component(&self.env, n) {
+            return n;
+        }
+        let relocated = self.minted_prefix(n);
         let exact = relocated.is_none()
             && recursor.is_none()
             && !self.env.taken(n)
@@ -975,7 +988,9 @@ impl Input {
         let selected = self.visible_constant(parent);
         self.views.visible(selected) && self.env.reserves_slot(selected, slot)
     }
-    pub(crate) fn declaration_display(&self, n: Name) -> Name {
+    /// The display recorded for a declaration or a name requested in this view. For an
+    /// unregistered descendant, resolve its prefix when walking the name components.
+    pub fn declaration_display(&self, n: Name) -> Name {
         self.views.minted.get(&n).or_else(|| self.views.copy_of.get(&n)).copied().unwrap_or(n)
     }
     /// The display name of `n`: a copy's original name, also inside the names generated from a copy (`T'.rec`).
@@ -1032,7 +1047,12 @@ impl Input {
         if self.env.name_keys().try_get(n as usize).is_none() {
             return Ok(());
         }
-        if has_copy_component(&self.env, n) && !self.views.minted.contains_key(&n) && !self.views.copy_of.contains_key(&n) {
+        if has_copy_component(&self.env, n) && !self.views.copy_of.contains_key(&n) {
+            if let Some(display) = self.views.minted.get(&n)
+                && self.views.local.get(display) == Some(&n)
+            {
+                return Ok(());
+            }
             return Err(format!("invalid declaration '{}', it uses the reserved component '{COPY}'", self.env.names()[n as usize]).into());
         }
         Ok(())
