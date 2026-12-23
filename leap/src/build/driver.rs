@@ -532,8 +532,7 @@ fn build_with(
     let mut deferred_dep_replay: Option<DeferredDepKernelReplay> = None;
     let mut early_kernel_hashes: Option<Vec<(u32, crate::artifact::Hash)>> = None;
     let mut projected_replay = Vec::new();
-    let mut projected_write = None;
-    let mut projected_prefix = false;
+    let mut projected_prefix = None;
     let mut early_sources = crate::kernel::worker::KernelSources::default();
     let mut pending_live_ws_placed: Option<Vec<crate::kernel::worker::SectionAt>> = None;
     if is_ws_set
@@ -575,7 +574,6 @@ fn build_with(
             early_kernel_hashes = Some(plan.sections);
             early_sources.image_slots = Some(plan.slots);
             projected_replay = plan.replay;
-            projected_write = plan.write_key;
         } else {
             let placed = place_kernel_sections(&set);
             if let Some(dep_img) = try_cached_ws_bootstrap(&set, &placed, cache_source) {
@@ -586,12 +584,22 @@ fn build_with(
             }
         }
     }
-    // Held to the end of the build, so that no other process prunes the snapshot meanwhile.
-    // On a cold single-module workspace-prefix set, kick off live kernel replay inside `deps_snapshot`
-    // as soon as `partial_axioms` and `is_module` are decoded, overlapping replay with snapshot indexing.
-    let mut prefix_reused = true;
+    // Restaging streams the whole image. Request its pages while the elaborator
+    // prepares the prefix, including pages the kernel lookup itself would skip.
+    if matches!(projected_prefix, Some(ProjectedPrefix::Extend(_))) && !output::skip_cache_writes()
+        && let Some(base) = &bootstrap_lease_early
+    {
+        base.prefetch();
+    }
+    // Start the kernel as soon as the snapshot exposes the hidden definitions.
+    // On a cache hit the hook does not run, so start it below using the loaded snapshot.
     let cache_lease = deps_snapshot_with_hook(&set, &snap, cache_source, &mut |_| {}, &mut |partial_axioms, unexposed_defs, is_module| {
-        prefix_reused = false;
+        if matches!(projected_prefix, Some(ProjectedPrefix::Extend(_)))
+            && let Some(image) = &bootstrap_lease_early
+            && let Ok(kernel) = kernel_worker.as_mut()
+        {
+            image.start_load(kernel, &early_sources, unexposed_defs);
+        }
         if let Some(placed) = pending_live_ws_placed.as_ref()
             && deferred_dep_replay.is_none()
             && let Ok(kernel) = kernel_worker.as_mut()
@@ -641,7 +649,7 @@ fn build_with(
                 && !stripe.published(k)
         })
     });
-    if expect_kernel_work && let Ok(kernel) = kernel_worker.as_mut() {
+    if expect_kernel_work && let Ok(kernel) = kernel_worker.as_mut() && !kernel.has_pending_bootstrap() {
         if let Some(pre) = &preselected_ws_kernel {
             let path = pre.dir.join("kernel.image");
             if path.is_file() {
@@ -649,9 +657,7 @@ fn build_with(
                 let _ = kernel.load_bootstrap_image_async(&path, pre.sections.clone(), hidden);
             }
         } else if let Some(image) = &bootstrap_lease_early {
-            let hidden = early_sources.image_hidden(artifacts.unexposed_defs(), &image.sections);
-            kernel.load_bootstrap_image_async(&image.lease.path.join("kernel.image"), image.sections.clone(), hidden)
-                .unwrap_or_else(|e| panic!("starting dependencies' kernel image load: {e}"));
+            image.start_load(kernel, &early_sources, artifacts.unexposed_defs());
         }
     }
     startup_phase("artifact store", &mut phase);
@@ -786,27 +792,6 @@ fn build_with(
         crate::parse::cache::save_export(&plan_cache, &m.st.names, first_export_name, export)
     });
     drop(plan);
-    // Finish the speculative load before giving up the section directories.
-    // On refusal discard the whole projection and replay in the compact layout.
-    if projected_prefix || projected_write.is_some() {
-        let kernel = kernel_worker.as_mut().expect("projecting into the live kernel");
-        let sources = &mut m.root_kernels.sources;
-        match kernel.await_projected_bootstrap(sources) {
-            Ok(()) => {
-                let image = bootstrap_lease_early.as_ref().expect("the projected image");
-                record_dependency_image(sources, &artifacts, kernel, image.lease.path.join("kernel.image"), image.sections.clone());
-            }
-            Err(e) => {
-                eprintln!("projected kernel image unreadable ({e}); replaying dependencies");
-                projected_prefix = false;
-                projected_write = None;
-                projected_replay.clear();
-                bootstrap_lease_early = Some(start_prepare_dependencies(
-                    &mut artifacts, &modules, &set, &layout, cache_source, false, sources,
-                ).finish());
-            }
-        }
-    }
     // The parser export is the last reader of artifact headers and section directories.
     // Move `set.modules` directly into the meta layer's dependency images instead of cloning every
     // module's header, direct-import list, and section directory; keep the reader lease.
@@ -1023,12 +1008,42 @@ fn build_with(
         Ok(kernel) => { cx.e.m.kernel = Some(kernel); None }
         Err(reason) => Some(reason),
     };
+    if projected_prefix.is_some() {
+        let kernel = cx.e.m.kernel.as_mut().expect("projecting into the live kernel");
+        let sources = &mut cx.e.m.root_kernels.sources;
+        match kernel.await_projected_bootstrap(sources) {
+            Ok(()) => {
+                let image = bootstrap_lease.as_ref().expect("the projected image");
+                record_dependency_image(sources, &cx.artifacts, kernel, image.lease.path.join("kernel.image"), image.sections.clone());
+            }
+            Err(e) => {
+                eprintln!("projected kernel image unreadable ({e}); replaying dependencies");
+                projected_prefix = None;
+                projected_replay.clear();
+                // The meta layer owns the headers now. Reopen the leased set only
+                // on refusal, so compact replay can still start from the toolchain.
+                let compact = super::deps::DependencySet::load(&set.dir);
+                if compact.layers != set.layers || !compact.modules.iter()
+                    .map(|m| (&m.header.module, &m.hash)).eq(layout.names.iter().zip(&set_hashes))
+                {
+                    output::fatal("recover workspace dependency set",
+                        std::io::Error::other("dependency set changed during startup"));
+                }
+                let modules = cx.e.m.modules.as_ref().expect("the build's modules");
+                bootstrap_lease = Some(start_prepare_dependencies(
+                    &mut cx.artifacts, modules, &compact, &layout, cache_source, false, sources,
+                ).finish());
+            }
+        }
+        startup_phase("projected load", &mut phase);
+    }
+    let cached_prefix = matches!(projected_prefix, Some(ProjectedPrefix::Cached));
     let mut deferred_dep_write: Option<DetachedDepKernelWrite> = None;
     let defer_kernel_init = lanes.is_some()
         && program_extra.is_empty()
         && cx.e.m.kernel.is_some()
         && deferred_dep_replay.is_none()
-        && (!is_ws_set || !has_early_bootstrap || projected_prefix);
+        && (!is_ws_set || !has_early_bootstrap || cached_prefix);
     if !defer_kernel_init {
         if let Some(replay) = deferred_dep_replay.take() {
             if cx.e.m.kernel.is_some() {
@@ -1045,9 +1060,7 @@ fn build_with(
                 install_dependencies(&mut cx, bootstrap_lease.as_ref().expect("the dependencies' kernel image"));
             }
             replay_projected_modules(&mut cx, projected_replay);
-            // Wait for a second use of this workspace prefix before writing a
-            // large image. One-off edits pay for just the missing imports.
-            if let Some(key) = projected_write && prefix_reused && !output::skip_cache_writes() {
+            if let Some(ProjectedPrefix::Extend(key)) = projected_prefix && !output::skip_cache_writes() {
                 deferred_dep_write = stage_workspace_prefix(
                     cx.e.m.kernel.as_mut().expect("the build's kernel"), super::cache::projected_source(), key, None,
                 );
@@ -1108,7 +1121,7 @@ fn build_with(
             && !toolchain
             && parser_bootstrap.is_none()
             && cached.is_some()
-            && (cx.e.m.root_kernels.sources.image_slots.is_none() || projected_prefix))
+            && (cx.e.m.root_kernels.sources.image_slots.is_none() || cached_prefix))
             .then_some(cache_source);
         let can_arm_ws_capture = !defer_kernel_init
             && is_ws_set
@@ -2893,9 +2906,16 @@ enum Projection {
     WorkspaceBase,
 }
 
+/// Only an exact permutation can be extended in place without moving workspace slots.
+enum ProjectedPrefix {
+    /// Replay the workspace suffix and save the result under this key.
+    Extend(String),
+    /// The image already includes the suffix and can itself serve as a workspace base.
+    Cached,
+}
+
 struct PackedKernelPlan {
-    projected_prefix: bool,
-    write_key: Option<String>,
+    projected_prefix: Option<ProjectedPrefix>,
     image: DependencyImage,
     sections: Vec<(u32, crate::artifact::Hash)>,
     slots: (Vec<u32>, u32),
@@ -3012,7 +3032,7 @@ fn packed_kernel_image_plan(
             return None;
         }
     }
-    let mut write_key = None;
+    let mut projected_prefix = None;
     if projection == Projection::WorkspaceBase {
         // The image may permute dependencies, but workspace slots must keep their
         // indices for subsequent captures, exact lookup and recovery.
@@ -3033,9 +3053,9 @@ fn packed_kernel_image_plan(
             if !projected_image_matches(&lease.path, &installed) { return None; }
             super::cache::touch_lease(&touch_root, &pre.cache_key);
             let image = DependencyImage { lease, sections: installed };
-            return Some(PackedKernelPlan { image, sections, slots: (slots, end), replay: vec![], write_key: None, projected_prefix: true });
+            return Some(PackedKernelPlan { image, sections, slots: (slots, end), replay: vec![], projected_prefix: Some(ProjectedPrefix::Cached) });
         }
-        write_key = Some(key);
+        projected_prefix = Some(ProjectedPrefix::Extend(key));
     }
     let replay = missing.into_iter().map(|k| {
         let m = &set.modules[k];
@@ -3054,7 +3074,7 @@ fn packed_kernel_image_plan(
     super::cache::touch_lease(&touch_root, &pre.cache_key);
     let lease = super::cache::Lease::reader(pre.dir, pre.lease_file);
     let image = DependencyImage { lease, sections: pre.sections };
-    Some(PackedKernelPlan { image, sections, slots: (slots, end), replay, write_key, projected_prefix: false })
+    Some(PackedKernelPlan { image, sections, slots: (slots, end), replay, projected_prefix })
 }
 
 fn projected_image_matches(dir: &Path, installed: &[(u32, crate::artifact::Hash)]) -> bool {
@@ -3680,6 +3700,29 @@ pub(super) fn prepare_dependencies(cx: &mut Cx, set: &super::deps::DependencySet
 pub(super) struct DependencyImage {
     pub(super) lease: super::cache::Lease,
     pub(super) sections: Vec<(u32, crate::artifact::Hash)>,
+}
+
+impl DependencyImage {
+    fn start_load(
+        &self,
+        kernel: &mut crate::kernel::worker::BuildKernel,
+        sources: &crate::kernel::worker::KernelSources,
+        unexposed_defs: &crate::kernel::worker::HiddenByModule,
+    ) {
+        let hidden = sources.image_hidden(unexposed_defs, &self.sections);
+        kernel.load_bootstrap_image_async(&self.lease.path.join("kernel.image"), self.sections.clone(), hidden)
+            .unwrap_or_else(|e| panic!("starting dependencies' kernel image load: {e}"));
+    }
+
+    fn prefetch(&self) {
+        let Ok(file) = std::fs::File::open(self.lease.path.join("kernel.image")) else { return };
+        let Ok(map) = crate::artifact::map_immutable(&file) else { return };
+        // Linux can cap each hint to the device's read-ahead window.
+        const WINDOW: usize = 128 << 10;
+        for offset in (0..map.len()).step_by(WINDOW) {
+            let _ = map.advise_range(memmap2::Advice::WillNeed, offset, WINDOW.min(map.len() - offset));
+        }
+    }
 }
 
 /// Install the dependencies in the build's kernel from their image ([`prepare_dependencies`]).

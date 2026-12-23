@@ -1089,6 +1089,92 @@ fn a_killed_kernel_recovers_a_projected_workspace_root() {
     assert!(log.contains("starting one from its sources"), "{log}");
 }
 
+/// A partial dependency build installs the Z modules first. Packing sorts the new A
+/// module before them, so the workspace can use that image only with a permutation.
+#[test]
+fn damaged_projected_images_replay_from_the_toolchain() {
+    use std::fs;
+    use std::os::unix::process::CommandExt;
+
+    let project = Project::temporary("App");
+    let dir = &project.0;
+    let tc = toolchain_set();
+    let tc_len = fs::read_to_string(tc.join("modules.txt")).unwrap().lines().count();
+    let cache = dir.join(".cache/leap");
+    let write = |path: &str, body: &str| fs::write(dir.join(path), body).unwrap();
+    let build = |target: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_leap-elab"));
+        cmd.arg0("leap").args(["build", "--offline", "--no-olean", "-j", "3", target]).current_dir(dir)
+            .env("HOME", dir).env("LEAP_TOOLCHAIN", &tc).env("LEAP_NATIVE", "off")
+            .env_remove("LEAP_BUILD_CACHE").env_remove("LEAP_RUN_CACHE_DIR")
+            .env("LEAP_LOG_STARTUP", "1").env("LEAP_NO_INSTR", "1");
+        let output = run_fixture_command(&mut cmd);
+        assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        fs::read_to_string(dir.join(".lake/leap/build.log")).unwrap()
+    };
+    fs::create_dir_all(dir.join("dep/Lib")).unwrap();
+    fs::create_dir(dir.join("App")).unwrap();
+    write("lean-toolchain", include_str!("../../lean-meta/lean-toolchain"));
+    write("lakefile.toml", "name = \"App\"\n[[require]]\nname = \"lib\"\npath = \"dep\"\n[[lean_lib]]\nname = \"App\"\n");
+    write("dep/lakefile.toml", "name = \"lib\"\n[[lean_lib]]\nname = \"Lib\"\n");
+
+    // Meet the thresholds for a partial dependency set and a packed workspace prefix.
+    let mut seed = String::from("module\n");
+    for i in 0..64 {
+        write(&format!("dep/Lib/Z{i}.lean"), &format!("module\npublic abbrev z{i} := {i}\n"));
+        seed.push_str(&format!("public import Lib.Z{i}\n"));
+    }
+    write("App/Seed.lean", &seed);
+    build("+App.Seed");
+    write("dep/Lib/A.lean", "module\npublic abbrev a := 42\n");
+    let mut imports = String::from("module\npublic import App.Seed\n");
+    for i in 0..15 {
+        write(&format!("App/B{i}.lean"), &format!("module\npublic import Lib.A\npublic abbrev b{i} := a + {i}\n"));
+        imports.push_str(&format!("public import App.B{i}\n"));
+    }
+    let edit = |i: usize| {
+        write("App/Test.lean", &format!("{imports}public theorem test{i} : b0 + z0 = 42 := rfl\n"));
+        build("+App.Test")
+    };
+    edit(0);
+    let log = edit(1);
+    assert!(log.contains("kernel.image: projected 65/65") && log.contains("replaying 16"), "{log}");
+    let image_dir = |root: &str, count: usize| {
+        let mut dirs = fs::read_dir(cache.join(root)).unwrap().map(|e| e.unwrap().path())
+            .filter(|dir| fs::metadata(dir.join("sections.bin")).is_ok_and(|m| m.len() == (count * 36) as u64));
+        let path = dirs.next().expect("expected image");
+        assert!(dirs.next().is_none());
+        path
+    };
+    let base = image_dir("snapshots", tc_len + 65);
+    let prefix = image_dir("ws-projected", tc_len + 81);
+    let base_lease = fs::File::open(base.with_extension("lease")).unwrap();
+    base_lease.set_modified(std::time::UNIX_EPOCH).unwrap();
+    let log = edit(2);
+    assert!(!log.contains("replaying") && !log.contains("unreadable"), "{log}");
+    assert!(base_lease.metadata().unwrap().modified().unwrap() > std::time::UNIX_EPOCH);
+
+    // Keep the sealed length intact so the kernel itself refuses the image.
+    let damage = |path: &std::path::Path| {
+        let image = path.join("kernel.image");
+        let bad = path.join("bad.image");
+        fs::File::create(&bad).unwrap().set_len(fs::metadata(&image).unwrap().len()).unwrap();
+        fs::rename(bad, image).unwrap();
+    };
+    let recover = |i| {
+        let log = edit(i);
+        assert!(log.contains("projected kernel image unreadable"), "{log}");
+        assert!(log.contains(&format!("replaying 81/{} modules (prefix {tc_len})", tc_len + 81)), "{log}");
+    };
+    damage(&prefix);
+    recover(3);
+    // Discard the compact recovery and the broken prefix to exercise the base alone.
+    fs::remove_dir_all(image_dir("ws-snapshots", tc_len + 81)).unwrap();
+    fs::remove_dir_all(prefix).unwrap();
+    damage(&base);
+    recover(4);
+}
+
 /// Lean metaprograms query string literals in the imported String environment.
 #[test]
 fn kernel_queries_accept_string_literals() {
