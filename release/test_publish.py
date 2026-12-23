@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 # GitHub: its releases {tag: {draft, target, latest, files}} and calls in $STATE; `gh release edit` fails while
 # $STATE/fail-edit names the tag. A merged list pull request is on main at once, unless $STATE/dropped exists.
 GH = r'''#!/usr/bin/env python3
-import json, os, shutil, subprocess, sys
+import hashlib, json, os, shutil, subprocess, sys
 from pathlib import Path
 S = Path(os.environ["STATE"]); args = sys.argv[1:]
 db = json.loads((S / "releases.json").read_text()) if (S / "releases.json").exists() else {}
@@ -37,15 +37,14 @@ match args[:2]:
         if (S / "fail-edit").exists() and f"{args[2]} {args[5]}" in (S / "fail-edit").read_text().splitlines(): sys.exit("no network")
         db[args[2]].update(draft="--draft=true" in args, latest="--latest=true" in args); save()
         if (S / "kill-at").exists() and (S / "kill-at").read_text() == args[2]: os.kill(os.getppid(), int((S / "signal").read_text()))
-    case ["release", "view"]: print(json.dumps({"assets": [{"name": n} for n in db[args[2]]["files"]]}))
-    case ["release", "download"]:
-        for f in (S / "assets" / args[2]).iterdir():
-            if f.suffix == ".json" or f.name == "SHA256SUMS": shutil.copy(f, option("-D"))
     case ["pr", "list"]: print((S / "pr").read_text() if (S / "pr").exists() else "")
     case ["pr", "create"]:
         (S / "pr").write_text("9"); (S / "pr-body").write_text(option("--body")); (S / "pr-branch").write_text(option("--head"))
         print("https://github.com/zksecurity/leap/pull/9")
     case ["pr", "merge"]: (S / "queued").touch()
+    case ["api", path] if "/releases/tags/" in path:
+        print(json.dumps({"assets": [{"name": f.name, "state": "uploaded", "digest": "sha256:" + hashlib.sha256(f.read_bytes()).hexdigest()}
+                                     for f in sorted((S / "assets" / path.split("/")[-1]).iterdir())]}))
     case ["api", "graphql"]:
         q, dropped = (S / "queued").exists(), (S / "dropped").exists()
         if q and not dropped:
@@ -83,7 +82,8 @@ class Publish(unittest.TestCase):
         self.main = self.git("rev-parse", "HEAD")
         self.git("push", "-q", "origin", "main")
         self.git("switch", "-qc", "lean-4.36")
-        self.git("commit", "-q", "--allow-empty", "-m", "older")
+        self.write("leap/lean-meta/lean-toolchain", "leanprover/lean4:v4.36.0\n")
+        self.git("commit", "-qam", "older")
         self.old = self.git("rev-parse", "HEAD")
         self.git("push", "-q", "origin", "lean-4.36")
         self.git("switch", "-q", "main")
@@ -170,6 +170,26 @@ class Publish(unittest.TestCase):
         shutil.rmtree(self.t / "build-4.37.0-linux-x86_64")
         return self.build(revision, "4.37.0")
 
+    def test_a_build_labelled_as_another_lean_version_is_refused(self) -> None:
+        # main's build a second time, its sidecar metadata alone changed; main is on lean-4.36 too.
+        self.git("push", "-q", "origin", "main:lean-4.36", "--force")
+        wrong = self.t / "wrong"
+        shutil.copytree(self.b37, wrong)
+        meta = json.loads((wrong / "metadata.json").read_text())
+        (wrong / "metadata.json").write_text(json.dumps({**meta, "toolchain": "leanprover/lean4:v4.36.0"}))
+        self.refused(f"{self.main} builds leanprover/lean4:v4.37.0, not Lean 4.36.0", self.b37, wrong)
+        self.git("push", "-q", "origin", f"{self.old}:lean-4.36", "--force")
+        (wrong / "metadata.json").write_text(json.dumps({**meta, "platform": "linux-aarch64"}))
+        self.refused("No such file", self.b36, self.b37, wrong)
+        (self.b36 / "metadata.json").write_text(json.dumps({**json.loads((self.b36 / "metadata.json").read_text()), "leapmeta": "x"}))
+        self.refused("metadata.json is not its tarball's", self.b36, self.b37)
+
+    def test_the_first_releases_after_a_new_lean_version_are_listed(self) -> None:
+        self.write("release/tags.txt", "4.36-0.14 4.36.0\n")
+        self.write("release/versions.txt", "4.36.0 4.36-0.14 active\n")
+        self.pushed("4.37 has no release yet")
+        self.finishes()
+
     def test_a_missing_changelog_section_stops_both(self) -> None:
         self.write("CHANGELOG.md", "# Changelog\n\n## 4.37-0.15\n\n- Fast.\n\n## 4.36-0.15\n\n## 4.37-0.14\n\n- Old.\n")
         self.pushed("a section without a word")
@@ -183,7 +203,7 @@ class Publish(unittest.TestCase):
     def test_a_damaged_build_stops_both(self) -> None:
         with open(next(self.b36.glob("*.tar.gz")), "ab") as f:
             f.write(b"x")
-        self.refused("sha256sum", self.b36, self.b37)
+        self.refused("SHA256SUMS is not of its", self.b36, self.b37)
 
     def drafts(self) -> dict[str, bool]:
         return {t: r["draft"] for t, r in self.releases().items()}
@@ -206,6 +226,11 @@ class Publish(unittest.TestCase):
 
     def test_a_first_release_that_stays_public_is_named_and_a_second_run_finishes(self) -> None:
         (self.state / "fail-edit").write_text("4.37-0.15 --draft=false\n4.36-0.15 --draft=true")
+        status, err = self.publish(self.b36, self.b37)
+        self.assertEqual((status, self.drafts()), (1, {"4.36-0.15": False, "4.37-0.15": True}))
+        self.assertIn("4.36-0.15 may be public on GitHub: run this again", err)
+        # Once more, its rollback possible now: the first one is public since before.
+        (self.state / "fail-edit").write_text("4.37-0.15 --draft=false")
         status, err = self.publish(self.b36, self.b37)
         self.assertEqual((status, self.drafts()), (1, {"4.36-0.15": False, "4.37-0.15": True}))
         self.assertIn("4.36-0.15 may be public on GitHub: run this again", err)
@@ -245,7 +270,17 @@ class Publish(unittest.TestCase):
         (self.b36 / "build.json").write_text(json.dumps({"environment": {"SOURCE_DATE_EPOCH": "1"}}))
         status, err = self.publish(self.b36, self.b37)
         self.assertEqual(status, 1)
-        self.assertIn("4.36-0.15 is published with another", err)
+        self.assertIn("4.36-0.15 is published without this", err)
+
+    def test_a_published_tarball_with_other_bytes_is_refused(self) -> None:
+        self.assertEqual(self.publish(self.b36, self.b37)[0], 0)
+        self.git("fetch", "-q", "origin")
+        self.git("reset", "-q", "--hard", "origin/main")
+        with open(self.state / "assets/4.37-0.15/leap-4.37-0.15-linux-x86_64.tar.gz", "ab") as f:
+            f.write(b"x")
+        status, err = self.publish(self.b36, self.b37)
+        self.assertEqual(status, 1)
+        self.assertIn("4.37-0.15 is published without this leap-4.37-0.15-linux-x86_64.tar.gz", err)
 
     def test_lists_dropped_from_the_queue_fail_and_a_second_run_lands_them(self) -> None:
         (self.state / "dropped").touch()

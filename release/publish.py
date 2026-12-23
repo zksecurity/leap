@@ -8,7 +8,8 @@ linux-aarch64), of its Lean version's one commit, which is on that version's lin
 X.Y.Z become the release TAG X.Y-VERSION. Nothing is public before all of it is ready:
 
 1. Checked: this checkout's release scripts, lists and CHANGELOG are origin/main's; exactly the maintained Lean versions
-   have builds, their commits are on their lines, no TAG names another commit, and the CHANGELOG has a section of each TAG.
+   have builds, each of a commit that is on the version's line and pins it, by the records inside its tarball; no TAG
+   names another commit; the CHANGELOG has a section of each TAG; and the lists of releases (step 5) can be made.
 2. Each TAG's files are made: each platform's tarball leap-TAG-PLATFORM.tar.gz, whose directory and metadata.json now carry TAG;
    SHA256SUMS of the tarballs; each platform's metadata.json and build.json, linux-x86_64's under these names, another's as
    metadata-PLATFORM.json and build-PLATFORM.json. A tarball is the same bytes in every publication of the build under TAG.
@@ -21,11 +22,12 @@ X.Y.Z become the release TAG X.Y-VERSION. Nothing is public before all of it is 
 6. The files are left in OUT/TAG.
 
 Run again after a failure, or after it was killed, it goes on: a public TAG's files never change, and are checked to be
-the same; a draft is made again. One run at a time works in OUT. The releases' binary caches are built apart, per package (release/cache-package.sh)."""
+the same, by the SHA-256 GitHub records; a draft is made again. One run at a time works in OUT. The releases' binary caches are built apart, per package (release/cache-package.sh)."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -34,6 +36,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 
@@ -72,8 +75,12 @@ class Release:
         return [f"leap-{self.tag}-{p}.tar.gz" for p in self.builds]
 
     def records(self) -> list[str]:
-        """The files beside the tarballs, which a published release is compared by."""
         return ["SHA256SUMS", *(f"{kind}{self.suffix(p)}.json" for p in self.builds for kind in ("metadata", "build"))]
+
+
+def sha256(path: Path) -> str:
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def lines() -> dict[str, str]:
@@ -129,15 +136,24 @@ def notes(release: Release) -> str:
 
 
 def check(release: Release) -> None:
-    """RELEASE's commit is on its line, and its TAG, if there is one, names it."""
+    """RELEASE's commit is on its line and pins its Lean version, its TAG, if there is one, names it, and each build is what
+    its records say: a platform's build of that commit, by the tarball's own metadata too."""
     if subprocess.run(["git", "-C", str(HERE), "merge-base", "--is-ancestor", release.revision, f"origin/{release.line}"]).returncode:
         raise Refused(f"{release.revision} is not on origin/{release.line}")
+    if (pinned := git("show", f"{release.revision}:leap/lean-meta/lean-toolchain")) != f"leanprover/lean4:v{release.lean}":
+        raise Refused(f"{release.revision} builds {pinned}, not Lean {release.lean}")
     refs = git("ls-remote", "origin", f"refs/tags/{release.tag}^{{}}", f"refs/tags/{release.tag}").splitlines()
     if refs and (tagged := refs[-1].split()[0]) != release.revision:
         raise Refused(f"{release.tag} names {tagged}, not {release.revision}")
     notes(release)
-    for build in release.builds.values():
-        subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS"], cwd=build, check=True)
+    for platform, build in release.builds.items():
+        name = f"leap-{release.revision[:10]}-{platform}"
+        if (build / "SHA256SUMS").read_text() != f"{sha256(build / f'{name}.tar.gz')}  {name}.tar.gz\n":
+            raise Refused(f"{build}'s SHA256SUMS is not of its {name}.tar.gz")
+        with tarfile.open(build / f"{name}.tar.gz") as tar:
+            inside = tar.extractfile(f"{name}/metadata.json")
+            if inside is None or json.loads(inside.read()) != json.loads((build / "metadata.json").read_text()):
+                raise Refused(f"{build}'s metadata.json is not its tarball's")
 
 
 def make(release: Release, out: Path) -> None:
@@ -172,18 +188,22 @@ def state(tag: str) -> str:
     return next(("draft" if r["isDraft"] else "public" for r in releases if r["tagName"] == tag), "none")
 
 
+def compare(release: Release, out: Path) -> None:
+    """RELEASE's files on GitHub are OUT's, by the SHA-256 GitHub records of each file it stores."""
+    found = json.loads(run("gh", "api", f"repos/{REPO}/releases/tags/{release.tag}"))["assets"]
+    assets = {a["name"]: a["digest"] for a in found if a["state"] == "uploaded"}
+    for name in (*release.tarballs(), *release.records()):
+        if assets.pop(name, None) != f"sha256:{sha256(out / name)}":
+            raise Refused(f"{release.tag} is published without this {name}")
+    if assets:
+        raise Refused(f"{release.tag} is published with {', '.join(sorted(assets))} too")
+
+
 def upload(release: Release, out: Path) -> bool:
     """RELEASE's draft with OUT's files, made afresh; false when it is public already, with the same files."""
     match state(release.tag):
         case "public":
-            with tempfile.TemporaryDirectory() as tmp:
-                run("gh", "release", "download", release.tag, "-R", REPO, "-D", tmp, "-p", "SHA256SUMS", "-p", "*.json")
-                for name in release.records():
-                    if not (Path(tmp) / name).is_file() or (Path(tmp) / name).read_bytes() != (out / name).read_bytes():
-                        raise Refused(f"{release.tag} is published with another {name}")
-            assets = [a["name"] for a in json.loads(run("gh", "release", "view", release.tag, "-R", REPO, "--json", "assets"))["assets"]]
-            if missing := set(release.tarballs()) - set(assets):
-                raise Refused(f"{release.tag} is published without {', '.join(sorted(missing))}")
+            compare(release, out)
             return False
         case "draft":
             run("gh", "release", "delete", release.tag, "-R", REPO, "--yes")
@@ -195,8 +215,9 @@ def upload(release: Release, out: Path) -> bool:
     return True
 
 
-def expose(drafts: list[Release]) -> None:
-    """DRAFTS made public, all or none: a stop meanwhile waits, and when one fails those before it are drafts again."""
+def expose(releases: list[Release], drafts: list[Release]) -> None:
+    """DRAFTS made public, all or none: a stop meanwhile waits, and when one fails those before it are drafts again. The
+    others of RELEASES are public since an earlier run."""
     stops: list[int] = []
     before = signal.signal(signal.SIGTERM, lambda s, _: stops.append(s))
     public: list[Release] = []
@@ -205,7 +226,7 @@ def expose(drafts: list[Release]) -> None:
             public.append(release)
             run("gh", "release", "edit", release.tag, "-R", REPO, "--draft=false", f"--latest={str(release.line == 'main').lower()}")
     except subprocess.CalledProcessError as e:
-        stuck = []
+        stuck = [release.tag for release in releases if release not in drafts]
         for release in public:
             try:
                 run("gh", "release", "edit", release.tag, "-R", REPO, "--draft=true")
@@ -239,15 +260,25 @@ def queued(pr: dict[str, object]) -> bool:
     return bool(pr["isInMergeQueue"]) or pr["autoMergeRequest"] is not None
 
 
-def enlist(version: str, releases: list[Release]) -> None:
-    """The lists of releases with every TAG, landed on main as one pull request. A run again after a failure goes on with
-    the branch release-lists-VERSION and its open pull request."""
+def listed(releases: list[Release]) -> dict[str, str]:
+    """The lists of releases with every TAG: main's Lean version first, which index.sh wants listed when it adds another."""
     with tempfile.TemporaryDirectory() as tmp:
         shutil.copy(HERE / "tags.txt", tmp)
-        for release in releases:
+        for release in sorted(releases, key=lambda r: r.line != "main"):
             run("bash", HERE / "index.sh", tmp, release.tag, release.lean)
-        for name in ("tags.txt", "versions.txt"):
-            shutil.copy(Path(tmp) / name, HERE / name)
+        lists = {name: (Path(tmp) / name).read_text() for name in ("tags.txt", "versions.txt")}
+    for release in releases:
+        if f"{release.tag} {release.lean}" not in lists["tags.txt"].splitlines() or not re.search(
+                rf"^{re.escape(release.lean)} {re.escape(release.tag)} {'active' if release.line == 'main' else 'maintenance'}$", lists["versions.txt"], re.M):
+            raise Refused(f"the lists of releases would not offer {release.tag} for Lean {release.lean}")
+    return lists
+
+
+def enlist(version: str, releases: list[Release], lists: dict[str, str]) -> None:
+    """LISTS landed on main as one pull request. A run again after a failure goes on with the branch release-lists-VERSION
+    and its open pull request."""
+    for name, text in lists.items():
+        (HERE / name).write_text(text)
     if not git("status", "--porcelain", "--", "tags.txt", "versions.txt"):
         return
     branch, title = f"release-lists-{version}", f"release: leap {version} in the lists of releases"
@@ -289,17 +320,18 @@ def main(args: list[str]) -> int:
         git("fetch", "-q", "origin", *(f"refs/heads/{r.line}:refs/remotes/origin/{r.line}" for r in releases))
         for release in releases:
             check(release)
+        lists = listed(releases)
         with tempfile.TemporaryDirectory(prefix=".staging-", dir=out) as staging:
             for release in releases:
                 make(release, Path(staging) / release.tag)
-            expose([release for release in releases if upload(release, Path(staging) / release.tag)])
-            enlist(version, releases)
+            expose(releases, [release for release in releases if upload(release, Path(staging) / release.tag)])
+            enlist(version, releases, lists)
             for release in releases:
                 keep(Path(staging) / release.tag, out / release.tag)
     except BlockingIOError:
         print(f"release/publish.py: another run works in {out}", file=sys.stderr)
         return 1
-    except (Refused, subprocess.CalledProcessError) as e:
+    except (Refused, subprocess.CalledProcessError, OSError, KeyError) as e:
         print(f"release/publish.py: {e}", file=sys.stderr)
         return 1
     print(f"release/publish.py: {' and '.join(r.tag for r in releases)} published")
