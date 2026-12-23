@@ -325,6 +325,11 @@ pub fn hex(hash: &Hash) -> String {
     blake3::Hash::from_bytes(*hash).to_hex().to_string()
 }
 
+/// The hash that names the artifact at `path` in a store ([`path`]), if one does.
+pub fn hash_of(path: &Path) -> Option<Hash> {
+    path.file_stem().and_then(|s| s.to_str()).and_then(|s| of_hex(s).ok())
+}
+
 pub fn of_hex(s: &str) -> Result<Hash, String> {
     const HEX_LUT: [u8; 256] = {
         let mut t = [0xffu8; 256];
