@@ -3,6 +3,7 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L003_3
 public import LeapRefinement.Host.ReadsWithin
+public import LeapRefinement.Host.Twin.Reads.L000_9
 public import LeapRefinement.Host.Twin.Reads.L002_0
 public import LeapRefinement.Host.Twin.Reads.L002_2
 public import LeapRefinement.Host.Twin.Reads.L002_3
@@ -14,8 +15,10 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.nbe.View.str_literal
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.nbe.View.view_node.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.nbe.mask_slow
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.parse.Input.byte_array_literal_support.closure.Insts.CoreOpsFunctionFnTupleShared1StrOptionU32.call
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.parse.Input.get_decl
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.parse.Input.in_root_view
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.parse.Input.install.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
@@ -24,6 +27,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.parse.Input.
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.parse.Input.mutual_definitions.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.parse.Input.mutual_definitions.closure_3.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnTupleShared1StrOptionU32.call
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.parse.Input.visible_operations_loop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.parse.artifact.Module.resolve_imports
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L003_3

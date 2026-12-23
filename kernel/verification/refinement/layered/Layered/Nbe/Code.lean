@@ -80,6 +80,7 @@ inductive CVal where
   | sort (u : Lvl)
   | nat (n : Nat)
   | str (e : Std.U32)
+  | byteArray (bs : List UInt8)
   | unused
 
 /-- A captured environment: its optional universe substitution (`none` iff `env.subst = NONE`
@@ -94,7 +95,7 @@ def CHead.bare (h : CHead) : CVal := .neutral h []
 
 /-- Non-function head accepted by `apply_stuck` (`nbe.rs`): `Sort`, `Pi`, `Nat`, `Str`. -/
 def StuckHead : CVal → Prop
-  | .sort _ | .pi .. | .nat _ | .str _ => True
+  | .sort _ | .pi .. | .nat _ | .str _ | .byteArray _ => True
   | _ => False
 
 namespace CEnv
@@ -198,6 +199,7 @@ mutual
     | sort {u} : CVal.Below k (.sort u)
     | nat {n} : CVal.Below k (.nat n)
     | str {e} : CVal.Below k (.str e)
+    | byteArray {bs} : CVal.Below k (.byteArray bs)
     | unused : CVal.Below k .unused
 
   inductive CHead.Below (k : Nat) : CHead → Prop where
@@ -238,6 +240,7 @@ inductive TagRel (fits : Std.U32 → nbe.Class → Prop) :
   | sort {u} : TagRel fits .val (.sort u) (.sort u)
   | nat {n} : TagRel fits .val (.nat n) (.nat n)
   | str {e} : TagRel fits .val (.str e) (.str e)
+  | byteArray {bs} : TagRel fits .val (.byteArray bs) (.byteArray bs)
   | unused : TagRel fits .val .unused .unused
   | rigid {lvl ty} : TagRel fits .val ty ty →
       TagRel fits .head (.rigid lvl ty) (.rigid lvl ty)

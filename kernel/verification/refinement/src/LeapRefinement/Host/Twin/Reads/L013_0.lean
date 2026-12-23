@@ -7,8 +7,9 @@ public import LeapRefinement.Host.Twin.Reads.L002_0
 public import LeapRefinement.Host.Twin.Reads.L002_6
 public import LeapRefinement.Host.Twin.Reads.L003_0
 public import LeapRefinement.Host.Twin.Reads.L004_0
-public import LeapRefinement.Host.Twin.Reads.L005_6
+public import LeapRefinement.Host.Twin.Reads.L005_7
 public import LeapRefinement.Host.Twin.Reads.L006_1
+public import LeapRefinement.Host.Twin.Reads.L009_1
 public import LeapRefinement.Host.Twin.Reads.L011_0
 public import LeapRefinement.Host.Twin.Reads.L012_0
 public import LeapRefinement.Host.Twin.Reads.L012_1
@@ -26,7 +27,7 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.inductive.ve
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.inductive.whnf_fields.closure.Insts.CoreOpsFunctionFnMutTupleMut1CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_mut
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.native.Verifier.c
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.native.Verifier.c1
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.nbe.Engine.impl.string_expansion_supported
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.nbe.canonical_string_package
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.nbe.canonical_byte_array_package
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.nbe.string_schema.supported
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L013_0 Kernel.parse.artifact.Input.rollback_module_artifact
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L013_0

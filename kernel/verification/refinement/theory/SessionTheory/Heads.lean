@@ -3,6 +3,7 @@ module
 public import Metalean.Checker.Value.PartialHead
 public import Metalean.Checker.Value.Projection
 public import Metalean.Checker.Value.RawSound
+public import SessionTheory.RecursorConvention
 
 /-!
 # Slot-independent syntax of the end statement
@@ -26,10 +27,10 @@ inductive RoleCoord {ζ : Sigs} : Type where
   | ind {ι : IndSig} (η : Head ζ (.inductive ι)) (s : Fin ι.nsorts)
   | ctor {ι : IndSig} (η : Head ζ (.inductive ι)) (s : Fin ι.nsorts) (c : Fin (ι.nctors s))
   | recr {ι : IndSig} (η : Head ζ (.inductive ι)) (s : ι.SortIdx)
-  | quotTy (η : Head ζ .quot)
-  | quotMk (η : Head ζ .quot)
-  | quotLift (η : Head ζ .quot)
-  | quotInd (η : Head ζ .quot)
+  | quotTy {qr : QuotRule} (η : Head ζ (.quot qr))
+  | quotMk {qr : QuotRule} (η : Head ζ (.quot qr))
+  | quotLift {qr : QuotRule} (η : Head ζ (.quot qr))
+  | quotInd {qr : QuotRule} (η : Head ζ (.quot qr))
 
 /-- Entry position of the underlying logical head for every role constructor. -/
 def RoleCoord.entryIndex {ζ : Sigs} : RoleCoord (ζ := ζ) → Nat
@@ -49,6 +50,10 @@ structure IndBlockDecor {ζ : Sigs} (E : Env ζ) {ι : IndSig} (η : Head ζ (.i
   srcFields : (s : ι.SortIdx) → (c : Fin (ι.allNctors s)) →
               Ctx ζ ι.nlevels ι.nparams (ι.nparams + ι.allCtorArity s c)
   onlyProp : Bool
+  isImpredicative : Bool
+  isK : Bool
+  hasProjections : Fin ι.nsorts → Bool
+  hasEta : Fin ι.nsorts → Bool
 
 /-- Transport a `RoleCoord` along a signature prefix morphism `pre : ζ₁ ⟶ ζ₂`. -/
 def RoleCoord.map {ζ₁ ζ₂ : Sigs} (pre : ζ₁ ⟶ ζ₂) : RoleCoord (ζ := ζ₁) → RoleCoord (ζ := ζ₂)
@@ -68,6 +73,10 @@ def IndBlockDecor.map {ζ₁ ζ₂ : Sigs} {E₁ : Env ζ₁} {E₂ : Env ζ₂}
   ctorPerm := d.ctorPerm
   srcFields := fun s c => (d.srcFields s c).map pre.sigs
   onlyProp := d.onlyProp
+  isImpredicative := d.isImpredicative
+  isK := d.isK
+  hasProjections := d.hasProjections
+  hasEta := d.hasEta
 
 /-! ### Let-bearing local telescopes (`LocalTele`), `denoteCoord`, literals, `ExprDenotes` -/
 
@@ -268,22 +277,13 @@ def recrHeadSpecWithPerm {ζ : Sigs} (E : Env ζ) {ι : IndSig} (η : Head ζ (.
       (.var (IndSig.RecrBinder.major (s := s)).resolve)
     ret := ι.recrBody s }
 
-/-- The 25 reserved structural spellings consulted by `BindingTable.support`: the kernel's one spelling registry
-`synthetic::SPELLINGS` (`synthetic.rs:16-33` at `f7b82d7bdb`; `Layered.Check.fixedSpellings_registry`), the 14
-`nbe::Known` slots, the 7 remaining reserved-signature and quotient prerequisites and the 4 binder annotation
-gadgets. Independent of which names are installed. -/
+/-- The structural names consulted by `BindingTable.support`, in the order of the kernel's
+`synthetic::SPELLINGS` registry, independent of which names are installed. -/
 def fixedSpellings : List Lean.Name :=
-  -- 14 `nbe::Known` slots:
-  [ `Nat, `Nat.zero, `Nat.succ,
-    `String, `String.ofList,
-    `Char, `Char.ofNat,
-    `List, `List.nil, `List.cons,
-    `Bool.true, `Bool.false,
-    `eagerReduce, `And,
-  -- 7 remaining reserved-signature / quotient prerequisites (`synthetic.rs` `FIXED`):
-    `True, `Bool, `Eq, `Nonempty, `Iff, `Quot, `Quot.mk,
-  -- 4 binder annotation gadgets (`inductive::Gadgets`):
-    `outParam, `semiOutParam, `optParam, `autoParam ]
+  [`And, `Array, `Array.mk, `Bool, `Bool.false, `Bool.true, `ByteArray, `ByteArray.mk,
+    `Char, `Char.ofNat, `Eq, `Iff, `List, `List.cons,
+    `List.nil, `Nat, `Nat.succ, `Nat.zero, `Nonempty, `Quot, `Quot.mk, `String, `String.ofList,
+    `True, `UInt8, `UInt8.ofNat, `autoParam, `eagerReduce, `optParam, `outParam, `semiOutParam]
 
 /-- Public-order symbolic redex context `P, M, m, f` for recursor rule `(t, c)`. -/
 def publicRuleRedexCtx {ζ : Sigs} (E : Env ζ) {ι : IndSig} (η : Head ζ (.inductive ι))
@@ -543,6 +543,7 @@ inductive RawExpr where
   | proj (owner : Lean.Name) (idx : Nat) (struct : RawExpr)
   | natLit (n : Nat)
   | strLit (s : String)
+  | byteArrayLit (bytes : List UInt8)
   deriving DecidableEq
 
 /-- Interpret a `RawUniv` against an ordered list of decoded level parameter names `psNames`. -/

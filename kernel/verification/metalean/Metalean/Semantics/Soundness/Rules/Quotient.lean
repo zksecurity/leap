@@ -20,17 +20,25 @@ namespace Metalean.CoherentShape
 open CategoryTheory CodeAssignment Presheaf
 
 variable {ζ : Sigs} {E : Env ζ} {ℓ : Nat} {Γ₁ Γ₂ : CtxCat E ℓ}
-  {η : Head ζ .quot} {u v : Level ℓ}
+  {qr : QuotRule} {η : Head ζ (.quot qr)} {u v : Level ℓ}
   {α α' r r' β β' f f' h h' a a₁ a₂ : Expr ζ ℓ Γ₁.as.len}
+
+private theorem carrier_zero_of_irrel (h : (qr.level u).rel = false) : u = .zero := by
+  have hz : qr.level u = .zero := by simpa using h
+  cases qr with
+  | legacy => exact hz
+  | raised =>
+    have he := congrArg (Level.eval fun _ => 0) hz
+    simp [QuotRule.evalLevel] at he
 
 theorem rawInterpret_quotMk_app (ha : E[Γ₁.as.ctx] ⊢ a : α) (σ : Γ₂ ⟶ Γ₁)
     (ρ : RawValuation Γ₂) :
     (rawInterpret (piLimit E ℓ) Γ₁ (.quotMk η u α r a)).app _ σ.op ρ =
-      bif u.rel then
+      bif (qr.level u).rel then
         RawValue.quotMk η ((Tm E ℓ).map σ.op (Tm.label Γ₁.as ha))
           ((rawInterpret (piLimit E ℓ) Γ₁ a).app _ σ.op ρ)
       else ⊥ := by
-  cases hu : u.rel
+  cases hu : (qr.level u).rel
   · rw [rawInterpret_quotMk_prop _ hu]
     rfl
   · rw [rawInterpret_quotMk _ ha hu]
@@ -41,21 +49,21 @@ theorem rawInterpret_quotLift_app (hlift : E[Γ₁.as.ctx] ⊢ .quotLift η u v 
     (rawInterpret (piLimit E ℓ) Γ₁ (.quotLift η u v α r β f h a)).app _ σ.op ρ =
       (piLimit E ℓ).rawExtend ((rawInterpret (piLimit E ℓ) Γ₁ β).app _ σ.op ρ)
         ((Tm E ℓ).map σ.op (Tm.label Γ₁.as hlift))
-        (bif u.rel then
+        (bif (qr.level u).rel then
           rawQuotLift (piLimit E ℓ) η ((rawInterpret (piLimit E ℓ) Γ₁ α).app _ σ.op ρ)
             ((rawInterpret (piLimit E ℓ) Γ₁ f).app _ σ.op ρ)
             ((rawInterpret (piLimit E ℓ) Γ₁ a).app _ σ.op ρ)
         else
           rawProofApplication ((Ty E ℓ).map σ.op (Ty.ofTyping Γ₁.as (QuotTyping.ofLift hlift).carrier))
             ((rawInterpret (piLimit E ℓ) Γ₁ f).app _ σ.op ρ)) := by
-  cases hu : u.rel
+  cases hu : (qr.level u).rel
   · rw [rawInterpret_quotLift_proof _ hlift hu (QuotTyping.ofLift hlift).carrier]
     rfl
   · rw [rawInterpret_quotLift_typed _ hlift hu]
     rfl
 
 theorem HasFixedness.quot (h : QuotTyping Γ₁ u α r) :
-    HasFixedness Γ₁ (.quot η u α r) (.sort u) := fun _ _ σ ρ _ => by
+    HasFixedness Γ₁ (.quot η u α r) (.sort (qr.level u)) := fun _ _ σ ρ _ => by
   rw [rawInterpret_sort, RawFamily.sort_value, rawInterpret_quot _ h, RawFamily.quot_value,
     rawExtend_toLower, piLimit_extend_sort]
   exact congrArg Subtype.val (universeIdeal_principal (Shape.IsCode.quot _ rfl))
@@ -76,7 +84,7 @@ theorem quotMk (ha : E[Γ₁.as.ctx] ⊢ a : α) (pa : RawInterpretationProperti
     RawInterpretationProperties Γ₁ (.quotMk η u α r a) where
   ideal _ σ ρ hρ := by
     rw [rawInterpret_quotMk_app ha]
-    cases u.rel
+    cases (qr.level u).rel
     · exact ΩLower.isDirected_bot
     · exact RawValue.quotMk_isDirected _ _ (pa.ideal σ ρ hρ)
   subst _ _ σ₁ σ₂ ρ₁ ρ₂ hσ hρ := by
@@ -92,9 +100,9 @@ theorem quotLift (hlift : E[Γ₁.as.ctx] ⊢ .quotLift η u v α r β f h a : �
   ideal _ σ ρ hρ := by
     rw [rawInterpret_quotLift_app hlift]
     apply (piLimit E ℓ).rawExtend_isDirected _ (pβ.ideal σ ρ hρ)
-    cases hu : u.rel
+    cases hu : (qr.level u).rel
     · exact RawFamily.proofApplication_isDirected
-        (Tm.subsingleton_of_prop _ (by simpa using hu)) _ σ ρ (pf.ideal σ ρ hρ)
+        (Tm.subsingleton_of_prop _ (carrier_zero_of_irrel hu)) _ σ ρ (pf.ideal σ ρ hρ)
     · exact rawQuotLift_isDirected _ _ (pα.ideal σ ρ hρ) (pf.ideal σ ρ hρ) (pa.ideal σ ρ hρ)
   subst _ _ σ₁ σ₂ ρ₁ ρ₂ hσ hρ := by
     change (rawInterpret (piLimit E ℓ) _ (.quotLift η u v (α.subst σ₁.subst) (r.subst σ₁.subst)
@@ -105,7 +113,7 @@ theorem quotLift (hlift : E[Γ₁.as.ctx] ⊢ .quotLift η u v α r β f h a : �
       pa.subst σ₁ σ₂ ρ₁ ρ₂ hσ hρ, op_comp, Functor.map_comp_apply, Functor.map_comp_apply]
     rfl
 
-theorem quotInd (η : Head ζ .quot) (u : Level ℓ) (α r β f a : Expr ζ ℓ Γ₁.as.len) :
+theorem quotInd {qr : QuotRule} (η : Head ζ (.quot qr)) (u : Level ℓ) (α r β f a : Expr ζ ℓ Γ₁.as.len) :
     RawInterpretationProperties Γ₁ (.quotInd η u α r β f a) where
   ideal _ _ _ _ := by
     rw [rawInterpret_quotInd]
@@ -121,13 +129,13 @@ namespace RawJudgment
 theorem quotDF :
     RawJudgment Γ₁ α α' (.sort u) →
     RawJudgment Γ₁ r r' (Quot.relType α) →
-    RawJudgment Γ₁ (.quot η u α r) (.quot η u α' r') (.sort u) := by
+    RawJudgment Γ₁ (.quot η u α r) (.quot η u α' r') (.sort (qr.level u)) := by
   intro pα pr
   have h := QuotTyping.left pα.syntactic pr.syntactic
   have h' := QuotTyping.right pα.syntactic pr.syntactic
   exact {
     syntactic := .quotDF pα.syntactic pr.syntactic
-    type := RawInterpretationProperties.sort Γ₁ u
+    type := RawInterpretationProperties.sort Γ₁ (qr.level u)
     left := RawInterpretationProperties.quot h
     right := RawInterpretationProperties.quot h'
     equal _ _ _ _ := by
@@ -153,9 +161,9 @@ theorem quotMkDF :
         Tm.label_eq (.ofDefEq pα.syntactic) pa.syntactic]
     fixed _ _ σ ρ _ := by
       rw [rawInterpret_quotMk_app ha₁, rawInterpret_quot _ h, RawFamily.quot_value]
-      cases hrel : u.rel
+      cases hrel : (qr.level u).rel
       · exact rawExtend_bottom_payload piLimit_isPayloadStrict _ _
-      · rw [piLimit_rawExtend_quot _ hrel]
+      · rw [piLimit_rawExtend_quot ((h.code η).map ((Tm E ℓ).map σ.op)) hrel]
         exact RawValue.quotProjection_quotMk _ _ _ }
 
 theorem quotLiftDF :
@@ -186,9 +194,9 @@ theorem quotLiftDF :
     fixed _ _ σ ρ hρ := by
       rw [rawInterpret_quotLift_app hsyn.left]
       apply (piLimit E ℓ).rawExtend_idempotent piLimit_isIdempotent _ (pβ.left.ideal σ ρ hρ)
-      cases hu : u.rel
+      cases hu : (qr.level u).rel
       · exact RawFamily.proofApplication_isDirected
-          (Tm.subsingleton_of_prop _ (by simpa using hu)) _ σ ρ (pf.left.ideal σ ρ hρ)
+          (Tm.subsingleton_of_prop _ (carrier_zero_of_irrel hu)) _ σ ρ (pf.left.ideal σ ρ hρ)
       · exact rawQuotLift_isDirected _ _ (pα.left.ideal σ ρ hρ) (pf.left.ideal σ ρ hρ) (pa.left.ideal σ ρ hρ) }
 
 theorem quotIndDF :
@@ -234,8 +242,8 @@ theorem quotIota :
     Tm.label_eq (he₂ := prhs.syntactic) (.ofDefEq pβ.syntactic) hiota,
     ← prhs.fixed prhs.syntactic σ ρ hρ, happ]
   congr 1
-  cases hu : u.rel
-  · obtain rfl : u = .zero := by simpa using hu
+  cases hu : (qr.level u).rel
+  · obtain rfl : u = .zero := carrier_zero_of_irrel hu
     have hαfixed := pα.fixed hα σ ρ hρ
     rw [rawInterpret_sort] at hαfixed
     have hbottom : (rawInterpret (piLimit E ℓ) Γ₁ a).app _ σ.op ρ = ⊥ :=

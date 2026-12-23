@@ -18,6 +18,6 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_3 Kernel.limits.Budge
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_3 Kernel.limits.Budget.fixed
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_3 Kernel.limits.Budget.unlimited
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_3 Kernel.native.boolean
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_3 Kernel.native.literals.constructor
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_3 Kernel.native.spelling_loop0
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_3 Kernel.nbe.View.class
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L000_3

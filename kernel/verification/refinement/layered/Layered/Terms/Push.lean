@@ -57,6 +57,7 @@ noncomputable def packedTerm (sc : scope_backend.Storage) (p : scope_backend.Pac
   | .Proj => do let x ← arenaCell sc.extra p.b.val; let n ← x.val[0]?; let k ← x.val[1]?; some (.Proj n k p.a)
   | .Nat => do let n ← arenaCell sc.nats p.a.val; some (.Nat n)
   | .Str => do let str ← arenaCell sc.strs p.a.val; some (.Str str)
+  | .ByteArray => do let bs ← arenaCell sc.byte_arrays p.a.val; some (.ByteArray bs)
 
 theorem termCell_eq (sc : scope_backend.Storage) (i : Nat) :
     termCell sc i = (arenaCell sc.packed i).bind (packedTerm sc) := rfl
@@ -128,12 +129,13 @@ theorem wide_bit_eq : scope_backend.WIDE_BIT = ok 2147483648#u32 := by
 theorem pack_and_push_loop_spec {mt : scope_backend.Meta} {index : U32}
     {kind : scope_backend.PackedKind} {a b : U32} {pe : Option (Array U32 2#usize)}
     {pnat : Option (alloc.sync.Arc num_bigint.biguint.BigUint)} {pstr : Option (alloc.sync.Arc String)}
+    {pbArr : Option (alloc.sync.Arc (alloc.vec.Vec U8))}
     {rng : U16} {u : U32} {pw : Option U64} {us : expr_ast.universe_args.UniverseArgs}
     {sl : Slice U32} {i1 : U16} :
     ∀ (k : Nat) (s s' : scope_backend.Storage) (i : Usize),
       sl.val.length - i.val = k → i.val ≤ sl.val.length →
       ArenaWF s.level_args → arenaLen s.level_args + k < Usize.max →
-      scope_backend.Storage.pack_and_push_loop s mt index kind a b pe pnat pstr rng u pw us sl i i1 =
+      scope_backend.Storage.pack_and_push_loop s mt index kind a b pe pnat pstr pbArr rng u pw us sl i i1 =
         ok s' →
       ArenaWF s'.level_args ∧ ArenaExtends s.level_args s'.level_args ∧
         arenaLen s'.level_args = arenaLen s.level_args + k ∧
@@ -174,19 +176,19 @@ theorem pack_and_push_loop_spec {mt : scope_backend.Meta} {index : U32}
       rw [show arenaLen s.level_args + (j + 1) = arenaLen s.level_args + 1 + j by omega, this,
         show i.val + 1 + j = i.val + (j + 1) by omega]
 
-/-- `record_free_bound` writes only the free-bound tail, not the seven term arenas. -/
+/-- `record_free_bound` writes only the free-bound tail, not the eight term arenas. -/
 theorem record_free_bound_arenas {s s' : scope_backend.Storage} {index free : U32}
     (h : scope_backend.Storage.record_free_bound s index free = ok s') :
     s'.packed = s.packed ∧ s'.extra = s.extra ∧ s'.level_args = s.level_args ∧
-      s'.wide_masks = s.wide_masks ∧ s'.nats = s.nats ∧ s'.strs = s.strs ∧
+      s'.wide_masks = s.wide_masks ∧ s'.nats = s.nats ∧ s'.strs = s.strs ∧ s'.byte_arrays = s.byte_arrays ∧
       s'.free_bounds = s.free_bounds := by
   unfold scope_backend.Storage.record_free_bound at h
   unwind h
   all_goals first
-    | (cases Result.ok_injective h; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩)
+    | (cases Result.ok_injective h; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩)
     | (unfold scope_backend.Storage.record_free_bound_grow at h
        unwind h
-       all_goals (cases Result.ok_injective h; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩))
+       all_goals (cases Result.ok_injective h; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩))
 
 theorem record_free_bound_caches {s s' : scope_backend.Storage} {index free : U32}
     (h : scope_backend.Storage.record_free_bound s index free = ok s') : KeepsCaches s s' := by
@@ -231,6 +233,7 @@ theorem commit_packed {sc S : scope_backend.Storage} {pn : scope_backend.PackedN
     (hpush : verified_arena.Arena.push sc.packed pn = ok S.packed)
     (hextra : SideStep sc.extra S.extra) (hnats : SideStep sc.nats S.nats)
     (hstrs : SideStep sc.strs S.strs)
+    (hbytes : SideStep sc.byte_arrays S.byte_arrays)
     (hlevels : ArenaWF S.level_args ∧ ArenaExtends sc.level_args S.level_args ∧
       arenaLen S.level_args < 2 ^ 31)
     (hwide : ArenaWF S.wide_masks ∧ ArenaExtends sc.wide_masks S.wide_masks ∧
@@ -240,11 +243,11 @@ theorem commit_packed {sc S : scope_backend.Storage} {pn : scope_backend.PackedN
     TermStoreWF S ∧ TermArenasExtend sc S ∧ Found S node val ∧ termLen S = termLen sc + 1 := by
   have hb : arenaLen sc.packed < Usize.max := Nat.lt_of_lt_of_le hroom u32_max_le_usize_max
   obtain ⟨hw, hx, hl, hc, _⟩ := arena_push_wf hwf.packed hb hpush
-  have := hwf.extraLe; have := hwf.natsLe; have := hwf.strsLe
-  have := hextra.len; have := hnats.len; have := hstrs.len
-  refine ⟨⟨hw, hextra.wf, hlevels.1, hwide.1, hnats.wf, hstrs.wf, hfree ▸ hwf.free_bounds,
-      by omega, by omega, by omega, by omega, hlevels.2.2, hwide.2.2⟩,
-    ⟨hx, hextra.ext, hlevels.2.1, hwide.2.1, hnats.ext, hstrs.ext⟩, ?_,
+  have := hwf.extraLe; have := hwf.natsLe; have := hwf.strsLe; have := hwf.byteArraysLe
+  have := hextra.len; have := hnats.len; have := hstrs.len; have := hbytes.len
+  refine ⟨⟨hw, hextra.wf, hlevels.1, hwide.1, hnats.wf, hstrs.wf, hbytes.wf, hfree ▸ hwf.free_bounds,
+      by omega, by omega, by omega, by omega, by omega, hlevels.2.2, hwide.2.2⟩,
+    ⟨hx, hextra.ext, hlevels.2.1, hwide.2.1, hnats.ext, hstrs.ext, hbytes.ext⟩, ?_,
     by simp only [termLen]; omega⟩
   obtain ⟨old, hold, hsame⟩ := hdec
   refine ⟨old, ?_, hsame⟩
@@ -320,24 +323,24 @@ theorem constLevels_pooled {S : scope_backend.Storage} {p : scope_backend.Packed
   rw [List.range_eq_range']
   exact h
 
-/-- The term-arena facts depend only on the seven arenas. -/
+/-- The term-arena facts depend only on the eight arenas. -/
 theorem arenas_transfer {sc S S' : scope_backend.Storage} {node : expr_ast.Node} {i : U32}
     (hp : S'.packed = S.packed) (he : S'.extra = S.extra) (hl : S'.level_args = S.level_args)
     (hw : S'.wide_masks = S.wide_masks) (hn : S'.nats = S.nats) (hs : S'.strs = S.strs)
-    (hf : S'.free_bounds = S.free_bounds)
+    (hbArr : S'.byte_arrays = S.byte_arrays) (hf : S'.free_bounds = S.free_bounds)
     (h : TermStoreWF S ∧ TermArenasExtend sc S ∧ Found S node i ∧ termLen S = termLen sc + 1) :
     TermStoreWF S' ∧ TermArenasExtend sc S' ∧ Found S' node i ∧ termLen S' = termLen sc + 1 := by
   obtain ⟨hwf, hx, ⟨old, hold, hsame⟩, hlen⟩ := h
   have hpt : packedTerm S' = packedTerm S := by
-    funext p; unfold packedTerm constLevels; simp only [he, hl, hn, hs]
+    funext p; unfold packedTerm constLevels; simp only [he, hl, hn, hs, hbArr]
   have hcell : ∀ k, termCell S' k = termCell S k := by
     intro k; rw [termCell_eq, termCell_eq, hp, hpt]
   refine ⟨?_, ?_, ⟨old, (hcell _).trans hold, hsame⟩, by simp only [termLen, hp]; exact hlen⟩
-  · obtain ⟨a, b, c, d, e, f, g, h1, h2, h3, h4, h5, h6⟩ := hwf
-    exact ⟨hp ▸ a, he ▸ b, hl ▸ c, hw ▸ d, hn ▸ e, hs ▸ f, hf ▸ g, hp ▸ h1, hp ▸ he ▸ h2,
-      hp ▸ hn ▸ h3, hp ▸ hs ▸ h4, hl ▸ h5, hw ▸ h6⟩
-  · obtain ⟨a, b, c, d, e, f⟩ := hx
-    exact ⟨hp ▸ a, he ▸ b, hl ▸ c, hw ▸ d, hn ▸ e, hs ▸ f⟩
+  · obtain ⟨a, b, c, d, e, f, ba, g, h1, h2, h3, h4, hb, h5, h6⟩ := hwf
+    exact ⟨hp ▸ a, he ▸ b, hl ▸ c, hw ▸ d, hn ▸ e, hs ▸ f, hbArr ▸ ba, hf ▸ g, hp ▸ h1, hp ▸ he ▸ h2,
+      hp ▸ hn ▸ h3, hp ▸ hs ▸ h4, hp ▸ hbArr ▸ hb, hl ▸ h5, hw ▸ h6⟩
+  · obtain ⟨a, b, c, d, e, f, ba⟩ := hx
+    exact ⟨hp ▸ a, he ▸ b, hl ▸ c, hw ▸ d, hn ▸ e, hs ▸ f, hbArr ▸ ba⟩
 
 theorem usize_checked_add_some {x y z : Usize} (h : Usize.checked_add x y = some z) :
     z.val = x.val + y.val := by
@@ -358,9 +361,16 @@ theorem slice_index_usize_val {α : Type} {sl : Slice α} {i : Usize} {x : α}
 theorem storeArenaBounded {sc : scope_backend.Storage} (hwf : TermStoreWF sc) :
     arenaLen sc.packed ≤ Usize.max ∧ arenaLen sc.extra ≤ Usize.max ∧
     arenaLen sc.level_args ≤ Usize.max ∧ arenaLen sc.wide_masks ≤ Usize.max ∧
-    arenaLen sc.nats ≤ Usize.max ∧ arenaLen sc.strs ≤ Usize.max :=
+    arenaLen sc.nats ≤ Usize.max ∧ arenaLen sc.strs ≤ Usize.max ∧ arenaLen sc.byte_arrays ≤ Usize.max :=
   ⟨hwf.packed.bounded, hwf.extra.bounded, hwf.level_args.bounded, hwf.wide_masks.bounded,
-    hwf.nats.bounded, hwf.strs.bounded⟩
+    hwf.nats.bounded, hwf.strs.bounded, hwf.byte_arrays.bounded⟩
+
+open Lean Elab Tactic Meta in
+private def addArenaLength (hwf : Ident) (hs : Term) : TacticM Unit := do
+  let bw ← `(storeArenaBounded $hwf)
+  for b in [← `(($bw).1), ← `(($bw).2.1), ← `(($bw).2.2.1), ← `(($bw).2.2.2.1),
+      ← `(($bw).2.2.2.2.1), ← `(($bw).2.2.2.2.2.1), ← `(($bw).2.2.2.2.2.2)] do
+    evalTactic (← `(tactic| try have := Leap.Refinement.Terms.arena_len_of_bounded $b $hs))
 
 open Lean Elab Tactic Meta in
 /-- For each recorded step of an unwound store write, add the arithmetic it fixes: an arena length
@@ -374,10 +384,7 @@ elab "gather_store_facts " hwf:ident : tactic => withMainContext do
     if let some (_, lhs, _) := ty.eq? then
       let some f := lhs.consumeMData.getAppFn.constName? | continue
       if f == ``Kernel.verified_arena.Arena.len then
-        let bw ← `(storeArenaBounded $hwf)
-        for b in [← `(($bw).1), ← `(($bw).2.1), ← `(($bw).2.2.1), ← `(($bw).2.2.2.1),
-            ← `(($bw).2.2.2.2.1), ← `(($bw).2.2.2.2.2)] do
-          evalTactic (← `(tactic| try have := Leap.Refinement.Terms.arena_len_of_bounded $b $hs))
+        addArenaLength hwf hs
       else if f == ``Kernel.scope_backend.next_index then
         evalTactic (← `(tactic| try have := next_index_some $hs))
       else if f == ``core.convert.num.ptr_try_from_impls.TryFromU32Usize.try_from then
@@ -448,6 +455,7 @@ theorem commit_packed' {sc S : scope_backend.Storage} {pn : scope_backend.Packed
     (hpush : verified_arena.Arena.push sc.packed pn = ok S.packed)
     (hextra : SideStep sc.extra S.extra) (hnats : SideStep sc.nats S.nats)
     (hstrs : SideStep sc.strs S.strs)
+    (hbytes : SideStep sc.byte_arrays S.byte_arrays)
     (hlevels : ArenaWF S.level_args ∧ ArenaExtends sc.level_args S.level_args ∧
       arenaLen S.level_args < 2 ^ 31)
     (hwide : ArenaWF S.wide_masks ∧ ArenaExtends sc.wide_masks S.wide_masks ∧
@@ -456,7 +464,7 @@ theorem commit_packed' {sc S : scope_backend.Storage} {pn : scope_backend.Packed
     (hdec : ∃ old, packedTerm S pn = some old ∧ NodeSame old node) :
     TermStoreWF S ∧ TermArenasExtend sc S ∧ Found S node val ∧ termLen S = termLen sc + 1 ∧
       val.val = termLen sc := by
-  have hk := commit_packed hwf hval hroom hpush hextra hnats hstrs hlevels hwide hfree hdec
+  have hk := commit_packed hwf hval hroom hpush hextra hnats hstrs hbytes hlevels hwide hfree hdec
   exact ⟨hk.1, hk.2.1, hk.2.2.1, hk.2.2.2, by simp only [termLen]; exact hval⟩
 
 /-- A committing path that records a free bound afterwards: `record_free_bound` leaves the arenas. -/
@@ -464,12 +472,13 @@ theorem commit_packed_rec {sc S S1 S' : scope_backend.Storage} {pn : scope_backe
     {node : expr_ast.Node} {val idx free : U32}
     (hrec : scope_backend.Storage.record_free_bound S idx free = ok S1)
     (hS : S'.packed = S1.packed ∧ S'.extra = S1.extra ∧ S'.level_args = S1.level_args ∧
-      S'.wide_masks = S1.wide_masks ∧ S'.nats = S1.nats ∧ S'.strs = S1.strs ∧
+      S'.wide_masks = S1.wide_masks ∧ S'.nats = S1.nats ∧ S'.strs = S1.strs ∧ S'.byte_arrays = S1.byte_arrays ∧
       S'.free_bounds = S1.free_bounds)
     (hwf : TermStoreWF sc) (hval : val.val = arenaLen sc.packed) (hroom : arenaLen sc.packed < U32.max)
     (hpush : verified_arena.Arena.push sc.packed pn = ok S.packed)
     (hextra : SideStep sc.extra S.extra) (hnats : SideStep sc.nats S.nats)
     (hstrs : SideStep sc.strs S.strs)
+    (hbytes : SideStep sc.byte_arrays S.byte_arrays)
     (hlevels : ArenaWF S.level_args ∧ ArenaExtends sc.level_args S.level_args ∧
       arenaLen S.level_args < 2 ^ 31)
     (hwide : ArenaWF S.wide_masks ∧ ArenaExtends sc.wide_masks S.wide_masks ∧
@@ -478,18 +487,18 @@ theorem commit_packed_rec {sc S S1 S' : scope_backend.Storage} {pn : scope_backe
     (hdec : ∃ old, packedTerm S pn = some old ∧ NodeSame old node) :
     TermStoreWF S' ∧ TermArenasExtend sc S' ∧ Found S' node val ∧ termLen S' = termLen sc + 1 ∧
       val.val = termLen sc := by
-  obtain ⟨hp, he, hl, hw, hn, hs, hf⟩ := record_free_bound_arenas hrec
-  obtain ⟨hp', he', hl', hw', hn', hs', hf'⟩ := hS
+  obtain ⟨hp, he, hl, hw, hn, hs, hbArr, hf⟩ := record_free_bound_arenas hrec
+  obtain ⟨hp', he', hl', hw', hn', hs', hbArr', hf'⟩ := hS
   have hk := arenas_transfer (hp'.trans hp) (he'.trans he) (hl'.trans hl) (hw'.trans hw) (hn'.trans hn)
-    (hs'.trans hs) (hf'.trans hf)
-    (commit_packed hwf hval hroom hpush hextra hnats hstrs hlevels hwide hfree hdec)
+    (hs'.trans hs) (hbArr'.trans hbArr) (hf'.trans hf)
+    (commit_packed hwf hval hroom hpush hextra hnats hstrs hbytes hlevels hwide hfree hdec)
   exact ⟨hk.1, hk.2.1, hk.2.2.1, hk.2.2.2, by simp only [termLen]; exact hval⟩
 
 /-- Close a committing path whose goal is the commit shape: gather the step arithmetic, then commit
 the packed cell (directly, or followed by `record_free_bound`). -/
 macro "commit_close " hwf:ident dec:tacticSeq : tactic => `(tactic| (
      gather_store_facts $hwf
-     have hx := ($hwf).extraLe; have hn := ($hwf).natsLe; have hs := ($hwf).strsLe
+     have hx := ($hwf).extraLe; have hn := ($hwf).natsLe; have hs := ($hwf).strsLe; have hbArr := ($hwf).byteArraysLe
      have hu := u32_max_le_usize_max
      have hU32 : U32.max = 4294967295 := by simp [U32.max, U32.numBits]
      first
@@ -497,6 +506,7 @@ macro "commit_close " hwf:ident dec:tacticSeq : tactic => `(tactic| (
           (by first | exact .same ($hwf).extra | exact (SideStep.push ($hwf).extra (by omega) (by assumption)).1)
           (by first | exact .same ($hwf).nats | exact (SideStep.push ($hwf).nats (by omega) (by assumption)).1)
           (by first | exact .same ($hwf).strs | exact (SideStep.push ($hwf).strs (by omega) (by assumption)).1)
+          (by first | exact .same ($hwf).byte_arrays | exact (SideStep.push ($hwf).byte_arrays (by omega) (by assumption)).1)
           (by exact ⟨($hwf).level_args, .refl _, ($hwf).levelArgsBound⟩)
           (by first
             | exact ⟨($hwf).wide_masks, .refl _, ($hwf).wideMasksBound⟩
@@ -505,10 +515,11 @@ macro "commit_close " hwf:ident dec:tacticSeq : tactic => `(tactic| (
                obtain ⟨st, -, hl⟩ := SideStep.push ($hwf).wide_masks (by omega) (by assumption)
                exact ⟨st.wf, st.ext, by simp at *; omega⟩))
           (by rfl) (by $dec)
-     | exact commit_packed_rec (by assumption) (by exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩) $hwf (by omega) (by omega) (by assumption)
+     | exact commit_packed_rec (by assumption) (by exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩) $hwf (by omega) (by omega) (by assumption)
           (by first | exact .same ($hwf).extra | exact (SideStep.push ($hwf).extra (by omega) (by assumption)).1)
           (by first | exact .same ($hwf).nats | exact (SideStep.push ($hwf).nats (by omega) (by assumption)).1)
           (by first | exact .same ($hwf).strs | exact (SideStep.push ($hwf).strs (by omega) (by assumption)).1)
+          (by first | exact .same ($hwf).byte_arrays | exact (SideStep.push ($hwf).byte_arrays (by omega) (by assumption)).1)
           (by exact ⟨($hwf).level_args, .refl _, ($hwf).levelArgsBound⟩)
           (by first
             | exact ⟨($hwf).wide_masks, .refl _, ($hwf).wideMasksBound⟩
@@ -530,7 +541,7 @@ theorem inline_commit_direct {sc : scope_backend.Storage} {node : expr_ast.Node}
   obtain ⟨hval, -, hroom⟩ := next_index_some hidx
   rw [hlenv] at hval hroom
   exact and_keep (commit_packed' (S := { sc with packed := a1 }) hwf hval hroom hpush (.same hwf.extra)
-    (.same hwf.nats) (.same hwf.strs) ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩
+    (.same hwf.nats) (.same hwf.strs) (.same hwf.byte_arrays) ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩
     ⟨hwf.wide_masks, .refl _, hwf.wideMasksBound⟩ rfl hdec) ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-- A committing inline write that pushes its packed cell and then records a free bound. -/
@@ -545,8 +556,8 @@ theorem inline_commit_rec {sc s1 : scope_backend.Storage} {node : expr_ast.Node}
   have hlenv := arena_len_of_bounded hwf.packed.bounded hlen
   obtain ⟨hval, -, hroom⟩ := next_index_some hidx
   rw [hlenv] at hval hroom
-  exact and_keep (commit_packed_rec (S := { sc with packed := a1 }) hrec ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-    hwf hval hroom hpush (.same hwf.extra) (.same hwf.nats) (.same hwf.strs)
+  exact and_keep (commit_packed_rec (S := { sc with packed := a1 }) hrec ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    hwf hval hroom hpush (.same hwf.extra) (.same hwf.nats) (.same hwf.strs) (.same hwf.byte_arrays)
     ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩ ⟨hwf.wide_masks, .refl _, hwf.wideMasksBound⟩ rfl hdec)
     (keeps_rec hrec ⟨rfl, rfl, rfl, rfl, rfl⟩ (.refl _))
 
@@ -580,7 +591,7 @@ theorem inline_commit_wide {sc : scope_backend.Storage} {node : expr_ast.Node} {
   obtain ⟨hval, -, hroom⟩ := next_index_some hidx
   rw [hlenv] at hval hroom
   exact and_keep (commit_packed' (S := { sc with packed := a2, wide_masks := a1 }) hwf hval hroom hpush
-    (.same hwf.extra) (.same hwf.nats) (.same hwf.strs) ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩
+    (.same hwf.extra) (.same hwf.nats) (.same hwf.strs) (.same hwf.byte_arrays) ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩
     hwide rfl hdec) ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-- A committing inline write that pushes a new wide mask and its packed cell, then records a free
@@ -598,8 +609,8 @@ theorem inline_commit_wide_rec {sc s1 : scope_backend.Storage} {node : expr_ast.
   obtain ⟨hval, -, hroom⟩ := next_index_some hidx
   rw [hlenv] at hval hroom
   exact and_keep (commit_packed_rec (S := { sc with packed := a2, wide_masks := a1 }) hrec
-    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hwf hval hroom hpush (.same hwf.extra) (.same hwf.nats)
-    (.same hwf.strs) ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩ hwide rfl hdec)
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hwf hval hroom hpush (.same hwf.extra) (.same hwf.nats)
+    (.same hwf.strs) (.same hwf.byte_arrays) ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩ hwide rfl hdec)
     (keeps_rec hrec ⟨rfl, rfl, rfl, rfl, rfl⟩ (.refl _))
 
 /-- A committing inline write that pushes one pair to `extra` and then its packed cell. -/
@@ -624,7 +635,7 @@ theorem inline_commit_extra {sc : scope_backend.Storage} {node : expr_ast.Node} 
   have hb : arenaLen sc.extra < Usize.max := by have := hwf.extraLe; omega
   obtain ⟨st, hc, -⟩ := SideStep.push hwf.extra hb hpx
   exact and_keep (commit_packed' (S := { sc with packed := a1, extra := a }) hwf hval hroom hpush st
-    (.same hwf.nats) (.same hwf.strs) ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩
+    (.same hwf.nats) (.same hwf.strs) (.same hwf.byte_arrays) ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩
     ⟨hwf.wide_masks, .refl _, hwf.wideMasksBound⟩ rfl (hdec _ (by rw [hxi, hnv]; exact hc)))
     ⟨rfl, rfl, rfl, rfl, rfl⟩
 
@@ -652,7 +663,7 @@ theorem inline_commit_extra_rec {sc s1 : scope_backend.Storage} {node : expr_ast
   have hb : arenaLen sc.extra < Usize.max := by have := hwf.extraLe; omega
   obtain ⟨st, hc, -⟩ := SideStep.push hwf.extra hb hpx
   exact and_keep (commit_packed_rec (S := { sc with packed := a1, extra := a }) hrec
-    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hwf hval hroom hpush st (.same hwf.nats) (.same hwf.strs)
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hwf hval hroom hpush st (.same hwf.nats) (.same hwf.strs) (.same hwf.byte_arrays)
     ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩ ⟨hwf.wide_masks, .refl _, hwf.wideMasksBound⟩ rfl
     (hdec _ (by rw [hxi, hnv]; exact hc)))
     (keeps_rec hrec ⟨rfl, rfl, rfl, rfl, rfl⟩ (.refl _))
@@ -679,7 +690,7 @@ theorem inline_commit_nats {sc : scope_backend.Storage} {node : expr_ast.Node} {
   have hb : arenaLen sc.nats < Usize.max := by have := hwf.natsLe; omega
   obtain ⟨st, hc, -⟩ := SideStep.push hwf.nats hb hpx
   exact and_keep (commit_packed' (S := { sc with packed := a1, nats := a }) hwf hval hroom hpush
-    (.same hwf.extra) st (.same hwf.strs) ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩
+    (.same hwf.extra) st (.same hwf.strs) (.same hwf.byte_arrays) ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩
     ⟨hwf.wide_masks, .refl _, hwf.wideMasksBound⟩ rfl (hdec _ (by rw [hxi, hnv]; exact hc)))
     ⟨rfl, rfl, rfl, rfl, rfl⟩
 
@@ -705,7 +716,33 @@ theorem inline_commit_strs {sc : scope_backend.Storage} {node : expr_ast.Node} {
   have hb : arenaLen sc.strs < Usize.max := by have := hwf.strsLe; omega
   obtain ⟨st, hc, -⟩ := SideStep.push hwf.strs hb hpx
   exact and_keep (commit_packed' (S := { sc with packed := a1, strs := a }) hwf hval hroom hpush
-    (.same hwf.extra) (.same hwf.nats) st ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩
+    (.same hwf.extra) (.same hwf.nats) st (.same hwf.byte_arrays) ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩
+    ⟨hwf.wide_masks, .refl _, hwf.wideMasksBound⟩ rfl (hdec _ (by rw [hxi, hnv]; exact hc)))
+    ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- A committing inline write that pushes a byte array and then its packed cell. -/
+theorem inline_commit_byte_arrays {sc : scope_backend.Storage} {node : expr_ast.Node} {len n : Usize}
+    {index xi : U32} {v : alloc.sync.Arc (alloc.vec.Vec U8)} {pn : scope_backend.PackedNode} {a a1}
+    (hwf : TermStoreWF sc) (hlen : verified_arena.Arena.len sc.packed = ok len)
+    (hidx : scope_backend.next_index len = ok (some index))
+    (hlx : verified_arena.Arena.len sc.byte_arrays = ok n)
+    (hr : core.convert.num.ptr_try_from_impls.TryFromU32Usize.try_from n = ok (.Ok xi))
+    (hpx : verified_arena.Arena.push sc.byte_arrays v = ok a)
+    (hpush : verified_arena.Arena.push sc.packed pn = ok a1)
+    (hdec : ∀ S : scope_backend.Storage, arenaCell S.byte_arrays xi.val = some v →
+      ∃ old, packedTerm S pn = some old ∧ NodeSame old node) :
+    PushResult sc node (some (some index), { sc with packed := a1, byte_arrays := a }) := by
+  have hlenv := arena_len_of_bounded hwf.packed.bounded hlen
+  obtain ⟨hval, -, hroom⟩ := next_index_some hidx
+  rw [hlenv] at hval hroom
+  have hnv := arena_len_of_bounded hwf.byte_arrays.bounded hlx
+  obtain ⟨hxi, -⟩ := try_from_ok hr
+  have hu := u32_max_le_usize_max
+  have hU32 : U32.max = 4294967295 := by simp [U32.max, U32.numBits]
+  have hb : arenaLen sc.byte_arrays < Usize.max := by have := hwf.byteArraysLe; omega
+  obtain ⟨st, hc, -⟩ := SideStep.push hwf.byte_arrays hb hpx
+  exact and_keep (commit_packed' (S := { sc with packed := a1, byte_arrays := a }) hwf hval hroom hpush
+    (.same hwf.extra) (.same hwf.nats) (.same hwf.strs) st ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩
     ⟨hwf.wide_masks, .refl _, hwf.wideMasksBound⟩ rfl (hdec _ (by rw [hxi, hnv]; exact hc)))
     ⟨rfl, rfl, rfl, rfl, rfl⟩
 
@@ -864,6 +901,11 @@ theorem str_dec {S : scope_backend.Storage} {v : alloc.sync.Arc String}
     ∃ old, packedTerm S ⟨a, b, u, .Str, flags, rng⟩ = some old ∧ NodeSame old (.Str v) :=
   ⟨_, by unfold packedTerm; dsimp only; rw [hx]; rfl, NodeSame.refl _⟩
 
+theorem byte_array_dec {S : scope_backend.Storage} {v : alloc.sync.Arc (alloc.vec.Vec U8)}
+    {a b u : U32} {flags : U8} {rng : U16} (hx : arenaCell S.byte_arrays a.val = some v) :
+    ∃ old, packedTerm S ⟨a, b, u, .ByteArray, flags, rng⟩ = some old ∧ NodeSame old (.ByteArray v) :=
+  ⟨_, by unfold packedTerm; dsimp only; rw [hx]; rfl, NodeSame.refl _⟩
+
 theorem const_empty_dec {S : scope_backend.Storage} {n u : U32} {flags : U8} {rng : U16}
     {us : expr_ast.universe_args.UniverseArgs} {sl : Slice U32}
     (hsl : expr_ast.universe_args.UniverseArgs.as_slice us = ok sl)
@@ -923,10 +965,11 @@ macro "inline_dec " hwf:ident : tactic => `(tactic| first
   | (apply let_dec; side_cell ($hwf).extra)
   | (apply proj_dec; side_cell ($hwf).extra)
   | (apply nat_dec; side_cell ($hwf).nats)
-  | (apply str_dec; side_cell ($hwf).strs))
+  | (apply str_dec; side_cell ($hwf).strs)
+  | (apply byte_array_dec; side_cell ($hwf).byte_arrays))
 
 -- `try_push_inline` split at its planning arms (`tryBound`, `trySort`, `tryConst`, `tryLet` with its plan
--- `tryLetPlan` and commit `tryLetCommit`, `tryProj`, `tryNat`, `tryStr`) and its final commit (`tryCommit`).
+-- `tryLetPlan` and commit `tryLetCommit`, `tryProj`, `tryNat`, `tryStr`, `tryByteArray`) and its final commit (`tryCommit`).
 #decompose Kernel.scope_backend.Storage.try_push_inline try_push_inline_split
   letAt 0 (branch 7 (letAt 10 (full))) => tryLetPlan
   letAt 0 (branch 7 (letAt 11 (branch 0 full))) => tryLetCommit
@@ -937,6 +980,7 @@ macro "inline_dec " hwf:ident : tactic => `(tactic| first
   letAt 0 (branch 8 full) => tryProj
   letAt 0 (branch 9 full) => tryNat
   letAt 0 (branch 10 full) => tryStr
+  letAt 0 (branch 11 full) => tryByteArray
   letAt 1 (branch 0 full) => tryCommit
 
 /-- A bound variable's inline cell decodes to it. -/
@@ -1100,6 +1144,23 @@ theorem tryStr_inl {sc : scope_backend.Storage} {v : alloc.sync.Arc String}
   unfold tryStr at h
   unwind h <;> cases Result.ok_injective h
 
+/-- A byte array's inline write: it declined, or pushed the byte array and its cell. -/
+theorem tryByteArray_inr {sc : scope_backend.Storage} {v : alloc.sync.Arc (alloc.vec.Vec U8)}
+    {p : Option (Option U32) × scope_backend.Storage}
+    (hwf : TermStoreWF sc) (h : tryByteArray sc v = ok (.inr p)) : PushResult sc (.ByteArray v) p := by
+  unfold tryByteArray at h
+  simp only [lift, bind_ok] at h
+  unwind h <;> cases Result.ok_injective h
+  all_goals first
+    | rfl
+    | exact inline_commit_byte_arrays hwf ‹_› ‹_› ‹_› ‹_› ‹_› ‹_› fun _ hx => byte_array_dec hx
+
+/-- A byte array's inline write plans no cell. -/
+theorem tryByteArray_inl {sc : scope_backend.Storage} {v : alloc.sync.Arc (alloc.vec.Vec U8)}
+    {pn : scope_backend.PackedNode} (h : tryByteArray sc v = ok (.inl pn)) : False := by
+  unfold tryByteArray at h
+  unwind h <;> cases Result.ok_injective h
+
 /-- The final commit of an inline write: it declined, or pushed the planned cell. -/
 theorem tryCommit_spec {sc : scope_backend.Storage} {pn : scope_backend.PackedNode} {node : expr_ast.Node}
     {r : Option (Option U32) × scope_backend.Storage} (hwf : TermStoreWF sc)
@@ -1134,6 +1195,7 @@ theorem try_push_inline_spec {sc : scope_backend.Storage} {node : expr_ast.Node}
     | Proj n i s => exact (tryProj_inl hst).elim
     | Nat v => exact (tryNat_inl hst).elim
     | Str v => exact (tryStr_inl hst).elim
+    | ByteArray v => exact (tryByteArray_inl hst).elim
   · cases Result.ok_injective h
     cases node with
     | Bound i => exact tryBound_inr hwf hst
@@ -1150,6 +1212,7 @@ theorem try_push_inline_spec {sc : scope_backend.Storage} {node : expr_ast.Node}
     | Proj n i s => exact tryProj_inr hwf hst
     | Nat v => exact tryNat_inr hwf hst
     | Str v => exact tryStr_inr hwf hst
+    | ByteArray v => exact tryByteArray_inr hwf hst
 
 /-- The result of `Storage::node`: a returned handle reads a node `NodeSame` to the requested one,
 the arenas only grew, and the only handle beyond the old end is the returned one; returning no
@@ -1433,6 +1496,38 @@ theorem same_const_pooled {S : scope_backend.Storage} {p : scope_backend.PackedN
       change Slice.val (Slice.from sl.val h1) = _
       exact Slice.from_val _ _
 
+theorem allM_eq_true {α : Type} [DecidableEq α] {f : α × α → Result Bool} (hf : ∀ p, f p = Result.ok (decide (p.1 = p.2))) :
+    ∀ (xs ys : List α), List.allM f (xs.zip ys) = Result.ok true → xs.length = ys.length → xs = ys := by
+  intro xs
+  induction xs with
+  | nil =>
+    intro ys _ hl
+    cases ys with
+    | nil => rfl
+    | cons _ _ => simp at hl
+  | cons x xs ih =>
+    intro ys hall hl
+    cases ys with
+    | nil => simp at hl
+    | cons y ys =>
+      simp only [List.zip_cons_cons, List.allM_cons, hf, bind_tc_ok] at hall
+      by_cases hxy : x = y
+      · subst hxy
+        simp only [decide_true, ↓reduceIte] at hall
+        rw [ih ys hall (by simpa using hl)]
+      · simp only [hxy, decide_false, Bool.false_eq_true, ↓reduceIte] at hall
+        exact absurd (Result.ok_injective hall) (by decide)
+
+theorem vec_u8_eq_true {v1 v2 : alloc.vec.Vec U8}
+    (h : alloc.vec.partial_eq.PartialEqVec.eq core.cmp.PartialEqU8 v1 v2 = Result.ok true) :
+    v1 = v2 := by
+  apply alloc.vec.Vec.ext
+  unfold alloc.vec.partial_eq.PartialEqVec.eq at h
+  split at h
+  · rename_i hlen
+    exact allM_eq_true (fun _ => rfl) _ _ h hlen
+  · simp at h
+
 /-- `same_packed` (`scope_backend.rs`): a cell compared equal to `node` reads a node `NodeSame` to
 it. -/
 theorem same_packed_true {sc : scope_backend.Storage} {p : scope_backend.PackedNode}
@@ -1478,6 +1573,15 @@ theorem same_packed_true {sc : scope_backend.Storage} {p : scope_backend.PackedN
     have hx := arenaCell_of_index (a := sc.strs) harr
     rw [cast_usize_val] at hx
     exact ⟨_, by unfold packedTerm; dsimp only; rw [hx]; rfl, by simpa [NodeSame] using Result.ok_injective h⟩
+  case ByteArray.ByteArray =>
+    simp only [lift, bind_ok, Aeneas.Std.bind_assoc] at h
+    obtain ⟨arr, harr, h⟩ := bind_eq_ok h
+    simp only [alloc.sync.Arc.deref] at h
+    obtain ⟨eqB, heqB, h⟩ := bind_eq_ok h
+    cases Result.ok_injective h
+    have hx := arenaCell_of_index (a := sc.byte_arrays) harr
+    rw [cast_usize_val] at hx
+    exact ⟨_, by unfold packedTerm; dsimp only; rw [hx]; rfl, by exact vec_u8_eq_true heqB⟩
   case Const.Const =>
     rcases bind_ite_ok h with ⟨-, h⟩ | ⟨hne, h⟩
     · simp at h
@@ -1502,20 +1606,23 @@ theorem same_packed_true {sc : scope_backend.Storage} {p : scope_backend.PackedN
 
 /-- What the planning step of `pack_and_push` guarantees when it plans the packed cell `⟨a, b, …, kind, …⟩`
 at handle `index` for `node` at the fresh handle `val`, with the side pushes `pe` (extra pair), `pl` (level
-arguments), `pn` (numeral) and `ps` (string). -/
+arguments), `pn` (numeral), `ps` (string) and `pbArr` (byte array). -/
 private abbrev PackPlan (sc : scope_backend.Storage) (node : expr_ast.Node) (val index : U32)
     (kind : scope_backend.PackedKind) (a b : U32) (pe : Option (Array U32 2#usize))
     (pl : Option expr_ast.universe_args.UniverseArgs)
-    (pn : Option (alloc.sync.Arc num_bigint.biguint.BigUint)) (ps : Option (alloc.sync.Arc String)) : Prop :=
+    (pn : Option (alloc.sync.Arc num_bigint.biguint.BigUint)) (ps : Option (alloc.sync.Arc String))
+    (pbArr : Option (alloc.sync.Arc (alloc.vec.Vec U8))) : Prop :=
   index = val ∧ (∀ pair, pe = some pair → b.val = arenaLen sc.extra) ∧
     (∀ us, pl = some us → b.val = arenaLen sc.level_args + 1 ∧
     arenaLen sc.level_args + 1 + (UniverseArgs.toList us).length < 2 ^ 31) ∧
     (∀ v, pn = some v → a.val = arenaLen sc.nats) ∧ (∀ v, ps = some v → a.val = arenaLen sc.strs) ∧
+    (∀ v, pbArr = some v → a.val = arenaLen sc.byte_arrays) ∧
     ∀ (S : scope_backend.Storage) (u : U32) (flags : U8) (rng : U16),
     (∀ pair, pe = some pair → arenaCell S.extra b.val = some pair) →
     (∀ us, pl = some us → constLevels S ⟨a, b, u, kind, flags, rng⟩ = some (UniverseArgs.toList us)) →
     (∀ v, pn = some v → arenaCell S.nats a.val = some v) →
     (∀ v, ps = some v → arenaCell S.strs a.val = some v) →
+    (∀ v, pbArr = some v → arenaCell S.byte_arrays a.val = some v) →
     ∃ old, packedTerm S ⟨a, b, u, kind, flags, rng⟩ = some old ∧ NodeSame old node
 
 /-- A constant's planning step declines with no handle and the store it was given. -/
@@ -1543,8 +1650,9 @@ private theorem packPlan_const {sc : scope_backend.Storage} {n : U32} {us : expr
     {val index : U32} {kind : scope_backend.PackedKind} {a b : U32}
     {pe : Option (Array U32 2#usize)} {pl : Option expr_ast.universe_args.UniverseArgs}
     {pn : Option (alloc.sync.Arc num_bigint.biguint.BigUint)} {ps : Option (alloc.sync.Arc String)}
-    (hwf : TermStoreWF sc) (hst : packPlan sc (.Const n us) val = ok (.inl (index, kind, a, b, pe, pl, pn, ps))) :
-    PackPlan sc (.Const n us) val index kind a b pe pl pn ps := by
+    {pbArr : Option (alloc.sync.Arc (alloc.vec.Vec U8))}
+    (hwf : TermStoreWF sc) (hst : packPlan sc (.Const n us) val = ok (.inl (index, kind, a, b, pe, pl, pn, ps, pbArr))) :
+    PackPlan sc (.Const n us) val index kind a b pe pl pn ps pbArr := by
   dsimp only [packPlan] at hst
   obtain ⟨sl, hsl, hst⟩ := bind_eq_ok hst
   have hslv := as_slice_val hsl
@@ -1563,7 +1671,7 @@ private theorem packPlan_const {sc : scope_backend.Storage} {n : U32} {us : expr
       cases Result.ok_injective hs1
       have hnil : UniverseArgs.toList us = [] := by
         rw [← hslv]; exact List.eq_nil_of_length_eq_zero (by simpa using hz)
-      refine ⟨rfl, (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), fun S u flags rng _ _ _ _ =>
+      refine ⟨rfl, (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), fun S u flags rng _ _ _ _ _ =>
         ⟨_, by simp only [packedTerm, constLevels, universeArgsOfList, ↓reduceIte]; rfl,
           by simp only [NodeSame, true_and]; rw [hnil]; rfl⟩⟩
     · simp only [hz, decide_false, Bool.false_eq_true, ↓reduceIte] at hs1
@@ -1602,7 +1710,7 @@ private theorem packPlan_const {sc : scope_backend.Storage} {n : U32} {us : expr
             obtain ⟨hwide, hlow⟩ := wide_or_low hlt'
             have h1 : [l].length ≤ Usize.max := by
               simp only [List.length_singleton]; scalar_tac
-            refine ⟨rfl, (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), fun S u flags rng _ _ _ _ =>
+            refine ⟨rfl, (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), fun S u flags rng _ _ _ _ _ =>
               ⟨.Const n (some ⟨Slice.from [l] h1⟩), ?_, ?_⟩⟩
             · simp only [packedTerm, constLevels]
               rw [ite_eq_right (by intro h0; apply hwide; rw [h0]; rfl), ite_eq_left hwide, hlow]
@@ -1676,7 +1784,7 @@ private theorem packPlan_const {sc : scope_backend.Storage} {n : U32} {us : expr
                   have hslen : (UniverseArgs.toList us).length = sl.len.val := by
                     rw [← hslv]; simp [Slice.len]
                   refine ⟨rfl, (fun _ h => nomatch h), fun us' hus' => ?_, (fun _ h => nomatch h), (fun _ h => nomatch h),
-                    fun S u flags rng _ hcl _ _ => ?_⟩
+                    (fun _ h => nomatch h), fun S u flags rng _ hcl _ _ _ => ?_⟩
                   · cases hus'
                     refine ⟨by rw [hval3, hadd, hoffv], ?_⟩
                     rw [hslen, ← hoffv]
@@ -1700,13 +1808,14 @@ private theorem packPlan_spec {sc : scope_backend.Storage} {node : expr_ast.Node
     {val index : U32} {kind : scope_backend.PackedKind} {a b : U32}
     {pe : Option (Array U32 2#usize)} {pl : Option expr_ast.universe_args.UniverseArgs}
     {pn : Option (alloc.sync.Arc num_bigint.biguint.BigUint)} {ps : Option (alloc.sync.Arc String)}
-    (hwf : TermStoreWF sc) (hst : packPlan sc node val = ok (.inl (index, kind, a, b, pe, pl, pn, ps))) :
-    PackPlan sc node val index kind a b pe pl pn ps := by
+    {pbArr : Option (alloc.sync.Arc (alloc.vec.Vec U8))}
+    (hwf : TermStoreWF sc) (hst : packPlan sc node val = ok (.inl (index, kind, a, b, pe, pl, pn, ps, pbArr))) :
+    PackPlan sc node val index kind a b pe pl pn ps pbArr := by
   cases node with
   | Bound x | Free x | «Sort» x | App x y | Lam x y | Pi x y =>
     dsimp only [packPlan] at hst
     cases Result.ok_injective hst
-    exact ⟨rfl, (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), fun _ _ _ _ _ _ _ _ => ⟨_, rfl, NodeSame.refl _⟩⟩
+    exact ⟨rfl, (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), fun _ _ _ _ _ _ _ _ _ => ⟨_, rfl, NodeSame.refl _⟩⟩
   | Const n us => exact packPlan_const hwf hst
   | Let t v body | Proj t v body =>
     dsimp only [packPlan] at hst
@@ -1724,16 +1833,17 @@ private theorem packPlan_spec {sc : scope_backend.Storage} {node : expr_ast.Node
       cases Result.ok_injective ho1
       obtain ⟨hx, -⟩ := try_from_ok hr
       cases Result.ok_injective hst
-      refine ⟨rfl, fun pair hp => ?_, (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), fun S u flags rng hpe _ _ _ => ?_⟩
+      refine ⟨rfl, fun pair hp => ?_, (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), fun S u flags rng hpe _ _ _ _ => ?_⟩
       · cases hp; rw [hx, hn1v]
       · have hc := hpe _ rfl
         exact ⟨_, by simp only [packedTerm, hc, Option.bind_eq_bind, Option.bind_some]; rfl, NodeSame.refl _⟩
-  | Nat v | Str v =>
+  | Nat v | Str v | ByteArray v =>
     dsimp only [packPlan] at hst
     obtain ⟨n1, hn1, hst⟩ := bind_eq_ok hst
     first
       | have hn1v := arena_len_of_bounded hwf.nats.bounded hn1
       | have hn1v := arena_len_of_bounded hwf.strs.bounded hn1
+      | have hn1v := arena_len_of_bounded hwf.byte_arrays.bounded hn1
     obtain ⟨r, hr, hst⟩ := bind_eq_ok hst
     obtain ⟨o1, ho1, hst⟩ := bind_eq_ok hst
     cases r with
@@ -1746,12 +1856,13 @@ private theorem packPlan_spec {sc : scope_backend.Storage} {node : expr_ast.Node
       cases Result.ok_injective ho1
       obtain ⟨hx, -⟩ := try_from_ok hr
       cases Result.ok_injective hst
-      refine ⟨rfl, (fun _ h => nomatch h), (fun _ h => nomatch h), ?_, ?_, fun S u flags rng _ _ hpn hps => ?_⟩
+      refine ⟨rfl, (fun _ h => nomatch h), (fun _ h => nomatch h), ?_, ?_, ?_, fun S u flags rng _ _ hpn hps hpba => ?_⟩
       all_goals first
         | (intro w hw; cases hw; rw [hx, hn1v])
         | exact fun _ h => nomatch h
         | (exact ⟨_, by unfold packedTerm; dsimp only; rw [hpn _ rfl]; rfl, NodeSame.refl _⟩)
         | (exact ⟨_, by unfold packedTerm; dsimp only; rw [hps _ rfl]; rfl, NodeSame.refl _⟩)
+        | (exact ⟨_, by unfold packedTerm; dsimp only; rw [hpba _ rfl]; rfl, NodeSame.refl _⟩)
 
 /-- The range step declines with no handle and the store it was given. -/
 theorem packRange_inr {sc : scope_backend.Storage} {mt : scope_backend.Meta} {rng : U16}
@@ -1827,14 +1938,16 @@ private theorem packRange_wide {sc : scope_backend.Storage} {mt : scope_backend.
 private theorem packPush_some {sc s' : scope_backend.Storage} {mt : scope_backend.Meta} {index : U32}
     {kind : scope_backend.PackedKind} {a b : U32} {pe : Option (Array U32 2#usize)}
     {pl : Option expr_ast.universe_args.UniverseArgs} {pn : Option (alloc.sync.Arc num_bigint.biguint.BigUint)}
-    {ps : Option (alloc.sync.Arc String)} {rng : U16} {u : U32} {pw : Option U64} {i1 : U16}
-    (h : packPush sc mt index kind a b pe pl pn ps rng (.inl (u, pw, i1)) = ok (none, s')) : False := by
+    {ps : Option (alloc.sync.Arc String)}
+    {pbArr : Option (alloc.sync.Arc (alloc.vec.Vec U8))} {rng : U16} {u : U32} {pw : Option U64} {i1 : U16}
+    (h : packPush sc mt index kind a b pe pl pn ps pbArr rng (.inl (u, pw, i1)) = ok (none, s')) : False := by
   unfold packPush at h
   dsimp only at h
   obtain ⟨a1, -, h⟩ := bind_eq_ok h
   obtain ⟨a2, -, h⟩ := bind_eq_ok h
   obtain ⟨a3, -, h⟩ := bind_eq_ok h
   obtain ⟨a4, -, h⟩ := bind_eq_ok h
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
   obtain ⟨a5, -, h⟩ := bind_eq_ok h
   obtain ⟨flags, -, h⟩ := bind_eq_ok h
   obtain ⟨a6, -, h⟩ := bind_eq_ok h
@@ -1850,14 +1963,15 @@ private theorem packPush_spec {sc : scope_backend.Storage} {s' : scope_backend.S
     {mt : scope_backend.Meta} {i : U32} {val index : U32} {kind : scope_backend.PackedKind} {a b : U32}
     {pe : Option (Array U32 2#usize)} {pl : Option expr_ast.universe_args.UniverseArgs}
     {pn : Option (alloc.sync.Arc num_bigint.biguint.BigUint)} {ps : Option (alloc.sync.Arc String)}
+    {pbArr : Option (alloc.sync.Arc (alloc.vec.Vec U8))}
     {rng : U16} {u : U32} {pw : Option U64} {i1 : U16} (hwf : TermStoreWF sc)
     (hval : val.val = arenaLen sc.packed) (hroom : arenaLen sc.packed < U32.max)
-    (plan : PackPlan sc node val index kind a b pe pl pn ps)
+    (plan : PackPlan sc node val index kind a b pe pl pn ps pbArr)
     (hpw : ∀ w, pw = some w → arenaLen sc.wide_masks + 1 < 2 ^ 31)
-    (h : packPush sc mt index kind a b pe pl pn ps rng (.inl (u, pw, i1)) = ok (some i, s')) :
+    (h : packPush sc mt index kind a b pe pl pn ps pbArr rng (.inl (u, pw, i1)) = ok (some i, s')) :
     TermStoreWF s' ∧ TermArenasExtend sc s' ∧ Found s' node i ∧ termLen s' = termLen sc + 1 ∧
       i.val = termLen sc ∧ KeepsCaches sc s' := by
-  obtain ⟨hidx, hpe, hpl, hpn, hps, hdec⟩ := plan
+  obtain ⟨hidx, hpe, hpl, hpn, hps, hpba, hdec⟩ := plan
   have hival : index.val = arenaLen sc.packed := hidx ▸ hval
   unfold packPush at h
   dsimp only at h
@@ -1865,6 +1979,7 @@ private theorem packPush_spec {sc : scope_backend.Storage} {s' : scope_backend.S
   obtain ⟨a2, ha2, h⟩ := bind_eq_ok h
   obtain ⟨a3, ha3, h⟩ := bind_eq_ok h
   obtain ⟨a4, ha4, h⟩ := bind_eq_ok h
+  obtain ⟨aBytes, haBytes, h⟩ := bind_eq_ok h
   obtain ⟨a5, ha5, h⟩ := bind_eq_ok h
   obtain ⟨flags, -, h⟩ := bind_eq_ok h
   obtain ⟨a6, ha6, h⟩ := bind_eq_ok h
@@ -1891,6 +2006,13 @@ private theorem packPush_spec {sc : scope_backend.Storage} {s' : scope_backend.S
       have hb : arenaLen sc.strs < Usize.max := by have := hwf.strsLe; omega
       obtain ⟨st, hc, -⟩ := SideStep.push hwf.strs hb ha4
       exact ⟨st, fun q hq => by cases hq; rw [hps _ rfl]; exact hc⟩
+  have sb : SideStep sc.byte_arrays aBytes ∧ ∀ v, pbArr = some v → arenaCell aBytes a.val = some v := by
+    cases pbArr with
+    | none => cases Result.ok_injective haBytes; exact ⟨.same hwf.byte_arrays, (fun _ h => nomatch h)⟩
+    | some v =>
+      have hb : arenaLen sc.byte_arrays < Usize.max := by have := hwf.byteArraysLe; omega
+      obtain ⟨st, hc, -⟩ := SideStep.push hwf.byte_arrays hb haBytes
+      exact ⟨st, fun q hq => by cases hq; rw [hpba _ rfl]; exact hc⟩
   have sw : ArenaWF a5 ∧ ArenaExtends sc.wide_masks a5 ∧ arenaLen a5 < 2 ^ 31 := by
     cases pw with
     | none => cases Result.ok_injective ha5; exact ⟨hwf.wide_masks, .refl _, hwf.wideMasksBound⟩
@@ -1935,19 +2057,19 @@ private theorem packPush_spec {sc : scope_backend.Storage} {s' : scope_backend.S
         simp [hslcv]
   have hpk : arenaLen sc.packed < Usize.max := Nat.lt_of_lt_of_le hroom hu
   have hcommit := commit_packed (node := node) (val := index)
-    (S := { sc with packed := a6, extra := a1, level_args := a2, wide_masks := a5, nats := a3, strs := a4 })
-    hwf hival hroom ha6 sx.1 sn.1 ss.1 ⟨slv.1, slv.2.1, slv.2.2.1⟩ sw rfl
+    (S := { sc with packed := a6, extra := a1, level_args := a2, wide_masks := a5, nats := a3, strs := a4, byte_arrays := aBytes })
+    hwf hival hroom ha6 sx.1 sn.1 ss.1 sb.1 ⟨slv.1, slv.2.1, slv.2.2.1⟩ sw rfl
     (hdec _ _ _ _ sx.2 (fun us hus => by
         obtain ⟨n, hn, hnl, hcells⟩ := slv.2.2.2 us hus
         obtain ⟨hb1, hbound⟩ := hpl us hus
         exact constLevels_pooled (by simp only; omega) (by simp only; omega) hn hnl hcells)
-      sn.2 ss.2)
+      sn.2 ss.2 sb.2)
   simp only [lift, bind_ok] at h
   split at h
   · obtain ⟨self1, hrec, h⟩ := bind_eq_ok h
     cases Result.ok_injective h
-    obtain ⟨hp, he, hl, hw, hn, hs, hf⟩ := record_free_bound_arenas hrec
-    obtain ⟨r1, r2, r3, r4⟩ := arenas_transfer hp he hl hw hn hs hf hcommit
+    obtain ⟨hp, he, hl, hw, hn, hs, hbArr, hf⟩ := record_free_bound_arenas hrec
+    obtain ⟨r1, r2, r3, r4⟩ := arenas_transfer hp he hl hw hn hs hbArr hf hcommit
     exact ⟨r1, r2, r3, r4, by simp only [termLen]; exact hival,
       keeps_rec hrec ⟨rfl, rfl, rfl, rfl, rfl⟩ (.refl _)⟩
   · cases Result.ok_injective h
@@ -1971,7 +2093,7 @@ theorem pack_and_push_spec {sc s' : scope_backend.Storage} {node : expr_ast.Node
   rw [hlenv] at hval hroom
   dsimp only at h
   obtain ⟨st, hst, h⟩ := bind_eq_ok h
-  rcases st with ⟨index, kind, a, b, pe, pl, pn, ps⟩ | p
+  rcases st with ⟨index, kind, a, b, pe, pl, pn, ps, pbArr⟩ | p
   · have plan := packPlan_spec hwf hst
     dsimp only at h
     obtain ⟨rngv, -, h⟩ := bind_eq_ok h
@@ -2088,7 +2210,7 @@ theorem pack_and_push_none {sc s' : scope_backend.Storage} {node : expr_ast.Node
   · exact (Prod.mk.inj (Result.ok_injective h)).2.symm
   dsimp only at h
   obtain ⟨st, hst, h⟩ := bind_eq_ok h
-  rcases st with ⟨index, kind, a, b, pe, pl, pn, ps⟩ | p
+  rcases st with ⟨index, kind, a, b, pe, pl, pn, ps, pbArr⟩ | p
   · dsimp only at h
     obtain ⟨rngv, -, h⟩ := bind_eq_ok h
     obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
@@ -2118,19 +2240,19 @@ theorem push_node_slow_spec {sc : scope_backend.Storage} {node : expr_ast.Node} 
 theorem nodeSpec_transfer {sc S S' : scope_backend.Storage} {node : expr_ast.Node} {i : U32}
     (hp : S'.packed = S.packed) (he : S'.extra = S.extra) (hl : S'.level_args = S.level_args)
     (hw : S'.wide_masks = S.wide_masks) (hn : S'.nats = S.nats) (hs : S'.strs = S.strs)
-    (hf : S'.free_bounds = S.free_bounds)
+    (hbArr : S'.byte_arrays = S.byte_arrays) (hf : S'.free_bounds = S.free_bounds)
     (h : NodeSpec sc node (some i, S)) : NodeSpec sc node (some i, S') := by
   obtain ⟨hwf, hx, ⟨old, hold, hsame⟩, hnew⟩ := h
   have hpt : packedTerm S' = packedTerm S := by
-    funext p; unfold packedTerm constLevels; simp only [he, hl, hn, hs]
+    funext p; unfold packedTerm constLevels; simp only [he, hl, hn, hs, hbArr]
   have hcell : ∀ k, termCell S' k = termCell S k := by
     intro k; rw [termCell_eq, termCell_eq, hp, hpt]
   refine ⟨?_, ?_, ⟨old, (hcell _).trans hold, hsame⟩, by simp only [termLen, hp]; exact hnew⟩
-  · obtain ⟨a, b, c, d, e, f, g, h1, h2, h3, h4, h5, h6⟩ := hwf
-    exact ⟨hp ▸ a, he ▸ b, hl ▸ c, hw ▸ d, hn ▸ e, hs ▸ f, hf ▸ g, hp ▸ h1, hp ▸ he ▸ h2,
-      hp ▸ hn ▸ h3, hp ▸ hs ▸ h4, hl ▸ h5, hw ▸ h6⟩
-  · obtain ⟨a, b, c, d, e, f⟩ := hx
-    exact ⟨hp ▸ a, he ▸ b, hl ▸ c, hw ▸ d, hn ▸ e, hs ▸ f⟩
+  · obtain ⟨a, b, c, d, e, f, ba, g, h1, h2, h3, h4, hb, h5, h6⟩ := hwf
+    exact ⟨hp ▸ a, he ▸ b, hl ▸ c, hw ▸ d, hn ▸ e, hs ▸ f, hbArr ▸ ba, hf ▸ g, hp ▸ h1, hp ▸ he ▸ h2,
+      hp ▸ hn ▸ h3, hp ▸ hs ▸ h4, hp ▸ hbArr ▸ hb, hl ▸ h5, hw ▸ h6⟩
+  · obtain ⟨a, b, c, d, e, f, ba⟩ := hx
+    exact ⟨hp ▸ a, he ▸ b, hl ▸ c, hw ▸ d, hn ▸ e, hs ▸ f, hbArr ▸ ba⟩
 
 /-- After a returned handle, `Storage::node` records it in the hint table, which no arena reads. -/
 private theorem node_tail {sc self2 : scope_backend.Storage} {node : expr_ast.Node} {index : U32}
@@ -2146,7 +2268,7 @@ private theorem node_tail {sc self2 : scope_backend.Storage} {node : expr_ast.No
   · simp only [lift, bind_ok] at h
     obtain ⟨th, -, h⟩ := bind_eq_ok h
     cases Result.ok_injective h
-    exact nodeSpec_transfer (S := self2) rfl rfl rfl rfl rfl rfl rfl hn
+    exact nodeSpec_transfer (S := self2) rfl rfl rfl rfl rfl rfl rfl rfl hn
   · cases Result.ok_injective h
     exact hn
 

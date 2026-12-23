@@ -408,7 +408,7 @@ private theorem flush_body_root_view_local {s s' : parse.Input}
         rw [← hOut]
       | false =>
         rw [dite_eq_right Bool.false_ne_true] at hcheck
-        erw [Leap.Host.Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L042_0.eq_body] at hcheck
+        erw [Leap.Host.Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L043_0.eq_body] at hcheck
         obtain ⟨⟨_, g1⟩, hbody, hret⟩ := BodyRun.bind_lift hcheck
         simp only [core.mem.replace] at hret
         obtain ⟨_, hOut⟩ := Prod.mk.inj (Result.ok_injective hret)
@@ -678,10 +678,10 @@ private theorem universes_freeze_packed_src {o : Option InputId} {q rest : Curso
 private theorem base_append_name_src {base : storage.Base (alloc.sync.Arc Str)}
     {tail : alloc.vec.Vec (alloc.sync.Arc Str)} {q rest : Cursor pureSignature}
     {out : storage.Base (alloc.sync.Arc Str) × alloc.vec.Vec (alloc.sync.Arc Str)}
-    (run : let b := Twin.Body.Kernel.storage.Base.append.i1241205410.LeapRefinement.Host.Twin.Bodies.L000_1 base tail
+    (run : let b := Twin.Body.Kernel.storage.Base.append.i1241205410.LeapRefinement.Host.Twin.Bodies.L000_0 base tail
       b.eval b.entry q = .ok (out, rest)) :
     storage.Base.append base tail = .ok out := by
-  replay_base_append_packed .name using Twin.Body.Kernel.storage.Base.append.i1241205410.LeapRefinement.Host.Twin.Bodies.L000_1.eq_body
+  replay_base_append_packed .name using Twin.Body.Kernel.storage.Base.append.i1241205410.LeapRefinement.Host.Twin.Bodies.L000_0.eq_body
 
 private theorem arena_freeze_name_src {o : Option InputId} {a : verified_arena.Arena (alloc.sync.Arc Str)}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena (alloc.sync.Arc Str)}
@@ -702,10 +702,10 @@ private theorem base_append_name_key_src {base : storage.Base env.NameKey}
 private theorem arena_freeze_name_key_src {o : Option InputId} {a : verified_arena.Arena env.NameKey}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena env.NameKey}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i1578364354.LeapRefinement.Host.Twin.Bodies.L000_1 a
+    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i1578364354.LeapRefinement.Host.Twin.Bodies.L000_0 a
       b.eval b.entry q = .ok (out, rest)) :
     verified_arena.Arena.freeze a = .ok out := by
-  replay_arena_freeze_packed .nameKeyBase with base_append_name_key_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i1578364354.LeapRefinement.Host.Twin.Bodies.L000_1.eq_body
+  replay_arena_freeze_packed .nameKeyBase with base_append_name_key_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i1578364354.LeapRefinement.Host.Twin.Bodies.L000_0.eq_body
 
 private theorem terms_freeze_packed_src {o : Option InputId} {q rest : Cursor pureSignature}
     {s : parse.Input} {rows : U32 → Option env.Decl} {out : term.Terms}
@@ -830,7 +830,7 @@ private theorem begin_transaction_readyP {s : parse.Input} {ev : env.Environment
     change Std.bind (env.MapLedger.held s.env.decls_ledger)
       (fun b => if b then Result.ok true else Result.ok (decide (s.env.saved_decls_undo > 0#usize))) = _
     rw [checkpoint_held_of_empty unleased.1, bind_ok]
-    simp [unleased.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2]
+    simp [unleased.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2]
   have noDecls : declsHeld = false := Result.ok_injective (hdecls.symm.trans decls)
   subst declsHeld
   replace run := (body_dite_neg Bool.false_ne_true).symm.trans run
@@ -910,6 +910,7 @@ private structure TermPagesKept (t t' : term.Terms) : Prop where
   wideMasks : basePages t'.scope.wide_masks.base = basePages t.scope.wide_masks.base
   nats : basePages t'.scope.nats.base = basePages t.scope.nats.base
   strs : basePages t'.scope.strs.base = basePages t.scope.strs.base
+  byteArrays : basePages t'.scope.byte_arrays.base = basePages t.scope.byte_arrays.base
   freeBounds : basePages t'.scope.free_bounds.base = basePages t.scope.free_bounds.base
   levels : basePages t'.u.levels.base = basePages t.u.levels.base
 
@@ -942,7 +943,7 @@ private theorem termsFreezePages {t t' : term.Terms}
   simp only [Bool.false_eq_true, ↓reduceIte] at storage
   obtain ⟨staged, flush, storage⟩ := bind_eq_ok storage
   obtain ⟨⟨flag, packed⟩, freezePacked, storage⟩ := bind_eq_ok storage
-  obtain ⟨⟨extra, args, masks, nats, strs, bounds, hints, successful⟩, rest, storage⟩ := bind_eq_ok storage
+  obtain ⟨⟨extra, args, masks, nats, strs, bytes, bounds, hints, successful⟩, rest, storage⟩ := bind_eq_ok storage
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective storage)
   obtain ⟨⟨fb, ft, ftb, rfl⟩, _, afterFlush⟩ := flush_free_tail_spec phys.store.terms flush
   have flushBase := (flush_free_tail_backing flush).2.1
@@ -952,11 +953,12 @@ private theorem termsFreezePages {t t' : term.Terms}
       basePages masks.base = basePages t.scope.wide_masks.base ∧
       basePages nats.base = basePages t.scope.nats.base ∧
       basePages strs.base = basePages t.scope.strs.base ∧
+      basePages bytes.base = basePages t.scope.byte_arrays.base ∧
       basePages bounds.base = basePages t.scope.free_bounds.base := by
     unwind rest
     all_goals
       first
-      | (have impossible := congrArg (fun x => x.2.2.2.2.2.2.2) (Result.ok_injective rest)
+      | (have impossible := congrArg (fun x => x.2.2.2.2.2.2.2.2) (Result.ok_injective rest)
          cases impossible; done)
       | (cases Result.ok_injective rest
          exact ⟨arenaFreezePages wf.extra (by assumption),
@@ -964,9 +966,10 @@ private theorem termsFreezePages {t t' : term.Terms}
            arenaFreezePages wf.wide_masks (by assumption),
            arenaFreezePages wf.nats (by assumption),
            arenaFreezePages wf.strs (by assumption),
+           arenaFreezePages wf.byte_arrays (by assumption),
            (arenaFreezePages afterFlush.store.free_bounds (by assumption)).trans (congrArg basePages flushBase)⟩)
   exact ⟨packedPages, aux.1, aux.2.1, aux.2.2.1, aux.2.2.2.1, aux.2.2.2.2.1,
-    aux.2.2.2.2.2, levelPages⟩
+    aux.2.2.2.2.2.1, aux.2.2.2.2.2.2, levelPages⟩
 
 private theorem envBeginPages {before after : env.Environment} {n : Usize}
     (names : ArenaWF before.names) (keys : ArenaWF before.name_keys)
@@ -1017,6 +1020,7 @@ private theorem extendingBaseOfValues {s s' : parse.Input} {img : flat.Image}
     (wide : ArenaReads s.t.scope.wide_masks s'.t.scope.wide_masks)
     (nats : ArenaReads s.t.scope.nats s'.t.scope.nats)
     (strs : ArenaReads s.t.scope.strs s'.t.scope.strs)
+    (byteArrays : ArenaReads s.t.scope.byte_arrays s'.t.scope.byte_arrays)
     (levels : ArenaReads s.t.u.levels s'.t.u.levels)
     (names : ArenaReads s.env.names s'.env.names)
     (keys : ArenaReads s.env.name_keys s'.env.name_keys)
@@ -1038,6 +1042,7 @@ private theorem extendingBaseOfValues {s s' : parse.Input} {img : flat.Image}
     wideMasksLe := by rw [wide.len]; exact w.wideMasksLe
     natsLe := by rw [nats.len]; exact w.natsLe
     strsLe := by rw [strs.len]; exact w.strsLe
+    byteArraysLe := by rw [byteArrays.len]; exact w.byteArraysLe
     levelsLe := by rw [levels.len]; exact w.levelsLe
     namesLe := by rw [names.len]; exact w.namesLe
     prefixKeys := by simp only [keys.cell]; exact w.prefixKeys
@@ -1050,6 +1055,7 @@ private theorem extendingBaseOfValues {s s' : parse.Input} {img : flat.Image}
     prefixWideMasks := by simp only [wide.cell]; exact w.prefixWideMasks
     prefixNats := by simp only [nats.cell]; exact w.prefixNats
     prefixStrs := by simp only [strs.cell]; exact w.prefixStrs
+    prefixByteArrays := by simp only [byteArrays.cell]; exact w.prefixByteArrays
     declsFlat := by rw [declsFlatEq]; exact w.declsFlat
   }⟩
 
@@ -1220,11 +1226,11 @@ private theorem arenasExtend_of_values {s s' : parse.Input}
       ArenaExtends b a := fun i x hx => by
     rw [arenaCell_eq_vals wa, ← hv, ← arenaCell_eq_vals wb]; exact hx
   refine ⟨⟨⟨by rw [hTE.packed], by rw [hTE.extra], by rw [hTE.level_args], by rw [hTE.wide_masks],
-      by rw [hTE.nats], by rw [hTE.strs], by rw [hLV]⟩,
+      by rw [hTE.nats], by rw [hTE.strs], by rw [hTE.byte_arrays], by rw [hLV]⟩,
     ⟨by rw [hNV], by rw [hKV]⟩,
     hTE.symm.extends hpS hpT, extF hlS hlT hLV, extF hnS hnT hNV, extF hkS hkT hKV⟩,
     ⟨⟨by rw [hTE.packed], by rw [hTE.extra], by rw [hTE.level_args], by rw [hTE.wide_masks],
-      by rw [hTE.nats], by rw [hTE.strs], by rw [hLV]⟩,
+      by rw [hTE.nats], by rw [hTE.strs], by rw [hTE.byte_arrays], by rw [hLV]⟩,
     ⟨by rw [hNV], by rw [hKV]⟩,
     hTE.extends hpT hpS, extB hlS hlT hLV, extB hnS hnT hNV, extB hkS hkT hKV⟩⟩
 
@@ -1241,7 +1247,7 @@ private theorem checkpoint_repPacked_and_image {s s' : parse.Input} {rows : U32 
   obtain ⟨hag, hwN, hwK, -, -, -⟩ := env_begin_agrees hbeg hp.keys.keys.tables.1 hp.keys.keys.tables.2.1
   have hTB := terms_freeze_backing hfz
   have hhp : t.scope.hints.packed = s.t.scope.hints.packed :=
-    hTB.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+    (packedHintsKept hTB)
   have hlmFlat := Layered.Session.terms_freeze_map_flat hfz
   have hvbS := views_begin_steps hvb
   obtain ⟨_, _, hownEq, hrowEq, _⟩ := owner_map_begin_ops hvbS.owners
@@ -1258,6 +1264,7 @@ private theorem checkpoint_repPacked_and_image {s s' : parse.Input} {rows : U32 
     ⟨by simp only [hTE.packed, List.prefix_refl], by simp only [hTE.extra, List.prefix_refl],
       by simp only [hTE.level_args, List.prefix_refl], by simp only [hTE.wide_masks, List.prefix_refl],
       by simp only [hTE.nats, List.prefix_refl], by simp only [hTE.strs, List.prefix_refl],
+      by simp only [hTE.byte_arrays, List.prefix_refl],
       by simp only [hLV, List.prefix_refl]⟩
   let sOut : parse.Input := { s with t := t, env := e, names := im, levels := im1, exprs := im2, transaction := some o, views := mv }
   obtain ⟨hext, hext'⟩ := arenasExtend_of_values (s := s) (s' := sOut) hwS hwT
@@ -1267,11 +1274,12 @@ private theorem checkpoint_repPacked_and_image {s s' : parse.Input} {rows : U32 
   obtain ⟨namesPages, keysPages⟩ := envBeginPages hp.keys.keys.tables.1 hp.keys.keys.tables.2.1 hbeg
   have transfer : ∀ img, SingleBaseImage s img → SingleBaseImage sOut img := by
     intro img prior
-    obtain ⟨p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15⟩ := prior
+    obtain ⟨p1, p2, p3, p4, p5, p6, pBytes, p7, p8, p9, p10, p11, p12, p13, p14, p15⟩ := prior
     dsimp only [sOut]
     exact ⟨BasePagesMatch_congr termPages.packed p1, BasePagesMatch_congr termPages.extra p2,
       BasePagesMatch_congr termPages.levelArgs p3, BasePagesMatch_congr termPages.wideMasks p4,
       BasePagesMatch_congr termPages.nats p5, BasePagesMatch_congr termPages.strs p6,
+      BasePagesMatch_congr termPages.byteArrays pBytes,
       BasePagesMatch_congr termPages.freeBounds p7, BasePagesMatch_congr termPages.levels p8,
       BasePagesMatch_congr namesPages p9, BasePagesMatch_congr keysPages p10,
       by simpa only [hlmFlat] using p11, by simpa only [hag.2.2.2.1] using p12,
@@ -1289,6 +1297,7 @@ private theorem checkpoint_repPacked_and_image {s s' : parse.Input} {rows : U32 
       (arenaReadsOfValues hwS.wide_masks hwT.wide_masks hTE.wide_masks)
       (arenaReadsOfValues hwS.nats hwT.nats hTE.nats)
       (arenaReadsOfValues hwS.strs hwT.strs hTE.strs)
+      (arenaReadsOfValues hwS.byte_arrays hwT.byte_arrays hTE.byte_arrays)
       (arenaReadsOfValues hp.terms.phys.levels.mem htP.levels.mem hLV)
       (arenaReadsOfValues hp.keys.keys.tables.1 hwN hag.2.2.2.2.2.2.1)
       (arenaReadsOfValues hp.keys.keys.tables.2.1 hwK hag.2.2.2.2.2.2.2)
@@ -1302,7 +1311,7 @@ private theorem checkpoint_repPacked_and_image {s s' : parse.Input} {rows : U32 
     envRows := hEnvRows
     keys := ⟨hkF hp.keys.keys, fun i nm h => hp.keys.displayUtf8 i nm (by rwa [hNames] at h)⟩
     bounded := ⟨hwT.packed.bounded, hwT.extra.bounded, hwT.level_args.bounded,
-      hwT.wide_masks.bounded, hwT.nats.bounded, hwT.strs.bounded, hwT.free_bounds.bounded,
+      hwT.wide_masks.bounded, hwT.nats.bounded, hwT.strs.bounded, hwT.byte_arrays.bounded, hwT.free_bounds.bounded,
       htP.levels.mem.bounded, hwN.bounded, hwK.bounded⟩
     terms := ⟨htP, fun i str h => hp.terms.strsUtf8 i str (by rwa [hStrs] at h)⟩
     termNames := ⟨fun i u hu => by rw [hlenN]; exact htN.levels i u hu,
@@ -1319,6 +1328,7 @@ private theorem checkpoint_repPacked_and_image {s s' : parse.Input} {rows : U32 
     wideMasksBase := hwT.wide_masks.base
     natsBase := hwT.nats.base
     strsBase := hwT.strs.base
+    byteArraysBase := hwT.byte_arrays.base
     freeBoundsBase := hwT.free_bounds.base
     levelsBase := htP.levels.mem.base
     namesBase := hwN.base
@@ -1873,10 +1883,11 @@ private theorem checkpoint_repCaches {s s' : parse.Input} {g : RepGhost} {owner 
       hc.entry.1.2.1, DepClosed.grow hc.entry.1.2.2 hxN hDeclared rfl rfl rfl⟩,
       hc.entry.2⟩
     literals := ⟨fun hpk nm hm => hspelled nm (hc.literals.cached hpk nm hm),
+      fun hpk nm hm => hspelled nm (hc.literals.cachedBytes hpk nm hm),
       fun root nm hd hl => hspelled nm (hc.literals.memo root nm hd (by rw [← hcells]; exact hl))⟩
-    stringPackageSafe :=
+    literalPackagesSafe := fun pkg =>
       ⟨fun hsp0 nm hnm => by
-        obtain ⟨text, h, d, hst, hcell, hsp1, hdecl, huns, hpart0, hdn⟩ := hc.stringPackageSafe.1 hsp0 nm hnm
+        obtain ⟨text, h, d, hst, hcell, hsp1, hdecl, huns, hpart0, hdn⟩ := (hc.literalPackagesSafe pkg).1 hsp0 nm hnm
         have hnamesCell : arenaCell e.names = arenaCell s.env.names :=
           (arenaReadsOfValues hp.keys.keys.tables.1 hwN hag.2.2.2.2.2.2.1).cell
         refine ⟨text, h, d, hst, ?_, ?_, ?_, huns, hpart0, ?_⟩
@@ -1884,7 +1895,7 @@ private theorem checkpoint_repCaches {s s' : parse.Input} {g : RepGhost} {owner 
         · rw [spelling_agree_checkpoint (a := s) hag hloc hcur hcl hOwnEq]; exact hsp1
         · dsimp only; rw [lookupDeclInMap_agree hag]; exact hdecl
         · exact NameKeyDenotes.mono hxK hdn,
-       fun e x hdm htc => hc.stringPackageSafe.2 e x hdm (by rw [← hcells]; exact htc)⟩
+       fun e x hdm htc => (hc.literalPackagesSafe pkg).2 e x hdm (by rw [← hcells]; exact htc)⟩
     natLitVisible := hc.natLitVisible.of_transport hxK (fun _ h => h)
       (fun _ _ _ htc => by rw [← hcells]; exact htc)
       (fun h d hd => ⟨d, (lookupDeclInMap_agree hag h).trans hd⟩)
@@ -1985,7 +1996,8 @@ private theorem repM_checkpoint_ok {s s' : parse.Input} {k : Model.KM} {g : RepG
     env_begin_journaled hrep.marks.journaled
       hrep.packed.keys.keys.tables.1 hrep.packed.keys.keys.tables.2.1 hbeg
   have hTB := terms_freeze_backing hfz
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hhp, hbl', -, -, -, -⟩ := hTB
+  have hhp := packedHintsKept hTB
+  have hbl' := baseLenKept hTB
   have hvbS := views_begin_steps hvb
   have hwS := hrep.packed.terms.phys.store.terms
   have hwT := htP.store.terms
@@ -2005,7 +2017,7 @@ private theorem repM_checkpoint_ok {s s' : parse.Input} {k : Model.KM} {g : RepG
     live := hlive'
     entry := hcaches'.entry
     literals := hcaches'.literals
-    stringPackageSafe := hcaches'.stringPackageSafe
+    literalPackagesSafe := hcaches'.literalPackagesSafe
     natLitVisible := hcaches'.natLitVisible
     idle := ⟨hjobs', by dsimp only [m]; rw [hs']; exact hrep.notFailed.1, by dsimp only [m]; rw [hs']; exact hcache⟩
     declsClosed := hcaches'.declsClosed
@@ -2015,7 +2027,7 @@ private theorem repM_checkpoint_ok {s s' : parse.Input} {k : Model.KM} {g : RepG
     names := by dsimp only [m]; rw [hs', hcp]; exact hkn.trans hlenN.symm
     memoLen := by dsimp only [m]; rw [hs', hcp]
     count := by dsimp only [m]; rw [hs', hcp]
-    stringFlag := by dsimp only [m]; rw [hs', hcp]
+    literalFlags := by dsimp only [m]; rw [hs', hcp]; rfl
     agrees := by dsimp only [m]; rw [hs']; exact hag
     viewsMark := by
       dsimp only [m]
@@ -2030,6 +2042,7 @@ private theorem repM_checkpoint_ok {s s' : parse.Input} {k : Model.KM} {g : RepG
     exact ⟨by simp only [hTE.packed, List.prefix_refl], by simp only [hTE.extra, List.prefix_refl],
       by simp only [hTE.level_args, List.prefix_refl], by simp only [hTE.wide_masks, List.prefix_refl],
       by simp only [hTE.nats, List.prefix_refl], by simp only [hTE.strs, List.prefix_refl],
+      by simp only [hTE.byte_arrays, List.prefix_refl],
       by simp only [hLV, List.prefix_refl]⟩
   have hpreN : NamesPrefix s.env s'.env := by
     rw [hs']
@@ -2241,7 +2254,7 @@ private theorem repM_checkpoint_ok {s s' : parse.Input} {k : Model.KM} {g : RepG
     views := hviews'
     marks := hMarks'
     caches := ⟨hcaches'.cached, hcaches'.packageHolder, hcaches'.baseHolder, hcaches'.pool,
-      hcaches'.poolPhys, hcaches'.entry, hcaches'.literals, hcaches'.stringPackageSafe, hcaches'.natLitVisible, hcaches'.declsClosed,
+      hcaches'.poolPhys, hcaches'.entry, hcaches'.literals, hcaches'.literalPackagesSafe, hcaches'.natLitVisible, hcaches'.declsClosed,
       hcaches'.fingerprints, hcaches'.constant⟩
     jobs := RepJobs.of_empty hjobs' (RepJobsModel.of_all_checked hjobs' hchkK)
     identityOK := hId'
@@ -2722,7 +2735,7 @@ private theorem repPacked_commit_open
     envRows := hrowsE
     keys := ⟨hkeysE, by dsimp only; rw [hnamesEq]; exact p.keys.displayUtf8⟩
     bounded := ⟨p.bounded.packed, p.bounded.extra, p.bounded.levelArgs, p.bounded.wideMasks,
-      p.bounded.nats, p.bounded.strs, p.bounded.freeBounds, p.bounded.levels,
+      p.bounded.nats, p.bounded.strs, p.bounded.byteArrays, p.bounded.freeBounds, p.bounded.levels,
       by dsimp only; rw [hnamesEq]; exact p.bounded.names,
       by dsimp only; rw [hkeysEq]; exact p.bounded.nameKeys⟩
     terms := p.terms
@@ -2741,6 +2754,7 @@ private theorem repPacked_commit_open
     wideMasksBase := p.wideMasksBase
     natsBase := p.natsBase
     strsBase := p.strsBase
+    byteArraysBase := p.byteArraysBase
     freeBoundsBase := p.freeBoundsBase
     levelsBase := p.levelsBase
     namesBase := by dsimp only; rw [hnamesEq]; exact p.namesBase
@@ -3372,16 +3386,17 @@ private theorem repCaches_commit_open
             ((Layered.Check.env_get_rows p.envRows n d).mp hn)) rfl rfl rfl⟩,
       hc.entry.2⟩
     literals := ⟨fun hpk nm hm' => hspelled nm (hc.literals.cached hpk nm hm'),
+      fun hpk nm hm' => hspelled nm (hc.literals.cachedBytes hpk nm hm'),
       fun root nm hd hl => hspelled nm (hc.literals.memo root nm hd hl)⟩
-    stringPackageSafe :=
+    literalPackagesSafe := fun pkg =>
       ⟨fun hsp0 nm hnm => by
-        obtain ⟨text, h, d, hst, hcell, hsp1, hdecl, huns, hpart0, hdn⟩ := hc.stringPackageSafe.1 hsp0 nm hnm
+        obtain ⟨text, h, d, hst, hcell, hsp1, hdecl, huns, hpart0, hdn⟩ := (hc.literalPackagesSafe pkg).1 hsp0 nm hnm
         refine ⟨text, h, d, hst, ?_, ?_, ?_, huns, hpart0, ?_⟩
         · dsimp only; rw [hnamesEq]; exact hcell
         · rw [hspell]; exact hsp1
         · dsimp only; rw [lookupDeclInMap_agree hagEnv]; exact hdecl
         · unfold DenotesName at hdn ⊢; dsimp only; rw [hkeysEq]; exact hdn,
-       fun e x hdm htc => hc.stringPackageSafe.2 e x hdm htc⟩
+       fun e x hdm htc => (hc.literalPackagesSafe pkg).2 e x hdm htc⟩
     natLitVisible := hc.natLitVisible.of_transport (fun i x hx => by dsimp only; rw [hkeysEq]; exact hx)
       (fun _ h => h) (fun _ _ _ hc' => hc')
       (fun h d hd => ⟨d, (lookupDeclInMap_agree hagEnv h).trans hd⟩)
@@ -4103,7 +4118,7 @@ private theorem release_batch_tail_transaction {s s' : parse.Input} {b : parse.B
     {r0 : core.result.Result Unit (error_ast.Error error.Diagnostic)},
     st0.transaction = s.transaction →
     let tail := (Body.lift (st0.release_batch b)).bind fun a =>
-      (Twin.Body.Kernel.core.result.Result.map_errT0ErrorDiagnosticErrorDiagnosticsettle_batchclosure_1.i355998548.LeapRefinement.Host.Twin.Bodies.L040_0
+      (Twin.Body.Kernel.core.result.Result.map_errT0ErrorDiagnosticErrorDiagnosticsettle_batchclosure_1.i355998548.LeapRefinement.Host.Twin.Bodies.L041_0
         r0 a.t).bind fun a_4 =>
         Body.lift (let (r1, c) := a_4; Result.ok (r1, { a with t := c }))
     tail.eval tail.entry q0 = .ok ((r, s'), rest) →
@@ -4177,11 +4192,11 @@ private theorem guarded_check_queued_transaction {s s' : parse.Input}
     {f : parse.Input.check_queued_with_order.closure}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     {q rest : Cursor pureSignature}
-    (h : (Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L042_0 s f).eval
-      (Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L042_0 s f).entry q =
+    (h : (Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L043_0 s f).eval
+      (Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L043_0 s f).entry q =
       .ok ((r, s'), rest)) :
     s'.transaction = s.transaction := by
-  rw [Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L042_0.eq_body] at h
+  rw [Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L043_0.eq_body] at h
   obtain ⟨⟨rG, sG⟩, _, hcall, hfin⟩ := body_bind_ok h
   rw [Twin.Body.Kernel.parse.Input.check_queued_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleMut2InputResultTupleErrorDiagnostic.call_once.eq_body] at hcall
   obtain ⟨⟨rD, sD⟩, _, hdisp, hcall⟩ := body_bind_ok hcall

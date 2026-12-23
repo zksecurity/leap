@@ -97,37 +97,13 @@ theorem knownOK_of_context {ev : env.Environment} {ctx : synthetic.Context} {kn 
     cases Result.ok_injective hkn
     exact hdead hlive
   | true =>
-    have hres : ∀ text, synthetic.resolve ev ctx text =
-        synthetic.known.closure.Insts.CoreOpsFunctionFnTupleShared1StrOptionU32.call ev text := by
-      intro text
-      obtain ⟨r, hr⟩ := position_ok text
-      unfold synthetic.resolve
-      rw [hr, bind_ok]
-      simp only [hlive, ↓reduceIte]
-      rfl
-    unfold nbe.Known.new synthetic.known at hkn
-    simp only [hlive, ↓reduceIte] at hkn
-    unfold nbe.Known.resolved at hkn
-    obtain ⟨o0, h0, hkn⟩ := bind_eq_ok hkn
-    obtain ⟨o1, h1, hkn⟩ := bind_eq_ok hkn
-    obtain ⟨o2, h2, hkn⟩ := bind_eq_ok hkn
-    obtain ⟨o3, h3, hkn⟩ := bind_eq_ok hkn
-    obtain ⟨o4, h4, hkn⟩ := bind_eq_ok hkn
-    obtain ⟨o5, h5, hkn⟩ := bind_eq_ok hkn
-    obtain ⟨o6, h6, hkn⟩ := bind_eq_ok hkn
-    obtain ⟨o7, h7, hkn⟩ := bind_eq_ok hkn
-    obtain ⟨o8, h8, hkn⟩ := bind_eq_ok hkn
-    obtain ⟨o9, h9, hkn⟩ := bind_eq_ok hkn
-    obtain ⟨o10, h10, hkn⟩ := bind_eq_ok hkn
-    obtain ⟨o11, h11, hkn⟩ := bind_eq_ok hkn
-    obtain ⟨o12, _, hkn⟩ := bind_eq_ok hkn
-    obtain ⟨o13, _, hkn⟩ := bind_eq_ok hkn
-    cases Result.ok_injective hkn
+    have hnew : nbe.Known.new ev synthetic.Context.LIVE = Result.ok kn := by
+      simpa only [nbe.Known.new, synthetic.known, hlive, synthetic.Context.LIVE, ↓reduceIte] using hkn
     intro slot text hmem
-    simp only [knownSlots, List.mem_cons, Prod.mk.injEq, List.not_mem_nil, or_false] at hmem
-    rcases hmem with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;>
-      rw [hres] <;> assumption
+    have h := knownOK_live hnew slot text hmem
+    obtain ⟨r, hr⟩ := position_ok text
+    unfold synthetic.resolve at h ⊢
+    simpa only [hr, bind_ok, hlive, synthetic.Context.LIVE, ↓reduceIte] using h
 
 
 /-! ### 2. `DeclCertificate` → Closed `Metalean` Typing & `EnvWF` Extensions -/

@@ -554,6 +554,7 @@ derive_key_frame Kernel.nbe.region.Engine.insert_unfolded
 derive_key_frame Kernel.nbe.region.Engine.record_congruence_region
 derive_key_frame Kernel.nbe.region.Engine.insert_conv_verdict
 derive_key_frame Kernel.nbe.region.Engine.insert_prop
+derive_key_frame Kernel.nbe.region.Engine.insert_unit_like
 derive_key_frame Kernel.nbe.region.Engine.insert_checked
 derive_key_frame Kernel.nbe.region.Engine.insert_type
 derive_key_frame Kernel.nbe.region.Engine.insert_infer
@@ -571,6 +572,7 @@ derive_key_frame Kernel.nbe.Engine.level_eq
 derive_key_frame Kernel.nbe.Engine.fail_str
 derive_key_frame Kernel.nbe.Engine.push
 derive_key_frame Kernel.nbe.Engine.nat
+derive_key_frame Kernel.nbe.Engine.byte_array
 derive_key_frame Kernel.nbe.Engine.neutral_apply_head_inner
 derive_key_frame Kernel.nbe.Engine.neutral_apply_head_scratch
 derive_key_frame Kernel.nbe.Engine.neutral_apply_head
@@ -624,8 +626,10 @@ derive_key_frame Kernel.nbe.Engine.check_constant
 derive_key_frame Kernel.nbe.Engine.impl.known
 derive_key_frame Kernel.nbe.Engine.constant
 derive_key_frame Kernel.nbe.Engine.named
-derive_key_frame Kernel.nbe.Engine.impl.string_expansion_supported
+derive_key_frame Kernel.nbe.Engine.impl.string_shape_supported
 derive_key_frame Kernel.nbe.Engine.string_type
+derive_key_frame Kernel.nbe.Engine.byte_array_type
+derive_key_frame Kernel.nbe.Engine.native_allowed
 derive_key_frame Kernel.nbe.Engine.fresh
 derive_key_frame Kernel.nbe.diagnostic.Engine.binder_failure
 derive_key_frame Kernel.nbe.Engine.closed_loop
@@ -652,7 +656,6 @@ derive_key_frame Kernel.nbe.Engine.neutral_apply
 derive_key_frame Kernel.nbe.Engine.nat_constructor
 derive_key_frame Kernel.nbe.Engine.value_type_expected
 derive_key_frame Kernel.nbe.Engine.subst_root
-derive_key_frame Kernel.nbe.Engine.string_parts
 derive_key_frame Kernel.nbe.Engine.absent_arguments
 derive_key_frame Kernel.nbe.Engine.absent_pair_loop
 derive_key_frame Kernel.nbe.Engine.absent_pair

@@ -434,7 +434,7 @@ private theorem compose_manifest_prefix {r r₁ r₂ r₃ r₄ r₅ r₆ r₇ : 
     {parents : List (String × Digest)}
     (magic : takeBytes 19 (remainingBytes r) =
       some ("leap-kernel-section".toUTF8.data.toList, remainingBytes r₁))
-    (version : reads readU32 (remainingBytes r₁) 2 (remainingBytes r₂))
+    (version : reads readU32 (remainingBytes r₁) 4 (remainingBytes r₂))
     (toolchain : reads readDigest (remainingBytes r₂) digest (remainingBytes r₃))
     (tagRead : reads readProvenance (remainingBytes r₃) tag (remainingBytes r₄))
     (nameRead : reads readText (remainingBytes r₄) moduleName (remainingBytes r₅))
@@ -538,7 +538,7 @@ theorem read_manifest_fields {r tail : parse.artifact.wire.Reader} {arg : parse.
                         obtain ⟨moduleName, textRead, nameRead⟩ := reader_text_fields hText
                         have magicRead := take_magic_fields hMagic (slice_u8_ne_false hDifferent)
                         have versionRead := reader_u32_fields hVersion
-                        have versionValue : version.val = 2 := by rw [versionEq, parse.artifact.wire.VERSION]; rfl
+                        have versionValue : version.val = 4 := by rw [versionEq, parse.artifact.wire.VERSION]; rfl
                         rw [versionValue] at versionRead
                         have countRead := reader_count_fields (by decide : 0 < (36#usize).val) hCount
                         rw [countEq, Slice.len_val] at countRead

@@ -50,12 +50,12 @@ noncomputable def rawInterpret (Γ₁ : CtxCat E ℓ) : Expr ζ ℓ Γ₁.as.len
             (fun v => Tm.label Γ₁.as (h.recrHom.typed v))
             fun v => rawInterpret Γ₁ (Inductive.recrSubst ps ms mins is maj v)
   | .quot η u α r => ⨆ h : QuotTyping Γ₁ u α r, RawFamily.quot (h.code η)
-  | .quotMk η u α _ a =>
-      match u.rel with
+  | .quotMk (qr := qr) η u α _ a =>
+      match (qr.level u).rel with
       | false => ⊥
       | true => ⨆ ha : E[Γ₁.as.ctx] ⊢ a : α, RawFamily.quotMk η (Tm.label Γ₁.as ha) (rawInterpret Γ₁ a)
-  | .quotLift η l₁ l₂ α r β f hr a =>
-      match l₁.rel with
+  | .quotLift (qr := qr) η l₁ l₂ α r β f hr a =>
+      match (qr.level l₁).rel with
       | false =>
         ⨆ h : E[Γ₁.as.ctx] ⊢ Expr.quotLift η l₁ l₂ α r β f hr a : β,
           RawFamily.decode D (Tm.label Γ₁.as h) (rawInterpret Γ₁ β)
@@ -228,25 +228,25 @@ end
 
 section
 
-variable {η : Head ζ .quot} {u v : Level ℓ} {α r β f h a : Expr ζ ℓ Γ₁.as.len}
+variable {qr : QuotRule} {η : Head ζ (.quot qr)} {u v : Level ℓ} {α r β f h a : Expr ζ ℓ Γ₁.as.len}
 
 theorem rawInterpret_quot (h : QuotTyping Γ₁ u α r) :
     rawInterpret D Γ₁ (.quot η u α r) = RawFamily.quot (h.code η) := by
   rw [rawInterpret]
   exact RawFamily.iSup_eq h fun _ => rfl
 
-theorem rawInterpret_quotMk (ha : E[Γ₁.as.ctx] ⊢ a : α) (hu : u.rel = true) :
+theorem rawInterpret_quotMk (ha : E[Γ₁.as.ctx] ⊢ a : α) (hu : (qr.level u).rel = true) :
     rawInterpret D Γ₁ (.quotMk η u α r a) =
       RawFamily.quotMk η (Tm.label Γ₁.as ha) (rawInterpret D Γ₁ a) := by
   rw [rawInterpret, hu]
   exact RawFamily.iSup_eq ha fun _ => rfl
 
-theorem rawInterpret_quotMk_prop (hu : u.rel = false) :
+theorem rawInterpret_quotMk_prop (hu : (qr.level u).rel = false) :
     rawInterpret D Γ₁ (.quotMk η u α r a) = ⊥ := by
   rw [rawInterpret, hu]
 
 theorem rawInterpret_quotLift_typed (hlift : E[Γ₁.as.ctx] ⊢ .quotLift η u v α r β f h a : β)
-    (hu : u.rel = true) :
+    (hu : (qr.level u).rel = true) :
     rawInterpret D Γ₁ (.quotLift η u v α r β f h a) =
       RawFamily.decode D (Tm.label Γ₁.as hlift) (rawInterpret D Γ₁ β)
         (RawFamily.quotLift D η (rawInterpret D Γ₁ α) (rawInterpret D Γ₁ f) (rawInterpret D Γ₁ a)) := by
@@ -254,7 +254,7 @@ theorem rawInterpret_quotLift_typed (hlift : E[Γ₁.as.ctx] ⊢ .quotLift η u 
   exact RawFamily.iSup_eq hlift fun _ => rfl
 
 theorem rawInterpret_quotLift_proof (hlift : E[Γ₁.as.ctx] ⊢ .quotLift η u v α r β f h a : β)
-    (hu : u.rel = false) (hα : E[Γ₁.as.ctx] ⊢ α : .sort u) :
+    (hu : (qr.level u).rel = false) (hα : E[Γ₁.as.ctx] ⊢ α : .sort u) :
     rawInterpret D Γ₁ (.quotLift η u v α r β f h a) =
       RawFamily.decode D (Tm.label Γ₁.as hlift) (rawInterpret D Γ₁ β)
         (RawFamily.proofApplication (Ty.ofTyping Γ₁.as hα) (rawInterpret D Γ₁ f)) := by
@@ -285,12 +285,12 @@ theorem rawInterpret_isFinitary (t : Expr ζ ℓ Γ₁.as.len) :
     exact RawFamily.IsFinitary.iSup fun h =>
       RawFamily.IsFinitary.closedApps _ _ (ihargs h)
   | case11 => exact RawFamily.IsFinitary.iSup fun h => RawFamily.quot_isFinitary (h.code _)
-  | case13 _ _ _ _ _ _ _ ih =>
+  | case13 _ _ _ _ _ _ _ _ ih =>
     exact RawFamily.IsFinitary.iSup fun ha => RawFamily.IsFinitary.quotMk _ _ ih
-  | case14 _ _ _ _ _ _ _ _ _ _ _ ihβ ihf =>
+  | case14 _ _ _ _ _ _ _ _ _ _ _ _ ihβ ihf =>
     exact RawFamily.IsFinitary.iSup fun _ =>
       RawFamily.IsFinitary.decode D ihβ (RawFamily.IsFinitary.proofApplication _ ihf)
-  | case15 _ _ _ _ _ _ _ _ _ _ _ ihβ ihα ihf iha =>
+  | case15 _ _ _ _ _ _ _ _ _ _ _ _ ihβ ihα ihf iha =>
     exact RawFamily.IsFinitary.iSup fun _ =>
       RawFamily.IsFinitary.decode D ihβ (RawFamily.IsFinitary.quotLift D _ ihα ihf iha)
   | case17 _ _ _ ihf ihe => exact RawFamily.IsFinitary.application ihf ihe _

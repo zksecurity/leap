@@ -120,7 +120,7 @@ theorem inductive.Nested.check_container_levels_loop0_src
       | Ok val =>
         dsimp only at run ⊢
         cases hk : val.kind with
-        | Inductive _ _ _ _ _ _ _ result1 index =>
+        | Inductive _ _ _ _ _ _ result1 index _ _ _ _ _ =>
           rw [hk] at run
           dsimp only at run ⊢
           obtain ⟨params, hpar, run⟩ := bind_lift_ok run

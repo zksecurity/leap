@@ -5,8 +5,6 @@
 //! [`decode`] reads any line into a typed [`Record`].
 use crate::{error::Error, json};
 use num_bigint::BigUint;
-use std::io::Read;
-use std::sync::mpsc;
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -44,6 +42,7 @@ pub(crate) enum ExprRecord {
     Proj(Index, u32, Index),
     Nat(BigUint),
     Str(Box<str>),
+    ByteArray(Vec<u8>),
     MData(Index),
 }
 
@@ -144,6 +143,28 @@ pub(crate) fn decode<'a>(doc: &'a mut json::Document, line: &'a str) -> Result<R
     }
 }
 
+fn hex_digit(b: u8) -> Result<u8> {
+    match b {
+        b'0'..=b'9' => Ok(b - b'0'),
+        b'a'..=b'f' => Ok(b - b'a' + 10),
+        _ => Err("invalid ByteArray literal".into()),
+    }
+}
+
+/// The JSON string contains two lowercase hexadecimal digits per byte.
+fn byte_array(hex: &[u8]) -> Result<Vec<u8>> {
+    if hex.len() % 2 != 0 {
+        return Err("invalid ByteArray literal".into());
+    }
+    let mut bytes = Vec::with_capacity(hex.len() / 2);
+    let mut i = 0;
+    while i < hex.len() {
+        bytes.push((hex_digit(hex[i])? << 4) | hex_digit(hex[i + 1])?);
+        i += 2;
+    }
+    Ok(bytes)
+}
+
 fn expression(v: json::Value<'_>) -> Result<ExprRecord> {
     let binder = |a: json::Value<'_>, lambda: bool| -> Result<ExprRecord> {
         let a = exactly(a, &["name", "type", "body", "binderInfo"])?;
@@ -201,6 +222,8 @@ fn expression(v: json::Value<'_>) -> Result<ExprRecord> {
         ExprRecord::Nat(s.parse().map_err(|_| "invalid Nat literal")?)
     } else if let Some(a) = v.get("strVal") {
         ExprRecord::Str(a.as_str()?.into())
+    } else if let Some(a) = v.get("byteArrayVal") {
+        ExprRecord::ByteArray(byte_array(a.as_str()?.as_bytes())?)
     } else if let Some(a) = v.get("mdata") {
         let a = exactly(a, &["expr", "data"])?;
         ExprRecord::MData(index_field(a, "expr")?)
@@ -296,13 +319,17 @@ impl<'a> Exact<'a> {
     #[inline(always)]
     pub(crate) fn line_end(&self, start_len: usize) -> Option<usize> {
         match self.rest.first() {
-            None | Some(b'\n') => Some(start_len - self.rest.len()),
+            None | Some(b'\n') => {
+                let len = start_len - self.rest.len();
+                (len < u32::MAX as usize).then_some(len)
+            }
             Some(_) => None,
         }
     }
     /// Advance past a trailing `\n` (`Some(true)`), or accept end-of-block (`Some(false)`).
     #[inline(always)]
-    pub(crate) fn end_of_line(&mut self) -> Option<bool> {
+    pub(crate) fn end_of_line(&mut self, start_len: usize) -> Option<bool> {
+        self.line_end(start_len)?;
         match self.rest.first() {
             Some(b'\n') => {
                 self.rest = &self.rest[1..];
@@ -385,82 +412,12 @@ fn digits_value(w: u64, run: usize) -> u64 {
     digits_value_8(w << (64 - 8 * run))
 }
 
-const BLOCK_BYTES: usize = 4 << 20;
+pub(crate) type Block = std::result::Result<Option<Vec<u8>>, String>;
 
-/// Read `input` on a separate thread and pass each line-aligned block
-/// (stripped of its trailing newline, if any) to `consume` in order. Stops
-/// at the first error, from reading or from `consume`.
-pub(crate) fn blocks(
-    input: impl Read + Send,
-    mut consume: impl FnMut(&[u8]) -> Result<()>,
-) -> Result<()> {
-    let (block_tx, block_rx) = mpsc::sync_channel::<Vec<u8>>(2);
-    let (spent_tx, spent_rx) = mpsc::channel::<Vec<u8>>();
-    std::thread::scope(|scope| {
-        let reader = std::thread::Builder::new()
-            .name("read".into())
-            .spawn_scoped(scope, move || read_blocks(input, block_tx, spent_rx))
-            .map_err(|e| crate::error::Error::Internal(format!("cannot create reader thread: {e}").into()))?;
-        let result = (|| {
-            for block in &block_rx {
-                let bytes = block.strip_suffix(b"\n").unwrap_or(&block);
-                consume(bytes)?;
-                let _ = spent_tx.send(block);
-            }
-            Ok(())
-        })();
-        drop(block_rx);
-        let read = reader
-            .join()
-            .unwrap_or_else(|_| Err(crate::error::Error::Internal("input reader panicked".into())));
-        result.and(read)
-    })
-}
-
-/// Send `input` in blocks of whole lines; the input's last line need not
-/// end with a newline. Blocks come back through `spent` for reuse.
-fn read_blocks(
-    mut input: impl Read,
-    blocks: mpsc::SyncSender<Vec<u8>>,
-    spent: mpsc::Receiver<Vec<u8>>,
-) -> Result<()> {
-    let mut block = Vec::new();
-    let mut filled = 0;
-    loop {
-        if block.len() == filled {
-            block.resize(filled + BLOCK_BYTES, 0);
-        }
-        let n = input
-            .read(&mut block[filled..])
-            .map_err(|e| crate::error::Error::Internal(e.to_string().into()))?;
-        if n == 0 {
-            block.truncate(filled);
-            if !block.is_empty() {
-                let _ = blocks.send(block);
-            }
-            return Ok(());
-        }
-        let start = filled;
-        filled += n;
-        // A line longer than a block keeps the block growing until it ends.
-        if filled >= BLOCK_BYTES
-            && let Some(last) = memchr::memrchr(b'\n', &block[start..filled])
-        {
-            let cut = start + last + 1;
-            // A returned block keeps its length, so only its growth is zeroed.
-            let mut next = spent.try_recv().unwrap_or_default();
-            let carry = filled - cut;
-            if next.len() < carry {
-                next.resize(carry, 0);
-            }
-            next[..carry].copy_from_slice(&block[cut..filled]);
-            filled = carry;
-            block.truncate(cut);
-            if blocks.send(std::mem::replace(&mut block, next)).is_err() {
-                return Ok(());
-            }
-        }
-    }
+/// A pull returns a raw block, end of input or a read error. The source
+/// can reuse the previous block's allocation.
+pub(crate) trait Source {
+    fn next(&mut self, spent: Vec<u8>) -> Block;
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@ import Layered.Nbe.Rescope
 import Layered.Nbe.Physical.PureHelpers
 import LeapRefinement.Host.PureRun
 import LeapRefinement.Host.Twin.Bodies.L015_0
+import LeapRefinement.Host.Twin.Bodies.L016_1
 import SessionTheory.ListLemmas
 
 /-!
@@ -2701,7 +2702,7 @@ private theorem compound_app_branch
     inferResult W G Δ en en' check1 env1 e σ r := by
   unfold inferResult
   obtain ⟨vw, hvw, hpp⟩ := hpk
-  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   have hndE : W.node e = some (.App p.a p.b) := hA hk ▸ hndW
   rw [appCore_eq fs en check1 env1 e p hk] at hcall
@@ -2739,7 +2740,7 @@ private theorem compound_lam_branch
   unfold inferResult
   core_opaque dsimp only [Proof.Core.infer_compound.body] at hcall
   obtain ⟨vw, hvw, hpp⟩ := hpk
-  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_eq_ok hcall
   have hoA : (evalOrigin W Δ G.handles env1 e).Allows Δ := evalOrigin_allows hallow
@@ -2913,7 +2914,7 @@ private theorem compound_pi_branch
   unfold inferResult
   core_opaque dsimp only [Proof.Core.infer_compound.body] at hcall
   obtain ⟨vw, hvw, hpp⟩ := hpk
-  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_eq_ok hcall
   have hoA : (evalOrigin W Δ G.handles env1 e).Allows Δ := evalOrigin_allows hallow
@@ -3059,7 +3060,7 @@ private theorem compound_let_branch
   unfold inferResult
   core_opaque dsimp only [Proof.Core.infer_compound.body] at hcall
   obtain ⟨vw, hvw, hpp⟩ := hpk
-  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_eq_ok hcall
   have hoA : (evalOrigin W Δ G.handles env1 e).Allows Δ := evalOrigin_allows hallow
@@ -3344,7 +3345,7 @@ private theorem compound_proj_branch
   unfold inferResult
   core_opaque dsimp only [Proof.Core.infer_compound.body] at hcall
   obtain ⟨vw, hvw, hpp⟩ := hpk
-  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_eq_ok hcall
   have hoA : (evalOrigin W Δ G.handles env1 e).Allows Δ := evalOrigin_allows hallow
@@ -3467,7 +3468,7 @@ theorem infer_compound_step {W : World} {fs : Proof.Core.Functions}
     exact compound_let_branch hc hinv hrep hσBel hallow hpk hk original
   | Proj =>
     exact compound_proj_branch hc hinv hrep hσBel hallow hpk hk original
-  | Bound | Free | «Sort» | Const | Nat | Str =>
+  | Bound | Free | «Sort» | Const | Nat | ByteArray | Str =>
     exact (fail_panic_ne_ok hcall).elim
 
 /-! ### 4. `infer` Closures and `infer` -/
@@ -3548,7 +3549,7 @@ private theorem infer_bound_branch
   core_opaque dsimp only [Proof.Core.infer.body] at hcall
   obtain ⟨vw, hvw, hcall⟩ := bind_eq_ok hcall
   obtain ⟨p, hpp, hcall⟩ := bind_eq_ok hcall
-  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_eq_ok hcall
   have hk := kind p ⟨vw, hvw, hpp⟩
@@ -3640,7 +3641,7 @@ private theorem infer_bound_branch
                 refine ⟨G, EnginePost.refl hinv, τ, htyR, hτBel, htyOrig ▸ huVal,
                   ⟨Δ.params, Δ.unsafe_, Δ.partial_⟩, hinv.frame.scopeEntry, fun _ _ _ _ _ _ _ =>
                     .inferBound hndW hcellA (.vNeutral .headRigid .spineNil)⟩
-            | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | unused hsv' =>
+            | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | byteArray hsv' _ | unused hsv' =>
               rw [hsv] at hsv'; cases hsv'
           | Let val0 ty =>
             obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hcall)
@@ -3670,7 +3671,7 @@ private theorem infer_bound_branch
                 refine ⟨G, EnginePost.refl hinv, τ, htyR, hτBel, htyUs.trans huVal,
                   ⟨Δ.params, Δ.unsafe_, Δ.partial_⟩, hinv.frame.scopeEntry, fun _ _ _ _ _ _ _ =>
                     .inferBound hndW hcellA (.vNeutral .headLet .spineNil)⟩
-            | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | unused hsv' =>
+            | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | byteArray hsv' _ | unused hsv' =>
               rw [hsv] at hsv'; cases hsv'
           | Local _ | Proj _ _ _ | Stuck _ | Const _ _ _ => exact handleCheckedType hcall
         · dsimp only at hcall
@@ -3691,7 +3692,7 @@ private theorem infer_free_branch
   core_opaque dsimp only [Proof.Core.infer.body] at hcall
   obtain ⟨vw, hvw, hcall⟩ := bind_eq_ok hcall
   obtain ⟨p, hpp, hcall⟩ := bind_eq_ok hcall
-  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_eq_ok hcall
   have hk := kind p ⟨vw, hvw, hpp⟩
@@ -3745,7 +3746,7 @@ private theorem infer_sort_branch
   core_opaque dsimp only [Proof.Core.infer.body] at hcall
   obtain ⟨vw, hvw, hcall⟩ := bind_eq_ok hcall
   obtain ⟨p, hpp, hcall⟩ := bind_eq_ok hcall
-  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_eq_ok hcall
   have hk := kind p ⟨vw, hvw, hpp⟩
@@ -3850,7 +3851,7 @@ private theorem infer_const_branch
   core_opaque dsimp only [Proof.Core.infer.body] at hcall
   obtain ⟨vw, hvw, hcall⟩ := bind_eq_ok hcall
   obtain ⟨p, hpp, hcall⟩ := bind_eq_ok hcall
-  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_eq_ok hcall
   have hk := kind p ⟨vw, hvw, hpp⟩
@@ -4129,7 +4130,7 @@ private theorem infer_nat_branch
   core_opaque dsimp only [Proof.Core.infer.body] at hcall
   obtain ⟨vw, hvw, hcall⟩ := bind_eq_ok hcall
   obtain ⟨p, hpp, hcall⟩ := bind_eq_ok hcall
-  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_eq_ok hcall
   have hk := kind p ⟨vw, hvw, hpp⟩
@@ -4183,7 +4184,7 @@ private theorem infer_str_branch
   core_opaque dsimp only [Proof.Core.infer.body] at hcall
   obtain ⟨vw, hvw, hcall⟩ := bind_eq_ok hcall
   obtain ⟨p, hpp, hcall⟩ := bind_eq_ok hcall
-  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_eq_ok hcall
   have hk := kind p ⟨vw, hvw, hpp⟩
@@ -4205,6 +4206,39 @@ private theorem infer_str_branch
     | true => exact ⟨⟨Δ.params, Δ.unsafe_, Δ.partial_⟩, frame.inv.frame.scopeEntry,
         fun _ _ _ _ _ _ _ => .inferStr hndW (.stringFullSchema known named (schema _ _ hndW))⟩
 
+private theorem infer_byteArray_branch {W : World} {fs : Proof.Core.Functions}
+    {G : Ghost} {Δ : Ctx} {en en' : nbe.Engine}
+    {check1 : Bool} {env1 : nbe.EnvId} {e : U32} {σ : CEnv}
+    {r : core.result.Result nbe.V nbe.Fail}
+    (hinv : Inv W G Δ en)
+    (kind : ∀ p, PackedAt en e p → p.kind = .ByteArray)
+    (hcall : Proof.Core.infer.body fs en check1 env1 e = ok (r, en')) :
+    inferResult W G Δ en en' check1 env1 e σ r := by
+  unfold inferResult
+  core_opaque dsimp only [Proof.Core.infer.body] at hcall
+  obtain ⟨vw, hvw, hcall⟩ := bind_eq_ok hcall
+  obtain ⟨p, hpp, hcall⟩ := bind_eq_ok hcall
+  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
+    hinv.world.packed vw e p hvw hpp
+  obtain ⟨pk, hpkk, hcall⟩ := bind_eq_ok hcall
+  have hk := kind p ⟨vw, hvw, hpp⟩
+  have hpkEq : p.kind = pk := Result.ok_injective hpkk
+  have hkind := hpkEq.symm.trans hk
+  subst hkind
+  obtain ⟨bs, hbs, -⟩ := hBa hk
+  have hndW : W.node e = some (.ByteArray bs) := hbs ▸ hndW0
+  obtain ⟨G', frame, result⟩ := byte_array_type_step hinv hcall
+  refine ⟨G', frame, ?_⟩
+  cases r with
+  | Err _ => assumption
+  | Ok t =>
+    obtain ⟨n, τ, known, named, read, closed, origin, schema⟩ := result
+    refine ⟨τ, read, fun k _ => closed k, by rw [origin]; exact LocalOrigin.Refines.independent _, ?_⟩
+    cases check1 with
+    | false => exact fun _ _ _ => .inferByteArray hndW (.byteArrayTypeIO known named schema)
+    | true => exact ⟨⟨Δ.params, Δ.unsafe_, Δ.partial_⟩, frame.inv.frame.scopeEntry,
+        fun _ _ _ _ _ _ _ => .inferByteArray hndW (.byteArrayTypeFull known named schema)⟩
+
 private theorem compound_kinds {P : scope_backend.PackedKind → Prop}
     (lam : P .App → P .Lam) (pi : P .App → P .Pi)
     (letE : P .App → P .Let) (proj : P .App → P .Proj) (app : P .App) :
@@ -4224,7 +4258,7 @@ private theorem inferScope {W : World} {G : Ghost} {Δ : Ctx} {en self1 : nbe.En
     (hvw : en.view = ok vw) (hpp : nbe.View.impl.packed vw e = ok p) (hm : p.meta = ok m)
     (hscope : (if check1 = true then
         if self1.unsafe_ = true then ok self1.scope
-        else if decide (i = 0#u16) = true then do
+        else if i = 0#u16 then do
           let b1 ← m.polymorphic
           if b1 = true then ok self1.scope else ok nbe.ANY_SCOPE
         else ok self1.scope
@@ -4252,7 +4286,7 @@ private theorem inferScope {W : World} {G : Ghost} {Δ : Ctx} {en self1 : nbe.En
     | false =>
       simp only [hu1, Bool.false_eq_true, ↓reduceIte] at hscope
       by_cases hi0 : i = 0#u16
-      · simp only [hi0, decide_true, ↓reduceIte] at hscope
+      · simp only [hi0, ↓reduceIte] at hscope
         obtain ⟨b1, hb1, hscope⟩ := bind_eq_ok hscope
         cases b1 with
         | true =>
@@ -4263,7 +4297,7 @@ private theorem inferScope {W : World} {G : Ghost} {Δ : Ctx} {en self1 : nbe.En
           cases Result.ok_injective hscope
           exact .inl ⟨rfl, hp1.inv.frame.unsafe_.symm.trans hu1,
             hinv.world.packedPolymorphic vw e p hvw hpp (packed_meta_polymorphic_iff_inf hm hb1)⟩
-      · simp only [hi0, decide_false, Bool.false_eq_true, ↓reduceIte] at hscope
+      · simp only [hi0, ↓reduceIte] at hscope
         cases Result.ok_injective hscope; exact .inr hselfScope
 
 private theorem cacheInferEvidence {W : World} {G2 G3 : Ghost} {Δ : Ctx}
@@ -4410,9 +4444,9 @@ private theorem inferLocalCache
     (hvw : en.view = ok vw) (hpp : nbe.View.impl.packed vw e = ok p)
     (hm : p.meta = ok m) (hp1 : EnginePost W G Δ en self1 G) (hpk1 : PackedAt self1 e p)
     (hb : m.has_free = ok b) (hi : m.short_bound = ok i)
-    {s : (nbe.Engine × Bool) ⊕ (core.result.Result nbe.V nbe.Fail × nbe.Engine)}
+    {s : nbe.Engine ⊕ (core.result.Result nbe.V nbe.Fail × nbe.Engine)}
     (hs :
-      (if (!b) = true then ok (Sum.inl (self1, decide (i = 0#u16)))
+      (if (!b) = true then ok (Sum.inl self1)
         else
           if check1 = true then
             if i = 0#u16 then do
@@ -4441,10 +4475,10 @@ private theorem inferLocalCache
                                 { self2 with local_infer := t }))
                     | core.result.Result.Err _ => ok (Sum.inr (r1, self2))
                 | some t => ok (Sum.inr (core.result.Result.Ok t, self1))
-            else ok (Sum.inl (self1, decide (i = 0#u16)))
-          else ok (Sum.inl (self1, decide (i = 0#u16)))) =
+            else ok (Sum.inl self1)
+          else ok (Sum.inl self1)) =
         ok s) :
-    s = .inl (self1, decide (i = 0#u16)) ∨
+    s = .inl self1 ∨
     (∃ G2 rOut enOut, s = .inr (rOut, enOut) ∧
       EnginePost W G Δ self1 enOut G2 ∧
       match rOut with
@@ -4545,7 +4579,7 @@ private theorem inferLocalCache
               info0, hscInfo0, fun Δ' hcur hp hsc hu hpa hΔ' =>
                 .inferAgree hAgree hRestr (hder0 Δ' hcur hp hsc hu hpa hΔ')⟩
       · simp only [hi0, ↓reduceIte] at hs
-        exact .inl (by rw [decide_eq_false hi0]; exact (Result.ok_injective hs).symm)
+        exact .inl (Result.ok_injective hs).symm
 
 include hc in
 private theorem guardedInferKey
@@ -4710,6 +4744,9 @@ theorem infer_step {W : World} {fs : Proof.Core.Functions}
       (fun p' h' => by rw [packed_kind_unique h' hpk, hk]) original
   | Str =>
     exact infer_str_branch  hinv
+      (fun p' h' => by rw [packed_kind_unique h' hpk, hk]) original
+  | ByteArray =>
+    exact infer_byteArray_branch hinv
       (fun p' h' => by rw [packed_kind_unique h' hpk, hk]) original
   | App | Lam | Pi | Let | Proj =>
     exact infer_compound_branch hc hinv hrep hσBel hallow
@@ -8434,7 +8471,7 @@ private theorem compound_appP_branch
   rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.infer_compound.member.eq_body] at hcall
   dsimp only at hcall
   obtain ⟨vw, hvw, hpp⟩ := hpk
-  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_lift_ok hcall
   have hoA : (evalOrigin W Δ G.handles env1 e).Allows Δ := evalOrigin_allows hallow
@@ -8654,7 +8691,7 @@ private theorem compound_lamP_branch
   rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.infer_compound.member.eq_body] at hcall
   dsimp only at hcall
   obtain ⟨vw, hvw, hpp⟩ := hpk
-  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_lift_ok hcall
   have hoA : (evalOrigin W Δ G.handles env1 e).Allows Δ := evalOrigin_allows hallow
@@ -8851,7 +8888,7 @@ private theorem compound_piP_branch
   rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.infer_compound.member.eq_body] at hcall
   dsimp only at hcall
   obtain ⟨vw, hvw, hpp⟩ := hpk
-  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_lift_ok hcall
   have hoA : (evalOrigin W Δ G.handles env1 e).Allows Δ := evalOrigin_allows hallow
@@ -9021,7 +9058,7 @@ private theorem compound_letP_branch
   rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.infer_compound.member.eq_body] at hcall
   dsimp only at hcall
   obtain ⟨vw, hvw, hpp⟩ := hpk
-  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_lift_ok hcall
   have hoA : (evalOrigin W Δ G.handles env1 e).Allows Δ := evalOrigin_allows hallow
@@ -9336,7 +9373,7 @@ private theorem compound_projP_branch
   rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.infer_compound.member.eq_body] at hcall
   dsimp only at hcall
   obtain ⟨vw, hvw, hpp⟩ := hpk
-  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd, hndW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_lift_ok hcall
   have hoA : (evalOrigin W Δ G.handles env1 e).Allows Δ := evalOrigin_allows hallow
@@ -9522,7 +9559,7 @@ theorem infer_compound_stepP {W : World} {cl : PureClosures} {own : Option Input
     exact compound_letP_branch hpre hExtraSrc hInfer hEval hConvTypes hSourceSortLevel hinv hrep hσBel hallow hpk hk hleg h0
   | Proj =>
     exact compound_projP_branch hpre hExtraSrc hInfer hEval hProjType hinv hrep hσBel hallow hpk hk hleg h0
-  | Bound | Free | «Sort» | Const | Nat | Str =>
+  | Bound | Free | «Sort» | Const | Nat | ByteArray | Str =>
     obtain ⟨hcall', _⟩ := MBody.evalWith_lift_ok hcall
     exact (fail_panic_ne_ok hcall').elim
 
@@ -9653,6 +9690,9 @@ variable {W : World}
     (hStringTypeSrc : ∀ {G Δ en q out}, Inv W G Δ en → AllReplies (LegalReply cl own) q →
       bodyAt (Leap.Host.Twin.Body.Kernel.nbe.Engine.string_type en) q = ok out →
       nbe.Engine.string_type en = ok out)
+    (hByteArrayTypeSrc : ∀ {G Δ en q out}, Inv W G Δ en → AllReplies (LegalReply cl own) q →
+      bodyAt (Leap.Host.Twin.Body.Kernel.nbe.Engine.byte_array_type en) q = ok out →
+      nbe.Engine.byte_array_type en = ok out)
     (hFastKeySrc : ∀ {G Δ en env1 e m q out}, Inv W G Δ en → AllReplies (LegalReply cl own) q →
       bodyAt (Leap.Host.Twin.Body.Kernel.nbe.Engine.fast_key_env_inline en env1 e m) q = ok out →
       nbe.Engine.fast_key_env_inline en env1 e m = ok out)
@@ -9678,7 +9718,7 @@ private theorem infer_boundP_branch
   have hqP : AllReplies (LegalReply cl own) qP := by
     obtain ⟨u, rfl⟩ := body_prefix _ _ hppT; exact allReplies_suffix hleg
   have hpp := hPackedSrc hinv hvw hleg (bodyAt_of hppT)
-  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_lift_ok hcall
   have hk := kind p ⟨vw, hvw, hpp⟩
@@ -9779,7 +9819,7 @@ private theorem infer_boundP_branch
                 refine ⟨G, EnginePost.refl hinv, τ, htyR, hτBel, htyOrig ▸ huVal,
                   ⟨Δ.params, Δ.unsafe_, Δ.partial_⟩, hinv.frame.scopeEntry, fun _ _ _ _ _ _ _ =>
                     .inferBound hndW hcellA (.vNeutral .headRigid .spineNil)⟩
-            | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | unused hsv' =>
+            | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | byteArray hsv' _ | unused hsv' =>
               rw [hsv] at hsv'; cases hsv'
           | Let val0 ty =>
             obtain ⟨hcall', _⟩ := MBody.evalWith_lift_ok hcall
@@ -9810,7 +9850,7 @@ private theorem infer_boundP_branch
                 refine ⟨G, EnginePost.refl hinv, τ, htyR, hτBel, htyUs.trans huVal,
                   ⟨Δ.params, Δ.unsafe_, Δ.partial_⟩, hinv.frame.scopeEntry, fun _ _ _ _ _ _ _ =>
                     .inferBound hndW hcellA (.vNeutral .headLet .spineNil)⟩
-            | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | unused hsv' =>
+            | lam hsv' _ | pi hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | byteArray hsv' _ | unused hsv' =>
               rw [hsv] at hsv'; cases hsv'
           | Local _ | Proj _ _ _ | Stuck _ | Const _ _ _ => exact handleCheckedType hcall
         · dsimp only at hcall
@@ -9838,7 +9878,7 @@ private theorem infer_freeP_branch
   have hqP : AllReplies (LegalReply cl own) qP := by
     obtain ⟨u, rfl⟩ := body_prefix _ _ hppT; exact allReplies_suffix hleg
   have hpp := hPackedSrc hinv hvw hleg (bodyAt_of hppT)
-  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_lift_ok hcall
   have hk := kind p ⟨vw, hvw, hpp⟩
@@ -9904,7 +9944,7 @@ private theorem infer_sortP_branch
   have hqP : AllReplies (LegalReply cl own) qP := by
     obtain ⟨u, rfl⟩ := body_prefix _ _ hppT; exact allReplies_suffix hleg
   have hpp := hPackedSrc hinv hvw hleg (bodyAt_of hppT)
-  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_lift_ok hcall
   have hk := kind p ⟨vw, hvw, hpp⟩
@@ -10057,7 +10097,7 @@ private theorem infer_constP_branch
   have hqP : AllReplies (LegalReply cl own) qP := by
     obtain ⟨u, rfl⟩ := body_prefix _ _ hppT; exact allReplies_suffix hleg
   have hpp := hPackedSrc hinv hvw hleg (bodyAt_of hppT)
-  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_lift_ok hcall
   have hk := kind p ⟨vw, hvw, hpp⟩
@@ -10336,7 +10376,7 @@ private theorem infer_natP_branch
   have hqP : AllReplies (LegalReply cl own) qP := by
     obtain ⟨u, rfl⟩ := body_prefix _ _ hppT; exact allReplies_suffix hleg
   have hpp := hPackedSrc hinv hvw hleg (bodyAt_of hppT)
-  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_lift_ok hcall
   have hk := kind p ⟨vw, hvw, hpp⟩
@@ -10415,7 +10455,7 @@ private theorem infer_strP_branch
   have hqP : AllReplies (LegalReply cl own) qP := by
     obtain ⟨u, rfl⟩ := body_prefix _ _ hppT; exact allReplies_suffix hleg
   have hpp := hPackedSrc hinv hvw hleg (bodyAt_of hppT)
-  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hStr⟩ :=
+  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
     hinv.world.packed vw e p hvw hpp
   obtain ⟨pk, hpkk, hcall⟩ := bind_lift_ok hcall
   have hk := kind p ⟨vw, hvw, hpp⟩
@@ -10439,10 +10479,59 @@ private theorem infer_strP_branch
     | true => exact ⟨⟨Δ.params, Δ.unsafe_, Δ.partial_⟩, frame.inv.frame.scopeEntry,
         fun _ _ _ _ _ _ _ => .inferStr hndW (.stringFullSchema known named (schema _ _ hndW))⟩
 
+private theorem infer_byteArrayP_branch {W : World} {cl : PureClosures} {own : Option InputId} {cc : Oracle}
+    (hPackedSrc : ∀ {G Δ en vw e q out}, Inv W G Δ en → en.view = ok vw → AllReplies (LegalReply cl own) q →
+      bodyAt (Leap.Host.Twin.Body.Kernel.nbe.View.impl.packed vw e) q = ok out →
+      nbe.View.impl.packed vw e = ok out)
+    (hByteArrayTypeSrc : ∀ {G Δ en q out}, Inv W G Δ en → AllReplies (LegalReply cl own) q →
+      bodyAt (Leap.Host.Twin.Body.Kernel.nbe.Engine.byte_array_type en) q = ok out →
+      nbe.Engine.byte_array_type en = ok out)
+    {G : Ghost} {Δ : Ctx} {en en' : nbe.Engine}
+    {check1 : Bool} {env1 : nbe.EnvId} {e : U32} {σ : CEnv}
+    {r : core.result.Result nbe.V nbe.Fail} {q : Cursor pureSignature}
+    (hinv : Inv W G Δ en)
+    (kind : ∀ p, PackedAt en e p → p.kind = .ByteArray)
+    (hleg : AllReplies (LegalReply cl own) q)
+    (hcall0 : atCursor (fun arg => (inferMember arg).evalWith cc (inferMember arg).entry)
+      q (en, check1, env1, e) = ok (r, en')) :
+    inferResult W G Δ en en' check1 env1 e σ r := by
+  unfold inferResult
+  obtain ⟨rest, hcall⟩ := of_atCursor hcall0
+  dsimp only [inferMember] at hcall
+  rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.infer.member.eq_body] at hcall
+  dsimp only at hcall
+  obtain ⟨vw, hvw, hcall⟩ := bind_lift_ok hcall
+  obtain ⟨p, qP, hppT, hcall⟩ := bind_body_ok hcall
+  have hqP : AllReplies (LegalReply cl own) qP := by
+    obtain ⟨u, rfl⟩ := body_prefix _ _ hppT; exact allReplies_suffix hleg
+  have hpp := hPackedSrc hinv hvw hleg (bodyAt_of hppT)
+  obtain ⟨nd0, hndW0, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ :=
+    hinv.world.packed vw e p hvw hpp
+  obtain ⟨pk, hpkk, hcall⟩ := bind_lift_ok hcall
+  have hk := kind p ⟨vw, hvw, hpp⟩
+  have hpkEq : p.kind = pk := Result.ok_injective hpkk
+  have hkind := hpkEq.symm.trans hk
+  subst hkind
+  obtain ⟨bs, hbs, -⟩ := hBa hk
+  have hndW : W.node e = some (.ByteArray bs) := hbs ▸ hndW0
+  have hbaEq : nbe.Engine.byte_array_type en = ok (r, en') :=
+    hByteArrayTypeSrc hinv hqP (bodyAt_of (MBody.evalWith_ofBody_ok hcall))
+  obtain ⟨G', frame, result⟩ := byte_array_type_step hinv hbaEq
+  refine ⟨G', frame, ?_⟩
+  cases r with
+  | Err _ => assumption
+  | Ok t =>
+    obtain ⟨n, τ, known, named, read, closed, origin, schema⟩ := result
+    refine ⟨τ, read, fun k _ => closed k, by rw [origin]; exact LocalOrigin.Refines.independent _, ?_⟩
+    cases check1 with
+    | false => exact fun _ _ _ => .inferByteArray hndW (.byteArrayTypeIO known named schema)
+    | true => exact ⟨⟨Δ.params, Δ.unsafe_, Δ.partial_⟩, frame.inv.frame.scopeEntry,
+        fun _ _ _ _ _ _ _ => .inferByteArray hndW (.byteArrayTypeFull known named schema)⟩
+
 private noncomputable def inferLocalRun (self1 : nbe.Engine) (env1 : nbe.EnvId)
     (e : U32) (p : scope_backend.PackedNode) (b check1 : Bool) (i : U16) :
-    MBody pureSignature _ In Out ((nbe.Engine × Bool) ⊕ (core.result.Result nbe.V nbe.Fail × nbe.Engine)) :=
-  if _ : (!b) = true then MBody.lift (ok (.inl (self1, decide (i = 0#u16))))
+    MBody pureSignature _ In Out (nbe.Engine ⊕ (core.result.Result nbe.V nbe.Fail × nbe.Engine)) :=
+  if _ : (!b) = true then MBody.lift (ok (.inl self1))
   else if _ : check1 = true then
     if _ : i = 0#u16 then
       (MBody.lift self1.view).bind fun v1 =>
@@ -10473,8 +10562,8 @@ private noncomputable def inferLocalRun (self1 : nbe.Engine) (env1 : nbe.EnvId)
                 ok (.inr (r, { self with local_infer := t }))
             | core.result.Result.Err _ => ok (.inr (r, self))))
         (fun val => MBody.lift (ok (.inr (.Ok val, self1))))
-    else MBody.lift (ok (.inl (self1, decide (i = 0#u16))))
-  else MBody.lift (ok (.inl (self1, decide (i = 0#u16))))
+    else MBody.lift (ok (.inl self1))
+  else MBody.lift (ok (.inl self1))
 
 include hpre hInferC in
 private theorem inferLocalCacheP
@@ -10484,12 +10573,12 @@ private theorem inferLocalCacheP
     (hvw : en.view = ok vw) (hpp : nbe.View.impl.packed vw e = ok p)
     (hm : p.meta = ok m) (hp1 : EnginePost W G Δ en self1 G) (hpk1 : PackedAt self1 e p)
     (hb : m.has_free = ok b) (hi : m.short_bound = ok i)
-    {s : (nbe.Engine × Bool) ⊕ (core.result.Result nbe.V nbe.Fail × nbe.Engine)}
+    {s : nbe.Engine ⊕ (core.result.Result nbe.V nbe.Fail × nbe.Engine)}
     {qHb qS : Cursor pureSignature} (hqHb : AllReplies (LegalReply cl own) qHb)
     (hs : (inferLocalRun self1 env1 e p b check1 i).evalWith cc
       (inferLocalRun self1 env1 e p b check1 i).entry qHb = ok (s, qS)) :
     AllReplies (LegalReply cl own) qS ∧
-    (s = .inl (self1, decide (i = 0#u16)) ∨
+    (s = .inl self1 ∨
     (∃ G2 rOut enOut, s = .inr (rOut, enOut) ∧
       EnginePost W G Δ self1 enOut G2 ∧
       match rOut with
@@ -10883,6 +10972,9 @@ theorem infer_stepP {W : World}
     (hStringTypeSrc : ∀ {G Δ en q out}, Inv W G Δ en → AllReplies (LegalReply cl own) q →
       bodyAt (Leap.Host.Twin.Body.Kernel.nbe.Engine.string_type en) q = ok out →
       nbe.Engine.string_type en = ok out)
+    (hByteArrayTypeSrc : ∀ {G Δ en q out}, Inv W G Δ en → AllReplies (LegalReply cl own) q →
+      bodyAt (Leap.Host.Twin.Body.Kernel.nbe.Engine.byte_array_type en) q = ok out →
+      nbe.Engine.byte_array_type en = ok out)
     (hFastKeySrc : ∀ {G Δ en env1 e m q out}, Inv W G Δ en → AllReplies (LegalReply cl own) q →
       bodyAt (Leap.Host.Twin.Body.Kernel.nbe.Engine.fast_key_env_inline en env1 e m) q = ok out →
       nbe.Engine.fast_key_env_inline en env1 e m = ok out) :
@@ -10916,6 +11008,9 @@ theorem infer_stepP {W : World}
       (fun p' h' => by rw [packed_kind_unique h' hpk, hk]) hleg hcall0
   | Str =>
     exact infer_strP_branch hPackedSrc hStringTypeSrc hinv
+      (fun p' h' => by rw [packed_kind_unique h' hpk, hk]) hleg hcall0
+  | ByteArray =>
+    exact infer_byteArrayP_branch hPackedSrc hByteArrayTypeSrc hinv
       (fun p' h' => by rw [packed_kind_unique h' hpk, hk]) hleg hcall0
   | App | Lam | Pi | Let | Proj =>
     exact infer_compoundP_branch hpre hInferC hInferC1 hInferC2 hPackedSrc hFastKeySrc hinv hrep hσBel hallow

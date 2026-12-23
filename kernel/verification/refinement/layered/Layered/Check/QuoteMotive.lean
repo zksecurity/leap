@@ -137,6 +137,13 @@ theorem exprDenotes_str_inv {s} (hc : nodes e.val = some (.Str s))
   | strLit hc' hl => rw [hc] at hc'; cases hc'; exact ⟨_, hl, rfl⟩
   | _ => simp_all
 
+theorem exprDenotes_byteArray_inv {bs} (hc : nodes e.val = some (.ByteArray bs))
+    (h : ExprDenotes E K B nodes levels ps hnodup Ξ φ e r) :
+    ∃ t, litB E B (bs.val.map fun b => UInt8.ofNat b.val) = some t ∧ r = t.wkClosed := by
+  cases h with
+  | byteArrayLit hc' hl => rw [hc] at hc'; cases hc'; exact ⟨_, hl, rfl⟩
+  | _ => simp_all
+
 theorem exprDenotes_sort_inv {l : U32} (hc : nodes e.val = some (.«Sort» l))
     (h : ExprDenotes E K B nodes levels ps hnodup Ξ φ e r) :
     ∃ u, UnivDenotes levels ps hnodup l u ∧ r = .sort u := by
@@ -176,6 +183,18 @@ theorem motiveQuote_nat {g : GenContextC} {en' : nbe.Engine} {G' : Ghost} {Δ : 
   | nat ht =>
     refine motiveQuote_conclusion rfl (.natLit hcL ht) (.natLit hcL) fun r₂ h₂ => ?_
     obtain ⟨t₂, ht₂, rfl⟩ := exprDenotes_nat_inv hcL h₂
+    rw [ht] at ht₂; cases ht₂; rfl
+
+/-- Read-back of a byte array. -/
+theorem motiveQuote_byteArray {g : GenContextC} {en' : nbe.Engine} {G' : Ghost} {Δ : Ctx} {d : Nat} {r : U32}
+    {bs} (hc : (engineWorld en').node r = some (.ByteArray bs)) :
+    MotiveQuote g en' G' Δ d (.byteArray (bs.val.map fun b => UInt8.ofNat b.val)) r := by
+  intro W T Δ' L hX _ _ hL _ _ _ k n Γ ρ Ξ φ sub _ e hrep _
+  have hcL := hL.nodesAgree r _ (hX.node r _ hc)
+  cases hrep with
+  | byteArray ht =>
+    refine motiveQuote_conclusion rfl (.byteArrayLit hcL ht) (.byteArrayLit hcL) fun r₂ h₂ => ?_
+    obtain ⟨t₂, ht₂, rfl⟩ := exprDenotes_byteArray_inv hcL h₂
     rw [ht] at ht₂; cases ht₂; rfl
 
 /-- Read-back of a string literal returns its node. -/

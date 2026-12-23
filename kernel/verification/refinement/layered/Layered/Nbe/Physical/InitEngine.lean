@@ -154,7 +154,7 @@ theorem store_default_levels_spec {s : nbe.Store}
     LevelArenaWF s.u.levels ∧ ∀ i nd, arenaCell s.u.levels i = some nd → nd = .Zero := by
   unfold nbe.Store.Insts.CoreDefaultDefault.default at h
   obtain ⟨u, hu, h⟩ := bind_eq_ok h
-  iterate 51 obtain ⟨_, _, h⟩ := bind_eq_ok h
+  iterate 53 obtain ⟨_, _, h⟩ := bind_eq_ok h
   unfold nbe.Store.init at h
   simp only [nbe.Slot.new, lift, bind_ok] at h
   iterate 4 obtain ⟨_, _, h⟩ := bind_eq_ok h
@@ -227,9 +227,11 @@ theorem StoreInv.transport {W : World} {G G' : Ghost} {s s' : nbe.Store}
     (hvals : s'.vals = s.vals := by rfl) (hspines : s'.spines = s.spines := by rfl)
     (hsa : s'.spine_args = s.spine_args := by rfl) (henvs : s'.envs = s.envs := by rfl)
     (hfv : s'.frame_values = s.frame_values := by rfl) (hlists : s'.lists = s.lists := by rfl)
-    (hnats : s'.nats = s.nats := by rfl) (hsubsts : s'.substs = s.substs := by rfl)
+    (hnats : s'.nats = s.nats := by rfl) (hba : s'.byte_arrays = s.byte_arrays := by rfl)
+    (hsubsts : s'.substs = s.substs := by rfl)
     (hlocals : s'.locals = s.locals := by rfl)
     (hprop : s'.prop_val = s.prop_val := by rfl) (hprops : s'.props = s.props := by rfl)
+    (hunit_like : s'.unit_like = s.unit_like := by rfl)
     (heval : s'.eval = s.eval := by rfl) (hconsts : s'.consts = s.consts := by rfl)
     (htypes : s'.types = s.types := by rfl) (hchecked : s'.checked = s.checked := by rfl)
     (hinfer : s'.infer = s.infer := by rfl) (hct : s'.const_types = s.const_types := by rfl)
@@ -265,6 +267,7 @@ theorem StoreInv.transport {W : World} {G G' : Ghost} {s s' : nbe.Store}
     frame_values := fun _ _ h => hfv ▸ h
     lists := fun _ _ h => hlists ▸ h
     nats := fun _ _ h => hnats ▸ h
+    byte_arrays := fun _ _ h => hba ▸ h
     substs := fun _ _ h => hsubsts ▸ h
     locals := fun _ _ h => hlocals ▸ h
   }
@@ -277,6 +280,7 @@ theorem StoreInv.transport {W : World} {G G' : Ghost} {s s' : nbe.Store}
     frame_values := fun _ _ h => hfv.symm ▸ h
     lists := fun _ _ h => hlists.symm ▸ h
     nats := fun _ _ h => hnats.symm ▸ h
+    byte_arrays := fun _ _ h => hba.symm ▸ h
     substs := fun _ _ h => hsubsts.symm ▸ h
     locals := fun _ _ h => hlocals.symm ▸ h
   }
@@ -306,6 +310,9 @@ theorem StoreInv.transport {W : World} {G G' : Ghost} {s s' : nbe.Store}
     props := fun v b hm => by
       obtain ⟨a, ha, hev⟩ := hinv.cache.props v b (hprops ▸ hm)
       exact ⟨a, ha.mono hx, by rw [hGloc, hGhan]; exact hev⟩
+    unit_like := fun v b hm => by
+      obtain ⟨a, ha, hev⟩ := hinv.cache.unit_like v b (hunit_like ▸ hm)
+      exact ⟨a, ha.mono hx, fun hb => by rw [hGloc, hGhan]; exact hev hb⟩
     eval := fun k v ht => by
       obtain ⟨e0, ex, σ, a, h1, h2, h3, h4, h5, h6⟩ := hinv.cache.eval k v (heval ▸ ht)
       exact ⟨e0, ex, σ, a, h1, h2.mono hx, h3.mono hx, h4, by rw [hGhan]; exact h5,
@@ -348,7 +355,7 @@ theorem StoreInv.transport {W : World} {G G' : Ghost} {s s' : nbe.Store}
       obtain ⟨l, ty, h1, h2, h3, h4⟩ := hinv.cache.varsOrigin k v (hvars ▸ ht)
       exact ⟨l, ty, h1, by rwa [hslotEq], by rwa [hslotEq], by rw [hGhan]; exact h4⟩
     heads := hheadsEnv (hinv.cache.heads.mono (R' := ⟨s', env⟩) ⟨hx.levels, hx.vals, hx.envs, hx.spines,
-      hx.spine_args, hx.frame_values, hx.lists, hx.nats, hx.substs, hx.locals⟩ rfl (fun _ _ h => hheads ▸ h))
+      hx.spine_args, hx.frame_values, hx.lists, hx.nats, hx.byte_arrays, hx.substs, hx.locals⟩ rfl (fun _ _ h => hheads ▸ h))
     headsOrigin := fun k v ht => by
       obtain ⟨h1, h2⟩ := hinv.cache.headsOrigin k v (hheads ▸ ht)
       exact ⟨by rwa [hslotEq], by rw [hGhan]; exact h2⟩
@@ -539,6 +546,7 @@ theorem storeInv_of_post_init {W : World} {s : nbe.Store} {env : env.Environment
       obtain ⟨_, rfl⟩ := hslotOnly v slot hv
       exact absurd rfl hne
     props := fun v b hm => by rw [hpost.empty.props] at hm; cases hm
+    unit_like := fun v b hm => by rw [hpost.empty.unit_like] at hm; cases hm
     eval := fun k v ht => absurd ht (hpost.empty.eval k v)
     consts := fun k v ht => absurd ht (hpost.empty.consts k v)
     types := fun v t hm => by rw [hpost.empty.types] at hm; cases hm
@@ -656,7 +664,7 @@ private theorem store_default_pruned_cache {s : nbe.Store}
   unfold nbe.Store.Insts.CoreDefaultDefault.default at h
   iterate 9 obtain ⟨_, _, h⟩ := bind_eq_ok h
   obtain ⟨pc, hpc, h⟩ := bind_eq_ok h
-  iterate 42 obtain ⟨_, _, h⟩ := bind_eq_ok h
+  iterate 44 obtain ⟨_, _, h⟩ := bind_eq_ok h
   unfold nbe.Store.init at h
   simp only [nbe.Slot.new, lift, bind_ok] at h
   iterate 4 obtain ⟨_, _, h⟩ := bind_eq_ok h

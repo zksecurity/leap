@@ -1137,6 +1137,7 @@ def isOnceLockNewSite (k : PageRecordKind) (lv : OnceLockLevel) : Generated.Site
        | .PairU32U32, .PairU32U32 | .PairU32VecU32, .PairU32VecU32
        | .PairUnivU32, .PairUnivU32 | .U32, .U32 | .U64, .U64
        | .ArcBigUint, .ArcBigUint | .ArcStr, .ArcStr | .ArcString, .ArcString
+       | .ArcVecU8, .ArcVecU8
        | .VecU32, .VecU32 | .VecU64, .VecU64 | .OptionArcStr, .OptionArcStr
        | .NameKey, .NameKey | .Univ, .Univ | .PackedNode, .PackedNode => true
        | _, _ => false) &&
@@ -1197,6 +1198,7 @@ private lemma kind_page_spec (k : PageRecordKind) :
       try rw [alloc.sync.ArcBigUint.Insts.Leap_kernelStoragePageRecord.PAGE]
       try rw [alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord.PAGE]
       try rw [alloc.sync.ArcString.Insts.Leap_kernelStoragePageRecord.PAGE]
+      try rw [alloc.sync.ArcVecU8.Insts.Leap_kernelStoragePageRecord.PAGE]
       try rw [alloc.vec.VecU32.Insts.Leap_kernelStoragePageRecord.PAGE]
       try rw [alloc.vec.VecU64.Insts.Leap_kernelStoragePageRecord.PAGE]
       try rw [core.option.OptionArcStr.Insts.Leap_kernelStoragePageRecord.PAGE]

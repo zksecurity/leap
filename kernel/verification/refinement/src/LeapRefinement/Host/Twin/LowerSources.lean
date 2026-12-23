@@ -38,6 +38,9 @@ def vecCapacity_nats (v : PureSite.Arg (PureSite.vecCapacity (.nats : PureVecKin
 def vecCapacity_strs (v : PureSite.Arg (PureSite.vecCapacity (.strs : PureVecKind))) :=
   alloc.vec.Vec.capacity alloc.alloc.Global v
 
+def vecCapacity_byteArrays (v : PureSite.Arg (PureSite.vecCapacity (.byteArrays : PureVecKind))) :=
+  alloc.vec.Vec.capacity alloc.alloc.Global v
+
 def mapCapacity_hintTail (m : PureSite.Arg (PureSite.mapCapacity (.hintTail : PureMapKind))) :=
   std.collections.hash.map.HashMap.capacity m
 
@@ -149,6 +152,9 @@ def arcGetMut_natsBase (a : PureSite.Arg (PureSite.arcGetMut (.natsBase : PureAr
 def arcGetMut_strsBase (a : PureSite.Arg (PureSite.arcGetMut (.strsBase : PureArcKind))) :=
   alloc.sync.Arc.get_mut alloc.alloc.Global a
 
+def arcGetMut_byteArraysBase (a : PureSite.Arg (PureSite.arcGetMut (.byteArraysBase : PureArcKind))) :=
+  alloc.sync.Arc.get_mut alloc.alloc.Global a
+
 def arcGetMut_hintMap (a : PureSite.Arg (PureSite.arcGetMut (.hintMap : PureArcKind))) :=
   alloc.sync.Arc.get_mut alloc.alloc.Global a
 
@@ -248,6 +254,9 @@ def pagesNew_ArcStr (img : alloc.sync.Arc flat.Image) (len : Usize) :=
 def pagesNew_ArcString (img : alloc.sync.Arc flat.Image) (len : Usize) :=
   @storage.page_cache.Pages.new (.ArcString : PageRecordKind).Elem alloc.sync.ArcString.Insts.Leap_kernelStoragePageRecord img len
 
+def pagesNew_ArcVecU8 (img : alloc.sync.Arc flat.Image) (len : Usize) :=
+  @storage.page_cache.Pages.new (.ArcVecU8 : PageRecordKind).Elem alloc.sync.ArcVecU8.Insts.Leap_kernelStoragePageRecord img len
+
 def pagesNew_VecU32 (img : alloc.sync.Arc flat.Image) (len : Usize) :=
   @storage.page_cache.Pages.new (.VecU32 : PageRecordKind).Elem alloc.vec.VecU32.Insts.Leap_kernelStoragePageRecord img len
 
@@ -308,6 +317,9 @@ def pagesGet_ArcStr (p : storage.page_cache.Pages (.ArcStr : PageRecordKind).Ele
 def pagesGet_ArcString (p : storage.page_cache.Pages (.ArcString : PageRecordKind).Elem) (i : Usize) :=
   @storage.page_cache.Pages.get (.ArcString : PageRecordKind).Elem alloc.sync.ArcString.Insts.Leap_kernelStoragePageRecord p i
 
+def pagesGet_ArcVecU8 (p : storage.page_cache.Pages (.ArcVecU8 : PageRecordKind).Elem) (i : Usize) :=
+  @storage.page_cache.Pages.get (.ArcVecU8 : PageRecordKind).Elem alloc.sync.ArcVecU8.Insts.Leap_kernelStoragePageRecord p i
+
 def pagesGet_VecU32 (p : storage.page_cache.Pages (.VecU32 : PageRecordKind).Elem) (i : Usize) :=
   @storage.page_cache.Pages.get (.VecU32 : PageRecordKind).Elem alloc.vec.VecU32.Insts.Leap_kernelStoragePageRecord p i
 
@@ -366,6 +378,9 @@ def pagesTrim_ArcStr (p : storage.page_cache.Pages (.ArcStr : PageRecordKind).El
   storage.page_cache.Pages.trim p lim
 
 def pagesTrim_ArcString (p : storage.page_cache.Pages (.ArcString : PageRecordKind).Elem) (lim : Usize) :=
+  storage.page_cache.Pages.trim p lim
+
+def pagesTrim_ArcVecU8 (p : storage.page_cache.Pages (.ArcVecU8 : PageRecordKind).Elem) (lim : Usize) :=
   storage.page_cache.Pages.trim p lim
 
 def pagesTrim_VecU32 (p : storage.page_cache.Pages (.VecU32 : PageRecordKind).Elem) (lim : Usize) :=
@@ -428,6 +443,9 @@ def pagesShare_ArcStr (p : PureSite.Arg (PureSite.pagesShare (.ArcStr : PageReco
 def pagesShare_ArcString (p : PureSite.Arg (PureSite.pagesShare (.ArcString : PageRecordKind))) :=
   storage.page_cache.Pages.share p
 
+def pagesShare_ArcVecU8 (p : PureSite.Arg (PureSite.pagesShare (.ArcVecU8 : PageRecordKind))) :=
+  storage.page_cache.Pages.share p
+
 def pagesShare_VecU32 (p : PureSite.Arg (PureSite.pagesShare (.VecU32 : PageRecordKind))) :=
   storage.page_cache.Pages.share p
 
@@ -486,6 +504,9 @@ def pagesRenewed_ArcStr (p : PureSite.Arg (PureSite.pagesRenewed (.ArcStr : Page
   storage.page_cache.Pages.renewed p
 
 def pagesRenewed_ArcString (p : PureSite.Arg (PureSite.pagesRenewed (.ArcString : PageRecordKind))) :=
+  storage.page_cache.Pages.renewed p
+
+def pagesRenewed_ArcVecU8 (p : PureSite.Arg (PureSite.pagesRenewed (.ArcVecU8 : PageRecordKind))) :=
   storage.page_cache.Pages.renewed p
 
 def pagesRenewed_VecU32 (p : PureSite.Arg (PureSite.pagesRenewed (.VecU32 : PageRecordKind))) :=
@@ -548,6 +569,9 @@ def pagesBytes_ArcStr (p : PureSite.Arg (PureSite.pagesBytes (.ArcStr : PageReco
 def pagesBytes_ArcString (p : PureSite.Arg (PureSite.pagesBytes (.ArcString : PageRecordKind))) :=
   storage.page_cache.Pages.bytes p
 
+def pagesBytes_ArcVecU8 (p : PureSite.Arg (PureSite.pagesBytes (.ArcVecU8 : PageRecordKind))) :=
+  storage.page_cache.Pages.bytes p
+
 def pagesBytes_VecU32 (p : PureSite.Arg (PureSite.pagesBytes (.VecU32 : PageRecordKind))) :=
   storage.page_cache.Pages.bytes p
 
@@ -606,6 +630,9 @@ def pagesIsShared_ArcStr (p : PureSite.Arg (PureSite.pagesIsShared (.ArcStr : Pa
   storage.page_cache.Pages.is_shared p
 
 def pagesIsShared_ArcString (p : PureSite.Arg (PureSite.pagesIsShared (.ArcString : PageRecordKind))) :=
+  storage.page_cache.Pages.is_shared p
+
+def pagesIsShared_ArcVecU8 (p : PureSite.Arg (PureSite.pagesIsShared (.ArcVecU8 : PageRecordKind))) :=
   storage.page_cache.Pages.is_shared p
 
 def pagesIsShared_VecU32 (p : PureSite.Arg (PureSite.pagesIsShared (.VecU32 : PageRecordKind))) :=

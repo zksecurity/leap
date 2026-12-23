@@ -1,6 +1,6 @@
 import Layered.Nbe.Physical.Contracts
 import LeapRefinement.Host.PureRun
-import LeapRefinement.Host.Twin.Bodies.L015_0
+import LeapRefinement.Host.Twin.Bodies.L016_1
 import Layered.Nbe.Physical.CoreBodiesA1
 import Layered.Nbe.LookupPeelBE
 
@@ -240,7 +240,7 @@ theorem eval_step {W : World} {fs : Proof.Core.Functions}
       exact ⟨G, EnginePost.of_fail_lookup hinv hfl, FailureIn.of_plain (fail_lookup_plain hfl)⟩
   case App | Lam | Pi | Let | Proj =>
     exact hc.eval_memo hinv hrep hbel hallow hpat h
-  case Free | «Sort» | Const | Nat | Str =>
+  case Free | «Sort» | Const | Nat | Str | ByteArray =>
     exact hc.eval_leaf hinv hrep hbel hallow hpat h
 
 theorem eval_compound_step {W : World} {fs : Proof.Core.Functions}
@@ -331,7 +331,7 @@ theorem eval_compound_step {W : World} {fs : Proof.Core.Functions}
         intro Δ' hcur hΔ'
         have hevS2 := Evidence.mono_locals hp2.ghost.locals hevS
         exact .proj hndW' (hevS2 Δ' hcur (hrefS Δ' hΔ')) (hprojEv Δ' hcur (huVal Δ' hΔ'))
-  case Bound | Free | «Sort» | Const | Nat | Str =>
+  case Bound | Free | «Sort» | Const | Nat | Str | ByteArray =>
     exact absurd h (by simp)
 
 /-! ### Twin replay of `eval_compound_step` over the pure member -/
@@ -509,7 +509,7 @@ theorem eval_compound_stepP {W : World} {c : PureClosures} {own : Option InputId
         intro Δ' hcur hΔ'
         have hevS2 := Evidence.mono_locals hp2.ghost.locals hevS
         exact .proj hndW' (hevS2 Δ' hcur (hrefS Δ' hΔ')) (hprojEv Δ' hcur (huVal Δ' hΔ'))
-  | Bound | Free | «Sort» | Const | Nat | Str =>
+  | Bound | Free | «Sort» | Const | Nat | Str | ByteArray =>
     obtain ⟨ha, -⟩ := MBody.evalWith_lift_ok h
     exact absurd ha (by simp)
 
@@ -1002,7 +1002,7 @@ theorem eval_stepP {W : World} {cl : PureClosures} {own : Option InputId}
       exact ⟨G, EnginePost.of_fail_lookup hinv hfl, FailureIn.of_plain (fail_lookup_plain hfl)⟩
   case App | Lam | Pi | Let | Proj =>
     exact hEvalMemo q1 hleg1 hinv hrep hbel hallow hpat (atCursor_of (MBody.evalWith_call_ok h))
-  case Free | «Sort» | Const | Nat | Str =>
+  case Free | «Sort» | Const | Nat | Str | ByteArray =>
     exact hEvalLeaf q1 hleg1 hinv hrep hbel hallow hpat (atCursor_of (MBody.evalWith_call_ok h))
 
 private noncomputable abbrev evalLetMember :=

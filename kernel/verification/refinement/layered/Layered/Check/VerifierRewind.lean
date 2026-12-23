@@ -41,6 +41,7 @@ theorem verifier_checkpoint_coords {t : term.Terms} {cp : term.TermsCheckpoint}
       cp.storage.level_args.val = arenaLen t.scope.level_args ∧
       cp.storage.wide_masks.val = arenaLen t.scope.wide_masks ∧
       cp.storage.nats.val = arenaLen t.scope.nats ∧ cp.storage.strs.val = arenaLen t.scope.strs ∧
+      cp.storage.byte_arrays.val = arenaLen t.scope.byte_arrays ∧
       cp.levels.val = arenaLen t.u.levels := by
   unfold term.Terms.checkpoint at call
   obtain ⟨sc, storage, call⟩ := bind_eq_ok call
@@ -53,6 +54,7 @@ theorem verifier_checkpoint_coords {t : term.Terms} {cp : term.TermsCheckpoint}
   obtain ⟨_, hw, storage⟩ := bind_eq_ok storage
   obtain ⟨_, hn, storage⟩ := bind_eq_ok storage
   obtain ⟨_, hs, storage⟩ := bind_eq_ok storage
+  obtain ⟨_, hbytes, storage⟩ := bind_eq_ok storage
   cases Result.ok_injective storage
   exact ⟨arena_len_of_bounded store.packed.bounded hp,
     arena_len_of_bounded store.extra.bounded he,
@@ -60,6 +62,7 @@ theorem verifier_checkpoint_coords {t : term.Terms} {cp : term.TermsCheckpoint}
     arena_len_of_bounded store.wide_masks.bounded hw,
     arena_len_of_bounded store.nats.bounded hn,
     arena_len_of_bounded store.strs.bounded hs,
+    arena_len_of_bounded store.byte_arrays.bounded hbytes,
     arena_len_of_bounded levels.bounded level⟩
 
 private theorem arenaTruncatePast {T : Type} [ArenaRecord T] {a out : verified_arena.Arena T} {n : Usize}
@@ -93,7 +96,7 @@ theorem verifier_rewind_frame {entry built out : term.Terms} {cp : term.TermsChe
     StoreOK out.u.levels out.scope ∧ LevelArenaWF out.u.levels ∧ InstOK out ∧
     TermArenasEq out.scope entry.scope ∧ arenaVals out.u.levels = arenaVals entry.u.levels ∧
     StorageForkKeep entry.scope out.scope ∧ ArenaForkKeep entry.u.levels out.u.levels := by
-  obtain ⟨hp, he, ha, hw, hn, hs, hl⟩ := verifier_checkpoint_coords store.terms.store levels.mem checkpoint
+  obtain ⟨hp, he, ha, hw, hn, hs, hbytes, hl⟩ := verifier_checkpoint_coords store.terms.store levels.mem checkpoint
   have extNodes := ext.nodesExt
   have extLevels := ext.levelsExt
   obtain ⟨storeBuilt, levelBuilt, instBuilt, keeps, keepsLevels, _, _, baseLen⟩ := ext
@@ -104,6 +107,7 @@ theorem verifier_rewind_frame {entry built out : term.Terms} {cp : term.TermsChe
       arenaVals_prefix_of_extends store.terms.store.wide_masks storeBuilt.terms.store.wide_masks extNodes.wide_masks,
       arenaVals_prefix_of_extends store.terms.store.nats storeBuilt.terms.store.nats extNodes.nats,
       arenaVals_prefix_of_extends store.terms.store.strs storeBuilt.terms.store.strs extNodes.strs,
+      arenaVals_prefix_of_extends store.terms.store.byte_arrays storeBuilt.terms.store.byte_arrays extNodes.byte_arrays,
       arenaVals_prefix_of_extends levels.mem levelBuilt.mem extLevels⟩
   have inside : built.scope.base_len.val ≤ termLen entry.scope := by
     rw [baseLen]
@@ -120,7 +124,7 @@ theorem verifier_rewind_frame {entry built out : term.Terms} {cp : term.TermsChe
   obtain ⟨_, checked, nodeCall⟩ := bind_eq_ok nodeCall
   rw [Layered.Terms.massert_ok checked] at rewound
   cases Result.ok_injective nodeCall
-  obtain ⟨cut, _, after, packedCall, extraCall, argsCall, masksCall, natsCall, strsCall, fbCall, _⟩ :=
+  obtain ⟨cut, _, after, packedCall, extraCall, argsCall, masksCall, natsCall, strsCall, byteCall, fbCall, _⟩ :=
     storage_rewind_post storeBuilt.terms.store.free_bounds storeBuilt.terms.freeBounds.sorted rewound
   have aBound {T : Type} [ArenaRecord T] (a : verified_arena.Arena T) :
       a.base.len.val ≤ arenaLen a := Nat.le_add_right _ _
@@ -147,7 +151,9 @@ theorem verifier_rewind_frame {entry built out : term.Terms} {cp : term.TermsChe
       done keeps.level_args (bound keeps.level_args ha) argsCall,
       done keeps.wide_masks (bound keeps.wide_masks hw) masksCall,
       done keeps.nats (bound keeps.nats hn) natsCall,
-      done keeps.strs (bound keeps.strs hs) strsCall, (arenaTruncatePast boundsCut fbCall).trans keeps.freeBounds⟩
+      done keeps.strs (bound keeps.strs hs) strsCall,
+      done keeps.byte_arrays (bound keeps.byte_arrays hbytes) byteCall,
+      (arenaTruncatePast boundsCut fbCall).trans keeps.freeBounds⟩
   · unfold term.Universes.rewind at universeCall
     obtain ⟨⟨b, a, im⟩, rewind, universeCall⟩ := bind_eq_ok universeCall
     obtain ⟨_, yes, universeCall⟩ := bind_eq_ok universeCall

@@ -32,11 +32,12 @@ open scoped Model.ProofParts
 theorem Unleased.of_backing {s s' : parse.Input} (h : Unleased s) (he : EnvBackingKept s.env s'.env)
     (ht : TermsBackingKept s.t s'.t) : Unleased s' := by
   obtain ⟨e1, e2, e3, e4, -, -, -, -, -, -, e11, -⟩ := he
-  obtain ⟨t1, t2, t3, t4, t5, t6, t7, -, -, -, -, -, -, -, t15, t16, -, -, t19, -, t21, -, -⟩ := ht
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16⟩ := h
+  obtain ⟨t1, t2, t3, t4, t5, t6, tb, t7, -, -, -, -, -, -, -, -, t15, t16, -, -, t19, -, t21, -, -⟩ := ht
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, hb, h11, h12, h13, h14, h15, h16⟩ := h
   exact ⟨by rw [e1]; exact h1, by rw [e2]; exact h2, by rw [e3]; exact h3, by rw [e4]; exact h4,
     by rw [t1]; exact h5, by rw [t2]; exact h6, by rw [t3]; exact h7, by rw [t4]; exact h8,
-    by rw [t5]; exact h9, by rw [t6]; exact h10, by rw [t7]; exact h11, by rw [t15]; exact h12,
+    by rw [t5]; exact h9, by rw [t6]; exact h10, by rw [tb]; exact hb,
+    by rw [t7]; exact h11, by rw [t15]; exact h12,
     by rw [t16]; exact h13, by rw [t19]; exact h14, by rw [t21]; exact h15, by rw [e11]; exact h16⟩
 
 
@@ -557,7 +558,7 @@ theorem terms_level_backing {t t' : term.Terms} {u : level_ast.Univ} {l : U32}
   obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective hu')
   obtain ⟨hl, hb, hml, hmf⟩ := level_intern_backing hint
   refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
-    hl, by simp only [hb], hml, hmf, id⟩
+    rfl, rfl, hl, by simp only [hb], hml, hmf, id⟩
 
 /-- `Input::level` (`parse.rs:787-792`) changes only the term store's universes, keeping the
 representation. -/
@@ -588,15 +589,16 @@ structure ScopePageBasesKept (s t : scope_backend.Storage) : Prop where
   wideMasks : t.wide_masks.base = s.wide_masks.base
   nats : t.nats.base = s.nats.base
   strs : t.strs.base = s.strs.base
+  byteArrays : t.byte_arrays.base = s.byte_arrays.base
   freeBounds : t.free_bounds.base = s.free_bounds.base
   packedHints : t.hints.packed = s.hints.packed
 
 private theorem scope_page_bases_of_key {s t : scope_backend.Storage}
     (key : scopeKey t = scopeKey s) : ScopePageBasesKept s t := by
   simp only [scopeKey, Prod.mk.injEq] at key
-  obtain ⟨⟨_, packed⟩, ⟨_, extra⟩, ⟨_, args⟩, ⟨_, masks⟩, ⟨_, nats⟩, ⟨_, strs⟩,
+  obtain ⟨⟨_, packed⟩, ⟨_, extra⟩, ⟨_, args⟩, ⟨_, masks⟩, ⟨_, nats⟩, ⟨_, strs⟩, ⟨_, bytes⟩,
     ⟨_, bounds⟩, _, _, hints, _⟩ := key
-  exact ⟨packed, extra, args, masks, nats, strs, bounds, hints⟩
+  exact ⟨packed, extra, args, masks, nats, strs, bytes, bounds, hints⟩
 
 private theorem construct_key {s s' : scope_backend.Storage} {nd : expr_ast.Node}
     {levels : verified_arena.Arena level_ast.Univ} {o : Option U32}
@@ -612,9 +614,9 @@ private theorem construct_key {s s' : scope_backend.Storage} {nd : expr_ast.Node
 private theorem scopeKey_backing {t : term.Terms} {sc : scope_backend.Storage}
     (hk : scopeKey sc = scopeKey t.scope) : TermsBackingKept t { t with scope := sc } := by
   simp only [scopeKey, Prod.mk.injEq] at hk
-  obtain ⟨⟨l0, b0⟩, ⟨l1, b1⟩, ⟨l2, b2⟩, ⟨l3, b3⟩, ⟨l4, b4⟩, ⟨l5, b5⟩, ⟨l6, b6⟩, ⟨hh, hf⟩, ⟨hp, hpf⟩, hpk, hbl⟩ := hk
-  exact ⟨l0, l1, l2, l3, l4, l5, l6, by rw [b0], by rw [b1], by rw [b2], by rw [b3], by rw [b4],
-    by rw [b5], by rw [b6], hh, hp, hpk, hbl, rfl, rfl, rfl, rfl, HintBasesUnpacked.of_isNone hf hpf⟩
+  obtain ⟨⟨l0, b0⟩, ⟨l1, b1⟩, ⟨l2, b2⟩, ⟨l3, b3⟩, ⟨l4, b4⟩, ⟨l5, b5⟩, ⟨lb, bb⟩, ⟨l6, b6⟩, ⟨hh, hf⟩, ⟨hp, hpf⟩, hpk, hbl⟩ := hk
+  exact ⟨l0, l1, l2, l3, l4, l5, lb, l6, by rw [b0], by rw [b1], by rw [b2], by rw [b3], by rw [b4],
+    by rw [b5], by rw [bb], by rw [b6], hh, hp, hpk, hbl, rfl, rfl, rfl, rfl, HintBasesUnpacked.of_isNone hf hpf⟩
 
 /-- Artifact node construction preserves the backing arenas and their leases. -/
 theorem construct_artifact_backing {t : term.Terms} {sc : scope_backend.Storage}
@@ -624,13 +626,14 @@ theorem construct_artifact_backing {t : term.Terms} {sc : scope_backend.Storage}
     sc.packed.base = t.scope.packed.base ∧ sc.extra.base = t.scope.extra.base ∧
     sc.level_args.base = t.scope.level_args.base ∧ sc.wide_masks.base = t.scope.wide_masks.base ∧
     sc.nats.base = t.scope.nats.base ∧ sc.strs.base = t.scope.strs.base ∧
+    sc.byte_arrays.base = t.scope.byte_arrays.base ∧
     sc.free_bounds.base = t.scope.free_bounds.base := by
   have kept := storage_node_key h
   have frame := scopeKey_backing (t := t) kept
   simp only [scopeKey, Prod.mk.injEq] at kept
-  obtain ⟨⟨_, packed⟩, ⟨_, extra⟩, ⟨_, levelArgs⟩, ⟨_, wideMasks⟩, ⟨_, nats⟩, ⟨_, strs⟩,
+  obtain ⟨⟨_, packed⟩, ⟨_, extra⟩, ⟨_, levelArgs⟩, ⟨_, wideMasks⟩, ⟨_, nats⟩, ⟨_, strs⟩, ⟨_, bytes⟩,
     ⟨_, freeBounds⟩, _⟩ := kept
-  exact ⟨frame, packed, extra, levelArgs, wideMasks, nats, strs, freeBounds⟩
+  exact ⟨frame, packed, extra, levelArgs, wideMasks, nats, strs, bytes, freeBounds⟩
 
 theorem terms_node_backing {t t' : term.Terms} {nd : expr_ast.Node} {e : U32}
     (h : term.Terms.node t nd = Result.ok (e, t')) : t'.u = t.u ∧ TermsBackingKept t t' := by
@@ -804,11 +807,13 @@ theorem terms_new_rep {t : term.Terms} (ht : term.Terms.new = Result.ok t) :
     t.scope.packed.leases = 0#usize ∧ t.scope.extra.leases = 0#usize ∧
     t.scope.level_args.leases = 0#usize ∧ t.scope.wide_masks.leases = 0#usize ∧
     t.scope.nats.leases = 0#usize ∧ t.scope.strs.leases = 0#usize ∧
+    t.scope.byte_arrays.leases = 0#usize ∧
     t.scope.free_bounds.leases = 0#usize ∧ t.scope.hints.heads.leases = 0#usize ∧
     t.scope.hints.previous.leases = 0#usize ∧ t.u.levels.leases = 0#usize ∧ t.u.map.leases = 0#usize ∧
     t.scope.packed.base.flat = none ∧ t.scope.extra.base.flat = none ∧
     t.scope.level_args.base.flat = none ∧ t.scope.wide_masks.base.flat = none ∧
     t.scope.nats.base.flat = none ∧ t.scope.strs.base.flat = none ∧
+    t.scope.byte_arrays.base.flat = none ∧
     t.scope.free_bounds.base.flat = none ∧ t.u.levels.base.flat = none ∧ t.u.map.base.flat = none ∧
     t.scope.hints.packed = none ∧ t.scope.base_len = 0#usize ∧ HintBasesUnpacked t.scope.hints := by
   unfold term.Terms.new term.Terms.Insts.CoreDefaultDefault.default at ht
@@ -823,6 +828,7 @@ theorem terms_new_rep {t : term.Terms} (ht : term.Terms.new = Result.ok t) :
   obtain ⟨a3, h3, hs⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs
   obtain ⟨a4, h4, hs⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs
   obtain ⟨a5, h5, hs⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs
+  obtain ⟨aBytes, hBytes, hs⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs
   obtain ⟨a6, h6, hs⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs
   obtain ⟨th, hth, hs⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs
   iterate 4 obtain ⟨_, _, hs⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs
@@ -847,12 +853,13 @@ theorem terms_new_rep {t : term.Terms} (ht : term.Terms.new = Result.ok t) :
   obtain ⟨l3, f3⟩ := arena_default_rep h3
   obtain ⟨l4, f4⟩ := arena_default_rep h4
   obtain ⟨l5, f5⟩ := arena_default_rep h5
+  obtain ⟨lBytes, fBytes⟩ := arena_default_rep hBytes
   obtain ⟨l6, f6⟩ := arena_default_rep h6
   obtain ⟨lla, fla⟩ := arena_default_rep hla
   obtain ⟨hl0, headsFlat⟩ := interner_default_rep hi0
   obtain ⟨hl1', previousFlat⟩ := interner_default_rep hi1
   obtain ⟨lli, fli⟩ := interner_default_rep hli
-  refine ⟨l0, l1, l2, l3, l4, l5, l6, hl0, hl1', by rw [hl, lla], by rw [hml, lli], f0, f1, f2, f3, f4, f5, f6,
+  refine ⟨l0, l1, l2, l3, l4, l5, lBytes, l6, hl0, hl1', by rw [hl, lla], by rw [hml, lli], f0, f1, f2, f3, f4, f5, fBytes, f6,
     by rw [hb, fla], ?_, rfl, rfl, ⟨headsFlat, previousFlat⟩⟩
   have : m'.base.flat.isNone = true := by rw [hmf, fli]; rfl
   simpa using this
@@ -883,9 +890,12 @@ private theorem indexMap_insert_first {m m' : parse.IndexMap} (hid : m.identity 
   have hc : UScalar.cast UScalarTy.Usize 0#u64 = 0#usize := UScalar.eq_of_val_eq (by simp)
   have hc32 : UScalar.cast UScalarTy.Usize 0#u32 = 0#usize := UScalar.eq_of_val_eq (by simp)
   have hle : ((0#u64 : U64) : Nat) ≤ UScalar.max UScalarTy.Usize := by simp
+  have room : (0#usize != core.num.Usize.MAX) = true := by
+    rcases System.Platform.numBits_eq with hw | hw <;>
+      simp [core.num.Usize.MAX, Usize.max, Usize.numBits, hw]
   unfold parse.IndexMap.insert at h
   simp only [Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from, core.num.tryFromUScalar,
-    parse.IndexMap.len, hid, bind_ok, hle, ↓reduceIte, hc, hlen, hw, lt_self_iff_false,
+    parse.IndexMap.len, hid, bind_ok, hle, ↓reduceIte, hc, hlen, hw, lt_self_iff_false, room,
     std.collections.hash.map.HashMap.remove, hs, KernelModel.FiniteMap.search, hu] at h
   unfold parse.IndexMap.push_fresh at h
   simp only [alloc.vec.Vec.is_empty, hd, List.isEmpty_nil, lift, hc32, bind_ok, ↓reduceIte] at h
@@ -1000,7 +1010,7 @@ theorem input_new_rep {threads : Leap.Statement.NonZeroUsize} {s : parse.Input}
   cases Result.ok_injective hnew
   simp only [lift, alloc.sync.Arc.new] at ha1
   cases Result.ok_injective ha1
-  have hcf : c.live = false ∧ c.generation = 1#u64 ∧ c.names = Array.repeat 25#usize none := by
+  have hcf : c.live = false ∧ c.generation = 1#u64 ∧ c.names = Array.repeat 31#usize none := by
     unfold synthetic.Context.new at hc
     obtain ⟨_, _, hc⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hc
     cases Result.ok_injective hc
@@ -1020,7 +1030,8 @@ theorem input_new_rep {threads : Leap.Statement.NonZeroUsize} {s : parse.Input}
     views_default_closures hmv⟩,
     indexMap_single_idle him, indexMap_single_idle him1, indexMap_default_idle him2,
     ⟨knownResolutions_of_context_new hc, hcf.1, by simp [hcf.2.1], fun text htext o hsp => ?_⟩,
-    fun _ _ m hmem => ?_, fun _ _ m hmem => ?_, rfl, rfl, ⟨fun hs => (by cases hs), fun root nm' hdep _ => ?_⟩,
+    fun _ _ m hmem => ?_, fun _ _ m hmem => ?_, rfl, rfl,
+    ⟨fun hs => (by cases hs), fun hb => (by cases hb), fun root nm' hdep _ => ?_⟩,
     FingerprintsValidFor.empty hf, rfl⟩
   · have ho : o = none := by
       unfold parse.views.Input.spelling at hsp
@@ -1047,11 +1058,11 @@ theorem input_new_rep {threads : Leap.Statement.NonZeroUsize} {s : parse.Input}
           exact hsp.symm
     subst ho
     obtain ⟨i, hpos, hat⟩ := spelling_position htext
-    have hi : i.val < 25 := by
+    have hi : i.val < 31 := by
       have := (List.getElem?_eq_some_iff.mp hat).1
       simpa [synthetic.SPELLINGS.property] using this
-    have hread : (Array.repeat 25#usize (none : Option U32))[i]? = some none := by
-      change (Array.repeat 25#usize (none : Option U32)).val[i.val]? = some none
+    have hread : (Array.repeat 31#usize (none : Option U32))[i]? = some none := by
+      change (Array.repeat 31#usize (none : Option U32)).val[i.val]? = some none
       rw [Array.repeat_val, List.getElem?_replicate_of_lt (by simpa using hi)]
     unfold synthetic.resolve
     rw [hpos, bind_ok, hcf.1]
@@ -1383,6 +1394,7 @@ start_proof storage_rewind_backing_proof {s s' : scope_backend.Storage} {cp : sc
       s'.wide_masks.leases = s.wide_masks.leases ∧ s'.wide_masks.base.flat.isNone = s.wide_masks.base.flat.isNone ∧
       s'.nats.leases = s.nats.leases ∧ s'.nats.base.flat.isNone = s.nats.base.flat.isNone ∧
       s'.strs.leases = s.strs.leases ∧ s'.strs.base.flat.isNone = s.strs.base.flat.isNone ∧
+      s'.byte_arrays.leases = s.byte_arrays.leases ∧ s'.byte_arrays.base.flat.isNone = s.byte_arrays.base.flat.isNone ∧
       s'.free_bounds.leases = s.free_bounds.leases ∧
         s'.free_bounds.base.flat.isNone = s.free_bounds.base.flat.isNone ∧
       (HintBasesUnpacked s.hints → HintBasesUnpacked s'.hints) := by
@@ -1434,6 +1446,12 @@ start_proof storage_rewind_backing_proof {s s' : scope_backend.Storage} {cp : sc
     simp only [Bool.false_eq_true, ↓reduceIte] at h
     cases (Prod.mk.inj (Result.ok_injective h)).1
   simp only [↓reduceIte] at h
+  obtain ⟨ct7, _, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
+  cases ct7
+  case false =>
+    simp only [Bool.false_eq_true, ↓reduceIte] at h
+    cases (Prod.mk.inj (Result.ok_injective h)).1
+  simp only [↓reduceIte] at h
   obtain ⟨sres, hsres, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
   clear * - h hsres sres
 
@@ -1459,7 +1477,7 @@ resume_proof storage_rewind_backing_proof := by
             exact ⟨d1.trans c1', d2.trans c2', d3.trans c3', fun keep => d4 (c4' keep)⟩
       obtain ⟨⟨v1, ib⟩, _, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
       obtain ⟨⟨b8, a⟩, ha, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-      obtain ⟨⟨a1, a2, a3, a4, a5, a6, ok1⟩, hif, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
+      obtain ⟨⟨a1, a2, a3, a4, a5, ab, a6, ok1⟩, hif, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
       obtain ⟨c3, _, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
       cases b8
@@ -1490,23 +1508,30 @@ resume_proof storage_rewind_backing_proof := by
       cases bi4
       case false => simp only [Bool.false_eq_true, ↓reduceIte, Result.ok.injEq, Prod.mk.injEq, and_false] at hif
       simp only [↓reduceIte] at hif
+      obtain ⟨⟨bib, yb⟩, hyb, hif⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hif
+      simp only [Aeneas.Std.uncurry_apply_pair] at hif
+      cases bib
+      case false => simp only [Bool.false_eq_true, ↓reduceIte, Result.ok.injEq, Prod.mk.injEq, and_false] at hif
+      simp only [↓reduceIte] at hif
       obtain ⟨⟨okb, y5⟩, hy5, hif⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hif
       obtain ⟨e1, hq⟩ := Prod.mk.inj (Result.ok_injective hif)
       obtain ⟨e2, hq⟩ := Prod.mk.inj hq
       obtain ⟨e3, hq⟩ := Prod.mk.inj hq
       obtain ⟨e4, hq⟩ := Prod.mk.inj hq
       obtain ⟨e5, hq⟩ := Prod.mk.inj hq
+      obtain ⟨eb, hq⟩ := Prod.mk.inj hq
       obtain ⟨e6, e7⟩ := Prod.mk.inj hq
-      subst e1 e2 e3 e4 e5 e6 e7
+      subst e1 e2 e3 e4 e5 eb e6 e7
       obtain ⟨p1, p2⟩ := arena_truncate_backing ha
       obtain ⟨q1, q2⟩ := arena_truncate_backing hy0
       obtain ⟨r1, r2⟩ := arena_truncate_backing hy1
       obtain ⟨u1, u2⟩ := arena_truncate_backing hy2
       obtain ⟨w1, w2⟩ := arena_truncate_backing hy3
       obtain ⟨x1, x2⟩ := arena_truncate_backing hy4
+      obtain ⟨b1, b2⟩ := arena_truncate_backing hyb
       obtain ⟨z1, z2⟩ := arena_truncate_backing hy5
       obtain ⟨hp, hh, hv, keep⟩ := hth1
-      exact ⟨rfl, hp, hh, hv, p1, p2, q1, q2, r1, r2, u1, u2, w1, w2, x1, x2, z1, z2, keep⟩
+      exact ⟨rfl, hp, hh, hv, p1, p2, q1, q2, r1, r2, u1, u2, w1, w2, x1, x2, b1, b2, z1, z2, keep⟩
     · split at hs1r
       · cases Result.ok_injective hs1r
       · obtain ⟨_, _, hs1r⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs1r
@@ -1549,7 +1574,7 @@ resume_proof storage_rewind_backing_proof := by
           rw [ite_eq_left packedAtBase] at hs1x
           obtain ⟨v1, _, hs1x⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs1x
           obtain ⟨⟨b7, a⟩, ha, hs1x⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs1x
-          obtain ⟨⟨a1, a2, a3, a4, a5, a6, ok1⟩, hif, hs1x⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs1x
+          obtain ⟨⟨a1, a2, a3, a4, a5, ab, a6, ok1⟩, hif, hs1x⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs1x
           obtain ⟨i1, hi1, hs1x⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs1x
           obtain ⟨i2, hi2, hs1x⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs1x
           obtain ⟨c3, _, hs1x⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hs1x
@@ -1586,25 +1611,32 @@ finish_proof storage_rewind_backing_proof := by
   cases bi4
   case false => simp only [Bool.false_eq_true, ↓reduceIte, Result.ok.injEq, Prod.mk.injEq, and_false] at hif
   simp only [↓reduceIte] at hif
+  obtain ⟨⟨bib, yb⟩, hyb, hif⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hif
+  simp only [Aeneas.Std.uncurry_apply_pair] at hif
+  cases bib
+  case false => simp only [Bool.false_eq_true, ↓reduceIte, Result.ok.injEq, Prod.mk.injEq, and_false] at hif
+  simp only [↓reduceIte] at hif
   obtain ⟨⟨okb, y5⟩, hy5, hif⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hif
   obtain ⟨e1, hq⟩ := Prod.mk.inj (Result.ok_injective hif)
   obtain ⟨e2, hq⟩ := Prod.mk.inj hq
   obtain ⟨e3, hq⟩ := Prod.mk.inj hq
   obtain ⟨e4, hq⟩ := Prod.mk.inj hq
   obtain ⟨e5, hq⟩ := Prod.mk.inj hq
+  obtain ⟨eb, hq⟩ := Prod.mk.inj hq
   obtain ⟨e6, e7⟩ := Prod.mk.inj hq
-  subst e1 e2 e3 e4 e5 e6 e7
+  subst e1 e2 e3 e4 e5 eb e6 e7
   obtain ⟨p1, p2⟩ := arena_truncate_backing ha
   obtain ⟨q1, q2⟩ := arena_truncate_backing hy0
   obtain ⟨r1, r2⟩ := arena_truncate_backing hy1
   obtain ⟨u1, u2⟩ := arena_truncate_backing hy2
   obtain ⟨w1, w2⟩ := arena_truncate_backing hy3
   obtain ⟨x1, x2⟩ := arena_truncate_backing hy4
+  obtain ⟨b1, b2⟩ := arena_truncate_backing hyb
   obtain ⟨z1, z2⟩ := arena_truncate_backing hy5
   obtain ⟨headLeases, headBase⟩ := interner_clear_local_frame hi1
   obtain ⟨previousLeases, previousBase⟩ := interner_clear_local_frame hi2
   exact ⟨rfl, rfl, headLeases, previousLeases,
-    p1, p2, q1, q2, r1, r2, u1, u2, w1, w2, x1, x2, z1, z2,
+    p1, p2, q1, q2, r1, r2, u1, u2, w1, w2, x1, x2, b1, b2, z1, z2,
     HintBasesUnpacked.of_isNone (by rw [headBase]) (by rw [previousBase])⟩
 
 theorem storage_rewind_backing {s s' : scope_backend.Storage} {cp : scope_backend.StorageCheckpoint}
@@ -1618,6 +1650,7 @@ theorem storage_rewind_backing {s s' : scope_backend.Storage} {cp : scope_backen
       s'.wide_masks.leases = s.wide_masks.leases ∧ s'.wide_masks.base.flat.isNone = s.wide_masks.base.flat.isNone ∧
       s'.nats.leases = s.nats.leases ∧ s'.nats.base.flat.isNone = s.nats.base.flat.isNone ∧
       s'.strs.leases = s.strs.leases ∧ s'.strs.base.flat.isNone = s.strs.base.flat.isNone ∧
+      s'.byte_arrays.leases = s.byte_arrays.leases ∧ s'.byte_arrays.base.flat.isNone = s.byte_arrays.base.flat.isNone ∧
       s'.free_bounds.leases = s.free_bounds.leases ∧
         s'.free_bounds.base.flat.isNone = s.free_bounds.base.flat.isNone ∧
       (HintBasesUnpacked s.hints → HintBasesUnpacked s'.hints) :=
@@ -1638,6 +1671,7 @@ theorem terms_rewind_backing {t t' : term.Terms} {cp : term.TermsCheckpoint}
         t'.scope.wide_masks.base.flat.isNone = t.scope.wide_masks.base.flat.isNone ∧
       t'.scope.nats.leases = t.scope.nats.leases ∧ t'.scope.nats.base.flat.isNone = t.scope.nats.base.flat.isNone ∧
       t'.scope.strs.leases = t.scope.strs.leases ∧ t'.scope.strs.base.flat.isNone = t.scope.strs.base.flat.isNone ∧
+      t'.scope.byte_arrays.leases = t.scope.byte_arrays.leases ∧ t'.scope.byte_arrays.base.flat.isNone = t.scope.byte_arrays.base.flat.isNone ∧
       t'.scope.free_bounds.leases = t.scope.free_bounds.leases ∧
         t'.scope.free_bounds.base.flat.isNone = t.scope.free_bounds.base.flat.isNone ∧
       t'.u.levels.leases = t.u.levels.leases ∧ t'.u.levels.base.flat.isNone = t.u.levels.base.flat.isNone ∧
@@ -1661,35 +1695,35 @@ theorem terms_rewind_backing {t t' : term.Terms} {cp : term.TermsCheckpoint}
   simp only [Aeneas.Std.uncurry_apply_pair] at hu
   obtain ⟨_, -, hu⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hu
   cases Result.ok_injective hu
-  obtain ⟨s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, s16, s17, s18, keep⟩ := storage_rewind_backing hs
+  obtain ⟨s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19, s20, keep⟩ := storage_rewind_backing hs
   obtain ⟨l1, l2, l3, l4⟩ := level_store_rewind_backing hl
-  exact ⟨s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, s16, s17, s18, l1, l2, l3, l4, keep⟩
+  exact ⟨s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19, s20, l1, l2, l3, l4, keep⟩
 
 theorem terms_rewind_unpacked {t t' : term.Terms} {cp : term.TermsCheckpoint}
     (h : term.Terms.rewind t cp = Result.ok t') :
     HintBasesUnpacked t.scope.hints → HintBasesUnpacked t'.scope.hints := by
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, keep⟩ :=
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, keep⟩ :=
     terms_rewind_backing h
   exact keep
 
 /-- `Terms::rewind` keeps the term store's backing. -/
 theorem terms_rewind_backing_kept {t t' : term.Terms} {cp : term.TermsCheckpoint}
     (h : term.Terms.rewind t cp = Result.ok t') : TermsBackingKept t t' := by
-  obtain ⟨bl, pk, hd, pv, pL, pF, eL, eF, aL, aF, wL, wF, nL, nF, sL, sF, fL, fF, vL, vF, mL, mF, keep⟩ :=
+  obtain ⟨bl, pk, hd, pv, pL, pF, eL, eF, aL, aF, wL, wF, nL, nF, sL, sF, bL, bF, fL, fF, vL, vF, mL, mF, keep⟩ :=
     terms_rewind_backing h
-  exact ⟨pL, eL, aL, wL, nL, sL, fL, pF, eF, aF, wF, nF, sF, fF, hd, pv, pk, bl, vL, vF, mL, mF, keep⟩
+  exact ⟨pL, eL, aL, wL, nL, sL, bL, fL, pF, eF, aF, wF, nF, sF, bF, fF, hd, pv, pk, bl, vL, vF, mL, mF, keep⟩
 
 /-- `TermsBackingKept` composes along two steps. -/
 theorem TermsBackingKept.trans {t₁ t₂ t₃ : term.Terms} (h₁ : TermsBackingKept t₁ t₂) (h₂ : TermsBackingKept t₂ t₃) :
     TermsBackingKept t₁ t₃ := by
   obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20,
-    a21, a22, keep₁⟩ := h₁
+    a21, a22, a23, a24, keep₁⟩ := h₁
   obtain ⟨b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20,
-    b21, b22, keep₂⟩ := h₂
+    b21, b22, b23, b24, keep₂⟩ := h₂
   exact ⟨b1.trans a1, b2.trans a2, b3.trans a3, b4.trans a4, b5.trans a5, b6.trans a6, b7.trans a7,
     b8.trans a8, b9.trans a9, b10.trans a10, b11.trans a11, b12.trans a12, b13.trans a13,
     b14.trans a14, b15.trans a15, b16.trans a16, b17.trans a17, b18.trans a18, b19.trans a19,
-    b20.trans a20, b21.trans a21, b22.trans a22, keep₂ ∘ keep₁⟩
+    b20.trans a20, b21.trans a21, b22.trans a22, b23.trans a23, b24.trans a24, keep₂ ∘ keep₁⟩
 
 /-- `ModuleViews::begin` (`parse/views.rs`) on idle views opens one more frame and records that no
 view is current. -/
@@ -1740,6 +1774,7 @@ theorem checkpoint_after_flush_steps {s s' : parse.Input} {owner : Option U64}
              dependencies := deps
              dependency_undo := alloc.vec.Vec.len s.dependency_undo
              count := s.count
+             byte_array_package := s.byte_array_package
              string_package := s.string_package
              views := mark } := by
   unfold parse.transaction.Input.checkpoint_after_flush at h
@@ -2187,9 +2222,9 @@ private theorem scope_many_key {s s' : scope_backend.Storage} {e : U32} {vs : al
 private theorem terms_backing_of_scope_key {t t' : term.Terms}
     (sc : scopeKey t'.scope = scopeKey t.scope) (u : t'.u = t.u) : TermsBackingKept t t' := by
   simp only [scopeKey, Prod.mk.injEq] at sc
-  obtain ⟨⟨l0, b0⟩, ⟨l1, b1⟩, ⟨l2, b2⟩, ⟨l3, b3⟩, ⟨l4, b4⟩, ⟨l5, b5⟩, ⟨l6, b6⟩, ⟨hh, hf⟩, ⟨hp, hpf⟩, hpk, hbl⟩ := sc
-  exact ⟨l0, l1, l2, l3, l4, l5, l6, by rw [b0], by rw [b1], by rw [b2], by rw [b3],
-    by rw [b4], by rw [b5], by rw [b6], hh, hp, hpk, hbl, by rw [u], by rw [u], by rw [u], by rw [u],
+  obtain ⟨⟨l0, b0⟩, ⟨l1, b1⟩, ⟨l2, b2⟩, ⟨l3, b3⟩, ⟨l4, b4⟩, ⟨l5, b5⟩, ⟨lb, bb⟩, ⟨l6, b6⟩, ⟨hh, hf⟩, ⟨hp, hpf⟩, hpk, hbl⟩ := sc
+  exact ⟨l0, l1, l2, l3, l4, l5, lb, l6, by rw [b0], by rw [b1], by rw [b2], by rw [b3],
+    by rw [b4], by rw [b5], by rw [bb], by rw [b6], hh, hp, hpk, hbl, by rw [u], by rw [u], by rw [u], by rw [u],
     HintBasesUnpacked.of_isNone hf hpf⟩
 
 private theorem terms_subst_many_key {t t' : term.Terms} {e r : U32} {vs : Slice U32}
@@ -2222,11 +2257,12 @@ theorem terms_subst_many_bases {t t' : term.Terms} {e r : U32} {vs : Slice U32}
     t'.scope.packed.base = t.scope.packed.base ∧ t'.scope.extra.base = t.scope.extra.base ∧
     t'.scope.level_args.base = t.scope.level_args.base ∧ t'.scope.wide_masks.base = t.scope.wide_masks.base ∧
     t'.scope.nats.base = t.scope.nats.base ∧ t'.scope.strs.base = t.scope.strs.base ∧
+    t'.scope.byte_arrays.base = t.scope.byte_arrays.base ∧
     t'.scope.free_bounds.base = t.scope.free_bounds.base ∧ t'.u = t.u := by
   obtain ⟨key, levels⟩ := terms_subst_many_key run
   simp only [scopeKey, Prod.mk.injEq] at key
-  obtain ⟨⟨_, packed⟩, ⟨_, extra⟩, ⟨_, args⟩, ⟨_, masks⟩, ⟨_, nats⟩, ⟨_, strs⟩, ⟨_, bounds⟩, _⟩ := key
-  exact ⟨packed, extra, args, masks, nats, strs, bounds, levels⟩
+  obtain ⟨⟨_, packed⟩, ⟨_, extra⟩, ⟨_, args⟩, ⟨_, masks⟩, ⟨_, nats⟩, ⟨_, strs⟩, ⟨_, bytes⟩, ⟨_, bounds⟩, _⟩ := key
+  exact ⟨packed, extra, args, masks, nats, strs, bytes, bounds, levels⟩
 
 private theorem save_abstract_key {s s' : scope_backend.Storage} {e target depth v : U32}
     (h : scope_backend.Storage.Insts.Leap_kernelScope_storeStore.save_abstract s e target depth v = .ok s') :
@@ -2484,15 +2520,16 @@ theorem terms_same_checkpoint_arenas {t t' : term.Terms} {cp : term.TermsCheckpo
     rw [List.length_append, arenaVals_length wa, arenaVals_length wb, len] at hl
     have nil : extra = [] := List.length_eq_zero_iff.mp (by omega)
     simpa only [nil, List.append_nil] using parts.symm
-  obtain ⟨ap, ae, aa, aw, an, astr, al⟩ := terms_checkpoint_spec ht.store.terms.store ht.levels.mem ha
-  obtain ⟨bp, be, ba, bw, bn, bs, bl⟩ := terms_checkpoint_spec ht'.store.terms.store ht'.levels.mem hb
+  obtain ⟨ap, ae, aa, aw, an, astr, abytes, al⟩ := terms_checkpoint_spec ht.store.terms.store ht.levels.mem ha
+  obtain ⟨bp, be, ba, bw, bn, bs, bbytes, bl⟩ := terms_checkpoint_spec ht'.store.terms.store ht'.levels.mem hb
   let w := ht.store.terms.store
   let w' := ht'.store.terms.store
   exact ⟨⟨restore w.packed w'.packed pre.packed (ap.symm.trans bp),
     restore w.extra w'.extra pre.extra (ae.symm.trans be),
     restore w.level_args w'.level_args pre.level_args (aa.symm.trans ba),
     restore w.wide_masks w'.wide_masks pre.wide_masks (aw.symm.trans bw),
-    restore w.nats w'.nats pre.nats (an.symm.trans bn), restore w.strs w'.strs pre.strs (astr.symm.trans bs)⟩,
+    restore w.nats w'.nats pre.nats (an.symm.trans bn), restore w.strs w'.strs pre.strs (astr.symm.trans bs),
+    restore w.byte_arrays w'.byte_arrays pre.byte_arrays (abytes.symm.trans bbytes)⟩,
     restore ht.levels.mem ht'.levels.mem pre.levels (al.symm.trans bl)⟩
 
 end Layered.Stateful

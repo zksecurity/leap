@@ -74,7 +74,7 @@ theorem litTag_tagRel {P : Std.U32 → nbe.Class → Prop} {k : TagKind} {c c' :
   | pi _ ih => intro ⟨ha, hb, hc, hd⟩; exact ⟨ha, hb, ((ih _).1 hc), ((ih _).2 hd)⟩
   | lamType _ _ ih1 ih2 => intro ⟨ha, hb, hc⟩; exact ⟨ih1 ha, hb, (ih2 _).2 hc⟩
   | sort | unused | const _ _ | nil => intro _; trivial
-  | nat | str => intro h; exact h
+  | nat | str | byteArray => intro h; exact h
   | rigid _ ih | proj _ ih | stuck _ ih => intro h; exact ih h
   | letVal _ _ ih1 ih2 => intro ⟨ha, hb⟩; exact ⟨ih1 ha, ih2 hb⟩
   | loc _ ih => intro ⟨hf, ha, hb⟩; exact ⟨hf, ih ha, hb⟩
@@ -88,7 +88,7 @@ theorem LitVal.snocApp {c a : CVal} (hc : LitVal W g F c) (ha : LitVal W g F a) 
   unfold CVal.snocApp
   cases c with
   | neutral h args => exact ⟨hc.1, hc.2.append ⟨ha, trivial⟩⟩
-  | sort _ | nat _ | unused | str _ | lam _ _ _ | pi _ _ _ | lamType _ _ _ => exact hc
+  | sort _ | nat _ | unused | str _ | byteArray _ | lam _ _ _ | pi _ _ _ | lamType _ _ _ => exact hc
 
 theorem LitHead.bare {h : CHead} (hh : LitHead W g F h) : LitVal W g F h.bare := by
   unfold CHead.bare; exact ⟨hh, trivial⟩
@@ -110,17 +110,27 @@ theorem Known.known {k : Option Std.U32} {n : Std.U32} {k₂ : Option Std.U32} (
     (h : W.Known k n) : World.Known { W with known := k' } k₂ n :=
   ⟨he.trans h.1, h.2⟩
 
-theorem StringWrapper.known (he : k'.string_of_list = W.known.string_of_list) {ol : Std.U32}
-    (h : W.StringWrapper ol) : World.StringWrapper { W with known := k' } ol :=
-  ⟨he.trans h.1, h.2⟩
+theorem ByteArrayTypeSchema.known
+    (s1 : k'.nat = W.known.nat) (s2 : k'.nat_zero = W.known.nat_zero) (s3 : k'.nat_succ = W.known.nat_succ)
+    (s4 : k'.list = W.known.list) (s5 : k'.list_nil = W.known.list_nil) (s6 : k'.list_cons = W.known.list_cons)
+    (s7 : k'.uint8 = W.known.uint8) (s8 : k'.uint8_of_nat = W.known.uint8_of_nat)
+    (s9 : k'.array = W.known.array) (s10 : k'.array_mk = W.known.array_mk)
+    (s11 : k'.byte_array = W.known.byte_array) (s12 : k'.byte_array_mk = W.known.byte_array_mk)
+    (h : W.ByteArrayTypeSchema) : World.ByteArrayTypeSchema { W with known := k' } := by
+  simp only [World.ByteArrayTypeSchema] at h ⊢
+  rw [s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12]
+  exact h
 
 theorem StringTypeSchema.known (s1 : k'.string = W.known.string) (s2 : k'.string_of_list = W.known.string_of_list)
     (s3 : k'.char_ = W.known.char_) (s4 : k'.char_of_nat = W.known.char_of_nat) (s5 : k'.list = W.known.list)
     (s6 : k'.list_nil = W.known.list_nil) (s7 : k'.list_cons = W.known.list_cons) (s8 : k'.nat = W.known.nat)
-    (s9 : k'.nat_zero = W.known.nat_zero) (s10 : k'.nat_succ = W.known.nat_succ) {e : Std.U32}
-    (h : W.StringTypeSchema e) : World.StringTypeSchema { W with known := k' } e := by
-  simp only [World.StringTypeSchema] at h ⊢
-  rw [s1, s2, s3, s4, s5, s6, s7, s8, s9, s10]
+    (s9 : k'.nat_zero = W.known.nat_zero) (s10 : k'.nat_succ = W.known.nat_succ)
+    (s11 : k'.uint8 = W.known.uint8) (s12 : k'.uint8_of_nat = W.known.uint8_of_nat)
+    (s13 : k'.array = W.known.array) (s14 : k'.array_mk = W.known.array_mk)
+    (s15 : k'.byte_array = W.known.byte_array) (s16 : k'.byte_array_mk = W.known.byte_array_mk)
+    {e : Std.U32} (h : W.StringTypeSchema e) : World.StringTypeSchema { W with known := k' } e := by
+  simp only [World.StringTypeSchema, World.ByteArrayTypeSchema] at h ⊢
+  rw [s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, s16]
   exact h
 
 theorem NatCtor.known (hz : k'.nat_zero = W.known.nat_zero) (hs : k'.nat_succ = W.known.nat_succ) {k : Nat}
@@ -164,20 +174,29 @@ theorem NativeResult.known (ht : k'.bool_true = W.known.bool_true) (hf : k'.bool
 end Slots
 
 theorem Derives.lit_transport {W : World} {g : LitGate} {F : Nat → Prop} {k' : nbe.Known} (hWorld : LitWorld W g F)
-    (hGate : g.nat = true → g.str = true)
+    (hGateNat : g.nat = true → g.byteArray = true)
+    (hGateBA : g.byteArray = true → g.str = true)
     (hNat : g.nat = false → k'.nat = W.known.nat)
+    (hBA : g.byteArray = false → k'.byte_array = W.known.byte_array ∧ k'.byte_array_mk = W.known.byte_array_mk ∧
+      k'.array = W.known.array ∧ k'.array_mk = W.known.array_mk ∧
+      k'.uint8 = W.known.uint8 ∧ k'.uint8_of_nat = W.known.uint8_of_nat ∧
+      k'.list = W.known.list ∧ k'.list_nil = W.known.list_nil ∧ k'.list_cons = W.known.list_cons)
     (hStr : g.str = false → k'.string = W.known.string ∧ k'.string_of_list = W.known.string_of_list ∧
-      k'.char_ = W.known.char_ ∧ k'.char_of_nat = W.known.char_of_nat ∧ k'.list = W.known.list ∧
-      k'.list_nil = W.known.list_nil ∧ k'.list_cons = W.known.list_cons)
+      k'.char_ = W.known.char_ ∧ k'.char_of_nat = W.known.char_of_nat)
     (hZ : k'.nat_zero = W.known.nat_zero) (hS : k'.nat_succ = W.known.nat_succ)
     (hT : k'.bool_true = W.known.bool_true) (hF : k'.bool_false = W.known.bool_false)
     (hNatCtors : g.nat = true → W.known.nat_zero = none ∧ W.known.nat_succ = none)
     {Δ : Ctx} {f : Form} (h : Derives W Δ f) :
     LitCtx W g F Δ → LitInputs W g F f → LitOutputs W g F f ∧ Derives { W with known := k' } Δ f := by
-  have natOff : g.str = false → g.nat = false := fun hs => by
+  have baOff : g.str = false → g.byteArray = false := fun hs => by
+    cases hb : g.byteArray
+    · rfl
+    · exact absurd (hGateBA hb) (by rw [hs]; decide)
+  have natOffBA : g.byteArray = false → g.nat = false := fun hb => by
     cases hn : g.nat
     · rfl
-    · exact absurd (hGate hn) (by rw [hs]; decide)
+    · exact absurd (hGateNat hn) (by rw [hb]; decide)
+  have natOff : g.str = false → g.nat = false := fun hs => natOffBA (baOff hs)
   induction h
   case bound h1 h2 => intro _ hin; exact ⟨litEnvFor_bound h1 h2 hin.1, .bound h1 h2⟩
   case free h1 h2 h3 => intro hΔ hin; exact ⟨hΔ.code h2 (h3 ▸ LitTerm.free h1 hin.2), .free h1 h2 h3⟩
@@ -185,6 +204,7 @@ theorem Derives.lit_transport {W : World} {g : LitGate} {F : Nat → Prop} {k' :
   case const h1 h2 h3 h4 => intro _ _; subst h4; exact ⟨⟨trivial, trivial⟩, .const h1 h2 h3 rfl⟩
   case nat h1 => intro _ hin; exact ⟨LitTerm.nat h1 hin.2, .nat h1⟩
   case str h1 => intro _ hin; exact ⟨LitTerm.str h1 hin.2, .str h1⟩
+  case byteArray h1 => intro _ hin; exact ⟨LitTerm.byteArray h1 hin.2, .byteArray h1⟩
   case lam h1 h2 h3 =>
     intro _ hin
     obtain ⟨hd, hb⟩ := LitTerm.lam h1 hin.2
@@ -237,44 +257,62 @@ theorem Derives.lit_transport {W : World} {g : LitGate} {F : Nat → Prop} {k' :
     obtain ⟨-, dT⟩ := ih2 hΔ ⟨hin, oA⟩
     exact ⟨hin.2.get h4, .ctorProjChecked h1 h2 h3 h4 dA dT⟩
   case neutralProj h1 => intro _ hin; exact ⟨⟨hin, trivial⟩, .neutralProj h1⟩
-  case strProj _ _ _ ih1 ih2 ih3 =>
+  case strProjBytes h1 h2 h3 h4 h5 =>
+    intro _ hin
+    obtain ⟨s1, s2, s3, s4⟩ := hStr hin
+    obtain ⟨b1, b2, b3, b4, b5, b6, b7, b8, b9⟩ := hBA (baOff hin)
+    exact ⟨baOff hin, .strProjBytes h1 (s1.trans h2)
+      (StringTypeSchema.known s1 s2 s3 s4 b7 b8 b9 (hNat (natOff hin)) hZ hS b5 b6 b3 b4 b1 b2 h3)
+      (s2.trans h4) h5⟩
+  case byteArrayProj h1 _ _ ih1 ih2 =>
     intro hΔ hin
-    obtain ⟨oC, dC⟩ := ih1 hΔ hin
-    obtain ⟨oC', dC'⟩ := ih2 hΔ oC
-    obtain ⟨oR, dR⟩ := ih3 hΔ oC'
-    exact ⟨oR, .strProj dC dC' dR⟩
-  case strNil h1 h2 h3 h4 h5 h6 h7 _ _ ih1 ih2 =>
+    obtain ⟨b1, -⟩ := hBA hin
+    obtain ⟨-, d1⟩ := ih1 hΔ hin
+    obtain ⟨o2, d2⟩ := ih2 hΔ hin
+    exact ⟨o2, .byteArrayProj (b1.trans h1) d1 d2⟩
+  case byteListNil h1 h2 h3 h4 _ ih =>
     intro hΔ hin
-    obtain ⟨-, s2, s3, s4, -, s6, s7⟩ := hStr hin
-    obtain ⟨oR, dR⟩ := ih1 hΔ ⟨Named.lit h7, Named.lit h6⟩
-    exact ⟨oR, .strNil (Known.known s3 h1) (Known.known s6 h2) (s7.trans h3) (s4.trans h4) (Known.known s2 h5) h6 h7
-      dR fun hc => (ih2 hc hΔ oR).2⟩
-  case strCons _ h2 h3 h4 h5 h6 h7 _ _ _ _ _ ih1 ih8 ih9 ih10 ih11 ih12 =>
+    obtain ⟨-, -, -, -, b5, -, -, b8, -⟩ := hBA hin
+    obtain ⟨oR, dR⟩ := ih hΔ ⟨Named.lit h4, Named.lit h3⟩
+    exact ⟨oR, .byteListNil (Known.known b5 h1) (Known.known b8 h2) h3 h4 dR⟩
+  case byteListCons _ h2 h3 h4 h5 h6 h7 _ _ _ _ ih1 ih2 ih3 ih4 ih5 =>
     intro hΔ hin
-    obtain ⟨-, -, s3, s4, -, -, s7⟩ := hStr hin
+    obtain ⟨-, -, -, -, b5, b6, -, -, b9⟩ := hBA hin
     obtain ⟨oL, dL⟩ := ih1 hΔ hin
-    obtain ⟨oC1, d8⟩ := ih8 hΔ ⟨Named.lit h6, Named.lit h5⟩
-    obtain ⟨oCh, d9⟩ := ih9 hΔ ⟨Named.lit h7, natOff hin⟩
-    obtain ⟨oP, d10⟩ := ih10 hΔ ⟨oC1, oCh⟩
-    obtain ⟨oR, d11⟩ := ih11 hΔ ⟨oP, oL⟩
-    exact ⟨oR, .strCons dL (Known.known s3 h2) (Known.known s7 h3) (Known.known s4 h4) h5 h6 h7 d8 d9 d10 d11
-      fun hc => (ih12 hc hΔ oR).2⟩
-  case strCtor h1 _ h3 h4 _ ih1 ih2 =>
+    obtain ⟨oC1, d2⟩ := ih2 hΔ ⟨Named.lit h6, Named.lit h5⟩
+    obtain ⟨oB, d3⟩ := ih3 hΔ ⟨Named.lit h7, natOffBA hin⟩
+    obtain ⟨oP, d4⟩ := ih4 hΔ ⟨oC1, oB⟩
+    obtain ⟨oR, d5⟩ := ih5 hΔ ⟨oP, oL⟩
+    exact ⟨oR, .byteListCons dL (Known.known b5 h2) (Known.known b9 h3) (Known.known b6 h4) h5 h6 h7 d2 d3 d4 d5⟩
+  case byteArrayData h1 h2 h3 h4 h5 _ _ ih1 ih2 =>
     intro hΔ hin
-    obtain ⟨-, s2, -⟩ := hStr hin
+    obtain ⟨b1, b2, b3, b4, b5, b6, b7, b8, b9⟩ := hBA hin
     obtain ⟨oL, dL⟩ := ih1 hΔ hin
-    obtain ⟨oR, dR⟩ := ih2 hΔ ⟨Named.lit h4, oL⟩
-    exact ⟨oR, .strCtor h1 dL (StringWrapper.known s2 h3) h4 dR⟩
+    obtain ⟨oR, dR⟩ := ih2 hΔ ⟨Named.lit h5, ⟨Named.lit h4, oL, trivial⟩⟩
+    exact ⟨oR, .byteArrayData (ByteArrayTypeSchema.known (hNat (natOffBA hin)) hZ hS b7 b8 b9 b5 b6 b3 b4 b1 b2 h1)
+      (Known.known b5 h2) (Known.known b4 h3) h4 h5 dL dR⟩
+  case byteArrayTypeIO h1 h2 h3 =>
+    intro _ hin
+    obtain ⟨b1, b2, b3, b4, b5, b6, b7, b8, b9⟩ := hBA hin
+    exact ⟨Named.lit h2, .byteArrayTypeIO (Known.known b1 h1) h2
+      (ByteArrayTypeSchema.known (hNat (natOffBA hin)) hZ hS b7 b8 b9 b5 b6 b3 b4 b1 b2 h3)⟩
+  case byteArrayTypeFull h1 h2 h3 =>
+    intro _ hin
+    obtain ⟨b1, b2, b3, b4, b5, b6, b7, b8, b9⟩ := hBA hin
+    exact ⟨Named.lit h2, .byteArrayTypeFull (Known.known b1 h1) h2
+      (ByteArrayTypeSchema.known (hNat (natOffBA hin)) hZ hS b7 b8 b9 b5 b6 b3 b4 b1 b2 h3)⟩
   case stringIO h1 h2 h3 =>
     intro _ hin
-    obtain ⟨s1, s2, s3, s4, s5, s6, s7⟩ := hStr hin
+    obtain ⟨s1, s2, s3, s4⟩ := hStr hin
+    obtain ⟨b1, b2, b3, b4, b5, b6, b7, b8, b9⟩ := hBA (baOff hin)
     exact ⟨Named.lit h2, .stringIO (Known.known s1 h1) h2
-      (StringTypeSchema.known s1 s2 s3 s4 s5 s6 s7 (hNat (natOff hin)) hZ hS h3)⟩
+      (StringTypeSchema.known s1 s2 s3 s4 b7 b8 b9 (hNat (natOff hin)) hZ hS b5 b6 b3 b4 b1 b2 h3)⟩
   case stringFullSchema h1 h2 h3 =>
     intro _ hin
-    obtain ⟨s1, s2, s3, s4, s5, s6, s7⟩ := hStr hin
+    obtain ⟨s1, s2, s3, s4⟩ := hStr hin
+    obtain ⟨b1, b2, b3, b4, b5, b6, b7, b8, b9⟩ := hBA (baOff hin)
     exact ⟨Named.lit h2, .stringFullSchema (Known.known s1 h1) h2
-      (StringTypeSchema.known s1 s2 s3 s4 s5 s6 s7 (hNat (natOff hin)) hZ hS h3)⟩
+      (StringTypeSchema.known s1 s2 s3 s4 b7 b8 b9 (hNat (natOff hin)) hZ hS b5 b6 b3 b4 b1 b2 h3)⟩
   case asNatLit _ ih =>
     intro hΔ hin
     obtain ⟨o, d⟩ := ih hΔ hin
@@ -334,6 +372,15 @@ theorem Derives.lit_transport {W : World} {g : LitGate} {F : Nat → Prop} {k' :
     all_goals first
       | (subst h6; exact oa)
       | (split at h6 <;> (obtain ⟨b, -, hb⟩ := h6; exact Named.lit hb))
+  case stepByteSize h1 h2 h3 _ ih =>
+    intro hΔ hin
+    obtain ⟨oa, da⟩ := ih hΔ (hin.2.get (i := 0) rfl)
+    exact ⟨natOffBA oa, .stepByteSize h1 h2 h3 da⟩
+  case stepByteGet h1 h2 h3 _ _ ih1 ih2 =>
+    intro hΔ hin
+    obtain ⟨oa, da⟩ := ih1 hΔ (hin.2.get (i := 0) rfl)
+    obtain ⟨-, di⟩ := ih2 hΔ (hin.2.get (i := 1) rfl)
+    exact ⟨natOffBA oa, .stepByteGet h1 h2 h3 da di⟩
   case stepDelta h1 h2 h3 h4 h5 _ _ ih1 ih2 =>
     intro hΔ hin
     obtain ⟨o1, d1⟩ := ih1 hΔ ⟨IsRoot.lit h5, (hWorld _ _ h1).2.1 _ _ h2⟩
@@ -369,11 +416,6 @@ theorem Derives.lit_transport {W : World} {g : LitGate} {F : Nat → Prop} {k' :
     exact ⟨o, .etaExpand h1 d⟩
   case litSame => intro _ hin; exact ⟨hin, .litSame⟩
   case litNat h1 => intro _ hin; exact ⟨NatCtor.lit hin h1, .litNat (NatCtor.known hZ hS h1)⟩
-  case litStr _ _ ih1 ih2 =>
-    intro hΔ hin
-    obtain ⟨o1, d1⟩ := ih1 hΔ hin
-    obtain ⟨o2, d2⟩ := ih2 hΔ o1
-    exact ⟨o2, .litStr d1 d2⟩
   case checkK => intro _ _; exact ⟨trivial, .checkK⟩
   case checkPositive _ _ _ h4 h5 h6 h7 _ h9 _ ih1 ih2 ih3 ih8 ih10 =>
     intro hΔ hin
@@ -409,23 +451,13 @@ theorem Derives.lit_transport {W : World} {g : LitGate} {F : Nat → Prop} {k' :
     obtain ⟨o10, d10⟩ := ih10 hΔ o9
     exact ⟨o9, .kCtor d1 d2 h3 h4 h5 h6 h7 h8 d9 d10 (fun hd => (ih11 hd hΔ ⟨o10, o2⟩).2)
       (fun hd => (ih12 hd hΔ ⟨o2, o10⟩).2)⟩
-  case structEta h1 h2 _ _ _ h6 h7 h8 h9 h10 h11 h12 h13 _ _ ih3 ih4 ih5 ih14 ih15 =>
+  case structEta h1 h2 _ _ h5 h6 h7 h8 h9 h10 h11 _ _ ih3 ih4 ih12 ih13 =>
     intro hΔ hin
     obtain ⟨o3, d3⟩ := ih3 hΔ hin
     obtain ⟨o4, d4⟩ := ih4 hΔ o3
-    obtain ⟨-, d5⟩ := ih5 hΔ ⟨o4, o4.2⟩
-    obtain ⟨o14, d14⟩ := ih14 hΔ ⟨Named.lit h13, o4.2.take _⟩
-    obtain ⟨o15, d15⟩ := ih15 hΔ ⟨hin, o14⟩
-    exact ⟨o15, .structEta h1 h2 d3 d4 d5 h6 h7 h8 h9 h10 h11 h12 h13 d14 d15⟩
-  case etaNotProp _ ih =>
-    intro hΔ hin
-    obtain ⟨-, d⟩ := ih hΔ hin.1
-    exact ⟨trivial, .etaNotProp d⟩
-  case etaProofOnly _ _ ih1 ih2 =>
-    intro hΔ hin
-    obtain ⟨-, d1⟩ := ih1 hΔ hin.1
-    obtain ⟨-, d2⟩ := ih2 hΔ hin.2
-    exact ⟨trivial, .etaProofOnly d1 d2⟩
+    obtain ⟨o12, d12⟩ := ih12 hΔ ⟨Named.lit h11, o4.2.take _⟩
+    obtain ⟨o13, d13⟩ := ih13 hΔ ⟨hin, o12⟩
+    exact ⟨o13, .structEta h1 h2 d3 d4 h5 h6 h7 h8 h9 h10 h11 d12 d13⟩
   case etaFieldsDone => intro _ hin; exact ⟨hin.2, .etaFieldsDone⟩
   case etaFieldsNext h1 _ _ _ ih1 ih2 ih3 =>
     intro hΔ hin
@@ -433,24 +465,6 @@ theorem Derives.lit_transport {W : World} {g : LitGate} {F : Nat → Prop} {k' :
     obtain ⟨o2, d2⟩ := ih2 hΔ ⟨hin.2, o1⟩
     obtain ⟨o3, d3⟩ := ih3 hΔ ⟨hin.1, o2⟩
     exact ⟨o3, .etaFieldsNext h1 d1 d2 d3⟩
-  case proofOnly h1 h2 h3 h4 _ _ _ ih5 ih6 ih7 =>
-    intro hΔ hin
-    obtain ⟨o5, d5⟩ := ih5 hΔ trivial
-    obtain ⟨o6, d6⟩ := ih6 hΔ ⟨o5, hin.take _⟩
-    obtain ⟨-, d7⟩ := ih7 hΔ o6
-    exact ⟨trivial, .proofOnly h1 h2 h3 h4 d5 d6 d7⟩
-  case fieldsEnd _ h2 ih =>
-    intro hΔ hin
-    obtain ⟨-, d⟩ := ih hΔ hin
-    exact ⟨trivial, .fieldsEnd d h2⟩
-  case fieldsStep _ h2 _ _ h5 h6 _ _ ih1 ih3 ih4 ih7 ih8 =>
-    intro hΔ hin
-    obtain ⟨o1, d1⟩ := ih1 hΔ hin
-    obtain ⟨o3, d3⟩ := ih3 hΔ o1
-    obtain ⟨-, d4⟩ := ih4 hΔ o3
-    obtain ⟨o7, d7⟩ := ih7 hΔ ⟨o1, by simp only [CVal.rigidVar, LitVal, LitHead, LitSpine]; exact ⟨o3, trivial⟩⟩
-    obtain ⟨-, d8⟩ := ih8 hΔ o7
-    exact ⟨trivial, .fieldsStep d1 h2 d3 d4 h5 h6 d7 d8⟩
   case instManyNil => intro _ hin; exact ⟨hin.1, .instManyNil⟩
   case instManyCons _ h2 _ _ ih1 ih3 ih4 =>
     intro hΔ hin
@@ -570,16 +584,6 @@ theorem Derives.lit_transport {W : World} {g : LitGate} {F : Nat → Prop} {k' :
   case convNatR h1 _ ih =>
     intro hΔ hin
     exact ⟨trivial, .convNatR (NatCtor.known hZ hS h1) (ih hΔ ⟨hin.1, NatCtor.lit hin.2 h1⟩).2⟩
-  case convStrL _ _ _ ih1 ih2 ih3 =>
-    intro hΔ hin
-    obtain ⟨o1, d1⟩ := ih1 hΔ hin.1
-    obtain ⟨o2, d2⟩ := ih2 hΔ o1
-    exact ⟨trivial, .convStrL d1 d2 (ih3 hΔ ⟨o2, hin.2⟩).2⟩
-  case convStrR _ _ _ ih1 ih2 ih3 =>
-    intro hΔ hin
-    obtain ⟨o1, d1⟩ := ih1 hΔ hin.2
-    obtain ⟨o2, d2⟩ := ih2 hΔ o1
-    exact ⟨trivial, .convStrR d1 d2 (ih3 hΔ ⟨hin.1, o2⟩).2⟩
   case convStructEta _ ih => intro hΔ hin; exact ⟨trivial, .convStructEta (ih hΔ hin).2⟩
   case convStructEtaR _ ih => intro hΔ hin; exact ⟨trivial, .convStructEtaR (ih hΔ ⟨hin.2, hin.1⟩).2⟩
   case convUnit h1 h2 _ _ h5 h6 h7 h8 h9 h10 h11 _ _ _ ih3 ih4 ih12 ih13 ih14 =>
@@ -734,6 +738,10 @@ theorem Derives.lit_transport {W : World} {g : LitGate} {F : Nat → Prop} {k' :
     intro hΔ hin
     obtain ⟨o, d⟩ := ih hΔ (LitTerm.str h1 hin.2)
     exact ⟨o, .inferStr h1 d⟩
+  case inferByteArray h1 _ ih =>
+    intro hΔ hin
+    obtain ⟨o, d⟩ := ih hΔ (LitTerm.byteArray h1 hin.2)
+    exact ⟨o, .inferByteArray h1 d⟩
   case appIOUses h1 _ _ h4 _ _ ih2 ih3 ih5 ih6 =>
     intro hΔ hin
     obtain ⟨lf, la⟩ := LitTerm.app h1 hin.2
@@ -846,6 +854,10 @@ theorem Derives.lit_transport {W : World} {g : LitGate} {F : Nat → Prop} {k' :
     intro hΔ hin
     obtain ⟨o, d⟩ := ih hΔ hin
     exact ⟨o, .vStr d⟩
+  case vByteArray _ ih =>
+    intro hΔ hin
+    obtain ⟨o, d⟩ := ih hΔ hin
+    exact ⟨o, .vByteArray d⟩
   case vLamIO _ ih =>
     intro hΔ hin
     obtain ⟨o, d⟩ := ih hΔ hin
@@ -943,31 +955,23 @@ theorem Derives.lit_transport {W : World} {g : LitGate} {F : Nat → Prop} {k' :
     obtain ⟨o1, d1⟩ := ih1 hΔ hin
     obtain ⟨o2, d2⟩ := ih2 hΔ o1
     exact ⟨trivial, .propNo d1 d2 (ih3 hΔ o2).2 h4⟩
-  case propGuardSkip => intro _ _; exact ⟨trivial, .propGuardSkip⟩
-  case propGuardCheck _ ih => intro hΔ hin; exact ⟨trivial, .propGuardCheck (ih hΔ hin).2⟩
-  case projPropIO => intro _ _; exact ⟨trivial, .projPropIO⟩
-  case projPropDeclared h1 => intro _ _; exact ⟨trivial, .projPropDeclared h1⟩
-  case projPropCheck h1 _ ih => intro hΔ hin; exact ⟨trivial, .projPropCheck h1 (ih hΔ hin).2⟩
-  case projType _ h2 h3 h4 h5 h6 _ _ _ _ _ h12 _ _ ih1 ih7 ih8 ih9 ih10 ih11 ih13 ih14 =>
+  case projType _ h2 h3 h4 h5 h6 _ _ _ _ h11 _ ih1 ih7 ih8 ih9 ih10 ih12 =>
     intro hΔ hin
     obtain ⟨o1, d1⟩ := ih1 hΔ hin.2
-    obtain ⟨-, d7⟩ := ih7 hΔ o1
-    obtain ⟨o8, d8⟩ := ih8 hΔ trivial
-    obtain ⟨o9, d9⟩ := ih9 hΔ ⟨o8, o1.2.take _⟩
-    obtain ⟨o10, d10⟩ := ih10 hΔ ⟨hin.1, o9⟩
-    obtain ⟨o11, d11⟩ := ih11 hΔ o10
-    obtain ⟨o13, d13⟩ := ih13 hΔ o11
-    obtain ⟨-, d14⟩ := ih14 hΔ o13
-    exact ⟨o13, .projType d1 h2 h3 h4 h5 h6 d7 d8 d9 d10 d11 h12 d13 d14⟩
+    obtain ⟨o7, d7⟩ := ih7 hΔ trivial
+    obtain ⟨o8, d8⟩ := ih8 hΔ ⟨o7, o1.2.take _⟩
+    obtain ⟨o9, d9⟩ := ih9 hΔ ⟨hin.1, o8⟩
+    obtain ⟨o10, d10⟩ := ih10 hΔ o9
+    obtain ⟨o12, d12⟩ := ih12 hΔ o10
+    exact ⟨o12, .projType d1 h2 h3 h4 h5 h6 d7 d8 d9 d10 h11 d12⟩
   case projFieldsDone => intro _ hin; exact ⟨hin.2, .projFieldsDone⟩
-  case projFieldsUses h1 _ h3 _ _ _ _ _ ih2 ih4 ih5 ih6 ih7 ih8 =>
+  case projFieldsUses h1 _ h3 _ _ _ ih2 ih4 ih5 ih6 =>
     intro hΔ hin
     obtain ⟨o2, d2⟩ := ih2 hΔ hin.2
-    obtain ⟨o6, d6⟩ := ih6 hΔ hin.1
-    obtain ⟨o7, d7⟩ := ih7 hΔ ⟨o2, o6⟩
-    obtain ⟨o8, d8⟩ := ih8 hΔ ⟨hin.1, o7⟩
-    exact ⟨o8, .projFieldsUses h1 d2 h3 (fun hp => (ih4 hp hΔ o2).2)
-      (fun hp => (ih5 hp hΔ (ih4 hp hΔ o2).1).2) d6 d7 d8⟩
+    obtain ⟨o4, d4⟩ := ih4 hΔ hin.1
+    obtain ⟨o5, d5⟩ := ih5 hΔ ⟨o2, o4⟩
+    obtain ⟨o6, d6⟩ := ih6 hΔ ⟨hin.1, o5⟩
+    exact ⟨o6, .projFieldsUses h1 d2 h3 d4 d5 d6⟩
   case projFieldsAvoids h1 _ h3 h4 _ _ ih2 ih5 ih6 =>
     intro hΔ hin
     obtain ⟨o2, d2⟩ := ih2 hΔ hin.2
@@ -999,6 +1003,71 @@ theorem Derives.lit_transport {W : World} {g : LitGate} {F : Nat → Prop} {k' :
       (fun hd => (ih9 hd hΔ ⟨o7, o6⟩).2) h10 h11
       (ih12 hΔ ⟨litEnvFor_push (litEnvFor_lamBody h1 hin.1) (o6.rigidVar _),
         litEnvFor_push (litEnvFor_piBody h2 hin.2.1) (o6.rigidVar _), lbody, ltb⟩).2⟩
+  case unitLikePi _ h2 _ h4 h5 _ _ ih1 ih3 ih6 ih7 =>
+    intro hΔ hin
+    obtain ⟨o1, d1⟩ := ih1 hΔ hin
+    obtain ⟨o3, d3⟩ := ih3 hΔ o1
+    obtain ⟨o6, d6⟩ := ih6 hΔ ⟨o1, o3.rigidVar _⟩
+    exact ⟨trivial, .unitLikePi d1 h2 d3 h4 h5 d6 (ih7 hΔ o6).2⟩
+  case unitLikeStruct _ h2 h3 _ _ _ ih1 ih4 ih5 ih6 =>
+    intro hΔ hin
+    obtain ⟨o1, d1⟩ := ih1 hΔ hin
+    obtain ⟨o4, d4⟩ := ih4 hΔ trivial
+    obtain ⟨o5, d5⟩ := ih5 hΔ ⟨o4, o1.2⟩
+    exact ⟨trivial, .unitLikeStruct d1 h2 h3 d4 d5 (ih6 hΔ o5).2⟩
+  case unitFieldsEnd _ h2 ih1 =>
+    intro hΔ hin
+    exact ⟨trivial, .unitFieldsEnd (ih1 hΔ hin).2 h2⟩
+  case unitFieldsProp _ h2 _ _ h5 h6 _ _ ih1 ih3 ih4 ih7 ih8 =>
+    intro hΔ hin
+    obtain ⟨o1, d1⟩ := ih1 hΔ hin
+    obtain ⟨o3, d3⟩ := ih3 hΔ o1
+    obtain ⟨-, d4⟩ := ih4 hΔ o3
+    obtain ⟨o7, d7⟩ := ih7 hΔ ⟨o1, o3.rigidVar _⟩
+    exact ⟨trivial, .unitFieldsProp d1 h2 d3 d4 h5 h6 d7 (ih8 hΔ o7).2⟩
+  case unitFieldsUnit _ h2 _ _ h5 h6 _ _ ih1 ih3 ih4 ih7 ih8 =>
+    intro hΔ hin
+    obtain ⟨o1, d1⟩ := ih1 hΔ hin
+    obtain ⟨o3, d3⟩ := ih3 hΔ o1
+    obtain ⟨-, d4⟩ := ih4 hΔ o3
+    obtain ⟨o7, d7⟩ := ih7 hΔ ⟨o1, o3.rigidVar _⟩
+    exact ⟨trivial, .unitFieldsUnit d1 h2 d3 d4 h5 h6 d7 (ih8 hΔ o7).2⟩
+  case convUnitLike h1 h2 _ _ _ _ _ ih3 ih4 ih5 ih6 ih7 =>
+    intro hΔ hin
+    obtain ⟨o3, d3⟩ := ih3 hΔ hin.1
+    obtain ⟨-, d4⟩ := ih4 hΔ o3
+    obtain ⟨o5, d5⟩ := ih5 hΔ hin.2
+    exact ⟨trivial, .convUnitLike h1 h2 d3 d4 d5 (fun hd => (ih6 hd hΔ ⟨o3, o5⟩).2)
+      (fun hd => (ih7 hd hΔ ⟨o5, o3⟩).2)⟩
+  case partialRecBase h1 _ _ _ ih2 ih3 ih4 =>
+    intro hΔ hin
+    obtain ⟨o2, d2⟩ := ih2 hΔ hin.2.2.1
+    exact ⟨trivial, .partialRecBase h1 d2 (fun hd => (ih3 hd hΔ ⟨hin.1, o2⟩).2)
+      (fun hd => (ih4 hd hΔ ⟨o2, hin.1⟩).2)⟩
+  case partialRecStep _ h2 _ h4 _ _ _ _ h9 h10 h11 h12 h13 h14 h15 h16 _ _ _ _ _ _ _
+      ih1 ih3 ih5 ih6 ih7 ih8 ih17 ih18 ih19 ih20 ih21 ih22 ih23 =>
+    intro hΔ hin
+    obtain ⟨o1, d1⟩ := ih1 hΔ hin.2.2.2
+    obtain ⟨o3, d3⟩ := ih3 hΔ hin.2.1
+    obtain ⟨o5, d5⟩ := ih5 hΔ o1
+    obtain ⟨o6, d6⟩ := ih6 hΔ o3
+    obtain ⟨o17, d17⟩ := ih17 hΔ ⟨hin.2.2.1, o5.rigidVar _⟩
+    obtain ⟨o18, d18⟩ := ih18 hΔ ⟨hin.1, o5.rigidVar _⟩
+    obtain ⟨o19, d19⟩ := ih19 hΔ ⟨o1, o5.rigidVar _⟩
+    obtain ⟨o20, d20⟩ := ih20 hΔ o19
+    obtain ⟨o21, d21⟩ := ih21 hΔ ⟨o3, o5.rigidVar _⟩
+    obtain ⟨o22, d22⟩ := ih22 hΔ o21
+    exact ⟨trivial, .partialRecStep d1 h2 d3 h4 d5 d6
+      (fun hd => (ih7 hd hΔ ⟨o6, o5⟩).2) (fun hd => (ih8 hd hΔ ⟨o5, o6⟩).2)
+      h9 h10 h11 h12 h13 h14 h15 h16 d17 d18 d19 d20 d21 d22
+      (ih23 hΔ ⟨o18, o22, o17, o20⟩).2⟩
+  case convPartialRec _ _ _ _ ih1 ih2 ih3 ih4 =>
+    intro hΔ hin
+    obtain ⟨o1, d1⟩ := ih1 hΔ hin.1
+    obtain ⟨o2, d2⟩ := ih2 hΔ hin.2
+    exact ⟨trivial, .convPartialRec d1 d2
+      (fun hd => (ih3 hd hΔ ⟨hin.1, o1, hin.2, o2⟩).2)
+      (fun hd => (ih4 hd hΔ ⟨hin.2, o2, hin.1, o1⟩).2)⟩
 
 
 end Layered.Nbe

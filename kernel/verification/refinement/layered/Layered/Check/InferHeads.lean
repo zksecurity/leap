@@ -1,5 +1,6 @@
 import Layered.Check.Replays
 import Layered.Check.EnvOK
+import Layered.Check.WorldIn
 import Layered.Nbe.CTermNames
 
 /-! Full inference certifies the declarations at the heads of the inferred term.
@@ -49,7 +50,7 @@ private theorem infer_full_rows {W : Layered.Nbe.World} {Δ : Ctx} {f : Form}
   induction proof
   all_goals try exact True.intro
   case inferBound read _ _ _ | inferFree read _ _ | inferSort read _ _
-     | inferNat read _ _ | inferStr read _ _ =>
+     | inferNat read _ _ | inferStr read _ _ | inferByteArray read _ _ =>
     cases ‹Grade› with
     | io => trivial
     | full => intro n occ; exact False.elim (names_of_node read occ)
@@ -98,7 +99,7 @@ private theorem infer_full_rows {W : Layered.Nbe.World} {Δ : Ctx} {f : Form}
       · change _ = n at hn
         subst n
         cases project with
-        | projType _ present safe _ _ _ _ _ _ _ _ _ _ _ => exact ⟨_, present, safe rfl⟩
+        | projType _ present safe _ _ _ _ _ _ _ _ _ => exact ⟨_, present, safe rfl⟩
       · exact ihRecv n hr
 
 theorem full_infer_head_rows {W : Layered.Nbe.World} {Δ : Ctx} {σ : CEnv} {e : U32} {τ : CVal}
@@ -108,10 +109,10 @@ theorem full_infer_head_rows {W : Layered.Nbe.World} {Δ : Ctx} {σ : CEnv} {e :
 
 /-- A full-inference replay in a safe frame of the engine's world: each constant head and projection
 owner of the term is a row with both flags clear. -/
-theorem replays_full_infer_safe_rows {en : nbe.Engine} {T : LocalTable} {Δ : Ctx}
+theorem replays_full_infer_safe_rows {scope : CheckScope} {en : nbe.Engine} {T : LocalTable} {Δ : Ctx}
     {σ : CEnv} {e : U32} {τ : CVal} {rows : U32 → Option env.Decl}
     (table : EnvRows en.env rows) (safe : Δ.unsafe_ = false)
-    (replay : Replays (engineWorld en) T Δ (.infer .full σ e τ))
+    (replay : Replays (scopedEngineWorld scope en) T Δ (.infer .full σ e τ))
     {n : U32} (occurrence : CTermNames (engineWorld en).node e n) :
     ∃ d, rows n = some d ∧ d.unsafe_ = false ∧ d.«partial» = false := by
   have frame : OFrame T Δ (.dependent Δ.context) { Δ with locals := T Δ.context } :=
@@ -273,9 +274,9 @@ theorem SafeHeads.of_apps {nodes : Nat → Option expr_ast.Node} {rows : U32 →
   fun n occurrence => h n (cTermNames_apps_head hf occurrence ras hi)
 
 /-- Full inference replayed in a safe frame of the engine's world gives safe heads. -/
-theorem Replays.safeHeads {en : nbe.Engine} {T : LocalTable} {Δ : Ctx} {σ : CEnv} {e : U32} {τ : CVal}
+theorem Replays.safeHeads {scope : CheckScope} {en : nbe.Engine} {T : LocalTable} {Δ : Ctx} {σ : CEnv} {e : U32} {τ : CVal}
     {rows : U32 → Option env.Decl} (table : EnvRows en.env rows) (safe : Δ.unsafe_ = false)
-    (replay : Replays (engineWorld en) T Δ (.infer .full σ e τ)) : SafeHeads (termCell en.t.scope) rows e :=
+    (replay : Replays (scopedEngineWorld scope en) T Δ (.infer .full σ e τ)) : SafeHeads (termCell en.t.scope) rows e :=
   fun _ occurrence => replays_full_infer_safe_rows table safe replay occurrence
 
 end Layered.Check

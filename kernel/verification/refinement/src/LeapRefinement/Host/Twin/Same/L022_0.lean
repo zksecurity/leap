@@ -10,10 +10,9 @@ public import LeapRefinement.Host.Twin.Same.L002_0
 public import LeapRefinement.Host.Twin.Same.L003_0
 public import LeapRefinement.Host.Twin.Same.L003_6
 public import LeapRefinement.Host.Twin.Same.L004_6
-public import LeapRefinement.Host.Twin.Same.L005_2
-public import LeapRefinement.Host.Twin.Same.L005_6
+public import LeapRefinement.Host.Twin.Same.L005_7
 public import LeapRefinement.Host.Twin.Same.L006_0
-public import LeapRefinement.Host.Twin.Same.L006_5
+public import LeapRefinement.Host.Twin.Same.L006_6
 public import LeapRefinement.Host.Twin.Same.L007_0
 public import LeapRefinement.Host.Twin.Same.L007_1
 public import LeapRefinement.Host.Twin.Same.L008_0
@@ -27,8 +26,6 @@ public import LeapRefinement.Host.Twin.Same.L015_0
 public import LeapRefinement.Host.Twin.Same.L016_0
 public import LeapRefinement.Host.Twin.Same.L017_0
 public import LeapRefinement.Host.Twin.Same.L018_0
-public import LeapRefinement.Host.Twin.Same.L018_1
-public import LeapRefinement.Host.Twin.Same.L019_1
 public import LeapRefinement.Host.Twin.Same.L020_0
 public import LeapRefinement.Host.Twin.Same.L021_0
 public import LeapRefinement.Host.Twin.Same.L021_1
@@ -46,10 +43,9 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L022_0 Kernel.inductive.Nested.r
 derive_same_for LeapRefinement.Host.Twin.Bodies.L022_0 Kernel.inductive.Nested.source_error
 derive_same_for LeapRefinement.Host.Twin.Bodies.L022_0 Kernel.inductive.Recursors.declarations
 derive_same_for LeapRefinement.Host.Twin.Bodies.L022_0 Kernel.inductive.generation_error
+derive_same_for LeapRefinement.Host.Twin.Bodies.L022_0 Kernel.inductive.validate_all
 derive_same_for LeapRefinement.Host.Twin.Bodies.L022_0 Kernel.native.Verifier.bits_body
-derive_same_for LeapRefinement.Host.Twin.Bodies.L022_0 Kernel.nbe.Engine.check_decl_type
-derive_same_for LeapRefinement.Host.Twin.Bodies.L022_0 Kernel.nbe.Engine.check_decl_value
-derive_same_for LeapRefinement.Host.Twin.Bodies.L022_0 Kernel.nbe.Engine.eval_term
-derive_same_for LeapRefinement.Host.Twin.Bodies.L022_0 Kernel.nbe.Engine.infer_term
-derive_same_for LeapRefinement.Host.Twin.Bodies.L022_0 Kernel.nbe.Engine.is_sort_zero
+derive_same_for LeapRefinement.Host.Twin.Bodies.L022_0 Kernel.nbe.diagnostic.exception
+derive_same_for LeapRefinement.Host.Twin.Bodies.L022_0 Kernel.parse.Input.declaration
+derive_same_for LeapRefinement.Host.Twin.Bodies.L022_0 Kernel.parse.Input.typed_theorem
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L022_0

@@ -9,13 +9,13 @@ import LeapRefinement.Transfer.Twin.Error
 import LeapRefinement.Transfer.Twin.Synthetic
 import LeapRefinement.Transfer.Twin.InductiveFront
 import LeapRefinement.Host.Transfer.Initialization
-import LeapRefinement.Host.Twin.Bodies.L003_0
 import LeapRefinement.Host.Twin.Bodies.L004_0
 import LeapRefinement.Host.Twin.Bodies.L005_0
 import LeapRefinement.Host.Twin.Bodies.L006_1
 import LeapRefinement.Host.Twin.Bodies.L007_0
 import LeapRefinement.Host.Twin.Bodies.L019_0
 import LeapRefinement.Host.Twin.Bodies.L020_0
+
 
 /-! Flat-base source replay for term substitution, diagnostic attachment,
 `Checker.is_whnf`, and `inductive.unannotated` under `EvalTransferWF` / `TermsFlatWF`. -/
@@ -62,6 +62,7 @@ theorem terms_instantiate_levels_flat_src
      Layered.Check.arenaVals_prefix_of_extends ht.storeWF.wide_masks storeWF.wide_masks extS.wide_masks,
      Layered.Check.arenaVals_prefix_of_extends ht.storeWF.nats storeWF.nats extS.nats,
      Layered.Check.arenaVals_prefix_of_extends ht.storeWF.strs storeWF.strs extS.strs,
+     Layered.Check.arenaVals_prefix_of_extends ht.storeWF.byte_arrays storeWF.byte_arrays extS.byte_arrays,
      Layered.Check.arenaVals_prefix_of_extends ht.levelsWF lvlWF extL⟩⟩
 
 /-- Flat-base replay of `term.Terms.subst_many` with `TermsFlatWF`, unchanged `.u`, and `TermsPrefix`. -/
@@ -255,6 +256,7 @@ private theorem importer_expr_loop0_flat_src
         obtain ⟨node, mid1, hup, step⟩ := bind_body_ok step
         have hupSrc := scope_backend.Storage.unpack_src
           (hi.1 ▸ hs).packed (hi.1 ▸ hs).extra (hi.1 ▸ hs).level_args (hi.1 ▸ hs).nats (hi.1 ▸ hs).strs
+          (hi.1 ▸ hs).byte_arrays
           stepLegal hup
         rw [hupSrc, bind_ok]
         obtain ⟨_, pre1⟩ := body_prefix _ _ hup
@@ -736,7 +738,7 @@ private theorem diagnostic_attach_flat_src
         rw [hy, bind_ok]
         obtain ⟨⟨leg2, nms2⟩, _, l1Run, presRun⟩ := body_bind_ok presRun
         have l1Src := error.Diagnostic.attach_loop1_src ht.packed.base ht.extra.base
-          ht.level_args.base ht.nats.base ht.strs.base hn.base legal l1Run
+          ht.level_args.base ht.nats.base ht.strs.base ht.byte_arrays.base hn.base legal l1Run
         rw [l1Src, bind_ok]
         simp only [Aeneas.Std.uncurry_apply_pair]
         exact ⟨(body_lift_ok presRun).1, trivial⟩
@@ -809,7 +811,21 @@ theorem checker_is_whnf_flat_src
       | inl _ =>
       obtain ⟨hidden, hiddenAt, run⟩ := body_bind_lift_ok run
       rw [hiddenAt, bind_ok]
-      obtain ⟨native, nativeAt, run⟩ := body_bind_lift_ok run
+      obtain ⟨native, _, nativeRun, run⟩ := body_bind_ok run
+      obtain ⟨_, pre4⟩ := body_prefix _ _ nativeRun
+      have nativeAt : (if hidden = true then do
+            let b1 ← synthetic.Context.is_hidden_native_call ck.en.context ck.en.env n ar
+            if b1 = true then Result.ok (Sum.inl ()) else Result.ok (Sum.inr true)
+          else Result.ok (Sum.inl ())) = Result.ok native := by
+        by_cases asked : hidden = true
+        · replace nativeRun := (body_dite_pos asked).symm.trans nativeRun
+          obtain ⟨_, _, callRun, nativeRun⟩ := body_bind_ok nativeRun
+          rw [ite_eq_left asked, synthetic.Context.is_hidden_native_call_src hwf.namesWF.base legal callRun, bind_ok]
+          exact (body_lift_ok nativeRun).1
+        · replace nativeRun := (body_dite_neg asked).symm.trans nativeRun
+          rw [ite_eq_right asked]
+          exact (body_lift_ok nativeRun).1
+      replace legal := allReplies_suffix (pre4 ▸ legal)
       rw [nativeAt, bind_ok]
       cases native with
       | inr _ => exact (body_lift_ok run).1

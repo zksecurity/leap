@@ -23,7 +23,7 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.inductive.ze
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.inductive.zero_rank_scan_field_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.inductive.zero_rank_scan_field_loop1
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.inductive.zero_rank_scan_field_loop2
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.native.Closure.of_loop0_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.native.Closure.roots_loop0_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.native.bitwise_function
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.nbe.Engine.check_constant
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.nbe.Engine.check_telescope_inner_loop0_loop0

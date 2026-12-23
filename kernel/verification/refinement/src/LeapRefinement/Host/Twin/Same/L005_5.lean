@@ -4,11 +4,8 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L005_5
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L000_0
-public import LeapRefinement.Host.Twin.Same.L001_1
+public import LeapRefinement.Host.Twin.Same.L000_1
 public import LeapRefinement.Host.Twin.Same.L001_7
-public import LeapRefinement.Host.Twin.Same.L001_8
-public import LeapRefinement.Host.Twin.Same.L002_3
 public import LeapRefinement.Host.Twin.Same.L003_2
 public import LeapRefinement.Host.Twin.Same.L003_6
 public import LeapRefinement.Host.Twin.Same.L004_3
@@ -21,16 +18,16 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.Input.live_known
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.Input.new
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.Input.pooled_store
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.Input.release_checking_memory_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.Input.stage_store
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnOnceTupleShared1StrOptionU32.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.artifact.arena.Encoder.address_literal_support
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.artifact.arena.Encoder.write_term_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.artifact.arena.read_tables
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.artifact.decls.valid_universes_loop1
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.artifact.decls.validate_rules_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.artifact.decls.write_names
-derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.query.check_levels_loop0
-derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.transaction.Input.checkpoint_after_flush
-derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.transaction.Input.clear_checking_stores_for_mask
-derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.views.Input.check_quotient_bucket_loop
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L005_5

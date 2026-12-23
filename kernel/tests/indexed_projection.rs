@@ -41,6 +41,11 @@ fn projection_out_of_an_indexed_family_is_rejected() {
                     fields: 2,
                     unsafe_: false,
                 }],
+                is_impredicative: false,
+                is_k: false,
+                has_projections: false,
+                has_eta: false,
+                has_large_elim: true,
             }],
         }))
         .unwrap();

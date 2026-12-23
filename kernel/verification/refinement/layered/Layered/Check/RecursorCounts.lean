@@ -50,11 +50,11 @@ theorem CountsBelow.physical {d : env.Decl} (h : CountsBelow d) {p i m n : Usize
 
 /-- In an accepted `recursor_declarations` run, each generated recursor's parameter, index, motive and minor counts
 are at most `2 ^ 32`. -/
-theorem recursor_declarations_counts {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker} {inds : Slice inductive.Ind}
+theorem recursor_declarations_counts {scope : CheckScope} {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker} {inds : Slice inductive.Ind}
     {ctors : Slice inductive.Ctor} {shapes : Slice (alloc.vec.Vec (Option (U32 × Usize)))}
-    {recnames recps levels : Slice U32} {k : Bool} {elim : U32} {decls : alloc.vec.Vec env.Decl}
-    (h : inductive.recursor_declarations ck inds ctors shapes recnames recps levels k elim = Result.ok (.Ok decls, ck'))
-    (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
+    {recnames recps levels : Slice U32} {k has_large_elim : Bool} {elim : U32} {decls : alloc.vec.Vec env.Decl}
+    (h : inductive.recursor_declarations ck inds ctors shapes recnames recps levels k has_large_elim elim = Result.ok (.Ok decls, ck'))
+    (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
     (htys : ∀ i ∈ inds.val, i.d.ty.val < termLen ck.en.t.scope)
     {crs : List (inductive.Ctor × RawTerm × List (Option (RawTerm × Nat)))}
     (hcr : List.Forall₂ (CtorRaw ck.en.t.scope) (ctors.val.zip shapes.val) crs)

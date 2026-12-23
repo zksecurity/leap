@@ -128,6 +128,10 @@ theorem reads_rename_closedAt {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
     intro _ _ _ _ _ _ _ _ _ _ _ hrd _
     cases hrd with
     | strLit hl => rw [Expr.wkClosed_rename]; exact .strLit hl
+  | byteArrayLit s =>
+    intro _ _ _ _ _ _ _ _ _ _ _ hrd _
+    cases hrd with
+    | byteArrayLit hl => rw [Expr.wkClosed_rename]; exact .byteArrayLit hl
   | app f arg ihf iha =>
     intro d m₁ m₂ Ξ₁ Ξ₂ τ e T ⟨hfCl, haCl⟩ hΓ₁ hsub hrd hty
     cases hrd with
@@ -422,7 +426,7 @@ theorem genTerm_toTerm?_closedAt_rb :
       GenTerm.toTerm? g = some t → g.ClosedAt d → t.toOpen.ClosedAt d := by
   intro g; induction g with
   | bound i => intro t d ht hcl; cases ht; exact hcl
-  | free _ | sort _ | natLit _ | strLit _ => intro t d ht _; cases ht; trivial
+  | free _ | sort _ | natLit _ | strLit _ | byteArrayLit _ => intro t d ht _; cases ht; trivial
   | const hd us =>
     cases hd with
     | name _ => intro t d ht _; cases ht; trivial
@@ -689,7 +693,7 @@ theorem teleReads_ofTypes_ctxEquiv {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as �
 theorem genTerm_toTerm?_eq_close_of_noPriv (priv : Nat → Name) :
     ∀ {g : GenTerm}, genTermNoPriv g → GenTerm.toTerm? g = some (GenTerm.close priv g) := by
   intro g; induction g with
-  | bound _ | free _ | sort _ | natLit _ | strLit _ => intro _; rfl
+  | bound _ | free _ | sort _ | natLit _ | strLit _ | byteArrayLit _ => intro _; rfl
   | const hd us =>
     cases hd with
     | name _ => intro _; rfl
@@ -2784,7 +2788,7 @@ theorem openTerm_closedAt_mapHead {Hd₁ Hd₂ : Type} (f : Hd₁ → Hd₂) :
     ∀ {t : OpenTermH Hd₁} {d : Nat}, t.ClosedAt d → (t.mapHead f).ClosedAt d := by
   intro t; induction t with
   | bound _ => intro _ h; exact h
-  | free _ | sort _ | const _ _ | natLit _ | strLit _ => intro _ _; trivial
+  | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _ _; trivial
   | app _ _ iha ihb => intro _ ⟨ha, hb⟩; exact ⟨iha ha, ihb hb⟩
   | lam _ _ iha ihb | pi _ _ iha ihb => intro _ ⟨ha, hb⟩; exact ⟨iha ha, ihb hb⟩
   | letE _ _ _ iha ihv ihb => intro _ ⟨ha, hv, hb⟩; exact ⟨iha ha, ihv hv, ihb hb⟩

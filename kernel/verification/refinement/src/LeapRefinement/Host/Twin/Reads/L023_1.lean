@@ -4,16 +4,25 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L023_1
 public import LeapRefinement.Host.ReadsWithin
 public import LeapRefinement.Host.Twin.Reads.L016_1
+public import LeapRefinement.Host.Twin.Reads.L019_1
 public import LeapRefinement.Host.Twin.Reads.L020_0
+public import LeapRefinement.Host.Twin.Reads.L020_1
 public import LeapRefinement.Host.Twin.Reads.L022_0
-public import LeapRefinement.Host.Twin.Reads.L022_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.inductive.generate_auxiliary.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.inductive.generate_inner.closure_5.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.inductive.generate_inner.closure_5.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.inductive.generate_inner.closure_6.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.inductive.generate_inner.closure_7.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.inductive.generate_inner.closure_8.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.inductive.generate_inner.closure_9.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.inductive.package_error
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.native.Verifier.bits_lam
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.native.Verifier.holds
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.nbe.Engine.check_decl_type
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.nbe.Engine.check_decl_value
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.nbe.Engine.eval_term
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.nbe.Engine.infer_term
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L023_1

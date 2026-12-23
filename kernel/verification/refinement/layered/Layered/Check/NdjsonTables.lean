@@ -237,7 +237,8 @@ theorem indexMap_insert_ok {P : U32 → Prop} {m m' : parse.IndexMap} {i : inges
           · cases Result.ok_injective hs
             exact hS2 _ rfl
         · split at hs
-          · obtain ⟨⟨old, hm⟩, hrm, hs⟩ := bind_eq_ok hs
+          · split at hs <;> [skip; cases Result.ok_injective hs]
+            obtain ⟨⟨old, hm⟩, hrm, hs⟩ := bind_eq_ok hs
             have hsp := sparse_remove h.2.1 hrm
             have h' : IndexMapOK P { m with sparse := hm } := ⟨h.1, hsp, h.2.2⟩
             simp only [Aeneas.Std.uncurry_apply_pair] at hs

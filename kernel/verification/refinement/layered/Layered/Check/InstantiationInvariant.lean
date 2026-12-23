@@ -49,6 +49,7 @@ inductive RawLvlMap (R : U32 → U32 → Prop) : RawTerm → RawTerm → Prop wh
   | proj {n i : U32} {s s' : RawTerm} : RawLvlMap R s s' → RawLvlMap R (.proj n i s) (.proj n i s')
   | natLit {n : Nat} : RawLvlMap R (.natLit n) (.natLit n)
   | strLit {s : String} : RawLvlMap R (.strLit s) (.strLit s)
+  | byteArrayLit {bs : List UInt8} : RawLvlMap R (.byteArrayLit bs) (.byteArrayLit bs)
 
 /-- The memo map of `instantiate_levels`. -/
 abbrev InstMap := std.collections.hash.map.HashMap U32 U32 rustc_hash.FxBuildHasher alloc.alloc.Global

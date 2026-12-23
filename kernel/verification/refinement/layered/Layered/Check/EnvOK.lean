@@ -58,7 +58,7 @@ theorem env_get_opt_rows (h : EnvRows ev rows) (n : U32) :
           PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord m n
         core.option.Option.map
           (alloc.sync.AsRefArcT.as_ref.Insts.CoreOpsFunctionFnOnceTupleShared0ArcShared0T env.Decl
-            alloc.alloc.Global) o ()) = ok (rows n) := by
+            alloc.alloc.Global) o ()) = Result.ok (rows n) := by
     simp only [lift, bind_ok, alloc.sync.Arc.deref, hm]
     cases rows n <;>
       simp [core.option.Option.map, alloc.sync.AsRefArcT.as_ref.Insts.CoreOpsFunctionFnOnceTupleShared0ArcShared0T.call_once]
@@ -74,7 +74,7 @@ theorem env_get_opt_rows (h : EnvRows ev rows) (n : U32) :
       have hrow := h.dense c ds hc hd n
       simp only [bind_ok, lift]
       have hg : core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice (Option (alloc.sync.Arc env.Decl)))
-          (alloc.vec.Vec.deref ds) (UScalar.cast .Usize n) = ok (ds.val[n.val]?) := by
+          (alloc.vec.Vec.deref ds) (UScalar.cast .Usize n) = Result.ok (ds.val[n.val]?) := by
         unfold core.slice.Slice.get core.slice.index.SliceIndexUsizeSlice core.slice.index.Usize.get
         simp [alloc.vec.Vec.deref, Slice.from_val]
       rw [hg, bind_ok, ← hrow]
@@ -471,26 +471,10 @@ theorem view_nonrec_with_rows {vw : nbe.View} (table : EnvRows ev rows)
         nbe.View.nonrec_structure.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared2ArcDeclShared3Kind.call_once,
         alloc.sync.Arc.deref, lift, bind_ok, bind_tc_ok]
       cases tag : d.kind with
-      | Inductive np ni ctors rec refl nst all res idx =>
-        have length : (alloc.vec.Vec.len ctors).val = ctors.val.length := by simp [alloc.vec.Vec.len]
-        have zero : ni.val = 0 ↔ ni = 0#usize :=
-          ⟨fun h => UScalar.eq_of_val_eq h, fun h => h ▸ rfl⟩
-        have one : alloc.vec.Vec.len ctors = 1#usize ↔ ctors.val.length = 1 := by
-          rw [← length]
-          exact ⟨fun h => h ▸ rfl, fun h => UScalar.eq_of_val_eq h⟩
-        by_cases noIndices : ni.val = 0
-        · simp only [noIndices]
-          cases rec
-          · simp [NonrecRow, tag, zero.mp noIndices, one]
-            by_cases single : ctors.val.length = 1
-            · rw [ite_eq_left single, decide_eq_true single]
-            · rw [ite_eq_right single, decide_eq_false_iff_not.mpr single]
-          · simp [NonrecRow, tag]
-        · cases indices : ni.val with
-          | zero => exact (noIndices indices).elim
-          | succ m =>
-            have notZero : ni ≠ 0#usize := fun h => noIndices (zero.mpr h)
-            simp [indices, NonrecRow, tag, notZero]
+      | Inductive np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge =>
+        cases hasEta
+        · simp [NonrecRow, tag]
+        · simp [NonrecRow, tag]
       | _ => simp [NonrecRow, tag]
   · have ⟨cache, ms, cached, data, exactSlice⟩ := metadata.resolve_left empty
     have nonempty : ms.val ≠ [] := by simpa only [exactSlice] using empty
@@ -537,20 +521,22 @@ theorem engineWorld_nonrecStructure (h : EnvRows en.env rows)
   rcases hr : rows n with _ | d
   · rw [hr] at hn; exact hn.elim
   · rw [hr] at hn
-    obtain ⟨np, ctors, refl, nst, all, res, idx, hk, hl⟩ := hn
-    exact ⟨declInfo d, np, ctors, refl, nst, all, res, idx,
-      by rw [engineWorld_decl_rows h, hr]; rfl, hk, hl⟩
+    obtain ⟨np, ni, ctors, rec, nst, all, res, idx, isImp, isK, hasProj, hasLarge, hk⟩ := hn
+    exact ⟨declInfo d, np, ni, ctors, rec, nst, all, res, idx, isImp, isK, hasProj, hasLarge,
+      by rw [engineWorld_decl_rows h, hr]; rfl, hk⟩
 
 variable {ctx : synthetic.Context}
 
 theorem engineWorld_indResLevel (h : EnvOK en.t en.env ctx rows) (hw : LevelArenaWF en.t.u.levels) :
     ∀ (n : U32) (d : DeclInfo) (np ni : Usize) (ctors : alloc.vec.Vec U32)
-      (rec refl : Bool) (nst : Usize) (all : alloc.vec.Vec U32) (resLvl : U32) (idx : U32),
-      (engineWorld en).decl n = some d → d.kind = .Inductive np ni ctors rec refl nst all resLvl idx →
+      (rec : Bool) (nst : Usize) (all : alloc.vec.Vec U32) (resLvl : U32) (idx : U32)
+      (isImp isK hasProj hasEta hasLarge : Bool),
+      (engineWorld en).decl n = some d →
+      d.kind = .Inductive np ni ctors rec nst all resLvl idx isImp isK hasProj hasEta hasLarge →
       resLvl.val < arenaLen en.t.u.levels ∧ ((engineWorld en).level resLvl).isSome := by
-  intro n d np ni ctors rec refl nst all resLvl idx hd hk
+  intro n d np ni ctors rec nst all resLvl idx isImp isK hasProj hasEta hasLarge hd hk
   obtain ⟨d', hr, rfl⟩ := engineWorld_decl_some h.table hd
-  have hlt := h.resLevel n d' np ni ctors rec refl nst all resLvl idx hr hk
+  have hlt := h.resLevel n d' np ni ctors rec nst all resLvl idx isImp isK hasProj hasEta hasLarge hr hk
   obtain ⟨u, hu⟩ := lvlEval_exists hw _ resLvl rfl hlt
   exact ⟨hlt, by rw [engineWorld_level.mpr hu]; rfl⟩
 
@@ -634,13 +620,17 @@ theorem engineWorld_knownDecl (h : EnvRows en.env rows) (hK : KnownOK en.env en.
        k = en.known.char_of_nat ∧ what = toStr "Char.ofNat" ∨
        k = en.known.list ∧ what = toStr "List" ∨
        k = en.known.list_nil ∧ what = toStr "List.nil" ∨
-       k = en.known.list_cons ∧ what = toStr "List.cons") →
+       k = en.known.list_cons ∧ what = toStr "List.cons" ∨
+       k = en.known.byte_array ∧ what = toStr "ByteArray" ∨
+       k = en.known.uint8 ∧ what = toStr "UInt8" ∨
+       k = en.known.uint8_of_nat ∧ what = toStr "UInt8.ofNat" ∨
+       k = en.known.array_mk ∧ what = toStr "Array.mk") →
       nbe.Engine.impl.known en k what = Result.ok (.Ok n, en') →
       (engineWorld en).Known k n := by
   intro k what n en' hpair hkn
   have hmem : (k, what) ∈ knownSlots en.known := by
     rcases hpair with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ <;> simp [knownSlots]
+      ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> simp [knownSlots]
   obtain ⟨rfl, d, hr⟩ := engine_known_rows h (hK k what hmem) hkn
   exact ⟨rfl, by rw [engineWorld_decl_rows h, hr]; rfl⟩
 

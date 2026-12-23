@@ -1,5 +1,5 @@
 import LeapRefinement.Host.PureRun
-import LeapRefinement.Host.Twin.Bodies.L015_0
+import LeapRefinement.Host.Twin.Bodies.L016_1
 import Layered.Nbe.Physical.Contracts
 
 /-!
@@ -68,7 +68,7 @@ theorem eval_leaf_step {W : World} {fs : Proof.Core.Functions}
   intro G Δ en en' env1 e p σ r hinv hrep _hbel hallow hpat h
   core_opaque dsimp only [Proof.Core.eval_leaf.body] at h
   obtain ⟨vw, hvw, hpAt⟩ := hpat
-  obtain ⟨nd, hndW, _, hF, hS, hC, _, _, _, _, _, hN, hStr⟩ := hinv.world.packed vw e p hvw hpAt
+  obtain ⟨nd, hndW, _, hF, hS, hC, _, _, _, _, _, hN, hBa, hStr⟩ := hinv.world.packed vw e p hvw hpAt
   obtain ⟨pk, hpk, h⟩ := bind_eq_ok h
   have hpkEq : pk = p.kind := (Result.ok_injective hpk).symm
   subst hpkEq
@@ -274,22 +274,40 @@ theorem eval_leaf_step {W : World} {fs : Proof.Core.Functions}
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     obtain ⟨G1, a, hp1, hr1, hcases, hGv1⟩ := hinv.of_literal (.inl ⟨k, hndW⟩) hlit
     have ha : a = .nat k.val := by
-      rcases hcases with ⟨k', hn', ha'⟩ | ⟨_, hn', _⟩
+      rcases hcases with ⟨k', hn', ha'⟩ | ⟨_, hn', _⟩ | ⟨_, hn', _⟩
       · rw [hndW] at hn'; cases hn'; exact ha'
+      · rw [hndW] at hn'; cases hn'
       · rw [hndW] at hn'; cases hn'
     subst ha
     refine ⟨G1, hp1, .nat k.val, hr1, fun _ _ => .nat,
       by rw [hGv1]; exact LocalOrigin.Refines.independent _, ?_⟩
     intro Δ' _ _
     exact .nat hndW
+  | ByteArray =>
+    rw [hkd] at h; dsimp only at h
+    obtain ⟨bs, hndEq, _⟩ := hBa hkd; subst hndEq
+    obtain ⟨⟨v1, self1⟩, hlit, h⟩ := bind_eq_ok h
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+    obtain ⟨G1, a, hp1, hr1, hcases, hGv1⟩ := hinv.of_literal (.inr (.inl ⟨bs, hndW⟩)) hlit
+    have ha : a = .byteArray (bs.val.map fun b => UInt8.ofNat b.val) := by
+      rcases hcases with ⟨_, hn', _⟩ | ⟨bs', hn', ha'⟩ | ⟨_, hn', _⟩
+      · rw [hndW] at hn'; cases hn'
+      · rw [hndW] at hn'; cases hn'; exact ha'
+      · rw [hndW] at hn'; cases hn'
+    subst ha
+    refine ⟨G1, hp1, .byteArray (bs.val.map fun b => UInt8.ofNat b.val), hr1, fun _ _ => .byteArray,
+      by rw [hGv1]; exact LocalOrigin.Refines.independent _, ?_⟩
+    intro Δ' _ _
+    exact .byteArray hndW
   | Str =>
     rw [hkd] at h; dsimp only at h
     obtain ⟨s, hndEq, _⟩ := hStr hkd; subst hndEq
     obtain ⟨⟨v1, self1⟩, hlit, h⟩ := bind_eq_ok h
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-    obtain ⟨G1, a, hp1, hr1, hcases, hGv1⟩ := hinv.of_literal (.inr ⟨s, hndW⟩) hlit
+    obtain ⟨G1, a, hp1, hr1, hcases, hGv1⟩ := hinv.of_literal (.inr (.inr ⟨s, hndW⟩)) hlit
     have ha : a = .str e := by
-      rcases hcases with ⟨_, hn', _⟩ | ⟨_, hn', ha'⟩
+      rcases hcases with ⟨_, hn', _⟩ | ⟨_, hn', _⟩ | ⟨_, hn', ha'⟩
+      · rw [hndW] at hn'; cases hn'
       · rw [hndW] at hn'; cases hn'
       · exact ha'
     subst ha
@@ -357,7 +375,7 @@ theorem eval_leaf_stepP {W : World} {cl : PureClosures} {own : Option InputId}
   dsimp only [evalLeafMember] at h
   rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.eval_leaf.member.eq_body] at h
   obtain ⟨vw, hvw, hpAt⟩ := hpat
-  obtain ⟨nd, hndW, _, hF, hS, hC, _, _, _, _, _, hN, hStr⟩ := hinv.world.packed vw e p hvw hpAt
+  obtain ⟨nd, hndW, _, hF, hS, hC, _, _, _, _, _, hN, hBa, hStr⟩ := hinv.world.packed vw e p hvw hpAt
   obtain ⟨pk, hpk, h⟩ := bind_lift_ok h
   have hpkEq : pk = p.kind := (Result.ok_injective hpk).symm
   subst hpkEq
@@ -598,14 +616,33 @@ theorem eval_leaf_stepP {W : World} {cl : PureClosures} {own : Option InputId}
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     obtain ⟨G1, a, hp1, hr1, hcases, hGv1⟩ := hinv.of_literal (.inl ⟨k, hndW⟩) hlit
     have ha : a = .nat k.val := by
-      rcases hcases with ⟨k', hn', ha'⟩ | ⟨_, hn', _⟩
+      rcases hcases with ⟨k', hn', ha'⟩ | ⟨_, hn', _⟩ | ⟨_, hn', _⟩
       · rw [hndW] at hn'; cases hn'; exact ha'
+      · rw [hndW] at hn'; cases hn'
       · rw [hndW] at hn'; cases hn'
     subst ha
     refine ⟨G1, hp1, .nat k.val, hr1, fun _ _ => .nat,
       by rw [hGv1]; exact LocalOrigin.Refines.independent _, ?_⟩
     intro Δ' _ _
     exact .nat hndW
+  | ByteArray =>
+    rw [hkd] at h; dsimp only at h
+    obtain ⟨bs, hndEq, _⟩ := hBa hkd; subst hndEq
+    obtain ⟨⟨v1, self1⟩, _, hlitT, h⟩ := bind_body_ok h
+    have hlit := hLiteral hinv hlitT hleg
+    obtain ⟨h, -⟩ := MBody.evalWith_lift_ok h
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+    obtain ⟨G1, a, hp1, hr1, hcases, hGv1⟩ := hinv.of_literal (.inr (.inl ⟨bs, hndW⟩)) hlit
+    have ha : a = .byteArray (bs.val.map fun b => UInt8.ofNat b.val) := by
+      rcases hcases with ⟨_, hn', _⟩ | ⟨bs', hn', ha'⟩ | ⟨_, hn', _⟩
+      · rw [hndW] at hn'; cases hn'
+      · rw [hndW] at hn'; cases hn'; exact ha'
+      · rw [hndW] at hn'; cases hn'
+    subst ha
+    refine ⟨G1, hp1, .byteArray (bs.val.map fun b => UInt8.ofNat b.val), hr1, fun _ _ => .byteArray,
+      by rw [hGv1]; exact LocalOrigin.Refines.independent _, ?_⟩
+    intro Δ' _ _
+    exact .byteArray hndW
   | Str =>
     rw [hkd] at h; dsimp only at h
     obtain ⟨s, hndEq, _⟩ := hStr hkd; subst hndEq
@@ -613,9 +650,10 @@ theorem eval_leaf_stepP {W : World} {cl : PureClosures} {own : Option InputId}
     have hlit := hLiteral hinv hlitT hleg
     obtain ⟨h, -⟩ := MBody.evalWith_lift_ok h
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-    obtain ⟨G1, a, hp1, hr1, hcases, hGv1⟩ := hinv.of_literal (.inr ⟨s, hndW⟩) hlit
+    obtain ⟨G1, a, hp1, hr1, hcases, hGv1⟩ := hinv.of_literal (.inr (.inr ⟨s, hndW⟩)) hlit
     have ha : a = .str e := by
-      rcases hcases with ⟨_, hn', _⟩ | ⟨_, hn', ha'⟩
+      rcases hcases with ⟨_, hn', _⟩ | ⟨_, hn', _⟩ | ⟨_, hn', ha'⟩
+      · rw [hndW] at hn'; cases hn'
       · rw [hndW] at hn'; cases hn'
       · exact ha'
     subst ha

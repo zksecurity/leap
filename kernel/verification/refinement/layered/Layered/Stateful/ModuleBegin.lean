@@ -283,7 +283,7 @@ private theorem repM_of_views_change_marks {s : parse.Input} {mv' : parse.views.
     { hrep.packed with
       bounded := ⟨hrep.packed.bounded.packed, hrep.packed.bounded.extra,
         hrep.packed.bounded.levelArgs, hrep.packed.bounded.wideMasks,
-        hrep.packed.bounded.nats, hrep.packed.bounded.strs,
+        hrep.packed.bounded.nats, hrep.packed.bounded.strs, hrep.packed.bounded.byteArrays,
         hrep.packed.bounded.freeBounds, hrep.packed.bounded.levels,
         hrep.packed.bounded.names, hrep.packed.bounded.nameKeys⟩
       unleased := hrep.packed.unleased
@@ -328,12 +328,12 @@ private theorem repM_of_views_change_marks {s : parse.Input} {mv' : parse.views.
       pool := hpool
       poolPhys := hrep.caches.poolPhys
       entry := hentry
-      literals := ⟨hrep.caches.literals.cached, hrep.caches.literals.memo⟩
-      stringPackageSafe :=
+      literals := ⟨hrep.caches.literals.cached, hrep.caches.literals.cachedBytes, hrep.caches.literals.memo⟩
+      literalPackagesSafe := fun pkg =>
         ⟨fun hsp0 nm hnm => by
-          obtain ⟨text, h, d, hst, hcell, hsp1, hdecl, huns, hpart0, hdn⟩ := hrep.caches.stringPackageSafe.1 hsp0 nm hnm
+          obtain ⟨text, h, d, hst, hcell, hsp1, hdecl, huns, hpart0, hdn⟩ := (hrep.caches.literalPackagesSafe pkg).1 hsp0 nm hnm
           exact ⟨text, h, d, hst, hcell, (hspell text).trans hsp1, hdecl, huns, hpart0, hdn.mono hExtF⟩,
-         fun e x hdm htc => hrep.caches.stringPackageSafe.2 e x hdm htc⟩
+         fun e x hdm htc => (hrep.caches.literalPackagesSafe pkg).2 e x hdm htc⟩
       natLitVisible := hrep.caches.natLitVisible.of_transport (ArenaExtends.refl _) (fun _ h => h)
         (fun _ _ _ hc => hc) (fun _ d hd => ⟨d, hd⟩)
         (fun x _ _ hv => by
@@ -807,18 +807,18 @@ private theorem base_append_name_src {base : storage.Base (alloc.sync.Arc Str)}
 private theorem arena_freeze_name_src {o : Option InputId} {a : verified_arena.Arena (alloc.sync.Arc Str)}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena (alloc.sync.Arc Str)}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i2003829803.LeapRefinement.Host.Twin.Bodies.L000_0 a
+    (run : let b := Twin.Body.Kernel.verified_arena.Arena.freeze.i2003829803.LeapRefinement.Host.Twin.Bodies.L000_1 a
       b.eval b.entry q = .ok (out, rest)) :
     verified_arena.Arena.freeze a = .ok out := by
-  replay_arena_freeze_packed .nameBase with base_append_name_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i2003829803.LeapRefinement.Host.Twin.Bodies.L000_0.eq_body
+  replay_arena_freeze_packed .nameBase with base_append_name_src using Twin.Body.Kernel.verified_arena.Arena.freeze.i2003829803.LeapRefinement.Host.Twin.Bodies.L000_1.eq_body
 
 private theorem base_append_name_key_src {base : storage.Base env.NameKey}
     {tail : alloc.vec.Vec env.NameKey} {q rest : Cursor pureSignature}
     {out : storage.Base env.NameKey × alloc.vec.Vec env.NameKey}
-    (run : let b := Twin.Body.Kernel.storage.Base.append.i1654680587.LeapRefinement.Host.Twin.Bodies.L000_0 base tail
+    (run : let b := Twin.Body.Kernel.storage.Base.append.i1654680587.LeapRefinement.Host.Twin.Bodies.L000_1 base tail
       b.eval b.entry q = .ok (out, rest)) :
     storage.Base.append base tail = .ok out := by
-  replay_base_append_packed .nameKey using Twin.Body.Kernel.storage.Base.append.i1654680587.LeapRefinement.Host.Twin.Bodies.L000_0.eq_body
+  replay_base_append_packed .nameKey using Twin.Body.Kernel.storage.Base.append.i1654680587.LeapRefinement.Host.Twin.Bodies.L000_1.eq_body
 
 private theorem arena_freeze_name_key_src {o : Option InputId} {a : verified_arena.Arena env.NameKey}
     {q rest : Cursor pureSignature} {out : Bool × verified_arena.Arena env.NameKey}
@@ -1175,8 +1175,7 @@ theorem rollback_body_packed_src_after_one {o : Option InputId} {used rest : Cur
   have old := hmkIn.packed.terms.phys
   obtain ⟨frozenTerms, _, frozenValues, frozenLevels, _⟩ :=
     terms_freeze_phys_frame hp.terms.phys hp.termNames hfz
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, frozenBase, _, _, _, _, _⟩ :=
-    terms_freeze_backing hfz
+  have frozenBase := baseLenKept (terms_freeze_backing hfz)
   have hbound : tf.scope.base_len.val ≤ termLen smIn.inpC.t.scope := by
     rw [frozenBase, hm.savedBaseLen smIn List.mem_cons_self]
     exact old.store.terms.freeBounds.baseLen
@@ -1247,7 +1246,7 @@ theorem rollback_arenas_extend {s out : parse.Input} {k : Model.KM} {ctr : Nat}
     exact TermsPrefix.of_arenasEq (hpw.2.2 _ hmem s.t (by simp)) hfzArenas hfzLvls
   have hbl : tf.scope.base_len.val ≤ termLen sm.inpC.t.scope := by
     have h1 := hm.savedBaseLen sm List.mem_cons_self
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hblEq, _⟩ := terms_freeze_backing hfz
+    have hblEq := baseLenKept (terms_freeze_backing hfz)
     rw [hblEq, h1]; exact hmk.packed.terms.phys.store.terms.freeBounds.baseLen
   obtain ⟨hrwPhys, _, hrwArenas, hrwLvls⟩ :=
     terms_rewind_phys_frame hmk.packed.terms.phys hmk.packed.termNames hfzPhys hpreT hbl hmk.terms hrw
@@ -1274,7 +1273,8 @@ theorem rollback_arenas_extend {s out : parse.Input} {k : Model.KM} {ctr : Nat}
       fun i _ h => by rw [arenaCell_eq_vals hmkSt.level_args] at h; rw [arenaCell_eq_vals houtSt.level_args, hrwArenas.level_args]; exact h,
       fun i _ h => by rw [arenaCell_eq_vals hmkSt.wide_masks] at h; rw [arenaCell_eq_vals houtSt.wide_masks, hrwArenas.wide_masks]; exact h,
       fun i _ h => by rw [arenaCell_eq_vals hmkSt.nats] at h; rw [arenaCell_eq_vals houtSt.nats, hrwArenas.nats]; exact h,
-      fun i _ h => by rw [arenaCell_eq_vals hmkSt.strs] at h; rw [arenaCell_eq_vals houtSt.strs, hrwArenas.strs]; exact h⟩,
+      fun i _ h => by rw [arenaCell_eq_vals hmkSt.strs] at h; rw [arenaCell_eq_vals houtSt.strs, hrwArenas.strs]; exact h,
+      fun i _ h => by rw [arenaCell_eq_vals hmkSt.byte_arrays] at h; rw [arenaCell_eq_vals houtSt.byte_arrays, hrwArenas.byte_arrays]; exact h⟩,
      fun i _ h => by rw [arenaCell_eq_vals hmk.packed.terms.phys.levels.mem] at h; rw [arenaCell_eq_vals hrwPhys.levels.mem, hrwLvls]; exact h,
      fun i _ h => by rw [arenaCell_eq_vals hst.1] at h; rw [arenaCell_eq_vals hOutNWF, hnmEq]; exact h,
      fun i _ h => by rw [arenaCell_eq_vals hst.2.1] at h; rw [arenaCell_eq_vals hOutKWF, hnkEq]; exact h⟩
@@ -1286,7 +1286,8 @@ theorem rollback_arenas_extend {s out : parse.Input} {k : Model.KM} {ctr : Nat}
       fun i _ h => by rw [arenaCell_eq_vals houtSt.level_args, hrwArenas.level_args] at h; rw [arenaCell_eq_vals hmkSt.level_args]; exact h,
       fun i _ h => by rw [arenaCell_eq_vals houtSt.wide_masks, hrwArenas.wide_masks] at h; rw [arenaCell_eq_vals hmkSt.wide_masks]; exact h,
       fun i _ h => by rw [arenaCell_eq_vals houtSt.nats, hrwArenas.nats] at h; rw [arenaCell_eq_vals hmkSt.nats]; exact h,
-      fun i _ h => by rw [arenaCell_eq_vals houtSt.strs, hrwArenas.strs] at h; rw [arenaCell_eq_vals hmkSt.strs]; exact h⟩,
+      fun i _ h => by rw [arenaCell_eq_vals houtSt.strs, hrwArenas.strs] at h; rw [arenaCell_eq_vals hmkSt.strs]; exact h,
+      fun i _ h => by rw [arenaCell_eq_vals houtSt.byte_arrays, hrwArenas.byte_arrays] at h; rw [arenaCell_eq_vals hmkSt.byte_arrays]; exact h⟩,
      fun i _ h => by rw [arenaCell_eq_vals hrwPhys.levels.mem, hrwLvls] at h; rw [arenaCell_eq_vals hmk.packed.terms.phys.levels.mem]; exact h,
      fun i _ h => by rw [arenaCell_eq_vals hOutNWF, hnmEq] at h; rw [arenaCell_eq_vals hst.1]; exact h,
      fun i _ h => by rw [arenaCell_eq_vals hOutKWF, hnkEq] at h; rw [arenaCell_eq_vals hst.2.1]; exact h⟩
@@ -1541,10 +1542,10 @@ theorem rollback_session_exact {blake3 : List UInt8 → Model.Digest}
         simpa [rollbackModel, hkm, List.take_take, Nat.min_eq_left hle0] using h0 }
   have htermBase : out.t.scope.base_len = s.t.scope.base_len :=
     (terms_rewind_backing hrw).1.trans (by
-      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, len, _⟩ := terms_freeze_backing hfz; exact len)
+      have len := baseLenKept (terms_freeze_backing hfz); exact len)
   have htermHints : out.t.scope.hints.packed = s.t.scope.hints.packed :=
     (terms_rewind_backing hrw).2.1.trans (by
-      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hints, _⟩ := terms_freeze_backing hfz; exact hints)
+      have hints := packedHintsKept (terms_freeze_backing hfz); exact hints)
   have hmarksNew : RepMarksM out (rollbackModel k mk ms) ⟨g'.rows, srest⟩ ctrNew :=
     { mark := fun i m hget => by
         have h0 := hm.mark (i + 1) m hget
@@ -1686,7 +1687,7 @@ theorem rollback_session_exact {blake3 : List UInt8 → Model.Digest}
      hmarksNew,
      ⟨hrepOut.caches.cached, hrepOut.caches.packageHolder, hrepOut.caches.baseHolder,
       hrepOut.caches.pool, hrepOut.caches.poolPhys, hrepOut.caches.entry, hrepOut.caches.literals,
-      hrepOut.caches.stringPackageSafe, hrepOut.caches.natLitVisible, hrepOut.caches.declsClosed, hrepOut.caches.fingerprints,
+      hrepOut.caches.literalPackagesSafe, hrepOut.caches.natLitVisible, hrepOut.caches.declsClosed, hrepOut.caches.fingerprints,
       hrepOut.caches.constant⟩,
      ⟨fun job hj => by simp [hjobs] at hj, hrepOut.jobs.gens, hrepOut.jobs.gensCached,
       ⟨by simpa [hjobs] using hrepOut.jobs.model.lenEq, fun j hj => by simp [hjobs] at hj⟩⟩,
@@ -1789,7 +1790,7 @@ private theorem prop_cheap_loop0_packed_src {t : term.Terms} {e : U32}
   | Let _ _ _ => exact (MBody.evalWith_lift_ok hrun).1
   | Proj _ _ _ => exact (MBody.evalWith_lift_ok hrun).1
   | Nat => exact (MBody.evalWith_lift_ok hrun).1
-  | Str => exact (MBody.evalWith_lift_ok hrun).1
+  | Str | ByteArray => exact (MBody.evalWith_lift_ok hrun).1
 
 private theorem prop_cheap_loop1_packed_src {t : term.Terms} {e : U32} {args : Usize}
     {own : Option InputId} {q rest : Cursor pureSignature} {r : U32 × Usize}
@@ -1834,7 +1835,7 @@ private theorem prop_cheap_loop1_packed_src {t : term.Terms} {e : U32} {args : U
   | Let _ _ _ => exact (MBody.evalWith_lift_ok hrun).1
   | Proj _ _ _ => exact (MBody.evalWith_lift_ok hrun).1
   | Nat => exact (MBody.evalWith_lift_ok hrun).1
-  | Str => exact (MBody.evalWith_lift_ok hrun).1
+  | Str | ByteArray => exact (MBody.evalWith_lift_ok hrun).1
 
 private theorem prop_cheap_loop2_packed_src {t : term.Terms} {args : Usize} {p : U32}
     {own : Option InputId} {q rest : Cursor pureSignature} {r : Unit ⊕ U32}
@@ -1881,7 +1882,7 @@ private theorem prop_cheap_loop2_packed_src {t : term.Terms} {args : Usize} {p :
     | Let _ _ _ => exact (MBody.evalWith_lift_ok hrun).1
     | Proj _ _ _ => exact (MBody.evalWith_lift_ok hrun).1
     | Nat => exact (MBody.evalWith_lift_ok hrun).1
-    | Str => exact (MBody.evalWith_lift_ok hrun).1
+    | Str | ByteArray => exact (MBody.evalWith_lift_ok hrun).1
   · rw [dite_eq_right hgt] at hrun; rw [ite_eq_right hgt]
     exact (MBody.evalWith_lift_ok hrun).1
 
@@ -1946,11 +1947,13 @@ private theorem prop_cheap_packed_src {t : term.Terms} {ev : env.Environment} {t
   | Proj _ _ _ => exact (body_lift_ok h).1
   | Nat => exact (body_lift_ok h).1
   | Str => exact (body_lift_ok h).1
+  | ByteArray => exact (body_lift_ok h).1
 
 private theorem subsumes_packed_src {mask : Option (alloc.sync.Arc synthetic.OpaqueMask)} {t : term.Terms} {ev : env.Environment} {a b : U32}
     {own : Option InputId} {q rest : Cursor pureSignature} {res : Bool}
     (hwP : ArenaWF t.scope.packed) (hwE : ArenaWF t.scope.extra)
     (hwLA : ArenaWF t.scope.level_args) (hwN : ArenaWF t.scope.nats) (hwS : ArenaWF t.scope.strs)
+    (hwBytes : ArenaWF t.scope.byte_arrays)
     (hfmD : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (hnames : ArenaWF ev.names)
@@ -1982,7 +1985,7 @@ private theorem subsumes_packed_src {mask : Option (alloc.sync.Arc synthetic.Opa
       · replace h := (body_dite_neg h2).symm.trans h
         rw [ite_eq_right h2]
         obtain ⟨b3, mid3, hss, h⟩ := body_bind_ok h
-        have hss' := Leap.Host.Transfer.term.Terms.same_structure_src hwP hwE hwLA hwN hwS hq2 hss
+        have hss' := Leap.Host.Transfer.term.Terms.same_structure_src hwP hwE hwLA hwN hwS hwBytes hq2 hss
         have hq3 := cursor_after hq2 hss
         rw [hss', bind_ok]
         by_cases h3 : b3 = true
@@ -2525,6 +2528,7 @@ private theorem select_loop_packed_src
     {r : core.result.Result (Option U32) (error_ast.Error error.Diagnostic) × Option (alloc.vec.Vec Usize)}
     (hwP : ArenaWF t.scope.packed) (hwE : ArenaWF t.scope.extra)
     (hwLA : ArenaWF t.scope.level_args) (hwN : ArenaWF t.scope.nats) (hwS : ArenaWF t.scope.strs)
+    (hwBytes : ArenaWF t.scope.byte_arrays)
     (hfmD : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (hnames : ArenaWF ev.names)
@@ -2571,13 +2575,13 @@ private theorem select_loop_packed_src
       | some prev =>
         dsimp only at hrun ⊢
         obtain ⟨b1, mid2, hs1, hrun⟩ := bind_body_ok hrun
-        have hs1' := subsumes_packed_src hwP hwE hwLA hwN hwS hfmD hnames hq1 hs1
+        have hs1' := subsumes_packed_src hwP hwE hwLA hwN hwS hwBytes hfmD hnames hq1 hs1
         have hq2 := cursor_after hq1 hs1
         rw [hmask, hs1', bind_ok]
         by_cases hb1 : b1 = true
         · rw [dite_eq_left hb1] at hrun; rw [ite_eq_left hb1]
           obtain ⟨b2, mid3, hs2, hrun⟩ := bind_body_ok hrun
-          have hs2' := subsumes_packed_src hwP hwE hwLA hwN hwS hfmD hnames hq2 hs2
+          have hs2' := subsumes_packed_src hwP hwE hwLA hwN hwS hwBytes hfmD hnames hq2 hs2
           have hq3 := cursor_after hq2 hs2
           rw [hs2', bind_ok]
           by_cases hb2 : b2 = true
@@ -2619,7 +2623,7 @@ private theorem select_loop_packed_src
             exact (hcall () _ _ _ _ (MBody.evalWith_call_ok hrun)).2 rfl rfl rfl hq3
         · rw [dite_eq_right hb1] at hrun; rw [ite_eq_right hb1]
           obtain ⟨b2, mid3, hs2, hrun⟩ := bind_body_ok hrun
-          have hs2' := subsumes_packed_src hwP hwE hwLA hwN hwS hfmD hnames hq2 hs2
+          have hs2' := subsumes_packed_src hwP hwE hwLA hwN hwS hwBytes hfmD hnames hq2 hs2
           have hq3 := cursor_after hq2 hs2
           rw [hs2', bind_ok]
           by_cases hb2 : b2 = true
@@ -2649,6 +2653,7 @@ private theorem select_packed_src
     {r : core.result.Result (Option U32) (error_ast.Error error.Diagnostic) × Option (alloc.vec.Vec Usize)}
     (hwP : ArenaWF t.scope.packed) (hwE : ArenaWF t.scope.extra)
     (hwLA : ArenaWF t.scope.level_args) (hwN : ArenaWF t.scope.nats) (hwS : ArenaWF t.scope.strs)
+    (hwBytes : ArenaWF t.scope.byte_arrays)
     (hfmD : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (hnames : ArenaWF ev.names)
@@ -2669,7 +2674,7 @@ private theorem select_packed_src
   have hcp' := mapIndex_panic_PairU32VecU32 hq hcp
   have hq1 := cursor_after hq hcp
   rw [hcp', bind_ok]
-  exact select_loop_packed_src hwP hwE hwLA hwN hwS hfmD hnames hn hc hcur hown hclo hnm hpar hmask hq1 h
+  exact select_loop_packed_src hwP hwE hwLA hwN hwS hwBytes hfmD hnames hn hc hcur hown hclo hnm hpar hmask hq1 h
 
 private def ghostSelectAllRes (ordG : storage.Map (alloc.sync.Arc Str) U32)
     (w : (core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.views.ModuleViews) ⊕
@@ -2696,6 +2701,7 @@ private theorem select_all_loop_ghost_src
          (parse.views.ModuleViews × storage.Map U32 U32)}
     (hwP : ArenaWF t.scope.packed) (hwE : ArenaWF t.scope.extra)
     (hwLA : ArenaWF t.scope.level_args) (hwN : ArenaWF t.scope.nats) (hwS : ArenaWF t.scope.strs)
+    (hwBytes : ArenaWF t.scope.byte_arrays)
     (hfmD : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (hnames : ArenaWF ev.names)
@@ -2743,7 +2749,7 @@ private theorem select_all_loop_ghost_src
     obtain ⟨⟨rSel, rks1⟩, mid2, hsel, hrun⟩ := bind_body_ok hrun
     have hselGhost : parse.views.ModuleViews.select { self with ordinals_by_name := ordG } t ev disp rks0 =
         .ok (rSel, rks1) :=
-      select_packed_src hwP hwE hwLA hwN hwS hfmD hnames hn hc rfl rfl rfl rfl rfl rfl rfl hq1 hsel
+      select_packed_src hwP hwE hwLA hwN hwS hwBytes hfmD hnames hn hc rfl rfl rfl rfl rfl rfl rfl hq1 hsel
     have hq2 := cursor_after hq1 hsel
     cases rSel with
     | Err e =>
@@ -2800,6 +2806,7 @@ private theorem select_all_ghost_src
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     (hwP : ArenaWF t.scope.packed) (hwE : ArenaWF t.scope.extra)
     (hwLA : ArenaWF t.scope.level_args) (hwN : ArenaWF t.scope.nats) (hwS : ArenaWF t.scope.strs)
+    (hwBytes : ArenaWF t.scope.byte_arrays)
     (hfmD : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (hnames : ArenaWF ev.names)
@@ -2816,7 +2823,7 @@ private theorem select_all_ghost_src
   rw [Twin.Body.Kernel.parse.views.ModuleViews.select_all.eq_body] at h
   obtain ⟨loc0, hloc0, h⟩ := body_bind_lift_ok h
   obtain ⟨sRes, _, hloop, h⟩ := body_bind_ok h
-  have hspec0 := select_all_loop_ghost_src (ordG := ordG) hwP hwE hwLA hwN hwS hfmD hnames hn hc hrepFlat hq hloop
+  have hspec0 := select_all_loop_ghost_src (ordG := ordG) hwP hwE hwLA hwN hwS hwBytes hfmD hnames hn hc hrepFlat hq hloop
   have htail := (body_lift_ok h).1
   refine ⟨?_, ?_, ?_⟩
   · cases sRes with
@@ -2886,6 +2893,7 @@ private theorem rollback_views_packed_src {own : Option InputId} {q rest : Curso
     (hmRep : mark.repeated = saved.repeated.len)
     (hwP : ArenaWF t.scope.packed) (hwE : ArenaWF t.scope.extra)
     (hwLA : ArenaWF t.scope.level_args) (hwN : ArenaWF t.scope.nats) (hwS : ArenaWF t.scope.strs)
+    (hwBytes : ArenaWF t.scope.byte_arrays)
     (hfmD : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (hnames : ArenaWF ev.names)
@@ -2931,7 +2939,7 @@ private theorem rollback_views_packed_src {own : Option InputId} {q rest : Curso
     have run' := (body_dite_pos hcur).symm.trans run
     obtain ⟨⟨rSel, outSel⟩, _, hselRun, run'⟩ := body_bind_ok run'
     have hselSpec := select_all_ghost_src (ordG := cleared.ordinals_by_name)
-      hwP hwE hwLA hwN hwS hfmD hnames (hclNam ▸ hn) (hclClo ▸ hc) (hclRep ▸ hrepFlat) hq hselRun
+      hwP hwE hwLA hwN hwS hwBytes hfmD hnames (hclNam ▸ hn) (hclClo ▸ hc) (hclRep ▸ hrepFlat) hq hselRun
     have hselSrc : parse.views.ModuleViews.select_all cleared t ev = .ok (rSel, outSel) := by
       have hclEq : { cleared with ordinals_by_name := cleared.ordinals_by_name } = cleared := by
         cases cleared; rfl
@@ -3011,7 +3019,7 @@ theorem rollback_body_packed_src {o : Option InputId} {used rest : Cursor pureSi
       exact (hpw.2.2 _ hmem s.t (by simp)).trans
         (TermsPrefix.of_arenasEq (Layered.Check.TermsPrefix.refl s.t) hfrozenPre.1 hfrozenPre.2.1)
     have hbaseFrozen : frozen.scope.base_len = s.t.scope.base_len := by
-      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, len, _⟩ := terms_freeze_backing frozenSource
+      have len := baseLenKept (terms_freeze_backing frozenSource)
       exact len
     have hbl : frozen.scope.base_len.val ≤ termLen m.inpC.t.scope := by
       rw [hbaseFrozen]
@@ -3091,7 +3099,7 @@ theorem rollback_body_packed_src {o : Option InputId} {used rest : Cursor pureSi
     obtain ⟨viewsSource, hcloEq, hlocFlat⟩ :=
       rollback_views_packed_src hvp hmk0.viewsMark.1 hmk0.viewsMark.2.2.1
         (hscratchT ▸ hts.packed) (hscratchT ▸ hts.extra) (hscratchT ▸ hts.level_args)
-        (hscratchT ▸ hts.nats) (hscratchT ▸ hts.strs)
+        (hscratchT ▸ hts.nats) (hscratchT ▸ hts.strs) (hscratchT ▸ hts.byte_arrays)
         (fun fm hfm => hfmD _ rfl fm hfm) hwfNamesEv
         hmv0.viewsBases.1 hmv0.viewsBases.2 hmv0.repeatedFlatOK legal rollViews
     have legal := cursor_after legal rollViews
@@ -4159,7 +4167,7 @@ private theorem refresh_context_loop_congr_ord_rep
     (ordG : storage.Map (alloc.sync.Arc Str) U32) (repG : storage.Base U32)
     (s : parse.Input) :
     ∀ (iter : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter Str))
-      (names out : Array (Option U32) 25#usize),
+      (names out : Array (Option U32) 31#usize),
       parse.views.Input.refresh_context_loop iter s names = .ok out →
       refreshCtxLoopAlias iter
         { s with views := { s.views with ordinals_by_name := ordG, repeated := repG } } names = .ok out := by
@@ -4198,7 +4206,7 @@ private theorem refresh_context_congr_ord_rep
   obtain ⟨names1, hloop, hcall⟩ := bind_eq_ok hcall
   have hloop' : parse.views.Input.refresh_context_loop iter
       { s with views := { s.views with ordinals_by_name := ordG, repeated := repG } }
-      (Array.repeat 25#usize none) = .ok names1 :=
+      (Array.repeat 31#usize none) = .ok names1 :=
     refresh_context_loop_congr_ord_rep ordG repG s iter _ names1 hloop
   rw [hsl, bind_ok, hit0, bind_ok, hiter, bind_ok, hloop', bind_ok]
   simp only [lift, bind_ok, Layered.Check.refreshed_mask_eq] at hcall ⊢
@@ -4387,7 +4395,7 @@ private theorem repM_build_ghost {s : parse.Input} {k : Model.KM} {g : RepGhost}
             { hok0.packed with
               bounded := ⟨hok0.packed.bounded.packed, hok0.packed.bounded.extra,
                 hok0.packed.bounded.levelArgs, hok0.packed.bounded.wideMasks,
-                hok0.packed.bounded.nats, hok0.packed.bounded.strs,
+                hok0.packed.bounded.nats, hok0.packed.bounded.strs, hok0.packed.bounded.byteArrays,
                 hok0.packed.bounded.freeBounds, hok0.packed.bounded.levels,
                 hok0.packed.bounded.names, hok0.packed.bounded.nameKeys⟩
               unleased := hok0.packed.unleased
@@ -4397,15 +4405,15 @@ private theorem repM_build_ghost {s : parse.Input} {k : Model.KM} {g : RepGhost}
               ownerMapOK := hok0.packed.ownerMapOK }
           live := hok0.live
           entry := hok0.entry
-          literals := ⟨hok0.literals.cached, hok0.literals.memo⟩
-          stringPackageSafe :=
+          literals := ⟨hok0.literals.cached, hok0.literals.cachedBytes, hok0.literals.memo⟩
+          literalPackagesSafe := fun pkg =>
             ⟨fun hsp0 nm hnm => by
-              obtain ⟨text, h, d, hst, hcell, hsp1, hdecl, huns, hpart0, hdn⟩ := hok0.stringPackageSafe.1 hsp0 nm hnm
+              obtain ⟨text, h, d, hst, hcell, hsp1, hdecl, huns, hpart0, hdn⟩ := (hok0.literalPackagesSafe pkg).1 hsp0 nm hnm
               exact ⟨text, h, d, hst, hcell,
                 by simpa only [mkGhostMark, parse.views.Input.spelling, parse.views.Input.visible_constant,
                   parse.views.ModuleViews.visible, parse.views.ModuleViews.includes] using hsp1,
                 hdecl, huns, hpart0, hdn⟩,
-             hok0.stringPackageSafe.2⟩
+             (hok0.literalPackagesSafe pkg).2⟩
           natLitVisible := hok0.natLitVisible
           idle := hok0.idle
           declsClosed := hok0.declsClosed
@@ -4415,7 +4423,7 @@ private theorem repM_build_ghost {s : parse.Input} {k : Model.KM} {g : RepGhost}
           names := hok0.names
           memoLen := hok0.memoLen
           count := hok0.count
-          stringFlag := hok0.stringFlag
+          literalFlags := hok0.literalFlags
           agrees := hok0.agrees
           viewsMark := hok0.viewsMark }
     readers := by
@@ -4999,6 +5007,7 @@ private theorem select_after_mask_ghost
     {cSel : parse.views.Input.enter_module_view.closure_2}
     (hwP : ArenaWF t.scope.packed) (hwE : ArenaWF t.scope.extra)
     (hwLA : ArenaWF t.scope.level_args) (hwN : ArenaWF t.scope.nats) (hwS : ArenaWF t.scope.strs)
+    (hwBytes : ArenaWF t.scope.byte_arrays)
     (hfmD : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (hnames : ArenaWF ev.names)
@@ -5049,7 +5058,7 @@ private theorem select_after_mask_ghost
     simp only at hretAnd
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hretAnd)
     obtain ⟨hmv2Ord, hmv2Rep, hsaGhost⟩ :=
-      select_all_ghost_src (ordG := ordG) hwP hwE hwLA hwN hwS hfmD hnames hn hc hrepFlat hq hsaCall
+      select_all_ghost_src (ordG := ordG) hwP hwE hwLA hwN hwS hwBytes hfmD hnames hn hc hrepFlat hq hsaCall
     obtain ⟨hErrSa, hOkSa⟩ := select_all_full hsaGhost
     have hmv2RelHere : (∀ e, rSa' = .Err e → mv2 = self) ∧
         (rSa' = .Ok () → mv2 = { self with «local» := mv2.«local», generation := mv2.generation } ∧
@@ -6523,7 +6532,7 @@ private theorem enter_module_view_twin_sim
                   have hstW := hrep.packed.terms.phys.store.terms.store
                   obtain ⟨mv2, hcSelEq, hmv2Ord, hmv2Rep, hmv2Rel, handG⟩ :=
                     select_after_mask_ghost (ordG := mOrdG) (self := { mv1 with current_opaque := mask })
-                      hstW.packed hstW.extra hstW.level_args hstW.nats hstW.strs
+                      hstW.packed hstW.extra hstW.level_args hstW.nats hstW.strs hstW.byte_arrays
                       hfmD1 hnames1 hmv1Names hmv1Clos hmv1RepFlat hqMask handCall
                   replace hmv2Ord : mv2.ordinals_by_name = mOrd1 := hmv2Ord.trans (by rw [hmv1Eq])
                   replace hmv2Rep : mv2.repeated = s.views.repeated := hmv2Rep.trans (by rw [hmv1Eq])

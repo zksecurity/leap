@@ -242,7 +242,7 @@ theorem roleCoord_entryIndex_const_here {ζ : Sigs} {ck : ConstKind} {nl : Nat} 
 /-- The entry index of a freshly pushed `.quotTy` head `.here` equals the previous signature length.
 Proof idea: unfold `RoleCoord.entryIndex` and `Head.position`. -/
 theorem roleCoord_entryIndex_quotTy_here {ζ : Sigs} :
-    (RoleCoord.quotTy (Head.here : Head (ζ.snoc .quot) .quot)).entryIndex = ζ.length := rfl
+    (RoleCoord.quotTy (Head.here : Head (ζ.snoc (.quot .raised)) (.quot .raised))).entryIndex = ζ.length := rfl
 
 /-- `ownLevels ℓ` has length `ℓ` and evaluates to `Level.param` at every index.
 Proof idea: `List.length_map`, `List.length_finRange`, and `List.getElem_map`. -/
@@ -627,11 +627,11 @@ theorem realizes_step_quot_type (P : Pred) {es : List Entry}
     change _ ∈ P.rows ++ rs
     rw [hrs]; simp
   have hdecl := declared_of_rowReadsT_no_val P' (P'.denotes.reads _ hrmem) rfl rfl rfl
-  exact realizes_snoc_general (d := .quotient sig .type) P (.quot (Model.quotEqHead P hP hrows))
+  exact realizes_snoc_general (d := .quotient sig .type) P (.quot (qr := .raised) (Model.quotEqHead P hP hrows))
     (Roles.ofModel P'.ρ) (.quotTy .here) (fun _ => rfl)
     (EnvExtends.ofModel (Model.Roles.snocQuotTy_extends P.ρ _ sig.name hfresh)) rfl hfresh
     (fun d₀ hd₀ _ s₀ hs₀ => fresh_outside_of_inv hinv hfr d₀ hd₀ s₀ hs₀) P'.wf rfl rfl rfl hreal
-    hdecl ⟨.here, by simp [P', Roles.ofModel, Model.extendQuot, Model.Roles.snocQuotTy, quotRole]⟩
+    hdecl ⟨.raised, .here, by simp [P', Roles.ofModel, Model.extendQuot, Model.Roles.snocQuotTy, quotRole]⟩
     (fun η => by cases η with | there η₀ => exact .inl ⟨η₀, rfl⟩)
 
 /-- `Realizes` across a role map `ρ'` on the same environment that binds exactly the fresh name
@@ -743,21 +743,21 @@ theorem realizes_step_quot_member (P : Pred) {es : List Entry}
       (fun _ => rfl) (EnvExtends.ofModel (Model.Roles.addCoord_extends P.ρ sig.name _ hfresh
         (Model.quotRoleFresh_ctor P hP hrows) (Model.quotSeedPriv_ctor P hP hrows))) hfresh
       hfreshAll rfl rfl rfl hreal hdecl
-      ⟨Model.quotFamHead P hP hrows (by decide), by simp [P', Roles.ofModel, Model.extendQuot,
+      ⟨.raised, Model.quotFamHead P hP hrows (by decide), by simp [P', Roles.ofModel, Model.extendQuot,
         Model.Roles.addCoord, quotRole]⟩
   | lift =>
     exact realizes_addCoord_general (d := .quotient sig .lift) P (Roles.ofModel P'.ρ) _
       (fun _ => rfl) (EnvExtends.ofModel (Model.Roles.addCoord_extends P.ρ sig.name _ hfresh
         (Model.quotRoleFresh_lift P hP hrows) (Model.quotSeedPriv_lift P hP hrows))) hfresh
       hfreshAll rfl rfl rfl hreal hdecl
-      ⟨Model.quotFamHead P hP hrows (by decide), by simp [P', Roles.ofModel, Model.extendQuot,
+      ⟨.raised, Model.quotFamHead P hP hrows (by decide), by simp [P', Roles.ofModel, Model.extendQuot,
         Model.Roles.addCoord, quotRole]⟩
   | ind =>
     exact realizes_addCoord_general (d := .quotient sig .ind) P (Roles.ofModel P'.ρ) _
       (fun _ => rfl) (EnvExtends.ofModel (Model.Roles.addCoord_extends P.ρ sig.name _ hfresh
         (Model.quotRoleFresh_ind P hP hrows) (Model.quotSeedPriv_ind P hP hrows))) hfresh
       hfreshAll rfl rfl rfl hreal hdecl
-      ⟨Model.quotFamHead P hP hrows (by decide), by simp [P', Roles.ofModel, Model.extendQuot,
+      ⟨.raised, Model.quotFamHead P hP hrows (by decide), by simp [P', Roles.ofModel, Model.extendQuot,
         Model.Roles.addCoord, quotRole]⟩
 
 /-- Adding any quotient declaration via `extendPred` preserves `Realizes`.
@@ -816,7 +816,7 @@ theorem extendBlock_realizes (P : Pred) {es : List Entry}
     cases hc : P.ρ.coord s.name with
     | none => exact hc
     | some rc => exact absurd ((P.denotes.dom s.name).mp ⟨rc, hc⟩) (hrsOut _ (hsubRs s hs))
-  · obtain ⟨ι, I, ρ', heq, hExt, hnp, hdec, ⟨hs, htypes⟩, hnested, hnew⟩ :=
+  · obtain ⟨ι, I, ρ', heq, hExt, hnp, ⟨d, hdec, hs, htypes⟩, hnested, hnew⟩ :=
       Model.extendBlock_safe_shape P hrows ev hprov hsafe
     suffices H : Realizes (P.E.snoc (.inductive I)) (Roles.ofModel ρ')
         (es.map (·.decl) ++ [.inductive b.params b.types]) by
@@ -849,12 +849,12 @@ theorem extendBlock_realizes (P : Pred) {es : List Entry}
       simp only [Decl.sigs, List.mem_flatMap, List.mem_cons] at hs
       obtain ⟨t, ht, rfl | hs⟩ := hs
       · obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem ht
-        obtain ⟨hco, -, -, ⟨r, hr, h1, h2, h3, hu, hp⟩, -⟩ := htypes ⟨i, hi⟩
+        obtain ⟨hco, -, -, -, -, -, -, -, ⟨r, hr, h1, h2, h3, hu, hp⟩, -⟩ := htypes ⟨i, hi⟩
         exact ⟨hdeclNew r hr hu hp _ h1 h2 h3, _, hco, rfl⟩
       · obtain ⟨c, hc, rfl⟩ := List.mem_map.mp hs
         obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem ht
         obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hc
-        obtain ⟨-, -, -, -, hcs, hctors⟩ := htypes ⟨i, hi⟩
+        obtain ⟨-, -, -, -, -, -, -, -, -, hcs, hctors⟩ := htypes ⟨i, hi⟩
         obtain ⟨hco, -, r, hr, h1, h2, h3, hu, hp⟩ := hctors ⟨j, hj⟩
         exact ⟨hdeclNew r hr hu hp _ h1 h2 h3, _, hco, rfl⟩
     have hsafeOf : ∀ d', Decl.addsEntry d' = true → Decl.safe d' = true := by
@@ -905,9 +905,10 @@ theorem extendBlock_realizes (P : Pred) {es : List Entry}
       · exact KindOK.map hext (hreal.kinds d' h hs')
       · simp only [List.mem_singleton] at h
         subst h
-        refine ⟨ι, .here, hs, hnp, hdec, fun i => ?_, hnested⟩
-        obtain ⟨h1, h2, h3, -, hc, hctors⟩ := htypes i
-        exact ⟨h1, h2, h3, hc, fun j => ⟨(hctors j).1, (hctors j).2.1⟩⟩
+        refine ⟨ι, .here, hs, d, hnp, hdec, fun i => ?_, hnested⟩
+        obtain ⟨h1, h2, h3, himp, hisK, hproj, heta, hlarge, -, hc, hctors⟩ := htypes i
+        exact ⟨h1, h2, himp, hisK, hproj, heta, hlarge, h3, hc,
+          fun j => ⟨(hctors j).1, (hctors j).2.1⟩⟩
     · rw [hfilt, List.length_append, List.length_singleton]
       have := hreal.entryCount
       simp only [Sigs.length]

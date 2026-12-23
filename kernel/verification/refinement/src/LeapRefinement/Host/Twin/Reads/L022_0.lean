@@ -9,10 +9,9 @@ public import LeapRefinement.Host.Twin.Reads.L002_0
 public import LeapRefinement.Host.Twin.Reads.L003_0
 public import LeapRefinement.Host.Twin.Reads.L003_6
 public import LeapRefinement.Host.Twin.Reads.L004_6
-public import LeapRefinement.Host.Twin.Reads.L005_2
-public import LeapRefinement.Host.Twin.Reads.L005_6
+public import LeapRefinement.Host.Twin.Reads.L005_7
 public import LeapRefinement.Host.Twin.Reads.L006_0
-public import LeapRefinement.Host.Twin.Reads.L006_5
+public import LeapRefinement.Host.Twin.Reads.L006_6
 public import LeapRefinement.Host.Twin.Reads.L007_0
 public import LeapRefinement.Host.Twin.Reads.L007_1
 public import LeapRefinement.Host.Twin.Reads.L008_0
@@ -26,8 +25,6 @@ public import LeapRefinement.Host.Twin.Reads.L015_0
 public import LeapRefinement.Host.Twin.Reads.L016_0
 public import LeapRefinement.Host.Twin.Reads.L017_0
 public import LeapRefinement.Host.Twin.Reads.L018_0
-public import LeapRefinement.Host.Twin.Reads.L018_1
-public import LeapRefinement.Host.Twin.Reads.L019_1
 public import LeapRefinement.Host.Twin.Reads.L020_0
 public import LeapRefinement.Host.Twin.Reads.L021_0
 public import LeapRefinement.Host.Twin.Reads.L021_1
@@ -46,10 +43,9 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L022_0 Kernel.inductive.Ne
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L022_0 Kernel.inductive.Nested.source_error
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L022_0 Kernel.inductive.Recursors.declarations
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L022_0 Kernel.inductive.generation_error
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L022_0 Kernel.inductive.validate_all
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L022_0 Kernel.native.Verifier.bits_body
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L022_0 Kernel.nbe.Engine.check_decl_type
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L022_0 Kernel.nbe.Engine.check_decl_value
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L022_0 Kernel.nbe.Engine.eval_term
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L022_0 Kernel.nbe.Engine.infer_term
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L022_0 Kernel.nbe.Engine.is_sort_zero
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L022_0 Kernel.nbe.diagnostic.exception
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L022_0 Kernel.parse.Input.declaration
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L022_0 Kernel.parse.Input.typed_theorem
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L022_0

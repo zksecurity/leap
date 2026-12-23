@@ -7,7 +7,7 @@ public import LeapRefinement.Host.Twin.Bodies.L003_6
 public import LeapRefinement.Host.Twin.Bodies.L004_0
 public import LeapRefinement.Host.Twin.Bodies.L004_6
 public import LeapRefinement.Host.Twin.Bodies.L006_0
-public import LeapRefinement.Host.Twin.Bodies.L006_5
+public import LeapRefinement.Host.Twin.Bodies.L006_6
 public import LeapRefinement.Host.Twin.Bodies.L012_1
 public import LeapRefinement.Host.Twin.Bodies.L013_0
 public import LeapRefinement.Host.Twin.Bodies.L014_0

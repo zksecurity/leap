@@ -7,7 +7,7 @@ public import LeapRefinement.Image.Bootstrap
 
 The independent traversal of a
 whole image. After the directory checks it decodes every record of the name, level, literal
-(`NATS`, `STRS`), packed-node (node and metadata) and declaration sections in order, validates the
+(`NATS`, `STRS`, `BYTE_ARRAYS`), packed-node (node and metadata) and declaration sections in order, validates the
 sorted `FREE_BOUNDS` table, and decodes the bootstrap registry with its own cursor (an export base
 has an empty bootstrap section).
 
@@ -15,7 +15,7 @@ The derived sections (the hash tables, the dense declaration index, the hint ind
 free-variable cache) are not part of the projection; `Image/Index.lean` states what they must be
 relative to it, and `hintIds` and `freeNamePairs` read the last two. Padding, alignment bytes and
 unreferenced `BYTES`, `WORDS`, `EXTRA`, `LEVEL_ARGS` and `WIDE_MASKS` entries are unconstrained;
-every `NATS` and `STRS` record is decoded because both sections are page-cached.
+every `NATS`, `STRS` and `BYTE_ARRAYS` record is decoded because all three sections are page-cached.
 -/
 
 @[expose] public section
@@ -69,6 +69,7 @@ def decodeProjection (f : ImageFormat) (b : ByteArray) : Option ImageProjection 
   let levels ← decodeAll (decodeLevel b d) (d.countOf LEVELS)
   let _ ← decodeAll (decodeNat b d) (d.countOf NATS)
   let _ ← decodeAll (decodeStr b d) (d.countOf STRS)
+  let _ ← decodeAll (decodeByteArray b d) (d.countOf BYTE_ARRAYS)
   let fb ← freeBoundPairs b d
   if !freeBoundsOK (d.countOf PACKED_NODES) fb then none
   let nodes ← decodeAll (decodeNode b d) (d.countOf PACKED_NODES)

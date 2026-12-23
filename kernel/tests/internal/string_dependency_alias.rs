@@ -40,8 +40,8 @@ fn string_alias_prefix(extra_constructor_universe: bool) -> StringAliasPrefix {
                 fields: 0,
                 unsafe_: false,
             }],
-            unsafe_: false,
-        }],
+            unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
     })).unwrap();
     let star_value = input.t.constant(star, &[]);
     let char_ = input.env.str_name(0, "Char");
@@ -94,8 +94,8 @@ fn string_alias_prefix(extra_constructor_universe: bool) -> StringAliasPrefix {
                     unsafe_: false,
                 },
             ],
-            unsafe_: false,
-        }],
+            unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
     })).unwrap();
     input.flush().unwrap();
     StringAliasPrefix {
@@ -179,8 +179,8 @@ fn literal_in_an_inductive_field_over_the_regression_prefix_is_rejected() {
                 fields: 1,
                 unsafe_: false,
             }],
-            unsafe_: false,
-        }],
+            unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
     })).expect_err("inductive literal over a noncanonical String package");
     assert!(error.to_string().contains(CANONICAL), "{error}");
 }
@@ -236,19 +236,9 @@ fn canonical_package_accepts_string_literals_on_both_paths() {
     }
 }
 
-/// The canonical fixture through its first literal, with `Char.ofNat`
-/// declared unsafe at its canonical signature.
-fn unsafe_char_of_nat_fixture() -> String {
-    let source = &canonical_fixture()[..canonical_fixture().find("{\"ie\":1000000000020,").unwrap()];
-    let line = source.lines().find(|l| l.starts_with("{\"def\":{\"name\":1000000000011,")).unwrap();
-    let unsafe_line = line.replace("\"safety\":\"safe\"", "\"safety\":\"unsafe\"");
-    assert_ne!(line, unsafe_line);
-    source.replace(line, &unsafe_line)
-}
-
 #[test]
 fn literal_over_an_unsafe_char_of_nat_is_rejected_on_both_paths() {
-    let fixture = unsafe_char_of_nat_fixture();
+    let fixture = crate::fixtures::text!("verification/counterexamples/string-unsafe-char");
     for threads in [1, 2, 4] {
         let error = Input::new(NonZeroUsize::new(threads).unwrap())
             .read(fixture.as_bytes(), None)
@@ -256,10 +246,10 @@ fn literal_over_an_unsafe_char_of_nat_is_rejected_on_both_paths() {
         assert!(error.to_string().contains(CANONICAL), "{error}");
     }
     let mut input = Input::new(NonZeroUsize::MIN);
-    input.read(fixture_prefix(&fixture).as_bytes(), None).unwrap();
+    input.read(fixture_prefix(fixture).as_bytes(), None).unwrap();
     let of_nat = input.env.name("Char.ofNat");
     assert!(input.env.get(of_nat).unwrap().unsafe_);
-    let error = typed_literal(fixture_prefix(&fixture), "").expect_err("literal over an unsafe Char.ofNat");
+    let error = typed_literal(fixture_prefix(fixture), "").expect_err("literal over an unsafe Char.ofNat");
     assert!(error.to_string().contains(CANONICAL), "{error}");
 }
 

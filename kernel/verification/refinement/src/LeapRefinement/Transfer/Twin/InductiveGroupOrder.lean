@@ -214,6 +214,7 @@ private structure GroupScanReads (s : parse.Input) : Prop where
   args : FlatBaseOK U32.Insts.Leap_kernelStoragePageRecord s.t.scope.level_args.base
   nats : FlatBaseOK alloc.sync.ArcBigUint.Insts.Leap_kernelStoragePageRecord s.t.scope.nats.base
   strs : FlatBaseOK alloc.sync.ArcString.Insts.Leap_kernelStoragePageRecord s.t.scope.strs.base
+  bytes : FlatBaseOK alloc.sync.ArcVecU8.Insts.Leap_kernelStoragePageRecord s.t.scope.byte_arrays.base
   levels : FlatBaseOK level_ast.Univ.Insts.Leap_kernelStoragePageRecord s.t.u.levels.base
   decls : ∀ fm, s.env.decls.deref.flat = some fm →
     FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord fm.deref.entries
@@ -230,6 +231,7 @@ theorem inductive.Nested.group_order_loop0_src {n : inductive.Nested} {input : p
     (args : FlatBaseOK U32.Insts.Leap_kernelStoragePageRecord input.t.scope.level_args.base)
     (nats : FlatBaseOK alloc.sync.ArcBigUint.Insts.Leap_kernelStoragePageRecord input.t.scope.nats.base)
     (strs : FlatBaseOK alloc.sync.ArcString.Insts.Leap_kernelStoragePageRecord input.t.scope.strs.base)
+    (bytes : FlatBaseOK alloc.sync.ArcVecU8.Insts.Leap_kernelStoragePageRecord input.t.scope.byte_arrays.base)
     (levels : FlatBaseOK level_ast.Univ.Insts.Leap_kernelStoragePageRecord input.t.u.levels.base)
     (decls : ∀ fm, input.env.decls.deref.flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord fm.deref.entries)
@@ -247,7 +249,7 @@ theorem inductive.Nested.group_order_loop0_src {n : inductive.Nested} {input : p
     GroupScanReads input → AllReplies (LegalReply pureClosures own) cursor →
       inductive.Nested.group_order_loop0 n input ngroups groupOf ordinary ownPrefix g = Result.ok out
   refine Body.mutual_spec (spec := spec) _ ?_ () (n, input, ngroups, groupOf, ordinary, ownPrefix, g)
-    q out rest run ⟨packed, extra, args, nats, strs, levels, decls, names⟩ legal
+    q out rest run ⟨packed, extra, args, nats, strs, bytes, levels, decls, names⟩ legal
   intro _ ⟨n, input, ngroups, groupOf, ordinary, ownPrefix, g⟩ calls ih cursor out tail run wf legal
   dsimp only at wf run ⊢
   rw [inductive.Nested.group_order_loop0.eq_def]
@@ -298,7 +300,7 @@ theorem inductive.Nested.group_order_loop0_src {n : inductive.Nested} {input : p
       generalize kindEq : row.kind = kind at run ⊢
       cases kind <;> dsimp only at run ⊢
       all_goals try exact (MBody.evalWith_lift_ok run).1
-      rename_i numParams numIndices ctors recursive reflexive nested all result index
+      rename_i numParams numIndices ctors recursive nested all result index isImp isK hasProj hasEta hasLarge
       obtain ⟨usesOwnPrefix, nextCursor, check, run⟩ := MBody.evalWith_bind_ok run
       have prefixReplay :
           (if nested = 0#usize then do
@@ -313,7 +315,7 @@ theorem inductive.Nested.group_order_loop0_src {n : inductive.Nested} {input : p
           obtain ⟨_, sliceEq, check⟩ := bind_lift_ok check
           rw [sliceEq, bind_ok]
           obtain ⟨_, _, prefixRun, check⟩ := bind_body_ok check
-          rw [inductive.Nested.has_own_prefix_src wf.packed wf.extra wf.args wf.nats wf.strs wf.levels
+          rw [inductive.Nested.has_own_prefix_src wf.packed wf.extra wf.args wf.nats wf.strs wf.bytes wf.levels
             legal prefixRun, bind_ok]
           obtain ⟨prefixEq, cursorEq⟩ := MBody.evalWith_lift_ok check
           obtain ⟨_, consumed⟩ := body_prefix _ _ prefixRun
@@ -347,6 +349,7 @@ theorem inductive.Nested.group_order_src {n : inductive.Nested} {input : parse.I
     (args : FlatBaseOK U32.Insts.Leap_kernelStoragePageRecord input.t.scope.level_args.base)
     (nats : FlatBaseOK alloc.sync.ArcBigUint.Insts.Leap_kernelStoragePageRecord input.t.scope.nats.base)
     (strs : FlatBaseOK alloc.sync.ArcString.Insts.Leap_kernelStoragePageRecord input.t.scope.strs.base)
+    (bytes : FlatBaseOK alloc.sync.ArcVecU8.Insts.Leap_kernelStoragePageRecord input.t.scope.byte_arrays.base)
     (levels : FlatBaseOK level_ast.Univ.Insts.Leap_kernelStoragePageRecord input.t.u.levels.base)
     (decls : ∀ fm, input.env.decls.deref.flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord fm.deref.entries)
@@ -360,6 +363,6 @@ theorem inductive.Nested.group_order_src {n : inductive.Nested} {input : parse.I
   dsimp only
   obtain ⟨_, mapEq, run⟩ := body_bind_lift_ok run
   rw [mapEq, bind_ok]
-  exact inductive.Nested.group_order_loop0_src packed extra args nats strs levels decls names legal run
+  exact inductive.Nested.group_order_loop0_src packed extra args nats strs bytes levels decls names legal run
 
 end Leap.Host.Transfer

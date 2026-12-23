@@ -85,10 +85,10 @@ theorem spellings_val : synthetic.SPELLINGS.val = spellingStrings.map toStr := b
   simp [Aeneas.Std.Array.make]
 
 theorem spellingText_natZero : SpellingText (toStr "Nat.zero") :=
-  ⟨13, by rw [spellings_val]; simp [spellingStrings]⟩
+  ⟨17, by rw [spellings_val]; simp [spellingStrings]⟩
 
 theorem spellingText_natSucc : SpellingText (toStr "Nat.succ") :=
-  ⟨12, by rw [spellings_val]; simp [spellingStrings]⟩
+  ⟨16, by rw [spellings_val]; simp [spellingStrings]⟩
 
 /-- When the engine's context resolves the `Nat` constructors' spellings to present rows, they are safe
 rows of the engine's world. -/
@@ -146,19 +146,24 @@ theorem PackageCapture.knownOK {entry : parse.Input} {checks : nbe.Store} (p : P
 
 /-- The verdict map of the previous checker is justified at a stage checker when the stage context's
 known constants are its key. -/
-theorem PackageCapture.nativeOld {entry : parse.Input} {checks : nbe.Store} (p : PackageCapture entry checks) {ck : check.Checker}
+theorem PackageCapture.nativeOld {scope : CheckScope} {entry : parse.Input} {checks : nbe.Store} (p : PackageCapture entry checks) {ck : check.Checker}
     {s : nbe.Store} (cache : KnownResolutions entry.env entry.context entry.context.known)
+    (hlive : entry.context.live = false)
     (holder : HolderOK entry.t entry.env s.verdict_known s.native)
-    (ht : ck.en.t = entry.t) (he : ck.en.env = entry.env) (hc : ck.en.context = p.ctx) :
-    synthetic.Context.impl.known p.ctx = Result.ok s.verdict_known → NativeOK (engineWorld ck.en) ⟨s, entry.env⟩ := by
+    (hS : ScopeHolder scope s.verdict_known s.native)
+    (ht : ck.en.t = entry.t) (he : ck.en.env = entry.env) (hc : ck.en.context = p.ctx)
+    (hkn : ck.en.known = p.ctx.known) :
+    synthetic.Context.impl.known p.ctx = Result.ok s.verdict_known → NativeOK (scopedEngineWorld scope ck.en) ⟨s, entry.env⟩ := by
   intro hk
-  rw [p.ctx_eq] at hk hc
+  rw [p.ctx_eq] at hk hc hkn
   unfold synthetic.Context.impl.known at hk
   obtain ⟨_, _, hk⟩ := bind_eq_ok hk
+  have hkey : entry.context.known = s.verdict_known := Result.ok_injective hk
   have valid : VerdictsOK ck.en.t ck.en.env ck.en.context s.native := by
     rw [ht, he, hc]
-    exact holder entry.context ((Result.ok_injective hk) ▸ cache.headsAt)
-  exact valid.nativeOK_for
+    exact holder entry.context (hkey ▸ cache.headsAt)
+  exact hS.nativeOK_engine (hkey.symm.trans hkn.symm)
+    (by rw [hc]; exact hlive) (by rw [he, hc, hkn]; exact cache) valid
 
 /-- A continuing checker over a store whose key is the context's known constants keeps its verdict map. -/
 theorem checker_continuing_store {cfg : limits.Config} {t : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}

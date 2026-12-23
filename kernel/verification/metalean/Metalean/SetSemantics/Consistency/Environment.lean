@@ -148,9 +148,9 @@ inductive Entry.Sound (pre : Env ζ) : {sig : Sig} → Entry ζ sig →
     (hne : ι.nnested ≠ 0)
     (pub : ∀ ls, Inductive.PublicSound (pre.snoc (.inductive block)) ε .here ls) :
     Sound pre (.inductive block) ε
-  | quot {eqHead : Head ζ (.inductive Eq.sig)} {ε}
-    (sound : Quot.RulesSound (pre.snoc (.quot eqHead)) ε .here) :
-    Sound pre (.quot eqHead) ε
+  | quot {qr : QuotRule} {eqHead : Head ζ (.inductive Eq.sig)} {ε}
+    (sound : Quot.RulesSound (pre.snoc (.quot (qr := qr) eqHead)) ε .here) :
+    Sound pre (.quot (qr := qr) eqHead) ε
 
 theorem atomBelow.map {sig : Sig} (ε : Atom ζ 0 → ZFSet.{u})
     (fresh : Atom (.snoc ζ sig) 0 → ZFSet.{u}) :
@@ -228,7 +228,7 @@ theorem Env.Sound.defEq {E : Env ζ} {ε : Atom ζ 0 → ZFSet.{u}} (h : Env.Sou
       exact ih η
 
 theorem Env.Sound.quotientRules {E : Env ζ} {ε : Atom ζ 0 → ZFSet.{u}}
-    (h : Env.Sound E ε) (η : Head ζ .quot) :
+    (h : Env.Sound E ε) {qr : QuotRule} (η : Head ζ (.quot qr)) :
     Quot.RulesSound E ε η := by
   induction h with
   | nil => nomatch η
@@ -301,7 +301,7 @@ theorem Env.Model.semDeclRules {E : Env ζ} (m : Env.Model.{u} E) :
   have hatoms : AtomsMap (𝟙 ζ) m.atoms m.atoms :=
     funext fun a => congrArg m.atoms ((Atom.functor _).map_id_apply _ a)
   { inductiveRules := fun _ {ι} η ls => m.sound.inductiveRules η ls .refl hatoms
-    quotientRules := fun _ η => (m.sound.quotientRules η).rules .refl hatoms
+    quotientRules := fun _ {_} η => (m.sound.quotientRules η).rules .refl hatoms
     delta := fun {_ _ _ η ls} _ =>
       ⟨by simpa! using m.sound.defEq η ls, by simpa! using m.sound.constMem η ls⟩ }
 

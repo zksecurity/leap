@@ -438,6 +438,14 @@ private theorem Uninterp.twinNode_src {cc} {p : UArgs} {a : Option U32 × alloc.
   case Proj => exact Uninterp.twinProj_src wf legal run
   case Nat => exact Uninterp.twinNat_src wf legal run
   case Str => exact Uninterp.twinStr_src wf legal run
+  case ByteArray =>
+    obtain ⟨⟨_, _⟩, _, lookup, run⟩ := bind_body_ok run
+    have source := parse.Input.byte_array_literal_support_src (s := p.2.2.2.1) wf.terms.packed wf.terms.extra
+      wf.terms.level_args wf.levels wf.names wf.nameMap wf.declMap wf.closures legal lookup
+    rw [source, bind_ok]
+    obtain ⟨_, pre⟩ := body_prefix _ _ lookup
+    obtain ⟨done, rfl⟩ := MBody.evalWith_lift_ok run
+    exact ⟨done, allReplies_suffix (pre ▸ legal)⟩
   all_goals
     obtain ⟨eq, rfl⟩ := MBody.evalWith_lift_ok run
     exact ⟨eq, legal⟩
@@ -468,6 +476,14 @@ private theorem Uninterp.sourceNode_reads {params : Slice U32} {scope : ScopeMap
     simp only [Aeneas.Std.uncurry_apply_pair] at h
     cases res <;> cases Result.ok_injective h
     exact reads
+  case ByteArray =>
+    obtain ⟨⟨res, after⟩, support, h⟩ := bind_eq_ok h
+    simp only [Aeneas.Std.uncurry_apply_pair] at h
+    cases res <;> cases Result.ok_injective h
+    unfold parse.Input.byte_array_literal_support at support
+    unwind support
+    all_goals cases Result.ok_injective support
+    all_goals exact wf.congr rfl rfl rfl
   case Const =>
     rw [Uninterp.sourceConst_split] at h
     obtain ⟨_, _, h⟩ := bind_eq_ok h

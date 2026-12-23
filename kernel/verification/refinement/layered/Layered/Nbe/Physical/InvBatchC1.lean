@@ -2,10 +2,8 @@ import Layered.Nbe.Physical.Checkpoint
 import Layered.Nbe.Physical.InvBatchB
 import Layered.Nbe.Physical.KeyEnvFrames
 import LeapRefinement.Host.PureRun
-import LeapRefinement.Host.Twin.Bodies.L002_1
-import LeapRefinement.Host.Twin.Bodies.L014_0
-import LeapRefinement.Host.Twin.Bodies.L015_0
-import LeapRefinement.Host.Twin.Bodies.L015_1
+import LeapRefinement.Host.Twin.Bodies.L001_2
+import LeapRefinement.Host.Twin.Bodies.L016_1
 
 /-!
 # Batch C1 Store, String, Native-Arithmetic, and Increment-Chain Helpers (`InvBatchC1`)
@@ -1132,6 +1130,7 @@ private theorem closed_of_pending_top {W G Δ} {en : nbe.Engine}
   | sort _ _ => exact .sort
   | nat _ _ => exact .nat
   | str _ => exact .str
+  | byteArray _ _ => exact .byteArray
   | unused _ => exact .unused
 
 private theorem closed_set_false {en₀ : nbe.Engine} : ∀ (clA : alloc.vec.Vec (Option Bool)) (idx : Usize) (x : Option Bool)
@@ -1183,21 +1182,21 @@ private theorem closed_env_read {R : Rd} {v5 : nbe.V} {v7 : nbe.Val} {env1 : nbe
   rcases hshape with ⟨d, b, rfl⟩ | ⟨d, b, rfl⟩ | ⟨dom, b, rfl⟩
   · cases haV5 with
     | lam hv he => rw [hv7Slot] at hv; cases hv; exact ⟨_, he⟩
-    | neutral hv _ _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | str hv | unused hv =>
+    | neutral hv _ _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | str hv | byteArray hv _ | unused hv =>
       rw [hv7Slot] at hv; cases hv
   · cases haV5 with
     | pi hv he => rw [hv7Slot] at hv; cases hv; exact ⟨_, he⟩
-    | neutral hv _ _ | lam hv _ | lamType hv _ _ | sort hv _ | nat hv _ | str hv | unused hv =>
+    | neutral hv _ _ | lam hv _ | lamType hv _ _ | sort hv _ | nat hv _ | str hv | byteArray hv _ | unused hv =>
       rw [hv7Slot] at hv; cases hv
   · cases haV5 with
     | lamType hv _ he => rw [hv7Slot] at hv; cases hv; exact ⟨_, he⟩
-    | neutral hv _ _ | lam hv _ | pi hv _ | sort hv _ | nat hv _ | str hv | unused hv =>
+    | neutral hv _ _ | lam hv _ | pi hv _ | sort hv _ | nat hv _ | str hv | byteArray hv _ | unused hv =>
       rw [hv7Slot] at hv; cases hv
 
 private theorem closed_leaf_read {R : Rd} {u : nbe.V} {v : nbe.Val}
     (hvr : ValsReadOK R) (hv : R.slotVal u = some v)
     (hleaf : match v with
-      | .Sort _ | .Nat _ | .Str _ | .Unused => True
+      | .Sort _ | .Nat _ | .Str _ | .ByteArray _ | .Unused => True
       | _ => False) :
     ∃ a, ReadsVal R u a ∧ Closed a := by
   obtain ⟨sl, hsl, _⟩ := Option.map_eq_some_iff.mp hv
@@ -1207,6 +1206,7 @@ private theorem closed_leaf_read {R : Rd} {u : nbe.V} {v : nbe.Val}
   | sort _ _ => exact .sort
   | nat _ _ => exact .nat
   | str _ => exact .str
+  | byteArray _ _ => exact .byteArray
   | unused _ => exact .unused
   | neutral h _ _ | lam h _ | pi h _ | lamType h _ _ =>
     rw [hv] at h
@@ -1589,7 +1589,7 @@ private theorem closed_loop_loop_spec {W G Δ} {en₀ : nbe.Engine}
         | LamType dom env1 b =>
           cases Result.ok_injective hs2
           exact hclosureCase env1 rfl hslotV5 (.inr (.inr ⟨dom, b, rfl⟩))
-        | «Sort» _ | Nat _ | Str _ | Unused =>
+        | «Sort» _ | Nat _ | Str _ | ByteArray _ | Unused =>
           exact hleafSolve (closed_leaf_read hinv.valsRead hv7Slot trivial) (by dsimp only at hs2; exact hs2)
     | some clVal =>
       cases clVal with
@@ -1721,14 +1721,14 @@ theorem Inv.of_charge_probe {W G Δ} {en en' : nbe.Engine} {r : core.result.Resu
         obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
         exact h1.trans (h1.inv.of_control rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl h1.inv.trialEvals)
 
-theorem Inv.of_string_expansion_supported {W G Δ} {en en' : nbe.Engine} {b : Bool}
-    (hinv : Inv W G Δ en) (h : nbe.Engine.impl.string_expansion_supported en = ok (b, en')) :
+theorem Inv.of_string_shape_supported {W G Δ} {en en' : nbe.Engine} {b : Bool}
+    (hinv : Inv W G Δ en) (h : nbe.Engine.impl.string_shape_supported en = ok (b, en')) :
     EnginePost W G Δ en en' G ∧
       (b = true →
-        (∀ e s, W.node e = some (.Str s) → W.StringTypeSchema e) ∧
-        (∀ ol, W.known.string_of_list = some ol → W.StringWrapper ol)) := by
-  unfold nbe.Engine.impl.string_expansion_supported at h
-  cases hcur : en.string_expansion_supported with
+        W.ByteArrayTypeSchema ∧
+        (∀ e s, W.node e = some (.Str s) → W.StringTypeSchema e)) := by
+  unfold nbe.Engine.impl.string_shape_supported at h
+  cases hcur : en.string_shape_supported with
   | some sup =>
     rw [hcur] at h
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
@@ -1738,8 +1738,8 @@ theorem Inv.of_string_expansion_supported {W G Δ} {en en' : nbe.Engine} {b : Bo
     obtain ⟨sup, hsup, h⟩ := bind_eq_ok h
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     have hImp : sup = true →
-        (∀ e s, W.node e = some (.Str s) → W.StringTypeSchema e) ∧
-        (∀ ol, W.known.string_of_list = some ol → W.StringWrapper ol) := fun hb =>
+        W.ByteArrayTypeSchema ∧
+        (∀ e s, W.node e = some (.Str s) → W.StringTypeSchema e) := fun hb =>
       hinv.world.stringSchemaSupported (hb ▸ hsup) W (.refl W)
     refine ⟨⟨?_, .refl _, .refl _ _, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
     .growth (.refl _)⟩, hImp⟩
@@ -1765,6 +1765,43 @@ theorem Inv.of_string_expansion_supported {W G Δ} {en en' : nbe.Engine} {b : Bo
         spinesPos := hinv.spinesPos
         extra := { hinv.extra with strSupported := fun hs => hinv.world.stringSchemaSupported (Option.some.inj hs ▸ hsup) } }
 
+/-- A successful byte array type lookup supplies the canonical `ByteArray` package schema. -/
+theorem byte_array_type_step {W G Δ} {en en' : nbe.Engine} {r : core.result.Result nbe.V nbe.Fail}
+    (hinv : Inv W G Δ en) (h : nbe.Engine.byte_array_type en = ok (r, en')) :
+    ∃ G', EnginePost W G Δ en en' G' ∧
+      match r with
+      | .Err f => FailureIn W G' Δ en' f
+      | .Ok t => ∃ n τ, W.Known W.known.byte_array n ∧ W.Named n [] τ ∧
+          ReadsVal (EngineRd en') t τ ∧ Closed τ ∧ G'.handles.val t = .independent ∧
+          W.ByteArrayTypeSchema := by
+  unfold nbe.Engine.byte_array_type at h
+  obtain ⟨supported, hsup, h⟩ := bind_eq_ok h
+  cases supported with
+  | false =>
+    obtain ⟨⟨f, self1⟩, hf, h⟩ := bind_eq_ok h
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+    exact ⟨G, EnginePost.of_fail_str hinv hf, (by receipt)⟩
+  | true =>
+    obtain ⟨⟨nameResult, self1⟩, hr, h⟩ := bind_eq_ok h
+    obtain ⟨hpKnown, hKnownOk⟩ := hinv.of_known hr
+    cases nameResult with
+    | Err err =>
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+      exact ⟨G, hpKnown, (by receipt)⟩
+    | Ok n =>
+      have hself1Eq : self1 = en := hKnownOk n rfl
+      subst self1
+      simp only [lift, bind_ok] at h
+      obtain ⟨⟨v, built⟩, hnamed, h⟩ := bind_eq_ok h
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+      have known : W.Known W.known.byte_array n :=
+        hinv.world.known ▸ hinv.world.knownDecl en.known.byte_array _ n en (by simp) hr
+      obtain ⟨G', cls, post, fits, read, origin⟩ := Inv.of_named_empty hinv
+        (by simp [Array.to_slice, Std.Array.empty]) hnamed
+      exact ⟨G', post, n, _, known, ⟨cls, fits, rfl⟩, read,
+        fun _ => .neutral .const (by simp), origin,
+        hinv.world.byteArraySchemaSupported hsup W (.refl W)⟩
+
 /-- A successful string type lookup supplies the schema for every string cell in the world.
 The support test uses `Inv.extra.strSupported` on a cached true result and
 `WorldMatches.stringSchemaSupported` when it computes the result. A new engine starts with an empty flag. -/
@@ -1778,7 +1815,7 @@ theorem string_type_step {W G Δ} {en en' : nbe.Engine} {r : core.result.Result 
           ∀ e text, W.node e = some (.Str text) → W.StringTypeSchema e := by
   unfold nbe.Engine.string_type at h
   obtain ⟨⟨supported, tested⟩, htest, h⟩ := bind_eq_ok h
-  obtain ⟨frame, schema⟩ := Inv.of_string_expansion_supported hinv htest
+  obtain ⟨frame, schema⟩ := Inv.of_string_shape_supported hinv htest
   cases supported with
   | false =>
     obtain ⟨⟨f, self2⟩, hf, h⟩ := bind_eq_ok h
@@ -1802,73 +1839,54 @@ theorem string_type_step {W G Δ} {en en' : nbe.Engine} {r : core.result.Result 
       obtain ⟨G', cls, post, fits, read, origin⟩ := Inv.of_named_empty frame.inv
         (by simp [Array.to_slice, Std.Array.empty]) hnamed
       exact ⟨G', frame.trans post, n, _, known, ⟨cls, fits, rfl⟩, read,
-        fun _ => .neutral .const (by simp), origin, (schema rfl).1⟩
+        fun _ => .neutral .const (by simp), origin, (schema rfl).2⟩
 
-
-theorem Inv.of_string_parts {W G Δ} {en en' : nbe.Engine}
-    {r : core.result.Result (U32 × U32 × U32 × U32 × U32) nbe.Fail}
-    (hinv : Inv W G Δ en) (h : nbe.Engine.string_parts en = ok (r, en')) :
-    EnginePost W G Δ en en' G ∧ (∀ x, r = .Ok x → en' = en) ∧
+theorem Inv.of_native_allowed {W G Δ} {en en' : nbe.Engine} {n : U32}
+    {r : core.result.Result Bool nbe.Fail}
+    (hinv : Inv W G Δ en) (h : nbe.Engine.native_allowed en n = ok (r, en')) :
+    EnginePost W G Δ en en' G ∧
       match r with
       | .Err f => FailureIn W G Δ en' f
-      | .Ok (ch, ni, co, cn, ol) =>
-        W.Known W.known.char_ ch ∧ W.Known W.known.list_nil ni ∧
-        W.Known W.known.list_cons co ∧ W.Known W.known.char_of_nat cn ∧
-        W.Known W.known.string_of_list ol := by
-  unfold nbe.Engine.string_parts at h
-  obtain ⟨⟨r0, self1⟩, hr0, h⟩ := bind_eq_ok h
-  obtain ⟨hp0, hok0⟩ := hinv.of_known hr0
-  cases r0 with
-  | Err e =>
+      | .Ok false => True
+      | .Ok true =>
+        en' = en ∧
+        (∀ op, W.natOp n = some op → W.authorized n) ∧
+        (∀ op, W.byteOp n = some op → W.authorized n) ∧
+        (W.Known W.known.string_of_list n → W.authorized n) := by
+  unfold nbe.Engine.native_allowed at h
+  obtain ⟨bOff, _, h⟩ := bind_eq_ok h
+  cases bOff with
+  | true =>
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-    exact ⟨hp0, (fun _ hc => by cases hc), (by receipt)⟩
-  | Ok ch =>
-    have hself1 : self1 = en := hok0 ch rfl
-    subst self1
-    obtain ⟨⟨r1, self2⟩, hr1, h⟩ := bind_eq_ok h
-    obtain ⟨hp1, hok1⟩ := hinv.of_known hr1
-    cases r1 with
-    | Err e =>
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      exact ⟨hp1, (fun _ hc => by cases hc), (by receipt)⟩
-    | Ok ni =>
-      have hself2 : self2 = en := hok1 ni rfl
-      subst self2
-      obtain ⟨⟨r2, self3⟩, hr2, h⟩ := bind_eq_ok h
-      obtain ⟨hp2, hok2⟩ := hinv.of_known hr2
-      cases r2 with
-      | Err e =>
+    exact ⟨EnginePost.refl hinv, trivial⟩
+  | false =>
+    obtain ⟨oAuth, hoAuth, h⟩ := bind_eq_ok h
+    cases oAuth with
+    | none =>
+      obtain ⟨demand, _, h⟩ := bind_eq_ok h
+      cases demand with
+      | false =>
         obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-        exact ⟨hp2, (fun _ hc => by cases hc), (by receipt)⟩
-      | Ok co =>
-        have hself3 : self3 = en := hok2 co rfl
-        subst self3
-        obtain ⟨⟨r3, self4⟩, hr3, h⟩ := bind_eq_ok h
-        obtain ⟨hp3, hok3⟩ := hinv.of_known hr3
-        cases r3 with
-        | Err e =>
+        exact ⟨EnginePost.refl hinv, trivial⟩
+      | true =>
+        obtain ⟨budget, _, h⟩ := bind_eq_ok h
+        obtain ⟨⟨answer, next⟩, hbeat, h⟩ := bind_eq_ok h
+        have hp : EnginePost W G Δ en { en with wanted := some n, budget := budget } G :=
+          hinv.of_control rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl hinv.trialEvals
+        have hn := hp.trans (Inv.of_heartbeat hp.inv hbeat)
+        cases answer with
+        | Ok _ =>
           obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-          exact ⟨hp3, (fun _ hc => by cases hc), (by receipt)⟩
-        | Ok cn =>
-          have hself4 : self4 = en := hok3 cn rfl
-          subst self4
-          obtain ⟨⟨r4, self5⟩, hr4, h⟩ := bind_eq_ok h
-          obtain ⟨hp4, hok4⟩ := hinv.of_known hr4
-          cases r4 with
-          | Err e =>
-            obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-            exact ⟨hp4, (fun _ hc => by cases hc), (by receipt)⟩
-          | Ok ol =>
-            have hself5 : self5 = en := hok4 ol rfl
-            subst self5
-            obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-            have hkn := hinv.world.known
-            exact ⟨EnginePost.refl hinv, (fun _ _ => rfl),
-              hkn ▸ hinv.world.knownDecl en.known.char_ _ ch en (by simp) hr0,
-              hkn ▸ hinv.world.knownDecl en.known.list_nil _ ni en (by simp) hr1,
-              hkn ▸ hinv.world.knownDecl en.known.list_cons _ co en (by simp) hr2,
-              hkn ▸ hinv.world.knownDecl en.known.char_of_nat _ cn en (by simp) hr3,
-              hkn ▸ hinv.world.knownDecl en.known.string_of_list _ ol en (by simp) hr4⟩
+          exact ⟨hn, trivial⟩
+        | Err u =>
+          obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+          exact ⟨hn, FailureIn.of_plain (heartbeat_err hbeat)⟩
+    | some allowed =>
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+      cases allowed with
+      | false => exact ⟨EnginePost.refl hinv, trivial⟩
+      | true =>
+        exact ⟨EnginePost.refl hinv, rfl, hinv.extra.native n true (hashmap_get_mem_u32 hoAuth) rfl⟩
 
 theorem Inv.of_list {W G Δ} {en en' : nbe.Engine} {levels : Slice U32} {l : nbe.List} {us : List Lvl}
     (hinv : Inv W G Δ en)
@@ -1879,7 +1897,7 @@ theorem Inv.of_list {W G Δ} {en en' : nbe.Engine} {levels : Slice U32} {l : nbe
     list_spec hinv.clearable hinv.cache.listTables h
   have heq := list_engine_eq h
   have hc' : CacheOK W G (EngineRd en') :=
-    hinv.cache.of_growth hx (.refl _ _) (by rw [heq])
+    hinv.cache.of_growth (hunit_like := by rw [heq]) hx (.refl _ _) (by rw [heq])
       (same_vals_whnf hinv.cache hx (.refl _ _) (by rw [heq]))
       (same_vals_dom hinv.cache hx (.refl _ _) (by rw [heq]))
       (same_vals_red hinv.cache hx (.refl _ _) (by rw [heq]))

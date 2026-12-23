@@ -1,6 +1,7 @@
 import Layered.Nbe.Physical.Contracts
 import LeapRefinement.Host.PureRun
 import LeapRefinement.Host.Twin.Bodies.L015_0
+import LeapRefinement.Host.Twin.Bodies.L016_1
 import Layered.Nbe.Physical.CoreBodiesB
 
 /-!
@@ -706,6 +707,16 @@ theorem value_type_step {W : World} {fs : Proof.Core.Functions}
       obtain ⟨text, cell⟩ := hinv.extra.valsStr _ _ hsv
       exact ⟨τ, read, closed.scopedBy, by rw [origin]; exact LocalOrigin.Refines.independent _,
         fun _ _ _ => .vStr (.stringIO known named (schema _ text cell))⟩
+  | byteArray hsv' _ =>
+    rw [hsv] at hsv'; cases hsv'
+    obtain ⟨G1, hp1, hbaOut⟩ := byte_array_type_step hinv h
+    refine ⟨G1, hp1, ?_⟩
+    cases r with
+    | Err _ => receipt
+    | Ok t =>
+      obtain ⟨n, τ, known, named, read, closed, origin, schema⟩ := hbaOut
+      exact ⟨τ, read, closed.scopedBy, by rw [origin]; exact LocalOrigin.Refines.independent _,
+        fun _ _ _ => .vByteArray (.byteArrayTypeIO known named schema)⟩
   | unused hsv' =>
     rw [hsv] at hsv'; cases hsv'
     obtain ⟨⟨f, en1⟩, hf, h⟩ := bind_eq_ok h
@@ -931,7 +942,10 @@ theorem value_type_stepP {W : World} {cl : PureClosures} {own : Option InputId}
         nbe.Engine.named en n slice = ok out)
     (hString : ∀ {G Δ en q out}, Inv W G Δ en → AllReplies (LegalReply cl own) q →
       bodyAt (Twin.Body.Kernel.nbe.Engine.string_type en) q = ok out →
-        nbe.Engine.string_type en = ok out) :
+        nbe.Engine.string_type en = ok out)
+    (hByteArray : ∀ {G Δ en q out}, Inv W G Δ en → AllReplies (LegalReply cl own) q →
+      bodyAt (Twin.Body.Kernel.nbe.Engine.byte_array_type en) q = ok out →
+        nbe.Engine.byte_array_type en = ok out) :
     ∀ q, AllReplies (LegalReply cl own) q →
       ValueTypeSpec W (fun en v =>
         atCursor (fun arg => (Twin.Body.Kernel.nbe.Engine.value_type.member arg).evalWith cc
@@ -1060,6 +1074,16 @@ theorem value_type_stepP {W : World} {cl : PureClosures} {own : Option InputId}
       obtain ⟨text, cell⟩ := hinv.extra.valsStr _ _ hsv
       exact ⟨τ, read, closed.scopedBy, by rw [origin]; exact LocalOrigin.Refines.independent _,
         fun _ _ _ => .vStr (.stringIO known named (schema _ text cell))⟩
+  | byteArray hsv' _ =>
+    rw [hsv] at hsv'; cases hsv'; dsimp only at h
+    obtain ⟨G1, hp1, hbaOut⟩ := byte_array_type_step hinv (hByteArray hinv hq (bodyAt_of (MBody.evalWith_ofBody_ok h)))
+    refine ⟨G1, hp1, ?_⟩
+    cases r with
+    | Err _ => receipt
+    | Ok t =>
+      obtain ⟨n, τ, known, named, read, closed, origin, schema⟩ := hbaOut
+      exact ⟨τ, read, closed.scopedBy, by rw [origin]; exact LocalOrigin.Refines.independent _,
+        fun _ _ _ => .vByteArray (.byteArrayTypeIO known named schema)⟩
   | unused hsv' =>
     rw [hsv] at hsv'; cases hsv'
     obtain ⟨h, _⟩ := MBody.evalWith_lift_ok h

@@ -22,6 +22,8 @@ namespace Layered.Check
 def emptyKnown : nbe.Known :=
   { nat := none, nat_zero := none, nat_succ := none, string := none, string_of_list := none,
     char_ := none, char_of_nat := none, list := none, list_nil := none, list_cons := none,
+    array := none, array_mk := none, byte_array := none, byte_array_mk := none,
+    uint8 := none, uint8_of_nat := none,
     bool_true := none, bool_false := none, eager_reduce := none, and := none }
 
 /-- The empty generation-context resolver (no fixed-spelling constants resolved yet). -/
@@ -99,7 +101,7 @@ theorem initWorld_worldAgreesC {W : World} {K : U32 → Prop}
   resolvesSafeFoot := fun n _ _ hd _ => by rw [hDecl n] at hd; cases hd
   spellingsAgree := fun _ _ => rfl
   knownMatch := by
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
+    constructor <;>
       simp [hKnown, emptyKnown, emptyGen]
   nodesAgree := fun e _ h => by rw [hNode e] at h; cases h
   nodesAgreeInv := fun _ _ h => by cases h
@@ -112,6 +114,12 @@ theorem initWorld_worldAgreesC {W : World} {K : U32 → Prop}
      (fun _ _ h _ _ => by cases h),
      (fun _ _ h _ _ => by cases h)⟩
   nativeSound := fun _ _ _ _ _ _ _ _ _ _ _ hres => by cases hres
+  byteOpSound := by
+    constructor
+    · intro _ _ _ _ _ _ _ res; cases res
+    · intro _ _ _ _ _ _ _ _ res; cases res
+  strProjSound := by
+    intro _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ res; cases res
   propProjMotiveOK := propProjMotiveOK_init srcLevels
 
 
@@ -207,6 +215,12 @@ theorem const_decl_step_axiom_sound {W₀ W₁ : World} {g₀ g₁ : GenContextC
       ∃ rc₀, W₀.ClassIs cname .Definition ∧ W₀.natOp cname = some op ∧ W₀.authorized cname ∧
         NativeResult W₀ op x y r ∧ L₀.B.resolve cname = some occ ∧ L₀.B.coord occ = some rc₀ ∧
         rc = rc₀.map (.step .refl))
+    (hByte : ByteOpSound W₁ (LogicalWorld.mk _ (L₀.E.snoc (.axiom ty₀))
+      (.snoc L₀.hE (.axiom ⟨u, htyTy⟩))
+      L₀.pre.step B₁ nodes₁ srcLevels₁ ps₁ hnodup₁ u₁ p₁))
+    (hStr : StrProjSound W₁ (LogicalWorld.mk _ (L₀.E.snoc (.axiom ty₀))
+      (.snoc L₀.hE (.axiom ⟨u, htyTy⟩))
+      L₀.pre.step B₁ nodes₁ srcLevels₁ ps₁ hnodup₁ u₁ p₁))
     (hPropProj : PropProjMotiveOK (LogicalWorld.mk _ (L₀.E.snoc (.axiom ty₀))
       (.snoc L₀.hE (.axiom ⟨u, htyTy⟩))
       L₀.pre.step B₁ nodes₁ srcLevels₁ ps₁ hnodup₁ u₁ p₁)) :
@@ -234,7 +248,7 @@ theorem const_decl_step_axiom_sound {W₀ W₁ : World} {g₀ g₁ : GenContextC
       · exact .inl hOld
       · exact .inr hNew)
     hResolveSafe hResolvesFoot hSpellings hKnown hNodesAgree hNodesAgreeInv
-    hCtorKind hSrcLevels hLevels ?_ ?_ hPropProj
+    hCtorKind hSrcLevels hLevels ?_ ?_ hByte hStr hPropProj
   · exact reservedBuiltins_lift_step (L₁ := L₁) hL₀ (.step .refl) hext
       (fun n d hg hd hs => let h := hReservedStep.1 n d hg hd hs; .inl ⟨h.1, d, h.2, hs⟩)
       (fun n d hg hd hs => let h := hReservedStep.2.1 n d hg hd hs; .inl ⟨h.1, d, h.2, hs⟩)
@@ -298,6 +312,12 @@ theorem const_decl_step_opaque_sound {W₀ W₁ : World} {g₀ g₁ : GenContext
       ∃ rc₀, W₀.ClassIs cname .Definition ∧ W₀.natOp cname = some op ∧ W₀.authorized cname ∧
         NativeResult W₀ op x y r ∧ L₀.B.resolve cname = some occ ∧ L₀.B.coord occ = some rc₀ ∧
         rc = rc₀.map (.step .refl))
+    (hByte : ByteOpSound W₁ (LogicalWorld.mk _ (L₀.E.snoc (.opaque ty₀))
+      (.snoc L₀.hE (.opaque hvTy ⟨u, htyTy⟩))
+      L₀.pre.step B₁ nodes₁ srcLevels₁ ps₁ hnodup₁ u₁ p₁))
+    (hStr : StrProjSound W₁ (LogicalWorld.mk _ (L₀.E.snoc (.opaque ty₀))
+      (.snoc L₀.hE (.opaque hvTy ⟨u, htyTy⟩))
+      L₀.pre.step B₁ nodes₁ srcLevels₁ ps₁ hnodup₁ u₁ p₁))
     (hPropProj : PropProjMotiveOK (LogicalWorld.mk _ (L₀.E.snoc (.opaque ty₀))
       (.snoc L₀.hE (.opaque hvTy ⟨u, htyTy⟩))
       L₀.pre.step B₁ nodes₁ srcLevels₁ ps₁ hnodup₁ u₁ p₁)) :
@@ -325,7 +345,7 @@ theorem const_decl_step_opaque_sound {W₀ W₁ : World} {g₀ g₁ : GenContext
       · exact .inl hOld
       · exact .inr hNew)
     hResolveSafe hResolvesFoot hSpellings hKnown hNodesAgree hNodesAgreeInv
-    hCtorKind hSrcLevels hLevels ?_ ?_ hPropProj
+    hCtorKind hSrcLevels hLevels ?_ ?_ hByte hStr hPropProj
   · exact reservedBuiltins_lift_step (L₁ := L₁) hL₀ (.step .refl) hext
       (fun n d hg hd hs => let h := hReservedStep.1 n d hg hd hs; .inl ⟨h.1, d, h.2, hs⟩)
       (fun n d hg hd hs => let h := hReservedStep.2.1 n d hg hd hs; .inl ⟨h.1, d, h.2, hs⟩)
@@ -402,6 +422,12 @@ theorem const_decl_step_def_sound {W₀ W₁ : World} {g₀ g₁ : GenContextC} 
           ∃ bocc brc, B₁.resolve bname = some bocc ∧ B₁.coord bocc = some brc ∧
             denoteCoord (L₀.E.snoc (.def ty₀ v₀)) B₁ brc List.nil = some r') ∧
         ((L₀.E.snoc (.def ty₀ v₀))[.nil] ⊢ .app (.app h' a') b' ≡ r' : T)))
+    (hByte : ByteOpSound W₁ (LogicalWorld.mk _ (L₀.E.snoc (.def ty₀ v₀))
+      (.snoc L₀.hE (.def ⟨u, htyTy⟩ hvTy))
+      L₀.pre.step B₁ nodes₁ srcLevels₁ ps₁ hnodup₁ u₁ p₁))
+    (hStr : StrProjSound W₁ (LogicalWorld.mk _ (L₀.E.snoc (.def ty₀ v₀))
+      (.snoc L₀.hE (.def ⟨u, htyTy⟩ hvTy))
+      L₀.pre.step B₁ nodes₁ srcLevels₁ ps₁ hnodup₁ u₁ p₁))
     (hPropProj : PropProjMotiveOK (LogicalWorld.mk _ (L₀.E.snoc (.def ty₀ v₀))
       (.snoc L₀.hE (.def ⟨u, htyTy⟩ hvTy))
       L₀.pre.step B₁ nodes₁ srcLevels₁ ps₁ hnodup₁ u₁ p₁)) :
@@ -432,7 +458,7 @@ theorem const_decl_step_def_sound {W₀ W₁ : World} {g₀ g₁ : GenContextC} 
       · exact .inl hOld
       · exact .inr hNew)
     hResolveSafe hResolvesFoot hSpellings hKnown hNodesAgree hNodesAgreeInv
-    hCtorKind hSrcLevels hLevels ?_ ?_ hPropProj
+    hCtorKind hSrcLevels hLevels ?_ ?_ hByte hStr hPropProj
   · exact reservedBuiltins_lift_step (L₁ := L₁) hL₀ (.step .refl) hext
       (fun n d hg hd hs => let h := hReservedStep.1 n d hg hd hs; .inl ⟨h.1, d, h.2, hs⟩)
       (fun n d hg hd hs => let h := hReservedStep.2.1 n d hg hd hs; .inl ⟨h.1, d, h.2, hs⟩)
@@ -441,7 +467,7 @@ theorem const_decl_step_def_sound {W₀ W₁ : World} {g₀ g₁ : GenContextC} 
   · exact nativeSound_lift_step (L₁ := L₁) hL₀ (.step .refl) hext hNatStep
 
 /-- **Single-step `Quot` (`kind = "type"`) admission:**
-admits `E₁ = L₀.E.snoc (.quot ηeq)` from a verified `Eq` head (`EntryWF.quot`) and a checked
+admits `E₁ = L₀.E.snoc (.quot (qr := .raised) ηeq)` from a verified `Eq` head (`EntryWF.quot`) and a checked
 `Quot` type, discharging `RowReadsAsC` via `rowReadsAsC_new_quot`
 and preserving `EnvWF` and `WorldAgreesC`. -/
 theorem quot_decl_step_type_sound {W₀ W₁ : World} {g₀ g₁ : GenContextC} {K₀ K₁ : U32 → Prop}
@@ -456,12 +482,12 @@ theorem quot_decl_step_type_sound {W₀ W₁ : World} {g₀ g₁ : GenContextC} 
     (htyTy : L₀.E[.nil] ⊢ ty₀ : .sort u)
     (nodes₁ : Nat → Option expr_ast.Node) (srcLevels₁ : Nat → Option level_ast.Univ)
     (ps₁ : List U32) (hnodup₁ : ps₁.Nodup) (u₁ p₁ : Bool)
-    (B₁ : BindingTable (L₀.E.snoc (.quot ηeq)) L₀.pre.step)
+    (B₁ : BindingTable (L₀.E.snoc (.quot (qr := .raised) ηeq)) L₀.pre.step)
     (hext : BindingTableExtends L₀.B B₁ (.step .refl))
     (hndMono : ∀ e nd, L₀.nodes e = some nd → nodes₁ e = some nd)
     (hlevMono : ∀ l v, L₀.srcLevels l = some v → srcLevels₁ l = some v)
     (hdecInj : ∀ {ι : IndSig} (η : Head L₀.ζ (.inductive ι))
-      (dec₁ : IndBlockDecor (L₀.E.snoc (.quot ηeq)) (η.map (.step .refl))),
+      (dec₁ : IndBlockDecor (L₀.E.snoc (.quot (qr := .raised) ηeq)) (η.map (.step .refl))),
       B₁.indDecor (η.map (.step .refl)) = some dec₁ →
       ∃ dec₀ : IndBlockDecor L₀.E η, L₀.B.indDecor η = some dec₀ ∧ dec₁ = dec₀.map (.step .refl))
     (hcoNew : B₁.coord occNew = some (.quotTy .here))
@@ -496,23 +522,27 @@ theorem quot_decl_step_type_sound {W₀ W₁ : World} {g₀ g₁ : GenContextC} 
       ∃ rc₀, W₀.ClassIs cname .Definition ∧ W₀.natOp cname = some op ∧ W₀.authorized cname ∧
         NativeResult W₀ op x y r ∧ L₀.B.resolve cname = some occ ∧ L₀.B.coord occ = some rc₀ ∧
         rc = rc₀.map (.step .refl))
+    (hByte : ByteOpSound W₁ (LogicalWorld.mk _ (L₀.E.snoc (.quot (qr := .raised) ηeq))
+      (.snoc L₀.hE (.quot hEq)) L₀.pre.step B₁ nodes₁ srcLevels₁ ps₁ hnodup₁ u₁ p₁))
+    (hStr : StrProjSound W₁ (LogicalWorld.mk _ (L₀.E.snoc (.quot (qr := .raised) ηeq))
+      (.snoc L₀.hE (.quot hEq)) L₀.pre.step B₁ nodes₁ srcLevels₁ ps₁ hnodup₁ u₁ p₁))
     (hHeadTy : ∀ {ℓ : Nat} (ls : List (Level ℓ)) (hlen : ls.length = dNew.params.length),
-      ∃ H : HeadSpec (L₀.ζ.snoc .quot) ℓ,
-        quotHeadSpec (L₀.E.snoc (.quot ηeq)) .here .type ls = some H ∧
-        ((L₀.E.snoc (.quot ηeq))[.nil] ⊢ H.type ≡
+      ∃ H : HeadSpec (L₀.ζ.snoc (.quot .raised)) ℓ,
+        quotHeadSpec (L₀.E.snoc (.quot (qr := .raised) ηeq)) .here .type ls = some H ∧
+        ((L₀.E.snoc (.quot (qr := .raised) ηeq))[.nil] ⊢ H.type ≡
           (ty₀.map (.step .refl)){fun i : Param dNew.params.length => ls[i.val]'(by have := i.isLt; omega)} typ))
-    (hPropProj : PropProjMotiveOK (LogicalWorld.mk _ (L₀.E.snoc (.quot ηeq))
+    (hPropProj : PropProjMotiveOK (LogicalWorld.mk _ (L₀.E.snoc (.quot (qr := .raised) ηeq))
       (.snoc L₀.hE (.quot hEq)) L₀.pre.step B₁ nodes₁ srcLevels₁ ps₁ hnodup₁ u₁ p₁)) :
-    let hE₁ : EnvWF (L₀.E.snoc (.quot ηeq)) := .snoc L₀.hE (.quot hEq)
-    let L₁ : LogicalWorld := LogicalWorld.mk _ (L₀.E.snoc (.quot ηeq))
+    let hE₁ : EnvWF (L₀.E.snoc (.quot (qr := .raised) ηeq)) := .snoc L₀.hE (.quot hEq)
+    let L₁ : LogicalWorld := LogicalWorld.mk _ (L₀.E.snoc (.quot (qr := .raised) ηeq))
       hE₁ L₀.pre.step B₁ nodes₁ srcLevels₁ ps₁ hnodup₁ u₁ p₁
     WorldAgreesC W₁ g₁ K₁ L₁ := by
-  have hE₁ : EnvWF (L₀.E.snoc (.quot ηeq)) := .snoc L₀.hE (.quot hEq)
-  let L₁ : LogicalWorld := LogicalWorld.mk _ (L₀.E.snoc (.quot ηeq))
+  have hE₁ : EnvWF (L₀.E.snoc (.quot (qr := .raised) ηeq)) := .snoc L₀.hE (.quot hEq)
+  let L₁ : LogicalWorld := LogicalWorld.mk _ (L₀.E.snoc (.quot (qr := .raised) ηeq))
     hE₁ L₀.pre.step B₁ nodes₁ srcLevels₁ ps₁ hnodup₁ u₁ p₁
   have hNew : RowReadsAsC L₁ dNew occNew := by
     have ⟨htyD₁, htyP₁, htyTy₁⟩ :=
-      lift_closed_expr_step (E₁ := L₀.E.snoc (.quot ηeq)) (B₁ := B₁) (.step .refl) hext
+      lift_closed_expr_step (E₁ := L₀.E.snoc (.quot (qr := .raised) ηeq)) (B₁ := B₁) (.step .refl) hext
         hndMono hlevMono htyD htyP htyTy
     refine rowReadsAsC_new_quot (L₁ := L₁) (hnd := hndNew) (η := .here)
       (rc := .quotTy .here) (ty₀ := ty₀.map (.step .refl)) (u := u)
@@ -537,7 +567,7 @@ theorem quot_decl_step_type_sound {W₀ W₁ : World} {g₀ g₁ : GenContextC} 
       · exact .inl hOld
       · exact .inr hNew)
     hResolveSafe hResolvesFoot hSpellings hKnown hNodesAgree hNodesAgreeInv
-    hCtorKind hSrcLevels hLevels ?_ ?_ hPropProj
+    hCtorKind hSrcLevels hLevels ?_ ?_ hByte hStr hPropProj
   · exact reservedBuiltins_lift_step (L₁ := L₁) hL₀ (.step .refl) hext
       (fun n d hg hd hs => let h := hReservedStep.1 n d hg hd hs; .inl ⟨h.1, d, h.2, hs⟩)
       (fun n d hg hd hs => let h := hReservedStep.2.1 n d hg hd hs; .inl ⟨h.1, d, h.2, hs⟩)
@@ -548,11 +578,11 @@ theorem quot_decl_step_type_sound {W₀ W₁ : World} {g₀ g₁ : GenContextC} 
         .inl (hNatStep cname op x y r occ rc h1 h2 h3 h4 h5 h6))
 
 /-- **Single-step `Quot.mk` / `Quot.lift` / `Quot.ind` admission:**
-attaches a new quotient member binding coordinate to an already-admitted `η : Head L₀.ζ .quot`
+attaches a new quotient member binding coordinate to an already-admitted `η : Head L₀.ζ (.quot .raised)`
 (keeping `L₁.E = L₀.E`, `stepPre = Env.Prefix.refl`) and preserves `WorldAgreesC`. -/
 theorem quot_decl_step_member_sound {W₀ W₁ : World} {g₀ g₁ : GenContextC} {K₀ K₁ : U32 → Prop}
     {L₀ : LogicalWorld} {nNew : U32} {dNew : DeclInfo} {hndNew : dNew.params.Nodup} {occNew : Occurrence}
-    {q : String} {η : Head L₀.ζ .quot} {rcNew : RoleCoord (ζ := L₀.ζ)}
+    {q : String} {η : Head L₀.ζ (.quot .raised)} {rcNew : RoleCoord (ζ := L₀.ζ)}
     {ty₀ : Expr L₀.ζ dNew.params.length 0} {u : Level dNew.params.length}
     (hL₀ : WorldAgreesC W₀ g₀ K₀ L₀)
     (hKind : dNew.kind = .Quot q)
@@ -606,6 +636,8 @@ theorem quot_decl_step_member_sound {W₀ W₁ : World} {g₀ g₁ : GenContextC
       ∃ rc₀, W₀.ClassIs cname .Definition ∧ W₀.natOp cname = some op ∧ W₀.authorized cname ∧
         NativeResult W₀ op x y r ∧ L₀.B.resolve cname = some occ ∧ L₀.B.coord occ = some rc₀ ∧
         rc = rc₀.map .refl)
+    (hByte : ByteOpSound W₁ (LogicalWorld.mk L₀.ζ L₀.E L₀.hE L₀.pre B₁ nodes₁ srcLevels₁ ps₁ hnodup₁ u₁ p₁))
+    (hStr : StrProjSound W₁ (LogicalWorld.mk L₀.ζ L₀.E L₀.hE L₀.pre B₁ nodes₁ srcLevels₁ ps₁ hnodup₁ u₁ p₁))
     (hHeadTy : ∀ {ℓ : Nat} (ls : List (Level ℓ)) (hlen : ls.length = dNew.params.length) (qk : KQuotKind),
       ((rcNew = .quotTy η ∧ qk = .type) ∨ (rcNew = .quotMk η ∧ qk = .mk) ∨
        (rcNew = .quotLift η ∧ qk = .lift) ∨ (rcNew = .quotInd η ∧ qk = .ind)) →
@@ -639,7 +671,7 @@ theorem quot_decl_step_member_sound {W₀ W₁ : World} {g₀ g₁ : GenContextC
       · exact .inl hOld
       · exact .inr hNew)
     hResolveSafe hResolvesFoot hSpellings hKnown hNodesAgree hNodesAgreeInv
-    hCtorKind hSrcLevels hLevels ?_ ?_ (fun ηi dec₁ hd => by
+    hCtorKind hSrcLevels hLevels ?_ ?_ hByte hStr (fun ηi dec₁ hd => by
       obtain ⟨dec₀, hd₀, rfl⟩ := hdecInj ηi dec₁ hd
       rw [Leap.SessionTheory.indBlockDecor_map_refl]
       exact hL₀.propProjMotiveOK ηi dec₀ hd₀)
@@ -726,6 +758,10 @@ theorem inductive_block_step_sound {W₀ W₁ : World} {g₀ g₁ : GenContextC}
       ∃ rc₀, W₀.ClassIs cname .Definition ∧ W₀.natOp cname = some op ∧ W₀.authorized cname ∧
         NativeResult W₀ op x y r ∧ L₀.B.resolve cname = some occ ∧ L₀.B.coord occ = some rc₀ ∧
         rc = rc₀.map (.step .refl))
+    (hByte : ByteOpSound W₁ (LogicalWorld.mk _ (L₀.E.snoc (.inductive I))
+      (.snoc L₀.hE (.inductive hBlock)) L₀.pre.step B₁ nodes₁ srcLevels₁ ps₁ hnodup₁ u₁ p₁))
+    (hStr : StrProjSound W₁ (LogicalWorld.mk _ (L₀.E.snoc (.inductive I))
+      (.snoc L₀.hE (.inductive hBlock)) L₀.pre.step B₁ nodes₁ srcLevels₁ ps₁ hnodup₁ u₁ p₁))
     (hPropProj : PropProjMotiveOK (LogicalWorld.mk _ (L₀.E.snoc (.inductive I))
       (.snoc L₀.hE (.inductive hBlock)) L₀.pre.step B₁ nodes₁ srcLevels₁ ps₁ hnodup₁ u₁ p₁)) :
     let hE₁ : EnvWF (L₀.E.snoc (.inductive I)) := .snoc L₀.hE (.inductive hBlock)
@@ -747,7 +783,7 @@ theorem inductive_block_step_sound {W₀ W₁ : World} {g₀ g₁ : GenContextC}
     (nativeSound_lift_step (L₁ := L₁) hL₀ (.step .refl) hext
       (fun cname op x y r occ rc h1 h2 h3 h4 h5 h6 =>
         .inl (hNatStep cname op x y r occ rc h1 h2 h3 h4 h5 h6)))
-    hPropProj
+    hByte hStr hPropProj
 
 /-! ### 4. Multi-Step Declaration-Stream Combinators & End-Statement Consistency -/
 

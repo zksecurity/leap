@@ -85,6 +85,20 @@ theorem counted_output {α : Type} {before middle after : Writer}
   simp only [reads] at countAt tailAt
   simp [reads, Bind.bind, StateT.bind, readCount, List.append_assoc, countAt, guard, positive, room, tailAt]
 
+theorem bytes_output {before after : Writer} {source : Slice U8}
+    (call : before.blob source = Result.ok (.Ok (), after)) :
+    FieldOutput before after readBytes (source.val.map fun b => UInt8.ofNat b.val) := by
+  obtain ⟨counted, countAt, written⟩ := write_blob_fields call
+  let bytes := source.val.map (fun b => UInt8.ofNat b.val)
+  have appended : writerBytes after = writerBytes counted ++ bytes := by
+    simp only [writerBytes, written, List.map_append, bytes]
+  have width : (Slice.len source).val = bytes.length := by simp [bytes]
+  refine counted_output (field := takeBytes) (minWidth := 1) (by decide)
+    countAt (by simp [width]) appended ?_
+  intro suffix
+  simp [reads, width, takeBytes]
+  rfl
+
 theorem text_output {before after : Writer} {source : Str} {text : String}
     (call : before.blob source = Result.ok (.Ok (), after))
     (encoding : Leap.EndStatement.strToUTF8? source = some text) :

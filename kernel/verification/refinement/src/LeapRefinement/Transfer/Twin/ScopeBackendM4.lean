@@ -97,6 +97,26 @@ theorem scope_backend.Storage.str_literal_src {own : Option InputId} {self : sco
   rw [castNode, bind_ok, sourceNode, bind_ok, castLiteral, bind_ok, sourceLiteral, bind_ok]
   exact (body_lift_ok run).1
 
+/-- A byte-array node's payload is read from the arena selected by its packed index. -/
+theorem scope_backend.Storage.byte_array_literal_src {own : Option InputId} {self : scope_backend.Storage}
+    {e : U32} {q rest : Cursor pureSignature} {r : alloc.sync.Arc (alloc.vec.Vec U8)}
+    (packedWF : ArenaWF self.packed) (byteWF : ArenaWF self.byte_arrays)
+    (hq : AllReplies (LegalReply pureSessionProgram.closures own) q)
+    (h : (Twin.Body.Kernel.scope_backend.Storage.byte_array_literal self e).eval
+      (Twin.Body.Kernel.scope_backend.Storage.byte_array_literal self e).entry q = ok (r, rest)) :
+    scope_backend.Storage.byte_array_literal self e = ok r := by
+  rw [Twin.Body.Kernel.scope_backend.Storage.byte_array_literal.eq_body] at h
+  unfold scope_backend.Storage.byte_array_literal
+  obtain ⟨i, castNode, run⟩ := body_bind_lift_ok h
+  obtain ⟨packed, mid, readNode, run⟩ := body_bind_ok run
+  have sourceNode : scope_backend.Storage.packed_uncached self i = ok packed :=
+    scope_backend.Storage.packed_uncached_src packedWF.base hq readNode
+  have legalMid : AllReplies (LegalReply pureSessionProgram.closures own) mid := by
+    obtain ⟨_, rfl⟩ := body_prefix _ _ readNode
+    exact allReplies_suffix hq
+  rw [castNode, bind_ok, sourceNode, bind_ok]
+  exact scope_backend.Storage.byte_array_literal_at_src byteWF legalMid run
+
 end Leap.Host.Transfer
 
 end

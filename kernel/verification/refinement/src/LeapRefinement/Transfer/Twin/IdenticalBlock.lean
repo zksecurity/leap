@@ -64,27 +64,31 @@ private theorem identical_constructor_src {s : parse.Input} {eq : declaration.id
   dsimp only [DeclMapIndex] at rowRun
   rw [rowRun, bind_ok, derefRun, bind_ok,
     declaration.identical.Equal.signature_src scope.packed.base scope.extra.base
-      scope.level_args.base scope.nats.base scope.strs.base levels.base legalMid sigRun, bind_ok]
+      scope.level_args.base scope.nats.base scope.strs.base scope.byte_arrays.base levels.base legalMid sigRun, bind_ok]
   simpa only [derefRun] using (body_lift_ok finish).1
 
 private abbrev TypeLoopArgs := parse.Input × declaration.identical.Equal × declaration.Inductive × U32 ×
   alloc.sync.Arc env.Decl × DeclMap × Usize × Usize × alloc.vec.Vec U32 × alloc.vec.Vec U32 × Bool ×
+  Bool × Bool × Bool × Bool × Bool ×
   Usize × U32 × alloc.vec.Vec U32 × U32 × env.Kind × Bool × Bool × Option (alloc.sync.Arc env.Identity) ×
-  Usize × Bool × Bool
+  Usize × Bool
 
 private abbrev TypeLoopResult := Sum TypeCompareResult declaration.identical.Equal
 
 private noncomputable abbrev TypeLoopSource (p : TypeLoopArgs) :=
-  let (s, eq, i, blockParams, old, m, params, indices, ctors, all, unsafety, index,
-    declName, v, ty, kind, u, partial_, id, it, b, b') := p
-  declaration.identical.Input.identical_type_loop s eq i blockParams old m params indices ctors all unsafety index
-    declName v ty kind u partial_ id it b b'
+  let (s, eq, i, blockParams, old, m, params, indices, ctors, all, unsafety,
+    isImpred, isK, hasProj, hasEta, hasLarge, index,
+    declName, v, ty, kind, u, partial_, id, it, b) := p
+  declaration.identical.Input.identical_type_loop s eq i blockParams old m params indices ctors all unsafety
+    isImpred isK hasProj hasEta hasLarge index
+    declName v ty kind u partial_ id it b
 
 private noncomputable abbrev typeLoopBody (p : TypeLoopArgs) :=
-  let (s, eq, i, blockParams, old, m, params, indices, ctors, all, unsafety, index,
-    declName, v, ty, kind, u, partial_, id, it, b, b') := p
+  let (s, eq, i, blockParams, old, m, params, indices, ctors, all, unsafety,
+    isImpred, isK, hasProj, hasEta, hasLarge, index,
+    declName, v, ty, kind, u, partial_, id, it, b) := p
   Twin.Body.Kernel.declaration.identical.Input.identical_type_loop s eq i blockParams old m params indices
-    ctors all unsafety index declName v ty kind u partial_ id it b b'
+    ctors all unsafety isImpred isK hasProj hasEta hasLarge index declName v ty kind u partial_ id it b
 
 -- The loop carries the extracted metadata fields through each constructor comparison.
 private theorem identical_type_loop_src {p : TypeLoopArgs}
@@ -93,18 +97,21 @@ private theorem identical_type_loop_src {p : TypeLoopArgs}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (run : (typeLoopBody p).eval (typeLoopBody p).entry q = ok (out, rest)) :
     TypeLoopSource p = ok out := by
-  rcases p with ⟨s, eq, i, blockParams, old, m, params, indices, ctors, all, unsafety, index,
-    declName, v, ty, kind, u, partial_, id, it, b, b'⟩
+  rcases p with ⟨s, eq, i, blockParams, old, m, params, indices, ctors, all, unsafety,
+    isImpred, isK, hasProj, hasEta, hasLarge, index,
+    declName, v, ty, kind, u, partial_, id, it, b⟩
   dsimp only [typeLoopBody] at run
   rw [Twin.Body.Kernel.declaration.identical.Input.identical_type_loop.eq_body] at run
   refine Body.mutual_spec
     (spec := fun (_ : Unit) (p : TypeLoopArgs) q (out : TypeLoopResult) (_ : Cursor pureSignature) =>
       ArenaWF p.1.t.u.levels → TermStoreWF p.1.t.scope → (∀ fm, p.1.env.decls.flat = some fm → FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries) →
       AllReplies (LegalReply pureSessionProgram.closures o) q → TypeLoopSource p = ok out)
-    _ ?_ () (s, eq, i, blockParams, old, m, params, indices, ctors, all, unsafety, index,
-      declName, v, ty, kind, u, partial_, id, it, b, b') q out rest run levels scope declMap legal
-  intro _ ⟨s, eq, i, blockParams, old, m, params, indices, ctors, all, unsafety, index,
-    declName, v, ty, kind, u, partial_, id, it, b, b'⟩ cc ih cursor out tail run levels scope declMap legal
+    _ ?_ () (s, eq, i, blockParams, old, m, params, indices, ctors, all, unsafety,
+      isImpred, isK, hasProj, hasEta, hasLarge, index,
+      declName, v, ty, kind, u, partial_, id, it, b) q out rest run levels scope declMap legal
+  intro _ ⟨s, eq, i, blockParams, old, m, params, indices, ctors, all, unsafety,
+    isImpred, isK, hasProj, hasEta, hasLarge, index,
+    declName, v, ty, kind, u, partial_, id, it, b⟩ cc ih cursor out tail run levels scope declMap legal
   dsimp only [TypeLoopSource]
   rw [declaration.identical.Input.identical_type_loop.eq_def]
   by_cases more : index < i.constructors.len
@@ -143,8 +150,9 @@ private theorem identical_type_loop_src {p : TypeLoopArgs}
         cases Result.ok_injective source
         dsimp only
         rw [nextRun, bind_ok, bind_ok]
-        exact ih () (s, eq', i, blockParams, old, m, params, indices, ctors, all, unsafety, next,
-          declName, v, ty, kind, u, partial_, id, it, b, b') _ _ _ (MBody.evalWith_call_ok dispatch)
+        exact ih () (s, eq', i, blockParams, old, m, params, indices, ctors, all, unsafety,
+          isImpred, isK, hasProj, hasEta, hasLarge, next,
+          declName, v, ty, kind, u, partial_, id, it, b) _ _ _ (MBody.evalWith_call_ok dispatch)
           levels scope declMap legalCtor
   · replace run := (evalWith_dite_neg more).symm.trans run
     rw [ite_eq_right more]
@@ -178,7 +186,7 @@ private theorem identical_type_src {s : parse.Input} {eq : declaration.identical
   dsimp only [DeclMapIndex] at rowRun
   rw [rowRun, bind_ok, derefRun, bind_ok,
     declaration.identical.Equal.signature_src scope.packed.base scope.extra.base
-      scope.level_args.base scope.nats.base scope.strs.base levels.base legalMid sigRun, bind_ok]
+      scope.level_args.base scope.nats.base scope.strs.base scope.byte_arrays.base levels.base legalMid sigRun, bind_ok]
   simp only [Aeneas.Std.uncurry_apply_pair]
   by_cases sameSig : same = true
   · replace compare := (body_dite_pos sameSig).symm.trans compare
@@ -201,7 +209,8 @@ private theorem identical_type_src {s : parse.Input} {eq : declaration.identical
       | none => exact (body_lift_ok metadata).1
       | some ident =>
         cases ident <;> try exact (body_lift_ok metadata).1
-        case Inductive params indices ctors all idIdx flag flag' unsafety =>
+        case Inductive params indices ctors all idIdx flag unsafety
+            isImpred isK hasProj hasEta hasLarge =>
           obtain ⟨p, castParams, afterParams⟩ := body_bind_lift_ok metadata
           dsimp only
           rw [castParams, bind_ok]
@@ -233,20 +242,51 @@ private theorem identical_type_src {s : parse.Input} {eq : declaration.identical
                   exact (body_lift_ok afterNames).1
                 · replace afterNames := (body_dite_neg differSafety).symm.trans afterNames
                   rw [ite_eq_right differSafety]
-                  by_cases differCount : (ctors.len != i.constructors.len) = true
-                  · replace afterNames := (body_dite_pos differCount).symm.trans afterNames
-                    rw [ite_eq_left differCount]
+                  by_cases differImp : (isImpred != i.is_impredicative) = true
+                  · replace afterNames := (body_dite_pos differImp).symm.trans afterNames
+                    rw [ite_eq_left differImp]
                     exact (body_lift_ok afterNames).1
-                  · replace afterNames := (body_dite_neg differCount).symm.trans afterNames
-                    rw [ite_eq_right differCount]
-                    obtain ⟨_, _, loopRun, finish⟩ := body_bind_ok afterNames
-                    have source := identical_type_loop_src
-                      (p := (s, eq', i, blockParams, row, m, params, indices, ctors, all, unsafety, 0#usize,
-                        old.name, old.params, old.ty, old.kind, old.unsafe_, old.partial, old.identity, idIdx, flag, flag'))
-                      levels scope declMap legalSig loopRun
-                    dsimp only [TypeLoopSource] at source
-                    rw [source, bind_ok]
-                    exact (body_lift_ok finish).1
+                  · replace afterNames := (body_dite_neg differImp).symm.trans afterNames
+                    rw [ite_eq_right differImp]
+                    by_cases differK : (isK != i.is_k) = true
+                    · replace afterNames := (body_dite_pos differK).symm.trans afterNames
+                      rw [ite_eq_left differK]
+                      exact (body_lift_ok afterNames).1
+                    · replace afterNames := (body_dite_neg differK).symm.trans afterNames
+                      rw [ite_eq_right differK]
+                      by_cases differProj : (hasProj != i.has_projections) = true
+                      · replace afterNames := (body_dite_pos differProj).symm.trans afterNames
+                        rw [ite_eq_left differProj]
+                        exact (body_lift_ok afterNames).1
+                      · replace afterNames := (body_dite_neg differProj).symm.trans afterNames
+                        rw [ite_eq_right differProj]
+                        by_cases differEta : (hasEta != i.has_eta) = true
+                        · replace afterNames := (body_dite_pos differEta).symm.trans afterNames
+                          rw [ite_eq_left differEta]
+                          exact (body_lift_ok afterNames).1
+                        · replace afterNames := (body_dite_neg differEta).symm.trans afterNames
+                          rw [ite_eq_right differEta]
+                          by_cases differLarge : (hasLarge != i.has_large_elim) = true
+                          · replace afterNames := (body_dite_pos differLarge).symm.trans afterNames
+                            rw [ite_eq_left differLarge]
+                            exact (body_lift_ok afterNames).1
+                          · replace afterNames := (body_dite_neg differLarge).symm.trans afterNames
+                            rw [ite_eq_right differLarge]
+                            by_cases differCount : (ctors.len != i.constructors.len) = true
+                            · replace afterNames := (body_dite_pos differCount).symm.trans afterNames
+                              rw [ite_eq_left differCount]
+                              exact (body_lift_ok afterNames).1
+                            · replace afterNames := (body_dite_neg differCount).symm.trans afterNames
+                              rw [ite_eq_right differCount]
+                              obtain ⟨_, _, loopRun, finish⟩ := body_bind_ok afterNames
+                              have source := identical_type_loop_src
+                                (p := (s, eq', i, blockParams, row, m, params, indices, ctors, all, unsafety,
+                                  isImpred, isK, hasProj, hasEta, hasLarge, 0#usize,
+                                  old.name, old.params, old.ty, old.kind, old.unsafe_, old.partial, old.identity, idIdx, flag))
+                                levels scope declMap legalSig loopRun
+                              dsimp only [TypeLoopSource] at source
+                              rw [source, bind_ok]
+                              exact (body_lift_ok finish).1
   · replace compare := (body_dite_neg sameSig).symm.trans compare
     rw [ite_eq_right sameSig]
     exact (body_lift_ok compare).1

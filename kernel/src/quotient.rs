@@ -292,6 +292,8 @@ fn check_quotient_type(
     u: Level,
     v: Level,
 ) -> Result<()> {
+    let one = ck.en.t.succ(0);
+    let w = ck.en.t.level(Univ::Max(one, u));
     let su = ck.en.t.node(Node::Sort(u));
     let prop = ck.en.t.node(Node::Sort(0));
     let alpha = ck.local(su, None, None);
@@ -302,7 +304,10 @@ fn check_quotient_type(
     let q = ck.en.t.constant(quot, &[u]);
     let q = ck.en.t.apps(q, &[alpha, rel]);
     let expected = match kind {
-        "type" => ck.bind(&[alpha, rel], su, false),
+        "type" => {
+            let sw = ck.en.t.node(Node::Sort(w));
+            ck.bind(&[alpha, rel], sw, false)
+        }
         "ctor" => ck.bind(&[alpha, rel, a], q, false),
         "lift" => {
             let sv = ck.en.t.node(Node::Sort(v));

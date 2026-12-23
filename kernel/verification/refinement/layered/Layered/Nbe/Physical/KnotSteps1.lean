@@ -3,6 +3,7 @@ import Layered.Nbe.Physical.KnotSrc
 import Layered.Nbe.Physical.Apply
 import Layered.Nbe.Physical.ApplySpine
 import Layered.Nbe.Physical.BindersEtaUnit
+import Layered.Nbe.Physical.UnitLike
 import Layered.Nbe.Physical.Conv
 import Layered.Nbe.Physical.Domains
 import Layered.Nbe.Physical.EvalCore
@@ -373,10 +374,13 @@ theorem step.Engine_try_project {W : World} {o : Option InputId} (x : In Engine.
       hpre
       (fun q hq => of_post.Engine_checked_type (fun x w mid h => (hcc Engine.checked_type.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_projection_type (fun x w mid h => (hcc Engine.projection_type.index x q w mid h).2 hq))
-      (fun q hq => of_post.Engine_string_constructor (fun x w mid h => (hcc Engine.string_constructor.index x q w mid h).2 hq))
-      (fun q hq => of_post.Engine_whnf (fun x w mid h => (hcc Engine.whnf.index x q w mid h).2 hq))
+      (fun q hq => of_post.Engine_byte_array_data (fun x w mid h => (hcc Engine.byte_array_data.index x q w mid h).2 hq))
       (by intros; exact KnotSrc.decl_src (by assumption) (by assumption) (by assumption))
       (by intros; exact KnotSrc.never_zero_src (by assumption) (by assumption) (by assumption))
+      (by intros; exact KnotSrc.string_shape_supported_src (by assumption) (by assumption) (by assumption))
+      (by intros; exact KnotSrc.known_src (by assumption) (by assumption) (by assumption))
+      (by intros; exact KnotSrc.view_str_literal_src (by assumption) (by assumption) (by assumption) (by assumption))
+      (by intros; exact KnotSrc.byte_array_type_src (by assumption) (by assumption) (by assumption))
       q
       hleg
   change Post.Engine_try_project W x w
@@ -433,10 +437,8 @@ theorem step.Engine_projection_type {W : World} {o : Option InputId} (x : In Eng
     Layered.Nbe.Physical.projection_type_stepP
       hpre
       (fun q hq => of_post.Engine_whnf (fun x w mid h => (hcc Engine.whnf.index x q w mid h).2 hq))
-      (fun q hq => of_post.Engine_is_prop_type (fun x w mid h => (hcc Engine.is_prop_type.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_const_type (fun x w mid h => (hcc Engine.const_type.index x q w mid h).2 hq))
       (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.decl_src (by assumption) (by assumption) hb)
-      (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.universe_terms_level_eq_src (by assumption) (by assumption) hb)
       (fun q hq => of_post.Engine_projection_type_loop0 (fun x w mid h => (hcc Engine.projection_type_loop0.index x q w mid h).2 hq))
       q
       hleg
@@ -450,9 +452,9 @@ theorem step.Engine_projection_type_loop0 {W : World} {o : Option InputId} (x : 
   have hpre : ∀ i x q w mid, cc i x q = ok (w, mid) → ∃ u, q = u ++ mid :=
     fun i x q w mid h => (hcc i x q w mid h).1
   refine ⟨member_prefix hpre _ _ run, fun hleg => ?_⟩
-  have hS : ProjTypeLoop0Spec W (fun a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 a41 a42 a43 a44 a45 a46 a47 a48 a49 a50 a51 a52 => atCursor
+  have hS : ProjTypeLoop0Spec W (fun a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 a41 a42 a43 a44 a45 a46 a47 a48 a49 a50 => atCursor
       (fun arg => (Engine.projection_type_loop0.member arg).evalWith cc (Engine.projection_type_loop0.member arg).entry) q
-      (show In Engine.projection_type_loop0.index from (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31, a32, a33, a34, a35, a36, a37, a38, a39, a40, a41, a42, a43, a44, a45, a46, a47, a48, a49, a50, a51, a52))) :=
+      (show In Engine.projection_type_loop0.index from (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31, a32, a33, a34, a35, a36, a37, a38, a39, a40, a41, a42, a43, a44, a45, a46, a47, a48, a49, a50))) :=
     Layered.Nbe.Physical.projection_type_loop0_stepP
       hpre
       (fun q hq => of_post.Engine_ty_pi (fun x w mid h => (hcc Engine.ty_pi.index x q w mid h).2 hq))
@@ -530,6 +532,7 @@ theorem step.Engine_infer {W : World} {o : Option InputId} (x : In Engine.infer.
       (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.known_src (by assumption) (by assumption) hb)
       (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.named_src (by assumption) (by assumption) hb)
       (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.string_type_src (by assumption) (by assumption) hb)
+      (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.byte_array_type_src (by assumption) (by assumption) hb)
       (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.fast_key_env_inline_src (by assumption) (by assumption) hb)
       q
       hleg
@@ -1009,9 +1012,8 @@ theorem step.Engine_conv_cold {W : World} {o : Option InputId} (x : In Engine.co
       (fun q hq => of_post.Engine_infer_for_conv (fun x w mid h => (hcc Engine.infer_for_conv.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_proof_irrelevant (fun x w mid h => (hcc Engine.proof_irrelevant.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_conv_eta (fun x w mid h => (hcc Engine.conv_eta.index x q w mid h).2 hq))
-      (fun q hq => of_post.Engine_string_constructor (fun x w mid h => (hcc Engine.string_constructor.index x q w mid h).2 hq))
-      (fun q hq => of_post.Engine_whnf (fun x w mid h => (hcc Engine.whnf.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_conv_lambdas (fun x w mid h => (hcc Engine.conv_lambdas.index x q w mid h).2 hq))
+      (fun q hq => of_post.Engine_conv_partial_recursor (fun x w mid h => (hcc Engine.conv_partial_recursor.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_conv_structure_eta (fun x w mid h => (hcc Engine.conv_structure_eta.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_conv_unit (fun x w mid h => (hcc Engine.conv_unit.index x q w mid h).2 hq))
       q
@@ -1029,12 +1031,10 @@ theorem step.Engine_conv_unit {W : World} {o : Option InputId} (x : In Engine.co
   have hS : ConvTypesSpec W (fun a1 a2 a3 => atCursor
       (fun arg => (Engine.conv_unit.member arg).evalWith cc (Engine.conv_unit.member arg).entry) q
       (show In Engine.conv_unit.index from (a1, a2, a3))) :=
-    Layered.Nbe.Physical.PureTrial.conv_unit_stepP
+    Layered.Nbe.Physical.conv_unit_p3_stepP
       hpre
-      (by intros; exact KnotSrc.decl_src (by assumption) (by assumption) (by assumption))
-      (by intros; exact KnotSrc.view_nonrec_structure_src (by assumption) (by assumption) (by assumption) (by assumption))
       (fun q hq => of_post.Engine_value_type (fun x w mid h => (hcc Engine.value_type.index x q w mid h).2 hq))
-      (fun q hq => of_post.Engine_whnf (fun x w mid h => (hcc Engine.whnf.index x q w mid h).2 hq))
+      (fun q hq => of_post.Engine_is_unit_like (fun x w mid h => (hcc Engine.is_unit_like.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_conv_types (fun x w mid h => (hcc Engine.conv_types.index x q w mid h).2 hq))
       q
       hleg
@@ -1060,6 +1060,7 @@ theorem step.Engine_value_type {W : World} {o : Option InputId} (x : In Engine.v
       (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.known_src (by assumption) (by assumption) hb)
       (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.named_src (by assumption) (by assumption) hb)
       (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.string_type_src (by assumption) (by assumption) hb)
+      (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.byte_array_type_src (by assumption) (by assumption) hb)
       q
       hleg
   change Post.Engine_value_type W x w

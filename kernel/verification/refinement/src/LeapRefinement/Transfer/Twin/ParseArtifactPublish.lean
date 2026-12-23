@@ -1,7 +1,7 @@
 import LeapRefinement.Transfer.Twin.InductiveDeclare
 import LeapRefinement.Transfer.Twin.ParseViews
 import LeapRefinement.Host.Twin.Bodies.L005_6
-import LeapRefinement.Host.Twin.Bodies.L006_3
+import LeapRefinement.Host.Twin.Bodies.L006_4
 import LeapRefinement.Host.Twin.Bodies.L007_3
 import LeapRefinement.Host.Twin.Bodies.L011_0
 import LeapRefinement.Host.Twin.Bodies.L012_1
@@ -340,7 +340,7 @@ private noncomputable def replayTermDecoder (p : ReplayTermArgs)
                                       (Sum.inl
                                         (p.2.2.2.1, a.2,
                                           { block := i2, nat := a_2.nat,
-                                            string := a_2.string },
+                                            string := a_2.string, byte_array := a_2.byte_array },
                                           arity))
                               else
                                 (MBody.ofBody
@@ -408,6 +408,7 @@ private noncomputable def replayTermDecoder (p : ReplayTermArgs)
        else if h : a_1.bv = 7#8 then Eq.ndrec_symm (motive := fun _ => Result ReplayTermDecode) (source 7#u8) h
        else if h : a_1.bv = 8#8 then Eq.ndrec_symm (motive := fun _ => Result ReplayTermDecode) (source 8#u8) h
        else if h : a_1.bv = 9#8 then Eq.ndrec_symm (motive := fun _ => Result ReplayTermDecode) (source 9#u8) h
+       else if h : a_1.bv = 10#8 then Eq.ndrec_symm (motive := fun _ => Result ReplayTermDecode) (source 10#u8) h
        else Layered.Check.ModuleCodec.readTermBinary p.1 p.2.2.2.1 a.2 p.2.2.2.2.2.1
          p.2.2.2.2.2.2.1 p.2.2.2.2.2.2.2.1 a_2 a_1)
 
@@ -458,10 +459,11 @@ private theorem replay_term_decoder_src {owner : Option InputId} {p : ReplayTerm
     have n7 : code.bv ≠ 7#8 := fun h => (by assumption : code ≠ 7#u8) (replay_term_bv h)
     have n8 : code.bv ≠ 8#8 := fun h => (by assumption : code ≠ 8#u8) (replay_term_bv h)
     have n9 : code.bv ≠ 9#8 := fun h => (by assumption : code ≠ 9#u8) (replay_term_bv h)
+    have n10 : code.bv ≠ 10#8 := fun h => (by assumption : code ≠ 10#u8) (replay_term_bv h)
     replace decodeRun := (evalWith_dite_neg n0).symm.trans decodeRun
     replace decodeRun := (evalWith_dite_neg n1).symm.trans decodeRun
     replace decodeRun := (evalWith_dite_neg n2).symm.trans decodeRun
-    simpa only [n6, n7, n8, n9, ↓reduceDIte] using (MBody.evalWith_lift_ok decodeRun).1
+    simpa only [n6, n7, n8, n9, n10, ↓reduceDIte] using (MBody.evalWith_lift_ok decodeRun).1
 
 private abbrev ReplayTermNext :=
   parse.Input × parse.artifact.wire.Reader × parse.artifact.arena.Rows × alloc.vec.Vec parse.artifact.arena.Needs ×

@@ -543,22 +543,23 @@ theorem rowMatchesE_of_pred {es : List Entry} (h : Inv ⟨es, List.nil, false⟩
     simp only [List.mem_singleton] at hre
     subst hre
     obtain ⟨hnd, A, hh, u, hty, -, hhead, hhty, -⟩ := hreal.declared _ hdmem hsd sig (hsig sig rfl)
-    obtain ⟨η, hk⟩ := hreal.kinds _ hdmem hsd
+    obtain ⟨qr, η, hk⟩ := hreal.kinds _ hdmem hsd
     obtain rfl := Option.some.inj (hrc.symm.trans hk)
-    exact ⟨rfl, rfl, hnd, A, hh, u, hty, hhead, hhty, η, rfl⟩
+    exact ⟨rfl, rfl, hnd, A, hh, u, hty, hhead, hhty, qr, η, rfl⟩
   | «inductive» np types =>
     obtain ⟨hnd, A, hh, u, hty, -, hhead, hhty, -⟩ :=
       declared_of_rowReadsT_no_val P (sig := ⟨row.name, row.params, row.type⟩) hrowsT rfl rfl rfl
     obtain ⟨rc', _, _, _, hc, _, _, _, hden, _, hfor, hctor, hrec, _⟩ := hrowsT
     obtain rfl : rc = rc' := Option.some.inj (hrc.symm.trans hc)
     rcases (show BlockRows _ _ _ rs from hrows).kinds row hre with
-      ⟨_, _, _, _, _, _, _, _, _, hk⟩ | ⟨_, _, _, hk⟩ | ⟨_, _, _, _, _, _, _, hk⟩
-    · obtain ⟨ι, η, s, -, rfl, -, hnp, hni, -, ⟨hct, hctc⟩, -, -, -, ⟨hEq, -⟩⟩ :=
-        hfor _ _ _ _ _ _ _ _ _ hk
+      ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hk⟩ | ⟨_, _, _, hk⟩ | ⟨_, _, _, _, _, _, _, hk⟩
+    · obtain ⟨ι, η, s, d, rfl, hd, hnp, hni, -, himp, hisK, hproj, heta, hlarge, ⟨hct, hctc⟩, -, -, -, -, -, ⟨hEq, -⟩⟩ :=
+        hfor _ _ _ _ _ _ _ _ _ _ _ _ _ hk
       obtain ⟨hnst, ha, hac⟩ := Model.Provenance.former_extra hprov hmem₀ hk hc
       refine ⟨hflags.1, hflags.2, hnd, A, hh, u, hty, hhead, hhty, ?_⟩
       rw [hk]
-      exact ⟨ι, η, s, rfl, hEq.symm, hnp, hni, hnst, hct, fun c => hctc c.val c.isLt, ha, hac⟩
+      exact ⟨ι, η, s, d, rfl, hd, hEq.symm, hnp, hni, hnst, himp, hisK, hproj, heta, hlarge,
+        hct, fun c => hctc c.val c.isLt, ha, hac⟩
     · obtain ⟨ι, η, s, c, rfl, hind, hnp, hnf, -⟩ := hctor _ _ _ hk
       obtain ⟨t, ht, -⟩ := hden (ownLevels row.params.length) (ownLevels_spec _).1
       have hlen : row.params.length = ι.nlevels := by
@@ -568,9 +569,9 @@ theorem rowMatchesE_of_pred {es : List Entry} (h : Inv ⟨es, List.nil, false⟩
       refine ⟨hflags.1, hflags.2, hnd, A, hh, u, hty, hhead, hhty, ?_⟩
       rw [hk]
       exact ⟨ι, η, s, c, rfl, hind, hlen, hnp, hnf⟩
-    · obtain ⟨ι, η, idx, dec, hps, rfl, hdec, -, hnp, hni, hnm, hnmin, -, hrules⟩ :=
+    · obtain ⟨ι, η, idx, dec, hps, rfl, hdec, -, hnp, hni, hnm, hnmin, hkm, hrules⟩ :=
         hrec _ _ _ _ _ _ _ hk
-      obtain ⟨hlen, hW⟩ := Model.Provenance.recursor_rules_oriented hprov hmem₀ hk hc hdec
+      have htable := Model.Provenance.recursor_rules_oriented hprov hmem₀ hk hc hdec
       have hT := Model.Provenance.recursor_head_typed hprov hmem₀ hk hc hdec hps
       have hsub : ∀ e : Expr P.ζ row.params.length 0,
           e.subst (LocalContext.nil : LocalContext P.ζ row.params.length 0 0).letSubst = e :=
@@ -579,9 +580,9 @@ theorem rowMatchesE_of_pred {es : List Entry} (h : Inv ⟨es, List.nil, false⟩
         Tele.Forall.nil
       refine ⟨hflags.1, hflags.2, hnd, A, hh, u, hty, hhead, hhty, ?_⟩
       rw [hk]
-      refine ⟨ι, η, idx, dec, hps, rfl, hdec, hnp, hni, hnm, hnmin, ?_⟩
+      refine ⟨ι, η, idx, dec, hps, rfl, hdec, hkm, hnp, hni, hnm, hnmin, ?_⟩
       intro ls l
-      refine ⟨?_, hlen, fun c => ?_⟩
+      refine ⟨?_, ?_⟩
       · have hden := denote_recr_ownLevels (Roles.ofModel P.ρ) idx hdec hps
         simp only [Roles.head, Roles.ofModel, hc, Option.bind_eq_bind, Option.bind_some] at hhead
         have hhH : hh = (recrHeadSpecWithPerm P.E η idx ls l dec).term :=
@@ -593,7 +594,10 @@ theorem rowMatchesE_of_pred {es : List Entry} (h : Inv ⟨es, List.nil, false⟩
           exact h
         obtain ⟨l', hAH⟩ := TypeEq.sort_uniq P.wf hΓ (Defeq.uniqTy P.wf hΓ hhty hT)
         exact Defeq.retype P.wf hΓ hAH hA
-      · intro rule c'
+      · refine htable.transport rfl ?_
+        rintro ⟨hlen, hW⟩
+        refine ⟨hlen, fun c => ?_⟩
+        intro rule c'
         obtain ⟨hnf, hcoord, horient⟩ := hW c
         obtain ⟨c₀, rhs₀, -, hcoord₀, hread₀, -, htyp₀, hredex₀⟩ :=
           hrules rule (List.getElem_mem c.isLt)

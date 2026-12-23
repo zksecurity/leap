@@ -84,13 +84,53 @@ private theorem staticWorldOfLookupAgreement
   have hnm : env.Environment.impl.names ev' = env.Environment.impl.names ev := by
     unfold env.Environment.impl.names
     rw [hn]
+  have hbo : byteOpAt ev' = byteOpAt ev := funext fun n => by
+    unfold byteOpAt; rw [hn]
   unfold staticWorld
-  rw [hg, ha, hnm]
+  rw [hg, ha, hnm, hbo]
 
 private theorem insertDeclBase {inp out : parse.Input} {d : env.Decl} {r}
     (h : parse.Input.insert_decl inp d = Result.ok (r, out)) :
     out.base_verdicts = inp.base_verdicts := by
   rw [(insert_decl_frame h).1]
+
+private theorem declare_inductive_formers_as_axioms_base {inp out : parse.Input}
+    {inds : Slice inductive.Ind} {r}
+    (h : inductive.declare_inductive_formers_as_axioms inp inds = Result.ok (r, out)) :
+    out.base_verdicts = inp.base_verdicts := by
+  have hloop : ∀ iter s res,
+      inductive.declare_inductive_formers_as_axioms_loop iter s = Result.ok res →
+      res.2.base_verdicts = s.base_verdicts := by
+    partial_induct inductive.declare_inductive_formers_as_axioms_loop
+    intro loop ih iter s res run
+    obtain ⟨⟨o, _⟩, -, run⟩ := bind_eq_ok run
+    cases o with
+    | none => cases Result.ok_injective run; rfl
+    | some _ =>
+      obtain ⟨_, -, run⟩ := bind_eq_ok run
+      obtain ⟨⟨r1, s1⟩, hins, run⟩ := bind_eq_ok run
+      have hb1 := insertDeclBase hins
+      cases r1 with
+      | Err _ => cases Result.ok_injective run; exact hb1
+      | Ok _ => exact (ih _ _ _ run).trans hb1
+  unfold inductive.declare_inductive_formers_as_axioms at h
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
+  exact hloop _ _ _ h
+
+private theorem envRows_of_same_lookup {ev ev' : env.Environment} {rows : U32 → Option env.Decl}
+    (hr : EnvRows ev rows) (hlook : ∀ n, lookupDeclInMap ev'.decls n = lookupDeclInMap ev.decls n)
+    (hcc : ev'.checking_cache = ev.checking_cache ∨ ev'.checking_cache = none) :
+    EnvRows ev' rows := by
+  rcases hcc with hEq | hNone
+  · exact
+      { map := fun n => (hlook n).trans (hr.map n)
+        names := hr.names
+        dense := fun c d hc => hr.dense c d (hEq ▸ hc)
+        metaAbsent := fun c m hc => hr.metaAbsent c m (hEq ▸ hc)
+        metaClass := fun c m hc => hr.metaClass c m (hEq ▸ hc)
+        metaNonrec := fun c m hc => hr.metaNonrec c m (hEq ▸ hc)
+        metaPresent := fun c m hc => hr.metaPresent c m (hEq ▸ hc) }
+  · exact hr.restore hlook hNone
 
 private theorem capturedNatReserved {inp : parse.Input} {rows : U32 → Option env.Decl}
     (env : EnvOK inp.t inp.env inp.context rows) (cached : CachedContextOK inp)
@@ -154,12 +194,80 @@ theorem declareInductivesFrame {inp out : parse.Input} {inds : Slice inductive.I
 /-- Core post-prefix proof for the nested branch of `inductive::generate_nested` (independent of how
 `save_decls` obtained its saved-declarations frame): carries `TermsGrow`, `RowOK`, and the auxiliary
 and restored intermediate states `inp0`, `inpA`, `inpB`, `inpC` through the full nested run. -/
-theorem generate_nested_nested_core {cfg : limits.Config} {W0 : Nbe.World}
-    {rows : U32 → Option env.Decl} {input out inp1 inp2 inputR inp0 inpC input4 input5 input6 input7
+private theorem with_restored_axiom_formers_step_trackP {P : parse.Input → Prop} (hP : TrackPred P)
+    {inp0 tempInp inp1 : parse.Input} {saved : env.SavedDecls} {evSaved restored truncated : env.Environment}
+    {inds : Slice inductive.Ind} {r} {savedWritten : Option Usize} {tOut : term.Terms} {txOut : Bool}
+    (T : P inp0)
+    (hsave : SaveDeclsStep inp0.env saved evSaved)
+    (haxioms : inductive.declare_inductive_formers_as_axioms
+      { inp0 with env := evSaved, transaction_failed := true } inds = Result.ok (r, tempInp))
+    (hrestore : env.Environment.restore_decls tempInp.env saved = Result.ok restored)
+    (htrunc : env.Environment.truncate_writes restored savedWritten = Result.ok truncated)
+    (hrefresh : parse.views.Input.refresh_context
+      { tempInp with t := tOut, transaction_failed := txOut, env := truncated } false = Result.ok inp1) :
+    P inp1 ∧ inp1.env.compact_name_intern = inp0.env.compact_name_intern := by
+  obtain ⟨cap, Tc⟩ := hP.tracked T
+  obtain ⟨rows0, rows, hr0, hrw, spell⟩ := Tc.track
+  obtain ⟨_, hsNames, hsMap, hsKeys, hsIntern, hsCC, hsComp, _, hsLook, _, _⟩ := save_decls_step_state hsave
+  have hSavedTrack : CacheTracked { inp0 with env := evSaved, transaction_failed := true } := by
+    refine ⟨cap, Tc.cache, Tc.route, Tc.capturedTotal,
+      ⟨rows0, rows, hr0, envRows_of_same_lookup hrw hsLook (.inl hsCC),
+        spell.keep (fun text _ => by unfold nameGet; rw [hsMap])⟩,
+      Tc.tables.congr hsNames hsMap hsKeys hsIntern,
+      by unfold NameMapTotal nameGet; rw [hsMap]; exact Tc.total,
+      Tc.context, Tc.views, Tc.generations⟩
+  have hTempTrack : CacheTracked tempInp :=
+    declare_inductive_formers_as_axioms_trackP cacheTracked_trackPred haxioms hSavedTrack
+  obtain ⟨hViewsA, hNamesA, hMapA, hKeysA, hInternA, hCompA⟩ :=
+    declare_inductive_formers_as_axioms_frame haxioms
+  obtain ⟨hLookR, hCCR, hNamesR, hMapR, hKeysR, hInternR, hCompR, _, _, _, _, _⟩ :=
+    restore_axiom_formers_step_state hsave haxioms hrestore
+  have hTruncEq := (truncate_writes_eq htrunc).1
+  obtain ⟨hRefEq, _, _, _⟩ := refresh_context_progress hrefresh
+  have hEnv1 : inp1.env = truncated := by rw [hRefEq]
+  have hViews1 : inp1.views = inp0.views := by rw [hRefEq]; exact hViewsA
+  have hNames1 : inp1.env.names = inp0.env.names := by
+    rw [hEnv1, hTruncEq]; exact hNamesR.trans (hNamesA.trans hsNames)
+  have hMap1 : inp1.env.name_map = inp0.env.name_map := by
+    rw [hEnv1, hTruncEq]; exact hMapR.trans (hMapA.trans hsMap)
+  have hKeys1 : inp1.env.name_keys = inp0.env.name_keys := by
+    rw [hEnv1, hTruncEq]; exact hKeysR.trans (hKeysA.trans hsKeys)
+  have hIntern1 : inp1.env.name_intern = inp0.env.name_intern := by
+    rw [hEnv1, hTruncEq]; exact hInternR.trans (hInternA.trans hsIntern)
+  have hComp1 : inp1.env.compact_name_intern = inp0.env.compact_name_intern := by
+    rw [hEnv1, hTruncEq]; exact hCompR.trans (hCompA.trans hsComp)
+  have hLook1 : ∀ n, lookupDeclInMap inp1.env.decls n = lookupDeclInMap inp0.env.decls n := by
+    intro n; rw [hEnv1, hTruncEq]; exact hLookR n
+  have hCC1 : inp1.env.checking_cache = none := by rw [hEnv1, hTruncEq]; exact hCCR
+  have hRows1 : EnvRows inp1.env rows := envRows_of_same_lookup hrw hLook1 (.inr hCC1)
+  have cacheTemp := hTempTrack.cached
+  have allKnown (env' : env.Environment) : KnownResolutions env' tempInp.context tempInp.context.known := by
+    intro i text o ht ho
+    rw [resolve_nonlive_env cacheTemp.2.1 text (ev := tempInp.env)]
+    exact cacheTemp.1 i text o ht ho
+  have cached1 : CachedContextOK inp1 :=
+    refresh_context_cached_of_wf
+      (inp := { tempInp with t := tOut, transaction_failed := txOut, env := truncated })
+      allKnown cacheTemp.2.1 cacheTemp.2.2.1 hrefresh
+  have sameCap (text : Str) (hs : SpellingText text) : nameGet inp1.env text = nameGet cap.env text :=
+    (show nameGet inp1.env text = nameGet inp0.env text by unfold nameGet; rw [hMap1]).trans (spell.names text hs)
+  have track1 : CacheTrack inp1 inp1 :=
+    CacheTrack.start cached1
+      (SpellingRouteTotal.of_frame Tc.route (hViews1.trans Tc.views) sameCap)
+      (by unfold NameMapTotal nameGet; rw [hMap1]; exact Tc.total)
+      hRows1
+      (Tc.tables.congr hNames1 hMap1 hKeys1 hIntern1)
+  exact ⟨hP.restart T track1 (fun text _ => by unfold nameGet; rw [hMap1]), hComp1⟩
+
+/-- Generalized core of `generate_nested_nested_core` parameterized by an explicit `SaveDeclsStep`
+and the decomposed `generate_inner` call equations (matching both `generate_inner_calls` and
+`generate_inner_calls_reply`). -/
+theorem generate_nested_nested_core_of_steps {scope : CheckScope} {cfg : limits.Config} {W0 : Nbe.World}
+    {rows : U32 → Option env.Decl} {input out inp1 inp2 inputR inp0 inpA inpB inpC input4 input5 input6 input7
       input8 input9 input10 input11 input12 : parse.Input}
     {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor} {recnames : Slice U32}
-    {decls : alloc.vec.Vec env.Decl} {recursive reflexive : Bool} {nested : Usize} {res : U32}
-    {ils : alloc.vec.Vec U32} {nst nst1 nst2 : inductive.Nested}
+    {decls generated : alloc.vec.Vec env.Decl} {recursive : Bool} {nested : Usize} {res : U32}
+    {ils ilsA : alloc.vec.Vec U32} {nst nst1 nst2 : inductive.Nested}
     {auxrecnames : alloc.vec.Vec U32} {recmap : alloc.vec.Vec (U32 × U32)}
     {without : alloc.vec.Vec env.Decl} {i0 : inductive.Ind} {G : Ghost}
     {checks checks1 finalAux checks4 checks5 checks6 checks7 checks8 checksOut : nbe.Store}
@@ -169,7 +277,9 @@ theorem generate_nested_nested_core {cfg : limits.Config} {W0 : Nbe.World}
     (cached : CachedContextOK input)
     (holder : HolderOK input.t input.env checks.verdict_known checks.native)
     (base : HolderOK input.t input.env input.base_verdicts.1 input.base_verdicts.2)
-    (hW0 : WorldExtends W0 (staticWorld input.t input.env input.context input.context.known))
+    (hScopeIn : ScopeHolder scope checks.verdict_known checks.native)
+    (hScopeBase : ScopeHolder scope input.base_verdicts.1 input.base_verdicts.2)
+    (hW0 : WorldExtends W0 (scope.world (staticWorld input.t input.env input.context input.context.known)))
     (hst : StoreInv W0 G checks input.env)
     (hnt : NameTablesOK input.env) (hc : input.env.compact_name_intern = none)
     (hfs : ∀ i ∈ inds.val, DeclFacts input.t input.env i.d)
@@ -185,8 +295,72 @@ theorem generate_nested_nested_core {cfg : limits.Config} {W0 : Nbe.World}
     (hc0 : inp0.env.checking_cache = inputR.env.checking_cache)
     (hn0 : inp0.env.names = inputR.env.names) (hm0 : inp0.env.name_map = inputR.env.name_map)
     (hk0 : inp0.env.name_keys = inputR.env.name_keys) (hi0env : inp0.env.name_intern = inputR.env.name_intern)
-    (haux : inductive.generate_auxiliary inp0 cfg checks1 nst2 inds ctors (alloc.vec.Vec.deref auxrecnames)
-      (alloc.vec.Vec.deref recmap) = Result.ok (.Ok (recursive, reflexive, res, ils, decls), inpC, finalAux))
+    (hgenSteps : ∃ t1 iA psA levelsA paramsA local1 binders1 formerNames shapesA recPsA elimA,
+      ∃ p1 : PackageCapture { inp0 with t := t1 } checks1, ∃ ck1 end1 t2 store2,
+      ∃ savedA evSavedA savedWrittenA tempInpA,
+      ∃ p2 : PackageCapture tempInpA store2,
+      ∃ ck2 end2 t4 store4 restoredA truncatedA inp1A checks3A before2 before3 t7 e7,
+      ∃ p3 : PackageCapture { before3 with t := t7, env := e7 } checks3A,
+      ∃ ck3 end3 t9 store9 depCtxA knownA withoutA declaredA checkedA rulesStoreA,
+      Slice.index_usize (alloc.vec.Vec.deref nst2.inds) 0#usize = Result.ok iA ∧
+      psA = iA.d.params ∧ formerNames.val = (alloc.vec.Vec.deref nst2.inds).val.map (·.d.name) ∧
+      local1 = end1.en.locals ∧ binders1 = end1.en.local_binders ∧
+      term.Terms.param_levels inp0.t (alloc.vec.Vec.deref psA) = Result.ok (levelsA, t1) ∧
+      check.Checker.with_safety cfg t1 inp0.env p1.ctx p1.selected psA iA.d.unsafe_ = Result.ok ck1 ∧
+      inductive.check_formers_and_domains ck1 (alloc.vec.Vec.deref nst2.inds) (alloc.vec.Vec.deref nst2.ctors)
+        iA.params (alloc.vec.Vec.new U32) = Result.ok (.Ok (res, ilsA), end1, paramsA) ∧
+      check.Checker.into_parts end1 = Result.ok (t2, store2) ∧
+      inductive.has_recursive_ctor t2 inp0.env (alloc.vec.Vec.deref nst2.ctors)
+        (alloc.vec.Vec.deref formerNames) = Result.ok recursive ∧
+      inductive.init_projs_eta (alloc.vec.Vec.deref nst2.inds) recursive = Result.ok (.Ok ()) ∧
+      inductive.init_k_target t2 (alloc.vec.Vec.deref nst2.inds) (alloc.vec.Vec.deref nst2.ctors) res = Result.ok (.Ok ()) ∧
+      inductive.check_large_elim t2 (alloc.vec.Vec.deref nst2.inds) res = Result.ok (.Ok ()) ∧
+      SaveDeclsStep inp0.env savedA evSavedA ∧
+      env.Environment.written_len evSavedA = Result.ok savedWrittenA ∧
+      inductive.declare_inductive_formers_as_axioms
+        { inp0 with t := t2, env := evSavedA, transaction_failed := true } (alloc.vec.Vec.deref nst2.inds) =
+        Result.ok (.Ok (), tempInpA) ∧
+      check.Checker.continuing cfg tempInpA.t tempInpA.env p2.ctx p2.selected psA iA.d.unsafe_
+        local1 binders1 = Result.ok ck2 ∧
+      inductive.check_ctors ck2 (alloc.vec.Vec.deref nst2.ctors) (alloc.vec.Vec.deref nst2.inds)
+        (alloc.vec.Vec.deref paramsA) (alloc.vec.Vec.deref levelsA) res iA.is_impredicative .Positive =
+        Result.ok (.Ok shapesA, end2) ∧
+      check.Checker.into_parts end2 = Result.ok (t4, store4) ∧
+      inductive.check_eta_certified_shape (alloc.vec.Vec.deref nst2.inds) (alloc.vec.Vec.deref shapesA) =
+        Result.ok (.Ok ()) ∧
+      env.Environment.restore_decls tempInpA.env savedA = Result.ok restoredA ∧
+      env.Environment.truncate_writes restoredA savedWrittenA = Result.ok truncatedA ∧
+      parse.views.Input.refresh_context
+        { tempInpA with t := t4, transaction_failed := inp0.transaction_failed, env := truncatedA } false =
+        Result.ok inp1A ∧
+      nbe.Store.reset_keeping_verdicts store4 = Result.ok checks3A ∧
+      inductive.declare_checked_inductives inp1A (alloc.vec.Vec.deref nst2.inds) (alloc.vec.Vec.deref nst2.ctors)
+        (alloc.vec.Vec.deref formerNames) recursive res (alloc.vec.Vec.deref ilsA) = Result.ok (.Ok (), before2) ∧
+      inductive.declare_constructors before2 (alloc.vec.Vec.deref nst2.ctors) iA.params = Result.ok (.Ok (), before3) ∧
+      (if iA.has_large_elim then do
+          let (freshName, nextEnv) ← inductive.fresh_universe before3.env (alloc.vec.Vec.deref psA)
+          let recParams ← alloc.vec.Vec.insert psA 0#usize freshName
+          let (elimLevel, nextTerms) ← term.Terms.level before3.t (.Param freshName)
+          Result.ok (nextTerms, nextEnv, recParams, elimLevel)
+        else Result.ok (before3.t, before3.env, psA, 0#u32)) = Result.ok (t7, e7, recPsA, elimA) ∧
+      check.Checker.with_safety cfg t7 e7 p3.ctx p3.selected recPsA iA.d.unsafe_ = Result.ok ck3 ∧
+      inductive.recursor_declarations ck3 (alloc.vec.Vec.deref nst2.inds) (alloc.vec.Vec.deref nst2.ctors)
+        (alloc.vec.Vec.deref shapesA) (alloc.vec.Vec.deref auxrecnames) (alloc.vec.Vec.deref recPsA)
+        (alloc.vec.Vec.deref levelsA) iA.is_k iA.has_large_elim elimA = Result.ok (.Ok generated, end3) ∧
+      check.Checker.into_parts end3 = Result.ok (t9, store9) ∧
+      parse.views.Input.context { before3 with t := t9, env := e7 } = Result.ok depCtxA ∧
+      synthetic.Context.impl.known depCtxA = Result.ok knownA ∧
+      inductive.dependencies.check { before3 with t := t9, env := e7 } knownA
+        (alloc.vec.Vec.deref nst2.inds) (alloc.vec.Vec.deref nst2.ctors) (alloc.vec.Vec.deref generated) =
+        Result.ok (.Ok ()) ∧
+      inductive.without_rules (alloc.vec.Vec.deref generated) = Result.ok withoutA ∧
+      inductive.declare { before3 with t := t9, env := e7 } (alloc.vec.Vec.deref withoutA) =
+        Result.ok (.Ok (), declaredA) ∧
+      inductive.check_computation_rules declaredA cfg store9 (alloc.vec.Vec.deref generated) =
+        Result.ok (.Ok (), checkedA, rulesStoreA) ∧
+      inductive.install_rules checkedA rulesStoreA (alloc.vec.Vec.deref generated) = Result.ok (inpA, finalAux))
+    (hContainer : inductive.Nested.check_container_levels nst2 inpA res (alloc.vec.Vec.deref ilsA) = Result.ok (.Ok (), inpB))
+    (hRestore : inductive.Nested.restore_recursors nst2 inpB generated (alloc.vec.Vec.deref recmap) = Result.ok (.Ok decls, inpC))
     (hRestored : input4 = { inpC with
       env := input4.env, transaction_failed := inputR.transaction_failed,
       context := input4.context, generations := input4.generations })
@@ -201,8 +375,8 @@ theorem generate_nested_nested_core {cfg : limits.Config} {W0 : Nbe.World}
     (hzr : inductive.Nested.check_zero_rank nst2 input4 res = Result.ok (.Ok (), input5))
     (hCheck4 : nbe.Store.reset_keeping_verdicts finalAux = Result.ok checks4)
     (hdeclInds : inductive.declare_inductives input5 inds recursive res (alloc.vec.Vec.deref ils) = Result.ok (.Ok (), input6))
-    (horiginal : inductive.Nested.check_original_ctors nst2 input6 checks4 inds ctors res = Result.ok (.Ok (), input7, checks5))
-    (hocc : inductive.Nested.check_occurrences nst2 input7 checks5 = Result.ok (.Ok (), input8, checks6))
+    (hocc : inductive.Nested.check_occurrences nst2 input6 checks4 = Result.ok (.Ok (), input7, checks5))
+    (horiginal : inductive.Nested.check_original_ctors nst2 input7 checks5 inds ctors res = Result.ok (.Ok (), input8, checks6))
     (hi0 : inds.val[0]? = some i0)
     (hdeclCtors : inductive.declare_constructors input8 ctors i0.params = Result.ok (.Ok (), input9))
     (hwithout : inductive.without_rules (alloc.vec.Vec.deref decls) = Result.ok without)
@@ -210,28 +384,25 @@ theorem generate_nested_nested_core {cfg : limits.Config} {W0 : Nbe.World}
     (hcheckRestored : inductive.check_all_restored input10 cfg checks6 (alloc.vec.Vec.deref decls) = Result.ok (.Ok (), input11, checks7))
     (hcompRules : inductive.check_computation_rules input11 cfg checks7 (alloc.vec.Vec.deref decls) = Result.ok (.Ok (), input12, checks8))
     (hinstall : inductive.install_rules input12 checks8 (alloc.vec.Vec.deref decls) = Result.ok (out, checksOut)) :
-    ∃ (inpA inpB : parse.Input) (generated : alloc.vec.Vec env.Decl) (ilsA : alloc.vec.Vec U32) (GR : Ghost),
+    ∃ (GR : Ghost),
       StoreOK inp0.t.u.levels inp0.t.scope ∧ LevelArenaWF inp0.t.u.levels ∧ InstOK inp0.t ∧
       EnvOK inp0.t inp0.env synthetic.Context.LIVE rows ∧ NameTablesOK inp0.env ∧
       inp0.env.compact_name_intern = none ∧ CacheTrack inp0 inp0 ∧
       HolderOK inp0.t inp0.env checks1.verdict_known checks1.native ∧
       HolderOK inp0.t inp0.env inp0.base_verdicts.1 inp0.base_verdicts.2 ∧
-      StoreInv (staticWorld inp0.t inp0.env inp0.context inp0.context.known) GR checks1 inp0.env ∧
-      inductive.generate inp0 cfg checks1 (alloc.vec.Vec.deref nst2.inds) (alloc.vec.Vec.deref nst2.ctors)
-        (alloc.vec.Vec.deref auxrecnames) = Result.ok (.Ok (generated, recursive, reflexive, res, ilsA), inpA, finalAux) ∧
-      inductive.Nested.check_container_levels nst2 inpA res (alloc.vec.Vec.deref ilsA) = Result.ok (.Ok (), inpB) ∧
-      inductive.Nested.restore_recursors nst2 inpB generated (alloc.vec.Vec.deref recmap) = Result.ok (.Ok decls, inpC) ∧
+      ScopeHolder scope checks1.verdict_known checks1.native ∧
+      StoreInv (scope.world (staticWorld inp0.t inp0.env inp0.context inp0.context.known)) GR checks1 inp0.env ∧
       TermsGrow inp0.t inpA.t ∧ TermsGrow inpA.t inpB.t ∧ TermsGrow inpC.t out.t ∧
       ArenaExtends inputR.env.names inpA.env.names ∧ NameTablesOK inpA.env ∧
       (∀ d ∈ generated.val, RowOK inpA.t inpA.env d) ∧
       TermsGrow input.t out.t := by
   obtain ⟨hR, _, hGrowR, hNamesR, hEnvR, _, hDeclR, hTotalR, hTablesR, hKeyGrowR, hNameKeepR, hKeysR, hJournalR,
-    hCacheR, hHolderR, hBaseR, ⟨GR, hInvR⟩, hIndR, hCtorR, hLenR, hGoodR, ⟨pqsR0, hRestoreR0⟩, hRecmapR, hRouteR,
+    hCacheR, hHolderR, hBaseR, hScope1, ⟨GR, hInvR⟩, hIndR, hCtorR, hLenR, hGoodR, ⟨pqsR0, hRestoreR0⟩, hRecmapR, hRouteR,
     hCompactR, nSafe⟩ :=
-    nested_prefix_lit (gL := ⟨false, false⟩) (Allow := fun _ => True)
-      hok hlw hinst hE names route cached holder base hW0 hst hnt hc hfs hcfs hsI hsC hlenI hrec
+    nested_prefix_lit (gL := ⟨false, false, false⟩) (Allow := fun _ => True)
+      hok hlw hinst hE names route cached holder base hScopeIn hScopeBase hW0 hst hnt hc hfs hcfs hsI hsC hlenI hrec
       (fun _ _ _ _ _ _ _ => ⟨rawHasLit_off, fun _ _ => trivial⟩)
-      (fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ => ⟨fun _ _ => trivial, fun _ _ => trivial⟩) (fun _ _ => trivial)
+      (fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ => ⟨fun _ _ => trivial, fun _ _ => trivial⟩) (fun _ _ => trivial)
       (fun _ _ _ _ => ⟨rawHasLit_off, fun _ _ => trivial⟩)
       (fun _ _ _ _ => ⟨rawHasLit_off, fun _ _ => trivial⟩)
       hnew hrc hset hrecnames
@@ -249,8 +420,8 @@ theorem generate_nested_nested_core {cfg : limits.Config} {W0 : Nbe.World}
       staticWorld inputR.t inputR.env input.context input.context.known := by
     rw [ht0, hctx0, ← hctxR]
     exact staticWorldOfLookupAgreement hEnvR (hctx0 ▸ ht0 ▸ hEnv0) hd0 hc0 hn0 hm0 hk0 hi0env
-  have hStore0 : StoreInv (staticWorld inp0.t inp0.env inp0.context inp0.context.known) GR checks1 inp0.env := by
-    rw [hWorld]
+  have hStore0 : StoreInv (scope.world (staticWorld inp0.t inp0.env inp0.context inp0.context.known)) GR checks1 inp0.env := by
+    rw [congrArg scope.world hWorld]
     exact StoreInv.env_congr_rows hInvR hEnvR hEnv0
   have hTables0 := hTablesR.congr hn0 hm0 hk0 hi0env
   have hCache0 : CachedContextOK inp0 := by
@@ -278,9 +449,6 @@ theorem generate_nested_nested_core {cfg : limits.Config} {W0 : Nbe.World}
     rw [ht0, hbv0]
     exact hBaseR.grow (.refl _) (.refl _) (by rw [hk0]; exact .refl _)
       (by rw [hn0]; exact .refl _) rowKeep
-  obtain ⟨inpA, inpB, generated, ilsA, hgenerate, hContainer, hIndex, hIndexLen, hRestore⟩ :=
-    generate_auxiliary_split haux
-  have hgenerateInner := generate_ok hgenerate
   have hinpC : input4.t = inpC.t := by rw [hRestored]
   have hBase4 : input4.base_verdicts = inpC.base_verdicts := by rw [hRestored]
   obtain ⟨hokR, hlwR, hinstR, hxNR, hxLR⟩ := hGrowR hok hlw hinst
@@ -289,14 +457,15 @@ theorem generate_nested_nested_core {cfg : limits.Config} {W0 : Nbe.World}
   have hinst0 : InstOK inp0.t := by rwa [ht0]
   have hCompact0 := hCompactEntry.trans hCompactR
   have T0 := CacheTrack.start hCache0 hRoute0 hTotal0 hEnv0.table hTables0
-  obtain ⟨t1, iA, psA, levelsA, paramsA, local1, binders1, local2, binders2, formerNames, shapesA, onlyPropA,
-    kA, recPsA, elimA, p1, ck1, end1, t2, store2, before2, p2, ck2, end2, t4, store4, before3,
-    p3, ck3, end3, t6, store6, t7, e7, p4, ck4, end4, t9, store9, depCtxA, knownA, withoutA, declaredA,
-    checkedA, rulesStoreA, hfirst, hps, _, hl1, hb1, hl2, hb2, hparams, hstart, hformers, hparts1,
-    hrecursive, hdecInds, hcont2, hctors, hparts2, hcont3, helim, hk, hparts3, hdecCtors, hbranch,
-    hstart4, hrecDecl, hparts4, hdep, _, _, hwithoutA, hdeclareA, hcheckA, hinstallA⟩ :=
-    generate_inner_calls hgenerateInner
-  subst psA local1 binders1 local2 binders2
+  obtain ⟨t1, iA, psA, levelsA, paramsA, local1, binders1, formerNames, shapesA, recPsA, elimA,
+    p1, ck1, end1, t2, store2, savedA, evSavedA, savedWrittenA, tempInpA, p2, ck2, end2, t4, store4,
+    restoredA, truncatedA, inp1A, checks3A, before2, before3, t7, e7, p3, ck3, end3, t9, store9,
+    depCtxA, knownA, withoutA, declaredA, checkedA, rulesStoreA,
+    hfirst, hps, _, hl1, hb1, hparams, hstart, hformers, hparts1, hrecursive, hprojsA, hkA, hleA,
+    hsaveA, hwrittenA, haxiomsA, hcont2, hctors, hparts2, hetaA, hrestoreA, htruncA, hrefreshA,
+    hresetA, hdecInds, hdecCtors, hbranch, hstart3, hrecDecl, hparts3, hdep, _, _,
+    hwithoutA, hdeclareA, hcheckA, hinstallA⟩ := hgenSteps
+  subst psA local1 binders1
   change Result.ok (end1.en.t, end1.en.s) = _ at hparts1
   obtain ⟨_, _⟩ := Prod.mk.inj (Result.ok_injective hparts1)
   subst t2 store2
@@ -305,9 +474,6 @@ theorem generate_nested_nested_core {cfg : limits.Config} {W0 : Nbe.World}
   subst t4 store4
   change Result.ok (end3.en.t, end3.en.s) = _ at hparts3
   obtain ⟨_, _⟩ := Prod.mk.inj (Result.ok_injective hparts3)
-  subst t6 store6
-  change Result.ok (end4.en.t, end4.en.s) = _ at hparts4
-  obtain ⟨_, _⟩ := Prod.mk.inj (Result.ok_injective hparts4)
   subst t9 store9
   have hiA := slice_index_usize_eq hfirst
   have memDeref {A : Type} {x : A} {v : alloc.vec.Vec A}
@@ -323,17 +489,17 @@ theorem generate_nested_nested_core {cfg : limits.Config} {W0 : Nbe.World}
     (by rw [vec_deref_val, vec_deref_val]; exact hLenR)
     (fun n hn => by rw [hn0]; exact (hGoodR n (memDeref hn)).1)
     (fun _ _ i _ hi _ _ _ => (hIndR i (memDeref (List.mem_of_getElem? hi))).2.2.1)
-    p1 p2 p3 p4 hiA hparams hstart hformers hrecursive hdecInds hcont2 hctors hcont3 helim hk hdecCtors hbranch
-    hstart4 hrecDecl hdep hwithoutA hdeclareA hcheckA hinstallA T0 hHolder0 hBase0 (.refl _) hStore0
-  obtain ⟨G1, D1, ul, pqs, ds, G3, D3, G5, D5, G7, D7, inv1, world1, env1, frame13, p1D, s1D, partial1,
+    p1 p2 p3 hiA hparams hstart hformers hrecursive hprojsA hkA hleA hsaveA hwrittenA haxiomsA
+    hcont2 hctors hetaA hrestoreA htruncA hrefreshA hresetA hdecInds hdecCtors hbranch
+    hstart3 hrecDecl hdep hwithoutA hdeclareA hcheckA hinstallA T0 hHolder0 hBase0 hScope1 (by rw [hbv0, hR]; exact hScopeBase) (.refl _) hStore0
+  obtain ⟨G1, D1, ul, pqs, ds, G3, D3, G7, D7, inv1, world1, env1, frame13, p1D, s1D, partial1,
     evalRes, evalLevels, uLevels, formerCerts, formerClean, gadgets, opened, litParams, tele, valueFree, lenParams,
-    noRec, indCtors, rowsInd, lenIls, frame3, lookup3, tables3, levels3, world3, world3Old, growN1, growN3,
-    growL3, p3D, s3D, partial3, ctorCerts, inv5, levels5, world5, growN5, growL5, p5D, s5D, partial5,
-    elimProp, scope7, instParams7, growL7, inv7, world7, outer7, terms7, env7, ctx7, frameProp, frameFresh,
-    p7D, indBound7, indScoped7, ctorRaw, lenShapes, discrK, propElim, freshElim, hokA, levelsA, instA,
-    resA, growNA, growLA, growN5A, growL5A, growN8A, growL8A, growL78, growNamesA, tablesA,
+    noRec, _, _, _, _, _, _, indCtors, rowsInd, lenIls, frame3, lookup3, tables3, levels3, world3, world3Old, growN1, growN3,
+    growL3, p3D, s3D, partial3, ctorCerts, scope7, instParams7, growL7, inv7, outer7, terms7, env7, ctx7, frameProp, frameFresh,
+    p7D, indBound7, indScoped7, ctorRaw, lenShapes, propElim, freshElim, hokA, levelsA, instA,
+    resA, growNA, growLA, growN3A, growL3A, growN8A, growL8A, growL78, growNamesA, tablesA,
     knownA, storeA, rowsA, subRowsA, envA, recIs, recNamesA, verdictsA, keysA, frameA, progressA,
-    countA, spell1, spell2, spell3, spell4, _⟩ := hPostA
+    countA, spell1, spell2, spell3, _⟩ := hPostA
   have grow0A : TermsGrow inp0.t inpA.t := fun _ _ _ => ⟨hokA, levelsA, instA, growNA, growLA⟩
   have growRA : TermsGrow inputR.t inpA.t := ht0 ▸ grow0A
   have namesRA : ArenaExtends inputR.env.names inpA.env.names := hn0 ▸ growNamesA
@@ -346,7 +512,41 @@ theorem generate_nested_nested_core {cfg : limits.Config} {W0 : Nbe.World}
       restoreA hContainer hRestore
   have growIC := hGrowR.trans growRC
   have namesIC := hNamesR.trans namesRC
-  have T_A := generate_inner_trackP cacheTracked_trackPred hgenerateInner ⟨inp0, T0⟩ hCompact0
+  have T_A : CacheTracked inpA := by
+    have hT0 : CacheTracked { inp0 with t := end1.en.t } :=
+      cacheTracked_trackPred.congr ⟨inp0, T0⟩ rfl rfl rfl rfl
+    obtain ⟨T1, hc1⟩ := with_restored_axiom_formers_step_trackP cacheTracked_trackPred hT0
+      hsaveA haxiomsA hrestoreA htruncA hrefreshA
+    have hc1' : inp1A.env.compact_name_intern = none := hc1.trans hCompact0
+    have T2 := declare_checked_inductives_trackP cacheTracked_trackPred hdecInds T1
+    have hc2 : before2.env.compact_name_intern = none := (declare_checked_inductives_compact hdecInds).trans hc1'
+    have T3 := declare_constructors_trackP cacheTracked_trackPred hdecCtors T2
+    have hc3 : before3.env.compact_name_intern = none := (declare_constructors_compact hdecCtors).trans hc2
+    have T4 : CacheTracked { before3 with t := t7, env := e7 } := by
+      split at hbranch
+      · obtain ⟨⟨n, e1⟩, hfu, hbranch⟩ := bind_eq_ok hbranch
+        obtain ⟨_, -, hbranch⟩ := bind_eq_ok hbranch
+        obtain ⟨⟨_, _⟩, -, hbranch⟩ := bind_eq_ok hbranch
+        obtain ⟨rfl, rfl, -, -⟩ := Prod.mk.inj (Result.ok_injective hbranch)
+        exact cacheTracked_trackPred.congr (cacheTracked_trackPred.fresh_universe T3 hc3 hfu) rfl rfl rfl rfl
+      · obtain ⟨rfl, rfl, -, -⟩ := Prod.mk.inj (Result.ok_injective hbranch)
+        exact T3
+    have T4' := cacheTracked_trackPred.congr T4 rfl rfl rfl rfl (inp' := { before3 with t := end3.en.t, env := e7 })
+    have T5 := declare_trackP cacheTracked_trackPred hdeclareA T4'
+    have T6 := check_computation_rules_trackP cacheTracked_trackPred hcheckA T5
+    refine install_rules_trackP cacheTracked_trackPred hinstallA T6 fun x hx => ?_
+    obtain ⟨rows4, hr4⟩ := T4'.rows
+    obtain ⟨rows', hr', hp'⟩ := declare_present hdeclareA hr4
+    have henv : checkedA.env = declaredA.env := by rw [check_computation_rules_frame hcheckA]
+    have hx' : clearRules x ∈ withoutA.val := by
+      rw [without_rules_val hwithoutA]
+      exact List.mem_map_of_mem (by simpa only [vec_deref_val] using hx)
+    have hpx := hp' _ (by simpa only [vec_deref_val] using hx')
+    rw [clearRules_name] at hpx
+    rw [henv, hr'.map]
+    cases hrx : rows' x.name with
+    | none => rw [hrx] at hpx; cases hpx
+    | some y => exact ⟨y, rfl⟩
   obtain ⟨shapeB, growAB⟩ := check_container_levels_ok hContainer
   obtain ⟨hokB, hlwB, _, hxNB, hxLB⟩ := growAB hokA levelsA instA
   have envB : inpB.env = inpA.env := by rw [shapeB]
@@ -377,10 +577,15 @@ theorem generate_nested_nested_core {cfg : limits.Config} {W0 : Nbe.World}
     ((hE.live_of_nameTables hnt).grow hxN4 hlw.mem hlw4.mem hxL4).restored oldLookups4 hc4 names4 tables4
       hFlat4I hMapFlat4
   have env4 := input_context_envOK env4live cache4 total4 route4 (show parse.views.Input.context input4 = .ok input4.context from rfl)
+  have baseTemp : tempInpA.base_verdicts = inp0.base_verdicts := by
+    simpa only using declare_inductive_formers_as_axioms_base haxiomsA
+  have baseInp1 : inp1A.base_verdicts = inp0.base_verdicts := by
+    rw [(refresh_context_progress hrefreshA).1]
+    exact baseTemp
   have baseBefore2 : before2.base_verdicts = inp0.base_verdicts :=
-    declare_checked_inductives_input_field parse.Input.base_verdicts (fun h => insertDeclBase h) (inp := { inp0 with t := end1.en.t }) hdecInds
+    (declare_checked_inductives_input_field parse.Input.base_verdicts (fun h => insertDeclBase h) hdecInds).trans baseInp1
   have baseBefore3 : before3.base_verdicts = before2.base_verdicts :=
-    declare_constructors_input_field parse.Input.base_verdicts (fun h => insertDeclBase h) (inp := { before2 with t := end3.en.t }) hdecCtors
+    declare_constructors_input_field parse.Input.base_verdicts (fun h => insertDeclBase h) hdecCtors
   have baseA : inpA.base_verdicts = inputR.base_verdicts := by
     rw [frameA, baseBefore3, baseBefore2, hbv0]
   have baseC : inpC.base_verdicts = inputR.base_verdicts := by rw [shapeC, shapeB, baseA]
@@ -430,11 +635,15 @@ theorem generate_nested_nested_core {cfg : limits.Config} {W0 : Nbe.World}
   have heldBase5 : HolderOK input5.t input5.env input5.base_verdicts.1 input5.base_verdicts.2 := by
     rw [env5eq, base5eq]
     exact heldBase4.grow hxN5 hxL5 (.refl _) (.refl _) (rowsKept_refl _)
-  have hEntry5 : GenerationCheckInput input5 checks4 rows := by
+  have hScope4 : ScopeHolder scope checks4.verdict_known checks4.native :=
+    ScopeHolder.of_provenance hScope1 (by rw [hR]; exact hScopeBase) from4
+  have hScopeBase5 : ScopeHolder scope input5.base_verdicts.1 input5.base_verdicts.2 := by
+    rw [base5eq, base4, hR]; exact hScopeBase
+  have hEntry5 : GenerationCheckInput scope input5 checks4 rows := by
     obtain ⟨_, vs, kept⟩ := reset_keeping_verdicts_retained hCheck4
-      (staticWorld input5.t input5.env input5.context input5.context.known) input5.env
+      (scope.world (staticWorld input5.t input5.env input5.context input5.context.known)) input5.env
     exact ⟨hok5, hlw5, hinst5, env5, live5, cache5.2.1, cache5.2.2.1, cache5.1,
-      fun _ => capturedNatReserved env5 cache5 total5 route5, fun _ => ⟨_, vs, kept⟩, holder5, heldBase5⟩
+      fun _ => capturedNatReserved env5 cache5 total5 route5, fun _ => ⟨_, vs, kept⟩, holder5, heldBase5, hScope4, hScopeBase5⟩
   -- `nSafe : nst2.unsafe_ = false` comes directly from `nested_prefix_lit` above.
   have ctorSafety (c : inductive.Ctor) (mem : c ∈ ctors.val) : c.d.unsafe_ = nst2.unsafe_ :=
     (hsC c mem).trans nSafe.symm
@@ -461,21 +670,26 @@ theorem generate_nested_nested_core {cfg : limits.Config} {W0 : Nbe.World}
   have hEntry6 := hEntry5.afterDeclare env6 (terms6.symm ▸ live6) sub6 terms6 names6 keys6 base6 cache6
     (fun _ => nat6) (fun _ => by
       obtain ⟨_, vs, kept⟩ := reset_keeping_verdicts_retained hCheck4
-        (staticWorld input6.t input6.env input6.context input6.context.known) input6.env
+        (scope.world (staticWorld input6.t input6.env input6.context input6.context.known)) input6.env
       exact ⟨_, vs, kept⟩)
-  have former6 : ∀ i, inds.val[0]? = some i → ∃ raw, RawTermDenotes (termCell input6.t.scope) i.d.ty raw := by
+  obtain ⟨shape7, grow67, _, hEntry7, _⟩ := occurrencesFrame _ _ _ _ _ _ hocc hEntry6
+  have grow57 : TermsGrow input5.t input7.t := terms6 ▸ grow67
+  obtain ⟨_, hlw7, _, hxN57, hxL57⟩ := grow57 hok5 hlw5 hinst5
+  have eq7 : input7.env = input6.env := by rw [shape7]
+  have names57 : input7.env.names = input5.env.names := (congrArg env.Environment.names eq7).trans names6
+  have former7 : ∀ i, inds.val[0]? = some i → ∃ raw, RawTermDenotes (termCell input7.t.scope) i.d.ty raw := by
     intro i hi
     obtain ⟨raw, den, _⟩ := (ind5 i (List.mem_of_getElem? hi)).1
-    exact ⟨raw, terms6.symm ▸ den⟩
-  have ctor6 : ∀ c ∈ ctors.val, c.d.unsafe_ = nst2.unsafe_ ∧
-      ∃ raw, RawTermDenotes (termCell input6.t.scope) c.d.ty raw := by
+    exact ⟨raw, den.mono hxN57.cells⟩
+  have ctor7 : ∀ c ∈ ctors.val, c.d.unsafe_ = nst2.unsafe_ ∧
+      ∃ raw, RawTermDenotes (termCell input7.t.scope) c.d.ty raw := by
     intro c mem
     obtain ⟨raw, den, _⟩ := (ctor5 c mem).1.1
-    exact ⟨ctorSafety c mem, raw, terms6.symm ▸ den⟩
-  obtain ⟨shape7, grow67, _, hEntry7, _⟩ :=
-    originalCtorsFrame _ _ _ _ _ _ _ _ _ horiginal hEntry6 former6 ctor6 (terms6.symm ▸ res5)
-  obtain ⟨shape8, grow78, _, hEntry8, _⟩ := occurrencesFrame _ _ _ _ _ _ hocc hEntry7
-  have eq7 : input7.env = input6.env := by rw [shape7]
+    exact ⟨ctorSafety c mem, raw, den.mono hxN57.cells⟩
+  have res7 : res.val < arenaLen input7.t.u.levels :=
+    res5.trans_le (arenaLen_le_of_extends hlw5.mem hlw7.mem hxL57)
+  obtain ⟨shape8, grow78, _, hEntry8, _⟩ :=
+    originalCtorsFrame _ _ _ _ _ _ _ _ _ horiginal hEntry7 former7 ctor7 res7
   have eq8 : input8.env = input6.env := by rw [shape8, shape7]
   have T8 : CacheTracked input8 := T6.congr (by rw [shape8, shape7]) (by rw [shape8, shape7])
     (by rw [shape8, shape7]) (by rw [shape8, shape7])
@@ -510,11 +724,10 @@ theorem generate_nested_nested_core {cfg : limits.Config} {W0 : Nbe.World}
   obtain ⟨_, _, growOut, growCOut, -⟩ :=
     generate_nested_restored_ok hok hlw hinst hE hnt hi0 hfs hcfs growIC namesIC tablesC resC rowsC
       oldLookups4 hFlat4I hMapFlat4 hc4 hn4 hm4 hk4 hi4 hinpC shape5 grow45 hEntry5 ⟨_, hCheck4⟩
-      cache6 cache10 (fun _ => nat6) (fun _ => nat10) ctorSafety hdeclInds horiginal hocc hdeclCtors
+      cache6 cache10 (fun _ => nat6) (fun _ => nat10) ctorSafety hdeclInds hocc horiginal hdeclCtors
       hwithout hdeclare hcheckRestored hcompRules hinstall
-  exact ⟨inpA, inpB, generated, ilsA, GR, hok0, hlw0, hinst0,
-    hEnv0.live_of_nameTables hTables0, hTables0, hCompact0, T0, hHolder0, hBase0, hStore0,
-    hgenerate, hContainer, hRestore, grow0A, growAB, growCOut, namesRA, tablesA, rowsA, growOut⟩
-
+  exact ⟨GR, hok0, hlw0, hinst0,
+    hEnv0.live_of_nameTables hTables0, hTables0, hCompact0, T0, hHolder0, hBase0, hScope1, hStore0,
+    grow0A, growAB, growCOut, namesRA, tablesA, rowsA, growOut⟩
 
 end Layered.Check

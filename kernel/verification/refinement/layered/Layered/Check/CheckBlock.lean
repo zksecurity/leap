@@ -18,12 +18,18 @@ open Leap.Refinement.Terms Leap.Refinement.Levels Layered.Terms Layered.Nbe Laye
 
 namespace Layered.Check
 
-/-- The recursor records a block supplies. -/
+private theorem byte_support_context {a b : parse.Input}
+    {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    (h : parse.Input.byte_array_literal_support a = Result.ok (r, b)) :
+    b.context = a.context := by
+  obtain ⟨_, rfl⟩ := byte_array_literal_support_package h
+  rfl
+
 private theorem string_support_context {a b : parse.Input}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     (h : parse.Input.string_literal_support a = Result.ok (r, b)) :
     b.context = a.context := by
-  obtain ⟨_, rfl⟩ := string_literal_support_package h
+  obtain ⟨_, _, rfl⟩ := string_literal_support_package h
   rfl
 
 private theorem dependency_walk_context :
@@ -65,7 +71,7 @@ private theorem dependency_walk_context :
         obtain ⟨r, -, hs1⟩ := bind_eq_ok hs1
         cases r <;> (cases Result.ok_injective hs1; rfl)
       | _ =>
-        unwind hs1 using [string_support_context]
+        unwind hs1 using [string_support_context, byte_support_context]
         all_goals (cases Result.ok_injective hs1; trivial)
     obtain ⟨s2, hs2, h⟩ := bind_eq_ok h
     have hs2_ctx : match s2 with
@@ -96,7 +102,7 @@ private theorem monotonic_walk_context :
       out.2.1.context = a.context := by
   partial_induct parse.Input.check_dependencies_monotonic_loop_loop
   intro loop ih todo a out h
-  unwind h using [string_support_context]
+  unwind h using [string_support_context, byte_support_context]
   all_goals first
     | (cases Result.ok_injective h; first | rfl | assumption)
     | (have same := ih _ _ _ h; first | exact same | exact same.trans ‹_›)
@@ -232,15 +238,15 @@ formers' and `validate_all` revisits the names `used`. Once the input satisfies 
 invariant over some rows, the metadata rows keep it, and every name of `used` has a row that is safe
 when its text is reserved. -/
 theorem block_tail_ok {inX input5 out : parse.Input}
-    {inds : alloc.vec.Vec inductive.Ind} {recursive reflexive : Bool} {nested : Usize} {res : U32}
+    {inds : alloc.vec.Vec inductive.Ind} {recursive : Bool} {nested : Usize} {res : U32}
     {ils : alloc.vec.Vec U32} {used : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global}
-    (hinst : inductive.install_inductive_metadata inX (alloc.vec.Vec.deref inds) recursive reflexive nested res
+    (hinst : inductive.install_inductive_metadata inX (alloc.vec.Vec.deref inds) recursive nested res
       (alloc.vec.Vec.deref ils) = Result.ok input5)
     (hval : inductive.validate_all input5 used = Result.ok (.Ok (), out)) :
     ∀ R : U32 → Option env.Decl, StoreOK inX.t.u.levels inX.t.scope → LevelArenaWF inX.t.u.levels →
       InstOK inX.t → EnvOK inX.t inX.env inX.context R →
       res.val < arenaLen inX.t.u.levels → (∀ i ∈ inds.val, DeclFacts inX.t inX.env i.d) →
-      ∃ ds, List.Forall₂ (MetaRow recursive reflexive nested res) (inds.val.zip ils.val) ds ∧
+      ∃ ds, List.Forall₂ (MetaRow recursive nested res) (inds.val.zip ils.val) ds ∧
         out.package_verdicts = inX.package_verdicts ∧ out.env.names = inX.env.names ∧ out.env.name_map = inX.env.name_map ∧
         out.env.name_keys = inX.env.name_keys ∧ out.env.name_intern = inX.env.name_intern ∧
         (NameTablesOK inX.env → NameTablesOK out.env) ∧ StoreOK out.t.u.levels out.t.scope ∧

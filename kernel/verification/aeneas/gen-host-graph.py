@@ -108,7 +108,7 @@ def check_arc_reads(bodies):
             "storage.page_cache.Pages.is_shared": 1,
         },
         "alloc.sync.Arc.ptr_eq": {
-            "scope_backend.Storage.image_prefix_all": 5,
+            "scope_backend.Storage.image_prefix_all": 6,
             "scope_backend.Storage.image_prefix_all.closure.Insts."
             "CoreOpsFunctionFnOnceTupleShared0ArcHintIndexBool.call_once": 1,
             "snapshot.encode.shared_base_image": 4,
@@ -1244,12 +1244,11 @@ def emit_bodies(out):
 
 
 # The opaque in-house declarations no statement root reaches (`unused-opaque.tsv`, which check-opaque-sources.py also
-# reads), and the pinned one that the statement does not use either: the token's `Clone`, which only unused code
-# reaches.
+# reads), the pinned token clone, and the bounded channel constructor used only by the input transport.
 UNUSED_TABLE = [line.split("\t") for line in (Path(__file__).resolve().parent / "unused-opaque.tsv")
                 .read_text().splitlines() if line and not line.startswith("#")]
 UNUSED = [lean for _, _, lean in UNUSED_TABLE] + [
-    "limits.CancelToken.Insts.CoreCloneClone.clone"]
+    "limits.CancelToken.Insts.CoreCloneClone.clone", "std.sync.mpsc.sync_channel"]
 
 
 def rust_segments(path):
@@ -1316,12 +1315,13 @@ def check_unused_table():
     error = unused_table_error(UNUSED_TABLE, axioms)
     if error:
         raise ValueError(error)
-    without_closure = [row for row in UNUSED_TABLE if row[2] != "ingest.blocksT0read_innerclosure"]
-    if "lacks it" not in (unused_table_error(without_closure, axioms) or ""):
-        raise ValueError("the unused table's check accepts a table without the block reader's instance")
-    renamed = [[k, p, "parse.Input.fast_line_other" if l == "parse.Input.fast_lines_block" else l]
+    # A translated specialization under a listed item must have its own row.
+    extra = (["leap_kernel", "main", "<T>"], "mainT")
+    if "lacks it" not in (unused_table_error(UNUSED_TABLE, axioms + [extra]) or ""):
+        raise ValueError("the unused table's check accepts an unlisted specialization")
+    renamed = [[k, p, "wrongNext" if p.endswith("::{impl}::next") else l]
                for k, p, l in UNUSED_TABLE]
-    if "names parse.Input.fast_line_other" not in (unused_table_error(renamed, axioms) or ""):
+    if "names wrongNext" not in (unused_table_error(renamed, axioms) or ""):
         raise ValueError("the unused table's check accepts a wrong Lean name on an impl row")
 
 
@@ -1351,25 +1351,47 @@ def emit_unreached(header, bodies):
                   "Leap.EndStatement.armEquation"]
     # The opaque items are FunsExternal's, which declares them at the root.
     unused = ", ".join(UNUSED)
+    # The source instance and the bounded channel exercise both transport
+    # exclusions in the session and M6 checks.
+    transport = "prefetch.Prefetch.Insts.Leap_kernelIngestSource"
+    control = [f'fails_closed "reaches the unused {transport}.next"',
+               f"unreached [{unused}] from [Kernel.{transport}]",
+               'fails_closed "reaches the unused std.sync.mpsc.sync_channel"',
+               f"unreached [{unused}] from [Kernel.prefetch.channel]"]
+    # Each edge must be visible from the extracted consumer. A lost body or
+    # a disconnected helper must fail the control.
+    reader = []
+    for caller, targets in [
+        ("Input.read", ["Input.read_inner"]),
+        ("Input.read_and_check", ["Input.read_inner"]),
+        ("Input.read_inner", ["Input.begin_read", "Input.consume_block", "Input.finish_read"]),
+        ("Input.consume_block", ["Input.fast_lines_block", "Input.fast_declaration", "Input.general_line", "line_len"]),
+        ("Input.fast_lines_block", ["Input.fast_record"]),
+        ("Input.fast_record", ["Input.fast_compound", "Input.fast_line_other"]),
+        ("Input.general_line", ["Input.commit"]),
+    ]:
+        for target in targets:
+            if "parse." + target not in bodies:
+                raise ValueError(f"reader target has no generated body: {target}")
+            reader += [f'fails_closed "reaches the unused Kernel.parse.{target}"',
+                       f"unreached [Kernel.parse.{target}] from [Kernel.parse.{caller}]"]
     (ROOT / "src/LeapRefinement/Host/Unreached.lean").write_text("\n".join(header + [
         "public import LeapRefinement.Host.SessionProgram", "public import LeapRefinement.Host.WorkerProgram",
         "public import LeapRefinement.Host.Boundary", "meta import LeapRefinement.Host.Refused",
         "meta import LeapRefinement.Host.ReadCheck", "",
-        "/-! The opaque in-house items the statement does not use: no constant the statement's entries reach names one. -/",
+        "/-! The opaque items the statement does not use: no constant the statement's entries reach names one. -/",
         "", f"unreached [{unused}] from [{', '.join(dispatches + [f'Kernel.{n}' for n in roots])}]", "",
-        "-- A root that reaches one: the export-text reader's line loop calls the fast path.",
-        "fails_closed \"reaches the unused parse.Input.fast_lines_block\"",
-        f"unreached [{unused}] from [Kernel.parse.Input.read_inner.closure.Insts.CoreOpsFunctionFnMutTupleShared6SliceU8ResultTupleErrorDiagnostic.call_mut_loop]", "",
-        "-- The reader's own instance of the block reader, a separate declaration from `ingest.blocks`.",
-        "fails_closed \"reaches the unused ingest.blocksT0read_innerclosure\"",
-        "unreached [ingest.blocksT0read_innerclosure] from [Kernel.parse.Input.read_inner]"]) + "\n")
+        *control, "",
+        "-- The generic reader reaches the extracted line decoders without the concrete transport.",
+        f"unreached [{unused}] from [Kernel.parse.Input.read, Kernel.parse.Input.read_and_check]", "",
+        *reader]) + "\n")
     # The multi-module dispatch lives downstream of the host library, in the layered proofs.
     (ROOT / "layered/Layered/Stateful/M6Unreached.lean").write_text("\n".join([
         "-- Generated by kernel/verification/aeneas/gen-host-graph.py.",
-        "import Layered.Stateful.DagHost", "import LeapRefinement.Host.Refused", "",
-        "/-! The opaque in-house items the multi-module dispatch `m6EntryCode` does not use, as `Host/Unreached` checks",
+        "import Layered.Stateful.DagHost", "import LeapRefinement.Host.Refused", "import LeapRefinement.Host.ReadCheck", "",
+        "/-! The opaque items the multi-module dispatch `m6EntryCode` does not use, as `Host/Unreached` checks",
         "them for the session, worker and arm dispatches. -/", "",
-        f"unreached [{unused}] from [Leap.Statement.MultiProcess.entryCode]"]) + "\n")
+        f"unreached [{unused}] from [Leap.Statement.MultiProcess.entryCode]", "", *control]) + "\n")
 
 
 # The closures a body-executing site runs: the two worker loops' `catch_worker` closures, at the ranges instance each

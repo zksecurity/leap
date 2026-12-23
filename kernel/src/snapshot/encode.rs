@@ -76,11 +76,15 @@ fn encode_decl_record(name: u32, d: &Decl, pool: &mut Pools) -> [u32; 8] {
             indices,
             ctors,
             recursive,
-            reflexive,
             nested,
             all,
             result,
             index,
+            is_impredicative,
+            is_k,
+            has_projections,
+            has_eta,
+            has_large_elim,
         } => {
             let (cs, ncs) = pool.words(ctors);
             let (all, nall) = pool.words(all);
@@ -94,10 +98,14 @@ fn encode_decl_record(name: u32, d: &Decl, pool: &mut Pools) -> [u32; 8] {
                     ncs,
                     all,
                     nall,
-                    *reflexive as u32,
                     narrow(*nested),
                     *result,
                     *index,
+                    *is_impredicative as u32,
+                    *is_k as u32,
+                    *has_projections as u32,
+                    *has_eta as u32,
+                    *has_large_elim as u32,
                 ],
             )
         }
@@ -143,11 +151,39 @@ fn encode_decl_record(name: u32, d: &Decl, pool: &mut Pools) -> [u32; 8] {
         Some(Identity::Theorem { fingerprint }) => payload.extend_from_slice(&[
             5, (fingerprint >> 96) as u32, (fingerprint >> 64) as u32, (fingerprint >> 32) as u32, *fingerprint as u32,
         ]),
-        Some(Identity::Inductive { params, indices, ctors, all, nested, recursive, reflexive, unsafe_ }) => {
+        Some(Identity::Inductive {
+            params,
+            indices,
+            ctors,
+            all,
+            nested,
+            recursive,
+            unsafe_,
+            is_impredicative,
+            is_k,
+            has_projections,
+            has_eta,
+            has_large_elim,
+        }) => {
             let (cs, ncs) = pool.words(ctors);
             let (all, nall) = pool.words(all);
-            payload.extend_from_slice(&[3, narrow(*params), narrow(*indices), narrow(*nested),
-                *recursive as u32, *reflexive as u32, cs, ncs, all, nall, *unsafe_ as u32]);
+            payload.extend_from_slice(&[
+                3,
+                narrow(*params),
+                narrow(*indices),
+                narrow(*nested),
+                *recursive as u32,
+                cs,
+                ncs,
+                all,
+                nall,
+                *unsafe_ as u32,
+                *is_impredicative as u32,
+                *is_k as u32,
+                *has_projections as u32,
+                *has_eta as u32,
+                *has_large_elim as u32,
+            ]);
         }
         Some(Identity::Constructor { induct, params, fields, unsafe_ }) =>
             payload.extend_from_slice(&[4, *induct, narrow(*params), narrow(*fields), *unsafe_ as u32]),
@@ -248,6 +284,14 @@ pub(super) fn encode<W: Write + Seek>(
     let (name_hashes, display_hashes) = write_names(&mut out, input, base_img, &mut pool, total_names)?;
     let decl_index = write_decls(&mut out, input, base_img, &mut pool, total_names)?;
 
+    // The byte pool precedes the byte array directory. Keep only the suffix ranges until section 21.
+    let first = base_img.map_or(0, |img| img.records(BYTE_ARRAYS));
+    let mut byte_ranges = Vec::new();
+    for i in first..input.t.scope.byte_arrays_len() {
+        let bytes = input.t.scope.byte_array_uncached(i);
+        byte_ranges.push(pool.bytes(bytes.as_ref().as_slice()));
+    }
+
     // Section 10: WORDS, and Section 11: BYTES.
     if let Some(img) = base_img {
         out.put(WORDS, img.section_bytes(WORDS))?;
@@ -286,6 +330,12 @@ pub(super) fn encode<W: Write + Seek>(
     drop(free_bounds);
     out.put(BOOTSTRAP, bootstrap)?;
     stream_bootstrap_modules(&mut out, input, sections)?;
+    if let Some(img) = base_img {
+        out.put(BYTE_ARRAYS, img.section_bytes(BYTE_ARRAYS))?;
+    }
+    for byte_range in byte_ranges {
+        out.u32s(BYTE_ARRAYS, &byte_range)?;
+    }
     out.finish(input.count, source)
 }
 

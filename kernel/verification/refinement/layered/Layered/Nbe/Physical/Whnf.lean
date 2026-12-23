@@ -105,11 +105,11 @@ theorem whnf_step {W : World} {fs : Proof.Core.Functions}
                 | Opaque | Inductive | Constructor | Recursor | QuotMk | QuotLift | QuotInd =>
                   exact hwalkTail h4
               | Var _ _ | Local _ | Let _ _ | Proj _ _ _ | Stuck _ => exact hwalkTail h4
-            | «Sort» _ | Nat _ | Str _ | Lam _ _ _ | Pi _ _ _ | LamType _ _ _ | Unused =>
+            | «Sort» _ | Nat _ | Str _ | ByteArray _ | Lam _ _ _ | Pi _ _ _ | LamType _ _ _ | Unused =>
               exact hwalkTail h4
           · exact hwalkTail h4
         · exact hwalkTail h4
-  | «Sort» _ | Nat _ | Str _ | Lam _ _ _ | Pi _ _ _ | LamType _ _ _ | Unused =>
+  | «Sort» _ | Nat _ | Str _ | ByteArray _ | Lam _ _ _ | Pi _ _ _ | LamType _ _ _ | Unused =>
     cases Result.ok_injective hb
     simp only [Bool.false_eq_true, ↓reduceIte] at h3
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h3)
@@ -208,13 +208,13 @@ theorem whnf_stepP {W : World} {cl : PureClosures} {own : Option InputId}
                 | Opaque | Inductive | Constructor | Recursor | QuotMk | QuotLift | QuotInd =>
                   dsimp only at h4; exact hwalkTail h4
               | Var _ _ | Local _ | Let _ _ | Proj _ _ _ | Stuck _ => dsimp only at h4; exact hwalkTail h4
-            | «Sort» _ | Nat _ | Str _ | Lam _ _ _ | Pi _ _ _ | LamType _ _ _ | Unused =>
+            | «Sort» _ | Nat _ | Str _ | ByteArray _ | Lam _ _ _ | Pi _ _ _ | LamType _ _ _ | Unused =>
               dsimp only at h4; exact hwalkTail h4
           · replace h4 := (evalWith_dite_neg h2).symm.trans h4
             exact hwalkTail h4
         · replace h4 := (evalWith_dite_neg h1).symm.trans h4
           exact hwalkTail h4
-  | «Sort» _ | Nat _ | Str _ | Lam _ _ _ | Pi _ _ _ | LamType _ _ _ | Unused =>
+  | «Sort» _ | Nat _ | Str _ | ByteArray _ | Lam _ _ _ | Pi _ _ _ | LamType _ _ _ | Unused =>
     cases Result.ok_injective hb
     replace h3 := (evalWith_dite_neg (p := ((false : Bool) = true)) Bool.false_ne_true).symm.trans h3
     obtain ⟨h3, -⟩ := MBody.evalWith_lift_ok h3

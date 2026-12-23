@@ -224,15 +224,8 @@ theorem write_block_header {input : parse.Input} {names : Slice U32}
         simp only [physical] at kindAt <;>
         have flagEq := (Prod.mk.inj (Result.ok_injective kindAt)).2.symm <;>
         rw [flagEq] at bootstrapAt <;>
-        first
-        | simpa [pendingSelection, physical] using bootstrapAt
-        | simp only [↓reduceIte] at bootstrapAt
-          obtain ⟨identity, selectedAt, returned⟩ := bind_eq_ok bootstrapAt
-          unfold pendingSelection
-          rw [physical, selectedAt, bind_ok]
-          cases identity with
-          | none => exact returned
-          | some identity => cases identity <;> exact returned
+        simp only [pendingSelection, physical, Bool.false_eq_true, ↓reduceIte] at bootstrapAt ⊢ <;>
+        exact bootstrapAt
     have pending : pendingGroup row = Result.ok group := by
       unfold pendingGroup
       rw [selectionAt, bind_ok]
@@ -252,7 +245,7 @@ theorem write_block_header {input : parse.Input} {names : Slice U32}
 
 /-- The order of block hashes and their member addresses in the returned vector. -/
 inductive BlockAddressOrder : List (alloc.vec.Vec U32) → List BlockAddress → Prop
-  | nil : BlockAddressOrder ([] : List _) []
+  | nil : BlockAddressOrder ([] : List _) ([])
   | cons {block blocks digest members tail} (size : members.length = block.val.length)
       (ordered : MemberAddresses digest 0 members) (rest : BlockAddressOrder blocks tail) :
       BlockAddressOrder (block :: blocks) (members ++ tail)

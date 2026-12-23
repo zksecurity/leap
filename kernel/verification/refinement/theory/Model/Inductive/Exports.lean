@@ -45,8 +45,9 @@ structure BlockShape (b : BlockDecl) (rs : List Row) (nst : Nat) : Prop where
   ne : b.types ≠ []
   len : b.types.length + totalCtorsT b ≤ rs.length
   formers : ∀ s : Fin b.types.length, ∃ r, rs[s.val]? = some r ∧ SigEq (b.types[s]).sig r ∧
-    ∃ rec refl res idx, r.kind = .former b.params (b.types[s]).indices
-      ((b.types[s]).ctors.map (·.sig.name)) rec refl nst (b.types.map (·.sig.name)) res idx
+    ∃ rec res idx imp isK hasProj hasEta large, r.kind = .former b.params (b.types[s]).indices
+      ((b.types[s]).ctors.map (·.sig.name)) rec nst (b.types.map (·.sig.name)) res idx
+      imp isK hasProj hasEta large
   ctors : List.Forall₂ (fun (ic : IndDecl × CtorDecl) (r : Row) =>
       SigEq ic.2.sig r ∧ r.kind = .ctor ic.1.sig.name b.params ic.2.fields)
     (b.types.flatMap fun i => i.ctors.map (i, ·))
@@ -64,8 +65,9 @@ variable {b : BlockDecl} {rs : List Row} {nst : Nat}
 /-- A row among the first `b.types.length` is a former row at its type's position. -/
 theorem mem_take (h : BlockShape b rs nst) {r : Row} (hr : r ∈ rs.take b.types.length) :
     ∃ s : Fin b.types.length, SigEq (b.types[s]).sig r ∧
-      ∃ rec refl res idx, r.kind = .former b.params (b.types[s]).indices
-        ((b.types[s]).ctors.map (·.sig.name)) rec refl nst (b.types.map (·.sig.name)) res idx := by
+      ∃ rec res idx imp isK hasProj hasEta large, r.kind = .former b.params (b.types[s]).indices
+        ((b.types[s]).ctors.map (·.sig.name)) rec nst (b.types.map (·.sig.name)) res idx
+        imp isK hasProj hasEta large := by
   obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hr
   have hin : i < b.types.length := by simp at hi; omega
   have hlt : i < rs.length := by simp at hi; omega
@@ -80,8 +82,9 @@ theorem mem_take (h : BlockShape b rs nst) {r : Row} (hr : r ∈ rs.take b.types
 /-- Every row is a former, a constructor, or a recursor row of the shape. -/
 theorem cases (h : BlockShape b rs nst) {r : Row} (hr : r ∈ rs) :
     (∃ s : Fin b.types.length, SigEq (b.types[s]).sig r ∧
-      ∃ rec refl res idx, r.kind = .former b.params (b.types[s]).indices
-        ((b.types[s]).ctors.map (·.sig.name)) rec refl nst (b.types.map (·.sig.name)) res idx) ∨
+      ∃ rec res idx imp isK hasProj hasEta large, r.kind = .former b.params (b.types[s]).indices
+        ((b.types[s]).ctors.map (·.sig.name)) rec nst (b.types.map (·.sig.name)) res idx
+        imp isK hasProj hasEta large) ∨
     (∃ t ∈ b.types, ∃ c ∈ t.ctors, SigEq c.sig r ∧ r.kind = .ctor t.sig.name b.params c.fields) ∨
     (r ∈ rs.drop (b.types.length + totalCtorsT b) ∧
       ∃ p i m mi rules kk T, r.kind = .recursor p i m mi rules kk T) := by
@@ -95,13 +98,13 @@ theorem cases (h : BlockShape b rs nst) {r : Row} (hr : r ∈ rs) :
 
 theorem kinds (h : BlockShape b rs nst) :
     ∀ r ∈ rs,
-      (∃ np ni ctors rec refl nst all res idx,
-        r.kind = .former np ni ctors rec refl nst all res idx) ∨
+      (∃ np ni ctors rec nst all res idx imp isK hasProj hasEta large,
+        r.kind = .former np ni ctors rec nst all res idx imp isK hasProj hasEta large) ∨
       (∃ ind np nf, r.kind = .ctor ind np nf) ∨
       (∃ p i m mi rules kk T, r.kind = .recursor p i m mi rules kk T) := by
   intro r hr
-  rcases h.cases hr with ⟨_, _, _, _, _, _, hk⟩ | ⟨_, _, _, _, _, hk⟩ | ⟨_, hk⟩
-  · exact Or.inl ⟨_, _, _, _, _, _, _, _, _, hk⟩
+  rcases h.cases hr with ⟨_, _, _, _, _, _, _, _, _, _, hk⟩ | ⟨_, _, _, _, _, hk⟩ | ⟨_, hk⟩
+  · exact Or.inl ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hk⟩
   · exact Or.inr (Or.inl ⟨_, _, _, hk⟩)
   · exact Or.inr (Or.inr hk)
 
@@ -144,17 +147,17 @@ theorem row_name_shape (h : BlockShape b rs nst) :
     · exact Or.inr (Or.inr ⟨t₀, k, h0, hk, hx⟩)
 
 theorem recRows (h : BlockShape b rs nst) :
-    ∀ r ∈ rs, ∀ np ni ctors rec refl nst' all res idx (n : Name),
-      r.kind = .former np ni ctors rec refl nst' all res idx →
+    ∀ r ∈ rs, ∀ np ni ctors rec nst' all res idx imp isK hasProj hasEta large (n : Name),
+      r.kind = .former np ni ctors rec nst' all res idx imp isK hasProj hasEta large →
       (n = .str r.name "rec" ∨
         (all.head? = some r.name ∧ ∃ k : Nat, 1 ≤ k ∧ k ≤ nst' ∧ n = .str r.name s!"rec_{k}")) →
       ∃ r' ∈ rs, r'.name = n ∧ ∃ p i m mi rules kk T, r'.kind = .recursor p i m mi rules kk T := by
-  intro r hr np ni ctors rec refl nst' all res idx n hk hn
-  rcases h.cases hr with ⟨s, hsig, rec₀, refl₀, res₀, idx₀, hk₀⟩ | ⟨_, _, _, _, _, hk₀⟩ |
+  intro r hr np ni ctors rec nst' all res idx imp isK hasProj hasEta large n hk hn
+  rcases h.cases hr with ⟨s, hsig, rec₀, res₀, idx₀, imp₀, isK₀, hp₀, he₀, lg₀, hk₀⟩ | ⟨_, _, _, _, _, hk₀⟩ |
       ⟨_, _, _, _, _, _, _, _, hk₀⟩
   · rw [hk₀] at hk
     simp only [Kind.former.injEq] at hk
-    obtain ⟨-, -, -, -, -, rfl, rfl, -, -⟩ := hk
+    obtain ⟨-, -, -, -, rfl, rfl, -⟩ := hk
     have hmem : n ∈ (rs.drop (b.types.length + totalCtorsT b)).map (·.name) := by
       rw [h.recNames]
       rcases hn with rfl | ⟨hhead, k, hk1, hk2, rfl⟩
@@ -213,7 +216,7 @@ theorem blockLayoutPos_shape {rows₀ : List Row} {b : BlockDecl} {syn : BlockSy
     have := hinst.1; omega
   refine ⟨hne, by omega, fun s => ?_, hctorRs, fun r hr => ?_, fun x => ?_⟩
   · obtain ⟨r, hr, hsig, idxL, _, hk⟩ := hformRs s
-    exact ⟨r, hr, hsig, _, _, _, idxL, hk⟩
+    exact ⟨r, hr, hsig, _, _, idxL, _, _, _, _, _, hk⟩
   · obtain ⟨j, hj, rfl⟩ := mem_drop_iff_getElem.mp hr
     have hjm : j < syn.restored.length := by omega
     obtain ⟨r', hr', _, _, _, _, _, _, rules, hk, _⟩ := hinst.2 ⟨j, hjm⟩
@@ -239,7 +242,7 @@ theorem blockLayoutPos_shape {rows₀ : List Row} {b : BlockDecl} {syn : BlockSy
 
 theorem blockUnsafeLayout_shape {b : BlockDecl} {rs : List Row} (hu : BlockUnsafeLayout b rs) :
     ∃ nst, BlockShape b rs nst := by
-  obtain ⟨ps, nst, rec, refl, res, idxLs, hne, _, _, _, _, _, hlen, hform, hctor, hprimRec,
+  obtain ⟨ps, nst, rec, res, idxLs, hne, _, _, _, _, _, hlen, hform, hctor, hprimRec,
     hauxRec, -⟩ := hu
   have hbtPos : 0 < b.types.length := List.length_pos_of_ne_nil hne
   have hhead : b.types.head? = some (b.types[0]'hbtPos) := by
@@ -271,7 +274,7 @@ theorem blockUnsafeLayout_shape {b : BlockDecl} {rs : List Row} (hu : BlockUnsaf
       exact ⟨⟨_, _, _, _, _, _, _, hk⟩, Or.inr ⟨by omega, hnm⟩⟩
   refine ⟨nst, hne, by omega, fun s => ?_, hctor, fun r hr => ?_, fun x => ?_⟩
   · obtain ⟨r, idxL, hr, _, hsig, hk⟩ := hform s
-    exact ⟨r, hr, hsig, rec, refl, res, idxL, hk⟩
+    exact ⟨r, hr, hsig, rec, res, idxL, _, _, _, _, _, hk⟩
   · obtain ⟨j, hj, rfl⟩ := mem_drop_iff_getElem.mp hr
     exact (hrecAt j hj).1
   · constructor
@@ -319,8 +322,8 @@ theorem BlockRows.reservedOK {rows₀ : List Row} {flagged : List Name} {b : Blo
 theorem BlockRows.kinds {rows₀ : List Row} {flagged : List Name} {b : BlockDecl} {rs : List Row}
     (h : BlockRows rows₀ flagged b rs) :
     ∀ r ∈ rs,
-      (∃ np ni ctors rec refl nst all res idx,
-        r.kind = .former np ni ctors rec refl nst all res idx) ∨
+      (∃ np ni ctors rec nst all res idx imp isK hasProj hasEta large,
+        r.kind = .former np ni ctors rec nst all res idx imp isK hasProj hasEta large) ∨
       (∃ ind np nf, r.kind = .ctor ind np nf) ∨
       (∃ p i m mi rules kk T, r.kind = .recursor p i m mi rules kk T) := by
   obtain ⟨_, hs⟩ := h.shape
@@ -330,7 +333,7 @@ theorem BlockRows.not_quotient {rows₀ : List Row} {flagged : List Name} {b : B
     {rs : List Row} (h : BlockRows rows₀ flagged b rs) :
     ∀ r ∈ rs, ∀ qk fam eqName, r.kind ≠ .quotient qk fam eqName := by
   intro r hr qk fam eqName hk
-  rcases h.kinds r hr with ⟨_, _, _, _, _, _, _, _, _, hk'⟩ | ⟨_, _, _, hk'⟩ |
+  rcases h.kinds r hr with ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hk'⟩ | ⟨_, _, _, hk'⟩ |
       ⟨_, _, _, _, _, _, _, hk'⟩ <;> rw [hk] at hk' <;> cases hk'
 
 theorem BlockRows.primary_mem {rows₀ : List Row} {flagged : List Name} {b : BlockDecl}
@@ -343,7 +346,7 @@ theorem BlockRows.primary_mem {rows₀ : List Row} {flagged : List Name} {b : Bl
 theorem BlockRows.not_axiom {rows₀ : List Row} {flagged : List Name} {b : BlockDecl}
     {rs : List Row} (h : BlockRows rows₀ flagged b rs) : ∀ r ∈ rs, r.kind ≠ .axiom := by
   intro r hr hk
-  rcases h.kinds r hr with ⟨_, _, _, _, _, _, _, _, _, hk'⟩ | ⟨_, _, _, hk'⟩ |
+  rcases h.kinds r hr with ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hk'⟩ | ⟨_, _, _, hk'⟩ |
       ⟨_, _, _, _, _, _, _, hk'⟩ <;> rw [hk] at hk' <;> cases hk'
 
 theorem BlockRows.flagged_rows {rows₀ : List Row} {flagged : List Name} {b : BlockDecl}
@@ -352,7 +355,7 @@ theorem BlockRows.flagged_rows {rows₀ : List Row} {flagged : List Name} {b : B
     ∀ r ∈ rs, r.unsafeFlag = true ∨ r.partialFlag = true := by
   obtain ⟨_, _, hl⟩ := h
   split at hl
-  · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, hflags, _⟩ := hl
+  · obtain ⟨_, _, _, _, _, _, _, _, _, _, hflags, _⟩ := hl
     exact fun r hr => Or.inl (hflags r hr).1
   · obtain ⟨syn, hlay⟩ := hl
     exfalso
@@ -377,8 +380,8 @@ theorem BlockRows.row_name_shape {rows₀ : List Row} {flagged : List Name} {b :
 
 theorem BlockRows.recRows {rows₀ : List Row} {flagged : List Name} {b : BlockDecl}
     {rs : List Row} (h : BlockRows rows₀ flagged b rs) :
-    ∀ r ∈ rs, ∀ np ni ctors rec refl nst all res idx (n : Name),
-      r.kind = .former np ni ctors rec refl nst all res idx →
+    ∀ r ∈ rs, ∀ np ni ctors rec nst all res idx imp isK hasProj hasEta large (n : Name),
+      r.kind = .former np ni ctors rec nst all res idx imp isK hasProj hasEta large →
       (n = .str r.name "rec" ∨
         (all.head? = some r.name ∧ ∃ k : Nat, 1 ≤ k ∧ k ≤ nst ∧ n = .str r.name s!"rec_{k}")) →
       ∃ r' ∈ rs, r'.name = n ∧ ∃ p i m mi rules kk T, r'.kind = .recursor p i m mi rules kk T := by
@@ -496,14 +499,16 @@ private theorem reservedOK_rename_former_step {r : Row} {k np ni : Nat} {cs all 
     (hcs : ∀ x ∈ cs, x ∈ fixedNames) (hall : ∀ x ∈ all, x ∈ fixedNames)
     (htr : (expectedType r.name r.params).rename ν = expectedType r.name r.params)
     (hok : r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = k ∧
-      (∃ rec refl res idx, r.kind = .former np ni cs rec refl 0 all res idx) ∧
+      (∃ rec res idx imp isK hasProj hasEta large,
+        r.kind = .former np ni cs rec 0 all res idx imp isK hasProj hasEta large) ∧
       r.type = expectedType r.name r.params) :
     (r.rename ν).unsafeFlag = false ∧ (r.rename ν).partialFlag = false ∧
       (r.rename ν).params.length = k ∧
-      (∃ rec refl res idx, (r.rename ν).kind = .former np ni cs rec refl 0 all res idx) ∧
+      (∃ rec res idx imp isK hasProj hasEta large,
+        (r.rename ν).kind = .former np ni cs rec 0 all res idx imp isK hasProj hasEta large) ∧
       (r.rename ν).type = expectedType r.name (r.rename ν).params := by
-  obtain ⟨h1, h2, h3, ⟨rec, refl, res, idx, hk'⟩, ht⟩ := hok
-  refine ⟨h1, h2, h3, ⟨rec, refl, res, idx, ?_⟩, ?_⟩
+  obtain ⟨h1, h2, h3, ⟨rec, res, idx, imp, isK, hasProj, hasEta, large, hk'⟩, ht⟩ := hok
+  refine ⟨h1, h2, h3, ⟨rec, res, idx, imp, isK, hasProj, hasEta, large, ?_⟩, ?_⟩
   · change r.kind.rename ν = _
     rw [hk']
     simp only [Kind.rename]
@@ -589,7 +594,8 @@ private theorem reservedOK_rename_tail {rows₁ rows₂ : List Row} {r : Row}
 
 /-- A former, constructor or recursor row keeps `ReservedOK` under a renaming, against any rows. -/
 private theorem reservedOK_rename {rows₁ rows₂ : List Row} {r : Row}
-    (hk : (∃ np ni cs rec refl nst all res idx, r.kind = .former np ni cs rec refl nst all res idx) ∨
+    (hk : (∃ np ni cs rec nst all res idx imp isK hasProj hasEta large,
+            r.kind = .former np ni cs rec nst all res idx imp isK hasProj hasEta large) ∨
           (∃ ind np nf, r.kind = .ctor ind np nf) ∨
           (∃ np ni nm nmin rules k ind, r.kind = .recursor np ni nm nmin rules k ind))
     (hok : ReservedOK rows₁ r) : ReservedOK rows₂ (r.rename ν) := by
@@ -607,10 +613,10 @@ private theorem reservedOK_rename {rows₁ rows₂ : List Row} {r : Row}
     have hfix : ν.f r.name = r.name := ν.fixed _ (isReservedName_mem_fixedNames hres)
     have hkne : r.kind ≠ .axiom ∧ ∀ qk fam eqName, r.kind ≠ .quotient qk fam eqName := by
       constructor
-      · rcases hk with ⟨_, _, _, _, _, _, _, _, _, h⟩ | ⟨_, _, _, h⟩ | ⟨_, _, _, _, _, _, _, h⟩ <;>
+      · rcases hk with ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, h⟩ | ⟨_, _, _, h⟩ | ⟨_, _, _, _, _, _, _, h⟩ <;>
           rw [h] <;> nofun
       · intro qk fam eqName
-        rcases hk with ⟨_, _, _, _, _, _, _, _, _, h⟩ | ⟨_, _, _, h⟩ | ⟨_, _, _, _, _, _, _, h⟩ <;>
+        rcases hk with ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, h⟩ | ⟨_, _, _, h⟩ | ⟨_, _, _, _, _, _, _, h⟩ <;>
           rw [h] <;> nofun
     rcases isReservedName_cases hres with h | h | h | h | h | h | h | h | h | h | h | h |
       h | h | h | h | h | h | h | h | h | h | h
@@ -688,23 +694,23 @@ theorem zeroCheck_trigger_iff {rows₀ : List Row} {reg : Registry} (T₁ T₂ :
     (∃ (gp : GroupPartition rows₀ reg) (pos : Fin gp.ngroups → Nat),
         (T₁ ∧ T₂ ∧ ∃ g, gp.groupNested g > 0) → B gp pos) ↔
       ((T₁ ∧ T₂ ∧ ∃ a : Fin reg.length, ∃ r ∈ rows₀, r.name = reg[a].key.containerOcc ∧
-          ∃ np ni cs rec refl nst all res idx,
-            r.kind = .former np ni cs rec refl nst all res idx ∧ nst > 0) →
+          ∃ np ni cs rec nst all res idx imp isK hasProj hasEta large,
+            r.kind = .former np ni cs rec nst all res idx imp isK hasProj hasEta large ∧ nst > 0) →
         ∃ (gp : GroupPartition rows₀ reg) (pos : Fin gp.ngroups → Nat), B gp pos) := by
   constructor
-  · rintro ⟨gp, pos, h⟩ ⟨hT₁, hT₂, a, r, hr, hnm, np, ni, cs, rec, refl, nst, all, res, idx, hk, hpos⟩
+  · rintro ⟨gp, pos, h⟩ ⟨hT₁, hT₂, a, r, hr, hnm, np, ni, cs, rec, nst, all, res, idx, imp, isK, hp, he, lg, hk, hpos⟩
     refine ⟨gp, pos, h ⟨hT₁, hT₂, gp.groupOf a, ?_⟩⟩
-    obtain ⟨r', hr', hnm', -, -, np', ni', cs', rec', refl', res', idx', hk', -, -⟩ := gp.entriesOK a
+    obtain ⟨r', hr', hnm', -, -, np', ni', cs', rec', res', idx', imp', isK', hp', he', lg', hk', -, -⟩ := gp.entriesOK a
     have hrr : r = r' := row_eq_of_name_eq_nodup hnd hr hr' (hnm.trans hnm'.symm)
     subst hrr
     rw [hk] at hk'
     simp only [Kind.former.injEq] at hk'
-    rw [← hk'.2.2.2.2.2.1]
+    rw [← hk'.2.2.2.2.1]
     exact hpos
   · intro h
     by_cases htrig : T₁ ∧ T₂ ∧ ∃ a : Fin reg.length, ∃ r ∈ rows₀, r.name = reg[a].key.containerOcc ∧
-        ∃ np ni cs rec refl nst all res idx,
-          r.kind = .former np ni cs rec refl nst all res idx ∧ nst > 0
+        ∃ np ni cs rec nst all res idx imp isK hasProj hasEta large,
+          r.kind = .former np ni cs rec nst all res idx imp isK hasProj hasEta large ∧ nst > 0
     · obtain ⟨gp, pos, hB⟩ := h htrig
       exact ⟨gp, pos, fun _ => hB⟩
     · obtain ⟨gp⟩ := hgp
@@ -723,8 +729,8 @@ theorem zeroCheck_trigger_iff {rows₀ : List Row} {reg : Registry} (T₁ T₂ :
       have hg' : gp.groupNested g > 0 := by
         simpa only [gp', hex, ↓reduceIte] using hg
       obtain ⟨a, rfl⟩ := hex
-      obtain ⟨r, hr, hnm, -, -, np, ni, cs, rec, refl, res, idx, hk, -, -⟩ := gp.entriesOK a
-      exact ⟨hT₁, hT₂, a, r, hr, hnm, np, ni, cs, rec, refl, _, _, res, idx, hk, hg'⟩
+      obtain ⟨r, hr, hnm, -, -, np, ni, cs, rec, res, idx, imp, isK, hp, he, lg, hk, -, -⟩ := gp.entriesOK a
+      exact ⟨hT₁, hT₂, a, r, hr, hnm, np, ni, cs, rec, _, _, res, idx, imp, isK, hp, he, lg, hk, hg'⟩
 
 /-- The zero check with its positive trigger (read through the `GroupPartition`) is the check with
 the trigger read from `rows₀`, when the row names are distinct and a partition exists. -/

@@ -527,7 +527,7 @@ theorem knownTexts_head {K : String} (hK : K ∈ knownTexts) : ((toStr K).val.ma
     rw [toStr_ascii hfit (fun c hc => of_decide_eq_true (List.all_eq_true.mp ha c hc))]
     exact hhd
   simp only [knownTexts, List.mem_cons, List.not_mem_nil, or_false] at hK
-  rcases hK with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+  rcases hK with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
     exact step _ (lit_fits _ (by decide)) (by decide) (by decide)
 
 /-- `inductive::fresh_universe` (`inductive.rs:1393-1402`) interns a name that is none of the parameters:

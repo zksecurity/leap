@@ -6,6 +6,7 @@ public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_0
 public import LeapRefinement.Host.Twin.Same.L000_1
+public import LeapRefinement.Host.Twin.Same.L000_10
 public import LeapRefinement.Host.Twin.Same.L000_3
 public import LeapRefinement.Host.Twin.Same.L000_4
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -20,9 +21,9 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.Engine.heartbe
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.Engine.unknown_decl
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.View.decl
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.View.identity_levels
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.string_schema.ground_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.string_schema.matches_schema.closure_2.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.string_schema.matches_schema.closure_5.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.string_schema.matches_schema.closure_6.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleShared2SliceU32Bool.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.string_schema.supported.closure.Insts.CoreOpsFunctionFnMutTupleOptionU32OptionShared0ArcDecl.call_mut
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.View.is_definition
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.View.reducible_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.string_schema.Syntax.applied.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleShared4SliceU32Bool.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.string_schema.Syntax.type_one.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_2 Kernel.nbe.string_schema.byte_shape.closure_1.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L001_2

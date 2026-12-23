@@ -137,7 +137,8 @@ theorem StoreExtends.of_vals_append {s s' : nbe.Store} {env : env.Environment} {
     (hu : s'.u = s.u) (henvs : s'.envs = s.envs)
     (hspines : s'.spines = s.spines) (hsa : s'.spine_args = s.spine_args)
     (hfv : s'.frame_values = s.frame_values) (hlists : s'.lists = s.lists)
-    (hnats : s'.nats = s.nats) (hsubsts : s'.substs = s.substs) (hlocals : s'.locals = s.locals) :
+    (hnats : s'.nats = s.nats) (hsubsts : s'.substs = s.substs) (hlocals : s'.locals = s.locals)
+    (hba : s'.byte_arrays = s.byte_arrays := by rfl) :
     StoreExtends ⟨s, env⟩ ⟨s', env⟩ where
   levels := by rw [hu]; exact fun _ _ h => h
   vals := fun v x hv => by
@@ -150,6 +151,7 @@ theorem StoreExtends.of_vals_append {s s' : nbe.Store} {env : env.Environment} {
   frame_values := by rw [hfv]; exact fun _ _ h => h
   lists := by rw [hlists]; exact fun _ _ h => h
   nats := by rw [hnats]; exact fun _ _ h => h
+  byte_arrays := by rw [hba]; exact fun _ _ h => h
   substs := by rw [hsubsts]; exact fun _ _ h => h
   locals := by rw [hlocals]; exact fun _ _ h => h
 
@@ -159,7 +161,8 @@ theorem StoreExtends.of_nats_append {s s' : nbe.Store} {env : env.Environment}
     (hu : s'.u = s.u) (hvals : s'.vals = s.vals) (henvs : s'.envs = s.envs)
     (hspines : s'.spines = s.spines) (hsa : s'.spine_args = s.spine_args)
     (hfv : s'.frame_values = s.frame_values) (hlists : s'.lists = s.lists)
-    (hsubsts : s'.substs = s.substs) (hlocals : s'.locals = s.locals) :
+    (hsubsts : s'.substs = s.substs) (hlocals : s'.locals = s.locals)
+    (hba : s'.byte_arrays = s.byte_arrays := by rfl) :
     StoreExtends ⟨s, env⟩ ⟨s', env⟩ where
   levels := by rw [hu]; exact fun _ _ h => h
   vals := by simp only [Rd.slotVal, hvals]; exact fun _ _ h => h
@@ -169,6 +172,27 @@ theorem StoreExtends.of_nats_append {s s' : nbe.Store} {env : env.Environment}
   frame_values := by rw [hfv]; exact fun _ _ h => h
   lists := by rw [hlists]; exact fun _ _ h => h
   nats := fun _ _ h => by rw [hnats]; exact list_getElem?_append_left_some h
+  byte_arrays := by rw [hba]; exact fun _ _ h => h
+  substs := by rw [hsubsts]; exact fun _ _ h => h
+  locals := by rw [hlocals]; exact fun _ _ h => h
+
+theorem StoreExtends.of_byte_arrays_append {s s' : nbe.Store} {env : env.Environment}
+    {extra : List (alloc.sync.Arc (alloc.vec.Vec U8))}
+    (hba : s'.byte_arrays.val = s.byte_arrays.val ++ extra)
+    (hu : s'.u = s.u) (hvals : s'.vals = s.vals) (henvs : s'.envs = s.envs)
+    (hspines : s'.spines = s.spines) (hsa : s'.spine_args = s.spine_args)
+    (hfv : s'.frame_values = s.frame_values) (hlists : s'.lists = s.lists)
+    (hnats : s'.nats = s.nats) (hsubsts : s'.substs = s.substs) (hlocals : s'.locals = s.locals) :
+    StoreExtends ⟨s, env⟩ ⟨s', env⟩ where
+  levels := by rw [hu]; exact fun _ _ h => h
+  vals := by simp only [Rd.slotVal, hvals]; exact fun _ _ h => h
+  envs := by simp only [Rd.envAt, henvs]; exact fun _ _ h => h
+  spines := by rw [hspines]; exact fun _ _ h => h
+  spine_args := by rw [hsa]; exact fun _ _ h => h
+  frame_values := by rw [hfv]; exact fun _ _ h => h
+  lists := by rw [hlists]; exact fun _ _ h => h
+  nats := by rw [hnats]; exact fun _ _ h => h
+  byte_arrays := fun _ _ h => by rw [hba]; exact list_getElem?_append_left_some h
   substs := by rw [hsubsts]; exact fun _ _ h => h
   locals := by rw [hlocals]; exact fun _ _ h => h
 
@@ -178,7 +202,8 @@ theorem StoreExtends.of_lists_append {s s' : nbe.Store} {env : env.Environment}
     (hu : s'.u = s.u) (hvals : s'.vals = s.vals) (henvs : s'.envs = s.envs)
     (hspines : s'.spines = s.spines) (hsa : s'.spine_args = s.spine_args)
     (hfv : s'.frame_values = s.frame_values) (hnats : s'.nats = s.nats)
-    (hsubsts : s'.substs = s.substs) (hlocals : s'.locals = s.locals) :
+    (hsubsts : s'.substs = s.substs) (hlocals : s'.locals = s.locals)
+    (hba : s'.byte_arrays = s.byte_arrays := by rfl) :
     StoreExtends ⟨s, env⟩ ⟨s', env⟩ where
   levels := by rw [hu]; exact fun _ _ h => h
   vals := by simp only [Rd.slotVal, hvals]; exact fun _ _ h => h
@@ -188,6 +213,7 @@ theorem StoreExtends.of_lists_append {s s' : nbe.Store} {env : env.Environment}
   frame_values := by rw [hfv]; exact fun _ _ h => h
   lists := fun _ _ h => by rw [hlists]; exact list_getElem?_append_left_some h
   nats := by rw [hnats]; exact fun _ _ h => h
+  byte_arrays := by rw [hba]; exact fun _ _ h => h
   substs := by rw [hsubsts]; exact fun _ _ h => h
   locals := by rw [hlocals]; exact fun _ _ h => h
 
@@ -195,7 +221,8 @@ theorem StoreExtends.of_same_arenas {s s' : nbe.Store} {env : env.Environment}
     (hu : s'.u = s.u) (hvals : s'.vals = s.vals) (henvs : s'.envs = s.envs)
     (hspines : s'.spines = s.spines) (hsa : s'.spine_args = s.spine_args)
     (hfv : s'.frame_values = s.frame_values) (hlists : s'.lists = s.lists)
-    (hnats : s'.nats = s.nats) (hsubsts : s'.substs = s.substs) (hlocals : s'.locals = s.locals) :
+    (hnats : s'.nats = s.nats) (hsubsts : s'.substs = s.substs) (hlocals : s'.locals = s.locals)
+    (hba : s'.byte_arrays = s.byte_arrays := by rfl) :
     StoreExtends ⟨s, env⟩ ⟨s', env⟩ where
   levels := by rw [hu]; exact fun _ _ h => h
   vals := by simp only [Rd.slotVal, hvals]; exact fun _ _ h => h
@@ -205,6 +232,7 @@ theorem StoreExtends.of_same_arenas {s s' : nbe.Store} {env : env.Environment}
   frame_values := by rw [hfv]; exact fun _ _ h => h
   lists := by rw [hlists]; exact fun _ _ h => h
   nats := by rw [hnats]; exact fun _ _ h => h
+  byte_arrays := by rw [hba]; exact fun _ _ h => h
   substs := by rw [hsubsts]; exact fun _ _ h => h
   locals := by rw [hlocals]; exact fun _ _ h => h
 
@@ -213,7 +241,8 @@ theorem StoreExtends.of_memo_write {s s' : nbe.Store} {env : env.Environment}
     (hu : s'.u = s.u) (henvs : s'.envs = s.envs)
     (hspines : s'.spines = s.spines) (hsa : s'.spine_args = s.spine_args)
     (hfv : s'.frame_values = s.frame_values) (hlists : s'.lists = s.lists)
-    (hnats : s'.nats = s.nats) (hsubsts : s'.substs = s.substs) (hlocals : s'.locals = s.locals) :
+    (hnats : s'.nats = s.nats) (hsubsts : s'.substs = s.substs) (hlocals : s'.locals = s.locals)
+    (hba : s'.byte_arrays = s.byte_arrays := by rfl) :
     StoreExtends ⟨s, env⟩ ⟨s', env⟩ where
   levels := by rw [hu]; exact fun _ _ h => h
   vals := hvals
@@ -223,6 +252,7 @@ theorem StoreExtends.of_memo_write {s s' : nbe.Store} {env : env.Environment}
   frame_values := by rw [hfv]; exact fun _ _ h => h
   lists := by rw [hlists]; exact fun _ _ h => h
   nats := by rw [hnats]; exact fun _ _ h => h
+  byte_arrays := by rw [hba]; exact fun _ _ h => h
   substs := by rw [hsubsts]; exact fun _ _ h => h
   locals := by rw [hlocals]; exact fun _ _ h => h
 
@@ -601,11 +631,22 @@ def EngineNatLit (e : nbe.Engine) (id : Std.U32) (n : num_bigint.biguint.BigUint
     scope_backend.PackedNode.unary p = ok idx ∧
     scope_backend.Storage.nat_literal_at st idx = ok n
 
-/-- Every entry `(id, v)` in `s.literals` caches either the `Val.Nat` of a `Nat` literal or `Val.Str id`. -/
+/-- `id` is a `PackedKind.ByteArray` literal in `e`'s term store whose payload is `bs`. -/
+def EngineByteArrayLit (e : nbe.Engine) (id : Std.U32) (bs : alloc.vec.Vec U8) : Prop :=
+  ∃ vw p st idx, nbe.Engine.view e = ok vw ∧ nbe.View.impl.packed vw id = ok p ∧
+    scope_backend.PackedNode.impl.kind p = ok .ByteArray ∧
+    term.Terms.Insts.CoreOpsDerefDerefStorage.deref e.t = ok st ∧
+    scope_backend.PackedNode.unary p = ok idx ∧
+    scope_backend.Storage.byte_array_literal_at st idx = ok bs
+
+/-- Every entry `(id, v)` in `s.literals` caches a `Val.Nat`, a `Val.ByteArray`, or `Val.Str id`. -/
 def LiteralsMapOK (e : nbe.Engine) : Prop :=
   ∀ id v, (id, v) ∈ e.s.literals.contents.entries →
     (∃ n i, EngineNatLit e id n ∧
       (EngineRd e).slotVal v = some (.Nat i) ∧ (EngineRd e).NatAt i n.val) ∨
+    (∃ bs i, EngineByteArrayLit e id bs ∧
+      (EngineRd e).slotVal v = some (.ByteArray i) ∧
+      (EngineRd e).ByteArrayAt i (bs.val.map fun b => UInt8.ofNat b.val)) ∨
     (EngineRd e).slotVal v = some (.Str id)
 
 theorem StorePostInit.sortTableOK {s : nbe.Store} {env : env.Environment} (h : StorePostInit s) :
@@ -1542,6 +1583,45 @@ theorem EngineNatLit.of_fields {e1 e2 : nbe.Engine} {id : Std.U32} {n : num_bigi
   rw [view_packed_eq_of_fields (hpacked.trans hpv.symm) (ht.trans htv.symm)]
   exact hp
 
+theorem EngineByteArrayLit.of_fields {e1 e2 : nbe.Engine} {id : Std.U32} {bs : alloc.vec.Vec U8}
+    (ht : e2.t = e1.t) (hpacked : e2.packed = e1.packed) (h : EngineByteArrayLit e1 id bs) :
+    EngineByteArrayLit e2 id bs := by
+  obtain ⟨vw, p, st, idx, hvw, hp, hkind, hst, hidx, hba⟩ := h
+  obtain ⟨htv, _, hpv, _, _, _, _⟩ := view_spec hvw
+  refine ⟨nbe.View.mk e2.t e2.s e2.packed e2.extra e2.decl_meta e2.env e2.known,
+    p, st, idx, rfl, ?_, hkind, ht ▸ hst, hidx, hba⟩
+  rw [view_packed_eq_of_fields (hpacked.trans hpv.symm) (ht.trans htv.symm)]
+  exact hp
+
+/-- `nbe.Engine.byte_array` appends `bytes` to `s.byte_arrays` and pushes `Val.ByteArray idx`. -/
+theorem byte_array_spec {e e' : nbe.Engine} {bytes : alloc.sync.Arc (alloc.vec.Vec U8)} {v : nbe.V}
+    (hcl : StoreClearable e.s) (h : nbe.Engine.byte_array e bytes = ok (v, e')) :
+    (∃ idx, (EngineRd e').slotVal v = some (.ByteArray idx) ∧
+      e'.s.byte_arrays.val[idx.val]? = some bytes ∧
+      (EngineRd e').ByteArrayAt idx (bytes.val.map fun b => UInt8.ofNat b.val)) ∧
+    StoreExtends (EngineRd e) (EngineRd e') ∧
+    StoreClearable e'.s ∧
+    e'.s.literals = e.s.literals ∧
+    e'.s.nat_ids = e.s.nat_ids ∧
+    e'.env = e.env ∧ e'.t = e.t ∧ e'.packed = e.packed ∧ e'.locals = e.locals ∧
+    e'.region = e.region := by
+  unfold nbe.Engine.byte_array at h
+  obtain ⟨idx, hidx, h⟩ := bind_eq_ok h
+  obtain ⟨ba1, hba1, h⟩ := bind_eq_ok h
+  have hidxv : idx.val = e.s.byte_arrays.val.length := (nbe_id_spec hidx).1
+  have hba1val : ba1.val = e.s.byte_arrays.val ++ [bytes] := vec_push_eq hba1
+  have hget : ba1.val[idx.val]? = some bytes := by
+    rw [hba1val, hidxv, List.getElem?_append_right (Nat.le_refl _), Nat.sub_self]; rfl
+  let e1 : nbe.Engine := { e with s := { e.s with byte_arrays := ba1 } }
+  have hext1 : StoreExtends (EngineRd e) (EngineRd e1) :=
+    StoreExtends.of_byte_arrays_append hba1val rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+  have hcl1 : StoreClearable e1.s := { hcl with }
+  obtain ⟨_, _, hslot, he', hext2, hcl2⟩ := push_spec h
+  have hbaEq : e'.s.byte_arrays = ba1 := by rw [he']
+  have hget' : e'.s.byte_arrays.val[idx.val]? = some bytes := hbaEq ▸ hget
+  refine ⟨⟨idx, hslot, hget', ⟨bytes, hget', rfl⟩⟩, hext1.trans hext2, hcl2 hcl1, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
+    rw [he']
+
 theorem insert_literal_effect {e out : nbe.Engine} {id : U32} {v : nbe.V}
     (call : nbe.region.Engine.insert_literal e id v = ok out) :
     out = { e with region := out.region, s := { e.s with literals := out.s.literals } } ∧
@@ -1553,8 +1633,9 @@ theorem insert_literal_effect {e out : nbe.Engine} {id : U32} {v : nbe.V}
   · exact ⟨rfl, hashmap_insert_entries_mem Leap.Refinement.Models.eqSpec_u32 inserted⟩
   · exact ⟨rfl, fun _ _ h => .inr h⟩
 
-/-- `nbe.Engine.literal` interns a `PackedKind.Nat` literal via `nat` or pushes `Val.Str id`,
-preserving `StoreClearable`, `StoreExtends`, `NatIdsOK`, and `LiteralsMapOK`. -/
+/-- `nbe.Engine.literal` interns a `PackedKind.Nat` literal via `nat`, a `PackedKind.ByteArray`
+literal via `byte_array`, or pushes `Val.Str id`, preserving `StoreClearable`, `StoreExtends`,
+`NatIdsOK`, and `LiteralsMapOK`. -/
 theorem literal_spec {e e' : nbe.Engine} {id : Std.U32} {v : nbe.V}
     (hcl : StoreClearable e.s) (hnat : NatIdsOK (EngineRd e)) (hlit : LiteralsMapOK e)
     (scratch : ScratchOK e NatIdsOK)
@@ -1562,6 +1643,9 @@ theorem literal_spec {e e' : nbe.Engine} {id : Std.U32} {v : nbe.V}
     (h : nbe.Engine.literal e id = ok (v, e')) :
     ((∃ n i, EngineNatLit e id n ∧
         (EngineRd e').slotVal v = some (.Nat i) ∧ (EngineRd e').NatAt i n.val) ∨
+      (∃ bs i, EngineByteArrayLit e id bs ∧
+        (EngineRd e').slotVal v = some (.ByteArray i) ∧
+        (EngineRd e').ByteArrayAt i (bs.val.map fun b => UInt8.ofNat b.val)) ∨
       (EngineRd e').slotVal v = some (.Str id)) ∧
     StoreExtends (EngineRd e) (EngineRd e') ∧
     StoreClearable e'.s ∧
@@ -1576,9 +1660,10 @@ theorem literal_spec {e e' : nbe.Engine} {id : Std.U32} {v : nbe.V}
     refine ⟨?_, .refl _, hcl, hnat, hlit, rfl, rfl, rfl, rfl⟩
     rcases lookup_literal_mem ho with hit | ⟨f, active, hit⟩
     · exact hlit _ _ hit
-    · rcases literals f active _ _ hit with ⟨n, i, lit, slot, natAt⟩ | str
+    · rcases literals f active _ _ hit with ⟨n, i, lit, slot, natAt⟩ | ⟨bs, i, lit, slot, baAt⟩ | str
       · exact .inl ⟨n, i, EngineNatLit.of_fields (e1 := { e with s := { e.s with literals := f.scratch.literals } }) (e2 := e) rfl rfl lit, slot, natAt⟩
-      · exact .inr str
+      · exact .inr (.inl ⟨bs, i, EngineByteArrayLit.of_fields (e1 := { e with s := { e.s with literals := f.scratch.literals } }) (e2 := e) rfl rfl lit, slot, baAt⟩)
+      · exact .inr (.inr str)
   | none =>
     obtain ⟨vw, hvw, h⟩ := bind_eq_ok h
     obtain ⟨p, hp, h⟩ := bind_eq_ok h
@@ -1589,11 +1674,15 @@ theorem literal_spec {e e' : nbe.Engine} {id : Std.U32} {v : nbe.V}
         ∀ k w, (k, w) ∈ e.s.literals.contents.entries →
           (∃ n i, EngineNatLit e2 k n ∧
             (EngineRd e2).slotVal w = some (.Nat i) ∧ (EngineRd e2).NatAt i n.val) ∨
+          (∃ bs i, EngineByteArrayLit e2 k bs ∧
+            (EngineRd e2).slotVal w = some (.ByteArray i) ∧
+            (EngineRd e2).ByteArrayAt i (bs.val.map fun b => UInt8.ofNat b.val)) ∨
           (EngineRd e2).slotVal w = some (.Str k) := by
       intro e2 hext ht2 hp2 k w hmem
-      rcases hlit k w hmem with ⟨n, i, hnl, hsw, ⟨bn, hbn, hbv⟩⟩ | hstr
+      rcases hlit k w hmem with ⟨n, i, hnl, hsw, ⟨bn, hbn, hbv⟩⟩ | ⟨bs, i, hbl, hsw, ⟨bb, hbb, hbv⟩⟩ | hstr
       · exact Or.inl ⟨n, i, hnl.of_fields ht2 hp2, hext.vals w _ hsw, bn, hext.nats _ _ hbn, hbv⟩
-      · exact Or.inr (hext.vals w _ hstr)
+      · exact Or.inr (Or.inl ⟨bs, i, hbl.of_fields ht2 hp2, hext.vals w _ hsw, bb, hext.byte_arrays _ _ hbb, hbv⟩)
+      · exact Or.inr (Or.inr (hext.vals w _ hstr))
     cases pk with
     | Nat =>
       obtain ⟨st, hst, h⟩ := bind_eq_ok h
@@ -1625,6 +1714,33 @@ theorem literal_spec {e e' : nbe.Engine} {id : Std.U32} {v : nbe.V}
       rw [shape]
       exact ⟨Or.inl ⟨bu, i, hnl, hslot, hnatAt⟩,
         hext, hcl', hnat', hlit', henv1, ht1, hpacked1, hloc1⟩
+    | ByteArray =>
+      obtain ⟨st, hst, h⟩ := bind_eq_ok h
+      obtain ⟨idx, hidx, h⟩ := bind_eq_ok h
+      obtain ⟨bs, hbs, h⟩ := bind_eq_ok h
+      simp only [lift, alloc.sync.Arc.clone, bind_ok] at h
+      obtain ⟨⟨v1, e1⟩, hbaCall, h⟩ := bind_eq_ok h
+      obtain ⟨e2, put, h⟩ := bind_eq_ok h
+      obtain ⟨shape, entries⟩ := insert_literal_effect put
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+      obtain ⟨⟨i, hslot, _, hbaAt⟩, hext1, hcl1, hlitsEq, hnatEq, henv1, ht1, hpacked1, hloc1, _⟩ :=
+        byte_array_spec hcl hbaCall
+      have hext2 : StoreExtends (EngineRd e1)
+          (EngineRd { e1 with s := { e1.s with literals := e2.s.literals } }) :=
+        StoreExtends.of_same_arenas rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+      have hext := hext1.trans hext2
+      have hcl' : StoreClearable { e1.s with literals := e2.s.literals } := { hcl1 with }
+      have hnat' : NatIdsOK (EngineRd { e1 with s := { e1.s with literals := e2.s.literals } }) :=
+        hnat.mono hext (fun _ _ hm' => hnatEq ▸ hm')
+      have hbl : EngineByteArrayLit e id bs := ⟨vw, p, st, idx, hvw, hp, hpk, hst, hidx, hbs⟩
+      have hlit' : LiteralsMapOK { e1 with s := { e1.s with literals := e2.s.literals } } := by
+        intro k w hmem
+        rcases entries k w hmem with ⟨rfl, rfl⟩ | hold
+        · exact Or.inr (Or.inl ⟨bs, i, hbl.of_fields ht1 hpacked1, hslot, hbaAt⟩)
+        · exact hlitMono _ hext ht1 hpacked1 k w (hlitsEq ▸ hold)
+      rw [shape]
+      exact ⟨Or.inr (Or.inl ⟨bs, i, hbl, hslot, hbaAt⟩),
+        hext, hcl', hnat', hlit', henv1, ht1, hpacked1, hloc1⟩
     | _ =>
       obtain ⟨⟨v1, e1⟩, hpush, h⟩ := bind_eq_ok h
       obtain ⟨e2, put, h⟩ := bind_eq_ok h
@@ -1645,10 +1761,10 @@ theorem literal_spec {e e' : nbe.Engine} {id : Std.U32} {v : nbe.V}
       have hlit' : LiteralsMapOK { e1 with s := { e1.s with literals := e2.s.literals } } := by
         intro k w hmem
         rcases entries k w hmem with ⟨rfl, rfl⟩ | hold
-        · exact Or.inr hslot
+        · exact Or.inr (Or.inr hslot)
         · exact hlitMono _ hext hmeta.2.1 hmeta.2.2.1 k w (by rw [he1] at hold; exact hold)
       rw [shape]
-      exact ⟨Or.inr hslot, hext, hcl', hnat', hlit',
+      exact ⟨Or.inr (Or.inr hslot), hext, hcl', hnat', hlit',
         hmeta.1, hmeta.2.1, hmeta.2.2.1, hmeta.2.2.2⟩
 
 end Layered.Nbe

@@ -81,8 +81,8 @@ fn literal_block(recursive: bool) -> Result<(), crate::error::Error> {
                         unsafe_: false,
                     },
                 ],
-                unsafe_: false,
-            }],
+                unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         }))
         .unwrap();
     let empty = input.env.str_name(0, "Empty");
@@ -97,8 +97,8 @@ fn literal_block(recursive: bool) -> Result<(), crate::error::Error> {
                 },
                 indices: 0,
                 constructors: vec![],
-                unsafe_: false,
-            }],
+                unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         }))
         .unwrap();
     input.flush().unwrap();
@@ -132,8 +132,8 @@ fn literal_block(recursive: bool) -> Result<(), crate::error::Error> {
                 fields: 1,
                 unsafe_: false,
             }],
-            unsafe_: false,
-        }],
+            unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
     }))
 }
 

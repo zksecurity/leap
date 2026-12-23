@@ -452,15 +452,22 @@ theorem sep_B4_unsafeInductiveWithRecursor :
           unsafe_ := true
         }] (small_le_usize_max 1 (by decide))
         unsafe_ := true
+        is_impredicative := false
+        is_k := false
+        has_projections := false
+        has_eta := false
+        has_large_elim := true
       }] (small_le_usize_max 1 (by decide))
     }
     let ctorsV := alloc.vec.Vec.from [2#u32] (small_le_usize_max 1 (by decide))
     let allV := alloc.vec.Vec.from [1#u32] (small_le_usize_max 1 (by decide))
     let dU : Kernel.env.Decl := {
       «name» := 1#u32, params := alloc.vec.Vec.new U32, ty := 1#u32,
-      kind := .Inductive 0#usize 0#usize ctorsV false false 0#usize allV 1#u32 0#u32,
+      kind := .Inductive 0#usize 0#usize ctorsV false 0#usize allV 1#u32 0#u32
+        false false false false true,
       unsafe_ := true, «partial» := false,
-      identity := some (.Inductive 0#usize 0#usize ctorsV allV 0#usize false false true)
+      identity := some (.Inductive 0#usize 0#usize ctorsV allV 0#usize false true
+        false false false false true)
     }
     let dMk : Kernel.env.Decl := {
       «name» := 2#u32, params := alloc.vec.Vec.new U32, ty := 0#u32,
@@ -560,13 +567,13 @@ theorem sep_B4_unsafeInductiveWithRecursor :
           ⟨trivial, blk.types.val[0]'(by simp [blk]), .str .anonymous "U", rfl, hU, hRec⟩,
           fun s' hs' => by simp only [List.getElem_cons_zero] at hs'; omega⟩
       refine ⟨by simp [submittedPrimaryNames, blk], by simp [submittedPrimaryNames, blk],
-        rfl, hCan, by simp [blk], 0, false, false, by simp [blk, indTotalCtors], ?_, ?_, ?_, fun a0 => Fin.elim0 a0⟩
+        rfl, hCan, by simp [blk], 0, false, by simp [blk, indTotalCtors], ?_, ?_, ?_, fun a0 => Fin.elim0 a0⟩
       · intro s
         rcases s with ⟨s, hs⟩
         have hs0 : s = 0 := by simp [blk] at hs; omega
         subst hs0
         refine ⟨by simp [blk], dU, 0#usize, 0#usize, ctorsV, allV, 0#usize, 1#u32, 0#u32,
-          0#usize, 0#usize, ctorsV, allV, 0#usize, false, false, ?_, ?_, rfl, rfl, rfl,
+          0#usize, 0#usize, ctorsV, allV, 0#usize, false, ?_, ?_, rfl, rfl, rfl,
           by simp [blk], by simp [blk], rfl,
           ?_, ?_, rfl, by simp [blk], by simp [blk], rfl, ?_, ?_⟩
         · simp [indFormerOrd, blk]
@@ -746,8 +753,8 @@ private theorem punit_sort_zero_ne_one {u : Level 0}
   simp [Level.eval_zero, Level.eval_succ] at hval
 
 private theorem quotType_headSpec_is_forallE {ζ : Sigs} {E : Env ζ}
-    {ηEq : Head ζ (.«inductive» Eq.sig)} {k : Nat} {Hspec : HeadSpec (ζ.snoc .quot) k}
-    (h : quotHeadSpec (E.snoc (.quot ηEq)) .here .type ((List.finRange k).map Level.param) = some Hspec) :
+    {ηEq : Head ζ (.«inductive» Eq.sig)} {k : Nat} {Hspec : HeadSpec (ζ.snoc (.quot .raised)) k}
+    (h : quotHeadSpec (E.snoc (.quot (qr := .raised) ηEq)) .here .type ((List.finRange k).map Level.param) = some Hspec) :
     ∃ A B, Hspec.type = .forallE A B := by
   cases k with
   | zero => simp [quotHeadSpec] at h
@@ -825,6 +832,11 @@ def enumUBlock : Kernel.declaration.InductiveBlock where
       unsafe_ := false
     }] (small_le_usize_max 1 (by decide))
     unsafe_ := false
+    is_impredicative := false
+    is_k := false
+    has_projections := false
+    has_eta := false
+    has_large_elim := true
   }] (small_le_usize_max 1 (by decide))
 
 /-- `IndSig` of nullary enum `U : Type | U.mk : U` (`nlevels = 0, nparams = 0, nsorts = 1, nctors = 1`). -/
@@ -928,9 +940,11 @@ theorem sep_B3B4_deltaAndCoverage (inpExtra inpReplaced : Kernel.parse.Input)
     let allV := alloc.vec.Vec.from [1#u32] (small_le_usize_max 1 (by decide))
     let dU : Kernel.env.Decl := {
       «name» := 1#u32, params := alloc.vec.Vec.new U32, ty := 1#u32,
-      kind := .Inductive 0#usize 0#usize ctorsV false false 0#usize allV 1#u32 0#u32,
+      kind := .Inductive 0#usize 0#usize ctorsV false 0#usize allV 1#u32 0#u32
+        false false false false true,
       unsafe_ := false, «partial» := false,
-      identity := some (.Inductive 0#usize 0#usize ctorsV allV 0#usize false false false)
+      identity := some (.Inductive 0#usize 0#usize ctorsV allV 0#usize false false
+        false false false false true)
     }
     let dMk : Kernel.env.Decl := {
       «name» := 2#u32, params := alloc.vec.Vec.new U32, ty := 0#u32,
@@ -969,14 +983,14 @@ theorem sep_B3B4_deltaAndCoverage (inpExtra inpReplaced : Kernel.parse.Input)
       fun s' hs' => by simp only [List.getElem_cons_zero] at hs'; omega⟩
   refine ⟨hCanGood, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · refine ⟨by simp [submittedPrimaryNames, enumUBlock], by simp [submittedPrimaryNames, enumUBlock],
-      rfl, hCanGood, by simp [enumUBlock], 0, false, false, by simp [goodRows, enumUBlock, indTotalCtors],
+      rfl, hCanGood, by simp [enumUBlock], 0, false, by simp [goodRows, enumUBlock, indTotalCtors],
       ?_, ?_, ?_, fun a0 => Fin.elim0 a0⟩
     · intro s
       rcases s with ⟨s, hs⟩
       have hs0 : s = 0 := by simp [enumUBlock] at hs; omega
       subst hs0
       refine ⟨by simp [enumUBlock], dU, 0#usize, 0#usize, ctorsV, allV, 0#usize, 1#u32, 0#u32,
-        0#usize, 0#usize, ctorsV, allV, 0#usize, false, false, ?_, ?_, rfl, rfl, rfl,
+        0#usize, 0#usize, ctorsV, allV, 0#usize, false, ?_, ?_, rfl, rfl, rfl,
         by simp [enumUBlock], by simp [enumUBlock], rfl,
         ?_, ?_, rfl, by simp [enumUBlock], by simp [enumUBlock], rfl, ?_, ?_⟩
       · simp [indFormerOrd, goodRows, enumUBlock]
@@ -1006,8 +1020,8 @@ theorem sep_B3B4_deltaAndCoverage (inpExtra inpReplaced : Kernel.parse.Input)
         alloc.vec.Vec.new _, false, 1#u32, ?_, cKeys_U, cKeys_Urec, rfl, rfl, rfl, rfl,
         by simp [enumUBlock], by simp [enumUBlock], by simp [enumUBlock], ⟨.str .anonymous "U", cKeys_U, cKeys_U⟩⟩
       simp [indRecrOrd, indTotalCtors, goodRows, enumUBlock]
-  · rintro ⟨_, _, _, _, hm, N, _, _, _, hform, _⟩
-    obtain ⟨_, r, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hrow, _, _, _, hkind, _⟩ := hform ⟨0, hm⟩
+  · rintro ⟨_, _, _, _, hm, N, _, _, hform, _⟩
+    obtain ⟨_, r, _, _, _, _, _, _, _, _, _, _, _, _, _, hrow, _, _, _, hkind, _⟩ := hform ⟨0, hm⟩
     simp [indFormerOrd, badKindRows, enumUBlock] at hrow
     obtain ⟨rfl⟩ := hrow
     simp [dU_axiom, emptyDecl] at hkind
@@ -1041,7 +1055,7 @@ theorem sep_B3B4_deltaAndCoverage (inpExtra inpReplaced : Kernel.parse.Input)
       have hk := congrArg Prod.fst hhd
       rw [hpresent.1] at hk
       exact absurd hk (by decide)
-  · rintro ⟨_, _, _, _, _, N, _, _, hlen, _⟩
+  · rintro ⟨_, _, _, _, _, N, _, hlen, _⟩
     simp [dropRecRows, enumUBlock, indTotalCtors] at hlen
     omega
   · intro hCat
@@ -1079,14 +1093,16 @@ theorem sep_B3B4_twoRecursorSwap :
             { signature := { «name» := 3#u32, params := alloc.vec.Vec.new U32, ty := 0#u32 },
               fields := 0#u32, unsafe_ := false }
           ] (small_le_usize_max 1 (by decide)),
-          unsafe_ := false },
+          unsafe_ := false, is_impredicative := false, is_k := false,
+          has_projections := false, has_eta := false, has_large_elim := true },
         { signature := { «name» := 2#u32, params := alloc.vec.Vec.new U32, ty := 1#u32 },
           indices := 0#u32,
           constructors := alloc.vec.Vec.from [
             { signature := { «name» := 4#u32, params := alloc.vec.Vec.new U32, ty := 0#u32 },
               fields := 0#u32, unsafe_ := false }
           ] (small_le_usize_max 1 (by decide)),
-          unsafe_ := false }
+          unsafe_ := false, is_impredicative := false, is_k := false,
+          has_projections := false, has_eta := false, has_large_elim := true }
       ] (small_le_usize_max 2 (by decide))
     }
     let dA := emptyDecl 1#u32 false .Axiom
@@ -1380,7 +1396,7 @@ theorem sep_B5_sortZeroRuleRhs
       exact typeEq_sort_ne_ctx_pi hWF1 hnil
         (publicRuleRedexCtx (E₀.snoc (.«inductive» I)) .here ls l decor idx0 c0) _ hTeq
     | bound _ hnode | free hnode _ | const hnode _ _ _ _ | app hnode _ _ | lam hnode _ _
-    | pi hnode _ _ | letE hnode _ _ _ | natLit hnode _ | strLit hnode _ | proj hnode _ _ _ _ _ _ _ _ _ _ =>
+    | pi hnode _ _ | letE hnode _ _ _ | natLit hnode _ | strLit hnode _ | byteArrayLit hnode _ | proj hnode _ _ _ _ _ _ _ _ _ _ =>
       simp [a] at hnode
   · refine ⟨[1#u32, 1#u32], 2#u32, ?_, ⟨0#u32, rfl, ?_⟩,
       ?_, fun k => Fin.elim0 k, fun q => Fin.elim0 q⟩
@@ -1390,6 +1406,178 @@ theorem sep_B5_sortZeroRuleRhs
       change (0 : Nat) = 0 + (1 + 0 - 1 - (Fin.encodeSigma enumUSig.nctors ⟨⟨0, by decide⟩, c0⟩).val)
       omega
     · simp [rawAppSpine, a, mkSimpleArenas, enumUSig, idx0, c0]
+
+/-- Prop-only nullary inductive `U : Prop | U.mk : U` (`is_k = false`, `has_large_elim = false`). -/
+def propUBlock : Kernel.declaration.InductiveBlock where
+  params := 0#u32
+  types := alloc.vec.Vec.from [{
+    signature := { «name» := 1#u32, params := alloc.vec.Vec.new U32, ty := 0#u32 }
+    indices := 0#u32
+    constructors := alloc.vec.Vec.from [{
+      signature := { «name» := 2#u32, params := alloc.vec.Vec.new U32, ty := 0#u32 }
+      fields := 0#u32
+      unsafe_ := false
+    }] (small_le_usize_max 1 (by decide))
+    unsafe_ := false
+    is_impredicative := false
+    is_k := false
+    has_projections := false
+    has_eta := false
+    has_large_elim := false
+  }] (small_le_usize_max 1 (by decide))
+
+/-- Negative & positive separator (M1·B5 — checked recursor computation table, K flag, and
+decoration flag binding in `GeneratedRecCorresp` and `PositionalIndCorresp`):
+1. For Prop-only `propUBlock` (`has_large_elim = false`), a non-empty rule list `[dummyRule]`
+   refutes both `GeneratedRecCorresp` and `PositionalIndCorresp` for every `decor` (`flagsMatch`
+   pins `decor.onlyProp = true`, so `RecursorConvention.checked.Table` requires `rules.val = []`).
+2. For large-eliminating `enumUBlock` (`has_large_elim = true`), an empty rule list `[]` refutes
+   both `GeneratedRecCorresp` and `PositionalIndCorresp` for every `decor` (`flagsMatch` pins
+   `decor.onlyProp = false`, so `RecursorConvention.checked.Table` requires `rules.val.length = 1`).
+3. For `propUBlock` (`is_k = false`), setting `kFlag = true` on `U.rec` refutes
+   `GeneratedRecCorresp` for every `decor` even when `I` satisfies the K shape (`∀ ν, I.level.eval ν = 0`).
+4. Recursor universe arity is tied to `decor.onlyProp` in both `GeneratedRecCorresp` and
+   `PositionalIndCorresp`: adding an extra motive universe (`psRec = [10#u32]`) on `propUBlock`
+   or omitting the motive universe (`psRec = []`) on `enumUBlock` refutes both correspondences.
+5. Positive control: under `decor.onlyProp = true` and `decor.isK = false`, `rules = []` satisfies
+   `RecursorConvention.checked.Table true [] _` and `kFlag = false` satisfies
+   `RecursorConvention.checked.KMatches false false _`. -/
+theorem sep_B5_checkedRecursorTableAndK
+    {ζ₀ : Sigs} {E₀ : Env ζ₀} (I : Inductive ζ₀ enumUSig)
+    {pre₁ : punitEnv.as ⟶ (E₀.snoc (.«inductive» I)).as}
+    (B₁ : BindingTable (E₀.snoc (.«inductive» I)) pre₁)
+    (pres : SessionTheory.SourcePresentation SessionTheory.SessionHead) :
+    let a := mkSimpleArenas cKeys
+    let dU := { emptyDecl 1#u32 false .Axiom with ty := 0#u32 }
+    let dMk := { emptyDecl 2#u32 false .Axiom with ty := 0#u32 }
+    let dummyRule : Kernel.env.Rule := { ctor := 2#u32, nfields := 0#usize, rhs := 4#u32 }
+    let oneRule := alloc.vec.Vec.from [dummyRule] (small_le_usize_max 1 (by decide))
+    let noRules := alloc.vec.Vec.new Kernel.env.Rule
+    let oneParam := alloc.vec.Vec.from [10#u32] (small_le_usize_max 1 (by decide))
+    let dRecNonEmpty := emptyDecl 3#u32 false (.Recursor 0#usize 0#usize 1#usize 1#usize oneRule false 1#u32)
+    let dRecEmpty := { emptyDecl 3#u32 false (.Recursor 0#usize 0#usize 1#usize 1#usize noRules false 1#u32) with
+      params := oneParam }
+    let dRecBadK := emptyDecl 3#u32 false (.Recursor 0#usize 0#usize 1#usize 1#usize noRules true 1#u32)
+    let dRecPropExtraUniv := { emptyDecl 3#u32 false (.Recursor 0#usize 0#usize 1#usize 1#usize noRules false 1#u32) with
+      params := oneParam }
+    let dRecLargeNoUniv := emptyDecl 3#u32 false (.Recursor 0#usize 0#usize 1#usize 1#usize oneRule false 1#u32)
+    let deltaNonEmpty : RowDelta := { rows := [(1#u32, dU), (2#u32, dMk), (3#u32, dRecNonEmpty)], removed := [], postArenas := a }
+    let deltaEmpty : RowDelta := { rows := [(1#u32, dU), (2#u32, dMk), (3#u32, dRecEmpty)], removed := [], postArenas := a }
+    let deltaBadK : RowDelta := { rows := [(1#u32, dU), (2#u32, dMk), (3#u32, dRecBadK)], removed := [], postArenas := a }
+    let deltaPropExtraUniv : RowDelta := { rows := [(1#u32, dU), (2#u32, dMk), (3#u32, dRecPropExtraUniv)], removed := [], postArenas := a }
+    let deltaLargeNoUniv : RowDelta := { rows := [(1#u32, dU), (2#u32, dMk), (3#u32, dRecLargeNoUniv)], removed := [], postArenas := a }
+    (∀ decor, ¬ GeneratedRecCorresp E₀ I B₁ decor propUBlock a deltaNonEmpty pres) ∧
+    (∀ decor, ¬ PositionalIndCorresp E₀ I B₁ decor propUBlock a deltaNonEmpty) ∧
+    (∀ decor, ¬ GeneratedRecCorresp E₀ I B₁ decor enumUBlock a deltaEmpty pres) ∧
+    (∀ decor, ¬ PositionalIndCorresp E₀ I B₁ decor enumUBlock a deltaEmpty) ∧
+    (∀ decor, ¬ GeneratedRecCorresp E₀ I B₁ decor propUBlock a deltaBadK pres) ∧
+    (∀ decor, ¬ GeneratedRecCorresp E₀ I B₁ decor propUBlock a deltaPropExtraUniv pres) ∧
+    (∀ decor, ¬ PositionalIndCorresp E₀ I B₁ decor propUBlock a deltaPropExtraUniv) ∧
+    (∀ decor, ¬ GeneratedRecCorresp E₀ I B₁ decor enumUBlock a deltaLargeNoUniv pres) ∧
+    (∀ decor, ¬ PositionalIndCorresp E₀ I B₁ decor enumUBlock a deltaLargeNoUniv) ∧
+    (∀ (P : Prop), RecursorConvention.checked.Table true noRules.val P) ∧
+    (∀ (S : Prop), RecursorConvention.checked.KMatches false false S) := by
+  intro a dU dMk dummyRule oneRule noRules oneParam dRecNonEmpty dRecEmpty dRecBadK
+    dRecPropExtraUniv dRecLargeNoUniv deltaNonEmpty deltaEmpty deltaBadK
+    deltaPropExtraUniv deltaLargeNoUniv
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro decor h
+    have hfl := h.flagsMatch ⟨0, by decide⟩
+    simp [propUBlock] at hfl
+    obtain ⟨recNameFor, _, _, hmatch⟩ := h.recursorsMatch
+    obtain ⟨recDecl, nP, nI, nM, nMin, rules, kFlag, indName, psRec, _, _, _, hrow,
+      _, _, _, hkind, _, _, _, _, _, _, _, _, hTab⟩ := hmatch (.inl ⟨0, by decide⟩)
+    simp [indRecrOrd, indTotalCtors, propUBlock, deltaNonEmpty] at hrow
+    obtain ⟨-, rfl⟩ := hrow
+    simp only [dRecNonEmpty, emptyDecl] at hkind
+    cases hkind
+    simp [RecursorConvention.Table, RecursorConvention.restricted, hfl.2, oneRule] at hTab
+  · intro decor h
+    have hfl := h.flagsMatch ⟨0, by decide⟩
+    simp [propUBlock] at hfl
+    obtain ⟨recName, recDecl, nP, nI, nM, nMin, rules, kFlag, indName, psRec, _, _, hrow,
+      _, _, hkind, _, _, _, _, _, hTab⟩ := h.recursorRulesTyped (.inl ⟨0, by decide⟩)
+    simp [indRecrOrd, indTotalCtors, propUBlock, deltaNonEmpty] at hrow
+    obtain ⟨-, rfl⟩ := hrow
+    simp only [dRecNonEmpty, emptyDecl] at hkind
+    cases hkind
+    simp [RecursorConvention.Table, RecursorConvention.restricted, hfl.2, oneRule] at hTab
+  · intro decor h
+    have hfl := h.flagsMatch ⟨0, by decide⟩
+    simp [enumUBlock] at hfl
+    obtain ⟨recNameFor, _, _, hmatch⟩ := h.recursorsMatch
+    obtain ⟨recDecl, nP, nI, nM, nMin, rules, kFlag, indName, psRec, _, _, _, hrow,
+      _, _, _, hkind, _, _, _, _, _, _, _, _, hTab⟩ := hmatch (.inl ⟨0, by decide⟩)
+    simp [indRecrOrd, indTotalCtors, enumUBlock, deltaEmpty] at hrow
+    obtain ⟨-, rfl⟩ := hrow
+    simp only [dRecEmpty, emptyDecl] at hkind
+    cases hkind
+    simp [RecursorConvention.Table, RecursorConvention.restricted, hfl.2, noRules,
+      enumUSig, IndSig.allNctors] at hTab
+  · intro decor h
+    have hfl := h.flagsMatch ⟨0, by decide⟩
+    simp [enumUBlock] at hfl
+    obtain ⟨recName, recDecl, nP, nI, nM, nMin, rules, kFlag, indName, psRec, _, _, hrow,
+      _, _, hkind, _, _, _, _, _, hTab⟩ := h.recursorRulesTyped (.inl ⟨0, by decide⟩)
+    simp [indRecrOrd, indTotalCtors, enumUBlock, deltaEmpty] at hrow
+    obtain ⟨-, rfl⟩ := hrow
+    simp only [dRecEmpty, emptyDecl] at hkind
+    cases hkind
+    simp [RecursorConvention.Table, RecursorConvention.restricted, hfl.2, noRules,
+      enumUSig, IndSig.allNctors] at hTab
+  · intro decor h
+    have hfl := h.flagsMatch ⟨0, by decide⟩
+    simp [propUBlock] at hfl
+    obtain ⟨recNameFor, _, _, hmatch⟩ := h.recursorsMatch
+    obtain ⟨recDecl, nP, nI, nM, nMin, rules, kFlag, indName, psRec, _, _, _, hrow,
+      _, _, _, hkind, _, _, _, _, hK, _, _, _, _⟩ := hmatch (.inl ⟨0, by decide⟩)
+    simp [indRecrOrd, indTotalCtors, propUBlock, deltaBadK] at hrow
+    obtain ⟨-, rfl⟩ := hrow
+    simp only [dRecBadK, emptyDecl] at hkind
+    cases hkind
+    simp [RecursorConvention.KMatches, hfl.1] at hK
+  · intro decor h
+    have hfl := h.flagsMatch ⟨0, by decide⟩
+    simp [propUBlock] at hfl
+    obtain ⟨recNameFor, _, _, hmatch⟩ := h.recursorsMatch
+    obtain ⟨recDecl, nP, nI, nM, nMin, rules, kFlag, indName, psRec, _, _, hpsLen, hrow,
+      _, hparams, _, _, _, _, _, _, _, _, _, _, _⟩ := hmatch (.inl ⟨0, by decide⟩)
+    simp [indRecrOrd, indTotalCtors, propUBlock, deltaPropExtraUniv] at hrow
+    obtain ⟨-, rfl⟩ := hrow
+    simp [dRecPropExtraUniv, oneParam] at hparams
+    simp [hparams.symm, hfl.2, enumUSig] at hpsLen
+  · intro decor h
+    have hfl := h.flagsMatch ⟨0, by decide⟩
+    simp [propUBlock] at hfl
+    obtain ⟨recName, recDecl, nP, nI, nM, nMin, rules, kFlag, indName, psRec, _, hpsLen, hrow,
+      _, hparams, _, _, _, _, _, _, _⟩ := h.recursorRulesTyped (.inl ⟨0, by decide⟩)
+    simp [indRecrOrd, indTotalCtors, propUBlock, deltaPropExtraUniv] at hrow
+    obtain ⟨-, rfl⟩ := hrow
+    simp [dRecPropExtraUniv, oneParam] at hparams
+    simp [hparams.symm, hfl.2, enumUSig] at hpsLen
+  · intro decor h
+    have hfl := h.flagsMatch ⟨0, by decide⟩
+    simp [enumUBlock] at hfl
+    obtain ⟨recNameFor, _, _, hmatch⟩ := h.recursorsMatch
+    obtain ⟨recDecl, nP, nI, nM, nMin, rules, kFlag, indName, psRec, _, _, hpsLen, hrow,
+      _, hparams, _, _, _, _, _, _, _, _, _, _, _⟩ := hmatch (.inl ⟨0, by decide⟩)
+    simp [indRecrOrd, indTotalCtors, enumUBlock, deltaLargeNoUniv] at hrow
+    obtain ⟨-, rfl⟩ := hrow
+    simp [dRecLargeNoUniv, emptyDecl] at hparams
+    simp [hparams, hfl.2, enumUSig] at hpsLen
+  · intro decor h
+    have hfl := h.flagsMatch ⟨0, by decide⟩
+    simp [enumUBlock] at hfl
+    obtain ⟨recName, recDecl, nP, nI, nM, nMin, rules, kFlag, indName, psRec, _, hpsLen, hrow,
+      _, hparams, _, _, _, _, _, _, _⟩ := h.recursorRulesTyped (.inl ⟨0, by decide⟩)
+    simp [indRecrOrd, indTotalCtors, enumUBlock, deltaLargeNoUniv] at hrow
+    obtain ⟨-, rfl⟩ := hrow
+    simp [dRecLargeNoUniv, emptyDecl] at hparams
+    simp [hparams, hfl.2, enumUSig] at hpsLen
+  · intro P
+    simp [RecursorConvention.Table, RecursorConvention.restricted, noRules]
+  · intro S
+    simp [RecursorConvention.KMatches]
 
 /-- Negative separator (self-redex):
 in `U | U.mk`, storing the self-redex `λ M m => U.rec M m U.mk` refutes `OrientedRuleRhs`
@@ -1443,7 +1631,7 @@ theorem sep_B5_wrongPublicRole :
     ¬ NameHandleEq a.keys a.keys 2#u32 4#u32 := by
   intro a dU dMk dOtherRec badDelta
   constructor
-  · rintro ⟨_, _, _, _, _, N, _, _, _, _, _, hrec, _⟩
+  · rintro ⟨_, _, _, _, _, N, _, _, _, _, hrec, _⟩
     obtain ⟨recKey, recDecl, famName, _, _, _, _, _, _, _, hrow, hfam, hrecNm, _⟩ := hrec ⟨0, by simp [enumUBlock]⟩
     simp [indRecrOrd, indTotalCtors, enumUBlock, badDelta] at hrow
     obtain ⟨rfl, rfl⟩ := hrow
@@ -1475,6 +1663,11 @@ theorem sep_B5_unconstrainedBF
         indices := 0#u32
         constructors := alloc.vec.Vec.new _
         unsafe_ := false
+        is_impredicative := false
+        is_k := false
+        has_projections := false
+        has_eta := false
+        has_large_elim := true
       }] (small_le_usize_max 1 (by decide))
     }
     let occ_T : Occurrence := { epoch := 0, eventIdx := 2, rowInBlock := 0 }
@@ -1536,6 +1729,11 @@ theorem sep_B5_closureAndFieldExchange
           unsafe_ := false
         }] (small_le_usize_max 1 (by decide))
         unsafe_ := false
+        is_impredicative := false
+        is_k := false
+        has_projections := false
+        has_eta := false
+        has_large_elim := true
       }] (small_le_usize_max 1 (by decide))
     }
     let aTree2 : CapturedArenas := {
@@ -1649,13 +1847,13 @@ theorem sep_B5_closureAndFieldExchange
                             .const (.name (.str .anonymous "Tree")) List.nil, by simp [hciParam],
                             by simp [SessionTheory.DExpr.Mentions]⟩
                         | leaf hl => simp at hl
-                | bound h | sort h _ | app h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ _ | natLit h | strLit h =>
+                | bound h | sort h _ | app h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ _ | natLit h | strLit h | byteArrayLit h =>
                   simp [aTree] at h
-              | bound h | sort h _ | app h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ _ | natLit h | strLit h =>
+              | bound h | sort h _ | app h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ _ | natLit h | strLit h | byteArrayLit h =>
                 simp [aTree] at h
-            | bound h | sort h _ | const h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ _ | natLit h | strLit h =>
+            | bound h | sort h _ | const h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ _ | natLit h | strLit h | byteArrayLit h =>
               simp [aTree] at h
-          | bound h | sort h _ | const h _ _ | app h _ _ | lam h _ _ | letE h _ _ _ | proj h _ _ | natLit h | strLit h =>
+          | bound h | sort h _ | const h _ _ | app h _ _ | lam h _ _ | letE h _ _ _ | proj h _ _ | natLit h | strLit h | byteArrayLit h =>
             simp [aTree] at h
   · rintro ⟨_, body, hpeel, _, _, _, hIhs⟩
     have hbody : body = 13#u32 := by
@@ -1934,7 +2132,7 @@ section RunFunctional
 open Leap.SessionTheory
 
 variable {Hd Pl : Type} {containers : Hd → Option (ContainerAt Hd Pl)} {primary : List Hd} {privAt : Nat → Hd}
-  {litSupport : Bool → Hd → Prop} {np : Nat} {lsB : List RawUniv}
+  {litSupport : LiteralKind → Hd → Prop} {np : Nat} {lsB : List RawUniv}
 
 /-- A hit is an application. -/
 theorem _root_.Leap.SessionTheory.ContainerHit.isApp {reg : List (AuxEntryAt Hd Pl)} {e : DExpr Hd} {hd : Hd} {ls : List RawUniv}
@@ -2428,7 +2626,7 @@ private theorem let_not_sort_tree {a : CapturedArenas} {x y ty v body level : U3
   cases h with
   | letE hleft hright _ _ _ => simp [hy] at hright
   | bound hleft _ | free hleft _ | sort hleft _ _ | const hleft _ _ _ | app hleft _ _ _
-  | lam hleft _ _ _ | pi hleft _ _ _ | natLit hleft _ | strLit hleft _ | proj hleft _ _ _ =>
+  | lam hleft _ _ _ | pi hleft _ _ _ | natLit hleft _ | strLit hleft _ | byteArrayLit hleft _ | proj hleft _ _ _ =>
     simp [hx] at hleft
 
 private theorem index_alias_refuted
@@ -2507,20 +2705,20 @@ private theorem unread_quotient_bound (h : HistoryCut) (W₀ W₁ : World)
   cases hden with
   | bound hlt _ => omega
   | free hnode _ | sort hnode _ | const hnode _ _ _ _ | app hnode _ _ | lam hnode _ _
-  | pi hnode _ _ | letE hnode _ _ _ | natLit hnode _ | strLit hnode _ | proj hnode _ _ _ _ _ _ _ _ _ _ =>
+  | pi hnode _ _ | letE hnode _ _ _ | natLit hnode _ | strLit hnode _ | byteArrayLit hnode _ | proj hnode _ _ _ _ _ _ _ _ _ _ =>
     simp [hnodeRead] at hnode
 
 private theorem quotient_type_not_sort {ζ : Sigs} {E : Env ζ}
     {ηEq : Head ζ (.«inductive» Eq.sig)} {k : Nat} {l : Level k}
-    {Hspec : HeadSpec (ζ.snoc .quot) k}
+    {Hspec : HeadSpec (ζ.snoc (.quot .raised)) k}
     (hWF : EnvWF E) (hEqBlock : (E.get ηEq).block = Eq.block)
-    (hSpec : quotHeadSpec (E.snoc (.quot ηEq)) .here .type ((List.finRange k).map Level.param) = some Hspec)
-    (hTeq : TypeEq (E.snoc (.quot ηEq)) (@Ctx.nil (ζ.snoc .quot) k 0) (.sort l) Hspec.type) :
+    (hSpec : quotHeadSpec (E.snoc (.quot (qr := .raised) ηEq)) .here .type ((List.finRange k).map Level.param) = some Hspec)
+    (hTeq : TypeEq (E.snoc (.quot (qr := .raised) ηEq)) (@Ctx.nil (ζ.snoc (.quot .raised)) k 0) (.sort l) Hspec.type) :
     False := by
-  have hWF' := EnvWF.snoc hWF (EntryWF.quot hEqBlock)
+  have hWF' := EnvWF.snoc hWF (EntryWF.quot (qr := .raised) hEqBlock)
   obtain ⟨A, B, hQTy⟩ := quotType_headSpec_is_forallE hSpec
   rw [hQTy] at hTeq
-  have hnil : (E.snoc (.quot ηEq))[@Ctx.nil _ k 0] ⊢ ok := by constructor
+  have hnil : (E.snoc (.quot (qr := .raised) ηEq))[@Ctx.nil _ k 0] ⊢ ok := by constructor
   exact typeEq_sort_ne_forallE hWF' hnil hTeq
 
 private theorem unread_quotient_sort (h : HistoryCut) (W₀ W₁ : World)
@@ -2540,7 +2738,7 @@ private theorem unread_quotient_sort (h : HistoryCut) (W₀ W₁ : World)
     cases hden with
     | sort _ _ => exact ⟨_, rfl⟩
     | bound _ hnode | free hnode _ | const hnode _ _ _ _ | app hnode _ _ | lam hnode _ _
-    | pi hnode _ _ | letE hnode _ _ _ | natLit hnode _ | strLit hnode _ | proj hnode _ _ _ _ _ _ _ _ _ _ =>
+    | pi hnode _ _ | letE hnode _ _ _ | natLit hnode _ | strLit hnode _ | byteArrayLit hnode _ | proj hnode _ _ _ _ _ _ _ _ _ _ =>
       simp [hnodeRead] at hnode
   obtain ⟨l, rfl⟩ := hA0
   exact quotient_type_not_sort hWF0 hEqBlock hSpec hTeq
@@ -2603,7 +2801,7 @@ in a world `W₀` whose `coord` contains no `.quotMk` occurrence, submitting `Qu
 `Quotient .Induction` refutes `StepDeclCore`. -/
 theorem sep_H12_quotientElimBeforeMk (h : HistoryCut) (W₀ W₁ : World)
     (qKey : U32) (a : CapturedArenas)
-    (hNoMk : ∀ sc o (η : Head W₀.ζ .quot), (W₀.atScope sc).coord o ≠ some (.quotMk η)) :
+    (hNoMk : ∀ sc o (η : Head W₀.ζ (.quot .raised)), (W₀.atScope sc).coord o ≠ some (.quotMk η)) :
     let evLift : SubmittedRecord := {
       epoch := 0
       captured := {
@@ -2746,7 +2944,7 @@ theorem sep_H10_returnedBinders (B : BindingTable punitEnv (Env.Prefix.refl (E :
         | param hl0 _ | succ hl0 _ | max hl0 _ _ | imax hl0 _ _ => simp [a, mkSimpleArenas] at hl0
       | zero hl1 | param hl1 _ | max hl1 _ _ | imax hl1 _ _ => simp [a, mkSimpleArenas] at hl1
     | bound _ hnode | free hnode _ | const hnode _ _ _ _ | app hnode _ _ | lam hnode _ _
-    | pi hnode _ _ | letE hnode _ _ _ | natLit hnode _ | strLit hnode _ | proj hnode _ _ _ _ _ _ _ _ _ _ =>
+    | pi hnode _ _ | letE hnode _ _ _ | natLit hnode _ | strLit hnode _ | byteArrayLit hnode _ | proj hnode _ _ _ _ _ _ _ _ _ _ =>
       simp [a] at hnode
   have hInvProp : ∀ (D : Expr punitSigs 0 0),
       ExprDenotes punitEnv .all B a.nodes a.levels List.nil List.nodup_nil .nil (fun _ => none) 0#u32 D →
@@ -2760,7 +2958,7 @@ theorem sep_H10_returnedBinders (B : BindingTable punitEnv (Env.Prefix.refl (E :
       | zero _ => rfl
       | param hl _ | succ hl _ | max hl _ _ | imax hl _ _ => simp [a, mkSimpleArenas] at hl
     | bound _ hnode | free hnode _ | const hnode _ _ _ _ | app hnode _ _ | lam hnode _ _
-    | pi hnode _ _ | letE hnode _ _ _ | natLit hnode _ | strLit hnode _ | proj hnode _ _ _ _ _ _ _ _ _ _ =>
+    | pi hnode _ _ | letE hnode _ _ _ | natLit hnode _ | strLit hnode _ | byteArrayLit hnode _ | proj hnode _ _ _ _ _ _ _ _ _ _ =>
       simp [a] at hnode
   have hRefuteLam : ∀ {n m : Nat} {Ξ : Leap.EndStatement.LocalContext punitSigs 0 n m} {doms : List U32},
       ReturnedDomainsMatch punitEnv B a List.nil List.nodup_nil Ξ doms →
@@ -2907,7 +3105,7 @@ private theorem query_separator_type {pre : punitEnv.as ⟶ punitEnv.as}
       | param hl0 _ | succ hl0 _ | max hl0 _ _ | imax hl0 _ _ => simp [querySeparatorArenas, mkSimpleArenas] at hl0
     | zero hl1 | param hl1 _ | max hl1 _ _ | imax hl1 _ _ => simp [querySeparatorArenas, mkSimpleArenas] at hl1
   | .bound _ hnode | .free hnode _ | .const hnode _ _ _ _ | .app hnode _ _ | .lam hnode _ _
-  | .pi hnode _ _ | .letE hnode _ _ _ | .natLit hnode _ | .strLit hnode _ | .proj hnode _ _ _ _ _ _ _ _ _ _ =>
+  | .pi hnode _ _ | .letE hnode _ _ _ | .natLit hnode _ | .strLit hnode _ | .byteArrayLit hnode _ | .proj hnode _ _ _ _ _ _ _ _ _ _ =>
     simp [querySeparatorArenas] at hnode
 
 private theorem query_separator_var_type :
@@ -2935,7 +3133,7 @@ private theorem query_separator_prop {pre : punitEnv.as ⟶ punitEnv.as}
     | zero _ => rfl
     | param hl _ | succ hl _ | max hl _ _ | imax hl _ _ => simp [querySeparatorArenas, mkSimpleArenas] at hl
   | .bound _ hnode | .free hnode _ | .const hnode _ _ _ _ | .app hnode _ _ | .lam hnode _ _
-  | .pi hnode _ _ | .letE hnode _ _ _ | .natLit hnode _ | .strLit hnode _ | .proj hnode _ _ _ _ _ _ _ _ _ _ =>
+  | .pi hnode _ _ | .letE hnode _ _ _ | .natLit hnode _ | .strLit hnode _ | .byteArrayLit hnode _ | .proj hnode _ _ _ _ _ _ _ _ _ _ =>
     simp [querySeparatorArenas] at hnode
 
 private theorem query_separator_refute_domain {pre : punitEnv.as ⟶ punitEnv.as}
@@ -3015,7 +3213,7 @@ private theorem query_separator_bound {pre : punitEnv.as ⟶ punitEnv.as}
   match h with
   | .bound _ hnode => simp [querySeparatorArenas] at hnode; subst hnode; rfl
   | .free hnode _ | .sort hnode _ | .const hnode _ _ _ _ | .app hnode _ _ | .lam hnode _ _
-  | .pi hnode _ _ | .letE hnode _ _ _ | .natLit hnode _ | .strLit hnode _ | .proj hnode _ _ _ _ _ _ _ _ _ _ =>
+  | .pi hnode _ _ | .letE hnode _ _ _ | .natLit hnode _ | .strLit hnode _ | .byteArrayLit hnode _ | .proj hnode _ _ _ _ _ _ _ _ _ _ =>
     simp [querySeparatorArenas] at hnode
 
 /-- Full `QueryPost` positive & negative separator (infer + WHNF over `punitEnv` with inhabited
@@ -3358,7 +3556,7 @@ theorem sep_B2_twoAxiomTypedWorld_pos :
       rw [hDenR] at hden; cases Option.some.inj hden
       exact hR3
     | .bound _ hnode | .free hnode _ | .sort hnode _ | .app hnode _ _ | .lam hnode _ _
-    | .pi hnode _ _ | .letE hnode _ _ _ | .natLit hnode _ | .strLit hnode _ | .proj hnode _ _ _ _ _ _ _ _ _ _ =>
+    | .pi hnode _ _ | .letE hnode _ _ _ | .natLit hnode _ | .strLit hnode _ | .byteArrayLit hnode _ | .proj hnode _ _ _ _ _ _ _ _ _ _ =>
       simp [aR] at hnode
 
 /-- Operational positive control running `Journal.scan` on a live 5-event rollback-and-redeclare

@@ -80,21 +80,24 @@ def Expr.decEq? {n : Nat} : (e₁ e₂ : Expr ζ ℓ n) → Except Failure (PLif
       have hms : ms₁ = ms₂ := funext fun | .inl t => hmsL t | .inr a => hmsR a
       have hmins : mins₁ = mins₂ := funext fun | .inl t => funext (hminsL t) | .inr a => funext (hminsR a)
       rw [funext hps, hms, hmins, funext his]⟩
-  | .quot η₁ l₁ α₁ r₁, .quot η₂ l₂ α₂ r₂ => do
+  | .quot (qr := qr) η₁ l₁ α₁ r₁, .quot (qr := qr₁) η₂ l₂ α₂ r₂ => do
+    let ⟨rfl⟩ ← guardProofOr (qr = qr₁) (.reject .notDefEq)
     let ⟨rfl⟩ ← guardProofOr (η₁ = η₂) (.reject .notDefEq)
     let ⟨rfl⟩ ← guardProofOr (l₁ = l₂) (.reject .notDefEq)
     let ⟨rfl⟩ ← α₁.decEq? α₂
     let ⟨rfl⟩ ← r₁.decEq? r₂
     pure ⟨rfl⟩
-  | .quotMk η₁ l₁ α₁ r₁ e₁, .quotMk η₂ l₂ α₂ r₂ e₂ => do
+  | .quotMk (qr := qr) η₁ l₁ α₁ r₁ e₁, .quotMk (qr := qr₁) η₂ l₂ α₂ r₂ e₂ => do
+    let ⟨rfl⟩ ← guardProofOr (qr = qr₁) (.reject .notDefEq)
     let ⟨rfl⟩ ← guardProofOr (η₁ = η₂) (.reject .notDefEq)
     let ⟨rfl⟩ ← guardProofOr (l₁ = l₂) (.reject .notDefEq)
     let ⟨rfl⟩ ← α₁.decEq? α₂
     let ⟨rfl⟩ ← r₁.decEq? r₂
     let ⟨rfl⟩ ← e₁.decEq? e₂
     pure ⟨rfl⟩
-  | .quotLift η₁ l₁ l₂ α₁ r₁ β₁ f₁ h₁ e₁,
-      .quotLift η₂ l₁' l₂' α₂ r₂ β₂ f₂ h₂ e₂ => do
+  | .quotLift (qr := qr) η₁ l₁ l₂ α₁ r₁ β₁ f₁ h₁ e₁,
+      .quotLift (qr := qr₁) η₂ l₁' l₂' α₂ r₂ β₂ f₂ h₂ e₂ => do
+    let ⟨rfl⟩ ← guardProofOr (qr = qr₁) (.reject .notDefEq)
     let ⟨rfl⟩ ← guardProofOr (η₁ = η₂) (.reject .notDefEq)
     let ⟨rfl⟩ ← guardProofOr (l₁ = l₁') (.reject .notDefEq)
     let ⟨rfl⟩ ← guardProofOr (l₂ = l₂') (.reject .notDefEq)
@@ -105,7 +108,8 @@ def Expr.decEq? {n : Nat} : (e₁ e₂ : Expr ζ ℓ n) → Except Failure (PLif
     let ⟨rfl⟩ ← h₁.decEq? h₂
     let ⟨rfl⟩ ← e₁.decEq? e₂
     pure ⟨rfl⟩
-  | .quotInd η₁ l₁ α₁ r₁ β₁ f₁ e₁, .quotInd η₂ l₂ α₂ r₂ β₂ f₂ e₂ => do
+  | .quotInd (qr := qr) η₁ l₁ α₁ r₁ β₁ f₁ e₁, .quotInd (qr := qr₁) η₂ l₂ α₂ r₂ β₂ f₂ e₂ => do
+    let ⟨rfl⟩ ← guardProofOr (qr = qr₁) (.reject .notDefEq)
     let ⟨rfl⟩ ← guardProofOr (η₁ = η₂) (.reject .notDefEq)
     let ⟨rfl⟩ ← guardProofOr (l₁ = l₂) (.reject .notDefEq)
     let ⟨rfl⟩ ← α₁.decEq? α₂

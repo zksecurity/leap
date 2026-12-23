@@ -299,7 +299,7 @@ theorem reads_closedAt {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ}
     (hr : Reads E R ρ ps hnd Ξ φ t e) : t.ClosedAt n := by
   induction hr with
   | bound h => exact h
-  | free _ | sort _ | const _ _ | natLit _ | strLit _ => trivial
+  | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => trivial
   | app _ _ ihf iha => exact ⟨ihf, iha⟩
   | lam _ _ ihd ihb => exact ⟨ihd, ihb⟩
   | pi _ _ ihd ihb => exact ⟨ihd, ihb⟩
@@ -309,7 +309,7 @@ theorem reads_closedAt {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ}
 theorem term_toOpen_closedAt {d : Nat} {t : Term} (h : t.ClosedAt d) : t.toOpen.ClosedAt d := by
   induction t generalizing d with
   | bound _ => exact h
-  | free _ | sort _ | const _ _ | natLit _ | strLit _ => trivial
+  | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => trivial
   | app _ _ ihf iha => exact ⟨ihf h.1, iha h.2⟩
   | lam _ _ iht ihb => exact ⟨iht h.1, ihb h.2⟩
   | pi _ _ iht ihb => exact ⟨iht h.1, ihb h.2⟩
@@ -320,7 +320,7 @@ theorem openTerm_close_closedAt (priv : Nat → Name) {d : Nat} {t : OpenTerm}
     (h : t.ClosedAt d) : (OpenTerm.close priv t).ClosedAt d := by
   induction t generalizing d with
   | bound _ => exact h
-  | free _ | sort _ | const _ _ | natLit _ | strLit _ => trivial
+  | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => trivial
   | app _ _ ihf iha => exact ⟨ihf h.1, iha h.2⟩
   | lam _ _ iht ihb => exact ⟨iht h.1, ihb h.2⟩
   | pi _ _ iht ihb => exact ⟨iht h.1, ihb h.2⟩
@@ -331,7 +331,7 @@ theorem openTerm_closedAt_mono {Hd : Type} {d₁ d₂ : Nat} {t : OpenTermH Hd}
     (hle : d₁ ≤ d₂) (h : t.ClosedAt d₁) : t.ClosedAt d₂ := by
   induction t generalizing d₁ d₂ with
   | bound i => exact Nat.lt_of_lt_of_le h hle
-  | free _ | sort _ | const _ _ | natLit _ | strLit _ => trivial
+  | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => trivial
   | app _ _ ihf iha => exact ⟨ihf hle h.1, iha hle h.2⟩
   | lam _ _ iht ihb => exact ⟨iht hle h.1, ihb (Nat.succ_le_succ hle) h.2⟩
   | pi _ _ iht ihb => exact ⟨iht hle h.1, ihb (Nat.succ_le_succ hle) h.2⟩
@@ -349,7 +349,7 @@ theorem openTerm_closedAt_mapVars {Hd : Type}
     intro t; induction t with
     | bound i => intro s hi; exact hfb s i hi
     | free x => intro s _; exact hff s x
-    | sort _ | const _ _ | natLit _ | strLit _ => intro _ _; trivial
+    | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _ _; trivial
     | app _ _ ihf iha => intro s ⟨h1, h2⟩; exact ⟨ihf s h1, iha s h2⟩
     | lam _ _ iht ihb =>
       intro s ⟨h1, h2⟩
@@ -403,14 +403,14 @@ theorem openTerm_closedAt_spine {Hd : Type} {d : Nat} :
     · exact h2 x h
     · simp only [List.mem_singleton] at h; subst h; exact ha
   | .bound _, h | .free _, h | .sort _, h | .const _ _, h | .lam _ _, h | .pi _ _, h
-  | .letE _ _ _, h | .proj _ _ _, h | .natLit _, h | .strLit _, h =>
+  | .letE _ _ _, h | .proj _ _ _, h | .natLit _, h | .strLit _, h | .byteArrayLit _, h =>
     ⟨h, fun _ hx => by cases hx⟩
 
 theorem openTerm_closedAt_substLevels {Hd : Type} {ps : List Name} {us : List ULevel}
     {d : Nat} {t : OpenTermH Hd} (h : t.ClosedAt d) : (t.substLevels ps us).ClosedAt d := by
   induction t generalizing d with
   | bound _ => exact h
-  | free _ | sort _ | const _ _ | natLit _ | strLit _ => trivial
+  | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => trivial
   | app _ _ ihf iha => exact ⟨ihf h.1, iha h.2⟩
   | lam _ _ iht ihb => exact ⟨iht h.1, ihb h.2⟩
   | pi _ _ iht ihb => exact ⟨iht h.1, ihb h.2⟩
@@ -421,7 +421,7 @@ theorem openTerm_closedAt_lvlMapEq {Hd : Type} {d : Nat} {t₁ t₂ : OpenTermH 
     (heq : OpenTermH.LvlMapEq t₁ t₂) (ht : t₁.ClosedAt d) : t₂.ClosedAt d := by
   induction heq generalizing d with
   | bound => exact ht
-  | free | sort _ | const _ | natLit | strLit => trivial
+  | free | sort _ | const _ | natLit | strLit | byteArrayLit => trivial
   | app _ _ ihf iha => exact ⟨ihf ht.1, iha ht.2⟩
   | lam _ _ iht ihb => exact ⟨iht ht.1, ihb ht.2⟩
   | pi _ _ iht ihb => exact ⟨iht ht.1, ihb ht.2⟩
@@ -511,7 +511,7 @@ theorem openTerm_mentions_bindRaw_false {active : List SessionHead} {lambda : Bo
       OpenTerm.mentions active t = false →
       OpenTerm.mentions active (t.mapVars (fun _ i => .bound i) (fun d' j => if j = x then .bound d' else .free j) d) = false := by
     intro t; induction t with
-    | bound _ | sort _ | const _ _ | natLit _ | strLit _ => intro _ _ h; exact h
+    | bound _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _ _ h; exact h
     | free _ => intro x d _; simp only [OpenTermH.mapVars]; split <;> rfl
     | app _ _ ih1 ih2 =>
       intro x d h; simp only [OpenTermH.mapVars, OpenTerm.mentions, Bool.or_eq_false_iff] at h ⊢
@@ -547,7 +547,7 @@ theorem openTerm_freeIn_bindRaw_false {y : Nat} {lambda : Bool} :
       t.freeIn y = false →
       (t.mapVars (fun _ i => .bound i) (fun d' j => if j = x then .bound d' else .free j) d).freeIn y = false := by
     intro t; induction t with
-    | bound _ | sort _ | const _ _ | natLit _ | strLit _ => intro _ _ h; exact h
+    | bound _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _ _ h; exact h
     | free z =>
       intro x d h; simp only [OpenTermH.mapVars]; split
       · rfl
@@ -590,7 +590,7 @@ theorem openTerm_close_freeOK (priv : Nat → Name) {Q : Nat → Prop} {t : Open
     (h : ∀ x, t.freeIn x = true → Q x) : (OpenTerm.close priv t).FreeOK Q := by
   induction t with
   | free x => exact h x (by simp [OpenTermH.freeIn])
-  | bound _ | sort _ | const _ _ | natLit _ | strLit _ => trivial
+  | bound _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => trivial
   | app _ _ ihf iha =>
     exact ⟨ihf fun x hx => h x (by simp [OpenTermH.freeIn, hx]),
            iha fun x hx => h x (by simp [OpenTermH.freeIn, hx])⟩
@@ -863,11 +863,11 @@ private theorem aux_container_rowFieldExchange (P : Pred) (b : BlockDecl) (syn :
     (bev : BlockEv P b syn) {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
     (a : Fin syn.registry.length) (c : Fin ((bev.entry a).J.nctors (bev.entry a).sort)) :
     RowFieldExchange P.E (bev.entry a).η (bev.entryDecor a) (.inl (bev.entry a).sort) c := by
-  obtain ⟨rC, hrCmem, hrCnm, _, _, _, _, _, _, _, _, _, hrCkind, _⟩ :=
+  obtain ⟨rC, hrCmem, hrCnm, _, _, _, _, _, _, _, _, _, _, _, _, _, hrCkind, _⟩ :=
     hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 a
   obtain ⟨_, _, _, _, hrco, _, _, _, _, _, hrf, _, _, _⟩ := P.denotes.reads rC hrCmem
-  obtain ⟨ιC, ηC, sC, decC, hrcEq, hdecC, _, _, _, _, _, hrfeC, _, _⟩ :=
-    hrf _ _ _ _ _ _ _ _ _ hrCkind
+  obtain ⟨ιC, ηC, sC, decC, hrcEq, hdecC, _, _, _, _, _, _, _, _, _, _, hrfeC, _, _⟩ :=
+    hrf _ _ _ _ _ _ _ _ _ _ _ _ _ hrCkind
   have hcoE := (bev.reads.2.2.2.2.2.1 a).1
   rw [← hrCnm, hrco] at hcoE
   rw [hrcEq] at hcoE; cases hcoE

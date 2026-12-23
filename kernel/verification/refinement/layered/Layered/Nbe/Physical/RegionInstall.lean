@@ -38,13 +38,13 @@ theorem cursor_step {iter next : Cursor} {item}
     · cases Result.ok_injective add; rfl
     · simp at add
 
-theorem Trace.advance {src ns xs ys} {iter next : Cursor} {idx item}
-    (tr : Trace src ns xs iter.iter.val ys) (position : iter.count.val = xs.length)
+theorem Trace.advance {src ns bs xs ys} {iter next : Cursor} {idx item}
+    (tr : Trace src ns bs xs iter.iter.val ys) (position : iter.count.val = xs.length)
     (call : core.iter.adapters.enumerate.IteratorEnumerate.next
       (core.iter.traits.iterator.IteratorVecIntoIter nbe.region.EvacItem) iter =
         ok (some (idx, item), next)) :
-    idx.val = xs.length ∧ ∃ x, Item src ns xs x item ∧
-      Trace src ns (xs ++ [x]) next.iter.val ys ∧ next.count.val = (xs ++ [x]).length := by
+    idx.val = xs.length ∧ ∃ x, Item src ns bs xs x item ∧
+      Trace src ns bs (xs ++ [x]) next.iter.val ys ∧ next.count.val = (xs ++ [x]).length := by
   rcases cursor_step call with ⟨_, impossible⟩ | ⟨head, cons, eq, inc⟩
   · cases impossible
   cases eq
@@ -52,8 +52,8 @@ theorem Trace.advance {src ns xs ys} {iter next : Cursor} {idx item}
   cases tr with
   | step h rest => exact ⟨position, _, h, rest, by simp [inc, position]⟩
 
-theorem Trace.finish {src ns xs ys} {iter next : Cursor}
-    (tr : Trace src ns xs iter.iter.val ys)
+theorem Trace.finish {src ns bs xs ys} {iter next : Cursor}
+    (tr : Trace src ns bs xs iter.iter.val ys)
     (call : core.iter.adapters.enumerate.IteratorEnumerate.next
       (core.iter.traits.iterator.IteratorVecIntoIter nbe.region.EvacItem) iter = ok (none, next)) :
     xs = ys := by
@@ -87,11 +87,11 @@ theorem Installed.resolve_val {xs copy out} {v w mark ref}
     exact installed.read a (by simpa [alloc.vec.Vec.deref] using b)
 
 /-- Installing dense cells appends the resolved handles in order. -/
-theorem dense_values {v v1 v2 i new_vals new_envs new_substs idx e1 idx1 len subst len1 subst1
-    sb start v3 ei i1 e2 c} :
+theorem dense_values {v v1 v2 v3 i new_vals new_envs new_substs idx e1 idx1 len subst len1 subst1
+    sb start v4 ei i1 e2 c} :
     ∀ iter e out,
-      nbe.region.Engine.reinstall_plan_loop0_loop0 iter e v v1 v2 i new_vals new_envs new_substs idx
-        e1 idx1 len subst len1 subst1 sb start v3 ei i1 e2 c = ok out →
+      nbe.region.Engine.reinstall_plan_loop0_loop0 iter e v v1 v2 v3 i new_vals new_envs new_substs idx
+        e1 idx1 len subst len1 subst1 sb start v4 ei i1 e2 c = ok out →
       ∃ vs cells, out = { e with s := { e.s with frame_values := cells } } ∧
         cells.val = e.s.frame_values.val ++ vs ∧
         List.Forall₂ (Resolved (alloc.vec.Vec.deref new_vals)) iter.val vs := by
@@ -137,16 +137,17 @@ noncomputable def installOne := install_item_body
 
 /-- Induct over successful installations in source order. The step has
 access to exactly the witnesses accumulated before its own index. -/
-theorem install_induction {src : Input} {ns : alloc.vec.Vec Payload} {stamps refs count v0 e0 k0 env ctx}
+theorem install_induction {src : Input} {ns : alloc.vec.Vec Payload} {bs : alloc.vec.Vec BytePayload}
+    {stamps refs count v0 e0 k0 env ctx}
     (inv : List Source → nbe.Engine → alloc.vec.Vec nbe.V → alloc.vec.Vec nbe.EnvId →
       alloc.vec.Vec U32 → Prop)
     (step : ∀ xs x e vs es ss iter idx item f ws fs ts rest,
-      inv xs e vs es ss → Item src ns.val xs x item → idx.val = xs.length →
-      installOne e ns stamps refs count vs es ss v0 e0 k0 env ctx iter idx item = ok (f, ws, fs, ts, rest) →
+      inv xs e vs es ss → Item src ns.val bs.val xs x item → idx.val = xs.length →
+      installOne e ns bs stamps refs count vs es ss v0 e0 k0 env ctx iter idx item = ok (f, ws, fs, ts, rest) →
       rest = iter ∧ inv (xs ++ [x]) f ws fs ts) :
     ∀ iter e vs es ss out,
-      nbe.region.Engine.reinstall_plan_loop0 iter e ns stamps refs count vs es ss v0 e0 k0 env ctx = ok out →
-      ∀ xs ys, Trace src ns.val xs iter.iter.val ys → iter.count.val = xs.length →
+      nbe.region.Engine.reinstall_plan_loop0 iter e ns bs stamps refs count vs es ss v0 e0 k0 env ctx = ok out →
+      ∀ xs ys, Trace src ns.val bs.val xs iter.iter.val ys → iter.count.val = xs.length →
       inv xs e vs es ss → ∃ fs ts, inv ys out.1 out.2 fs ts := by
   partial_induct nbe.region.Engine.reinstall_plan_loop0
   intro loop ih iter e vs es ss out call xs ys tr position valid

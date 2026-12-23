@@ -7,14 +7,10 @@ public import LeapRefinement.Host.Twin.Reads.L000_0
 public import LeapRefinement.Host.Twin.Reads.L001_0
 public import LeapRefinement.Host.Twin.Reads.L001_1
 public import LeapRefinement.Host.Twin.Reads.L002_2
-public import LeapRefinement.Host.Twin.Reads.L003_1
-public import LeapRefinement.Host.Twin.Reads.L003_3
+public import LeapRefinement.Host.Twin.Reads.L003_2
 public import LeapRefinement.Host.Twin.Reads.L004_1
-public import LeapRefinement.Host.Twin.Reads.L004_4
 public import LeapRefinement.Host.Twin.Reads.L004_7
 public import LeapRefinement.Host.Twin.Reads.L005_2
-public import LeapRefinement.Host.Twin.Reads.L005_4
-public import LeapRefinement.Host.Twin.Reads.L005_5
 public import LeapRefinement.Host.Twin.Reads.L006_0
 public import LeapRefinement.Host.Twin.Reads.L007_0
 public import LeapRefinement.Host.Twin.Reads.L008_0
@@ -41,6 +37,6 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L014_0 Kernel.native.Verif
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L014_0 Kernel.native.Verifier.impl.nat
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L014_0 Kernel.native.Verifier.impl.zero
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L014_0 Kernel.native.Verifier.not
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L014_0 Kernel.nbe.Engine.string_type
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L014_0 Kernel.parse.Input.string_literal_support
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L014_0 Kernel.nbe.Engine.byte_array_type
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L014_0 Kernel.nbe.Engine.impl.string_shape_supported
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L014_0

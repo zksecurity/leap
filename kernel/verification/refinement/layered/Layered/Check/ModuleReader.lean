@@ -351,10 +351,20 @@ theorem block_term_fields {block : parse.artifact.decls.BlockReader} {input : pa
               · cases Result.ok_injective natGuard
             | inl _ =>
               dsimp! only at guarded
-              split at guarded
-              · obtain ⟨checked, _, guarded⟩ := bind_eq_ok guarded
-                cases checked <;> cases Result.ok_injective guarded
-              · cases Result.ok_injective guarded
+              obtain ⟨second, byteGuard, guarded⟩ := bind_eq_ok guarded
+              cases second with
+              | inr rejected =>
+                cases Result.ok_injective guarded
+                split at byteGuard
+                · obtain ⟨checked, _, byteGuard⟩ := bind_eq_ok byteGuard
+                  cases checked <;> cases Result.ok_injective byteGuard
+                · cases Result.ok_injective byteGuard
+              | inl _ =>
+                dsimp! only at guarded
+                split at guarded
+                · obtain ⟨checked, _, guarded⟩ := bind_eq_ok guarded
+                  cases checked <;> cases Result.ok_injective guarded
+                · cases Result.ok_injective guarded
         · cases Result.ok_injective guarded
     subst allowed
     dsimp! only at call

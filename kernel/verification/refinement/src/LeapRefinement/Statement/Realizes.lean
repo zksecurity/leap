@@ -62,7 +62,7 @@ def Declared {ζ : Sigs} (E : Env ζ) (ρ : Roles E) (s : Signature) (val : Opti
       ∃ w, TypedReads E ρ s.params .nil v w A ∧ (unfolds = true → (E[.nil] ⊢ h ≡ w : A))
 
 /-- Maps a quotient member kind (`type`, `ctor`, `lift`, `ind`) to its role coordinate in quotient entry `η`. -/
-def quotRole {ζ : Sigs} (η : Head ζ .quot) : QuotKind → RoleCoord (ζ := ζ)
+def quotRole {ζ : Sigs} {qr : QuotRule} (η : Head ζ (.quot qr)) : QuotKind → RoleCoord (ζ := ζ)
   | .type => .quotTy η
   | .ctor => .quotMk η
   | .lift => .quotLift η
@@ -73,14 +73,20 @@ order, each type's constructors are that type's constructors in order with the s
 counts, and the generated recursors are the block's recursors (`T.rec`, and `T₀.rec_k` for
 auxiliary sorts). -/
 def BlockOK {ζ : Sigs} (E : Env ζ) (ρ : Roles E) (np : Nat) (types : List IndDecl) : Prop :=
-  ∃ (ι : IndSig) (η : Head ζ (.inductive ι)) (hs : types.length = ι.nsorts),
+  ∃ (ι : IndSig) (η : Head ζ (.inductive ι)) (hs : types.length = ι.nsorts)
+    (d : IndBlockDecor E η),
     ι.nparams = np ∧
-    (∃ d, ρ.indDecor η = some d) ∧
+    ρ.indDecor η = some d ∧
     (∀ i : Fin types.length,
       let t := types[i]
       let s : Fin ι.nsorts := i.cast hs
       ρ.coord t.sig.name = some (.ind η s) ∧
       ι.nindices s = t.indices ∧
+      t.isImpredicative = d.isImpredicative ∧
+      t.isK = d.isK ∧
+      t.hasProjections = d.hasProjections s ∧
+      t.hasEta = d.hasEta s ∧
+      t.hasLargeElim = !d.onlyProp ∧
       ρ.coord (.str t.sig.name "rec") = some (.recr η (.inl s)) ∧
       ∃ hc : t.ctors.length = ι.nctors s,
         ∀ j : Fin t.ctors.length,
@@ -95,7 +101,7 @@ def KindOK {ζ : Sigs} (E : Env ζ) (ρ : Roles E) : Decl → Prop
   | .axiom s _ => ∃ η, ρ.coord s.name = some (.const .axiom s.params.length η)
   | .definition s _ _ _ => ∃ η, ρ.coord s.name = some (.const .def s.params.length η)
   | .theorem s _ | .opaque s _ _ => ∃ η, ρ.coord s.name = some (.const .opaque s.params.length η)
-  | .quotient s k => ∃ η, ρ.coord s.name = some (quotRole η k)
+  | .quotient s k => ∃ (qr : QuotRule) (η : Head ζ (.quot qr)), ρ.coord s.name = some (quotRole η k)
   | .inductive np types => BlockOK E ρ np types
   | .mutualDefs .. => True
 

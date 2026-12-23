@@ -4,7 +4,6 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L020_0
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L000_3
 public import LeapRefinement.Host.Twin.Same.L002_0
 public import LeapRefinement.Host.Twin.Same.L003_6
 public import LeapRefinement.Host.Twin.Same.L007_0
@@ -17,7 +16,6 @@ public import LeapRefinement.Host.Twin.Same.L016_0
 public import LeapRefinement.Host.Twin.Same.L016_1
 public import LeapRefinement.Host.Twin.Same.L017_0
 public import LeapRefinement.Host.Twin.Same.L018_0
-public import LeapRefinement.Host.Twin.Same.L018_2
 public import LeapRefinement.Host.Twin.Same.L019_0
 public import LeapRefinement.Host.Twin.Same.L019_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -29,12 +27,12 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L020_0 Kernel.error.ErrorDiagnos
 derive_same_for LeapRefinement.Host.Twin.Bodies.L020_0 Kernel.inductive.Nested.add_auxiliary
 derive_same_for LeapRefinement.Host.Twin.Bodies.L020_0 Kernel.inductive.Nested.restore_binders
 derive_same_for LeapRefinement.Host.Twin.Bodies.L020_0 Kernel.inductive.Recursors.rules
-derive_same_for LeapRefinement.Host.Twin.Bodies.L020_0 Kernel.inductive.validate_all_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L020_0 Kernel.inductive.check_block_literals
+derive_same_for LeapRefinement.Host.Twin.Bodies.L020_0 Kernel.inductive.validate_all_loop0_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L020_0 Kernel.native.Verifier.bits_right
 derive_same_for LeapRefinement.Host.Twin.Bodies.L020_0 Kernel.native.Verifier.fuel_ty
 derive_same_for LeapRefinement.Host.Twin.Bodies.L020_0 Kernel.native.Verifier.fun_ty
 derive_same_for LeapRefinement.Host.Twin.Bodies.L020_0 Kernel.native.Verifier.go_lam
 derive_same_for LeapRefinement.Host.Twin.Bodies.L020_0 Kernel.native.Verifier.op_lam
 derive_same_for LeapRefinement.Host.Twin.Bodies.L020_0 Kernel.native.Verifier.step_context
-derive_same_for LeapRefinement.Host.Twin.Bodies.L020_0 Kernel.native.Verifier.step_lam
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L020_0

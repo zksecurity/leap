@@ -20,7 +20,7 @@ local macro "nodes_recursive " value:ident : tactic => `(tactic| (
   obtain ⟨$value, midCall, call, stepRun⟩ := bind_call_ok stepRun
   have ⟨⟨used, before⟩, source⟩ := ih () _ _ _ _ call
   dsimp only at source
-  rw [source packed extra levelArgs nats strs legalStep, bind_ok]
+  rw [source packed extra levelArgs nats strs bytes legalStep, bind_ok]
   replace legalStep := allReplies_suffix (before ▸ legalStep)
 ))
 
@@ -41,10 +41,10 @@ local elab "reduce_view_match" : tactic => withMainContext do
 
 set_option hygiene false in
 local macro "nodes_equal_branch" : tactic => `(tactic| (
-  try dsimp only at ⊢
+  reduce_view_match
   obtain ⟨b, middle, cmp, stepRun⟩ := bind_body_ok stepRun
   have source := scope_backend.Storage.nodes_equal_flat_src
-    packed.base extra.base levelArgs.base nats.base strs.base legalR cmp
+    packed.base extra.base levelArgs.base nats.base strs.base bytes.base legalR cmp
   rw [source, bind_ok, bind_ok]
   have eq := Result.ok_injective (MBody.evalWith_lift_ok stepRun).1
   subst step
@@ -56,6 +56,7 @@ theorem verified_structural.same_src {s : scope_backend.Storage} {a b : U32}
     {o : Option InputId} {q rest : Cursor pureSignature} {out : Bool}
     (packed : ArenaWF s.packed) (extra : ArenaWF s.extra)
     (levelArgs : ArenaWF s.level_args) (nats : ArenaWF s.nats) (strs : ArenaWF s.strs)
+    (bytes : ArenaWF s.byte_arrays)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (run : (Twin.Body.Kernel.verified_structural.same s a b).eval
       (Twin.Body.Kernel.verified_structural.same s a b).entry q = ok (out, rest)) :
@@ -65,12 +66,13 @@ theorem verified_structural.same_src {s : scope_backend.Storage} {a b : U32}
       (cursor : Cursor pureSignature) (out : Bool) (tail : Cursor pureSignature) =>
     (∃ pre, cursor = pre ++ tail) ∧
       (ArenaWF p.1.packed → ArenaWF p.1.extra → ArenaWF p.1.level_args →
-        ArenaWF p.1.nats → ArenaWF p.1.strs → AllReplies (LegalReply pureSessionProgram.closures o) cursor →
+        ArenaWF p.1.nats → ArenaWF p.1.strs → ArenaWF p.1.byte_arrays →
+        AllReplies (LegalReply pureSessionProgram.closures o) cursor →
         verified_structural.same p.1 p.2.1 p.2.2 = ok out)
-  refine (Body.mutual_spec (spec := spec) _ ?_ () (s, a, b) q out rest run).2 packed extra levelArgs nats strs legal
+  refine (Body.mutual_spec (spec := spec) _ ?_ () (s, a, b) q out rest run).2 packed extra levelArgs nats strs bytes legal
   intro member ⟨s, a, b⟩ cc ih cursor out tail run
   refine ⟨member_prefix (fun i x q w mid call => (ih i x q w mid call).1) _ _ run, ?_⟩
-  intro packed extra levelArgs nats strs legal
+  intro packed extra levelArgs nats strs bytes legal
   rw [verified_structural.same.eq_def]
   by_cases same : a = b
   · rw [ite_eq_left same]
@@ -107,12 +109,12 @@ theorem verified_structural.same_src {s : scope_backend.Storage} {a b : U32}
     obtain ⟨sameFirst, midFirst, firstCall, dispatch⟩ := bind_call_ok dispatch
     obtain ⟨⟨used, pre⟩, firstSource⟩ := ih () _ _ _ _ firstCall
     dsimp only at firstSource
-    rw [firstSource packed extra levelArgs nats strs legalDispatch, bind_ok]
+    rw [firstSource packed extra levelArgs nats strs bytes legalDispatch, bind_ok]
     by_cases first : sameFirst = true
     · rw [ite_eq_left first]
       replace dispatch := (evalWith_dite_pos first).symm.trans dispatch
       exact (ih () _ _ _ _ (MBody.evalWith_call_ok dispatch)).2
-        packed extra levelArgs nats strs (allReplies_suffix (pre ▸ legalDispatch))
+        packed extra levelArgs nats strs bytes (allReplies_suffix (pre ▸ legalDispatch))
     · rw [ite_eq_right first]
       exact (MBody.evalWith_lift_ok ((evalWith_dite_neg first).symm.trans dispatch)).1
   case Let.Let =>
@@ -164,13 +166,14 @@ theorem term.Terms.same_structure_src {t : term.Terms} {a b : U32}
     {o : Option InputId} {q rest : Cursor pureSignature} {out : Bool}
     (packed : ArenaWF t.scope.packed) (extra : ArenaWF t.scope.extra)
     (levelArgs : ArenaWF t.scope.level_args) (nats : ArenaWF t.scope.nats) (strs : ArenaWF t.scope.strs)
+    (bytes : ArenaWF t.scope.byte_arrays)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (run : (Twin.Body.Kernel.term.Terms.same_structure t a b).eval
       (Twin.Body.Kernel.term.Terms.same_structure t a b).entry q = ok (out, rest)) :
     t.same_structure a b = ok out := by
   rw [Twin.Body.Kernel.term.Terms.same_structure.eq_body] at run
   rw [term.Terms.same_structure.eq_def]
-  exact verified_structural.same_src packed extra levelArgs nats strs legal run
+  exact verified_structural.same_src packed extra levelArgs nats strs bytes legal run
 
 private theorem builtins.ctors_match_loop_src {ev : env.Environment} {ctors : Slice U32}
     {expected : builtins.Ctors} {i : Usize} {o : Option InputId}

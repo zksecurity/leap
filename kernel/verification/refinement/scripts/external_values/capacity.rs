@@ -1,6 +1,8 @@
 #![feature(try_reserve_kind)]
 #![allow(dead_code, unused_imports)]
 include!("../src/modules.rs");
+#[path = "../src/prefetch.rs"]
+mod prefetch;
 use std::collections::TryReserveErrorKind;
 use std::mem::{align_of, size_of};
 use std::sync::Arc;
@@ -65,8 +67,14 @@ fn main() {
         nodes / 128,
     );
     let inp = parse::Input::new(std::num::NonZeroUsize::MIN);
-    let text = &b"{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n"[..];
-    let output = inp.read_and_check(text, Some(text.len() as u64));
+    let text = &b"{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}\n"[..];
+    let output = std::thread::scope(|scope| {
+        let (source, producer) = prefetch::channel();
+        let reader = scope.spawn(move || producer.run(text));
+        let result = inp.read_and_check(source, Some(text.len() as u64));
+        reader.join().unwrap();
+        result
+    });
     assert!(output.0.is_ok());
     println!(
         "reader result {:?} count {}",

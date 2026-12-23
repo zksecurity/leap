@@ -62,13 +62,13 @@ private theorem localNameInsert {m : storage.Map env.NameKey U32} {key : env.Nam
 private theorem localTextInsert {m : storage.Map (alloc.sync.Arc Str) U32} {key : alloc.sync.Arc Str} {v : U32}
     {q rest : Cursor pureSignature} {out : storage.Map (alloc.sync.Arc Str) U32}
     (hf : m.flat = none) (hu : m.undo = none)
-    (h : runInputBody (Twin.Body.Kernel.storage.Map.insert.i3505436252.LeapRefinement.Host.Twin.Bodies.L000_6 m key v) q
+    (h : runInputBody (Twin.Body.Kernel.storage.Map.insert.i3505436252.LeapRefinement.Host.Twin.Bodies.L000_1 m key v) q
       = Result.ok (out, rest)) :
     storage.Map.insert (alloc.sync.Arc.Insts.CoreHashHash alloc.alloc.Global Str.Insts.CoreHashHash)
       (alloc.sync.Arc.Insts.CoreCmpEq alloc.alloc.Global Str.Insts.CoreCmpEq)
       alloc.sync.ArcStr.Insts.Leap_kernelStorageStableHash (core.clone.CloneArc Str)
       PairArcStrU32.Insts.Leap_kernelStoragePageRecord m key v = Result.ok out ∧ rest = q := by
-  unfold Twin.Body.Kernel.storage.Map.insert.i3505436252.LeapRefinement.Host.Twin.Bodies.L000_6 at h
+  unfold Twin.Body.Kernel.storage.Map.insert.i3505436252.LeapRefinement.Host.Twin.Bodies.L000_1 at h
   obtain ⟨a, ha, h⟩ := body_bind_lift_ok h
   unfold storage.Map.insert
   simp only [hf, hu, core.option.Option.is_none, Option.isNone, ↓reduceIte] at ha

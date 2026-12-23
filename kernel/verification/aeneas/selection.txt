@@ -8,7 +8,7 @@ include leap_kernel::snapshot::decode
 include leap_kernel::snapshot::encode
 include leap_kernel::snapshot::thaw
 opaque leap_kernel::main
-opaque leap_kernel::ingest::blocks
+opaque leap_kernel::prefetch::_::next
 opaque leap_kernel::parse::catch_worker
 opaque leap_kernel::limits::CONFIG
 opaque leap_kernel::limits::configure
@@ -21,8 +21,6 @@ opaque leap_kernel::limits::_::never
 opaque leap_kernel::limits::_::poll
 opaque leap_kernel::limits::{core::clone::Clone<leap_kernel::limits::CancelToken>}::_
 opaque leap_kernel::parse::artifact::io::section_hash
-opaque leap_kernel::parse::_::fast_lines_block
-opaque leap_kernel::parse::_::fast_line_other
 opaque leap_kernel::snapshot::path
 opaque leap_kernel::snapshot::thaw::refused
 opaque leap_kernel::flat::mapped

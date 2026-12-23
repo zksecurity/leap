@@ -105,6 +105,8 @@ impl Equal {
                 }
                 (crate::term::NodeView::Nat, crate::term::NodeView::Nat)
                     if t.nat_literal(a) == t.nat_literal(b) => {}
+                (crate::term::NodeView::ByteArray, crate::term::NodeView::ByteArray)
+                    if t.byte_array_literal(a) == t.byte_array_literal(b) => {}
                 (crate::term::NodeView::Str, crate::term::NodeView::Str)
                     if t.str_literal(a) == t.str_literal(b) => {}
                 _ => return false,
@@ -327,6 +329,7 @@ impl Fingerprints {
                     absorb_wide(absorb(absorb_wide(absorb(SEED, 18), self.constant(input, n)?), i as u64), self.exprs[&a])
                 }
                 crate::term::NodeView::Nat => absorb_nat(absorb(SEED, 19), t.nat_literal(e)),
+                crate::term::NodeView::ByteArray => absorb_bytes(absorb(SEED, 21), t.byte_array_literal(e)),
                 crate::term::NodeView::Str => absorb_bytes(absorb(SEED, 20), t.str_literal(e).as_bytes()),
             };
             self.exprs.insert(e, h);
@@ -533,16 +536,26 @@ impl Input {
             ctors,
             all,
             unsafe_,
+            is_impredicative,
+            is_k,
+            has_projections,
+            has_eta,
+            has_large_elim,
             ..
         }) = old.identity.as_deref()
         else {
             return Err("conflicting duplicate inductive kind".into());
         };
-        // Identical signatures and block structure determine the computed metadata.
+        // Identical signatures, block structure, and all five explicit flags determine the block.
         if *params != block_params as usize
             || *indices != i.indices as usize
             || all != names
             || *unsafe_ != i.unsafe_
+            || *is_impredicative != i.is_impredicative
+            || *is_k != i.is_k
+            || *has_projections != i.has_projections
+            || *has_eta != i.has_eta
+            || *has_large_elim != i.has_large_elim
             || ctors.len() != i.constructors.len()
         {
             return Err("conflicting duplicate inductive metadata".into());

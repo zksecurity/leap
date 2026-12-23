@@ -110,7 +110,7 @@ private theorem bound_candidates_found (s : scope_backend.Storage) (i : U32) (ha
 private theorem slow_tail {sc self : scope_backend.Storage} {node : expr_ast.Node} {val : U32}
     (hn : NodeSpec sc node (some val, self)) (th : scope_backend.TermHints) :
     NodeSpec sc node (some val, { self with hints := th }) :=
-  nodeSpec_transfer (S := self) rfl rfl rfl rfl rfl rfl rfl hn
+  nodeSpec_transfer (S := self) rfl rfl rfl rfl rfl rfl rfl rfl hn
 
 theorem intern_bound_loop0_spec (s : scope_backend.Storage) (i : U32) (hash : U64) (tag : U32)
     (hwf : TermStoreWF s) :
@@ -157,7 +157,7 @@ theorem intern_bound_loop0_spec (s : scope_backend.Storage) (i : U32) (hash : U6
           have hu := u32_max_le_usize_max
           have hU32 : U32.max = 4294967295 := by simp [U32.max, U32.numBits]
           refine nodeSpec_of_fresh (commit_packed' hwf (by omega) (by omega) (by assumption)
-            (.same hwf.extra) (.same hwf.nats) (.same hwf.strs)
+            (.same hwf.extra) (.same hwf.nats) (.same hwf.strs) (.same hwf.byte_arrays)
             ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩ ?_ rfl ⟨_, rfl, NodeSame.refl _⟩)
           subst_vars
           simp only [u32_wide_sub_one, u32_wide_low_val, ge_iff_le, UScalar.le_equiv, not_le] at *
@@ -462,7 +462,7 @@ theorem slow_internOK {L : verified_arena.Arena level_ast.Univ} {s self : scope_
     (hslow : scope_backend.Storage.push_node_slow s node leaf = ok (some val, self))
     (th : scope_backend.TermHints) : InternOK L s (some val, { self with hints := th }) :=
   ⟨(push_node_slow_keeps hok.store hslow : KeepsCaches s self), fun _ _ =>
-    (push_node_slow_ok hok hleaf hin hcb hslow).congr rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl⟩
+    (push_node_slow_ok hok hleaf hin hcb hslow).congr rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl⟩
 
 /-- An inline `Bound` cell committed at the end of the packed arena keeps `TermStoreOK`. -/
 theorem bound_push_ok {L : verified_arena.Arena level_ast.Univ} {s S : scope_backend.Storage}
@@ -533,7 +533,7 @@ theorem intern_bound_loop0_ok {L : verified_arena.Arena level_ast.Univ} (s : sco
           cases Result.ok_injective h
           refine ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, fun _ _ => ?_⟩
           refine bound_push_ok (val := val) hok ?_ ha1 (by omega) rfl rfl rfl rfl (bound_short_cell h31')
-          exact commit_packed' hwf hidx hroom ha1 (.same hwf.extra) (.same hwf.nats) (.same hwf.strs)
+          exact commit_packed' hwf hidx hroom ha1 (.same hwf.extra) (.same hwf.nats) (.same hwf.strs) (.same hwf.byte_arrays)
             ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩ ⟨hwf.wide_masks, .refl _, hwf.wideMasksBound⟩
             rfl ⟨_, rfl, NodeSame.refl _⟩
       · rcases ite_ok h with ⟨h64, h⟩ | ⟨h64, h⟩
@@ -573,7 +573,7 @@ theorem intern_bound_loop0_ok {L : verified_arena.Arena level_ast.Univ} (s : sco
                 refine ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, fun _ _ => ?_⟩
                 refine bound_push_ok (val := val) hok ?_ ha1 (by omega) rfl rfl rfl rfl (bound_wide_cell hge' h64' hwlt'
                   (by change arenaCell wa widx.val = _; rw [hwidx, hwlv]; exact hwc))
-                exact commit_packed' hwf hidx hroom ha1 (.same hwf.extra) (.same hwf.nats) (.same hwf.strs)
+                exact commit_packed' hwf hidx hroom ha1 (.same hwf.extra) (.same hwf.nats) (.same hwf.strs) (.same hwf.byte_arrays)
                   ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩
                   ⟨hwst.wf, hwst.ext, by change arenaLen wa < 2 ^ 31; omega⟩ rfl ⟨_, rfl, NodeSame.refl _⟩
         · simp only [lift, bind_ok] at h
@@ -593,7 +593,7 @@ theorem intern_bound_loop0_ok {L : verified_arena.Arena level_ast.Univ} (s : sco
               cases Result.ok_injective h
               refine ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, fun _ _ => ?_⟩
               refine bound_push_ok (val := val) hok ?_ ha1 (by omega) rfl rfl rfl rfl (bound_all_cell hm')
-              exact commit_packed' hwf hidx hroom ha1 (.same hwf.extra) (.same hwf.nats) (.same hwf.strs)
+              exact commit_packed' hwf hidx hroom ha1 (.same hwf.extra) (.same hwf.nats) (.same hwf.strs) (.same hwf.byte_arrays)
                 ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩ ⟨hwf.wide_masks, .refl _, hwf.wideMasksBound⟩
                 rfl ⟨_, rfl, NodeSame.refl _⟩
           · obtain ⟨⟨o1, self⟩, hslow, h⟩ := bind_eq_ok h
@@ -677,7 +677,7 @@ theorem bin_inline_ok {L : verified_arena.Arena level_ast.Univ} {s self : scope_
     rcases hf with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> obtain ⟨ra, rb, rfl, hra, hrb⟩ := hr <;>
       exact push_binary_inline_meta hok hra hrb (by simp [RawTerm.looseBound])
         (fun k => by simp [RawTerm.Occurs]) (by simp [RawTerm.freeBound]) (fun h1 h2 => ⟨h1, h2⟩)
-        (fun h => by rcases h with h | h | h | h | h <;> cases h) (fun _ h => nomatch h) h
+        (fun h => by rcases h with h | h | h | h | h | h <;> cases h) (fun _ h => nomatch h) h
   obtain ⟨raw0, hraw0⟩ := rawOfNode_exists hcb hok.decodes
   obtain ⟨hk, -⟩ := hmeta raw0 hraw0
   exact ⟨hok.push_cell (hshape := hk.shape) (hend := hk.tailEnd hok.freeBounds.tailEnd) (hbl := hk.baseLen) hwf' hx' hlen' hi' hf' hcb hin hk.bounds hk.older
@@ -793,7 +793,7 @@ theorem intern_binary_loop0_ok {L : verified_arena.Arena level_ast.Univ} (s : sc
         cases Result.ok_injective hc3
         cases Result.ok_injective h
         obtain ⟨hkc, hst⟩ := key.1 _ _ rfl
-        exact ⟨hkc, fun _ _ => hst.congr rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl⟩
+        exact ⟨hkc, fun _ _ => hst.congr rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl⟩
       | inr q =>
         cases Result.ok_injective hs4
         cases Result.ok_injective hc3
@@ -922,7 +922,7 @@ theorem intern_bound_loop0_hints (s : scope_backend.Storage) (i : U32) (hash : U
           cases Result.ok_injective h
           obtain ⟨hwf1, hx1, ⟨old, hold, hsame⟩, hlen1, hval1⟩ :=
             commit_packed' (node := .Bound i) (S := { s with packed := a1 })
-              hwf hidx hroom ha1 (.same hwf.extra) (.same hwf.nats) (.same hwf.strs)
+              hwf hidx hroom ha1 (.same hwf.extra) (.same hwf.nats) (.same hwf.strs) (.same hwf.byte_arrays)
               ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩ ⟨hwf.wide_masks, .refl _, hwf.wideMasksBound⟩
               rfl ⟨_, rfl, NodeSame.refl _⟩
           exact HintChainsOK.of_insert hc hwf hwf1 hx1 (by omega) (by omega) rfl rfl
@@ -960,7 +960,7 @@ theorem intern_bound_loop0_hints (s : scope_backend.Storage) (i : U32) (hash : U
                 obtain ⟨hwst, -, hwl1⟩ := SideStep.push hwf.wide_masks (by omega) hwa
                 obtain ⟨hwf1, hx1, ⟨old, hold, hsame⟩, hlen1, hval1⟩ :=
                   commit_packed' (node := .Bound i) (S := { s with packed := a1, wide_masks := wa })
-                    hwf hidx hroom ha1 (.same hwf.extra) (.same hwf.nats) (.same hwf.strs)
+                    hwf hidx hroom ha1 (.same hwf.extra) (.same hwf.nats) (.same hwf.strs) (.same hwf.byte_arrays)
                     ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩
                     ⟨hwst.wf, hwst.ext, by change arenaLen wa < 2 ^ 31; omega⟩
                     rfl ⟨_, rfl, NodeSame.refl _⟩
@@ -981,7 +981,7 @@ theorem intern_bound_loop0_hints (s : scope_backend.Storage) (i : U32) (hash : U
               cases Result.ok_injective h
               obtain ⟨hwf1, hx1, ⟨old, hold, hsame⟩, hlen1, hval1⟩ :=
                 commit_packed' (node := .Bound i) (S := { s with packed := a1 })
-                  hwf hidx hroom ha1 (.same hwf.extra) (.same hwf.nats) (.same hwf.strs)
+                  hwf hidx hroom ha1 (.same hwf.extra) (.same hwf.nats) (.same hwf.strs) (.same hwf.byte_arrays)
                   ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩ ⟨hwf.wide_masks, .refl _, hwf.wideMasksBound⟩
                   rfl ⟨_, rfl, NodeSame.refl _⟩
               exact HintChainsOK.of_insert hc hwf hwf1 hx1 (by omega) (by omega) rfl rfl

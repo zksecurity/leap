@@ -37,7 +37,7 @@ def canonicalQuotTypeAt (qk : QuotKind) (fam mkName eqName : Name) (ps : List Na
   let relTerm : Term := .pi (.bound 0) (.pi (.bound 1) (.sort .zero))
   match qk, ps with
   | .type, [u] =>
-      .pi (.sort (.param u)) (.pi relTerm (.sort (.param u)))
+      .pi (.sort (.param u)) (.pi relTerm (.sort (.max (.succ .zero) (.param u))))
   | .ctor, [u] =>
       .pi (.sort (.param u))
         (.pi relTerm
@@ -97,7 +97,7 @@ def RowsOfQuot (before : List Entry) (sig : Signature) (qk : QuotKind) (rs : Lis
 def Roles.snocQuotTy {ζ : Sigs} {E : Env ζ} {pre : Env.Prefix punitEnv E}
     (ρ : Roles E pre) (ηEq : Head ζ (.inductive Eq.sig)) (name : Name)
     (_hfresh : ρ.coord name = none) :
-    Roles (E.snoc (.quot ηEq)) pre.step where
+    Roles (E.snoc (.quot (qr := .raised) ηEq)) pre.step where
   coord n :=
     if n = name then some (.quotTy .here)
     else (ρ.coord n).map (RoleCoord.map (.step .refl))
@@ -127,7 +127,7 @@ def Roles.snocQuotTy {ζ : Sigs} {E : Env ζ} {pre : Env.Prefix punitEnv E}
   seedPriv := by
     intro n rc h
     have hseed : ((Head.here : Head punitSigs (.inductive PUnit.sig)).map
-        (Env.Prefix.step pre (entry := .quot ηEq)).sigs).position =
+        (Env.Prefix.step pre (entry := .quot (qr := .raised) ηEq)).sigs).position =
         ((Head.here : Head punitSigs (.inductive PUnit.sig)).map pre.sigs).position := rfl
     rw [hseed]
     by_cases hn : n = name
@@ -157,7 +157,7 @@ theorem Roles.snocQuotTy_extends {ζ : Sigs} {E : Env ζ} {pre : Env.Prefix puni
 theorem propProj_snocQuotTy {ζ : Sigs} {E : Env ζ} {pre : Env.Prefix punitEnv E}
     (ρ : Roles E pre) (ηEq : Head ζ (.inductive Eq.sig)) (name : Name)
     (hfresh : ρ.coord name = none) (h₀ : PropProjMotiveOKStable E pre ρ.indDecor) :
-    PropProjMotiveOKStable (E.snoc (.quot ηEq)) pre.step
+    PropProjMotiveOKStable (E.snoc (.quot (qr := .raised) ηEq)) pre.step
       (ρ.snocQuotTy ηEq name hfresh).indDecor := by
   intro ι η dec hdec
   cases η with
@@ -165,15 +165,15 @@ theorem propProj_snocQuotTy {ζ : Sigs} {E : Env ζ} {pre : Env.Prefix punitEnv 
     change Option.map (IndBlockDecor.map (Env.Prefix.step .refl)) (ρ.indDecor η₀) = some dec at hdec
     obtain ⟨d₀, hd₀, rfl⟩ := Option.map_eq_some_iff.mp hdec
     intro ζ₂ E₂ hE₂ pre₂ r hM hseed
-    have hM' : EnvMap E E₂ (r.comp (Sigs.Prefix.step (sig := .quot) .refl).toHeadRen) :=
-      hM.comp (envMap_step E (.quot ηEq))
-    have hseed' : (r.comp (Sigs.Prefix.step (sig := .quot) .refl).toHeadRen).apply
+    have hM' : EnvMap E E₂ (r.comp (Sigs.Prefix.step (sig := .quot .raised) .refl).toHeadRen) :=
+      hM.comp (envMap_step E (.quot (qr := .raised) ηEq))
+    have hseed' : (r.comp (Sigs.Prefix.step (sig := .quot .raised) .refl).toHeadRen).apply
         (Head.here.map pre.sigs) = Head.here.map pre₂.sigs := by
       refine Eq.trans ?_ hseed
       exact congrArg r.apply ((head_map_trans _ _ _).trans
         (congrArg (fun p => Head.map p Head.here) (sigsPrefix_eq _ _)))
     have h0 := h₀ η₀ d₀ hd₀ hE₂ pre₂ _ hM' hseed'
-    have hmap := decor_map_mapHead (E₂ := E₂) (Env.Prefix.step (E₁ := E) (entry := .quot ηEq) .refl) r d₀
+    have hmap := decor_map_mapHead (E₂ := E₂) (Env.Prefix.step (E₁ := E) (entry := .quot (qr := .raised) ηEq) .refl) r d₀
     exact hmap.symm ▸ h0
 
 /-- Extend `ρ` without growing `E` by binding a fresh `name` to a fresh role coordinate `rcNew`. -/
@@ -263,15 +263,15 @@ private theorem read_bound {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ} {pre : 
 theorem reads_quotType {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
     {ρ : Roles E pre} (fam mkName eqName u : Name) (hnd : ([u]).Nodup) :
     Reads E .all ρ ([u]) hnd .nil (fun _ => none)
-      (canonicalQuotTypeAt .type fam mkName eqName ([u])) (quotTypeA (.param 0)) := by
-  simp only [canonicalQuotTypeAt, quotTypeA, Quot.relType]
+      (canonicalQuotTypeAt .type fam mkName eqName ([u])) (quotTypeA .raised (.param 0)) := by
+  simp only [canonicalQuotTypeAt, quotTypeA, Quot.relType, QuotRule.level, Level.one]
   exact .pi (.sort (.param ⟨0, by simp⟩))
     (.pi (.pi (read_bound (by decide) (by decide))
       (.pi (read_bound (by decide) (by decide)) (.sort .zero)))
-      (.sort (.param ⟨0, by simp⟩)))
+      (.sort (.max (.succ .zero) (.param ⟨0, by simp⟩))))
 
 theorem reads_quotMk {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
-    {ρ : Roles E pre} {fam : Name} (mkName eqName : Name) {ηQ : Head ζ .quot} (u : Name) (hnd : ([u]).Nodup)
+    {ρ : Roles E pre} {fam : Name} (mkName eqName : Name) {ηQ : Head ζ (.quot .raised)} (u : Name) (hnd : ([u]).Nodup)
     (hQ : ρ.coord fam = some (.quotTy ηQ)) :
     Reads E .all ρ ([u]) hnd .nil (fun _ => none)
       (canonicalQuotTypeAt .ctor fam mkName eqName ([u])) (quotMkA ηQ (.param 0)) := by
@@ -287,7 +287,7 @@ theorem reads_quotMk {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
           (read_bound (by decide) (by decide)))))
 
 theorem reads_quotInd {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
-    {ρ : Roles E pre} {fam mkName : Name} (eqName : Name) {ηQ : Head ζ .quot} (u : Name) (hnd : ([u]).Nodup)
+    {ρ : Roles E pre} {fam mkName : Name} (eqName : Name) {ηQ : Head ζ (.quot .raised)} (u : Name) (hnd : ([u]).Nodup)
     (hQ : ρ.coord fam = some (.quotTy ηQ)) (hMk : ρ.coord mkName = some (.quotMk ηQ)) :
     Reads E .all ρ ([u]) hnd .nil (fun _ => none)
       (canonicalQuotTypeAt .ind fam mkName eqName ([u])) (quotIndA ηQ (.param 0)) := by
@@ -315,7 +315,7 @@ theorem reads_quotInd {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
               (read_bound (by decide) (by decide)))))))
 
 theorem reads_quotLift {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
-    {ρ : Roles E pre} {fam : Name} (mkName : Name) {eqName : Name} {ηQ : Head ζ .quot}
+    {ρ : Roles E pre} {fam : Name} (mkName : Name) {eqName : Name} {ηQ : Head ζ (.quot .raised)}
     {ηEq : Head ζ (.inductive Eq.sig)} (u v : Name) (hnd : ([u, v]).Nodup)
     (hQ : ρ.coord fam = some (.quotTy ηQ))
     (hEq : ρ.coord eqName = some (.ind ηEq ⟨0, by decide⟩)) :
@@ -354,7 +354,7 @@ theorem reads_quotLift {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
 theorem rowReadsT_new_quot {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
     {pre : punitEnv.as ⟶ E.as} {ρ : Roles E pre}
     {d : Row} {hnd : d.params.Nodup} {qk : QuotKind} {fam eqName : Name}
-    {η : Head ζ .quot} {rc : RoleCoord (ζ := ζ)}
+    {η : Head ζ (.quot .raised)} {rc : RoleCoord (ζ := ζ)}
     {ty₀ : Expr ζ d.params.length 0} {u : Level d.params.length}
     (hKind : d.kind = .quotient qk fam eqName)
     (hco : ρ.coord d.name = some rc)
@@ -384,7 +384,7 @@ theorem rowReadsT_new_quot {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
     rcases hkq with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;>
       simp [Roles.denote, hH]
   · intro _ _ hk; rw [hKind] at hk; cases hk
-  · intro _ _ _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
   · intro _ _ _ hk; rw [hKind] at hk; cases hk
   · intro _ _ _ _ _ _ _ hk; rw [hKind] at hk; cases hk
   · intro q' _ _ hk; rw [hKind] at hk; cases hk; exact ⟨η, hqRole⟩
@@ -457,7 +457,7 @@ theorem quotEqHead_spec (P : Pred) {before : List Entry} (hP : P.rows = logical 
 theorem quotFamHeadEx (P : Pred) {before : List Entry} (hP : P.rows = logical before)
     {sig : Signature} {qk : QuotKind} {rs : List Row}
     (hrows : RowsOfQuot before sig qk rs) (hne : qk ≠ .type) :
-    ∃ ηQ : Head P.ζ .quot, P.ρ.coord (quotFam hrows) = some (.quotTy ηQ) := by
+    ∃ ηQ : Head P.ζ (.quot .raised), P.ρ.coord (quotFam hrows) = some (.quotTy ηQ) := by
   obtain ⟨⟨rQ, hrQ, hnmQ, hkQ⟩, _⟩ := (quotRowsSpec hrows).2.2.2.2.2.2.2.1 hne
   have hrQP : rQ ∈ P.rows := hP ▸ hrQ
   obtain ⟨_, _, _, _, hcoQ, _, _, _, _, _, _, _, _, hqQ⟩ := P.denotes.reads rQ hrQP
@@ -466,7 +466,7 @@ theorem quotFamHeadEx (P : Pred) {before : List Entry} (hP : P.rows = logical be
 
 noncomputable def quotFamHead (P : Pred) {before : List Entry} (hP : P.rows = logical before)
     {sig : Signature} {qk : QuotKind} {rs : List Row}
-    (hrows : RowsOfQuot before sig qk rs) (hne : qk ≠ .type) : Head P.ζ .quot :=
+    (hrows : RowsOfQuot before sig qk rs) (hne : qk ≠ .type) : Head P.ζ (.quot .raised) :=
   Classical.choose (quotFamHeadEx P hP hrows hne)
 
 theorem quotFamHead_coord (P : Pred) {before : List Entry} (hP : P.rows = logical before)
@@ -564,8 +564,7 @@ private theorem extendQuot_ind_denotes (P : Pred) {before : List Entry}
   obtain ⟨fm', _, hkMk', hfm'⟩ := (P.denotes.quotName rMk hrMkP ηMk).2.1 hcoMk0
   rw [hkMk] at hkMk'; injection hkMk' with _ hfmEq _
   subst hfmEq
-  rw [hcoFam] at hfm'; injection hfm' with hηEq; injection hηEq with hηEq
-  subst hηEq
+  rw [hcoFam] at hfm'; cases Option.some.inj hfm'
   have hcoMkName : P.ρ.coord mkName = some (.quotMk ηQ) := by
     change P.ρ.coord (quotMkName hrows) = _
     rw [← hnmMk]; exact hcoMk0
@@ -646,8 +645,8 @@ private theorem extendQuot_ind_denotes (P : Pred) {before : List Entry}
               fun s c => let ⟨n, hn⟩ := hctors s c; ⟨n, by simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono n _ hn⟩,
               fun s => let ⟨n, hn⟩ := hrecrs s; ⟨n, by simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono n _ hn⟩⟩
         | quot =>
-          obtain ⟨n, hn⟩ := P.denotes.bound .quot η
-          exact ⟨n, by simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono n _ hn⟩
+          obtain ⟨hrule, n, hn⟩ := P.denotes.bound (.quot _) η
+          exact ⟨hrule, n, by simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono n _ hn⟩
       reads := by
         intro r' hr'
         rcases List.mem_append.mp hr' with h1 | h2
@@ -681,9 +680,8 @@ private theorem extendQuot_ind_denotes (P : Pred) {before : List Entry}
             fun h => by simp [ρ', Roles.addCoord, r] at h,
             fun h => by simp [ρ', Roles.addCoord, r] at h,
             fun h => by
-              simp only [ρ', Roles.addCoord, r, ↓reduceIte, Option.some.injEq,
-                RoleCoord.quotInd.injEq] at h
-              subst h
+              simp only [ρ', Roles.addCoord, r, ↓reduceIte, Option.some.injEq] at h
+              cases h
               exact ⟨fam, eqName, rfl, hcoFam'⟩⟩
       quotOne := by
         intro r₁ hr₁ r₂ hr₂ qk' fm eq₁ eq₂ hk₁ hk₂
@@ -802,8 +800,8 @@ noncomputable def extendQuot (P : Pred) {before : List Entry} (hP : P.rows = log
     (_ev : ConstCheckEv P sig none false) : Pred :=
   match qk with
   | .type =>
-    { ζ := P.ζ.snoc .quot
-      E := P.E.snoc (.quot (quotEqHead P hP hrows))
+    { ζ := P.ζ.snoc (.quot .raised)
+      E := P.E.snoc (.quot (qr := .raised) (quotEqHead P hP hrows))
       pre := P.pre.step
       wf := EnvWF.snoc P.wf (EntryWF.quot (quotEqHead_spec P hP hrows).2)
       rows := P.rows ++ rs
@@ -821,12 +819,12 @@ noncomputable def extendQuot (P : Pred) {before : List Entry} (hP : P.rows = log
         have hnotMem : sig.name ∉ P.rows.map (·.name) := by
           rw [hP]; exact hfreshName.not_mem_logical
         have hnotInd := ReservedOK.quot_not_reserved_ind hresOK ⟨.type, fam, eqName, rfl⟩
-        have hE' : EnvWF (P.E.snoc (.quot ηEq)) := EnvWF.snoc P.wf (EntryWF.quot hblkEq)
+        have hE' : EnvWF (P.E.snoc (.quot (qr := .raised) ηEq)) := EnvWF.snoc P.wf (EntryWF.quot hblkEq)
         let ρ' := P.ρ.snocQuotTy ηEq sig.name hfresh
         have hext : Roles.Extends P.ρ ρ' (Env.Prefix.step .refl) :=
           P.ρ.snocQuotTy_extends ηEq sig.name hfresh
         let r : Row := ⟨sig.name, sig.params, sig.type, .quotient .type fam eqName, false, false⟩
-        have hnewRow : RowReadsT (P.E.snoc (.quot ηEq)) ρ' r := by
+        have hnewRow : RowReadsT (P.E.snoc (.quot (qr := .raised) ηEq)) ρ' r := by
           cases hps : sig.params with
           | nil => simp [hps, quotArity] at hlen
           | cons u rest =>
@@ -843,17 +841,17 @@ noncomputable def extendQuot (P : Pred) {before : List Entry} (hP : P.rows = log
                 (by simp [ρ', Roles.snocQuotTy])
                 ⟨fun _ => rfl, fun h => (by cases h), fun h => (by cases h), fun h => (by cases h)⟩
                 ⟨.type, .inl ⟨rfl, rfl⟩⟩ (reads_quotType sig.name mkName eqName u (hps ▸ hnd))
-                (quotTypeA_typed (.param 0)) ?_
+                (quotTypeA_typed .raised (.param 0)) ?_
               intro ℓ ls hls kq hkq
               rcases hkq with ⟨_, rfl⟩ | ⟨h, _⟩ | ⟨h, _⟩ | ⟨h, _⟩
-              · refine quotHeadTy (E := P.E.snoc (.quot ηEq)) (η := .here) (kq := .type)
+              · refine quotHeadTy (E := P.E.snoc (.quot (qr := .raised) ηEq)) (η := .here) (kq := .type)
                   (Hs₀ := quotTySpec .here (.param 0)) rfl
-                  (IsType.typeEq ⟨_, quotTypeA_typed (.param 0)⟩) ls hls
+                  (IsType.typeEq ⟨_, quotTypeA_typed .raised (.param 0)⟩) ls hls
               · cases h
               · cases h
               · cases h
-        change RowsDenote (P.E.snoc (.quot ηEq)) ρ' (P.rows ++ rs)
-        refine hrs.symm ▸ (?_ : RowsDenote (P.E.snoc (.quot ηEq)) ρ' (P.rows ++ ([r])))
+        change RowsDenote (P.E.snoc (.quot (qr := .raised) ηEq)) ρ' (P.rows ++ rs)
+        refine hrs.symm ▸ (?_ : RowsDenote (P.E.snoc (.quot (qr := .raised) ηEq)) ρ' (P.rows ++ ([r])))
         exact {
             nodup := by
               rw [List.map_append, List.nodup_append]
@@ -884,7 +882,7 @@ noncomputable def extendQuot (P : Pred) {before : List Entry} (hP : P.rows = log
             bound := by
               intro sig' η
               cases η with
-              | here => exact ⟨sig.name, by simp [ρ', Roles.snocQuotTy]⟩
+              | here => exact ⟨rfl, sig.name, by simp [ρ', Roles.snocQuotTy]⟩
               | there η₀ =>
                 cases sig' with
                 | const ck' nl' =>
@@ -893,9 +891,9 @@ noncomputable def extendQuot (P : Pred) {before : List Entry} (hP : P.rows = log
                 | «inductive» ι =>
                   have h0 := P.denotes.bound (.inductive ι) η₀
                   simp only [RolesBound] at h0 ⊢
-                  have hpos : (Head.there η₀ : Head (P.ζ.snoc .quot) (.inductive ι)).position = η₀.position := rfl
+                  have hpos : (Head.there η₀ : Head (P.ζ.snoc (.quot .raised)) (.inductive ι)).position = η₀.position := rfl
                   have hseedPos : ((Head.here : Head punitSigs (.inductive PUnit.sig)).map
-                      (Env.Prefix.step P.pre (entry := .quot ηEq)).sigs).position =
+                      (Env.Prefix.step P.pre (entry := .quot (qr := .raised) ηEq)).sigs).position =
                       ((Head.here : Head punitSigs (.inductive PUnit.sig)).map P.pre.sigs).position := rfl
                   rw [hpos, hseedPos]
                   split at h0 <;> rename_i hs
@@ -909,8 +907,8 @@ noncomputable def extendQuot (P : Pred) {before : List Entry} (hP : P.rows = log
                       fun s c => let ⟨n, hn⟩ := hctors s c; ⟨n, hext.coord_mono n _ hn⟩,
                       fun s => let ⟨n, hn⟩ := hrecrs s; ⟨n, hext.coord_mono n _ hn⟩⟩
                 | quot =>
-                  obtain ⟨n, hn⟩ := P.denotes.bound .quot η₀
-                  exact ⟨n, hext.coord_mono n _ hn⟩
+                  obtain ⟨hrule, n, hn⟩ := P.denotes.bound (.quot _) η₀
+                  exact ⟨hrule, n, hext.coord_mono n _ hn⟩
             reads := by
               intro r' hr'
               rcases List.mem_append.mp hr' with h1 | h2
@@ -942,14 +940,13 @@ noncomputable def extendQuot (P : Pred) {before : List Entry} (hP : P.rows = log
                   refine ⟨fun h => ?_, fun h => ?_, fun h => ?_, fun h => ?_⟩ <;>
                     (simp only [ρ', Roles.snocQuotTy, hne, ↓reduceIte, Option.map_eq_some_iff] at h;
                      obtain ⟨rc₀, _, hmap⟩ := h;
-                     cases rc₀ <;> simp [RoleCoord.map, Head.map] at hmap)
+                     cases rc₀ <;> simp only [RoleCoord.map, Head.map] at hmap <;> cases hmap)
                 | there η₀ =>
                   have hq := P.denotes.quotName r' h1 η₀
                   refine ⟨fun h => ?_, fun h => ?_, fun h => ?_, fun h => ?_⟩ <;>
                     (simp only [ρ', Roles.snocQuotTy, hne, ↓reduceIte, Option.map_eq_some_iff] at h;
                      obtain ⟨rc₀, hrc₀, hmap⟩ := h;
-                     cases rc₀ <;> simp [RoleCoord.map, Head.map] at hmap;
-                     subst hmap)
+                     cases rc₀ <;> simp only [RoleCoord.map, Head.map] at hmap <;> cases hmap)
                   · exact hq.1 hrc₀
                   · obtain ⟨fm, eqn, hk, hfm⟩ := hq.2.1 hrc₀
                     exact ⟨fm, eqn, hk, hext.coord_mono fm _ hfm⟩
@@ -993,25 +990,23 @@ noncomputable def extendQuot (P : Pred) {before : List Entry} (hP : P.rows = log
                 | here =>
                   simp only [ρ', Roles.snocQuotTy, hneQ, ↓reduceIte, Option.map_eq_some_iff] at hcoQ
                   obtain ⟨rc₀, _, hmap⟩ := hcoQ
-                  cases rc₀ <;> simp [RoleCoord.map, Head.map] at hmap
+                  cases rc₀ <;> simp only [RoleCoord.map, Head.map] at hmap <;> cases hmap
                 | there ηQ₀ =>
                   simp only [ρ', Roles.snocQuotTy, hneQ, ↓reduceIte, Option.map_eq_some_iff] at hcoQ
                   obtain ⟨rcQ₀, hrcQ₀, hmapQ⟩ := hcoQ
-                  cases rcQ₀ <;> simp [RoleCoord.map, Head.map] at hmapQ
-                  subst hmapQ
+                  obtain rfl := roleCoord_map_step_inj (rc₂ := .quotTy ηQ₀) hmapQ
                   have hcoEq₀ := P.denotes.quotEq r' h1 fm eqN _ hk' hrcQ₀
                   have hcoEq₁ := hext.coord_mono eqN _ hcoEq₀
                   simp only [Env.get]
-                  cases hget : P.E.get _ with
+                  cases hget : P.E.get ηQ₀ with
                   | quot η' =>
                     simp only [hget, Metalean.Entry.eqHead] at hcoEq₁
                     simpa [RoleCoord.map, Env.Prefix.sigs, Metalean.Entry.map, Metalean.Entry.eqHead, Head.map] using hcoEq₁
               · simp only [List.mem_singleton] at h1; subst h1
                 simp only [r, Kind.quotient.injEq] at hk'
                 obtain ⟨_, rfl, rfl⟩ := hk'
-                simp only [ρ', Roles.snocQuotTy, r, ↓reduceIte, Option.some.injEq,
-                  RoleCoord.quotTy.injEq] at hcoQ
-                subst hcoQ
+                simp only [ρ', Roles.snocQuotTy, r, ↓reduceIte, Option.some.injEq] at hcoQ
+                cases hcoQ
                 have hcoEq₁ := hext.coord_mono eqName _ hcoEq
                 simpa [RoleCoord.map, Env.Prefix.sigs, Env.get, Metalean.Entry.map, Metalean.Entry.eqHead, Head.map, ηEq] using hcoEq₁
             canonicalEq := by
@@ -1030,7 +1025,7 @@ noncomputable def extendQuot (P : Pred) {before : List Entry} (hP : P.rows = log
                 ⟨rEq, rRefl, hrEq₀, hrRefl₀, hnmEq, hlenEq, ⟨rec_, refl_, res_, idx_, hkEq⟩,
                   hlenRefl, hkRefl, htyEq, htyRefl⟩
               refine ⟨ηE.map (.step .refl), hext.coord_mono eqN _ hcoE, ?_⟩
-              have hbm := block_map (Env.Prefix.step (E₁ := P.E) (entry := .quot ηEq) .refl) ηE
+              have hbm := block_map (Env.Prefix.step (E₁ := P.E) (entry := .quot (qr := .raised) ηEq) .refl) ηE
               simpa [Env.Prefix.sigs, hblk, Eq.block_map] using hbm
             reserved := {
               nat := fun hmem => by
@@ -1039,8 +1034,8 @@ noncomputable def extendQuot (P : Pred) {before : List Entry} (hP : P.rows = log
                 · obtain ⟨natT, zeroT, succT, hN, hZ, hS, hZt, hSt⟩ := P.denotes.reserved.nat h1
                   exact ⟨natT.map (.step .refl), zeroT.map (.step .refl), succT.map (.step .refl),
                     Roles.head_map hext hN, Roles.head_map hext hZ, Roles.head_map hext hS,
-                    by simpa [Env.Prefix.sigs] using hZt.map (Env.Prefix.step (E₁ := P.E) (entry := .quot ηEq) .refl),
-                    by simpa [Env.Prefix.sigs, Expr.map_wk] using hSt.map (Env.Prefix.step (E₁ := P.E) (entry := .quot ηEq) .refl)⟩
+                    by simpa [Env.Prefix.sigs] using hZt.map (Env.Prefix.step (E₁ := P.E) (entry := .quot (qr := .raised) ηEq) .refl),
+                    by simpa [Env.Prefix.sigs, Expr.map_wk] using hSt.map (Env.Prefix.step (E₁ := P.E) (entry := .quot (qr := .raised) ηEq) .refl)⟩
                 · simp only [List.map_cons, List.map_nil, List.mem_singleton] at h2
                   exact absurd h2.symm hnotInd.1
               zero := fun hmem => by
@@ -1063,8 +1058,8 @@ noncomputable def extendQuot (P : Pred) {before : List Entry} (hP : P.rows = log
                 · obtain ⟨bT, bt, bf, hB, hT, hF, hTt, hFt⟩ := P.denotes.reserved.bool h1
                   exact ⟨bT.map (.step .refl), bt.map (.step .refl), bf.map (.step .refl),
                     Roles.head_map hext hB, Roles.head_map hext hT, Roles.head_map hext hF,
-                    by simpa [Env.Prefix.sigs] using hTt.map (Env.Prefix.step (E₁ := P.E) (entry := .quot ηEq) .refl),
-                    by simpa [Env.Prefix.sigs] using hFt.map (Env.Prefix.step (E₁ := P.E) (entry := .quot ηEq) .refl)⟩
+                    by simpa [Env.Prefix.sigs] using hTt.map (Env.Prefix.step (E₁ := P.E) (entry := .quot (qr := .raised) ηEq) .refl),
+                    by simpa [Env.Prefix.sigs] using hFt.map (Env.Prefix.step (E₁ := P.E) (entry := .quot (qr := .raised) ηEq) .refl)⟩
                 · simp only [List.map_cons, List.map_nil, List.mem_singleton] at h2
                   exact absurd h2.symm hnotInd.2.2.2.1
               eq := fun rc hco => by
@@ -1073,7 +1068,7 @@ noncomputable def extendQuot (P : Pred) {before : List Entry} (hP : P.rows = log
                 obtain ⟨rc₀, hrc₀, rfl⟩ := hco
                 obtain ⟨ηE, rfl, hblk⟩ := P.denotes.reserved.eq rc₀ hrc₀
                 refine ⟨ηE.map (.step .refl), rfl, ?_⟩
-                have hbm := block_map (Env.Prefix.step (E₁ := P.E) (entry := .quot ηEq) .refl) ηE
+                have hbm := block_map (Env.Prefix.step (E₁ := P.E) (entry := .quot (qr := .raised) ηEq) .refl) ηE
                 simpa [Env.Prefix.sigs, hblk, Eq.block_map] using hbm
               iff := fun rc hco => by
                 have hne : (`Iff : Name) ≠ sig.name := hnotInd.2.2.2.2.2.2.2.1.symm
@@ -1081,7 +1076,7 @@ noncomputable def extendQuot (P : Pred) {before : List Entry} (hP : P.rows = log
                 obtain ⟨rc₀, hrc₀, rfl⟩ := hco
                 obtain ⟨ηIff, rfl, hblk⟩ := P.denotes.reserved.iff rc₀ hrc₀
                 refine ⟨ηIff.map (.step .refl), rfl, ?_⟩
-                have hbm := block_map (Env.Prefix.step (E₁ := P.E) (entry := .quot ηEq) .refl) ηIff
+                have hbm := block_map (Env.Prefix.step (E₁ := P.E) (entry := .quot (qr := .raised) ηEq) .refl) ηIff
                 simpa [Env.Prefix.sigs, hblk, Iff.block_map] using hbm
               nonempty := fun rc hco => by
                 have hne : (`Nonempty : Name) ≠ sig.name := hnotInd.2.2.2.2.2.2.2.2.symm
@@ -1089,7 +1084,7 @@ noncomputable def extendQuot (P : Pred) {before : List Entry} (hP : P.rows = log
                 obtain ⟨rc₀, hrc₀, rfl⟩ := hco
                 obtain ⟨ηNe, rfl, hblk⟩ := P.denotes.reserved.nonempty rc₀ hrc₀
                 refine ⟨ηNe.map (.step .refl), rfl, ?_⟩
-                have hbm := block_map (Env.Prefix.step (E₁ := P.E) (entry := .quot ηEq) .refl) ηNe
+                have hbm := block_map (Env.Prefix.step (E₁ := P.E) (entry := .quot (qr := .raised) ηEq) .refl) ηNe
                 simpa [Env.Prefix.sigs, hblk, Nonempty.block_map] using hbm
               quot := fun rc hco => by
                 by_cases hne : (`Quot : Name) = sig.name
@@ -1116,11 +1111,11 @@ noncomputable def extendQuot (P : Pred) {before : List Entry} (hP : P.rows = log
               refine ⟨r₀, List.mem_append_left _ hr₀, hk₀, hext.coord_mono r₀.name _ hco₀,
                 hnd₀, hlen₀, ?_⟩
               have hcast : ∀ {n : Nat} (hn : n = ℓ) (e : Expr P.ζ ℓ 0),
-                  (hn.symm ▸ e.map (Env.Prefix.step (E₁ := P.E) (entry := .quot ηEq) .refl).sigs : Expr (P.ζ.snoc _) n 0) =
-                  (hn.symm ▸ e : Expr P.ζ n 0).map (Env.Prefix.step (E₁ := P.E) (entry := .quot ηEq) .refl).sigs := by
+                  (hn.symm ▸ e.map (Env.Prefix.step (E₁ := P.E) (entry := .quot (qr := .raised) ηEq) .refl).sigs : Expr (P.ζ.snoc _) n 0) =
+                  (hn.symm ▸ e : Expr P.ζ n 0).map (Env.Prefix.step (E₁ := P.E) (entry := .quot (qr := .raised) ηEq) .refl).sigs := by
                 intro n hn e; subst hn; rfl
-              have hget : ((P.E.snoc (.quot ηEq)).get (.there η₀)).constType =
-                  (P.E.get η₀).constType.map (Env.Prefix.step (E₁ := P.E) (entry := .quot ηEq) .refl).sigs := by
+              have hget : ((P.E.snoc (.quot (qr := .raised) ηEq)).get (.there η₀)).constType =
+                  (P.E.get η₀).constType.map (Env.Prefix.step (E₁ := P.E) (entry := .quot (qr := .raised) ηEq) .refl).sigs := by
                 cases hg : P.E.get η₀ with
                 | «axiom» ty => simp [Env.get, hg, Metalean.Entry.map, Metalean.Entry.constType, Env.Prefix.sigs]
               rw [hget, hcast hlen₀]
@@ -1221,8 +1216,8 @@ noncomputable def extendQuot (P : Pred) {before : List Entry} (hP : P.rows = log
                     fun s c => let ⟨n, hn⟩ := hctors s c; ⟨n, by simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono n _ hn⟩,
                     fun s => let ⟨n, hn⟩ := hrecrs s; ⟨n, by simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono n _ hn⟩⟩
               | quot =>
-                obtain ⟨n, hn⟩ := P.denotes.bound .quot η
-                exact ⟨n, by simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono n _ hn⟩
+                obtain ⟨hrule, n, hn⟩ := P.denotes.bound (.quot _) η
+                exact ⟨hrule, n, by simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono n _ hn⟩
             reads := by
               intro r' hr'
               rcases List.mem_append.mp hr' with h1 | h2
@@ -1254,9 +1249,8 @@ noncomputable def extendQuot (P : Pred) {before : List Entry} (hP : P.rows = log
               · simp only [List.mem_singleton] at h2; subst h2
                 refine ⟨fun h => by simp [ρ', Roles.addCoord, r] at h,
                   fun h => by
-                    simp only [ρ', Roles.addCoord, r, ↓reduceIte, Option.some.injEq,
-                      RoleCoord.quotMk.injEq] at h
-                    subst h
+                    simp only [ρ', Roles.addCoord, r, ↓reduceIte, Option.some.injEq] at h
+                    cases h
                     exact ⟨fam, eqName, rfl, hcoFam'⟩,
                   fun h => by simp [ρ', Roles.addCoord, r] at h,
                   fun h => by simp [ρ', Roles.addCoord, r] at h⟩
@@ -1473,8 +1467,8 @@ noncomputable def extendQuot (P : Pred) {before : List Entry} (hP : P.rows = log
                       fun s c => let ⟨n, hn⟩ := hctors s c; ⟨n, by simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono n _ hn⟩,
                       fun s => let ⟨n, hn⟩ := hrecrs s; ⟨n, by simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono n _ hn⟩⟩
                 | quot =>
-                  obtain ⟨n, hn⟩ := P.denotes.bound .quot η
-                  exact ⟨n, by simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono n _ hn⟩
+                  obtain ⟨hrule, n, hn⟩ := P.denotes.bound (.quot _) η
+                  exact ⟨hrule, n, by simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono n _ hn⟩
               reads := by
                 intro r' hr'
                 rcases List.mem_append.mp hr' with h1 | h2
@@ -1511,9 +1505,8 @@ noncomputable def extendQuot (P : Pred) {before : List Entry} (hP : P.rows = log
                   refine ⟨fun h => by simp [ρ', Roles.addCoord, r] at h,
                     fun h => by simp [ρ', Roles.addCoord, r] at h,
                     fun h => by
-                      simp only [ρ', Roles.addCoord, r, ↓reduceIte, Option.some.injEq,
-                        RoleCoord.quotLift.injEq] at h
-                      subst h
+                      simp only [ρ', Roles.addCoord, r, ↓reduceIte, Option.some.injEq] at h
+                      cases h
                       exact ⟨fam, eqName, rfl, hcoFam'⟩,
                     fun h => by simp [ρ', Roles.addCoord, r] at h⟩
               quotOne := by
@@ -1645,12 +1638,12 @@ theorem extendQuot_rows (P : Pred) {before : List Entry} (hP : P.rows = logical 
 theorem extendQuot_type_ζ (P : Pred) {before : List Entry} (hP : P.rows = logical before)
     {sig : Signature} {rs : List Row}
     (hrows : RowsOfQuot before sig .type rs) (ev : ConstCheckEv P sig none false) :
-    (extendQuot P hP hrows ev).ζ = P.ζ.snoc .quot := rfl
+    (extendQuot P hP hrows ev).ζ = P.ζ.snoc (.quot .raised) := rfl
 
 theorem extendQuot_type_E (P : Pred) {before : List Entry} (hP : P.rows = logical before)
     {sig : Signature} {rs : List Row}
     (hrows : RowsOfQuot before sig .type rs) (ev : ConstCheckEv P sig none false) :
-    (extendQuot P hP hrows ev).E = P.E.snoc (.quot (quotEqHead P hP hrows)) := rfl
+    (extendQuot P hP hrows ev).E = P.E.snoc (.quot (qr := .raised) (quotEqHead P hP hrows)) := rfl
 
 theorem extendQuot_type_pre (P : Pred) {before : List Entry} (hP : P.rows = logical before)
     {sig : Signature} {rs : List Row}

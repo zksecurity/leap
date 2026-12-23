@@ -93,6 +93,11 @@ theorem reads_unique_defeq_gen {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
     | strLit hl₂ =>
       rw [hl₁] at hl₂; cases hl₂
       simpa [Expr.wkClosed_subst] using hty
+  | byteArrayLit hl₁ =>
+    cases h2 with
+    | byteArrayLit hl₂ =>
+      rw [hl₁] at hl₂; cases hl₂
+      simpa [Expr.wkClosed_subst] using hty
   | app _ _ ihf iha =>
     cases h2 with
     | app hf2 ha2 =>
@@ -367,11 +372,12 @@ theorem toClosedDExpr_close_eq (priv : Nat → Name) :
     rw [ihs hds]; rfl
   | natLit k => intro d h; cases h; rfl
   | strLit s => intro d h; cases h; rfl
+  | byteArrayLit s => intro d h; cases h; rfl
 
 theorem term_toOpen_close (priv : Nat → Name) (t : Term) :
     OpenTerm.close priv t.toOpen = t := by
   induction t with
-  | bound _ | free _ | sort _ | const _ _ | natLit _ | strLit _ => rfl
+  | bound _ | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => rfl
   | app _ _ ih1 ih2 => exact congrArg₂ Term.app ih1 ih2
   | lam _ _ ih1 ih2 => exact congrArg₂ Term.lam ih1 ih2
   | pi _ _ ih1 ih2 => exact congrArg₂ Term.pi ih1 ih2
@@ -465,7 +471,7 @@ theorem reads_peelPis {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ}
             rw [show Fin.cast rfl = Ren.id from rfl, Expr.rename_id]
             exact hr
           exact hcast (show n + 1 + k = n + (k + 1) by omega) (Γ.snoc A' ++ Δ') bodyE' hbodyRd
-    | bound _ | sort _ | const _ _ | app _ _ | lam _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ =>
+    | bound _ | sort _ | const _ _ | app _ _ | lam _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
       cases hpeel
 
 /-! ### 3. Level Copy (`univCopy_denotes`, `Reads.copyLevels`) -/
@@ -930,7 +936,7 @@ private theorem recrHeadSpecWithPerm_instL_rt {ζ : Sigs} (E : Env ζ) {ι : Ind
     rfl
   · exact Inductive.motiveResult_instL ls' _ _ _
 
-private theorem quotHeadSpec_instL_rt {ζ : Sigs} (E : Env ζ) (η : Head ζ .quot)
+private theorem quotHeadSpec_instL_rt {ζ : Sigs} (E : Env ζ) {qr : QuotRule} (η : Head ζ (.quot qr))
     (kq : KQuotKind) {ℓ ℓ' : Nat} (us : List (Level ℓ)) (ls' : Param ℓ → Level ℓ')
     {Hs : HeadSpec ζ ℓ} (h : quotHeadSpec E η kq us = some Hs) :
     quotHeadSpec E η kq (us.map (·{ls'})) = some (Hs.instL ls') := by
@@ -1081,6 +1087,35 @@ theorem roles_litL_instL {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
       ofN{ls'}, roles_head_instL ρ ls' hofN, n{ls'}, roles_litN_instL ρ ls' c.toNat hn,
       tl{ls'}, roles_litL_instL ρ ls' cs htl, rfl⟩
 
+theorem roles_litU8List_instL {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
+    (ρ : Roles E pre) {ℓ ℓ' : Nat} (ls' : Param ℓ → Level ℓ') :
+    ∀ (cs : List UInt8) {t : Expr ζ ℓ 0}, ρ.litU8List cs = some t → ρ.litU8List cs = some t{ls'}
+  | [], _, h => by
+    simp only [Roles.litU8List, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h ⊢
+    obtain ⟨nil_, hnil, ch, hch, rfl⟩ := h
+    have hnil' : ρ.head `List.nil ([Level.zero]) = some nil_{ls'} := by
+      simpa using roles_head_instL ρ ls' hnil
+    exact ⟨nil_{ls'}, hnil', ch{ls'}, roles_head_instL ρ ls' hch, rfl⟩
+  | c :: cs, _, h => by
+    simp only [Roles.litU8List, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h ⊢
+    obtain ⟨cons_, hcons, ch, hch, ofN, hofN, n, hn, tl, htl, rfl⟩ := h
+    have hcons' : ρ.head `List.cons ([Level.zero]) = some cons_{ls'} := by
+      simpa using roles_head_instL ρ ls' hcons
+    exact ⟨cons_{ls'}, hcons', ch{ls'}, roles_head_instL ρ ls' hch,
+      ofN{ls'}, roles_head_instL ρ ls' hofN, n{ls'}, roles_litN_instL ρ ls' c.toNat hn,
+      tl{ls'}, roles_litU8List_instL ρ ls' cs htl, rfl⟩
+
+theorem roles_litB_instL {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
+    (ρ : Roles E pre) {ℓ ℓ' : Nat} (ls' : Param ℓ → Level ℓ')
+    {s : List UInt8} {t : Expr ζ ℓ 0} (h : ρ.litB s = some t) :
+    ρ.litB s = some t{ls'} := by
+  simp only [Roles.litB, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h ⊢
+  obtain ⟨ba, hba, arr, harr, u8, hu8, l, hl, rfl⟩ := h
+  have harr' : ρ.head `Array.mk ([Level.zero]) = some arr{ls'} := by
+    simpa using roles_head_instL ρ ls' harr
+  exact ⟨ba{ls'}, roles_head_instL ρ ls' hba, arr{ls'}, harr', u8{ls'},
+    roles_head_instL ρ ls' hu8, l{ls'}, roles_litU8List_instL ρ ls' s hl, rfl⟩
+
 theorem roles_litS_instL {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
     (ρ : Roles E pre) {ℓ ℓ' : Nat} (ls' : Param ℓ → Level ℓ')
     {s : String} {t : Expr ζ ℓ 0} (h : ρ.litS s = some t) :
@@ -1169,6 +1204,12 @@ theorem reads_copyLevels {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as} {
     | strLit hl =>
       rw [Expr.instL_wkClosed]
       exact .strLit (roles_litS_instL ρ us hl)
+  | byteArrayLit s =>
+    intro d' e hc hrd
+    cases hc; cases hrd with
+    | byteArrayLit hl =>
+      rw [Expr.instL_wkClosed]
+      exact .byteArrayLit (roles_litB_instL ρ us hl)
   | proj o i s ihs =>
     intro d' e hc hrd
     simp only [DExpr.copyLevels, Option.map_eq_some_iff] at hc
@@ -1378,6 +1419,12 @@ theorem reads_lift_dexpr {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
     | strLit hl =>
       rw [Expr.wkClosed_rename]
       exact .strLit hl
+  | byteArrayLit s =>
+    intro _ _ _ _ _ _ _ _ _ _ _ _ hrd _
+    cases hrd with
+    | byteArrayLit hl =>
+      rw [Expr.wkClosed_rename]
+      exact .byteArrayLit hl
   | app f arg ihf iha =>
     intro a depth inner m₁ m₂ Ξ₁ Ξ₂ τ e T hΓ₁ hsub hrd hty
     cases hrd with
@@ -1593,6 +1640,12 @@ theorem reads_instTerms {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
     | strLit hl =>
       rw [Expr.wkClosed_subst]
       exact .strLit hl
+  | byteArrayLit s =>
+    intro _ _ _ _ _ _ _ _ _ _ _ _ hrd _
+    cases hrd with
+    | byteArrayLit hl =>
+      rw [Expr.wkClosed_subst]
+      exact .byteArrayLit hl
   | app f arg ihf iha =>
     intro depth m₁ m₂ Ξ₁ Ξ₂ τ τ_base e T hΓ₁ hsub hbase hrd hty
     cases hrd with
@@ -2058,6 +2111,15 @@ def charListUsedNames : List Char → List Name
   | [] => [`List.nil, `Char]
   | c :: cs => [`List.cons, `Char, `Char.ofNat] ++ natLitUsedNames c.toNat ++ charListUsedNames cs
 
+/-- Exact head names consulted by `Roles.litU8List cs`. -/
+def byteListUsedNames : List UInt8 → List Name
+  | [] => [`List.nil, `UInt8]
+  | c :: cs => [`List.cons, `UInt8, `UInt8.ofNat] ++ natLitUsedNames c.toNat ++ byteListUsedNames cs
+
+/-- Exact head names consulted by `Roles.litB bs`. -/
+def byteArrayLitUsedNames (bs : List UInt8) : List Name :=
+  `ByteArray.mk :: `Array.mk :: `UInt8 :: byteListUsedNames bs
+
 /-- Exact head names consulted by `Roles.litS s`. -/
 def strLitUsedNames (s : String) : List Name :=
   `String.ofList :: charListUsedNames s.toList
@@ -2079,6 +2141,30 @@ theorem charListUsedNames_sub : ∀ (cs : List Char) (n : Name), n ∈ charListU
       rcases h1 with rfl | rfl | rfl <;> simp
     · exact charListUsedNames_sub cs n htl
 
+theorem byteListUsedNames_sub : ∀ (cs : List UInt8) (n : Name), n ∈ byteListUsedNames cs → n ∈ byteArrayLiteralNames
+  | [], n, h => by simp [byteListUsedNames, byteArrayLiteralNames] at h ⊢; rcases h with rfl | rfl <;> simp
+  | c :: cs, n, h => by
+    simp only [byteListUsedNames, List.mem_append, List.mem_cons] at h
+    rcases h with ((rfl | rfl | rfl | h) | hnat) | htl
+    · simp [byteArrayLiteralNames]
+    · simp [byteArrayLiteralNames]
+    · simp [byteArrayLiteralNames]
+    · cases h
+    · have h1 := natLitUsedNames_sub c.toNat n hnat
+      simp [natLiteralNames, byteArrayLiteralNames] at h1 ⊢
+      rcases h1 with rfl | rfl | rfl <;> simp
+    · exact byteListUsedNames_sub cs n htl
+
+theorem byteArrayLitUsedNames_sub (bs : List UInt8) :
+    ∀ n ∈ byteArrayLitUsedNames bs, n ∈ byteArrayLiteralNames := by
+  intro n h
+  simp only [byteArrayLitUsedNames, List.mem_cons] at h
+  rcases h with rfl | rfl | rfl | htl
+  · simp [byteArrayLiteralNames]
+  · simp [byteArrayLiteralNames]
+  · simp [byteArrayLiteralNames]
+  · exact byteListUsedNames_sub bs n htl
+
 theorem strLitUsedNames_sub (s : String) : ∀ n ∈ strLitUsedNames s, n ∈ stringLiteralNames := by
   intro n h
   rcases List.mem_cons.mp h with rfl | htl
@@ -2096,11 +2182,12 @@ def Term.AvoidsNames (banned : Name → Prop) : Term → Prop
   | .proj o _ s => ¬ banned o ∧ s.AvoidsNames banned
   | .natLit k => ∀ n ∈ natLitUsedNames k, ¬ banned n
   | .strLit s => ∀ n ∈ strLitUsedNames s, ¬ banned n
+  | .byteArrayLit s => ∀ n ∈ byteArrayLitUsedNames s, ¬ banned n
 
 /-- Bound-variable closure at depth `d`: every `.bound i` under `d` enclosing binders satisfies `i < d`. -/
 def Term.ClosedAt : Nat → Term → Prop
   | d, .bound i => i < d
-  | _, .free _ | _, .sort _ | _, .const _ _ | _, .natLit _ | _, .strLit _ => True
+  | _, .free _ | _, .sort _ | _, .const _ _ | _, .natLit _ | _, .strLit _ | _, .byteArrayLit _ => True
   | d, .app f a => f.ClosedAt d ∧ a.ClosedAt d
   | d, .lam ty b | d, .pi ty b => ty.ClosedAt d ∧ b.ClosedAt (d + 1)
   | d, .letE ty v b => ty.ClosedAt d ∧ v.ClosedAt d ∧ b.ClosedAt (d + 1)
@@ -2109,7 +2196,7 @@ def Term.ClosedAt : Nat → Term → Prop
 /-- Every `.free x` occurring in `t` satisfies `P x`. -/
 def Term.FreeOK (P : Nat → Prop) : Term → Prop
   | .free x => P x
-  | .bound _ | .sort _ | .const _ _ | .natLit _ | .strLit _ => True
+  | .bound _ | .sort _ | .const _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => True
   | .app f a => f.FreeOK P ∧ a.FreeOK P
   | .lam ty b | .pi ty b => ty.FreeOK P ∧ b.FreeOK P
   | .letE ty v b => ty.FreeOK P ∧ v.FreeOK P ∧ b.FreeOK P
@@ -2301,6 +2388,51 @@ theorem axRoles_litL_reflect {ζ₀ : Sigs} {E₀ : Env ζ₀} {ℓ₀ k ℓ : N
     obtain ⟨tl₀, htl₀, rfl⟩ := axRoles_litL_reflect cs htlNe htl
     exact ⟨.app (.app (.app cons₀ ch₀) (.app ofN₀ n₀)) tl₀,
       by simp [Roles.litL, hcons₀, hch₀, hofN₀, hn₀, htl₀], rfl⟩
+
+theorem axRoles_litU8List_reflect {ζ₀ : Sigs} {E₀ : Env ζ₀} {ℓ₀ k ℓ : Nat}
+    {pre : Env.Prefix punitEnv E₀} {ρ : Roles E₀ pre} {A : Fin k → Expr ζ₀ ℓ₀ 0}
+    {names : Fin k → Name} {hinj : Function.Injective names} {hfresh : ∀ j, ρ.coord (names j) = none} :
+    ∀ (cs : List UInt8) {t : Expr (famAxSigs ζ₀ ℓ₀ k) ℓ 0},
+      (∀ n ∈ byteListUsedNames cs, ∀ j : Fin k, n ≠ names j) →
+      (axRoles ρ A names hinj hfresh k (Nat.le_refl k)).litU8List cs = some t →
+      ∃ t₀ : Expr ζ₀ ℓ 0, ρ.litU8List cs = some t₀ ∧ t = t₀.map (famAxPrefix ζ₀ ℓ₀ k)
+  | [], _, hne, h => by
+    simp only [Roles.litU8List, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
+    obtain ⟨nil_, hnil, ch, hch, rfl⟩ := h
+    obtain ⟨nil₀, hnil₀, rfl⟩ := axRoles_head_reflect (hne `List.nil (by simp [byteListUsedNames])) hnil
+    obtain ⟨ch₀, hch₀, rfl⟩ := axRoles_head_reflect (hne `UInt8 (by simp [byteListUsedNames])) hch
+    exact ⟨.app nil₀ ch₀, by simp [Roles.litU8List, hnil₀, hch₀], rfl⟩
+  | c :: cs, _, hne, h => by
+    simp only [Roles.litU8List, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
+    obtain ⟨cons_, hcons, ch, hch, ofN, hofN, n, hn, tl, htl, rfl⟩ := h
+    obtain ⟨cons₀, hcons₀, rfl⟩ := axRoles_head_reflect (hne `List.cons (by simp [byteListUsedNames])) hcons
+    obtain ⟨ch₀, hch₀, rfl⟩ := axRoles_head_reflect (hne `UInt8 (by simp [byteListUsedNames])) hch
+    obtain ⟨ofN₀, hofN₀, rfl⟩ := axRoles_head_reflect (hne `UInt8.ofNat (by simp [byteListUsedNames])) hofN
+    have hnat : ∀ nm ∈ natLitUsedNames c.toNat, ∀ j : Fin k, nm ≠ names j := fun nm hnm =>
+      hne nm (by simp [byteListUsedNames, hnm])
+    have htlNe : ∀ nm ∈ byteListUsedNames cs, ∀ j : Fin k, nm ≠ names j := fun nm hnm =>
+      hne nm (by simp [byteListUsedNames, hnm])
+    obtain ⟨n₀, hn₀, rfl⟩ := axRoles_litN_reflect c.toNat hnat hn
+    obtain ⟨tl₀, htl₀, rfl⟩ := axRoles_litU8List_reflect cs htlNe htl
+    exact ⟨.app (.app (.app cons₀ ch₀) (.app ofN₀ n₀)) tl₀,
+      by simp [Roles.litU8List, hcons₀, hch₀, hofN₀, hn₀, htl₀], rfl⟩
+
+theorem axRoles_litB_reflect {ζ₀ : Sigs} {E₀ : Env ζ₀} {ℓ₀ k ℓ : Nat}
+    {pre : Env.Prefix punitEnv E₀} {ρ : Roles E₀ pre} {A : Fin k → Expr ζ₀ ℓ₀ 0}
+    {names : Fin k → Name} {hinj : Function.Injective names} {hfresh : ∀ j, ρ.coord (names j) = none}
+    {s : List UInt8} {t : Expr (famAxSigs ζ₀ ℓ₀ k) ℓ 0}
+    (hne : ∀ n ∈ byteArrayLitUsedNames s, ∀ j : Fin k, n ≠ names j)
+    (h : (axRoles ρ A names hinj hfresh k (Nat.le_refl k)).litB s = some t) :
+    ∃ t₀ : Expr ζ₀ ℓ 0, ρ.litB s = some t₀ ∧ t = t₀.map (famAxPrefix ζ₀ ℓ₀ k) := by
+  simp only [Roles.litB, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
+  obtain ⟨ba, hba, arr, harr, u8, hu8, l, hl, rfl⟩ := h
+  obtain ⟨ba₀, hba₀, rfl⟩ := axRoles_head_reflect (hne `ByteArray.mk (by simp [byteArrayLitUsedNames])) hba
+  obtain ⟨arr₀, harr₀, rfl⟩ := axRoles_head_reflect (hne `Array.mk (by simp [byteArrayLitUsedNames])) harr
+  obtain ⟨u8₀, hu8₀, rfl⟩ := axRoles_head_reflect (hne `UInt8 (by simp [byteArrayLitUsedNames])) hu8
+  have hbl : ∀ nm ∈ byteListUsedNames s, ∀ j : Fin k, nm ≠ names j := fun nm hnm =>
+    hne nm (by simp [byteArrayLitUsedNames, hnm])
+  obtain ⟨l₀, hl₀, rfl⟩ := axRoles_litU8List_reflect s hbl hl
+  exact ⟨.app ba₀ (.app (.app arr₀ u8₀) l₀), by simp [Roles.litB, hba₀, harr₀, hu8₀, hl₀], rfl⟩
 
 theorem axRoles_litS_reflect {ζ₀ : Sigs} {E₀ : Env ζ₀} {ℓ₀ k ℓ : Nat}
     {pre : Env.Prefix punitEnv E₀} {ρ : Roles E₀ pre} {A : Fin k → Expr ζ₀ ℓ₀ 0}
@@ -2546,6 +2678,19 @@ theorem reads_collapse_gen (P : Pred) {ℓ₀ k : Nat} {fe : FormerEv P.E ℓ₀
         rw [hmap]
       rw [heq]
       exact .strLit ht₀
+  | byteArrayLit s =>
+    intro d n₁ m₁ n₂ m₂ Ξ₁ Ξ₂ σ τ φ₁ φ₂ e T mapE mapC _ _ _ _ _ _ hav hrd _
+    cases hrd with
+    | byteArrayLit hl =>
+      have hne : ∀ nm ∈ byteArrayLitUsedNames s, ∀ j : Fin k, nm ≠ names j := fun nm hnm j heq => hav nm hnm ⟨j, heq⟩
+      obtain ⟨t₀, ht₀, rfl⟩ := axRoles_litB_reflect hne hl
+      have heq : (mapE (t₀.map (famAxPrefix P.ζ ℓ₀ k)).wkClosed).subst σ = t₀.wkClosed := by
+        dsimp only [mapE]
+        rw [Expr.wkClosed_eq_rename, ← axMap_rename, axMap_of_prefix, ← Expr.wkClosed_eq_rename, Expr.wkClosed_subst]
+        have hmap : t₀.map Sigs.Prefix.refl = t₀ := (Expr.functor ps.length 0).map_id_apply P.ζ t₀
+        rw [hmap]
+      rw [heq]
+      exact .byteArrayLit ht₀
   | app f a ihf iha =>
     intro d n₁ m₁ n₂ m₂ Ξ₁ Ξ₂ σ τ φ₁ φ₂ e T mapE mapC hΓ₁ hτ hcomm hbd hcl hfr hav hrd hty
     cases hrd with
@@ -2639,7 +2784,7 @@ theorem reads_collapse_gen (P : Pred) {ℓ₀ k : Nat} {fe : FormerEv P.E ℓ₀
           intro P₁ P₂ hp u
           induction u with
           | free x => exact hp x
-          | bound _ | sort _ | const _ _ | natLit _ | strLit _ => exact id
+          | bound _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => exact id
           | app _ _ ih1 ih2 => exact fun ⟨h1, h2⟩ => ⟨ih1 h1, ih2 h2⟩
           | lam _ _ ih1 ih2 => exact fun ⟨h1, h2⟩ => ⟨ih1 h1, ih2 h2⟩
           | pi _ _ ih1 ih2 => exact fun ⟨h1, h2⟩ => ⟨ih1 h1, ih2 h2⟩
@@ -2738,7 +2883,7 @@ theorem reads_collapse_gen (P : Pred) {ℓ₀ k : Nat} {fe : FormerEv P.E ℓ₀
           intro P₁ P₂ hp u
           induction u with
           | free x => exact hp x
-          | bound _ | sort _ | const _ _ | natLit _ | strLit _ => exact id
+          | bound _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => exact id
           | app _ _ ih1 ih2 => exact fun ⟨h1, h2⟩ => ⟨ih1 h1, ih2 h2⟩
           | lam _ _ ih1 ih2 => exact fun ⟨h1, h2⟩ => ⟨ih1 h1, ih2 h2⟩
           | pi _ _ ih1 ih2 => exact fun ⟨h1, h2⟩ => ⟨ih1 h1, ih2 h2⟩
@@ -2804,7 +2949,7 @@ theorem reads_collapse_gen (P : Pred) {ℓ₀ k : Nat} {fe : FormerEv P.E ℓ₀
           intro P₁ P₂ hp u
           induction u with
           | free x => exact hp x
-          | bound _ | sort _ | const _ _ | natLit _ | strLit _ => exact id
+          | bound _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => exact id
           | app _ _ ih1 ih2 => exact fun ⟨h1, h2⟩ => ⟨ih1 h1, ih2 h2⟩
           | lam _ _ ih1 ih2 => exact fun ⟨h1, h2⟩ => ⟨ih1 h1, ih2 h2⟩
           | pi _ _ ih1 ih2 => exact fun ⟨h1, h2⟩ => ⟨ih1 h1, ih2 h2⟩

@@ -6,7 +6,7 @@ public import SessionTheory.Transport
 /-!
 # Reading trees in an environment
 
-`Roles`, `Roles.denote`, `Roles.head`, `Roles.litN`, `Roles.litS`, `ULevel.Denotes`, `Reads`,
+`Roles`, `Roles.denote`, `Roles.head`, `Roles.litN`, `Roles.litS`, `Roles.litB`, `ULevel.Denotes`, `Reads`,
 `TypedReads`, the projection companion `ProjTeleOK`, lifting along an environment prefix, and
 uniqueness of readings on projection-free trees.
 -/
@@ -93,6 +93,30 @@ noncomputable def Roles.litS {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.a
   let ofL ← ρ.head `String.ofList List.nil
   let l ← ρ.litL text.toList
   pure (.app ofL l)
+
+/-- The declared `List UInt8` constructors applied to the bytes in order. -/
+noncomputable def Roles.litU8List {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
+    (ρ : Roles E pre) {ℓ : Nat} : List UInt8 → Option (Expr ζ ℓ 0)
+  | [] => do
+    let nil_ ← ρ.head `List.nil ([Level.zero])
+    let u8 ← ρ.head `UInt8 List.nil
+    pure (.app nil_ u8)
+  | b :: bs => do
+    let cons_ ← ρ.head `List.cons ([Level.zero])
+    let u8 ← ρ.head `UInt8 List.nil
+    let ofNat ← ρ.head `UInt8.ofNat List.nil
+    let n ← ρ.litN b.toNat
+    let tl ← ρ.litU8List bs
+    pure (.app (.app (.app cons_ u8) (.app ofNat n)) tl)
+
+/-- A byte array literal is `ByteArray.mk` applied to an array of the declared bytes. -/
+noncomputable def Roles.litB {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
+    (ρ : Roles E pre) {ℓ : Nat} (bs : List UInt8) : Option (Expr ζ ℓ 0) := do
+  let baMk ← ρ.head `ByteArray.mk List.nil
+  let arrMk ← ρ.head `Array.mk ([.zero])
+  let u8 ← ρ.head `UInt8 List.nil
+  let l ← ρ.litU8List bs
+  pure (.app baMk (.app (.app arrMk u8) l))
 
 /-! ### Levels -/
 
@@ -183,6 +207,8 @@ inductive Reads {ζ : Sigs} (E : Env ζ) (R : HeadRuleSet ζ) {pre : punitEnv.as
       ρ.litN k = some t → Reads E R ρ ps hnd Ξ φ (.natLit k) t.wkClosed
   | strLit {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ} {s t} :
       ρ.litS s = some t → Reads E R ρ ps hnd Ξ φ (.strLit s) t.wkClosed
+  | byteArrayLit {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ} {bs t} :
+      ρ.litB bs = some t → Reads E R ρ ps hnd Ξ φ (.byteArrayLit bs) t.wkClosed
   | proj {ι : IndSig} {η : Head ζ (.inductive ι)} {n m : Nat}
       {Ξ : LocalContext ζ ps.length n m} {φ} {owner idx s s' sSort c hi ls v ps_raw fieldIdx d} :
       ρ.coord owner = some (.ind η sSort) →
@@ -228,6 +254,7 @@ inductive ProjTeleOK {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as} (ρ :
   | const {ℓ n cname us t} : ProjTeleOK E ρ (.const cname us) (t : Expr ζ ℓ n)
   | natLit {ℓ n k t} : ProjTeleOK E ρ (.natLit k) (t : Expr ζ ℓ n)
   | strLit {ℓ n s t} : ProjTeleOK E ρ (.strLit s) (t : Expr ζ ℓ n)
+  | byteArrayLit {ℓ n s t} : ProjTeleOK E ρ (.byteArrayLit s) (t : Expr ζ ℓ n)
   | app {ℓ n f a f' a'} :
       ProjTeleOK E ρ f f' → ProjTeleOK E ρ a a' →
       ProjTeleOK E ρ (.app f a) (.app (ℓ := ℓ) (n := n) f' a')
@@ -269,6 +296,7 @@ theorem Reads.projTeleOK {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ} {pre : pu
   | letE _ _ _ iht ihv ihb => exact .letE iht ihv ihb
   | natLit _ => exact .natLit
   | strLit _ => exact .strLit
+  | byteArrayLit _ => exact .byteArrayLit
   | proj hco hdec huniq hlt hfi _ _ _ hgp ihs =>
     exact .proj hco hdec huniq hlt hfi ihs hgp.2
 
@@ -380,12 +408,34 @@ theorem Roles.litL_map (hext : Roles.Extends ρ₀ ρ₁ ext) {ℓ : Nat} :
       ofN.map ext.sigs, Roles.head_map hext hofN, n.map ext.sigs, Roles.litN_map hext c.toNat hn,
       tl.map ext.sigs, Roles.litL_map hext cs htl, rfl⟩
 
+theorem Roles.litU8List_map (hext : Roles.Extends ρ₀ ρ₁ ext) {ℓ : Nat} :
+    ∀ (cs : List UInt8) {t : Expr ζ₀ ℓ 0},
+      ρ₀.litU8List cs = some t → ρ₁.litU8List cs = some (t.map ext.sigs)
+  | [], _, h => by
+    simp only [Roles.litU8List, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h ⊢
+    obtain ⟨nil_, hnil, ch, hch, rfl⟩ := h
+    exact ⟨nil_.map ext.sigs, Roles.head_map hext hnil, ch.map ext.sigs, Roles.head_map hext hch, rfl⟩
+  | c :: cs, _, h => by
+    simp only [Roles.litU8List, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h ⊢
+    obtain ⟨cons_, hcons, ch, hch, ofN, hofN, n, hn, tl, htl, rfl⟩ := h
+    exact ⟨cons_.map ext.sigs, Roles.head_map hext hcons, ch.map ext.sigs, Roles.head_map hext hch,
+      ofN.map ext.sigs, Roles.head_map hext hofN, n.map ext.sigs, Roles.litN_map hext c.toNat hn,
+      tl.map ext.sigs, Roles.litU8List_map hext cs htl, rfl⟩
+
 theorem Roles.litS_map (hext : Roles.Extends ρ₀ ρ₁ ext) {ℓ : Nat} {s : String} {t : Expr ζ₀ ℓ 0}
     (h : ρ₀.litS s = some t) :
     ρ₁.litS s = some (t.map ext.sigs) := by
   simp only [Roles.litS, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h ⊢
   obtain ⟨ofL, hofL, l, hl, rfl⟩ := h
   exact ⟨ofL.map ext.sigs, Roles.head_map hext hofL, l.map ext.sigs, Roles.litL_map hext s.toList hl, rfl⟩
+
+theorem Roles.litB_map (hext : Roles.Extends ρ₀ ρ₁ ext) {ℓ : Nat} {bs : List UInt8} {t : Expr ζ₀ ℓ 0}
+    (h : ρ₀.litB bs = some t) :
+    ρ₁.litB bs = some (t.map ext.sigs) := by
+  simp only [Roles.litB, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h ⊢
+  obtain ⟨ba, hba, arr, harr, u8, hu8, l, hl, rfl⟩ := h
+  exact ⟨ba.map ext.sigs, Roles.head_map hext hba, arr.map ext.sigs, Roles.head_map hext harr,
+    u8.map ext.sigs, Roles.head_map hext hu8, l.map ext.sigs, Roles.litU8List_map hext bs hl, rfl⟩
 
 theorem Reads.map (hext : Roles.Extends ρ₀ ρ₁ ext)
     {ps : List Name} {hnd : ps.Nodup} {n m : Nat}
@@ -410,6 +460,9 @@ theorem Reads.map (hext : Roles.Extends ρ₀ ρ₁ ext)
   | strLit hlit =>
     rw [Expr.map_wkClosed]
     exact .strLit (Roles.litS_map hext hlit)
+  | byteArrayLit hlit =>
+    rw [Expr.map_wkClosed]
+    exact .byteArrayLit (Roles.litB_map hext hlit)
   | @proj ι η n m Ξ φ owner idx s s' sSort c hi ls v ps_raw fieldIdx dec
       hco hdec huniq hlt hfi _ hsty _ hgp ihs =>
     rw [canonicalProjTerm_map ext, head_map_trans, ← hext.pre_sigs]
@@ -446,6 +499,7 @@ theorem ProjTeleOK.map (hext : Roles.Extends ρ₀ ρ₁ ext)
   | const => exact .const
   | natLit => exact .natLit
   | strLit => exact .strLit
+  | byteArrayLit => exact .byteArrayLit
   | app _ _ ihf iha => exact .app ihf iha
   | lam _ _ ihd ihb => exact .lam ihd ihb
   | pi _ _ ihd ihb => exact .pi ihd ihb
@@ -462,7 +516,7 @@ end Map
 
 /-- A term tree containing no `.proj` constructor. -/
 def Term.NoProj : Term → Prop
-  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ => True
+  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => True
   | .app f a => f.NoProj ∧ a.NoProj
   | .lam d b | .pi d b => d.NoProj ∧ b.NoProj
   | .letE ty v b => ty.NoProj ∧ v.NoProj ∧ b.NoProj
@@ -525,6 +579,10 @@ theorem Reads.det_noProj {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ} {pre : pu
     intro _ _ _ _ _ _ h₁ h₂
     cases h₁ with | strLit hl₁ =>
     cases h₂ with | strLit hl₂ => rw [hl₁] at hl₂; cases hl₂; rfl
+  | byteArrayLit s =>
+    intro _ _ _ _ _ _ h₁ h₂
+    cases h₁ with | byteArrayLit hl₁ =>
+    cases h₂ with | byteArrayLit hl₂ => rw [hl₁] at hl₂; cases hl₂; rfl
   | proj _ _ _ => exact hnp.elim
 
 theorem TypedReads.of_noProj {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ} {pre : punitEnv.as ⟶ E.as}

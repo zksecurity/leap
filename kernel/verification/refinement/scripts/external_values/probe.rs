@@ -2653,7 +2653,7 @@ fn iterator_members_b() {
         let name = "core.ops.range.Range.Insts.CoreIterTraitsIteratorIterator.count";
         guard(name, format!("returns ({name} core.iter.range.StepU32 {{ start := {a}#u32, «end» := {b}#u32 }}) (· == {}#usize)", (a..b).count()));
     }
-    // str: Bytes::all, Chars::count
+    // str: Bytes::all
     for t in ["", "ab", "héllo", "z€y"] {
         for (n, bad) in [(128u8, 0u8), (200, 0xc3)] {
             let r = panicked(|| t.bytes().all(|b| { if b == bad && bad != 0 { panic!() } b < n }));
@@ -2895,9 +2895,6 @@ fn small_items() {
         guard(name, format!("returns ({name} (.Borrowed {})) (fun s => s.val == {})", lstr(t), bytes(x.as_bytes())));
         let x: Box<str> = Box::from(std::borrow::Cow::<str>::Owned(t.to_string()));
         guard(name, format!("returns ({name} (.Owned \"{t}\")) (fun s => s.val == {})", bytes(x.as_bytes())));
-        let name = "Str.Insts.CoreConvertAsRefOsStr.as_ref";
-        let o: &std::ffi::OsStr = <str as AsRef<std::ffi::OsStr>>::as_ref(t);
-        guard(name, format!("returns ({name} {}) (fun o => o.bytes == {})", lstr(t), bytes(o.as_encoded_bytes())));
         let name = "core.str.Str.is_empty";
         guard(name, format!("returns ({name} {}) (· == {})", lstr(t), t.is_empty()));
         for u in ["", "ab", "abc"] {
@@ -3267,10 +3264,10 @@ fn image_additions() {
         guard(name, format!("returns ({name} ⟨{}⟩) (fun o => o.bytes == {})", bytes(o.as_encoded_bytes()), bytes(o.to_os_string().as_encoded_bytes())));
         for u in ["", ".tmp"] {
             let mut pushed = o.to_os_string();
-            pushed.push(u);
+            pushed.push(u.to_string());
             let name = "std.ffi.os_str.OsString.push";
-            guard(name, format!("returns ({name} Str.Insts.CoreConvertAsRefOsStr ⟨{}⟩ {}) (fun o => o.bytes == {})",
-                bytes(o.as_encoded_bytes()), lstr(u), bytes(pushed.as_encoded_bytes())));
+            guard(name, format!("returns ({name} alloc.string.String.Insts.CoreConvertAsRefOsStr ⟨{}⟩ {u:?}) (fun o => o.bytes == {})",
+                bytes(o.as_encoded_bytes()), bytes(pushed.as_encoded_bytes())));
         }
     }
     for n in [0usize, 1, 2, 3, 5, 1 << 40, (1 << 63) + 1, usize::MAX] {

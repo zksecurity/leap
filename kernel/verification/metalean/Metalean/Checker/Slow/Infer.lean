@@ -75,7 +75,7 @@ partial def inferTyped (hE : EnvWF E) {n : Nat} {Γ : Ctx ζ ℓ 0 n} (hΓ : E[�
     pure ⟨.ind η s ls ps (((E.get η).block.ctors s c).targetIndex ls ps fds), UniqTyFrom.typed UniqTyFrom.ctor he⟩
   | .recr _ s _ _ _ ms _ is maj => fun he =>
     pure ⟨Inductive.motiveResult (ms s) is maj, UniqTyFrom.typed UniqTyFrom.recr he⟩
-  | .quot _ l _ _ => fun he => pure ⟨.sort l, UniqTyFrom.typed UniqTyFrom.quot he⟩
+  | .quot (qr := qr) _ l _ _ => fun he => pure ⟨.sort (qr.level l), UniqTyFrom.typed UniqTyFrom.quot he⟩
   | .quotMk η l α r _ => fun he => pure ⟨.quot η l α r, UniqTyFrom.typed UniqTyFrom.quotMk he⟩
   | .quotLift _ _ _ _ _ β _ _ _ => fun he => pure ⟨β, UniqTyFrom.typed UniqTyFrom.quotLift he⟩
   | .quotInd _ _ _ _ β _ a => fun he => pure ⟨.app β a, UniqTyFrom.typed UniqTyFrom.quotInd he⟩
@@ -450,16 +450,18 @@ partial def isDefEqCore (hE : EnvWF E) {n : Nat} {Γ : Ctx ζ ℓ 0 n} (hΓ : E[
     pure ⟨Defeq.retype hE hΓ
       (.recrDF hrec hps hms hmins his hmaj
         ((hE.inductiveWF η).motiveResult_congr s hΓ hps (hms s) his hmaj)) he⟩
-  | .quot η l₁ α r, .quot η₁ l₂ α₁ r₁ => fun he he₁ => do
+  | .quot (qr := qr) η l₁ α r, .quot (qr := qr₁) η₁ l₂ α₁ r₁ => fun he he₁ => do
     let ⟨rfl⟩ ← guardProofOr (l₁ = l₂) (.reject .notDefEq)
+    let ⟨rfl⟩ ← guardProofOr (qr = qr₁) (.reject .notDefEq)
     let ⟨rfl⟩ ← guardProofOr (η = η₁) (.reject .notDefEq)
     have ⟨hαl, hrl⟩ := Defeq.quot_formation_inv he
     have ⟨hαr, hrr⟩ := Defeq.quot_formation_inv he₁
     let ⟨hα⟩ ← isDefEqTyped hE hΓ (.sort l₁) α α₁ hαl ⟨_, hαr⟩
     let ⟨hr⟩ ← isDefEqTyped hE hΓ (Quot.relType α) r r₁ hrl ⟨_, hrr⟩
     pure ⟨Defeq.retype hE hΓ (.quotDF hα hr) he⟩
-  | .quotMk η l₁ α r a, .quotMk η₁ l₂ α₁ r₁ a₁ => fun he he₁ => do
+  | .quotMk (qr := qr) η l₁ α r a, .quotMk (qr := qr₁) η₁ l₂ α₁ r₁ a₁ => fun he he₁ => do
     let ⟨rfl⟩ ← guardProofOr (l₁ = l₂) (.reject .notDefEq)
+    let ⟨rfl⟩ ← guardProofOr (qr = qr₁) (.reject .notDefEq)
     let ⟨rfl⟩ ← guardProofOr (η = η₁) (.reject .notDefEq)
     have ⟨hαl, hrl, hal⟩ := Defeq.quotMk_typed he
     have ⟨hαr, hrr, har⟩ := Defeq.quotMk_typed he₁
@@ -467,9 +469,10 @@ partial def isDefEqCore (hE : EnvWF E) {n : Nat} {Γ : Ctx ζ ℓ 0 n} (hΓ : E[
     let ⟨hr⟩ ← isDefEqTyped hE hΓ (Quot.relType α) r r₁ hrl ⟨_, hrr⟩
     let ⟨ha⟩ ← isDefEqTyped hE hΓ α a a₁ hal ⟨_, har⟩
     pure ⟨Defeq.retype hE hΓ (.quotMkDF hα hr ha) he⟩
-  | .quotLift η l₁ l₂ α r β f h a, .quotLift η₁ l₁' l₂' α₁ r₁ β₁ f₁ h₁ a₁ => fun he he₁ => do
+  | .quotLift (qr := qr) η l₁ l₂ α r β f h a, .quotLift (qr := qr₁) η₁ l₁' l₂' α₁ r₁ β₁ f₁ h₁ a₁ => fun he he₁ => do
     let ⟨rfl⟩ ← guardProofOr (l₁ = l₁') (.reject .notDefEq)
     let ⟨rfl⟩ ← guardProofOr (l₂ = l₂') (.reject .notDefEq)
+    let ⟨rfl⟩ ← guardProofOr (qr = qr₁) (.reject .notDefEq)
     let ⟨rfl⟩ ← guardProofOr (η = η₁) (.reject .notDefEq)
     have ⟨hαl, hrl, hβl, hfl, hhl, hal⟩ := Defeq.quotLift_typed he
     have ⟨hαr, hrr, hβr, hfr, hhr, har⟩ := Defeq.quotLift_typed he₁
@@ -483,8 +486,9 @@ partial def isDefEqCore (hE : EnvWF E) {n : Nat} {Γ : Ctx ζ ℓ 0 n} (hΓ : E[
       hh hhr
     let ⟨ha⟩ ← isDefEqTyped hE hΓ (.quot η l₁ α r) a a₁ hal ⟨_, har⟩
     pure ⟨Defeq.retype hE hΓ (.quotLiftDF hα hr hβ hf hcompat ha) he⟩
-  | .quotInd η l₁ α r β f a, .quotInd η₁ l₂ α₁ r₁ β₁ f₁ a₁ => fun he he₁ => do
+  | .quotInd (qr := qr) η l₁ α r β f a, .quotInd (qr := qr₁) η₁ l₂ α₁ r₁ β₁ f₁ a₁ => fun he he₁ => do
     let ⟨rfl⟩ ← guardProofOr (l₁ = l₂) (.reject .notDefEq)
+    let ⟨rfl⟩ ← guardProofOr (qr = qr₁) (.reject .notDefEq)
     let ⟨rfl⟩ ← guardProofOr (η = η₁) (.reject .notDefEq)
     have ⟨hαl, hrl, hβl, hfl, hal⟩ := Defeq.quotInd_typed he
     have ⟨hαr, hrr, hβr, hfr, har⟩ := Defeq.quotInd_typed he₁
@@ -557,7 +561,10 @@ partial def infer (hE : EnvWF E) {n : Nat} {Γ : Ctx ζ ℓ 0 n} (hΓ : E[Γ] �
         (fun f => (hB.recursiveFieldExpr_congr s c f hps hfds).choose_spec)
         (hB.ctorType s c hps hfds)⟩
   | .recr η s ls l ps ms mins is maj => do
-    let ⟨hrec⟩ ← guardProofOr ((E.get η).block.RecAllowed ls l) (.reject .recursorLevel)
+    let I := (E.get η).block
+    let ⟨hal⟩ ← guardProofOr (I.LegacySubsingleton ∨ l ≤ Level.imax l I.level{ls})
+      (.reject .recursorLevel)
+    have hrec : I.RecAllowed ls l := hal.imp_left fun h => h.subsingleton
     have hB := hE.inductiveWF η
     let ⟨hps⟩ ← Fin.sequenceLtM fun p hlt =>
       checkAgainst hE hΓ (ps p) ((E.get η).block.paramType ls ps p)
@@ -588,10 +595,10 @@ partial def infer (hE : EnvWF E) {n : Nat} {Γ : Ctx ζ ℓ 0 n} (hΓ : E[Γ] �
     pure ⟨Inductive.motiveResult (ms s) is maj,
       .recrDF hrec hps hms hmins his hmaj
         (hB.motiveResult_congr s hΓ hps (hms s) his hmaj)⟩
-  | .quot _ l α r => do
+  | .quot (qr := qr) _ l α r => do
     let ⟨hα⟩ ← checkAgainst hE hΓ α (.sort l) ⟨_, .sortDF⟩
     let ⟨hr⟩ ← checkAgainst hE hΓ r (Quot.relType α) ⟨_, Quot.relType_congr hα⟩
-    pure ⟨.sort l, .quotDF hα hr⟩
+    pure ⟨.sort (qr.level l), .quotDF hα hr⟩
   | .quotMk η l α r e => do
     let ⟨hα⟩ ← checkAgainst hE hΓ α (.sort l) ⟨_, .sortDF⟩
     let ⟨hr⟩ ← checkAgainst hE hΓ r (Quot.relType α) ⟨_, Quot.relType_congr hα⟩

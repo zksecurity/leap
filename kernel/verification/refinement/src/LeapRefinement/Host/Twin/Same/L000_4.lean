@@ -9,16 +9,16 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.View.class
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.View.delta_rank
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.View.identity_levels_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.View.name
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.View.nonrec_structure
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.string_schema.Syntax.zero
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.string_schema.byte_shape.closure_12.closure_1.closure_1'.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleShared2SliceU32Bool.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.string_schema.byte_shape.closure_2.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleShared2SliceU32Bool.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.string_schema.byte_shape.closure_4.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.string_schema.closed_level
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.string_schema.matches_schema.closure_3.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleShared2SliceU32Bool.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.string_schema.matches_schema.closure_5.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.string_schema.supported.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleU32OptionShared0ArcDecl.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.string_schema.safe
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nested_key.same_level
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.parse.Input.clique_complete
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.parse.Input.dispatch_batch.closure_2.Insts.CoreOpsFunctionFnMutTupleUsizeMutexPairUsizeUsize.call_mut
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L000_4

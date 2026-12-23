@@ -7,8 +7,8 @@ public import LeapRefinement.Image.MappedLookup
 # Statements of the encoder's selected-source theorems
 
 These statements relate the encoder's uncached storage reads (`storage/producer.rs`) to the cached
-reads the rest of the proof uses, and state what the fresh branch of `encode` produces (format v10,
-twenty sections).
+reads the rest of the proof uses, and state what the fresh branch of `encode` produces (format v12,
+twenty-one sections).
 
 - `UncachedAgrees`: under the arena's layout, an uncached read of an arena whose cache is in a
   family, at a record whose page decodes, is the arena's cell.
@@ -103,7 +103,7 @@ def FreshWriter : Prop :=
     _root_.flat.fingerprint = Result.ok fp → WriterInputOK input →
     Kernel.snapshot.encode.shared_base_image input = Result.ok none →
     Kernel.snapshot.encode.encode' wi si input (Slice.from [] (by simp)) (Slice.from [] (by simp)) source w0 = Result.ok (.Ok w) →
-    (∀ (c : U64) secs, secs.length = 20 → (abs w).bytes = streamOf fp source c secs →
+    (∀ (c : U64) secs, secs.length = 21 → (abs w).bytes = streamOf fp source c secs →
       DirChecks (streamDir c.val secs) (bytesOfL (abs w).bytes)) →
     ∃ d, loadDirectory (formatOf source fp) (bytesOfL (abs w).bytes) = .ok d ∧
       CatalogueEqAt input (.mapped (bytesOfL (abs w).bytes) d List.nil)

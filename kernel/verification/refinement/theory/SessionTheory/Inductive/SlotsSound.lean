@@ -125,25 +125,25 @@ private theorem slotInterp_recr_there {ι' : IndSig} {n : Nat} (η₀ : Head ζ�
         (fun i => slotInterp Level.param sl (is i)) (slotInterp Level.param sl maj) :=
   congrArg₂ (fun u v => Expr.recr η₀ s u v _ _ _ _ _)
     (funext fun i => Level.inst_id (ls i)) (Level.inst_id l)
-private theorem slotInterp_quot_there {n : Nat} (η₀ : Head ζ₀ .quot) (l : Level ℓ)
+private theorem slotInterp_quot_there {n : Nat} {qr : QuotRule} (η₀ : Head ζ₀ (.quot qr)) (l : Level ℓ)
     (α r : Expr (ζ₀.snoc (.inductive ι)) ℓ n) :
     slotInterp Level.param sl (.quot (.there η₀) l α r) =
       .quot η₀ l (slotInterp Level.param sl α) (slotInterp Level.param sl r) :=
   congrArg (fun v => Expr.quot η₀ v _ _) (Level.inst_id l)
-private theorem slotInterp_quotMk_there {n : Nat} (η₀ : Head ζ₀ .quot) (l : Level ℓ)
+private theorem slotInterp_quotMk_there {n : Nat} {qr : QuotRule} (η₀ : Head ζ₀ (.quot qr)) (l : Level ℓ)
     (α r a : Expr (ζ₀.snoc (.inductive ι)) ℓ n) :
     slotInterp Level.param sl (.quotMk (.there η₀) l α r a) =
       .quotMk η₀ l (slotInterp Level.param sl α) (slotInterp Level.param sl r)
         (slotInterp Level.param sl a) :=
   congrArg (fun v => Expr.quotMk η₀ v _ _ _) (Level.inst_id l)
-private theorem slotInterp_quotLift_there {n : Nat} (η₀ : Head ζ₀ .quot) (l₁ l₂ : Level ℓ)
+private theorem slotInterp_quotLift_there {n : Nat} {qr : QuotRule} (η₀ : Head ζ₀ (.quot qr)) (l₁ l₂ : Level ℓ)
     (α r β f h a : Expr (ζ₀.snoc (.inductive ι)) ℓ n) :
     slotInterp Level.param sl (.quotLift (.there η₀) l₁ l₂ α r β f h a) =
       .quotLift η₀ l₁ l₂ (slotInterp Level.param sl α) (slotInterp Level.param sl r)
         (slotInterp Level.param sl β) (slotInterp Level.param sl f) (slotInterp Level.param sl h)
         (slotInterp Level.param sl a) :=
   congrArg₂ (fun v₁ v₂ => Expr.quotLift η₀ v₁ v₂ _ _ _ _ _ _) (Level.inst_id l₁) (Level.inst_id l₂)
-private theorem slotInterp_quotInd_there {n : Nat} (η₀ : Head ζ₀ .quot) (l : Level ℓ)
+private theorem slotInterp_quotInd_there {n : Nat} {qr : QuotRule} (η₀ : Head ζ₀ (.quot qr)) (l : Level ℓ)
     (α r β f a : Expr (ζ₀.snoc (.inductive ι)) ℓ n) :
     slotInterp Level.param sl (.quotInd (.there η₀) l α r β f a) =
       .quotInd η₀ l (slotInterp Level.param sl α) (slotInterp Level.param sl r)
@@ -676,7 +676,7 @@ theorem snoc_defValue (E₀ : Env ζ₀) (I : Inductive ζ₀ ι) {nlevels : Nat
   rw [snoc_get_there]
   cases E₀.get η₀; rfl
 
-theorem snoc_eqHead (E₀ : Env ζ₀) (I : Inductive ζ₀ ι) (η₀ : Head ζ₀ .quot) :
+theorem snoc_eqHead (E₀ : Env ζ₀) (I : Inductive ζ₀ ι) {qr : QuotRule} (η₀ : Head ζ₀ (.quot qr)) :
     ((E₀.snoc (.inductive I)).get (.there η₀)).eqHead = .there (E₀.get η₀).eqHead := by
   rw [snoc_get_there]
   cases E₀.get η₀; rfl
@@ -696,12 +696,12 @@ theorem slotInterp_relType {n : Nat} (α : Expr (ζ₀.snoc (.inductive ι)) ℓ
     slotInterp Level.param sl (Quot.relType α) = Quot.relType (slotInterp Level.param sl α) := by
   simp only [Quot.relType, slotInterp_forallE, slotInterp_sort, slotInterp_wk]
 
-theorem slotInterp_motiveType {n : Nat} (η₀ : Head ζ₀ .quot) (l : Level ℓ) (α r : Expr (ζ₀.snoc (.inductive ι)) ℓ n) :
+theorem slotInterp_motiveType {n : Nat} {qr : QuotRule} (η₀ : Head ζ₀ (.quot qr)) (l : Level ℓ) (α r : Expr (ζ₀.snoc (.inductive ι)) ℓ n) :
     slotInterp Level.param sl (Quot.motiveType (.there η₀) l α r) =
       Quot.motiveType η₀ l (slotInterp Level.param sl α) (slotInterp Level.param sl r) := by
   simp only [Quot.motiveType, slotInterp_forallE, slotInterp_quot_there, slotInterp_sort]
 
-theorem slotInterp_minorType {n : Nat} (η₀ : Head ζ₀ .quot) (l : Level ℓ) (α r β : Expr (ζ₀.snoc (.inductive ι)) ℓ n) :
+theorem slotInterp_minorType {n : Nat} {qr : QuotRule} (η₀ : Head ζ₀ (.quot qr)) (l : Level ℓ) (α r β : Expr (ζ₀.snoc (.inductive ι)) ℓ n) :
     slotInterp Level.param sl (Quot.minorType (.there η₀) l α r β) =
       Quot.minorType η₀ l (slotInterp Level.param sl α) (slotInterp Level.param sl r) (slotInterp Level.param sl β) := by
   simp only [Quot.minorType, Quot.minorQuotMk, slotInterp_forallE, slotInterp_app, slotInterp_quotMk_there,
@@ -1414,7 +1414,7 @@ private theorem slots_sound_recrDF
 
 open Classical in
 private theorem slots_sound_quotLiftDF
-    {η : Head (ζ₀.snoc (.inductive ι)) .quot} {l₁ l₂ α₁ α₂ r₁ r₂ β₁ β₂ f₁ f₂ h₁ h₂ a₁ a₂}
+    {qr : QuotRule} {η : Head (ζ₀.snoc (.inductive ι)) (.quot qr)} {l₁ l₂ α₁ α₂ r₁ r₂ β₁ β₂ f₁ f₂ h₁ h₂ a₁ a₂}
     (ihα : SlotsSound E₀ I K Γ α₁ α₂ (.sort l₁))
     (ihr : SlotsSound E₀ I K Γ r₁ r₂ (Quot.relType α₁))
     (ihβ : SlotsSound E₀ I K Γ β₁ β₂ (.sort l₂))
@@ -1446,7 +1446,7 @@ private theorem slots_sound_quotLiftDF
 
 open Classical in
 private theorem slots_sound_quotIndDF
-    {η : Head (ζ₀.snoc (.inductive ι)) .quot} {l α₁ α₂ r₁ r₂ β₁ β₂ f₁ f₂ a₁ a₂}
+    {qr : QuotRule} {η : Head (ζ₀.snoc (.inductive ι)) (.quot qr)} {l α₁ α₂ r₁ r₂ β₁ β₂ f₁ f₂ a₁ a₂}
     (ihα : SlotsSound E₀ I K Γ α₁ α₂ (.sort l))
     (ihr : SlotsSound E₀ I K Γ r₁ r₂ (Quot.relType α₁))
     (ihβ : SlotsSound E₀ I K Γ β₁ β₂ (Quot.motiveType η l α₁ r₁))
@@ -1477,7 +1477,7 @@ private theorem slots_sound_quotIndDF
 
 open Classical in
 private theorem slots_sound_quotIota
-    {η : Head (ζ₀.snoc (.inductive ι)) .quot} {l₁ l₂ α r β f h a}
+    {qr : QuotRule} {η : Head (ζ₀.snoc (.inductive ι)) (.quot qr)} {l₁ l₂ α r β f h a}
     (ihα : SlotsSound E₀ I K Γ α α (.sort l₁))
     (ihr : SlotsSound E₀ I K Γ r r (Quot.relType α))
     (ihβ : SlotsSound E₀ I K Γ β β (.sort l₂))
@@ -1597,7 +1597,7 @@ theorem slots_sound {E₀ : Env ζ₀} {I : Inductive ζ₀ ι}
       simp only [snoc_constType, snoc_defValue, ← Expr.map_instL, slotInterp_wkClosed_map, slotInterp_const_there,
         slotInterp_sort] at ht hv ⊢
       exact .delta ht hv
-  | @quotDF n Γ η l α₁ α₂ r₁ r₂ _ _ hr ihα ihr =>
+  | @quotDF n Γ _ η l α₁ α₂ r₁ r₂ _ _ hr ihα ihr =>
     cases η with
     | there η₀ =>
       obtain ⟨S₁, hP₁, h₁⟩ := ihα
@@ -1608,7 +1608,7 @@ theorem slots_sound {E₀ : Env ζ₀} {I : Inductive ζ₀ ι}
       simp only [slotInterp_relType] at hr'
       simp only [slotInterp_quot_there, slotInterp_sort] at hα ⊢
       exact .quotDF hα hr'
-  | @quotMkDF n Γ η l α₁ α₂ r₁ r₂ a₁ a₂ _ _ _ hr ihα ihr iha =>
+  | @quotMkDF n Γ _ η l α₁ α₂ r₁ r₂ a₁ a₂ _ _ _ hr ihα ihr iha =>
     cases η with
     | there η₀ =>
       obtain ⟨S₁, hP₁, h₁⟩ := ihα
@@ -1621,11 +1621,11 @@ theorem slots_sound {E₀ : Env ζ₀} {I : Inductive ζ₀ ι}
       simp only [slotInterp_relType] at hr'
       simp only [slotInterp_quotMk_there, slotInterp_quot_there, slotInterp_sort] at hα ⊢
       exact .quotMkDF hα hr' ha
-  | @quotLiftDF n Γ η l₁ l₂ α₁ α₂ r₁ r₂ β₁ β₂ f₁ f₂ h₁ h₂ a₁ a₂ _ _ _ _ _ _ _ ihα ihr ihβ ihf ihh iha =>
+  | @quotLiftDF n Γ _ η l₁ l₂ α₁ α₂ r₁ r₂ β₁ β₂ f₁ f₂ h₁ h₂ a₁ a₂ _ _ _ _ _ _ _ ihα ihr ihβ ihf ihh iha =>
     exact slots_sound_quotLiftDF ihα ihr ihβ ihf ihh iha
-  | @quotIndDF n Γ η l α₁ α₂ r₁ r₂ β₁ β₂ f₁ f₂ a₁ a₂ _ _ _ _ _ _ _ ihα ihr ihβ ihf iha ihres =>
+  | @quotIndDF n Γ _ η l α₁ α₂ r₁ r₂ β₁ β₂ f₁ f₂ a₁ a₂ _ _ _ _ _ _ _ ihα ihr ihβ ihf iha ihres =>
     exact slots_sound_quotIndDF ihα ihr ihβ ihf iha ihres
-  | @quotIota n Γ η l₁ l₂ α r β f h a _ _ _ _ _ _ _ _ _ ihα ihr ihβ ihf ihh iha ihl ihrhs =>
+  | @quotIota n Γ _ η l₁ l₂ α r β f h a _ _ _ _ _ _ _ _ _ ihα ihr ihβ ihf ihh iha ihl ihrhs =>
     exact slots_sound_quotIota ihα ihr ihβ ihf ihh iha ihl ihrhs
   | @etaStruct n Γ ι' η s c ls ps is maj hs _ _ _ hr ihps ihmaj ihre =>
     cases η with

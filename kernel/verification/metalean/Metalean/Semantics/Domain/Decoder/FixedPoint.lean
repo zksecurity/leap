@@ -126,7 +126,7 @@ theorem piStage_eval_prop (k : Nat) {c : CoherentShape Γ₁} (hc : Shape.IsCode
         ((𝟙 Γ₁).op, n) X = (⊥ : Domain Γ₁)
       simp! [hrel, IdealAction.bottom]
     | quot code =>
-      have hrel : code.level.rel = false := by
+      have hrel : code.resultLevel.rel = false := by
         cases hc with
         | bottom h => nomatch h
         | quot _ h => exact h
@@ -197,7 +197,7 @@ theorem piLimit_rawExtend_prop {X : RawValue Γ₁} (m : Tm_ Γ₁)
     exact (((piLimit E ℓ).rawExtend X n Y).app σ).lower ((ΩLower.mem_bot _ _).mp hy)
       (((piLimit E ℓ).rawExtend X n Y).bottom σ)
 
-theorem piLimit_extend_quot_of_rel (code : QuotCode Γ₁) (hrel : code.level.rel = true)
+theorem piLimit_extend_quot_of_rel (code : QuotCode Γ₁) (hrel : code.resultLevel.rel = true)
     (n : Tm_ Γ₁) (X : Domain Γ₁) :
     (piLimit E ℓ).extend (principalIdeal (quotAtom code)) n X = quotIdeal code.η X := by
   rw [extend_principal]
@@ -206,7 +206,7 @@ theorem piLimit_extend_quot_of_rel (code : QuotCode Γ₁) (hrel : code.level.re
   rw [hrel]
   rfl
 
-theorem piLimit_rawExtend_quot (code : QuotCode Γ₁) (hrel : code.level.rel = true)
+theorem piLimit_rawExtend_quot (code : QuotCode Γ₁) (hrel : code.resultLevel.rel = true)
     (n : Tm_ Γ₁) (X : RawValue Γ₁) :
     (piLimit E ℓ).rawExtend (principalIdeal (quotAtom code)).val n X =
       RawValue.quotProjection code.η X :=

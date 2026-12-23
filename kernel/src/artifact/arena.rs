@@ -244,7 +244,7 @@ impl<'a> Encoder<'a> {
                     | crate::term::NodeView::Sort(_)
                     | crate::term::NodeView::Const(..)
                     | crate::term::NodeView::Nat
-                    | crate::term::NodeView::Str => {}
+                    | crate::term::NodeView::Str | crate::term::NodeView::ByteArray => {}
                     crate::term::NodeView::Free(_) => {
                         return Err("kernel artifact declaration reaches a free local".into());
                     }
@@ -328,12 +328,17 @@ impl<'a> Encoder<'a> {
                 self.terms.row(local(*child));
             }
             Node::Nat(value) => {
-                self.address_literal_support(false)?;
+                self.address_literal_support(&crate::term::NAT_LITERAL_NAMES)?;
                 self.terms.byte(8);
                 write_nat(&mut self.terms, value)?;
             }
+            Node::ByteArray(value) => {
+                self.address_literal_support(&crate::term::BYTE_ARRAY_LITERAL_NAMES)?;
+                self.terms.byte(10);
+                self.terms.blob(value.as_slice())?;
+            }
             Node::Str(value) => {
-                self.address_literal_support(true)?;
+                self.address_literal_support(&crate::term::STRING_LITERAL_NAMES)?;
                 self.terms.byte(9);
                 self.terms.blob(value.as_str().as_bytes())?;
             }
@@ -342,17 +347,13 @@ impl<'a> Encoder<'a> {
         Ok(())
     }
 
-    fn address_literal_support(&mut self, string: bool) -> Result<()> {
+    fn address_literal_support(&mut self, names: &[&str]) -> Result<()> {
         if self.addresses.is_none() {
             return Ok(());
         }
-        let (nat, text) = crate::nbe::literal_dependency_names(&self.input.env);
-        let names: &[Option<Name>] = if string { &text } else { &nat };
-        let mut i = 0;
-        while i < names.len() {
-            let id = names[i].ok_or("missing literal support for kernel artifact")?;
+        for name in names {
+            let id = *self.input.env.name_map().get(*name).ok_or("missing literal support for kernel artifact")?;
             self.declaration(id)?;
-            i += 1;
         }
         Ok(())
     }
@@ -509,6 +510,7 @@ pub(super) struct Needs {
     pub(super) block: u32,
     pub(super) nat: bool,
     pub(super) string: bool,
+    pub(super) byte_array: bool,
 }
 
 impl Needs {
@@ -516,6 +518,7 @@ impl Needs {
         self.block = self.block.max(other.block);
         self.nat |= other.nat;
         self.string |= other.string;
+        self.byte_array |= other.byte_array;
     }
 }
 
@@ -624,6 +627,11 @@ pub(super) fn read_terms(
                 required.string = true;
                 literals.string = true;
                 Node::Str(Arc::new(reader.text()?.into()))
+            }
+            10 => {
+                required.byte_array = true;
+                literals.byte_array = true;
+                Node::ByteArray(Arc::new(reader.blob()?.to_vec()))
             }
             _ => return Err("invalid kernel artifact term tag".into()),
         };

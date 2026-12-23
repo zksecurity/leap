@@ -163,6 +163,7 @@ pub(crate) enum PackedKind {
     Proj = 8,
     Nat = 9,
     Str = 10,
+    ByteArray = 11,
 }
 
 impl PackedKind {
@@ -180,6 +181,7 @@ impl PackedKind {
             Self::Proj => 8,
             Self::Nat => 9,
             Self::Str => 10,
+            Self::ByteArray => 11,
         }
     }
 
@@ -197,6 +199,7 @@ impl PackedKind {
             8 => Some(Self::Proj),
             9 => Some(Self::Nat),
             10 => Some(Self::Str),
+            11 => Some(Self::ByteArray),
             _ => None,
         }
     }
@@ -269,7 +272,7 @@ impl PackedMeta {
 /// - `App(f, x)` / `Lam(d, b)` / `Pi(d, b)`: `a = f/d`, `b = x/b`
 /// - `Let(t, v, b)`: `a = t`, `b = extra_idx` where `extra[b] = [v, b]`
 /// - `Proj(n, i, s)`: `a = s`, `b = extra_idx` where `extra[b] = [n, i]`
-/// - `Nat(idx)` / `Str(idx)`: `a = idx` into `nats`/`strs`, `b = 0`
+/// - `Nat(idx)` / `Str(idx)` / `ByteArray(idx)`: `a = idx` into `nats`/`strs`/`byte_arrays`, `b = 0`
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PackedNode {
     a: u32,
@@ -303,7 +306,7 @@ impl PackedNode {
     }
 
     /// Primary payload (`Bound`/`Free`/`Sort` index, `Const` name, `Let` type,
-    /// `Proj` struct, or `Nat`/`Str` pool index).
+    /// `Proj` struct, or literal pool index).
     #[inline(always)]
     pub(crate) fn unary(&self) -> u32 {
         self.a
@@ -414,6 +417,7 @@ impl PackedNode {
             }
             PackedKind::Nat => NodeView::Nat,
             PackedKind::Str => NodeView::Str,
+            PackedKind::ByteArray => NodeView::ByteArray,
         }
     }
 
@@ -433,7 +437,7 @@ impl PackedNode {
             | PackedKind::Free
             | PackedKind::Sort
             | PackedKind::Nat
-            | PackedKind::Str => {
+            | PackedKind::Str | PackedKind::ByteArray => {
                 if b != 0 {
                     return Err("invalid unary packed node padding");
                 }
@@ -476,6 +480,7 @@ pub(crate) enum NodeView {
     Proj(u32, u32, u32),
     Nat,
     Str,
+    ByteArray,
 }
 
 /// Fast read-only slice view over `Storage` for hot traversals.
@@ -541,6 +546,7 @@ pub(crate) struct StorageCheckpoint {
     pub(crate) wide_masks: usize,
     pub(crate) nats: usize,
     pub(crate) strs: usize,
+    pub(crate) byte_arrays: usize,
 }
 
 /// Sealed, read-only term-storage base shared across thawed inputs.
@@ -551,6 +557,7 @@ pub(crate) struct FrozenStorage {
     wide_masks: crate::storage::Base<u64>,
     nats: crate::storage::Base<Arc<BigUint>>,
     strs: crate::storage::Base<Arc<String>>,
+    byte_arrays: crate::storage::Base<Arc<Vec<u8>>>,
     free_bounds: crate::storage::Base<[u32; 2]>,
     hints: Option<Arc<crate::hint_index::HintIndex>>,
     free_names: Cache,
@@ -564,6 +571,7 @@ impl FrozenStorage {
             + self.wide_masks.shared_page_bytes()
             + self.nats.shared_page_bytes()
             + self.strs.shared_page_bytes()
+            + self.byte_arrays.shared_page_bytes()
             + self.free_bounds.shared_page_bytes()
     }
 
@@ -574,6 +582,7 @@ impl FrozenStorage {
         self.wide_masks.renew_pages();
         self.nats.renew_pages();
         self.strs.renew_pages();
+        self.byte_arrays.renew_pages();
         self.free_bounds.renew_pages();
     }
 
@@ -586,6 +595,7 @@ pub(crate) struct Storage {
     wide_masks: Arena<u64>,
     nats: Arena<Arc<BigUint>>,
     strs: Arena<Arc<String>>,
+    byte_arrays: Arena<Arc<Vec<u8>>>,
     /// Exact `[node_id, free]` bounds for the rare nodes where `free >= FREE_SAT` (`127`),
     /// kept sorted by strictly increasing `node_id`.
     free_bounds: Arena<[u32; 2]>,
@@ -723,6 +733,7 @@ pub(crate) struct StorageLease {
     wide_masks: crate::verified_arena::ArenaLease,
     nats: crate::verified_arena::ArenaLease,
     strs: crate::verified_arena::ArenaLease,
+    byte_arrays: crate::verified_arena::ArenaLease,
     free_bounds: crate::verified_arena::ArenaLease,
     hints: HintsLease,
 }
@@ -854,6 +865,7 @@ impl Default for Storage {
             wide_masks: Arena::default(),
             nats: Arena::default(),
             strs: Arena::default(),
+            byte_arrays: Arena::default(),
             free_bounds: Arena::default(),
             free_tail: Vec::new(),
             free_tail_base: usize::MAX,
@@ -878,6 +890,7 @@ impl Storage {
             wide_masks: self.wide_masks.len(),
             nats: self.nats.len(),
             strs: self.strs.len(),
+            byte_arrays: self.byte_arrays.len(),
         }
     }
 
@@ -940,6 +953,7 @@ impl Storage {
         let wide_masks = self.wide_masks.seal_shared()?;
         let nats = self.nats.seal_shared()?;
         let strs = self.strs.seal_shared()?;
+        let byte_arrays = self.byte_arrays.seal_shared()?;
         let free_bounds = self.free_bounds.seal_shared()?;
         Some(FrozenStorage {
             packed,
@@ -948,6 +962,7 @@ impl Storage {
             wide_masks,
             nats,
             strs,
+            byte_arrays,
             free_bounds,
             hints: self.hints.packed.clone(),
             free_names: self.free_names.fork(),
@@ -963,6 +978,7 @@ impl Storage {
             wide_masks: Arena::from_base(base.wide_masks.share()),
             nats: Arena::from_base(base.nats.share()),
             strs: Arena::from_base(base.strs.share()),
+            byte_arrays: Arena::from_base(base.byte_arrays.share()),
             free_bounds: Arena::from_base(base.free_bounds.share()),
             hints: TermHints { packed: base.hints.clone(), ..TermHints::default() },
             free_names: base.free_names.fork(),
@@ -979,6 +995,7 @@ impl Storage {
         wide_masks: Arena<u64>,
         nats: Arena<Arc<BigUint>>,
         strs: Arena<Arc<String>>,
+        byte_arrays: Arena<Arc<Vec<u8>>>,
         hints: crate::hint_index::HintIndex,
         free_names_pairs: &[u32],
         free_bounds_pairs: &[u32],
@@ -991,6 +1008,7 @@ impl Storage {
             wide_masks,
             nats,
             strs,
+            byte_arrays,
             hints: TermHints::from_packed(hints),
             ..Self::default()
         };
@@ -1023,27 +1041,30 @@ impl Storage {
         Ok(storage)
     }
 
-    /// If all 6 image-backed term arenas (and packed hints) share one flat image prefix
+    /// If all 7 image-backed term arenas (and packed hints) share one flat image prefix
     /// matching its section counts, return that image.
     pub(crate) fn image_prefix_all(&self) -> Option<&Arc<crate::flat::Image>> {
-        use crate::flat::{EXTRA, LEVEL_ARGS, NATS, PACKED_NODES, STRS, WIDE_MASKS};
+        use crate::flat::{BYTE_ARRAYS, EXTRA, LEVEL_ARGS, NATS, PACKED_NODES, STRS, WIDE_MASKS};
         let (img, n_packed) = self.packed.image_prefix()?;
         let (e_img, n_extra) = self.extra.image_prefix()?;
         let (la_img, n_level_args) = self.level_args.image_prefix()?;
         let (wm_img, n_wide_masks) = self.wide_masks.image_prefix()?;
         let (nat_img, n_nats) = self.nats.image_prefix()?;
         let (str_img, n_strs) = self.strs.image_prefix()?;
+        let (byte_array_img, n_byte_arrays) = self.byte_arrays.image_prefix()?;
         if Arc::ptr_eq(img, e_img)
             && Arc::ptr_eq(img, la_img)
             && Arc::ptr_eq(img, wm_img)
             && Arc::ptr_eq(img, nat_img)
             && Arc::ptr_eq(img, str_img)
+            && Arc::ptr_eq(img, byte_array_img)
             && n_packed == img.records(PACKED_NODES)
             && n_extra == img.records(EXTRA)
             && n_level_args == img.records(LEVEL_ARGS)
             && n_wide_masks == img.records(WIDE_MASKS)
             && n_nats == img.records(NATS)
             && n_strs == img.records(STRS)
+            && n_byte_arrays == img.records(BYTE_ARRAYS)
             && self
                 .hints
                 .packed
@@ -1116,6 +1137,14 @@ impl Storage {
         self.strs.get_uncached(i)
     }
 
+    pub(crate) fn byte_arrays_len(&self) -> usize {
+        self.byte_arrays.len()
+    }
+
+    pub(crate) fn byte_array_uncached(&self, i: usize) -> crate::storage::EntryRef<'_, Arc<Vec<u8>>> {
+        self.byte_arrays.get_uncached(i)
+    }
+
     pub(crate) fn leased(&self) -> bool {
         self.packed.leased()
             || self.extra.leased()
@@ -1123,18 +1152,8 @@ impl Storage {
             || self.wide_masks.leased()
             || self.nats.leased()
             || self.strs.leased()
+            || self.byte_arrays.leased()
             || self.free_bounds.leased()
-    }
-
-    pub(crate) fn allocation_counts(&self) -> ((usize, usize), (usize, usize)) {
-        let p = self.packed.allocation_counts();
-        let e = self.extra.allocation_counts();
-        let l = self.level_args.allocation_counts();
-        let w = self.wide_masks.allocation_counts();
-        let n = self.nats.allocation_counts();
-        let s = self.strs.allocation_counts();
-        let f = self.free_bounds.allocation_counts();
-        (p, (e.0 + l.0 + w.0 + n.0 + s.0 + f.0, e.1 + l.1 + w.1 + n.1 + s.1 + f.1))
     }
 
     pub(crate) fn trim_pass(&mut self, budget: &mut crate::parse::pages::Budget) {
@@ -1144,6 +1163,7 @@ impl Storage {
         budget.visit(&mut self.wide_masks);
         budget.visit(&mut self.nats);
         budget.visit(&mut self.strs);
+        budget.visit(&mut self.byte_arrays);
         budget.visit(&mut self.free_bounds);
     }
 
@@ -1236,6 +1256,7 @@ impl Storage {
             NodeView::Proj(n, i, s) => Node::Proj(n, i, s),
             NodeView::Nat => Node::Nat(self.nats[p.a as usize].clone()),
             NodeView::Str => Node::Str(self.strs[p.a as usize].clone()),
+            NodeView::ByteArray => Node::ByteArray(self.byte_arrays[p.a as usize].clone()),
         }
     }
 
@@ -1276,6 +1297,7 @@ impl Storage {
             NodeView::Proj(n, i, s) => Node::Proj(n, i, s),
             NodeView::Nat => Node::Nat(Arc::clone(self.nats.get_uncached(p.a as usize).as_ref())),
             NodeView::Str => Node::Str(Arc::clone(self.strs.get_uncached(p.a as usize).as_ref())),
+            NodeView::ByteArray => Node::ByteArray(Arc::clone(self.byte_arrays.get_uncached(p.a as usize).as_ref())),
         }
     }
 
@@ -1314,6 +1336,17 @@ impl Storage {
         let p = self.packed_uncached(e as usize);
         debug_assert_eq!(p.kind, PackedKind::Str);
         &self.strs[p.a as usize]
+    }
+
+    #[inline]
+    pub(crate) fn byte_array_literal(&self, e: u32) -> &Arc<Vec<u8>> {
+        let p = self.packed_uncached(e as usize);
+        debug_assert_eq!(p.kind, PackedKind::ByteArray);
+        self.byte_array_literal_at(p.a)
+    }
+
+    pub(crate) fn byte_array_literal_at(&self, index: u32) -> &Arc<Vec<u8>> {
+        &self.byte_arrays[index as usize]
     }
 
     /// Cold path for `meta_from_packed` when `rng == u16::MAX`, `u` is escaped/`U_ALL`, or `free >= FREE_SAT`.
@@ -1540,6 +1573,7 @@ impl Storage {
             }
             (PackedKind::Nat, Node::Nat(n)) => *self.nats[p.a as usize] == **n,
             (PackedKind::Str, Node::Str(s)) => *self.strs[p.a as usize] == **s,
+            (PackedKind::ByteArray, Node::ByteArray(s)) => *self.byte_arrays[p.a as usize] == **s,
             _ => false,
         }
     }
@@ -1594,6 +1628,7 @@ impl Storage {
             }
             PackedKind::Nat => self.nats[pa.a as usize] == self.nats[pb.a as usize],
             PackedKind::Str => self.strs[pa.a as usize] == self.strs[pb.a as usize],
+            PackedKind::ByteArray => self.byte_arrays[pa.a as usize] == self.byte_arrays[pb.a as usize],
         }
     }
 
@@ -1622,7 +1657,7 @@ impl Storage {
         let index = next_index(self.packed.len())?;
 
         // Check side-pool capacities before pushing anything.
-        let (kind, a, b, push_extra, push_levels, push_nat, push_str): (
+        let (kind, a, b, push_extra, push_levels, push_nat, push_str, push_bytes): (
             PackedKind,
             u32,
             u32,
@@ -1630,27 +1665,28 @@ impl Storage {
             Option<UniverseArgs>,
             Option<Arc<BigUint>>,
             Option<Arc<String>>,
+            Option<Arc<Vec<u8>>>,
         ) = match node {
-            Node::Bound(i) => (PackedKind::Bound, i, 0, None, None, None, None),
-            Node::Free(i) => (PackedKind::Free, i, 0, None, None, None, None),
-            Node::Sort(l) => (PackedKind::Sort, l, 0, None, None, None, None),
-            Node::App(f, x) => (PackedKind::App, f, x, None, None, None, None),
-            Node::Lam(d, body) => (PackedKind::Lam, d, body, None, None, None, None),
-            Node::Pi(d, body) => (PackedKind::Pi, d, body, None, None, None, None),
+            Node::Bound(i) => (PackedKind::Bound, i, 0, None, None, None, None, None),
+            Node::Free(i) => (PackedKind::Free, i, 0, None, None, None, None, None),
+            Node::Sort(l) => (PackedKind::Sort, l, 0, None, None, None, None, None),
+            Node::App(f, x) => (PackedKind::App, f, x, None, None, None, None, None),
+            Node::Lam(d, body) => (PackedKind::Lam, d, body, None, None, None, None, None),
+            Node::Pi(d, body) => (PackedKind::Pi, d, body, None, None, None, None, None),
             Node::Let(t, v, body) => {
                 let idx = u32::try_from(self.extra.len()).ok()?;
-                (PackedKind::Let, t, idx, Some([v, body]), None, None, None)
+                (PackedKind::Let, t, idx, Some([v, body]), None, None, None, None)
             }
             Node::Proj(n, i, s) => {
                 let idx = u32::try_from(self.extra.len()).ok()?;
-                (PackedKind::Proj, s, idx, Some([n, i]), None, None, None)
+                (PackedKind::Proj, s, idx, Some([n, i]), None, None, None, None)
             }
             Node::Const(n, us) => {
                 let slice = us.as_slice();
                 if slice.is_empty() {
-                    (PackedKind::Const, n, 0, None, None, None, None)
+                    (PackedKind::Const, n, 0, None, None, None, None, None)
                 } else if slice.len() == 1 && slice[0] < WIDE_BIT {
-                    (PackedKind::Const, n, WIDE_BIT | slice[0], None, None, None, None)
+                    (PackedKind::Const, n, WIDE_BIT | slice[0], None, None, None, None, None)
                 } else {
                     let _len_u32 = u32::try_from(slice.len()).ok()?;
                     let off = self.level_args.len();
@@ -1659,16 +1695,20 @@ impl Storage {
                         return None;
                     }
                     let b = u32::try_from(off + 1).ok()?;
-                    (PackedKind::Const, n, b, None, Some(us), None, None)
+                    (PackedKind::Const, n, b, None, Some(us), None, None, None)
                 }
             }
             Node::Nat(v) => {
                 let idx = u32::try_from(self.nats.len()).ok()?;
-                (PackedKind::Nat, idx, 0, None, None, Some(v), None)
+                (PackedKind::Nat, idx, 0, None, None, Some(v), None, None)
             }
             Node::Str(v) => {
                 let idx = u32::try_from(self.strs.len()).ok()?;
-                (PackedKind::Str, idx, 0, None, None, None, Some(v))
+                (PackedKind::Str, idx, 0, None, None, None, Some(v), None)
+            }
+            Node::ByteArray(v) => {
+                let idx = u32::try_from(self.byte_arrays.len()).ok()?;
+                (PackedKind::ByteArray, idx, 0, None, None, None, None, Some(v))
             }
         };
 
@@ -1712,6 +1752,9 @@ impl Storage {
         }
         if let Some(v) = push_str {
             self.strs.push(v);
+        }
+        if let Some(v) = push_bytes {
+            self.byte_arrays.push(v);
         }
         if let Some(w) = push_wide {
             self.wide_masks.push(w);
@@ -1922,7 +1965,7 @@ impl Storage {
                 polymorphic: leaf,
                 ..Meta::default()
             },
-            Node::Nat(_) | Node::Str(_) => Meta::default(),
+            Node::Nat(_) | Node::Str(_) | Node::ByteArray(_) => Meta::default(),
         })
     }
     #[inline(always)]
@@ -1977,6 +2020,13 @@ impl Storage {
                 while i < digits.len() {
                     hash = mix_hint(hash, u64::from(digits[i]));
                     i += 1;
+                }
+                hash
+            }
+            PackedKind::ByteArray => {
+                let mut hash = 12u64;
+                for &b in self.byte_arrays[p.a as usize].as_slice() {
+                    hash = mix_hint(hash, u64::from(b));
                 }
                 hash
             }
@@ -2412,6 +2462,24 @@ impl Storage {
                 });
                 return Some(Some(index));
             }
+            Node::ByteArray(ref v) => {
+                let Some(index) = next_index(self.packed.len()) else {
+                    return Some(None);
+                };
+                let Ok(byte_array_idx) = u32::try_from(self.byte_arrays.len()) else {
+                    return Some(None);
+                };
+                self.byte_arrays.push(Arc::clone(v));
+                self.packed.push(PackedNode {
+                    a: byte_array_idx,
+                    b: 0,
+                    u: 0,
+                    kind: PackedKind::ByteArray,
+                    flags: 0,
+                    rng: 0,
+                });
+                return Some(Some(index));
+            }
             Node::Str(ref v) => {
                 let Some(index) = next_index(self.packed.len()) else {
                     return Some(None);
@@ -2495,7 +2563,7 @@ impl Storage {
         let hints = use_hints
             && matches!(
                 node,
-                Node::Bound(_) | Node::Sort(_) | Node::Const(..) | Node::Nat(_) | Node::Str(_)
+                Node::Bound(_) | Node::Sort(_) | Node::Const(..) | Node::Nat(_) | Node::Str(_) | Node::ByteArray(_)
             );
         self.node(node, leaf, hints)
     }
@@ -2607,6 +2675,7 @@ impl Storage {
             && self.wide_masks.freeze()
             && self.nats.freeze()
             && self.strs.freeze()
+            && self.byte_arrays.freeze()
             && self.free_bounds.freeze()
             && self.hints.heads.freeze()
             && self.hints.previous.freeze();
@@ -2622,6 +2691,7 @@ impl Storage {
         let (wide_masks, wide_masks_lease) = self.wide_masks.fork_leased();
         let (nats, nats_lease) = self.nats.fork_leased();
         let (strs, strs_lease) = self.strs.fork_leased();
+        let (byte_arrays, byte_arrays_lease) = self.byte_arrays.fork_leased();
         let (free_bounds, free_bounds_lease) = self.free_bounds.fork_leased();
         let (hints, hints_lease) = self.hints.fork_leased();
         let fork = Self {
@@ -2631,6 +2701,7 @@ impl Storage {
             wide_masks,
             nats,
             strs,
+            byte_arrays,
             free_bounds,
             free_tail: Vec::new(),
             free_tail_base: usize::MAX,
@@ -2651,6 +2722,7 @@ impl Storage {
                 wide_masks: wide_masks_lease,
                 nats: nats_lease,
                 strs: strs_lease,
+                byte_arrays: byte_arrays_lease,
                 free_bounds: free_bounds_lease,
                 hints: hints_lease,
             },
@@ -2664,6 +2736,7 @@ impl Storage {
         self.wide_masks.retire(lease.wide_masks);
         self.nats.retire(lease.nats);
         self.strs.retire(lease.strs);
+        self.byte_arrays.retire(lease.byte_arrays);
         self.free_bounds.retire(lease.free_bounds);
         self.hints.retire(lease.hints);
     }
@@ -2677,6 +2750,7 @@ impl Storage {
             wide_masks: self.wide_masks.fork(),
             nats: self.nats.fork(),
             strs: self.strs.fork(),
+            byte_arrays: self.byte_arrays.fork(),
             free_bounds: self.free_bounds.fork(),
             free_tail: Vec::new(),
             free_tail_base: usize::MAX,
@@ -2701,6 +2775,7 @@ impl Storage {
             || !self.wide_masks.can_truncate(cp.wide_masks)
             || !self.nats.can_truncate(cp.nats)
             || !self.strs.can_truncate(cp.strs)
+            || !self.byte_arrays.can_truncate(cp.byte_arrays)
             || !self.free_bounds.can_truncate(keep_free_bounds)
         {
             return false;
@@ -2714,6 +2789,7 @@ impl Storage {
                 && self.wide_masks.truncate(cp.wide_masks)
                 && self.nats.truncate(cp.nats)
                 && self.strs.truncate(cp.strs)
+                && self.byte_arrays.truncate(cp.byte_arrays)
                 && self.free_bounds.truncate(keep_free_bounds);
             debug_assert!(ok);
             self.hints.heads.clear_local();
@@ -2747,6 +2823,7 @@ impl Storage {
             && self.wide_masks.truncate(cp.wide_masks)
             && self.nats.truncate(cp.nats)
             && self.strs.truncate(cp.strs)
+            && self.byte_arrays.truncate(cp.byte_arrays)
             && self.free_bounds.truncate(keep_free_bounds);
         debug_assert!(ok);
         self.free_names.retain_below(cp.packed);

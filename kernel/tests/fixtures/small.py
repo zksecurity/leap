@@ -30,10 +30,10 @@ def _dump(obj: dict) -> str:
 
 
 class Ndjson:
-    """Minimal lean4export 3.1.0 NDJSON builder (fresh or extending an export)."""
+    """Minimal lean4export 3.2.0 NDJSON builder (fresh or extending an export)."""
 
     def __init__(self) -> None:
-        self.lines: list[str] = [_dump({"meta": {"format": {"version": "3.1.0"}}})]
+        self.lines: list[str] = [_dump({"meta": {"format": {"version": "3.2.0"}}})]
         self.names: dict[str, int] = {"": 0}
         self.next_in = 1
         self.next_il = 1
@@ -204,7 +204,11 @@ def _nested_reserved_member_name() -> bytes:
                         "numNested": 0,
                         "isRec": False,
                         "isUnsafe": False,
-                        "isReflexive": False,
+                        "isImpredicative": False,
+                        "isK": False,
+                        "hasProjections": False,
+                        "hasEta": False,
+                        "hasLargeElim": True,
                     }
                 ],
                 "ctors": [],
@@ -332,7 +336,11 @@ def _inductive_free_local() -> bytes:
                         "numNested": 0,
                         "isRec": False,
                         "isUnsafe": False,
-                        "isReflexive": False,
+                        "isImpredicative": False,
+                        "isK": False,
+                        "hasProjections": False,
+                        "hasEta": False,
+                        "hasLargeElim": True,
                     }
                 ],
                 "ctors": [
@@ -362,9 +370,11 @@ def _quotient_unused(*, numeral: bool) -> bytes:
     quot = b.name("Quot")
     nat = b.name("Nat") if numeral else 0
     lu = b.level(param=u)
-    l1 = b.level(succ=0) if numeral else 0
+    l1 = b.level(succ=0)
+    lmax = b.level(max=[l1, lu])
     prop = b.expr(sort=0)
     sort_u = b.expr(sort=lu)
+    sort_max = b.expr(sort=lmax)
     b0 = b.expr(bvar=0)
     b1 = b.expr(bvar=1)
     rel_inner = b.expr(forallE={"name": 0, "type": b1, "body": prop, "binderInfo": "default"})
@@ -391,7 +401,11 @@ def _quotient_unused(*, numeral: bool) -> bytes:
                         "numNested": 0,
                         "isRec": False,
                         "isUnsafe": False,
-                        "isReflexive": False,
+                        "isImpredicative": False,
+                        "isK": True,
+                        "hasProjections": False,
+                        "hasEta": False,
+                        "hasLargeElim": True,
                     }
                 ],
                 "ctors": [
@@ -410,7 +424,7 @@ def _quotient_unused(*, numeral: bool) -> bytes:
             }
         }
     )
-    e13 = b.expr(forallE={"name": 0, "type": rel, "body": sort_u, "binderInfo": "default"})
+    e13 = b.expr(forallE={"name": 0, "type": rel, "body": sort_max, "binderInfo": "default"})
     quot_ty = b.expr(forallE={"name": 0, "type": sort_u, "body": e13, "binderInfo": "implicit"})
     if numeral:
         sort1 = b.expr(sort=l1)
@@ -500,7 +514,11 @@ def _inductive_literal_negative() -> bytes:
                         "numNested": 0,
                         "isRec": True,
                         "isUnsafe": False,
-                        "isReflexive": False,
+                        "isImpredicative": False,
+                        "isK": False,
+                        "hasProjections": False,
+                        "hasEta": False,
+                        "hasLargeElim": True,
                     }
                 ],
                 "ctors": [
@@ -527,7 +545,11 @@ def _inductive_literal_negative() -> bytes:
                         "numNested": 0,
                         "isRec": False,
                         "isUnsafe": False,
-                        "isReflexive": False,
+                        "isImpredicative": False,
+                        "isK": False,
+                        "hasProjections": False,
+                        "hasEta": False,
+                        "hasLargeElim": True,
                     }
                 ],
                 "ctors": [],
@@ -556,7 +578,11 @@ def _inductive_literal_negative() -> bytes:
                         "numNested": 0,
                         "isRec": False,
                         "isUnsafe": False,
-                        "isReflexive": False,
+                        "isImpredicative": False,
+                        "isK": False,
+                        "hasProjections": True,
+                        "hasEta": True,
+                        "hasLargeElim": True,
                     }
                 ],
                 "ctors": [
@@ -573,7 +599,7 @@ def generate(root: Path) -> None:
     """Write all 31 small uncompressed kernel/tests NDJSON fixtures under `root / 'tests'`."""
     tests = root / "tests"
 
-    # Valid Lean sources exported with stock Lean + leanexport.
+    # Valid Lean sources exported natively with stock Lean 4.38 + leanexport (no tree rewriting).
     _write(tests / "api/quotient.ndjson", export(SOURCES / "Quotient.lean", ["quotMkType"]))
     _write(tests / "conleche/nat_div_declined.ndjson", export(SOURCES / "NatDivDeclined.lean", ["t"]))
     _write(tests / "reserved/prelude.ndjson", export(SOURCES / "Prelude.lean", PRELUDE_ROOTS))

@@ -3,27 +3,15 @@ module
 public import LeapRefinement.Transfer.Twin.NbeEngineExtra
 public import LeapRefinement.Transfer.Twin.NbeStringSchema
 public import LeapRefinement.Transfer.Twin.NbeStringSchemaClosures
-public import LeapRefinement.Host.Twin.Bodies.L001_2
-public import LeapRefinement.Host.Twin.Bodies.L001_3
-public import LeapRefinement.Host.Twin.Bodies.L002_2
-public import LeapRefinement.Host.Twin.Bodies.L004_3
-public import LeapRefinement.Host.Twin.Bodies.L004_4
-public import LeapRefinement.Host.Twin.Bodies.L005_3
-public import LeapRefinement.Host.Twin.Bodies.L005_4
-public import LeapRefinement.Host.Twin.Bodies.L007_3
-public import LeapRefinement.Host.Twin.Bodies.L008_1
-public import LeapRefinement.Host.Twin.Bodies.L008_2
 public import LeapRefinement.Host.Twin.Bodies.L009_0
-public import LeapRefinement.Host.Twin.Bodies.L009_1
 public import LeapRefinement.Host.Twin.Bodies.L010_0
-public import LeapRefinement.Host.Twin.Bodies.L010_1
-public import LeapRefinement.Host.Twin.Bodies.L011_0
-public import LeapRefinement.Host.Twin.Bodies.L013_0
+public import LeapRefinement.Host.Twin.Bodies.L012_0
 public import LeapRefinement.Host.Twin.Bodies.L014_0
-public import LeapRefinement.Host.Twin.Bodies.L003_1
+public import LeapRefinement.Host.Twin.Bodies.L015_0
 import LeapRefinement.Transfer.Twin.StringSchemaM4
 
-/-! Pure-run transfers for `nbe.Engine.impl.string_expansion_supported` and `nbe.Engine.string_type`. -/
+/-! Pure-run transfers for `nbe.Engine.impl.string_shape_supported`, `nbe.Engine.byte_array_type`,
+`nbe.Engine.string_type`, `nbe.Engine.check_proj_opaque`, and `nbe.Engine.same_opaque_atom`. -/
 
 @[expose] public section
 
@@ -38,20 +26,20 @@ namespace Leap.Host.Transfer
 private theorem ite_true_eq {α : Type} (a b : α) : (if true = true then a else b) = a := rfl
 private theorem ite_false_eq {α : Type} (a b : α) : (if false = true then a else b) = b := rfl
 
-/-- 14a. `nbe.Engine.impl.string_expansion_supported_src` -/
-theorem nbe.Engine.impl.string_expansion_supported_src {self : nbe.Engine}
+/-- 14a. `nbe.Engine.impl.string_shape_supported_src` -/
+theorem nbe.Engine.impl.string_shape_supported_src {self : nbe.Engine}
     {own : Option InputId} {q rest : Cursor pureSignature} {r : Bool × nbe.Engine}
     (hfmD : ∀ fm, (alloc.sync.Arc.deref self.env.decls).flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (hp : ArenaWF self.t.scope.packed) (he : ArenaWF self.t.scope.extra)
     (ha : ArenaWF self.t.scope.level_args) (hl : ArenaWF self.t.u.levels)
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Leap.Host.Twin.Body.Kernel.nbe.Engine.impl.string_expansion_supported self).eval
-      (Leap.Host.Twin.Body.Kernel.nbe.Engine.impl.string_expansion_supported self).entry q = ok (r, rest)) :
-    nbe.Engine.impl.string_expansion_supported self = ok r := by
-  rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.impl.string_expansion_supported.eq_body] at h
-  unfold nbe.Engine.impl.string_expansion_supported
-  cases hses : self.string_expansion_supported with
+    (h : (Leap.Host.Twin.Body.Kernel.nbe.Engine.impl.string_shape_supported self).eval
+      (Leap.Host.Twin.Body.Kernel.nbe.Engine.impl.string_shape_supported self).entry q = ok (r, rest)) :
+    nbe.Engine.impl.string_shape_supported self = ok r := by
+  rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.impl.string_shape_supported.eq_body] at h
+  unfold nbe.Engine.impl.string_shape_supported
+  cases hses : self.string_shape_supported with
   | some val =>
     rw [hses] at h
     exact (body_lift_ok h).1
@@ -63,11 +51,11 @@ theorem nbe.Engine.impl.string_expansion_supported_src {self : nbe.Engine}
     rw [hsup', bind_ok]
     exact (body_lift_ok h).1
 
-private theorem string_expansion_supported_env {self self1 : nbe.Engine} {b : Bool}
-    (h : nbe.Engine.impl.string_expansion_supported self = ok (b, self1)) :
+private theorem string_shape_supported_env {self self1 : nbe.Engine} {b : Bool}
+    (h : nbe.Engine.impl.string_shape_supported self = ok (b, self1)) :
     self1.env = self.env := by
-  unfold nbe.Engine.impl.string_expansion_supported at h
-  cases hses : self.string_expansion_supported with
+  unfold nbe.Engine.impl.string_shape_supported at h
+  cases hses : self.string_shape_supported with
   | some val =>
     rw [hses] at h
     cases Result.ok_injective h
@@ -78,7 +66,55 @@ private theorem string_expansion_supported_env {self self1 : nbe.Engine} {b : Bo
     cases Result.ok_injective h
     rfl
 
-/-- 14b. `nbe.Engine.string_type_src` -/
+/-- 14b. `nbe.Engine.byte_array_type_src` -/
+theorem nbe.Engine.byte_array_type_src {self : nbe.Engine}
+    {own : Option InputId} {q rest : Cursor pureSignature}
+    {r : core.result.Result nbe.V nbe.Fail × nbe.Engine}
+    (hfmD : ∀ fm, (alloc.sync.Arc.deref self.env.decls).flat = some fm →
+      FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
+    (hfmN : ∀ m, env.Environment.impl.name_map self.env = ok m → ∀ fm, m.flat = some fm →
+      FlatBaseOK PairArcStrU32.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
+    (hnames : ArenaWF self.env.names)
+    (hp : ArenaWF self.t.scope.packed) (he : ArenaWF self.t.scope.extra)
+    (ha : ArenaWF self.t.scope.level_args) (hl : ArenaWF self.t.u.levels)
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Leap.Host.Twin.Body.Kernel.nbe.Engine.byte_array_type self).eval
+      (Leap.Host.Twin.Body.Kernel.nbe.Engine.byte_array_type self).entry q = ok (r, rest)) :
+    nbe.Engine.byte_array_type self = ok r := by
+  rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.byte_array_type.eq_body] at h
+  unfold nbe.Engine.byte_array_type
+  obtain ⟨b, mid0, hpkg, h⟩ := body_bind_ok h
+  have hpkg' := nbe.canonical_byte_array_package_src hp he ha hl hfmD hq hpkg
+  obtain ⟨u0, hu0⟩ := body_prefix _ _ hpkg
+  have hq0 := allReplies_suffix (hu0 ▸ hq)
+  rw [hpkg', bind_ok]
+  cases b with
+  | true =>
+    replace h := (body_dite_pos (rfl : true = true)).symm.trans h
+    refine (ite_true_eq _ _).trans ?_
+    obtain ⟨⟨kr, self1⟩, mid1, hk, h⟩ := body_bind_ok h
+    have hk' := nbe.Engine.impl.known_src hfmD hfmN hnames hq0 hk
+    obtain ⟨u1, hu1⟩ := body_prefix _ _ hk
+    have hq1 := allReplies_suffix (hu1 ▸ hq0)
+    rw [hk', bind_ok]
+    dsimp! (config := {zeta := true, iota := true, proj := true}) only at h ⊢
+    cases kr with
+    | Err e => exact (body_lift_ok h).1
+    | Ok val =>
+      dsimp only at h ⊢
+      have hkenv : self1.env = self.env := engine_impl_known_env hk'
+      obtain ⟨s, hs, h⟩ := body_bind_lift_ok h; rw [hs, bind_ok]
+      obtain ⟨⟨v, self2⟩, mid2, hnm, h⟩ := body_bind_ok h
+      have hnm' := nbe.Engine.named_src (hkenv ▸ hfmD) (hkenv ▸ hnames) hq1 hnm
+      rw [hnm', bind_ok]
+      dsimp! (config := {zeta := true, iota := true, proj := true}) only at h ⊢
+      exact (body_lift_ok h).1
+  | false =>
+    replace h := (body_dite_neg (by decide : ¬ (false = true))).symm.trans h
+    refine (ite_false_eq _ _).trans ?_
+    exact (body_lift_ok h).1
+
+/-- 14c. `nbe.Engine.string_type_src` -/
 theorem nbe.Engine.string_type_src {self : nbe.Engine}
     {own : Option InputId} {q rest : Cursor pureSignature}
     {r : core.result.Result nbe.V nbe.Fail × nbe.Engine}
@@ -96,8 +132,8 @@ theorem nbe.Engine.string_type_src {self : nbe.Engine}
   rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.string_type.eq_body] at h
   unfold nbe.Engine.string_type
   obtain ⟨⟨b, self1⟩, mid0, hses, h⟩ := body_bind_ok h
-  have hses' := nbe.Engine.impl.string_expansion_supported_src hfmD hp he ha hl hq hses
-  have haenv : self1.env = self.env := string_expansion_supported_env hses'
+  have hses' := nbe.Engine.impl.string_shape_supported_src hfmD hp he ha hl hq hses
+  have haenv : self1.env = self.env := string_shape_supported_env hses'
   obtain ⟨u0, hu0⟩ := body_prefix _ _ hses
   have hq0 := allReplies_suffix (hu0 ▸ hq)
   refine (congrArg (fun x => Aeneas.Std.bind x _) hses').trans ?_; rw [bind_ok]
@@ -252,9 +288,9 @@ private theorem same_opaque_atom_body_src
                           else retF) hdy
                     else retF) hdx)
               (fun _ _ _ => retF) (fun _ _ _ => retF) (fun _ _ _ => retF)
-              (fun _ => retF) (fun _ => retF) (fun _ => retF) retF v8)
+              (fun _ => retF) (fun _ => retF) (fun _ => retF) (fun _ => retF) retF v8)
           (fun _ _ _ => retF) (fun _ _ _ => retF) (fun _ _ _ => retF)
-          (fun _ => retF) (fun _ => retF) (fun _ => retF) retF v6
+          (fun _ => retF) (fun _ => retF) (fun _ => retF) (fun _ => retF) retF v6
       m.evalWith cc m.entry start = ok (out, finish)) :
     sameOpaqueRhs en0 x y recCall v6 v8 = ok out := by
   unfold sameOpaqueRhs
@@ -390,7 +426,7 @@ theorem nbe.Engine.same_opaque_atom_loop_src
       (en0 := { self with
         t := t, env := e, context := c, s := s, params := v, locals := v1,
         local_binders := v2, local_infer := t1, local_eval := t2, local_values := v3, scope := i,
-        unsafe_ := b, known := k, config := c1, string_expansion_supported := o, eager := b1,
+        unsafe_ := b, known := k, config := c1, string_shape_supported := o, eager := b1,
         native := n, wanted := o1, d := i1, depth := i2, depth_limit := i3, budget := b2,
         admission := a, in_whnf := b3, first_trial_env := i4, trial_evals := v4, region_at := i5,
         region := o2, dropped_whnf_fps := hm, region_subst_keys := hm1, closures := hm2,

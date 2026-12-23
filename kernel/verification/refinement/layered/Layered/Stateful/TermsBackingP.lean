@@ -10,7 +10,7 @@ import LeapRefinement.Host.PureRun
 /-! # Term-store backing and level-map flat preservation on Twin runs
 
 Every returning generated evaluator, term-store, or verifier step on a legal cursor preserves
-`TermsBackingFit`: all seven expression arena lease counts and `base.flat.isNone` flags, both hint
+`TermsFit`: all eight expression arena lease counts and `base.flat.isNone` flags, both hint
 interner lease counts, `hints.packed`, monotonicity of `HintBasesUnpacked`, `base_len`, level arena
 leases and `base.flat.isNone`, level interner leases, and exact `u.map.base.flat`. Together these
 imply `Layered.Stateful.TermsBackingKept t t' ∧ Layered.Session.MapKeep t t'` without any
@@ -32,7 +32,7 @@ namespace Layered.Stateful.BackingKey
 
 abbrev ArenasBackingKey :=
   (Usize × Bool) × (Usize × Bool) × (Usize × Bool) × (Usize × Bool) ×
-    (Usize × Bool) × (Usize × Bool) × (Usize × Bool)
+    (Usize × Bool) × (Usize × Bool) × (Usize × Bool) × (Usize × Bool)
 
 def arenasBackingKey (s : scope_backend.Storage) : ArenasBackingKey :=
   ((s.packed.leases, s.packed.base.flat.isNone),
@@ -41,6 +41,7 @@ def arenasBackingKey (s : scope_backend.Storage) : ArenasBackingKey :=
     (s.wide_masks.leases, s.wide_masks.base.flat.isNone),
     (s.nats.leases, s.nats.base.flat.isNone),
     (s.strs.leases, s.strs.base.flat.isNone),
+    (s.byte_arrays.leases, s.byte_arrays.base.flat.isNone),
     (s.free_bounds.leases, s.free_bounds.base.flat.isNone))
 
 abbrev HintsBackingKey := Usize × Usize × Option (alloc.sync.Arc hint_index.HintIndex) × Bool
@@ -73,13 +74,13 @@ theorem ScopeFit.of_scopeKey {k : ScopeBackingKey} {s s' : scope_backend.Storage
     (hk : Layered.Check.HintUnpacked.scopeKey s' = Layered.Check.HintUnpacked.scopeKey s)
     (hs : ScopeFit k s) : ScopeFit k s' := by
   simp only [Layered.Check.HintUnpacked.scopeKey, Prod.mk.injEq] at hk
-  obtain ⟨⟨l0, b0⟩, ⟨l1, b1⟩, ⟨l2, b2⟩, ⟨l3, b3⟩, ⟨l4, b4⟩, ⟨l5, b5⟩, ⟨l6, b6⟩,
+  obtain ⟨⟨l0, b0⟩, ⟨l1, b1⟩, ⟨l2, b2⟩, ⟨l3, b3⟩, ⟨l4, b4⟩, ⟨l5, b5⟩, ⟨l6, b6⟩, ⟨l7, b7⟩,
     ⟨hhL, hhF⟩, ⟨hpL, hpF⟩, hpk, hbl⟩ := hk
   obtain ⟨ha, ⟨h1, h2, h3, h4⟩, hbl0⟩ := hs
   refine ⟨?_, ⟨hhL.trans h1, hpL.trans h2, hpk.trans h3, fun hb =>
     HintBasesUnpacked.of_isNone hhF hpF (h4 hb)⟩, hbl.trans hbl0⟩
   rw [← ha]
-  simp only [arenasBackingKey, l0, b0, l1, b1, l2, b2, l3, b3, l4, b4, l5, b5, l6, b6]
+  simp only [arenasBackingKey, l0, b0, l1, b1, l2, b2, l3, b3, l4, b4, l5, b5, l6, b6, l7, b7]
 
 abbrev UnivBackingKey :=
   (Usize × Bool) × (Usize × Option (alloc.sync.Arc (storage.FlatMap level_ast.Univ U32)))
@@ -103,9 +104,9 @@ theorem TermsFit.to_kept_map {t t' : term.Terms} (h : TermsFit (termsBackingKey 
   obtain ⟨⟨ha, ⟨hdL, pvL, pk, hunp⟩, bl⟩, hu⟩ := h
   simp only [termsBackingKey, scopeBackingKey, arenasBackingKey, hintsBackingKey,
     univBackingKey, Prod.mk.injEq] at ha hdL pvL pk hunp bl hu
-  obtain ⟨⟨pL, pF⟩, ⟨eL, eF⟩, ⟨aL, aF⟩, ⟨wL, wF⟩, ⟨nL, nF⟩, ⟨sL, sF⟩, ⟨fL, fF⟩⟩ := ha
+  obtain ⟨⟨pL, pF⟩, ⟨eL, eF⟩, ⟨aL, aF⟩, ⟨wL, wF⟩, ⟨nL, nF⟩, ⟨sL, sF⟩, ⟨bL, bF⟩, ⟨fL, fF⟩⟩ := ha
   obtain ⟨⟨lL, lF⟩, ⟨mL, mF⟩⟩ := hu
-  refine ⟨⟨pL, eL, aL, wL, nL, sL, fL, pF, eF, aF, wF, nF, sF, fF, hdL, pvL, pk, bl, lL, lF, mL,
+  refine ⟨⟨pL, eL, aL, wL, nL, sL, bL, fL, pF, eF, aF, wF, nF, sF, bF, fF, hdL, pvL, pk, bl, lL, lF, mL,
     congrArg Option.isNone mF, fun hb => hunp ?_⟩, mF⟩
   simp only [Bool.and_eq_true, Option.isNone_iff_eq_none]
   exact hb
@@ -158,7 +159,8 @@ instance : Fits nbe.Engine.conv_structure_eta.closure :=
 private abbrev RewindArenasTail :=
   verified_arena.Arena (Array U32 2#usize) × verified_arena.Arena U32 × verified_arena.Arena U64 ×
   verified_arena.Arena (alloc.sync.Arc num_bigint.biguint.BigUint) ×
-  verified_arena.Arena (alloc.sync.Arc String) × verified_arena.Arena (Array U32 2#usize) × Bool
+  verified_arena.Arena (alloc.sync.Arc String) × verified_arena.Arena (alloc.sync.Arc (alloc.vec.Vec U8)) ×
+  verified_arena.Arena (Array U32 2#usize) × Bool
 
 namespace TermsBackingInternal
 
@@ -175,7 +177,8 @@ scoped instance : Fits RewindArenasTail :=
      (r.2.2.1.leases, r.2.2.1.base.flat.isNone),
      (r.2.2.2.1.leases, r.2.2.2.1.base.flat.isNone),
      (r.2.2.2.2.1.leases, r.2.2.2.2.1.base.flat.isNone),
-     (r.2.2.2.2.2.1.leases, r.2.2.2.2.2.1.base.flat.isNone)) = k.1.1.2⟩
+     (r.2.2.2.2.2.1.leases, r.2.2.2.2.2.1.base.flat.isNone),
+     (r.2.2.2.2.2.2.1.leases, r.2.2.2.2.2.2.1.base.flat.isNone)) = k.1.1.2⟩
 
 private theorem tailOfStorage (k : TermsBackingKey) (s : scope_backend.Storage) (p : RewindArenasTail)
     (held : ScopeFit k.1 s)
@@ -184,17 +187,19 @@ private theorem tailOfStorage (k : TermsBackingKey) (s : scope_backend.Storage) 
     (h2 : p.2.2.1.leases = s.wide_masks.leases ∧ p.2.2.1.base.flat.isNone = s.wide_masks.base.flat.isNone)
     (h3 : p.2.2.2.1.leases = s.nats.leases ∧ p.2.2.2.1.base.flat.isNone = s.nats.base.flat.isNone)
     (h4 : p.2.2.2.2.1.leases = s.strs.leases ∧ p.2.2.2.2.1.base.flat.isNone = s.strs.base.flat.isNone)
-    (h5 : p.2.2.2.2.2.1.leases = s.free_bounds.leases ∧ p.2.2.2.2.2.1.base.flat.isNone = s.free_bounds.base.flat.isNone)
+    (h5 : p.2.2.2.2.2.1.leases = s.byte_arrays.leases ∧ p.2.2.2.2.2.1.base.flat.isNone = s.byte_arrays.base.flat.isNone)
+    (h6 : p.2.2.2.2.2.2.1.leases = s.free_bounds.leases ∧ p.2.2.2.2.2.2.1.base.flat.isNone = s.free_bounds.base.flat.isNone)
     : Fits.fits k p := by
   change ((p.1.leases, p.1.base.flat.isNone),
     (p.2.1.leases, p.2.1.base.flat.isNone),
     (p.2.2.1.leases, p.2.2.1.base.flat.isNone),
     (p.2.2.2.1.leases, p.2.2.2.1.base.flat.isNone),
     (p.2.2.2.2.1.leases, p.2.2.2.2.1.base.flat.isNone),
-    (p.2.2.2.2.2.1.leases, p.2.2.2.2.2.1.base.flat.isNone)) = k.1.1.2
+    (p.2.2.2.2.2.1.leases, p.2.2.2.2.2.1.base.flat.isNone),
+    (p.2.2.2.2.2.2.1.leases, p.2.2.2.2.2.2.1.base.flat.isNone)) = k.1.1.2
   have eq := congrArg Prod.snd held.1
   simp only [arenasBackingKey] at eq
-  simp only [h0.1, h0.2, h1.1, h1.2, h2.1, h2.2, h3.1, h3.2, h4.1, h4.2, h5.1, h5.2]
+  simp only [h0.1, h0.2, h1.1, h1.2, h2.1, h2.2, h3.1, h3.2, h4.1, h4.2, h5.1, h5.2, h6.1, h6.2]
   exact eq
 
 end TermsBackingInternal
@@ -510,7 +515,7 @@ elab "keep_backing_assuming" : tactic => withMainContext do
       unless ty.isAppOfArity ``Fits.fits 4 && (ty.getArg! 0).isConstOf ``scope_backend.Storage do continue
       let mut term := mkApp4 (mkConst ``TermsBackingInternal.tailOfStorage)
         (target.getArg! 2) ty.appArg! target.appArg! proof
-      for _ in [:6] do
+      for _ in [:7] do
         let type ← inferType term
         term := mkApp term (← keyProofShallow shallowFacts type.bindingDomain!)
       goal.assign term
@@ -1310,12 +1315,12 @@ local macro "replayArenaRewind " excl:term : tactic => `(tactic| (
     exact (body_lift_ok ((body_dite_neg isEmpty).symm.trans run)).1
 ))
 
-theorem Specialized.Kernel.verified_arena.Arena.drain_from.i1000815313.LeapRefinement.Host.Twin.Bodies.L001_8.backing_body_frame :
-    body_backing_spec Leap.Host.Twin.Body.Kernel.verified_arena.Arena.drain_from.i1000815313.LeapRefinement.Host.Twin.Bodies.L001_8 := by
+theorem Specialized.Kernel.verified_arena.Arena.drain_from.i1000815313.LeapRefinement.Host.Twin.Bodies.L001_9.backing_body_frame :
+    body_backing_spec Leap.Host.Twin.Body.Kernel.verified_arena.Arena.drain_from.i1000815313.LeapRefinement.Host.Twin.Bodies.L001_9 := by
   intro o key s n q rest out legal run held
   obtain ⟨rem, s'⟩ := out
   have src : s.drain_from n = .ok (rem, s') := by
-    rw [Twin.Body.Kernel.verified_arena.Arena.drain_from.i1000815313.LeapRefinement.Host.Twin.Bodies.L001_8.eq_body] at run
+    rw [Twin.Body.Kernel.verified_arena.Arena.drain_from.i1000815313.LeapRefinement.Host.Twin.Bodies.L001_9.eq_body] at run
     rw [verified_arena.Arena.drain_from.eq_def]
     replayArenaRewind .levelBase
   obtain ⟨hl, hf⟩ := Layered.Stateful.arena_drain_from_backing src
@@ -1340,12 +1345,12 @@ private theorem truncatePacked_backingP {s : verified_arena.Arena scope_backend.
 private theorem truncatePairs_backingP {s : verified_arena.Arena (Array U32 2#usize)} {n : Usize}
     {b : Bool} {s' : verified_arena.Arena (Array U32 2#usize)} {o : Option InputId}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : (Twin.Body.Kernel.verified_arena.Arena.truncate.i4015360133.LeapRefinement.Host.Twin.Bodies.L004_7 s n).eval
-      (Twin.Body.Kernel.verified_arena.Arena.truncate.i4015360133.LeapRefinement.Host.Twin.Bodies.L004_7 s n).entry q =
+    (run : (Twin.Body.Kernel.verified_arena.Arena.truncate.i3042683445.LeapRefinement.Host.Twin.Bodies.L004_7 s n).eval
+      (Twin.Body.Kernel.verified_arena.Arena.truncate.i3042683445.LeapRefinement.Host.Twin.Bodies.L004_7 s n).entry q =
         .ok ((b, s'), rest)) :
     s'.leases = s.leases ∧ s'.base.flat.isNone = s.base.flat.isNone := by
   have src : s.truncate n = .ok (b, s') := by
-    rw [Twin.Body.Kernel.verified_arena.Arena.truncate.i4015360133.LeapRefinement.Host.Twin.Bodies.L004_7.eq_body] at run
+    rw [Twin.Body.Kernel.verified_arena.Arena.truncate.i3042683445.LeapRefinement.Host.Twin.Bodies.L004_7.eq_body] at run
     rw [verified_arena.Arena.truncate.eq_def]
     replayArenaRewind .pairBase
   exact arena_truncate_backing src
@@ -1401,6 +1406,19 @@ private theorem truncateStrs_backingP {s : verified_arena.Arena (alloc.sync.Arc 
     rw [Twin.Body.Kernel.verified_arena.Arena.truncate.i1644426685.LeapRefinement.Host.Twin.Bodies.L004_7.eq_body] at run
     rw [verified_arena.Arena.truncate.eq_def]
     replayArenaRewind .strsBase
+  exact arena_truncate_backing src
+
+private theorem truncateByteArrays_backingP {s : verified_arena.Arena (alloc.sync.Arc (alloc.vec.Vec U8))} {n : Usize}
+    {b : Bool} {s' : verified_arena.Arena (alloc.sync.Arc (alloc.vec.Vec U8))} {o : Option InputId}
+    {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
+    (run : (Twin.Body.Kernel.verified_arena.Arena.truncate.i3811300053.LeapRefinement.Host.Twin.Bodies.L004_7 s n).eval
+      (Twin.Body.Kernel.verified_arena.Arena.truncate.i3811300053.LeapRefinement.Host.Twin.Bodies.L004_7 s n).entry q =
+        .ok ((b, s'), rest)) :
+    s'.leases = s.leases ∧ s'.base.flat.isNone = s.base.flat.isNone := by
+  have src : s.truncate n = .ok (b, s') := by
+    rw [Twin.Body.Kernel.verified_arena.Arena.truncate.i3811300053.LeapRefinement.Host.Twin.Bodies.L004_7.eq_body] at run
+    rw [verified_arena.Arena.truncate.eq_def]
+    replayArenaRewind .byteArraysBase
   exact arena_truncate_backing src
 
 private theorem hint_clear_local_backingP {s out : HintInterner} {q rest : Cursor pureSignature}
@@ -1491,11 +1509,12 @@ elab "split_backing_mbody" run:ident : tactic => withMainContext do
 
 private def truncateFrame? (head : Name) : Option Name :=
   if head == ``Twin.Body.Kernel.verified_arena.Arena.truncate.i3887574319.LeapRefinement.Host.Twin.Bodies.L004_7 then some ``truncatePacked_backingP else
-  if head == ``Twin.Body.Kernel.verified_arena.Arena.truncate.i4015360133.LeapRefinement.Host.Twin.Bodies.L004_7 then some ``truncatePairs_backingP else
+  if head == ``Twin.Body.Kernel.verified_arena.Arena.truncate.i3042683445.LeapRefinement.Host.Twin.Bodies.L004_7 then some ``truncatePairs_backingP else
   if head == ``Twin.Body.Kernel.verified_arena.Arena.truncate.i2891131025.LeapRefinement.Host.Twin.Bodies.L004_7 then some ``truncateLevelArgs_backingP else
   if head == ``Twin.Body.Kernel.verified_arena.Arena.truncate.i4153866241.LeapRefinement.Host.Twin.Bodies.L004_7 then some ``truncateWideMasks_backingP else
   if head == ``Twin.Body.Kernel.verified_arena.Arena.truncate.i2608252555.LeapRefinement.Host.Twin.Bodies.L004_7 then some ``truncateNats_backingP else
   if head == ``Twin.Body.Kernel.verified_arena.Arena.truncate.i1644426685.LeapRefinement.Host.Twin.Bodies.L004_7 then some ``truncateStrs_backingP else
+  if head == ``Twin.Body.Kernel.verified_arena.Arena.truncate.i3811300053.LeapRefinement.Host.Twin.Bodies.L004_7 then some ``truncateByteArrays_backingP else
   none
 
 private def bindBackingGoals (run legal : Ident) (prefixProof : Array Expr) : TacticM Unit := withMainContext do

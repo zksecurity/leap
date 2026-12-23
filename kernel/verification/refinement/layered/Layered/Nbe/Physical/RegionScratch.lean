@@ -27,6 +27,7 @@ theorem BindingOrigin.mono {G G' R R' id} (h : BindingOrigin G R id)
 
 def LiteralEntry (W : World) (R : Rd) (id : U32) (v : nbe.V) : Prop :=
   (∃ k, W.node id = some (.Nat k) ∧ ReadsVal R v (.nat k.val)) ∨
+  (∃ bs, W.node id = some (.ByteArray bs) ∧ ReadsVal R v (.byteArray (bs.val.map fun b => UInt8.ofNat b.val))) ∨
   (∃ s, W.node id = some (.Str s) ∧ ReadsVal R v (.str id))
 
 /-- Each packed forward entry and its scratch reverse mapping name a single
@@ -73,6 +74,14 @@ theorem PropEntry.mono {W R G R' G' v b} (h : PropEntry W R G v b)
     (hx : StoreExtends R R') (hg : GhostExtends G G' R) : PropEntry W R' G' v b := by
   obtain ⟨a, ha, hev⟩ := h
   exact ⟨a, ha.mono hx, by rw [hg.valOrigin ha]; exact Evidence.mono_locals hg.locals hev⟩
+
+def UnitLikeEntry (W : World) (R : Rd) (G : Ghost) (v : nbe.V) (b : Bool) : Prop :=
+    ∃ a, ReadsVal R v a ∧ (b = true → Evidence W G.locals (G.handles.val v) (.unitLike a))
+
+theorem UnitLikeEntry.mono {W R G R' G' v b} (h : UnitLikeEntry W R G v b)
+    (hx : StoreExtends R R') (hg : GhostExtends G G' R) : UnitLikeEntry W R' G' v b := by
+  obtain ⟨a, ha, hev⟩ := h
+  exact ⟨a, ha.mono hx, fun hb => by rw [hg.valOrigin ha]; exact Evidence.mono_locals hg.locals (hev hb)⟩
 
 def EvalEntry (W : World) (R : Rd) (G : Ghost) (k : U64) (v : nbe.V) : Prop :=
     ∃ (env : nbe.EnvId) (e : U32) (σ : CEnv) (a : CVal),
@@ -190,6 +199,8 @@ structure InternOK (W : World) (G : Ghost) (ctx : Nat) (R : Rd) (mark : Usize) (
   closures : Binders W G ctx R t.closures
   props : ∀ (v : nbe.V) (b : Bool), (v, b) ∈ t.props.contents.entries →
     PropEntry W R G v b
+  unit_like : ∀ (v : nbe.V) (b : Bool), (v, b) ∈ t.unit_like.contents.entries →
+    UnitLikeEntry W R G v b
   eval : ∀ (k : U64) (v : nbe.V), TableHas t.eval k v →
     EvalEntry W R G k v
   types : ∀ (v w : nbe.V), (v, w) ∈ t.types.contents.entries →
@@ -235,6 +246,7 @@ theorem InternOK.mono {W G G' ctx R R' mark t} (ok : InternOK W G ctx R mark t)
     InternOK W G' ctx R' mark t where
   closures := ok.closures.mono hx hg rfl
   props v b mem := (ok.props v b mem).mono hx hg
+  unit_like v b mem := (ok.unit_like v b mem).mono hx hg
   eval k v mem := (ok.eval k v mem).mono hx hg
   types v t mem := (ok.types v t mem).mono hx hg
   checked k t mem := (ok.checked k t mem).mono hx hg
@@ -275,9 +287,10 @@ theorem InternOK.mono {W G G' ctx R R' mark t} (ok : InternOK W G ctx R mark t)
       by rw [hg.vals _ _ slot, hg.vals _ _ read]; exact valid⟩
   literals k v mem := by
     obtain ⟨entry, origin⟩ := ok.literals k v mem
-    rcases entry with ⟨n, key, read⟩ | ⟨s, key, read⟩
+    rcases entry with ⟨n, key, read⟩ | ⟨bs, key, read⟩ | ⟨s, key, read⟩
     · exact ⟨.inl ⟨n, key, read.mono hx⟩, (hg.valOrigin read).trans origin⟩
-    · exact ⟨.inr ⟨s, key, read.mono hx⟩, (hg.valOrigin read).trans origin⟩
+    · exact ⟨.inr (.inl ⟨bs, key, read.mono hx⟩), (hg.valOrigin read).trans origin⟩
+    · exact ⟨.inr (.inr ⟨s, key, read.mono hx⟩), (hg.valOrigin read).trans origin⟩
 
 def InternState (W : World) (G : Ghost) (ctx : Nat) (e : nbe.Engine) : Prop :=
   ∀ f, e.region = some f → InternOK W G ctx (EngineRd e) f.vals_mark f.scratch

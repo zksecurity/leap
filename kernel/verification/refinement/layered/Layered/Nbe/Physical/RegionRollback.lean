@@ -18,7 +18,7 @@ def reset (mark en : nbe.Engine) (closed : alloc.vec.Vec (Option Bool)) (natsByt
   frozen mark { en with region := none, s := { en.s with
     vals := mark.s.vals, spines := mark.s.spines, spine_args := mark.s.spine_args,
     envs := mark.s.envs, frame_values := mark.s.frame_values, nats := mark.s.nats,
-    nats_bytes := natsBytes, substs := mark.s.substs, closed := closed } }
+    byte_arrays := mark.s.byte_arrays, nats_bytes := natsBytes, substs := mark.s.substs, closed := closed } }
 
 variable {closed : alloc.vec.Vec (Option Bool)} {natsBytes : Usize}
 
@@ -33,6 +33,7 @@ theorem reset_extends (post : EnginePost W saved Δ mark en G) :
   spine_args _ _ h := h
   frame_values _ _ h := h
   nats _ _ h := h
+  byte_arrays _ _ h := h
   substs _ _ h := h
 
 theorem reset_clearable (base : StoreClearable mark.s) (live : StoreClearable en.s) :
@@ -122,8 +123,8 @@ theorem reopen (post : EnginePost W saved Δ mark en G)
       { reset mark en closed natsBytes with region := some frame } G := by
   have hx := reset_extends (closed := closed) (natsBytes := natsBytes) post
   have fresh : Marks (reset mark en closed natsBytes).s frame :=
-    ⟨marks.vals, marks.spines, marks.args, marks.envs, marks.cells, marks.nats, marks.substs,
-      marks.locals.trans same.symm⟩
+    ⟨marks.vals, marks.spines, marks.args, marks.envs, marks.cells, marks.nats, marks.byte_arrays,
+      marks.substs, marks.locals.trans same.symm⟩
   have route : SameMarks (some first) (some frame) := by
     refine ⟨(fun h => nomatch h), ?_⟩
     rintro _ ⟨⟩
@@ -134,6 +135,7 @@ theorem reopen (post : EnginePost W saved Δ mark en G)
       marks.envs.trans (beginMarks.envs.symm.trans m.envs),
       marks.cells.trans (beginMarks.cells.symm.trans m.cells),
       marks.nats.trans (beginMarks.nats.symm.trans m.nats),
+      marks.byte_arrays.trans (beginMarks.byte_arrays.symm.trans m.byte_arrays),
       marks.substs.trans (beginMarks.substs.symm.trans m.substs),
       marks.locals.trans (beginMarks.locals.symm.trans m.locals)⟩
   intro valid
@@ -176,14 +178,14 @@ theorem rollback {hm : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBu
     exact congrFun frozenEq { current with s := { current.s with
       vals := mark.s.vals, spines := mark.s.spines, spine_args := mark.s.spine_args,
       envs := mark.s.envs, frame_values := mark.s.frame_values, nats := mark.s.nats,
-      nats_bytes := frame.nats_bytes_mark, substs := mark.s.substs, closed := out.s.closed } }
+      byte_arrays := mark.s.byte_arrays, nats_bytes := frame.nats_bytes_mark, substs := mark.s.substs, closed := out.s.closed } }
   have base := reset_post (closed := out.s.closed) (natsBytes := frame.nats_bytes_mark) valid idle trial done len (keepIds len) cut
   rw [actual]
   refine ⟨base, rfl, nontrial, rfl, rfl, rfl, rfl, rfl, ?_⟩
   intro st n clear
   obtain ⟨ready, empty⟩ := scratch_clear (post.inv.intern _ hit).ready clear
   exact reopen done trial nontrial beginMarks
-    ⟨marks.vals, marks.spines, marks.args, marks.envs, marks.cells, marks.nats,
+    ⟨marks.vals, marks.spines, marks.args, marks.envs, marks.cells, marks.nats, marks.byte_arrays,
       marks.substs, marks.locals⟩ length (keepIds len) ready empty base.inv
 
 end Layered.Nbe.Physical.Region

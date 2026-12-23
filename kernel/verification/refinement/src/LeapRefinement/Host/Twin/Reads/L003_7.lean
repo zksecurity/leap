@@ -5,6 +5,7 @@ public import LeapRefinement.Host.Twin.Bodies.L003_7
 public import LeapRefinement.Host.ReadsWithin
 public import LeapRefinement.Host.Twin.Reads.L000_10
 public import LeapRefinement.Host.Twin.Reads.L001_8
+public import LeapRefinement.Host.Twin.Reads.L001_9
 public import LeapRefinement.Host.Twin.Reads.L002_6
 public import LeapRefinement.Host.Twin.Reads.L002_7
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -12,6 +13,9 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.snapshot.encode.order_hint_bucket_loop1
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.synthetic.known
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.term.Terms.Insts.CoreDefaultDefault.default
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.term.Terms.max
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.term.Terms.succ
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.term.Universes.imax

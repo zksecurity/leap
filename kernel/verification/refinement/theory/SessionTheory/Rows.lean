@@ -37,6 +37,7 @@ inductive NodesAvoids (nodes : Nat → Option (NodeView H)) : H → Nat → Prop
   | const {e n us i} : nodes (index e) = some (.const n us) → NodesAvoids nodes e i
   | nat {e k i} : nodes (index e) = some (.natLit k) → NodesAvoids nodes e i
   | str {e s i} : nodes (index e) = some (.strLit s) → NodesAvoids nodes e i
+  | bytes {e s i} : nodes (index e) = some (.byteArrayLit s) → NodesAvoids nodes e i
   | app {e f a i} : nodes (index e) = some (.app f a) →
       NodesAvoids nodes f i → NodesAvoids nodes a i → NodesAvoids nodes e i
   | lam {e d b i} : nodes (index e) = some (.lam d b) →
@@ -220,6 +221,10 @@ def _root_.Leap.EndStatement.IndBlockDecor.mapHead {ζ₁ ζ₂ : Sigs} {E₁ : 
   ctorPerm := d.ctorPerm
   srcFields := fun s c => (d.srcFields s c).mapHead r
   onlyProp := d.onlyProp
+  isImpredicative := d.isImpredicative
+  isK := d.isK
+  hasProjections := d.hasProjections
+  hasEta := d.hasEta
 
 /-- The projection motive of every written field of a level-zero, index-free, single-constructor
 member of the block at `η` with decoration `dec` is typed at its positional field's sort, given

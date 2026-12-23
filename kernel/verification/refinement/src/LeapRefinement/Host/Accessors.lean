@@ -49,6 +49,7 @@ noncomputable def twinGetPacked : (k : PageRecordKind) → storage.Base k.Elem �
   | .ArcBigUint => Leap.Host.Twin.Body.Kernel.storage.Base.get_packed.Arc_BigUint_ArcBigUint
   | .ArcStr => Leap.Host.Twin.Body.Kernel.storage.Base.get_packed.Arc_Str_ArcStr
   | .ArcString => Leap.Host.Twin.Body.Kernel.storage.Base.get_packed.Arc_String_ArcString
+  | .ArcVecU8 => Leap.Host.Twin.Body.Kernel.storage.Base.get_packed.Arc_Vec_U8_ArcVecU8
   | .VecU32 => Leap.Host.Twin.Body.Kernel.storage.Base.get_packed.Vec_U32_VecU32
   | .VecU64 => Leap.Host.Twin.Body.Kernel.storage.Base.get_packed.Vec_U64_VecU64
   | .OptionArcStr => Leap.Host.Twin.Body.Kernel.storage.Base.get_packed.Option_Arc_Str_OptionArcStr
@@ -177,6 +178,7 @@ private theorem twinGetPacked_eq_body (k : PageRecordKind) (self : storage.Base 
   | ArcBigUint => exact Leap.Host.Twin.Body.Kernel.storage.Base.get_packed.Arc_BigUint_ArcBigUint.eq_body self i
   | ArcStr => exact Leap.Host.Twin.Body.Kernel.storage.Base.get_packed.Arc_Str_ArcStr.eq_body self i
   | ArcString => exact Leap.Host.Twin.Body.Kernel.storage.Base.get_packed.Arc_String_ArcString.eq_body self i
+  | ArcVecU8 => exact Leap.Host.Twin.Body.Kernel.storage.Base.get_packed.Arc_Vec_U8_ArcVecU8.eq_body self i
   | VecU32 => exact Leap.Host.Twin.Body.Kernel.storage.Base.get_packed.Vec_U32_VecU32.eq_body self i
   | VecU64 => exact Leap.Host.Twin.Body.Kernel.storage.Base.get_packed.Vec_U64_VecU64.eq_body self i
   | OptionArcStr => exact Leap.Host.Twin.Body.Kernel.storage.Base.get_packed.Option_Arc_Str_OptionArcStr.eq_body self i
@@ -418,6 +420,7 @@ inductive TailKind where
   | ArcBigUint
   | ArcStr
   | ArcString
+  | ArcVecU8
   | ArrayU322
   | NameKey
   | PackedNode
@@ -430,6 +433,7 @@ abbrev TailKind.kind : TailKind → PageRecordKind
   | .ArcBigUint => .ArcBigUint
   | .ArcStr => .ArcStr
   | .ArcString => .ArcString
+  | .ArcVecU8 => .ArcVecU8
   | .ArrayU322 => .ArrayU322
   | .NameKey => .NameKey
   | .PackedNode => .PackedNode
@@ -454,6 +458,7 @@ noncomputable def twinGetWithTail : (t : TailKind) → storage.Base t.kind.Elem 
   | .ArcBigUint => Leap.Host.Twin.Body.Kernel.storage.Base.get_with_tail.Arc_BigUint_ArcBigUint
   | .ArcStr => Leap.Host.Twin.Body.Kernel.storage.Base.get_with_tail.Arc_Str_ArcStr
   | .ArcString => Leap.Host.Twin.Body.Kernel.storage.Base.get_with_tail.Arc_String_ArcString
+  | .ArcVecU8 => Leap.Host.Twin.Body.Kernel.storage.Base.get_with_tail.Arc_Vec_U8_ArcVecU8
   | .ArrayU322 => Leap.Host.Twin.Body.Kernel.storage.Base.get_with_tail.Array_U32_ofNat_Nat_instOfNatNat__proof_3_ArrayU322
   | .NameKey => Leap.Host.Twin.Body.Kernel.storage.Base.get_with_tail.NameKey
   | .PackedNode => Leap.Host.Twin.Body.Kernel.storage.Base.get_with_tail.PackedNode
@@ -466,6 +471,7 @@ noncomputable def twinArenaGet : (t : TailKind) → verified_arena.Arena t.kind.
   | .ArcBigUint => Leap.Host.Twin.Body.Kernel.verified_arena.Arena.get.Arc_BigUint_ArcBigUint
   | .ArcStr => Leap.Host.Twin.Body.Kernel.verified_arena.Arena.get.Arc_Str_ArcStr
   | .ArcString => Leap.Host.Twin.Body.Kernel.verified_arena.Arena.get.Arc_String_ArcString
+  | .ArcVecU8 => Leap.Host.Twin.Body.Kernel.verified_arena.Arena.get.Arc_Vec_U8_ArcVecU8
   | .ArrayU322 => Leap.Host.Twin.Body.Kernel.verified_arena.Arena.get.Array_U32_ofNat_Nat_instOfNatNat__proof_3_ArrayU322
   | .NameKey => Leap.Host.Twin.Body.Kernel.verified_arena.Arena.get.NameKey
   | .PackedNode => Leap.Host.Twin.Body.Kernel.verified_arena.Arena.get.PackedNode
@@ -478,6 +484,7 @@ noncomputable def twinArenaIndex : (t : TailKind) → verified_arena.Arena t.kin
   | .ArcBigUint => Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.Arc_BigUint_ArcBigUint
   | .ArcStr => Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.Arc_Str_ArcStr
   | .ArcString => Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.Arc_String_ArcString
+  | .ArcVecU8 => Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.Arc_Vec_U8_ArcVecU8
   | .ArrayU322 => Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.Array_U32_ofNat_Nat_instOfNatNat__proof_3_ArrayU322
   | .NameKey => Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.NameKey
   | .PackedNode => Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.PackedNode
@@ -490,6 +497,7 @@ noncomputable def twinBaseGetUncached : (t : TailKind) → storage.Base t.kind.E
   | .ArcBigUint => Leap.Host.Twin.Body.Kernel.storage.producer.Base.get_uncached.Arc_BigUint_ArcBigUint
   | .ArcStr => Leap.Host.Twin.Body.Kernel.storage.producer.Base.get_uncached.Arc_Str_ArcStr
   | .ArcString => Leap.Host.Twin.Body.Kernel.storage.producer.Base.get_uncached.Arc_String_ArcString
+  | .ArcVecU8 => Leap.Host.Twin.Body.Kernel.storage.producer.Base.get_uncached.Arc_Vec_U8_ArcVecU8
   | .ArrayU322 => Leap.Host.Twin.Body.Kernel.storage.producer.Base.get_uncached.Array_U32_ofNat_Nat_instOfNatNat__proof_3_ArrayU322
   | .NameKey => Leap.Host.Twin.Body.Kernel.storage.producer.Base.get_uncached.NameKey
   | .PackedNode => Leap.Host.Twin.Body.Kernel.storage.producer.Base.get_uncached.PackedNode
@@ -502,6 +510,7 @@ noncomputable def twinArenaGetUncached : (t : TailKind) → verified_arena.Arena
   | .ArcBigUint => Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.Arc_BigUint_ArcBigUint
   | .ArcStr => Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.Arc_Str_ArcStr
   | .ArcString => Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.Arc_String_ArcString
+  | .ArcVecU8 => Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.Arc_Vec_U8_ArcVecU8
   | .ArrayU322 => Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.Array_U32_ofNat_Nat_instOfNatNat__proof_3_ArrayU322
   | .NameKey => Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.NameKey
   | .PackedNode => Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.PackedNode
@@ -520,6 +529,7 @@ inductive ExclKind where
   | natsBase
   | nameBase
   | strsBase
+  | byteArraysBase
   | pairBase
   | nameKeyBase
   | packedBase
@@ -536,6 +546,7 @@ abbrev ExclKind.arc : ExclKind → PureArcKind
   | .natsBase => .natsBase
   | .nameBase => .nameBase
   | .strsBase => .strsBase
+  | .byteArraysBase => .byteArraysBase
   | .pairBase => .pairBase
   | .nameKeyBase => .nameKeyBase
   | .packedBase => .packedBase
@@ -552,6 +563,7 @@ noncomputable def twinArcExclusiveMut : (x : ExclKind) → alloc.sync.Arc x.arc.
   | .natsBase => Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Base_Arc_BigUint
   | .nameBase => Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Base_Arc_Str
   | .strsBase => Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Base_Arc_String
+  | .byteArraysBase => Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Base_Arc_Vec_U8
   | .pairBase => Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Base_Array_U32_ofNat_Nat_instOfNatNat__proof_1
   | .nameKeyBase => Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Base_NameKey
   | .packedBase => Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Base_PackedNode
@@ -571,7 +583,7 @@ theorem get_with_tail_transfer (t : TailKind) {b : storage.Base t.kind.Elem} {i 
     (hq : AllReplies (LegalReply pureClosures own) q)
     (h : (twinGetWithTail t b i tail).eval (twinGetWithTail t b i tail).entry q = ok (o, rest)) :
     storage.Base.get_with_tail t.kind.record b i tail = ok o := by
-  cases t <;> simp only [twinGetWithTail] at h <;> (first | rw [Leap.Host.Twin.Body.Kernel.storage.Base.get_with_tail.Arc_BigUint_ArcBigUint.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.Base.get_with_tail.Arc_Str_ArcStr.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.Base.get_with_tail.Arc_String_ArcString.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.Base.get_with_tail.Array_U32_ofNat_Nat_instOfNatNat__proof_3_ArrayU322.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.Base.get_with_tail.NameKey.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.Base.get_with_tail.PackedNode.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.Base.get_with_tail.U32.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.Base.get_with_tail.U64.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.Base.get_with_tail.Univ.eq_body] at h) <;>
+  cases t <;> simp only [twinGetWithTail] at h <;> (first | rw [Leap.Host.Twin.Body.Kernel.storage.Base.get_with_tail.Arc_BigUint_ArcBigUint.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.Base.get_with_tail.Arc_Str_ArcStr.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.Base.get_with_tail.Arc_String_ArcString.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.Base.get_with_tail.Arc_Vec_U8_ArcVecU8.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.Base.get_with_tail.Array_U32_ofNat_Nat_instOfNatNat__proof_3_ArrayU322.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.Base.get_with_tail.NameKey.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.Base.get_with_tail.PackedNode.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.Base.get_with_tail.U32.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.Base.get_with_tail.U64.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.Base.get_with_tail.Univ.eq_body] at h) <;>
   · obtain ⟨vo, hvo, h⟩ := body_bind_lift_ok h
     unfold storage.Base.get_with_tail
     dsimp only
@@ -596,7 +608,7 @@ theorem arena_get_transfer (t : TailKind) {a : verified_arena.Arena t.kind.Elem}
     (hq : AllReplies (LegalReply pureClosures own) q)
     (h : (twinArenaGet t a i).eval (twinArenaGet t a i).entry q = ok (v, rest)) :
     verified_arena.Arena.get t.kind.record a i = ok v := by
-  cases t <;> simp only [twinArenaGet] at h <;> (first | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.get.Arc_BigUint_ArcBigUint.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.get.Arc_Str_ArcStr.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.get.Arc_String_ArcString.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.get.Array_U32_ofNat_Nat_instOfNatNat__proof_3_ArrayU322.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.get.NameKey.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.get.PackedNode.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.get.U32.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.get.U64.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.get.Univ.eq_body] at h) <;>
+  cases t <;> simp only [twinArenaGet] at h <;> (first | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.get.Arc_BigUint_ArcBigUint.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.get.Arc_Str_ArcStr.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.get.Arc_String_ArcString.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.get.Arc_Vec_U8_ArcVecU8.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.get.Array_U32_ofNat_Nat_instOfNatNat__proof_3_ArrayU322.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.get.NameKey.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.get.PackedNode.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.get.U32.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.get.U64.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.get.Univ.eq_body] at h) <;>
   · obtain ⟨b, hb', h⟩ := body_bind_lift_ok h
     obtain ⟨o, mid, h1, h2⟩ := body_bind_ok h
     cases Result.ok_injective hb'
@@ -614,7 +626,7 @@ theorem arena_index_transfer (t : TailKind) {a : verified_arena.Arena t.kind.Ele
     (h : (twinArenaIndex t a i).eval (twinArenaIndex t a i).entry q = ok (v, rest)) :
     verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index t.kind.record a i = ok v := by
   unfold verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-  cases t <;> simp only [twinArenaIndex] at h <;> (first | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.Arc_BigUint_ArcBigUint.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.Arc_Str_ArcStr.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.Arc_String_ArcString.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.Array_U32_ofNat_Nat_instOfNatNat__proof_3_ArrayU322.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.NameKey.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.PackedNode.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.U32.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.U64.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.Univ.eq_body] at h) <;>
+  cases t <;> simp only [twinArenaIndex] at h <;> (first | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.Arc_BigUint_ArcBigUint.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.Arc_Str_ArcStr.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.Arc_String_ArcString.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.Arc_Vec_U8_ArcVecU8.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.Array_U32_ofNat_Nat_instOfNatNat__proof_3_ArrayU322.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.NameKey.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.PackedNode.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.U32.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.U64.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.Univ.eq_body] at h) <;>
   exact arena_get_transfer _ hb hq h
 
 /-- A returning pure run of `Base::get_uncached` on a cursor of legal replies reads what the source reads, for a
@@ -625,7 +637,7 @@ theorem base_get_uncached_transfer (t : TailKind) {b : storage.Base t.kind.Elem}
     (hq : AllReplies (LegalReply pureClosures own) q)
     (h : (twinBaseGetUncached t b i).eval (twinBaseGetUncached t b i).entry q = ok (er, rest)) :
     storage.producer.Base.get_uncached t.kind.record b i = ok er := by
-  cases t <;> simp only [twinBaseGetUncached] at h <;> (first | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Base.get_uncached.Arc_BigUint_ArcBigUint.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Base.get_uncached.Arc_Str_ArcStr.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Base.get_uncached.Arc_String_ArcString.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Base.get_uncached.Array_U32_ofNat_Nat_instOfNatNat__proof_3_ArrayU322.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Base.get_uncached.NameKey.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Base.get_uncached.PackedNode.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Base.get_uncached.U32.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Base.get_uncached.U64.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Base.get_uncached.Univ.eq_body] at h) <;>
+  cases t <;> simp only [twinBaseGetUncached] at h <;> (first | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Base.get_uncached.Arc_BigUint_ArcBigUint.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Base.get_uncached.Arc_Str_ArcStr.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Base.get_uncached.Arc_String_ArcString.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Base.get_uncached.Arc_Vec_U8_ArcVecU8.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Base.get_uncached.Array_U32_ofNat_Nat_instOfNatNat__proof_3_ArrayU322.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Base.get_uncached.NameKey.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Base.get_uncached.PackedNode.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Base.get_uncached.U32.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Base.get_uncached.U64.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Base.get_uncached.Univ.eq_body] at h) <;>
   · obtain ⟨vo, hvo, h⟩ := body_bind_lift_ok h
     unfold storage.producer.Base.get_uncached
     dsimp only
@@ -662,7 +674,7 @@ theorem arena_get_uncached_transfer (t : TailKind) {a : verified_arena.Arena t.k
     (hq : AllReplies (LegalReply pureClosures own) q)
     (h : (twinArenaGetUncached t a i).eval (twinArenaGetUncached t a i).entry q = ok (er, rest)) :
     storage.producer.Arena.get_uncached t.kind.record a i = ok er := by
-  cases t <;> simp only [twinArenaGetUncached] at h <;> (first | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.Arc_BigUint_ArcBigUint.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.Arc_Str_ArcStr.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.Arc_String_ArcString.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.Array_U32_ofNat_Nat_instOfNatNat__proof_3_ArrayU322.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.NameKey.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.PackedNode.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.U32.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.U64.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.Univ.eq_body] at h) <;>
+  cases t <;> simp only [twinArenaGetUncached] at h <;> (first | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.Arc_BigUint_ArcBigUint.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.Arc_Str_ArcStr.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.Arc_String_ArcString.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.Arc_Vec_U8_ArcVecU8.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.Array_U32_ofNat_Nat_instOfNatNat__proof_3_ArrayU322.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.NameKey.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.PackedNode.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.U32.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.U64.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.Univ.eq_body] at h) <;>
   · obtain ⟨i1, hi1, h⟩ := body_bind_lift_ok h
     unfold storage.producer.Arena.get_uncached
     rw [hi1, bind_ok]
@@ -703,7 +715,7 @@ theorem arc_exclusive_mut_transfer (x : ExclKind) {a : alloc.sync.Arc x.arc.Val}
     (hq : AllReplies (LegalReply pureClosures own) q)
     (h : (twinArcExclusiveMut x a).eval (twinArcExclusiveMut x a).entry q = ok (r, rest)) :
     verified_exclusive.arc_exclusive_mut a = ok r := by
-  cases x <;> simp only [twinArcExclusiveMut] at h <;> (first | rw [Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Base_Arc_BigUint.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Base_Arc_Str.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Base_Arc_String.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Base_Array_U32_ofNat_Nat_instOfNatNat__proof_1.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Base_NameKey.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Base_PackedNode.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Base_U32.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Base_U64.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Base_Univ.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Map_Arc_Str_U32.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Map_U32.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Map_U32_Arc_Decl.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Map_Univ_U32.eq_body] at h) <;>
+  cases x <;> simp only [twinArcExclusiveMut] at h <;> (first | rw [Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Base_Arc_BigUint.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Base_Arc_Str.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Base_Arc_String.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Base_Arc_Vec_U8.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Base_Array_U32_ofNat_Nat_instOfNatNat__proof_1.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Base_NameKey.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Base_PackedNode.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Base_U32.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Base_U64.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Base_Univ.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Map_Arc_Str_U32.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Map_U32.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Map_U32_Arc_Decl.eq_body] at h | rw [Leap.Host.Twin.Body.Kernel.verified_exclusive.arc_exclusive_mut.Map_Univ_U32.eq_body] at h) <;>
   · obtain ⟨⟨ro, back⟩, mid, hr, h⟩ := body_bind_ok h
     obtain ⟨tk, hqe⟩ := body_read_ok hr
     obtain ⟨σ, σ', hok⟩ := hq _ (by rw [hqe]; exact List.mem_cons_self ..)

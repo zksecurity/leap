@@ -54,7 +54,7 @@ theorem from_image_seed {img : alloc.sync.Arc Kernel.flat.Image}
     (h : Kernel.snapshot.thaw.from_image img threads = Result.ok (.Ok input)) :
     (∀ m yes, (m, yes) ∉ input.base_verdicts.2.contents.entries) ∧ input.stores.val = [] := by
   unfold Kernel.snapshot.thaw.from_image at h
-  iterate 50 obtain ⟨_, _, h⟩ := bind_eq_ok h
+  iterate 55 obtain ⟨_, _, h⟩ := bind_eq_ok h
   split at h
   swap
   · cases Result.ok_injective h

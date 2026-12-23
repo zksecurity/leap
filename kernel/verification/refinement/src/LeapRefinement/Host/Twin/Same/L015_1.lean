@@ -4,24 +4,12 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L015_1
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L000_2
-public import LeapRefinement.Host.Twin.Same.L001_1
-public import LeapRefinement.Host.Twin.Same.L001_8
-public import LeapRefinement.Host.Twin.Same.L002_2
-public import LeapRefinement.Host.Twin.Same.L003_4
-public import LeapRefinement.Host.Twin.Same.L003_6
-public import LeapRefinement.Host.Twin.Same.L004_6
-public import LeapRefinement.Host.Twin.Same.L005_4
-public import LeapRefinement.Host.Twin.Same.L014_0
 public import LeapRefinement.Host.Twin.Same.L014_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L015_1 Kernel.parse.Input.check_dependencies_monotonic_loop_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L015_1 Kernel.parse.Input.check_string_literals_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L015_1 Kernel.parse.Input.check_uninterpreted_expr_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L015_1 Kernel.term.Terms.subst
 derive_same_for LeapRefinement.Host.Twin.Bodies.L015_1 Kernel.term.Terms.subst_many
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L015_1

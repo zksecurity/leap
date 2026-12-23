@@ -121,7 +121,8 @@ theorem UClosed.literal {inp : parse.Input} {scope : List (U32 × Usize)} {seen 
     | root => exact hm
     | child _ cell mem ih =>
       exact (((h _ ih _ cell).2 _ mem).resolve_right List.not_mem_nil)
-  rcases needs with ⟨⟨k, cell⟩, mem⟩ | ⟨⟨s, cell⟩, mem⟩
+  rcases needs with ⟨⟨k, cell⟩, mem⟩ | ⟨⟨s, cell⟩, mem⟩ | ⟨⟨bs, cell⟩, mem⟩
+  · exact (h _ hit _ cell).1.2 nm mem
   · exact (h _ hit _ cell).1.2 nm mem
   · exact (h _ hit _ cell).1.2 nm mem
 
@@ -177,6 +178,7 @@ theorem uninterp_loop_inr (params : Slice U32) (scope : Slice (U32 × Usize)) (r
         cases Result.ok_injective hs3
         cases Result.ok_injective h
         cases hp
+        clear * - hs1
         cases nv with
         | «Sort» level =>
           obtain ⟨b1, -, hs1⟩ := bind_eq_ok hs1
@@ -272,7 +274,7 @@ theorem uninterp_loop_inr (params : Slice U32) (scope : Slice (U32 × Usize)) (r
           | Err e1 =>
             cases Result.ok_injective hs1
             exact ⟨_, rfl⟩
-        | Str =>
+        | Str | ByteArray =>
           obtain ⟨⟨r, self1⟩, -, hs1⟩ := bind_eq_ok hs1
           cases r with
           | Ok u => cases Result.ok_injective hs1
@@ -287,7 +289,7 @@ theorem uninterp_loop_inr (params : Slice U32) (scope : Slice (U32 × Usize)) (r
         | Bound _ | Free _ | App _ _ | Lam _ _ | Pi _ _ => cases Result.ok_injective hs1
 
 /-- The structural walk's loop (`parse.rs:1391-1457`): when it returns, the visited set is closed, contains the
-root, and the input differs from the start only in its string-package flag, which is set only after the string
+root, and the input differs from the start only in its literal-package flags, which are set only after the corresponding
 support was checked. -/
 theorem uninterp_loop_ok (inp0 : parse.Input) (params : Slice U32) (scope : Slice (U32 × Usize)) (root : U32)
     (rej : Bool) (m : scope_backend.Meta) (hnt : NameTablesOK inp0.env) (hwf : TermStoreWF inp0.t.scope) :
@@ -295,9 +297,9 @@ theorem uninterp_loop_ok (inp0 : parse.Input) (params : Slice U32) (scope : Slic
       (res : _root_.Sum parse.Input (core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.Input)),
       parse.Input.check_uninterpreted_expr_loop0 params scope todo self root rej m seen = Result.ok res →
       ∀ out, res = .inl out → SPOnly self inp0 →
-      (self.string_package = true → ∀ nm ∈ strLitNames, Spelled inp0.env nm) →
+      (CachedPackages inp0.env (packageFlags self)) →
       UClosed inp0 scope.val seen todo.val → (hashSetMem seen root ∨ root ∈ todo.val) →
-      SPOnly out inp0 ∧ (out.string_package = true → ∀ nm ∈ strLitNames, Spelled inp0.env nm) ∧
+      SPOnly out inp0 ∧ (CachedPackages inp0.env (packageFlags out)) ∧
         ∃ seen' : USeen, UClosed inp0 scope.val seen' ([]) ∧ hashSetMem seen' root := by
   partial_induct parse.Input.check_uninterpreted_expr_loop0
   intro loop ih todo self seen res h out hout hsp hc hcl hroot
@@ -340,7 +342,7 @@ theorem uninterp_loop_ok (inp0 : parse.Input) (params : Slice U32) (scope : Slic
         cases Result.ok_injective hs3
         exact h
       have fin2 : ∀ a b1, s1 = .inl (seen1, ret1, a, b1) → ∃ todo' : alloc.vec.Vec U32,
-          todo'.val = ret1.val ++ [a, b1] ∧ loop todo' { inp0 with string_package := sp0 } root rej m seen1 = Result.ok res := by
+          todo'.val = ret1.val ++ [a, b1] ∧ loop todo' { inp0 with byte_array_package := sp0.1, string_package := sp0.2 } root rej m seen1 = Result.ok res := by
         intro a b1 he
         subst he
         obtain ⟨s2, hs2, h⟩ := bind_eq_ok h
@@ -361,17 +363,17 @@ theorem uninterp_loop_ok (inp0 : parse.Input) (params : Slice U32) (scope : Slic
         cases hout
       have close : ∀ (self' : parse.Input) (todo' : alloc.vec.Vec U32),
           loop todo' self' root rej m seen1 = Result.ok res → SPOnly self' inp0 →
-          (self'.string_package = true → ∀ nm ∈ strLitNames, Spelled inp0.env nm) →
+          (CachedPackages inp0.env (packageFlags self')) →
           (∀ x, termCell inp0.t.scope e.val = some x → UninterpGood inp0 scope.val x ∧ ∀ c ∈ nodeChildren x, c ∈ todo'.val) →
           (∀ c ∈ ret1.val, c ∈ todo'.val) →
-          SPOnly out inp0 ∧ (out.string_package = true → ∀ nm ∈ strLitNames, Spelled inp0.env nm) ∧
+          SPOnly out inp0 ∧ (CachedPackages inp0.env (packageFlags out)) ∧
             ∃ seen' : USeen, UClosed inp0 scope.val seen' ([]) ∧ hashSetMem seen' root := by
         intro self' todo' hl hsp' hc' hg ht
         obtain ⟨hcl', hroot'⟩ := uclosed_fresh hcl hmem hg ht hroot
         exact ih todo' self' seen1 res hl out hout hsp' hc' hcl' hroot'
       have hdecl : ∀ {n : U32} {d : env.Decl},
-          parse.views.Input.get_dependency { inp0 with string_package := sp0 } n = Result.ok (.Ok d) → Declared inp0 n :=
-        fun hr => (declared_congr (inp := inp0) (inp' := { inp0 with string_package := sp0 }) rfl rfl).mp ⟨_, hr⟩
+          parse.views.Input.get_dependency { inp0 with byte_array_package := sp0.1, string_package := sp0.2 } n = Result.ok (.Ok d) → Declared inp0 n :=
+        fun hr => (declared_congr (inp := inp0) (inp' := { inp0 with byte_array_package := sp0.1, string_package := sp0.2 }) rfl rfl).mp ⟨_, hr⟩
       cases nv with
       | «Sort» level =>
         obtain ⟨b1, -, hs1⟩ := bind_eq_ok hs1
@@ -422,7 +424,7 @@ theorem uninterp_loop_ok (inp0 : parse.Input) (params : Slice U32) (scope : Slic
           exact close _ ret1 (fin _ _ (Result.ok_injective hs1).symm) ⟨sp0, rfl⟩ hc
             (fun x hx => by
               obtain ⟨k, rfl⟩ := view_node_cell hwf.packed hwf.extra hnv hx
-              exact ⟨⟨fun _ hn => absurd hn List.not_mem_nil, nat_dependencies_spelled (input := { inp0 with string_package := sp0 }) hnt hr⟩,
+              exact ⟨⟨fun _ hn => absurd hn List.not_mem_nil, nat_dependencies_spelled (input := { inp0 with byte_array_package := sp0.1, string_package := sp0.2 }) hnt hr⟩,
                 fun _ hn => absurd hn List.not_mem_nil⟩)
             (fun _ h => h)
         | Err e1 => exact (fin_err _ (Result.ok_injective hs1).symm).elim
@@ -432,9 +434,23 @@ theorem uninterp_loop_ok (inp0 : parse.Input) (params : Slice U32) (scope : Slic
         | Ok u =>
           cases u
           have hsp1 := string_literal_support_sp hr
-          have hsup := string_support_spelled (input := { inp0 with string_package := sp0 }) hnt hc hr
+          have hsup := string_support_spelled (input := { inp0 with byte_array_package := sp0.1, string_package := sp0.2 }) hnt hc.1 hr
           exact close self1 ret1 (fin _ _ (Result.ok_injective hs1).symm) (SPOnly.trans hsp1 ⟨sp0, rfl⟩)
-            (fun _ => hsup)
+            ⟨fun _ => hsup, fun _ nm m => hsup nm (byteArrayLit_strLit _ m)⟩
+            (fun x hx => by
+              obtain ⟨k, rfl⟩ := view_node_cell hwf.packed hwf.extra hnv hx
+              exact ⟨⟨fun _ hn => absurd hn List.not_mem_nil, hsup⟩, fun _ hn => absurd hn List.not_mem_nil⟩)
+            (fun _ h => h)
+        | Err e1 => exact (fin_err _ (Result.ok_injective hs1).symm).elim
+      | ByteArray =>
+        obtain ⟨⟨r, self1⟩, hr, hs1⟩ := bind_eq_ok hs1
+        cases r with
+        | Ok u =>
+          cases u
+          have hsp1 := byte_array_literal_support_sp hr
+          have hsup := byte_support_spelled (input := { inp0 with byte_array_package := sp0.1, string_package := sp0.2 }) hnt hc.2 hr
+          exact close self1 ret1 (fin _ _ (Result.ok_injective hs1).symm) (SPOnly.trans hsp1 ⟨sp0, rfl⟩)
+            (by obtain ⟨_, rfl⟩ := byte_array_literal_support_package hr; exact ⟨hc.1, fun _ => hsup⟩)
             (fun x hx => by
               obtain ⟨k, rfl⟩ := view_node_cell hwf.packed hwf.extra hnv hx
               exact ⟨⟨fun _ hn => absurd hn List.not_mem_nil, hsup⟩, fun _ hn => absurd hn List.not_mem_nil⟩)
@@ -525,7 +541,7 @@ theorem uninterp_loop_ok (inp0 : parse.Input) (params : Slice U32) (scope : Slic
                   · cases Result.ok_injective hs5
           rcases hs2' with ⟨ar, rfl, hd⟩ | ⟨p, rfl⟩
           · obtain ⟨s3, hs3, hs1⟩ := bind_eq_ok hs1
-            have hs3' : s3 = .inr ({ inp0 with string_package := sp0 }, seen1, ret1) ∨ ∃ r0 t0, s3 = .inl (r0, t0) := by
+            have hs3' : s3 = .inr ({ inp0 with byte_array_package := sp0.1, string_package := sp0.2 }, seen1, ret1) ∨ ∃ r0 t0, s3 = .inl (r0, t0) := by
               replace hs3 := bind_eq_ok hs3
               obtain ⟨levels, -, hs3⟩ := hs3
               replace hs3 := bind_eq_ok hs3
@@ -549,7 +565,7 @@ theorem uninterp_loop_ok (inp0 : parse.Input) (params : Slice U32) (scope : Slic
                   have hout := check_uninterpreted_expr_loop0_loop0_eq' hs6
                   rcases s6 with i3 | ⟨e3, i3⟩
                   · cases Result.ok_injective hs4
-                    have hi : i3 = { inp0 with string_package := sp0 } := hout
+                    have hi : i3 = { inp0 with byte_array_package := sp0.1, string_package := sp0.2 } := hout
                     subst hi
                     exact .inl rfl
                   · cases Result.ok_injective hs4
@@ -567,13 +583,13 @@ theorem uninterp_loop_ok (inp0 : parse.Input) (params : Slice U32) (scope : Slic
             exact (fin_err _ (Result.ok_injective hs1).symm).elim
 
 /-- `check_uninterpreted_expr` (`parse.rs:1375-1457`): when it accepts, every constant below the root is declared or
-a member of the scope, every literal below it has its support spelled, and only the string-package flag changes,
-set only after the string support was checked. -/
+a member of the scope, every literal below it has its support spelled, and only the literal-package flags may change.
+Each enabled flag has spelling evidence for its package. -/
 theorem uninterp_ok {self self' : parse.Input} {root : U32} {params : Slice U32} {scope : Slice (U32 × Usize)}
     {rej : Bool} (hnt : NameTablesOK self.env) (hwf : TermStoreWF self.t.scope)
-    (hc : self.string_package = true → ∀ nm ∈ strLitNames, Spelled self.env nm)
+    (hc : CachedPackages self.env (packageFlags self))
     (h : parse.Input.check_uninterpreted_expr self root params scope rej = Result.ok (.Ok (), self')) :
-    SPOnly self' self ∧ (self'.string_package = true → ∀ nm ∈ strLitNames, Spelled self.env nm) ∧
+    SPOnly self' self ∧ (CachedPackages self.env (packageFlags self')) ∧
       (∀ n, ConstReach (termCell self.t.scope) root n → Declared self n ∨ ∃ p ∈ scope.val, p.1 = n) ∧
       (∀ nm, LiteralAt (termCell self.t.scope) root nm → Spelled self.env nm) := by
   unfold parse.Input.check_uninterpreted_expr at h
@@ -682,7 +698,11 @@ theorem DeclsClosed.insert_row {t : term.Terms} {a b : env.Environment} {rows : 
     · exact h.nat m x old root mem e k below cell nm need
   · intro m x hit root mem e val below cell nm need; apply spell
     rcases source hit with rfl | old
-    · exact literals root mem nm ⟨e, below, .inr ⟨⟨val, cell⟩, need⟩⟩
+    · exact literals root mem nm ⟨e, below, .inr (.inl ⟨⟨val, cell⟩, need⟩)⟩
     · exact h.str m x old root mem e val below cell nm need
+  · intro m x hit root mem e val below cell nm need; apply spell
+    rcases source hit with rfl | old
+    · exact literals root mem nm ⟨e, below, .inr (.inr ⟨⟨val, cell⟩, need⟩)⟩
+    · exact h.byteArray m x old root mem e val below cell nm need
 
 end Layered.Check

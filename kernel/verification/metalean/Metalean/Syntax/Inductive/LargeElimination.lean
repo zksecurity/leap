@@ -23,13 +23,21 @@ variable {ζ ζ₁ ζ₂ : Sigs} {ℓ ℓ' : Nat}
 
 namespace Ctor
 
+/-- At every valuation where the result is in Prop, each ordinary field is a proof
+or is recoverable from a target index. Recursive fields require a uniformly zero result level. -/
 structure Eligible (ctor : Ctor ζ ι s csig)
     (l : Level ι.nlevels) : Prop where
   ordinary (f : Fin csig.nfields) :
-    (ctor.ordinary f).level = .zero ∨
+    (ctor.ordinary f).level ≤ l ∨
       ∃ i, (ctor.targetIndices i).isVar = some (ι.nparams + f.val)
   recursive (f : Fin csig.nrecFields) :
     l = .zero
+
+theorem Eligible.of_zero_or_index {ctor : Ctor ζ ι s csig} {l : Level ι.nlevels}
+    (ho : ∀ f, (ctor.ordinary f).level = .zero ∨
+      ∃ i, (ctor.targetIndices i).isVar = some (ι.nparams + f.val))
+    (hr : ∀ _ : Fin csig.nrecFields, l = .zero) : ctor.Eligible l :=
+  ⟨fun f => (ho f).imp_left fun hz => by rw [hz]; exact fun _ => Nat.zero_le _, hr⟩
 
 @[simp] theorem eligible_map (ctor : Ctor ζ₁ ι s csig)
     (pre : ζ₁ ⟶ ζ₂) (l : Level ι.nlevels) :
@@ -44,6 +52,8 @@ end Ctor
 
 namespace Inductive
 
+/-- The block has at most one inhabitant per index when its result level is zero.
+This imposes no subsingleton requirement on its positive-level instances. -/
 judgement Subsingleton (I : Inductive ζ ι) : Prop where
 
   ι.nnested = 0

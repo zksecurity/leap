@@ -247,8 +247,8 @@ theorem FExpr.Denotes.coherent {E : Σ ζ, Env ζ} {k n : Nat} {fe : FExpr}
     obtain rfl := hl.unique hl₂
     have ⟨_, _, _, hαw₁, hrw₁, haw₁, _⟩ := he₁.quotMk_prem
     have ⟨_, _, _, hαw₂, hrw₂, haw₂, _⟩ := he₂.quotMk_prem
-    have hleft := Defeq.quotMkDF (η := ‹Head E.1 .quot›) hαw₁ hrw₁ haw₁
-    have hright := Defeq.quotMkDF (η := ‹Head E.1 .quot›)
+    have hleft := Defeq.quotMkDF (η := ‹Head E.1 (.quot _)›) hαw₁ hrw₁ haw₁
+    have hright := Defeq.quotMkDF (η := ‹Head E.1 (.quot _)›)
       (hαw₁.trans (ihα hα₂ hΔ hσ hαw₁.right hαw₂.right))
       (hrw₁.trans (ihr hr₂ hΔ hσ hrw₁.right hrw₂.right))
       (haw₁.trans (iha ha₂ hΔ hσ haw₁.right haw₂.right))

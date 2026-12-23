@@ -17,15 +17,21 @@ private def recursorStringDependencies (known : nbe.Known) : List (Option U32) :
 private def recursorCharacterDependencies (known : nbe.Known) : List (Option U32) :=
   [known.list_cons, known.char_of_nat]
 
-/-- A name emitted by the expression worklist, including the names added for string nodes. -/
+private def recursorByteArrayDependencies (known : nbe.Known) : List (Option U32) :=
+  [known.byte_array, known.byte_array_mk, known.array, known.array_mk, known.uint8,
+    known.uint8_of_nat, known.list, known.list_nil, known.list_cons, known.nat, known.nat_zero, known.nat_succ]
+
+/-- Strings also emit the byte-array slots, including for the empty string. -/
 private def DependencyTermName (t : term.Terms) (known : nbe.Known) (root target : U32) : Prop :=
   MentionsName t root target ∨
-    ∃ node lit, NodeBelow (termCell t.scope) root node ∧
+    (∃ node lit, NodeBelow (termCell t.scope) root node ∧
       termCell t.scope node.val = some (.Str lit) ∧
-      (some target ∈ recursorStringDependencies known ∨
+      (some target ∈ recursorByteArrayDependencies known ∨ some target ∈ recursorStringDependencies known ∨
         (some target ∈ recursorCharacterDependencies known ∧
           ∃ text, scope_backend.Storage.str_literal t.scope node = .ok text ∧
-            core.str.Str.is_empty text = .ok false))
+            core.str.Str.is_empty text = .ok false))) ∨
+    (∃ node lit, NodeBelow (termCell t.scope) root node ∧
+      termCell t.scope node.val = some (.ByteArray lit) ∧ some target ∈ recursorByteArrayDependencies known)
 
 /-- A name that can be emitted while expanding a dequeued declaration. -/
 private def DependencyRowName (s : parse.Input) (known : nbe.Known)
@@ -348,36 +354,38 @@ private theorem mentions_below {t : term.Terms} {m n : U32} (h : MentionsName t 
     exact ⟨u, y, nodeBelow_cons hx (by simp [nodeChildren]) hb, hy, hn⟩
 
 /-- The names the expression walk emits at the node `u`. -/
-private def OwnName (t : term.Terms) (SN CN : List (Option U32)) (u n : U32) : Prop :=
+private def OwnName (t : term.Terms) (BN SN CN : List (Option U32)) (u n : U32) : Prop :=
   (∃ x, termCell t.scope u.val = some x ∧ n ∈ nodeConsts x) ∨
   (∃ lit, termCell t.scope u.val = some (.Str lit) ∧
-    (some n ∈ SN ∨ (some n ∈ CN ∧ ∃ text, scope_backend.Storage.str_literal t.scope u = .ok text ∧
+    (some n ∈ BN ∨ some n ∈ SN ∨ (some n ∈ CN ∧ ∃ text, scope_backend.Storage.str_literal t.scope u = .ok text ∧
       core.str.Str.is_empty text = .ok false)))
+  ∨ (∃ lit, termCell t.scope u.val = some (.ByteArray lit) ∧ some n ∈ BN)
 
 private theorem dependencyTermName_own {t : term.Terms} {known : nbe.Known} {root n : U32}
     (h : DependencyTermName t known root n) :
     ∃ u, NodeBelow (termCell t.scope) root u ∧
-      OwnName t (recursorStringDependencies known) (recursorCharacterDependencies known) u n := by
-  rcases h with h | ⟨node, lit, hb, hc, hs⟩
+      OwnName t (recursorByteArrayDependencies known) (recursorStringDependencies known) (recursorCharacterDependencies known) u n := by
+  rcases h with h | ⟨node, lit, hb, hc, hs⟩ | ⟨node, lit, hb, hc, hs⟩
   · obtain ⟨u, x, hb, hx, hn⟩ := mentions_below h
     exact ⟨u, hb, .inl ⟨x, hx, hn⟩⟩
-  · exact ⟨node, hb, .inr ⟨lit, hc, hs⟩⟩
+  · exact ⟨node, hb, .inr (.inl ⟨lit, hc, hs⟩)⟩
+  · exact ⟨node, hb, .inr (.inr ⟨lit, hc, hs⟩)⟩
 
 /-- Every reached node has emitted its names and has its children reached or pending, and every
 root is reached or pending. -/
-private def ExprInv (t : term.Terms) (SN CN : List (Option U32)) (R : List U32) (seen : NameSet) (todo names : List U32) : Prop :=
-  (∀ u, setMem seen u = true → (∀ n, OwnName t SN CN u n → n ∈ names) ∧
+private def ExprInv (t : term.Terms) (BN SN CN : List (Option U32)) (R : List U32) (seen : NameSet) (todo names : List U32) : Prop :=
+  (∀ u, setMem seen u = true → (∀ n, OwnName t BN SN CN u n → n ∈ names) ∧
     ∀ x c, termCell t.scope u.val = some x → c ∈ nodeChildren x → setMem seen c = true ∨ c ∈ todo) ∧
   ∀ r ∈ R, setMem seen r = true ∨ r ∈ todo
 
-private theorem ExprInv.step {t : term.Terms} {SN CN : List (Option U32)}
+private theorem ExprInv.step {t : term.Terms} {BN SN CN : List (Option U32)}
     {R : List U32} {seen seen' : NameSet} {todo todo' names names' : List U32} {e : U32} {x : expr_ast.Node}
-    (hinv : ExprInv t SN CN R seen (todo ++ [e]) names)
+    (hinv : ExprInv t BN SN CN R seen (todo ++ [e]) names)
     (hseen : ∀ q, setMem seen' q = true ↔ q = e ∨ setMem seen q = true)
     (hx : termCell t.scope e.val = some x)
     (htodo : ∀ y ∈ todo, y ∈ todo') (hch : ∀ c ∈ nodeChildren x, c ∈ todo')
-    (hnames : ∀ y ∈ names, y ∈ names') (hown : ∀ n, OwnName t SN CN e n → n ∈ names') :
-    ExprInv t SN CN R seen' todo' names' := by
+    (hnames : ∀ y ∈ names, y ∈ names') (hown : ∀ n, OwnName t BN SN CN e n → n ∈ names') :
+    ExprInv t BN SN CN R seen' todo' names' := by
   have lift_todo : ∀ c, setMem seen c = true ∨ c ∈ todo ++ [e] → setMem seen' c = true ∨ c ∈ todo' := by
     intro c hc
     rcases hc with hc | hc
@@ -393,11 +401,11 @@ private theorem ExprInv.step {t : term.Terms} {SN CN : List (Option U32)}
   · obtain ⟨h1, h2⟩ := hinv.1 u hu
     exact ⟨fun n hn => hnames n (h1 n hn), fun y c hy hc => lift_todo c (h2 y c hy hc)⟩
 
-private theorem ExprInv.skip {t : term.Terms} {SN CN : List (Option U32)}
+private theorem ExprInv.skip {t : term.Terms} {BN SN CN : List (Option U32)}
     {R : List U32} {seen seen' : NameSet} {todo names : List U32} {e : U32}
-    (hinv : ExprInv t SN CN R seen (todo ++ [e]) names) (he : setMem seen e = true)
+    (hinv : ExprInv t BN SN CN R seen (todo ++ [e]) names) (he : setMem seen e = true)
     (hseen : ∀ q, setMem seen' q = true ↔ q = e ∨ setMem seen q = true) :
-    ExprInv t SN CN R seen' todo names := by
+    ExprInv t BN SN CN R seen' todo names := by
   have same : ∀ q, setMem seen' q = true ↔ setMem seen q = true := fun q => by
     rw [hseen q]; constructor
     · rintro (rfl | h); exacts [he, h]
@@ -456,24 +464,26 @@ private theorem append_known_names_spec {slots : Slice (Option U32)} :
     have := (List.getElem?_eq_none_iff.mpr (by omega : slots.val.length ≤ j))
     rw [this] at hs; cases hs
 
-private theorem ownName_cell {t : term.Terms} {SN CN : List (Option U32)} {e n : U32} {x : expr_ast.Node}
-    (hx : termCell t.scope e.val = some x) (h : OwnName t SN CN e n) :
-    n ∈ nodeConsts x ∨ ∃ lit, x = .Str lit ∧ (some n ∈ SN ∨ (some n ∈ CN ∧ ∃ text,
-      scope_backend.Storage.str_literal t.scope e = .ok text ∧ core.str.Str.is_empty text = .ok false)) := by
-  rcases h with ⟨y, hy, hn⟩ | ⟨lit, hy, hs⟩
+private theorem ownName_cell {t : term.Terms} {BN SN CN : List (Option U32)} {e n : U32} {x : expr_ast.Node}
+    (hx : termCell t.scope e.val = some x) (h : OwnName t BN SN CN e n) :
+    n ∈ nodeConsts x ∨ (∃ lit, x = .Str lit ∧ (some n ∈ BN ∨ some n ∈ SN ∨ (some n ∈ CN ∧ ∃ text,
+      scope_backend.Storage.str_literal t.scope e = .ok text ∧ core.str.Str.is_empty text = .ok false))) ∨
+      (∃ lit, x = .ByteArray lit ∧ some n ∈ BN) := by
+  rcases h with ⟨y, hy, hn⟩ | ⟨lit, hy, hs⟩ | ⟨lit, hy, hs⟩
   · rw [hx] at hy; cases hy; exact .inl hn
-  · rw [hx] at hy; cases hy; exact .inr ⟨lit, rfl, hs⟩
+  · rw [hx] at hy; cases hy; exact .inr (.inl ⟨lit, rfl, hs⟩)
+  · rw [hx] at hy; cases hy; exact .inr (.inr ⟨lit, rfl, hs⟩)
 
 /-- The first walk (`dependencies.rs:82-112`) keeps `ExprInv` and ends with nothing pending. -/
-private theorem expressions_spec (t : term.Terms) (SN : Array (Option U32) 3#usize)
+private theorem expressions_spec (t : term.Terms) (BN : Array (Option U32) 12#usize) (SN : Array (Option U32) 3#usize)
     (CN : Array (Option U32) 2#usize) (R : List U32) (wf : TermStoreWF t.scope)
     (cells : TermCellsDecode t.scope) :
     ∀ dw out, inductive.dependencies.DependencyWalk.expressions_loop dw = Result.ok out →
-      dw.terms = t → dw.string_names = SN → dw.character_names = CN →
-      ExprInv t SN.val CN.val R dw.seen dw.terms_todo.val dw.names.val →
-      out.terms = t ∧ ExprInv t SN.val CN.val R out.seen ([] : List U32) out.names.val := by
+      dw.terms = t → dw.byte_array_names = BN → dw.string_names = SN → dw.character_names = CN →
+      ExprInv t BN.val SN.val CN.val R dw.seen dw.terms_todo.val dw.names.val →
+      out.terms = t ∧ ExprInv t BN.val SN.val CN.val R out.seen ([] : List U32) out.names.val := by
   partial_induct inductive.dependencies.DependencyWalk.expressions_loop
-  intro loop ih dw out h hterms hSN hCN hinv
+  intro loop ih dw out h hterms hBN hSN hCN hinv
   obtain ⟨⟨o, v⟩, hpop, h⟩ := bind_eq_ok h
   rcases vec_pop_spec hpop with ⟨rfl, hnil⟩ | ⟨e, rfl, htodo⟩
   · cases Result.ok_injective h
@@ -488,7 +498,7 @@ private theorem expressions_spec (t : term.Terms) (SN : Array (Option U32) 3#usi
       cases hse : setMem dw.seen e
       · rw [hse] at hb; cases hb
       · rfl
-    exact ih _ _ h hterms hSN hCN (ExprInv.skip hinv he hmem)
+    exact ih _ _ h hterms hBN hSN hCN (ExprInv.skip hinv he hmem)
   | true =>
     simp only [term.Terms.Insts.CoreOpsDerefDerefStorage.deref, bind_ok] at h
     obtain ⟨nv, hnv, h⟩ := bind_eq_ok h
@@ -506,7 +516,7 @@ private theorem expressions_spec (t : term.Terms) (SN : Array (Option U32) 3#usi
     have hv := view_node_cell wf.packed wf.extra hnv hx
     obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
     obtain ⟨⟨hsA, vA, nA⟩, hs2, h⟩ := bind_eq_ok h
-    have hrec := ih _ _ h hterms hSN hCN
+    have hrec := ih _ _ h hterms hBN hSN hCN
     cases nv with
     | Const n emp =>
       obtain ⟨_, _, us, -, -, -, rfl, -⟩ := hv
@@ -515,8 +525,9 @@ private theorem expressions_spec (t : term.Terms) (SN : Array (Option U32) 3#usi
       cases Result.ok_injective hs2
       refine hrec (ExprInv.step hinv hmem hx (fun y hy => hy) (by simp [nodeChildren])
         (fun y hy => by rw [vpush_val hv1]; exact List.mem_append_left _ hy) (fun m hm => ?_))
-      rcases ownName_cell hx hm with hm | ⟨lit, hl, -⟩
+      rcases ownName_cell hx hm with hm | ⟨lit, hl, -⟩ | ⟨lit, hl, -⟩
       · simp only [nodeConsts, List.mem_singleton] at hm; subst hm; rw [vpush_val hv1]; simp
+      · cases hl
       · cases hl
     | App a c | Lam a c | Pi a c =>
       subst hv
@@ -530,8 +541,9 @@ private theorem expressions_spec (t : term.Terms) (SN : Array (Option U32) 3#usi
           simp only [nodeChildren, List.mem_cons, List.not_mem_nil, or_false] at hy
           rw [vpush_val hv5, vpush_val hv4]; rcases hy with rfl | rfl <;> simp)
         (fun y hy => hy) (fun m hm => ?_))
-      rcases ownName_cell hx hm with hm | ⟨lit, hl, -⟩
+      rcases ownName_cell hx hm with hm | ⟨lit, hl, -⟩ | ⟨lit, hl, -⟩
       · simp [nodeConsts] at hm
+      · cases hl
       · cases hl
     | Let a c d =>
       subst hv
@@ -546,8 +558,9 @@ private theorem expressions_spec (t : term.Terms) (SN : Array (Option U32) 3#usi
           simp only [nodeChildren, List.mem_cons, List.not_mem_nil, or_false] at hy
           rw [vpush_val hv3, vpush_val hv2, vpush_val hv1]; rcases hy with rfl | rfl | rfl <;> simp)
         (fun y hy => hy) (fun m hm => ?_))
-      rcases ownName_cell hx hm with hm | ⟨lit, hl, -⟩
+      rcases ownName_cell hx hm with hm | ⟨lit, hl, -⟩ | ⟨lit, hl, -⟩
       · simp [nodeConsts] at hm
+      · cases hl
       · cases hl
     | Proj n k a =>
       subst hv
@@ -561,11 +574,45 @@ private theorem expressions_spec (t : term.Terms) (SN : Array (Option U32) 3#usi
           simp only [nodeChildren, List.mem_singleton] at hy
           subst hy; rw [vpush_val hv2]; simp)
         (fun y hy => by rw [vpush_val hv1]; exact List.mem_append_left _ hy) (fun m hm => ?_))
-      rcases ownName_cell hx hm with hm | ⟨lit, hl, -⟩
+      rcases ownName_cell hx hm with hm | ⟨lit, hl, -⟩ | ⟨lit, hl, -⟩
       · simp only [nodeConsts, List.mem_singleton] at hm; subst hm; rw [vpush_val hv1]; simp
       · cases hl
+      · cases hl
+    | ByteArray =>
+      obtain ⟨lit, rfl⟩ := hv
+      obtain ⟨slB, hslB, hs1⟩ := bind_eq_ok hs1
+      simp only [lift] at hslB
+      cases Result.ok_injective hslB
+      obtain ⟨vB, hvB, hs1⟩ := bind_eq_ok hs1
+      obtain ⟨keepB, slotsB⟩ := append_known_names_spec _ _ _ hvB
+      have inBN : ∀ m, some m ∈ BN.val → m ∈ vB.val := by
+        intro m hm
+        obtain ⟨j, hj, hjm⟩ := List.getElem_of_mem hm
+        refine slotsB j m (Nat.zero_le _) ?_
+        rw [hBN]
+        simp only [Array.to_slice, Slice.from_val]
+        rw [List.getElem?_eq_getElem hj, hjm]
+      cases Result.ok_injective hs1
+      cases Result.ok_injective hs2
+      refine hrec (ExprInv.step hinv hmem hx (fun y hy => hy) (by simp [nodeChildren]) keepB (fun m hm => ?_))
+      rcases ownName_cell hx hm with hm | ⟨_, hl, _⟩ | ⟨_, _, hs⟩
+      · simp [nodeConsts] at hm
+      · cases hl
+      · exact inBN m hs
     | Str =>
       obtain ⟨lit, rfl⟩ := hv
+      obtain ⟨slB, hslB, hs1⟩ := bind_eq_ok hs1
+      simp only [lift] at hslB
+      cases Result.ok_injective hslB
+      obtain ⟨vB, hvB, hs1⟩ := bind_eq_ok hs1
+      obtain ⟨keepB, slotsB⟩ := append_known_names_spec _ _ _ hvB
+      have inBN : ∀ m, some m ∈ BN.val → m ∈ vB.val := by
+        intro m hm
+        obtain ⟨j, hj, hjm⟩ := List.getElem_of_mem hm
+        refine slotsB j m (Nat.zero_le _) ?_
+        rw [hBN]
+        simp only [Array.to_slice, Slice.from_val]
+        rw [List.getElem?_eq_getElem hj, hjm]
       obtain ⟨sl, hsl, hs1⟩ := bind_eq_ok hs1
       simp only [lift] at hsl
       cases Result.ok_injective hsl
@@ -586,12 +633,14 @@ private theorem expressions_spec (t : term.Terms) (SN : Array (Option U32) 3#usi
         simp only [↓reduceIte] at hs1
         cases Result.ok_injective hs1
         cases Result.ok_injective hs2
-        refine hrec (ExprInv.step hinv hmem hx (fun y hy => hy) (by simp [nodeChildren]) keep1 (fun m hm => ?_))
-        rcases ownName_cell hx hm with hm | ⟨lit', hl, hs⟩
+        refine hrec (ExprInv.step hinv hmem hx (fun y hy => hy) (by simp [nodeChildren]) (fun y hy => keep1 y (keepB y hy)) (fun m hm => ?_))
+        rcases ownName_cell hx hm with hm | ⟨_, _, hs⟩ | ⟨_, hl, _⟩
         · simp [nodeConsts] at hm
-        · rcases hs with hs | ⟨-, text, ht, he⟩
+        · rcases hs with hs | hs | ⟨-, text, ht, he⟩
+          · exact keep1 m (inBN m hs)
           · exact inSN m hs
           · rw [hs4] at ht; cases Result.ok_injective ht; rw [hb1] at he; cases Result.ok_injective he
+        · cases hl
       | false =>
         obtain ⟨sl2, hsl2, hs1⟩ := bind_eq_ok hs1
         simp only [lift] at hsl2
@@ -601,24 +650,27 @@ private theorem expressions_spec (t : term.Terms) (SN : Array (Option U32) 3#usi
         cases Result.ok_injective hs2
         obtain ⟨keep2, slots2⟩ := append_known_names_spec _ _ _ hv2
         refine hrec (ExprInv.step hinv hmem hx (fun y hy => hy) (by simp [nodeChildren])
-          (fun y hy => keep2 y (keep1 y hy)) (fun m hm => ?_))
-        rcases ownName_cell hx hm with hm | ⟨lit', hl, hs⟩
+          (fun y hy => keep2 y (keep1 y (keepB y hy))) (fun m hm => ?_))
+        rcases ownName_cell hx hm with hm | ⟨_, _, hs⟩ | ⟨_, hl, _⟩
         · simp [nodeConsts] at hm
-        · rcases hs with hs | ⟨hs, -⟩
+        · rcases hs with hs | hs | ⟨hs, -⟩
+          · exact keep2 m (keep1 m (inBN m hs))
           · exact keep2 m (inSN m hs)
           · obtain ⟨j, hj, hjm⟩ := List.getElem_of_mem hs
             refine slots2 j m (Nat.zero_le _) ?_
             rw [hCN]
             simp only [Array.to_slice, Slice.from_val]
             rw [List.getElem?_eq_getElem hj, hjm]
+        · cases hl
     | Nat | Bound j | Free j | «Sort» j =>
       obtain ⟨kk, rfl⟩ := hv
       cases Result.ok_injective hs1
       cases Result.ok_injective hs2
       refine hrec (ExprInv.step hinv hmem hx (fun y hy => hy) (by simp [nodeChildren]) (fun y hy => hy)
         (fun m hm => ?_))
-      rcases ownName_cell hx hm with hm | ⟨lit, hl, -⟩
+      rcases ownName_cell hx hm with hm | ⟨lit, hl, -⟩ | ⟨lit, hl, -⟩
       · simp [nodeConsts] at hm
+      · cases hl
       · cases hl
 
 /-! ### The second walk records only names reachable from the formers and constructors -/
@@ -765,17 +817,18 @@ private theorem expressions_resolving_spec {s : parse.Input} {rows : U32 → Opt
     {P : U32 → Prop} {L : List U32} {R : U32 → Prop}
     (hstep : ∀ n raw m, P n → rows n = some raw → DependencyRowName s known raw m → P m)
     (hPR : ∀ n, P n → R n)
-    (SN : Array (Option U32) 3#usize) (CN : Array (Option U32) 2#usize)
+    (BN : Array (Option U32) 12#usize) (SN : Array (Option U32) 3#usize) (CN : Array (Option U32) 2#usize)
+    (hBNv : BN.val = recursorByteArrayDependencies known)
     (hSNv : SN.val = recursorStringDependencies known) (hCNv : CN.val = recursorCharacterDependencies known)
     (wf : TermStoreWF s.t.scope) (cells : TermCellsDecode s.t.scope) :
     ∀ dw seen needed missing out,
       inductive.dependencies.DependencyWalk.expressions_resolving_loop dw seen needed missing = Result.ok out →
-      dw.terms = s.t → dw.string_names = SN → dw.character_names = CN →
+      dw.terms = s.t → dw.byte_array_names = BN → dw.string_names = SN → dw.character_names = CN →
       SlowInv s.t rows P L R dw.terms_todo.val dw.names.val needed missing →
-      out.1.terms = s.t ∧ out.1.string_names = SN ∧ out.1.character_names = CN ∧
+      out.1.terms = s.t ∧ out.1.byte_array_names = BN ∧ out.1.string_names = SN ∧ out.1.character_names = CN ∧
         SlowInv s.t rows P L R out.1.terms_todo.val out.1.names.val out.2.2.1 out.2.2.2 := by
   partial_induct inductive.dependencies.DependencyWalk.expressions_resolving_loop
-  intro loop ih dw seen needed missing out h hterms hSN hCN hinv
+  intro loop ih dw seen needed missing out h hterms hBN hSN hCN hinv
   -- a name met at a node below a root of a `P` row satisfies `P`
   have reach : ∀ {e m}, (∃ n raw r, P n ∧ rows n = some raw ∧ r ∈ declRoots raw ∧
       NodeBelow (termCell s.t.scope) r e) →
@@ -788,13 +841,13 @@ private theorem expressions_resolving_spec {s : parse.Input} {rows : U32 → Opt
     rcases vpop_spec hpop with ⟨rfl, hnil⟩ | ⟨e, rfl, htodo⟩
     · cases Result.ok_injective hst
       cases Result.ok_injective h
-      exact ⟨hterms, hSN, hCN, hinv.1, hinv.2.1, by simp [hnil]⟩
+      exact ⟨hterms, hBN, hSN, hCN, hinv.1, hinv.2.1, by simp [hnil]⟩
     rw [htodo] at hinv
     obtain ⟨⟨b, hs⟩, hins, hst⟩ := bind_eq_ok hst
     cases b with
     | false =>
       cases Result.ok_injective hst
-      exact ih _ _ _ _ _ h hterms hSN hCN hinv.skip
+      exact ih _ _ _ _ _ h hterms hBN hSN hCN hinv.skip
     | true =>
       simp only [term.Terms.Insts.CoreOpsDerefDerefStorage.deref, bind_ok] at hst
       obtain ⟨nv, hnv, hst⟩ := bind_eq_ok hst
@@ -814,7 +867,7 @@ private theorem expressions_resolving_spec {s : parse.Input} {rows : U32 → Opt
       obtain ⟨s2, hs2, hst⟩ := bind_eq_ok hst
       obtain ⟨⟨hsA, vA, nA, seenA, neededA, missingA⟩, hs3, hst⟩ := bind_eq_ok hst
       cases Result.ok_injective hst
-      have hrec := ih _ _ _ _ _ h hterms hSN hCN
+      have hrec := ih _ _ _ _ _ h hterms hBN hSN hCN
       cases nv with
       | Const n emp =>
         obtain ⟨_, _, us, -, -, -, rfl, -⟩ := hv
@@ -870,8 +923,39 @@ private theorem expressions_resolving_spec {s : parse.Input} {rows : U32 → Opt
             · exact .inl hy
             · exact .inr (by simp [nodeChildren]))
           (fun y hy => (hnm y hy).imp id (fun h => by subst h; exact hPn)) hres)
+      | ByteArray =>
+        obtain ⟨lit, rfl⟩ := hv
+        obtain ⟨slB, hslB, hs2⟩ := bind_eq_ok hs2
+        simp only [lift] at hslB
+        cases Result.ok_injective hslB
+        obtain ⟨⟨vB, sB, nB, mB⟩, hrB, hs2⟩ := bind_eq_ok hs2
+        have hBl : ∀ m, some m ∈ (Array.to_slice dw.byte_array_names).val → P m := by
+          intro m hm
+          rw [hBN] at hm
+          simp only [Array.to_slice, Slice.from_val] at hm
+          rw [hBNv] at hm
+          exact reach hprov fun r hb => .inr (.inr ⟨e, lit, hb, hx, hm⟩)
+        obtain ⟨hresB, hnmB⟩ := record_known_names_spec (fun m hm => hPR m (hBl m hm)) _ _ _ _ _ _ hrB hinv.1
+        have hnamesB : ∀ y ∈ vB.val, y ∈ dw.names.val ∨ P y :=
+          fun y hy => (hnmB y hy).imp id (hBl y)
+        cases Result.ok_injective hs2
+        cases Result.ok_injective hs3
+        exact hrec (hinv.step hx (fun y hy => .inl hy) hnamesB hresB)
       | Str =>
         obtain ⟨lit, rfl⟩ := hv
+        obtain ⟨slB, hslB, hs2⟩ := bind_eq_ok hs2
+        simp only [lift] at hslB
+        cases Result.ok_injective hslB
+        obtain ⟨⟨vB, sB, nB, mB⟩, hrB, hs2⟩ := bind_eq_ok hs2
+        have hBl : ∀ m, some m ∈ (Array.to_slice dw.byte_array_names).val → P m := by
+          intro m hm
+          rw [hBN] at hm
+          simp only [Array.to_slice, Slice.from_val] at hm
+          rw [hBNv] at hm
+          exact reach hprov fun r hb => .inr (.inl ⟨e, lit, hb, hx, .inl hm⟩)
+        obtain ⟨hresB, hnmB⟩ := record_known_names_spec (fun m hm => hPR m (hBl m hm)) _ _ _ _ _ _ hrB hinv.1
+        have hnamesB : ∀ y ∈ vB.val, y ∈ dw.names.val ∨ P y :=
+          fun y hy => (hnmB y hy).imp id (hBl y)
         obtain ⟨sl, hsl, hs2⟩ := bind_eq_ok hs2
         simp only [lift] at hsl
         cases Result.ok_injective hsl
@@ -881,17 +965,17 @@ private theorem expressions_resolving_spec {s : parse.Input} {rows : U32 → Opt
           rw [hSN] at hm
           simp only [Array.to_slice, Slice.from_val] at hm
           rw [hSNv] at hm
-          exact hPR m (reach hprov fun r hb => .inr ⟨e, lit, hb, hx, .inl hm⟩)
-        obtain ⟨hres1, hnm1⟩ := record_known_names_spec hSl _ _ _ _ _ _ hr1 hinv.1
+          exact hPR m (reach hprov fun r hb => .inr (.inl ⟨e, lit, hb, hx, .inr (.inl hm)⟩))
+        obtain ⟨hres1, hnm1⟩ := record_known_names_spec hSl _ _ _ _ _ _ hr1 hresB
         have hnames1 : ∀ y ∈ v1.val, y ∈ dw.names.val ∨ P y := by
           intro y hy
           rcases hnm1 y hy with hy | hy
-          · exact .inl hy
+          · exact hnamesB y hy
           · right
             rw [hSN] at hy
             simp only [Array.to_slice, Slice.from_val] at hy
             rw [hSNv] at hy
-            exact reach hprov fun r hb => .inr ⟨e, lit, hb, hx, .inl hy⟩
+            exact reach hprov fun r hb => .inr (.inl ⟨e, lit, hb, hx, .inr (.inl hy)⟩)
         simp only [Aeneas.Std.uncurry_apply_pair] at hs2
         split at hs2
         · obtain ⟨s5, hs5, hs2⟩ := bind_eq_ok hs2
@@ -912,7 +996,7 @@ private theorem expressions_resolving_spec {s : parse.Input} {rows : U32 → Opt
             have hCh : ∀ m, some m ∈ CN.val → P m := by
               intro m hm
               rw [hCNv] at hm
-              exact reach hprov fun r hb => .inr ⟨e, lit, hb, hx, .inr ⟨hm, s5, hs5, hb1⟩⟩
+              exact reach hprov fun r hb => .inr (.inl ⟨e, lit, hb, hx, .inr (.inr ⟨hm, s5, hs5, hb1⟩)⟩)
             have hCl : ∀ m, some m ∈ (Array.to_slice dw.character_names).val → R m := by
               intro m hm
               rw [hCN] at hm
@@ -936,7 +1020,7 @@ private theorem expressions_resolving_spec {s : parse.Input} {rows : U32 → Opt
         exact hrec (hinv.step hx (fun y hy => .inl hy) (fun y hy => .inl hy) hinv.1)
   · cases Result.ok_injective hst
     cases Result.ok_injective h
-    exact ⟨hterms, hSN, hCN, hinv⟩
+    exact ⟨hterms, hBN, hSN, hCN, hinv⟩
 
 private theorem vec_mem {α : Type} {v : alloc.vec.Vec α} {i : Usize} {x : α}
     (h : alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice α) v i = Result.ok x) : x ∈ v.val := by
@@ -944,28 +1028,28 @@ private theorem vec_mem {α : Type} {v : alloc.vec.Vec α} {i : Usize} {x : α}
   obtain ⟨hi, rfl⟩ := Leap.Refinement.Models.vec_index_val h
   exact List.getElem_mem hi
 
-/-- The walk's fixed fields: terms and the string and character name slots. -/
+/-- The walk's fixed fields: terms and the byte-array, string and character name slots. -/
 private def SameWalk (a b : inductive.dependencies.DependencyWalk) : Prop :=
-  b.terms = a.terms ∧ b.string_names = a.string_names ∧ b.character_names = a.character_names
+  b.terms = a.terms ∧ b.byte_array_names = a.byte_array_names ∧ b.string_names = a.string_names ∧ b.character_names = a.character_names
 
-private theorem SameWalk.refl (a : inductive.dependencies.DependencyWalk) : SameWalk a a := ⟨rfl, rfl, rfl⟩
+private theorem SameWalk.refl (a : inductive.dependencies.DependencyWalk) : SameWalk a a := ⟨rfl, rfl, rfl, rfl⟩
 
 private theorem SameWalk.trans {a b c : inductive.dependencies.DependencyWalk} (h1 : SameWalk a b)
     (h2 : SameWalk b c) : SameWalk a c :=
-  ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, h2.2.2.trans h1.2.2⟩
+  ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, h2.2.2.1.trans h1.2.2.1, h2.2.2.2.trans h1.2.2.2⟩
 
 /-- Recording names of the vector `xs` (a former's constructors or its block) while some are missing. -/
 private theorem decl_loop0_spec {t : term.Terms} {rows : U32 → Option env.Decl} {P : U32 → Prop}
     {L : List U32} {R : U32 → Prop} (hPR : ∀ n, P n → R n) :
-    ∀ dw input d seen needed missing i i1 ctors b b1 i2 all i3 i4 i5 out,
+    ∀ dw input d seen needed missing i i1 ctors b i2 all i3 i4 b1 b2 b3 b4 b5 i5 out,
       inductive.dependencies.DependencyWalk.declaration_resolving_loop0 dw input d seen needed missing i i1
-        ctors b b1 i2 all i3 i4 i5 = Result.ok out →
+        ctors b i2 all i3 i4 b1 b2 b3 b4 b5 i5 = Result.ok out →
       (∀ x ∈ ctors.val, P x) →
       SlowInv t rows P L R dw.terms_todo.val dw.names.val needed missing →
       out.2.1 = d ∧ out.1.terms_todo = dw.terms_todo ∧ SameWalk dw out.1 ∧
         SlowInv t rows P L R out.1.terms_todo.val out.1.names.val out.2.2.2.1 out.2.2.2.2 := by
   partial_induct inductive.dependencies.DependencyWalk.declaration_resolving_loop0
-  intro loop ih dw input d seen needed missing i i1 ctors b b1 i2 all i3 i4 i5 out h hP hinv
+  intro loop ih dw input d seen needed missing i i1 ctors b i2 all i3 i4 b1 b2 b3 b4 b5 i5 out h hP hinv
   obtain ⟨st, hst, h⟩ := bind_eq_ok h
   split at hst
   · split at hst
@@ -976,7 +1060,7 @@ private theorem decl_loop0_spec {t : term.Terms} {rows : U32 → Option env.Decl
       have hPx : P x := hP x (vec_mem hx)
       obtain ⟨hres, hnm⟩ := record_name_spec hr hinv.1 (hPR x hPx)
       simp only [Aeneas.Std.uncurry_apply_pair] at h
-      exact ih { dw with names := v } input d s1 n1 m1 i i1 ctors b b1 i2 all i3 i4 i8 out h hP
+      exact ih { dw with names := v } input d s1 n1 m1 i i1 ctors b i2 all i3 i4 b1 b2 b3 b4 b5 i8 out h hP
         ⟨hres, fun y hy => (hnm y hy).elim (hinv.2.1 y) (fun h => by subst h; exact hPx), hinv.2.2⟩
     · cases Result.ok_injective hst
       cases Result.ok_injective h
@@ -987,15 +1071,15 @@ private theorem decl_loop0_spec {t : term.Terms} {rows : U32 → Option env.Decl
 
 private theorem decl_loop1_spec {t : term.Terms} {rows : U32 → Option env.Decl} {P : U32 → Prop}
     {L : List U32} {R : U32 → Prop} (hPR : ∀ n, P n → R n) :
-    ∀ dw input d seen needed missing i i1 ctors b b1 i2 all i3 i4 i5 out,
+    ∀ dw input d seen needed missing i i1 ctors b i2 all i3 i4 b1 b2 b3 b4 b5 i5 out,
       inductive.dependencies.DependencyWalk.declaration_resolving_loop1 dw input d seen needed missing i i1
-        ctors b b1 i2 all i3 i4 i5 = Result.ok out →
+        ctors b i2 all i3 i4 b1 b2 b3 b4 b5 i5 = Result.ok out →
       (∀ x ∈ all.val, P x) →
       SlowInv t rows P L R dw.terms_todo.val dw.names.val needed missing →
       out.1.terms_todo = dw.terms_todo ∧ SameWalk dw out.1 ∧
         SlowInv t rows P L R out.1.terms_todo.val out.1.names.val out.2.2.1 out.2.2.2 := by
   partial_induct inductive.dependencies.DependencyWalk.declaration_resolving_loop1
-  intro loop ih dw input d seen needed missing i i1 ctors b b1 i2 all i3 i4 i5 out h hP hinv
+  intro loop ih dw input d seen needed missing i i1 ctors b i2 all i3 i4 b1 b2 b3 b4 b5 i5 out h hP hinv
   obtain ⟨st, hst, h⟩ := bind_eq_ok h
   split at hst
   · split at hst
@@ -1006,7 +1090,7 @@ private theorem decl_loop1_spec {t : term.Terms} {rows : U32 → Option env.Decl
       have hPx : P x := hP x (vec_mem hx)
       obtain ⟨hres, hnm⟩ := record_name_spec hr hinv.1 (hPR x hPx)
       simp only [Aeneas.Std.uncurry_apply_pair] at h
-      exact ih { dw with names := v } input d s1 n1 m1 i i1 ctors b b1 i2 all i3 i4 i8 out h hP
+      exact ih { dw with names := v } input d s1 n1 m1 i i1 ctors b i2 all i3 i4 b1 b2 b3 b4 b5 i8 out h hP
         ⟨hres, fun y hy => (hnm y hy).elim (hinv.2.1 y) (fun h => by subst h; exact hPx), hinv.2.2⟩
     · cases Result.ok_injective hst
       cases Result.ok_injective h
@@ -1129,25 +1213,25 @@ private theorem declaration_resolving_spec {s : parse.Input} {rows : U32 → Opt
     refine ⟨SameWalk.refl _, ?_⟩
     rw [vpush_val hv1]
     exact hinv1.push_root hn0 hrow (by simp [declRoots, hk])
-  | Inductive i i1 ctors b b1 i2 all i3 i4 =>
+  | Inductive i i1 ctors b i2 all i3 i4 b1 b2 b3 b4 b5 =>
     rw [hk] at h
     dsimp only at h
     obtain ⟨⟨dw1, d1, s1, n1, m1⟩, h0, h1⟩ := bind_eq_ok h
     obtain ⟨-, htodo0, hsame0, hinv0⟩ := decl_loop0_spec (t := s.t) (rows := rows) (L := L) hPR
-      { dw with terms_todo := v } s d seen needed missing i i1 ctors b b1 i2 all i3 i4 0#usize _ h0
+      { dw with terms_todo := v } s d seen needed missing i i1 ctors b i2 all i3 i4 b1 b2 b3 b4 b5 0#usize _ h0
       (fun x hx => hmeta x (by simp [declMeta, hk, hx])) hinv1
     simp only [Aeneas.Std.uncurry_apply_pair] at h1
     obtain ⟨-, hsame1, hinv2⟩ := decl_loop1_spec (t := s.t) (rows := rows) (L := L) hPR
-      dw1 s d1 s1 n1 m1 i i1 ctors b b1 i2 all i3 i4 0#usize _ h1
+      dw1 s d1 s1 n1 m1 i i1 ctors b i2 all i3 i4 b1 b2 b3 b4 b5 0#usize _ h1
       (fun x hx => hmeta x (by simp [declMeta, hk, hx])) hinv0
-    exact ⟨(SameWalk.refl _ |>.trans (show SameWalk dw { dw with terms_todo := v } from ⟨rfl, rfl, rfl⟩)).trans
+    exact ⟨(SameWalk.refl _ |>.trans (show SameWalk dw { dw with terms_todo := v } from ⟨rfl, rfl, rfl, rfl⟩)).trans
       (hsame0.trans hsame1), hinv2⟩
   | Constructor induct a c =>
     rw [hk] at h
     dsimp only at h
     obtain ⟨⟨v1, s1, n1, m1⟩, hr, h⟩ := bind_eq_ok h
     cases Result.ok_injective h
-    exact ⟨⟨rfl, rfl, rfl⟩, hinv1.record hPR hr (hmeta _ (by simp [declMeta, hk]))⟩
+    exact ⟨⟨rfl, rfl, rfl, rfl⟩, hinv1.record hPR hr (hmeta _ (by simp [declMeta, hk]))⟩
   | Recursor i i1 i2 i3 rules b induct =>
     rw [hk] at h
     dsimp only at h
@@ -1156,7 +1240,7 @@ private theorem declaration_resolving_spec {s : parse.Input} {rows : U32 → Opt
     obtain ⟨hsame, hinv3⟩ := decl_loop2_spec (t := s.t) (L := L) hPR hn0 hrow _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h
       (fun r hr => ⟨hmeta _ (by simp [declMeta, hk]; exact .inr ⟨r, hr, rfl⟩),
         by simp [declRoots, hk]; exact .inr ⟨r, hr, rfl⟩⟩) hinv2
-    exact ⟨(show SameWalk dw { dw with terms_todo := v, names := v1 } from ⟨rfl, rfl, rfl⟩).trans hsame, hinv3⟩
+    exact ⟨(show SameWalk dw { dw with terms_todo := v, names := v1 } from ⟨rfl, rfl, rfl, rfl⟩).trans hsame, hinv3⟩
   | Quot kind =>
     rw [hk] at h
     dsimp only at h
@@ -1176,19 +1260,19 @@ private theorem declaration_resolving_spec {s : parse.Input} {rows : U32 → Opt
         have hli := quot_kind_lift_or_ind hsk hb hb1 htrue
         obtain ⟨o1, ho1, h⟩ := bind_eq_ok h
         cases o1 with
-        | none => cases Result.ok_injective h; exact ⟨⟨rfl, rfl, rfl⟩, hinv2⟩
+        | none => cases Result.ok_injective h; exact ⟨⟨rfl, rfl, rfl, rfl⟩, hinv2⟩
         | some y =>
           obtain ⟨⟨v2, s2, n2, m2⟩, hr2, h⟩ := bind_eq_ok h
           cases Result.ok_injective h
-          exact ⟨⟨rfl, rfl, rfl⟩, hinv2.record hPR hr2
+          exact ⟨⟨rfl, rfl, rfl, rfl⟩, hinv2.record hPR hr2
             (hstep n0 d y hn0 hrow (.inr (.inr ⟨kind, hk, .inr ⟨hli, ho1⟩⟩)))⟩
-      · cases Result.ok_injective h; exact ⟨⟨rfl, rfl, rfl⟩, hinv2⟩
-    · cases Result.ok_injective h; exact ⟨⟨rfl, rfl, rfl⟩, hinv2⟩
+      · cases Result.ok_injective h; exact ⟨⟨rfl, rfl, rfl, rfl⟩, hinv2⟩
+    · cases Result.ok_injective h; exact ⟨⟨rfl, rfl, rfl, rfl⟩, hinv2⟩
   | Axiom | Opaque =>
     rw [hk] at h
     dsimp only at h
     cases Result.ok_injective h
-    exact ⟨⟨rfl, rfl, rfl⟩, hinv1⟩
+    exact ⟨⟨rfl, rfl, rfl, rfl⟩, hinv1⟩
 
 /-- With nothing missing, every collected name is accounted for. -/
 private theorem ResInv.done {L : List U32} {R : U32 → Prop} {needed : NameSet} {missing : Usize}
@@ -1267,17 +1351,18 @@ private theorem loop8_spec {s : parse.Input} {rows : U32 → Option env.Decl} {k
     {P : U32 → Prop} {L : List U32} {R : U32 → Prop}
     (hstep : ∀ n raw m, P n → rows n = some raw → DependencyRowName s known raw m → P m)
     (hPR : ∀ n, P n → R n) (henv : EnvRows s.env rows)
-    (SN : Array (Option U32) 3#usize) (CN : Array (Option U32) 2#usize)
+    (BN : Array (Option U32) 12#usize) (SN : Array (Option U32) 3#usize) (CN : Array (Option U32) 2#usize)
+    (hBNv : BN.val = recursorByteArrayDependencies known)
     (hSNv : SN.val = recursorStringDependencies known) (hCNv : CN.val = recursorCharacterDependencies known)
     (wf : TermStoreWF s.t.scope) (cells : TermCellsDecode s.t.scope) (inds : Slice inductive.Ind) :
     ∀ inp kn natives sn cn dw i1 needed missing names seen next t t1 t2 out,
       inductive.dependencies.check_loop8 inds inp kn natives sn cn dw i1 needed missing names seen next t t1 t2 =
         Result.ok out →
-      inp = s → dw.terms = s.t → dw.string_names = SN → dw.character_names = CN →
+      inp = s → dw.terms = s.t → dw.byte_array_names = BN → dw.string_names = SN → dw.character_names = CN →
       SlowInv s.t rows P L R dw.terms_todo.val dw.names.val needed missing →
       out = Sum.inl () → ∀ n ∈ L, R n := by
   partial_induct inductive.dependencies.check_loop8
-  intro loop ih inp kn natives sn cn dw i1 needed missing names seen next t t1 t2 out h hinp hterms hSN hCN hinv hout
+  intro loop ih inp kn natives sn cn dw i1 needed missing names seen next t t1 t2 out h hinp hterms hBN hSN hCN hinv hout
   subst hinp
   obtain ⟨st, hst, h⟩ := bind_eq_ok h
   obtain ⟨st1, hst1, h⟩ := bind_eq_ok h
@@ -1301,7 +1386,7 @@ private theorem loop8_spec {s : parse.Input} {rows : U32 → Option env.Decl} {k
         simp only at hst1
         cases Result.ok_injective hst1
         simp only [Aeneas.Std.uncurry_apply_pair] at h
-        exact ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h rfl hterms hSN hCN hinv hout
+        exact ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h rfl hterms hBN hSN hCN hinv hout
       | some d =>
         obtain ⟨d1, hd1, hst⟩ := bind_eq_ok hst
         have hd : rows nm = some d1 := by
@@ -1319,9 +1404,9 @@ private theorem loop8_spec {s : parse.Input} {rows : U32 → Option env.Decl} {k
           simp only at hst1
           cases Result.ok_injective hst1
           simp only [Aeneas.Std.uncurry_apply_pair] at h
-          obtain ⟨hterms2, hSN2, hCN2, hinv2⟩ := expressions_resolving_spec hstep hPR SN CN hSNv hCNv wf cells
-            _ _ _ _ _ hres (hsame.1.trans hterms) (hsame.2.1.trans hSN) (hsame.2.2.trans hCN) hinv1
-          exact ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h rfl hterms2 hSN2 hCN2 hinv2 hout
+          obtain ⟨hterms2, hBN2, hSN2, hCN2, hinv2⟩ := expressions_resolving_spec hstep hPR BN SN CN hBNv hSNv hCNv wf cells
+            _ _ _ _ _ hres (hsame.1.trans hterms) (hsame.2.1.trans hBN) (hsame.2.2.1.trans hSN) (hsame.2.2.2.trans hCN) hinv1
+          exact ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h rfl hterms2 hBN2 hSN2 hCN2 hinv2 hout
     · cases Result.ok_injective hst
       simp only at hst1
       split at hst1
@@ -1478,23 +1563,23 @@ private theorem expressions_empty :
   obtain ⟨⟨o, v⟩, hpop, h⟩ := bind_eq_ok h
   rcases vpop_spec hpop with ⟨rfl, hnil⟩ | ⟨e, rfl, -⟩
   · cases Result.ok_injective h
-    exact ⟨hnil, ⟨rfl, rfl, rfl⟩⟩
+    exact ⟨hnil, ⟨rfl, rfl, rfl, rfl⟩⟩
   obtain ⟨⟨b, hs⟩, -, h⟩ := bind_eq_ok h
   cases b with
   | false =>
     obtain ⟨h1, h2⟩ := ih _ _ h
-    exact ⟨h1, (show SameWalk dw { dw with seen := hs, terms_todo := v } from ⟨rfl, rfl, rfl⟩).trans h2⟩
+    exact ⟨h1, (show SameWalk dw { dw with seen := hs, terms_todo := v } from ⟨rfl, rfl, rfl, rfl⟩).trans h2⟩
   | true =>
     obtain ⟨_, -, h⟩ := bind_eq_ok h
     obtain ⟨_, -, h⟩ := bind_eq_ok h
     obtain ⟨_, -, h⟩ := bind_eq_ok h
     obtain ⟨⟨x1, x2, x3⟩, -, h⟩ := bind_eq_ok h
     obtain ⟨h1, h2⟩ := ih _ _ h
-    exact ⟨h1, (show SameWalk dw { dw with seen := x1, terms_todo := x2, names := x3 } from ⟨rfl, rfl, rfl⟩).trans h2⟩
+    exact ⟨h1, (show SameWalk dw { dw with seen := x1, terms_todo := x2, names := x3 } from ⟨rfl, rfl, rfl, rfl⟩).trans h2⟩
 
 /-- With nothing pending, every node below a root has emitted its names. -/
-private theorem ExprInv.closed {t : term.Terms} {SN CN : List (Option U32)} {R : List U32} {seen : NameSet}
-    {names : List U32} (hinv : ExprInv t SN CN R seen ([] : List U32) names) {r u : U32} (hr : r ∈ R)
+private theorem ExprInv.closed {t : term.Terms} {BN SN CN : List (Option U32)} {R : List U32} {seen : NameSet}
+    {names : List U32} (hinv : ExprInv t BN SN CN R seen ([] : List U32) names) {r u : U32} (hr : r ∈ R)
     (hb : NodeBelow (termCell t.scope) r u) : setMem seen u = true := by
   induction hb with
   | root => exact (hinv.2 r hr).resolve_right (by simp)
@@ -1515,6 +1600,11 @@ theorem recursor_dependency_walk_sound : RecursorDependencyWalkSound := by
   have hNv : natives.val = recursorNativeDependencies known := by rw [← hnat]; rfl
   have hSNv : SN.val = recursorStringDependencies known := by rw [← hSN]; rfl
   have hCNv : CN.val = recursorCharacterDependencies known := by rw [← hCN]; rfl
+  obtain ⟨BN, hBN, h⟩ := bind_eq_ok h
+  have hBNv : BN.val = recursorByteArrayDependencies known := by
+    unfold nbe.Known.byte_array_names at hBN
+    cases Result.ok_injective hBN
+    rfl
   obtain ⟨hs0, hhs0, h⟩ := bind_eq_ok h
   obtain ⟨dw, hdw, h⟩ := bind_eq_ok h
   obtain ⟨walk, hwalk, h⟩ := bind_eq_ok h
@@ -1529,14 +1619,14 @@ theorem recursor_dependency_walk_sound : RecursorDependencyWalkSound := by
   obtain ⟨-, hroots, hdw'⟩ := loop0_spec recs _ _ _ hdw
   have hseen0 := empty_set hhs0
   let RL := recs.val.flatMap recRoots
-  have hinv0 : ExprInv s.t SN.val CN.val RL
+  have hinv0 : ExprInv s.t BN.val SN.val CN.val RL
       dw.seen dw.terms_todo.val dw.names.val := by
     rw [hdw']
     refine ⟨fun u hu => by simp [hseen0] at hu, fun r hr => .inr ?_⟩
     obtain ⟨d', hd', hr'⟩ := List.mem_flatMap.mp hr
     obtain ⟨j, hj, hjd⟩ := List.getElem_of_mem hd'
     exact hroots j d' (Nat.zero_le _) (by rw [List.getElem?_eq_getElem hj, hjd]) r hr'
-  obtain ⟨hrt, hinv1⟩ := expressions_spec s.t SN CN RL wf cells _ _ hwalk (by rw [hdw']) (by rw [hdw']) (by rw [hdw']) hinv0
+  obtain ⟨hrt, hinv1⟩ := expressions_spec s.t BN SN CN RL wf cells _ _ hwalk (by rw [hdw']) (by rw [hdw']) (by rw [hdw']) (by rw [hdw']) hinv0
   obtain ⟨hwalk_todo, hwalk_same⟩ := expressions_empty _ _ hwalk
   -- `n` is among the collected names
   unfold core.mem.take at htake
@@ -1544,7 +1634,7 @@ theorem recursor_dependency_walk_sound : RecursorDependencyWalkSound := by
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective htake)
   have hnL : n ∈ walk.names.val := by
     obtain ⟨u, hb, hown⟩ := dependencyTermName_own hn
-    rw [← hSNv, ← hCNv] at hown
+    rw [← hBNv, ← hSNv, ← hCNv] at hown
     have hrRL : e ∈ RL := List.mem_flatMap.mpr ⟨d, hd, he⟩
     exact (hinv1.1 u (hinv1.closed hrRL hb)).1 n hown
   -- the direct resolutions
@@ -1583,11 +1673,13 @@ theorem recursor_dependency_walk_sound : RecursorDependencyWalkSound := by
       | inl e1 => cases (Result.ok_injective h)
       | inr e1 => cases (Result.ok_injective h)
   have hsame := hsame6.trans hsame7
+  have hdwBN : dw.byte_array_names = BN := by rw [hdw']
   have hdwSN : dw.string_names = SN := by rw [hdw']
   have hdwCN : dw.character_names = CN := by rw [hdw']
-  refine loop8_spec hstep hPR hrep.envRows SN CN hSNv hCNv wf cells inds _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hl8 rfl
-    (hsame.1.trans hrt) (hsame.2.1.trans (hwalk_same.2.1.trans hdwSN))
-    (hsame.2.2.trans (hwalk_same.2.2.trans hdwCN)) ⟨hres5, hP7, ?_⟩ hst n hnL
+  refine loop8_spec hstep hPR hrep.envRows BN SN CN hBNv hSNv hCNv wf cells inds _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hl8 rfl
+    (hsame.1.trans hrt) (hsame.2.1.trans (hwalk_same.2.1.trans hdwBN))
+    (hsame.2.2.1.trans (hwalk_same.2.2.1.trans hdwSN))
+    (hsame.2.2.2.trans (hwalk_same.2.2.2.trans hdwCN)) ⟨hres5, hP7, ?_⟩ hst n hnL
   rw [htodo7, htodo6]
   simp [hwalk_todo]
 

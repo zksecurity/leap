@@ -444,14 +444,25 @@ theorem known_src {en : nbe.Engine} {k : Option U32} {what : Str}
     nbe.Engine.impl.known en k what = Result.ok r :=
   nbe.Engine.impl.known_src hwf.declsFlat (nameMapFlat_deref hwf) hwf.namesWF hq h
 
-theorem string_expansion_supported_src {en : nbe.Engine} {own : Option InputId}
+theorem string_shape_supported_src {en : nbe.Engine} {own : Option InputId}
     {q rest : Cursor pureSignature} {r : Bool × nbe.Engine}
     (hwf : EvalTransferWF en)
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Leap.Host.Twin.Body.Kernel.nbe.Engine.impl.string_expansion_supported en).eval
-      (Leap.Host.Twin.Body.Kernel.nbe.Engine.impl.string_expansion_supported en).entry q = Result.ok (r, rest)) :
-    nbe.Engine.impl.string_expansion_supported en = Result.ok r :=
-  nbe.Engine.impl.string_expansion_supported_src hwf.declsFlat
+    (h : (Leap.Host.Twin.Body.Kernel.nbe.Engine.impl.string_shape_supported en).eval
+      (Leap.Host.Twin.Body.Kernel.nbe.Engine.impl.string_shape_supported en).entry q = Result.ok (r, rest)) :
+    nbe.Engine.impl.string_shape_supported en = Result.ok r :=
+  nbe.Engine.impl.string_shape_supported_src hwf.declsFlat
+    hwf.storeWF.packed hwf.storeWF.extra hwf.storeWF.level_args
+    hwf.termLevelsWF hq h
+
+theorem byte_array_type_src {en : nbe.Engine} {own : Option InputId}
+    {q rest : Cursor pureSignature} {r : core.result.Result nbe.V nbe.Fail × nbe.Engine}
+    (hwf : EvalTransferWF en)
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Leap.Host.Twin.Body.Kernel.nbe.Engine.byte_array_type en).eval
+      (Leap.Host.Twin.Body.Kernel.nbe.Engine.byte_array_type en).entry q = Result.ok (r, rest)) :
+    nbe.Engine.byte_array_type en = Result.ok r :=
+  nbe.Engine.byte_array_type_src hwf.declsFlat (nameMapFlat_deref hwf) hwf.namesWF
     hwf.storeWF.packed hwf.storeWF.extra hwf.storeWF.level_args
     hwf.termLevelsWF hq h
 
@@ -513,7 +524,8 @@ theorem literal_src {en : nbe.Engine} {e : U32} {own : Option InputId}
     (h : (Leap.Host.Twin.Body.Kernel.nbe.Engine.literal en e).eval
       (Leap.Host.Twin.Body.Kernel.nbe.Engine.literal en e).entry q = Result.ok (r, rest)) :
     nbe.Engine.literal en e = Result.ok r :=
-  nbe.Engine.literal_src hwf.storeWF.packed.base hwf.storeWF.nats.base hq h
+  nbe.Engine.literal_src hwf.storeWF.packed.base hwf.storeWF.nats.base
+    hwf.storeWF.byte_arrays.base hq h
 
 theorem major_function_expected_src {en : nbe.Engine} {n : U32} {levels : nbe.List}
     {args : Slice nbe.V} {own : Option InputId} {q rest : Cursor pureSignature}
@@ -563,15 +575,6 @@ theorem pi_uses_binder_src {en : nbe.Engine} {pi : nbe.Pi} {own : Option InputId
     (fun _ hv => view_t_eq hv ▸ hwf.storeWF.packed)
     (fun _ hv => view_t_eq hv ▸ hwf.storeWF.wide_masks) hq h
 
-theorem positive_instance_src {en : nbe.Engine} {l : U32} {params : Slice U32}
-    {levels : nbe.List} {own : Option InputId} {q rest : Cursor pureSignature} {r : Bool}
-    (hwf : EvalTransferWF en)
-    (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Leap.Host.Twin.Body.Kernel.nbe.Engine.positive_instance en l params levels).eval
-      (Leap.Host.Twin.Body.Kernel.nbe.Engine.positive_instance en l params levels).entry q = Result.ok (r, rest)) :
-    nbe.Engine.positive_instance en l params levels = Result.ok r :=
-  nbe.Engine.positive_instance_src hwf.termLevelsWF hwf.storeLevelsWF hq h
-
 theorem same_closure_src {en : nbe.Engine} {x y : nbe.V} {own : Option InputId}
     {q rest : Cursor pureSignature} {r : core.result.Result Bool nbe.Fail × nbe.Engine}
     (hwf : EvalTransferWF en)
@@ -607,16 +610,6 @@ theorem same_opaque_atom_src {en : nbe.Engine} {x y : nbe.V} {own : Option Input
       (Leap.Host.Twin.Body.Kernel.nbe.Engine.same_opaque_atom en x y).entry q = Result.ok (r, rest)) :
     nbe.Engine.same_opaque_atom en x y = Result.ok r :=
   nbe.Engine.same_opaque_atom_src hwf.storeLevelsWF hq h
-
-theorem string_parts_src {en : nbe.Engine} {own : Option InputId}
-    {q rest : Cursor pureSignature}
-    {r : core.result.Result (U32 × U32 × U32 × U32 × U32) nbe.Fail × nbe.Engine}
-    (hwf : EvalTransferWF en)
-    (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Leap.Host.Twin.Body.Kernel.nbe.Engine.string_parts en).eval
-      (Leap.Host.Twin.Body.Kernel.nbe.Engine.string_parts en).entry q = Result.ok (r, rest)) :
-    nbe.Engine.string_parts en = Result.ok r :=
-  nbe.Engine.string_parts_src hwf.declsFlat (nameMapFlat_deref hwf) hwf.namesWF hq h
 
 theorem string_type_src {en : nbe.Engine} {own : Option InputId}
     {q rest : Cursor pureSignature} {r : core.result.Result nbe.V nbe.Fail × nbe.Engine}

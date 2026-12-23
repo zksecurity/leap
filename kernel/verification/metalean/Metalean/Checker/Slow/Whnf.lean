@@ -34,18 +34,20 @@ def iotaStep {n : Nat} {ι : IndSig} (η₁ : Head ζ (.inductive ι)) (s₁ : �
     pure ⟨_, .iota⟩
   | _ => throw (.reject .notDefEq)
 
-def quotIotaStep {n : Nat} (η : Head ζ .quot) (l₁ l₂ : Level ℓ)
+def quotIotaStep {n : Nat} {qr : QuotRule} (η : Head ζ (.quot qr)) (l₁ l₂ : Level ℓ)
     (α r β f h : Expr ζ ℓ n) : (a : Expr ζ ℓ n) →
     Except Failure {e : Expr ζ ℓ n // E ⊢ .quotLift η l₁ l₂ α r β f h a ⤳ e}
-  | .quotMk η' _ _ _ _ => do
+  | .quotMk (qr := qr') η' _ _ _ _ => do
+    let ⟨rfl⟩ ← guardProofOr (qr' = qr) (.reject .notDefEq)
     let ⟨rfl⟩ ← guardProofOr (η' = η) (.reject .notDefEq)
     pure ⟨_, .quotIota⟩
   | _ => throw (.reject .notDefEq)
 
-def quotIndIotaStep {n : Nat} (η : Head ζ .quot) (l : Level ℓ)
+def quotIndIotaStep {n : Nat} {qr : QuotRule} (η : Head ζ (.quot qr)) (l : Level ℓ)
     (α r β f : Expr ζ ℓ n) : (a : Expr ζ ℓ n) →
     Except Failure {e : Expr ζ ℓ n // E ⊢ .quotInd η l α r β f a ⤳ e}
-  | .quotMk η' _ _ _ _ => do
+  | .quotMk (qr := qr') η' _ _ _ _ => do
+    let ⟨rfl⟩ ← guardProofOr (qr' = qr) (.reject .notDefEq)
     let ⟨rfl⟩ ← guardProofOr (η' = η) (.reject .notDefEq)
     pure ⟨_, .quotIndIota⟩
   | _ => throw (.reject .notDefEq)

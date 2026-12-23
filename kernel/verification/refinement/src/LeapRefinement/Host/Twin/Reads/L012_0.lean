@@ -4,12 +4,9 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L012_0
 public import LeapRefinement.Host.ReadsWithin
 public import LeapRefinement.Host.Twin.Reads.L000_0
-public import LeapRefinement.Host.Twin.Reads.L001_2
-public import LeapRefinement.Host.Twin.Reads.L002_2
 public import LeapRefinement.Host.Twin.Reads.L003_6
 public import LeapRefinement.Host.Twin.Reads.L004_6
 public import LeapRefinement.Host.Twin.Reads.L005_0
-public import LeapRefinement.Host.Twin.Reads.L006_2
 public import LeapRefinement.Host.Twin.Reads.L011_0
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
@@ -29,5 +26,5 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.native.Verif
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.native.Verifier.lit
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.native.Verifier.prop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.nbe.Engine.congruent_chain
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.nbe.string_schema.supported
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.nbe.string_schema.byte_array
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L012_0

@@ -13,6 +13,7 @@ public import LeapRefinement.Host.Twin.Reads.L004_6
 public import LeapRefinement.Host.Twin.Reads.L005_0
 public import LeapRefinement.Host.Twin.Reads.L005_1
 public import LeapRefinement.Host.Twin.Reads.L005_2
+public import LeapRefinement.Host.Twin.Reads.L005_7
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
@@ -21,13 +22,13 @@ meta import LeapRefinement.Host.ReadsCores
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.has_occ_any
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.has_recursive_ctor
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.independent
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.init_k_target
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.params_within
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.reject_block_nested_names_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.signature_binder_origins
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.inductive.unannotated
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.native.Closure.of
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.native.Closure.roots
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.nbe.Engine.absent_arguments
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.nbe.Engine.exact_vars
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.nbe.Engine.is_level_zero
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_1 Kernel.nbe.Engine.levels_eq_loop
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L006_1

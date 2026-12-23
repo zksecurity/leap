@@ -813,6 +813,7 @@ theorem fingerprint_packed_with_hints_iff (s : scope_backend.Storage) (th : scop
   · exact h
   · exact h
   · exact h
+  · exact h
   · obtain ⟨hash, hh, h⟩ := bind_eq_ok h; rw [hh, bind_ok]
     obtain ⟨clt, hclt, h⟩ := bind_eq_ok h; rw [hclt, bind_ok]
     cases clt with
@@ -822,6 +823,7 @@ theorem fingerprint_packed_with_hints_iff (s : scope_backend.Storage) (th : scop
       dsimp only at h ⊢
       obtain ⟨len32, hlen32, h⟩ := bind_eq_ok h; rw [hlen32, bind_ok]
       exact h2 _ _ _ _ _ h
+  · exact h
   · exact h
   · exact h
   · exact h
@@ -880,6 +882,11 @@ theorem fingerprint_packed_mono {s s' : scope_backend.Storage}
     have ha' : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
         alloc.sync.ArcString.Insts.Leap_kernelStoragePageRecord s'.strs (UScalar.cast .Usize p.a) = ok a :=
       arena_index_of_cell (hx.strs _ _ (arenaCell_of_index ha))
+    rw [ha', bind_ok]; exact h
+  · obtain ⟨a, ha, h⟩ := bind_eq_ok h
+    have ha' : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
+        alloc.sync.ArcVecU8.Insts.Leap_kernelStoragePageRecord s'.byte_arrays (UScalar.cast .Usize p.a) = ok a :=
+      arena_index_of_cell (hx.byte_arrays _ _ (arenaCell_of_index ha))
     rw [ha', bind_ok]; exact h
 
 private theorem fp_loop0_eq_node {s : scope_backend.Storage} {off : Usize} {ls : List U32} {sl : Slice U32}
@@ -981,6 +988,23 @@ private theorem fp_loop2_eq_node (bytes : Slice U8) :
   · rename_i hge
     simp only [hge, ↓reduceIte] at h ⊢
     exact h
+
+private theorem fp_loop3_eq_node :
+    ∀ (iter : core.slice.iter.Iter U8) (hash res : U64),
+      verified_node_eq.fingerprint_loop3 iter hash = ok res →
+      scope_backend.Storage.fingerprint_packed_loop3 iter hash = ok res := by
+  partial_induct verified_node_eq.fingerprint_loop3
+  intro loop ih iter hash res h
+  rw [scope_backend.Storage.fingerprint_packed_loop3]
+  obtain ⟨⟨next, iter'⟩, hnext, h⟩ := bind_eq_ok h
+  rw [hnext, bind_ok]
+  cases next with
+  | none => exact h
+  | some byte =>
+    simp only [Std.uncurry, lift, bind_ok] at h ⊢
+    obtain ⟨hash', hhash, h⟩ := bind_eq_ok h
+    rw [hhash, bind_ok]
+    exact ih iter' hash' res h
 
 private theorem mapM_range_len_cells {α : Type} {f : Nat → Option α} {n : Nat} {ls : List α}
     (h : (List.range n).mapM f = some ls) :
@@ -1265,6 +1289,24 @@ theorem fingerprint_packed_eq_node {s : scope_backend.Storage} {id : U32}
           exact hs2
         rw [hbs', bind_ok]
         exact fp_loop2_eq_node bs 11#u64 0#usize w hfp
+    · cases hs : arenaCell s.byte_arrays p.a.val with
+      | none => rw [hs] at hcell; cases hcell
+      | some st =>
+        rw [hs] at hcell; dsimp only at hcell; cases hcell
+        cases node <;> simp [NodeSame] at hsame
+        rename_i st'
+        have hseq : st = st' := hsame
+        subst hseq
+        have hsIdx : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
+            alloc.sync.ArcVecU8.Insts.Leap_kernelStoragePageRecord s.byte_arrays (UScalar.cast .Usize p.a) = ok st :=
+          arena_index_of_cell (by rw [cast_usize_u32_val]; exact hs)
+        rw [hsIdx, bind_ok]
+        unfold verified_node_eq.fingerprint at hfp
+        simp only [lift, alloc.sync.Arc.deref, bind_ok] at hfp ⊢
+        obtain ⟨bytes, hbytes, hfp⟩ := bind_eq_ok hfp
+        obtain ⟨iter, hiter, hfp⟩ := bind_eq_ok hfp
+        rw [hbytes, bind_ok, hiter, bind_ok]
+        exact fp_loop3_eq_node iter 12#u64 w hfp
 
 /-- Backwards transfer of `fingerprint_packed` to an earlier prefix `s₀` for any cell that already
 decoded in `s₀` (used by `Storage::rewind`). -/
@@ -1467,6 +1509,20 @@ theorem fingerprint_packed_back_of_prefix {s₀ s : scope_backend.Storage} {id :
         cases hseq
         have hs0Idx : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
             alloc.sync.ArcString.Insts.Leap_kernelStoragePageRecord s₀.strs (UScalar.cast .Usize p.a) = ok st :=
+          arena_index_of_cell (by rw [cast_usize_u32_val]; exact hs)
+        rw [hs0Idx, bind_ok]
+        exact hfp
+    · cases hs : arenaCell s₀.byte_arrays p.a.val with
+      | none => rw [hs] at hcell₀; cases hcell₀
+      | some st =>
+        obtain ⟨st', hs', hfp⟩ := bind_eq_ok hfp
+        have hseq : st' = st := by
+          have := arenaCell_of_index hs'
+          rw [cast_usize_u32_val, hx.byte_arrays _ _ hs] at this
+          exact (Option.some.inj this).symm
+        cases hseq
+        have hs0Idx : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
+            alloc.sync.ArcVecU8.Insts.Leap_kernelStoragePageRecord s₀.byte_arrays (UScalar.cast .Usize p.a) = ok st :=
           arena_index_of_cell (by rw [cast_usize_u32_val]; exact hs)
         rw [hs0Idx, bind_ok]
         exact hfp
@@ -2534,6 +2590,12 @@ theorem tryStr_hints {sc : scope_backend.Storage} {v : alloc.sync.Arc String}
   unwind h <;> cases Result.ok_injective h
   all_goals exact KeepsHints.refl _
 
+theorem tryByteArray_hints {sc : scope_backend.Storage} {v : alloc.sync.Arc (alloc.vec.Vec U8)}
+    {p : Option (Option U32) × scope_backend.Storage} (h : tryByteArray sc v = ok (.inr p)) : KeepsHints sc p.2 := by
+  unfold tryByteArray at h
+  unwind h <;> cases Result.ok_injective h
+  all_goals exact KeepsHints.refl _
+
 theorem tryCommit_hints {sc : scope_backend.Storage} {pn : scope_backend.PackedNode}
     {r : Option (Option U32) × scope_backend.Storage}
     (h : tryCommit sc pn = ok r) : KeepsHints sc r.2 := by
@@ -2567,12 +2629,14 @@ theorem try_push_inline_hints {sc s' : scope_backend.Storage}
     | Proj n i s => exact tryProj_hints hst
     | Nat v => exact tryNat_hints hst
     | Str v => exact tryStr_hints hst
+    | ByteArray v => exact tryByteArray_hints hst
 
 theorem packPush_hints {sc s' : scope_backend.Storage} {mt : scope_backend.Meta} {index : U32}
     {kind : scope_backend.PackedKind} {a b : U32} {pe : Option (Array U32 2#usize)}
     {pl : Option expr_ast.universe_args.UniverseArgs} {pn : Option (alloc.sync.Arc num_bigint.biguint.BigUint)}
-    {ps : Option (alloc.sync.Arc String)} {rng : U16} {u : U32} {pw : Option U64} {i1 : U16}
-    {o : Option U32} (h : packPush sc mt index kind a b pe pl pn ps rng (.inl (u, pw, i1)) = ok (o, s')) :
+    {ps : Option (alloc.sync.Arc String)}
+    {pbArr : Option (alloc.sync.Arc (alloc.vec.Vec U8))} {rng : U16} {u : U32} {pw : Option U64} {i1 : U16}
+    {o : Option U32} (h : packPush sc mt index kind a b pe pl pn ps pbArr rng (.inl (u, pw, i1)) = ok (o, s')) :
     KeepsHints sc s' := by
   unfold packPush at h
   dsimp only at h
@@ -2580,6 +2644,7 @@ theorem packPush_hints {sc s' : scope_backend.Storage} {mt : scope_backend.Meta}
   obtain ⟨a2, -, h⟩ := bind_eq_ok h
   obtain ⟨a3, -, h⟩ := bind_eq_ok h
   obtain ⟨a4, -, h⟩ := bind_eq_ok h
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
   obtain ⟨a5, -, h⟩ := bind_eq_ok h
   obtain ⟨flags, -, h⟩ := bind_eq_ok h
   obtain ⟨a6, -, h⟩ := bind_eq_ok h
@@ -2603,7 +2668,7 @@ theorem pack_and_push_hints {sc s' : scope_backend.Storage} {node : expr_ast.Nod
     exact KeepsHints.refl _
   dsimp only at h
   obtain ⟨st, hst, h⟩ := bind_eq_ok h
-  rcases st with ⟨index, kind, a, b, pe, pl, pn, ps⟩ | p
+  rcases st with ⟨index, kind, a, b, pe, pl, pn, ps, pbArr⟩ | p
   · dsimp only at h
     obtain ⟨rngv, -, h⟩ := bind_eq_ok h
     obtain ⟨s1, hs1, h⟩ := bind_eq_ok h

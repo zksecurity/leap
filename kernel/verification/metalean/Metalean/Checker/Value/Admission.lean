@@ -1071,7 +1071,7 @@ def AdmitStep12Quotient (st st' : RawState) (c : Export.ConstantDecl) (kind : Ex
       reservedBuiltinManifest.lookup `Eq.refl = some (.ctor `Eq 1 2 0 mkReflTy) ∧
       eqProjExpr eqSrc.levelParams eqSrc.levelParams eqTy (mkEqTy eqSrc.levelParams) = true ∧
       eqProjExpr eqSrc.levelParams eqSrc.levelParams reflTy (mkReflTy eqSrc.levelParams) = true ∧
-      st'.kE = st.kE.push (.quot eqPos) ∧
+      st'.kE = st.kE.push (.quot eqPos .legacy) ∧
       st'.table = st.table.insert c.name (.quot st.kE.size .type)
   | .ctor =>
     ∃ qpos,

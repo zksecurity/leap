@@ -6,7 +6,7 @@
 
 ## Sketch
 
-Keep saturated logical heads and recursor-defined field projections in the calculus. Both the Lean value evaluator and its Rust refinement keep their ordinary constant spines, compact literals and primitive projection operation. The one rule adjustment beyond nested inductives is the eligibility predicate and sibling-sort motive construction for structure η.
+Keep saturated logical heads and recursor-defined field projections in the calculus. Both the Lean value evaluator and its Rust refinement keep their ordinary constant spines, compact literals and primitive projection operation. The calculus also accounts for structure η eligibility, sibling-sort motives, and the formation universe of each quotient head.
 
 Replacing `sort_unique` by block-wide `no_recursive` alongside declaration-level field projectability (`projectable`) covers records in `Sort u` and non-recursive mutual blocks (`all.len() > 1`, populating sibling-sort motives by `T → T` and identity minors without modifying `Defeq.etaStruct`'s premises) while ensuring every structural projection is legal after any universe substitution.
 
@@ -19,7 +19,7 @@ Neither obligation requires every source WHNF step to be a *single* core WHNF st
 ## Builds on
 
 - The rule, metatheory, Lean evaluator and Rust refinement layers are specified in the [kernel verification design](../../../kernel/verification/README.md). The calculus baseline here is Result A, with the declaration interface in Specification B and the separate consistency problem in §4.1 of the [nested-inductive metatheory](nested-inductive-metatheory.md).
-- Metalean citations below are relative to `kernel/verification/metalean/Metalean/`. Lean citations use [leanprover/lean4 v4.36.0-rc2](https://github.com/leanprover/lean4/tree/v4.36.0-rc2). Leap citations include the `kernel/src/` prefix.
+- Metalean citations below are relative to `kernel/verification/metalean/Metalean/`. Lean citations use [leanprover/lean4 v4.36.0-rc2](https://github.com/leanprover/lean4/tree/v4.36.0-rc2), with version-specific `v4.36.0` and `v4.38.0-rc1` exceptions named explicitly where rules differ. Leap citations include the `kernel/src/` prefix.
 
 ## Open questions
 
@@ -60,13 +60,15 @@ The type-code inversion conclusions themselves need no new code. The derived imp
 
 **Strings.** Interpret a valid string as `String.ofList` applied to the `List.{0} Char` of `Char.ofNat (N(codepoint))` in scalar order. This preserves the empty string, multibyte scalars and embedded zero. No Unicode normalization is part of the equation. In the pinned Lean prelude `String.ofList` is a definition and the String constructor is `String.ofByteArray`.
 
-At a recursor or field observation the evaluator may still have to unfold or reduce the expansion. Rust iterates `text.chars().rev()` to build the same list. Its schema shortcut and its checked typing of individual expansions have different preconditions. An unsupported fast observation may stay stuck even when the expansion typechecks.
+At a recursor or field observation, the existing Lean value checker (`Metalean/Checker/Value/`) expands a string literal to `String.ofList` over its `List.{0} Char` on demand under the ten-name string package (`Checker/Value/AccelVerify.lean::verifyStrAccel_sound`). The linked Rust kernel (`kernel/src/nbe.rs`) separates typing from reduction: typing a string literal requires only the canonical sixteen-name string-and-byte-array package shape (`nbe/string_schema.rs::supported`), whereas projecting field 0 of `String` to a UTF-8 `ByteArray` value additionally requires authorizing `String.ofList` via checked closed equation schemas (`kernel/src/native/literals.rs::string_schemas`), which directly depends on prior authorization of `Nat.ble`, `Nat.add`, `Nat.div`, and `Nat.mod` resolved through `String.ofList` and `Char.ofNat` (`kernel/src/native.rs`). Recursor elimination and conversion against constructors go through structure η, and an unsupported or unauthorized fast observation stays stuck even when the logical expansion typechecks.
 
 Prove that an accepted literal has a translated expansion of type String, and simulate each observation that actually fires. For comparisons, equal literal contents give reflexivity of expansions. Distinct representations cannot justify a positive equality unless the conversion path supplies it.
 
 The alternative of primitive strings has the same proof costs as primitive naturals and adds coherence between Unicode decoding, the installed library representation, projections and recursor computation in both models. Use the derived string even if the executable value remains a UTF-8 string.
 
-Metalean's generic `strLit_typed` concludes the instantiated result type of the resolved function. Identify that type with String. See Lean `src/kernel/inductive.cpp` (`string_lit_to_constructor`), `src/kernel/type_checker.cpp`, `src/Init/Prelude.lean`, leap `kernel/src/nbe.rs`, `kernel/src/nbe/string_schema.rs::supported`, `kernel/src/ingest.rs`, metalean `Checker/Acceleration/{Literal,LiteralTyping}.lean`, `Checker/Fast/FExpr.lean::strLitExpand`. The slow translator declines both literal forms in `Frontend/Translate.lean`.
+Metalean's generic `strLit_typed` concludes the instantiated result type of the resolved function. Identify that type with String. See Lean `v4.38.0-rc1` `src/kernel/inductive.cpp` (`string_lit_bytes`), `src/kernel/type_checker.cpp` (`reduce_proj_core`), `src/Init/Prelude.lean`, leap `kernel/src/nbe.rs`, `kernel/src/nbe/string_schema.rs::supported`, `kernel/src/native.rs`, `kernel/src/native/literals.rs`, `kernel/src/ingest.rs`, metalean `Checker/Acceleration/{Literal,LiteralTyping}.lean`, `Checker/Fast/FExpr.lean::strLitExpand`. The slow translator declines both literal forms in `Frontend/Translate.lean`.
+
+**Byte arrays.** Interpret a byte array literal as `ByteArray.mk` applied to `Array.mk.{0} UInt8` of the `List.{0} UInt8` of `UInt8.ofNat (N(byte))` in byte order (`Roles.litB`, `Roles.litU8List`). The existing Lean value checker (`Metalean/Checker/Value/`) does not accept byte array literals. The linked Rust kernel stores them compactly as `Val::ByteArray`: typing a byte array literal and materializing its `Array.mk` and `List.{0} UInt8` data on field 0 projection (`kernel/src/nbe.rs::byte_array_data`) require the twelve-name canonical `ByteArray` package shape (`kernel/src/nbe/string_schema.rs::byte_array`), and recursor elimination and conversion against constructors go through structure η. Native reduction of `ByteArray.size` and `ByteArray.getAsNat!` separately requires authorization by checked closed equation schemas (`kernel/src/native.rs`, `kernel/src/native/literals.rs::byte_schemas`), where `ByteArray.size` has no arithmetic dependency and `ByteArray.getAsNat!` directly depends on prior authorization of `Nat.mod` resolved via `UInt8.ofNat`. Prove that an accepted byte array literal has that translated expansion of type `ByteArray` and that each authorized projection or native byte operation agrees with ordinary reduction on the expansion. See Lean `v4.38.0-rc1` `src/kernel/inductive.cpp` (`byte_array_lit_data`) and `src/kernel/type_checker.cpp` (`reduce_proj_core`).
 
 **Arithmetic.** In addition to successor, stock Lean accelerates `add, sub, mul, pow, gcd, mod, div, beq, ble, land, lor, xor, shiftLeft, shiftRight` on natural arguments. Rust recognizes the fourteen binary names, checks the shape of the application and authorizes the transparent definition by checking its equation schemas ([`native-equations.md`](native-equations.md)), then computes with `BigUint` or returns a Bool constructor. A shared name and type alone prove nothing about its body.
 
@@ -156,9 +158,9 @@ With a derived selector these obligations follow from the corresponding recursor
 
 For a neutral `x : Wrapper.{u} A`, the equality `Wrapper.mk (select x) ≡ x` needs a reconstruction law. The selector computation applies when the major is visibly a constructor. Stock and Rust conversion compare a saturated constructor against the projections of a term of the same type.
 
-Both shape tests use a nonrecursive block flag, one constructor and zero indices. In recursor reduction, stock’s `to_cnstr_when_structure` skips propositional instances. Rust’s `structure_eta` has a data path guarded by positivity at the declaration or instance, and a narrow proof-only `And` path.
+In Lean `v4.38.0-rc1`, both stock and the linked Rust kernel gate structure η on the checked `has_eta` flag (requiring `has_projections`, one constructor, zero indices, `!is_impredicative`, `!isRec`, and in Rust the block-wide certified-shape check requiring `nested == 0` and zero recursive field tags across all constructors of the block). In recursor reduction (`iota`), `structure_eta` gates on `rec.induct`'s `has_eta` (`DeclMeta` bit 1 and the `decl_meta.is_empty()` fallback in `nonrec_structure`), takes `checked_type` for a neutral major headed by a projection and `value_type` otherwise, reduces that type with `whnf` in both cases, and requires its head constant to match `rec.induct`, without skipping `Prop` majors or restricting propositional expansion to `And`.
 
-Its `conv_structure_eta` and `conv_unit` have their own common-type tests. These are distinct uses of the same equality rule. See Lean `src/kernel/inductive.cpp` (`is_non_rec_structure`, `is_rec`), `src/kernel/type_checker.cpp`, `src/kernel/inductive.h`, leap `kernel/src/nbe.rs`.
+Its `conv_structure_eta` and `conv_unit` have their own common-type tests. In the linked Rust kernel, `conv_unit` checks dependent `is_unit_like` (dependent `Π` types with unit-like codomains and `has_eta` single-constructor structures whose instantiated constructor fields are all propositions or unit-like types, cached per post-WHNF value in `unit_like`), deriving equality from `Defeq.etaStruct`, `Defeq.eta`, and `Defeq.proofIrrel` with no new calculus rule. The standalone Lean value checker still uses derived `!isRec` structure checks and zero-field unit checks. See Lean `v4.38.0-rc1` `src/kernel/inductive.cpp` (`init_projs_eta`), `src/kernel/type_checker.cpp` (`is_unit_like`), `src/kernel/inductive.h`, leap `kernel/src/inductive.rs`, `kernel/src/nbe.rs`.
 
 **Declare projectability once per structural sort.** Replace `sort_unique` by block-wide `no_recursive` (`∀ s' c', IsEmpty (Fin (ι.ctors s' c').nrecFields)`), and keep `ctor_unique`, `no_indices`, the nested extension’s `no_nested` (`ι.nnested = 0`), and declaration-level `projectable` (`Syntax/Structure.lean`) per primary sort `s : Fin ι.nsorts`.
 
@@ -255,19 +257,19 @@ Field projectability and block-wide non-recursiveness live within (M9), not as a
 
 ## Large elimination from nested propositions
 
-Keep the Result A restriction `nnested = 0` on the singleton exception. In v4.36.0-rc2, zero genuinely nested Prop-result declarations get a primitive recursor with a free elimination universe. The temporary block starts with at least one public inductive.
+Keep the Result A restriction `nnested = 0` on the singleton exception. In both Lean `v4.36.0` (with the standalone Lean value checker) and Lean `v4.38.0-rc1`, zero genuinely nested declarations with a nonpositive result level get a primitive recursor with a free elimination universe. The temporary block starts with at least one public inductive.
 
-Discovering a genuine nested occurrence appends at least one auxiliary. The ordinary generator sees at least two sorts. For a Prop result it takes the mutual-block branch of `elim_only_at_universe_zero` **before** testing empty/singleton constructors.
+Discovering a genuine nested occurrence appends at least one auxiliary, so the expanded temporary block has at least two members (`m_ind_types.size() > 1` / `inds.len() > 1`). Under the Lean `v4.38.0-rc1` checked-flag rule, `check_large_elim` rejects `has_large_elim = true` whenever the common result level is not positive and the expanded block has more than one member, before testing empty or singleton constructors. A genuinely nested block with a nonpositive result must therefore submit `has_large_elim = false`, and its generated restricted recursors take no fresh motive universe parameter and install no computation rules (`rules = []`).
 
-Restoration substitutes in the generated recursor type and copies its universe parameter list. Rust likewise generates on `nested.inds`, with `only_prop = true` for a zero result and multiple members, then restores. This argument concerns generated primitive recursors.
+Restoration substitutes in the generated recursor type and copies its universe parameter list (`replace_if_nested` and `environment::add_inductive` in Lean `v4.38.0-rc1` `src/kernel/inductive.cpp`, and `generate_nested` with `check_large_elim` and `recursor_declarations` in leap `kernel/src/inductive.rs`). In [Lean v4.36.0 `src/kernel/inductive.cpp`](https://github.com/leanprover/lean4/blob/v4.36.0/src/kernel/inductive.cpp) (`elim_only_at_universe_zero`) and the standalone Lean value checker, the same multi-member expansion instead sets `only_prop = true` in the derived elimination check. This argument concerns generated primitive recursors.
 
-Individual predicates can also have derived eliminators. The non-nested singleton rule, including index-recoverable data, remains relevant. See Lean `src/kernel/inductive.cpp` (`elim_only_at_universe_zero`, `replace_if_nested`, `environment::add_inductive`), leap `kernel/src/inductive.rs` (`eliminates_only_into_prop`, `generate_nested`), metalean `Syntax/Inductive/LargeElimination.lean`, nested-inductive metatheory §1.3 and §4.1.
+Individual predicates can also have derived eliminators. For non-nested singleton blocks at a nonpositive result level, Lean `v4.38.0-rc1` `check_large_elim` permits `has_large_elim = true` only when `!is_impredicative` and the block has zero constructors or one constructor with `has_eta` or `is_k` (whereas [Lean v4.36.0 `src/kernel/inductive.cpp`](https://github.com/leanprover/lean4/blob/v4.36.0/src/kernel/inductive.cpp) and the standalone Lean value checker retain the legacy index-recoverable singleton check). See [Lean v4.36.0 `src/kernel/inductive.cpp`](https://github.com/leanprover/lean4/blob/v4.36.0/src/kernel/inductive.cpp) (`elim_only_at_universe_zero`), Lean `v4.38.0-rc1` `src/kernel/inductive.cpp` (`check_large_elim`, `init_elim_level`, `replace_if_nested`, `environment::add_inductive`), leap `kernel/src/inductive.rs` (`check_large_elim`, `recursor_declarations`, `generate_nested`), metalean `Syntax/Inductive/LargeElimination.lean`, nested-inductive metatheory §1.3 and §4.1.
 
 **Mathlib export census.** The `Mathlib` export including its imports in `term-elab/mathlib.ndjson` contains **7,013 inductive blocks**, **40** with a real nested view, and **13** of those 40 with one primary type and one constructor. All 40 have the extra elimination universe on every exported recursor.
 
 Consequently zero of them have a possibly-Prop result and zero require large elimination from Prop. Count each top-level `inductive` record once, select records where any member of `types` has `numNested > 0`, count the subfamily with `len(types) = len(types[0].ctors) = 1`, and compare each recursor’s `levelParams` length with the primary declaration’s length plus one.
 
-This measures declaration shapes. Projection and η *uses* require a separate count. The measured input is 6,258,342,501 bytes, SHA-256 `18448e5d228e385d75bf6bad5bd9208a8b561b5e395f372e85caa350211559c6`. Its header identifies lean4export 3.1.0, format 3.1.0, Lean 4.35.0. The source argument above uses the calculus page’s separate v4.36.0-rc2 reference.
+This measures declaration shapes. Projection and η *uses* require a separate count. The measured input is 6,258,342,501 bytes, SHA-256 `18448e5d228e385d75bf6bad5bd9208a8b561b5e395f372e85caa350211559c6`. Its header identifies lean4export 3.1.0, format 3.1.0, Lean 4.35.0. The legacy elimination comparison above cites Lean `v4.36.0`, and the checked-flag rule cites Lean `v4.38.0-rc1`.
 
 At the boundary reproduce the declared motive-universe arity and prove `RecAllowed` at each use. A desire for a stronger induction principle would be a new calculus feature. An erasing domain model would need to recover a public constructor, its fields and IHs for each applicable view from indices or proof-irrelevant information.
 
@@ -318,13 +320,17 @@ Retain both existing definitional equalities. To compare a λ with a neutral, re
 Leap explicitly compares domains and result types. Stock constructs an η-expansion after finding a Π. To compare proofs, recover definitionally equal propositions and two typings at the common proposition. Neutral proofs need not normalize. The same obligations apply inside a cache hit. Removing η or proof irrelevance would lose source conversions and tools for partial-head wrappers and K-like reduction.
 
 Strengthening either to untyped extensional comparison would break the premises of semantic equality, uniqueness and typed reduction. Both models already validate the stated rules. See Lean `src/kernel/type_checker.cpp`, leap `kernel/src/nbe.rs`, `kernel/src/check.rs::function_eta_checks_the_domain_even_when_results_are_proofs`, metalean `Typing/Defs.lean::Defeq.eta, Defeq.proofIrrel`, `Semantics/Soundness/Rules/{Function,Core}.lean`.
-### K-like reduction
+### K-like reduction and iota
 
-Keep the derived `WHRed.klike_defeq`. The stock and Rust generators mark a single-sort, single-constructor Prop with zero fields, such as Eq. At a recursor application Rust reconstructs the nullary constructor applied to the major type’s parameters and compares its type to the actual indexed family.
+Keep the derived `WHRed.klike_defeq`. Under Lean 4.38 checked admission, the block submits an explicit `is_k` flag (validated when true as a single-sort, zero-level, single-constructor, zero-field family, such as `Eq`, and allowed to be `false` even on an eligible shape) and a `has_large_elim` flag (with restricted `!has_large_elim` recursors carrying `rules = []`). In `iota`, the linked Rust kernel exits early if `rules.is_empty()` or if `rec.induct` (the generating sort for a primary recursor, or the restored container for a nested auxiliary) has `has_large_elim = false`. Otherwise major preparation runs in Lean 4.38 order: K-reduction via `k_constructor` if `k` is set (continuing with the unchanged major on miss), WHNF only when the major's type is not `Prop`, and then `Nat` literal expansion or `has_eta`-gated `structure_eta`.
 
 Given the checked major, recursor, common Prop family and a constructor at exactly those indices, proof irrelevance equates major and constructor. Lift that equality through `Frame.recr.plug_defeq` and apply typed iota. A mismatch leaves the shortcut unavailable.
 
 At an auxiliary component of the logical theorem use auxiliary iota. A primitive K-like rule would duplicate this derivation and add a constructor-recovery case in preservation and both models. Keep the executable type check even on neutral proofs. See Lean `src/kernel/inductive.h`, leap `kernel/src/{inductive,nbe}.rs`, metalean `Metatheory/SubjectReduction.lean::WHRed.klike_defeq`, nested-inductive metatheory Theorem 2.9.
+
+### Partial recursor η-ι
+
+When comparing a neutral under-applied recursor (`applied ≤ major_idx`) whose rule table is nonempty, whose `rec.induct` has `has_large_elim = true`, and which is either K-like (`k`) or has `has_eta`, the linked Rust kernel (`conv_partial_recursor`) η-expands both sides step by step up to and including the major premise. At each step under `Engine::guarded`, it reduces both types to `Π`s, checks domain conversion in the current context before binding a shared fresh variable (`Engine::under`), instantiates and WHNFs both codomains, and at the base case fires `iota` on the saturated recursor and compares the result with the applied counterpart (without mutating `Terms` and without retrying after a failed `(Lam, Neutral)` one-step `conv_eta`). This requires no new calculus rule: soundness derives the equality at both original types from typed `iota`, `Defeq.uniqTy`, `Defeq.forallEDF`, and `Defeq.eta`. See Lean `v4.38.0-rc1` `src/kernel/type_checker.cpp` (`eta_expand_iota_reduce_recursor`), leap `kernel/src/nbe.rs::conv_partial_recursor`.
 ### Quotient computation
 
 Keep the four saturated operations and their wrappers. Stock and Rust reduce both lift and induction at `Quot.mk`, then reapply trailing arguments. Relate owner, levels, relation, major, minor and residual spine. Metalean has a primitive lift equation.
@@ -334,13 +340,15 @@ For `Quot.ind`, type both results at the motive applied to the constructor and u
 The existing domain and set interpretations supply the rules. See Lean `src/kernel/quot.h`, leap `kernel/src/nbe.rs`, metalean `Syntax/{Eq,Quot}.lean`, `Typing/Quot.lean`, `Metatheory/SubjectReduction.lean::WHRed.quotIota_defeq, WHRed.quotIndIota_defeq`, `Semantics/Soundness/Rules/Quotient.lean`, `SetSemantics/Environment/Quotient.lean`.
 ### Quotient installation
 
-Stock inserts the package atomically. Rust accepts separate type, constructor, lift and induction records. The two eliminators both require the constructor and may arrive in either order. For one-way soundness of every checked prefix, install one bundled metalean `Entry.quot η` at the first verified source `Quot`, obtaining the exact witness `(E.get η).block = Eq.block` in its predecessor.
+Stock inserts the package atomically. Rust accepts separate type, constructor, lift and induction records. The two eliminators both require the constructor and may arrive in either order. For one-way soundness of every checked prefix, install one bundled metalean `Entry.quot (qr := .raised) η` at the first verified source `Quot`, obtaining the exact witness `(E.get η).block = Eq.block` in its predecessor.
 
 Expose only verified source names in the partial map to target heads. A later checked quotient record adds its map entry, and unrelated intervening declarations use ordinary weakening. This handles a declaration using `Quot` before `Quot.ind` is installed.
 
 The kernel-to-derivation proof must identify Eq and each component’s canonical signature, arity and dependency visibility. Rust’s reserved-name checks also verify the single-member Eq package and the Eq constructor’s owner and field count.
 
 Splitting the logical entry would instead change signature lookup, formation, both environment models and their prefix lemmas. The partial map keeps that work at the boundary in both evaluators. See Lean `src/kernel/quot.cpp`, leap `kernel/src/{builtins,declaration,quotient}.rs`, metalean `Syntax/Env.lean`, `Typing/Env/Defs.lean`.
+
+The checker installs the raised quotient rule. For `α : Sort u`, the type `Quot.{u} α r` belongs to `Sort (max 1 u)`. At `u = 0` it belongs to `Type`, so proof irrelevance cannot identify two arbitrary quotient variables. The `StandardAxioms` premise requires `Quot.sound` to use `Eq.{max 1 u}` on the quotient. Both `Quot` and `Quot.mk` keep the carrier universe `u`.
 ### Metadata and evaluation hints
 
 Erase metadata wrappers with their typing/equality witness. Binder annotations and user binder names have no logical effect. Rust aliases `MData` to its inner expression on import. Preserve ordinary applications of `eagerReduce`. Recognizing that constant can also change evaluation strategy. Justify every successful shortcut used in conversion.
@@ -355,10 +363,14 @@ The general selector induction, its kernel simulation, the revised η soundness 
 
 ## Core syntax changes beyond the nested-inductive extension
 
-### 1. Structure η eligibility is the sole additional core change
+### 1. Structure η eligibility and sibling-sort motives
 
 Alongside `no_nested : ι.nnested = 0` and declaration-level `IsStructure.projectable`, replace `sort_unique` by block-wide `no_recursive` (`∀ s' c', IsEmpty (Fin (ι.ctors s' c').nrecFields)`) and populate sibling-sort motives (`other ≠ s`) in `IsStructure.projection` by constant `T → T` with constant identity minors.
 
 Implement decidability, head-map, field-specific elimination/relevance lemmas, and `sortKey_injective`/`recGraph_iota_of_empty` set-model soundness together, update the structural checker and use this witness in (M9). `Defeq.etaStruct` keeps its existing constructor, premises, and recursor-defined `rebuildTerm`.
 
 This change adds no constructor to `Expr`, `Sig`, `Env`, `Defeq`, `Frame` or `WHRed`. The nested extension itself still widens the existing `.recr`, its frame, signatures and rule data for auxiliary views. The executable kernels retain primitive projections.
+
+### 2. Quotient formation
+
+`Sig.quot` carries a `QuotRule` (`.legacy` or `.raised`), fixing the formation rule on the entry's head. The type, constructor, lift, and induction operations all refer to that indexed head, so a head map preserves the rule. In `DefeqR.quotDF`, the carrier has level `u` and the quotient type has level `qr.level u`. Inversion recovers the carrier level from the quotient expression itself, since `max 1 u` does not distinguish `0` from `1`.

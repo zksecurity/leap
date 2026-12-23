@@ -29,7 +29,7 @@ theorem built_node {a b : term.Terms} {nd : expr_ast.Node} {e : U32} {raw : RawT
   have hn := node_raw base.1.terms.store reads call
   exact ⟨growth, hn.2.2.2, hn.2.2.1⟩
 
-private theorem built_constant {a b : term.Terms} {n i : U32} {us : Slice U32}
+theorem built_constant {a b : term.Terms} {n i : U32} {us : Slice U32}
     (base : TermsPrivExt a a) (call : term.Terms.constant a n us = Result.ok (i, b)) :
     BuiltTerm a b i (.const n us.val) := by
   unfold term.Terms.constant at call

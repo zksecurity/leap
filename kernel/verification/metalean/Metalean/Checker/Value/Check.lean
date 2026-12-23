@@ -1680,7 +1680,7 @@ def checkDeclRes (fuel : Nat) (kE : KEnv) (d : KDecl) (ka : KAccel := {}) : Exce
   | .quot eqPos =>
     match kE[eqPos]? with
     | some (.«inductive» kEq) =>
-      if KEq.isEq kEq then .ok (kE.push (.quot eqPos)) else .error false
+      if KEq.isEq kEq then .ok (kE.push (.quot eqPos .legacy)) else .error false
     | _ => .error false
   | .«inductive» kI =>
     if kI.auxSorts.isEmpty then

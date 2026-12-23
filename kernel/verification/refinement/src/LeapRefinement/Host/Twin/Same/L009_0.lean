@@ -4,7 +4,7 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L009_0
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L000_8
+public import LeapRefinement.Host.Twin.Same.L000_9
 public import LeapRefinement.Host.Twin.Same.L001_1
 public import LeapRefinement.Host.Twin.Same.L002_5
 public import LeapRefinement.Host.Twin.Same.L003_6
@@ -12,7 +12,7 @@ public import LeapRefinement.Host.Twin.Same.L004_1
 public import LeapRefinement.Host.Twin.Same.L005_2
 public import LeapRefinement.Host.Twin.Same.L005_3
 public import LeapRefinement.Host.Twin.Same.L006_1
-public import LeapRefinement.Host.Twin.Same.L006_5
+public import LeapRefinement.Host.Twin.Same.L006_6
 public import LeapRefinement.Host.Twin.Same.L007_1
 public import LeapRefinement.Host.Twin.Same.L008_0
 public import LeapRefinement.Host.Twin.Same.L008_1
@@ -32,5 +32,5 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L009_0 Kernel.inductive.zero_ran
 derive_same_for LeapRefinement.Host.Twin.Bodies.L009_0 Kernel.nbe.Engine.absent_pair
 derive_same_for LeapRefinement.Host.Twin.Bodies.L009_0 Kernel.nbe.Engine.fast_key_env_inline
 derive_same_for LeapRefinement.Host.Twin.Bodies.L009_0 Kernel.nbe.Engine.same_opaque_atom_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L009_0 Kernel.nbe.string_schema.matches_schema.closure_12.closure_1.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L009_0 Kernel.nbe.string_schema.byte_shape.closure_12.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L009_0

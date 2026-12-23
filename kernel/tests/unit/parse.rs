@@ -25,7 +25,7 @@ impl Input {
             FastStep::Committed(more) => Some(rest.len() - c.remaining().len() - usize::from(more)),
             FastStep::TryOther => {
                 let mut name_buf = String::new();
-                let (next, more) = self.fast_line_other(rest, true, true, &mut name_buf)?;
+                let (next, more) = self.fast_line_other(rest, true, &mut name_buf)?;
                 Some(rest.len() - next.len() - usize::from(more))
             }
             FastStep::Reject => None,
@@ -301,6 +301,48 @@ mod tests {
     /// The queued job of declaration `name`.
     fn queued(input: &Input, name: Name) -> &Job {
         input.jobs.iter().find(|j| j.decl.name == name).unwrap()
+    }
+
+    /// Checking the theorem forces the queued job to request both native verdicts in its captured context.
+    #[test]
+    fn queued_literal_equality_checks_the_projected_utf8_byte() {
+        use std::sync::Arc;
+        use crate::declaration::{Declaration, Signature};
+        for byte in [0xbbu8, 0xbc] {
+            let mut i = input_with(2);
+            i.read(crate::fixtures::text!("verification/counterexamples/string-ordinary").as_bytes(), None).unwrap();
+            i.clear_checking_stores();
+            assert!(i.pooled_verdicts(i.live_known()).is_empty());
+            let s = i.node(Node::Str(Arc::new("λ".into())));
+            let string = i.env.name("String");
+            let projected = i.node(Node::Proj(string, 0, s));
+            let raw = i.node(Node::ByteArray(Arc::new(vec![0xce, byte])));
+            let index = i.node(Node::Nat(Arc::new(1u32.into())));
+            let get = i.env.name("ByteArray.getAsNat!");
+            let op = i.t.constant(get, &[]);
+            let lhs = i.t.apps(op, &[projected, index]);
+            let rhs = i.t.apps(op, &[raw, index]);
+            let one = i.t.succ(0);
+            let nat = i.t.constant(i.env.name("Nat"), &[]);
+            let eq = i.t.constant(i.env.name("Eq"), &[one]);
+            let refl = i.t.constant(i.env.name("Eq.refl"), &[one]);
+            let ty = i.t.apps(eq, &[nat, lhs, rhs]);
+            let expected = i.node(Node::Nat(Arc::new(0xbbu32.into())));
+            let value = i.t.apps(refl, &[nat, expected]);
+            let name = i.env.name("projectedByte");
+            i.declare(Declaration::Theorem { signature: Signature { name, params: vec![], ty }, value }).unwrap();
+            assert!(!queued(&i, name).context.live());
+            assert!(i.pooled_verdicts(i.live_known()).is_empty());
+            if byte == 0xbb {
+                i.flush().unwrap();
+                let verdicts = i.pooled_verdicts(i.live_known());
+                assert_eq!(verdicts.get(&get), Some(&true));
+                assert_eq!(verdicts.get(&i.env.name("String.ofList")), Some(&true));
+            } else {
+                let err = i.flush().unwrap_err();
+                assert!(matches!(err.exception(), crate::error::KernelException::DeclTypeMismatch { .. }), "{err:?}");
+            }
+        }
     }
 
     /// A job resolves spellings among the declarations installed before its own: a fresh `axiom eagerReduce : Prop`
@@ -1153,7 +1195,7 @@ mod tests {
     #[test]
     fn a_failed_inner_thread_start_exits_with_status_3_through_read_and_check() {
         let stream = concat!(
-            r#"{"meta":{"format":{"version":"3.1.0"}}}"#, "\n",
+            r#"{"meta":{"format":{"version":"3.2.0"}}}"#, "\n",
             r#"{"in":1,"str":{"pre":0,"str":"A"}}"#, "\n",
             r#"{"in":2,"str":{"pre":0,"str":"d1"}}"#, "\n",
             r#"{"in":3,"str":{"pre":0,"str":"d2"}}"#, "\n",
@@ -1189,7 +1231,13 @@ mod tests {
             }
         }
         let input = Input::new(std::num::NonZeroUsize::MIN);
-        let (r, _) = input.read_and_check(FailingRead, None);
+        let (r, _) = std::thread::scope(|scope| {
+            let (source, producer) = crate::prefetch::channel();
+            let reader = scope.spawn(move || producer.run(FailingRead));
+            let result = input.read_and_check(source, None);
+            reader.join().unwrap();
+            result
+        });
         let err = r.unwrap_err();
         assert!(matches!(err, crate::error::Error::Internal(_)) && err.exit_code() == 3, "{err:?}");
         assert_eq!(crate::verified_driver::status(Some(&err)), 3);
@@ -1202,7 +1250,13 @@ mod tests {
             }
         }
         let input = Input::new(std::num::NonZeroUsize::MIN);
-        let (r, _) = input.read_and_check(PanickingRead, None);
+        let (r, _) = std::thread::scope(|scope| {
+            let (source, producer) = crate::prefetch::channel();
+            let reader = scope.spawn(move || producer.run(PanickingRead));
+            let result = input.read_and_check(source, None);
+            reader.join().unwrap_err();
+            result
+        });
         let err = r.unwrap_err();
         assert!(matches!(err, crate::error::Error::Internal(_)) && err.exit_code() == 3, "{err:?}");
         assert_eq!(crate::verified_driver::status(Some(&err)), 3);
@@ -1246,7 +1300,7 @@ mod tests {
     fn lease_operations_are_called_only_from_the_reviewed_owners() {
         const OPS: [&str; 9] = ["fork_leased", "retire", "retire_snapshot", "snapshot_for_checking", "save_decls",
             "restore_decls", "discard_decls", "shared_base", "arc_exclusive_mut"];
-        const REVIEWED: [(&str, &str, &str, usize); 31] = [
+        const REVIEWED: [(&str, &str, &str, usize); 33] = [
             ("env.rs", "begin_transaction", "arc_exclusive_mut", 2), ("env.rs", "commit_transaction", "arc_exclusive_mut", 2),
             ("env.rs", "replace_view_declaration", "arc_exclusive_mut", 1), ("env.rs", "retire_snapshot", "retire", 2),
             ("env.rs", "rollback_transaction", "arc_exclusive_mut", 2), ("env.rs", "snapshot_for_checking", "fork_leased", 2),
@@ -1254,11 +1308,13 @@ mod tests {
             ("parse.rs", "dispatch", "retire", 1), ("parse.rs", "dispatch_batch", "snapshot_for_checking", 1),
             ("parse.rs", "join_abandoned", "retire", 1), ("parse.rs", "recheck", "fork_leased", 1),
             ("parse.rs", "recheck", "retire", 1), ("parse.rs", "release_batch", "retire_snapshot", 1),
-            ("parse.rs", "settle_batch", "retire", 1), ("parse.rs", "with_saved_decls", "discard_decls", 1),
+            ("parse.rs", "settle_batch", "retire", 1),
+            ("parse.rs", "with_restored_decls", "restore_decls", 1), ("parse.rs", "with_restored_decls", "save_decls", 1),
+            ("parse.rs", "with_saved_decls", "discard_decls", 1),
             ("parse.rs", "with_saved_decls", "restore_decls", 1), ("parse.rs", "with_saved_decls", "save_decls", 1),
-            ("scope_backend.rs", "fork_leased", "fork_leased", 10),
+            ("scope_backend.rs", "fork_leased", "fork_leased", 11),
             ("scope_backend.rs", "frozen_bases", "shared_base", 2),
-            ("scope_backend.rs", "retire", "retire", 10),
+            ("scope_backend.rs", "retire", "retire", 11),
             ("term.rs", "fork_leased", "fork_leased", 4),
             ("term.rs", "retire", "retire", 4), ("verified_arena.rs", "drain_from", "arc_exclusive_mut", 1),
             ("verified_arena.rs", "freeze", "arc_exclusive_mut", 1), ("verified_arena.rs", "reserve", "arc_exclusive_mut", 1),
@@ -1558,6 +1614,69 @@ mod tests {
     }
 
     #[test]
+    fn saturated_dense_index_uses_sparse_undo() {
+        // Model the length boundary without allocating a dense vector of that size.
+        let mut map = IndexMap { identity: usize::MAX - 1, ..IndexMap::default() };
+        let last = Index::Small(u64::MAX);
+        map.begin();
+        map.insert(Index::Small(u64::MAX - 1), 7);
+        assert_eq!(map.len(), usize::MAX);
+        assert_eq!(map.dense, [7]);
+        map.insert(last.clone(), 8);
+        assert_eq!(map.len(), usize::MAX);
+        assert_eq!(map.next(u64::MAX), None);
+        assert_eq!(map.get(&last), Some(8));
+        map.begin();
+        map.insert(last.clone(), 9);
+        assert_eq!(map.get(&last), Some(9));
+        map.rollback();
+        assert_eq!(map.get(&last), Some(8));
+        map.rollback();
+        assert_eq!(map.get(&last), None);
+        assert!(map.dense.is_empty() && map.sparse.is_empty());
+        assert_eq!(map.len(), usize::MAX - 1);
+    }
+
+    #[test]
+    fn saturated_compounds_fall_back_to_general_reader() {
+        for (line, expected) in [
+            (r#"{"app":{"arg":0,"fn":0},"ie":18446744073709551615}"#, Node::App(0, 0)),
+            (r#"{"forallE":{"binderInfo":"default","body":0,"name":0,"type":0},"ie":18446744073709551615}"#, Node::Pi(0, 0)),
+            (r#"{"ie":18446744073709551615,"lam":{"binderInfo":"default","body":0,"name":0,"type":0}}"#, Node::Lam(0, 0)),
+        ] {
+            let mut input = input_with(1);
+            let mut reader = Reader {
+                metadata_seen: true,
+                lines: 0,
+                doc: crate::json::Document::default(),
+                name_buf: String::new(),
+            };
+            input.consume_block(&mut reader, br#"{"ie":0,"sort":0}"#, true).unwrap();
+            input.exprs.identity = usize::MAX - 1;
+            let prior = r#"{"app":{"arg":0,"fn":0},"ie":18446744073709551614}"#;
+            let block = format!("{prior}\n{line}");
+            let (rest, done) =
+                input.fast_lines_block(block.as_bytes(), &mut reader.lines, true, &mut reader.name_buf);
+            assert!(!done);
+            assert_eq!(rest, line.as_bytes());
+            assert_eq!(reader.lines, 2);
+            assert_eq!(input.t.node_len(), 2);
+            assert_eq!(input.exprs.len(), usize::MAX);
+            assert_eq!(input.exprs.get(&Index::Small(u64::MAX)), None);
+            input.consume_block(&mut reader, rest, true).unwrap();
+            let e = input.exprs.get(&Index::Small(u64::MAX)).unwrap();
+            assert!(input.t.same_node(e, &expected));
+            assert_eq!(reader.lines, 3);
+            assert_eq!(input.exprs.len(), usize::MAX);
+            assert_eq!(input.exprs.next(u64::MAX), None);
+            assert_eq!(input.exprs.sparse.len(), 1);
+            let error = input.consume_block(&mut reader, rest, true).unwrap_err();
+            assert!(error.to_string().contains("duplicate expression index"));
+            assert_eq!(input.exprs.get(&Index::Small(u64::MAX)), Some(e));
+        }
+    }
+
+    #[test]
     fn index_map_identity_prefix_materialization_and_rollback() {
         let mut map = IndexMap::default();
         for i in 0..4u32 {
@@ -1696,17 +1815,17 @@ mod tests {
                 "Classical.choice", "Quot.lift", "Quot.ind", "Quot.sound", "Lean.trustCompiler",
                 "Nat.add", "Nat.sub", "Nat.mul", "Nat.pow", "Nat.div", "Nat.mod", "Nat.gcd",
                 "Nat.beq", "Nat.ble", "Nat.land", "Nat.lor", "Nat.xor", "Nat.shiftLeft",
-                "Nat.shiftRight",
+                "Nat.shiftRight", "ByteArray.size", "ByteArray.getAsNat!",
             ])
             .collect();
         assert_eq!(
             protected.iter().copied().collect::<rustc_hash::FxHashSet<_>>().len(),
-            50
+            58
         );
         let untracked = ["u", "_nested", "User.Module.Thm", "Mathlib.Algebra.Order.LongName"];
 
-        // Build one valid NDJSON export containing all 50 protected names and untracked names.
-        let mut ndjson = String::from("{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n");
+        // Build one valid NDJSON export containing all 58 protected names and untracked names.
+        let mut ndjson = String::from("{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}\n");
         let mut ids: FxHashMap<String, usize> = FxHashMap::default();
         let mut next_id = 1usize;
         let mut emit_name = |full: &str| {
@@ -1786,7 +1905,7 @@ mod tests {
     fn monotonic_deps_ok_and_ns_lex_order_behave_soundly() {
         // 1. Undeclared Const is rejected even in one-shot monotonic mode.
         let undeclared_const = "\
-{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}
+{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}
 {\"in\":1,\"str\":{\"pre\":0,\"str\":\"Missing\"}}
 {\"in\":2,\"str\":{\"pre\":0,\"str\":\"Bad\"}}
 {\"const\":{\"name\":1,\"us\":[]},\"ie\":0}
@@ -1797,7 +1916,7 @@ mod tests {
 
         // 2. Forward-referenced Const (node built before declaration, used after) is accepted via fallback.
         let forward_const = "\
-{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}
+{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}
 {\"in\":1,\"str\":{\"pre\":0,\"str\":\"A\"}}
 {\"in\":2,\"str\":{\"pre\":0,\"str\":\"B\"}}
 {\"ie\":0,\"sort\":0}
@@ -1811,7 +1930,7 @@ mod tests {
 
         // 3. Proj on undeclared typeName is rejected even when struct expr has deps_ok = true.
         let undeclared_proj = "\
-{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}
+{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}
 {\"in\":1,\"str\":{\"pre\":0,\"str\":\"NoStruct\"}}
 {\"in\":2,\"str\":{\"pre\":0,\"str\":\"Bad\"}}
 {\"ie\":0,\"sort\":0}
@@ -1823,7 +1942,7 @@ mod tests {
 
         // 4. Nat literal without Nat support is rejected (deps_ok stays false for literals).
         let missing_nat = "\
-{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}
+{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}
 {\"in\":1,\"str\":{\"pre\":0,\"str\":\"Bad\"}}
 {\"ie\":0,\"natVal\":\"7\"}
 {\"axiom\":{\"isUnsafe\":false,\"levelParams\":[],\"name\":1,\"type\":0}}
@@ -1885,6 +2004,224 @@ mod tests {
         assert!(mono.check_dependencies(bad_pi).is_err());
         assert!(!mono.stream_memo.deps_ok(bad_pi));
         assert!(mono.check_dependencies(bad_pi).is_err());
+    }
+
+    const META: &[u8] = b"{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}\n";
+
+    struct Blocks<'a>(&'a [&'a [u8]]);
+
+    impl Source for Blocks<'_> {
+        fn next(&mut self, spent: Vec<u8>) -> crate::ingest::Block {
+            let Some((bytes, tail)) = self.0.split_first() else { return Ok(None) };
+            self.0 = tail;
+            let mut block = spent;
+            block.clear();
+            block.extend_from_slice(bytes);
+            Ok(Some(block))
+        }
+    }
+
+    #[test]
+    fn opaque_theorem_major_rejects_the_final_theorem() {
+        let stream = crate::fixtures::text!("tests/opaque-theorem-major");
+        let (prefix, _) = stream.trim_end().rsplit_once('\n').unwrap();
+        input_with(1).read(prefix.as_bytes(), None).unwrap();
+        let error = input_with(1).read(stream.as_bytes(), None).unwrap_err();
+        assert_eq!(error.exit_code(), 1);
+        assert!(error.to_string().contains("Issue.gateT"), "{error}");
+        assert!(matches!(error.exception(), crate::error::KernelException::DeclTypeMismatch { .. }), "{error}");
+    }
+
+    #[test]
+    fn inductive_export_requires_exact_boolean_flags() {
+        let stream = crate::fixtures::text!("tests/recursor/generated");
+        let read = |s: &str| input_with(1).read(s.as_bytes(), None);
+        read(stream).unwrap();
+        for field in [
+            r#""isRec":true"#,
+            r#""isImpredicative":false"#,
+            r#""isK":false"#,
+            r#""hasProjections":false"#,
+            r#""hasEta":false"#,
+            r#""hasLargeElim":true"#,
+        ] {
+            let key = field.split_once(':').unwrap().0;
+            assert!(stream.contains(field), "{field}");
+            let missing = stream.replacen(&format!("{field},"), "", 1);
+            let non_boolean = stream.replacen(field, &format!("{key}:0"), 1);
+            for bad in [missing, non_boolean] {
+                assert_eq!(read(&bad).unwrap_err().exit_code(), 1, "{field}");
+            }
+        }
+        let legacy = stream.replacen(r#""isRec":true"#, r#""isRec":true,"isReflexive":false"#, 1);
+        assert_eq!(read(&legacy).unwrap_err().exit_code(), 1);
+    }
+
+    #[test]
+    fn literal_spelling_deviations_fail_on_the_probe_only() {
+        for (stream, missing) in [
+            (crate::fixtures::text!("tests/fake-legacy-string"), "String.ofList"),
+            (crate::fixtures::text!("tests/fake-size"), "Array"),
+            (crate::fixtures::text!("tests/fake-get"), "Array"),
+        ] {
+            let (prefix, _) = stream.trim_end().rsplit_once('\n').unwrap();
+            input_with(1).read(prefix.as_bytes(), None).unwrap();
+            let error = input_with(1).read(stream.as_bytes(), None).unwrap_err();
+            assert_eq!(error.exit_code(), 1);
+            assert!(error.to_string().contains(&format!("missing literal support: {missing}")), "{error}");
+        }
+    }
+
+    #[test]
+    fn native_export_preserves_raw_literal_payload() {
+        let mut i = input_with(1);
+        i.read(crate::fixtures::text!("tests/slices/rawBytes").as_bytes(), None).unwrap();
+        let name = i.env.name("rawBytes");
+        let crate::env::Kind::Definition { value, .. } = i.env.get(name).unwrap().kind else { panic!() };
+        let Node::ByteArray(bytes) = i.get_node(value) else { panic!("expected byte array") };
+        assert_eq!(bytes.as_slice(), [0, 127, 128, 255]);
+    }
+
+    #[test]
+    fn byte_array_literals_preserve_decoded_bytes() {
+        let records = br#"{"byteArrayVal":"","ie":0}
+{"ie":1,"byteArrayVal":"007f80ff"}
+{"ie":2,"byteArrayVal":"\u0061b"}
+{"ie":3,"sort":0}"#;
+        let mut input = input_with(1);
+        input.read(Blocks(&[META, records]), None).unwrap();
+        for (i, expected) in [(0, &[][..]), (1, &[0, 127, 128, 255][..]), (2, &[171][..])] {
+            let expr = input.expr_index(&Index::Small(i)).unwrap();
+            let Node::ByteArray(bytes) = input.get_node(expr) else { panic!("expected byte array") };
+            assert_eq!(bytes.as_slice(), expected);
+        }
+        let sort = input.expr_index(&Index::Small(3)).unwrap();
+        assert!(matches!(input.get_node(sort), Node::Sort(0)));
+    }
+
+    #[test]
+    fn malformed_byte_array_literals_are_invalid() {
+        for value in [
+            r#""AB""#, r#""aB""#, r#""0xab""#, r#""abc""#, r#""zz""#,
+            r#""é""#, r#""\u0041b""#, r#""01 2""#, "[171]", "null", "0", "true",
+        ] {
+            let line = format!(r#"{{"ie":0,"byteArrayVal":{value}}}"#);
+            let mut input = input_with(1);
+            let error = input.read(Blocks(&[META, line.as_bytes()]), None).unwrap_err();
+            assert_eq!(error.exit_code(), 1, "{value}");
+            assert!(error.to_string().contains("line 2"), "{error}");
+            assert!(input.expr_index(&Index::Small(0)).is_err());
+        }
+    }
+
+    #[test]
+    fn raw_blocks_preserve_blank_lines_and_final_records() {
+        let term = b"{\"ie\":0,\"sort\":0}";
+        for end in [&term[..], &[&term[..], b"\n"].concat()] {
+            let mut input = input_with(1);
+            input.read(Blocks(&[META, end]), None).unwrap();
+            assert_eq!(input.exprs.len(), 1);
+        }
+        for (blocks, message) in [
+            (&[][..], "missing metadata"),
+            (&[&b"\n"[..]][..], "line 1"),
+            (&[META, b"\n"][..], "line 2"),
+            (&[META, b"{\"ie\":0,\"sort\":0}\n\n"][..], "line 3"),
+            (&[META, b"{\"in\":1,\"str\":{\"pre\":0,\"str\":\"\xff\"}}"][..], "input is not valid UTF-8"),
+        ] {
+            let err = input_with(1).read(Blocks(blocks), None).unwrap_err();
+            assert!(err.to_string().contains(message), "{err}");
+        }
+    }
+
+    #[test]
+    fn fast_prefix_returns_state_and_exact_suffix_for_fallback() {
+        let prefix = concat!(
+            "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"A.B\"}}\n",
+            "{\"ie\":0,\"sort\":0}\n",
+            "{\"app\":{\"arg\":0,\"fn\":0},\"ie\":1}\n",
+        );
+        for tail in ["", " {\"ie\":2,\"sort\":0}", " {\"ie\":2,\"sort\":0}\n{\"ie\":3,\"sort\":0}"] {
+            let data = format!("{prefix}{tail}");
+            let mut input = input_with(1);
+            let mut lines = 1;
+            let mut buf = String::new();
+            let (rest, done) = input.fast_lines_block(data.as_bytes(), &mut lines, true, &mut buf);
+            assert!(!done);
+            assert_eq!(rest, tail.as_bytes());
+            assert_eq!(lines, 4);
+            assert_eq!(buf, "«A.B»");
+            assert_eq!(input.exprs.len(), 2);
+
+            let mut input = input_with(1);
+            if tail.is_empty() {
+                let block = format!("{data}\n");
+                let err = input.read(Blocks(&[META, block.as_bytes()]), None).unwrap_err();
+                assert!(err.to_string().contains("line 5"), "{err}");
+                assert_eq!(input.exprs.len(), 2);
+            } else {
+                input.read(Blocks(&[META, data.as_bytes()]), None).unwrap();
+                assert_eq!(input.exprs.len(), 2 + tail.lines().count());
+            }
+        }
+    }
+
+    #[test]
+    fn wrapped_line_count_does_not_restart_metadata() {
+        let mut input = input_with(1);
+        let mut reader = Reader {
+            metadata_seen: true,
+            lines: u64::MAX,
+            doc: crate::json::Document::default(),
+            name_buf: String::new(),
+        };
+        input.consume_block(&mut reader, b"{\"ie\":0,\"sort\":0}\n", true).unwrap();
+        assert_eq!(reader.lines, 0);
+        input.consume_block(&mut reader, b" {\"ie\":1,\"sort\":0}", true).unwrap();
+        assert_eq!(input.exprs.len(), 2);
+        assert_eq!(reader.lines, 1);
+    }
+
+    /// Deliver one complete block, then make the producer's next read fail.
+    fn fail_after_block(prefix: &[u8]) -> crate::error::Error {
+        use std::io::Read;
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("late read failure"))
+            }
+        }
+        let mut bytes = prefix.strip_suffix(b"\n").unwrap().to_vec();
+        bytes.resize(crate::prefetch::BLOCK_BYTES - 1, b' ');
+        bytes.push(b'\n');
+        std::thread::scope(|scope| {
+            let (source, producer) = crate::prefetch::channel();
+            let input = bytes.as_slice().chain(Broken);
+            let reader = scope.spawn(move || producer.run(input));
+            let err = input_with(1).read(source, None).unwrap_err();
+            reader.join().unwrap();
+            err
+        })
+    }
+
+    #[test]
+    fn consumer_error_precedes_read_error_and_releases_prefetch() {
+        let err = fail_after_block(META);
+        assert!(matches!(err, crate::error::Error::Internal(_)));
+        assert!(err.to_string().contains("late read failure"));
+        let err = fail_after_block(b"invalid\n");
+        assert!(matches!(err, crate::error::Error::Invalid(_)));
+        assert!(err.to_string().contains("line 1"));
+        std::thread::scope(|scope| {
+            let (source, producer) = crate::prefetch::channel();
+            let reader = scope.spawn(move || {
+                use std::io::Read;
+                producer.run(std::io::repeat(b'\n').take(6 * crate::prefetch::BLOCK_BYTES as u64))
+            });
+            let (result, _) = input_with(1).read_and_check(source, None);
+            assert!(result.unwrap_err().to_string().contains("line 1"));
+            reader.join().unwrap();
+        });
     }
 
     #[test]
@@ -2021,12 +2358,12 @@ mod tests {
 
     #[test]
     fn json_records_preserve_all_written_keys() {
-        let metadata = "{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n";
+        let metadata = "{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}\n";
         let bad = [
             crate::fixtures::text!("verification/driver-cases/duplicate-record").to_owned(),
             crate::fixtures::text!("verification/driver-cases/duplicate-escaped-record").to_owned(),
-            "{\"meta\":{\"format\":{\"version\":\"3.1.bad\",\"version\":\"3.1.0\"}}}\n".to_owned(),
-            "{\"meta\":{\"format\":{\"version\":\"3.1.0\"},\"😀\":0,\"\\ud83d\\ude00\":1}}\n"
+            "{\"meta\":{\"format\":{\"version\":\"3.2.bad\",\"version\":\"3.2.0\"}}}\n".to_owned(),
+            "{\"meta\":{\"format\":{\"version\":\"3.2.0\"},\"😀\":0,\"\\ud83d\\ude00\":1}}\n"
                 .to_owned(),
             format!(
                 "{metadata}{{\"in\":{{\"$serde_json::private::Number\":\"1\"}},\"str\":{{\"pre\":0,\"str\":\"A\"}}}}\n"
@@ -2039,8 +2376,8 @@ mod tests {
             assert!(input_with(16).read(source.as_bytes(), None).is_err());
         }
         for source in [
-            "{\"meta\":{\"format\":{\"version\":\"3.1.0\"},\"left\":{\"shared\":0},\"right\":{\"shared\":1}}}\n".to_owned(),
-            "{\"meta\":{\"format\":{\"version\":\"3.1.0\"},\"text\":\"{\\\"x\\\":1,\\\"x\\\":2}\"}}\n".to_owned(),
+            "{\"meta\":{\"format\":{\"version\":\"3.2.0\"},\"left\":{\"shared\":0},\"right\":{\"shared\":1}}}\n".to_owned(),
+            "{\"meta\":{\"format\":{\"version\":\"3.2.0\"},\"text\":\"{\\\"x\\\":1,\\\"x\\\":2}\"}}\n".to_owned(),
             format!("{metadata}{{\"in\":1,\"str\":{{\"pre\":0,\"str\":\"$serde_json::private::Number\"}}}}\n"),
         ] {assert!(input_with(16).read(source.as_bytes(), None).is_ok());}
     }
@@ -2048,7 +2385,7 @@ mod tests {
     #[test]
     fn records_with_members_outside_the_format_are_malformed() {
         let prefix = concat!(
-            "{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n",
+            "{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}\n",
             "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"A\"}}\n",
             "{\"il\":1,\"succ\":0}\n",
             "{\"ie\":0,\"sort\":1}\n",
@@ -2185,7 +2522,7 @@ mod tests {
         }
     }
     #[test]
-    fn literal_constructor_typing_accepts_valid_custom_string_definitions() {
+    fn literal_typing_accepts_the_stock_string_package() {
         let source = crate::fixtures::text!("verification/counterexamples/string-ordinary");
         for threads in [1, 2, 16] {
             input_with(threads).read(source.as_bytes(), None).unwrap();
@@ -2193,37 +2530,11 @@ mod tests {
     }
     #[test]
     fn proposition_valued_string_package_rejects_literals_and_does_not_expand() {
-        let source = crate::fixtures::text!("verification/counterexamples/string-ordinary");
-        let mut package = String::new();
-        let mut literals = String::new();
-        let mut doc = crate::json::Document::default();
-        for line in source.lines() {
-            let record = doc.parse(line).unwrap();
-            if let Some(def) = record.get("def") {
-                let name = def.field("name").unwrap().as_u64().unwrap();
-                if name == 1_000_000_000_004 {
-                    package.push_str(r#"{"ie":1000000000100,"sort":0}
-{"axiom":{"name":1000000000004,"levelParams":[],"type":1000000000100,"isUnsafe":false}}
-"#);
-                    continue;
-                }
-                if name == 1_000_000_000_017 {
-                    package.push_str(r#"{"axiom":{"name":1000000000017,"levelParams":[],"type":1000000000014,"isUnsafe":false}}
-"#);
-                    continue;
-                }
-                if [1_000_000_000_019, 1_000_000_000_021, 1_000_000_000_023].contains(&name) {
-                    literals.push_str(line);
-                    literals.push('\n');
-                    continue;
-                }
-            }
-            package.push_str(line);
-            package.push('\n');
-        }
+        let source = crate::fixtures::text!("verification/counterexamples/string-prop");
+        let (package, _) = source.trim_end().rsplit_once('\n').unwrap();
         for threads in [1, 2, 4] {
             let error = input_with(threads)
-                .read(format!("{package}{literals}").as_bytes(), None)
+                .read(source.as_bytes(), None)
                 .unwrap_err();
             assert!(
                 error.to_string().contains("string literal requires the canonical String package"),
@@ -2289,13 +2600,12 @@ mod tests {
         let generated = crate::fixtures::text!("verification/counterexamples/string-list-constructor");
         for threads in [1, 2, 4] {
             let error = input_with(threads).read(generated.as_bytes(), None).unwrap_err();
-            assert!(error.to_string().contains("badReduction"), "{error}");
-            assert!(matches!(error.exception(), crate::error::KernelException::DeclTypeMismatch { .. }), "{error}");
+            assert!(error.to_string().contains("string literal requires the canonical String package"), "{error}");
         }
     }
 
     #[test]
-    fn long_string_constructor_inference_uses_checked_tail_results() {
+    fn long_utf8_strings_check_without_constructor_expansion() {
         let source = crate::fixtures::text!("verification/counterexamples/string-ordinary");
         let mut generated = String::new();
         let mut doc = crate::json::Document::default();
@@ -2315,7 +2625,7 @@ mod tests {
     }
     #[test]
     fn indices_and_numeric_name_components_are_unbounded_naturals() {
-        let source = r#"{"meta":{"format":{"version":"3.1.0"}}}
+        let source = r#"{"meta":{"format":{"version":"3.2.0"}}}
 {"in":184467440737095516160,"str":{"pre":0,"str":"test"}}
 {"in":2,"num":{"pre":184467440737095516160,"i":340282366920938463463374607431768211456}}
 {"ie":184467440737095516161,"sort":0}
@@ -2330,7 +2640,7 @@ mod tests {
 
     #[test]
     fn batches_do_not_allow_forward_references() {
-        let text = r#"{"meta":{"format":{"version":"3.1.0"}}}
+        let text = r#"{"meta":{"format":{"version":"3.2.0"}}}
 {"in":1,"str":{"pre":0,"str":"future"}}
 {"in":2,"str":{"pre":0,"str":"bad"}}
 {"ie":0,"sort":0}
@@ -2351,7 +2661,7 @@ mod tests {
     #[test]
     fn the_first_failing_declaration_is_reported_whatever_the_schedule() {
         let mut text = String::from(
-            "{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n{\"ie\":0,\"sort\":0}\n{\"il\":1,\"succ\":0}\n{\"ie\":1,\"sort\":1}\n",
+            "{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}\n{\"ie\":0,\"sort\":0}\n{\"il\":1,\"succ\":0}\n{\"ie\":1,\"sort\":1}\n",
         );
         // `Sort 0 : Sort 1` holds and `Sort 0 : Sort 0` fails, from the 1000th
         // declaration on at every 50th.
@@ -2377,7 +2687,7 @@ mod tests {
     #[test]
     fn later_ingest_or_duplicate_error_does_not_preempt_earlier_queued_type_error() {
         let mut prefix = String::from(
-            "{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n{\"ie\":0,\"sort\":0}\n{\"il\":1,\"succ\":0}\n{\"ie\":1,\"sort\":1}\n",
+            "{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}\n{\"ie\":0,\"sort\":0}\n{\"il\":1,\"succ\":0}\n{\"ie\":1,\"sort\":1}\n",
         );
         // Job 0 is ill-typed (`Sort 0 : Sort 0`), followed by valid definitions.
         prefix.push_str(
@@ -2388,6 +2698,9 @@ mod tests {
                 "{{\"in\":{i},\"str\":{{\"pre\":0,\"str\":\"D{i}\"}}}}\n{{\"def\":{{\"name\":{i},\"levelParams\":[],\"type\":1,\"value\":0,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[{i}]}}}}\n"
             ));
         }
+        let err = fail_after_block(prefix.as_bytes());
+        assert!(err.to_string().starts_with("Bad: "), "{err}");
+
         let mut with_dup = prefix.clone();
         with_dup.push_str(
             "{\"def\":{\"name\":1,\"levelParams\":[],\"type\":1,\"value\":0,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[1]}}\n",
@@ -2427,7 +2740,7 @@ mod tests {
             "{\"ie\":1000014,\"app\":{\"fn\":1000013,\"arg\":1000011}}\n",
             "{\"ie\":1000015,\"app\":{\"fn\":1000014,\"arg\":1000008}}\n",
             "{\"in\":1000001,\"str\":{\"pre\":0,\"str\":\"DeclineInd\"}}\n",
-            "{\"inductive\":{\"types\":[{\"name\":1000001,\"levelParams\":[],\"type\":1000015,\"numParams\":0,\"numIndices\":0,\"all\":[1000001],\"ctors\":[],\"numNested\":0,\"isRec\":false,\"isReflexive\":false,\"isUnsafe\":false}],\"ctors\":[],\"recs\":[]}}\n",
+            "{\"inductive\":{\"types\":[{\"name\":1000001,\"levelParams\":[],\"type\":1000015,\"numParams\":0,\"numIndices\":0,\"all\":[1000001],\"ctors\":[],\"numNested\":0,\"isRec\":false,\"isUnsafe\":false,\"isImpredicative\":false,\"isK\":false,\"hasProjections\":false,\"hasEta\":false,\"hasLargeElim\":true}],\"ctors\":[],\"recs\":[]}}\n",
         )
         .replace("$Nat$", &crate::fixtures::name_id(nat_ref, "Nat").to_string())
         .replace("$Nat.rec$", &crate::fixtures::name_id(nat_ref, "Nat.rec").to_string())
@@ -2505,11 +2818,24 @@ mod redeclaration_tests {
             99_999_998,
             999_999_998,
             99_999_999_999_998,
+            10_000_000_000_000_000_000,
             usize::MAX - 2,
         ] {
             let mut dc = DecimalCounter::new(start);
             for offset in 0..5 {
                 let Some(n) = start.checked_add(offset) else { break };
+                assert_eq!(dc.value, n);
+                if n == usize::MAX {
+                    for suffix in ["}", "}\nmore", ",\"lam\":"] {
+                        let text = format!("{n}{suffix}");
+                        let mut c = Exact::new(text.as_bytes());
+                        assert_eq!(dc.match_with_brace_eol(&mut c), None);
+                        assert_eq!(c.remaining(), text.as_bytes());
+                        assert_eq!(dc.match_digits(&mut c), None);
+                        assert_eq!(c.remaining(), text.as_bytes());
+                    }
+                    break;
+                }
                 let with_eol = format!("{n}}}\npadding_bytes_012345");
                 let mut c = Exact::new(with_eol.as_bytes());
                 assert_eq!(dc.match_with_brace_eol(&mut c), Some(true));

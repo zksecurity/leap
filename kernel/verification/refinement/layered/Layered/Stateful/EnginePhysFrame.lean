@@ -66,7 +66,8 @@ structure StorePhysOK (s : nbe.Store) (sc : scope_backend.Storage)
   termsIn : StoreTermsIn s sc
   names : StoreNamesOK s names
 
-/-- Every resolved `Option Name` inside a `nbe::Known` is below `arenaLen names`. -/
+/-- The fourteen `Option Name` slots of `nbe::Known` from `nat` through `and` are below
+`arenaLen names` (excluding the six byte/array/uint8 slots). -/
 def KnownNamesIn (k : nbe.Known) (names : verified_arena.Arena (alloc.sync.Arc Str)) : Prop :=
   (∀ n, k.nat = some n → n.val < arenaLen names) ∧
   (∀ n, k.nat_zero = some n → n.val < arenaLen names) ∧
@@ -597,6 +598,7 @@ noncomputable def spineWorld (t : term.Terms) (k : nbe.Known) : Layered.Nbe.Worl
   decl _ := none
   known := k
   natOp _ := none
+  byteOp _ := none
   authorized _ := True
 
 theorem spineShape_app {p : scope_backend.PackedNode} {f a : U32} (h : spineShape p = .App f a) :
@@ -1469,6 +1471,7 @@ derive_phys_frame Kernel.nbe.Store.record_congruence
 derive_phys_frame Kernel.nbe.region.Engine.record_congruence_region
 derive_phys_frame Kernel.nbe.region.Engine.insert_conv_verdict
 derive_phys_frame Kernel.nbe.region.Engine.insert_prop
+derive_phys_frame Kernel.nbe.region.Engine.insert_unit_like
 derive_phys_frame Kernel.nbe.region.Engine.insert_checked
 derive_phys_frame Kernel.nbe.region.Engine.insert_type
 derive_phys_frame Kernel.nbe.region.Engine.insert_infer
@@ -1502,6 +1505,8 @@ derive_phys_frame Kernel.nbe.Engine.fail_depth_limit
 derive_phys_frame Kernel.nbe.Engine.charge_probe
 derive_phys_frame Kernel.nbe.Engine.level_eq
 derive_phys_frame Kernel.nbe.Engine.nat
+derive_phys_frame Kernel.nbe.Engine.byte_array
+derive_phys_frame Kernel.nbe.Engine.native_allowed
 derive_phys_frame Kernel.nbe.Engine.neutral_apply_head_inner
 derive_phys_frame Kernel.nbe.Engine.neutral_apply_head_scratch
 derive_phys_frame Kernel.nbe.Engine.neutral_apply_head
@@ -1532,7 +1537,7 @@ derive_phys_frame Kernel.nbe.Engine.subst_list_loop
 derive_phys_frame Kernel.nbe.Engine.subst_list
 derive_phys_frame Kernel.nbe.Engine.constant
 derive_phys_frame Kernel.nbe.Engine.named
-derive_phys_frame Kernel.nbe.Engine.impl.string_expansion_supported
+derive_phys_frame Kernel.nbe.Engine.impl.string_shape_supported
 derive_phys_frame Kernel.nbe.Engine.infer_compound_loop1_loop0
 derive_phys_frame Kernel.nbe.Engine.binds_unused
 derive_phys_frame Kernel.nbe.Engine.conv_loop
@@ -1792,8 +1797,8 @@ derive_phys_frame Kernel.nbe.Engine.complete_env
 derive_phys_frame Kernel.nbe.Engine.check_constant
 derive_phys_frame Kernel.nbe.Engine.impl.known
 derive_phys_frame Kernel.nbe.Engine.string_type
+derive_phys_frame Kernel.nbe.Engine.byte_array_type
 derive_phys_frame Kernel.nbe.Engine.nat_constructor
-derive_phys_frame Kernel.nbe.Engine.string_parts
 
 derive_phys_frame Kernel.nbe.Engine.whnf_walk_loop0
 derive_phys_frame Kernel.nbe.Engine.whnf_walk_loop1
@@ -1870,7 +1875,6 @@ derive_phys_frame Kernel.nbe.Engine.fast_key_env_slow
 derive_phys_frame Kernel.nbe.Engine.fast_key_env_inline
 derive_phys_frame Kernel.native.Op.of
 derive_phys_frame Kernel.nbe.Engine.can_reclaim
-derive_phys_frame Kernel.nbe.Engine.positive_instance
 derive_phys_frame Kernel.nbe.reduction.Engine.scoped_whnf_loop
 derive_phys_frame Kernel.nbe.Store.live_size
 derive_phys_frame Kernel.nbe.View.args

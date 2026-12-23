@@ -16,7 +16,7 @@ variable {H : Type} (index : H → Nat)
 
 /-! ### Universe instances of a quotient head's type -/
 
-theorem quotHeadSpec_instL {ζ : Sigs} {ℓ ℓ' : Nat} (E : Env ζ) (η : Head ζ .quot) (kq : KQuotKind)
+theorem quotHeadSpec_instL {ζ : Sigs} {ℓ ℓ' : Nat} (E : Env ζ) {qr : QuotRule} (η : Head ζ (.quot qr)) (kq : KQuotKind)
     (ls : List (Level ℓ)) (σ : Param ℓ → Level ℓ') {Hs : HeadSpec ζ ℓ}
     (h : quotHeadSpec E η kq ls = some Hs) :
     quotHeadSpec E η kq (ls.map (·{σ})) = some (Hs.instL σ) := by
@@ -26,7 +26,7 @@ theorem quotHeadSpec_instL {ζ : Sigs} {ℓ ℓ' : Nat} (E : Env ζ) (η : Head 
 
 /-- From the conversion at the record's own universe parameters, the conversion at every
 universe instance. -/
-theorem quotHeadTy {ζ : Sigs} {E : Env ζ} {η : Head ζ .quot} {kq : KQuotKind} {n : Nat}
+theorem quotHeadTy {ζ : Sigs} {E : Env ζ} {qr : QuotRule} {η : Head ζ (.quot qr)} {kq : KQuotKind} {n : Nat}
     {Hs₀ : HeadSpec ζ n} {A : Expr ζ n 0}
     (hH : quotHeadSpec E η kq ((List.finRange n).map Level.param) = some Hs₀)
     (hc : E[.nil] ⊢ A ≡ Hs₀.type typ) {ℓ : Nat} (ls : List (Level ℓ)) (hlen : ls.length = n) :

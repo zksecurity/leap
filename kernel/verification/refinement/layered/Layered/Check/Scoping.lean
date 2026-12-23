@@ -1,6 +1,7 @@
 import Layered.Check.Independent
 import Layered.Check.Strengthen
 import Layered.Check.Unannotate
+import Layered.Nbe.Motives
 
 /-!
 # Scoping of Raw Terms
@@ -64,7 +65,7 @@ theorem freeIn_close {i v : U32} : ∀ {t : RawTerm} {d : Nat}, FreeIn i (t.clos
     simp only [RawTerm.close, FreeIn] at h
     obtain ⟨h1, h2⟩ := freeIn_close h
     exact ⟨h1, h2⟩
-  | .bound _, _, h | .sort _, _, h | .const _ _, _, h | .natLit _, _, h | .strLit _, _, h => by
+  | .bound _, _, h | .sort _, _, h | .const _ _, _, h | .natLit _, _, h | .strLit _, _, h | .byteArrayLit _, _, h => by
     simp [RawTerm.close, FreeIn] at h
 
 theorem freeIn_binderRaw {i : U32} {lam : Bool} {T b : RawTerm} (h : FreeIn i (binderRaw lam T b)) :
@@ -103,7 +104,7 @@ theorem freeIn_shift {i : U32} : ∀ {t : RawTerm} {c a : Nat}, FreeIn i (t.shif
     simp only [RawTerm.shift, FreeIn] at h ⊢
     exact h.imp freeIn_shift (Or.imp freeIn_shift freeIn_shift)
   | .proj _ _ _, _, _, h => by simp only [RawTerm.shift, FreeIn] at h ⊢; exact freeIn_shift h
-  | .sort _, _, _, h | .const _ _, _, _, h | .natLit _, _, _, h | .strLit _, _, _, h => by
+  | .sort _, _, _, h | .const _ _, _, _, h | .natLit _, _, _, h | .strLit _, _, _, h | .byteArrayLit _, _, _, h => by
     simp [RawTerm.shift, FreeIn] at h
 
 /-- A free local of a substitution is a free local of the term or of a substituted argument. -/
@@ -129,7 +130,7 @@ theorem freeIn_substBlock {i : U32} {args : List RawTerm} :
     · exact (freeIn_substBlock h).imp (fun h => .inr (.inl h)) id
     · exact (freeIn_substBlock h).imp (fun h => .inr (.inr h)) id
   | .proj _ _ _, _, h => by simp only [RawTerm.substBlock, FreeIn] at h ⊢; exact freeIn_substBlock h
-  | .sort _, _, h | .const _ _, _, h | .natLit _, _, h | .strLit _, _, h => by
+  | .sort _, _, h | .const _ _, _, h | .natLit _, _, h | .strLit _, _, h | .byteArrayLit _, _, h => by
     simp [RawTerm.substBlock, FreeIn] at h
 
 /-- A free local of an annotation-stripped term is a free local of the term. -/
@@ -324,12 +325,13 @@ theorem cTermNames_back (hx : ∀ e n, node e = some n → node' e = some n) (hn
     intro raw hr; have hc := node_old hx hn hr h0; obtain ⟨rx, ry, rz, -, hrx, hry, hrz⟩ := raw_inv hc hr
     exact .letBody (by rw [hn]; exact hc) (ih hrz)
 
-theorem cTermHasStr_back (hx : ∀ e n, node e = some n → node' e = some n) (hn : ∀ e, node e = nodes e.val) :
-    ∀ {e : U32}, CTermHasStr node' e  → ∀ {raw : RawTerm}, RawTermDenotes nodes e raw →
-      CTermHasStr node e  := by
-  intro e h
+theorem cTermHasLiteral_back (hx : ∀ e n, node e = some n → node' e = some n) (hn : ∀ e, node e = nodes e.val) :
+    ∀ {e : U32} {kind}, CTermHasLiteral node' e kind → ∀ {raw : RawTerm}, RawTermDenotes nodes e raw →
+      CTermHasLiteral node e kind := by
+  intro e kind h
   induction h with
   | str h0 => intro raw hr; exact .str (by rw [hn]; exact node_old hx hn hr h0)
+  | byteArray h0 => intro raw hr; exact .byteArray (by rw [hn]; exact node_old hx hn hr h0)
   | projRecv h0 _ ih =>
     intro raw hr
     have hc := node_old hx hn hr h0
@@ -370,11 +372,8 @@ theorem CleanTerm.mono_nodes {W W' : World} {S_new : U32 → Bool} {F_ok : Nat �
     CleanTerm W' S_new F_ok e := by
   obtain ⟨h1, h2, h3⟩ := h
   refine ⟨fun c hc => h1 c (cTermNames_back hx hn hc hr), fun i hi => h2 i (cTermFrees_back hx hn hi hr),
-    fun hs => ?_⟩
-  have := h3 (cTermHasStr_back hx hn hs hr)
-  unfold StringKnownClean at this ⊢
-  rw [hknown]
-  exact this
+    fun {_} hs => ?_⟩
+  exact LiteralKnownClean.of_known_eq hknown (h3 (cTermHasLiteral_back hx hn hs hr))
 
 end
 
@@ -382,7 +381,7 @@ end
 /-! ### Cleanliness without new names -/
 
 theorem stringKnownClean_none (W : World) : StringKnownClean W (fun _ => false) :=
-  ⟨fun _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl⟩
+  by simp [StringKnownClean, ByteArrayKnownClean]
 
 theorem knownClean_none (W : World) : KnownClean W (fun _ => false) :=
   ⟨fun _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl⟩
@@ -390,7 +389,7 @@ theorem knownClean_none (W : World) : KnownClean W (fun _ => false) :=
 /-- Without new names, a term is clean when its free variables are allowed. -/
 theorem cleanTerm_none_iff {W : World} {F_ok : Nat → Prop} {e : U32} :
     CleanTerm W (fun _ => false) F_ok e ↔ ∀ i, CTermFrees W.node e i → F_ok i :=
-  ⟨fun h => h.2.1, fun h => ⟨fun _ _ => rfl, h, fun _ => stringKnownClean_none W⟩⟩
+  ⟨fun h => h.2.1, fun h => ⟨fun _ _ => rfl, h, fun {kind} _ => (stringKnownClean_none W).literal kind⟩⟩
 
 theorem noFrees_of_closed {en : nbe.Engine} {e : U32} (hc : TermClosed en.t e) :
     ∀ i, ¬ CTermFrees (engineWorld en).node e i := by
@@ -417,6 +416,7 @@ private theorem noFree_of_raw {N : Nat → Option expr_ast.Node} {e : U32} {raw 
   | proj cell _ ih => exact .proj cell (ih fun i h => closed i (.projRecv cell h))
   | natLit cell => exact .nat cell
   | strLit cell => exact .str cell
+  | byteArrayLit cell => exact .byteArray cell
 
 /-- A closed term has no free locals in its physical expression tree. -/
 theorem TermClosed.noFree {t : term.Terms} {e : U32} (closed : TermClosed t e) :
@@ -432,6 +432,7 @@ theorem worldSubClosed_engine {en : nbe.Engine} {ctx : synthetic.Context} {rows 
   level_eq := rfl
   known_eq := rfl
   natOp_eq := rfl
+  byteOp_eq := rfl
   authorized_clean := fun _ _ => Iff.rfl
   decl_clean := fun _ _ => rfl
   decl_new := fun _ h => by cases h
@@ -472,7 +473,7 @@ theorem CleanVal.mono_free {W : World} {S_new : U32 → Bool} {F₁ F₂ : Nat �
       ⟨CleanVal.mono_free hsub h1, h2.mono_free hsub, CleanCellsFor.mono_free hsub (cs := cs) h3⟩
   | .sort _, _ => trivial
   | .nat _, _ => trivial
-  | .str _, h => h
+  | .str _, h | .byteArray _, h => h
   | .unused, _ => trivial
 
 theorem CleanSpine.mono_free {W : World} {S_new : U32 → Bool} {F₁ F₂ : Nat → Prop}
@@ -528,11 +529,12 @@ def TermNodeClean (W : World) (S_new : U32 → Bool) (F_ok : Nat → Prop) : exp
   | .Pi d b => CleanTerm W S_new F_ok d ∧ CleanTerm W S_new F_ok b
   | .Let t v b => CleanTerm W S_new F_ok t ∧ CleanTerm W S_new F_ok v ∧ CleanTerm W S_new F_ok b
   | .Str _ => StringKnownClean W S_new
+  | .ByteArray _ => ByteArrayKnownClean W S_new
   | _ => True
 
 theorem CleanTerm.of_node {W : World} {S_new : U32 → Bool} {F_ok : Nat → Prop} {x : U32}
     {n : expr_ast.Node} (hx : W.node x = some n) (h : TermNodeClean W S_new F_ok n) : CleanTerm W S_new F_ok x := by
-  refine ⟨fun c hc => ?_, fun i hi => ?_, fun hs => ?_⟩
+  refine ⟨fun c hc => ?_, fun i hi => ?_, fun {_} hs => ?_⟩
   · cases hc with
     | const h0 => rw [hx] at h0; cases h0; exact h
     | projOwner h0 => rw [hx] at h0; cases h0; exact h.1
@@ -551,7 +553,7 @@ theorem CleanTerm.of_node {W : World} {S_new : U32 → Bool} {F_ok : Nat → Pro
     | letVal h0 hs => rw [hx] at h0; cases h0; exact h.2.1.2.1 _ hs
     | letBody h0 hs => rw [hx] at h0; cases h0; exact h.2.2.2.1 _ hs
   · cases hs with
-    | str h0 => rw [hx] at h0; cases h0; exact h
+    | str h0 | byteArray h0 => rw [hx] at h0; cases h0; exact h
     | projRecv h0 hs => rw [hx] at h0; cases h0; exact h.2.2.2 hs
     | appL h0 hs | lamDom h0 hs | piDom h0 hs | letTy h0 hs =>
       rw [hx] at h0; cases h0; exact h.1.2.2 hs

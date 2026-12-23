@@ -31,6 +31,7 @@ def RawOfNode (nodes : Nat → Option expr_ast.Node) (l : expr_ast.Node) (ra : R
   | .Proj n i x => ∃ rx, ra = .proj n i rx ∧ RawTermDenotes nodes x rx
   | .Nat k => ra = .natLit k.val
   | .Str t => ra = .strLit t
+  | .ByteArray bs => ra = .byteArrayLit (bs.val.map fun b => UInt8.ofNat b.val)
 
 /-- A term with a raw reading has a node. -/
 theorem rawTermDenotes_cell {nodes : Nat → Option expr_ast.Node} {e : U32} {r : RawTerm}
@@ -50,7 +51,7 @@ theorem raw_inv {nodes : Nat → Option expr_ast.Node} {a : U32} {l : expr_ast.N
   | letE h1 hx hy hz => rw [hl] at h1; cases h1; exact ⟨_, _, _, rfl, hx, hy, hz⟩
   | proj h1 hx => rw [hl] at h1; cases h1; exact ⟨_, rfl, hx⟩
   | natLit h1 => rw [hl] at h1; cases h1; rfl
-  | strLit h1 => rw [hl] at h1; cases h1; rfl
+  | strLit h1 | byteArrayLit h1 => rw [hl] at h1; cases h1; rfl
 
 /-- Cells holding `NodeSame` nodes decode to the same raw term. -/
 theorem nodeSame_raw {nodes : Nat → Option expr_ast.Node} {a b : U32} {l r : expr_ast.Node}
@@ -107,7 +108,7 @@ theorem view_node_spec {sc : scope_backend.Storage} {e : U32} {nv : scope_backen
     have := hpwf.arenaCell_of_packed_uncached hp
     rwa [cast_usize_val] at this
   cases hk : p.kind <;> simp only [hk] at h
-  case Bound | Free | «Sort» | Const | Nat | Str => cases Result.ok_injective h; trivial
+  case Bound | Free | «Sort» | Const | Nat | Str | ByteArray => cases Result.ok_injective h; trivial
   case App | Lam | Pi =>
     cases Result.ok_injective h
     simp only [termCell_eq, hcell, Option.bind_some, packedTerm, hk]
@@ -272,6 +273,15 @@ theorem nodes_equal_true {sc : scope_backend.Storage} (hwf : TermStoreWF sc) {a 
     simp only [hc1, hc2, Option.bind_eq_bind, Option.bind_some, Option.some.injEq] at hl hr
     subst hl hr
     simpa [NodeSame] using hE
+  case ByteArray =>
+    obtain ⟨x1, hx1, hD⟩ := bind_eq_ok hC
+    obtain ⟨x2, hx2, hE⟩ := bind_eq_ok hD
+    have hc1 := arenaCell_of_index (a := sc.byte_arrays) hx1
+    have hc2 := arenaCell_of_index (a := sc.byte_arrays) hx2
+    rw [cast_usize_val] at hc1 hc2
+    simp only [hc1, hc2, Option.bind_eq_bind, Option.bind_some, Option.some.injEq] at hl hr
+    subst hl hr
+    exact vec_u8_eq_true hE
   case Const =>
     split at hC
     · simp at hC
@@ -364,7 +374,8 @@ theorem same_true (sc : scope_backend.Storage) (hwf : TermStoreWF sc) :
         (∃ n i x m j y, termCell sc a.val = some (.Proj n i x) ∧
           termCell sc b.val = some (.Proj m j y) ∧ n = m ∧ i = j ∧ loop x y = ok true) ∨
         scope_backend.Storage.nodes_equal sc a b = ok true)) := by
-      cases nv <;> simp only at hl hs <;> cases nv1 <;> simp only at hrc hs
+      split at hs <;> try split at hs
+      all_goals try simp only at hl hrc
       all_goals first
         | (cases Result.ok_injective hs
            first

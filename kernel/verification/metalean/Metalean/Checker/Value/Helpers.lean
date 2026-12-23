@@ -1035,14 +1035,14 @@ theorem kQuotRelTypeExpr_denotes {ζ : Sigs} {E : Env ζ} :
     KExpr.Denotes E 1 1 kQuotRelTypeExpr (Quot.relType (.var ⟨0, by omega⟩)) :=
   .forallE (.bvar (by omega)) (.forallE (.bvar (by omega)) (.sort .zero))
 
-theorem kQuotMotiveTypeExpr_denotes {ζ : Sigs} {E : Env ζ} {qPos : Nat} {η : Head ζ .quot}
-    (hlu : ζ.lookup qPos = some ⟨.quot, η⟩) :
+theorem kQuotMotiveTypeExpr_denotes {ζ : Sigs} {E : Env ζ} {qPos : Nat} {qr : QuotRule} {η : Head ζ (.quot qr)}
+    (hlu : ζ.lookup qPos = some ⟨.quot qr, η⟩) :
     KExpr.Denotes E 1 2 (kQuotMotiveTypeExpr qPos)
       (Quot.motiveType η (.param ⟨0, by omega⟩) (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩)) :=
   .forallE (.quot hlu (.param (by omega)) (.bvar (by omega)) (.bvar (by omega))) (.sort .zero)
 
-theorem kQuotMinorTypeExpr_denotes {ζ : Sigs} {E : Env ζ} {qPos : Nat} {η : Head ζ .quot}
-    (hlu : ζ.lookup qPos = some ⟨.quot, η⟩) :
+theorem kQuotMinorTypeExpr_denotes {ζ : Sigs} {E : Env ζ} {qPos : Nat} {qr : QuotRule} {η : Head ζ (.quot qr)}
+    (hlu : ζ.lookup qPos = some ⟨.quot qr, η⟩) :
     KExpr.Denotes E 1 3 (kQuotMinorTypeExpr qPos)
       (Quot.minorType η (.param ⟨0, by omega⟩)
         (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) (.var ⟨2, by omega⟩)) :=
@@ -1603,7 +1603,7 @@ def headArity (kE : KEnv) : KHead → Option Nat
     | _ => none
   | .quot pos kind _ =>
     match kE[pos]? with
-    | some (.quot _) =>
+    | some (.quot _ _) =>
       some (match kind with | .type => 2 | .mk => 3 | .lift => 6 | .ind => 5)
     | _ => none
 
@@ -1665,7 +1665,7 @@ def checkHeadValid (kE : KEnv) (ℓ : Nat) (ρls : Array FLevel) : KHead → Boo
     | _ => false
   | .quot pos kind fls =>
     match kE[pos]? with
-    | some (.quot _) =>
+    | some (.quot _ _) =>
       checkLevelsValid ρls.size fls && fls.size == (match kind with | .lift => 2 | _ => 1)
     | _ => false
 
@@ -1774,10 +1774,10 @@ def headTypeKExpr (kE : KEnv) : KHead → Option (Array FLevel × KExpr)
     | _ => none
   | .quot pos kind fls =>
     match kE[pos]? with
-    | some (.quot eqPos) =>
+    | some (.quot eqPos qr) =>
       match kind with
       | .type =>
-        some (fls, .forallE (.sort (.param 0)) (.forallE kQuotRelTypeExpr (.sort (.param 0))))
+        some (fls, .forallE (.sort (.param 0)) (.forallE kQuotRelTypeExpr (.sort (FLevel.quotLevel (.param 0) qr))))
       | .mk =>
         some (fls, .forallE (.sort (.param 0)) (.forallE kQuotRelTypeExpr
           (.forallE (.bvar 1) (.quot pos (.param 0) (.bvar 2) (.bvar 1)))))

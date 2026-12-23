@@ -278,7 +278,8 @@ private theorem InstallPrefix.root {s a : parse.Input} {k : Model.K} {g : RepGho
 private def MentionsInstalled (s : parse.Input) (e : U32) (k : Model.K) : Prop :=
   ∀ tm, DenotesTerm s e tm →
     (∀ nm ∈ tm.mentions, ∃ row ∈ Model.allRows k.entries, row.name = nm) ∧
-    (Model.TermHasStrTree tm → StringPackageAdmitted s)
+    (Model.TermHasStrTree tm → StringPackageAdmitted s) ∧
+    (Model.TermHasByteArrayTree tm → ByteArrayPackageAdmitted s)
 
 private theorem install_dependenciesP {s s' : parse.Input} {k : Model.K} {g : RepGhost}
     {ctr : Nat} {e self : U32} {r : Verdict} {o : Option InputId} {q rest : Cursor pureSignature}
@@ -291,7 +292,7 @@ private theorem install_dependenciesP {s s' : parse.Input} {k : Model.K} {g : Re
     (∀ err, r = .Err err → IndFailCore s k g ctr s') := by
   have phys := hrep.2.2.1.core
   have views := hrep.2.2.2.2.1.views
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, names, _, decls⟩ := phys.unpacked
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, names, _, decls⟩ := phys.unpacked
   have store := phys.terms.store.terms.store
   have call : s.check_dependencies e = Result.ok (r, s') := by
     refine parse.Input.check_dependencies_src store.packed store.extra store.level_args
@@ -314,9 +315,9 @@ private theorem install_dependenciesP {s s' : parse.Input} {k : Model.K} {g : Re
   have success := settledDecls ▸ call
   have caches := hrep.2.2.2.2.2.1
   have dep := dep_ok phys.terms.store.terms.store phys.terms.store.cellsDecode caches.entry.1.2.2 success
-  have hsp := (check_dependencies_stringPackageOK caches.constant.1 phys.keys.tables
+  have hsp := (check_dependencies_literalPackagesOK caches.constant.1 phys.keys.tables (namedDecls_of_rows phys.envRows)
     phys.terms.store.terms.store phys.terms.store.cellsDecode caches.entry.1.2.2
-    caches.stringPackageSafe caches.natLitVisible success).2.1
+    caches.literalPackagesSafe caches.natLitVisible success).2.1
   have literals := (plain_dependencies_literals caches.constant.1 phys.keys.tables
     phys.terms.store.terms.store phys.terms.store.cellsDecode caches.entry.1.2.2 caches.literals success).2.2
   refine ⟨?_, ⟨fun n reach => .inl (dep.2.2.2.2.2.1 n reach), literals⟩,
@@ -325,7 +326,10 @@ private theorem install_dependenciesP {s s' : parse.Input} {k : Model.K} {g : Re
   refine ⟨fun nm mem => (good settledDecls).1 nm ((DenotesTerm.functional den otherDen).symm ▸ mem),
     fun hstr => by
       obtain ⟨eStr, xStr, hnb, hcell⟩ := denotesTerm_hasStr_nodeBelow otherDen hstr
-      exact StringPackageAdmitted.congr environment.symm dep.2.2.1.symm (hsp eStr xStr hnb hcell)⟩
+      exact LiteralPackageAdmitted.congr environment.symm dep.2.2.1.symm (hsp .str eStr xStr hnb hcell),
+    fun hbytes => by
+      obtain ⟨eBytes, xBytes, hnb, hcell⟩ := denotesTerm_hasByteArray_nodeBelow otherDen hbytes
+      exact LiteralPackageAdmitted.congr environment.symm dep.2.2.1.symm (hsp .byteArray eBytes xBytes hnb hcell)⟩
 
 private theorem install_uninterpretedP {s s' : parse.Input} {k : Model.K} {g : RepGhost}
     {ctr : Nat} {e : U32} {params : Slice U32} {scope : Slice (U32 × Usize)} {rejects : Bool}
@@ -338,7 +342,7 @@ private theorem install_uninterpretedP {s s' : parse.Input} {k : Model.K} {g : R
       (r = .Ok () → ∀ self, (∀ p ∈ scope.val, p.1 = self) → RootOK s self e) := by
   have phys := hrep.2.2.1.core
   have views := hrep.2.2.2.2.1.views
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, names, _, decls⟩ := phys.unpacked
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, names, _, decls⟩ := phys.unpacked
   have call := parse.Input.check_uninterpreted_expr_src phys.terms.store.terms.store
     phys.terms.levels.mem phys.keys.tables.1
     (fun fm hf => by change s.env.name_map.flat = some fm at hf; rw [names] at hf; cases hf)
@@ -348,7 +352,7 @@ private theorem install_uninterpretedP {s s' : parse.Input} {k : Model.K} {g : R
   refine ⟨⟨hrep.of_repStep step, step.fields.t, step.fields.env, step.fields.views⟩, ?_⟩
   intro settledDecls self onlySelf
   obtain ⟨_, _, constants, literals⟩ := uninterp_ok phys.keys.tables phys.terms.store.terms.store
-    hrep.2.2.2.2.2.1.literals.cached (settledDecls ▸ call)
+    hrep.2.2.2.2.2.1.literals.packages (settledDecls ▸ call)
   refine ⟨fun n reach => ?_, literals⟩
   rcases constants n reach with declared | ⟨p, mem, named⟩
   · exact .inl declared
@@ -381,7 +385,7 @@ private theorem install_arc_src {s out : parse.Input} {k : Model.K} {g : RepGhos
     s.insert_decl_arc d = Result.ok (r, out) := by
   have phys := hrep.2.2.1.core
   have views := hrep.2.2.2.2.1.views
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, names, _, decls⟩ := phys.unpacked
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, names, _, decls⟩ := phys.unpacked
   exact parse.Input.insert_decl_arc_src phys.keys.tables.1
     (fun fm hf => by change s.env.name_map.flat = some fm at hf; rw [names] at hf; cases hf)
     (fun fm hf => by change s.env.decls.flat = some fm at hf; rw [decls] at hf; cases hf)
@@ -674,8 +678,10 @@ private theorem install_run_pass {s s' : parse.Input} {k : Model.K} {g : RepGhos
                       intro i same tm den
                       cases Option.some.inj same
                       have hv := vDeps tm (den.mono afterTyScope.growth)
-                      exact ⟨hv.1, fun hstr => StringPackageAdmitted.congr afterTyScope.environment.symm
-                        afterTyScope.views.symm (hv.2 hstr)⟩
+                      exact ⟨hv.1, fun hstr => LiteralPackageAdmitted.congr afterTyScope.environment.symm
+                        afterTyScope.views.symm (hv.2.1 hstr),
+                        fun hbytes => LiteralPackageAdmitted.congr afterTyScope.environment.symm
+                          afterTyScope.views.symm (hv.2.2 hbytes)⟩
                     obtain ⟨_, preValue⟩ := body_prefix _ _ checkValue
                     replace hq := allReplies_suffix (preValue ▸ hq)
                     refine runLift checked ?_
@@ -890,7 +896,7 @@ private theorem install_scope_src {o : Option InputId} : UniverseScopeReplay o :
   intro s s' k g ctr root nm params result q rest hrep legal run
   have phys := hrep.2.2.1.core
   have views := hrep.2.2.2.2.1.views
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, names, _, decls⟩ := phys.unpacked
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, names, _, decls⟩ := phys.unpacked
   exact parse.Input.check_universe_scope_of_params_src phys.terms.store.terms.store
     phys.terms.levels.mem phys.keys.tables.1
     (fun fm hf => by change s.env.name_map.flat = some fm at hf; rw [names] at hf; cases hf)
@@ -958,7 +964,7 @@ private theorem declare_constant_armP {s s' : parse.Input} {k : Model.K}
       Leap.Host.Transfer.declaration.identical.fingerprint_of_src
         p.terms.levels.mem p.terms.store.terms.store p.keys.tables.2.1 p.keys.tables.1
         (fun _ flat => by
-          obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, unpacked⟩ := p.unpacked
+          obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, unpacked⟩ := p.unpacked
           dsimp only [alloc.sync.Arc.deref] at flat
           rw [unpacked] at flat; cases flat)
         legal run)
@@ -1107,6 +1113,19 @@ local macro "quotient_finish_build" : tactic => `(tactic| (
 
 open scoped Model.ProofParts
 
+private theorem levelTransferWF {en : nbe.Engine} {t : term.Terms} {node : level_ast.Univ} {i : U32}
+    (wf : EvalTransferWF en) (made : en.t.level node = .ok (i, t)) :
+    EvalTransferWF { en with t } := by
+  unfold term.Terms.level at made
+  obtain ⟨⟨_, _⟩, level, made⟩ := bind_eq_ok made
+  cases Result.ok_injective made
+  unfold term.Universes.level at level
+  obtain ⟨⟨_, _, _⟩, hint, level⟩ := bind_eq_ok level
+  obtain ⟨_, _, level⟩ := bind_eq_ok level
+  cases Result.ok_injective level
+  have hw := verified_level_store.intern_wf wf.termLevelsWF wf.termLevelMapFlat hint
+  exact { wf with termLevelsWF := hw.1, termLevelMapFlat := hw.2 }
+
 /- An accepting run of `check_quotient_type` replays with the source token: the canonical signature is built by
 non-polling term operations, and the closing sort inference is the single polling call. -/
 start_proof quotientCheckTypeAcceptedSrc
@@ -1121,6 +1140,22 @@ start_proof quotientCheckTypeAcceptedSrc
       .ok (.Ok (), out₀) ∧ CheckerEqModToken out out₀ := by
   rw [Twin.Body.Kernel.quotient.check_quotient_type.eq_body] at run
   unfold quotient.check_quotient_type
+  refine runPair run ?_
+  intro oneT1 t1 cursor hsucc run
+  have hsuccSrc : ck.en.t.succ 0#u32 = .ok (oneT1, t1) :=
+    term.Terms.succ_src wf.termLevelsWF wf.termLevelMapFlat legal hsucc
+  erw [hsuccSrc, bind_ok]
+  simp only [Aeneas.Std.uncurry_apply_pair]
+  have legal := quotientSourceRest legal hsucc
+  have wf := levelTransferWF (node := .Succ 0#u32) wf hsuccSrc
+  refine runPair run ?_
+  intro wT2 t2 cursor hmax run
+  have hmaxSrc : t1.level (.Max oneT1 u) = .ok (wT2, t2) :=
+    term.Terms.level_src wf.termLevelsWF wf.termLevelMapFlat legal hmax
+  erw [hmaxSrc, bind_ok]
+  simp only [Aeneas.Std.uncurry_apply_pair]
+  have legal := quotientSourceRest legal hmax
+  have wf := levelTransferWF wf hmaxSrc
   quotient_term term_node_flat_src
   quotient_term term_node_flat_src
   quotient_checker checker_local_flat_sim_gen
@@ -1156,7 +1191,7 @@ start_proof quotientCheckTypeAcceptedSrc
     intro same cursor check run
     have store := stageWF.storeWF
     erw [Leap.Host.Transfer.term.Terms.same_structure_src store.packed store.extra store.level_args store.nats
-      store.strs legal check, bind_ok]
+      store.strs store.byte_arrays legal check, bind_ok]
     have legal := quotientSourceRest legal check
     by_cases matching : same = true
     · rw [ite_eq_left matching]
@@ -1181,6 +1216,13 @@ start_proof quotientCheckTypeAcceptedSrc
   by_cases typeKind : isType = true
   · rw [ite_eq_left typeKind]
     replace build := (body_dite_pos typeKind).symm.trans build
+    refine runPair build ?_
+    intro sw swT cursor hsw build
+    obtain ⟨eq, terms, levels, _⟩ := term_node_flat_src (TermsFlatWF.of_evalTransferWF wf) legal hsw
+    erw [eq, bind_ok]
+    simp only [Aeneas.Std.uncurry_apply_pair]
+    have legal := quotientSourceRest legal hsw
+    have wf := EvalTransferWF.withTerms wf terms levels
     refine runLift build ?_
     intro slice made build
     have sameSlice := Result.ok_injective (made.symm.trans qArgsMade)
@@ -1205,9 +1247,10 @@ start_proof quotientCheckTypeAcceptedSrc
   intro isLift liftAt run
   rw [liftAt, bind_ok]
   by_cases liftKind : isLift = true
-  all_goals clear * - run liftKind wf ready legal argPairAt levelsUAt
+  all_goals revert liftKind run
 
 resume_proof quotientCheckTypeAcceptedSrc := by
+  clear * - run liftKind wf ready legal argPairAt
   rw [ite_eq_left liftKind]
   replace run := (body_dite_pos liftKind).symm.trans run
   quotient_term term_node_flat_src
@@ -1237,6 +1280,7 @@ resume_proof quotientCheckTypeAcceptedSrc := by
   quotient_finish_build
 
 finish_proof quotientCheckTypeAcceptedSrc := by
+  clear * - run liftKind wf ready legal levelsUAt
   rw [ite_eq_right liftKind]
   replace run := (body_dite_neg liftKind).symm.trans run
   quotient_lift
@@ -1286,7 +1330,7 @@ theorem QuotientReplay.quotientCheckEqSrc
   obtain ⟨same, cursor, check, run⟩ := body_bind_ok run
   have store := wf.storeWF
   erw [Leap.Host.Transfer.term.Terms.same_structure_src store.packed store.extra store.level_args store.nats
-    store.strs legal check, bind_ok]
+    store.strs store.byte_arrays legal check, bind_ok]
   have legal := quotientSourceRest legal check
   by_cases matching : same = true
   · rw [ite_eq_left matching]
@@ -1311,7 +1355,7 @@ theorem QuotientReplay.quotientCheckEqSrc
     obtain ⟨sameCtor, cursor, checkCtor, run⟩ := body_bind_ok run
     have store := terms.storeWF
     erw [Leap.Host.Transfer.term.Terms.same_structure_src store.packed store.extra store.level_args store.nats
-      store.strs legal checkCtor, bind_ok]
+      store.strs store.byte_arrays legal checkCtor, bind_ok]
     obtain ⟨finish, -⟩ := body_lift_ok run
     by_cases ctorMatches : sameCtor = true
     · simp only [ctorMatches, ↓reduceIte] at finish ⊢
@@ -1420,6 +1464,20 @@ start_proof quotientCheckTypeFrame {rows : U32 → Option env.Decl}
   have build : QuotBuild rows ck ck ([]) :=
     ⟨phys, Layered.Check.TermsPrefix.refl _, rfl, by simp [TermsBackingKept], by simp⟩
   rw [Twin.Body.Kernel.quotient.check_quotient_type.eq_body] at run
+  refine runPair run ?_
+  intro oneT1 t1 cursor hsucc run
+  obtain ⟨eqSucc, replayNext⟩ := TermReplayOK.succ_src replay legal hsucc
+  have legal := quotientSourceRest legal hsucc
+  have wf := levelTransferWF (node := .Succ 0#u32) wf eqSucc
+  have replay := replayNext
+  have build := build.succ eqSucc
+  refine runPair run ?_
+  intro wT2 t2 cursor hmax run
+  obtain ⟨eqMax, replayNext⟩ := TermReplayOK.level_src replay legal hmax
+  have legal := quotientSourceRest legal hmax
+  have wf := levelTransferWF wf eqMax
+  have replay := replayNext
+  have build := build.level (node := .Max oneT1 u) trivial eqMax
   frame_term term_node_flat_src, TermReplayOK.node_src, build.sort eq
   frame_term term_node_flat_src, TermReplayOK.node_src, build.sort eq
   frame_local
@@ -1470,6 +1528,14 @@ start_proof quotientCheckTypeFrame {rows : U32 → Option env.Decl}
       exact ⟨stagePhys, built.pref, built.env, built.backing⟩
   by_cases typeKind : isType = true
   · replace build_run := (body_dite_pos typeKind).symm.trans build_run
+    refine runPair build_run ?_
+    intro sw swT cursor hsw build_run
+    obtain ⟨_, terms, levels, _⟩ := term_node_flat_src (TermsFlatWF.of_evalTransferWF wf) legal hsw
+    obtain ⟨eq, replayNext⟩ := TermReplayOK.node_src replay legal hsw
+    have legal := quotientSourceRest legal hsw
+    have wf := EvalTransferWF.withTerms wf terms levels
+    have replay := replayNext
+    have build := build.sort eq
     refine runLift build_run ?_
     intro slice made build_run
     have run := build_run
@@ -1571,7 +1637,7 @@ private theorem quotientCheckerNewRun {cfg : limits.Config}
       CheckerEqModToken ck src ∧ RecordedModeOK ck.en ∧ EvalTransferWF ck.en ∧
       ck.en.t = s.t ∧ ck.en.env = s.env := by
   obtain ⟨used, split, usedLegal, newRun⟩ := eval_to_consumed _ legal run
-  have unpackedMap := phys.unpacked.2.2.2.2.2.2.2.2.2.2.2.1
+  have unpackedMap := phys.unpacked.2.2.2.2.2.2.2.2.2.2.2.2.1
   obtain ⟨src, built, token, ready, terms, environment⟩ := checker_new_sim
     (fun live fm packed => by
       change s.env.name_map.flat = some fm at packed
@@ -1843,7 +1909,7 @@ start_proof quotientPrimitiveReach {cfg : limits.Config}
       (Twin.Body.Kernel.quotient.check_primitive cfg s d kind quot mk eq).entry q = .ok ((r, out), rest)) :
     QuotPrimReach cfg owner s d kind quot mk eq r out (quotient.check_primitive cfg s d kind quot mk eq) := by
   have phys := hrep.2.2.1.core
-  have declsNone := phys.unpacked.2.2.2.2.2.2.2.2.2.2.2.2.2
+  have declsNone := phys.unpacked.2.2.2.2.2.2.2.2.2.2.2.2.2.2
   have declsFlat : ∀ fm, (alloc.sync.Arc.deref s.env.decls).flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries := by
     intro fm flat
@@ -1994,7 +2060,7 @@ resume_proof quotientPrimitiveReach := by
   cases familyKind
   case Axiom | Definition | Opaque | Constructor | Recursor | Quot =>
     exact rejectEqKind_run { s with t := t₁ } eqRun
-  rename_i params fields ctors _ _ nested all _ _
+  rename_i params fields ctors _ nested all _ _ _ _ _ _ _
 
 finish_proof quotientPrimitiveReach := by
   dsimp only at eqRun ⊢
@@ -2186,8 +2252,8 @@ private theorem quotientPrimitiveAt_sound {owner : Option InputId} {q : Cursor p
 
 private theorem nameBasesOK_of_phys {s : parse.Input} {rows : U32 → Option env.Decl}
     (phys : RepPhysFailed s rows) : NameBasesOK s.env := by
-  have internNone := phys.unpacked.2.2.2.2.2.2.2.2.2.2.2.2.1
-  have mapNone := phys.unpacked.2.2.2.2.2.2.2.2.2.2.2.1
+  have internNone := phys.unpacked.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+  have mapNone := phys.unpacked.2.2.2.2.2.2.2.2.2.2.2.2.1
   refine ⟨phys.keys.tables.1.base, phys.keys.tables.2.1.base, ?_, ?_⟩
   · intro fm flat
     rw [internNone] at flat
@@ -2327,14 +2393,14 @@ theorem quotient_name_cell_src {a : verified_arena.Arena (alloc.sync.Arc Str)} {
     {owner : Option InputId} {q rest : Cursor pureSignature} {v : alloc.sync.Arc Str}
     (base : FlatBaseOK alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord a.base)
     (legal : AllReplies (LegalReply pureClosures owner) q)
-    (run : (Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i1832015985.LeapRefinement.Host.Twin.Bodies.L000_9
+    (run : (Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i1832015985.LeapRefinement.Host.Twin.Bodies.L000_6
         a i).eval
-      (Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i1832015985.LeapRefinement.Host.Twin.Bodies.L000_9
+      (Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i1832015985.LeapRefinement.Host.Twin.Bodies.L000_6
         a i).entry q = .ok (v, rest)) :
     verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
       alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord a i = .ok v := by
   unfold verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-  rw [Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i1832015985.LeapRefinement.Host.Twin.Bodies.L000_9.eq_body] at run
+  rw [Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i1832015985.LeapRefinement.Host.Twin.Bodies.L000_6.eq_body] at run
   exact Leap.Host.Accessors.arena_get_transfer .ArcStr base legal run
 
 private theorem quotientDeclBind {α : Type} {L : Cursor pureSignature → Prop} {x : Result α}
@@ -2624,7 +2690,7 @@ finish_proof quotientDeclareReplay := by
   cases eqVisible with
   | Err err => declare_return
   | Ok eqShown =>
-  have declsNone := rep₅.2.2.1.core.unpacked.2.2.2.2.2.2.2.2.2.2.2.2.2
+  have declsNone := rep₅.2.2.1.core.unpacked.2.2.2.2.2.2.2.2.2.2.2.2.2.2
   have decls₅ : ∀ fm, (alloc.sync.Arc.deref ev₅.decls).flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries := by
     intro fm flat
@@ -2733,7 +2799,7 @@ finish_proof quotientDeclareReplay := by
   | Ok validOk =>
   have unpacked₅ := rep₅.2.2.1.core.unpacked
   exact quotient_insert_src rep₅.2.2.1.core.keys.tables.1
-    unpacked₅.2.2.2.2.2.2.2.2.2.2.2.2.2 unpacked₅.2.2.2.2.2.2.2.2.2.2.2.1 rep₅.2.2.2.2.1.views.current
+    unpacked₅.2.2.2.2.2.2.2.2.2.2.2.2.2.2 unpacked₅.2.2.2.2.2.2.2.2.2.2.2.2.1 rep₅.2.2.2.2.1.views.current
     legal₁₂ run
 
 private theorem quotient_kind_tags {qk : declaration.QuotientKind} {spelling : Str} {tag : String}

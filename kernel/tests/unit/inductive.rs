@@ -14,7 +14,7 @@ mod tests {
         assert!(error.contains(message), "{error}");
     }
 
-    const META: &str = r#"{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"5045d0056413266e57c625dcd7c365b10e377c52","version":"4.34.1"}}}"#;
+    const META: &str = r#"{"meta":{"format":{"version":"3.2.0"}}}"#;
 
     /// The level `l` of `input` as a tree of parameter names, for comparing levels across interning orders.
     fn shape(input: &Input, l: Level) -> String {
@@ -52,7 +52,7 @@ mod tests {
             r#"{"ie":14,"forallE":{"name":10,"type":5,"body":13,"binderInfo":"implicit"}}"#,
             r#"{"ie":15,"lam":{"name":12,"type":8,"body":10,"binderInfo":"default"}}"#,
             r#"{"ie":16,"lam":{"name":10,"type":5,"body":15,"binderInfo":"implicit"}}"#,
-            r#"{"inductive":{"ctors":[{"cidx":0,"induct":4,"isUnsafe":false,"levelParams":[5,6],"name":7,"numFields":0,"numParams":0,"type":3}],"recs":[{"all":[4],"isUnsafe":false,"k":false,"levelParams":[9,5,6],"name":8,"numIndices":0,"numMinors":1,"numMotives":1,"numParams":0,"rules":[{"ctor":7,"nfields":0,"rhs":16}],"type":14}],"types":[{"all":[4],"ctors":[7],"isRec":false,"isReflexive":false,"isUnsafe":false,"levelParams":[5,6],"name":4,"numIndices":0,"numNested":0,"numParams":0,"type":2}]}}"#,
+            r#"{"inductive":{"ctors":[{"cidx":0,"induct":4,"isUnsafe":false,"levelParams":[5,6],"name":7,"numFields":0,"numParams":0,"type":3}],"recs":[{"all":[4],"isUnsafe":false,"k":false,"levelParams":[9,5,6],"name":8,"numIndices":0,"numMinors":1,"numMotives":1,"numParams":0,"rules":[{"ctor":7,"nfields":0,"rhs":16}],"type":14}],"types":[{"all":[4],"ctors":[7],"isRec":false,"isUnsafe":false,"isImpredicative":false,"isK":false,"hasProjections":true,"hasEta":true,"hasLargeElim":true,"levelParams":[5,6],"name":4,"numIndices":0,"numNested":0,"numParams":0,"type":2}]}}"#,
             r#"{"il":8,"succ":0}"#,
         ].join("\n") + "\n";
         let mut input = Input::new(NonZeroUsize::MIN);
@@ -85,7 +85,7 @@ mod tests {
             r#"{"ie":20,"forallE":{"name":5,"type":1,"body":19,"binderInfo":"default"}}"#,
             r#"{"ie":21,"forallE":{"name":4,"type":0,"body":20,"binderInfo":"default"}}"#,
             r#"{"ie":22,"forallE":{"name":8,"type":13,"body":21,"binderInfo":"implicit"}}"#,
-            r#"{"inductive":{"ctors":[],"recs":[{"all":[1],"isUnsafe":false,"k":false,"levelParams":[7,2,3],"name":6,"numIndices":2,"numMinors":0,"numMotives":1,"numParams":0,"rules":[],"type":22}],"types":[{"all":[1],"ctors":[],"isRec":false,"isReflexive":false,"isUnsafe":false,"levelParams":[2,3],"name":1,"numIndices":2,"numNested":0,"numParams":0,"type":4}]}}"#,
+            r#"{"inductive":{"ctors":[],"recs":[{"all":[1],"isUnsafe":false,"k":false,"levelParams":[7,2,3],"name":6,"numIndices":2,"numMinors":0,"numMotives":1,"numParams":0,"rules":[],"type":22}],"types":[{"all":[1],"ctors":[],"isRec":false,"isUnsafe":false,"isImpredicative":false,"isK":false,"hasProjections":false,"hasEta":false,"hasLargeElim":true,"levelParams":[2,3],"name":1,"numIndices":2,"numNested":0,"numParams":0,"type":4}]}}"#,
             r#"{"il":4,"succ":0}"#,
         ].join("\n") + "\n";
         let mut input = Input::new(NonZeroUsize::MIN);
@@ -111,8 +111,12 @@ mod tests {
             ctors: vec![],
             nested: 0,
             recursive: false,
-            reflexive: false,
             all: vec![name],
+            is_impredicative: false,
+            is_k: false,
+            has_projections: false,
+            has_eta: false,
+            has_large_elim: true,
         }];
 
         let error = declare_checked_inductives(&mut input, &inds, &[], &[name], false, u32::MAX, &[0])
@@ -154,8 +158,8 @@ mod tests {
                 signature: signature(family, alias_ref),
                 indices: 1,
                 constructors: vec![],
-                unsafe_: false,
-            }],
+                unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         })).unwrap();
         input.flush().unwrap();
         let rec = input.env.str_name(family, "rec");
@@ -189,8 +193,8 @@ mod tests {
                     fields: 1,
                     unsafe_,
                 }],
-                unsafe_,
-            }],
+                unsafe_, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         }
     }
 
@@ -376,7 +380,7 @@ mod tests {
     /// `N : Type` with `z : N` and `s : N → N`, and an `N.rec` record of
     /// the wrong universe arity: the block fails after its recursor is
     /// generated, which keeps the generated terms.
-    const NAT_LIKE: &str = r#"{"meta":{"format":{"version":"3.1.0"}}}
+    const NAT_LIKE: &str = r#"{"meta":{"format":{"version":"3.2.0"}}}
 {"in":1,"str":{"pre":0,"str":"N"}}
 {"in":2,"str":{"pre":1,"str":"z"}}
 {"in":3,"str":{"pre":1,"str":"s"}}
@@ -385,7 +389,7 @@ mod tests {
 {"ie":1,"const":{"name":1,"us":[]}}
 {"in":4,"str":{"pre":1,"str":"rec"}}
 {"ie":2,"forallE":{"name":0,"type":1,"body":1,"binderInfo":"default"}}
-{"inductive":{"types":[{"name":1,"levelParams":[],"type":0,"numParams":0,"numIndices":0,"all":[1],"ctors":[2,3],"numNested":0,"isRec":true,"isUnsafe":false,"isReflexive":false}],"ctors":[{"name":2,"levelParams":[],"type":1,"induct":1,"cidx":0,"numParams":0,"numFields":0,"isUnsafe":false},{"name":3,"levelParams":[],"type":2,"induct":1,"cidx":1,"numParams":0,"numFields":1,"isUnsafe":false}],"recs":[{"name":4,"levelParams":[],"type":0,"numParams":0,"numIndices":0,"numMotives":1,"numMinors":2,"all":[1],"k":false,"rules":[],"isUnsafe":false}]}}
+{"inductive":{"types":[{"name":1,"levelParams":[],"type":0,"numParams":0,"numIndices":0,"all":[1],"ctors":[2,3],"numNested":0,"isRec":true,"isUnsafe":false,"isImpredicative":false,"isK":false,"hasProjections":false,"hasEta":false,"hasLargeElim":true}],"ctors":[{"name":2,"levelParams":[],"type":1,"induct":1,"cidx":0,"numParams":0,"numFields":0,"isUnsafe":false},{"name":3,"levelParams":[],"type":2,"induct":1,"cidx":1,"numParams":0,"numFields":1,"isUnsafe":false}],"recs":[{"name":4,"levelParams":[],"type":0,"numParams":0,"numIndices":0,"numMotives":1,"numMinors":2,"all":[1],"k":false,"rules":[],"isUnsafe":false}]}}
 "#;
 
     #[test]
@@ -467,7 +471,7 @@ mod tests {
     }
 
     /// A definition by `N.rec`, which the stream's `N` package leaves out.
-    const OMITTED_RECURSOR: &str = r#"{"meta":{"format":{"version":"3.1.0"}}}
+    const OMITTED_RECURSOR: &str = r#"{"meta":{"format":{"version":"3.2.0"}}}
 {"in":1,"str":{"pre":0,"str":"N"}}
 {"in":2,"str":{"pre":1,"str":"z"}}
 {"in":3,"str":{"pre":1,"str":"s"}}
@@ -475,7 +479,7 @@ mod tests {
 {"ie":0,"sort":1}
 {"ie":1,"const":{"name":1,"us":[]}}
 {"ie":2,"forallE":{"name":0,"type":1,"body":1,"binderInfo":"default"}}
-{"inductive":{"types":[{"name":1,"levelParams":[],"type":0,"numParams":0,"numIndices":0,"all":[1],"ctors":[2,3],"numNested":0,"isRec":true,"isUnsafe":false,"isReflexive":false}],"ctors":[{"name":2,"levelParams":[],"type":1,"induct":1,"cidx":0,"numParams":0,"numFields":0,"isUnsafe":false},{"name":3,"levelParams":[],"type":2,"induct":1,"cidx":1,"numParams":0,"numFields":1,"isUnsafe":false}],"recs":[]}}
+{"inductive":{"types":[{"name":1,"levelParams":[],"type":0,"numParams":0,"numIndices":0,"all":[1],"ctors":[2,3],"numNested":0,"isRec":true,"isUnsafe":false,"isImpredicative":false,"isK":false,"hasProjections":false,"hasEta":false,"hasLargeElim":true}],"ctors":[{"name":2,"levelParams":[],"type":1,"induct":1,"cidx":0,"numParams":0,"numFields":0,"isUnsafe":false},{"name":3,"levelParams":[],"type":2,"induct":1,"cidx":1,"numParams":0,"numFields":1,"isUnsafe":false}],"recs":[]}}
 {"in":4,"str":{"pre":1,"str":"rec"}}
 {"in":5,"str":{"pre":0,"str":"f"}}
 {"il":2,"succ":1}
@@ -581,8 +585,12 @@ mod tests {
             ctors: vec![input.env.name_map()["N.z"], input.env.name_map()["N.s"]],
             nested: 0,
             recursive: true,
-            reflexive: false,
             all: vec![n],
+            is_impredicative: false,
+            is_k: false,
+            has_projections: false,
+            has_eta: false,
+            has_large_elim: true,
         }
     }
 
@@ -660,8 +668,8 @@ mod tests {
                     signature: Signature { name: n, params: vec![], ty: self.type_ },
                     indices: 0,
                     constructors: vec![Constructor { signature: Signature { name: mk, params: vec![], ty }, fields: fields.len() as u32, unsafe_: false }],
-                    unsafe_: false,
-                }],
+                    unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
             };
             self.input.declare(Declaration::Inductive(block)).and_then(|()| self.input.flush())?;
             let rec = self.input.env.str_name(n, "rec");
@@ -752,8 +760,8 @@ mod tests {
                 signature: Signature { name: b, params: vec![], ty: w.type_ },
                 indices: 0,
                 constructors: [bt, bf].map(|name| Constructor { signature: Signature { name, params: vec![], ty: bty }, fields: 0, unsafe_: false }).to_vec(),
-                unsafe_: false,
-            }],
+                unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         };
         w.input.declare(Declaration::Inductive(block)).unwrap();
         w.input.flush().unwrap();
@@ -840,8 +848,12 @@ mod tests {
                     ctors: vec![],
                     nested: 0,
                     recursive: false,
-                    reflexive: false,
                     all: vec![nm],
+                    is_impredicative: true,
+                    is_k: false,
+                    has_projections: false,
+                    has_eta: false,
+                    has_large_elim: true,
                 };
                 let family = input.t.constant(nm, &[]);
                 let field = input.t.node(Node::Pi(literal, prop));
@@ -892,8 +904,8 @@ mod tests {
                     signature: Signature { name: c, params: vec![u], ty },
                     indices: 1,
                     constructors: vec![],
-                    unsafe_: false,
-                }],
+                    unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
             })).unwrap();
             let mut container = input.env.get(c).unwrap().clone();
             let Kind::Inductive { index, .. } = &mut container.kind else {
@@ -924,8 +936,8 @@ mod tests {
                         fields: 1,
                         unsafe_: false,
                     }],
-                    unsafe_: false,
-                }],
+                    unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
             }));
             if corrupt {
                 let error = checked.unwrap_err().to_string();
@@ -970,8 +982,8 @@ mod tests {
                 signature: Signature { name: l, params: vec![], ty: former },
                 indices: 0,
                 constructors,
-                unsafe_: false,
-            }],
+                unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         })).unwrap();
         // Tree : Type with node : L Tree → Tree is accepted.
         let tree = input.env.name("Tree");
@@ -985,8 +997,8 @@ mod tests {
                 signature: Signature { name: tree, params: vec![], ty },
                 indices: 0,
                 constructors,
-                unsafe_: false,
-            }],
+                unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         })).unwrap();
         assert!(input.env.name_map().contains_key("Tree.rec_1"));
         // The restored check accepts the nested field that positivity rejects,
@@ -999,8 +1011,12 @@ mod tests {
             ctors: vec![node_name],
             nested: 0,
             recursive: false,
-            reflexive: false,
             all: vec![tree],
+            is_impredicative: false,
+            is_k: false,
+            has_projections: false,
+            has_eta: false,
+            has_large_elim: true,
         };
         let big = input.t.node(Node::Pi(ty, tc));
         let original = |ty| Ctor {
@@ -1013,7 +1029,7 @@ mod tests {
         let mut ck = Checker::new(crate::limits::Config::DEFAULT, std::mem::take(&mut input.t), &input.env, &crate::synthetic::Context::LIVE, Store::default(), vec![]);
         let inds = [ind];
         let check = |ck: &mut Checker<'_>, ty, fields| {
-            check_ctors(ck, &[original(ty)], &inds, &[], &[], one, &[tree], fields).map(|_| ())
+            check_ctors(ck, &[original(ty)], &inds, &[], &[], one, false, fields).map(|_| ())
         };
         let error = check(&mut ck, node, Fields::Positive).unwrap_err().to_string();
         assert!(error.contains("non valid occurrence of the datatypes being declared"), "{error}");
@@ -1050,8 +1066,8 @@ mod tests {
                     fields: 1,
                     unsafe_: false,
                 }],
-                unsafe_: false,
-            }],
+                unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         };
         input.declare(Declaration::Inductive(block)).unwrap();
         input.flush().unwrap();
@@ -1078,8 +1094,8 @@ mod tests {
                     fields: 2,
                     unsafe_: false,
                 }],
-                unsafe_: false,
-            }],
+                unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         };
         input.declare(Declaration::Inductive(block)).unwrap();
         input.flush().unwrap();
@@ -1169,8 +1185,8 @@ mod tests {
                     fields: 0,
                     unsafe_: false,
                 }],
-                unsafe_: false,
-            }],
+                unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         };
         let error = input.declare(Declaration::Inductive(block)).unwrap_err().to_string();
         assert!(error.contains("partially present inductive block"), "{error}");
@@ -1194,10 +1210,14 @@ mod tests {
                     all: vec![u],
                     ctors: vec![u_mk],
                     recursive: false,
-                    reflexive: false,
                     nested: 0,
                     result: 0,
                     index: 0,
+                    is_impredicative: false,
+                    is_k: true,
+                    has_projections: false,
+                    has_eta: false,
+                    has_large_elim: true,
                 },
                 unsafe_: false,
                 partial: false,
@@ -1209,7 +1229,11 @@ mod tests {
             ctors: vec![u_mk],
             nested: 0,
             recursive: false,
-            reflexive: false,
+            is_impredicative: false,
+            is_k: true,
+            has_projections: false,
+            has_eta: false,
+            has_large_elim: true,
         }];
         let ctors = vec![Ctor {
             d: Decl {
@@ -1267,6 +1291,11 @@ mod tests {
                         unsafe_: false,
                     }],
                     unsafe_: false,
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: true,
+                    has_eta: true,
+                    has_large_elim: true,
                 }],
             };
             input.declare(Declaration::Inductive(block)).unwrap();
@@ -1389,8 +1418,8 @@ mod group_order_tests {
                         fields: nf,
                         unsafe_: false,
                     }],
-                    unsafe_: false,
-                }],
+                    unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
             }
         }
         /// Declare the block, returning its nested count.
@@ -1424,8 +1453,12 @@ mod group_order_tests {
                 ctors: ctor_names,
                 nested: 0,
                 recursive: false,
-                reflexive: false,
                 all: vec![name],
+                is_impredicative: false,
+                is_k: false,
+                has_projections: false,
+                has_eta: false,
+                has_large_elim: true,
             };
             let c = i.constructors.into_iter().next().unwrap();
             let ctor = Ctor {
@@ -1546,8 +1579,8 @@ mod group_order_tests {
                     signature: Signature { name: nn, params: ps.clone(), ty: ity },
                     indices: 0,
                     constructors: vec![Constructor { signature: Signature { name: mk, params: ps, ty: cty }, fields: 1, unsafe_: false }],
-                    unsafe_: false,
-                }],
+                    unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
             }))
             .and_then(|()| input.flush())
             .unwrap();
@@ -1575,8 +1608,8 @@ mod group_order_tests {
                     signature: Signature { name: tn, params: ps.clone(), ty },
                     indices: 0,
                     constructors: vec![Constructor { signature: Signature { name: mk, params: ps, ty: cty }, fields: fs.len() as u32, unsafe_: false }],
-                    unsafe_: false,
-                }],
+                    unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
             }))
             .and_then(|()| input.flush())
             .unwrap();
@@ -1656,8 +1689,8 @@ mod group_order_tests {
                     signature: Signature { name: dn, params: vec![un], ty: ity },
                     indices: 0,
                     constructors: vec![Constructor { signature: Signature { name: dmk, params: vec![un], ty: cty }, fields: 2, unsafe_: false }],
-                    unsafe_: false,
-                }],
+                    unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
             }))
             .and_then(|()| input.flush())
             .unwrap();
@@ -1780,6 +1813,11 @@ mod group_order_tests {
                         Constructor { signature: Signature { name: cons, params: vec![], ty: cons_ty }, fields: 2, unsafe_: false },
                     ],
                     unsafe_: false,
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: false,
+                    has_eta: false,
+                    has_large_elim: false,
                 }],
             }))
             .and_then(|()| input.flush())
@@ -1818,6 +1856,11 @@ mod group_order_tests {
                         Constructor { signature: Signature { name: node, params: vec![], ty: node_ty }, fields: 2, unsafe_: false },
                     ],
                     unsafe_: false,
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: false,
+                    has_eta: false,
+                    has_large_elim: false,
                 }],
             }))
             .and_then(|()| input.flush())
@@ -1853,6 +1896,11 @@ mod group_order_tests {
                         unsafe_: false,
                     }],
                     unsafe_: false,
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: false,
+                    has_eta: false,
+                    has_large_elim: false,
                 }],
             }))
             .and_then(|()| input.flush())
@@ -1885,6 +1933,11 @@ mod group_order_tests {
                         unsafe_: false,
                     }],
                     unsafe_: false,
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: false,
+                    has_eta: false,
+                    has_large_elim: false,
                 }],
             }))
             .and_then(|()| input.flush())
@@ -1931,6 +1984,11 @@ mod group_order_tests {
                         unsafe_: false,
                     }],
                     unsafe_: false,
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: false,
+                    has_eta: false,
+                    has_large_elim: false,
                 }],
             }))
             .and_then(|()| input.flush())
@@ -1969,8 +2027,8 @@ mod group_order_tests {
                         fields: 1,
                         unsafe_: false,
                     }],
-                    unsafe_: false,
-                }],
+                    unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
             }))
             .and_then(|()| input.flush())
             .unwrap();
@@ -1998,8 +2056,8 @@ mod group_order_tests {
                         fields: 2,
                         unsafe_: false,
                     }],
-                    unsafe_: false,
-                }],
+                    unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
             }))
             .and_then(|()| input.flush())
             .unwrap();
@@ -2027,8 +2085,12 @@ mod group_order_tests {
                 ctors: vec![t_mk],
                 nested: nested_flag,
                 recursive: false,
-                reflexive: false,
                 all: vec![t_n],
+                is_impredicative: false,
+                is_k: false,
+                has_projections: false,
+                has_eta: false,
+                has_large_elim: true,
             };
             let ctor = Ctor {
                 d: Decl {
@@ -2136,8 +2198,8 @@ mod group_order_tests {
                         fields: 1,
                         unsafe_: false,
                     }],
-                    unsafe_: false,
-                }],
+                    unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
             }))
             .and_then(|()| input.flush())
             .unwrap();
@@ -2149,8 +2211,12 @@ mod group_order_tests {
             ctors: vec![d_mk],
             nested: 0,
             recursive: false,
-            reflexive: false,
             all: vec![d_n],
+            is_impredicative: false,
+            is_k: false,
+            has_projections: false,
+            has_eta: false,
+            has_large_elim: true,
         };
         let ctor = Ctor {
             d: input.env.get(d_mk).unwrap().clone(),
@@ -2189,5 +2255,330 @@ mod group_order_tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("Outside") && err.contains("outside its block dependency closure"), "{err}");
+    }
+
+    /// Direct helper test for partial temporary-axiom insertion failure inside `with_restored_decls`:
+    /// with an active nonempty write log (`log_writes()` containing `PreAx`), former 0 is a tracked
+    /// spelling (`And`) and former 1 collides with an existing declaration (`Existing`).
+    /// The error captures the partially inserted temporary former in `provisional_constants()`,
+    /// while `with_restored_decls` restores `decls`, truncates the active write log back to the exact
+    /// surviving prefix `[PreAx]`, and refreshes the spelling `context`.
+    #[test]
+    fn partial_temp_axiom_insertion_restores_decls_writes_context_and_captures_provisional() {
+        let mut input = Input::new(NonZeroUsize::MIN);
+        let prop = input.t.node(Node::Sort(0));
+        let existing = input.env.name("Existing");
+        input
+            .declare(Declaration::Axiom {
+                signature: Signature { name: existing, params: vec![], ty: prop },
+                unsafe_: false,
+            })
+            .unwrap();
+        input.flush().unwrap();
+
+        // Start an active write log and record a surviving prefix entry before the partial failure.
+        input.env.log_writes();
+        let pre_ax = input.env.name("PreAx");
+        input
+            .declare(Declaration::Axiom {
+                signature: Signature { name: pre_ax, params: vec![], ty: prop },
+                unsafe_: false,
+            })
+            .unwrap();
+        input.flush().unwrap();
+
+        let and_name = input.env.name("And");
+        assert_eq!(input.context().get("And"), None);
+        let before_decls_len = input.env.decls().len();
+        assert_eq!(input.env.written_len(), Some(1), "write log must be active and nonempty");
+
+        let mk_ind = |name: Name| Ind {
+            d: Decl {
+                name,
+                params: vec![],
+                ty: prop,
+                kind: Kind::Axiom,
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            },
+            params: 0,
+            indices: 0,
+            ctors: vec![],
+            nested: 0,
+            recursive: false,
+            all: vec![and_name, existing],
+            is_impredicative: false,
+            is_k: false,
+            has_projections: false,
+            has_eta: false,
+            has_large_elim: false,
+        };
+        let inds = [mk_ind(and_name), mk_ind(existing)];
+
+        let err = input
+            .with_restored_decls(|input| {
+                declare_inductive_formers_as_axioms(input, &inds)
+                    .map_err(|error| generation_error(input, &inds, &[], &[], error))
+            })
+            .unwrap_err();
+
+        assert!(err.to_string().contains("duplicate declaration Existing"), "{err}");
+        let provisional = err.provisional_constants();
+        let names: Vec<_> = provisional.iter().map(|d| d.name).collect();
+        assert_eq!(names, vec![and_name, existing]);
+        assert!(input.env.decls().get(&and_name).is_none(), "temporary spelling former must be rolled back");
+        assert_eq!(input.env.decls().len(), before_decls_len);
+        assert_eq!(input.env.written_len(), Some(1), "active write log must truncate back to surviving prefix");
+        assert_eq!(input.env.take_writes(), vec![pre_ax], "surviving write-log prefix must be exact");
+        assert_eq!(input.context().get("And"), None, "spelling context must be restored after rollback");
+    }
+
+    /// Post-install control: after `generate_inner` succeeds on non-spelling `Foo`, `context.generation`
+    /// is unchanged and reusing the returned `checks` store sees `Foo` as `Class::Inductive` (not the
+    /// temporary `Kind::Axiom`).
+    #[test]
+    fn non_spelling_foo_temp_axiom_reset_clears_same_generation_package_store() {
+        let mut input = Input::new(NonZeroUsize::MIN);
+        let one = input.t.succ(0);
+        let type0 = input.t.node(Node::Sort(one));
+        let foo = input.env.name("Foo");
+        let foo_mk = input.env.str_name(foo, "mk");
+        let foo_rec = input.env.str_name(foo, "rec");
+        let foo_c = input.t.constant(foo, &[]);
+        let b0 = input.t.node(Node::Bound(0));
+        let b1 = input.t.node(Node::Bound(1));
+
+        let ind = Ind {
+            d: Decl {
+                name: foo,
+                params: vec![],
+                ty: type0,
+                kind: Kind::Axiom,
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            },
+            params: 0,
+            indices: 0,
+            ctors: vec![foo_mk],
+            nested: 0,
+            recursive: false,
+            all: vec![foo],
+            is_impredicative: false,
+            is_k: false,
+            has_projections: true,
+            has_eta: true,
+            has_large_elim: true,
+        };
+        let ctor = Ctor {
+            d: Decl {
+                name: foo_mk,
+                params: vec![],
+                ty: foo_c,
+                kind: Kind::Axiom,
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            },
+            induct: foo,
+            index: 0,
+            params: 0,
+            fields: 0,
+        };
+        let gen_before = input.context().generation;
+        let mut checks = Store::default();
+        let (_recs, _recursive, _result, _index_levels) = generate_inner(
+            &mut input,
+            crate::limits::Config::DEFAULT,
+            &mut checks,
+            &[ind],
+            &[ctor],
+            &[foo_rec],
+        )
+        .unwrap();
+        let gen_after = input.context().generation;
+        assert_eq!(gen_before, gen_after, "non-spelling Foo must leave context.generation unchanged");
+
+        // Reuse the EXACT SAME `checks` store returned by `generate_inner` (same generation).
+        let lhs_inner = input.t.node(Node::Lam(foo_c, b1));
+        let lhs = input.t.node(Node::Lam(foo_c, lhs_inner));
+        let rhs_inner = input.t.node(Node::Lam(foo_c, b0));
+        let rhs = input.t.node(Node::Lam(foo_c, rhs_inner));
+        let context = input.context();
+        let store = input.stage_store(&mut checks, &context);
+        let mut ck = Checker::new(
+            crate::limits::Config::DEFAULT,
+            std::mem::take(&mut input.t),
+            &input.env,
+            &context,
+            store,
+            vec![],
+        );
+        assert!(
+            ck.defeq(lhs, rhs).unwrap(),
+            "same-generation store after generate_inner must see Foo as Class::Inductive"
+        );
+        (input.t, _) = ck.into_parts();
+    }
+
+    /// Boundary control directly sensitive to the reset right after `with_restored_decls`
+    /// (before `install_rules` runs): drive `generate_inner` on non-spelling `Foo` with
+    /// `Foo.mk : ((fun (_ : Type) => Prop) Foo) → Foo` and deliberately wrong `ctor.fields = 0`
+    /// (actual fields = 1) so `check_ctors` evaluates temporary `Foo` (`Kind::Axiom`) in `checks`
+    /// and then fails at `"constructor metadata mismatch"`.
+    /// On return (before `install_rules`), `context.generation` is unchanged, temporary `Foo` is
+    /// rolled back from `input.env.decls()`, `provisional_constants()` retains `[Foo]`, and
+    /// `checks.live_size()` equals `Store::default().live_size()`.
+    #[test]
+    fn temp_axiom_boundary_resets_same_generation_store_before_install_rules() {
+        let mut input = Input::new(NonZeroUsize::MIN);
+        let one = input.t.succ(0);
+        let prop = input.t.node(Node::Sort(0));
+        let type0 = input.t.node(Node::Sort(one));
+        let foo = input.env.name("Foo");
+        let foo_mk = input.env.str_name(foo, "mk");
+        let foo_rec = input.env.str_name(foo, "rec");
+        let foo_c = input.t.constant(foo, &[]);
+        // Field type `((fun (_ : Type) => Prop) Foo)` reduces to `Prop : Type 0` while evaluating
+        // temporary axiom `Foo` directly into `checks`.
+        let const_prop = input.t.node(Node::Lam(type0, prop));
+        let field_ty = input.t.node(Node::App(const_prop, foo_c));
+        let ctor_ty = input.t.node(Node::Pi(field_ty, foo_c));
+
+        let ind = Ind {
+            d: Decl {
+                name: foo,
+                params: vec![],
+                ty: type0,
+                kind: Kind::Axiom,
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            },
+            params: 0,
+            indices: 0,
+            ctors: vec![foo_mk],
+            nested: 0,
+            recursive: false,
+            all: vec![foo],
+            is_impredicative: false,
+            is_k: false,
+            has_projections: false,
+            has_eta: false,
+            has_large_elim: true,
+        };
+        let bad_ctor = Ctor {
+            d: Decl {
+                name: foo_mk,
+                params: vec![],
+                ty: ctor_ty,
+                kind: Kind::Axiom,
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            },
+            induct: foo,
+            index: 0,
+            params: 0,
+            // Deliberately wrong: `ctor_ty` has 1 field, so `check_ctors` evaluates temporary
+            // axiom `Foo` in `checks` and then rejects with `"constructor metadata mismatch"`,
+            // returning before `install_rules`.
+            fields: 0,
+        };
+        let gen_before = input.context().generation;
+        let mut checks = Store::default();
+        let err = generate_inner(
+            &mut input,
+            crate::limits::Config::DEFAULT,
+            &mut checks,
+            &[ind],
+            &[bad_ctor],
+            &[foo_rec],
+        )
+        .unwrap_err();
+        let gen_after = input.context().generation;
+        assert_eq!(gen_before, gen_after, "non-spelling Foo must leave context.generation unchanged");
+        assert!(
+            input.env.decls().get(&foo).is_none(),
+            "temporary axiom Foo must be removed on constructor metadata failure"
+        );
+        assert!(
+            err.to_string().contains("constructor metadata mismatch"),
+            "unexpected error: {err}"
+        );
+        let prov_names: Vec<_> = err.provisional_constants().iter().map(|c| c.name).collect();
+        assert_eq!(
+            prov_names,
+            vec![foo],
+            "provisional_constants must preserve temporary Foo former"
+        );
+        assert_eq!(
+            checks.live_size(),
+            Store::default().live_size(),
+            "checks must be reset right after with_restored_decls before returning Err"
+        );
+    }
+
+    /// Direct helper controls for block-wide `check_eta_certified_shape`:
+    /// - disabled sibling with a recursive field tag (`Some`) when another member has `has_eta = true` -> Err;
+    /// - nonzero `nested` count without any recursive tags when a member has `has_eta = true` -> Err (distinct error);
+    /// - flat mixed-eta block (`nested == 0`, all `None`) -> Ok;
+    /// - no member has `has_eta` (even with `nested != 0` and `Some` tags) -> Ok.
+    #[test]
+    fn check_eta_certified_shape_enforces_block_wide_flat_nonrecursion() {
+        let mut input = Input::new(NonZeroUsize::MIN);
+        let one = input.t.succ(0);
+        let type0 = input.t.node(Node::Sort(one));
+        let a = input.env.name("A");
+        let b = input.env.name("B");
+        let mk_ind = |name: Name, has_eta: bool, nested: usize| Ind {
+            d: Decl {
+                name,
+                params: vec![],
+                ty: type0,
+                kind: Kind::Axiom,
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            },
+            params: 0,
+            indices: 0,
+            ctors: vec![],
+            nested,
+            recursive: false,
+            all: vec![a, b],
+            is_impredicative: false,
+            is_k: false,
+            has_projections: has_eta,
+            has_eta,
+            has_large_elim: true,
+        };
+
+        // 1. Disabled sibling `B` (`has_eta = false`) has a recursive field tag while `A` has `has_eta = true`.
+        let mixed_flat = [mk_ind(a, true, 0), mk_ind(b, false, 0)];
+        let sibling_rec = vec![vec![None], vec![Some((type0, 0))]];
+        let err_rec = check_eta_certified_shape(&mixed_flat, &sibling_rec).unwrap_err().to_string();
+        assert!(
+            err_rec.contains("recursive constructor field shape"),
+            "disabled sibling recursive tag must fail: {err_rec}"
+        );
+
+        // 2. Nonzero `nested` count without any recursive tags when a member has `has_eta = true`.
+        let nested_mixed = [mk_ind(a, true, 1), mk_ind(b, false, 1)];
+        let all_none = vec![vec![None], vec![None]];
+        let err_nested = check_eta_certified_shape(&nested_mixed, &all_none).unwrap_err().to_string();
+        assert!(
+            err_nested.contains("nested inductive block"),
+            "nonzero nested count with eta must fail with distinct error: {err_nested}"
+        );
+        assert_ne!(err_rec, err_nested);
+
+        // 3. Flat mixed-eta block (`nested == 0`, all `None`) succeeds.
+        check_eta_certified_shape(&mixed_flat, &all_none).unwrap();
+
+        // 4. No member has `has_eta`: succeeds even with `nested != 0` and recursive `Some` tags.
+        let no_eta = [mk_ind(a, false, 2), mk_ind(b, false, 2)];
+        check_eta_certified_shape(&no_eta, &sibling_rec).unwrap();
     }
 }

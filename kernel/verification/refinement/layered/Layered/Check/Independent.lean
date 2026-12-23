@@ -41,7 +41,7 @@ theorem freeIn_lt {i : U32} : ∀ {raw : RawTerm}, FreeIn i raw → i.val < raw.
     · have := freeIn_lt h; omega
     · have := freeIn_lt h; omega
   | .proj _ _ s, h => by simp only [FreeIn] at h; simpa [RawTerm.freeBound] using freeIn_lt h
-  | .bound _, h | .sort _, h | .const _ _, h | .natLit _, h | .strLit _, h => by simp [FreeIn] at h
+  | .bound _, h | .sort _, h | .const _ _, h | .natLit _, h | .strLit _, h | .byteArrayLit _, h => by simp [FreeIn] at h
 
 /-- A node is no free local among `idxs`. -/
 def FreeClean (idxs : List U32) : expr_ast.Node → Prop
@@ -77,6 +77,7 @@ theorem indepClosed_no_free {L : verified_arena.Arena level_ast.Univ} {s : scope
   | const hc => intro _ _ _ h; simp [FreeIn] at h
   | natLit hc => intro _ _ _ h; simp [FreeIn] at h
   | strLit hc => intro _ _ _ h; simp [FreeIn] at h
+  | byteArrayLit hc => intro _ _ _ h; simp [FreeIn] at h
   | free hc =>
     intro hx i hi h
     rcases hF _ hx with ⟨m, hm, hle⟩ | ⟨n, hn, hcl, -⟩
@@ -146,7 +147,7 @@ private theorem vec_pop_spec' {v v' : alloc.vec.Vec U32} {o : Option U32}
     simp
 
 /-- The walk of `inductive::independent` keeps its invariant. A `TermStoreOK` store, not only `TermStoreWF`:
-`view_node` reads a `Const`/`Nat`/`Str` tag without decoding its payload, so only full cell decoding makes
+`view_node` reads a `Const`/`Nat`/`Str`/`ByteArray` tag without decoding its payload, so only full cell decoding makes
 every visited leaf a `termCell`. -/
 private theorem independent_loop_ok {L : verified_arena.Arena level_ast.Univ} :
     ∀ (todo : alloc.vec.Vec U32) (t : term.Terms) (e : U32) (indices : alloc.vec.Vec U32) (first : U32)
@@ -186,7 +187,7 @@ private theorem independent_loop_ok {L : verified_arena.Arena level_ast.Univ} :
   obtain ⟨m, hm, h⟩ := bind_eq_ok h
   have finish : ∀ (todo2 : alloc.vec.Vec U32)
       (seen1 : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global),
-      loop todo2 t e indices first seen1 = ok r →
+      loop todo2 t e indices first seen1 = Result.ok r →
       IndepWalkOK (termCell t.scope) (FreeAtMost t.scope first) indices.val seen1 todo2.val →
       (∀ x ∈ todo1.val, x ∈ todo2.val) → (∀ x, SetMem seen x → SetMem seen1 x) →
       (SetMem seen1 e1 ∨ FreeAtMost t.scope first e1) →
@@ -229,7 +230,7 @@ private theorem independent_loop_ok {L : verified_arena.Arena level_ast.Univ} :
     have hpr : FreeAtMost t.scope first e1 := ⟨m, hm, hle⟩
     unwind h
     refine finish _ _ h (fun x hx => ?_) (fun _ hx => hx) (fun _ hx => hx) (.inr hpr)
-    obtain ⟨n, hn, hc, hch⟩ := hold seen [] (fun _ hx => hx) (.inr hpr) x hx
+    obtain ⟨n, hn, hc, hch⟩ := hold seen List.nil (fun _ hx => hx) (.inr hpr) x hx
     exact ⟨n, hn, hc, fun c hc' => by simpa using hch c hc'⟩
   simp only [hle, ite_false, Aeneas.Std.bind_assoc] at h
   obtain ⟨⟨b, seen1⟩, hins, h⟩ := bind_eq_ok h
@@ -250,7 +251,7 @@ private theorem independent_loop_ok {L : verified_arena.Arena level_ast.Univ} :
     obtain ⟨raw, hraw⟩ := hw.decodes e1 hbnd
     obtain ⟨n, hcell⟩ := rawTermDenotes_cell hraw
     have hnode := view_node_cell hw.store.packed hw.store.extra hview hcell
-    have visit (todo2 : alloc.vec.Vec U32) (hl : loop todo2 t e indices first seen1 = ok r)
+    have visit (todo2 : alloc.vec.Vec U32) (hl : loop todo2 t e indices first seen1 = Result.ok r)
         (hv : todo2.val = todo1.val ++ nodeChildren n) (hc : FreeClean indices.val n) := by
       refine finish todo2 seen1 hl (fun x hx => ?_) (fun x hx => hv ▸ List.mem_append_left _ hx)
         hsub1 (.inl he1)
@@ -298,7 +299,7 @@ private theorem independent_loop_ok {L : verified_arena.Arena level_ast.Univ} :
       obtain ⟨_, _, us, _, _, _, rfl, _⟩ := hnode
       unwind h
       exact visit todo1 h (List.append_nil _).symm trivial
-    | Nat | Str =>
+    | Nat | Str | ByteArray =>
       obtain ⟨_, rfl⟩ := hnode
       unwind h
       exact visit todo1 h (List.append_nil _).symm trivial
@@ -311,7 +312,7 @@ private theorem independent_loop_ok {L : verified_arena.Arena level_ast.Univ} :
     simp only [hb0, Bool.false_eq_true, ↓reduceIte] at h
     unwind h
     refine finish _ _ h (fun x hx => ?_) (fun _ hx => hx) hsub1 (.inl he1)
-    obtain ⟨n, hn, hc, hch⟩ := hold seen1 [] hsub1 (.inl he1) x
+    obtain ⟨n, hn, hc, hch⟩ := hold seen1 List.nil hsub1 (.inl he1) x
       ((hmem x).mp hx |>.elim (fun h => h ▸ hin) id)
     exact ⟨n, hn, hc, fun c hc' => by simpa using hch c hc'⟩
 
@@ -329,18 +330,18 @@ private theorem fieldIndex_of {t : term.Terms} {x i : U32}
 
 open Classical in
 private noncomputable def viewFreeIndex (c : term.Terms) (x : U32) : U32 :=
-  if h : ∃ i, scope_backend.Storage.view_node c.scope x = ok (.Free i) then Classical.choose h else 0#u32
+  if h : ∃ i, scope_backend.Storage.view_node c.scope x = Result.ok (.Free i) then Classical.choose h else 0#u32
 
 private theorem viewFreeIndex_of {c : term.Terms} {x i : U32}
-    (h : scope_backend.Storage.view_node c.scope x = ok (.Free i)) : viewFreeIndex c x = i := by
-  have hex : ∃ j, scope_backend.Storage.view_node c.scope x = ok (.Free j) := ⟨i, h⟩
+    (h : scope_backend.Storage.view_node c.scope x = Result.ok (.Free i)) : viewFreeIndex c x = i := by
+  have hex : ∃ j, scope_backend.Storage.view_node c.scope x = Result.ok (.Free j) := ⟨i, h⟩
   unfold viewFreeIndex
   rw [dite_eq_left hex]
   exact scope_backend.NodeView.Free.inj (Result.ok_injective ((Classical.choose_spec hex).symm.trans h))
 
 private theorem view_node_of_free_cell {s : scope_backend.Storage} {x i : U32}
     (hpwf : ArenaWF s.packed) (h : termCell s x.val = some (.Free i)) :
-    scope_backend.Storage.view_node s x = ok (.Free i) := by
+    scope_backend.Storage.view_node s x = Result.ok (.Free i) := by
   rw [termCell_eq] at h
   cases hp : arenaCell s.packed x.val with
   | none => simp [hp] at h

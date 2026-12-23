@@ -1,9 +1,8 @@
 module
 
-public import LeapRefinement.Host.Twin.Bodies.L000_7
-public import LeapRefinement.Host.Twin.Bodies.L004_6
 public import LeapRefinement.Transfer.Twin.ScopeBackend
 public import LeapRefinement.Host.Twin.Bodies.L003_6
+public import LeapRefinement.Host.Twin.Bodies.L004_6
 
 /-! Transfer lemmas for the `quotient` sources: a returning twin run on a cursor of legal replies is the
 source equation. -/
@@ -77,6 +76,7 @@ private def singleConstantLoopMBody {F : Type}
                     MBody.lift do
                       let todo2 ← a.2.push a_4
                       ok (Sum.inr (Sum.inl (p.2.2.2.1, todo2, a_1.2))))
+                  (MBody.lift (ok (Sum.inr (Sum.inl (p.2.2.2.1, a.2, a_1.2)))))
                   (MBody.lift (ok (Sum.inr (Sum.inl (p.2.2.2.1, a.2, a_1.2)))))
                   (MBody.lift (ok (Sum.inr (Sum.inl (p.2.2.2.1, a.2, a_1.2)))))).bind fun s1 =>
                   (MBody.lift
@@ -163,7 +163,7 @@ private theorem single_constant_loop_src_aux {F : Type}
         | Pi a b1 => exact (MBody.evalWith_lift_ok inspect).1
         | Let a b1 c => exact (MBody.evalWith_lift_ok inspect).1
         | Proj _ _ a => exact (MBody.evalWith_lift_ok inspect).1
-        | Bound _ | Free _ | «Sort» _ | Nat | Str => exact (MBody.evalWith_lift_ok inspect).1
+        | Bound _ | Free _ | «Sort» _ | Nat | Str | ByteArray => exact (MBody.evalWith_lift_ok inspect).1
       · obtain ⟨stop, step, hrun⟩ := bind_lift_ok hrun
         refine (Leap.Host.Accessors.bind_ok_of (a := stop) (by cases action <;> exact step)).trans ?_
         cases stop with

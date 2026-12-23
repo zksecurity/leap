@@ -49,6 +49,7 @@ theorem RawTerm.close_of_freeBound_le {v : U32} :
   | .const _ _, _, _ => rfl
   | .natLit _, _, _ => rfl
   | .strLit _, _, _ => rfl
+  | .byteArrayLit _, _, _ => rfl
 
 private theorem free_cell_packed {s : scope_backend.Storage} {e : Nat} {var : U32}
     (h : termCell s e = some (.Free var)) :
@@ -138,11 +139,11 @@ theorem save_abstract_ok {s s' : scope_backend.Storage} {e target d r v : U32} {
   obtain ⟨c, hc, h⟩ := bind_eq_ok h
   cases Result.ok_injective h
   have hterms' : TermStoreOK L { s with abstract_cache := c } :=
-    hok.terms.congr rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    hok.terms.congr rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
   refine ⟨⟨hterms',
     ⟨hok.freeNames.sound, hok.freeNames.complete⟩, ?_, hok.substs, hok.blocks, hok.values,
-    hok.hints.of_arenas_extend hok.terms.store hterms'.store ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _⟩ le_rfl rfl rfl⟩, rfl,
-    ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _⟩⟩
+    hok.hints.of_arenas_extend hok.terms.store hterms'.store ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _, .refl _⟩ le_rfl rfl rfl⟩, rfl,
+    ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _, .refl _⟩⟩
   intro e' t' d' r' hh
   rcases cache_insert_has hc hh with ⟨rfl, rfl, rfl, rfl⟩ | hold
   · exact ⟨v, raw, ht, he, hr⟩
@@ -161,7 +162,7 @@ theorem storage_node_none {s s' : scope_backend.Storage} {node : expr_ast.Node} 
 
 /-- The packed kinds `Store::shape` reports as rigid. -/
 def LeafKind (k : scope_backend.PackedKind) : Prop :=
-  k = .Free ∨ k = .«Sort» ∨ k = .Const ∨ k = .Nat ∨ k = .Str
+  k = .Free ∨ k = .«Sort» ∨ k = .Const ∨ k = .Nat ∨ k = .Str ∨ k = .ByteArray
 
 /-- What `Store::shape` reports about the cell of `e`. -/
 def ShapeAt (s : scope_backend.Storage) (e : U32) : scope_store.Shape → Prop
@@ -190,7 +191,7 @@ theorem shape_at {s : scope_backend.Storage} {e : U32} {sh : scope_store.Shape}
     cases Result.ok_injective h
     simp only [ShapeAt, termCell_eq, hcell, Option.bind_some, packedTerm, hk, ↓reduceIte,
       Bool.false_eq_true]
-  case Free | «Sort» | Const | Nat | Str =>
+  case Free | «Sort» | Const | Nat | Str | ByteArray =>
     cases Result.ok_injective h
     exact ⟨rfl, p, hcell, by simp [LeafKind, hk]⟩
   case Let | Proj =>
@@ -224,7 +225,7 @@ theorem rigid_close {s : scope_backend.Storage} {e v : U32} {p : scope_backend.P
   cases n <;> simp only [RawOfNode] at hr
   all_goals first
     | (exfalso
-       rcases hk with hk | hk | hk | hk | hk <;> simp [packedTerm, hk, Option.bind_eq_some_iff] at hn'
+       rcases hk with hk | hk | hk | hk | hk | hk <;> simp [packedTerm, hk, Option.bind_eq_some_iff] at hn'
        done)
     | (subst hr; rfl)
     | (rename_i w

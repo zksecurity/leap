@@ -3,29 +3,24 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L023_0
 public import LeapRefinement.Host.ReadsWithin
-public import LeapRefinement.Host.Twin.Reads.L003_1
 public import LeapRefinement.Host.Twin.Reads.L005_1
-public import LeapRefinement.Host.Twin.Reads.L006_1
-public import LeapRefinement.Host.Twin.Reads.L007_0
-public import LeapRefinement.Host.Twin.Reads.L012_0
 public import LeapRefinement.Host.Twin.Reads.L017_0
 public import LeapRefinement.Host.Twin.Reads.L022_0
-public import LeapRefinement.Host.Twin.Reads.L022_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.check.Checker.checked_local
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.check.Checker.defeq
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.check.Checker.infer
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.check.Checker.infer_sort
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.check.Checker.is_prop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.check.Checker.reduce
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.check.check_typed
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.declaration.Input.mutual_definition_block
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.Nested.replace_ctors_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.Nested.restore_recursors_loop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.generate.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.generate_auxiliary.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.generate_auxiliary.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.generate_inner.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.generate_inner.closure_10.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.generate_inner.closure_11.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.generate_inner.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.generate_inner.closure_3.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.generate_inner.closure_4.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_0 Kernel.inductive.generate_inner.closure_5.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L023_0

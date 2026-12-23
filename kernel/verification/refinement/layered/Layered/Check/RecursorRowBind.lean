@@ -8,11 +8,10 @@ import Model.ProofParts
 A generated recursor row's type follows from the recursor declarations' certificates: it reads over the recursor's universe parameters as a type convertible to the public recursor head at the generic
 levels (`recrRow_build`), and every level instance follows by instantiating the levels.
 
-Every family former's type is read as a literal Π chain over the parameters and indices (`hLit`, the premise
-`FormersLiteral` of the typed admission). The minor premise group enters as `MinorsOblig`, which holds without
-constructors (`minors_nil`); for blocks with constructors it is an open premise of the admission (`RecrCtorOblig`),
-together with the computation rules. The minor premise readings of `RecursorMinor`, which are to discharge it, cover
-recursive fields with an empty argument telescope only.
+Every family former's type is read as a literal Π chain over the parameters and indices (`hLit`). The minor premise
+group enters as `MinorsOblig`, which holds without constructors (`minors_nil`); for blocks with constructors it is
+supplied as a premise together with the computation rules. The minor premise readings of `RecursorMinor`, which are to
+discharge it, cover recursive fields with an empty argument telescope only.
 -/
 
 set_option autoImplicit false
@@ -278,6 +277,7 @@ theorem exprProjTeleOK_instL {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.a
   | const hc => intro _ σ; exact .const hc
   | natLit hc => intro _ σ; exact .natLit hc
   | strLit hc => intro _ σ; exact .strLit hc
+  | byteArrayLit hc => intro _ σ; exact .byteArrayLit hc
   | app hc _ _ ih1 ih2 => intro _ σ; exact .app hc (ih1 σ) (ih2 σ)
   | lam hc _ _ ih1 ih2 => intro _ σ; exact .lam hc (ih1 σ) (ih2 σ)
   | pi hc _ _ ih1 ih2 => intro _ σ; exact .pi hc (ih1 σ) (ih2 σ)
@@ -346,6 +346,7 @@ theorem levelsOK_of_exprDenotes {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ} {p
     | _ => simp_all
   | natLit hc _ => intro raw hr; cases hr <;> simp_all [RawTerm.LevelsOK]
   | strLit hc _ => intro raw hr; cases hr <;> simp_all [RawTerm.LevelsOK]
+  | byteArrayLit hc _ => intro raw hr; cases hr <;> simp_all [RawTerm.LevelsOK]
   | proj hc _ _ _ _ _ _ _ _ _ _ ih =>
     intro raw hr
     cases hr with

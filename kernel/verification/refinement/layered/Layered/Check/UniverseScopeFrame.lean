@@ -229,18 +229,18 @@ elab "close_inner_scan " h:ident loop:ident ih:ident : tactic => withMainContext
 
 /-- The inner scan of a node's children threads the terms through unchanged. -/
 private theorem params_scan_inner_terms :
-    ∀ t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 o1 mv f b4 o2 root decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok e1 e2 s out,
-      parse.Input.params_within_fast_loop0_loop0_loop0 t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 o1 mv f b4 o2 root decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok e1 e2 s = Aeneas.Std.Result.ok out →
+    ∀ t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 b4 o1 mv f b5 o2 root decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok e1 e2 s out,
+      parse.Input.params_within_fast_loop0_loop0_loop0 t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 b4 o1 mv f b5 o2 root decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok e1 e2 s = Aeneas.Std.Result.ok out →
         Sum.elim (fun x => x.1) (fun x => x.1) out = t := by
   partial_induct parse.Input.params_within_fast_loop0_loop0_loop0
-  intro loop ih t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 o1 mv f b4 o2 root decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok e1 e2 s out h
+  intro loop ih t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 b4 o1 mv f b5 o2 root decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok e1 e2 s out h
   repeat' (scope_step h)
   all_goals close_inner_scan h loop ih
 
-private theorem params_scan_inner_terms' {t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 o1 mv f b4 o2 root decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok e1 e2 s} {out}
-    (h : parse.Input.params_within_fast_loop0_loop0_loop0 t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 o1 mv f b4 o2 root decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok e1 e2 s = Aeneas.Std.Result.ok out) :
+private theorem params_scan_inner_terms' {t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 b4 o1 mv f b5 o2 root decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok e1 e2 s} {out}
+    (h : parse.Input.params_within_fast_loop0_loop0_loop0 t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 b4 o1 mv f b5 o2 root decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok e1 e2 s = Aeneas.Std.Result.ok out) :
     Sum.elim (fun x => x.1) (fun x => x.1) out = t := by
-  exact params_scan_inner_terms t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 o1 mv f b4 o2 root decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok e1 e2 s out h
+  exact params_scan_inner_terms t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 b4 o1 mv f b5 o2 root decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok e1 e2 s out h
 
 open Lean Elab Tactic Meta in
 /-- Record that the inner scan bound in a hypothesis returned the terms it was given. -/
@@ -272,10 +272,10 @@ elab "inner_scan_terms" : tactic => withMainContext do
 
 /-- The worklist scan threads the terms through unchanged. -/
 private theorem params_scan_terms :
-    ∀ t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 o1 mv f b4 o2 root decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok s out,
-      parse.Input.params_within_fast_loop0_loop0 t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 o1 mv f b4 o2 root decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok s = Aeneas.Std.Result.ok out → out.1 = t := by
+    ∀ t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 b4 o1 mv f b5 o2 root decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok s out,
+      parse.Input.params_within_fast_loop0_loop0 t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 b4 o1 mv f b5 o2 root decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok s = Aeneas.Std.Result.ok out → out.1 = t := by
   partial_induct parse.Input.params_within_fast_loop0_loop0
-  intro loop ih t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 o1 mv f b4 o2 root decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok s out h
+  intro loop ih t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 b4 o1 mv f b5 o2 root decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok s out h
   unwind h
   destruct_tuples
   all_goals (try inner_scan_terms)
@@ -283,9 +283,9 @@ private theorem params_scan_terms :
     | close_ok
     | (apply ih; assumption)
 
-private theorem params_scan_terms' {t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 o1 mv f b4 o2 root decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok s} {out}
-    (h : parse.Input.params_within_fast_loop0_loop0 t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 o1 mv f b4 o2 root decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok s = Aeneas.Std.Result.ok out) : out.1 = t := by
-  exact params_scan_terms t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 o1 mv f b4 o2 root decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok s out h
+private theorem params_scan_terms' {t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 b4 o1 mv f b5 o2 root decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok s} {out}
+    (h : parse.Input.params_within_fast_loop0_loop0 t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 b4 o1 mv f b5 o2 root decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok s = Aeneas.Std.Result.ok out) : out.1 = t := by
+  exact params_scan_terms t e im im1 im2 i nz c v flat1 b v1 b1 v2 p p1 a i1 nm v3 hm nm1 v4 hm1 nm2 v5 o v6 b2 b3 b4 o1 mv f b5 o2 root decl_mask mask_id flat2 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id param_ok s out h
 
 private theorem params_restore_frame :
     ∀ i root decl_mask mask_id flat1 nodes_len sv last_prev last_inter_id decl_mask1 last_leaf_id s out,

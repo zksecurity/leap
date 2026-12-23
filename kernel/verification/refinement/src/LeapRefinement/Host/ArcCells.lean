@@ -13,7 +13,7 @@ namespace Leap.Host
 /-- One kind per payload type: allocation identity is the cell's `ResourceId`, so fields of one type share a kind. -/
 inductive OpeningArc where
   | levelInterner | levelBase | nameBase | nameKeyBase | declMap | nameMap
-  | packedBase | pairBase | levelArgsBase | wideMasksBase | natsBase | strsBase | hintMap
+  | packedBase | pairBase | levelArgsBase | wideMasksBase | natsBase | strsBase | byteArraysBase | hintMap
   | pageCache (k : Generated.PageRecordKind)
   | flatLevel | flatDecl | flatName | flatU32 | flatNameKey | flatNativeModule | flatArtifact | flatCopies
 
@@ -30,6 +30,7 @@ abbrev OpeningArc.Value : OpeningArc → Type
   | .wideMasksBase => storage.Base U64
   | .natsBase => storage.Base (alloc.sync.Arc num_bigint.biguint.BigUint)
   | .strsBase => storage.Base (alloc.sync.Arc String)
+  | .byteArraysBase => storage.Base (alloc.sync.Arc (alloc.vec.Vec U8))
   | .hintMap => storage.Map U32 U32
   | .pageCache k => storage.page_cache.Cache k.Elem
   | .flatLevel => storage.FlatMap level_ast.Univ U32

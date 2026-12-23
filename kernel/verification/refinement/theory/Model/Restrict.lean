@@ -72,8 +72,9 @@ theorem rowsOf_ne_anonymous {before : List Entry} {d : Decl} {rs : List Row}
 recursor row under each generated recursor name `IsGeneratedRecName` reserves for it: `T.rec`, and
 `T.rec_k` for `1 ≤ k ≤ nst` on the block's head former (`BlockRows.recRows`). -/
 theorem rowsOf_former_recRows {before : List Entry} {d : Decl} {rs : List Row}
-    (h : RowsOf before d rs) {f : Row} (hf : f ∈ rs) {np ni ctors rec refl nst all res idx}
-    (hk : f.kind = .former np ni ctors rec refl nst all res idx) {n : Name}
+    (h : RowsOf before d rs) {f : Row} (hf : f ∈ rs)
+    {np ni ctors rec nst all res idx imp isK hasProj hasEta large}
+    (hk : f.kind = .former np ni ctors rec nst all res idx imp isK hasProj hasEta large) {n : Name}
     (hn : n = .str f.name "rec" ∨
       (all.head? = some f.name ∧ ∃ k : Nat, 1 ≤ k ∧ k ≤ nst ∧ n = .str f.name s! "rec_{k}")) :
     ∃ r' ∈ rs, r'.name = n := by
@@ -105,7 +106,8 @@ theorem rowsOf_former_recRows {before : List Entry} {d : Decl} {rs : List Row}
     obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := h
     simp only [List.mem_singleton] at hf; subst hf; cases hk
   | «inductive» np' types =>
-    obtain ⟨r', hr', hr'n, -⟩ := BlockRows.recRows h f hf _ _ _ _ _ _ _ _ _ n hk hn
+    obtain ⟨r', hr', hr'n, -⟩ :=
+      BlockRows.recRows h f hf _ _ _ _ _ _ _ _ _ _ _ _ _ n hk hn
     exact ⟨r', hr', hr'n⟩
   | mutualDefs defs sf =>
     obtain ⟨_, _, _, _, rfl⟩ := h
@@ -121,7 +123,7 @@ theorem Inv.rowsOf_fresh {es : List Entry} (h : Inv ⟨es, List.nil, false⟩) {
   have hout := (rowsOf_names hrows).2
   have hgen : ∀ n, IsGeneratedRecName (allRows (es.take i)) n →
       n ∈ (allRows (es.take i)).map (·.name) := by
-    rintro n ⟨f, hf, np, ni, ctors, rec, refl, nst, all, res, idx, hk, hn⟩
+    rintro n ⟨f, hf, np, ni, ctors, rec, nst, all, res, idx, imp, isK, hasProj, hasEta, large, hk, hn⟩
     obtain ⟨E, hE, hfE⟩ := List.mem_flatMap.mp hf
     obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hE
     have hj' : j < i ∧ j < es.length := by simp only [List.length_take] at hj; omega

@@ -8,9 +8,8 @@ public import LeapRefinement.Host.Twin.Reads.L003_6
 public import LeapRefinement.Host.Twin.Reads.L004_0
 public import LeapRefinement.Host.Twin.Reads.L004_6
 public import LeapRefinement.Host.Twin.Reads.L005_1
-public import LeapRefinement.Host.Twin.Reads.L005_6
 public import LeapRefinement.Host.Twin.Reads.L005_7
-public import LeapRefinement.Host.Twin.Reads.L006_5
+public import LeapRefinement.Host.Twin.Reads.L006_6
 public import LeapRefinement.Host.Twin.Reads.L008_0
 public import LeapRefinement.Host.Twin.Reads.L011_0
 public import LeapRefinement.Host.Twin.Reads.L012_0
@@ -22,7 +21,6 @@ public import LeapRefinement.Host.Twin.Reads.L015_0
 public import LeapRefinement.Host.Twin.Reads.L015_1
 public import LeapRefinement.Host.Twin.Reads.L016_0
 public import LeapRefinement.Host.Twin.Reads.L016_1
-public import LeapRefinement.Host.Twin.Reads.L016_2
 public import LeapRefinement.Host.Twin.Reads.L017_0
 public import LeapRefinement.Host.Twin.Reads.L017_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -42,10 +40,10 @@ derive_reads_mutual_finish Twin Kernel.inductive.Nested.restore_all_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L018_0 Kernel.inductive.Nested.restore_all_loop Kernel.inductive.Nested.restore_all Kernel.inductive.Nested.restore_loop Kernel.inductive.Nested.restore
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L018_0 Kernel.inductive.Nested.zero_rank_nested_family_loop0_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L018_0 Kernel.inductive.Recursors.rule
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L018_0 Kernel.inductive.check_block_literals_loop1
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L018_0 Kernel.inductive.check_block_literals_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L018_0 Kernel.inductive.check_block_literals_loop1_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L018_0 Kernel.native.Verifier.descent
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L018_0 Kernel.native.Verifier.euclid_on_false
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L018_0 Kernel.native.Verifier.fix_go
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L018_0 Kernel.native.Verifier.if_true
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L018_0 Kernel.native.Verifier.lt
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L018_0

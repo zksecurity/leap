@@ -51,6 +51,7 @@ theorem avoids_of_raw (hW : ∀ (e : U32) x, nodes e.val = some x → W.node e =
   | proj hc _ ihs => intro i hi; exact .proj (hW _ _ hc) (ihs i hi)
   | natLit hc => intro i _; exact .nat (hW _ _ hc)
   | strLit hc => intro i _; exact .str (hW _ _ hc)
+  | byteArrayLit hc => intro i _; exact .byteArray (hW _ _ hc)
 
 theorem not_occurs_of_avoids (hW : ∀ (e : U32) x, nodes e.val = some x → W.node e = some x) :
     ∀ {e : U32} {i : Nat}, Avoids W e i → ∀ {raw : RawTerm}, RawTermDenotes nodes e raw →
@@ -67,6 +68,7 @@ theorem not_occurs_of_avoids (hW : ∀ (e : U32) x, nodes e.val = some x → W.n
   | const hc => intro raw hr; replace hc := node_of_world hW hr hc; have := raw_inv hc hr; simp only [RawOfNode] at this; subst this; exact id
   | nat hc => intro raw hr; replace hc := node_of_world hW hr hc; have := raw_inv hc hr; simp only [RawOfNode] at this; subst this; exact id
   | str hc => intro raw hr; replace hc := node_of_world hW hr hc; have := raw_inv hc hr; simp only [RawOfNode] at this; subst this; exact id
+  | byteArray hc => intro raw hr; replace hc := node_of_world hW hr hc; have := raw_inv hc hr; simp only [RawOfNode] at this; subst this; exact id
   | app hc _ _ ihf iha =>
     intro raw hr; replace hc := node_of_world hW hr hc
     obtain ⟨rf, ra, rfl, hf, ha⟩ := raw_inv hc hr
@@ -465,6 +467,7 @@ theorem mono_of_raw {levels : Nat → Option level_ast.Univ}
   | proj hc _ ihs => intro hl hf; exact .proj (hW _ _ hc) (ihs hl hf)
   | natLit hc => intro _ _; exact .nat (hW _ _ hc)
   | strLit hc => intro _ _; exact .str (hW _ _ hc)
+  | byteArrayLit hc => intro _ _; exact .byteArray (hW _ _ hc)
 
 theorem world_packedPolymorphic (hW : ∀ (e : U32) x, termCell en.t.scope e.val = some x → W.node e = some x)
     (hok : TermStoreOK en.t.u.levels en.t.scope) (hpo : PackedOverlayOK en)

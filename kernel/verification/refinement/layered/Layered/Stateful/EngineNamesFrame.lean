@@ -43,6 +43,10 @@ instance : KeepsNames nbe.Engine.conv_pis.closure := ⟨fun c x => KeepsNames.ke
 def StructureEtaClosureNamesIn (c : NamesFrameContext) (x : nbe.Engine.conv_structure_eta.closure) : Prop :=
   KeepsNames.keeps c x.2.2.2.2.2.1 ∧ x.2.2.2.2.2.2.2.1.val < c.count
 instance : KeepsNames nbe.Engine.conv_structure_eta.closure := ⟨StructureEtaClosureNamesIn⟩
+instance : KeepsNames nbe.Engine.conv_partial_recursor_step.closure :=
+  ⟨fun c x => x.2.2.1.val < c.count⟩
+instance : KeepsNames nbe.Engine.conv_partial_recursor_step.closure.closure' :=
+  ⟨fun c x => x.2.2.2.2.2.1.val < c.count⟩
 instance : KeepsNames (nbe.Engine.conv_lambdas.closure → nbe.Engine.conv_lambdas.closure) :=
   ⟨fun c f => ∀ x, KeepsNames.keeps c x → KeepsNames.keeps c (f x)⟩
 instance : KeepsNames (nbe.Engine.conv_pis.closure → nbe.Engine.conv_pis.closure) :=
@@ -144,13 +148,14 @@ def nameArgs : List (Name × List Nat) :=
    (`Proof.Core.conv_structure_eta.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop, [3]),
    (`Proof.Core.conv_structure_fields_loop, [3]),
    (`Proof.Core.conv_structure_fields, [3]),
+   (`Proof.Core.byte_array_data_loop, [2]),
+   (`Proof.Core.conv_partial_recursor_step, [6]),
    (`Proof.Core.iota, [1]),
    (`Proof.Core.quot, [1])]
 
 /-- Results whose successful arm carries raw names. -/
 def nameResults : List (Name × List Nat) :=
-  [(``nbe.Engine.impl.known, [0]),
-   (``nbe.Engine.string_parts, [0, 1, 2, 3, 4])]
+  [(``nbe.Engine.impl.known, [0])]
 
 def nameFrameType (getter : Name) (fn : Expr) (parameters : Array Bool) : MetaM Expr := do
   forallTelescopeReducing (← inferType fn) fun xs result => do
@@ -658,6 +663,7 @@ derive_names_frame Kernel.nbe.Store.record_congruence
 derive_names_frame Kernel.nbe.region.Engine.record_congruence_region
 derive_names_frame Kernel.nbe.region.Engine.insert_conv_verdict
 derive_names_frame Kernel.nbe.region.Engine.insert_prop
+derive_names_frame Kernel.nbe.region.Engine.insert_unit_like
 derive_names_frame Kernel.nbe.region.Engine.insert_checked
 derive_names_frame Kernel.nbe.region.Engine.insert_type
 derive_names_frame Kernel.nbe.region.Engine.insert_infer
@@ -685,8 +691,10 @@ derive_names_frame Kernel.nbe.Engine.fail_str
 derive_names_frame Kernel.nbe.Engine.heartbeat
 derive_names_frame Kernel.nbe.Engine.fail_depth_limit
 derive_names_frame Kernel.nbe.Engine.charge_probe
+derive_names_frame Kernel.nbe.Engine.native_allowed
 derive_names_frame Kernel.nbe.Engine.level_eq
 derive_names_frame Kernel.nbe.Engine.nat
+derive_names_frame Kernel.nbe.Engine.byte_array
 derive_names_frame Kernel.nbe.Engine.neutral_apply_head_inner
 derive_names_frame Kernel.nbe.Engine.neutral_apply_head_scratch
 derive_names_frame Kernel.nbe.Engine.neutral_apply_head

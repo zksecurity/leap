@@ -137,7 +137,9 @@ theorem denotes_packed_view_of_cell {sc : scope_backend.Storage} {e : U32} {nd :
       | .Nat n => p.kind = .Nat ∧ arenaCell sc.nats p.a.val = some n ∧
           scope_backend.Storage.view_node sc e = .ok scope_backend.NodeView.Nat
       | .Str s => p.kind = .Str ∧ arenaCell sc.strs p.a.val = some s ∧
-          scope_backend.Storage.view_node sc e = .ok scope_backend.NodeView.Str := by
+          scope_backend.Storage.view_node sc e = .ok scope_backend.NodeView.Str
+      | .ByteArray bs => p.kind = .ByteArray ∧ arenaCell sc.byte_arrays p.a.val = some bs ∧
+          scope_backend.Storage.view_node sc e = .ok scope_backend.NodeView.ByteArray := by
   rw [termCell_eq] at hc
   cases hp : arenaCell sc.packed e.val with
   | none => rw [hp] at hc; cases hc
@@ -271,6 +273,17 @@ theorem denotes_packed_view_of_cell {sc : scope_backend.Storage} {e : U32} {nd :
         refine ⟨rfl, rfl, ?_⟩
         rw [hvbase]; unfold scope_backend.Storage.view_packed scope_backend.PackedNode.decode_view
         simp only [hk]
+    case ByteArray =>
+      cases hba : arenaCell sc.byte_arrays p.a.val with
+      | none =>
+        simp only [hba, Option.bind_eq_bind] at hc
+        cases hc
+      | some bv =>
+        simp only [hba, Option.bind_eq_bind, Option.bind_some] at hc
+        cases hc
+        refine ⟨rfl, rfl, ?_⟩
+        rw [hvbase]; unfold scope_backend.Storage.view_packed scope_backend.PackedNode.decode_view
+        simp only [hk]
 
 private theorem view_node_matches_cell {sc : scope_backend.Storage} {e : U32}
     {nv : scope_backend.NodeView}
@@ -323,7 +336,7 @@ private theorem view_node_matches_cell {sc : scope_backend.Storage} {e : U32}
       (fun _ _ h => nomatch h), (fun _ _ _ h => nomatch h), fun _ _ _ heq => ?_⟩
     cases heq
     exact key _ hv
-  | Bound _ | Free _ | «Sort» _ | Nat _ | Str _ =>
+  | Bound _ | Free _ | «Sort» _ | Nat _ | Str _ | ByteArray _ =>
     exact ⟨(fun _ _ h => nomatch h), (fun _ _ h => nomatch h), (fun _ _ h => nomatch h),
       (fun _ _ h => nomatch h), (fun _ _ _ h => nomatch h), (fun _ _ _ h => nomatch h)⟩
 
@@ -1054,7 +1067,7 @@ private theorem group_scan_ctor (n : inductive.Nested) (input : parse.Input)
         have hconstNoChild : ∀ nd, termCell input.t.scope e.val = some nd → ∀ ch ∈ nodeChildren nd, ch ∈ ret1.val := by
           intro nd hnd ch hch
           cases nd with
-          | Const _ _ | Bound _ | Free _ | «Sort» _ | Nat _ | Str _ => simp [nodeChildren] at hch
+          | Const _ _ | Bound _ | Free _ | «Sort» _ | Nat _ | Str _ | ByteArray _ => simp [nodeChildren] at hch
           | App a b => cases (hmatch _ hnd).2.1 a b rfl
           | Lam a b => cases (hmatch _ hnd).2.2.1 a b rfl
           | Pi a b => cases (hmatch _ hnd).2.2.2.1 a b rfl
@@ -1159,7 +1172,7 @@ private theorem group_scan_ctor (n : inductive.Nested) (input : parse.Input)
             simp only [nodeChildren, List.mem_cons, List.not_mem_nil, or_false] at hch
             rw [vec_push hp2, vec_push hp1]
             rcases hch with rfl | rfl <;> simp
-          | Const _ _ | Bound _ | Free _ | «Sort» _ | Nat _ | Str _ => simp [nodeChildren] at hch
+          | Const _ _ | Bound _ | Free _ | «Sort» _ | Nat _ | Str _ | ByteArray _ => simp [nodeChildren] at hch
           | Lam x y => cases (hmatch _ hnd).2.2.1 x y rfl
           | Pi x y => cases (hmatch _ hnd).2.2.2.1 x y rfl
           | Let x y z => cases (hmatch _ hnd).2.2.2.2.1 x y z rfl
@@ -1183,7 +1196,7 @@ private theorem group_scan_ctor (n : inductive.Nested) (input : parse.Input)
             simp only [nodeChildren, List.mem_cons, List.not_mem_nil, or_false] at hch
             rw [vec_push hp2, vec_push hp1]
             rcases hch with rfl | rfl <;> simp
-          | Const _ _ | Bound _ | Free _ | «Sort» _ | Nat _ | Str _ => simp [nodeChildren] at hch
+          | Const _ _ | Bound _ | Free _ | «Sort» _ | Nat _ | Str _ | ByteArray _ => simp [nodeChildren] at hch
           | App x y => cases (hmatch _ hnd).2.1 x y rfl
           | Pi x y => cases (hmatch _ hnd).2.2.2.1 x y rfl
           | Let x y z => cases (hmatch _ hnd).2.2.2.2.1 x y z rfl
@@ -1207,7 +1220,7 @@ private theorem group_scan_ctor (n : inductive.Nested) (input : parse.Input)
             simp only [nodeChildren, List.mem_cons, List.not_mem_nil, or_false] at hch
             rw [vec_push hp2, vec_push hp1]
             rcases hch with rfl | rfl <;> simp
-          | Const _ _ | Bound _ | Free _ | «Sort» _ | Nat _ | Str _ => simp [nodeChildren] at hch
+          | Const _ _ | Bound _ | Free _ | «Sort» _ | Nat _ | Str _ | ByteArray _ => simp [nodeChildren] at hch
           | App x y => cases (hmatch _ hnd).2.1 x y rfl
           | Lam x y => cases (hmatch _ hnd).2.2.1 x y rfl
           | Let x y z => cases (hmatch _ hnd).2.2.2.2.1 x y z rfl
@@ -1233,7 +1246,7 @@ private theorem group_scan_ctor (n : inductive.Nested) (input : parse.Input)
             simp only [nodeChildren, List.mem_cons, List.not_mem_nil, or_false] at hch
             rw [vec_push hp3, vec_push hp2, vec_push hp1]
             rcases hch with rfl | rfl | rfl <;> simp
-          | Const _ _ | Bound _ | Free _ | «Sort» _ | Nat _ | Str _ => simp [nodeChildren] at hch
+          | Const _ _ | Bound _ | Free _ | «Sort» _ | Nat _ | Str _ | ByteArray _ => simp [nodeChildren] at hch
           | App x y => cases (hmatch _ hnd).2.1 x y rfl
           | Lam x y => cases (hmatch _ hnd).2.2.1 x y rfl
           | Pi x y => cases (hmatch _ hnd).2.2.2.1 x y rfl
@@ -1256,7 +1269,7 @@ private theorem group_scan_ctor (n : inductive.Nested) (input : parse.Input)
             simp only [nodeChildren, List.mem_cons, List.not_mem_nil, or_false] at hch
             subst ch
             rw [vec_push hp1]; simp
-          | Const _ _ | Bound _ | Free _ | «Sort» _ | Nat _ | Str _ => simp [nodeChildren] at hch
+          | Const _ _ | Bound _ | Free _ | «Sort» _ | Nat _ | Str _ | ByteArray _ => simp [nodeChildren] at hch
           | App x y => cases (hmatch _ hnd).2.1 x y rfl
           | Lam x y => cases (hmatch _ hnd).2.2.1 x y rfl
           | Pi x y => cases (hmatch _ hnd).2.2.2.1 x y rfl
@@ -1267,12 +1280,12 @@ private theorem group_scan_ctor (n : inductive.Nested) (input : parse.Input)
             rcases (hinsMem x).mp hx with rfl | hxOld
             · obtain ⟨_, eq⟩ := (hmatch _ hnd).1 nm us rfl; cases eq
             · exact hseenC x nm us toG hxOld hnd)
-      | Bound _ | Free _ | «Sort» _ | Nat | Str =>
+      | Bound _ | Free _ | «Sort» _ | Nat | Str | ByteArray =>
         run_norm run
         have heCh : ∀ nd, termCell input.t.scope e.val = some nd → ∀ ch ∈ nodeChildren nd, ch ∈ ret1.val := by
           intro nd hnd ch hch
           cases nd with
-          | Const _ _ | Bound _ | Free _ | «Sort» _ | Nat _ | Str _ => simp [nodeChildren] at hch
+          | Const _ _ | Bound _ | Free _ | «Sort» _ | Nat _ | Str _ | ByteArray _ => simp [nodeChildren] at hch
           | App x y => cases (hmatch _ hnd).2.1 x y rfl
           | Lam x y => cases (hmatch _ hnd).2.2.1 x y rfl
           | Pi x y => cases (hmatch _ hnd).2.2.2.1 x y rfl
@@ -1511,12 +1524,13 @@ private theorem group_order_insert_range (n : inductive.Nested) (g endIdx : Usiz
 /-- Per-group record collected by Loop 1 of `Nested::group_order`. -/
 private def GroupLoop1Entry (n : inductive.Nested) (input : parse.Input) (ordinary : List Bool)
     (g : Nat) (start : Usize) : Prop :=
-  ∃ p head params container b d paramsN indices ctors rec refl nested all res idx,
+  ∃ p head params container b d paramsN indices ctors rec nested all res idx
+      isImp isK hasProj hasEta hasLarge,
     n.mapping.val[start.val]? = some p ∧
     term.Terms.spine input.t p.2 = .ok (head, params) ∧
     scope_backend.Storage.view_node input.t.scope head = .ok (.Const container b) ∧
     env.Environment.get input.env container = .ok (.Ok d) ∧
-    d.kind = .Inductive paramsN indices ctors rec refl nested all res idx ∧
+    d.kind = .Inductive paramsN indices ctors rec nested all res idx isImp isK hasProj hasEta hasLarge ∧
     ordinary[g]? = some (decide (nested = 0#usize)) ∧
     (nested = 0#usize →
       ∀ paramSlice, small_args.Arguments.as_slice params = .ok paramSlice →
@@ -1616,7 +1630,7 @@ private theorem group_order_init (n : inductive.Nested) (input : parse.Input) (n
       | Err _ => cases Result.ok_injective run
       | Ok d =>
         cases hkind : d.kind with
-        | Inductive paramsN indices ctors rec refl nested all res idx =>
+        | Inductive paramsN indices ctors rec nested all res idx isImp isK hasProj hasEta hasLarge =>
           simp only [hkind] at run
           obtain ⟨ownPrefix1, hown1, run⟩ := bind_eq_ok run
           obtain ⟨ordinary1, hordPush, run⟩ := bind_eq_ok run
@@ -1667,11 +1681,12 @@ private theorem group_order_init (n : inductive.Nested) (input : parse.Input) (n
               rw [(hrange p.1).2 hnotAtCur]
               exact hprevMap k p hk1 hk2 hpAt (fun j' s' k' p' h1 h2 => hnoLater j' s' k' p' h1 (by omega))
             · intro hown1False
-              obtain ⟨p0, hd0, pr0, c0, b0, d0, pn0, in0, ct0, r0, rf0, ns0, al0, rs0, ix0,
-                hm0, hsp0, hnv0, hget0, hk0, hord0, hpfx0⟩ := hprevEntry (hownProps.1 hown1False)
+              obtain ⟨p0, hd0, pr0, c0, b0, d0, pn0, in0, ct0, r0, ns0, al0, rs0, ix0,
+                imp0, k0, prj0, eta0, lg0, hm0, hsp0, hnv0, hget0, hk0, hord0, hpfx0⟩ :=
+                hprevEntry (hownProps.1 hown1False)
               have hjOrdLt : j < ordinary.val.length := hordLen ▸ hjStrict
-              exact ⟨p0, hd0, pr0, c0, b0, d0, pn0, in0, ct0, r0, rf0, ns0, al0, rs0, ix0,
-                hm0, hsp0, hnv0, hget0, hk0,
+              exact ⟨p0, hd0, pr0, c0, b0, d0, pn0, in0, ct0, r0, ns0, al0, rs0, ix0,
+                imp0, k0, prj0, eta0, lg0, hm0, hsp0, hnv0, hget0, hk0,
                 by rw [hordPushVal, List.getElem?_append_left hjOrdLt]; exact hord0, hpfx0⟩
           · have hstEq : start = startK := Option.some.inj (hstartJ.symm.trans hstartAt)
             subst start
@@ -1681,7 +1696,7 @@ private theorem group_order_init (n : inductive.Nested) (input : parse.Input) (n
               exact ⟨cursor, (hrange p.1).1 ⟨k, p, hk1, hk2, hpAt, rfl⟩, rfl⟩
             · intro hown1False
               exact ⟨(mapNm, mapOcc), head, params, container, bConst, d, paramsN, indices, ctors,
-                rec, refl, nested, all, res, idx, hmapAt, hspine, hnv, hrEnv, hkind,
+                rec, nested, all, res, idx, isImp, isK, hasProj, hasEta, hasLarge, hmapAt, hspine, hnv, hrEnv, hkind,
                 by rw [hordPushVal, List.getElem?_append_right (by omega), hordLen, Nat.sub_self]; rfl,
                 hownProps.2 hown1False⟩
         | _ =>
@@ -1772,12 +1787,13 @@ theorem nested_group_order_spec {nst : inductive.Nested} {input : parse.Input}
             s'.val ≤ k' → k' < ((nst.groups.val[g' + 1]?).map (·.val)).getD nst.mapping.val.length →
             nst.mapping.val[k']? = some p' → p'.1 ≠ p.1) →
           ∃ slot, groupMap p.1 = some slot ∧ slot.val = g) ∧
-        ∃ p head params container b d paramsN indices ctors rec refl nested all res idx,
+        ∃ p head params container b d paramsN indices ctors rec nested all res idx
+            isImp isK hasProj hasEta hasLarge,
           nst.mapping.val[start.val]? = some p ∧
           term.Terms.spine input.t p.2 = .ok (head, params) ∧
           scope_backend.Storage.view_node input.t.scope head = .ok (.Const container b) ∧
           env.Environment.get input.env container = .ok (.Ok d) ∧
-          d.kind = .Inductive paramsN indices ctors rec refl nested all res idx ∧
+          d.kind = .Inductive paramsN indices ctors rec nested all res idx isImp isK hasProj hasEta hasLarge ∧
           ordinary[g]? = some (decide (nested = 0#usize)) ∧
           (nested = 0#usize →
             ∀ paramSlice, small_args.Arguments.as_slice params = .ok paramSlice →
@@ -1808,10 +1824,10 @@ theorem nested_group_order_spec {nst : inductive.Nested} {input : parse.Input}
       (fun _ _ h => by cases h)
   refine ⟨hnd, hlt, ord, gmap, hordLen, hordMem, hordComp, ?_, hctors⟩
   intro g start hstart
-  obtain ⟨hmapG, p, head, params, container, b, d, pn, ind, ct, rec, refl, nested, all, res, idx,
-    hmp, hsp, hnv, hget, hkd, hordAt, hpfx⟩ := hgroups g start hstart
-  refine ⟨hmapG, p, head, params, container, b, d, pn, ind, ct, rec, refl, nested, all, res, idx,
-    hmp, hsp, hnv, hget, hkd, hordAt, fun h0 paramSlice hps => ?_⟩
+  obtain ⟨hmapG, p, head, params, container, b, d, pn, ind, ct, rec, nested, all, res, idx,
+    isImp, isK, hasProj, hasEta, hasLarge, hmp, hsp, hnv, hget, hkd, hordAt, hpfx⟩ := hgroups g start hstart
+  refine ⟨hmapG, p, head, params, container, b, d, pn, ind, ct, rec, nested, all, res, idx,
+    isImp, isK, hasProj, hasEta, hasLarge, hmp, hsp, hnv, hget, hkd, hordAt, fun h0 paramSlice hps => ?_⟩
   have hfalse := hpfx h0 paramSlice hps
   simpa only [vec_deref_val] using has_own_prefix_false hfalse
 

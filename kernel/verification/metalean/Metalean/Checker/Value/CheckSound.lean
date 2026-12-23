@@ -630,10 +630,10 @@ theorem checkDecl_quot_sound {ζ₀ : Sigs} {E₀ : Env ζ₀} {fuel eqPos : Nat
     (hE₀ : EnvWF E₀) (hkE₀ : KEnv.Denotes kE₀ E₀)
     (h : checkDecl fuel kE₀ (.quot eqPos) ka = some kE₁) :
     ∃ (ηEq : Head ζ₀ (.inductive Eq.sig)),
-      EntryWF E₀ (.quot ηEq) ∧
-      EnvWF (E₀.snoc (.quot ηEq)) ∧
-      KEnv.Denotes kE₁ (E₀.snoc (.quot ηEq)) ∧
-      kE₁ = kE₀.push (.quot eqPos) := by
+      EntryWF E₀ (.quot (qr := .legacy) ηEq) ∧
+      EnvWF (E₀.snoc (.quot (qr := .legacy) ηEq)) ∧
+      KEnv.Denotes kE₁ (E₀.snoc (.quot (qr := .legacy) ηEq)) ∧
+      kE₁ = kE₀.push (.quot eqPos .legacy) := by
   rw [← checkDeclRes_ok_iff] at h
   simp only [checkDeclRes] at h
   cases hke : kE₀[eqPos]? with
@@ -648,12 +648,12 @@ theorem checkDecl_quot_sound {ζ₀ : Sigs} {E₀ : Env ζ₀} {fuel eqPos : Nat
         obtain ⟨ι, η, hlu, hden⟩ := hkE₀.getInd hke
         obtain ⟨hι, hblock⟩ := KEq.isEq_sound hden his
         subst hι
-        have hent : EntryWF E₀ (.quot η) := .quot hblock
+        have hent : EntryWF E₀ (.quot (qr := .legacy) η) := .quot hblock
         refine ⟨η, hent, .snoc hE₀ hent, hkE₀.snoc ?_, rfl⟩
-        have hluQ : (ζ₀.snoc .quot).lookup kE₀.size = some ⟨.quot, .here⟩ := by
-          rw [hkE₀.size]; exact sigs_lookup_snoc_self ζ₀ .quot
-        have hluEq : (ζ₀.snoc .quot).lookup eqPos = some ⟨.inductive Eq.sig, .there η⟩ :=
-          Env.lookup_map (E₁ := E₀.as) (E₂ := (E₀.snoc (.quot η)).as) (.step .refl) hlu
+        have hluQ : (ζ₀.snoc (.quot .legacy)).lookup kE₀.size = some ⟨.quot .legacy, .here⟩ := by
+          rw [hkE₀.size]; exact sigs_lookup_snoc_self ζ₀ (.quot .legacy)
+        have hluEq : (ζ₀.snoc (.quot .legacy)).lookup eqPos = some ⟨.inductive Eq.sig, .there η⟩ :=
+          Env.lookup_map (E₁ := E₀.as) (E₂ := (E₀.snoc (.quot (qr := .legacy) η)).as) (.step .refl) hlu
         exact .quot hluQ (by simpa [Env.get, Entry.eqHead, Entry.map, Head.map] using hluEq)
       · simp only [Bool.not_eq_true] at his; simp [his] at h
     | _ => cases h
@@ -3593,7 +3593,7 @@ private theorem unpackAuxSort_check {ζ₀ : Sigs} {E₀ : Env ζ₀} {kE₀ : K
   | none => rw [hpos] at ha; cases ha
   | some entry =>
     cases entry with
-    | «axiom» _ _ | «theorem» _ _ | «opaque» _ _ | «def» _ _ _ _ | quot _ => rw [hpos] at ha; cases ha
+    | «axiom» _ _ | «theorem» _ _ | «opaque» _ _ | «def» _ _ _ _ | quot _ _ => rw [hpos] at ha; cases ha
     | «inductive» kIa =>
       rw [hpos] at ha
       dsimp only at ha
@@ -3791,7 +3791,7 @@ private theorem khead_denotes_changeSnoc {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι :
     have heq := (KHead.Denotes.recr hlu hs hls hdls hdl).unique h1
     rw [heq]
     exact hd₀.map (E₂ := E₀.snoc (.inductive I₂)) (.step .refl)
-  | @quot pos η kind fls rls H hlu hls hdls hH =>
+  | @quot pos _ η kind fls rls H hlu hls hdls hH =>
     obtain ⟨η₀, rfl, hlu₀⟩ := lookup_snoc_ne_self hlu hne
     cases hq₀ : quotHeadSpec E₀ η₀ kind (rls.map Quotient.mk') with
     | none =>
@@ -4757,7 +4757,7 @@ def KDecl.MatchesEntry : KDecl → KEntry → Prop
   | .«theorem» nlevels ty _, .«theorem» nl t => nl = nlevels ∧ t = ty
   | .«opaque» nlevels ty _, .«opaque» nl t => nl = nlevels ∧ t = ty
   | .«inductive» kI, .«inductive» kI' => kI' = kI
-  | .quot eqPos, .quot ep => ep = eqPos
+  | .quot eqPos, .quot ep qr => ep = eqPos ∧ qr = .legacy
   | _, _ => False
 
 /-- Predicate recognizing an `.axiom` declaration in the positional checker's input stream. -/

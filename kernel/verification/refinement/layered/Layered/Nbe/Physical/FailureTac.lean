@@ -302,7 +302,7 @@ theorem never_zero_err {en en' : nbe.Engine} {n : U32} {u : nbe.Fail}
   | Ok d =>
     rcases d with ⟨_, _, _, k, _, _, _⟩
     cases k with
-    | Inductive _ _ _ _ _ _ _ _ _ =>
+    | Inductive _ _ _ _ _ _ _ _ _ _ _ _ _ =>
       change (do let b ← en1.t.positive _; ok (core.result.Result.Ok b, en1)) = ok (.Err u, en') at h
       obtain ⟨b, -, h⟩ := bind_eq_ok h
       cases Result.ok_injective h

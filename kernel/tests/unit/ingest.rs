@@ -1,3 +1,15 @@
+use crate::prefetch::BLOCK_BYTES;
+use std::io::Read;
+
+impl Source for &[u8] {
+    fn next(&mut self, _: Vec<u8>) -> Block {
+        if self.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(std::mem::take(self).to_vec()))
+    }
+}
+
 /// Read `input` on a separate thread and pass its lines to `consume` in
 /// order, each with its number. `consume` gets the input from the start of
 /// a line to the end of its block and returns the length of the line. Stops
@@ -7,22 +19,46 @@ pub(crate) fn lines(
     mut consume: impl FnMut(u64, &[u8]) -> Result<usize>,
 ) -> Result<()> {
     let mut line_no = 0;
-    blocks(input, |bytes| {
-        let mut start = 0;
-        loop {
-            line_no += 1;
-            start += consume(line_no, &bytes[start..])?;
-            if start >= bytes.len() {
-                break;
+    std::thread::scope(|scope| {
+        let (mut source, producer) = crate::prefetch::channel();
+        let reader = scope.spawn(move || producer.run(input));
+        let mut spent = Vec::new();
+        let result = (|| {
+            while let Some(block) = source.next(spent)? {
+                let bytes = block.strip_suffix(b"\n").unwrap_or(&block);
+                let mut start = 0;
+                loop {
+                    line_no += 1;
+                    start += consume(line_no, &bytes[start..])?;
+                    if start >= bytes.len() {
+                        break;
+                    }
+                    start += 1;
+                }
+                spent = block;
             }
-            start += 1;
-        }
-        Ok(())
+            Ok(())
+        })();
+        drop(source);
+        reader.join().unwrap();
+        result
     })
 }
 
 mod tests {
     use super::*;
+
+    #[test]
+    fn line_bound_counts_the_consumed_record_without_lf() {
+        let mut c = Exact::new(b"\nrest");
+        let max = u32::MAX as usize;
+        assert_eq!(c.line_end(max + 4), Some(max - 1));
+        assert_eq!(c.end_of_line(max + 5), None);
+        assert_eq!(c.remaining(), b"\nrest");
+        assert_eq!(c.end_of_line(max + 4), Some(true));
+        assert_eq!(c.remaining(), b"rest");
+        assert_eq!(Exact::new(b"").line_end(max), None);
+    }
 
     #[test]
     fn naturals_read_as_decimal() {

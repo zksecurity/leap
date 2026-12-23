@@ -27,8 +27,8 @@ mod tests {
         input.declare(Declaration::Inductive(InductiveBlock { params: 0, types: vec![Inductive {
             signature: signature(nat, ty), indices: 0, unsafe_: false,
             constructors: vec![Constructor { signature: signature(zero, nt), fields: 0, unsafe_: false },
-                Constructor { signature: signature(succ, st), fields: 1, unsafe_: false }],
-        }] })).unwrap();
+                Constructor { signature: signature(succ, st), fields: 1, unsafe_: false }], is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}] })).unwrap();
         let (z, s) = (input.t.constant(zero, &[]), input.t.constant(succ, &[]));
         let literal = input.t.app(s, z);
         let literal = input.t.app(s, literal);
@@ -83,8 +83,8 @@ mod tests {
         input.declare(Declaration::Inductive(InductiveBlock { params: 0, types: vec![Inductive {
             signature: signature(nat, ty), indices: 0, unsafe_: false,
             constructors: vec![Constructor { signature: signature(zero, nt), fields: 0, unsafe_: false },
-                Constructor { signature: signature(succ, st), fields: 1, unsafe_: false }],
-        }] }))?;
+                Constructor { signature: signature(succ, st), fields: 1, unsafe_: false }], is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}] }))?;
         let z = input.t.constant(zero, &[]);
         let value = if wide_spine {
             let mut ft = nt;

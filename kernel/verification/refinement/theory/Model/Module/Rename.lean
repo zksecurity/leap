@@ -298,7 +298,7 @@ private theorem expectedType_quotSound_eq (u : Name) :
             (.pi (.app (.app (.bound 2) (.bound 1)) (.bound 0))
               (.app
                 (.app
-                  (.app (.const `Eq ([.param u]))
+                  (.app (.const `Eq ([.max (.succ .zero) (.param u)]))
                     (.app (.app (.const `Quot ([.param u])) (.bound 4)) (.bound 3)))
                   (.app (.app (.app (.const `Quot.mk ([.param u])) (.bound 4)) (.bound 3)) (.bound 2)))
                 (.app (.app (.app (.const `Quot.mk ([.param u])) (.bound 4)) (.bound 3)) (.bound 1))))))) :=
@@ -752,8 +752,8 @@ theorem ReservedOK.rename_self (φ : Renaming) {rows : List Row} {r : Row}
       nameLit_mkStr2_eq_mkStr1, String.reduceEq, and_false, and_true, and_self] at hres ⊢ <;> first
       | (obtain ⟨h1, h2, qk, fam, eqn, hk⟩ := hres
          exact ⟨h1, h2, qk, φ.f fam, φ.f eqn, by simp [Row.rename, hk, Kind.rename]⟩)
-      | (obtain ⟨h1, h2, h3, ⟨rc, rf, res, idx, hk⟩, ht⟩ := hres
-         exact ⟨h1, h2, h3, ⟨rc, rf, res, idx, by simp [Row.rename, hk, Kind.rename, Renaming.fix_False, Renaming.fix_True, Renaming.fix_True_intro, Renaming.fix_Eq, Renaming.fix_Eq_refl, Renaming.fix_Nat, Renaming.fix_Nat_zero, Renaming.fix_Nat_succ, Renaming.fix_Bool, Renaming.fix_Bool_false, Renaming.fix_Bool_true, Renaming.fix_Nonempty, Renaming.fix_Nonempty_intro, Renaming.fix_Iff, Renaming.fix_Iff_intro]⟩,
+      | (obtain ⟨h1, h2, h3, ⟨rc, res, idx, imp, isK, hasProj, hasEta, large, hk⟩, ht⟩ := hres
+         exact ⟨h1, h2, h3, ⟨rc, res, idx, imp, isK, hasProj, hasEta, large, by simp [Row.rename, hk, Kind.rename, Renaming.fix_False, Renaming.fix_True, Renaming.fix_True_intro, Renaming.fix_Eq, Renaming.fix_Eq_refl, Renaming.fix_Nat, Renaming.fix_Nat_zero, Renaming.fix_Nat_succ, Renaming.fix_Bool, Renaming.fix_Bool_false, Renaming.fix_Bool_true, Renaming.fix_Nonempty, Renaming.fix_Nonempty_intro, Renaming.fix_Iff, Renaming.fix_Iff_intro]⟩,
            by simp [Row.rename, ht, expectedType_rename]⟩)
       | (obtain ⟨h1, h2, h3, hk, ht⟩ := hres
          exact ⟨h1, h2, h3, by simp [Row.rename, hk, Kind.rename, Renaming.fix_True, Renaming.fix_Eq, Renaming.fix_Nat, Renaming.fix_Bool, Renaming.fix_Nonempty, Renaming.fix_Iff],
@@ -815,13 +815,13 @@ theorem hasCanonicalEqAt_rename {eqName : Name} {rows rows' : List Row} {φ : Re
     (hmem : ∀ r ∈ rows, (r.name = eqName ∨ ∃ rEq ∈ rows, rEq.name = eqName ∧ r.name ∈ rEq.refs) →
       r.rename φ ∈ rows') :
     HasCanonicalEqAt (φ.f eqName) rows' := by
-  obtain ⟨rEq, rRefl, hEq, hRefl, hEqn, hEqp, ⟨rc, rf, res, idx, hEqk⟩, hReflp, hReflk, hEqt,
+  obtain ⟨rEq, rRefl, hEq, hRefl, hEqn, hEqp, ⟨rc, res, idx, imp, isK, hasProj, hasEta, large, hEqk⟩, hReflp, hReflk, hEqt,
     hReflt⟩ := heq
   have hEq' := hmem rEq hEq (Or.inl hEqn)
   have hRefl' := hmem rRefl hRefl
     (Or.inr ⟨rEq, hEq, hEqn, by simp [Row.refs, hEqk, Kind.refs]⟩)
   refine ⟨rEq.rename φ, rRefl.rename φ, hEq', hRefl', by simp [Row.rename, hEqn], hEqp,
-    ⟨rc, rf, res, idx, by simp [Row.rename, hEqk, Kind.rename, hEqn]⟩, hReflp,
+    ⟨rc, res, idx, imp, isK, hasProj, hasEta, large, by simp [Row.rename, hEqk, Kind.rename, hEqn]⟩, hReflp,
     by simp [Row.rename, hReflk, Kind.rename], ?_, ?_⟩
   · simp only [Row.rename]
     rw [hEqt, expectedEqType_rename]

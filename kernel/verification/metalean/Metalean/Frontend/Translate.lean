@@ -209,7 +209,7 @@ def recrTerm {ι : IndSig} (h0 : ι.nnested = 0) (I : Inductive ζ ι) (η : Hea
       (.var (IndSig.RecrBinder.major (ι := ι) (s := .inl s)).resolve)
   pure (tele.lam body)
 
-def quotTerm (η : Head ζ .quot) (eqHead : Head ζ (.inductive Eq.sig)) :
+def quotTerm {qr : QuotRule} (η : Head ζ (.quot qr)) (eqHead : Head ζ (.inductive Eq.sig)) :
     Export.QuotKind → List (Level ℓ) → Except Failure (Expr ζ ℓ 0)
   | .type, [u] =>
     pure (Ctx.lam (.quot η u (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩))
@@ -251,7 +251,7 @@ def translateSpecial (leanElim : Bool) (E : Env ζ) (lps : List Name) {n : Nat}
     Binding → Except Failure (Expr ζ lps.length n)
   | .const _ => throw .internal
   | .quot pos kind => do
-    let some ⟨.quot, η⟩ := ζ.lookup pos | throw .internal
+    let some ⟨.quot _, η⟩ := ζ.lookup pos | throw .internal
     let us ← us.mapM (translateLevel lps)
     let eqHead := (E.get η).eqHead
     let eta := fun _ : Unit => quotTerm η eqHead kind us
@@ -303,7 +303,7 @@ def translateSpecial (leanElim : Bool) (E : Env ζ) (lps : List Name) {n : Nat}
     if hs : s < ι.nsorts then
       let s : Fin ι.nsorts := ⟨s, hs⟩
       let large :=
-        if leanElim then decide (Level.one ≤ I.level ∨ ι.nsorts = 1 ∧ I.Subsingleton)
+        if leanElim then decide (Level.one ≤ I.level ∨ ι.nsorts = 1 ∧ I.LegacySubsingleton)
         else us.length == ι.nlevels + 1
       let (l, rest) ←
         if large then

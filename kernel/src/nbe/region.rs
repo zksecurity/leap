@@ -27,6 +27,7 @@ pub(super) struct ScratchTables {
     pub(super) types: FxHashMap<V, V>,
     pub(super) checked: Table<V>,
     pub(super) props: FxHashMap<V, bool>,
+    pub(super) unit_like: FxHashMap<V, bool>,
     pub(super) equal: [Table<()>; 2],
     pub(super) unequal: [Table<()>; 2],
     pub(super) incongruent: [Table<()>; 2],
@@ -54,6 +55,7 @@ impl ScratchTables {
         self.types.clear();
         self.checked.clear();
         self.props.clear();
+        self.unit_like.clear();
         self.equal[0].clear();
         self.equal[1].clear();
         self.unequal[0].clear();
@@ -71,6 +73,7 @@ pub(super) struct RegionFrame {
     pub(super) envs_mark: usize,
     pub(super) frame_values_mark: usize,
     pub(super) nats_mark: usize,
+    pub(super) byte_arrays_mark: usize,
     pub(super) nats_bytes_mark: usize,
     pub(super) substs_mark: usize,
     pub(super) locals_mark: usize,
@@ -112,6 +115,7 @@ enum EvacVal {
     Sort(Level),
     Str(Expr),
     Nat(usize),
+    ByteArray(usize),
     Lam(Expr, EnvRef, Expr),
     Pi(Expr, EnvRef, Expr),
     LamType(ValRef, EnvRef, Expr),
@@ -155,6 +159,7 @@ enum EvacWork {
 struct EvacPlan {
     items: Vec<EvacItem>,
     nats: Vec<Arc<BigUint>>,
+    byte_arrays: Vec<Arc<Vec<u8>>>,
     /// `(old_val_plan_idx, target_ref)` pairs applied after structural reinstallation.
     whnf_stamps: Vec<(usize, ValRef)>,
     root_refs: Vec<ValRef>,
@@ -235,6 +240,10 @@ impl Engine<'_> {
             Val::Str(e) => {
                 mix(&mut h, 2);
                 mix(&mut h, u64::from(e));
+            }
+            Val::ByteArray(i) => {
+                mix(&mut h, 8);
+                mix(&mut h, self.s.byte_arrays[i as usize].len() as u64);
             }
             Val::Nat(i) => {
                 mix(&mut h, 3);
@@ -406,6 +415,7 @@ impl Engine<'_> {
             envs_mark: self.s.envs.len(),
             frame_values_mark: self.s.frame_values.len(),
             nats_mark: self.s.nats.len(),
+            byte_arrays_mark: self.s.byte_arrays.len(),
             nats_bytes_mark: self.s.nats_bytes,
             substs_mark: self.s.substs.len(),
             locals_mark: self.s.locals.len(),
@@ -443,6 +453,7 @@ impl Engine<'_> {
     ) -> EvacPlan {
         let mut items: Vec<EvacItem> = Vec::new();
         let mut nats: Vec<Arc<BigUint>> = Vec::new();
+        let mut byte_arrays: Vec<Arc<Vec<u8>>> = Vec::new();
         let mut val_map: FxHashMap<u32, usize> = FxHashMap::default();
         let mut env_map: FxHashMap<u32, usize> = FxHashMap::default();
         let mut subst_map: FxHashMap<u32, usize> = FxHashMap::default();
@@ -621,7 +632,7 @@ impl Engine<'_> {
                                 pending_stamps.push((v, V(slot.whnf_or_domain)));
                             }
                             match slot.val {
-                                Val::Sort(_) | Val::Str(_) | Val::Nat(_) | Val::Unused => {}
+                                Val::Sort(_) | Val::Str(_) | Val::ByteArray(_) | Val::Nat(_) | Val::Unused => {}
                                 Val::Lam(_, env, _) | Val::Pi(_, env, _) => {
                                     if (env.0 as usize) >= envs_mark && !seen_envs.contains_key(&env.0) {
                                         work.push(EvacWork::Env(env, false));
@@ -687,6 +698,11 @@ impl Engine<'_> {
                             let evac_val = match s.vals[v.0 as usize].val {
                                 Val::Sort(l) => EvacVal::Sort(l),
                                 Val::Str(e) => EvacVal::Str(e),
+                                Val::ByteArray(i) => {
+                                    let idx = byte_arrays.len();
+                                    byte_arrays.push(s.byte_arrays[i as usize].clone());
+                                    EvacVal::ByteArray(idx)
+                                }
                                 Val::Nat(i) => {
                                     let ni = nats.len();
                                     nats.push(s.nats[i as usize].clone());
@@ -749,6 +765,7 @@ impl Engine<'_> {
         EvacPlan {
             items,
             nats,
+            byte_arrays,
             whnf_stamps,
             root_refs,
             evacuated_vals,
@@ -765,6 +782,7 @@ impl Engine<'_> {
         self.s.envs.truncate(frame.envs_mark);
         self.s.frame_values.truncate(frame.frame_values_mark);
         self.s.nats.truncate(frame.nats_mark);
+        self.s.byte_arrays.truncate(frame.byte_arrays_mark);
         self.s.nats_bytes = frame.nats_bytes_mark;
         self.s.substs.truncate(frame.substs_mark);
     }
@@ -919,6 +937,7 @@ impl Engine<'_> {
                                 v
                             }
                         }
+                        EvacVal::ByteArray(i) => self.byte_array(plan.byte_arrays[i].clone()),
                         EvacVal::Nat(ni) => {
                             let big = plan.nats[ni].clone();
                             if let Some(found) = self.lookup_nat_id(&big) {
@@ -1246,6 +1265,28 @@ impl Engine<'_> {
     }
 
     #[inline]
+    pub(super) fn lookup_unit_like(&self, ty: V) -> Option<bool> {
+        if let Some(&r) = self.s.unit_like.get(&ty) {
+            return Some(r);
+        }
+        if let Some(f) = &self.region {
+            if let Some(&r) = f.scratch.unit_like.get(&ty) {
+                return Some(r);
+            }
+        }
+        None
+    }
+
+    #[inline]
+    pub(super) fn insert_unit_like(&mut self, ty: V, r: bool) {
+        if let Some(f) = &mut self.region {
+            f.scratch.unit_like.insert(ty, r);
+        } else {
+            self.s.unit_like.insert(ty, r);
+        }
+    }
+
+    #[inline]
     pub(super) fn is_equal(&self, eager: usize, key: u64) -> bool {
         if let Some(f) = &self.region {
             if ((key >> 32) as usize) >= f.vals_mark || ((key as u32) as usize) >= f.vals_mark {
@@ -1542,6 +1583,7 @@ impl Engine<'_> {
             assert!(slot.whnf_or_domain == NONE || value(V(slot.whnf_or_domain)));
             assert!(match slot.val {
                 Val::Nat(i) => (i as usize) < s.nats.len(),
+                Val::ByteArray(i) => (i as usize) < s.byte_arrays.len(),
                 Val::Neutral(head, spine) => {
                     (spine as usize) < s.spines.len()
                         && match head {
@@ -1606,6 +1648,7 @@ impl Engine<'_> {
             assert!(fr.scratch.types.iter().all(|(&v, &t)| fv(v) && fv(t)));
             assert!(fr.scratch.checked.all_entries(|v, _, t| fv(V(v)) && fv(t)));
             assert!(fr.scratch.props.keys().all(|&ty| fv(ty)));
+            assert!(fr.scratch.unit_like.keys().all(|&ty| fv(ty)));
             for eager in 0..2 {
                 assert!(fr.scratch.equal[eager].all_entries(|a, b, ()| fv(V(a)) && fv(V(b))));
                 assert!(fr.scratch.unequal[eager].all_entries(|a, b, ()| fv(V(a)) && fv(V(b))));

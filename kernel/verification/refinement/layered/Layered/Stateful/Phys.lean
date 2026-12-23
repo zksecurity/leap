@@ -22,11 +22,8 @@ Defines `TermsPhysOK`, `UnivNamesIn`, `NodeNamesIn`, `TermNamesIn`, `DeclNamesIn
 - name/handle-bound monotonicity across arena growth;
 - the physical frame lemmas for every term-store mutator.
 
-Re-pin note (`kernel/src` at `c34cd01426`): when the frozen extraction lands, `Storage` switches from
-`nodes`/`meta` to packed arenas (`packed`, `extra`, `level_args`, `wide_masks`, `nats`, `strs`,
-`free_bounds`, `free_tail`, `free_tail_base`), `Environment` gains `compact_name_intern` (asserted
-`none` in `RepPhysFailed`) and `saved_decls_undo` (asserted `0` in `Unleased`), and `Terms.rewind`
-takes `TermsCheckpoint` (6 storage arena lengths + `levels`).
+`Terms.rewind` restores the level arena and the seven storage arena lengths recorded in
+`TermsCheckpoint` for `packed`, `extra`, `level_args`, `wide_masks`, `nats`, `strs` and `byte_arrays`.
 -/
 
 set_option autoImplicit false
@@ -66,7 +63,7 @@ def DeclNamesIn (nLen : Nat) (d : env.Decl) : Prop :=
   d.«name».val < nLen ∧
   (∀ p ∈ d.params.val, p.val < nLen) ∧
   match d.kind with
-  | .Inductive _ _ ctors _ _ _ all _ _ =>
+  | .Inductive _ _ ctors _ _ all _ _ _ _ _ _ _ =>
       (∀ c ∈ ctors.val, c.val < nLen) ∧ (∀ a ∈ all.val, a.val < nLen)
   | .Constructor parent _ _ => parent.val < nLen
   | .Recursor _ _ _ _ rules _ ind =>
@@ -82,7 +79,7 @@ def DeclHandlesIn (t : term.Terms) (d : env.Decl) : Prop :=
   d.ty.val < termLen t.scope ∧
   match d.kind with
   | .Definition vh _ => vh.val < termLen t.scope
-  | .Inductive _ _ _ _ _ _ _ res idx =>
+  | .Inductive _ _ _ _ _ _ res idx _ _ _ _ _ =>
       res.val < arenaLen t.u.levels ∧ idx.val < arenaLen t.u.levels
   | .Recursor _ _ _ _ rules _ _ =>
       ∀ r ∈ rules.val, r.rhs.val < termLen t.scope
@@ -112,6 +109,7 @@ def Unleased (s : parse.Input) : Prop :=
   s.t.scope.wide_masks.leases = 0#usize ∧
   s.t.scope.nats.leases = 0#usize ∧
   s.t.scope.strs.leases = 0#usize ∧
+  s.t.scope.byte_arrays.leases = 0#usize ∧
   s.t.scope.free_bounds.leases = 0#usize ∧
   s.t.scope.hints.heads.leases = 0#usize ∧
   s.t.scope.hints.previous.leases = 0#usize ∧
@@ -188,20 +186,20 @@ private theorem forall₂_of_forall_ph {α β : Type} {R : α → β → Prop} :
     obtain ⟨ys, hys⟩ := forall₂_of_forall_ph xs (fun z hz => h z (List.mem_cons_of_mem _ hz))
     exact ⟨y :: ys, .cons hy hys⟩
 
-/-- `RepPhysFailed` yields `ArenaWF` on the seven term arenas, `u.levels`, `names` and
+/-- `RepPhysFailed` yields `ArenaWF` on the term arenas, `u.levels`, `names` and
 `name_keys`, needed to bridge `arenaVals` prefix (`TermsPrefix`/`NamesPrefix`) to cell preservation
 via `arenaCell_eq_vals`. -/
 theorem repPhysFailed_arenas_wf {s : parse.Input} {rows : U32 → Option env.Decl}
     (hp : RepPhysFailed s rows) :
     ArenaWF s.t.scope.packed ∧ ArenaWF s.t.scope.extra ∧
     ArenaWF s.t.scope.level_args ∧ ArenaWF s.t.scope.wide_masks ∧
-    ArenaWF s.t.scope.nats ∧ ArenaWF s.t.scope.strs ∧
+    ArenaWF s.t.scope.nats ∧ ArenaWF s.t.scope.strs ∧ ArenaWF s.t.scope.byte_arrays ∧
     ArenaWF s.t.scope.free_bounds ∧
     ArenaWF s.t.u.levels ∧
     ArenaWF s.env.names ∧
     ArenaWF s.env.name_keys := by
   have hs := hp.terms.store.terms.store
-  exact ⟨hs.packed, hs.extra, hs.level_args, hs.wide_masks, hs.nats, hs.strs, hs.free_bounds,
+  exact ⟨hs.packed, hs.extra, hs.level_args, hs.wide_masks, hs.nats, hs.strs, hs.byte_arrays, hs.free_bounds,
     hp.terms.levels.mem, hp.keys.tables.1, hp.keys.tables.2.1⟩
 
 /-- A prefix between well-formed term stores preserves the term and level cells. -/
@@ -215,7 +213,8 @@ theorem termsCellsExtend_of_prefix {t t' : term.Terms}
     arenaExtends_of_prefix_ph a.level_args b.level_args pre.level_args,
     arenaExtends_of_prefix_ph a.wide_masks b.wide_masks pre.wide_masks,
     arenaExtends_of_prefix_ph a.nats b.nats pre.nats,
-    arenaExtends_of_prefix_ph a.strs b.strs pre.strs⟩,
+    arenaExtends_of_prefix_ph a.strs b.strs pre.strs,
+    arenaExtends_of_prefix_ph a.byte_arrays b.byte_arrays pre.byte_arrays⟩,
     arenaExtends_of_prefix_ph ht.levels.mem ht'.levels.mem pre.levels⟩
 
 /-- Extending only the terms preserves all arenas, including the unchanged name arenas. -/
@@ -397,6 +396,7 @@ theorem denotesTerm_total_of_arenas {s : parse.Input}
     exact ⟨_, .proj hc hnm h1⟩
   | natLit hc => exact ⟨_, .natLit hc⟩
   | strLit hc => exact ⟨_, .strLit hc⟩
+  | byteArrayLit hc => exact ⟨_, .byteArrayLit hc⟩
 
 theorem denotesTerm_total_of_wf {s : parse.Input} {rows : U32 → Option env.Decl}
     (hp : RepPhysFailed s rows) {e : U32} (he : e.val < termLen s.t.scope) :
@@ -431,14 +431,14 @@ theorem denotesRow_total_of_arenas {s : parse.Input} {rows : U32 → Option env.
       intro _ hv
       obtain ⟨v, dv⟩ := denotesTerm_total_of_arenas hp hv
       exact ⟨.definition v (hintsOfRaw hints), dv, rfl⟩
-    | Inductive np ni ctors rec refl nst all res idx =>
+    | Inductive np ni ctors rec nst all res idx isImp isK hasProj hasEta hasLarge =>
       intro hn hh
       obtain ⟨cs, dcs⟩ := forall₂_of_forall_ph _ (fun x hx => hnameK x (hn.1 x hx))
       obtain ⟨als, das⟩ := forall₂_of_forall_ph _ (fun x hx => hnameK x (hn.2 x hx))
       obtain ⟨ur, dur⟩ := denotesLevel_total_of_arenas hp hh.1
       obtain ⟨ui, dui⟩ := denotesLevel_total_of_arenas hp hh.2
-      exact ⟨.former np.val ni.val cs rec refl nst.val als ur ui,
-        rfl, rfl, dcs, rfl, rfl, rfl, das, dur, dui⟩
+      exact ⟨.former np.val ni.val cs rec nst.val als ur ui isImp isK hasProj hasEta hasLarge,
+        rfl, rfl, dcs, rfl, rfl, das, dur, dui, rfl, rfl, rfl, rfl, rfl⟩
     | Constructor ind np nf =>
       intro hn _
       obtain ⟨ni, dni⟩ := hnameK _ hn
@@ -502,6 +502,7 @@ private theorem termsPrefix_of_extend_ph {t t' : term.Terms} (hw : TermStoreWF t
     prefix_of_extends_ph hw.level_args hw'.level_args hx.level_args,
     prefix_of_extends_ph hw.wide_masks hw'.wide_masks hx.wide_masks,
     prefix_of_extends_ph hw.nats hw'.nats hx.nats, prefix_of_extends_ph hw.strs hw'.strs hx.strs,
+    prefix_of_extends_ph hw.byte_arrays hw'.byte_arrays hx.byte_arrays,
     prefix_of_extends_ph hl hl' hlx⟩
 
 private theorem nodeNamesIn_of_same_ph {N : Nat} {old nd : expr_ast.Node} (h : NodeSame old nd)
@@ -741,6 +742,7 @@ structure TermStoreSame (s s' : scope_backend.Storage) : Prop where
   wide_masks : ArenaReads s.wide_masks s'.wide_masks
   nats : ArenaReads s.nats s'.nats
   strs : ArenaReads s.strs s'.strs
+  byte_arrays : ArenaReads s.byte_arrays s'.byte_arrays
   free_bounds : ArenaReads s.free_bounds s'.free_bounds
   freeTail : s'.free_tail = s.free_tail
   freeTailBase : s.free_tail.val ≠ [] → s'.free_tail_base = s.free_tail_base
@@ -761,7 +763,7 @@ theorem TermStoreSame.termCell {s s' : scope_backend.Storage} (h : TermStoreSame
     termCell s' = termCell s := by
   funext i
   simp only [Leap.EndStatement.termCell, Leap.EndStatement.constLevels, h.packed.cell, h.extra.cell,
-    h.level_args.cell, h.nats.cell, h.strs.cell]
+    h.level_args.cell, h.nats.cell, h.strs.cell, h.byte_arrays.cell]
 
 theorem TermStoreSame.termLen {s s' : scope_backend.Storage} (h : TermStoreSame s s') :
     termLen s' = termLen s := h.packed.len
@@ -769,15 +771,17 @@ theorem TermStoreSame.termLen {s s' : scope_backend.Storage} (h : TermStoreSame 
 theorem TermStoreSame.arenasEq {s s' : scope_backend.Storage} (h : TermStoreSame s s') (hw : TermStoreWF s) :
     TermArenasEq s' s :=
   ⟨h.packed.vals hw.packed, h.extra.vals hw.extra, h.level_args.vals hw.level_args,
-    h.wide_masks.vals hw.wide_masks, h.nats.vals hw.nats, h.strs.vals hw.strs⟩
+    h.wide_masks.vals hw.wide_masks, h.nats.vals hw.nats, h.strs.vals hw.strs,
+    h.byte_arrays.vals hw.byte_arrays⟩
 
 theorem TermStoreSame.wf {s s' : scope_backend.Storage} (h : TermStoreSame s s') (hw : TermStoreWF s) :
     TermStoreWF s' := by
-  obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13⟩ := hw
+  obtain ⟨a1, a2, a3, a4, a5, a6, ab, a7, a8, a9, a10, a11, alb, a12, a13⟩ := hw
   exact ⟨h.packed.wf a1, h.extra.wf a2, h.level_args.wf a3, h.wide_masks.wf a4, h.nats.wf a5,
-    h.strs.wf a6, h.free_bounds.wf a7, by rw [h.packed.len]; exact a8,
+    h.strs.wf a6, h.byte_arrays.wf ab, h.free_bounds.wf a7, by rw [h.packed.len]; exact a8,
     by rw [h.extra.len, h.packed.len]; exact a9, by rw [h.nats.len, h.packed.len]; exact a10,
-    by rw [h.strs.len, h.packed.len]; exact a11, by rw [h.level_args.len]; exact a12,
+    by rw [h.strs.len, h.packed.len]; exact a11, by rw [h.byte_arrays.len, h.packed.len]; exact alb,
+    by rw [h.level_args.len]; exact a12,
     by rw [h.wide_masks.len]; exact a13⟩
 
 private theorem lookup_loop_same {s s' : scope_backend.Storage}
@@ -1721,7 +1725,7 @@ theorem terms_instantiate_levels_phys_frame {t t' : term.Terms}
 
 /-- `Terms.freeze` preserves `TermsPhysOK`, `TermNamesIn`, and the node and level arenas' values, and
 flushes the free tail. On the pure host, its `Arc::get_mut` sites are the `arc_exclusive_mut` of
-each `Arena::freeze` (seven term arenas and the level arena), handled by `ReplyOK.arcGetMut`. -/
+each `Arena::freeze` (the term arenas and the level arena), handled by `ReplyOK.arcGetMut`. -/
 theorem terms_freeze_phys_frame {t t' : term.Terms}
     {names : verified_arena.Arena (alloc.sync.Arc Str)}
     (ht : TermsPhysOK t) (hn : TermNamesIn t names)
@@ -1759,7 +1763,7 @@ theorem terms_freeze_phys_frame {t t' : term.Terms}
   simp only [Bool.false_eq_true, ↓reduceIte] at hsc
   obtain ⟨s1, hs1, hsc⟩ := bind_eq_ok hsc
   obtain ⟨⟨b3, a⟩, ha, hsc⟩ := bind_eq_ok hsc
-  obtain ⟨⟨a1, a2, a3, a4, a5, a6, th, ok1⟩, hif, hsc⟩ := bind_eq_ok hsc
+  obtain ⟨⟨a1, a2, a3, a4, a5, ab, a6, th, ok1⟩, hif, hsc⟩ := bind_eq_ok hsc
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hsc)
   obtain ⟨⟨fb, ft, ftb, rfl⟩, htail1, hok1⟩ := flush_free_tail_spec ht.store.terms hs1
   have hw1 := hok1.store
@@ -1768,6 +1772,7 @@ theorem terms_freeze_phys_frame {t t' : term.Terms}
       verified_arena.Arena.freeze (t.scope.wide_masks) = .ok (true, a3) ∧
       verified_arena.Arena.freeze (t.scope.nats) = .ok (true, a4) ∧
       verified_arena.Arena.freeze (t.scope.strs) = .ok (true, a5) ∧
+      verified_arena.Arena.freeze (t.scope.byte_arrays) = .ok (true, ab) ∧
       verified_arena.Arena.freeze fb = .ok (true, a6) ∧
       verified_interner.Interner.freeze U32.Insts.CoreHashHash core.cmp.EqU32
         U32.Insts.Leap_kernelStorageStableHash core.marker.CopyU32 core.clone.CloneU32
@@ -1806,6 +1811,11 @@ theorem terms_freeze_phys_frame {t t' : term.Terms}
     cases b8
     case false => simp only [Bool.false_eq_true, ↓reduceIte, Result.ok.injEq, Prod.mk.injEq, and_false] at hif
     simp only [↓reduceIte] at hif
+    obtain ⟨⟨bBytes, nextBytes⟩, hab, hif⟩ := bind_eq_ok hif
+    simp only [Aeneas.Std.uncurry_apply_pair] at hif
+    cases bBytes
+    case false => simp only [Bool.false_eq_true, ↓reduceIte, Result.ok.injEq, Prod.mk.injEq, and_false] at hif
+    simp only [↓reduceIte] at hif
     obtain ⟨⟨b9, a12⟩, ha12, hif⟩ := bind_eq_ok hif
     simp only [Aeneas.Std.uncurry_apply_pair] at hif
     cases b9
@@ -1822,18 +1832,19 @@ theorem terms_freeze_phys_frame {t t' : term.Terms}
     obtain ⟨e3, hq⟩ := Prod.mk.inj hq
     obtain ⟨e4, hq⟩ := Prod.mk.inj hq
     obtain ⟨e5, hq⟩ := Prod.mk.inj hq
+    obtain ⟨eb, hq⟩ := Prod.mk.inj hq
     obtain ⟨e6, hq⟩ := Prod.mk.inj hq
     obtain ⟨e7, e8⟩ := Prod.mk.inj hq
     subst e8
     exact ⟨by rw [← e1]; exact ha7, by rw [← e2]; exact ha8, by rw [← e3]; exact ha9,
-      by rw [← e4]; exact ha10, by rw [← e5]; exact ha11, by rw [← e6]; exact ha12,
+      by rw [← e4]; exact ha10, by rw [← e5]; exact ha11, by rw [← eb]; exact hab, by rw [← e6]; exact ha12,
       by rw [← e7]; exact him0, by rw [← e7]; exact him1, by rw [← e7], by rw [← e7]⟩
-  obtain ⟨h1, h2, h3, h4, h5, h6, hfH, hfP, hminEq, hprivEq⟩ := hif'
+  obtain ⟨h1, h2, h3, h4, h5, hb, h6, hfH, hfP, hminEq, hprivEq⟩ := hif'
   have hTS : TermStoreSame { t.scope with free_bounds := fb, free_tail := ft, free_tail_base := ftb }
-      { t.scope with packed := a, extra := a1, level_args := a2, wide_masks := a3, nats := a4, strs := a5, free_bounds := a6, free_tail := ft, free_tail_base := ftb, hints := th } :=
+      { t.scope with packed := a, extra := a1, level_args := a2, wide_masks := a3, nats := a4, strs := a5, byte_arrays := ab, free_bounds := a6, free_tail := ft, free_tail_base := ftb, hints := th } :=
     ⟨arena_freeze_reads hw1.packed ha, arena_freeze_reads hw1.extra h1, arena_freeze_reads hw1.level_args h2,
       arena_freeze_reads hw1.wide_masks h3, arena_freeze_reads hw1.nats h4, arena_freeze_reads hw1.strs h5,
-      arena_freeze_reads hw1.free_bounds h6, rfl, fun _ => rfl,
+      arena_freeze_reads hw1.byte_arrays hb, arena_freeze_reads hw1.free_bounds h6, rfl, fun _ => rfl,
       by
         have hl : arenaLen a = arenaLen t.scope.packed := (arena_freeze_reads hw1.packed ha).len
         have hb : t.scope.base_len.val ≤ arenaLen t.scope.packed := hok1.freeBounds.baseLen
@@ -1841,15 +1852,16 @@ theorem terms_freeze_phys_frame {t t' : term.Terms}
         omega,
       fun h0 => (h0 htail1).elim⟩
   have hc1 : HintChainsOK { t.scope with free_bounds := fb, free_tail := ft, free_tail_base := ftb } :=
-    ht.store.hints.of_arenas_extend ht.store.terms.store hw1 ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _⟩ le_rfl rfl rfl
-  have hcF : HintChainsOK { t.scope with packed := a, extra := a1, level_args := a2, wide_masks := a3, nats := a4, strs := a5, free_bounds := a6, free_tail := ft, free_tail_base := ftb, hints := th } :=
+    ht.store.hints.of_arenas_extend ht.store.terms.store hw1 ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _, .refl _⟩ le_rfl rfl rfl
+  have hcF : HintChainsOK { t.scope with packed := a, extra := a1, level_args := a2, wide_masks := a3, nats := a4, strs := a5, byte_arrays := ab, free_bounds := a6, free_tail := ft, free_tail_base := ftb, hints := th } :=
     hc1.of_freeze hw1 (hTS.wf hw1)
       ⟨fun i x hx => by rw [hTS.packed.cell]; exact hx,
        fun i x hx => by rw [hTS.extra.cell]; exact hx,
        fun i x hx => by rw [hTS.level_args.cell]; exact hx,
        fun i x hx => by rw [hTS.wide_masks.cell]; exact hx,
        fun i x hx => by rw [hTS.nats.cell]; exact hx,
-       fun i x hx => by rw [hTS.strs.cell]; exact hx⟩
+       fun i x hx => by rw [hTS.strs.cell]; exact hx,
+       fun i x hx => by rw [hTS.byte_arrays.cell]; exact hx⟩
       hTS.termLen rfl hminEq hprivEq hfH hfP
   have hP1 : TermsPhysOK { t with scope := { t.scope with free_bounds := fb, free_tail := ft, free_tail_base := ftb } } :=
     ⟨⟨hok1, ⟨ht.store.freeNames.sound, ht.store.freeNames.complete⟩, ht.store.abstracts, ht.store.substs,
@@ -1858,7 +1870,7 @@ theorem terms_freeze_phys_frame {t t' : term.Terms}
     ⟨hn.levels, hn.nodes⟩
   have hE := hTS.arenasEq hw1
   exact ⟨hP1.of_same ⟨hTS, rfl, rfl, rfl, rfl, rfl, hcF⟩ hL rfl rfl rfl, hN1.of_same hTS hL,
-    ⟨hE.packed, hE.extra, hE.level_args, hE.wide_masks, hE.nats, hE.strs⟩, hL.vals ht.levels.mem, htail1⟩
+    ⟨hE.packed, hE.extra, hE.level_args, hE.wide_masks, hE.nats, hE.strs, hE.byte_arrays⟩, hL.vals ht.levels.mem, htail1⟩
 
 /-- `Terms.fork_leased` of a store with an empty free tail yields a worker fork and an owner that both
 keep `TermsPhysOK`, `TermNamesIn` (the fork with `base_len = termLen`) and the arenas' values; the fork
@@ -1885,6 +1897,7 @@ theorem terms_fork_leased_phys_frame {t fork owner : term.Terms} {lease : term.T
   obtain ⟨⟨⟨w0, _⟩, w1⟩, hw, hsc⟩ := bind_eq_ok hsc
   obtain ⟨⟨⟨n0, _⟩, n1⟩, hn', hsc⟩ := bind_eq_ok hsc
   obtain ⟨⟨⟨s0, _⟩, s1⟩, hs, hsc⟩ := bind_eq_ok hsc
+  obtain ⟨⟨⟨bs0, _⟩, bs1⟩, hbs, hsc⟩ := bind_eq_ok hsc
   obtain ⟨⟨⟨f0, _⟩, f1⟩, hf, hsc⟩ := bind_eq_ok hsc
   obtain ⟨⟨⟨th0, _⟩, th1⟩, hth, hsc⟩ := bind_eq_ok hsc
   obtain ⟨c, hc, hsc⟩ := bind_eq_ok hsc
@@ -1903,13 +1916,14 @@ theorem terms_fork_leased_phys_frame {t fork owner : term.Terms} {lease : term.T
   have hW := arena_fork_same hw
   have hN := arena_fork_same hn'
   have hS' := arena_fork_same hs
+  have hBytes := arena_fork_same hbs
   have hF := arena_fork_same hf
   have hLv := arena_fork_same hlv
   have hTC : TermStoreSame t.scope { packed := p0, extra := e0, level_args := l0, wide_masks := w0,
-                                     nats := n0, strs := s0, free_bounds := f0, free_tail := alloc.vec.Vec.new U32,
+                                     nats := n0, strs := s0, byte_arrays := bs0, free_bounds := f0, free_tail := alloc.vec.Vec.new U32,
                                      free_tail_base := core.num.Usize.MAX, hints := th0, free_names := c, subst_cache := c1,
                                      abstract_cache := c2, block_cache := c3, values := alloc.vec.Vec.new U32, base_len := i }:=
-    ⟨hP.1.reads, hE.1.reads, hLa.1.reads, hW.1.reads, hN.1.reads, hS'.1.reads, hF.1.reads, vec_eq_new_ph t.scope.free_tail htail,
+    ⟨hP.1.reads, hE.1.reads, hLa.1.reads, hW.1.reads, hN.1.reads, hS'.1.reads, hBytes.1.reads, hF.1.reads, vec_eq_new_ph t.scope.free_tail htail,
       fun hne => absurd htail hne, by
         have := arena_len_of_bounded (hP.2.wf ht.store.terms.store.packed).bounded hi
         have h1 := hP.1.len
@@ -1917,8 +1931,8 @@ theorem terms_fork_leased_phys_frame {t fork owner : term.Terms} {lease : term.T
         simp only [termLen]
         omega, fun hne => absurd rfl hne⟩
   have hTO : TermStoreSame t.scope { t.scope with packed := p1, extra := e1, level_args := l1,
-                                                  wide_masks := w1, nats := n1, strs := s1, free_bounds := f1, hints := th1 }:=
-    ⟨hP.2.reads, hE.2.reads, hLa.2.reads, hW.2.reads, hN.2.reads, hS'.2.reads, hF.2.reads, rfl, fun _ => rfl,
+                                                  wide_masks := w1, nats := n1, strs := s1, byte_arrays := bs1, free_bounds := f1, hints := th1 }:=
+    ⟨hP.2.reads, hE.2.reads, hLa.2.reads, hW.2.reads, hN.2.reads, hS'.2.reads, hBytes.2.reads, hF.2.reads, rfl, fun _ => rfl,
       by have h1 := hP.2.len; have h2 := ht.store.terms.freeBounds.baseLen; simp only [termLen] at h2 ⊢; omega, ht.store.terms.freeBounds.baseBelowTail⟩
   have hcell := hTC.termCell
   have hcEq := cache_fork_eq hc
@@ -1934,14 +1948,16 @@ theorem terms_fork_leased_phys_frame {t fork owner : term.Terms} {lease : term.T
      fun k x hx => by rw [hTC.level_args.cell]; exact hx,
      fun k x hx => by rw [hTC.wide_masks.cell]; exact hx,
      fun k x hx => by rw [hTC.nats.cell]; exact hx,
-     fun k x hx => by rw [hTC.strs.cell]; exact hx⟩
+     fun k x hx => by rw [hTC.strs.cell]; exact hx,
+     fun k x hx => by rw [hTC.byte_arrays.cell]; exact hx⟩
     hTC.termLen hblF
     ⟨fun k x hx => by rw [hTO.packed.cell]; exact hx,
      fun k x hx => by rw [hTO.extra.cell]; exact hx,
      fun k x hx => by rw [hTO.level_args.cell]; exact hx,
      fun k x hx => by rw [hTO.wide_masks.cell]; exact hx,
      fun k x hx => by rw [hTO.nats.cell]; exact hx,
-     fun k x hx => by rw [hTO.strs.cell]; exact hx⟩
+     fun k x hx => by rw [hTO.strs.cell]; exact hx,
+     fun k x hx => by rw [hTO.byte_arrays.cell]; exact hx⟩
     hTO.termLen rfl hth
   refine ⟨⟨⟨hterms.of_same hLv.1.reads hTC, ⟨fun v idx hh => ?_, fun e v hc' => ?_⟩,
       fun e t d r hh => (cache_default_none hc2 hh).elim, fun e v d r hh => (cache_default_none hc1 hh).elim,
@@ -1982,6 +1998,7 @@ theorem terms_retire_phys_frame {t t' : term.Terms} {lease : term.TermsLease}
   obtain ⟨a3, ha3, hs'⟩ := bind_eq_ok hs'
   obtain ⟨a4, ha4, hs'⟩ := bind_eq_ok hs'
   obtain ⟨a5, ha5, hs'⟩ := bind_eq_ok hs'
+  obtain ⟨ab, hab, hs'⟩ := bind_eq_ok hs'
   obtain ⟨a6, ha6, hs'⟩ := bind_eq_ok hs'
   obtain ⟨th, hth, hs'⟩ := bind_eq_ok hs'
   cases Result.ok_injective hs'
@@ -1992,11 +2009,11 @@ theorem terms_retire_phys_frame {t t' : term.Terms} {lease : term.TermsLease}
   have hL := arena_retire_same hal
   let sRet : scope_backend.Storage :=
     { t.scope with packed := a, extra := a1, level_args := a2, wide_masks := a3, nats := a4,
-                   strs := a5, free_bounds := a6, hints := th }
+                   strs := a5, byte_arrays := ab, free_bounds := a6, hints := th }
   have hS : TermStoreSame t.scope sRet :=
     ⟨(arena_retire_same ha).reads, (arena_retire_same ha1).reads, (arena_retire_same ha2).reads,
       (arena_retire_same ha3).reads, (arena_retire_same ha4).reads, (arena_retire_same ha5).reads,
-      (arena_retire_same ha6).reads, rfl, fun _ => rfl,
+      (arena_retire_same hab).reads, (arena_retire_same ha6).reads, rfl, fun _ => rfl,
       by have h1 := (arena_retire_same ha).len; have h2 := ht.store.terms.freeBounds.baseLen; simp only [termLen, sRet] at h2 ⊢; omega,
       ht.store.terms.freeBounds.baseBelowTail⟩
   have hcR : HintChainsOK sRet :=
@@ -2006,7 +2023,8 @@ theorem terms_retire_phys_frame {t t' : term.Terms} {lease : term.TermsLease}
        fun k x hx => by rw [hS.level_args.cell]; exact hx,
        fun k x hx => by rw [hS.wide_masks.cell]; exact hx,
        fun k x hx => by rw [hS.nats.cell]; exact hx,
-       fun k x hx => by rw [hS.strs.cell]; exact hx⟩
+       fun k x hx => by rw [hS.strs.cell]; exact hx,
+       fun k x hx => by rw [hS.byte_arrays.cell]; exact hx⟩
       hS.termLen rfl hth
   exact ⟨ht.of_same ⟨hS, rfl, rfl, rfl, rfl, rfl, hcR⟩ hL.reads rfl rfl rfl, hn.of_same hS hL.reads,
     hS.arenasEq ht.store.terms.store, hL.vals, rfl⟩
@@ -2061,16 +2079,18 @@ theorem storeOK_rewind {L₀ L L' : verified_arena.Arena level_ast.Univ} {s₀ s
     (hpLA : arenaVals s₀.level_args <+: arenaVals s.level_args)
     (hpW : arenaVals s₀.wide_masks <+: arenaVals s.wide_masks)
     (hpN : arenaVals s₀.nats <+: arenaVals s.nats) (hpS : arenaVals s₀.strs <+: arenaVals s.strs)
+    (hpBytes : arenaVals s₀.byte_arrays <+: arenaVals s.byte_arrays)
     (hcP : cp.packed.val = arenaLen s₀.packed) (hcE : cp.extra.val = arenaLen s₀.extra)
     (hcLA : cp.level_args.val = arenaLen s₀.level_args) (hcW : cp.wide_masks.val = arenaLen s₀.wide_masks)
     (hcN : cp.nats.val = arenaLen s₀.nats) (hcS : cp.strs.val = arenaLen s₀.strs)
+    (hcBytes : cp.byte_arrays.val = arenaLen s₀.byte_arrays)
     (hbl : s.base_len.val ≤ termLen s₀) (hL : ArenaReads L₀ L')
     (h : scope_backend.Storage.rewind s cp = .ok (true, s')) :
     StoreOK L' s' ∧ termCell s' = termCell s₀ ∧ TermArenasEq s' s₀ := by
   have hw₀ := hok₀.terms.store
   have hw := hok.terms.store
   have hfb := hok.terms.freeBounds
-  obtain ⟨keep, hk1, hk2, tP, tE, tLA, tW, tN, tS, tF, hret, hrs, hra, hrb, hvals, hbase, htail⟩ :=
+  obtain ⟨keep, hk1, hk2, tP, tE, tLA, tW, tN, tS, tBytes, tF, hret, hrs, hra, hrb, hvals, hbase, htail⟩ :=
     storage_rewind_post hw.free_bounds hfb.sorted h
   have rP := arena_truncate_reads hw₀.packed hw.packed hpP hcP tP
   have rE := arena_truncate_reads hw₀.extra hw.extra hpE hcE tE
@@ -2078,16 +2098,18 @@ theorem storeOK_rewind {L₀ L L' : verified_arena.Arena level_ast.Univ} {s₀ s
   have rW := arena_truncate_reads hw₀.wide_masks hw.wide_masks hpW hcW tW
   have rN := arena_truncate_reads hw₀.nats hw.nats hpN hcN tN
   have rS := arena_truncate_reads hw₀.strs hw.strs hpS hcS tS
+  have rBytes := arena_truncate_reads hw₀.byte_arrays hw.byte_arrays hpBytes hcBytes tBytes
   obtain ⟨hwF, hfcell⟩ := truncate_cells hw.free_bounds tF
   have hx : TermArenasExtend s₀ s :=
     ⟨arenaExtends_of_prefix_ph hw₀.packed hw.packed hpP, arenaExtends_of_prefix_ph hw₀.extra hw.extra hpE,
       arenaExtends_of_prefix_ph hw₀.level_args hw.level_args hpLA,
       arenaExtends_of_prefix_ph hw₀.wide_masks hw.wide_masks hpW,
-      arenaExtends_of_prefix_ph hw₀.nats hw.nats hpN, arenaExtends_of_prefix_ph hw₀.strs hw.strs hpS⟩
+      arenaExtends_of_prefix_ph hw₀.nats hw.nats hpN, arenaExtends_of_prefix_ph hw₀.strs hw.strs hpS,
+      arenaExtends_of_prefix_ph hw₀.byte_arrays hw.byte_arrays hpBytes⟩
   have hcell : termCell s' = termCell s₀ := by
     funext i
     simp only [Leap.EndStatement.termCell, Leap.EndStatement.constLevels, rP.cell, rE.cell,
-      rLA.cell, rN.cell, rS.cell]
+      rLA.cell, rN.cell, rS.cell, rBytes.cell]
   have hlen : termLen s' = termLen s₀ := rP.len
   have hcpl : cp.packed.val = termLen s₀ := hcP
   have hagree : ∀ i, i < termLen s₀ → termCell s i = termCell s₀ i := fun i hi => by
@@ -2173,9 +2195,10 @@ theorem storeOK_rewind {L₀ L L' : verified_arena.Arena level_ast.Univ} {s₀ s
   have hterms : TermStoreOK L' s' := by
     obtain ⟨hlw₀, -, hdec₀, hcells₀, hlin₀, -, -⟩ := hok₀.terms
     refine ⟨hL.wf hlw₀, ⟨rP.wf hw₀.packed, rE.wf hw₀.extra, rLA.wf hw₀.level_args, rW.wf hw₀.wide_masks,
-      rN.wf hw₀.nats, rS.wf hw₀.strs, hwF, by rw [rP.len]; exact hw₀.packedBound,
+      rN.wf hw₀.nats, rS.wf hw₀.strs, rBytes.wf hw₀.byte_arrays, hwF, by rw [rP.len]; exact hw₀.packedBound,
       by rw [rE.len, rP.len]; exact hw₀.extraLe, by rw [rN.len, rP.len]; exact hw₀.natsLe,
-      by rw [rS.len, rP.len]; exact hw₀.strsLe, by rw [rLA.len]; exact hw₀.levelArgsBound,
+      by rw [rS.len, rP.len]; exact hw₀.strsLe, by rw [rBytes.len, rP.len]; exact hw₀.byteArraysLe,
+      by rw [rLA.len]; exact hw₀.levelArgsBound,
       by rw [rW.len]; exact hw₀.wideMasksBound⟩, fun e he => ?_, fun e p raw hc hraw => ?_,
       fun e n hn => ?_, fun hne => ?_, hfb'⟩
     · rw [hcell]
@@ -2205,7 +2228,8 @@ theorem storeOK_rewind {L₀ L L' : verified_arena.Arena level_ast.Univ} {s₀ s
        fun i x hx' => hx.level_args i x (by rw [rLA.cell] at hx'; exact hx'),
        fun i x hx' => hx.wide_masks i x (by rw [rW.cell] at hx'; exact hx'),
        fun i x hx' => hx.nats i x (by rw [rN.cell] at hx'; exact hx'),
-       fun i x hx' => hx.strs i x (by rw [rS.cell] at hx'; exact hx')⟩
+       fun i x hx' => hx.strs i x (by rw [rS.cell] at hx'; exact hx'),
+       fun i x hx' => hx.byte_arrays i x (by rw [rBytes.cell] at hx'; exact hx')⟩
     have hcpLe : cp.packed.val ≤ termLen s := by
       rw [hcP]
       have := hpP.length_le
@@ -2221,7 +2245,7 @@ theorem storeOK_rewind {L₀ L L' : verified_arena.Arena level_ast.Univ} {s₀ s
       fun e v d r hh => (release_none hrs hh).elim, fun e d r hh => (release_none hrb hh).elim,
       fun x hx' => by simp [hvals] at hx', hHints'⟩, hcell,
     ⟨rP.vals hw₀.packed, rE.vals hw₀.extra, rLA.vals hw₀.level_args, rW.vals hw₀.wide_masks,
-      rN.vals hw₀.nats, rS.vals hw₀.strs⟩⟩
+      rN.vals hw₀.nats, rS.vals hw₀.strs, rBytes.vals hw₀.byte_arrays⟩⟩
   · obtain ⟨k, hk, hl⟩ := hh
     rw [hfn, hlu k] at hl
     cases hsl : s.free_names.data.contents.lookup k with
@@ -2263,6 +2287,7 @@ theorem terms_rewind_store_frame {t₀ t t' : term.Terms} {cp : term.TermsCheckp
   obtain ⟨i3, hi3, hsc⟩ := bind_eq_ok hsc
   obtain ⟨i4, hi4, hsc⟩ := bind_eq_ok hsc
   obtain ⟨i5, hi5, hsc⟩ := bind_eq_ok hsc
+  obtain ⟨i6, hi6, hsc⟩ := bind_eq_ok hsc
   cases Result.ok_injective hsc
   unfold term.Terms.rewind at hcall
   obtain ⟨t1, ht1, hc1⟩ := bind_eq_ok hcall
@@ -2296,10 +2321,10 @@ theorem terms_rewind_store_frame {t₀ t t' : term.Terms} {cp : term.TermsCheckp
   have hLr : ArenaReads t₀.u.levels src1 :=
     arena_drain_reads ht₀.levels.mem ht.levels.mem hpre.levels (arena_len_of_bounded ht₀.levels.mem.bounded hil) hdr
   obtain ⟨hst', hcell', hEq⟩ := storeOK_rewind ht₀.store ht.store hpre.packed hpre.extra hpre.level_args
-    hpre.wide_masks hpre.nats hpre.strs (arena_len_of_bounded hw₀.packed.bounded hi0)
+    hpre.wide_masks hpre.nats hpre.strs hpre.byte_arrays (arena_len_of_bounded hw₀.packed.bounded hi0)
     (arena_len_of_bounded hw₀.extra.bounded hi1) (arena_len_of_bounded hw₀.level_args.bounded hi2)
     (arena_len_of_bounded hw₀.wide_masks.bounded hi3) (arena_len_of_bounded hw₀.nats.bounded hi4)
-    (arena_len_of_bounded hw₀.strs.bounded hi5) hbl hLr hs'
+    (arena_len_of_bounded hw₀.strs.bounded hi5) (arena_len_of_bounded hw₀.byte_arrays.bounded hi6) hbl hLr hs'
   refine ⟨⟨hst', ht₀.levels.of_same hLr, [], ?_, fun e r hlk => ?_⟩, hEq, hLr.vals ht₀.levels.mem⟩
   · rw [← (Result.ok_injective hvl : alloc.vec.Vec.new U32 = vl)]
     exact .nil

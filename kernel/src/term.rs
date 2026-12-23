@@ -63,21 +63,25 @@ mod symbolic_verification {
 pub use crate::expr_ast::Node;
 
 macro_rules! literal_support_names {
-    ([$($nat:literal),+], [$($string:literal),+]) => {
+    ([$($nat:literal),+], [$($list:literal),+], [$($bytes:literal),+], [$($string:literal),+]) => {
         /// Global names used by natural literal expansion and dependency validation.
         pub(crate) const NAT_LITERAL_NAMES: [&str; 3] = [$($nat),+];
-        /// Global names used by string literal expansion and dependency validation.
-        pub(crate) const STRING_LITERAL_NAMES: [&str; 10] = [$($string,)+ $($nat),+];
+        pub(crate) const BYTE_ARRAY_LITERAL_NAMES: [&str; 12] = [$($bytes,)+ $($list,)+ $($nat),+];
+        pub(crate) const STRING_CORE_NAMES: [&str; 10] = [$($string,)+ $($list,)+ $($nat),+];
+        /// Projecting the first field of a string also needs the byte array package.
+        pub(crate) const STRING_LITERAL_NAMES: [&str; 16] = [$($string,)+ $($list,)+ $($nat,)+ $($bytes),+];
 
         pub(crate) fn literal_support_name(name: &str) -> bool {
-            matches!(name, $($nat)|+ $(| $string)+)
+            matches!(name, $($nat)|+ $(| $list)+ $(| $bytes)+ $(| $string)+)
         }
     };
 }
 
 literal_support_names!(
     ["Nat", "Nat.zero", "Nat.succ"],
-    ["String", "String.ofList", "Char", "Char.ofNat", "List", "List.nil", "List.cons"]
+    ["List", "List.nil", "List.cons"],
+    ["ByteArray", "ByteArray.mk", "Array", "Array.mk", "UInt8", "UInt8.ofNat"],
+    ["String", "String.ofList", "Char", "Char.ofNat"]
 );
 
 #[derive(Default)]

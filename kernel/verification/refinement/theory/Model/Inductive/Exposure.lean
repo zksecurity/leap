@@ -66,6 +66,7 @@ theorem openTermH_lvlMapEq_refl {Hd : Type} : ∀ e : OpenTermH Hd, OpenTermH.Lv
   | .proj _ _ s => .proj (openTermH_lvlMapEq_refl s)
   | .natLit _ => .natLit
   | .strLit _ => .strLit
+  | .byteArrayLit _ => .byteArrayLit
 
 theorem openTermH_lvlMapEq_symm {Hd : Type} {x y : OpenTermH Hd}
     (h : OpenTermH.LvlMapEq x y) : OpenTermH.LvlMapEq y x := by
@@ -85,6 +86,7 @@ theorem openTermH_lvlMapEq_symm {Hd : Type} {x y : OpenTermH Hd}
   | proj _ ih => exact .proj ih
   | natLit => exact .natLit
   | strLit => exact .strLit
+  | byteArrayLit => exact .byteArrayLit
 
 theorem openTermH_lvlMapEq_trans {Hd : Type} {x y z : OpenTermH Hd}
     (h1 : OpenTermH.LvlMapEq x y) (h2 : OpenTermH.LvlMapEq y z) : OpenTermH.LvlMapEq x z := by
@@ -121,6 +123,7 @@ theorem openTermH_lvlMapEq_trans {Hd : Type} {x y z : OpenTermH Hd}
     | proj hs => exact .proj (ih hs)
   | natLit => cases h2; exact .natLit
   | strLit => cases h2; exact .strLit
+  | byteArrayLit => cases h2; exact .byteArrayLit
 
 theorem openTermH_lvlMapEq_apps {Hd : Type} {f₁ f₂ : OpenTermH Hd}
     {xs₁ xs₂ : List (OpenTermH Hd)}
@@ -155,6 +158,7 @@ theorem openTermH_lvlMapEq_spine {Hd : Type} {x y : OpenTermH Hd}
   | proj hs => exact ⟨.proj hs, .nil⟩
   | natLit => exact ⟨.natLit, .nil⟩
   | strLit => exact ⟨.strLit, .nil⟩
+  | byteArrayLit => exact ⟨.byteArrayLit, .nil⟩
 
 theorem openTermH_lvlMapEq_mapVars {Hd : Type}
     (fb₁ fb₂ : Nat → Nat → OpenTermH Hd) (ff₁ ff₂ : Nat → Nat → OpenTermH Hd)
@@ -174,6 +178,7 @@ theorem openTermH_lvlMapEq_mapVars {Hd : Type}
   | proj _ ih => exact .proj (ih d)
   | natLit => exact .natLit
   | strLit => exact .strLit
+  | byteArrayLit => exact .byteArrayLit
 
 theorem openTermH_lvlMapEq_shift {Hd : Type} {x y : OpenTermH Hd}
     (h : OpenTermH.LvlMapEq x y) (n : Nat) :
@@ -237,12 +242,13 @@ theorem openTermH_lvlMapEq_substLevels {Hd : Type} {ps : List Name} {us₁ us₂
   | .proj _ _ s => .proj (openTermH_lvlMapEq_substLevels hus s)
   | .natLit _ => .natLit
   | .strLit _ => .strLit
+  | .byteArrayLit _ => .byteArrayLit
 
 theorem openTermH_closedAt_mono {Hd : Type} {t : OpenTermH Hd} :
     ∀ {d₁ d₂ : Nat}, d₁ ≤ d₂ → t.ClosedAt d₁ → t.ClosedAt d₂ := by
   induction t with
   | bound i => intro _ _ hle h; exact Nat.lt_of_lt_of_le h hle
-  | free _ | sort _ | const _ _ | natLit _ | strLit _ => intro _ _ _ _; trivial
+  | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _ _ _ _; trivial
   | app _ _ ih1 ih2 => intro _ _ hle ⟨h1, h2⟩; exact ⟨ih1 hle h1, ih2 hle h2⟩
   | lam _ _ ih1 ih2 => intro _ _ hle ⟨h1, h2⟩; exact ⟨ih1 hle h1, ih2 (Nat.succ_le_succ hle) h2⟩
   | pi _ _ ih1 ih2 => intro _ _ hle ⟨h1, h2⟩; exact ⟨ih1 hle h1, ih2 (Nat.succ_le_succ hle) h2⟩
@@ -254,7 +260,7 @@ theorem openTermH_shift_of_closedAt {Hd : Type} {t : OpenTermH Hd} :
       t.mapVars (fun d' i => .bound (if i < d' then i else i + k)) (fun _ x => .free x) d = t := by
   induction t with
   | bound i => intro k d h; dsimp [OpenTermH.ClosedAt] at h; simp [OpenTermH.mapVars, h]
-  | free _ | sort _ | const _ _ | natLit _ | strLit _ => intro _ _ _; rfl
+  | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _ _ _; rfl
   | app _ _ ih1 ih2 => intro _ _ ⟨h1, h2⟩; simp only [OpenTermH.mapVars, ih1 h1, ih2 h2]
   | lam _ _ ih1 ih2 => intro _ _ ⟨h1, h2⟩; simp only [OpenTermH.mapVars, ih1 h1, ih2 h2]
   | pi _ _ ih1 ih2 => intro _ _ ⟨h1, h2⟩; simp only [OpenTermH.mapVars, ih1 h1, ih2 h2]
@@ -269,7 +275,7 @@ theorem openTermH_substOne_of_closedAt {Hd : Type} {v : OpenTermH Hd} {t : OpenT
     ∀ {d : Nat}, t.ClosedAt d → t.substOne v d = t := by
   induction t with
   | bound i => intro d h; dsimp [OpenTermH.ClosedAt] at h; simp [OpenTermH.substOne, OpenTermH.mapVars, h]
-  | free _ | sort _ | const _ _ | natLit _ | strLit _ => intro _ _; rfl
+  | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _ _; rfl
   | app _ _ ih1 ih2 => intro _ ⟨h1, h2⟩; exact congrArg₂ OpenTermH.app (ih1 h1) (ih2 h2)
   | lam _ _ ih1 ih2 => intro _ ⟨h1, h2⟩; exact congrArg₂ OpenTermH.lam (ih1 h1) (ih2 h2)
   | pi _ _ ih1 ih2 => intro _ ⟨h1, h2⟩; exact congrArg₂ OpenTermH.pi (ih1 h1) (ih2 h2)
@@ -291,7 +297,7 @@ theorem openTermH_closedAt_substOne {Hd : Type} {v : OpenTermH Hd} (hv : v.Close
       · rw [openTermH_shift_eq_self hv]
         exact openTermH_closedAt_mono (Nat.zero_le d) hv
       · dsimp [OpenTermH.ClosedAt]; omega
-  | free _ | sort _ | const _ _ | natLit _ | strLit _ => intro _ _; trivial
+  | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _ _; trivial
   | app _ _ ih1 ih2 => intro _ ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
   | lam _ _ ih1 ih2 => intro _ ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
   | pi _ _ ih1 ih2 => intro _ ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
@@ -320,12 +326,13 @@ theorem openTermH_closedAt_spine {Hd : Type} : ∀ {e : OpenTermH Hd} {d : Nat},
   | .proj _ _ _, _, h => ⟨h, fun _ hx => nomatch hx⟩
   | .natLit _, _, _ => ⟨trivial, fun _ hx => nomatch hx⟩
   | .strLit _, _, _ => ⟨trivial, fun _ hx => nomatch hx⟩
+  | .byteArrayLit _, _, _ => ⟨trivial, fun _ hx => nomatch hx⟩
 
 theorem openTermH_closedAt_substLevels {Hd : Type} {ps : List Name} {us : List ULevel} {t : OpenTermH Hd} :
     ∀ {d : Nat}, t.ClosedAt d → (t.substLevels ps us).ClosedAt d := by
   induction t with
   | bound _ => intro _ h; exact h
-  | free _ | sort _ | const _ _ | natLit _ | strLit _ => intro _ _; trivial
+  | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _ _; trivial
   | app _ _ ih1 ih2 => intro _ ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
   | lam _ _ ih1 ih2 => intro _ ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
   | pi _ _ ih1 ih2 => intro _ ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
@@ -344,7 +351,7 @@ theorem openTermH_spine_apps_eq {Hd : Type} : ∀ e : OpenTermH Hd, e.spine.1.ap
       dsimp only
       rw [hfold, openTermH_spine_apps_eq f]
   | .bound _ | .free _ | .sort _ | .const _ _ | .lam _ _ | .pi _ _ | .letE _ _ _
-  | .proj _ _ _ | .natLit _ | .strLit _ => rfl
+  | .proj _ _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => rfl
 
 /-! ### 1. Canonical head exposure (`ExposeStepCanon`) and `LvlMapEq` bisimulation -/
 
@@ -513,7 +520,7 @@ private theorem gadgetArg_lvlMapEq {unary binary : List Name} {x₀ x a : OpenTe
                   | cons _ _ => cases hg
       | priv _ => cases hg
     | bound _ | free _ | sort _ | app _ _ | lam _ _ | pi _ _ | letE _ _ _
-    | proj _ _ _ | natLit _ | strLit _ => cases hg
+    | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ => cases hg
 
 private theorem gadgetArg_lvlMapEq_none {unary binary : List Name} {x₀ x : OpenTerm}
     (hlvl : OpenTermH.LvlMapEq x₀ x) (hg : OpenTerm.gadgetArg unary binary x = none) :
@@ -713,6 +720,10 @@ private theorem reads_wk_closed {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ 
     intro _ _ _ _ _ _ _ _ _ _ _ _ _ _ hrd
     cases hrd with
     | strLit hl => rw [Expr.wkClosed_rename]; exact .strLit hl
+  | byteArrayLit s =>
+    intro _ _ _ _ _ _ _ _ _ _ _ _ _ _ hrd
+    cases hrd with
+    | byteArrayLit hl => rw [Expr.wkClosed_rename]; exact .byteArrayLit hl
   | app f a ihf iha =>
     intro n d k m₁ m₂ Ξ₁ Ξ₂ τ φ₁ φ₂ e hcl hφ hren hrd
     cases hrd with
@@ -883,6 +894,10 @@ private theorem reads_substOne_gen {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as �
     intro _ _ _ _ _ _ _ _ _ _ _ _ _ _ hrd
     cases hrd with
     | strLit hl => rw [Expr.wkClosed_subst]; exact .strLit hl
+  | byteArrayLit s =>
+    intro _ _ _ _ _ _ _ _ _ _ _ _ _ _ hrd
+    cases hrd with
+    | byteArrayLit hl => rw [Expr.wkClosed_subst]; exact .byteArrayLit hl
   | app f a ihf iha =>
     intro d m₁ m₂ Ξ₁ Ξ₂ τ τ₀ φ₁ φ₂ b' hφ₀ hφ₁ hren hren₀ hrd
     cases hrd with
@@ -1093,6 +1108,7 @@ private theorem reads_substLevels_gen {ζ : Sigs} {E : Env ζ} {pre : punitEnv.a
   | letE _ _ _ ih1 ih2 ih3 => exact .letE ih1 ih2 ih3
   | natLit hl => rw [Expr.instL_wkClosed]; exact .natLit (roles_litN_instL ρ lsFun _ hl)
   | strLit hl => rw [Expr.instL_wkClosed]; exact .strLit (roles_litS_instL ρ lsFun hl)
+  | byteArrayLit hl => rw [Expr.instL_wkClosed]; exact .byteArrayLit (roles_litB_instL ρ lsFun hl)
   | @proj ι η _ _ Ξ φ owner idx s s' sSort c hi ls_p vp ps_raw fieldIdx dec
       hco hdec huniq hlt hfi _ hsty _ hgp ihs =>
     rw [canonicalProjTerm_instL]
@@ -1127,7 +1143,7 @@ theorem reads_substLevels {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
 
 private theorem close_toOpen_substLevels (priv₁ priv₂ : Nat → Name) (ps : List Name) (us : List ULevel) :
     ∀ t : Term, OpenTerm.close priv₁ (t.toOpen.substLevels ps us) = OpenTerm.close priv₂ (t.toOpen.substLevels ps us)
-  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ => rfl
+  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => rfl
   | .app f a => congrArg₂ Term.app (close_toOpen_substLevels priv₁ priv₂ ps us f)
       (close_toOpen_substLevels priv₁ priv₂ ps us a)
   | .lam t b => congrArg₂ Term.lam (close_toOpen_substLevels priv₁ priv₂ ps us t)
@@ -1148,7 +1164,7 @@ private theorem reads_closedAt_exp {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ}
     (hr : Reads E R ρ ps hnd Ξ φ (OpenTerm.close priv x) e) : x.ClosedAt n := by
   induction x generalizing n m Ξ φ e with
   | bound i => cases hr with | bound h => exact h
-  | free _ | sort _ | const _ _ | natLit _ | strLit _ => trivial
+  | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => trivial
   | app f a ihf iha => cases hr with | app hf ha => exact ⟨ihf hf, iha ha⟩
   | lam A b ihA ihb => cases hr with | lam hA hb => exact ⟨ihA hA, ihb hb⟩
   | pi A b ihA ihb => cases hr with | pi hA hb => exact ⟨ihA hA, ihb hb⟩
@@ -1373,7 +1389,7 @@ private theorem listToFinFun_some_length {α : Type} {xs : List α} {n : Nat} {f
   · cases h
 
 /-- `quotHeadSpec` succeeds only at the fixed universe arity of each `KQuotKind`. -/
-private theorem quotHeadSpec_some_length {ζ : Sigs} {E : Env ζ} {η : Head ζ .quot}
+private theorem quotHeadSpec_some_length {ζ : Sigs} {E : Env ζ} {qr : QuotRule} {η : Head ζ (.quot qr)}
     {qk : KQuotKind} {ℓ : Nat} {ls : List (Level ℓ)} {H : HeadSpec ζ ℓ}
     (h : quotHeadSpec E η qk ls = some H) :
     ls.length = match qk with | .type => 1 | .mk => 1 | .lift => 2 | .ind => 1 := by
@@ -1545,7 +1561,7 @@ theorem reads_unannotates {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) {pre : punitEn
               | cons _ _ => cases harg
         | priv _ => cases harg
       | bound _ | free _ | sort _ | app _ _ | lam _ _ | pi _ _ | letE _ _ _
-      | proj _ _ _ | natLit _ | strLit _ => cases harg
+      | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ => cases harg
 
 /-! #### 2.4 `reads_lvlMapEq_exists`, `reads_lvlMapEq_defeq`, and `reads_ctxEquiv` -/
 
@@ -1613,7 +1629,7 @@ private theorem reads_levelsIn {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ} {pr
     {t : Term} {e : Expr ζ ps.length n} (hr : Reads E R ρ ps hnd Ξ φ t e) :
     Term.LevelsIn ps t := by
   induction hr with
-  | bound _ | free _ | natLit _ | strLit _ => trivial
+  | bound _ | free _ | natLit _ | strLit _ | byteArrayLit _ => trivial
   | sort hu => exact ulevel_denotes_paramsIn_exp hu
   | const hls hhd =>
     clear hhd
@@ -1645,6 +1661,7 @@ theorem reads_lvlMapEq_exists {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.
   | free => exact hr₁
   | natLit => exact hr₁
   | strLit => exact hr₁
+  | byteArrayLit => exact hr₁
   | sort hl =>
     cases hr₁ with
     | sort hu => exact .sort (ulevel_denotes_of_eval_eq_exp hnd hu hl hlevels)
@@ -1717,6 +1734,7 @@ theorem reads_ctxEquiv {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) {pre : punitEnv.a
   | const hls hhd => exact .const hls hhd
   | natLit hl => exact .natLit hl
   | strLit hl => exact .strLit hl
+  | byteArrayLit hl => exact .byteArrayLit hl
   | app hf ha ihf iha =>
     obtain ⟨A, B, hfTy, haTy, _⟩ := Defeq.app_inv hty
     exact .app (ihf hΓ₁ hΓ₂ hctx hsub hfTy) (iha hΓ₁ hΓ₂ hctx hsub haTy)
@@ -2106,10 +2124,10 @@ theorem defAuxCoord_inj (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : Blo
       · rename_i ι1 η1 s1 ι2 η2 s2
         rcases RoleCoord.recr.inj heq with ⟨rfl, hhd, hs⟩
         rw [head_map_inj_exp _ (eq_of_heq hhd), eq_of_heq hs]
-      · rename_i η1 η2; rw [head_map_inj_exp _ (RoleCoord.quotTy.inj heq)]
-      · rename_i η1 η2; rw [head_map_inj_exp _ (RoleCoord.quotMk.inj heq)]
-      · rename_i η1 η2; rw [head_map_inj_exp _ (RoleCoord.quotLift.inj heq)]
-      · rename_i η1 η2; rw [head_map_inj_exp _ (RoleCoord.quotInd.inj heq)]
+      · obtain ⟨rfl, hhd⟩ := RoleCoord.quotTy.inj heq; rw [head_map_inj_exp _ (eq_of_heq hhd)]
+      · obtain ⟨rfl, hhd⟩ := RoleCoord.quotMk.inj heq; rw [head_map_inj_exp _ (eq_of_heq hhd)]
+      · obtain ⟨rfl, hhd⟩ := RoleCoord.quotLift.inj heq; rw [head_map_inj_exp _ (eq_of_heq hhd)]
+      · obtain ⟨rfl, hhd⟩ := RoleCoord.quotInd.inj heq; rw [head_map_inj_exp _ (eq_of_heq hhd)]
     subst hrcEq
     exact (pubAxRoles P bev.fe bev.primNames_nodup bev.names_fresh).coordInj _ _ _ hrc₁ hrc₂
   · rename_i a₂
@@ -2363,14 +2381,14 @@ private theorem unfoldDefAux.recr {ι : IndSig}
         (fun i => unfoldDefAux P b syn bev (is i))
         (unfoldDefAux P b syn bev maj) := rfl
 
-private theorem unfoldDefAux.quot (η : Head (defAuxSigs P b syn) .quot) (l : Level ℓ)
+private theorem unfoldDefAux.quot {qr : QuotRule} (η : Head (defAuxSigs P b syn) (.quot qr)) (l : Level ℓ)
       (α r : Expr (defAuxSigs P b syn) ℓ n) :
     unfoldDefAux P b syn bev (ℓ' := ℓ) (n := n) (.quot η l α r) =
       let η₀ := match classifyDefAuxHead syn.registry.length η with
         | .inl η₀ => η₀ | .inr ⟨_, h⟩ => nomatch h
       .quot η₀ l (unfoldDefAux P b syn bev α) (unfoldDefAux P b syn bev r) := rfl
 
-private theorem unfoldDefAux.quotMk (η : Head (defAuxSigs P b syn) .quot) (l : Level ℓ)
+private theorem unfoldDefAux.quotMk {qr : QuotRule} (η : Head (defAuxSigs P b syn) (.quot qr)) (l : Level ℓ)
       (α r a : Expr (defAuxSigs P b syn) ℓ n) :
     unfoldDefAux P b syn bev (ℓ' := ℓ) (n := n) (.quotMk η l α r a) =
       let η₀ := match classifyDefAuxHead syn.registry.length η with
@@ -2378,7 +2396,7 @@ private theorem unfoldDefAux.quotMk (η : Head (defAuxSigs P b syn) .quot) (l : 
       .quotMk η₀ l (unfoldDefAux P b syn bev α) (unfoldDefAux P b syn bev r)
         (unfoldDefAux P b syn bev a) := rfl
 
-private theorem unfoldDefAux.quotLift (η : Head (defAuxSigs P b syn) .quot) (l₁ l₂ : Level ℓ)
+private theorem unfoldDefAux.quotLift {qr : QuotRule} (η : Head (defAuxSigs P b syn) (.quot qr)) (l₁ l₂ : Level ℓ)
       (α r β f h a : Expr (defAuxSigs P b syn) ℓ n) :
     unfoldDefAux P b syn bev (ℓ' := ℓ) (n := n) (.quotLift η l₁ l₂ α r β f h a) =
       let η₀ := match classifyDefAuxHead syn.registry.length η with
@@ -2387,7 +2405,7 @@ private theorem unfoldDefAux.quotLift (η : Head (defAuxSigs P b syn) .quot) (l�
         (unfoldDefAux P b syn bev β) (unfoldDefAux P b syn bev f)
         (unfoldDefAux P b syn bev h) (unfoldDefAux P b syn bev a) := rfl
 
-private theorem unfoldDefAux.quotInd (η : Head (defAuxSigs P b syn) .quot) (l : Level ℓ)
+private theorem unfoldDefAux.quotInd {qr : QuotRule} (η : Head (defAuxSigs P b syn) (.quot qr)) (l : Level ℓ)
       (α r β f a : Expr (defAuxSigs P b syn) ℓ n) :
     unfoldDefAux P b syn bev (ℓ' := ℓ) (n := n) (.quotInd η l α r β f a) =
       let η₀ := match classifyDefAuxHead syn.registry.length η with
@@ -2940,7 +2958,7 @@ private theorem unfoldDefAux_quotRelType {P : Pred} {b : BlockDecl} {syn : Block
 
 private theorem unfoldDefAux_quotCompatType {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
     {bev : BlockEv P b syn}
-    (η₀ : Head (famAxSigs P.ζ syn.universes.length b.types.length) .quot)
+    {qr : QuotRule} (η₀ : Head (famAxSigs P.ζ syn.universes.length b.types.length) (.quot qr))
     {ℓ n : Nat} (l₂ : Level ℓ)
     (α r β f : Expr (defAuxSigs P b syn) ℓ n) :
     unfoldDefAux P b syn bev (Quot.compatType ((defAuxEnv P b syn bev).get
@@ -4132,6 +4150,7 @@ def specOpen (kLevels : List Name) (us : List ULevel)
   | .proj o i s => .proj o i (specOpen kLevels us θ fl s)
   | .natLit k => .natLit k
   | .strLit s => .strLit s
+  | .byteArrayLit s => .byteArrayLit s
 
 theorem specOpen_closedAt {kLevels : List Name} {us : List ULevel}
     {θ : Nat → Option OpenTerm} {fl : Nat → Nat}
@@ -4144,7 +4163,7 @@ theorem specOpen_closedAt {kLevels : List Name} {us : List ULevel}
     cases h : θ x with
     | none => trivial
     | some p => exact openTerm_closedAt_mono (Nat.zero_le d) (hθ x p h)
-  | sort _ | const _ _ | natLit _ | strLit _ => trivial
+  | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => trivial
   | app _ _ ihf iha => exact ⟨ihf hcl.1, iha hcl.2⟩
   | lam _ _ iht ihb | pi _ _ iht ihb => exact ⟨iht hcl.1, ihb hcl.2⟩
   | letE _ _ _ iht ihv ihb => exact ⟨iht hcl.1, ihv hcl.2.1, ihb hcl.2.2⟩
@@ -4166,6 +4185,7 @@ private theorem openTermH_mapVars_id_of_closedAt {Hd : Type}
   | _, .const _ _, _ => rfl
   | _, .natLit _, _ => rfl
   | _, .strLit _, _ => rfl
+  | _, .byteArrayLit _, _ => rfl
   | _, .app _ _, ⟨hf, ha⟩ =>
       congrArg₂ OpenTermH.app (openTermH_mapVars_id_of_closedAt hb hf)
         (openTermH_mapVars_id_of_closedAt hb ha)
@@ -4201,6 +4221,7 @@ private theorem specOpen_mapVars {kLevels : List Name} {us : List ULevel}
   | _, .const _ _ => rfl
   | _, .natLit _ => rfl
   | _, .strLit _ => rfl
+  | _, .byteArrayLit _ => rfl
   | d, .app f a => congrArg₂ OpenTermH.app
       (specOpen_mapVars hθ onB honB honB_id d f)
       (specOpen_mapVars hθ onB honB honB_id d a)
@@ -4245,7 +4266,7 @@ theorem specOpen_substOne {kLevels : List Name} {us : List ULevel}
       exact (openTermH_mapVars_id_of_closedAt
         (fun d' i hi => by simp [hi])
         (openTerm_closedAt_mono (Nat.zero_le d) (hθ x p h))).symm
-  | sort _ | const _ _ | natLit _ | strLit _ => rfl
+  | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => rfl
   | app _ _ ihf iha => exact congrArg₂ OpenTermH.app (ihf d) (iha d)
   | lam _ _ iht ihb => exact congrArg₂ OpenTermH.lam (iht d) (ihb (d + 1))
   | pi _ _ iht ihb => exact congrArg₂ OpenTermH.pi (iht d) (ihb (d + 1))
@@ -4285,7 +4306,7 @@ theorem specOpen_substLevels {kLevels ps_r : List Name} {us ws : List ULevel}
     specOpen kLevels us θ fl (v.toOpen.substLevels ps_r ws) =
       v.toOpen.substLevels ps_r (ws.map (ULevel.subst kLevels us)) := by
   induction v with
-  | bound _ | natLit _ | strLit _ => rfl
+  | bound _ | natLit _ | strLit _ | byteArrayLit _ => rfl
   | free x =>
     have hf := hv_noFree x
     simp [Term.toOpen, OpenTermH.freeIn] at hf
@@ -4324,7 +4345,7 @@ private theorem openTermH_spine_apps_of_notApp {Hd : Type} {f : OpenTermH Hd}
     cases f with
     | app g a => exact absurd rfl (h g a)
     | bound _ | free _ | sort _ | const _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _
-    | natLit _ | strLit _ => rfl
+    | natLit _ | strLit _ | byteArrayLit _ => rfl
   | append_singleton xs x ih =>
     have happ : f.apps (xs ++ [x]) = (f.apps xs).app x := by
       unfold OpenTermH.apps; rw [List.foldl_append]; rfl
@@ -4346,7 +4367,7 @@ private theorem specOpen_spine_nonFree {kLevels : List Name} {us : List ULevel}
   cases hd with
   | app f a => exact absurd rfl (hnotApp f a)
   | free y => exact absurd rfl (hnotFree y)
-  | bound _ | sort _ | const _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ =>
+  | bound _ | sort _ | const _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
     intro _ _ hc; cases hc
 
 /-- `specOpen` commutes with `ExposeStepCanon`. -/
@@ -4378,7 +4399,7 @@ theorem specOpen_exposeStepCanon {kLevels : List Name} {us : List ULevel}
     · rw [specOpen_apps, specOpen_substLevels hlen v hnoF hlvl]
 
 private def openTermH_size {Hd : Type} : OpenTermH Hd → Nat
-  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ => 1
+  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => 1
   | .app f a | .lam f a | .pi f a => 1 + openTermH_size f + openTermH_size a
   | .letE t v b => 1 + openTermH_size t + openTermH_size v + openTermH_size b
   | .proj _ _ s => 1 + openTermH_size s
@@ -4690,7 +4711,7 @@ private theorem openTermH_mapVars_shift {Hd : Type} (f g : Nat → Nat → OpenT
     ∀ (d : Nat) (t : OpenTermH Hd),
       t.mapVars f (fun _ x => .free x) (d + 1) = t.mapVars g (fun _ x => .free x) d
   | d, .bound i => h d i
-  | _, .free _ | _, .sort _ | _, .const _ _ | _, .natLit _ | _, .strLit _ => rfl
+  | _, .free _ | _, .sort _ | _, .const _ _ | _, .natLit _ | _, .strLit _ | _, .byteArrayLit _ => rfl
   | d, .app a b => congrArg₂ OpenTermH.app (openTermH_mapVars_shift f g h d a) (openTermH_mapVars_shift f g h d b)
   | d, .lam a b => congrArg₂ OpenTermH.lam (openTermH_mapVars_shift f g h d a) (openTermH_mapVars_shift f g h (d + 1) b)
   | d, .pi a b => congrArg₂ OpenTermH.pi (openTermH_mapVars_shift f g h d a) (openTermH_mapVars_shift f g h (d + 1) b)
@@ -4736,7 +4757,7 @@ private theorem openAtDepth_of_closedAt {xs : List Nat} :
     unfold openAtDepth OpenTermH.mapVars
     have hnot : ¬ (cb ≤ i ∧ i - cb < xs.length) := by omega
     simp [hnot]
-  | .free _, _, _ | .sort _, _, _ | .const _ _, _, _ | .natLit _, _, _ | .strLit _, _, _ => rfl
+  | .free _, _, _ | .sort _, _, _ | .const _ _, _, _ | .natLit _, _, _ | .strLit _, _, _ | .byteArrayLit _, _, _ => rfl
   | .app f a, cb, ⟨hf, ha⟩ => congrArg₂ OpenTermH.app (openAtDepth_of_closedAt (t := f) cb hf) (openAtDepth_of_closedAt (t := a) cb ha)
   | .lam t b, cb, ⟨ht, hb⟩ => by
     rw [openAtDepth_lam, openAtDepth_of_closedAt (t := t) cb ht, openAtDepth_of_closedAt (t := b) (cb + 1) hb]
@@ -4756,7 +4777,7 @@ private theorem openAtDepth_closedAt {xs : List Nat} :
       simp [hnot, OpenTermH.ClosedAt, hlt]
     · have hin : cb ≤ i ∧ i - cb < xs.length := by omega
       simp [hin, OpenTermH.ClosedAt]
-  | .free _, _, _ | .sort _, _, _ | .const _ _, _, _ | .natLit _, _, _ | .strLit _, _, _ => trivial
+  | .free _, _, _ | .sort _, _, _ | .const _ _, _, _ | .natLit _, _, _ | .strLit _, _, _ | .byteArrayLit _, _, _ => trivial
   | .app f a, cb, ⟨hf, ha⟩ => ⟨openAtDepth_closedAt (t := f) cb hf, openAtDepth_closedAt (t := a) cb ha⟩
   | .lam t b, cb, ⟨ht, hb⟩ => by
     rw [openAtDepth_lam]
@@ -4786,7 +4807,7 @@ private theorem openAtDepth_lift (amount : Nat) (xs : List Nat) :
       simp only [hlt, ↓reduceIte, h1, h2]
       refine congrArg OpenTermH.free ?_
       congr 1; omega
-  | .sort _, _, _ | .const _ _, _, _ | .natLit _, _, _ | .strLit _, _, _ => rfl
+  | .sort _, _, _ | .const _ _, _, _ | .natLit _, _, _ | .strLit _, _, _ | .byteArrayLit _, _, _ => rfl
   | .app f a, cutoff, ⟨hf, ha⟩ =>
       congrArg₂ OpenTermH.app (openAtDepth_lift amount xs f cutoff hf) (openAtDepth_lift amount xs a cutoff ha)
   | .lam t b, cutoff, ⟨ht, hb⟩ => by
@@ -4841,7 +4862,7 @@ private theorem openAtDepth_append (xs ys : List Nat) :
           have hb : ¬ (cb + ys.length ≤ i ∧ i - (cb + ys.length) < xs.length) := by omega
           have hc : ¬ (cb ≤ i ∧ i - cb < ys.length) := by omega
           simp only [ha, hb, ↓reduceDIte, OpenTermH.mapVars, Nat.add_zero, hc]
-  | .free _, _ | .sort _, _ | .const _ _, _ | .natLit _, _ | .strLit _, _ => rfl
+  | .free _, _ | .sort _, _ | .const _ _, _ | .natLit _, _ | .strLit _, _ | .byteArrayLit _, _ => rfl
   | .app f a, cb => congrArg₂ OpenTermH.app (openAtDepth_append xs ys f cb) (openAtDepth_append xs ys a cb)
   | .lam t b, cb => by
     rw [openAtDepth_lam, openAtDepth_lam, openAtDepth_lam, openAtDepth_append xs ys t cb,
@@ -4956,6 +4977,7 @@ theorem specOpen_lvlMapEq_copyLevels_instTerms
         exact .cons (fun φ => (univCopy_lvlEq hlen hcu φ).symm) (ih rest' hrest')
     | natLit n => intro d_copy _ hc; cases hc; exact .natLit
     | strLit s => intro d_copy _ hc; cases hc; exact .strLit
+    | byteArrayLit s => intro d_copy _ hc; cases hc; exact .byteArrayLit
     | app f a ihf iha =>
       intro d_copy hcl hc
       simp only [DExpr.copyLevels, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at hc
@@ -5068,6 +5090,9 @@ theorem reads_openAtDepth_iff {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.
     | strLit s =>
       intro m' Ξ' e' _
       constructor <;> intro hr <;> cases hr with | strLit hl => exact .strLit hl
+    | byteArrayLit s =>
+      intro m' Ξ' e' _
+      constructor <;> intro hr <;> cases hr with | byteArrayLit hl => exact .byteArrayLit hl
     | app f a ihf iha =>
       intro m' Ξ' e' hcl
       constructor
@@ -5159,7 +5184,7 @@ theorem reads_openAtDepth_iff {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.
 theorem OpenTerm.close_congr {priv₁ priv₂ : Nat → Name} {x : OpenTerm}
     (h : ∀ a, OpenTerm.mentions [SessionHead.priv a] x = false) : x.close priv₁ = x.close priv₂ := by
   induction x with
-  | bound _ | free _ | sort _ | natLit _ | strLit _ => rfl
+  | bound _ | free _ | sort _ | natLit _ | strLit _ | byteArrayLit _ => rfl
   | const hd us =>
     cases hd with
     | name _ => rfl
@@ -5248,13 +5273,14 @@ private theorem dexpr_copyLevels_total {ps : List Name} {ls : List RawUniv} (hle
     exact ⟨.proj o i s', by simp [DExpr.copyLevels, hs]⟩
   | .natLit k => ⟨.natLit k, rfl⟩
   | .strLit s => ⟨.strLit s, rfl⟩
+  | .byteArrayLit s => ⟨.byteArrayLit s, rfl⟩
 
 /-- Copying levels preserves closure at the same binder depth. -/
 theorem dexpr_closedAt_copyLevels {ps : List Name} {ls : List RawUniv} :
     ∀ {d d' : DExpr SessionHead} {n : Nat},
       (dexprToOpen d).ClosedAt n → DExpr.copyLevels ps ls d = some d' → (dexprToOpen d').ClosedAt n := by
   intro d; induction d with
-  | bound _ | natLit _ | strLit _ =>
+  | bound _ | natLit _ | strLit _ | byteArrayLit _ =>
     intro _ _ hcl hc; simp only [DExpr.copyLevels, Option.some.injEq] at hc; subst hc; exact hcl
   | sort _ =>
     intro _ _ _ hc; simp only [DExpr.copyLevels, Option.map_eq_some_iff] at hc; obtain ⟨_, _, rfl⟩ := hc; trivial
@@ -5285,7 +5311,7 @@ private theorem dexpr_lift_closedAt {np : Nat} (amount : Nat) :
   | .bound i, cutoff, h => by
     dsimp [dexprToOpen, OpenTerm.ofDExpr, DExpr.lift, OpenTermH.ClosedAt] at h ⊢
     split <;> omega
-  | .sort _, _, _ | .const _ _, _, _ | .natLit _, _, _ | .strLit _, _, _ => trivial
+  | .sort _, _, _ | .const _ _, _, _ | .natLit _, _, _ | .strLit _, _, _ | .byteArrayLit _, _, _ => trivial
   | .app f a, cutoff, ⟨hf, ha⟩ => ⟨dexpr_lift_closedAt amount f cutoff hf, dexpr_lift_closedAt amount a cutoff ha⟩
   | .lam t b, cutoff, ⟨ht, hb⟩ => ⟨dexpr_lift_closedAt amount t cutoff ht, dexpr_lift_closedAt amount b (cutoff + 1) hb⟩
   | .pi t b, cutoff, ⟨ht, hb⟩ => ⟨dexpr_lift_closedAt amount t cutoff ht, dexpr_lift_closedAt amount b (cutoff + 1) hb⟩
@@ -5305,7 +5331,7 @@ private theorem dexpr_instTerms_closedAt {np : Nat} {ds : List (DExpr SessionHea
     · split
       · exact dexpr_lift_closedAt depth _ 0 (by simpa using hds _ (List.getElem_mem _))
       · omega
-  | .sort _, _, _ | .const _ _, _, _ | .natLit _, _, _ | .strLit _, _, _ => trivial
+  | .sort _, _, _ | .const _ _, _, _ | .natLit _, _, _ | .strLit _, _, _ | .byteArrayLit _, _, _ => trivial
   | .app f a, depth, ⟨hf, ha⟩ => ⟨dexpr_instTerms_closedAt hds f depth hf, dexpr_instTerms_closedAt hds a depth ha⟩
   | .lam t b, depth, ⟨ht, hb⟩ => ⟨dexpr_instTerms_closedAt hds t depth ht, dexpr_instTerms_closedAt hds b (depth + 1) hb⟩
   | .pi t b, depth, ⟨ht, hb⟩ => ⟨dexpr_instTerms_closedAt hds t depth ht, dexpr_instTerms_closedAt hds b (depth + 1) hb⟩
@@ -5333,7 +5359,7 @@ private theorem ulevel_subst_paramsIn {kLevels psB : List Name} {us : List ULeve
 private theorem openAtDepth_levelsIn {ps : List Name} {priv : Nat → Name} {xs : List Nat} :
     ∀ {t : OpenTerm} (cb : Nat), Term.LevelsIn ps (t.close priv) → Term.LevelsIn ps ((openAtDepth cb xs t).close priv)
   | .bound i, cb, _ => by unfold openAtDepth OpenTermH.mapVars; split <;> trivial
-  | .free _, _, _ | .natLit _, _, _ | .strLit _, _, _ => trivial
+  | .free _, _, _ | .natLit _, _, _ | .strLit _, _, _ | .byteArrayLit _, _, _ => trivial
   | .sort _, _, h | .const _ _, _, h => h
   | .app f a, cb, ⟨hf, ha⟩ => ⟨openAtDepth_levelsIn (t := f) cb hf, openAtDepth_levelsIn (t := a) cb ha⟩
   | .lam t b, cb, ⟨ht, hb⟩ => by rw [openAtDepth_lam]; exact ⟨openAtDepth_levelsIn (t := t) cb ht, openAtDepth_levelsIn (t := b) (cb + 1) hb⟩
@@ -5349,7 +5375,7 @@ private theorem openAtDepth_dexpr_scoped {xs : List Nat} :
     split
     · exact List.getElem_mem _
     · trivial
-  | .sort _, _ | .const _ _, _ | .natLit _, _ | .strLit _, _ => trivial
+  | .sort _, _ | .const _ _, _ | .natLit _, _ | .strLit _, _ | .byteArrayLit _, _ => trivial
   | .app f a, cb => ⟨openAtDepth_dexpr_scoped f cb, openAtDepth_dexpr_scoped a cb⟩
   | .lam t b, cb => by
     change ScopedT xs (openAtDepth cb xs (.lam (dexprToOpen t) (dexprToOpen b)))
@@ -5371,7 +5397,7 @@ private theorem specOpen_levelsIn {kLevels psB : List Name} {us : List ULevel}
     (hθ : ∀ x ∈ xs, ∀ p, θ x = some p → Term.LevelsIn psB (p.close priv)) :
     ∀ {t : OpenTerm}, ScopedT xs t → Term.LevelsIn kLevels (t.close priv) →
       Term.LevelsIn psB ((specOpen kLevels us θ fl t).close priv)
-  | .bound _, _, _ | .natLit _, _, _ | .strLit _, _, _ => trivial
+  | .bound _, _, _ | .natLit _, _, _ | .strLit _, _, _ | .byteArrayLit _, _, _ => trivial
   | .free x, hsc, _ => by
     dsimp only [specOpen]
     cases h : θ x with

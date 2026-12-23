@@ -7,7 +7,9 @@ import LeapRefinement.Transfer.Twin.VerifiedLeafScope
 import LeapRefinement.Transfer.Twin.Env
 import LeapRefinement.Transfer.Twin.Synthetic
 import LeapRefinement.Transfer.Twin.FixedInputReplay
+import LeapRefinement.Host.Twin.Bodies.L011_0
 import LeapRefinement.Host.Twin.Bodies.L012_1
+import LeapRefinement.Host.Twin.Bodies.L013_1
 import LeapRefinement.Host.Twin.Bodies.L014_1
 
 /-! Source replay for building expressions during declaration validation. -/
@@ -49,7 +51,7 @@ local macro "prepareNodeLookup" : tactic => `(tactic| (
     obtain ⟨_, includeRun, search⟩ := body_bind_lift_ok search
     rw [includeRun, bind_ok]
     obtain ⟨_, _, find, search⟩ := body_bind_ok search
-    rw [scope_backend.Storage.find_hinted_src wf.packed wf.extra wf.level_args wf.nats wf.strs legal find, bind_ok]
+    rw [scope_backend.Storage.find_hinted_src wf.packed wf.extra wf.level_args wf.nats wf.strs wf.byte_arrays legal find, bind_ok]
     exact (body_lift_ok search).1
   obtain ⟨_, preLookup⟩ := body_prefix _ _ search
   replace legal := allReplies_suffix (preLookup ▸ legal)
@@ -215,6 +217,17 @@ private theorem scope_backend.Storage.node_str_src {a : alloc.sync.Arc String}
     s.node (.Str a) leaf true = Result.ok out := by
   nodeArm
 
+private theorem scope_backend.Storage.node_byte_array_src {a : alloc.sync.Arc (alloc.vec.Vec U8)}
+    {s : scope_backend.Storage} {leaf : Bool}
+    {o : Option InputId} {q rest : Cursor pureSignature} {out : Option U32 × scope_backend.Storage}
+    (wf : TermStoreWF s)
+    (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
+    (run : (Twin.Body.Kernel.scope_backend.Storage.node s (.ByteArray a) leaf true).eval
+      (Twin.Body.Kernel.scope_backend.Storage.node s (.ByteArray a) leaf true).entry q =
+        Result.ok (out, rest)) :
+    s.node (.ByteArray a) leaf true = Result.ok out := by
+  nodeArm
+
 /-- Replay a node write: the free-variable branch, or the shared hinted write path. -/
 private theorem scope_backend.Storage.node_src
     {s : scope_backend.Storage} {node : expr_ast.Node} {leaf : Bool}
@@ -239,6 +252,7 @@ private theorem scope_backend.Storage.node_src
   case Proj => exact scope_backend.Storage.node_proj_src wf legal run
   case Nat => exact scope_backend.Storage.node_nat_src wf legal run
   case Str => exact scope_backend.Storage.node_str_src wf legal run
+  case ByteArray => exact scope_backend.Storage.node_byte_array_src wf legal run
 
 /-- Replay an artifact node write with scratch hint maps and an optional packed hint index. -/
 theorem scope_backend.Storage.construct_artifact_src

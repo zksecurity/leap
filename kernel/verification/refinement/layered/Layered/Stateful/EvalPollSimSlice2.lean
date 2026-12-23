@@ -32,6 +32,8 @@ split_l014_step Engine.conv_delta 24 including_lifts
 split_l014_step Engine.conv_delta 24 including_lifts
 split_l014_step Engine.conv_delta 48 including_lifts
 split_l014_step Engine.conv_delta 48 including_lifts
+split_l014_step Engine.conv_delta 48 including_lifts
+split_l014_step Engine.conv_delta 48 including_lifts
 derive_l014_step Engine.conv_delta
 derive_l014_step Engine.conv_spines
 derive_l014_step Engine.conv_spines_loop
@@ -78,13 +80,6 @@ split_l014_step Engine.projection_type_loop0_loop0 8
 split_l014_step Engine.projection_type_loop0_loop0 8
 split_l014_step Engine.projection_type_loop0_loop0 8
 split_l014_step Engine.projection_type_loop0_loop0 8
-split_l014_step Engine.projection_type_loop0_loop0 16 including_lifts
-split_l014_step Engine.projection_type_loop0_loop0 16 including_lifts
-split_l014_step Engine.projection_type_loop0_loop0 16 including_lifts
-split_l014_step Engine.projection_type_loop0_loop0 16 including_lifts
-split_l014_step Engine.projection_type_loop0_loop0 16 including_lifts
-split_l014_step Engine.projection_type_loop0_loop0 1 including_lifts
-split_l014_step Engine.projection_type_loop0_loop0 1 including_lifts
 derive_l014_step Engine.projection_type_loop0_loop0
 derive_l014_step Engine.eval_let
 derive_l014_step Engine.eval_let_loop

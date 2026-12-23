@@ -5677,6 +5677,394 @@ theorem pagesRenewed_rule {p : storage.page_cache.Pages Generated.PageRecordKind
 
 end ArcString
 
+namespace ArcVecU8
+
+noncomputable abbrev ExtendLoopU32 :=
+  Leap.Host.Generated.Body.StdModel.extendLoop.Map_Range_UScalar_Usize_new_empty_closure_Elem_ArcVecU8_OnceLock_Slice_iteratorInst_Blanket_IteratorRange_StepUsize
+
+abbrev SlotsU32 := alloc.vec.Vec (std.sync.once_lock.OnceLock (Slice (std.sync.once_lock.OnceLock
+  (Slice Generated.PageRecordKind.ArcVecU8.Elem))))
+abbrev LoopArgsU32 := core.iter.adapters.map.Map (core.ops.range.Range Usize)
+  (storage.page_cache.Cache.new_empty.closure Generated.PageRecordKind.ArcVecU8.Elem) × SlotsU32
+
+/-- The fine `Iterator::collect` loop of `Cache::new` pushes one slot per index of its range, whatever the
+`OnceLock::new` replies. -/
+theorem extendLoop_len {self acc} {q rest : Cursor Generated.signature} {w}
+    (h : (ExtendLoopU32 self acc).eval (ExtendLoopU32 self acc).entry q = ok (w, rest)) :
+    w.val.length = acc.val.length + (self.iter.end.val - self.iter.start.val) := by
+  unfold ExtendLoopU32 at h
+  rw [Leap.Host.Generated.Body.StdModel.extendLoop.Map_Range_UScalar_Usize_new_empty_closure_Elem_ArcVecU8_OnceLock_Slice_iteratorInst_Blanket_IteratorRange_StepUsize.eq_body] at h
+  refine Body.mutual_spec (σ := Generated.signature) (I := Unit) (In := fun _ => LoopArgsU32)
+    (Out := fun _ => SlotsU32)
+    (spec := fun _ p _ w _ => w.val.length = p.2.val.length + (p.1.iter.end.val - p.1.iter.start.val))
+    _ ?_ () _ q w rest h
+  intro i p cc hcc q w mid run
+  obtain ⟨a, q1, h1, run⟩ := MBody.evalWith_bind_ok run
+  obtain ⟨⟨o, it'⟩, q2, hn, h1⟩ := MBody.evalWith_bind_ok h1
+  obtain ⟨hnx, rfl⟩ := MBody.evalWith_lift_ok hn
+  have hr := range_next_usize hnx
+  by_cases hlt : p.1.iter.start.val < p.1.iter.end.val
+  · obtain ⟨ho, hs, he⟩ := hr.1 hlt
+    subst ho
+    dsimp only at h1
+    obtain ⟨yv, q3, hc, h1⟩ := MBody.evalWith_bind_ok h1
+    obtain ⟨h1x, rfl⟩ := MBody.evalWith_lift_ok h1
+    obtain ⟨y, nextF⟩ := yv
+    cases Result.ok_injective h1x
+    dsimp only at run
+    obtain ⟨v', q4, hp, run2⟩ := MBody.evalWith_bind_ok run
+    obtain ⟨hpx, rfl⟩ := MBody.evalWith_lift_ok hp
+    have hcall := MBody.evalWith_call_ok run2
+    have hrec := hcc () _ _ _ _ hcall
+    simp only at hrec
+    rw [hrec, vec_push_len hpx, hs, he]
+    omega
+  · obtain ⟨ho, hit⟩ := hr.2 (by omega)
+    subst ho; subst hit
+    dsimp only at h1
+    obtain ⟨h1x, rfl⟩ := MBody.evalWith_lift_ok h1
+    cases Result.ok_injective h1x
+    dsimp only at run
+    obtain ⟨runx, -⟩ := MBody.evalWith_lift_ok run
+    cases Result.ok_injective runx
+    omega
+
+noncomputable abbrev CacheNewEmptyU32 :=
+  Leap.Host.Generated.Body.Kernel.storage.page_cache.Cache.new_empty.Elem_ArcVecU8
+
+noncomputable abbrev CacheNewU32 :=
+  Leap.Host.Generated.Body.Kernel.storage.page_cache.Cache.new.Elem_ArcVecU8
+
+/-- A returning fine run of `Cache::new_empty` builds a cache with empty `parked`, the given `image`, `len` and
+`num_pages`, and `⌈num_pages / 64⌉` super-block slots, when its `Mutex::new` reply holds the payload it was created
+with. -/
+theorem cacheNewEmpty_layout {image len num_pages} {q rest : Cursor Generated.signature} {c}
+    (h : (CacheNewEmptyU32 image len num_pages).eval (CacheNewEmptyU32 image len num_pages).entry q = ok (c, rest))
+    (hq : AllReplies MutexNewOK q) :
+    CacheEmptyParked c ∧ c.image = image ∧ c.len = len ∧ c.num_pages = num_pages ∧
+      c.cache.val.length = (num_pages.val + 63) / 64 := by
+  unfold CacheNewEmptyU32 at h
+  rw [Leap.Host.Generated.Body.Kernel.storage.page_cache.Cache.new_empty.Elem_ArcVecU8.eq_body] at h
+  obtain ⟨num_super, hns, h⟩ := gbind_lift_ok h
+  obtain ⟨vd, _, h⟩ := gbind_lift_ok h
+  obtain ⟨vd1, _, h⟩ := gbind_lift_ok h
+  obtain ⟨hm, hhm, h⟩ := gbind_lift_ok h
+  obtain ⟨m, q1, hm_read, h⟩ := gbind_ok h
+  obtain ⟨t, hq1⟩ := gread_ok hm_read
+  have hinit := hq _ (by rw [hq1]; exact List.mem_cons_self ..)
+  simp only [MutexNewOK] at hinit
+  obtain ⟨it, hit, h⟩ := gbind_lift_ok h
+  obtain ⟨s, q2, hs, h⟩ := gbind_ok h
+  obtain ⟨hfin, -⟩ := glift_ok h
+  cases Result.ok_injective hfin
+  obtain ⟨it2, q3, hit2, hs2⟩ := gbind_ok hs
+  obtain ⟨hit2x, rfl⟩ := glift_ok hit2
+  obtain ⟨v, q4, hv, hs3⟩ := gbind_ok hs2
+  obtain ⟨hsx, -⟩ := glift_ok hs3
+  cases Result.ok_injective hsx
+  cases Result.ok_injective hit
+  cases Result.ok_injective hit2x
+  have hns_val : num_super.val = (num_pages.val + 63) / 64 := by
+    unfold storage.page_cache.SUPER_PAGES at hns
+    exact div_ceil_64_val hns
+  have hm_parked : m.init.parked.contents.entries = [] := by
+    rw [hinit]
+    simp only [std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default] at hhm
+    obtain ⟨_, _, hhm⟩ := bind_eq_ok hhm
+    cases Result.ok_injective hhm
+    rfl
+  have hv_len := extendLoop_len hv
+  have hnew : (alloc.vec.Vec.new
+    (std.sync.once_lock.OnceLock (Slice (std.sync.once_lock.OnceLock
+      (Slice Generated.PageRecordKind.ArcVecU8.Elem))))).val.length = 0 := rfl
+  have h0 : (0#usize : Usize).val = 0 := by decide
+  refine ⟨hm_parked, rfl, rfl, rfl, ?_⟩
+  change v.val.length = _
+  rw [hv_len, hnew]
+  change 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
+  rw [h0, hns_val]
+  omega
+
+/-- A returning fine run of `Cache::new` builds a cache in `Cache::new`'s layout at `PageRecordKind.ArcVecU8.pageLen` over
+its image and length, when its `Mutex::new` reply holds the payload it was created with. -/
+theorem cacheNew_layout {image len} {q rest : Cursor Generated.signature} {c}
+    (h : (CacheNewU32 image len).eval (CacheNewU32 image len).entry q = ok (c, rest))
+    (hq : AllReplies MutexNewOK q) :
+    CacheLayoutOK Generated.PageRecordKind.ArcVecU8.pageLen c ∧ c.image = image ∧ c.len = len := by
+  unfold CacheNewU32 at h
+  rw [Leap.Host.Generated.Body.Kernel.storage.page_cache.Cache.new.Elem_ArcVecU8.eq_body] at h
+  obtain ⟨pageLen, hpage, h⟩ := gbind_lift_ok h
+  obtain ⟨num_pages, hnp, h⟩ := gbind_lift_ok h
+  have hpage_eq : pageLen.val = Generated.PageRecordKind.ArcVecU8.pageLen := by
+    cases Result.ok_injective hpage; rfl
+  obtain ⟨_, hnp_val⟩ := div_ceil_val hnp
+  obtain ⟨hpark, him, hlen, hnp_eq, hsup⟩ := cacheNewEmpty_layout h hq
+  exact ⟨⟨hpark, by rw [hnp_eq, hlen, hnp_val, hpage_eq], by rw [hnp_eq, hsup]⟩, him, hlen⟩
+
+/-- The `pagesNew` rule on the fine side: a returning fine run of `Pages::new` replies a cache over the image and
+length it was given, in `Cache::new`'s layout. -/
+theorem pagesNew_rule {image len} {q rest : Cursor Generated.signature} {r}
+    (h : (Leap.Host.Generated.Body.TwinLower.pagesNew_ArcVecU8 image len).eval
+      (Leap.Host.Generated.Body.TwinLower.pagesNew_ArcVecU8 image len).entry q = ok (r, rest))
+    (hq : AllReplies MutexNewOK q) :
+    r.cache.image = image ∧ r.cache.len = len ∧ CacheLayoutOK Generated.PageRecordKind.ArcVecU8.pageLen r.cache := by
+  rw [show Leap.Host.Generated.Body.TwinLower.pagesNew_ArcVecU8 image len = Leap.Host.Generated.Body.Kernel.storage.page_cache.Pages.new.Elem_ArcVecU8 image len from rfl] at h
+  rw [Leap.Host.Generated.Body.Kernel.storage.page_cache.Pages.new.Elem_ArcVecU8.eq_body] at h
+  obtain ⟨c, q1, hc, h2⟩ := gbind_ok h
+  obtain ⟨hfin, -⟩ := glift_ok h2
+  simp only [lift, alloc.sync.Arc.new, bind_ok] at hfin
+  cases Result.ok_injective hfin
+  obtain ⟨hlay, him, hlen⟩ := cacheNew_layout hc hq
+  exact ⟨him, hlen, hlay⟩
+
+abbrev SlotSlice := Slice (std.sync.once_lock.OnceLock (Slice (std.sync.once_lock.OnceLock
+  (Slice Generated.PageRecordKind.ArcVecU8.Elem))))
+abbrev ResU32 := storage.page_cache.Residents Generated.PageRecordKind.ArcVecU8.Elem
+
+noncomputable abbrev TakeSlotU32 :=
+  Leap.Host.Generated.Body.Kernel.storage.page_cache.take_slot.Elem_ArcVecU8
+
+/-- A returning fine run of `take_slot` writes its slot back in place: the super-block slice keeps its length. -/
+theorem takeSlot_len {cache : SlotSlice} {page : Usize} {q rest : Cursor Generated.signature} {w}
+    (h : (TakeSlotU32 cache page).eval (TakeSlotU32 cache page).entry q = ok (w, rest)) :
+    w.2.val.length = cache.val.length := by
+  unfold TakeSlotU32 at h
+  rw [Leap.Host.Generated.Body.Kernel.storage.page_cache.take_slot.Elem_ArcVecU8.eq_body] at h
+  obtain ⟨sup, _, h⟩ := gbind_lift_ok h
+  obtain ⟨⟨x, back⟩, hix, h⟩ := gbind_lift_ok h
+  obtain ⟨r1, q1, _, h⟩ := gbind_ok h
+  obtain ⟨o, bk⟩ := r1
+  cases o with
+  | none =>
+    dsimp only at h
+    obtain ⟨r2, q2, _, h2⟩ := gbind_ok h
+    obtain ⟨h3, -⟩ := glift_ok h2
+    cases Result.ok_injective h3
+    exact index_mut_back_len hix _
+  | some val =>
+    dsimp only at h
+    obtain ⟨sub, _, h⟩ := gbind_lift_ok h
+    obtain ⟨⟨y, back2⟩, _, h⟩ := gbind_lift_ok h
+    obtain ⟨r4, q4, _, h⟩ := gbind_ok h
+    obtain ⟨r5, q5, _, h5⟩ := gbind_ok h
+    obtain ⟨h6, -⟩ := glift_ok h5
+    cases Result.ok_injective h6
+    exact index_mut_back_len hix _
+
+abbrev TrimArgs := ResU32 × SlotSlice × Usize
+
+noncomputable abbrev TrimLoop0U32 :=
+  Leap.Host.Generated.Body.Kernel.storage.page_cache.trim_residents_loop0.Elem_ArcVecU8
+noncomputable abbrev TrimLoop1U32 :=
+  Leap.Host.Generated.Body.Kernel.storage.page_cache.trim_residents_loop1.Elem_ArcVecU8
+
+theorem trimLoop0_len {res : ResU32} {cache : SlotSlice} {limit : Usize} {q rest : Cursor Generated.signature} {w}
+    (h : (TrimLoop0U32 res cache limit).eval (TrimLoop0U32 res cache limit).entry q = ok (w, rest)) :
+    w.2.val.length = cache.val.length := by
+  unfold TrimLoop0U32 at h
+  rw [Leap.Host.Generated.Body.Kernel.storage.page_cache.trim_residents_loop0.Elem_ArcVecU8.eq_body] at h
+  refine Body.mutual_spec (σ := Generated.signature) (I := Unit) (In := fun _ => TrimArgs)
+    (Out := fun _ => ResU32 × SlotSlice) (spec := fun _ p _ w _ => w.2.val.length = p.2.1.val.length)
+    _ ?_ () _ q w rest h
+  intro i p cc hcc q w mid run
+  by_cases hc : p.1.bytes > p.2.2
+  · rw [gdite_pos hc] at run
+    obtain ⟨a, q1, ha, run1⟩ := MBody.evalWith_bind_ok run
+    obtain ⟨ha, rfl⟩ := MBody.evalWith_lift_ok ha
+    obtain ⟨o, prob⟩ := a
+    cases o with
+    | none =>
+      dsimp only at run1
+      obtain ⟨a1, q2, h1, run2⟩ := MBody.evalWith_bind_ok run1
+      obtain ⟨_, rfl⟩ := MBody.evalWith_lift_ok h1
+      obtain ⟨a2, q3, h2, run3⟩ := MBody.evalWith_bind_ok run2
+      obtain ⟨_, rfl⟩ := MBody.evalWith_lift_ok h2
+      obtain ⟨a3, q4, h3, run4⟩ := MBody.evalWith_bind_ok run3
+      have hts := takeSlot_len (MBody.evalWith_ofBody_ok h3)
+      obtain ⟨a4, q5, h4, run5⟩ := MBody.evalWith_bind_ok run4
+      obtain ⟨_, rfl⟩ := MBody.evalWith_lift_ok h4
+      have hcall := MBody.evalWith_call_ok run5
+      have hrec := hcc () _ _ _ _ hcall
+      simp only at hrec
+      rw [hrec, hts]
+    | some val =>
+      dsimp only at run1
+      obtain ⟨a1, q2, h1, run2⟩ := MBody.evalWith_bind_ok run1
+      obtain ⟨_, rfl⟩ := MBody.evalWith_lift_ok h1
+      obtain ⟨a2, q3, h2, run3⟩ := MBody.evalWith_bind_ok run2
+      obtain ⟨_, rfl⟩ := MBody.evalWith_lift_ok h2
+      by_cases hn : core.option.Option.is_none a2.1 = true
+      · rw [gdite_pos hn] at run3
+        obtain ⟨a3, q4, h3, run4⟩ := MBody.evalWith_bind_ok run3
+        obtain ⟨_, rfl⟩ := MBody.evalWith_lift_ok h3
+        have hcall := MBody.evalWith_call_ok run4
+        have hrec := hcc () _ _ _ _ hcall
+        simp only at hrec
+        exact hrec
+      · rw [gdite_neg hn] at run3
+        obtain ⟨a3, q4, h3, run4⟩ := MBody.evalWith_bind_ok run3
+        obtain ⟨_, rfl⟩ := MBody.evalWith_lift_ok h3
+        have hcall := MBody.evalWith_call_ok run4
+        have hrec := hcc () _ _ _ _ hcall
+        simp only at hrec
+        exact hrec
+  · rw [gdite_neg hc] at run
+    obtain ⟨hw, -⟩ := MBody.evalWith_lift_ok run
+    cases Result.ok_injective hw
+    rfl
+
+theorem trimLoop1_len {res : ResU32} {cache : SlotSlice} {target : Usize} {q rest : Cursor Generated.signature} {w}
+    (h : (TrimLoop1U32 res cache target).eval (TrimLoop1U32 res cache target).entry q = ok (w, rest)) :
+    w.2.val.length = cache.val.length := by
+  unfold TrimLoop1U32 at h
+  rw [Leap.Host.Generated.Body.Kernel.storage.page_cache.trim_residents_loop1.Elem_ArcVecU8.eq_body] at h
+  refine Body.mutual_spec (σ := Generated.signature) (I := Unit) (In := fun _ => TrimArgs)
+    (Out := fun _ => ResU32 × SlotSlice) (spec := fun _ p _ w _ => w.2.val.length = p.2.1.val.length)
+    _ ?_ () _ q w rest h
+  intro i p cc hcc q w mid run
+  by_cases hc : p.1.probation_bytes < p.2.2
+  · rw [gdite_pos hc] at run
+    obtain ⟨a, q1, h0, run1⟩ := MBody.evalWith_bind_ok run
+    obtain ⟨_, rfl⟩ := MBody.evalWith_lift_ok h0
+    obtain ⟨a1, q2, h1, run2⟩ := MBody.evalWith_bind_ok run1
+    obtain ⟨_, rfl⟩ := MBody.evalWith_lift_ok h1
+    obtain ⟨a2, q3, h2, run3⟩ := MBody.evalWith_bind_ok run2
+    have hts := takeSlot_len (MBody.evalWith_ofBody_ok h2)
+    obtain ⟨a3, q4, h3, run4⟩ := MBody.evalWith_bind_ok run3
+    obtain ⟨_, rfl⟩ := MBody.evalWith_lift_ok h3
+    obtain ⟨a4, q5, h4, run5⟩ := MBody.evalWith_bind_ok run4
+    obtain ⟨_, rfl⟩ := MBody.evalWith_lift_ok h4
+    obtain ⟨a5, q6, h5, run6⟩ := MBody.evalWith_bind_ok run5
+    obtain ⟨_, rfl⟩ := MBody.evalWith_lift_ok h5
+    obtain ⟨a6, q7, h6, run7⟩ := MBody.evalWith_bind_ok run6
+    obtain ⟨_, rfl⟩ := MBody.evalWith_lift_ok h6
+    have hcall := MBody.evalWith_call_ok run7
+    have hrec := hcc () _ _ _ _ hcall
+    simp only at hrec
+    rw [hrec, hts]
+  · rw [gdite_neg hc] at run
+    obtain ⟨hw, -⟩ := MBody.evalWith_lift_ok run
+    cases Result.ok_injective hw
+    rfl
+
+noncomputable abbrev TrimResU32 :=
+  Leap.Host.Generated.Body.Kernel.storage.page_cache.trim_residents.Elem_ArcVecU8
+noncomputable abbrev CacheTrimU32 :=
+  Leap.Host.Generated.Body.Kernel.storage.page_cache.Cache.trim.Elem_ArcVecU8
+noncomputable abbrev PagesTrimU32 :=
+  Leap.Host.Generated.Body.Kernel.storage.page_cache.Pages.trim.Elem_ArcVecU8
+
+theorem trimRes_len {res : ResU32} {cache : SlotSlice} {limit : Usize} {q rest : Cursor Generated.signature} {w}
+    (h : (TrimResU32 res cache limit).eval (TrimResU32 res cache limit).entry q = ok (w, rest)) :
+    w.2.val.length = cache.val.length := by
+  unfold TrimResU32 at h
+  rw [Leap.Host.Generated.Body.Kernel.storage.page_cache.trim_residents.Elem_ArcVecU8.eq_body] at h
+  obtain ⟨a, q1, h0, h1⟩ := gbind_ok h
+  have h0l := trimLoop0_len h0
+  obtain ⟨b, _, h2⟩ := gbind_lift_ok h1
+  rw [trimLoop1_len h2, h0l]
+
+/-- A returning fine run of `Cache::trim` keeps the residents handle, image, length and page count, and the
+super-block slice's length. -/
+theorem cacheTrim_frame {self : storage.page_cache.Cache Generated.PageRecordKind.ArcVecU8.Elem} {limit : Usize}
+    {q rest : Cursor Generated.signature} {c}
+    (h : (CacheTrimU32 self limit).eval (CacheTrimU32 self limit).entry q = ok (c, rest)) :
+    c.residents = self.residents ∧ c.image = self.image ∧ c.len = self.len ∧ c.num_pages = self.num_pages ∧
+      c.cache.val.length = self.cache.val.length := by
+  unfold CacheTrimU32 at h
+  rw [Leap.Host.Generated.Body.Kernel.storage.page_cache.Cache.trim.Elem_ArcVecU8.eq_body] at h
+  obtain ⟨g, q1, _, h1⟩ := gbind_ok h
+  obtain ⟨g1, _, h2⟩ := gbind_lift_ok h1
+  obtain ⟨g2, _, h3⟩ := gbind_lift_ok h2
+  obtain ⟨t, q2, ht, h4⟩ := gbind_ok h3
+  have htl := trimRes_len ht
+  obtain ⟨u, q3, _, h5⟩ := gbind_ok h4
+  obtain ⟨h6, -⟩ := glift_ok h5
+  cases Result.ok_injective h6
+  exact ⟨rfl, rfl, rfl, rfl, htl⟩
+
+/-- The `pagesTrim` rule on the fine side: a returning fine run of `Pages::trim` keeps the image and length, and
+keeps `Cache::new`'s layout, when its `Arc::get_mut` reply obeys the fine row. -/
+theorem pagesTrim_rule {p : storage.page_cache.Pages Generated.PageRecordKind.ArcVecU8.Elem} {limit : Usize}
+    {q rest : Cursor Generated.signature} {r}
+    (h : (Leap.Host.Generated.Body.TwinLower.pagesTrim_ArcVecU8 p limit).eval
+      (Leap.Host.Generated.Body.TwinLower.pagesTrim_ArcVecU8 p limit).entry q = ok (r, rest))
+    (hq : AllReplies ExclusiveOK q) :
+    r.cache.image = p.cache.image ∧ r.cache.len = p.cache.len ∧
+      (∀ L, CacheLayoutOK L p.cache → CacheLayoutOK L r.cache) := by
+  rw [show Leap.Host.Generated.Body.TwinLower.pagesTrim_ArcVecU8 p limit = Leap.Host.Generated.Body.Kernel.storage.page_cache.Pages.trim.Elem_ArcVecU8 p limit from rfl] at h
+  rw [Leap.Host.Generated.Body.Kernel.storage.page_cache.Pages.trim.Elem_ArcVecU8.eq_body] at h
+  obtain ⟨⟨o, back⟩, q1, hread, h1⟩ := gbind_ok h
+  obtain ⟨t, hq1⟩ := gread_ok hread
+  have hok := hq _ (by rw [hq1]; exact List.mem_cons_self ..)
+  simp only [ExclusiveOK, ArcReplyOK] at hok
+  obtain ⟨hsome, hnone⟩ := hok
+  cases o with
+  | none =>
+    dsimp only at h1
+    obtain ⟨h2, -⟩ := glift_ok h1
+    cases Result.ok_injective h2
+    have hb : back none = p.cache := hnone rfl
+    simp [hb]
+  | some val =>
+    dsimp only at h1
+    obtain ⟨c', q2, hc, h2⟩ := gbind_ok h1
+    obtain ⟨h3, -⟩ := glift_ok h2
+    cases Result.ok_injective h3
+    obtain ⟨hval, hid⟩ := hsome val rfl
+    subst hval
+    have hb : back (some c') = c' := hid c'
+    simp only [hb]
+    obtain ⟨hres, him, hlen, hnp, hcl⟩ := cacheTrim_frame hc
+    refine ⟨him, hlen, fun L hlay => ⟨?_, ?_, ?_⟩⟩
+    · unfold CacheEmptyParked; rw [hres]; exact hlay.emptyParked
+    · rw [hnp, hlen]; exact hlay.numPages
+    · rw [hcl, hnp]; exact hlay.numSuper
+
+/-- The `pagesShare` rule on the fine side: sharing is `Arc::clone`, the same cache. -/
+theorem pagesShare_rule {p : storage.page_cache.Pages Generated.PageRecordKind.ArcVecU8.Elem}
+    {q rest : Cursor Generated.signature} {r}
+    (h : (Leap.Host.Generated.Body.TwinLower.pagesShare_ArcVecU8 p).eval
+      (Leap.Host.Generated.Body.TwinLower.pagesShare_ArcVecU8 p).entry q = ok (r, rest)) :
+    r.cache.image = p.cache.image ∧ r.cache.len = p.cache.len ∧
+      (∀ L, CacheLayoutOK L p.cache → CacheLayoutOK L r.cache) := by
+  unfold Leap.Host.Generated.Body.TwinLower.pagesShare_ArcVecU8 at h
+  obtain ⟨h1, -⟩ := glift_ok h
+  unfold storage.page_cache.Pages.share at h1
+  simp only [lift, alloc.sync.Arc.clone, bind_ok] at h1
+  cases Result.ok_injective h1
+  exact ⟨rfl, rfl, fun _ => id⟩
+
+/-- The `pagesRenewed` rule on the fine side: renewal builds a fresh cache over the same image, length and page
+count, preserving `CacheLayoutOK L` for every `L`. -/
+theorem pagesRenewed_rule {p : storage.page_cache.Pages Generated.PageRecordKind.ArcVecU8.Elem}
+    {q rest : Cursor Generated.signature} {r}
+    (h : (Leap.Host.Generated.Body.TwinLower.pagesRenewed_ArcVecU8 p).eval
+      (Leap.Host.Generated.Body.TwinLower.pagesRenewed_ArcVecU8 p).entry q = ok (r, rest))
+    (hq : AllReplies MutexNewOK q) :
+    r.cache.image = p.cache.image ∧ r.cache.len = p.cache.len ∧
+      (∀ L, CacheLayoutOK L p.cache → CacheLayoutOK L r.cache) := by
+  rw [show Leap.Host.Generated.Body.TwinLower.pagesRenewed_ArcVecU8 p = Leap.Host.Generated.Body.Kernel.storage.page_cache.Pages.renewed.Elem_ArcVecU8 p from rfl] at h
+  rw [Leap.Host.Generated.Body.Kernel.storage.page_cache.Pages.renewed.Elem_ArcVecU8.eq_body] at h
+  obtain ⟨c0, h0, h⟩ := gbind_lift_ok h
+  obtain ⟨img, himg, h⟩ := gbind_lift_ok h
+  obtain ⟨c1, h1, h⟩ := gbind_lift_ok h
+  obtain ⟨c2, h2, h⟩ := gbind_lift_ok h
+  obtain ⟨c, q1, hc, h3⟩ := gbind_ok h
+  obtain ⟨h4, -⟩ := glift_ok h3
+  simp only [lift, alloc.sync.Arc.new, bind_ok] at h4
+  cases Result.ok_injective h4
+  simp only [lift, alloc.sync.Arc.deref, alloc.sync.Arc.clone] at h0 himg h1 h2
+  cases Result.ok_injective h0
+  cases Result.ok_injective h1
+  cases Result.ok_injective h2
+  cases Result.ok_injective himg
+  obtain ⟨hpark, him, hlen, hnp, hsup⟩ := cacheNewEmpty_layout hc hq
+  exact ⟨him, hlen, fun L hlay => ⟨hpark, by rw [hnp, hlen]; exact hlay.numPages, by rw [hnp, hsup]⟩⟩
+
+
+end ArcVecU8
+
 namespace VecU32
 
 noncomputable abbrev ExtendLoopU32 :=
@@ -8029,6 +8417,7 @@ theorem pagesNew_rule (k : PageRecordKind) {image : alloc.sync.Arc flat.Image} {
   | ArcBigUint => exact ArcBigUint.pagesNew_rule h hq
   | ArcStr => exact ArcStr.pagesNew_rule h hq
   | ArcString => exact ArcString.pagesNew_rule h hq
+  | ArcVecU8 => exact ArcVecU8.pagesNew_rule h hq
   | VecU32 => exact VecU32.pagesNew_rule h hq
   | VecU64 => exact VecU64.pagesNew_rule h hq
   | OptionArcStr => exact OptionArcStr.pagesNew_rule h hq
@@ -8057,6 +8446,7 @@ theorem pagesTrim_rule (k : PageRecordKind) {p : storage.page_cache.Pages k.Elem
   | ArcBigUint => exact ArcBigUint.pagesTrim_rule h hq
   | ArcStr => exact ArcStr.pagesTrim_rule h hq
   | ArcString => exact ArcString.pagesTrim_rule h hq
+  | ArcVecU8 => exact ArcVecU8.pagesTrim_rule h hq
   | VecU32 => exact VecU32.pagesTrim_rule h hq
   | VecU64 => exact VecU64.pagesTrim_rule h hq
   | OptionArcStr => exact OptionArcStr.pagesTrim_rule h hq
@@ -8084,6 +8474,7 @@ theorem pagesShare_rule (k : PageRecordKind) {p : storage.page_cache.Pages k.Ele
   | ArcBigUint => exact ArcBigUint.pagesShare_rule h
   | ArcStr => exact ArcStr.pagesShare_rule h
   | ArcString => exact ArcString.pagesShare_rule h
+  | ArcVecU8 => exact ArcVecU8.pagesShare_rule h
   | VecU32 => exact VecU32.pagesShare_rule h
   | VecU64 => exact VecU64.pagesShare_rule h
   | OptionArcStr => exact OptionArcStr.pagesShare_rule h
@@ -8112,6 +8503,7 @@ theorem pagesRenewed_rule (k : PageRecordKind) {p : storage.page_cache.Pages k.E
   | ArcBigUint => exact ArcBigUint.pagesRenewed_rule h hq
   | ArcStr => exact ArcStr.pagesRenewed_rule h hq
   | ArcString => exact ArcString.pagesRenewed_rule h hq
+  | ArcVecU8 => exact ArcVecU8.pagesRenewed_rule h hq
   | VecU32 => exact VecU32.pagesRenewed_rule h hq
   | VecU64 => exact VecU64.pagesRenewed_rule h hq
   | OptionArcStr => exact OptionArcStr.pagesRenewed_rule h hq

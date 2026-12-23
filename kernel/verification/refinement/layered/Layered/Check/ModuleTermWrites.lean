@@ -167,6 +167,19 @@ theorem term_key_fields {encoder : Encoder} {expr : U32} {view : scope_backend.N
     obtain ⟨a1, -, hkey⟩ := bind_eq_ok hkey
     cases Result.ok_injective hkey
     exact ⟨.Str a1, by simp only [termNode, hderef, bind_ok]; exact call, rfl⟩
+  | ByteArray =>
+    unfold parse.artifact.arena.Encoder.term_key at call
+    simp only [hderef, bind_ok] at call
+    have hkey : termNode encoder expr = Result.ok key := by
+      simp only [termNode, hderef, bind_ok]; exact call
+    rw [hunpack] at hkey; unfold scope_backend.Storage.unpack_packed at hkey
+    rw [decode_view_unpack_eq_view, hvp] at hkey
+    simp only [bind_ok] at hkey
+    obtain ⟨j, -, hkey⟩ := bind_eq_ok hkey
+    obtain ⟨a, -, hkey⟩ := bind_eq_ok hkey
+    obtain ⟨a1, -, hkey⟩ := bind_eq_ok hkey
+    cases Result.ok_injective hkey
+    exact ⟨.ByteArray a1, by simp only [termNode, hderef, bind_ok]; exact call, rfl⟩
 
 abbrev lookupTermKey (keys : TermKeyMap) (key : Node) : Result (Option U32) :=
   std.collections.hash.map.HashMap.get expr_ast.Node.Insts.CoreCmpEq

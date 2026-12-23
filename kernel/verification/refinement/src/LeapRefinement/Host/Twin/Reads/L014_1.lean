@@ -4,15 +4,19 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L014_1
 public import LeapRefinement.Host.ReadsWithin
 public import LeapRefinement.Host.Twin.Reads.L000_6
-public import LeapRefinement.Host.Twin.Reads.L002_0
+public import LeapRefinement.Host.Twin.Reads.L003_3
+public import LeapRefinement.Host.Twin.Reads.L004_4
 public import LeapRefinement.Host.Twin.Reads.L004_7
+public import LeapRefinement.Host.Twin.Reads.L005_4
+public import LeapRefinement.Host.Twin.Reads.L013_0
 public import LeapRefinement.Host.Twin.Reads.L013_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L014_1 Kernel.parse.artifact.decls.write_block
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L014_1 Kernel.nbe.canonical_string_package
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L014_1 Kernel.parse.Input.byte_array_literal_support
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L014_1 Kernel.parse.views.Input.enter_root_view
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L014_1 Kernel.term.Terms.abstract_free
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L014_1 Kernel.term.Terms.apps

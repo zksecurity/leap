@@ -461,6 +461,25 @@ theorem DeclCountGrowth.of_decls {before after : env.Environment} (same : after.
   intro size read _
   exact ⟨size, by rw [same]; exact read, (Nat.add_zero _).symm⟩
 
+theorem DeclCountGrowth.of_decls_len {before after : env.Environment}
+    (hflat : after.decls.flat = before.decls.flat)
+    (hlen : after.decls.len = before.decls.len)
+    (hlocal : after.decls.local.contents.entries.length = before.decls.local.contents.entries.length) :
+    DeclCountGrowth before after 0 := by
+  intro size read _
+  refine ⟨size, ?_, (Nat.add_zero _).symm⟩
+  unfold declMapLen storage.Map.impl.len at read ⊢
+  rw [hflat]
+  cases hf : before.decls.flat with
+  | none =>
+    simp only [hf, core.option.Option.is_none, Option.isNone_none, ↓reduceIte] at read ⊢
+    rw [← read]
+    unfold std.collections.hash.map.HashMap.len
+    simp only [hlocal]
+  | some _ =>
+    simp only [hf, core.option.Option.is_none, Option.isNone_some, Bool.false_eq_true, ↓reduceIte] at read ⊢
+    rw [hlen]; exact read
+
 theorem DeclCountGrowth.put_present {before after : env.Environment} {row old : env.Decl}
     (present : lookupDeclInMap before.decls row.name = .ok (some old)) (put : before.put row = .ok after) :
     DeclCountGrowth before after 0 := by

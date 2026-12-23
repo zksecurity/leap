@@ -19,15 +19,15 @@ theorem scope_backend.PackedNode.decode_view.i3346519130_src {own : Option Input
     {p : scope_backend.PackedNode} {q rest : Cursor pureSignature} {r : scope_backend.NodeView}
     (hw : ArenaWF self.t.scope.extra)
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Leap.Host.Twin.Body.Kernel.scope_backend.PackedNode.decode_view.i3346519130.LeapRefinement.Host.Twin.Bodies.L004_4
+    (h : (Leap.Host.Twin.Body.Kernel.scope_backend.PackedNode.decode_view.i3346519130.LeapRefinement.Host.Twin.Bodies.L004_3
         p self).eval
-      (Leap.Host.Twin.Body.Kernel.scope_backend.PackedNode.decode_view.i3346519130.LeapRefinement.Host.Twin.Bodies.L004_4
+      (Leap.Host.Twin.Body.Kernel.scope_backend.PackedNode.decode_view.i3346519130.LeapRefinement.Host.Twin.Bodies.L004_3
         p self).entry q = ok (r, rest)) :
     scope_backend.PackedNode.decode_view
       nbe.View.view_node.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322 p self = ok r := by
   unfold scope_backend.PackedNode.decode_view
   obtain ⟨pa, pb, pu, kind, flags, rng⟩ := p
-  simp only [Leap.Host.Twin.Body.Kernel.scope_backend.PackedNode.decode_view.i3346519130.LeapRefinement.Host.Twin.Bodies.L004_4]
+  simp only [Leap.Host.Twin.Body.Kernel.scope_backend.PackedNode.decode_view.i3346519130.LeapRefinement.Host.Twin.Bodies.L004_3]
     at h
   cases kind <;> dsimp only at h ⊢
   · exact (body_lift_ok h).1
@@ -49,6 +49,7 @@ theorem scope_backend.PackedNode.decode_view.i3346519130_src {own : Option Input
         (c := self) hw hq hc
     rw [hc', bind_ok]
     exact (body_lift_ok h).1
+  · exact (body_lift_ok h).1
   · exact (body_lift_ok h).1
   · exact (body_lift_ok h).1
 

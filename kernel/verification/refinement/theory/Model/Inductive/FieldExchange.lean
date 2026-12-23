@@ -27,7 +27,7 @@ open Metalean Metalean.Checker.Value CategoryTheory Leap.EndStatement
 open Layered.Check (famIndTerm famAuxTerm head_map_trans)
 open Leap.SessionTheory (FormerEv EntryEv ExitEv CtorEv PubCtorEv SessionHead DExpr
   famAxSigs famAxPrefix famAxHeadOf classifyFamAxHead unstepFamAxHead
-  axEnvPrefix axEnvPrefix_sigs teleTake natLiteralNames stringLiteralNames
+  axEnvPrefix axEnvPrefix_sigs teleTake natLiteralNames stringLiteralNames byteArrayLiteralNames
   CtxEquiv Ren.toSubst posFields RowFieldExchange
   sigsPrefix_eq block_map params_map posFields_map
   propProjTelescopeOK_map)
@@ -101,12 +101,17 @@ private theorem blockRowNames_restored_name {rows₀ : List Row} {b : BlockDecl}
   obtain ⟨_, _, hgenSorts, _, pkg, hrest, htoMem, _⟩ := hgen
   have hbtPos : 0 < b.types.length := List.length_pos_of_ne_nil hbtNe
   have h0some : b.types[0]? = some (b.types[0]'hbtPos) := List.getElem?_eq_getElem hbtPos
-  let G0 := GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
-    (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag
-  have hG0Len : G0.length = memberCountT b syn.registry := by simp [G0, GenerateViewsT]
+  let G0 := selectTables .checked syn.onlyProp
+    (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
+      (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag)
+  have hG0Len : G0.length = memberCountT b syn.registry := by
+    simp only [G0, selectTables]
+    split <;> simp [GenerateViewsT]
   have hG0Name : ∀ j : Fin (memberCountT b syn.registry),
       (G0[j.val]'(by rw [hG0Len]; exact j.isLt)).name = (syn.genSorts j).recName := by
-    intro j; simp [G0, GenerateViewsT]
+    intro j
+    simp only [G0, selectTables]
+    split <;> simp [GeneratedMemberG.selectRules, GenerateViewsT]
   have hPkg : ∃ hlen : pkg.length = memberCountT b syn.registry,
       ∀ j : Fin (memberCountT b syn.registry),
         (pkg[j.val]'(by rw [hlen]; exact j.isLt)).name =
@@ -369,6 +374,101 @@ private theorem reads_unique_defeq_subst_proj {ζ : Sigs} {E : Env ζ} (hE : Env
         exact Defeq.retype hE hΓ hpEq (hps₁_sub p)
       exact Defeq.retype hE hΓ ((hfi₁ ▸ hgp₁.1).congr hE hpsCongr hsEq) hty
 
+private abbrev ReadsSubstCoherent {ζ : Sigs} {E : Env ζ}
+    {pre : punitEnv.as ⟶ E.as} (ρ : Roles E pre) {ps : List Name} (hnd : ps.Nodup) (t : Term) : Prop :=
+    ∀ {d n₁ m₁ n₂ m₂ n : Nat}
+      {Γ : Ctx ζ ps.length 0 n}
+      {Ξ₁ : LocalContext ζ ps.length n₁ m₁}
+      {Ξ₂ : LocalContext ζ ps.length n₂ m₂}
+      {τ₁ : Subst ζ ps.length m₁ n} {τ₂ : Subst ζ ps.length m₂ n}
+      {σ₁ : Subst ζ ps.length n₁ n} {σ₂ : Subst ζ ps.length n₂ n}
+      {φ₁ : Nat → Option (Var n₁)} {φ₂ : Nat → Option (Var n₂)}
+      {e₁ : Expr ζ ps.length n₁} {e₂ : Expr ζ ps.length n₂}
+      {T : Expr ζ ps.length n},
+      (E[Γ] ⊢ ok) →
+      (E[Γ] ⊢ τ₁ ⊣ Ξ₁.toCtx) →
+      (E[Γ] ⊢ τ₂ ⊣ Ξ₂.toCtx) →
+      (∀ v : Var n₁, (Ξ₁.letSubst v).subst τ₁ = σ₁ v) →
+      (∀ v : Var n₂, (Ξ₂.letSubst v).subst τ₂ = σ₂ v) →
+      t.ClosedAt d →
+      (∀ i (_ : i < d) (h1 : i < n₁) (h2 : i < n₂),
+        σ₁ ⟨n₁ - 1 - i, by omega⟩ = σ₂ ⟨n₂ - 1 - i, by omega⟩ ∨
+        ∃ Tv : Expr ζ ps.length n, E[Γ] ⊢ σ₁ ⟨n₁ - 1 - i, by omega⟩ ≡ σ₂ ⟨n₂ - 1 - i, by omega⟩ : Tv) →
+      (∀ x v₁ v₂, φ₁ x = some v₁ → φ₂ x = some v₂ →
+        σ₁ v₁ = σ₂ v₂ ∨ ∃ Tv : Expr ζ ps.length n, E[Γ] ⊢ σ₁ v₁ ≡ σ₂ v₂ : Tv) →
+      Reads E .all ρ ps hnd Ξ₁ φ₁ t e₁ →
+      Reads E .all ρ ps hnd Ξ₂ φ₂ t e₂ →
+      (E[Γ] ⊢ e₁.subst σ₁ : T) →
+      E[Γ] ⊢ e₁.subst σ₁ ≡ e₂.subst σ₂ : T
+
+private theorem reads_unique_defeq_subst_let {ζ : Sigs} {E : Env ζ}
+    {pre : punitEnv.as ⟶ E.as} {ρ : Roles E pre} {ps : List Name} {hnd : ps.Nodup}
+    {ty v b : Term} (iht : ReadsSubstCoherent ρ hnd ty)
+    (ihv : ReadsSubstCoherent ρ hnd v) (ihb : ReadsSubstCoherent ρ hnd b) :
+    ReadsSubstCoherent ρ hnd (.letE ty v b) := by
+  intro d n₁ m₁ n₂ m₂ n Γ Ξ₁ Ξ₂ τ₁ τ₂ σ₁ σ₂ φ₁ φ₂ e₁ e₂ T hΓ hτ₁ hτ₂ hc₁ hc₂ hcl hbd hφ h1 h2 hty
+  cases h1 with | letE ht1 hv1 hb1 =>
+  cases h2 with | letE ht2 hv2 hb2 =>
+    rename_i t₁ v₁ b₁ t₂ v₂ b₂
+    obtain ⟨r, ⟨uT, htSort⟩, hvTy, hbInst, hTEq⟩ := Defeq.letE_inv hty hΓ
+    have htEq := iht hΓ hτ₁ hτ₂ hc₁ hc₂ hcl.1 hbd hφ ht1 ht2 htSort
+    have hvEq := ihv hΓ hτ₁ hτ₂ hc₁ hc₂ hcl.2.1 hbd hφ hv1 hv2 hvTy
+    have hbSub₁ : E[Γ] ⊢ b₁.subst (σ₁.extend (v₁.subst σ₁)) : r := by
+      simpa [subst_lift_inst] using hbInst
+    have hc₁' : ∀ w : Var (n₁ + 1),
+        ((Ξ₁.snocLet t₁ v₁).letSubst w).subst τ₁ = (σ₁.extend (v₁.subst σ₁)) w := by
+      intro w; cases w using Fin.lastCases with
+      | last =>
+        simp only [LocalContext.letSubst, Subst.extend_last, Expr.subst_subst]
+        exact congrArg (Expr.subst · v₁) (funext hc₁)
+      | cast w => simp only [LocalContext.letSubst, Subst.extend_castSucc, hc₁ w]
+    have hc₂' : ∀ w : Var (n₂ + 1),
+        ((Ξ₂.snocLet t₂ v₂).letSubst w).subst τ₂ = (σ₂.extend (v₂.subst σ₂)) w := by
+      intro w; cases w using Fin.lastCases with
+      | last =>
+        simp only [LocalContext.letSubst, Subst.extend_last, Expr.subst_subst]
+        exact congrArg (Expr.subst · v₂) (funext hc₂)
+      | cast w => simp only [LocalContext.letSubst, Subst.extend_castSucc, hc₂ w]
+    have hbd' : ∀ i (_ : i < d + 1) (hl1 : i < n₁ + 1) (hl2 : i < n₂ + 1),
+        (σ₁.extend (v₁.subst σ₁)) ⟨n₁ + 1 - 1 - i, by omega⟩ =
+          (σ₂.extend (v₂.subst σ₂)) ⟨n₂ + 1 - 1 - i, by omega⟩ ∨
+        ∃ Tv, E[Γ] ⊢ (σ₁.extend (v₁.subst σ₁)) ⟨n₁ + 1 - 1 - i, by omega⟩ ≡
+          (σ₂.extend (v₂.subst σ₂)) ⟨n₂ + 1 - 1 - i, by omega⟩ : Tv := by
+      intro i hi hl1 hl2
+      cases i with
+      | zero =>
+        have h1 : (⟨n₁ + 1 - 1 - 0, by omega⟩ : Var (n₁ + 1)) = Fin.last n₁ := Fin.ext (by simp)
+        have h2 : (⟨n₂ + 1 - 1 - 0, by omega⟩ : Var (n₂ + 1)) = Fin.last n₂ := Fin.ext (by simp)
+        rw [h1, h2, Subst.extend_last, Subst.extend_last]
+        exact .inr ⟨t₁.subst σ₁, hvEq⟩
+      | succ i =>
+        have h1 : (⟨n₁ + 1 - 1 - (i + 1), by omega⟩ : Var (n₁ + 1)) =
+            (⟨n₁ - 1 - i, by omega⟩ : Var n₁).castSucc := Fin.ext (by simp; omega)
+        have h2 : (⟨n₂ + 1 - 1 - (i + 1), by omega⟩ : Var (n₂ + 1)) =
+            (⟨n₂ - 1 - i, by omega⟩ : Var n₂).castSucc := Fin.ext (by simp; omega)
+        rw [h1, h2, Subst.extend_castSucc, Subst.extend_castSucc]
+        exact hbd i (Nat.lt_of_succ_lt_succ hi) (Nat.lt_of_succ_lt_succ hl1) (Nat.lt_of_succ_lt_succ hl2)
+    have hφ' : ∀ x w₁ w₂, liftFree φ₁ x = some w₁ → liftFree φ₂ x = some w₂ →
+        (σ₁.extend (v₁.subst σ₁)) w₁ = (σ₂.extend (v₂.subst σ₂)) w₂ ∨
+        ∃ Tv, E[Γ] ⊢ (σ₁.extend (v₁.subst σ₁)) w₁ ≡ (σ₂.extend (v₂.subst σ₂)) w₂ : Tv := by
+      intro x w₁ w₂ hf1 hf2
+      simp only [liftFree, Option.map_eq_some_iff] at hf1 hf2
+      obtain ⟨u₁, hu₁, rfl⟩ := hf1; obtain ⟨u₂, hu₂, rfl⟩ := hf2
+      simp only [Subst.extend_castSucc]
+      exact hφ x u₁ u₂ hu₁ hu₂
+    have hbEq := ihb (Ξ₁ := Ξ₁.snocLet t₁ v₁) (Ξ₂ := Ξ₂.snocLet t₂ v₂) hΓ hτ₁ hτ₂ hc₁' hc₂' hcl.2.2 hbd' hφ' hb1 hb2 hbSub₁
+    have ⟨ur, hrSort⟩ := hbEq.regular
+    have hz1 : E[Γ] ⊢ (Expr.letE t₁ v₁ b₁).subst σ₁ ≡ (b₁.subst σ₁.lift).inst (v₁.subst σ₁) : r :=
+      Defeq.zeta htSort hvTy hrSort hbInst
+    have hbInst2 : E[Γ] ⊢ (b₂.subst σ₂.lift).inst (v₂.subst σ₂) : r := by
+      simpa [subst_lift_inst] using hbEq.right
+    have hz2 : E[Γ] ⊢ (Expr.letE t₂ v₂ b₂).subst σ₂ ≡ (b₂.subst σ₂.lift).inst (v₂.subst σ₂) : r :=
+      Defeq.zeta htEq.right (Defeq.defeqDF htEq hvEq.right) hrSort hbInst2
+    have hbInstEq : E[Γ] ⊢ (b₁.subst σ₁.lift).inst (v₁.subst σ₁) ≡
+        (b₂.subst σ₂.lift).inst (v₂.subst σ₂) : r := by
+      simpa [subst_lift_inst] using hbEq
+    exact hTEq.symm.conv ((hz1.trans hbInstEq).trans hz2.symm)
+
 /-- General definitional coherence of `Reads` at `.all` across two `LocalTele` contexts of
 possibly different lengths mapped by `(τ₁, σ₁)` and `(τ₂, σ₂)` into one well-formed target
 context `E[Γ]`. -/
@@ -437,6 +537,12 @@ theorem reads_unique_defeq_subst {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
     intro d n₁ m₁ n₂ m₂ n Γ Ξ₁ Ξ₂ τ₁ τ₂ σ₁ σ₂ φ₁ φ₂ e₁ e₂ T _ _ _ _ _ _ _ _ h1 h2 hty
     cases h1 with | strLit hl1 =>
     cases h2 with | strLit hl2 =>
+      rw [hl1] at hl2; cases hl2
+      simpa [Expr.wkClosed_subst] using hty
+  | byteArrayLit s =>
+    intro d n₁ m₁ n₂ m₂ n Γ Ξ₁ Ξ₂ τ₁ τ₂ σ₁ σ₂ φ₁ φ₂ e₁ e₂ T _ _ _ _ _ _ _ _ h1 h2 hty
+    cases h1 with | byteArrayLit hl1 =>
+    cases h2 with | byteArrayLit hl2 =>
       rw [hl1] at hl2; cases hl2
       simpa [Expr.wkClosed_subst] using hty
   | app f a ihf iha =>
@@ -592,68 +698,8 @@ theorem reads_unique_defeq_subst {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
         Defeq.forallEDF htEq hbEq (Defeq.snocConv htEq hbEq)
       exact Defeq.retype hE hΓ hpiEq hty
   | letE ty v b iht ihv ihb =>
-    intro d n₁ m₁ n₂ m₂ n Γ Ξ₁ Ξ₂ τ₁ τ₂ σ₁ σ₂ φ₁ φ₂ e₁ e₂ T hΓ hτ₁ hτ₂ hc₁ hc₂ hcl hbd hφ h1 h2 hty
-    cases h1 with | letE ht1 hv1 hb1 =>
-    cases h2 with | letE ht2 hv2 hb2 =>
-      rename_i t₁ v₁ b₁ t₂ v₂ b₂
-      obtain ⟨r, ⟨uT, htSort⟩, hvTy, hbInst, hTEq⟩ := Defeq.letE_inv hty hΓ
-      have htEq := iht hΓ hτ₁ hτ₂ hc₁ hc₂ hcl.1 hbd hφ ht1 ht2 htSort
-      have hvEq := ihv hΓ hτ₁ hτ₂ hc₁ hc₂ hcl.2.1 hbd hφ hv1 hv2 hvTy
-      have hbSub₁ : E[Γ] ⊢ b₁.subst (σ₁.extend (v₁.subst σ₁)) : r := by
-        simpa [subst_lift_inst] using hbInst
-      have hc₁' : ∀ w : Var (n₁ + 1),
-          ((Ξ₁.snocLet t₁ v₁).letSubst w).subst τ₁ = (σ₁.extend (v₁.subst σ₁)) w := by
-        intro w; cases w using Fin.lastCases with
-        | last =>
-          simp only [LocalContext.letSubst, Subst.extend_last, Expr.subst_subst]
-          exact congrArg (Expr.subst · v₁) (funext hc₁)
-        | cast w => simp only [LocalContext.letSubst, Subst.extend_castSucc, hc₁ w]
-      have hc₂' : ∀ w : Var (n₂ + 1),
-          ((Ξ₂.snocLet t₂ v₂).letSubst w).subst τ₂ = (σ₂.extend (v₂.subst σ₂)) w := by
-        intro w; cases w using Fin.lastCases with
-        | last =>
-          simp only [LocalContext.letSubst, Subst.extend_last, Expr.subst_subst]
-          exact congrArg (Expr.subst · v₂) (funext hc₂)
-        | cast w => simp only [LocalContext.letSubst, Subst.extend_castSucc, hc₂ w]
-      have hbd' : ∀ i (_ : i < d + 1) (hl1 : i < n₁ + 1) (hl2 : i < n₂ + 1),
-          (σ₁.extend (v₁.subst σ₁)) ⟨n₁ + 1 - 1 - i, by omega⟩ =
-            (σ₂.extend (v₂.subst σ₂)) ⟨n₂ + 1 - 1 - i, by omega⟩ ∨
-          ∃ Tv, E[Γ] ⊢ (σ₁.extend (v₁.subst σ₁)) ⟨n₁ + 1 - 1 - i, by omega⟩ ≡
-            (σ₂.extend (v₂.subst σ₂)) ⟨n₂ + 1 - 1 - i, by omega⟩ : Tv := by
-        intro i hi hl1 hl2
-        cases i with
-        | zero =>
-          have h1 : (⟨n₁ + 1 - 1 - 0, by omega⟩ : Var (n₁ + 1)) = Fin.last n₁ := Fin.ext (by simp)
-          have h2 : (⟨n₂ + 1 - 1 - 0, by omega⟩ : Var (n₂ + 1)) = Fin.last n₂ := Fin.ext (by simp)
-          rw [h1, h2, Subst.extend_last, Subst.extend_last]
-          exact .inr ⟨t₁.subst σ₁, hvEq⟩
-        | succ i =>
-          have h1 : (⟨n₁ + 1 - 1 - (i + 1), by omega⟩ : Var (n₁ + 1)) =
-              (⟨n₁ - 1 - i, by omega⟩ : Var n₁).castSucc := Fin.ext (by simp; omega)
-          have h2 : (⟨n₂ + 1 - 1 - (i + 1), by omega⟩ : Var (n₂ + 1)) =
-              (⟨n₂ - 1 - i, by omega⟩ : Var n₂).castSucc := Fin.ext (by simp; omega)
-          rw [h1, h2, Subst.extend_castSucc, Subst.extend_castSucc]
-          exact hbd i (Nat.lt_of_succ_lt_succ hi) (Nat.lt_of_succ_lt_succ hl1) (Nat.lt_of_succ_lt_succ hl2)
-      have hφ' : ∀ x w₁ w₂, liftFree φ₁ x = some w₁ → liftFree φ₂ x = some w₂ →
-          (σ₁.extend (v₁.subst σ₁)) w₁ = (σ₂.extend (v₂.subst σ₂)) w₂ ∨
-          ∃ Tv, E[Γ] ⊢ (σ₁.extend (v₁.subst σ₁)) w₁ ≡ (σ₂.extend (v₂.subst σ₂)) w₂ : Tv := by
-        intro x w₁ w₂ hf1 hf2
-        simp only [liftFree, Option.map_eq_some_iff] at hf1 hf2
-        obtain ⟨u₁, hu₁, rfl⟩ := hf1; obtain ⟨u₂, hu₂, rfl⟩ := hf2
-        simp only [Subst.extend_castSucc]
-        exact hφ x u₁ u₂ hu₁ hu₂
-      have hbEq := ihb (Ξ₁ := Ξ₁.snocLet t₁ v₁) (Ξ₂ := Ξ₂.snocLet t₂ v₂) hΓ hτ₁ hτ₂ hc₁' hc₂' hcl.2.2 hbd' hφ' hb1 hb2 hbSub₁
-      have ⟨ur, hrSort⟩ := hbEq.regular
-      have hz1 : E[Γ] ⊢ (Expr.letE t₁ v₁ b₁).subst σ₁ ≡ (b₁.subst σ₁.lift).inst (v₁.subst σ₁) : r :=
-        Defeq.zeta htSort hvTy hrSort hbInst
-      have hbInst2 : E[Γ] ⊢ (b₂.subst σ₂.lift).inst (v₂.subst σ₂) : r := by
-        simpa [subst_lift_inst] using hbEq.right
-      have hz2 : E[Γ] ⊢ (Expr.letE t₂ v₂ b₂).subst σ₂ ≡ (b₂.subst σ₂.lift).inst (v₂.subst σ₂) : r :=
-        Defeq.zeta htEq.right (Defeq.defeqDF htEq hvEq.right) hrSort hbInst2
-      have hbInstEq : E[Γ] ⊢ (b₁.subst σ₁.lift).inst (v₁.subst σ₁) ≡
-          (b₂.subst σ₂.lift).inst (v₂.subst σ₂) : r := by
-        simpa [subst_lift_inst] using hbEq
-      exact hTEq.symm.conv ((hz1.trans hbInstEq).trans hz2.symm)
+    intro d n₁ m₁ n₂ m₂ n Γ Ξ₁ Ξ₂ τ₁ τ₂ σ₁ σ₂ φ₁ φ₂ e₁ e₂ T
+    exact reads_unique_defeq_subst_let iht ihv ihb
   | proj owner idx s ihs =>
     intro d n₁ m₁ n₂ m₂ n Γ Ξ₁ Ξ₂ τ₁ τ₂ σ₁ σ₂ φ₁ φ₂ e₁ e₂ T hΓ hτ₁ hτ₂ hc₁ hc₂ hcl hbd hφ h1 h2 hty
     exact reads_unique_defeq_subst_proj hE hΓ hτ₂ hc₂
@@ -737,6 +783,9 @@ theorem reads_of_lvlMapEq {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ}
     intro t₂ _ _ _ _ _ hlvl _ hr
     cases t₂ <;> cases hlvl; exact hr
   | strLit s =>
+    intro t₂ _ _ _ _ _ hlvl _ hr
+    cases t₂ <;> cases hlvl; exact hr
+  | byteArrayLit s =>
     intro t₂ _ _ _ _ _ hlvl _ hr
     cases t₂ <;> cases hlvl; exact hr
   | sort l₁ =>
@@ -918,6 +967,25 @@ theorem primMap_litN_of_pub (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev :
     exact ⟨primMap P b syn bev s, primMap_head_of_pub P b syn bev hlay hs,
       primMap P b syn bev n, primMap_litN_of_pub P b syn bev hlay k hn, rfl⟩
 
+theorem primMap_litU8List_of_pub (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
+    {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs) {ℓ : Nat} :
+    ∀ (cs : List UInt8) {t : Expr (famAxSigs P.ζ syn.universes.length b.types.length) ℓ 0},
+      (pubAxRoles P bev.fe bev.primNames_nodup bev.names_fresh).litU8List cs = some t →
+      (blockRoles P b syn bev).litU8List cs = some (primMap P b syn bev t)
+  | [], _, h => by
+    simp only [Roles.litU8List, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h ⊢
+    obtain ⟨nil_, hnil, ch, hch, rfl⟩ := h
+    exact ⟨primMap P b syn bev nil_, primMap_head_of_pub P b syn bev hlay hnil,
+      primMap P b syn bev ch, primMap_head_of_pub P b syn bev hlay hch, rfl⟩
+  | c :: cs, _, h => by
+    simp only [Roles.litU8List, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h ⊢
+    obtain ⟨cons_, hcons, ch, hch, ofN, hofN, n, hn, tl, htl, rfl⟩ := h
+    exact ⟨primMap P b syn bev cons_, primMap_head_of_pub P b syn bev hlay hcons,
+      primMap P b syn bev ch, primMap_head_of_pub P b syn bev hlay hch,
+      primMap P b syn bev ofN, primMap_head_of_pub P b syn bev hlay hofN,
+      primMap P b syn bev n, primMap_litN_of_pub P b syn bev hlay c.toNat hn,
+      primMap P b syn bev tl, primMap_litU8List_of_pub P b syn bev hlay cs htl, rfl⟩
+
 theorem primMap_litL_of_pub (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
     {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs) {ℓ : Nat} :
     ∀ (cs : List Char) {t : Expr (famAxSigs P.ζ syn.universes.length b.types.length) ℓ 0},
@@ -936,6 +1004,18 @@ theorem primMap_litL_of_pub (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev :
       primMap P b syn bev ofN, primMap_head_of_pub P b syn bev hlay hofN,
       primMap P b syn bev n, primMap_litN_of_pub P b syn bev hlay c.toNat hn,
       primMap P b syn bev tl, primMap_litL_of_pub P b syn bev hlay cs htl, rfl⟩
+
+theorem primMap_litB_of_pub (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
+    {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs) {ℓ : Nat} {s : List UInt8}
+    {t : Expr (famAxSigs P.ζ syn.universes.length b.types.length) ℓ 0}
+    (h : (pubAxRoles P bev.fe bev.primNames_nodup bev.names_fresh).litB s = some t) :
+    (blockRoles P b syn bev).litB s = some (primMap P b syn bev t) := by
+  simp only [Roles.litB, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h ⊢
+  obtain ⟨ba, hb, a, ha, u, hu, l, hl, rfl⟩ := h
+  exact ⟨primMap P b syn bev ba, primMap_head_of_pub P b syn bev hlay hb,
+    primMap P b syn bev a, primMap_head_of_pub P b syn bev hlay ha,
+    primMap P b syn bev u, primMap_head_of_pub P b syn bev hlay hu,
+    primMap P b syn bev l, primMap_litU8List_of_pub P b syn bev hlay s hl, rfl⟩
 
 theorem primMap_litS_of_pub (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
     {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs) {ℓ : Nat} {s : String}
@@ -993,6 +1073,14 @@ theorem reads_primMap (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : Block
         rw [primMap, Expr.wkClosed_eq_rename, ← axMap_rename, ← Expr.wkClosed_eq_rename]; rfl
       rw [hEq]
       exact .strLit (primMap_litS_of_pub P b syn bev hlay hl)
+  | byteArrayLit s =>
+    intro n m Ξ φ e hr
+    cases hr with
+    | @byteArrayLit _ _ _ _ _ t hl =>
+      have hEq : primMap P b syn bev (t.wkClosed (n := n)) = (primMap P b syn bev t).wkClosed := by
+        rw [primMap, Expr.wkClosed_eq_rename, ← axMap_rename, ← Expr.wkClosed_eq_rename]; rfl
+      rw [hEq]
+      exact .byteArrayLit (primMap_litB_of_pub P b syn bev hlay hl)
   | app f a ihf iha =>
     intro n m Ξ φ e hr
     cases hr with | app hf ha => exact .app (ihf hf) (iha ha)
@@ -1260,6 +1348,63 @@ theorem reads_extMap (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockE
         rw [extMap, Expr.wkClosed_eq_rename, ← axMap_rename, ← Expr.wkClosed_eq_rename]; rfl
       rw [hEq]
       exact .strLit hlitS
+  | byteArrayLit s =>
+    intro n m Ξ φ e hav hr
+    cases hr with
+    | @byteArrayLit _ _ _ _ _ t hl =>
+      have hlitN : ∀ (k : Nat) {t0 : Expr _ syn.universes.length 0},
+          (∀ nm ∈ natLitUsedNames k, ∀ a : Fin syn.registry.length, nm ≠ bev.priv a.val) →
+          ρexp.litN k = some t0 → ρ'.litN k = some (extMap P b syn bev t0) := by
+        intro k'; induction k' with
+        | zero => intro t0 hne h0; exact extMap_head_of_exp P b syn bev hlay (hne `Nat.zero (by simp [natLitUsedNames])) h0
+        | succ k' ihk =>
+          intro t0 hne h0
+          simp only [Roles.litN, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h0 ⊢
+          obtain ⟨s, hs, n, hn, rfl⟩ := h0
+          have hne' : ∀ nm ∈ natLitUsedNames k', ∀ a : Fin syn.registry.length, nm ≠ bev.priv a.val := fun nm hnm =>
+            hne nm (by cases k' <;> simp [natLitUsedNames] at hnm ⊢; exact Or.inl hnm; exact hnm)
+          exact ⟨extMap P b syn bev s,
+            extMap_head_of_exp P b syn bev hlay (hne `Nat.succ (by simp [natLitUsedNames])) hs,
+            extMap P b syn bev n, ihk hne' hn, rfl⟩
+      have hlitU8List : ∀ (cs : List UInt8) {t0 : Expr _ syn.universes.length 0},
+          (∀ nm ∈ byteListUsedNames cs, ∀ a : Fin syn.registry.length, nm ≠ bev.priv a.val) →
+          ρexp.litU8List cs = some t0 → ρ'.litU8List cs = some (extMap P b syn bev t0) := by
+        intro cs; induction cs with
+        | nil =>
+          intro t0 hne h0
+          simp only [Roles.litU8List, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h0 ⊢
+          obtain ⟨nil_, hnil, ch, hch, rfl⟩ := h0
+          exact ⟨extMap P b syn bev nil_,
+            extMap_head_of_exp P b syn bev hlay (hne `List.nil (by simp [byteListUsedNames])) hnil,
+            extMap P b syn bev ch,
+            extMap_head_of_exp P b syn bev hlay (hne `UInt8 (by simp [byteListUsedNames])) hch, rfl⟩
+        | cons c cs ihc =>
+          intro t0 hne h0
+          simp only [Roles.litU8List, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h0 ⊢
+          obtain ⟨cons_, hcons, ch, hch, ofN, hofN, n, hn, tl, htl, rfl⟩ := h0
+          exact ⟨extMap P b syn bev cons_,
+            extMap_head_of_exp P b syn bev hlay (hne `List.cons (by simp [byteListUsedNames])) hcons,
+            extMap P b syn bev ch,
+            extMap_head_of_exp P b syn bev hlay (hne `UInt8 (by simp [byteListUsedNames])) hch,
+            extMap P b syn bev ofN,
+            extMap_head_of_exp P b syn bev hlay (hne `UInt8.ofNat (by simp [byteListUsedNames])) hofN,
+            extMap P b syn bev n, hlitN c.toNat (fun nm hnm => hne nm (by simp [byteListUsedNames, hnm])) hn,
+            extMap P b syn bev tl, ihc (fun nm hnm => hne nm (by simp [byteListUsedNames, hnm])) htl, rfl⟩
+      have hlitB : ρ'.litB s = some (extMap P b syn bev t) := by
+        simp only [Roles.litB, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at hl ⊢
+        obtain ⟨ba, hb, arr, ha, u, hu, l, hl', rfl⟩ := hl
+        exact ⟨extMap P b syn bev ba,
+          extMap_head_of_exp P b syn bev hlay (fun a h => hav `ByteArray.mk (by simp [byteArrayLitUsedNames]) ⟨a, h⟩) hb,
+          extMap P b syn bev arr,
+          extMap_head_of_exp P b syn bev hlay (fun a h => hav `Array.mk (by simp [byteArrayLitUsedNames]) ⟨a, h⟩) ha,
+          extMap P b syn bev u,
+          extMap_head_of_exp P b syn bev hlay (fun a h => hav `UInt8 (by simp [byteArrayLitUsedNames]) ⟨a, h⟩) hu,
+          extMap P b syn bev l,
+          hlitU8List s (fun nm hnm a h => hav nm (by simp [byteArrayLitUsedNames, hnm]) ⟨a, h⟩) hl', rfl⟩
+      have hEq : extMap P b syn bev (t.wkClosed (n := n)) = (extMap P b syn bev t).wkClosed := by
+        rw [extMap, Expr.wkClosed_eq_rename, ← axMap_rename, ← Expr.wkClosed_eq_rename]; rfl
+      rw [hEq]
+      exact .byteArrayLit hlitB
   | app f a ihf iha =>
     intro _ _ _ _ _ hav hr; cases hr with | app hf ha => exact .app (ihf hav.1 hf) (iha hav.2 ha)
   | lam d b' ihd ihb =>
@@ -1382,6 +1527,7 @@ def OpenTermH.AvoidsPriv (priv : Nat → Name) : OpenTerm → Prop
   | .proj (.priv _) _ s => s.AvoidsPriv priv
   | .natLit k => ∀ nm ∈ natLitUsedNames k, ∀ a, nm ≠ priv a
   | .strLit s => ∀ nm ∈ strLitUsedNames s, ∀ a, nm ≠ priv a
+  | .byteArrayLit s => ∀ nm ∈ byteArrayLitUsedNames s, ∀ a, nm ≠ priv a
 
 def OpenTermH.abstract {Hd : Type} (x : Nat) (d : Nat) (e : OpenTermH Hd) : OpenTermH Hd :=
   e.mapVars (fun _ i => .bound i) (fun d' j => if j = x then .bound d' else .free j) d
@@ -1412,6 +1558,28 @@ theorem avoidsPriv_of_reads {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ}
       rcases hnm with h1 | h2
       · rw [h1]; exact ih hn `Nat.zero (by cases k <;> simp [natLitUsedNames])
       · rw [h2]; exact hhd_ne hs
+  have hlitU8List_ne : ∀ (cs : List UInt8) {x : Expr ζ ps.length 0}, ρ.litU8List cs = some x →
+      ∀ nm ∈ byteListUsedNames cs, ∀ a, nm ≠ priv a := by
+    intro cs; induction cs with
+    | nil =>
+      intro x h nm hnm
+      simp only [Roles.litU8List, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
+      obtain ⟨nil_, hnil, ch, hch, _⟩ := h
+      simp only [byteListUsedNames, List.mem_cons, List.not_mem_nil, or_false] at hnm
+      rcases hnm with h1 | h2
+      · rw [h1]; exact hhd_ne hnil
+      · rw [h2]; exact hhd_ne hch
+    | cons c cs ih =>
+      intro x h nm hnm
+      simp only [Roles.litU8List, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
+      obtain ⟨cons_, hcons, ch, hch, ofN, hofN, n, hn, tl, htl, _⟩ := h
+      simp only [byteListUsedNames, List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hnm
+      rcases hnm with ((h1 | h2 | h3) | hnat) | htl'
+      · rw [h1]; exact hhd_ne hcons
+      · rw [h2]; exact hhd_ne hch
+      · rw [h3]; exact hhd_ne hofN
+      · exact hlitN_ne c.toNat hn nm hnat
+      · exact ih htl nm htl'
   have hlitL_ne : ∀ (cs : List Char) {x : Expr ζ ps.length 0}, ρ.litL cs = some x →
       ∀ nm ∈ charListUsedNames cs, ∀ a, nm ≠ priv a := by
     intro cs; induction cs with
@@ -1449,6 +1617,16 @@ theorem avoidsPriv_of_reads {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ}
     rcases List.mem_cons.mp hnm with rfl | hcl
     · exact hhd_ne hofL
     · exact hlitL_ne _ hl' nm hcl
+  | byteArrayLit hl =>
+    intro nm hnm
+    simp only [Roles.litB, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at hl
+    obtain ⟨ba, hb, arr, ha, u, hu, l, hl', _⟩ := hl
+    simp only [byteArrayLitUsedNames, List.mem_cons] at hnm
+    rcases hnm with rfl | rfl | rfl | hbl
+    · exact hhd_ne hb
+    · exact hhd_ne ha
+    · exact hhd_ne hu
+    · exact hlitU8List_ne _ hl' nm hbl
   | proj hco _ _ _ _ _ _ _ _ ihs =>
     refine ⟨fun a hEq => ?_, ihs⟩
     rw [hEq, hnone a] at hco; cases hco
@@ -1464,7 +1642,7 @@ theorem avoidsPriv_substOne {priv : Nat → Name} :
       | bound i => intro f d hf _; exact hf d i
       | free _ | sort _ => intro _ _ _ _; trivial
       | const hd _ => intro _ _ _ h; cases hd <;> exact h
-      | natLit _ | strLit _ => intro _ _ _ h; exact h
+      | natLit _ | strLit _ | byteArrayLit _ => intro _ _ _ h; exact h
       | app _ _ ihf iha => intro f d hf ⟨h1, h2⟩; exact ⟨ihf f d hf h1, iha f d hf h2⟩
       | lam _ _ iht ihb => intro f d hf ⟨h1, h2⟩; exact ⟨iht f d hf h1, ihb f (d + 1) hf h2⟩
       | pi _ _ iht ihb => intro f d hf ⟨h1, h2⟩; exact ⟨iht f d hf h1, ihb f (d + 1) hf h2⟩
@@ -1481,7 +1659,7 @@ theorem avoidsPriv_substOne {priv : Nat → Name} :
     | bound i => intro d _; simp only [OpenTermH.mapVars]; split; trivial; split; exact hshift v d hv; trivial
     | free _ | sort _ => intro _ _; trivial
     | const hd _ => intro _ h; cases hd <;> exact h
-    | natLit _ | strLit _ => intro _ h; exact h
+    | natLit _ | strLit _ | byteArrayLit _ => intro _ h; exact h
     | app _ _ ihf iha => intro d ⟨h1, h2⟩; exact ⟨ihf d h1, iha d h2⟩
     | lam _ _ iht ihb => intro d ⟨h1, h2⟩; exact ⟨iht d h1, ihb (d + 1) h2⟩
     | pi _ _ iht ihb => intro d ⟨h1, h2⟩; exact ⟨iht d h1, ihb (d + 1) h2⟩
@@ -1511,7 +1689,7 @@ theorem avoidsPriv_spine {priv : Nat → Name} :
     rcases hx with h | rfl
     · exact h2 x h
     · exact ha
-  | bound _ | free _ | sort _ | const _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ =>
+  | bound _ | free _ | sort _ | const _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
     intro h; exact ⟨h, fun _ hx => by cases hx⟩
 
 theorem avoidsPriv_substLevels {priv : Nat → Name} {ps : List Name} {us : List ULevel} :
@@ -1519,7 +1697,7 @@ theorem avoidsPriv_substLevels {priv : Nat → Name} {ps : List Name} {us : List
   intro t; induction t with
   | bound _ | free _ | sort _ => intro _; trivial
   | const hd _ => intro h; cases hd <;> exact h
-  | natLit _ | strLit _ => intro h; exact h
+  | natLit _ | strLit _ | byteArrayLit _ => intro h; exact h
   | app _ _ ihf iha => intro ⟨hf, ha⟩; exact ⟨ihf hf, iha ha⟩
   | lam _ _ iht ihb => intro ⟨ht, hb⟩; exact ⟨iht ht, ihb hb⟩
   | pi _ _ iht ihb => intro ⟨ht, hb⟩; exact ⟨iht ht, ihb hb⟩
@@ -1533,7 +1711,7 @@ theorem avoidsPriv_lvlMapEq {priv : Nat → Name} :
   intro t₁ t₂ h; induction h with
   | bound | free | sort _ => intro _; trivial
   | @const hd _ _ _ => intro h; cases hd <;> exact h
-  | natLit | strLit => intro h; exact h
+  | natLit | strLit | byteArrayLit => intro h; exact h
   | app _ _ ihf iha => intro ⟨h1, h2⟩; exact ⟨ihf h1, iha h2⟩
   | lam _ _ iht ihb => intro ⟨h1, h2⟩; exact ⟨iht h1, ihb h2⟩
   | pi _ _ iht ihb => intro ⟨h1, h2⟩; exact ⟨iht h1, ihb h2⟩
@@ -1551,7 +1729,7 @@ theorem avoidsPriv_bindRaw {priv : Nat → Name} {lambda : Bool} :
     | bound _ | sort _ => intro _ _ _; trivial
     | free _ => intro _ _ _; simp only [OpenTermH.abstract, OpenTermH.mapVars]; split <;> trivial
     | const hd _ => intro _ _ h; cases hd <;> exact h
-    | natLit _ | strLit _ => intro _ _ h; exact h
+    | natLit _ | strLit _ | byteArrayLit _ => intro _ _ h; exact h
     | app _ _ ihf iha => intro x d ⟨hf, ha⟩; exact ⟨ihf x d hf, iha x d ha⟩
     | lam _ _ iht ihb => intro x d ⟨ht, hb⟩; exact ⟨iht x d ht, ihb x (d + 1) hb⟩
     | pi _ _ iht ihb => intro x d ⟨ht, hb⟩; exact ⟨iht x d ht, ihb x (d + 1) hb⟩
@@ -1575,7 +1753,7 @@ theorem avoidsPriv_of_bindRaw {priv : Nat → Name} {lambda : Bool} :
     intro t; induction t with
     | bound _ | free _ | sort _ => intro _ _ _; trivial
     | const hd _ => intro _ _ h; cases hd <;> exact h
-    | natLit _ | strLit _ => intro _ _ h; exact h
+    | natLit _ | strLit _ | byteArrayLit _ => intro _ _ h; exact h
     | app _ _ ihf iha => intro x d ⟨hf, ha⟩; exact ⟨ihf x d hf, iha x d ha⟩
     | lam _ _ iht ihb => intro x d ⟨ht, hb⟩; exact ⟨iht x d ht, ihb x (d + 1) hb⟩
     | pi _ _ iht ihb => intro x d ⟨ht, hb⟩; exact ⟨iht x d ht, ihb x (d + 1) hb⟩
@@ -1639,6 +1817,7 @@ theorem avoidsPriv_of_dexpr_copyLevels {priv : Nat → Name} {ps : List Name} {u
     obtain ⟨_, _, rfl⟩ := h; cases hd <;> exact hdAv
   | natLit _ => intro _ h hdAv; simp [DExpr.copyLevels] at h; subst h; exact hdAv
   | strLit _ => intro _ h hdAv; simp [DExpr.copyLevels] at h; subst h; exact hdAv
+  | byteArrayLit _ => intro _ h hdAv; simp [DExpr.copyLevels] at h; subst h; exact hdAv
   | app _ _ ihf iha =>
     intro _ h ⟨hf, ha⟩
     simp only [DExpr.copyLevels, bind, Option.bind_eq_some_iff, Option.some.injEq] at h
@@ -1669,7 +1848,7 @@ theorem avoidsPriv_of_dexpr_lift {priv : Nat → Name} :
   intro d; induction d with
   | bound _ | sort _ => intro _ _ _; trivial
   | const hd _ => intro _ _ h; cases hd <;> exact h
-  | natLit _ | strLit _ => intro _ _ h; exact h
+  | natLit _ | strLit _ | byteArrayLit _ => intro _ _ h; exact h
   | app _ _ ihf iha => intro _ _ ⟨hf, ha⟩; exact ⟨ihf hf, iha ha⟩
   | lam _ _ iht ihb => intro _ _ ⟨ht, hb⟩; exact ⟨iht ht, ihb hb⟩
   | pi _ _ iht ihb => intro _ _ ⟨ht, hb⟩; exact ⟨iht ht, ihb hb⟩
@@ -1691,7 +1870,7 @@ theorem avoidsPriv_of_dexpr_instTerms {priv : Nat → Name} {args : List (DExpr 
     trivial
   | sort _ => intro _ _; trivial
   | const hd _ => intro _ h; cases hd <;> exact h
-  | natLit _ | strLit _ => intro _ h; exact h
+  | natLit _ | strLit _ | byteArrayLit _ => intro _ h; exact h
   | app _ _ ihf iha => intro _ ⟨hf, ha⟩; exact ⟨ihf hf, iha ha⟩
   | lam _ _ iht ihb => intro _ ⟨ht, hb⟩; exact ⟨iht ht, ihb hb⟩
   | pi _ _ iht ihb => intro _ ⟨ht, hb⟩; exact ⟨iht ht, ihb hb⟩
@@ -1749,7 +1928,7 @@ theorem avoidsPriv_of_replaceBody {priv : Nat → Name} {Pl : Type}
       rcases hx with h | rfl
       · exact ihf hf x h
       · exact ha
-    | bound _ | sort _ | const _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ =>
+    | bound _ | sort _ | const _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
       intro _ x hx; simp [DExpr.spine] at hx
   intro cb e σ out τ hr
   induction hr with
@@ -1784,6 +1963,7 @@ theorem avoidsPriv_of_toClosedDExpr {priv : Nat → Name} :
   | const hd _ => intro _ h hdAv; simp [OpenTerm.toClosedDExpr] at h; subst h; cases hd <;> exact hdAv
   | natLit _ => intro _ h hdAv; simp [OpenTerm.toClosedDExpr] at h; subst h; exact hdAv
   | strLit _ => intro _ h hdAv; simp [OpenTerm.toClosedDExpr] at h; subst h; exact hdAv
+  | byteArrayLit _ => intro _ h hdAv; simp [OpenTerm.toClosedDExpr] at h; subst h; exact hdAv
   | app _ _ ihf iha =>
     intro _ h hdAv
     simp only [OpenTerm.toClosedDExpr, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
@@ -1820,6 +2000,7 @@ theorem avoidsPriv_ofDExpr_of_toClosedDExpr {priv : Nat → Name} :
   | const hd _ => intro _ h ht; simp [OpenTerm.toClosedDExpr] at h; subst h; cases hd <;> exact ht
   | natLit _ => intro _ h ht; simp [OpenTerm.toClosedDExpr] at h; subst h; exact ht
   | strLit _ => intro _ h ht; simp [OpenTerm.toClosedDExpr] at h; subst h; exact ht
+  | byteArrayLit _ => intro _ h ht; simp [OpenTerm.toClosedDExpr] at h; subst h; exact ht
   | app _ _ ihf iha =>
     intro _ h ⟨hf, ha⟩
     simp only [OpenTerm.toClosedDExpr, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
@@ -1920,6 +2101,20 @@ theorem avoidsPriv_close_avoidsNames (P : Pred) (b : BlockDecl) (syn : BlockSyn 
     | right a =>
       simp only [expNamesFn, Fin.append_right] at hj
       exact hav nm hnm a.val hj
+  | byteArrayLit s =>
+    intro hav hmen nm hnm ⟨j, hj⟩
+    cases j using Fin.addCases with
+    | left s₀ =>
+      simp only [expNamesFn, Fin.append_left, primNamesFn] at hj
+      have h1 : nm ∈ byteArrayLiteralNames := byteArrayLitUsedNames_sub s nm hnm
+      have hin : SessionHead.name nm ∈ active :=
+        hj ▸ List.mem_append_left _ (List.mem_map.mpr ⟨b.types[s₀], List.getElem_mem s₀.isLt, rfl⟩)
+      have hany : byteArrayLiteralNames.any (fun n => active.contains (.name n)) = true :=
+        List.any_eq_true.mpr ⟨nm, h1, List.contains_iff_mem.mpr hin⟩
+      simp only [OpenTerm.mentions] at hmen; rw [hany] at hmen; cases hmen
+    | right a =>
+      simp only [expNamesFn, Fin.append_right] at hj
+      exact hav nm hnm a.val hj
   | app f a ihf iha =>
     intro ⟨hf, ha⟩ hmen
     simp only [OpenTerm.mentions, Bool.or_eq_false_iff] at hmen
@@ -1950,7 +2145,7 @@ theorem avoidsPriv_of_abstract {priv : Nat → Name} :
   intro t; induction t with
   | bound _ | free _ | sort _ => intro _ _ _; trivial
   | const hd _ => intro _ _ h; cases hd <;> exact h
-  | natLit _ | strLit _ => intro _ _ h; exact h
+  | natLit _ | strLit _ | byteArrayLit _ => intro _ _ h; exact h
   | app _ _ ihf iha => intro x d ⟨hf, ha⟩; exact ⟨ihf hf, iha ha⟩
   | lam _ _ iht ihb => intro x d ⟨ht, hb⟩; exact ⟨iht ht, ihb hb⟩
   | pi _ _ iht ihb => intro x d ⟨ht, hb⟩; exact ⟨iht ht, ihb hb⟩
@@ -1972,6 +2167,7 @@ theorem openTerm_peelPis_abstract :
   | _ + 1, .const _ _, _, _ | _ + 1, .app _ _, _, _ | _ + 1, .lam _ _, _, _
   | _ + 1, .letE _ _ _, _, _ | _ + 1, .proj _ _ _, _, _ | _ + 1, .natLit _, _, _
   | _ + 1, .strLit _, _, _ => rfl
+  | _ + 1, .byteArrayLit _, _, _ => rfl
   | _ + 1, .free y, x, d => by
     simp only [OpenTermH.abstract, OpenTermH.mapVars]
     split <;> rfl
@@ -2179,6 +2375,7 @@ theorem clean_extMap_eq_collapse (P : Pred) (b : BlockDecl) (syn : BlockSyn b)
       | proj _ _ _ ih => intro ⟨h1, h2⟩; exact ⟨fun hp => h1 (himp _ hp), ih h2⟩
       | natLit _ => intro h nm hnm hp; exact h nm hnm (himp _ hp)
       | strLit _ => intro h nm hnm hp; exact h nm hnm (himp _ hp)
+      | byteArrayLit _ => intro h nm hnm hp; exact h nm hnm (himp _ hp)
     exact hmono (fun nm ⟨a, ha⟩ => ⟨Fin.natAdd b.types.length a, by simpa [expNamesFn, Fin.append_right] using ha⟩) hav
   have hrd₁ : Reads E₁ .all (blockRoles P b syn bev) syn.universes bev.universes_nodup
       (LocalContext.ofCtx (extMapCtx P b syn bev Γ₁)) φ₁ t (extMap P b syn bev e) := by

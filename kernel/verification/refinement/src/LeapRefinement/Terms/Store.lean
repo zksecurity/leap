@@ -7,14 +7,14 @@ public import LeapRefinement.Terms.Unpack
 /-!
 # The packed term store
 
-`scope_backend::Storage` keeps a term in seven arenas: the packed cells, and the side arenas for
-`Let`/`Proj` payloads, pooled universe arguments, wide masks, natural and string literals, and
+`scope_backend::Storage` keeps a term in eight arenas: the packed cells, and the side arenas for
+`Let`/`Proj` payloads, pooled universe arguments, wide masks, natural, string and byte-array literals, and
 free bounds. `termCell` (`LeapRefinement.Decode`) reads the node at a handle. This file states
 the store's length, in-memory well-formedness and cell-wise extension:
 - `termLen`, `TermStoreWF` (in memory, with the bounds `Storage` keeps), `termCell_none_of_ge`,
   `termCell_some_lt`, `TermCellsDecode` (every handle below `termLen` reads a node);
 - `TermCellsExtend` (every node read at a handle survives) and `TermArenasExtend` (every cell of
-  each of its six arenas survives), with `TermArenasExtend.cells`.
+  each of the seven arenas tracked by this relation survives), with `TermArenasExtend.cells`.
 -/
 
 @[expose] public section
@@ -26,7 +26,7 @@ namespace Leap.Refinement.Terms
 /-- The number of term handles: the length of the packed arena. -/
 def termLen (sc : scope_backend.Storage) : Nat := arenaLen sc.packed
 
-/-- Each of the seven term arenas is in memory, and the arenas keep the bounds `Storage` enforces
+/-- Each of the eight term arenas is in memory, and the arenas keep the bounds `Storage` enforces
 when it writes: a handle fits in `u32`, the `Let`/`Proj` payloads and literals grow only with a
 packed cell, and pooled universe arguments and wide masks stay below `WIDE_BIT`. -/
 structure TermStoreWF (sc : scope_backend.Storage) : Prop where
@@ -36,11 +36,13 @@ structure TermStoreWF (sc : scope_backend.Storage) : Prop where
   wide_masks : ArenaWF sc.wide_masks
   nats : ArenaWF sc.nats
   strs : ArenaWF sc.strs
+  byte_arrays : ArenaWF sc.byte_arrays
   free_bounds : ArenaWF sc.free_bounds
   packedBound : arenaLen sc.packed ≤ U32.max
   extraLe : arenaLen sc.extra ≤ arenaLen sc.packed
   natsLe : arenaLen sc.nats ≤ arenaLen sc.packed
   strsLe : arenaLen sc.strs ≤ arenaLen sc.packed
+  byteArraysLe : arenaLen sc.byte_arrays ≤ arenaLen sc.packed
   levelArgsBound : arenaLen sc.level_args < 2 ^ 31
   wideMasksBound : arenaLen sc.wide_masks < 2 ^ 31
 
@@ -72,7 +74,7 @@ theorem TermCellsExtend.trans {a b c : scope_backend.Storage}
     (h₁ : TermCellsExtend a b) (h₂ : TermCellsExtend b c) : TermCellsExtend a c :=
   fun i x h => h₂ i x (h₁ i x h)
 
-/-- Every occupied cell of each of the six term arenas of `s` keeps its value in `t`. -/
+/-- Every occupied cell of the seven arenas tracked by `TermArenasExtend` keeps its value in `t`. -/
 structure TermArenasExtend (s t : scope_backend.Storage) : Prop where
   packed : ArenaExtends s.packed t.packed
   extra : ArenaExtends s.extra t.extra
@@ -80,14 +82,16 @@ structure TermArenasExtend (s t : scope_backend.Storage) : Prop where
   wide_masks : ArenaExtends s.wide_masks t.wide_masks
   nats : ArenaExtends s.nats t.nats
   strs : ArenaExtends s.strs t.strs
+  byte_arrays : ArenaExtends s.byte_arrays t.byte_arrays
 
 theorem TermArenasExtend.refl (s : scope_backend.Storage) : TermArenasExtend s s :=
-  ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _⟩
+  ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _, .refl _⟩
 
 theorem TermArenasExtend.trans {a b c : scope_backend.Storage}
     (h₁ : TermArenasExtend a b) (h₂ : TermArenasExtend b c) : TermArenasExtend a c :=
   ⟨h₁.packed.trans h₂.packed, h₁.extra.trans h₂.extra, h₁.level_args.trans h₂.level_args,
-    h₁.wide_masks.trans h₂.wide_masks, h₁.nats.trans h₂.nats, h₁.strs.trans h₂.strs⟩
+    h₁.wide_masks.trans h₂.wide_masks, h₁.nats.trans h₂.nats, h₁.strs.trans h₂.strs,
+    h₁.byte_arrays.trans h₂.byte_arrays⟩
 
 private theorem list_mapM_option_mono {α β : Type} {f g : α → Option β}
     (hfg : ∀ a b, f a = some b → g a = some b) :
@@ -129,5 +133,6 @@ theorem TermArenasExtend.cells {s t : scope_backend.Storage} (h : TermArenasExte
     | (obtain ⟨y, hy, hr⟩ := hrest; exact ⟨y, h.extra _ _ hy, hr⟩)
     | (obtain ⟨y, hy, hr⟩ := hrest; exact ⟨y, h.nats _ _ hy, hr⟩)
     | (obtain ⟨y, hy, hr⟩ := hrest; exact ⟨y, h.strs _ _ hy, hr⟩)
+    | (obtain ⟨y, hy, hr⟩ := hrest; exact ⟨y, h.byte_arrays _ _ hy, hr⟩)
 
 end Leap.Refinement.Terms

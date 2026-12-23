@@ -40,7 +40,7 @@ private theorem flatDecode_aligned {α : Type} {width : Usize} {word : Array U8 
 /-- The accessors of a loaded image return (`u32s` on word-aligned sections), and read the sections of
 the backing it was loaded from. -/
 theorem base_image_reads {all : Slice U8} {d : Directory} {img : alloc.sync.Arc flat.Image}
-    (hl : Loaded all d img) {sec : Usize} (h1 : 1 ≤ sec.val) (h20 : sec.val ≤ 20) :
+    (hl : Loaded all d img) {sec : Usize} (h1 : 1 ≤ sec.val) (h21 : sec.val ≤ 21) :
     (∃ sb, flat.Image.section_bytes (alloc.sync.Arc.deref img) sec = Result.ok sb ∧
       sectionBytes (bytesOf all) d sec.val = some (bytesN sb.val)) ∧
     (∃ n, flat.Image.records (alloc.sync.Arc.deref img) sec = Result.ok n ∧ n.val = d.countOf sec.val) ∧
@@ -52,7 +52,7 @@ theorem base_image_reads {all : Slice U8} {d : Directory} {img : alloc.sync.Arc 
   obtain ⟨mapped, f, hobs, hd, himg⟩ := hl
   have hderef : alloc.sync.Arc.deref img = img := rfl
   simp only [hderef]
-  have h17 : sec.val ≤ sectionCount := h20
+  have h17 : sec.val ≤ sectionCount := h21
   have hle := rangeOf_le hd h1 h17
   rw [bytesOf_size] at hle
   have hlohi : d.lo sec.val ≤ d.hi sec.val := by simp [Directory.lo, Directory.hi, Directory.rangeOf]
@@ -1279,6 +1279,19 @@ theorem decodeStr_ext {b b' : ByteArray} {d d' : Directory} (hN : SectionExtends
     Option.bind_some]
   exact h
 
+theorem decodeByteArray_ext {b b' : ByteArray} {d d' : Directory}
+    (hN : SectionExtends b d b' d' BYTE_ARRAYS) (hB : SectionExtends b d b' d' BYTES)
+    {i : Nat} {v : List UInt8} (h : decodeByteArray b d i = some v) :
+    decodeByteArray b' d' i = some v := by
+  unfold decodeByteArray at h ⊢
+  simp only [Option.bind_eq_bind] at h ⊢
+  obtain ⟨r, hr, h⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨a0, h0, h⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨a1, h1, h⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨a2, h2, h⟩ := Option.bind_eq_some_iff.mp h
+  rw [record_ext hN hr, Option.bind_some, h0, Option.bind_some, h1, Option.bind_some, h2, Option.bind_some]
+  exact poolBytes_ext hB h
+
 theorem decodeLevel_ext {b b' : ByteArray} {d d' : Directory} (hL : SectionExtends b d b' d' LEVELS)
     {i : Nat} {v : LevelView Nat} (h : decodeLevel b d i = some v) : decodeLevel b' d' i = some v := by
   unfold decodeLevel at h ⊢
@@ -1337,15 +1350,15 @@ section suffix
 variable {fp : U64} {source : U64 × U64} {c : U64} {secs : List (List U8)}
 
 /-- A `u32` word appended after a prefix of `k` words reads back at index `k + j`. -/
-theorem u32At_sec_suffix (h20 : secs.length = 20) (hmax : (streamOf fp source c secs).length ≤ Usize.max)
-    {id : Nat} (h1 : 1 ≤ id) (hid : id ≤ 20) {P : List U8} {ws : List U32} {k : Nat}
+theorem u32At_sec_suffix (h21 : secs.length = 21) (hmax : (streamOf fp source c secs).length ≤ Usize.max)
+    {id : Nat} (h1 : 1 ≤ id) (hid : id ≤ 21) {P : List U8} {ws : List U32} {k : Nat}
     (hsec : secs.getD (id - 1) List.nil = P ++ leBytes32 ws) (hP : P.length = 4 * k)
     (hdiv : (P ++ leBytes32 ws).length % widths.getD (id - 1) 0 = 0) {j : Nat} (hj : j < ws.length) :
     u32At (bytesOfL (streamOf fp source c secs)) (streamDir c.val secs) id (k + j) = some ws[j].val := by
   unfold u32At wordAt
   rw [streamDir_lo _ _ _ h1 hid, streamDir_hi _ _ _ h1 hid (by rw [hsec]; exact hdiv), hsec,
     List.length_append, leBytes32_length, ite_eq_left (by omega)]
-  obtain ⟨A, B, hst, hA⟩ := stream_split fp source c secs h20 (id - 1) (by omega)
+  obtain ⟨A, B, hst, hA⟩ := stream_split fp source c secs h21 (id - 1) (by omega)
   have hget : secs[id - 1]'(by omega) = P ++ leBytes32 ws := by
     rw [← hsec]; simp [List.getD, List.getElem?_eq_getElem (show id - 1 < secs.length by omega)]
   rw [hget, ← List.append_assoc] at hst
@@ -1356,15 +1369,15 @@ theorem u32At_sec_suffix (h20 : secs.length = 20) (hmax : (streamOf fp source c 
   exact hw
 
 /-- A `u64` word appended after a prefix of `k` words reads back at index `k + j`. -/
-theorem u64At_sec_suffix (h20 : secs.length = 20) (hmax : (streamOf fp source c secs).length ≤ Usize.max)
-    {id : Nat} (h1 : 1 ≤ id) (hid : id ≤ 20) {P : List U8} {ws : List U64} {k : Nat}
+theorem u64At_sec_suffix (h21 : secs.length = 21) (hmax : (streamOf fp source c secs).length ≤ Usize.max)
+    {id : Nat} (h1 : 1 ≤ id) (hid : id ≤ 21) {P : List U8} {ws : List U64} {k : Nat}
     (hsec : secs.getD (id - 1) List.nil = P ++ leBytes64 ws) (hP : P.length = 8 * k)
     (hdiv : (P ++ leBytes64 ws).length % widths.getD (id - 1) 0 = 0) {j : Nat} (hj : j < ws.length) :
     u64At (bytesOfL (streamOf fp source c secs)) (streamDir c.val secs) id (k + j) = some ws[j].val := by
   unfold u64At wordAt
   rw [streamDir_lo _ _ _ h1 hid, streamDir_hi _ _ _ h1 hid (by rw [hsec]; exact hdiv), hsec,
     List.length_append, leBytes64_length, ite_eq_left (by omega)]
-  obtain ⟨A, B, hst, hA⟩ := stream_split fp source c secs h20 (id - 1) (by omega)
+  obtain ⟨A, B, hst, hA⟩ := stream_split fp source c secs h21 (id - 1) (by omega)
   have hget : secs[id - 1]'(by omega) = P ++ leBytes64 ws := by
     rw [← hsec]; simp [List.getD, List.getElem?_eq_getElem (show id - 1 < secs.length by omega)]
   rw [hget, ← List.append_assoc] at hst
@@ -1586,6 +1599,10 @@ private theorem decodeProjection_fields {f : ImageFormat} {b : ByteArray} {V : I
   have h := more
   clear more
   obtain ⟨lv, hlv, more⟩ := Option.bind_eq_some_iff.mp h
+  clear h
+  have h := more
+  clear more
+  obtain ⟨_, -, more⟩ := Option.bind_eq_some_iff.mp h
   clear h
   have h := more
   clear more
@@ -1827,12 +1844,12 @@ theorem writeNamesExtendingSpec : WriteNamesExtendingSpec := by
 
 /-- A base section the writer copied: its bytes and record count, read through the base directory. -/
 theorem base_section_of {all : Slice U8} {d : Directory} {img : alloc.sync.Arc flat.Image}
-    (hl : Loaded all d img) {sec : Usize} (h1 : 1 ≤ sec.val) (h20 : sec.val ≤ 20) {sb : Slice U8}
+    (hl : Loaded all d img) {sec : Usize} (h1 : 1 ≤ sec.val) (h21 : sec.val ≤ 21) {sb : Slice U8}
     {rn : Usize} (hsb : flat.Image.section_bytes (alloc.sync.Arc.deref img) sec = Result.ok sb)
     (hrn : flat.Image.records (alloc.sync.Arc.deref img) sec = Result.ok rn) :
     sectionBytes (bytesOf all) d sec.val = some (bytesN sb.val) ∧ rn.val = d.countOf sec.val ∧
       sb.val.length = d.countOf sec.val * widths.getD (sec.val - 1) 0 := by
-  obtain ⟨⟨sb', hsb', hS⟩, ⟨rn', hrn', hrnv⟩, -⟩ := base_image_reads hl h1 h20
+  obtain ⟨⟨sb', hsb', hS⟩, ⟨rn', hrn', hrnv⟩, -⟩ := base_image_reads hl h1 h21
   rw [hsb] at hsb'; cases Result.ok_injective hsb'
   rw [hrn] at hrn'; cases Result.ok_injective hrn'
   refine ⟨hS, hrnv, ?_⟩
@@ -1876,8 +1893,8 @@ section suffix2
 variable {fp : U64} {source : U64 × U64} {c : U64} {secs : List (List U8)}
 
 /-- Records past a prefix of `n` records read back from the appended words. -/
-theorem record_sec_suffix (h20 : secs.length = 20) (hmax : (streamOf fp source c secs).length ≤ Usize.max)
-    {id : Nat} (h1 : 1 ≤ id) (hid : id ≤ 20) {P : List U8} {ws : List U32} {width n N k : Nat}
+theorem record_sec_suffix (h21 : secs.length = 21) (hmax : (streamOf fp source c secs).length ≤ Usize.max)
+    {id : Nat} (h1 : 1 ≤ id) (hid : id ≤ 21) {P : List U8} {ws : List U32} {width n N k : Nat}
     (hsec : secs.getD (id - 1) List.nil = P ++ leBytes32 ws)
     (hdiv : (P ++ leBytes32 ws).length % widths.getD (id - 1) 0 = 0)
     (hP : P.length = 4 * k) (hk : k = width * n) (hhi : width * N ≤ (P.length + 4 * ws.length) / 4)
@@ -1887,7 +1904,7 @@ theorem record_sec_suffix (h20 : secs.length = 20) (hmax : (streamOf fp source c
   have hsuf : ∀ j (hj : j < ws.length),
       u32At (bytesOfL (streamOf fp source c secs)) (streamDir c.val secs) id (width * n + j) =
         some (ws[j]'hj).val := fun j hj => by
-    rw [← hk]; exact u32At_sec_suffix h20 hmax h1 hid hsec hP hdiv hj
+    rw [← hk]; exact u32At_sec_suffix h21 hmax h1 hid hsec hP hdiv hj
   refine record_of_suffix hsuf ?_ hwl hni hi
   rw [streamDir_lo _ _ _ h1 hid, streamDir_hi _ _ _ h1 hid (by rw [hsec]; exact hdiv), hsec,
     Nat.add_sub_cancel_left, List.length_append, leBytes32_length]
@@ -1902,8 +1919,8 @@ private theorem writtenExtendedSection {fp : U64} {source : U64 × U64} {count64
     {baseBytes suffix : List U8}
     (bytes : B = bytesOfL (streamOf fp source count64 sections))
     (directory : streamDir count64.val sections = dir)
-    (allSections : sections.length = 20) (size : (streamOf fp source count64 sections).length ≤ Usize.max)
-    (first : 1 ≤ id) (last : id ≤ 20)
+    (allSections : sections.length = 21) (size : (streamOf fp source count64 sections).length ≤ Usize.max)
+    (first : 1 ≤ id) (last : id ≤ 21)
     (written : sections.getD (id - 1) List.nil = baseBytes ++ suffix)
     (positive : 0 < widths.getD (id - 1) 0)
     (baseLength : baseBytes.length = baseCount * widths.getD (id - 1) 0)
@@ -1928,9 +1945,9 @@ private theorem writerExtendedSectionFromBase
     {B : ByteArray} {dir baseDir : Directory} {base sb : Slice U8} {img : alloc.sync.Arc flat.Image}
     {sec rn : Usize} {id baseCount count stride : Nat} {suffix : List U8}
     (bytes : B = bytesOfL (streamOf fp source c sections)) (directory : streamDir c.val sections = dir)
-    (allSections : sections.length = 20) (size : (streamOf fp source c sections).length ≤ Usize.max)
+    (allSections : sections.length = 21) (size : (streamOf fp source c sections).length ≤ Usize.max)
     (loaded : Loaded base baseDir img) (sectionId : sec.val = id)
-    (first : 1 ≤ id) (last : id ≤ 20)
+    (first : 1 ≤ id) (last : id ≤ 21)
     (baseRead : flat.Image.section_bytes (alloc.sync.Arc.deref img) sec = Result.ok sb)
     (baseRecords : flat.Image.records (alloc.sync.Arc.deref img) sec = Result.ok rn)
     (baseRecordCount : rn.val = baseCount)
@@ -1954,8 +1971,8 @@ private theorem writerRecordSuffix {fp : U64} {source : U64 × U64} {c : U64}
     {baseBytes : List U8} {ws : List U32}
     (bytes : B = bytesOfL (streamOf fp source c sections))
     (directory : streamDir c.val sections = dir)
-    (allSections : sections.length = 20) (size : (streamOf fp source c sections).length ≤ Usize.max)
-    (first : 1 ≤ id) (last : id ≤ 20)
+    (allSections : sections.length = 21) (size : (streamOf fp source c sections).length ≤ Usize.max)
+    (first : 1 ≤ id) (last : id ≤ 21)
     (written : sections.getD (id - 1) List.nil = baseBytes ++ leBytes32 ws)
     (divides : (sections.getD (id - 1) List.nil).length % widths.getD (id - 1) 0 = 0)
     (stride : widths.getD (id - 1) 0 = 4 * width)
@@ -1980,8 +1997,8 @@ private theorem writerWord32Extension {fp : U64} {source : U64 × U64} {c : U64}
     {baseBytes : List U8} {ws : List U32}
     (bytes : B = bytesOfL (streamOf fp source c sections))
     (directory : streamDir c.val sections = dir)
-    (allSections : sections.length = 20) (size : (streamOf fp source c sections).length ≤ Usize.max)
-    (first : 1 ≤ id) (last : id ≤ 20)
+    (allSections : sections.length = 21) (size : (streamOf fp source c sections).length ≤ Usize.max)
+    (first : 1 ≤ id) (last : id ≤ 21)
     (written : sections.getD (id - 1) List.nil = baseBytes ++ leBytes32 ws)
     (divides : (sections.getD (id - 1) List.nil).length % widths.getD (id - 1) 0 = 0)
     (baseRead : sectionBytes B₀ dir₀ id = some (bytesN baseBytes))
@@ -2005,8 +2022,8 @@ private theorem writerWord64Extension {fp : U64} {source : U64 × U64} {c : U64}
     {baseBytes : List U8} {ws : List U64}
     (bytes : B = bytesOfL (streamOf fp source c sections))
     (directory : streamDir c.val sections = dir)
-    (allSections : sections.length = 20) (size : (streamOf fp source c sections).length ≤ Usize.max)
-    (first : 1 ≤ id) (last : id ≤ 20)
+    (allSections : sections.length = 21) (size : (streamOf fp source c sections).length ≤ Usize.max)
+    (first : 1 ≤ id) (last : id ≤ 21)
     (written : sections.getD (id - 1) List.nil = baseBytes ++ leBytes64 ws)
     (divides : (sections.getD (id - 1) List.nil).length % widths.getD (id - 1) 0 = 0)
     (baseRead : sectionBytes B₀ dir₀ id = some (bytesN baseBytes))
@@ -2089,7 +2106,7 @@ private theorem writerExtendedPools {fp : U64} {source : U64 × U64} {c : U64}
     {base sbW sbB : Slice U8} {baseDir : Directory} {baseImg : alloc.sync.Arc flat.Image}
     {pool4 : snapshot.encode.Pools} {nW0 : U32} {rW0 rB0 : Usize}
     (bytes : B = bytesOfL (streamOf fp source c sections)) (hdd : streamDir c.val sections = dir)
-    (h20 : sections.length = 20) (hmax : (streamOf fp source c sections).length ≤ Usize.max)
+    (h21 : sections.length = 21) (hmax : (streamOf fp source c sections).length ≤ Usize.max)
     (loaded : Loaded base baseDir baseImg)
     (hsbW : flat.Image.section_bytes (alloc.sync.Arc.deref baseImg) flat.WORDS = Result.ok sbW)
     (hsbB : flat.Image.section_bytes (alloc.sync.Arc.deref baseImg) flat.BYTES = Result.ok sbB)
@@ -2122,13 +2139,13 @@ private theorem writerExtendedPools {fp : U64} {source : U64 × U64} {c : U64}
   have hdivW : (sections.getD (WORDS - 1) List.nil).length % widths.getD (WORDS - 1) 0 = 0 := by
     rw [hsec9, List.length_append, ← hwsWl, leBytes32_length]; simp [WORDS, widths]
   have hnSW : sectionBytes B dir WORDS = some (bytesN sbW.val ++ bytesN (leBytes32 pool4.words.val)) := by
-    have h := sectionBytes_sec (id := WORDS) h20 hmax (by decide) (by decide) hdivW
+    have h := sectionBytes_sec (id := WORDS) h21 hmax (by decide) (by decide) hdivW
     rw [hsec9] at h
     rw [bytes, ← hdd, h, bytesN, bytesN, bytesN, List.map_append]
   have hdivBy : (sections.getD (BYTES - 1) List.nil).length % widths.getD (BYTES - 1) 0 = 0 := by
     simp [BYTES, widths, Nat.mod_one]
   have hnSB : sectionBytes B dir BYTES = some (bytesN sbB.val ++ bytesN pool4.bytes.val) := by
-    have h := sectionBytes_sec (id := BYTES) h20 hmax (by decide) (by decide) hdivBy
+    have h := sectionBytes_sec (id := BYTES) h21 hmax (by decide) (by decide) hdivBy
     rw [hsec10] at h
     rw [bytes, ← hdd, h, bytesN, bytesN, bytesN, List.map_append]
   have hreads : PoolReads B dir (wordsN wsW.val ++ wordsN pool4.words.val)
@@ -2143,7 +2160,7 @@ private theorem writerExtendedPools {fp : U64} {source : U64 × U64} {c : U64}
         exact e
       · have hj2 : j - wsW.val.length < pool4.words.val.length := by
           simp [wordsN] at hj; omega
-        have e := u32At_sec_suffix h20 hmax (id := WORDS) (by decide) (by decide) hsec9
+        have e := u32At_sec_suffix h21 hmax (id := WORDS) (by decide) (by decide) hsec9
           (k := wsW.val.length) (by omega) (by rw [← hsec9]; exact hdivW) hj2
         rw [Nat.add_sub_cancel' (by omega)] at e
         rw [List.getElem_append_right (by simp [wordsN]; omega)]
@@ -2183,7 +2200,7 @@ private theorem extendingWriterReadback (hDecode : PackedDecodeRoundTripSpec) (h
   (input : parse.Input) (baseImg : alloc.sync.Arc flat.Image) (bootstrapBytes : List U8)
   (source : U64 × U64) {fp : U64} (boot : Bool) (reg : Option RegistryProjection) (hok : WriterStoreOK input)
   (fnames fbounds lh : alloc.vec.Vec U32) (tn : Usize) (htnVal : ↑tn = arenaLen input.env.names)
-  (nh dh : alloc.vec.Vec U32) (pool4 : snapshot.encode.Pools) (idx : alloc.vec.Vec U32) (sbB : Slice U8)
+  (nh dh : alloc.vec.Vec U32) (pool4 pool5 : snapshot.encode.Pools) (idx : alloc.vec.Vec U32) (sbB : Slice U8)
   (nodeCount nameCount : U32) (hnodeCountVal : ↑nodeCount = arenaLen input.t.scope.packed)
   (hnameCountVal : ↑nameCount = arenaLen input.env.names) (ltbl : alloc.vec.Vec U64)
   (hltbl : storage.table lh.deref = Result.ok ltbl) (ntbl : alloc.vec.Vec U64) (hntbl : storage.table nh.deref = Result.ok ntbl)
@@ -2252,7 +2269,7 @@ private theorem extendingWriterReadback (hDecode : PackedDecodeRoundTripSpec) (h
                         ∃ ids,
                           hintIds b dir = some ids ∧
                             ∀ id ∈ ids, ∃ n, V.nodes[id]? = some n ∧ (hintKey V.nodes.size V.keys.size n).isSome = true)
-  (sections : List (List U8)) (h20 : sections.length = 20) (B : ByteArray)
+  (sections : List (List U8)) (h21 : sections.length = 21) (B : ByteArray)
   (streamBytes : B = bytesOfL (streamOf fp source (u64of input.count.val) sections))
   (hboot :
     match boot, reg with
@@ -2280,6 +2297,7 @@ private theorem extendingWriterReadback (hDecode : PackedDecodeRoundTripSpec) (h
   (hcLA : dir.countOf LEVEL_ARGS = arenaLen input.t.scope.level_args)
   (hcWM : dir.countOf WIDE_MASKS = arenaLen input.t.scope.wide_masks)
   (hcNats : dir.countOf NATS = arenaLen input.t.scope.nats) (hcStrs : dir.countOf STRS = arenaLen input.t.scope.strs)
+  (hcByteArrays : dir.countOf BYTE_ARRAYS = arenaLen input.t.scope.byte_arrays)
   (hcLevels : dir.countOf LEVELS = arenaLen input.t.u.levels) (hcNames : dir.countOf NAMES = ↑tn)
   (hcHints : dir.countOf HINTS = hintWs.length / 2)
   (hu32Hints : ∀ (j : Nat) (hj : j < hintWs.length), u32At B dir HINTS j = some (hintWs[j]'hj).val)
@@ -2311,9 +2329,9 @@ private theorem extendingWriterReadback (hDecode : PackedDecodeRoundTripSpec) (h
     ∀ i < arenaLen input.t.scope.wide_masks,
       ∀ (w : U64), arenaCell input.t.scope.wide_masks i = some w → u64At B dir WIDE_MASKS i = some ↑w)
   (baseWords : Slice U32)
-  (hreads : PoolReads B dir (wordsN ↑baseWords ++ wordsN ↑pool4.words) (bytesN ↑sbB ++ bytesN ↑pool4.bytes))
-  (hin4 : PoolIn (wordsN ↑baseWords ++ wordsN ↑pool4.words) (bytesN ↑sbB ++ bytesN ↑pool4.bytes) pool4)
-  (hbpp : BasePoolsPrefix baseImg (wordsN ↑baseWords ++ wordsN ↑pool4.words) (bytesN ↑sbB ++ bytesN ↑pool4.bytes))
+  (hreads : PoolReads B dir (wordsN ↑baseWords ++ wordsN ↑pool5.words) (bytesN ↑sbB ++ bytesN ↑pool5.bytes))
+  (hin4 : PoolIn (wordsN ↑baseWords ++ wordsN ↑pool5.words) (bytesN ↑sbB ++ bytesN ↑pool5.bytes) pool4)
+  (hbpp : BasePoolsPrefix baseImg (wordsN ↑baseWords ++ wordsN ↑pool5.words) (bytesN ↑sbB ++ bytesN ↑pool5.bytes))
   (hdecNat :
     ∀ i < arenaLen input.t.scope.nats,
       ∀ (n : alloc.sync.Arc num_bigint.biguint.BigUint),
@@ -2321,6 +2339,8 @@ private theorem extendingWriterReadback (hDecode : PackedDecodeRoundTripSpec) (h
   (hdecStr :
     ∀ i < arenaLen input.t.scope.strs,
       ∀ (s : alloc.sync.Arc String), arenaCell input.t.scope.strs i = some s → decodeStr B dir i = some s)
+  (hdecBytes : ∀ i < arenaLen input.t.scope.byte_arrays, ∀ bs : alloc.sync.Arc (alloc.vec.Vec U8),
+    arenaCell input.t.scope.byte_arrays i = some bs → decodeByteArray B dir i = some (bytesN bs.val))
   (hdecLvl :
     ∀ i < arenaLen input.t.u.levels,
       ∀ (u : level_ast.Univ), arenaCell input.t.u.levels i = some u → decodeLevel B dir i = some (levelView u))
@@ -2353,6 +2373,13 @@ private theorem extendingWriterReadback (hDecode : PackedDecodeRoundTripSpec) (h
     rw [hcStrs]
     exact ⟨_, decodeAll_indexed (fun i hi => (decode i hi).choose)
       (fun i hi => (decode i hi).choose_spec)⟩
+  have hdecAllBytes : ∃ arr, decodeAll (decodeByteArray B dir) (dir.countOf BYTE_ARRAYS) = some arr := by
+    have decode i (hi : i < arenaLen input.t.scope.byte_arrays) : ∃ v, decodeByteArray B dir i = some v := by
+      obtain ⟨bs, hbs⟩ := arena_cells_of_uncached hok.byteArraysUncached hi
+      exact ⟨_, hdecBytes i hi bs hbs⟩
+    rw [hcByteArrays]
+    exact ⟨_, decodeAll_indexed (fun i hi => (decode i hi).choose)
+      (fun i hi => (decode i hi).choose_spec)⟩
   have hfbPairsDec : freeBoundPairs B dir = some fbPairs :=
     writerPairsRead hcFBounds hfbLen hu32FBounds hfbGet
   have hfnPairsDec : freeNamePairs B dir = some fnPairs :=
@@ -2370,7 +2397,7 @@ private theorem extendingWriterReadback (hDecode : PackedDecodeRoundTripSpec) (h
     intro i hi
     unfold record
     rw [streamBytes]
-    rw [← hdd, u32Slice_sec h20 hmax (by decide) (by decide) hsec8 hdivD (by rw [hflen]; omega),
+    rw [← hdd, u32Slice_sec h21 hmax (by decide) (by decide) hsec8 hdivD (by rw [hflen]; omega),
       Nat.mul_comm, flatten_record recs hl8 i hi]
   have hcDr : dir.countOf DECLS = recs.length := by
     rw [← hdd, streamDir_count _ _ _ (by decide) (by decide), hsec8, leBytes32_length, hflen]
@@ -2391,8 +2418,8 @@ private theorem extendingWriterReadback (hDecode : PackedDecodeRoundTripSpec) (h
   -- Decode PACKED_NODES and Metadata via PackedDecodeRoundTripSpec
   obtain ⟨nodesArr, metaArr, hdecNodes, hdecMeta, hnodesRows, hmetaAgree⟩ :=
     hDecode input B dir keysView displayViewRows levelsView declArr input.count.val reg
-      fbPairs hok hcPacked hcExtra hcLA hcWM hcNats hcStrs hpackRec hextraRec hlaRead hwmRead
-      hdecNat hdecStr hfbPairsDec hfbOK hfbMem hlvlsRows
+      fbPairs hok hcPacked hcExtra hcLA hcWM hcNats hcStrs hcByteArrays hpackRec hextraRec hlaRead hwmRead
+      hdecNat hdecStr hdecBytes hfbPairsDec hfbOK hfbMem hlvlsRows
   -- Assemble the projection V and WriterRowsWith
   let V : ImageProjection := ⟨keysView, displayViewRows, levelsView, nodesArr,
     metaArr, declArr, input.count.val, reg⟩
@@ -2416,12 +2443,12 @@ private theorem extendingWriterReadback (hDecode : PackedDecodeRoundTripSpec) (h
     rw [streamBytes, ← hdd, ← bytesN_eq_u8ListToUInt8]
     have hdivB : (sections.getD (BOOTSTRAP - 1) List.nil).length % widths.getD (BOOTSTRAP - 1) 0 = 0 := by
       rw [show widths.getD (BOOTSTRAP - 1) 0 = 1 by decide]; exact Nat.mod_one _
-    have hsb := sectionBytes_sec h20 hmax (by decide) (by decide) hdivB
+    have hsb := sectionBytes_sec h21 hmax (by decide) (by decide) hdivB
     rw [hsec19] at hsb; exact hsb
   have hbootDec := writerRegistryRead hload hrows hdeclsAsc hcD hdeclSize
     (hcNames.trans hdispLen.symm) hdeclK hboot
   have hdecProj : decodeProjection (formatOfWith boot source fp) B = some V := by
-    have result := writerProjectionRead hload hdecAllKeys hdecAllDisp hdecAllLvls hdecAllNats hdecAllStrs
+    have result := writerProjectionRead hload hdecAllKeys hdecAllDisp hdecAllLvls hdecAllNats hdecAllStrs hdecAllBytes
       hfbPairsDec (hcPacked.symm ▸ hfbOK) hdecNodes hdecMeta hdecAllDecls hbootSec hbootDec.1
     rw [hdcount] at result
     exact result
@@ -2465,7 +2492,7 @@ private theorem extendingWriterReadback (hDecode : PackedDecodeRoundTripSpec) (h
     simpa only [wordsN, List.length_map, idxAfter_length, List.length_replicate]
       using congrArg List.length indexWords
   obtain ⟨hcI, indexRead, -⟩ := writtenSection32 streamBytes
-    hdd h20 hmax (by decide) (by decide) hsec16 (stride := 1) rfl (by decide)
+    hdd h21 hmax (by decide) (by decide) hsec16 (stride := 1) rfl (by decide)
     (by simpa only [Nat.one_mul] using indexLength)
   have nameBounds : ∀ e ∈ es, e.1.val < tn.val := fun e member =>
     htnVal.symm ▸ hok.declNames e.1 e.2 ((hesMem _ _).mp member)
@@ -2486,8 +2513,8 @@ private theorem extendingWriterReadback (hDecode : PackedDecodeRoundTripSpec) (h
   obtain ⟨hfreePairwise, hfnAgree⟩ := writerFreeRows input hok hnodesRows hfnPerm
   -- Final assembly
   refine ⟨dir, V, hload, hdecProj, ?_, ⟨hbaseL, hbaseN, hbaseD, hbaseH⟩, hrows,
-    ⟨hcPacked, hcExtra, hcLA, hcWM, hcNats, hcStrs, hcLevels, hcNames.trans htnVal,
-     hpackRec, hextraRec, hlaRead, hwmRead, hdecNat, hdecStr, hbootSec⟩⟩
+    ⟨hcPacked, hcExtra, hcLA, hcWM, hcNats, hcStrs, hcByteArrays, hcLevels, hcNames.trans htnVal,
+     hpackRec, hextraRec, hlaRead, hwmRead, hdecNat, hdecStr, hdecBytes, hbootSec⟩⟩
   refine ⟨⟨dir, hload, hkeysNodup, hlookN, hlookD, hlookL, hdeclsAsc, hdeclBound, hdeclIdx,
     hhintIds, hfreePairwise, fnPairs, hfnPairsDec, hfnAgree⟩, hmetaAgree, hbootDec.2⟩
 
@@ -2510,7 +2537,7 @@ private theorem extendingWriterFromWrites (hPacked : WritePackedNodesExtendingSp
         if j = flat.BOOTSTRAP.val - 1 then secView d19 c19 j ++ tailBytes else secView d19 c19 j)
   (hchk :
     ∀ (c : U64) (secs : List (List U8)),
-      secs.length = 20 →
+      secs.length = 21 →
         (abs w).bytes = streamOf fp source c secs → DirChecks (streamDir (↑c) secs) (bytesOfL (abs w).bytes))
   (hboot :
     match boot, reg with
@@ -2559,14 +2586,19 @@ private theorem extendingWriterFromWrites (hPacked : WritePackedNodesExtendingSp
   (x9 : flat.writer.Writer W) (pool4 : snapshot.encode.Pools) (idx : alloc.vec.Vec U32)
   (h9 :
     snapshot.encode.write_decls wi si x8 input (some baseImg) pool3 tn = Result.ok (.Ok idx, x9, pool4))
+  (first : Usize) (hfirst : flat.Image.records baseImg flat.BYTE_ARRAYS = Result.ok first)
+  (nb : Usize) (hnb : nb.val = arenaLen input.t.scope.byte_arrays)
+  (pool5 : snapshot.encode.Pools) (ranges : alloc.vec.Vec (Array U32 3#usize))
+  (hRanges : snapshot.encode.encode_loop0 ⟨first, nb⟩ input pool4
+    (alloc.vec.Vec.new (Array U32 3#usize)) = Result.ok (pool5, ranges))
   (sbW : Slice U8) (hsbW : flat.Image.section_bytes baseImg flat.WORDS = Result.ok sbW) (xW : flat.writer.Writer W)
   (hWput : flat.writer.Writer.put wi si x9 flat.WORDS sbW = Result.ok (.Ok (), xW))
   (x10 : flat.writer.Writer W)
-  (h10 : flat.writer.Writer.u32s wi si xW flat.WORDS pool4.words.deref = Result.ok (.Ok (), x10))
+  (h10 : flat.writer.Writer.u32s wi si xW flat.WORDS pool5.words.deref = Result.ok (.Ok (), x10))
   (sbB : Slice U8) (hsbB : flat.Image.section_bytes baseImg flat.BYTES = Result.ok sbB) (xB : flat.writer.Writer W)
   (hBput : flat.writer.Writer.put wi si x10 flat.BYTES sbB = Result.ok (.Ok (), xB))
   (x11 : flat.writer.Writer W)
-  (h11 : flat.writer.Writer.put wi si xB flat.BYTES pool4.bytes.deref = Result.ok (.Ok (), x11))
+  (h11 : flat.writer.Writer.put wi si xB flat.BYTES pool5.bytes.deref = Result.ok (.Ok (), x11))
   (nodeCount nameCount : U32)
   (hnodeCountVal : nodeCount.val = arenaLen input.t.scope.packed) (hnameCountVal : nameCount.val = arenaLen input.env.names)
   (totalKeys : U32) (htotVal : totalKeys.val = hintKeys nodeCount.val nameCount.val) (x12 : flat.writer.Writer W)
@@ -2590,7 +2622,15 @@ private theorem extendingWriterFromWrites (hPacked : WritePackedNodesExtendingSp
   (h19 : flat.writer.Writer.put wi si x18 flat.BOOTSTRAP bootstrap = Result.ok (.Ok (), x19))
   (x20 : flat.writer.Writer W)
   (h20s : parse.artifact.io.bootstrap.stream_bootstrap_modules wi si x19 input sections = Result.ok (.Ok (), x20))
-  (hfin : flat.writer.Writer.finish wi si x20 input.count source = Result.ok (.Ok w)) :
+  (sb20 : Slice U8) (hsb20 : flat.Image.section_bytes baseImg flat.BYTE_ARRAYS = Result.ok sb20)
+  (xPrefix : flat.writer.Writer W)
+  (hPrefix : flat.writer.Writer.put wi si x20 flat.BYTE_ARRAYS sb20 = Result.ok (.Ok (), xPrefix))
+  (hTail : (do
+    let iter ← alloc.vec.IntoIteratorVec.into_iter ranges
+    let tail ← snapshot.encode.encode_loop1 wi si iter input xPrefix
+    match tail with
+    | .inl pair => let (inp, last) := pair; flat.writer.Writer.finish wi si last inp.count source
+    | .inr err => Result.ok err) = Result.ok (.Ok w)) :
     ∃ d V,
       loadDirectory (formatOfWith boot source fp) (bytesOfL (abs w).bytes) = .ok d ∧
       decodeProjection (formatOfWith boot source fp) (bytesOfL (abs w).bytes) = some V ∧
@@ -2633,24 +2673,34 @@ private theorem extendingWriterFromWrites (hPacked : WritePackedNodesExtendingSp
   obtain ⟨d17, c17, hx17, -, -, hv17⟩ := u32s_view hs hx16 h17
   obtain ⟨d18, c18, hx18, -, -, hv18⟩ := u32s_view hs hx17 h18
   obtain ⟨d19, c19, hx19, -, -, hv19'⟩ := put_view hs hx18 h19
-  obtain ⟨dF, cF, hxF, hv20⟩ := hstream x19 x20 d19 c19 hx19 h20s
-  have hv19 : ∀ j, secView dF cF j =
+  obtain ⟨dStream, cStream, hxStream, hvStream⟩ := hstream x19 x20 d19 c19 hx19 h20s
+  have hv19 : ∀ j, secView dStream cStream j =
       if j = flat.BOOTSTRAP.val - 1 then secView d18 c18 j ++ (bootstrap.val ++ tailBytes)
       else secView d18 c18 j := by
     intro j
-    rw [hv20 j, hv19' j]
-    split
-    · exact List.append_assoc _ _ _
-    · rfl
+    rw [hvStream j, hv19' j]
+    by_cases hj : j = flat.BOOTSTRAP.val - 1 <;> simp only [hj, ↓reduceIte, List.append_assoc]
+  obtain ⟨hextBytes, byteWs, hflat, hbyteLen, hbyteRead⟩ :=
+    byte_ranges_readback hok _ _ _ _ _ hnb hRanges
+  change (ranges.val.map (·.val)).flatten = [] ++ byteWs at hflat
+  rw [List.nil_append] at hflat
+  simp only [hnb] at hbyteLen hbyteRead
+  obtain ⟨dp, cp, hxp, -, -, hvp⟩ := put_view hs hxStream hPrefix
+  obtain ⟨last, dF, cF, hxF, hvTail, hsTail, hfin⟩ := finishByteRecords hs hxp hTail
+  simp only [sec_BYTE_ARRAYS_val, Nat.reduceSub] at hvp
+  have hv20 (j : Nat) (hj : j ≠ 20) : secView dF cF j = secView dStream cStream j := by
+    rw [hvTail j hj, hvp, ite_eq_right hj]
+  have hs20 : secView dF cF 20 = secView dStream cStream 20 ++ (sb20.val ++ leBytes32 byteWs) := by
+    rw [hsTail, hvp, ite_eq_left rfl, hflat, List.append_assoc]
   -- Finished stream and directory
-  obtain ⟨hw, h20, hint, hm⟩ := writer_finish_ok hs hxF hfp hfin
+  obtain ⟨hw, h21, hint, hm⟩ := writer_finish_ok hs hxF hfp hfin
   have hb : (abs w).bytes = streamOf fp source (u64of input.count.val) (closedSecs dF cF) := by
     rw [hw]; rfl
   have hcv : (u64of input.count.val).val = input.count.val := by
     rw [u64of_val]
     exact Nat.mod_eq_of_lt (lt_of_lt_of_le input.count.bv.isLt (Nat.pow_le_pow_right (by decide) (by
       rcases System.Platform.numBits_eq with h | h <;> simp [h])))
-  have hchk' := hchk (u64of input.count.val) (closedSecs dF cF) h20 hb
+  have hchk' := hchk (u64of input.count.val) (closedSecs dF cF) h21 hb
   rw [hcv] at hchk'
   obtain ⟨-, hloadFalse⟩ := writer_stream_loads hs hxF hfp hfin hchk'
   set B := bytesOfL (abs w).bytes
@@ -2661,7 +2711,7 @@ private theorem extendingWriterFromWrites (hPacked : WritePackedNodesExtendingSp
     have hiu : Isize.max.toNat ≤ Usize.max := by
       rcases System.Platform.numBits_eq with h | h <;>
         simp [Isize.max, Usize.max, Isize.numBits, Usize.numBits, h]
-    rw [streamOf_length _ _ _ _ h20]; exact hm.trans hiu
+    rw [streamOf_length _ _ _ _ h21]; exact hm.trans hiu
   have hdd : streamDir (u64of input.count.val).val (closedSecs dF cF) = dir := by rw [hcv]
   have hBdef : B = bytesOfL (abs w).bytes := rfl
   have hdcount : dir.count = input.count.val := rfl
@@ -2702,7 +2752,7 @@ private theorem extendingWriterFromWrites (hPacked : WritePackedNodesExtendingSp
     · rw [ite_eq_right atDecls]
       exact hv9 j atDecls
   have wordsWrite : ∀ j, secView d10 c10 j =
-      if j = flat.WORDS.val - 1 then secView d9 c9 j ++ (sbW.val ++ leBytes32 pool4.words.val)
+      if j = flat.WORDS.val - 1 then secView d9 c9 j ++ (sbW.val ++ leBytes32 pool5.words.val)
         else secView d9 c9 j := by
     intro j
     rw [hv10 j, hvW j]
@@ -2710,78 +2760,87 @@ private theorem extendingWriterFromWrites (hPacked : WritePackedNodesExtendingSp
     · rw [ite_eq_left atWords, ite_eq_left atWords, ite_eq_left atWords, List.append_assoc, vec_deref_val]
     · rw [ite_eq_right atWords, ite_eq_right atWords, ite_eq_right atWords]
   have bytesWrite : ∀ j, secView d11 c11 j =
-      if j = flat.BYTES.val - 1 then secView d10 c10 j ++ (sbB.val ++ pool4.bytes.val)
+      if j = flat.BYTES.val - 1 then secView d10 c10 j ++ (sbB.val ++ pool5.bytes.val)
         else secView d10 c10 j := by
     intro j
     rw [hv11 j, hvB j]
     by_cases atBytes : j = flat.BYTES.val - 1
     · rw [ite_eq_left atBytes, ite_eq_left atBytes, ite_eq_left atBytes, List.append_assoc, vec_deref_val]
     · rw [ite_eq_right atBytes, ite_eq_right atBytes, ite_eq_right atBytes]
-  have hsec : ∀ j, j < 20 → (closedSecs dF cF).getD j List.nil = secView dF cF j :=
+  have hsec : ∀ j, j < 21 → (closedSecs dF cF).getD j List.nil = secView dF cF j :=
     fun j hj => closedSecs_getD hxF.le hj
   obtain ⟨hsec0, hsec1, hsec2, hsec3, hsec4, hsec5, hsec6, hsec7, hsec8, hsec9, hsec10, hsec11, hsec12,
-    hsec13, hsec14, hsec15, hsec16, hsec17, hsec18, hsec19⟩ :=
+    hsec13, hsec14, hsec15, hsec16, hsec17, hsec18, hsec19, hsec20⟩ :=
     writtenSections hv1 hs1 hv2 hs2 hv3 hs3 hv4 hs4 hv5 hs5 hv6 hs6 hv7 hs7 hv8 hs8
-      declsWrite wordsWrite bytesWrite hv12 hs12a hs12b hv13 hv14 hv15 hv16 hv17 hv18 hv19 hsec
+      declsWrite wordsWrite bytesWrite hv12 hs12a hs12b hv13 hv14 hv15 hv16 hv17 hv18 hv19 hv20 hs20 hsec
   simp only [vec_deref_val] at hsec13 hsec14 hsec15 hsec16 hsec17 hsec18
   have streamBytes := hBdef.trans (congrArg bytesOfL hb)
   obtain ⟨hbS1, hbn1, hsb1l, hdiv1, hnS1, hcPacked⟩ :=
-    writerExtendedSectionFromBase streamBytes hdd h20 hmax Wt.loaded
+    writerExtendedSectionFromBase streamBytes hdd h21 hmax Wt.loaded
       (show flat.PACKED_NODES.val = PACKED_NODES from sec_PACKED_NODES_val) (by decide) (by decide)
       hsb1 hrn1 hrn1v hsec0 (stride := 16) rfl (by decide)
       (by rw [leBytes32_length, hpl, ← Nat.mul_assoc]) hn1
   obtain ⟨hbS2, hbn2, hsb2l, hdiv2, hnS2, hcExtra⟩ :=
-    writerExtendedSectionFromBase streamBytes hdd h20 hmax Wt.loaded
+    writerExtendedSectionFromBase streamBytes hdd h21 hmax Wt.loaded
       (show flat.EXTRA.val = EXTRA from sec_EXTRA_val) (by decide) (by decide)
       hsb2 hrn2 hrn2v hsec1 (stride := 8) rfl (by decide)
       (by rw [leBytes32_length, hel, ← Nat.mul_assoc]) hn2
   obtain ⟨hbS3, hbn3, hsb3l, hdiv3, hnS3, hcLA⟩ :=
-    writerExtendedSectionFromBase streamBytes hdd h20 hmax Wt.loaded
+    writerExtendedSectionFromBase streamBytes hdd h21 hmax Wt.loaded
       (show flat.LEVEL_ARGS.val = LEVEL_ARGS from sec_LEVEL_ARGS_val) (by decide) (by decide)
       hsb3 hrn3 hrn3v hsec2 (stride := 4) rfl (by decide)
       (by rw [leBytes32_length, hlal]) hn3
   obtain ⟨hbS4, hbn4, hsb4l, hdiv4, hnS4, hcWM⟩ :=
-    writerExtendedSectionFromBase streamBytes hdd h20 hmax Wt.loaded
+    writerExtendedSectionFromBase streamBytes hdd h21 hmax Wt.loaded
       (show flat.WIDE_MASKS.val = WIDE_MASKS from sec_WIDE_MASKS_val) (by decide) (by decide)
       hsb4 hrn4 hrn4v hsec3 (stride := 8) rfl (by decide)
       (by rw [leBytes64_length, hwml]) hn4
   obtain ⟨hbS5, hbn5, hsb5l, hdiv5, hnS5, hcNats⟩ :=
-    writerExtendedSectionFromBase streamBytes hdd h20 hmax Wt.loaded
+    writerExtendedSectionFromBase streamBytes hdd h21 hmax Wt.loaded
       (show flat.NATS.val = NATS from sec_NATS_val) (by decide) (by decide)
       hsb5 hrn5 hrn5v hsec4 (stride := 12) rfl (by decide)
       (by rw [leBytes32_length, hnatl, ← Nat.mul_assoc]) hn5
   obtain ⟨hbS6, hbn6, hsb6l, hdiv6, hnS6, hcStrs⟩ :=
-    writerExtendedSectionFromBase streamBytes hdd h20 hmax Wt.loaded
+    writerExtendedSectionFromBase streamBytes hdd h21 hmax Wt.loaded
       (show flat.STRS.val = STRS from sec_STRS_val) (by decide) (by decide)
       hsb6 hrn6 hrn6v hsec5 (stride := 12) rfl (by decide)
       (by rw [leBytes32_length, hstrl, ← Nat.mul_assoc]) hn6
+  have hfirstCount : first.val = Wt.baseDir.countOf BYTE_ARRAYS := by
+    simpa only [sec_BYTE_ARRAYS_val, BYTE_ARRAYS] using
+      (base_section_of Wt.loaded (sec := flat.BYTE_ARRAYS) (by rw [sec_BYTE_ARRAYS_val]; decide)
+        (by rw [sec_BYTE_ARRAYS_val]) hsb20 hfirst).2.1
+  obtain ⟨hbS20, _, hsb20l, hdiv20, hnS20, hcByteArrays⟩ :=
+    writerExtendedSectionFromBase streamBytes hdd h21 hmax Wt.loaded
+      (show flat.BYTE_ARRAYS.val = BYTE_ARRAYS from sec_BYTE_ARRAYS_val) (by decide) (by decide)
+      hsb20 hfirst (rfl : first.val = first.val) hsec20 (stride := 12) rfl (by decide)
+      (by rw [leBytes32_length, hbyteLen, ← Nat.mul_assoc]) (hfirstCount.symm ▸ Wt.byteArraysLe)
   obtain ⟨hbS7, hbn7, hsb7l, hdiv7, hnS7, hcLevels⟩ :=
-    writerExtendedSectionFromBase streamBytes hdd h20 hmax Wt.loaded
+    writerExtendedSectionFromBase streamBytes hdd h21 hmax Wt.loaded
       (show flat.LEVELS.val = LEVELS from sec_LEVELS_val) (by decide) (by decide)
       hsb7 hrn7 hrn7v hsec6 (stride := 12) rfl (by decide)
       (by rw [leBytes32_length, hlvll, ← Nat.mul_assoc]) hn7
   obtain ⟨hbS8, hbn8, hsb8l, hdiv8, hnS8, hcNames⟩ :=
-    writerExtendedSectionFromBase streamBytes hdd h20 hmax Wt.loaded
+    writerExtendedSectionFromBase streamBytes hdd h21 hmax Wt.loaded
       (show flat.NAMES.val = NAMES from sec_NAMES_val) (by decide) (by decide)
       hsb8 hrn8 hrn8v hsec7 (stride := 32) rfl (by decide)
       (by rw [leBytes32_length, hnml, ← Nat.mul_assoc]) hn8
   obtain ⟨hcHints, hu32Hints, -⟩ :=
-    writtenSection32 streamBytes hdd h20 hmax (by decide) (by decide) hsec11 (count := hintWs.length / 2) (stride := 2) rfl
-      (by decide) (by omega)
+    writtenSection32 streamBytes hdd h21 hmax (by decide) (by decide) hsec11 (count := hintWs.length / 2) (stride := 2) rfl
+      (by decide) (Nat.mul_div_cancel' (Nat.dvd_of_mod_eq_zero hhintEven)).symm
   obtain ⟨hcHtbl, hu32Htbl, -⟩ :=
-    writtenSection32 streamBytes hdd h20 hmax (by decide) (by decide) hsec12 (count := htblWs.length) (stride := 1) rfl
+    writtenSection32 streamBytes hdd h21 hmax (by decide) (by decide) hsec12 (count := htblWs.length) (stride := 1) rfl
       (by decide) (by rw [Nat.one_mul])
   obtain ⟨hcLtbl, hu64Ltbl⟩ :=
-    writtenSection64 streamBytes hdd h20 hmax (by decide) (by decide) hsec13 rfl
+    writtenSection64 streamBytes hdd h21 hmax (by decide) (by decide) hsec13 rfl
   obtain ⟨hcNtbl, hu64Ntbl⟩ :=
-    writtenSection64 streamBytes hdd h20 hmax (by decide) (by decide) hsec14 rfl
+    writtenSection64 streamBytes hdd h21 hmax (by decide) (by decide) hsec14 rfl
   obtain ⟨hcDtbl, hu64Dtbl⟩ :=
-    writtenSection64 streamBytes hdd h20 hmax (by decide) (by decide) hsec15 rfl
+    writtenSection64 streamBytes hdd h21 hmax (by decide) (by decide) hsec15 rfl
   obtain ⟨hcFNames, hu32FNames, -⟩ :=
-    writtenSection32 streamBytes hdd h20 hmax (by decide) (by decide) hsec17 (stride := 2) rfl
+    writtenSection32 streamBytes hdd h21 hmax (by decide) (by decide) hsec17 (stride := 2) rfl
       (by decide) hfnLen
   obtain ⟨hcFBounds, hu32FBounds, -⟩ :=
-    writtenSection32 streamBytes hdd h20 hmax (by decide) (by decide) hsec18 (stride := 2) rfl
+    writtenSection32 streamBytes hdd h21 hmax (by decide) (by decide) hsec18 (stride := 2) rfl
       (by decide) hfbLen
   -- The base projection, read through the base directory
   obtain ⟨mappedB, fB, hobsB, hdB, himgB⟩ := Wt.loaded
@@ -2799,10 +2858,10 @@ private theorem extendingWriterFromWrites (hPacked : WritePackedNodesExtendingSp
     intro i hi p rw hp hrw
     by_cases hni : i < n1
     · exact record_prefix hbS1 hnS1 (Wt.prefixPacked i (hbn1 ▸ hni) p rw hp hrw)
-    · obtain ⟨rw', hrw', hdrop⟩ := hpRaw i p (by omega) hi hp
+    · obtain ⟨rw', hrw', hdrop⟩ := hpRaw i p (Nat.le_of_not_lt hni) hi hp
       rw [hrw] at hrw'; cases Result.ok_injective hrw'
       rw [← hdrop]
-      exact writerRecordSuffix streamBytes hdd h20 hmax (by decide) (by decide) hsec0 hdiv1 rfl
+      exact writerRecordSuffix streamBytes hdd h21 hmax (by decide) (by decide) hsec0 hdiv1 rfl
         (by rw [hsb1l]) hpl i (Nat.le_of_not_lt hni) hi
   have hextraRec : ∀ i (hi : i < arenaLen input.t.scope.extra) (pair : Array U32 2#usize),
       arenaCell input.t.scope.extra i = some pair →
@@ -2811,16 +2870,16 @@ private theorem extendingWriterFromWrites (hPacked : WritePackedNodesExtendingSp
     by_cases hni : i < n2
     · exact record_prefix hbS2 hnS2 (Wt.prefixExtra i (hbn2 ▸ hni) pair hp)
     · rw [← heGet i pair (Nat.le_of_not_lt hni) hi hp]
-      exact writerRecordSuffix streamBytes hdd h20 hmax (by decide) (by decide) hsec1 hdiv2 rfl
+      exact writerRecordSuffix streamBytes hdd h21 hmax (by decide) (by decide) hsec1 hdiv2 rfl
         (by rw [hsb2l]) hel i (Nat.le_of_not_lt hni) hi
-  obtain ⟨laPrefix, laSuffix⟩ := writerWord32Extension streamBytes hdd h20 hmax (by decide)
+  obtain ⟨laPrefix, laSuffix⟩ := writerWord32Extension streamBytes hdd h21 hmax (by decide)
     (by decide) hsec2 hdiv3 hbS3 hnS3
     (n := n3) (by rw [hsb3l, show widths.getD (LEVEL_ARGS - 1) 0 = 4 from rfl, Nat.mul_comm])
   have hlaRead : ∀ i < arenaLen input.t.scope.level_args, ∀ w : U32,
       arenaCell input.t.scope.level_args i = some w → u32At B dir LEVEL_ARGS i = some w.val :=
     writerExtendedWord (fun w : U32 => w.val) laWs hlal laPrefix
       (fun i inside w cell => Wt.prefixLevelArgs i (hbn3 ▸ inside) w cell) laSuffix hlaGet
-  obtain ⟨wmPrefix, wmSuffix⟩ := writerWord64Extension streamBytes hdd h20 hmax (by decide)
+  obtain ⟨wmPrefix, wmSuffix⟩ := writerWord64Extension streamBytes hdd h21 hmax (by decide)
     (by decide) hsec3 hdiv4 hbS4 hnS4
     (n := n4) (by rw [hsb4l, show widths.getD (WIDE_MASKS - 1) 0 = 8 from rfl, Nat.mul_comm])
   have hwmRead : ∀ i < arenaLen input.t.scope.wide_masks, ∀ w : U64,
@@ -2828,8 +2887,9 @@ private theorem extendingWriterFromWrites (hPacked : WritePackedNodesExtendingSp
     writerExtendedWord (fun w : U64 => w.val) wmWs hwml wmPrefix
       (fun i inside w cell => Wt.prefixWideMasks i (hbn4 ▸ inside) w cell) wmSuffix hwmGet
   have poolGrowth := ((hpe5.trans hpe6).trans hpe8).trans hpe9
-  obtain ⟨baseWords, hreads, hin4, hbpp, hxB⟩ :=
-    writerExtendedPools streamBytes hdd h20 hmax Wt.loaded hsbW hsbB hrW0 hrB0 hnW0 poolGrowth hsec9 hsec10
+  obtain ⟨baseWords, hreads, hin5, hbpp, hxB⟩ :=
+    writerExtendedPools streamBytes hdd h21 hmax Wt.loaded hsbW hsbB hrW0 hrB0 hnW0 (poolGrowth.trans hextBytes) hsec9 hsec10
+  have hin4 := hin5.of_ext hextBytes
   have hin3 := hin4.of_ext hpe9
   have hin2 := hin3.of_ext hpe8
   have hin1 := hin2.of_ext hpe6
@@ -2840,8 +2900,8 @@ private theorem extendingWriterFromWrites (hPacked : WritePackedNodesExtendingSp
     by_cases hni : i < n5
     · exact decodeNat_ext ⟨_, _, hbS5, hnS5⟩ hxB
         (Wt.prefixNats i (hbn5 ▸ hni) nv hnv)
-    · refine hnatDec B dir _ _ hreads hin1 hcNats (fun i hni hi => ?_) i nv (by omega) hi hnv
-      exact writerRecordSuffix streamBytes hdd h20 hmax (by decide) (by decide) hsec4 hdiv5 rfl
+    · refine hnatDec B dir _ _ hreads hin1 hcNats (fun i hni hi => ?_) i nv (Nat.le_of_not_lt hni) hi hnv
+      exact writerRecordSuffix streamBytes hdd h21 hmax (by decide) (by decide) hsec4 hdiv5 rfl
         (by rw [hsb5l]) hnatl i hni hi
   have hdecStr : ∀ i (_ : i < arenaLen input.t.scope.strs) (s : alloc.sync.Arc String),
       arenaCell input.t.scope.strs i = some s → decodeStr B dir i = some s := by
@@ -2849,17 +2909,26 @@ private theorem extendingWriterFromWrites (hPacked : WritePackedNodesExtendingSp
     by_cases hni : i < n6
     · exact decodeStr_ext ⟨_, _, hbS6, hnS6⟩ hxB
         (Wt.prefixStrs i (hbn6 ▸ hni) sv hsv)
-    · refine hstrDec B dir _ _ hreads hin2 hcStrs (fun i hni hi => ?_) i sv (by omega) hi hsv
-      exact writerRecordSuffix streamBytes hdd h20 hmax (by decide) (by decide) hsec5 hdiv6 rfl
+    · refine hstrDec B dir _ _ hreads hin2 hcStrs (fun i hni hi => ?_) i sv (Nat.le_of_not_lt hni) hi hsv
+      exact writerRecordSuffix streamBytes hdd h21 hmax (by decide) (by decide) hsec5 hdiv6 rfl
         (by rw [hsb6l]) hstrl i hni hi
+  have hdecBytes : ∀ i < arenaLen input.t.scope.byte_arrays, ∀ bs : alloc.sync.Arc (alloc.vec.Vec U8),
+      arenaCell input.t.scope.byte_arrays i = some bs → decodeByteArray B dir i = some (bytesN bs.val) := by
+    intro i hi bs hbs
+    by_cases hpre : i < first.val
+    · exact decodeByteArray_ext ⟨_, _, hbS20, hnS20⟩ hxB
+        (Wt.prefixByteArrays i (hfirstCount ▸ hpre) bs hbs)
+    · refine hbyteRead B dir _ _ hreads hin5 (fun j hj hj' => ?_) i bs (Nat.le_of_not_lt hpre) hi hbs
+      exact writerRecordSuffix streamBytes hdd h21 hmax (by decide) (by decide) hsec20 hdiv20 rfl
+        (by rw [hsb20l]) hbyteLen j hj hj'
   have hdecLvl : ∀ i, i < arenaLen input.t.u.levels → ∀ u : level_ast.Univ,
       arenaCell input.t.u.levels i = some u → decodeLevel B dir i = some (levelView u) :=
     writerExtendedLevel Wt (hbLvSize.trans hbn7.symm) ⟨_, _, hbS7, hnS7⟩ hbLv
       (fun i after within u cell => hlvlDec B dir hcLevels
-        (fun j lo hi => writerRecordSuffix streamBytes hdd h20 hmax (by decide) (by decide)
+        (fun j lo hi => writerRecordSuffix streamBytes hdd h21 hmax (by decide) (by decide)
           hsec6 hdiv7 rfl (by rw [hsb7l]) hlvll j lo hi) i u after within cell)
   obtain ⟨hdecNameS, hdecDispS⟩ := hnmDec B dir _ _ hreads hin3 hcNames
-    (fun i after within => writerRecordSuffix streamBytes hdd h20 hmax (by decide) (by decide)
+    (fun i after within => writerRecordSuffix streamBytes hdd h21 hmax (by decide) (by decide)
       hsec7 hdiv8 rfl (by rw [hsb8l]) hnml i after within)
   have nameSection : SectionExtends (bytesOf Wt.all) Wt.baseDir B dir NAMES := ⟨_, _, hbS8, hnS8⟩
   have hdecName :=
@@ -2870,13 +2939,13 @@ private theorem extendingWriterFromWrites (hPacked : WritePackedNodesExtendingSp
     writerExtendedNameRow (hbDSize.trans hbn8.symm) Wt.prefixDisplay hbD
       (fun i row => decodeDisplay_ext (i := i) (v := row) nameSection hxB)
       (fun i after within cell row => hdecDispS i cell row after within)
-  exact extendingWriterReadback hDecode hTable input baseImg (bootstrap.val ++ tailBytes) source boot reg hok fnames fbounds lh tn htnVal nh dh pool4 idx sbB nodeCount nameCount hnodeCountVal
+  exact extendingWriterReadback hDecode hTable input baseImg (bootstrap.val ++ tailBytes) source boot reg hok fnames fbounds lh tn htnVal nh dh pool4 pool5 idx sbB nodeCount nameCount hnodeCountVal
     hnameCountVal ltbl hltbl ntbl hntbl dtbl hdtbl fnPairs hfnLen hfnGet hfnPerm fbPairs hfbLen hfbGet
     hfbOK hfbMem hlhLen hlhHash hnhLen hdhLen hnhHash hdhHash es recs hasc hesMem habsent hrl hl8 hidxA
-    hdeclDec hintWs htblWs hHintsPost (closedSecs dF cF) h20 B streamBytes hboot dir hload hmax hdd hdcount hsec8
-    hsec19 hsec16 hcPacked hcExtra hcLA hcWM hcNats hcStrs hcLevels hcNames hcHints hu32Hints hcHtbl
+    hdeclDec hintWs htblWs hHintsPost (closedSecs dF cF) h21 B streamBytes hboot dir hload hmax hdd hdcount hsec8
+    hsec19 hsec16 hcPacked hcExtra hcLA hcWM hcNats hcStrs hcByteArrays hcLevels hcNames hcHints hu32Hints hcHtbl
     hu32Htbl hcLtbl hu64Ltbl hcNtbl hu64Ntbl hcDtbl hu64Dtbl hcFNames hu32FNames hcFBounds hu32FBounds
-    hpackRec hextraRec hlaRead hwmRead baseWords hreads hin4 hbpp hdecNat hdecStr hdecLvl hdecName
+    hpackRec hextraRec hlaRead hwmRead baseWords hreads hin4 hbpp hdecNat hdecStr hdecBytes hdecLvl hdecName
     hdecDisp
 
 /-- `ExtendingWriterDecodes` from the extending section specs, the shared `PackedDecodeRoundTripSpec`
@@ -2967,6 +3036,24 @@ theorem extending_writer_decodes_of_sections
   have hbody := more
   clear more
   obtain ⟨idx, rfl⟩ := writer_successful_result r9 hbody (by intro failure refused; rw [refused]; rfl)
+  obtain ⟨first, hfirst, more⟩ := bind_eq_ok hbody
+  clear hbody
+  have hbody := more
+  clear more
+  simp only [core.option.Option.map_or,
+    snapshot.encode.encode'.closure.Insts.CoreOpsFunctionFnOnceTupleShared0ArcImageUsize.call_once,
+    lift, Std.bind_ok] at hfirst
+  have hfirstRead : flat.Image.records baseImg flat.BYTE_ARRAYS = Result.ok first := hfirst
+  obtain ⟨nb, hn, more⟩ := bind_eq_ok hbody
+  clear hbody
+  have hbody := more
+  clear more
+  have hnb : nb.val = arenaLen input.t.scope.byte_arrays :=
+    arena_len_of_bounded hok.termStoreWF.byte_arrays.bounded hn
+  obtain ⟨⟨pool5, ranges⟩, hRanges, more⟩ := bind_eq_ok hbody
+  clear hbody
+  have hbody := more
+  clear more
   obtain ⟨sW, hsW, more⟩ := bind_eq_ok hbody
   clear hbody
   have hbody := more
@@ -3134,13 +3221,23 @@ theorem extending_writer_decodes_of_sections
   obtain ⟨⟨⟩, rfl⟩ := writer_successful_result r19 hbody (by intro failure refused; rw [refused]; rfl)
   obtain ⟨⟨r20, x20⟩, h20s, hfin⟩ := bind_eq_ok hbody
   obtain ⟨⟨⟩, rfl⟩ := writer_successful_result r20 hfin (by intro failure refused; rw [refused]; rfl)
+  obtain ⟨pref, hpref, htail⟩ := bind_eq_ok hfin
+  simp only [lift, Std.bind_ok, alloc.sync.Arc.deref] at hpref
+  obtain ⟨sb20, hsb20, hpref⟩ := bind_eq_ok hpref
+  obtain ⟨⟨rPrefix, xPrefix⟩, hPrefix, hpref⟩ := bind_eq_ok hpref
+  cases rPrefix with
+  | Err e => cases Result.ok_injective hpref; exact absurd (Result.ok_injective htail) (by simp)
+  | Ok returned =>
+  cases returned
+  cases Result.ok_injective hpref
   exact extendingWriterFromWrites hPacked hExtra hLevelArgs hWideMasks hNats hStrs hDecode hLevels
     hNames hDecls hTable hHints hkl hsl wi si abs input baseImg bootstrap sections tailBytes source w val boot reg hs hfp
     hok hstream hchk hboot Wt hbase hx0 rW0 hrW0 nW0 hnW0 rB0 hrB0 x1 fnames fbounds h1 x2 h2 x3 h3 x4 h4 x5
-    pool1 h5 x6 pool2 h6 x7 lh h7 tn htnVal x8 pool3 nh dh h8 x9 pool4 idx h9 sbW hsbW xW hWput x10
+    pool1 h5 x6 pool2 h6 x7 lh h7 tn htnVal x8 pool3 nh dh h8 x9 pool4 idx h9 first hfirstRead nb hnb pool5 ranges hRanges
+    sbW hsbW xW hWput x10
     h10 sbB hsbB xB hBput x11 h11 nodeCount nameCount hnodeCountVal hnameCountVal totalKeys
     htotVal x12 h12 ltbl hltbl x13 h13 ntbl hntbl x14 h14 dtbl hdtbl x15 h15 x16 h16 x17 h17
-    x18 h18 x19 h19 x20 h20s hfin
+    x18 h18 x19 h19 x20 h20s sb20 hsb20 xPrefix hPrefix htail
 
 /-! ### 7. Proof of `writeDeclsExtendingSpec` -/
 
@@ -3160,13 +3257,13 @@ private theorem flatDecode_aligned {α : Type} {width : Usize} {word : Array U8 
 section decls_extending
 
 private theorem base_image_u32s_len {all : Slice U8} {d : Directory} {img : alloc.sync.Arc flat.Image}
-    (hl : Loaded all d img) {sec : Usize} (h1 : 1 ≤ sec.val) (h20 : sec.val ≤ 20)
+    (hl : Loaded all d img) {sec : Usize} (h1 : 1 ≤ sec.val) (h21 : sec.val ≤ 21)
     {ws : Slice U32} (hws : flat.Image.u32s (alloc.sync.Arc.deref img) sec = Result.ok ws) :
     ws.val.length = (d.hi sec.val - d.lo sec.val) / 4 := by
   obtain ⟨mapped, f, hobs, hd, himg⟩ := hl
   have hderef : alloc.sync.Arc.deref img = img := rfl
   rw [hderef] at hws
-  have h17 : sec.val ≤ sectionCount := h20
+  have h17 : sec.val ≤ sectionCount := h21
   obtain ⟨sb, hsb, hsbv⟩ := spec_eq_ok (section_bytes_spec mapped all hobs hd himg sec h1 h17)
   have hlo : (d.rangeOf sec.val).1 = d.lo sec.val := rfl
   have hhi : (d.rangeOf sec.val).2 = d.hi sec.val := rfl
@@ -3338,8 +3435,8 @@ private theorem decodeKind_base_prefix {input : parse.Input} {baseImg : alloc.sy
     apply opt_bind_eq_of_eq h (fun _ hx => hx); intro _ _ h
     apply opt_bind_eq_of_eq h (fun _ hx => hx); intro _ _ h
     apply opt_bind_eq_of_eq h (fun _ hx => hx); intro _ _ h
-    apply opt_bind_eq_of_eq h (fun _ hx => hx); intro _ _ h
-    apply opt_bind_eq_of_eq h (fun _ hx => hx); intro _ _ h
+    obtain ⟨hlt, h⟩ := ite_none_bind h
+    rw [ite_none_eq hlt]
     apply opt_bind_eq_of_eq h (fun _ hx => hx); intro _ _ h
     apply opt_bind_eq_of_eq h (fun _ hx => hx); intro _ _ h
     apply opt_bind_eq_of_eq h (fun _ hx => poolWords_base_prefix hb hpr hbpp hx); intro _ _ h
@@ -3388,7 +3485,8 @@ private theorem decodeIdentity_base_prefix {input : parse.Input} {baseImg : allo
     apply opt_bind_eq_of_eq h (fun _ hx => hx); intro _ _ h
     apply opt_bind_eq_of_eq h (fun _ hx => hx); intro _ _ h
     apply opt_bind_eq_of_eq h (fun _ hx => hx); intro _ _ h
-    apply opt_bind_eq_of_eq h (fun _ hx => hx); intro _ _ h
+    obtain ⟨hlt, h⟩ := ite_none_bind h
+    rw [ite_none_eq hlt]
     apply opt_bind_eq_of_eq h (fun _ hx => hx); intro _ _ h
     apply opt_bind_eq_of_eq h (fun _ hx => hx); intro _ _ h
     apply opt_bind_eq_of_eq h (fun _ hx => poolWords_base_prefix hb hpr hbpp hx); intro _ _ h
@@ -4852,12 +4950,17 @@ private theorem hintKey_of_hint_index_key {node : expr_ast.Node} {nodes names k 
     obtain ⟨_, hle⟩ := u32_checked_add_some (Result.ok_injective h)
     have hlt : nodes.val + names.val < 2 ^ 32 := by simp [U32.max, U32.numBits] at hle; omega
     exact ⟨.strLit s, rfl, by simp only [hintKey, ite_eq_left hlt]; rfl⟩
+  | ByteArray bs =>
+    obtain ⟨_, hle⟩ := u32_checked_add_some (Result.ok_injective h)
+    have hlt : nodes.val + names.val < 2 ^ 32 := by simp [U32.max, U32.numBits] at hle; omega
+    exact ⟨.byteArrayLit (bs.val.map fun b => UInt8.ofNat b.val), rfl,
+      by simp only [hintKey, ite_eq_left hlt]; rfl⟩
 
 private theorem hintKey_mono {n1 m1 n2 m2 : Nat} {nv : NodeView Nat}
     (hn : n1 ≤ n2) (hm : m1 ≤ m2) (hsum : n2 + m2 < 2 ^ 32)
     (h : (hintKey n1 m1 nv).isSome) : (hintKey n2 m2 nv).isSome := by
   cases nv with
-  | bound _ | free _ | sort _ | natLit _ | strLit _ =>
+  | bound _ | free _ | sort _ | natLit _ | strLit _ | byteArrayLit _ =>
     simp only [hintKey, ite_eq_left hsum]; rfl
   | const c _ =>
     simp only [hintKey] at h ⊢
@@ -4907,6 +5010,8 @@ private theorem packed_hintKey_eq {sc : scope_backend.Storage} {e : U32}
   · obtain ⟨_, -, hc⟩ := Option.bind_eq_some_iff.mp hc
     obtain ⟨_, -, hc⟩ := Option.bind_eq_some_iff.mp hc
     obtain ⟨_, -, hc⟩ := Option.bind_eq_some_iff.mp hc
+    cases Option.some.inj hc; rfl
+  · obtain ⟨_, -, hc⟩ := Option.bind_eq_some_iff.mp hc
     cases Option.some.inj hc; rfl
   · obtain ⟨_, -, hc⟩ := Option.bind_eq_some_iff.mp hc
     cases Option.some.inj hc; rfl
@@ -6857,10 +6962,11 @@ private def rawToTree : RawTerm → Tree
   | .proj nm idx s => .proj nm.val idx.val (rawToTree s)
   | .natLit n => .natLit n
   | .strLit s => .strLit s
+  | .byteArrayLit bs => .byteArrayLit bs
 
 private theorem rawToTree_freeBound (raw : RawTerm) : (rawToTree raw).freeBound = raw.freeBound := by
   induction raw with
-  | bound _ | free _ | sort _ | const _ _ | natLit _ | strLit _ => rfl
+  | bound _ | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => rfl
   | app f a ihf iha => simp [rawToTree, Tree.freeBound, RawTerm.freeBound, ihf, iha]
   | lam t b iht ihb => simp [rawToTree, Tree.freeBound, RawTerm.freeBound, iht, ihb]
   | pi t b iht ihb => simp [rawToTree, Tree.freeBound, RawTerm.freeBound, iht, ihb]
@@ -6885,7 +6991,7 @@ private theorem unfolds_eq_rawToTree {s : scope_backend.Storage} {nodes : Array 
     | bound hc =>
       rw [hc] at hnv; simp only [Option.bind_some, nodeView, Option.some.injEq, NodeView.bound.injEq] at hnv
       rw [hnv]; rfl
-    | free hc | sort hc | const hc | app hc _ _ | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ | natLit hc | strLit hc =>
+    | free hc | sort hc | const hc | app hc _ _ | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ | natLit hc | strLit hc | byteArrayLit hc =>
       rw [hc] at hnv; simp [nodeView] at hnv
   | free h =>
     intro e raw he hden
@@ -6894,7 +7000,7 @@ private theorem unfolds_eq_rawToTree {s : scope_backend.Storage} {nodes : Array 
     | free hc =>
       rw [hc] at hnv; simp only [Option.bind_some, nodeView, Option.some.injEq, NodeView.free.injEq] at hnv
       dsimp only [rawToTree]; rw [hnv]
-    | bound hc | sort hc | const hc | app hc _ _ | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ | natLit hc | strLit hc =>
+    | bound hc | sort hc | const hc | app hc _ _ | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ | natLit hc | strLit hc | byteArrayLit hc =>
       rw [hc] at hnv; simp [nodeView] at hnv
   | sort h =>
     intro e raw he hden
@@ -6903,7 +7009,7 @@ private theorem unfolds_eq_rawToTree {s : scope_backend.Storage} {nodes : Array 
     | sort hc =>
       rw [hc] at hnv; simp only [Option.bind_some, nodeView, Option.some.injEq, NodeView.sort.injEq] at hnv
       dsimp only [rawToTree]; rw [hnv]
-    | bound hc | free hc | const hc | app hc _ _ | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ | natLit hc | strLit hc =>
+    | bound hc | free hc | const hc | app hc _ _ | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ | natLit hc | strLit hc | byteArrayLit hc =>
       rw [hc] at hnv; simp [nodeView] at hnv
   | const h =>
     intro e raw he hden
@@ -6915,7 +7021,7 @@ private theorem unfolds_eq_rawToTree {s : scope_backend.Storage} {nodes : Array 
       obtain ⟨rfl, rfl⟩ := hnv
       simp only [rawToTree, universeArgs, UniverseArgs.toList]
       cases us <;> rfl
-    | bound hc | free hc | sort hc | app hc _ _ | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ | natLit hc | strLit hc =>
+    | bound hc | free hc | sort hc | app hc _ _ | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ | natLit hc | strLit hc | byteArrayLit hc =>
       rw [hc] at hnv; simp [nodeView] at hnv
   | app h _ _ ihf iha =>
     intro e raw he hden
@@ -6925,7 +7031,7 @@ private theorem unfolds_eq_rawToTree {s : scope_backend.Storage} {nodes : Array 
       rw [hc] at hnv; simp only [Option.bind_some, nodeView, Option.some.injEq, NodeView.app.injEq] at hnv
       obtain ⟨hf, ha⟩ := hnv
       rw [ihf hf hdf, iha ha hda]; rfl
-    | bound hc | free hc | sort hc | const hc | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ | natLit hc | strLit hc =>
+    | bound hc | free hc | sort hc | const hc | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ | natLit hc | strLit hc | byteArrayLit hc =>
       rw [hc] at hnv; simp [nodeView] at hnv
   | lam h _ _ ihd ihb =>
     intro e raw he hden
@@ -6935,7 +7041,7 @@ private theorem unfolds_eq_rawToTree {s : scope_backend.Storage} {nodes : Array 
       rw [hc] at hnv; simp only [Option.bind_some, nodeView, Option.some.injEq, NodeView.lam.injEq] at hnv
       obtain ⟨ht, hb⟩ := hnv
       rw [ihd ht hdt, ihb hb hdb]; rfl
-    | bound hc | free hc | sort hc | const hc | app hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ | natLit hc | strLit hc =>
+    | bound hc | free hc | sort hc | const hc | app hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ | natLit hc | strLit hc | byteArrayLit hc =>
       rw [hc] at hnv; simp [nodeView] at hnv
   | pi h _ _ ihd ihb =>
     intro e raw he hden
@@ -6945,7 +7051,7 @@ private theorem unfolds_eq_rawToTree {s : scope_backend.Storage} {nodes : Array 
       rw [hc] at hnv; simp only [Option.bind_some, nodeView, Option.some.injEq, NodeView.pi.injEq] at hnv
       obtain ⟨ht, hb⟩ := hnv
       rw [ihd ht hdt, ihb hb hdb]; rfl
-    | bound hc | free hc | sort hc | const hc | app hc _ _ | lam hc _ _ | letE hc _ _ _ | proj hc _ | natLit hc | strLit hc =>
+    | bound hc | free hc | sort hc | const hc | app hc _ _ | lam hc _ _ | letE hc _ _ _ | proj hc _ | natLit hc | strLit hc | byteArrayLit hc =>
       rw [hc] at hnv; simp [nodeView] at hnv
   | letE h _ _ _ iht ihv ihb =>
     intro e raw he hden
@@ -6955,7 +7061,7 @@ private theorem unfolds_eq_rawToTree {s : scope_backend.Storage} {nodes : Array 
       rw [hc] at hnv; simp only [Option.bind_some, nodeView, Option.some.injEq, NodeView.letE.injEq] at hnv
       obtain ⟨ht, hv, hb⟩ := hnv
       rw [iht ht hdt, ihv hv hdv, ihb hb hdb]; rfl
-    | bound hc | free hc | sort hc | const hc | app hc _ _ | lam hc _ _ | pi hc _ _ | proj hc _ | natLit hc | strLit hc =>
+    | bound hc | free hc | sort hc | const hc | app hc _ _ | lam hc _ _ | pi hc _ _ | proj hc _ | natLit hc | strLit hc | byteArrayLit hc =>
       rw [hc] at hnv; simp [nodeView] at hnv
   | proj h _ ihs =>
     intro e raw he hden
@@ -6965,7 +7071,7 @@ private theorem unfolds_eq_rawToTree {s : scope_backend.Storage} {nodes : Array 
       rw [hc] at hnv; simp only [Option.bind_some, nodeView, Option.some.injEq, NodeView.proj.injEq] at hnv
       obtain ⟨rfl, rfl, hs⟩ := hnv
       rw [ihs hs hds]; rfl
-    | bound hc | free hc | sort hc | const hc | app hc _ _ | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | natLit hc | strLit hc =>
+    | bound hc | free hc | sort hc | const hc | app hc _ _ | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | natLit hc | strLit hc | byteArrayLit hc =>
       rw [hc] at hnv; simp [nodeView] at hnv
   | natLit h =>
     intro e raw he hden
@@ -6974,7 +7080,7 @@ private theorem unfolds_eq_rawToTree {s : scope_backend.Storage} {nodes : Array 
     | natLit hc =>
       rw [hc] at hnv; simp only [Option.bind_some, nodeView, Option.some.injEq, NodeView.natLit.injEq] at hnv
       rw [hnv]; rfl
-    | bound hc | free hc | sort hc | const hc | app hc _ _ | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ | strLit hc =>
+    | bound hc | free hc | sort hc | const hc | app hc _ _ | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ | strLit hc | byteArrayLit hc =>
       rw [hc] at hnv; simp [nodeView] at hnv
   | strLit h =>
     intro e raw he hden
@@ -6983,11 +7089,20 @@ private theorem unfolds_eq_rawToTree {s : scope_backend.Storage} {nodes : Array 
     | strLit hc =>
       rw [hc] at hnv; simp only [Option.bind_some, nodeView, Option.some.injEq, NodeView.strLit.injEq] at hnv
       rw [hnv]; rfl
-    | bound hc | free hc | sort hc | const hc | app hc _ _ | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ | natLit hc =>
+    | bound hc | free hc | sort hc | const hc | app hc _ _ | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ | natLit hc | byteArrayLit hc =>
+      rw [hc] at hnv; simp [nodeView] at hnv
+  | byteArrayLit h =>
+    intro e raw he hden
+    have hnv := hat h he
+    cases hden with
+    | byteArrayLit hc =>
+      rw [hc] at hnv; simp only [Option.bind_some, nodeView, Option.some.injEq, NodeView.byteArrayLit.injEq] at hnv
+      rw [hnv]; rfl
+    | bound hc | free hc | sort hc | const hc | app hc _ _ | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ | natLit hc | strLit hc =>
       rw [hc] at hnv; simp [nodeView] at hnv
 
 private theorem base_u32s_len_width8 {all : Slice U8} {d : Directory} {img : alloc.sync.Arc flat.Image}
-    (hl : Loaded all d img) {sec : Usize} (h1 : 1 ≤ sec.val) (h20 : sec.val ≤ 20)
+    (hl : Loaded all d img) {sec : Usize} (h1 : 1 ≤ sec.val) (h21 : sec.val ≤ 21)
     (hw8 : widths.getD (sec.val - 1) 0 = 8) {ws : Slice U32}
     (hws : flat.Image.u32s (alloc.sync.Arc.deref img) sec = Result.ok ws) :
     ws.val.length = 2 * d.countOf sec.val := by
@@ -6995,7 +7110,7 @@ private theorem base_u32s_len_width8 {all : Slice U8} {d : Directory} {img : all
   have hderef : alloc.sync.Arc.deref img = img := rfl
   rw [hderef] at hws
   have hal : (d.hi sec.val - d.lo sec.val) % 4 = 0 := section_aligned d sec.val (by omega)
-  obtain ⟨ws', hws', hlen', _⟩ := spec_eq_ok (u32s_spec mapped all hobs hd himg sec h1 h20 hal)
+  obtain ⟨ws', hws', hlen', _⟩ := spec_eq_ok (u32s_spec mapped all hobs hd himg sec h1 h21 hal)
   have heq : ws' = ws := Result.ok_injective (hws'.symm.trans hws)
   subst heq
   have hdiff : d.hi sec.val - d.lo sec.val = d.countOf sec.val * 8 := by
@@ -7241,9 +7356,10 @@ private theorem decodePacked_fields {b : ByteArray} {d : Directory} {i : Nat} {p
             else do let len ← u32At b d LEVEL_ARGS (b' - 1); let _ ← u32Slice b d LEVEL_ARGS (b' - 1 + 1) len; pure res
         | 9 => if a ≥ d.countOf NATS then none else pure res
         | 10 => if a ≥ d.countOf STRS then none else pure res
+        | 11 => if a ≥ d.countOf BYTE_ARRAYS then none else pure res
         | _ => pure res) = some pr → pr = res := by
     intro k res h4
-    rcases k with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | k'
+    rcases k with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | k'
     · exact (Option.some.inj h4).symm
     · exact (Option.some.inj h4).symm
     · exact (Option.some.inj h4).symm
@@ -7266,6 +7382,9 @@ private theorem decodePacked_fields {b : ByteArray} {d : Directory} {i : Nat} {p
       · cases h4
       · exact (Option.some.inj h4).symm
     · by_cases hc : a ≥ d.countOf STRS <;> simp only [hc, ↓reduceIte] at h4
+      · cases h4
+      · exact (Option.some.inj h4).symm
+    · by_cases hc : a ≥ d.countOf BYTE_ARRAYS <;> simp only [hc, ↓reduceIte] at h4
       · cases h4
       · exact (Option.some.inj h4).symm
     · exact (Option.some.inj h4).symm
@@ -7297,10 +7416,10 @@ private theorem decodePacked_fields {b : ByteArray} {d : Directory} {i : Nat} {p
             · exact h3
   have hstep2 : ∀ (k : Nat) (body : Option PackedRecord),
       (match k with
-        | 0 | 1 | 2 | 9 | 10 => if b' ≠ 0 then do none; body else body
+        | 0 | 1 | 2 | 9 | 10 | 11 => if b' ≠ 0 then do none; body else body
         | _ => body) = some pr → body = some pr := by
     intro k body h2
-    rcases k with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | k'
+    rcases k with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | k'
     · by_cases hc : b' ≠ 0 <;> simp [hc] at h2; exact h2
     · by_cases hc : b' ≠ 0 <;> simp [hc] at h2; exact h2
     · by_cases hc : b' ≠ 0 <;> simp [hc] at h2; exact h2
@@ -7312,8 +7431,9 @@ private theorem decodePacked_fields {b : ByteArray} {d : Directory} {i : Nat} {p
     · exact h2
     · by_cases hc : b' ≠ 0 <;> simp [hc] at h2; exact h2
     · by_cases hc : b' ≠ 0 <;> simp [hc] at h2; exact h2
+    · by_cases hc : b' ≠ 0 <;> simp [hc] at h2; exact h2
     · exact h2
-  by_cases h1 : mw % 256 > 10
+  by_cases h1 : mw % 256 > 11
   · simp [h1] at h
   · simp only [h1, ↓reduceIte] at h
     by_cases h2 : mw / 65536 = u16Max ∧ (u / wideBit % 2 = 0 ∨ u = uAll)
@@ -7454,6 +7574,7 @@ theorem writePackedNodesExtendingSpec : WritePackedNodesExtendingSpec := by
     obtain ⟨_, _, hdec⟩ := Option.bind_eq_some_iff.mp hdec
     obtain ⟨_, _, hdec⟩ := Option.bind_eq_some_iff.mp hdec
     obtain ⟨_, _, hdec⟩ := Option.bind_eq_some_iff.mp hdec
+    obtain ⟨_, _, hdec⟩ := Option.bind_eq_some_iff.mp hdec
     obtain ⟨baseFbPairs, hbaseFb, hdec⟩ := Option.bind_eq_some_iff.mp hdec
     have hbaseFbOK : freeBoundsOK (hb.baseDir.countOf PACKED_NODES) baseFbPairs = true := by
       cases hokFb : freeBoundsOK (hb.baseDir.countOf PACKED_NODES) baseFbPairs
@@ -7544,7 +7665,7 @@ theorem writePackedNodesExtendingSpec : WritePackedNodesExtendingSpec := by
         | Free v =>
           simp only [nodeView, Option.some.injEq] at hpref
           rw [← hpref]
-        | Bound _ | «Sort» _ | Const _ _ | App _ _ | Lam _ _ | Pi _ _ | Let _ _ _ | Proj _ _ _ | Nat _ | Str _ =>
+        | Bound _ | «Sort» _ | Const _ _ | App _ _ | Lam _ _ | Pi _ _ | Let _ _ _ | Proj _ _ _ | Nat _ | Str _ | ByteArray _ =>
           simp only [nodeView, Option.some.injEq] at hpref
           rw [← hpref]
     -- Show chunks_exact2 and write_packed_nodes_loop0 keep all pairs of s2
@@ -7584,7 +7705,7 @@ theorem writePackedNodesExtendingSpec : WritePackedNodesExtendingSpec := by
           subst hvU32
           rw [hidxEq] at htc
           exact (hok.freeCanon (s2.val[2 * k + 1]'h1) (s2.val[2 * k]'h0) (by rw [← hidxEq]; exact hidxLt)).1 htc
-        | Bound _ | «Sort» _ | Const _ _ | App _ _ | Lam _ _ | Pi _ _ | Let _ _ _ | Proj _ _ _ | Nat _ | Str _ =>
+        | Bound _ | «Sort» _ | Const _ _ | App _ _ | Lam _ _ | Pi _ _ | Let _ _ _ | Proj _ _ _ | Nat _ | Str _ | ByteArray _ =>
           simp at hfm
     obtain ⟨hinput1, hfnMidEq⟩ := write_packed_nodes_loop0_spec xmid input baseImg (alloc.vec.Vec.new U32) s2
       (alloc.sync.Arc.deref baseImg) flat.PACKED_NODES flat.PACKED_NODES flat.FREE_NAMES cs rem

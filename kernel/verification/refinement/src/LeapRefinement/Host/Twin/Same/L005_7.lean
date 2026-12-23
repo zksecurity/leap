@@ -4,10 +4,12 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L005_7
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
+public import LeapRefinement.Host.Twin.Same.L000_9
 public import LeapRefinement.Host.Twin.Same.L001_7
 public import LeapRefinement.Host.Twin.Same.L002_5
 public import LeapRefinement.Host.Twin.Same.L003_6
 public import LeapRefinement.Host.Twin.Same.L004_4
+public import LeapRefinement.Host.Twin.Same.L004_6
 public import LeapRefinement.Host.Twin.Same.L004_7
 public import LeapRefinement.Host.Twin.Same.L004_8
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -15,6 +17,10 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_7 Kernel.scope_backend.Storage.find_hinted_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_7 Kernel.scope_backend.Storage.meta_at
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_7 Kernel.scope_backend.Storage.try_meta_at.closure.Insts.CoreOpsFunctionFnOnceTuplePackedNodeMeta.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_7 Kernel.scope_backend.Storage.unpack
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_7 Kernel.scope_backend.Storage.with_const_universe_args_from_packed0TupleBoolBoolU128params_within_fastclosure
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_7 Kernel.scope_backend.Storage.with_const_universe_args_from_packed0TupleBoolBoolU128params_within_fastclosure_1
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_7 Kernel.scope_backend.StorageView.view_node
@@ -23,6 +29,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L005_7 Kernel.term.Terms.rewind_
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_7 Kernel.term.Terms.same_structure
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_7 Kernel.term.Terms.subst_level
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_7 Kernel.universe.Terms.level_eq
-derive_same_for LeapRefinement.Host.Twin.Bodies.L005_7 Kernel.verified_structural.head_arity
-derive_same_for LeapRefinement.Host.Twin.Bodies.L005_7 Kernel.verified_structural.spine
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L005_7

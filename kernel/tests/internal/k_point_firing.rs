@@ -38,6 +38,11 @@ fn proposition(input: &mut Input, family: Name, constructors: &[Name]) -> Expr {
                     })
                     .collect(),
                 unsafe_: false,
+                is_impredicative: false,
+                is_k: constructors.len() == 1,
+                has_projections: false,
+                has_eta: false,
+                has_large_elim: constructors.len() <= 1,
             }],
         }))
         .unwrap();
@@ -68,13 +73,38 @@ fn point_k_firing_as_the_major_of_a_non_k_recursor() {
     let two = input.env.str_name(0, "KPointTwo");
     let left = input.env.str_name(two, "left");
     let right = input.env.str_name(two, "right");
-    let two_ty = proposition(&mut input, two, &[left, right]);
+    let one_u = input.t.succ(0);
+    let type0 = input.t.node(Node::Sort(one_u));
+    let two_ty = constant(&mut input, two, &[]);
+    input
+        .declare(Declaration::Inductive(InductiveBlock {
+            params: 0,
+            types: vec![Inductive {
+                signature: signature(two, type0),
+                indices: 0,
+                constructors: [left, right]
+                    .into_iter()
+                    .map(|name| Constructor {
+                        signature: signature(name, two_ty),
+                        fields: 0,
+                        unsafe_: false,
+                    })
+                    .collect(),
+                unsafe_: false,
+                is_impredicative: false,
+                is_k: false,
+                has_projections: false,
+                has_eta: false,
+                has_large_elim: true,
+            }],
+        }))
+        .unwrap();
     input.flush().unwrap();
 
     let k_rec = input.env.str_name(one, "rec");
     let k_decl = input.env.get(k_rec).unwrap();
     assert!(matches!(k_decl.kind, Kind::Recursor { k: true, .. }));
-    let k_levels = vec![0; k_decl.params.len()];
+    let k_levels = vec![one_u; k_decl.params.len()];
     let k_head = constant(&mut input, k_rec, &k_levels);
     let k_motive = input.t.node(Node::Lam(one_ty, two_ty));
     let left_value = constant(&mut input, left, &[]);

@@ -75,7 +75,7 @@ theorem expose_head_ok {ck ck' : check.Checker} {e : U32} {o : Option U32} {raw 
       StoreOK t1.u.levels t1.scope → LevelArenaWF t1.u.levels → InstOK t1 →
       RawTermDenotes (termCell t1.scope) head H →
       List.Forall₂ (RawTermDenotes (termCell ck.en.t.scope)) rest.val ras →
-      term.Terms.apps t1 head rest = ok (i, t2) →
+      term.Terms.apps t1 head rest = Result.ok (i, t2) →
       TermArenasExtend ck.en.t.scope t2.scope ∧ ArenaExtends ck.en.t.u.levels t2.u.levels ∧
         StoreOK t2.u.levels t2.scope ∧ LevelArenaWF t2.u.levels ∧ InstOK t2 ∧
         TermArenasExtend t1.scope t2.scope ∧ t2.u = t1.u ∧

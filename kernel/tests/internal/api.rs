@@ -160,8 +160,8 @@ fn unsafe_inductive_signatures_survive_snapshots_and_reject_safe_uses() {
                         signature: Signature { name: c, params: vec![], ty: n_ty },
                         fields: 0,
                         unsafe_: true,
-                    }],
-                }],
+                    }], is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
             }))
             .unwrap();
     });
@@ -192,8 +192,8 @@ fn unsafe_inductive_signatures_survive_snapshots_and_reject_safe_uses() {
                     },
                     fields: 0,
                     unsafe_: true,
-                }],
-            }],
+                }], is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         }))
         .unwrap();
     assert_eq!(loaded.count(), 1);
@@ -311,13 +311,13 @@ fn generated_recursors_are_readable_through_public_handles() {
                     },
                     fields: 0,
                     unsafe_: false,
-                }],
-            }],
+                }], is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         }))
         .unwrap();
     input.flush().unwrap();
     assert!(matches!(input.get_decl(unit).unwrap().kind,
-        Kind::Inductive { recursive: false, reflexive: false, nested: 0, .. }));
+        Kind::Inductive { recursive: false,  nested: 0, .. }));
     let rec = input.str_name(unit, "rec");
     assert!(matches!(input.name_key(rec), NameKey::Str(p, s) if *p == unit && &**s == "rec"));
     let d = input.get_decl(rec).unwrap();
@@ -371,14 +371,14 @@ fn computed_reflexive_metadata_survives_a_snapshot_and_redeclaration() {
                     fields: 1,
                     unsafe_: false,
                 }],
-                unsafe_: false,
-            }],
+                unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         };
         input.declare(Declaration::Inductive(b.clone())).unwrap();
         block = Some(b);
     });
     assert!(matches!(loaded.get_decl(n).unwrap().kind,
-        Kind::Inductive { recursive: true, reflexive: true, nested: 0, .. }));
+        Kind::Inductive { recursive: true,  nested: 0, .. }));
     loaded.declare(Declaration::Inductive(block.unwrap())).unwrap();
     assert_eq!(loaded.count(), 1);
 }
@@ -412,6 +412,11 @@ fn an_occupied_elimination_universe_is_named_like_lean() {
                     fields: 0,
                     unsafe_: false,
                 }],
+                is_impredicative: false,
+                is_k: false,
+                has_projections: true,
+                has_eta: true,
+                has_large_elim: true,
             }],
         }))
         .unwrap();

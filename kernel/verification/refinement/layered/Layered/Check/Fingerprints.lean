@@ -215,6 +215,13 @@ inductive ExprFp (inp : parse.Input) : U32 → U128 → Prop where
         let s6 ← core.str.Str.as_bytes s5
         declaration.identical.absorb_bytes i2 s6) = Result.ok h →
       ExprFp inp e h
+  | byteArray {e bs h} :
+      termCell inp.t.scope e.val = some (.ByteArray bs) →
+      (do
+        let i ← declaration.identical.absorb declaration.identical.SEED 21#u64
+        let v ← lift (alloc.sync.Arc.deref bs)
+        declaration.identical.absorb_bytes i (alloc.vec.Vec.deref v)) = Result.ok h →
+      ExprFp inp e h
 
 /-- Determinism of `ConstantFp`. -/
 theorem ConstantFp.det {inp : parse.Input} {n : U32} {h₁ h₂ : U128}
@@ -404,6 +411,7 @@ theorem ExprFp.mono {inp₁ inp₂ : parse.Input} {e : U32} {h : U128}
   | proj hn hcn _ hf iha => exact .proj (ha.1 _ _ hn) (hcn.mono ha) iha hf
   | nat hn hf => exact .nat (ha.1 _ _ hn) hf
   | str hn hf => exact .str (ha.1 _ _ hn) hf
+  | byteArray hn hf => exact .byteArray (ha.1 _ _ hn) hf
 
 /-- **Real Structural Cache Validity (`FingerprintsValidFor`):**
 every cached entry in `f.{constants, names, levels, exprs}` equals the genuine structural
@@ -860,6 +868,25 @@ private theorem fp_nat_view {s : scope_backend.Storage} {e : U32}
   case Nat => simp only [termCell_eq, packed, Option.bind_some, packedTerm, kind, value, alloc.sync.Arc.deref]; rfl
   all_goals unwind h; cases Result.ok_injective h
 
+private theorem fp_byte_array_view {s : scope_backend.Storage} {e : U32}
+    (hpwf : ArenaWF s.packed)
+    (h : scope_backend.Storage.view_node s e = .ok .ByteArray)
+    {v : alloc.sync.Arc (alloc.vec.Vec U8)} (read : scope_backend.Storage.byte_array_literal s e = .ok v) :
+    termCell s e.val = some (.ByteArray v) := by
+  unfold scope_backend.Storage.view_node scope_backend.Storage.view_packed
+    scope_backend.PackedNode.decode_view at h
+  unfold scope_backend.Storage.byte_array_literal scope_backend.Storage.byte_array_literal_at at read
+  simp only [lift, bind_ok] at h read
+  obtain ⟨p, hp, h⟩ := bind_eq_ok h
+  rw [hp, bind_ok] at read
+  have packed : arenaCell s.packed e.val = some p := by
+    simpa only [cast_usize_val] using hpwf.arenaCell_of_packed_uncached hp
+  have value : arenaCell s.byte_arrays p.a.val = some v := by
+    simpa only [cast_usize_val] using arenaCell_of_index (a := s.byte_arrays) read
+  cases kind : p.kind <;> simp only [kind] at h
+  case ByteArray => simp only [termCell_eq, packed, Option.bind_some, packedTerm, kind, value]; rfl
+  all_goals unwind h; cases Result.ok_injective h
+
 private theorem fp_str_view {s : scope_backend.Storage} {e : U32}
     (hpwf : ArenaWF s.packed)
     (h : scope_backend.Storage.view_node s e = .ok .Str)
@@ -1145,6 +1172,15 @@ theorem fingerprints_expr_loop_sound {inp : parse.Input} (wf : TermStoreWF inp.t
             have asStr : alloc.string.String.as_str (alloc.sync.Arc.deref str) = .ok s := deref
             have sound : ExprFp inp e value :=
               .str hcell (by simp only [hs, asStr, hb, hv, lift, bind_ok])
+            unwind call
+            exact finish inv sound (by assumption) call
+          | ByteArray =>
+            simp only [FpC.view, term.Terms.Insts.CoreOpsDerefDerefStorage.deref, bind_ok] at call
+            peel call as ⟨seed, hs⟩
+            peel call as ⟨bs, hbs⟩
+            peel call as ⟨value, hv⟩
+            have sound : ExprFp inp e value :=
+              .byteArray (fp_byte_array_view wf.packed cellView hbs) (by simp only [hs, hv, lift, bind_ok])
             unwind call
             exact finish inv sound (by assumption) call
 

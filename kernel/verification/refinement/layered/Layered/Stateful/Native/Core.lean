@@ -1,3 +1,4 @@
+import Layered.Check.ConeTaint
 import Model.ProofParts
 import Model.Native.Ops
 import LeapRefinement.Terms.Store
@@ -8,6 +9,7 @@ import Layered.Nbe.Sound.DerivesSound
 import Layered.Check.RowNodesCongr
 import Layered.Check.RenameCtx
 import Layered.Check.InductiveBridge
+import Layered.Check.LiteralSound
 import Layered.Check.RecursorCanon
 import Layered.Check.VerifierBuilders
 import Layered.Check.VerifierBinders
@@ -73,6 +75,7 @@ noncomputable def natFreeWorld (t : term.Terms) (ev : env.Environment) (kn : nbe
     natOp := fun n =>
       if h : ∃ op s, arenaCell ev.names n.val = some s ∧ native.Op.of s = Result.ok (some op)
       then some h.choose else none
+    byteOp := Layered.Check.byteOpAt ev
     authorized := fun _ => False }
 
 /-- Masked nat-free physical world for a verifier `v` under dropped-constant mask `S_drop`. -/
@@ -121,26 +124,6 @@ def DeclsTermsIn (t : term.Terms) (ev : env.Environment) (kn : nbe.Known) : Prop
     (∀ np ni nm nmin rules k ind r, d.kind = .Recursor np ni nm nmin rules k ind →
       r ∈ rules.val → r.rhs.val < termLen t.scope)
 
-private theorem viewNameCell_iff {en : nbe.Engine}
-    (n : U32) (s : Str) :
-    nbe.View.name (Layered.Check.engineView en) n = Result.ok s ↔
-      arenaCell en.env.names n.val = some s := by
-  unfold nbe.View.name env.Environment.impl.names
-  simp only [Layered.Check.engineView, bind_ok, lift, alloc.sync.Arc.deref]
-  constructor
-  · intro h
-    obtain ⟨nm, read, h⟩ := bind_eq_ok h
-    cases Result.ok_injective h
-    simpa only [Layered.Terms.cast_usize_val] using arenaCell_of_index read
-  · intro h
-    have read := Layered.Terms.arena_index_of_cell (i := UScalar.cast .Usize n)
-      (by rwa [Layered.Terms.cast_usize_val])
-    change (do
-      let a ← verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index ArenaRecord.record
-        en.env.names (UScalar.cast .Usize n)
-      Result.ok a) = Result.ok s
-    rw [read, bind_ok]
-
 /-- `natFreeWorld` agrees definitionally with `natFree (engineWorld en)` under `EnvRows`. -/
 theorem natFreeWorld_eq_natFree_engineWorld {en : nbe.Engine} {rows : U32 → Option env.Decl}
     (table : Layered.Check.EnvRows en.env rows) :
@@ -163,13 +146,13 @@ theorem natFreeWorld_eq_natFree_engineWorld {en : nbe.Engine} {rows : U32 → Op
     split <;> rename_i left <;> split <;> rename_i right
     · obtain ⟨sl, readl, opl⟩ := left.choose_spec
       obtain ⟨sr, readr, opr⟩ := right.choose_spec
-      have eq := Result.ok_injective (((viewNameCell_iff n _).mpr readl).symm.trans readr)
+      have eq := Result.ok_injective (((Layered.Check.viewNameCell_iff n _).mpr readl).symm.trans readr)
       cases eq
       exact congrArg some (Option.some.inj (Result.ok_injective (opl.symm.trans opr)))
     · obtain ⟨s, read, spell⟩ := left.choose_spec
-      exact (right ⟨_, s, (viewNameCell_iff n _).mpr read, spell⟩).elim
+      exact (right ⟨_, s, (Layered.Check.viewNameCell_iff n _).mpr read, spell⟩).elim
     · obtain ⟨s, read, spell⟩ := right.choose_spec
-      exact (left ⟨_, s, (viewNameCell_iff n _).mp read, spell⟩).elim
+      exact (left ⟨_, s, (Layered.Check.viewNameCell_iff n _).mp read, spell⟩).elim
     · rfl
 
 /-- Physical invariant of a `native.Verifier` engine in a closed nat-free checking frame:
@@ -364,6 +347,7 @@ private theorem readAt_children {p : U32} {x : expr_ast.Node} (h : ReadAt E K B 
     exact ⟨⟨_, _, _, _, _, ht⟩, ⟨_, _, _, _, _, hv⟩, ⟨_, _, _, _, _, hb⟩⟩
   | natLit hcell _ => rw [hcell] at hc; cases hc; trivial
   | strLit hcell _ => rw [hcell] at hc; cases hc; trivial
+  | byteArrayLit hcell _ => rw [hcell] at hc; cases hc; trivial
   | proj hcell _ _ _ _ _ _ hs _ _ _ => rw [hcell] at hc; cases hc; exact ⟨_, _, _, _, _, hs⟩
 
 private theorem readAt_cell {p : U32} (h : ReadAt E K B nodes levels ps hnd p) : ∃ x, nodes p.val = some x := by
@@ -480,14 +464,19 @@ structure KnownExtends (k₁ k₂ : nbe.Known) : Prop where
   list : ∀ n, k₁.list = some n → k₂.list = some n
   list_nil : ∀ n, k₁.list_nil = some n → k₂.list_nil = some n
   list_cons : ∀ n, k₁.list_cons = some n → k₂.list_cons = some n
+  array : ∀ n, k₁.array = some n → k₂.array = some n
+  array_mk : ∀ n, k₁.array_mk = some n → k₂.array_mk = some n
+  byte_array : ∀ n, k₁.byte_array = some n → k₂.byte_array = some n
+  byte_array_mk : ∀ n, k₁.byte_array_mk = some n → k₂.byte_array_mk = some n
+  uint8 : ∀ n, k₁.uint8 = some n → k₂.uint8 = some n
+  uint8_of_nat : ∀ n, k₁.uint8_of_nat = some n → k₂.uint8_of_nat = some n
   bool_true : ∀ n, k₁.bool_true = some n → k₂.bool_true = some n
   bool_false : ∀ n, k₁.bool_false = some n → k₂.bool_false = some n
   eager_reduce : ∀ n, k₁.eager_reduce = some n → k₂.eager_reduce = some n
   and_ : ∀ n, k₁.and = some n → k₂.and = some n
 
-theorem KnownExtends.refl (k : nbe.Known) : KnownExtends k k :=
-  ⟨fun _ h => h, fun _ h => h, rfl, fun _ h => h, fun _ h => h, fun _ h => h, fun _ h => h,
-   fun _ h => h, fun _ h => h, fun _ h => h, fun _ h => h, fun _ h => h, fun _ h => h, fun _ h => h⟩
+theorem KnownExtends.refl (k : nbe.Known) : KnownExtends k k := by
+  constructor <;> first | rfl | exact fun _ h => h
 
 /-- Masked native-free verifier world at an extended `nbe.Known` record `knW`. -/
 noncomputable def maskedNatFreeAt (v : native.Verifier) (S_drop : U32 → Bool)
@@ -527,37 +516,63 @@ theorem cfootprint_of_known_eq {W : Layered.Nbe.World} {knW : nbe.Known}
         | indCtor h1 h2 h3 => exact .indCtor h1 h2 h3
         | indAll h1 h2 h3 => exact .indAll h1 h2 h3)
 
-private theorem stringKnownClean_of_knownExtends {W : Layered.Nbe.World} {knW : nbe.Known}
+private theorem byteArrayKnownClean_of_knownExtends {W : Layered.Nbe.World} {knW : nbe.Known}
     {S_drop : U32 → Bool} (hExt : KnownExtends W.known knW)
-    (h : Layered.Check.StringKnownClean { W with known := knW } S_drop) :
-    Layered.Check.StringKnownClean W S_drop :=
-  ⟨fun n hn => h.1 n (hExt.string n hn),
-   fun n hn => h.2.1 n (hExt.string_of_list n hn),
-   fun n hn => h.2.2.1 n (hExt.char_ n hn),
-   fun n hn => h.2.2.2.1 n (hExt.char_of_nat n hn),
-   fun n hn => h.2.2.2.2.1 n (hExt.list n hn),
-   fun n hn => h.2.2.2.2.2.1 n (hExt.list_nil n hn),
-   fun n hn => h.2.2.2.2.2.2 n (hExt.list_cons n hn)⟩
+    (h : Layered.Check.ByteArrayKnownClean { W with known := knW } S_drop) :
+    Layered.Check.ByteArrayKnownClean W S_drop := by
+  obtain ⟨ba, arr, am, u, un, l, nil, cons⟩ := h
+  exact ⟨fun n hn => ba n (hExt.byte_array n hn),
+    fun n hn => arr n (hExt.array n hn),
+    fun n hn => am n (hExt.array_mk n hn),
+    fun n hn => u n (hExt.uint8 n hn),
+    fun n hn => un n (hExt.uint8_of_nat n hn),
+    fun n hn => l n (hExt.list n hn),
+    fun n hn => nil n (hExt.list_nil n hn),
+    fun n hn => cons n (hExt.list_cons n hn)⟩
+
+private theorem literalKnownClean_of_knownExtends {W : Layered.Nbe.World} {knW : nbe.Known}
+    {S_drop : U32 → Bool} {kind : Layered.Check.LiteralFamily} (hExt : KnownExtends W.known knW)
+    (h : Layered.Check.LiteralKnownClean { W with known := knW } S_drop kind) :
+    Layered.Check.LiteralKnownClean W S_drop kind := by
+  cases kind with
+  | byteArray => exact byteArrayKnownClean_of_knownExtends hExt h
+  | str =>
+    exact ⟨fun n hn => h.1 n (hExt.string n hn),
+      fun n hn => h.2.1 n (hExt.string_of_list n hn),
+      fun n hn => h.2.2.1 n (hExt.char_ n hn),
+      fun n hn => h.2.2.2.1 n (hExt.char_of_nat n hn),
+      byteArrayKnownClean_of_knownExtends hExt h.2.2.2.2⟩
 
 private theorem cleanTerm_of_knownExtends {W : Layered.Nbe.World} {knW : nbe.Known}
     {S_drop : U32 → Bool} {F_ok : Nat → Prop} {e : U32} (hExt : KnownExtends W.known knW)
     (h : Layered.Check.CleanTerm { W with known := knW } S_drop F_ok e) :
     Layered.Check.CleanTerm W S_drop F_ok e :=
-  ⟨h.1, h.2.1, fun hs => stringKnownClean_of_knownExtends hExt (h.2.2 hs)⟩
+  ⟨h.1, h.2.1, fun {_} hs => literalKnownClean_of_knownExtends hExt (h.2.2 hs)⟩
+
+private theorem byteArrayTypeSchema_mono_known {W : Layered.Nbe.World} {knW : nbe.Known}
+    (hExt : KnownExtends W.known knW) (h : W.ByteArrayTypeSchema) :
+    ({ W with known := knW } : Layered.Nbe.World).ByteArrayTypeSchema := by
+  obtain ⟨nat, zero, succ, list, nil, cons, u8, ofNat, arr, mk, bytes, baMk,
+    dNat, dZero, dSucc, dList, dNil, dCons, dU8, dOfNat, dArr, dMk, dBytes, dBaMk,
+    a, a1, a2, b, b1, b2, c, c1, c2, d, d1, d2, e, e1, e2, f, f1, f2, g, g1, g2,
+    i, i1, i2, j, j1, j2, k, k1, k2, l, l1, l2, m, rest⟩ := h
+  exact ⟨nat, zero, succ, list, nil, cons, u8, ofNat, arr, mk, bytes, baMk,
+    dNat, dZero, dSucc, dList, dNil, dCons, dU8, dOfNat, dArr, dMk, dBytes, dBaMk,
+    hExt.nat _ a, a1, a2, hExt.nat_zero _ b, b1, b2, hExt.nat_succ.trans c, c1, c2,
+    hExt.list _ d, d1, d2, hExt.list_nil _ e, e1, e2, hExt.list_cons _ f, f1, f2,
+    hExt.uint8 _ g, g1, g2, hExt.uint8_of_nat _ i, i1, i2, hExt.array _ j, j1, j2,
+    hExt.array_mk _ k, k1, k2, hExt.byte_array _ l, l1, l2, hExt.byte_array_mk _ m, rest⟩
 
 private theorem stringTypeSchema_mono_known {W : Layered.Nbe.World} {knW : nbe.Known}
     (hExt : KnownExtends W.known knW) {e : U32} (h : W.StringTypeSchema e) :
     ({ W with known := knW } : Layered.Nbe.World).StringTypeSchema e := by
-  obtain ⟨hstr, nStr, nOfList, nChar, nOfNat, nList, nNil, nCons, nNat, nZero, nSucc,
-    dStr, dOfList, dChar, dOfNat, dList, dNil, dCons, dNat, dZero, dSucc,
-    h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20,
-    h21, h22, h23, h24, h25, h26, h27, h28, h29, h30, rest⟩ := h
-  exact ⟨hstr, nStr, nOfList, nChar, nOfNat, nList, nNil, nCons, nNat, nZero, nSucc,
-    dStr, dOfList, dChar, dOfNat, dList, dNil, dCons, dNat, dZero, dSucc,
-    hExt.string _ h1, h2, h3, hExt.string_of_list _ h4, h5, h6, hExt.char_ _ h7, h8, h9,
-    hExt.char_of_nat _ h10, h11, h12, hExt.list _ h13, h14, h15, hExt.list_nil _ h16, h17, h18,
-    hExt.list_cons _ h19, h20, h21, hExt.nat _ h22, h23, h24, hExt.nat_zero _ h25, h26, h27,
-    hExt.nat_succ.trans h28, h29, h30, rest⟩
+  obtain ⟨hstr, hba, nStr, nCtor, nOfList, nChar, nOfNat, nList, nNat, nBytes,
+    dStr, dCtor, dOfList, dChar, dOfNat, s, s1, s2, hctor, o, o1, o2, c, c1, c2,
+    cn, cn1, cn2, list, nat, bytes, rest⟩ := h
+  exact ⟨hstr, byteArrayTypeSchema_mono_known hExt hba,
+    nStr, nCtor, nOfList, nChar, nOfNat, nList, nNat, nBytes, dStr, dCtor, dOfList, dChar, dOfNat,
+    hExt.string _ s, s1, s2, hctor, hExt.string_of_list _ o, o1, o2, hExt.char_ _ c, c1, c2,
+    hExt.char_of_nat _ cn, cn1, cn2, hExt.list _ list, hExt.nat _ nat, hExt.byte_array _ bytes, rest⟩
 
 private theorem natCtor_mono_known {W : Layered.Nbe.World} {knW : nbe.Known}
     (hExt : KnownExtends W.known knW) {k : Nat} {c : CVal} (h : NatCtor W k c) :
@@ -633,6 +648,7 @@ private theorem avoids_iff_known {W : Layered.Nbe.World} {knW : nbe.Known} {e : 
   | const h1 => exact .const h1
   | nat h1 => exact .nat h1
   | str h1 => exact .str h1
+  | byteArray h1 => exact .byteArray h1
   | app h1 _ _ ih1 ih2 => exact .app h1 ih1 ih2
   | lam h1 _ _ ih1 ih2 => exact .lam h1 ih1 ih2
   | pi h1 _ _ ih1 ih2 => exact .pi h1 ih1 ih2
@@ -688,6 +704,7 @@ theorem derives_mono_known {W : Layered.Nbe.World} {knW : nbe.Known}
   | const h1 h2 h3 h4 => exact .const h1 h2 h3 h4
   | nat h1 => exact .nat h1
   | str h1 => exact .str h1
+  | byteArray h1 => exact .byteArray h1
   | lam h1 h2 h3 => exact .lam h1 (agree_mono_known h2) h3
   | pi h1 h2 h3 => exact .pi h1 (agree_mono_known h2) h3
   | app h1 _ _ _ ih1 ih2 ih3 => exact .app h1 ih1 ih2 ih3
@@ -701,16 +718,22 @@ theorem derives_mono_known {W : Layered.Nbe.World} {knW : nbe.Known}
   | ctorProjNever h1 h2 h3 h4 h5 => exact .ctorProjNever h1 h2 h3 h4 h5
   | ctorProjChecked h1 h2 h3 h4 _ _ ih1 ih2 => exact .ctorProjChecked h1 h2 h3 h4 ih1 ih2
   | neutralProj h1 => exact .neutralProj h1
-  | strProj _ _ _ ih1 ih2 ih3 => exact .strProj ih1 ih2 ih3
-  | strNil h1 h2 h3 h4 h5 h6 h7 _ _ ih1 ih2 =>
-    exact .strNil ⟨hExt.char_ _ h1.1, h1.2⟩ ⟨hExt.list_nil _ h2.1, h2.2⟩
-      (hExt.list_cons _ h3) (hExt.char_of_nat _ h4) ⟨hExt.string_of_list _ h5.1, h5.2⟩
-      h6 h7 ih1 ih2
-  | strCons _ h2 h3 h4 h5 h6 h7 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 =>
-    exact .strCons ih1 ⟨hExt.char_ _ h2.1, h2.2⟩ ⟨hExt.list_cons _ h3.1, h3.2⟩
-      ⟨hExt.char_of_nat _ h4.1, h4.2⟩ h5 h6 h7 ih2 ih3 ih4 ih5 ih6
-  | strCtor h1 _ h3 h4 _ ih1 ih2 =>
-    exact .strCtor h1 ih1 ⟨hExt.string_of_list _ h3.1, h3.2⟩ h4 ih2
+  | strProjBytes h1 h2 h3 h4 h5 =>
+    exact .strProjBytes h1 (hExt.string _ h2) (stringTypeSchema_mono_known hExt h3)
+      (hExt.string_of_list _ h4) h5
+  | byteArrayProj h1 _ _ ih1 ih2 => exact .byteArrayProj (hExt.byte_array _ h1) ih1 ih2
+  | byteListNil h1 h2 h3 h4 _ ih =>
+    exact .byteListNil ⟨hExt.uint8 _ h1.1, h1.2⟩ ⟨hExt.list_nil _ h2.1, h2.2⟩ h3 h4 ih
+  | byteListCons _ h2 h3 h4 h5 h6 h7 _ _ _ _ ih1 ih2 ih3 ih4 ih5 =>
+    exact .byteListCons ih1 ⟨hExt.uint8 _ h2.1, h2.2⟩ ⟨hExt.list_cons _ h3.1, h3.2⟩
+      ⟨hExt.uint8_of_nat _ h4.1, h4.2⟩ h5 h6 h7 ih2 ih3 ih4 ih5
+  | byteArrayData h1 h2 h3 h4 h5 _ _ ih1 ih2 =>
+    exact .byteArrayData (byteArrayTypeSchema_mono_known hExt h1)
+      ⟨hExt.uint8 _ h2.1, h2.2⟩ ⟨hExt.array_mk _ h3.1, h3.2⟩ h4 h5 ih1 ih2
+  | byteArrayTypeIO h1 h2 h3 =>
+    exact .byteArrayTypeIO ⟨hExt.byte_array _ h1.1, h1.2⟩ h2 (byteArrayTypeSchema_mono_known hExt h3)
+  | byteArrayTypeFull h1 h2 h3 =>
+    exact .byteArrayTypeFull ⟨hExt.byte_array _ h1.1, h1.2⟩ h2 (byteArrayTypeSchema_mono_known hExt h3)
   | stringIO h1 h2 h3 => exact .stringIO ⟨hExt.string _ h1.1, h1.2⟩ h2 (stringTypeSchema_mono_known hExt h3)
   | stringFullSchema h1 h2 h3 =>
     exact .stringFullSchema ⟨hExt.string _ h1.1, h1.2⟩ h2 (stringTypeSchema_mono_known hExt h3)
@@ -722,10 +745,12 @@ theorem derives_mono_known {W : Layered.Nbe.World} {knW : nbe.Known}
   | stepLocal _ _ h3 ih1 ih2 => exact .stepLocal ih1 ih2 h3
   | stepLet _ ih => exact .stepLet ih
   | stepProj _ _ _ ih1 ih2 ih3 => exact .stepProj ih1 ih2 ih3
-  | stepNative h1 h2 h3 _ _ h6 ih1 ih2 =>
-    exact .stepNative h1 h2 h3 ih1 ih2 (nativeResult_mono_known hExt h6)
   | stepSucc h1 h2 h3 h4 h5 _ ih =>
     exact .stepSucc (hExt.nat_succ.trans h1) h2 h3 h4 (hExt.nat _ h5) ih
+  | stepNative h1 h2 h3 _ _ h6 ih1 ih2 =>
+    exact .stepNative h1 h2 h3 ih1 ih2 (nativeResult_mono_known hExt h6)
+  | stepByteSize h1 h2 h3 _ ih => exact .stepByteSize h1 h2 h3 ih
+  | stepByteGet h1 h2 h3 _ _ ih1 ih2 => exact .stepByteGet h1 h2 h3 ih1 ih2
   | stepDelta h1 h2 h3 h4 h5 _ _ ih1 ih2 => exact .stepDelta h1 h2 h3 h4 h5 ih1 ih2
   | stepIota h1 h2 h3 h4 _ _ _ _ h9 h10 h11 h12 h13 _ h15 _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 =>
     exact .stepIota h1 h2 h3 h4 ih1 ih2 ih3 ih4 h9 h10 h11 h12 h13 ih5 h15 ih6 ih7
@@ -737,7 +762,6 @@ theorem derives_mono_known {W : Layered.Nbe.World} {knW : nbe.Known}
   | etaExpand h1 _ ih => exact .etaExpand h1 ih
   | litSame => exact .litSame
   | litNat h1 => exact .litNat (natCtor_mono_known hExt h1)
-  | litStr _ _ ih1 ih2 => exact .litStr ih1 ih2
   | checkK => exact .checkK
   | checkPositive _ _ _ h4 h5 h6 h7 _ h9 _ ih1 ih2 ih3 ih4 ih5 =>
     exact .checkPositive ih1 ih2 ih3 h4 h5 h6 h7 ih4 h9 ih5
@@ -746,16 +770,10 @@ theorem derives_mono_known {W : Layered.Nbe.World} {knW : nbe.Known}
   | quotFamily _ _ _ ih1 ih2 ih3 => exact .quotFamily ih1 ih2 ih3
   | kCtor _ _ h3 h4 h5 h6 h7 h8 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 =>
     exact .kCtor ih1 ih2 h3 h4 h5 h6 h7 h8 ih3 ih4 ih5 ih6
-  | structEta h1 h2 _ _ _ h6 h7 h8 h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 =>
-    exact .structEta h1 h2 ih1 ih2 ih3 h6 h7 h8 h9 h10 h11 h12 h13 ih4 ih5
-  | etaNotProp _ ih => exact .etaNotProp ih
-  | etaProofOnly _ _ ih1 ih2 => exact .etaProofOnly ih1 ih2
+  | structEta h1 h2 _ _ h5 h6 h7 h8 h9 h10 h11 _ _ ih1 ih2 ih3 ih4 =>
+    exact .structEta h1 h2 ih1 ih2 h5 h6 h7 h8 h9 h10 h11 ih3 ih4
   | etaFieldsDone => exact .etaFieldsDone
   | etaFieldsNext h1 _ _ _ ih1 ih2 ih3 => exact .etaFieldsNext h1 ih1 ih2 ih3
-  | proofOnly h1 h2 h3 h4 _ _ _ ih1 ih2 ih3 => exact .proofOnly h1 h2 h3 h4 ih1 ih2 ih3
-  | fieldsEnd _ h2 ih => exact .fieldsEnd ih h2
-  | fieldsStep _ h2 _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
-    exact .fieldsStep ih1 h2 ih2 ih3 h5 h6 ih4 ih5
   | instManyNil => exact .instManyNil
   | instManyCons _ h2 _ _ ih1 ih2 ih3 => exact .instManyCons ih1 h2 ih2 ih3
   | majorPremise _ _ _ h4 _ ih1 ih2 ih3 ih4 => exact .majorPremise ih1 ih2 ih3 h4 ih4
@@ -789,8 +807,6 @@ theorem derives_mono_known {W : Layered.Nbe.World} {knW : nbe.Known}
     exact .convEtaR ih1 ih2 h3 ih3 ih4 ih5 ih6 h8 h9 h10 h11 h12 ih7 ih8 ih9 ih10
   | convNatL h1 _ ih => exact .convNatL (natCtor_mono_known hExt h1) ih
   | convNatR h1 _ ih => exact .convNatR (natCtor_mono_known hExt h1) ih
-  | convStrL _ _ _ ih1 ih2 ih3 => exact .convStrL ih1 ih2 ih3
-  | convStrR _ _ _ ih1 ih2 ih3 => exact .convStrR ih1 ih2 ih3
   | convStructEta _ ih => exact .convStructEta ih
   | convStructEtaR _ ih => exact .convStructEtaR ih
   | convUnit h1 h2 _ _ h5 h6 h7 h8 h9 h10 h11 _ _ _ ih1 ih2 ih3 ih4 ih5 =>
@@ -846,6 +862,7 @@ theorem derives_mono_known {W : Layered.Nbe.World} {knW : nbe.Known}
       fun hs j hj => levelUsesOnly_mono_known ((h5 hg).2.2 hs j hj)⟩) ih
   | inferNat h1 h2 h3 => exact .inferNat h1 ⟨hExt.nat _ h2.1, h2.2⟩ h3
   | inferStr h1 _ ih => exact .inferStr h1 ih
+  | inferByteArray h1 _ ih => exact .inferByteArray h1 ih
   | appIOUses h1 _ _ h4 _ _ ih1 ih2 ih3 ih4 => exact .appIOUses h1 ih1 ih2 h4 ih3 ih4
   | appIOAvoids h1 _ _ h4 h5 _ ih1 ih2 ih3 => exact .appIOAvoids h1 ih1 ih2 h4 (piAvoids_mono_known h5) ih3
   | appFullUses h1 _ _ h4 _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
@@ -868,6 +885,7 @@ theorem derives_mono_known {W : Layered.Nbe.World} {knW : nbe.Known}
   | vSortFull h1 => exact .vSortFull h1
   | vNat h1 h2 => exact .vNat ⟨hExt.nat _ h1.1, h1.2⟩ h2
   | vStr _ ih => exact .vStr ih
+  | vByteArray _ ih => exact .vByteArray ih
   | vLamIO _ ih => exact .vLamIO ih
   | vLamFull _ _ _ h4 h5 _ ih1 ih2 ih3 ih4 => exact .vLamFull ih1 ih2 ih3 h4 h5 ih4
   | vPiIO h1 _ ih => exact .vPiIO h1 ih
@@ -889,22 +907,38 @@ theorem derives_mono_known {W : Layered.Nbe.World} {knW : nbe.Known}
   | propPi _ h2 _ h4 h5 _ _ ih1 ih2 ih3 ih4 => exact .propPi ih1 h2 ih2 h4 h5 ih3 ih4
   | propYes _ _ _ h4 ih1 ih2 ih3 => exact .propYes ih1 ih2 ih3 h4
   | propNo _ _ _ h4 ih1 ih2 ih3 => exact .propNo ih1 ih2 ih3 h4
-  | propGuardSkip => exact .propGuardSkip
-  | propGuardCheck _ ih => exact .propGuardCheck ih
-  | projPropIO => exact .projPropIO
-  | projPropDeclared h1 => exact .projPropDeclared h1
-  | projPropCheck h1 _ ih => exact .projPropCheck h1 ih
-  | projType _ h2 hs h3 h4 h5 _ _ _ _ _ h11 _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
-    exact .projType ih1 h2 hs h3 h4 h5 ih2 ih3 ih4 ih5 ih6 h11 ih7 ih8
+  | projType _ h2 hs h3 h4 h5 _ _ _ _ h10 _ ih1 ih2 ih3 ih4 ih5 ih6 =>
+    exact .projType ih1 h2 hs h3 h4 h5 ih2 ih3 ih4 ih5 h10 ih6
   | projFieldsDone => exact .projFieldsDone
-  | projFieldsUses h1 _ h3 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 =>
-    exact .projFieldsUses h1 ih1 h3 ih2 ih3 ih4 ih5 ih6
+  | projFieldsUses h1 _ h3 _ _ _ ih1 ih2 ih3 ih4 =>
+    exact .projFieldsUses h1 ih1 h3 ih2 ih3 ih4
   | projFieldsAvoids h1 _ h3 h4 _ _ ih1 ih2 ih3 =>
     exact .projFieldsAvoids h1 ih1 h3 (piAvoids_mono_known h4) ih2 ih3
   | checkValueBase _ _ _ _ ih1 ih2 ih3 ih4 => exact .checkValueBase ih1 ih2 ih3 ih4
   | checkValueLamSame h1 h2 _ h4 h5 _ ih1 ih2 => exact .checkValueLamSame h1 h2 ih1 h4 h5 ih2
   | checkValueLamDiff h1 h2 h3 _ _ _ _ _ _ h10 h11 _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 =>
     exact .checkValueLamDiff h1 h2 h3 ih1 ih2 ih3 ih4 ih5 ih6 h10 h11 ih7
+  | unitLikePi _ h2 _ h4 h5 _ _ ih1 ih2 ih3 ih4 =>
+    exact .unitLikePi ih1 h2 ih2 h4 h5 ih3 ih4
+  | unitLikeStruct _ h2 h3 _ _ _ ih1 ih2 ih3 ih4 =>
+    exact .unitLikeStruct ih1 h2 h3 ih2 ih3 ih4
+  | unitFieldsEnd _ h2 ih1 =>
+    exact .unitFieldsEnd ih1 h2
+  | unitFieldsProp _ h2 _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
+    exact .unitFieldsProp ih1 h2 ih2 ih3 h5 h6 ih4 ih5
+  | unitFieldsUnit _ h2 _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
+    exact .unitFieldsUnit ih1 h2 ih2 ih3 h5 h6 ih4 ih5
+  | convUnitLike h1 h2 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 =>
+    exact .convUnitLike h1 h2 ih1 ih2 ih3 ih4 ih5
+  | partialRecBase h1 _ _ _ ih1 ih2 ih3 =>
+    exact .partialRecBase h1 ih1 ih2 ih3
+  | partialRecStep _ h2 _ h4 _ _ _ _ h9 h10 h11 h12 h13 h14 h15 h16 _ _ _ _ _ _ _
+      ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 =>
+    exact .partialRecStep ih1 h2 ih2 h4 ih3 ih4
+      ih5 ih6 h9 h10 h11 h12 h13 h14 h15 h16
+      ih7 ih8 ih9 ih10 ih11 ih12 ih13
+  | convPartialRec _ _ _ _ ih1 ih2 ih3 ih4 =>
+    exact .convPartialRec ih1 ih2 ih3 ih4
 
 theorem schemaCert_mono_known {W : Layered.Nbe.World} {knW : nbe.Known}
     (hExt : KnownExtends W.known knW) {T : LocalTable} {Δ : Layered.Nbe.Ctx} {pi l r : U32}
@@ -957,6 +991,8 @@ theorem worldAgreesC_of_vext {v w : native.Verifier} {S_drop : U32 → Bool} {kn
       reservedBuiltins := hL.reservedBuiltins
       nativeSound := fun _ _ _ _ _ _ _ _ _ hauth => by
         simp only [maskedNatFreeAt, Layered.Check.maskWorld, natFreeWorld] at hauth
+      byteOpSound := ⟨fun _ _ _ _ _ _ hauth => hauth.elim, fun _ _ _ _ _ _ _ hauth => hauth.elim⟩
+      strProjSound := by intro _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hauth; exact hauth.elim
       propProjMotiveOK := hL.propProjMotiveOK }
 
 /-! ### 2. Closed head denotations, masked Peano/Bools coupling, and open placeholder readings -/
@@ -1045,6 +1081,7 @@ theorem worldSubClosed_of_knownExtends {v : native.Verifier} {S_drop : U32 → B
   level_eq := rfl
   known_eq := rfl
   natOp_eq := rfl
+  byteOp_eq := rfl
   authorized_clean := fun _ _ => Iff.rfl
   decl_clean := hsub.decl_clean
   decl_new := hsub.decl_new
@@ -1093,6 +1130,7 @@ theorem avoids_vext {v w : native.Verifier} (hext : VExt v w) {e : U32} {i : Nat
   | const hc => exact .const (hn _ _ hc)
   | nat hc => exact .nat (hn _ _ hc)
   | str hc => exact .str (hn _ _ hc)
+  | byteArray hc => exact .byteArray (hn _ _ hc)
   | app hc _ _ ih1 ih2 => exact .app (hn _ _ hc) ih1 ih2
   | lam hc _ _ ih1 ih2 => exact .lam (hn _ _ hc) ih1 ih2
   | pi hc _ _ ih1 ih2 => exact .pi (hn _ _ hc) ih1 ih2
@@ -1159,16 +1197,20 @@ private theorem cTermNames_of_denotes {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet 
     cases hd <;> (have h2 := hn _ _ ‹nodes _ = some _›; rw [h2] at hcell; cases hcell)
     exact .letBody ‹_› (ih (by assumption))
 
-private theorem cTermHasStr_of_denotes {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
+private theorem cTermHasLiteral_of_denotes {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
     {pre : Metalean.Checker.Value.punitEnv.as ⟶ E.as} {B : BindingTable E pre}
     {nodes nodes' : Nat → Option expr_ast.Node} {levels : Nat → Option level_ast.Univ}
     {ps : List U32} {hnodup : ps.Nodup}
     (hn : ∀ i x, nodes i = some x → nodes' i = some x) {e : U32}
-    (hc : Layered.Check.CTermHasStr (fun x => nodes' x.val) e) :
+    {kind : Layered.Check.LiteralFamily} (hc : Layered.Check.CTermHasLiteral (fun x => nodes' x.val) e kind) :
     ∀ {n m : Nat} {Ξ : Leap.EndStatement.LocalContext ζ ps.length n m} {φ : U32 → Option (Var n)} {t : Expr ζ ps.length n},
       ExprDenotes E K B nodes levels ps hnodup Ξ φ e t →
-      Layered.Check.CTermHasStr (fun x => nodes x.val) e := by
+      Layered.Check.CTermHasLiteral (fun x => nodes x.val) e kind := by
   induction hc with
+  | byteArray hcell =>
+    intro n m Ξ φ t hd
+    cases hd <;> (have h2 := hn _ _ ‹nodes _ = some _›; rw [h2] at hcell; cases hcell)
+    exact .byteArray ‹_›
   | str hcell =>
     intro n m Ξ φ t hd
     cases hd <;> (have h2 := hn _ _ ‹nodes _ = some _›; rw [h2] at hcell; cases hcell)
@@ -1321,12 +1363,16 @@ private theorem cTermFrees_of_raw {nodes nodes' : Nat → Option expr_ast.Node}
     cases hd <;> (have h2 := hn _ _ ‹nodes _ = some _›; rw [h2] at hcell; cases hcell)
     exact .letBody ‹_› (ih (by assumption))
 
-private theorem cTermHasStr_of_raw {nodes nodes' : Nat → Option expr_ast.Node}
+private theorem cTermHasLiteral_of_raw {nodes nodes' : Nat → Option expr_ast.Node}
     (hn : ∀ i x, nodes i = some x → nodes' i = some x) {e : U32}
-    (hc : Layered.Check.CTermHasStr (fun x => nodes' x.val) e) :
+    {kind : Layered.Check.LiteralFamily} (hc : Layered.Check.CTermHasLiteral (fun x => nodes' x.val) e kind) :
     ∀ {raw : RawTerm}, RawTermDenotes nodes e raw →
-      Layered.Check.CTermHasStr (fun x => nodes x.val) e := by
+      Layered.Check.CTermHasLiteral (fun x => nodes x.val) e kind := by
   induction hc with
+  | byteArray hcell =>
+    intro raw hd
+    cases hd <;> (have h2 := hn _ _ ‹nodes _ = some _›; rw [h2] at hcell; cases hcell)
+    exact .byteArray ‹_›
   | str hcell =>
     intro raw hd
     cases hd <;> (have h2 := hn _ _ ‹nodes _ = some _›; rw [h2] at hcell; cases hcell)
@@ -1387,13 +1433,6 @@ theorem knownClean_of_known_eq {W₁ W₂ : Layered.Nbe.World} {S_drop : U32 →
   rw [hk]
   exact h
 
-theorem stringKnownClean_of_known_eq {W₁ W₂ : Layered.Nbe.World} {S_drop : U32 → Bool}
-    (hk : W₂.known = W₁.known) (h : Layered.Check.StringKnownClean W₁ S_drop) :
-    Layered.Check.StringKnownClean W₂ S_drop := by
-  unfold Layered.Check.StringKnownClean at h ⊢
-  rw [hk]
-  exact h
-
 private theorem maskedNatFreeAt_known (v : native.Verifier) (S_drop : U32 → Bool) (knW : nbe.Known) :
     (maskedNatFreeAt v S_drop knW).known = knW := rfl
 
@@ -1407,7 +1446,7 @@ private theorem cleanTerm_of_vext {v w : native.Verifier} {S_drop : U32 → Bool
     (maskedNatFreeAt_known w S_drop knW).trans (maskedNatFreeAt_known v S_drop knW).symm
   exact ⟨fun c hcn => hc.1 c (cTermNames_of_raw hext.cells hcn hraw),
     fun i hcf => hc.2.1 i (cTermFrees_of_raw hext.cells hcf hraw),
-    fun hcs => stringKnownClean_of_known_eq hk (hc.2.2 (cTermHasStr_of_raw hext.cells hcs hraw))⟩
+    fun {_} hcs => Layered.Check.LiteralKnownClean.of_known_eq hk (hc.2.2 (cTermHasLiteral_of_raw hext.cells hcs hraw))⟩
 
 private theorem maskedNatFreeAt_decl_raw {v : native.Verifier} {S_drop : U32 → Bool}
     {knW : nbe.Known} {n : U32} {d : DeclInfo}
@@ -1460,6 +1499,7 @@ theorem worldSubClosed_of_vext {G : Ghost} {Δ : Layered.Nbe.Ctx} {v w : native.
       level_eq := rfl
       known_eq := rfl
       natOp_eq := rfl
+      byteOp_eq := rfl
       authorized_clean := fun _ _ => Iff.rfl
       decl_clean := fun n hn => by
         unfold maskedNatFreeAt Layered.Check.maskWorld
@@ -1560,6 +1600,8 @@ inductive VClosedProj (L : LogicalWorld) (nodes : Nat → Option expr_ast.Node) 
       nodes e.val = some (.Const n us) → VClosedProj L nodes e t
   | natLit {k : Nat} {e : U32} {n : BigUint} {t : Expr L.ζ 0 k} :
       nodes e.val = some (.Nat n) → VClosedProj L nodes e t
+  | byteArrayLit {k : Nat} {e : U32} {bs : alloc.sync.Arc (alloc.vec.Vec U8)} {t : Expr L.ζ 0 k} :
+      nodes e.val = some (.ByteArray bs) → VClosedProj L nodes e t
   | strLit {k : Nat} {e : U32} {s : String} {t : Expr L.ζ 0 k} :
       nodes e.val = some (.Str s) → VClosedProj L nodes e t
   | app {k : Nat} {e f a : U32} {fE aE : Expr L.ζ 0 k} :
@@ -1592,6 +1634,7 @@ theorem VClosedProj.mono {L : LogicalWorld} {nodes nodes' : Nat → Option expr_
   | const hc => exact .const (hn _ _ hc)
   | natLit hc => exact .natLit (hn _ _ hc)
   | strLit hc => exact .strLit (hn _ _ hc)
+  | byteArrayLit hc => exact .byteArrayLit (hn _ _ hc)
   | app hc _ _ ih1 ih2 => exact .app (hn _ _ hc) ih1 ih2
   | lam hc _ _ ih1 ih2 => exact .lam (hn _ _ hc) ih1 ih2
   | pi hc _ _ ih1 ih2 => exact .pi (hn _ _ hc) ih1 ih2
@@ -1613,17 +1656,35 @@ theorem VClosedProj.rename {L : LogicalWorld} {nodes : Nat → Option expr_ast.N
   | const hc => intro k' ρ; exact .const (k := k') hc
   | natLit hc => intro k' ρ; exact .natLit (k := k') hc
   | strLit hc => intro k' ρ; exact .strLit (k := k') hc
+  | byteArrayLit hc => intro k' ρ; exact .byteArrayLit (k := k') hc
   | app hc _ _ ih1 ih2 => intro k' ρ; exact .app hc (ih1 ρ) (ih2 ρ)
   | lam hc _ _ ih1 ih2 => intro k' ρ; exact .lam hc (ih1 ρ) (ih2 ρ.lift)
   | pi hc _ _ ih1 ih2 => intro k' ρ; exact .pi hc (ih1 ρ) (ih2 ρ.lift)
   | letE hc _ _ _ ih1 ih2 ih3 => intro k' ρ; exact .letE hc (ih1 ρ) (ih2 ρ) (ih3 ρ.lift)
 
+/-- A reading to be weakened must justify projections independently of the
+placeholder types. Closing the existing telescope keeps the types in place. -/
+inductive ReadingUse where
+  | weaken
+  | close
+
+abbrev ReadingUse.guard (use : ReadingUse) (P : Prop) : Prop :=
+  match use with
+  | .weaken => P
+  | .close => True
+
+private theorem ReadingUse.guard_map {use : ReadingUse} {P Q : Prop}
+    (f : P → Q) (h : use.guard P) : use.guard Q := by
+  cases use
+  · exact f h
+  · trivial
+
 /-- Structural reading of physical handle `e : U32` in `t.scope` as open expression
 `E_e : Expr L.ζ 0 ps.length` under placeholder list `ps` and telescope `Γ`: no loose bound
 variables (`∀ i, Avoids ... e i`), all constants inside `CFootprint` and retained by `S_drop`,
-string-slot cleanliness whenever a `.Str` node occurs, `ExprDenotes` + `ExprProjTeleOK`, and
-projection-safety `VClosedProj`. -/
-def VRead (L : LogicalWorld) (v : native.Verifier) (S_drop : U32 → Bool) (g : GenContextC)
+literal-slot cleanliness for each occurring family, `ExprDenotes` + `ExprProjTeleOK`, and
+`VClosedProj` for readings used under weakening. -/
+def VReading (use : ReadingUse) (L : LogicalWorld) (v : native.Verifier) (S_drop : U32 → Bool) (g : GenContextC)
     (K₀ : U32 → Prop) (ps : List U32) (Γ : Metalean.Ctx L.ζ 0 0 ps.length)
     (e : U32) (E_e : Expr L.ζ 0 ps.length) : Prop :=
   ps.Nodup ∧
@@ -1631,12 +1692,23 @@ def VRead (L : LogicalWorld) (v : native.Verifier) (S_drop : U32 → Bool) (g : 
   (∀ i, Avoids (natFreeWorld v.en.t v.en.env v.en.known) e i) ∧
   (∀ c, CTermNames (fun x => termCell v.en.t.scope x.val) e c →
     CFootprint (maskedNatFree v S_drop) g K₀ c ∧ S_drop c = false) ∧
-  (Layered.Check.CTermHasStr (fun x => termCell v.en.t.scope x.val) e →
-    Layered.Check.StringKnownClean (maskedNatFree v S_drop) S_drop) ∧
+  (∀ ⦃kind⦄, Layered.Check.CTermHasLiteral (fun x => termCell v.en.t.scope x.val) e kind →
+    Layered.Check.LiteralKnownClean (maskedNatFree v S_drop) S_drop kind) ∧
   ExprDenotes L.E .all L.B (termCell v.en.t.scope) L.srcLevels List.nil List.nodup_nil
     (localTeleOfCtx Γ) (placeholderMap ps) e E_e ∧
   ExprProjTeleOK L.E L.B (termCell v.en.t.scope) e E_e ∧
-  VClosedProj L (termCell v.en.t.scope) e E_e
+  use.guard (VClosedProj L (termCell v.en.t.scope) e E_e)
+
+/-- A verifier reading that can be used beneath a fresh binder. -/
+abbrev VRead := VReading .weaken
+
+theorem VRead.forClose {L : LogicalWorld} {v : native.Verifier} {S_drop : U32 → Bool}
+    {g : GenContextC} {K₀ : U32 → Prop}
+    {ps : List U32} {Γ : Metalean.Ctx L.ζ 0 0 ps.length} {e : U32} {E_e : Expr L.ζ 0 ps.length}
+    (h : VRead L v S_drop g K₀ ps Γ e E_e) :
+    VReading .close L v S_drop g K₀ ps Γ e E_e := by
+  obtain ⟨nd, lt, av, names, lit, den, tele, _⟩ := h
+  exact ⟨nd, lt, av, names, lit, den, tele, trivial⟩
 
 /-- A telescope `ctx : List (U32 × U32)` matches `Γ : Ctx L.ζ 0 0 k` in `(L, v, S_drop)`:
 distinct placeholders `< v.next`, and each domain `ctx[i].2` reads as `Γ`'s `i`-th binder domain
@@ -1653,22 +1725,22 @@ inductive VTeles (L : LogicalWorld) (v : native.Verifier) (S_drop : U32 → Bool
       VRead L v S_drop g K₀ (ctx.map Prod.fst) (by simpa using Γ) dom (by simpa using D) →
       VTeles L v S_drop g K₀ (ctx ++ [(p, dom)]) (by simpa [List.length_append] using Γ.snoc D)
 
-theorem VRead.mono {L : LogicalWorld} {v w : native.Verifier} {S_drop : U32 → Bool}
+theorem VReading.mono {use : ReadingUse} {L : LogicalWorld} {v w : native.Verifier} {S_drop : U32 → Bool}
     {g : GenContextC} {K₀ : U32 → Prop}
     {ps : List U32} {Γ : Metalean.Ctx L.ζ 0 0 ps.length} {e : U32} {E_e : Expr L.ζ 0 ps.length}
-    (h : VRead L v S_drop g K₀ ps Γ e E_e) (hext : VExt v w) :
-    VRead L w S_drop g K₀ ps Γ e E_e := by
+    (h : VReading use L v S_drop g K₀ ps Γ e E_e) (hext : VExt v w) :
+    VReading use L w S_drop g K₀ ps Γ e E_e := by
   obtain ⟨hnd, hlt, hav, hct, hstr, hden, hpt, hcp⟩ := h
   have hn : ∀ i x, termCell v.en.t.scope i = some x → termCell w.en.t.scope i = some x := hext.cells
   have hkn : (maskedNatFree w S_drop).known = (maskedNatFree v S_drop).known := by
     simp [maskedNatFree, Layered.Check.maskWorld, natFreeWorld, hext.knownEq]
   refine ⟨hnd, fun p hp => Nat.lt_of_lt_of_le (hlt p hp) hext.nextLe, fun i => avoids_vext hext (hav i),
-    fun c hc => ?_, fun hs => ?_, ExprDenotes.mono_nodes hn hden, ExprProjTeleOK.mono_nodes hn hpt, hcp.mono hn⟩
+    fun c hc => ?_, fun {_} hs => ?_, ExprDenotes.mono_nodes hn hden, ExprProjTeleOK.mono_nodes hn hpt,
+    ReadingUse.guard_map (VClosedProj.mono hn) hcp⟩
   · obtain ⟨hf, hk⟩ := hct c (cTermNames_of_denotes hn hc hden)
     exact ⟨cfootprint_of_vext hf hext, hk⟩
-  · have h1 := hstr (cTermHasStr_of_denotes hn hs hden)
-    unfold Layered.Check.StringKnownClean at h1 ⊢
-    rwa [hkn]
+  · have h1 := hstr (cTermHasLiteral_of_denotes hn hs hden)
+    exact Layered.Check.LiteralKnownClean.of_known_eq hkn h1
 
 /-! ### Weakening and closing readings -/
 
@@ -1694,13 +1766,14 @@ private theorem exprDenotes_raw {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
     exact ⟨_, .letE hc h1 h2 h3⟩
   | natLit hc _ => exact ⟨_, .natLit hc⟩
   | strLit hc _ => exact ⟨_, .strLit hc⟩
+  | byteArrayLit hc _ => exact ⟨_, .byteArrayLit hc⟩
   | proj hc _ _ _ _ _ _ _ _ _ _ ih => obtain ⟨r, hr⟩ := ih; exact ⟨_, .proj hc hr⟩
 
-theorem VRead.inNodes {L : LogicalWorld} {v : native.Verifier} {S_drop : U32 → Bool}
+theorem VReading.inNodes {use : ReadingUse} {L : LogicalWorld} {v : native.Verifier} {S_drop : U32 → Bool}
     {g : GenContextC} {K₀ : U32 → Prop} {ps : List U32} {Γ : Metalean.Ctx L.ζ 0 0 ps.length}
     {e : U32} {E_e : Expr L.ζ 0 ps.length}
     (hstore : Layered.Terms.StoreOK v.en.t.u.levels v.en.t.scope)
-    (h : VRead L v S_drop g K₀ ps Γ e E_e) : e.val < termLen v.en.t.scope := by
+    (h : VReading use L v S_drop g K₀ ps Γ e E_e) : e.val < termLen v.en.t.scope := by
   obtain ⟨r, hr⟩ := exprDenotes_raw h.2.2.2.2.2.1
   exact Layered.Check.rawTermDenotes_lt hstore.terms.store hr
 
@@ -1716,7 +1789,7 @@ private theorem exprDenotes_noFree_of_none {ζ : Sigs} {E : Env ζ} {K : HeadRul
     intro _ idx hf; cases hf <;> simp [hc] at *
   | free hc hv =>
     intro hnone; rw [hnone] at hv; cases hv
-  | sort hc _ | const hc _ _ _ _ | natLit hc _ | strLit hc _ =>
+  | sort hc _ | const hc _ _ _ _ | natLit hc _ | strLit hc _ | byteArrayLit hc _ =>
     intro _ idx hf; cases hf <;> simp [hc] at *
   | app hc _ _ ih1 ih2 =>
     intro hnone idx hf
@@ -1765,12 +1838,12 @@ theorem VRead.lt {L : LogicalWorld} {v : native.Verifier} {G : Ghost} {Δ : Laye
   exact Layered.Check.rawTermDenotes_lt hst.storeOK.terms.store hr
 
 /-- A closed `VRead` (at `ps = []`) directly supplies `CleanTerm` on `maskedNatFree`. -/
-theorem VRead.cleanTerm_nil {L : LogicalWorld} {v : native.Verifier} {S_drop : U32 → Bool}
+theorem VReading.cleanTerm_nil {use : ReadingUse} {L : LogicalWorld} {v : native.Verifier} {S_drop : U32 → Bool}
     {g : GenContextC} {K₀ : U32 → Prop} {e : U32} {E_e : Expr L.ζ 0 0}
-    (h : VRead L v S_drop g K₀ List.nil .nil e E_e) :
+    (h : VReading use L v S_drop g K₀ List.nil .nil e E_e) :
     Layered.Check.CleanTerm (maskedNatFree v S_drop) S_drop (fun _ => False) e := by
   obtain ⟨-, -, -, hct, hstr, hden, -, -⟩ := h
-  refine ⟨fun c hc => (hct c hc).2, fun idx hf => ?_, fun hs => hstr hs⟩
+  refine ⟨fun c hc => (hct c hc).2, fun idx hf => ?_, hstr⟩
   exact False.elim (exprDenotes_noFree_of_none hden (fun _ => rfl) idx hf)
 
 
@@ -1930,6 +2003,11 @@ start_proof exprDenotes_rename_vclosedProj
     intro n₂ m₂ Ξ₂ φ₂ ρ d r _ _ _ _ _ _ _ _
     rw [Expr.wkClosed_rename]
     exact ⟨.strLit hc hl, .strLit hc⟩
+  case byteArrayLit hc hl =>
+    intro hpsL; subst hpsL
+    intro n₂ m₂ Ξ₂ φ₂ ρ d r _ _ _ _ _ _ _ _
+    rw [Expr.wkClosed_rename]
+    exact ⟨.byteArrayLit hc hl, .byteArrayLit hc⟩
   case app n₁ _ _ _ _ _ _ _ _ hc _ _ ih1 ih2 =>
     intro hpsL; subst hpsL
     intro n₂ m₂ Ξ₂ φ₂ ρ d r hpt hcp hr hmb hd₁ hd₂ hρb hφ
@@ -2172,6 +2250,9 @@ private theorem raw_noFree_of_denotes_none {ζ : Sigs} {E : Env ζ} {K : HeadRul
   | strLit hc _ =>
     intro r _ hr p d
     cases hr with | strLit _ => rfl | _ => simp only [hc, Option.some.injEq, reduceCtorEq] at *
+  | byteArrayLit hc _ =>
+    intro r _ hr p d
+    cases hr with | byteArrayLit _ => rfl | _ => simp only [hc, Option.some.injEq, reduceCtorEq] at *
   | app hc _ _ ih1 ih2 =>
     intro r hnone hr p d
     cases hr with
@@ -2240,6 +2321,12 @@ private theorem rawDenotes_inv_strLit {nodes e s} (h : RawTermDenotes nodes e (.
     nodes e.val = some (.Str s) := by
   generalize hq : RawTerm.strLit s = r at h
   cases h with | strLit hc => cases hq; exact hc | _ => cases hq
+
+private theorem rawDenotes_inv_byteArrayLit {nodes e bs} (h : RawTermDenotes nodes e (.byteArrayLit bs)) :
+    ∃ b : alloc.sync.Arc (alloc.vec.Vec U8), nodes e.val = some (.ByteArray b) ∧
+      (b.val.map fun x => UInt8.ofNat x.val) = bs := by
+  generalize hq : RawTerm.byteArrayLit bs = r at h
+  cases h with | byteArrayLit hc => cases hq; exact ⟨_, hc, rfl⟩ | _ => cases hq
 
 private theorem rawDenotes_inv_app {nodes e rf ra} (h : RawTermDenotes nodes e (.app rf ra)) :
     ∃ f a, nodes e.val = some (.App f a) ∧ RawTermDenotes nodes f rf ∧ RawTermDenotes nodes a ra := by
@@ -2314,6 +2401,14 @@ private theorem exprDenotes_of_raw_eq_den {ζ : Sigs} {E : Env ζ} {K : HeadRule
       rw [hc] at hc1; cases hc1
       obtain ⟨b2, hc2, hb⟩ := rawDenotes_inv_natLit hr'
       exact .natLit hc2 (hb ▸ hl)
+    | _ => simp [hc] at *
+  | byteArrayLit hc hl =>
+    intro r e' hr hr'
+    cases hr with
+    | byteArrayLit hc1 =>
+      rw [hc] at hc1; cases hc1
+      obtain ⟨b2, hc2, hb⟩ := rawDenotes_inv_byteArrayLit hr'
+      exact .byteArrayLit hc2 (hb ▸ hl)
     | _ => simp [hc] at *
   | strLit hc hl =>
     intro r e' hr hr'
@@ -2398,6 +2493,13 @@ private theorem exprProjTeleOK_of_raw_eq {ζ : Sigs} {E : Env ζ}
     | natLit hc1 =>
       rw [hc] at hc1; cases hc1
       obtain ⟨_, hc2, _⟩ := rawDenotes_inv_natLit hr'; exact .natLit hc2
+    | _ => simp [hc] at *
+  | byteArrayLit hc =>
+    intro r e' hr hr'
+    cases hr with
+    | byteArrayLit hc1 =>
+      rw [hc] at hc1; cases hc1
+      obtain ⟨_, hc2, _⟩ := rawDenotes_inv_byteArrayLit hr'; exact .byteArrayLit hc2
     | _ => simp [hc] at *
   | strLit hc =>
     intro r e' hr hr'
@@ -2499,6 +2601,11 @@ private theorem vClosedProj_close {L : LogicalWorld} {nodes : Nat → Option exp
     cases hr with
     | natLit _ => obtain ⟨_, hc2, -⟩ := rawDenotes_inv_natLit hr'; exact .natLit hc2
     | _ => simp [hc] at *
+  | byteArrayLit hc =>
+    intro r e' p d hr hr'
+    cases hr with
+    | byteArrayLit _ => obtain ⟨_, hc2, -⟩ := rawDenotes_inv_byteArrayLit hr'; exact .byteArrayLit hc2
+    | _ => simp [hc] at *
   | strLit hc =>
     intro r e' p d hr hr'
     cases hr with
@@ -2560,6 +2667,9 @@ private theorem cTermNames_of_close {nodes : Nat → Option expr_ast.Node} {r : 
   | natLit hc =>
     intro e' c p d hr' hct
     obtain ⟨_, hc', -⟩ := rawDenotes_inv_natLit hr'; cases hct <;> simp [hc'] at *
+  | byteArrayLit hc =>
+    intro e' c p d hr' hct
+    obtain ⟨_, hc', -⟩ := rawDenotes_inv_byteArrayLit hr'; cases hct <;> simp [hc'] at *
   | strLit hc =>
     intro e' c p d hr' hct
     have hc' := rawDenotes_inv_strLit hr'; cases hct <;> simp [hc'] at *
@@ -2604,12 +2714,12 @@ private theorem cTermNames_of_close {nodes : Nat → Option expr_ast.Node} {r : 
     | projRecv hc'' h => rw [hc'] at hc''; cases hc''; exact .projRecv hc (ih p d hs h)
     | _ => simp [hc'] at *
 
-private theorem cTermHasStr_of_close {nodes : Nat → Option expr_ast.Node} {r : RawTerm} {e : U32}
+private theorem cTermHasLiteral_of_close {kind : Layered.Check.LiteralFamily} {nodes : Nat → Option expr_ast.Node} {r : RawTerm} {e : U32}
     (hr : RawTermDenotes nodes e r) :
     ∀ {e' : U32} (p : U32) (d : Nat),
       RawTermDenotes nodes e' (r.close p d) →
-      Layered.Check.CTermHasStr (fun x => nodes x.val) e' →
-      Layered.Check.CTermHasStr (fun x => nodes x.val) e := by
+      Layered.Check.CTermHasLiteral (fun x => nodes x.val) e' kind →
+      Layered.Check.CTermHasLiteral (fun x => nodes x.val) e kind := by
   induction hr with
   | bound hc =>
     intro e' p d hr' hs
@@ -2629,9 +2739,18 @@ private theorem cTermHasStr_of_close {nodes : Nat → Option expr_ast.Node} {r :
   | natLit hc =>
     intro e' p d hr' hs
     obtain ⟨_, hc', -⟩ := rawDenotes_inv_natLit hr'; cases hs <;> simp [hc'] at *
+  | byteArrayLit hc =>
+    intro e' p d hr' hs
+    obtain ⟨_, hc', -⟩ := rawDenotes_inv_byteArrayLit hr'
+    cases hs with
+    | byteArray _ => exact .byteArray hc
+    | _ => simp [hc'] at *
   | strLit hc =>
-    intro e' p d _ _
-    exact .str hc
+    intro e' p d hr' hs
+    have hc' := rawDenotes_inv_strLit hr'
+    cases hs with
+    | str _ => exact .str hc
+    | _ => simp [hc'] at *
   | app hc _ _ ih1 ih2 =>
     intro e' p d hr' hs
     obtain ⟨_, _, hc', hf, ha⟩ := rawDenotes_inv_app hr'
@@ -2693,6 +2812,56 @@ private theorem vext_of_built {v w : native.Verifier} {t : term.Terms}
   refine ⟨hcells, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hnext⟩ <;>
     first | (rw [hen]; exact hu) | (rw [hen]) | (rw [hw])
 
+/-- Project the first public field of a typed major in the verifier telescope.
+The receiver may use a placeholder. Its typing is for this telescope, so the
+result is suitable for closing at that telescope. -/
+theorem v_proj_zero {v : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
+    {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
+    {L : LogicalWorld} {ps : List U32} {Γ : Metalean.Ctx L.ζ 0 0 ps.length}
+    {n s i : U32} {t : term.Terms} {s' : Expr L.ζ 0 ps.length}
+    {ι : IndSig} {η : Head L.ζ (.inductive ι)} {so : Fin ι.nsorts}
+    {c : Fin (ι.nctors so)} {hi : IsEmpty (Fin (ι.nindices so))}
+    {ls : Fin ι.nlevels → Level 0} {pars : Fin ι.nparams → Expr L.ζ 0 ps.length}
+    {occ : Occurrence} {dec : IndBlockDecor L.E η} {u : Level 0}
+    (st : VState G Δ v)
+    (major : VRead L v S_drop g K₀ ps Γ s s')
+    (typed : L.E[Γ] ⊢ s' : .ind η so ls pars hi.elim)
+    (foot : CFootprint (maskedNatFree v S_drop) g K₀ n) (kept : S_drop n = false)
+    (res : L.B.resolve n = some occ) (coord : L.B.coord occ = some (.ind η so))
+    (decor : L.B.indDecor η = some dec) (unique : ∀ c', c' = c)
+    (lt : 0 < ι.allCtorArity (.inl so) c)
+    (projOK : Metalean.Checker.Value.GenericProjOK L.E η (Head.here.map L.pre.sigs) so c hi ls u
+      (splitFields ((dec.ctorPerm (.inl so) c).toMeta ⟨0, lt⟩)))
+    (call : term.Terms.node v.en.t (.Proj n 0#u32 s) = .ok (i, t)) :
+    let w := { v with en := { v.en with t } }
+    VState G Δ w ∧ VExt v w ∧
+      VReading .close L w S_drop g K₀ ps Γ i
+        (Metalean.Checker.Value.canonicalProjTerm L.E η (Head.here.map L.pre.sigs)
+          so c hi ls u pars (splitFields ((dec.ctorPerm (.inl so) c).toMeta ⟨0, lt⟩)) s') := by
+  intro w
+  obtain ⟨r, hr⟩ := exprDenotes_raw major.2.2.2.2.2.1
+  have built := Layered.Check.built_node (raw := .proj n 0#u32 r) st.privBase call ⟨r, rfl, hr⟩
+  have ext := vext_of_built (w := w) rfl built.growth built.u (Nat.le_refl _)
+  have cell : termCell w.en.t.scope i.val = some (.Proj n 0#u32 s) := by
+    obtain ⟨-, -, -, ⟨old, hcell, hs⟩, -⟩ := Layered.Terms.terms_node_spec st.storeOK.terms.store call
+    cases old <;> first | exact False.elim hs | (rcases hs with ⟨rfl, rfl, rfl⟩; exact hcell)
+  obtain ⟨nd, bounded, avoids, names, lit, den, tele, _⟩ := major.mono ext
+  refine ⟨st.of_privExt rfl built.growth built.u, ext, nd, bounded, fun j => .proj cell (avoids j),
+    ?_, ?_, .proj cell res coord decor unique lt rfl den ?_ (fun _ => trivial)
+      ⟨projOK, fun f impossible => by change f < 0 at impossible; omega⟩,
+    .proj cell res coord decor unique lt rfl tele
+      (fun f impossible => by change f < 0 at impossible; omega), trivial⟩
+  · intro m h
+    cases h with
+    | projOwner h => rw [cell] at h; cases h; exact ⟨cfootprint_of_vext foot ext, kept⟩
+    | projRecv h recv => rw [cell] at h; cases h; exact names m recv
+    | _ => simp [cell] at *
+  · intro kind h
+    cases h with
+    | projRecv h recv => rw [cell] at h; cases h; exact lit recv
+    | _ => simp [cell] at *
+  · simp only [localTeleOfCtx_toCtx, localTeleOfCtx_letSubst, Expr.subst_id]; exact typed
+
 private theorem terms_node_cell_app {t t' : term.Terms} {f a i : U32}
     (hwf : TermStoreWF t.scope) (h : term.Terms.node t (.App f a) = Result.ok (i, t')) :
     termCell t'.scope i.val = some (.App f a) := by
@@ -2711,18 +2880,21 @@ private theorem terms_node_cell_lam {t t' : term.Terms} {d b i : U32}
   obtain ⟨-, -, -, ⟨old, hcell, hs⟩, -⟩ := Layered.Terms.terms_node_spec hwf h
   cases old <;> first | exact False.elim hs | (rcases hs with ⟨rfl, rfl⟩; exact hcell)
 
-theorem v_c {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
+private theorem v_const_built {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
     {L : LogicalWorld}
     {ps : List U32} {Γ : Metalean.Ctx L.ζ 0 0 ps.length} {n i : U32} {h : Expr L.ζ 0 0}
+    {ls : List U32} {levels : List (Metalean.Level 0)}
     (hst : VState G Δ v)
     (hps : ps.Nodup ∧ ∀ p ∈ ps, p.val < v.next.val)
     (hfoot : CFootprint (maskedNatFree v S_drop) g K₀ n)
     (hkept : S_drop n = false)
-    (hhead : DenotesHead L n 0 h)
-    (hcall : native.Verifier.c v n = Result.ok (i, w)) :
+    (hlevels : List.Forall₂ (UnivDenotes L.srcLevels List.nil List.nodup_nil) ls levels)
+    (hhead : ∃ occ rc, L.B.resolve n = some occ ∧ L.B.coord occ = some rc ∧
+      denoteCoord (ℓ := 0) L.E L.B rc levels = some h)
+    (hw : w = {v with en := {v.en with t := w.en.t}})
+    (built : Layered.Check.BuiltTerm v.en.t w.en.t i (.const n ls)) :
     VState G Δ w ∧ VExt v w ∧ w.next = v.next ∧ VRead L w S_drop g K₀ ps Γ i (Model.Native.w h) := by
-  obtain ⟨hw, built⟩ := Layered.Check.verifier_c_term hst.privBase hcall
   have hnextEq : w.next = v.next := by rw [hw]
   have hext := vext_of_built (w := w) (hw := by rw [hw]) built.growth built.u (by rw [hnextEq])
   have hst' := hst.of_privExt (w := w) (hw := by rw [hw]) built.growth built.u
@@ -2736,8 +2908,22 @@ theorem v_c {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
       rw [hcell] at hc'; cases hc'
       exact ⟨cfootprint_of_vext hfoot hext, hkept⟩
     | _ => simp [hcell] at *
-  · intro hs; cases hs <;> simp [hcell] at *
-  · exact .const hcell hres hco (by rw [hus]; exact .nil) hden
+  · intro kind hs; cases hs <;> simp [hcell] at *
+  · exact .const hcell hres hco (by rw [hus]; exact hlevels) hden
+
+theorem v_c {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
+    {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
+    {L : LogicalWorld}
+    {ps : List U32} {Γ : Metalean.Ctx L.ζ 0 0 ps.length} {n i : U32} {h : Expr L.ζ 0 0}
+    (hst : VState G Δ v)
+    (hps : ps.Nodup ∧ ∀ p ∈ ps, p.val < v.next.val)
+    (hfoot : CFootprint (maskedNatFree v S_drop) g K₀ n)
+    (hkept : S_drop n = false)
+    (hhead : DenotesHead L n 0 h)
+    (hcall : native.Verifier.c v n = Result.ok (i, w)) :
+    VState G Δ w ∧ VExt v w ∧ w.next = v.next ∧ VRead L w S_drop g K₀ ps Γ i (Model.Native.w h) := by
+  obtain ⟨hw, built⟩ := Layered.Check.verifier_c_term hst.privBase hcall
+  exact v_const_built hst hps hfoot hkept (levels := []) .nil hhead hw built
 
 private theorem univDenotes_replicate_one {levels : Nat → Option level_ast.Univ} {one : U32}
     (h0 : levels 0 = some .Zero) (h1 : levels one.val = some (.Succ 0#u32)) :
@@ -2758,23 +2944,9 @@ theorem v_c1 {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     (hcall : native.Verifier.c1 v n k = Result.ok (i, w)) :
     VState G Δ w ∧ VExt v w ∧ w.next = v.next ∧ VRead L w S_drop g K₀ ps Γ i (Model.Native.w h) := by
   obtain ⟨hw, built⟩ := Layered.Check.verifier_c1_term hst.privBase hcall
-  have hnextEq : w.next = v.next := by rw [hw]
-  have hext := vext_of_built (w := w) (hw := by rw [hw]) built.growth built.u (by rw [hnextEq])
-  have hst' := hst.of_privExt (w := w) (hw := by rw [hw]) built.growth built.u
-  obtain ⟨us, hcell, hus⟩ := rawDenotes_inv_const built.reads
-  obtain ⟨occ, rc, hres, hco, hden⟩ := hhead
   have h0 : L.srcLevels 0 = some .Zero := by rw [hW.srcLevels]; exact hst.levelZero
   have h1 : L.srcLevels v.one.val = some (.Succ 0#u32) := by rw [hW.srcLevels]; exact hst.levelOne
-  refine ⟨hst', hext, hnextEq, hps.1, fun p hp => by rw [hnextEq]; exact hps.2 p hp,
-    fun _ => .const hcell, ?_, ?_, ?_, .const hcell, .const hcell⟩
-  · intro c hct
-    cases hct with
-    | const hc' =>
-      rw [hcell] at hc'; cases hc'
-      exact ⟨cfootprint_of_vext hfoot hext, hkept⟩
-    | _ => simp [hcell] at *
-  · intro hs; cases hs <;> simp [hcell] at *
-  · exact .const hcell hres hco (by rw [hus]; exact univDenotes_replicate_one h0 h1 k.val) hden
+  exact v_const_built hst hps hfoot hkept (univDenotes_replicate_one h0 h1 k.val) hhead hw built
 
 theorem v_hole {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
@@ -2818,7 +2990,7 @@ theorem v_hole {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     eq_of_heq ((cast_heq _ _).trans (hvar (by simp)))
   refine ⟨hst', hext, rfl, hfresh, hnextVal, hlt, hnd', hbound', fun _ => .free hcell, ?_, ?_, ?_, ?_, ?_⟩
   · intro c hct; cases hct <;> simp [hcell] at *
-  · intro hs; cases hs <;> simp [hcell] at *
+  · intro kind hs; cases hs <;> simp [hcell] at *
   · rw [hvarEq]; exact .free hcell (placeholderMap_append_last hfresh)
   · rw [hvarEq]; exact .free hcell
   · rw [hvarEq]; exact .free hcell
@@ -2839,7 +3011,7 @@ theorem v_lit {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
   refine ⟨hst', hext, hnextEq, hps.1, fun p hp => by rw [hnextEq]; exact hps.2 p hp,
     fun _ => .nat hcell, ?_, ?_, ?_, .natLit hcell, .natLit hcell⟩
   · intro c hct; cases hct <;> simp [hcell] at *
-  · intro hs; cases hs <;> simp [hcell] at *
+  · intro kind hs; cases hs <;> simp [hcell] at *
   · exact .natLit hcell (by rw [hb]; exact hW.peano.litEq k.val)
 
 theorem v_prop {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
@@ -2859,29 +3031,148 @@ theorem v_prop {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
   refine ⟨hst', hext, hnextEq, hps.1, fun p hp => by rw [hnextEq]; exact hps.2 p hp,
     fun _ => .sort hcell, ?_, ?_, ?_, .sort hcell, .sort hcell⟩
   · intro c hct; cases hct <;> simp [hcell] at *
-  · intro hs; cases hs <;> simp [hcell] at *
+  · intro kind hs; cases hs <;> simp [hcell] at *
   · exact .sort hcell ⟨.zero, .zero h0, rfl⟩
 
-private theorem vread_app_step {L : LogicalWorld} {w : native.Verifier} {S_drop : U32 → Bool}
+/-- A builder's application spine can be read in any later telescope
+that supplies readings for the same physical arguments. -/
+theorem verifier_apps_mono {a b : scope_backend.Storage} {f i : U32} {xs : List U32}
+    (cells : TermCellsExtend a b)
+    (apps : Layered.Check.PhysApps (fun x => termCell a x.val) f xs i) :
+    Layered.Check.PhysApps (fun x => termCell b x.val) f xs i := by
+  induction apps with
+  | nil => exact .nil
+  | snoc _ cell ih => exact .snoc ih (cells _ _ cell)
+
+private theorem verifier_apps_loop :
+    ∀ (iter : core.slice.iter.Iter U32) (t0 : term.Terms) (f0 : U32) (res : U32 × term.Terms),
+      term.Terms.apps_loop iter t0 f0 = Result.ok res →
+      Layered.Terms.StoreOK t0.u.levels t0.scope →
+      f0.val < termLen t0.scope →
+      (∀ x ∈ iter.slice.val.drop iter.i, x.val < termLen t0.scope) →
+      ∀ head priorArgs, Layered.Check.PhysApps (fun x => termCell t0.scope x.val) head priorArgs f0 →
+        Layered.Check.PhysApps (fun x => termCell res.2.scope x.val) head
+          (priorArgs ++ iter.slice.val.drop iter.i) res.1 := by
+  partial_induct term.Terms.apps_loop
+  intro loop ih iter t0 f0 res hcall hst hf0 hxs head priorArgs apps
+  obtain ⟨⟨opt, iter1⟩, hnext, hcall⟩ := bind_eq_ok hcall
+  unfold core.slice.iter.IteratorSliceIter.next at hnext
+  split at hnext
+  · rename_i hlt
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hnext)
+    have hlt' : iter.i < iter.slice.val.length := by simpa [Slice.len] using hlt
+    have hdrop : iter.slice.val.drop iter.i =
+        iter.slice.val[iter.i] :: iter.slice.val.drop (iter.i + 1) :=
+      (List.cons_getElem_drop_succ (h := hlt')).symm
+    obtain ⟨⟨f1, t1⟩, happ, hcall⟩ := bind_eq_ok hcall
+    obtain ⟨rf0, hrf0⟩ := hst.terms.decodes f0 hf0
+    have haLt : iter.slice.val[iter.i].val < termLen t0.scope :=
+      hxs _ (by rw [hdrop]; exact List.mem_cons_self)
+    obtain ⟨ra, hra⟩ := hst.terms.decodes iter.slice.val[iter.i] haLt
+    obtain ⟨hst1, hcell1, -, hraw1⟩ := Layered.Terms.node_raw (n := .App f0 iter.slice.val[iter.i])
+      hst.terms.store ⟨rf0, ra, rfl, hrf0, hra⟩ happ
+    obtain ⟨hst1Full, -, -, -⟩ := Layered.Terms.terms_node_store_ok hst happ
+    have hcellF1 : termCell t1.scope f1.val = some (.App f0 iter.slice.val[iter.i]) :=
+      terms_node_cell_app hst.terms.store happ
+    have hf1lt : f1.val < termLen t1.scope := Layered.Check.rawTermDenotes_lt hst1 hraw1
+    have haslt : ∀ x ∈ iter.slice.val.drop (iter.i + 1), x.val < termLen t1.scope := fun x hx => by
+      obtain ⟨rx, hrx⟩ := hst.terms.decodes x (hxs x (by rw [hdrop]; exact List.mem_cons_of_mem _ hx))
+      exact Layered.Check.rawTermDenotes_lt hst1 (hrx.mono hcell1.cells)
+    rw [hdrop, ← List.singleton_append, ← List.append_assoc]
+    exact ih _ t1 f1 res hcall hst1Full hf1lt haslt head _
+      (.snoc (verifier_apps_mono hcell1.cells apps) hcellF1)
+  · rename_i hnlt
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hnext)
+    cases Result.ok_injective hcall
+    have hnil : iter.slice.val.drop iter.i = [] :=
+      List.drop_eq_nil_of_le (by simp [Slice.len] at hnlt; omega)
+    rw [hnil, List.append_nil]
+    exact apps
+
+theorem v_app_spine {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx} {f i : U32}
+    {args : Slice U32}
+    (hst : VState G Δ v) (hf : f.val < termLen v.en.t.scope)
+    (hargs : ∀ a ∈ args.val, a.val < termLen v.en.t.scope)
+    (hsrc : native.Verifier.app v f args = Result.ok (i, w)) :
+    VState G Δ w ∧ VExt v w ∧ w.next = v.next ∧ i.val < termLen w.en.t.scope ∧
+      Layered.Check.PhysApps (fun x => termCell w.en.t.scope x.val) f args.val i := by
+  obtain ⟨rf, hrf⟩ := hst.storeOK.terms.decodes f hf
+  have hargsRaw : ∃ rargs, List.Forall₂ (RawTermDenotes (termCell v.en.t.scope)) args.val rargs := by
+    clear hsrc
+    generalize hxs : args.val = xs at hargs ⊢; clear hxs
+    induction xs with
+    | nil => exact ⟨[], .nil⟩
+    | cons a xs ih =>
+      obtain ⟨ra, hra⟩ := hst.storeOK.terms.decodes a (hargs a List.mem_cons_self)
+      obtain ⟨ras, hras⟩ := ih (fun x hx => hargs x (List.mem_cons_of_mem _ hx))
+      exact ⟨ra :: ras, .cons hra hras⟩
+  obtain ⟨rargs, hrargs⟩ := hargsRaw
+  obtain ⟨hw, built⟩ := Layered.Check.verifier_app_term hst.privBase hrf hrargs hsrc
+  refine ⟨hst.of_privExt (w := w) (hw := by rw [hw]) built.growth built.u,
+    vext_of_built (w := w) (hw := by rw [hw]) built.growth built.u (by rw [hw]),
+    by rw [hw], built.bound, ?_⟩
+  unfold native.Verifier.app at hsrc
+  obtain ⟨⟨i', t'⟩, happs, hok⟩ := bind_eq_ok hsrc
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hok)
+  unfold term.Terms.apps SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter at happs
+  obtain ⟨iter, hiter, hloop⟩ := bind_eq_ok happs
+  cases Result.ok_injective hiter
+  exact verifier_apps_loop _ v.en.t f (i', t') hloop hst.storeOK hf (by simpa using hargs) f List.nil .nil
+
+private theorem vread_app_step {use : ReadingUse} {L : LogicalWorld} {w : native.Verifier} {S_drop : U32 → Bool}
     {g : GenContextC} {K₀ : U32 → Prop} {ps : List U32} {Γ : Metalean.Ctx L.ζ 0 0 ps.length}
     {f a e : U32} {fE aE : Expr L.ζ 0 ps.length}
-    (hf : VRead L w S_drop g K₀ ps Γ f fE) (ha : VRead L w S_drop g K₀ ps Γ a aE)
+    (hf : VReading use L w S_drop g K₀ ps Γ f fE) (ha : VReading use L w S_drop g K₀ ps Γ a aE)
     (hcell : termCell w.en.t.scope e.val = some (.App f a)) :
-    VRead L w S_drop g K₀ ps Γ e (.app fE aE) := by
+    VReading use L w S_drop g K₀ ps Γ e (.app fE aE) := by
   obtain ⟨hnd, hlt, havF, hctF, hstrF, hdenF, hptF, hcpF⟩ := hf
   obtain ⟨-, -, havA, hctA, hstrA, hdenA, hptA, hcpA⟩ := ha
   refine ⟨hnd, hlt, fun i => .app hcell (havF i) (havA i), ?_, ?_,
-    .app hcell hdenF hdenA, .app hcell hptF hptA, .app hcell hcpF hcpA⟩
+    .app hcell hdenF hdenA, .app hcell hptF hptA, ?_⟩
   · intro c hct
     cases hct with
     | appL hc' h => rw [hcell] at hc'; cases hc'; exact hctF c h
     | appR hc' h => rw [hcell] at hc'; cases hc'; exact hctA c h
     | _ => simp [hcell] at *
-  · intro hs
+  · intro kind hs
     cases hs with
     | appL hc' h => rw [hcell] at hc'; cases hc'; exact hstrF h
     | appR hc' h => rw [hcell] at hc'; cases hc'; exact hstrA h
     | _ => simp [hcell] at *
+  · cases use
+    · exact .app hcell hcpF hcpA
+    · trivial
+
+private theorem forall₂_snoc_inv {α β : Type} {R : α → β → Prop}
+    {xs : List α} {a : α} {ys : List β}
+    (h : List.Forall₂ R (xs ++ [a]) ys) :
+    ∃ ysInit b, ys = ysInit ++ [b] ∧ List.Forall₂ R xs ysInit ∧ R a b := by
+  induction xs generalizing ys with
+  | nil =>
+    cases h with
+    | cons ha hnil =>
+      cases hnil
+      exact ⟨[], _, rfl, .nil, ha⟩
+  | cons x xs ih =>
+    cases h with
+    | cons hx hrest =>
+      obtain ⟨ysInit, b, rfl, h1, h2⟩ := ih hrest
+      exact ⟨_ :: ysInit, b, rfl, .cons hx h1, h2⟩
+
+theorem VReading.of_apps {use : ReadingUse} {L : LogicalWorld} {w : native.Verifier}
+    {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
+    {ps : List U32} {Γ : Metalean.Ctx L.ζ 0 0 ps.length}
+    {f i : U32} {args : List U32} {fE : Expr L.ζ 0 ps.length} {argsE : List (Expr L.ζ 0 ps.length)}
+    (apps : Layered.Check.PhysApps (fun x => termCell w.en.t.scope x.val) f args i)
+    (fn : VReading use L w S_drop g K₀ ps Γ f fE)
+    (argv : List.Forall₂ (VReading use L w S_drop g K₀ ps Γ) args argsE) :
+    VReading use L w S_drop g K₀ ps Γ i (Model.Native.ap fE argsE) := by
+  induction apps generalizing argsE with
+  | nil => cases argv; exact fn
+  | snoc _ cell ih =>
+    obtain ⟨priorArgs, a, rfl, prior, last⟩ := forall₂_snoc_inv argv
+    rw [Model.Native.ap, List.foldl_append]
+    exact vread_app_step (ih prior) last cell
 
 theorem v_app {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
@@ -2893,61 +3184,13 @@ theorem v_app {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     (hargs : List.Forall₂ (VRead L v S_drop g K₀ ps Γ) args.val argsE)
     (hcall : native.Verifier.app v f args = Result.ok (i, w)) :
     VState G Δ w ∧ VExt v w ∧ w.next = v.next ∧ VRead L w S_drop g K₀ ps Γ i (Model.Native.ap fE argsE) := by
-  unfold native.Verifier.app at hcall
-  obtain ⟨⟨i', t'⟩, happs, hok⟩ := bind_eq_ok hcall
-  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hok)
-  unfold term.Terms.apps SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter at happs
-  obtain ⟨iter, hiter, hloop⟩ := bind_eq_ok happs
-  cases Result.ok_injective hiter
-  have loopAux : ∀ (iter : core.slice.iter.Iter U32) (t0 : term.Terms) (f0 : U32) (res : U32 × term.Terms),
-      term.Terms.apps_loop iter t0 f0 = Result.ok res →
-      ∀ (v0 : native.Verifier) (fE0 : Expr L.ζ 0 ps.length) (xsE : List (Expr L.ζ 0 ps.length)),
-        v0.en.t = t0 →
-        VState G Δ v0 →
-        VRead L v0 S_drop g K₀ ps Γ f0 fE0 →
-        List.Forall₂ (VRead L v0 S_drop g K₀ ps Γ) (iter.slice.val.drop iter.i) xsE →
-        let w0 : native.Verifier := { v0 with en := { v0.en with t := res.2 } }
-        VState G Δ w0 ∧ VExt v0 w0 ∧ VRead L w0 S_drop g K₀ ps Γ res.1 (xsE.foldl .app fE0) := by
-    partial_induct term.Terms.apps_loop
-    intro loop ih iter t0 f0 res hcall0 v0 fE0 xsE ht0 hst0 hf0 hxs
-    subst ht0
-    obtain ⟨⟨opt, iter1⟩, hnext, hcall0⟩ := bind_eq_ok hcall0
-    unfold core.slice.iter.IteratorSliceIter.next at hnext
-    split at hnext
-    · rename_i hlt
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hnext)
-      have hlt' : iter.i < iter.slice.val.length := by simpa [Slice.len] using hlt
-      have hdrop : iter.slice.val.drop iter.i =
-          iter.slice.val[iter.i] :: iter.slice.val.drop (iter.i + 1) :=
-        (List.cons_getElem_drop_succ (h := hlt')).symm
-      rw [hdrop] at hxs
-      cases hxs with
-      | cons ha hrest =>
-        obtain ⟨⟨f1, t1⟩, happ1, hcall0⟩ := bind_eq_ok hcall0
-        obtain ⟨rf0, hrf0⟩ := exprDenotes_raw hf0.2.2.2.2.2.1
-        obtain ⟨ra, hra⟩ := exprDenotes_raw ha.2.2.2.2.2.1
-        have built := Layered.Check.built_node hst0.privBase happ1 ⟨rf0, ra, rfl, hrf0, hra⟩
-        let v1 : native.Verifier := { v0 with en := { v0.en with t := t1 } }
-        have hext1 : VExt v0 v1 := vext_of_built (w := v1) rfl built.growth built.u (Nat.le_refl _)
-        have hst1 : VState G Δ v1 := hst0.of_privExt (w := v1) rfl built.growth built.u
-        have hcell1 : termCell t1.scope f1.val = some (.App f0 iter.slice.val[iter.i]) :=
-          terms_node_cell_app hst0.storeOK.terms.store happ1
-        have hf1 : VRead L v1 S_drop g K₀ ps Γ f1 (.app fE0 _) :=
-          vread_app_step (hf0.mono hext1) (ha.mono hext1) hcell1
-        have has1 : List.Forall₂ (VRead L v1 S_drop g K₀ ps Γ) (iter.slice.val.drop (iter.i + 1)) _ :=
-          List.Forall₂.imp (fun _ _ h => h.mono hext1) hrest
-        obtain ⟨hst2, hext2, hres⟩ := ih _ t1 f1 res hcall0 v1 _ _ rfl hst1 hf1 has1
-        exact ⟨hst2, hext1.trans hext2, hres⟩
-    · rename_i hnlt
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hnext)
-      cases Result.ok_injective hcall0
-      have hnil : iter.slice.val.drop iter.i = [] :=
-        List.drop_eq_nil_of_le (by simp [Slice.len] at hnlt; omega)
-      rw [hnil] at hxs
-      cases hxs
-      exact ⟨hst0, VExt.refl _, hf0⟩
-  obtain ⟨hst', hext, hres⟩ := loopAux _ v.en.t f (i', t') hloop v fE argsE rfl hst hf (by simpa using hargs)
-  exact ⟨hst', hext, rfl, hres⟩
+  have bounds : ∀ a ∈ args.val, a.val < termLen v.en.t.scope := by
+    intro a ha
+    obtain ⟨_, _, arg⟩ := List.Forall₂.mem_left hargs ha
+    exact VRead.lt hst arg
+  obtain ⟨st, ext, next, _, apps⟩ := v_app_spine hst (VRead.lt hst hf) bounds hcall
+  exact ⟨st, ext, next, VReading.of_apps apps (hf.mono ext)
+    (List.Forall₂.imp (fun _ _ h => h.mono ext) hargs)⟩
 
 theorem v_bool_type {v : native.Verifier} {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
     {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)} {b : U32}
@@ -3007,7 +3250,7 @@ theorem v_arrow {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     | piDom hc' h => rw [hcell] at hc'; cases hc'; exact hctD c h
     | piBody hc' h => rw [hcell] at hc'; cases hc'; exact hctB c h
     | _ => simp [hcell] at *
-  · intro hs
+  · intro kind hs
     cases hs with
     | piDom hc' h => rw [hcell] at hc'; cases hc'; exact hstrD h
     | piBody hc' h => rw [hcell] at hc'; cases hc'; exact hstrB h
@@ -3055,31 +3298,31 @@ theorem v_konst {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     | lamDom hc' h => rw [hcell] at hc'; cases hc'; exact hctD c h
     | lamBody hc' h => rw [hcell] at hc'; cases hc'; exact hctB c h
     | _ => simp [hcell] at *
-  · intro hs
+  · intro kind hs
     cases hs with
     | lamDom hc' h => rw [hcell] at hc'; cases hc'; exact hstrD h
     | lamBody hc' h => rw [hcell] at hc'; cases hc'; exact hstrB h
     | _ => simp [hcell] at *
 
-private theorem v_binder_body {L : LogicalWorld} {v w : native.Verifier} {S_drop : U32 → Bool}
+private theorem v_binder_body {use : ReadingUse} {L : LogicalWorld} {v w : native.Verifier} {S_drop : U32 → Bool}
     {g : GenContextC} {K₀ : U32 → Prop}
     {ps : List U32} {Γ : Metalean.Ctx L.ζ 0 0 ps.length}
     {p body body1 : U32} {dE : Expr L.ζ 0 ps.length} {bE : Expr L.ζ 0 (ps.length + 1)}
     {rb : RawTerm}
     (hext : VExt v w) (hfresh : p ∉ ps)
-    (hb : VRead L v S_drop g K₀ (ps ++ [p]) (by simpa [List.length_append] using Γ.snoc dE) body
+    (hb : VReading use L v S_drop g K₀ (ps ++ [p]) (by simpa [List.length_append] using Γ.snoc dE) body
       (by simpa [List.length_append] using bE))
     (hrb : RawTermDenotes (termCell v.en.t.scope) body rb)
     (hcl : RawTermDenotes (termCell w.en.t.scope) body1 (rb.close p 0)) :
     (∀ j, Avoids (natFreeWorld w.en.t w.en.env w.en.known) body1 (j + 1)) ∧
     (∀ c, CTermNames (fun x => termCell w.en.t.scope x.val) body1 c →
       CFootprint (maskedNatFree w S_drop) g K₀ c ∧ S_drop c = false) ∧
-    (Layered.Check.CTermHasStr (fun x => termCell w.en.t.scope x.val) body1 →
-      Layered.Check.StringKnownClean (maskedNatFree w S_drop) S_drop) ∧
+    (∀ ⦃kind⦄, Layered.Check.CTermHasLiteral (fun x => termCell w.en.t.scope x.val) body1 kind →
+      Layered.Check.LiteralKnownClean (maskedNatFree w S_drop) S_drop kind) ∧
     ExprDenotes L.E .all L.B (termCell w.en.t.scope) L.srcLevels List.nil List.nodup_nil
       ((localTeleOfCtx Γ).snocVar dE) (liftFree (placeholderMap ps)) body1 bE ∧
     ExprProjTeleOK L.E L.B (termCell w.en.t.scope) body1 bE ∧
-    VClosedProj L (termCell w.en.t.scope) body1 bE := by
+    use.guard (VClosedProj L (termCell w.en.t.scope) body1 bE) := by
   obtain ⟨-, -, havB, hctB, hstrB, hdenB, hptB, hcpB⟩ := hb.mono hext
   have hrbW := hrb.mono hext.cells
   have hmbB : rb.maxBound ≤ 0 :=
@@ -3093,9 +3336,9 @@ private theorem v_binder_body {L : LogicalWorld} {v w : native.Verifier} {S_drop
   have hct1 : ∀ c, CTermNames (fun x => termCell w.en.t.scope x.val) body1 c →
       CFootprint (maskedNatFree w S_drop) g K₀ c ∧ S_drop c = false := fun c h =>
     hctB c (cTermNames_of_close hrbW p 0 hcl h)
-  have hstr1 : Layered.Check.CTermHasStr (fun x => termCell w.en.t.scope x.val) body1 →
-      Layered.Check.StringKnownClean (maskedNatFree w S_drop) S_drop := fun hs =>
-    hstrB (cTermHasStr_of_close hrbW p 0 hcl hs)
+  have hstr1 : ∀ ⦃kind⦄, Layered.Check.CTermHasLiteral (fun x => termCell w.en.t.scope x.val) body1 kind →
+      Layered.Check.LiteralKnownClean (maskedNatFree w S_drop) S_drop kind := fun {_} hs =>
+    hstrB (cTermHasLiteral_of_close hrbW p 0 hcl hs)
   have castTriple : ∀ {n : Nat} (hn : ps.length + 1 = n)
       {Γ1 : Metalean.Ctx L.ζ 0 0 n} {bE1 : Expr L.ζ 0 n}
       {φ1 : U32 → Option (Var n)},
@@ -3105,11 +3348,11 @@ private theorem v_binder_body {L : LogicalWorld} {v w : native.Verifier} {S_drop
       ExprDenotes L.E .all L.B (termCell w.en.t.scope) L.srcLevels List.nil List.nodup_nil
         (localTeleOfCtx Γ1) φ1 body bE1 →
       ExprProjTeleOK L.E L.B (termCell w.en.t.scope) body bE1 →
-      VClosedProj L (termCell w.en.t.scope) body bE1 →
+      use.guard (VClosedProj L (termCell w.en.t.scope) body bE1) →
       ExprDenotes L.E .all L.B (termCell w.en.t.scope) L.srcLevels List.nil List.nodup_nil
         ((localTeleOfCtx Γ).snocVar dE) (Layered.Check.extendFreeStack (placeholderMap ps) ([p] : List U32)) body bE ∧
       ExprProjTeleOK L.E L.B (termCell w.en.t.scope) body bE ∧
-      VClosedProj L (termCell w.en.t.scope) body bE := by
+      use.guard (VClosedProj L (termCell w.en.t.scope) body bE) := by
     intro n hn Γ1 bE1 φ1 hΓ1 hbE1 hφ1 hd1 hp1 hc1
     subst hn
     obtain rfl := eq_of_heq hΓ1
@@ -3135,9 +3378,10 @@ private theorem v_binder_body {L : LogicalWorld} {v w : native.Verifier} {S_drop
     | some v => simp only [liftFree, h, Option.map_some]; rfl
   simp only [List.length_singleton] at hclose
   rw [hl] at hclose
-  exact ⟨hav1, hct1, hstr1, hclose.1, hclose.2, vClosedProj_close hcpCast p 0 hrbW hcl⟩
+  exact ⟨hav1, hct1, hstr1, hclose.1, hclose.2,
+    ReadingUse.guard_map (fun cp => vClosedProj_close cp p 0 hrbW hcl) hcpCast⟩
 
-theorem v_pi {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
+theorem v_pi {use : ReadingUse} {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
     {L : LogicalWorld}
     {ps : List U32} {Γ : Metalean.Ctx L.ζ 0 0 ps.length}
@@ -3145,10 +3389,10 @@ theorem v_pi {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     (hst : VState G Δ v)
     (hfresh : p ∉ ps)
     (hd : VRead L v S_drop g K₀ ps Γ dom dE)
-    (hb : VRead L v S_drop g K₀ (ps ++ [p]) (by simpa [List.length_append] using Γ.snoc dE) body
+    (hb : VReading use L v S_drop g K₀ (ps ++ [p]) (by simpa [List.length_append] using Γ.snoc dE) body
       (by simpa [List.length_append] using bE))
     (hcall : native.Verifier.pi v p dom body = Result.ok (i, w)) :
-    VState G Δ w ∧ VExt v w ∧ w.next = v.next ∧ VRead L w S_drop g K₀ ps Γ i (.forallE dE bE) := by
+    VState G Δ w ∧ VExt v w ∧ w.next = v.next ∧ VReading use L w S_drop g K₀ ps Γ i (.forallE dE bE) := by
   obtain ⟨rd, hrd⟩ := exprDenotes_raw hd.2.2.2.2.2.1
   obtain ⟨rb, hrb⟩ := exprDenotes_raw hb.2.2.2.2.2.1
   unfold native.Verifier.pi at hcall
@@ -3170,19 +3414,19 @@ theorem v_pi {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
   obtain ⟨hav1, hct1, hstr1, hden1, hpt1, hcp1⟩ :=
     v_binder_body hext hfresh hb hrb (hcl1.mono built2.growth.nodesExt.cells)
   refine ⟨hst', hext, rfl, hnd, hlt, fun j => .pi hcell (havD j) (hav1 j), ?_, ?_,
-    .pi hcell hdenD hden1, .pi hcell hptD hpt1, .pi hcell hcpD hcp1⟩
+    .pi hcell hdenD hden1, .pi hcell hptD hpt1, ReadingUse.guard_map (VClosedProj.pi hcell hcpD) hcp1⟩
   · intro c hct
     cases hct with
     | piDom hc' h => rw [hcell] at hc'; cases hc'; exact hctD c h
     | piBody hc' h => rw [hcell] at hc'; cases hc'; exact hct1 c h
     | _ => simp only [hcell, Option.some.injEq, reduceCtorEq] at *
-  · intro hs
+  · intro kind hs
     cases hs with
     | piDom hc' h => rw [hcell] at hc'; cases hc'; exact hstrD h
     | piBody hc' h => rw [hcell] at hc'; cases hc'; exact hstr1 h
     | _ => simp only [hcell, Option.some.injEq, reduceCtorEq] at *
 
-theorem v_lam {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
+theorem v_lam {use : ReadingUse} {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
     {L : LogicalWorld}
     {ps : List U32} {Γ : Metalean.Ctx L.ζ 0 0 ps.length}
@@ -3190,10 +3434,10 @@ theorem v_lam {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     (hst : VState G Δ v)
     (hfresh : p ∉ ps)
     (hd : VRead L v S_drop g K₀ ps Γ dom dE)
-    (hb : VRead L v S_drop g K₀ (ps ++ [p]) (by simpa [List.length_append] using Γ.snoc dE) body
+    (hb : VReading use L v S_drop g K₀ (ps ++ [p]) (by simpa [List.length_append] using Γ.snoc dE) body
       (by simpa [List.length_append] using bE))
     (hcall : native.Verifier.lam v p dom body = Result.ok (i, w)) :
-    VState G Δ w ∧ VExt v w ∧ w.next = v.next ∧ VRead L w S_drop g K₀ ps Γ i (.lam dE bE) := by
+    VState G Δ w ∧ VExt v w ∧ w.next = v.next ∧ VReading use L w S_drop g K₀ ps Γ i (.lam dE bE) := by
   obtain ⟨rd, hrd⟩ := exprDenotes_raw hd.2.2.2.2.2.1
   obtain ⟨rb, hrb⟩ := exprDenotes_raw hb.2.2.2.2.2.1
   unfold native.Verifier.lam at hcall
@@ -3215,13 +3459,13 @@ theorem v_lam {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
   obtain ⟨hav1, hct1, hstr1, hden1, hpt1, hcp1⟩ :=
     v_binder_body hext hfresh hb hrb (hcl1.mono built2.growth.nodesExt.cells)
   refine ⟨hst', hext, rfl, hnd, hlt, fun j => .lam hcell (havD j) (hav1 j), ?_, ?_,
-    .lam hcell hdenD hden1, .lam hcell hptD hpt1, .lam hcell hcpD hcp1⟩
+    .lam hcell hdenD hden1, .lam hcell hptD hpt1, ReadingUse.guard_map (VClosedProj.lam hcell hcpD) hcp1⟩
   · intro c hct
     cases hct with
     | lamDom hc' h => rw [hcell] at hc'; cases hc'; exact hctD c h
     | lamBody hc' h => rw [hcell] at hc'; cases hc'; exact hct1 c h
     | _ => simp only [hcell, Option.some.injEq, reduceCtorEq] at *
-  · intro hs
+  · intro kind hs
     cases hs with
     | lamDom hc' h => rw [hcell] at hc'; cases hc'; exact hstrD h
     | lamBody hc' h => rw [hcell] at hc'; cases hc'; exact hstr1 h
@@ -3362,6 +3606,28 @@ theorem verifier_konst_srcP {v w : native.Verifier} {dom body i : U32}
   rw [hnEq, bind_ok]
   exact (body_lift_ok call).1
 
+theorem v_constantP {v : native.Verifier} {t : term.Terms} {G : Ghost} {Δ : Layered.Nbe.Ctx}
+    {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
+    {L : LogicalWorld}
+    {ps : List U32} {Γ : Metalean.Ctx L.ζ 0 0 ps.length} {n i : U32} {h : Expr L.ζ 0 0}
+    {us : Slice U32} {levels : List (Metalean.Level 0)}
+    {o : Option Leap.Statement.InputId} {q rest : Cursor pureSignature}
+    (hst : VState G Δ v)
+    (hps : ps.Nodup ∧ ∀ p ∈ ps, p.val < v.next.val)
+    (hfoot : CFootprint (maskedNatFree v S_drop) g K₀ n) (hkept : S_drop n = false)
+    (hlevels : List.Forall₂ (UnivDenotes L.srcLevels List.nil List.nodup_nil) us.val levels)
+    (hhead : ∃ occ rc, L.B.resolve n = some occ ∧ L.B.coord occ = some rc ∧
+      denoteCoord (ℓ := 0) L.E L.B rc levels = some h)
+    (legal : AllReplies (LegalReply pureClosures o) q)
+    (call : (Twin.Body.Kernel.term.Terms.constant v.en.t n us).eval
+      (Twin.Body.Kernel.term.Terms.constant v.en.t n us).entry q = .ok ((i, t), rest)) :
+    VState G Δ {v with en := {v.en with t}} ∧ VExt v {v with en := {v.en with t}} ∧
+      VRead L {v with en := {v.en with t}} S_drop g K₀ ps Γ i (Model.Native.w h) := by
+  have src := Leap.Host.Transfer.term.Terms.constant_src hst.storeOK.terms.store hst.levelsWF.mem legal call
+  obtain ⟨state, ext, _, read⟩ := v_const_built (w := {v with en := {v.en with t}})
+    (Γ := Γ) hst hps hfoot hkept hlevels hhead rfl (Layered.Check.built_constant hst.privBase src)
+  exact ⟨state, ext, read⟩
+
 theorem v_cP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
     {L : LogicalWorld}
@@ -3448,6 +3714,39 @@ theorem v_appP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
       (Twin.Body.Kernel.native.Verifier.app v f args).entry q = .ok ((i, w), rest)) :
     VState G Δ w ∧ VExt v w ∧ w.next = v.next ∧ VRead L w S_drop g K₀ ps Γ i (Model.Native.ap fE argsE) :=
   v_app hst hf hargs (verifier_app_srcP hst.storeOK hst.levelsWF legal hcall)
+
+/-- Packing a list builds the two curried applications used by the byte equations. -/
+theorem v_pack_bytesP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
+    {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
+    {L : LogicalWorld} {B : Layered.Check.ByteTerms L.E}
+    {ps : List U32} {Γ : Metalean.Ctx L.ζ 0 0 ps.length}
+    {b : native.literals.Bytes} {xs i : U32} {xsE : Expr L.ζ 0 ps.length}
+    {o : Option Leap.Statement.InputId} {q rest : Cursor pureSignature}
+    (hst : VState G Δ v)
+    (array : VRead L v S_drop g K₀ ps Γ b.array (Model.Native.w B.arrMkU8))
+    (mk : VRead L v S_drop g K₀ ps Γ b.mk (Model.Native.w B.mkHead))
+    (items : VRead L v S_drop g K₀ ps Γ xs xsE)
+    (legal : AllReplies (LegalReply pureClosures o) q)
+    (hcall : (Twin.Body.Kernel.native.literals.Verifier.pack_bytes v b xs).eval
+      (Twin.Body.Kernel.native.literals.Verifier.pack_bytes v b xs).entry q = .ok ((i, w), rest)) :
+    VState G Δ w ∧ VExt v w ∧ w.next = v.next ∧
+      VRead L w S_drop g K₀ ps Γ i (Layered.Check.ByteHeads.pack B xsE) := by
+  rw [Twin.Body.Kernel.native.literals.Verifier.pack_bytes.eq_body] at hcall
+  obtain ⟨_, hs, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hs
+  cases Result.ok_injective hs
+  obtain ⟨⟨data, v₁⟩, _, app, legal₁, hcall⟩ := body_bind_legal legal hcall
+  obtain ⟨hst₁, ext₁, next₁, read⟩ :=
+    v_appP (args := Array.to_slice (Array.make 1#usize ([xs]) rfl)) (argsE := [xsE]) hst array
+      (by simpa [Array.to_slice, Array.make] using List.Forall₂.cons items .nil) legal app
+  obtain ⟨_, hs, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hs
+  cases Result.ok_injective hs
+  obtain ⟨hst₂, ext₂, next₂, packed⟩ :=
+    v_appP (args := Array.to_slice (Array.make 1#usize ([data]) rfl))
+      (argsE := [Model.Native.ap (Model.Native.w B.arrMkU8) ([xsE])]) hst₁ (mk.mono ext₁)
+      (by simpa [Array.to_slice, Array.make] using List.Forall₂.cons read .nil) legal₁ hcall
+  exact ⟨hst₂, ext₁.trans ext₂, next₂.trans next₁, packed⟩
 
 theorem v_app2P {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
@@ -3657,7 +3956,7 @@ theorem v_lamP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
 
 /-! ### 4. Master `Verifier.holds` → `Model.Native.ClosedCheck` bridge (Twin + masked) -/
 
-private theorem holds_loop_denotes_aux {G : Ghost} {Δ : Layered.Nbe.Ctx}
+private theorem holds_loop_denotes_aux {use : ReadingUse} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop} {L : LogicalWorld}
     {ctx : Slice (U32 × U32)} :
     ∀ (k : Nat) {pre : List (U32 × U32)}, pre.length = k → ∀ {Γ : Metalean.Ctx L.ζ 0 0 pre.length}
@@ -3667,14 +3966,14 @@ private theorem holds_loop_denotes_aux {G : Ghost} {Δ : Layered.Nbe.Ctx}
       i.val ≤ ctx.val.length →
       VState G Δ v →
       VTeles L v S_drop g K₀ pre Γ →
-      VRead L v S_drop g K₀ (pre.map Prod.fst) (by simpa using Γ) ty (by simpa using T) →
-      VRead L v S_drop g K₀ (pre.map Prod.fst) (by simpa using Γ) lhs (by simpa using lhsE) →
-      VRead L v S_drop g K₀ (pre.map Prod.fst) (by simpa using Γ) rhs (by simpa using rhsE) →
+      VReading use L v S_drop g K₀ (pre.map Prod.fst) (by simpa using Γ) ty (by simpa using T) →
+      VReading use L v S_drop g K₀ (pre.map Prod.fst) (by simpa using Γ) lhs (by simpa using lhsE) →
+      VReading use L v S_drop g K₀ (pre.map Prod.fst) (by simpa using Γ) rhs (by simpa using rhsE) →
       native.Verifier.holds_loop ctx v ty lhs rhs i = Result.ok (w, pi, l, r) →
       VState G Δ w ∧ VExt v w ∧ w.next = v.next ∧
-      VRead L w S_drop g K₀ List.nil .nil pi (Γ.pi T) ∧
-      VRead L w S_drop g K₀ List.nil .nil l (Γ.lam lhsE) ∧
-      VRead L w S_drop g K₀ List.nil .nil r (Γ.lam rhsE) := by
+      VReading use L w S_drop g K₀ List.nil .nil pi (Γ.pi T) ∧
+      VReading use L w S_drop g K₀ List.nil .nil l (Γ.lam lhsE) ∧
+      VReading use L w S_drop g K₀ List.nil .nil r (Γ.lam rhsE) := by
   intro k
   induction k with
   | zero =>
@@ -3728,7 +4027,7 @@ private theorem holds_loop_denotes_aux {G : Ghost} {Δ : Layered.Nbe.Ctx}
           {Γ₂ : Metalean.Ctx L.ζ 0 0 ps₂.length} {e : U32}
           {E₁ : Expr L.ζ 0 ps₁.length} {E₂ : Expr L.ζ 0 ps₂.length},
           ps₁ = ps₂ → HEq Γ₁ Γ₂ → HEq E₁ E₂ →
-          VRead L v S_drop g K₀ ps₁ Γ₁ e E₁ → VRead L v S_drop g K₀ ps₂ Γ₂ e E₂ := by
+          VReading use L v S_drop g K₀ ps₁ Γ₁ e E₁ → VReading use L v S_drop g K₀ ps₂ Γ₂ e E₂ := by
         intro ps₁ ps₂ Γ₁ Γ₂ e E₁ E₂ hps hΓ hE hr
         subst hps
         obtain rfl := eq_of_heq hΓ
@@ -3743,9 +4042,9 @@ private theorem holds_loop_denotes_aux {G : Ghost} {Δ : Layered.Nbe.Ctx}
           {E_in : Expr L.ζ 0 ((pre' ++ [(p, dom)]).map Prod.fst).length}
           (E0 : Expr L.ζ 0 (ps0.length + 1)),
           ps0 = pre'.map Prod.fst → HEq Γ0 Γ' → HEq D0 D →
-          VRead L v S_drop g K₀ ((pre' ++ [(p, dom)]).map Prod.fst) Γ_in e E_in →
+          VReading use L v S_drop g K₀ ((pre' ++ [(p, dom)]).map Prod.fst) Γ_in e E_in →
           HEq Γ_in (Γ'.snoc D) → HEq E_in E0 →
-          VRead L v S_drop g K₀ (ps0 ++ [p])
+          VReading use L v S_drop g K₀ (ps0 ++ [p])
             (by simpa [List.length_append] using Γ0.snoc D0)
             e (by simpa [List.length_append] using E0) := by
         intro ps0 Γ0 D0 e Γ_in E_in E0 hps0 hΓ0 hD0 hr hΓin hEin
@@ -3788,8 +4087,8 @@ private theorem holds_loop_denotes_aux {G : Ghost} {Δ : Layered.Nbe.Ctx}
       have hx123 := (hx1.trans hx2).trans hx3
       have hread_v3 : ∀ {E₁ E₂ : Expr L.ζ 0 (pre'.map Prod.fst).length} {e : U32},
           HEq E₁ E₂ →
-          VRead L v3 S_drop g K₀ (pre'.map Prod.fst) (by simpa using Γ') e E₁ →
-          VRead L v3 S_drop g K₀ (pre'.map Prod.fst) (by simpa using Γ') e E₂ := by
+          VReading use L v3 S_drop g K₀ (pre'.map Prod.fst) (by simpa using Γ') e E₁ →
+          VReading use L v3 S_drop g K₀ (pre'.map Prod.fst) (by simpa using Γ') e E₂ := by
         intro E₁ E₂ e hE h; obtain rfl := eq_of_heq hE; exact h
       have hforall_heq : ∀ {n : Nat} (hn : pre'.length = n) {D1 : Expr L.ζ 0 n}
           {B1 : Expr L.ζ 0 (n + 1)} {B2 : Expr L.ζ 0 (pre'.length + 1)},
@@ -3820,20 +4119,20 @@ private theorem holds_loop_denotes_aux {G : Ghost} {Δ : Layered.Nbe.Ctx}
 
 /-- `holds_loop` abstracts every placeholder in `ctx` from right to left, producing closed
 handles `(pi, l, r)` that denote `(Γ.pi T, Γ.lam lhsE, Γ.lam rhsE)` in `L` under `List.nil`. -/
-theorem holds_loop_denotes {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
+theorem holds_loop_denotes {use : ReadingUse} {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop} {L : LogicalWorld}
     {ctx : Slice (U32 × U32)} {Γ : Metalean.Ctx L.ζ 0 0 ctx.val.length}
     {ty lhs rhs pi l r : U32} {T lhsE rhsE : Expr L.ζ 0 ctx.val.length}
     (hst : VState G Δ v)
     (htele : VTeles L v S_drop g K₀ ctx.val Γ)
-    (hty : VRead L v S_drop g K₀ (ctx.val.map Prod.fst) (by simpa using Γ) ty (by simpa using T))
-    (hlhs : VRead L v S_drop g K₀ (ctx.val.map Prod.fst) (by simpa using Γ) lhs (by simpa using lhsE))
-    (hrhs : VRead L v S_drop g K₀ (ctx.val.map Prod.fst) (by simpa using Γ) rhs (by simpa using rhsE))
+    (hty : VReading use L v S_drop g K₀ (ctx.val.map Prod.fst) (by simpa using Γ) ty (by simpa using T))
+    (hlhs : VReading use L v S_drop g K₀ (ctx.val.map Prod.fst) (by simpa using Γ) lhs (by simpa using lhsE))
+    (hrhs : VReading use L v S_drop g K₀ (ctx.val.map Prod.fst) (by simpa using Γ) rhs (by simpa using rhsE))
     (hcall : native.Verifier.holds_loop ctx v ty lhs rhs (Slice.len ctx) = Result.ok (w, pi, l, r)) :
     VState G Δ w ∧ VExt v w ∧ w.next = v.next ∧
-    VRead L w S_drop g K₀ List.nil .nil pi (Γ.pi T) ∧
-    VRead L w S_drop g K₀ List.nil .nil l (Γ.lam lhsE) ∧
-    VRead L w S_drop g K₀ List.nil .nil r (Γ.lam rhsE) :=
+    VReading use L w S_drop g K₀ List.nil .nil pi (Γ.pi T) ∧
+    VReading use L w S_drop g K₀ List.nil .nil l (Γ.lam lhsE) ∧
+    VReading use L w S_drop g K₀ List.nil .nil r (Γ.lam rhsE) :=
   holds_loop_denotes_aux ctx.val.length rfl (by simp [Slice.len]) (Nat.le_refl _) hst htele hty hlhs hrhs hcall
 
 private theorem schema_typeP {W : Layered.Nbe.World} {o : Option Leap.Statement.InputId}
@@ -4065,12 +4364,14 @@ theorem worldAgreesC_weaken_keys {W : Layered.Nbe.World} {g : GenContextC} {K₀
       levelsAgree := hL.levelsAgree
       reservedBuiltins := hL.reservedBuiltins
       nativeSound := hL.nativeSound
+      byteOpSound := hL.byteOpSound
+      strProjSound := hL.strProjSound
       propProjMotiveOK := hL.propProjMotiveOK }
 
 /-- Master Twin schema bridge (`Twin.Body.Kernel.native.Verifier.holds` → `Model.Native.ClosedCheck`):
 combines `holds_certificateP`, `holds_loop_denotes`, `schemaCert_strengthen`, and
 `SchemaClosed.schemaCert_at_readings` on `maskedNatFree`. -/
-theorem holds_closedCheckP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
+theorem holds_closedCheckP {use : ReadingUse} {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
     {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
     {ctx : Slice (U32 × U32)} {Γ : Metalean.Ctx L.ζ 0 0 ctx.val.length}
@@ -4078,9 +4379,9 @@ theorem holds_closedCheckP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe
     {o : Option Leap.Statement.InputId} {q rest : Cursor pureSignature}
     (hst : VState G Δ v) (hW : VWorld v S_drop g K₀ L P Bl)
     (htele : VTeles L v S_drop g K₀ ctx.val Γ)
-    (hty : VRead L v S_drop g K₀ (ctx.val.map Prod.fst) (by simpa using Γ) ty (by simpa using T))
-    (hlhs : VRead L v S_drop g K₀ (ctx.val.map Prod.fst) (by simpa using Γ) lhs (by simpa using lhsE))
-    (hrhs : VRead L v S_drop g K₀ (ctx.val.map Prod.fst) (by simpa using Γ) rhs (by simpa using rhsE))
+    (hty : VReading use L v S_drop g K₀ (ctx.val.map Prod.fst) (by simpa using Γ) ty (by simpa using T))
+    (hlhs : VReading use L v S_drop g K₀ (ctx.val.map Prod.fst) (by simpa using Γ) lhs (by simpa using lhsE))
+    (hrhs : VReading use L v S_drop g K₀ (ctx.val.map Prod.fst) (by simpa using Γ) rhs (by simpa using rhsE))
     (legal : AllReplies (LegalReply pureClosures o) q)
     (hcall : (Twin.Body.Kernel.native.Verifier.holds v ctx ty lhs rhs).eval
       (Twin.Body.Kernel.native.Verifier.holds v ctx ty lhs rhs).entry q = .ok ((some (), w), rest)) :
@@ -4266,6 +4567,10 @@ private theorem schema_const_safe {W Δ form c k} (derivation : Derives W Δ for
     cases ‹Grade› with
     | io => exact True.intro
     | full => exact fun _ h => False.elim (schemaConstArity_node hnode h)
+  case inferByteArray hnode _ _ =>
+    cases ‹Grade› with
+    | io => exact True.intro
+    | full => exact fun _ h => False.elim (schemaConstArity_node hnode h)
   case inferNat hnode _ _ =>
     cases ‹Grade› with
     | io => exact True.intro
@@ -4286,57 +4591,20 @@ theorem schemaConstArity_mono {nodes nodes' : U32 → Option expr_ast.Node}
   | piDom hc _ ih => exact .piDom (hn _ _ hc) ih
   | piBody hc _ ih => exact .piBody (hn _ _ hc) ih
 
-private theorem schemaConstArity_apps_loop {c k} :
-    ∀ (iter : core.slice.iter.Iter U32) (t0 : term.Terms) (f0 : U32) (res : U32 × term.Terms),
-      term.Terms.apps_loop iter t0 f0 = Result.ok res →
-      Layered.Terms.StoreOK t0.u.levels t0.scope →
-      f0.val < termLen t0.scope →
-      (∀ x ∈ iter.slice.val.drop iter.i, x.val < termLen t0.scope) →
-      (SchemaConstArity (fun x => termCell t0.scope x.val) c k f0 ∨
-        ∃ a ∈ iter.slice.val.drop iter.i, SchemaConstArity (fun x => termCell t0.scope x.val) c k a) →
-      SchemaConstArity (fun x => termCell res.2.scope x.val) c k res.1 := by
-  partial_induct term.Terms.apps_loop
-  intro loop ih iter t0 f0 res hcall hst hf0 hxs hsc
-  obtain ⟨⟨opt, iter1⟩, hnext, hcall⟩ := bind_eq_ok hcall
-  unfold core.slice.iter.IteratorSliceIter.next at hnext
-  split at hnext
-  · rename_i hlt
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hnext)
-    have hlt' : iter.i < iter.slice.val.length := by simpa [Slice.len] using hlt
-    have hdrop : iter.slice.val.drop iter.i =
-        iter.slice.val[iter.i] :: iter.slice.val.drop (iter.i + 1) :=
-      (List.cons_getElem_drop_succ (h := hlt')).symm
-    obtain ⟨⟨f1, t1⟩, happ, hcall⟩ := bind_eq_ok hcall
-    obtain ⟨rf0, hrf0⟩ := hst.terms.decodes f0 hf0
-    have haLt : iter.slice.val[iter.i].val < termLen t0.scope :=
-      hxs _ (by rw [hdrop]; exact List.mem_cons_self)
-    obtain ⟨ra, hra⟩ := hst.terms.decodes iter.slice.val[iter.i] haLt
-    obtain ⟨hst1, hcell1, -, hraw1⟩ := Layered.Terms.node_raw (n := .App f0 iter.slice.val[iter.i])
-      hst.terms.store ⟨rf0, ra, rfl, hrf0, hra⟩ happ
-    obtain ⟨hst1Full, -, -, -⟩ := Layered.Terms.terms_node_store_ok hst happ
-    have hcellF1 : termCell t1.scope f1.val = some (.App f0 iter.slice.val[iter.i]) :=
-      terms_node_cell_app hst.terms.store happ
-    have hsc1 : SchemaConstArity (fun x => termCell t1.scope x.val) c k f1 ∨
-        ∃ a ∈ iter.slice.val.drop (iter.i + 1), SchemaConstArity (fun x => termCell t1.scope x.val) c k a := by
-      rcases hsc with hf | ⟨a, ha, hsca⟩
-      · exact .inl (.fn hcellF1 (schemaConstArity_mono (fun i x h => hcell1.cells i.val x h) hf))
-      · rw [hdrop, List.mem_cons] at ha
-        rcases ha with rfl | hrest
-        · exact .inl (.arg hcellF1 (schemaConstArity_mono (fun i x h => hcell1.cells i.val x h) hsca))
-        · exact .inr ⟨a, hrest, schemaConstArity_mono (fun i x h => hcell1.cells i.val x h) hsca⟩
-    have hf1lt : f1.val < termLen t1.scope := Layered.Check.rawTermDenotes_lt hst1 hraw1
-    have haslt : ∀ x ∈ iter.slice.val.drop (iter.i + 1), x.val < termLen t1.scope := fun x hx => by
-      obtain ⟨rx, hrx⟩ := hst.terms.decodes x (hxs x (by rw [hdrop]; exact List.mem_cons_of_mem _ hx))
-      exact Layered.Check.rawTermDenotes_lt hst1 (hrx.mono hcell1.cells)
-    exact ih _ t1 f1 res hcall hst1Full hf1lt haslt hsc1
-  · rename_i hnlt
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hnext)
-    cases Result.ok_injective hcall
-    have hnil : iter.slice.val.drop iter.i = [] :=
-      List.drop_eq_nil_of_le (by simp [Slice.len] at hnlt; omega)
-    rcases hsc with hf | ⟨a, ha, _⟩
-    · exact hf
-    · rw [hnil] at ha; cases ha
+private theorem schemaConstArity_apps {nodes : U32 → Option expr_ast.Node}
+    {f i : U32} {args : List U32} {c : U32} {k : Nat}
+    (apps : Layered.Check.PhysApps nodes f args i)
+    (use : SchemaConstArity nodes c k f ∨ ∃ a ∈ args, SchemaConstArity nodes c k a) :
+    SchemaConstArity nodes c k i := by
+  induction apps with
+  | nil => simpa using use
+  | snoc _ cell ih =>
+    rcases use with fn | ⟨a, mem, arg⟩
+    · exact .fn cell (ih (.inl fn))
+    rcases List.mem_append.mp mem with prior | last
+    · exact .fn cell (ih (.inr ⟨a, prior, arg⟩))
+    obtain rfl := List.mem_singleton.mp last
+    exact .arg cell arg
 
 private theorem schemaConstArity_of_close {nodes : Nat → Option expr_ast.Node} {c k}
     {r : RawTerm} {e : U32} (hr : RawTermDenotes nodes e r) :
@@ -4345,7 +4613,7 @@ private theorem schemaConstArity_of_close {nodes : Nat → Option expr_ast.Node}
       SchemaConstArity (fun x => nodes x.val) c k e →
       SchemaConstArity (fun x => nodes x.val) c k e' := by
   induction hr with
-  | bound hc | free hc | sort hc | natLit hc | strLit hc =>
+  | bound hc | free hc | sort hc | natLit hc | strLit hc | byteArrayLit hc =>
     intro e' p d _ hsc; cases hsc <;> simp [hc] at *
   | const hc =>
     intro e' p d hr' hsc
@@ -4384,7 +4652,7 @@ private theorem schemaConstArity_of_raw_eq {nodes : Nat → Option expr_ast.Node
       SchemaConstArity (fun x => nodes x.val) c k e →
       SchemaConstArity (fun x => nodes x.val) c k e' := by
   induction hr with
-  | bound hc | free hc | sort hc | natLit hc | strLit hc =>
+  | bound hc | free hc | sort hc | natLit hc | strLit hc | byteArrayLit hc =>
     intro e' _ hsc; cases hsc <;> simp [hc] at *
   | const hc =>
     intro e' hr' hsc
@@ -4634,28 +4902,11 @@ theorem v_app_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx} {f
       ∃ a ∈ args.val, SchemaConstArity (fun x => termCell v.en.t.scope x.val) c k a) →
       SchemaConstArity (fun x => termCell w.en.t.scope x.val) c k i := by
   have hsrc := verifier_app_srcP hst.storeOK hst.levelsWF legal hcall
-  obtain ⟨rf, hrf⟩ := hst.storeOK.terms.decodes f hf
-  have hargsRaw : ∃ rargs, List.Forall₂ (RawTermDenotes (termCell v.en.t.scope)) args.val rargs := by
-    clear hcall hsrc
-    generalize hxs : args.val = xs at hargs ⊢; clear hxs
-    induction xs with
-    | nil => exact ⟨[], .nil⟩
-    | cons a xs ih =>
-      obtain ⟨ra, hra⟩ := hst.storeOK.terms.decodes a (hargs a List.mem_cons_self)
-      obtain ⟨ras, hras⟩ := ih (fun x hx => hargs x (List.mem_cons_of_mem _ hx))
-      exact ⟨ra :: ras, .cons hra hras⟩
-  obtain ⟨rargs, hrargs⟩ := hargsRaw
-  obtain ⟨hw, built⟩ := Layered.Check.verifier_app_term hst.privBase hrf hrargs hsrc
-  refine ⟨hst.of_privExt (w := w) (hw := by rw [hw]) built.growth built.u,
-    vext_of_built (w := w) (hw := by rw [hw]) built.growth built.u (by rw [hw]),
-    by rw [hw], built.bound, fun c k hsc => ?_⟩
-  unfold native.Verifier.app at hsrc
-  obtain ⟨⟨i', t'⟩, happs, hok⟩ := bind_eq_ok hsrc
-  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hok)
-  unfold term.Terms.apps SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter at happs
-  obtain ⟨iter, hiter, hloop⟩ := bind_eq_ok happs
-  cases Result.ok_injective hiter
-  exact schemaConstArity_apps_loop _ v.en.t f (i', t') hloop hst.storeOK hf (by simpa using hargs) (by simpa using hsc)
+  obtain ⟨st, ext, next, bound, apps⟩ := v_app_spine hst hf hargs hsrc
+  refine ⟨st, ext, next, bound, fun c k use => schemaConstArity_apps apps ?_⟩
+  rcases use with fn | ⟨a, mem, arg⟩
+  · exact .inl (schemaConstArity_mono (fun j z h => ext.cells j.val z h) fn)
+  · exact .inr ⟨a, mem, schemaConstArity_mono (fun j z h => ext.cells j.val z h) arg⟩
 
 theorem v_app2_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx} {f a b i : U32}
     {o : Option InputId} {q rest : Cursor pureSignature}
@@ -4917,7 +5168,7 @@ theorem typed_closedCheckP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe
 
 /-- Check equality over a concrete telescope. Supplying both lengths by reflexivity
 makes the casts for the telescope and its projected names reduce independently. -/
-theorem holds_listCheck {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
+theorem holds_listCheck {use : ReadingUse} {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
     {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
     {ctx : Slice (U32 × U32)} {xs : List (U32 × U32)} {n : Nat} {Γ : Metalean.Ctx L.ζ 0 0 n}
@@ -4926,9 +5177,9 @@ theorem holds_listCheck {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ct
     (hst : VState G Δ v) (hW : VWorld v S_drop g K₀ L P Bl)
     (hn : xs.length = n) (hp : (xs.map Prod.fst).length = n)
     (htele : VTeles L v S_drop g K₀ xs (hn.symm ▸ Γ))
-    (hty : VRead L v S_drop g K₀ (xs.map Prod.fst) (Eq.mpr (congrArg (Metalean.Ctx L.ζ 0 0) hp) Γ) ty (Eq.mpr (congrArg (Expr L.ζ 0) hp) T))
-    (hlhs : VRead L v S_drop g K₀ (xs.map Prod.fst) (Eq.mpr (congrArg (Metalean.Ctx L.ζ 0 0) hp) Γ) lhs (Eq.mpr (congrArg (Expr L.ζ 0) hp) lhsE))
-    (hrhs : VRead L v S_drop g K₀ (xs.map Prod.fst) (Eq.mpr (congrArg (Metalean.Ctx L.ζ 0 0) hp) Γ) rhs (Eq.mpr (congrArg (Expr L.ζ 0) hp) rhsE))
+    (hty : VReading use L v S_drop g K₀ (xs.map Prod.fst) (Eq.mpr (congrArg (Metalean.Ctx L.ζ 0 0) hp) Γ) ty (Eq.mpr (congrArg (Expr L.ζ 0) hp) T))
+    (hlhs : VReading use L v S_drop g K₀ (xs.map Prod.fst) (Eq.mpr (congrArg (Metalean.Ctx L.ζ 0 0) hp) Γ) lhs (Eq.mpr (congrArg (Expr L.ζ 0) hp) lhsE))
+    (hrhs : VReading use L v S_drop g K₀ (xs.map Prod.fst) (Eq.mpr (congrArg (Metalean.Ctx L.ζ 0 0) hp) Γ) rhs (Eq.mpr (congrArg (Expr L.ζ 0) hp) rhsE))
     (legal : AllReplies (LegalReply pureClosures o) q)
     (hcall : (Twin.Body.Kernel.native.Verifier.holds v ctx ty lhs rhs).eval
       (Twin.Body.Kernel.native.Verifier.holds v ctx ty lhs rhs).entry q = .ok ((some (), w), rest)) (hctx : ctx.val = xs) :

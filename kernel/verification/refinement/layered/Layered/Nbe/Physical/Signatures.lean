@@ -1,7 +1,7 @@
 import Layered.Nbe.Physical.Contracts
 import Layered.Nbe.Physical.PureHelpers
 import LeapRefinement.Host.PureRun
-import LeapRefinement.Host.Twin.Bodies.L015_0
+import LeapRefinement.Host.Twin.Bodies.L016_1
 import Layered.Nbe.Physical.CoreBodiesE
 import Layered.Nbe.Physical.InvBatchE
 
@@ -247,14 +247,14 @@ private theorem view_is_pi_true_sg {en : nbe.Engine} {vw : nbe.View} {v : nbe.V}
   | Pi _ _ _ =>
     cases hr with
     | pi hsv' _ => trivial
-    | neutral hsv' _ _ | lam hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | unused hsv' =>
+    | neutral hsv' _ _ | lam hsv' _ | lamType hsv' _ _ | sort hsv' _ | nat hsv' _ | str hsv' | byteArray hsv' _ | unused hsv' =>
       rw [hsv] at hsv'; cases hsv'
   | LamType _ _ _ =>
     cases hr with
     | lamType hsv' _ _ => trivial
-    | neutral hsv' _ _ | lam hsv' _ | pi hsv' _ | sort hsv' _ | nat hsv' _ | str hsv' | unused hsv' =>
+    | neutral hsv' _ _ | lam hsv' _ | pi hsv' _ | sort hsv' _ | nat hsv' _ | str hsv' | byteArray hsv' _ | unused hsv' =>
       rw [hsv] at hsv'; cases hsv'
-  | Neutral _ _ | Lam _ _ _ | «Sort» _ | Nat _ | Str _ | Unused =>
+  | Neutral _ _ | Lam _ _ _ | «Sort» _ | Nat _ | Str _ | ByteArray _ | Unused =>
     cases Result.ok_injective h
 
 private theorem sig_default_eq {sig : nbe.Signature}
@@ -274,7 +274,7 @@ private theorem view_spine_spec_sg {en : nbe.Engine} {vw : nbe.View} {v : nbe.V}
   | Neutral h0 sp0 =>
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     exact hsv
-  | Lam _ _ _ | Pi _ _ _ | LamType _ _ _ | «Sort» _ | Nat _ | Str _ | Unused =>
+  | Lam _ _ _ | Pi _ _ _ | LamType _ _ _ | «Sort» _ | Nat _ | Str _ | ByteArray _ | Unused =>
     simp at h
 
 /-! ### 1. `telescope_signature.closure` -/
@@ -666,7 +666,7 @@ theorem static_proof_step {W : World} {fs : Proof.Core.Functions}
       dsimp only at h
       split at h <;>
         (obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h); exact ⟨G, EnginePost.refl hinv, fun _ hf => by cases hf⟩)
-  | Lam _ _ _ | Pi _ _ _ | LamType _ _ _ | «Sort» _ | Nat _ | Str _ | Unused =>
+  | Lam _ _ _ | Pi _ _ _ | LamType _ _ _ | «Sort» _ | Nat _ | Str _ | ByteArray _ | Unused =>
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     exact ⟨G, EnginePost.refl hinv, fun _ hf => by cases hf⟩
 
@@ -2060,7 +2060,7 @@ theorem static_proof_stepP {W : World} {cl : PureClosures} {own : Option InputId
       obtain ⟨h', _⟩ := MBody.evalWith_lift_ok h
       split at h' <;>
         (obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h'); exact ⟨G, EnginePost.refl hinv, fun _ hf => by cases hf⟩)
-  | Lam _ _ _ | Pi _ _ _ | LamType _ _ _ | «Sort» _ | Nat _ | Str _ | Unused =>
+  | Lam _ _ _ | Pi _ _ _ | LamType _ _ _ | «Sort» _ | Nat _ | Str _ | ByteArray _ | Unused =>
     obtain ⟨h', _⟩ := MBody.evalWith_lift_ok h
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h')
     exact ⟨G, EnginePost.refl hinv, fun _ hf => by cases hf⟩

@@ -73,8 +73,8 @@ theorem sliceEq_u32_true {a b : Slice U32} (h : StdModel.sliceEq core.cmp.Partia
 
 /-- The kind an accepted `builtins::validate` gives a declaration whose name text has a reserved shape. -/
 def ShapeKind (ev : env.Environment) (d : env.Decl) : builtins.Shape → Prop
-  | .Inductive np ni expected => ∃ params indices ctors r1 r2 r3 all r4 r5,
-      d.kind = .Inductive params indices ctors r1 r2 r3 all r4 r5 ∧ params = np ∧ indices = ni ∧
+  | .Inductive np ni expected => ∃ params indices ctors r1 r2 all r3 r4 r5 r6 r7 r8 r9,
+      d.kind = .Inductive params indices ctors r1 r2 all r3 r4 r5 r6 r7 r8 r9 ∧ params = np ∧ indices = ni ∧
       all.val = [d.name] ∧ builtins.ctors_match ev (alloc.vec.Vec.deref ctors) expected = Result.ok true
   | .Constructor _ _ _ => ∃ induct params fields, d.kind = .Constructor induct params fields
   | .Axiom => True
@@ -121,7 +121,7 @@ theorem validate_shape_kind {t t' : term.Terms} {ev : env.Environment} {ctx : sy
   | Inductive np ni expected =>
     simp only at hs1
     split at hs1
-    · rename_i params indices ctors r1 r2 r3 all r4 r5 hk
+    · rename_i params indices ctors r1 r2 all r3 r4 r5 r6 r7 r8 r9 hk
       split at hs1
       · iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
         cases Result.ok_injective hs1
@@ -155,7 +155,7 @@ theorem validate_shape_kind {t t' : term.Terms} {ev : env.Environment} {ctx : sy
           simp only at h
           cases (Prod.mk.inj (Result.ok_injective h)).1
         | true =>
-          refine ⟨params, indices, ctors, r1, r2, r3, all, r4, r5, hk, hpar, hind, ?_, hb1⟩
+          refine ⟨params, indices, ctors, r1, r2, all, r3, r4, r5, r6, r7, r8, r9, hk, hpar, hind, ?_, hb1⟩
           unfold alloc.vec.Vec.as_slice at hs2
           cases Result.ok_injective hs2
           unfold Shared0Slice.Insts.CoreCmpPartialEqArray.ne at hb

@@ -1371,6 +1371,7 @@ theorem intern_frame_one_spec_gen {W G Δ} {en en' : nbe.Engine} {f : nbe.EnvId}
         frame_values := fun _ _ h => h
         lists := fun _ _ h => h
         nats := fun _ _ h => h
+        byte_arrays := fun _ _ h => h
         substs := fun _ _ h => h
         locals := fun _ _ h => h }
     have hi2Len : i2.val = en.s.envs.val.length := by simpa [alloc.vec.Vec.len] using hi2Val
@@ -1761,6 +1762,7 @@ private theorem intern_frame_many {W G Δ} {en en' : nbe.Engine} {f : nbe.EnvId}
           rw [hfvVal, List.getElem?_append_left hlt]; exact hj
         lists := fun _ _ h => h
         nats := fun _ _ h => h
+        byte_arrays := fun _ _ h => h
         substs := fun _ _ h => h
         locals := fun _ _ h => h }
     have hi2Len : i2.val = en.s.envs.val.length := by simpa [alloc.vec.Vec.len] using hi2Val
@@ -2877,6 +2879,7 @@ theorem Inv.setPruned {W G Δ} {en : nbe.Engine} {env1 f : nbe.EnvId}
       frame_values := fun _ _ h => h
       lists := fun _ _ h => h
       nats := fun _ _ h => h
+      byte_arrays := fun _ _ h => h
       substs := fun _ _ h => h
       locals := fun _ _ h => h }
   have hpruned' : PrunedCacheOK G (EngineRd en') := by

@@ -460,6 +460,7 @@ impl Storage {
             Node::Proj(n, i, a) => format!("{}.{}({})", self.names[n], i, sub(*a)),
             Node::Nat(n) => n.to_string(),
             Node::Str(s) => format!("{s:?}"),
+            Node::ByteArray(bs) => format!("ByteArray {bs:?}"),
         }
     }
 }

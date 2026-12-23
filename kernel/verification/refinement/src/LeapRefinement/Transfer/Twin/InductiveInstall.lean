@@ -72,29 +72,29 @@ private theorem replace_decls_flat {input out : parse.Input} {d : env.Decl}
 /-- `install_inductive_metadata_loop`: a legal twin run gives the source's result. -/
 theorem inductive.install_inductive_metadata_loop_src
     {iter : core.iter.adapters.zip.Zip (core.slice.iter.Iter inductive.Ind) (core.slice.iter.Iter U32)}
-    {input out : parse.Input} {recursive reflexive : Bool} {nested : Usize} {result : U32}
+    {input out : parse.Input} {recursive : Bool} {nested : Usize} {result : U32}
     {own : Option InputId} {q rest : Cursor pureSignature}
     (declMap : ∀ fm, input.env.decls.deref.flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord fm.deref.entries)
     (legal : AllReplies (LegalReply pureClosures own) q)
-    (h : (Leap.Host.Twin.Body.Kernel.inductive.install_inductive_metadata_loop iter input recursive reflexive
+    (h : (Leap.Host.Twin.Body.Kernel.inductive.install_inductive_metadata_loop iter input recursive
       nested result).eval
-      (Leap.Host.Twin.Body.Kernel.inductive.install_inductive_metadata_loop iter input recursive reflexive
+      (Leap.Host.Twin.Body.Kernel.inductive.install_inductive_metadata_loop iter input recursive
         nested result).entry q = .ok (out, rest)) :
-    inductive.install_inductive_metadata_loop iter input recursive reflexive nested result = .ok out := by
+    inductive.install_inductive_metadata_loop iter input recursive nested result = .ok out := by
   rw [Leap.Host.Twin.Body.Kernel.inductive.install_inductive_metadata_loop.eq_body] at h
   refine (Body.mutual_spec
     (spec := fun (_ : Unit)
       (p : core.iter.adapters.zip.Zip (core.slice.iter.Iter inductive.Ind) (core.slice.iter.Iter U32) ×
-        parse.Input × Bool × Bool × Usize × U32)
+        parse.Input × Bool × Usize × U32)
       (q : Cursor pureSignature) (w : parse.Input) (mid : Cursor pureSignature) =>
       (∃ used, q = used ++ mid) ∧
         ((∀ fm, p.2.1.env.decls.deref.flat = some fm →
           FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord fm.deref.entries) →
           AllReplies (LegalReply pureClosures own) q →
-          inductive.install_inductive_metadata_loop p.1 p.2.1 p.2.2.1 p.2.2.2.1 p.2.2.2.2.1 p.2.2.2.2.2 = .ok w)) _
-    ?_ () (iter, input, recursive, reflexive, nested, result) q out rest h).2 declMap legal
-  intro _ ⟨it, inp, rc, rf, ns, res⟩ callCore hcall q0 w0 mid0 hrun
+          inductive.install_inductive_metadata_loop p.1 p.2.1 p.2.2.1 p.2.2.2.1 p.2.2.2.2 = .ok w)) _
+    ?_ () (iter, input, recursive, nested, result) q out rest h).2 declMap legal
+  intro _ ⟨it, inp, rc, ns, res⟩ callCore hcall q0 w0 mid0 hrun
   obtain ⟨u0, hu0⟩ := member_prefix
     (fun j x a b c hs => (hcall j x a b c hs).1) _ _ hrun
   refine ⟨⟨u0, hu0⟩, ?_⟩
@@ -136,16 +136,16 @@ theorem inductive.install_inductive_metadata_loop_src
 /-- `install_inductive_metadata` (`inductive.rs:3813-3847`): a legal twin run gives the source's
 result. -/
 theorem inductive.install_inductive_metadata_src {input out : parse.Input} {inds : Slice inductive.Ind}
-    {recursive reflexive : Bool} {nested : Usize} {result : U32} {indexLevels : Slice U32}
+    {recursive : Bool} {nested : Usize} {result : U32} {indexLevels : Slice U32}
     {own : Option InputId} {q rest : Cursor pureSignature}
     (declMap : ∀ fm, input.env.decls.deref.flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord fm.deref.entries)
     (legal : AllReplies (LegalReply pureClosures own) q)
-    (h : (Leap.Host.Twin.Body.Kernel.inductive.install_inductive_metadata input inds recursive reflexive nested
+    (h : (Leap.Host.Twin.Body.Kernel.inductive.install_inductive_metadata input inds recursive nested
       result indexLevels).eval
-      (Leap.Host.Twin.Body.Kernel.inductive.install_inductive_metadata input inds recursive reflexive nested
+      (Leap.Host.Twin.Body.Kernel.inductive.install_inductive_metadata input inds recursive nested
         result indexLevels).entry q = .ok (out, rest)) :
-    inductive.install_inductive_metadata input inds recursive reflexive nested result indexLevels = .ok out := by
+    inductive.install_inductive_metadata input inds recursive nested result indexLevels = .ok out := by
   rw [Leap.Host.Twin.Body.Kernel.inductive.install_inductive_metadata.eq_body] at h
   obtain ⟨i, hi, h⟩ := body_bind_lift_ok h
   obtain ⟨iter, hiter, h⟩ := body_bind_lift_ok h

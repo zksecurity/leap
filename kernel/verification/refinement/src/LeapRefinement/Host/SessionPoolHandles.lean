@@ -684,8 +684,8 @@ private theorem check_queued_closure_balanced (c : parse.Input.check_queued_with
     exact ⟨p₁, hq1, hst1⟩
 
 private theorem guarded_check_queued_balanced (self : parse.Input) (f : parse.Input.check_queued_with_order.closure) :
-    HandlesBalanced (Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L042_0 self f) := by
-  unfold Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L042_0
+    HandlesBalanced (Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L043_0 self f) := by
+  unfold Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L043_0
   exact HandlesBalanced.bind (check_queued_closure_balanced f _) fun _ => HandlesBalanced.lift _
 
 theorem check_queued_with_order_balanced (self : parse.Input) (store_budget : Usize × Usize) (use_ns_lex : Bool) :

@@ -375,12 +375,12 @@ private theorem auxIdxEq_pub_container_peel (P : Pred) (b : BlockDecl) (syn : Bl
         ((P.E.get e.η).block.indices e.sort).pi (.sort (P.E.get e.η).block.level) typ) := by
   intro e p
   have hauxLay := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 a
-  obtain ⟨rc, hrcMem, hrcName, np_c, ni_c, cs_c, rec_c, refl_c, nst_c, all_c, res_c, idx_c,
+  obtain ⟨rc, hrcMem, hrcName, np_c, ni_c, cs_c, rec_c, nst_c, all_c, res_c, idx_c, imp_c, isK_c, hasProj_c, hasEta_c, large_c,
     hrcKind, _, fDExpr, rDExpr, peeled, copied, hfDExpr, hrDExpr, hpeelC, hcopyC, hpeelF⟩ := hauxLay
   have hrcRow := P.denotes.reads rc hrcMem
   obtain ⟨rcCoord, hndC, ty₀, u₀, hrcCoord, hrcRd, _, hrcTy, hrcDenote, _, hrcFormer, _, _, _⟩ := hrcRow
-  obtain ⟨ι', η', s', dec', hrcEq, _, hnpC, hniC, _, _, _, _, _, hEqLvl, _⟩ :=
-    hrcFormer np_c ni_c cs_c rec_c refl_c nst_c all_c res_c idx_c hrcKind
+  obtain ⟨ι', η', s', dec', hrcEq, _, hnpC, hniC, _, _, _, _, _, _, _, _, _, _, _, _, hEqLvl, _⟩ :=
+    hrcFormer np_c ni_c cs_c rec_c nst_c all_c res_c idx_c imp_c isK_c hasProj_c hasEta_c large_c hrcKind
   subst hrcEq
   have hentRd := bev.reads.2.2.2.2.2.1 a
   obtain ⟨hcoordEnt, _, _⟩ := hentRd

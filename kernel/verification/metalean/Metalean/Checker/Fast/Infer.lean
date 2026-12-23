@@ -849,13 +849,20 @@ def inferCore (env : FastEnv F ℓ) (G : FCtx) :
   | .ind pos s ls ps is => inferCoreInd env G pos s ls ps is
   | .ctor pos s c ls ps fds recFds => inferCoreCtor env G pos s c ls ps fds recFds
   | .recr pos s ls l ps ms mins is maj => inferCoreRecr env G pos s ls l ps ms mins is maj
-  | .quot pos l α r => do
-    let ⟨hα⟩ ← checkTyped env G α (.sort l)
-    let ⟨hr⟩ ← checkTyped env G r (FExpr.relType α)
-    pure ⟨.sort l, fun {_ _ _ _ _} hS (.quot hη hl hαd hrd) =>
-      have ⟨_, hα'D, hα'T⟩ := hα.at hS hαd (.sort hl) ⟨_, .sortDF⟩
-      have ⟨_, hr'D, hr'T⟩ := hr.at hS hrd hα'D.relType ⟨_, Quot.relType_congr hα'T⟩
-      ⟨_, _, .quot hη hl hα'D hr'D, .sort hl, .quotDF hα'T hr'T⟩⟩
+  | .quot pos l α r =>
+    match hfe : F[pos]? with
+    | some (.quot _ qr) => do
+      let ⟨hα⟩ ← checkTyped env G α (.sort l)
+      let ⟨hr⟩ ← checkTyped env G r (FExpr.relType α)
+      pure ⟨.sort (l.quotLevel qr), fun {_ _ _ _ _} hS (.quot hη hl hαd hrd) => by
+        have ⟨_, hpos, _⟩ := FEnv.Denotes.quot (E := ⟨_, _⟩) hfe hS.env
+        cases hpos.symm.trans hη
+        have ⟨_, hα'D, hα'T⟩ := hα.at hS hαd (.sort hl) ⟨_, .sortDF⟩
+        have ⟨_, hr'D, hr'T⟩ := hr.at hS hrd hα'D.relType ⟨_, Quot.relType_congr hα'T⟩
+        cases qr with
+        | legacy => exact ⟨_, _, .quot hη hl hα'D hr'D, .sort hl, .quotDF hα'T hr'T⟩
+        | raised => exact ⟨_, _, .quot hη hl hα'D hr'D, .sort (.max (.succ .zero) hl), .quotDF hα'T hr'T⟩⟩
+    | _ => throw (.reject .shape)
   | .quotMk pos l α r a => do
     let ⟨hα⟩ ← checkTyped env G α (.sort l)
     let ⟨hr⟩ ← checkTyped env G r (FExpr.relType α)
@@ -867,7 +874,7 @@ def inferCore (env : FastEnv F ℓ) (G : FCtx) :
       ⟨_, _, .quotMk hη hl hα'D hr'D ha'D, .quot hη hl hα'D hr'D, .quotMkDF hα'T hr'T ha'T⟩⟩
   | .quotLift pos l₁ l₂ α r β f h a =>
     match hfe : F[pos]? with
-    | some (.quot eqPos) => do
+    | some (.quot eqPos _) => do
       let ⟨hα⟩ ← checkTyped env G α (.sort l₁)
       let ⟨hr⟩ ← checkTyped env G r (FExpr.relType α)
       let ⟨hβ⟩ ← checkTyped env G β (.sort l₂)
@@ -1094,8 +1101,15 @@ def inferOnlyCore (env : FastEnv F ℓ) (G : FCtx) :
       exact ⟨_, (hms'' s').motiveResult his' his'' hmajd,
         (ht.trans (.ofDefEq hres)).conv he⟩⟩
   | .quot pos l α r =>
-    pure ⟨.sort l, fun {_ _ _ _ _ _} _ (.quot _ hl _ _) he =>
-      ⟨_, .sort hl, he.quot_inv.conv he⟩⟩
+    match hfe : F[pos]? with
+    | some (.quot _ qr) =>
+      pure ⟨.sort (l.quotLevel qr), fun {_ _ _ _ _ _} hS (.quot hη hl _ _) he => by
+        have ⟨_, hpos, _⟩ := FEnv.Denotes.quot (E := ⟨_, _⟩) hfe hS.env
+        cases hpos.symm.trans hη
+        cases qr with
+        | legacy => exact ⟨_, .sort hl, he.quot_inv.conv he⟩
+        | raised => exact ⟨_, .sort (.max (.succ .zero) hl), he.quot_inv.conv he⟩⟩
+    | _ => throw (.reject .shape)
   | .quotMk pos l α r a =>
     pure ⟨.quot pos l α r, fun {_ _ _ _ _ _} _ (.quotMk hη hl hαd hrd _) he =>
       ⟨_, .quot hη hl hαd hrd, he.quotMk_inv.conv he⟩⟩

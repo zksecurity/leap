@@ -248,8 +248,8 @@ noncomputable def extendConstAux (P : Pred) {before : List Entry} (hP : P.rows =
                 fun s c => let ⟨n, hn⟩ := hctors s c; ⟨n, hext.coord_mono n _ hn⟩,
                 fun s => let ⟨n, hn⟩ := hrecrs s; ⟨n, hext.coord_mono n _ hn⟩⟩
           | quot =>
-            obtain ⟨n, hn⟩ := P.denotes.bound .quot η₀
-            exact ⟨n, hext.coord_mono n _ hn⟩
+            obtain ⟨hrule, n, hn⟩ := P.denotes.bound (.quot _) η₀
+            exact ⟨hrule, n, hext.coord_mono n _ hn⟩
       reads := by
         intro r' hr'
         rcases List.mem_append.mp hr' with h1 | h2
@@ -281,8 +281,7 @@ noncomputable def extendConstAux (P : Pred) {before : List Entry} (hP : P.rows =
           refine ⟨fun h => ?_, fun h => ?_, fun h => ?_, fun h => ?_⟩ <;>
             (simp only [ρ', Roles.snocConst, hne, ↓reduceIte, Option.map_eq_some_iff] at h;
              obtain ⟨rc₀, hrc₀, hmap⟩ := h;
-             cases rc₀ <;> simp [RoleCoord.map, Head.map] at hmap;
-             subst hmap)
+             cases rc₀ <;> simp only [RoleCoord.map, Head.map] at hmap <;> cases hmap)
           · exact hq.1 hrc₀
           · obtain ⟨fam, eqName, hk, hfam⟩ := hq.2.1 hrc₀
             exact ⟨fam, eqName, hk, hext.coord_mono fam _ hfam⟩
@@ -309,12 +308,11 @@ noncomputable def extendConstAux (P : Pred) {before : List Entry} (hP : P.rows =
           have hneQ : r'.name ≠ sig.name := fun heq => hnotMem (heq ▸ List.mem_map_of_mem h1)
           simp only [ρ', Roles.snocConst, hneQ, ↓reduceIte, Option.map_eq_some_iff] at hcoQ
           obtain ⟨rcQ₀, hrcQ₀, hmapQ⟩ := hcoQ
-          cases rcQ₀ <;> simp [RoleCoord.map, Head.map] at hmapQ
-          subst hmapQ
+          obtain rfl := roleCoord_map_step_inj (rc₂ := .quotTy ηQ₀) hmapQ
           have hcoEq₀ := P.denotes.quotEq r' h1 fam eqName _ hk' hrcQ₀
           have hcoEq₁ := hext.coord_mono eqName _ hcoEq₀
           simp only [Env.get]
-          cases hget : P.E.get _ with
+          cases hget : P.E.get ηQ₀ with
           | quot η' =>
             simp only [hget, Metalean.Entry.eqHead] at hcoEq₁
             simpa [RoleCoord.map, Env.Prefix.sigs, Metalean.Entry.map, Metalean.Entry.eqHead, Head.map] using hcoEq₁
@@ -471,7 +469,7 @@ theorem rowReadsT_new_axiom (P : Pred) {sig : Signature} {hfresh : P.ρ.coord si
           (ls := lsFun) (l := ev.u{lsFun})
           (by simpa [Metalean.Entry.constType, Metalean.Entry.map, Env.get, Expr.wkClosed, entry] using hinst))
   · intro _ _ hk; cases hk
-  · intro _ _ _ _ _ _ _ _ _ hk; cases hk
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ hk; cases hk
   · intro _ _ _ hk; cases hk
   · intro _ _ _ _ _ _ _ hk; cases hk
   · intro _ _ _ hk; cases hk
@@ -505,7 +503,7 @@ theorem rowReadsT_new_opaque (P : Pred) {sig : Signature} {vTree : Term} {isThm 
           (ls := lsFun) (l := ev.u{lsFun})
           (by simpa [Metalean.Entry.constType, Metalean.Entry.map, Env.get, Expr.wkClosed, entry] using hinst))
   · intro _ _ hk; cases hk
-  · intro _ _ _ _ _ _ _ _ _ hk; cases hk
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ hk; cases hk
   · intro _ _ _ hk; cases hk
   · intro _ _ _ _ _ _ _ hk; cases hk
   · intro _ _ _ hk; cases hk
@@ -561,7 +559,7 @@ theorem rowReadsT_new_def (P : Pred) {sig : Signature} {vTree : Term} {hints : H
         (ls := lsFun) (u := ev.u{lsFun})
         (by simpa [Metalean.Entry.constType, Metalean.Entry.map, Env.get, Expr.wkClosed, entry] using hinstTy)
         (by simpa [Metalean.Entry.constType, Metalean.Entry.defValue, Metalean.Entry.map, Env.get, Expr.wkClosed, entry] using hinstV))
-  · intro _ _ _ _ _ _ _ _ _ hk; cases hk
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ hk; cases hk
   · intro _ _ _ hk; cases hk
   · intro _ _ _ _ _ _ _ hk; cases hk
   · intro _ _ _ hk; cases hk

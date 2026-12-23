@@ -5,7 +5,7 @@ public import LeapRefinement.Image.DecodeAgrees
 /-!
 # The flat writer's stream
 
-`flat::writer::Writer` streams a base into any sink with `Write` and `Seek`: 728 zero bytes for
+`flat::writer::Writer` streams a base into any sink with `Write` and `Seek`: 760 zero bytes for
 the header, then the sections in order, each padded to eight bytes, then the header over the
 zeros. It touches the sink only through the trait dictionaries.
 
@@ -126,20 +126,20 @@ def lenOf (done : List (List U8)) (cur : List U8) (i : Nat) : Nat :=
   (if h : i < done.length then done[i].length else if i = done.length then cur.length else 0) % 2 ^ 64
 
 /-- The zero bytes reserved for the header. -/
-def zeroHeader : List U8 := (Array.to_slice (Array.repeat 728#usize 0#u8)).val
+def zeroHeader : List U8 := (Array.to_slice (Array.repeat 760#usize 0#u8)).val
 
-theorem zeroHeader_length : zeroHeader.length = 728 := by
-  rw [zeroHeader, Array.val_to_slice, (Array.repeat 728#usize 0#u8).property]
+theorem zeroHeader_length : zeroHeader.length = 760 := by
+  rw [zeroHeader, Array.val_to_slice, (Array.repeat 760#usize 0#u8).property]
   rfl
 
 /-- The state of a writer whose sections `done` have ended and whose open section holds `cur`. -/
 structure WriterAt {W : Type} (abs : W → FileSink) (x : Kernel.flat.writer.Writer W)
     (done : List (List U8)) (cur : List U8) : Prop where
   current : x.current.val = done.length + 1
-  le : done.length ≤ 20
-  closed : done.length = 20 → cur = []
-  file : abs x.w = ⟨zeroHeader ++ writerBody done cur, 728 + (writerBody done cur).length⟩
-  lens : ∀ i, i < 20 → (x.lens.val.getD i 0#u64).val = lenOf done cur i
+  le : done.length ≤ 21
+  closed : done.length = 21 → cur = []
+  file : abs x.w = ⟨zeroHeader ++ writerBody done cur, 760 + (writerBody done cur).length⟩
+  lens : ∀ i, i < 21 → (x.lens.val.getD i 0#u64).val = lenOf done cur i
   integral : ∀ i (h : i < done.length), (done[i].length % 2 ^ 64) % widths.getD i 0 = 0
 
 theorem put_nil (f : FileSink) : f.put [] = f := by simp [FileSink.put]
@@ -208,7 +208,7 @@ theorem writer_new {W : Type} {wi : Kernel.core.io.write.Write W} {si : Kernel.c
   have hnil : (abs w).bytes = [] := List.eq_nil_of_length_eq_zero hlen
   have hrep : ∀ {α : Type} (n : Usize) (a : α), (Array.repeat n a).val = List.replicate n.val a :=
     fun n a => Array.repeat_val n a
-  have h728 : (728#usize : Usize).val = 728 := rfl
+  have h760 : (760#usize : Usize).val = 760 := rfl
   refine ⟨rfl, by simp, by simp, ?_, ?_, fun i h => by simp at h⟩
   · have e2 : abs w2 = ⟨[], 0⟩ := by
       rw [hw2, hw1]
@@ -216,15 +216,15 @@ theorem writer_new {W : Type} {wi : Kernel.core.io.write.Write W} {si : Kernel.c
       simp only [hA] at hnil
       subst hnil
       rfl
-    have hsv : (Array.to_slice (Array.repeat 728#usize 0#u8)).val = zeroHeader := by rw [zeroHeader]
+    have hsv : (Array.to_slice (Array.repeat 760#usize 0#u8)).val = zeroHeader := by rw [zeroHeader]
     have hb : writerBody List.nil List.nil = List.nil := rfl
     rw [hw3, e2, put_end rfl, hsv, hb, List.nil_append, List.append_nil, Nat.zero_add,
       zeroHeader_length]
     rfl
   · intro i hi
-    have h20 : (20#usize : Usize).val = 20 := rfl
-    change ((Array.repeat 20#usize 0#u64).val.getD i 0#u64).val = lenOf List.nil List.nil i
-    rw [hrep, h20, List.getD_eq_getElem?_getD, List.getElem?_replicate]
+    have h21 : (21#usize : Usize).val = 21 := rfl
+    change ((Array.repeat 21#usize 0#u64).val.getD i 0#u64).val = lenOf List.nil List.nil i
+    rw [hrep, h21, List.getD_eq_getElem?_getD, List.getElem?_replicate]
     unfold lenOf
     simp [hi]
 
@@ -271,10 +271,10 @@ theorem wadd_one {c : Usize} {n : Nat} (hc : c.val = n) (hn : n + 1 < 2 ^ 32) :
   have : (1#usize : Usize).val = 1 := rfl
   rw [this, Nat.mod_eq_of_lt (by have := usize_big; omega)]
 
-theorem widths_pos (i : Nat) (hi : i < 20) : 0 < widths.getD i 0 := by
+theorem widths_pos (i : Nat) (hi : i < 21) : 0 < widths.getD i 0 := by
   revert i; decide
 
-theorem widths_le (i : Nat) (hi : i < 20) : widths.getD i 0 ≤ 32 := by
+theorem widths_le (i : Nat) (hi : i < 21) : widths.getD i 0 ≤ 32 := by
   revert i; decide
 
 theorem lenOf_close (done : List (List U8)) (cur : List U8) (i : Nat) :
@@ -294,7 +294,7 @@ theorem slice_replicate {α : Type} (a : α) (n k : Nat) (h : k ≤ n) :
 theorem writer_end_section {W : Type} {wi : Kernel.core.io.write.Write W}
     {si : Kernel.core.io.seek.Seek W} {abs : W → FileSink} (hs : SinkFollows wi si abs)
     {x x' : Kernel.flat.writer.Writer W} {done : List (List U8)} {cur : List U8}
-    (hx : WriterAt abs x done cur) (hlt : done.length < 20)
+    (hx : WriterAt abs x done cur) (hlt : done.length < 21)
     (h : Kernel.flat.writer.Writer.end_section wi si x = Result.ok (.Ok (), x')) :
     WriterAt abs x' (done ++ [cur]) List.nil := by
   have hc := hx.current
@@ -398,7 +398,7 @@ theorem openAt_step {done : List (List U8)} {cur : List U8} {id : Nat} (h : done
 
 theorem writer_put_loop {W : Type} {wi : Kernel.core.io.write.Write W}
     {si : Kernel.core.io.seek.Seek W} {abs : W → FileSink} (hs : SinkFollows wi si abs) (id : Usize)
-    (hid : id.val ≤ 20) :
+    (hid : id.val ≤ 21) :
     ∀ (k : Nat) (x : Kernel.flat.writer.Writer W) s (done : List (List U8)) (cur : List U8),
       id.val - x.current.val = k → WriterAt abs x done cur → done.length + 1 ≤ id.val →
       Kernel.flat.writer.Writer.put_loop wi si x id = Result.ok s →
@@ -454,7 +454,7 @@ theorem writer_put {W : Type} {wi : Kernel.core.io.write.Write W}
     {x x' : Kernel.flat.writer.Writer W} {done : List (List U8)} {cur : List U8} {id : Usize}
     {bytes : Slice U8} (hx : WriterAt abs x done cur)
     (h : Kernel.flat.writer.Writer.put wi si x id bytes = Result.ok (.Ok (), x')) :
-    done.length + 1 ≤ id.val ∧ id.val ≤ 20 ∧
+    done.length + 1 ≤ id.val ∧ id.val ≤ 21 ∧
       WriterAt abs x' (openAt done cur id.val).1 ((openAt done cur id.val).2 ++ bytes.val) := by
   have hc := hx.current
   unfold Kernel.flat.writer.Writer.put at h
@@ -471,7 +471,7 @@ theorem writer_put {W : Type} {wi : Kernel.core.io.write.Write W}
     exact absurd h fail_ne_ok
   rename_i hle
   have hge' : done.length + 1 ≤ id.val := by have : x.current.val ≤ id.val := hge; omega
-  have hle' : id.val ≤ 20 := by have : id.val ≤ (Kernel.flat.SECTIONS).val := hle; simpa [Kernel.flat.SECTIONS] using this
+  have hle' : id.val ≤ 21 := by have : id.val ≤ (Kernel.flat.SECTIONS).val := hle; simpa [Kernel.flat.SECTIONS] using this
   refine ⟨hge', hle', ?_⟩
   obtain ⟨sm, hsm, h⟩ := bind_eq_ok h
   have hloop := writer_put_loop hs id hle' _ x sm done cur rfl hx hge' hsm
@@ -505,8 +505,8 @@ theorem writer_put {W : Type} {wi : Kernel.core.io.write.Write W}
   subst hx'
   have ht := hs.write_all _ _ _ cw
   rw [hy.file, put_end (by rw [List.length_append, zeroHeader_length])] at ht
-  have hclosed : done'.length ≠ 20 := by omega
-  refine ⟨hyc, hy.le, fun h20 => absurd h20 hclosed, ?_, ?_, hy.integral⟩
+  have hclosed : done'.length ≠ 21 := by omega
+  refine ⟨hyc, hy.le, fun h21 => absurd h21 hclosed, ?_, ?_, hy.integral⟩
   · change abs t = _
     rw [ht]
     simp [writerBody, List.append_assoc, Nat.add_assoc]
@@ -521,7 +521,7 @@ theorem writer_put {W : Type} {wi : Kernel.core.io.write.Write W}
     rw [hav, Array.set_val_eq, List.getD_eq_getElem?_getD, List.getElem?_set, lenOf_append]
     by_cases hii : i = done'.length
     · subst hii
-      have h20 : y.lens.val.length = 20 := y.lens.property
+      have h21 : y.lens.val.length = 21 := y.lens.property
       have hl : done'.length < y.lens.val.length := by omega
       simp only [hi, ↓reduceIte, hl, Option.getD_some]
       rw [u64_wadd, UScalar.wrapping_add_val_eq, holdv, UScalar.cast_val_eq, UScalar.size_def,
@@ -567,7 +567,7 @@ theorem writer_u32s {W : Type} {wi : Kernel.core.io.write.Write W}
     {x x' : Kernel.flat.writer.Writer W} {done : List (List U8)} {cur : List U8} {id : Usize}
     {words : Slice U32} (hx : WriterAt abs x done cur)
     (h : Kernel.flat.writer.Writer.u32s wi si x id words = Result.ok (.Ok (), x')) :
-    done.length + 1 ≤ id.val ∧ id.val ≤ 20 ∧
+    done.length + 1 ≤ id.val ∧ id.val ≤ 21 ∧
       WriterAt abs x' (openAt done cur id.val).1 ((openAt done cur id.val).2 ++ leBytes32 words.val) := by
   unfold Kernel.flat.writer.Writer.u32s at h
   obtain ⟨sb, hsb, h⟩ := bind_eq_ok h
@@ -579,7 +579,7 @@ theorem writer_u64s {W : Type} {wi : Kernel.core.io.write.Write W}
     {x x' : Kernel.flat.writer.Writer W} {done : List (List U8)} {cur : List U8} {id : Usize}
     {words : Slice U64} (hx : WriterAt abs x done cur)
     (h : Kernel.flat.writer.Writer.u64s wi si x id words = Result.ok (.Ok (), x')) :
-    done.length + 1 ≤ id.val ∧ id.val ≤ 20 ∧
+    done.length + 1 ≤ id.val ∧ id.val ≤ 21 ∧
       WriterAt abs x' (openAt done cur id.val).1 ((openAt done cur id.val).2 ++ leBytes64 words.val) := by
   unfold Kernel.flat.writer.Writer.u64s at h
   obtain ⟨sb, hsb, h⟩ := bind_eq_ok h
@@ -695,28 +695,28 @@ theorem usize_max_big : 2 ^ 32 - 1 ≤ UScalar.max UScalarTy.Usize := by
 
 theorem enum_next_nil (cnt : Usize) :
     core.iter.adapters.enumerate.IteratorEnumerate.next
-      (Kernel.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator U64 20#usize)
-      ⟨(⟨[]⟩ : core.array.iter.IntoIter U64 20#usize), cnt⟩ = Result.ok (none, ⟨⟨[]⟩, cnt⟩) := by
+      (Kernel.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator U64 21#usize)
+      ⟨(⟨[]⟩ : core.array.iter.IntoIter U64 21#usize), cnt⟩ = Result.ok (none, ⟨⟨[]⟩, cnt⟩) := by
   unfold core.iter.adapters.enumerate.IteratorEnumerate.next
-  rw [show (Kernel.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator U64 20#usize).next ⟨[]⟩ =
+  rw [show (Kernel.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator U64 21#usize).next ⟨[]⟩ =
     Result.ok (none, ⟨[]⟩) from rfl, Std.bind_ok]
   rfl
 
 theorem enum_next_cons (x : U64) (xs : List U64) (cnt : Usize) :
     core.iter.adapters.enumerate.IteratorEnumerate.next
-      (Kernel.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator U64 20#usize)
-      ⟨(⟨x :: xs⟩ : core.array.iter.IntoIter U64 20#usize), cnt⟩ =
+      (Kernel.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator U64 21#usize)
+      ⟨(⟨x :: xs⟩ : core.array.iter.IntoIter U64 21#usize), cnt⟩ =
       (do let c ← cnt + 1#usize; Result.ok (some (cnt, x), ⟨⟨xs⟩, c⟩)) := by
   unfold core.iter.adapters.enumerate.IteratorEnumerate.next
-  rw [show (Kernel.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator U64 20#usize).next ⟨x :: xs⟩ =
+  rw [show (Kernel.core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator U64 21#usize).next ⟨x :: xs⟩ =
     Result.ok (some x, ⟨xs⟩) from rfl, Std.bind_ok]
   rfl
 
 theorem finish_entries_loop :
     ∀ (l : List U64) (cnt : Usize) (hd r : alloc.vec.Vec U8) (off : U64),
-      cnt.val + l.length ≤ 20 →
+      cnt.val + l.length ≤ 21 →
       Kernel.flat.writer.Writer.finish_loop0_loop1
-        ⟨(⟨l⟩ : core.array.iter.IntoIter U64 20#usize), cnt⟩ hd off = Result.ok r →
+        ⟨(⟨l⟩ : core.array.iter.IntoIter U64 21#usize), cnt⟩ hd off = Result.ok r →
       r.val = hd.val ++ leBytes64 (dirWords l cnt.val off) := by
   intro l
   induction l with
@@ -728,7 +728,7 @@ theorem finish_entries_loop :
   | cons x xs ih =>
     intro cnt hd r off hlen h
     rw [Kernel.flat.writer.Writer.finish_loop0_loop1.eq_def, enum_next_cons] at h
-    have hcnt : cnt.val < 20 := by simp at hlen; omega
+    have hcnt : cnt.val < 21 := by simp at hlen; omega
     obtain ⟨⟨o, it1⟩, hn, h⟩ := bind_eq_ok h
     obtain ⟨c, hc, hn⟩ := bind_eq_ok hn
     have hcv := add_val (by have := usize_max_big; rw [show (1#usize : Usize).val = 1 from rfl]; omega) hc
@@ -770,14 +770,14 @@ def secLens (secs : List (List U8)) : List U64 := secs.map fun s => u64of s.leng
 source, the declaration count, the section count and the end, then the directory. -/
 def headerBytes (fp : U64) (source : U64 × U64) (count : U64) (lens : List U64) : List U8 :=
   Kernel.flat.MAGIC.val ++ (core.num.U64.to_le_bytes Kernel.flat.VERSION).val ++ Kernel.flat.HASH.val ++
-    leBytes64 [fp, source.1, source.2, count, u64of 20, lens.foldl alignStep (u64of 728)] ++
-    leBytes64 (dirWords lens 0 (u64of 728))
+    leBytes64 [fp, source.1, source.2, count, u64of 21, lens.foldl alignStep (u64of 760)] ++
+    leBytes64 (dirWords lens 0 (u64of 760))
 
 theorem lens_list {W : Type} {abs : W → FileSink} {x : Kernel.flat.writer.Writer W}
-    {secs : List (List U8)} (hx : WriterAt abs x secs List.nil) (h20 : secs.length = 20) :
+    {secs : List (List U8)} (hx : WriterAt abs x secs List.nil) (h21 : secs.length = 21) :
     x.lens.val = secLens secs := by
-  have hl : x.lens.val.length = 20 := x.lens.property
-  apply List.ext_getElem (by simp [secLens, hl, h20])
+  have hl : x.lens.val.length = 21 := x.lens.property
+  apply List.ext_getElem (by simp [secLens, hl, h21])
   intro i h1 h2
   apply u64_ext
   have := hx.lens i (by omega)
@@ -800,7 +800,7 @@ theorem dirWords_length : ∀ (l : List U64) (i : Nat) (off : U64), (dirWords l 
     ring
 
 theorem headerBytes_length (fp : U64) (source : U64 × U64) (count : U64) (lens : List U64)
-    (h : lens.length = 20) : (headerBytes fp source count lens).length = 728 := by
+    (h : lens.length = 21) : (headerBytes fp source count lens).length = 760 := by
   simp only [headerBytes, List.length_append, leBytes64_length, dirWords_length, h,
     Kernel.flat.MAGIC.property, Kernel.flat.HASH.property, (core.num.U64.to_le_bytes _).property]
   rfl
@@ -921,13 +921,13 @@ theorem dirWords_get : ∀ (lens : List U64) (i0 : Nat) (o : U64) (i : Nat), i <
 
 
 /-- Where section `i` starts in a finished stream. -/
-def natOff (secs : List (List U8)) (i : Nat) : Nat := 728 + ((secs.take i).map padTo8).flatten.length
+def natOff (secs : List (List U8)) (i : Nat) : Nat := 760 + ((secs.take i).map padTo8).flatten.length
 
 theorem padTo8_length (s : List U8) : (padTo8 s).length = alignUp8 s.length := by
   simp only [padTo8, List.length_append, List.length_replicate, alignUp8, alignDown8]
   omega
 
-theorem natOff_zero (secs : List (List U8)) : natOff secs 0 = 728 := by simp [natOff]
+theorem natOff_zero (secs : List (List U8)) : natOff secs 0 = 760 := by simp [natOff]
 
 theorem natOff_succ (secs : List (List U8)) (i : Nat) (h : i < secs.length) :
     natOff secs (i + 1) = natOff secs i + alignUp8 secs[i].length := by
@@ -962,9 +962,9 @@ theorem natOff_mod8 (secs : List (List U8)) (i : Nat) : natOff secs i % 8 = 0 :=
       rw [List.take_of_length_le (by omega : secs.length ≤ i)] at ih
       exact ih
 
-theorem natOff_all (secs : List (List U8)) (h : secs.length = 20) :
-    natOff secs 20 = 728 + (writerBody secs List.nil).length := by
-  simp [natOff, writerBody, List.take_of_length_le (by omega : secs.length ≤ 20)]
+theorem natOff_all (secs : List (List U8)) (h : secs.length = 21) :
+    natOff secs 21 = 760 + (writerBody secs List.nil).length := by
+  simp [natOff, writerBody, List.take_of_length_le (by omega : secs.length ≤ 21)]
 
 theorem alignStep_val {o len : U64} (h : o.val + len.val + 7 < 2 ^ 64) :
     (alignStep o len).val = alignUp8 (o.val + len.val) := by
@@ -973,8 +973,8 @@ theorem alignStep_val {o len : U64} (h : o.val + len.val + 7 < 2 ^ 64) :
   rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
   rfl
 
-theorem offAt_val (secs : List (List U8)) (h20 : secs.length = 20) (hb : natOff secs 20 < 2 ^ 64) :
-    ∀ i, i ≤ 20 → (offAt (secLens secs) (u64of 728) i).val = natOff secs i := by
+theorem offAt_val (secs : List (List U8)) (h21 : secs.length = 21) (hb : natOff secs 21 < 2 ^ 64) :
+    ∀ i, i ≤ 21 → (offAt (secLens secs) (u64of 760) i).val = natOff secs i := by
   intro i
   induction i with
   | zero => intro _; simp [offAt, u64of_val, natOff_zero]
@@ -982,16 +982,16 @@ theorem offAt_val (secs : List (List U8)) (h20 : secs.length = 20) (hb : natOff 
     intro hi
     have hlt : i < secs.length := by omega
     have hi' := ih (by omega)
-    have hle := natOff_mono secs (show i + 1 ≤ 20 by omega)
+    have hle := natOff_mono secs (show i + 1 ≤ 21 by omega)
     rw [natOff_succ secs i hlt] at hle ⊢
     have hlen : (u64of secs[i].length).val = secs[i].length := by
       rw [u64of_val, Nat.mod_eq_of_lt]; simp only [alignUp8, alignDown8] at hle; omega
-    have e : offAt (secLens secs) (u64of 728) (i + 1) = alignStep (offAt (secLens secs) (u64of 728) i) (u64of secs[i].length) := by
+    have e : offAt (secLens secs) (u64of 760) (i + 1) = alignStep (offAt (secLens secs) (u64of 760) i) (u64of secs[i].length) := by
       simp only [offAt, secLens]
       rw [List.take_add_one, List.getElem?_map, List.getElem?_eq_getElem hlt]
       simp [List.foldl_append]
-    have h8 := natOff_mod8 secs 20
-    have hbd : (offAt (secLens secs) (u64of 728) i).val + (u64of secs[i].length).val + 7 < 2 ^ 64 := by
+    have h8 := natOff_mod8 secs 21
+    have hbd : (offAt (secLens secs) (u64of 760) i).val + (u64of secs[i].length).val + 7 < 2 ^ 64 := by
       rw [hi', hlen]; simp only [alignUp8, alignDown8] at hle; omega
     rw [e, alignStep_val hbd, hi', hlen]
     have := natOff_mod8 secs i
@@ -1002,12 +1002,12 @@ theorem offAt_val (secs : List (List U8)) (h20 : secs.length = 20) (hb : natOff 
 theorem writer_finish_header {W : Type} {wi : Kernel.core.io.write.Write W}
     {si : Kernel.core.io.seek.Seek W} {abs : W → FileSink} (hs : SinkFollows wi si abs)
     {x : Kernel.flat.writer.Writer W} {secs : List (List U8)} (hx : WriterAt abs x secs List.nil)
-    (h20 : secs.length = 20) {count : Usize} {source : U64 × U64} {w : W}
+    (h21 : secs.length = 21) {count : Usize} {source : U64 × U64} {w : W}
     {fp : U64} (hfp : _root_.flat.fingerprint = Result.ok fp)
     (h : Kernel.flat.writer.Writer.finish_loop0 wi si x count source = Result.ok (.Ok w)) :
     abs w = ⟨headerBytes fp source (u64of count.val) (secLens secs) ++
-      writerBody secs List.nil, ((secLens secs).foldl alignStep (u64of 728)).val⟩ ∧
-      natOff secs 20 ≤ Isize.max.toNat := by
+      writerBody secs List.nil, ((secLens secs).foldl alignStep (u64of 760)).val⟩ ∧
+      natOff secs 21 ≤ Isize.max.toNat := by
   rw [Kernel.flat.writer.Writer.finish_loop0.eq_def] at h
   have hc := hx.current
   have hnot : ¬ x.current ≤ Kernel.flat.SECTIONS := by
@@ -1021,13 +1021,13 @@ theorem writer_finish_header {W : Type} {wi : Kernel.core.io.write.Write W}
   obtain ⟨hpv, ht0⟩ := hs.stream_position _ _ _ c0
   rw [hx.file] at hpv
   simp only at hpv
-  have hval : val.val = natOff secs 20 := by rw [hpv, natOff_all secs h20]
+  have hval : val.val = natOff secs 21 := by rw [hpv, natOff_all secs h21]
   simp only [lift, Std.bind_ok] at h
   split at h
   · obtain ⟨_, -, h⟩ := bind_eq_ok h
     exact absurd h ok_err_ne_ok_ok
   rename_i hle
-  have hmax : natOff secs 20 ≤ Isize.max.toNat := by
+  have hmax : natOff secs 21 ≤ Isize.max.toNat := by
     rw [← hval]
     have hle' : ¬ val.val > (IScalar.hcast UScalarTy.U64 core.num.Isize.MAX).val := by
       simpa [UScalar.lt_equiv] using hle
@@ -1036,20 +1036,20 @@ theorem writer_finish_header {W : Type} {wi : Kernel.core.io.write.Write W}
       rcases System.Platform.numBits_eq with hn | hn <;>
         simp [core.num.Isize.MAX, Isize.max, Isize.numBits, hn, UScalarTy.U64_numBits_eq]
     omega
-  have hb : natOff secs 20 < 2 ^ 64 := by rw [← hval]; exact val.hBounds
-  have hev : val = (secLens secs).foldl alignStep (u64of 728) := by
+  have hb : natOff secs 21 < 2 ^ 64 := by rw [← hval]; exact val.hBounds
+  have hev : val = (secLens secs).foldl alignStep (u64of 760) := by
     apply u64_ext
-    have := offAt_val secs h20 hb 20 (Nat.le_refl _)
-    simp only [offAt, List.take_of_length_le (show (secLens secs).length ≤ 20 by simp [secLens, h20])] at this
+    have := offAt_val secs h21 hb 21 (Nat.le_refl _)
+    simp only [offAt, List.take_of_length_le (show (secLens secs).length ≤ 21 by simp [secLens, h21])] at this
     rw [this, hval]
   obtain ⟨i, hi, h⟩ := bind_eq_ok h
-  have hiv : i = u64of 728 := by
+  have hiv : i = u64of 760 := by
     obtain ⟨i', hi', p⟩ := spec_eq_ok header_spec
     rw [hi] at hi'; cases Result.ok_injective hi'
     apply u64_ext; rw [p, u64of_val]; rfl
   subst hiv
   simp only [hi, Std.bind_ok, Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter] at h
-  have hlens := lens_list hx h20
+  have hlens := lens_list hx h21
   obtain ⟨h1, hh1, h⟩ := bind_eq_ok h
   obtain ⟨h2, hh2, h⟩ := bind_eq_ok h
   obtain ⟨h3, hh3, h⟩ := bind_eq_ok h
@@ -1068,10 +1068,10 @@ theorem writer_finish_header {W : Type} {wi : Kernel.core.io.write.Write W}
   have e3 := extend_val hh3
   have e4 := finish_words_loop _ _ _ hh4
   rw [Array.make_val] at e4
-  have e5 := finish_entries_loop _ _ _ _ _ (by rw [hlens]; simp [secLens, h20]) hh5
+  have e5 := finish_entries_loop _ _ _ _ _ (by rw [hlens]; simp [secLens, h21]) hh5
   have hcnt : UScalar.cast UScalarTy.U64 count = u64of count.val := by
     apply u64_ext; rw [UScalar.cast_val_eq, u64of_val]; rfl
-  have hsec : UScalar.cast UScalarTy.U64 Kernel.flat.SECTIONS = u64of 20 := by
+  have hsec : UScalar.cast UScalarTy.U64 Kernel.flat.SECTIONS = u64of 21 := by
     apply u64_ext; rw [UScalar.cast_val_eq, u64of_val]; simp [Kernel.flat.SECTIONS]
   have hH : h5.val = headerBytes fpb source (u64of count.val) (secLens secs) := by
     rw [e5, e4, e3, e2, e1, hev, hcnt, hsec, hlens]
@@ -1079,7 +1079,7 @@ theorem writer_finish_header {W : Type} {wi : Kernel.core.io.write.Write W}
       List.append_assoc]
     rfl
   have hHl := headerBytes_length fpb source (u64of count.val) (secLens secs)
-    (by simp [secLens, h20])
+    (by simp [secLens, h21])
   obtain ⟨⟨r, t⟩, c1, h⟩ := bind_eq_ok h
   rcases r with n0 | e0 <;> simp only [uncurry_apply_pair] at h
   swap; · exact absurd h ok_err_ne_ok_ok
@@ -1110,39 +1110,38 @@ theorem writer_finish_header {W : Type} {wi : Kernel.core.io.write.Write W}
     put_at_zero (by rw [hHl, zeroHeader_length]) hne, ← p3, hev]
 
 
-/-- The sections a finished writer holds: the ended ones, the open one, and empty ones up to
-twenty. -/
-def closedSecs (done : List (List U8)) (cur : List U8) : List (List U8) := (openAt done cur 21).1
+/-- The sections a finished writer holds: the ended ones, the open one, and empty ones up to the section count. -/
+def closedSecs (done : List (List U8)) (cur : List U8) : List (List U8) := (openAt done cur 22).1
 
 theorem writer_finish {W : Type} {wi : Kernel.core.io.write.Write W}
     {si : Kernel.core.io.seek.Seek W} {abs : W → FileSink} (hs : SinkFollows wi si abs)
     {count : Usize} {source : U64 × U64} {fp : U64} (hfp : _root_.flat.fingerprint = Result.ok fp) :
     ∀ (k : Nat) (x : Kernel.flat.writer.Writer W) (done : List (List U8)) (cur : List U8) (w : W),
-      21 - x.current.val = k → WriterAt abs x done cur →
+      22 - x.current.val = k → WriterAt abs x done cur →
       Kernel.flat.writer.Writer.finish_loop0 wi si x count source = Result.ok (.Ok w) →
       abs w = ⟨headerBytes fp source (u64of count.val) (secLens (closedSecs done cur)) ++
         writerBody (closedSecs done cur) List.nil,
-        ((secLens (closedSecs done cur)).foldl alignStep (u64of 728)).val⟩ ∧
-      (closedSecs done cur).length = 20 ∧
+        ((secLens (closedSecs done cur)).foldl alignStep (u64of 760)).val⟩ ∧
+      (closedSecs done cur).length = 21 ∧
       (∀ i (h : i < (closedSecs done cur).length),
         ((closedSecs done cur)[i].length % 2 ^ 64) % widths.getD i 0 = 0) ∧
-      natOff (closedSecs done cur) 20 ≤ Isize.max.toNat := by
+      natOff (closedSecs done cur) 21 ≤ Isize.max.toNat := by
   intro k
   induction k with
   | zero =>
     intro x done cur w hk hx h
     have hc := hx.current
-    have h20 : done.length = 20 := by have := hx.le; omega
-    have hcur := hx.closed h20
+    have h21 : done.length = 21 := by have := hx.le; omega
+    have hcur := hx.closed h21
     subst hcur
     unfold closedSecs
     rw [openAt_le (by omega)]
-    obtain ⟨hw, hm⟩ := writer_finish_header hs hx h20 hfp h
-    exact ⟨hw, h20, hx.integral, hm⟩
+    obtain ⟨hw, hm⟩ := writer_finish_header hs hx h21 hfp h
+    exact ⟨hw, h21, hx.integral, hm⟩
   | succ k ih =>
     intro x done cur w hk hx h
     have hc := hx.current
-    have hlt : done.length < 20 := by omega
+    have hlt : done.length < 21 := by omega
     rw [Kernel.flat.writer.Writer.finish_loop0.eq_def] at h
     have hle : x.current ≤ Kernel.flat.SECTIONS := by
       change x.current.val ≤ (Kernel.flat.SECTIONS).val
@@ -1156,8 +1155,7 @@ theorem writer_finish {W : Type} {wi : Kernel.core.io.write.Write W}
     unfold closedSecs at this ⊢
     rwa [openAt_step (by omega)] at this
 
-/-- What a finished writer leaves on its sink: the header and the padded sections, twenty of
-them, each of whole records. -/
+/-- What a finished writer leaves on its sink: the header and the padded sections, each of whole records. -/
 theorem writer_finish_ok {W : Type} {wi : Kernel.core.io.write.Write W}
     {si : Kernel.core.io.seek.Seek W} {abs : W → FileSink} (hs : SinkFollows wi si abs)
     {count : Usize} {source : U64 × U64} {x : Kernel.flat.writer.Writer W} {done : List (List U8)}
@@ -1166,11 +1164,11 @@ theorem writer_finish_ok {W : Type} {wi : Kernel.core.io.write.Write W}
     (h : Kernel.flat.writer.Writer.finish wi si x count source = Result.ok (.Ok w)) :
     abs w = ⟨headerBytes fp source (u64of count.val) (secLens (closedSecs done cur)) ++
         writerBody (closedSecs done cur) List.nil,
-        ((secLens (closedSecs done cur)).foldl alignStep (u64of 728)).val⟩ ∧
-      (closedSecs done cur).length = 20 ∧
+        ((secLens (closedSecs done cur)).foldl alignStep (u64of 760)).val⟩ ∧
+      (closedSecs done cur).length = 21 ∧
       (∀ i (h : i < (closedSecs done cur).length),
         ((closedSecs done cur)[i].length % 2 ^ 64) % widths.getD i 0 = 0) ∧
-      natOff (closedSecs done cur) 20 ≤ Isize.max.toNat :=
+      natOff (closedSecs done cur) 21 ≤ Isize.max.toNat :=
   writer_finish hs hfp _ x done cur w rfl hx h
 
 /-- The stream a finished writer leaves: the header, then the padded sections. -/
@@ -1180,7 +1178,7 @@ def streamOf (fp : U64) (source : U64 × U64) (count : U64) (secs : List (List U
 /-- The header before its directory. -/
 def headerFront (fp : U64) (source : U64 × U64) (count : U64) (lens : List U64) : List U8 :=
   Kernel.flat.MAGIC.val ++ (core.num.U64.to_le_bytes Kernel.flat.VERSION).val ++ Kernel.flat.HASH.val ++
-    leBytes64 [fp, source.1, source.2, count, u64of 20, lens.foldl alignStep (u64of 728)]
+    leBytes64 [fp, source.1, source.2, count, u64of 21, lens.foldl alignStep (u64of 760)]
 
 theorem headerFront_length (fp : U64) (source : U64 × U64) (count : U64) (lens : List U64) :
     (headerFront fp source count lens).length = 88 := by
@@ -1190,23 +1188,23 @@ theorem headerFront_length (fp : U64) (source : U64 × U64) (count : U64) (lens 
 
 theorem streamOf_eq (fp : U64) (source : U64 × U64) (count : U64) (secs : List (List U8)) :
     streamOf fp source count secs = headerFront fp source count (secLens secs) ++
-      leBytes64 (dirWords (secLens secs) 0 (u64of 728)) ++ writerBody secs List.nil := by
+      leBytes64 (dirWords (secLens secs) 0 (u64of 760)) ++ writerBody secs List.nil := by
   simp [streamOf, headerBytes, headerFront, List.append_assoc]
 
 theorem streamOf_length (fp : U64) (source : U64 × U64) (count : U64) (secs : List (List U8))
-    (h20 : secs.length = 20) : (streamOf fp source count secs).length = natOff secs 20 := by
-  rw [natOff_all secs h20, streamOf, List.length_append, headerBytes_length _ _ _ _ (by simp [secLens, h20])]
+    (h21 : secs.length = 21) : (streamOf fp source count secs).length = natOff secs 21 := by
+  rw [natOff_all secs h21, streamOf, List.length_append, headerBytes_length _ _ _ _ (by simp [secLens, h21])]
 
 /-- The directory word `k` of entry `i`, read back. -/
 theorem entry_word (fp : U64) (source : U64 × U64) (count : U64) (secs : List (List U8))
-    (h20 : secs.length = 20) (hmax : (streamOf fp source count secs).length ≤ Usize.max)
-    (i k : Nat) (hi : i < 20) (hk : k < 4) (w : U64)
-    (hw : (dirWords (secLens secs) 0 (u64of 728))[4 * i + k]? = some w) :
+    (h21 : secs.length = 21) (hmax : (streamOf fp source count secs).length ≤ Usize.max)
+    (i k : Nat) (hi : i < 21) (hk : k < 4) (w : U64)
+    (hw : (dirWords (secLens secs) 0 (u64of 760))[4 * i + k]? = some w) :
     leNat (bytesOfL (streamOf fp source count secs)) (88 + 32 * i + 8 * k) 8 = some w.val := by
-  have hj : 4 * i + k < (dirWords (secLens secs) 0 (u64of 728)).length := by
-    rw [dirWords_length]; simp [secLens, h20]; omega
+  have hj : 4 * i + k < (dirWords (secLens secs) 0 (u64of 760)).length := by
+    rw [dirWords_length]; simp [secLens, h21]; omega
   have := word_in (headerFront fp source count (secLens secs)) (writerBody secs List.nil)
-    (dirWords (secLens secs) 0 (u64of 728)) (4 * i + k) hj (by rw [← streamOf_eq]; exact hmax)
+    (dirWords (secLens secs) 0 (u64of 760)) (4 * i + k) hj (by rw [← streamOf_eq]; exact hmax)
   rw [← streamOf_eq, headerFront_length] at this
   rw [show 88 + 32 * i + 8 * k = 88 + 8 * (4 * i + k) by ring, this]
   rw [List.getElem?_eq_getElem hj] at hw
@@ -1217,26 +1215,26 @@ theorem usize_max_lt : Usize.max < 2 ^ 64 := by
   rcases System.Platform.numBits_eq with h | h <;> simp [Usize.max, Usize.numBits, h]
 
 theorem readEntry_stream (f : ImageFormat) (fp : U64) (source : U64 × U64) (count : U64)
-    (secs : List (List U8)) (h20 : secs.length = 20)
-    (hint : ∀ i (h : i < 20), secs[i].length % widths.getD i 0 = 0)
+    (secs : List (List U8)) (h21 : secs.length = 21)
+    (hint : ∀ i (h : i < 21), secs[i].length % widths.getD i 0 = 0)
     (hsz : (streamOf fp source count secs).length ≤ f.isizeMax) (hiu : f.isizeMax ≤ Usize.max)
-    (huu : f.isizeMax ≤ f.usizeMax) (i : Nat) (hi : i < 20) :
+    (huu : f.isizeMax ≤ f.usizeMax) (i : Nat) (hi : i < 21) :
     readEntry f (bytesOfL (streamOf fp source count secs)) i (natOff secs i) (88 + 32 * i) =
       .ok ((secs[i].length / widths.getD i 0, natOff secs i, natOff secs (i + 1)), 88 + 32 * (i + 1)) := by
   have hmax : (streamOf fp source count secs).length ≤ Usize.max := Nat.le_trans hsz hiu
-  have hlen := streamOf_length fp source count secs h20
-  have hb : natOff secs 20 < 2 ^ 64 := by have := usize_max_lt; omega
+  have hlen := streamOf_length fp source count secs h21
+  have hb : natOff secs 21 < 2 ^ 64 := by have := usize_max_lt; omega
   have hsi : i < secs.length := by omega
-  obtain ⟨h1, h2, h3, h4⟩ := dirWords_get (secLens secs) 0 (u64of 728) i (by simp [secLens, h20]; omega)
-  have w1 := entry_word fp source count secs h20 hmax i 0 hi (by decide) _ h1
-  have w2 := entry_word fp source count secs h20 hmax i 1 hi (by decide) _ h2
-  have w3 := entry_word fp source count secs h20 hmax i 2 hi (by decide) _ h3
-  have w4 := entry_word fp source count secs h20 hmax i 3 hi (by decide) _ h4
+  obtain ⟨h1, h2, h3, h4⟩ := dirWords_get (secLens secs) 0 (u64of 760) i (by simp [secLens, h21]; omega)
+  have w1 := entry_word fp source count secs h21 hmax i 0 hi (by decide) _ h1
+  have w2 := entry_word fp source count secs h21 hmax i 1 hi (by decide) _ h2
+  have w3 := entry_word fp source count secs h21 hmax i 2 hi (by decide) _ h3
+  have w4 := entry_word fp source count secs h21 hmax i 3 hi (by decide) _ h4
   have hW := widths_pos i hi
   have hWl := widths_le i hi
-  have hle := natOff_mono secs (show i + 1 ≤ 20 by omega)
+  have hle := natOff_mono secs (show i + 1 ≤ 21 by omega)
   rw [natOff_succ secs i hsi] at hle
-  have hsec : secs[i].length ≤ natOff secs 20 := by simp only [alignUp8, alignDown8] at hle; omega
+  have hsec : secs[i].length ≤ natOff secs 21 := by simp only [alignUp8, alignDown8] at hle; omega
   have v1 : (u64of (0 + i + 1)).val = i + 1 := by
     rw [u64of_val, Nat.zero_add]; exact Nat.mod_eq_of_lt (show i + 1 < 2 ^ 64 by omega)
   have v2 : (u64of (widths.getD (0 + i) 0)).val = widths.getD i 0 := by
@@ -1247,7 +1245,7 @@ theorem readEntry_stream (f : ImageFormat) (fp : U64) (source : U64 × U64) (cou
     exact Nat.mod_eq_of_lt (by omega)
   have v3 : (u64of ((secLens secs)[i]!.val / widths.getD (0 + i) 0)).val = secs[i].length / widths.getD i 0 := by
     rw [u64of_val, hli, Nat.zero_add]; exact Nat.mod_eq_of_lt (by have := Nat.div_le_self secs[i].length (widths.getD i 0); omega)
-  have v4 := offAt_val secs h20 hb i (by omega)
+  have v4 := offAt_val secs h21 hb i (by omega)
   rw [v1] at w1; rw [v2] at w2; rw [v3] at w3; rw [v4] at w4
   simp only [Nat.mul_zero, Nat.add_zero, Nat.mul_one] at w1 w2 w3 w4
   have hdiv : secs[i].length / widths.getD i 0 * widths.getD i 0 = secs[i].length :=
@@ -1256,7 +1254,7 @@ theorem readEntry_stream (f : ImageFormat) (fp : U64) (source : U64 × U64) (cou
   rw [show 88 + 32 * i + 8 * 2 = 88 + 32 * i + 8 + 8 by ring] at w3
   rw [show 88 + 32 * i + 8 * 3 = 88 + 32 * i + 8 + 8 + 8 by ring] at w4
   have h8 := natOff_mod8 secs i
-  have h8' := natOff_mod8 secs 20
+  have h8' := natOff_mod8 secs 21
   have hnext : alignDown8 (natOff secs i + secs[i].length + 7) = natOff secs i + alignUp8 secs[i].length := by
     simp only [alignUp8, alignDown8]; omega
   simp only [readEntry, readWord, w1, w2, w3, w4, except_ok_bind, hdiv,
@@ -1270,25 +1268,25 @@ theorem readEntry_stream (f : ImageFormat) (fp : U64) (source : U64 × U64) (cou
 
 
 theorem readEntries_stream (f : ImageFormat) (fp : U64) (source : U64 × U64) (count : U64)
-    (secs : List (List U8)) (h20 : secs.length = 20)
-    (hint : ∀ i (h : i < 20), secs[i].length % widths.getD i 0 = 0)
+    (secs : List (List U8)) (h21 : secs.length = 21)
+    (hint : ∀ i (h : i < 21), secs[i].length % widths.getD i 0 = 0)
     (hsz : (streamOf fp source count secs).length ≤ f.isizeMax) (hiu : f.isizeMax ≤ Usize.max)
     (huu : f.isizeMax ≤ f.usizeMax) :
-    ∀ m k, k + m = 20 →
+    ∀ m k, k + m = 21 →
       readEntries f (bytesOfL (streamOf fp source count secs)) m k (natOff secs k) (88 + 32 * k) =
         .ok ((List.range m).map (fun j => (secs.getD (k + j) List.nil).length / widths.getD (k + j) 0),
-          (List.range m).map (fun j => natOff secs (k + j)), natOff secs 20) := by
+          (List.range m).map (fun j => natOff secs (k + j)), natOff secs 21) := by
   intro m
   induction m with
   | zero =>
     intro k hk
-    have : k = 20 := by omega
+    have : k = 21 := by omega
     subst this
     simp [readEntries]
   | succ m ih =>
     intro k hk
     simp only [readEntries]
-    rw [readEntry_stream f fp source count secs h20 hint hsz hiu huu k (by omega), except_ok_bind]
+    rw [readEntry_stream f fp source count secs h21 hint hsz hiu huu k (by omega), except_ok_bind]
     dsimp only
     rw [ih (k + 1) (by omega), except_ok_bind]
     simp only [List.range_succ_eq_map, List.map_cons, List.map_map, Nat.add_zero]
@@ -1312,8 +1310,8 @@ theorem bytes_in (pre X post : List U8) (hmax : (pre ++ X ++ post).length ≤ Us
 /-- The directory of a finished stream: its declaration count, each section's record count and
 offset. -/
 def streamDir (count : Nat) (secs : List (List U8)) : Directory :=
-  ⟨count, (List.range 20).map (fun j => (secs.getD j List.nil).length / widths.getD j 0),
-    (List.range 20).map (natOff secs)⟩
+  ⟨count, (List.range 21).map (fun j => (secs.getD j List.nil).length / widths.getD j 0),
+    (List.range 21).map (natOff secs)⟩
 
 /-- The checks `Image::load` makes after the directory: the count relations, the hint directory
 and the table capacities. -/
@@ -1326,7 +1324,7 @@ def DirChecks (d : Directory) (b : ByteArray) : Prop :=
     capacityOK (d.countOf DISPLAY_TABLE) (d.countOf NAMES) = true
 
 theorem loadDirectory_stream (fp : U64) (source : U64 × U64) (count : Usize) (secs : List (List U8))
-    (h20 : secs.length = 20) (hint : ∀ i (h : i < 20), secs[i].length % widths.getD i 0 = 0)
+    (h21 : secs.length = 21) (hint : ∀ i (h : i < 21), secs[i].length % widths.getD i 0 = 0)
     (hsz : (streamOf fp source (u64of count.val) secs).length ≤ Isize.max.toNat)
     (hchk : DirChecks (streamDir count.val secs)
       (bytesOfL (streamOf fp source (u64of count.val) secs))) :
@@ -1335,14 +1333,14 @@ theorem loadDirectory_stream (fp : U64) (source : U64 × U64) (count : Usize) (s
       .ok (streamDir count.val secs) := by
   set c64 := u64of count.val
   set S := streamOf fp source c64 secs with hSdef
-  set six : List U64 := [fp, source.1, source.2, c64, u64of 20, (secLens secs).foldl alignStep (u64of 728)]
-  set dir := dirWords (secLens secs) 0 (u64of 728)
+  set six : List U64 := [fp, source.1, source.2, c64, u64of 21, (secLens secs).foldl alignStep (u64of 760)]
+  set dir := dirWords (secLens secs) 0 (u64of 760)
   set body := writerBody secs List.nil
   have hiu : Isize.max.toNat ≤ Usize.max := by
     rcases System.Platform.numBits_eq with h | h <;> simp [Isize.max, Usize.max, Isize.numBits, Usize.numBits, h]
   have hmax : S.length ≤ Usize.max := Nat.le_trans hsz hiu
-  have hlen := streamOf_length fp source c64 secs h20
-  have hb : natOff secs 20 < 2 ^ 64 := by rw [← hlen]; exact Nat.lt_of_le_of_lt hmax usize_max_lt
+  have hlen := streamOf_length fp source c64 secs h21
+  have hb : natOff secs 21 < 2 ^ 64 := by rw [← hlen]; exact Nat.lt_of_le_of_lt hmax usize_max_lt
   have hS : S = Kernel.flat.MAGIC.val ++ (core.num.U64.to_le_bytes Kernel.flat.VERSION).val ++
       Kernel.flat.HASH.val ++ leBytes64 six ++ (leBytes64 dir ++ body) := by
     simp [hSdef, streamOf, headerBytes, List.append_assoc, six, dir, body]
@@ -1378,20 +1376,20 @@ theorem loadDirectory_stream (fp : U64) (source : U64 × U64) (count : Usize) (s
   have e3 := rw6 3 (by decide)
   have e4 := rw6 4 (by decide)
   have e5 := rw6 5 (by decide)
-  have hentries := readEntries_stream (formatOf source fp) fp source c64 secs h20 hint hsz hiu
-    (show Isize.max.toNat ≤ Usize.max from hiu) 20 0 rfl
+  have hentries := readEntries_stream (formatOf source fp) fp source c64 secs h21 hint hsz hiu
+    (show Isize.max.toNat ≤ Usize.max from hiu) 21 0 rfl
   simp only [Nat.zero_add, Nat.mul_zero, Nat.add_zero, natOff_zero] at hentries
-  have v5 : ((secLens secs).foldl alignStep (u64of 728)).val = natOff secs 20 := by
-    have := offAt_val secs h20 hb 20 (Nat.le_refl _)
-    simp only [offAt, List.take_of_length_le (show (secLens secs).length ≤ 20 by simp [secLens, h20])] at this
+  have v5 : ((secLens secs).foldl alignStep (u64of 760)).val = natOff secs 21 := by
+    have := offAt_val secs h21 hb 21 (Nat.le_refl _)
+    simp only [offAt, List.take_of_length_le (show (secLens secs).length ≤ 21 by simp [secLens, h21])] at this
     exact this
   have vc : c64.val = count.val := by
     rw [u64of_val]
     exact Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le count.hBounds (Nat.pow_le_pow_right (by decide)
       (by rcases System.Platform.numBits_eq with h | h <;> simp [UScalarTy.numBits, h])))
-  have v20 : (u64of 20).val = 20 := by rw [u64of_val]; rfl
+  have v21 : (u64of 21).val = 21 := by rw [u64of_val]; rfl
   simp only [six, List.getElem_cons_zero, List.getElem_cons_succ] at e0 e1 e2 e3 e4 e5
-  rw [v5] at e5; rw [vc] at e3; rw [v20] at e4
+  rw [v5] at e5; rw [vc] at e3; rw [v21] at e4
   simp only [Nat.mul_zero, Nat.add_zero, Nat.mul_one] at e0 e1 e2 e3 e4 e5
   unfold loadDirectory readBytes readWord
   simp only [r1, r2, r3, e0, e1, e2, e3, e4, e5, except_ok_bind]
@@ -1399,12 +1397,12 @@ theorem loadDirectory_stream (fp : U64) (source : U64 × U64) (count : Usize) (s
     have := count.hBounds
     simp only [Usize.max]
     rcases System.Platform.numBits_eq with h | h <;> simp [UScalarTy.numBits, Usize.numBits, h] at this ⊢ <;> omega
-  have hsz' : (bytesOfL S).size = natOff secs 20 := by rw [bytesOfL_size]; exact hlen
-  change readEntries _ (bytesOfL S) 20 0 728 88 = _ at hentries
+  have hsz' : (bytesOfL S).size = natOff secs 21 := by rw [bytesOfL_size]; exact hlen
+  change readEntries _ (bytesOfL S) 21 0 760 88 = _ at hentries
   simp only [formatOf] at hentries
   have hpos : 0 + 8 + 8 + 24 + 8 + 8 + 8 + 8 + 8 + 8 = 88 := rfl
-  simp only [ne_eq, not_true_eq_false, ↓reduceIte, formatOf, hsz', show sectionCount = 20 from rfl,
-    show headerLen = 728 from rfl, hpos, hentries, except_ok_bind, gt_iff_lt, not_lt.mpr hcu]
+  simp only [ne_eq, not_true_eq_false, ↓reduceIte, formatOf, hsz', show sectionCount = 21 from rfl,
+    show headerLen = 760 from rfl, hpos, hentries, except_ok_bind, gt_iff_lt, not_lt.mpr hcu]
   obtain ⟨c1, c2, c3, c4, c5, c6⟩ := hchk
   simp only [streamDir] at c1 c2 c3 c4 c5 c6
   simp only [c1, c2, c3, c4, c5, c6, not_true_eq_false, or_false, ↓reduceIte]
@@ -1423,24 +1421,24 @@ theorem writer_stream_loads {W : Type} {wi : Kernel.core.io.write.Write W}
     (abs w).bytes = streamOf fp source (u64of count.val) (closedSecs done cur) ∧
       loadDirectory (formatOf source fp) (bytesOfL (abs w).bytes) =
         .ok (streamDir count.val (closedSecs done cur)) := by
-  obtain ⟨hw, h20, hint, hm⟩ := writer_finish_ok hs hx hfp h
+  obtain ⟨hw, h21, hint, hm⟩ := writer_finish_ok hs hx hfp h
   have hb : (abs w).bytes = streamOf fp source (u64of count.val) (closedSecs done cur) := by
     rw [hw]; rfl
   refine ⟨hb, ?_⟩
   rw [hb] at hchk ⊢
-  have hlen := streamOf_length fp source (u64of count.val) _ h20
+  have hlen := streamOf_length fp source (u64of count.val) _ h21
   have hsz : (streamOf fp source (u64of count.val) (closedSecs done cur)).length ≤ Isize.max.toNat := by
     rw [hlen]; exact hm
-  have hlt : ∀ i (hi : i < 20), ((closedSecs done cur)[i]'(by omega)).length < 2 ^ 64 := by
+  have hlt : ∀ i (hi : i < 21), ((closedSecs done cur)[i]'(by omega)).length < 2 ^ 64 := by
     intro i hi
-    have hle := natOff_mono (closedSecs done cur) (show i + 1 ≤ 20 by omega)
+    have hle := natOff_mono (closedSecs done cur) (show i + 1 ≤ 21 by omega)
     rw [natOff_succ _ i (by omega)] at hle
     have hiu : Isize.max.toNat < 2 ^ 64 := by
       rcases System.Platform.numBits_eq with h | h <;> simp [Isize.max, Isize.numBits, h]
     simp only [alignUp8, alignDown8] at hle
     rw [← hlen] at hle
     omega
-  apply loadDirectory_stream fp source count _ h20 _ hsz hchk
+  apply loadDirectory_stream fp source count _ h21 _ hsz hchk
   intro i hi
   have := hint i (by omega)
   rwa [Nat.mod_eq_of_lt (hlt i hi)] at this

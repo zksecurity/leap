@@ -255,6 +255,7 @@ fn expected_type(ck: &mut Checker<'_>, name: &str, u: Level) -> Result<Expr> {
             }
         }
         "Quot.sound" => {
+            let w = ck.en.t.level(Univ::Max(one, u));
             let a = ck.local(sort_u, None, None);
             let x = ck.local(a, None, None);
             let y = ck.local(a, None, None);
@@ -267,7 +268,7 @@ fn expected_type(ck: &mut Checker<'_>, name: &str, u: Level) -> Result<Expr> {
             let mk = ck.named_const("Quot.mk", &[u])?;
             let qx = ck.en.t.apps(mk, &[a, relation, x]);
             let qy = ck.en.t.apps(mk, &[a, relation, y]);
-            let eq = ck.named_const("Eq", &[u])?;
+            let eq = ck.named_const("Eq", &[w])?;
             let eq = ck.en.t.apps(eq, &[q, qx, qy]);
             ck.bind(&[a, relation, x, y, h], eq, false)
         }

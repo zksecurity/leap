@@ -29,13 +29,17 @@ pub enum Kind {
         indices: usize,
         ctors: Vec<Name>,
         recursive: bool,
-        reflexive: bool,
         nested: usize,
         all: Vec<Name>,
         /// The level of the former's result sort, as its block's former check found it.
         result: Level,
         /// The level of the former's index sorts (their maximum, `0` without indices), as its block's former check found it.
         index: Level,
+        is_impredicative: bool,
+        is_k: bool,
+        has_projections: bool,
+        has_eta: bool,
+        has_large_elim: bool,
     },
     Constructor {
         induct: Name,
@@ -71,8 +75,12 @@ pub(crate) enum Identity {
         all: Vec<Name>,
         nested: usize,
         recursive: bool,
-        reflexive: bool,
         unsafe_: bool,
+        is_impredicative: bool,
+        is_k: bool,
+        has_projections: bool,
+        has_eta: bool,
+        has_large_elim: bool,
     },
     Constructor {
         induct: Name,
@@ -104,7 +112,7 @@ pub(crate) struct DeclMeta {
     /// 0=Opaque, 1=Definition, 2=Recursor, 3=Constructor, 4=Inductive,
     /// 5=QuotLift, 6=QuotInd, 7=QuotMk.
     pub(crate) class: u8,
-    /// bit 0: declared; bit 1: nonrec_structure; bits 2..4: hints kind (0=opaque, 1=regular, 2=abbrev).
+    /// bit 0: declared; bit 1 (mask 2): has_eta; bits 2..4: hints kind (0=opaque, 1=regular, 2=abbrev).
     pub(crate) flags: u8,
     pub(crate) height: u32,
 }
@@ -266,8 +274,8 @@ fn classify_decl_meta(kind: &Kind) -> (u8, u8, u32) {
         },
         Kind::Recursor { .. } => (2, 1, 0),
         Kind::Constructor { .. } => (3, 1, 0),
-        Kind::Inductive { indices, ctors, recursive, .. } => {
-            if *indices == 0 && !*recursive && ctors.len() == 1 {
+        Kind::Inductive { has_eta, .. } => {
+            if *has_eta {
                 (4, 1 | 2, 0)
             } else {
                 (4, 1, 0)
@@ -803,6 +811,19 @@ impl Environment {
     /// The names of the rows written since [`Environment::log_writes`], which stops noting them.
     pub(crate) fn take_writes(&mut self) -> Vec<Name> {
         self.written.take().expect("a write log")
+    }
+    /// Current length of the active write log, if any (`with_restored_decls`).
+    pub(crate) fn written_len(&self) -> Option<usize> {
+        match &self.written {
+            Some(written) => Some(written.len()),
+            None => None,
+        }
+    }
+    /// Restore the active write log to `len` entries (`with_restored_decls`).
+    pub(crate) fn truncate_writes(&mut self, len: Option<usize>) {
+        if let (Some(written), Some(n)) = (&mut self.written, len) {
+            written.truncate(n);
+        }
     }
     /// Release the ingest-only name interning table once no more names will be
     /// interned into this environment (used by one-shot CLI checking before workers start).

@@ -70,11 +70,11 @@ theorem native.bitwise_function_src {t : term.Terms} {env1 : env.Environment}
         | Const c _ =>
           dsimp only
           exact (body_lift_ok hrun).1
-        | Bound _ | Free _ | «Sort» _ | App _ _ | Lam _ _ | Pi _ _ | Let _ _ _ | Proj _ _ _ | Nat | Str =>
+        | Bound _ | Free _ | «Sort» _ | App _ _ | Lam _ _ | Pi _ _ | Let _ _ _ | Proj _ _ _ | Nat | Str | ByteArray =>
           exact (body_lift_ok hrun).1
-      | Bound _ | Free _ | «Sort» _ | Const _ _ | Lam _ _ | Pi _ _ | Let _ _ _ | Proj _ _ _ | Nat | Str =>
+      | Bound _ | Free _ | «Sort» _ | Const _ _ | Lam _ _ | Pi _ _ | Let _ _ _ | Proj _ _ _ | Nat | Str | ByteArray =>
         exact (body_lift_ok hrun).1
-    | Axiom | Opaque | Quot _ | Inductive _ _ _ _ _ _ _ _ _ | Constructor _ _ _ | Recursor _ _ _ _ _ _ _ =>
+    | Axiom | Opaque | Quot _ | Inductive _ _ _ _ _ _ _ _ _ _ _ _ _ | Constructor _ _ _ | Recursor _ _ _ _ _ _ _ =>
       exact (body_lift_ok hrun).1
 
 end Leap.Host.Transfer

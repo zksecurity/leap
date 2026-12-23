@@ -24,33 +24,34 @@ namespace Layered.Check
 /-- Where the block's types `names` may occur in a term under `d` binders: a maximal application of a
 block type to at most `np` arguments is the type applied to exactly the `np` parameters, as the
 bound variables of the outermost `np` binders, at the universe levels `levels`. -/
-inductive Uniform (names levels : List U32) (np : Nat) (natOK strOK : Prop) : Nat → RawTerm → Prop where
+inductive Uniform (names levels : List U32) (np : Nat) (natOK strOK bytesOK : Prop) : Nat → RawTerm → Prop where
   | hit {d : Nat} {e : RawTerm} {n : U32} {us : List U32} :
       (RawTerm.spine e).1 = .const n us → n ∈ names → (RawTerm.spine e).2.length = np →
       us = levels → np ≤ d →
       (∀ i, i < np → (RawTerm.spine e).2[i]? = some (.bound (d - 1 - i))) →
-      Uniform names levels np natOK strOK d e
-  | bound {d i : Nat} : Uniform names levels np natOK strOK d (.bound i)
-  | free {d : Nat} {v : U32} : Uniform names levels np natOK strOK d (.free v)
-  | sort {d : Nat} {l : U32} : Uniform names levels np natOK strOK d (.sort l)
+      Uniform names levels np natOK strOK bytesOK d e
+  | bound {d i : Nat} : Uniform names levels np natOK strOK bytesOK d (.bound i)
+  | free {d : Nat} {v : U32} : Uniform names levels np natOK strOK bytesOK d (.free v)
+  | sort {d : Nat} {l : U32} : Uniform names levels np natOK strOK bytesOK d (.sort l)
   | const {d : Nat} {n : U32} {us : List U32} : n ∉ names →
-      Uniform names levels np natOK strOK d (.const n us)
+      Uniform names levels np natOK strOK bytesOK d (.const n us)
   | app {d : Nat} {f a : RawTerm} :
       (∀ n us, (RawTerm.spine (.app f a)).1 = .const n us → n ∈ names →
         np < (RawTerm.spine (.app f a)).2.length) →
-      Uniform names levels np natOK strOK d f → Uniform names levels np natOK strOK d a →
-      Uniform names levels np natOK strOK d (.app f a)
-  | lam {d : Nat} {t b : RawTerm} : Uniform names levels np natOK strOK d t →
-      Uniform names levels np natOK strOK (d + 1) b → Uniform names levels np natOK strOK d (.lam t b)
-  | pi {d : Nat} {t b : RawTerm} : Uniform names levels np natOK strOK d t →
-      Uniform names levels np natOK strOK (d + 1) b → Uniform names levels np natOK strOK d (.pi t b)
-  | letE {d : Nat} {t v b : RawTerm} : Uniform names levels np natOK strOK d t →
-      Uniform names levels np natOK strOK d v → Uniform names levels np natOK strOK (d + 1) b →
-      Uniform names levels np natOK strOK d (.letE t v b)
-  | proj {d : Nat} {n i : U32} {s : RawTerm} : n ∉ names → Uniform names levels np natOK strOK d s →
-      Uniform names levels np natOK strOK d (.proj n i s)
-  | natLit {d k : Nat} : natOK → Uniform names levels np natOK strOK d (.natLit k)
-  | strLit {d : Nat} {s : String} : strOK → Uniform names levels np natOK strOK d (.strLit s)
+      Uniform names levels np natOK strOK bytesOK d f → Uniform names levels np natOK strOK bytesOK d a →
+      Uniform names levels np natOK strOK bytesOK d (.app f a)
+  | lam {d : Nat} {t b : RawTerm} : Uniform names levels np natOK strOK bytesOK d t →
+      Uniform names levels np natOK strOK bytesOK (d + 1) b → Uniform names levels np natOK strOK bytesOK d (.lam t b)
+  | pi {d : Nat} {t b : RawTerm} : Uniform names levels np natOK strOK bytesOK d t →
+      Uniform names levels np natOK strOK bytesOK (d + 1) b → Uniform names levels np natOK strOK bytesOK d (.pi t b)
+  | letE {d : Nat} {t v b : RawTerm} : Uniform names levels np natOK strOK bytesOK d t →
+      Uniform names levels np natOK strOK bytesOK d v → Uniform names levels np natOK strOK bytesOK (d + 1) b →
+      Uniform names levels np natOK strOK bytesOK d (.letE t v b)
+  | proj {d : Nat} {n i : U32} {s : RawTerm} : n ∉ names → Uniform names levels np natOK strOK bytesOK d s →
+      Uniform names levels np natOK strOK bytesOK d (.proj n i s)
+  | natLit {d k : Nat} : natOK → Uniform names levels np natOK strOK bytesOK d (.natLit k)
+  | strLit {d : Nat} {s : String} : strOK → Uniform names levels np natOK strOK bytesOK d (.strLit s)
+  | byteArrayLit {d : Nat} {s : List UInt8} : bytesOK → Uniform names levels np natOK strOK bytesOK d (.byteArrayLit s)
 
 /-! ### The seen set -/
 
@@ -148,7 +149,7 @@ private theorem uniform_loop_ok {t : term.Terms} {ev : env.Environment}
   obtain ⟨⟨o, it1⟩, hnext, h⟩ := bind_eq_ok h
   unfold core.iter.adapters.enumerate.IteratorEnumerate.next at hnext
   obtain ⟨⟨opt, iter'⟩, hn, hnext⟩ := bind_eq_ok hnext
-  change core.slice.iter.IteratorSliceIter.next it.iter = ok (opt, iter') at hn
+  change core.slice.iter.IteratorSliceIter.next it.iter = Result.ok (opt, iter') at hn
   unfold core.slice.iter.IteratorSliceIter.next at hn
   split at hn
   · rename_i hlt
@@ -157,7 +158,7 @@ private theorem uniform_loop_ok {t : term.Terms} {ev : env.Environment}
     obtain ⟨c1, hc1, hnext⟩ := bind_eq_ok hnext
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hnext)
     have hc1' : c1.val = it.count.val + 1 := by
-      have hadd : UScalar.add it.count 1#usize = ok c1 := hc1
+      have hadd : UScalar.add it.count 1#usize = Result.ok c1 := hc1
       unfold UScalar.add UScalar.tryMk UScalar.tryMkOpt at hadd
       split at hadd
       · cases Result.ok_injective hadd; rfl
@@ -288,12 +289,13 @@ private theorem uniform_head {t : term.Terms} {ev : env.Environment} {names leve
     (hw : TermStoreWF t.scope) (hnp : np.val < 2 ^ 32) (hargsOK : ArgsOK args)
     (hfargs : List.Forall₂ (RawTermDenotes (termCell t.scope)) (argsVal args) (RawTerm.spine raw).2)
     (hSpine : (RawTerm.spine raw).1 = root) (hfh : RawTermDenotes (termCell t.scope) f root)
-    (hcf : termCell t.scope f.val = some cell) (hnf : t.scope.view_node f = ok nf)
-    (hs1 : UniC.head t ev e names levels np depth seen1 f args t.scope nf = ok s1) :
+    (hcf : termCell t.scope f.val = some cell) (hnf : t.scope.view_node f = Result.ok nf)
+    (hs1 : UniC.head t ev e names levels np depth seen1 f args t.scope nf = Result.ok s1) :
     (∃ q, s1 = Sum.inr q ∧ q.2 = seen1 ∧ (q.1 = .Ok () →
       Uniform names.val levels.val np.val
-        (inductive.literal_has_occ ev (Array.to_slice term.NAT_LITERAL_NAMES) names = ok false)
-        (inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) names = ok false)
+        (inductive.literal_has_occ ev (Array.to_slice term.NAT_LITERAL_NAMES) names = Result.ok false)
+        (inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) names = Result.ok false)
+        (inductive.literal_has_occ ev (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES) names = Result.ok false)
         depth.val raw)) ∨
     (s1 = Sum.inl seen1 ∧ NotHit names.val np.val raw) := by
   have hView := view_node_cell hw.packed hw.extra hnf hcf
@@ -422,16 +424,19 @@ theorem uniform_sound {t : term.Terms} {ev : env.Environment}
       ∀ (raw : RawTerm) (S : List (U32 × U32)), RawTermDenotes (termCell t.scope) e raw →
       SeenOK (termCell t.scope) (Uniform names.val levels.val np.val
         (inductive.literal_has_occ ev (Array.to_slice term.NAT_LITERAL_NAMES) names = Result.ok false)
-        (inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) names = Result.ok false)) seen S →
+        (inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) names = Result.ok false)
+        (inductive.literal_has_occ ev (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES) names = Result.ok false)) seen S →
       (∀ k ∈ S, ∀ r, RawTermDenotes (termCell t.scope) k.1 r → sizeOf raw < sizeOf r) →
       depth.val ≤ (stackIds S).card →
       Uniform names.val levels.val np.val
         (inductive.literal_has_occ ev (Array.to_slice term.NAT_LITERAL_NAMES) names = Result.ok false)
         (inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) names = Result.ok false)
+        (inductive.literal_has_occ ev (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES) names = Result.ok false)
         depth.val raw ∧
       SeenOK (termCell t.scope) (Uniform names.val levels.val np.val
         (inductive.literal_has_occ ev (Array.to_slice term.NAT_LITERAL_NAMES) names = Result.ok false)
-        (inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) names = Result.ok false)) res.2 S := by
+        (inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) names = Result.ok false)
+        (inductive.literal_has_occ ev (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES) names = Result.ok false)) res.2 S := by
   partial_induct inductive.uniform
   intro loop ih e depth seen res h hres raw S hr hseen hS hdepth
   have hpushed := stackIds_push (d := depth) (stackId_absent hr hS)
@@ -448,8 +453,9 @@ theorem uniform_sound {t : term.Terms} {ev : env.Environment}
   split at h
   · rename_i hb
     have hnew : SeenOK (termCell t.scope) (Uniform names.val levels.val np.val
-        (inductive.literal_has_occ ev (Array.to_slice term.NAT_LITERAL_NAMES) names = ok false)
-        (inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) names = ok false))
+        (inductive.literal_has_occ ev (Array.to_slice term.NAT_LITERAL_NAMES) names = Result.ok false)
+        (inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) names = Result.ok false)
+        (inductive.literal_has_occ ev (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES) names = Result.ok false))
         seen1 ((e, depth) :: S) := seenOK_insert hseen hmem
     obtain ⟨⟨f, args⟩, hsp, h⟩ := bind_eq_ok h
     obtain ⟨hargsOK, hfh, hfargs⟩ := terms_spine_spec hw.packed hw.extra hr hsp
@@ -587,8 +593,9 @@ theorem uniform_sound {t : term.Terms} {ev : env.Environment}
       simp only at h
       cases Result.ok_injective h
       have hp : Uniform names.val levels.val np.val
-          (inductive.literal_has_occ ev (Array.to_slice term.NAT_LITERAL_NAMES) names = ok false)
-          (inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) names = ok false)
+          (inductive.literal_has_occ ev (Array.to_slice term.NAT_LITERAL_NAMES) names = Result.ok false)
+          (inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) names = Result.ok false)
+          (inductive.literal_has_occ ev (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES) names = Result.ok false)
           depth.val (.const n (UniverseArgs.toList us)) :=
         Uniform.const fun hn => by
           have := hnh n (UniverseArgs.toList us) (by simp [RawTerm.spine]) hn
@@ -663,7 +670,9 @@ theorem uniform_sound {t : term.Terms} {ev : env.Environment}
         cases Result.ok_injective h
         have hp := Uniform.natLit (d := depth.val) (k := m) (names := names.val) (levels := levels.val)
           (np := np.val) (strOK := inductive.literal_has_occ ev
-            (Array.to_slice term.STRING_LITERAL_NAMES) names = ok false) hb1
+            (Array.to_slice term.STRING_LITERAL_NAMES) names = Result.ok false)
+          (bytesOK := inductive.literal_has_occ ev
+            (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES) names = Result.ok false) hb1
         exact ⟨hp, seenOK_close hnew hr hp⟩
     | Str =>
       obtain ⟨k, hEq⟩ := hView
@@ -683,14 +692,39 @@ theorem uniform_sound {t : term.Terms} {ev : env.Environment}
         cases Result.ok_injective h
         have hp := Uniform.strLit (d := depth.val) (s := m) (names := names.val) (levels := levels.val)
           (np := np.val) (natOK := inductive.literal_has_occ ev
-            (Array.to_slice term.NAT_LITERAL_NAMES) names = ok false) hb1
+            (Array.to_slice term.NAT_LITERAL_NAMES) names = Result.ok false)
+          (bytesOK := inductive.literal_has_occ ev
+            (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES) names = Result.ok false) hb1
+        exact ⟨hp, seenOK_close hnew hr hp⟩
+    | ByteArray =>
+      obtain ⟨k, hEq⟩ := hView
+      have hce := hc.trans (congrArg some hEq)
+      have hraw : ∃ m, raw = .byteArrayLit m := ⟨_, raw_inv hce hr⟩
+      obtain ⟨m, rfl⟩ := hraw
+      dsimp only at hs2
+      obtain ⟨b1, hb1, hs2⟩ := bind_eq_ok hs2
+      cases b1 with
+      | true =>
+        simp only [↓reduceIte] at hs2
+        obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
+        cases Result.ok_injective hs2; cases Result.ok_injective h; cases hres
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte] at hs2
+        cases Result.ok_injective hs2
+        cases Result.ok_injective h
+        have hp := Uniform.byteArrayLit (d := depth.val) (s := m) (names := names.val) (levels := levels.val)
+          (np := np.val) (natOK := inductive.literal_has_occ ev
+            (Array.to_slice term.NAT_LITERAL_NAMES) names = Result.ok false)
+          (strOK := inductive.literal_has_occ ev
+            (Array.to_slice term.STRING_LITERAL_NAMES) names = Result.ok false) hb1
         exact ⟨hp, seenOK_close hnew hr hp⟩
   · rename_i hb
     cases Result.ok_injective h
     have hin := hbf (by simpa using hb)
     have hcert : Uniform names.val levels.val np.val
-        (inductive.literal_has_occ ev (Array.to_slice term.NAT_LITERAL_NAMES) names = ok false)
-        (inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) names = ok false)
+        (inductive.literal_has_occ ev (Array.to_slice term.NAT_LITERAL_NAMES) names = Result.ok false)
+        (inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) names = Result.ok false)
+        (inductive.literal_has_occ ev (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES) names = Result.ok false)
         depth.val raw := by
       rcases hseen _ hin with ⟨r, hr', hp⟩ | hS'
       · rw [RawTermDenotes.functional hr hr']; exact hp
@@ -709,6 +743,8 @@ private theorem check_ctor_params_loop_ok {ps names levels : Slice U32} {inp : p
         (inductive.literal_has_occ inp.env (Array.to_slice term.NAT_LITERAL_NAMES) names
           = Result.ok false)
         (inductive.literal_has_occ inp.env (Array.to_slice term.STRING_LITERAL_NAMES)
+          names = Result.ok false)
+        (inductive.literal_has_occ inp.env (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES)
           names = Result.ok false)) seen ([] : List _) →
       (∀ c ∈ iter.slice.val.drop iter.i, ∃ raw, RawTermDenotes (termCell inp.t.scope) c.d.ty raw) →
       ∀ c ∈ iter.slice.val.drop iter.i, c.d.unsafe_ = unsafe_ ∧ c.d.params.val = ps.val ∧ c.params = np ∧
@@ -717,6 +753,8 @@ private theorem check_ctor_params_loop_ok {ps names levels : Slice U32} {inp : p
             (inductive.literal_has_occ inp.env (Array.to_slice term.NAT_LITERAL_NAMES)
               names = Result.ok false)
             (inductive.literal_has_occ inp.env (Array.to_slice term.STRING_LITERAL_NAMES)
+              names = Result.ok false)
+            (inductive.literal_has_occ inp.env (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES)
               names = Result.ok false) 0 raw := by
   partial_induct inductive.check_ctor_params_loop
   intro loop ih iter seen r h hr hseen hdec c hc
@@ -756,6 +794,8 @@ private theorem check_ctor_params_loop_ok {ps names levels : Slice U32} {inp : p
           (inductive.literal_has_occ inp.env (Array.to_slice term.NAT_LITERAL_NAMES)
             names = Result.ok false)
           (inductive.literal_has_occ inp.env (Array.to_slice term.STRING_LITERAL_NAMES)
+            names = Result.ok false)
+          (inductive.literal_has_occ inp.env (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES)
             names = Result.ok false) 0 raw := fun raw hraw =>
       (uniform_sound hw hnp _ _ _ _ hu rfl raw ([] : List _) hraw hseen (fun _ hk => by cases hk) (by simp [stackIds])).1
     have hseen1 := fun raw hraw =>
@@ -771,6 +811,8 @@ private theorem check_ctor_params_loop_ok {ps names levels : Slice U32} {inp : p
           (inductive.literal_has_occ inp.env (Array.to_slice term.NAT_LITERAL_NAMES)
             names = Result.ok false)
           (inductive.literal_has_occ inp.env (Array.to_slice term.STRING_LITERAL_NAMES)
+            names = Result.ok false)
+          (inductive.literal_has_occ inp.env (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES)
             names = Result.ok false)) seen1 ([] : List _) := by
         obtain ⟨raw0, hraw0⟩ := hdec _ (by rw [hdrop]; exact .head _)
         exact hseen1 raw0 hraw0
@@ -793,6 +835,8 @@ theorem check_ctor_params_sound {inp : parse.Input} {ctors : Slice inductive.Cto
           (inductive.literal_has_occ inp.env (Array.to_slice term.NAT_LITERAL_NAMES)
             names = Result.ok false)
           (inductive.literal_has_occ inp.env (Array.to_slice term.STRING_LITERAL_NAMES)
+            names = Result.ok false)
+          (inductive.literal_has_occ inp.env (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES)
             names = Result.ok false) 0 raw := by
   unfold inductive.check_ctor_params at h
   obtain ⟨seen, hs, h⟩ := bind_eq_ok h
@@ -808,6 +852,8 @@ theorem check_ctor_params_sound {inp : parse.Input} {ctors : Slice inductive.Cto
       (inductive.literal_has_occ inp.env (Array.to_slice term.NAT_LITERAL_NAMES) names
         = Result.ok false)
       (inductive.literal_has_occ inp.env (Array.to_slice term.STRING_LITERAL_NAMES)
+        names = Result.ok false)
+      (inductive.literal_has_occ inp.env (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES)
         names = Result.ok false)) seen ([] : List _) := fun k hk => absurd hk (hnone k)
   intro c hc
   exact check_ctor_params_loop_ok hw hnp _ _ _ h rfl hempty (by simpa using hdec) c (by simpa using hc)

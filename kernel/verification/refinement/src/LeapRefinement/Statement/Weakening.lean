@@ -104,7 +104,7 @@ theorem ulevelDenotes_list_det {ps : List Name} (hnd : ps.Nodup) :
 equivalent substitutions.
 Proof idea: induction on `h1` generalizing `Γ, Ξ₂, sub₁, sub₂, e₂, T`; invert `h2`:
 - `bound`: `SubstEquiv` + `Defeq.retype`.
-- `sort`/`const`/`natLit`/`strLit`: `ULevel.Denotes.det` / `list_det` + determinism of `ρ.head`/`litN`/`litS`.
+- `sort`/`const`/`natLit`/`strLit`/`byteArrayLit`: `ULevel.Denotes.det` / `list_det` + determinism of `ρ.head`/`litN`/`litS`/`litB`.
 - `app`: `Defeq.app_inv` + `app_typed_congr` + `Defeq.retype`.
 - `lam`/`pi`: `Defeq.lam_inv` / `forallE_inv`, `Defeq.subst_congr_or_eq`, `substEquiv_lift`, `Defeq.lamDF`/`forallEDF`.
 - `letE`: `Defeq.letE_inv`, `subst_lift_inst`, `substEquiv_extend`, `Defeq.zeta`.
@@ -152,6 +152,11 @@ theorem Reads.coherent_gen {ζ : Sigs} {E : Env ζ} {ρ : Roles E} {ps : List Na
   | strLit hh =>
     cases h2 with
     | strLit hh' =>
+      rw [hh] at hh'; cases hh'
+      simpa [Expr.wkClosed_subst] using hty
+  | byteArrayLit hh =>
+    cases h2 with
+    | byteArrayLit hh' =>
       rw [hh] at hh'; cases hh'
       simpa [Expr.wkClosed_subst] using hty
   | app _ _ ihf iha =>
@@ -373,11 +378,12 @@ theorem BlockOK.map {ζ₀ ζ₁ : Sigs} {E₀ : Env ζ₀} {ρ₀ : Roles E₀}
     (h : BlockOK E₀ ρ₀ np types) :
     BlockOK E₁ ρ₁ np types := by
   obtain ⟨ext, -, hcoord, hdec⟩ := hext
-  obtain ⟨ι, η, hs, hnp, ⟨d, hd⟩, htypes, hnested⟩ := h
-  refine ⟨ι, η.map ext.sigs, hs, hnp, ⟨d.map ext, hdec η d hd⟩, fun i => ?_,
+  obtain ⟨ι, η, hs, d, hnp, hd, htypes, hnested⟩ := h
+  refine ⟨ι, η.map ext.sigs, hs, d.map ext, hnp, hdec η d hd, fun i => ?_,
     fun t₀ ht₀ a => hcoord _ _ (hnested t₀ ht₀ a)⟩
-  obtain ⟨h1, h2, h3, hc, hctors⟩ := htypes i
-  exact ⟨hcoord _ _ h1, h2, hcoord _ _ h3, hc, fun j => ⟨hcoord _ _ (hctors j).1, (hctors j).2⟩⟩
+  obtain ⟨h1, h2, himp, hisK, hproj, heta, hlarge, h3, hc, hctors⟩ := htypes i
+  exact ⟨hcoord _ _ h1, h2, himp, hisK, hproj, heta, hlarge, hcoord _ _ h3,
+    hc, fun j => ⟨hcoord _ _ (hctors j).1, (hctors j).2⟩⟩
 
 /-- `KindOK` is preserved under `EnvExtends`.
 Proof idea: cases on `d`; map each `Head` along `ext.sigs`, using `BlockOK.map` on `.inductive`. -/
@@ -391,8 +397,8 @@ theorem KindOK.map {ζ₀ ζ₁ : Sigs} {E₀ : Env ζ₀} {ρ₀ : Roles E₀} 
   | «theorem» s v => obtain ⟨η, hη⟩ := h; exact ⟨η.map _, hcoord _ _ hη⟩
   | «opaque» s v u => obtain ⟨η, hη⟩ := h; exact ⟨η.map _, hcoord _ _ hη⟩
   | quotient s k =>
-    obtain ⟨η, hη⟩ := h
-    refine ⟨η.map ext.sigs, ?_⟩
+    obtain ⟨qr, η, hη⟩ := h
+    refine ⟨qr, η.map ext.sigs, ?_⟩
     have := hcoord _ _ hη
     cases k <;> exact this
   | «inductive» np types => exact BlockOK.map ⟨ext, hs, hcoord, hdec⟩ h
@@ -530,23 +536,29 @@ theorem RowMatchesEnv.map {ζ₀ ζ₁ : Sigs} {E₀ : Env ζ₀} {ρ₀ : Roles
       exact ⟨η.map _, v.map ext.sigs, rfl, TypedReads.map_nil hext hwf hnd hv,
         by simpa using Defeq.map ext hdq⟩
     | «opaque» => obtain ⟨η, rfl⟩ := hkind; exact ⟨η.map _, rfl⟩
-    | former np ni ctors rec refl nst all res idx =>
-      obtain ⟨ι, η, s, rfl, h1, h2, h3, h4, hc, hctors, ha, hall⟩ := hkind
-      exact ⟨ι, η.map _, s, rfl, h1, h2, h3, h4, hc, fun c => hext.coord_mono _ _ (hctors c), ha,
+    | former np ni ctors rec nst all res idx imp isK hasProj hasEta large =>
+      obtain ⟨ι, η, s, d, rfl, hd, h1, h2, h3, h4, himp, hisK, hproj, heta, hlarge, hc, hctors, ha, hall⟩ := hkind
+      exact ⟨ι, η.map _, s, d.map ext, rfl, hext.indDecor_mono η d hd,
+        h1, h2, h3, h4, himp, hisK, hproj, heta, hlarge,
+        hc, fun c => hext.coord_mono _ _ (hctors c), ha,
         fun s' => hext.coord_mono _ _ (hall s')⟩
     | ctor ind np nf =>
       obtain ⟨ι, η, s, c, rfl, hind, h1, h2, h3⟩ := hkind
       exact ⟨ι, η.map _, s, c, rfl, hext.coord_mono _ _ hind, h1, h2, h3⟩
     | recursor np ni nMot nMin rules kf ind =>
-      obtain ⟨ι, η, idx, decor, hps, rfl, hdec, h1, h2, h3, h4, hA, hr, hrules⟩ := hkind
+      obtain ⟨ι, η, idx, decor, hps, rfl, hdec, hkm, h1, h2, h3, h4, hA, htab⟩ := hkind
       have hblk : (E₁.get (η.map ext.sigs)).block = (E₀.get η).block.map ext.sigs := by
         rw [Env.get_map ext]; cases E₀.get η; rfl
       refine ⟨ι, η.map ext.sigs, idx, decor.map ext, hps, rfl, hext.indDecor_mono η decor hdec,
-        h1, h2, h3, h4, ?_, hr, fun c => ?_⟩
+        ⟨hkm.1, fun hk' => by simpa [hblk, Inductive.map] using hkm.2 hk'⟩,
+        h1, h2, h3, h4, ?_, ?_⟩
       · have hA' := Defeq.map ext hA
         rw [← Layered.Check.recrHeadSpecWithPerm_map ext, HeadSpec.type_map]
         exact hA'
-      · obtain ⟨hnf, hctor, hor, rhsExpr, hrhs, hred⟩ := hrules c
+      · refine htab.transport rfl ?_
+        rintro ⟨hr, hrules⟩
+        refine ⟨hr, fun c => ?_⟩
+        obtain ⟨hnf, hctor, hor, rhsExpr, hrhs, hred⟩ := hrules c
         refine ⟨hnf, ?_, RecursorRuleRhs.map hext hor, rhsExpr.map ext.sigs, ?_, ?_⟩
         · cases idx with
           | inl s => exact hext.coord_mono _ _ hctor
@@ -566,7 +578,7 @@ theorem RowMatchesEnv.map {ζ₀ ζ₁ : Sigs} {E₀ : Env ζ₀} {ρ₀ : Roles
             Layered.Check.publicRuleSaturatedRedex_map_env ext, Expr.map_apps, Expr.map_wkClosed] at hb'
           exact hb'
     | quotient qk fam eqName =>
-      obtain ⟨η, rfl⟩ := hkind
-      exact ⟨η.map ext.sigs, by cases qk <;> rfl⟩
+      obtain ⟨qr, η, rfl⟩ := hkind
+      exact ⟨qr, η.map ext.sigs, by cases qk <;> rfl⟩
 
 end Leap.Statement

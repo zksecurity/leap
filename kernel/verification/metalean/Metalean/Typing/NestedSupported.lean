@@ -279,16 +279,16 @@ inductive Expr.SelfUniformNoRec {ζ₀ : Sigs} {ι : IndSig} (E₀ : Env ζ₀) 
       (∀ i, Expr.SelfUniformNoRec E₀ I hn Γ (is i)) →
       Expr.SelfUniformNoRec E₀ I hn Γ maj →
       Expr.SelfUniformNoRec E₀ I hn Γ (.recr (.there η₀) s ls v ps ms mins is maj)
-  | quot_there {n : Nat} {hn : ι.nparams ≤ n} {Γ} (η₀ : Head ζ₀ .quot) (l α r) :
+  | quot_there {n : Nat} {hn : ι.nparams ≤ n} {Γ} {qr : QuotRule} (η₀ : Head ζ₀ (.quot qr)) (l α r) :
       Expr.SelfUniformNoRec E₀ I hn Γ α →
       Expr.SelfUniformNoRec E₀ I hn Γ r →
       Expr.SelfUniformNoRec E₀ I hn Γ (.quot (.there η₀) l α r)
-  | quotMk_there {n : Nat} {hn : ι.nparams ≤ n} {Γ} (η₀ : Head ζ₀ .quot) (l α r a) :
+  | quotMk_there {n : Nat} {hn : ι.nparams ≤ n} {Γ} {qr : QuotRule} (η₀ : Head ζ₀ (.quot qr)) (l α r a) :
       Expr.SelfUniformNoRec E₀ I hn Γ α →
       Expr.SelfUniformNoRec E₀ I hn Γ r →
       Expr.SelfUniformNoRec E₀ I hn Γ a →
       Expr.SelfUniformNoRec E₀ I hn Γ (.quotMk (.there η₀) l α r a)
-  | quotLift_there {n : Nat} {hn : ι.nparams ≤ n} {Γ} (η₀ : Head ζ₀ .quot) (l₁ l₂ α r β f h a) :
+  | quotLift_there {n : Nat} {hn : ι.nparams ≤ n} {Γ} {qr : QuotRule} (η₀ : Head ζ₀ (.quot qr)) (l₁ l₂ α r β f h a) :
       Expr.SelfUniformNoRec E₀ I hn Γ α →
       Expr.SelfUniformNoRec E₀ I hn Γ r →
       Expr.SelfUniformNoRec E₀ I hn Γ β →
@@ -296,7 +296,7 @@ inductive Expr.SelfUniformNoRec {ζ₀ : Sigs} {ι : IndSig} (E₀ : Env ζ₀) 
       Expr.SelfUniformNoRec E₀ I hn Γ h →
       Expr.SelfUniformNoRec E₀ I hn Γ a →
       Expr.SelfUniformNoRec E₀ I hn Γ (.quotLift (.there η₀) l₁ l₂ α r β f h a)
-  | quotInd_there {n : Nat} {hn : ι.nparams ≤ n} {Γ} (η₀ : Head ζ₀ .quot) (l α r β f a) :
+  | quotInd_there {n : Nat} {hn : ι.nparams ≤ n} {Γ} {qr : QuotRule} (η₀ : Head ζ₀ (.quot qr)) (l α r β f a) :
       Expr.SelfUniformNoRec E₀ I hn Γ α →
       Expr.SelfUniformNoRec E₀ I hn Γ r →
       Expr.SelfUniformNoRec E₀ I hn Γ β →

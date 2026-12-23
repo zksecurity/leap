@@ -15,10 +15,10 @@ accepts and decodes to `WriterRowsWith input (reg ++ tailBytes) r`.
 
 ## `Arc::ptr_eq` reply parameterization (C2)
 
-`scope_backend::Storage::image_prefix_all` and `snapshot::encode::shared_base_image` make ten
+`scope_backend::Storage::image_prefix_all` and `snapshot::encode::shared_base_image` make eleven
 `Arc::ptr_eq` calls. Because a real host run may answer two `Arc::ptr_eq` calls on equal values
 differently, `imagePrefixAllReply`, `sharedBaseImageReply`, and `encodeReply` parameterize over an
-arbitrary 10-bit reply record `PtrEqReplies` with no hypothesis on the replies; `encode_eq_some_reply`
+arbitrary 11-bit reply record `PtrEqReplies` with no hypothesis on the replies; `encode_eq_some_reply`
 pins `snapshot.encode.encode'` to `encodeReply` unconditionally, and `shared_base_image_reply_coherent`
 proves that under `SingleBaseImageCoherent` every reply tuple either takes the fresh branch or
 returns the unique coherent `baseImg`.
@@ -85,8 +85,8 @@ theorem dirChecks_of_loadDirectory {f : ImageFormat} {b : ByteArray} {d : Direct
 
 /-! ### 2. Reply-parametric unfolding of `shared_base_image` and `encode` (C2) -/
 
-/-- The ten `Bool` replies returned by the `Arc::ptr_eq` calls in
-`scope_backend.Storage.image_prefix_all` (6 calls) and `snapshot.encode.shared_base_image`
+/-- The eleven `Bool` replies returned by the `Arc::ptr_eq` calls in
+`scope_backend.Storage.image_prefix_all` (7 calls) and `snapshot.encode.shared_base_image`
 (4 calls). -/
 structure PtrEqReplies where
   extra : Bool
@@ -94,6 +94,7 @@ structure PtrEqReplies where
   wideMasks : Bool
   nats : Bool
   strs : Bool
+  byteArrays : Bool
   hints : Bool
   levels : Bool
   names : Bool
@@ -101,7 +102,7 @@ structure PtrEqReplies where
   decls : Bool
   deriving DecidableEq
 
-/-- Verbatim unfolding of `scope_backend.Storage.image_prefix_all` with the six `Arc::ptr_eq` calls
+/-- Verbatim unfolding of `scope_backend.Storage.image_prefix_all` with the seven `Arc::ptr_eq` calls
 replaced by the booleans in `r`. -/
 noncomputable def imagePrefixAllReply (r : PtrEqReplies) (self : scope_backend.Storage) :
     Result (Option (alloc.sync.Arc flat.Image)) := do
@@ -123,37 +124,47 @@ noncomputable def imagePrefixAllReply (r : PtrEqReplies) (self : scope_backend.S
             let o5 ← storage.producer.Arena.image_prefix self.strs
             match o5 with
             | some (_str_img, n_strs) =>
-              if r.extra then
-                if r.levelArgs then
-                  if r.wideMasks then
-                    if r.nats then
-                      if r.strs then
-                        let i ← lift (alloc.sync.Arc.deref img)
-                        let i1 ← flat.Image.records i flat.PACKED_NODES
-                        if n_packed = i1 then
-                          let i2 ← lift (alloc.sync.Arc.deref img)
-                          let i3 ← flat.Image.records i2 flat.EXTRA
-                          if n_extra = i3 then
-                            let i4 ← lift (alloc.sync.Arc.deref img)
-                            let i5 ← flat.Image.records i4 flat.LEVEL_ARGS
-                            if n_level_args = i5 then
-                              let i6 ← lift (alloc.sync.Arc.deref img)
-                              let i7 ← flat.Image.records i6 flat.WIDE_MASKS
-                              if n_wide_masks = i7 then
-                                let i8 ← lift (alloc.sync.Arc.deref img)
-                                let i9 ← flat.Image.records i8 flat.NATS
-                                if n_nats = i9 then
-                                  let i10 ← lift (alloc.sync.Arc.deref img)
-                                  let i11 ← flat.Image.records i10 flat.STRS
-                                  if n_strs = i11 then
-                                    let o6 ← core.option.Option.as_ref self.hints.packed
-                                    let b5 ← match o6 with
-                                      | none => Result.ok false
-                                      | some tupled_args =>
-                                        let hi ← lift (alloc.sync.Arc.deref tupled_args)
-                                        let _a ← hint_index.HintIndex.impl.image hi
-                                        Result.ok r.hints
-                                    if b5 then Result.ok (some img) else Result.ok none
+              let ob ← storage.producer.Arena.image_prefix self.byte_arrays
+              match ob with
+              | some (_byte_array_img, n_byte_arrays) =>
+                if r.extra then
+                  if r.levelArgs then
+                    if r.wideMasks then
+                      if r.nats then
+                        if r.strs then
+                          if r.byteArrays then
+                            let i ← lift (alloc.sync.Arc.deref img)
+                            let i1 ← flat.Image.records i flat.PACKED_NODES
+                            if n_packed = i1 then
+                              let i2 ← lift (alloc.sync.Arc.deref img)
+                              let i3 ← flat.Image.records i2 flat.EXTRA
+                              if n_extra = i3 then
+                                let i4 ← lift (alloc.sync.Arc.deref img)
+                                let i5 ← flat.Image.records i4 flat.LEVEL_ARGS
+                                if n_level_args = i5 then
+                                  let i6 ← lift (alloc.sync.Arc.deref img)
+                                  let i7 ← flat.Image.records i6 flat.WIDE_MASKS
+                                  if n_wide_masks = i7 then
+                                    let i8 ← lift (alloc.sync.Arc.deref img)
+                                    let i9 ← flat.Image.records i8 flat.NATS
+                                    if n_nats = i9 then
+                                      let i10 ← lift (alloc.sync.Arc.deref img)
+                                      let i11 ← flat.Image.records i10 flat.STRS
+                                      if n_strs = i11 then
+                                        let i12 ← lift (alloc.sync.Arc.deref img)
+                                        let i13 ← flat.Image.records i12 flat.BYTE_ARRAYS
+                                        if n_byte_arrays = i13 then
+                                          let o6 ← core.option.Option.as_ref self.hints.packed
+                                          let b5 ← match o6 with
+                                            | none => Result.ok false
+                                            | some tupled_args =>
+                                              let hi ← lift (alloc.sync.Arc.deref tupled_args)
+                                              let _a ← hint_index.HintIndex.impl.image hi
+                                              Result.ok r.hints
+                                          if b5 then Result.ok (some img) else Result.ok none
+                                        else Result.ok none
+                                      else Result.ok none
+                                    else Result.ok none
                                   else Result.ok none
                                 else Result.ok none
                               else Result.ok none
@@ -164,7 +175,7 @@ noncomputable def imagePrefixAllReply (r : PtrEqReplies) (self : scope_backend.S
                     else Result.ok none
                   else Result.ok none
                 else Result.ok none
-              else Result.ok none
+              | none => Result.ok none
             | none => Result.ok none
           | none => Result.ok none
         | none => Result.ok none
@@ -299,26 +310,40 @@ noncomputable def encodeBody {W : Type} (coreiowriteWriteInst : core.io.write.Wr
                       total_names
                   match r9 with
                   | core.result.Result.Ok val13 =>
+                    let first ←
+                      core.option.Option.map_or
+                        (snapshot.encode.encode'.closure.Insts.CoreOpsFunctionFnOnceTupleShared0ArcImageUsize
+                        coreiowriteWriteInst coreioseekSeekInst) base_img
+                        0#usize ()
+                    let i ←
+                      scope_backend.Storage.byte_arrays_len input.t.scope
+                    let (pool5, byte_ranges) ←
+                      snapshot.encode.encode_loop0
+                        { start := first, «end» := i } input pool4
+                        (alloc.vec.Vec.new (Array Std.U32 3#usize))
                     let s : _root_.Sum (_ × (Option (alloc.sync.Arc
-                      flat.Image)) × _) (core.result.Result W
+                      flat.Image))) (core.result.Result W
                       core.io.error.Error) ←
                       match base_img with
-                      | none => Result.ok (Sum.inl (val12, none, pool4))
+                      | none =>
+                        Result.ok (Sum.inl (val12, none))
                       | some img =>
                         do
-                        let i ← lift (alloc.sync.Arc.deref img)
-                        let s1 ← flat.Image.section_bytes i flat.WORDS
+                        let i1 ← lift (alloc.sync.Arc.deref img)
+                        let s1 ← flat.Image.section_bytes i1 flat.WORDS
                         let (r10, val14) ←
                           flat.writer.Writer.put coreiowriteWriteInst
                             coreioseekSeekInst val12 flat.WORDS s1
                         match r10 with
                         | core.result.Result.Ok _ =>
-                          Result.ok (Sum.inl (val14, base_img, pool4))
+                          Result.ok (Sum.inl (val14,
+                            base_img))
                         | core.result.Result.Err e =>
-                          Result.ok (Sum.inr (core.result.Result.Err e))
+                          Result.ok (Sum.inr
+                            (core.result.Result.Err e))
                     match s with
-                    | Sum.inl t =>
-                      let (out, base_img1, pool5) := t
+                    | Sum.inl p =>
+                      let (out, base_img1) := p
                       let s1 := alloc.vec.Vec.deref pool5.words
                       let (r10, out1) ←
                         flat.writer.Writer.u32s coreiowriteWriteInst
@@ -329,22 +354,26 @@ noncomputable def encodeBody {W : Type} (coreiowriteWriteInst : core.io.write.Wr
                           flat.Image))) (core.result.Result W
                           core.io.error.Error) ←
                           match base_img1 with
-                          | none => Result.ok (Sum.inl (out1, none))
+                          | none =>
+                            Result.ok (Sum.inl (out1,
+                              none))
                           | some img =>
                             do
-                            let i ← lift (alloc.sync.Arc.deref img)
-                            let s3 ← flat.Image.section_bytes i flat.BYTES
+                            let i1 ← lift (alloc.sync.Arc.deref img)
+                            let s3 ← flat.Image.section_bytes i1 flat.BYTES
                             let (r11, out2) ←
                               flat.writer.Writer.put coreiowriteWriteInst
                                 coreioseekSeekInst out1 flat.BYTES s3
                             match r11 with
                             | core.result.Result.Ok _ =>
-                              Result.ok (Sum.inl (out2, base_img1))
+                              Result.ok (Sum.inl (out2,
+                                base_img1))
                             | core.result.Result.Err e =>
-                              Result.ok (Sum.inr (core.result.Result.Err e))
+                              Result.ok (Sum.inr
+                                (core.result.Result.Err e))
                         match s2 with
-                        | Sum.inl p =>
-                          let (out2, base_img2) := p
+                        | Sum.inl p1 =>
+                          let (out2, base_img2) := p1
                           let s3 := alloc.vec.Vec.deref pool5.bytes
                           let (r11, out3) ←
                             flat.writer.Writer.put coreiowriteWriteInst
@@ -355,20 +384,21 @@ noncomputable def encodeBody {W : Type} (coreiowriteWriteInst : core.io.write.Wr
                             let s4 ←
                               term.Terms.Insts.CoreOpsDerefDerefStorage.deref
                                 input.t
-                            let i ← scope_backend.Storage.node_len s4
-                            let node_count ← snapshot.encode.narrow i
+                            let i1 ← scope_backend.Storage.node_len s4
+                            let node_count ← snapshot.encode.narrow i1
                             let name_count ←
                               snapshot.encode.narrow total_names
                             let o ←
                               lift (U32.checked_add node_count name_count)
-                            let i1 ←
+                            let i2 ←
                               core.option.Option.expect o (toStr
                                 "hint index exhausted")
-                            let o1 ← lift (U32.checked_add i1 1#u32)
+                            let o1 ← lift (U32.checked_add i2 1#u32)
                             let total_keys ←
                               core.option.Option.expect o1 (toStr
                                 "hint index exhausted")
-                            let s5 : _root_.Sum _ (core.result.Result W
+                            let s5 : _root_.Sum (_ × (Option (alloc.sync.Arc
+                              flat.Image))) (core.result.Result W
                               core.io.error.Error) ←
                               match base_img2 with
                               | none =>
@@ -380,24 +410,29 @@ noncomputable def encodeBody {W : Type} (coreiowriteWriteInst : core.io.write.Wr
                                     total_keys
                                 match r12 with
                                 | core.result.Result.Ok _ =>
-                                  Result.ok (Sum.inl out4)
+                                  Result.ok (Sum.inl (out4,
+                                    none))
                                 | core.result.Result.Err e =>
-                                  Result.ok (Sum.inr (core.result.Result.Err e))
+                                  Result.ok (Sum.inr
+                                    (core.result.Result.Err e))
                               | some img =>
                                 do
-                                let i2 ← lift (alloc.sync.Arc.deref img)
+                                let i3 ← lift (alloc.sync.Arc.deref img)
                                 let (r12, out4) ←
                                   snapshot.encode.write_hints_extending
                                     coreiowriteWriteInst coreioseekSeekInst
-                                    out3 input i2 node_count name_count
+                                    out3 input i3 node_count name_count
                                     total_keys
                                 match r12 with
                                 | core.result.Result.Ok _ =>
-                                  Result.ok (Sum.inl out4)
+                                  Result.ok (Sum.inl (out4,
+                                    base_img2))
                                 | core.result.Result.Err e =>
-                                  Result.ok (Sum.inr (core.result.Result.Err e))
+                                  Result.ok (Sum.inr
+                                    (core.result.Result.Err e))
                             match s5 with
-                            | Sum.inl out4 =>
+                            | Sum.inl p2 =>
+                              let (out4, base_img3) := p2
                               let s6 := alloc.vec.Vec.deref val9
                               let v ← storage.table s6
                               let s7 := alloc.vec.Vec.deref v
@@ -464,49 +499,121 @@ noncomputable def encodeBody {W : Type} (coreiowriteWriteInst : core.io.write.Wr
                                               flat.BOOTSTRAP bootstrap
                                           match r18 with
                                           | core.result.Result.Ok _ =>
-                                            let (r19, out12) ←
+                                            let (streamResult, streamed) ←
                                               parse.artifact.io.bootstrap.stream_bootstrap_modules
                                                 coreiowriteWriteInst
                                                 coreioseekSeekInst out11
                                                 input sections
-                                            match r19 with
+                                            match streamResult with
                                             | core.result.Result.Ok _ =>
-                                              flat.writer.Writer.finish
-                                                coreiowriteWriteInst
-                                                coreioseekSeekInst out12
-                                                input.count source
+                                              let s15 : _root_.Sum (_ × (Option
+                                                (alloc.sync.Arc flat.Image)))
+                                                (core.result.Result W
+                                                core.io.error.Error) ←
+                                                match base_img3 with
+                                                | none =>
+                                                  Result.ok
+                                                    (Sum.inl (streamed, none))
+                                                | some img =>
+                                                  do
+                                                  let i3 ←
+                                                    lift (alloc.sync.Arc.deref
+                                                      img)
+                                                  let s16 ←
+                                                    flat.Image.section_bytes i3
+                                                      flat.BYTE_ARRAYS
+                                                  let (r19, out12) ←
+                                                    flat.writer.Writer.put
+                                                      coreiowriteWriteInst
+                                                      coreioseekSeekInst streamed
+                                                      flat.BYTE_ARRAYS s16
+                                                  match r19 with
+                                                  | core.result.Result.Ok _ =>
+                                                    Result.ok
+                                                      (Sum.inl (out12,
+                                                      base_img3))
+                                                  | core.result.Result.Err e =>
+                                                    Result.ok
+                                                      (Sum.inr
+                                                      (core.result.Result.Err
+                                                      e))
+                                              match s15 with
+                                              | Sum.inl p3 =>
+                                                let (out12, _) := p3
+                                                let iter ←
+                                                  alloc.vec.IntoIteratorVec.into_iter
+                                                    byte_ranges
+                                                let s16 : _root_.Sum
+                                                  (parse.Input ×
+                                                  (flat.writer.Writer W))
+                                                  (core.result.Result W
+                                                  core.io.error.Error) ←
+                                                  snapshot.encode.encode_loop1
+                                                    coreiowriteWriteInst
+                                                    coreioseekSeekInst iter
+                                                    input out12
+                                                match s16 with
+                                                | Sum.inl p4 =>
+                                                  let (i3, out13) := p4
+                                                  flat.writer.Writer.finish
+                                                    coreiowriteWriteInst
+                                                    coreioseekSeekInst out13
+                                                    i3.count source
+                                                | Sum.inr r19 =>
+                                                  Result.ok
+                                                    r19
+                                              | Sum.inr r19 =>
+                                                Result.ok r19
                                             | core.result.Result.Err e =>
                                               Result.ok (core.result.Result.Err e)
                                           | core.result.Result.Err e =>
-                                            Result.ok (core.result.Result.Err e)
+                                            Result.ok
+                                              (core.result.Result.Err e)
                                         | core.result.Result.Err e =>
-                                          Result.ok (core.result.Result.Err e)
+                                          Result.ok
+                                            (core.result.Result.Err e)
                                       | core.result.Result.Err e =>
-                                        Result.ok (core.result.Result.Err e)
+                                        Result.ok
+                                          (core.result.Result.Err e)
                                     | core.result.Result.Err e =>
-                                      Result.ok (core.result.Result.Err e)
+                                      Result.ok
+                                        (core.result.Result.Err e)
                                   | core.result.Result.Err e =>
-                                    Result.ok (core.result.Result.Err e)
+                                    Result.ok
+                                      (core.result.Result.Err e)
                                 | core.result.Result.Err e =>
-                                  Result.ok (core.result.Result.Err e)
+                                  Result.ok
+                                    (core.result.Result.Err e)
                               | core.result.Result.Err e =>
-                                Result.ok (core.result.Result.Err e)
+                                Result.ok
+                                  (core.result.Result.Err e)
                             | Sum.inr r12 => Result.ok r12
                           | core.result.Result.Err e =>
-                            Result.ok (core.result.Result.Err e)
+                            Result.ok
+                              (core.result.Result.Err e)
                         | Sum.inr r11 => Result.ok r11
                       | core.result.Result.Err e =>
-                        Result.ok (core.result.Result.Err e)
+                        Result.ok (core.result.Result.Err
+                          e)
                     | Sum.inr r10 => Result.ok r10
-                  | core.result.Result.Err e => Result.ok (core.result.Result.Err e)
-                | core.result.Result.Err e => Result.ok (core.result.Result.Err e)
-              | core.result.Result.Err e => Result.ok (core.result.Result.Err e)
-            | core.result.Result.Err e => Result.ok (core.result.Result.Err e)
-          | core.result.Result.Err e => Result.ok (core.result.Result.Err e)
-        | core.result.Result.Err e => Result.ok (core.result.Result.Err e)
-      | core.result.Result.Err e => Result.ok (core.result.Result.Err e)
-    | core.result.Result.Err e => Result.ok (core.result.Result.Err e)
-  | core.result.Result.Err e => Result.ok (core.result.Result.Err e)
+                  | core.result.Result.Err e =>
+                    Result.ok (core.result.Result.Err e)
+                | core.result.Result.Err e =>
+                  Result.ok (core.result.Result.Err e)
+              | core.result.Result.Err e =>
+                Result.ok (core.result.Result.Err e)
+            | core.result.Result.Err e =>
+              Result.ok (core.result.Result.Err e)
+          | core.result.Result.Err e =>
+            Result.ok (core.result.Result.Err e)
+        | core.result.Result.Err e =>
+          Result.ok (core.result.Result.Err e)
+      | core.result.Result.Err e =>
+        Result.ok (core.result.Result.Err e)
+    | core.result.Result.Err e =>
+      Result.ok (core.result.Result.Err e)
+  | core.result.Result.Err e =>
+    Result.ok (core.result.Result.Err e)
 
 /-- Reply-parametric unfolding of `snapshot.encode.encode'` over `r : PtrEqReplies`. -/
 noncomputable def encodeReply {W : Type} (r : PtrEqReplies)
@@ -523,7 +630,7 @@ noncomputable def encodeReply {W : Type} (r : PtrEqReplies)
   | .Err e => Result.ok (.Err e)
 
 /-- Unconditional source pin for `image_prefix_all`: any returning call agrees with
-`imagePrefixAllReply r` for some 6-bit slice of `r : PtrEqReplies`. -/
+`imagePrefixAllReply r` for some 7-bit slice of `r : PtrEqReplies`. -/
 theorem image_prefix_all_eq_some_reply (self : scope_backend.Storage)
     (res : Option (alloc.sync.Arc flat.Image))
     (h : scope_backend.Storage.image_prefix_all self = Result.ok res) :
@@ -532,154 +639,176 @@ theorem image_prefix_all_eq_some_reply (self : scope_backend.Storage)
   obtain ⟨o, ho, h⟩ := bind_eq_ok h
   rcases o with _ | ⟨img, n_packed⟩
   · cases Result.ok_injective h
-    exact ⟨⟨false, false, false, false, false, false, false, false, false, false⟩, by
+    exact ⟨⟨false, false, false, false, false, false, false, false, false, false, false⟩, by
       unfold imagePrefixAllReply; simp only [ho, Std.bind_ok]⟩
   obtain ⟨o1, ho1, h⟩ := bind_eq_ok h
   rcases o1 with _ | ⟨e_img, n_extra⟩
   · cases Result.ok_injective h
-    exact ⟨⟨false, false, false, false, false, false, false, false, false, false⟩, by
+    exact ⟨⟨false, false, false, false, false, false, false, false, false, false, false⟩, by
       unfold imagePrefixAllReply; simp only [ho, ho1, Std.bind_ok]⟩
   obtain ⟨o2, ho2, h⟩ := bind_eq_ok h
   rcases o2 with _ | ⟨la_img, n_la⟩
   · cases Result.ok_injective h
-    exact ⟨⟨false, false, false, false, false, false, false, false, false, false⟩, by
+    exact ⟨⟨false, false, false, false, false, false, false, false, false, false, false⟩, by
       unfold imagePrefixAllReply; simp only [ho, ho1, ho2, Std.bind_ok]⟩
   obtain ⟨o3, ho3, h⟩ := bind_eq_ok h
   rcases o3 with _ | ⟨wm_img, n_wm⟩
   · cases Result.ok_injective h
-    exact ⟨⟨false, false, false, false, false, false, false, false, false, false⟩, by
+    exact ⟨⟨false, false, false, false, false, false, false, false, false, false, false⟩, by
       unfold imagePrefixAllReply; simp only [ho, ho1, ho2, ho3, Std.bind_ok]⟩
   obtain ⟨o4, ho4, h⟩ := bind_eq_ok h
   rcases o4 with _ | ⟨nat_img, n_nat⟩
   · cases Result.ok_injective h
-    exact ⟨⟨false, false, false, false, false, false, false, false, false, false⟩, by
+    exact ⟨⟨false, false, false, false, false, false, false, false, false, false, false⟩, by
       unfold imagePrefixAllReply; simp only [ho, ho1, ho2, ho3, ho4, Std.bind_ok]⟩
   obtain ⟨o5, ho5, h⟩ := bind_eq_ok h
   rcases o5 with _ | ⟨str_img, n_str⟩
   · cases Result.ok_injective h
-    exact ⟨⟨false, false, false, false, false, false, false, false, false, false⟩, by
+    exact ⟨⟨false, false, false, false, false, false, false, false, false, false, false⟩, by
       unfold imagePrefixAllReply; simp only [ho, ho1, ho2, ho3, ho4, ho5, Std.bind_ok]⟩
+  obtain ⟨ob, hob, h⟩ := bind_eq_ok h
+  rcases ob with _ | ⟨byteImg, nByte⟩
+  · cases Result.ok_injective h
+    exact ⟨⟨false, false, false, false, false, false, false, false, false, false, false⟩, by
+      unfold imagePrefixAllReply; simp only [ho, ho1, ho2, ho3, ho4, ho5, hob, Std.bind_ok]⟩
   obtain ⟨b, _, h⟩ := bind_eq_ok h
   cases b with
   | false =>
     cases Result.ok_injective h
-    exact ⟨⟨false, false, false, false, false, false, false, false, false, false⟩, by
-      unfold imagePrefixAllReply; simp only [ho, ho1, ho2, ho3, ho4, ho5, Std.bind_ok, Bool.false_eq_true, ↓reduceIte]⟩
+    exact ⟨⟨false, false, false, false, false, false, false, false, false, false, false⟩, by
+      unfold imagePrefixAllReply; simp only [ho, ho1, ho2, ho3, ho4, ho5, hob, Std.bind_ok, Bool.false_eq_true, ↓reduceIte]⟩
   | true =>
     obtain ⟨b1, _, h⟩ := bind_eq_ok h
     cases b1 with
     | false =>
       cases Result.ok_injective h
-      exact ⟨⟨true, false, false, false, false, false, false, false, false, false⟩, by
-        unfold imagePrefixAllReply; simp only [ho, ho1, ho2, ho3, ho4, ho5, Std.bind_ok, Bool.false_eq_true, ↓reduceIte]⟩
+      exact ⟨⟨true, false, false, false, false, false, false, false, false, false, false⟩, by
+        unfold imagePrefixAllReply; simp only [ho, ho1, ho2, ho3, ho4, ho5, hob, Std.bind_ok, Bool.false_eq_true, ↓reduceIte]⟩
     | true =>
       obtain ⟨b2, _, h⟩ := bind_eq_ok h
       cases b2 with
       | false =>
         cases Result.ok_injective h
-        exact ⟨⟨true, true, false, false, false, false, false, false, false, false⟩, by
-          unfold imagePrefixAllReply; simp only [ho, ho1, ho2, ho3, ho4, ho5, Std.bind_ok, Bool.false_eq_true, ↓reduceIte]⟩
+        exact ⟨⟨true, true, false, false, false, false, false, false, false, false, false⟩, by
+          unfold imagePrefixAllReply; simp only [ho, ho1, ho2, ho3, ho4, ho5, hob, Std.bind_ok, Bool.false_eq_true, ↓reduceIte]⟩
       | true =>
         obtain ⟨b3, _, h⟩ := bind_eq_ok h
         cases b3 with
         | false =>
           cases Result.ok_injective h
-          exact ⟨⟨true, true, true, false, false, false, false, false, false, false⟩, by
-            unfold imagePrefixAllReply; simp only [ho, ho1, ho2, ho3, ho4, ho5, Std.bind_ok, Bool.false_eq_true, ↓reduceIte]⟩
+          exact ⟨⟨true, true, true, false, false, false, false, false, false, false, false⟩, by
+            unfold imagePrefixAllReply; simp only [ho, ho1, ho2, ho3, ho4, ho5, hob, Std.bind_ok, Bool.false_eq_true, ↓reduceIte]⟩
         | true =>
           obtain ⟨b4, _, h⟩ := bind_eq_ok h
           cases b4 with
           | false =>
             cases Result.ok_injective h
-            exact ⟨⟨true, true, true, true, false, false, false, false, false, false⟩, by
-              unfold imagePrefixAllReply; simp only [ho, ho1, ho2, ho3, ho4, ho5, Std.bind_ok, Bool.false_eq_true, ↓reduceIte]⟩
+            exact ⟨⟨true, true, true, true, false, false, false, false, false, false, false⟩, by
+              unfold imagePrefixAllReply; simp only [ho, ho1, ho2, ho3, ho4, ho5, hob, Std.bind_ok, Bool.false_eq_true, ↓reduceIte]⟩
           | true =>
-            obtain ⟨i, hi, h⟩ := bind_eq_ok h
-            simp only [hi, Std.bind_ok] at h
-            obtain ⟨i1, hi1, h⟩ := bind_eq_ok h
-            by_cases heq1 : n_packed = i1
-            · simp only [heq1, ↓reduceIte] at h
-              obtain ⟨i3, hi3, h⟩ := bind_eq_ok h
-              by_cases heq2 : n_extra = i3
-              · simp only [heq2, ↓reduceIte] at h
-                obtain ⟨i5, hi5, h⟩ := bind_eq_ok h
-                by_cases heq3 : n_la = i5
-                · simp only [heq3, ↓reduceIte] at h
-                  obtain ⟨i7, hi7, h⟩ := bind_eq_ok h
-                  by_cases heq4 : n_wm = i7
-                  · simp only [heq4, ↓reduceIte] at h
-                    obtain ⟨i9, hi9, h⟩ := bind_eq_ok h
-                    by_cases heq5 : n_nat = i9
-                    · simp only [heq5, ↓reduceIte] at h
-                      obtain ⟨i11, hi11, h⟩ := bind_eq_ok h
-                      by_cases heq6 : n_str = i11
-                      · simp only [heq6, ↓reduceIte] at h
-                        obtain ⟨o6, ho6, h⟩ := bind_eq_ok h
-                        obtain ⟨b5, hb5, hres⟩ := bind_eq_ok h
-                        cases o6 with
-                        | none =>
-                          unfold core.option.Option.is_some_and at hb5
-                          have hb5f : b5 = false := (Result.ok_injective hb5).symm
-                          subst hb5f
-                          refine ⟨⟨true, true, true, true, true, false, false, false, false, false⟩, ?_⟩
-                          unfold imagePrefixAllReply
-                          simp only [ho, ho1, ho2, ho3, ho4, ho5, hi, hi1, heq1, hi3, heq2, hi5, heq3,
-                            hi7, heq4, hi9, heq5, hi11, heq6, ho6, Std.bind_ok, ↓reduceIte]
-                          exact hres
-                        | some ta =>
-                          unfold core.option.Option.is_some_and at hb5
-                          dsimp only [scope_backend.Storage.image_prefix_all.closure.Insts.CoreOpsFunctionFnOnceTupleShared0ArcHintIndexBool,
-                            scope_backend.Storage.image_prefix_all.closure.Insts.CoreOpsFunctionFnOnceTupleShared0ArcHintIndexBool.call_once] at hb5
-                          obtain ⟨hi_v, hhi_v, hb5⟩ := bind_eq_ok hb5
-                          obtain ⟨a_v, ha_v, _⟩ := bind_eq_ok hb5
-                          refine ⟨⟨true, true, true, true, true, b5, false, false, false, false⟩, ?_⟩
-                          unfold imagePrefixAllReply
-                          simp only [ho, ho1, ho2, ho3, ho4, ho5, hi, hi1, heq1, hi3, heq2, hi5, heq3,
-                            hi7, heq4, hi9, heq5, hi11, heq6, ho6, hhi_v, ha_v, Std.bind_ok, ↓reduceIte]
-                          exact hres
-                      · simp only [heq6, ↓reduceIte] at h
-                        refine ⟨⟨true, true, true, true, true, false, false, false, false, false⟩, ?_⟩
-                        unfold imagePrefixAllReply
-                        simp only [ho, ho1, ho2, ho3, ho4, ho5, hi, hi1, heq1, hi3, heq2, hi5, heq3,
-                          hi7, heq4, hi9, heq5, hi11, heq6, Std.bind_ok, ↓reduceIte]
-                        exact h
-                    · simp only [heq5, ↓reduceIte] at h
-                      refine ⟨⟨true, true, true, true, true, false, false, false, false, false⟩, ?_⟩
-                      unfold imagePrefixAllReply
-                      simp only [ho, ho1, ho2, ho3, ho4, ho5, hi, hi1, heq1, hi3, heq2, hi5, heq3,
-                        hi7, heq4, hi9, heq5, Std.bind_ok, ↓reduceIte]
-                      exact h
-                  · simp only [heq4, ↓reduceIte] at h
-                    refine ⟨⟨true, true, true, true, true, false, false, false, false, false⟩, ?_⟩
-                    unfold imagePrefixAllReply
-                    simp only [ho, ho1, ho2, ho3, ho4, ho5, hi, hi1, heq1, hi3, heq2, hi5, heq3,
-                      hi7, heq4, Std.bind_ok, ↓reduceIte]
-                    exact h
-                · simp only [heq3, ↓reduceIte] at h
-                  refine ⟨⟨true, true, true, true, true, false, false, false, false, false⟩, ?_⟩
-                  unfold imagePrefixAllReply
-                  simp only [ho, ho1, ho2, ho3, ho4, ho5, hi, hi1, heq1, hi3, heq2, hi5, heq3,
-                    Std.bind_ok, ↓reduceIte]
-                  exact h
-              · simp only [heq2, ↓reduceIte] at h
-                refine ⟨⟨true, true, true, true, true, false, false, false, false, false⟩, ?_⟩
+            obtain ⟨bb, _, h⟩ := bind_eq_ok h
+            cases bb with
+            | false =>
+              cases Result.ok_injective h
+              exact ⟨⟨true, true, true, true, true, false, false, false, false, false, false⟩, by
                 unfold imagePrefixAllReply
-                simp only [ho, ho1, ho2, ho3, ho4, ho5, hi, hi1, heq1, hi3, heq2, Std.bind_ok, ↓reduceIte]
+                simp only [ho, ho1, ho2, ho3, ho4, ho5, hob, Std.bind_ok, Bool.false_eq_true, ↓reduceIte]⟩
+            | true =>
+              obtain ⟨i, hi, h⟩ := bind_eq_ok h
+              simp only [hi, Std.bind_ok] at h
+              obtain ⟨i1, hi1, h⟩ := bind_eq_ok h
+              by_cases heq1 : n_packed = i1
+              · simp only [heq1, ↓reduceIte] at h
+                obtain ⟨i3, hi3, h⟩ := bind_eq_ok h
+                by_cases heq2 : n_extra = i3
+                · simp only [heq2, ↓reduceIte] at h
+                  obtain ⟨i5, hi5, h⟩ := bind_eq_ok h
+                  by_cases heq3 : n_la = i5
+                  · simp only [heq3, ↓reduceIte] at h
+                    obtain ⟨i7, hi7, h⟩ := bind_eq_ok h
+                    by_cases heq4 : n_wm = i7
+                    · simp only [heq4, ↓reduceIte] at h
+                      obtain ⟨i9, hi9, h⟩ := bind_eq_ok h
+                      by_cases heq5 : n_nat = i9
+                      · simp only [heq5, ↓reduceIte] at h
+                        obtain ⟨i11, hi11, h⟩ := bind_eq_ok h
+                        by_cases heq6 : n_str = i11
+                        · simp only [heq6, ↓reduceIte] at h
+                          obtain ⟨i13, hi13, h⟩ := bind_eq_ok h
+                          by_cases heq7 : nByte = i13
+                          · simp only [heq7, ↓reduceIte] at h
+                            obtain ⟨o6, ho6, h⟩ := bind_eq_ok h
+                            obtain ⟨b5, hb5, hres⟩ := bind_eq_ok h
+                            cases o6 with
+                            | none =>
+                              unfold core.option.Option.is_some_and at hb5
+                              have hb5f : b5 = false := (Result.ok_injective hb5).symm
+                              subst hb5f
+                              refine ⟨⟨true, true, true, true, true, true, false, false, false, false, false⟩, ?_⟩
+                              unfold imagePrefixAllReply
+                              simp only [ho, ho1, ho2, ho3, ho4, ho5, hob, hi, hi1, heq1, hi3, heq2, hi5, heq3,
+                                hi7, heq4, hi9, heq5, hi11, heq6, hi13, heq7, ho6, Std.bind_ok, ↓reduceIte]
+                              exact hres
+                            | some ta =>
+                              unfold core.option.Option.is_some_and at hb5
+                              dsimp only [scope_backend.Storage.image_prefix_all.closure.Insts.CoreOpsFunctionFnOnceTupleShared0ArcHintIndexBool,
+                                scope_backend.Storage.image_prefix_all.closure.Insts.CoreOpsFunctionFnOnceTupleShared0ArcHintIndexBool.call_once] at hb5
+                              obtain ⟨hi_v, hhi_v, hb5⟩ := bind_eq_ok hb5
+                              obtain ⟨a_v, ha_v, _⟩ := bind_eq_ok hb5
+                              refine ⟨⟨true, true, true, true, true, true, b5, false, false, false, false⟩, ?_⟩
+                              unfold imagePrefixAllReply
+                              simp only [ho, ho1, ho2, ho3, ho4, ho5, hob, hi, hi1, heq1, hi3, heq2, hi5, heq3,
+                                hi7, heq4, hi9, heq5, hi11, heq6, hi13, heq7, ho6, hhi_v, ha_v, Std.bind_ok, ↓reduceIte]
+                              exact hres
+                          · simp only [heq7, ↓reduceIte] at h
+                            refine ⟨⟨true, true, true, true, true, true, false, false, false, false, false⟩, ?_⟩
+                            unfold imagePrefixAllReply
+                            simp only [ho, ho1, ho2, ho3, ho4, ho5, hob, hi, hi1, heq1, hi3, heq2, hi5, heq3,
+                              hi7, heq4, hi9, heq5, hi11, heq6, hi13, heq7, Std.bind_ok, ↓reduceIte]
+                            exact h
+                        · simp only [heq6, ↓reduceIte] at h
+                          refine ⟨⟨true, true, true, true, true, true, false, false, false, false, false⟩, ?_⟩
+                          unfold imagePrefixAllReply
+                          simp only [ho, ho1, ho2, ho3, ho4, ho5, hob, hi, hi1, heq1, hi3, heq2, hi5, heq3,
+                            hi7, heq4, hi9, heq5, hi11, heq6, Std.bind_ok, ↓reduceIte]
+                          exact h
+                      · simp only [heq5, ↓reduceIte] at h
+                        refine ⟨⟨true, true, true, true, true, true, false, false, false, false, false⟩, ?_⟩
+                        unfold imagePrefixAllReply
+                        simp only [ho, ho1, ho2, ho3, ho4, ho5, hob, hi, hi1, heq1, hi3, heq2, hi5, heq3,
+                          hi7, heq4, hi9, heq5, Std.bind_ok, ↓reduceIte]
+                        exact h
+                    · simp only [heq4, ↓reduceIte] at h
+                      refine ⟨⟨true, true, true, true, true, true, false, false, false, false, false⟩, ?_⟩
+                      unfold imagePrefixAllReply
+                      simp only [ho, ho1, ho2, ho3, ho4, ho5, hob, hi, hi1, heq1, hi3, heq2, hi5, heq3,
+                        hi7, heq4, Std.bind_ok, ↓reduceIte]
+                      exact h
+                  · simp only [heq3, ↓reduceIte] at h
+                    refine ⟨⟨true, true, true, true, true, true, false, false, false, false, false⟩, ?_⟩
+                    unfold imagePrefixAllReply
+                    simp only [ho, ho1, ho2, ho3, ho4, ho5, hob, hi, hi1, heq1, hi3, heq2, hi5, heq3,
+                      Std.bind_ok, ↓reduceIte]
+                    exact h
+                · simp only [heq2, ↓reduceIte] at h
+                  refine ⟨⟨true, true, true, true, true, true, false, false, false, false, false⟩, ?_⟩
+                  unfold imagePrefixAllReply
+                  simp only [ho, ho1, ho2, ho3, ho4, ho5, hob, hi, hi1, heq1, hi3, heq2, Std.bind_ok, ↓reduceIte]
+                  exact h
+              · simp only [heq1, ↓reduceIte] at h
+                refine ⟨⟨true, true, true, true, true, true, false, false, false, false, false⟩, ?_⟩
+                unfold imagePrefixAllReply
+                simp only [ho, ho1, ho2, ho3, ho4, ho5, hob, hi, hi1, heq1, Std.bind_ok, ↓reduceIte]
                 exact h
-            · simp only [heq1, ↓reduceIte] at h
-              refine ⟨⟨true, true, true, true, true, false, false, false, false, false⟩, ?_⟩
-              unfold imagePrefixAllReply
-              simp only [ho, ho1, ho2, ho3, ho4, ho5, hi, hi1, heq1, Std.bind_ok, ↓reduceIte]
-              exact h
 
-/-- `imagePrefixAllReply` depends only on the first six fields of `r`. -/
+/-- `imagePrefixAllReply` depends only on the first seven fields of `r`. -/
 theorem imagePrefixAllReply_congr {r₁ r₂ : PtrEqReplies} (self : scope_backend.Storage)
     (he : r₁.extra = r₂.extra) (hl : r₁.levelArgs = r₂.levelArgs)
     (hw : r₁.wideMasks = r₂.wideMasks) (hn : r₁.nats = r₂.nats)
-    (hs : r₁.strs = r₂.strs) (hh : r₁.hints = r₂.hints) :
+    (hs : r₁.strs = r₂.strs) (hb : r₁.byteArrays = r₂.byteArrays) (hh : r₁.hints = r₂.hints) :
     imagePrefixAllReply r₁ self = imagePrefixAllReply r₂ self := by
   unfold imagePrefixAllReply
-  rw [he, hl, hw, hn, hs, hh]
+  rw [he, hl, hw, hn, hs, hb, hh]
 
 /-- Unconditional source pin for `shared_base_image`. -/
 theorem shared_base_image_eq_some_reply (input : parse.Input)
@@ -717,7 +846,7 @@ theorem shared_base_image_eq_some_reply (input : parse.Input)
     cases Result.ok_injective h
     let r1 : PtrEqReplies := { r0 with levels := false }
     have hr1 : imagePrefixAllReply r1 input.t.scope = Result.ok (some val) :=
-      (imagePrefixAllReply_congr (r₁ := r1) (r₂ := r0) input.t.scope rfl rfl rfl rfl rfl rfl).trans hr0
+      (imagePrefixAllReply_congr (r₁ := r1) (r₂ := r0) input.t.scope rfl rfl rfl rfl rfl rfl rfl).trans hr0
     exact ⟨r1, by
       unfold sharedBaseImageReply
       simp only [hr1, ho1, ha, ho2, ha1, ho3, hm, ho4, r1, Std.bind_ok, Bool.false_eq_true, ↓reduceIte]; rfl⟩
@@ -728,7 +857,7 @@ theorem shared_base_image_eq_some_reply (input : parse.Input)
       cases Result.ok_injective h
       let r1 : PtrEqReplies := { r0 with levels := true, names := false }
       have hr1 : imagePrefixAllReply r1 input.t.scope = Result.ok (some val) :=
-        (imagePrefixAllReply_congr (r₁ := r1) (r₂ := r0) input.t.scope rfl rfl rfl rfl rfl rfl).trans hr0
+        (imagePrefixAllReply_congr (r₁ := r1) (r₂ := r0) input.t.scope rfl rfl rfl rfl rfl rfl rfl).trans hr0
       exact ⟨r1, by
         unfold sharedBaseImageReply
         simp only [hr1, ho1, ha, ho2, ha1, ho3, hm, ho4, r1, Std.bind_ok, Bool.false_eq_true, ↓reduceIte]; rfl⟩
@@ -739,7 +868,7 @@ theorem shared_base_image_eq_some_reply (input : parse.Input)
         cases Result.ok_injective h
         let r1 : PtrEqReplies := { r0 with levels := true, names := true, nameKeys := false }
         have hr1 : imagePrefixAllReply r1 input.t.scope = Result.ok (some val) :=
-          (imagePrefixAllReply_congr (r₁ := r1) (r₂ := r0) input.t.scope rfl rfl rfl rfl rfl rfl).trans hr0
+          (imagePrefixAllReply_congr (r₁ := r1) (r₂ := r0) input.t.scope rfl rfl rfl rfl rfl rfl rfl).trans hr0
         exact ⟨r1, by
           unfold sharedBaseImageReply
           simp only [hr1, ho1, ha, ho2, ha1, ho3, hm, ho4, r1, Std.bind_ok, Bool.false_eq_true, ↓reduceIte]; rfl⟩
@@ -747,7 +876,7 @@ theorem shared_base_image_eq_some_reply (input : parse.Input)
         obtain ⟨b3, _, h⟩ := bind_eq_ok h
         let r1 : PtrEqReplies := { r0 with levels := true, names := true, nameKeys := true, decls := b3 }
         have hr1 : imagePrefixAllReply r1 input.t.scope = Result.ok (some val) :=
-          (imagePrefixAllReply_congr (r₁ := r1) (r₂ := r0) input.t.scope rfl rfl rfl rfl rfl rfl).trans hr0
+          (imagePrefixAllReply_congr (r₁ := r1) (r₂ := r0) input.t.scope rfl rfl rfl rfl rfl rfl rfl).trans hr0
         refine ⟨r1, ?_⟩
         unfold sharedBaseImageReply
         simp only [hr1, ho1, ha, ho2, ha1, ho3, hm, ho4, r1, Std.bind_ok, ↓reduceIte]; exact h
@@ -764,7 +893,7 @@ theorem encode_eq_some_reply {W : Type} (wi : core.io.write.Write W) (si : core.
   obtain ⟨rw, hrw, h⟩ := bind_eq_ok h
   cases rw with
   | Err e =>
-    refine ⟨⟨false, false, false, false, false, false, false, false, false, false⟩, ?_⟩
+    refine ⟨⟨false, false, false, false, false, false, false, false, false, false, false⟩, ?_⟩
     unfold encodeReply; rw [hrw, Std.bind_ok]; exact h
   | Ok val =>
     dsimp only at h
@@ -829,6 +958,7 @@ structure WriterStoreOK (input : parse.Input) : Prop where
   wideMasksUncached : ArenaUncachedMatches input.t.scope.wide_masks
   natsUncached : ArenaUncachedMatches input.t.scope.nats
   strsUncached : ArenaUncachedMatches input.t.scope.strs
+  byteArraysUncached : ArenaUncachedMatches input.t.scope.byte_arrays
   levelsUncached : ArenaUncachedMatches input.t.u.levels
   namesUncached : ArenaUncachedMatches input.env.names
   nameKeysUncached : ArenaUncachedMatches input.env.name_keys
@@ -1013,6 +1143,7 @@ def SingleBaseImageCoherent (input : parse.Input) (baseOpt : Option (alloc.sync.
   arenaMatches input.t.scope.wide_masks ∧
   arenaMatches input.t.scope.nats ∧
   arenaMatches input.t.scope.strs ∧
+  arenaMatches input.t.scope.byte_arrays ∧
   arenaMatches input.t.u.levels ∧
   arenaMatches input.env.names ∧
   arenaMatches input.env.name_keys ∧
@@ -1038,18 +1169,20 @@ theorem shared_base_image_reply_coherent {input : parse.Input}
     | none => cases Result.ok_injective ho
     | some p =>
       obtain ⟨pimg, np⟩ := p
-      rcases r with ⟨re, rl, rw, rn, rs, rh, rlv, rnm, rnk, rd⟩
+      rcases r with ⟨re, rl, rw, rn, rs, rb, rh, rlv, rnm, rnk, rd⟩
       have hval : val = pimg := by
         obtain ⟨o1, _, ho⟩ := bind_eq_ok ho; rcases o1 with _ | ⟨_, n1⟩; · cases Result.ok_injective ho
         obtain ⟨o2, _, ho⟩ := bind_eq_ok ho; rcases o2 with _ | ⟨_, n2⟩; · cases Result.ok_injective ho
         obtain ⟨o3, _, ho⟩ := bind_eq_ok ho; rcases o3 with _ | ⟨_, n3⟩; · cases Result.ok_injective ho
         obtain ⟨o4, _, ho⟩ := bind_eq_ok ho; rcases o4 with _ | ⟨_, n4⟩; · cases Result.ok_injective ho
         obtain ⟨o5, _, ho⟩ := bind_eq_ok ho; rcases o5 with _ | ⟨_, n5⟩; · cases Result.ok_injective ho
+        obtain ⟨ob, _, ho⟩ := bind_eq_ok ho; rcases ob with _ | ⟨_, nb⟩; · cases Result.ok_injective ho
         cases re; · cases Result.ok_injective ho
         cases rl; · cases Result.ok_injective ho
         cases rw; · cases Result.ok_injective ho
         cases rn; · cases Result.ok_injective ho
         cases rs; · cases Result.ok_injective ho
+        cases rb; · cases Result.ok_injective ho
         dsimp only [↓reduceIte] at ho
         obtain ⟨_, _, ho⟩ := bind_eq_ok ho; obtain ⟨k1, _, ho⟩ := bind_eq_ok ho
         by_cases h1 : np = k1
@@ -1069,10 +1202,14 @@ theorem shared_base_image_reply_coherent {input : parse.Input}
                   obtain ⟨_, _, ho⟩ := bind_eq_ok ho; obtain ⟨k6, _, ho⟩ := bind_eq_ok ho
                   by_cases h6 : n5 = k6
                   · simp only [h6, ↓reduceIte] at ho
-                    obtain ⟨_, _, ho⟩ := bind_eq_ok ho; obtain ⟨b5, _, ho⟩ := bind_eq_ok ho
-                    cases b5
-                    · cases Result.ok_injective ho
-                    · exact (Option.some.inj (Result.ok_injective ho)).symm
+                    obtain ⟨_, _, ho⟩ := bind_eq_ok ho; obtain ⟨kb, _, ho⟩ := bind_eq_ok ho
+                    by_cases hb : nb = kb
+                    · simp only [hb, ↓reduceIte] at ho
+                      obtain ⟨_, _, ho⟩ := bind_eq_ok ho; obtain ⟨b5, _, ho⟩ := bind_eq_ok ho
+                      cases b5
+                      · cases Result.ok_injective ho
+                      · exact (Option.some.inj (Result.ok_injective ho)).symm
+                    · simp only [hb, ↓reduceIte] at ho; cases Result.ok_injective ho
                   · simp only [h6, ↓reduceIte] at ho; cases Result.ok_injective ho
                 · simp only [h5, ↓reduceIte] at ho; cases Result.ok_injective ho
               · simp only [h4, ↓reduceIte] at ho; cases Result.ok_injective ho
@@ -1167,6 +1304,7 @@ structure ExtendingBaseWitness (input : parse.Input) (baseImg : alloc.sync.Arc f
   wideMasksLe : baseDir.countOf WIDE_MASKS ≤ arenaLen input.t.scope.wide_masks
   natsLe : baseDir.countOf NATS ≤ arenaLen input.t.scope.nats
   strsLe : baseDir.countOf STRS ≤ arenaLen input.t.scope.strs
+  byteArraysLe : baseDir.countOf BYTE_ARRAYS ≤ arenaLen input.t.scope.byte_arrays
   levelsLe : baseDir.countOf LEVELS ≤ arenaLen input.t.u.levels
   namesLe : baseDir.countOf NAMES ≤ arenaLen input.env.names
   prefixKeys : ∀ (i : Nat) (hi : i < baseV.keys.size),
@@ -1190,6 +1328,8 @@ structure ExtendingBaseWitness (input : parse.Input) (baseImg : alloc.sync.Arc f
     arenaCell input.t.scope.nats i = some n → decodeNat (bytesOf all) baseDir i = some n.val
   prefixStrs : ∀ i < baseDir.countOf STRS, ∀ s : alloc.sync.Arc String,
     arenaCell input.t.scope.strs i = some s → decodeStr (bytesOf all) baseDir i = some s
+  prefixByteArrays : ∀ i < baseDir.countOf BYTE_ARRAYS, ∀ bs : alloc.sync.Arc (alloc.vec.Vec U8),
+    arenaCell input.t.scope.byte_arrays i = some bs → decodeByteArray (bytesOf all) baseDir i = some (bytesN bs.val)
   declsFlat : ∃ fa, input.env.decls.flat = some fa ∧
     fa.entries.len.val = baseDir.countOf DECLS ∧
     ∀ (bi : Usize) (hbi : bi.val < baseV.decls.size),
@@ -1204,7 +1344,7 @@ def ExtendingBaseOK (input : parse.Input) (baseImg : alloc.sync.Arc flat.Image) 
 /-- Exact physical section-count, term-arena record, and bootstrap-payload agreement between
 `input` and a written image `(b, dir)`. Discharged directly from
 the fresh and extending section assemblies so `from_image_sim` recovers all auxiliary term arena
-cells (`TermsCellsEq`), `TermStoreWF.{extraLe, natsLe, strsLe}`, `ExtendingBaseWitness`, and
+cells (`TermsCellsEq`), `TermStoreWF.{extraLe, natsLe, strsLe, byteArraysLe}`, `ExtendingBaseWitness`, and
 `flat.Image.bootstrap`. -/
 structure WriterSectionsAgree (input : parse.Input) (b : ByteArray) (dir : Directory)
     (boot : List UInt8) : Prop where
@@ -1214,6 +1354,7 @@ structure WriterSectionsAgree (input : parse.Input) (b : ByteArray) (dir : Direc
   countWideMasks : dir.countOf WIDE_MASKS = arenaLen input.t.scope.wide_masks
   countNats : dir.countOf NATS = arenaLen input.t.scope.nats
   countStrs : dir.countOf STRS = arenaLen input.t.scope.strs
+  countByteArrays : dir.countOf BYTE_ARRAYS = arenaLen input.t.scope.byte_arrays
   countLevels : dir.countOf LEVELS = arenaLen input.t.u.levels
   countNames : dir.countOf NAMES = arenaLen input.env.names
   packed : ∀ i < arenaLen input.t.scope.packed, ∀ (p : scope_backend.PackedNode) (rw : Array U32 4#usize),
@@ -1229,6 +1370,8 @@ structure WriterSectionsAgree (input : parse.Input) (b : ByteArray) (dir : Direc
     arenaCell input.t.scope.nats i = some n → decodeNat b dir i = some n.val
   strs : ∀ i < arenaLen input.t.scope.strs, ∀ s : alloc.sync.Arc String,
     arenaCell input.t.scope.strs i = some s → decodeStr b dir i = some s
+  byteArrays : ∀ i < arenaLen input.t.scope.byte_arrays, ∀ bs : alloc.sync.Arc (alloc.vec.Vec U8),
+    arenaCell input.t.scope.byte_arrays i = some bs → decodeByteArray b dir i = some (bytesN bs.val)
   bootstrap : sectionBytes b dir BOOTSTRAP = some boot
 
 /-! ### 6. Modular encoder specifications -/
@@ -1253,7 +1396,7 @@ def FreshWriterDecodes : Prop :=
       ∃ dF cF, WriterAt abs x20 dF cF ∧
         ∀ j, secView dF cF j =
           if j = flat.BOOTSTRAP.val - 1 then secView d19 c19 j ++ tailBytes else secView d19 c19 j) →
-    (∀ (c : U64) secs, secs.length = 20 → (abs w).bytes = streamOf fp source c secs →
+    (∀ (c : U64) secs, secs.length = 21 → (abs w).bytes = streamOf fp source c secs →
       DirChecks (streamDir c.val secs) (bytesOfL (abs w).bytes)) →
     (match boot, reg with
       | false, none => bootstrap.val ++ tailBytes = []
@@ -1296,7 +1439,7 @@ def ExtendingWriterDecodes : Prop :=
       ∃ dF cF, WriterAt abs x20 dF cF ∧
         ∀ j, secView dF cF j =
           if j = flat.BOOTSTRAP.val - 1 then secView d19 c19 j ++ tailBytes else secView d19 c19 j) →
-    (∀ (c : U64) secs, secs.length = 20 → (abs w).bytes = streamOf fp source c secs →
+    (∀ (c : U64) secs, secs.length = 21 → (abs w).bytes = streamOf fp source c secs →
       DirChecks (streamDir c.val secs) (bytesOfL (abs w).bytes)) →
     (match boot, reg with
       | false, none => bootstrap.val ++ tailBytes = []
@@ -1336,7 +1479,7 @@ def WriteBootstrapDecodes : Prop :=
       ∀ img, baseOpt = some img → ExtendingBaseOK input img) →
     parse.artifact.io.bootstrap.encode_bootstrap_registry_head input sections toolchain = Result.ok (.Ok reg) →
     encodeReply r wi si input (alloc.vec.Vec.deref reg) sections snapshot.BOOTSTRAP_SOURCE w0 = Result.ok (.Ok w) →
-    (∀ (c : U64) secs, secs.length = 20 → (abs w).bytes = streamOf fp snapshot.BOOTSTRAP_SOURCE c secs →
+    (∀ (c : U64) secs, secs.length = 21 → (abs w).bytes = streamOf fp snapshot.BOOTSTRAP_SOURCE c secs →
       DirChecks (streamDir c.val secs) (bytesOfL (abs w).bytes)) →
     ∃ d V R, ∃ tailBytes : List U8,
       loadDirectory (formatOfWith true snapshot.BOOTSTRAP_SOURCE fp) (bytesOfL (abs w).bytes) = .ok d ∧

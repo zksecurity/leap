@@ -509,16 +509,6 @@ def std.collections.hash.set.IntoIter.Insts.CoreIterTraitsIteratorIterator.next
     | [] => ok (none, it)
     | x :: xs => ok (some x, ⟨xs⟩)
 
-/-- [std::ffi::os_str::{impl core::convert::AsRef<std::ffi::os_str::OsStr> for str}::as_ref]:
-    Source: '/rustc/library/std/src/ffi/os_str.rs', lines 1771:4-1771:30
-    Name pattern: [std::ffi::os_str::{core::convert::AsRef<str, std::ffi::os_str::OsStr>}::as_ref]
-    Visibility: public -/
-@[rust_fun
-  "std::ffi::os_str::{core::convert::AsRef<str, std::ffi::os_str::OsStr>}::as_ref"]
-def Str.Insts.CoreConvertAsRefOsStr.as_ref
-  : Str → Result std.ffi.os_str.OsStr :=
-  fun s => ok ⟨s.val⟩
-
 /-- [rustc_hash::{impl core::hash::Hasher for rustc_hash::FxHasher}::finish]:
     Source: '/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rustc-hash-2.1.3/src/lib.rs', lines 166:4-166:27
     Name pattern: [rustc_hash::{core::hash::Hasher<rustc_hash::FxHasher>}::finish]

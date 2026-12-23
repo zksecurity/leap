@@ -1,8 +1,9 @@
 import Layered.Nbe.Physical.KnotSteps1
 import Layered.Nbe.Physical.KnotSteps2
 import Layered.Nbe.Physical.KnotSteps3
-import LeapRefinement.Host.Twin.Bodies.L015_1
-import LeapRefinement.Host.Twin.Bodies.L016_2
+import Layered.Nbe.Physical.KnotStepsP3
+import LeapRefinement.Host.Twin.Bodies.L017_1
+import LeapRefinement.Host.Twin.Bodies.L018_2
 
 /-!
 # Evaluator Mutual Fixed-Point Soundness on Pure Twin Bodies (`Knot`)
@@ -257,7 +258,9 @@ private theorem conv_entry_loop_specP (W : World) (o : Option InputId)
               (fun _ _ _ _ _ hc => by cases hc), (fun _ _ hc => by cases hc)⟩
           | true =>
             obtain ⟨_, _, hs⟩ := bind_lift_ok hs
-            obtain ⟨b2, _, hs⟩ := bind_lift_ok hs
+            obtain ⟨b2, qRed, hredB, hs⟩ := bind_body_ok hs
+            have hqRed : AllReplies (LegalReply pureClosures o) qRed := by
+              obtain ⟨u, rfl⟩ := body_prefix _ _ hredB; exact allReplies_suffix hqSc
             cases b2 with
             | false =>
               obtain ⟨hs', _⟩ := MBody.evalWith_lift_ok hs
@@ -266,7 +269,7 @@ private theorem conv_entry_loop_specP (W : World) (o : Option InputId)
                 (fun _ _ _ _ _ hc => by cases hc), (fun _ _ hc => by cases hc)⟩
             | true =>
               obtain ⟨⟨r1, e2⟩, _, hstB, hs⟩ := bind_body_ok hs
-              obtain ⟨G2, hp2, hstP⟩ := engine_step_soundP W o qSc hqSc hinv hxR haxB hxA (bodyAt_of hstB)
+              obtain ⟨G2, hp2, hstP⟩ := engine_step_soundP W o qRed hqRed hinv hxR haxB hxA (bodyAt_of hstB)
               obtain ⟨hs', _⟩ := MBody.evalWith_lift_ok hs
               cases r1 with
               | Err f =>
@@ -353,7 +356,9 @@ private theorem conv_entry_loop_specP (W : World) (o : Option InputId)
                 (fun _ _ _ _ _ hc => by cases hc), (fun _ _ hc => by cases hc)⟩
             | true =>
               obtain ⟨_, _, hs1⟩ := bind_lift_ok hs1
-              obtain ⟨b3, _, hs1⟩ := bind_lift_ok hs1
+              obtain ⟨b3, qRed1, hredB1, hs1⟩ := bind_body_ok hs1
+              have hqRed1 : AllReplies (LegalReply pureClosures o) qRed1 := by
+                obtain ⟨u, rfl⟩ := body_prefix _ _ hredB1; exact allReplies_suffix hqS
               cases b3 with
               | false =>
                 obtain ⟨hs1', _⟩ := MBody.evalWith_lift_ok hs1
@@ -362,7 +367,7 @@ private theorem conv_entry_loop_specP (W : World) (o : Option InputId)
                   (fun _ _ _ _ _ hc => by cases hc), (fun _ _ hc => by cases hc)⟩
               | true =>
                 obtain ⟨⟨r1, e3⟩, _, hstB, hs1⟩ := bind_body_ok hs1
-                obtain ⟨G3, hp3, hstP⟩ := engine_step_soundP W o qS hqS hp2.inv (hyR.mono hp2.ext)
+                obtain ⟨G3, hp3, hstP⟩ := engine_step_soundP W o qRed1 hqRed1 hp2.inv (hyR.mono hp2.ext)
                   (hp2.sameD.symm ▸ hayB) (hG2y.symm ▸ hyA) (bodyAt_of hstB)
                 have hp23 := hp2.trans hp3
                 obtain ⟨hs1', _⟩ := MBody.evalWith_lift_ok hs1

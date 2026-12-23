@@ -1500,8 +1500,8 @@ start_proof genRec_type_reads_parts (P : Pred) (b : BlockDecl) (syn : BlockSyn b
     {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
     (ctorNames : Fin syn.registry.length → List Name)
     (hctorRows : ∀ a, ∃ row ∈ P.rows, row.name = (syn.registry[a]).key.containerOcc ∧
-      ∃ np ni rec refl nst all res idx,
-        row.kind = .former np ni (ctorNames a) rec refl nst all res idx)
+      ∃ np ni rec nst all res idx imp isK hasProj hasEta large,
+        row.kind = .former np ni (ctorNames a) rec nst all res idx imp isK hasProj hasEta large)
     (j : Fin (memberCountT b syn.registry))
     (pm_type : GenTerm)
     (hrest :
@@ -1899,8 +1899,8 @@ theorem genRec_type_reads (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : B
     {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
     (ctorNames : Fin syn.registry.length → List Name)
     (hctorRows : ∀ a, ∃ row ∈ P.rows, row.name = (syn.registry[a]).key.containerOcc ∧
-      ∃ np ni rec refl nst all res idx,
-        row.kind = .former np ni (ctorNames a) rec refl nst all res idx)
+      ∃ np ni rec nst all res idx imp isK hasProj hasEta large,
+        row.kind = .former np ni (ctorNames a) rec nst all res idx imp isK hasProj hasEta large)
     (j : Fin (memberCountT b syn.registry))
     (pm_type : GenTerm)
     (hrest :
@@ -2887,8 +2887,8 @@ start_proof genRec_rule_reads_parts (P : Pred) (b : BlockDecl) (syn : BlockSyn b
     {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
     (ctorNames : Fin syn.registry.length → List Name)
     (hctorRows : ∀ a, ∃ row ∈ P.rows, row.name = (syn.registry[a]).key.containerOcc ∧
-      ∃ np ni rec refl nst all res idx,
-        row.kind = .former np ni (ctorNames a) rec refl nst all res idx)
+      ∃ np ni rec nst all res idx imp isK hasProj hasEta large,
+        row.kind = .former np ni (ctorNames a) rec nst all res idx imp isK hasProj hasEta large)
     (j : Fin (memberCountT b syn.registry))
     (c : Fin ((blockSig P b syn bev).allNctors (toSortIdx b.types.length syn.registry.length j)))
     (hc_lt : c.val < (syn.genSorts j).ctors.length)
@@ -3348,8 +3348,8 @@ theorem genRec_rule_reads (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : B
     {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
     (ctorNames : Fin syn.registry.length → List Name)
     (hctorRows : ∀ a, ∃ row ∈ P.rows, row.name = (syn.registry[a]).key.containerOcc ∧
-      ∃ np ni rec refl nst all res idx,
-        row.kind = .former np ni (ctorNames a) rec refl nst all res idx)
+      ∃ np ni rec nst all res idx imp isK hasProj hasEta large,
+        row.kind = .former np ni (ctorNames a) rec nst all res idx imp isK hasProj hasEta large)
     (j : Fin (memberCountT b syn.registry))
     (c : Fin ((blockSig P b syn bev).allNctors (toSortIdx b.types.length syn.registry.length j)))
     (hc_lt : c.val < (syn.genSorts j).ctors.length)
@@ -3449,28 +3449,20 @@ start_proof blockOf_recursor_rowReadsT_parts (P : Pred) (b : BlockDecl) (syn : B
   have hgen : GenRestoreOK P.rows b syn rs :=
     hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
   obtain ⟨ctorNames, hctorRows, hgenSorts, _, pkg, hrestPkg, htoMem, hinst⟩ := hgen
-  obtain ⟨hpkgLen, hpkgSpec⟩ := restoreViewsT_unify P b syn bev hlay ctorNames pkg hrestPkg
+  obtain ⟨hpkgLen, hpkgSpec⟩ := restoreViewsT_unify .checked P b syn bev hlay ctorNames pkg hrestPkg
   let blockLs := syn.universes.map ULevel.param
   let recLsU := syn.recUniverses.map ULevel.param
   let G := GenerateViewsT syn.genP syn.genSorts blockLs recLsU syn.recUniverses syn.elim syn.kFlag
   have hGlen : G.length = memberCountT b syn.registry := by simp [G, GenerateViewsT]
   let gm := G[j.val]'(by rw [hGlen]; exact j.isLt)
   let pm := pkg[j.val]'(by rw [hpkgLen]; exact j.isLt)
-  obtain ⟨hpm_name, hpm_owner, hpm_univs, hpm_np, hpm_ni, hpm_nm, hpm_nmin, hpm_k, hpm_ty, hpm_rlen, hpm_rules⟩ :=
+  obtain ⟨hpm_name, hpm_owner, hpm_univs, hpm_np, hpm_ni, hpm_nm, hpm_nmin, hpm_k, hpm_ty, hpm_table⟩ :=
     hpkgSpec j
   obtain ⟨hrestLen, hrestGet⟩ := list_mapM_getElem htoMem
   let rm := syn.restored[(⟨j.val, by omega⟩ : Fin syn.restored.length)]
   have hrmSpec : pm.toMemberT? = some rm := hrestGet j.val (by omega) (by omega)
-  -- Unpack `GeneratedMemberG.toMemberT? pm = some rm`:
-  unfold GeneratedMemberG.toMemberT? at hrmSpec
-  cases hpmNm : pm.name
-  case privFam | privCtor | privRec => simp [hpmNm] at hrmSpec
-  rename_i pmName
-  cases hpmOw : pm.owner
-  case privFam | privCtor | privRec => simp [hpmNm, hpmOw] at hrmSpec
-  rename_i pmOwner
-  simp only [hpmNm, hpmOw, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at hrmSpec
-  obtain ⟨rmTy, hrmTy, rmRules, hrmRulesM, hrmEq⟩ := hrmSpec
+  obtain ⟨pmName, pmOwner, hpmNm, hpmOw, rmTy, hrmTy, rmRules, hrmRulesM, hrmEq⟩ :=
+    GeneratedMemberG.toMemberT?_parts hrmSpec
   -- Unpack `InstalledPackageT`:
   obtain ⟨r', hr', hr_name, hr_params, hr_u, hr_p, hr_lvl, hr_lin, r_rules, hr_kind, hr_rules_f2⟩ :=
     hinst.2 ⟨j.val, by omega⟩
@@ -3485,7 +3477,7 @@ start_proof blockOf_recursor_rowReadsT_parts (P : Pred) (b : BlockDecl) (syn : B
   dsimp only at hr_name hrParamsEq hr_u hr_p hr_lvl hr_lin hr_kind
   subst rparams
   subst rkind
-  revert hr_name hr_lvl hr_lin hr_rules_f2 hrmTy hrmRulesM hrmEq hpm_name hpm_owner hpm_np hpm_ni hpm_nm hpm_nmin hpm_k hpm_ty hpm_rlen hpm_rules hctorRows hgenSorts
+  revert hpmNm hpmOw hr_name hr_lvl hr_lin hr_rules_f2 hrmTy hrmRulesM hrmEq hpm_name hpm_owner hpm_np hpm_ni hpm_nm hpm_nmin hpm_k hpm_ty hpm_table hctorRows hgenSorts
 
 resume_proof blockOf_recursor_rowReadsT_parts := by
   let I := blockOf P b syn bev
@@ -3543,7 +3535,7 @@ resume_proof blockOf_recursor_rowReadsT_parts := by
       blockRoles_denote_recr P b syn bev hlay sSort ls hlen,
       hTermTy.instLevel lsFun⟩
   · intro _ _ h; cases h
-  · intro _ _ _ _ _ _ _ _ _ h; cases h
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ h; cases h
   · intro _ _ _ h; cases h
   rotate_left
   · intro _ _ _ h; cases h
@@ -3554,32 +3546,25 @@ resume_proof blockOf_recursor_rowReadsT_parts := by
   revert hpsLen
 
 resume_proof blockOf_recursor_rowReadsT_parts := by
+  obtain ⟨-, -, hnp, hni, hnm, hnmin, -, -⟩ :=
+    generated_table (conv := .checked) (onlyProp := syn.onlyProp) syn.genP syn.genSorts
+      blockLs recLsU syn.recUniverses syn.elim syn.kFlag j
+  change gm.nparams = _ at hnp
+  change gm.nindices = _ at hni
+  change gm.nmotives = _ at hnm
+  change gm.nminors = _ at hnmin
   refine ⟨ι, .here, sSort, dec, hpsLen, rfl, blockRoles_indDecor_here P b syn bev, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   rotate_left
-  · -- `rm.nparams = ι.nparams`:
-    have h1 : gm.nparams = syn.genP.length := by
-      simp only [gm, G, GenerateViewsT, List.getElem_map, List.getElem_ofFn, Fin.eta]
-    change rm.nparams = ι.nparams
-    rw [← hrmEq, hpm_np, h1]
+  · change rm.nparams = ι.nparams
+    rw [← hrmEq, hpm_np, hnp]
     exact bev.reads.2.2.2.2.2.2.1.1
-  · -- `rm.nindices = ι.allNindices sSort`:
-    have h1 : gm.nindices = (syn.genSorts j).indices.length := by
-      simp only [gm, G, GenerateViewsT, List.getElem_map, List.getElem_ofFn, Fin.eta]
-    change rm.nindices = ι.allNindices sSort
-    rw [← hrmEq, hpm_ni, h1, (bev.reads.2.2.2.2.2.2.2 j).1]
+  · change rm.nindices = ι.allNindices sSort
+    rw [← hrmEq, hpm_ni, hni, (bev.reads.2.2.2.2.2.2.2 j).1]
     exact (blockSig_allNindices_toSortIdx P b syn bev j).symm
-  · -- `rm.nmotives = ι.nsorts + ι.nnested`:
-    have h1 : gm.nmotives = memberCountT b syn.registry := by
-      simp only [gm, G, GenerateViewsT, List.getElem_map, List.getElem_ofFn, Fin.eta]
-    change rm.nmotives = ι.nsorts + ι.nnested
-    rw [← hrmEq, hpm_nm, h1]
-  · -- `rm.nminors = Fin.sum ι.nctors + Fin.sum ι.auxNctors`:
-    have h1 : gm.nminors = ((List.ofFn (fun j' : Fin (memberCountT b syn.registry) => j')).flatMap
-        fun j' => (syn.genSorts j').ctors.map fun _ => ()).length := by
-      simp only [gm, G, GenerateViewsT, List.getElem_map, List.getElem_ofFn, Fin.eta,
-        List.length_flatMap, List.length_map]
-    change rm.nminors = Fin.sum ι.nctors + Fin.sum ι.auxNctors
-    rw [← hrmEq, hpm_nmin, h1]
+  · change rm.nmotives = ι.nsorts + ι.nnested
+    rw [← hrmEq, hpm_nm, hnm]
+  · change rm.nminors = Fin.sum ι.nctors + Fin.sum ι.auxNctors
+    rw [← hrmEq, hpm_nmin, hnmin]
     exact genMinors_length P b syn bev hlay
   rotate_right
 
@@ -3634,15 +3619,15 @@ resume_proof blockOf_recursor_rowReadsT_parts := by
     exact haux
 
 resume_proof blockOf_recursor_rowReadsT_parts := by
-  rename_i hkTrue
-  let I := blockOf P b syn bev
-  let E₁ := P.E.snoc (.inductive I)
   have hgmK : gm.k = syn.kFlag := by
     simp only [gm, G, GenerateViewsT, List.getElem_map, List.getElem_ofFn, Fin.eta]
-  have hsynK : syn.kFlag = true := by
-    have hk' : rm.k = true := hkTrue
-    rw [← hgmK, ← hpm_k]; simpa [← hrmEq] using hk'
-  obtain ⟨hmc1, hres0, j₀, c₀, hct1, hfieldsNil⟩ := hlay.2.2.2.2.2.2.1.mp hsynK
+  have hrmK : rm.k = syn.kFlag := by
+    rw [← hgmK, ← hpm_k]; exact congrArg GeneratedMemberT.k hrmEq.symm
+  refine ⟨hrmK, fun hkTrue => ?_⟩
+  let I := blockOf P b syn bev
+  let E₁ := P.E.snoc (.inductive I)
+  have hsynK : syn.kFlag = true := hrmK.symm.trans hkTrue
+  obtain ⟨hmc1, hres0, j₀, c₀, hct1, hfieldsNil⟩ := hlay.2.2.2.2.2.2.1.1 hsynK
   have hns1 : ι.nsorts = 1 := by
     have hpos := List.length_pos_of_ne_nil hlay.1
     dsimp [memberCountT] at hmc1; dsimp [ι, blockSig]; omega
@@ -3685,12 +3670,14 @@ resume_proof blockOf_recursor_rowReadsT_parts := by
 
 resume_proof blockOf_recursor_rowReadsT_parts := by
   rename_i hrl
-  obtain ⟨idx, hidx_lt, rfl⟩ := List.getElem_of_mem hrl
   have hf2Len : r_rules.length = rm.rules.length := hr_rules_f2.length_eq
   have hrmRulesEq : rmRules = rm.rules := congrArg GeneratedMemberT.rules hrmEq
   have hrmRulesLen : rm.rules.length = pm.rules.length := by
     have ⟨h1, _⟩ := list_mapM_getElem hrmRulesM
     rw [← hrmRulesEq]; exact h1.symm
+  obtain ⟨hpm_rlen, hpm_rules⟩ :=
+    (hpm_table.transport (hf2Len.trans hrmRulesLen) id).full_of_mem hrl
+  obtain ⟨idx, hidx_lt, rfl⟩ := List.getElem_of_mem hrl
   have hpm_rlen' : pm.rules.length = gm.rules.length := hpm_rlen
   have hgmRulesLen : gm.rules.length = (syn.genSorts j).ctors.length := by
     simp only [gm, G, GenerateViewsT, List.getElem_map, List.getElem_ofFn, Fin.eta, List.length_map]
@@ -3717,6 +3704,7 @@ resume_proof blockOf_recursor_rowReadsT_parts := by
   let gr := gm.rules[idx]'hidx_gm
   obtain ⟨hrl_ctor, hrl_nf, hrl_lvl, hrl_lin, _⟩ :=
     (List.forall₂_iff_get.mp hr_rules_f2).2 idx hidx_lt (by rw [← hf2Len]; exact hidx_lt)
+  simp only [bind, pure] at hrmRulesM
   have hpr_toM0 := (list_mapM_getElem hrmRulesM).2 idx (by omega) (by rw [hrmRulesEq]; omega)
   obtain ⟨hpr_lbl, hpr_nf, hpr_rest⟩ := hpm_rules idx hidx_gm
   -- Unpack `hpr_toM0`:

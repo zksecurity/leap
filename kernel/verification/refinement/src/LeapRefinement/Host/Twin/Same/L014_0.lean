@@ -8,14 +8,10 @@ public import LeapRefinement.Host.Twin.Same.L000_0
 public import LeapRefinement.Host.Twin.Same.L001_0
 public import LeapRefinement.Host.Twin.Same.L001_1
 public import LeapRefinement.Host.Twin.Same.L002_2
-public import LeapRefinement.Host.Twin.Same.L003_1
-public import LeapRefinement.Host.Twin.Same.L003_3
+public import LeapRefinement.Host.Twin.Same.L003_2
 public import LeapRefinement.Host.Twin.Same.L004_1
-public import LeapRefinement.Host.Twin.Same.L004_4
 public import LeapRefinement.Host.Twin.Same.L004_7
 public import LeapRefinement.Host.Twin.Same.L005_2
-public import LeapRefinement.Host.Twin.Same.L005_4
-public import LeapRefinement.Host.Twin.Same.L005_5
 public import LeapRefinement.Host.Twin.Same.L006_0
 public import LeapRefinement.Host.Twin.Same.L007_0
 public import LeapRefinement.Host.Twin.Same.L008_0
@@ -41,6 +37,6 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L014_0 Kernel.native.Verifier.bo
 derive_same_for LeapRefinement.Host.Twin.Bodies.L014_0 Kernel.native.Verifier.impl.nat
 derive_same_for LeapRefinement.Host.Twin.Bodies.L014_0 Kernel.native.Verifier.impl.zero
 derive_same_for LeapRefinement.Host.Twin.Bodies.L014_0 Kernel.native.Verifier.not
-derive_same_for LeapRefinement.Host.Twin.Bodies.L014_0 Kernel.nbe.Engine.string_type
-derive_same_for LeapRefinement.Host.Twin.Bodies.L014_0 Kernel.parse.Input.string_literal_support
+derive_same_for LeapRefinement.Host.Twin.Bodies.L014_0 Kernel.nbe.Engine.byte_array_type
+derive_same_for LeapRefinement.Host.Twin.Bodies.L014_0 Kernel.nbe.Engine.impl.string_shape_supported
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L014_0

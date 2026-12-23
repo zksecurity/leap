@@ -45,7 +45,7 @@ derive_transfer_source Leap.Host.Transfer.scope_backend.Storage.flush_free_tail_
 
 derive_transfer_source Leap.Host.Transfer.scope_backend.Storage.free_bounds_prefix_below_loop_src
   from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.free_bounds_prefix_below_loop
-  with "0.6.0"
+  with "0.7.0"
 
 derive_transfer_source Leap.Host.Transfer.scope_backend.Storage.has_free_at_src
   from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.has_free_at
@@ -105,7 +105,7 @@ derive_transfer_source Leap.Host.Transfer.scope_backend.Storage.flush_free_tail_
 
 derive_transfer_source Leap.Host.Transfer.scope_backend.Storage.free_bounds_prefix_below_src
   from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.free_bounds_prefix_below
-  with "0.6.0"
+  with "0.7.0"
 
 derive_transfer_source Leap.Host.Transfer.nbe.Engine.infer_compound_loop1_loop0_src
   from Leap.Host.Twin.Body.Kernel.nbe.Engine.infer_compound_loop1_loop0
@@ -161,7 +161,7 @@ derive_transfer_source Leap.Host.Transfer.parse.check_level_masks_src
 
 derive_transfer_source Leap.Host.Transfer.parse.views.Input.check_dependency_visibility_src
   from Leap.Host.Twin.Body.Kernel.parse.views.Input.check_dependency_visibility
-  with "0.1.1.0" "0.31.4"
+  with "0.1.1.0" "0.32.4"
 
 derive_transfer_source Leap.Host.Transfer.scope_backend.PackedNode.decode_view.i1621744803_src
   from Leap.Host.Twin.Body.Kernel.scope_backend.PackedNode.decode_view.i1621744803.LeapRefinement.Host.Twin.Bodies.L004_7
@@ -188,7 +188,7 @@ theorem Leap.Host.Transfer.term.Universes.level_le_src {self : Kernel.term.Unive
 
 derive_transfer_source Leap.Host.Transfer.declaration.Input.declare.closure_1.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once_loop_src
   from Leap.Host.Twin.Body.Kernel.declaration.Input.declare.closure_1.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once_loop
-  with "1.1.1.0" "1.31.4"
+  with "1.1.1.0" "1.32.4"
 
 theorem Leap.Host.Transfer.universe.Terms.level_le_src {self : Kernel.term.Terms} {a b : Aeneas.Std.U32}
     {own : Option Leap.Statement.InputId} {q rest : Leap.Host.Cursor Leap.Host.Twin.signature}
@@ -213,7 +213,7 @@ theorem Leap.Host.Transfer.nbe.Engine.is_level_zero_src {self : Kernel.nbe.Engin
   exact Leap.Host.Transfer.nbe.Engine.level_eq_flat_src hw legal run
 
 derive_transfer_source Leap.Host.Transfer.projection_extra_pair_index_src
-  from Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i3110139888.LeapRefinement.Host.Twin.Bodies.L000_7
+  from Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i3110139888.LeapRefinement.Host.Twin.Bodies.L000_8
   with "0.0"
 
 derive_transfer_source Leap.Host.Transfer.projection_level_arg_index_src
@@ -226,7 +226,7 @@ derive_transfer_source Leap.Host.Transfer.scope_backend.Storage.nodes_equal_loop
 
 derive_transfer_source Leap.Host.Transfer.scope_backend.Storage.nodes_equal_flat_src
   from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.nodes_equal
-  with "0.0.0" "0.1.0" "0.2.0" "0.4.0" "0.5.0"
+  with "0.0.0" "0.1.0" "0.2.0" "0.4.0" "0.5.0" "0.6.0"
 
 derive_transfer_source Leap.Host.Transfer.scope_backend.Storage.same_packed_loop_flat_src
   from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.same_packed_loop
@@ -234,11 +234,11 @@ derive_transfer_source Leap.Host.Transfer.scope_backend.Storage.same_packed_loop
 
 derive_transfer_source Leap.Host.Transfer.scope_backend.Storage.same_packed_flat_src
   from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.same_packed
-  with "0.1.0" "0.2.0" "0.4.0" "0.5.0"
+  with "0.1.0" "0.2.0" "0.4.0" "0.5.0" "0.6.0"
 
 derive_transfer_source Leap.Host.Transfer.scope_backend.Storage.same_node_src
   from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.same_node
-  with "0.0.0" "0.1.0" "0.2.0" "0.4.0" "0.5.0"
+  with "0.0.0" "0.1.0" "0.2.0" "0.4.0" "0.5.0" "0.6.0"
 
 derive_transfer_source Leap.Host.Transfer.scope_backend.Storage.try_view_node.closure.Insts.CoreOpsFunctionFnOnceTuplePackedNodeNodeView.call_once_flat_src
   from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.try_view_node.closure.Insts.CoreOpsFunctionFnOnceTuplePackedNodeNodeView.call_once
@@ -257,7 +257,7 @@ derive_transfer_source Leap.Host.Transfer.nbe.View.impl.packed_flat_src
   with "0.0.0.0.0"
 
 derive_transfer_source Leap.Host.Transfer.scope_backend.PackedNode.decode_view.i3346519130_flat_src
-  from Leap.Host.Twin.Body.Kernel.scope_backend.PackedNode.decode_view.i3346519130.LeapRefinement.Host.Twin.Bodies.L004_4
+  from Leap.Host.Twin.Body.Kernel.scope_backend.PackedNode.decode_view.i3346519130.LeapRefinement.Host.Twin.Bodies.L004_3
   with "1.0.0.1.0"
 
 derive_transfer_source Leap.Host.Transfer.nbe.View.view_node_flat_src
@@ -266,7 +266,7 @@ derive_transfer_source Leap.Host.Transfer.nbe.View.view_node_flat_src
 
 derive_transfer_source Leap.Host.Transfer.declaration.Input.valid_expr_flat_src
   from Leap.Host.Twin.Body.Kernel.declaration.Input.valid_expr
-  with "0.0.0.0.0" "0.0.0.1.0" "0.0.0.3.0" "0.0.0.6.0"
+  with "0.0.0.0.0" "0.0.0.1.0" "0.0.0.3.0" "0.0.0.7.0"
 
 derive_transfer_source Leap.Host.Transfer.inductive.Nested.check_container_levels_loop0_loop0_src
   from Leap.Host.Twin.Body.Kernel.inductive.Nested.check_container_levels_loop0_loop0
@@ -326,7 +326,7 @@ derive_transfer_source Leap.Host.Transfer.inductive.pi_arity_loop_src
 
 derive_transfer_source Leap.Host.Transfer.inductive.same_term_src
   from Leap.Host.Twin.Body.Kernel.inductive.same_term
-  with "0.0.0.0" "0.0.1.0" "0.0.2.0" "0.0.4.0" "0.0.5.0"
+  with "0.0.0.0" "0.0.1.0" "0.0.2.0" "0.0.4.0" "0.0.5.0" "0.0.6.0"
 
 derive_transfer_source Leap.Host.Transfer.inductive.signature_binder_origins.closure.Insts.CoreOpsFunctionFnOnceTupleU32NodeView.call_once_src
   from Leap.Host.Twin.Body.Kernel.inductive.signature_binder_origins.closure.Insts.CoreOpsFunctionFnOnceTupleU32NodeView.call_once
@@ -340,13 +340,13 @@ derive_transfer_source Leap.Host.Transfer.inductive.zero_rank_peel_domains_loop1
   from Leap.Host.Twin.Body.Kernel.inductive.zero_rank_peel_domains_loop1
   with "2.0.0.0" "2.0.1.0"
 
-derive_transfer_source Leap.Host.Transfer.native.Closure.of_loop0_loop0_src
-  from Leap.Host.Twin.Body.Kernel.native.Closure.of_loop0_loop0
+derive_transfer_source Leap.Host.Transfer.native.Closure.roots_loop0_loop0_src
+  from Leap.Host.Twin.Body.Kernel.native.Closure.roots_loop0_loop0
   with "1.0.0.0" "1.0.1.0"
 
 derive_transfer_source Leap.Host.Transfer.nbe.Engine.literal_src
   from Leap.Host.Twin.Body.Kernel.nbe.Engine.literal
-  with "0.0.0.0.0" "0.0.0.4.0"
+  with "0.0.0.0.0" "0.0.0.4.0" "0.0.0.6.0"
 
 derive_transfer_source Leap.Host.Transfer.nbe.diagnostic.build_diagnostic_loop_src
   from Leap.Host.Twin.Body.Kernel.nbe.diagnostic.build_diagnostic_loop
@@ -354,7 +354,7 @@ derive_transfer_source Leap.Host.Transfer.nbe.diagnostic.build_diagnostic_loop_s
 
 derive_transfer_source Leap.Host.Transfer.scope_backend.Storage.Insts.Leap_kernelScope_storeStore.may_contain_atom_src
   from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.Insts.Leap_kernelScope_storeStore.may_contain_atom
-  with "0.0.0" "0.6.0"
+  with "0.0.0" "0.7.0"
 
 derive_transfer_source Leap.Host.Transfer.scope_backend.Storage.Insts.Leap_kernelScope_storeStore.shape_src
   from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.Insts.Leap_kernelScope_storeStore.shape

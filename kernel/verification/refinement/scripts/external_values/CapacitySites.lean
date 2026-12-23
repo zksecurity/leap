@@ -5,15 +5,16 @@ import LeapRefinement.Models.Host
 # `HashMap::capacity` at its consumers
 
 Rust's capacity is a function of a map's history (bucket count after reserves, removals and clears), not of
-its contents; the model only promises `len ≤ capacity`. Each consumer below is stated for every capacity
-value `c` at its call, so that what it shows holds whatever Rust returned.
+its contents; the model only promises `len ≤ capacity`. The two clearing operations below are stated for every
+capacity value `c` at the call.
 
 * `Cache::release` and `Interner::clear_local` branch on `c ≤ 16384`: one arm clears the map in place, the
   other replaces it with a fresh default. Both arms give the same state for every `c`. (In Rust the two arms
   leave different allocations, and so different later capacities and iteration orders; the order rows hold
   for every permutation for that reason.)
-* `Map::capacity` and `Interner::allocation_counts` feed only the `KERNEL_INDEX_STATS` lines that
-  `Input::read_inner` formats and prints; no other declaration of the generated image reads them.
+* `Store::size` estimates memory from map capacities, both directly and through
+  `Interner::allocation_counts` and `Map::capacity`. The host boundary treats the
+  store size separately.
 -/
 
 open Aeneas Aeneas.Std Result Kernel

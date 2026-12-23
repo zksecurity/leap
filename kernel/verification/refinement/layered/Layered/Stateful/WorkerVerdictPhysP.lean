@@ -1065,6 +1065,7 @@ private theorem diagnosticTermsPrefix {t t' : term.Terms}
     arenaVals_prefix_of_extends src.wide_masks dst.wide_masks hx.wide_masks,
     arenaVals_prefix_of_extends src.nats dst.nats hx.nats,
     arenaVals_prefix_of_extends src.strs dst.strs hx.strs,
+    arenaVals_prefix_of_extends src.byte_arrays dst.byte_arrays hx.byte_arrays,
     arenaVals_prefix_of_extends ht.levels.mem ht'.levels.mem hu⟩
 
 private theorem listWitnesses {α β : Type} {R : α → β → Prop}
@@ -1275,6 +1276,22 @@ private theorem workerTerms_constant_core {en : nbe.Engine}
   exact ⟨WorkerVerdictCorePost.withTerms hwf hp ht' hpre
     (terms_constant_mapKeep hcall) hstrs, hb,
     fun names hn hname => htn names hn (by simpa [NodeNamesIn] using hname)⟩
+
+/-- A node written after `front` keeps the frame from the first engine, whose names bound the node's names. -/
+private theorem workerTerms_node_after {own : Option InputId} {rows : U32 → Option env.Decl}
+    {en en₁ : nbe.Engine} {nd : expr_ast.Node} {e : U32} {t' : term.Terms} {q rest : Cursor pureSignature}
+    (front : WorkerVerdictPost rows en en₁) (hne : ∀ str, nd ≠ .Str str)
+    (hnd : WorkerEngineNamesOK rows en → NodeNamesIn (arenaLen en.env.names) nd)
+    (legal : AllReplies (LegalReply pureClosures own) q)
+    (run : (Twin.Body.Kernel.term.Terms.node en₁.t nd).eval
+      (Twin.Body.Kernel.term.Terms.node en₁.t nd).entry q = .ok ((e, t'), rest)) :
+    WorkerVerdictPost rows en { en₁ with t := t' } ∧ e.val < termLen t'.scope := by
+  have wf := WorkerVerdictPost.wf front
+  obtain ⟨core, bound, names⟩ := workerTerms_node_core wf (WorkerVerdictPost.phys front) hne
+    (Leap.Host.Transfer.term.Terms.node_src wf.storeWF wf.termLevelsWF legal run)
+  refine ⟨(WorkerVerdictCorePost.trans (WorkerVerdictPost.core front) core).toVerdictPost fun w => ?_, bound⟩
+  have w₁ := front.1.2.1 w
+  exact workerNames_withTerms w₁ (names en₁.env.names w₁.tNames (by rw [WorkerVerdictPost.envEq front]; exact hnd w))
 
 private theorem quote_levels_post {own : Option InputId} {rows : U32 → Option env.Decl}
     {q rest : Cursor pureSignature}
@@ -1499,22 +1516,17 @@ start_proof quote_worker_step1 (own : Option InputId) (rows : U32 → Option env
     have readLevel := workerExportLevel_physP (rows := rows) wf hp legal levelRun
     obtain ⟨⟨e0, t0⟩, _, nodeRun, run⟩ := bind_body_ok run
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective (MBody.evalWith_lift_ok run).1)
-    have nodePost := workerTerms_node_post (own := own) (rows := rows)
-      (WorkerVerdictPost.wf readLevel.1) (WorkerVerdictPost.phys readLevel.1)
-      (by intro str h; cases h) (fun _ => by simp [NodeNamesIn])
+    have nodePost := workerTerms_node_after readLevel.1 (by intro str h; cases h) (fun _ => by trivial)
       (allReplies_suffix (pre ▸ legal)) nodeRun
-    have total := WorkerVerdictPost.trans readLevel.1 nodePost.1
-    refine ⟨total, ?_⟩
-    intro e he; cases he
-    exact nodePost.2.1
-  | Nat n =>
+    exact ⟨nodePost.1, fun e he => by cases he; exact nodePost.2⟩
+  | Nat _ | ByteArray _ =>
     obtain ⟨_, _, run⟩ := bind_lift_ok run
     obtain ⟨_, _, run⟩ := bind_lift_ok run
     obtain ⟨_, _, run⟩ := bind_lift_ok run
     obtain ⟨⟨e0, t0⟩, _, nodeRun, run⟩ := bind_body_ok run
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective (MBody.evalWith_lift_ok run).1)
     have nodePost := workerTerms_node_post (own := own) (rows := rows)
-      wf hp (by intro str h; cases h) (fun _ => by simp [NodeNamesIn]) legal nodeRun
+      wf hp (by intro str h; cases h) (fun _ => by trivial) legal nodeRun
     refine ⟨nodePost.1, ?_⟩
     intro e he; cases he
     exact nodePost.2.1
@@ -1596,7 +1608,7 @@ resume_proof quote_worker_step1 := by
       cases Result.ok_injective (MBody.evalWith_lift_ok step).1
       have post := workerTerms_node_post (own := own) (rows := rows)
         wf hp (by intro str h; cases h)
-        (fun _ => by simp [NodeNamesIn]) legal node
+        (fun _ => by trivial) legal node
       exact ⟨post.1, post.2.1⟩
   | Local id =>
     obtain ⟨_, _, step⟩ := bind_lift_ok step
@@ -1605,7 +1617,7 @@ resume_proof quote_worker_step1 := by
     cases Result.ok_injective (MBody.evalWith_lift_ok step).1
     have post := workerTerms_node_post (own := own) (rows := rows)
       wf hp (by intro str h; cases h)
-      (fun _ => by simp [NodeNamesIn]) legal node
+      (fun _ => by trivial) legal node
     exact ⟨post.1, post.2.1⟩
   | Proj n idx target =>
     obtain ⟨⟨r, en₁⟩, mid, call, step⟩ := bind_call_ok step
@@ -1618,27 +1630,9 @@ resume_proof quote_worker_step1 := by
     | Ok val' =>
       obtain ⟨⟨eOut, tOut⟩, _, nodeRun, step⟩ := bind_body_ok step
       cases Result.ok_injective (MBody.evalWith_lift_ok step).1
-      have legal' := allReplies_suffix (pre' ▸ legal)
       dsimp only at nodeRun
-      have hcall : term.Terms.node en₁.t (.Proj n idx val') = .ok (eOut, tOut) :=
-        term.Terms.node_src (WorkerVerdictPost.phys tPost).terms.store.terms.store
-          (WorkerVerdictPost.phys tPost).terms.levels.mem
-          legal' nodeRun
-      obtain ⟨nCore, nBound, nNames⟩ := workerTerms_node_core
-        (WorkerVerdictPost.wf tPost) (WorkerVerdictPost.phys tPost)
-        (nd := .Proj n idx val') (by intro str h; cases h) hcall
-      have henv : en₁.env = en.env := WorkerVerdictPost.envEq tPost
-      have names : WorkerEngineNamesOK rows en →
-          WorkerEngineNamesOK rows { en₁ with t := tOut } := by
-        intro w
-        have w₁ := tPost.1.2.1 w
-        have hval := viewValNames w.storeNames viewEq valEq
-        have hname : NodeNamesIn (arenaLen en₁.env.names) (.Proj n idx val') := by
-          rw [henv]; exact hval
-        exact workerNames_withTerms w₁ (nNames en₁.env.names w₁.tNames hname)
-      have total : WorkerVerdictPost rows en { en₁ with t := tOut } :=
-        (WorkerVerdictCorePost.trans (WorkerVerdictPost.core tPost) nCore).toVerdictPost names
-      exact ⟨total, nBound⟩
+      exact workerTerms_node_after tPost (by intro str h; cases h)
+        (fun w => by exact viewValNames w.storeNames viewEq valEq) (allReplies_suffix (pre' ▸ legal)) nodeRun
   | Let val0 _ =>
     obtain ⟨⟨r, en₁⟩, mid, applyRun, step⟩ := bind_body_ok step
     obtain ⟨_, pre'⟩ := body_prefix _ _ applyRun

@@ -1090,6 +1090,12 @@ private theorem quote_terms_mutual :
       obtain ⟨e, t⟩ := built
       cases Result.ok_injective h
       exact quoteNode hp hnode
+    | ByteArray b =>
+      peel h as ⟨a, ha⟩
+      peel h as ⟨built, hnode⟩
+      obtain ⟨e, t⟩ := built
+      cases Result.ok_injective h
+      exact quoteNode hp hnode
     | Str e =>
       cases Result.ok_injective h
       have hv := nbe.Engine.view.phys_kept en.t _ _ hview hp.terms (toFixed hp)
@@ -1693,6 +1699,12 @@ private theorem quote_phys_mutual (rows : U32 → Option env.Decl) :
       obtain ⟨e, t⟩ := built
       cases Result.ok_injective h
       exact quotePhysNode hp hnode (by trivial)
+    | ByteArray b =>
+      peel h as ⟨a, ha⟩
+      peel h as ⟨built, hnode⟩
+      obtain ⟨e, t⟩ := built
+      cases Result.ok_injective h
+      exact quotePhysNode hp hnode (by trivial)
     | Str e =>
       cases Result.ok_injective h
       have hv := nbe.Engine.view.phys_kept en.t _ _ hview hp.terms.terms (toFixed hp.terms)
@@ -2035,6 +2047,7 @@ private theorem diagnosticTermsPrefix {t t' : term.Terms}
     arenaVals_prefix_of_extends src.wide_masks dst.wide_masks hx.wide_masks,
     arenaVals_prefix_of_extends src.nats dst.nats hx.nats,
     arenaVals_prefix_of_extends src.strs dst.strs hx.strs,
+    arenaVals_prefix_of_extends src.byte_arrays dst.byte_arrays hx.byte_arrays,
     arenaVals_prefix_of_extends ht.levels.mem ht'.levels.mem hu⟩
 
 private theorem listWitnesses {α β : Type} {R : α → β → Prop}
@@ -3563,6 +3576,7 @@ private theorem termsPrefix_of_extend_ef {t t' : term.Terms} (hw : TermStoreWF t
     Layered.Check.arenaVals_prefix_of_extends hw.wide_masks hw'.wide_masks hx.wide_masks,
     Layered.Check.arenaVals_prefix_of_extends hw.nats hw'.nats hx.nats,
     Layered.Check.arenaVals_prefix_of_extends hw.strs hw'.strs hx.strs,
+    Layered.Check.arenaVals_prefix_of_extends hw.byte_arrays hw'.byte_arrays hx.byte_arrays,
     Layered.Check.arenaVals_prefix_of_extends hl hl' hlx⟩
 
 /-- A scope-only update of a scope-only extension is still scope-only from the original. -/
@@ -4287,9 +4301,9 @@ private theorem store_clear_fresh {s s' : nbe.Store} (h : nbe.Store.clear s = .o
   obtain ⟨_, _, h⟩ := bind_eq_ok h
   obtain ⟨_, _, h⟩ := bind_eq_ok h
   obtain ⟨vals, hvals, h⟩ := bind_eq_ok h
-  iterate 17 obtain ⟨_, _, h⟩ := bind_eq_ok h
+  iterate 18 obtain ⟨_, _, h⟩ := bind_eq_ok h
   obtain ⟨locs, hlocs, h⟩ := bind_eq_ok h
-  iterate 37 obtain ⟨_, _, h⟩ := bind_eq_ok h
+  iterate 38 obtain ⟨_, _, h⟩ := bind_eq_ok h
   rcases s.last_scope with ⟨_, _, _, _⟩
   dsimp only at h
   unfold nbe.Store.init at h
@@ -4615,13 +4629,13 @@ private theorem live_known_names {ev : env.Environment} {k : nbe.Known} (hk : Na
   obtain ⟨o12, h12, h⟩ := bind_eq_ok h
   obtain ⟨o13, h13, h⟩ := bind_eq_ok h
   obtain ⟨o14, h14, h⟩ := bind_eq_ok h
+  obtain ⟨o15, h15, h⟩ := bind_eq_ok h
+  obtain ⟨o16, h16, h⟩ := bind_eq_ok h
+  obtain ⟨o17, h17, h⟩ := bind_eq_ok h
+  obtain ⟨o18, h18, h⟩ := bind_eq_ok h
+  obtain ⟨o19, h19, h⟩ := bind_eq_ok h
+  obtain ⟨o20, h20, h⟩ := bind_eq_ok h
   cases Result.ok_injective h
-  have f1 := hcall _ _ h1
-  have f2 := hcall _ _ h2
-  have f3 := hcall _ _ h3
-  have f4 := hcall _ _ h4
-  have f5 := hcall _ _ h5
-  have f6 := hcall _ _ h6
   have f7 := hcall _ _ h7
   have f8 := hcall _ _ h8
   have f9 := hcall _ _ h9
@@ -4630,6 +4644,12 @@ private theorem live_known_names {ev : env.Environment} {k : nbe.Known} (hk : Na
   have f12 := hcall _ _ h12
   have f13 := hcall _ _ h13
   have f14 := hcall _ _ h14
+  have f15 := hcall _ _ h15
+  have f16 := hcall _ _ h16
+  have f17 := hcall _ _ h17
+  have f18 := hcall _ _ h18
+  have f19 := hcall _ _ h19
+  have f20 := hcall _ _ h20
   unfold KnownNamesIn
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> assumption
 

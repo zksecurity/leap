@@ -4,11 +4,10 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L002_2
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L000_3
+public import LeapRefinement.Host.Twin.Same.L000_4
 public import LeapRefinement.Host.Twin.Same.L001_1
 public import LeapRefinement.Host.Twin.Same.L001_2
 public import LeapRefinement.Host.Twin.Same.L001_3
-public import LeapRefinement.Host.Twin.Same.L001_5
 public import LeapRefinement.Host.Twin.Same.L001_6
 public import LeapRefinement.Host.Twin.Same.L001_7
 public import LeapRefinement.Host.Twin.Same.L001_8
@@ -20,13 +19,13 @@ meta import LeapRefinement.Host.SameCores
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_2 Kernel.nbe.Engine.import_level
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_2 Kernel.nbe.Engine.major_function_expected
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_2 Kernel.nbe.Engine.named
-derive_same_for LeapRefinement.Host.Twin.Bodies.L002_2 Kernel.nbe.Engine.positive_under_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L002_2 Kernel.nbe.Engine.native_allowed
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_2 Kernel.nbe.View.impl.extra
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_2 Kernel.nbe.View.impl.packed
-derive_same_for LeapRefinement.Host.Twin.Bodies.L002_2 Kernel.nbe.string_schema.matches_schema.closure_2.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L002_2 Kernel.nbe.string_schema.supported.closure.Insts.CoreOpsFunctionFnOnceTupleOptionU32OptionShared0ArcDecl.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L002_2 Kernel.nbe.View.reducible
+derive_same_for LeapRefinement.Host.Twin.Bodies.L002_2 Kernel.nbe.string_schema.Syntax.type_one.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L002_2 Kernel.nbe.string_schema.byte_shape.closure_1.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_2 Kernel.nested_key.same_levels
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_2 Kernel.parse.Input.check_closed
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_2 Kernel.parse.Input.check_uninterpreted_expr_loop0_loop0
-derive_same_for LeapRefinement.Host.Twin.Bodies.L002_2 Kernel.parse.Input.declaration_scope_error
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L002_2

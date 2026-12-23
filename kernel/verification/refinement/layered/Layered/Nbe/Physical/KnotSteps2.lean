@@ -110,6 +110,7 @@ theorem step.Engine_checked_type_closure_Insts_CoreOpsFunctionFnOnceTupleMut3Eng
       (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.universes_level_allowed_src (by assumption) (by assumption) hb)
       (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.universes_imax_src (by assumption) (by assumption) hb)
       (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.string_type_src (by assumption) (by assumption) hb)
+      (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.byte_array_type_src (by assumption) (by assumption) hb)
       q
       hleg
   change Post.Engine_checked_type_closure_Insts_CoreOpsFunctionFnOnceTupleMut3EngineResultVFail_call_once W x w
@@ -427,68 +428,47 @@ theorem step.Engine_conv_lambdas_closure_Insts_CoreOpsFunctionFnMutTupleResultBo
   rw [member_eq% Engine.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop.index] at run
   exact post_of.Engine_conv_lambdas_closure_Insts_CoreOpsFunctionFnMutTupleResultBoolFail_call_mut_loop (F := fun arg => (Engine.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop.member arg).evalWith cc (Engine.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop.member arg).entry) hS run
 
-theorem step.Engine_string_constructor {W : World} {o : Option InputId} (x : In Engine.string_constructor.index) :
-    MBodySpec (memberSpec W pureClosures o) (memberSpec W pureClosures o Engine.string_constructor.index x) (members Engine.string_constructor.index x) := by
+theorem step.Engine_byte_array_data {W : World} {o : Option InputId} (x : In Engine.byte_array_data.index) :
+    MBodySpec (memberSpec W pureClosures o) (memberSpec W pureClosures o Engine.byte_array_data.index x) (members Engine.byte_array_data.index x) := by
   intro cc hcc q w mid run
   have hpre : ∀ i x q w mid, cc i x q = ok (w, mid) → ∃ u, q = u ++ mid :=
     fun i x q w mid h => (hcc i x q w mid h).1
   refine ⟨member_prefix hpre _ _ run, fun hleg => ?_⟩
-  have hS : StringCtorSpec W (fun a1 a2 => atCursor
-      (fun arg => (Engine.string_constructor.member arg).evalWith cc (Engine.string_constructor.member arg).entry) q
-      (show In Engine.string_constructor.index from (a1, a2))) :=
-    Layered.Nbe.Physical.string_constructor_stepP
+  have hS : ByteArrayDataSpec W (fun a1 a2 => atCursor
+      (fun arg => (Engine.byte_array_data.member arg).evalWith cc (Engine.byte_array_data.member arg).entry) q
+      (show In Engine.byte_array_data.index from (a1, a2))) :=
+    Layered.Nbe.Physical.byte_array_data_stepP
       hpre
-      (fun q hq => of_post.Engine_string_list (fun x w mid h => (hcc Engine.string_list.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_apply (fun x w mid h => (hcc Engine.apply.index x q w mid h).2 hq))
-      (by intros; exact KnotSrc.string_expansion_supported_src (by assumption) (by assumption) (by assumption))
-      (by intros; exact KnotSrc.string_parts_src (by assumption) (by assumption) (by assumption))
+      (fun q hq => of_post.Engine_byte_array_data_loop (fun x w mid h => (hcc Engine.byte_array_data_loop.index x q w mid h).2 hq))
+      (by intros; exact KnotSrc.known_src (by assumption) (by assumption) (by assumption))
       (by intros; exact KnotSrc.named_src (by assumption) (by assumption) (by assumption))
       q
       hleg
-  change Post.Engine_string_constructor W x w
-  rw [member_eq% Engine.string_constructor.index] at run
-  exact post_of.Engine_string_constructor (F := fun arg => (Engine.string_constructor.member arg).evalWith cc (Engine.string_constructor.member arg).entry) hS run
+  change Post.Engine_byte_array_data W x w
+  rw [member_eq% Engine.byte_array_data.index] at run
+  exact post_of.Engine_byte_array_data (F := fun arg => (Engine.byte_array_data.member arg).evalWith cc (Engine.byte_array_data.member arg).entry) hS run
 
-theorem step.Engine_string_list {W : World} {o : Option InputId} (x : In Engine.string_list.index) :
-    MBodySpec (memberSpec W pureClosures o) (memberSpec W pureClosures o Engine.string_list.index x) (members Engine.string_list.index x) := by
+theorem step.Engine_byte_array_data_loop {W : World} {o : Option InputId} (x : In Engine.byte_array_data_loop.index) :
+    MBodySpec (memberSpec W pureClosures o) (memberSpec W pureClosures o Engine.byte_array_data_loop.index x) (members Engine.byte_array_data_loop.index x) := by
   intro cc hcc q w mid run
   have hpre : ∀ i x q w mid, cc i x q = ok (w, mid) → ∃ u, q = u ++ mid :=
     fun i x q w mid h => (hcc i x q w mid h).1
   refine ⟨member_prefix hpre _ _ run, fun hleg => ?_⟩
-  have hS : StringListSpec W (fun a1 a2 => atCursor
-      (fun arg => (Engine.string_list.member arg).evalWith cc (Engine.string_list.member arg).entry) q
-      (show In Engine.string_list.index from (a1, a2))) :=
-    Layered.Nbe.Physical.string_list_stepP
+  have hS : ByteArrayDataLoopSpec W (fun a1 a2 a3 a4 a5 a6 a7 a8 => atCursor
+      (fun arg => (Engine.byte_array_data_loop.member arg).evalWith cc (Engine.byte_array_data_loop.member arg).entry) q
+      (show In Engine.byte_array_data_loop.index from (a1, a2, a3, a4, a5, a6, a7, a8))) :=
+    Layered.Nbe.Physical.byte_array_data_loop_stepP
       hpre
       (fun q hq => of_post.Engine_apply (fun x w mid h => (hcc Engine.apply.index x q w mid h).2 hq))
-      (fun q hq => of_post.Engine_string_list_loop (fun x w mid h => (hcc Engine.string_list_loop.index x q w mid h).2 hq))
-      (by intros; exact KnotSrc.view_str_literal_src (by assumption) (by assumption) (by assumption) (by assumption))
-      (by intros; exact KnotSrc.string_parts_src (by assumption) (by assumption) (by assumption))
+      (fun q hq => of_post.Engine_apply_many (fun x w mid h => (hcc Engine.apply_many.index x q w mid h).2 hq))
+      (fun q hq => of_post.Engine_byte_array_data_loop (fun x w mid h => (hcc Engine.byte_array_data_loop.index x q w mid h).2 hq))
       (by intros; exact KnotSrc.named_src (by assumption) (by assumption) (by assumption))
       q
       hleg
-  change Post.Engine_string_list W x w
-  rw [member_eq% Engine.string_list.index] at run
-  exact post_of.Engine_string_list (F := fun arg => (Engine.string_list.member arg).evalWith cc (Engine.string_list.member arg).entry) hS run
-
-theorem step.Engine_string_list_loop {W : World} {o : Option InputId} (x : In Engine.string_list_loop.index) :
-    MBodySpec (memberSpec W pureClosures o) (memberSpec W pureClosures o Engine.string_list_loop.index x) (members Engine.string_list_loop.index x) := by
-  intro cc hcc q w mid run
-  have hpre : ∀ i x q w mid, cc i x q = ok (w, mid) → ∃ u, q = u ++ mid :=
-    fun i x q w mid h => (hcc i x q w mid h).1
-  refine ⟨member_prefix hpre _ _ run, fun hleg => ?_⟩
-  have hS : StringListLoopSpec W (fun a1 a2 a3 a4 a5 a6 => atCursor
-      (fun arg => (Engine.string_list_loop.member arg).evalWith cc (Engine.string_list_loop.member arg).entry) q
-      (show In Engine.string_list_loop.index from (a1, a2, a3, a4, a5, a6))) :=
-    Layered.Nbe.Physical.string_list_loop_stepP
-      hpre
-      (fun q hq => of_post.Engine_apply (fun x w mid h => (hcc Engine.apply.index x q w mid h).2 hq))
-      (fun q hq => of_post.Engine_string_list_loop (fun x w mid h => (hcc Engine.string_list_loop.index x q w mid h).2 hq))
-      q
-      hleg
-  change Post.Engine_string_list_loop W x w
-  rw [member_eq% Engine.string_list_loop.index] at run
-  exact post_of.Engine_string_list_loop (F := fun arg => (Engine.string_list_loop.member arg).evalWith cc (Engine.string_list_loop.member arg).entry) hS run
+  change Post.Engine_byte_array_data_loop W x w
+  rw [member_eq% Engine.byte_array_data_loop.index] at run
+  exact post_of.Engine_byte_array_data_loop (F := fun arg => (Engine.byte_array_data_loop.member arg).evalWith cc (Engine.byte_array_data_loop.member arg).entry) hS run
 
 theorem step.Engine_conv_eta {W : World} {o : Option InputId} (x : In Engine.conv_eta.index) :
     MBodySpec (memberSpec W pureClosures o) (memberSpec W pureClosures o Engine.conv_eta.index x) (members Engine.conv_eta.index x) := by

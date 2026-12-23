@@ -15,10 +15,12 @@ use std::sync::Arc;
 /// Every spelling a check resolves, [`FIXED`]'s, sorted. A spelling is compared by display string
 /// (`Environment::name_map`), which names one structural name only for strings like these: dotted components, none
 /// empty, without the `«»` quoting or the `#` of numeric components (`a_spelling_displays_one_structural_name`).
-pub(crate) const SPELLINGS: [&str; 25] = [
-    "And", "Bool", "Bool.false", "Bool.true", "Char", "Char.ofNat", "Eq", "Iff", "List", "List.cons", "List.nil",
-    "Nat", "Nat.succ", "Nat.zero", "Nonempty", "Quot", "Quot.mk", "String", "String.ofList", "True", "autoParam",
-    "eagerReduce", "optParam", "outParam", "semiOutParam",
+pub(crate) const SPELLINGS: [&str; 31] = [
+    "And", "Array", "Array.mk", "Bool", "Bool.false", "Bool.true", "ByteArray",
+    "ByteArray.mk", "Char", "Char.ofNat", "Eq", "Iff", "List", "List.cons",
+    "List.nil", "Nat", "Nat.succ", "Nat.zero", "Nonempty", "Quot", "Quot.mk",
+    "String", "String.ofList", "True", "UInt8", "UInt8.ofNat", "autoParam", "eagerReduce",
+    "optParam", "outParam", "semiOutParam",
 ];
 
 /// The position of spelling `text` in [`SPELLINGS`].
@@ -42,10 +44,10 @@ pub(crate) fn is_protected(env: &Environment, n: Name) -> bool {
 /// Whether `text` is any display string that checking, builtins, literals, quotients, or native
 /// operations ever look up in `Environment::name_map` by string spelling.
 /// Used only as the fast-path tracking filter in consuming one-shot CLI mode (`drop_ingest`);
-/// every protected name is at most 18 bytes (`"Lean.trustCompiler"`), so long names reject in O(1).
+/// every protected name is at most 19 bytes (`"ByteArray.getAsNat!"`), so long names reject in O(1).
 #[inline(always)]
 pub(crate) fn is_tracked_display(text: &str) -> bool {
-    text.len() <= 18
+    text.len() <= 19
         && (crate::builtins::fixed_artifact_name(text) || position(text).is_some())
 }
 
@@ -146,10 +148,10 @@ impl Context {
             opaque: None,
         }
     }
-    /// A hidden native operation can still compute when its operands reduce to numerals.
-    /// The verifier checks the operation against the installed body before use.
-    pub(crate) fn is_hidden_native(&self, n: Name) -> bool {
+    /// A fully applied hidden operation can still compute on literal operands.
+    pub(crate) fn is_hidden_native_call(&self, env: &Environment, n: Name, arity: usize) -> bool {
         self.opaque.as_ref().is_some_and(|mask| mask.unexposed_native.contains(&n))
+            && arity == if env.names()[n as usize].as_ref() == "ByteArray.size" { 1 } else { 2 }
     }
     /// Whether `n` is an imported non-exposed definition whose body is hidden in this checking context.
     #[inline(always)]

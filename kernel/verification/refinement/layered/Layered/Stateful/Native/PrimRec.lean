@@ -301,7 +301,7 @@ start_proof verifier_sub_soundP_parts {v w : native.Verifier} {G : Ghost} {Δ : 
       (fun a ha => by
         have hEq : a = zero := by simpa [Array.to_slice, Array.make] using ha
         subst hEq; exact Layered.Check.nodes_mono hst2.storeOK b3.growth (hrZ.lt hst2))
-      (Layered.Check.nodes_mono hst2.storeOK x34 ((hrN.mono hx2).lt hst2))
+      (Layered.Check.nodes_mono hst2.storeOK x34 (VRead.lt hst2 (hrN.mono hx2)))
       (Layered.Check.nodes_mono hst2.storeOK x34 (hrZ.lt hst2))
       (by simp [Array.to_slice, Std.Array.empty])
       legal2 hc legal3 happ legal4 hh1
@@ -350,6 +350,7 @@ start_proof verifier_sub_soundP_parts {v w : native.Verifier} {G : Ghost} {Δ : 
 open scoped Model.ProofParts in
 finish_proof verifier_sub_soundP_parts := by
   obtain ⟨⟨⟨px, x⟩, v10⟩, _, hh4, legal10, hcall⟩ := body_bind_legal legal9 hcall
+  dsimp only at hh4
   obtain ⟨hst10, hx10, -, -, hn10, hplt', hrX⟩ :=
     v_holeP (ps := List.nil) (Γ := .nil) (D := P.N) hst9 ⟨List.nodup_nil, by simp⟩
       (by rw [hn9_sum]; omega) legal9 hh4
@@ -358,6 +359,7 @@ finish_proof verifier_sub_soundP_parts := by
   simp only [lift] at hs4; cases Result.ok_injective hs4
   obtain ⟨⟨e1, v11⟩, _, happ2, legal11, hcall⟩ := body_bind_legal legal10 hcall
   have hx4_10 := (((((hx4.trans hx5).trans hx6).trans hx7).trans hx8).trans hx9).trans hx10
+  dsimp only at happ2
   obtain ⟨hst11, hx11, hn11, hrE⟩ := v_appP hst10
     (VRead.wk (D := P.N) (hrP.mono hx4_10) (by simp) hplt') (by exact .cons hrX .nil) legal10 happ2
   have hW11 := hst10.vworld_mono hW10 hx11
@@ -369,6 +371,7 @@ finish_proof verifier_sub_soundP_parts := by
   | some _ =>
   have hpx11 : px.val < v11.next.val := Nat.lt_of_lt_of_le hplt' hx11.nextLe
   have hx2_11 := ((hx28.trans hx9).trans hx10).trans hx11
+  dsimp only at htyped
   obtain ⟨G12, hst12, hx12, hn12, hPC⟩ := typed_listCheck (Γ := tele1 P.N) (T := P.N)
     (eE := .app (Model.Native.w hPred) (Model.Native.v (k := 1) 0)) hst11 hW11 (by rfl) (by rfl)
     (VTeles.snoc VTeles.nil (by simp) hpx11 (hrN.mono hx2_11))
@@ -379,6 +382,7 @@ finish_proof verifier_sub_soundP_parts := by
   | none => obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
   | some _ =>
   have hx1_12 := (hx1.trans hx2_11).trans hx12
+  dsimp only at hbase
   obtain ⟨G13, hst13, hx13, hn13, hB⟩ :=
     verifier_base_soundP (rhs := none) hst12 hW12 (cfootprint_of_vext hfoot hx1_12) hkept hhead
       (by rw [hn12, hn11, hn10, hn9_sum]; omega) legal12 hbase
@@ -386,24 +390,29 @@ finish_proof verifier_sub_soundP_parts := by
   obtain ⟨⟨⟨qx, x1⟩, v14⟩, _, hh5, legal14, hcall⟩ := body_bind_legal legal13 hcall
   obtain ⟨⟨⟨qy, y1⟩, v15⟩, _, hh6, legal15, hcall⟩ := body_bind_legal legal14 hcall
   obtain ⟨⟨sy1, v16⟩, _, hsy1, legal16, hcall⟩ := body_bind_legal legal15 hcall
+  dsimp only at hh5
   obtain ⟨hst14, hx14, -, -, hn14, hqlt, hrX1⟩ :=
     v_holeP (ps := List.nil) (Γ := .nil) (D := P.N) hst13 ⟨List.nodup_nil, by simp⟩
       (by rw [hn13, hn12, hn11, hn10, hn9_sum]; omega) legal13 hh5
   have hW14 := hst13.vworld_mono hW13 hx14
+  dsimp only at hh6
   obtain ⟨hst15, hx15, -, hqy, hn15, hqlt2, hrY1⟩ :=
     v_holeP (ps := ([qx] : List U32)) (Γ := tele1 P.N) (D := P.N) hst14 ⟨by simp, by simpa using hqlt⟩
       (by rw [hn14, hn13, hn12, hn11, hn10, hn9_sum]; omega) legal14 hh6
   have hW15 := hst14.vworld_mono hW14 hx15
   have hrX15 : VRead L v15 S_drop g K₀ ([qx, qy] : List U32) (tele2 P.N P.N) x1 (Model.Native.v (k := 2) 0) :=
     VRead.wk (hrX1.mono hx15) hqy hqlt2
+  dsimp only at hsy1
   obtain ⟨hst16, hx16, hn16, hrSY1⟩ := v_succP hst15 hW15 hrY1 legal15 hsy1
   have hW16 := hst15.vworld_mono hW15 hx16
   obtain ⟨⟨lhs2, v17⟩, _, hl2, legal17, hcall⟩ := body_bind_legal legal16 hcall
   have hx1_16 := (((hx1_12.trans hx13).trans hx14).trans hx15).trans hx16
+  dsimp only at hl2
   obtain ⟨hst17, hx17, hn17, hrL2⟩ :=
     v_app2P hst16 (cfootprint_of_vext hfoot hx1_16) hkept hhead (hrX15.mono hx16) hrSY1 legal16 hl2
   have hW17 := hst16.vworld_mono hW16 hx17
   obtain ⟨⟨xy, v18⟩, _, hxy, legal18, hcall⟩ := body_bind_legal legal17 hcall
+  dsimp only at hxy
   obtain ⟨hst18, hx18, hn18, hrXY⟩ := v_app2P hst17 (cfootprint_of_vext hfoot (hx1_16.trans hx17)) hkept hhead
     (hrX15.mono (hx16.trans hx17)) (hrY1.mono (hx16.trans hx17)) legal17 hxy
   have hW18 := hst17.vworld_mono hW17 hx18
@@ -415,6 +424,7 @@ finish_proof verifier_sub_soundP_parts := by
   obtain ⟨s6, hs6, hcall⟩ := body_bind_lift_ok hcall
   simp only [lift] at hs6; cases Result.ok_injective hs6
   obtain ⟨⟨rhs, v19⟩, _, hr, legal19, hcall⟩ := body_bind_legal legal18 hcall
+  dsimp only at hr
   obtain ⟨hst19, hx19, hn19, hrR⟩ := v_appP hst18 hrP18 (by exact .cons hrXY .nil) legal18 hr
   have hW19 := hst18.vworld_mono hW18 hx19
   obtain ⟨s7, hs7, hcall⟩ := body_bind_lift_ok hcall
@@ -432,6 +442,7 @@ finish_proof verifier_sub_soundP_parts := by
       (VRead.wk hrN19 (by simp) hqx19)
   have hty19 : VRead L v19 S_drop g K₀ ([qx, qy] : List U32) (tele2 P.N P.N) nat P.N :=
     VRead.wk (VRead.wk hrN19 (by simp) hqx19) (by simpa using hqy) hqy19
+  dsimp only at hh7
   obtain ⟨G20, hst20, hx20, hn20, hStep⟩ := holds_listCheck (Γ := tele2 P.N P.N) (T := P.N)
     (lhsE := ap₂ (Model.Native.w hOp) (Model.Native.v (k := 2) 0) (P.S (Model.Native.v (k := 2) 1)))
     (rhsE := .app (Model.Native.w hPred) (ap₂ (Model.Native.w hOp) (Model.Native.v (k := 2) 0)
@@ -442,6 +453,7 @@ finish_proof verifier_sub_soundP_parts := by
   have hx1_20 := (hx1.trans hx2_19).trans hx20
   have hn20_sum : v20.next.val = v.next.val + 5 := by
     rw [hn20, hn19, hn18, hn17, hn16, hn15, hn14, hn13, hn12, hn11, hn10, hn9_sum]
+  dsimp only at hcall
   obtain ⟨G21, hst21, hx21, hn21, hCong⟩ :=
     congruence_closedCheckP hst20 hW20 (cfootprint_of_vext hfoot hx1_20) hkept hhead (hrN19.mono hx20)
       (by rw [hn20_sum]; omega)

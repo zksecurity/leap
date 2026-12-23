@@ -42,6 +42,7 @@ theorem termsPrefix_of_extend {t t' : term.Terms}
    Layered.Check.arenaVals_prefix_of_extends hw.wide_masks hw'.wide_masks hx.wide_masks,
    Layered.Check.arenaVals_prefix_of_extends hw.nats hw'.nats hx.nats,
    Layered.Check.arenaVals_prefix_of_extends hw.strs hw'.strs hx.strs,
+   Layered.Check.arenaVals_prefix_of_extends hw.byte_arrays hw'.byte_arrays hx.byte_arrays,
    by rw [hu]⟩
 
 private theorem bind_ok_and {A B : Type} {P : Prop} {m : Result A} {k : A → Result B}
@@ -322,7 +323,7 @@ private theorem abstractRange_node_flat_src {t : term.Terms} {e lo hi depth : U3
   cases node with
   | Let a b c => exact abstractRange_let_proj_flat_src pre legal ih run (.inl ⟨a, b, c, rfl⟩)
   | Proj nm idx a => exact abstractRange_let_proj_flat_src pre legal ih run (.inr ⟨nm, idx, a, rfl⟩)
-  | Bound _ | «Sort» _ | Const _ _ | Nat | Str =>
+  | Bound _ | «Sort» _ | Const _ _ | Nat | Str | ByteArray =>
     unfold abstractRangeNodeTwin at run
     unfold abstractRangeNodeSource
     dsimp only at run ⊢
@@ -545,7 +546,7 @@ private theorem checker_consecutive_flat_src {ck : check.Checker} {vars : Slice 
   refine Body.mutual_spec (spec := spec) _ ?_ ()
     (ck, vars, ck.en.t, ck.en.s, ck.en.params, ck.en.locals, ck.en.local_binders, ck.en.local_infer,
       ck.en.local_eval, ck.en.local_values, ck.en.scope, ck.en.unsafe_, ck.en.known, ck.en.config,
-      ck.en.string_expansion_supported, ck.en.eager, ck.en.native, ck.en.wanted, ck.en.d, ck.en.depth,
+      ck.en.string_shape_supported, ck.en.eager, ck.en.native, ck.en.wanted, ck.en.d, ck.en.depth,
       ck.en.depth_limit, ck.en.budget, ck.en.admission, ck.en.in_whnf, ck.en.first_trial_env,
       ck.en.trial_evals, ck.en.region_at, ck.en.region, ck.en.dropped_whnf_fps, ck.en.region_subst_keys,
       ck.en.closures, ck.en.probe, ck.en.aborted, ck.en.failure, ck.gadgets, 1#usize) q out rest run wf legal

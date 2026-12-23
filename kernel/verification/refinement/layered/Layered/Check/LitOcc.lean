@@ -32,12 +32,12 @@ theorem RawHasLit.spine {g : LitGate} : ∀ {e : RawTerm}, RawHasLit g e →
       · exact .inr ⟨b, List.mem_append_left _ hb, h'⟩
     · exact .inr ⟨a, by simp, h⟩
   | .bound _, h | .free _, h | .sort _, h | .const .., h | .lam .., h | .pi .., h | .letE .., h
-  | .proj .., h | .natLit _, h | .strLit _, h => .inl h
+  | .proj .., h | .natLit _, h | .strLit _, h | .byteArrayLit _, h => .inl h
 
 /-- A gated literal of a uniform term is admitted by the walk's literal flag of its kind. -/
-theorem Uniform.hasLit {names levels : List U32} {np : Nat} {natOK strOK : Prop} {g : LitGate}
-    {d : Nat} {r : RawTerm} (h : Uniform names levels np natOK strOK d r) (hl : RawHasLit g r) :
-    (g.nat = true ∧ natOK) ∨ (g.str = true ∧ strOK) := by
+theorem Uniform.hasLit {names levels : List U32} {np : Nat} {natOK strOK bytesOK : Prop} {g : LitGate}
+    {d : Nat} {r : RawTerm} (h : Uniform names levels np natOK strOK bytesOK d r) (hl : RawHasLit g r) :
+    (g.nat = true ∧ natOK) ∨ (g.str = true ∧ strOK) ∨ (g.byteArray = true ∧ bytesOK) := by
   induction h with
   | hit hhead _ hlen _ _ hargs =>
     exfalso
@@ -63,68 +63,81 @@ theorem Uniform.hasLit {names levels : List U32} {np : Nat} {natOK strOK : Prop}
     simp only [RawHasLit] at hl
     exact ih hl
   | natLit h => exact .inl ⟨hl, h⟩
-  | strLit h => exact .inr ⟨hl, h⟩
+  | strLit h => exact .inr (.inl ⟨hl, h⟩)
+  | byteArrayLit h => exact .inr (.inr ⟨hl, h⟩)
 
 /-- An occurrence of a block's names is a constant occurrence, or a literal of the walked term whose kind's
 occurrence flag holds. -/
-theorem Occ.lit_cases {names : List U32} {natOcc strOcc : Prop} {r : RawTerm}
-    (h : Occ names natOcc strOcc r) :
-    (natOcc ∧ RawHasLit ⟨true, false⟩ r) ∨ (strOcc ∧ RawHasLit ⟨false, true⟩ r) ∨ Occ names False False r := by
+theorem Occ.lit_cases {names : List U32} {natOcc strOcc bytesOcc : Prop} {r : RawTerm}
+    (h : Occ names natOcc strOcc bytesOcc r) :
+    (natOcc ∧ RawHasLit ⟨true, false, false⟩ r) ∨ (strOcc ∧ RawHasLit ⟨false, true, false⟩ r) ∨
+    (bytesOcc ∧ RawHasLit ⟨false, false, true⟩ r) ∨ Occ names False False False r := by
   induction h with
-  | const hn => exact .inr (.inr (.const hn))
-  | projOwner hn => exact .inr (.inr (.projOwner hn))
+  | const hn => exact .inr (.inr (.inr (.const hn)))
+  | projOwner hn => exact .inr (.inr (.inr (.projOwner hn)))
   | natLit h => exact .inl ⟨h, rfl⟩
   | strLit h => exact .inr (.inl ⟨h, rfl⟩)
+  | byteArrayLit h => exact .inr (.inr (.inl ⟨h, rfl⟩))
   | appF _ ih =>
-    rcases ih with ⟨h, l⟩ | ⟨h, l⟩ | o
+    rcases ih with ⟨h, l⟩ | ⟨h, l⟩ | ⟨h, l⟩ | o
     · exact .inl ⟨h, .inl l⟩
     · exact .inr (.inl ⟨h, .inl l⟩)
-    · exact .inr (.inr (.appF o))
+    · exact .inr (.inr (.inl ⟨h, .inl l⟩))
+    · exact .inr (.inr (.inr (.appF o)))
   | appA _ ih =>
-    rcases ih with ⟨h, l⟩ | ⟨h, l⟩ | o
+    rcases ih with ⟨h, l⟩ | ⟨h, l⟩ | ⟨h, l⟩ | o
     · exact .inl ⟨h, .inr l⟩
     · exact .inr (.inl ⟨h, .inr l⟩)
-    · exact .inr (.inr (.appA o))
+    · exact .inr (.inr (.inl ⟨h, .inr l⟩))
+    · exact .inr (.inr (.inr (.appA o)))
   | lamT _ ih =>
-    rcases ih with ⟨h, l⟩ | ⟨h, l⟩ | o
+    rcases ih with ⟨h, l⟩ | ⟨h, l⟩ | ⟨h, l⟩ | o
     · exact .inl ⟨h, .inl l⟩
     · exact .inr (.inl ⟨h, .inl l⟩)
-    · exact .inr (.inr (.lamT o))
+    · exact .inr (.inr (.inl ⟨h, .inl l⟩))
+    · exact .inr (.inr (.inr (.lamT o)))
   | lamB _ ih =>
-    rcases ih with ⟨h, l⟩ | ⟨h, l⟩ | o
+    rcases ih with ⟨h, l⟩ | ⟨h, l⟩ | ⟨h, l⟩ | o
     · exact .inl ⟨h, .inr l⟩
     · exact .inr (.inl ⟨h, .inr l⟩)
-    · exact .inr (.inr (.lamB o))
+    · exact .inr (.inr (.inl ⟨h, .inr l⟩))
+    · exact .inr (.inr (.inr (.lamB o)))
   | piT _ ih =>
-    rcases ih with ⟨h, l⟩ | ⟨h, l⟩ | o
+    rcases ih with ⟨h, l⟩ | ⟨h, l⟩ | ⟨h, l⟩ | o
     · exact .inl ⟨h, .inl l⟩
     · exact .inr (.inl ⟨h, .inl l⟩)
-    · exact .inr (.inr (.piT o))
+    · exact .inr (.inr (.inl ⟨h, .inl l⟩))
+    · exact .inr (.inr (.inr (.piT o)))
   | piB _ ih =>
-    rcases ih with ⟨h, l⟩ | ⟨h, l⟩ | o
+    rcases ih with ⟨h, l⟩ | ⟨h, l⟩ | ⟨h, l⟩ | o
     · exact .inl ⟨h, .inr l⟩
     · exact .inr (.inl ⟨h, .inr l⟩)
-    · exact .inr (.inr (.piB o))
+    · exact .inr (.inr (.inl ⟨h, .inr l⟩))
+    · exact .inr (.inr (.inr (.piB o)))
   | letT _ ih =>
-    rcases ih with ⟨h, l⟩ | ⟨h, l⟩ | o
+    rcases ih with ⟨h, l⟩ | ⟨h, l⟩ | ⟨h, l⟩ | o
     · exact .inl ⟨h, .inl l⟩
     · exact .inr (.inl ⟨h, .inl l⟩)
-    · exact .inr (.inr (.letT o))
+    · exact .inr (.inr (.inl ⟨h, .inl l⟩))
+    · exact .inr (.inr (.inr (.letT o)))
   | letV _ ih =>
-    rcases ih with ⟨h, l⟩ | ⟨h, l⟩ | o
+    rcases ih with ⟨h, l⟩ | ⟨h, l⟩ | ⟨h, l⟩ | o
     · exact .inl ⟨h, .inr (.inl l)⟩
     · exact .inr (.inl ⟨h, .inr (.inl l)⟩)
-    · exact .inr (.inr (.letV o))
+    · exact .inr (.inr (.inl ⟨h, .inr (.inl l)⟩))
+    · exact .inr (.inr (.inr (.letV o)))
   | letB _ ih =>
-    rcases ih with ⟨h, l⟩ | ⟨h, l⟩ | o
+    rcases ih with ⟨h, l⟩ | ⟨h, l⟩ | ⟨h, l⟩ | o
     · exact .inl ⟨h, .inr (.inr l)⟩
     · exact .inr (.inl ⟨h, .inr (.inr l)⟩)
-    · exact .inr (.inr (.letB o))
+    · exact .inr (.inr (.inl ⟨h, .inr (.inr l)⟩))
+    · exact .inr (.inr (.inr (.letB o)))
   | projS _ ih =>
-    rcases ih with ⟨h, l⟩ | ⟨h, l⟩ | o
+    rcases ih with ⟨h, l⟩ | ⟨h, l⟩ | ⟨h, l⟩ | o
     · exact .inl ⟨h, l⟩
     · exact .inr (.inl ⟨h, l⟩)
-    · exact .inr (.inr (.projS o))
+    · exact .inr (.inr (.inl ⟨h, l⟩))
+    · exact .inr (.inr (.inr (.projS o)))
 
 /-- A gated literal of a peeled binder domain is a literal of the whole term. -/
 theorem RawHasLit.of_piPeel {g : LitGate} {a b : RawTerm} : ∀ {k : Nat} {r : RawTerm},
@@ -136,7 +149,7 @@ theorem RawHasLit.of_piPeel {g : LitGate} {a b : RawTerm} : ∀ {k : Nat} {r : R
   | k + 1, .pi _ b', h, hl => .inr (RawHasLit.of_piPeel (k := k) (r := b') h hl)
   | _ + 1, .bound _, h, _ | _ + 1, .free _, h, _ | _ + 1, .sort _, h, _ | _ + 1, .const .., h, _
   | _ + 1, .app .., h, _ | _ + 1, .lam .., h, _ | _ + 1, .letE .., h, _ | _ + 1, .proj .., h, _
-  | _ + 1, .natLit _, h, _ | _ + 1, .strLit _, h, _ => by simp [rawPiPeel] at h
+  | _ + 1, .natLit _, h, _ | _ + 1, .strLit _, h, _ | _ + 1, .byteArrayLit _, h, _ => by simp [rawPiPeel] at h
 
 /-- A free variable of a peeled binder domain is a free variable of the whole term. -/
 theorem RawFree.of_piPeel {a b : RawTerm} {i : Nat} : ∀ {k : Nat} {r : RawTerm},
@@ -148,7 +161,7 @@ theorem RawFree.of_piPeel {a b : RawTerm} {i : Nat} : ∀ {k : Nat} {r : RawTerm
   | k + 1, .pi _ b', h, hf => .inr (RawFree.of_piPeel (k := k) (r := b') h hf)
   | _ + 1, .bound _, h, _ | _ + 1, .free _, h, _ | _ + 1, .sort _, h, _ | _ + 1, .const .., h, _
   | _ + 1, .app .., h, _ | _ + 1, .lam .., h, _ | _ + 1, .letE .., h, _ | _ + 1, .proj .., h, _
-  | _ + 1, .natLit _, h, _ | _ + 1, .strLit _, h, _ => by simp [rawPiPeel] at h
+  | _ + 1, .natLit _, h, _ | _ + 1, .strLit _, h, _ | _ + 1, .byteArrayLit _, h, _ => by simp [rawPiPeel] at h
 
 /-- Free-variable arguments have no literal. -/
 theorem RawHasLit.not_free_map {α : Type} {g : LitGate} (f : α → U32) (l : List α) :
@@ -159,14 +172,16 @@ theorem RawHasLit.not_free_map {α : Type} {g : LitGate} (f : α → U32) (l : L
 /-- A field of a constructor whose type `rc` has no gated literal of a kind whose occurrence flag holds,
 read after substituting literal-free arguments for the earlier binders, has no literal occurrence: an
 occurrence of the block's names in it is a constant occurrence. -/
-theorem Occ.const_of_piPeel {names : List U32} {natOcc strOcc : Prop} {rc ra rb : RawTerm} {k : Nat}
+theorem Occ.const_of_piPeel {names : List U32} {natOcc strOcc bytesOcc : Prop} {rc ra rb : RawTerm} {k : Nat}
     {args : List RawTerm} (hPeel : rawPiPeel rc k = some (.pi ra rb))
     (hargs : ∀ g : LitGate, ∀ x ∈ args, ¬ RawHasLit g x)
-    (hnat : natOcc → ¬ RawHasLit ⟨true, false⟩ rc) (hstr : strOcc → ¬ RawHasLit ⟨false, true⟩ rc)
-    (h : Occ names natOcc strOcc (ra.substBlock args 0)) : Occ names False False (ra.substBlock args 0) := by
-  rcases Occ.lit_cases h with ⟨ho, l⟩ | ⟨ho, l⟩ | o
+    (hnat : natOcc → ¬ RawHasLit ⟨true, false, false⟩ rc) (hstr : strOcc → ¬ RawHasLit ⟨false, true, false⟩ rc)
+    (hbytes : bytesOcc → ¬ RawHasLit ⟨false, false, true⟩ rc)
+    (h : Occ names natOcc strOcc bytesOcc (ra.substBlock args 0)) : Occ names False False False (ra.substBlock args 0) := by
+  rcases Occ.lit_cases h with ⟨ho, l⟩ | ⟨ho, l⟩ | ⟨ho, l⟩ | o
   · exact absurd (RawHasLit.of_piPeel hPeel (RawHasLit.substBlock (hargs _) l)) (hnat ho)
   · exact absurd (RawHasLit.of_piPeel hPeel (RawHasLit.substBlock (hargs _) l)) (hstr ho)
+  · exact absurd (RawHasLit.of_piPeel hPeel (RawHasLit.substBlock (hargs _) l)) (hbytes ho)
   · exact o
 
 
@@ -250,7 +265,14 @@ theorem string_literal_names_known :
     ∀ t ∈ (Array.to_slice term.STRING_LITERAL_NAMES).val, ∃ K ∈ knownTexts, t = toStr K := by
   intro t ht
   simp [term.STRING_LITERAL_NAMES, Array.to_slice, Array.make] at ht
-  rcases ht with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+  rcases ht with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+    exact ⟨_, by simp [knownTexts], rfl⟩
+
+theorem byte_array_literal_names_known :
+    ∀ t ∈ (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES).val, ∃ K ∈ knownTexts, t = toStr K := by
+  intro t ht
+  simp [term.BYTE_ARRAY_LITERAL_NAMES, Array.to_slice, Array.make] at ht
+  rcases ht with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
     exact ⟨_, by simp [knownTexts], rfl⟩
 
 /-- A constructor type that `inductive::uniform` accepted over the block's names `names` in an environment `ev`
@@ -262,14 +284,18 @@ theorem uniform_lit_raw {t t' : term.Terms} {ev ev' : env.Environment} {names : 
       Uniform names.val levels np
         (inductive.literal_has_occ ev (Array.to_slice term.NAT_LITERAL_NAMES) (alloc.vec.Vec.deref names) = Result.ok false)
         (inductive.literal_has_occ ev (Array.to_slice term.STRING_LITERAL_NAMES) (alloc.vec.Vec.deref names) =
+          Result.ok false)
+        (inductive.literal_has_occ ev (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES) (alloc.vec.Vec.deref names) =
           Result.ok false) 0 raw)
     (hcl : TermClosed t ty) (hx : TermArenasExtend t.scope t'.scope)
     (htexts : ∀ K ∈ knownTexts, nameGet ev' (toStr K) = nameGet ev (toStr K)) :
     ∀ rc, RawTermDenotes (termCell t'.scope) ty rc → ∀ nm : alloc.vec.Vec U32, nm.val = names.val →
       (inductive.literal_has_occ ev' (Array.to_slice term.NAT_LITERAL_NAMES) (alloc.vec.Vec.deref nm) =
-          Result.ok true → ¬ RawHasLit ⟨true, false⟩ rc) ∧
+          Result.ok true → ¬ RawHasLit ⟨true, false, false⟩ rc) ∧
         (inductive.literal_has_occ ev' (Array.to_slice term.STRING_LITERAL_NAMES) (alloc.vec.Vec.deref nm) =
-          Result.ok true → ¬ RawHasLit ⟨false, true⟩ rc) := by
+          Result.ok true → ¬ RawHasLit ⟨false, true, false⟩ rc) ∧
+        (inductive.literal_has_occ ev' (Array.to_slice term.BYTE_ARRAY_LITERAL_NAMES) (alloc.vec.Vec.deref nm) =
+          Result.ok true → ¬ RawHasLit ⟨false, false, true⟩ rc) := by
   intro rc hrc nm hnm
   have hnmEq : nm = names := by apply alloc.vec.Vec.ext; exact hnm
   subst hnmEq
@@ -281,11 +307,18 @@ theorem uniform_lit_raw {t t' : term.Terms} {ev ev' : env.Environment} {names : 
       ∀ t ∈ lits.val, nameGet ev' t = nameGet ev t := fun lits hl t ht => by
     obtain ⟨K, hK, rfl⟩ := hl t ht
     exact htexts K hK
-  refine ⟨fun hocc hl => ?_, fun hocc hl => ?_⟩
-  · rcases Uniform.hasLit hu hl with ⟨-, hok⟩ | ⟨hs, -⟩
+  refine ⟨fun hocc hl => ?_, fun hocc hl => ?_, fun hocc hl => ?_⟩
+  · rcases Uniform.hasLit hu hl with ⟨-, hok⟩ | ⟨hs, -⟩ | ⟨hs, -⟩
     · exact absurd (literal_has_occ_texts (hlits _ nat_literal_names_known) hok hocc) (by decide)
     · cases hs
-  · rcases Uniform.hasLit hu hl with ⟨hs, -⟩ | ⟨-, hok⟩
+    · cases hs
+  · rcases Uniform.hasLit hu hl with ⟨hs, -⟩ | ⟨-, hok⟩ | ⟨hs, -⟩
     · cases hs
     · exact absurd (literal_has_occ_texts (hlits _ string_literal_names_known) hok hocc) (by decide)
+    · cases hs
+  · rcases Uniform.hasLit hu hl with ⟨hs, -⟩ | ⟨hs, -⟩ | ⟨-, hok⟩
+    · cases hs
+    · cases hs
+    · exact absurd (literal_has_occ_texts (hlits _ byte_array_literal_names_known) hok hocc) (by decide)
+
 end Layered.Check

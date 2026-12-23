@@ -16,7 +16,7 @@ namespace Metalean
 variable {ζ : Sigs} {E : Env ζ} {ℓ : Nat} {Γ₁ Γ₂ : CtxCat E ℓ}
   {r : Level ℓ} {label : Ty.Pair Γ₁} {a : Shape Γ₁} {k : Nat}
   {names : Fin k → Tm_ Γ₁} {ins outs : Fin k → Shape Γ₁} {code : IndCode Γ₁}
-  {ctorTypes : Fin code.toIndHead.nctors → Shape Γ₁} {qcode : QuotCode Γ₁} {η : Head ζ .quot}
+  {ctorTypes : Fin code.toIndHead.nctors → Shape Γ₁} {qcode : QuotCode Γ₁} {η : QuotHead ζ}
   {name : Tm_ Γ₁} {head : CtorHead ζ} {labels : ¬ head.IsStructural E → Fin head.arity → Tm_ Γ₁}
   {fields : Fin head.arity → Shape Γ₁}
 
@@ -75,7 +75,7 @@ judgement Le : Shape Γ₁ → Shape Γ₁ → Prop where
   Le (.quot code) (.quot code)
 
   Le value value'
-  ──────────────────── quotMk {η : Head ζ .quot} {name : Tm_ Γ₁}
+  ──────────────────── quotMk {η : QuotHead ζ} {name : Tm_ Γ₁}
     {value value' : Shape Γ₁}
   Le (.quotMk η name value) (.quotMk η name value')
 

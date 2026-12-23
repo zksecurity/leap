@@ -152,6 +152,15 @@ inductive SafeScopedExpr {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
         ((∃ c ∈ s.toList, c.toNat > 0) →
           ∃ o rc, B.support `Nat.succ = some o ∧ B.coord o = some rc)) →
       SafeScopedExpr B arenas ps d e
+  | byteArrayLit {d e bs} : arenas.nodes e.val = some (.ByteArray bs) →
+      (∀ nm ∈ [`ByteArray.mk, `Array.mk, `UInt8, `List.nil],
+        ∃ o rc, B.support nm = some o ∧ B.coord o = some rc) →
+      (bs.val ≠ [] →
+        (∀ nm ∈ [`List.cons, `UInt8.ofNat, `Nat.zero],
+          ∃ o rc, B.support nm = some o ∧ B.coord o = some rc) ∧
+        ((∃ b ∈ bs.val, b.val > 0) →
+          ∃ o rc, B.support `Nat.succ = some o ∧ B.coord o = some rc)) →
+      SafeScopedExpr B arenas ps d e
 
 /-- Reading of a list of peeled written λ/let binders into a `LocalTele`. -/
 inductive PeelTeleDenotes {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}

@@ -169,7 +169,7 @@ theorem MaskEnc.mono {s s' : scope_backend.Storage} {u : U32} {raw : RawTerm} (h
 /-- The metadata fields of cell `e`, holding `p`, encode exact metadata for `raw`, and a cell not
 marked polymorphic mentions only levels closed in `L`. Also carries the packed-record wire-format
 invariants (`decodePacked`): wide loose bounds are `≥ u16::MAX`, wide masks are `≥ 2^31`,
-unary kinds (`Bound`, `Free`, `Sort`, `Nat`, `Str`) leave `p.b = 0`, and empty-argument constants
+unary kinds (`Bound`, `Free`, `Sort`, `Nat`, `Str`, `ByteArray`) leave `p.b = 0`, and empty-argument constants
 (`raw = .const n []`) leave `p.b = 0`. -/
 structure CellMetaOK (L : verified_arena.Arena level_ast.Univ) (s : scope_backend.Storage) (e : U32)
     (p : scope_backend.PackedNode) (raw : RawTerm) : Prop where
@@ -182,7 +182,7 @@ structure CellMetaOK (L : verified_arena.Arena level_ast.Univ) (s : scope_backen
       w.val = raw.looseBound ∧ core.num.U16.MAX.val ≤ w.val
   mask : p.rng ≠ core.num.U16.MAX → MaskEnc s p.u raw
   poly : (p.flags &&& 1#u8) = 0#u8 → raw.LevelsOK (LevelClosedA (arenaCell L))
-  unaryB : (p.kind = .Bound ∨ p.kind = .Free ∨ p.kind = .Sort ∨ p.kind = .Nat ∨ p.kind = .Str) →
+  unaryB : (p.kind = .Bound ∨ p.kind = .Free ∨ p.kind = .Sort ∨ p.kind = .Nat ∨ p.kind = .Str ∨ p.kind = .ByteArray) →
     p.b = 0#u32
   constEmpty : ∀ n, raw = .const n [] → p.b = 0#u32
 
@@ -1143,20 +1143,21 @@ theorem TermStoreOK.push_cell {L : verified_arena.Arena level_ast.Univ} {s s' : 
 theorem TermStoreOK.congr {L : verified_arena.Arena level_ast.Univ} {s s' : scope_backend.Storage}
     (hok : TermStoreOK L s) (hp : s'.packed = s.packed) (he : s'.extra = s.extra)
     (hl : s'.level_args = s.level_args) (hw : s'.wide_masks = s.wide_masks) (hn : s'.nats = s.nats)
-    (hs : s'.strs = s.strs) (hfb : s'.free_bounds = s.free_bounds) (ht : s'.free_tail = s.free_tail)
+    (hs : s'.strs = s.strs) (hbytes : s'.byte_arrays = s.byte_arrays)
+    (hfb : s'.free_bounds = s.free_bounds) (ht : s'.free_tail = s.free_tail)
     (hb : s'.free_tail_base = s.free_tail_base) (hbl : s'.base_len = s.base_len) : TermStoreOK L s' := by
   have hpt : packedTerm s' = packedTerm s := by
     funext q
     unfold packedTerm constLevels
-    rw [he, hl, hn, hs]
+    rw [he, hl, hn, hs, hbytes]
   have hcell : termCell s' = termCell s := by
     funext i
     rw [termCell_eq, termCell_eq, hp, hpt]
   have hlen : termLen s' = termLen s := by simp only [termLen, hp]
   have hwf : TermStoreWF s' := by
-    obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13⟩ := hok.store
-    exact ⟨hp ▸ a1, he ▸ a2, hl ▸ a3, hw ▸ a4, hn ▸ a5, hs ▸ a6, hfb ▸ a7, hp ▸ a8,
-      he ▸ hp ▸ a9, hn ▸ hp ▸ a10, hs ▸ hp ▸ a11, hl ▸ a12, hw ▸ a13⟩
+    obtain ⟨a1, a2, a3, a4, a5, a6, bytes, a7, a8, a9, a10, a11, bytesLe, a12, a13⟩ := hok.store
+    exact ⟨hp ▸ a1, he ▸ a2, hl ▸ a3, hw ▸ a4, hn ▸ a5, hs ▸ a6, hbytes ▸ bytes, hfb ▸ a7, hp ▸ a8,
+      he ▸ hp ▸ a9, hn ▸ hp ▸ a10, hs ▸ hp ▸ a11, hbytes ▸ hp ▸ bytesLe, hl ▸ a12, hw ▸ a13⟩
   have htail : ∀ e, tailBound s' e = tailBound s e := fun e => by
     simp only [tailBound, ht, hb]
   refine ⟨hok.levelsWF, hwf, fun e he' => ?_, fun e p raw hc hraw => ?_, fun e n hn' => ?_,

@@ -7,6 +7,7 @@ module
 
 public import Metalean.Level.Quot.Basic
 public import Metalean.Level.Raw.Basic
+public import Metalean.Syntax.Sig
 import Metalean.Meta.Judgement
 
 @[expose] public section
@@ -22,6 +23,10 @@ inductive FLevel where
 deriving DecidableEq, Hashable
 
 namespace FLevel
+
+def quotLevel (l : FLevel) : QuotRule → FLevel
+  | .legacy => l
+  | .raised => .max (.succ .zero) l
 
 def hasParam : FLevel → Bool
   | zero => false

@@ -160,7 +160,7 @@ theorem reads_unique_defeq_subst_at
       ((E₀.snoc (.inductive I))[Γ] ⊢[K] e₁.subst σ₁ : T) →
       ((E₀.snoc (.inductive I))[Γ] ⊢[K] e₂.subst σ₂ : T₂) →
       (E₀.snoc (.inductive I))[Γ] ⊢[K] e₁.subst σ₁ ≡ e₂.subst σ₂ : T := by
-  have hQ := stage_quotRegular (ζ₀ := ζ₀) (ι := ι) hK
+  have hQ : K.QuotRegular := stage_quotRegular (ζ₀ := ζ₀) (ι := ι) hK
   intro t
   induction t with
   | bound i =>
@@ -199,6 +199,12 @@ theorem reads_unique_defeq_subst_at
     intro d n₁ m₁ n₂ m₂ n Γ Ξ₁ Ξ₂ σ₁ σ₂ φ₁ φ₂ e₁ e₂ T T₂ _ _ _ _ _ h1 h2 hty _
     cases h1 with | strLit hl1 =>
     cases h2 with | strLit hl2 =>
+      rw [hl1] at hl2; cases hl2
+      simpa [Expr.wkClosed_subst] using hty
+  | byteArrayLit s =>
+    intro d n₁ m₁ n₂ m₂ n Γ Ξ₁ Ξ₂ σ₁ σ₂ φ₁ φ₂ e₁ e₂ T T₂ _ _ _ _ _ h1 h2 hty _
+    cases h1 with | byteArrayLit hl1 =>
+    cases h2 with | byteArrayLit hl2 =>
       rw [hl1] at hl2; cases hl2
       simpa [Expr.wkClosed_subst] using hty
   | app f a ihf iha =>
@@ -330,6 +336,7 @@ theorem Term.AvoidsNames.mono_ix {P₁ P₂ : Name → Prop} (himp : ∀ nm, P�
   | proj _ _ _ ih => intro ⟨h1, h2⟩; exact ⟨fun hp => h1 (himp _ hp), ih h2⟩
   | natLit _ => intro h nm hnm hp; exact h nm hnm (himp _ hp)
   | strLit _ => intro h nm hnm hp; exact h nm hnm (himp _ hp)
+  | byteArrayLit _ => intro h nm hnm hp; exact h nm hnm (himp _ hp)
 
 /-- Stage form of `clean_extMap_eq_collapse`: the comparison holds at `.noRec`. -/
 theorem clean_extMap_eq_collapse_at (P : Pred) (b : BlockDecl) (syn : BlockSyn b)
@@ -409,6 +416,7 @@ theorem clean_extMap_eq_collapse_at (P : Pred) (b : BlockDecl) (syn : BlockSyn b
       | proj _ _ _ ih => intro ⟨h1, h2⟩; exact ⟨fun hp => h1 (himp _ hp), ih h2⟩
       | natLit _ => intro h nm hnm hp; exact h nm hnm (himp _ hp)
       | strLit _ => intro h nm hnm hp; exact h nm hnm (himp _ hp)
+      | byteArrayLit _ => intro h nm hnm hp; exact h nm hnm (himp _ hp)
     exact hmono (fun nm ⟨a, ha⟩ => ⟨Fin.natAdd b.types.length a, by simpa [expNamesFn, Fin.append_right] using ha⟩) hav
   have hrd₁ : Reads E₁ .all (blockRoles P b syn bev) syn.universes bev.universes_nodup
       (LocalContext.ofCtx (extMapCtx P b syn bev Γ₁)) φ₁ t (extMap P b syn bev e) := by

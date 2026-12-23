@@ -1,8 +1,8 @@
-//! Native arithmetic for the binary `Nat` operations. An operation computes on numerals once its definition is
-//! checked to satisfy a fixed set of equation schemas, from which its value on every pair of numerals follows by
+//! Native reductions for binary `Nat` operations, byte arrays and the UTF-8 data of strings. An operation computes
+//! natively once its definition satisfies a set of equations from which its value on literal operands follows by
 //! induction (`ideas/kernel-soundness/native-equations.md`). A schema `Γ ⊢ lhs ≡ rhs : T` holds when `Π Γ, T` is a type,
 //! `fun Γ => lhs` and `fun Γ => rhs` have that type and the two convert, all decided by this kernel's own inference
-//! and conversion on closed terms, with native arithmetic off. The schemas are those of Lean 4.35's definitions: the
+//! and conversion on closed terms, with native arithmetic off. The arithmetic schemas cover the
 //! structural recursions, the fuel recursions of `Nat.div` and `Nat.mod`, and the `WellFounded.Nat.fix` recursions of
 //! `Nat.gcd` and `Nat.bitwise`, through the structure `Decidable`.
 //!
@@ -10,6 +10,8 @@
 //! definition reaches through definition bodies, by spelling: a helper operation, an auxiliary recursion, a
 //! `Decidable` instance, a proof such as `Nat.div_rec_fuel_lemma` that the body applies. A spelling is only a hint:
 //! what makes an operation native is that its schemas hold, whatever the constants are.
+mod literals;
+
 use crate::{
     env::{Environment, Kind, NameKey},
     nbe::{Engine, Known},
@@ -29,6 +31,12 @@ const HEARTBEATS: u64 = 1 << 22;
 const DEPTH: u32 = 10_000;
 /// The declarations an operation's definition may reach.
 const CLOSURE: usize = 4096;
+
+pub(crate) const LITERAL_OPERATIONS: [&str; 3] = ["ByteArray.size", "ByteArray.getAsNat!", "String.ofList"];
+
+pub(crate) fn is_operation(name: &str) -> bool {
+    Op::of(name).is_some() || matches!(name, "ByteArray.size" | "ByteArray.getAsNat!")
+}
 
 /// The binary `Nat` operations with a native implementation.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -159,19 +167,32 @@ pub(crate) fn record(t: &mut Terms, env: &Environment, context: &Context, verdic
 fn verify(t: &mut Terms, env: &Environment, context: &Context, verdicts: &mut FxHashMap<Name, bool>, n: Name) -> bool {
     #[cfg(test)]
     record_verification();
-    let Some(op) = Op::of(&spelling(env, n)) else {
-        return false;
-    };
+    let text = spelling(env, n);
+    let op = Op::of(&text);
     let Some(decl) = env.decls().get(&n) else {
         return false;
     };
     if !decl.params.is_empty() || decl.unsafe_ || decl.partial || !matches!(decl.kind, Kind::Definition { .. }) {
         return false;
     }
-    let Some(closure) = Closure::of(t, env, n) else {
-        return false;
+    let known = Known::new(env, context);
+    let (closure, dependencies) = match op {
+        Some(op) => (Closure::of(t, env, n), op.dependencies()),
+        None => match text.as_str() {
+            "String.ofList" if known.string_of_list == Some(n) && crate::nbe::canonical_string_package(t, env, known) => {
+                let Some(char_of_nat) = known.char_of_nat else { return false };
+                (Closure::roots(t, env, vec![n, char_of_nat]), &[Op::Ble, Op::Add, Op::Div, Op::Mod][..])
+            }
+            "ByteArray.size" if crate::nbe::canonical_byte_array_package(t, env, known) =>
+                (Some(Closure::default()), &[][..]),
+            "ByteArray.getAsNat!" if crate::nbe::canonical_byte_array_package(t, env, known) => {
+                let Some(of_nat) = known.uint8_of_nat else { return false };
+                (Closure::of(t, env, of_nat), &[Op::Mod][..])
+            }
+            _ => return false,
+        },
     };
-    let dependencies = op.dependencies();
+    let Some(closure) = closure else { return false };
     let mut i = 0;
     while i < dependencies.len() {
         let dependency = dependencies[i];
@@ -185,7 +206,6 @@ fn verify(t: &mut Terms, env: &Environment, context: &Context, verdicts: &mut Fx
         }
         i += 1;
     }
-    let known = Known::new(env, context);
     let (Some(nat), Some(zero), Some(succ)) = (known.nat, known.nat_zero, known.nat_succ) else {
         return false;
     };
@@ -195,7 +215,11 @@ fn verify(t: &mut Terms, env: &Environment, context: &Context, verdicts: &mut Fx
     let mut verifier = Verifier { en: engine, next: 0, one: 0, nat, zero, succ, boolean: None };
     verifier.one = verifier.en.t.succ(0);
     verifier.boolean = boolean(env, &known);
-    let verdict = verifier.op(op, n, env, &closure).is_some();
+    let verdict = match op {
+        Some(op) => verifier.op(op, n, env, &closure),
+        None if text == "String.ofList" => verifier.string_schemas(env, known, &closure),
+        None => verifier.byte_schemas(known, n, &closure, text == "ByteArray.size"),
+    }.is_some();
     *t = verifier.en.into_parts().0;
     t.rewind(checkpoint);
     verdict
@@ -261,6 +285,7 @@ fn spelling(env: &Environment, mut n: Name) -> String {
 
 /// The constants a declaration reaches through definition bodies, by spelling (`spelling`); a spelling two of them
 /// share names none.
+#[derive(Default)]
 struct Closure {
     constants: FxHashMap<String, Option<Name>>,
 }
@@ -268,10 +293,13 @@ struct Closure {
 impl Closure {
     /// The closure of `root`, or none past [`CLOSURE`] declarations.
     fn of(t: &Terms, env: &Environment, root: Name) -> Option<Closure> {
+        Self::roots(t, env, vec![root])
+    }
+
+    fn roots(t: &Terms, env: &Environment, mut todo: Vec<Name>) -> Option<Closure> {
         let mut constants: FxHashMap<String, Option<Name>> = FxHashMap::default();
         let mut names: FxHashSet<Name> = FxHashSet::default();
         let mut exprs: FxHashSet<Expr> = FxHashSet::default();
-        let mut todo = vec![root];
         let mut terms: Vec<Expr> = Vec::new();
         while let Some(n) = todo.pop() {
             if !names.insert(n) {
@@ -417,7 +445,7 @@ struct Bits {
 /// A decidable relation on `Nat`: `≤`, or `=`.
 #[derive(Clone, Copy)]
 enum Relation {
-    Le(Fuel),
+    Le(Name),
     Eq(Fix),
 }
 
@@ -852,7 +880,7 @@ impl Verifier<'_> {
 
     fn relation(&mut self, rel: Relation, a: Expr, b: Expr) -> Expr {
         match rel {
-            Relation::Le(f) => self.le(f, a, b),
+            Relation::Le(le) => self.app2(le, a, b),
             Relation::Eq(x) => self.eq_nat(x, a, b),
         }
     }
@@ -957,7 +985,7 @@ impl Verifier<'_> {
     /// `≤` is decided by `Nat.decLe`, whose boolean is `Nat.ble`.
     fn decides_le(&mut self, l: Logic, f: Fuel, c: &Closure) -> Option<()> {
         let ble = c.get("Nat.ble")?;
-        self.decides(l, Relation::Le(f), f.dec_le, ble)?;
+        self.decides(l, Relation::Le(f.le), f.dec_le, ble)?;
         self.dite_schemas(l)
     }
 

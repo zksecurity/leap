@@ -1,17 +1,18 @@
 import Layered.Nbe.Physical.ApplySpine
 import SessionTheory.ListLemmas
 import LeapRefinement.Host.PureRun
-import LeapRefinement.Host.Twin.Bodies.L015_0
+import LeapRefinement.Host.Twin.Bodies.L016_1
 
 /-!
 # Physical-Gate Proof 3: `try_project`, `project`, `step_proj`
 
 Proves `try_project_step`, `project_step`, `step_proj_step` on `Proof.Core`, and their Twin
 replays `try_project_stepP`, `project_stepP`, `step_proj_stepP`:
-- `try_project`: `Val.Str` expansion via `string_constructor` + `whnf` (`Derives.strProj`),
-  optional opaque `decl` check when `check_opaque = true`, constructor field selection
-  (`Derives.ctorProjNever` / `Derives.ctorProjChecked`), internal-value guard on `LamType`/`Unused`,
-  and `Ok none` with `ProjStuck` for all stuck receivers.
+- `try_project`: `Val.Str` UTF-8 projection (`Derives.strProjBytes`), `Val.ByteArray` expansion via
+  `byte_array_type` + `byte_array_data` (`Derives.byteArrayProj`), optional opaque `decl` check
+  when `check_opaque = true`, constructor field selection (`Derives.ctorProjNever` /
+  `Derives.ctorProjChecked`), internal-value guard on `LamType`/`Unused`, and `Ok none` with
+  `ProjStuck` for all stuck receivers.
 - `project`: calls `try_project` with `check_opaque = false` and wraps `Ok none` in
   `neutral_proj` (`Derives.neutralProj`).
 - `step_proj`: reduces the receiver via `whnf`, optionally checks opaque `decl` if unchanged,
@@ -24,6 +25,94 @@ set_option autoImplicit false
 open Aeneas Aeneas.Std Result Kernel Leap.Refinement.Fixpoint Leap.Refinement.Levels
 
 namespace Layered.Nbe.Physical
+
+private theorem known_slot_eq_pr {k : Option U32} {n : U32}
+    (hb : core.option.Option.Insts.CoreCmpPartialEqOption.eq core.cmp.PartialEqU32 (some n) k = ok true) :
+    k = some n := by
+  unfold core.option.Option.Insts.CoreCmpPartialEqOption.eq at hb
+  cases k with
+  | none => simp at hb
+  | some z =>
+    simp only [core.cmp.impls.PartialEqU32.eq, liftFun2, Result.ok.injEq] at hb
+    rw [of_decide_eq_true hb]
+
+private theorem map_uint8_ofNat_u8_ofNatCore_pr (bs : List UInt8) :
+    (bs.map (fun b => U8.ofNatCore b.toNat (by have := b.toNat_lt; simp only [UScalarTy.U8_numBits_eq]; omega))).map
+      (fun b => UInt8.ofNat b.val) = bs := by
+  induction bs with
+  | nil => rfl
+  | cons b bs ih =>
+    simp only [List.map_cons, ih]
+    congr 1
+    apply UInt8.eq_of_toBitVec_eq
+    simp [UInt8.ofNat]
+
+private theorem byteArray_toList_loop_eq_pr (b : ByteArray) (i : Nat) (acc : List UInt8) :
+    ByteArray.toList.loop b i acc = acc.reverse ++ b.data.toList.drop i := by
+  rw [ByteArray.toList.loop.eq_1]
+  by_cases hi : i < b.size
+  · simp only [hi, ↓reduceIte]
+    have ih := byteArray_toList_loop_eq_pr b (i + 1) (b.get! i :: acc)
+    rw [ih]
+    have hlt : i < b.data.toList.length := by rw [Array.length_toList]; exact hi
+    have hget : b.get! i = b.data.toList[i] := by
+      change b.data[i]! = b.data.toList[i]
+      rw [getElem!_pos b.data i hi, Array.getElem_toList]
+    rw [hget, List.reverse_cons, List.append_assoc, List.singleton_append,
+      ← List.cons_getElem_drop_succ (h := hlt)]
+  · simp only [hi, ↓reduceIte]
+    have hge : b.data.toList.length ≤ i := by rw [Array.length_toList]; exact Nat.le_of_not_lt hi
+    simp only [List.drop_eq_nil_of_le hge, List.append_nil]
+termination_by b.size - i
+
+private theorem str_literal_world_pr {W G Δ} {en : nbe.Engine} {vw : nbe.View} {e : U32}
+    {sa : alloc.sync.Arc String} {s1 : Str}
+    (hinv : Inv W G Δ en) (hvw : nbe.Engine.view en = ok vw)
+    (hsa : W.node e = some (.Str sa)) (h : nbe.View.str_literal vw e = ok s1) :
+    StdModel.strOfString sa = ok s1 := by
+  have h0 := h
+  unfold nbe.View.str_literal at h0
+  obtain ⟨st, -, h0⟩ := bind_eq_ok h0
+  obtain ⟨pn, hpn, -⟩ := bind_eq_ok h0
+  obtain ⟨n, hWn, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hStr⟩ := hinv.world.packed vw e pn hvw hpn
+  rw [hsa] at hWn
+  cases hWn
+  cases hk : pn.kind with
+  | Str =>
+    obtain ⟨s, hs, hlit⟩ := hStr hk
+    cases hs
+    exact hlit s1 h
+  | Bound => cases hB hk
+  | Free => cases hF hk
+  | «Sort» => cases hS hk
+  | Const => obtain ⟨us, hus, -⟩ := hC hk; cases hus
+  | App => cases hA hk
+  | Lam => cases hL hk
+  | Pi => cases hP hk
+  | Let => obtain ⟨v, b, hv, -⟩ := hLet hk; cases hv
+  | Proj => obtain ⟨tn, idx, hv, -⟩ := hPr hk; cases hv
+  | Nat => obtain ⟨bv, hv, -⟩ := hN hk; cases hv
+  | ByteArray => obtain ⟨bs, hv, -⟩ := hBa hk; cases hv
+
+private theorem str_as_bytes_to_vec_eq {sa : String} {s2 : Str} {s3 : Slice U8}
+    {bytes : alloc.vec.Vec U8}
+    (hs : StdModel.strOfString sa = ok s2)
+    (hb : core.str.Str.as_bytes s2 = ok s3)
+    (hv : alloc.slice.Slice.to_vec core.clone.CloneU8 s3 = ok bytes) :
+    bytes.val.map (fun b => UInt8.ofNat b.val) = sa.toUTF8.data.toList := by
+  have hsp := alloc.slice.Slice.to_vec_spec core.clone.CloneU8 s3 (fun _ _ => rfl)
+  rw [hv, WP.spec_ok] at hsp
+  have hval : bytes.val = s3.val := by cases hsp; rfl
+  unfold StdModel.strOfString at hs
+  dsimp only at hs
+  split at hs
+  · cases Result.ok_injective hs
+    unfold core.str.Str.as_bytes at hb
+    cases Result.ok_injective hb
+    rw [hval]
+    simp only [Slice.from_val, map_uint8_ofNat_u8_ofNatCore_pr]
+    simpa [ByteArray.toList] using byteArray_toList_loop_eq_pr sa.toUTF8 0 []
+  · simp at hs
 
 private theorem field_index_val {params fields arity index offset : Usize}
     (h : lift (Usize.wrapping_add params index) = ok offset)
@@ -445,7 +534,7 @@ private theorem try_project_stage2 {W : World} {fs : Proof.Core.Functions}
                     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
                     exact ⟨G, EnginePost.refl hinv, di, hdi, fun n' p' f' hk' => by
                       rw [hdiKind] at hk'; cases hk'; left; exact hindNe⟩
-                | Axiom | Definition _ _ | Inductive _ _ _ _ _ _ _ _ _ | Recursor _ _ _ _ _ _ _ | Quot _ | Opaque =>
+                | Axiom | Definition _ _ | Inductive _ _ _ _ _ _ _ _ _ _ _ _ _ | Recursor _ _ _ _ _ _ _ | Quot _ | Opaque =>
                   rw [hk] at hkind h
                   obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
                   exact ⟨G, EnginePost.refl hinv, di, hdi, fun _ _ _ hk' => by rw [hkind] at hk'; cases hk'⟩
@@ -470,9 +559,9 @@ private theorem try_project_stage2 {W : World} {fs : Proof.Core.Functions}
             dsimp only at h
             obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
             exact ⟨G, (Inv.of_decl hinv hdecl).1, FailureIn.of_plain (engine_decl_err hdecl)⟩
-    | sort hv | nat hv | str hv | lam hv _ | pi hv _ | lamType hv _ _ | unused hv =>
+    | sort hv | nat hv | str hv | byteArray hv _ | lam hv _ | pi hv _ | lamType hv _ _ | unused hv =>
       rw [hsv] at hv; cases hv
-  | «Sort» _ | Nat _ | Str _ | Lam _ _ _ | Pi _ _ _ =>
+  | «Sort» _ | Nat _ | Str _ | ByteArray _ | Lam _ _ _ | Pi _ _ _ =>
     obtain ⟨v4, hv4, h⟩ := bind_eq_ok h
     obtain ⟨v5, hv5, h⟩ := bind_eq_ok h
     obtain ⟨_, _, _, hsv5⟩ := view_val_spec hv4 hv5
@@ -493,6 +582,15 @@ private theorem try_project_stage2 {W : World} {fs : Proof.Core.Functions}
     exact ⟨G, EnginePost.of_fail_str hinv hfs, FailureIn.of_plain (fail_str_plain hfs)⟩
 
 /-- Physical-gate step theorem for `nbe.Engine.try_project` on `Proof.Core`. -/
+private theorem prod_bind_eq_ok_pr {α β γ : Type} {x : Result (α × β)}
+    {f : α → β → Result γ} {r : γ}
+    (h : (do
+      let (a, b) ← x
+      f a b) = ok r) :
+    ∃ a b, x = ok (a, b) ∧ f a b = ok r := by
+  obtain ⟨⟨a, b⟩, hx, hf⟩ := bind_eq_ok h
+  exact ⟨a, b, hx, hf⟩
+
 theorem try_project_step {W : World} {fs : Proof.Core.Functions}
     (hc : CoreContract W fs) :
     TryProjectSpec W (Proof.Core.try_project (Proof.Core.body fs)) := by
@@ -503,64 +601,142 @@ theorem try_project_step {W : World} {fs : Proof.Core.Functions}
   obtain ⟨v1, hv1, h⟩ := bind_eq_ok h
   obtain ⟨_, _, _, hsv⟩ := view_val_spec hvw hv1
   obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
+  have hfall : s1 = .inl (en.env, en.context, en.known) → TryProjectResult W G Δ en en' s n i vs r := by
+    intro hs1Eq; subst hs1Eq
+    exact try_project_stage2 hc hinv hread hbel hallow h
   cases v1 with
   | Str e =>
     cases hread with
     | str hv =>
       rw [hsv] at hv; cases hv
-      obtain ⟨⟨r0, self1⟩, hsc, hs1⟩ := bind_eq_ok hs1
-      obtain ⟨G1, hp1, hscOut⟩ := hc.string_constructor hinv (.str hsv) hsc
-      cases r0 with
-      | Err e0 =>
-        cases Result.ok_injective hs1
-        obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-        exact ⟨G1, hp1, hscOut⟩
-      | Ok opt =>
-        cases opt with
-        | none =>
-          cases Result.ok_injective hs1
-          obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-          exact ⟨G1, hp1, trivial⟩
-        | some c =>
-          obtain ⟨vc, hcRead, hclC, hGc, hscEv⟩ := hscOut
-          obtain ⟨⟨r1, self2⟩, hwh, hs1⟩ := bind_eq_ok hs1
-          obtain ⟨G2, hp2, hwhOut⟩ := hc.whnf
-            hp1.inv hcRead (hclC _) (by rw [hGc]; trivial) hwh
-          have hp12 := hp1.trans hp2
-          cases r1 with
-          | Err e0 =>
+      obtain ⟨b, hb, hs1⟩ := bind_eq_ok hs1
+      cases b with
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte] at hs1
+        exact hfall (Result.ok_injective hs1).symm
+      | true =>
+        simp only [↓reduceIte] at hs1
+        have hnStr : W.known.string = some n := hinv.world.known ▸ known_slot_eq_pr hb
+        by_cases hi0 : i = 0#u32
+        · subst hi0
+          simp only [↓reduceIte] at hs1
+          obtain ⟨b1, self1, hsup, hs1⟩ := prod_bind_eq_ok_pr hs1
+          obtain ⟨hp1, hsupPost⟩ := Inv.of_string_shape_supported hinv hsup
+          cases b1 with
+          | false =>
+            rw [ite_eq_right Bool.false_ne_true] at hs1
             cases Result.ok_injective hs1
             obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-            exact ⟨G2, hp12, hwhOut⟩
-          | Ok val1 =>
+            exact ⟨G, hp1, trivial⟩
+          | true =>
+            rw [ite_eq_left rfl] at hs1
+            obtain ⟨text, hWNode⟩ := hinv.extra.valsStr s e hsv
+            have hStrSch : W.StringTypeSchema e := (hsupPost rfl).2 e text hWNode
+            obtain ⟨⟨r0, self2⟩, hkn, hs1⟩ := bind_eq_ok hs1
+            obtain ⟨hpKn, hknOk⟩ := hp1.inv.of_known hkn
+            cases r0 with
+            | Err err =>
+              cases Result.ok_injective hs1
+              obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+              exact ⟨G, hp1.trans hpKn, (by receipt)⟩
+            | Ok ol =>
+              have := hknOk ol rfl; subst self2
+              have hKnOl : W.Known W.known.string_of_list ol :=
+                hp1.inv.world.known ▸ hp1.inv.world.knownDecl self1.known.string_of_list _ ol self1 (by simp) hkn
+              obtain ⟨r1, self3, hna, hs1⟩ := prod_bind_eq_ok_pr hs1
+              obtain ⟨hpNa, hnaPost⟩ := Inv.of_native_allowed hp1.inv hna
+              cases r1 with
+              | Err err =>
+                cases Result.ok_injective hs1
+                obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+                exact ⟨G, hp1.trans hpNa, hnaPost⟩
+              | Ok allowed =>
+                dsimp only at hs1
+                cases allowed with
+                | false =>
+                  rw [ite_eq_right Bool.false_ne_true] at hs1
+                  cases Result.ok_injective hs1
+                  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+                  exact ⟨G, hp1.trans hpNa, trivial⟩
+                | true =>
+                  rw [ite_eq_left rfl] at hs1
+                  obtain ⟨hself3, _, _, hAuthOl⟩ := hnaPost
+                  subst self3
+                  have hAuth : W.authorized ol := hAuthOl hKnOl
+                  obtain ⟨vw2, hvw2, hs1⟩ := bind_eq_ok hs1
+                  obtain ⟨s2, hs2, hs1⟩ := bind_eq_ok hs1
+                  obtain ⟨s3, hs3, hs1⟩ := bind_eq_ok hs1
+                  obtain ⟨bytes, hbytes, hs1⟩ := bind_eq_ok hs1
+                  simp only [lift, alloc.sync.Arc.new, bind_ok] at hs1
+                  obtain ⟨⟨v3, self4⟩, hba, hs1⟩ := bind_eq_ok hs1
+                  cases Result.ok_injective hs1
+                  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+                  obtain ⟨G4, hp4, hv3R, hv3O⟩ := Inv.of_byte_array hp1.inv hba
+                  have hBytesEq : bytes.val.map (fun b => UInt8.ofNat b.val) = text.toUTF8.data.toList :=
+                    str_as_bytes_to_vec_eq (str_literal_world_pr hp1.inv hvw2 hWNode hs2) hs3 hbytes
+                  rw [hBytesEq] at hv3R
+                  refine ⟨G4, hp1.trans hp4, .byteArray text.toUTF8.data.toList, hv3R,
+                    fun _ _ => .byteArray, by rw [hv3O]; exact LocalOrigin.Refines.independent _, ?_⟩
+                  intro Δ' _ _
+                  exact .strProjBytes hWNode hnStr hStrSch hKnOl.1 hAuth
+        · rw [ite_eq_right hi0] at hs1
+          exact hfall (Result.ok_injective hs1).symm
+    | sort hv | nat hv | byteArray hv _ | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | unused hv =>
+      rw [hsv] at hv; cases hv
+  | ByteArray idx =>
+    cases hread with
+    | @byteArray _ _ bs hv hAt =>
+      rw [hsv] at hv; cases hv
+      obtain ⟨b, hb, hs1⟩ := bind_eq_ok hs1
+      cases b with
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte] at hs1
+        exact hfall (Result.ok_injective hs1).symm
+      | true =>
+        simp only [↓reduceIte] at hs1
+        have hnBa : W.known.byte_array = some n := hinv.world.known ▸ known_slot_eq_pr hb
+        by_cases hi0 : i = 0#u32
+        · subst hi0
+          simp only [↓reduceIte] at hs1
+          obtain ⟨⟨r0, self1⟩, hbat, hs1⟩ := bind_eq_ok hs1
+          obtain ⟨G1, hp1, hbatPost⟩ := byte_array_type_step hinv hbat
+          cases r0 with
+          | Err err =>
             cases Result.ok_injective hs1
-            obtain ⟨vc', hval1R, hscW, huW, hwhEv⟩ := hwhOut
-            have hval1Allow : (G2.handles.val val1).Allows Δ := by
-              rw [hGc] at huW; exact huW Δ trivial
-            obtain ⟨G3, hp3, hst2⟩ := try_project_stage2 hc hp2.inv hval1R (hscW _ (hclC _)) hval1Allow h
-            refine ⟨G3, hp12.trans hp3, ?_⟩
-            cases r with
-            | Err _ => exact hst2
-            | Ok opt =>
-              cases opt with
-              | none => trivial
-              | some out =>
-                obtain ⟨vr, hvr, hscP, huP, hpEv⟩ := hst2
-                have hclC' : Closed vc' := fun k => hscW k (hclC k)
-                have huOut : UsableBy (G.handles.val s) (G3.handles.val out) := by
-                  rw [hGc] at huW
-                  exact (huP.trans huW).trans (LocalOrigin.Refines.independent _)
-                refine ⟨vr, hvr, fun k _ => hscP k (hclC' k), huOut, ?_⟩
-                intro Δ' hcur _
-                have hscEv3 := Evidence.mono_locals (hp2.trans hp3).ghost.locals hscEv
-                have hwhEv3 := Evidence.mono_locals hp3.ghost.locals (hGc ▸ hwhEv)
-                exact .strProj (hscEv3 Δ' hcur trivial) (hwhEv3 Δ' hcur trivial)
-                  (hpEv Δ' hcur (huW Δ' (by rw [hGc]; trivial)))
-    | sort hv | nat hv | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | unused hv =>
+            obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+            exact ⟨G1, hp1, hbatPost⟩
+          | Ok _ =>
+            obtain ⟨nBa, τBa, hKnBa, hNmBa, _, _, _, hBaSch⟩ := hbatPost
+            obtain ⟨⟨r1, self2⟩, hdata, hs1⟩ := bind_eq_ok hs1
+            obtain ⟨G2, hp2, hdataPost⟩ := hc.byte_array_data hp1.inv hBaSch
+              (by
+                obtain ⟨b0, hb0, hbs0⟩ := hAt
+                exact ⟨b0, hp1.ext.byte_arrays _ _ hb0, hbs0⟩) hdata
+            have hp02 := hp1.trans hp2
+            obtain ⟨r2, hr2, hs1⟩ := bind_eq_ok hs1
+            cases Result.ok_injective hs1
+            obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+            cases r1 with
+            | Err err =>
+              unfold core.result.Result.map at hr2
+              cases Result.ok_injective hr2
+              exact ⟨G2, hp02, hdataPost⟩
+            | Ok out =>
+              unfold core.result.Result.map core.option.Option.Some.Insts.CoreOpsFunctionFnOnceTupleTOption
+                core.option.Option.Some.Insts.CoreOpsFunctionFnOnceTupleTOption.call_once at hr2
+              simp only [bind_ok] at hr2
+              cases Result.ok_injective hr2
+              obtain ⟨vOut, hvOutR, hvOutCl, hvOutO, hvOutEv⟩ := hdataPost
+              refine ⟨G2, hp02, vOut, hvOutR, fun k _ => hvOutCl k,
+                by rw [hvOutO]; exact LocalOrigin.Refines.independent _, ?_⟩
+              intro Δ' hcur _
+              exact .byteArrayProj hnBa (.byteArrayTypeIO hKnBa hNmBa hBaSch) (hvOutEv Δ' hcur trivial)
+        · rw [ite_eq_right hi0] at hs1
+          exact hfall (Result.ok_injective hs1).symm
+    | sort hv | nat hv | str hv | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | unused hv =>
       rw [hsv] at hv; cases hv
   | «Sort» _ | Nat _ | Neutral _ _ | Lam _ _ _ | Pi _ _ _ | LamType _ _ _ | Unused =>
-    cases Result.ok_injective hs1
-    exact try_project_stage2 hc hinv hread hbel hallow h
+    exact hfall (Result.ok_injective hs1).symm
 
 /-- Physical-gate step theorem for `nbe.Engine.project` on `Proof.Core`. -/
 theorem project_step {W : World} {fs : Proof.Core.Functions}
@@ -636,7 +812,7 @@ theorem step_proj_step {W : World} {fs : Proof.Core.Functions}
                 exact ⟨G1, hp1.trans (hp1.inv.of_decl hdecl).1, FailureIn.of_plain (engine_decl_err hdecl)⟩
             | _ => cases Result.ok_injective hs1; exact ⟨G1, hp1, trivial⟩
           | _ => cases Result.ok_injective hs1; exact ⟨G1, hp1, trivial⟩
-        | Str _ => cases Result.ok_injective hs1
+        | Str _ | ByteArray _ => cases Result.ok_injective hs1
         | _ => cases Result.ok_injective hs1; exact ⟨G1, hp1, trivial⟩
     | inl self2 =>
       have hself2 : self2 = self1 := by
@@ -646,7 +822,7 @@ theorem step_proj_step {W : World} {fs : Proof.Core.Functions}
           obtain ⟨vw, -, hs1⟩ := bind_eq_ok hs1
           obtain ⟨v1, -, hs1⟩ := bind_eq_ok hs1
           cases v1 with
-          | Str _ => exact (Sum.inl.inj (Result.ok_injective hs1)).symm
+          | Str _ | ByteArray _ => exact (Sum.inl.inj (Result.ok_injective hs1)).symm
           | Neutral hd _ =>
             cases hd with
             | Const c _ c1 =>
@@ -712,6 +888,53 @@ theorem step_proj_step {W : World} {fs : Proof.Core.Functions}
 
 open Leap.Host Leap.Host.PureRun Leap.Host.Occurrence Leap.Statement Leap.EndStatement
 
+#decompose Leap.Host.Twin.Body.Kernel.nbe.Engine.try_project.member TryProjT.split
+  argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 6 (full))))) => TryProjT.stage1
+  argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 4 (lam 1 (full)))))))) => TryProjT.stage2
+
+private theorem try_project_stuckP {W : World}
+    {cc : ∀ i, Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.In i →
+      Core pureSignature (Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.Out i)}
+    {q rest : Cursor pureSignature} {G Δ} {en en' : nbe.Engine}
+    {s : nbe.V} {n i : U32} {vs : CVal} {v3 : nbe.Val}
+    {r : core.result.Result (Option nbe.V) nbe.Fail}
+    {m1 m2 : Result (core.result.Result (Option nbe.V) nbe.Fail × nbe.Engine)}
+    (hinv : Inv W G Δ en) (hread : ReadsVal (EngineRd en) s vs)
+    (hsv : (EngineRd en).slotVal s = some v3)
+    (hnot : match v3 with | .LamType _ _ _ | .Unused | .Neutral _ _ => False | _ => True)
+    (run' : (MBody.lift (do
+      let v4 ← en.view
+      let v5 ← v4.val s
+      match v5 with
+      | nbe.Val.LamType _ _ _ => m1
+      | nbe.Val.Unused => m2
+      | _ => ok (core.result.Result.Ok none, en)) :
+      MBody pureSignature _ _ _ (core.result.Result (Option nbe.V) nbe.Fail × nbe.Engine)).evalWith cc
+      (MBody.lift (do
+        let v4 ← en.view
+        let v5 ← v4.val s
+        match v5 with
+        | nbe.Val.LamType _ _ _ => m1
+        | nbe.Val.Unused => m2
+        | _ => ok (core.result.Result.Ok none, en)) :
+        MBody pureSignature _ _ _ (core.result.Result (Option nbe.V) nbe.Fail × nbe.Engine)).entry q =
+      ok ((r, en'), rest)) :
+    TryProjectResult W G Δ en en' s n i vs r := by
+  obtain ⟨run', -⟩ := MBody.evalWith_lift_ok run'
+  obtain ⟨v4, hv4, run'⟩ := bind_eq_ok run'
+  obtain ⟨v5, hv5, run'⟩ := bind_eq_ok run'
+  obtain ⟨_, _, _, hsv5⟩ := view_val_spec hv4 hv5
+  rw [hsv] at hsv5; cases hsv5
+  cases v3 with
+  | Neutral _ _ | LamType _ _ _ | Unused => exact hnot.elim
+  | «Sort» _ | Nat _ | Str _ | ByteArray _ | Lam _ _ _ | Pi _ _ _ =>
+    have hst : ProjStuck W vs n i.val := by
+      cases hread with
+      | neutral hv _ _ | lamType hv _ _ | unused hv => rw [hsv] at hv; cases hv
+      | _ => trivial
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective run')
+    exact ⟨G, EnginePost.refl hinv, hst⟩
+
 private theorem try_project_stage2P {W : World} {cl : PureClosures} {own : Option InputId}
     {cc : ∀ i, Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.In i →
       Core pureSignature (Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.Out i)}
@@ -739,146 +962,11 @@ private theorem try_project_stage2P {W : World} {cl : PureClosures} {own : Optio
     (hinv : Inv W G Δ en) (hread : ReadsVal (EngineRd en) s vs)
     (hbel : vs.Below en.d.val)
     (hallow : (G.handles.val s).Allows Δ)
-    (run :
-      let m : MBody pureSignature _
-          Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.In
-          Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.Out
-          ((core.result.Result (Option nbe.V) nbe.Fail) × nbe.Engine) :=
-        let nonNeutral : MBody pureSignature _
-            Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.In
-            Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.Out
-            ((core.result.Result (Option nbe.V) nbe.Fail) × nbe.Engine) :=
-          MBody.lift (do
-            let v4 ← nbe.Engine.view en
-            let v5 ← nbe.View.val v4 s
-            match v5 with
-            | nbe.Val.LamType _ _ _ =>
-              let (f, self2) ← nbe.Engine.fail_str en (toStr "projection of an internal value")
-              ok (core.result.Result.Err f, self2)
-            | nbe.Val.Unused =>
-              let (f, self2) ← nbe.Engine.fail_str en (toStr "projection of an internal value")
-              ok (core.result.Result.Err f, self2)
-            | _ => ok (core.result.Result.Ok none, en))
-        (MBody.lift (nbe.Engine.view en)).bind fun v2 =>
-        (MBody.lift (nbe.View.val v2 s)).bind fun v3 =>
-        nbe.Val.casesOn v3
-          (fun head sp =>
-            ((if _ : checkOpaque = true then
-              (nbe.Head.casesOn head
-                (fun a a_2 => MBody.lift (ok (Sum.inl (nbe.Head.Var a a_2))))
-                (fun a => MBody.lift (ok (Sum.inl (nbe.Head.Local a))))
-                (fun a a_2 => MBody.lift (ok (Sum.inl (nbe.Head.Let a a_2))))
-                (fun a a_2 a_3 => MBody.lift (ok (Sum.inl (nbe.Head.Proj a a_2 a_3))))
-                (fun a => MBody.lift (ok (Sum.inl (nbe.Head.Stuck a))))
-                (fun c l c1 =>
-                  ((nbe.Class.casesOn c1
-                    (MBody.lift (ok (Sum.inl nbe.Class.Definition)))
-                    (MBody.lift (ok (Sum.inl nbe.Class.Recursor)))
-                    (MBody.lift (ok (Sum.inl nbe.Class.QuotLift)))
-                    (MBody.lift (ok (Sum.inl nbe.Class.QuotInd)))
-                    (MBody.lift (ok (Sum.inl nbe.Class.QuotMk)))
-                    (MBody.lift (ok (Sum.inl nbe.Class.Constructor)))
-                    (MBody.lift (ok (Sum.inl nbe.Class.Inductive)))
-                    ((MBody.ofBody (Leap.Host.Twin.Body.Kernel.nbe.Engine.decl en c)).bind fun x =>
-                      MBody.lift (let (r, self2) := x; match r with
-                      | core.result.Result.Ok _ => ok (Sum.inr (core.result.Result.Ok none, self2))
-                      | core.result.Result.Err e => ok (Sum.inr (core.result.Result.Err e, self2)))) :
-                    MBody pureSignature _
-                      Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.In
-                      Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.Out
-                      (_root_.Sum nbe.Class ((core.result.Result (Option nbe.V) nbe.Fail) × nbe.Engine)))).bind
-                    fun (s4 : _root_.Sum nbe.Class ((core.result.Result (Option nbe.V) nbe.Fail) × nbe.Engine)) =>
-                  MBody.lift (match s4 with
-                  | Sum.inl c2 => ok (Sum.inl (nbe.Head.Const c l c2))
-                  | Sum.inr p1 => ok (Sum.inr p1))) :
-                MBody pureSignature _
-                  Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.In
-                  Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.Out
-                  (_root_.Sum nbe.Head ((core.result.Result (Option nbe.V) nbe.Fail) × nbe.Engine)))
-            else MBody.lift (ok (Sum.inl head))) :
-              MBody pureSignature _
-                Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.In
-                Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.Out
-                (_root_.Sum nbe.Head ((core.result.Result (Option nbe.V) nbe.Fail) × nbe.Engine))).bind fun s3 =>
-            Sum.casesOn s3
-              (fun head1 =>
-                nbe.Head.casesOn head1
-                  (fun _ _ => MBody.lift (ok (core.result.Result.Ok none, en)))
-                  (fun _ => MBody.lift (ok (core.result.Result.Ok none, en)))
-                  (fun _ _ => MBody.lift (ok (core.result.Result.Ok none, en)))
-                  (fun _ _ _ => MBody.lift (ok (core.result.Result.Ok none, en)))
-                  (fun _ => MBody.lift (ok (core.result.Result.Ok none, en)))
-                  (fun c _ c1 =>
-                    nbe.Class.casesOn c1
-                      (MBody.lift (ok (core.result.Result.Ok none, en)))
-                      (MBody.lift (ok (core.result.Result.Ok none, en)))
-                      (MBody.lift (ok (core.result.Result.Ok none, en)))
-                      (MBody.lift (ok (core.result.Result.Ok none, en)))
-                      (MBody.lift (ok (core.result.Result.Ok none, en)))
-                      ((MBody.ofBody (Leap.Host.Twin.Body.Kernel.nbe.Engine.decl en c)).bind fun x =>
-                        core.result.Result.casesOn x.1
-                          (fun val =>
-                            env.Kind.casesOn val.kind
-                              (MBody.lift (ok (core.result.Result.Ok none, x.2)))
-                              (fun _ _ => MBody.lift (ok (core.result.Result.Ok none, x.2)))
-                              (MBody.lift (ok (core.result.Result.Ok none, x.2)))
-                              (fun _ _ _ _ _ _ _ _ _ => MBody.lift (ok (core.result.Result.Ok none, x.2)))
-                              (fun induct params fields =>
-                                if _ : induct = n then
-                                  (MBody.lift (lift (UScalar.cast .Usize i))).bind fun i1 =>
-                                  if _ : i1 < fields then
-                                    (MBody.lift (nbe.Engine.view x.2)).bind fun v4 =>
-                                    (MBody.lift (nbe.View.spine_len v4 sp)).bind fun i2 =>
-                                    (MBody.lift (lift (UScalar.cast .Usize i2))).bind fun i3 =>
-                                    (MBody.lift (nbe.add_arity params fields)).bind fun i4 =>
-                                    if _ : i3 = i4 then
-                                      (MBody.ofBody (Leap.Host.Twin.Body.Kernel.nbe.Engine.never_zero x.2 n)).bind fun x1 =>
-                                      core.result.Result.casesOn x1.1
-                                        (fun val1 =>
-                                          if _ : val1 = true then
-                                            MBody.lift (do
-                                              let v5 ← nbe.Engine.view x1.2
-                                              let s4 ← nbe.View.args v5 sp
-                                              let i5 ← lift (UScalar.cast .Usize i)
-                                              let i6 ← lift (Std.Usize.wrapping_add params i5)
-                                              let v6 ← Slice.index_usize s4 i6
-                                              ok (core.result.Result.Ok (some v6), x1.2))
-                                          else
-                                            (MBody.call Leap.Host.Twin.Body.Kernel.nbe.Engine.checked_type.index (x1.2, s)).bind fun x2 =>
-                                            core.result.Result.casesOn x2.1
-                                              (fun val2 =>
-                                                (MBody.call Leap.Host.Twin.Body.Kernel.nbe.Engine.projection_type.index
-                                                  (x2.2, s, val2, n, i, true)).bind fun x3 =>
-                                                MBody.lift (let (r3, self5) := x3; match r3 with
-                                                | core.result.Result.Ok _ => do
-                                                  let v5 ← nbe.Engine.view self5
-                                                  let s4 ← nbe.View.args v5 sp
-                                                  let i5 ← lift (UScalar.cast .Usize i)
-                                                  let i6 ← lift (Std.Usize.wrapping_add params i5)
-                                                  let v6 ← Slice.index_usize s4 i6
-                                                  ok (core.result.Result.Ok (some v6), self5)
-                                                | core.result.Result.Err e =>
-                                                  ok (core.result.Result.Err e, self5)))
-                                              (fun e => MBody.lift (ok (core.result.Result.Err e, x2.2))))
-                                        (fun e => MBody.lift (ok (core.result.Result.Err e, x1.2)))
-                                    else MBody.lift (ok (core.result.Result.Ok none, x.2))
-                                  else MBody.lift (ok (core.result.Result.Ok none, x.2))
-                                else MBody.lift (ok (core.result.Result.Ok none, x.2)))
-                              (fun _ _ _ _ _ _ _ => MBody.lift (ok (core.result.Result.Ok none, x.2)))
-                              (fun _ => MBody.lift (ok (core.result.Result.Ok none, x.2))))
-                          (fun e => MBody.lift (ok (core.result.Result.Err e, x.2))))
-                      (MBody.lift (ok (core.result.Result.Ok none, en)))
-                      (MBody.lift (ok (core.result.Result.Ok none, en)))))
-              (fun p1 => MBody.lift (ok p1)))
-          (fun _ _ _ => nonNeutral)
-          (fun _ _ _ => nonNeutral)
-          (fun _ _ _ => nonNeutral)
-          (fun _ => nonNeutral)
-          (fun _ => nonNeutral)
-          (fun _ => nonNeutral)
-          nonNeutral
-      m.evalWith cc m.entry q = ok ((r, en'), rest)) :
+    (run : (TryProjT.stage2 (en, s, n, i, checkOpaque) (en.env, en.context, en.known)).evalWith cc
+      (TryProjT.stage2 (en, s, n, i, checkOpaque) (en.env, en.context, en.known)).entry q = ok ((r, en'), rest)) :
     TryProjectResult W G Δ en en' s n i vs r := by
+  unfold TryProjT.stage2 at run
+  dsimp only at run
   obtain ⟨v2, hv2, run⟩ := bind_lift_ok run
   obtain ⟨v3, hv3, run⟩ := bind_lift_ok run
   obtain ⟨_, _, _, hsv⟩ := view_val_spec hv2 hv3
@@ -1115,7 +1203,7 @@ private theorem try_project_stage2P {W : World} {cl : PureClosures} {own : Optio
                     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective run)
                     exact ⟨G, EnginePost.refl hinv, di, hdi, fun n' p' f' hk' => by
                       rw [hdiKind] at hk'; cases hk'; left; exact hindEq⟩
-                | Axiom | Definition _ _ | Inductive _ _ _ _ _ _ _ _ _ | Recursor _ _ _ _ _ _ _ | Quot _ | Opaque =>
+                | Axiom | Definition _ _ | Inductive _ _ _ _ _ _ _ _ _ _ _ _ _ | Recursor _ _ _ _ _ _ _ | Quot _ | Opaque =>
                   rw [hk] at hkind run
                   obtain ⟨run, -⟩ := MBody.evalWith_lift_ok run
                   obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective run)
@@ -1145,20 +1233,10 @@ private theorem try_project_stage2P {W : World} {cl : PureClosures} {own : Optio
             obtain ⟨run, -⟩ := MBody.evalWith_lift_ok run
             obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective run)
             exact ⟨G, (Inv.of_decl hinv hdecl).1, FailureIn.of_plain (engine_decl_err hdecl)⟩
-    | sort hv | nat hv | str hv | lam hv _ | pi hv _ | lamType hv _ _ | unused hv =>
+    | sort hv | nat hv | str hv | byteArray hv _ | lam hv _ | pi hv _ | lamType hv _ _ | unused hv =>
       rw [hsv] at hv; cases hv
-  | «Sort» _ | Nat _ | Str _ | Lam _ _ _ | Pi _ _ _ =>
-    obtain ⟨run, -⟩ := MBody.evalWith_lift_ok run
-    obtain ⟨v4, hv4, run⟩ := bind_eq_ok run
-    obtain ⟨v5, hv5, run⟩ := bind_eq_ok run
-    obtain ⟨_, _, _, hsv5⟩ := view_val_spec hv4 hv5
-    rw [hsv] at hsv5; cases hsv5
-    have hst : ProjStuck W vs n i.val := by
-      cases hread with
-      | neutral hv _ _ | lamType hv _ _ | unused hv => rw [hsv] at hv; cases hv
-      | _ => trivial
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective run)
-    exact ⟨G, EnginePost.refl hinv, hst⟩
+  | «Sort» _ | Nat _ | Str _ | ByteArray _ | Lam _ _ _ | Pi _ _ _ =>
+    exact try_project_stuckP hinv hread hsv trivial run
   | LamType _ _ _ | Unused =>
     obtain ⟨run, -⟩ := MBody.evalWith_lift_ok run
     obtain ⟨v4, hv4, run⟩ := bind_eq_ok run
@@ -1168,6 +1246,210 @@ private theorem try_project_stage2P {W : World} {cl : PureClosures} {own : Optio
     obtain ⟨⟨f, self2⟩, hfs, run⟩ := bind_eq_ok run
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective run)
     exact ⟨G, EnginePost.of_fail_str hinv hfs, FailureIn.of_plain (fail_str_plain hfs)⟩
+
+private theorem try_project_stage1P {W : World} {cl : PureClosures} {own : Option InputId}
+    {cc : ∀ i, Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.In i →
+      Core pureSignature (Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.Out i)}
+    (hByteArrayData : ∀ q, AllReplies (LegalReply cl own) q →
+      ByteArrayDataSpec W (fun en idx =>
+        atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.byte_array_data.index) q (en, idx)))
+    (hStrSup : ∀ {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {out} {q q' : Cursor pureSignature},
+      Inv W G Δ en →
+      (Leap.Host.Twin.Body.Kernel.nbe.Engine.impl.string_shape_supported en).eval
+          (Leap.Host.Twin.Body.Kernel.nbe.Engine.impl.string_shape_supported en).entry q = ok (out, q') →
+      AllReplies (LegalReply cl own) q → nbe.Engine.impl.string_shape_supported en = ok out)
+    (hKnown : ∀ {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {k : Option U32} {what : Str} {out}
+        {q q' : Cursor pureSignature},
+      Inv W G Δ en →
+      (Leap.Host.Twin.Body.Kernel.nbe.Engine.impl.known en k what).eval
+          (Leap.Host.Twin.Body.Kernel.nbe.Engine.impl.known en k what).entry q = ok (out, q') →
+      AllReplies (LegalReply cl own) q → nbe.Engine.impl.known en k what = ok out)
+    (hStrLit : ∀ {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {vw : nbe.View} {e : U32} {out}
+        {q q' : Cursor pureSignature},
+      Inv W G Δ en → en.view = ok vw →
+      (Leap.Host.Twin.Body.Kernel.nbe.View.str_literal vw e).eval
+          (Leap.Host.Twin.Body.Kernel.nbe.View.str_literal vw e).entry q = ok (out, q') →
+      AllReplies (LegalReply cl own) q → nbe.View.str_literal vw e = ok out)
+    (hByteArrayType : ∀ {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {out} {q q' : Cursor pureSignature},
+      Inv W G Δ en →
+      (Leap.Host.Twin.Body.Kernel.nbe.Engine.byte_array_type en).eval
+          (Leap.Host.Twin.Body.Kernel.nbe.Engine.byte_array_type en).entry q = ok (out, q') →
+      AllReplies (LegalReply cl own) q → nbe.Engine.byte_array_type en = ok out)
+    {q q1 : Cursor pureSignature} {G Δ} {en : nbe.Engine}
+    {s : nbe.V} {n i : U32} {checkOpaque : Bool} {vs : CVal} {v1 : nbe.Val}
+    {s1 : (env.Environment × synthetic.Context × nbe.Known) ⊕ (core.result.Result (Option nbe.V) nbe.Fail × nbe.Engine)}
+    (hq : AllReplies (LegalReply cl own) q)
+    (hinv : Inv W G Δ en) (hread : ReadsVal (EngineRd en) s vs)
+    (hsv : (EngineRd en).slotVal s = some v1)
+    (hs1 : (TryProjT.stage1 (en, s, n, i, checkOpaque) v1).evalWith cc
+      (TryProjT.stage1 (en, s, n, i, checkOpaque) v1).entry q = ok (s1, q1)) :
+    (∀ t, s1 = .inl t → t = (en.env, en.context, en.known)) ∧
+    (∀ r en', s1 = .inr (r, en') → TryProjectResult W G Δ en en' s n i vs r) := by
+  unfold TryProjT.stage1 at hs1
+  dsimp only at hs1
+  cases v1 with
+  | Str e =>
+    cases hread with
+    | str hv =>
+      rw [hsv] at hv; cases hv
+      obtain ⟨b, hb, hs1⟩ := bind_lift_ok hs1
+      cases b with
+      | false =>
+        rw [evalWith_dite_neg (p := (false = true)) (by decide)] at hs1
+        obtain ⟨hs1, -⟩ := MBody.evalWith_lift_ok hs1
+        cases Result.ok_injective hs1
+        exact ⟨(fun _ hc => Sum.inl.inj hc.symm), (fun _ _ hc => by cases hc)⟩
+      | true =>
+        rw [evalWith_dite_pos (p := (true = true)) rfl] at hs1
+        have hnStr : W.known.string = some n := hinv.world.known ▸ known_slot_eq_pr hb
+        by_cases hi0 : i = 0#u32
+        · subst hi0
+          rw [evalWith_dite_pos (p := (0#u32 = 0#u32)) rfl] at hs1
+          obtain ⟨⟨b1, self1⟩, qSup, hsupT, hs1⟩ := bind_body_ok hs1
+          have hsup := hStrSup hinv hsupT hq
+          have hqSup : AllReplies (LegalReply cl own) qSup := by
+            obtain ⟨u, rfl⟩ := body_prefix _ _ hsupT; exact allReplies_suffix hq
+          obtain ⟨hp1, hsupPost⟩ := Inv.of_string_shape_supported hinv hsup
+          cases b1 with
+          | false =>
+            rw [evalWith_dite_neg (p := (false = true)) (by decide)] at hs1
+            obtain ⟨hs1, -⟩ := MBody.evalWith_lift_ok hs1
+            cases Result.ok_injective hs1
+            exact ⟨(fun _ hc => by cases hc), (fun _ _ hc => by
+              obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Sum.inr.inj hc); exact ⟨G, hp1, trivial⟩)⟩
+          | true =>
+            rw [evalWith_dite_pos (p := (true = true)) rfl] at hs1
+            obtain ⟨text, hWNode⟩ := hinv.extra.valsStr s e hsv
+            have hStrSch : W.StringTypeSchema e := (hsupPost rfl).2 e text hWNode
+            obtain ⟨⟨r0, self2⟩, qKn, hknT, hs1⟩ := bind_body_ok hs1
+            have hkn := hKnown hp1.inv hknT hqSup
+            have hqKn : AllReplies (LegalReply cl own) qKn := by
+              obtain ⟨u, rfl⟩ := body_prefix _ _ hknT; exact allReplies_suffix hqSup
+            obtain ⟨hpKn, hknOk⟩ := hp1.inv.of_known hkn
+            cases r0 with
+            | Err err =>
+              obtain ⟨hs1, -⟩ := MBody.evalWith_lift_ok hs1
+              cases Result.ok_injective hs1
+              exact ⟨(fun _ hc => by cases hc), (fun _ _ hc => by
+                obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Sum.inr.inj hc); exact ⟨G, hp1.trans hpKn, (by receipt)⟩)⟩
+            | Ok ol =>
+              have := hknOk ol rfl; subst self2
+              have hKnOl : W.Known W.known.string_of_list ol :=
+                hp1.inv.world.known ▸ hp1.inv.world.knownDecl self1.known.string_of_list _ ol self1 (by simp) hkn
+              obtain ⟨⟨r1, self3⟩, qNa, hnaT, hs1⟩ := bind_body_ok hs1
+              have hqNa : AllReplies (LegalReply cl own) qNa := by
+                obtain ⟨u, rfl⟩ := body_prefix _ _ hnaT; exact allReplies_suffix hqKn
+              obtain ⟨hpNa, hnaPost⟩ := Inv.of_native_allowedP hp1.inv hnaT
+              cases r1 with
+              | Err err =>
+                obtain ⟨hs1, -⟩ := MBody.evalWith_lift_ok hs1
+                cases Result.ok_injective hs1
+                exact ⟨(fun _ hc => by cases hc), (fun _ _ hc => by
+                  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Sum.inr.inj hc); exact ⟨G, hp1.trans hpNa, hnaPost⟩)⟩
+              | Ok allowed =>
+                cases allowed with
+                | false =>
+                  rw [evalWith_dite_neg (p := (false = true)) (by decide)] at hs1
+                  obtain ⟨hs1, -⟩ := MBody.evalWith_lift_ok hs1
+                  cases Result.ok_injective hs1
+                  exact ⟨(fun _ hc => by cases hc), (fun _ _ hc => by
+                    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Sum.inr.inj hc); exact ⟨G, hp1.trans hpNa, trivial⟩)⟩
+                | true =>
+                  rw [evalWith_dite_pos (p := (true = true)) rfl] at hs1
+                  obtain ⟨hself3, _, _, hAuthOl⟩ := hnaPost
+                  subst self3
+                  have hAuth : W.authorized ol := hAuthOl hKnOl
+                  obtain ⟨vw2, hvw2, hs1⟩ := bind_lift_ok hs1
+                  obtain ⟨s2, qLit, hs2T, hs1⟩ := bind_body_ok hs1
+                  have hs2 := hStrLit hp1.inv hvw2 hs2T hqNa
+                  obtain ⟨hs1, -⟩ := MBody.evalWith_lift_ok hs1
+                  obtain ⟨s3, hs3, hs1⟩ := bind_eq_ok hs1
+                  obtain ⟨bytes, hbytes, hs1⟩ := bind_eq_ok hs1
+                  simp only [lift, alloc.sync.Arc.new, bind_ok] at hs1
+                  obtain ⟨⟨v3, self4⟩, hba, hs1⟩ := bind_eq_ok hs1
+                  cases Result.ok_injective hs1
+                  obtain ⟨G4, hp4, hv3R, hv3O⟩ := Inv.of_byte_array hp1.inv hba
+                  have hBytesEq : bytes.val.map (fun b => UInt8.ofNat b.val) = text.toUTF8.data.toList :=
+                    str_as_bytes_to_vec_eq (str_literal_world_pr hp1.inv hvw2 hWNode hs2) hs3 hbytes
+                  rw [hBytesEq] at hv3R
+                  refine ⟨(fun _ hc => by cases hc), fun _ _ hc => ?_⟩
+                  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Sum.inr.inj hc)
+                  refine ⟨G4, hp1.trans hp4, .byteArray text.toUTF8.data.toList, hv3R,
+                    fun _ _ => .byteArray, by rw [hv3O]; exact LocalOrigin.Refines.independent _, ?_⟩
+                  intro Δ' _ _
+                  exact .strProjBytes hWNode hnStr hStrSch hKnOl.1 hAuth
+        · rw [evalWith_dite_neg hi0] at hs1
+          obtain ⟨hs1, -⟩ := MBody.evalWith_lift_ok hs1
+          cases Result.ok_injective hs1
+          exact ⟨(fun _ hc => Sum.inl.inj hc.symm), (fun _ _ hc => by cases hc)⟩
+    | sort hv | nat hv | byteArray hv _ | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | unused hv =>
+      rw [hsv] at hv; cases hv
+  | ByteArray idx =>
+    cases hread with
+    | @byteArray _ _ bs hv hAt =>
+      rw [hsv] at hv; cases hv
+      obtain ⟨b, hb, hs1⟩ := bind_lift_ok hs1
+      cases b with
+      | false =>
+        rw [evalWith_dite_neg (p := (false = true)) (by decide)] at hs1
+        obtain ⟨hs1, -⟩ := MBody.evalWith_lift_ok hs1
+        cases Result.ok_injective hs1
+        exact ⟨(fun _ hc => Sum.inl.inj hc.symm), (fun _ _ hc => by cases hc)⟩
+      | true =>
+        rw [evalWith_dite_pos (p := (true = true)) rfl] at hs1
+        have hnBa : W.known.byte_array = some n := hinv.world.known ▸ known_slot_eq_pr hb
+        by_cases hi0 : i = 0#u32
+        · subst hi0
+          rw [evalWith_dite_pos (p := (0#u32 = 0#u32)) rfl] at hs1
+          obtain ⟨⟨r0, self1⟩, qBat, hbatT, hs1⟩ := bind_body_ok hs1
+          have hbat := hByteArrayType hinv hbatT hq
+          have hqBat : AllReplies (LegalReply cl own) qBat := by
+            obtain ⟨u, rfl⟩ := body_prefix _ _ hbatT; exact allReplies_suffix hq
+          obtain ⟨G1, hp1, hbatPost⟩ := byte_array_type_step hinv hbat
+          cases r0 with
+          | Err err =>
+            obtain ⟨hs1, -⟩ := MBody.evalWith_lift_ok hs1
+            cases Result.ok_injective hs1
+            exact ⟨(fun _ hc => by cases hc), (fun _ _ hc => by
+              obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Sum.inr.inj hc); exact ⟨G1, hp1, hbatPost⟩)⟩
+          | Ok _ =>
+            obtain ⟨nBa, τBa, hKnBa, hNmBa, _, _, _, hBaSch⟩ := hbatPost
+            obtain ⟨⟨r1, self2⟩, _, hdataT, hs1⟩ := bind_call_ok hs1
+            obtain ⟨hs1, -⟩ := MBody.evalWith_lift_ok hs1
+            obtain ⟨G2, hp2, hdataPost⟩ := hByteArrayData qBat hqBat hp1.inv hBaSch
+              (by
+                obtain ⟨b0, hb0, hbs0⟩ := hAt
+                exact ⟨b0, hp1.ext.byte_arrays _ _ hb0, hbs0⟩) (atCursor_of hdataT)
+            have hp02 := hp1.trans hp2
+            obtain ⟨r2, hr2, hs1⟩ := bind_eq_ok hs1
+            cases Result.ok_injective hs1
+            refine ⟨(fun _ hc => by cases hc), fun _ _ hc => ?_⟩
+            obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Sum.inr.inj hc)
+            cases r1 with
+            | Err err =>
+              unfold core.result.Result.map at hr2
+              cases Result.ok_injective hr2
+              exact ⟨G2, hp02, hdataPost⟩
+            | Ok out =>
+              unfold core.result.Result.map core.option.Option.Some.Insts.CoreOpsFunctionFnOnceTupleTOption
+                core.option.Option.Some.Insts.CoreOpsFunctionFnOnceTupleTOption.call_once at hr2
+              simp only [bind_ok] at hr2
+              cases Result.ok_injective hr2
+              obtain ⟨vOut, hvOutR, hvOutCl, hvOutO, hvOutEv⟩ := hdataPost
+              refine ⟨G2, hp02, vOut, hvOutR, fun k _ => hvOutCl k,
+                by rw [hvOutO]; exact LocalOrigin.Refines.independent _, ?_⟩
+              intro Δ' hcur _
+              exact .byteArrayProj hnBa (.byteArrayTypeIO hKnBa hNmBa hBaSch) (hvOutEv Δ' hcur trivial)
+        · rw [evalWith_dite_neg hi0] at hs1
+          obtain ⟨hs1, -⟩ := MBody.evalWith_lift_ok hs1
+          cases Result.ok_injective hs1
+          exact ⟨(fun _ hc => Sum.inl.inj hc.symm), (fun _ _ hc => by cases hc)⟩
+    | sort hv | nat hv | str hv | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | unused hv =>
+      rw [hsv] at hv; cases hv
+  | «Sort» _ | Nat _ | Neutral _ _ | Lam _ _ _ | Pi _ _ _ | LamType _ _ _ | Unused =>
+    obtain ⟨hs1, -⟩ := MBody.evalWith_lift_ok hs1
+    cases Result.ok_injective hs1
+    exact ⟨(fun _ hc => Sum.inl.inj hc.symm), (fun _ _ hc => by cases hc)⟩
 
 /-- Twin replay of `try_project_step` over `Twin.Body.Kernel.nbe.Engine.try_project.member`. -/
 theorem try_project_stepP {W : World} {cl : PureClosures} {own : Option InputId}
@@ -1180,12 +1462,9 @@ theorem try_project_stepP {W : World} {cl : PureClosures} {own : Option InputId}
     (hProjType : ∀ q, AllReplies (LegalReply cl own) q →
       ProjTypeSpec W (fun en s ty n i chk =>
         atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.projection_type.index) q (en, s, ty, n, i, chk)))
-    (hStrCtor : ∀ q, AllReplies (LegalReply cl own) q →
-      StringCtorSpec W (fun en v =>
-        atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.string_constructor.index) q (en, v)))
-    (hWhnf : ∀ q, AllReplies (LegalReply cl own) q →
-      WhnfSpec W (fun en v =>
-        atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.whnf.index) q (en, v)))
+    (hByteArrayData : ∀ q, AllReplies (LegalReply cl own) q →
+      ByteArrayDataSpec W (fun en idx =>
+        atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.byte_array_data.index) q (en, idx)))
     (hDecl : ∀ {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {n : U32} {out} {q q' : Cursor pureSignature},
       Inv W G Δ en →
       (Leap.Host.Twin.Body.Kernel.nbe.Engine.decl en n).eval
@@ -1195,7 +1474,29 @@ theorem try_project_stepP {W : World} {cl : PureClosures} {own : Option InputId}
       Inv W G Δ en →
       (Leap.Host.Twin.Body.Kernel.nbe.Engine.never_zero en n).eval
           (Leap.Host.Twin.Body.Kernel.nbe.Engine.never_zero en n).entry q = ok (out, q') →
-      AllReplies (LegalReply cl own) q → nbe.Engine.never_zero en n = ok out) :
+      AllReplies (LegalReply cl own) q → nbe.Engine.never_zero en n = ok out)
+    (hStrSup : ∀ {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {out} {q q' : Cursor pureSignature},
+      Inv W G Δ en →
+      (Leap.Host.Twin.Body.Kernel.nbe.Engine.impl.string_shape_supported en).eval
+          (Leap.Host.Twin.Body.Kernel.nbe.Engine.impl.string_shape_supported en).entry q = ok (out, q') →
+      AllReplies (LegalReply cl own) q → nbe.Engine.impl.string_shape_supported en = ok out)
+    (hKnown : ∀ {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {k : Option U32} {what : Str} {out}
+        {q q' : Cursor pureSignature},
+      Inv W G Δ en →
+      (Leap.Host.Twin.Body.Kernel.nbe.Engine.impl.known en k what).eval
+          (Leap.Host.Twin.Body.Kernel.nbe.Engine.impl.known en k what).entry q = ok (out, q') →
+      AllReplies (LegalReply cl own) q → nbe.Engine.impl.known en k what = ok out)
+    (hStrLit : ∀ {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {vw : nbe.View} {e : U32} {out}
+        {q q' : Cursor pureSignature},
+      Inv W G Δ en → en.view = ok vw →
+      (Leap.Host.Twin.Body.Kernel.nbe.View.str_literal vw e).eval
+          (Leap.Host.Twin.Body.Kernel.nbe.View.str_literal vw e).entry q = ok (out, q') →
+      AllReplies (LegalReply cl own) q → nbe.View.str_literal vw e = ok out)
+    (hByteArrayType : ∀ {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {out} {q q' : Cursor pureSignature},
+      Inv W G Δ en →
+      (Leap.Host.Twin.Body.Kernel.nbe.Engine.byte_array_type en).eval
+          (Leap.Host.Twin.Body.Kernel.nbe.Engine.byte_array_type en).entry q = ok (out, q') →
+      AllReplies (LegalReply cl own) q → nbe.Engine.byte_array_type en = ok out) :
     ∀ q, AllReplies (LegalReply cl own) q →
       TryProjectSpec W (fun en s n i chk =>
         atCursor (fun p =>
@@ -1203,81 +1504,24 @@ theorem try_project_stepP {W : World} {cl : PureClosures} {own : Option InputId}
             (Twin.Body.Kernel.nbe.Engine.try_project.member p).entry) q (en, s, n, i, chk)) := by
   intro q hq G Δ en en' s n i checkOpaque vs r hinv hread hbel hallow run
   obtain ⟨rest, run⟩ := of_atCursor run
-  rw [Twin.Body.Kernel.nbe.Engine.try_project.member.eq_body] at run
+  rw [TryProjT.split] at run
   obtain ⟨vw, hvw, run⟩ := bind_lift_ok run
   obtain ⟨v1, hv1, run⟩ := bind_lift_ok run
   obtain ⟨_, _, _, hsv⟩ := view_val_spec hvw hv1
   obtain ⟨s1, q1, hs1, run⟩ := MBody.evalWith_bind_ok run
   have hq1 : AllReplies (LegalReply cl own) q1 := by
     obtain ⟨u, rfl⟩ := member_prefix hpre _ _ hs1; exact allReplies_suffix hq
-  cases v1 with
-  | Str e =>
-    cases hread with
-    | str hv =>
-      rw [hsv] at hv; cases hv
-      obtain ⟨⟨r0, self1⟩, qSc, hsc, hs1⟩ := bind_call_ok hs1
-      have hqSc : AllReplies (LegalReply cl own) qSc := by
-        obtain ⟨u, rfl⟩ := hpre _ _ _ _ _ hsc; exact allReplies_suffix hq
-      obtain ⟨G1, hp1, hscOut⟩ := hStrCtor q hq hinv (.str hsv) (atCursor_of hsc)
-      cases r0 with
-      | Err e0 =>
-        obtain ⟨hs1, -⟩ := MBody.evalWith_lift_ok hs1
-        cases Result.ok_injective hs1
-        obtain ⟨run, -⟩ := MBody.evalWith_lift_ok run
-        obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective run)
-        exact ⟨G1, hp1, hscOut⟩
-      | Ok opt =>
-        cases opt with
-        | none =>
-          obtain ⟨hs1, -⟩ := MBody.evalWith_lift_ok hs1
-          cases Result.ok_injective hs1
-          obtain ⟨run, -⟩ := MBody.evalWith_lift_ok run
-          obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective run)
-          exact ⟨G1, hp1, trivial⟩
-        | some c =>
-          obtain ⟨vc, hcRead, hclC, hGc, hscEv⟩ := hscOut
-          obtain ⟨⟨r1, self2⟩, _, hwh, hs1⟩ := bind_call_ok hs1
-          obtain ⟨hs1, -⟩ := MBody.evalWith_lift_ok hs1
-          obtain ⟨G2, hp2, hwhOut⟩ := hWhnf qSc hqSc
-            hp1.inv hcRead (hclC _) (by rw [hGc]; trivial) (atCursor_of hwh)
-          have hp12 := hp1.trans hp2
-          cases r1 with
-          | Err e0 =>
-            cases Result.ok_injective hs1
-            obtain ⟨run, -⟩ := MBody.evalWith_lift_ok run
-            obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective run)
-            exact ⟨G2, hp12, hwhOut⟩
-          | Ok val1 =>
-            cases Result.ok_injective hs1
-            obtain ⟨vc', hval1R, hscW, huW, hwhEv⟩ := hwhOut
-            have hval1Allow : (G2.handles.val val1).Allows Δ := by
-              rw [hGc] at huW; exact huW Δ trivial
-            obtain ⟨G3, hp3, hst2⟩ := try_project_stage2P hpre hCheckedType hProjType hDecl hNeverZero
-              hq1 hp2.inv hval1R (hscW _ (hclC _)) hval1Allow run
-            refine ⟨G3, hp12.trans hp3, ?_⟩
-            cases r with
-            | Err _ => exact hst2
-            | Ok opt =>
-              cases opt with
-              | none => trivial
-              | some out =>
-                obtain ⟨vr, hvr, hscP, huP, hpEv⟩ := hst2
-                have hclC' : Closed vc' := fun k => hscW k (hclC k)
-                have huOut : UsableBy (G.handles.val s) (G3.handles.val out) := by
-                  rw [hGc] at huW
-                  exact (huP.trans huW).trans (LocalOrigin.Refines.independent _)
-                refine ⟨vr, hvr, fun k _ => hscP k (hclC' k), huOut, ?_⟩
-                intro Δ' hcur _
-                have hscEv3 := Evidence.mono_locals (hp2.trans hp3).ghost.locals hscEv
-                have hwhEv3 := Evidence.mono_locals hp3.ghost.locals (hGc ▸ hwhEv)
-                exact .strProj (hscEv3 Δ' hcur trivial) (hwhEv3 Δ' hcur trivial)
-                  (hpEv Δ' hcur (huW Δ' (by rw [hGc]; trivial)))
-    | sort hv | nat hv | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | unused hv =>
-      rw [hsv] at hv; cases hv
-  | «Sort» _ | Nat _ | Neutral _ _ | Lam _ _ _ | Pi _ _ _ | LamType _ _ _ | Unused =>
-    obtain ⟨hs1, -⟩ := MBody.evalWith_lift_ok hs1
-    cases Result.ok_injective hs1
+  obtain ⟨hs1L, hs1R⟩ := try_project_stage1P hByteArrayData hStrSup hKnown hStrLit hByteArrayType
+    hq hinv hread hsv hs1
+  cases s1 with
+  | inl t =>
+    obtain rfl := hs1L t rfl
     exact try_project_stage2P hpre hCheckedType hProjType hDecl hNeverZero hq1 hinv hread hbel hallow run
+  | inr p =>
+    rcases p with ⟨r0, en0⟩
+    obtain ⟨run, -⟩ := MBody.evalWith_lift_ok run
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective run)
+    exact hs1R r0 en0 rfl
 
 /-- Twin replay of `project_step` over `Twin.Body.Kernel.nbe.Engine.project.member`. -/
 theorem project_stepP {W : World} {cl : PureClosures} {own : Option InputId}
@@ -1398,7 +1642,7 @@ theorem step_proj_stepP {W : World} {cl : PureClosures} {own : Option InputId}
           | _ =>
             obtain ⟨hs1, -⟩ := MBody.evalWith_lift_ok hs1
             cases Result.ok_injective hs1; exact ⟨G1, hp1, trivial⟩
-        | Str _ =>
+        | Str _ | ByteArray _ =>
           obtain ⟨hs1, -⟩ := MBody.evalWith_lift_ok hs1
           cases Result.ok_injective hs1
         | _ =>
@@ -1416,7 +1660,7 @@ theorem step_proj_stepP {W : World} {cl : PureClosures} {own : Option InputId}
           obtain ⟨vw, -, hs1⟩ := bind_lift_ok hs1
           obtain ⟨v1, -, hs1⟩ := bind_lift_ok hs1
           cases v1 with
-          | Str _ =>
+          | Str _ | ByteArray _ =>
             obtain ⟨hs1, -⟩ := MBody.evalWith_lift_ok hs1
             exact (Sum.inl.inj (Result.ok_injective hs1)).symm
           | Neutral hd _ =>

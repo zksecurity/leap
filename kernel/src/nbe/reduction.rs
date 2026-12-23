@@ -50,6 +50,7 @@ pub(super) struct ReductionCheckpoint {
     complete_envs: Table<()>,
     sparse_bytes: usize,
     nats: usize,
+    byte_arrays: usize,
     nats_bytes: usize,
     nat_ids: FxHashMap<Arc<BigUint>, V>,
     substs: usize,
@@ -75,6 +76,7 @@ pub(super) struct ReductionCheckpoint {
     types: FxHashMap<V, V>,
     checked: Table<V>,
     props: FxHashMap<V, bool>,
+    unit_like: FxHashMap<V, bool>,
     closed: Vec<Option<bool>>,
     equal: [Table<()>; 2],
     unequal: [Table<()>; 2],
@@ -110,6 +112,7 @@ impl ReductionCheckpoint {
             list2: _,
             list_ids: _,
             nats,
+            byte_arrays,
             nats_bytes,
             nat_ids,
             substs,
@@ -139,6 +142,7 @@ impl ReductionCheckpoint {
             types,
             checked,
             props,
+            unit_like,
             closed,
             equal,
             unequal,
@@ -165,6 +169,7 @@ impl ReductionCheckpoint {
             complete_envs: complete_envs.clone(),
             sparse_bytes: *sparse_bytes,
             nats: nats.len(),
+            byte_arrays: byte_arrays.len(),
             nats_bytes: *nats_bytes,
             nat_ids: nat_ids.clone(),
             substs: substs.len(),
@@ -190,6 +195,7 @@ impl ReductionCheckpoint {
             types: types.clone(),
             checked: checked.clone(),
             props: props.clone(),
+            unit_like: unit_like.clone(),
             closed: closed.clone(),
             equal: equal.clone(),
             unequal: unequal.clone(),
@@ -233,6 +239,7 @@ impl ReductionCheckpoint {
         s.complete_envs = self.complete_envs;
         s.sparse_bytes = self.sparse_bytes;
         s.nats.truncate(self.nats);
+        s.byte_arrays.truncate(self.byte_arrays);
         s.nats_bytes = self.nats_bytes;
         s.nat_ids = self.nat_ids;
         s.substs.truncate(self.substs);
@@ -260,6 +267,7 @@ impl ReductionCheckpoint {
         s.types = self.types;
         s.checked = self.checked;
         s.props = self.props;
+        s.unit_like = self.unit_like;
         s.closed = self.closed;
         s.equal = self.equal;
         s.unequal = self.unequal;
@@ -296,6 +304,7 @@ impl Engine<'_> {
             assert!(match slot.val {
                 // Check every slot, independently of who returned it or whether it is interned.
                 Val::Nat(i) => (i as usize) < s.nats.len(),
+                Val::ByteArray(i) => (i as usize) < s.byte_arrays.len(),
                 Val::Neutral(head, spine) =>
                     (spine as usize) < s.spines.len()
                         && match head {
@@ -430,7 +439,7 @@ impl Engine<'_> {
         assert!(s.infer.all_entries(|e, t, (v, _)| ev(e, t, v)));
         assert!(s.types.iter().all(|(&a, &b)| value(a) && value(b)));
         assert!(s.checked.all_entries(|v, _, t| value(V(v)) && value(t)));
-        assert!(s.props.keys().copied().all(value) && s.closed.len() <= s.vals.len());
+        assert!(s.props.keys().copied().all(value) && s.unit_like.keys().copied().all(value) && s.closed.len() <= s.vals.len());
         for table in s.equal.iter().chain(&s.unequal).chain(&s.incongruent) {
             assert!(table.all_entries(|a, b, _| value(V(a)) && value(V(b))));
         }

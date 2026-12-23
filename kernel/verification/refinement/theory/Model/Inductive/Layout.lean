@@ -19,7 +19,7 @@ namespace Model
 
 open Leap.EndStatement (RawUniv)
 open Leap.SessionTheory (SessionHead DExpr ContainerAt AuxKeyAt AuxEntryAt
-  ReplaceQueueAt sessionLitSupport univCopy natLiteralNames stringLiteralNames)
+  ReplaceQueueAt sessionLitSupport univCopy natLiteralNames stringLiteralNames byteArrayLiteralNames)
 
 /-! ### Freshness and `ReservedOK` row-independence -/
 
@@ -51,12 +51,13 @@ theorem blockFresh_of_freshName {before : List Entry} {rs : List Row}
 
 /-- For an inductive former, constructor, or recursor row, `ReservedOK` is independent of `rows`. -/
 theorem reservedOK_inductive_rows_indep {rows₁ rows₂ : List Row} {r : Row}
-    (hk : (∃ np ni cs rec refl nst all res idx, r.kind = .former np ni cs rec refl nst all res idx) ∨
+    (hk : (∃ np ni cs rec nst all res idx imp isK hasProj hasEta large,
+            r.kind = .former np ni cs rec nst all res idx imp isK hasProj hasEta large) ∨
           (∃ ind np nf, r.kind = .ctor ind np nf) ∨
           (∃ np ni nm nmin rules k ind, r.kind = .recursor np ni nm nmin rules k ind)) :
     ReservedOK rows₁ r ↔ ReservedOK rows₂ r := by
   have hneAx : r.kind ≠ .axiom := by
-    rcases hk with ⟨_, _, _, _, _, _, _, _, _, h⟩ | ⟨_, _, _, h⟩ | ⟨_, _, _, _, _, _, _, h⟩ <;>
+    rcases hk with ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, h⟩ | ⟨_, _, _, h⟩ | ⟨_, _, _, _, _, _, _, h⟩ <;>
       rw [h] <;> nofun
   by_cases h1 : r.name = `propext
   · simp [ReservedOK, h1, hneAx]
@@ -93,7 +94,7 @@ theorem openTerm_peelPis_of_toClosedDExpr :
   | _ + 1, .sort _, _, _, h1, h2 | _ + 1, .const _ _, _, _, h1, h2
   | _ + 1, .app _ _, _, _, h1, h2 | _ + 1, .lam _ _, _, _, h1, h2
   | _ + 1, .letE _ _ _, _, _, h1, h2 | _ + 1, .proj _ _ _, _, _, h1, h2
-  | _ + 1, .natLit _, _, _, h1, h2 | _ + 1, .strLit _, _, _, h1, h2 => by
+  | _ + 1, .natLit _, _, _, h1, h2 | _ + 1, .strLit _, _, _, h1, h2 | _ + 1, .byteArrayLit _, _, _, h1, h2 => by
     simp only [OpenTerm.toClosedDExpr, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h1
     first
     | (obtain ⟨_, _, _, _, _, _, rfl⟩ := h1; cases h2)
@@ -102,7 +103,7 @@ theorem openTerm_peelPis_of_toClosedDExpr :
 /-! ### Positive helpers in `BlockLayoutPos` -/
 
 def Kind.isFormer : Kind → Bool
-  | .former _ _ _ _ _ _ _ _ _ => true
+  | .former _ _ _ _ _ _ _ _ _ _ _ _ _ => true
   | _ => false
 
 /-- All `.name n` constant heads occurring in a `DExpr SessionHead`. -/
@@ -140,16 +141,16 @@ def ContainerCatalogueT (rows₀ : List Row) (primaryNames : List Name)
     ci.siblingOccs[ci.sortIdx]? = some n ∧
     (∃ r ∈ rows₀, r.name = n ∧ r.params = ci.levelParams ∧
       r.unsafeFlag = false ∧ r.partialFlag = false ∧
-      ∃ ni cs rec refl nst res idx,
-        r.kind = .former ci.nparams ni cs rec refl nst ci.siblingOccs res idx) ∧
+      ∃ ni cs rec nst res idx imp isK hasProj hasEta large,
+        r.kind = .former ci.nparams ni cs rec nst ci.siblingOccs res idx imp isK hasProj hasEta large) ∧
     ∀ j : Fin ci.nsorts,
       ∃ (hsib : j.val < ci.siblingOccs.length) (hct : j.val < ci.siblingCtors.length),
       let sibName := ci.siblingOccs[j.val]'hsib
       let ctTrees := ci.siblingCtors[j.val]'hct
       ∃ rsib ∈ rows₀, rsib.name = sibName ∧ rsib.params = ci.levelParams ∧
         rsib.unsafeFlag = false ∧ rsib.partialFlag = false ∧
-        ∃ ni cs rec refl nst res idx,
-          rsib.kind = .former ci.nparams ni cs rec refl nst ci.siblingOccs res idx ∧
+        ∃ ni cs rec nst res idx imp isK hasProj hasEta large,
+          rsib.kind = .former ci.nparams ni cs rec nst ci.siblingOccs res idx imp isK hasProj hasEta large ∧
           ∃ hcsLen : cs.length = ctTrees.length,
           ∀ k : Fin cs.length,
             ∃ rc ∈ rows₀, rc.name = cs[k.val] ∧ rc.params = ci.levelParams ∧
@@ -255,6 +256,7 @@ inductive Term.UniformOccs (primaryNames : List Name) (ps : List Name) (np : Nat
   | sort {d l} : UniformOccs primaryNames ps np d (.sort l)
   | natLit {d k} : (∀ n ∈ natLiteralNames, n ∉ primaryNames) → UniformOccs primaryNames ps np d (.natLit k)
   | strLit {d s} : (∀ n ∈ stringLiteralNames, n ∉ primaryNames) → UniformOccs primaryNames ps np d (.strLit s)
+  | byteArrayLit {d s} : (∀ n ∈ byteArrayLiteralNames, n ∉ primaryNames) → UniformOccs primaryNames ps np d (.byteArrayLit s)
 
 def UniformOccsOK (b : BlockDecl) (syn : BlockSyn b) : Prop :=
   let primaryNames := b.types.map (·.sig.name)
@@ -274,8 +276,8 @@ structure GroupPartition (rows₀ : List Row) (reg : Registry) where
   entriesOK : ∀ a : Fin reg.length,
     let g := groupOf a
     ∃ r ∈ rows₀, r.name = reg[a].key.containerOcc ∧ r.unsafeFlag = false ∧ r.partialFlag = false ∧
-      ∃ np ni cs rec refl res idx,
-        r.kind = .former np ni cs rec refl (groupNested g) (groupSibs g) res idx ∧
+      ∃ np ni cs rec res idx imp isK hasProj hasEta large,
+        r.kind = .former np ni cs rec (groupNested g) (groupSibs g) res idx imp isK hasProj hasEta large ∧
         reg[a].key.rawLevels = groupLevels g ∧
         reg[a].key.abstractedParams = groupParams g
   /-- An entry's container is the sibling at its own sort. -/
@@ -336,8 +338,8 @@ def DExpr.MentionsOutsidePeeledHead (matchedHead : Option SessionHead) (target :
 def ZeroCheckNestedOKTrig (rows₀ : List Row) (b : BlockDecl) (syn : BlockSyn b) : Prop :=
   (syn.registry ≠ [] ∧ (∃ φ, syn.resultLevel.eval φ = 0) ∧
     ∃ a : Fin syn.registry.length, ∃ r ∈ rows₀, r.name = syn.registry[a].key.containerOcc ∧
-      ∃ np ni cs rec refl nst all res idx,
-        r.kind = .former np ni cs rec refl nst all res idx ∧ nst > 0) →
+      ∃ np ni cs rec nst all res idx imp isK hasProj hasEta large,
+        r.kind = .former np ni cs rec nst all res idx imp isK hasProj hasEta large ∧ nst > 0) →
   ∃ (gp : GroupPartition rows₀ syn.registry) (pos : Fin gp.ngroups → Nat),
     ∀ g : Fin gp.ngroups,
       ∃ (tContainers : List (Name × ContainerAt SessionHead Name))
@@ -347,8 +349,8 @@ def ZeroCheckNestedOKTrig (rows₀ : List Row) (b : BlockDecl) (syn : BlockSyn b
         (∀ s : Fin (gp.groupSibs g).length,
           ∃ rf ∈ rows₀, rf.name = (gp.groupSibs g)[s] ∧ rf.params = tLevels ∧
             rf.unsafeFlag = false ∧ rf.partialFlag = false ∧
-            ∃ ni cs rec refl res idx,
-              rf.kind = .former tParams ni cs rec refl (gp.groupNested g) (gp.groupSibs g) res idx ∧
+            ∃ ni cs rec res idx imp isK hasProj hasEta large,
+              rf.kind = .former tParams ni cs rec (gp.groupNested g) (gp.groupSibs g) res idx imp isK hasProj hasEta large ∧
               List.Forall₂ (fun (cn : Name) (seed : DExpr SessionHead) =>
                 ∃ rc ∈ rows₀, rc.name = cn ∧ rc.params = tLevels ∧
                   rc.unsafeFlag = false ∧ rc.partialFlag = false ∧
@@ -410,8 +412,8 @@ def ZeroCheckNestedOK (rows₀ : List Row) (b : BlockDecl) (syn : BlockSyn b) : 
         (∀ s : Fin (gp.groupSibs g).length,
           ∃ rf ∈ rows₀, rf.name = (gp.groupSibs g)[s] ∧ rf.params = tLevels ∧
             rf.unsafeFlag = false ∧ rf.partialFlag = false ∧
-            ∃ ni cs rec refl res idx,
-              rf.kind = .former tParams ni cs rec refl (gp.groupNested g) (gp.groupSibs g) res idx ∧
+            ∃ ni cs rec res idx imp isK hasProj hasEta large,
+              rf.kind = .former tParams ni cs rec (gp.groupNested g) (gp.groupSibs g) res idx imp isK hasProj hasEta large ∧
               List.Forall₂ (fun (cn : Name) (seed : DExpr SessionHead) =>
                 ∃ rc ∈ rows₀, rc.name = cn ∧ rc.params = tLevels ∧
                   rc.unsafeFlag = false ∧ rc.partialFlag = false ∧
@@ -472,9 +474,15 @@ def BlockLayoutPos (rows₀ : List Row) (b : BlockDecl) (syn : BlockSyn b) (rs :
    else ∃ u, syn.recUniverses = u :: syn.universes ∧ u ∉ syn.universes ∧ syn.elim = .param u) ∧
   syn.indexLevels.length = b.types.length ∧
   (syn.recursive = false → syn.registry = [] ∧ ∀ j c g, syn.exits j c g = .ordinary) ∧
-  (syn.kFlag = true ↔ memberCountT b syn.registry = 1 ∧
+  ((syn.kFlag = true → memberCountT b syn.registry = 1 ∧
     (∀ φ, syn.resultLevel.eval φ = 0) ∧
     ∃ j c, ctorsOfT syn.outss j.val = 1 ∧ syn.fields j c = []) ∧
+    ∀ i ∈ b.types, i.isImpredicative = syn.isImpredicative ∧
+      i.isK = syn.kFlag ∧ i.hasLargeElim = !syn.onlyProp ∧
+      (i.hasProjections = true → syn.isImpredicative = false ∧ i.ctors.length = 1 ∧ i.indices = 0) ∧
+      (i.hasEta = true → i.hasProjections = true ∧ syn.isImpredicative = false ∧
+        i.ctors.length = 1 ∧ i.indices = 0 ∧ syn.registry = [] ∧
+        ∀ j c g, syn.exits j c g = .ordinary)) ∧
   (rs.map (·.name)).Nodup ∧
   (∀ r ∈ rs, r.unsafeFlag = false ∧ r.partialFlag = false) ∧
   rs.length = b.types.length + totalCtorsT b + memberCountT b syn.registry ∧
@@ -482,8 +490,9 @@ def BlockLayoutPos (rows₀ : List Row) (b : BlockDecl) (syn : BlockSyn b) (rs :
     ∃ r, rs[s.val]? = some r ∧ SigEq (b.types[s]).sig r ∧
       ∃ idxL, syn.indexLevels[s.val]? = some idxL ∧
       r.kind = .former b.params (b.types[s]).indices ((b.types[s]).ctors.map (·.sig.name))
-        syn.recursive syn.reflexive syn.registry.length (b.types.map (·.sig.name))
-        syn.resultLevel idxL) ∧
+        syn.recursive syn.registry.length (b.types.map (·.sig.name))
+        syn.resultLevel idxL syn.isImpredicative syn.kFlag
+        (b.types[s]).hasProjections (b.types[s]).hasEta (!syn.onlyProp)) ∧
   (List.Forall₂ (fun (ic : IndDecl × CtorDecl) (r : Row) =>
       SigEq ic.2.sig r ∧ r.kind = .ctor ic.1.sig.name b.params ic.2.fields)
     (b.types.flatMap fun i => i.ctors.map (i, ·))
@@ -503,8 +512,8 @@ def BlockLayoutPos (rows₀ : List Row) (b : BlockDecl) (syn : BlockSyn b) (rs :
     (b.types[s]).sig.type.toOpen.ClosedAt 0) ∧
   (∀ a : Fin syn.registry.length,
     ∃ r ∈ rows₀, r.name = syn.registry[a].key.containerOcc ∧
-      ∃ np ni cs rec refl nst all res idx,
-        r.kind = .former np ni cs rec refl nst all res idx ∧
+      ∃ np ni cs rec nst all res idx imp isK hasProj hasEta large,
+        r.kind = .former np ni cs rec nst all res idx imp isK hasProj hasEta large ∧
         syn.arity (b.types.length + a.val) = ni ∧
         ∃ (fDExpr rDExpr peeled copied : DExpr SessionHead),
           OpenTerm.toClosedDExpr (syn.former (Fin.natAdd b.types.length a)) = some fDExpr ∧
@@ -596,7 +605,7 @@ def UnsafeRulesShaped (rs : List Row) : Prop :=
 
 /-- Unsafe block layout (zero lookups into `rows₀`). -/
 def BlockUnsafeLayout (b : BlockDecl) (rs : List Row) : Prop :=
-  ∃ (ps : List Name) (nst : Nat) (rec refl : Bool) (res : ULevel) (idxLs : List ULevel),
+  ∃ (ps : List Name) (nst : Nat) (rec : Bool) (res : ULevel) (idxLs : List ULevel),
     b.types ≠ [] ∧ ps.Nodup ∧ idxLs.length = b.types.length ∧
     (∀ i ∈ b.types, i.unsafeFlag = true ∧ i.sig.params = ps ∧
       ∀ c ∈ i.ctors, c.unsafeFlag = true ∧ c.sig.params = ps) ∧
@@ -606,7 +615,9 @@ def BlockUnsafeLayout (b : BlockDecl) (rs : List Row) : Prop :=
     (∀ s : Fin b.types.length,
       ∃ r idxL, rs[s.val]? = some r ∧ idxLs[s.val]? = some idxL ∧ SigEq (b.types[s]).sig r ∧
         r.kind = .former b.params (b.types[s]).indices ((b.types[s]).ctors.map (·.sig.name))
-          rec refl nst (b.types.map (·.sig.name)) res idxL) ∧
+          rec nst (b.types.map (·.sig.name)) res idxL
+          (b.types[s]).isImpredicative (b.types[s]).isK
+          (b.types[s]).hasProjections (b.types[s]).hasEta (b.types[s]).hasLargeElim) ∧
     (List.Forall₂ (fun (ic : IndDecl × CtorDecl) (r : Row) =>
         SigEq ic.2.sig r ∧ r.kind = .ctor ic.1.sig.name b.params ic.2.fields)
       (b.types.flatMap fun i => i.ctors.map (i, ·))

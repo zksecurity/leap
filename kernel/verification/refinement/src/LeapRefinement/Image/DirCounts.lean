@@ -9,12 +9,12 @@ public import LeapRefinement.Image.WriterSource
 # The directory checks of the fresh branch's stream
 
 `EncodeDirChecks` is the statement that the fresh branch's stream passes the loader's directory
-checks (`FreshWriter`'s `hchk`), for an input whose four counted arenas have lengths within `usize`.
+checks (`FreshWriter`'s `hchk`), for an input whose counted arenas meet their storage bounds.
 
 Each loop of the fresh branch appends a fixed number of bytes per record to its section and
 leaves the others: sixteen per packed node, with at most one free-name and one free-bound pair per
 node (`write_packed_nodes_fresh_count`), eight per `EXTRA` pair, four per `LEVEL_ARGS` word, eight
-per `WIDE_MASKS` word, twelve per `NATS`, `STRS` and level record, thirty-two per name
+per `WIDE_MASKS` word, twelve per `NATS`, `STRS`, `BYTE_ARRAYS` and level record, thirty-two per name
 (`write_*_fresh_count`), and one word per hint key with the final offset at the end
 (`hint_table_loop_count`). A table over `n` hashes has at least sixteen slots, a power of two, at
 most half full (`table_capacity`).
@@ -39,10 +39,11 @@ def EncodeDirChecks : Prop :=
     Leap.EndStatement.arenaLen input.t.scope.wide_masks < 2 ^ 31 →
     Leap.EndStatement.arenaLen input.t.scope.nats ≤ U32.max →
     Leap.EndStatement.arenaLen input.t.scope.strs ≤ U32.max →
+    Leap.EndStatement.arenaLen input.t.scope.byte_arrays ≤ U32.max →
     Leap.EndStatement.arenaLen input.t.u.levels ≤ Usize.max →
     Leap.EndStatement.arenaLen input.env.names ≤ Usize.max →
     0 < Leap.EndStatement.arenaLen input.t.u.levels → 0 < Leap.EndStatement.arenaLen input.env.names →
-    ∀ (c : U64) secs, secs.length = 20 → (abs w).bytes = streamOf fp source c secs →
+    ∀ (c : U64) secs, secs.length = 21 → (abs w).bytes = streamOf fp source c secs →
       DirChecks (streamDir c.val secs) (bytesOfL (abs w).bytes)
 
 variable {W : Type} {wi : Kernel.core.io.write.Write W} {si : Kernel.core.io.seek.Seek W} {abs : W → FileSink}

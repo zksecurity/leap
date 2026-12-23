@@ -9,8 +9,8 @@ public import LeapRefinement.Host.Twin.Same.L003_6
 public import LeapRefinement.Host.Twin.Same.L005_1
 public import LeapRefinement.Host.Twin.Same.L006_0
 public import LeapRefinement.Host.Twin.Same.L006_1
-public import LeapRefinement.Host.Twin.Same.L006_2
-public import LeapRefinement.Host.Twin.Same.L006_5
+public import LeapRefinement.Host.Twin.Same.L006_3
+public import LeapRefinement.Host.Twin.Same.L006_6
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
@@ -22,10 +22,10 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.check_ct
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.computed_head
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.declare_checked_inductives_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.declare_constructors_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.declare_inductive_formers_as_axioms_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.declare_inductives_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.declare_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.dependencies.check
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.find_nested_key_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.ind_app.closure_3.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
-derive_same_for LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.may_have_nested_loop0_loop0_loop0
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L007_1

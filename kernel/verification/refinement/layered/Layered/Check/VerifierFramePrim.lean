@@ -1,4 +1,5 @@
 import Layered.Check.VerifierFrameCore
+import Layered.Check.SubstMeta
 
 /-!
 # Frames of the verifier's primitive builders, and the tactic that composes them
@@ -288,7 +289,7 @@ macro "vloopfinish" : tactic => `(tactic| (
   refine ⟨?_, ?_⟩ <;> intro q hq <;> cases hq <;> (try dsimp only) <;> refine ⟨g0, ?_⟩ <;>
     first | exact hv | exact fun _ => hv | (intro hc; cases hc; done) | exact P))
 
-/-- After a split on the result of a check or an optional builder, take what its frame gives:
+/-- After a split on a check, an optional builder or a node view, take what its frame gives:
 specialise every fact `∀ y, a = some y → C` or `a = some () → C` whose `a` has become a `some`,
 naming a verifier state `hv`. -/
 elab "vsome" : tactic => withMainContext do
@@ -299,9 +300,10 @@ elab "vsome" : tactic => withMainContext do
     unless ty.isForall do continue
     let found ← withNewMCtxDepth (allowLevelAssignments := true) do
       let (ms, _, body) ← forallMetaTelescope ty
-      unless ms.size == 1 || ms.size == 2 do return none
+      unless ms.size == 1 || ms.size == 2 || ms.size == 3 do return none
       let some (_, a, b) := (← inferType ms.back!).eq? | return none
-      unless b.isAppOf ``Option.some do return none
+      unless b.isAppOf ``Option.some || b.isAppOf ``Kernel.scope_backend.NodeView.App ||
+          b.isAppOf ``Kernel.scope_backend.NodeView.Pi do return none
       unless ← isDefEq a b do return none
       ms.back!.mvarId!.assign (← mkEqRefl a)
       let pf ← instantiateMVars (mkAppN d.toExpr ms)
@@ -532,6 +534,14 @@ private theorem constant_u {t t' : term.Terms} {n r : U32} {us : Slice U32} (hok
   obtain ⟨_, _, h⟩ := bind_eq_ok h
   exact (terms_node_store_ok hok h).2.2.1
 
+theorem constant {rows Δ} {v : native.Verifier} {t : term.Terms} {n i : U32}
+    {us : Slice U32} (hv : VS rows Δ v)
+    (call : term.Terms.constant v.en.t n us = Result.ok (i, t)) :
+    Step v {v with en := {v.en with t}} ∧ VS rows Δ {v with en := {v.en with t}} ∧
+      Live {v with en := {v.en with t}} i := by
+  obtain ⟨ext, hi⟩ := terms_constant_priv_ext hv.base call
+  exact built_finish hv rfl ext hi (constant_u hv.store call)
+
 theorem c {rows Δ} {v w : native.Verifier} {n r : U32} (hv : VS rows Δ v)
     (call : native.Verifier.c v n = Result.ok (r, w)) : Step v w ∧ VS rows Δ w ∧ Live w r := by
   unfold native.Verifier.c at call
@@ -726,6 +736,25 @@ theorem lam_node {rows Δ} {v : native.Verifier} {d b i : U32} {t : term.Terms} 
   obtain ⟨rb, hrb⟩ := hv.store.terms.decodes b hb
   obtain ⟨ext, hi⟩ := terms_node_priv_ext hv.base call ⟨rd, rb, rfl, hrd, hrb⟩
   exact built_finish hv rfl ext hi (terms_node_store_ok hv.store call).2.2.1
+
+theorem proj_node {rows Δ} {v : native.Verifier} {n k x i : U32} {t : term.Terms} (hv : VS rows Δ v)
+    (call : term.Terms.node v.en.t (.Proj n k x) = Result.ok (i, t))
+    (hx : Live v x := by vlive) :
+    Step v {v with en := { v.en with t }} ∧ VS rows Δ {v with en := { v.en with t }} ∧
+      Live {v with en := { v.en with t }} i := by
+  obtain ⟨rx, hrx⟩ := hv.store.terms.decodes x hx
+  obtain ⟨ext, hi⟩ := terms_node_priv_ext hv.base call ⟨rx, rfl, hrx⟩
+  exact built_finish hv rfl ext hi (terms_node_store_ok hv.store call).2.2.1
+
+theorem subst {rows Δ} {v : native.Verifier} {e x i : U32} {t : term.Terms} (hv : VS rows Δ v)
+    (call : term.Terms.subst v.en.t e x = Result.ok (i, t))
+    (he : Live v e := by vlive) (hx : Live v x := by vlive) :
+    Step v {v with en := { v.en with t }} ∧ VS rows Δ {v with en := { v.en with t }} ∧
+      Live {v with en := { v.en with t }} i := by
+  obtain ⟨_, hre⟩ := hv.store.terms.decodes e he
+  obtain ⟨_, hrx⟩ := hv.store.terms.decodes x hx
+  obtain ⟨ext, u, hi⟩ := terms_subst_priv_ext hv.base hre hrx call
+  exact built_finish hv rfl ext hi u
 
 /-- The handles `fix_functional` reads from a declaration's value are live. -/
 theorem fix_functional_live {rows Δ ev} {v : native.Verifier} {u : U32} {over : Bool}

@@ -20,25 +20,25 @@ open ZFSet
 variable {ζ ζ₁ ζ₂ : Sigs}
 
 noncomputable def Env.Model.addQuotient {pre : Env ζ}
-    {ηeq : Head ζ (.inductive Eq.sig)} (m : Env.Model.{u} pre) (hwf : EntryWF pre (.quot ηeq)) :
-    Env.Model.{u} (pre.snoc (.quot ηeq)) := by
+    {qr : QuotRule} {ηeq : Head ζ (.inductive Eq.sig)} (m : Env.Model.{u} pre) (hwf : EntryWF pre (.quot (qr := qr) ηeq)) :
+    Env.Model.{u} (pre.snoc (.quot (qr := qr) ηeq)) := by
   have heq : Eq.Sem m.atoms ηeq :=
     have .quot hblock := hwf
     Eq.Sem.of_model m hblock
   let equality : Level 0 → ZFSet → ZFSet → ZFSet → ZFSet :=
     fun l α x y => m.atoms (.ind ηeq ⟨0, by decide⟩ (fun _ => l) ![α, x] ![y])
-  let fresh : Atom (.snoc ζ .quot) 0 → ZFSet.{u}
-    | .quot .here l a r => quotientCarrier (l.eval ![]) a r
-    | .quotMk .here l a r x => quotientMk (l.eval ![]) a r x
+  let fresh : Atom (.snoc ζ (.quot qr)) 0 → ZFSet.{u}
+    | .quot .here l a r => quotientCarrier ((qr.level l).eval ![]) a r
+    | .quotMk .here l a r x => quotientMk ((qr.level l).eval ![]) a r x
     | .quotLift .here l₁ l₂ _ _ _ fn _ c =>
-      quotientLiftResult (l₁.eval ![]) (l₂.eval ![]) fn c
+      quotientLiftResult ((qr.level l₁).eval ![]) (l₂.eval ![]) fn c
     | .quotInd .here _ _ _ _ _ _ => proof
     | _ => ∅
   have hatoms := atomBelow.map m.atoms fresh
   have hseparates (l) : EqualitySeparates (l.eval ![]) (equality l) := by
     simpa [equality] using heq.separates l
   have hequality (u b x y) : atomBelow m.atoms fresh
-        (.ind (pre.snoc (.quot ηeq) |>.get .here).eqHead
+        (.ind (pre.snoc (.quot (qr := qr) ηeq) |>.get .here).eqHead
           ⟨0, by decide⟩ (fun _ => u) ![b, x] ![y])
       = equality u b x y :=
     congrFun hatoms (.ind ηeq ⟨0, by decide⟩ (fun _ => u) ![b, x] ![y])
@@ -48,8 +48,8 @@ noncomputable def Env.Model.addQuotient {pre : Env ζ}
   all_goals simp! [atomBelow, fresh, Head.unstep]
 
 theorem Env.Model.atomsMap_addQuotient {pre : Env ζ}
-    {ηeq : Head ζ (.inductive Eq.sig)} (m : Env.Model.{u} pre) (hwf : EntryWF pre (.quot ηeq)) :
-    AtomsMap (.step .refl : ζ ⟶ ζ.snoc .quot) m.atoms (m.addQuotient hwf).atoms := by
+    {qr : QuotRule} {ηeq : Head ζ (.inductive Eq.sig)} (m : Env.Model.{u} pre) (hwf : EntryWF pre (.quot (qr := qr) ηeq)) :
+    AtomsMap (.step .refl : ζ ⟶ ζ.snoc (.quot qr)) m.atoms (m.addQuotient hwf).atoms := by
   unfold Env.Model.addQuotient
   exact atomBelow.map m.atoms _
 

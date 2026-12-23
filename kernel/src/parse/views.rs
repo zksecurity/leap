@@ -715,7 +715,7 @@ impl Input {
                 return Err("unexposed definition is already registered".into());
             }
             max_name = max_name.max(n as usize);
-            resolved.push((n, !d.unsafe_ && crate::native::Op::of(&self.env.names()[n as usize]).is_some()));
+            resolved.push((n, !d.unsafe_ && crate::native::is_operation(&self.env.names()[n as usize])));
         }
         let tag = owner.checked_add(1).ok_or("module ordinal overflow")?;
         Ok((tag, resolved, max_name))

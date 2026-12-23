@@ -22,7 +22,7 @@ variable {ζ : Sigs} {ι : IndSig} {s : Fin ι.nsorts} {csig : CtorSig ι.nsorts
 instance instDecidableEligible (ctor : Ctor ζ ι s csig)
     (l : Level ι.nlevels) : Decidable (ctor.Eligible l) :=
   decidable_of_iff
-    ((∀ f, (ctor.ordinary f).level = .zero ∨
+    ((∀ f, (ctor.ordinary f).level ≤ l ∨
       ∃ i, (ctor.targetIndices i).isVar = some (ι.nparams + f.val)) ∧
     ∀ _ : Fin csig.nrecFields, l = .zero)
     ⟨fun h => ⟨h.1, h.2⟩, fun h => ⟨h.ordinary, h.recursive⟩⟩
@@ -36,6 +36,22 @@ variable {ζ : Sigs} {ι : IndSig} (I : Inductive ζ ι)
 instance LevelOK.instDecidable (l : Level ι.nlevels) : Decidable (I.LevelOK l) := by
   unfold Inductive.LevelOK
   infer_instance
+
+/-- The legacy export convention permits ordinary fields that are uniformly
+proof-valued or recoverable from indices. It determines recursor arity. -/
+def LegacySubsingleton : Prop :=
+  ι.nnested = 0 ∧ (∀ s, ∀ c c' : Fin (ι.nctors s), c = c') ∧
+    ∀ s c, (∀ f, ((I.ctors s c).ordinary f).level = .zero ∨
+      ∃ i, ((I.ctors s c).targetIndices i).isVar = some (ι.nparams + f.val)) ∧
+      ∀ _ : Fin (ι.ctors s c).nrecFields, I.level = .zero
+
+instance LegacySubsingleton.instDecidable : Decidable I.LegacySubsingleton := by
+  unfold LegacySubsingleton
+  infer_instance
+
+theorem LegacySubsingleton.subsingleton {I : Inductive ζ ι}
+    (h : I.LegacySubsingleton) : I.Subsingleton :=
+  .intro h.1 h.2.1 fun s c => .of_zero_or_index (h.2.2 s c).1 (h.2.2 s c).2
 
 instance Subsingleton.instDecidable : Decidable I.Subsingleton :=
   decidable_of_iff

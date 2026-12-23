@@ -9,11 +9,14 @@ public import LeapRefinement.Host.Twin.Same.L011_0
 public import LeapRefinement.Host.Twin.Same.L012_0
 public import LeapRefinement.Host.Twin.Same.L012_1
 public import LeapRefinement.Host.Twin.Same.L014_1
+public import LeapRefinement.Host.Twin.Same.L015_1
 public import LeapRefinement.Host.Twin.Same.L016_0
+public import LeapRefinement.Host.Twin.Same.L016_2
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L017_2 Kernel.parse.query.open_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L017_2 Kernel.quotient.check_eq
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L017_2

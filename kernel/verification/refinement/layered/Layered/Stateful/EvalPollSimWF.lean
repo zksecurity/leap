@@ -704,6 +704,7 @@ derive_teuc_wf Kernel.nbe.Store.record_congruence
 derive_teuc_wf Kernel.nbe.region.Engine.record_congruence_region
 derive_teuc_wf Kernel.nbe.region.Engine.insert_conv_verdict
 derive_teuc_wf Kernel.nbe.region.Engine.insert_prop
+derive_teuc_wf Kernel.nbe.region.Engine.insert_unit_like
 derive_teuc_wf Kernel.nbe.region.Engine.insert_checked
 derive_teuc_wf Kernel.nbe.region.Engine.insert_type
 derive_teuc_wf Kernel.nbe.region.Engine.insert_infer
@@ -761,12 +762,13 @@ derive_teuc_wf Kernel.nbe.Engine.sparse_key
 derive_teuc_wf Kernel.nbe.Engine.fast_key_env_slow
 derive_teuc_wf Kernel.nbe.Engine.fast_key_env_inline
 derive_teuc_wf Kernel.nbe.Engine.impl.known
-derive_teuc_wf Kernel.nbe.Engine.impl.string_expansion_supported
+derive_teuc_wf Kernel.nbe.Engine.impl.string_shape_supported
 derive_teuc_wf Kernel.nbe.Engine.infer_compound_loop1_loop0
 derive_teuc_wf Kernel.nbe.Engine.level_eq
 derive_teuc_wf Kernel.nbe.Engine.levels_eq_loop
 derive_teuc_wf Kernel.nbe.Engine.levels_eq
 derive_teuc_wf Kernel.nbe.Engine.nat
+derive_teuc_wf Kernel.nbe.Engine.byte_array
 derive_teuc_wf Kernel.nbe.Engine.literal
 derive_teuc_wf Kernel.nbe.Engine.neutral_apply_head_inner
 derive_teuc_wf Kernel.nbe.Engine.neutral_apply_head_scratch
@@ -909,7 +911,7 @@ theorem nbe.Engine.same_opaque_atom_loop.teuc_wf
       { self with
         t := t, env := e, context := c, s := s, params := v, locals := v1,
         local_binders := v2, local_infer := t1, local_eval := t2, local_values := v3, scope := i,
-        unsafe_ := b, known := k, config := c1, string_expansion_supported := o, eager := b1,
+        unsafe_ := b, known := k, config := c1, string_shape_supported := o, eager := b1,
         native := n, wanted := o1, d := i1, depth := i2, depth_limit := i3, budget := b2,
         admission := a, in_whnf := b3, first_trial_env := i4, trial_evals := v4, region_at := i5,
         region := o2, dropped_whnf_fps := hm, region_subst_keys := hm1, closures := hm2,
@@ -930,8 +932,8 @@ theorem nbe.Engine.same_opaque_atom_loop.teuc_wf
       (fun sx sy hr => ih sx sy r hself ht he hc hs hr) h4
 
 derive_teuc_wf Kernel.nbe.Engine.same_opaque_atom
-derive_teuc_wf Kernel.nbe.Engine.string_parts
 derive_teuc_wf Kernel.nbe.Engine.string_type
+derive_teuc_wf Kernel.nbe.Engine.byte_array_type
 derive_teuc_wf Kernel.nbe.Engine.subst_root
 derive_teuc_wf Kernel.limits.Budget.spent
 derive_teuc_wf Kernel.nbe.Engine.can_reclaim

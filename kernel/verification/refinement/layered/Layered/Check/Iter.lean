@@ -446,4 +446,26 @@ theorem forall₂_left_exists {α β : Type} {R : α → β → Prop} :
     · obtain ⟨y, hy, hxy⟩ := forall₂_left_exists hs x h
       exact ⟨y, List.mem_cons_of_mem _ hy, hxy⟩
 
+theorem all_mem {T F : Type} {N : Usize} {pred : core.ops.function.FnMut F T Bool} :
+    ∀ (xs : List T) (p : F) (r : core.array.iter.IntoIter T N),
+      core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.all pred ⟨xs⟩ p = Result.ok (true, r) →
+      ∀ x ∈ xs, ∃ p' p'', pred.call_mut p' x = Result.ok (true, p'') := by
+  intro xs
+  induction xs with
+  | nil => intro _ _ _ x hx; cases hx
+  | cons y ys ih =>
+    intro p r h
+    unfold core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.all at h
+    rw [StdModel.all] at h
+    simp only [StdModel.arrayIterator, StdModel.arrayNext, bind_ok] at h
+    obtain ⟨⟨b, p1⟩, hb, h⟩ := bind_eq_ok h
+    cases b
+    · simp at h
+    · intro x hx
+      cases hx with
+      | head => exact ⟨p, p1, hb⟩
+      | tail _ hx =>
+        unfold core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.all at ih
+        exact ih p1 r h x hx
+
 end Layered.Check

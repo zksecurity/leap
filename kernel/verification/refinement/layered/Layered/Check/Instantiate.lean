@@ -176,6 +176,7 @@ theorem RawLvlMap.mono {R R' : U32 → U32 → Prop} (hR : ∀ l l', R l l' → 
   | proj _ ih => exact .proj ih
   | natLit => exact .natLit
   | strLit => exact .strLit
+  | byteArrayLit => exact .byteArrayLit
 
 /-- A term each of whose levels relates to itself relates to itself. -/
 theorem RawLvlMap.refl_of {R : U32 → U32 → Prop} {P : U32 → Prop} (hP : ∀ l, P l → R l l) :
@@ -184,6 +185,7 @@ theorem RawLvlMap.refl_of {R : U32 → U32 → Prop} {P : U32 → Prop} (hP : �
   | .free _, _ => .free
   | .natLit _, _ => .natLit
   | .strLit _, _ => .strLit
+  | .byteArrayLit _, _ => .byteArrayLit
   | .sort l, h => .sort (hP l h)
   | .const _ ls, h => .const (by
       induction ls with
@@ -208,6 +210,7 @@ theorem _root_.Leap.Refinement.Terms.RawTerm.LevelsOK.and {P Q : U32 → Prop} :
   | .free _, h, _ => h
   | .natLit _, h, _ => h
   | .strLit _, h, _ => h
+  | .byteArrayLit _, h, _ => h
 
 /-- Levels substituted from levels that denote over `qs` when the substituted levels
 do. -/
@@ -221,7 +224,7 @@ theorem RawLvlMap.levelsOK_inst {levels : Nat → Option level_ast.Univ} {R : U3
   have one : ∀ l l', R l l' → (∃ u, UnivDenotes levels ps hps l u) → ∃ u, UnivDenotes levels qs hqs l' u :=
     fun l l' hr ⟨u, hu⟩ => ⟨_, (hR l l' hr).apply hus hu⟩
   induction h with
-  | bound | free | natLit | strLit => exact fun _ => trivial
+  | bound | free | natLit | strLit | byteArrayLit => exact fun _ => trivial
   | sort hr => exact one _ _ hr
   | const hf =>
     intro ha l' hl'
@@ -509,6 +512,7 @@ theorem raw_levels_in {nodes : Nat → Option expr_ast.Node} {P : U32 → Prop}
   | proj _ _ ih => exact ih
   | natLit _ => trivial
   | strLit _ => trivial
+  | byteArrayLit _ => trivial
 
 /-! ### The recursion `go` -/
 
@@ -621,7 +625,8 @@ theorem view_node_cell {s : scope_backend.Storage} {e : U32} {nv : scope_backend
     | .Let x y z => n = .Let x y z
     | .Proj a i x => n = .Proj a i x
     | .Nat => ∃ k, n = .Nat k
-    | .Str => ∃ k, n = .Str k := by
+    | .Str => ∃ k, n = .Str k
+    | .ByteArray => ∃ k, n = .ByteArray k := by
   have hs := view_node_spec hpwf hewf h
   unfold scope_backend.Storage.view_node scope_backend.Storage.view_packed
     scope_backend.PackedNode.decode_view at h
@@ -654,7 +659,7 @@ theorem view_node_cell {s : scope_backend.Storage} {e : U32} {nv : scope_backend
     obtain ⟨_, _, h⟩ := bind_eq_ok h
     cases Result.ok_injective h
     exact Option.some.inj (hn.symm.trans hs)
-  case Nat | Str =>
+  case Nat | Str | ByteArray =>
     cases Result.ok_injective h
     simp only [packedTerm, hk, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hn'
     obtain ⟨k, _, rfl⟩ := hn'
@@ -739,6 +744,13 @@ theorem inst_go_ok (ps us : Slice U32) (vals : List Lvl) :
             simp only [RawOfNode] at hr0
             subst hr0
             exact ⟨rfl, .strLit⟩
+          | ByteArray =>
+            cases Result.ok_injective hstep
+            obtain ⟨k, rfl⟩ := hv
+            have hr0 := raw_inv hcell hraw0
+            simp only [RawOfNode] at hr0
+            subst hr0
+            exact ⟨rfl, .byteArrayLit⟩
           | _ =>
             unwind hstep
             all_goals cases Result.ok_injective hstep
@@ -891,7 +903,7 @@ theorem inst_go_ok (ps us : Slice U32) (vals : List Lvl) :
             obtain ⟨ra, rfl, ha⟩ := raw_inv hcell hraw0
             obtain ⟨ra', hra', hma⟩ := r1 ra ha
             exact ⟨g1, ok1, w1, c1, .proj n3 i2 ra', ⟨ra', rfl, hra'⟩, .proj hma⟩
-          | Bound _ | Free _ | Nat | Str => cases Result.ok_injective hstep
+          | Bound _ | Free _ | Nat | Str | ByteArray => cases Result.ok_injective hstep
         obtain ⟨hg1, hok1, hw1, hc1, R', hR', hmR⟩ := key
         obtain ⟨s3, hs3, h⟩ := bind_eq_ok h
         unfold term.Terms.Insts.CoreOpsDerefDerefStorage.deref at hs3

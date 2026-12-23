@@ -100,11 +100,11 @@ structure Inductive.SemRules (E : Env ζ) (ε : Atom ζ ℓ → ZFSet.{u}) (ν :
     ε[ν; γ] ⊨ h.rebuildTerm η ls ps maj ≡ maj : .ind η s ls ps is
 
 structure Quot.SemRules (ε : Atom ζ ℓ → ZFSet.{u}) (ν : Param ℓ → Nat)
-    (η : Head ζ .quot) (eqHead : Head ζ (.inductive Eq.sig)) : Prop where
+    {qr : QuotRule} (η : Head ζ (.quot qr)) (eqHead : Head ζ (.inductive Eq.sig)) : Prop where
   quot : ∀ {n : Nat} {γ : Slots n} {l α₁ α₂ r₁ r₂},
     ε[ν; γ] ⊨ α₁ ≡ α₂ : .sort l →
     ε[ν; γ] ⊨ r₁ ≡ r₂ : Quot.relType α₁ →
-    ε[ν; γ] ⊨ .quot η l α₁ r₁ ≡ .quot η l α₂ r₂ : .sort l
+    ε[ν; γ] ⊨ .quot η l α₁ r₁ ≡ .quot η l α₂ r₂ : .sort (qr.level l)
   quotMk : ∀ {n : Nat} {γ : Slots n} {l α₁ α₂ r₁ r₂ a₁ a₂},
     ε[ν; γ] ⊨ α₁ ≡ α₂ : .sort l →
     ε[ν; γ] ⊨ r₁ ≡ r₂ : Quot.relType α₁ →
@@ -140,7 +140,7 @@ structure Quot.SemRules (ε : Atom ζ ℓ → ZFSet.{u}) (ν : Param ℓ → Nat
 structure SemDeclRules (E : Env ζ) (ε : Atom ζ ℓ → ZFSet.{u}) (ν : Param ℓ → Nat) : Prop where
   inductiveRules : EnvWF E → ∀ {ι} (η : Head ζ (.inductive ι)) (ls : Fin ι.nlevels → Level ℓ),
     Inductive.SemRules E ε ν η ls
-  quotientRules : EnvWF E → ∀ η : Head ζ .quot, Quot.SemRules ε ν η (E.get η).eqHead
+  quotientRules : EnvWF E → ∀ {qr : QuotRule} (η : Head ζ (.quot qr)), Quot.SemRules ε ν η (E.get η).eqHead
   delta : ∀ {n : Nat} {γ : Slots n} {nlevels} {η : Head ζ (.const .def nlevels)} {ls},
     EnvWF E →
     ε[ν; γ] ⊨ .const η ls ≡ (E.get η).defValue{ls}.wkClosed :

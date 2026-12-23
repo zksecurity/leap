@@ -5,12 +5,15 @@ public import LeapRefinement.Host.Twin.Bodies.L002_7
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_10
+public import LeapRefinement.Host.Twin.Same.L000_11
 public import LeapRefinement.Host.Twin.Same.L001_8
+public import LeapRefinement.Host.Twin.Same.L001_9
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.term.Universes.rewind
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.term.Universes.succ
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.verified_leaf_scope.parameters
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_7 Kernel.verified_level_store.make_imax

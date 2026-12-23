@@ -849,8 +849,8 @@ private theorem restore_ok_lit (gL : LitGate) (recmap : Slice (U32 × U32)) :
       obtain ⟨s4, hs4, hs2⟩ := bind_eq_ok hs2
       have hs42 : s4 = s2 := by cases s4 <;> exact Result.ok_injective hs2
       subst hs42
-      cases n3 with
-      | Lam x body =>
+      split at hs4
+      · rename_i x body
         obtain ⟨⟨r1, inp1⟩, hr1, hs4⟩ := bind_eq_ok hs4
         cases r1 with
         | Ok val =>
@@ -866,7 +866,7 @@ private theorem restore_ok_lit (gL : LitGate) (recmap : Slice (U32 × U32)) :
           dsimp only at h
           obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
           exact ⟨hst1, fun v hv => by cases hv⟩
-      | _ =>
+      ·
         obtain ⟨e1, -, hs4⟩ := bind_eq_ok hs4
         rw [← Result.ok_injective hs4] at h
         dsimp only at h
@@ -890,7 +890,7 @@ theorem RowOK.scope_grow {t t' : term.Terms} {ev : env.Environment} {d : env.Dec
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩ := h
   exact ⟨termClosed_mono h1 hx, fun val hints hk => (h2 val hints hk).mono hx.cells,
     fun np ni nm nmin rules k ind r hk hm => termClosed_mono (h3 np ni nm nmin rules k ind r hk hm) hx,
-    fun np ni ctors rec refl nst all res idx hk => by rw [hu]; exact h4 np ni ctors rec refl nst all res idx hk,
+    fun np ni ctors rec nst all res idx imp isK proj eta large hk => by rw [hu]; exact h4 np ni ctors rec nst all res idx imp isK proj eta large hk,
     h5, h6, h7, h8⟩
 
 theorem varOK_scoped {nodes : scope_backend.Storage} {locals : alloc.vec.Vec (U32 × Option U32)}
@@ -1078,7 +1078,7 @@ theorem restore_recursor_loop_ok (recmap : Slice (U32 × U32)) (self : inductive
       | .inl (_, input2, newrules') => RestoreStep input input2 ∧ ∀ rule ∈ newrules'.val, TermClosed input2.t rule.rhs
       | .inr (r, input2) => RestoreStep input input2 ∧ ∀ d, r ≠ .Ok d := by
   intro iter input newrules out h hok hn hit hnew
-  have hres := restore_recursor_loop_lit ⟨false, false⟩ recmap self pqs iter input newrules out h hok hn.toLitOff
+  have hres := restore_recursor_loop_lit ⟨false, false, false⟩ recmap self pqs iter input newrules out h hok hn.toLitOff
     (fun rl hrl => ⟨hit rl hrl, fun _ _ => rawHasLit_off⟩) (fun rl hrl => ⟨hnew rl hrl, fun _ _ => rawHasLit_off⟩)
   cases out with
   | inl v => exact ⟨hres.1, fun rl hrl => (hres.2 rl hrl).1⟩
@@ -1140,7 +1140,7 @@ private theorem restore_recursor_lit {gL : LitGate} {nst : inductive.Nested} {in
         obtain ⟨rv, hrv, hfv, hnlv⟩ := (hv1 val rfl).mono hx2 fun _ h => h
         refine ⟨⟨termClosed_of_scoped ⟨rv, hrv, hfv⟩, fun val hints hk' => (by cases hk'),
           fun np ni nm' nmin rls k' ind rl hk' hrl => by cases hk'; exact (hnr rl hrl).1,
-          fun np ni ctors rec refl nst' all res idx hk' => (by cases hk'),
+          fun np ni ctors rec nst' all res idx imp isK proj eta large hk' => (by cases hk'),
           fun parent cparams fields hk' => (by cases hk'), fun text htext hres => ?_, ?_, fun q hk' => (by cases hk')⟩,
           ⟨fun r' hr' => by rw [RawTermDenotes.functional hr' hrv]; exact hnlv,
             fun np ni nm' nmin rls k' ind hk' rl hrl r' hr' => by cases hk'; exact (hnr rl hrl).2 r' hr'⟩⟩
@@ -1260,7 +1260,7 @@ theorem restore_recursors_ok {nst : inductive.Nested} {inp inp' : parse.Input}
     inp' = { inp with t := inp'.t } ∧ TermsGrow inp.t inp'.t ∧
       ∀ d ∈ restored.val, RowOK inp'.t inp.env d := by
   obtain ⟨pqs, hn⟩ := hnst
-  obtain ⟨he, hg, hres⟩ := restore_recursors_lit (gL := ⟨false, false⟩) h hok ⟨pqs, hn.toLitOff⟩ hrecmap
+  obtain ⟨he, hg, hres⟩ := restore_recursors_lit (gL := ⟨false, false, false⟩) h hok ⟨pqs, hn.toLitOff⟩ hrecmap
     (fun d hd => ⟨hrows d hd, RowNoLit.of_off⟩)
   exact ⟨he, hg, fun d hd => (hres d hd).1⟩
 

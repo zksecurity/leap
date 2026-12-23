@@ -299,7 +299,7 @@ private theorem expr_wk_heq {ζ : Sigs} {n m : Nat} (h : n = m)
     {e₁ : Expr ζ 0 n} {e₂ : Expr ζ 0 m} (he : HEq e₁ e₂) : HEq e₁.wk e₂.wk := by
   subst h; obtain rfl := eq_of_heq he; rfl
 
-private theorem VRead.cast_expr {L : LogicalWorld} {v : native.Verifier} {S_drop : U32 → Bool}
+private theorem VReading.cast_expr {L : LogicalWorld} {v : native.Verifier} {S_drop : U32 → Bool}
     {g : GenContextC} {K₀ : U32 → Prop} {ps : List U32} {Γ : Metalean.Ctx L.ζ 0 0 ps.length}
     {e : U32} {E₁ E₂ : Expr L.ζ 0 ps.length}
     (h : VRead L v S_drop g K₀ ps Γ e E₁) (heq : E₁ = E₂) : VRead L v S_drop g K₀ ps Γ e E₂ :=
@@ -324,7 +324,7 @@ private theorem VRead.wkExpr {L : LogicalWorld} {v : native.Verifier} {S_drop : 
     eq_of_heq ((by simp [eq_mpr_eq_cast] : HEq _ E_e.wk).trans heq)
   simpa [hEqΓ, hEqE] using hwk
 
-private theorem VRead.wkClosedEq {L : LogicalWorld} {v : native.Verifier} {S_drop : U32 → Bool}
+private theorem VReading.wkClosedEq {L : LogicalWorld} {v : native.Verifier} {S_drop : U32 → Bool}
     {g : GenContextC} {K₀ : U32 → Prop} {e : U32} {e0 : Expr L.ζ 0 0}
     (h : VRead L v S_drop g K₀ List.nil .nil e e0)
     {ps : List U32} {n : Nat} (Γ : Metalean.Ctx L.ζ 0 0 n)
@@ -3864,6 +3864,7 @@ resume_proof verifier_fix_measure_schemas_soundP_parts := by
   revert he1 l11 hcall hty1 l12 hh5 l13 hh6 l14 hh7 l15 hmn l16 hmmn l17 hlhs l18 hrhs l19 hhold2 l20
 
 resume_proof verifier_fix_measure_schemas_soundP_parts := by
+  dsimp only at hprop hsig hh1 hh2 hpair hty0 hh3 hh4 hms he1 hty1 hh5 hh6 hh7 hmn hmmn hlhs hrhs hhold2
   obtain ⟨G20, hst20, hx20, hn20, hrN20, hPairCongr, hLtCongr, hLtMeas⟩ :=
     fix_meas_check1_3P hst hW hF hX (by omega)
       legal l1 l2 l3 l4 l5 l6 l7 l8 l9 l10 l11 l12 l13 l14 l15 l16 l17 l18 l19
@@ -7047,11 +7048,25 @@ finish_proof fix_step_rawP := by
   · obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
   obtain ⟨fin, _⟩ := body_lift_ok hcall; obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective fin)
   dsimp only at hfuty hh13 hh14 hh15 hh16 hst1' happ4 hty4
-  obtain ⟨hst34, hx34, hn34, hfutyB⟩ := v_fuel_ty_rawP hst33 (hst.vworld_mono hW hx1_33) (by omega) l33 hfuty
-  obtain ⟨hst35, hx35, hn35, hh1B⟩ := v_hole_rawP hst34 (by rw [hn34]; omega) l34 hh13
-  obtain ⟨hst36, hx36, hn36, hm3B⟩ := v_hole_rawP hst35 (by rw [hn35, hn34]; omega) l35 hh14
-  obtain ⟨hst37, hx37, hn37, hn3B⟩ := v_hole_rawP hst36 (by rw [hn36, hn35, hn34]; omega) l36 hh15
-  obtain ⟨hst38, hx38, hn38, hp1B⟩ := v_hole_rawP hst37 (by rw [hn37, hn36, hn35, hn34]; omega) l37 hh16
+  obtain ⟨hst34, hx34, hn34, hfutyB⟩ := v_fuel_ty_rawP hst33 (hst.vworld_mono hW hx1_33) (by
+    rw [hn33']
+    change v.next.val + 52 < 2 ^ 32
+    exact Nat.lt_of_le_of_lt (Nat.add_le_add (Nat.le_refl _) (by decide : 52 ≤ 56)) hnext) l33 hfuty
+  obtain ⟨hst35, hx35, hn35, hh1B⟩ := v_hole_rawP hst34 (by
+    rw [hn34, hn33']
+    change v.next.val + 53 < 2 ^ 32
+    exact Nat.lt_of_le_of_lt (Nat.add_le_add (Nat.le_refl _) (by decide : 53 ≤ 56)) hnext) l34 hh13
+  obtain ⟨hst36, hx36, hn36, hm3B⟩ := v_hole_rawP hst35 (by
+    rw [hn35, hn34, hn33']
+    change v.next.val + 54 < 2 ^ 32
+    exact Nat.lt_of_le_of_lt (Nat.add_le_add (Nat.le_refl _) (by decide : 54 ≤ 56)) hnext) l35 hh14
+  obtain ⟨hst37, hx37, hn37, hn3B⟩ := v_hole_rawP hst36 (by
+    rw [hn36, hn35, hn34, hn33']
+    change v.next.val + 55 < 2 ^ 32
+    exact Nat.lt_of_le_of_lt (Nat.add_le_add (Nat.le_refl _) (by decide : 55 ≤ 56)) hnext) l36 hh15
+  obtain ⟨hst38, hx38, hn38, hp1B⟩ := v_hole_rawP hst37 (by
+    rw [hn37, hn36, hn35, hn34, hn33']
+    exact hnext) l37 hh16
   obtain ⟨hst39, hx39, hn39, hst1B⟩ := v_start_rawP hst38 (termLen_mono_of_vext hst36 hst38 (hx37.trans hx38) hm3B) l38 hst1'
   obtain ⟨hst40, hx40, hn40, he1B, -⟩ := v_app_rawP hst39
     (termLen_mono_of_vext hst35 hst39 (((hx36.trans hx37).trans hx38).trans hx39) hh1B) (fun z hz => by
@@ -7236,7 +7251,7 @@ private theorem avoids_cell_back {v₁ v₂ : native.Verifier} (hx : VExt v₁ v
     (hav : Avoids (natFreeWorld v₁.en.t v₁.en.env v₁.en.known) e j)
     (hc : termCell v₂.en.t.scope e.val = some nd) : termCell v₁.en.t.scope e.val = some nd := by
   cases hav with
-  | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0
+  | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0
   | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
     have h1 := hx.cells e.val _ h0
     rw [h1] at hc; cases hc; exact h0
@@ -7253,61 +7268,61 @@ private theorem hasFree_back_of_vext {v₁ v₂ : native.Verifier} {e : U32}
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | proj h0 hr => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .proj h0 (ih _ hr)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | letE h0 _ _ _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | letE h0 _ _ _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
   | @appL e0 _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | app h0 hf0 _ => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .appL h0 (ih _ hf0)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | lam h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | lam h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
   | @appR e0 _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | app h0 _ ha0 => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .appR h0 (ih _ ha0)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | lam h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | lam h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
   | @lamD e0 _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | lam h0 hd0 _ => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .lamD h0 (ih _ hd0)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
   | @lamB e0 _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | lam h0 _ hb0 => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .lamB h0 (ih _ hb0)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
   | @piD e0 _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | pi h0 hd0 _ => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .piD h0 (ih _ hd0)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | lam h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
   | @piB e0 _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | pi h0 _ hb0 => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .piB h0 (ih _ hb0)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | lam h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
   | @letT e0 _ _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | letE h0 ht0 _ _ => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .letT h0 (ih _ ht0)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | proj h0 _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
   | @letV e0 _ _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | letE h0 _ hv0 _ => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .letV h0 (ih _ hv0)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | proj h0 _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
   | @letB e0 _ _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | letE h0 _ _ hb0 => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .letB h0 (ih _ hb0)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | proj h0 _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
 
 private theorem cTermNames_back_of_vext {v₁ v₂ : native.Verifier} {e c : U32}
@@ -7322,61 +7337,61 @@ private theorem cTermNames_back_of_vext {v₁ v₂ : native.Verifier} {e c : U32
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | proj h0 hr => change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb; exact .projRecv h0 (ih _ hr)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | letE h0 _ _ _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | letE h0 _ _ _ =>
       change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb
   | appL hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | app h0 hf _ => change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb; exact .appL h0 (ih _ hf)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | lam h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | lam h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb
   | appR hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | app h0 _ ha => change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb; exact .appR h0 (ih _ ha)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | lam h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | lam h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb
   | lamDom hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | lam h0 hd _ => change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb; exact .lamDom h0 (ih _ hd)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb
   | lamBody hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | lam h0 _ hb0 => change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb; exact .lamBody h0 (ih _ hb0)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb
   | piDom hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | pi h0 hd _ => change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb; exact .piDom h0 (ih _ hd)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | lam h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb
   | piBody hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | pi h0 _ hb0 => change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb; exact .piBody h0 (ih _ hb0)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | lam h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb
   | letTy hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | letE h0 ht _ _ => change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb; exact .letTy h0 (ih _ ht)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | proj h0 _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb
   | letVal hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | letE h0 _ hv _ => change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb; exact .letVal h0 (ih _ hv)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | proj h0 _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb
   | letBody hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | letE h0 _ _ hb0 => change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb; exact .letBody h0 (ih _ hb0)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | proj h0 _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb
 
 private theorem cTermFrees_back_of_vext {v₁ v₂ : native.Verifier} {e : U32} {k : Nat}
@@ -7394,140 +7409,141 @@ private theorem cTermFrees_back_of_vext {v₁ v₂ : native.Verifier} {e : U32} 
       have hb := avoids_cell_back hx hav hc1
       cases hav with
       | proj h0 hr => change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb; exact .projRecv h0 (ih _ hr)
-      | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | letE h0 _ _ _ =>
+      | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | letE h0 _ _ _ =>
         change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb
     | appL hc1 _ ih =>
       intro j hav
       have hb := avoids_cell_back hx hav hc1
       cases hav with
       | app h0 hf _ => change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb; exact .appL h0 (ih _ hf)
-      | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | lam h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
+      | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | lam h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
         change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb
     | appR hc1 _ ih =>
       intro j hav
       have hb := avoids_cell_back hx hav hc1
       cases hav with
       | app h0 _ ha => change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb; exact .appR h0 (ih _ ha)
-      | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | lam h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
+      | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | lam h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
         change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb
     | lamDom hc1 _ ih =>
       intro j hav
       have hb := avoids_cell_back hx hav hc1
       cases hav with
       | lam h0 hd _ => change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb; exact .lamDom h0 (ih _ hd)
-      | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
+      | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
         change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb
     | lamBody hc1 _ ih =>
       intro j hav
       have hb := avoids_cell_back hx hav hc1
       cases hav with
       | lam h0 _ hb0 => change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb; exact .lamBody h0 (ih _ hb0)
-      | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
+      | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
         change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb
     | piDom hc1 _ ih =>
       intro j hav
       have hb := avoids_cell_back hx hav hc1
       cases hav with
       | pi h0 hd _ => change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb; exact .piDom h0 (ih _ hd)
-      | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | lam h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
+      | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
         change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb
     | piBody hc1 _ ih =>
       intro j hav
       have hb := avoids_cell_back hx hav hc1
       cases hav with
       | pi h0 _ hb0 => change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb; exact .piBody h0 (ih _ hb0)
-      | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | lam h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
+      | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
         change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb
     | letTy hc1 _ ih =>
       intro j hav
       have hb := avoids_cell_back hx hav hc1
       cases hav with
       | letE h0 ht _ _ => change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb; exact .letTy h0 (ih _ ht)
-      | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | proj h0 _ =>
+      | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | proj h0 _ =>
         change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb
     | letVal hc1 _ ih =>
       intro j hav
       have hb := avoids_cell_back hx hav hc1
       cases hav with
       | letE h0 _ hv _ => change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb; exact .letVal h0 (ih _ hv)
-      | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | proj h0 _ =>
+      | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | proj h0 _ =>
         change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb
     | letBody hc1 _ ih =>
       intro j hav
       have hb := avoids_cell_back hx hav hc1
       cases hav with
       | letE h0 _ _ hb0 => change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb; exact .letBody h0 (ih _ hb0)
-      | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | proj h0 _ =>
+      | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | proj h0 _ =>
         change termCell v₁.en.t.scope _ = _ at h0; rw [h0] at hb; cases hb
   obtain ⟨j, hav⟩ := hav
   exact aux e k hcf j hav
 
-private theorem cTermHasStr_back_of_vext {v₁ v₂ : native.Verifier} {e : U32}
+private theorem cTermHasLiteral_back_of_vext {v₁ v₂ : native.Verifier} {e : U32} {kind : Layered.Check.LiteralFamily}
     (hx : VExt v₁ v₂) (hav : ∃ j, Avoids (natFreeWorld v₁.en.t v₁.en.env v₁.en.known) e j)
-    (hcs : Layered.Check.CTermHasStr (fun x => termCell v₂.en.t.scope x.val) e) :
-    Layered.Check.CTermHasStr (fun x => termCell v₁.en.t.scope x.val) e := by
+    (hcs : Layered.Check.CTermHasLiteral (fun x => termCell v₂.en.t.scope x.val) e kind) :
+    Layered.Check.CTermHasLiteral (fun x => termCell v₁.en.t.scope x.val) e kind := by
   obtain ⟨j, hav⟩ := hav
   induction hcs generalizing j with
+  | @byteArray e0 _ hc1 => exact .byteArray (avoids_cell_back hx hav hc1)
   | @str e0 _ hc1 => exact .str (avoids_cell_back hx hav hc1)
-  | @projRecv e0 _ _ _ hc1 _ ih =>
+  | @projRecv _ e0 _ _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | proj h0 hr => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .projRecv h0 (ih _ hr)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | letE h0 _ _ _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | letE h0 _ _ _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
-  | @appL e0 _ _ hc1 _ ih =>
+  | @appL _ e0 _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | app h0 hf _ => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .appL h0 (ih _ hf)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | lam h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | lam h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
-  | @appR e0 _ _ hc1 _ ih =>
+  | @appR _ e0 _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | app h0 _ ha => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .appR h0 (ih _ ha)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | lam h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | lam h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
-  | @lamDom e0 _ _ hc1 _ ih =>
+  | @lamDom _ e0 _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | lam h0 hd _ => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .lamDom h0 (ih _ hd)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
-  | @lamBody e0 _ _ hc1 _ ih =>
+  | @lamBody _ e0 _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | lam h0 _ hb0 => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .lamBody h0 (ih _ hb0)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
-  | @piDom e0 _ _ hc1 _ ih =>
+  | @piDom _ e0 _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | pi h0 hd _ => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .piDom h0 (ih _ hd)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | lam h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
-  | @piBody e0 _ _ hc1 _ ih =>
+  | @piBody _ e0 _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | pi h0 _ hb0 => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .piBody h0 (ih _ hb0)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | lam h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
-  | @letTy e0 _ _ _ hc1 _ ih =>
+  | @letTy _ e0 _ _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | letE h0 ht _ _ => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .letTy h0 (ih _ ht)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | proj h0 _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
-  | @letVal e0 _ _ _ hc1 _ ih =>
+  | @letVal _ e0 _ _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | letE h0 _ hv _ => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .letVal h0 (ih _ hv)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | proj h0 _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
-  | @letBody e0 _ _ _ hc1 _ ih =>
+  | @letBody _ e0 _ _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | letE h0 _ _ hb0 => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .letBody h0 (ih _ hb0)
-    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | proj h0 _ =>
+    | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
 
 /-- Empty-context `Verifier.typed` on an untrusted closed, free-variable-free, in-footprint,
@@ -7544,8 +7560,8 @@ private theorem typed_closed_readP {v w : native.Verifier} {G : Ghost} {Δ : Lay
     (hgNF : ¬ HasFree (natFreeWorld v.en.t v.en.env v.en.known) gv)
     (hgFoot : ∀ c, CTermNames (fun x => termCell v.en.t.scope x.val) gv c →
       CFootprint (maskedNatFree v S_drop) g K₀ c ∧ S_drop c = false)
-    (hgStr : Layered.Check.CTermHasStr (fun x => termCell v.en.t.scope x.val) gv →
-      Layered.Check.StringKnownClean (maskedNatFree v S_drop) S_drop)
+    (hgStr : ∀ ⦃kind⦄, Layered.Check.CTermHasLiteral (fun x => termCell v.en.t.scope x.val) gv kind →
+      Layered.Check.LiteralKnownClean (maskedNatFree v S_drop) S_drop kind)
     (legal : AllReplies (LegalReply pureClosures o) q)
     (hcall : (Twin.Body.Kernel.native.Verifier.typed v
         (Array.to_slice (Std.Array.empty (U32 × U32))) ty gv).eval
@@ -7682,8 +7698,8 @@ start_proof verifier_unfolds_to_fix_soundP_parts {v w : native.Verifier} {G : Gh
     (hgNF : ¬ HasFree (natFreeWorld v.en.t v.en.env v.en.known) gv)
     (hgFoot : ∀ c, CTermNames (fun x => termCell v.en.t.scope x.val) gv c →
       CFootprint (maskedNatFree v S_drop) g K₀ c ∧ S_drop c = false)
-    (hgStr : Layered.Check.CTermHasStr (fun x => termCell v.en.t.scope x.val) gv →
-      Layered.Check.StringKnownClean (maskedNatFree v S_drop) S_drop)
+    (hgStr : ∀ ⦃kind⦄, Layered.Check.CTermHasLiteral (fun x => termCell v.en.t.scope x.val) gv kind →
+      Layered.Check.LiteralKnownClean (maskedNatFree v S_drop) S_drop kind)
     (hbody : VRead L v S_drop g K₀ List.nil .nil body bodyE)
     (hnext : v.next.val + 35 < 2 ^ 32)
     (legal : AllReplies (LegalReply pureClosures o) q)
@@ -7711,10 +7727,10 @@ start_proof verifier_unfolds_to_fix_soundP_parts {v w : native.Verifier} {G : Gh
       CFootprint (maskedNatFree v2 S_drop) g K₀ c ∧ S_drop c = false := fun c hc =>
     let hc0 := cTermNames_back_of_vext hx12 ⟨0, hgAv 0⟩ hc
     ⟨cfootprint_of_vext (hgFoot c hc0).1 hx12, (hgFoot c hc0).2⟩
-  have hgStr2 : Layered.Check.CTermHasStr (fun x => termCell v2.en.t.scope x.val) gv →
-      Layered.Check.StringKnownClean (maskedNatFree v2 S_drop) S_drop := fun hstr => by
-    simpa [Layered.Check.StringKnownClean, maskedNatFree, natFreeWorld, hx12.knownEq] using
-      hgStr (cTermHasStr_back_of_vext hx12 ⟨0, hgAv 0⟩ hstr)
+  have hgStr2 : ∀ ⦃kind⦄, Layered.Check.CTermHasLiteral (fun x => termCell v2.en.t.scope x.val) gv kind →
+      Layered.Check.LiteralKnownClean (maskedNatFree v2 S_drop) S_drop kind := fun {_} hstr => by
+    exact Layered.Check.LiteralKnownClean.of_known_eq
+      (by simp [maskedNatFree, Layered.Check.maskWorld, natFreeWorld, hx12.knownEq]) (hgStr (cTermHasLiteral_back_of_vext hx12 ⟨0, hgAv 0⟩ hstr))
   obtain ⟨G3, gE, hst3, hx3, hn3, hrG, hFunType⟩ :=
     typed_closed_readP hst2 (hst.vworld_mono hW hx12) hrFty hgAv2 hgNF2 hgFoot2 hgStr2 l2 hty1
   have hx13 := hx12.trans hx3
@@ -7873,8 +7889,8 @@ theorem verifier_unfolds_to_fix_soundP {v w : native.Verifier} {G : Ghost} {Δ :
     (hgNF : ¬ HasFree (natFreeWorld v.en.t v.en.env v.en.known) gv)
     (hgFoot : ∀ c, CTermNames (fun x => termCell v.en.t.scope x.val) gv c →
       CFootprint (maskedNatFree v S_drop) g K₀ c ∧ S_drop c = false)
-    (hgStr : Layered.Check.CTermHasStr (fun x => termCell v.en.t.scope x.val) gv →
-      Layered.Check.StringKnownClean (maskedNatFree v S_drop) S_drop)
+    (hgStr : ∀ ⦃kind⦄, Layered.Check.CTermHasLiteral (fun x => termCell v.en.t.scope x.val) gv kind →
+      Layered.Check.LiteralKnownClean (maskedNatFree v S_drop) S_drop kind)
     (hbody : VRead L v S_drop g K₀ List.nil .nil body bodyE)
     (hnext : v.next.val + 35 < 2 ^ 32)
     (legal : AllReplies (LegalReply pureClosures o) q)
@@ -7964,6 +7980,7 @@ private theorem exprDenotes_avoids {L : LogicalWorld} {W : Layered.Nbe.World}
   | const hc _ _ _ _ => intro i _; exact .const (by rw [hnodes]; exact hc)
   | natLit hc _ => intro i _; exact .nat (by rw [hnodes]; exact hc)
   | strLit hc _ => intro i _; exact .str (by rw [hnodes]; exact hc)
+  | byteArrayLit hc _ => intro i _; exact .byteArray (by rw [hnodes]; exact hc)
   | app hc _ _ ihf iha => intro i hi; exact .app (by rw [hnodes]; exact hc) (ihf i hi) (iha i hi)
   | lam hc _ _ ihd ihb => intro i hi; exact .lam (by rw [hnodes]; exact hc) (ihd i hi) (ihb (i + 1) (by omega))
   | pi hc _ _ ihd ihb => intro i hi; exact .pi (by rw [hnodes]; exact hc) (ihd i hi) (ihb (i + 1) (by omega))
@@ -7986,8 +8003,8 @@ theorem fix_functional_closed_readP {v : native.Verifier} {G : Ghost} {Δ : Laye
     ¬ HasFree (natFreeWorld v.en.t v.en.env v.en.known) gv ∧
     (∀ c, CTermNames (fun x => termCell v.en.t.scope x.val) gv c →
       CFootprint (maskedNatFree v S_drop) g K₀ c ∧ S_drop c = false) ∧
-    (Layered.Check.CTermHasStr (fun x => termCell v.en.t.scope x.val) gv →
-      Layered.Check.StringKnownClean (maskedNatFree v S_drop) S_drop) := by
+    (∀ ⦃kind⦄, Layered.Check.CTermHasLiteral (fun x => termCell v.en.t.scope x.val) gv kind →
+      Layered.Check.LiteralKnownClean (maskedNatFree v S_drop) S_drop kind) := by
   obtain ⟨rows, st⟩ := hst.vs
   have hsrc := Layered.Check.native_fix_functional_srcP st.store.terms.store st.envOK legal hcall
   obtain ⟨d, val, hints, body, head, args, sl, hrow, hkind, harm, hspine, hsliced, hfour, hlast⟩ :=
@@ -8010,10 +8027,10 @@ theorem fix_functional_closed_readP {v : native.Verifier} {G : Ghost} {Δ : Laye
   have havVal : ∀ i, Avoids (natFreeWorld v.en.t v.en.env v.en.known) val i := fun i =>
     exprDenotes_avoids (L := withTerms L v.en.t) (W := natFreeWorld v.en.t v.en.env v.en.known)
       (fun _ => rfl) hvDen i (Nat.zero_le i)
-  refine ⟨fun i => ?_, ?_, fun c hc => ?_, fun hs => ?_⟩
+  refine ⟨fun i => ?_, ?_, fun c hc => ?_, fun {kind} hs => ?_⟩
   · cases havVal i with
     | app hc _ ha => change termCell v.en.t.scope _ = _ at hc; rw [happ] at hc; cases hc; exact ha
-    | bound hc _ | free hc | sort hc | const hc | nat hc | str hc | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ =>
+    | bound hc _ | free hc | sort hc | const hc | nat hc | byteArray hc | str hc | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ =>
       change termCell v.en.t.scope _ = _ at hc; rw [happ] at hc; cases hc
   · exact not_hasFree_of_clean (W := natFreeWorld v.en.t v.en.env v.en.known)
       fun i hf => hvalClean.2.1 i (.appR happ hf)
@@ -8040,8 +8057,8 @@ private theorem fix_functional_wrapped_aux {v w : native.Verifier}
     ¬ HasFree (natFreeWorld w.en.t w.en.env w.en.known) wrapped ∧
     (∀ c, CTermNames (fun x => termCell w.en.t.scope x.val) wrapped c →
       CFootprint (maskedNatFree w S_drop) g K₀ c ∧ S_drop c = false) ∧
-    (Layered.Check.CTermHasStr (fun x => termCell w.en.t.scope x.val) wrapped →
-      Layered.Check.StringKnownClean (maskedNatFree w S_drop) S_drop) := by
+    (∀ ⦃kind⦄, Layered.Check.CTermHasLiteral (fun x => termCell w.en.t.scope x.val) wrapped kind →
+      Layered.Check.LiteralKnownClean (maskedNatFree w S_drop) S_drop kind) := by
   have hdSafe : (Layered.Check.declInfo d).Safe := hsafe _ hdeclMask
   obtain ⟨_, _, _, _, hAgW⟩ := hW.world
   have hvalClean := hW.subClosed₀.decl_def_clean unary _ val hints hdeclMask hdSafe (show (Layered.Check.declInfo d).kind = .Definition val hints from hkind)
@@ -8054,19 +8071,19 @@ private theorem fix_functional_wrapped_aux {v w : native.Verifier}
   have havDom : ∀ i, Avoids (natFreeWorld v.en.t v.en.env v.en.known) dom i := fun i => by
     cases havVal i with
     | lam hc hd _ => change termCell v.en.t.scope _ = _ at hc; rw [hlamCell] at hc; cases hc; exact hd
-    | bound hc _ | free hc | sort hc | const hc | nat hc | str hc | app hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ =>
+    | bound hc _ | free hc | sort hc | const hc | nat hc | byteArray hc | str hc | app hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ =>
       change termCell v.en.t.scope _ = _ at hc; rw [hlamCell] at hc; cases hc
   have havBody : ∀ i, Avoids (natFreeWorld v.en.t v.en.env v.en.known) body (i + 1) := fun i => by
     cases havVal i with
     | lam hc _ hb => change termCell v.en.t.scope _ = _ at hc; rw [hlamCell] at hc; cases hc; exact hb
-    | bound hc _ | free hc | sort hc | const hc | nat hc | str hc | app hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ =>
+    | bound hc _ | free hc | sort hc | const hc | nat hc | byteArray hc | str hc | app hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ =>
       change termCell v.en.t.scope _ = _ at hc; rw [hlamCell] at hc; cases hc
   have havFunc : ∀ i, Avoids (natFreeWorld v.en.t v.en.env v.en.known) functional (i + 1) := fun i => by
     cases havBody i with
     | app hc _ ha => change termCell v.en.t.scope _ = _ at hc; rw [happ] at hc; cases hc; exact ha
-    | bound hc _ | free hc | sort hc | const hc | nat hc | str hc | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ =>
+    | bound hc _ | free hc | sort hc | const hc | nat hc | byteArray hc | str hc | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ =>
       change termCell v.en.t.scope _ = _ at hc; rw [happ] at hc; cases hc
-  refine ⟨fun i => ?_, ?_, fun c hc => ?_, fun hs => ?_⟩
+  refine ⟨fun i => ?_, ?_, fun c hc => ?_, fun {kind} hs => ?_⟩
   · exact .lam hcellW (avoids_vext hxW (havDom i)) (avoids_vext hxW (havFunc i))
   · refine not_hasFree_of_clean fun k hcf => ?_
     cases hcf with
@@ -8090,17 +8107,18 @@ private theorem fix_functional_wrapped_aux {v w : native.Verifier}
         change termCell w.en.t.scope _ = _ at hc1; rw [hcellW] at hc1; cases hc1
     exact ⟨cfootprint_of_vext (.step hfoot (.defVal hdeclMask hdSafe (show (Layered.Check.declInfo d).kind = .Definition val hints from hkind) hcVal)) hxW,
       hvalClean.1 c hcVal⟩
-  · have hsVal : Layered.Check.CTermHasStr (maskedNatFree v S_drop).node val := by
+  · have hsVal : Layered.Check.CTermHasLiteral (maskedNatFree v S_drop).node val kind := by
       cases hs with
       | lamDom hc1 hsd =>
         change termCell w.en.t.scope _ = _ at hc1; rw [hcellW] at hc1; cases hc1
-        exact .lamDom hlamCell (cTermHasStr_back_of_vext hxW ⟨0, havDom 0⟩ hsd)
+        exact .lamDom hlamCell (cTermHasLiteral_back_of_vext hxW ⟨0, havDom 0⟩ hsd)
       | lamBody hc1 hsb =>
         change termCell w.en.t.scope _ = _ at hc1; rw [hcellW] at hc1; cases hc1
-        exact .lamBody hlamCell (.appR happ (cTermHasStr_back_of_vext hxW ⟨1, havFunc 0⟩ hsb))
-      | str hc1 | projRecv hc1 _ | appL hc1 _ | appR hc1 _ | piDom hc1 _ | piBody hc1 _ | letTy hc1 _ | letVal hc1 _ | letBody hc1 _ =>
+        exact .lamBody hlamCell (.appR happ (cTermHasLiteral_back_of_vext hxW ⟨1, havFunc 0⟩ hsb))
+      | byteArray hc1 | str hc1 | projRecv hc1 _ | appL hc1 _ | appR hc1 _ | piDom hc1 _ | piBody hc1 _ | letTy hc1 _ | letVal hc1 _ | letBody hc1 _ =>
         change termCell w.en.t.scope _ = _ at hc1; rw [hcellW] at hc1; cases hc1
-    simpa [Layered.Check.StringKnownClean, maskedNatFree, natFreeWorld, hxW.knownEq] using hvalClean.2.2 hsVal
+    exact Layered.Check.LiteralKnownClean.of_known_eq
+      (by simp [maskedNatFree, Layered.Check.maskWorld, natFreeWorld, hxW.knownEq]) (hvalClean.2.2 hsVal)
 
 /-- Twin packed-store reading of `native.fix_functional` when `over_function = true` (`bitwise`)
 followed by Twin `Terms.node v.en.t (.Lam dom functional)`. -/
@@ -8126,8 +8144,8 @@ theorem fix_functional_wrapped_readP {v : native.Verifier} {G : Ghost} {Δ : Lay
     ¬ HasFree (natFreeWorld w.en.t w.en.env w.en.known) wrapped ∧
     (∀ c, CTermNames (fun x => termCell w.en.t.scope x.val) wrapped c →
       CFootprint (maskedNatFree w S_drop) g K₀ c ∧ S_drop c = false) ∧
-    (Layered.Check.CTermHasStr (fun x => termCell w.en.t.scope x.val) wrapped →
-      Layered.Check.StringKnownClean (maskedNatFree w S_drop) S_drop) := by
+    (∀ ⦃kind⦄, Layered.Check.CTermHasLiteral (fun x => termCell w.en.t.scope x.val) wrapped kind →
+      Layered.Check.LiteralKnownClean (maskedNatFree w S_drop) S_drop kind) := by
   obtain ⟨rows, st⟩ := hst.vs
   have hsrc := Layered.Check.native_fix_functional_srcP st.store.terms.store st.envOK legal1 hcall
   obtain ⟨d, val, hints, body, head, args, sl, hrow, hkind, harm, hspine, hsliced, hfour, hlast⟩ :=
@@ -8145,12 +8163,12 @@ theorem fix_functional_wrapped_readP {v : native.Verifier} {G : Ghost} {Δ : Lay
         Leap.Refinement.Terms.RawTermDenotes (termCell v.en.t.scope) body rawBody := by
     cases hraw with
     | lam hc hd hb => rw [hlamCell] at hc; cases hc; exact ⟨_, _, hd, hb⟩
-    | bound hc | free hc | sort hc | const hc | natLit hc | strLit hc | app hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ =>
+    | bound hc | free hc | sort hc | const hc | natLit hc | strLit hc | byteArrayLit hc | app hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ =>
       rw [hlamCell] at hc; cases hc
   obtain ⟨rawFunc, hrawFunc⟩ : ∃ rawFunc, Leap.Refinement.Terms.RawTermDenotes (termCell v.en.t.scope) functional rawFunc := by
     cases hrawBody with
     | app hc _ ha => rw [happ] at hc; cases hc; exact ⟨_, ha⟩
-    | bound hc | free hc | sort hc | const hc | natLit hc | strLit hc | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ =>
+    | bound hc | free hc | sort hc | const hc | natLit hc | strLit hc | byteArrayLit hc | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ =>
       rw [happ] at hc; cases hc
   have hbt := Layered.Check.built_node hst.privBase hnodeSrc ⟨rawDom, rawFunc, rfl, hrawDom, hrawFunc⟩
   let w : native.Verifier := { v with en := { v.en with t := t' } }
@@ -8229,22 +8247,22 @@ theorem bitwise_function_closed_readP {v : native.Verifier} {G : Ghost} {Δ : La
     have hfnProj : ExprProjTeleOK L.E L.B (termCell v.en.t.scope) fn fnE := by
       cases hv0Proj with
       | app hc' _ hp => rw [happ] at hc'; cases hc'; exact hp
-      | const hc' | natLit hc' | strLit hc' => rw [happ] at hc'; cases hc'
+      | const hc' | natLit hc' | strLit hc' | byteArrayLit hc' => rw [happ] at hc'; cases hc'
     obtain ⟨A, B, _, hfnTyped, _⟩ := Defeq.app_inv hv0Typed
     have hClosedProj : VClosedProj L (termCell v.en.t.scope) fn fnE :=
       .closedTyped (E₀ := fnE) (T := A)
         ((Expr.rename_id fnE).symm.trans (congrArg (Expr.rename · fnE) (funext fun x : Fin 0 => x.elim0)))
         ha hfnProj hfnTyped
-    refine ⟨fnE, List.nodup_nil, by simp, fun i => ?_, fun c hc => ?_, fun hs => ?_, ha, hfnProj, hClosedProj⟩
+    refine ⟨fnE, List.nodup_nil, by simp, fun i => ?_, fun c hc => ?_, fun {kind} hs => ?_, ha, hfnProj, hClosedProj⟩
     · cases havVal i with
       | app hc1 _ ha1 => change termCell v.en.t.scope _ = _ at hc1; rw [happ] at hc1; cases hc1; exact ha1
-      | bound hc1 _ | free hc1 | sort hc1 | const hc1 | nat hc1 | str hc1 | lam hc1 _ _ | pi hc1 _ _ | letE hc1 _ _ _ | proj hc1 _ =>
+      | bound hc1 _ | free hc1 | sort hc1 | const hc1 | nat hc1 | byteArray hc1 | str hc1 | lam hc1 _ _ | pi hc1 _ _ | letE hc1 _ _ _ | proj hc1 _ =>
         change termCell v.en.t.scope _ = _ at hc1; rw [happ] at hc1; cases hc1
     · have hcVal : CTermNames (maskedNatFree v S_drop).node val c := .appR happ hc
       exact ⟨.step hfoot (.defVal hdeclMask hdSafe (show (Layered.Check.declInfo d).kind = .Definition val hints from hkind) hcVal),
         hvalClean.1 c hcVal⟩
     · exact hvalClean.2.2 (.appR happ hs)
-  | bound _ hc | free hc _ | sort hc _ | const hc _ _ _ _ | natLit hc _ | strLit hc _ | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ _ _ _ _ _ =>
+  | bound _ hc | free hc _ | sort hc _ | const hc _ _ _ _ | natLit hc _ | strLit hc _ | byteArrayLit hc _ | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ _ _ _ _ _ =>
     rw [happ] at hc; cases hc
 
 
@@ -9074,7 +9092,7 @@ resume_proof verifier_gcd_soundP_parts := by
   have hgvB : gv.val < Leap.Refinement.Terms.termLen v1.en.t.scope := by
     have h0 := hgAv 0
     cases h0 with
-    | bound hc _ | free hc | sort hc | const hc | nat hc | str hc
+    | bound hc _ | free hc | sort hc | const hc | nat hc | byteArray hc | str hc
     | app hc _ _ | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ =>
       exact Leap.Refinement.Terms.termCell_some_lt hst1.storeOK.terms.store.packed hc
   -- Pass 1: extract `modH` and `prfH` from Check 1 of `euclid_schemas`
@@ -9100,10 +9118,10 @@ resume_proof verifier_gcd_soundP_parts := by
       CFootprint (maskedNatFree v2 S_drop) g K₀ c ∧ S_drop c = false := fun c hc =>
     let hc0 := cTermNames_back_of_vext hx2 ⟨0, hgAv 0⟩ hc
     ⟨cfootprint_of_vext (hgFoot c hc0).1 hx2, (hgFoot c hc0).2⟩
-  have hgStr2 : Layered.Check.CTermHasStr (fun x => termCell v2.en.t.scope x.val) gv →
-      Layered.Check.StringKnownClean (maskedNatFree v2 S_drop) S_drop := fun hstr => by
-    simpa [Layered.Check.StringKnownClean, maskedNatFree, natFreeWorld, hx2.knownEq] using
-      hgStr (cTermHasStr_back_of_vext hx2 ⟨0, hgAv 0⟩ hstr)
+  have hgStr2 : ∀ ⦃kind⦄, Layered.Check.CTermHasLiteral (fun x => termCell v2.en.t.scope x.val) gv kind →
+      Layered.Check.LiteralKnownClean (maskedNatFree v2 S_drop) S_drop kind := fun {_} hstr => by
+    exact Layered.Check.LiteralKnownClean.of_known_eq
+      (by simp [maskedNatFree, Layered.Check.maskWorld, natFreeWorld, hx2.knownEq]) (hgStr (cTermHasLiteral_back_of_vext hx2 ⟨0, hgAv 0⟩ hstr))
   revert hn2 hMod hPrf hModH hPrfH hst2 hx2 hrBody2 hx12 hW2 hgAv2 hgNF2 hgFoot2 hgStr2
 
 finish_proof verifier_gcd_soundP_parts := by
@@ -10810,7 +10828,7 @@ resume_proof verifier_bitwise_soundP_parts := by
   have hfunc1B : func1.val < Leap.Refinement.Terms.termLen v1'.en.t.scope := by
     have h0 := hfunc1Av 0
     cases h0 with
-    | bound hc _ | free hc | sort hc | const hc | nat hc | str hc
+    | bound hc _ | free hc | sort hc | const hc | nat hc | byteArray hc | str hc
     | app hc _ _ | lam hc _ _ | pi hc _ _ | letE hc _ _ _ | proj hc _ =>
       exact Leap.Refinement.Terms.termCell_some_lt hst1'.storeOK.terms.store.packed hc
   revert fnE hfMod hkMod hfDiv hkDiv hfAdd hkAdd hfDec hkDec hfPrf hkPrf hst1' hx1' hn1' hfunc1Av hfunc1NF
@@ -10884,18 +10902,18 @@ resume_proof verifier_bitwise_soundP_parts := by
       exact hfn2.2.2.2.1 c0 hcr
     | const hc1 | projOwner hc1 | projRecv hc1 _ | lamDom hc1 _ | lamBody hc1 _ | piDom hc1 _ | piBody hc1 _ | letTy hc1 _ | letVal hc1 _ | letBody hc1 _ =>
       change termCell v2.en.t.scope _ = _ at hc1; rw [hgvCell] at hc1; cases hc1
-  have hgvStr : Layered.Check.CTermHasStr (fun x => termCell v2.en.t.scope x.val) gv →
-      Layered.Check.StringKnownClean (maskedNatFree v2 S_drop) S_drop := by
-    intro hstr
+  have hgvStr : ∀ ⦃kind⦄, Layered.Check.CTermHasLiteral (fun x => termCell v2.en.t.scope x.val) gv kind →
+      Layered.Check.LiteralKnownClean (maskedNatFree v2 S_drop) S_drop kind := by
+    intro kind hstr
     cases hstr with
     | appL hc1 hsl =>
       change termCell v2.en.t.scope _ = _ at hc1; rw [hgvCell] at hc1; cases hc1
-      simpa [Layered.Check.StringKnownClean, maskedNatFree, natFreeWorld, hx2.knownEq] using
-        hfunc1Str (cTermHasStr_back_of_vext hx2 ⟨0, hfunc1Av 0⟩ hsl)
+      exact Layered.Check.LiteralKnownClean.of_known_eq
+        (by simp [maskedNatFree, Layered.Check.maskWorld, natFreeWorld, hx2.knownEq]) (hfunc1Str (cTermHasLiteral_back_of_vext hx2 ⟨0, hfunc1Av 0⟩ hsl))
     | appR hc1 hsr =>
       change termCell v2.en.t.scope _ = _ at hc1; rw [hgvCell] at hc1; cases hc1
       exact hfn2.2.2.2.2.1 hsr
-    | str hc1 | projRecv hc1 _ | lamDom hc1 _ | lamBody hc1 _ | piDom hc1 _ | piBody hc1 _ | letTy hc1 _ | letVal hc1 _ | letBody hc1 _ =>
+    | byteArray hc1 | str hc1 | projRecv hc1 _ | lamDom hc1 _ | lamBody hc1 _ | piDom hc1 _ | piBody hc1 _ | letTy hc1 _ | letVal hc1 _ | letBody hc1 _ =>
       change termCell v2.en.t.scope _ = _ at hc1; rw [hgvCell] at hc1; cases hc1
   -- Pass 1: extract all 5 `BitsHeads` from Check 1 of `bits_schemas`
   revert hW2 hfn2 hgvAv hgvNF hgvFoot hgvStr
@@ -10907,7 +10925,7 @@ resume_proof verifier_bitwise_soundP_parts := by
     intro k hk
     rw [hn2, hn1', hn1]
     exact Nat.lt_of_le_of_lt (Nat.add_le_add_left hk _) hnext
-  obtain ⟨hstR3, hxR3, hnR3, hbodyRB⟩ := v_bits_lam_rawP hst2 hW2 (hfn2.lt hst2) (room 9 (by decide)) l5 hblam
+  obtain ⟨hstR3, hxR3, hnR3, hbodyRB⟩ := v_bits_lam_rawP hst2 hW2 (VRead.lt hst2 hfn2) (room 9 (by decide)) l5 hblam
   have hx1R3 := hx1_2.trans hxR3
   obtain ⟨GR4, hstR4, hxR4, hnR4⟩ := v_unfolds_to_fix_rawP hstR3 (hst.vworld_mono hW hx1R3)
     (termLen_mono_of_vext hst2 hstR3 hxR3 hgvB) hbodyRB (by rw [hnR3]; exact room (9 + 35) (by decide)) l6 hunf
@@ -10943,10 +10961,10 @@ resume_proof verifier_bitwise_soundP_parts := by
       CFootprint (maskedNatFree v3 S_drop) g K₀ c0 ∧ S_drop c0 = false := fun c0 hc =>
     let hc0 := cTermNames_back_of_vext hx3 ⟨0, hgvAv 0⟩ hc
     ⟨cfootprint_of_vext (hgvFoot c0 hc0).1 hx3, (hgvFoot c0 hc0).2⟩
-  have hgvStr3 : Layered.Check.CTermHasStr (fun x => termCell v3.en.t.scope x.val) gv →
-      Layered.Check.StringKnownClean (maskedNatFree v3 S_drop) S_drop := fun hstr => by
-    simpa [Layered.Check.StringKnownClean, maskedNatFree, natFreeWorld, hx3.knownEq] using
-      hgvStr (cTermHasStr_back_of_vext hx3 ⟨0, hgvAv 0⟩ hstr)
+  have hgvStr3 : ∀ ⦃kind⦄, Layered.Check.CTermHasLiteral (fun x => termCell v3.en.t.scope x.val) gv kind →
+      Layered.Check.LiteralKnownClean (maskedNatFree v3 S_drop) S_drop kind := fun {_} hstr => by
+    exact Layered.Check.LiteralKnownClean.of_known_eq
+      (by simp [maskedNatFree, Layered.Check.maskWorld, natFreeWorld, hx3.knownEq]) (hgvStr (cTermHasLiteral_back_of_vext hx3 ⟨0, hgvAv 0⟩ hstr))
   revert hgvAv3 hgvNF3 hgvFoot3 hgvStr3
 
 resume_proof verifier_bitwise_soundP_parts := by

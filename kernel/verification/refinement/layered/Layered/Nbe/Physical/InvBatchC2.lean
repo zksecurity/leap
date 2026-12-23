@@ -10,7 +10,7 @@ primitives called by Batch C2 (`IotaHelpers`, `IotaQuot`):
   and `Iter.find` on recursor rules
 - `view_is_constructor_spec`, `view_is_pi_spec`, `view_levels_spec`
 - `Inv.of_levels_eq` (`nbe.Engine.levels_eq` → `us₁ = us₂`)
-- `universes_positive_sound`, `terms_positive_sound`, `positive_instance_sound`
+- `universes_positive_sound`, `terms_positive_sound`
 - `Inv.of_nat_constructor` (`NatCtor W k c`) and `Inv.of_major_function_expected`
 - Pure `Derives` composition lemmas (`applySpine_split_append`, `etaFields_of_applySpine`,
   `instMany_trans`, `convArgs_append`, `applySpine_cons_inv`)
@@ -69,7 +69,7 @@ private theorem view_nat_value_spec_c2 {en : nbe.Engine} {vw : nbe.View} {v : nb
       obtain ⟨b, hb, hbv⟩ := hnatAt
       rw [hget] at hb; cases hb
       subst hbv; rfl
-    | sort hv0 | str hv0 | neutral hv0 _ _ | lam hv0 _ | pi hv0 _ | lamType hv0 _ _ | unused hv0 =>
+    | sort hv0 | str hv0 | byteArray hv0 _ | neutral hv0 _ _ | lam hv0 _ | pi hv0 _ | lamType hv0 _ _ | unused hv0 =>
       rw [hsv] at hv0; cases hv0
   | _ => cases Result.ok_injective hnat
 
@@ -412,6 +412,7 @@ theorem view_is_constructor_spec {en : nbe.Engine} {vw : nbe.View} {v : nbe.V} {
   | sort hv _ => rw [hsv] at hv; cases hv; cases Result.ok_injective h; simp [IsCtorV]
   | nat hv => rw [hsv] at hv; cases hv; cases Result.ok_injective h; simp [IsCtorV]
   | str hv => rw [hsv] at hv; cases hv; cases Result.ok_injective h; simp [IsCtorV]
+  | byteArray hv _ => rw [hsv] at hv; cases hv; cases Result.ok_injective h; simp [IsCtorV]
   | unused hv => rw [hsv] at hv; cases hv; cases Result.ok_injective h; simp [IsCtorV]
 
 theorem view_is_pi_spec {en : nbe.Engine} {vw : nbe.View} {v : nbe.V} {a : CVal} {b : Bool}
@@ -428,6 +429,7 @@ theorem view_is_pi_spec {en : nbe.Engine} {vw : nbe.View} {v : nbe.V} {a : CVal}
   | sort hv _ => rw [hsv] at hv; cases hv; cases Result.ok_injective h; simp [IsPi]
   | nat hv => rw [hsv] at hv; cases hv; cases Result.ok_injective h; simp [IsPi]
   | str hv => rw [hsv] at hv; cases hv; cases Result.ok_injective h; simp [IsPi]
+  | byteArray hv _ => rw [hsv] at hv; cases hv; cases Result.ok_injective h; simp [IsPi]
   | unused hv => rw [hsv] at hv; cases hv; cases Result.ok_injective h; simp [IsPi]
   | neutral hv _ _ => rw [hsv] at hv; cases hv; cases Result.ok_injective h; simp [IsPi]
 
@@ -582,7 +584,7 @@ theorem Inv.of_levels_eq {W G Δ} {en en' : nbe.Engine} {a b : nbe.List} {res : 
         obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
         exact ⟨hlp, fun ht => nomatch ht⟩
 
-/-! ### 5. Universe Positivity and `positive_instance_sound` -/
+/-! ### 5. Universe Positivity -/
 
 theorem universes_positive_sound {en : nbe.Engine} {l : U32} {u : Lvl}
     (hl : (EngineRd en).LvlReads l u)
@@ -595,190 +597,6 @@ theorem terms_positive_sound {W G Δ} {en : nbe.Engine} {l : U32} {u : Lvl}
     (h : term.Terms.positive en.t l = ok true) : u.Positive := by
   unfold term.Terms.positive term.Universes.positive at h
   exact definitely_positive_lvlEval (hinv.world.srcLevels.2.2 l u hlt hl) h
-
-private theorem lvl_positive_under {u : Lvl} {σ : CEnv} (h : u.Positive) :
-    (u.under σ).Positive := fun φ => h (σ.subst φ)
-
-private theorem substOf_find_eq (ps : List U32) (us : List Lvl) (p : U32)
-    (hlen : ps.length = us.length) :
-    ∀ (k : Nat) (hk : k < ps.length),
-      (∀ j < k, ps[j]? ≠ some p) →
-      ps[k]? = some p →
-      ∀ φ, substOf ps us φ p = (us[k]'(hlen ▸ hk)) φ := by
-  induction ps generalizing us with
-  | nil => intro k hk; simp at hk
-  | cons p0 ps ih =>
-    cases us with
-    | nil => simp at hlen
-    | cons u0 us =>
-      intro k hk hprev hcur φ
-      cases k with
-      | zero =>
-        simp only [List.getElem?_cons_zero, Option.some.injEq] at hcur
-        subst hcur
-        simp [substOf]
-      | succ k =>
-        have hne : p0 ≠ p := by
-          have := hprev 0 (Nat.zero_lt_succ k)
-          simpa using this
-        have hbeq : (p0 == p) = false := beq_false_of_ne hne
-        simp only [substOf, List.zip_cons_cons, List.find?_cons, hbeq]
-        exact ih us (by simpa using hlen) k (by simpa using hk)
-          (fun j hj => by simpa using hprev (j + 1) (Nat.succ_lt_succ hj))
-          (by simpa using hcur) φ
-
-private theorem positive_under_loop_sound {en : nbe.Engine}
-    {params args : Slice U32} {us : List Lvl} {p : U32}
-    (hlen : params.val.length = args.val.length)
-    (hfor : List.Forall₂ (EngineRd en).LvlReads args.val us) :
-    ∀ {i : Usize} {res : _root_.Sum Bool Unit},
-      (∀ j < i.val, params.val[j]? ≠ some p) →
-      nbe.Engine.positive_under_loop params args en.s p i = ok res →
-      res = .inl true →
-      ((Lvl.param p).under (CEnv.root params.val us)).Positive := by
-  partial_induct nbe.Engine.positive_under_loop
-  intro loop ih i res hprev h htrue
-  dsimp only at h
-  by_cases hlt : i.val < params.val.length
-  · have hltU : i < Slice.len params := by simpa [Slice.len, UScalar.lt_equiv] using hlt
-    rw [ite_eq_left hltU] at h
-    obtain ⟨i2, hi2, h⟩ := bind_eq_ok h
-    have hi2Eq : i2 = params.val[i.val]'hlt := by
-      have hsp := Slice.index_usize_spec params i hlt
-      rw [hi2, WP.spec_ok] at hsp; exact hsp
-    by_cases hp : i2 = p
-    · rw [ite_eq_left hp] at h
-      obtain ⟨i3, hi3, h⟩ := bind_eq_ok h
-      obtain ⟨b, hb, h⟩ := bind_eq_ok h
-      cases Result.ok_injective h
-      cases htrue
-      have hltA : i.val < args.val.length := hlen ▸ hlt
-      have hltUs : i.val < us.length := hfor.length_eq ▸ hltA
-      have hi3Eq : i3 = args.val[i.val]'hltA := by
-        have hsp := Slice.index_usize_spec args i hltA
-        rw [hi3, WP.spec_ok] at hsp; exact hsp
-      have hi3R : (EngineRd en).LvlReads i3 (us[i.val]'hltUs) := by
-        rw [hi3Eq]; exact (List.forall₂_iff_get.mp hfor).2 i.val hltA hltUs
-      have hpos : (us[i.val]'hltUs).Positive := universes_positive_sound hi3R hb
-      intro φ
-      have hsub := substOf_find_eq params.val us p (hlen.trans hfor.length_eq) i.val hlt hprev
-        (by rw [List.getElem?_eq_getElem hlt, ← hi2Eq, hp]) φ
-      change substOf params.val us φ p > 0
-      rw [hsub]
-      exact hpos φ
-    · rw [ite_eq_right hp] at h
-      obtain ⟨i3, hi3, h⟩ := bind_eq_ok h
-      have hi3Val : i3.val = i.val + 1 := by
-        rw [← Result.ok_injective hi3]
-        exact usize_wrapping_succ_val i hlt params.property
-      have hprev' : ∀ j < i3.val, params.val[j]? ≠ some p := fun j hj => by
-        rw [hi3Val] at hj
-        by_cases hjeq : j = i.val
-        · subst hjeq
-          rw [List.getElem?_eq_getElem hlt, ← hi2Eq]
-          intro heq; exact hp (Option.some.inj heq)
-        · exact hprev j (by omega)
-      exact ih hprev' h htrue
-  · have hnot : ¬ (i < Slice.len params) := by simpa [Slice.len, UScalar.lt_equiv] using hlt
-    rw [ite_eq_right hnot] at h
-    cases Result.ok_injective h
-    cases htrue
-
-private theorem positive_under_sound {W G Δ} {en : nbe.Engine}
-    {params args : Slice U32} {us : List Lvl}
-    (hinv : Inv W G Δ en) (hlen : params.val.length = args.val.length)
-    (hfor : List.Forall₂ (EngineRd en).LvlReads args.val us) :
-    ∀ {l : U32} {lv : Lvl},
-      LvlEval (arenaCell en.t.u.levels) l lv →
-      nbe.Engine.positive_under en l params args = ok true →
-      (lv.under (CEnv.root params.val us)).Positive := by
-  intro l lv hev
-  induction hev with
-  | zero hi =>
-    intro h; rw [nbe.Engine.positive_under] at h
-    simp only [lift, bind_ok] at h
-    obtain ⟨u, hu, h⟩ := bind_eq_ok h
-    have huEq : u = .Zero := by
-      have hsp := arena_index_c2 hu hinv.world.srcLevels.1
-      rw [hi] at hsp; exact (Option.some.inj hsp).symm
-    subst huEq; cases Result.ok_injective h
-  | @param l p hi =>
-    intro h; rw [nbe.Engine.positive_under] at h
-    simp only [lift, bind_ok] at h
-    obtain ⟨u, hu, h⟩ := bind_eq_ok h
-    have huEq : u = .Param p := by
-      have hsp := arena_index_c2 hu hinv.world.srcLevels.1
-      rw [hi] at hsp; exact (Option.some.inj hsp).symm
-    subst huEq
-    obtain ⟨s, hs, h⟩ := bind_eq_ok h
-    cases s with
-    | inr _ => cases Result.ok_injective h
-    | inl b =>
-      have hb : b = true := Result.ok_injective h
-      subst hb
-      exact positive_under_loop_sound hlen hfor (fun _ h0 => absurd h0 (Nat.not_lt_zero _)) hs rfl
-  | succ _ _ _ =>
-    intro _ φ; exact Nat.succ_pos _
-  | @max l a b ua ub hi _ _ iha ihb =>
-    intro h; rw [nbe.Engine.positive_under] at h
-    simp only [lift, bind_ok] at h
-    obtain ⟨u, hu, h⟩ := bind_eq_ok h
-    have huEq : u = .Max a b := by
-      have hsp := arena_index_c2 hu hinv.world.srcLevels.1
-      rw [hi] at hsp; exact (Option.some.inj hsp).symm
-    subst huEq
-    obtain ⟨b1, hb1, h⟩ := bind_eq_ok h
-    cases b1 with
-    | true =>
-      intro φ
-      have := iha hb1 φ
-      exact Nat.lt_of_lt_of_le this (Nat.le_max_left _ _)
-    | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte] at h
-      intro φ
-      have := ihb h φ
-      exact Nat.lt_of_lt_of_le this (Nat.le_max_right _ _)
-  | @imax l a b ua ub hi _ _ _ ihb =>
-    intro h; rw [nbe.Engine.positive_under] at h
-    simp only [lift, bind_ok] at h
-    obtain ⟨u, hu, h⟩ := bind_eq_ok h
-    have huEq : u = .IMax a b := by
-      have hsp := arena_index_c2 hu hinv.world.srcLevels.1
-      rw [hi] at hsp; exact (Option.some.inj hsp).symm
-    subst huEq
-    intro φ
-    have hb := ihb h φ
-    change Lvl.imax (ua.under (CEnv.root params.val us)) (ub.under (CEnv.root params.val us)) φ > 0
-    unfold Lvl.imax
-    have hne : ub.under (CEnv.root params.val us) φ ≠ 0 := Nat.ne_of_gt hb
-    simp only [hne, ↓reduceIte]
-    exact Nat.lt_of_lt_of_le hb (Nat.le_max_right _ _)
-
-theorem positive_instance_sound {W G Δ} {en : nbe.Engine}
-    {l : U32} {params : Slice U32} {ls : nbe.List} {lv : Lvl} {us : List Lvl}
-    (hinv : Inv W G Δ en) (hlt : l.val < arenaLen en.t.u.levels) (hlv : W.level l = some lv)
-    (hls : (EngineRd en).LvlsReads ls us)
-    (h : nbe.Engine.positive_instance en l params ls = ok true) :
-    (lv.under (CEnv.root params.val us)).Positive := by
-  unfold nbe.Engine.positive_instance at h
-  obtain ⟨vw, hvw, h⟩ := bind_eq_ok h
-  obtain ⟨s, hs, h⟩ := bind_eq_ok h
-  obtain ⟨args, hargs, h⟩ := bind_eq_ok h
-  have hfor := view_levels_spec hvw hls hs
-  have hargsVal : args.val = s.val := by
-    have hsp := alloc.slice.Slice.to_vec_spec core.clone.CloneU32 s (fun _ _ => rfl)
-    rw [hargs, WP.spec_ok] at hsp
-    exact congrArg Slice.val hsp.symm
-  by_cases hne : (Slice.len params != alloc.vec.Vec.len args) = true
-  · simp only [hne, ↓reduceIte] at h
-    exact lvl_positive_under (terms_positive_sound hinv hlt hlv h)
-  · simp only [hne, Bool.false_eq_true, ↓reduceIte] at h
-    have hlen : params.val.length = (alloc.vec.Vec.deref args).val.length := by
-      have : params.val.length = args.val.length := by simpa [bne_iff_ne] using hne
-      simpa [alloc.vec.Vec.deref] using this
-    have hfor' : List.Forall₂ (EngineRd en).LvlReads (alloc.vec.Vec.deref args).val us := by
-      simpa [alloc.vec.Vec.deref, hargsVal] using hfor
-    exact positive_under_sound hinv hlen hfor' (hinv.world.srcLevels.2.2 l lv hlt hlv) h
 
 /-! ### 6. `Inv.of_nat_constructor` and `Inv.of_major_function_expected` -/
 

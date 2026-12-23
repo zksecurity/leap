@@ -120,26 +120,26 @@ private theorem axMap_recr {ζ₀ ζ₁ : Sigs} {ℓ₀ k : Nat} (pre : ζ₀ �
         (axMap pre target maj) := rfl
 private theorem axMap_quot {ζ₀ ζ₁ : Sigs} {ℓ₀ k : Nat} (pre : ζ₀ ⟶ ζ₁)
     (target : Fin k → {ℓ : Nat} → (Fin ℓ₀ → Level ℓ) → Expr ζ₁ ℓ 0) {ℓ n : Nat}
-    (η : Head (famAxSigs ζ₀ ℓ₀ k) .quot) (l : Level ℓ) (α r : Expr (famAxSigs ζ₀ ℓ₀ k) ℓ n) :
+    {qr : QuotRule} (η : Head (famAxSigs ζ₀ ℓ₀ k) (.quot qr)) (l : Level ℓ) (α r : Expr (famAxSigs ζ₀ ℓ₀ k) ℓ n) :
     axMap pre target (.quot η l α r) =
       .quot ((unstepFamAxHead (by intro h; cases h) η).1.map pre) l
         (axMap pre target α) (axMap pre target r) := rfl
 private theorem axMap_quotMk {ζ₀ ζ₁ : Sigs} {ℓ₀ k : Nat} (pre : ζ₀ ⟶ ζ₁)
     (target : Fin k → {ℓ : Nat} → (Fin ℓ₀ → Level ℓ) → Expr ζ₁ ℓ 0) {ℓ n : Nat}
-    (η : Head (famAxSigs ζ₀ ℓ₀ k) .quot) (l : Level ℓ) (α r a : Expr (famAxSigs ζ₀ ℓ₀ k) ℓ n) :
+    {qr : QuotRule} (η : Head (famAxSigs ζ₀ ℓ₀ k) (.quot qr)) (l : Level ℓ) (α r a : Expr (famAxSigs ζ₀ ℓ₀ k) ℓ n) :
     axMap pre target (.quotMk η l α r a) =
       .quotMk ((unstepFamAxHead (by intro h; cases h) η).1.map pre) l
         (axMap pre target α) (axMap pre target r) (axMap pre target a) := rfl
 private theorem axMap_quotLift {ζ₀ ζ₁ : Sigs} {ℓ₀ k : Nat} (pre : ζ₀ ⟶ ζ₁)
     (target : Fin k → {ℓ : Nat} → (Fin ℓ₀ → Level ℓ) → Expr ζ₁ ℓ 0) {ℓ n : Nat}
-    (η : Head (famAxSigs ζ₀ ℓ₀ k) .quot) (l₁ l₂ : Level ℓ) (α r β f h a : Expr (famAxSigs ζ₀ ℓ₀ k) ℓ n) :
+    {qr : QuotRule} (η : Head (famAxSigs ζ₀ ℓ₀ k) (.quot qr)) (l₁ l₂ : Level ℓ) (α r β f h a : Expr (famAxSigs ζ₀ ℓ₀ k) ℓ n) :
     axMap pre target (.quotLift η l₁ l₂ α r β f h a) =
       .quotLift ((unstepFamAxHead (by intro h; cases h) η).1.map pre) l₁ l₂
         (axMap pre target α) (axMap pre target r) (axMap pre target β)
         (axMap pre target f) (axMap pre target h) (axMap pre target a) := rfl
 private theorem axMap_quotInd {ζ₀ ζ₁ : Sigs} {ℓ₀ k : Nat} (pre : ζ₀ ⟶ ζ₁)
     (target : Fin k → {ℓ : Nat} → (Fin ℓ₀ → Level ℓ) → Expr ζ₁ ℓ 0) {ℓ n : Nat}
-    (η : Head (famAxSigs ζ₀ ℓ₀ k) .quot) (l : Level ℓ) (α r β f a : Expr (famAxSigs ζ₀ ℓ₀ k) ℓ n) :
+    {qr : QuotRule} (η : Head (famAxSigs ζ₀ ℓ₀ k) (.quot qr)) (l : Level ℓ) (α r β f a : Expr (famAxSigs ζ₀ ℓ₀ k) ℓ n) :
     axMap pre target (.quotInd η l α r β f a) =
       .quotInd ((unstepFamAxHead (by intro h; cases h) η).1.map pre) l
         (axMap pre target α) (axMap pre target r) (axMap pre target β)
@@ -1017,7 +1017,7 @@ private theorem axInst_quotRelType (T : AxInst E₀ A E₁ pre K₁)
   rw [axMap_forallE, axMap_forallE, axMap_sort, axMap_wk]
 
 private theorem axInst_quotCompatType (T : AxInst E₀ A E₁ pre K₁)
-    (η₀ : Head ζ₀ .quot) {ℓ n : Nat} (l₂ : Level ℓ)
+    {qr : QuotRule} (η₀ : Head ζ₀ (.quot qr)) {ℓ n : Nat} (l₂ : Level ℓ)
     (α r β f : Expr (famAxSigs ζ₀ ℓ₀ k) ℓ n) :
     axMap pre.sigs T.term (Quot.compatType ((axEnv E₀ A).get
         (η₀.map (famAxPrefix ζ₀ ℓ₀ k))).eqHead l₂ α r β f) =
@@ -2195,15 +2195,15 @@ theorem axInst_sound (T : AxInst E₀ A E₁ pre K₁)
     exact axInst_sound_auxIota T η a c ls u ps ms mins fds recFds hal ihps ihms ihmins ihf ihr iht ihl ihra
   | @delta n nl Γ η ls l _ _ _ iht ihv =>
     exact axInst_sound_delta T η ls l iht ihv
-  | @quotDF n Γ η l α₁ α₂ r₁ r₂ _ _ _ ihα ihr =>
+  | @quotDF n Γ _ η l α₁ α₂ r₁ r₂ _ _ _ ihα ihr =>
     obtain ⟨η₀, rfl⟩ := unstepFamAxHead (by intro h; cases h) η
     rw [axMap_quot, axMap_quot, axMap_sort, unstepFamAxHead_base]
     exact DefeqR.quotDF ihα (axInst_quotRelType T α₁ ▸ ihr) (T.base η₀ _ trivial)
-  | @quotMkDF n Γ η l α₁ α₂ r₁ r₂ a₁ a₂ _ _ _ _ ihα ihr iha =>
+  | @quotMkDF n Γ _ η l α₁ α₂ r₁ r₂ a₁ a₂ _ _ _ _ ihα ihr iha =>
     obtain ⟨η₀, rfl⟩ := unstepFamAxHead (by intro h; cases h) η
     rw [axMap_quotMk, axMap_quotMk, axMap_quot, unstepFamAxHead_base]
     exact DefeqR.quotMkDF ihα (axInst_quotRelType T α₁ ▸ ihr) iha (T.base η₀ _ trivial)
-  | @quotLiftDF n Γ η l₁ l₂ α₁ α₂ r₁ r₂ β₁ β₂ f₁ f₂ h₁ h₂ a₁ a₂ _ _ _ _ _ _ _
+  | @quotLiftDF n Γ _ η l₁ l₂ α₁ α₂ r₁ r₂ β₁ β₂ f₁ f₂ h₁ h₂ a₁ a₂ _ _ _ _ _ _ _
       ihα ihr ihβ ihf ihh iha =>
     obtain ⟨η₀, rfl⟩ := unstepFamAxHead (by intro h; cases h) η
     rw [axMap_forallE, axMap_wk] at ihf
@@ -2211,7 +2211,7 @@ theorem axInst_sound (T : AxInst E₀ A E₁ pre K₁)
     rw [axMap_quotLift, axMap_quotLift, unstepFamAxHead_base]
     exact DefeqR.quotLiftDF ihα (axInst_quotRelType T α₁ ▸ ihr) ihβ ihf
       (axInst_quotCompatType T η₀ l₂ α₁ r₁ β₁ f₁ ▸ ihh) iha (T.base η₀ _ trivial)
-  | @quotIndDF n Γ η l α₁ α₂ r₁ r₂ β₁ β₂ f₁ f₂ a₁ a₂ _ _ _ _ _ _ _
+  | @quotIndDF n Γ _ η l α₁ α₂ r₁ r₂ β₁ β₂ f₁ f₂ a₁ a₂ _ _ _ _ _ _ _
       ihα ihr ihβ ihf iha ihres =>
     obtain ⟨η₀, rfl⟩ := unstepFamAxHead (by intro h; cases h) η
     have hmot : axMap pre.sigs T.term (Quot.motiveType (η₀.map (famAxPrefix ζ₀ ℓ₀ k)) l α₁ r₁) =
@@ -2228,7 +2228,7 @@ theorem axInst_sound (T : AxInst E₀ A E₁ pre K₁)
     rw [axMap_quotInd, axMap_quotInd, axMap_app, unstepFamAxHead_base]
     exact DefeqR.quotIndDF ihα (axInst_quotRelType T α₁ ▸ ihr) (hmot ▸ ihβ) (hmin ▸ ihf)
       iha ihres (T.base η₀ _ trivial)
-  | @quotIota n Γ η l₁ l₂ α r β f h a _ _ _ _ _ _ _ _ _
+  | @quotIota n Γ _ η l₁ l₂ α r β f h a _ _ _ _ _ _ _ _ _
       ihα ihr ihβ ihf ihh iha ihl ihra =>
     obtain ⟨η₀, rfl⟩ := unstepFamAxHead (by intro h; cases h) η
     rw [axMap_forallE, axMap_wk] at ihf

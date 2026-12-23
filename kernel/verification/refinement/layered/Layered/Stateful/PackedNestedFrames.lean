@@ -41,7 +41,7 @@ private theorem storage_node_nonstr {s : scope_backend.Storage} {node : expr_ast
   cases node with
   | Free var =>
     exact freeVariable_strs call
-  | Bound _ | «Sort» _ | Const _ _ | App _ _ | Lam _ _ | Pi _ _ | Let _ _ _ | Nat _ | Str _ | Proj _ _ _ =>
+  | Bound _ | «Sort» _ | Const _ _ | App _ _ | Lam _ _ | Pi _ _ | Let _ _ _ | Nat _ | Str _ | ByteArray _ | Proj _ _ _ =>
     obtain ⟨i, -, call⟩ := bind_eq_ok call
     obtain ⟨b, -, call⟩ := bind_eq_ok call
     cases b with
@@ -460,7 +460,7 @@ private theorem scopePageBases_trans {a b c : scope_backend.Storage}
     (ab : ScopePageBasesKept a b) (bc : ScopePageBasesKept b c) : ScopePageBasesKept a c :=
   ⟨bc.packed.trans ab.packed, bc.extra.trans ab.extra, bc.levelArgs.trans ab.levelArgs,
     bc.wideMasks.trans ab.wideMasks, bc.nats.trans ab.nats, bc.strs.trans ab.strs,
-    bc.freeBounds.trans ab.freeBounds, bc.packedHints.trans ab.packedHints⟩
+    bc.byteArrays.trans ab.byteArrays, bc.freeBounds.trans ab.freeBounds, bc.packedHints.trans ab.packedHints⟩
 
 private theorem termsAbstractFreeBases {t t' : term.Terms} {e var depth r : U32}
     (run : term.Terms.abstract_free t e var depth = .ok (r, t')) :
@@ -470,7 +470,7 @@ private theorem termsAbstractFreeBases {t t' : term.Terms} {e var depth r : U32}
   obtain ⟨_, _, run⟩ := bind_eq_ok run
   split at run
   · cases Result.ok_injective run
-    exact ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+    exact ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
   · unfold term.scope_adapter.close scope_backend.Storage.close at run
     obtain ⟨⟨idx, t1⟩, node, run⟩ := bind_eq_ok run
     obtain ⟨⟨v, sc⟩, close, run⟩ := bind_eq_ok run
@@ -516,7 +516,7 @@ private abbrev RangeMemo := std.collections.hash.map.HashMap (U32 × U32) U32
   rustc_hash.FxBuildHasher alloc.alloc.Global
 
 private theorem abstractEditRefl (t : term.Terms) : AbstractEdit t t :=
-  ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+  ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
 
 private theorem abstractEditTrans {a b c : term.Terms} (ab : AbstractEdit a b) (bc : AbstractEdit b c) :
     AbstractEdit a c :=
@@ -720,7 +720,8 @@ theorem checkerBindPacked {ck : check.Checker} {vars : Slice U32} {body : U32} {
   have sameU : out.2.en.t.u = ck.en.t.u := (checker_bind_scopeOnly (r := out.1) h).u
   refine ⟨⟨congrArg (·.flat) edit.1.packed, congrArg (·.flat) edit.1.extra,
       congrArg (·.flat) edit.1.levelArgs, congrArg (·.flat) edit.1.wideMasks,
-      congrArg (·.flat) edit.1.nats, congrArg (·.flat) edit.1.strs, congrArg (·.flat) edit.1.freeBounds,
+      congrArg (·.flat) edit.1.nats, congrArg (·.flat) edit.1.strs,
+      congrArg (·.flat) edit.1.byteArrays, congrArg (·.flat) edit.1.freeBounds,
       congrArg (fun u : term.Universes => u.levels.base.flat) sameU,
       congrArg (fun u : term.Universes => u.map.base.flat) sameU⟩, ?_⟩
   intro keep i value read
@@ -788,7 +789,7 @@ theorem nested_bind_packed_frame {nst : inductive.Nested} {s s' : parse.Input}
       value.val < termLen s'.t.scope := by
   obtain ⟨shape, terms, pre, kept, bases, utf8, names, bounded⟩ :=
     nested_bind_storage_frame phys.terms bounds body run
-  have core := phys.of_terms_growth terms (names phys.termNames) pre kept bases.2.2.2.2.2.2.2.2
+  have core := phys.of_terms_growth terms (names phys.termNames) pre kept bases.2.2.2.2.2.2.2.2.2
   have growth := arenasExtend_terms_of_prefix (s := s) phys.terms terms pre
   have frame := BlockPackedFrame.of_terms_growth (s := s) phys.terms terms pre kept bases utf8
   rw [← shape] at core growth frame
@@ -814,7 +815,7 @@ theorem terms_subst_storage_frame {t t' : term.Terms} {body arg value : U32}
   obtain ⟨_, bodyRead⟩ := phys.store.terms.decodes body bodyIn
   obtain ⟨_, argRead⟩ := phys.store.terms.decodes arg argIn
   obtain ⟨shape, store, grow, decoded⟩ := terms_subst_ok phys.store bodyRead argRead call
-  obtain ⟨nodes, extra, levels, masks, nats, strs, bounds, sameU⟩ := terms_subst_many_bases many
+  obtain ⟨nodes, extra, levels, masks, nats, strs, bytes, bounds, sameU⟩ := terms_subst_many_bases many
   have post : TermsPhysOK t' := ⟨store, sameU.symm ▸ phys.levels, phys.inst.scope_grow shape grow⟩
   have a := phys.store.terms.store
   have b := store.terms.store
@@ -824,10 +825,11 @@ theorem terms_subst_storage_frame {t t' : term.Terms} {body arg value : U32}
       arenaVals_prefix_of_extends a.level_args b.level_args grow.level_args,
       arenaVals_prefix_of_extends a.wide_masks b.wide_masks grow.wide_masks,
       arenaVals_prefix_of_extends a.nats b.nats grow.nats,
-      arenaVals_prefix_of_extends a.strs b.strs grow.strs, by rw [sameU]⟩
+      arenaVals_prefix_of_extends a.strs b.strs grow.strs,
+      arenaVals_prefix_of_extends a.byte_arrays b.byte_arrays grow.byte_arrays, by rw [sameU]⟩
   have bases : Layered.Session.TermsFlatBasesKept t t' :=
     ⟨congrArg (·.flat) nodes, congrArg (·.flat) extra, congrArg (·.flat) levels,
-      congrArg (·.flat) masks, congrArg (·.flat) nats, congrArg (·.flat) strs,
+      congrArg (·.flat) masks, congrArg (·.flat) nats, congrArg (·.flat) strs, congrArg (·.flat) bytes,
       congrArg (·.flat) bounds, congrArg (fun u : term.Universes => u.levels.base.flat) sameU,
       congrArg (fun u : term.Universes => u.map.base.flat) sameU⟩
   obtain ⟨_, read⟩ := rawTermDenotes_cell decoded
@@ -847,7 +849,7 @@ private theorem termsSubstOneCore {s : parse.Input} {t' : term.Terms} {body arg 
   obtain ⟨terms, pre, kept, bases, utf8, names, bound⟩ :=
     terms_subst_storage_frame core.terms bodyIn argIn call
   exact ⟨arenasExtend_terms_of_prefix core.terms terms pre,
-    core.of_terms_growth terms (names core.termNames) pre kept bases.2.2.2.2.2.2.2.2,
+    core.of_terms_growth terms (names core.termNames) pre kept bases.2.2.2.2.2.2.2.2.2,
     BlockPackedFrame.of_terms_growth (s := s) core.terms terms pre kept bases utf8, bound⟩
 
 private abbrev InstantiateParamsOut :=
@@ -927,7 +929,7 @@ private theorem terms_level_store_core {s : parse.Input} {t' : term.Terms}
   · exact ⟨congrArg (·.packed.base.flat) scope, congrArg (·.extra.base.flat) scope,
       congrArg (·.level_args.base.flat) scope, congrArg (·.wide_masks.base.flat) scope,
       congrArg (·.nats.base.flat) scope, congrArg (·.strs.base.flat) scope,
-      congrArg (·.free_bounds.base.flat) scope, levelBases.1, levelBases.2⟩
+      congrArg (·.byte_arrays.base.flat) scope, congrArg (·.free_bounds.base.flat) scope, levelBases.1, levelBases.2⟩
   · intro utf8
     change ∀ i value, arenaCell t'.scope.strs i = some value → _
     rw [scope]
@@ -1774,7 +1776,7 @@ private theorem exactTermBasesOfGrowth {before after : term.Terms}
   ⟨congrArg (·.flat) growth.scope.packed.base, congrArg (·.flat) growth.scope.extra.base,
     congrArg (·.flat) growth.scope.level_args.base, congrArg (·.flat) growth.scope.wide_masks.base,
     congrArg (·.flat) growth.scope.nats.base, congrArg (·.flat) growth.scope.strs.base,
-    congrArg (·.base.flat) growth.scope.freeBounds, congrArg (·.flat) growth.levels.base, levelMap⟩
+    congrArg (·.flat) growth.scope.byte_arrays.base, congrArg (·.base.flat) growth.scope.freeBounds, congrArg (·.flat) growth.levels.base, levelMap⟩
 
 private theorem termLevelExactMap {t t' : term.Terms} {node : level_ast.Univ} {l : U32}
     (call : term.Terms.level t node = .ok (l, t')) :
@@ -1797,9 +1799,9 @@ theorem checkerPackedBases : CheckerTermFrame Layered.Session.TermsFlatBasesKept
     exactTermBasesOfGrowth (terms_instantiate_levels_growth run) (instantiate_levels_mapKeep run)
   substMany := by
     intro _ _ _ _ _ run
-    obtain ⟨packed, extra, args, masks, nats, strs, bounds, u⟩ := terms_subst_many_bases run
+    obtain ⟨packed, extra, args, masks, nats, strs, bytes, bounds, u⟩ := terms_subst_many_bases run
     exact ⟨congrArg (·.flat) packed, congrArg (·.flat) extra, congrArg (·.flat) args,
-      congrArg (·.flat) masks, congrArg (·.flat) nats, congrArg (·.flat) strs,
+      congrArg (·.flat) masks, congrArg (·.flat) nats, congrArg (·.flat) strs, congrArg (·.flat) bytes,
       congrArg (·.flat) bounds, congrArg (fun u : term.Universes => u.levels.base.flat) u, congrArg (fun u : term.Universes => u.map.base.flat) u⟩
 
 /-- Checker term writes preserve UTF-8 validity of all string cells. -/
@@ -1842,8 +1844,8 @@ private theorem checkerBindUtf8 : CheckerBindFrame (fun a b => StrsUtf8 a → St
 returned verdict. -/
 theorem recursorDeclarationsPackedBacking {ck : check.Checker} {inds : Slice inductive.Ind}
     {ctors : Slice inductive.Ctor} {shapes : Slice (alloc.vec.Vec (Option (U32 × Usize)))}
-    {recnames recps levels : Slice U32} {flag : Bool} {elim : U32} {out}
-    (call : inductive.recursor_declarations ck inds ctors shapes recnames recps levels flag elim = .ok out) :
+    {recnames recps levels : Slice U32} {kFlag hasLargeElim : Bool} {elim : U32} {out}
+    (call : inductive.recursor_declarations ck inds ctors shapes recnames recps levels kFlag hasLargeElim elim = .ok out) :
     Layered.Session.TermsFlatBasesKept ck.en.t out.2.en.t ∧ (StrsUtf8 ck.en.t → StrsUtf8 out.2.en.t) :=
   ⟨recursorDeclarationsFrame checkerPackedBases checkerBindPackedBases call,
     recursorDeclarationsFrame checkerUtf8Frame checkerBindUtf8 call⟩
@@ -1881,8 +1883,8 @@ theorem checkFormersAndDomainsPackedBacking {ck : check.Checker} {inds : Slice i
 /-- Checking constructors in either field mode preserves the packed bases and
 the validity of string cells on both verdicts. -/
 theorem checkCtorsPackedBacking {ck : check.Checker} {ctors : Slice inductive.Ctor} {inds : Slice inductive.Ind}
-    {params levels names : Slice U32} {res : U32} {fields : inductive.Fields} {out}
-    (call : inductive.check_ctors ck ctors inds params levels res names fields = .ok out) :
+    {params levels : Slice U32} {res : U32} {isImp : Bool} {fields : inductive.Fields} {out}
+    (call : inductive.check_ctors ck ctors inds params levels res isImp fields = .ok out) :
     Layered.Session.TermsFlatBasesKept ck.en.t out.2.en.t ∧ (StrsUtf8 ck.en.t → StrsUtf8 out.2.en.t) :=
   ⟨(checkCtorsFrame checkerPackedBases checkerBindPackedBases call).1,
     (checkCtorsFrame checkerUtf8Frame checkerBindUtf8 call).1⟩

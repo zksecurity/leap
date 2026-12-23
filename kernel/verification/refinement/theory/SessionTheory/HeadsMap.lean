@@ -256,7 +256,7 @@ theorem recrHeadSpecWithPerm_map {ζ₁ ζ₂ : Sigs} {E₁ : Env ζ₁} {E₂ :
     rfl
 
 theorem quotHeadSpec_map {ζ₁ ζ₂ : Sigs} {E₁ : Env ζ₁} {E₂ : Env ζ₂}
-    (pre : E₁.as ⟶ E₂.as) (η : Head ζ₁ .quot) (kind : KQuotKind) {ℓ : Nat}
+    (pre : E₁.as ⟶ E₂.as) {qr : QuotRule} (η : Head ζ₁ (.quot qr)) (kind : KQuotKind) {ℓ : Nat}
     (ls : List (Level ℓ)) {H : HeadSpec ζ₁ ℓ}
     (hH : quotHeadSpec E₁ η kind ls = some H) :
     quotHeadSpec E₂ (η.map pre.sigs) kind ls = some (H.map pre.sigs) := by
@@ -461,9 +461,6 @@ theorem roleCoord_map_step_inj {ζ : Sigs} {sig : Sig} {rc₁ rc₂ : RoleCoord 
   · obtain ⟨rfl, h1, h2⟩ := h; cases h1; cases h2; rfl
   · obtain ⟨rfl, h1, h2, h3⟩ := h; cases h1; cases h2; cases h3; rfl
   · obtain ⟨rfl, h1, h2⟩ := h; cases h1; cases h2; rfl
-  · cases h; rfl
-  · cases h; rfl
-  · cases h; rfl
-  · cases h; rfl
+  all_goals obtain ⟨rfl, hη⟩ := h; cases eq_of_heq hη; rfl
 
 end Layered.Check

@@ -99,15 +99,15 @@ namespace Expr
         (max (Finset.univ.sup fun i => (ms i).headRank)
           (max (Finset.univ.sup fun s => Finset.univ.sup fun c => (mins s c).headRank)
             (max (Finset.univ.sup fun i => (is i).headRank) maj.headRank)))) := rfl
-@[simp] theorem headRank_quot (η : Head ζ .quot) (l : Level ℓ) (α r : Expr ζ ℓ n) :
+@[simp] theorem headRank_quot {qr : QuotRule} (η : Head ζ (.quot qr)) (l : Level ℓ) (α r : Expr ζ ℓ n) :
     (Expr.quot η l α r).headRank = max η.rank (max α.headRank r.headRank) := rfl
-@[simp] theorem headRank_quotMk (η : Head ζ .quot) (l : Level ℓ) (α r a : Expr ζ ℓ n) :
+@[simp] theorem headRank_quotMk {qr : QuotRule} (η : Head ζ (.quot qr)) (l : Level ℓ) (α r a : Expr ζ ℓ n) :
     (Expr.quotMk η l α r a).headRank = max η.rank (max α.headRank (max r.headRank a.headRank)) := rfl
-@[simp] theorem headRank_quotLift (η : Head ζ .quot) (l₁ l₂ : Level ℓ) (α r β f h a : Expr ζ ℓ n) :
+@[simp] theorem headRank_quotLift {qr : QuotRule} (η : Head ζ (.quot qr)) (l₁ l₂ : Level ℓ) (α r β f h a : Expr ζ ℓ n) :
     (Expr.quotLift η l₁ l₂ α r β f h a).headRank =
       max η.rank (max α.headRank (max r.headRank (max β.headRank
         (max f.headRank (max h.headRank a.headRank))))) := rfl
-@[simp] theorem headRank_quotInd (η : Head ζ .quot) (l : Level ℓ) (α r β f a : Expr ζ ℓ n) :
+@[simp] theorem headRank_quotInd {qr : QuotRule} (η : Head ζ (.quot qr)) (l : Level ℓ) (α r β f a : Expr ζ ℓ n) :
     (Expr.quotInd η l α r β f a).headRank =
       max η.rank (max α.headRank (max r.headRank (max β.headRank (max f.headRank a.headRank)))) := rfl
 @[simp] theorem headRank_app (f e : Expr ζ ℓ n) :
@@ -476,15 +476,15 @@ def sizeWith {n : Nat} (w : Var n → Nat) : Expr ζ ℓ n → Nat
       (Finset.univ.sum fun i => (ps i).sizeWith w) + (Finset.univ.sum fun i => (ms i).sizeWith w) +
         (Finset.univ.sum fun s => Finset.univ.sum fun c => (mins s c).sizeWith w) +
         (Finset.univ.sum fun i => (is i).sizeWith w) + maj.sizeWith w + 1 := rfl
-@[simp] theorem sizeWith_quot (w : Var n → Nat) (η : Head ζ .quot) (l : Level ℓ) (α r : Expr ζ ℓ n) :
+@[simp] theorem sizeWith_quot (w : Var n → Nat) {qr : QuotRule} (η : Head ζ (.quot qr)) (l : Level ℓ) (α r : Expr ζ ℓ n) :
     (Expr.quot η l α r).sizeWith w = α.sizeWith w + r.sizeWith w + 1 := rfl
-@[simp] theorem sizeWith_quotMk (w : Var n → Nat) (η : Head ζ .quot) (l : Level ℓ) (α r a : Expr ζ ℓ n) :
+@[simp] theorem sizeWith_quotMk (w : Var n → Nat) {qr : QuotRule} (η : Head ζ (.quot qr)) (l : Level ℓ) (α r a : Expr ζ ℓ n) :
     (Expr.quotMk η l α r a).sizeWith w = α.sizeWith w + r.sizeWith w + a.sizeWith w + 1 := rfl
-@[simp] theorem sizeWith_quotLift (w : Var n → Nat) (η : Head ζ .quot) (l₁ l₂ : Level ℓ)
+@[simp] theorem sizeWith_quotLift (w : Var n → Nat) {qr : QuotRule} (η : Head ζ (.quot qr)) (l₁ l₂ : Level ℓ)
     (α r β f h a : Expr ζ ℓ n) :
     (Expr.quotLift η l₁ l₂ α r β f h a).sizeWith w =
       α.sizeWith w + r.sizeWith w + β.sizeWith w + f.sizeWith w + h.sizeWith w + a.sizeWith w + 1 := rfl
-@[simp] theorem sizeWith_quotInd (w : Var n → Nat) (η : Head ζ .quot) (l : Level ℓ)
+@[simp] theorem sizeWith_quotInd (w : Var n → Nat) {qr : QuotRule} (η : Head ζ (.quot qr)) (l : Level ℓ)
     (α r β f a : Expr ζ ℓ n) :
     (Expr.quotInd η l α r β f a).sizeWith w =
       α.sizeWith w + r.sizeWith w + β.sizeWith w + f.sizeWith w + a.sizeWith w + 1 := rfl

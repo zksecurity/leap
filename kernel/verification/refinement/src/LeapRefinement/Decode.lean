@@ -35,6 +35,8 @@ noncomputable instance : ArenaRecord U32 := ⟨Kernel.U32.Insts.Leap_kernelStora
 noncomputable instance : ArenaRecord U64 := ⟨Kernel.U64.Insts.Leap_kernelStoragePageRecord⟩
 noncomputable instance : ArenaRecord (alloc.sync.Arc num_bigint.biguint.BigUint) := ⟨Kernel.alloc.sync.ArcBigUint.Insts.Leap_kernelStoragePageRecord⟩
 noncomputable instance : ArenaRecord (alloc.sync.Arc String) := ⟨Kernel.alloc.sync.ArcString.Insts.Leap_kernelStoragePageRecord⟩
+noncomputable instance : ArenaRecord (alloc.sync.Arc (alloc.vec.Vec U8)) :=
+  ⟨Kernel.alloc.sync.ArcVecU8.Insts.Leap_kernelStoragePageRecord⟩
 noncomputable instance : ArenaRecord (alloc.sync.Arc Str) := ⟨Kernel.alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord⟩
 noncomputable instance : ArenaRecord Kernel.level_ast.Univ := ⟨Kernel.level_ast.Univ.Insts.Leap_kernelStoragePageRecord⟩
 noncomputable instance : ArenaRecord Kernel.env.NameKey := ⟨Kernel.env.NameKey.Insts.Leap_kernelStoragePageRecord⟩
@@ -128,6 +130,9 @@ noncomputable def termCell (sc : Kernel.scope_backend.Storage) (i : Nat) : Optio
   | .Str => do
     let str ← arenaCell sc.strs p.a.val
     some (.Str str)
+  | .ByteArray => do
+    let bs ← arenaCell sc.byte_arrays p.a.val
+    some (.ByteArray bs)
 
 /-- Exact lossless UTF-8 decoding of an Aeneas `Str` (`Slice U8`): returns `none` on invalid
 UTF-8 byte sequences rather than lossily substituting U+FFFD. -/

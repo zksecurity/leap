@@ -59,6 +59,7 @@ def HandleInterp.readNode (m : HandleInterp) : Kernel.expr_ast.Node → Option T
   | .Proj owner idx s => do pure (.proj (← m.name owner) idx.val (← m.term s))
   | .Nat k => some (.natLit k.val)
   | .Str s => some (.strLit s)
+  | .ByteArray bs => some (.byteArrayLit (bs.val.map fun b => UInt8.ofNat b.val))
 
 /-- Decode a raw `Kernel.env.NameKey` in meaning `m`. -/
 def HandleInterp.readNameKey (m : HandleInterp) : Kernel.env.NameKey → Option Name
@@ -134,7 +135,11 @@ def HandleInterp.readCtorDecl (m : HandleInterp) (c : Kernel.declaration.Constru
 def HandleInterp.readIndDecl (m : HandleInterp) (ind : Kernel.declaration.Inductive) : Option IndDecl := do
   let sig ← m.readSig ind.signature
   let ctors ← ind.constructors.val.mapM m.readCtorDecl
-  pure { sig, indices := ind.indices.val, ctors, unsafeFlag := ind.unsafe_ }
+  pure {
+    sig, indices := ind.indices.val, ctors, unsafeFlag := ind.unsafe_,
+    isImpredicative := ind.is_impredicative, isK := ind.is_k,
+    hasProjections := ind.has_projections, hasEta := ind.has_eta,
+    hasLargeElim := ind.has_large_elim }
 
 /-- Decodes one member of a raw mutual definition block using handle interpretation `m`. -/
 def HandleInterp.readMutualDef (m : HandleInterp) (md : Kernel.declaration.MutualDefinition) :
@@ -178,9 +183,9 @@ def HandleInterp.readKind (m : HandleInterp) : Kernel.env.Kind → Option Kind
   | .Axiom => some .axiom
   | .Definition v h => do pure (.definition (← m.term v) (HandleInterp.readHints h))
   | .Opaque => some .opaque
-  | .Inductive np ni ctors rec refl nst all res idx => do
-      pure (.former np.val ni.val (← ctors.val.mapM m.name) rec refl nst.val
-        (← all.val.mapM m.name) (← m.level res) (← m.level idx))
+  | .Inductive np ni ctors rec nst all res idx imp isK hasProj hasEta large => do
+      pure (.former np.val ni.val (← ctors.val.mapM m.name) rec nst.val
+        (← all.val.mapM m.name) (← m.level res) (← m.level idx) imp isK hasProj hasEta large)
   | .Constructor ind np nf => do pure (.ctor (← m.name ind) np.val nf.val)
   | .Recursor np ni nMot nMin rules kFlag ind => do
       pure (.recursor np.val ni.val nMot.val nMin.val (← rules.val.mapM m.readRule) kFlag

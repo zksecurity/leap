@@ -47,12 +47,19 @@ theorem targetIndex_recovery {ℓ n : Nat} (h : ctor.recoveryIndex f = some i)
 
 theorem recoveryIndex_exists {u : Level ι.nlevels} (h : ctor.Eligible u)
     {ℓ : Nat} (ls : Fin ι.nlevels → Level ℓ) (f : Fin csig.nfields)
-    (hf : Level.rel (ctor.ordinary f).level{ls} = true) :
+    (herased : u{ls} = .zero) (hf : Level.rel (ctor.ordinary f).level{ls} = true) :
     ∃ i, ctor.recoveryIndex f = some i := by
   have he := h.ordinary f
   have hex : ∃ i, (ctor.targetIndices i).isVar = some (ι.nparams + f.val) := by
     rcases he with hz | he
-    · simp [hz] at hf
+    · have hzero : (ctor.ordinary f).level{ls} = .zero := by
+        apply Level.ext
+        intro ν
+        apply Nat.eq_zero_of_le_zero
+        have hle : (ctor.ordinary f).level{ls}.eval ν ≤ u{ls}.eval ν := by
+          simpa only [Level.eval_inst] using hz (Level.eval ν ∘ ls)
+        simpa [herased] using hle
+      simp [hzero] at hf
     · exact he
   cases hi : ctor.recoveryIndex f with
   | none => exact (ctor.recoveryIndex_ne_none f hex hi).elim

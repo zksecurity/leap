@@ -1,4 +1,5 @@
 include!("modules.rs");
+mod prefetch;
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
@@ -33,7 +34,16 @@ fn main() {
                 .ok()
                 .filter(|m| m.is_file())
                 .map(|m| m.len());
-            let (r, count) = input.read_and_check(std::io::stdin(), size);
+            let (r, count) = std::thread::scope(|scope| {
+                let (source, producer) = prefetch::channel();
+                let reader = std::thread::Builder::new()
+                    .name("read".into())
+                    .spawn_scoped(scope, move || producer.run(std::io::stdin()))
+                    .expect("cannot create input reader");
+                let result = input.read_and_check(source, size);
+                reader.join().expect("input reader panicked");
+                result
+            });
             let status = verified_driver::status(r.as_ref().err());
             match r {
                 Ok(()) => {

@@ -261,6 +261,14 @@ theorem termCell_of_unpack (w64 : System.Platform.numBits = 64) {sc : scope_back
     have hx := arenaCell_of_index (a := sc.strs) ha
     rw [cast_usize_val] at hx
     simp [hx]
+  case ByteArray =>
+    simp only [lift, bind_ok] at h
+    obtain ⟨a, ha, h⟩ := bind_eq_ok h
+    simp only [alloc.sync.Arc.clone] at h
+    cases Result.ok_injective h
+    have hx := arenaCell_of_index (a := sc.byte_arrays) ha
+    rw [cast_usize_val] at hx
+    simp [hx]
 
 end Leap.EndStatement
 

@@ -12,7 +12,7 @@ namespace Layered.Nbe.Physical.Region
 
 variable {W : World} {Δ : Ctx} {old start en out : nbe.Engine} {G H : Ghost}
   {frame : nbe.region.RegionFrame} {xs : List Source} {vs es ss : alloc.vec.Vec U32}
-  {ns : alloc.vec.Vec Payload} {iter rest : Cursor} {v w : U32}
+  {ns : alloc.vec.Vec Payload} {bs : alloc.vec.Vec BytePayload} {iter rest : Cursor} {v w : U32}
   {e f : nbe.EnvId} {pi : Bool} {d b : U32} {ref : nbe.region.EnvRef}
 
 def readEnv (es : alloc.vec.Vec nbe.EnvId) (r : nbe.region.EnvRef) : Result nbe.EnvId :=
@@ -45,7 +45,7 @@ theorem install_lamType {vr}
     (state : CursorOK W Δ old start G xs en H vs es ss)
     (slot : (EngineRd old).slotVal v = some (.LamType d e b))
     (dom : Planned frame.vals_mark (ValueAt xs) d vr) (env : PlannedEnv frame.envs_mark xs e ref)
-    (call : installValue en ns vs es iter (.LamType vr ref b) = ok (out, rest, w)) :
+    (call : installValue en ns bs vs es iter (.LamType vr ref b) = ok (out, rest, w)) :
     ValResult W Δ old en G H v iter out rest w := by
   unfold installValue at call
   obtain ⟨_, rd, call⟩ := bind_eq_ok call
@@ -129,7 +129,7 @@ theorem install_binder
     (ge : ¬ UScalar.cast .Usize v < frame.vals_mark)
     (slot : (EngineRd old).slotVal v = some (if pi then .Pi d e b else .Lam d e b))
     (planned : PlannedEnv frame.envs_mark xs e ref)
-    (call : installValue en ns vs es iter (if pi then .Pi d ref b else .Lam d ref b) =
+    (call : installValue en ns bs vs es iter (if pi then .Pi d ref b else .Lam d ref b) =
       ok (out, rest, w)) :
     ValResult W Δ old en G H v iter out rest w := by
   have entry := snap.binders v pi d e b ge slot

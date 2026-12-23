@@ -84,6 +84,9 @@ inductive DenotesTerm (s : parse.Input) : U32 → Term → Prop where
       termCell s.t.scope e.val = some (.Nat n) → DenotesTerm s e (.natLit n.val)
   | strLit {e str} :
       termCell s.t.scope e.val = some (.Str str) → DenotesTerm s e (.strLit str)
+  | byteArrayLit {e bs} :
+      termCell s.t.scope e.val = some (.ByteArray bs) →
+      DenotesTerm s e (.byteArrayLit (bs.val.map fun b => UInt8.ofNat b.val))
 
 def hintsOfRaw : env.Hints → Hints
   | .Opaque => .opaque
@@ -108,13 +111,14 @@ def DenotesKind (s : parse.Input) : env.Kind → Kind → Prop
   | .Axiom, .axiom => True
   | .Definition vh h, .definition v h' => DenotesTerm s vh v ∧ hintsOfRaw h = h'
   | .Opaque, .opaque => True
-  | .Inductive np ni ctors rec refl nst all res idx,
-    .former np' ni' ctors' rec' refl' nst' all' res' idx' =>
+  | .Inductive np ni ctors rec nst all res idx imp isK hasProj hasEta large,
+    .former np' ni' ctors' rec' nst' all' res' idx' imp' isK' hasProj' hasEta' large' =>
       np.val = np' ∧ ni.val = ni' ∧
       List.Forall₂ (DenotesName s) ctors.val ctors' ∧
-      rec = rec' ∧ refl = refl' ∧ nst.val = nst' ∧
+      rec = rec' ∧ nst.val = nst' ∧
       List.Forall₂ (DenotesName s) all.val all' ∧
-      DenotesLevel s res res' ∧ DenotesLevel s idx idx'
+      DenotesLevel s res res' ∧ DenotesLevel s idx idx' ∧
+      imp = imp' ∧ isK = isK' ∧ hasProj = hasProj' ∧ hasEta = hasEta' ∧ large = large'
   | .Constructor ind np nf, .ctor ind' np' nf' =>
       DenotesName s ind ind' ∧ np.val = np' ∧ nf.val = nf'
   | .Recursor np ni nm nmin rules kf ind, .recursor np' ni' nm' nmin' rules' kf' ind' =>
@@ -162,9 +166,9 @@ def DeclIdentityOK (s : parse.Input) (es : List Entry) (rows : U32 → Option en
   ∀ h d, rows h = some d →
     match d.identity with
     | none => True
-    | some (.Inductive params indices ctors all _ _ _ unsafe_) =>
-        ∃ rec refl nst res idx,
-          d.kind = .Inductive params indices ctors rec refl nst all res idx ∧
+    | some (.Inductive params indices ctors all _ _ unsafe_ imp isK hasProj hasEta large) =>
+        ∃ rec nst res idx,
+          d.kind = .Inductive params indices ctors rec nst all res idx imp isK hasProj hasEta large ∧
           d.unsafe_ = unsafe_
     | some (.Constructor induct params fields unsafe_) =>
         d.kind = .Constructor induct params fields ∧ d.unsafe_ = unsafe_
@@ -247,6 +251,8 @@ structure RepRows (s : parse.Input) (k : K) (g : RepGhost) : Prop where
   safeBlockRefs : SafeBlockRefs s g.rows
   strLitSafe : ∀ r ∈ logical k.entries, Model.RowHasStrTree r →
     ∀ nm ∈ Model.strLitNames, nm ∈ (logical k.entries).map (·.name)
+  byteArrayLitSafe : ∀ r ∈ logical k.entries, Model.RowHasByteArrayTree r →
+    ∀ nm ∈ Model.byteArrayLitNames, nm ∈ (logical k.entries).map (·.name)
 
 /-- `g.marks` and `k.marks` have the same length, each saved cut is bounded by `k.entries.length`,
 cuts are non-increasing (`k.marks.Pairwise (· ≥ ·)`), the `i`-th saved checkpoint carries `RepRows`
@@ -313,7 +319,9 @@ structure RepJobsModel (s : parse.Input) (k : K) (g : RepGhost) : Prop where
       (((∃ r ∈ C, Model.RowHasNatTree r) ∨ Model.DeclHasNatTree e.decl) →
         ∀ sp ∈ Model.natLitNames, Ready sp) ∧
       (((∃ r ∈ C, Model.RowHasStrTree r) ∨ Model.DeclHasStrTree e.decl) →
-        ∀ sp ∈ Model.strLitNames, Ready sp)
+        ∀ sp ∈ Model.strLitNames, Ready sp) ∧
+      (((∃ r ∈ C, Model.RowHasByteArrayTree r) ∨ Model.DeclHasByteArrayTree e.decl) →
+        ∀ sp ∈ Model.byteArrayLitNames, Ready sp)
 
 /-! ### Core denotation and model-coupling lemmas -/
 
@@ -495,6 +503,10 @@ theorem DenotesTerm.functional {s : parse.Input} {e : U32} {t₁ t₂ : Term}
     cases h₂ with
     | strLit hc' => rw [hc] at hc'; cases hc'; rfl
     | _ => simp_all
+  | byteArrayLit hc =>
+    cases h₂ with
+    | byteArrayLit hc' => rw [hc] at hc'; cases hc'; rfl
+    | _ => simp_all
 
 /-- Injectivity of `DenotesName` under `NameKeysOK s.env`.
 Proof idea: structural induction on `nm`, using `NameTablesOK` (`name_intern` inverse of
@@ -579,6 +591,7 @@ theorem DenotesTerm.mono {s₀ s : parse.Input} (hext : ArenasExtend s₀ s)
   | proj he hn _ iha => exact .proj (hc _ _ he) (DenotesName.mono hext hn) iha
   | natLit he => exact .natLit (hc _ _ he)
   | strLit he => exact .strLit (hc _ _ he)
+  | byteArrayLit he => exact .byteArrayLit (hc _ _ he)
 
 /-- Proof idea: apply `DenotesName.mono` and `DenotesTerm.mono`. -/
 theorem DenotesSig.mono {s₀ s : parse.Input} (hext : ArenasExtend s₀ s)
@@ -597,10 +610,10 @@ theorem DenotesKind.mono {s₀ s : parse.Input} (hext : ArenasExtend s₀ s)
     | exact h
     | exact ⟨DenotesTerm.mono hext h.1, h.2⟩
     | exact ⟨DenotesName.mono hext h.1, h.2⟩
-    | (obtain ⟨a, b, c, d, e, f, g, hr, hi⟩ := h
-       exact ⟨a, b, c.imp fun _ _ x => DenotesName.mono hext x, d, e, f,
+    | (obtain ⟨a, b, c, d, f, g, hr, hi, hfl⟩ := h
+       exact ⟨a, b, c.imp fun _ _ x => DenotesName.mono hext x, d, f,
          g.imp fun _ _ x => DenotesName.mono hext x, DenotesLevel.mono hext hr,
-         DenotesLevel.mono hext hi⟩)
+         DenotesLevel.mono hext hi, hfl⟩)
     | (obtain ⟨a, b, c, d, hr, e, hn⟩ := h
        exact ⟨a, b, c, d, hr.imp fun _ _ x => DenotesRule.mono hext x, e,
          DenotesName.mono hext hn⟩)
@@ -622,47 +635,48 @@ theorem MentionsName.iff_of_denotes_mono {s₀ s : parse.Input} (hext : ArenasEx
   constructor
   · intro hm
     induction hden generalizing m with
-    | sort he _ => have he' := hc _ _ he; cases hm <;> simp_all
-    | bound he => have he' := hc _ _ he; cases hm <;> simp_all
-    | free he => have he' := hc _ _ he; cases hm <;> simp_all
-    | natLit he => have he' := hc _ _ he; cases hm <;> simp_all
-    | strLit he => have he' := hc _ _ he; cases hm <;> simp_all
+    | sort he _ => have he' := hc _ _ he; cases hm <;> simp [he'] at *
+    | bound he => have he' := hc _ _ he; cases hm <;> simp [he'] at *
+    | free he => have he' := hc _ _ he; cases hm <;> simp [he'] at *
+    | natLit he => have he' := hc _ _ he; cases hm <;> simp [he'] at *
+    | strLit he => have he' := hc _ _ he; cases hm <;> simp [he'] at *
+    | byteArrayLit he => have he' := hc _ _ he; cases hm <;> simp [he'] at *
     | const he _ _ =>
       have he' := hc _ _ he
       cases hm with
       | const hc' => rw [he'] at hc'; cases hc'; exact .const he
-      | _ => simp_all
+      | _ => simp [he'] at *
     | app he _ _ ihf iha =>
       have he' := hc _ _ he
       cases hm with
       | appL hc' h' => rw [he'] at hc'; cases hc'; exact .appL he (ihf h')
       | appR hc' h' => rw [he'] at hc'; cases hc'; exact .appR he (iha h')
-      | _ => simp_all
+      | _ => simp [he'] at *
     | lam he _ _ iht ihb =>
       have he' := hc _ _ he
       cases hm with
       | lamT hc' h' => rw [he'] at hc'; cases hc'; exact .lamT he (iht h')
       | lamB hc' h' => rw [he'] at hc'; cases hc'; exact .lamB he (ihb h')
-      | _ => simp_all
+      | _ => simp [he'] at *
     | pi he _ _ iht ihb =>
       have he' := hc _ _ he
       cases hm with
       | piT hc' h' => rw [he'] at hc'; cases hc'; exact .piT he (iht h')
       | piB hc' h' => rw [he'] at hc'; cases hc'; exact .piB he (ihb h')
-      | _ => simp_all
+      | _ => simp [he'] at *
     | letE he _ _ _ iht ihv ihb =>
       have he' := hc _ _ he
       cases hm with
       | letT hc' h' => rw [he'] at hc'; cases hc'; exact .letT he (iht h')
       | letV hc' h' => rw [he'] at hc'; cases hc'; exact .letV he (ihv h')
       | letB hc' h' => rw [he'] at hc'; cases hc'; exact .letB he (ihb h')
-      | _ => simp_all
+      | _ => simp [he'] at *
     | proj he _ _ iha =>
       have he' := hc _ _ he
       cases hm with
       | projOwner hc' => rw [he'] at hc'; cases hc'; exact .projOwner he
       | projArg hc' h' => rw [he'] at hc'; cases hc'; exact .projArg he (iha h')
-      | _ => simp_all
+      | _ => simp [he'] at *
   · intro hm
     clear hden
     induction hm with
@@ -714,7 +728,7 @@ theorem RepRows.of_arenasExtend {s₀ s : parse.Input} {k : K} {g : RepGhost}
     (hext : ArenasExtend s₀ s) (hEnv : EnvRows s.env g.rows) (h : RepRows s₀ k g) :
     RepRows s k g := by
   refine ⟨hEnv, ?_, ?_, h.identityOK.of_arenasExtend hext,
-    h.safeBlockRefs.of_arenasExtend hext ?_, h.strLitSafe⟩
+    h.safeBlockRefs.of_arenasExtend hext ?_, h.strLitSafe, h.byteArrayLitSafe⟩
   · intro r hr
     obtain ⟨n, raw, hn, hd⟩ := h.complete r hr
     exact ⟨n, raw, hn, DenotesRow.mono hext hd⟩
@@ -736,7 +750,8 @@ theorem RepRows.of_flushed {s : parse.Input} {k : K} {g : RepGhost}
     fun e he => ⟨{ e with checked := true }, List.mem_map_of_mem he, rfl⟩
   have hlog : logical k.flushed.entries = logical k.entries := by
     simp only [logical, K.flushed, List.flatMap_map]
-  refine ⟨h.envRows, hall ▸ h.complete, hall ▸ h.sound, ?_, h.safeBlockRefs, hlog ▸ h.strLitSafe⟩
+  refine ⟨h.envRows, hall ▸ h.complete, hall ▸ h.sound, ?_, h.safeBlockRefs, hlog ▸ h.strLitSafe,
+    hlog ▸ h.byteArrayLitSafe⟩
   intro n d hd
   have hid := h.identityOK n d hd
   revert hid
@@ -794,9 +809,9 @@ theorem RepMarksModel.cons {k : K} {g : RepGhost} {m : SavedMark}
   · intro i hi
     cases i with
     | zero =>
-      obtain ⟨a, b, c, d, e, f⟩ := hrows
+      obtain ⟨a, b, c, d, e, f, bytes⟩ := hrows
       simp only [List.getElem_cons_zero, List.take_length]
-      exact ⟨a, b, c, d, e, f⟩
+      exact ⟨a, b, c, d, e, f, bytes⟩
     | succ i => exact hmarks.markRows i (by simpa using hi)
   · intro i hi
     cases i with
@@ -874,8 +889,8 @@ theorem RepMarksModel.rollback_rows {s' : parse.Input} {k : K} {m : SavedMark}
   subst hmk hk
   have h0 : RepRows m.inpC ⟨es.take cut, [], false⟩ ⟨m.rowsC, []⟩ :=
     hmarks.markRows 0 (by simp)
-  obtain ⟨a, b, c, d, e, f⟩ := RepRows.of_arenasExtend hext hEnv h0
-  exact ⟨a, b, c, d, e, f⟩
+  obtain ⟨a, b, c, d, e, f, bytes⟩ := RepRows.of_arenasExtend hext hEnv h0
+  exact ⟨a, b, c, d, e, f, bytes⟩
 
 /-- `RepMarksModel` is restored for all outer marks `ms`/`cuts` on rollback to the top saved
 mark `m`, because `markDesc` gives `c ≤ cut` for every `c ∈ cuts` so

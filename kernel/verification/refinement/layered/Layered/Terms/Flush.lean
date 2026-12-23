@@ -296,8 +296,8 @@ theorem flush_free_tail_spec {L : verified_arena.Arena level_ast.Univ} {s s1 : s
         omega
       · exact hnsort i j a b (by omega) hij ha hb
   refine ⟨⟨fb, _, _, rfl⟩, rfl, ⟨hok.levelsWF,
-    ⟨hwf.packed, hwf.extra, hwf.level_args, hwf.wide_masks, hwf.nats, hwf.strs, hfw, hwf.packedBound,
-      hwf.extraLe, hwf.natsLe, hwf.strsLe, hwf.levelArgsBound, hwf.wideMasksBound⟩,
+    ⟨hwf.packed, hwf.extra, hwf.level_args, hwf.wide_masks, hwf.nats, hwf.strs, hwf.byte_arrays, hfw, hwf.packedBound,
+      hwf.extraLe, hwf.natsLe, hwf.strsLe, hwf.byteArraysLe, hwf.levelArgsBound, hwf.wideMasksBound⟩,
     hok.decodes, fun e p raw hc hraw => ?_, hok.levelsIn, fun h0 => (h0 rfl).elim,
     ⟨hsorted', fun i a ha => ?_, fun h0 => (h0 rfl).elim, fun h0 => (h0 rfl).elim,
       fun h0 => (h0 rfl).elim, hfb.baseLen, fun h0 => (h0 rfl).elim⟩⟩⟩

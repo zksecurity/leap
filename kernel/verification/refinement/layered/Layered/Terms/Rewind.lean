@@ -195,22 +195,25 @@ theorem prefix_below_spec {s : scope_backend.Storage} (hw : ArenaWF s.free_bound
   exact ⟨h1, h2⟩
 
 #decompose scope_backend.Storage.rewind RewindS.split
-  afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (letAt 0 (branch 0 (letAt 0 (branch 0 (afterLets (branch 0 (letAt 2 (full))))))))))))))))))))) => RewindS.chain
-  afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (letAt 2 (full))))))))))))))))))) => RewindS.chain
+  afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (letAt 0 (branch 0 (letAt 0 (branch 0 (afterLets (branch 0 (letAt 2 (full))))))))))))))))))))))) => RewindS.chain
+  afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (afterLets (branch 0 (letAt 2 (full))))))))))))))))))))) => RewindS.chain
 
 /-- A truncation chain of `Storage::rewind` that reports success truncated every column. -/
 private theorem rewind_chain_ok {s : scope_backend.Storage} {cp : scope_backend.StorageCheckpoint}
     {keep : Usize} {b : Bool} {a1 : verified_arena.Arena (Std.Array U32 2#usize)}
     {a2 : verified_arena.Arena U32} {a3 : verified_arena.Arena U64}
     {a4 : verified_arena.Arena (alloc.sync.Arc num_bigint.biguint.BigUint)}
-    {a5 : verified_arena.Arena (alloc.sync.Arc String)} {a6 : verified_arena.Arena (Std.Array U32 2#usize)}
-    (h : RewindS.chain s cp keep b = .ok (a1, a2, a3, a4, a5, a6, true)) :
+    {a5 : verified_arena.Arena (alloc.sync.Arc String)}
+    {ab : verified_arena.Arena (alloc.sync.Arc (alloc.vec.Vec U8))}
+    {a6 : verified_arena.Arena (Std.Array U32 2#usize)}
+    (h : RewindS.chain s cp keep b = .ok (a1, a2, a3, a4, a5, ab, a6, true)) :
     b = true ∧
       verified_arena.Arena.truncate s.extra cp.extra = .ok (true, a1) ∧
       verified_arena.Arena.truncate s.level_args cp.level_args = .ok (true, a2) ∧
       verified_arena.Arena.truncate s.wide_masks cp.wide_masks = .ok (true, a3) ∧
       verified_arena.Arena.truncate s.nats cp.nats = .ok (true, a4) ∧
       verified_arena.Arena.truncate s.strs cp.strs = .ok (true, a5) ∧
+      verified_arena.Arena.truncate s.byte_arrays cp.byte_arrays = .ok (true, ab) ∧
       verified_arena.Arena.truncate s.free_bounds keep = .ok (true, a6) := by
   unfold RewindS.chain at h
   cases b
@@ -241,15 +244,21 @@ private theorem rewind_chain_ok {s : scope_backend.Storage} {cp : scope_backend.
   cases bi4
   case false => simp only [Bool.false_eq_true, ↓reduceIte, Result.ok.injEq, Prod.mk.injEq, and_false] at h
   rw [ite_eq_left rfl] at h
+  obtain ⟨⟨bib, yb⟩, hyb, h⟩ := bind_eq_ok h
+  simp only [Aeneas.Std.uncurry_apply_pair] at h
+  cases bib
+  case false => simp only [Bool.false_eq_true, ↓reduceIte, Result.ok.injEq, Prod.mk.injEq, and_false] at h
+  rw [ite_eq_left rfl] at h
   obtain ⟨⟨okb, y5⟩, hy5, h⟩ := bind_eq_ok h
   obtain ⟨e1, hq⟩ := Prod.mk.inj (Result.ok_injective h)
   obtain ⟨e2, hq⟩ := Prod.mk.inj hq
   obtain ⟨e3, hq⟩ := Prod.mk.inj hq
   obtain ⟨e4, hq⟩ := Prod.mk.inj hq
   obtain ⟨e5, hq⟩ := Prod.mk.inj hq
+  obtain ⟨eb, hq⟩ := Prod.mk.inj hq
   obtain ⟨e6, e7⟩ := Prod.mk.inj hq
-  subst e1 e2 e3 e4 e5 e6 e7
-  exact ⟨rfl, hy0, hy1, hy2, hy3, hy4, hy5⟩
+  subst e1 e2 e3 e4 e5 eb e6 e7
+  exact ⟨rfl, hy0, hy1, hy2, hy3, hy4, hyb, hy5⟩
 
 /-- What a successful `Storage::rewind` to `cp` leaves: every node arena truncated to its checkpoint
 length, the base free-bound table cut at the first handle at or above `cp.packed`, the free-name cache
@@ -269,6 +278,7 @@ theorem storage_rewind_post {s s' : scope_backend.Storage} {cp : scope_backend.S
       verified_arena.Arena.truncate s.wide_masks cp.wide_masks = .ok (true, s'.wide_masks) ∧
       verified_arena.Arena.truncate s.nats cp.nats = .ok (true, s'.nats) ∧
       verified_arena.Arena.truncate s.strs cp.strs = .ok (true, s'.strs) ∧
+      verified_arena.Arena.truncate s.byte_arrays cp.byte_arrays = .ok (true, s'.byte_arrays) ∧
       verified_arena.Arena.truncate s.free_bounds keep = .ok (true, s'.free_bounds) ∧
       verified_cache.Cache.retain_below s.free_names cp.packed = .ok s'.free_names ∧
       verified_cache.Cache.release s.subst_cache = .ok s'.subst_cache ∧
@@ -327,6 +337,12 @@ theorem storage_rewind_post {s s' : scope_backend.Storage} {cp : scope_backend.S
     rw [ite_eq_right Bool.false_ne_true] at h
     cases (Prod.mk.inj (Result.ok_injective h)).1
   rw [ite_eq_left rfl] at h
+  obtain ⟨ct7, _, h⟩ := bind_eq_ok h
+  cases ct7
+  case false =>
+    rw [ite_eq_right Bool.false_ne_true] at h
+    cases (Prod.mk.inj (Result.ok_injective h)).1
+  rw [ite_eq_left rfl] at h
   obtain ⟨sres, hsres, h⟩ := bind_eq_ok h
   rcases sres with _ | p
   · dsimp only at h
@@ -336,16 +352,16 @@ theorem storage_rewind_post {s s' : scope_backend.Storage} {cp : scope_backend.S
     · dsimp only at h
       obtain ⟨⟨v1, ib⟩, htl, h⟩ := bind_eq_ok h
       obtain ⟨⟨b8, a⟩, ha, h⟩ := bind_eq_ok h
-      obtain ⟨⟨a1, a2, a3, a4, a5, a6, ok1⟩, hif, h⟩ := bind_eq_ok h
+      obtain ⟨⟨a1, a2, a3, a4, a5, ab, a6, ok1⟩, hif, h⟩ := bind_eq_ok h
       obtain ⟨c3, hc3, h⟩ := bind_eq_ok h
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      obtain ⟨rfl, hy0, hy1, hy2, hy3, hy4, hy5⟩ := rewind_chain_ok hif
+      obtain ⟨rfl, hy0, hy1, hy2, hy3, hy4, hyb, hy5⟩ := rewind_chain_ok hif
       split at htl
       · rename_i hle
         obtain ⟨v2, hv2, htl⟩ := bind_eq_ok htl
         obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective htl)
         have hle' : cp.packed.val ≤ s.free_tail_base.val := by simpa [UScalar.le_equiv] using hle
-        refine ⟨keep, hk1, hk2, ha, hy0, hy1, hy2, hy3, hy4, hy5, hc3, hc, hc1, hc2, ?_, rfl, Or.inl ⟨by rw [← (Result.ok_injective hv2 : alloc.vec.Vec.new U32 = v2)]; rfl, Or.inl hle'⟩⟩
+        refine ⟨keep, hk1, hk2, ha, hy0, hy1, hy2, hy3, hy4, hyb, hy5, hc3, hc, hc1, hc2, ?_, rfl, Or.inl ⟨by rw [← (Result.ok_injective hv2 : alloc.vec.Vec.new U32 = v2)]; rfl, Or.inl hle'⟩⟩
         rw [← (Result.ok_injective hv : alloc.vec.Vec.new U32 = v)]
         rfl
       · rename_i hgt
@@ -357,7 +373,7 @@ theorem storage_rewind_post {s s' : scope_backend.Storage} {cp : scope_backend.S
         obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective htl)
         have hsub : (Usize.wrapping_sub cp.packed s.free_tail_base).val = cp.packed.val - s.free_tail_base.val :=
           uscalar_wrapping_sub_val _ _ (by omega)
-        refine ⟨keep, hk1, hk2, ha, hy0, hy1, hy2, hy3, hy4, hy5, hc3, hc, hc1, hc2, ?_, rfl, Or.inr ⟨hgt', rfl, by rw [← (Result.ok_injective hv2)]; simp [hsub]⟩⟩
+        refine ⟨keep, hk1, hk2, ha, hy0, hy1, hy2, hy3, hy4, hyb, hy5, hc3, hc, hc1, hc2, ?_, rfl, Or.inr ⟨hgt', rfl, by rw [← (Result.ok_injective hv2)]; simp [hsub]⟩⟩
         rw [← (Result.ok_injective hv : alloc.vec.Vec.new U32 = v)]
         rfl
     · split at hs1r
@@ -385,15 +401,15 @@ theorem storage_rewind_post {s s' : scope_backend.Storage} {cp : scope_backend.S
           split at hs1x
           · obtain ⟨v1, hv1, hs1x⟩ := bind_eq_ok hs1x
             obtain ⟨⟨b7, a⟩, ha, hs1x⟩ := bind_eq_ok hs1x
-            obtain ⟨⟨a1, a2, a3, a4, a5, a6, ok1⟩, hif, hs1x⟩ := bind_eq_ok hs1x
+            obtain ⟨⟨a1, a2, a3, a4, a5, ab, a6, ok1⟩, hif, hs1x⟩ := bind_eq_ok hs1x
             obtain ⟨i1, _, hs1x⟩ := bind_eq_ok hs1x
             obtain ⟨i2, _, hs1x⟩ := bind_eq_ok hs1x
             obtain ⟨c3, hc3, hs1x⟩ := bind_eq_ok hs1x
             have hfin := Result.ok_injective hs1x
             injection hfin with hfin
             obtain ⟨rfl, rfl⟩ := Prod.mk.inj hfin
-            obtain ⟨rfl, hy0, hy1, hy2, hy3, hy4, hy5⟩ := rewind_chain_ok hif
-            refine ⟨keep, hk1, hk2, ha, hy0, hy1, hy2, hy3, hy4, hy5, hc3, hc, hc1, hc2, ?_, rfl, Or.inl ⟨by rw [← (Result.ok_injective hv1 : alloc.vec.Vec.new U32 = v1)]; rfl, Or.inr hcpeq⟩⟩
+            obtain ⟨rfl, hy0, hy1, hy2, hy3, hy4, hyb, hy5⟩ := rewind_chain_ok hif
+            refine ⟨keep, hk1, hk2, ha, hy0, hy1, hy2, hy3, hy4, hyb, hy5, hc3, hc, hc1, hc2, ?_, rfl, Or.inl ⟨by rw [← (Result.ok_injective hv1 : alloc.vec.Vec.new U32 = v1)]; rfl, Or.inr hcpeq⟩⟩
             rw [← (Result.ok_injective hv : alloc.vec.Vec.new U32 = v)]
             rfl
           · cases Result.ok_injective hs1x
@@ -484,6 +500,10 @@ theorem storage_rewind_hints {s s' : scope_backend.Storage} {cp : scope_backend.
   cases ct6
   case false => simp only [Bool.false_eq_true, ↓reduceIte] at h; cases (Prod.mk.inj (Result.ok_injective h)).1
   rw [ite_eq_left rfl] at h
+  obtain ⟨ct7, -, h⟩ := bind_eq_ok h
+  cases ct7
+  case false => simp only [Bool.false_eq_true, ↓reduceIte] at h; cases (Prod.mk.inj (Result.ok_injective h)).1
+  rw [ite_eq_left rfl] at h
   obtain ⟨sres, hsres, h⟩ := bind_eq_ok h
   rcases sres with _ | p
   · dsimp only at h
@@ -493,7 +513,7 @@ theorem storage_rewind_hints {s s' : scope_backend.Storage} {cp : scope_backend.
     · dsimp only at h
       obtain ⟨⟨v1, ib⟩, -, h⟩ := bind_eq_ok h
       obtain ⟨⟨b8, a⟩, -, h⟩ := bind_eq_ok h
-      obtain ⟨⟨a1, a2, a3, a4, a5, a6, ok1⟩, -, h⟩ := bind_eq_ok h
+      obtain ⟨⟨a1, a2, a3, a4, a5, ab, a6, ok1⟩, -, h⟩ := bind_eq_ok h
       obtain ⟨c3, -, h⟩ := bind_eq_ok h
       obtain ⟨-, hs'Eq⟩ := Prod.mk.inj (Result.ok_injective h)
       have hHintsEq : s'.hints = th1 := by rw [← hs'Eq]
@@ -532,12 +552,12 @@ theorem storage_rewind_hints {s s' : scope_backend.Storage} {cp : scope_backend.
           let sMid : scope_backend.Storage :=
             { s with subst_cache := c, abstract_cache := c1, block_cache := c2, values := v }
           have hwMid : TermStoreWF sMid :=
-            ⟨hw.packed, hw.extra, hw.level_args, hw.wide_masks, hw.nats, hw.strs, hw.free_bounds,
-              hw.packedBound, hw.extraLe, hw.natsLe, hw.strsLe, hw.levelArgsBound, hw.wideMasksBound⟩
+            ⟨hw.packed, hw.extra, hw.level_args, hw.wide_masks, hw.nats, hw.strs, hw.byte_arrays, hw.free_bounds,
+              hw.packedBound, hw.extraLe, hw.natsLe, hw.strsLe, hw.byteArraysLe, hw.levelArgsBound, hw.wideMasksBound⟩
           have hxSMid : TermArenasExtend s sMid :=
-            ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _⟩
+            ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _, .refl _⟩
           have hxMidS : TermArenasExtend sMid s :=
-            ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _⟩
+            ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _, .refl _⟩
           have hmaps0 : HintMapsOK id0.val
               (fun h w => scope_backend.Storage.fingerprint_packed sMid h = .ok w)
               s.hints.min_id (internerLookup s.hints.heads) (internerLookup s.hints.previous) := by
@@ -593,7 +613,7 @@ theorem storage_rewind_hints {s s' : scope_backend.Storage} {cp : scope_backend.
           split at hs1x
           · obtain ⟨v1, -, hs1x⟩ := bind_eq_ok hs1x
             obtain ⟨⟨b7, a⟩, -, hs1x⟩ := bind_eq_ok hs1x
-            obtain ⟨⟨a1, a2, a3, a4, a5, a6, ok1⟩, -, hs1x⟩ := bind_eq_ok hs1x
+            obtain ⟨⟨a1, a2, a3, a4, a5, ab, a6, ok1⟩, -, hs1x⟩ := bind_eq_ok hs1x
             obtain ⟨i1, hi1, hs1x⟩ := bind_eq_ok hs1x
             obtain ⟨i2, hi2, hs1x⟩ := bind_eq_ok hs1x
             obtain ⟨c3, -, hs1x⟩ := bind_eq_ok hs1x

@@ -40,6 +40,7 @@ def OpenTerm.close (priv : Nat → Name) : OpenTerm → Term
   | .proj h i s => .proj (SessionHead.close priv h) i (OpenTerm.close priv s)
   | .natLit k => .natLit k
   | .strLit s => .strLit s
+  | .byteArrayLit s => .byteArrayLit s
 
 theorem OpenTerm.close_toOpen (priv : Nat → Name) : ∀ t : Term, OpenTerm.close priv t.toOpen = t
   | .bound _ => rfl
@@ -55,6 +56,7 @@ theorem OpenTerm.close_toOpen (priv : Nat → Name) : ∀ t : Term, OpenTerm.clo
   | .proj _ _ s => congrArg (Term.proj _ _) (close_toOpen priv s)
   | .natLit _ => rfl
   | .strLit _ => rfl
+  | .byteArrayLit _ => rfl
 
 def GenHead.close (priv : Nat → Name) : GenHead → Name
   | .name n => n
@@ -74,11 +76,12 @@ def GenTerm.close (priv : Nat → Name) : GenTerm → Term
   | .proj h i s => .proj (GenHead.close priv h) i (GenTerm.close priv s)
   | .natLit k => .natLit k
   | .strLit s => .strLit s
+  | .byteArrayLit s => .byteArrayLit s
 
 /-- Closing an open term preserves membership of all universe parameters in `ps`. -/
 theorem openTerm_levelsIn_close_iff (priv : Nat → Name) (ps : List Name) :
     ∀ t : OpenTerm, Term.LevelsIn ps (OpenTerm.close priv t) ↔ t.LevelsIn ps
-  | .bound _ | .free _ | .natLit _ | .strLit _ | .sort _ | .const _ _ => Iff.rfl
+  | .bound _ | .free _ | .natLit _ | .strLit _ | .byteArrayLit _ | .sort _ | .const _ _ => Iff.rfl
   | .app a b | .lam a b | .pi a b =>
     and_congr (openTerm_levelsIn_close_iff priv ps a) (openTerm_levelsIn_close_iff priv ps b)
   | .letE t v b =>
@@ -89,7 +92,7 @@ theorem openTerm_levelsIn_close_iff (priv : Nat → Name) (ps : List Name) :
 /-- Closing a generated term preserves membership of all universe parameters in `ps`. -/
 theorem genTerm_levelsIn_close_iff (priv : Nat → Name) (ps : List Name) :
     ∀ t : GenTerm, Term.LevelsIn ps (GenTerm.close priv t) ↔ t.LevelsIn ps
-  | .bound _ | .free _ | .natLit _ | .strLit _ | .sort _ | .const _ _ => Iff.rfl
+  | .bound _ | .free _ | .natLit _ | .strLit _ | .byteArrayLit _ | .sort _ | .const _ _ => Iff.rfl
   | .app a b | .lam a b | .pi a b =>
     and_congr (genTerm_levelsIn_close_iff priv ps a) (genTerm_levelsIn_close_iff priv ps b)
   | .letE t v b =>
@@ -176,16 +179,20 @@ theorem Roles.Extends.trans {ζ₀ ζ₁ ζ₂ : Sigs} {E₀ : Env ζ₀} {E₁ 
         d'.ctorPerm = d.ctorPerm →
         (∀ s c, d'.srcFields s c = Ctx.map e₂.sigs (Ctx.map e₁.sigs (d.srcFields s c))) →
         d'.onlyProp = d.onlyProp →
+        d'.isImpredicative = d.isImpredicative →
+        d'.isK = d.isK →
+        d'.hasProjections = d.hasProjections →
+        d'.hasEta = d.hasEta →
         ρ₂.indDecor η' = some d' →
         ρ₂.indDecor (η.map (e₁ ≫ e₂).sigs) = some (d.map (e₁ ≫ e₂)) := by
-      intro η' heq d' hcp hsf hop hdec
+      intro η' heq d' hcp hsf hop himp hk hproj heta hdec
       cases hhead.symm.trans heq
       rw [hdec]; congr 1
       cases d'; cases d
-      dsimp only [IndBlockDecor.map] at hcp hsf hop ⊢
-      subst hcp; subst hop
+      dsimp only [IndBlockDecor.map] at hcp hsf hop himp hk hproj heta ⊢
+      subst hcp; subst hop; subst himp; subst hk; subst hproj; subst heta
       congr 1; funext s c; exact (hsf s c).trans (hcm _)
-    exact htransport rfl ((d.map e₁).map e₂) rfl (fun _ _ => rfl) rfl h2
+    exact htransport rfl ((d.map e₁).map e₂) rfl (fun _ _ => rfl) rfl rfl rfl rfl rfl h2
 
 section AxRoles
 
@@ -326,6 +333,20 @@ def BlockSyn.EliminationEv {ζ₀ : Sigs} {E₀ : Env ζ₀} {ℓ₀ : Nat} {b :
         ctorsOfT syn.outss j.val = 1 ∧
         ∀ g : Fin (syn.fields j c).length,
           syn.Fixed j c g ∨ (ctor j c).u ⟨g.val, by rw [dims]; exact g.isLt⟩ = .zero)
+
+/-- The predicative checker bounds every expanded domain even at result level zero.
+A large motive additionally needs positivity or a single empty or nonrecursive member. -/
+def BlockSyn.PredicativeEliminationEv {ζ₀ : Sigs} {E₀ : Env ζ₀} {ℓ₀ : Nat} {b : BlockDecl}
+    (syn : BlockSyn b) (fe : FormerEv E₀ ℓ₀ (b.types.length + syn.registry.length))
+    (ctor : (j : Fin (memberCountT b syn.registry)) → Fin (ctorsOfT syn.outss j.val) → CtorEv fe j) :
+    Prop :=
+  (∀ j c g, (ctor j c).u g ≤ fe.level) ∧
+  (syn.onlyProp = false →
+    Level.one ≤ fe.level ∨
+    (memberCountT b syn.registry = 1 ∧
+      ∀ j : Fin (memberCountT b syn.registry), ctorsOfT syn.outss j.val = 0) ∨
+    (memberCountT b syn.registry = 1 ∧ (∀ j c g, syn.exits j c g = .ordinary) ∧
+      ∀ j : Fin (memberCountT b syn.registry), ctorsOfT syn.outss j.val = 1))
 
 /-- The free map of the opened locals `xs`: the `i`-th local is variable `i`. -/
 def localMapT (xs : List Nat) (n : Nat) : Nat → Option (Var n) :=
@@ -640,6 +661,7 @@ structure BlockEv (P : Pred) (b : BlockDecl) (syn : BlockSyn b) : Type where
   restrictedReads :
     SupportReadsT P syn universes_nodup primNames_nodup priv priv_inj priv_fresh names_fresh fe ctor
       pubCtor dims_prim_ctors nf_eq support inc
-  elimination : syn.EliminationEv fe ctor dims_ctor
+  predicativeBounds : syn.isImpredicative = false → ∀ j c g, (ctor j c).u g ≤ fe.level
+  elimination : syn.EliminationEv fe ctor dims_ctor ∨ syn.PredicativeEliminationEv fe ctor
 
 end Model

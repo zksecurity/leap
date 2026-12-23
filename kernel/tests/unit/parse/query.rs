@@ -6,6 +6,42 @@ mod tests {
     use std::num::NonZeroUsize;
 
     #[test]
+    fn direct_queries_recognize_nat_constructors_with_extra_universes() {
+        use std::sync::Arc;
+        let mut i = Input::new(NonZeroUsize::MIN);
+        i.read(crate::fixtures::text!("verification/counterexamples/string-ordinary").as_bytes(), None).unwrap();
+        let zero = i.node(Node::Nat(Arc::new(0u32.into())));
+        let one = i.node(Node::Nat(Arc::new(1u32.into())));
+        let bad_zero = i.t.constant(i.env.name("Nat.zero"), &[0]);
+        let bad_succ = i.t.constant(i.env.name("Nat.succ"), &[0]);
+        let succ = i.t.constant(i.env.name("Nat.succ"), &[]);
+        let bad_one = i.t.app(bad_succ, zero);
+        let two = i.t.app(bad_succ, bad_one);
+        let succ_zero = i.t.app(succ, bad_zero);
+        let add = i.t.constant(i.env.name("Nat.add"), &[]);
+        let add_zero = i.t.apps(add, &[bad_zero, one]);
+        let add_one = i.t.apps(add, &[bad_one, one]);
+        let bytes = i.node(Node::ByteArray(Arc::new(vec![127, 255])));
+        let get = i.t.constant(i.env.name("ByteArray.getAsNat!"), &[]);
+        let first = i.t.apps(get, &[bytes, bad_zero]);
+        let second = i.t.apps(get, &[bytes, bad_one]);
+        for (term, expected) in [
+            (bad_one, 1u32), (two, 2), (succ_zero, 1), (add_zero, 1), (add_one, 2),
+            (first, 127), (second, 255),
+        ] {
+            let result = i.whnf_under(vec![], term, 0).unwrap();
+            let literal = i.node(Node::Nat(Arc::new(expected.into())));
+            assert!(i.t.same_structure(result, literal), "expected {expected}");
+        }
+        for (term, lit, name) in [(bad_zero, zero, "Nat.zero"), (bad_one, one, "Nat.succ")] {
+            assert!(i.is_def_eq_under(vec![], term, lit, 0).unwrap());
+            assert!(i.is_def_eq_under(vec![], lit, term, 0).unwrap());
+            let err = i.infer_under(vec![], term, 0).unwrap_err().to_string();
+            assert!(err.contains(&format!("incorrect number of universe levels parameters for '{name}'")), "{err}");
+        }
+    }
+
+    #[test]
     fn whnf_and_def_eq_in_a_local_context() {
         let mut input = Input::new(NonZeroUsize::MIN);
         let name = input.env.str_name(0, "PropAlias");
@@ -138,8 +174,8 @@ mod tests {
                 signature: sig(nm, tp),
                 indices: 0,
                 constructors: vec![ct(zero_nm, nat, 0), ct(succ_nm, nat_to_nat, 1)],
-                unsafe_: false,
-            }],
+                unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
         }))
         .unwrap();
         let box_ty = k.node(c(box_nm));
@@ -151,6 +187,11 @@ mod tests {
                 indices: 0,
                 constructors: vec![ct(box_mk_nm, box_mk_ty, 1)],
                 unsafe_: false,
+                is_impredicative: false,
+                is_k: false,
+                has_projections: true,
+                has_eta: true,
+                has_large_elim: true,
             }],
         }))
         .unwrap();
@@ -180,6 +221,11 @@ mod tests {
                 indices: 0,
                 constructors: vec![ct(pair_mk_nm, pair_mk_ty, 2)],
                 unsafe_: false,
+                is_impredicative: false,
+                is_k: false,
+                has_projections: true,
+                has_eta: true,
+                has_large_elim: true,
             }],
         }))
         .unwrap();
@@ -476,7 +522,7 @@ mod tests {
 
     #[test]
     fn lambda_conversion_query_parity_and_declaration_rejection() {
-        // Companion to `tests/stock-defeq-lambdas.lean` on stock Lean 4.36:
+        // Companion to `tests/stock-defeq-lambdas.lean` on stock Lean 4.38.0-rc1:
         // - `is_def_eq_under` matches stock (true in both orders) on both untyped-beta lambda
         //   pairs;
         // - declaring the ill-typed lambdas (including `eta_ill`) as definitions at their intended

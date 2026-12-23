@@ -12,18 +12,18 @@ open Aeneas Aeneas.Std Result Kernel Leap.Refinement.Fixpoint
 open Leap.Host Leap.Host.Occurrence Leap.Host.PureRun Leap.Statement Leap.EndStatement
 open Leap.Refinement.Terms
 
--- Reads `decls` (guarded flat map) in shard `L000_4` used by `L007_1`.
-derive_transfer_source Leap.Host.Transfer.storage.Map.get_base_decls_L000_4_may_have_nested_src
-  from Leap.Host.Twin.Body.Kernel.storage.Map.get_base.i668714140.LeapRefinement.Host.Twin.Bodies.L000_4
+-- Reads `decls` (guarded flat map) in shard `L000_7` used by `L007_2`.
+derive_transfer_source Leap.Host.Transfer.storage.Map.get_base_decls_L000_7_may_have_nested_src
+  from Leap.Host.Twin.Body.Kernel.storage.Map.get_base.i668714140.LeapRefinement.Host.Twin.Bodies.L000_7
   with "0"
 
-derive_transfer_source Leap.Host.Transfer.storage.Map.get_decls_L000_4_may_have_nested_src
-  from Leap.Host.Twin.Body.Kernel.storage.Map.get.i1676951880.LeapRefinement.Host.Twin.Bodies.L000_4
+derive_transfer_source Leap.Host.Transfer.storage.Map.get_decls_L000_7_may_have_nested_src
+  from Leap.Host.Twin.Body.Kernel.storage.Map.get.i1676951880.LeapRefinement.Host.Twin.Bodies.L000_7
   with "0"
 
 -- Agreement checks the declarations reached by the fixed mention predicate.
 derive_transfer_source Leap.Host.Transfer.inductive.nested_container_hit_mentions_src
-  from Leap.Host.Twin.Body.Kernel.inductive.nested_container_hit.i2000994470.LeapRefinement.Host.Twin.Bodies.L007_1
+  from Leap.Host.Twin.Body.Kernel.inductive.nested_container_hit.i2000994470.LeapRefinement.Host.Twin.Bodies.L007_2
   with "0.0.0.0" "0.0.1.0" "1.0"
 
 -- Agreement follows both visits of the worklist search and the nested container lookup.
@@ -44,14 +44,14 @@ private abbrev FindNestedOutput :=
 private abbrev PeelOutput := Sum (parse.Input × U32 × inductive.Ind × inductive.Ind) Unit
 
 private theorem find_nested_keeps_input (s : parse.Input) :
-    ∀ todo records np names natLit strLit mentions body iter body1 a a1 i1 i2 (out : FindNestedOutput),
-      inductive.may_have_nested_loop0_loop0_loop0 todo s records np names natLit strLit mentions
-        body iter body1 a a1 i1 i2 = .ok out →
+    ∀ todo records np names natLit strLit bytesLit mentions body iter body1 a a1 a2 i1 i2 (out : FindNestedOutput),
+      inductive.may_have_nested_loop0_loop0_loop0 todo s records np names natLit strLit bytesLit mentions
+        body iter body1 a a1 a2 i1 i2 = .ok out →
       match out with
       | .inl p => p.1 = s
       | .inr _ => True := by
   partial_induct inductive.may_have_nested_loop0_loop0_loop0
-  intro loop ih todo records np names natLit strLit mentions body iter body1 a a1 i1 i2 out run
+  intro loop ih todo records np names natLit strLit bytesLit mentions body iter body1 a a1 a2 i1 i2 out run
   -- Only the action selected after a visit determines the next input.
   obtain ⟨⟨next, todo1⟩, _, run⟩ := bind_eq_ok run
   cases next with
@@ -62,9 +62,9 @@ private theorem find_nested_keeps_input (s : parse.Input) :
     obtain ⟨action, select, run⟩ := bind_eq_ok run
     rcases stage with todo2 | (updated | stop)
     · cases Result.ok_injective select
-      exact ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ run
+      exact ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ run
     · cases Result.ok_injective select
-      exact ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ run
+      exact ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ run
     · cases Result.ok_injective select
       cases Result.ok_injective run
       trivial
@@ -90,33 +90,34 @@ private theorem peel_keeps_input (s : parse.Input) (records : inductive.BlockRec
 theorem inductive.may_have_nested_loop0_loop0_src
     {iter : alloc.vec.into_iter.IntoIter U32} {s : parse.Input}
     {records : inductive.BlockRecords} {np : Usize} {names : alloc.vec.Vec U32}
-    {natLit strLit : Bool}
+    {natLit strLit bytesLit : Bool}
     {mentions : std.collections.hash.map.HashMap U32 Bool rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {todo : alloc.vec.Vec (U32 × Bool)} {a : Array Str 10#usize} {a1 : Array Str 3#usize}
+    {todo : alloc.vec.Vec (U32 × Bool)} {a : Array Str 12#usize} {a1 : Array Str 16#usize}
+    {a2 : Array Str 3#usize}
     {i1 i2 : inductive.Ind} {own : Option InputId} {q rest : Cursor pureSignature} {out : Sum Unit Unit}
     (packed : FlatBaseOK scope_backend.PackedNode.Insts.Leap_kernelStoragePageRecord s.t.scope.packed.base)
     (extra : FlatBaseOK Leap.Host.Generated.PageRecordKind.ArrayU322.record s.t.scope.extra.base)
     (declMap : ∀ fm, s.env.decls.deref.flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord fm.deref.entries)
     (legal : AllReplies (LegalReply pureClosures own) q)
-    (run : (Twin.Body.Kernel.inductive.may_have_nested_loop0_loop0 iter s records np names natLit strLit
-      mentions todo a a1 i1 i2).eval
-      (Twin.Body.Kernel.inductive.may_have_nested_loop0_loop0 iter s records np names natLit strLit
-        mentions todo a a1 i1 i2).entry q = .ok (out, rest)) :
-    inductive.may_have_nested_loop0_loop0 iter s records np names natLit strLit mentions todo a a1 i1 i2 =
+    (run : (Twin.Body.Kernel.inductive.may_have_nested_loop0_loop0 iter s records np names natLit strLit bytesLit
+      mentions todo a a1 a2 i1 i2).eval
+      (Twin.Body.Kernel.inductive.may_have_nested_loop0_loop0 iter s records np names natLit strLit bytesLit
+        mentions todo a a1 a2 i1 i2).entry q = .ok (out, rest)) :
+    inductive.may_have_nested_loop0_loop0 iter s records np names natLit strLit bytesLit mentions todo a a1 a2 i1 i2 =
       .ok out := by
   rw [Twin.Body.Kernel.inductive.may_have_nested_loop0_loop0.eq_body] at run
   let spec (_ : Unit) (p : alloc.vec.into_iter.IntoIter U32 × parse.Input × inductive.BlockRecords ×
-      Usize × alloc.vec.Vec U32 × Bool × Bool × Mentions × Worklist × Array Str 10#usize ×
-      Array Str 3#usize × inductive.Ind × inductive.Ind)
+      Usize × alloc.vec.Vec U32 × Bool × Bool × Bool × Mentions × Worklist × Array Str 12#usize ×
+      Array Str 16#usize × Array Str 3#usize × inductive.Ind × inductive.Ind)
       (cursor : Cursor pureSignature) (out : Sum Unit Unit) (_ : Cursor pureSignature) :=
-    let (iter, inp, records, np, names, natLit, strLit, mentions, todo, a, a1, i1, i2) := p
+    let (iter, inp, records, np, names, natLit, strLit, bytesLit, mentions, todo, a, a1, a2, i1, i2) := p
     inp = s → AllReplies (LegalReply pureClosures own) cursor →
-      inductive.may_have_nested_loop0_loop0 iter inp records np names natLit strLit mentions todo a a1 i1 i2 =
+      inductive.may_have_nested_loop0_loop0 iter inp records np names natLit strLit bytesLit mentions todo a a1 a2 i1 i2 =
         Result.ok out
   refine Body.mutual_spec (spec := spec) _ ?_ ()
-    (iter, s, records, np, names, natLit, strLit, mentions, todo, a, a1, i1, i2) q out rest run rfl legal
-  intro _ ⟨iter, inp, records, np, names, natLit, strLit, mentions, todo, a, a1, i1, i2⟩ calls ih cursor out tail run same legal
+    (iter, s, records, np, names, natLit, strLit, bytesLit, mentions, todo, a, a1, a2, i1, i2) q out rest run rfl legal
+  intro _ ⟨iter, inp, records, np, names, natLit, strLit, bytesLit, mentions, todo, a, a1, a2, i1, i2⟩ calls ih cursor out tail run same legal
   dsimp only at same run ⊢
   subst inp
   rw [inductive.may_have_nested_loop0_loop0.eq_def]
@@ -136,10 +137,10 @@ theorem inductive.may_have_nested_loop0_loop0_src
     | inr _ => exact (MBody.evalWith_lift_ok run).1
     | inl payload =>
       obtain ⟨inp, mentions, todo, i1, i2⟩ := payload
-      have kept : inp = s := find_nested_keeps_input s _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ scanEq
+      have kept : inp = s := find_nested_keeps_input s _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ scanEq
       subst inp
       obtain ⟨_, pre⟩ := body_prefix _ _ scanRun
-      exact ih () (iter, s, records, np, names, natLit, strLit, mentions, todo, a, a1, i1, i2)
+      exact ih () (iter, s, records, np, names, natLit, strLit, bytesLit, mentions, todo, a, a1, a2, i1, i2)
         _ _ _ (MBody.evalWith_call_ok run) rfl (allReplies_suffix (pre ▸ legal))
 
 /-- The constructor scan peels parameters before examining each body for a nested occurrence. -/
@@ -189,6 +190,12 @@ theorem inductive.may_have_nested_loop0_src
     obtain ⟨_, _, strScan, stepRun⟩ := bind_body_ok stepRun
     rw [inductive.literal_has_occ_src nameMap legal strScan, bind_ok]
     obtain ⟨_, pre⟩ := body_prefix _ _ strScan
+    replace legal := allReplies_suffix (pre ▸ legal)
+    obtain ⟨_, bytes, stepRun⟩ := bind_lift_ok stepRun
+    rw [bytes, bind_ok]
+    obtain ⟨_, _, bytesScan, stepRun⟩ := bind_body_ok stepRun
+    rw [inductive.literal_has_occ_src nameMap legal bytesScan, bind_ok]
+    obtain ⟨_, pre⟩ := body_prefix _ _ bytesScan
     replace legal := allReplies_suffix (pre ▸ legal)
     iterate 2
       obtain ⟨_, pureStep, stepRun⟩ := bind_lift_ok stepRun

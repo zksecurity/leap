@@ -36,6 +36,7 @@ derive_source_backing Kernel.nbe.region.Engine.insert_unfolded
 derive_source_backing Kernel.nbe.region.Engine.record_congruence_region
 derive_source_backing Kernel.nbe.region.Engine.insert_conv_verdict
 derive_source_backing Kernel.nbe.region.Engine.insert_prop
+derive_source_backing Kernel.nbe.region.Engine.insert_unit_like
 derive_source_backing Kernel.nbe.region.Engine.insert_checked
 derive_source_backing Kernel.nbe.region.Engine.insert_type
 derive_source_backing Kernel.nbe.region.Engine.insert_infer
@@ -44,6 +45,7 @@ derive_source_backing Kernel.nbe.region.Engine.record_expensive_whnf
 derive_source_backing Kernel.nbe.Engine.absent_pair_loop
 derive_source_backing Kernel.nbe.Engine.push
 derive_source_backing Kernel.nbe.Engine.nat
+derive_source_backing Kernel.nbe.Engine.byte_array
 derive_source_backing Kernel.nbe.Engine.sort
 derive_source_backing Kernel.nbe.Engine.fresh
 derive_source_backing Kernel.nbe.Engine.neutral_apply_head_inner

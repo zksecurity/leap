@@ -6,6 +6,7 @@ public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_10
 public import LeapRefinement.Host.Twin.Same.L001_8
+public import LeapRefinement.Host.Twin.Same.L001_9
 public import LeapRefinement.Host.Twin.Same.L002_6
 public import LeapRefinement.Host.Twin.Same.L002_7
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -13,6 +14,9 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.snapshot.encode.order_hint_bucket_loop1
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.synthetic.known
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.term.Terms.Insts.CoreDefaultDefault.default
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.term.Terms.max
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.term.Terms.succ
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.term.Universes.imax

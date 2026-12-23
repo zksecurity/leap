@@ -778,7 +778,7 @@ private abbrev copyChain (e : nbe.Engine) (scratch : Bool)
     (iter : core.ops.range.Range U32) (s : nbe.Store) (cur : nbe.EnvId) :=
   nbe.Engine.extend_inner_loop iter e.t e.env e.context s e.params e.locals
     e.local_binders e.local_infer e.local_eval e.local_values e.scope e.unsafe_
-    e.known e.config e.string_expansion_supported e.eager e.native e.wanted e.d e.depth
+    e.known e.config e.string_shape_supported e.eager e.native e.wanted e.d e.depth
     e.depth_limit e.budget e.admission e.in_whnf e.first_trial_env e.trial_evals
     e.region_at e.region e.dropped_whnf_fps e.region_subst_keys e.closures e.probe
     e.aborted e.failure scratch parent value hash slot slot p len base bn run id
@@ -1082,7 +1082,8 @@ private theorem extend_cons_finish {e e' : nbe.Engine} {parent base_id i3 : nbe.
   have hstExt : StoreExtends (EngineRd e)
       (EngineRd { e with s := { e.s with envs := envs1, extended := baseExt e ei1 }, region := frameExt e ei1 }) :=
     ⟨fun _ _ h => h, fun _ _ h => h, henvsExt, fun _ _ h => h, fun _ _ h => h,
-     fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, fun _ _ h => h⟩
+     fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, fun _ _ h => h,
+     fun _ _ h => h⟩
   have hbaseLt : base_id.val < 2 ^ 30 := by
     simp only [Rd.envAt, Option.map_eq_some_iff] at hbnGet
     obtain ⟨_, hbnRaw, _⟩ := hbnGet
@@ -1600,7 +1601,7 @@ private theorem extend_dense_pos_finish {e e' : nbe.Engine} {s1 : nbe.Store}
     exact ⟨fun _ _ h => h, fun _ _ h => h,
       fun e0 x hx => by rw [← he'Eq]; exact henvsExt e0 x hx,
       fun _ _ h => h, fun _ _ h => h, hfvExt,
-      fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, fun _ _ h => h⟩
+      fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, fun _ _ h => h⟩
   have hnewAt : (EngineRd { e with s := { s1 with envs := envs1, frame_values := v2, extended := baseExt e ei1 }, region := frameExt e ei1 }).envAt i3 =
       some ⟨parent, value, len, p1.subst, start ||| DENSE_FRAME_MASK, start ||| DENSE_FRAME_MASK, scope_backend.ALL_VARIABLES⟩ := by
     rw [he'Eq]
@@ -1762,7 +1763,7 @@ private theorem extend_dense_zero_finish {e e' : nbe.Engine} {s1 : nbe.Store}
     exact ⟨fun _ _ h => h, fun _ _ h => h,
       fun e0 x hx => by rw [← he'Eq]; exact henvsExt e0 x hx,
       fun _ _ h => h, fun _ _ h => h, hfvExt,
-      fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, fun _ _ h => h⟩
+      fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, fun _ _ h => h⟩
   have hnewAt : (EngineRd { e with s := { s1 with envs := envs1, extended := baseExt e ei1 }, region := frameExt e ei1 }).envAt i3 =
       some ⟨parent, value, len, p1.subst, start ||| DENSE_FRAME_MASK, start ||| DENSE_FRAME_MASK, scope_backend.ALL_VARIABLES⟩ := by
     rw [he'Eq]

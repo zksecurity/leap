@@ -115,8 +115,8 @@ theorem piStepValue_reindex (F : CodeAssignment E ℓ) (a : Shape Γ₁) (ha : S
   | quot code =>
     change (quotCodeAction code).pullback σ = quotCodeAction (code.map _)
     unfold quotCodeAction
-    dsimp only [QuotCode.map]
-    cases code.level.rel <;> rfl
+    dsimp only [QuotCode.map, QuotCode.resultLevel]
+    cases (code.rule.level code.level).rel <;> rfl
   | _ => rfl
 
 noncomputable def piStep (F : CodeAssignment E ℓ) : CodeAssignment E ℓ where
@@ -251,7 +251,7 @@ theorem piStepValue_isIdempotent {F : CodeAssignment E ℓ} (hF : F.IsIdempotent
   | quot code =>
     change (quotCodeAction code).IsIdempotent
     unfold quotCodeAction
-    cases code.level.rel
+    cases code.resultLevel.rel
     · exact fun _ _ _ _ => rfl
     · exact fun _ _ _ X => quotIdeal_idempotent _ X
   | _ => exact fun _ _ _ _ => rfl
@@ -269,7 +269,7 @@ theorem piStepValue_isStrict {F : CodeAssignment E ℓ} (hF : F.IsPayloadStrict)
   | quot code =>
     change (quotCodeAction code).IsStrict
     unfold quotCodeAction
-    cases code.level.rel
+    cases code.resultLevel.rel
     · exact fun _ _ _ => rfl
     · exact fun _ _ _ => quotIdeal_bottom _
   | _ => exact fun _ _ _ => rfl

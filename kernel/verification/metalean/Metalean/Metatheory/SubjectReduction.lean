@@ -68,7 +68,7 @@ theorem WHRed.delta_defeq {nlevels : Nat} {η : Head ζ (.const .def nlevels)}
   exact hty.const_inv.symm.conv (.delta htype ((hE.constEntryWF η).defValue ls))
 
 theorem WHRed.quotIota_defeq
-    {η : Head ζ .quot} {l₁ lq l₂ : Level ℓ}
+    {qr : QuotRule} {η : Head ζ (.quot qr)} {l₁ lq l₂ : Level ℓ}
     {α αq r rq β f h a : Expr ζ ℓ n} :
     EnvWF E →
     E[Γ] ⊢ ok →
@@ -113,7 +113,7 @@ theorem WHRed.quotIota_defeq
     simpa using Defeq.appDF hαrefl hβwk hf haa hβinst
   exact ht.symm.conv (hleft.symm.trans (htoRedex.trans (hiota.trans hright)))
 
-theorem WHRed.quotIndIota_defeq {η : Head ζ .quot}
+theorem WHRed.quotIndIota_defeq {qr : QuotRule} {η : Head ζ (.quot qr)}
     {l lq : Level ℓ} {α αq r rq β f a : Expr ζ ℓ n} :
     EnvWF E →
     E[Γ] ⊢ ok →

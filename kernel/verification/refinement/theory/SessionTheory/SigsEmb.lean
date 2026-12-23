@@ -333,7 +333,7 @@ theorem entry_map_eq_mapHead (pre : ζ₁ ⟶ ζ₂) (e : Entry ζ₁ sig) :
     (entryMapHead r e).block = inductiveMapHead r e.block := by
   cases e; rfl
 
-@[simp] theorem entryMapHead_eqHead (r : HeadRen ζ₁ ζ₂) (e : Entry ζ₁ .quot) :
+@[simp] theorem entryMapHead_eqHead (r : HeadRen ζ₁ ζ₂) {qr : QuotRule} (e : Entry ζ₁ (.quot qr)) :
     (entryMapHead r e).eqHead = r.apply e.eqHead := by
   cases e; rfl
 
@@ -398,7 +398,7 @@ theorem get_block {ι : IndSig} {r : HeadRen ζ₁ ζ₂}
   rw [h η, entryMapHead_block]
 
 theorem get_eqHead {r : HeadRen ζ₁ ζ₂}
-    (h : EnvMap E₁ E₂ r) (η : Head ζ₁ .quot) :
+    (h : EnvMap E₁ E₂ r) {qr : QuotRule} (η : Head ζ₁ (.quot qr)) :
     (E₂.get (r.apply η)).eqHead = r.apply (E₁.get η).eqHead := by
   rw [h η, entryMapHead_eqHead]
 

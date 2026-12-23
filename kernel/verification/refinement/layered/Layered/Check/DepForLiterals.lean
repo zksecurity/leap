@@ -18,17 +18,19 @@ namespace Layered.Check
 def LitSpelled (ev : env.Environment) : expr_ast.Node → Prop
   | .Nat _ => ∀ nm ∈ natLitNames, Spelled ev nm
   | .Str _ => ∀ nm ∈ strLitNames, Spelled ev nm
+  | .ByteArray _ => ∀ nm ∈ byteArrayLitNames, Spelled ev nm
   | _ => True
 
 /-- A node with no children that is not a literal. -/
 def QuietLeaf (nodes : Nat → Option expr_ast.Node) (e : U32) : Prop :=
-  ∃ x, nodes e.val = some x ∧ nodeChildren x = ([]) ∧ (∀ k, x ≠ .Nat k) ∧ (∀ s, x ≠ .Str s) ∧ nodeConsts x = ([])
+  ∃ x, nodes e.val = some x ∧ nodeChildren x = ([]) ∧ (∀ k, x ≠ .Nat k) ∧ (∀ s, x ≠ .Str s) ∧
+    (∀ bs, x ≠ .ByteArray bs) ∧ nodeConsts x = ([])
 
 /-- A quiet leaf has no literal below it. -/
 theorem QuietLeaf.no_literal {nodes : Nat → Option expr_ast.Node} {r : U32} (hq : QuietLeaf nodes r) (nm : Lean.Name) :
     ¬ LiteralAt nodes r nm := by
   rintro ⟨e, below, needs⟩
-  obtain ⟨y, hy, hch, hn, hs, -⟩ := hq
+  obtain ⟨y, hy, hch, hn, hs, hb, -⟩ := hq
   have he : e = r := by
     clear needs
     induction below with
@@ -37,8 +39,9 @@ theorem QuietLeaf.no_literal {nodes : Nat → Option expr_ast.Node} {r : U32} (h
       subst ih
       rw [cell] at hy; cases hy; rw [hch] at mem; cases mem
   subst he
-  rcases needs with ⟨⟨k, cell⟩, -⟩ | ⟨⟨s, cell⟩, -⟩
+  rcases needs with ⟨⟨k, cell⟩, -⟩ | ⟨⟨s, cell⟩, -⟩ | ⟨⟨bs, cell⟩, -⟩
   · rw [cell] at hy; cases hy; exact hn k rfl
   · rw [cell] at hy; cases hy; exact hs s rfl
+  · rw [cell] at hy; cases hy; exact hb bs rfl
 
 end Layered.Check

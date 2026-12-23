@@ -6,12 +6,14 @@ import LeapRefinement.Host.Twin.Bodies.L003_1
 import LeapRefinement.Host.Twin.Bodies.L005_3
 import LeapRefinement.Host.Twin.Bodies.L016_1
 import LeapRefinement.Host.Twin.Bodies.L017_1
-import LeapRefinement.Host.Twin.Bodies.L018_1
+import LeapRefinement.Host.Twin.Bodies.L018_2
 import LeapRefinement.Host.Twin.Bodies.L019_1
 import LeapRefinement.Host.Twin.Bodies.L020_1
 import LeapRefinement.Host.Twin.Bodies.L021_0
 import LeapRefinement.Host.Twin.Bodies.L022_0
-import LeapRefinement.Host.Twin.Bodies.L022_1
+import LeapRefinement.Host.Twin.Bodies.L023_1
+import LeapRefinement.Host.Twin.Bodies.L023_2
+
 
 /-! False-poll simulation and recorded-mode preservation for `nbe.Engine.export_level`,
 `nbe.Engine.quote` (4-member mutual group `L015_1`), `nbe.diagnostic.*`, and the seven
@@ -365,7 +367,7 @@ private theorem conv_entry_step_rec
     (hMk : ∀ e r, (mkNext e r).1 = e)
     (hstep : (if b1 = true then
       (MBody.lift self1.view).bind fun v2 =>
-        (MBody.lift (v2.reducible self1.context v)).bind fun b2 =>
+        (MBody.ofBody (Twin.Body.Kernel.nbe.View.reducible v2 self1.context v)).bind fun b2 =>
           if b2 = true then
             (MBody.ofBody (Twin.Body.Kernel.nbe.Engine.step self1 v false)).bind fun a =>
               MBody.lift (match a.1 with
@@ -378,7 +380,7 @@ private theorem conv_entry_step_rec
       else MBody.lift (Result.ok (Sum.inl self1))).evalWith calls
         (if b1 = true then
           (MBody.lift self1.view).bind fun v2 =>
-            (MBody.lift (v2.reducible self1.context v)).bind fun b2 =>
+            (MBody.ofBody (Twin.Body.Kernel.nbe.View.reducible v2 self1.context v)).bind fun b2 =>
               if b2 = true then
                 (MBody.ofBody (Twin.Body.Kernel.nbe.Engine.step self1 v false)).bind fun a =>
                   MBody.lift (match a.1 with
@@ -398,7 +400,9 @@ private theorem conv_entry_step_rec
     exact ⟨hwf1, EngineStepFrame.refl _, hm1⟩
   | true =>
     obtain ⟨_, _, hstep⟩ := bind_lift_ok hstep
-    obtain ⟨b2, _, hstep⟩ := bind_lift_ok hstep
+    obtain ⟨b2, _, redRun, hstep⟩ := bind_body_ok hstep
+    obtain ⟨_, redCut⟩ := body_prefix _ _ redRun
+    replace hleg0 := allReplies_suffix (redCut ▸ hleg0)
     cases b2 with
     | false =>
       cases Result.ok_injective (MBody.evalWith_lift_ok hstep).1
@@ -408,7 +412,7 @@ private theorem conv_entry_step_rec
       rw [Twin.Body.Kernel.nbe.Engine.step.eq_body] at stRun
       have hst := (l014_rec_uncond own self1.t self1.env self1.context
         (staticTransferWF_of_evalTransferWF hwf1) Engine.step.index (self1, v, false)
-        mid0 (r1, self2) _ stRun).2 hleg0 ⟨teuc_of_evalTransferWF hwf1, trivial, trivial⟩
+        _ (r1, self2) _ stRun).2 hleg0 ⟨teuc_of_evalTransferWF hwf1, trivial, trivial⟩
         strict ⟨hm1, trivial, trivial⟩
       have hwf2 := evalTransferWF_of_teuc_from hwf1 hst.1.2
       have hfr2 := engineStepFrame_of_teuc hst.1.2
@@ -739,9 +743,18 @@ private theorem l014_conv_entry_false_poll_gen
           | true =>
             rw [ite_eq_left rfl]
             obtain ⟨vw2, hvw2, step1⟩ := bind_lift_ok step1
-            obtain ⟨b2, hb2, step1⟩ := bind_lift_ok step1
             cases Result.ok_injective (hvw2.symm.trans hvw1)
-            change vw1.reducible (withToken tok₀ self1).context x = Result.ok b2 at hb2
+            obtain ⟨b2, _, redRun, step1⟩ := bind_body_ok step1
+            have sameEnv : vw1.env = self1.env := by
+              have viewed := hvw1
+              unfold nbe.Engine.view at viewed
+              cases Result.ok_injective viewed
+              rfl
+            have hb2 : vw1.reducible (withToken tok₀ self1).context x = Result.ok b2 :=
+              Mutual.nbe.View.reducible_src (sameEnv ▸ hwf1.namesWF) hleg0 redRun
+            obtain ⟨_, redCut⟩ := body_prefix _ _ redRun
+            have redPolls := allFalsePolls_split hsp1.1 ⟨_, redCut⟩ (member_prefix consumed _ _ step1)
+            replace hleg0 := allReplies_suffix (redCut ▸ hleg0)
             rw [bind_ok, hb2, bind_ok]
             cases b2 with
             | false =>
@@ -753,7 +766,7 @@ private theorem l014_conv_entry_false_poll_gen
               rw [ite_eq_left rfl]
               obtain ⟨⟨r1, self2⟩, midS1, stRun, step1⟩ := bind_body_ok step1
               obtain ⟨_, preS1⟩ := body_prefix _ _ stRun
-              have hspS1 := allFalsePolls_split hsp1.1 ⟨_, preS1⟩ (member_prefix consumed _ _ step1)
+              have hspS1 := allFalsePolls_split redPolls.2 ⟨_, preS1⟩ (member_prefix consumed _ _ step1)
               obtain ⟨stSrc, hwf2, hfr2, _⟩ := l014_step_false_poll_gen tok₀ hwf1 hleg0 hspS1.1 stRun
               rw [show (withToken tok₀ self1).step x false = Result.ok (r1, withToken tok₀ self2) from stSrc, bind_ok]
               rw [Aeneas.Std.uncurry_apply_pair]
@@ -822,9 +835,18 @@ private theorem l014_conv_entry_false_poll_gen
               | true =>
                 rw [ite_eq_left rfl]
                 obtain ⟨vw4, hvw4, step2⟩ := bind_lift_ok step2
-                obtain ⟨b3, hb3, step2⟩ := bind_lift_ok step2
                 cases Result.ok_injective (hvw4.symm.trans hvw3)
-                change vw3.reducible (withToken tok₀ self2).context y = Result.ok b3 at hb3
+                obtain ⟨b3, _, redRun, step2⟩ := bind_body_ok step2
+                have sameEnv : vw3.env = self2.env := by
+                  have viewed := hvw3
+                  unfold nbe.Engine.view at viewed
+                  cases Result.ok_injective viewed
+                  rfl
+                have hb3 : vw3.reducible (withToken tok₀ self2).context y = Result.ok b3 :=
+                  Mutual.nbe.View.reducible_src (sameEnv ▸ hwf2.namesWF) hleg1 redRun
+                obtain ⟨_, redCut⟩ := body_prefix _ _ redRun
+                have redPolls := allFalsePolls_split hsp2.1 ⟨_, redCut⟩ (member_prefix consumed _ _ step2)
+                replace hleg1 := allReplies_suffix (redCut ▸ hleg1)
                 rw [bind_ok, hb3, bind_ok]
                 cases b3 with
                 | false =>
@@ -836,7 +858,7 @@ private theorem l014_conv_entry_false_poll_gen
                   rw [ite_eq_left rfl]
                   obtain ⟨⟨r1, self3⟩, midS2, stRun, step2⟩ := bind_body_ok step2
                   obtain ⟨_, preS2⟩ := body_prefix _ _ stRun
-                  have hspS2 := allFalsePolls_split hsp2.1 ⟨_, preS2⟩ (member_prefix consumed _ _ step2)
+                  have hspS2 := allFalsePolls_split redPolls.2 ⟨_, preS2⟩ (member_prefix consumed _ _ step2)
                   obtain ⟨stSrc, hwf3, hfr3, _⟩ := l014_step_false_poll_gen tok₀ hwf2 hleg1 hspS2.1 stRun
                   rw [show (withToken tok₀ self2).step y false = Result.ok (r1, withToken tok₀ self3) from stSrc, bind_ok]
                   rw [Aeneas.Std.uncurry_apply_pair]
@@ -1546,7 +1568,7 @@ theorem engine_export_level_flat_sim
         termLevelsWF := hlwf.1
         termLevelMapFlat := hlwf.2.1 },
       ⟨rfl, rfl, ⟨by rw [hlwf.2.2.2], by rw [hlwf.2.2.2], by rw [hlwf.2.2.2], by rw [hlwf.2.2.2],
-        by rw [hlwf.2.2.2], by rw [hlwf.2.2.2],
+        by rw [hlwf.2.2.2], by rw [hlwf.2.2.2], by rw [hlwf.2.2.2],
         Layered.Check.arenaVals_prefix_of_extends hwf1.termLevelsWF hlwf.1 hlwf.2.2.1⟩⟩,
       fun _ hr => hr⟩
   cases u with
@@ -2183,6 +2205,21 @@ private theorem quote_value_str_case (own : Option InputId) (tok₀ : limits.Can
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective fin)
   exact ⟨rfl, hwf, EngineStepFrame.refl _, fun strict hr => show HasRecMode strict _ from hr⟩
 
+private theorem quote_value_byte_array_case (own : Option InputId) (tok₀ : limits.CancelToken)
+    (v : nbe.V) (en : nbe.Engine) (i : U32) : QuoteValueCase own tok₀ v en (.ByteArray i) := by
+  quote_value_observed
+  dsimp only
+  obtain ⟨i1, hi1, run⟩ := bind_lift_ok run
+  obtain ⟨a, ha, run⟩ := bind_lift_ok run
+  obtain ⟨a1, ha1, run⟩ := bind_lift_ok run
+  erw [hi1, bind_ok, ha, bind_ok, ha1, bind_ok]
+  obtain ⟨⟨i2, t'⟩, checkedCursor, nRun, run⟩ := bind_body_ok run
+  obtain ⟨nSrc, ht', hu', hpre'⟩ := term_node_flat_src (rest := checkedCursor) (TermsFlatWF.of_evalTransferWF hwf) hleg nRun
+  erw [nSrc, bind_ok]
+  have fin := (MBody.evalWith_lift_ok run).1
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective fin)
+  exact ⟨rfl, EvalTransferWF.withTerms hwf ht' hu', ⟨rfl, rfl, hpre'⟩, fun strict hr => show HasRecMode strict _ from hr⟩
+
 private theorem quote_value_unused_case (own : Option InputId) (tok₀ : limits.CancelToken)
     (v : nbe.V) (en : nbe.Engine) : QuoteValueCase own tok₀ v en (.Unused) := by
   quote_value_observed
@@ -2351,6 +2388,7 @@ private theorem quote_value_step (own : Option InputId) (tok₀ : limits.CancelT
   | «Sort» level => exact quote_value_sort_case own tok₀ v en level vw hvw hval calls ih q out rest run
   | Nat literal => exact quote_value_nat_case own tok₀ v en literal vw hvw hval calls ih q out rest run
   | Str literal => exact quote_value_str_case own tok₀ v en literal vw hvw hval calls ih q out rest run
+  | ByteArray literal => exact quote_value_byte_array_case own tok₀ v en literal vw hvw hval calls ih q out rest run
   | Unused => exact quote_value_unused_case own tok₀ v en vw hvw hval calls ih q out rest run
 
 private theorem quote_knot_step (own : Option InputId) (tok₀ : limits.CancelToken) :
@@ -3523,7 +3561,7 @@ theorem engine_eval_term_false_poll_sim
   simp only [Aeneas.Std.uncurry_apply_pair]
   obtain ⟨vSrc, hwf2, hfr2, hrec2⟩ := verdict_body_false_poll_sim tok₀ hwf1
     (allReplies_suffix (pre1 ▸ hleg)) hsp.2 _
-    (Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L022_0.eq_body en1 r1) run
+    (Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L023_1.eq_body en1 r1) run
   exact ⟨vSrc, hwf2, hfr1.trans hfr2,
     fun hrm => hrec2 (HasRecMode.toRecordedModeOK (hrec1 true (HasRecMode.ofRecordedModeOK hrm)))⟩
 
@@ -3547,7 +3585,7 @@ theorem engine_infer_term_false_poll_sim
   simp only [Aeneas.Std.uncurry_apply_pair]
   obtain ⟨vSrc, hwf2, hfr2, hrec2⟩ := verdict_body_false_poll_sim tok₀ hwf1
     (allReplies_suffix (pre1 ▸ hleg)) hsp.2 _
-    (Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L022_0.eq_body en1 r1) run
+    (Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L023_1.eq_body en1 r1) run
   exact ⟨vSrc, hwf2, hfr1.trans hfr2,
     fun hrm => hrec2 (HasRecMode.toRecordedModeOK (hrec1 true (HasRecMode.ofRecordedModeOK hrm)))⟩
 
@@ -3571,7 +3609,7 @@ theorem engine_weak_head_false_poll_sim
   simp only [Aeneas.Std.uncurry_apply_pair]
   obtain ⟨vSrc, hwf2, hfr2, hrec2⟩ := verdict_body_false_poll_sim tok₀ hwf1
     (allReplies_suffix (pre1 ▸ hleg)) hsp.2 _
-    (Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L022_0.eq_body en1 r1) run
+    (Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L023_1.eq_body en1 r1) run
   exact ⟨vSrc, hwf2, hfr1.trans hfr2,
     fun hrm => hrec2 (HasRecMode.toRecordedModeOK (hrec1 true (HasRecMode.ofRecordedModeOK hrm)))⟩
 
@@ -3595,7 +3633,7 @@ theorem engine_types_agree_false_poll_sim
   simp only [Aeneas.Std.uncurry_apply_pair]
   obtain ⟨vSrc, hwf2, hfr2, hrec2⟩ := verdict_body_false_poll_sim tok₀ hwf1
     (allReplies_suffix (pre1 ▸ hleg)) hsp.2 _
-    (Twin.Body.Kernel.nbe.diagnostic.verdict.i1581052555.LeapRefinement.Host.Twin.Bodies.L022_0.eq_body en1 r1) run
+    (Twin.Body.Kernel.nbe.diagnostic.verdict.i1581052555.LeapRefinement.Host.Twin.Bodies.L023_1.eq_body en1 r1) run
   exact ⟨vSrc, hwf2, hfr1.trans hfr2,
     fun hrm => hrec2 (HasRecMode.toRecordedModeOK (hrec1 true (HasRecMode.ofRecordedModeOK hrm)))⟩
 
@@ -3619,7 +3657,7 @@ theorem engine_level_of_sort_false_poll_sim
   simp only [Aeneas.Std.uncurry_apply_pair]
   obtain ⟨vSrc, hwf2, hfr2, hrec2⟩ := verdict_body_false_poll_sim tok₀ hwf1
     (allReplies_suffix (pre1 ▸ hleg)) hsp.2 _
-    (Twin.Body.Kernel.nbe.diagnostic.verdict.i1271201899.LeapRefinement.Host.Twin.Bodies.L022_1.eq_body en1 r1) run
+    (Twin.Body.Kernel.nbe.diagnostic.verdict.i1271201899.LeapRefinement.Host.Twin.Bodies.L023_2.eq_body en1 r1) run
   exact ⟨vSrc, hwf2, hfr1.trans hfr2,
     fun hrm => hrec2 (HasRecMode.toRecordedModeOK (hrec1 true (HasRecMode.ofRecordedModeOK hrm)))⟩
 
@@ -3643,76 +3681,8 @@ theorem engine_read_back_false_poll_sim
   simp only [Aeneas.Std.uncurry_apply_pair]
   obtain ⟨vSrc, hwf2, hfr2, hrec2⟩ := verdict_body_false_poll_sim tok₀ hwf1
     (allReplies_suffix (pre1 ▸ hleg)) hsp.2 _
-    (Twin.Body.Kernel.nbe.diagnostic.verdict.i1271201899.LeapRefinement.Host.Twin.Bodies.L022_1.eq_body en1 r1) run
+    (Twin.Body.Kernel.nbe.diagnostic.verdict.i1271201899.LeapRefinement.Host.Twin.Bodies.L023_2.eq_body en1 r1) run
   exact ⟨vSrc, hwf2, hfr1.trans hfr2,
     fun hrm => hrec2 (HasRecMode.toRecordedModeOK (hrec1 true (HasRecMode.ofRecordedModeOK hrm)))⟩
-
-theorem engine_is_sort_zero_false_poll_sim
-    {own : Option InputId} {q rest : Cursor pureSignature}
-    {en en' : nbe.Engine} {v : nbe.V}
-    {res : core.result.Result Bool (error_ast.Error error.Diagnostic)} (tok₀ : limits.CancelToken)
-    (hwf : EvalTransferWF en) (hleg : AllReplies (LegalReply pureClosures own) q)
-    (hfalse : ∀ used, q = used ++ rest → AllFalsePolls used)
-    (run : (Twin.Body.Kernel.nbe.Engine.is_sort_zero en v).eval
-      (Twin.Body.Kernel.nbe.Engine.is_sort_zero en v).entry q = Result.ok ((res, en'), rest)) :
-    nbe.Engine.is_sort_zero (withToken tok₀ en) v = Result.ok (res, withToken tok₀ en') ∧
-      EvalTransferWF en' ∧ EngineStepFrame en en' ∧ (RecordedModeOK en → RecordedModeOK en') := by
-  rw [Twin.Body.Kernel.nbe.Engine.is_sort_zero.eq_body] at run
-  unfold nbe.Engine.is_sort_zero
-  obtain ⟨⟨r1, en1⟩, mid1, wRun, run⟩ := body_bind_ok run
-  obtain ⟨_, pre1⟩ := body_prefix _ _ wRun
-  have hsp1 := allFalsePolls_split hfalse ⟨_, pre1⟩ (body_prefix _ _ run)
-  obtain ⟨wSrc, hwf1, hfr1, hrec1⟩ := l014_whnf_false_poll_gen tok₀ hwf hleg hsp1.1 wRun
-  rw [wSrc, bind_ok]
-  simp only [Aeneas.Std.uncurry_apply_pair]
-  have hleg1 := allReplies_suffix (pre1 ▸ hleg)
-  obtain ⟨⟨r2, en2⟩, mid2, vRun, run⟩ := body_bind_ok run
-  obtain ⟨_, pre2⟩ := body_prefix _ _ vRun
-  have hsp2 := allFalsePolls_split hsp1.2 ⟨_, pre2⟩ (body_prefix _ _ run)
-  obtain ⟨vSrc, hwf2, hfr2, hrec2⟩ := verdict_body_false_poll_sim tok₀ hwf1 hleg1 hsp2.1 _
-    (Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L022_0.eq_body en1 r1) vRun
-  rw [vSrc, bind_ok]
-  simp only [Aeneas.Std.uncurry_apply_pair]
-  have hleg2 := allReplies_suffix (pre2 ▸ hleg1)
-  have hrec12 : RecordedModeOK en → RecordedModeOK en2 :=
-    fun hrm => hrec2 (HasRecMode.toRecordedModeOK (hrec1 true (HasRecMode.ofRecordedModeOK hrm)))
-  cases r2 with
-  | Err err =>
-    have fin := (body_lift_ok run).1
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective fin)
-    exact ⟨rfl, hwf2, hfr1.trans hfr2, hrec12⟩
-  | Ok val =>
-    dsimp only
-    obtain ⟨vw, hvw, run⟩ := body_bind_lift_ok run
-    obtain ⟨vl, hvl, run⟩ := body_bind_lift_ok run
-    have hvw' : nbe.Engine.view (withToken tok₀ en2) = Result.ok vw := by rw [engine_view_tok]; exact hvw
-    rw [hvw', bind_ok, hvl, bind_ok]
-    cases vl with
-    | «Sort» l =>
-      dsimp only
-      obtain ⟨⟨b, en3⟩, _, leRun, run⟩ := body_bind_ok run
-      have hsrc := level_eq_src hwf2 hleg2 leRun
-      have htok : nbe.Engine.level_eq (withToken tok₀ en2) l 0#u32 = Result.ok (b, withToken tok₀ en3) :=
-        Pure.nbe.Engine.level_eq.tok_ok tok₀ en2 l 0#u32 (b, en3) hsrc
-      have hte := (WF.nbe.Engine.level_eq.teuc_wf en2.t en2.env en2.context en2 l 0#u32 (b, en3)
-        (teuc_of_evalTransferWF hwf2) hsrc).2
-      have hrm3 := Rec.nbe.Engine.level_eq.rec_mode en2.native en2.wanted en2.aborted en2.probe en2 l 0#u32 (b, en3) ⟨rfl, rfl, rfl, rfl⟩ hsrc
-      rw [htok, bind_ok]
-      have fin := (body_lift_ok run).1
-      simp only [Aeneas.Std.uncurry_apply_pair] at fin ⊢
-      have hpost : EvalTransferWF en3 ∧ EngineStepFrame en en3 ∧ (RecordedModeOK en → RecordedModeOK en3) :=
-        ⟨evalTransferWF_of_teuc_from hwf2 hte, (hfr1.trans hfr2).trans (engineStepFrame_of_teuc hte),
-          fun hrm => HasRecMode.toRecordedModeOK ((HasRecMode.ofRecordedModeOK (hrec12 hrm)).of_eq hrm3.2.1 hrm3.2.2.1 hrm3.2.2.2.1 hrm3.2.2.2.2)⟩
-      by_cases hb : b = true
-      · rw [ite_eq_left hb] at fin ⊢
-        obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective fin)
-        exact ⟨rfl, hpost⟩
-      · rw [ite_eq_right hb] at fin ⊢
-        obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective fin)
-        exact ⟨rfl, hpost⟩
-    | _ =>
-      have fin := (body_lift_ok run).1
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective fin)
-      exact ⟨rfl, hwf2, hfr1.trans hfr2, hrec12⟩
 
 end Layered.Stateful.EvalPollSim

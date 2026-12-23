@@ -27,12 +27,12 @@ def MemberRoots (inp : parse.Input) (scope : List (U32 × Usize)) (q : env.Decl 
   (∀ nm, LiteralAt (termCell inp.t.scope) q.1.ty nm → Spelled inp.env nm) ∧
   (∀ nm, LiteralAt (termCell inp.t.scope) q.2 nm → Spelled inp.env nm)
 
-/-- The insertions of `mutual_definitions` keep the string-package flag. -/
+/-- The insertions of `mutual_definitions` keep the literal-package flags. -/
 theorem mutual_insert_loop_flag (names : alloc.vec.Vec U32) (scope : alloc.vec.Vec (U32 × Usize)) :
     ∀ (iter : alloc.vec.into_iter.IntoIter (env.Decl × U32)) (self : parse.Input)
       (res : _root_.Sum parse.Input (core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.Input)),
       parse.Input.mutual_definitions_loop0_loop0 iter self names scope = Result.ok res →
-      (litOut res).string_package = self.string_package := by
+      packageFlags (litOut res) = packageFlags self := by
   partial_induct parse.Input.mutual_definitions_loop0_loop0
   intro loop ih iter self res h
   obtain ⟨⟨o, iter1⟩, -, h⟩ := bind_eq_ok h
@@ -45,25 +45,26 @@ theorem mutual_insert_loop_flag (names : alloc.vec.Vec U32) (scope : alloc.vec.V
     cases r with
     | Ok _ =>
       obtain ⟨i, -, h⟩ := bind_eq_ok h
-      exact (ih _ _ _ h).trans (by rw [hf])
+      exact (ih _ _ _ h).trans (by rw [hf]; rfl)
     | Err _ =>
       cases Result.ok_injective h
       simp only [litOut]
       rw [hf]
+      rfl
 
 /-- The checking loop of `mutual_definitions` (`parse.rs:1291-1305`): every member's walks read the input's store and
-environment, which the loop keeps up to the captured context and the string-package flag, whose support it spells. -/
+environment, which the loop keeps up to the captured context and the literal-package flags, whose support it spells. -/
 theorem mutual_roots_loop {inp : parse.Input} (hnt : NameTablesOK inp.env) (hwf : TermStoreWF inp.t.scope)
     (decls : alloc.vec.Vec (env.Decl × U32)) (names : alloc.vec.Vec U32) (scope : alloc.vec.Vec (U32 × Usize))
     (hfl : ∀ q ∈ decls.val, q.1.unsafe_ = true ∨ q.1.«partial» = true) :
     ∀ (self : parse.Input) (iter : core.slice.iter.Iter (env.Decl × U32)) res,
       parse.Input.mutual_definitions_loop0 self decls names scope iter = Result.ok res →
-      SPCapture self inp → (self.string_package = true → ∀ nm ∈ strLitNames, Spelled inp.env nm) →
+      SPCapture self inp → (CachedPackages inp.env (packageFlags self)) →
       (∀ p ∈ sliceRest iter, p ∈ decls.val) →
       ∀ inp', (res = .inr inp' ∨ res = .inl (.Ok (), inp')) →
       (∀ q ∈ sliceRest iter, MemberRoots inp scope.val q) ∧
       ∃ selfE : parse.Input, SPCapture selfE inp ∧
-        (selfE.string_package = true → ∀ nm ∈ strLitNames, Spelled inp.env nm) ∧
+        (CachedPackages inp.env (packageFlags selfE)) ∧
         ∃ iter2, alloc.vec.IntoIteratorVec.into_iter decls = Result.ok iter2 ∧
           parse.Input.mutual_definitions_loop0_loop0 iter2 selfE names scope = Result.ok (.inl inp') := by
   partial_induct parse.Input.mutual_definitions_loop0
@@ -145,12 +146,12 @@ theorem mutual_roots_loop {inp : parse.Input} (hnt : NameTablesOK inp.env) (hwf 
       have hvw : self.views = inp.views := by rw [hself]
       have hntS : NameTablesOK self.env := he ▸ hnt
       have hwfS : TermStoreWF self.t.scope := ht ▸ hwf
-      obtain ⟨⟨sp1, rfl⟩, hc1, hr1, hl1⟩ := uninterp_ok hntS hwfS (fun h' nm m => he ▸ hsp h' nm m) hu1
-      obtain ⟨⟨sp2, rfl⟩, hc2, hr2, hl2⟩ := uninterp_ok (self := { self with string_package := sp1 }) hntS hwfS hc1 hu2
+      obtain ⟨⟨sp1, rfl⟩, hc1, hr1, hl1⟩ := uninterp_ok hntS hwfS (by rw [he]; exact hsp) hu1
+      obtain ⟨⟨sp2, rfl⟩, hc2, hr2, hl2⟩ := uninterp_ok (self := { self with byte_array_package := sp1.1, string_package := sp1.2 }) hntS hwfS hc1 hu2
       have ht' := validate_flagged_terms (hfl _ hpd) hv
       subst ht'
       obtain ⟨hroots, selfE, hscE, hspE, iter2, hi2, hl2'⟩ := ih _ _ _ h
-        ((SPCapture.of_sp (b := self) ⟨sp2, rfl⟩).trans hsc) (fun h' nm m => he ▸ (hc2 h' nm m : Spelled self.env nm))
+        ((SPCapture.of_sp (b := self) ⟨sp2, rfl⟩).trans hsc) (by rw [← he]; exact hc2)
         (fun q hq => hsub q (by rw [hsl]; rw [hrest, hsl] at hq; exact .tail _ hq)) inp' hres
       refine ⟨fun q hq => ?_, selfE, hscE, hspE, iter2, hi2, hl2'⟩
       rcases List.mem_cons.mp hq with rfl | hq
@@ -173,15 +174,15 @@ theorem mutual_roots_loop {inp : parse.Input} (hnt : NameTablesOK inp.env) (hwf 
     · exact absurd rfl (hnot y)
 
 /-- `Input::mutual_definitions` (`parse.rs:1284-1309`) on unsafe or partial members: every member's walks read the
-input, with the members' names in scope for its value, and the string-package flag it leaves has its support spelled.
+input, with the members' names in scope for its value, and the support names for each enabled literal package are spelled.
 -/
 theorem mutual_definitions_roots {inp out : parse.Input} {decls : alloc.vec.Vec (env.Decl × U32)}
     (hnt : NameTablesOK inp.env) (hwf : TermStoreWF inp.t.scope)
-    (hsp : inp.string_package = true → ∀ nm ∈ strLitNames, Spelled inp.env nm)
+    (hsp : CachedPackages inp.env (packageFlags inp))
     (hfl : ∀ q ∈ decls.val, q.1.unsafe_ = true ∨ q.1.«partial» = true)
     (h : parse.Input.mutual_definitions inp decls = Result.ok (.Ok (), out)) :
     (∀ q ∈ decls.val, MemberRoots inp (decls.val.map fun q => (q.1.name, alloc.vec.Vec.len q.1.params)) q) ∧
-      (out.string_package = true → ∀ nm ∈ strLitNames, Spelled inp.env nm) := by
+      (CachedPackages inp.env (packageFlags out)) := by
   unfold parse.Input.mutual_definitions at h
   obtain ⟨i, -, h⟩ := bind_eq_ok h
   obtain ⟨m, -, h⟩ := bind_eq_ok h
@@ -218,8 +219,8 @@ theorem mutual_definitions_roots {inp out : parse.Input} {decls : alloc.vec.Vec 
       exact .inl rfl
   obtain ⟨hroots, selfE, -, hspE, iter2, -, hl2⟩ := mutual_roots_loop hnt hwf decls names scope hfl inp iter s3 hs3
     (SPCapture.refl _) hsp (fun q hq => by rw [hsr] at hq; exact hq) out hres
-  have hfo : out.string_package = selfE.string_package := mutual_insert_loop_flag names scope _ _ _ hl2
-  refine ⟨fun q hq => ?_, fun h' => hspE (hfo ▸ h')⟩
+  have hfo : packageFlags out = packageFlags selfE := mutual_insert_loop_flag names scope _ _ _ hl2
+  refine ⟨fun q hq => ?_, by rw [hfo]; exact hspE⟩
   rw [← hsv]
   exact hroots q (by rw [hsr]; exact hq)
 
@@ -298,7 +299,7 @@ theorem mutual_definition_block_facts {inp out : parse.Input} {defs : alloc.vec.
     rcases hflags with ⟨-, rfl, -⟩ | ⟨-, -, rfl⟩
     · exact .inl hu
     · exact .inr hp
-  obtain ⟨hroots, hspOut⟩ := mutual_definitions_roots hnt hok.terms.store hlit.cached hfl hmd
+  obtain ⟨hroots, hspOut⟩ := mutual_definitions_roots hnt hok.terms.store hlit.packages hfl hmd
   obtain ⟨selfE, ⟨sp, cx, gen, hselfE⟩, hout, hE2, -, -, hmap, hkeys, -, hold⟩ :=
     mutual_definitions_ok hok henv (fun q hq => by
       obtain ⟨m, -, -, -, -, hk, -, -, hv, hlt⟩ := hmem q hq
@@ -335,7 +336,8 @@ theorem mutual_definition_block_facts {inp out : parse.Input} {defs : alloc.vec.
           exact memberR q' hq'
     · rw [hr] at hrn
       cases hrn
-  · refine ⟨fun hf' nm mem => spell nm (hspOut hf' nm mem), fun root nm hm hl => ?_⟩
+  · refine ⟨fun hf' nm mem => spell nm (hspOut.1 hf' nm mem),
+      fun hf' nm mem => spell nm (hspOut.2 hf' nm mem), fun root nm hm hl => ?_⟩
     have hm' : DepMarked inp root := by
       unfold DepMarked at hm ⊢
       rw [hdeps.1, hdeps.2.1, hdeps.2.2] at hm

@@ -9,15 +9,12 @@ public import LeapRefinement.Transfer.Twin.NbeViewNode
 public import LeapRefinement.Transfer.Twin.UniverseSubstitute
 public import LeapRefinement.Transfer.Twin.Error
 public import LeapRefinement.Transfer.Twin.LevelStoreWF
-public import LeapRefinement.Host.Twin.Bodies.L000_3
 public import LeapRefinement.Host.Twin.Bodies.L000_4
 public import LeapRefinement.Host.Twin.Bodies.L001_6
-public import LeapRefinement.Host.Twin.Bodies.L002_1
-public import LeapRefinement.Host.Twin.Bodies.L002_2
 public import LeapRefinement.Host.Twin.Bodies.L003_1
+public import LeapRefinement.Host.Twin.Bodies.L002_2
 public import LeapRefinement.Host.Twin.Bodies.L004_2
 public import LeapRefinement.Host.Twin.Bodies.L004_3
-public import LeapRefinement.Host.Twin.Bodies.L004_4
 public import LeapRefinement.Host.Twin.Bodies.L005_2
 public import LeapRefinement.Host.Twin.Bodies.L005_3
 public import LeapRefinement.Host.Twin.Bodies.L006_1
@@ -25,6 +22,7 @@ public import LeapRefinement.Host.Twin.Bodies.L006_2
 public import LeapRefinement.Host.Twin.Bodies.L007_2
 public import LeapRefinement.Host.Twin.Bodies.L008_1
 public import LeapRefinement.Host.Twin.Bodies.L009_0
+
 
 /-! Additional `nbe.Engine` and `nbe.View` pure-run transfers consumed by the evaluator mutual block. -/
 
@@ -619,73 +617,6 @@ theorem nbe.Engine.nat_constructor_src {self : nbe.Engine} {v : nbe.V} {own : Op
       rw [hnm', bind_ok]
       dsimp! (config := {zeta := true, iota := true, proj := true}) only
       exact (body_lift_ok h).1
-
-/-- 8. `nbe.Engine.string_parts_src` -/
-theorem nbe.Engine.string_parts_src {self : nbe.Engine} {own : Option InputId}
-    {q rest : Cursor pureSignature}
-    {r : core.result.Result (U32 × U32 × U32 × U32 × U32) nbe.Fail × nbe.Engine}
-    (hfmD : ∀ fm, (alloc.sync.Arc.deref self.env.decls).flat = some fm →
-      FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
-    (hfmN : ∀ m, env.Environment.impl.name_map self.env = ok m → ∀ fm, m.flat = some fm →
-      FlatBaseOK PairArcStrU32.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
-    (hw : ArenaWF self.env.names)
-    (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Leap.Host.Twin.Body.Kernel.nbe.Engine.string_parts self).eval
-      (Leap.Host.Twin.Body.Kernel.nbe.Engine.string_parts self).entry q = ok (r, rest)) :
-    nbe.Engine.string_parts self = ok r := by
-  rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.string_parts.eq_body] at h
-  unfold nbe.Engine.string_parts
-  obtain ⟨⟨r0, self1⟩, mid1, hk0, h⟩ := body_bind_ok h
-  have hk0' := nbe.Engine.impl.known_src hfmD hfmN hw hq hk0
-  rw [hk0', bind_ok]
-  dsimp! (config := {zeta := true, iota := true, proj := true}) only
-  obtain ⟨u1, hu1⟩ := body_prefix _ _ hk0
-  have hq1 := allReplies_suffix (hu1 ▸ hq)
-  have he1 : self1.env = self.env := engine_impl_known_env hk0'
-  cases r0 with
-  | Err e => exact (body_lift_ok h).1
-  | Ok val =>
-    dsimp only at h ⊢
-    obtain ⟨⟨r1, self2⟩, mid2, hk1, h⟩ := body_bind_ok h
-    have hk1' := nbe.Engine.impl.known_src (he1 ▸ hfmD) (he1 ▸ hfmN) (he1 ▸ hw) hq1 hk1
-    rw [hk1', bind_ok]
-    dsimp! (config := {zeta := true, iota := true, proj := true}) only
-    obtain ⟨u2, hu2⟩ := body_prefix _ _ hk1
-    have hq2 := allReplies_suffix (hu2 ▸ hq1)
-    have he2 : self2.env = self.env := (engine_impl_known_env hk1').trans he1
-    cases r1 with
-    | Err e => exact (body_lift_ok h).1
-    | Ok val1 =>
-      dsimp only at h ⊢
-      obtain ⟨⟨r2, self3⟩, mid3, hk2, h⟩ := body_bind_ok h
-      have hk2' := nbe.Engine.impl.known_src (he2 ▸ hfmD) (he2 ▸ hfmN) (he2 ▸ hw) hq2 hk2
-      rw [hk2', bind_ok]
-      dsimp! (config := {zeta := true, iota := true, proj := true}) only
-      obtain ⟨u3, hu3⟩ := body_prefix _ _ hk2
-      have hq3 := allReplies_suffix (hu3 ▸ hq2)
-      have he3 : self3.env = self.env := (engine_impl_known_env hk2').trans he2
-      cases r2 with
-      | Err e => exact (body_lift_ok h).1
-      | Ok val2 =>
-        dsimp only at h ⊢
-        obtain ⟨⟨r3, self4⟩, mid4, hk3, h⟩ := body_bind_ok h
-        have hk3' := nbe.Engine.impl.known_src (he3 ▸ hfmD) (he3 ▸ hfmN) (he3 ▸ hw) hq3 hk3
-        rw [hk3', bind_ok]
-        dsimp! (config := {zeta := true, iota := true, proj := true}) only
-        obtain ⟨u4, hu4⟩ := body_prefix _ _ hk3
-        have hq4 := allReplies_suffix (hu4 ▸ hq3)
-        have he4 : self4.env = self.env := (engine_impl_known_env hk3').trans he3
-        cases r3 with
-        | Err e => exact (body_lift_ok h).1
-        | Ok val3 =>
-          dsimp only at h ⊢
-          obtain ⟨⟨r4, self5⟩, mid5, hk4, h⟩ := body_bind_ok h
-          have hk4' := nbe.Engine.impl.known_src (he4 ▸ hfmD) (he4 ▸ hfmN) (he4 ▸ hw) hq4 hk4
-          rw [hk4', bind_ok]
-          dsimp! (config := {zeta := true, iota := true, proj := true}) only
-          cases r4 with
-          | Err e => exact (body_lift_ok h).1
-          | Ok val4 => exact (body_lift_ok h).1
 
 /-- 10. `nbe.Engine.eval_const_head_src` -/
 theorem nbe.Engine.eval_const_head_src {self : nbe.Engine} {env1 : nbe.EnvId} {head : U32}

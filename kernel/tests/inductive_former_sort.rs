@@ -32,6 +32,11 @@ fn block(input: &mut Input, former: Expr) -> Declaration {
                 unsafe_: false,
             }],
             unsafe_: false,
+            is_impredicative: false,
+            is_k: false,
+            has_projections: true,
+            has_eta: true,
+            has_large_elim: true,
         }],
     })
 }

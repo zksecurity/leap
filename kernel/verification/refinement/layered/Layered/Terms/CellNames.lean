@@ -77,6 +77,7 @@ theorem RawNamesIn.close {N : Nat} (v : U32) : ∀ {t : RawTerm} (d : Nat), RawN
   | .proj _ _ _, d, h => ⟨h.1, RawNamesIn.close v d h.2⟩
   | .natLit _, _, _ => trivial
   | .strLit _, _, _ => trivial
+  | .byteArrayLit _, _, _ => trivial
 
 /-- Every handle below `termLen` holds a cell. -/
 theorem termCell_some_of_lt {L : verified_arena.Arena level_ast.Univ} {sc : scope_backend.Storage}

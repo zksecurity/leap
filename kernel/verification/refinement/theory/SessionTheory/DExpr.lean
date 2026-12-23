@@ -30,6 +30,7 @@ inductive DExpr (Hd : Type) where
   | proj (owner : Hd) (idx : Nat) (struct : DExpr Hd)
   | natLit (n : Nat)
   | strLit (s : String)
+  | byteArrayLit (bytes : List UInt8)
 deriving DecidableEq
 
 namespace DExpr
@@ -53,6 +54,7 @@ def lift (amount cutoff : Nat) : DExpr Hd → DExpr Hd
   | .proj o i s => .proj o i (lift amount cutoff s)
   | .natLit n => .natLit n
   | .strLit s => .strLit s
+  | .byteArrayLit s => .byteArrayLit s
 
 /-- Substitute `v` for the loose bound variable `d`. -/
 def instAt (v : DExpr Hd) : Nat → DExpr Hd → DExpr Hd
@@ -66,6 +68,7 @@ def instAt (v : DExpr Hd) : Nat → DExpr Hd → DExpr Hd
   | d, .proj o i s => .proj o i (instAt v d s)
   | _, .natLit n => .natLit n
   | _, .strLit s => .strLit s
+  | _, .byteArrayLit s => .byteArrayLit s
 
 /-- Substitute the universe levels `us` for the parameters `ps`. -/
 def instLevels (ps : List Lean.Name) (us : List RawUniv) : DExpr Hd → DExpr Hd
@@ -79,6 +82,7 @@ def instLevels (ps : List Lean.Name) (us : List RawUniv) : DExpr Hd → DExpr Hd
   | .proj o i s => .proj o i (instLevels ps us s)
   | .natLit n => .natLit n
   | .strLit s => .strLit s
+  | .byteArrayLit s => .byteArrayLit s
 
 /-- Some loose bound variable refers to a context position satisfying `S` (position 0 is the
 innermost enclosing binder). -/
@@ -95,6 +99,20 @@ def piDomains : Nat → DExpr Hd → Option (List (DExpr Hd))
   | 0, _ => some List.nil
   | n + 1, .pi A B => (piDomains n B).map (A :: ·)
   | _ + 1, _ => none
+
+/-- Apply a map to every constant head and projection owner. -/
+def mapHead {Hd₁ Hd₂ : Type} (f : Hd₁ → Hd₂) : DExpr Hd₁ → DExpr Hd₂
+  | .bound i => .bound i
+  | .sort u => .sort u
+  | .const hd us => .const (f hd) us
+  | .app fn a => .app (mapHead f fn) (mapHead f a)
+  | .lam t b => .lam (mapHead f t) (mapHead f b)
+  | .pi t b => .pi (mapHead f t) (mapHead f b)
+  | .letE t v b => .letE (mapHead f t) (mapHead f v) (mapHead f b)
+  | .proj o i s => .proj (f o) i (mapHead f s)
+  | .natLit n => .natLit n
+  | .strLit s => .strLit s
+  | .byteArrayLit s => .byteArrayLit s
 
 end DExpr
 
@@ -115,6 +133,7 @@ inductive DExprAtLevels {Hd : Type} (ps : List Lean.Name) : DExpr Hd → DExpr H
   | proj {o i s s'} : DExprAtLevels ps s s' → DExprAtLevels ps (.proj o i s) (.proj o i s')
   | natLit {n} : DExprAtLevels ps (.natLit n) (.natLit n)
   | strLit {s} : DExprAtLevels ps (.strLit s) (.strLit s)
+  | byteArrayLit {s} : DExprAtLevels ps (.byteArrayLit s) (.byteArrayLit s)
 
 /-- The decoding succeeds and agrees with `ys` in length and pointwise up to universe evaluation
 over `ps`. -/

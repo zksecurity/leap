@@ -6,20 +6,17 @@ public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L001_2
 public import LeapRefinement.Host.Twin.Same.L002_2
-public import LeapRefinement.Host.Twin.Same.L002_6
-public import LeapRefinement.Host.Twin.Same.L003_1
 public import LeapRefinement.Host.Twin.Same.L003_2
 public import LeapRefinement.Host.Twin.Same.L003_3
 public import LeapRefinement.Host.Twin.Same.L003_5
 public import LeapRefinement.Host.Twin.Same.L003_6
+public import LeapRefinement.Host.Twin.Same.L003_7
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.Engine.nat_constructor
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.Engine.positive_instance
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.Engine.string_parts
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.Known.new
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.Store.for_context
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.Store.release_values
@@ -29,4 +26,6 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.View.mask
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.View.peel_apps_from_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.View.quot_family
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.View.universe_args
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.View.view_node
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.string_schema.Syntax.bound
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L004_3

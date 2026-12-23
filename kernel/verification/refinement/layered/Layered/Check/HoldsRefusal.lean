@@ -10,7 +10,7 @@ in order: the type, the left side's value, the right side's value when it differ
 agreement of their types. It returns `none` on the first check that does not accept. A check either returns
 `Ok(false)`, which `diagnostic::verdict` passes on without writing the terms, or a refusal `Err`, which `verdict`
 reads back into a diagnostic. Each check runs in the verifier engine's world, where no native operation is authorized
-(`worldIn false`), so the readback frames hold without any condition on reserved rows. Every exit keeps the
+(`worldIn none`), so the readback frames hold without any condition on reserved rows. Every exit keeps the
 verifier's term arenas private and grows its metadata arena.
 -/
 
@@ -21,7 +21,7 @@ open Leap.Refinement.Terms Leap.Refinement.Levels Layered.Terms Layered.Nbe Laye
 
 namespace Layered.Check
 
-variable {rows : U32 → Option env.Decl} {A : Bool} {G : Ghost} {Δ : Ctx} {en out : nbe.Engine}
+variable {rows : U32 → Option env.Decl} {A : Option CheckScope} {G : Ghost} {Δ : Ctx} {en out : nbe.Engine}
 
 /-- `verdict` on a check's result: an accepted result is returned as it is, and a refusal is read back. -/
 theorem read_verdictIn {α : Type} {inner : core.result.Result α nbe.Fail}
@@ -125,13 +125,13 @@ theorem holds_refusal_frame {v w : native.Verifier} {ctx : Slice (U32 × U32)} {
   obtain ⟨inv, -⟩ := verifier_term_step state.inv state.store state.levels state.envOK state.known
     nodes state.declMeta ext.1 ext.2.1 ext.nodesExt ext.levelsExt state.inst ext.2.2.1
   rw [← enEq] at inv
-  have inv : Inv (worldIn false built.en) G Δ built.en := inv
-  have outer : OuterOKIn false rows built.en := by
+  have inv : Inv (worldIn none built.en) G Δ built.en := inv
+  have outer : OuterOKIn none rows built.en := by
     rw [enEq]
     exact ⟨ext.1, ext.2.1, ext.2.2.1,
       ⟨fun k x h => by simp [state.noNodes.1] at h, fun k x h => by simp [state.noNodes.2] at h⟩, state.declMeta,
       state.envOK.grow ext.nodesExt state.levels.mem ext.2.1.mem ext.levelsExt, state.known, trivial⟩
-  have finish : ∀ {G' : Ghost} {e : nbe.Engine}, ReadbackPostIn false rows G Δ built.en e G' →
+  have finish : ∀ {G' : Ghost} {e : nbe.Engine}, ReadbackPostIn none rows G Δ built.en e G' →
       w = { built with en := e } →
       TermsPrivExt v.en.t w.en.t ∧ (ArcGetMutLaw → w.en.t.u.map.base.flat = v.en.t.u.map.base.flat) := by
     rintro G' e p rfl

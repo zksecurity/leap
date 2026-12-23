@@ -14,7 +14,7 @@ import LeapRefinement.Transfer.Twin.NbeEngine
 /-!
 # Run-level frame of `Verifier.holds` (both verdicts, without `LevelMapBaseOK`)
 
-Adapts the run-level readback/evaluator wrapper frames to the verifier world (`worldIn false`),
+Adapts the run-level readback/evaluator wrapper frames to the verifier world (`worldIn none`),
 dropping `LevelMapBaseOK` via `VerifierInstP` and closing `verifier_holds_frameP` for both
 `some ()` and `none` outcomes of `Twin.Body.Kernel.native.Verifier.holds`.
 -/
@@ -33,10 +33,10 @@ open Leap.Host.Occurrence
 
 private theorem readback_of_write_false {rows : U32 → Option env.Decl} {G : Ghost} {Δ : Ctx}
     {en : nbe.Engine} {t' : term.Terms}
-    (hinv : Inv (worldIn false en) G Δ en) (ho : OuterOKIn false rows en)
+    (hinv : Inv (worldIn none en) G Δ en) (ho : OuterOKIn none rows en)
     (hg : TermsPrivExt en.t t') (hm : ArcGetMutLaw → MapKeep en.t t') :
-    ReadbackPostIn false rows G Δ en { en with t := t' } G := by
-  obtain ⟨hinv', ho', hX⟩ := Inv.term_stepIn (A := false) (fun h => by cases h) hinv ho
+    ReadbackPostIn none rows G Δ en { en with t := t' } G := by
+  obtain ⟨hinv', ho', hX⟩ := Inv.term_stepIn (A := none) (fun h => by cases h) hinv ho
     (lv := en.locals) (lb := en.local_binders) (xs := []) (by simp)
     hg.1 hg.2.1 hg.2.2.1 (TermsPrivExt.nodesExt hg) (TermsPrivExt.levelsExt hg)
   exact ⟨hinv', ho', .refl _, .refl _ _, TermsPrivExt.nodesExt hg, TermsPrivExt.levelsExt hg,
@@ -44,10 +44,10 @@ private theorem readback_of_write_false {rows : U32 → Option env.Decl} {G : Gh
 
 private theorem readback_node_false {rows : U32 → Option env.Decl} {G : Ghost} {Δ : Ctx}
     {en : nbe.Engine} {n : expr_ast.Node} {i : U32} {t' : term.Terms} {r : RawTerm}
-    (hinv : Inv (worldIn false en) G Δ en) (ho : OuterOKIn false rows en)
+    (hinv : Inv (worldIn none en) G Δ en) (ho : OuterOKIn none rows en)
     (hr : RawOfNode (termCell en.t.scope) n r)
     (h : term.Terms.node en.t n = Result.ok (i, t')) :
-    ReadbackPostIn false rows G Δ en { en with t := t' } G ∧ i.val < termLen t'.scope ∧
+    ReadbackPostIn none rows G Δ en { en with t := t' } G ∧ i.val < termLen t'.scope ∧
       Found t'.scope n i := by
   have hfd := (terms_node_spec ho.store.terms.store h).2.2.2.1
   have hg := (terms_node_priv_ext (TermsPrivExt.of_base ho.store ho.levels ho.inst) h hr).1
@@ -63,17 +63,17 @@ private abbrev WorkerBodyFrame {α : Type} (o : Option InputId) (rows : U32 → 
     (fact : Ghost → nbe.Engine → α → Prop) : Prop :=
   ∀ {q rest out}, AllReplies (LegalReply pureSessionProgram.closures o) q →
     body.eval body.entry q = .ok (out, rest) →
-    ∃ G', ReadbackPostIn false rows G Δ en out.2 G' ∧ fact G' out.2 out.1
+    ∃ G', ReadbackPostIn none rows G Δ en out.2 G' ∧ fact G' out.2 out.1
 
 private abbrev WorkerExceptionReadback (o : Option InputId) (rows : U32 → Option env.Decl) : Prop :=
   ∀ en G Δ failure,
-    Inv (worldIn false en) G Δ en → OuterOKIn false rows en →
+    Inv (worldIn none en) G Δ en → OuterOKIn none rows en →
     FailureOK G Δ (EngineRd en) (fun x => x.val < termLen en.t.scope) failure →
     WorkerBodyFrame o rows en G Δ (Twin.Body.Kernel.nbe.diagnostic.exception en failure) (fun _ _ _ => True)
 
 private abbrev WorkerBuildDiagnostic (o : Option InputId) (rows : U32 → Option env.Decl) : Prop :=
   ∀ (en : nbe.Engine) (G : Ghost) (Δ : Ctx) (kind : nbe.diagnostic.DiagnosticKind),
-    Inv (worldIn false en) G Δ en → OuterOKIn false rows en →
+    Inv (worldIn none en) G Δ en → OuterOKIn none rows en →
     KindAt G Δ (EngineRd en) (fun e => e.val < termLen en.t.scope) en.d kind →
     WorkerBodyFrame o rows en G Δ (Twin.Body.Kernel.nbe.diagnostic.build_diagnostic en kind)
       (fun G' out result => ∀ f, result = .Err f → FailureAt G' Δ out f)
@@ -89,7 +89,7 @@ private abbrev WorkerExceptionBinders (o : Option InputId) (rows : U32 → Optio
     (current : nbe.Engine) (result : core.result.Result (error_ast.Error error.Diagnostic) nbe.Fail)
     (out : nbe.Engine × core.result.Result (error_ast.Error error.Diagnostic) nbe.Fail)
     (G₀ G : Ghost) {q rest : Cursor pureSignature},
-    ReadbackPostIn false rows G₀ Δ en (ctl (stateOf en) current) G →
+    ReadbackPostIn none rows G₀ Δ en (ctl (stateOf en) current) G →
     (∀ b ∈ iter.val, ValAt G Δ (EngineRd current) b.1.d b.2.1) →
     (∀ f, result = .Err f → FailureAt G Δ current f) →
     AllReplies (LegalReply pureSessionProgram.closures o) q →
@@ -97,7 +97,7 @@ private abbrev WorkerExceptionBinders (o : Option InputId) (rows : U32 → Optio
         sn sx sm e1 c1 sn2 sx2 sm2 e2 c2).eval
       (Twin.Body.Kernel.nbe.diagnostic.exception_loop0_loop0 iter current ds saved result e c
         sn sx sm e1 c1 sn2 sx2 sm2 e2 c2).entry q = .ok (out, rest)) →
-    ∃ G', ReadbackPostIn false rows G₀ Δ en (ctl (stateOf en) out.1) G' ∧
+    ∃ G', ReadbackPostIn none rows G₀ Δ en (ctl (stateOf en) out.1) G' ∧
       ∀ f, out.2 = .Err f → FailureAt G' Δ out.1 f
 
 private theorem workerException_readbackP {o : Option InputId} {rows : U32 → Option env.Decl}
@@ -109,17 +109,17 @@ private theorem workerException_readbackP {o : Option InputId} {rows : U32 → O
   refine Body.mutual_spec
     (spec := fun (_ : Unit) (p : nbe.Engine × nbe.Failure × env.Environment × synthetic.Context)
       qc (out : error_ast.Error error.Diagnostic × nbe.Engine) _ =>
-      ∀ G, Inv (worldIn false p.1) G Δ p.1 → OuterOKIn false rows p.1 →
+      ∀ G, Inv (worldIn none p.1) G Δ p.1 → OuterOKIn none rows p.1 →
         FailureOK G Δ (EngineRd p.1) (fun x => x.val < termLen p.1.t.scope) p.2.1 →
         AllReplies (LegalReply pureSessionProgram.closures o) qc →
-        ∃ G', ReadbackPostIn false rows G Δ p.1 out.2 G' ∧ True)
+        ∃ G', ReadbackPostIn none rows G Δ p.1 out.2 G' ∧ True)
     _ ?_ () _ q out rest run G inv outer failureOK legal
   intro _ ⟨engine, failure, env, ctx⟩ calls ih start result tail run G inv outer failureOK legal
   dsimp only at run inv outer failureOK ⊢
   obtain ⟨next, mid, step, run⟩ := MBody.evalWith_bind_ok run
   have post : (match next with
-      | .inl out => ∃ G', ReadbackPostIn false rows G Δ engine out.2 G'
-      | .inr (out, nextFailure, _, _) => ∃ G', ReadbackPostIn false rows G Δ engine out G' ∧
+      | .inl out => ∃ G', ReadbackPostIn none rows G Δ engine out.2 G'
+      | .inr (out, nextFailure, _, _) => ∃ G', ReadbackPostIn none rows G Δ engine out G' ∧
           FailureOK G' Δ (EngineRd out) (fun x => x.val < termLen out.t.scope) nextFailure) ∧
       AllReplies (LegalReply pureSessionProgram.closures o) mid := by
     cases failure with
@@ -145,7 +145,7 @@ private theorem workerException_readbackP {o : Option InputId} {rows : U32 → O
         cases Result.ok_injective init
         rfl
       obtain ⟨⟨bound, treated⟩, afterBind, binderRun, step⟩ := bind_body_ok step
-      have resumed : ReadbackPostIn false rows G Δ engine (ctl (stateOf engine) restored) G₁ :=
+      have resumed : ReadbackPostIn none rows G Δ engine (ctl (stateOf engine) restored) G₁ :=
         ReadbackPostIn.atState (en := ctl pending.state engine) (stateOf engine) built
       obtain ⟨G₂, post, fail⟩ := binders pending.state (stateOf engine) env ctx
         engine.packed engine.extra engine.decl_meta engine.env engine.context
@@ -184,13 +184,13 @@ private theorem workerException_readbackP {o : Option InputId} {rows : U32 → O
 
 private abbrev WorkerQuoteFrame (o : Option InputId) (rows : U32 → Option env.Decl) : Prop :=
   ∀ (en : nbe.Engine) (G : Ghost) (Δ : Ctx) (v : nbe.V),
-    Inv (worldIn false en) G Δ en → OuterOKIn false rows en → ValAt G Δ (EngineRd en) en.d v →
+    Inv (worldIn none en) G Δ en → OuterOKIn none rows en → ValAt G Δ (EngineRd en) en.d v →
     WorkerBodyFrame o rows en G Δ (Twin.Body.Kernel.nbe.Engine.quote en v)
       (fun G' out r => QuoteOut r out ∧ ∀ f, r = .Err f → FailureAt G' Δ out f)
 
 private theorem workerTyValue_readbackP {o : Option InputId} {rows : U32 → Option env.Decl}
     {en : nbe.Engine} {G : Ghost} {Δ : Ctx} {t : nbe.Ty}
-    (inv : Inv (worldIn false en) G Δ en) (outer : OuterOKIn false rows en) (ht : TyAt G Δ (EngineRd en) en.d t) :
+    (inv : Inv (worldIn none en) G Δ en) (outer : OuterOKIn none rows en) (ht : TyAt G Δ (EngineRd en) en.d t) :
     WorkerBodyFrame o rows en G Δ (Twin.Body.Kernel.nbe.Engine.ty_value en t)
       (fun G' out r => (∀ v, r = .Ok v → ValAt G' Δ (EngineRd out) out.d v) ∧ ∀ f, r = .Err f → FailureAt G' Δ out f) := by
   intro q rest out legal run
@@ -200,8 +200,8 @@ private theorem workerTyValue_readbackP {o : Option InputId} {rows : U32 → Opt
     | Term env e => obtain ⟨σ, read, bound, allows⟩ := ht; exact ⟨.term σ e, .term read, bound, allows⟩
   obtain ⟨tc, read, bound, allows⟩ := rep
   rw [Twin.Body.Kernel.nbe.Engine.ty_value.eq_body] at run
-  have spec : TyValueSpec (worldIn false en) (fun a b => bodyAt (Twin.Body.Kernel.nbe.Engine.ty_value a b) q) :=
-    Knot.engine_ty_value_soundP (worldIn false en) o q legal
+  have spec : TyValueSpec (worldIn none en) (fun a b => bodyAt (Twin.Body.Kernel.nbe.Engine.ty_value a b) q) :=
+    Knot.engine_ty_value_soundP (worldIn none en) o q legal
   obtain ⟨G', corePost, result⟩ := spec inv read bound allows (atCursor_of run)
   refine ⟨G', ReadbackPostIn.of_engine outer corePost, ?_, ?_⟩
   · intro v hit
@@ -219,11 +219,11 @@ private theorem workerException_bindersP {o : Option InputId} {rows : U32 → Op
   rw [Twin.Body.Kernel.nbe.diagnostic.exception_loop0_loop0.eq_body] at run
   refine Body.mutual_spec
     (spec := fun (_ : Unit) p qc (out : nbe.Engine × core.result.Result (error_ast.Error error.Diagnostic) nbe.Fail) _ =>
-      ∀ G, ReadbackPostIn false rows G₀ Δ en (ctl (stateOf en) p.2.1) G →
+      ∀ G, ReadbackPostIn none rows G₀ Δ en (ctl (stateOf en) p.2.1) G →
         (∀ b ∈ p.1.val, ValAt G Δ (EngineRd p.2.1) b.1.d b.2.1) →
         (∀ f, p.2.2.2.2.1 = .Err f → FailureAt G Δ p.2.1 f) →
         AllReplies (LegalReply pureSessionProgram.closures o) qc →
-        ∃ G', ReadbackPostIn false rows G₀ Δ en (ctl (stateOf en) out.1) G' ∧
+        ∃ G', ReadbackPostIn none rows G₀ Δ en (ctl (stateOf en) out.1) G' ∧
           ∀ f, out.2 = .Err f → FailureAt G' Δ out.1 f)
     _ ?_ () _ q out rest run G post binders refusal legal
   intro _ ⟨iter, current, ds, saved, result, e, c, sn, sx, sm, e1, c1, sn2, sx2, sm2, e2, c2⟩
@@ -236,11 +236,11 @@ private theorem workerException_bindersP {o : Option InputId} {rows : U32 → Op
   · obtain ⟨restored, restore, run⟩ := bind_lift_ok run
     cases restore_eq restore
     have readDom := binders (st, dom, binder) (by rw [remaining]; exact .head _)
-    have inv : Inv (worldIn false (ctl st current)) G Δ (ctl st current) :=
+    have inv : Inv (worldIn none (ctl st current)) G Δ (ctl st current) :=
       Inv.atState (en := ctl (stateOf en) current) st post.inv
     have outer := OuterOKIn.atState (en := ctl (stateOf en) current) st post.outer
     obtain ⟨⟨next, result'⟩, mid, step, run⟩ := MBody.evalWith_bind_ok run
-    have frame : ∃ G', ReadbackPostIn false rows G Δ (ctl st current) next G' ∧
+    have frame : ∃ G', ReadbackPostIn none rows G Δ (ctl st current) next G' ∧
         (∀ f, result' = .Err f → FailureAt G' Δ next f) ∧
         AllReplies (LegalReply pureSessionProgram.closures o) mid := by
       cases result with
@@ -290,7 +290,7 @@ private theorem workerException_bindersP {o : Option InputId} {rows : U32 → Op
 
 private abbrev WorkerDiagnosticTerm (o : Option InputId) (rows : U32 → Option env.Decl) : Prop :=
   ∀ (en : nbe.Engine) (G : Ghost) (Δ : Ctx) (x : nbe.diagnostic.DiagnosticExpr),
-    Inv (worldIn false en) G Δ en → OuterOKIn false rows en →
+    Inv (worldIn none en) G Δ en → OuterOKIn none rows en →
     ExprAt G Δ (EngineRd en) (fun e => e.val < termLen en.t.scope) en.d x →
     WorkerBodyFrame o rows en G Δ (Twin.Body.Kernel.nbe.diagnostic.diagnostic_term en x)
       (fun G' out r => (∀ x, r = .Ok x → x.val < termLen out.t.scope) ∧
@@ -298,7 +298,7 @@ private abbrev WorkerDiagnosticTerm (o : Option InputId) (rows : U32 → Option 
 
 private abbrev WorkerDiagnosticExpr (o : Option InputId) (rows : U32 → Option env.Decl) : Prop :=
   ∀ (en : nbe.Engine) (G : Ghost) (Δ : Ctx) (i : nbe.EnvId) (e : U32),
-    Inv (worldIn false en) G Δ en → OuterOKIn false rows en → EnvAt G Δ (EngineRd en) en.d i →
+    Inv (worldIn none en) G Δ en → OuterOKIn none rows en → EnvAt G Δ (EngineRd en) en.d i →
     e.val < termLen en.t.scope →
     WorkerBodyFrame o rows en G Δ (Twin.Body.Kernel.nbe.diagnostic.diagnostic_expr en i e)
       (fun G' out r => (∀ x, r = .Ok x → x.val < termLen out.t.scope) ∧
@@ -538,10 +538,10 @@ private def quoteMemberSpec (o : Option InputId) (rows : U32 → Option env.Decl
   (∃ pre : Cursor pureSignature, q = pre ++ rest) ∧
   (AllReplies (LegalReply pureSessionProgram.closures o) q →
     match i, x, out with
-    | ⟨0, _⟩, x, out => QuoteSpecIn false rows (fun e v => Knot.point x out (e, v))
-    | ⟨1, _⟩, x, out => QuoteCallSpecIn false rows (fun v e => Knot.point x out (v, e))
-    | ⟨2, _⟩, x, out => QuoteBodySpecIn false rows (fun e v w => Knot.point x out (e, v, w))
-    | ⟨3, _⟩, x, out => QuoteLoopSpecIn false rows (fun it e r s => Knot.point x out (it, e, r, s))
+    | ⟨0, _⟩, x, out => QuoteSpecIn none rows (fun e v => Knot.point x out (e, v))
+    | ⟨1, _⟩, x, out => QuoteCallSpecIn none rows (fun v e => Knot.point x out (v, e))
+    | ⟨2, _⟩, x, out => QuoteBodySpecIn none rows (fun e v w => Knot.point x out (e, v, w))
+    | ⟨3, _⟩, x, out => QuoteLoopSpecIn none rows (fun it e r s => Knot.point x out (it, e, r, s))
     | ⟨i + 4, h⟩, _, _ => absurd h (by omega))
 
 private theorem workerQuote_member0 {o : Option InputId} {rows : U32 → Option env.Decl} (x : QuoteIn 0) :
@@ -596,7 +596,7 @@ private theorem workerQuote_member2 {o : Option InputId} {rows : U32 → Option 
   by_cases lambda : isLambda = true
   · replace run := (evalWith_dite_pos lambda).symm.trans run
     obtain ⟨⟨r₁, e₁⟩, mid, applyRun, run⟩ := bind_body_ok run
-    obtain ⟨G₁, applyPost, result⟩ := Knot.engine_apply_soundP (worldIn false en) o q legal inv rv rx bv bx av ax (bodyAt_of applyRun)
+    obtain ⟨G₁, applyPost, result⟩ := Knot.engine_apply_soundP (worldIn none en) o q legal inv rv rx bv bx av ax (bodyAt_of applyRun)
     have first := ReadbackPostIn.of_engine outer applyPost
     obtain ⟨_, cut⟩ := body_prefix _ _ applyRun
     have legal := allReplies_suffix (cut ▸ legal)
@@ -612,11 +612,11 @@ private theorem workerQuote_member2 {o : Option InputId} {rows : U32 → Option 
         (ih 0 _ mid (r, en') rest (MBody.evalWith_call_ok run)).2 legal
           first.inv first.outer read (by rw [first.d]; exact scopedVal _ ⟨bv, bx⟩) (use Δ join) (Knot.point_self _ _)
       refine ⟨G₂, first.trans last, bound, fun W T S F hX hT hW hP => ?_,
-        fun W T F hX hT hW hL hP => ?_, refused⟩
+        fun bytes W T F hX hT hW hL hP => ?_, refused⟩
       · obtain ⟨hX₁, hT₁⟩ := last.later hX hT
         exact clean W T S F hX hT hW (clean_out_ev ev join (first.later hX₁ hT₁).1 hT₁ hW hP)
       · obtain ⟨hX₁, hT₁⟩ := last.later hX hT
-        exact lits W T F hX hT hW hL (lit_out_ev ev join (first.later hX₁ hT₁).1 hT₁ hW hL hP)
+        exact lits bytes W T F hX hT hW hL (lit_out_ev ev join (first.later hX₁ hT₁).1 hT₁ hW hL hP)
   · replace run := (evalWith_dite_neg lambda).symm.trans run
     have pi : IsPi a := by
       rcases shape with ⟨d, σ, body, rfl⟩ | pi
@@ -629,7 +629,7 @@ private theorem workerQuote_member2 {o : Option InputId} {rows : U32 → Option 
       · exact pi
     obtain ⟨⟨r₁, e₁⟩, mid, instRun, run⟩ := bind_body_ok run
     obtain ⟨G₁, instPost, result⟩ :=
-      Knot.engine_instantiate_soundP (worldIn false en) o q legal inv rv pi rx bv bx av ax (bodyAt_of instRun)
+      Knot.engine_instantiate_soundP (worldIn none en) o q legal inv rv pi rx bv bx av ax (bodyAt_of instRun)
     have first := ReadbackPostIn.of_engine outer instPost
     obtain ⟨_, cut⟩ := body_prefix _ _ instRun
     have legal := allReplies_suffix (cut ▸ legal)
@@ -645,16 +645,16 @@ private theorem workerQuote_member2 {o : Option InputId} {rows : U32 → Option 
         (ih 0 _ mid (r, en') rest (MBody.evalWith_call_ok run)).2 legal
           first.inv first.outer read (by rw [first.d]; exact scopedVal _ ⟨bv, bx⟩) (use Δ join) (Knot.point_self _ _)
       refine ⟨G₂, first.trans last, bound, fun W T S F hX hT hW hP => ?_,
-        fun W T F hX hT hW hL hP => ?_, refused⟩
+        fun bytes W T F hX hT hW hL hP => ?_, refused⟩
       · obtain ⟨hX₁, hT₁⟩ := last.later hX hT
         exact clean W T S F hX hT hW (clean_out_ev ev join (first.later hX₁ hT₁).1 hT₁ hW hP)
       · obtain ⟨hX₁, hT₁⟩ := last.later hX hT
-        exact lits W T F hX hT hW hL (lit_out_ev ev join (first.later hX₁ hT₁).1 hT₁ hW hL hP)
+        exact lits bytes W T F hX hT hW hL (lit_out_ev ev join (first.later hX₁ hT₁).1 hT₁ hW hL hP)
 
 
 private theorem quote_spine_tail {rows : U32 → Option env.Decl} {G G' : Ghost} {Δ : Ctx}
     {en en' : nbe.Engine} {iter next : core.ops.range.Range Usize} {start : U32}
-    (post : ReadbackPostIn false rows G Δ en en' G')
+    (post : ReadbackPostIn none rows G Δ en en' G')
     (startEq : next.start.val = iter.start.val + 1) (endEq : next.«end» = iter.«end»)
     (args : ∀ j, iter.start.val ≤ j → j < iter.«end».val → ∃ w a,
       en.s.spine_args.val[start.val + j]? = some w ∧ ReadsVal (EngineRd en) w a ∧
@@ -678,11 +678,11 @@ private theorem quote_spine_tail {rows : U32 → Option env.Decl} {G G' : Ghost}
 private theorem quote_app_inputs {rows : U32 → Option env.Decl} {G G' : Ghost} {Δ : Ctx}
     {en en1 en2 : nbe.Engine} {iter next : core.ops.range.Range Usize}
     {start e val e2 w : U32} {a : CVal}
-    (post : ReadbackPostIn false rows G Δ en en2 G')
-    (append : ReadbackPostIn false rows G' Δ en1 en2 G')
+    (post : ReadbackPostIn none rows G Δ en en2 G')
+    (append : ReadbackPostIn none rows G' Δ en1 en2 G')
     (found : Found en2.t.scope (.App e val) e2)
-    (clean : QuoteCleanIn false en1 G' Δ (fun W S F => CleanVal W S F a) (.Ok val))
-    (lit : QuoteLitIn false en1 G' Δ (fun W F => LitVal W strGate F a) (.Ok val))
+    (clean : QuoteCleanIn none en1 G' Δ (fun W S F => CleanVal W S F a) (.Ok val))
+    (lit : QuoteLitIn none en1 G' Δ (fun bytes W F => LitVal W (strGate bytes) F a) (.Ok val))
     (startEq : next.start.val = iter.start.val + 1) (endEq : next.«end» = iter.«end»)
     (nonempty : iter.start.val < iter.«end».val)
     (arg : en.s.spine_args.val[start.val + iter.start.val]? = some w)
@@ -690,21 +690,21 @@ private theorem quote_app_inputs {rows : U32 → Option env.Decl} {G G' : Ghost}
     (args : ∀ j, iter.start.val ≤ j → j < iter.«end».val → ∃ w a,
       en.s.spine_args.val[start.val + j]? = some w ∧ ReadsVal (EngineRd en) w a ∧
         a.Below en.d.val ∧ (G.handles.val w).Allows Δ) :
-    (∀ W T S F, WorldExtends (worldIn false en2) W → LocalTable.Grows G'.locals T →
+    (∀ W T S F, WorldExtends (worldIn none en2) W → LocalTable.Grows G'.locals T →
       CleanWorld W T Δ.context S F → CleanTerm W S F e ∧ ArgsClean en iter start W S F →
       CleanTerm W S F e2 ∧ ArgsClean en2 next start W S F) ∧
-    (∀ W T F, WorldExtends (worldIn false en2) W → LocalTable.Grows G'.locals T →
-      LitWorld W strGate F → LitTable W strGate F T Δ.context → LitTerm W strGate F e ∧ ArgsLit en iter start W F →
-      LitTerm W strGate F e2 ∧ ArgsLit en2 next start W F) := by
+    (∀ bytes W T F, WorldExtends (worldIn none en2) W → LocalTable.Grows G'.locals T →
+      LitWorld W (strGate bytes) F → LitTable W (strGate bytes) F T Δ.context → LitTerm W (strGate bytes) F e ∧ ArgsLit bytes en iter start W F →
+      LitTerm W (strGate bytes) F e2 ∧ ArgsLit bytes en2 next start W F) := by
   constructor
   · intro W T S F extension grows world inputs
     obtain ⟨priorWorld, priorLocals⟩ := append.later extension grows
     have cleanArg := clean W T S F priorWorld priorLocals world
       (inputs.2 _ _ _ (Nat.le_refl _) nonempty arg reads) val rfl
     exact ⟨clean_foundIn found extension ⟨inputs.1, cleanArg⟩, quote_spine_tail post startEq endEq args inputs.2⟩
-  · intro W T F extension grows world table inputs
+  · intro bytes W T F extension grows world table inputs
     obtain ⟨priorWorld, priorLocals⟩ := append.later extension grows
-    have litArg := lit W T F priorWorld priorLocals world table
+    have litArg := lit bytes W T F priorWorld priorLocals world table
       (inputs.2 _ _ _ (Nat.le_refl _) nonempty arg reads) val rfl
     exact ⟨lit_foundIn found extension ⟨inputs.1, litArg⟩, quote_spine_tail post startEq endEq args inputs.2⟩
 
@@ -723,7 +723,7 @@ private theorem workerQuote_member3 {o : Option InputId} {rows : U32 → Option 
   · obtain ⟨finish, _⟩ := MBody.evalWith_lift_ok run
     cases Result.ok_injective finish
     exact ⟨G, ReadbackPostIn.refl hinv ho, he, fun _ _ _ _ _ _ _ hP _ he' => by cases he'; exact hP.1,
-      fun _ _ _ _ _ _ _ hP _ he' => by cases he'; exact hP.1⟩
+      fun _ _ _ _ _ _ _ _ hP _ he' => by cases he'; exact hP.1⟩
   · dsimp only at hlt hs1 he1
     obtain ⟨i1, hi1, run⟩ := bind_lift_ok run
     obtain ⟨i2, hi2, run⟩ := bind_lift_ok run
@@ -773,16 +773,16 @@ private theorem workerQuote_member3 {o : Option InputId} {rows : U32 → Option 
           obtain ⟨G2, hp3, h3, hcl3, hli3⟩ := hrec
           exact ⟨G2, hp12.trans hp3, h3, fun W T S F hX hT hW hP =>
             let step := hp3.later hX hT
-            hcl3 W T S F hX hT hW (cleanInputs W T S F step.1 step.2 hW hP), fun W T F hX hT hW hL hP =>
+            hcl3 W T S F hX hT hW (cleanInputs W T S F step.1 step.2 hW hP), fun bytes W T F hX hT hW hL hP =>
             let step := hp3.later hX hT
-            hli3 W T F hX hT hW hL (litInputs W T F step.1 step.2 hW hL hP)⟩
+            hli3 bytes W T F hX hT hW hL (litInputs bytes W T F step.1 step.2 hW hL hP)⟩
         | inr p =>
           obtain ⟨G2, hp3, h3, hcl3, hli3, hfa3⟩ := hrec
           exact ⟨G2, hp12.trans hp3, h3, fun W T S F hX hT hW hP =>
             let step := hp3.later hX hT
-            hcl3 W T S F hX hT hW (cleanInputs W T S F step.1 step.2 hW hP), fun W T F hX hT hW hL hP =>
+            hcl3 W T S F hX hT hW (cleanInputs W T S F step.1 step.2 hW hP), fun bytes W T F hX hT hW hL hP =>
             let step := hp3.later hX hT
-            hli3 W T F hX hT hW hL (litInputs W T F step.1 step.2 hW hL hP), hfa3⟩
+            hli3 bytes W T F hX hT hW hL (litInputs bytes W T F step.1 step.2 hW hL hP), hfa3⟩
       · intro j hj1 hj2
         rw [hs1] at hj1
         rw [he1] at hj2
@@ -864,19 +864,19 @@ private noncomputable def quoteHeadBody (en : nbe.Engine) (v : nbe.V) (head : nb
 
 private def QuoteHeadPost (rows : U32 → Option env.Decl) (G : Ghost) (Δ : Ctx) (en : nbe.Engine)
     (sp : U32) (ch : CHead) (es : List CVal) (s : QuoteHeadResult) : Prop :=
-  (∃ G1 E hd' e1, s = .inl (E, hd', sp, e1) ∧ ReadbackPostIn false rows G Δ en E G1 ∧
-      e1.val < termLen E.t.scope ∧ QuoteCleanIn false E G1 Δ (fun W S F => CleanHead W S F ch) (.Ok e1) ∧
-      QuoteLitIn false E G1 Δ (fun W F => LitHead W strGate F ch) (.Ok e1)) ∨
-    (∃ G1 p, s = .inr p ∧ ReadbackPostIn false rows G Δ en p.2 G1 ∧ QuoteOut p.1 p.2 ∧
-      QuoteCleanIn false p.2 G1 Δ (fun W S F => CleanVal W S F (.neutral ch es)) p.1 ∧
-      QuoteLitIn false p.2 G1 Δ (fun W F => LitVal W strGate F (.neutral ch es)) p.1 ∧ (∀ f, p.1 = .Err f → FailureAt G1 Δ p.2 f))
+  (∃ G1 E hd' e1, s = .inl (E, hd', sp, e1) ∧ ReadbackPostIn none rows G Δ en E G1 ∧
+      e1.val < termLen E.t.scope ∧ QuoteCleanIn none E G1 Δ (fun W S F => CleanHead W S F ch) (.Ok e1) ∧
+      QuoteLitIn none E G1 Δ (fun bytes W F => LitHead W (strGate bytes) F ch) (.Ok e1)) ∨
+    (∃ G1 p, s = .inr p ∧ ReadbackPostIn none rows G Δ en p.2 G1 ∧ QuoteOut p.1 p.2 ∧
+      QuoteCleanIn none p.2 G1 Δ (fun W S F => CleanVal W S F (.neutral ch es)) p.1 ∧
+      QuoteLitIn none p.2 G1 Δ (fun bytes W F => LitVal W (strGate bytes) F (.neutral ch es)) p.1 ∧ (∀ f, p.1 = .Err f → FailureAt G1 Δ p.2 f))
 
 private theorem workerQuote_var {o : Option InputId} {rows : U32 → Option env.Decl}
     {calls : ∀ i, QuoteIn i → Core pureSignature (QuoteResult i)}
     {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {sp : U32} {level : U32} {ty : nbe.V}
     {ch : CHead} {es : List CVal} {s : QuoteHeadResult} {q mid : Cursor pureSignature}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (hinv : Inv (worldIn false en) G Δ en) (ho : OuterOKIn false rows en)
+    (hinv : Inv (worldIn none en) G Δ en) (ho : OuterOKIn none rows en)
     (hs : let body := quoteVarBody en level ty sp; body.evalWith calls body.entry q = .ok (s, mid)) :
     QuoteHeadPost rows G Δ en sp ch es s := by
   unfold QuoteHeadPost
@@ -899,7 +899,7 @@ private theorem workerQuote_var {o : Option InputId} {rows : U32 → Option env.
     cases Result.ok_injective finish
     obtain ⟨hp, hlt, hfd⟩ := readback_node_false hinv ho (n := .Bound i1) (r := .bound i1.val) rfl hn
     exact .inl ⟨G, _, _, _, rfl, hp, hlt, (fun W T S F hX _ _ _ e he => by
-      cases he; exact clean_foundIn hfd hX (by exact trivial)), fun W T F hX _ _ _ _ e he => by
+      cases he; exact clean_foundIn hfd hX (by exact trivial)), fun bytes W T F hX _ _ _ _ e he => by
       cases he; exact lit_foundIn hfd hX (by exact trivial)⟩
 
 private theorem workerQuote_local {o : Option InputId} {rows : U32 → Option env.Decl}
@@ -907,7 +907,7 @@ private theorem workerQuote_local {o : Option InputId} {rows : U32 → Option en
     {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {sp : U32} {id : U32}
     {ch : CHead} {es : List CVal} {s : QuoteHeadResult} {q mid : Cursor pureSignature}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (hinv : Inv (worldIn false en) G Δ en) (ho : OuterOKIn false rows en)
+    (hinv : Inv (worldIn none en) G Δ en) (ho : OuterOKIn none rows en)
     (hhr : Reads (EngineRd en) .head (.Local id) ch)
     (hs : let body := quoteLocalBody en id sp; body.evalWith calls body.entry q = .ok (s, mid)) :
     QuoteHeadPost rows G Δ en sp ch es s := by
@@ -924,7 +924,7 @@ private theorem workerQuote_local {o : Option InputId} {rows : U32 → Option en
     simp only [lift] at hi; cases Result.ok_injective hi; exact cast_u32_usize_val id
   have hli' : en.s.locals.val[id.val]? = some li := by rw [← hiv]; exact vec_index hli
   obtain ⟨hp, hlt, hfd⟩ := readback_node_false hinv ho (n := .Free li.index) (r := .free li.index) rfl hn
-  refine .inl ⟨G, _, _, _, rfl, hp, hlt, fun W T S F hX _ _ hP e he => ?_, fun W T F hX _ _ _ hP e he => ?_⟩
+  refine .inl ⟨G, _, _, _, rfl, hp, hlt, fun W T S F hX _ _ hP e he => ?_, fun bytes W T F hX _ _ _ hP e he => ?_⟩
   · cases he
     refine clean_foundIn hfd hX ?_
     cases hhr with
@@ -945,7 +945,7 @@ private theorem workerQuote_proj {o : Option InputId} {rows : U32 → Option env
     {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {sp : U32} {v : nbe.V} {n i : U32} {s1 : nbe.V} {es : List CVal}
     {ch : CHead} {s : QuoteHeadResult} {q mid : Cursor pureSignature}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (hinv : Inv (worldIn false en) G Δ en) (ho : OuterOKIn false rows en)
+    (hinv : Inv (worldIn none en) G Δ en) (ho : OuterOKIn none rows en)
     (ih : ∀ i x q out rest, calls i x q = .ok (out, rest) → quoteMemberSpec o rows i x q out rest)
     (hsv : (EngineRd en).slotVal v = some (.Neutral (.Proj n i s1) sp))
     (hhr : Reads (EngineRd en) .head (.Proj n i s1) ch) (hspr : Reads (EngineRd en) .spine sp es)
@@ -953,8 +953,6 @@ private theorem workerQuote_proj {o : Option InputId} {rows : U32 → Option env
     (hs : let body := quoteProjBody en n i s1 sp; body.evalWith calls body.entry q = .ok (s, mid)) :
     QuoteHeadPost rows G Δ en sp ch es s := by
   unfold QuoteHeadPost
-  dsimp only [quoteProjBody] at hs
-  obtain ⟨⟨r1, en1⟩, after, hq, hs⟩ := bind_call_ok hs
   obtain ⟨r0, rfl, hrs⟩ : ∃ r0, ch = .proj n i.val r0 ∧ ReadsVal (EngineRd en) s1 r0 := by
     cases hhr with
     | proj hrs => exact ⟨_, rfl, hrs⟩
@@ -966,8 +964,10 @@ private theorem workerQuote_proj {o : Option InputId} {rows : U32 → Option env
     obtain ⟨hGv, _⟩ := hinv.neuOrigin v (.Proj n i s1) sp vs hsv hsph
     rw [hGv] at ha
     exact LocalOrigin.join_allows_left ha
-  obtain ⟨G1, hp1, hout1, hcl1, hli1, hfa1⟩ := (ih 0 _ q (r1, en1) after hq).2 legal hinv ho hrs hbs has (Knot.point_self _ _)
-  obtain ⟨_, cut⟩ := (ih 0 _ q (r1, en1) after hq).1
+  dsimp only [quoteProjBody] at hs
+  obtain ⟨⟨r1, en1⟩, after, hq, hs⟩ := bind_call_ok hs
+  obtain ⟨⟨_, cut⟩, post⟩ := ih 0 (en, s1) q (r1, en1) after hq
+  obtain ⟨G1, hp1, hout1, hcl1, hli1, hfa1⟩ := post legal hinv ho hrs hbs has (Knot.point_self _ _)
   have afterLegal := allReplies_suffix (cut ▸ legal)
   cases r1 with
   | Err _ =>
@@ -983,20 +983,20 @@ private theorem workerQuote_proj {o : Option InputId} {rows : U32 → Option env
     obtain ⟨rs, hrs'⟩ := hp1.outer.decodes (hout1 val rfl)
     obtain ⟨hp2, hlt, hfd⟩ := readback_node_false hp1.inv hp1.outer (n := .Proj n i val) ⟨rs, rfl, hrs'⟩ hn
     refine .inl ⟨G1, _, _, _, rfl, hp1.trans hp2, hlt, fun W T S F hX hT hW hP e he => ?_,
-      fun W T F hX hT hW hL hP e he => ?_⟩
+      fun bytes W T F hX hT hW hL hP e he => ?_⟩
     · cases he
       obtain ⟨hX1, hT1⟩ := hp2.later hX hT
       exact clean_foundIn hfd hX (by exact ⟨hP.1, hcl1 W T S F hX1 hT1 hW hP.2 val rfl⟩)
     · cases he
       obtain ⟨hX1, hT1⟩ := hp2.later hX hT
-      exact lit_foundIn hfd hX (by exact hli1 W T F hX1 hT1 hW hL hP val rfl)
+      exact lit_foundIn hfd hX (by exact hli1 bytes W T F hX1 hT1 hW hL hP val rfl)
 
 private theorem workerQuote_stuck {o : Option InputId} {rows : U32 → Option env.Decl}
     {calls : ∀ i, QuoteIn i → Core pureSignature (QuoteResult i)}
     {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {sp : U32} {v f : nbe.V} {es : List CVal}
     {ch : CHead} {s : QuoteHeadResult} {q mid : Cursor pureSignature}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (hinv : Inv (worldIn false en) G Δ en) (ho : OuterOKIn false rows en)
+    (hinv : Inv (worldIn none en) G Δ en) (ho : OuterOKIn none rows en)
     (ih : ∀ i x q out rest, calls i x q = .ok (out, rest) → quoteMemberSpec o rows i x q out rest)
     (hsv : (EngineRd en).slotVal v = some (.Neutral (.Stuck f) sp))
     (hhr : Reads (EngineRd en) .head (.Stuck f) ch) (hspr : Reads (EngineRd en) .spine sp es)
@@ -1032,7 +1032,7 @@ private theorem workerQuote_const {o : Option InputId} {rows : U32 → Option en
     {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {sp : U32} {v : nbe.V} {n : U32} {l : nbe.List} {c1 : nbe.Class}
     {ch : CHead} {es : List CVal} {s : QuoteHeadResult} {q mid : Cursor pureSignature}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (hinv : Inv (worldIn false en) G Δ en) (ho : OuterOKIn false rows en)
+    (hinv : Inv (worldIn none en) G Δ en) (ho : OuterOKIn none rows en)
     (hhr : Reads (EngineRd en) .head (.Const n l c1) ch)
     (hs : let body := quoteConstBody en v n l c1 sp; body.evalWith calls body.entry q = .ok (s, mid)) :
     QuoteHeadPost rows G Δ en sp ch es s := by
@@ -1049,7 +1049,7 @@ private theorem workerQuote_const {o : Option InputId} {rows : U32 → Option en
   have afterLegal := allReplies_suffix (cut ▸ legal)
   have eq : exported = {en with t := t1} := shape
   subst exported
-  have hp1 : ReadbackPostIn false rows G Δ en { en with t := t1 } G :=
+  have hp1 : ReadbackPostIn none rows G Δ en { en with t := t1 } G :=
     readback_of_write_false hinv ho ext1 (fun _ => hmF1)
   obtain ⟨⟨e1, t⟩, _, constRun, hs⟩ := bind_body_ok hs
   have hcst := Leap.Host.Transfer.term.Terms.constant_src hp1.outer.store.terms.store wf
@@ -1060,7 +1060,7 @@ private theorem workerQuote_const {o : Option InputId} {rows : U32 → Option en
   obtain ⟨ua, _, hcst⟩ := bind_eq_ok hcst
   obtain ⟨hp2, hlt, hfd⟩ := readback_node_false hp1.inv hp1.outer (n := .Const n ua) rfl hcst
   refine .inl ⟨G, _, _, _, rfl, hp1.trans hp2, hlt, fun W T S F hX _ _ hP e he => ?_,
-    fun W T F hX _ _ _ _ e he => by cases he; exact lit_foundIn hfd hX (by exact trivial)⟩
+    fun bytes W T F hX _ _ _ _ e he => by cases he; exact lit_foundIn hfd hX (by exact trivial)⟩
   cases he
   refine clean_foundIn hfd hX ?_
   cases hhr with
@@ -1071,7 +1071,7 @@ private theorem workerQuote_let {o : Option InputId} {rows : U32 → Option env.
     {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {sp : U32} {v val0 ty0 : nbe.V} {es : List CVal}
     {ch : CHead} {s : QuoteHeadResult} {q mid : Cursor pureSignature}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (hinv : Inv (worldIn false en) G Δ en) (ho : OuterOKIn false rows en)
+    (hinv : Inv (worldIn none en) G Δ en) (ho : OuterOKIn none rows en)
     (ih : ∀ i x q out rest, calls i x q = .ok (out, rest) → quoteMemberSpec o rows i x q out rest)
     (hsv : (EngineRd en).slotVal v = some (.Neutral (.Let val0 ty0) sp))
     (hhr : Reads (EngineRd en) .head (.Let val0 ty0) ch) (hspr : Reads (EngineRd en) .spine sp es)
@@ -1093,7 +1093,7 @@ private theorem workerQuote_let {o : Option InputId} {rows : U32 → Option env.
   have hj : ((G.handles.val val0).join (LocalOrigin.joinList (vs.map G.handles.val))).Allows Δ :=
     (LocalOrigin.joinList_allows_refines hvalA (fun o' ho' => by
       obtain ⟨u, hu, rfl⟩ := List.mem_map.mp ho'; exact hvsA u hu)).1
-  obtain ⟨G1, hp1e, hout⟩ := Knot.engine_apply_spine_soundP (worldIn false en) o q legal hinv
+  obtain ⟨G1, hp1e, hout⟩ := Knot.engine_apply_spine_soundP (worldIn none en) o q legal hinv
     hxv hspr hsph hbx hbel hvalA hvsA (bodyAt_of applyRun)
   obtain ⟨_, cut⟩ := body_prefix _ _ applyRun
   have afterLegal := allReplies_suffix (cut ▸ legal)
@@ -1112,11 +1112,11 @@ private theorem workerQuote_let {o : Option InputId} {rows : U32 → Option env.
     obtain ⟨G2, hp2, hout2, hcl2, hli2, hfa2⟩ := (ih 0 _ after p after2 hq).2 afterLegal hp1.inv hp1.outer hvr
       (by rw [hp1.d]; exact hsc _ ⟨hbx, hbel⟩) (hus Δ hj) (Knot.point_self _ _)
     refine .inr ⟨G2, p, rfl, hp1.trans hp2, hout2, fun W T S F hX hT hW hP => ?_,
-      fun W T F hX hT hW hL hP => ?_, hfa2⟩
+      fun bytes W T F hX hT hW hL hP => ?_, hfa2⟩
     · obtain ⟨hX1, hT1⟩ := hp2.later hX hT
       exact hcl2 W T S F hX hT hW (clean_out_ev hev hj (hp1.later hX1 hT1).1 hT1 hW ⟨hP.1.1, hP.2⟩)
     · obtain ⟨hX1, hT1⟩ := hp2.later hX hT
-      exact hli2 W T F hX hT hW hL (lit_out_ev hev hj (hp1.later hX1 hT1).1 hT1 hW hL ⟨hP.1.1, hP.2⟩)
+      exact hli2 bytes W T F hX hT hW hL (lit_out_ev hev hj (hp1.later hX1 hT1).1 hT1 hW hL ⟨hP.1.1, hP.2⟩)
 
 private theorem workerQuote_head {o : Option InputId} {rows : U32 → Option env.Decl}
     {calls : ∀ i, QuoteIn i → Core pureSignature (QuoteResult i)}
@@ -1125,7 +1125,7 @@ private theorem workerQuote_head {o : Option InputId} {rows : U32 → Option env
     {ch : CHead} {es : List CVal} {s : QuoteHeadResult} {q mid : Cursor pureSignature}
     (ih : ∀ i x q out rest, calls i x q = .ok (out, rest) → quoteMemberSpec o rows i x q out rest)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (hinv : Inv (worldIn false en) G Δ en) (ho : OuterOKIn false rows en)
+    (hinv : Inv (worldIn none en) G Δ en) (ho : OuterOKIn none rows en)
     (hsv : (EngineRd en).slotVal v = some (.Neutral hd sp))
     (hhr : Reads (EngineRd en) .head hd ch) (hspr : Reads (EngineRd en) .spine sp es)
     (hbh : ch.Below en.d.val) (hbel : ∀ x ∈ es, x.Below en.d.val) (ha : (G.handles.val v).Allows Δ)
@@ -1147,13 +1147,13 @@ private theorem workerQuote_neutral {o : Option InputId} {rows : U32 → Option 
     {r : core.result.Result U32 nbe.Fail} {q rest : Cursor pureSignature}
     (ih : ∀ i x q out rest, calls i x q = .ok (out, rest) → quoteMemberSpec o rows i x q out rest)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (hinv : Inv (worldIn false en) G Δ en) (ho : OuterOKIn false rows en)
+    (hinv : Inv (worldIn none en) G Δ en) (ho : OuterOKIn none rows en)
     (hr : ReadsVal (EngineRd en) v a) (hb : a.Below en.d.val) (ha : (G.handles.val v).Allows Δ)
     (hsv : (EngineRd en).slotVal v = some (.Neutral hd sp))
     (h : (quoteMembers 1 (v, en)).evalWith calls (quoteMembers 1 (v, en)).entry q = .ok ((r, en'), rest)) :
-    ∃ G', ReadbackPostIn false rows G Δ en en' G' ∧ QuoteOut r en' ∧
-      QuoteCleanIn false en' G' Δ (fun W S F => CleanVal W S F a) r ∧
-      QuoteLitIn false en' G' Δ (fun W F => LitVal W strGate F a) r ∧
+    ∃ G', ReadbackPostIn none rows G Δ en en' G' ∧ QuoteOut r en' ∧
+      QuoteCleanIn none en' G' Δ (fun W S F => CleanVal W S F a) r ∧
+      QuoteLitIn none en' G' Δ (fun bytes W F => LitVal W (strGate bytes) F a) r ∧
       ∀ f, r = .Err f → FailureAt G' Δ en' f := by
   change (Twin.Body.Kernel.nbe.Engine.quote.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultU32Fail.call_once.member
     (v, en)).evalWith calls _ q = .ok ((r, en'), rest) at h
@@ -1191,21 +1191,21 @@ private theorem workerQuote_neutral {o : Option InputId} {rows : U32 → Option 
       (start := s1.start) (fun j _ hj => hpre j (by rw [← hi1v]; exact hj)) (Knot.point_self _ _)
     have hmem := spine_args_memIn hspr hp1 hs1'
     -- the head and the arguments of a clean neutral are clean
-    have hpre' : ∀ (G2 : Ghost) (en3 : nbe.Engine), ReadbackPostIn false rows G1 Δ E en3 G2 →
-        ∀ W T S F, WorldExtends (worldIn false en3) W → LocalTable.Grows G2.locals T →
+    have hpre' : ∀ (G2 : Ghost) (en3 : nbe.Engine), ReadbackPostIn none rows G1 Δ E en3 G2 →
+        ∀ W T S F, WorldExtends (worldIn none en3) W → LocalTable.Grows G2.locals T →
         CleanWorld W T Δ.context S F → CleanVal W S F (.neutral ch es) →
         CleanTerm W S F e1 ∧ ArgsClean E { start := 0#usize, «end» := i1 } s1.start W S F := by
       intro G2 en3 hp3 W T S F hX hT hW hP
       obtain ⟨hX1, hT1⟩ := hp3.later hX hT
       refine ⟨hcl1 W T S F hX1 hT1 hW hP.1 e1 rfl, fun j w a _ hj hw hra => ?_⟩
       exact cleanSpine_iff.mp hP.2 a (hmem j w a (by rw [← hi1v]; exact hj) hw hra)
-    have hpreL : ∀ (G2 : Ghost) (en3 : nbe.Engine), ReadbackPostIn false rows G1 Δ E en3 G2 →
-        ∀ W T F, WorldExtends (worldIn false en3) W → LocalTable.Grows G2.locals T →
-        LitWorld W strGate F → LitTable W strGate F T Δ.context → LitVal W strGate F (.neutral ch es) →
-        LitTerm W strGate F e1 ∧ ArgsLit E { start := 0#usize, «end» := i1 } s1.start W F := by
-      intro G2 en3 hp3 W T F hX hT hW hL hP
+    have hpreL : ∀ (G2 : Ghost) (en3 : nbe.Engine), ReadbackPostIn none rows G1 Δ E en3 G2 →
+        ∀ bytes W T F, WorldExtends (worldIn none en3) W → LocalTable.Grows G2.locals T →
+        LitWorld W (strGate bytes) F → LitTable W (strGate bytes) F T Δ.context → LitVal W (strGate bytes) F (.neutral ch es) →
+        LitTerm W (strGate bytes) F e1 ∧ ArgsLit bytes E { start := 0#usize, «end» := i1 } s1.start W F := by
+      intro G2 en3 hp3 bytes W T F hX hT hW hL hP
       obtain ⟨hX1, hT1⟩ := hp3.later hX hT
-      refine ⟨hli1 W T F hX1 hT1 hW hL hP.1 e1 rfl, fun j w a _ hj hw hra => ?_⟩
+      refine ⟨hli1 bytes W T F hX1 hT1 hW hL hP.1 e1 rfl, fun j w a _ hj hw hra => ?_⟩
       exact litSpine_iff.mp hP.2 a (hmem j w a (by rw [← hi1v]; exact hj) hw hra)
     cases s2 with
     | inl q =>
@@ -1214,15 +1214,15 @@ private theorem workerQuote_neutral {o : Option InputId} {rows : U32 → Option 
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
       obtain ⟨G2, hp2, hlt, hcl2, hli2⟩ := hrec
       exact ⟨G2, hp1.trans hp2, (fun e he => by cases he; exact hlt), fun W T S F hX hT hW hP =>
-        hcl2 W T S F hX hT hW (hpre' G2 _ hp2 W T S F hX hT hW hP), fun W T F hX hT hW hL hP =>
-        hli2 W T F hX hT hW hL (hpreL G2 _ hp2 W T F hX hT hW hL hP), (fun _ he => by cases he)⟩
+        hcl2 W T S F hX hT hW (hpre' G2 _ hp2 W T S F hX hT hW hP), fun bytes W T F hX hT hW hL hP =>
+        hli2 bytes W T F hX hT hW hL (hpreL G2 _ hp2 bytes W T F hX hT hW hL hP), (fun _ he => by cases he)⟩
     | inr q =>
       simp only at h
       cases Result.ok_injective h
       obtain ⟨G2, hp2, hout, hcl2, hli2, hfa2⟩ := hrec
       exact ⟨G2, hp1.trans hp2, hout, fun W T S F hX hT hW hP =>
-        hcl2 W T S F hX hT hW (hpre' G2 _ hp2 W T S F hX hT hW hP), fun W T F hX hT hW hL hP =>
-        hli2 W T F hX hT hW hL (hpreL G2 _ hp2 W T F hX hT hW hL hP), hfa2⟩
+        hcl2 W T S F hX hT hW (hpre' G2 _ hp2 W T S F hX hT hW hP), fun bytes W T F hX hT hW hL hP =>
+        hli2 bytes W T F hX hT hW hL (hpreL G2 _ hp2 bytes W T F hX hT hW hL hP), hfa2⟩
   · obtain ⟨h, _⟩ := MBody.evalWith_lift_ok h
     cases Result.ok_injective h
     exact ⟨G1, hp1, hout1, hcl1, hli1, hfa1⟩
@@ -1263,27 +1263,27 @@ noncomputable def quoteBinderBody (en : nbe.Engine) (v : nbe.V) :
 
 private theorem quote_written_node {rows : U32 → Option env.Decl} {G G' : Ghost} {Δ : Ctx}
     {en before : nbe.Engine} {terms : term.Terms} {node : expr_ast.Node} {out : U32} {a : CVal}
-    (post : ReadbackPostIn false rows G Δ en before G')
-    (write : ReadbackPostIn false rows G' Δ before { before with t := terms } G')
+    (post : ReadbackPostIn none rows G Δ en before G')
+    (write : ReadbackPostIn none rows G' Δ before { before with t := terms } G')
     (bound : out.val < termLen terms.scope) (found : Found terms.scope node out)
-    (clean : ∀ W T S F, WorldExtends (worldIn false before) W → LocalTable.Grows G'.locals T →
+    (clean : ∀ W T S F, WorldExtends (worldIn none before) W → LocalTable.Grows G'.locals T →
       CleanWorld W T Δ.context S F → CleanVal W S F a → TermNodeClean W S F node)
-    (lit : ∀ W T F, WorldExtends (worldIn false before) W → LocalTable.Grows G'.locals T →
-      LitWorld W strGate F → LitTable W strGate F T Δ.context → LitVal W strGate F a → TermNodeLit W F node) :
-    ∃ G', ReadbackPostIn false rows G Δ en { before with t := terms } G' ∧
+    (lit : ∀ bytes W T F, WorldExtends (worldIn none before) W → LocalTable.Grows G'.locals T →
+      LitWorld W (strGate bytes) F → LitTable W (strGate bytes) F T Δ.context → LitVal W (strGate bytes) F a → TermNodeLit bytes W F node) :
+    ∃ G', ReadbackPostIn none rows G Δ en { before with t := terms } G' ∧
       QuoteOut (.Ok out) { before with t := terms } ∧
-      QuoteCleanIn false { before with t := terms } G' Δ (fun W S F => CleanVal W S F a) (.Ok out) ∧
-      QuoteLitIn false { before with t := terms } G' Δ (fun W F => LitVal W strGate F a) (.Ok out) ∧
+      QuoteCleanIn none { before with t := terms } G' Δ (fun W S F => CleanVal W S F a) (.Ok out) ∧
+      QuoteLitIn none { before with t := terms } G' Δ (fun bytes W F => LitVal W (strGate bytes) F a) (.Ok out) ∧
       ∀ f, core.result.Result.Ok out = .Err f → FailureAt G' Δ { before with t := terms } f := by
   refine ⟨G', post.trans write, (fun _ eq => by cases eq; exact bound), ?_, ?_, fun _ eq => by cases eq⟩
   · intro W T S F hX hT world input e eq
     cases eq
     obtain ⟨priorWorld, priorLocals⟩ := write.later hX hT
     exact clean_foundIn found hX (clean W T S F priorWorld priorLocals world input)
-  · intro W T F hX hT world table input e eq
+  · intro bytes W T F hX hT world table input e eq
     cases eq
     obtain ⟨priorWorld, priorLocals⟩ := write.later hX hT
-    exact lit_foundIn found hX (lit W T F priorWorld priorLocals world table input)
+    exact lit_foundIn found hX (lit bytes W T F priorWorld priorLocals world table input)
 
 private theorem workerQuote_binder {o : Option InputId} {rows : U32 → Option env.Decl}
     {calls : ∀ i, QuoteIn i → Core pureSignature (QuoteResult i)}
@@ -1292,20 +1292,20 @@ private theorem workerQuote_binder {o : Option InputId} {rows : U32 → Option e
     {r : core.result.Result U32 nbe.Fail} {q rest : Cursor pureSignature}
     (ih : ∀ i x q out rest, calls i x q = .ok (out, rest) → quoteMemberSpec o rows i x q out rest)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (hinv : Inv (worldIn false en) G Δ en) (ho : OuterOKIn false rows en)
+    (hinv : Inv (worldIn none en) G Δ en) (ho : OuterOKIn none rows en)
     (hr : ReadsVal (EngineRd en) v a) (hb : a.Below en.d.val) (ha : (G.handles.val v).Allows Δ)
     (hshape : (∃ d σ b, a = .lam d σ b) ∨ IsPi a)
     (h : body.evalWith calls body.entry q = .ok ((r, en'), rest))
     (bodyEq : body = quoteBinderBody en v) :
-    ∃ G', ReadbackPostIn false rows G Δ en en' G' ∧ QuoteOut r en' ∧
-      QuoteCleanIn false en' G' Δ (fun W S F => CleanVal W S F a) r ∧
-      QuoteLitIn false en' G' Δ (fun W F => LitVal W strGate F a) r ∧
+    ∃ G', ReadbackPostIn none rows G Δ en en' G' ∧ QuoteOut r en' ∧
+      QuoteCleanIn none en' G' Δ (fun W S F => CleanVal W S F a) r ∧
+      QuoteLitIn none en' G' Δ (fun bytes W F => LitVal W (strGate bytes) F a) r ∧
       ∀ f, r = .Err f → FailureAt G' Δ en' f := by
   rw [bodyEq] at h
   unfold quoteBinderBody at h
   obtain ⟨⟨r0, en1⟩, q₁, hld, h⟩ := bind_body_ok h
-  have domain : LamDomainSpec (worldIn false en) (fun en v => bodyAt (Twin.Body.Kernel.nbe.Engine.lam_domain en v) q) :=
-    Knot.engine_lam_domain_soundP (worldIn false en) o q legal
+  have domain : LamDomainSpec (worldIn none en) (fun en v => bodyAt (Twin.Body.Kernel.nbe.Engine.lam_domain en v) q) :=
+    Knot.engine_lam_domain_soundP (worldIn none en) o q legal
   obtain ⟨G1, hp1e, hdom⟩ := domain hinv hr hshape hb ha (bodyAt_of hld)
   obtain ⟨_, cut⟩ := body_prefix _ _ hld
   have legal := allReplies_suffix (cut ▸ legal)
@@ -1360,7 +1360,7 @@ private theorem workerQuote_binder {o : Option InputId} {rows : U32 → Option e
       have hseg := hp4.redepth (en := en3) (z := en4.depth) rfl hi1v
       have hp1234 := hp123.trans hseg
       -- the domain and the body of a clean binder are clean
-      have hDcl : ∀ W T S F, WorldExtends (worldIn false en4) W → LocalTable.Grows G4.locals T →
+      have hDcl : ∀ W T S F, WorldExtends (worldIn none en4) W → LocalTable.Grows G4.locals T →
           CleanWorld W T Δ.context S F → CleanVal W S F a →
           CleanTerm W S F val1 ∧ ∀ e, res = .Ok e → CleanTerm W S F e := by
         intro W T S F hX hT hW hP
@@ -1370,15 +1370,15 @@ private theorem workerQuote_binder {o : Option InputId} {rows : U32 → Option e
         have hD : CleanVal W S F D := clean_out_ev hDev ha (hp1.later hX1 hT1).1 hT1 hW hP
         exact ⟨hcl2 W T S F hX2 hT2 hW hD val1 rfl, hcl4 W T S F hX hT hW
           ⟨hP, by simpa [CVal.rigidVar, CleanVal, CleanHead, CleanSpine] using hD⟩⟩
-      have hDclL : ∀ W T F, WorldExtends (worldIn false en4) W → LocalTable.Grows G4.locals T →
-          LitWorld W strGate F → LitTable W strGate F T Δ.context → LitVal W strGate F a →
-          LitTerm W strGate F val1 ∧ ∀ e, res = .Ok e → LitTerm W strGate F e := by
-        intro W T F hX hT hW hL hP
+      have hDclL : ∀ bytes W T F, WorldExtends (worldIn none en4) W → LocalTable.Grows G4.locals T →
+          LitWorld W (strGate bytes) F → LitTable W (strGate bytes) F T Δ.context → LitVal W (strGate bytes) F a →
+          LitTerm W (strGate bytes) F val1 ∧ ∀ e, res = .Ok e → LitTerm W (strGate bytes) F e := by
+        intro bytes W T F hX hT hW hL hP
         obtain ⟨hX3, hT3⟩ := hseg.later hX hT
         obtain ⟨hX2, hT2⟩ := hp3.later hX3 hT3
         obtain ⟨hX1, hT1⟩ := hp2.later hX2 hT2
-        have hD : LitVal W strGate F D := lit_out_ev hDev ha (hp1.later hX1 hT1).1 hT1 hW hL hP
-        exact ⟨hli2 W T F hX2 hT2 hW hL hD val1 rfl, hli4 W T F hX hT hW hL
+        have hD : LitVal W (strGate bytes) F D := lit_out_ev hDev ha (hp1.later hX1 hT1).1 hT1 hW hL hP
+        exact ⟨hli2 bytes W T F hX2 hT2 hW hL hD val1 rfl, hli4 bytes W T F hX hT hW hL
           ⟨hP, by simpa [CVal.rigidVar, LitVal, LitHead, LitSpine] using hD⟩⟩
       cases res with
       | Ok body =>
@@ -1402,8 +1402,8 @@ private theorem workerQuote_binder {o : Option InputId} {rows : U32 → Option e
           · intro W T S F hX hT hW hP
             obtain ⟨hd1, hd2⟩ := hDcl W T S F hX hT hW hP
             exact ⟨hd1, hd2 body rfl⟩
-          · intro W T F hX hT hW hL hP
-            obtain ⟨hd1, hd2⟩ := hDclL W T F hX hT hW hL hP
+          · intro bytes W T F hX hT hW hL hP
+            obtain ⟨hd1, hd2⟩ := hDclL bytes W T F hX hT hW hL hP
             exact ⟨hd1, hd2 body rfl⟩
         · replace h := (evalWith_dite_neg lam).symm.trans h
           obtain ⟨⟨i2, t⟩, _, nodeRun, h⟩ := bind_body_ok h
@@ -1417,8 +1417,8 @@ private theorem workerQuote_binder {o : Option InputId} {rows : U32 → Option e
           · intro W T S F hX hT hW hP
             obtain ⟨hd1, hd2⟩ := hDcl W T S F hX hT hW hP
             exact ⟨hd1, hd2 body rfl⟩
-          · intro W T F hX hT hW hL hP
-            obtain ⟨hd1, hd2⟩ := hDclL W T F hX hT hW hL hP
+          · intro bytes W T F hX hT hW hL hP
+            obtain ⟨hd1, hd2⟩ := hDclL bytes W T F hX hT hW hL hP
             exact ⟨hd1, hd2 body rfl⟩
       | Err f0 =>
         obtain ⟨h, _⟩ := MBody.evalWith_lift_ok h
@@ -1467,7 +1467,7 @@ private theorem workerQuote_member1 {o : Option InputId} {rows : U32 → Option 
     have afterLegal := allReplies_suffix (cut ▸ legal)
     have eq : en1 = {en with t := t1} := shape
     subst en1
-    have hp1 : ReadbackPostIn false rows G Δ en { en with t := t1 } G :=
+    have hp1 : ReadbackPostIn none rows G Δ en { en with t := t1 } G :=
       readback_of_write_false hinv ho ext1 (fun _ => hmF1)
     obtain ⟨⟨i, t⟩, _, nodeRun, h⟩ := bind_body_ok h
     have hn := Leap.Host.Transfer.term.Terms.node_src hp1.outer.store.terms.store wf
@@ -1476,7 +1476,7 @@ private theorem workerQuote_member1 {o : Option InputId} {rows : U32 → Option 
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     obtain ⟨hp2, hlt, hfd⟩ := readback_node_false hp1.inv hp1.outer (n := .«Sort» l1) rfl hn
     exact quote_written_node (a := a) hp1 hp2 hlt hfd (fun _ _ _ _ _ _ _ _ => trivial)
-      (fun _ _ _ _ _ _ _ _ => trivial)
+      (fun _ _ _ _ _ _ _ _ _ => trivial)
   case Nat i =>
     obtain ⟨i1, _, h⟩ := bind_lift_ok h
     obtain ⟨a0, _, h⟩ := bind_lift_ok h
@@ -1488,13 +1488,13 @@ private theorem workerQuote_member1 {o : Option InputId} {rows : U32 → Option 
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     obtain ⟨hp, hlt, hfd⟩ := readback_node_false hinv ho (n := .Nat a1) rfl hn
     exact quote_written_node (a := a) (ReadbackPostIn.refl hinv ho) hp hlt hfd (fun _ _ _ _ _ _ _ _ => trivial)
-      (fun _ _ _ _ _ _ _ _ => trivial)
+      (fun _ _ _ _ _ _ _ _ _ => trivial)
   case Str e =>
     obtain ⟨h, _⟩ := MBody.evalWith_lift_ok h
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     obtain ⟨s, hs⟩ := hinv.extra.valsStr v e hsv
     refine ⟨G, ReadbackPostIn.refl hinv ho, fun e' he => ?_, fun W T S F hX _ _ hP e' he => ?_,
-      fun W T F hX _ _ _ hP e' he => ?_, (fun _ he => by cases he)⟩
+      fun bytes W T F hX _ _ _ hP e' he => ?_, (fun _ he => by cases he)⟩
     · cases he
       have hs' := hs
       rw [worldIn_node] at hs'
@@ -1503,13 +1503,34 @@ private theorem workerQuote_member1 {o : Option InputId} {rows : U32 → Option 
       refine CleanTerm.of_node (hX.node _ _ hs) ?_
       cases hr with
       | str _ => exact hP
-      | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | unused hv =>
+      | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | byteArray hv _ | unused hv =>
         rw [hsv] at hv; cases hv
     · exfalso
       cases hr with
       | str _ => simp [LitVal, strGate] at hP
-      | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | unused hv =>
+      | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | byteArray hv _ | unused hv =>
         rw [hsv] at hv; cases hv
+  case ByteArray i =>
+    obtain ⟨i1, _, h⟩ := bind_lift_ok h
+    obtain ⟨a0, _, h⟩ := bind_lift_ok h
+    obtain ⟨a1, _, h⟩ := bind_lift_ok h
+    obtain ⟨⟨i2, t⟩, _, nodeRun, h⟩ := bind_body_ok h
+    have hn := Leap.Host.Transfer.term.Terms.node_src ho.store.terms.store ho.levels.mem
+      legal nodeRun
+    obtain ⟨h, _⟩ := MBody.evalWith_lift_ok h
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+    obtain ⟨hp, hlt, hfd⟩ := readback_node_false hinv ho (n := .ByteArray a1) rfl hn
+    exact quote_written_node (a := a) (ReadbackPostIn.refl hinv ho) hp hlt hfd
+      (fun _ _ _ _ _ _ _ hP => by
+        cases hr with
+        | byteArray _ _ => exact hP
+        | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | str hv | unused hv =>
+          rw [hsv] at hv; cases hv)
+      (fun _ _ _ _ _ _ _ _ hP => by
+        cases hr with
+        | byteArray _ _ => exact hP
+        | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | str hv | unused hv =>
+          rw [hsv] at hv; cases hv)
   case Unused =>
     obtain ⟨h, _⟩ := MBody.evalWith_lift_ok h
     obtain ⟨⟨f, en1⟩, hf, h⟩ := bind_eq_ok h
@@ -1518,7 +1539,7 @@ private theorem workerQuote_member1 {o : Option InputId} {rows : U32 → Option 
     exact ⟨G, hp, (fun _ he => by cases he), QuoteCleanIn.err, QuoteLitIn.err, (fun _ _ => hplain)⟩
   all_goals
     have hshape := reads_shape_of_slot hr hsv (fun _ _ h => by cases h) (fun _ h => by cases h)
-      (fun _ h => by cases h) (fun _ h => by cases h) (fun h => by cases h)
+      (fun _ h => by cases h) (fun _ h => by cases h) (fun _ h => by cases h) (fun h => by cases h)
     dsimp only at h
     refine workerQuote_binder ih legal hinv ho hr hb ha hshape h ?_
     unfold quoteBinderBody
@@ -1526,7 +1547,7 @@ private theorem workerQuote_member1 {o : Option InputId} {rows : U32 → Option 
 
 private theorem workerQuote_frameP {o : Option InputId} {rows : U32 → Option env.Decl}
     {en : nbe.Engine} {G : Ghost} {Δ : Ctx} {v : nbe.V}
-    (inv : Inv (worldIn false en) G Δ en) (outer : OuterOKIn false rows en)
+    (inv : Inv (worldIn none en) G Δ en) (outer : OuterOKIn none rows en)
     (value : ValAt G Δ (EngineRd en) en.d v) :
     WorkerBodyFrame o rows en G Δ (Twin.Body.Kernel.nbe.Engine.quote en v)
       (fun G' out r => QuoteOut r out ∧ ∀ f, r = .Err f → FailureAt G' Δ out f) := by
@@ -1581,7 +1602,7 @@ noncomputable def _root_.Layered.Stateful.workerVerdictBody {α : Type} (en : nb
 theorem workerVerdict_frameP {α : Type} {o : Option InputId} {rows : U32 → Option env.Decl}
     (exceptionFrame : WorkerExceptionReadback o rows)
     {en : nbe.Engine} {G : Ghost} {Δ : Ctx} {r : core.result.Result α nbe.Fail}
-    (inv : Inv (worldIn false en) G Δ en) (outer : OuterOKIn false rows en)
+    (inv : Inv (worldIn none en) G Δ en) (outer : OuterOKIn none rows en)
     (failure : ∀ f, r = .Err f → ∀ e, en.failure = some e →
       FailureOK G Δ (EngineRd en) (fun x => x.val < termLen en.t.scope) e) :
     WorkerBodyFrame o rows en G Δ (workerVerdictBody en r)
@@ -1756,7 +1777,7 @@ theorem _root_.Layered.Stateful.workerTelescopeInner_frameP {W : Layered.Nbe.Wor
     have hkne : p.kind ≠ .Pi := packedKind_ne_true_ov notPiEq'
     have hnot : ∀ dom body, W.node e ≠ some (.Pi dom body) := by
       intro dom body hc
-      obtain ⟨nd, hW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hSt⟩ :=
+      obtain ⟨nd, hW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBytes, hSt⟩ :=
         inv.world.packed view e p viewEq packedEq
       rw [hc] at hW
       cases hW
@@ -1771,6 +1792,7 @@ theorem _root_.Layered.Stateful.workerTelescopeInner_frameP {W : Layered.Nbe.Wor
       | Let => obtain ⟨_, _, hx, _⟩ := hLet hk; cases hx
       | Proj => obtain ⟨_, _, hx, _⟩ := hPr hk; cases hx
       | Nat => obtain ⟨_, hx, _⟩ := hN hk; cases hx
+      | ByteArray => obtain ⟨_, hx, _⟩ := hBytes hk; cases hx
       | Str => obtain ⟨_, hx, _⟩ := hSt hk; cases hx
     replace run := (evalWith_dite_pos leaf).symm.trans run
     obtain ⟨⟨inferred, e₁⟩, q₂, infer, run⟩ := bind_body_ok run
@@ -2843,10 +2865,10 @@ abbrev _root_.Layered.Stateful.DiagnosticTail := core.result.Result U32 nbe.Fail
 
 private theorem diagnostic_lookup_post {rows : U32 → Option env.Decl} {G : Ghost} {Δ : Ctx}
     {en out : nbe.Engine} {env : nbe.EnvId} {index : U32} {r : core.result.Result nbe.V nbe.Fail}
-    (inv : Inv (worldIn false en) G Δ en) (outer : OuterOKIn false rows en)
+    (inv : Inv (worldIn none en) G Δ en) (outer : OuterOKIn none rows en)
     (envAt : EnvAt G Δ (EngineRd en) en.d env)
     (run : nbe.Engine.lookup en env index = .ok (r, out)) :
-    ReadbackPostIn false rows G Δ en out G ∧
+    ReadbackPostIn none rows G Δ en out G ∧
       (fun result => match result with
         | .Err f => FailureAt G Δ out f
         | .Ok v => ValAt G Δ (EngineRd out) out.d v) r := by
@@ -2896,8 +2918,8 @@ private def DiagnosticSelectionPost (rows : U32 → Option env.Decl) (G : Ghost)
   match selected with
   | .inl _ => True
   | .inr (.inl (out, _, _, value)) =>
-    ∃ G', ReadbackPostIn false rows G Δ en out G' ∧ value.val < termLen out.t.scope
-  | .inr (.inr refusal) => DiagOut false rows G Δ en (.inr (refusal.1, refusal.2.1))
+    ∃ G', ReadbackPostIn none rows G Δ en out G' ∧ value.val < termLen out.t.scope
+  | .inr (.inr refusal) => DiagOut none rows G Δ en (.inr (refusal.1, refusal.2.1))
 
 private theorem diagnosticInspect_postP {I : Type} {Args Ret : I → Type}
     {calls : ∀ i, Args i → Core pureSignature (Ret i)} {o : Option InputId}
@@ -2905,7 +2927,7 @@ private theorem diagnosticInspect_postP {I : Type} {Args Ret : I → Type}
     {envId index : U32} {vars : alloc.vec.Vec U32} {mentioned : Usize} {iter : DiagnosticIter}
     {selected : DiagnosticSelection} {q mid : Cursor pureSignature}
     {body : MBody pureSignature I Args Ret DiagnosticSelection}
-    (inv : Inv (worldIn false en) G Δ en) (outer : OuterOKIn false rows en)
+    (inv : Inv (worldIn none en) G Δ en) (outer : OuterOKIn none rows en)
     (envAt : EnvAt G Δ (EngineRd en) en.d envId)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (inspect : body.evalWith calls body.entry q = .ok (selected, mid))
@@ -2968,7 +2990,7 @@ private theorem diagnosticStep_postP {I : Type} {Args Ret : I → Type}
     {rows : U32 → Option env.Decl} {G : Ghost} {Δ : Ctx} {en : nbe.Engine}
     {mentioned : Usize} {selected : DiagnosticSelection} {next : DiagnosticStep} {q after : Cursor pureSignature}
     {body : MBody pureSignature I Args Ret DiagnosticStep}
-    (inv : Inv (worldIn false en) G Δ en) (outer : OuterOKIn false rows en)
+    (inv : Inv (worldIn none en) G Δ en) (outer : OuterOKIn none rows en)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (inspected : DiagnosticSelectionPost rows G Δ en selected)
     (process : body.evalWith calls body.entry q = .ok (next, after))
@@ -2976,8 +2998,8 @@ private theorem diagnosticStep_postP {I : Type} {Args Ret : I → Type}
     (∃ pre : Cursor pureSignature, q = pre ++ after) ∧
       (match next with
       | .inl (out, _, _, value) =>
-        ∃ G', ReadbackPostIn false rows G Δ en out G' ∧ value.val < termLen out.t.scope
-      | .inr refusal => DiagOut false rows G Δ en (.inr (refusal.1, refusal.2.1))) := by
+        ∃ G', ReadbackPostIn none rows G Δ en out G' ∧ value.val < termLen out.t.scope
+      | .inr refusal => DiagOut none rows G Δ en (.inr (refusal.1, refusal.2.1))) := by
   rw [bodyEq] at process
   unfold diagnosticStepBody at process
   cases selected with
@@ -3003,13 +3025,13 @@ private theorem workerDiagnosticLoop_frameP {o : Option InputId} {rows : U32 →
     {env : env.Environment} {ctx : synthetic.Context}
     {out : (U32 × nbe.Engine) ⊕ DiagnosticTail}
     {iter : core.iter.adapters.rev.Rev (core.ops.range.Range U32)}
-    (inv : Inv (worldIn false en) G Δ en) (outer : OuterOKIn false rows en)
+    (inv : Inv (worldIn none en) G Δ en) (outer : OuterOKIn none rows en)
     (envAt : EnvAt G Δ (EngineRd en) en.d envId) (expr : e.val < termLen en.t.scope)
     (valuesAt : ∀ x ∈ values.val, x.val < termLen en.t.scope)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (run : let body := (Twin.Body.Kernel.nbe.diagnostic.diagnostic_expr_loop0 iter en envId e len vars mentioned values sn sx sm env ctx)
       body.eval body.entry q = .ok (out, rest)) :
-    DiagOut false rows G Δ en (Sum.map id (fun p => (p.1, p.2.1)) out) := by
+    DiagOut none rows G Δ en (Sum.map id (fun p => (p.1, p.2.1)) out) := by
   dsimp only at run
   rw [Twin.Body.Kernel.nbe.diagnostic.diagnostic_expr_loop0.eq_body] at run
   refine Body.mutual_spec
@@ -3018,11 +3040,11 @@ private theorem workerDiagnosticLoop_frameP {o : Option InputId} {rows : U32 →
         alloc.vec.Vec U32 × Usize × alloc.vec.Vec U32 × Slice scope_backend.PackedNode ×
         Slice (Array U32 2#usize) × Slice Kernel.env.DeclMeta × Kernel.env.Environment × synthetic.Context)
       qc (out : (U32 × nbe.Engine) ⊕ DiagnosticTail) (_ : Cursor pureSignature) =>
-      ∀ G, Inv (worldIn false p.2.1) G Δ p.2.1 → OuterOKIn false rows p.2.1 →
+      ∀ G, Inv (worldIn none p.2.1) G Δ p.2.1 → OuterOKIn none rows p.2.1 →
         EnvAt G Δ (EngineRd p.2.1) p.2.1.d p.2.2.1 → p.2.2.2.1.val < termLen p.2.1.t.scope →
         (∀ x ∈ p.2.2.2.2.2.2.2.1.val, x.val < termLen p.2.1.t.scope) →
         AllReplies (LegalReply pureSessionProgram.closures o) qc →
-        DiagOut false rows G Δ p.2.1 (Sum.map id (fun (t : DiagnosticTail) => (t.1, t.2.1)) out))
+        DiagOut none rows G Δ p.2.1 (Sum.map id (fun (t : DiagnosticTail) => (t.1, t.2.1)) out))
     _ ?_ () _ q out rest run G inv outer envAt expr valuesAt legal
   intro _ ⟨iter, en, envId, e, len, vars, mentioned, values, sn, sx, sm, env, ctx⟩ calls ih q out rest run
     G inv outer envAt expr valuesAt legal
@@ -3032,7 +3054,7 @@ private theorem workerDiagnosticLoop_frameP {o : Option InputId} {rows : U32 →
     obtain ⟨envIndex, hi, run⟩ := bind_lift_ok run
     obtain ⟨envNode, readEnv, run⟩ := bind_lift_ok run
     obtain ⟨⟨mid, value⟩, after, instRun, run⟩ := MBody.evalWith_bind_ok run
-    have lookupPost : ∃ G', ReadbackPostIn false rows G Δ en mid G' ∧
+    have lookupPost : ∃ G', ReadbackPostIn none rows G Δ en mid G' ∧
         (∃ te, RawTermDenotes (termCell mid.t.scope) value te) ∧
         AllReplies (LegalReply pureSessionProgram.closures o) after := by
       by_cases noSubst : envNode.subst = nbe.NONE
@@ -3338,7 +3360,7 @@ theorem verifier_holds_loop_srcP {ctx : Slice (U32 × U32)} {v : native.Verifier
 
 private theorem verifierState_of_enginePost {rows : U32 → Option env.Decl} {G G' : Ghost} {Δ : Ctx}
     {en out : nbe.Engine} (st : VerifierState rows G Δ en)
-    (post : EnginePost (worldIn false en) G Δ en out G') :
+    (post : EnginePost (worldIn none en) G Δ en out G') :
     VerifierState rows G' Δ out := by
   have hW : engineWorld out = engineWorld en := by
     rw [engineWorld_eq_staticWorld post.sameT post.sameEnv post.sameSynContext post.sameKnown,
@@ -3357,12 +3379,12 @@ private theorem verifierState_of_enginePost {rows : U32 → Option env.Decl} {G 
 private theorem verifier_check_decl_typeP {o : Option InputId} {rows : U32 → Option env.Decl}
     {en out : nbe.Engine} {G : Ghost} {Δ : Ctx} {ty : U32}
     {r : core.result.Result U32 (error_ast.Error error.Diagnostic)} {q rest : Cursor pureSignature}
-    (inv : Inv (worldIn false en) G Δ en) (outer : OuterOKIn false rows en)
+    (inv : Inv (worldIn none en) G Δ en) (outer : OuterOKIn none rows en)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (run : (Twin.Body.Kernel.nbe.Engine.check_decl_type en ty).eval
       (Twin.Body.Kernel.nbe.Engine.check_decl_type en ty).entry q = .ok ((r, out), rest)) :
-    ∃ G', ReadbackPostIn false rows G Δ en out G' ∧
-      (∀ u, r = .Ok u → EnginePost (worldIn false en) G Δ en out G') := by
+    ∃ G', ReadbackPostIn none rows G Δ en out G' ∧
+      (∀ u, r = .Ok u → EnginePost (worldIn none en) G Δ en out G') := by
   rw [Twin.Body.Kernel.nbe.Engine.check_decl_type.eq_body] at run
   obtain ⟨⟨inner, mid⟩, after, teleRun, run⟩ := body_bind_ok run
   obtain ⟨G₁, corePost, _, failure⟩ := workerTelescope_frameP inv legal teleRun
@@ -3378,12 +3400,12 @@ private theorem verifier_check_decl_typeP {o : Option InputId} {rows : U32 → O
 private theorem verifier_check_decl_valueP {o : Option InputId} {rows : U32 → Option env.Decl}
     {en out : nbe.Engine} {G : Ghost} {Δ : Ctx} {v ty : U32}
     {r : core.result.Result Bool (error_ast.Error error.Diagnostic)} {q rest : Cursor pureSignature}
-    (inv : Inv (worldIn false en) G Δ en) (outer : OuterOKIn false rows en)
+    (inv : Inv (worldIn none en) G Δ en) (outer : OuterOKIn none rows en)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (run : (Twin.Body.Kernel.nbe.Engine.check_decl_value en v ty).eval
       (Twin.Body.Kernel.nbe.Engine.check_decl_value en v ty).entry q = .ok ((r, out), rest)) :
-    ∃ G', ReadbackPostIn false rows G Δ en out G' ∧
-      (∀ b, r = .Ok b → EnginePost (worldIn false en) G Δ en out G') := by
+    ∃ G', ReadbackPostIn none rows G Δ en out G' ∧
+      (∀ b, r = .Ok b → EnginePost (worldIn none en) G Δ en out G') := by
   rw [Twin.Body.Kernel.nbe.Engine.check_decl_value.eq_body] at run
   obtain ⟨⟨inner, mid⟩, after, valRun, run⟩ := body_bind_ok run
   obtain ⟨G₁, corePost, failure⟩ := workerCheckValue_frameP inv legal valRun
@@ -3399,17 +3421,17 @@ private theorem verifier_check_decl_valueP {o : Option InputId} {rows : U32 → 
 private theorem verifier_eval_termP {o : Option InputId} {rows : U32 → Option env.Decl}
     {en out : nbe.Engine} {G : Ghost} {Δ : Ctx} {e : U32}
     {r : core.result.Result nbe.V (error_ast.Error error.Diagnostic)} {q rest : Cursor pureSignature}
-    (inv : Inv (worldIn false en) G Δ en) (outer : OuterOKIn false rows en)
+    (inv : Inv (worldIn none en) G Δ en) (outer : OuterOKIn none rows en)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (run : (Twin.Body.Kernel.nbe.Engine.eval_term en e).eval
       (Twin.Body.Kernel.nbe.Engine.eval_term en e).entry q = .ok ((r, out), rest)) :
-    ∃ G', ReadbackPostIn false rows G Δ en out G' ∧
-      (∀ v, r = .Ok v → EnginePost (worldIn false en) G Δ en out G' ∧ ValAt G' Δ (EngineRd out) out.d v) := by
+    ∃ G', ReadbackPostIn none rows G Δ en out G' ∧
+      (∀ v, r = .Ok v → EnginePost (worldIn none en) G Δ en out G' ∧ ValAt G' Δ (EngineRd out) out.d v) := by
   rw [Twin.Body.Kernel.nbe.Engine.eval_term.eq_body] at run
   obtain ⟨⟨inner, mid⟩, after, evalRun, run⟩ := body_bind_ok run
   have root := envRep_root_id inv.cache.substRoots
   have rootAllows : (G.handles.env nbe.ROOT).Allows Δ := by rw [inv.cache.substRootsOrigin.1]; trivial
-  obtain ⟨G₁, corePost, read⟩ := Knot.engine_eval_soundP (worldIn false en) o q legal
+  obtain ⟨G₁, corePost, read⟩ := Knot.engine_eval_soundP (worldIn none en) o q legal
     inv root CEnv.Below.root rootAllows (bodyAt_of evalRun)
   have frame := ReadbackPostIn.of_engine outer corePost
   obtain ⟨_, cut⟩ := body_prefix _ _ evalRun
@@ -3433,18 +3455,18 @@ private theorem verifier_eval_termP {o : Option InputId} {rows : U32 → Option 
 private theorem verifier_types_agreeP {o : Option InputId} {rows : U32 → Option env.Decl}
     {en out : nbe.Engine} {G : Ghost} {Δ : Ctx} {x y : nbe.V}
     {r : core.result.Result Bool (error_ast.Error error.Diagnostic)} {q rest : Cursor pureSignature}
-    (inv : Inv (worldIn false en) G Δ en) (outer : OuterOKIn false rows en)
+    (inv : Inv (worldIn none en) G Δ en) (outer : OuterOKIn none rows en)
     (vx : ValAt G Δ (EngineRd en) en.d x) (vy : ValAt G Δ (EngineRd en) en.d y)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (run : (Twin.Body.Kernel.nbe.Engine.types_agree en x y).eval
       (Twin.Body.Kernel.nbe.Engine.types_agree en x y).entry q = .ok ((r, out), rest)) :
-    ∃ G', ReadbackPostIn false rows G Δ en out G' ∧
-      (∀ b, r = .Ok b → EnginePost (worldIn false en) G Δ en out G') := by
+    ∃ G', ReadbackPostIn none rows G Δ en out G' ∧
+      (∀ b, r = .Ok b → EnginePost (worldIn none en) G Δ en out G') := by
   rw [Twin.Body.Kernel.nbe.Engine.types_agree.eq_body] at run
   obtain ⟨⟨inner, mid⟩, after, convRun, run⟩ := body_bind_ok run
   obtain ⟨_, rx, bx, ax⟩ := vx
   obtain ⟨_, ry, by', ay⟩ := vy
-  obtain ⟨G₁, corePost, converted⟩ := Knot.engine_conv_entry_soundP (worldIn false en) o q legal
+  obtain ⟨G₁, corePost, converted⟩ := Knot.engine_conv_entry_soundP (worldIn none en) o q legal
     inv rx ry bx by' ax ay (bodyAt_of convRun)
   have frame := ReadbackPostIn.of_engine outer corePost
   obtain ⟨_, cut⟩ := body_prefix _ _ convRun
@@ -3491,13 +3513,13 @@ theorem verifier_holds_frameP {rows : U32 → Option env.Decl} {Δ : Ctx}
     exact ⟨inv0, ext.1, ext.2.1, ext.2.2.1,
       state.envOK.grow ext.nodesExt state.levels.mem ext.2.1.mem ext.levelsExt,
       state.known, state.declMeta, state.noNodes, state.noLocals⟩
-  have outerBuilt : OuterOKIn false rows built.en := by
+  have outerBuilt : OuterOKIn none rows built.en := by
     rw [enEq]
     exact ⟨ext.1, ext.2.1, ext.2.2.1,
       ⟨fun k x h => by simp [state.noNodes.1] at h, fun k x h => by simp [state.noNodes.2] at h⟩,
       state.declMeta,
       state.envOK.grow ext.nodesExt state.levels.mem ext.2.1.mem ext.levelsExt, state.known, trivial⟩
-  have mkStep : ∀ {G' : Ghost} {e : nbe.Engine}, ReadbackPostIn false rows G Δ built.en e G' →
+  have mkStep : ∀ {G' : Ghost} {e : nbe.Engine}, ReadbackPostIn none rows G Δ built.en e G' →
       w = { built with en := e } → Step v w := by
     rintro G' e p rfl
     exact ⟨state.store, state.levels, ext.trans p.grow,

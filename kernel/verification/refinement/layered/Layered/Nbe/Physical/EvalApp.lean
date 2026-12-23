@@ -1,8 +1,8 @@
 import Layered.Nbe.Physical.EvalCore
 import Layered.Nbe.Physical.ApplySpine
-import LeapRefinement.Host.Twin.Bodies.L015_0
-import LeapRefinement.Host.Twin.Bodies.L022_0
+import LeapRefinement.Host.Twin.Bodies.L016_1
 import LeapRefinement.Host.PureRun
+import LeapRefinement.Host.Twin.Bodies.L023_1
 import SessionTheory.ListLemmas
 
 /-!
@@ -1581,7 +1581,7 @@ theorem eval_app_loop3_step {W : World} {fs : Proof.Core.Functions}
     exact eval_app_loop3_neutral hc hinv hrep hbel hallow hi hfreeArgs huF hgt h hv hh hspR hscF
   | lam hv hσL =>
     exact eval_app_loop3_lam hc hinv hrep hbel hallow hi hfreeArgs huF hgt h hv hσL hscF
-  | sort hv | nat hv | str hv | pi hv _ | lamType hv _ _ | unused hv =>
+  | sort hv | nat hv | str hv | byteArray hv _ | pi hv _ | lamType hv _ _ | unused hv =>
     apply eval_app_loop3_other hc hinv hrep hbel hallow hi hfreeArgs huF hgt h hreadF hscF
     intro v hv'
     cases Option.some.inj (hv'.symm.trans hv)
@@ -1755,7 +1755,7 @@ private theorem packed_app_read {W G Δ} {en : nbe.Engine} {vw1 : nbe.View}
       ∃ nd, W.node x = some nd ∧ (pn.kind = .App → nd = .App pn.a pn.b) ∧
         (pn.kind ≠ .App → ∀ f a, nd ≠ .App f a) := by
   intro x pn hpn
-  obtain ⟨nd, hnd, hB, hF, hS, hC, hA, hL, hP, hLt, hPr, hN, hSt⟩ :=
+  obtain ⟨nd, hnd, hB, hF, hS, hC, hA, hL, hP, hLt, hPr, hN, hBa, hSt⟩ :=
     hinv.world.packed vw1 x pn hvw1 hpn
   refine ⟨nd, hnd, hA, fun hne' f a hApp => ?_⟩
   cases hk : pn.kind with
@@ -1769,6 +1769,7 @@ private theorem packed_app_read {W G Δ} {en : nbe.Engine} {vw1 : nbe.View}
   | Let => obtain ⟨_, _, hEq, -⟩ := hLt hk; rw [hEq] at hApp; cases hApp
   | Proj => obtain ⟨_, _, hEq, -⟩ := hPr hk; rw [hEq] at hApp; cases hApp
   | Nat => obtain ⟨_, hEq, -⟩ := hN hk; rw [hEq] at hApp; cases hApp
+  | ByteArray => obtain ⟨_, hEq, -⟩ := hBa hk; rw [hEq] at hApp; cases hApp
   | Str => obtain ⟨_, hEq, -⟩ := hSt hk; rw [hEq] at hApp; cases hApp
 
 private theorem eval_app_neutral_one {W G G2 Δ} {en self2 : nbe.Engine}
@@ -3430,7 +3431,7 @@ private theorem val_other {α : Type} {v : nbe.Val} {cc : Oracle}
     {fallback : MBody pureSignature _ In Out α}
     (h : let m := nbe.Val.rec (motive := fun _ => MBody pureSignature _ In Out α)
           neutral lam (fun _ _ _ => fallback) (fun _ _ _ => fallback) (fun _ => fallback)
-          (fun _ => fallback) (fun _ => fallback) fallback v
+          (fun _ => fallback) (fun _ => fallback) (fun _ => fallback) fallback v
          m.evalWith cc m.entry q = ok (s, qs)) :
     fallback.evalWith cc fallback.entry q = ok (s, qs) := by
   cases v <;> first | exact h | exact False.elim ho
@@ -3850,7 +3851,7 @@ theorem eval_app_loop3_stepP {W : World} {cl : PureClosures} {own : Option Input
   | lam hv hσL =>
     exact eval_app_loop3_lamP hpre hEval hEvalUnderArgs hEvalLamArgs hLoop hleg
       hinv hrep hbel hallow hi hfreeArgs huF hgt h0 hv hσL hscF
-  | sort hv | nat hv | str hv | pi hv _ | lamType hv _ _ | unused hv =>
+  | sort hv | nat hv | str hv | byteArray hv _ | pi hv _ | lamType hv _ _ | unused hv =>
     apply eval_app_loop3_otherP hpre hEval hApply hLoop hleg
       hinv hrep hbel hallow hi hfreeArgs huF hgt h0 hreadF hscF
     intro v hv'

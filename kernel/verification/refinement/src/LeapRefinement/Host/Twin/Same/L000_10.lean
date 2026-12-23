@@ -9,6 +9,11 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.snapshot.encode.write_hints_fresh_loop0_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.synthetic.Context.is_hidden_native_call
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.synthetic.is_protected
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.synthetic.is_spelling
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.synthetic.known.closure.Insts.CoreOpsFunctionFnTupleShared1StrOptionU32.call
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.synthetic.resolve
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.term.Universes.freeze
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.verified_cache.Cache.release
@@ -16,6 +21,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.verified_level_sc
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.verified_level_store.intern
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.verified_level_store.rewind_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.verified_level_subst.identity_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.verified_universe.definitely_positive
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.verified_universe.normalize
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L000_10

@@ -77,9 +77,9 @@ def kindK : KindView Nat → Option Kernel.env.Kind
   | .axiomRow => some .Axiom
   | .definition v h => do pure (.Definition (← u32? v) (← hintsK h))
   | .opaqueRow => some .Opaque
-  | .former np ni ctors rec refl nst all res idx => do
-    pure (.Inductive (← usize? np) (← usize? ni) (← u32Vec? ctors) rec refl (← usize? nst)
-      (← u32Vec? all) (← u32? res) (← u32? idx))
+  | .former np ni ctors rec nst all res idx imp isK hasProj hasEta large => do
+    pure (.Inductive (← usize? np) (← usize? ni) (← u32Vec? ctors) rec (← usize? nst)
+      (← u32Vec? all) (← u32? res) (← u32? idx) imp isK hasProj hasEta large)
   | .ctor p np nf => do pure (.Constructor (← u32? p) (← usize? np) (← usize? nf))
   | .recursor np ni nm nmin rules k parent => do
     let rs ← rules.mapM fun r => do
@@ -94,9 +94,9 @@ def kindK : KindView Nat → Option Kernel.env.Kind
 def identityK : IdentityView Nat → Option Kernel.env.Identity
   | .body v th => do pure (.Body (← u32? v) th)
   | .theoremHash f => do pure (.Theorem (← u128? f))
-  | .former np ni ctors all nst rec refl uns => do
+  | .former np ni ctors all nst rec uns imp isK hasProj hasEta large => do
     pure (.Inductive (← usize? np) (← usize? ni) (← u32Vec? ctors) (← u32Vec? all) (← usize? nst)
-      rec refl uns)
+      rec uns imp isK hasProj hasEta large)
   | .ctor p np nf uns => do pure (.Constructor (← u32? p) (← usize? np) (← usize? nf) uns)
 
 /-- A decoded row as the kernel declaration it denotes; `none` when a field exceeds its width. -/

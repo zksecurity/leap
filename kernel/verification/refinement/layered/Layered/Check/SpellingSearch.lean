@@ -46,11 +46,11 @@ private theorem searchHit {T : Type _} {cmp : T → T → Result Ordering}
 termination_by size
 decreasing_by omega
 
-/-- The search for the spelling at position `k` of the sorted table of 25 spellings finds it. -/
-private abbrev SpellingSearchAt (k : Nat) (hk : k < 25) : Prop :=
+/-- The search for the spelling at position `k` of the sorted table of 31 spellings finds it. -/
+private abbrev SpellingSearchAt (k : Nat) (hk : k < 31) : Prop :=
   StdModel.binarySearchAux (Shared0A.Insts.CoreCmpOrd Str.Insts.CoreCmpOrd).cmp
     synthetic.SPELLINGS.val (synthetic.SPELLINGS.val[k]'(by simpa [synthetic.SPELLINGS.property] using hk))
-    0 25 (by simp [synthetic.SPELLINGS.property]) = Result.ok (.Ok k)
+    0 31 (by simp [synthetic.SPELLINGS.property]) = Result.ok (.Ok k)
 
 /-- Evaluates `SpellingSearchAt` at a literal position: six halving steps of the search. -/
 local macro "spelling_search_eval" : tactic => `(tactic| (
@@ -88,14 +88,20 @@ private theorem spelling_search_at_21 : SpellingSearchAt 21 (by decide) := by sp
 private theorem spelling_search_at_22 : SpellingSearchAt 22 (by decide) := by spelling_search_eval
 private theorem spelling_search_at_23 : SpellingSearchAt 23 (by decide) := by spelling_search_eval
 private theorem spelling_search_at_24 : SpellingSearchAt 24 (by decide) := by spelling_search_eval
+private theorem spelling_search_at_25 : SpellingSearchAt 25 (by decide) := by spelling_search_eval
+private theorem spelling_search_at_26 : SpellingSearchAt 26 (by decide) := by spelling_search_eval
+private theorem spelling_search_at_27 : SpellingSearchAt 27 (by decide) := by spelling_search_eval
+private theorem spelling_search_at_28 : SpellingSearchAt 28 (by decide) := by spelling_search_eval
+private theorem spelling_search_at_29 : SpellingSearchAt 29 (by decide) := by spelling_search_eval
+private theorem spelling_search_at_30 : SpellingSearchAt 30 (by decide) := by spelling_search_eval
 
--- the search is evaluated over the whole sorted table of 25 spellings
-theorem spelling_search_indexed (i : Fin 25) :
+-- the search is evaluated over the whole sorted table of 31 spellings
+theorem spelling_search_indexed (i : Fin 31) :
     StdModel.binarySearchAux (Shared0A.Insts.CoreCmpOrd Str.Insts.CoreCmpOrd).cmp
       synthetic.SPELLINGS.val (synthetic.SPELLINGS.val[i.val]'(by simp [synthetic.SPELLINGS.property]))
-      0 25 (by simp [synthetic.SPELLINGS.property]) = Result.ok (.Ok i.val) := by
+      0 31 (by simp [synthetic.SPELLINGS.property]) = Result.ok (.Ok i.val) := by
   fin_cases i
-  exacts [spelling_search_at_0, spelling_search_at_1, spelling_search_at_2, spelling_search_at_3, spelling_search_at_4, spelling_search_at_5, spelling_search_at_6, spelling_search_at_7, spelling_search_at_8, spelling_search_at_9, spelling_search_at_10, spelling_search_at_11, spelling_search_at_12, spelling_search_at_13, spelling_search_at_14, spelling_search_at_15, spelling_search_at_16, spelling_search_at_17, spelling_search_at_18, spelling_search_at_19, spelling_search_at_20, spelling_search_at_21, spelling_search_at_22, spelling_search_at_23, spelling_search_at_24]
+  exacts [spelling_search_at_0, spelling_search_at_1, spelling_search_at_2, spelling_search_at_3, spelling_search_at_4, spelling_search_at_5, spelling_search_at_6, spelling_search_at_7, spelling_search_at_8, spelling_search_at_9, spelling_search_at_10, spelling_search_at_11, spelling_search_at_12, spelling_search_at_13, spelling_search_at_14, spelling_search_at_15, spelling_search_at_16, spelling_search_at_17, spelling_search_at_18, spelling_search_at_19, spelling_search_at_20, spelling_search_at_21, spelling_search_at_22, spelling_search_at_23, spelling_search_at_24, spelling_search_at_25, spelling_search_at_26, spelling_search_at_27, spelling_search_at_28, spelling_search_at_29, spelling_search_at_30]
 
 private theorem cmpByteList_eq : ∀ xs ys : List U8, StdModel.cmpByteList xs ys = .eq → xs = ys
   | [], [], _ => rfl

@@ -1,7 +1,7 @@
-//! The recursor of a proposition structure with proof fields does not reduce
-//! at a stuck major: the specification η-rescues a propositional major only
-//! for `And` (and by K at a fieldless one), and the reference kernel only at a
-//! structure whose sort is never zero.
+//! In Lean 4.38, a non-recursive Prop structure with `has_eta = true` (and
+//! `has_projections = true`, `has_large_elim = true`) DOES eta-expand at a
+//! variable major during iota reduction, while the same structure with
+//! `has_eta = false` (or an opaque function of the major) stays stuck.
 use leap_kernel::{
     declaration::{Constructor, Declaration, Inductive, InductiveBlock, Safety, Signature},
     env::{Hints, Kind},
@@ -23,17 +23,22 @@ fn plain(name: Name, ty: Expr) -> Signature {
 }
 
 #[test]
-fn proof_structure_recursor_stays_stuck_at_a_variable_major() {
-    assert!(!accepts(false), "the recursor of a proof structure reduces at a variable major");
+fn proof_structure_with_has_eta_reduces_at_a_variable_major() {
+    assert!(accepts(false, true), "a has_eta=true Prop structure recursor must reduce at a variable major in 4.38");
+}
+
+#[test]
+fn proof_structure_without_has_eta_stays_stuck_at_a_variable_major() {
+    assert!(!accepts(false, false), "a has_eta=false Prop structure recursor must stay stuck at a variable major");
 }
 
 /// The same definition at an opaque function of the major, which never reduces.
 #[test]
 fn opaque_function_of_the_major_stays_stuck() {
-    assert!(!accepts(true));
+    assert!(!accepts(true, true));
 }
 
-fn accepts(stuck_control: bool) -> bool {
+fn accepts(stuck_control: bool, has_eta: bool) -> bool {
     let mut input = Input::new(NonZeroUsize::MIN);
     let zero = input.level(Univ::Zero);
     let one = input.level(Univ::Succ(zero));
@@ -66,6 +71,11 @@ fn accepts(stuck_control: bool) -> bool {
                 indices: 0,
                 unsafe_: false,
                 constructors: vec![Constructor { signature: plain(mk, mk_type), fields: 2, unsafe_: false }],
+                is_impredicative: false,
+                is_k: false,
+                has_projections: true,
+                has_eta,
+                has_large_elim: has_eta,
             }],
         }))
         .unwrap();
@@ -82,6 +92,12 @@ fn accepts(stuck_control: bool) -> bool {
     let rec_name = input.str_name(both, "rec");
     let recursor = input.get_decl(rec_name).unwrap();
     assert!(matches!(recursor.kind, Kind::Recursor { .. }));
+    if !has_eta {
+        // Without has_eta, Both : Prop cannot have has_large_elim, so Both.rec has 0 universe params and 0 rules.
+        let Kind::Recursor { ref rules, .. } = recursor.kind else { unreachable!() };
+        assert!(rules.is_empty());
+        return false;
+    }
     let rec = constant(&mut input, rec_name, &[one]);
     // axiom g (a b : Prop) : Both a b → T
     let g_name = input.str_name(0, "g");

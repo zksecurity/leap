@@ -13,6 +13,7 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_1 Kernel.inductive.check_recursor_names
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_1 Kernel.inductive.declare_supplied
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_1 Kernel.inductive.install_inductive_metadata
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_1 Kernel.inductive.params_within.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool.call_once
@@ -24,5 +25,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L003_1 Kernel.nbe.Engine.check_c
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_1 Kernel.nbe.Engine.check_proj_opaque
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_1 Kernel.nbe.Engine.const_levels_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_1 Kernel.nbe.Engine.export_level
-derive_same_for LeapRefinement.Host.Twin.Bodies.L003_1 Kernel.nbe.Engine.impl.known
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L003_1

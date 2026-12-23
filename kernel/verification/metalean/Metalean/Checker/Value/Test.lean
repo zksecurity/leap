@@ -518,6 +518,45 @@ def testQuotientElim : Bool :=
   (baseEnv?.bind (checkDecls 200 · (KDecl.«theorem» 0 thmLiftTy thmLiftVal :: KDecl.«theorem» 0 thmIndTy thmIndVal :: List.nil))).isSome
 #guard testQuotientElim
 
+/-- A quotient of a proposition is proof-irrelevant only at a legacy head. Check the
+formation sort separately so an ill-typed equality cannot explain the rejection. -/
+def testQuotientSort : Bool := Id.run do
+  let some legacy := baseEnv? | return false
+  let raised := (legacy.extract 0 6).push (.quot 5 .raised)
+  let r := KExpr.lam trueTy (.lam trueTy trueTy)
+  let q := KExpr.quot 6 lZero trueTy r
+  let ty := fun w i => KExpr.forallE q (.forallE q (eqTy w q (.bvar 1) (.bvar i)))
+  let val := fun w => KExpr.lam q (.lam q (eqRefl w q (.bvar 1)))
+  unless checkConstDecl 200 legacy 0 (.sort lZero) q false &&
+      checkConstDecl 200 raised 0 (.sort lOne) q false &&
+      checkConstDecl 200 legacy 0 (ty lZero 0) (val lZero) true &&
+      checkConstDecl 200 raised 0 (ty lOne 1) (val lOne) true do return false
+  match checkConstDeclRes 200 raised 0 (ty lOne 0) (val lOne) true with
+  | .error false => return true
+  | _ => return false
+#guard testQuotientSort
+
+/-- Lift computes on a constructor over a proposition, but a neutral argument of
+the raised quotient cannot be replaced by a constructor using proof irrelevance. -/
+def testRaisedQuotientLift : Bool := Id.run do
+  let some base := baseEnv? | return false
+  let raised := (base.extract 0 6).push (.quot 5 .raised)
+  let r := KExpr.lam trueTy (.lam trueTy trueTy)
+  let q := KExpr.quot 6 lZero trueTy r
+  let mk := KExpr.quotMk 6 lZero trueTy r trueIntro
+  let f := KExpr.lam trueTy natZero
+  let h := KExpr.lam trueTy (.lam trueTy (.lam trueTy (eqRefl lOne natTy natZero)))
+  let lift := KExpr.quotLift 6 lZero lOne trueTy r natTy f h
+  let ty := fun x => KExpr.forallE q (eqTy lOne natTy (lift (.bvar 0)) x)
+  let val := KExpr.lam q (eqRefl lOne natTy (lift (.bvar 0)))
+  unless checkConstDecl 200 raised 0 (eqTy lOne natTy (lift mk) natZero)
+      (eqRefl lOne natTy natZero) true &&
+      checkConstDecl 200 raised 0 (ty (lift (.bvar 0))) val true do return false
+  match checkConstDeclRes 200 raised 0 (ty (lift mk)) val true with
+  | .error false => return true
+  | _ => return false
+#guard testRaisedQuotientLift
+
 /-- K-like reduction on a neutral proof `h : Eq Nat 0 0`:
 `∀ h : Eq Nat 0 0, Eq Nat (Eq.rec Nat 0 (fun _ _ => Nat) 1 0 h) 1` proved by `fun _ => Eq.refl Nat 1`.
 Because `h` is a neutral variable, ordinary ι cannot fire; only K-like reduction succeeds. -/

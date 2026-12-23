@@ -206,22 +206,55 @@ theorem install_rules_loop_count :
       · exact ⟨x, by rw [Function.update_of_ne he]; exact hx⟩)
     exact step.trans rest
 
-/-- An accepted `generate_inner` grows the declaration count by its formers (one per `(former, index level)` pair),
-its constructors and its generated recursors. -/
-theorem generate_inner_decl_count {cfg : limits.Config} {inp out : parse.Input} {checks checksOut : nbe.Store}
-    {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor} {names : Slice U32}
-    {decls : alloc.vec.Vec env.Decl} {recursive reflexive : Bool} {result : U32} {indexLevels : alloc.vec.Vec U32}
+/-- Declaration-count growth for any accepted `generate_inner` step sequence (at any legal
+`SaveDeclsStep`). -/
+theorem generate_inner_decl_count_of_steps {cfg : limits.Config}
+    {inp tempInp inp1 before2 before3 declared checked out : parse.Input}
+    {checks4 rulesChecks checksOut : nbe.Store}
+    {saved : env.SavedDecls} {evSaved restored truncated e7 : env.Environment}
+    {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor}
+    {formCtorNames ps recPs : alloc.vec.Vec U32} {decls without : alloc.vec.Vec env.Decl}
+    {recursive hasLargeElim : Bool} {result elim : U32} {np : Usize}
+    {savedWritten : Option Usize} {t2 t4 t7 t9 : term.Terms}
+    {indexLevels : alloc.vec.Vec U32}
     {rows : U32 → Option env.Decl}
-    (run : inductive.generate_inner inp cfg checks inds ctors names =
-      Result.ok (.Ok (decls, recursive, reflexive, result, indexLevels), out, checksOut))
+    (hsave : SaveDeclsStep inp.env saved evSaved)
+    (haxioms : inductive.declare_inductive_formers_as_axioms
+      { inp with t := t2, env := evSaved, transaction_failed := true } inds = Result.ok (.Ok (), tempInp))
+    (hrestore : env.Environment.restore_decls tempInp.env saved = Result.ok restored)
+    (htrunc : env.Environment.truncate_writes restored savedWritten = Result.ok truncated)
+    (hrefresh : parse.views.Input.refresh_context
+      { tempInp with t := t4, transaction_failed := inp.transaction_failed, env := truncated } false =
+      Result.ok inp1)
+    (formers : inductive.declare_checked_inductives inp1 inds ctors (alloc.vec.Vec.deref formCtorNames)
+      recursive result (alloc.vec.Vec.deref indexLevels) = Result.ok (.Ok (), before2))
+    (ctorsDecl : inductive.declare_constructors before2 ctors np = Result.ok (.Ok (), before3))
+    (huniv : (if hasLargeElim then do
+        let (freshName, nextEnv) ← inductive.fresh_universe before3.env (alloc.vec.Vec.deref ps)
+        let recParams ← alloc.vec.Vec.insert ps 0#usize freshName
+        let (elimLevel, nextTerms) ← term.Terms.level before3.t (.Param freshName)
+        Result.ok (nextTerms, nextEnv, recParams, elimLevel)
+      else Result.ok (before3.t, before3.env, ps, 0#u32)) = Result.ok (t7, e7, recPs, elim))
+    (hwithout : inductive.without_rules (alloc.vec.Vec.deref decls) = Result.ok without)
+    (declare : inductive.declare { before3 with t := t9, env := e7 } (alloc.vec.Vec.deref without) =
+      Result.ok (.Ok (), declared))
+    (rules : inductive.check_computation_rules declared cfg checks4 (alloc.vec.Vec.deref decls) =
+      Result.ok (.Ok (), checked, rulesChecks))
+    (install : inductive.install_rules checked rulesChecks (alloc.vec.Vec.deref decls) = Result.ok (out, checksOut))
     (table : EnvRows inp.env rows) :
     DeclCountGrowth inp.env out.env
       ((inds.val.zip indexLevels.val).length + ctors.val.length + decls.val.length) := by
-  obtain ⟨t, i, ps, levels, formerParams, local1, binders1, local2, binders2, formCtorNames, shapes, onlyProp,
-    k, recPs, elim, p1, ck1, end1, t2, checks1, before2, p2, ck2, end2, t4, checks2, before3, p3,
-    ck3, end3, t6, checks3, t7, e7, p4, ck4, end4, t9, checks4, depCtx, known, without, declared, checked,
-    rulesChecks, -, -, -, -, -, -, -, -, -, -, -, -, formers, -, -, -, -, -, -, -, ctorsDecl, huniv,
-    -, -, -, -, -, -, hwithout, declare, rules, install⟩ := generate_inner_calls run
+  -- temporary axiom formers restored to `inp.env`
+  obtain ⟨hlook, hcc, -, -, -, -, -, hflat, hlen, -, hlocal, -⟩ :=
+    restore_axiom_formers_step_state (inp0 := { inp with t := t2 }) hsave haxioms hrestore
+  have htr := (truncate_writes_eq htrunc).1
+  obtain ⟨hrefEnv, -⟩ := refresh_context_progress hrefresh
+  have hdecls1 : inp1.env.decls = restored.decls := by rw [hrefEnv, htr]
+  have hcc1 : inp1.env.checking_cache = none := by rw [hrefEnv, htr]; exact hcc
+  have count0 : DeclCountGrowth inp.env inp1.env 0 :=
+    DeclCountGrowth.of_decls_len (by rw [hdecls1]; exact hflat) (by rw [hdecls1]; exact hlen)
+      (by rw [hdecls1]; exact hlocal)
+  have table1 : EnvRows inp1.env rows := table.restore (by intro n; rw [hdecls1]; exact hlook n) hcc1
   -- formers
   unfold inductive.declare_checked_inductives at formers
   obtain ⟨_, _, formers⟩ := bind_eq_ok formers
@@ -248,7 +281,7 @@ theorem generate_inner_decl_count {cfg : limits.Config} {inp out : parse.Input} 
     simp only [Prod.mk.injEq] at h'
     obtain ⟨-, rfl⟩ := h'
     obtain ⟨count1, rows2, table2⟩ := declare_checked_inductives_loop_count inds ctors _ _ _ _ _ _ hs inp2 rfl rows
-      table
+      table1
     -- constructors
     unfold inductive.declare_constructors at ctorsDecl
     obtain ⟨citer, hciter, ctorsDecl⟩ := bind_eq_ok ctorsDecl
@@ -258,13 +291,13 @@ theorem generate_inner_decl_count {cfg : limits.Config} {inp out : parse.Input} 
     -- the recursor universe
     have kept7 : DeclsKept before3.env e7 := by
       split at huniv
-      · cases Result.ok_injective huniv
-        exact DeclsKept.refl _
       · obtain ⟨⟨n, nextEnv⟩, fresh, huniv⟩ := bind_eq_ok huniv
         obtain ⟨_, _, huniv⟩ := bind_eq_ok huniv
         obtain ⟨_, _, huniv⟩ := bind_eq_ok huniv
         cases Result.ok_injective huniv
         exact (fresh_universe_interns fresh).1
+      · cases Result.ok_injective huniv
+        exact DeclsKept.refl _
     have table7 : EnvRows e7 rows3 := table3.kept kept7
     -- the rule-free recursors
     have names' : without.val = decls.val.map clearRules := by
@@ -283,9 +316,9 @@ theorem generate_inner_decl_count {cfg : limits.Config} {inp out : parse.Input} 
     obtain ⟨iiter, hiiter, install⟩ := bind_eq_ok install
     unfold SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter at hiiter
     cases Result.ok_injective hiiter
-    obtain ⟨inp1, hloop, install⟩ := bind_eq_ok install
+    obtain ⟨inp1', hloop, install⟩ := bind_eq_ok install
     obtain ⟨_, _, install⟩ := bind_eq_ok install
-    have hout : out = inp1 := (Prod.mk.inj (Result.ok_injective install)).1.symm
+    have hout : out = inp1' := (Prod.mk.inj (Result.ok_injective install)).1.symm
     have present : ∀ d ∈ decls.val, ∃ x, (without.val.foldl
         (fun (r : U32 → Option env.Decl) (e : env.Decl) => Function.update r e.name (some e)) rows3) d.name =
         some x := by
@@ -293,14 +326,35 @@ theorem generate_inner_decl_count {cfg : limits.Config} {inp out : parse.Input} 
       have hmem : clearRules d ∈ without.val := by rw [names']; exact List.mem_map_of_mem hd
       obtain ⟨x, hx⟩ := foldl_update_member env.Decl.name id without.val rows3 _ hmem
       exact ⟨x, by rw [← clearRules_name d]; exact hx⟩
-    have count4 := install_rules_loop_count _ checked inp1 hloop _ (checkedEnv ▸ table8)
+    have count4 := install_rules_loop_count _ checked inp1' hloop _ (checkedEnv ▸ table8)
       (fun d hd => present d (by simpa only [sliceRest, List.drop_zero, vec_deref_val] using hd))
     rw [checkedEnv] at count4
     rw [hout]
-    have total := count1.trans (count2.trans ((DeclCountGrowth.of_decls kept7.1).trans (count3.trans count4)))
+    have total := count0.trans (count1.trans (count2.trans ((DeclCountGrowth.of_decls kept7.1).trans (count3.trans count4))))
     simp only [sliceRest, List.drop_zero, vec_deref_val, names', List.length_map, Nat.add_zero, Nat.zero_add] at total
     convert total using 1
     omega
+
+/-- An accepted `generate_inner` grows the declaration count by its formers (one per `(former, index level)` pair),
+its constructors and its generated recursors. -/
+theorem generate_inner_decl_count {cfg : limits.Config} {inp out : parse.Input} {checks checksOut : nbe.Store}
+    {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor} {names : Slice U32}
+    {decls : alloc.vec.Vec env.Decl} {recursive : Bool} {result : U32} {indexLevels : alloc.vec.Vec U32}
+    {rows : U32 → Option env.Decl}
+    (run : inductive.generate_inner inp cfg checks inds ctors names =
+      Result.ok (.Ok (decls, recursive, result, indexLevels), out, checksOut))
+    (table : EnvRows inp.env rows) :
+    DeclCountGrowth inp.env out.env
+      ((inds.val.zip indexLevels.val).length + ctors.val.length + decls.val.length) := by
+  obtain ⟨t, i, ps, levels, formerParams, local1, binders1, formCtorNames, shapes, recPs, elim,
+    p1, ck1, end1, t2, checks1, saved, evSaved, savedWritten, tempInp, p2, ck2, end2, t4, checks2,
+    restored, truncated, inp1, checks3, before2, before3, t7, e7, p3, ck3, end3, t9, checks4,
+    depCtx, known, without, declared, checked, rulesChecks,
+    -, -, -, -, -, -, -, -, -, -, -, -, -, hsave, -, haxioms, -, -, -, -, hrestore, htrunc, hrefresh, -,
+    formers, ctorsDecl, huniv, -, -, -, -, -, -, hwithout, declare, rules, install⟩ := generate_inner_calls run
+  exact generate_inner_decl_count_of_steps
+    (save_decls_step_of_eq hsave) haxioms hrestore htrunc hrefresh formers ctorsDecl huniv hwithout declare rules install
+    table
 
 
 /-- `Recursors::rule` (`inductive.rs:1926-1955`) records the constructor it was called with. -/
@@ -314,8 +368,8 @@ theorem recursors_rule_ctor {self : inductive.Recursors} {ck ck' : check.Checker
   rfl
 
 /-- `Recursors::rules`' loop gives each new rule a constructor of the remaining constructors. -/
-theorem recursors_rules_loop_ctors (self : inductive.Recursors) (b : Bool) (induct : U32) (first : Usize) :
-    ∀ iter ck rules out, inductive.Recursors.rules_loop self iter b ck induct first rules = Result.ok out →
+theorem recursors_rules_loop_ctors (self : inductive.Recursors) (b b1 : Bool) (induct : U32) (first : Usize) :
+    ∀ iter ck rules out, inductive.Recursors.rules_loop self iter b b1 ck induct first rules = Result.ok out →
       ∀ r ∈ out.1.val, r ∈ rules.val ∨ ∃ c ∈ sliceRest iter.fst, r.ctor = c.d.«name» := by
   partial_induct inductive.Recursors.rules_loop
   intro loop ih iter ck rules out h
@@ -362,7 +416,7 @@ theorem recursors_rules_ctors {self : inductive.Recursors} {ck ck' : check.Check
     SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter, bind_ok] at hiter
   cases Result.ok_injective hiter
   intro r hr
-  rcases recursors_rules_loop_ctors self _ induct first _ ck _ _ h r hr with old | ⟨c, hc, eq⟩
+  rcases recursors_rules_loop_ctors self _ _ induct first _ ck _ _ h r hr with old | ⟨c, hc, eq⟩
   · simp [alloc.vec.Vec.new] at old
   · rw [eq]
     exact List.mem_map_of_mem (by simpa [sliceRest] using hc)
@@ -373,9 +427,9 @@ def RecursorHeadsIn (inds : List U32) (ctors : List U32) (d : env.Decl) : Prop :
     ind ∈ inds ∧ ∀ r ∈ rules.val, r.ctor ∈ ctors
 
 theorem declarations_loop_heads (self : inductive.Recursors) (inds : Slice inductive.Ind)
-    (infos : Slice inductive.Info) (ctors : Slice inductive.Ctor) (ctor_args : Slice CtorArgsT) (b : Bool) :
+    (infos : Slice inductive.Info) (ctors : Slice inductive.Ctor) (ctor_args : Slice CtorArgsT) (b b1 : Bool) :
     ∀ iter ck generated minor_idx out,
-      inductive.Recursors.declarations_loop self inds infos ctors ctor_args iter b ck generated minor_idx =
+      inductive.Recursors.declarations_loop self inds infos ctors ctor_args iter b b1 ck generated minor_idx =
         Result.ok out →
       iter.iter.slice = inds →
       (∀ d ∈ generated.val, RecursorHeadsIn (inds.val.map (·.d.«name»)) (ctors.val.map (·.d.«name»)) d) →
@@ -396,9 +450,21 @@ theorem declarations_loop_heads (self : inductive.Recursors) (inds : Slice induc
     simp only [Aeneas.Std.uncurry_apply_pair] at h
     obtain ⟨_, -, h⟩ := bind_eq_ok h
     iterate 5 (obtain ⟨⟨_, _⟩, -, h⟩ := bind_eq_ok h; simp only [Aeneas.Std.uncurry_apply_pair] at h)
-    obtain ⟨⟨rules, _⟩, hrules, h⟩ := bind_eq_ok h
+    obtain ⟨⟨_, _, rules⟩, hbranch, h⟩ := bind_eq_ok h
     simp only [Aeneas.Std.uncurry_apply_pair] at h
-    iterate 4 obtain ⟨_, -, h⟩ := bind_eq_ok h
+    have hrules : ∀ r ∈ rules.val, r.ctor ∈ ctors.val.map (·.d.«name») := by
+      cases b1 with
+      | true =>
+        simp only [↓reduceIte] at hbranch
+        obtain ⟨⟨rs, _⟩, hr, hbranch⟩ := bind_eq_ok hbranch
+        obtain ⟨_, -, hbranch⟩ := bind_eq_ok hbranch
+        obtain ⟨-, -, rfl⟩ := Prod.mk.inj (Result.ok_injective hbranch)
+        exact recursors_rules_ctors hr
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte] at hbranch
+        obtain ⟨-, -, rfl⟩ := Prod.mk.inj (Result.ok_injective hbranch)
+        intro r hr; simp [alloc.vec.Vec.new] at hr
+    iterate 3 obtain ⟨_, -, h⟩ := bind_eq_ok h
     obtain ⟨gen1, hpush, h⟩ := bind_eq_ok h
     have hgen1 := Layered.Nbe.vec_push hpush
     refine ih _ _ _ _ _ h (by rw [hsl1, hsl]) fun d hd => ?_
@@ -410,13 +476,13 @@ theorem declarations_loop_heads (self : inductive.Recursors) (inds : Slice induc
       intro np ni nm nmin rules' k ind hk
       simp only [env.Kind.Recursor.injEq] at hk
       obtain ⟨-, -, -, -, rfl, -, rfl⟩ := hk
-      exact ⟨List.mem_map_of_mem hmem, recursors_rules_ctors hrules⟩
+      exact ⟨List.mem_map_of_mem hmem, hrules⟩
 
 /-- `recursor_declarations` names a block former and block constructors in each recursor it generates. -/
 theorem recursor_declarations_heads {ck ck' : check.Checker} {inds : Slice inductive.Ind}
     {ctors : Slice inductive.Ctor} {shapes : Slice (alloc.vec.Vec (Option (U32 × Usize)))}
-    {recnames recps levels : Slice U32} {k : Bool} {elim : U32} {decls : alloc.vec.Vec env.Decl}
-    (h : inductive.recursor_declarations ck inds ctors shapes recnames recps levels k elim = Result.ok (.Ok decls, ck')) :
+    {recnames recps levels : Slice U32} {k has_large_elim : Bool} {elim : U32} {decls : alloc.vec.Vec env.Decl}
+    (h : inductive.recursor_declarations ck inds ctors shapes recnames recps levels k has_large_elim elim = Result.ok (.Ok decls, ck')) :
     ∀ d ∈ decls.val, RecursorHeadsIn (inds.val.map (·.d.«name»)) (ctors.val.map (·.d.«name»)) d := by
   unfold inductive.recursor_declarations at h
   obtain ⟨⟨_, _⟩, -, h⟩ := bind_eq_ok h
@@ -453,6 +519,6 @@ theorem recursor_declarations_heads {ck ck' : check.Checker} {inds : Slice induc
   simp only [core.iter.traits.iterator.Iterator.enumerate.trait_default,
     core.iter.traits.iterator.Iterator.enumerate.default] at hiter
   cases Result.ok_injective hiter
-  exact declarations_loop_heads _ inds _ ctors _ _ _ _ _ _ _ hdecl rfl (by simp [alloc.vec.Vec.new])
+  exact declarations_loop_heads _ inds _ ctors _ _ _ _ _ _ _ _ hdecl rfl (by simp [alloc.vec.Vec.new])
 
 end Layered.Check

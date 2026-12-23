@@ -43,8 +43,8 @@ fn inductive(
             signature: signature(name, ty),
             indices,
             constructors,
-            unsafe_: false,
-        }],
+            unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
     }))
 }
 fn definition(input: &mut Input, name: Name, ty: Expr, value: Expr) {
@@ -175,8 +175,8 @@ fn listn_nested_error(parameterized: bool, existing_constructor: bool) {
                 fields: 1,
                 unsafe_: false,
             }],
-            unsafe_: false,
-        }],
+            unsafe_: false, is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}],
     })).unwrap_err();
     let KernelException::AppTypeMismatch {
         app,
@@ -234,7 +234,9 @@ fn listn_nested_error(parameterized: bool, existing_constructor: bool) {
     assert_eq!(provisional.iter().map(|d| d.name).collect::<Vec<_>>(), expected_names);
     assert_eq!(provisional[0].ty, familyt);
     assert!(provisional.iter().all(|d| d.params == universe_params));
-    assert_eq!(provisional.last().unwrap().ty, input.env.decls().get(&aux).unwrap().ty);
+    assert!(input.env.decls().get(&aux).is_none(), "temporary axiom formers must be restored on failure");
+    let expected_aux_ty = if parameterized { input.t.node(Node::Pi(ty, ty)) } else { ty };
+    assert_eq!(provisional.last().unwrap().ty, expected_aux_ty);
     // This signature lets Lean print `List E2 → Nat` using its exception environment.
     let Node::App(_, element) = input.t.unpack(domain) else { unreachable!() };
     let (element_head, _) = input.t.spine(element);
@@ -481,7 +483,7 @@ fn names_and_exit_classes_are_structured_without_changing_cli_text() {
 
 #[test]
 fn ndjson_exports_the_same_structured_expression_failures() {
-    let source = br#"{"meta":{"format":{"version":"3.1.0"}}}
+    let source = br#"{"meta":{"format":{"version":"3.2.0"}}}
 {"in":1,"str":{"pre":0,"str":"Bad"}}
 {"ie":0,"sort":0}
 {"ie":1,"app":{"fn":0,"arg":0}}
@@ -582,7 +584,7 @@ fn listn_invalid_occurrence_has_leans_constructor_and_argument_text_on_both_path
     assert_other(inductive(&mut input, name, former, 0, 1,
         vec![constructor(ctor, ctor_type, 1)]).unwrap_err(), expected);
 
-    let source = r#"{"meta":{"format":{"version":"3.1.0"}}}
+    let source = r#"{"meta":{"format":{"version":"3.2.0"}}}
 {"in":3,"str":{"pre":0,"str":"Aeneas"}}
 {"in":4,"str":{"pre":3,"str":"Data"}}
 {"in":5,"str":{"pre":4,"str":"ListN"}}
@@ -597,7 +599,7 @@ fn listn_invalid_occurrence_has_leans_constructor_and_argument_text_on_both_path
 {"ie":4,"app":{"fn":2,"arg":3}}
 {"ie":5,"app":{"fn":2,"arg":4}}
 {"ie":6,"forallE":{"name":0,"type":5,"body":4,"binderInfo":"default"}}
-{"inductive":{"types":[{"name":1,"levelParams":[],"type":1,"numParams":0,"numIndices":1,"all":[1],"ctors":[2],"numNested":0,"isRec":true,"isUnsafe":false,"isReflexive":false}],"ctors":[{"name":2,"levelParams":[],"type":6,"induct":1,"cidx":0,"numParams":0,"numFields":1,"isUnsafe":false}],"recs":[]}}
+{"inductive":{"types":[{"name":1,"levelParams":[],"type":1,"numParams":0,"numIndices":1,"all":[1],"ctors":[2],"numNested":0,"isRec":true,"isUnsafe":false,"isImpredicative":false,"isK":false,"hasProjections":false,"hasEta":false,"hasLargeElim":true}],"ctors":[{"name":2,"levelParams":[],"type":6,"induct":1,"cidx":0,"numParams":0,"numFields":1,"isUnsafe":false}],"recs":[]}}
 "#;
     let mut input = Input::new(NonZeroUsize::MIN);
     assert_other(input.read(source.as_bytes(), None).unwrap_err(), expected);
@@ -708,8 +710,8 @@ fn partial_definitions_reject_projections_of_unsafe_structures() {
     let ctor_ty = input.t.node(Node::Pi(prop, former));
     input.declare(Declaration::Inductive(InductiveBlock { params: 0, types: vec![Inductive {
         signature: signature(owner, ty), indices: 0, unsafe_: true,
-        constructors: vec![Constructor { unsafe_: true, ..constructor(mk, ctor_ty, 1) }],
-    }] })).unwrap();
+        constructors: vec![Constructor { unsafe_: true, ..constructor(mk, ctor_ty, 1) }], is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}] })).unwrap();
     input.flush().unwrap();
     let value = input.t.node(Node::Proj(owner, 0, prop));
     let error = input.declare(Declaration::Definition {

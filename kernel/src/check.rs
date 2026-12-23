@@ -12,7 +12,7 @@ pub(crate) type Result<T> = std::result::Result<T, crate::error::Error>;
 /// (a proposition for a theorem) and its value, if any, has that type. The
 /// term storage and the store are handed back with the verdict. Its spellings
 /// resolve in `context`, the one captured when it was declared: a panic for
-/// [`crate::synthetic::Context::LIVE`], which a check of a job never uses. A check that reaches a binary Nat
+/// [`crate::synthetic::Context::LIVE`], which a check of a job never uses. A check that reaches a native
 /// operation without a native verdict in `store` stops; the operation's verdict is recorded and the declaration
 /// checked again from the start.
 pub(crate) fn check_declaration(
@@ -355,6 +355,7 @@ impl<'a> Checker<'a> {
         }
     }
     /// Whether `e`'s type is `Prop`.
+    #[cfg(test)]
     pub(crate) fn is_prop(&mut self, e: Expr) -> Result<bool> {
         let en = &mut self.en;
         let ty = en.infer_term(false, e)?;
@@ -403,15 +404,15 @@ impl<'a> Checker<'a> {
     /// eliminates, or of a local without a value.
     fn is_whnf(&self, e: Expr) -> bool {
         match self.en.t.view_node(e) {
-            NodeView::Pi(..) | NodeView::Lam(..) | NodeView::Sort(_) | NodeView::Nat | NodeView::Str => true,
+            NodeView::Pi(..) | NodeView::Lam(..) | NodeView::Sort(_) | NodeView::Nat | NodeView::Str | NodeView::ByteArray => true,
             NodeView::App(..) | NodeView::Const(..) | NodeView::Free(_) => {
                 let (head, arity) = self.en.t.head_arity(e);
                 match self.en.t.view_node(head) {
                     NodeView::Const(n, _) if arity == 1 && self.en.is_nat_succ(n) => false,
                     NodeView::Const(n, _) => {
                         // An imported axiom form has no delta step. A fully applied native operation
-                        // can still compute when its operands reduce to numerals.
-                        if self.en.context.is_opaque_def(n) && !(arity == 2 && self.en.context.is_hidden_native(n)) {
+                        // can still compute when its operands reduce to literals.
+                        if self.en.context.is_opaque_def(n) && !self.en.context.is_hidden_native_call(self.en.env, n, arity) {
                             return true;
                         }
                         matches!(

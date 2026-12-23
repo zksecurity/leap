@@ -23,6 +23,7 @@ inductive PageRecordKind where
   | ArcBigUint
   | ArcStr
   | ArcString
+  | ArcVecU8
   | VecU32
   | VecU64
   | OptionArcStr
@@ -45,6 +46,7 @@ abbrev PageRecordKind.Elem : PageRecordKind → Type
   | .ArcBigUint => (alloc.sync.Arc num_bigint.biguint.BigUint)
   | .ArcStr => (alloc.sync.Arc Str)
   | .ArcString => (alloc.sync.Arc String)
+  | .ArcVecU8 => (alloc.sync.Arc (alloc.vec.Vec Std.U8))
   | .VecU32 => (alloc.vec.Vec Std.U32)
   | .VecU64 => (alloc.vec.Vec Std.U64)
   | .OptionArcStr => (Option (alloc.sync.Arc Str))
@@ -67,6 +69,7 @@ def PageRecordKind.pageLen : PageRecordKind → Nat
   | .ArcBigUint => alloc.sync.ArcBigUint.Insts.Leap_kernelStoragePageRecord.PAGE.val
   | .ArcStr => alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord.PAGE.val
   | .ArcString => alloc.sync.ArcString.Insts.Leap_kernelStoragePageRecord.PAGE.val
+  | .ArcVecU8 => alloc.sync.ArcVecU8.Insts.Leap_kernelStoragePageRecord.PAGE.val
   | .VecU32 => alloc.vec.VecU32.Insts.Leap_kernelStoragePageRecord.PAGE.val
   | .VecU64 => alloc.vec.VecU64.Insts.Leap_kernelStoragePageRecord.PAGE.val
   | .OptionArcStr => core.option.OptionArcStr.Insts.Leap_kernelStoragePageRecord.PAGE.val
@@ -89,6 +92,7 @@ def PageRecordKind.record : (k : PageRecordKind) → storage.PageRecord k.Elem
   | .ArcBigUint => alloc.sync.ArcBigUint.Insts.Leap_kernelStoragePageRecord
   | .ArcStr => alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord
   | .ArcString => alloc.sync.ArcString.Insts.Leap_kernelStoragePageRecord
+  | .ArcVecU8 => alloc.sync.ArcVecU8.Insts.Leap_kernelStoragePageRecord
   | .VecU32 => alloc.vec.VecU32.Insts.Leap_kernelStoragePageRecord
   | .VecU64 => alloc.vec.VecU64.Insts.Leap_kernelStoragePageRecord
   | .OptionArcStr => core.option.OptionArcStr.Insts.Leap_kernelStoragePageRecord

@@ -683,7 +683,7 @@ def TermHintsOK (P : PagesPred) (x : scope_backend.TermHints) : Prop :=
 def StorageOK (P : PagesPred) (x : scope_backend.Storage) : Prop :=
   ArenaOK P x.packed ∧ ArenaOK P x.extra ∧ ArenaOK P x.level_args ∧
   ArenaOK P x.wide_masks ∧ ArenaOK P x.nats ∧ ArenaOK P x.strs ∧
-  ArenaOK P x.free_bounds ∧ TermHintsOK P x.hints
+  ArenaOK P x.byte_arrays ∧ ArenaOK P x.free_bounds ∧ TermHintsOK P x.hints
 
 def StorageViewOK (P : PagesPred) (x : scope_backend.StorageView) : Prop :=
   StorageOK P x.storage
@@ -691,7 +691,7 @@ def StorageViewOK (P : PagesPred) (x : scope_backend.StorageView) : Prop :=
 def FrozenStorageOK (P : PagesPred) (x : scope_backend.FrozenStorage) : Prop :=
   BaseOK P x.packed ∧ BaseOK P x.extra ∧ BaseOK P x.level_args ∧
   BaseOK P x.wide_masks ∧ BaseOK P x.nats ∧ BaseOK P x.strs ∧
-  BaseOK P x.free_bounds
+  BaseOK P x.byte_arrays ∧ BaseOK P x.free_bounds
 
 def TermsOK (P : PagesPred) (x : term.Terms) : Prop :=
   StorageOK P x.scope ∧ UniversesOK P x.u
@@ -837,13 +837,14 @@ theorem StorageOK.mono {P Q : PagesPred} (h : PagesPred.Le P Q) {x : scope_backe
     (hx : StorageOK P x) : StorageOK Q x :=
   ⟨ArenaOK.mono h hx.1, ArenaOK.mono h hx.2.1, ArenaOK.mono h hx.2.2.1,
    ArenaOK.mono h hx.2.2.2.1, ArenaOK.mono h hx.2.2.2.2.1, ArenaOK.mono h hx.2.2.2.2.2.1,
-   ArenaOK.mono h hx.2.2.2.2.2.2.1, TermHintsOK.mono h hx.2.2.2.2.2.2.2⟩
+   ArenaOK.mono h hx.2.2.2.2.2.2.1, ArenaOK.mono h hx.2.2.2.2.2.2.2.1,
+   TermHintsOK.mono h hx.2.2.2.2.2.2.2.2⟩
 
 theorem FrozenStorageOK.mono {P Q : PagesPred} (h : PagesPred.Le P Q)
     {x : scope_backend.FrozenStorage} (hx : FrozenStorageOK P x) : FrozenStorageOK Q x :=
   ⟨BaseOK.mono h hx.1, BaseOK.mono h hx.2.1, BaseOK.mono h hx.2.2.1,
    BaseOK.mono h hx.2.2.2.1, BaseOK.mono h hx.2.2.2.2.1, BaseOK.mono h hx.2.2.2.2.2.1,
-   BaseOK.mono h hx.2.2.2.2.2.2⟩
+   BaseOK.mono h hx.2.2.2.2.2.2.1, BaseOK.mono h hx.2.2.2.2.2.2.2⟩
 
 theorem TermsOK.mono {P Q : PagesPred} (h : PagesPred.Le P Q) {x : term.Terms}
     (hx : TermsOK P x) : TermsOK Q x :=

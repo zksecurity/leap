@@ -7,14 +7,15 @@ public import LeapRefinement.Host.Twin.Reads.L001_1
 public import LeapRefinement.Host.Twin.Reads.L002_2
 public import LeapRefinement.Host.Twin.Reads.L003_3
 public import LeapRefinement.Host.Twin.Reads.L004_6
-public import LeapRefinement.Host.Twin.Reads.L006_5
+public import LeapRefinement.Host.Twin.Reads.L005_3
+public import LeapRefinement.Host.Twin.Reads.L006_6
 public import LeapRefinement.Host.Twin.Reads.L007_3
 public import LeapRefinement.Host.Twin.Reads.L012_0
 public import LeapRefinement.Host.Twin.Reads.L014_0
 public import LeapRefinement.Host.Twin.Reads.L015_0
 public import LeapRefinement.Host.Twin.Reads.L016_1
-public import LeapRefinement.Host.Twin.Reads.L016_2
 public import LeapRefinement.Host.Twin.Reads.L017_1
+public import LeapRefinement.Host.Twin.Reads.L018_2
 public import LeapRefinement.Host.Twin.Reads.L019_0
 public import LeapRefinement.Host.Twin.Reads.L019_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -22,8 +23,10 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.native.Verifier.step_lam
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.native.Verifier.step_ty
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.nbe.diagnostic.exception_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.nbe.Engine.check_value
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.nbe.diagnostic.build_diagnostic
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.parse.Input.mutual_definitions_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.parse.Input.settle_batch.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.parse.validate_signature

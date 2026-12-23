@@ -387,15 +387,17 @@ def PayloadKindWritten (before after : Encoder) (kind : env.Kind) (wire : KindRe
     ∃ ref, before.term value = Result.ok (.Ok ref, after) ∧
       ∃ hintRec, PayloadHintRead hintRec hints ∧ wire = .definition (wireRow ref) hintRec
   | .Opaque => after = before ∧ wire = .opaque
-  | .Inductive params indices ctors recursive reflexive nested all result index =>
+  | .Inductive params indices ctors recursive nested all result index
+      isImp isK hasProj hasEta hasLarge =>
     ∃ (w₁ w₂ w₃ w₄ : Writer) (e₁ e₂ e₃ : Encoder)
         (ctorRefs allRefs : List WireOperand) (resultRef indexRef : WireOperand),
       PayloadNameWrites true w₁ before ctors.val ctorRefs w₂ e₁ ∧
       PayloadNameWrites true w₃ e₁ all.val allRefs w₄ e₂ ∧
       e₂.level result = Result.ok (.Ok resultRef, e₃) ∧
       e₃.level index = Result.ok (.Ok indexRef, after) ∧
-      wire = .inductive params.val indices.val (ctorRefs.map wireRow) recursive reflexive
+      wire = .inductive params.val indices.val (ctorRefs.map wireRow) recursive
         nested.val (allRefs.map wireRow) (wireRow resultRef) (wireRow indexRef)
+        isImp isK hasProj hasEta hasLarge
   | .Constructor owner params fields =>
     ∃ ownerRef, before.declaration owner = Result.ok (.Ok ownerRef, after) ∧
       wire = .ctor (wireRow ownerRef) params.val fields.val
@@ -420,12 +422,13 @@ def PayloadIdentityWritten (before after : Encoder) (id : Option (alloc.sync.Arc
     | .Body _ true => False
     | .Theorem fingerprint =>
       after = before ∧ wire = .theoremFingerprint fingerprint.val
-    | .Inductive params indices ctors all nested recursive reflexive unsafeFlag =>
+    | .Inductive params indices ctors all nested recursive unsafeFlag
+        isImp isK hasProj hasEta hasLarge =>
       ∃ (w₁ w₂ w₃ w₄ : Writer) (e₁ : Encoder) (ctorRefs allRefs : List WireOperand),
         PayloadNameWrites true w₁ before ctors.val ctorRefs w₂ e₁ ∧
         PayloadNameWrites true w₃ e₁ all.val allRefs w₄ after ∧
         wire = .former params.val indices.val (ctorRefs.map wireRow) (allRefs.map wireRow)
-          nested.val recursive reflexive unsafeFlag
+          nested.val recursive unsafeFlag isImp isK hasProj hasEta hasLarge
     | .Constructor owner params fields unsafeFlag =>
       ∃ ownerRef, before.declaration owner = Result.ok (.Ok ownerRef, after) ∧
         wire = .ctor (wireRow ownerRef) params.val fields.val unsafeFlag
@@ -502,8 +505,8 @@ private noncomputable def writePayloadKind (namesEncoder typed : Encoder) (start
     do
     let writer5 ← parse.artifact.wire.Writer.byte start 2#u8
     Result.ok (Sum.inl (typed, writer5))
-  | env.Kind.Inductive params indices ctors recursive reflexive nested
-    all result index =>
+  | env.Kind.Inductive params indices ctors recursive nested
+    all result index is_impredicative is_k has_projections has_eta has_large_elim =>
     do
     let writer5 ← parse.artifact.wire.Writer.byte start 3#u8
     let (r2, writer6) ← parse.artifact.wire.Writer.count writer5 params
@@ -519,40 +522,48 @@ private noncomputable def writePayloadKind (namesEncoder typed : Encoder) (start
         match r4 with
         | core.result.Result.Ok _ =>
           let writer9 ← parse.artifact.wire.Writer.flag writer8 recursive
-          let writer10 ←
-            parse.artifact.wire.Writer.flag writer9 reflexive
-          let (r5, writer11) ←
-            parse.artifact.wire.Writer.count writer10 nested
+          let (r5, writer10) ←
+            parse.artifact.wire.Writer.count writer9 nested
           match r5 with
           | core.result.Result.Ok _ =>
             let s3 := alloc.vec.Vec.deref all
-            let (r6, writer12, encoder4) ←
-              parse.artifact.decls.write_names writer11 s3 encoder3 true
+            let (r6, writer11, encoder4) ←
+              parse.artifact.decls.write_names writer10 s3 encoder3 true
             match r6 with
             | core.result.Result.Ok _ =>
               let (r7, encoder5) ←
                 parse.artifact.arena.Encoder.level encoder4 result
               match r7 with
               | core.result.Result.Ok val1 =>
-                let writer13 ←
-                  parse.artifact.wire.Writer.row writer12 val1
+                let writer12 ←
+                  parse.artifact.wire.Writer.row writer11 val1
                 let (r8, encoder6) ←
                   parse.artifact.arena.Encoder.level encoder5 index
                 match r8 with
                 | core.result.Result.Ok val2 =>
+                  let writer13 ←
+                    parse.artifact.wire.Writer.row writer12 val2
                   let writer14 ←
-                    parse.artifact.wire.Writer.row writer13 val2
-                  Result.ok (Sum.inl (encoder6, writer14))
+                    parse.artifact.wire.Writer.flag writer13 is_impredicative
+                  let writer15 ←
+                    parse.artifact.wire.Writer.flag writer14 is_k
+                  let writer16 ←
+                    parse.artifact.wire.Writer.flag writer15 has_projections
+                  let writer17 ←
+                    parse.artifact.wire.Writer.flag writer16 has_eta
+                  let writer18 ←
+                    parse.artifact.wire.Writer.flag writer17 has_large_elim
+                  Result.ok (Sum.inl (encoder6, writer18))
                 | core.result.Result.Err e =>
                   Result.ok (Sum.inr (core.result.Result.Err e, encoder6,
-                    writer13))
+                    writer12))
               | core.result.Result.Err e =>
                 Result.ok (Sum.inr (core.result.Result.Err e, encoder5,
-                  writer12))
+                  writer11))
             | core.result.Result.Err _ =>
-              Result.ok (Sum.inr (r6, encoder4, writer12))
+              Result.ok (Sum.inr (r6, encoder4, writer11))
           | core.result.Result.Err _ =>
-            Result.ok (Sum.inr (r5, encoder3, writer11))
+            Result.ok (Sum.inr (r5, encoder3, writer10))
         | core.result.Result.Err _ =>
           Result.ok (Sum.inr (r4, encoder3, writer8))
       | core.result.Result.Err _ => Result.ok (Sum.inr (r3, typed, writer7))
@@ -665,19 +676,24 @@ private theorem write_payload_kind_no_early_success
   case Opaque =>
     write_payload_step kindAt as tagAt
     cases Result.ok_injective kindAt
-  case Inductive params indices ctors recursive reflexive nested all result index =>
+  case Inductive params indices ctors recursive nested all result index
+      isImpred isK hasProj hasEta hasLarge =>
     write_payload_step kindAt as tagAt
     write_payload_count kindAt as paramsAt
     write_payload_count kindAt as indicesAt
     write_payload_vector kindAt as ctorsAt
     write_payload_step kindAt as recursiveAt
-    write_payload_step kindAt as reflexiveAt
     write_payload_count kindAt as nestedAt
     write_payload_vector kindAt as allAt
     write_payload_operand kindAt as resultRef, resultValue
     write_payload_step kindAt as resultAt
     write_payload_operand kindAt as indexRef, indexValue
     write_payload_step kindAt as indexAt
+    write_payload_step kindAt as isImpredAt
+    write_payload_step kindAt as isKAt
+    write_payload_step kindAt as hasProjAt
+    write_payload_step kindAt as hasEtaAt
+    write_payload_step kindAt as hasLargeAt
     cases Result.ok_injective kindAt
   case Constructor owner params fields =>
     write_payload_step kindAt as tagAt
@@ -773,24 +789,30 @@ private theorem write_payload_kind_decoded
     unfold readKind
     apply FieldOutput.bind (byte_output tagAt)
     exact FieldOutput.pure _
-  case Inductive params indices ctors recursive reflexive nested all result index =>
+  case Inductive params indices ctors recursive nested all result index
+      isImp isK hasProj hasEta hasLarge =>
     write_payload_step kindAt as tagAt
     write_payload_count kindAt as paramsAt
     write_payload_count kindAt as indicesAt
     write_payload_vector kindAt as ctorsAt
     write_payload_step kindAt as recursiveAt
-    write_payload_step kindAt as reflexiveAt
     write_payload_count kindAt as nestedAt
     write_payload_vector kindAt as allAt
     write_payload_operand kindAt as resultRef, resultValue
     write_payload_step kindAt as resultAt
     write_payload_operand kindAt as indexRef, indexValue
     write_payload_step kindAt as indexAt
+    write_payload_step kindAt as isImpAt
+    write_payload_step kindAt as isKAt
+    write_payload_step kindAt as hasProjAt
+    write_payload_step kindAt as hasEtaAt
+    write_payload_step kindAt as hasLargeAt
     cases Result.ok_injective kindAt
     obtain ⟨_, ctors, ctorWrites, ctorWire⟩ := name_output ctorsAt
     obtain ⟨_, all, allWrites, allWire⟩ := name_output allAt
-    refine ⟨.inductive params.val indices.val (ctors.map wireRow) recursive reflexive nested.val
-      (all.map wireRow) (wireRow resultRef) (wireRow indexRef), ?_,
+    refine ⟨.inductive params.val indices.val (ctors.map wireRow) recursive nested.val
+      (all.map wireRow) (wireRow resultRef) (wireRow indexRef)
+      isImp isK hasProj hasEta hasLarge, ?_,
       (write_names_growth ctorsAt).trans ((write_names_growth allAt).trans
         ((SectionGrowth.level resultValue).trans (SectionGrowth.level indexValue))),
       _, _, _, _, _, _, _, ctors, all, resultRef, indexRef,
@@ -803,11 +825,15 @@ private theorem write_payload_kind_decoded
     apply FieldOutput.bind (count_output indicesAt)
     apply FieldOutput.bind ctorWire
     apply FieldOutput.bind (flag_output recursiveAt)
-    apply FieldOutput.bind (flag_output reflexiveAt)
     apply FieldOutput.bind (count_output nestedAt)
     apply FieldOutput.bind allWire
     apply FieldOutput.bind (row_output resultAt)
     apply FieldOutput.bind (row_output indexAt)
+    apply FieldOutput.bind (flag_output isImpAt)
+    apply FieldOutput.bind (flag_output isKAt)
+    apply FieldOutput.bind (flag_output hasProjAt)
+    apply FieldOutput.bind (flag_output hasEtaAt)
+    apply FieldOutput.bind (flag_output hasLargeAt)
     exact FieldOutput.pure _
   case Constructor owner params fields =>
     write_payload_step kindAt as tagAt
@@ -967,7 +993,8 @@ theorem write_declaration_payload_decoded {encoder final : Encoder} {writer outp
           apply FieldOutput.bind raw
           rw [fpVal]
           exact FieldOutput.pure _
-        | Inductive params indices ctors all nested recursive reflexive unsafeFlag =>
+        | Inductive params indices ctors all nested recursive unsafeFlag
+            isImp isK hasProj hasEta hasLarge =>
           rw [hDeref] at call
           open_name_write call
           write_payload_step call as tagAt
@@ -977,13 +1004,17 @@ theorem write_declaration_payload_decoded {encoder final : Encoder} {writer outp
           write_payload_vector call as allAt
           write_payload_count call as nestedAt
           write_payload_step call as recursiveAt
-          write_payload_step call as reflexiveAt
           write_payload_step call as unsafeFlagAt
+          write_payload_step call as isImpAt
+          write_payload_step call as isKAt
+          write_payload_step call as hasProjAt
+          write_payload_step call as hasEtaAt
+          write_payload_step call as hasLargeAt
           cases Result.ok_injective call
           obtain ⟨_, ctorRefs, ctorWrites, ctorWire⟩ := name_output ctorsAt
           obtain ⟨_, allRefs, allWrites, allWire⟩ := name_output allAt
           refine ⟨.former params.val indices.val (ctorRefs.map wireRow) (allRefs.map wireRow)
-            nested.val recursive reflexive unsafeFlag, ?_,
+            nested.val recursive unsafeFlag isImp isK hasProj hasEta hasLarge, ?_,
             (write_names_growth ctorsAt).trans (write_names_growth allAt),
             by
               simp only [PayloadIdentityWritten, hDeref]
@@ -998,8 +1029,12 @@ theorem write_declaration_payload_decoded {encoder final : Encoder} {writer outp
           apply FieldOutput.bind allWire
           apply FieldOutput.bind (count_output nestedAt)
           apply FieldOutput.bind (flag_output recursiveAt)
-          apply FieldOutput.bind (flag_output reflexiveAt)
           apply FieldOutput.bind (flag_output unsafeFlagAt)
+          apply FieldOutput.bind (flag_output isImpAt)
+          apply FieldOutput.bind (flag_output isKAt)
+          apply FieldOutput.bind (flag_output hasProjAt)
+          apply FieldOutput.bind (flag_output hasEtaAt)
+          apply FieldOutput.bind (flag_output hasLargeAt)
           exact FieldOutput.pure _
         | Constructor owner params fields unsafeFlag =>
           rw [hDeref] at call

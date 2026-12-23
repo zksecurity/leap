@@ -248,7 +248,7 @@ theorem WFSpec.recr {ℓ n k pos s : Nat} {ι : IndSig} {fI : FInductive} {ls : 
     hls hps hms hmins his hη h0 rfl hls' hl hps' hms' hmins' his' hmaj⟩
 
 theorem WFSpec.quot {ℓ n k pos eqPos : Nat} {l : FLevel} {α r : FExpr}
-    (hfe : F[pos]? = some (.quot eqPos)) :
+    {qr : QuotRule} (hfe : F[pos]? = some (.quot eqPos qr)) :
     LevelWF ℓ l →
     WFSpec F ℓ n k α →
     WFSpec F ℓ n k r →
@@ -260,7 +260,7 @@ theorem WFSpec.quot {ℓ n k pos eqPos : Nat} {l : FLevel} {α r : FExpr}
   exact ⟨_, .quot (η := η) hη hl hα hr⟩
 
 theorem WFSpec.quotMk {ℓ n k pos eqPos : Nat} {l : FLevel} {α r a : FExpr}
-    (hfe : F[pos]? = some (.quot eqPos)) :
+    {qr : QuotRule} (hfe : F[pos]? = some (.quot eqPos qr)) :
     LevelWF ℓ l →
     WFSpec F ℓ n k α →
     WFSpec F ℓ n k r →
@@ -274,7 +274,7 @@ theorem WFSpec.quotMk {ℓ n k pos eqPos : Nat} {l : FLevel} {α r a : FExpr}
   exact ⟨_, .quotMk (η := η) hη hl hα hr ha⟩
 
 theorem WFSpec.quotLift {ℓ n k pos eqPos : Nat} {l₁ l₂ : FLevel} {α r β f h a : FExpr}
-    (hfe : F[pos]? = some (.quot eqPos)) :
+    {qr : QuotRule} (hfe : F[pos]? = some (.quot eqPos qr)) :
     LevelWF ℓ l₁ →
     LevelWF ℓ l₂ →
     WFSpec F ℓ n k α →
@@ -295,7 +295,7 @@ theorem WFSpec.quotLift {ℓ n k pos eqPos : Nat} {l₁ l₂ : FLevel} {α r β 
   exact ⟨_, .quotLift (η := η) hη hl₁ hl₂ hα hr hβ hf hh ha⟩
 
 theorem WFSpec.quotInd {ℓ n k pos eqPos : Nat} {l : FLevel} {α r β f a : FExpr}
-    (hfe : F[pos]? = some (.quot eqPos)) :
+    {qr : QuotRule} (hfe : F[pos]? = some (.quot eqPos qr)) :
     LevelWF ℓ l →
     WFSpec F ℓ n k α →
     WFSpec F ℓ n k r →
@@ -536,7 +536,7 @@ partial def FExpr.wfCore (ℓ n k : Nat) : (fe : FExpr) → WFM F ℓ (PLift (WF
     | _ => throw .internal
   | .quot pos l α r =>
     match hfe : F[pos]? with
-    | some (.quot _) => do
+    | some (.quot _ _) => do
       let ⟨_, hl⟩ ← checkLevel ℓ l
       let ⟨hα⟩ ← wfM ℓ n k α
       let ⟨hr⟩ ← wfM ℓ n k r
@@ -544,7 +544,7 @@ partial def FExpr.wfCore (ℓ n k : Nat) : (fe : FExpr) → WFM F ℓ (PLift (WF
     | _ => throw .internal
   | .quotMk pos l α r a =>
     match hfe : F[pos]? with
-    | some (.quot _) => do
+    | some (.quot _ _) => do
       let ⟨_, hl⟩ ← checkLevel ℓ l
       let ⟨hα⟩ ← wfM ℓ n k α
       let ⟨hr⟩ ← wfM ℓ n k r
@@ -553,7 +553,7 @@ partial def FExpr.wfCore (ℓ n k : Nat) : (fe : FExpr) → WFM F ℓ (PLift (WF
     | _ => throw .internal
   | .quotLift pos l₁ l₂ α r β f h a =>
     match hfe : F[pos]? with
-    | some (.quot _) => do
+    | some (.quot _ _) => do
       let ⟨_, hl₁⟩ ← checkLevel ℓ l₁
       let ⟨_, hl₂⟩ ← checkLevel ℓ l₂
       let ⟨hα⟩ ← wfM ℓ n k α
@@ -566,7 +566,7 @@ partial def FExpr.wfCore (ℓ n k : Nat) : (fe : FExpr) → WFM F ℓ (PLift (WF
     | _ => throw .internal
   | .quotInd pos l α r β f a =>
     match hfe : F[pos]? with
-    | some (.quot _) => do
+    | some (.quot _ _) => do
       let ⟨_, hl⟩ ← checkLevel ℓ l
       let ⟨hα⟩ ← wfM ℓ n k α
       let ⟨hr⟩ ← wfM ℓ n k r

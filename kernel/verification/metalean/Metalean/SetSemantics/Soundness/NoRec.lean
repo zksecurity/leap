@@ -378,7 +378,7 @@ private theorem quotientRules_of_snoc {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : In
     (I : Inductive ζ₀ ι) (m : Env.Model.{u} E₀)
     {ε : Atom (ζ₀.snoc (.inductive ι)) 0 → ZFSet.{u}}
     (hatoms : AtomsMap (.step .refl) m.atoms ε)
-    (η : Head (ζ₀.snoc (.inductive ι)) .quot) :
+    {qr : QuotRule} (η : Head (ζ₀.snoc (.inductive ι)) (.quot qr)) :
     Quot.SemRules ε ![] η ((E₀.snoc (.inductive I)).get η).eqHead := by
   cases η with
   | there η₀ =>
@@ -456,18 +456,18 @@ theorem soundness_noRec {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig} {I : Ind
   | @etaStruct _ _ _ _ _ _ ls _ _ _ hstruct _ _ _ hK ihps ihmaj _ =>
     exact (inductiveRules_of_noRec m hatoms (by decide) hK ls).etaStruct hstruct
       (fun p => ihps p γ hρ) (ihmaj γ hρ)
-  | @quotDF _ _ η _ _ _ _ _ _ _ _ ihα ihr =>
+  | @quotDF _ _ _ η _ _ _ _ _ _ _ _ ihα ihr =>
     exact (quotientRules_of_snoc I m hatoms η).quot (ihα γ hρ) (ihr γ hρ)
-  | @quotMkDF _ _ η _ _ _ _ _ _ _ _ _ _ _ ihα ihr iha =>
+  | @quotMkDF _ _ _ η _ _ _ _ _ _ _ _ _ _ _ ihα ihr iha =>
     exact (quotientRules_of_snoc I m hatoms η).quotMk (ihα γ hρ) (ihr γ hρ) (iha γ hρ)
   | quotLiftDF _ _ _ _ _ _ _ ihα ihr ihβ ihf ihh iha =>
-    exact (quotientRules_of_snoc I m hatoms ‹Head _ .quot›).quotLift
+    exact (quotientRules_of_snoc I m hatoms ‹Head _ (.quot _)›).quotLift
       (ihα γ hρ) (ihr γ hρ) (ihβ γ hρ) (ihf γ hρ) (ihh γ hρ) (iha γ hρ)
   | quotIndDF _ _ _ _ _ _ _ ihα ihr ihβ ihf iha _ =>
-    exact (quotientRules_of_snoc I m hatoms ‹Head _ .quot›).quotInd
+    exact (quotientRules_of_snoc I m hatoms ‹Head _ (.quot _)›).quotInd
       (ihα γ hρ) (ihr γ hρ) (ihβ γ hρ) (ihf γ hρ) (iha γ hρ)
   | quotIota _ _ _ _ _ _ _ _ _ ihα ihr ihβ ihf ihh iha ihlhs ihrhs =>
-    exact (quotientRules_of_snoc I m hatoms ‹Head _ .quot›).quotIota
+    exact (quotientRules_of_snoc I m hatoms ‹Head _ (.quot _)›).quotIota
       (ihα γ hρ) (ihr γ hρ) (ihβ γ hρ) (ihf γ hρ) (ihh γ hρ) (iha γ hρ)
       (ihlhs γ hρ) (ihrhs γ hρ)
   | @delta _ _ _ η ls _ _ _ hK _ _ =>

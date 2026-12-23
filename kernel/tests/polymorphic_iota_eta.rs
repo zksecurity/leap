@@ -38,6 +38,11 @@ fn recursor_at_variable(instance: fn(&mut Input, u32, u32) -> u32) -> Result<(),
                 unsafe_: false,
             }],
             unsafe_: false,
+            is_impredicative: false,
+            is_k: false,
+            has_projections: true,
+            has_eta: true,
+            has_large_elim: true,
         }],
     }))?;
     let carrier = input.str_name(0, "T");
@@ -82,15 +87,11 @@ fn recursor_at_variable(instance: fn(&mut Input, u32, u32) -> u32) -> Result<(),
     input.flush()
 }
 
-/// `Poly.{u}` can be a proposition, so its variable is not η-expanded, as in con-leche, and
-/// the recursor stays stuck. Stock Lean expands it and accepts the definition.
+/// In Lean 4.38, `Poly.{u}` has `has_eta = true`, so its variable major η-expands
+/// uniformly even at universe parameter `u` (matching stock Lean 4.38).
 #[test]
-fn recursor_at_a_variable_major_needs_a_never_zero_instance() {
-    let error = recursor_at_variable(|_, parameter, _| parameter).unwrap_err();
-    assert!(
-        matches!(error.exception(), leap_kernel::error::KernelException::DeclTypeMismatch { .. }),
-        "{error}"
-    );
+fn recursor_at_a_variable_major_reduces_at_polymorphic_level_under_has_eta() {
+    recursor_at_variable(|_, parameter, _| parameter).unwrap();
 }
 
 /// `Poly.{1}` is data, so its variable is η-expanded and the recursor reduces.

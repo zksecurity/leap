@@ -2,6 +2,7 @@ use super::*;
 
 struct DependencyWalk<'a> {
     terms: &'a Terms,
+    byte_array_names: [Option<Name>; 12],
     string_names: [Option<Name>; 3],
     character_names: [Option<Name>; 2],
     seen: FxHashSet<Expr>,
@@ -99,7 +100,9 @@ impl DependencyWalk<'_> {
                     self.terms_todo.push(b);
                     self.terms_todo.push(c);
                 }
+                NodeView::ByteArray => append_known_names(&mut self.names, &self.byte_array_names),
                 NodeView::Str => {
+                    append_known_names(&mut self.names, &self.byte_array_names);
                     append_known_names(&mut self.names, &self.string_names);
                     if !self.terms.str_literal(e).is_empty() {
                         append_known_names(&mut self.names, &self.character_names);
@@ -140,7 +143,11 @@ impl DependencyWalk<'_> {
                     self.terms_todo.push(b);
                     self.terms_todo.push(c);
                 }
+                NodeView::ByteArray => {
+                    record_known_names(&mut self.names, seen_names, needed, missing, &self.byte_array_names);
+                }
                 NodeView::Str => {
+                    record_known_names(&mut self.names, seen_names, needed, missing, &self.byte_array_names);
                     record_known_names(&mut self.names, seen_names, needed, missing, &self.string_names);
                     if *missing != 0 && !self.terms.str_literal(e).is_empty() {
                         record_known_names(&mut self.names, seen_names, needed, missing, &self.character_names);
@@ -220,7 +227,7 @@ impl DependencyWalk<'_> {
 pub(super) fn check(input: &Input, known: crate::nbe::Known, inds: &[Ind], ctors: &[Ctor], recursors: &[Decl]) -> Result<()> {
     let (native_names, string_names, character_names) = crate::nbe::recursor_dependency_names(known);
     let mut walk = DependencyWalk {
-        terms: &input.t, string_names, character_names,
+        terms: &input.t, byte_array_names: known.byte_array_names(), string_names, character_names,
         seen: FxHashSet::default(), terms_todo: Vec::new(), names: Vec::new(),
     };
     let mut i = 0;

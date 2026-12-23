@@ -37,6 +37,7 @@ import Layered.Check.InductiveBridge
 import Layered.Check.InductiveClosed
 import Layered.Check.InductiveObligations
 import Layered.Check.InductiveEndToEnd
+import Layered.Check.Admission
 import Layered.Check.InductiveSoundness
 import Layered.Check.InstallUninterpreted
 import Layered.Check.InternName
@@ -122,9 +123,7 @@ import Layered.Check.LitOcc
 import Layered.Check.StageKnown
 import Layered.Check.ValidateShape
 import Layered.Check.LitCerts
-import Layered.Check.StageGate
 import Layered.Check.StageLit
-import Layered.Check.StageNat
 import Layered.Check.StageTransport
 import Layered.Check.InductiveFront
 import Layered.Check.PagesUnpacked

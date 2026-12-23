@@ -8,6 +8,10 @@ public import LeapRefinement.Host.Twin.Same.L000_0
 public import LeapRefinement.Host.Twin.Same.L000_5
 public import LeapRefinement.Host.Twin.Same.L003_0
 public import LeapRefinement.Host.Twin.Same.L003_4
+public import LeapRefinement.Host.Twin.Same.L003_6
+public import LeapRefinement.Host.Twin.Same.L006_3
+public import LeapRefinement.Host.Twin.Same.L006_4
+public import LeapRefinement.Host.Twin.Same.L007_2
 public import LeapRefinement.Host.Twin.Same.L007_3
 public import LeapRefinement.Host.Twin.Same.L007_4
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -15,6 +19,10 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.nbe.string_schema.string_shape.closure_2.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.Input.params_within_fast_loop0_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.artifact.arena.Encoder.term_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.artifact.decls.BlockReader.declaration
 derive_same_for LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.artifact.decls.Directory.read_block_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.artifact.decls.validate_inductive_links
 derive_same_for LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.artifact.io.bootstrap.decode_bootstrap_registry

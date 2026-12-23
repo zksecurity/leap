@@ -21,6 +21,25 @@ open CategoryTheory
 
 variable {ζ ζ₁ ζ₂ ζ₃ : Sigs} {ℓ ℓ' n m p a b k nsorts nnested : Nat} {ι : IndSig}
 
+/-- Universe of the quotient, given the universe of its carrier. -/
+def QuotRule.level : QuotRule → Level ℓ → Level ℓ
+  | .legacy, u => u
+  | .raised, u => .max .one u
+
+/-- The same operation on evaluated levels. -/
+def QuotRule.evalLevel : QuotRule → Nat → Nat
+  | .legacy, n => n
+  | .raised, n => Nat.max 1 n
+
+@[simp] theorem QuotRule.eval_level (qr : QuotRule) (ν : Param ℓ → Nat) (u : Level ℓ) :
+    Level.eval ν (qr.level u) = qr.evalLevel (Level.eval ν u) := by
+  cases qr <;> simp [level, evalLevel]
+
+@[simp] theorem QuotRule.inst_level (qr : QuotRule) (σ : Param ℓ → Level ℓ') (u : Level ℓ) :
+    (qr.level u){σ} = qr.level u{σ} := by
+  ext ν
+  simp [Level.eval_inst]
+
 /--
 Core expressions.
 
@@ -89,16 +108,16 @@ inductive Expr (ζ : Sigs) (ℓ : Nat) : (n : Nat) → Type
       (is : Fin (ι.allNindices s) → Expr ζ ℓ n)
       (maj : Expr ζ ℓ n) : Expr ζ ℓ n
   /-- Quotient type former -/
-  | quot {n : Nat} (η : Head ζ .quot) (l : Level ℓ)
+  | quot {n : Nat} {qr : QuotRule} (η : Head ζ (.quot qr)) (l : Level ℓ)
       (α r : Expr ζ ℓ n) : Expr ζ ℓ n
   /-- Quotient type constructor -/
-  | quotMk {n : Nat} (η : Head ζ .quot) (l : Level ℓ)
+  | quotMk {n : Nat} {qr : QuotRule} (η : Head ζ (.quot qr)) (l : Level ℓ)
       (α r a : Expr ζ ℓ n) : Expr ζ ℓ n
   /-- Quotient type lift -/
-  | quotLift {n : Nat} (η : Head ζ .quot) (l₁ l₂ : Level ℓ)
+  | quotLift {n : Nat} {qr : QuotRule} (η : Head ζ (.quot qr)) (l₁ l₂ : Level ℓ)
       (α r β f h a : Expr ζ ℓ n) : Expr ζ ℓ n
   /-- Quotient type induction -/
-  | quotInd {n : Nat} (η : Head ζ .quot) (l : Level ℓ)
+  | quotInd {n : Nat} {qr : QuotRule} (η : Head ζ (.quot qr)) (l : Level ℓ)
       (α r β f a : Expr ζ ℓ n) : Expr ζ ℓ n
   /-- Function type eliminator -/
   | app {n : Nat} (e₁ e₂ : Expr ζ ℓ n) : Expr ζ ℓ n
@@ -294,21 +313,21 @@ instance {σ α β : Type _} {ι₁ ι₂ : Type _} [InstLevel σ α β] :
         (fun s c => (mins s c){ls}) is{ls} maj{ls} := rfl
 
 @[simp] theorem inst_quot (ls : Param ℓ → Level ℓ')
-    (η : Head ζ .quot) (l : Level ℓ) (α r : Expr ζ ℓ n) :
+    {qr : QuotRule} (η : Head ζ (.quot qr)) (l : Level ℓ) (α r : Expr ζ ℓ n) :
     (quot η l α r){ls} = .quot η l{ls} α{ls} r{ls} := rfl
 
 @[simp] theorem inst_quotMk (ls : Param ℓ → Level ℓ')
-    (η : Head ζ .quot) (l : Level ℓ) (α r a : Expr ζ ℓ n) :
+    {qr : QuotRule} (η : Head ζ (.quot qr)) (l : Level ℓ) (α r a : Expr ζ ℓ n) :
     (quotMk η l α r a){ls} = .quotMk η l{ls} α{ls} r{ls} a{ls} := rfl
 
 @[simp] theorem inst_quotLift (ls : Param ℓ → Level ℓ')
-    (η : Head ζ .quot) (l₁ l₂ : Level ℓ)
+    {qr : QuotRule} (η : Head ζ (.quot qr)) (l₁ l₂ : Level ℓ)
     (α r β f h a : Expr ζ ℓ n) :
     (quotLift η l₁ l₂ α r β f h a){ls} =
       .quotLift η l₁{ls} l₂{ls} α{ls} r{ls} β{ls} f{ls} h{ls} a{ls} := rfl
 
 @[simp] theorem inst_quotInd (ls : Param ℓ → Level ℓ')
-    (η : Head ζ .quot) (l : Level ℓ)
+    {qr : QuotRule} (η : Head ζ (.quot qr)) (l : Level ℓ)
     (α r β f a : Expr ζ ℓ n) :
     (quotInd η l α r β f a){ls} =
       .quotInd η l{ls} α{ls} r{ls} β{ls} f{ls} a{ls} := rfl
@@ -563,15 +582,15 @@ def subst {n m : Nat} (σ : Subst ζ ℓ m n) : Expr ζ ℓ m → Expr ζ ℓ n
     (Expr.recr η s ls u ps ms mins is maj).subst σ =
       .recr η s ls u (fun i => (ps i).subst σ) (fun s => (ms s).subst σ)
         (fun s c => (mins s c).subst σ) (fun i => (is i).subst σ) (maj.subst σ) := rfl
-@[simp] theorem subst_quot (σ : Subst ζ ℓ m n) (η : Head ζ .quot) (l : Level ℓ) (α r : Expr ζ ℓ m) :
+@[simp] theorem subst_quot (σ : Subst ζ ℓ m n) {qr : QuotRule} (η : Head ζ (.quot qr)) (l : Level ℓ) (α r : Expr ζ ℓ m) :
     (Expr.quot η l α r).subst σ = .quot η l (α.subst σ) (r.subst σ) := rfl
-@[simp] theorem subst_quotMk (σ : Subst ζ ℓ m n) (η : Head ζ .quot) (l : Level ℓ) (α r a : Expr ζ ℓ m) :
+@[simp] theorem subst_quotMk (σ : Subst ζ ℓ m n) {qr : QuotRule} (η : Head ζ (.quot qr)) (l : Level ℓ) (α r a : Expr ζ ℓ m) :
     (Expr.quotMk η l α r a).subst σ = .quotMk η l (α.subst σ) (r.subst σ) (a.subst σ) := rfl
-@[simp] theorem subst_quotLift (σ : Subst ζ ℓ m n) (η : Head ζ .quot) (l₁ l₂ : Level ℓ)
+@[simp] theorem subst_quotLift (σ : Subst ζ ℓ m n) {qr : QuotRule} (η : Head ζ (.quot qr)) (l₁ l₂ : Level ℓ)
     (α r β f h a : Expr ζ ℓ m) :
     (Expr.quotLift η l₁ l₂ α r β f h a).subst σ =
       .quotLift η l₁ l₂ (α.subst σ) (r.subst σ) (β.subst σ) (f.subst σ) (h.subst σ) (a.subst σ) := rfl
-@[simp] theorem subst_quotInd (σ : Subst ζ ℓ m n) (η : Head ζ .quot) (l : Level ℓ)
+@[simp] theorem subst_quotInd (σ : Subst ζ ℓ m n) {qr : QuotRule} (η : Head ζ (.quot qr)) (l : Level ℓ)
     (α r β f a : Expr ζ ℓ m) :
     (Expr.quotInd η l α r β f a).subst σ =
       .quotInd η l (α.subst σ) (r.subst σ) (β.subst σ) (f.subst σ) (a.subst σ) := rfl

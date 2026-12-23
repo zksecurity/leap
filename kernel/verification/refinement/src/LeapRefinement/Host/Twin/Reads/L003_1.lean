@@ -12,6 +12,7 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_1 Kernel.inductive.check_recursor_names
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_1 Kernel.inductive.declare_supplied
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_1 Kernel.inductive.install_inductive_metadata
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_1 Kernel.inductive.params_within.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleShared0U32Bool.call_once
@@ -23,5 +24,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_1 Kernel.nbe.Engine.c
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_1 Kernel.nbe.Engine.check_proj_opaque
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_1 Kernel.nbe.Engine.const_levels_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_1 Kernel.nbe.Engine.export_level
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_1 Kernel.nbe.Engine.impl.known
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L003_1

@@ -121,21 +121,21 @@ private theorem checker_consecutive_tok (tok₀ : limits.CancelToken) (ck : chec
   suffices ∀ (i5 : Usize) (out : Bool),
       check.Checker.consecutive_loop ck vars ck.en.t ck.en.s ck.en.params ck.en.locals
         ck.en.local_binders ck.en.local_infer ck.en.local_eval ck.en.local_values ck.en.scope
-        ck.en.unsafe_ ck.en.known ck.en.config ck.en.string_expansion_supported ck.en.eager ck.en.native
+        ck.en.unsafe_ ck.en.known ck.en.config ck.en.string_shape_supported ck.en.eager ck.en.native
         ck.en.wanted ck.en.d ck.en.depth ck.en.depth_limit ck.en.budget ck.en.admission
         ck.en.in_whnf ck.en.first_trial_env ck.en.trial_evals
         ck.en.region_at ck.en.region ck.en.dropped_whnf_fps ck.en.region_subst_keys ck.en.closures ck.en.probe ck.en.aborted
         ck.en.failure ck.gadgets i5 = Result.ok out →
       check.Checker.consecutive_loop (withTokenChecker tok₀ ck) vars ck.en.t ck.en.s ck.en.params ck.en.locals
         ck.en.local_binders ck.en.local_infer ck.en.local_eval ck.en.local_values ck.en.scope
-        ck.en.unsafe_ ck.en.known ck.en.config ck.en.string_expansion_supported ck.en.eager ck.en.native
+        ck.en.unsafe_ ck.en.known ck.en.config ck.en.string_shape_supported ck.en.eager ck.en.native
         ck.en.wanted ck.en.d ck.en.depth ck.en.depth_limit (withTokenBudget tok₀ ck.en.budget) ck.en.admission
         ck.en.in_whnf ck.en.first_trial_env ck.en.trial_evals
         ck.en.region_at ck.en.region ck.en.dropped_whnf_fps ck.en.region_subst_keys ck.en.closures ck.en.probe ck.en.aborted
         ck.en.failure ck.gadgets i5 = Result.ok out from this 1#usize b
   let target := check.Checker.consecutive_loop (withTokenChecker tok₀ ck) vars ck.en.t ck.en.s ck.en.params ck.en.locals
     ck.en.local_binders ck.en.local_infer ck.en.local_eval ck.en.local_values ck.en.scope
-    ck.en.unsafe_ ck.en.known ck.en.config ck.en.string_expansion_supported ck.en.eager ck.en.native
+    ck.en.unsafe_ ck.en.known ck.en.config ck.en.string_shape_supported ck.en.eager ck.en.native
     ck.en.wanted ck.en.d ck.en.depth ck.en.depth_limit (withTokenBudget tok₀ ck.en.budget) ck.en.admission
     ck.en.in_whnf ck.en.first_trial_env ck.en.trial_evals
         ck.en.region_at ck.en.region ck.en.dropped_whnf_fps ck.en.region_subst_keys ck.en.closures ck.en.probe ck.en.aborted
@@ -143,7 +143,7 @@ private theorem checker_consecutive_tok (tok₀ : limits.CancelToken) (ck : chec
   change ∀ i5 out,
     check.Checker.consecutive_loop ck vars ck.en.t ck.en.s ck.en.params ck.en.locals
       ck.en.local_binders ck.en.local_infer ck.en.local_eval ck.en.local_values ck.en.scope
-      ck.en.unsafe_ ck.en.known ck.en.config ck.en.string_expansion_supported ck.en.eager ck.en.native
+      ck.en.unsafe_ ck.en.known ck.en.config ck.en.string_shape_supported ck.en.eager ck.en.native
       ck.en.wanted ck.en.d ck.en.depth ck.en.depth_limit ck.en.budget ck.en.admission
       ck.en.in_whnf ck.en.first_trial_env ck.en.trial_evals
         ck.en.region_at ck.en.region ck.en.dropped_whnf_fps ck.en.region_subst_keys ck.en.closures ck.en.probe ck.en.aborted
@@ -338,7 +338,7 @@ theorem checker_bind_flat_sim_gen
                   (withTokenChecker tok₀ ck).en.local_infer (withTokenChecker tok₀ ck).en.local_eval
                   (withTokenChecker tok₀ ck).en.local_values (withTokenChecker tok₀ ck).en.scope
                   (withTokenChecker tok₀ ck).en.unsafe_ (withTokenChecker tok₀ ck).en.known
-                  (withTokenChecker tok₀ ck).en.config (withTokenChecker tok₀ ck).en.string_expansion_supported (withTokenChecker tok₀ ck).en.eager
+                  (withTokenChecker tok₀ ck).en.config (withTokenChecker tok₀ ck).en.string_shape_supported (withTokenChecker tok₀ ck).en.eager
                   (withTokenChecker tok₀ ck).en.native (withTokenChecker tok₀ ck).en.wanted
                   (withTokenChecker tok₀ ck).en.d (withTokenChecker tok₀ ck).en.depth
                   (withTokenChecker tok₀ ck).en.depth_limit (withTokenChecker tok₀ ck).en.budget
@@ -388,7 +388,7 @@ theorem checker_bind_flat_sim_gen
                   (withTokenChecker tok₀ ck).en.local_infer (withTokenChecker tok₀ ck).en.local_eval
                   (withTokenChecker tok₀ ck).en.local_values (withTokenChecker tok₀ ck).en.scope
                   (withTokenChecker tok₀ ck).en.unsafe_ (withTokenChecker tok₀ ck).en.known
-                  (withTokenChecker tok₀ ck).en.config (withTokenChecker tok₀ ck).en.string_expansion_supported (withTokenChecker tok₀ ck).en.eager
+                  (withTokenChecker tok₀ ck).en.config (withTokenChecker tok₀ ck).en.string_shape_supported (withTokenChecker tok₀ ck).en.eager
                   (withTokenChecker tok₀ ck).en.native (withTokenChecker tok₀ ck).en.wanted
                   (withTokenChecker tok₀ ck).en.d (withTokenChecker tok₀ ck).en.depth
                   (withTokenChecker tok₀ ck).en.depth_limit (withTokenChecker tok₀ ck).en.budget
@@ -470,7 +470,7 @@ theorem checker_bind_flat_sim_gen
                   (withTokenChecker tok₀ ck).en.local_infer (withTokenChecker tok₀ ck).en.local_eval
                   (withTokenChecker tok₀ ck).en.local_values (withTokenChecker tok₀ ck).en.scope
                   (withTokenChecker tok₀ ck).en.unsafe_ (withTokenChecker tok₀ ck).en.known
-                  (withTokenChecker tok₀ ck).en.config (withTokenChecker tok₀ ck).en.string_expansion_supported (withTokenChecker tok₀ ck).en.eager
+                  (withTokenChecker tok₀ ck).en.config (withTokenChecker tok₀ ck).en.string_shape_supported (withTokenChecker tok₀ ck).en.eager
                   (withTokenChecker tok₀ ck).en.native (withTokenChecker tok₀ ck).en.wanted
                   (withTokenChecker tok₀ ck).en.d (withTokenChecker tok₀ ck).en.depth
                   (withTokenChecker tok₀ ck).en.depth_limit (withTokenChecker tok₀ ck).en.budget
@@ -518,7 +518,7 @@ theorem checker_bind_flat_sim_gen
                   (withTokenChecker tok₀ ck).en.local_infer (withTokenChecker tok₀ ck).en.local_eval
                   (withTokenChecker tok₀ ck).en.local_values (withTokenChecker tok₀ ck).en.scope
                   (withTokenChecker tok₀ ck).en.unsafe_ (withTokenChecker tok₀ ck).en.known
-                  (withTokenChecker tok₀ ck).en.config (withTokenChecker tok₀ ck).en.string_expansion_supported (withTokenChecker tok₀ ck).en.eager
+                  (withTokenChecker tok₀ ck).en.config (withTokenChecker tok₀ ck).en.string_shape_supported (withTokenChecker tok₀ ck).en.eager
                   (withTokenChecker tok₀ ck).en.native (withTokenChecker tok₀ ck).en.wanted
                   (withTokenChecker tok₀ ck).en.d (withTokenChecker tok₀ ck).en.depth
                   (withTokenChecker tok₀ ck).en.depth_limit (withTokenChecker tok₀ ck).en.budget
@@ -572,8 +572,13 @@ theorem inductive_has_occ_flat_src
     obtain ⟨_, pre1⟩ := body_prefix _ _ slRun
     have hsl := inductive.literal_has_occ_src hnm legal1 slRun
     have legal2 := allReplies_suffix (pre1 ▸ legal1)
-    have hlp := inductive.has_occ_walk_loop_src ht.packed.base ht.extra.base legal2 wRun
-    rw [hs0, bind_ok, hnl, bind_ok, hs1, bind_ok, hsl, bind_ok]
+    obtain ⟨s2, hs2, wRun⟩ := body_bind_lift_ok wRun
+    obtain ⟨bl, _, blRun, wRun⟩ := body_bind_ok wRun
+    obtain ⟨_, pre2⟩ := body_prefix _ _ blRun
+    have hbl := inductive.literal_has_occ_src hnm legal2 blRun
+    have legal3 := allReplies_suffix (pre2 ▸ legal2)
+    have hlp := inductive.has_occ_walk_loop_src ht.packed.base ht.extra.base legal3 wRun
+    rw [hs0, bind_ok, hnl, bind_ok, hs1, bind_ok, hsl, bind_ok, hs2, bind_ok, hbl, bind_ok]
     exact hlp
   rw [hwSrc, bind_ok]
   exact (body_lift_ok run).1

@@ -46,7 +46,7 @@ theorem Defeq.ind_inj {ι : IndSig} {η : Head ζ (.inductive ι)} {s : Fin ι.n
   fun hE => ind_model_inv hE
 
 theorem TypeEq.quot_inj
-    {η : Head ζ .quot} {l₁ l₂ : Level ℓ} {α α' r r' : Expr ζ ℓ n} :
+    {qr : QuotRule} {η : Head ζ (.quot qr)} {l₁ l₂ : Level ℓ} {α α' r r' : Expr ζ ℓ n} :
     EnvWF E →
     E[Γ] ⊢ ok →
     E[Γ] ⊢ .quot η l₁ α r ≡ .quot η l₂ α' r' typ →

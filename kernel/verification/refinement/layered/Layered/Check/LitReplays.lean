@@ -17,10 +17,14 @@ namespace Layered.Check
 /-- The table `k'` agrees with `known` on every slot the derivation rules read, except where the gate excludes
 the literals that read them. -/
 def KnownAgrees (known k' : nbe.Known) (g : LitGate) : Prop :=
-  (g.nat = true → g.str = true) ∧ (g.nat = false → k'.nat = known.nat) ∧
+  (g.nat = true → g.byteArray = true) ∧ (g.byteArray = true → g.str = true) ∧
+  (g.nat = false → k'.nat = known.nat) ∧
+  (g.byteArray = false → k'.byte_array = known.byte_array ∧ k'.byte_array_mk = known.byte_array_mk ∧
+    k'.array = known.array ∧ k'.array_mk = known.array_mk ∧
+    k'.uint8 = known.uint8 ∧ k'.uint8_of_nat = known.uint8_of_nat ∧
+    k'.list = known.list ∧ k'.list_nil = known.list_nil ∧ k'.list_cons = known.list_cons) ∧
   (g.str = false → k'.string = known.string ∧ k'.string_of_list = known.string_of_list ∧
-    k'.char_ = known.char_ ∧ k'.char_of_nat = known.char_of_nat ∧ k'.list = known.list ∧
-    k'.list_nil = known.list_nil ∧ k'.list_cons = known.list_cons) ∧
+    k'.char_ = known.char_ ∧ k'.char_of_nat = known.char_of_nat) ∧
   k'.nat_zero = known.nat_zero ∧ k'.nat_succ = known.nat_succ ∧
   k'.bool_true = known.bool_true ∧ k'.bool_false = known.bool_false ∧
   (g.nat = true → known.nat_zero = none ∧ known.nat_succ = none)
@@ -40,8 +44,8 @@ theorem Derives.lit_transport_of {W : World} {g : LitGate} {F : Nat → Prop} {k
     (hk : KnownAgrees W.known k' g) (hWorld : LitWorld W g F) {Δ : Ctx} {f : Form} (h : Derives W Δ f)
     (hΔ : LitCtx W g F Δ) (hin : LitInputs W g F f) :
     LitOutputs W g F f ∧ Derives { W with known := k' } Δ f := by
-  obtain ⟨hGate, hNat, hStr, hZ, hS, hT, hF, hNC⟩ := hk
-  exact Derives.lit_transport hWorld hGate hNat hStr hZ hS hT hF hNC h hΔ hin
+  obtain ⟨hGateNat, hGateBA, hNat, hBA, hStr, hZ, hS, hT, hF, hNC⟩ := hk
+  exact Derives.lit_transport hWorld hGateNat hGateBA hNat hBA hStr hZ hS hT hF hNC h hΔ hin
 
 theorem Replays.lit_transport {W : World} {g : LitGate} {F : Nat → Prop} {k' : nbe.Known}
     (hk : KnownAgrees W.known k' g) (hWorld : LitWorld W g F) {T : LocalTable} {Δ : Ctx} {f : Form}

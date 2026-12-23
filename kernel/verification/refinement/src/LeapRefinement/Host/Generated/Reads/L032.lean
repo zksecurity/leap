@@ -9,15 +9,29 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.inductive.Nested.check_original_ctors
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.inductive.Nested.check_zero_rank_inner
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.inductive.check_recursor_rules
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.inductive.generate_inner.closure_5.Insts.CoreOpsFunctionFnOnceTupleMut10InputResultVecVecOptionPairU32UsizeErrorDiagnostic.call_once
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.inductive.motive_infos
+derive_reads_mutual_sites Generated Kernel.native.authorized
+derive_reads_mutual_member Generated Kernel.native.authorized 0
+derive_reads_mutual_member Generated Kernel.native.authorized 1
+derive_reads_mutual_member Generated Kernel.native.authorized 2
+derive_reads_mutual_finish Generated Kernel.native.authorized
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.native.authorized Kernel.native.verify_loop Kernel.native.verify
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.parse.artifact.replay
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.check.check_declaration_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.inductive.Nested.check_zero_rank
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.inductive.check_computation_rules_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.inductive.recursor_declarations
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.native.record_loop
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.parse.Input.guarded0VecVecOptionPairU32Usizegenerate_innerclosure_5
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.parse.query.Input.query_loop0_loop0
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.check.check_declaration
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.inductive.check_computation_rules
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.native.record
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.parse.Input.with_restored_decls0VecVecOptionPairU32Usizegenerate_innerclosure_5
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.inductive.generate_inner
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.parse.Input.take_package_store
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.parse.check_job
@@ -28,14 +42,14 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.snap
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.inductive.generate_auxiliary
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.parse.check_positions_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.parse.recheck_run_loop
-derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.inductive.generate_nested.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut7InputResultTupleBoolBoolU32VecU32VecDeclErrorDiagnostic.call_once
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.inductive.generate_nested.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut7InputResultTupleBoolU32VecU32VecDeclErrorDiagnostic.call_once
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.parse.check_positions
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.parse.recheck_run
-derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.parse.Input.guarded0TupleBoolBoolU32VecU32VecDeclgenerate_nestedclosure_1
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.parse.Input.guarded0TupleBoolU32VecU32VecDeclgenerate_nestedclosure_1
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.parse.Work.run
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.parse.recheck_run.Insts.CoreOpsFunctionFnOncePairRecheckStateMut1ProgressPairOptionPairUsizeErrorDiagnosticStore.call_once
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.parse.Input.recheck
-derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.parse.Input.with_saved_decls0TupleBoolBoolU32VecU32VecDeclgenerate_nestedclosure_1
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.parse.Input.with_saved_decls0TupleBoolU32VecU32VecDeclgenerate_nestedclosure_1
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.parse.checkers.deliver
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.inductive.generate_nested
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L032 Kernel.parse.Input.settle_batch

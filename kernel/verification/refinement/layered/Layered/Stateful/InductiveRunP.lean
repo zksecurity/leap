@@ -72,7 +72,7 @@ theorem RepRows.of_checked_block {s s' : parse.Input} {k : Model.K} {g : RepGhos
     simp [Model.logical, List.filter_append]
     rfl
   have keep : ∀ h d, g.rows h = some d → rows' h = some d := fun h d hd => (table h d).mpr (.inl hd)
-  refine ⟨store.envRows, fun r hr => ?_, fun h raw hraw => ?_, identity, ?_, ?_⟩
+  refine ⟨store.envRows, fun r hr => ?_, fun h raw hraw => ?_, identity, ?_, ?_, ?_⟩
   · change r ∈ Model.allRows (k.entries ++ _) at hr
     rw [allEq] at hr
     rcases List.mem_append.mp hr with old | new
@@ -103,6 +103,21 @@ theorem RepRows.of_checked_block {s s' : parse.Input} {k : Model.K} {g : RepGhos
     · exact List.mem_append_left _ (rows.strLitSafe r old hstr nm hnm)
     · obtain ⟨hrs, safeR⟩ := List.mem_filter.mp new
       obtain ⟨h, d0, named, row0, u0, p0, -⟩ := witness.strLit ⟨r, hrs, safeR, hstr⟩ nm hnm
+      obtain ⟨r0, hr0, den0⟩ := rows.sound h d0 row0
+      have nameEq : r0.name = nm :=
+        DenotesName.functional ((rows.envRows.names h d0 row0 ▸ den0.name).mono grow) named
+      refine List.mem_append_left _ (List.mem_map.mpr ⟨r0, List.mem_filter.mpr ⟨hr0, ?_⟩, nameEq⟩)
+      simp [← den0.unsafeEq, ← den0.partialEq, u0, p0]
+
+  · intro r hr hbytes nm hnm
+    change r ∈ Model.logical (k.entries ++ _) at hr
+    change nm ∈ (Model.logical (k.entries ++ _)).map (·.name)
+    rw [logicalEq] at hr ⊢
+    rw [List.map_append]
+    rcases List.mem_append.mp hr with old | new
+    · exact List.mem_append_left _ (rows.byteArrayLitSafe r old hbytes nm hnm)
+    · obtain ⟨hrs, safeR⟩ := List.mem_filter.mp new
+      obtain ⟨h, d0, named, row0, u0, p0, -⟩ := witness.byteArrayLit ⟨r, hrs, safeR, hbytes⟩ nm hnm
       obtain ⟨r0, hr0, den0⟩ := rows.sound h d0 row0
       have nameEq : r0.name = nm :=
         DenotesName.functional ((rows.envRows.names h d0 row0 ▸ den0.name).mono grow) named

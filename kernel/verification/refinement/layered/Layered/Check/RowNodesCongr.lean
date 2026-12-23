@@ -35,6 +35,7 @@ theorem nodesAvoids_nodes (hN : ∀ h, nodes₁ (index h) = nodes₀ (index h)) 
   | const hc => exact .const ((hN _).trans hc)
   | nat hc => exact .nat ((hN _).trans hc)
   | str hc => exact .str ((hN _).trans hc)
+  | bytes hc => exact .bytes ((hN _).trans hc)
   | app hc _ _ ih1 ih2 => exact .app ((hN _).trans hc) ih1 ih2
   | lam hc _ _ ih1 ih2 => exact .lam ((hN _).trans hc) ih1 ih2
   | pi hc _ _ ih1 ih2 => exact .pi ((hN _).trans hc) ih1 ih2
@@ -147,6 +148,7 @@ theorem nodesAvoids_below {e : H} {i : Nat} (he : SlotBelow index nodes₀ t e)
   | const hc => exact .const ((hA _ he).trans hc)
   | nat hc => exact .nat ((hA _ he).trans hc)
   | str hc => exact .str ((hA _ he).trans hc)
+  | bytes hc => exact .bytes ((hA _ he).trans hc)
   | app hc _ _ ih1 ih2 => exact .app ((hA _ he).trans hc) (ih1 (.appF he hc)) (ih2 (.appA he hc))
   | lam hc _ _ ih1 ih2 => exact .lam ((hA _ he).trans hc) (ih1 (.lamD he hc)) (ih2 (.lamB he hc))
   | pi hc _ _ ih1 ih2 => exact .pi ((hA _ he).trans hc) (ih1 (.piD he hc)) (ih2 (.piB he hc))
@@ -163,6 +165,7 @@ theorem nodesAvoids_below_back {e : H} {i : Nat} (he : SlotBelow index nodes₀ 
   | const hc => exact .const ((hA _ he).symm.trans hc)
   | nat hc => exact .nat ((hA _ he).symm.trans hc)
   | str hc => exact .str ((hA _ he).symm.trans hc)
+  | bytes hc => exact .bytes ((hA _ he).symm.trans hc)
   | app hc _ _ ih1 ih2 =>
     have hc0 := (hA _ he).symm.trans hc
     exact .app hc0 (ih1 (.appF he hc0)) (ih2 (.appA he hc0))

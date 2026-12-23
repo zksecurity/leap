@@ -1,5 +1,5 @@
 import LeapRefinement.Host.PureRun
-import LeapRefinement.Host.Twin.Bodies.L015_0
+import LeapRefinement.Host.Twin.Bodies.L016_1
 import Layered.Nbe.Physical.Contracts
 import Layered.Nbe.Physical.CoreBodiesC1
 
@@ -118,6 +118,7 @@ private theorem alloc_local_cache {W G G' Δ} {en self2 : nbe.Engine} {slot : nb
       hinv.cache.sortsOrigin_mono hg (fun _ _ hk => by dsimp only [allocLocalEngine] at hk; rw [heq] at hk; exact hk)⟩
     ⟨hinv.cache.vars.mono hx (fun _ _ hk => by dsimp only [allocLocalEngine] at hk; rw [heq] at hk; exact hk),
       hinv.cache.varsOrigin_mono hx hg (fun _ _ hk => by dsimp only [allocLocalEngine] at hk; rw [heq] at hk; exact hk)⟩
+    (hunit_like := by dsimp only [allocLocalEngine]; rw [heq])
     ⟨hinv.cache.heads.mono hx (by dsimp only [allocLocalEngine]; rw [heq])
         (fun _ _ hk => by dsimp only [allocLocalEngine] at hk; rw [heq] at hk; exact hk),
       hinv.cache.headsOrigin_mono hx hg (fun _ _ hk => by dsimp only [allocLocalEngine] at hk; rw [heq] at hk; exact hk)⟩
@@ -198,7 +199,7 @@ private theorem alloc_local_neuOrigin {W G G' Δ} {en self2 en' : nbe.Engine}
         | proj hrecR => exact hg.valOrigin hrecR
         | stuck hfnR _ => exact hg.valOrigin hfnR
         | letVal hvR htvR => simp only [headOrigin, hg.valOrigin hvR, hg.valOrigin htvR]
-      | sort hsv0 | nat hsv0 | str hsv0 | lam hsv0 | pi hsv0 | lamType hsv0 | unused hsv0 =>
+      | sort hsv0 | nat hsv0 | str hsv0 | byteArray hsv0 _ | lam hsv0 | pi hsv0 | lamType hsv0 | unused hsv0 =>
         rw [hsv0] at hsv; cases hsv
     have hGwAll : ∀ w ∈ vs, G'.handles.val w = G.handles.val w := by
       intro w hw
@@ -209,7 +210,7 @@ private theorem alloc_local_neuOrigin {W G G' Δ} {en self2 en' : nbe.Engine}
         have hvsEq : vs = vs0 := hsp0'.functional hvs0
         subst hvsEq
         exact forall₂_valOrigin_eq hg hfa w hw
-      | sort hsv0 | nat hsv0 | str hsv0 | lam hsv0 | pi hsv0 | lamType hsv0 | unused hsv0 =>
+      | sort hsv0 | nat hsv0 | str hsv0 | byteArray hsv0 _ | lam hsv0 | pi hsv0 | lamType hsv0 | unused hsv0 =>
         rw [hsv0] at hsv; cases hsv
     have hMapEq : vs.map G'.handles.val = vs.map G.handles.val :=
       List.map_congr_left (fun w hw => hGwAll w hw)
@@ -219,7 +220,7 @@ private theorem alloc_local_neuOrigin {W G G' Δ} {en self2 en' : nbe.Engine}
       | neutral hsv0 hhd0 _ =>
         rw [hsv0] at hsv; cases hsv
         exact headChildrenUsable_mono hg hhd0 huOld.2.2
-      | sort hsv0 | nat hsv0 | str hsv0 | lam hsv0 | pi hsv0 | lamType hsv0 | unused hsv0 =>
+      | sort hsv0 | nat hsv0 | str hsv0 | byteArray hsv0 _ | lam hsv0 | pi hsv0 | lamType hsv0 | unused hsv0 =>
         rw [hsv0] at hsv; cases hsv
     refine ⟨by rw [hGu, hHdEq, hMapEq]; exact huOld.1, fun w hw => ?_, hhc⟩
     rw [hGu, hGwAll w hw]; exact huOld.2.1 w hw
@@ -299,6 +300,7 @@ theorem Inv.of_alloc_local {W G Δ} {en self2 : nbe.Engine}
       frame_values := hxPush.frame_values
       lists := hxPush.lists
       nats := hxPush.nats
+      byte_arrays := hxPush.byte_arrays
       substs := hxPush.substs
       locals := fun k li hli => by
         change v1.val[k]? = some li

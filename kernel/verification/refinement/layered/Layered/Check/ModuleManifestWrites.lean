@@ -223,10 +223,10 @@ theorem write_manifest_decoded {start finish : Writer} {source : Str}
       unfold readManifestPrefix
       apply FieldOutput.bind (magic_output (finish := { bytes := magicEnd }) magicAt)
       simp only [guard, ↓reduceIte, pure_bind]
-      have wireVersion : parse.artifact.wire.VERSION.val = 2 := by
+      have wireVersion : parse.artifact.wire.VERSION.val = 4 := by
         rw [parse.artifact.wire.VERSION]
         rfl
-      have version : FieldOutput {bytes := magicEnd} versionEnd readU32 2 := by
+      have version : FieldOutput {bytes := magicEnd} versionEnd readU32 4 := by
         simpa only [wireVersion] using word_output versionAt
       apply FieldOutput.bind version
       simp only [↓reduceIte, pure_bind]

@@ -21,7 +21,7 @@ source projection whose syntax the source premises relate to its captured cells.
 metadata, the hash tables, the declaration index, the hinted set and the free-variable cache are constrained only
 by the agreement. The group count is the number of declaration groups admitted into the source (a block counts
 once), not the number of declaration records. Padding, alignment bytes and unreferenced `BYTES`, `WORDS`, `EXTRA`,
-`LEVEL_ARGS` and `WIDE_MASKS` entries are unconstrained; every `NATS` and `STRS` record is decoded because both
+`LEVEL_ARGS` and `WIDE_MASKS` entries are unconstrained; every `NATS`, `STRS` and `BYTE_ARRAYS` record is decoded because all three
 sections are page-cached.
 
 This file is statement text: a change to it is an interface change and needs both reviewers' signatures.

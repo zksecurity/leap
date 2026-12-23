@@ -474,12 +474,12 @@ private theorem nested_add_auxiliary_outer_eq {ns0 ns1 : inductive.Nested} {s0 s
 private theorem replace_uncached_loop_outer_eq (e f n : U32) (empty : Bool) (np : Usize) (f1 n1 : U32)
     (empty1 : Bool) (np1 : Usize) (args : small_args.Arguments) (d : alloc.sync.Arc env.Decl)
     (all : alloc.vec.Vec U32) (i : U32) (v : alloc.vec.Vec U32) (i1 : U32) (i2 i3 : Usize) (v1 : alloc.vec.Vec U32)
-    (b b1 : Bool) (i4 : Usize) (i5 i6 : U32) (b2 b3 : Bool) (o : Option (alloc.sync.Arc env.Identity))
+    (b : Bool) (i4 : Usize) (i5 i6 : U32) (b1 b2 b3 b4 b5 b6 b7 : Bool) (o : Option (alloc.sync.Arc env.Identity))
     (us : smallvec.SmallVec (Array U32 4#usize) U32) (nested : U32) :
     ∀ (self : inductive.Nested) (input : parse.Input) (result : Option U32) («at» : Usize)
       (out : core.result.Result U32 (error_ast.Error error.Diagnostic) × inductive.Nested × parse.Input),
       inductive.Nested.replace_uncached_loop self input e f n empty np f1 n1 empty1 np1 args d all i v i1 i2 i3 v1
-        b b1 i4 i5 i6 b2 b3 o us nested result «at» = Result.ok out →
+        b i4 i5 i6 b1 b2 b3 b4 b5 b6 b7 o us nested result «at» = Result.ok out →
       GenCtxFrame out.2.2 input := by
   partial_induct inductive.Nested.replace_uncached_loop
   intro loop ih self input result atIndex out h
@@ -491,15 +491,15 @@ private theorem replace_uncached_loop_outer_eq (e f n : U32) (empty : Bool) (np 
 private theorem replace_uncached_loop_outer_eq' {self : inductive.Nested} {input : parse.Input}
     {e f n : U32} {empty : Bool} {np : Usize} {f1 n1 : U32} {empty1 : Bool} {np1 : Usize}
     {args : small_args.Arguments} {d : alloc.sync.Arc env.Decl} {all : alloc.vec.Vec U32} {i : U32}
-    {v : alloc.vec.Vec U32} {i1 : U32} {i2 i3 : Usize} {v1 : alloc.vec.Vec U32} {b b1 : Bool} {i4 : Usize}
-    {i5 i6 : U32} {b2 b3 : Bool} {o : Option (alloc.sync.Arc env.Identity)}
+    {v : alloc.vec.Vec U32} {i1 : U32} {i2 i3 : Usize} {v1 : alloc.vec.Vec U32} {b : Bool} {i4 : Usize}
+    {i5 i6 : U32} {b1 b2 b3 b4 b5 b6 b7 : Bool} {o : Option (alloc.sync.Arc env.Identity)}
     {us : smallvec.SmallVec (Array U32 4#usize) U32} {nested : U32} {result : Option U32} {«at» : Usize}
     {out : core.result.Result U32 (error_ast.Error error.Diagnostic) × inductive.Nested × parse.Input}
     (h : inductive.Nested.replace_uncached_loop self input e f n empty np f1 n1 empty1 np1 args d all i v i1 i2 i3 v1
-        b b1 i4 i5 i6 b2 b3 o us nested result «at» = Result.ok out) :
+        b i4 i5 i6 b1 b2 b3 b4 b5 b6 b7 o us nested result «at» = Result.ok out) :
     GenCtxFrame out.2.2 input := by
   exact replace_uncached_loop_outer_eq e f n empty np f1 n1 empty1 np1 args d all i v i1 i2 i3 v1
-    b b1 i4 i5 i6 b2 b3 o us nested self input result «at» out h
+    b i4 i5 i6 b1 b2 b3 b4 b5 b6 b7 o us nested self input result «at» out h
 
 private theorem nested_new_outer_eq {cfg : limits.Config} {s s' : parse.Input} {is0 : Slice inductive.Ind}
     {cs0 : Slice inductive.Ctor} {r0} {c c' : nbe.Store}
@@ -727,21 +727,52 @@ private theorem install_rules_outer_eq {s s' : parse.Input} {ds : Slice env.Decl
   cases Result.ok_injective hi
   exact install_rules_loop_outer_eq iter s _ replaced
 
+/-- Temporary axiom-former installation preserves the generator outer frame. -/
+theorem declare_inductive_formers_as_axioms_outer_eq {s s' : parse.Input} {inds : Slice inductive.Ind} {r0}
+    (hd : inductive.declare_inductive_formers_as_axioms s inds = Result.ok (r0, s')) :
+    GenFrame s' s := by
+  have axLoop : ∀ (iter : core.slice.iter.Iter inductive.Ind) (i : parse.Input)
+      (res : core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.Input),
+      inductive.declare_inductive_formers_as_axioms_loop iter i = Result.ok res → GenFrame res.2 i := by
+    partial_induct inductive.declare_inductive_formers_as_axioms_loop
+    intro loop ih iter i res h
+    unwind h using [insert_gen_frame]
+    all_goals first
+      | (cases Result.ok_injective h; clear_steps; simp_all only [GenFrame, InputOuterEq, DepFields, and_self])
+      | exact (ih _ _ _ h).trans (insert_gen_frame ‹_›).1
+  unfold inductive.declare_inductive_formers_as_axioms at hd
+  obtain ⟨iter, _, hd⟩ := bind_eq_ok hd
+  exact axLoop iter s (r0, s') hd
+
+/-- Context refresh preserves the generator outer frame. -/
+theorem refresh_context_outer_eq {s s' : parse.Input} {b : Bool}
+    (h : parse.views.Input.refresh_context s b = Result.ok s') :
+    GenFrame s' s := by
+  rw [(refresh_context_progress h).1]
+  exact ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl, rfl⟩⟩
+
 /-- The installation tail of `inductive::generate_inner`: declare, check the computation rules, install them. -/
 private theorem generate_inner_tail_outer_eq {cfg : limits.Config} {inp s' : parse.Input} {checks4 c' : nbe.Store}
-    {val3 : alloc.vec.Vec env.Decl} {recursive reflexive : Bool} {result1 : U32} {index_levels : alloc.vec.Vec U32}
-    {r0 : core.result.Result (alloc.vec.Vec env.Decl × Bool × Bool × U32 × alloc.vec.Vec U32)
+    {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor} {recnames : Slice U32}
+    {val3 : alloc.vec.Vec env.Decl} {recursive : Bool} {result1 : U32} {index_levels : alloc.vec.Vec U32}
+    {r0 : core.result.Result (alloc.vec.Vec env.Decl × Bool × U32 × alloc.vec.Vec U32)
       (error_ast.Error error.Diagnostic)}
     (h : (do
       let v4 ← inductive.without_rules (alloc.vec.Vec.deref val3)
       let (r3, input3) ← inductive.declare inp (alloc.vec.Vec.deref v4)
-      match r3 with
+      let mapped ← core.result.Result.map_err
+        inductive.generate_inner.closure_10.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
+        r3 (input3, inds, ctors, recnames)
+      match mapped with
       | core.result.Result.Ok _ =>
         let (r4, input4, checks5) ← inductive.check_computation_rules input3 cfg checks4 (alloc.vec.Vec.deref val3)
-        match r4 with
+        let mapped ← core.result.Result.map_err
+          inductive.generate_inner.closure_11.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic
+          r4 (input4, inds, ctors, recnames)
+        match mapped with
         | core.result.Result.Ok _ =>
           let (input5, checks6) ← inductive.install_rules input4 checks5 (alloc.vec.Vec.deref val3)
-          Result.ok (core.result.Result.Ok (val3, recursive, reflexive, result1, index_levels), input5, checks6)
+          Result.ok (core.result.Result.Ok (val3, recursive, result1, index_levels), input5, checks6)
         | core.result.Result.Err e1 => Result.ok (core.result.Result.Err e1, input4, checks5)
       | core.result.Result.Err e1 => Result.ok (core.result.Result.Err e1, input3, checks4)) =
         Result.ok (r0, s', c')) :
@@ -749,14 +780,16 @@ private theorem generate_inner_tail_outer_eq {cfg : limits.Config} {inp s' : par
   obtain ⟨_, -, h⟩ := bind_eq_ok h
   obtain ⟨⟨d4, input3⟩, hd4, h⟩ := bind_eq_ok h
   have f3 := inductive_declare_outer_eq hd4
-  cases d4 with
+  obtain ⟨mapped, -, h⟩ := bind_eq_ok h
+  cases mapped with
   | Err _ =>
     cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective h)).2).1
     exact f3
   | Ok _ =>
   obtain ⟨⟨cr, input4, _⟩, hcr, h⟩ := bind_eq_ok h
   have f4 := (check_computation_rules_outer_eq hcr).trans f3
-  cases cr with
+  obtain ⟨mapped, -, h⟩ := bind_eq_ok h
+  cases mapped with
   | Err _ =>
     cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective h)).2).1
     exact f4
@@ -765,78 +798,136 @@ private theorem generate_inner_tail_outer_eq {cfg : limits.Config} {inp s' : par
     cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective h)).2).1
     exact (install_rules_outer_eq hlast).trans f4
 
+/-- Checking constructors with temporary axiom rows restores the generator frame on every verdict. -/
+private theorem check_ctors_restored_frame {s inp1 : parse.Input}
+    {f f' : inductive.generate_inner.closure_5} {checked}
+    (withRestored : parse.Input.with_restored_decls0VecVecOptionPairU32Usizegenerate_innerclosure_5
+      s f = Result.ok (checked, inp1, f')) : GenFrame inp1 s := by
+  unfold parse.Input.with_restored_decls0VecVecOptionPairU32Usizegenerate_innerclosure_5 at withRestored
+  obtain ⟨_, -, withRestored⟩ := bind_eq_ok withRestored
+  obtain ⟨_, -, withRestored⟩ := bind_eq_ok withRestored
+  obtain ⟨⟨_, guarded, _⟩, guardRun, withRestored⟩ := bind_eq_ok withRestored
+  obtain ⟨_, -, withRestored⟩ := bind_eq_ok withRestored
+  obtain ⟨_, -, withRestored⟩ := bind_eq_ok withRestored
+  obtain ⟨_, refresh, withRestored⟩ := bind_eq_ok withRestored
+  cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective withRestored)).2).1
+  unfold parse.Input.guarded0VecVecOptionPairU32Usizegenerate_innerclosure_5 at guardRun
+  simp only [core.mem.replace] at guardRun
+  obtain ⟨⟨_, _, afterCheck⟩, run, guardRun⟩ := bind_eq_ok guardRun
+  have guardedEq := (Prod.mk.inj (Prod.mk.inj (Result.ok_injective guardRun)).2).1
+  subst guarded
+  unfold inductive.generate_inner.closure_5.Insts.CoreOpsFunctionFnOnceTupleMut10InputResultVecVecOptionPairU32UsizeErrorDiagnostic.call_once at run
+  simp only [lift, alloc.sync.Arc.deref, bind_ok] at run
+  obtain ⟨⟨_, temp⟩, axioms, run⟩ := bind_eq_ok run
+  obtain ⟨mapped, -, run⟩ := bind_eq_ok run
+  have same : GenFrame afterCheck temp := by
+    cases mapped
+    case Ok =>
+      iterate 8 obtain ⟨_, -, run⟩ := bind_eq_ok run
+      obtain ⟨ctors, -, run⟩ := bind_eq_ok run
+      cases ctors
+      case Ok =>
+        obtain ⟨_, -, run⟩ := bind_eq_ok run
+        obtain ⟨eta, -, run⟩ := bind_eq_ok run
+        cases eta <;> cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective run)).2).2 <;> exact GenFrame.refl _
+      cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective run)).2).2
+      exact GenFrame.refl _
+    cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective run)).2).2
+    exact GenFrame.refl _
+  have h := same.trans (declare_inductive_formers_as_axioms_outer_eq axioms)
+  obtain ⟨⟨jobs, stores, views, tx, _, names, levels, exprs, clique, verdicts⟩, deps⟩ := h
+  exact (refresh_context_outer_eq refresh).trans
+    ⟨⟨jobs, stores, views, tx, rfl, names, levels, exprs, clique, verdicts⟩, deps⟩
+
 theorem generate_inner_outer_eq {cfg : limits.Config} {s s' : parse.Input} {is0 : Slice inductive.Ind}
     {cs0 : Slice inductive.Ctor} {rn : Slice U32} {r0} {c c' : nbe.Store}
     (hg : inductive.generate_inner s cfg c is0 cs0 rn = Result.ok (r0, s', c')) :
     GenFrame s' s := by
+  have continueBind {α β : Type} {x : Result α} {f : α → Result β} {y : β}
+      (h : Aeneas.Std.bind x f = Result.ok y) : ∃ a, f a = Result.ok y := by
+    obtain ⟨a, _, rest⟩ := bind_eq_ok h
+    exact ⟨a, rest⟩
   unfold inductive.generate_inner at hg
   simp only [lift, alloc.sync.Arc.deref, bind_ok, core.slice.Slice.iter,
-    core.iter.traits.iterator.Iterator.map.default, check.Checker.into_parts, nbe.Engine.into_parts] at hg
-  iterate 11 obtain ⟨_, -, hg⟩ := bind_eq_ok hg
-  obtain ⟨⟨r1, _, _⟩, -, hg⟩ := bind_eq_ok hg
-  iterate 3 obtain ⟨_, -, hg⟩ := bind_eq_ok hg
+    core.iter.traits.iterator.Iterator.map.default] at hg
+  iterate 16 obtain ⟨_, hg⟩ := continueBind hg
+  obtain ⟨r1, hg⟩ := continueBind hg
   cases r1 with
   | Err _ =>
     cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective hg)).2).1
     exact GenFrame.refl _
-  | Ok _ =>
-  obtain ⟨_, -, hg⟩ := bind_eq_ok hg
-  obtain ⟨⟨d2, input1⟩, hd2, hg⟩ := bind_eq_ok hg
-  have f1 := declare_checked_inductives_outer_eq hd2
-  clear hd2
-  cases d2 with
-  | Err _ =>
-    cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective hg)).2).1
-    exact f1
-  | Ok _ =>
-  iterate 5 obtain ⟨_, -, hg⟩ := bind_eq_ok hg
-  obtain ⟨⟨r2, _⟩, -, hg⟩ := bind_eq_ok hg
-  iterate 3 obtain ⟨_, -, hg⟩ := bind_eq_ok hg
+  | Ok v1 =>
+  obtain ⟨res, ils⟩ := v1
+  obtain ⟨_, hg⟩ := continueBind hg
+  obtain ⟨_, hg⟩ := continueBind hg
+  obtain ⟨r2, hg⟩ := continueBind hg
   cases r2 with
   | Err _ =>
     cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective hg)).2).1
-    exact f1
+    exact GenFrame.refl _
   | Ok _ =>
-  iterate 5 obtain ⟨_, -, hg⟩ := bind_eq_ok hg
-  obtain ⟨⟨r3, _⟩, -, hg⟩ := bind_eq_ok hg
-  obtain ⟨_, -, hg⟩ := bind_eq_ok hg
-  cases r3 with
+  obtain ⟨_, hg⟩ := continueBind hg
+  obtain ⟨r4, hg⟩ := continueBind hg
+  cases r4 with
+  | Err _ =>
+    cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective hg)).2).1
+    exact GenFrame.refl _
+  | Ok _ =>
+  obtain ⟨_, hg⟩ := continueBind hg
+  obtain ⟨r6, hg⟩ := continueBind hg
+  cases r6 with
+  | Err _ =>
+    cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective hg)).2).1
+    exact GenFrame.refl _
+  | Ok _ =>
+  obtain ⟨⟨checked, inp1, _⟩, withRestored, hg⟩ := bind_eq_ok hg
+  obtain ⟨_, hg⟩ := continueBind hg
+  have f0 := check_ctors_restored_frame withRestored
+  change GenFrame inp1 s at f0
+  clear withRestored
+  cases checked with
+  | Err _ =>
+    cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective hg)).2).1
+    exact f0
+  | Ok _ =>
+  obtain ⟨⟨d2, input1⟩, hd2, hg⟩ := bind_eq_ok hg
+  have f1 := (declare_checked_inductives_outer_eq hd2).trans f0
+  obtain ⟨d2m, hg⟩ := continueBind hg
+  cases d2m with
   | Err _ =>
     cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective hg)).2).1
     exact f1
-  | Ok val2 =>
+  | Ok _ =>
   obtain ⟨⟨d3, input2⟩, hd3, hg⟩ := bind_eq_ok hg
   have f2 := (declare_constructors_outer_eq hd3).trans f1
-  clear hd3 f1
-  cases d3 with
+  obtain ⟨d3m, hg⟩ := continueBind hg
+  cases d3m with
   | Err _ =>
     cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective hg)).2).1
     exact f2
   | Ok _ =>
-  obtain ⟨_, -, hg⟩ := bind_eq_ok hg
+  obtain ⟨_, hg⟩ := continueBind hg
+  obtain ⟨_, hg⟩ := continueBind hg
+  obtain ⟨_, hg⟩ := continueBind hg
   obtain ⟨⟨input3, _, _⟩, hbranch, hg⟩ := bind_eq_ok hg
   have f3 : GenFrame input3 s := by
-    cases val2 with
-    | true =>
-      simp only [↓reduceIte] at hbranch
-      cases (Prod.mk.inj (Result.ok_injective hbranch)).1
-      exact f2
-    | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte] at hbranch
-      obtain ⟨⟨_, _⟩, -, hbranch⟩ := bind_eq_ok hbranch
+    split at hbranch
+    · obtain ⟨⟨_, _⟩, -, hbranch⟩ := bind_eq_ok hbranch
       obtain ⟨_, -, hbranch⟩ := bind_eq_ok hbranch
       obtain ⟨⟨_, _⟩, -, hbranch⟩ := bind_eq_ok hbranch
       cases (Prod.mk.inj (Result.ok_injective hbranch)).1
       exact f2
-  iterate 5 obtain ⟨_, -, hg⟩ := bind_eq_ok hg
-  obtain ⟨⟨r4, _⟩, -, hg⟩ := bind_eq_ok hg
+    · cases (Prod.mk.inj (Result.ok_injective hbranch)).1
+      exact f2
+  iterate 7 obtain ⟨_, hg⟩ := continueBind hg
+  obtain ⟨r4, hg⟩ := continueBind hg
   cases r4 with
   | Err _ =>
     cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective hg)).2).1
     exact f3
   | Ok _ =>
-  iterate 2 obtain ⟨_, -, hg⟩ := bind_eq_ok hg
-  obtain ⟨dep, -, hg⟩ := bind_eq_ok hg
+  iterate 3 obtain ⟨_, hg⟩ := continueBind hg
+  obtain ⟨dep, hg⟩ := continueBind hg
   cases dep with
   | Err _ =>
     cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective hg)).2).1
@@ -1223,10 +1314,12 @@ private abbrev zeroRankCtorInput (out : _root_.Sum
     parse.Input := match out with
   | .inl (input, _, _) | .inr (_, input) => input
 
-private theorem zero_rank_ctor_input {all input n np target inds j it j' key ps ty nps ni cs rec refl nest names ret il safe partial_ id nps' ni' cs'} :
+private theorem zero_rank_ctor_input {all input n np target inds j it j' key ps ty nps ni cs rec nest names ret il imp k proj eta large safe partial_ id
+        nps' ni' cs' imp' k' proj' eta' large'} :
     ∀ iter ctors out,
       inductive.Nested.zero_rank_nested_family_loop0_loop1 all iter n input np target inds ctors j it j'
-        key ps ty nps ni cs rec refl nest names ret il safe partial_ id nps' ni' cs' = Result.ok out →
+        key ps ty nps ni cs rec nest names ret il imp k proj eta large safe partial_ id
+        nps' ni' cs' imp' k' proj' eta' large' = Result.ok out →
       zeroRankCtorInput out = input := by
   partial_induct inductive.Nested.zero_rank_nested_family_loop0_loop1
   intro loop ih iter ctors out h
@@ -1242,9 +1335,11 @@ private theorem zero_rank_family_outer_eq {i o n np all aux us ps target target'
       (h : inductive.Nested.zero_rank_nested_family_loop0_loop0 all aux us ps it n input np target inds ctors
         store template pairs = Result.ok out) : GenCtxFrame (zeroRankFindInput out) input :=
     zero_rank_find_outer_eq n _ _ _ _ _ _ _ h
-  have ctorFrame {iter input target inds ctors j it j' key ps ty nps ni cs rec refl nest names ret il safe partial_ id nps' ni' cs' out}
+  have ctorFrame {iter input target inds ctors j it j' key ps ty nps ni cs rec nest names ret il imp k proj eta large safe partial_ id
+        nps' ni' cs' imp' k' proj' eta' large' out}
       (h : inductive.Nested.zero_rank_nested_family_loop0_loop1 all iter n input np target inds ctors j it j'
-        key ps ty nps ni cs rec refl nest names ret il safe partial_ id nps' ni' cs' = Result.ok out) :
+        key ps ty nps ni cs rec nest names ret il imp k proj eta large safe partial_ id
+        nps' ni' cs' imp' k' proj' eta' large' = Result.ok out) :
       zeroRankCtorInput out = input := zero_rank_ctor_input _ _ _ h
   have loopFrame : ∀ it input (inds : alloc.vec.Vec inductive.Ind) (ctors : alloc.vec.Vec inductive.Ctor) out,
       inductive.Nested.zero_rank_nested_family_loop0 all aux us ps it n input np target inds ctors = Result.ok out →

@@ -90,8 +90,8 @@ theorem FExpr.Denotes.compatType {eqPos : Nat} {ηeq : Head E.1 (.inductive Eq.s
       (.app (hf.wkNOpen 3) (.bvar (by simp) (by decide)))
       (.app (hf.wkNOpen 3) (.bvar (by simp) (by decide))))))
 
-theorem FExpr.Denotes.quotMotiveType {pos : Nat} {η : Head E.1 .quot}
-    (hη : E.1.lookup pos = some ⟨.quot, η⟩) {l : FLevel} {l' : RawLevel ℓ} {α r : FExpr}
+theorem FExpr.Denotes.quotMotiveType {pos : Nat} {qr : QuotRule} {η : Head E.1 (.quot qr)}
+    (hη : E.1.lookup pos = some ⟨.quot qr, η⟩) {l : FLevel} {l' : RawLevel ℓ} {α r : FExpr}
     {α' r' : Expr E.1 ℓ n} :
     FLevel.Denotes l l' →
     FExpr.Denotes E 0 α α' →
@@ -99,8 +99,8 @@ theorem FExpr.Denotes.quotMotiveType {pos : Nat} {η : Head E.1 .quot}
     FExpr.Denotes E 0 (FExpr.quotMotiveType pos l α r) (Quot.motiveType η ⟦l'⟧ α' r') :=
   fun hl hα hr => .forallE (.quot hη hl hα hr) (.sort .zero)
 
-theorem FExpr.Denotes.quotMinorType {pos : Nat} {η : Head E.1 .quot}
-    (hη : E.1.lookup pos = some ⟨.quot, η⟩) {l : FLevel} {l' : RawLevel ℓ} {α r β : FExpr}
+theorem FExpr.Denotes.quotMinorType {pos : Nat} {qr : QuotRule} {η : Head E.1 (.quot qr)}
+    (hη : E.1.lookup pos = some ⟨.quot qr, η⟩) {l : FLevel} {l' : RawLevel ℓ} {α r β : FExpr}
     {α' r' β' : Expr E.1 ℓ n} :
     FLevel.Denotes l l' →
     FExpr.Denotes E 0 α α' →

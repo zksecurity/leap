@@ -1,7 +1,7 @@
 use crate::check::Result;
 
 pub(super) const MAGIC: &[u8] = b"leap-kernel-section";
-pub(super) const VERSION: u32 = 2;
+pub(super) const VERSION: u32 = 4;
 pub(super) const SELF_SLOT: u32 = u32::MAX;
 
 #[derive(Clone, Copy)]

@@ -554,13 +554,13 @@ theorem Expr.denote_eq_of_noSelfCtorRecr {ζ₀ : Sigs} {ι : IndSig}
     (hrecr : ∀ {ι'} (η : Head ζ₀ (.inductive ι')) s ls l vps vms vmins vis vmaj,
       ε₁ (.recr (.there η) s ls l vps vms vmins vis vmaj) =
       ε₂ (.recr (.there η) s ls l vps vms vmins vis vmaj))
-    (hquot : ∀ (η : Head (ζ₀.snoc (.inductive ι)) .quot) l α r,
+    (hquot : ∀ {qr : QuotRule} (η : Head (ζ₀.snoc (.inductive ι)) (.quot qr)) l α r,
       ε₁ (.quot η l α r) = ε₂ (.quot η l α r))
-    (hquotMk : ∀ (η : Head (ζ₀.snoc (.inductive ι)) .quot) l α r a,
+    (hquotMk : ∀ {qr : QuotRule} (η : Head (ζ₀.snoc (.inductive ι)) (.quot qr)) l α r a,
       ε₁ (.quotMk η l α r a) = ε₂ (.quotMk η l α r a))
-    (hquotLift : ∀ (η : Head (ζ₀.snoc (.inductive ι)) .quot) l₁ l₂ α r β f h a,
+    (hquotLift : ∀ {qr : QuotRule} (η : Head (ζ₀.snoc (.inductive ι)) (.quot qr)) l₁ l₂ α r β f h a,
       ε₁ (.quotLift η l₁ l₂ α r β f h a) = ε₂ (.quotLift η l₁ l₂ α r β f h a))
-    (hquotInd : ∀ (η : Head (ζ₀.snoc (.inductive ι)) .quot) l α r β f a,
+    (hquotInd : ∀ {qr : QuotRule} (η : Head (ζ₀.snoc (.inductive ι)) (.quot qr)) l α r β f a,
       ε₁ (.quotInd η l α r β f a) = ε₂ (.quotInd η l α r β f a))
     {ℓ n : Nat} {e : Expr (ζ₀.snoc (.inductive ι)) ℓ n}
     (hno : e.NoSelfCtorRecr) (ls : Fin ℓ → Level 0) (γ : Slots.{u} n) :

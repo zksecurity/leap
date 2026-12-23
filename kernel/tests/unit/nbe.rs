@@ -119,8 +119,8 @@ mod tests {
         input.declare(Declaration::Inductive(InductiveBlock { params: 0, types: vec![Inductive {
             signature: signature(nat, ty), indices: 0, unsafe_: false,
             constructors: vec![Constructor { signature: signature(zero, nt), fields: 0, unsafe_: false },
-                Constructor { signature: signature(succ, st), fields: 1, unsafe_: false }],
-        }] })).unwrap();
+                Constructor { signature: signature(succ, st), fields: 1, unsafe_: false }], is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true
+}] })).unwrap();
         let (z, s) = (input.t.constant(zero, &[]), input.t.constant(succ, &[]));
         let literal = input.t.app(s, z);
         let literal = input.t.app(s, literal);
@@ -303,7 +303,14 @@ mod tests {
         assert!(matches!(result, Ok(None)));
     }
 
-    fn string_iota_is_stuck(ctor_params: usize, positive: bool, k: bool, supported: bool) -> bool {
+    #[test]
+    fn string_iota_rejects_constructor_aliases() {
+        for (params, positive, k) in [(0, true, false), (1, true, false), (0, false, false), (0, false, true)] {
+            assert!(string_iota_is_stuck(params, positive, k));
+        }
+    }
+
+    fn string_iota_is_stuck(ctor_params: usize, positive: bool, k: bool) -> bool {
         use crate::parse::Input;
         use std::num::NonZeroUsize;
         let mut input = Input::new(NonZeroUsize::new(1).unwrap());
@@ -333,8 +340,10 @@ mod tests {
         let rhs = t.node(Node::Nat(BigUint::from(37u32).into()));
         for (name, ty, kind) in [
             (carrier, family_ty, Kind::Inductive { params: ctor_params, indices: 0,
-                ctors: vec![ctor], recursive: false, reflexive: false, nested: 0,
-                all: vec![carrier], result: if positive { one } else { 0 }, index: 0 }),
+                ctors: vec![ctor], recursive: false, nested: 0,
+                all: vec![carrier], result: if positive { one } else { 0 }, index: 0, is_impredicative: false,
+                is_k: false, has_projections: positive, has_eta: positive, has_large_elim: true,
+            }),
             (ctor, ctor_ty, Kind::Constructor { induct: carrier, params: ctor_params, fields: 0 }),
             (rec, rec_ty, Kind::Recursor { params: 0, indices: 0, motives: 0, minors: 0,
                 rules: vec![crate::env::Rule { ctor, nfields: 0, rhs }], k, induct: carrier }),
@@ -353,44 +362,77 @@ mod tests {
         let value = t.node(Node::Lam(list, body));
         d.kind = Kind::Definition { value, hints: Hints::Abbrev };
         env.decls_mut().insert(of_list, Arc::new(d));
-        if !supported {
-            let of_nat = env.name("Char.ofNat");
-            let mut d = env.get(of_nat).unwrap().clone();
-            d.params.push(env.name("extra"));
-            env.decls_mut().insert(of_nat, Arc::new(d));
-        }
         let literal = t.node(Node::Str(Arc::new(String::new())));
         let rec_expr = t.constant(rec, &[]);
         let call = t.app(rec_expr, literal);
         let mut en = Engine::new(crate::limits::Config::DEFAULT, t, None, env, &crate::synthetic::Context::LIVE, Store::default(), vec![], false, false);
         let call = en.eval_term(call).unwrap();
         let Val::Neutral(Head::Const(_, ls, _), sp) = en.view().val(call) else { unreachable!() };
-        en.iota(rec, ls, sp).ok().expect("iota verdict").is_none()
+        match en.iota(rec, ls, sp) {
+            Ok(opt) => !positive && opt.is_none(),
+            Err(_) => {
+                assert!(matches!(en.take_failure(), Failure::Error(e)
+                    if e.to_string() == "string literal requires the canonical String package"));
+                true
+            }
+        }
     }
 
     #[test]
-    fn string_iota_requires_a_parameterless_constructor() {
-        assert!(string_iota_is_stuck(1, true, false, true));
+    fn native_add_with_extra_universe_computes_but_fails_declaration_checking() {
+        use crate::declaration::{Declaration, Safety, Signature};
+        let mut i = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        i.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
+        let nat = i.t.constant(i.env.name("Nat"), &[]);
+        let add = i.t.constant(i.env.name("Nat.add"), &[0]);
+        let zero = i.node(Node::Nat(Arc::new(BigUint::zero())));
+        let call = i.t.apps(add, &[zero, zero]);
+        let reduced = i.whnf_under(vec![], call, 0).unwrap();
+        assert!(i.t.same_structure(reduced, zero));
+
+        let name = i.env.name("badAdd");
+        i.declare(Declaration::Definition {
+            signature: Signature { name, params: vec![], ty: nat },
+            value: call,
+            hints: Hints::Abbrev,
+            safety: Safety::Safe,
+        }).unwrap();
+        let error = i.flush().unwrap_err().to_string();
+        assert!(error.contains("incorrect number of universe levels parameters for 'Nat.add'"), "{error}");
     }
 
     #[test]
-    fn string_iota_requires_a_positive_major_level() {
-        assert!(string_iota_is_stuck(0, false, false, true));
-    }
-
-    #[test]
-    fn string_iota_does_not_use_k_reduction() {
-        assert!(string_iota_is_stuck(0, false, true, true));
-    }
-
-    #[test]
-    fn string_iota_fires_at_a_positive_parameterless_constructor() {
-        assert!(!string_iota_is_stuck(0, true, false, true));
-    }
-
-    #[test]
-    fn string_iota_declines_an_unsupported_expansion() {
-        assert!(string_iota_is_stuck(0, true, false, false));
+    fn pending_additions_compute_an_inner_add_with_extra_universe() {
+        let mut i = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        i.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
+        let add = i.env.name("Nat.add");
+        let rec = i.env.name("Nat.rec");
+        let ctx = &crate::synthetic::Context::LIVE;
+        let mut en = Engine::new(
+            crate::limits::Config::DEFAULT, std::mem::take(&mut i.t), None, &i.env, ctx,
+            Store::default(), vec![], false, false,
+        );
+        assert!(crate::native::authorized(&mut en.t, &i.env, ctx, &mut en.s.native, add));
+        // Model R x reducing to x in Nat.add (R (Nat.add.{0} (R 0) 1)) 1.
+        let recursor = Val::Neutral(Head::Const(rec, List(0), Class::Recursor), 0);
+        let zero = en.nat(BigUint::zero());
+        let one = en.nat(BigUint::one());
+        let child = en.push(recursor);
+        en.set_red(child, zero.0);
+        let bad = en.named(add, &[0]);
+        let partial = en.neutral_apply(bad, child);
+        let inner = en.neutral_apply(partial, one);
+        let root = en.push(recursor);
+        en.set_red(root, inner.0);
+        // Cached recursor steps and the pending addition need no recursive unfold.
+        en.depth_limit = 0;
+        for _ in 0..2 {
+            let operands = en.native_operands(Op::Add, add, root, one, true).ok().flatten();
+            assert_eq!(operands, Some((BigUint::one(), BigUint::one())));
+            let result = en.get_whnf(root).unwrap();
+            assert_eq!(en.s.vals[inner.0 as usize].red, result.0);
+            assert_eq!(en.view().nat_value(result), Some(&BigUint::one()));
+        }
     }
 
     #[test]
@@ -1325,7 +1367,7 @@ mod tests {
         let b = ck.local(ty, None, None);
         let convertible = ck.defeq(a, b).unwrap();
         let major = ck.en.eval_term(a).unwrap();
-        let expanded = ck.en.structure_eta(n, major, true).ok().unwrap() != major;
+        let expanded = ck.en.structure_eta(n, major).ok().unwrap() != major;
         input.t = ck.into_parts().0;
         (expanded, convertible)
     }
@@ -1345,7 +1387,7 @@ mod tests {
             })
             .unwrap();
         let field = input.t.constant(data, &[]);
-        let structure = |input: &mut crate::parse::Input, name: &str, sort: Expr| {
+        let structure = |input: &mut crate::parse::Input, name: &str, sort: Expr, is_prop: bool| {
             let n = input.env.name(name);
             let mk = input.env.str_name(n, "mk");
             let target = input.t.constant(n, &[]);
@@ -1362,21 +1404,26 @@ mod tests {
                             unsafe_: false,
                         }],
                         unsafe_: false,
+                        is_impredicative: is_prop,
+                        is_k: false,
+                        has_projections: !is_prop,
+                        has_eta: !is_prop,
+                        has_large_elim: !is_prop,
                     }],
                 }))
                 .unwrap();
             n
         };
-        let proof = structure(&mut input, "Ex", prop);
-        let boxed = structure(&mut input, "Box", type_);
+        let proof = structure(&mut input, "Ex", prop, true);
+        let boxed = structure(&mut input, "Box", type_, false);
         input.flush().unwrap();
         // A Prop structure with a data field is not expanded; its inhabitants agree by proof irrelevance.
         assert_eq!(structure_eta_at_a_local(&mut input, proof), (false, true));
         assert_eq!(structure_eta_at_a_local(&mut input, boxed), (true, false));
-        // A data structure whose installed result level reads zero is not expanded either.
+        // A data structure whose installed `has_eta` flag is false is not expanded either.
         let mut d = input.env.get(boxed).unwrap().clone();
-        let Kind::Inductive { result, .. } = &mut d.kind else { unreachable!() };
-        *result = 0;
+        let Kind::Inductive { has_eta, .. } = &mut d.kind else { unreachable!() };
+        *has_eta = false;
         input.env.decls_mut().insert(boxed, Arc::new(d));
         assert_eq!(structure_eta_at_a_local(&mut input, boxed), (false, false));
     }
@@ -1426,86 +1473,63 @@ mod tests {
                         unsafe_: false,
                     }],
                     unsafe_: false,
+                    is_impredicative: true,
+                    is_k: false,
+                    has_projections: false,
+                    has_eta: false,
+                    has_large_elim: false,
+                }],
+            }))
+            .unwrap();
+        // Predicative Prop structure `PBox (α : Prop) : Prop | mk : α → PBox α` allows projections.
+        let pbox = input.env.name("PBox");
+        let pbox_mk = input.env.str_name(pbox, "mk");
+        let pbox_ty = input.t.node(Node::Pi(prop, prop));
+        let pbox_fam = input.t.constant(pbox, &[]);
+        let pbox_target = input.t.app(pbox_fam, outer);
+        let pbox_fields = input.t.node(Node::Pi(alpha, pbox_target));
+        let pbox_mk_ty = input.t.node(Node::Pi(prop, pbox_fields));
+        input
+            .declare(Declaration::Inductive(InductiveBlock {
+                params: 1,
+                types: vec![Inductive {
+                    signature: Signature { name: pbox, params: vec![], ty: pbox_ty },
+                    indices: 0,
+                    constructors: vec![Constructor {
+                        signature: Signature { name: pbox_mk, params: vec![], ty: pbox_mk_ty },
+                        fields: 1,
+                        unsafe_: false,
+                    }],
+                    unsafe_: false,
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: true,
+                    has_eta: true,
+                    has_large_elim: true,
                 }],
             }))
             .unwrap();
         input.flush().unwrap();
-        // Ex.mk.{1} (N → N) (fun n => n) projects data out of a proposition.
+        // Impredicative `Ex` has `has_projections = false`, so both instances reject projection.
         let mk_one = input.t.constant(mk, &[one]);
         let function = input.t.node(Node::Pi(data, data));
         let bound = input.t.node(Node::Bound(0));
         let identity = input.t.node(Node::Lam(data, bound));
         let forged = input.t.apps(mk_one, &[function, identity]);
-        // Ex.mk.{0} P p projects a proof.
         let mk_zero = input.t.constant(mk, &[0]);
-        let proved = input.t.apps(mk_zero, &[truth, proof]);
+        let ex_proved = input.t.apps(mk_zero, &[truth, proof]);
+        // Predicative `PBox.mk P p` projects a proof.
+        let pbox_mk_c = input.t.constant(pbox_mk, &[]);
+        let proved = input.t.apps(pbox_mk_c, &[truth, proof]);
         let mut ck = crate::check::Checker::new(crate::limits::Config::DEFAULT, std::mem::take(&mut input.t), &input.env, &crate::synthetic::Context::LIVE, Store::default(), vec![]);
         let forged = ck.en.eval_term(forged).unwrap();
         assert!(ck.en.project(forged, ex, 0).is_err());
+        let ex_proved = ck.en.eval_term(ex_proved).unwrap();
+        assert!(ck.en.project(ex_proved, ex, 0).is_err());
         let proved = ck.en.eval_term(proved).unwrap();
-        let field = ck.en.project(proved, ex, 0).ok().unwrap();
+        let field = ck.en.project(proved, pbox, 0).ok().unwrap();
         let expected = ck.en.eval_term(proof).unwrap();
         assert_eq!(field, expected);
-    }
-
-    /// The instance positivity test agrees with positivity of the substituted level built in the
-    /// store, on every term level two rounds of `succ`, `max` and `imax` build from zero, one and two
-    /// parameters, at instance arguments
-    /// that include zero, and on argument lists of the wrong length.
-    #[test]
-    fn positive_instance_agrees_with_the_substituted_level() {
-        let mut t = Terms::new();
-        let mut env = Environment::new();
-        let (u, v, w) = (env.name("u"), env.name("v"), env.name("w"));
-        let zero = t.level(Univ::Zero);
-        let one = t.level(Univ::Succ(zero));
-        let mut levels = vec![zero, one, t.level(Univ::Param(u)), t.level(Univ::Param(v))];
-        for _ in 0..2 {
-            let previous = levels.clone();
-            for &a in &previous {
-                levels.push(t.level(Univ::Succ(a)));
-                for &b in &previous {
-                    levels.push(t.level(Univ::Max(a, b)));
-                    levels.push(t.level(Univ::IMax(a, b)));
-                }
-            }
-            levels.sort_unstable();
-            levels.dedup();
-        }
-        let mut ck = crate::check::Checker::new(crate::limits::Config::DEFAULT, t, &env, &crate::synthetic::Context::LIVE, Store::default(), vec![]);
-        let store = &mut ck.en.s.u;
-        let zero = store.level(Univ::Zero);
-        let one = store.level(Univ::Succ(zero));
-        let param = store.level(Univ::Param(w));
-        let args = [
-            zero,
-            one,
-            param,
-            store.level(Univ::Succ(param)),
-            store.level(Univ::Max(param, zero)),
-            store.level(Univ::IMax(param, zero)),
-            store.level(Univ::IMax(zero, one)),
-        ];
-        let params = [u, v];
-        let mut compared = 0;
-        for &l in &levels {
-            let imported = ck.en.import_level(l);
-            let single = ck.en.list(&[args[0]]);
-            assert_eq!(ck.en.positive_instance(l, &params, single), ck.en.s.u.positive(imported));
-            for &a in &args {
-                for &b in &args {
-                    let substituted = ck.en.s.u.subst_level(imported, &params, &[a, b]);
-                    let list = ck.en.list(&[a, b]);
-                    assert_eq!(
-                        ck.en.positive_instance(l, &params, list),
-                        ck.en.s.u.positive(substituted),
-                        "level {l} at {a}, {b}"
-                    );
-                    compared += 1;
-                }
-            }
-        }
-        assert!(compared > 100_000);
     }
 
     /// Whether a checked projection of field 0 of a local of type `n` succeeds.
@@ -1551,15 +1575,20 @@ mod tests {
                         unsafe_: false,
                     }],
                     unsafe_: false,
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: true,
+                    has_eta: true,
+                    has_large_elim: true,
                 }],
             }))
             .unwrap();
         input.flush().unwrap();
         assert!(checked_field_projection(&mut input, boxed));
-        // An owner whose declared result level is zero projects only proofs, whatever its instance's sort.
+        // An owner whose installed `has_projections` flag is false cannot be projected.
         let mut d = input.env.get(boxed).unwrap().clone();
-        let Kind::Inductive { result, .. } = &mut d.kind else { unreachable!() };
-        *result = 0;
+        let Kind::Inductive { has_projections, .. } = &mut d.kind else { unreachable!() };
+        *has_projections = false;
         input.env.decls_mut().insert(boxed, Arc::new(d));
         assert!(!checked_field_projection(&mut input, boxed));
     }
@@ -1814,7 +1843,7 @@ mod tests {
         let type1 = i.node(Node::Sort(u2));
         let b0 = i.node(Node::Bound(0));
         let b1 = i.node(Node::Bound(1));
-        let b2 = i.node(Node::Bound(2));
+        let _b2 = i.node(Node::Bound(2));
         // N : Type 0, n : N
         let nat_n = i.str_name(0, "N");
         i.declare(Declaration::Axiom {
@@ -1842,24 +1871,13 @@ mod tests {
         })
         .unwrap();
         let r_e = i.node(Node::Const(r_name, universe_args(&[])));
-        // Acc : Nat → Prop with | intro (x : Nat) (f : ∀ y, R y x → Acc y) : Acc x
+        // K-like `Acc : Nat → Prop | intro : Acc n`, then synthetically disable `k` on `Acc.rec`
+        // so `C x h` stays stuck on `h : Acc x` while `C x Acc.intro` reduces to `Nat → Nat`.
         let acc_n = i.str_name(0, "Acc");
         let intro_n = i.str_name(acc_n, "intro");
         let acc_e = i.node(Node::Const(acc_n, universe_args(&[])));
         let acc_ty = i.node(Node::Pi(nat_e, prop));
-        let intro_ty = {
-            // under x=b0: (f : (y : Nat) → R y x → Acc y) → Acc x
-            let ryx = {
-                let t = i.node(Node::App(r_e, b0));
-                i.node(Node::App(t, b1))
-            };
-            let acc_y = i.node(Node::App(acc_e, b1));
-            let f_inner = i.node(Node::Pi(ryx, acc_y));
-            let f_ty = i.node(Node::Pi(nat_e, f_inner));
-            let ret = i.node(Node::App(acc_e, b1));
-            let t = i.node(Node::Pi(f_ty, ret));
-            i.node(Node::Pi(nat_e, t))
-        };
+        let intro_ty = i.node(Node::App(acc_e, n_e));
         i.declare(Declaration::Inductive(InductiveBlock {
             params: 0,
             types: vec![Inductive {
@@ -1867,17 +1885,27 @@ mod tests {
                 indices: 1,
                 constructors: vec![Constructor {
                     signature: Signature { name: intro_n, params: vec![], ty: intro_ty },
-                    fields: 2,
+                    fields: 0,
                     unsafe_: false,
                 }],
                 unsafe_: false,
+                is_impredicative: false,
+                is_k: true,
+                has_projections: false,
+                has_eta: false,
+                has_large_elim: true,
             }],
         }))
         .unwrap();
         i.flush().unwrap();
-        // C (a : Nat) (h : Acc a) : Type 0 := Acc.rec.{1} (fun _ _ => Type 0) (fun _ _ _ => Nat → Nat) a h
-        let c_name = i.str_name(0, "C");
         let acc_rec_n = i.str_name(acc_n, "rec");
+        let mut acc_rec_decl = i.env.get(acc_rec_n).unwrap().clone();
+        if let Kind::Recursor { k, .. } = &mut acc_rec_decl.kind {
+            *k = false;
+        }
+        i.env.decls_mut().insert(acc_rec_n, Arc::new(acc_rec_decl));
+        // C (a : Nat) (h : Acc a) : Type 0 := Acc.rec.{1} (fun _ _ => Type 0) (Nat → Nat) a h
+        let c_name = i.str_name(0, "C");
         let acc_rec = i.node(Node::Const(acc_rec_n, universe_args(&[u2])));
         let nat_to_nat = i.node(Node::Pi(nat_e, nat_e));
         let c_ty = {
@@ -1889,28 +1917,7 @@ mod tests {
             let acc_a = i.node(Node::App(acc_e, b0));
             let m1 = i.node(Node::Lam(acc_a, type0));
             let motive = i.node(Node::Lam(nat_e, m1));
-            // minor : (x : Nat) → (f : (y : Nat) → R y x → Acc y) → ((y : Nat) → R y x → Type 0) → Type 0
-            let ryx = {
-                let t = i.node(Node::App(r_e, b0));
-                i.node(Node::App(t, b1))
-            };
-            let acc_y = i.node(Node::App(acc_e, b1));
-            let f_ty = {
-                let t = i.node(Node::Pi(ryx, acc_y));
-                i.node(Node::Pi(nat_e, t))
-            };
-            let ih_ty = {
-                // under x=b1, f=b0, y=b0 -> x=b2
-                let ryx2 = {
-                    let t = i.node(Node::App(r_e, b0));
-                    i.node(Node::App(t, b2))
-                };
-                let t = i.node(Node::Pi(ryx2, type0));
-                i.node(Node::Pi(nat_e, t))
-            };
-            let l1 = i.node(Node::Lam(ih_ty, nat_to_nat));
-            let l2 = i.node(Node::Lam(f_ty, l1));
-            let minor = i.node(Node::Lam(nat_e, l2));
+            let minor = nat_to_nat;
             let a1 = i.node(Node::App(acc_rec, motive));
             let a2 = i.node(Node::App(a1, minor));
             let a3 = i.node(Node::App(a2, b1));
@@ -1927,61 +1934,35 @@ mod tests {
         .unwrap();
         let c_e = i.node(Node::Const(c_name, universe_args(&[])));
         let intro_e = i.node(Node::Const(intro_n, universe_args(&[])));
-        // Axioms: x : Nat, f : (y : Nat) → R y x → Acc y, h : Acc x, z : C x h
-        let x_name = i.str_name(0, "x");
-        i.declare(Declaration::Axiom {
-            signature: Signature { name: x_name, params: vec![], ty: nat_e },
-            unsafe_: false,
-        })
-        .unwrap();
-        let x_e = i.node(Node::Const(x_name, universe_args(&[])));
-        let f_name = i.str_name(0, "f");
-        let f_ax_ty = {
-            let ryx = {
-                let t = i.node(Node::App(r_e, b0));
-                i.node(Node::App(t, x_e))
-            };
-            let acc_y = i.node(Node::App(acc_e, b1));
-            let t = i.node(Node::Pi(ryx, acc_y));
-            i.node(Node::Pi(nat_e, t))
-        };
-        i.declare(Declaration::Axiom {
-            signature: Signature { name: f_name, params: vec![], ty: f_ax_ty },
-            unsafe_: false,
-        })
-        .unwrap();
-        let f_e = i.node(Node::Const(f_name, universe_args(&[])));
+        let _ = r_e;
+        // Axioms: h : Acc n, z : C n h
         let h_name = i.str_name(0, "h");
-        let acc_x = i.node(Node::App(acc_e, x_e));
+        let acc_n_app = i.node(Node::App(acc_e, n_e));
         i.declare(Declaration::Axiom {
-            signature: Signature { name: h_name, params: vec![], ty: acc_x },
+            signature: Signature { name: h_name, params: vec![], ty: acc_n_app },
             unsafe_: false,
         })
         .unwrap();
         let h_e = i.node(Node::Const(h_name, universe_args(&[])));
         let z_name = i.str_name(0, "z");
-        let c_x_h = {
-            let t = i.node(Node::App(c_e, x_e));
+        let c_n_h = {
+            let t = i.node(Node::App(c_e, n_e));
             i.node(Node::App(t, h_e))
         };
         i.declare(Declaration::Axiom {
-            signature: Signature { name: z_name, params: vec![], ty: c_x_h },
+            signature: Signature { name: z_name, params: vec![], ty: c_n_h },
             unsafe_: false,
         })
         .unwrap();
         let z_e = i.node(Node::Const(z_name, universe_args(&[])));
         let _ = type1;
-        // Definition `ok : Nat := (fun y : C x (Acc.intro x f) => y n) z`
-        let intro_xf = {
-            let t = i.node(Node::App(intro_e, x_e));
-            i.node(Node::App(t, f_e))
-        };
-        let c_x_intro = {
-            let t = i.node(Node::App(c_e, x_e));
-            i.node(Node::App(t, intro_xf))
+        // Definition `ok : Nat := (fun y : C n Acc.intro => y n) z`
+        let c_n_intro = {
+            let t = i.node(Node::App(c_e, n_e));
+            i.node(Node::App(t, intro_e))
         };
         let y_n = i.node(Node::App(b0, n_e));
-        let lam = i.node(Node::Lam(c_x_intro, y_n));
+        let lam = i.node(Node::Lam(c_n_intro, y_n));
         let redex = i.node(Node::App(lam, z_e));
         let ok_name = i.str_name(0, "ok");
         i.declare(Declaration::Definition {
@@ -2062,65 +2043,6 @@ mod tests {
     }
 
     #[test]
-    fn fields_are_proofs_requires_inductive_head_at_telescope_end() {
-        let mut t = Terms::new();
-        let mut env = Environment::new();
-        let prop = t.node(Node::Sort(0));
-        let ax = env.str_name(0, "NonInd");
-        env.insert(Decl {
-            name: ax,
-            params: vec![],
-            ty: prop,
-            kind: Kind::Axiom,
-            unsafe_: false,
-            partial: false,
-            identity: None,
-        })
-        .unwrap();
-        let ind = env.str_name(0, "PropStruct");
-        let ctor = env.str_name(ind, "mk");
-        env.insert(Decl {
-            name: ind,
-            params: vec![],
-            ty: prop,
-            kind: Kind::Inductive {
-                params: 0,
-                indices: 0,
-                ctors: vec![ctor],
-                recursive: false,
-                reflexive: false,
-                nested: 0,
-                all: vec![ind],
-                result: 0,
-                index: 0,
-            },
-            unsafe_: false,
-            partial: false,
-            identity: None,
-        })
-        .unwrap();
-        let ax_e = t.constant(ax, &[]);
-        let ind_e = t.constant(ind, &[]);
-        let bad_tele = t.node(Node::Pi(ax_e, ax_e));
-        let bad_sort = t.node(Node::Pi(ax_e, prop));
-        let good_tele = t.node(Node::Pi(ax_e, ind_e));
-        let mut ck = crate::check::Checker::new(
-            crate::limits::Config::DEFAULT,
-            t,
-            &env,
-            &crate::synthetic::Context::LIVE,
-            Store::default(),
-            vec![],
-        );
-        let v_bad_tele = ck.en.eval_term(bad_tele).unwrap();
-        let v_bad_sort = ck.en.eval_term(bad_sort).unwrap();
-        let v_good_tele = ck.en.eval_term(good_tele).unwrap();
-        assert!(matches!(ck.en.fields_are_proofs(v_bad_tele), Ok(false)));
-        assert!(matches!(ck.en.fields_are_proofs(v_bad_sort), Ok(false)));
-        assert!(matches!(ck.en.fields_are_proofs(v_good_tele), Ok(true)));
-    }
-
-    #[test]
     fn projection_type_rejects_unsafe_or_partial_owner_in_safe_scope() {
         for (owner_unsafe, owner_partial) in [(true, false), (false, true)] {
             for eng_unsafe in [false, true] {
@@ -2140,11 +2062,15 @@ mod tests {
                         indices: 0,
                         ctors: vec![ctor],
                         recursive: false,
-                        reflexive: false,
                         nested: 0,
                         all: vec![ind],
                         result: one,
                         index: 0,
+                        is_impredicative: false,
+                        is_k: false,
+                        has_projections: true,
+                        has_eta: true,
+                        has_large_elim: true,
                     },
                     unsafe_: owner_unsafe,
                     partial: owner_partial,
@@ -2212,11 +2138,15 @@ mod tests {
                 indices: 0,
                 ctors: vec![ctor],
                 recursive: false,
-                reflexive: false,
                 nested: 0,
                 all: vec![ind],
                 result: one,
                 index: 0,
+                is_impredicative: false,
+                is_k: false,
+                has_projections: true,
+                has_eta: true,
+                has_large_elim: true,
             },
             unsafe_: false,
             partial: false,
@@ -3332,6 +3262,67 @@ mod tests {
     }
 
     #[test]
+    fn inspecting_a_recursive_argument_falls_back_to_height_order() {
+        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        input.read(crate::fixtures::text!("tests/slices/recursiveWrapper").as_bytes(), None).unwrap();
+    }
+
+    #[test]
+    fn speculative_native_failure_falls_back_to_height_order() {
+        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        input.read(crate::fixtures::text!("tests/slices/cheapWrapper").as_bytes(), None).unwrap();
+    }
+
+    #[test]
+    fn conversion_exposes_wrappers_before_unfolding_their_arguments() {
+        for swap in [false, true] {
+            let mut t = Terms::new();
+            let mut env = Environment::new();
+            let one = t.succ(0);
+            let ty = t.node(Node::Sort(one));
+            let prop = t.node(Node::Sort(0));
+            let other = t.node(Node::Pi(prop, prop));
+            let b0 = t.node(Node::Bound(0));
+            let id = t.node(Node::Lam(ty, b0));
+            let arrow = t.node(Node::Pi(ty, ty));
+            let mut define = |name, height| {
+                let name = env.name(name);
+                env.insert(Decl {
+                    name,
+                    params: vec![],
+                    ty: arrow,
+                    kind: Kind::Definition { value: id, hints: Hints::Regular(height) },
+                    unsafe_: false,
+                    partial: false,
+                    identity: None,
+                }).unwrap();
+                t.constant(name, &[])
+            };
+            let f = define("f", 7);
+            let wrap = define("wrap", 2);
+            let x = t.app(f, prop);
+            let y = t.app(f, other);
+            let wrapped = t.app(wrap, x);
+            let different = t.app(wrap, y);
+            t.freeze();
+            let mut en = Engine::new(
+                crate::limits::Config::DEFAULT, t, None, &env, &crate::synthetic::Context::LIVE,
+                Store::default(), vec![], false, false,
+            );
+            let x = en.eval(ROOT, x).unwrap();
+            let wrapped = en.eval(ROOT, wrapped).unwrap();
+            let different = en.eval(ROOT, different).unwrap();
+            let pair = |v| if swap { (v, x) } else { (x, v) };
+            let (a, b) = pair(wrapped);
+            assert!(en.conv(a, b).unwrap());
+            assert_eq!(en.s.vals[x.0 as usize].red, NONE);
+            // A matching head and arity do not establish equality.
+            let (a, b) = pair(different);
+            assert!(!en.conv(a, b).unwrap());
+        }
+    }
+
+    #[test]
     fn conv_delta_proj_receiver_ignores_lam_and_pi_domain_cache() {
         for (label, is_pi) in [("lam", false), ("pi", true)] {
             for swap in [false, true] {
@@ -3367,11 +3358,15 @@ mod tests {
                         indices: 0,
                         ctors: vec![box_mk],
                         recursive: false,
-                        reflexive: false,
                         nested: 0,
                         all: vec![box_nm],
                         result: one,
                         index: 0,
+                        is_impredicative: false,
+                        is_k: false,
+                        has_projections: true,
+                        has_eta: true,
+                        has_large_elim: true,
                     },
                     unsafe_: false,
                     partial: false,
@@ -3515,6 +3510,1463 @@ mod tests {
         }
     }
 
+    /// Depth-limit & error-cleanup control for `unit_like_fields`:
+    /// `unit_like_fields` must enforce `depth_limit` via `guarded(...)` even when every
+    /// field is a `Prop` (where `is_prop_type` returns immediately), must restore `en.d`
+    /// on error, and must NOT insert a bogus entry into `s.unit_like` on `Err`.
+    #[test]
+    fn unit_like_fields_enforces_depth_limit_restores_d_and_does_not_cache_err() {
+        let mut t = Terms::new();
+        let mut env = Environment::new();
+        let one = t.succ(0);
+        let prop = t.node(Node::Sort(0));
+        let type0 = t.node(Node::Sort(one));
+        let p_n = env.name("P");
+        env.insert(Decl {
+            name: p_n,
+            params: vec![],
+            ty: prop,
+            kind: Kind::Axiom,
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let p_e = t.constant(p_n, &[]);
+        // Structure `DeepProps : Type` with 20 `Prop` fields (`has_eta = true`).
+        let deep = env.name("DeepProps");
+        let deep_mk = env.str_name(deep, "mk");
+        let deep_e = t.constant(deep, &[]);
+        let mut ctor_ty = deep_e;
+        for _ in 0..20 {
+            ctor_ty = t.node(Node::Pi(p_e, ctor_ty));
+        }
+        env.insert(Decl {
+            name: deep,
+            params: vec![],
+            ty: type0,
+            kind: Kind::Inductive {
+                params: 0,
+                indices: 0,
+                ctors: vec![deep_mk],
+                recursive: false,
+                nested: 0,
+                all: vec![deep],
+                result: one,
+                index: 0,
+                is_impredicative: false,
+                is_k: false,
+                has_projections: true,
+                has_eta: true,
+                has_large_elim: true,
+            },
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        env.insert(Decl {
+            name: deep_mk,
+            params: vec![],
+            ty: ctor_ty,
+            kind: Kind::Constructor { induct: deep, params: 0, fields: 20 },
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let mut en = Engine::new(
+            crate::limits::Config::DEFAULT,
+            t,
+            None,
+            &env,
+            &crate::synthetic::Context::LIVE,
+            Store::default(),
+            vec![],
+            false,
+            false,
+        );
+        let deep_v = en.eval_term(deep_e).unwrap();
+        // Depth limit 8 < 20 fields must fail with DeepRecursion, restore d == 0 and depth == 0,
+        // and leave unit_like uncached.
+        en.depth_limit = 8;
+        assert!(en.is_unit_like(deep_v).is_err());
+        let err = match en.take_failure() {
+            Failure::Error(e) => e,
+            Failure::Diagnostic(_) => panic!("expected depth-limit Error, got Diagnostic"),
+        };
+        assert!(matches!(err.exception(), KernelException::DeepRecursion), "{err:?}");
+        assert_eq!(en.d, 0, "Engine::d must be restored on unit_like_fields depth-limit Err");
+        assert_eq!(en.depth, 0, "Engine::depth must be restored on unit_like_fields depth-limit Err");
+        assert!(en.s.unit_like.is_empty(), "Err must not insert into Store::unit_like");
+
+        // Raising the depth limit succeeds and populates the cache.
+        en.depth_limit = 64;
+        assert!(en.is_unit_like(deep_v).ok().unwrap());
+        assert_eq!(en.d, 0);
+        assert_eq!(en.depth, 0);
+        assert_eq!(en.s.unit_like.get(&deep_v), Some(&true));
+    }
+
+    /// Direct single-`Engine` cache-hit, `ReductionCheckpoint` rollback, and region scratch
+    /// hit/discard coverage for BOTH `true` and `false` `unit_like` verdicts.
+    #[test]
+    fn unit_like_cache_hits_and_region_rollback_for_both_booleans() {
+        let mut env = Environment::new();
+        let mut t = Terms::new();
+        let one = t.succ(0);
+        let prop = t.node(Node::Sort(0));
+        let type0 = t.node(Node::Sort(one));
+        let p_n = env.name("P");
+        let data_n = env.name("Data");
+        env.insert(Decl {
+            name: p_n,
+            params: vec![],
+            ty: prop,
+            kind: Kind::Axiom,
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        env.insert(Decl {
+            name: data_n,
+            params: vec![],
+            ty: type0,
+            kind: Kind::Axiom,
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let p_e = t.constant(p_n, &[]);
+        let data_e = t.constant(data_n, &[]);
+
+        // `DeepGood`: 20 `Prop` fields (`is_unit_like` == true, requires depth >= 21 to compute).
+        // `DeepBad`: 19 `Prop` fields followed by 1 `Data` field (`is_unit_like` == false, requires depth >= 21 to compute).
+        let add_deep = |env: &mut Environment, t: &mut Terms, name: &str, last_field: Expr| {
+            let ind = env.name(name);
+            let mk = env.str_name(ind, "mk");
+            let ind_e = t.constant(ind, &[]);
+            let mut ctor_ty = t.node(Node::Pi(last_field, ind_e));
+            for _ in 0..19 {
+                ctor_ty = t.node(Node::Pi(p_e, ctor_ty));
+            }
+            env.insert(Decl {
+                name: ind,
+                params: vec![],
+                ty: type0,
+                kind: Kind::Inductive {
+                    params: 0,
+                    indices: 0,
+                    ctors: vec![mk],
+                    recursive: false,
+                    nested: 0,
+                    all: vec![ind],
+                    result: one,
+                    index: 0,
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: true,
+                    has_eta: true,
+                    has_large_elim: true,
+                },
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            })
+            .unwrap();
+            env.insert(Decl {
+                name: mk,
+                params: vec![],
+                ty: ctor_ty,
+                kind: Kind::Constructor { induct: ind, params: 0, fields: 20 },
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            })
+            .unwrap();
+            ind_e
+        };
+        let good_e = add_deep(&mut env, &mut t, "DeepGood", p_e);
+        let bad_e = add_deep(&mut env, &mut t, "DeepBad", data_e);
+        t.freeze();
+
+        let mut en = Engine::new(
+            crate::limits::Config::DEFAULT,
+            t,
+            None,
+            &env,
+            &crate::synthetic::Context::LIVE,
+            Store::default(),
+            vec![],
+            false,
+            false,
+        );
+        let good_v = en.eval_term(good_e).unwrap();
+        let bad_v = en.eval_term(bad_e).unwrap();
+
+        // 1. Capture ReductionCheckpoint before populating persistent `unit_like` entries.
+        let cp = reduction::ReductionCheckpoint::new(&en);
+        en.depth_limit = 64;
+        assert_eq!(en.is_unit_like(good_v).ok(), Some(true));
+        assert_eq!(en.is_unit_like(bad_v).ok(), Some(false));
+        assert_eq!(en.s.unit_like.get(&good_v), Some(&true));
+        assert_eq!(en.s.unit_like.get(&bad_v), Some(&false));
+
+        // Lower depth_limit to 2 (too small to recompute 20-field telescopes!) to prove BOTH
+        // true and false repeats are served directly from `en.s.unit_like` after whnf.
+        en.depth_limit = 2;
+        assert_eq!(en.is_unit_like(good_v).ok(), Some(true));
+        assert_eq!(en.is_unit_like(bad_v).ok(), Some(false));
+
+        // 2. ReductionCheckpoint::restore rolls back both persistent boolean entries.
+        cp.restore(&mut en, good_v, good_v);
+        assert!(en.s.unit_like.is_empty());
+        assert_eq!(en.lookup_unit_like(good_v), None);
+        assert_eq!(en.lookup_unit_like(bad_v), None);
+
+        // 3. Region scratch inserts, serves hits at depth_limit = 2, and discards BOTH booleans
+        //    on both success and failure region exits without leaking into `en.s.unit_like`.
+        for fail in [false, true] {
+            en.open_region();
+            en.depth_limit = 64;
+            assert_eq!(en.is_unit_like(good_v).ok(), Some(true));
+            assert_eq!(en.is_unit_like(bad_v).ok(), Some(false));
+            assert!(en.s.unit_like.is_empty(), "region probe must not write persistent store");
+            assert_eq!(en.region.as_ref().unwrap().scratch.unit_like.get(&good_v), Some(&true));
+            assert_eq!(en.region.as_ref().unwrap().scratch.unit_like.get(&bad_v), Some(&false));
+
+            en.depth_limit = 2;
+            assert_eq!(en.is_unit_like(good_v).ok(), Some(true));
+            assert_eq!(en.is_unit_like(bad_v).ok(), Some(false));
+
+            let res = if fail { Err(en.fail_str("region rollback")) } else { Ok(true) };
+            let closed = en.exit_conv_region(res, &[], 0);
+            assert_eq!(closed.is_err(), fail);
+            if fail {
+                let _ = en.take_failure();
+            }
+            assert!(en.region.is_none());
+            assert!(en.s.unit_like.is_empty());
+            assert_eq!(en.lookup_unit_like(good_v), None);
+            assert_eq!(en.lookup_unit_like(bad_v), None);
+            en.assert_region_roots();
+        }
+    }
+
+    /// Depth-limit & error-cleanup control for `conv_partial_recursor_step`:
+    /// `conv_partial_recursor_step` must enforce `depth_limit` via `guarded(...)` and restore
+    /// `en.d == 0` on depth-limit `Err`; raising the limit then succeeds.
+    #[test]
+    fn conv_partial_recursor_enforces_depth_limit_and_restores_d() {
+        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        let one = input.t.succ(0);
+        let type0 = input.t.node(Node::Sort(one));
+        let punit = input.env.name("PUnit");
+        let punit_mk = input.env.str_name(punit, "mk");
+        let punit_c = input.t.constant(punit, &[]);
+        // 5-parameter structure `S (a0 a1 a2 a3 a4 : Type) : Type | mk : S a0 a1 a2 a3 a4`
+        // `S.rec.{1}` with 0 args applied is 8 binders short of major (5 params + motive + minor + major).
+        let s_n = input.env.name("S");
+        let s_mk = input.env.str_name(s_n, "mk");
+        let mut s_ty = type0;
+        for _ in 0..5 {
+            s_ty = input.t.node(Node::Pi(type0, s_ty));
+        }
+        let s_c = input.t.constant(s_n, &[]);
+        let mut s_ret = s_c;
+        for i in (0..5).rev() {
+            let bi = input.t.node(Node::Bound(i));
+            s_ret = input.t.app(s_ret, bi);
+        }
+        let mut s_mk_ty = s_ret;
+        for _ in 0..5 {
+            s_mk_ty = input.t.node(Node::Pi(type0, s_mk_ty));
+        }
+        input
+            .declare(crate::declaration::Declaration::Inductive(crate::declaration::InductiveBlock {
+                params: 0,
+                types: vec![crate::declaration::Inductive {
+                    signature: crate::declaration::Signature { name: punit, params: vec![], ty: type0 },
+                    indices: 0,
+                    constructors: vec![crate::declaration::Constructor {
+                        signature: crate::declaration::Signature { name: punit_mk, params: vec![], ty: punit_c },
+                        fields: 0,
+                        unsafe_: false,
+                    }],
+                    unsafe_: false,
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: true,
+                    has_eta: true,
+                    has_large_elim: true,
+                }],
+            }))
+            .unwrap();
+        input
+            .declare(crate::declaration::Declaration::Inductive(crate::declaration::InductiveBlock {
+                params: 5,
+                types: vec![crate::declaration::Inductive {
+                    signature: crate::declaration::Signature { name: s_n, params: vec![], ty: s_ty },
+                    indices: 0,
+                    constructors: vec![crate::declaration::Constructor {
+                        signature: crate::declaration::Signature { name: s_mk, params: vec![], ty: s_mk_ty },
+                        fields: 0,
+                        unsafe_: false,
+                    }],
+                    unsafe_: false,
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: true,
+                    has_eta: true,
+                    has_large_elim: true,
+                }],
+            }))
+            .unwrap();
+        input.flush().unwrap();
+        let s_rec_n = input.env.str_name(s_n, "rec");
+        let s_rec_e = input.t.constant(s_rec_n, &[one]);
+        let other_ty = {
+            let mut ck = crate::check::Checker::new(
+                crate::limits::Config::DEFAULT,
+                std::mem::take(&mut input.t),
+                &input.env,
+                &crate::synthetic::Context::LIVE,
+                Store::default(),
+                vec![],
+            );
+            let ty = ck.infer(s_rec_e, true).unwrap();
+            input.t = ck.into_parts().0;
+            ty
+        };
+        let other_n = input.env.name("otherRec");
+        input
+            .declare(crate::declaration::Declaration::Axiom {
+                signature: crate::declaration::Signature { name: other_n, params: vec![], ty: other_ty },
+                unsafe_: false,
+            })
+            .unwrap();
+        input.flush().unwrap();
+        let other_e = input.t.constant(other_n, &[]);
+        let t = std::mem::take(&mut input.t);
+        let mut en = Engine::new(
+            crate::limits::Config::DEFAULT,
+            t,
+            None,
+            &input.env,
+            &crate::synthetic::Context::LIVE,
+            Store::default(),
+            vec![],
+            false,
+            false,
+        );
+        let s_rec_v = en.eval_term(s_rec_e).unwrap();
+        let other_v = en.eval_term(other_e).unwrap();
+        // Depth limit 4 < 8 remaining binders must fail with DeepRecursion and restore en.d == 0 / en.depth == 0.
+        en.depth_limit = 4;
+        assert!(en.conv_partial_recursor(other_v, s_rec_v).is_err());
+        let err = match en.take_failure() {
+            Failure::Error(e) => e,
+            Failure::Diagnostic(_) => panic!("expected depth-limit Error, got Diagnostic"),
+        };
+        assert!(matches!(err.exception(), KernelException::DeepRecursion), "{err:?}");
+        assert_eq!(en.d, 0, "Engine::d must be restored on conv_partial_recursor depth-limit Err");
+        assert_eq!(en.depth, 0, "Engine::depth must be restored on conv_partial_recursor depth-limit Err");
+
+        // With sufficient depth limit, `conv_partial_recursor` cleanly returns `Ok(false)` (other != minor)
+        // and leaves `en.d == 0` / `en.depth == 0`.
+        en.depth_limit = 64;
+        assert!(!en.conv_partial_recursor(other_v, s_rec_v).ok().unwrap());
+        assert_eq!(en.d, 0);
+        assert_eq!(en.depth, 0);
+    }
+
+    #[test]
+    fn congruent_chain_settles_deep_absent_spine_and_rejects_invalid_cases() {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(congruent_chain_inner)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn congruent_chain_inner() {
+        let mut t = Terms::new();
+        let mut env = Environment::new();
+        let u_name = env.name("u");
+        let u_param = t.level(Univ::Param(u_name));
+        let u_max0 = t.max(0, u_param);
+        let u_succ = t.succ(u_param);
+        let one = t.succ(0);
+        let type0 = t.node(Node::Sort(one));
+        let sort_u = t.node(Node::Sort(u_param));
+        let b0 = t.node(Node::Bound(0));
+        let b1 = t.node(Node::Bound(1));
+        let b2 = t.node(Node::Bound(2));
+
+        let a_ty_n = env.name("A");
+        env.insert(Decl {
+            name: a_ty_n,
+            params: vec![],
+            ty: type0,
+            kind: Kind::Axiom,
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let a_ty = t.constant(a_ty_n, &[]);
+        let a_to_a = t.node(Node::Pi(a_ty, a_ty));
+        let a_to_a_to_a = t.node(Node::Pi(a_ty, a_to_a));
+
+        let z_n = env.name("z");
+        let d_n = env.name("d");
+        let a_n = env.name("a");
+        let b_n = env.name("b");
+        for nm in [z_n, d_n, a_n, b_n] {
+            env.insert(Decl {
+                name: nm,
+                params: vec![],
+                ty: a_ty,
+                kind: Kind::Axiom,
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            })
+            .unwrap();
+        }
+        let z_c = t.constant(z_n, &[]);
+        let d_c = t.constant(d_n, &[]);
+        let a_c = t.constant(a_n, &[]);
+        let b_c = t.constant(b_n, &[]);
+
+        // Opaque unary axioms `p`, `g : A -> A` and family `P : A -> Type 0`.
+        let p_n = env.name("p");
+        let g_n = env.name("g");
+        for nm in [p_n, g_n] {
+            env.insert(Decl {
+                name: nm,
+                params: vec![],
+                ty: a_to_a,
+                kind: Kind::Axiom,
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            })
+            .unwrap();
+        }
+        let p_c = t.constant(p_n, &[]);
+        let g_c = t.constant(g_n, &[]);
+
+        let fam_n = env.name("P");
+        let fam_ty = t.node(Node::Pi(a_ty, type0));
+        env.insert(Decl {
+            name: fam_n,
+            params: vec![],
+            ty: fam_ty,
+            kind: Kind::Axiom,
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let fam_c = t.constant(fam_n, &[]);
+
+        let pa_n = env.name("pa");
+        let pb_n = env.name("pb");
+        let fam_a = t.node(Node::App(fam_c, a_c));
+        let fam_b = t.node(Node::App(fam_c, b_c));
+        for (nm, ty) in [(pa_n, fam_a), (pb_n, fam_b)] {
+            env.insert(Decl {
+                name: nm,
+                params: vec![],
+                ty,
+                kind: Kind::Axiom,
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            })
+            .unwrap();
+        }
+        let pa_c = t.constant(pa_n, &[]);
+        let pb_c = t.constant(pb_n, &[]);
+
+        // `f (x y : A) : A := (fun _ => x) y` (both args used: `ignorable == 0`).
+        let lam_ignore_b1 = t.node(Node::Lam(a_ty, b2));
+        let f_inner = t.node(Node::App(lam_ignore_b1, b0));
+        let f_l1 = t.node(Node::Lam(a_ty, f_inner));
+        let f_body = t.node(Node::Lam(a_ty, f_l1));
+        let f_n = env.name("f");
+        env.insert(Decl {
+            name: f_n,
+            params: vec![],
+            ty: a_to_a_to_a,
+            kind: Kind::Definition { value: f_body, hints: Hints::Regular(2) },
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let f_c = t.constant(f_n, &[]);
+
+        // `c (d _ : A) : A := d` (arg 0 used, arg 1 syntactically absent -> `absent == 2`).
+        let c_l1 = t.node(Node::Lam(a_ty, b1));
+        let c_body = t.node(Node::Lam(a_ty, c_l1));
+        let c_n = env.name("c");
+        env.insert(Decl {
+            name: c_n,
+            params: vec![],
+            ty: a_to_a_to_a,
+            kind: Kind::Definition { value: c_body, hints: Hints::Regular(1) },
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let c_c = t.constant(c_n, &[]);
+
+        // `c_used (d x : A) : A := x` (arg 1 used -> `absent == 1` only for arg 0, NOT arg 1).
+        let c_used_l1 = t.node(Node::Lam(a_ty, b0));
+        let c_used_body = t.node(Node::Lam(a_ty, c_used_l1));
+        let c_used_n = env.name("c_used");
+        env.insert(Decl {
+            name: c_used_n,
+            params: vec![],
+            ty: a_to_a_to_a,
+            kind: Kind::Definition { value: c_used_body, hints: Hints::Regular(1) },
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let c_used_c = t.constant(c_used_n, &[]);
+
+        // `dep_c (x : A) (_ : P x) : A := z`: `x` is absent from body `z`, YET mentioned in
+        // residual type `P x -> A`, so bit 0 must NOT be marked absent.
+        let fam_b0 = t.node(Node::App(fam_c, b0));
+        let dep_c_ty_inner = t.node(Node::Pi(fam_b0, a_ty));
+        let dep_c_ty = t.node(Node::Pi(a_ty, dep_c_ty_inner));
+        let dep_c_l1 = t.node(Node::Lam(fam_b0, z_c));
+        let dep_c_body = t.node(Node::Lam(a_ty, dep_c_l1));
+        let dep_c_n = env.name("dep_c");
+        env.insert(Decl {
+            name: dep_c_n,
+            params: vec![],
+            ty: dep_c_ty,
+            kind: Kind::Definition { value: dep_c_body, hints: Hints::Regular(1) },
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let dep_c_c = t.constant(dep_c_n, &[]);
+
+        // Unsafe and partial versions of `c`: `absent_arguments` must return 0.
+        let c_unsafe_n = env.name("c_unsafe");
+        let c_partial_n = env.name("c_partial");
+        for (nm, unsafe_, partial) in [(c_unsafe_n, true, false), (c_partial_n, false, true)] {
+            env.insert(Decl {
+                name: nm,
+                params: vec![],
+                ty: a_to_a_to_a,
+                kind: Kind::Definition { value: c_body, hints: Hints::Regular(1) },
+                unsafe_,
+                partial,
+                identity: None,
+            })
+            .unwrap();
+        }
+        let c_unsafe_c = t.constant(c_unsafe_n, &[]);
+        let c_partial_c = t.constant(c_partial_n, &[]);
+
+        // Universe-polymorphic `cu.{u} (α : Sort u) (_ : α) : A := z` (arg 1 absent).
+        let cu_ty_inner = t.node(Node::Pi(b0, a_ty));
+        let cu_ty = t.node(Node::Pi(sort_u, cu_ty_inner));
+        let cu_l1 = t.node(Node::Lam(b0, z_c));
+        let cu_body = t.node(Node::Lam(sort_u, cu_l1));
+        let cu_n = env.name("cu");
+        env.insert(Decl {
+            name: cu_n,
+            params: vec![u_name],
+            ty: cu_ty,
+            kind: Kind::Definition { value: cu_body, hints: Hints::Regular(1) },
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let cu_u = t.constant(cu_n, &[u_param]);
+        let cu_max0_u = t.constant(cu_n, &[u_max0]);
+        let cu_succ_u = t.constant(cu_n, &[u_succ]);
+
+        let pa_app = t.node(Node::App(p_c, a_c));
+        let pb_app = t.node(Node::App(p_c, b_c));
+        let c_da = {
+            let e1 = t.node(Node::App(c_c, d_c));
+            t.node(Node::App(e1, pa_app))
+        };
+        let c_db = {
+            let e1 = t.node(Node::App(c_c, d_c));
+            t.node(Node::App(e1, pb_app))
+        };
+        let c_used_da = {
+            let e1 = t.node(Node::App(c_used_c, d_c));
+            t.node(Node::App(e1, pa_app))
+        };
+        let c_used_db = {
+            let e1 = t.node(Node::App(c_used_c, d_c));
+            t.node(Node::App(e1, pb_app))
+        };
+
+        let build_chain = |t: &mut Terms, depth: usize, base: Expr, rhs: Expr| -> Expr {
+            let mut cur = base;
+            for _ in 0..depth {
+                let e1 = t.node(Node::App(f_c, cur));
+                cur = t.node(Node::App(e1, rhs));
+            }
+            cur
+        };
+
+        // 3000-deep chains (> PROBE_BUDGET = 2048 so `congruent` exhausts `budget == 0`).
+        let deep_ok_l = build_chain(&mut t, 3000, z_c, c_da);
+        let deep_ok_r = build_chain(&mut t, 3000, z_c, c_db);
+        // Chain terminating via `next == None` (bottom pair is `f c_da c_da` vs `f c_db c_db`).
+        let next_none_l = build_chain(&mut t, 3000, c_da, c_da);
+        let next_none_r = build_chain(&mut t, 3000, c_db, c_db);
+        // Deep chain with non-absent `c_used` (must fail).
+        let deep_used_l = build_chain(&mut t, 3000, z_c, c_used_da);
+        let deep_used_r = build_chain(&mut t, 3000, z_c, c_used_db);
+        // Deep chain with differing base leaves `a` vs `b` (must fail).
+        let deep_bad_base_l = build_chain(&mut t, 3000, a_c, c_da);
+        let deep_bad_base_r = build_chain(&mut t, 3000, b_c, c_db);
+        // Wrapped definitions to test `!unfolded` guard.
+        let wrap_l_n = env.name("wrap_l");
+        let wrap_r_n = env.name("wrap_r");
+        for (nm, val) in [(wrap_l_n, deep_ok_l), (wrap_r_n, deep_ok_r)] {
+            env.insert(Decl {
+                name: nm,
+                params: vec![],
+                ty: a_ty,
+                kind: Kind::Definition { value: val, hints: Hints::Regular(5) },
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            })
+            .unwrap();
+        }
+        let wrap_l_c = t.constant(wrap_l_n, &[]);
+        let wrap_r_c = t.constant(wrap_r_n, &[]);
+
+        // Auxiliary pairs for direct `absent_pair` / `congruent_chain` negative & level controls.
+        let cu_l = {
+            let e1 = t.node(Node::App(cu_u, a_ty));
+            t.node(Node::App(e1, a_c))
+        };
+        let cu_r = {
+            let e1 = t.node(Node::App(cu_max0_u, a_ty));
+            t.node(Node::App(e1, b_c))
+        };
+        let cu_bad_r = {
+            let e1 = t.node(Node::App(cu_succ_u, a_ty));
+            t.node(Node::App(e1, b_c))
+        };
+        let dep_l = {
+            let e1 = t.node(Node::App(dep_c_c, a_c));
+            t.node(Node::App(e1, pa_c))
+        };
+        let dep_r = {
+            let e1 = t.node(Node::App(dep_c_c, b_c));
+            t.node(Node::App(e1, pb_c))
+        };
+        let c_unsafe_l = {
+            let e1 = t.node(Node::App(c_unsafe_c, d_c));
+            t.node(Node::App(e1, pa_app))
+        };
+        let c_unsafe_r = {
+            let e1 = t.node(Node::App(c_unsafe_c, d_c));
+            t.node(Node::App(e1, pb_app))
+        };
+        let c_partial_l = {
+            let e1 = t.node(Node::App(c_partial_c, d_c));
+            t.node(Node::App(e1, pa_app))
+        };
+        let c_partial_r = {
+            let e1 = t.node(Node::App(c_partial_c, d_c));
+            t.node(Node::App(e1, pb_app))
+        };
+        let ga = t.node(Node::App(g_c, a_c));
+        let gb = t.node(Node::App(g_c, b_c));
+        let two_diff_l = {
+            let inner1 = t.node(Node::App(f_c, z_c));
+            let inner = t.node(Node::App(inner1, a_c));
+            let e1 = t.node(Node::App(f_c, inner));
+            t.node(Node::App(e1, ga))
+        };
+        let two_diff_r = {
+            let inner1 = t.node(Node::App(f_c, z_c));
+            let inner = t.node(Node::App(inner1, b_c));
+            let e1 = t.node(Node::App(f_c, inner));
+            t.node(Node::App(e1, gb))
+        };
+        let partial_c_d = t.node(Node::App(c_c, d_c));
+        // Width 64 vs 65 control: `c65` takes 65 arguments (returning `z`), differing only in
+        // slot 0 (syntactically absent). Width 64 must be accepted by `absent_pair` when visible
+        // and width 65 must be declined (`spine_len(sx) > 64`).
+        let mut c65_ty = a_ty;
+        let mut c65_body = z_c;
+        for _ in 0..65 {
+            c65_ty = t.node(Node::Pi(a_ty, c65_ty));
+            c65_body = t.node(Node::Lam(a_ty, c65_body));
+        }
+        let c65_n = env.name("c65");
+        env.insert(Decl {
+            name: c65_n,
+            params: vec![],
+            ty: c65_ty,
+            kind: Kind::Definition { value: c65_body, hints: Hints::Regular(1) },
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let c65_c = t.constant(c65_n, &[]);
+        let mut c64_l = t.node(Node::App(c65_c, a_c));
+        let mut c64_r = t.node(Node::App(c65_c, b_c));
+        for _ in 1..64 {
+            c64_l = t.node(Node::App(c64_l, d_c));
+            c64_r = t.node(Node::App(c64_r, d_c));
+        }
+        let c65_l = t.node(Node::App(c64_l, d_c));
+        let c65_r = t.node(Node::App(c64_r, d_c));
+        // Two-differing-children controls in BOTH orientations (distinguishes keeping only the
+        // first vs only the second differing child): one child is the valid 3000-deep chain, the
+        // other is distinct axioms `a` vs `b`.
+        let two_first_l = {
+            let e1 = t.node(Node::App(f_c, deep_ok_l));
+            t.node(Node::App(e1, a_c))
+        };
+        let two_first_r = {
+            let e1 = t.node(Node::App(f_c, deep_ok_r));
+            t.node(Node::App(e1, b_c))
+        };
+        let two_second_l = {
+            let e1 = t.node(Node::App(f_c, a_c));
+            t.node(Node::App(e1, deep_ok_l))
+        };
+        let two_second_r = {
+            let e1 = t.node(Node::App(f_c, b_c));
+            t.node(Node::App(e1, deep_ok_r))
+        };
+        t.freeze();
+
+        let make_engine = |t: Terms| {
+            Engine::new(
+                crate::limits::Config::DEFAULT,
+                t,
+                None,
+                &env,
+                &crate::synthetic::Context::LIVE,
+                Store::default(),
+                vec![u_name],
+                false,
+                false,
+            )
+        };
+
+        // Positive 1: 3000-deep chain settles in <10 heartbeats with zero unfoldings.
+        {
+            let mut en = make_engine(t);
+            assert_eq!(en.absent_arguments(c_n), 2);
+            let vl = en.eval(ROOT, deep_ok_l).ok().unwrap();
+            let vr = en.eval(ROOT, deep_ok_r).ok().unwrap();
+            en.budget = crate::limits::Budget::fixed(10);
+            assert_eq!(en.conv(vl, vr).ok(), Some(true));
+            assert_eq!(en.s.vals[vl.0 as usize].red, NONE, "congruent_chain must avoid unfolding lhs");
+            assert_eq!(en.s.vals[vr.0 as usize].red, NONE, "congruent_chain must avoid unfolding rhs");
+            t = en.t;
+        }
+
+        // Positive 2: `next == None` termination (bottom pair differs only via `absent_pair`).
+        {
+            let mut en = make_engine(t);
+            let vl = en.eval(ROOT, next_none_l).ok().unwrap();
+            let vr = en.eval(ROOT, next_none_r).ok().unwrap();
+            assert!(en.congruent_chain(vl, vr));
+            en.budget = crate::limits::Budget::fixed(10);
+            assert_eq!(en.conv(vl, vr).ok(), Some(true));
+            assert_eq!(en.s.vals[vl.0 as usize].red, NONE);
+            assert_eq!(en.s.vals[vr.0 as usize].red, NONE);
+            t = en.t;
+        }
+
+        // Positive 3 + Negatives 1, 2, 4, 5, 6, 7.
+        {
+            let mut en = make_engine(t);
+            // Positive 3: universe-polymorphic `absent_pair` with equivalent levels `u` vs `max 0 u`,
+            // paired with distinct-level negative `u` vs `succ u`.
+            let v_cu_l = en.eval(ROOT, cu_l).ok().unwrap();
+            let v_cu_r = en.eval(ROOT, cu_r).ok().unwrap();
+            let v_cu_bad_r = en.eval(ROOT, cu_bad_r).ok().unwrap();
+            assert!(en.absent_pair(v_cu_l, v_cu_r));
+            assert!(!en.absent_pair(v_cu_l, v_cu_bad_r), "absent_pair must reject distinct universe levels");
+            assert!(!en.congruent_chain(v_cu_l, v_cu_bad_r), "congruent_chain must reject distinct universe levels");
+
+            // Negative 1: used argument in `c_used` rejected by `absent_pair` and `congruent_chain`.
+            let v_cu_da = en.eval(ROOT, c_used_da).ok().unwrap();
+            let v_cu_db = en.eval(ROOT, c_used_db).ok().unwrap();
+            assert!(!en.absent_pair(v_cu_da, v_cu_db));
+            let v_ul = en.eval(ROOT, deep_used_l).ok().unwrap();
+            let v_ur = en.eval(ROOT, deep_used_r).ok().unwrap();
+            assert!(!en.congruent_chain(v_ul, v_ur));
+
+            // Negative 2: dependent residual type mentioning binder `x` not marked absent.
+            assert_eq!(en.absent_arguments(dep_c_n) & 1, 0);
+            let v_dl = en.eval(ROOT, dep_l).ok().unwrap();
+            let v_dr = en.eval(ROOT, dep_r).ok().unwrap();
+            assert!(!en.absent_pair(v_dl, v_dr));
+            assert!(!en.congruent_chain(v_dl, v_dr));
+
+            // Negative 4: unsafe and partial definitions return `absent == 0`.
+            let v_uns_l = en.eval(ROOT, c_unsafe_l).ok().unwrap();
+            let v_uns_r = en.eval(ROOT, c_unsafe_r).ok().unwrap();
+            let v_par_l = en.eval(ROOT, c_partial_l).ok().unwrap();
+            let v_par_r = en.eval(ROOT, c_partial_r).ok().unwrap();
+            assert!(!en.absent_pair(v_uns_l, v_uns_r));
+            assert!(!en.absent_pair(v_par_l, v_par_r));
+
+            // Negative 5: two differing non-absent arguments at one level (`next.is_some()`),
+            // tested in BOTH orientations (`(deep_ok, a)` vs `(deep_ok, b)` AND `(a, deep_ok)` vs
+            // `(b, deep_ok)`) so keeping either child alone would falsely return `true`.
+            let v_2l = en.eval(ROOT, two_diff_l).ok().unwrap();
+            let v_2r = en.eval(ROOT, two_diff_r).ok().unwrap();
+            assert!(!en.congruent_chain(v_2l, v_2r));
+            let v_tf_l = en.eval(ROOT, two_first_l).ok().unwrap();
+            let v_tf_r = en.eval(ROOT, two_first_r).ok().unwrap();
+            let v_ts_l = en.eval(ROOT, two_second_l).ok().unwrap();
+            let v_ts_r = en.eval(ROOT, two_second_r).ok().unwrap();
+            assert!(!en.congruent_chain(v_tf_l, v_tf_r));
+            assert!(!en.congruent_chain(v_ts_l, v_ts_r));
+
+            // Negative 6: differing base leaf `a` vs `b` at depth 3000; miss records no negative verdict.
+            let v_bl = en.eval(ROOT, deep_bad_base_l).ok().unwrap();
+            let v_br = en.eval(ROOT, deep_bad_base_r).ok().unwrap();
+            assert!(!en.congruent_chain(v_bl, v_br));
+            let bad_key = if v_bl < v_br { pack(v_bl.0, v_br.0) } else { pack(v_br.0, v_bl.0) };
+            assert!(!en.is_unequal(0, bad_key), "congruent_chain miss must not record a negative verdict");
+
+            // Negative 7: opaque head / differing arity / differing head / differing Proj receiver /
+            // width 64 accepted vs width 65 declined.
+            let v_ga = en.eval(ROOT, ga).ok().unwrap();
+            let v_gb = en.eval(ROOT, gb).ok().unwrap();
+            let v_cd = en.eval(ROOT, partial_c_d).ok().unwrap();
+            let v_cda = en.eval(ROOT, c_da).ok().unwrap();
+            let v_a = en.eval(ROOT, a_c).ok().unwrap();
+            let v_b = en.eval(ROOT, b_c).ok().unwrap();
+            let proj_a = en.push(Val::Neutral(Head::Proj(c_n, 0, v_a), 0));
+            let proj_b = en.push(Val::Neutral(Head::Proj(c_n, 0, v_b), 0));
+            assert!(!en.congruent_chain(proj_a, proj_b));
+            let v_c64_l = en.eval(ROOT, c64_l).ok().unwrap();
+            let v_c64_r = en.eval(ROOT, c64_r).ok().unwrap();
+            let v_c65_l = en.eval(ROOT, c65_l).ok().unwrap();
+            let v_c65_r = en.eval(ROOT, c65_r).ok().unwrap();
+            assert!(!en.absent_pair(v_ga, v_gb));
+            assert!(!en.absent_pair(v_cd, v_cda));
+            assert!(!en.congruent_chain(v_ga, v_cda));
+            assert_ne!(en.absent_arguments(c65_n) & 1, 0, "c65 slot 0 is syntactically absent");
+            assert!(en.absent_pair(v_c64_l, v_c64_r), "absent_pair must accept width-64 absent difference");
+            assert!(!en.absent_pair(v_c65_l, v_c65_r), "absent_pair must decline spines with >64 arguments");
+            t = en.t;
+        }
+
+        // Negative 3: masked/opaque `c` and `c65` via `Context::live_with_opaque` -> `absent == 0`.
+        {
+            let mut unexposed_owner = vec![0u32; env.names().len()];
+            unexposed_owner[c_n as usize] = 1;
+            unexposed_owner[c65_n as usize] = 1;
+            let mask = Arc::new(crate::synthetic::OpaqueMask {
+                unexposed_owner: Arc::new(unexposed_owner),
+                unexposed_native: vec![],
+                current: 1,
+                private_visible: vec![],
+            });
+            let ctx = crate::synthetic::Context::live_with_opaque(Some(mask));
+            let mut en = Engine::new(
+                crate::limits::Config::DEFAULT,
+                t,
+                None,
+                &env,
+                &ctx,
+                Store::default(),
+                vec![u_name],
+                false,
+                false,
+            );
+            assert_eq!(en.absent_arguments(c_n), 0);
+            let v_cda = en.eval(ROOT, c_da).ok().unwrap();
+            let v_cdb = en.eval(ROOT, c_db).ok().unwrap();
+            assert!(!en.absent_pair(v_cda, v_cdb));
+            let v_c64_l = en.eval(ROOT, c64_l).ok().unwrap();
+            let v_c64_r = en.eval(ROOT, c64_r).ok().unwrap();
+            assert!(!en.absent_pair(v_c64_l, v_c64_r), "masked width-64 def must be declined");
+            let vl = en.eval(ROOT, deep_ok_l).ok().unwrap();
+            let vr = en.eval(ROOT, deep_ok_r).ok().unwrap();
+            assert!(!en.congruent_chain(vl, vr));
+            t = en.t;
+        }
+
+        // Guard 1 (`self.probe.is_none()`): active probe does not enter `congruent_chain`.
+        {
+            let mut en = make_engine(t);
+            let vl = en.eval(ROOT, deep_ok_l).ok().unwrap();
+            let vr = en.eval(ROOT, deep_ok_r).ok().unwrap();
+            en.probe = Some(16);
+            en.aborted = false;
+            en.budget = crate::limits::Budget::fixed(200);
+            assert!(en.conv(vl, vr).is_err());
+            assert!(en.aborted, "active probe must bypass congruent_chain and abort at probe exhaustion");
+            t = en.t;
+        }
+
+        // Guard 2 (`!unfolded`): both direct `conv_delta(..., true)` and unfolding `wrap_l`/`wrap_r`
+        // prevent `congruent_chain` from rescanning after unfolding.
+        {
+            let mut en = make_engine(t);
+            let vl_direct = en.eval(ROOT, deep_ok_l).ok().unwrap();
+            let vr_direct = en.eval(ROOT, deep_ok_r).ok().unwrap();
+            en.budget = crate::limits::Budget::fixed(1);
+            assert!(
+                en.conv_delta(vl_direct, vr_direct, true).is_err(),
+                "!unfolded must skip congruent_chain on conv_delta(..., true)"
+            );
+            en.failure = None;
+            let vl = en.eval(ROOT, wrap_l_c).ok().unwrap();
+            let vr = en.eval(ROOT, wrap_r_c).ok().unwrap();
+            en.budget = crate::limits::Budget::fixed(10);
+            assert!(
+                en.conv(vl, vr).is_err(),
+                "!unfolded must prevent congruent_chain rescan after unfolding"
+            );
+        }
+    }
+
+    #[test]
+    fn outer_probe_mirrors_preserve_full_budget_with_pass_wrappers_and_same_head() {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(outer_probe_mirrors_inner)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn outer_probe_mirrors_inner() {
+        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        let one = input.t.succ(0);
+        let type0 = input.t.node(Node::Sort(one));
+        let b0 = input.t.node(Node::Bound(0));
+        let b1 = input.t.node(Node::Bound(1));
+        let b2 = input.t.node(Node::Bound(2));
+
+        let nat_n = input.env.name("Nat");
+        let zero_n = input.env.str_name(nat_n, "zero");
+        let succ_n = input.env.str_name(nat_n, "succ");
+        let nat_e = input.t.constant(nat_n, &[]);
+        let succ_ty = input.t.node(Node::Pi(nat_e, nat_e));
+        input
+            .declare(crate::declaration::Declaration::Inductive(crate::declaration::InductiveBlock {
+                params: 0,
+                types: vec![crate::declaration::Inductive {
+                    signature: crate::declaration::Signature { name: nat_n, params: vec![], ty: type0 },
+                    indices: 0,
+                    constructors: vec![
+                        crate::declaration::Constructor {
+                            signature: crate::declaration::Signature { name: zero_n, params: vec![], ty: nat_e },
+                            fields: 0,
+                            unsafe_: false,
+                        },
+                        crate::declaration::Constructor {
+                            signature: crate::declaration::Signature { name: succ_n, params: vec![], ty: succ_ty },
+                            fields: 1,
+                            unsafe_: false,
+                        },
+                    ],
+                    unsafe_: false,
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: false,
+                    has_eta: false,
+                    has_large_elim: true,
+                }],
+            }))
+            .unwrap();
+        input.flush().unwrap();
+
+        let nat_rec_n = input.env.str_name(nat_n, "rec");
+        let nat_rec_c = input.t.constant(nat_rec_n, &[one]);
+        let zero_e = input.t.constant(zero_n, &[]);
+        let succ_c = input.t.constant(succ_n, &[]);
+        let nat_to_nat = input.t.node(Node::Pi(nat_e, nat_e));
+        let nat_to_nat_to_nat = input.t.node(Node::Pi(nat_e, nat_to_nat));
+        let nat3_ty = input.t.node(Node::Pi(nat_e, nat_to_nat_to_nat));
+        let motive = input.t.node(Node::Lam(nat_e, nat_e));
+
+        let pow_n = input.env.str_name(nat_n, "pow");
+        let pow_body = {
+            let l1 = input.t.node(Node::Lam(nat_e, zero_e));
+            input.t.node(Node::Lam(nat_e, l1))
+        };
+        input
+            .declare(crate::declaration::Declaration::Definition {
+                signature: crate::declaration::Signature { name: pow_n, params: vec![], ty: nat_to_nat_to_nat },
+                value: pow_body,
+                hints: Hints::Regular(1),
+                safety: crate::declaration::Safety::Safe,
+            })
+            .unwrap();
+        let pow_c = input.t.constant(pow_n, &[]);
+
+        let slow_n = input.env.name("slow");
+        let slow_body = {
+            let step = input.t.node(Node::Lam(nat_e, b0));
+            let step2 = input.t.node(Node::Lam(nat_e, step));
+            let n3000 = input.t.node(Node::Nat(Arc::new(BigUint::from(3000u64))));
+            let e1 = input.t.node(Node::App(nat_rec_c, motive));
+            let e2 = input.t.node(Node::App(e1, zero_e));
+            let e3 = input.t.node(Node::App(e2, step2));
+            input.t.node(Node::App(e3, n3000))
+        };
+        input
+            .declare(crate::declaration::Declaration::Definition {
+                signature: crate::declaration::Signature { name: slow_n, params: vec![], ty: nat_e },
+                value: slow_body,
+                hints: Hints::Regular(1),
+                safety: crate::declaration::Safety::Safe,
+            })
+            .unwrap();
+        let slow_c = input.t.constant(slow_n, &[]);
+
+        let k_n = input.env.name("k");
+        let pow_boom = {
+            let two = input.t.node(Node::Nat(Arc::new(BigUint::from(2u64))));
+            let huge = input.t.node(Node::Nat(Arc::new(BigUint::from(4_294_967_296u64))));
+            let e1 = input.t.node(Node::App(pow_c, two));
+            input.t.node(Node::App(e1, huge))
+        };
+        let k_body = input.t.node(Node::Lam(nat_e, pow_boom));
+        input
+            .declare(crate::declaration::Declaration::Definition {
+                signature: crate::declaration::Signature { name: k_n, params: vec![], ty: nat_to_nat },
+                value: k_body,
+                hints: Hints::Regular(2),
+                safety: crate::declaration::Safety::Safe,
+            })
+            .unwrap();
+        let k_c = input.t.constant(k_n, &[]);
+
+        let pass_n = input.env.name("passNat");
+        let pass_body = input.t.node(Node::Lam(nat_e, b0));
+        input
+            .declare(crate::declaration::Declaration::Definition {
+                signature: crate::declaration::Signature { name: pass_n, params: vec![], ty: nat_to_nat },
+                value: pass_body,
+                hints: Hints::Regular(1),
+                safety: crate::declaration::Safety::Safe,
+            })
+            .unwrap();
+        let pass_c = input.t.constant(pass_n, &[]);
+
+        let one_lit = input.t.node(Node::Nat(Arc::new(BigUint::from(1u64))));
+        let inspect_n = input.env.name("inspect");
+        let inspect_body = {
+            let step = input.t.node(Node::Lam(nat_e, b1));
+            let step2 = input.t.node(Node::Lam(nat_e, step));
+            let e1 = input.t.node(Node::App(nat_rec_c, motive));
+            let e2 = input.t.node(Node::App(e1, one_lit));
+            let e3 = input.t.node(Node::App(e2, step2));
+            let e4 = input.t.node(Node::App(e3, b0));
+            input.t.node(Node::Lam(nat_e, e4))
+        };
+        input
+            .declare(crate::declaration::Declaration::Definition {
+                signature: crate::declaration::Signature { name: inspect_n, params: vec![], ty: nat_to_nat },
+                value: inspect_body,
+                hints: Hints::Regular(3),
+                safety: crate::declaration::Safety::Safe,
+            })
+            .unwrap();
+        let inspect_c = input.t.constant(inspect_n, &[]);
+
+        let make_outer = |input: &mut crate::parse::Input, name: &str, passes: usize| -> Expr {
+            let mut inner = input.t.node(Node::App(k_c, b0));
+            for _ in 0..passes {
+                inner = input.t.node(Node::App(pass_c, inner));
+            }
+            let ikx = input.t.node(Node::App(inspect_c, inner));
+            let body = input.t.node(Node::Lam(nat_e, ikx));
+            let nm = input.env.name(name);
+            input
+                .declare(crate::declaration::Declaration::Definition {
+                    signature: crate::declaration::Signature { name: nm, params: vec![], ty: nat_to_nat },
+                    value: body,
+                    hints: Hints::Regular(4),
+                    safety: crate::declaration::Safety::Safe,
+                })
+                .unwrap();
+            input.t.constant(nm, &[])
+        };
+        let outer_c = make_outer(&mut input, "outer", 0);
+        let outer_pass5_c = make_outer(&mut input, "outer_pass5", 5);
+        let outer_pass16_c = make_outer(&mut input, "outer_pass16", 16);
+
+        let kfun_n = input.env.name("kFun");
+        let kfun_ty = input.t.node(Node::Pi(nat_to_nat, nat_e));
+        let kfun_body = {
+            let app = input.t.node(Node::App(b0, pow_boom));
+            input.t.node(Node::Lam(nat_to_nat, app))
+        };
+        input
+            .declare(crate::declaration::Declaration::Definition {
+                signature: crate::declaration::Signature { name: kfun_n, params: vec![], ty: kfun_ty },
+                value: kfun_body,
+                hints: Hints::Regular(2),
+                safety: crate::declaration::Safety::Safe,
+            })
+            .unwrap();
+        let kfun_c = input.t.constant(kfun_n, &[]);
+        let id_lam = input.t.node(Node::Lam(nat_e, b0));
+        let beta_id_body = input.t.node(Node::App(id_lam, b0));
+        let beta_id_lam = input.t.node(Node::Lam(nat_e, beta_id_body));
+        let mut left_body = input.t.node(Node::App(kfun_c, beta_id_lam));
+        let mut right_body = input.t.node(Node::App(kfun_c, id_lam));
+        for _ in 0..2100 {
+            left_body = input.t.node(Node::App(pass_c, left_body));
+            right_body = input.t.node(Node::App(pass_c, right_body));
+        }
+        let left_n = input.env.name("left");
+        let right_n = input.env.name("right");
+        for (nm, val) in [(left_n, left_body), (right_n, right_body)] {
+            input
+                .declare(crate::declaration::Declaration::Definition {
+                    signature: crate::declaration::Signature { name: nm, params: vec![], ty: nat_e },
+                    value: val,
+                    hints: Hints::Regular(4),
+                    safety: crate::declaration::Safety::Safe,
+                })
+                .unwrap();
+        }
+        let left_c = input.t.constant(left_n, &[]);
+        let right_c = input.t.constant(right_n, &[]);
+
+        let c0_n = input.env.name("c0");
+        let c1_n = input.env.name("c1");
+        for nm in [c0_n, c1_n] {
+            input
+                .declare(crate::declaration::Declaration::Definition {
+                    signature: crate::declaration::Signature { name: nm, params: vec![], ty: nat_e },
+                    value: zero_e,
+                    hints: Hints::Regular(1),
+                    safety: crate::declaration::Safety::Safe,
+                })
+                .unwrap();
+        }
+        let c0_c = input.t.constant(c0_n, &[]);
+        let c1_c = input.t.constant(c1_n, &[]);
+        input.flush().unwrap();
+
+        let same_head_n = input.env.name("same_head");
+        let same_head_c = input.t.constant(same_head_n, &[]);
+        let same_head_body = {
+            let base_step = input.t.node(Node::Lam(nat_e, b1));
+            let base_step2 = input.t.node(Node::Lam(nat_e, base_step));
+            let r1 = input.t.node(Node::App(nat_rec_c, motive));
+            let r2 = input.t.node(Node::App(r1, one_lit));
+            let r3 = input.t.node(Node::App(r2, base_step2));
+            let base = input.t.node(Node::App(r3, b0));
+            let kx = input.t.node(Node::App(k_c, b2));
+            let sh_m = input.t.node(Node::App(same_head_c, b1));
+            let sh_step = input.t.node(Node::App(sh_m, kx));
+            let step1 = input.t.node(Node::Lam(nat_e, sh_step));
+            let step2 = input.t.node(Node::Lam(nat_e, step1));
+            let e1 = input.t.node(Node::App(nat_rec_c, motive));
+            let e2 = input.t.node(Node::App(e1, base));
+            let e3 = input.t.node(Node::App(e2, step2));
+            let e4 = input.t.node(Node::App(e3, b1));
+            let l1 = input.t.node(Node::Lam(nat_e, e4));
+            input.t.node(Node::Lam(nat_e, l1))
+        };
+        input
+            .env
+            .insert(Decl {
+                name: same_head_n,
+                params: vec![],
+                ty: nat_to_nat_to_nat,
+                kind: Kind::Definition { value: same_head_body, hints: Hints::Regular(5) },
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            })
+            .unwrap();
+
+        let same_alias_n = input.env.name("same_alias");
+        let same_alias_c = input.t.constant(same_alias_n, &[]);
+        let same_alias_body = {
+            let base_step = input.t.node(Node::Lam(nat_e, b1));
+            let base_step2 = input.t.node(Node::Lam(nat_e, base_step));
+            let r1 = input.t.node(Node::App(nat_rec_c, motive));
+            let r2 = input.t.node(Node::App(r1, pow_boom));
+            let r3 = input.t.node(Node::App(r2, base_step2));
+            let base = input.t.node(Node::App(r3, b1));
+            let sa1 = input.t.node(Node::App(same_alias_c, b1));
+            let sa2 = input.t.node(Node::App(sa1, b2));
+            let sa3 = input.t.node(Node::App(sa2, b2));
+            let step1 = input.t.node(Node::Lam(nat_e, sa3));
+            let step2 = input.t.node(Node::Lam(nat_e, step1));
+            let e1 = input.t.node(Node::App(nat_rec_c, motive));
+            let e2 = input.t.node(Node::App(e1, base));
+            let e3 = input.t.node(Node::App(e2, step2));
+            let e4 = input.t.node(Node::App(e3, b2));
+            let l1 = input.t.node(Node::Lam(nat_e, e4));
+            let l2 = input.t.node(Node::Lam(nat_e, l1));
+            input.t.node(Node::Lam(nat_e, l2))
+        };
+        input
+            .env
+            .insert(Decl {
+                name: same_alias_n,
+                params: vec![],
+                ty: nat3_ty,
+                kind: Kind::Definition { value: same_alias_body, hints: Hints::Regular(5) },
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            })
+            .unwrap();
+
+        let mut deep_slow = slow_c;
+        let mut deep_zero = zero_e;
+        let mut deep_c0 = c0_c;
+        let mut deep_c1 = c1_c;
+        for _ in 0..2100 {
+            deep_slow = input.t.node(Node::App(succ_c, deep_slow));
+            deep_zero = input.t.node(Node::App(succ_c, deep_zero));
+            deep_c0 = input.t.node(Node::App(succ_c, deep_c0));
+            deep_c1 = input.t.node(Node::App(succ_c, deep_c1));
+        }
+        let m1_l = input.t.node(Node::App(outer_c, slow_c));
+        let m1_r = input.t.node(Node::App(outer_c, zero_e));
+        let m2_l = input.t.node(Node::App(outer_pass5_c, slow_c));
+        let m2_r = input.t.node(Node::App(outer_pass5_c, zero_e));
+        let m3_l = input.t.node(Node::App(outer_pass16_c, slow_c));
+        let m3_r = input.t.node(Node::App(outer_pass16_c, zero_e));
+        let m4_l = input.t.node(Node::App(outer_c, deep_slow));
+        let m4_r = input.t.node(Node::App(outer_c, deep_zero));
+        let m5_l1 = input.t.node(Node::App(same_head_c, one_lit));
+        let m5_l = input.t.node(Node::App(m5_l1, deep_c0));
+        let m5_r1 = input.t.node(Node::App(same_head_c, one_lit));
+        let m5_r = input.t.node(Node::App(m5_r1, deep_c1));
+        let m6_l1 = input.t.node(Node::App(same_alias_c, one_lit));
+        let m6_l2 = input.t.node(Node::App(m6_l1, deep_c0));
+        let m6_l = input.t.node(Node::App(m6_l2, c0_c));
+        let m6_r1 = input.t.node(Node::App(same_alias_c, one_lit));
+        let m6_r2 = input.t.node(Node::App(m6_r1, deep_c1));
+        let m6_r = input.t.node(Node::App(m6_r2, c1_c));
+        let m7_l = input.t.node(Node::App(inspect_c, left_c));
+        let m7_r = input.t.node(Node::App(inspect_c, right_c));
+
+        let mut t = std::mem::take(&mut input.t);
+        t.freeze();
+        let env = &input.env;
+        for (label, lhs, rhs, expect_cold_k) in [
+            ("coolMirror", m1_l, m1_r, true),
+            ("coolMirrorPass5", m2_l, m2_r, true),
+            ("coolMirrorPass16", m3_l, m3_r, true),
+            ("coolMirrorDeep", m4_l, m4_r, true),
+            ("same_head_deep_k", m5_l, m5_r, true),
+            ("same_head_small_alias", m6_l, m6_r, false),
+            ("boundary_congruent_pass2100_kfun", m7_l, m7_r, false),
+        ] {
+            let mut en = Engine::new(
+                crate::limits::Config::DEFAULT,
+                t,
+                None,
+                env,
+                &crate::synthetic::Context::LIVE,
+                Store::default(),
+                vec![],
+                false,
+                false,
+            );
+            en.s.native.insert(pow_n, true);
+            assert!(en.s.signatures.get(&k_n).is_none(), "{label}: k signature must start cold");
+            let vl = en.eval(ROOT, lhs).ok().unwrap();
+            let vr = en.eval(ROOT, rhs).ok().unwrap();
+            assert_eq!(
+                en.conv(vl, vr).ok(),
+                Some(true),
+                "{label}: outer probe must resolve arguments without forcing Nat.pow 2 4294967296"
+            );
+            if expect_cold_k {
+                assert_eq!(
+                    en.s.signatures.get(&k_n).map(|s| s.ignorable()),
+                    Some(1),
+                    "{label}: cold signature(k) must succeed inside probe"
+                );
+            }
+            t = en.t;
+        }
+        {
+            let mut en = Engine::new(
+                crate::limits::Config::DEFAULT,
+                t,
+                None,
+                env,
+                &crate::synthetic::Context::LIVE,
+                Store::default(),
+                vec![],
+                false,
+                false,
+            );
+            en.s.native.insert(pow_n, true);
+            assert_eq!(en.signature(same_head_n).ok().unwrap().ignorable(), 0);
+            assert_eq!(en.signature(same_alias_n).ok().unwrap().ignorable(), 0);
+            let vp = en.eval(ROOT, pow_boom).ok().unwrap();
+            assert!(en.whnf(vp).is_err(), "Nat.pow 2 4294967296 must error when forced");
+        }
+    }
+
+    #[test]
+    fn unit_like_negative_cache_persists_across_argument_probe() {
+        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        let one = input.t.succ(0);
+        let type0 = input.t.node(Node::Sort(one));
+        let b0 = input.t.node(Node::Bound(0));
+
+        let data_n = input.env.name("Data");
+        input
+            .declare(crate::declaration::Declaration::Axiom {
+                signature: crate::declaration::Signature { name: data_n, params: vec![], ty: type0 },
+                unsafe_: false,
+            })
+            .unwrap();
+        let data_e = input.t.constant(data_n, &[]);
+        let d0_n = input.env.name("d0");
+        input
+            .declare(crate::declaration::Declaration::Axiom {
+                signature: crate::declaration::Signature { name: d0_n, params: vec![], ty: data_e },
+                unsafe_: false,
+            })
+            .unwrap();
+        let d0_e = input.t.constant(d0_n, &[]);
+
+        let mut chain_e = data_e;
+        for idx in 0..10u32 {
+            let cn = input.env.name(&format!("Chain{idx}"));
+            input
+                .declare(crate::declaration::Declaration::Definition {
+                    signature: crate::declaration::Signature { name: cn, params: vec![], ty: type0 },
+                    value: chain_e,
+                    hints: Hints::Regular(idx + 1),
+                    safety: crate::declaration::Safety::Safe,
+                })
+                .unwrap();
+            chain_e = input.t.constant(cn, &[]);
+        }
+
+        let t_n = input.env.name("T");
+        let t_mk = input.env.str_name(t_n, "mk");
+        let t_e = input.t.constant(t_n, &[]);
+        let t_mk_ty = input.t.node(Node::Pi(chain_e, t_e));
+        input
+            .declare(crate::declaration::Declaration::Inductive(crate::declaration::InductiveBlock {
+                params: 0,
+                types: vec![crate::declaration::Inductive {
+                    signature: crate::declaration::Signature { name: t_n, params: vec![], ty: type0 },
+                    indices: 0,
+                    constructors: vec![crate::declaration::Constructor {
+                        signature: crate::declaration::Signature { name: t_mk, params: vec![], ty: t_mk_ty },
+                        fields: 1,
+                        unsafe_: false,
+                    }],
+                    unsafe_: false,
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: true,
+                    has_eta: true,
+                    has_large_elim: true,
+                }],
+            }))
+            .unwrap();
+        input.flush().unwrap();
+
+        let t_rec_n = input.env.str_name(t_n, "rec");
+        let t_rec_c = input.t.constant(t_rec_n, &[one]);
+        let motive = input.t.node(Node::Lam(t_e, data_e));
+        let minor = input.t.node(Node::Lam(chain_e, d0_e));
+        let use_t_body = {
+            let e1 = input.t.node(Node::App(t_rec_c, motive));
+            let e2 = input.t.node(Node::App(e1, minor));
+            let e3 = input.t.node(Node::App(e2, b0));
+            input.t.node(Node::Lam(t_e, e3))
+        };
+        let use_t_ty = input.t.node(Node::Pi(t_e, data_e));
+        let use_t_n = input.env.name("use_t");
+        input
+            .declare(crate::declaration::Declaration::Definition {
+                signature: crate::declaration::Signature { name: use_t_n, params: vec![], ty: use_t_ty },
+                value: use_t_body,
+                hints: Hints::Regular(20),
+                safety: crate::declaration::Safety::Safe,
+            })
+            .unwrap();
+        let ta_n = input.env.name("ta");
+        let tb_n = input.env.name("tb");
+        for n in [ta_n, tb_n] {
+            input
+                .declare(crate::declaration::Declaration::Axiom {
+                    signature: crate::declaration::Signature { name: n, params: vec![], ty: t_e },
+                    unsafe_: false,
+                })
+                .unwrap();
+        }
+        input.flush().unwrap();
+
+        let use_t_c = input.t.constant(use_t_n, &[]);
+        let ta_c = input.t.constant(ta_n, &[]);
+        let tb_c = input.t.constant(tb_n, &[]);
+        let lhs = input.t.node(Node::App(use_t_c, ta_c));
+        let rhs = input.t.node(Node::App(use_t_c, tb_c));
+
+        let t = std::mem::take(&mut input.t);
+        let mut en = Engine::new(
+            crate::limits::Config::DEFAULT,
+            t,
+            None,
+            &input.env,
+            &crate::synthetic::Context::LIVE,
+            Store::default(),
+            vec![],
+            false,
+            false,
+        );
+        assert_eq!(en.signature(use_t_n).ok().unwrap().ignorable(), 0);
+        let t_v = en.eval_term(t_e).unwrap();
+        let lhs_v = en.eval_term(lhs).unwrap();
+        let rhs_v = en.eval_term(rhs).unwrap();
+        assert_eq!(en.s.unit_like.get(&t_v), None);
+
+        assert_eq!(en.conv(lhs_v, rhs_v).ok(), Some(true));
+        assert_eq!(
+            en.s.unit_like.get(&t_v),
+            Some(&false),
+            "negative is_unit_like verdict computed inside an argument probe must persist"
+        );
+
+        en.depth_limit = 2;
+        assert_eq!(en.is_unit_like(t_v).ok(), Some(false));
+    }
+
     #[test]
     fn store_nats_bytes_tracks_dedup_clear_release_and_saturation() {
         let mut t = Terms::new();
@@ -3589,7 +5041,7 @@ mod tests {
     }
 
     #[test]
-    fn store_nats_bytes_restores_across_checkpoint_and_regions() {
+    fn store_nat_charges_and_byte_arrays_restore_across_checkpoint_and_regions() {
         let mut t = Terms::new();
         let env = Environment::new();
         t.freeze();
@@ -3608,12 +5060,16 @@ mod tests {
         let pre = en.nat(pre_val.clone());
         assert_eq!(en.s.nats_bytes, 72);
 
-        // ReductionCheckpoint rollback restores exact `nats_bytes`.
+        let base_bytes = Arc::new(vec![255u8]);
+        let base = en.byte_array(base_bytes.clone());
+        // Restore the byte-array table and numeric limb charge together.
         let cp = reduction::ReductionCheckpoint::new(&en);
         let _ = en.nat(BigUint::one() << 4096usize); // 65 limbs -> 520 B
         let _ = en.nat(BigUint::one() << 8192usize); // 129 limbs -> 1032 B
         assert_eq!(en.s.nats_bytes, 72 + 520 + 1032);
-        cp.restore(&mut en, pre, pre);
+        let _ = en.byte_array(Arc::new(vec![0]));
+        cp.restore(&mut en, pre, base);
+        assert_eq!(en.s.byte_arrays.as_slice(), std::slice::from_ref(&base_bytes));
         assert_eq!(en.s.nats_bytes, 72);
         assert_eq!(en.s.expected_nats_bytes(), 72);
 
@@ -3633,7 +5089,11 @@ mod tests {
         en.assert_region_roots();
 
         // First checkpoint: dead scratch numeral is dropped; survivor counted once.
-        let roots = en.checkpoint_region(&[surv, surv_dup, pre]);
+        let _ = en.byte_array(Arc::new(vec![1]));
+        let kept = Arc::new(vec![2, 3]);
+        let bytes = en.byte_array(kept.clone());
+        let roots = en.checkpoint_region(&[surv, surv_dup, pre, bytes]);
+        assert_eq!(en.s.byte_arrays, [base_bytes.clone(), kept.clone()]);
         assert_eq!(en.s.nats_bytes, 72 + 264);
         assert_eq!(en.s.expected_nats_bytes(), 72 + 264);
         en.assert_region_roots();
@@ -3644,6 +5104,7 @@ mod tests {
         assert_eq!(surv_again, roots[0]);
         assert_eq!(en.s.nats_bytes, 72 + 264 + 1032);
         let roots = en.checkpoint_region(&roots);
+        assert_eq!(en.s.byte_arrays, [base_bytes.clone(), kept]);
         assert_eq!(en.s.nats_bytes, 72 + 264);
         assert_eq!(en.s.expected_nats_bytes(), 72 + 264);
         en.assert_region_roots();
@@ -3652,6 +5113,7 @@ mod tests {
         let _dead3 = en.nat(dead_big);
         assert_eq!(en.s.nats_bytes, 72 + 264 + 520);
         let out = en.exit_whnf_region(Ok(roots[0]), &[]).unwrap();
+        assert_eq!(en.s.byte_arrays.as_slice(), std::slice::from_ref(&base_bytes));
         assert_eq!(en.view().nat_value(out), Some(&(BigUint::one() << 2048usize)));
         assert_eq!(en.s.nats_bytes, 72 + 264);
         assert_eq!(en.s.expected_nats_bytes(), 72 + 264);
@@ -4525,3 +5987,6 @@ mod tests {
         );
     }
 }
+
+#[path = "nbe/literals.rs"]
+mod literal_tests;

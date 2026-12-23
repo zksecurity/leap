@@ -40,10 +40,15 @@ theorem dep_mono_loop_marks
       (call : parse.StreamMemo.test_and_set_deps_ok m e = Result.ok (old, m')) :
       MarkedS m u → MarkedS m' u :=
     fun h => ((test_and_set_deps_ok_spec call).2.1 u).mpr (.inr h)
+  have keepBytes {a b : parse.Input} {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+      (call : parse.Input.byte_array_literal_support a = Result.ok (r, b)) :
+      MarkedS a.stream_memo u → MarkedS b.stream_memo u := by
+    obtain ⟨_, rfl⟩ := byte_array_literal_support_package call
+    exact id
   have keepString {a b : parse.Input} {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
       (call : parse.Input.string_literal_support a = Result.ok (r, b)) :
       MarkedS a.stream_memo u → MarkedS b.stream_memo u := by
-    obtain ⟨_, rfl⟩ := string_literal_support_package call
+    obtain ⟨_, _, rfl⟩ := string_literal_support_package call
     exact id
   obtain ⟨⟨o, todo1⟩, -, h⟩ := bind_eq_ok h
   cases o with
@@ -93,6 +98,10 @@ theorem dep_mono_loop_marks
       | Str =>
         obtain ⟨⟨r, self1⟩, h1, hs1⟩ := bind_eq_ok hs1
         have hm := keepString h1 hu
+        cases r <;> cases Result.ok_injective hs1 <;> intro x hx <;> cases hx <;> exact hm
+      | ByteArray =>
+        obtain ⟨⟨r, self1⟩, h1, hs1⟩ := bind_eq_ok hs1
+        have hm := keepBytes h1 hu
         cases r <;> cases Result.ok_injective hs1 <;> intro x hx <;> cases hx <;> exact hm
       | Bound _ | Free _ | «Sort» _ =>
         cases Result.ok_injective hs1
@@ -209,9 +218,9 @@ theorem dep_marks {a b : parse.Input} {root : U32} (wf : TermStoreWF a.t.scope) 
 
 theorem RootMarked.mono {a b : parse.Input} {r : U32} (h : RootMarked a r) (hm : ∀ u, DepMarked a u → DepMarked b u)
     (hx : TermArenasExtend a.t.scope b.t.scope) : RootMarked b r := by
-  rcases h with h | ⟨x, hx', hc, hn, hs, hk⟩
+  rcases h with h | ⟨x, hx', hc, hn, hs, hb, hk⟩
   · exact .inl (hm r h)
-  · exact .inr ⟨x, hx.cells _ _ hx', hc, hn, hs, hk⟩
+  · exact .inr ⟨x, hx.cells _ _ hx', hc, hn, hs, hb, hk⟩
 
 /-- `validate_all`'s walk over a recursor's rules (`inductive.rs:988-992`): every rule right-hand side ends marked
 or a quiet leaf, and every mark stays. -/

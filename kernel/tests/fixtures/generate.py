@@ -3,7 +3,7 @@ import hashlib
 from pathlib import Path
 import tempfile
 
-from exporter import LEGACY_PIN, LEGACY_TOOLCHAIN, PIN, export
+from exporter import PIN, export, run_lean
 
 KERNEL = Path(__file__).resolve().parents[2]
 CACHE = KERNEL / "target" / "fixtures"
@@ -24,21 +24,29 @@ def generate(root: Path):
     slices.mkdir()
     for module, name in (("Trace", "trace_chain"), ("Borrow", "borrow_eq_one_iff"),
                          ("Enumeration", "resolve_max_zero"), ("Probe", "probeAfterMiss"),
-                         ("Probe", "probeRepeatedHead"), ("Tail", "tailEq")):
+                         ("Probe", "probeRepeatedHead"), ("Tail", "tailEq"),
+                         ("ByteLiteral", "rawBytes"),
+                         ("Wrapper", "recursiveWrapper"), ("Wrapper", "cheapWrapper")):
         source = KERNEL / "tests" / "slices" / (module + ".lean")
         (slices / (name + ".ndjson")).write_bytes(export(source, [name]))
     gate = KERNEL / "tests" / "lean-deviations" / "Gate.lean"
-    # Stock Lean 4.37 no longer unfolds opaque theorem major premises for Acc.rec iota, so Gate.lean's
-    # historical 4.35/4.36 deviation fixture must be exported with the 4.36 pin.
-    (tests / "opaque-theorem-major.ndjson").write_bytes(
-        export(gate, ["Issue.gateT"], toolchain=LEGACY_TOOLCHAIN)
-    )
+    # The kernel rejects gateWitness : GateP, so export the valid dependencies
+    # and submit that final theorem to the checker as a negative example.
+    stream = small.Ndjson.from_bytes(export(gate, ["Issue.GateP", "Issue.gateWitness"]))
+    name = stream.name("Issue.gateT")
+    ty = stream.expr(const={"name": stream.names["Issue.GateP"], "us": []})
+    value = stream.expr(const={"name": stream.names["Issue.gateWitness"], "us": []})
+    stream.emit({"thm": {"name": name, "levelParams": [], "type": ty, "value": value, "all": [name]}})
+    (tests / "opaque-theorem-major.ndjson").write_bytes(stream.to_bytes())
     nat_alias = KERNEL / "tests" / "lean-deviations" / "NatAlias.lean"
-    (tests / "nat-alias-conversion.ndjson").write_bytes(export(nat_alias, ["t"], toolchain=LEGACY_TOOLCHAIN))
+    (tests / "nat-alias-conversion.ndjson").write_bytes(export(nat_alias, ["t"]))
     nat_big_alias = KERNEL / "tests" / "lean-deviations" / "NatBigAlias.lean"
     (tests / "nat-big-alias-conversion.ndjson").write_bytes(
-        export(nat_big_alias, ["t"], toolchain=LEGACY_TOOLCHAIN, env={"LEAN_NAT_MAX_SIZE": "268435456"})
+        export(nat_big_alias, ["t"], env={"LEAN_NAT_MAX_SIZE": "268435456"})
     )
+    literals = KERNEL / "tests" / "lean-deviations" / "LiteralNames.lean"
+    for case in ("fake-legacy-string", "fake-size", "fake-get"):
+        (tests / (case + ".ndjson")).write_bytes(run_lean(literals, [case], tests))
     small.generate(root)
     verification.generate(root)
 
@@ -46,7 +54,7 @@ def generate(root: Path):
 def cache():
     digest = hashlib.sha256()
     repo = KERNEL.parent
-    inputs = [PIN, LEGACY_PIN, *(KERNEL / "tests").rglob("*.lean"), *(KERNEL / "tests/fixtures").glob("*.py")]
+    inputs = [PIN, *(KERNEL / "tests").rglob("*.lean"), *(KERNEL / "tests/fixtures").glob("*.py")]
     for path in sorted(inputs):
         digest.update(str(path.relative_to(repo)).encode() + b"\0")
         digest.update(hashlib.sha256(path.read_bytes()).digest())
