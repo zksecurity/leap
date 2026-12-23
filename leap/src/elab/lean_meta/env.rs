@@ -1762,13 +1762,18 @@ impl Exts {
 
     pub(super) fn restore_declared_realizations(&mut self, declared: Option<State>) {
         self.realizations.set_declared(declared);
-        self.envs.clear();
+        self.clear_envs();
         self.diagnostic_env = None;
         self.async_cache = Default::default();
         loop {
-            let swept = self.realizations.sweep_rollback();
+            let views_before = self.async_views.len();
+            self.forget_terms();
+            self.retired_bindings.collect();
+            self.journal_payloads.collect();
             self.collect_realizations();
-            if !swept {
+            let swept = self.realizations.sweep_rollback();
+            self.purge_retired();
+            if !swept && self.async_views.len() == views_before {
                 break;
             }
         }
