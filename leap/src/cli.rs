@@ -7486,6 +7486,11 @@ impl Workspace {
         if all.is_empty() { fail(&format!("`@{package}` has no modules")); }
         let mine: Vec<usize> = all.iter().copied().filter(|i| kept.contains(i)).collect();
         let omitted = all.len() - mine.len();
+        if omitted > 0 {
+            // Those that depend on their path themselves, also another package's, which take the modules that import them along.
+            let tied: Vec<&str> = entries.iter().filter(|(_, _, e)| e.path_dependent || e.has_external_abs).map(|(m, _, _)| m.as_str()).collect();
+            eprintln!("left out as path-dependent, with the modules that import them: {}", tied.join(", "));
+        }
         // The cache the entries are read from: the home cache, also when this run caches apart from it.
         let root = crate::elab::lean_meta::cache_base_dir().unwrap_or_else(crate::elab::lean_meta::cache_dir);
         let mut manifest = crate::build::dependency_cache::Manifest::default();
@@ -10170,13 +10175,13 @@ pub fn bundle_programs_command(args: &[String]) -> i32 {
             work_home.clone(),
             (crate::build::startup_files::CAPTURE, capture.display().to_string()),
         ];
+        let key = program_set_key(&base_set, module, source);
         let stage = TempPath::new(crate::build::deps::sibling_temp(&out.join("helpers"), "capture"));
-        let dir = stage.path().join(kind).join("program");
+        let dir = stage.path().join(kind).join(&key);
         let set_dir = build_program_set(&base_set, &dir, module, source, &env).unwrap_or_else(|e| e.exit());
         captures.push(capture);
         let built_set = crate::build::deps::DependencySet::load(&set_dir);
-        let key = program_set_key(&base_set, module, source);
-        let dest = out.join(kind).join(key);
+        let dest = out.join(kind).join(&key);
         let store = dest.join("artifacts");
         std::fs::create_dir_all(&store)
             .unwrap_or_else(|e| fail(&format!("{}: {e}", store.display())));
@@ -10211,6 +10216,11 @@ pub fn bundle_programs_command(args: &[String]) -> i32 {
                 .unwrap_or_else(|e| fail(&format!("bundle-programs: invalid frontend-options JSON: {e}")));
             let fe_path = out.join("frontend-options.json");
             write_output(&fe_path, &output);
+            assert_eq!(
+                resolver_githash(&set_dir),
+                format!("leap-{key}"),
+                "bundle-programs must stage the resolver set under its program key"
+            );
             bundle_prebuilt_pkg_configs(&set_dir, &base_set, &out, &on, &work_home);
         }
     }

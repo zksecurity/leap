@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """release/cache-portable.py CACHE NAME DIR DIR2: in the user's cache CACHE (~/.cache/leap), the entries of package NAME's
 modules that a build in the workspace DIR and one in DIR2 both made and that leap keeps to their source paths, made
-portable where the two builds agree, so that `leap cache pack` takes them.
+portable where the two builds agree, so that `leap cache pack` takes them. For the releases up to leap 0.14 alone: later
+ones record such reads relative to the module themselves, and what they keep to its path has another reason.
 
-leap keeps a module's entry to its source path when the module read a file of its own package by an absolute path
+leap 0.14 keeps a module's entry to its source path when the module read a file of its own package by an absolute path
 (leap/src/build/user_cache.rs's `record_with_interface`), though a linter that looks for the package's files from the
 module's path reads the same ones in every checkout. Two builds in workspaces whose paths have lengths of opposite
 parity tell the two apart, as leap's own rule for a module that observed its path has it (`write_conditional`): when
