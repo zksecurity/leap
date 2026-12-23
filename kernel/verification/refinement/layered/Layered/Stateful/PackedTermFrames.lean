@@ -561,7 +561,7 @@ theorem str_name_store_core {s : parse.Input} {ev : env.Environment}
   obtain ⟨_, _, run⟩ := str_name_intern phys.compactNone call
   exact intern_name_store_core phys keysOK names keys nameBound (by intro eq; cases eq) run
 
-private theorem num_name_store_core {s : parse.Input} {ev : env.Environment}
+theorem num_name_store_core {s : parse.Input} {ev : env.Environment}
     {rows : U32 → Option env.Decl} {parent n : U32} {part : num_bigint.biguint.BigUint}
     (phys : RepStoreCore s rows) (parentBound : parent.val < arenaLen s.env.names)
     (call : env.Environment.num_name s.env parent part = .ok (n, ev)) :
