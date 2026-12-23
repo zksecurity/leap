@@ -511,6 +511,31 @@ impl<C: Core> Elab<C> {
         if self.m.installed_modules().is_none() { Name::ANON } else { self.module }
     }
 
+    /// Look up `FunIndInfo` for realized principle `induct_name` in the current module, any visible
+    /// loaded holder module (covering both the original defining module and adopters when a
+    /// realization merged with an imported copy), or Lean's `funIndInfoExt` (for dependency images).
+    pub(in crate::elab) fn lookup_fun_ind_info(&mut self, induct_name: Name) -> R<Option<FunIndInfo>> {
+        let cur = self.current_def_owner();
+        if let Some(info) = self.command.definitions.fun_ind_infos.get(&(induct_name, cur)) {
+            return Ok(Some(info.clone()));
+        }
+        let holders = self.m.module_holders(induct_name);
+        for &holder in &holders {
+            if holder != cur
+                && let Some(info) = self.command.definitions.fun_ind_infos.get(&(induct_name, holder))
+            {
+                return Ok(Some(info.clone()));
+            }
+        }
+        let found = self.lean_meta_fun_ind_info(induct_name)?;
+        if let Some(ref info) = found
+            && let [holder] = holders.as_slice()
+        {
+            self.command.definitions.fun_ind_infos.insert((induct_name, *holder), info.clone());
+        }
+        Ok(found)
+    }
+
     /// Record an imported or Lean-realized `FunIndInfo` in the current elaborator's definition metadata.
     pub(crate) fn record_fun_ind_info(&mut self, name: Name, fun_name: Name, level_mask: Vec<bool>, params: &[String]) {
         if let Some(info) = FunIndInfo::from_record(name, fun_name, level_mask, params) {
@@ -1970,8 +1995,7 @@ impl<C: Core> Elab<C> {
         let t = self.m.let_to_have(t)?;
         self.add_realized_const(decl_names[0], Const { name: induct, lparams: ci.lparams.clone(), ty: t, kind: Kind::Thm { value: value.into(), all: Block::Alone }, unsafe_: false })?;
         if decl_names.len() == 1 {
-            let unary_owner = self.def_owner(unary);
-            let unary_info = self.command.definitions.fun_ind_infos.get(&(unary, unary_owner)).cloned().ok_or_else(|| crate::meta::Ex::error("unary induction principle has no argument metadata"))?;
+            let unary_info = self.lookup_fun_ind_info(unary)?.ok_or_else(|| crate::meta::Ex::error("unary induction principle has no argument metadata"))?;
             let mut j = 0;
             let params = perms.perms[0].iter().map(|p| {
                 if p.is_some() {
@@ -2723,5 +2747,88 @@ mod reserved_tests {
             Some(RecEqnInfo::Structural { rec_arg_pos, .. }) => assert_eq!(rec_arg_pos, &[0]),
             other => panic!("expected Dep's structural RecEqnInfo for shared, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn fun_ind_info_lookup_handles_adopted_realization_and_preserves_sibling_isolation() {
+        use crate::modules::{Exported, Modules};
+
+        let mut meta = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let ty = meta.st.prop();
+        let def_mod = meta.st.names.of("Pkg.Def");
+        let real1 = meta.st.names.of("Pkg.Real1");
+        let real2 = meta.st.names.of("Pkg.Real2");
+        let down = meta.st.names.of("Pkg.Down");
+        let sib = meta.st.names.of("Pkg.Sib");
+        let f_name = meta.st.names.of("f");
+        let unary_ind = meta.st.names.of("f._unary.induct_unfolding");
+        let pub_ind = meta.st.names.of("f.induct_unfolding");
+
+        let mut modules = Modules::empty();
+        let def_id = modules.add_module(def_mod, &[], true);
+        let real1_id = modules.add_module(real1, &[(def_id, false, false, false)], true);
+        let real2_id = modules.add_module(real2, &[(real1_id, false, false, false), (def_id, false, false, false)], true);
+        let _down_id = modules.add_module(down, &[(real2_id, false, false, false), (real1_id, false, false, false), (def_id, false, false, false)], true);
+        let _sib_id = modules.add_module(sib, &[(def_id, false, false, false)], true);
+        meta.modules = Some(modules);
+
+        let mk_thm = |name| Const {
+            name,
+            lparams: vec![],
+            ty,
+            kind: Kind::Thm { value: ty.into(), all: Block::Alone },
+            unsafe_: false,
+        };
+        let mk_def = |name| Const {
+            name,
+            lparams: vec![],
+            ty,
+            kind: Kind::Def { value: ty, hints: Hints::Abbrev, all: Block::Alone, partial: false },
+            unsafe_: false,
+        };
+
+        // `Def` defines `f`; `Real1` realizes both principles privately without exporting `FunIndInfo`.
+        meta.enter_module(def_mod);
+        meta.add_const(mk_def(f_name), Exported::AsIs);
+        meta.enter_module(real1);
+        meta.add_const(mk_thm(unary_ind), Exported::Absent);
+        meta.add_const(mk_thm(pub_ind), Exported::Absent);
+
+        // `Real2` imports `Real1`, adopts `Real1`'s copies (`def_owner` stays `Real1`),
+        // keeps `unary_ind` private (`Exported::Absent`) and exports `pub_ind` (`Exported::Axiom`),
+        // recording both `FunIndInfo` entries under `current_def_owner()` (`Real2`).
+        meta.enter_module(real2);
+        assert!(meta.adopt_const(&mk_thm(unary_ind), Exported::Absent));
+        assert!(meta.adopt_const(&mk_thm(pub_ind), Exported::Axiom));
+        let mut e = Elab::new(meta);
+        e.module = real2;
+        assert_eq!(e.def_owner(unary_ind), real1);
+        assert_eq!(e.def_owner(pub_ind), real1);
+        assert_eq!(e.current_def_owner(), real2);
+        e.set_fun_ind_info(
+            FunIndInfo { fun_name: f_name, induct_name: unary_ind, level_mask: vec![], params: vec!["param", "target"] },
+            false,
+        );
+        e.set_fun_ind_info(
+            FunIndInfo { fun_name: f_name, induct_name: pub_ind, level_mask: vec![], params: vec!["target", "target"] },
+            true,
+        );
+        let found_in_real2 = e.lookup_fun_ind_info(unary_ind).unwrap().expect("must find current module's FunIndInfo on adopted unary");
+        assert_eq!(found_in_real2.params, vec!["param", "target"]);
+
+        // `Down` imports `Real2` publicly: `pub_ind` is exposed by adopter `Real2` (while `def_owner` is
+        // still `Real1`), whereas `Real2`'s private `unary_ind` is not exposed.
+        e.module = down;
+        e.m.enter_module(down);
+        assert_eq!(e.def_owner(pub_ind), real1);
+        let found_in_down = e.lookup_fun_ind_info(pub_ind).unwrap().expect("must find visible adopter's FunIndInfo");
+        assert_eq!(found_in_down.params, vec!["target", "target"]);
+        assert!(e.lookup_fun_ind_info(unary_ind).unwrap().is_none(), "private adopted realization must not leak to plain importer");
+
+        // Unrelated sibling `Sib` (imports only `Def`) must not see `Real2`'s `FunIndInfo`.
+        e.module = sib;
+        e.m.enter_module(sib);
+        assert!(e.lookup_fun_ind_info(pub_ind).unwrap().is_none());
+        assert!(e.lookup_fun_ind_info(unary_ind).unwrap().is_none());
     }
 }
