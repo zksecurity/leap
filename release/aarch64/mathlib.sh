@@ -89,9 +89,10 @@ cmp "$meta/modules.txt" "$modules/modules.txt"
 python3 -B bench/leap-build/compare-messages.py stock "$s/verif-elab/comppoly-env/lean-path.txt" "$modules/modules.txt" "$modules/messages.jsonl"
 
 echo "$(date -u +%T) the comparison"
-# The release's own binary and toolchain set, where it looks for the checkout's.
+# The installed release's binary, which finds its native library and tools beside itself, and its toolchain set, where the
+# comparison looks for the checkout's.
 mkdir -p leap/target/release "$s/deps/leap"
-cp "$release/bin/leap-elab" "$release/bin/leap-launch" leap/target/release/
+ln -s "$release/bin/leap-elab" leap/target/release/leap-elab
 ln -s "$release/toolchain" "$s/deps/leap/$key"
 bash bench/file-build/mathlib-cold/mathlib-compare.sh "$build" "$out"
 python3 - "$out/summary.json" <<'PY'
