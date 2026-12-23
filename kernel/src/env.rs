@@ -652,42 +652,6 @@ impl Environment {
             }
         }
     }
-    /// Lean's `Name.appendAfter` extends the base of a macro-scoped name.
-    pub(crate) fn append_after(&mut self, n: Name, suffix: &str) -> Name {
-        let mut tail = n;
-        while let NameKey::Num(pre, _) = self.name_key(tail) {
-            tail = *pre;
-        }
-        let mut base = n;
-        if let NameKey::Str(pre, s) = self.name_key(tail)
-            && s.as_ref() == "_hyg"
-        {
-            let mut p = *pre;
-            loop {
-                match self.name_key(p) {
-                    NameKey::Str(pre, s) if s.as_ref() == "_@" => {
-                        base = *pre;
-                        break;
-                    }
-                    NameKey::Str(pre, _) | NameKey::Num(pre, _) => p = *pre,
-                    NameKey::Root => break,
-                }
-            }
-        }
-        let out = match self.name_key(base).clone() {
-            NameKey::Str(pre, s) => {
-                let mut text = String::with_capacity(s.len() + suffix.len());
-                text.push_str(&s);
-                text.push_str(suffix);
-                self.str_name(pre, &text)
-            }
-            _ => self.str_name(base, suffix),
-        };
-        if base == n || tail == n {
-            return out;
-        }
-        self.replace_prefix(n, base, out).expect("macro scope prefix")
-    }
     /// Structural child key and slot of a possible primary or nested recursor.
     pub(crate) fn recursor_slot(&self, n: Name) -> Option<(Name, usize)> {
         let NameKey::Str(family, part) = &self.name_keys[n as usize] else {

@@ -565,6 +565,7 @@ fn a_copied_native_package_reduces_to_its_own_constructors() {
             if has_copy_component(&input.env, n) {
                 let original = uncopied(&mut input.env, n);
                 input.views.minted.insert(n, original);
+                input.views.local.insert(original, n);
             }
         }
         input.read(rest.as_bytes(), None)?;
@@ -615,6 +616,7 @@ fn an_operation_over_a_copied_helper_is_native() {
             if has_copy_component(&input.env, n) {
                 let original = uncopied(&mut input.env, n);
                 input.views.minted.insert(n, original);
+                input.views.local.insert(original, n);
             }
         }
         input.read(rest.as_bytes(), None)?;

@@ -135,29 +135,7 @@ mod tests {
                 format!("prefix.{component}")
             };
             assert_eq!(env.names[name as usize].as_ref(), display);
-            let appended = env.append_after(name, "42");
-            assert_eq!(appended, env.str_name(prefix, &format!("{component}42")));
         }
-    }
-    #[test]
-    fn append_after_preserves_macro_scope_components() {
-        let mut env = Environment::new();
-        let field = env.name("a");
-        let hypothesis = env.name("a_ih");
-        let scoped = |env: &mut Environment, base| {
-            let at = env.str_name(base, "_@");
-            let imported = env.str_name(at, "Imported");
-            let imported = env.num_name(imported, 42u8.into());
-            let context = env.str_name(imported, "_internal");
-            let marker = env.str_name(context, "_hyg");
-            env.num_name(marker, 0u8.into())
-        };
-        let name = scoped(&mut env, field);
-        let expected = scoped(&mut env, hypothesis);
-        assert_eq!(env.append_after(name, "_ih"), expected);
-        let ordinary = env.name("a._@.field");
-        let ordinary_expected = env.name("a._@.field_ih");
-        assert_eq!(env.append_after(ordinary, "_ih"), ordinary_expected);
     }
     #[test]
     fn immutable_name_snapshots_preserve_structural_identity() {

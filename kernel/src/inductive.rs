@@ -2376,7 +2376,7 @@ struct Nested {
     /// nested occurrence, holding an auxiliary for each member of its
     /// container's mutual block.
     groups: Vec<usize>,
-    next: usize,
+    next: u64,
     /// Results of `replace`, which do not change once computed: a nested
     /// occurrence met again finds the auxiliary made for it.
     replaced: FxHashMap<Expr, Expr>,
@@ -3086,7 +3086,7 @@ impl Nested {
         else {
             return Err("nested mutual group is not inductive".into());
         };
-        let aux = self.auxiliary_name(input, j)?;
+        let aux = self.auxiliary_name(input)?;
         let jf = input.t.constant(j, us);
         let nested = input.t.apps(jf, params);
         self.mapping.push((aux, nested));
@@ -3153,18 +3153,16 @@ impl Nested {
         }
         Ok(())
     }
-    /// A fresh name for the auxiliary inductive type standing for `j`.
-    fn auxiliary_name(&mut self, input: &mut Input, j: Name) -> Result<Name> {
+    /// One numeric component keeps the temporary families prefix-free, even when a
+    /// container carries macro scopes or a constructor's name extends another family.
+    fn auxiliary_name(&mut self, input: &mut Input) -> Result<Name> {
         if let Some(aux) = self.fresh_local_name(input.env.names().len())? {
             return Ok(aux);
         }
+        let prefix = input.env.name("_nested");
         loop {
-            let prefix = input.env.name("_nested");
-            let base = input.env.replace_prefix(j, 0, prefix).unwrap();
-            let mut suffix = String::from("_");
-            push_decimal(&mut suffix, self.next as u64);
-            let aux = input.env.append_after(base, &suffix);
-            self.next += 1;
+            let aux = input.env.num_name(prefix, self.next.into());
+            self.next = self.next.checked_add(1).ok_or("nested auxiliary name exhausted")?;
             if !input.env.decls().contains_key(&aux) && !self.inds.iter().any(|i| i.d.name == aux) {
                 return Ok(aux);
             }

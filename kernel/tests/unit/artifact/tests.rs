@@ -3176,3 +3176,145 @@ fn ordinary_and_generated_recursor_sections_replay_in_either_order() {
         reader.rollback(cp).unwrap();
     }
 }
+
+fn scoped_container(i: &mut Input) -> Name {
+    let n = i.env.str_name(0, "_@");
+    let n = i.env.str_name(n, "X");
+    let n = i.env.str_name(n, "_hyg");
+    i.env.num_name(n, 1u32.into())
+}
+
+fn declare_container(i: &mut Input, display: Name, child: &str) {
+    let ctor = i.env.str_name(display, child);
+    let name = i.declaration_name(display);
+    let ctor = i.declaration_name(ctor);
+    let one = i.t.succ(0);
+    let sort = i.t.node(Node::Sort(one));
+    let ty = i.t.node(Node::Pi(sort, sort));
+    let b0 = i.t.node(Node::Bound(0));
+    let b1 = i.t.node(Node::Bound(1));
+    let f = i.t.constant(name, &[]);
+    let value = i.t.app(f, b1);
+    let body = i.t.node(Node::Pi(b0, value));
+    let ctor_ty = i.t.node(Node::Pi(sort, body));
+    i.declare(Declaration::Inductive(InductiveBlock {
+        params: 1,
+        types: vec![Inductive {
+            signature: Signature { name, params: vec![], ty },
+            indices: 0,
+            constructors: vec![Constructor {
+                signature: Signature { name: ctor, params: vec![], ty: ctor_ty },
+                fields: 1,
+                unsafe_: false,
+            }],
+            unsafe_: false,
+        }],
+    })).unwrap();
+    i.flush().unwrap();
+}
+
+fn declare_tree(i: &mut Input, tree: &str, containers: &[Name]) -> crate::check::Result<()> {
+    let display = i.env.name(tree);
+    let ctor = i.env.str_name(display, "node");
+    let name = i.declaration_name(display);
+    let ctor = i.declaration_name(ctor);
+    let one = i.t.succ(0);
+    let ty = i.t.node(Node::Sort(one));
+    let t = i.t.constant(name, &[]);
+    let mut node_ty = t;
+    for &container in containers.iter().rev() {
+        let c = i.t.constant(i.visible_constant(container), &[]);
+        let field = i.t.app(c, t);
+        node_ty = i.t.node(Node::Pi(field, node_ty));
+    }
+    i.declare(Declaration::Inductive(InductiveBlock {
+        params: 0,
+        types: vec![Inductive {
+            signature: Signature { name, params: vec![], ty },
+            indices: 0,
+            constructors: vec![Constructor {
+                signature: Signature { name: ctor, params: vec![], ty: node_ty },
+                fields: containers.len() as u32,
+                unsafe_: false,
+            }],
+            unsafe_: false,
+        }],
+    }))?;
+    i.flush()
+}
+
+#[test]
+fn scoped_containers_do_not_escape_or_overlap_other_temporary_families() {
+    for replay in [false, true] {
+        let mut i = input();
+        let data = module(1, "Containers", &[]);
+        let cp = begin(&mut i, &data);
+        let first = scoped_container(&mut i);
+        let prefix = i.env.name("_1");
+        let p = i.env.replace_prefix(first, 0, prefix).unwrap();
+        let second = i.env.str_name(p, "foo");
+        declare_container(&mut i, first, "foo_2");
+        declare_container(&mut i, second, "val");
+        // Prefixing before suffixing can hit this legal declaration. Suffixing
+        // first can put the first temporary constructor at the second former.
+        let escaped = i.env.name("_nested_1");
+        let p = i.env.replace_prefix(first, 0, escaped).unwrap();
+        let name = i.env.str_name(p, "foo_2");
+        let ty = i.t.node(Node::Sort(0));
+        i.declare(Declaration::Axiom { signature: Signature { name, params: vec![], ty }, unsafe_: false }).unwrap();
+        let section = i.commit_module_artifact(cp, &data, Provenance::Source).unwrap();
+        if replay {
+            i = input();
+            import(&mut i, &data, &section);
+        }
+        let imports = [Import { module: 1, hash: section.hash }];
+        let trees = module(2, "Trees", &imports);
+        let cp = begin(&mut i, &trees);
+        let first = scoped_container(&mut i);
+        let prefix = i.env.name("_1");
+        let p = i.env.replace_prefix(first, 0, prefix).unwrap();
+        let second = i.env.str_name(p, "foo");
+        declare_tree(&mut i, "Tree", &[first, second]).unwrap();
+        declare_tree(&mut i, "Other", &[second, first]).unwrap();
+        for n in ["_nested.#1", "_nested.#2"] {
+            assert!(!i.declared(i.env.name_map()[n]));
+        }
+        let output = i.commit_module_artifact(cp, &trees, Provenance::Source).unwrap();
+        let mut lane = input();
+        import(&mut lane, &data, &section);
+        import(&mut lane, &trees, &output);
+        for n in ["Tree.rec_1", "Tree.rec_2", "Other.rec_1", "Other.rec_2"] {
+            assert!(matches!(lane.env.get(lane.env.name_map()[n]).unwrap().kind, Kind::Recursor { .. }));
+        }
+    }
+}
+
+#[test]
+fn nested_slots_follow_the_imported_displays_when_the_parent_moves() {
+    let mut i = input();
+    let data = module(1, "Data", &[]);
+    let cp = begin(&mut i, &data);
+    let box_name = i.env.name("Box");
+    declare_container(&mut i, box_name, "val");
+    i.commit_module_artifact(cp, &data, Provenance::Source).unwrap();
+    for (index, label, name) in [(2, "Early", "Tree.rec_1"), (3, "Later", "Tree.rec_2"), (4, "Hidden", "Tree")] {
+        let m = module(index, label, &[]);
+        let cp = begin(&mut i, &m);
+        let prop = i.t.node(Node::Sort(0));
+        axiom(&mut i, name, prop);
+        i.commit_module_artifact(cp, &m, Provenance::Source).unwrap();
+    }
+    let cp = i.checkpoint().unwrap();
+    i.enter_module(5, "Consumer", &[1, 2]).unwrap();
+    let e = declare_tree(&mut i, "Tree", &[box_name]).unwrap_err();
+    let expected = i.env.name_map()["Tree.rec_1"];
+    assert!(matches!(e.exception(), crate::error::KernelException::AlreadyDeclared { name } if *name == expected), "{e}");
+    i.rollback(cp).unwrap();
+    let cp = i.checkpoint().unwrap();
+    i.enter_module(5, "Consumer", &[1, 3]).unwrap();
+    declare_tree(&mut i, "Tree", &[box_name]).unwrap();
+    let rec = i.env.name_map()["Tree.rec_1"];
+    assert_ne!(i.visible_constant(rec), rec);
+    assert!(i.declared(rec));
+    i.rollback(cp).unwrap();
+}

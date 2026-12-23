@@ -81,7 +81,7 @@ fn listn_nested_error_retains_existing_constructor_field_origin() {
     listn_nested_error(false, true);
 }
 
-fn listn_nested_error(parameterized: bool, existing_constructor: bool) {
+fn nat_and_list() -> Input {
     let mut input = Input::new(NonZeroUsize::MIN);
     let ty = type0(&mut input);
     let nat = input.env.name("Nat");
@@ -122,6 +122,59 @@ fn listn_nested_error(parameterized: bool, existing_constructor: bool) {
         vec![constructor(nil, nilt, 0), constructor(cons, ct, 2)],
     )
     .unwrap();
+    input.flush().unwrap();
+    input
+}
+
+#[test]
+fn nested_generation_errors_carry_the_numbered_auxiliary() {
+    let mut input = nat_and_list();
+    let ty = type0(&mut input);
+    let list = input.env.name("List");
+    let list = input.t.constant(list, &[]);
+    let succ = input.env.name("Nat.succ");
+    let succ = input.t.constant(succ, &[]);
+    let tree = input.env.name("HygTree");
+    let node = input.env.str_name(tree, "node");
+    let t = input.t.constant(tree, &[]);
+    let xs = input.t.app(list, t);
+    for function_expected in [true, false] {
+        let checkpoint = input.checkpoint().unwrap();
+        let field = if function_expected { input.t.app(xs, t) } else { input.t.app(succ, xs) };
+        let node_ty = input.t.node(Node::Pi(field, t));
+        let error = inductive(&mut input, tree, ty, 0, 0, vec![constructor(node, node_ty, 1)]).unwrap_err();
+        let aux = input.env.name_map()["_nested.#1"];
+        let expr = match error.exception() {
+            KernelException::FunExpected { expr, .. } if function_expected => *expr,
+            KernelException::AppTypeMismatch { app, .. } if !function_expected => *app,
+            other => panic!("{other:?}"),
+        };
+        let Node::App(f, x) = input.t.unpack(expr) else { panic!("expected application") };
+        let temp = input.t.constant(aux, &[]);
+        assert_eq!((f, x), if function_expected { (temp, t) } else { (succ, temp) });
+        assert!(error.provisional_constants().iter().any(|d| d.name == aux));
+        input.rollback(checkpoint).unwrap();
+        assert!(!input.declared(tree));
+    }
+    let node_ty = input.t.node(Node::Pi(xs, t));
+    inductive(&mut input, tree, ty, 0, 0, vec![constructor(node, node_ty, 1)]).unwrap();
+    input.flush().unwrap();
+    assert!(!input.declared(input.env.name_map()["_nested.#1"]));
+}
+
+fn listn_nested_error(parameterized: bool, existing_constructor: bool) {
+    let mut input = nat_and_list();
+    let ty = type0(&mut input);
+    let nat = input.env.name("Nat");
+    let zero = input.env.name("Nat.zero");
+    let nt = input.t.constant(nat, &[]);
+    let list = input.env.name("List");
+    let lt = input.t.node(Node::Pi(ty, ty));
+    let lf = input.t.constant(list, &[]);
+    let b0 = input.t.node(Node::Bound(0));
+    let b1 = input.t.node(Node::Bound(1));
+    let b2 = input.t.node(Node::Bound(2));
+    let l0 = input.t.app(lf, b0);
     let length = input.env.name("List.length");
     let lengtht = input.t.node(Node::Pi(l0, nt));
     let lengtht = input.t.node(Node::Pi(ty, lengtht));
@@ -203,8 +256,8 @@ fn listn_nested_error(parameterized: bool, existing_constructor: bool) {
     let Node::Const(aux, _) = input.t.unpack(arg_head) else {
         panic!("auxiliary type")
     };
-    // An earlier nested block's auxiliary took the first suffix.
-    let expected = if existing_constructor { "_nested.List_2" } else { "_nested.List_1" };
+    // The outer BadSlice occurrence uses the first slot when present.
+    let expected = if existing_constructor { "_nested.#2" } else { "_nested.#1" };
     assert_eq!(&*input.env.names()[aux as usize], expected);
     // Checker locals retain their actual free-variable identities.
     match input.t.unpack(arg) {
@@ -228,7 +281,7 @@ fn listn_nested_error(parameterized: bool, existing_constructor: bool) {
     }
     let provisional = error.provisional_constants();
     let expected_names = if existing_constructor {
-        let bad_aux = input.env.name("_nested.BadSlice_1");
+        let bad_aux = input.env.name_map()["_nested.#1"];
         vec![listn, bad_aux, aux]
     } else { vec![listn, aux] };
     assert_eq!(provisional.iter().map(|d| d.name).collect::<Vec<_>>(), expected_names);
