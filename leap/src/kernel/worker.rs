@@ -1760,9 +1760,13 @@ impl BuildKernel {
                     bincode::deserialize(&w.answer()??).map_err(|e| format!("kernel image section order: {e}"))?
                 };
                 w.request(&Request::WriteBootstrapImage(path.to_path_buf(), sections.clone(), base));
-                if let Some(order) = order(w)? { return Ok(order); }
-                w.request(&Request::WriteBootstrapImage(path.to_path_buf(), complete_from(sections, 0), None));
-                order(w)?.ok_or_else(|| BootstrapImageError::Kernel("a kernel image without a base refused its base".into()))
+                let mut written = order(w);
+                if let Ok(None) = written {
+                    w.request(&Request::WriteBootstrapImage(path.to_path_buf(), complete_from(sections.clone(), 0), None));
+                    written = order(w);
+                }
+                if let Err(BootstrapImageError::Kernel(_)) = written { give_up_damaged(&named_sections(&sections.sections)); }
+                written?.ok_or_else(|| BootstrapImageError::Kernel("a kernel image without a base refused its base".into()))
             }
             #[cfg(test)]
             Self::Local(_) => unreachable!("file builds use the kernel process"),
@@ -1831,6 +1835,8 @@ impl BuildKernel {
         match self {
             Self::Background(w) => {
                 w.finish_pending()?;
+                let covered = base.as_ref().map_or(0, |(_, order)| order.len()).min(sections.sections.len());
+                w.pending_replay = named_sections(&sections.sections[covered..]);
                 w.request(&Request::LoadAndReplayBootstrap(base, sections));
                 w.pending_bootstrap = Some(order);
                 Ok(())
@@ -2499,6 +2505,8 @@ pub struct Worker {
     settled_begin_module: Option<Result<(), RequestError>>,
     /// In-flight `Request::LoadBootstrapImage` awaiting its `Ok(())` reply, carrying the sections to record on success.
     pending_bootstrap: Option<Vec<(u32, crate::artifact::Hash)>>,
+    /// The sections an image load in flight replays past its base ([`BuildKernel::load_and_replay_bootstrap_async`]).
+    pending_replay: Vec<(String, SectionAt)>,
     /// First error returned by a pipelined import reply; never cleared on module rollback so a failed async import
     /// can never be dropped and leave `installed` / `replayed_count` out of sync with the worker.
     import_failure: Option<String>,
@@ -2977,7 +2985,7 @@ impl Worker {
     /// The worker on these pipes, once it reports that it is ready.
     fn ready(child: Option<Child>, input: Box<dyn Write + Send>, output: Box<dyn Read + Send>, fd: std::os::fd::RawFd) -> Result<BuildKernel, String> {
         let mut worker = Worker {
-            output: BufReader::new(output), input: BufWriter::new(input), fd, endpoint: EndpointId { pid: 0, slot: 0, serial: 0 }, child, pending: VecDeque::new(), submitted: 0, pending_imports: 0, pending_cached: VecDeque::new(), unexposed: Vec::new(), pending_begin_module: None, settled_begin_module: None, pending_bootstrap: None, import_failure: None, deferred_failure: None, lost: None, child_exited: None,
+            output: BufReader::new(output), input: BufWriter::new(input), fd, endpoint: EndpointId { pid: 0, slot: 0, serial: 0 }, child, pending: VecDeque::new(), submitted: 0, pending_imports: 0, pending_cached: VecDeque::new(), pending_replay: Vec::new(), unexposed: Vec::new(), pending_begin_module: None, settled_begin_module: None, pending_bootstrap: None, import_failure: None, deferred_failure: None, lost: None, child_exited: None,
             kept: Kept::default(), absent: FxHashSet::default(), branch: None, revision: None, own_from: 0, report: None, refused: Vec::new(), refused_before: Default::default(), limits: Default::default(),
             installed: Vec::new(), replayed: 0, active_module: None, registered: Vec::new(), retired: Vec::new(),
             trust_log: None, owns_trust_log: false, ended: false,
@@ -3187,7 +3195,8 @@ impl Worker {
     }
     fn finish_bootstrap(&mut self) -> Result<(), String> {
         let Some(sections) = self.pending_bootstrap.take() else { return Ok(()) };
-        self.answer()??;
+        let replayed = std::mem::take(&mut self.pending_replay);
+        self.answer()?.inspect_err(|_| give_up_damaged(&replayed))?;
         self.installed = sections;
         self.replayed = 0;
         self.registered.clear();
@@ -6175,6 +6184,25 @@ fn read_section_bytes(at: &SectionAt) -> Result<Vec<u8>, String> {
     file.read_exact_at(&mut bytes, at.offset)
         .map_err(|e| format!("{}: {e}", at.path.display()))?;
     Ok(bytes)
+}
+
+fn named_sections(sections: &[(NativeModule<u32>, SectionAt)]) -> Vec<(String, SectionAt)> {
+    sections.iter().map(|(module, at)| (module.name.clone(), at.clone())).collect()
+}
+
+/// After the kernel refused one of `sections`, without naming it: end the process as a cache failure on every one that
+/// cannot be read or has other bytes than its hash names (`build::partial::refused_all`), if any.
+fn give_up_damaged(sections: &[(String, SectionAt)]) {
+    let damage = |(module, at): &(String, SectionAt)| {
+        let cause = match read_section_bytes(at) {
+            Ok(bytes) if *blake3::hash(&bytes).as_bytes() == at.hash => return None,
+            Ok(_) => format!("{}: its kernel section has other bytes", at.path.display()),
+            Err(e) => e,
+        };
+        Some((crate::artifact::hash_of(&at.path)?, Some(module.clone()), cause))
+    };
+    let damaged: Vec<_> = crate::build::par::map(sections, damage).into_iter().flatten().collect();
+    if !damaged.is_empty() { crate::build::partial::refused_all(&damaged); }
 }
 
 /// Install `module` from the kernel section at `at`. The kernel validates and replays the bytes it is handed.

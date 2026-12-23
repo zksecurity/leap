@@ -104,10 +104,19 @@ pub(crate) fn fatal_all(errors: &[CacheError]) -> ! {
 /// because of `cause`: its file cannot be read or has other bytes, or the kernel refuses its section. The command that
 /// runs this build removes it from the user's cache ([`forget`]) and runs again.
 pub(crate) fn refused(artifact: &Hash, module: Option<&str>, cause: &str) -> ! {
-    let artifact = crate::artifact::hex(artifact);
-    let of = module.map_or_else(|| format!("artifact {artifact}"), |m| format!("module {m} (artifact {artifact})"));
-    let message = format!("{MESSAGE}{of} cannot be used: {cause}");
-    end(&[Failed { artifact, module: module.map(str::to_owned), cause: cause.to_owned(), message, refused: true }])
+    refused_all(&[(*artifact, module.map(str::to_owned), cause.to_owned())])
+}
+
+/// [`refused`] on the first of the artifacts `artifacts`, each with its module and the cause, recording them all, so that
+/// one run again builds all their modules.
+pub(crate) fn refused_all(artifacts: &[(Hash, Option<String>, String)]) -> ! {
+    let failures: Vec<Failed> = artifacts.iter().map(|(artifact, module, cause)| {
+        let artifact = crate::artifact::hex(artifact);
+        let of = module.as_ref().map_or_else(|| format!("artifact {artifact}"), |m| format!("module {m} (artifact {artifact})"));
+        let message = format!("{MESSAGE}{of} cannot be used: {cause}");
+        Failed { artifact, module: module.clone(), cause: cause.clone(), message, refused: true }
+    }).collect();
+    end(&failures)
 }
 
 /// End the process on the cache failures `failures`, told and recorded as [`fatal`] says.

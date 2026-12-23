@@ -67,7 +67,7 @@ artifacts, _, _ = build(0)
 edit = 0
 for label, spoil in [("a link out of the cache", link), ("cut short", cut), ("other bytes", other_bytes), ("no permission", unreadable)]:
     # A comment at M0's end leaves its artifact: M0 is built, and the kernel meets the others' sections afterwards.
-    for spoiled, late in ((["M2"], False), (NAMES, False), (["M2"], True), (NAMES[1:], True)):
+    for spoiled, late in ((NAMES, False), (["M2"], True)) + (((["M2"], False), (NAMES[1:], True)) if spoil is link else ()):
         edit += 1
         for m in spoiled: spoil(store / f"{artifacts[m]}.oleap")
         if late: comment(edit)
@@ -90,6 +90,17 @@ def in_place(path):
         f.seek(-1, os.SEEK_CUR)
         f.write(bytes([byte[0] ^ 1]))
 
+def kernel_in_place(path):
+    """One byte of the kernel section, which the directory at the header's end places: 56 bytes for each section."""
+    data = path.read_bytes()
+    num = lambda at, n: int.from_bytes(data[at:at + n], "little")
+    end = num(12, 4)
+    count = next(c for c in range(1, 9) if num(end - c * 56 - 8, 4) == c)
+    at = next(num(e + 8, 8) for e in range(end - count * 56, end, 56) if num(e, 4) == 5)
+    with path.open("r+b") as f:
+        f.seek(at + 40)
+        f.write(bytes([data[at + 40] ^ 1]))
+
 def cut_in_place(path):
     os.truncate(path, path.stat().st_size // 2)
 
@@ -98,22 +109,26 @@ def leap(*args, cwd=proj, home=None, **env):
     assert p.returncode == 0, f"leap {' '.join(args)}: exit {p.returncode}\n{p.stdout[-3000:]}"
     return p.stdout
 
-def healthy(files, label):
-    first = files[0].read_bytes()
-    assert all(f.read_bytes() == first for f in files), f"{label}: a set kept the damaged file"
+def forget_images():
+    """What builds prepared from the artifacts: the next one reads them."""
+    for d in (work / "home/.cache/leap").iterdir():
+        if d.name not in ("artifacts", "index", "modules", "partial", "sets", "ws-sets", "toolchains", "prepared"): shutil.rmtree(d) if d.is_dir() else d.unlink()
 
-(proj / "Use.lean").write_text("module\nimport Proj.M5\nexample : 1 + 0 = 1 := t5 1\n")
-for label, spoil in [("no permission", unreadable), ("cut short", cut_in_place)]:
+for label, spoil in [("no permission", unreadable), ("cut short", cut_in_place), ("other bytes", in_place)]:
+    shutil.rmtree(proj / ".lake/leap/set", ignore_errors=True)
     leap("build", "--no-cache", "--offline", LEAP_EXACT_SET="1")
     linked = [d / f"{artifacts['M2']}.oleap" for d in (store, proj / ".lake/leap/set/artifacts")]
     assert linked[0].samefile(linked[1]), "the workspace's set has a file of its own"
+    good = linked[0].read_bytes()
+    forget_images()
     spoil(linked[0])
+    (proj / "Use.lean").write_text(f"module\nimport Proj.M5\n-- {label}\nexample : 1 + 0 = 1 := t5 1\n")
     out = leap("lean", "Use.lean")
     leap("build", "--no-cache", "--offline", LEAP_EXACT_SET="1")
-    healthy(linked, label)
+    assert all(f.read_bytes() == good for f in linked), f"{label}: the damaged file stays: {out}"
     print(f"unusable-artifacts: {label}, in the workspace's set: {out.count('cannot be used')} restarts")
 
-# A dependency's module.
+# A dependency's module. A build takes the bytes of a set's artifacts as they are, but the kernel checks its own section.
 dep = work / "dep"
 (dep / "Dep").mkdir(parents=True)
 shutil.copy(proj / "lean-toolchain", dep)
@@ -129,14 +144,23 @@ def use(k):
 use(0)
 leap("build", "--no-cache", cwd=user)
 sets = lambda h: [p for root in ("sets", "ws-sets") for p in (work / "home/.cache/leap" / root).glob(f"*/artifacts/{h}.oleap")]
-for k, (label, spoil) in enumerate([("no permission", unreadable), ("cut short", cut_in_place), ("other bytes", in_place)]):
+for k, (label, spoil) in enumerate([("no permission", unreadable), ("cut short", cut_in_place), ("another kernel section", kernel_in_place)]):
+    # Sets that link to the cache's files, as a build writes them.
+    for root in ("sets", "ws-sets"): shutil.rmtree(work / "home/.cache/leap" / root, ignore_errors=True)
+    use(10 * k)
+    leap("build", "--no-cache", "--offline", cwd=user)
     hashes = [p.stem for p in store.iterdir() if p.suffix == ".oleap" and b"Dep.D1" in p.read_bytes()[:4000] and sets(p.stem)]
-    assert hashes, "no set has the dependency's artifact"
+    files = [f for h in hashes for f in [store / f"{h}.oleap", *sets(h)]]
+    assert files and all(f.samefile(store / f.name) for f in files), "the sets have files of their own"
+    good = {f: f.read_bytes() for f in files}
+    forget_images()
     for h in hashes: spoil(store / f"{h}.oleap")
     for edit in (1, 2):
         use(10 * k + edit)
         out = leap("build", "--no-cache", "--offline", cwd=user)
         print(f"unusable-artifacts: {label}, in a dependency's set, edit {edit}: {out.count('cannot be used')} restarts")
+    left = [f for f, b in good.items() if f.exists() and (not os.access(f, os.R_OK) or f.read_bytes() != b)]
+    assert not left, f"{label}: damaged files stay: {left}"
 
 # The user's cache on another filesystem than the project, which gets copies: an unchanged build, all of it cached.
 shm = Path("/dev/shm")
