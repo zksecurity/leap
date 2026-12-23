@@ -175,6 +175,12 @@ const WS_SNAPSHOT: Retention = Retention { keep: 16, idle: None };
 /// the user's cache (`leap build`'s, content-addressed), the user's snapshot cache; a run's own cache,
 /// `LEAP_BUILD_CACHE`, for every project when it is set (a test run's, which the run removes).
 fn project_cache(source: &Path) -> (PathBuf, Retention) {
+    // A permuted dependency image can be as large as the entire project. Give
+    // these images their own four slots, independent of the elaborator snapshots.
+    if source.ends_with("ws-projected") && source == projected_source() {
+        let root = std::env::var_os(RUN_CACHE).map_or_else(|| source.to_path_buf(), |run| PathBuf::from(run).join(".ws-projected"));
+        return (root, WS_KERNEL);
+    }
     let is_ws_snap = source.file_name() == Some(std::ffi::OsStr::new("ws-snapshots"));
     if let Some(run) = std::env::var_os(RUN_CACHE) {
         if is_ws_snap {
@@ -521,6 +527,10 @@ impl Lease {
 /// The cache directory holding snapshots and kernel images for `source`.
 pub(crate) fn cache_root(source: &Path) -> PathBuf {
     project_cache(source).0
+}
+
+pub(super) fn projected_source() -> PathBuf {
+    crate::elab::lean_meta::cache_dir().join("ws-projected")
 }
 
 /// Separate cache directory holding workspace-prefix kernel images for `source`, so workspace images never evict
@@ -1267,6 +1277,23 @@ pub(crate) mod tests {
     }
     impl Drop for Project {
         fn drop(&mut self) { std::fs::remove_dir_all(&self.0).unwrap(); }
+    }
+
+    #[test]
+    fn projected_prefixes_bound_idle_images_separately_from_snapshots() {
+        let (root, retention) = project_cache(&projected_source());
+        let user = crate::elab::lean_meta::cache_dir();
+        assert_ne!(root, cache_root(&user.join("ws-snapshots")));
+        assert_ne!(root, cache_root(&user));
+        assert_ne!(root, ws_kernel_root(&user));
+        let project = Project::new();
+        for n in 0..16 {
+            project.set(&format!("checkout-{n}"), 100 - n);
+        }
+        touch_lease(&project.0, "checkout-0");
+        prune(&project.0, "new", SystemTime::now(), retention).unwrap();
+        let kept: Vec<_> = (0..16).filter(|n| project.0.join(format!("checkout-{n}")).exists()).collect();
+        assert_eq!(kept, [0, 14, 15]); // The incoming image takes the fourth slot.
     }
 
     #[test]

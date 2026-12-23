@@ -569,13 +569,9 @@ fn build_with(
                 .or_else(|| packed_kernel_image_plan(&set, &layout, cache_source, Projection::WorkspaceBase))
         {
             // The packed prefix is itself the base of workspace captures. On subsequent
-            // edits let the zygote select an exact extension of it before loading the base.
+            // edits the zygote can select an exact extension of the loaded base.
             projected_prefix = plan.projected_prefix;
-            if projected_prefix {
-                preselected_dep_lease = Some(plan.image);
-            } else {
-                bootstrap_lease_early = Some(plan.image);
-            }
+            bootstrap_lease_early = Some(plan.image);
             early_kernel_hashes = Some(plan.sections);
             early_sources.image_slots = Some(plan.slots);
             projected_replay = plan.replay;
@@ -593,7 +589,9 @@ fn build_with(
     // Held to the end of the build, so that no other process prunes the snapshot meanwhile.
     // On a cold single-module workspace-prefix set, kick off live kernel replay inside `deps_snapshot`
     // as soon as `partial_axioms` and `is_module` are decoded, overlapping replay with snapshot indexing.
+    let mut prefix_reused = true;
     let cache_lease = deps_snapshot_with_hook(&set, &snap, cache_source, &mut |_| {}, &mut |partial_axioms, unexposed_defs, is_module| {
+        prefix_reused = false;
         if let Some(placed) = pending_live_ws_placed.as_ref()
             && deferred_dep_replay.is_none()
             && let Ok(kernel) = kernel_worker.as_mut()
@@ -788,6 +786,27 @@ fn build_with(
         crate::parse::cache::save_export(&plan_cache, &m.st.names, first_export_name, export)
     });
     drop(plan);
+    // Finish the speculative load before giving up the section directories.
+    // On refusal discard the whole projection and replay in the compact layout.
+    if projected_prefix || projected_write.is_some() {
+        let kernel = kernel_worker.as_mut().expect("projecting into the live kernel");
+        let sources = &mut m.root_kernels.sources;
+        match kernel.await_projected_bootstrap(sources) {
+            Ok(()) => {
+                let image = bootstrap_lease_early.as_ref().expect("the projected image");
+                record_dependency_image(sources, &artifacts, kernel, image.lease.path.join("kernel.image"), image.sections.clone());
+            }
+            Err(e) => {
+                eprintln!("projected kernel image unreadable ({e}); replaying dependencies");
+                projected_prefix = false;
+                projected_write = None;
+                projected_replay.clear();
+                bootstrap_lease_early = Some(start_prepare_dependencies(
+                    &mut artifacts, &modules, &set, &layout, cache_source, false, sources,
+                ).finish());
+            }
+        }
+    }
     // The parser export is the last reader of artifact headers and section directories.
     // Move `set.modules` directly into the meta layer's dependency images instead of cloning every
     // module's header, direct-import list, and section directory; keep the reader lease.
@@ -1009,7 +1028,7 @@ fn build_with(
         && program_extra.is_empty()
         && cx.e.m.kernel.is_some()
         && deferred_dep_replay.is_none()
-        && !(is_ws_set && has_early_bootstrap);
+        && (!is_ws_set || !has_early_bootstrap || projected_prefix);
     if !defer_kernel_init {
         if let Some(replay) = deferred_dep_replay.take() {
             if cx.e.m.kernel.is_some() {
@@ -1022,11 +1041,15 @@ fn build_with(
                 );
             }
         } else if cx.e.m.kernel.is_some() {
-            install_dependencies(&mut cx, bootstrap_lease.as_ref().expect("the dependencies' kernel image"));
+            if cx.e.m.root_kernels.sources.image.is_none() {
+                install_dependencies(&mut cx, bootstrap_lease.as_ref().expect("the dependencies' kernel image"));
+            }
             replay_projected_modules(&mut cx, projected_replay);
-            if let Some(key) = projected_write && !output::skip_cache_writes() {
+            // Wait for a second use of this workspace prefix before writing a
+            // large image. One-off edits pay for just the missing imports.
+            if let Some(key) = projected_write && prefix_reused && !output::skip_cache_writes() {
                 deferred_dep_write = stage_workspace_prefix(
-                    cx.e.m.kernel.as_mut().expect("the build's kernel"), cache_source.to_path_buf(), key, None,
+                    cx.e.m.kernel.as_mut().expect("the build's kernel"), super::cache::projected_source(), key, None,
                 );
             }
         }
@@ -3002,9 +3025,13 @@ fn packed_kernel_image_plan(
         // both its physical image and the complete logical set. A compact reader must
         // never mistake these remapped slots for its own.
         let key = projected_prefix_key(&pre.cache_key, &pre.sections, &set.key());
-        if let Some(lease) = super::cache::Lease::try_acquire_existing(cache_source, &key) {
+        if let Some(lease) = super::cache::Lease::try_acquire_existing(&super::cache::projected_source(), &key) {
             let mut installed = pre.sections;
             installed.extend(missing.iter().map(|&k| (slots[k], sections[k].1)));
+            // A sealed but inconsistent snapshot cannot be replaced by an
+            // optional write. Let the ordinary compact replay supersede it.
+            if !projected_image_matches(&lease.path, &installed) { return None; }
+            super::cache::touch_lease(&touch_root, &pre.cache_key);
             let image = DependencyImage { lease, sections: installed };
             return Some(PackedKernelPlan { image, sections, slots: (slots, end), replay: vec![], write_key: None, projected_prefix: true });
         }
@@ -3028,6 +3055,12 @@ fn packed_kernel_image_plan(
     let lease = super::cache::Lease::reader(pre.dir, pre.lease_file);
     let image = DependencyImage { lease, sections: pre.sections };
     Some(PackedKernelPlan { image, sections, slots: (slots, end), replay, write_key, projected_prefix: false })
+}
+
+fn projected_image_matches(dir: &Path, installed: &[(u32, crate::artifact::Hash)]) -> bool {
+    dir.join("kernel.image").is_file()
+        && std::fs::read(dir.join(KERNEL_SECTIONS_FILE))
+            .is_ok_and(|bytes| bytes == encode_kernel_sections_pairs(installed))
 }
 
 fn projected_prefix_key(
@@ -3657,18 +3690,27 @@ pub(super) fn install_dependencies_from_path(
     sections: Vec<(u32, crate::artifact::Hash)>,
 ) {
     let kernel = cx.e.m.kernel.as_mut().expect("the build's kernel");
+    let sources = &mut cx.e.m.root_kernels.sources;
     if kernel.has_pending_bootstrap() {
         kernel.await_bootstrap_image()
-            .unwrap_or_else(|e| panic!("loading the dependencies' kernel image: {e}"));
     } else {
-        let hidden = cx.e.m.root_kernels.sources.image_hidden(cx.artifacts.unexposed_defs(), &sections);
+        let hidden = sources.image_hidden(cx.artifacts.unexposed_defs(), &sections);
         kernel.load_bootstrap_image(path, sections.clone(), hidden)
-            .unwrap_or_else(|e| panic!("loading the dependencies' kernel image: {e}"));
-    }
-    cx.e.m.root_kernels.sources.image = Some((path.to_path_buf(), sections));
-    cx.e.m.root_kernels.sources.partial_axioms = cx.artifacts.partial_axioms().to_vec();
-    cx.e.m.root_kernels.sources.unexposed_defs = cx.artifacts.unexposed_defs().clone();
-    cx.e.m.root_kernels.sources.trust_log = cx.e.m.kernel.as_ref().and_then(|k| k.trust_log_path().map(std::path::Path::to_path_buf));
+    }.unwrap_or_else(|e| panic!("loading the dependencies' kernel image: {e}"));
+    record_dependency_image(sources, &cx.artifacts, kernel, path.to_path_buf(), sections);
+}
+
+fn record_dependency_image(
+    sources: &mut crate::kernel::worker::KernelSources,
+    artifacts: &super::artifacts::Artifacts,
+    kernel: &crate::kernel::worker::BuildKernel,
+    path: std::path::PathBuf,
+    sections: Vec<(u32, crate::artifact::Hash)>,
+) {
+    sources.image = Some((path, sections));
+    sources.partial_axioms = artifacts.partial_axioms().to_vec();
+    sources.unexposed_defs = artifacts.unexposed_defs().clone();
+    sources.trust_log = kernel.trust_log_path().map(Path::to_path_buf);
 }
 
 /// Load the bootstrap set's declarations into a separate expression store and environment sharing `names`,
@@ -7608,6 +7650,33 @@ mod tests {
         for bad in [("A", [9; 32], [11; 32]), ("B", [2; 32], [0; 32])] {
             assert!(super::project_kernel_slots(2, 8, &entries, [bad].into_iter()).is_none());
         }
+    }
+
+    #[test]
+    fn projected_prefix_requires_its_image_and_exact_physical_registry() {
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("leap-projected-prefix-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let image = dir.join("kernel.image");
+        let registry = dir.join(super::KERNEL_SECTIONS_FILE);
+        let installed = [(1, [1; 32]), (0, [2; 32]), (2, [3; 32])];
+        let bytes = super::encode_kernel_sections_pairs(&installed);
+        let matches = || super::projected_image_matches(&dir, &installed);
+        fs::write(&image, b"image").unwrap();
+        fs::write(&registry, &bytes).unwrap();
+        assert!(matches());
+        fs::write(&registry, &bytes[..bytes.len() - 1]).unwrap();
+        assert!(!matches());
+        let mut wrong = installed;
+        wrong.swap(0, 1);
+        fs::write(&registry, super::encode_kernel_sections_pairs(&wrong)).unwrap();
+        assert!(!matches());
+        fs::remove_file(&registry).unwrap();
+        assert!(!matches());
+        fs::write(&registry, &bytes).unwrap();
+        fs::remove_file(&image).unwrap();
+        assert!(!matches());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

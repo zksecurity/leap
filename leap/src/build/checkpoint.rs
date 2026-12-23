@@ -2103,14 +2103,15 @@ impl<'a> Zygote<'a> {
                     }
                     let mods: Vec<(u32, String)> = (self.layout.deps..self.layout.names.len())
                         .filter(|&k| self.lane.selected[k] && !in_ws_image.contains(&(k as u32)))
-                        .map(|k| (k as u32, self.layout.names[k].clone()))
+                        .map(|k| (self.cx.e.m.root_kernels.sources.image_index(k as u32), self.layout.names[k].clone()))
                         .collect();
                     if !mods.is_empty() {
                         self.cx.e.m.kernel.as_mut().expect("the build's kernel")
                             .register_modules(&mods).expect("register the build's modules");
                         self.cx.e.m.root_kernels.sources.registered.extend(mods);
                     }
-                    let preexisting_all = std::mem::take(&mut self.deferred_preexisting);
+                    let preexisting_all: Vec<_> = std::mem::take(&mut self.deferred_preexisting).into_iter()
+                        .map(|(k, h)| (self.cx.e.m.root_kernels.sources.image_index(k), h)).collect();
                     if !preexisting_all.is_empty() {
                         self.cx.e.m.kernel.as_mut().expect("the build's kernel")
                             .allow_preexisting(preexisting_all).expect("register preexisting checkpoint sections");
@@ -2191,14 +2192,15 @@ impl<'a> Zygote<'a> {
                         }
                         let mods: Vec<(u32, String)> = (self.layout.deps..self.layout.names.len())
                             .filter(|&k| self.lane.selected[k] && !in_ws_image.contains(&(k as u32)))
-                            .map(|k| (k as u32, self.layout.names[k].clone()))
+                            .map(|k| (self.cx.e.m.root_kernels.sources.image_index(k as u32), self.layout.names[k].clone()))
                             .collect();
                         if !mods.is_empty() {
                             self.cx.e.m.kernel.as_mut().expect("the build's kernel")
                                 .register_modules(&mods).expect("register the build's modules");
                             self.cx.e.m.root_kernels.sources.registered.extend(mods);
                         }
-                        let preexisting_all = std::mem::take(&mut self.deferred_preexisting);
+                        let preexisting_all: Vec<_> = std::mem::take(&mut self.deferred_preexisting).into_iter()
+                            .map(|(k, h)| (self.cx.e.m.root_kernels.sources.image_index(k), h)).collect();
                         if !preexisting_all.is_empty() {
                             self.cx.e.m.kernel.as_mut().expect("the build's kernel")
                                 .allow_preexisting(preexisting_all).expect("register preexisting checkpoint sections");
@@ -2240,8 +2242,12 @@ impl<'a> Zygote<'a> {
                 ));
             }
         }
-        let (dep_path, dep_secs) = self.materialize_fallback_dep(fallback_dep);
-        super::driver::install_dependencies_from_path(self.cx, &dep_path, dep_secs);
+        // A projected base is already loaded and verified before we look for
+        // an exact extension. A rejected extension leaves that base installed.
+        if self.cx.e.m.root_kernels.sources.image.is_none() {
+            let (dep_path, dep_secs) = self.materialize_fallback_dep(fallback_dep);
+            super::driver::install_dependencies_from_path(self.cx, &dep_path, dep_secs);
+        }
         if let Some(kernel) = self.cx.e.m.kernel.as_mut() {
             let mods: Vec<(u32, String)> = (self.layout.deps..self.layout.names.len())
                 .filter(|&k| self.lane.selected[k])
@@ -2287,7 +2293,7 @@ impl<'a> Zygote<'a> {
             .unwrap_or_else(|e| panic!("falling back to dependency kernel image: {e}"));
         let mods: Vec<(u32, String)> = (self.layout.deps..self.layout.names.len())
             .filter(|&k| self.lane.selected[k])
-            .map(|k| (k as u32, self.layout.names[k].clone()))
+            .map(|k| (self.cx.e.m.root_kernels.sources.image_index(k as u32), self.layout.names[k].clone()))
             .collect();
         kernel.register_modules(&mods).expect("register the build's modules on fallback");
         self.cx.e.m.root_kernels.sources.image = Some((dep_image_path, dep_sections));

@@ -1855,6 +1855,13 @@ impl BuildKernel {
         }
     }
 
+    /// The slot translation belongs to the speculative image. On refusal a
+    /// compact bootstrap must see the original indices, including for hidden names.
+    pub(crate) fn await_projected_bootstrap(&mut self, sources: &mut KernelSources) -> Result<(), String> {
+        assert!(self.has_pending_bootstrap());
+        self.await_bootstrap_image().inspect_err(|_| sources.image_slots = None)
+    }
+
     /// The bytes of the kernel sections this kernel replayed since it loaded its image.
     pub fn replayed_since_image(&self) -> u64 {
         match self {
@@ -9265,6 +9272,29 @@ mod tests {
         drop(bk);
         for h in servers { h.join().unwrap(); }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn damaged_projected_bootstrap_discards_slots_before_replay() {
+        let dir = std::env::temp_dir().join(format!("leap-rejected-projection-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("kernel.image");
+        std::fs::write(&path, [0; 4096]).unwrap();
+        let (mut kernel, thread) = test_command_kernel();
+        let mut sources = KernelSources::default();
+        sources.image_slots = Some((vec![1, 0], 2));
+        kernel.load_bootstrap_image_async(&path, vec![(1, [1; 32]), (0, [2; 32])], vec![]).unwrap();
+        assert!(kernel.await_projected_bootstrap(&mut sources).is_err());
+        assert_eq!(sources.image_index(0), 0);
+        assert!(kernel.installed_sections().is_empty());
+        kernel.load_and_replay_bootstrap_async(None, BootstrapSections {
+            partial_axioms: vec![], unexposed_defs: Default::default(), sections: vec![],
+        }, vec![]).unwrap();
+        kernel.await_bootstrap_image().unwrap();
+        kernel.register_module(sources.image_index(0), "Module0").unwrap();
+        drop(kernel);
+        thread.join().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
