@@ -13030,12 +13030,8 @@ pub(super) fn bind_isolated_closure_target<C: Core>(rt: &mut Rt<H<C>>, g: u32) -
     if cur == Name::ANON {
         return Ok(g);
     }
-    let cur_has_local_decl_map = rt
-        .host
-        .exts
-        .compiler_entries
-        .ir_decl_map_ext
-        .is_some_and(|ext| rt.host.exts.base.contains_key(&ext_idx(ext.field(0))));
+    let cur_has_local_decl_map = compiler::cached_ir_decl_map_ext(rt)
+        .map_or(!rt.host.exts.base.is_empty(), |ext| rt.host.exts.base.contains_key(&ext_idx(ext.field(0))));
     // Empty isolated scopes (e.g. `Lean.mkEmptyEnvironment`) with no local IR declarations cannot
     // supply any function that is not already visible in an enclosing scope.
     if !cur_has_local_decl_map
@@ -13072,11 +13068,19 @@ fn bind_isolated_closure_target_inner<C: Core>(rt: &mut Rt<H<C>>, g: u32, cur: N
     // scope (so leaving the isolated scope cannot hide or rebind it).
     let visible_in_all_enclosing = |rt: &mut Rt<H<C>>, f: u32, m: Ref<'_, lean::Name>| -> R<bool> {
         let fun = &rt.fns[f as usize];
-        if fun.host || fun.kind.is_prim() || rt.host.exts.scoped_fids.contains(&f) {
+        if fun.host || fun.kind.is_prim() || rt.host.exts.scoped_fids.contains(&f) || rt.has_init(f) {
             return Ok(true);
+        }
+        if let Some(ei) = decl_map_ei
+            && local_ir_decl_in_base(&rt.host.exts.base, ei, m, lean_rt::name::hash(m)).is_some()
+        {
+            return Ok(false);
         }
         if is_multi_owner_fun(rt, f, m.erase()) {
             return Ok(false);
+        }
+        if rt.is_constant(f) {
+            return Ok(true);
         }
         if let Some(k) = lean_module_idx(rt, m.erase())? {
             let src = rt.host.exts.headers.get(&cur.0).and_then(|h| h.srcs.get(k).copied());
@@ -13090,12 +13094,6 @@ fn bind_isolated_closure_target_inner<C: Core>(rt: &mut Rt<H<C>>, g: u32, cur: N
                 }
                 None => true,
             });
-        }
-        // Not imported in `cur`: needs scoping only if defined locally in `cur`'s `declMapExt`.
-        if let Some(ei) = decl_map_ei
-            && local_ir_decl_in_base(&rt.host.exts.base, ei, m, lean_rt::name::hash(m)).is_some()
-        {
-            return Ok(false);
         }
         Ok(true)
     };

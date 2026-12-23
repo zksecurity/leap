@@ -2961,8 +2961,13 @@ impl<H: Host> Rt<H> {
     }
 
     /// Whether `f`'s value is computed and cached (a constant).
-    pub(crate) fn is_constant(&self, f: u32) -> bool {
+    pub fn is_constant(&self, f: u32) -> bool {
         matches!(self.entry[f as usize], Entry::Const(_) | Entry::ConstShared(_))
+    }
+
+    /// Whether `f` is an `[init]` declaration backed by a runtime initializer.
+    pub fn has_init(&self, f: u32) -> bool {
+        self.inits.contains_key(&f) || self.uninitialized.contains_key(&f)
     }
 
     /// Persistent cached value of constant `f` if already computed (`Entry::Const` only),
