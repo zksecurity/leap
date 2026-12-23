@@ -1434,8 +1434,6 @@ pub(super) struct Zygote<'a> {
     /// Modules settled for kernel repacking only (verified, `meta.env` constants + `cx.artifacts` + kernel
     /// imported, while elaborator-only state is deferred unless a source-built module later needs them).
     repack_settled: Vec<Option<RepackSettled>>,
-    /// When set (`LEAP_EXACT_SET=1`, used by LSP dependency builds), every selected target requires exact manifests.
-    exact_all: bool,
     /// Per-module downward-closed mask of modules that must end the build with exact (non-`ifaceHit`) manifests
     /// (all selected targets under `LEAP_EXACT_SET=1`, or executable target closures under `LEAP_EXACT_TARGETS`).
     exact_required: Vec<bool>,
@@ -1840,7 +1838,7 @@ impl<'a> Zygote<'a> {
                 module_digests[j] = Some(d);
             }
         }
-        let (exact_all, exact_required) = exact_required_mask(layout, selected);
+        let (_, exact_required) = exact_required_mask(layout, selected);
         let last_frozen_replayed = cx.e.m.kernel_replayed.len();
         Zygote { cx, layout, stripe, lane, held, settled: vec![false; n], repack_settled: vec![None; n], trace, kernels: 0, root: lanes.root.clone(), restages: 0,
             simp_restages: 0, last_simp_file: None, inst_restages: 0, last_inst_file: None, installed_count: 0,
@@ -1853,7 +1851,7 @@ impl<'a> Zygote<'a> {
             dep_kernel_cache, dep_kernel_boundary_done: false,
             deferred_preexisting, shared_base_key: None, ws_kernel_capture: None, ws_kernel_fallback: None, fallback_dep_lease: None, precomputed_hits,
             module_digests, iface_hit: vec![false; n], iface_keys: vec![None; n],
-            exact_all, exact_required,
+            exact_required,
             baseline_overrides, baseline_consistent,
             in_flight_repacks: Default::default(), active_lanes: 0, last_frozen_replayed, repack_stats: (0, 0, 0, 0), renewed: 0, not_renewed: Default::default(), compared_imports: Default::default(),
             deferred_multi_lane_warm: None,

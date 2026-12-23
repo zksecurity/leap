@@ -1046,8 +1046,8 @@ fn a_killed_kernel_process_costs_no_module() {
     }
 }
 
-/// A workspace capture omits its root. The root's replay must survive a lost kernel
-/// so that a later module can still use its theorem after the restart.
+/// The packed prefix extends one module past the halfway image. Its replay
+/// must survive a lost kernel so a later module can still use its theorem.
 #[test]
 fn a_killed_kernel_recovers_a_projected_workspace_root() {
     use std::os::unix::process::CommandExt;
@@ -1060,12 +1060,17 @@ fn a_killed_kernel_recovers_a_projected_workspace_root() {
     for subdir in ["Bytes", "Classes", "Option"] {
         std::fs::create_dir_all(dir.join("CompPoly/Data").join(subdir)).unwrap();
     }
-    // A cold capture requires at least 256 installed workspace modules.
+    // Of 32 imported modules, the first 16 (A0..A14 and Bias) must all
+    // be installed before LawfulBEq can build. Only the warm-up uses B0..B14.
     let mut imports = String::from("module\n");
-    for i in 0..256 {
+    let mut warm = String::from("module\n");
+    for i in 0..15 {
         write(&format!("CompPoly/Data/A{i}.lean"), &format!("module\npublic def part{i} := {i}\n"));
         imports.push_str(&format!("public import CompPoly.Data.A{i}\n"));
+        write(&format!("CompPoly/Data/B{i}.lean"), "module\npublic import CompPoly.Data.Classes.LawfulBEq\n");
+        warm.push_str(&format!("public import CompPoly.Data.B{i}\n"));
     }
+    write("CompPoly/Warm.lean", &warm);
     write("CompPoly/Data/Bytes/Bias.lean", &imports);
     write("CompPoly/Data/Classes/LawfulBEq.lean",
         "module\npublic import CompPoly.Data.Bytes.Bias\npublic theorem checkpointFixtureUsesDup : 2 + 2 = 4 := rfl\n");
@@ -1081,11 +1086,11 @@ fn a_killed_kernel_recovers_a_projected_workspace_root() {
         let output = run_fixture_command(&mut cmd);
         assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     };
-    build("+CompPoly.Data.Classes.LawfulBEq");
+    build("+CompPoly.Warm");
     build("+CompPoly");
     let log = std::fs::read_to_string(dir.join(".lake/leap/build.log")).unwrap();
     assert!(dir.join("killed").is_file(), "{log}");
-    assert!(log.contains("kernel.image: projected") && log.contains("replaying 1"), "{log}");
+    assert!(log.lines().any(|line| line.contains("kernel.image: projected 16/16 ") && line.ends_with("replaying 1")), "{log}");
     assert!(log.contains("starting one from its sources"), "{log}");
 }
 
