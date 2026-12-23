@@ -788,6 +788,8 @@ impl Meta {
     /// Record `r` in force (`add_held_entry`), whatever layer takes it.
     pub(crate) fn apply_entry(&mut self, r: &crate::record::Record) {
         self.environment_generation += 1;
+        if !matches!(r, crate::record::Record::Instance { .. }) && super::layers::affects_synth(r)
+            && let Some(touched) = self.overlay_touched.last_mut() { *touched = true; }
         let module = self.modules.as_ref().and_then(|m| m.current).expect("add_entry outside a module");
         crate::elab::lean_meta::note_record(&self.st.names, r);
         let rebuild = !self.restore_view_only && matches!(r, crate::record::Record::Instance { .. }) && self.local.local_count != 0;
@@ -830,6 +832,10 @@ impl Meta {
         }
         if matches!(r, crate::record::Record::UnificationHint { .. }) {
             self.unification_hints_changed();
+        }
+        // Whether a goal is of a class decides between no answer and an error.
+        if matches!(r, crate::record::Record::Class { .. }) {
+            self.synth.change_view(self.info.class_version());
         }
     }
 
