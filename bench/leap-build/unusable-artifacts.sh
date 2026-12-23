@@ -109,6 +109,12 @@ def leap(*args, cwd=proj, home=None, **env):
     assert p.returncode == 0, f"leap {' '.join(args)}: exit {p.returncode}\n{p.stdout[-3000:]}"
     return p.stdout
 
+def forget_kernel_images():
+    """The kernel's images alone: what else builds prepared says where the artifacts' sections are."""
+    images = list((work / "home/.cache/leap").rglob("kernel.image"))
+    assert images, "no kernel image"
+    for p in images: p.unlink()
+
 def forget_images():
     """What builds prepared from the artifacts: the next one reads them."""
     for d in (work / "home/.cache/leap").iterdir():
@@ -144,7 +150,8 @@ def use(k):
 use(0)
 leap("build", "--no-cache", cwd=user)
 sets = lambda h: [p for root in ("sets", "ws-sets") for p in (work / "home/.cache/leap" / root).glob(f"*/artifacts/{h}.oleap")]
-for k, (label, spoil) in enumerate([("no permission", unreadable), ("cut short", cut_in_place), ("another kernel section", kernel_in_place)]):
+for k, (label, spoil, forget) in enumerate([("no permission", unreadable, forget_images), ("cut short", cut_in_place, forget_images),
+        ("cut short, without the kernel's image", cut_in_place, forget_kernel_images), ("another kernel section", kernel_in_place, forget_images)]):
     # Sets that link to the cache's files, as a build writes them.
     for root in ("sets", "ws-sets"): shutil.rmtree(work / "home/.cache/leap" / root, ignore_errors=True)
     use(10 * k)
@@ -153,7 +160,7 @@ for k, (label, spoil) in enumerate([("no permission", unreadable), ("cut short",
     files = [f for h in hashes for f in [store / f"{h}.oleap", *sets(h)]]
     assert files and all(f.samefile(store / f.name) for f in files), "the sets have files of their own"
     good = {f: f.read_bytes() for f in files}
-    forget_images()
+    forget()
     for h in hashes: spoil(store / f"{h}.oleap")
     for edit in (1, 2):
         use(10 * k + edit)

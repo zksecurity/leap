@@ -6190,19 +6190,30 @@ fn named_sections(sections: &[(NativeModule<u32>, SectionAt)]) -> Vec<(String, S
     sections.iter().map(|(module, at)| (module.name.clone(), at.clone())).collect()
 }
 
-/// After the kernel refused one of `sections`, without naming it: end the process as a cache failure on every one that
-/// cannot be read or has other bytes than its hash names (`build::partial::refused_all`), if any.
+/// After the kernel refused one of `sections`, without naming it: end the process as a cache failure on the damaged ones
+/// (`build::partial::refused_all`), if any.
 fn give_up_damaged(sections: &[(String, SectionAt)]) {
+    let damaged = damaged_sections(sections);
+    if !damaged.is_empty() { crate::build::partial::refused_all(&damaged); }
+}
+
+/// The artifacts, modules and damage of those of `sections` that cannot be read or have other bytes than their hashes name.
+/// A partial artifact, whose file ends before its kernel section as its record says, is as it should be: a base image
+/// stands for the section.
+pub(crate) fn damaged_sections(sections: &[(String, SectionAt)]) -> Vec<(crate::artifact::Hash, Option<String>, String)> {
     let damage = |(module, at): &(String, SectionAt)| {
+        let artifact = crate::artifact::hash_of(&at.path)?;
+        if !in_file(at) && std::fs::metadata(&at.path).is_ok_and(|m| matches!(crate::artifact::recorded_cut(&artifact), Ok(Some(cut)) if cut as u64 == m.len())) {
+            return None;
+        }
         let cause = match read_section_bytes(at) {
             Ok(bytes) if *blake3::hash(&bytes).as_bytes() == at.hash => return None,
             Ok(_) => format!("{}: its kernel section has other bytes", at.path.display()),
             Err(e) => e,
         };
-        Some((crate::artifact::hash_of(&at.path)?, Some(module.clone()), cause))
+        Some((artifact, Some(module.clone()), cause))
     };
-    let damaged: Vec<_> = crate::build::par::map(sections, damage).into_iter().flatten().collect();
-    if !damaged.is_empty() { crate::build::partial::refused_all(&damaged); }
+    crate::build::par::map(sections, damage).into_iter().flatten().collect()
 }
 
 /// Install `module` from the kernel section at `at`. The kernel validates and replays the bytes it is handed.

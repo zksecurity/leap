@@ -290,7 +290,9 @@ pub(crate) fn evict_failures(failures: &[Failed], retried: &mut std::collections
     for f in failures {
         if retried.contains(&f.artifact) { continue; }
         let Ok(hash) = crate::artifact::of_hex(&f.artifact) else { continue };
-        match if f.refused { forget(&cache, &hash) } else { evict(&cache, &hash) } {
+        // A file cut short that no record admits as a prefix is no partial artifact, but one that cannot be used.
+        let unusable = f.refused || matches!(record(&cache, &hash), Ok(None));
+        match if unusable { forget(&cache, &hash) } else { evict(&cache, &hash) } {
             Ok(Eviction::Marked) => {
                 let module = f.module.as_deref().map_or_else(String::new, |m| format!("{m} "));
                 let why = if f.refused { "cannot be used" } else { "could not be completed" };
@@ -1044,6 +1046,37 @@ pub(crate) mod tests {
             assert!(told.len() == 1 && told[0].contains("cannot be used (outside): building it from source"), "{told:?}");
             assert!(path.symlink_metadata().is_err() && elsewhere.is_file() && evictions(&cache) > 0);
             assert_eq!(evict_failures(std::slice::from_ref(&failed), &mut retried, |_| panic!("told twice")), Err(Some(failed.message.clone())));
+        });
+    }
+
+    /// Among the sections of a refused kernel image, those of partial artifacts under its base are as they should be: only
+    /// the damaged ones are given up, among them a file cut short that no record admits as a prefix, which is forgotten
+    /// also where completing it failed.
+    #[test]
+    fn a_partial_prefix_is_no_damaged_section() {
+        in_home("build::partial::tests::a_partial_prefix_is_no_damaged_section", 0, &[], || {
+            let (cache, partial) = user_cache_with_artifact();
+            let store = cache.join("artifacts");
+            let (short, other, whole) = (artifact(&store, b"short"), artifact(&store, b"other"), artifact(&store, b"whole"));
+            let at = |hash: &Hash| {
+                let path = crate::artifact::path(&store, hash);
+                let (offset, len, section) = Artifact::map(&path, hash).unwrap().place(Section::Kernel).unwrap();
+                (crate::artifact::hex(hash), crate::kernel::worker::SectionAt { path, offset: offset as u64, len: len as u64, hash: section })
+            };
+            let sections = [at(&partial), at(&short), at(&other), at(&whole)];
+            let (path, _, _) = install(&cache, &partial, "http://127.0.0.1:1/deferred", false);
+            let bytes = std::fs::read(&sections[1].1.path).unwrap();
+            std::fs::write(&sections[1].1.path, &bytes[..bytes.len() / 2]).unwrap();
+            let mut bytes = std::fs::read(&sections[2].1.path).unwrap();
+            bytes[sections[2].1.offset as usize] ^= 1;
+            std::fs::write(&sections[2].1.path, bytes).unwrap();
+            let damaged: Vec<Hash> = crate::kernel::worker::damaged_sections(&sections).into_iter().map(|(hash, _, _)| hash).collect();
+            assert_eq!(damaged, [short, other]);
+
+            let e = try_kernel_section(&sections[1].1).unwrap_err();
+            let failed = Failed { artifact: crate::artifact::hex(&e.artifact), module: None, cause: e.cause, message: "error".into(), refused: false };
+            evict_failures(&[failed], &mut Default::default(), |_| {}).unwrap();
+            assert!(!sections[1].1.path.exists() && path.exists() && sections[3].1.path.exists());
         });
     }
 
