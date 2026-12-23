@@ -1060,16 +1060,13 @@ impl LspSession {
         std::mem::forget(old_artifacts);
         cx.e.m.root_kernels.sources.workspace_start = Some(layout.deps as u32);
         if let Some(sections) = ws_kernel_sections {
-            let mut usable_sections: rustc_hash::FxHashSet<u32> = sections[..ws_kernel_dep_len].iter().map(|&(k, _)| k).collect();
             for &(idx, k_hash) in &sections[ws_kernel_dep_len..] {
                 in_ws_image.insert(idx);
                 if selected.get(idx as usize).copied().unwrap_or(false) {
                     cx.artifacts.set_kernel(idx as usize, k_hash);
                     cx.e.m.ws_kernel_preinstalled.insert(idx);
-                    usable_sections.insert(idx);
                 }
             }
-            cx.e.m.root_kernels.sources.usable_image_sections = Some(usable_sections);
         }
         let work_dir = std::env::temp_dir().join(format!("leap-lsp-worker-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&work_dir);

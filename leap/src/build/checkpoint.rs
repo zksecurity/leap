@@ -2178,14 +2178,11 @@ impl<'a> Zygote<'a> {
                         |k| self.cached_from_user[k] || self.baseline_overrides[k].is_some(),
                     );
                     let mut preinstalled_order = Vec::with_capacity(preinstalled.len());
-                    let mut usable_sections: rustc_hash::FxHashSet<u32> = pre.sections[..dep_len].iter().map(|&(k, _)| k).collect();
                     for (k, k_hash, art_hash, from_user_cache) in preinstalled {
                         self.cx.artifacts.set_kernel(k, k_hash);
                         self.cx.e.m.ws_kernel_preinstalled.insert(k as u32);
-                        usable_sections.insert(self.cx.e.m.root_kernels.sources.image_index(k as u32));
                         preinstalled_order.push((k, art_hash, from_user_cache));
                     }
-                    self.cx.e.m.root_kernels.sources.usable_image_sections = Some(usable_sections);
                     let mods: Vec<(u32, String)> = (self.layout.deps..self.layout.names.len())
                         .filter(|&k| self.lane.selected[k] && !in_ws_image.contains(&(k as u32)))
                         .map(|k| (k as u32, self.layout.names[k].clone()))
@@ -2269,14 +2266,11 @@ impl<'a> Zygote<'a> {
                         self.cx.e.m.root_kernels.sources.trust_log = self.cx.e.m.kernel.as_ref()
                             .and_then(|k| k.trust_log_path().map(std::path::Path::to_path_buf));
                         let mut in_ws_image = rustc_hash::FxHashSet::default();
-                        let mut usable_sections: rustc_hash::FxHashSet<u32> = ws_sections[..dep_secs.len()].iter().map(|&(k, _)| k).collect();
                         for &(idx, k_hash) in &ws_sections[dep_secs.len()..] {
                             in_ws_image.insert(idx);
-                            usable_sections.insert(idx);
                             self.cx.artifacts.set_kernel(idx as usize, k_hash);
                             self.cx.e.m.ws_kernel_preinstalled.insert(idx);
                         }
-                        self.cx.e.m.root_kernels.sources.usable_image_sections = Some(usable_sections);
                         let mods: Vec<(u32, String)> = (self.layout.deps..self.layout.names.len())
                             .filter(|&k| self.lane.selected[k] && !in_ws_image.contains(&(k as u32)))
                             .map(|k| (k as u32, self.layout.names[k].clone()))
@@ -2377,7 +2371,6 @@ impl<'a> Zygote<'a> {
             .collect();
         kernel.register_modules(&mods).expect("register the build's modules on fallback");
         self.cx.e.m.root_kernels.sources.image = Some((dep_image_path, dep_sections));
-        self.cx.e.m.root_kernels.sources.usable_image_sections = None;
         self.cx.e.m.root_kernels.sources.registered = mods;
         self.cx.e.m.root_kernels.sources.imported.clear();
         let kernel_settled: Vec<bool> = (0..self.settled.len()).map(|j| self.is_kernel_settled(j)).collect();

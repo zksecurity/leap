@@ -3430,7 +3430,6 @@ fn finish_live_ws_bootstrap(
     let kernel = cx.e.m.kernel.as_mut().expect("the build's kernel");
     let suffix_len = replay.suffix_imported.len();
     cx.e.m.root_kernels.sources.image = Some(replay.base_image);
-    cx.e.m.root_kernels.sources.usable_image_sections = None;
     cx.e.m.root_kernels.sources.registered.extend(replay.suffix_registered);
     seed_live_replayed_suffix(&mut cx.e.m.kernel_replayed, &replay.suffix_imported);
     cx.e.m.root_kernels.sources.imported.extend(replay.suffix_imported.into_iter().map(|(m, at)| (m, at, true)));
@@ -3574,7 +3573,6 @@ pub(super) fn install_dependencies_from_path(
             .unwrap_or_else(|e| panic!("loading the dependencies' kernel image: {e}"));
     }
     cx.e.m.root_kernels.sources.image = Some((path.to_path_buf(), sections));
-    cx.e.m.root_kernels.sources.usable_image_sections = None;
     cx.e.m.root_kernels.sources.partial_axioms = cx.artifacts.partial_axioms().to_vec();
     cx.e.m.root_kernels.sources.unexposed_defs = cx.artifacts.unexposed_defs().clone();
     cx.e.m.root_kernels.sources.trust_log = cx.e.m.kernel.as_ref().and_then(|k| k.trust_log_path().map(std::path::Path::to_path_buf));

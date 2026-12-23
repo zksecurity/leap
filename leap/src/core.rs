@@ -857,6 +857,9 @@ pub struct ImportRoot {
     pub environment: crate::meta::realize::Environment,
     pub view: Vec<(Name, bool)>,
     pub order: Vec<(Name, bool)>,
+    /// Whether the root's direct or transitive imports include a workspace module (`j >= workspace_start`).
+    /// Roots without workspace imports are module-independent and stay cached across modules in a lane.
+    pub uses_workspace: bool,
 }
 
 /// The engine's records and scope `Core::enter_entries` replaced.
@@ -902,20 +905,25 @@ impl Core for Meta {
         }
         let current_loaded = current.map(|c| modules.loaded(c));
         let workspace_start = self.root_kernels.sources.workspace_start;
-        let is_loaded = |j: u32| -> bool {
-            if workspace_start.is_some_and(|ws| j >= ws)
-                && !current_loaded.as_ref().is_some_and(|cl| cl.contains(j))
-            {
-                return false;
+        let mut uses_workspace = false;
+        let mut check_loaded = |j: u32| -> bool {
+            if workspace_start.is_some_and(|ws| j >= ws) {
+                if !current_loaded.as_ref().is_some_and(|cl| cl.contains(j)) {
+                    return false;
+                }
+                uses_workspace = true;
             }
-            self.root_kernels.sources.has_usable_section(j)
+            let Some((_, sections)) = &self.root_kernels.sources.image else { return true };
+            let mapped = self.root_kernels.sources.image_index(j);
+            sections.iter().any(|&(k, _)| k == mapped)
+                || self.root_kernels.sources.imported.iter().any(|(m, _, _)| m.index == j)
         };
-        if let Some(&(i, ..)) = imports.iter().find(|&&(i, ..)| !is_loaded(i)) {
+        if let Some(&(i, ..)) = imports.iter().find(|&&(i, ..)| !check_loaded(i)) {
             return Err(ImportRootError::NotLoaded(modules.name(i)));
         }
         for &(i, ..) in &imports {
             let closure = modules.loaded(i);
-            if let Some(j) = closure.iter().find(|&j| !is_loaded(j)) {
+            if let Some(j) = closure.iter().find(|&j| !check_loaded(j)) {
                 return Err(ImportRootError::NotLoaded(modules.name(j)));
             }
         }
@@ -940,7 +948,7 @@ impl Core for Meta {
         self.root_kernels.add_root(r, crate::meta::realize::Root {
             name: self.st.names.display(root), imports, partial_axioms, expose_all, expose_private_of, sections, own_from: self.env.len(),
         });
-        Ok(ImportRoot { environment: self.import_root_environment(root), view, order })
+        Ok(ImportRoot { environment: self.import_root_environment(root), view, order, uses_workspace })
     }
     fn engine(&mut self) -> &mut Meta { self }
     fn vacant(of: &Meta) -> Self { Meta::vacant(of) }
@@ -2710,16 +2718,12 @@ mod extra_mod_uses_tests {
 
         let mut st = Store::empty();
         let dep = st.names.of("Dep");
-        let dep_unusable = st.names.of("DepUnusable");
-        let dep_trans_bad = st.names.of("DepTransBad");
         let extra = st.names.of("Extra");
         let imported = st.names.of("Imported");
         let reader = st.names.of("Reader");
 
         let mut mods = Modules::empty();
         let dep_i = mods.add_module(dep, &[], false);
-        let dep_unusable_i = mods.add_module(dep_unusable, &[], false);
-        let dep_trans_bad_i = mods.add_module(dep_trans_bad, &[(dep_unusable_i, true, false, false)], false);
         let extra_i = mods.add_module(extra, &[], false);
         let imported_i = mods.add_module(imported, &[(dep_i, true, false, false)], false);
         let reader_i = mods.add_module(reader, &[(dep_i, true, false, false), (imported_i, true, false, false)], false);
@@ -2728,22 +2732,17 @@ mod extra_mod_uses_tests {
         let mut m = Meta::new(st, Env::new(Vec::new()), Info::default());
         m.modules = Some(mods);
         m.root_kernels.sources.workspace_start = Some(extra_i);
-        // Saved ws-kernels image contains all slots, including unselected `Extra` and `DepUnusable`.
+        // Saved ws-kernels image contains unselected `Extra` alongside loaded `Dep` and `Imported`.
         let h = [0u8; 32];
         m.root_kernels.sources.image = Some((
             std::path::PathBuf::from("ws.image"),
-            vec![(dep_i, h), (dep_unusable_i, h), (dep_trans_bad_i, h), (extra_i, h), (imported_i, h)],
+            vec![(dep_i, h), (extra_i, h), (imported_i, h)],
         ));
-        m.root_kernels.sources.usable_image_sections = Some([dep_i, dep_trans_bad_i, imported_i].into_iter().collect());
 
         let r1 = m.st.names.of("_root1");
         assert!(matches!(m.import_root(r1, &[(extra, true, false, false)], false, false), Err(ImportRootError::NotLoaded(n)) if n == extra));
         let r2 = m.st.names.of("_root2");
-        assert!(matches!(m.import_root(r2, &[(dep_unusable, true, false, false)], false, false), Err(ImportRootError::NotLoaded(n)) if n == dep_unusable));
-        let r3 = m.st.names.of("_root3");
-        assert!(matches!(m.import_root(r3, &[(dep_trans_bad, true, false, false)], false, false), Err(ImportRootError::NotLoaded(n)) if n == dep_unusable));
-        let r4 = m.st.names.of("_root4");
-        assert!(matches!(m.import_root(r4, &[(reader, true, false, false)], false, false), Err(ImportRootError::Current(n)) if n == reader));
+        assert!(matches!(m.import_root(r2, &[(reader, true, false, false)], false, false), Err(ImportRootError::Current(n)) if n == reader));
 
         // Even if `Extra` was built earlier in the same lane (`sources.imported`), `Reader` does not import it.
         m.root_kernels.sources.imported.push((
@@ -2759,13 +2758,15 @@ mod extra_mod_uses_tests {
             SectionAt { path: std::path::PathBuf::new(), offset: 0, len: 0, hash: h },
             false,
         ));
-        let r5 = m.st.names.of("_root5");
-        assert!(matches!(m.import_root(r5, &[(extra, true, false, false)], false, false), Err(ImportRootError::NotLoaded(n)) if n == extra));
+        let r3 = m.st.names.of("_root3");
+        assert!(matches!(m.import_root(r3, &[(extra, true, false, false)], false, false), Err(ImportRootError::NotLoaded(n)) if n == extra));
 
-        // Loaded dependency and transitively imported workspace module succeed.
+        // Empty and dependency-only roots succeed with `uses_workspace = false`; a workspace import sets it `true`.
+        let r4 = m.st.names.of("_root4");
+        assert!(!m.import_root(r4, &[], false, false).ok().unwrap().uses_workspace);
+        let r5 = m.st.names.of("_root5");
+        assert!(!m.import_root(r5, &[(dep, true, false, false)], false, false).ok().unwrap().uses_workspace);
         let r6 = m.st.names.of("_root6");
-        assert!(m.import_root(r6, &[(dep, true, false, false)], false, false).is_ok());
-        let r7 = m.st.names.of("_root7");
-        assert!(m.import_root(r7, &[(imported, true, false, false)], false, false).is_ok());
+        assert!(m.import_root(r6, &[(imported, true, false, false)], false, false).ok().unwrap().uses_workspace);
     }
 }

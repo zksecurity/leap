@@ -17528,7 +17528,7 @@ fn import_root_of<C: Core>(rt: &mut Rt<H<C>>, key: realize::ImportKey, opts: Ref
             if let Some((m, _)) = view.iter().find(|(m, _)| *m != root_text && !rt.host.exts.module_indices.contains_key(m) && !super::is_build_module(m)) {
                 return Ok(Err(user_error_raw(&format!("importModules: {m} is not loaded in this process, which imports only its own modules' dependencies"))));
             }
-            match realize::import_root_environment(rt, root, import_root.environment, &view, &order, key, opts)? {
+            match realize::import_root_environment(rt, root, import_root.environment, &view, &order, key, import_root.uses_workspace, opts)? {
                 Ok(env) => env,
                 Err(e) => return Ok(Err(e)),
             }

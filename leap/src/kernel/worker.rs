@@ -214,9 +214,6 @@ pub struct KernelSources {
     /// First workspace module index (`full_deps` in a build, `layout.deps` in LSP): modules at or above this index are
     /// workspace modules, logically loaded for `importModules` only when imported by the current module.
     pub(crate) workspace_start: Option<u32>,
-    /// Usable section indices inside `image` when `image` is a workspace kernel image that may also carry unselected
-    /// extra slots; `None` when every section in `image` belongs to the loaded dependency base.
-    pub(crate) usable_image_sections: Option<rustc_hash::FxHashSet<u32>>,
     pub registered: Vec<(u32, String)>,
     /// Each without its partial axioms, which grow with the build: an import root computes those of the sections it
     /// takes (`Core::import_root`). The boolean records whether the section was imported from the shared user cache
@@ -234,19 +231,6 @@ impl KernelSources {
     pub(crate) fn image_index(&self, index: u32) -> u32 {
         let Some((slots, end)) = &self.image_slots else { return index };
         slots.get(index as usize).copied().unwrap_or_else(|| end + (index - slots.len() as u32))
-    }
-
-    /// Whether module `i` has a usable kernel section in this build (never an unselected extra in a saved image).
-    pub(crate) fn has_usable_section(&self, i: u32) -> bool {
-        let Some((_, sections)) = &self.image else { return true };
-        if self.imported.iter().any(|(m, _, _)| m.index == i) {
-            return true;
-        }
-        let mapped = self.image_index(i);
-        match &self.usable_image_sections {
-            Some(usable) => usable.contains(&mapped),
-            None => sections.iter().any(|&(k, _)| k == mapped),
-        }
     }
 
     /// Only the modules present in this image have installed rows to register against.
@@ -10123,7 +10107,6 @@ mod tests {
         let sources = KernelSources {
             image: Some((base_img.clone(), vec![(0, h0)])),
             image_slots: None,
-            usable_image_sections: None,
             workspace_start: None,
             registered: vec![(1, "M1".into())],
             imported: vec![(m1.clone(), at1.clone(), false)],
@@ -10661,7 +10644,6 @@ mod tests {
         let sources = KernelSources {
             image: Some((boot_img.clone(), vec![(0, h0)])),
             image_slots: None,
-            usable_image_sections: None,
             workspace_start: None,
             registered: vec![(1, "M1".into()), (2, "M2".into()), (3, "M3".into()), (4, "M4".into())],
             imported: vec![(m1.clone(), at1.clone(), false), (m2.clone(), at2.clone(), true), (m4.clone(), at4.clone(), true)],
