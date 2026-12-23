@@ -12792,15 +12792,15 @@ pub fn visible_dep_ir_decl<C: Core>(rt: &mut Rt<H<C>>, f: u32, n: Ref<'_>) -> Op
 /// so zygote warming (`warm_module_keyed_decodes`, etc.) can see the restored module's own already-installed IR
 /// without exposing unimported siblings or uncommitted live-module IR.
 fn restored_current_module_id<C: Core>(rt: &Rt<H<C>>) -> Option<ModuleId> {
-    if !rt.host.has_elab() || !rt.elab().m.is_restore_view() {
+    if !rt.host.has_elab() || !rt.host.elab_ref().m.is_restore_view() {
         return None;
     }
-    let cur = rt.elab().module;
+    let cur = rt.host.elab_ref().module;
     if cur == Name::ANON {
         return None;
     }
     rt.host.exts.module_id_by_name.get(&cur).copied().or_else(|| {
-        let name = rt.elab().m.st_ref().names.display(cur);
+        let name = rt.host.elab_ref().m.st_ref().names.display(cur);
         rt.host.exts.artifacts.module_names.ids.get(name.as_str()).copied()
     })
 }
