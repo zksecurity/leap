@@ -6603,10 +6603,11 @@ fn repacked_status_row(row: &Value, new_hash: &crate::artifact::Hash, on_baselin
 }
 
 /// When a private edit changed a `module` file `k` (`V_0 -> V_1`) without changing `pub_hash` or `kernel_pub_hash`,
-/// downstream `iface_hit` modules still carry consistent manifests over `V_0`. If every unpublished module that
-/// transitively imports `k` is a `module` file without `import all` reaching `k` (and `k` is not required to hold
-/// an exact manifest via `LEAP_EXACT_SET=1` or `LEAP_EXACT_TARGETS`), substitute `V_0` as `k`'s kernel/restore
-/// baseline so all downstream `iface_hit` modules and any cached `ws_kernel_image` match without kernel-only repacking.
+/// downstream `iface_hit` modules still carry consistent manifests over `V_0`. If no unpublished module sees the private
+/// part of `k` ([`sees_present_bodies`]), `k` is not required to hold an exact manifest via `LEAP_EXACT_SET=1` or
+/// `LEAP_EXACT_TARGETS`, and no cached importer of `k` has its artifact over `V_1` already, substitute `V_0` as `k`'s
+/// kernel/restore baseline so all downstream `iface_hit` modules and any cached `ws_kernel_image` match without
+/// kernel-only repacking.
 fn resolve_kernel_baseline(
     layout: &Layout,
     selected: &[bool],
@@ -6615,6 +6616,32 @@ fn resolve_kernel_baseline(
 ) -> (Vec<Option<crate::artifact::Hash>>, Vec<bool>) {
     let (exact_all, exact_required) = exact_required_mask(layout, selected);
     resolve_kernel_baseline_with(layout, selected, c, hits, exact_all, exact_required)
+}
+
+/// The modules whose private parts a module of `unpublished` sees when it is built: those the kernel exposes to it
+/// (`Modules::body_visibility`), which for a file outside the module system are all below it. A cached module needs no
+/// mark: its key names the whole content of what it sees privately.
+fn sees_present_bodies(layout: &Layout, unpublished: &[usize]) -> Vec<bool> {
+    let mut seen = vec![false; layout.names.len()];
+    let mut below: Vec<usize> = Vec::new();
+    for &u in unpublished {
+        if layout.module[u] {
+            let all = |m: u32| layout.imports[m as usize].iter().filter(|(_, flags)| flags.contains('a')).map(|&(j, _)| j as u32);
+            for owner in crate::modules::bodies_seen(u as u32, all) { seen[owner as usize] = true; }
+        } else {
+            below.push(u);
+        }
+    }
+    let mut visited = vec![false; layout.names.len()];
+    while let Some(d) = below.pop() {
+        for &(j, _) in &layout.imports[d] {
+            if !std::mem::replace(&mut visited[j], true) {
+                seen[j] = true;
+                below.push(j);
+            }
+        }
+    }
+    seen
 }
 
 fn resolve_kernel_baseline_with(
@@ -6631,35 +6658,23 @@ fn resolve_kernel_baseline_with(
         return empty();
     }
     let mut needed = vec![false; n];
-    let mut non_mod_reach = exact_required;
-    let mut any_unpublished = false;
-    for u in layout.deps..n {
-        if !selected[u] || hits[u].as_ref().and_then(|o| o.as_ref()).is_some() {
-            continue;
-        }
-        any_unpublished = true;
-        let u_non_mod = !layout.module[u];
-        for (j, flags) in &layout.imports[u] {
-            needed[*j] = true;
-            if u_non_mod || flags.contains('a') {
-                non_mod_reach[*j] = true;
-            }
-        }
-    }
-    if !any_unpublished {
+    let unpublished: Vec<usize> = (layout.deps..n)
+        .filter(|&u| selected[u] && hits[u].as_ref().and_then(|o| o.as_ref()).is_none()).collect();
+    if unpublished.is_empty() {
         return empty();
+    }
+    for &u in &unpublished {
+        for &(j, _) in &layout.imports[u] { needed[j] = true; }
     }
     for d in (layout.deps..n).rev() {
         if !needed[d] {
             continue;
         }
-        for (j, flags) in &layout.imports[d] {
-            needed[*j] = true;
-            if non_mod_reach[d] || flags.contains('a') {
-                non_mod_reach[*j] = true;
-            }
-        }
+        for &(j, _) in &layout.imports[d] { needed[j] = true; }
     }
+    // The modules whose present artifact the build needs as it is.
+    let mut present = sees_present_bodies(layout, &unpublished);
+    for (p, exact) in present.iter_mut().zip(exact_required) { *p |= exact; }
     let iface_needed: Vec<usize> = (layout.dep_end..n)
         .filter(|&k| needed[k] && hits[k].as_ref().and_then(|o| o.as_ref()).is_some_and(|h| h.from_iface))
         .collect();
@@ -6684,7 +6699,7 @@ fn resolve_kernel_baseline_with(
     let mut candidate_v0: Vec<Option<Option<crate::artifact::Hash>>> = vec![None; n];
     for (&d, manifest) in &iface_manifests {
         for &(j, _) in &layout.imports[d] {
-            if j < layout.dep_end || !needed[j] || non_mod_reach[j] {
+            if j < layout.dep_end || !needed[j] || present[j] {
                 continue;
             }
             let Some(Some(hj)) = hits[j].as_ref() else { continue };
@@ -6703,6 +6718,13 @@ fn resolve_kernel_baseline_with(
                 _ => candidate_v0[j] = Some(None),
             }
         }
+    }
+
+    // An importer that an exact build brought up to date names `V_1`: over `V_0` it would be stale and built again.
+    for d in layout.dep_end..n {
+        let Some(Some(hd)) = hits[d].as_ref() else { continue };
+        if !needed[d] || hd.from_iface { continue; }
+        for &(j, _) in &layout.imports[d] { candidate_v0[j] = None; }
     }
 
     let mut effective_art: Vec<Option<crate::artifact::Hash>> = vec![None; n];
@@ -7757,6 +7779,45 @@ mod tests {
         assert_eq!(parsed.visibility["module"], true);
         assert_eq!(parsed.partial_axioms.len(), 1);
         assert!(parsed.self_digests.is_none());
+    }
+
+    /// The baseline keeps the present artifact of exactly the modules whose bodies the kernel exposes to a module to be
+    /// built, whatever `import all` edges lie between the cached ones.
+    #[test]
+    fn a_baseline_spares_the_modules_no_unpublished_module_sees_privately() {
+        let layout = |module: &[bool], imports: &[&[(usize, &'static str)]]| {
+            let n = module.len();
+            Layout { names: (0..n).map(|k| format!("M{k}")).collect(), imports: imports.iter().map(|is| is.to_vec()).collect(), stock: vec![usize::MAX; n],
+                files: vec![PathBuf::new(); n], module: module.to_vec(), deps: 0, dep_end: 0, unbuildable: Default::default(),
+                sourceless: vec![false; n], oleans: vec![None; n] }
+        };
+        let check = |module: &[bool], imports: &[&[(usize, &'static str)]], unpublished: &[usize], expected: &[usize]| {
+            let layout = layout(module, imports);
+            let seen = sees_present_bodies(&layout, unpublished);
+            assert_eq!((0..seen.len()).filter(|&k| seen[k]).collect::<Vec<_>>(), expected, "{imports:?}");
+            let edges: Vec<Vec<(u32, bool, bool, bool)>> = imports.iter().map(|is| is.iter()
+                .map(|&(j, f)| (j as u32, f.contains('p'), f.contains('a'), f.contains('m'))).collect()).collect();
+            let modules = crate::modules::Modules::from_import_graph(&edges, module);
+            for k in 0..seen.len() {
+                let exposed = unpublished.iter().any(|&u| {
+                    let (all, owners) = modules.body_visibility(u as u32);
+                    if all { modules.loaded(u as u32).contains(k as u32) && k != u } else { owners.contains(&(k as u32)) }
+                });
+                assert_eq!(seen[k], exposed, "module {k} of {imports:?}");
+            }
+        };
+        // `import all` twice in a row: seen. `import all`, then a plain import: not.
+        check(&[true; 3], &[&[], &[(0, "a")], &[(1, "a")]], &[2], &[0, 1]);
+        check(&[true; 3], &[&[], &[(0, "p")], &[(1, "a")]], &[2], &[1]);
+        check(&[true; 3], &[&[], &[(0, "a")], &[(1, "p")]], &[2], &[]);
+        // Two paths, one of them of `import all` edges only.
+        check(&[true; 4], &[&[], &[(0, "p")], &[(0, "a")], &[(1, "a"), (2, "a")]], &[3], &[0, 1, 2]);
+        // A file outside the module system sees all below it.
+        check(&[true, true, true, false], &[&[], &[(0, "p")], &[], &[(1, "p")]], &[3], &[0, 1]);
+        // An `import all` edge between two cached modules above the edited one (0), as in Strata.
+        check(&[true; 5], &[&[], &[(0, "p")], &[(1, "p")], &[(2, "a")], &[(3, "p")]], &[4], &[]);
+        // The cached importer that sees it privately is to be built again: its key names the whole content of 0.
+        check(&[true; 5], &[&[], &[(0, "a")], &[(1, "p")], &[(2, "a")], &[(3, "p")]], &[1, 4], &[0]);
     }
 
     #[test]
