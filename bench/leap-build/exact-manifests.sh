@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Exact builds (`LEAP_EXACT_SET=1`, as the editor's dependency builds) after edits that rebuild one module and leave its
 # importers to the cache. Where no import's kernel section changed, each importer gets a present manifest without a check
-# by the kernel, and its artifact is byte for byte the one a check writes (the same edit from the same state, with the
-# import's earlier artifact taken from the cache, which makes the build check again). Where one did change, the kernel
-# checks the importers again. The build after either finds every module as it is.
+# by the kernel, and its artifact keeps every section it had. It is the artifact a check writes (the same edit from the
+# same state, with the import's earlier artifact taken from the cache, which makes the build check again), but for the
+# order of the kernel section of a module with unsafe definitions, which a check moves to its end. Where a section did
+# change, the kernel checks the importers again. The build after either finds every module as it is.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -46,6 +47,7 @@ public theorem step (n : Nat) : n + 0 = n := {proof}
 (proj / "Proj/Right.lean").write_text("module\npublic import Proj.Base\n@[expose] public def right : Nat := exposed\npublic theorem right_eq : right = 42 := rfl\n")
 (proj / "Proj/Join.lean").write_text("module\npublic import Proj.Left\npublic import Proj.Right\npublic theorem join (n : Nat) : n + 0 = n := left_step n\n")
 (proj / "Proj/Top.lean").write_text("module\npublic import Proj.Join\ninductive Tree where | leaf | node (l r : Tree)\npublic theorem top : right = 42 := right_eq\n")
+KERNEL = 5
 importers = ["Proj.Left", "Proj.Right", "Proj.Join", "Proj.Top"]
 
 def build(label):
@@ -58,6 +60,18 @@ def build(label):
     renewed = re.search(r"^renewed (\d+) manifests; checked again: (.*)$", log, re.M)
     repacked = re.search(r"^repacked (\d+) modules", log, re.M)
     return rows, (int(renewed[1]), renewed[2]) if renewed else None, int(repacked[1]) if repacked else 0
+
+def sections(artifact):
+    """An artifact's header with its manifest, and its sections by number (`directory_refs_prehashed`, leap/src/artifact.rs)."""
+    b = (cache / f"artifacts/{artifact}.oleap").read_bytes()
+    end = int.from_bytes(b[12:16], "little")
+    count = next(c for c in range(1, 9) if int.from_bytes(b[end - c * 56 - 8:end - c * 56 - 4], "little") == c)
+    found = {}
+    for at in range(end - count * 56, end, 56):
+        offset, length = int.from_bytes(b[at + 8:at + 16], "little"), int.from_bytes(b[at + 16:at + 24], "little")
+        found[int.from_bytes(b[at:at + 4], "little")] = b[offset:offset + length]
+    assert KERNEL in found, found.keys()
+    return b[:end - count * 56], found
 
 def exact(rows):
     """Every manifest names the present artifacts: another build takes each module as it is."""
@@ -83,6 +97,9 @@ for label, change in (("a doc string", dict(doc="Another number.")), ("a comment
     assert rows["Proj.Base"]["artifact"] != first["Proj.Base"]["artifact"], label
     assert renewed == (len(importers), "none") and repacked == 0, f"{label}: {renewed}, {repacked} repacked"
     exact(rows)
+    made = {m: sections(rows[m]["artifact"]) for m in importers}
+    for m in importers:
+        assert made[m][1] == sections(first[m]["artifact"])[1], f"{label}: {m} did not keep its sections"
     # The same edit, checked again by the kernel.
     state(work / "saved", work)
     gone = list((cache / "artifacts").glob(f"{first['Proj.Base']['artifact']}*"))
@@ -91,7 +108,13 @@ for label, change in (("a doc string", dict(doc="Another number.")), ("a comment
     (proj / "Proj/Base.lean").write_text(base(**change))
     checked, renewed, repacked = build(f"{label}, checked again")
     assert renewed is not None and renewed[0] == 0 and repacked == len(importers), f"{label}: {renewed}, {repacked} repacked"
-    assert {m: r["artifact"] for m, r in checked.items()} == {m: r["artifact"] for m, r in rows.items()}, f"{label}: other artifacts than a check writes"
+    assert checked["Proj.Base"]["artifact"] == rows["Proj.Base"]["artifact"], label
+    for m in importers:
+        header, found = sections(checked[m]["artifact"])
+        # `Proj.Top` has the unsafe definition of its inductive type's `ctorIdx`.
+        other = [kind for kind in found if found[kind] != made[m][1].get(kind)]
+        assert header == made[m][0] and found.keys() == made[m][1].keys() and other == ([KERNEL] if m == "Proj.Top" else []), f"{label}: {m} differs from what a check writes in {other}"
+        assert len(found[KERNEL]) == len(made[m][1][KERNEL]), f"{label}: {m}"
     print(f"{label}: {len(importers)} manifests renewed, the artifacts a check writes")
 
 for label, change in (("another proof term", dict(proof="(fun h => h) (Nat.add_zero n)")), ("an unexposed body", dict(body="11"))):
@@ -99,7 +122,8 @@ for label, change in (("another proof term", dict(proof="(fun h => h) (Nat.add_z
     (proj / "Proj/Base.lean").write_text(base(**change))
     rows, renewed, repacked = build(label)
     assert all(rows[m].get("cached") for m in importers), f"{label}: {rows}"
+    assert renewed == (0, f"{len(importers)} an import's kernel section changed") and repacked == len(importers), f"{label}: {renewed}, {repacked} repacked"
     exact(rows)
-    print(f"{label}: renewed {renewed}, {repacked} checked again")
+    print(f"{label}: {repacked} checked again")
 print("leap-build exact-manifests: pass")
 PY
