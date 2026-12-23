@@ -1317,7 +1317,7 @@ theorem nested_copy_levels_store_core {s : parse.Input} {t' : term.Terms} {e : U
     copyLevelsScoped phys.terms.store phys.terms.levels phys.terms.inst lsIn source call
   exact rawTermDenotes_lt core.terms.store.terms.store read
 
-private theorem nestedRootStoreCore {s : parse.Input} {ev : env.Environment} {resultName : U32}
+theorem nestedRootStoreCore {s : parse.Input} {ev : env.Environment} {resultName : U32}
     {rows : U32 → Option env.Decl} (phys : RepStoreCore s rows)
     (call : env.Environment.name s.env (toStr "_nested") = .ok (resultName, ev)) :
     ArenasExtend s { s with env := ev } ∧ RepStoreCore { s with env := ev } rows ∧
@@ -1358,98 +1358,26 @@ private theorem nestedRootStoreCore {s : parse.Input} {ev : env.Environment} {re
     obtain ⟨grow, core, kept, _, nameIn⟩ := str_name_store_core phys rootIn ⟨_, strToUTF8_of_bytes bytes⟩ step
     exact ⟨grow, core, kept, nameIn⟩
 
-private theorem appendAfterStoreCore {s : parse.Input} {ev : env.Environment} {n resultName : U32} {suffix : Str}
-    {rows : U32 → Option env.Decl} (phys : RepStoreCore s rows)
-    (utf : ∃ str, strToUTF8? suffix = some str)
-    (call : env.Environment.append_after s.env n suffix = .ok (resultName, ev)) :
-    ArenasExtend s { s with env := ev } ∧ RepStoreCore { s with env := ev } rows ∧
-      BlockPackedFrame s { s with env := ev } ∧ resultName.val < arenaLen ev.names := by
-  unfold env.Environment.append_after at call
-  iterate 2 obtain ⟨_, _, call⟩ := bind_eq_ok call
-  obtain ⟨base, _, call⟩ := bind_eq_ok call
-  obtain ⟨key, read, call⟩ := bind_eq_ok call
-  obtain ⟨shape, clone, call⟩ := bind_eq_ok call
-  rw [nameKey_clone] at clone
-  cases Result.ok_injective clone
-  obtain ⟨⟨mid, value⟩, append, call⟩ := bind_eq_ok call
-  have cell := Layered.Session.name_key_cell_of read
-  have baseIn : base.val < arenaLen s.env.names := by
-    rw [phys.keys.tables.2.2.1]
-    exact phys.keys.tables.2.1.some_lt cell
-  have update : ArenasExtend s { s with env := mid } ∧ RepStoreCore { s with env := mid } rows ∧
-      BlockPackedFrame s { s with env := mid } ∧ value.val < arenaLen mid.names := by
-    cases key with
-    | Root | Num =>
-      obtain ⟨⟨_, _⟩, step, append⟩ := bind_eq_ok append
-      cases Result.ok_injective append
-      obtain ⟨grow, core, frame, _, bound⟩ := str_name_store_core phys baseIn utf step
-      exact ⟨grow, core, frame, bound⟩
-    | Str parent component =>
-      simp only [lift, bind_ok, alloc.sync.Arc.deref,
-        alloc.string.String.push_str, Aeneas.Std.bind_assoc] at append
-      iterate 5 obtain ⟨_, _, append⟩ := bind_eq_ok append
-      obtain ⟨part, encoded, append⟩ := bind_eq_ok append
-      obtain ⟨⟨_, _⟩, step, append⟩ := bind_eq_ok append
-      cases Result.ok_injective append
-      have parentIn := (phys.keys.strParent base.val parent component cell).trans baseIn
-      obtain ⟨grow, core, frame, _, bound⟩ :=
-        str_name_store_core phys parentIn ⟨_, strToUTF8_of_bytes (bv_strOfString encoded)⟩ step
-      exact ⟨grow, core, frame, bound⟩
-  obtain ⟨grow, midCore, frame, valueIn⟩ := update
-  split at call
-  · cases Result.ok_injective call
-    exact ⟨grow, midCore, frame, valueIn⟩
-  · split at call
-    · cases Result.ok_injective call
-      exact ⟨grow, midCore, frame, valueIn⟩
-    · obtain ⟨⟨renamed, last⟩, replace, call⟩ := bind_eq_ok call
-      obtain ⟨grown, post, kept, renamedIn⟩ := replace_prefix_store_core midCore valueIn replace
-      cases renamed with
-      | none => simp [core.option.Option.expect, Result.ofOption] at call
-      | some found =>
-        obtain ⟨selected, select, call⟩ := bind_eq_ok call
-        simp [core.option.Option.expect, Result.ofOption] at select
-        subst selected
-        cases Result.ok_injective call
-        exact ⟨grow.trans grown, post, frame.trans kept, renamedIn _ rfl⟩
-
-/-- Preserve packed name storage across rejected candidates until the allocator finds a fresh name. -/
-theorem auxiliaryNameLoopStoreCore (rows : U32 → Option env.Decl) (j : U32) :
-    ∀ (nst : inductive.Nested) (s : parse.Input) (out : inductive.Nested × parse.Input × U32),
-      inductive.Nested.auxiliary_name_loop nst s j = .ok out → RepStoreCore s rows →
-      ArenasExtend s out.2.1 ∧ RepStoreCore out.2.1 rows ∧ BlockPackedFrame s out.2.1 ∧
-        out.2.2.val < arenaLen out.2.1.env.names := by
+/-- The failed increment still returns the input with the candidate interned. -/
+theorem auxiliaryNameLoopStoreCore (rows : U32 → Option env.Decl) :
+    ∀ (root : U32) (text : Str) (nst : inductive.Nested) (s : parse.Input) out,
+      inductive.Nested.auxiliary_name_loop nst s root text = .ok out → RepStoreCore s rows →
+      root.val < arenaLen s.env.names →
+      ArenasExtend s out.2.2 ∧ RepStoreCore out.2.2 rows ∧ BlockPackedFrame s out.2.2 ∧
+        ∀ aux, out.1 = .Ok aux → aux.val < arenaLen out.2.2.env.names := by
   partial_induct inductive.Nested.auxiliary_name_loop
-  intro loop ih nst s out call phys
-  obtain ⟨⟨root, ev1⟩, make, call⟩ := bind_eq_ok call
-  obtain ⟨grow1, core1, frame1, rootIn⟩ := nestedRootStoreCore phys make
-  obtain ⟨⟨named, ev2⟩, rename, call⟩ := bind_eq_ok call
-  obtain ⟨grow2, core2, frame2, namedIn⟩ := replace_prefix_store_core core1 rootIn rename
-  cases named with
-  | none => simp [core.option.Option.unwrap, Result.ofOption] at call
-  | some base =>
-    obtain ⟨val, unwrap, call⟩ := bind_eq_ok call
-    change Result.ok base = .ok val at unwrap
-    cases Result.ok_injective unwrap
-    iterate 3 obtain ⟨_, _, call⟩ := bind_eq_ok call
-    obtain ⟨suffix, encode, call⟩ := bind_eq_ok call
-    obtain ⟨⟨aux, ev3⟩, append, call⟩ := bind_eq_ok call
-    obtain ⟨grow3, core3, frame3, auxIn⟩ :=
-      appendAfterStoreCore core2 ⟨_, strToUTF8_of_bytes (bv_strOfString encode)⟩ append
-    have grow := (grow1.trans grow2).trans grow3
-    have frame := (frame1.trans frame2).trans frame3
-    iterate 3 obtain ⟨_, _, call⟩ := bind_eq_ok call
-    split at call
-    · obtain ⟨later, post, kept, last⟩ := ih _ _ _ call core3
-      exact ⟨grow.trans later, post, frame.trans kept, last⟩
-    · obtain ⟨_, _, call⟩ := bind_eq_ok call
-      obtain ⟨⟨_, _⟩, _, call⟩ := bind_eq_ok call
-      simp only [Aeneas.Std.uncurry_apply_pair] at call
-      split at call
-      · obtain ⟨later, post, kept, last⟩ := ih _ _ _ call core3
-        exact ⟨grow.trans later, post, frame.trans kept, last⟩
-      · cases Result.ok_injective call
-        exact ⟨grow, core3, frame, auxIn⟩
+  intro loop ih root text nst s out call phys rootIn
+  obtain ⟨_, _, call⟩ := bind_eq_ok call
+  obtain ⟨⟨aux, ev⟩, intern, call⟩ := bind_eq_ok call
+  obtain ⟨grow, core, frame, namesLe, auxIn⟩ := num_name_store_core phys rootIn intern
+  unwind call
+  all_goals first
+    | (obtain ⟨later, post, kept, last⟩ := ih _ _ _ _ _ call core (rootIn.trans_le namesLe)
+       exact ⟨grow.trans later, post, frame.trans kept, last⟩)
+    | (cases Result.ok_injective call
+       refine ⟨grow, core, frame, ?_⟩
+       intro value eq
+       cases eq <;> exact auxIn)
 
 private theorem arenaCell_after_push {T : Type} [ArenaRecord T]
     {a b : verified_arena.Arena T} {x y : T} {i : Nat}

@@ -202,31 +202,6 @@ private theorem stringDisplayRootBytes {ev : env.Environment} {part : Str} {d : 
   · cases Result.ok_injective hformat
     exact .inl rfl
 
-private theorem stringDisplayRootCases {ev : env.Environment} {part : Str} {d : alloc.sync.Arc Str}
-    (h : keyDisplay ev (.Str 0#u32 part) = .ok (some d)) :
-    (bv d = bv part ∧ env.needs_escape part = .ok false) ∨
-      bv d = sbv "«" ++ bv part ++ sbv "»" := by
-  unfold keyDisplay at h
-  obtain ⟨⟨display, scratch⟩, hformat, h⟩ := bind_eq_ok h
-  cases Result.ok_injective h
-  unfold env.format_str_display at hformat
-  simp only [↓reduceIte, lift, bind_ok, alloc.sync.Arc.deref,
-    alloc.string.String.clear, alloc.string.String.push, alloc.string.String.as_str,
-    alloc.sync.ArcStr.Insts.CoreConvertFromShared0Str.from, alloc.sync.Arc.clone,
-    alloc.string.String.push_str, Aeneas.Std.bind_assoc] at hformat
-  obtain ⟨e, esc, hformat⟩ := bind_eq_ok hformat
-  split at hformat
-  · obtain ⟨text, htext, hformat⟩ := bind_eq_ok hformat
-    obtain ⟨rendered, hrendered, hformat⟩ := bind_eq_ok hformat
-    cases Result.ok_injective hformat
-    right
-    rw [bv_strOfString hrendered, sbv_push, sbv_append, sbv_push, sbv_empty,
-      List.nil_append, ← bv_stringOfStr htext]
-    rfl
-  · rename_i hn
-    cases Result.ok_injective hformat
-    exact .inl ⟨rfl, by cases e <;> simp_all⟩
-
 private theorem stringDisplayComponent {ev : env.Environment} {pre : U32}
     {part : Str} {d : alloc.sync.Arc Str}
     (h : keyDisplay ev (.Str pre part) = .ok (some d)) :
@@ -480,185 +455,6 @@ private theorem replacePrefixNested (ev : env.Environment) (old new : U32) :
           (nested head rfl) (.inr ⟨digit, rfl⟩) intern
         exact ⟨frame.trans lastFrame, fun a he => (Option.some.inj he) ▸ named⟩
 
-private theorem prefixBeforeBoundary {pat base tail : List Nat} {boundary : Nat} (nonDot : boundary ∉ pat)
-    (h : pat <+: base ++ boundary :: tail) : pat <+: base := by
-  obtain ⟨suffix, same⟩ := h
-  by_cases short : pat.length ≤ base.length
-  · have taken := congrArg (List.take pat.length) same
-    have approach : pat = List.take pat.length base := by
-      simpa only [List.take_left, List.take_append_of_le_length short] using taken
-    exact ⟨base.drop pat.length,
-      (congrArg (· ++ base.drop pat.length) approach).trans (List.take_append_drop pat.length base)⟩
-  · have inPat : base.length < pat.length := by omega
-    have read := congrArg (fun xs : List Nat => xs[base.length]?) same
-    rw [List.getElem?_append_left inPat,
-      List.getElem?_append_right (Nat.le_refl base.length), Nat.sub_self] at read
-    exact (nonDot (List.mem_of_getElem? read)).elim
-
-private theorem NestedText.before_dot {base child : Str} {tail : List Nat}
-    (shape : bv child = bv base ++ 46 :: tail) (hn : NestedText child) : NestedText base := by
-  unfold NestedText at hn ⊢
-  rw [shape] at hn
-  exact hn.imp (prefixBeforeBoundary (by rw [Layered.Session.sbv_eq_encode]; decide))
-    (prefixBeforeBoundary (by rw [Layered.Session.sbv_eq_encode]; decide))
-
-private theorem nestedText_head {s : Str} (hn : NestedText s) :
-    (bv s).head? = some 95 ∨ (bv s).head? = some 194 := by
-  rcases hn with ⟨tail, h⟩ | ⟨tail, h⟩
-  · left
-    have root : sbv "_nested" = [95, 110, 101, 115, 116, 101, 100] := by
-      rw [Layered.Session.sbv_eq_encode]
-      decide
-    rw [← h, root]
-    rfl
-  · right
-    have root : sbv "«_nested" = [194, 171, 95, 110, 101, 115, 116, 101, 100] := by
-      rw [Layered.Session.sbv_eq_encode]
-      decide
-    rw [← h, root]
-    rfl
-
-private theorem nameKeyCell {ev : env.Environment} {n : U32} {key : env.NameKey}
-    (h : env.Environment.name_key ev n = Result.ok key) : arenaCell ev.name_keys n.val = some key := by
-  unfold env.Environment.name_key at h
-  simp only [lift, bind_ok] at h
-  simpa only [cast_usize_val] using (arenaCell_of_index (α := env.NameKey) h)
-
-private theorem needsEscape_of_guillemet {part : Str}
-    (begins : sbv "«" <+: bv part) (h : env.needs_escape part = .ok false) : False := by
-  have guillemet : sbv "«" = [194, 171] := by
-    rw [Layered.Session.sbv_eq_encode]
-    decide
-  obtain ⟨tail, bytes⟩ := begins
-  rw [guillemet] at bytes
-  unfold bv at bytes
-  have len : 2 ≤ part.val.length := by
-    have := congrArg List.length bytes
-    simp at this
-    omega
-  have atZero : part.val[0] = 194#u8 := by
-    apply UScalar.eq_of_val_eq
-    have := congrArg (fun l : List Nat => l[0]?) bytes
-    simpa [List.getElem?_map, List.getElem?_eq_getElem (by omega : 0 < part.val.length)] using this.symm
-  have atOne : part.val[1] = 171#u8 := by
-    apply UScalar.eq_of_val_eq
-    have := congrArg (fun l : List Nat => l[1]?) bytes
-    simpa [List.getElem?_map, List.getElem?_eq_getElem (by omega : 1 < part.val.length)] using this.symm
-  have readZero (b : U8) (read : Slice.index_usize part 0#usize = .ok b) :
-      b = 194#u8 := by
-    have hr := Layered.Nbe.slice_index_usize_eq read
-    simpa [List.getElem?_eq_getElem (by omega : 0 < part.val.length), atZero] using hr.symm
-  have readOne (b : U8) (read : Slice.index_usize part 1#usize = .ok b) :
-      b = 171#u8 := by
-    have hr := Layered.Nbe.slice_index_usize_eq read
-    simpa [List.getElem?_eq_getElem (by omega : 1 < part.val.length), atOne] using hr.symm
-  unfold env.needs_escape at h
-  obtain ⟨bs, hbs, h⟩ := bind_eq_ok h
-  simp only [core.str.Str.as_bytes] at hbs
-  cases Result.ok_injective hbs
-  obtain ⟨empty, hemp, h⟩ := bind_eq_ok h
-  simp only [core.slice.Slice.is_empty] at hemp
-  cases Result.ok_injective hemp
-  split at h
-  · cases Result.ok_injective h
-  · obtain ⟨b, read, h⟩ := bind_eq_ok h
-    have hb := readZero _ read
-    subst b
-    simp only [show (194#u8) ≠ 35#u8 by decide, ↓reduceIte] at h
-    obtain ⟨branch, call, h⟩ := bind_eq_ok h
-    change env.needs_escape_loop (show Slice U8 from part) 0#usize 194#u8 = .ok branch at call
-    rw [env.needs_escape_loop.eq_1] at call
-    split at call
-    · obtain ⟨b, read, call⟩ := bind_eq_ok call
-      have hb := readZero _ read
-      subst b
-      simp only [show (194#u8) ≠ 46#u8 by decide, ↓reduceIte, read, bind_ok] at call
-      have one : Usize.wrapping_add 0#usize 1#usize = 1#usize := by
-        apply UScalar.eq_of_val_eq
-        have hsize : part.val.length ≤ Usize.max := by
-          have := Slice.len_val part
-          scalar_tac
-        rw [Leap.Refinement.Models.usize_wrapping_succ_val 0#usize (len := part.val.length)
-          (by scalar_tac) hsize]
-        decide
-      have bound : 1#usize < Slice.len part := by
-        have := Slice.len_val part
-        scalar_tac
-      simp only [one, lift, bind_ok, bound, ↓reduceIte, Aeneas.Std.bind_assoc] at call
-      obtain ⟨byte, hbyte, call⟩ := bind_eq_ok call
-      have second := readOne byte hbyte
-      subst byte
-      simp only [bind_ok, ↓reduceIte] at call
-      cases Result.ok_injective call
-      cases Result.ok_injective h
-    · rename_i bad
-      have := Slice.len_val part
-      scalar_tac
-
-private theorem nestedNameKeyDisplay {ev : env.Environment} {n : U32} {key : env.NameKey}
-    (tables : NameTablesOK ev) (named : NestedName ev n)
-    (hkey : env.Environment.name_key ev n = Result.ok key) :
-    ∃ d, keyDisplay ev key = Result.ok (some d) ∧ NestedText d := by
-  obtain ⟨hne, text, cell, htext⟩ := named
-  have pos : 0 < n.val := by
-    by_contra hn
-    exact hne (UScalar.eq_of_val_eq (by simpa using Nat.eq_zero_of_not_pos hn))
-  obtain ⟨d, display, read⟩ :=
-    tables.2.2.2.2.2.2.2.2 n.val key pos (nameKeyCell hkey)
-  rw [cell] at read
-  cases Option.some.inj read
-  exact ⟨_, display, htext⟩
-
-private theorem nestedNameStringParent {ev : env.Environment} {n pre : U32}
-    {part : alloc.sync.Arc Str} (tables : NameTablesOK ev) (named : NestedName ev n)
-    (read : env.Environment.name_key ev n = Result.ok (.Str pre part)) (hne : pre ≠ 0#u32) :
-    NestedName ev pre := by
-  obtain ⟨d, display, htext⟩ := nestedNameKeyDisplay tables named read
-  obtain ⟨p, cell, _, shape⟩ := stringDisplayParent hne display
-  exact ⟨hne, p, cell, NestedText.before_dot shape htext⟩
-
-private theorem nestedNameNumericParent {ev : env.Environment} {n pre : U32}
-    {digit : num_bigint.biguint.BigUint} (tables : NameTablesOK ev) (named : NestedName ev n)
-    (read : env.Environment.name_key ev n = Result.ok (.Num pre digit)) :
-    NestedName ev pre := by
-  obtain ⟨d, display, htext⟩ := nestedNameKeyDisplay tables named read
-  unfold keyDisplay at display
-  obtain ⟨⟨value, _⟩, hformat, display⟩ := bind_eq_ok display
-  cases Result.ok_injective display
-  obtain ⟨_, hroot, hstep⟩ := num_display_bytes hformat
-  by_cases hne : pre = 0#u32
-  · have head := nestedText_head htext
-    rw [hroot hne] at head
-    cases head with
-    | inl h => cases h
-    | inr h => cases h
-  · obtain ⟨p, cell, shape⟩ := hstep hne
-    exact ⟨hne, p, cell, NestedText.before_dot shape htext⟩
-
-private theorem nestedRootComponent {ev : env.Environment} {part : Str} {d : alloc.sync.Arc Str}
-    (h : keyDisplay ev (.Str 0#u32 part) = .ok (some d)) (named : NestedText d) :
-    sbv "_nested" <+: bv part := by
-  rcases stringDisplayRootCases h with ⟨eq, escape⟩ | eq
-  · rw [NestedText, eq] at named
-    rcases named with named | named
-    · exact named
-    · exact (needsEscape_of_guillemet (show sbv "«" <+: bv part from
-        (show sbv "«" <+: sbv "«_nested" by simp only [Layered.Session.sbv_eq_encode]; decide).trans named) escape).elim
-  · unfold NestedText at named
-    rw [eq] at named
-    simp only [Layered.Session.sbv_eq_encode] at named
-    change ([95, 110, 101, 115, 116, 101, 100] : List Nat) <+:
-        [194, 171] ++ bv part ++ [194, 187] ∨
-      ([194, 171, 95, 110, 101, 115, 116, 101, 100] : List Nat) <+:
-        [194, 171] ++ bv part ++ [194, 187] at named
-    rcases named with ⟨_, impossible⟩ | ⟨suffix, same⟩
-    · cases impossible
-    · have htail : [95, 110, 101, 115, 116, 101, 100] ++ suffix = bv part ++ [194, 187] := by
-        exact List.cons.inj (List.cons.inj same).2 |>.2
-      rw [Layered.Session.sbv_eq_encode]
-      change [95, 110, 101, 115, 116, 101, 100] <+: bv part
-      exact prefixBeforeBoundary (by decide : 194 ∉ [95, 110, 101, 115, 116, 101, 100]) ⟨suffix, htail⟩
-
 private theorem nestedRootDisplay {ev : env.Environment} {part : Str} {d : alloc.sync.Arc Str}
     (h : keyDisplay ev (.Str 0#u32 part) = .ok (some d))
     (named : sbv "_nested" <+: bv part) : NestedText d := by
@@ -668,106 +464,6 @@ private theorem nestedRootDisplay {ev : env.Environment} {part : Str} {d : alloc
     rw [eq, show sbv "«_nested" = sbv "«" ++ sbv "_nested" by rw [← sbv_append]; rfl]
     obtain ⟨tail, ht⟩ := named
     exact ⟨tail ++ sbv "»", by simp [← ht, List.append_assoc]⟩
-
-private theorem stringAppendBytes {suffix out : Str} {base text : String}
-    (append : alloc.string.String.push_str text suffix = .ok base)
-    (render : alloc.string.String.Insts.CoreOpsDerefDerefStr.deref base = .ok out) :
-    sbv text <+: bv out := by
-  unfold alloc.string.String.push_str at append
-  obtain ⟨decoded, _, append⟩ := bind_eq_ok append
-  cases Result.ok_injective append
-  rw [bv_strOfString render, sbv_append]
-  exact List.prefix_append ..
-
-private theorem appendAfterTail {ev : env.Environment} (ht : NameTablesOK ev) :
-    ∀ n tail, env.Environment.append_after_loop0 n ev = Result.ok tail →
-      NestedName ev n → NestedName ev tail := by
-  partial_induct env.Environment.append_after_loop0
-  intro loop ih n tail h named
-  obtain ⟨key, read, h⟩ := bind_eq_ok h
-  cases key with
-  | Root => cases Result.ok_injective h; exact named
-  | Str pre part => cases Result.ok_injective h; exact named
-  | Num pre digit => exact ih _ _ h (nestedNameNumericParent ht named read)
-
-private theorem nestedMacroParent {ev : env.Environment} {n pre : U32}
-    {part : alloc.sync.Arc Str} (tables : NameTablesOK ev) (named : NestedName ev n)
-    (read : env.Environment.name_key ev n = Result.ok (.Str pre part))
-    (marker : part = toStr "_@" ∨ part = toStr "_hyg") :
-    NestedName ev pre := by
-  apply nestedNameStringParent tables named read
-  intro root
-  subst pre
-  obtain ⟨d, display, text⟩ := nestedNameKeyDisplay tables named read
-  have bytes : bv part = [95, 64] ∨ bv part = [95, 104, 121, 103] := by
-    rcases marker with rfl | rfl
-    · left
-      rw [bv_strOfString (strOfString_toStr (lit_fits "_@" (by decide))), Layered.Session.sbv_eq_encode]
-      decide
-    · right
-      rw [bv_strOfString (strOfString_toStr (lit_fits "_hyg" (by decide))), Layered.Session.sbv_eq_encode]
-      decide
-  have hnonempty : part.val ≠ [] := by
-    intro hn
-    simp [bv, hn] at bytes
-  have hclean : ∀ b ∈ part.val, b.val ≠ 46 ∧ b.val ≠ 194 := by
-    intro b hb
-    have hm : b.val ∈ bv part := List.mem_map_of_mem hb
-    rcases bytes with eq | eq <;> rw [eq] at hm <;> simp only [List.mem_cons, List.not_mem_nil, or_false] at hm <;> omega
-  have hhead : ∀ b, part.val.head? = some b → b.val ≠ 35 := by
-    intro b hb
-    have first : (bv part).head? = some 95 := bytes.elim (fun h => h ▸ rfl) (fun h => h ▸ rfl)
-    rw [bv, List.head?_map, hb] at first
-    have eq : b.val = 95 := Option.some.inj first
-    omega
-  have eq := keyDisplay_root_plain display hnonempty hhead hclean
-  rw [eq] at text
-  unfold NestedText at text
-  rcases bytes with same | same <;> rw [same, Layered.Session.sbv_eq_encode, Layered.Session.sbv_eq_encode] at text <;>
-    exact (by decide : ¬ _) text
-
-private theorem appendAfterMacroBase (ev : env.Environment) (n tail base pre : U32)
-    (s : alloc.sync.Arc Str) (mark : Str) (tables : NameTablesOK ev) (hbase : NestedName ev base) :
-    ∀ p out, env.Environment.append_after_loop1 ev n tail base pre s p mark = Result.ok out →
-      (p = 0#u32 ∨ NestedName ev p) → NestedName ev out := by
-  partial_induct env.Environment.append_after_loop1
-  intro loop ih p out h hp
-  obtain ⟨key, read, h⟩ := bind_eq_ok h
-  have named : key ≠ .Root → NestedName ev p := by
-    intro hk
-    rcases hp with rfl | named
-    · have cell := nameKeyCell read
-      change arenaCell ev.name_keys 0 = some key at cell
-      rw [tables.2.2.2.1] at cell
-      exact (hk (Option.some.inj cell).symm).elim
-    · exact named
-  cases key with
-  | Root =>
-    simp only [bind_ok] at h
-    cases Result.ok_injective h
-    exact hbase
-  | Num pre digit =>
-    simp only [bind_ok] at h
-    exact ih _ _ h (.inr (nestedNameNumericParent tables (named (by intro eq; cases eq)) read))
-  | Str pre part =>
-    obtain ⟨choice, selected, h⟩ := bind_eq_ok h
-    obtain ⟨part', hpart, selected⟩ := bind_eq_ok selected
-    change Result.ok part = Result.ok part' at hpart
-    cases Result.ok_injective hpart
-    obtain ⟨isMarker, matched, selected⟩ := bind_eq_ok selected
-    split at selected
-    · rename_i yes
-      cases Result.ok_injective selected
-      cases Result.ok_injective h
-      have he : part = toStr "_@" := by
-        have hdecision := str_eq_ok matched
-        rw [yes] at hdecision
-        exact of_decide_eq_true hdecision.symm
-      exact nestedMacroParent tables (named (by intro h; cases h)) read (.inl he)
-    · cases Result.ok_injective selected
-      by_cases root : pre = 0#u32
-      · exact ih _ _ h (.inl root)
-      · exact ih _ _ h (.inr (nestedNameStringParent tables (named (by intro h; cases h)) read root))
 
 private theorem nestedStrName {ev ev' : env.Environment} {pre n : U32} {part : Str}
     (ht : NameTablesOK ev) (hc : ev.compact_name_intern = none)
@@ -787,115 +483,6 @@ private theorem nestedStrName {ev ev' : env.Environment} {pre n : U32} {part : S
   obtain ⟨d, display, cell⟩ := frame.tables.2.2.2.2.2.2.2.2 n.val (.Str pre part) pos key
   exact ⟨frame, (fun he => by subst n; simp at pos), d, cell,
     nested ev' d frame.tables.1 frame.names display⟩
-
-private theorem appendAfterNested {ev ev' : env.Environment} {n out : U32} {suffix : Str}
-    (tables : NameTablesOK ev) (compact : ev.compact_name_intern = none) (named : NestedName ev n)
-    (h : env.Environment.append_after ev n suffix = .ok (out, ev')) :
-    NestedNameFrame ev ev' ∧ NestedName ev' out := by
-  unfold env.Environment.append_after at h
-  obtain ⟨tail, tailStep, h⟩ := bind_eq_ok h
-  obtain ⟨key, read, h⟩ := bind_eq_ok h
-  obtain ⟨base, baseStep, h⟩ := bind_eq_ok h
-  have baseNamed : NestedName ev base := by
-    cases key with
-    | Root => cases Result.ok_injective baseStep; exact named
-    | Num pre digit => cases Result.ok_injective baseStep; exact named
-    | Str pre component =>
-      obtain ⟨s, hs, baseStep⟩ := bind_eq_ok baseStep
-      change Result.ok component = Result.ok s at hs
-      cases Result.ok_injective hs
-      obtain ⟨test, checked, baseStep⟩ := bind_eq_ok baseStep
-      split at baseStep
-      · rename_i yes
-        have matchMarker : component = toStr "_hyg" := by
-          have hd := str_eq_ok checked
-          rw [yes] at hd
-          exact of_decide_eq_true hd.symm
-        have tailNamed := appendAfterTail tables _ _ tailStep named
-        have preNamed := nestedMacroParent tables tailNamed read (.inr matchMarker)
-        exact appendAfterMacroBase ev n tail n pre component (toStr "_hyg") tables named
-          pre base baseStep (.inr preNamed)
-      · cases Result.ok_injective baseStep
-        exact named
-  obtain ⟨baseKey, readBase, h⟩ := bind_eq_ok h
-  obtain ⟨shape, cloned, h⟩ := bind_eq_ok h
-  rw [nameKey_clone] at cloned
-  cases Result.ok_injective cloned
-  obtain ⟨⟨mid, value⟩, hAppend, h⟩ := bind_eq_ok h
-  have update : NestedNameFrame ev mid ∧ NestedName mid value := by
-    cases baseKey with
-    | Root =>
-      obtain ⟨⟨n', ev'⟩, step, hAppend⟩ := bind_eq_ok hAppend
-      cases Result.ok_injective hAppend
-      exact nestedStrName tables compact
-        (fun _ _ wf extend hd => nestedChildDisplay (baseNamed.mono extend) (.inl ⟨suffix, rfl⟩) hd) step
-    | Num pre digit =>
-      obtain ⟨⟨n', ev'⟩, step, hAppend⟩ := bind_eq_ok hAppend
-      cases Result.ok_injective hAppend
-      exact nestedStrName tables compact
-        (fun _ _ wf extend hd => nestedChildDisplay (baseNamed.mono extend) (.inl ⟨suffix, rfl⟩) hd) step
-    | Str pre component =>
-      simp only [lift, bind_ok, alloc.sync.Arc.deref,
-        alloc.string.String.push_str, Aeneas.Std.bind_assoc] at hAppend
-      iterate 2 obtain ⟨_, _, hAppend⟩ := bind_eq_ok hAppend
-      obtain ⟨_, cap, hAppend⟩ := bind_eq_ok hAppend
-      rename_i initial
-      have empty : initial = "" := by
-        unfold alloc.string.String.with_capacity at cap
-        split at cap
-        · exact (Result.ok_injective cap).symm
-        · simp at cap
-      subst initial
-      obtain ⟨decoded, hdecode, hAppend⟩ := bind_eq_ok hAppend
-      obtain ⟨suffixText, _, hAppend⟩ := bind_eq_ok hAppend
-      obtain ⟨part, hpart, hAppend⟩ := bind_eq_ok hAppend
-      obtain ⟨⟨n', ev'⟩, step, hAppend⟩ := bind_eq_ok hAppend
-      cases Result.ok_injective hAppend
-      by_cases root : pre = 0#u32
-      · subst pre
-        obtain ⟨_, display, nested⟩ := nestedNameKeyDisplay tables baseNamed readBase
-        have bytes := nestedRootComponent display nested
-        have grown : bv component <+: bv part := by
-          rw [bv_strOfString hpart, sbv_append, sbv_append, sbv_empty, List.nil_append,
-            ← bv_stringOfStr hdecode]
-          exact List.prefix_append ..
-        exact nestedStrName tables compact
-          (fun _ _ _ _ hd => nestedRootDisplay hd (bytes.trans grown)) step
-      · have pn := nestedNameStringParent tables baseNamed readBase root
-        exact nestedStrName tables compact
-          (fun _ _ wf extend hd => nestedChildDisplay (pn.mono extend) (.inl ⟨part, rfl⟩) hd) step
-  obtain ⟨frame, named'⟩ := update
-  split at h
-  · cases Result.ok_injective h
-    exact ⟨frame, named'⟩
-  · split at h
-    · cases Result.ok_injective h
-      exact ⟨frame, named'⟩
-    · obtain ⟨⟨option, final⟩, replace, h⟩ := bind_eq_ok h
-      obtain ⟨nextFrame, nextNamed⟩ :=
-        replacePrefixNested _ _ _ _ _ replace frame.tables frame.compact named'
-      cases option with
-      | none => simp [core.option.Option.expect] at h
-      | some found =>
-        obtain ⟨selected, select, h⟩ := bind_eq_ok h
-        simp [core.option.Option.expect, Result.ofOption] at select
-        subst selected
-        cases Result.ok_injective h
-        exact ⟨frame.trans nextFrame, nextNamed _ rfl⟩
-
-private theorem rootPlain {ev : env.Environment} {part : Str} {d : alloc.sync.Arc Str}
-    (h : keyDisplay ev (.Str 0#u32 part) = .ok (some d)) (hne : part.val ≠ [])
-    (hh : ∀ x, part.val.head? = some x → x.val ≠ 35) (hb : ∀ x ∈ part.val, x.val ≠ 46 ∧ x.val ≠ 194) :
-    d = part := by
-  unfold keyDisplay at h
-  obtain ⟨⟨display, scratch⟩, hformat, h⟩ := bind_eq_ok h
-  cases Result.ok_injective h
-  unfold env.format_str_display at hformat
-  simp only [↓reduceIte, lift, bind_ok, alloc.sync.Arc.deref, alloc.sync.Arc.clone] at hformat
-  obtain ⟨b, hb', hformat⟩ := bind_eq_ok hformat
-  rw [needs_escape_plain hb' hne hh hb] at hformat
-  simp only [Bool.false_eq_true, ↓reduceIte] at hformat
-  exact (Prod.mk.inj (Result.ok_injective hformat)).1.symm
 
 private theorem nestedRootFrame {ev ev' : env.Environment} {n : U32}
     (ht : NameTablesOK ev) (hc : ev.compact_name_intern = none)
@@ -941,45 +528,52 @@ private theorem nestedRootFrame {ev ev' : env.Environment} {n : U32}
     exact nestedStrName ht hc
       (fun _ _ _ _ hd => nestedRootDisplay hd (bytes.symm ▸ (by exact ⟨[], List.append_nil _⟩))) step
 
-private theorem auxNameLoopFrame (j : U32) :
-    ∀ (nst : inductive.Nested) (inp : parse.Input) out,
-      inductive.Nested.auxiliary_name_loop nst inp j = .ok out →
-      NameTablesOK inp.env → inp.env.compact_name_intern = none →
-      out.2.1 = { inp with env := out.2.1.env } ∧
-      NestedNameFrame inp.env out.2.1.env ∧ NestedName out.2.1.env out.2.2 ∧
-      ∀ rows, EnvRows out.2.1.env rows → rows out.2.2 = none := by
+private theorem auxNameLoopFrame :
+    ∀ (root : U32) (text : Str) (nst : inductive.Nested) (inp : parse.Input) out,
+      inductive.Nested.auxiliary_name_loop nst inp root text = .ok out →
+      NameTablesOK inp.env → inp.env.compact_name_intern = none → NestedName inp.env root →
+      out.2.2 = { inp with env := out.2.2.env } ∧ NestedNameFrame inp.env out.2.2.env ∧
+      ∀ aux, out.1 = .Ok aux → NestedName out.2.2.env aux ∧
+        ∀ rows, EnvRows out.2.2.env rows → rows aux = none := by
   partial_induct inductive.Nested.auxiliary_name_loop
-  intro loop ih nst inp out h ht hc
-  obtain ⟨⟨rootName, opened⟩, hroot, h⟩ := bind_eq_ok h
-  obtain ⟨first, rooted⟩ := nestedRootFrame ht hc hroot
-  obtain ⟨⟨option, renamed⟩, replace, h⟩ := bind_eq_ok h
-  obtain ⟨second, subName⟩ :=
-    replacePrefixNested _ _ _ _ _ replace first.tables first.compact rooted
-  cases option with
-  | none => simp [core.option.Option.unwrap, Result.ofOption] at h
-  | some b =>
-    obtain ⟨unwrapped, unwrap, h⟩ := bind_eq_ok h
-    change Result.ok b = Result.ok unwrapped at unwrap
-    cases Result.ok_injective unwrap
-    iterate 4 obtain ⟨_, _, h⟩ := bind_eq_ok h
-    obtain ⟨⟨aux, final⟩, append, h⟩ := bind_eq_ok h
-    obtain ⟨third, auxNamed⟩ := appendAfterNested second.tables second.compact (subName b rfl) append
-    have frame := (first.trans second).trans third
-    obtain ⟨_, _, h⟩ := bind_eq_ok h
-    obtain ⟨m, hm, h⟩ := bind_eq_ok h
-    obtain ⟨taken, hTaken, h⟩ := bind_eq_ok h
-    split at h
-    · obtain ⟨eq, nextFrame, nextNamed⟩ := ih _ _ _ h frame.tables frame.compact
+  intro loop ih root text nst inp out h ht hc rooted
+  obtain ⟨digit, _, h⟩ := bind_eq_ok h
+  obtain ⟨⟨aux, final⟩, step, h⟩ := bind_eq_ok h
+  obtain ⟨_, _, intern⟩ := numNameOrdinary hc step
+  obtain ⟨frame, auxNamed⟩ := nestedChildIntern ht (num_name_compact hc step)
+    rooted (.inr ⟨digit, rfl⟩) intern
+  obtain ⟨_, _, h⟩ := bind_eq_ok h
+  obtain ⟨answer, _, h⟩ := bind_eq_ok h
+  obtain ⟨_, stepRun, h⟩ := bind_eq_ok h
+  cases answer with
+  | Err _ =>
+    obtain ⟨_, _, stepRun⟩ := bind_eq_ok stepRun
+    cases Result.ok_injective stepRun
+    cases Result.ok_injective h
+    exact ⟨rfl, frame, fun _ eq => by cases eq⟩
+  | Ok _ =>
+    obtain ⟨m, hm, stepRun⟩ := bind_eq_ok stepRun
+    obtain ⟨taken, hTaken, stepRun⟩ := bind_eq_ok stepRun
+    split at stepRun
+    · cases Result.ok_injective stepRun
+      obtain ⟨eq, nextFrame, nextNamed⟩ :=
+        ih _ _ _ _ _ h frame.tables frame.compact (rooted.mono frame.names)
       exact ⟨eq, frame.trans nextFrame, nextNamed⟩
     · rename_i notTaken
-      obtain ⟨_, _, h⟩ := bind_eq_ok h
-      obtain ⟨⟨_, _⟩, _, h⟩ := bind_eq_ok h
-      simp only [Aeneas.Std.uncurry_apply_pair] at h
-      split at h
-      · obtain ⟨eq, nextFrame, nextNamed, nextFresh⟩ := ih _ _ _ h frame.tables frame.compact
-        exact ⟨eq, frame.trans nextFrame, nextNamed, nextFresh⟩
-      · cases Result.ok_injective h
-        refine ⟨rfl, frame, auxNamed, ?_⟩
+      obtain ⟨_, _, stepRun⟩ := bind_eq_ok stepRun
+      obtain ⟨⟨_, _⟩, _, stepRun⟩ := bind_eq_ok stepRun
+      simp only [Aeneas.Std.uncurry_apply_pair] at stepRun
+      split at stepRun
+      · cases Result.ok_injective stepRun
+        obtain ⟨eq, nextFrame, nextNamed⟩ :=
+          ih _ _ _ _ _ h frame.tables frame.compact (rooted.mono frame.names)
+        exact ⟨eq, frame.trans nextFrame, nextNamed⟩
+      · cases Result.ok_injective stepRun
+        cases Result.ok_injective h
+        refine ⟨rfl, frame, ?_⟩
+        intro value same
+        cases same
+        refine ⟨auxNamed, ?_⟩
         intro rows er
         have lookup := er.map aux
         simp only [lookupDeclInMap] at lookup
@@ -1144,25 +738,37 @@ theorem freshLocalNameNone {nst nst' : inductive.Nested} {len : Usize} {r}
   rw [eq] at h
   exact Prod.mk.inj (Result.ok_injective h).symm
 
-/-- The non-template name allocator skips every former already in the expanded block. -/
-private theorem auxiliary_name_loop_mapping (j : U32) :
-    ∀ (self : inductive.Nested) (inp : parse.Input)
-      (out : inductive.Nested × parse.Input × U32),
-      inductive.Nested.auxiliary_name_loop self inp j = .ok out →
-      out.1 = { self with next := out.1.next } ∧
-        ∀ i ∈ self.inds.val, i.d.name ≠ out.2.2 := by
+/-- The non-template allocator changes only the counter, even on exhaustion. -/
+private theorem auxiliary_name_loop_mapping :
+    ∀ (root : U32) (text : Str) (self : inductive.Nested) (inp : parse.Input) out,
+      inductive.Nested.auxiliary_name_loop self inp root text = .ok out →
+      out.2.1 = { self with next := out.2.1.next } ∧
+        ∀ aux, out.1 = .Ok aux → ∀ i ∈ self.inds.val, i.d.name ≠ aux := by
   partial_induct inductive.Nested.auxiliary_name_loop
-  intro loop ih self inp out run
-  dsimp only at run
-  iterate 10 obtain ⟨_, _, run⟩ := bind_eq_ok run
-  obtain ⟨taken, _, run⟩ := bind_eq_ok run
+  intro loop ih root text self inp out run
+  obtain ⟨_, _, run⟩ := bind_eq_ok run
+  obtain ⟨⟨_, _⟩, _, run⟩ := bind_eq_ok run
+  obtain ⟨_, _, run⟩ := bind_eq_ok run
+  obtain ⟨answer, _, run⟩ := bind_eq_ok run
+  obtain ⟨_, scan, run⟩ := bind_eq_ok run
+  cases answer
+  case Err =>
+    obtain ⟨_, _, scan⟩ := bind_eq_ok scan
+    cases Result.ok_injective scan
+    cases Result.ok_injective run
+    exact ⟨rfl, fun _ eq => by cases eq⟩
+  obtain ⟨_, _, scan⟩ := bind_eq_ok scan
+  obtain ⟨taken, _, scan⟩ := bind_eq_ok scan
   cases taken
-  · simp only [Bool.false_eq_true, ↓reduceIte] at run
-    obtain ⟨it, hit, run⟩ := bind_eq_ok run
-    obtain ⟨⟨occurs, it'⟩, hoccurs, run⟩ := bind_eq_ok run
+  · simp only [Bool.false_eq_true, ↓reduceIte] at scan
+    obtain ⟨it, hit, scan⟩ := bind_eq_ok scan
+    obtain ⟨⟨occurs, it'⟩, hoccurs, scan⟩ := bind_eq_ok scan
     cases occurs
-    · cases Result.ok_injective run
+    · cases Result.ok_injective scan
+      cases Result.ok_injective run
       refine ⟨rfl, ?_⟩
+      intro value same
+      cases same
       unfold core.slice.Slice.iter at hit
       cases Result.ok_injective hit
       intro i hi
@@ -1172,44 +778,52 @@ private theorem auxiliary_name_loop_mapping (j : U32) :
           obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective test)
           exact ⟨rfl, fun no => of_decide_eq_false no⟩) _ _ _ hoccurs rfl
       exact hall i (by simpa [sliceRest, alloc.vec.Vec.deref, Slice.from_val] using hi)
-    · obtain ⟨fields, fresh⟩ := ih _ _ _ run
-      exact ⟨fields, fresh⟩
-  · simp only [↓reduceIte] at run
-    obtain ⟨fields, fresh⟩ := ih _ _ _ run
-    exact ⟨fields, fresh⟩
+    · cases Result.ok_injective scan
+      have again := ih _ _ _ _ _ run
+      exact again
+  · cases Result.ok_injective scan
+    have again := ih _ _ _ _ _ run
+    exact again
 
-/-- The non-template auxiliary allocator changes only the counter and skips all existing formers. -/
-theorem auxiliary_name_mapping {self out : inductive.Nested} {inp inp' : parse.Input} {j aux : U32}
+theorem auxiliary_name_frame {self out : inductive.Nested} {inp inp' : parse.Input} {r}
     (hnone : self.local_names = none)
-    (h : inductive.Nested.auxiliary_name self inp j = .ok (.Ok aux, out, inp')) :
+    (h : inductive.Nested.auxiliary_name self inp = .ok (r, out, inp')) :
     out = { self with next := out.next } ∧
-      ∀ i ∈ self.inds.val, i.d.name ≠ aux := by
+      ∀ aux, r = .Ok aux → ∀ i ∈ self.inds.val, i.d.name ≠ aux := by
   unfold inductive.Nested.auxiliary_name at h
   iterate 2 obtain ⟨_, _, h⟩ := bind_eq_ok h
-  obtain ⟨⟨r, mid⟩, fresh, h⟩ := bind_eq_ok h
+  obtain ⟨⟨_, _⟩, fresh, h⟩ := bind_eq_ok h
   obtain ⟨verdict, same⟩ := freshLocalNameNone hnone fresh
   rw [verdict, same] at h
-  obtain ⟨⟨_, _, _⟩, run, h⟩ := bind_eq_ok h
-  cases Result.ok_injective h
-  exact auxiliary_name_loop_mapping j _ _ _ run
+  obtain ⟨⟨root, ev⟩, _, h⟩ := bind_eq_ok h
+  exact auxiliary_name_loop_mapping root _ _ _ _ h
 
-private theorem auxNameFresh {nst nst' : inductive.Nested} {inp out : parse.Input} {j aux : U32}
+/-- A returned candidate is distinct from every former in the expanded block. -/
+theorem auxiliary_name_mapping {self out : inductive.Nested} {inp inp' : parse.Input} {aux : U32}
+    (hnone : self.local_names = none)
+    (h : inductive.Nested.auxiliary_name self inp = .ok (.Ok aux, out, inp')) :
+    out = { self with next := out.next } ∧
+      ∀ i ∈ self.inds.val, i.d.name ≠ aux := by
+  obtain ⟨fields, fresh⟩ := auxiliary_name_frame hnone h
+  exact ⟨fields, fresh aux rfl⟩
+
+private theorem auxNameFrame {nst nst' : inductive.Nested} {inp out : parse.Input} {r}
     (noneLocal : nst.local_names = none)
     (ht : NameTablesOK inp.env) (hc : inp.env.compact_name_intern = none)
-    (h : inductive.Nested.auxiliary_name nst inp j = .ok (.Ok aux, nst', out)) :
-    out = { inp with env := out.env } ∧
-      NestedNameFrame inp.env out.env ∧ NestedName out.env aux ∧ nst'.local_names = none ∧
-      ∀ rows, EnvRows out.env rows → rows aux = none := by
-  have fieldsOut := (auxiliary_name_mapping noneLocal h).1
+    (h : inductive.Nested.auxiliary_name nst inp = .ok (r, nst', out)) :
+    out = { inp with env := out.env } ∧ NestedNameFrame inp.env out.env ∧ nst'.local_names = none ∧
+      ∀ aux, r = .Ok aux → NestedName out.env aux ∧ ∀ rows, EnvRows out.env rows → rows aux = none := by
+  have fieldsOut := (auxiliary_name_frame noneLocal h).1
   unfold inductive.Nested.auxiliary_name at h
   iterate 2 obtain ⟨_, _, h⟩ := bind_eq_ok h
-  obtain ⟨⟨r, nst0⟩, fresh, h⟩ := bind_eq_ok h
+  obtain ⟨⟨_, _⟩, fresh, h⟩ := bind_eq_ok h
   obtain ⟨returned, same⟩ := freshLocalNameNone noneLocal fresh
   rw [returned, same] at h
-  obtain ⟨⟨nst1, s1, n⟩, call, h⟩ := bind_eq_ok h
-  cases Result.ok_injective h
-  obtain ⟨fields, names, nested, absent⟩ := auxNameLoopFrame j _ _ _ call ht hc
-  exact ⟨fields, names, nested, by rw [fieldsOut]; exact noneLocal, absent⟩
+  obtain ⟨⟨root, ev⟩, make, h⟩ := bind_eq_ok h
+  obtain ⟨first, rooted⟩ := nestedRootFrame ht hc make
+  obtain ⟨fields, names, nested⟩ :=
+    auxNameLoopFrame root _ _ _ _ h first.tables first.compact rooted
+  exact ⟨fields, first.trans names, by rw [fieldsOut]; exact noneLocal, nested⟩
 
 /-- `Nested.instantiate_params` mutates only the term store `t`. -/
 theorem nestedInstantiateFields {ns : inductive.Nested} {inp out : parse.Input}
@@ -1392,17 +1006,13 @@ private theorem addAuxNames {self next : inductive.Nested} {inp out : parse.Inpu
     obtain ⟨copy, _, h⟩ := bind_eq_ok h
     split at h
     · obtain ⟨⟨r, self1, inp1⟩, named, h⟩ := bind_eq_ok h
+      obtain ⟨fields1, names1, local1, result⟩ := auxNameFrame localNone tables compact named
       cases r with
-      | Err code =>
-        unfold inductive.Nested.auxiliary_name at named
-        iterate 2 obtain ⟨_, _, named⟩ := bind_eq_ok named
-        obtain ⟨⟨_, _⟩, fresh, named⟩ := bind_eq_ok named
-        obtain ⟨hr, _⟩ := freshLocalNameNone localNone fresh
-        rw [hr] at named
-        obtain ⟨⟨_, _, _⟩, _, named⟩ := bind_eq_ok named
-        cases (Prod.mk.inj (Result.ok_injective named)).1
+      | Err _ =>
+        cases Result.ok_injective h
+        exact ⟨by rw [fields1], names1, local1⟩
       | Ok n =>
-        obtain ⟨fields1, names1, auxNamed, local1, absent⟩ := auxNameFresh localNone tables compact named
+        obtain ⟨auxNamed, absent⟩ := result n rfl
         iterate 3 obtain ⟨_, _, h⟩ := bind_eq_ok h
         obtain ⟨⟨copied, t2⟩, _, h⟩ := bind_eq_ok h
         cases copied with
@@ -3760,7 +3370,8 @@ private theorem addAuxPrepared {u gL Allow PartC} {self next : inductive.Nested}
       cases r with
       | Err _ => cases (Prod.mk.inj (Result.ok_injective h)).1
       | Ok n =>
-        obtain ⟨fields1, names1, auxNamed, local1, absent⟩ := auxNameFresh prior.locals prior.tables prior.compact named
+        obtain ⟨fields1, names1, local1, result⟩ := auxNameFrame prior.locals prior.tables prior.compact named
+        obtain ⟨auxNamed, absent⟩ := result n rfl
         have hAllowN : Allow n := prior.freshAllow n (absent rows (prior.env.table.kept names1.declarations))
         obtain ⟨selfFields, fresh⟩ := auxiliary_name_mapping prior.locals named
         have pass1 : NestedInputNames inp inp1 := ⟨by rw [fields1], names1⟩
@@ -5070,8 +4681,8 @@ private theorem prepareNested {cfg : limits.Config} {u : Bool} {gL : LitGate} {A
 at its captured context (`inductive.rs:2132-2168`, `2171-2187`, `2310-2343`, `2410-2425`): `Nested::new`
 opens the block's parameters in a checker at the input's captured context, `replace_ctors` rebuilds the
 constructors' types around auxiliary types, `set_nested_count` records their count and
-`Nested::recursor_names` names the auxiliary recursors. The environment changes by name interning only: `name`,
-`replace_prefix` and `append_after` in `auxiliary_name` (`inductive.rs:2649-2661`), `replace_prefix` in
+`Nested::recursor_names` names the auxiliary recursors. The environment changes by name interning only: `name`
+and `num_name` in `auxiliary_name`, `replace_prefix` in
 `add_auxiliary_ctor` (`inductive.rs:2665-2705`) and the two `str_name` calls of `recursor_names`
 (`inductive.rs:2326-2343`). So only the terms, which grow and keep their invariants, the checking store handed
 to the pass, whose verdict map keeps its receipts and whose values keep the store invariant at the captured context,
@@ -5875,8 +5486,8 @@ private theorem auxCtorTemplateLoopGrowth (us params : Slice U32) (j aux : U32)
       exact ⟨by rw [eq2, eq], grow.trans grow2, base2.trans base1, next2, (show self.ctors.val <+: self1.ctors.val from ⟨[ctor], appended.symm⟩).trans pre⟩
 
 private theorem auxNameTemplateStep {self next : inductive.Nested} {inp out : parse.Input}
-    {j aux : U32} (loc : self.local_names.isSome)
-    (h : inductive.Nested.auxiliary_name self inp j = .ok (.Ok aux, next, out)) :
+    {aux : U32} (loc : self.local_names.isSome)
+    (h : inductive.Nested.auxiliary_name self inp = .ok (.Ok aux, next, out)) :
     out = inp ∧ next.local_names.isSome ∧ next = { self with local_names := next.local_names } := by
   unfold inductive.Nested.auxiliary_name at h
   obtain ⟨_, _, h⟩ := bind_eq_ok h

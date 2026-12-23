@@ -272,39 +272,27 @@ private theorem replace_prefix_total' {ev ev' : env.Environment} {n old new : U3
     (total : NameMapTotal ev) : NameMapTotal ev' :=
   replace_prefix_total _ _ _ _ _ h total
 
-private theorem append_after_total {ev ev' : env.Environment} {n n' : U32} {suffix : Str}
-    (h : env.Environment.append_after ev n suffix = Result.ok (n', ev'))
-    (total : NameMapTotal ev) : NameMapTotal ev' := by
-  unfold env.Environment.append_after at h
-  unwind h
-  all_goals
-    cases Result.ok_injective h
-    first
-    | exact str_name_total (by assumption) total
-    | exact replace_prefix_total' (by assumption) (by exact str_name_total (by assumption) total)
-
-private theorem auxiliary_name_loop_total (j : U32) :
-    ∀ (ns : inductive.Nested) (inp : parse.Input) (out : inductive.Nested × parse.Input × U32),
-      inductive.Nested.auxiliary_name_loop ns inp j = Result.ok out →
-      NameMapTotal inp.env → NameMapTotal out.2.1.env := by
+private theorem auxiliary_name_loop_total :
+    ∀ (j : U32) (text : Str) (ns : inductive.Nested) (inp : parse.Input) (out : core.result.Result U32 (error_ast.Error error.Diagnostic) × inductive.Nested × parse.Input),
+      inductive.Nested.auxiliary_name_loop ns inp j text = Result.ok out →
+      NameMapTotal inp.env → NameMapTotal out.2.2.env := by
   partial_induct inductive.Nested.auxiliary_name_loop
-  intro loop ih ns inp out h total
+  intro loop ih j text ns inp out h total
   unwind h
   all_goals
-    have next := append_after_total (by assumption)
-      (by exact replace_prefix_total' (by assumption) (by exact name_total (by assumption) total))
+    have next := num_name_total (by assumption) total
     first
     | (cases Result.ok_injective h; exact next)
-    | exact ih _ _ _ h next
+    | exact ih _ _ _ _ _ h next
 
-private theorem auxiliary_name_total {ns ns' : inductive.Nested} {inp inp' : parse.Input} {j : U32} {r}
-    (h : inductive.Nested.auxiliary_name ns inp j = Result.ok (r, ns', inp'))
+private theorem auxiliary_name_total {ns ns' : inductive.Nested} {inp inp' : parse.Input} {r}
+    (h : inductive.Nested.auxiliary_name ns inp = Result.ok (r, ns', inp'))
     (total : NameMapTotal inp.env) : NameMapTotal inp'.env := by
   unfold inductive.Nested.auxiliary_name at h
   unwind h
-  all_goals
-    cases Result.ok_injective h
-    first | exact total | exact auxiliary_name_loop_total _ _ _ _ (by assumption) total
+  all_goals first
+    | (cases Result.ok_injective h; exact total)
+    | exact auxiliary_name_loop_total _ _ _ _ _ h (name_total (by assumption) total)
 
 private theorem reserved_recursor_names_total {inp out : parse.Input} {names : Slice U32} {recnames : alloc.vec.Vec U32}
     (h : inductive.reserved_recursor_names inp names = Result.ok (recnames, out))
@@ -672,8 +660,8 @@ private theorem replace_prefix_name_map_keeps {ev ev' : env.Environment} {n old 
     (h : env.Environment.replace_prefix ev n old new = Result.ok (o, ev')) : NameMapKeeps ev ev' :=
   ⟨replace_prefix_total' h⟩
 
-private theorem aux_name_map_keeps {ns ns' : inductive.Nested} {inp inp' : parse.Input} {j : U32} {r}
-    (h : inductive.Nested.auxiliary_name ns inp j = Result.ok (r, ns', inp')) :
+private theorem aux_name_map_keeps {ns ns' : inductive.Nested} {inp inp' : parse.Input} {r}
+    (h : inductive.Nested.auxiliary_name ns inp = Result.ok (r, ns', inp')) :
     NameMapKeeps inp.env inp'.env := ⟨auxiliary_name_total h⟩
 
 private theorem instantiate_params_name_map_keeps {ns : inductive.Nested} {inp out : parse.Input}

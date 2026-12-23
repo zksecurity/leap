@@ -7975,8 +7975,8 @@ theorem nested_discovery_mapping_distinct {cfg : limits.Config} {s mid out : par
   (nested_discovery_mapping_struct hnew hreplace).2.1.1
 
 private theorem auxiliary_name_mapping_eq {self out : inductive.Nested} {inp inp' : parse.Input}
-    {j aux : U32}
-    (h : inductive.Nested.auxiliary_name self inp j = .ok (.Ok aux, out, inp')) :
+    {aux : U32}
+    (h : inductive.Nested.auxiliary_name self inp = .ok (.Ok aux, out, inp')) :
     out.mapping = self.mapping := by
   cases hloc : self.local_names with
   | none => rw [(auxiliary_name_mapping hloc h).1]
@@ -9077,20 +9077,22 @@ private theorem addAuxiliaryCtorsFrame
         exact ⟨grow.trans grow', core, frame.trans kept, good⟩
 
 private theorem auxiliaryNameCore {nst nst' : inductive.Nested} {s s' : parse.Input}
-    {rows : U32 → Option env.Decl} {j : U32}
+    {rows : U32 → Option env.Decl}
     {r : core.result.Result U32 (error_ast.Error error.Diagnostic)}
     (phys : RepStoreCore s rows) (noneLocal : nst.local_names = none)
-    (call : inductive.Nested.auxiliary_name nst s j = .ok (r, nst', s')) :
-    ∃ aux, r = .Ok aux ∧ ArenasExtend s s' ∧ RepStoreCore s' rows ∧
-      BlockPackedFrame s s' ∧ aux.val < arenaLen s'.env.names := by
+    (call : inductive.Nested.auxiliary_name nst s = .ok (r, nst', s')) :
+    ArenasExtend s s' ∧ RepStoreCore s' rows ∧ BlockPackedFrame s s' ∧
+      ∀ aux, r = .Ok aux → aux.val < arenaLen s'.env.names := by
   unfold inductive.Nested.auxiliary_name at call
   iterate 2 obtain ⟨_, _, call⟩ := bind_eq_ok call
   obtain ⟨⟨answer, mid⟩, fresh, call⟩ := bind_eq_ok call
   obtain ⟨verdict, same⟩ := freshLocalNameNone noneLocal fresh
   rw [verdict, same] at call
-  obtain ⟨⟨next, after, aux⟩, run, call⟩ := bind_eq_ok call
-  cases Result.ok_injective call
-  exact ⟨aux, rfl, auxiliaryNameLoopStoreCore rows j _ _ _ run phys⟩
+  obtain ⟨⟨root, ev⟩, make, call⟩ := bind_eq_ok call
+  obtain ⟨grow, core, kept, rootIn⟩ := nestedRootStoreCore phys make
+  obtain ⟨later, post, frame, bound⟩ :=
+    auxiliaryNameLoopStoreCore rows root _ _ _ _ call core rootIn
+  exact ⟨grow.trans later, post, kept.trans frame, bound⟩
 
 /-- N1.2 `Nested.add_auxiliary` (non-template `local_names = none`): specializes one container
 inductive family via `nested_add_auxiliary_ctor_sim` and appends `(aux, nested)` to `mapping`. -/
@@ -9123,16 +9125,20 @@ theorem nested_add_auxiliary_sim {nst nst' : inductive.Nested} {s s' : parse.Inp
        cases Result.ok_injective hcall
        exact ⟨ArenasExtend.refl _, hp, BlockPackedFrame.refl _, hnst, fun _ impossible => by cases impossible⟩)
     obtain ⟨⟨answer, named, afterNames⟩, nameRun, hcall⟩ := bind_eq_ok hcall
-    obtain ⟨aux, answerEq, grow1, core1, frame1, auxIn⟩ :=
-      auxiliaryNameCore hp hnst.noLocalNames nameRun
-    subst answer
-    obtain ⟨namedEq, _⟩ := auxiliary_name_mapping hnst.noLocalNames nameRun
+    obtain ⟨grow1, core1, frame1, bound⟩ := auxiliaryNameCore hp hnst.noLocalNames nameRun
+    have namedEq := (auxiliary_name_frame hnst.noLocalNames nameRun).1
     have wf1 : NestedWF named afterNames := by
       rw [namedEq]
       let prior := hnst.of_core_growth hp core1 grow1
       exact { prior with
         terms := { prior.terms with groups := prior.terms.groups }
         noLocalNames := prior.noLocalNames }
+    cases answer
+    case Err =>
+      cases Result.ok_injective hcall
+      exact ⟨grow1, core1, frame1, wf1, fun _ impossible => by cases impossible⟩
+    rename_i aux
+    have auxIn := bound aux rfl
     have namesLe1 := arenaLen_le_of_extends hp.keys.tables.1 core1.keys.tables.1 grow1.2.2.2.2.1
     obtain ⟨⟨jf, t1⟩, constant, hcall⟩ := bind_eq_ok hcall
     obtain ⟨grow2, core2, frame2, jfIn⟩ := terms_constant_store_core core1 (jIn.trans_le namesLe1) constant
@@ -54535,7 +54541,7 @@ private theorem discovery_family_calls {self next : inductive.Nested} {s out : p
     (kind : jd.kind = .Inductive np ni cs rec refl nested all res idx)
     (run : inductive.Nested.add_auxiliary self s j us params = .ok (.Ok aux, next, out)) :
     ∃ ns sin jf t₁ occ t₂ mapped ty t₃ applied inp ind ready it mid,
-      inductive.Nested.auxiliary_name self s j = .ok (.Ok aux, ns, sin) ∧
+      inductive.Nested.auxiliary_name self s = .ok (.Ok aux, ns, sin) ∧
       term.Terms.constant sin.t j us = .ok (jf,t₁) ∧
       term.Terms.apps t₁ jf params = .ok (occ,t₂) ∧
       mapped.val = ns.mapping.val ++ [(aux, occ)] ∧
@@ -54593,15 +54599,15 @@ private theorem discovery_family_calls {self next : inductive.Nested} {s out : p
             Layered.Check.vec_push_val inds, rfl, rfl, rfl⟩
 
 private theorem discovery_name {self next : inductive.Nested} {s out : parse.Input}
-    {rows : U32 → Option env.Decl} {j aux : U32}
+    {rows : U32 → Option env.Decl} {aux : U32}
     (phys : DiscoveryStore rows self s)
-    (call : inductive.Nested.auxiliary_name self s j = .ok (.Ok aux, next, out)) :
+    (call : inductive.Nested.auxiliary_name self s = .ok (.Ok aux, next, out)) :
     ArenasExtend s out ∧ DiscoveryStore rows next out ∧
     (next.local_names = none → aux.val < arenaLen out.env.names) ∧
     next = {self with next := next.next, local_names := next.local_names} := by
   rcases phys with ⟨core, wf⟩ | ⟨ht, table, handles, wf, localNames⟩
-  · obtain ⟨_, eq, ext, post, _, fit⟩ := auxiliaryNameCore core wf.noLocalNames call
-    cases Aeneas.Std.core.result.Result.Ok.inj eq
+  · obtain ⟨ext, post, _, bound⟩ := auxiliaryNameCore core wf.noLocalNames call
+    have fit := bound aux rfl
     have same := (auxiliary_name_mapping wf.noLocalNames call).1
     have prior := wf.of_core_growth core post ext
     have wf' : NestedWF next out := by
@@ -54734,7 +54740,7 @@ private theorem discovery_start_family {self ns : inductive.Nested} {s sin : par
     (read : List.Forall₂ (RawTermDenotes (termCell s.t.scope)) params.val args)
     (closed : ∀ x ∈ args, x.maxBound = 0)
     (vals : List.Forall₂ (fun x z => closeFreeAt qs.length 0 (block_decode N L x) = some z) args ds)
-    (nameRun : inductive.Nested.auxiliary_name self s j = .ok (.Ok aux, ns, sin))
+    (nameRun : inductive.Nested.auxiliary_name self s = .ok (.Ok aux, ns, sin))
     (constant : term.Terms.constant sin.t j us = .ok (jf,t₁))
     (apps : term.Terms.apps t₁ jf params = .ok (occ,t₂))
     (push : mapped.val = ns.mapping.val ++ [(aux, occ)]) :
