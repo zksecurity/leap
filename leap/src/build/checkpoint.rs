@@ -4940,7 +4940,7 @@ impl<'a> Zygote<'a> {
             return;
         }
         let ws_len = installed.len() - dep_end;
-        if (at_shutdown && self.exact_all) || ws_len < 128 || (!from_ws_image && ws_len < 256 && replayed < (32 << 20)) {
+        if image_below().is_none() && ((at_shutdown && self.exact_all) || ws_len < 128 || (!from_ws_image && ws_len < 256 && replayed < (32 << 20))) {
             self.ws_kernel_capture.as_mut().unwrap().started = true;
             return;
         }
