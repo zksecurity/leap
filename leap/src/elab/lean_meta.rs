@@ -764,7 +764,7 @@ impl<C: Core> Host for MetaHost<C> {
                     if module == Name::ANON && env::is_multi_owner_fun(rt, f, rt.fns[f as usize].raw_name()) {
                         return Ok(false);
                     }
-                    env::environment(rt, module)?
+                    env::resolve_environment(rt, module)?
                 }
             };
             let resolve_one = |rt: &mut Rt<Self>, id: u32, env: &env::State, for_pending_direct: bool| -> lean_rt::interp::R<bool> {

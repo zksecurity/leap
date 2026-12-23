@@ -161,7 +161,7 @@ pub struct Counts {
 }
 
 /// Lean's `BEq Origin`: declarations by name and direction, the others by key.
-fn origin_eq(a: Ref<'_, lean::SimpOrigin>, b: Ref<'_, lean::SimpOrigin>) -> bool {
+pub(super) fn origin_eq(a: Ref<'_, lean::SimpOrigin>, b: Ref<'_, lean::SimpOrigin>) -> bool {
     match (a.view(), b.view()) {
         (SimpOriginView::Decl(x), SimpOriginView::Decl(y)) => x.decl_name().eq(y.decl_name()) && x.inv() == y.inv(),
         (SimpOriginView::Fvar(x), SimpOriginView::Fvar(y)) => x.fvar_id().eq(y.fvar_id()),
@@ -1274,54 +1274,71 @@ fn main_core_in<C: Core>(rt: &mut Rt<H<C>>, args: &MainCore<'_>) -> R<MainOut> {
     let old = refs.enter(rt)?;
     let senv = Rc::new(env);
     let prof = rt.profile.is_some() || rt.trace_frames;
-    let t0 = if prof { crate::instr::count() } else { 0 };
-    let mapped = map(rt, args, cfg);
-    if prof { rt.host.simp_counts.mapping += crate::instr::count() - t0; }
-    let mut m = match mapped {
-        Ok(m) => m,
-        Err(why) => {
-            drop(senv);
-            boundary::exit_config(rt, old)?;
-            return main_ir(rt, args, why);
-        }
-    };
-    let run = senv.id();
-    state::run_entered(rt, run);
-    let t = if prof { crate::instr::count() } else { 0 };
-    m.ctx.steps = simp_state.num_steps().to_machine().unwrap_or(u32::MAX);
-    // The caches a `Simp.State` carries from one `mainCore` to the next: those of the state this run is handed, when
-    // it is the one the last run returned.
-    if rt.host.simp_state_caches.as_ref().is_some_and(|(s, _)| s.borrow().addr() == args.s.borrow().addr()) {
-        let (_, caches) = rt.host.simp_state_caches.take().expect("the state's caches");
-        m.ctx.set_caches(caches);
-    }
-    // What the native simp adds for Lean code (`mkAuxLemma`, realizations) uses the caller's environment and generator.
-    let outer_core = rt.host.replace_core_state(Some(refs.csref.to_owned()));
-    let ngen_in = boundary::decl_ngen_from_core(&mut rt.host, refs.csref);
-    // In the caller's options (`diagnostics` decides what the run counts).
-    let r = ngen_in.and_then(|()| {
-        let r = lean_rt::calls::core_options(rt, refs.cctx)
-            .and_then(|opts| super::options::with_native(rt, opts, |rt| native_simp(rt, &mut m, &senv, args.e.borrow())));
-        let ngen_out = boundary::decl_ngen_to_core(rt, refs.csref);
-        ngen_out.and(r)
-    });
-    rt.host.replace_core_state(outer_core);
-    let t_simp = if prof { crate::instr::count() } else { 0 };
     let orig_steps = simp_state.num_steps().to_machine().unwrap_or(u32::MAX);
-    let rec = if matches!(&r, Ok(Ok(_))) {
-        let st = &m.ctx.stats;
-        if st.used.is_empty() && st.diag.used.is_empty() && st.diag.tried.is_empty() && st.diag.congr.is_empty() && st.diag.bad_keys.is_empty() {
-            Some(RecordedKind::StepsOnly(m.ctx.steps))
-        } else {
-            Some(RecordedKind::Full(recorded(rt, &m)))
+    enum SimpRunOut {
+        Fallback(String),
+        Ran {
+            r: R<crate::meta::R<SRes>>,
+            rec: Option<RecordedKind>,
+            caches: Option<crate::elab::simp::SimpCaches>,
+            run: usize,
+            t: u64,
+            t_simp: u64,
+        },
+    }
+    let run_out = super::overlay::with_core(rt, refs.csref, |rt| {
+        let t0 = if prof { crate::instr::count() } else { 0 };
+        let mapped = map(rt, args, cfg);
+        if prof { rt.host.simp_counts.mapping += crate::instr::count() - t0; }
+        let mut m = match mapped {
+            Ok(m) => m,
+            Err(why) => return Ok(SimpRunOut::Fallback(why)),
+        };
+        let run = senv.id();
+        state::run_entered(rt, run);
+        let t = if prof { crate::instr::count() } else { 0 };
+        m.ctx.steps = orig_steps;
+        // The caches a `Simp.State` carries from one `mainCore` to the next: those of the state this run is handed, when
+        // it is the one the last run returned.
+        if rt.host.simp_state_caches.as_ref().is_some_and(|(s, _)| s.borrow().addr() == args.s.borrow().addr()) {
+            let (_, caches) = rt.host.simp_state_caches.take().expect("the state's caches");
+            m.ctx.set_caches(caches);
         }
-    } else { None };
-    let caches = rec.is_some().then(|| m.ctx.take_caches());
-    drop(m);
+        // What the native simp adds for Lean code (`mkAuxLemma`, realizations) uses the caller's environment and generator.
+        let outer_core = rt.host.replace_core_state(Some(refs.csref.to_owned()));
+        let ngen_in = boundary::decl_ngen_from_core(&mut rt.host, refs.csref);
+        // In the caller's options (`diagnostics` decides what the run counts).
+        let r = ngen_in.and_then(|()| {
+            let r = lean_rt::calls::core_options(rt, refs.cctx)
+                .and_then(|opts| super::options::with_native(rt, opts, |rt| native_simp(rt, &mut m, &senv, args.e.borrow())));
+            let ngen_out = boundary::decl_ngen_to_core(rt, refs.csref);
+            ngen_out.and(r)
+        });
+        rt.host.replace_core_state(outer_core);
+        let t_simp = if prof { crate::instr::count() } else { 0 };
+        let rec = if matches!(&r, Ok(Ok(_))) {
+            let st = &m.ctx.stats;
+            if st.used.is_empty() && st.diag.used.is_empty() && st.diag.tried.is_empty() && st.diag.congr.is_empty() && st.diag.bad_keys.is_empty() {
+                Some(RecordedKind::StepsOnly(m.ctx.steps))
+            } else {
+                Some(RecordedKind::Full(recorded(rt, &m)))
+            }
+        } else { None };
+        let caches = rec.is_some().then(|| m.ctx.take_caches());
+        drop(m);
+        Ok(SimpRunOut::Ran { r, rec, caches, run, t, t_simp })
+    });
     // Lean's metavariable context from the run's last callback's (else the entry one) and what the engine added
     // since: stock's callbacks run in the caller's `MetaM`.
     drop(senv);
-    let v0 = state::run_left(rt, run);
+    let (r, rec, caches, v0, t, t_simp) = match run_out {
+        Ok(SimpRunOut::Fallback(why)) => {
+            boundary::exit_config(rt, old)?;
+            return main_ir(rt, args, why);
+        }
+        Ok(SimpRunOut::Ran { r, rec, caches, run, t, t_simp }) => (r, rec, caches, state::run_left(rt, run), t, t_simp),
+        Err(err) => return boundary::abort(rt, old, err),
+    };
     let r = match r {
         Ok(r) => r,
         Err(err) => {
@@ -1745,20 +1762,41 @@ fn callback_names<C: Core>(rt: &mut Rt<H<C>>, ns: &[Name]) -> Obj<Array<lean::Na
     Obj::array_of(ns.into_iter())
 }
 
+fn sort_callback_names(names: &mut [Obj<lean::Name>]) {
+    names.sort_by(|a, b| lean_rt::name::quick_cmp(a.borrow(), b.borrow()));
+}
+
+fn sort_callback_erased<T>(entries: &mut [(u8, Option<Obj<lean::Name>>, u32, bool, T)]) {
+    entries.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| match (&a.1, &b.1) {
+                (Some(x), Some(y)) => lean_rt::name::quick_cmp(x.borrow(), y.borrow()),
+                _ => std::cmp::Ordering::Equal,
+            })
+            .then_with(|| a.2.cmp(&b.2))
+            .then_with(|| a.3.cmp(&b.3))
+    });
+}
+
 /// Encode the run's theorem overlay, putting each proof's metavariables in the callback's frame.
 fn callback_thms_inputs<C: Core>(rt: &mut Rt<H<C>>, ctx: &SimpCtx, roots: &mut Vec<Expr>) -> R<[Obj; 5]> {
     use crate::elab::simp_stats::{Origin, OriginId};
     let thms = callback_theorems(rt, ctx, 0, roots)?;
-    let mut unfold: Vec<Obj> = ctx.unfold.iter().map(|&n| super::syntax::lean_name_owned(&mut rt.host, n).erase()).collect();
-    unfold.extend(ctx.unfold_fvars.iter().map(|&x| super::handles::fvar_name(&mut rt.host, x).erase()));
-    let erased: Vec<_> = ctx.erased.iter().map(|&id| {
-        let origin = match id {
-            OriginId::Decl(name, inv) => Origin::Decl { name, post: true, inv },
-            OriginId::Fvar(x) => Origin::Fvar(x),
-            OriginId::Key(n) => Origin::Other(n),
-        };
-        lean_origin(rt, &[], &origin)
+    let mut unfold_names: Vec<Obj<lean::Name>> = ctx.unfold.iter()
+        .map(|&n| super::syntax::lean_name_owned(&mut rt.host, n))
+        .collect();
+    sort_callback_names(&mut unfold_names);
+    let mut unfold_fvars: Vec<u32> = ctx.unfold_fvars.iter().copied().collect();
+    unfold_fvars.sort_unstable();
+    let mut unfold: Vec<Obj> = unfold_names.into_iter().map(Obj::erase).collect();
+    unfold.extend(unfold_fvars.into_iter().map(|x| super::handles::fvar_name(&mut rt.host, x).erase()));
+    let mut erased_entries: Vec<_> = ctx.erased.iter().map(|&id| match id {
+        OriginId::Decl(name, inv) => (0u8, Some(super::syntax::lean_name_owned(&mut rt.host, name)), 0u32, inv, Origin::Decl { name, post: true, inv }),
+        OriginId::Fvar(x) => (1u8, None, x, false, Origin::Fvar(x)),
+        OriginId::Key(n) => (2u8, Some(super::syntax::lean_name_owned(&mut rt.host, n)), 0u32, false, Origin::Other(n)),
     }).collect();
+    sort_callback_erased(&mut erased_entries);
+    let erased: Vec<_> = erased_entries.into_iter().map(|(_, _, _, _, origin)| lean_origin(rt, &[], &origin)).collect();
     let has_base = ctx.base.is_some_and(|base| ctx.sets.first() == Some(&base));
     Ok([callback_names(rt, &ctx.sets).erase(), Obj::scalar(has_base as usize), Obj::<Array<lean::MetaSimpTheorem>>::array_of(thms.into_iter()).erase(),
         Obj::<Array<Any>>::array_of(unfold.into_iter()).erase(), Obj::<Array<lean::SimpOrigin>>::array_of(erased.into_iter()).erase()])
@@ -2192,20 +2230,22 @@ fn continue_run<'a, C: Core, T>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>, m: bo
         }
     };
     let outer_core = rt.host.replace_core_state(Some(m.csref.to_owned()));
-    let r = match boundary::decl_ngen_from_core(&mut rt.host, m.csref) {
-        Ok(()) => {
-            let r = match to_expr(&mut rt.host, e.erase()) {
-                Ok(e) => f(rt.elab(), &mut ctx, e),
-                Err(t) => Err(crate::meta::Ex::error(format!("meta layer: {}", t.0))),
-            };
-            if let Err(t) = boundary::decl_ngen_to_core(rt, m.csref) {
-                Err(crate::meta::Ex::error(format!("meta layer: {}", t.0)))
-            } else {
-                r
+    let r = super::overlay::with_core(rt, m.csref, |rt| {
+        Ok(match boundary::decl_ngen_from_core(&mut rt.host, m.csref) {
+            Ok(()) => {
+                let r = match to_expr(&mut rt.host, e.erase()) {
+                    Ok(e) => f(rt.elab(), &mut ctx, e),
+                    Err(t) => Err(crate::meta::Ex::error(format!("meta layer: {}", t.0))),
+                };
+                if let Err(t) = boundary::decl_ngen_to_core(rt, m.csref) {
+                    Err(crate::meta::Ex::error(format!("meta layer: {}", t.0)))
+                } else {
+                    r
+                }
             }
-        }
-        Err(t) => Err(crate::meta::Ex::error(format!("meta layer: {}", t.0))),
-    };
+            Err(t) => Err(crate::meta::Ex::error(format!("meta layer: {}", t.0))),
+        })
+    }).unwrap_or_else(|t| Err(crate::meta::Ex::error(format!("meta layer: {}", t.0))));
     rt.host.replace_core_state(outer_core);
     rt.host.simp_runs[active].ctx = ctx;
     let m = match callers {
@@ -3022,4 +3062,32 @@ mod tests {
         }).unwrap().join().unwrap();
     }
 
+    #[test]
+    fn callback_overlay_order_is_independent_of_input_order() {
+        let mk = |parts: &[&str]| parts.iter().fold(Obj::<lean::Name>::anonymous_impl(), |p, s| lean_rt::name::mk_str(p, s));
+        let mut a = vec![mk(&["Auto", "List", "ofFun"]), mk(&["Nat", "add"]), mk(&["Bool", "and"])];
+        let mut b = vec![mk(&["Bool", "and"]), mk(&["Auto", "List", "ofFun"]), mk(&["Nat", "add"])];
+        sort_callback_names(&mut a);
+        sort_callback_names(&mut b);
+        assert_eq!(a.iter().map(|n| n.borrow().to_string()).collect::<Vec<_>>(),
+            b.iter().map(|n| n.borrow().to_string()).collect::<Vec<_>>());
+
+        let mut ea = vec![
+            (2u8, Some(mk(&["Key", "b"])), 0u32, false, 1),
+            (1u8, None, 9u32, false, 2),
+            (0u8, Some(mk(&["A", "x"])), 0u32, true, 3),
+            (0u8, Some(mk(&["A", "x"])), 0u32, false, 4),
+            (1u8, None, 2u32, false, 5),
+        ];
+        let mut eb = vec![
+            (1u8, None, 2u32, false, 5),
+            (0u8, Some(mk(&["A", "x"])), 0u32, false, 4),
+            (2u8, Some(mk(&["Key", "b"])), 0u32, false, 1),
+            (0u8, Some(mk(&["A", "x"])), 0u32, true, 3),
+            (1u8, None, 9u32, false, 2),
+        ];
+        sort_callback_erased(&mut ea);
+        sort_callback_erased(&mut eb);
+        assert_eq!(ea.iter().map(|e| e.4).collect::<Vec<_>>(), eb.iter().map(|e| e.4).collect::<Vec<_>>());
+    }
 }
