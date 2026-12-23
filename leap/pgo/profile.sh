@@ -5,7 +5,7 @@ pgo_kernel() {
   mkdir -p target
   [[ ! -e target/kernel || -L target/kernel ]] || { echo "unexpected kernel source at target/kernel" >&2; return 1; }
   # Absolute, as target itself may be a link to a directory elsewhere.
-  ln -sfnT "$(realpath ../kernel)" target/kernel
+  ln -sfnT "$(realpath ../kernel)" target/kernel || return 1
   cargo_args+=(--config 'paths=["target/kernel"]')
 }
 
