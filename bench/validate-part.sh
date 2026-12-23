@@ -218,12 +218,21 @@ case $part in
       mkdir "$tmp"
       # The part's process tree ends with it: a test that hung, or a child a test forked and left behind, would outlive
       # its runner, keep the VM busy (vm-busy.sh) and hold its memory. Every process running one of the suite's binaries
-      # (target/fixtures) goes when the part ends or is stopped.
+      # (target/fixtures, by its real path, as /proc has it: a tree's target is a link on a validation VM) goes when the
+      # part ends or is stopped; up to five sweeps, as one that runs starts others. Never fails: $tmp goes after it.
       fixture_leftovers() {
-        local e
-        for e in /proc/[0-9]*/exe; do
-          case $(readlink "$e" 2> /dev/null) in "$tree/leap/target/fixtures/"*) e=${e#/proc/}; kill -9 "${e%/exe}" 2> /dev/null ;; esac
+        local e binaries found
+        binaries=$(readlink -f "$tree/leap/target/fixtures") && [ -n "$binaries" ] ||
+          { echo "validate-part.sh: $tree/leap/target/fixtures does not resolve; its processes stay" >&2; return 0; }
+        for _ in 1 2 3 4 5; do
+          found=
+          for e in /proc/[0-9]*/exe; do
+            case $(readlink "$e" 2> /dev/null) in "$binaries/"*) e=${e#/proc/}; if kill -9 "${e%/exe}" 2> /dev/null; then found=1; fi ;; esac
+          done
+          [ -n "$found" ] || return 0
+          sleep 0.2
         done
+        echo "validate-part.sh: processes of $binaries are left after five sweeps" >&2
       }
       trap 'fixture_leftovers; rm -rf "$tmp"' EXIT
       trap 'exit 143' TERM INT HUP
