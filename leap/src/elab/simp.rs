@@ -6320,3 +6320,41 @@ mod rewrite_tests {
         assert!(r.is_some_and(|r| el.m.st_ref().expr_eqv(r.expr, term)));
     }
 }
+
+#[cfg(test)]
+mod order_unit_tests {
+    use super::*;
+    use crate::{env::{Const, Env, Kind, Store}, meta::Meta, units::{Path, by_path}};
+
+    /// G4 of ideas/heartbeats.md for the term order: comparing two terms that differ only at the bottom of a spine
+    /// of `n` applications takes at least a step at each level (Lean's `lpo` takes many more on such spines).
+    #[test]
+    fn term_order_units_grow_with_the_levels_compared() {
+        for n in [3u32, 6] {
+            let mut st = Store::empty();
+            let (nat, f) = (st.names.of("Nat"), st.names.of("f"));
+            let one = st.lv.one();
+            let ty = st.sort(one);
+            let nat_e = st.cnst(nat, &[]);
+            let nat_nat = st.pi(Name::ANON, BI::Default, nat_e, nat_e);
+            let f_ty = st.pi(Name::ANON, BI::Default, nat_e, nat_nat);
+            let decls = vec![
+                Const { name: nat, lparams: vec![], ty, kind: Kind::Axiom, unsafe_: false },
+                Const { name: f, lparams: vec![], ty: f_ty, kind: Kind::Axiom, unsafe_: false },
+            ];
+            let mut el = Elab::new(Meta::new(st, Env::new(decls), Default::default()));
+            el.m.opts.max_heartbeats = 0;
+            let f = el.m.st.cnst(f, &[]);
+            let c = el.m.st.nat_lit(7);
+            let spine = |el: &mut Elab<Meta>, leaf: u64| {
+                let x = el.m.st.nat_lit(leaf);
+                (0..n).fold(x, |e, _| el.m.st.apps(f, &[c, e]))
+            };
+            let (a, b) = (spine(&mut el, 1), spine(&mut el, 2));
+            let before = by_path()[Path::Order as usize];
+            el.ac_lt(a, b).unwrap();
+            let spent = by_path()[Path::Order as usize] - before;
+            assert!(spent >= n as u64, "{n}: {spent}");
+        }
+    }
+}

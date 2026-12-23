@@ -6298,22 +6298,35 @@ fn lean_module_idx<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> R<Option<usize>> {
 
 fn module_idx_of<C: Core>(rt: &mut Rt<H<C>>, module: Name, n: Ref<'_>, c: Name) -> R<Option<usize>> {
     imported(rt, module)?;
+    // A constant: the position of the first of the module's imports, in its import order, that holds it
+    // (`finalizeImport`'s `const2ModIdx.insertIfNew` over the imports' constants), which for a constant several
+    // imports realized independently need not be the module that declared it first in the build.
     let positions = &rt.host.exts.headers[&module.0].by_native_module;
     if let Some(res) = rt.host.elab_ref().m.module_holder_pos(c, module, positions) {
         return Ok(res);
     }
+    // A name no import whose data the module loads has: the module whose IR declares it (`extraConstNames`), an
+    // auxiliary declaration of the compiler, or a declaration of an import loaded for its IR only, whose IR data names
+    // every declaration it compiled.
     match extra_owner(rt, n) {
         Some(i) => Ok(rt.host.exts.headers[&module.0].image_pos.get(&i).copied()),
         None => Ok(build_ir_owner(rt, module, n, c)),
     }
 }
 
+/// Where module `module`'s imports define function `f`, which compiled code of the module may call: the import whose
+/// compiled code it is, as `getModuleIdxFor?` answers ([`module_idx_of`]: the holder of a declaration, the module
+/// whose IR declares a function a compiler made); none when no import has `f`.
 pub(crate) fn ir_definer<C: Core>(rt: &mut Rt<H<C>>, module: Name, f: Name) -> R<Option<Name>> {
     let n = super::syntax::lean_name_owned(&mut rt.host, f);
     let Some(p) = module_idx_of(rt, module, n.borrow().erase(), f)? else { return Ok(None) };
     Ok(rt.host.exts.headers[&module.0].by_native_module.iter().find_map(|(&m, &k)| (k == p).then_some(m)))
 }
 
+/// The interface of leap's compiled code of function `f` of module `definer`, from that module's own IR (its `.ir`'s
+/// counterpart, every declaration with its body), not an importer's view of it, which of a `module` imported at the
+/// exported level holds bodiless externs: LeapMeta's `irSig`, and with `via` its `irVia`; none when it has no IR of `f`.
+/// A module of this build's has its IR among the build's; one of the dependency set, in its image.
 pub(crate) fn ir_head<C: Core>(rt: &mut Rt<H<C>>, definer: Name, f: Name, via: bool) -> R<Option<(String, Option<String>)>> {
     let name = super::syntax::lean_name_owned(&mut rt.host, f);
     if let Some(d) = build_ir_decl(rt, name.borrow().erase()) {
@@ -6330,6 +6343,8 @@ pub(crate) fn ir_head<C: Core>(rt: &mut Rt<H<C>>, definer: Name, f: Name, via: b
     Ok(head.map(|(sig, v)| (sig, if via { v } else { None })))
 }
 
+/// Whether `n` (a Lean name, borrowed) is a constant of one of the build's modules: one the elaborator has that no
+/// image declares.
 pub fn is_build_constant<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_, lean::Name>) -> bool {
     let c = native_name_ref(&mut rt.host, n);
     match rt.elab().m.module_of(c) {
@@ -6341,6 +6356,8 @@ pub fn is_build_constant<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_, lean::Name>) -> 
     }
 }
 
+/// Whether a native `Name` has a string component that makes dotted-string flattening ambiguous
+/// (empty, containing `.`, or all ASCII digits).
 fn has_ambiguous_dotted_component(names: &crate::name::Names, mut n: Name) -> bool {
     while !n.is_anon() {
         if let crate::name::Part::Str(sym) = names.part(n) {
@@ -6354,6 +6371,8 @@ fn has_ambiguous_dotted_component(names: &crate::name::Names, mut n: Name) -> bo
     false
 }
 
+/// The position among module `module`'s imports of the first build module whose IR declares `n` (a Lean name,
+/// borrowed).
 fn build_ir_owner<C: Core>(rt: &mut Rt<H<C>>, module: Name, n: Ref<'_>, c: Name) -> Option<usize> {
     if rt.host.exts.artifacts.ir_owners.is_empty() && !rt.host.exts.has_unresolved_ir_unknown() {
         return None;
@@ -6372,6 +6391,8 @@ fn build_ir_owner<C: Core>(rt: &mut Rt<H<C>>, module: Name, n: Ref<'_>, c: Name)
     }
     candidates.sort_unstable_by_key(|&(_, idx)| idx);
     for (id, idx) in candidates {
+        // Mapped IR always gets an exact name check. Only an unmapped owner
+        // needs to know whether the dotted spelling alone is ambiguous.
         if rt.host.exts.artifacts.module_ir_entries.get(&id).is_none() {
             if !has_ambiguous_dotted_component(&rt.elab().m.st_ref().names, c) {
                 return Some(idx);
@@ -6388,6 +6409,10 @@ fn build_ir_owner<C: Core>(rt: &mut Rt<H<C>>, module: Name, n: Ref<'_>, c: Name)
     None
 }
 
+/// Build the import caches that depend only on the images: by name, the image entry table of each
+/// extension the images hold entries of. The build's zygote builds them before it forks, so that
+/// every worker inherits them through copy-on-write instead of each worker scanning the images'
+/// extensions again.
 pub fn build_image_caches<C: Core>(rt: &mut Rt<H<C>>) -> R<()> {
     let names = rt.host.im.extension_names().map_err(|e| Trap(e.to_string()))?;
     for name in names {
@@ -6426,8 +6451,6 @@ pub fn build_image_caches<C: Core>(rt: &mut Rt<H<C>>) -> R<()> {
     Ok(())
 }
 
-/// A declaration as held by the first importing part. When parts disagree on its form,
-/// Lean's `resolveImportedEntry` chooses the value, keeping the first module index.
 fn ensure_is_artifact_module<C: Core>(rt: &mut Rt<H<C>>) {
     let n = rt.host.im.modules().len();
     if rt.host.exts.is_artifact_module.len() == n {
