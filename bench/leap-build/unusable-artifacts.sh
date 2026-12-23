@@ -156,7 +156,7 @@ def leave_before_set(edit):
             time.sleep(0.01)
         gone.unlink()
     out = p.communicate(timeout=120)[0]
-    assert p.returncode == 0 and given_up(out) == 1, f"exit {p.returncode}\n{out}"
+    assert p.returncode == 0 and "Built Proj.M2" in out, f"exit {p.returncode}\n{out}"
     assert gone.read_bytes() == good and (proj / f".lake/leap/set/artifacts/{gone.name}").read_bytes() == good, out
 
 for edit in (0, 1): leave_before_set(edit)
@@ -211,12 +211,12 @@ if shm.is_dir() and os.access(shm, os.W_OK) and shm.stat().st_dev != work.stat()
         print(f"unusable-artifacts: no permission, on another filesystem: {given_up(out)} given up")
         # First read as a set takes it: a set made afresh, and one brought up to date with what a build of the same project
         # elsewhere put in the cache.
+        kept = proj / f".lake/leap/set/artifacts/{artifacts['M2']}.oleap"
+        good = kept.read_bytes()
         shutil.rmtree(proj / ".lake/leap/set")
-        m2 = home / f".cache/leap/artifacts/{artifacts['M2']}.oleap"
-        good = m2.read_bytes()
-        unreadable(m2)
+        unreadable(home / f".cache/leap/artifacts/{kept.name}")
         out = leap("build", "--no-cache", "--offline", home=home)
-        assert given_up(out) == 1 and (proj / f".lake/leap/set/artifacts/{m2.name}").read_bytes() == good, out
+        assert given_up(out) == 1 and kept.read_bytes() == good, out
         other = work / "other"
         shutil.copytree(proj, other, symlinks=True)
         with (proj / "Proj/M3.lean").open("a") as f: f.write("public theorem also (n : Nat) : n + 0 = n := t3 n\n")
