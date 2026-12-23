@@ -1068,3 +1068,10 @@ fn exporting_unknown_constant_preserves_exporting_reader() {
 fn instance_answers_end_with_the_unification_hint_they_used() {
     check_project(&[("CompPoly", include_str!("../fixtures/local_unification_hint.lean"))]);
 }
+
+/// Two scoped registrations of one instance, before and after its type's constant became reducible, have different
+/// keys, and an answer found with one is no answer for the other.
+#[test]
+fn instance_answers_tell_registrations_with_other_keys_apart() {
+    check_project(&[("CompPoly", include_str!("../fixtures/scoped_instance_keys.lean"))]);
+}
