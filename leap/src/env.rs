@@ -1700,7 +1700,10 @@ impl Env {
 
     /// Enable per-lane side caches for lazy decoding after `fork()` so lanes do not CoW inherited zygote slot arrays.
     pub fn layer_for_lane(&mut self) {
-        self.lane_memos = Default::default();
+        // The child needs an empty memo table. Freeing the inherited buckets would write
+        // allocator links into the parent's pages, copying them into every forked lane.
+        // Leave those allocations shared until the child exits.
+        std::mem::forget(std::mem::take(&mut self.lane_memos));
         self.private_decodes();
     }
 
@@ -2032,6 +2035,11 @@ impl Env {
     /// How many constants the snapshot has (the dependencies', the kernel's base).
     pub fn imported_len(&self) -> usize {
         self.tables.imported.len()
+    }
+    /// Whether any constant name has more than one copy in this environment.
+    #[inline]
+    pub fn has_repeated(&self) -> bool {
+        !self.tables.repeated.is_empty()
     }
     /// Whether more than one constant has name `n`.
     pub fn is_repeated(&self, n: Name) -> bool {
@@ -3877,7 +3885,10 @@ mod structural_source_tests {
         // In a forked lane (`layer_for_lane`), lazy decodes go to the per-lane side cache without writing
         // into the inherited `AtomicPtr`/`OnceLock` slot arrays.
         let (st3, mut env3, _) = load_in(&snap_dir, Some(&store_dir));
+        assert_eq!(env3.decode_mapped_const(0, 0, &st3).name, a_name);
+        assert!(env3.lane_memos.borrow().contains_key(&0));
         env3.layer_for_lane();
+        assert!(env3.lane_memos.borrow().is_empty());
         assert!(env3.lane_constant_misses(1).is_empty());
         let c_a = env3.get(&st3, a_name).unwrap();
         assert!(env3.lane_constant_misses(0).is_empty());

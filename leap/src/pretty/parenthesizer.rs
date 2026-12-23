@@ -184,7 +184,7 @@ impl<'a, 'b> Parenthesizer<'a, 'b> {
 
     /// The parenthesizer of parser `p`.
     fn run(&mut self, p: Pid) -> R<()> {
-        if let Some(d) = self.g().decl_node_get(p) {
+        if let Some((d, _, _)) = self.g().decl_node_get(p) {
             match self.names().display(d).as_str() {
                 // `declBody.parenthesizer`.
                 "Lean.Parser.Command.declBody" => {

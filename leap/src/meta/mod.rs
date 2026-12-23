@@ -37,10 +37,13 @@ pub(crate) mod termcache;
 mod visible;
 pub mod layers;
 pub(crate) use visible::alpha_eq;
+pub use visible::ParserVisibilitySaved;
 #[cfg(test)]
 mod assignment_tests;
 #[cfg(test)]
 mod unit_tests;
+#[cfg(test)]
+mod stale_answers;
 
 use crate::env::{Env, Store};
 use crate::expr::{Expr, BI, E};
@@ -616,7 +619,7 @@ pub struct ZetaTrackSaved {
     entry_trail: usize,
     entry_undo: u64,
     caches: Box<inst::Caches>,
-    transient: FxHashMap<defeq::DefEqKey, bool>,
+    transient: FxHashMap<defeq::DefEqKey, defeq::Verdict>,
     memo: WhnfMemo,
     infer_memo: InferMemo,
     synth: synth::Answers,
@@ -643,7 +646,7 @@ pub struct ZetaSaved {
     /// The enclosing frame's caches when not stashed in `config_stash`.
     held: Option<(Box<inst::Caches>, WhnfMemo)>,
     /// The transient defeq cache, set aside while a nonempty `zetaDeltaSet` runs on fresh caches.
-    transient: Option<FxHashMap<defeq::DefEqKey, bool>>,
+    transient: Option<FxHashMap<defeq::DefEqKey, defeq::Verdict>>,
 }
 
 /// The caches of the other `eta_struct` setting, which `exit_eta_struct` brings back.
@@ -1644,7 +1647,7 @@ pub struct TaskRegisters {
 /// The caches valid under a task's settings that depend on them.
 pub struct TaskCaches {
     caches: Box<inst::Caches>,
-    transient: FxHashMap<defeq::DefEqKey, bool>,
+    transient: FxHashMap<defeq::DefEqKey, defeq::Verdict>,
     whnf_memo: WhnfMemo,
     infer_memo: InferMemo,
 }
@@ -1944,7 +1947,7 @@ pub struct Meta {
     pub(crate) overlay_red_changes: smallvec::SmallVec<[(Name, crate::info::Red); 4]>,
     pub(crate) overlay_red_hash: u64,
     /// `attribute [local instance]` constants, and erased instances.
-    pub local_insts: Vec<(Name, crate::record::InstancePriority)>,
+    pub local_insts: Vec<std::sync::Arc<crate::info::LocalInstance>>,
     pub local: localinst::LocalInsts,
     pub erased_insts: Vec<Name>,
     pub fresh: u64,
@@ -2043,6 +2046,9 @@ pub struct Meta {
     pub(crate) kernel_preinstalled: rustc_hash::FxHashSet<u32>,
     /// Workspace module indices preinstalled from a cached workspace-prefix kernel image.
     pub(crate) ws_kernel_preinstalled: rustc_hash::FxHashSet<u32>,
+    /// Whether a record made while each open overlay is the innermost changed what instance answers outside it depend on,
+    /// besides the instances, which each answer names (`XEntry::class_sigs`).
+    pub(crate) overlay_touched: Vec<bool>,
     /// The records `add_entry` added since each open overlay (`Core::enter_entries`) began, innermost last, each with
     /// its layer: what the native run itself added, which stays when the overlay's entries go.
     pub overlay_entries: Vec<Vec<(crate::record::RecordLayer, crate::record::Record)>>,
@@ -2062,7 +2068,7 @@ pub struct Meta {
     pub visible_constants: Option<crate::modules::ModuleSet>,
     /// The constant index right after the current module's imports (`enter_module`): its revision and length; before
     /// a module, every constant is an import.
-    import_revision: Option<(usize, usize)>,
+    pub(crate) import_revision: Option<(usize, usize)>,
     /// The modules the current module's environment has, all when none (`Modules::loaded`).
     pub loaded: Option<crate::modules::ModuleSet>,
     /// Effective `import all` modules, in environment order, excluding the current module.
@@ -2342,6 +2348,7 @@ impl Meta {
             kernel_preinstalled: Default::default(),
             ws_kernel_preinstalled: Default::default(),
             overlay_entries: Vec::new(),
+            overlay_touched: Vec::new(),
             simp_only_overlay: None,
             record_layer: crate::record::MODULE_LAYER,
             layer_used: false,

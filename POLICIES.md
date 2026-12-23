@@ -8,6 +8,8 @@ A release tag is `<lean version>-<major>.<minor>`: the Lean version leap builds,
 
 When a new release goes out, it will support at least one (the current latest) Lean version, plus optionally some older Lean versions that we still support with ongoing improvements. All the Lean versions that take part in such a leap release get the same leap version.
 
+A leap version is released for all maintained Lean versions together: `main`'s and those on the list of old-version branches below. It carries the same fixes and improvements on each of them, except for changes that only concern one Lean version.
+
 ## Branches
 
 `main` builds the newest released Lean version. When `main` moves to a new Lean version, the previous one continues on a `lean-X.Y` branch. The next Lean version is being prepared on the `next` branch before its release; it tracks upstream Lean developments and adapts to them quickly.
@@ -15,6 +17,10 @@ When a new release goes out, it will support at least one (the current latest) L
 We maintain an [explicit list of old-version branches](release/old-branches.txt) that still receive `main`'s general improvements by merging them in. Typically that list will have length 0, 1 or 2.
 
 Improvements and speed/memory optimizations target `main`, and `next` keeps merging them. Regular large-scale speed, memory and coverage regression tests monitor both `main` and `next`. For older version branches, we run only coverage regression tests, and only when such a branch changes.
+
+Changes flow in one direction. A change that isn't specific to one Lean version lands once, on `main`, and `main` is merged into `next` and into every maintained old-version branch after each landing. A change that only concerns one Lean version lands on that version's branch. Old-version branches are never merged into `main`.
+
+When `main` moves to a new Lean version, the old-version branch starts from `main`'s last commit before the move. It then merges the move itself with `git merge -s ours`, which records it as merged but keeps the old version's files, so that later merges of `main` bring only what came after. That skips everything in the move, so `next` may be ahead of `main` only by what its Lean version needs; this is checked before each move.
 
 The only changes that specifically target old-version branches are when they need critical correctness fixes. That means, even as an old-version branch merges `main`, we don't validate that the speed improvements that helped main also help that old-version branch.
 

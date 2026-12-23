@@ -184,6 +184,15 @@ impl Info {
             }
         });
     }
+    /// Erase `(set, origin, inv)` entries for a temporary caller-environment overlay (restored by
+    /// `restore_simp_state`, without pushing onto `saved_simp`).
+    pub(crate) fn erase_simp_overlay(&mut self, entries: &[(Name, Name, bool)], module: u32) {
+        let simp_sets = self.simp_sets.clone();
+        for &(set, origin, inv) in entries {
+            let flat = simp_sets.get(&set);
+            self.update_simp_set(set, None, (origin, inv), |s, o| s.erase(flat, o, module));
+        }
+    }
     /// Lean's scoped extension applies a permanent entry to every state on the stack. A local
     /// entry reaches the states down to its delimiting scope. Save a set only when a local entry
     /// first changes it at that depth; imported flat sets remain mapped throughout.
@@ -303,8 +312,11 @@ impl Info {
     pub(crate) fn instance_record_count(&self) -> usize {
         self.instance_records
     }
-    pub(crate) fn default_instance_record_count(&self) -> usize {
-        self.default_instance_records
+    pub(crate) fn instance_version(&self) -> u64 {
+        self.instance_version
+    }
+    pub(crate) fn class_version(&self) -> u64 {
+        self.class_version
     }
 
     /// The discrimination tree keys of the `i`-th instance (stored for scoped and live-module registrations).
@@ -410,15 +422,18 @@ impl Info {
                 }
                 self.instances.push(e);
                 self.instance_records += 1;
+                self.instance_version = red_version();
                 if store_keys {
                     self.inst_keys.insert(idx, keys.into_boxed_slice());
                 }
             }
             Record::DefaultInstance { name, class, priority } => {
                 self.default_instance_records += 1;
+                self.class_version = red_version();
                 self.added.push((module, Added::DefaultInstance { class: *class, inst: *name, prio: *priority }));
             }
             Record::Class { name, out_params, out_level_params } => {
+                self.class_version = red_version();
                 self.classes.insert(*name, ClassInfo { out_params: out_params.clone(), out_level_params: out_level_params.clone() });
             }
             Record::Structure { name, field_names, fields, parents, resolution_order } => {
@@ -1223,6 +1238,8 @@ impl Clone for Info {
             instances: self.instances.clone(),
             instance_records: self.instance_records,
             default_instance_records: self.default_instance_records,
+            instance_version: self.instance_version,
+            class_version: self.class_version,
             inst_keys: self.inst_keys.clone(),
             added: self.added.clone(),
             namespace_flat: self.namespace_flat.clone(),
