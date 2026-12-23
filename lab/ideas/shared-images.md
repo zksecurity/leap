@@ -22,83 +22,87 @@ The second can be left out. Loading modules one by one costs the elaborator litt
 
 ## Proposal: a few images, each for many files
 
-Give every file a height: 0 if it imports nothing from the project, otherwise one more than its highest import. An image holds all modules below some height. It serves every file at that height or above, because it contains neither the file nor anything that imports it. The build replays only those imports of the file that the image lacks.
+Give every file a height: 0 if it imports nothing from the project, otherwise one more than its highest import. An image holds the modules below some height, over the image of the dependencies. It serves every file at that height or above, because it contains neither the file nor anything that imports it. The build replays only those imports of the file that the image lacks. Modules that no other module of the project imports are left out of every image: no edit needs them, and an edit of one then makes no image outdated. There are few of them, because the root file imports nearly everything: 7 in Strata, 2 in Clean, 1 in CompStark.
 
-Few images are enough. This is counted from the import graphs, for an edit in each file of the project, with the cuts placed where they leave least to replay:
+There are at most two images per project, and none where they don't pay. They are nested, so one pass over the project makes both. This is one mechanism with the speed worker's halfway image.
 
-| Sections to replay, mean / 90% of files / most | no image | 1 image | 2 images | 3 images | 5 images |
-|---|---:|---:|---:|---:|---:|
-| Strata, 946 files | 128 / 265 / 862 | 36 / 101 / 417 | 18 / 43 / 275 | 11 / 25 / 169 | 5 / 10 / 93 |
-| Clean, 275 files | 34 / 61 / 178 | 10 / 24 / 111 | 6 / 12 / 103 | 3 / 8 / 35 | 2 / 6 / 15 |
-| CompStark, 207 files | 39 / 87 / 206 | 14 / 34 / 95 | 7 / 16 / 59 | 5 / 12 / 50 | 3 / 6 / 21 |
+Counted from the import graphs, for an edit in each file, with the cuts placed where they leave least to replay :
 
-With three images, 90% of the files in Strata have at most 25 sections left, about 70 ms. The cuts are computed from each project's own graph.
+| Sections to replay, mean / 90% of files / most | no image | 1 image | 2 images | 3 images |
+|---|---:|---:|---:|---:|
+| Strata, 946 files | 128 / 265 / 862 | 36 / 101 / 417 | 18 / 43 / 275 | 11 / 25 / 169 |
+| Clean, 275 files | 34 / 61 / 178 | 10 / 24 / 111 | 6 / 12 / 103 | 3 / 8 / 35 |
+| CompStark, 207 files | 39 / 87 / 206 | 14 / 34 / 95 | 7 / 16 / 59 | 5 / 12 / 50 |
 
-**Using them.** A build takes the image that leaves least to replay, starts the elaborator from the dependencies alone and loads the other modules one by one. No base is packed for an edit. Whether repeated edits still want one is measured (check 1 below).
+A third image would save another 19 ms on average in Strata and 48 ms for 90% of the files, at 2.7 ms per section. It is worth its bytes only if the slowest files turn out to matter. The final cuts are chosen by measured replay time saved, less the time to load the image.
 
-**Making them.** A helper process starts from the dependencies' image, replays the project's sections in order of height and writes an image at each cut. The images are nested, so one pass makes all of them. In a long build it runs alongside, as modules finish. After a short build it runs at low priority once the command has ended, and stops when another build starts.
+**Using them.** A build takes the image that leaves least to replay, under today's rules: every module in it that the build selects has the artifact the build uses, and it holds none of the modules to check. The elaborator starts from the dependencies alone and loads the other modules one by one. No base is packed for an edit.
 
-**When they go out of date.** An edit that importers can see changes the edited file's artifact and those of the files above it. Today an image with an outdated module is refused. With step 1 that is stricter than needed: the kernel refuses a module name twice, but it only gets modules that the build has to check, or that those import. An image can therefore hold outdated modules that no such module needs. Edits that importers cannot see, such as a changed proof, make nothing outdated (#592).
+**Making them.** Long builds make them: cold builds, builds after a pull, builds that rebuild many files. The image is written from modules the kernel has already taken, alongside the elaboration, without holding back a lane that is ready. The write is finished or cancelled before the command ends. No process outlives its build.
 
-The table shows 400 simulated edits in Strata, *all* of them seen by importers, most of them close to the previous one:
+**When they go out of date.** An edit that importers can see changes the artifacts of the edited file and of those above it, and an image that holds one of them is refused. Edits that importers cannot see, such as most changed proofs, leave the images usable where #592's rules allow the earlier artifact. In a simulation of random edits in Strata that importers *all* see, with nothing renewed, the mean number of sections to replay with two images goes from 17 to 84 after two edits and to 110 after five; without images it is 130. Real sessions mix kinds of edits; stage 3 measures them.
 
-| The helper runs after a build that replayed | replayed per edit, mean / 90% | sections the helper replays per edit | images written per edit |
-|---|---:|---:|---:|
-| (never) | 146 / 419 | – | – |
-| more than 100 sections | 86 / 249 | 217 | 0.9 |
-| anything, if an image is out of date | 16 / 36 | 396 | 1.5 |
+## Stages
 
-The last row keeps first edits fast and costs about 1.1 s of processor time for the replay plus the writes, after the command. Today the measured session writes 0.8 images per edit, while the user waits.
+Each stage starts only when the one before it has shown what it is meant to show.
+
+1. **The ceiling.** For the same files and the same modules in the kernel, compare today's build, a build with everything prepared, and a build whose elaborator starts from the dependencies. First and repeated edits, files that use their project's own syntax and tactics, and root files with declarations of their own; parser and initializers, loading, replay and the end measured apart; Strata, Clean and CompStark. If the elaborator alone misses the target, that comes first. If only repeated edits suffer, a base that already exists is kept for them, with its matching image.
+2. **No, one or two images,** made in long builds as above. An image stays only if the edits gain more than it costs in cold build time, memory, disk and bytes written, including cancelled writes. CompPoly is measured as well. Limits: a count per project, and a cap in bytes per project and in total. Images in use are never removed.
+3. **What real sessions miss.** 50 mixed edits (proofs, files without importers, interfaces, files with many importers) at realistic intervals, a pull, a changed dependency, and a changed dependency that nothing uses; each measured at once and after a pause. An image's key covers the whole dependency set, while modules are found in the cache by what they import. So a changed dependency that nothing uses loses every image without a long build that could renew them. Losses are counted by cause: no image yet, another base, outdated modules, imports no image covers.
+4. **Only what stage 3 shows to be worth it:** one helper per project that renews images after a pause, with a limit on bytes written; and images that hold outdated modules, under the conditions below. A helper cannot help the edit that follows at once.
+
+## Conditions for the correctness of every stage
+
+- An image is written by the kernel, never changed, and leased while in use. The build checks its origin, toolchain, ordered sections, exact dependency base, import bindings and masks under the baselines it really chose.
+- A root file that waits for the kernel has its imports checked against the current modules, whatever an image holds.
+- Slots are matched by `align_to_ws_kernel`. An order that contradicts the imports is refused.
+- Artifacts, messages, failures and fresh imports are compared with builds without images, across renamed modules, changed masks, clashing names, failed restores, repacks and restarted kernels.
+
+## Stage 4: images with outdated modules
+
+The kernel team has answered whether an image may hold an outdated module that nothing in the build needs. Yes for the kernel and its proof: no change, no new premise, no new trust rule. The build is only safe under these conditions; the full text is in their answer.
+
+- **C1. Occupied is not usable.** An image module is usable only if its manifest entry is what the build's plan authorizes for that name and index: the present artifact, or a baseline that #592 allows, with the matching section hash, imports and masks. Only usable modules are recorded as installed. An outdated one has no recorded hash.
+- **C2. The needed set is everything the kernel is given,** closed under all imports, private and `meta` ones too: modules to check, installed sections, repacks, stand-ins, the deferred commit of a root file, import roots, exact builds and executables, and what an image capture needs.
+- **C3. The build checks before it gives the kernel anything,** not after a failure. When a module outside the set becomes needed, the build leaves the image first. Where there is no way back, the image is declined at the start.
+- **C4. A program's `importModules` asks whether a module would be loaded without the image,** and whether the image's copy is usable, not whether the image has a slot for it. This holds for unselected modules too.
+- **C5. An outdated module is never described with the current version's data:** no unexposed definitions, no partial axioms.
+- **C6. An image's manifest says what its kernel held.** A session with outdated modules keeps their old entries in any image it writes, or writes none.
+- **C7. The helper is an ordinary client of the kernel:** the same requests, the same rule for sections it may import, the same staged write under a lease. A root file whose commit waits is in no image.
+- **C8. Exact uses stay strict:** an executable, a test or another project takes an image without outdated modules.
+- **C9. Occupied names make no difference, or the image is declined.** A module that owns a name the kernel resolves by spelling rules the image out. For names the kernel generates or tests against the whole session, such as `T.rec`, the build establishes beforehand that extra modules change nothing, in either direction, or elaborates the module again without the image. Repeating only after a refusal is not enough.
+- **C10. Everything checked today stays checked.**
+
+The set of needed modules also has to contain every module that is checked or repacked itself, not only what it imports, or an image that holds an old copy of the edited file would look perfect.
 
 ## The situations asked about
 
-- **First edit in any file, images up to date:** the "ready" column plus the sections left (30 ms on average in Strata) and the elaborator's loading of the file's imports (45 ms on average, 0.3 s for a file that imports everything). Expected in Strata: 1.5 s.
-- **After a pull:** the first build has to rebuild what the pull changed; images below the lowest changed file still serve it. The helper then renews the others. An edit after that is like any other.
-- **After a dependency change:** every image rests on the dependencies, so all are made again. The whole project is rebuilt in this case, and the helper runs alongside.
-- **An edit before the helper is done:** it uses the images that are finished. In the worst case it replays the file's imports, as with step 1 alone, but without packing a base.
-- **An edit that rebuilds many files above it:** the rebuilt files need their other imports in the kernel too. If all files above are rebuilt, 240 sections remain on average in Strata instead of 464. This is where the proposal is weakest. Such builds are long, and part of the replay runs beside the elaboration.
-- **First use after an edit** (an executable, a test, another project importing this one): it needs the current version of every module, so it takes the highest image without outdated modules, or a renewed one. It no longer packs a base for the whole project.
+- **First edit in any file, images up to date:** the "ready" column plus the sections left and the elaborator's loading of the file's imports. Expected in Strata: about 1.5 s. Stage 1 measures it.
+- **After a pull:** the first build rebuilds what the pull changed, and renews the images if it is long enough. After a short one, images below the lowest changed file still serve.
+- **After a dependency change that the project uses:** the whole project is rebuilt, and the images with it.
+- **An edit that rebuilds many files above it:** the rebuilt files need their other imports in the kernel too. If all files above are rebuilt, 258 sections remain on average in Strata, instead of 464. Such builds are long, and part of the replay runs beside the elaboration.
+- **First use after an edit** (an executable, a test, another project importing this one) needs the current version of every module, so it takes the largest image that is up to date.
 
 ## What it costs
 
+To be measured in stage 2; the numbers here are from existing images and estimates.
+
 | | |
 |---|---|
-| Disk | Three images: about 1.2 GB for Strata (350 to 470 MB each), about 1.7 GB for Clean if its images are as large as the one it has now (570 MB). CompStark has more dependencies and is not measured yet. Today a project in use has up to four such images and several bases with images of their own, so for one project it is about the same. Today's limit of four images covers *all* projects; it has to become a limit per project, with a cap on the total. |
-| Disk writes | 1.5 images per edit seen by importers, about 650 MB in Strata, if the helper always runs. |
-| Memory | The helper holds one kernel environment while it runs. Estimate for Strata: 0.5 GB, most of it file pages. Nothing stays resident afterwards. |
-| Cold build | The helper replays the project once (Strata 2.3 s, Clean 0.6 s, CompStark 0.7 s, all on one core) and writes three images at about 1 s each. If this runs alongside, the command does not wait for it. To be measured. |
-| Idle processor time | As above after each edit seen by importers, 2 to 5 s for Strata at low priority. None when nothing is out of date. |
+| Disk | Two images: about 0.8 GB for Strata (350 to 470 MB each), about 1.1 GB for Clean if they are as large as the one it has now. Projects with more dependencies can have much larger ones. Today's limit of four images covers *all* projects. |
+| Disk writes | Two images per long build. |
+| Cold build | Two writes of about 1 s each, alongside, and the replay of modules the kernel did not have to take in this build. |
+| Memory | The write holds a second copy of what the kernel changed since it loaded the image. |
+| Idle processor time | None before stage 4. |
 
 ## Other ways
 
 | | Left to replay | Needs | Verdict |
 |---|---|---|---|
-| **Shared images by height** | 11 (Strata, mean) | step 1; a helper after the command | proposed |
+| **Shared images by height** | 18 (Strata, mean, two images) | step 1 | proposed |
 | **One image of the project, rebuilt modules under new names** ([edit-base.md](edit-base.md)) | none | a version in every kernel module name: a new artifact format, all caches made again, more repacks after comment edits | the complete solution, at a much higher price; it was put on hold for that |
-| **One image, cut back to just before the edited file** | none for the file itself | loading part of an image. The kernel's rollback stops at the loaded image, and its proof assumes that a loaded image is exactly one written before. So the kernel and its proof change | the best later step: one image instead of three |
+| **One image, cut back to just before the edited file** | none for the file itself | loading part of an image. The kernel's rollback stops at the loaded image, and its proof assumes that a loaded image is exactly one written before. So the kernel and its proof change | the best later step: one image instead of two |
 | **Check the edited file under a temporary name in an image of the whole project,** as the editor does | none | the build reports a file as built whose real kernel section does not exist yet. Step 1 asks for that only for files without declarations | a much larger question of trust |
 | **An image per file, made ahead** | none | about 300 GB for Strata | no |
 | **Make today's base faster** | 128 | write the snapshot later, replay in parallel to loading | no: the replay alone is longer than the time left |
 | **A process that stays alive** | as the best of the above | the same cutting back or renaming, and memory while nobody builds | no |
-
-The speed worker's halfway image is the one-image column of the first table, and their writer that outlives the command is what the helper needs. The two should become one mechanism.
-
-## Checked in the code
-
-1. **An image may hold modules the build doesn't use.** Yes: `find_covering_kernel_in` (`checkpoint.rs`) accepts them, and the module view hides them.
-2. **An image may hold outdated modules.** Not today: any selected module with another artifact rules it out. The rule has to use the modules the kernel will be given, a set that the step 1 prototype already computes. If a module outside that set is needed later in the build, for a repack or after a failed restore, the build has to start again without the image, as #592 does for its baselines.
-3. **One image can serve different elaborator bases.** No: its manifest names the exact base (`base_artifacts`). That is why the images rest on the dependencies alone and the edit packs no base.
-4. **The kernel's guarantee holds.** Each image is written by the kernel from sections it accepted, and loaded unchanged. This is what the proof assumes today.
-5. **The elaborator over a larger base.** Not needed. Today's code avoids bases with modules a file does not import (`common_ws_prefix_hits`), and the proposal leaves that alone.
-
-## Checks before building the rest
-
-1. **The elaborator's cost without a base,** on Strata, Clean and CompStark: first and repeated edits with an image ready and the elaborator starting from the dependencies. If a repeated edit gets slower, a base is still made after it, by the helper. This decides whether the proposal reaches the "ready" column.
-2. **The helper's cost:** a cold build with and without it, its memory, and a session of 50 edits.
-3. **Results:** the same artifacts and messages as without images, for an edit in every band, after edits that make images outdated, after a pull, and when the helper is killed or two builds run at once.
-
-## Questions for the panel
-
-1. Is a helper that runs after the command acceptable, at low priority and only when an image is out of date?
-2. Is the rule in point 2 of "Checked in the code" sound: an outdated module in an image does no harm if no module given to the kernel needs it?
-3. Three images, or fewer with more left to replay?
