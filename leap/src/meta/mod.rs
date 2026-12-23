@@ -1923,8 +1923,8 @@ pub struct Meta {
     pub hb: Heartbeats,
     pub synth: Box<synth::State>,
     pub(crate) trace_journal: trace::Journal,
-    /// The exponents/shifts `check_exponent`/`check_shift_left` refused with a warning, in order, for the caller to log
-    /// as Lean's `checkExponent`/`checkShiftLeft` do (`take_refused_exponents`).
+    /// The exponents `check_exponent` refused with a warning, in order, for the caller to log
+    /// as Lean's `checkExponent` does (`take_refused_exponents`).
     refused_exponents: Vec<num_bigint::BigUint>,
     /// Namespaces whose scoped instances are active.
     pub active_ns: Vec<Name>,

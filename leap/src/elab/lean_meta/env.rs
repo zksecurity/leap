@@ -475,7 +475,6 @@ fn ignores_imported_entries(name: &str) -> bool {
             | "Lean.Meta.congrKindsExt"
             | "Lean.Meta.funIndInfoExt"
             | "Lean.Meta.eqnOptionsExt"
-            | "Lean.Meta.structuralRecArgPosExt"
             | "_private.Lean.Meta.MethodSpecs.0.Lean.methodSpecsAttr"
             | "recExt"
             | "Lean.Meta.recursorAttribute"
@@ -6152,41 +6151,10 @@ lean_rt::prim! {
     }
 }
 
-/// Lean's `getModuleIdxFor?` in the active import view. IR lookup and the
-/// public query must choose the same imported or local declaration.
-fn current_module_idx<C: Core>(rt: &mut Rt<H<C>>, decl_name: Ref<'_>, exporting: bool) -> R<Option<usize>> {
-    let Some(mut k) = lean_module_idx(rt, decl_name)? else { return Ok(None) };
-    if exporting {
-        let c = super::syntax::native_name_ref(&mut rt.host, decl_name);
-        // Lean 4.37: `getModuleIdxFor?` reads `env.base.get env`. When exporting in a `module`
-        // file, `base.public.constants.map₁` holds only publicly imported constants, while
-        // `base.public.importedExtraConsts` holds `irData.extraConstNames` (all IR decls for
-        // modules whose `.ir` is loaded, plus private/auxiliary compiled IR decls from `.olean`).
-        let module = rt.elab().module;
-        let viewing = rt.host.elab_held().m.suspend_branch_view();
-        let in_consts = rt.host.elab_ref().m.module_of(c).is_some();
-        let is_pub = !in_consts || rt.host.elab_ref().m.contains_public(c);
-        if in_consts && is_pub {
-            let m = &rt.host.elab_ref().m;
-            let multi_holder = m.env().copies(c).is_some()
-                || m.env().index_of(c).is_some_and(|i| m.installed_modules().is_some_and(|ms| ms.has_adopted(i)));
-            if multi_holder
-                && let Some(h) = rt.host.exts.headers.get(&module.0)
-                && let Some(Some(pub_k)) = m.public_module_holder_pos(c, module, &h.by_native_module)
-            {
-                k = pub_k;
-            }
-        }
-        rt.host.elab_held().m.resume_branch_view(viewing);
-        if !is_pub {
-            let in_extra = rt.elab().m.st_ref().names.is_private(c)
-                && (extra_owner(rt, decl_name).is_some() || build_ir_owner(rt, module, decl_name, c).is_some());
-            if !in_extra {
-                return Ok(None);
-            }
-        }
-    }
-    Ok(Some(k))
+/// Lean 4.36's `getModuleIdxFor?`: `publicBase` shares `privateBase.const2ModIdx`
+/// (`Lean/Environment.lean:994, 2742`), so the lookup does not filter by `exporting`.
+fn current_module_idx<C: Core>(rt: &mut Rt<H<C>>, decl_name: Ref<'_>, _exporting: bool) -> R<Option<usize>> {
+    lean_module_idx(rt, decl_name)
 }
 
 /// The `ModuleIdx` of the module that declares constant `n` (a Lean name, borrowed) among the current module's
@@ -14592,10 +14560,9 @@ pub fn run_initializers<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Result<()
     // `addImportedFn` takes from `attributeMapRef`.
     let p = lean_rt::calls::attribute_extension(rt)?;
     let i = ext_idx(p.borrow().erase().field(0));
-    // Lean 4.37: `ParserExtension.mkInitial` captures the 4 builtin/alias refs above. `ParserPrefix`
-    // depends only on the first 3 refs (`tokens`, `kinds`, `categories`); `aliases` is supplied at
-    // materialization time. Refresh `aliases` in place (preserving warmed `parser_prefixes`) when only
-    // `parserAliasesRef` changed, and drop `scoped_imports[&pi]` when any of the first 3 refs changed.
+    // `ParserExtension.mkInitial` reads the first 3 refs (`tokens`, `kinds`, `categories`) and
+    // `ParserDescr` compilation reads `parserAliasesRef`; invalidate `parserExtension`'s cached
+    // imported state whenever initializers update any of them.
     let parser_refs_after = parser_init_refs(rt);
     let same_ref = |a: &Option<Obj>, b: &Option<Obj>| matches!((a, b), (Some(x), Some(y)) if x.borrow().same(y.borrow()));
     let parser_base_changed = parser_refs_before[..3].iter().zip(&parser_refs_after[..3]).any(|(a, b)| !same_ref(a, b));
@@ -17085,7 +17052,7 @@ mod import_tests {
         assert!(exts.artifacts.module_cold_entries.get(&m1).is_some());
     }
 
-/// The 23 Lean 4.37 core extensions verified to ignore `importedEntries` with no direct readers;
+/// The 22 Lean 4.36 core extensions verified to ignore `importedEntries` with no direct readers;
 /// kept as a constant so both unit tests and the live-toolchain registration test check the exact same list.
 #[cfg(test)]
 pub(super) const VERIFIED_IGNORED_IMPORT_EXTS: &[&str] = &[
@@ -17098,7 +17065,6 @@ pub(super) const VERIFIED_IGNORED_IMPORT_EXTS: &[&str] = &[
     "Lean.Linter.codeQualityLogExt",
     "Lean.Doc.deferredCheckExt",
     "Lean.Meta.eqnOptionsExt",
-    "Lean.Meta.structuralRecArgPosExt",
     "_private.Lean.Meta.MethodSpecs.0.Lean.methodSpecsAttr",
     "recExt",
     "Lean.Meta.recursorAttribute",
