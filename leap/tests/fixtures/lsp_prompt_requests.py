@@ -87,19 +87,20 @@ def is_progress_done(msg: dict, target_uri: str, version: int) -> bool:
     return td.get("uri") == target_uri and td.get("version") == version and p.get("processing") == []
 
 
-pad_lines = [f"def pad{i:02d} : Nat := {i}" for i in range(30)]
+# Enough tactic proofs so post-edit `$/leap/moduleRefs` collection spans many uncached snapshots.
+pad_lines = [
+    f"theorem pad{i:02d} (n : Nat) : n + {i} = {i} + n := by exact Nat.add_comm n {i}"
+    for i in range(60)
+]
 base_text = "\n".join([
     "def fastVal : Nat := 1",
     "",
     "theorem fastGoal : fastVal = 1 := by",
     "  rfl",
     "",
+    "def midAnchor : Nat := 1",
+    "",
     *pad_lines,
-    "",
-    "def midVal : Nat := 1",
-    "",
-    "theorem midGoal : midVal = 1 := by",
-    "  rfl",
     "",
     "def tailVal : Nat := 1",
     "",
@@ -154,48 +155,31 @@ try:
     ileans1 = c.request("$/lean/waitForILeans", {"uri": uri, "version": 1})
     assert "error" not in ileans1, ileans1
 
-    # Case 1: edit below fastGoal, adding a heavier tail command, and query fastGoal + midGoal
-    # in the same batch; all four interactive responses must arrive before v2 fileProgress done.
-    v2_text = base_text.replace(
-        "def midVal : Nat := 1\n\ntheorem midGoal : midVal = 1 := by\n  rfl\n\ndef tailVal : Nat := 1",
-        "\n".join([
-            "def midVal : Nat := 2",
-            "",
-            "theorem midGoal : midVal = 2 := by",
-            "  rfl",
-            "",
-            "def slowTail : Nat :=",
-            "  let rec go : Nat → Nat → Nat",
-            "    | 0, acc => acc",
-            "    | n + 1, acc => go n (acc + 1)",
-            "  go 12000 0",
-            "",
-            "theorem slowTailEq : slowTail = 12000 := by",
-            "  decide",
-            "",
-            "def tailVal : Nat := 1",
-        ]),
-        1,
-    )
-    fast_goal_pos = find_pos(v2_text, "rfl\n\ndef pad00")
+    # Case 1: edit midAnchor (invalidating 60 downstream snapshots), wait only for fileProgress done,
+    # and immediately send interactive queries + waitForILeans. Interactive queries must preempt
+    # background $/leap/moduleRefs collection and answer strictly before waitForILeans.
+    v2_text = base_text.replace("def midAnchor : Nat := 1", "def midAnchor : Nat := 2", 1)
+    fast_goal_pos = find_pos(v2_text, "rfl\n\ndef midAnchor")
     fast_hover_pos = find_pos(v2_text, "fastVal = 1")
-    mid_goal_pos = find_pos(v2_text, "rfl\n\ndef slowTail")
+    fast_comp_pos = find_pos(v2_text, " = 1 := by")
+
+    c.send({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didChange",
+        "params": {
+            "textDocument": {"uri": uri, "version": 2},
+            "contentChanges": [{"text": v2_text}],
+        },
+    })
+    c.wait_until(lambda m, _: is_progress_done(m, uri, 2))
 
     id_goal = c.next_req_id()
     id_rpc_goal = c.next_req_id()
     id_hover = c.next_req_id()
     id_comp = c.next_req_id()
-    id_mid_goal = c.next_req_id()
+    id_ileans = c.next_req_id()
 
     c.send_batch([
-        {
-            "jsonrpc": "2.0",
-            "method": "textDocument/didChange",
-            "params": {
-                "textDocument": {"uri": uri, "version": 2},
-                "contentChanges": [{"text": v2_text}],
-            },
-        },
         {
             "jsonrpc": "2.0",
             "id": id_goal,
@@ -224,70 +208,98 @@ try:
             "jsonrpc": "2.0",
             "id": id_comp,
             "method": "textDocument/completion",
-            "params": {"textDocument": {"uri": uri}, "position": fast_goal_pos},
+            "params": {"textDocument": {"uri": uri}, "position": fast_comp_pos},
         },
         {
             "jsonrpc": "2.0",
-            "id": id_mid_goal,
-            "method": "$/lean/plainGoal",
-            "params": {"textDocument": {"uri": uri}, "position": mid_goal_pos},
+            "id": id_ileans,
+            "method": "$/lean/waitForILeans",
+            "params": {"uri": uri, "version": 2},
         },
     ])
 
-    req_ids = {id_goal, id_rpc_goal, id_hover, id_comp, id_mid_goal}
+    req_ids = {id_goal, id_rpc_goal, id_hover, id_comp, id_ileans}
     got: dict[int, dict] = {}
-    order: list[str] = []
-    done_seen = False
-    while not (done_seen and req_ids.issubset(got.keys())):
+    order: list[int] = []
+    while not req_ids.issubset(got.keys()):
         msg = read_msg(proc.stdout)
         rid = msg.get("id")
         if rid in req_ids:
             got[rid] = msg
-            order.append(f"resp:{rid}")
-        elif is_progress_done(msg, uri, 2):
-            done_seen = True
-            order.append("done:v2")
+            order.append(rid)
 
-    for rid in (id_goal, id_rpc_goal, id_hover, id_comp, id_mid_goal):
+    for rid in req_ids:
         assert "error" not in got[rid], f"request {rid} failed: {got[rid]}"
     assert got[id_goal]["result"] and got[id_goal]["result"].get("goals"), got[id_goal]
     assert got[id_rpc_goal]["result"] and got[id_rpc_goal]["result"].get("goals"), got[id_rpc_goal]
     assert got[id_hover]["result"] and got[id_hover]["result"].get("contents"), got[id_hover]
     comp_res = got[id_comp]["result"]
     assert comp_res and (isinstance(comp_res, list) and len(comp_res) > 0 or comp_res.get("items")), got[id_comp]
-    assert got[id_mid_goal]["result"] and got[id_mid_goal]["result"].get("goals"), got[id_mid_goal]
 
-    done_idx = order.index("done:v2")
-    for rid in (id_goal, id_rpc_goal, id_hover, id_comp, id_mid_goal):
-        assert order.index(f"resp:{rid}") < done_idx, (
-            f"interactive request {rid} waited for fileProgress done: order={order}"
+    ileans_idx = order.index(id_ileans)
+    for rid in (id_goal, id_rpc_goal, id_hover, id_comp):
+        assert order.index(rid) < ileans_idx, (
+            f"interactive request {rid} was blocked behind $/leap/moduleRefs (waitForILeans={id_ileans}): order={order}"
         )
 
-    # Case 2: EOF edit followed immediately by interactive queries; verify queries succeed and
-    # waitForILeans completes afterward (background step_module_refs resumes after yielding).
-    v3_text = base_text.replace("theorem eofGoal : tailVal = 1 := by\n  rfl", "theorem eofGoal : tailVal = 1 := by\n  exact rfl", 1)
-    eof_goal_pos = find_pos(v3_text, "exact rfl")
-    c.send({
-        "jsonrpc": "2.0",
-        "method": "textDocument/didChange",
-        "params": {
-            "textDocument": {"uri": uri, "version": 3},
-            "contentChanges": [{"text": v3_text}],
-        },
-    })
-    eof_rpc = c.request(
-        "$/lean/rpc/call",
-        {
-            "textDocument": {"uri": uri},
-            "position": eof_goal_pos,
-            "sessionId": session_id,
-            "method": "Lean.Widget.getInteractiveGoals",
-            "params": {"textDocument": {"uri": uri}, "position": eof_goal_pos},
-        },
+    # Case 2: edit below fastGoal with a single heavy tail command and query fastGoal immediately;
+    # reused-prefix cooperative polling must answer before v3 fileProgress done.
+    v3_text = v2_text.replace(
+        "theorem eofGoal : tailVal = 1 := by\n  rfl",
+        "\n".join([
+            "def slowTail : Nat :=",
+            "  let rec go : Nat → Nat → Nat",
+            "    | 0, acc => acc",
+            "    | n + 1, acc => go n (acc + 1)",
+            "  go 12000 0",
+            "",
+            "theorem eofGoal : slowTail = 12000 := by",
+            "  decide",
+        ]),
+        1,
     )
-    assert "error" not in eof_rpc and eof_rpc["result"] and eof_rpc["result"].get("goals"), eof_rpc
-    ileans3 = c.request("$/lean/waitForILeans", {"uri": uri, "version": 3})
-    assert "error" not in ileans3, ileans3
+    id_v3_goal = c.next_req_id()
+    id_v3_hover = c.next_req_id()
+    c.send_batch([
+        {
+            "jsonrpc": "2.0",
+            "method": "textDocument/didChange",
+            "params": {
+                "textDocument": {"uri": uri, "version": 3},
+                "contentChanges": [{"text": v3_text}],
+            },
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": id_v3_goal,
+            "method": "$/lean/plainGoal",
+            "params": {"textDocument": {"uri": uri}, "position": fast_goal_pos},
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": id_v3_hover,
+            "method": "textDocument/hover",
+            "params": {"textDocument": {"uri": uri}, "position": fast_hover_pos},
+        },
+    ])
+    v3_req_ids = {id_v3_goal, id_v3_hover}
+    v3_got: dict[int, dict] = {}
+    v3_order: list[str] = []
+    v3_done = False
+    while not (v3_done and v3_req_ids.issubset(v3_got.keys())):
+        msg = read_msg(proc.stdout)
+        rid = msg.get("id")
+        if rid in v3_req_ids:
+            v3_got[rid] = msg
+            v3_order.append(f"resp:{rid}")
+        elif is_progress_done(msg, uri, 3):
+            v3_done = True
+            v3_order.append("done:v3")
+    for rid in v3_req_ids:
+        assert "error" not in v3_got[rid] and v3_got[rid]["result"], v3_got[rid]
+        assert v3_order.index(f"resp:{rid}") < v3_order.index("done:v3"), (
+            f"reused-prefix request {rid} waited for v3 done: {v3_order}"
+        )
 
     # Case 3: diagnostic-dependent RPC call (`getInteractiveDiagnostics`) still reports errors.
     v4_text = base_text.replace("theorem eofGoal : tailVal = 1 := by\n  rfl", "theorem eofGoal : tailVal = 2 := by\n  rfl", 1)
