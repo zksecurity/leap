@@ -997,6 +997,7 @@ fn lean_runs_files_named_like_built_modules() {
     let workspace = root.join("workspace");
     fs::create_dir_all(workspace.join("scripts")).unwrap();
     fs::create_dir_all(workspace.join("Hello")).unwrap();
+    fs::create_dir_all(workspace.join("Leap")).unwrap();
     let show = "import Lean\nprivate def f := 1\nrun_cmd Lean.logInfo m!\"{``f}\"\ndef main : IO Unit := IO.println s!\"{``f}\"\n";
     for (path, source) in [
         ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
@@ -1010,6 +1011,7 @@ fn lean_runs_files_named_like_built_modules() {
         ("scripts/Init.lean", show),
         ("scripts/a-b.lean", show),
         ("Lean.lean", show),
+        ("Leap/RunMain.lean", "def main : IO Unit := IO.println \"own RunMain\"\n"),
     ] {
         fs::write(workspace.join(path), source).unwrap();
     }
@@ -1035,6 +1037,7 @@ fn lean_runs_files_named_like_built_modules() {
         (&["env", "lean", "--run", "Main.lean", "x", "y"], "main [x, y]\n"),
         (&["env", "lean", "--run", "scripts/Init.lean"], "_private.scripts.Init.0.f\n"),
         (&["env", "lean", "--run", "scripts/a-b.lean"], "_private.scripts.«a-b».0.f\n"),
+        (&["env", "lean", "--run", "Leap/RunMain.lean"], "own RunMain\n"),
         (&["env", "lean", "--run", "Lean.lean"], "_private._stdin.0.f\n"),
         (&["env", "lean", "scripts/Over.lean"], "over hellohello14\n3\n"),
         (&["env", "lean", "scripts/Init.lean"], "_private.scripts.Init.0.f\n"),

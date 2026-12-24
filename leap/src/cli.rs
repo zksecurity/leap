@@ -11146,18 +11146,22 @@ fn run_program_core(
 ) -> (i32, Option<lean_rt::prims::io::Observed>, Vec<u8>) {
     let temp = TempDir::new("leap-run");
     let dir = temp.path();
-    // The program's module, named apart from every workspace's (`Leap` names leap's own).
+    // The module that runs the program is built over SET, so its name is one SET lacks: the program's own can be any.
+    let run_main = {
+        let set = load_manifest(set);
+        free_module_name(&["Leap.RunMain"], |name| set.names().any(|n| n == name))
+    };
     let file = dir.join("RunMain.lean");
     write_output(&file, format!("import {module}\n"));
     // Lean's header of `import MODULE` (`HeaderSyntax.imports`): Init, Init for `meta`, then MODULE.
     let import = |m: &str, meta: bool| serde_json::json!({"module": m, "importAll": false, "isExported": true, "isMeta": meta});
-    let plan = serde_json::json!({"targets": [], "env": [], "natives": [], "modules": [{"name": "Leap.RunMain", "file": file, "package": null, "module": false,
+    let plan = serde_json::json!({"targets": [], "env": [], "natives": [], "modules": [{"name": run_main, "file": file, "package": null, "module": false,
         "imports": [import("Init", false), import("Init", true), import(module, false)], "settings": [], "precompile": false}]});
     write_output(&dir.join("plan.json"), plan.to_string());
     let out = dir.join("build");
     let mut build = Command::new(std::env::current_exe().expect("this executable"));
     own_build(&mut build);
-    build.arg("build").arg("--plan").arg(dir.join("plan.json")).arg(set).arg(&out).arg("Leap.RunMain").arg("--app-path").arg(app)
+    build.arg("build").arg("--plan").arg(dir.join("plan.json")).arg(set).arg(&out).arg(&run_main).arg("--app-path").arg(app)
         .arg("--run-main").args(args)
         .env_remove("LEAP_LEAN_PATH")
         .env_remove("LEAP_OBSERVED_UNTIL")
@@ -11190,7 +11194,7 @@ fn run_program_core(
             build.env("LEAP_LAKE_CONFIG_TO", cwd.join(".lake/leap/config"));
         }
     }
-    let follow = live.then(|| Follow { path: out.join("Leap.RunMain.run"), offset: 0 });
+    let follow = live.then(|| Follow { path: out.join(format!("{run_main}.run")), offset: 0 });
     let stdin = if pipe_stdin { Stdio::piped() } else if live { Stdio::inherit() } else { Stdio::null() };
     let log = dir.join("build.log");
     let status = quiet_build_with_poll(build.current_dir(cwd).stdin(stdin), &log, follow, on_poll)
@@ -11206,8 +11210,8 @@ fn run_program_core(
             &dir.join("build.log"),
         );
     }
-    let (code, output) = program_exit(&out, "Leap.RunMain", &dir.join("build.log"));
-    let observed = std::fs::read(out.join("Leap.RunMain.observed")).ok()
+    let (code, output) = program_exit(&out, &run_main, &dir.join("build.log"));
+    let observed = std::fs::read(out.join(format!("{run_main}.observed"))).ok()
         .map(|o| serde_json::from_slice(&o).expect("the program's observations"));
     drop(temp);
     (code, observed, output)
