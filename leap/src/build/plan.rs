@@ -1157,23 +1157,32 @@ pub fn parse_imports(input: &str) -> Result<(bool, Vec<Import>), (usize, String)
     })
 }
 
+/// The module name of the parts `parts` as a plan writes it: a part that is no identifier is quoted (`«a-b»`). None when a
+/// part has the closing quote, which no name can be written with.
+pub(crate) fn module_name(parts: &[&str]) -> Option<String> {
+    use crate::parse::chars::{ID_BEGIN_ESCAPE, ID_END_ESCAPE, is_id_first, is_id_rest};
+    let mut module = String::new();
+    for &part in parts {
+        if !module.is_empty() { module.push('.'); }
+        let mut chars = part.chars();
+        if chars.next().is_some_and(is_id_first) && chars.all(is_id_rest) {
+            module.push_str(part);
+        } else if part.contains(ID_END_ESCAPE) {
+            return None;
+        } else {
+            module.push(ID_BEGIN_ESCAPE);
+            module.push_str(part);
+            module.push(ID_END_ESCAPE);
+        }
+    }
+    Some(module)
+}
+
 /// A module's header as Lake's build reads it (`Lean.parseImports'`, `Lean.Elab.ParseImportsFast`): whether it is a
 /// module of the module system, and its imports, Init's first unless it says `prelude`; or the error at a byte position.
 pub(crate) fn lake_imports(input: &str) -> Result<(bool, Vec<Import>), (usize, &'static str)> {
     parse_header(input, |parts, import_all, is_exported, is_meta| {
-        use crate::parse::chars::{is_id_first, is_id_rest};
-        let mut module = String::new();
-        for &part in parts {
-            if !module.is_empty() { module.push('.'); }
-            let mut chars = part.chars();
-            if chars.next().is_some_and(is_id_first) && chars.all(is_id_rest) {
-                module.push_str(part);
-            } else {
-                module.push('«');
-                module.push_str(part);
-                module.push('»');
-            }
-        }
+        let module = module_name(parts).expect("an identifier's part has no closing quote");
         Import { module, import_all, is_exported, is_meta }
     }).map(|(is_module, imports, _)| (is_module, imports))
 }

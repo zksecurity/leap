@@ -1387,7 +1387,7 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
                     let ws_set = workspace.join(".lake/leap/set");
                     let ws_ok = std::fs::read_to_string(ws_set.join("format"))
                         .is_ok_and(|f| f.trim() == crate::artifact::hex(&crate::artifact::toolchain()));
-                    return run_lean_script(ws_ok.then_some(ws_set.as_path()), file, rest);
+                    return run_lean_script(Some((&workspace, ws_ok)), file, rest);
                 }
                 if is_shim_flag || prog_args.is_empty() {
                     return lean_main(prog_args);
@@ -2384,28 +2384,31 @@ fn resolve_lean_file(file: &str, workspace: &Path, workspace_explicit: bool) -> 
     workspace.join(p)
 }
 
-fn is_valid_simple_ident(s: &str) -> bool {
-    let mut chars = s.chars();
-    let Some(first) = chars.next() else { return false };
-    (first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '\'')
+/// The name Lean gives a file that is no module by its path (`Lean/Shell.lean`).
+const UNNAMED_MODULE: &str = "_stdin";
+
+/// The name Lake gives a file outside the workspace's libraries (`setupExternalModule`, `Lake/Build/Module.lean`).
+const EXTERNAL_MODULE: &str = "_unknown";
+
+/// The module name `lean FILE` gives `file`: its real path under the current directory (`Lean.moduleNameOfFileName`), else
+/// `_stdin`. The file is built over a set of modules, in which a name is one module's: a file whose name is `taken` there
+/// (a library's root file, `Init.lean`) is `_stdin` too.
+fn raw_lean_module_name(file: &Path, taken: impl Fn(&str) -> bool) -> String {
+    let named = || {
+        let file = std::fs::canonicalize(file).ok()?.with_extension("");
+        let root = std::env::current_dir().and_then(std::fs::canonicalize).ok()?;
+        let parts: Option<Vec<&str>> = file.strip_prefix(root).ok()?.iter().map(|part| part.to_str()).collect();
+        crate::build::plan::module_name(&parts?)
+    };
+    named().filter(|name| !taken(name)).unwrap_or_else(|| UNNAMED_MODULE.to_owned())
 }
 
-fn cli_standalone_module_name(file: &Path, existing: &[crate::build::plan::Module]) -> String {
-    let taken = |name: &str| existing.iter().any(|m| m.name == name);
-    if let Some(stem) = file.file_stem().and_then(|s| s.to_str())
-        && is_valid_simple_ident(stem)
-        && !taken(stem)
-    {
-        return stem.to_owned();
+/// The name of `file`, no module of a library, built over the modules named by `taken`.
+fn standalone_module_name(file: &Path, mode: LeanInvocationMode, taken: impl Fn(&str) -> bool) -> String {
+    match mode {
+        LeanInvocationMode::LakeSetup => EXTERNAL_MODULE.to_owned(),
+        LeanInvocationMode::RawLean => raw_lean_module_name(file, taken),
     }
-    let mut candidate = String::from("Leap.Standalone");
-    let mut i = 1usize;
-    while taken(&candidate) {
-        candidate = format!("Leap.Standalone{i}");
-        i += 1;
-    }
-    candidate
 }
 
 /// Sentinel target spec for `LakeOptions meta` to load root workspace metadata (`rootLeanOptions`,
@@ -2443,7 +2446,8 @@ fn build_standalone_file(
     root_lean_args: &[String],
 ) -> i32 {
     let temp = TempDir::new("leap-lean");
-    let module_name = cli_standalone_module_name(file_abs, &[]);
+    let base_set = load_manifest(base);
+    let module_name = standalone_module_name(file_abs, mode, |name| base_set.names().any(|n| n == name));
     let settings = root_lean_options
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| serde_json::value::RawValue::from_string("[]".to_owned()).expect("empty settings"));
@@ -2858,7 +2862,10 @@ fn run_leap_lean(
             );
         }
         let mut plan = ws.plan_with_state(&ws_imports, cfg, &mut announced_resolving);
-        let synth_name = cli_standalone_module_name(&file_in_ws, &plan.modules);
+        let base_set = load_manifest(&ws.base);
+        let synth_name = standalone_module_name(&file_in_ws, mode, |name| {
+            plan.modules.iter().any(|m| m.name == name) || base_set.names().any(|n| n == name)
+        });
         let settings = plan
             .root_lean_options
             .clone()
@@ -8336,12 +8343,13 @@ fn emit_status_row_ref_to_writers(
         String::new()
     };
     let mut failed: Vec<String> = row_failed.then(|| m.to_owned()).into_iter().collect();
+    let label = if m == EXTERNAL_MODULE { file_of(m) } else { m.to_owned() };
     let header = match status {
-        Some("built") if cached && !has_output => format!("{icon} {progress} Cached {m}"),
-        Some("built") if cached && !has_error => format!("{icon} {progress} Replayed {m}"),
-        Some("built") if !has_error && row.olean => format!("{icon} {progress} Converted {m}{elapsed}"),
-        Some("built") if !has_error => format!("{icon} {progress} Built {m}{elapsed}"),
-        _ => format!("✖ {progress} Building {m}{elapsed}"),
+        Some("built") if cached && !has_output => format!("{icon} {progress} Cached {label}"),
+        Some("built") if cached && !has_error => format!("{icon} {progress} Replayed {label}"),
+        Some("built") if !has_error && row.olean => format!("{icon} {progress} Converted {label}{elapsed}"),
+        Some("built") if !has_error => format!("{icon} {progress} Built {label}{elapsed}"),
+        _ => format!("✖ {progress} Building {label}{elapsed}"),
     };
     let styled_header = format_status_header(&header, cfg.use_ansi, row_failed, has_output, max_lv);
     if cfg.use_ansi && !has_output {
@@ -11393,6 +11401,47 @@ fn cxx_runtime(objects: &[PathBuf]) -> Vec<&'static str> {
     }
 }
 
+/// `lean --run FILE [ARG…]`: build FILE over the toolchain's set, or in a workspace that is `built` over the workspace's,
+/// and run its `main`. Its exit status; an import the set lacks is Lean's error.
+fn run_lean_script(workspace: Option<(&Path, bool)>, file: &str, rest: &[String]) -> i32 {
+    crate::elab::lean_meta::prepare_script_cache().unwrap_or_else(|e| fail(&e));
+    let source = std::fs::read_to_string(file).unwrap_or_else(|e| fail(&format!("{file}: {e}")));
+    let toolchain = toolchain_set();
+    use_toolchain(&toolchain);
+    // With a read-only home cache, a workspace's set is what the project could have written: the script runs over the
+    // toolchain alone.
+    let base = match workspace {
+        Some((dir, true)) if crate::elab::lean_meta::cache_base_dir().is_none() => dir.join(".lake/leap/set"),
+        _ => toolchain,
+    };
+    let base_set = load_set(&base);
+    let in_base = |name: &str| base_set.names().any(|n| n == name);
+    let error_at = |pos: usize, message: &str| {
+        let (line, col) = crate::build::plan::line_col(&source, pos);
+        println!("{file}:{line}:{col}: error: {message}");
+        1
+    };
+    let imports = match crate::build::plan::parse_imports(&source) {
+        Ok((_, imports)) => imports,
+        Err((pos, message)) => return error_at(pos, &message),
+    };
+    if let Some(missing) = imports.iter().find(|i| !in_base(&i.module)) {
+        let mut search_path = plan_olean_search_path(None, None);
+        if let Some((dir, _)) = workspace {
+            search_path.insert(0, dir.join(".lake/build/lib/lean").display().to_string());
+        }
+        let mut message = crate::build::lsp_env::format_unknown_import(&missing.module, &search_path);
+        if workspace.is_some() {
+            message.push_str("\n\nHint: `leap build` builds the workspace's modules.");
+        }
+        return error_at(crate::parse::module::raw_header_start_pos(&source), &message);
+    }
+    let module = raw_lean_module_name(Path::new(file), in_base);
+    let set = program_set(&base, "lean-run", &module, &source, &[]).unwrap_or_else(|e| e.exit());
+    let leap = std::env::current_exe().expect("this executable");
+    run_main_live(&set, &module, rest, &leap, &std::env::current_dir().expect("the current directory"), &[])
+}
+
 /// Entry point when invoked under the name `lean`:
 /// - `lean --version` / `-v`: version string matching `vscode-lean4`'s `leanVersionRegex`
 /// - `lean --help` / `-h`: usage summary (exit 0)
@@ -11401,21 +11450,6 @@ fn cxx_runtime(objects: &[PathBuf]) -> Vec<&'static str> {
 /// - `lean --worker [ARGS...]`: LSP file worker
 /// - `lean --run FILE [ARG…]`: builds and runs FILE over the base set (for Lake target helpers)
 /// - `lean FILE`: elaborates FILE via leap
-fn run_lean_script(workspace_set: Option<&Path>, file: &str, rest: &[String]) -> i32 {
-    crate::elab::lean_meta::prepare_script_cache().unwrap_or_else(|e| fail(&e));
-    // With a read-only home cache, a workspace's set is what the project could have written: the script runs over the
-    // toolchain alone.
-    let workspace_set = workspace_set.filter(|_| crate::elab::lean_meta::cache_base_dir().is_none());
-    let source = std::fs::read_to_string(file).unwrap_or_else(|e| fail(&format!("{file}: {e}")));
-    let module = Path::new(file).file_stem().and_then(|s| s.to_str()).unwrap_or_else(|| fail(&format!("{file}: not a Lean file"))).to_string();
-    let toolchain = toolchain_set();
-    use_toolchain(&toolchain);
-    let base = workspace_set.unwrap_or(&toolchain);
-    let set = program_set(base, "lean-run", &module, &source, &[]).unwrap_or_else(|e| e.exit());
-    let leap = std::env::current_exe().expect("this executable");
-    run_main_live(&set, &module, rest, &leap, &std::env::current_dir().expect("the current directory"), &[])
-}
-
 pub fn lean_main(args: &[String]) -> i32 {
     let _release = running_release();
     if let Some(pos) = args.iter().position(|a| a == "--server") {
@@ -13328,6 +13362,25 @@ mod tests {
         assert!(super::parse_versions("4.35.0 v0.1.5 active\n").is_ok());
         assert!(super::parse_versions("4.35.0 4.35-0.6\n").is_err());
         assert!(super::parse_versions("v4.35.0 4.35-0.6 active\n").is_err());
+    }
+
+    #[test]
+    fn a_file_is_named_as_lean_names_it() {
+        let cwd = std::env::current_dir().unwrap();
+        let dir = cwd.join(format!("target/module-names-{}", std::process::id()));
+        let _cleanup = super::TempPath::new(dir.clone());
+        std::fs::create_dir_all(dir.join("a-b")).unwrap();
+        let prefix: Vec<&str> = dir.strip_prefix(&cwd).unwrap().iter().map(|p| p.to_str().unwrap()).collect();
+        let prefix = crate::build::plan::module_name(&prefix).unwrap();
+        for (file, module) in [("Hello.lean", "Hello"), ("a-b/x.y.lean", "«a-b».«x.y»"), ("a-b/01.lean", "«a-b».«01»")] {
+            std::fs::write(dir.join(file), "").unwrap();
+            let name = format!("{prefix}.{module}");
+            assert_eq!(super::raw_lean_module_name(&dir.join(file), |_| false), name);
+            assert_eq!(super::raw_lean_module_name(&dir.join(file), |taken| taken == name), "_stdin");
+        }
+        std::fs::write(dir.join("a».lean"), "").unwrap();
+        assert_eq!(super::raw_lean_module_name(&dir.join("a».lean"), |_| false), "_stdin");
+        assert_eq!(super::raw_lean_module_name(std::path::Path::new("/dev/null"), |_| false), "_stdin");
     }
 
     #[test]

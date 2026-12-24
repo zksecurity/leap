@@ -984,6 +984,60 @@ fn leap_exe_runs_a_program_whose_initializer_runs_a_task() {
     assert!(output.status.success() && stdout.contains("task said 42"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
 }
 
+/// `leap env lean [--run] FILE` runs and checks a file whose module the workspace or the toolchain has too: a library's
+/// root and an executable's once they are built, and files named as a toolchain module or as no identifier. The file has
+/// the module name stock Lean gives it, `_stdin` where a loaded module has that name. An import nothing built is an error.
+#[test]
+fn lean_runs_files_named_like_built_modules() {
+    use std::fs;
+    let fixture = Project::temporary("run-file");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let workspace = root.join("workspace");
+    fs::create_dir_all(workspace.join("scripts")).unwrap();
+    let show = "import Lean\nprivate def f := 1\nrun_cmd Lean.logInfo m!\"{``f}\"\ndef main : IO Unit := IO.println s!\"{``f}\"\n";
+    for (path, source) in [
+        ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+        ("lakefile.toml", "name = \"p\"\ndefaultTargets = [\"Hello\", \"app\"]\n[[lean_lib]]\nname = \"Hello\"\n[[lean_exe]]\nname = \"app\"\nroot = \"Main\"\n"),
+        ("Hello.lean", "def hello := \"hello\"\ndef main : IO Unit := IO.println hello\n"),
+        ("Main.lean", "import Lean\ndef main (args : List String) : IO Unit := IO.println s!\"main {args}\"\n"),
+        ("scripts/Over.lean", "import Hello\ndef over : IO UInt32 := do IO.println s!\"over {hello}\"; return 3\n#eval over\n"),
+        ("scripts/Init.lean", show),
+        ("scripts/a-b.lean", show),
+        ("Lean.lean", show),
+    ] {
+        fs::write(workspace.join(path), source).unwrap();
+    }
+    let run = |args: &[&str]| {
+        let mut command = Command::new(&leap);
+        command.env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_BUILD_CACHE", run_cache())
+            .current_dir(&workspace).args(args).env("LAKE_NO_CACHE", "1")
+            .env("LEAP_BUILD_LANES", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH");
+        let output = run_fixture_command(&mut command);
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        (output.status.code(), text, String::from_utf8_lossy(&output.stderr).into_owned())
+    };
+    let (code, out, err) = run(&["env", "lean", "--run", "scripts/Over.lean"]);
+    assert!(code == Some(1) && out.starts_with("scripts/Over.lean:1:0: error: unknown module prefix 'Hello'\n"), "{code:?}\n{out}\n{err}");
+    let (code, out, err) = run(&["build"]);
+    assert_eq!(code, Some(0), "{out}\n{err}");
+    for (args, expected) in [
+        (&["env", "lean", "--run", "Hello.lean"][..], "hello\n"),
+        (&["env", "lean", "--run", "Main.lean", "x", "y"], "main [x, y]\n"),
+        (&["env", "lean", "--run", "scripts/Init.lean"], "_private.scripts.Init.0.f\n"),
+        (&["env", "lean", "--run", "scripts/a-b.lean"], "_private.scripts.«a-b».0.f\n"),
+        (&["env", "lean", "--run", "Lean.lean"], "_private._stdin.0.f\n"),
+        (&["env", "lean", "scripts/Over.lean"], "over hello\n3\n"),
+        (&["env", "lean", "scripts/Init.lean"], "_private.scripts.Init.0.f\n"),
+        (&["env", "lean", "Lean.lean"], "_private._stdin.0.f\n"),
+    ] {
+        let (code, out, err) = run(args);
+        assert!(code == Some(0) && out.ends_with(expected), "{args:?}: {code:?}\n{out}\n{err}");
+    }
+    let (code, out, err) = run(&["lean", "scripts/Init.lean"]);
+    assert!(code == Some(0) && format!("{out}{err}").contains("_private._unknown.0.f"), "{code:?}\n{out}\n{err}");
+}
+
 /// A lanes build whose kernel worker restages after every module it installs (`LEAP_KERNEL_RESTAGE_BYTES`) builds
 /// what a build that never restages builds, artifact for artifact: the importer's lane takes its kernel worker from a
 /// worker that maps an image of its imports.

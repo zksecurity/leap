@@ -326,7 +326,7 @@ fn partition_dependency_set(
 
 /// Format the missing-import error message matching stock Lean's `findOLean` (`Lean/Util/Path.lean:141-156`)
 /// and `readModuleDataPartsOfMod` (`Lean/Environment.lean:2480-2483`).
-fn format_unknown_import(first: &str, search_path: &[String]) -> String {
+pub(crate) fn format_unknown_import(first: &str, search_path: &[String]) -> String {
     let root = first.split('.').next().unwrap_or(first);
     let root_dir = search_path.iter().find(|p| {
         let dir_path = format!("{p}/{root}");
