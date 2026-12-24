@@ -46,10 +46,10 @@ for p in "$@"; do
       strata|veil) bash "$here/../stock-deps.sh" "$p" ;;
       clean|kernel-aeneas|duper|mathfin)
         ws=$(workspace "$p")
-        # Mathlib's build from its cache, where the search path names the workspace's own (next's series does).
-        if grep -qF "$ws/.lake/packages/mathlib/" "$s/verif-elab/$p-env/lean-path.txt" &&
-            [ ! -d "$ws/.lake/packages/mathlib/.lake/build/lib/lean" ]; then
-          (cd "$ws" && lake exe cache get > /dev/null)
+        # Mathlib's build from its cache, whole, where the search path names the workspace's own (next's series does): without
+        # `Mathlib` the cache gives only what the project's own files import, and an earlier run may have left just that.
+        if grep -qF "$ws/.lake/packages/mathlib/" "$s/verif-elab/$p-env/lean-path.txt"; then
+          (cd "$ws" && lake exe cache get Mathlib > /dev/null)
         fi
         # Duper's and MathFin's other packages, which no cache holds.
         case $p in duper|mathfin) (cd "$ws" && lake build -q "${roots[@]}") ;; esac

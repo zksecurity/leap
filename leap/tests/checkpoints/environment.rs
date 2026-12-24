@@ -3241,6 +3241,139 @@ fn kernel_exception_environment_keeps_provisional_inductive_constants() {
     }
 }
 
+/// `bench/term-elab/TermElab.lean meta` reads constant attributes and metadata from each module's own
+/// extension entries so unrelated modules declaring the same constant name never bleed attributes
+/// (such as `defeq`, `backwardDefeq`, `protected`, or `elabWithoutExpectedType`) into each other.
+#[test]
+fn term_elab_meta_isolates_duplicate_names_across_unrelated_modules() {
+    let fixture = Project::temporary("term_elab_meta_dup");
+    let root = &fixture.0;
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let elan = std::env::var_os("ELAN_HOME").map_or_else(|| home.join(".elan"), PathBuf::from);
+    let lean = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lean");
+    let term_elab = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../bench/term-elab/TermElab.lean");
+
+    let src_dir = root.join("src");
+    let olean_dir = root.join("olean");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::create_dir_all(&olean_dir).unwrap();
+
+    let files = [
+        (
+            "ModA",
+            concat!(
+                "theorem helper : True := trivial\n",
+                "theorem T : helper = helper := rfl\n",
+                "theorem T2 : helper = helper := Eq.refl _\n",
+                "namespace NS\n",
+                "protected theorem dupProt : True := trivial\n",
+                "end NS\n",
+                "@[elab_without_expected_type] theorem dupAttr : True := trivial\n",
+                "@[elab_as_elim] theorem dupElim {motive : Nat → Prop} (h : ∀ n, motive n) (n : Nat) : motive n := h n\n",
+                "set_option allowUnsafeReducibility true in @[irreducible] theorem dupRed : True := trivial\n",
+                "theorem dupNoIdx (x : Nat) : no_index (x + 0) = x := Nat.add_zero x\n",
+            ),
+        ),
+        (
+            "ModB",
+            concat!(
+                "theorem helper : True := True.intro\n",
+                "theorem T : helper = helper := Eq.refl _\n",
+                "theorem T2 : helper = helper := rfl\n",
+                "namespace NS\n",
+                "theorem dupProt : True := True.intro\n",
+                "end NS\n",
+                "theorem dupAttr : True := True.intro\n",
+                "theorem dupElim {motive : Nat → Prop} (h : ∀ n, motive n) (n : Nat) : motive n := h n\n",
+                "theorem dupRed : True := True.intro\n",
+                "axiom dupNoIdx (x : Nat) : no_index (x + 0) = x\n",
+            ),
+        ),
+        (
+            "ModMA",
+            concat!(
+                "module\n",
+                "public theorem helper : True := trivial\n",
+                "public theorem T : helper = helper := rfl\n",
+                "public theorem T2 : helper = helper := Eq.refl _\n",
+                "public theorem dupNoIdx (x : Nat) : no_index (x + 0) = x := Nat.add_zero x\n",
+            ),
+        ),
+        (
+            "ModMB",
+            concat!(
+                "module\n",
+                "public theorem helper : True := True.intro\n",
+                "public theorem T : helper = helper := Eq.refl _\n",
+                "public theorem T2 : helper = helper := rfl\n",
+                "public axiom dupNoIdx (x : Nat) : no_index (x + 0) = x\n",
+            ),
+        ),
+    ];
+    for (name, src) in files {
+        let lean_file = src_dir.join(format!("{name}.lean"));
+        let olean_file = olean_dir.join(format!("{name}.olean"));
+        std::fs::write(&lean_file, src).unwrap();
+        let mut cmd = Command::new(&lean);
+        cmd.args(["-R"])
+            .arg(&src_dir)
+            .args(["-o"])
+            .arg(&olean_file)
+            .arg(&lean_file)
+            .env("ELAN_HOME", &elan)
+            .env_remove("LEAN_PATH");
+        let out = run_fixture_command(&mut cmd);
+        assert!(
+            out.status.success(),
+            "compiling {name} failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    let export = |label: &str, mods: &[&str]| -> PathBuf {
+        let out_dir = root.join(label);
+        let mut cmd = Command::new(&lean);
+        cmd.arg("--run")
+            .arg(&term_elab)
+            .arg("meta")
+            .arg(&out_dir)
+            .args(mods)
+            .arg("--")
+            .args(mods)
+            .env("ELAN_HOME", &elan)
+            .env("LEAN_PATH", &olean_dir);
+        let out = run_fixture_command(&mut cmd);
+        assert!(
+            out.status.success(),
+            "TermElab.lean meta ({label}) failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        out_dir
+    };
+
+    let read_mod = |dir: &std::path::Path, mod_name: &str| -> String {
+        let mods = std::fs::read_to_string(dir.join("modules.txt")).unwrap();
+        let idx = mods.lines().position(|m| m == mod_name).unwrap();
+        std::fs::read_to_string(dir.join(format!("{idx}.jsonl"))).unwrap()
+    };
+
+    for (pair_label, a, b) in [("regular", "ModA", "ModB"), ("module", "ModMA", "ModMB")] {
+        let solo_a = export(&format!("solo-{a}"), &[a]);
+        let solo_b = export(&format!("solo-{b}"), &[b]);
+        let exp_a = read_mod(&solo_a, a);
+        let exp_b = read_mod(&solo_b, b);
+        assert!(exp_a.contains("\"noIndex\":[\"dupNoIdx\"]"), "{a} missing noIndex:\n{exp_a}");
+        assert!(!exp_b.contains("\"noIndex\":[\"dupNoIdx\"]"), "{b} unexpectedly had noIndex:\n{exp_b}");
+        for (ord_label, ord) in [("ab", [a, b]), ("ba", [b, a])] {
+            let combined = export(&format!("combined-{pair_label}-{ord_label}"), &ord);
+            assert_eq!(read_mod(&combined, a), exp_a, "{pair_label}/{ord_label}: {a} differed from solo export");
+            assert_eq!(read_mod(&combined, b), exp_b, "{pair_label}/{ord_label}: {b} differed from solo export");
+        }
+    }
+}
+
 /// LSP completion matches stock Lean 4.37 on body queries (prefix, dangling dot, dot-method,
 /// dot-id, structure field, root-level aliases, deprecated tags, kinds including `whnf` fallback,
 /// snapshot isolation against later declarations, and `completionItem/resolve`) as well as header
