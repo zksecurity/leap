@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 4.37-0.15
+## NOT APPROVED 4.37-0.15
+
+- PLACEHOLDER: the approved text on the fix goes here.
 
 - Releases for Linux on aarch64, beside x86-64: `install.sh`, `leap update` and `leap cache get` work the same on both, with binary caches of their own. Kernels with 4, 16 and 64 KiB pages work (#487, #598).
 - Sibling modules, which do not import each other, can declare parsers, syntax categories, functions, `@[export]` symbols and precompiled code of the same name: each module gets the ones it imports, whatever the build order and the number of lanes (#542, #568, #634).
@@ -26,7 +28,9 @@
 - `status.jsonl` reports modules built over a dependency's stock `.olean` files (`onStandIns`) also for cached and incremental builds (#551).
 - The kernel compares deep applications faster when their arguments differ only where the definition does not use them, and compares functions by eta without inferring their types first, as Lean's kernel does (#191, #484, #550).
 
-## 4.36-0.15
+## NOT APPROVED 4.36-0.15
+
+- PLACEHOLDER: the approved text on the fix goes here.
 
 - Source builds scale up to sixteen module lanes when memory headroom allows (#419): all of Mathlib from source takes about 440 s on 16 cores instead of 844 s, and its peak memory rises from 1.9 to 2.9 GiB. Elaboration, type inference and incremental builds also do less work (#371, #375, #380, #400, #431), as in 4.37-0.14.
 - Releases for Linux on aarch64, beside x86-64: `install.sh`, `leap update` and `leap cache get` work the same on both, with binary caches of their own. Kernels with 4, 16 and 64 KiB pages work (#487, #598).
