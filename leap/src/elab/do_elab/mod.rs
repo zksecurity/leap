@@ -1109,11 +1109,12 @@ impl<C: Core> Elab<C> {
         mut body: Expr,
         punit_unit: Expr,
     ) -> R<Expr> {
-        // First close the innermost `continueWithUnit` binder if needed and try to contract `e >>= pure`
-        // (matching `mk_bind_unless_pure`).
+        // First close the innermost `continueWithUnit` binder if an unassigned metavariable or
+        // reference depends on it, and try to contract `e >>= pure` (matching `mk_bind_unless_pure`).
         let mut last_r_closed = false;
         if let Some(last) = binds.last() {
-            if self.m.st_ref().has_mvar(body) || self.exprs_use_any_fvar(&[body], &[last.r_id]) {
+            let body_chk = self.m.instantiate_mvars(body);
+            if self.m.st_ref().has_mvar(body_chk) || self.exprs_use_any_fvar(&[body_chk], &[last.r_id]) {
                 self.m.set_lctx(last.lctx_with_r);
                 body = self.replace_fvar_m(last.r_id, punit_unit, body)?;
                 last_r_closed = true;
@@ -1134,8 +1135,8 @@ impl<C: Core> Elab<C> {
             return Ok(body);
         }
         let last_idx = binds.len() - 1;
-        let body_had_mvar = self.m.st_ref().has_mvar(body);
-        if body_had_mvar && !last_r_closed {
+        let body_chk = self.m.instantiate_mvars(body);
+        if !last_r_closed && self.m.st_ref().has_mvar(body_chk) {
             self.m.set_lctx(binds[last_idx].lctx_with_r);
             body = self.replace_fvar_m(binds[last_idx].r_id, punit_unit, body)?;
             last_r_closed = true;
@@ -1148,7 +1149,6 @@ impl<C: Core> Elab<C> {
         let MonadInfo { m, u, v } = ctx.mi;
         let m_inst = self.m.instantiate_mvars(m);
         let can_batch_abs = binds.len() > 1
-            && !body_had_mvar
             && !self.m.st_ref().has_mvar(body_inst)
             && !self.m.st_ref().has_mvar(m_inst);
 
@@ -1168,10 +1168,6 @@ impl<C: Core> Elab<C> {
             let mut cur_ty = last_body_ty;
             let mut stop_at: Option<usize> = None;
             for j in (0..binds.len()).rev() {
-                if self.m.st_ref().has_mvar(binds[j].e) || self.m.st_ref().has_mvar(binds[j].ety) {
-                    stop_at = Some(j);
-                    break;
-                }
                 let saved = self.save_elab();
                 self.m.set_lctx(binds[j].lctx_with_x);
                 if j < last_idx {
