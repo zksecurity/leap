@@ -9962,22 +9962,33 @@ fn workspace_module_infos(plan: &Plan) -> Vec<crate::lsp::refs::WorkspaceModuleI
         .collect()
 }
 
-/// The modules of the whole workspace of `file`, for the language server's reference index: resolved in memory via
-/// the plan cache without writing any shared `plan.json`. Empty outside a workspace or when it does not resolve.
-pub(crate) fn lsp_workspace_modules(file: &Path, workspace_dir: &Path, lake_mode: bool) -> Vec<crate::lsp::refs::WorkspaceModuleInfo> {
-    let Ok(base) = try_toolchain_set() else { return Vec::new() };
+/// The workspace's modules plus Lake's `LEAN_PATH` / `LEAN_SRC_PATH` directories (including path
+/// dependencies and custom build dirs), resolved in memory via the plan cache without writing any
+/// shared `plan.json`. Empty outside a workspace or when it does not resolve.
+pub(crate) fn lsp_workspace_modules(
+    file: &Path,
+    workspace_dir: &Path,
+    lake_mode: bool,
+) -> (Vec<crate::lsp::refs::WorkspaceModuleInfo>, Vec<PathBuf>, Vec<PathBuf>) {
+    let Ok(base) = try_toolchain_set() else { return (Vec::new(), Vec::new(), Vec::new()) };
     let Some(dir) = find_lake_workspace(file).or_else(|| if lake_mode { find_lake_workspace(workspace_dir) } else { None }) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new(), Vec::new());
     };
     let dir = clean_lexical_path(&dir);
     let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
-    let Ok(prefix) = try_toolchain_prefix() else { return Vec::new() };
+    let Ok(prefix) = try_toolchain_prefix() else { return (Vec::new(), Vec::new(), Vec::new()) };
     if crate::elab::lean_meta::in_run(&dir).is_err() {
-        return Vec::new();
+        return (Vec::new(), Vec::new(), Vec::new());
     }
     let state = dir.join(".lake/leap");
     let ws = Workspace { dir, prefix, base, state, cached_plan: std::cell::Cell::new(false), plan_entry: Default::default(), inline_natives: Default::default(), inline_stock: Default::default(), plan_store: Default::default(), pack_prewarm: Default::default(), _query_scope: plan_cache::QueryScope::enter() };
-    try_workspace_plan_with_progress(&ws, &[], &mut |_| {}).map_or_else(|_| Vec::new(), |plan| workspace_module_infos(&plan))
+    try_workspace_plan_with_progress(&ws, &[], &mut |_| {}).map_or_else(
+        |_| (Vec::new(), Vec::new(), Vec::new()),
+        |plan| {
+            let (ilean_dirs, src_dirs) = crate::lsp::refs::collect_ilean_and_src_dirs_from_env(&plan.env);
+            (workspace_module_infos(&plan), ilean_dirs, src_dirs)
+        },
+    )
 }
 
 /// The cached dependency set of `LeapServer` built once over `base` (`~/.cache/leap/lsp-server/KEY`),
@@ -11440,6 +11451,8 @@ pub(crate) struct LspWorkspaceSetup {
     pub natives: Vec<(String, String)>,
     pub precompiled: Vec<String>,
     pub src_search_path: String,
+    /// Lean `.olean` search path (`Lean.initSearchPath`: `LEAN_PATH` entries + `<toolchain>/lib/lean`).
+    pub olean_search_path: Vec<String>,
     /// Canonical `file://` URIs of workspace `.lean` files transitively imported by this document.
     pub import_closure: Vec<String>,
     /// Workspace modules from the Lake `Plan` (for module hierarchy of unopened workspace files).
@@ -11447,7 +11460,7 @@ pub(crate) struct LspWorkspaceSetup {
     pub startup_error: Option<String>,
 }
 
-fn default_lean_src_dirs() -> Vec<PathBuf> {
+pub(crate) fn default_lean_src_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let mut push_lean_src = |root: &Path| {
         let lean_src = root.join("src/lean");
@@ -11513,7 +11526,32 @@ fn plan_src_search_path(plan: Option<&Plan>) -> String {
         .unwrap_or_default()
 }
 
-fn try_toolchain_prefix() -> Result<PathBuf, String> {
+/// Compute Lean's `.olean` search path (`Lean.initSearchPath`, `Lean/Util/Path.lean:105-119`):
+/// raw `LEAN_PATH` entries (`SearchPath.parse`, preserving empty entries) from `Plan::env` when in
+/// a Lake workspace (or the process environment otherwise), followed by `<toolchain>/lib/lean`.
+fn plan_olean_search_path(plan: Option<&Plan>, prefix: Option<&Path>) -> Vec<String> {
+    let mut dirs = Vec::new();
+    let lean_path = match plan {
+        Some(p) => p
+            .env
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "LEAN_PATH")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| std::env::var("LEAN_PATH").ok()),
+        None => std::env::var("LEAN_PATH").ok(),
+    };
+    if let Some(val) = lean_path {
+        dirs.extend(val.split(':').map(String::from));
+    }
+    let lib_prefix = prefix.map(Path::to_path_buf).or_else(|| try_toolchain_prefix().ok());
+    if let Some(pref) = lib_prefix {
+        dirs.push(format!("{}/lib/lean", pref.display()));
+    }
+    dirs
+}
+
+pub(crate) fn try_toolchain_prefix() -> Result<PathBuf, String> {
     let name = toolchain_name();
     if let Some(root) = exe_root() {
         let bundled = root.join("elan/toolchains").join(&name);
@@ -12160,6 +12198,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
                 natives: Vec::new(),
                 precompiled: Vec::new(),
                 src_search_path: plan_src_search_path(None),
+                olean_search_path: plan_olean_search_path(None, None),
                 import_closure: Vec::new(),
                 workspace_modules: Vec::new(),
                 startup_error: Some(err),
@@ -12179,6 +12218,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
             natives: Vec::new(),
             precompiled: Vec::new(),
             src_search_path: plan_src_search_path(None),
+            olean_search_path: plan_olean_search_path(None, None),
             import_closure: Vec::new(),
             workspace_modules: Vec::new(),
             startup_error: None,
@@ -12199,6 +12239,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
                 natives: Vec::new(),
                 precompiled: Vec::new(),
                 src_search_path: plan_src_search_path(None),
+                olean_search_path: plan_olean_search_path(None, None),
                 import_closure: Vec::new(),
                 workspace_modules: Vec::new(),
                 startup_error: Some(err),
@@ -12218,6 +12259,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
             natives: Vec::new(),
             precompiled: Vec::new(),
             src_search_path: plan_src_search_path(None),
+            olean_search_path: plan_olean_search_path(None, Some(&prefix)),
             import_closure: Vec::new(),
             workspace_modules: Vec::new(),
             startup_error: Some(e),
@@ -12267,6 +12309,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
                 natives: Vec::new(),
                 precompiled: Vec::new(),
                 src_search_path: plan_src_search_path(None),
+                olean_search_path: plan_olean_search_path(None, Some(&ws.prefix)),
                 import_closure: Vec::new(),
                 workspace_modules: Vec::new(),
                 startup_error: Some(err),
@@ -12432,6 +12475,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
 
     crate::build::lsp_env::lsp_phase("setup: natives");
     let src_search_path = plan_src_search_path(Some(&plan));
+    let olean_search_path = plan_olean_search_path(Some(&plan), Some(&ws.prefix));
     let workspace_modules = workspace_module_infos(&plan);
     LspWorkspaceSetup {
         toolchain_dir: ws.base,
@@ -12442,6 +12486,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
         natives,
         precompiled,
         src_search_path,
+        olean_search_path,
         import_closure,
         workspace_modules,
         startup_error: dep_build_error,

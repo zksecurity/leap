@@ -1326,6 +1326,23 @@ fn var_name(map: &mut FxHashMap<u32, NameKey>, back: &mut NameMap<u32>,
     var_name_ex(map, back, generated, prefix_obj, prefix, i).0
 }
 impl Handles {
+    /// Discrimination keys use canonical variable roots. Lean-supplied names come first in
+    /// `Name.quickLt` order. Native IDs keep their allocation order, even after a callback
+    /// has asked for a generated name. Mixing the orders pairwise would break transitivity.
+    pub(super) fn cmp_fvar_keys(&self, x: u32, y: u32) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        let supplied = |i| {
+            let name = self.fvar_name.get(&i)?.name();
+            (!self.generated_names[0].get(&i).is_some_and(|&n| lean_rt::name::eq(n, name))).then_some(name)
+        };
+        match (supplied(x), supplied(y)) {
+            (Some(a), Some(b)) => a.quick_cmp(b).then(x.cmp(&y)),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => x.cmp(&y),
+        }
+    }
+
     /// Probe the metavariable maps.
     pub(super) fn known_mvar(&self, name: Ref<'_, lean_rt::views::Name>, level: bool) -> Option<u32> {
         let map = if level { &self.metavariable_names.levels } else { &self.metavariable_names.exprs };
@@ -3626,6 +3643,28 @@ mod tests {
                 h.hs.end_declaration();
             });
         }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn mixed_fvar_keys_keep_native_order_across_generated_names() {
+        let mut h = Handles::default();
+        let a = Obj::<lean_rt::views::Name>::of_str("a");
+        let b = Obj::<lean_rt::views::Name>::of_str("b");
+        let (first, second) = if a.borrow().quick_cmp(b.borrow()).is_lt() { (a, b) } else { (b, a) };
+        let shared = NameKey::from_owned(first);
+        h.fvar_name.insert(4, shared.clone());
+        h.fvar_name.insert(6, shared.clone());
+        h.add_fvar_alt(shared, 4, 6);
+        h.fvar_name.insert(2, NameKey::from_owned(second));
+        for id in [3, 1, 5] {
+            var_name(&mut h.fvar_name, &mut h.fvar_of, &mut h.generated_names[0], &mut h.generated_prefixes[0], "_leap_fvar", id);
+            let order = [4, 6, 2, 1, 3, 5];
+            for (i, &x) in order.iter().enumerate() {
+                for (j, &y) in order.iter().enumerate() {
+                    assert_eq!(h.cmp_fvar_keys(x, y), i.cmp(&j));
+                }
+            }
+        }
     }
 
     #[test]
