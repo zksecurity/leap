@@ -689,6 +689,7 @@ fn build_with(
         m.root_kernels.sources.image_slots = Some(slots);
     }
     m.root_kernels.sources.dep_store = Some(set.dir.join("artifacts"));
+    m.root_kernels.sources.dep_artifacts = std::sync::Arc::from(set_hashes.as_slice());
     for (&dep_idx, names) in &dep_special_names {
         m.root_kernels.sources.record_installed_special(dep_idx, names);
         for name in names {
@@ -6899,7 +6900,7 @@ fn store_artifact_opt(cx: &mut Cx, k: usize, origin: crate::artifact::Origin, co
     let in_isolated = cx.e.m.kernel_in_isolated;
     let sources = &mut cx.e.m.root_kernels.sources;
     if in_isolated {
-        sources.record_excluded(native, at, false);
+        sources.record_excluded(native, at, false, &data.special_names);
     } else {
         sources.record_installed_special(k as u32, &data.special_names);
         sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, false));
@@ -6929,7 +6930,7 @@ pub(super) fn build_isolated_kernel_for(cx: &Cx, k: usize) -> Result<crate::kern
             if !use_image {
                 let dep_store = sources.dep_store.as_deref()
                     .ok_or_else(|| format!("isolated kernel for {}: missing dependency store", cx.artifacts.name(k)))?;
-                let hash = cx.artifacts.artifact(j)
+                let hash = sources.dep_artifacts.get(j).copied()
                     .ok_or_else(|| format!("isolated kernel for {}: missing dependency artifact {}", cx.artifacts.name(k), cx.artifacts.name(j)))?;
                 let artifact = crate::artifact::Artifact::open(dep_store, &hash)?;
                 let (offset, len, k_hash) = artifact.place(crate::artifact::Section::Kernel)?;

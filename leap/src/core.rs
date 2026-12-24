@@ -916,7 +916,7 @@ impl Core for Meta {
             let Some((_, sections)) = &self.root_kernels.sources.image else { return true };
             let mapped = self.root_kernels.sources.image_index(j);
             sections.iter().any(|&(k, _)| k == mapped)
-                || self.root_kernels.sources.imported.iter().any(|(m, _, _)| m.index == j)
+                || self.root_kernels.sources.section_for(j).is_some()
         };
         if let Some(&(i, ..)) = imports.iter().find(|&&(i, ..)| !check_loaded(i)) {
             return Err(ImportRootError::NotLoaded(modules.name(i)));
@@ -930,23 +930,90 @@ impl Core for Meta {
         let r = modules.add_module(root, &imports, is_module);
         modules.set_server_level(r, server);
         let visible = modules.visible(r);
+        let root_loaded = modules.loaded(r);
         let (view, order) = (modules.view(&visible), modules.import_order(r, &visible));
         let sources = &self.root_kernels.sources;
         let partial_axioms = crate::build::artifacts::seen_as_axioms(&sources.partial_axioms, modules, &visible);
         let imports: Vec<u32> = imports.iter().map(|&(i, ..)| i).collect();
-        let closure = sources.closure(&imports);
-        let batch_axioms = (!sources.partial_axioms.is_empty() && closure.len() >= crate::build::artifacts::PARTIAL_AXIOM_BATCH_THRESHOLD)
+        let ws_closure = sources.closure(&imports);
+        let use_image = sources.image.is_some()
+            && !sources.root_image_conflicts_with(&ws_closure, |o| o != r && root_loaded.contains(o));
+        let mut dep_replay: Vec<(crate::kernel::worker::NativeModule, crate::kernel::worker::SectionAt, bool)> = Vec::new();
+        if !use_image && !imports.is_empty() && sources.image.is_some() {
+            let mut img_k_hashes = rustc_hash::FxHashMap::default();
+            if let Some((_, img_secs)) = sources.image.as_ref() {
+                for &(mapped_k, h) in img_secs {
+                    img_k_hashes.insert(mapped_k, h);
+                }
+            }
+            let dep_store = sources.dep_store.as_deref()
+                .expect("a root replaying image dependencies needs sources.dep_store");
+            let dep_count = sources.dep_artifacts.len();
+            let mut replayed_k_hashes = rustc_hash::FxHashMap::default();
+            let dep_indices: Vec<u32> = root_loaded
+                .iter()
+                .filter(|&j| j != r && (j as usize) < dep_count && sources.section_for(j).is_none())
+                .collect();
+            let dep_batch = (!sources.partial_axioms.is_empty()
+                && dep_indices.len() >= crate::build::artifacts::PARTIAL_AXIOM_BATCH_THRESHOLD)
+                .then(|| crate::build::artifacts::PartialAxiomIndex::new(&sources.partial_axioms, modules));
+            for j in dep_indices {
+                let hash = sources.dep_artifacts[j as usize];
+                let artifact = crate::artifact::Artifact::open(dep_store, &hash)
+                    .unwrap_or_else(|e| panic!("opening dependency artifact for import root {}: {e}", self.st.names.display(modules.name(j))));
+                let (offset, len, k_hash) = artifact.place(crate::artifact::Section::Kernel)
+                    .unwrap_or_else(|e| panic!("reading dependency kernel section for import root {}: {e}", self.st.names.display(modules.name(j))));
+                replayed_k_hashes.insert(j, k_hash);
+                let at = crate::kernel::worker::SectionAt {
+                    path: artifact.path.clone(),
+                    offset: offset as u64,
+                    len: len as u64,
+                    hash: k_hash,
+                };
+                let direct_imports: Vec<(u32, crate::artifact::Hash)> = modules
+                    .import_indices(j)
+                    .into_iter()
+                    .map(|d| {
+                        let kh = replayed_k_hashes
+                            .get(&d)
+                            .copied()
+                            .or_else(|| sources.section_for(d).map(|(_, a, _)| a.hash))
+                            .or_else(|| img_k_hashes.get(&sources.image_index(d)).copied())
+                            .unwrap_or_else(|| panic!("missing kernel hash for dependency import {d} of {j}"));
+                        (d, kh)
+                    })
+                    .collect();
+                let dep_partial_axioms = match &dep_batch {
+                    Some(index) => index.seen_axioms(&sources.partial_axioms, modules, j),
+                    None => crate::build::artifacts::module_partial_axioms(&sources.partial_axioms, modules, j),
+                };
+                let (dep_expose_all, dep_expose_private_of) = modules.body_visibility(j);
+                let unexposed_defs = sources.unexposed_defs.get(&j).cloned().unwrap_or_default();
+                let native = crate::kernel::worker::NativeModule {
+                    index: j,
+                    name: self.st.names.display(modules.name(j)),
+                    imports: direct_imports,
+                    partial_axioms: dep_partial_axioms,
+                    expose_all: dep_expose_all,
+                    expose_private_of: dep_expose_private_of,
+                    unexposed_defs,
+                };
+                dep_replay.push((native, at, true));
+            }
+        }
+        let batch_axioms = (!sources.partial_axioms.is_empty() && ws_closure.len() >= crate::build::artifacts::PARTIAL_AXIOM_BATCH_THRESHOLD)
             .then(|| crate::build::artifacts::PartialAxiomIndex::new(&sources.partial_axioms, modules));
-        let sections = closure.into_iter().map(|(module, at, from_user_cache)| {
+        let mut sections = dep_replay;
+        sections.extend(ws_closure.into_iter().map(|(module, at, from_user_cache)| {
             let partial_axioms = match &batch_axioms {
                 Some(index) => index.seen_axioms(&sources.partial_axioms, modules, module.index),
                 None => crate::build::artifacts::module_partial_axioms(&sources.partial_axioms, modules, module.index),
             };
             (crate::kernel::worker::NativeModule { partial_axioms, ..module.clone() }, at.clone(), *from_user_cache)
-        }).collect();
+        }));
         let (expose_all, expose_private_of) = modules.body_visibility(r);
         self.root_kernels.add_root(r, crate::meta::realize::Root {
-            name: self.st.names.display(root), imports, partial_axioms, expose_all, expose_private_of, sections, own_from: self.env.len(),
+            name: self.st.names.display(root), imports, partial_axioms, expose_all, expose_private_of, sections, own_from: self.env.len(), use_image,
         });
         Ok(ImportRoot { environment: self.import_root_environment(root), view, order, uses_workspace })
     }

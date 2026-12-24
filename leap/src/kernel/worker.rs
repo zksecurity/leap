@@ -236,8 +236,13 @@ pub struct KernelSources {
     /// Sections of excluded workspace modules, in installation order (without partial axioms), so isolated kernels
     /// and import roots can replay them over their own import closures.
     pub excluded_sections: Vec<(NativeModule, SectionAt, bool)>,
-    /// Artifact store of the dependency set, used when an isolated kernel replays dependencies without `image`.
+    /// Protected names declared by each excluded workspace module, so import roots only disable `image` when a
+    /// workspace section being replayed actually conflicts with an unimported owner in `image`.
+    pub excluded_special_names: FxHashMap<u32, Vec<String>>,
+    /// Artifact store of the dependency set, used when an isolated kernel or import root replays dependencies without `image`.
     pub dep_store: Option<std::path::PathBuf>,
+    /// Artifact hashes of dependency modules `0..deps`, matching `dep_store`.
+    pub dep_artifacts: std::sync::Arc<[crate::artifact::Hash]>,
 }
 
 impl KernelSources {
@@ -312,8 +317,17 @@ impl KernelSources {
     }
 
     /// Record that module `module.index` is excluded from the shared kernel, keeping its section for isolated kernels.
-    pub(crate) fn record_excluded(&mut self, mut module: NativeModule, at: SectionAt, from_user_cache: bool) {
+    pub(crate) fn record_excluded(
+        &mut self,
+        mut module: NativeModule,
+        at: SectionAt,
+        from_user_cache: bool,
+        special_names: &[String],
+    ) {
         self.excluded.insert(module.index);
+        if !special_names.is_empty() {
+            self.excluded_special_names.insert(module.index, special_names.to_vec());
+        }
         module.partial_axioms.clear();
         if !self.excluded_sections.iter().any(|(m, _, _)| m.index == module.index) {
             self.excluded_sections.push((module, at, from_user_cache));
@@ -334,6 +348,27 @@ impl KernelSources {
     /// Whether `self.image` contains any protected-name owner outside `loaded`.
     pub(crate) fn image_conflicts_with(&self, loaded: impl Fn(u32) -> bool) -> bool {
         self.dep_special_owners.values().any(|&owner| !loaded(owner))
+    }
+
+    /// Whether loading `self.image` for an import root with transitive closure `loaded` and workspace sections
+    /// `imported` would conflict with any replayed section's protected names. Fresh declarations inside a root always
+    /// mint copies for protected names (`Input::declaration_name`), so an unrelated protected owner in `self.image`
+    /// only conflicts when a replayed excluded workspace section in `imported` declares that protected name.
+    pub(crate) fn root_image_conflicts_with(
+        &self,
+        imported: &[&(NativeModule, SectionAt, bool)],
+        loaded: impl Fn(u32) -> bool,
+    ) -> bool {
+        if self.image.is_none() || self.dep_special_owners.is_empty() || self.excluded_special_names.is_empty() {
+            return false;
+        }
+        imported.iter().any(|(m, _, _)| {
+            self.excluded_special_names.get(&m.index).is_some_and(|names| {
+                names.iter().any(|name| {
+                    self.dep_special_owners.get(name).is_some_and(|&owner| !loaded(owner))
+                })
+            })
+        })
     }
 
     /// Find the recorded section (imported or excluded) of workspace module `index`.
@@ -665,7 +700,7 @@ impl BuildKernel {
         Self::start_bin_with_trust(std::path::Path::new("/proc/self/exe"), Some(inherit_pid), trust_log.map(std::path::Path::to_path_buf), false, None)
     }
 
-    fn start_with_trust_log_and_store(
+    pub(crate) fn start_with_trust_log_and_store(
         trust_log: Option<&std::path::Path>,
         trusted_store: Option<&std::path::Path>,
     ) -> Result<Self, String> {
@@ -2258,6 +2293,7 @@ impl BuildKernel {
     #[allow(clippy::too_many_arguments)]
     pub fn open_root(
         sources: &KernelSources,
+        use_image: bool,
         imported: &[(NativeModule, SectionAt, bool)],
         root: u32,
         name: &str,
@@ -2268,9 +2304,11 @@ impl BuildKernel {
         own_from: usize,
     ) -> Result<Self, String> {
         let trust_log = sources.trust_log.as_deref();
+        let trusted_store = (!use_image && !imports.is_empty()).then(|| sources.dep_store.as_deref()).flatten();
         Self::open_root_with(
-            || Self::start_with_trust_log(trust_log),
+            || Self::start_with_trust_log_and_store(trust_log, trusted_store),
             sources,
+            use_image,
             imported,
             root,
             name,
@@ -2286,6 +2324,7 @@ impl BuildKernel {
     pub(crate) fn open_root_with(
         start: impl FnOnce() -> Result<Self, String>,
         sources: &KernelSources,
+        use_image: bool,
         imported: &[(NativeModule, SectionAt, bool)],
         root: u32,
         name: &str,
@@ -2313,16 +2352,11 @@ impl BuildKernel {
             w.done()?;
             return Ok(kernel);
         }
-        let mut closure_indices: FxHashSet<u32> = imports.iter().copied().collect();
-        for (m, _, _) in imported {
-            closure_indices.insert(m.index);
-            closure_indices.extend(m.imports.iter().map(|&(idx, _)| idx));
-        }
-        let use_image = sources.image.is_some() && !sources.image_conflicts_with(|o| closure_indices.contains(&o));
-        if use_image {
-            let (path, sections) = sources.image.as_ref().expect("image checked above");
+        let mut in_image = rustc_hash::FxHashSet::default();
+        if use_image && let Some((path, sections)) = sources.image.as_ref() {
             w.request(&Request::LoadRootImage(path.clone(), sections.clone()));
             w.done()?;
+            in_image.extend(sections.iter().map(|&(k, _)| k));
             let img_unexposed = sources.image_hidden(&sources.unexposed_defs, sections);
             if !img_unexposed.is_empty() {
                 w.request(&Request::RegisterUnexposedDefs(img_unexposed));
@@ -2332,17 +2366,33 @@ impl BuildKernel {
             w.request(&Request::NewRoot);
             w.done()?;
         }
-        if !sources.registered.is_empty() {
-            w.request(&Request::RegisterModules(sources.registered.clone()));
+        let mut seen_reg = in_image.clone();
+        let mut pending_reg: Vec<(u32, String)> = Vec::new();
+        for &(idx, ref nm) in &sources.registered {
+            if seen_reg.insert(idx) {
+                pending_reg.push((idx, nm.clone()));
+            }
+        }
+        for (module, _, _) in imported {
+            let mapped = sources.image_index(module.index);
+            if seen_reg.insert(mapped) {
+                pending_reg.push((mapped, module.name.clone()));
+            }
+        }
+        if !pending_reg.is_empty() {
+            w.request(&Request::RegisterModules(pending_reg));
             w.done()?;
         }
         let mut in_flight = 0usize;
         for (module, at, from_user_cache) in imported {
+            let mut mapped = sources.image_module(module.clone());
+            if in_image.contains(&mapped.index) {
+                continue;
+            }
             if in_flight >= 32 {
                 w.done()?;
                 in_flight -= 1;
             }
-            let mut mapped = sources.image_module(module.clone());
             if let Some(names) = sources.unexposed_defs.get(&module.index) {
                 mapped.unexposed_defs = names.clone();
             }
@@ -7437,6 +7487,7 @@ mod tests {
             BuildKernel::open_root_with(
                 || BuildKernel::open_session_on(parent_pid),
                 &KernelSources::default(),
+                false,
                 &[],
                 1,
                 "_leap_import_root_1",
@@ -10346,6 +10397,7 @@ mod tests {
         let mut root_k = BuildKernel::open_root_with(
             || BuildKernel::start_bin_with_trust(&bin, None, trust_log.clone(), false, None),
             &sources,
+            true,
             &[(m1.clone(), at1.clone(), false)],
             2,
             "RootM2",
@@ -10896,6 +10948,7 @@ mod tests {
         let mut root_k = BuildKernel::open_root_with(
             || BuildKernel::start_bin_with_trust(&bin, None, trust_log.clone(), false, None),
             &sources,
+            true,
             &[(m1.clone(), at1.clone(), false), (m4.clone(), at4.clone(), true)],
             5,
             "RootM5",
@@ -11079,5 +11132,202 @@ mod tests {
 
         drop(kernel);
         assert_eq!(thread.join().unwrap(), Stop::Quit);
+    }
+
+    #[test]
+    fn import_root_image_isolation_and_excluded_replay() {
+        let dir = std::env::temp_dir().join(format!("leap-root-iso-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dep_store = dir.join("dep-store");
+        let ws_store = dir.join("ws-store");
+        let img_dir = dir.join("img");
+        std::fs::create_dir_all(&dep_store).unwrap();
+        std::fs::create_dir_all(&ws_store).unwrap();
+        std::fs::create_dir_all(&img_dir).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let bin = exe.ancestors().map(|d| d.join("leap-elab")).find(|p| p.is_file())
+            .unwrap_or_else(|| panic!("no leap-elab binary above {}", exe.display()));
+
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let env = crate::env::Env::new(Vec::new());
+
+        let true_n = st.names.of("True");
+        let true_intro_n = st.names.of("True.intro");
+        let false_n = st.names.of("False");
+        let dval_n = st.names.of("DVal");
+        let oval_n = st.names.of("OVal");
+        let wval_n = st.names.of("WVal");
+        let true_c = st.cnst(true_n, &[]);
+        let false_c = st.cnst(false_n, &[]);
+
+        let ind_true = Const {
+            name: true_n,
+            lparams: vec![],
+            ty: prop,
+            kind: Kind::Induct {
+                nparams: 0,
+                nindices: 0,
+                all: vec![true_n],
+                ctors: vec![true_intro_n],
+                is_rec: false,
+                reflexive: false,
+                nnested: 0,
+            },
+            unsafe_: false,
+        };
+        let ctor_true = Const {
+            name: true_intro_n,
+            lparams: vec![],
+            ty: true_c,
+            kind: Kind::Ctor { induct: true_n, cidx: 0, nparams: 0, nfields: 0 },
+            unsafe_: false,
+        };
+        let ind_false = Const {
+            name: false_n,
+            lparams: vec![],
+            ty: prop,
+            kind: Kind::Induct {
+                nparams: 0,
+                nindices: 0,
+                all: vec![false_n],
+                ctors: vec![],
+                is_rec: false,
+                reflexive: false,
+                nnested: 0,
+            },
+            unsafe_: false,
+        };
+        let dval = Const { name: dval_n, lparams: vec![], ty: true_c, kind: Kind::Axiom, unsafe_: false };
+        let oval = Const { name: oval_n, lparams: vec![], ty: false_c, kind: Kind::Axiom, unsafe_: false };
+        let wval = Const { name: wval_n, lparams: vec![], ty: false_c, kind: Kind::Axiom, unsafe_: false };
+
+        let store_artifact = |store: &std::path::Path, mod_name: &str, kernel_bytes: &[u8]| -> (crate::artifact::Hash, SectionAt) {
+            let header = crate::artifact::Header {
+                module: mod_name.to_owned(),
+                origin: crate::artifact::Origin::Built,
+                base: [0u8; 32],
+                direct: Vec::new(),
+            };
+            let h = crate::artifact::store(store, &header, &[], &[(crate::artifact::Section::Kernel, kernel_bytes)]).unwrap();
+            let art = crate::artifact::Artifact::open(store, &h).unwrap();
+            let (off, len, kh) = art.place(crate::artifact::Section::Kernel).unwrap();
+            (h, SectionAt { path: art.path.clone(), offset: off as u64, len: len as u64, hash: kh })
+        };
+
+        // Produce dependency sections:
+        // M0 (0): declares protected `True` / `True.intro`
+        // M1 (1, imports M0): declares `DVal : True`
+        // M2 (2, unrelated): declares protected `False` and `OVal : False`
+        let mut prod = BuildKernel::start_bin(&bin).unwrap();
+        prod.register_modules(&[
+            (0, "Dep0".into()),
+            (1, "Dep1".into()),
+            (2, "DepOther".into()),
+        ]).unwrap();
+
+        let m0 = NativeModule { index: 0, name: "Dep0".into(), imports: vec![], partial_axioms: vec![], expose_all: true, expose_private_of: vec![], unexposed_defs: Default::default() };
+        prod.begin_module(m0.clone()).unwrap();
+        prod.check(&st, &env, &[&ind_true, &ctor_true]).unwrap();
+        let (k0_hash, k0_bytes) = prod.commit_module(Provenance::Source).unwrap();
+        let (art0_hash, at0) = store_artifact(&dep_store, "Dep0", &k0_bytes);
+        assert_eq!(at0.hash, k0_hash);
+
+        let m1 = NativeModule { index: 1, name: "Dep1".into(), imports: vec![(0, k0_hash)], partial_axioms: vec![], expose_all: true, expose_private_of: vec![], unexposed_defs: Default::default() };
+        prod.begin_module(m1.clone()).unwrap();
+        prod.check(&st, &env, &[&dval]).unwrap();
+        let (k1_hash, k1_bytes) = prod.commit_module(Provenance::Source).unwrap();
+        let (art1_hash, at1) = store_artifact(&dep_store, "Dep1", &k1_bytes);
+        assert_eq!(at1.hash, k1_hash);
+
+        let m2 = NativeModule { index: 2, name: "DepOther".into(), imports: vec![], partial_axioms: vec![], expose_all: true, expose_private_of: vec![], unexposed_defs: Default::default() };
+        prod.begin_module(m2.clone()).unwrap();
+        prod.check(&st, &env, &[&ind_false, &oval]).unwrap();
+        let (k2_hash, k2_bytes) = prod.commit_module(Provenance::Source).unwrap();
+        let (art2_hash, at2) = store_artifact(&dep_store, "DepOther", &k2_bytes);
+        assert_eq!(at2.hash, k2_hash);
+
+        let img_path = img_dir.join("kernel.image");
+        prod.write_image(&img_path).unwrap();
+        let img_sections = vec![(0, k0_hash), (1, k1_hash), (2, k2_hash)];
+        drop(prod);
+
+        // Produce excluded workspace module M3 (3, imports M1 only): declares `False` (colliding with DepOther) and `WVal : False`.
+        let mut prod_ws = BuildKernel::start_bin_with_trust(&bin, None, None, false, Some(&dep_store)).unwrap();
+        prod_ws.register_modules(&[(0, "Dep0".into()), (1, "Dep1".into()), (3, "WsExcl".into())]).unwrap();
+        prod_ws.import_cached_section(m0.clone(), at0.clone()).unwrap();
+        prod_ws.import_cached_section(m1.clone(), at1.clone()).unwrap();
+        let m3 = NativeModule { index: 3, name: "WsExcl".into(), imports: vec![(1, k1_hash)], partial_axioms: vec![], expose_all: true, expose_private_of: vec![], unexposed_defs: Default::default() };
+        prod_ws.begin_module(m3.clone()).unwrap();
+        prod_ws.check(&st, &env, &[&ind_false, &wval]).unwrap();
+        let (k3_hash, k3_bytes) = prod_ws.commit_module(Provenance::Source).unwrap();
+        let (_, at3) = store_artifact(&ws_store, "WsExcl", &k3_bytes);
+        assert_eq!(at3.hash, k3_hash);
+        let trust_log = prod_ws.trust_log_path().map(std::path::Path::to_path_buf);
+        drop(prod_ws);
+
+        let mut sources = KernelSources {
+            image: Some((img_path, img_sections)),
+            registered: vec![(3, "WsExcl".into())],
+            dep_store: Some(dep_store.clone()),
+            dep_artifacts: std::sync::Arc::from([art0_hash, art1_hash, art2_hash].as_slice()),
+            trust_log: trust_log.clone(),
+            ..Default::default()
+        };
+        sources.dep_special_owners.insert("True".into(), 0);
+        sources.dep_special_owners.insert("True.intro".into(), 0);
+        sources.dep_special_owners.insert("False".into(), 2);
+        sources.record_excluded(m3.clone(), at3.clone(), false, &["False".into()]);
+
+        // 1. Image-only dependency M1 (transitively imports protected M0) while unrelated M2 owns `False` in image:
+        //    no workspace section conflicts with image -> `use_image = true` loads image directly without dropping M1.
+        assert!(!sources.root_image_conflicts_with(&[], |o| o == 0 || o == 1));
+        let mut root_dep = BuildKernel::open_root_with(
+            || BuildKernel::start_bin_with_trust(&bin, None, trust_log.clone(), false, None),
+            &sources,
+            true,
+            &[],
+            4,
+            "RootDepOnly",
+            &[1],
+            &[],
+            true,
+            &[],
+            0,
+        ).unwrap();
+        assert!(root_dep.declared(&st, dval_n));
+        assert!(root_dep.declared(&st, true_n));
+        assert!(!root_dep.declared(&st, oval_n));
+        assert!(!root_dep.declared(&st, false_n));
+        let fresh_in_root = Const { name: st.names.of("FreshRootAx"), lparams: vec![], ty: true_c, kind: Kind::Axiom, unsafe_: false };
+        root_dep.check(&st, &env, &[&fresh_in_root]).unwrap();
+        drop(root_dep);
+
+        // 2. Excluded workspace module M3 (declaring protected `False` over M1) conflicts with M2 in image:
+        //    `root_image_conflicts_with` disables image, and replaying M0 + M1 from `dep_store` + M3 over `NewRoot` succeeds.
+        let m3_entry = (m3.clone(), at3.clone(), false);
+        assert!(sources.root_image_conflicts_with(&[&m3_entry], |o| o == 0 || o == 1 || o == 3));
+        let mut root_excl = BuildKernel::open_root_with(
+            || BuildKernel::start_bin_with_trust(&bin, None, trust_log.clone(), false, Some(&dep_store)),
+            &sources,
+            false,
+            &[(m0, at0, true), (m1, at1, true), m3_entry],
+            5,
+            "RootExclWs",
+            &[3],
+            &[],
+            true,
+            &[],
+            0,
+        ).unwrap();
+        assert!(root_excl.declared(&st, dval_n));
+        assert!(root_excl.declared(&st, wval_n));
+        assert!(root_excl.declared(&st, false_n));
+        assert!(!root_excl.declared(&st, oval_n));
+        let fresh_excl = Const { name: st.names.of("FreshExclAx"), lparams: vec![], ty: false_c, kind: Kind::Axiom, unsafe_: false };
+        root_excl.check(&st, &env, &[&fresh_excl]).unwrap();
+        drop(root_excl);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

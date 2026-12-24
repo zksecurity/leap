@@ -498,7 +498,7 @@ fn flush_deferred_kernel_in(meta: &mut crate::meta::Meta, artifacts: &super::art
         let native = artifacts.native(k, meta.modules.as_ref().expect("the build's modules"));
         if !meta.root_kernels.sources.can_install(index, artifacts.direct_imports(k), artifacts.special_names(k)) {
             meta.kernel_deferred.pop_front();
-            meta.root_kernels.sources.record_excluded(native, at, from_cache);
+            meta.root_kernels.sources.record_excluded(native, at, from_cache, artifacts.special_names(k));
             continue;
         }
         let mapped = meta.root_kernels.sources.image_module(native.clone());
@@ -835,7 +835,7 @@ fn install_prefetched_artifact_timed(
         debug_assert_eq!(new_k_hash, new_kernel_hash);
         let at = crate::kernel::worker::SectionAt { path: new_artifact.path.clone(), offset: new_k_off as u64, len: new_k_len as u64, hash: new_k_hash };
         if isolated_repack {
-            meta.root_kernels.sources.record_excluded(native, at, false);
+            meta.root_kernels.sources.record_excluded(native, at, false, &output.special_names);
         } else {
             if is_zygote {
                 meta.kernel_replayed.push((native.index, at.clone(), false));
@@ -869,6 +869,17 @@ fn install_prefetched_artifact_timed(
         assert_eq!(cx.artifacts.kernel_hash(k), Some(kernel_hash), "{module}: preinstalled kernel section hash mismatch");
     } else if already_in_ws_kernel {
         assert_eq!(cx.artifacts.kernel_hash(k), Some(kernel_hash), "{module}: preinstalled workspace kernel section hash mismatch");
+        let at = crate::kernel::worker::SectionAt { path: artifact.path.clone(), offset: kernel_offset as u64, len: kernel_len as u64, hash: kernel_hash };
+        let native = cx.artifacts.native(k, meta.modules.as_ref().expect("the build's modules"));
+        if !meta.root_kernels.sources.imported.iter().any(|(m, _, _)| m.index == native.index) {
+            meta.root_kernels.sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, from_user_cache));
+        }
+        if !output.special_names.is_empty() {
+            meta.root_kernels.sources.record_installed_special(k as u32, &output.special_names);
+            for name in &output.special_names {
+                meta.root_kernels.sources.dep_special_owners.insert(name.clone(), k as u32);
+            }
+        }
         if !restored_unexposed.is_empty() {
             let mapped_k = meta.root_kernels.sources.image_index(k as u32);
             if let Some(res) = meta.with_live_kernel(|kernel| kernel.register_unexposed_defs(mapped_k, restored_unexposed.clone())) {
@@ -887,7 +898,7 @@ fn install_prefetched_artifact_timed(
         let native = cx.artifacts.native(k, modules);
         let can_install = meta.root_kernels.sources.can_install(k as u32, cx.artifacts.direct_imports(k), &output.special_names);
         if !can_install {
-            meta.root_kernels.sources.record_excluded(native, at, from_user_cache);
+            meta.root_kernels.sources.record_excluded(native, at, from_user_cache, &output.special_names);
         } else if is_zygote && defer_kernel {
             meta.kernel_deferred.push_back((native.index, at.clone(), from_user_cache));
             cx.e.m.root_kernels.sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, from_user_cache));
@@ -1118,6 +1129,17 @@ fn install_repack_only_artifact(
         assert_eq!(cx.artifacts.kernel_hash(k), Some(kernel_hash), "{module}: preinstalled kernel section hash mismatch");
     } else if already_in_ws_kernel {
         assert_eq!(cx.artifacts.kernel_hash(k), Some(kernel_hash), "{module}: preinstalled workspace kernel section hash mismatch");
+        let at = crate::kernel::worker::SectionAt { path: artifact.path.clone(), offset: kernel_offset as u64, len: kernel_len as u64, hash: kernel_hash };
+        let native = cx.artifacts.native(k, meta.modules.as_ref().expect("the build's modules"));
+        if !meta.root_kernels.sources.imported.iter().any(|(m, _, _)| m.index == native.index) {
+            meta.root_kernels.sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, from_user_cache));
+        }
+        if !output.special_names.is_empty() {
+            meta.root_kernels.sources.record_installed_special(k as u32, &output.special_names);
+            for name in &output.special_names {
+                meta.root_kernels.sources.dep_special_owners.insert(name.clone(), k as u32);
+            }
+        }
         if !restored_unexposed.is_empty() {
             let mapped_k = meta.root_kernels.sources.image_index(k as u32);
             if let Some(res) = meta.with_live_kernel(|kernel| kernel.register_unexposed_defs(mapped_k, restored_unexposed.clone())) {
@@ -1134,7 +1156,7 @@ fn install_repack_only_artifact(
         let modules = meta.modules.as_ref().expect("the build's modules");
         let native = cx.artifacts.native(k, modules);
         if !meta.root_kernels.sources.can_install(k as u32, cx.artifacts.direct_imports(k), &output.special_names) {
-            meta.root_kernels.sources.record_excluded(native, at, from_user_cache);
+            meta.root_kernels.sources.record_excluded(native, at, from_user_cache, &output.special_names);
         } else {
             if defer_kernel {
                 meta.kernel_deferred.push_back((native.index, at.clone(), from_user_cache));
