@@ -1285,8 +1285,7 @@ pub(super) struct BuildImports {
     pending_module_ir_unknown: Shared<FxHashSet<ModuleId>>,
     /// Legacy unknown modules already mapped in this lane (avoids mutating `pending_module_ir_unknown` after fork).
     resolved_ir_unknown: Shared<FxHashSet<ModuleId>>,
-    /// The content hash of each build module's entries (its artifact's section), which its precompiled library is kept
-    /// by.
+    /// The IR identity used by each build module's precompiled library.
     module_entries_content: crate::shared::LaneMap<ModuleId, [u8; 32]>,
     /// Whether an installed build module may carry `Lean.regularInitAttr` entries in its entries or IR sections.
     build_has_regular_init: crate::shared::LaneMap<ModuleId, bool>,
