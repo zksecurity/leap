@@ -250,6 +250,14 @@ pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref
     } else if !lean_rt::native::decls_unique(&decls) {
         return;
     }
+    // A proof-only module can still have native link inputs, but its own
+    // library would contain only an empty descriptor.
+    if decls.is_empty() {
+        if load_into_rt {
+            LOADED.with(|l| l.borrow_mut().insert(module.to_string()));
+        }
+        return;
+    }
     // Module code can call the host fold projection just like the toolchain library.
     let mut indirect = FxHashSet::from_iter([lean_rt::ir::FOLD_RESULT.to_owned()]);
     let mut key = blake3::Hasher::new_derive_key("leap precompiled module v1");

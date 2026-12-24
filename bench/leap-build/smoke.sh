@@ -81,6 +81,8 @@ printf '\nexample : Dep.answer = 41 := Dep.answer_eq\n' >> Root.lean
 grep -q 'Built Dep ' "$work/proof.log" || { cat "$work/proof.log" >&2; exit 1; }
 native_files > "$work/proof-native"
 diff -u "$work/packed-native" "$work/proof-native"
+# Dep has executable code and an export. Its proof-only import needs no library.
+[ "$(grep -vc '\.exports\.so$' "$work/packed-libs")" = 1 ] || { cat "$work/packed-libs" >&2; exit 1; }
 # Changing the exported implementation must invalidate the module library.
 sed -i 's/getD 0/getD 3/' "$work/dep/Dep.lean"
 sed -i 's/empty 1 == 0/empty 1 == 3/' Root.lean
