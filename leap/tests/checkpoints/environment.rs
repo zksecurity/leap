@@ -3108,22 +3108,48 @@ fn damaged_dependency_image_replays_the_requested_modules() {
     assert!(fs::read_dir(cache.join("ws-dep-staging")).unwrap().all(|e| !e.unwrap().path().is_dir()));
 }
 
-/// The exception contains a numeric name. Lean's pretty printer marks it as inaccessible in expressions.
-fn numbered_nested_auxiliary(src: &str) -> String {
+/// Run each kernel's exception checks with its own structural name and pretty-printed spelling.
+fn nested_exception_builds(src: &str) -> (String, String) {
+    let fixture = Project::temporary("kernel_ex_provisional");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+    // Lean prints a numeric component as part of an inaccessible name in these expressions.
     assert!(src.contains("`_nested.List_1") && src.contains("\"_nested.List_1\""));
-    src.replace("`_nested.List_1", "(Name.num `_nested 1)").replace("\"_nested.List_1\"", "\"_nested✝¹⁻⁰\"")
+    let numeric = src.replace("`_nested.List_1", "(Name.num `_nested 1)").replace("\"_nested.List_1\"", "\"_nested✝¹⁻⁰\"");
+    let run = |src: &str, dir: &std::path::Path, bin: &std::path::Path, home: Option<&std::path::Path>| -> String {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        std::fs::write(dir.join("lakefile.toml"), "name = \"exprov\"\ndefaultTargets = [\"Check\"]\n[[lean_lib]]\nname = \"Check\"\n").unwrap();
+        std::fs::write(dir.join("Check.lean"), src).unwrap();
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(dir)
+            .args(["build"])
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        if let Some(h) = home {
+            cmd.env("HOME", h)
+                .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
+                .env("LEAP_BUILD_LANES", "1")
+                .env_remove("LEAP_BUILD_CACHE");
+        }
+        let out = run_fixture_command(&mut cmd);
+        let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "build failed in {}:\n{combined}", dir.display());
+        combined
+    };
+
+    let stock_out = run(src, &root.join("stock"), &elan.join("toolchains").join(toolchain).join("bin/lake"), None);
+    let leap_out = run(&numeric, &root.join("leap"), &leap, Some(&leap_home));
+    (stock_out, leap_out)
 }
 
 /// Check each kernel's spelling in the exception term and rendered diagnostic, then check rollback.
 #[test]
 fn nested_auxiliaries_in_kernel_exceptions() {
-    let source = include_str!("../fixtures/nested_auxiliary_errors.lean");
-    let project = fixture(&[("Aeneas", source)]);
-    let numeric = numbered_nested_auxiliary(source);
-    std::fs::write(project.0.join("Aeneas.lean"), numeric).unwrap();
-    let out = project.0.join("out");
-    let stderr = run_build(&project, &out, "Aeneas", &[]);
-    assert_eq!(statuses(&out, &stderr), ["Aeneas"]);
+    nested_exception_builds(include_str!("../fixtures/nested_auxiliary_errors.lean"));
 }
 
 #[test]
@@ -3226,10 +3252,6 @@ fn lsp_interactive_requests_answer_promptly() {
 /// types), while the live environment after catch stays rolled back.
 #[test]
 fn kernel_exception_environment_keeps_provisional_inductive_constants() {
-    let fixture = Project::temporary("kernel_ex_provisional");
-    let root = &fixture.0;
-    let (leap, leap_home, elan) = leap_install(root);
-    let toolchain = env!("LEAN_ELAN");
     let src = concat!(
         "import Lean\n",
         "open Lean\n",
@@ -3275,33 +3297,7 @@ fn kernel_exception_environment_keeps_provisional_inductive_constants() {
         "    throwError \"case3: Bad survived rollback\"\n",
     );
 
-    let numeric = numbered_nested_auxiliary(src);
-    let run = |src: &str, dir: &std::path::Path, bin: &std::path::Path, home: Option<&std::path::Path>| -> String {
-        std::fs::create_dir_all(dir).unwrap();
-        std::fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
-        std::fs::write(dir.join("lakefile.toml"), "name = \"exprov\"\ndefaultTargets = [\"Check\"]\n[[lean_lib]]\nname = \"Check\"\n").unwrap();
-        std::fs::write(dir.join("Check.lean"), src).unwrap();
-        let mut cmd = Command::new(bin);
-        cmd.current_dir(dir)
-            .args(["build"])
-            .env("ELAN_HOME", &elan)
-            .env("LAKE_NO_CACHE", "1")
-            .env_remove("LEAN_PATH")
-            .env_remove("LEAP_LEAN_PATH");
-        if let Some(h) = home {
-            cmd.env("HOME", h)
-                .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
-                .env("LEAP_BUILD_LANES", "1")
-                .env_remove("LEAP_BUILD_CACHE");
-        }
-        let out = run_fixture_command(&mut cmd);
-        let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        assert!(out.status.success(), "build failed in {}:\n{combined}", dir.display());
-        combined
-    };
-
-    let stock_out = run(src, &root.join("stock"), &elan.join("toolchains").join(toolchain).join("bin/lake"), None);
-    let leap_out = run(&numeric, &root.join("leap"), &leap, Some(&leap_home));
+    let (stock_out, leap_out) = nested_exception_builds(src);
     for expected in [
         "case1: T=true, aux=true, ctor=false, hasAuxInMsg=true",
         "case2: HygTree=true, aux=true, hasAuxInMsg=true",
