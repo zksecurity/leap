@@ -119,6 +119,8 @@ struct Fiber {
     blocked: bool,
     /// Whether it is in [`Scheduler::runnable`].
     queued: bool,
+    /// Running synchronous dependents of a promise resolved by the event loop.
+    event_callback: bool,
     /// The event-loop notice of this fiber's background work, if it waits for one.
     io_request: Option<std::rc::Rc<std::cell::Cell<bool>>>,
     /// What it runs first, taking the runtime.
@@ -276,7 +278,7 @@ impl Scheduler {
 fn current<H: Host>(rt: &mut Rt<H>) -> usize {
     let s = &mut rt.tasks.sched;
     if s.fibers.is_empty() {
-        s.fibers.push(Some(Fiber { stack: None, sp: std::ptr::null_mut(), ctx: Context::new(crate::interp::Stack::none()), blocked: false, queued: false, io_request: None, start: None, task: None }));
+        s.fibers.push(Some(Fiber { stack: None, sp: std::ptr::null_mut(), ctx: Context::new(crate::interp::Stack::none()), blocked: false, queued: false, event_callback: false, io_request: None, start: None, task: None }));
     }
     s.current
 }
@@ -382,7 +384,7 @@ fn spawn<H: Host>(rt: &mut Rt<H>, task: Obj, host: HostState, run: impl FnOnce(&
     let s = &mut rt.tasks.sched;
     let mut ctx = Context::new(interp);
     ctx.host = host;
-    let fiber = Fiber { stack: Some(stack), sp, ctx, blocked: false, queued: false, io_request: None, start: Some(start), task: Some(task) };
+    let fiber = Fiber { stack: Some(stack), sp, ctx, blocked: false, queued: false, event_callback: false, io_request: None, start: Some(start), task: Some(task) };
     let id = match s.fibers.iter().position(|f| f.is_none()) {
         Some(i) => {
             s.fibers[i] = Some(fiber);
@@ -780,6 +782,13 @@ fn start_task<H: Host>(rt: &mut Rt<H>, task: Obj) -> bool {
     true
 }
 
+/// A synchronous continuation runs as part of the callback that published its source task,
+/// even though the interpreter dispatches it after the foreign callback returns.
+pub(crate) fn on_event_loop<H: Host>(rt: &mut Rt<H>) -> bool {
+    let i = current(rt);
+    rt.tasks.sched.fibers[i].as_ref().unwrap().event_callback
+}
+
 /// Dispatch dependents of promises published by libuv. A continuation can suspend and dispatch further completions.
 pub(crate) fn run_event_completions<H: Host>(rt: &mut Rt<H>) -> R<bool> {
     let mut dispatched = blocking::run_completed(rt) | process_shared_completions(rt, false)?;
@@ -794,7 +803,11 @@ pub(crate) fn run_event_completions<H: Host>(rt: &mut Rt<H>) -> R<bool> {
     }
     while let Some(task) = rt.tasks.event_completions.pop_front() {
         dispatched = true;
-        run_dependents(rt, task.borrow())?;
+        let i = current(rt);
+        let prev = std::mem::replace(&mut rt.tasks.sched.fibers[i].as_mut().unwrap().event_callback, true);
+        let result = run_dependents(rt, task.borrow());
+        rt.tasks.sched.fibers[i].as_mut().unwrap().event_callback = prev;
+        result?;
     }
     Ok(dispatched)
 }

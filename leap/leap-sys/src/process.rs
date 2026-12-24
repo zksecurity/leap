@@ -1,107 +1,280 @@
 //! Child processes as Lean's runtime starts and ends them (`IO.Process.spawn`, `Child.wait`, `Child.kill`), process
 //! forking/waiting/polling/signals/env for the build driver, and exit/terminal queries.
 use crate::stdio::errno;
-use std::ffi::{CStr, CString, OsStr};
+use crate::{perf::Counter, stdio::Stream, uv};
+use std::ffi::{CString, OsStr};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::ExitStatus;
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::{Mutex, Once};
+use std::sync::{Arc, Condvar, Mutex, Once};
 
-/// How a child's standard stream is set up.
+/// Standard streams of a Lean child. The parent's pipe ends are regular Lean file handles.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Stdio {
-    /// A pipe, whose other end the spawner keeps.
-    Piped,
-    /// The spawner's own stream.
-    Inherit,
-    /// `/dev/null`.
-    Null,
-}
+pub enum Stdio { Piped, Inherit, Null }
 
-/// A started child: its process id, and for each piped standard stream the spawner's end of the pipe (the write end
-/// of its input, the read end of its outputs), close-on-exec.
 pub struct Spawned {
+    pub child: Arc<Child>,
+    pub ours: [Option<Stream>; 3],
+}
+
+/// Errors during pipe setup have no filename. A launch error needs the command or working directory.
+#[derive(Debug)]
+pub enum SpawnError { Pipe(i32), Launch(i32) }
+
+#[derive(Clone, Copy)]
+pub struct Exit {
+    pub code: u32,
+    pub signal: bool,
+    pub instructions: u64,
+}
+
+/// The process object retains the exit status after the observer has reaped the child.
+pub struct Child {
     pub pid: i32,
-    pub ours: [Option<i32>; 3],
+    setsid: bool,
+    exit: Mutex<Option<Result<Exit, i32>>>,
+    exited: Condvar,
 }
 
-/// Start program `argv[0]` with arguments `argv` and environment `env`, executing the first of `candidates` (its
-/// resolutions on the search path) that runs, in directory `cwd`, leading a session of its own with `setsid`, with its
-/// standard streams set up as `stdio` says: the child, or `errno`.
-pub fn spawn(argv: &[CString], env: &[CString], candidates: &[CString], cwd: Option<&CStr>, setsid: bool, stdio: [Stdio; 3]) -> Result<Spawned, i32> {
-    use std::os::fd::IntoRawFd;
-    let mut argv_p: Vec<*const libc::c_char> = argv.iter().map(|a| a.as_ptr()).collect();
-    argv_p.push(std::ptr::null());
-    let mut env_p: Vec<*const libc::c_char> = env.iter().map(|e| e.as_ptr()).collect();
-    env_p.push(std::ptr::null());
-    let mut pipes: [Option<(std::io::PipeReader, std::io::PipeWriter)>; 3] = [None, None, None];
-    let mut raw_pipes: [Option<[i32; 2]>; 3] = [None; 3];
-    for (i, m) in stdio.iter().enumerate() {
-        if *m == Stdio::Piped {
-            let (rx, tx) = std::io::pipe().map_err(|e| e.raw_os_error().unwrap_or(libc::EMFILE))?;
-            raw_pipes[i] = Some([rx.as_raw_fd(), tx.as_raw_fd()]);
-            pipes[i] = Some((rx, tx));
-        }
+impl Child {
+    pub fn wait(&self) -> Result<Exit, i32> {
+        self.exited.wait_while(self.exit.lock().unwrap(), |s| s.is_none()).unwrap().unwrap()
     }
-    // SAFETY: the child calls only async-signal-safe functions, on C strings and descriptors made before the fork.
-    let pid = unsafe { libc::fork() };
-    if pid == 0 {
-        child(&argv[0], &argv_p, &env_p, candidates, cwd, setsid, stdio, &raw_pipes)
+
+    pub fn try_wait(&self) -> Option<Result<Exit, i32>> { *self.exit.lock().unwrap() }
+
+    pub fn kill(&self, force: bool) -> Result<(), i32> {
+        let exit = self.exit.lock().unwrap();
+        // A group can outlive its leader. A build worker doesn't own the parent's children.
+        if matches!(*exit, Some(Err(_))) || (!self.setsid && exit.is_some()) { return Ok(()); }
+        let result = kill_force(self.pid, self.setsid, force);
+        match result { Err(libc::ESRCH) => Ok(()), r => r }
     }
-    if pid == -1 {
-        return Err(errno());
-    }
-    let mut ours = [None; 3];
-    for (fd, p) in pipes.into_iter().enumerate() {
-        if let Some((rx, tx)) = p {
-            ours[fd] = Some(if fd == 0 { drop(rx); tx.into_raw_fd() } else { drop(tx); rx.into_raw_fd() });
-        }
-    }
-    Ok(Spawned { pid, ours })
 }
 
-/// The forked child: set up its standard streams, directory and session, then execute the program; it never returns.
-#[allow(clippy::too_many_arguments)]
-fn child(program: &CStr, argv_p: &[*const libc::c_char], env_p: &[*const libc::c_char], candidates: &[CString],
-    cwd: Option<&CStr>, setsid: bool, stdio: [Stdio; 3], pipes: &[Option<[i32; 2]>; 3]) -> ! {
-    // SAFETY: async-signal-safe calls on descriptors and C strings made before the fork (the caller's contract).
-    unsafe {
-        for (fd, m) in stdio.iter().enumerate() {
-            let fd = fd as i32;
-            let input = fd == 0;
-            if let Some(p) = pipes[fd as usize] {
-                libc::dup2(if input { p[0] } else { p[1] }, fd);
-            } else if *m == Stdio::Null {
-                let n = libc::open(c"/dev/null".as_ptr(), if input { libc::O_RDONLY } else { libc::O_WRONLY });
-                libc::dup2(n, fd);
-            }
+// Lean's runtime/uv/process.cpp. The Linux libuv ABI uses a pointer-sized union for the
+// descriptor or stream, and uid_t/gid_t for the last two fields of uv_process_options_t.
+#[repr(C)]
+struct StdioContainer {
+    flags: i32,
+    fd: usize,
+}
+
+#[repr(C)]
+struct ProcessOptions {
+    exit_cb: Option<extern "C" fn(*mut uv::uv_handle_t, i64, i32)>,
+    file: *const libc::c_char,
+    args: *const *const libc::c_char,
+    env: *const *const libc::c_char,
+    cwd: *const libc::c_char,
+    flags: u32,
+    stdio_count: i32,
+    stdio: *mut StdioContainer,
+    uid: libc::uid_t,
+    gid: libc::gid_t,
+}
+
+unsafe extern "C" {
+    fn uv_spawn(l: *mut uv::uv_loop_t, h: *mut uv::uv_handle_t, options: *const ProcessOptions) -> i32;
+    fn uv_process_get_pid(h: *mut uv::uv_handle_t) -> i32;
+    fn uv_loop_close(l: *mut uv::uv_loop_t) -> i32;
+}
+
+/// libuv starts the children. A Linux pidfd stays readable from exit to reap, even if the
+/// observer has to stop for a build fork. Only the original parent resumes observation.
+struct Watch {
+    child: Arc<Child>,
+    pidfd: OwnedFd,
+    counter: Counter,
+}
+
+struct WatchList {
+    children: Vec<Watch>,
+    wake: Option<io::PipeWriter>,
+    notified: bool,
+}
+
+impl WatchList {
+    // At most one byte is outstanding. In particular a fork never waits for EOF
+    // on a pipe whose writer might have been inherited by a clone helper.
+    fn notify(&mut self) -> io::Result<()> {
+        use std::io::Write;
+        if let Some(tx) = &mut self.wake && !self.notified {
+            tx.write_all(&[1])?;
+            self.notified = true;
         }
-        if let Some(d) = cwd
-            && libc::chdir(d.as_ptr()) < 0
+        Ok(())
+    }
+}
+
+static WATCHES: Mutex<WatchList> = Mutex::new(WatchList { children: Vec::new(), wake: None, notified: false });
+/// Serializes launches and build forks. The observer never takes this lock, so the owner can join it.
+type Observer = Option<std::thread::JoinHandle<()>>;
+static OBSERVER: Mutex<Observer> = Mutex::new(None);
+
+/// Active process handles count towards Lean's `Std.Internal.UV.Loop.alive`.
+pub fn children_active() -> bool { !WATCHES.lock().unwrap().children.is_empty() }
+
+fn observe_children(mut rx: io::PipeReader) {
+    use std::io::Read;
+    let mut fds = Vec::new();
+    loop {
         {
-            child_message(&[b"could not change directory to ", d.to_bytes(), b"\n"]);
-            libc::_exit(255);
+            let mut list = WATCHES.lock().unwrap();
+            if list.wake.is_none() || list.children.is_empty() {
+                list.wake = None;
+                return;
+            }
+            if list.notified {
+                rx.read_exact(&mut [0]).unwrap();
+                list.notified = false;
+            }
+            fds.clear();
+            let input = |fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+            fds.push(input(rx.as_raw_fd()));
+            fds.extend(list.children.iter().map(|w| input(w.pidfd.as_raw_fd())));
         }
-        if setsid {
-            libc::setsid();
+        // While we poll, a launcher can only append. A fork wakes us to stop.
+        poll_fds(&mut fds, -1).expect("poll child processes");
+        let mut list = WATCHES.lock().unwrap();
+        for (i, fd) in fds[1..].iter().enumerate().rev() {
+            if fd.revents == 0 { continue; }
+            let w = list.children.swap_remove(i);
+            // Hold the status lock from before waitpid until publication. Child.kill takes the
+            // same lock, so a signal can never hit a pid that has become available for reuse.
+            let mut exit = w.child.exit.lock().unwrap();
+            let status = wait(w.child.pid);
+            let instructions = w.counter.close();
+            *exit = Some(status.map(|s| Exit {
+                code: if libc::WIFEXITED(s) { libc::WEXITSTATUS(s) as u32 } else { 128 + libc::WTERMSIG(s) as u32 },
+                signal: !libc::WIFEXITED(s),
+                instructions,
+            }));
+            w.child.exited.notify_all();
         }
-        for c in candidates {
-            libc::execve(c.as_ptr(), argv_p.as_ptr(), env_p.as_ptr());
-        }
-        child_message(&[b"could not execute external process '", program.to_bytes(), b"'\n"]);
-        libc::_exit(255)
     }
 }
 
-/// Write `parts` to the standard error of a forked child, which must not allocate.
-fn child_message(parts: &[&[u8]]) {
-    for p in parts {
-        // SAFETY: a write of a borrowed buffer of its length.
-        unsafe { libc::write(2, p.as_ptr() as *const libc::c_void, p.len()) };
+fn start_observer(thread: &mut Observer, list: &mut WatchList) -> io::Result<()> {
+    if list.wake.is_some() { return list.notify(); }
+    if let Some(old) = thread.take() { old.join().unwrap(); }
+    let (rx, tx) = io::pipe()?;
+    *thread = Some(std::thread::Builder::new().name("leap-process".into()).spawn(move || observe_children(rx))?);
+    list.wake = Some(tx);
+    list.notified = false;
+    Ok(())
+}
+
+/// Run the child with libuv's signal dispositions, session, environment and PATH search.
+pub fn spawn(argv: Vec<CString>, env: Vec<CString>, cwd: Option<CString>, setsid: bool, modes: [Stdio; 3]) -> Result<Spawned, SpawnError> {
+    use std::os::fd::IntoRawFd;
+    if argv.is_empty() { return Err(SpawnError::Launch(libc::EINVAL)); }
+    let mut thread = OBSERVER.lock().unwrap();
+    let mut ours = [None, None, None];
+    let mut ends: [Option<OwnedFd>; 3] = [None, None, None];
+    for (i, mode) in modes.iter().enumerate() {
+        if *mode == Stdio::Piped {
+            let (rx, tx) = io::pipe().map_err(|e| SpawnError::Pipe(e.raw_os_error().unwrap_or(libc::EMFILE)))?;
+            let parent = if i == 0 {
+                ends[i] = Some(rx.into());
+                Stream::of_fd(tx.into_raw_fd(), c"wb")
+            } else {
+                ends[i] = Some(tx.into());
+                Stream::of_fd(rx.into_raw_fd(), c"rb")
+            };
+            ours[i] = Some(parent.map_err(SpawnError::Pipe)?);
+        }
     }
+    let counter = Counter::start();
+    let pid = {
+        let mut stdio = [0, 1, 2].map(|i| StdioContainer {
+            flags: if modes[i] == Stdio::Null { 0 } else { 2 }, // UV_IGNORE or UV_INHERIT_FD
+            fd: ends[i].as_ref().map_or(i, |e| e.as_raw_fd() as usize),
+        });
+        let ptrs = |args: &[CString]| args.iter().map(|s| s.as_ptr()).chain([std::ptr::null()]).collect::<Vec<_>>();
+        let args = ptrs(&argv);
+        let envp = ptrs(&env);
+        let mut opts = ProcessOptions {
+            exit_cb: None, file: args[0], args: args.as_ptr(), env: envp.as_ptr(),
+            cwd: cwd.as_ref().map_or(std::ptr::null(), |d| d.as_ptr()),
+            flags: if setsid { 8 } else { 0 }, // UV_PROCESS_DETACHED
+            stdio_count: 3, stdio: stdio.as_mut_ptr(), uid: 0, gid: 0,
+        };
+        let launch = |options: &ProcessOptions| {
+            const UV_PROCESS: i32 = 10;
+            let mut storage = vec![0u128; uv::uv_loop_size().div_ceil(16)];
+            let l = storage.as_mut_ptr().cast();
+            // SAFETY: libuv's sizes and aligned storage, with strings, arrays and fds live
+            // through uv_spawn. Close the handle before ever polling this loop: that removes
+            // its SIGCHLD watcher, leaving waitpid exclusively to the pidfd observer.
+            unsafe {
+                let err = uv::uv_loop_init(l);
+                if err != 0 { return Err(-err); }
+                let h = libc::malloc(uv::uv_handle_size(UV_PROCESS));
+                if h.is_null() {
+                    uv_loop_close(l);
+                    return Err(libc::ENOMEM);
+                }
+                let err = uv_spawn(l, h, options);
+                let result = if err == 0 { Ok(uv_process_get_pid(h)) } else { Err(-err) };
+                uv::UvHandle::of_callback(h).close();
+                uv::uv_run(l, 0);
+                assert_eq!(uv_loop_close(l), 0);
+                result
+            }
+        };
+        let result = match launch(&opts) {
+            Err(libc::ENOEXEC) => retry_with_shell(&mut opts, &argv, &env, launch),
+            other => other,
+        };
+        drop(ends);
+        result.map_err(SpawnError::Launch)?
+    };
+    let child = Arc::new(Child { pid, setsid, exit: Mutex::new(None), exited: Condvar::new() });
+    let register = pidfd_open(pid).and_then(|pidfd| {
+        let mut list = WATCHES.lock().unwrap();
+        start_observer(&mut thread, &mut list)?;
+        list.children.push(Watch { child: child.clone(), pidfd, counter });
+        Ok(())
+    });
+    if let Err(e) = register {
+        kill_and_reap(pid);
+        return Err(SpawnError::Launch(e.raw_os_error().unwrap_or(libc::EIO)));
+    }
+    Ok(Spawned { child, ours })
+}
+
+/// On ENOEXEC, find the actual executable by retrying the PATH search. An executable whose
+/// interpreter is missing fails with ENOENT and must not be passed to the shell.
+fn retry_with_shell<T>(opts: &mut ProcessOptions, argv: &[CString], env: &[CString],
+    launch: impl Fn(&ProcessOptions) -> Result<T, i32>) -> Result<T, i32> {
+    let program = argv[0].as_bytes();
+    let shell = |opts: &mut ProcessOptions| {
+        let args: Vec<_> = [c"/bin/sh".as_ptr(), opts.file].into_iter()
+            .chain(argv[1..].iter().map(|s| s.as_ptr())).chain([std::ptr::null()]).collect();
+        opts.file = args[0];
+        opts.args = args.as_ptr();
+        launch(opts)
+    };
+    if program.contains(&b'/') { return shell(opts); }
+    let path = env.iter().find_map(|e| e.as_bytes().strip_prefix(b"PATH=")).unwrap_or(b"/bin:/usr/bin");
+    let mut error = libc::ENOENT;
+    let mut denied = false;
+    for dir in path.split(|&c| c == b':').filter(|d| d.len() < libc::PATH_MAX as usize) {
+        let dir = if dir.is_empty() { b"." } else { dir };
+        let file = CString::new([dir, b"/", program].concat()).unwrap();
+        opts.file = file.as_ptr();
+        match launch(opts) {
+            Err(libc::ENOEXEC) => return shell(opts),
+            Err(libc::EACCES) => denied = true,
+            Err(e @ (libc::ENOENT | libc::ENOTDIR)) => error = e,
+            other => return other,
+        }
+    }
+    Err(if denied { libc::EACCES } else { error })
 }
 
 fn waitpid_flags(pid: i32, flags: i32) -> Result<Option<i32>, i32> {
@@ -214,7 +387,7 @@ pub fn managed_child_cmd(cmd: &mut std::process::Command) {
 }
 
 /// Poll `fd` for readability up to `timeout_ms` milliseconds (-1 waits forever); returns `Ok(true)` if ready,
-/// `Ok(false)` on timeout, or `Err(io::Error)` on failure (including `EINTR`).
+/// `Ok(false)` on timeout, or `Err(io::Error)` on failure.
 pub fn poll_read(fd: i32, timeout_ms: i32) -> io::Result<bool> {
     let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
     poll_fds(std::slice::from_mut(&mut pfd), timeout_ms).map(|n| n > 0)
@@ -222,9 +395,18 @@ pub fn poll_read(fd: i32, timeout_ms: i32) -> io::Result<bool> {
 
 /// Poll `fds` up to `timeout_ms` milliseconds (-1 waits forever), returning the count of ready descriptors.
 pub fn poll_fds(fds: &mut [libc::pollfd], timeout_ms: i32) -> io::Result<usize> {
-    // SAFETY: `poll` reads and updates the `fds.len()` elements of `fds`.
-    let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms) };
-    if rc < 0 { Err(io::Error::last_os_error()) } else { Ok(rc as usize) }
+    let started = (timeout_ms > 0).then(std::time::Instant::now);
+    let mut remaining = timeout_ms;
+    loop {
+        // SAFETY: `poll` reads and updates the `fds.len()` elements of `fds`.
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, remaining) };
+        if rc >= 0 { return Ok(rc as usize); }
+        let err = io::Error::last_os_error();
+        if err.kind() != io::ErrorKind::Interrupted { return Err(err); }
+        if let Some(t) = started {
+            remaining = timeout_ms - t.elapsed().as_millis().min(timeout_ms as u128) as i32;
+        }
+    }
 }
 
 fn kill_signal(pid: i32, group: bool, sig: libc::c_int) -> Result<(), i32> {
@@ -328,6 +510,23 @@ fn assert_no_extra_threads(what: &str) {
 /// cannot deadlock on a registry lock held by another thread. Callers ensure no background threads
 /// hold other locks across the fork.
 pub fn fork_process() -> io::Result<Option<libc::pid_t>> {
+    fork_quiescent(None)
+}
+
+/// Close the observer's wake pipe and join even a retiring thread before checking the
+/// thread count. Hold OBSERVER across fork so no launch can race the shutdown.
+fn fork_quiescent(what: Option<&str>) -> io::Result<Option<libc::pid_t>> {
+    let mut thread = OBSERVER.lock().unwrap();
+    if thread.is_some() {
+        let mut list = WATCHES.lock().unwrap();
+        list.notify()?;
+        list.wake = None;
+        drop(list);
+        thread.take().unwrap().join().unwrap();
+    }
+    if let Some(what) = what { assert_no_extra_threads(&format!("forking {what}")); }
+    let mut list = WATCHES.lock().unwrap();
+    let exits: Vec<_> = list.children.iter().map(|w| w.child.exit.lock().unwrap()).collect();
     let _streams_guard = crate::stdio::flush_all_locked();
     // SAFETY: callers close worker pools / verify single-threaded state before calling `fork_process`.
     let res = match unsafe { libc::fork() } {
@@ -339,15 +538,24 @@ pub fn fork_process() -> io::Result<Option<libc::pid_t>> {
         pid => Ok(Some(pid)),
     };
     drop(_streams_guard);
+    if matches!(res, Ok(None)) {
+        // Children remain the parent's. The worker must neither reap nor signal them.
+        for mut exit in exits { *exit = Some(Err(libc::ECHILD)); }
+        list.children.clear();
+    } else {
+        drop(exits);
+        if !list.children.is_empty() {
+            start_observer(&mut thread, &mut list).expect("resume child observer after fork");
+        }
+    }
     res
 }
 
 /// Fork a build worker child after verifying no extra threads exist; in the child sets `PR_SET_PDEATHSIG(SIGKILL)`
 /// (exiting if the parent already died) and returns `Ok(None)`; in the parent returns `Ok(Some((pid, pidfd)))`.
 pub fn fork_child_pidfd(what: &str) -> io::Result<Option<(libc::pid_t, OwnedFd)>> {
-    assert_no_extra_threads(&format!("forking {what}"));
     let main = std::process::id() as libc::pid_t;
-    match fork_process()? {
+    match fork_quiescent(Some(what))? {
         None => {
             if !set_pdeathsig_kill(main) {
                 exit_now(1);
@@ -827,7 +1035,7 @@ mod tests {
                 // `r+` registers the stream in `OUTPUT_STREAMS` while a background thread blocks
                 // inside `getline`, holding its glibc `FILE*` lock indefinitely.
                 let (a, mut b) = UnixStream::pair().unwrap();
-                let blocked = Arc::new(crate::stdio::Stream::of_fd(a.into_raw_fd(), c"r+"));
+                let blocked = Arc::new(crate::stdio::Stream::of_fd(a.into_raw_fd(), c"r+").unwrap());
                 let entered = Arc::new(AtomicBool::new(false));
                 let b_reader = Arc::clone(&blocked);
                 let entered_bg = Arc::clone(&entered);
