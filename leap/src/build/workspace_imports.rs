@@ -1156,6 +1156,7 @@ impl WorkspaceImportResolver {
             }
             meta.root_kernels.sources.imported.push((native, at, res.from_user_cache));
             meta.installed_workspace.insert(u, artifact.hash);
+            meta.on_demand_unadopted.insert(u, crate::build::checkpoint::artifact_non_kernel_digest(&artifact));
             meta.on_demand_loaded.insert(u);
             meta.on_demand_used = true;
             meta.on_demand_sync.push(OnDemandSync {

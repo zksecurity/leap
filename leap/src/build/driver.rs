@@ -1364,6 +1364,7 @@ fn build_with(
         1
     };
     let mut lane_batch_done = 0usize;
+    let mut adopted_on_demand: Vec<String> = Vec::new();
     while let Some(k) = match (&stripe, &mut lane) { (Some(stripe), Some(lane)) => lane.next(stripe), _ => sequential.next() } {
         let batch_has_more = lane_batch_len > 1 && lane_batch_done + 1 < lane_batch_len;
         let m = &layout.names[k];
@@ -1393,7 +1394,11 @@ fn build_with(
             if cx.unloaded.is_none() && failure.is_none_or(|f| f.restore.is_none()) {
                 recovery.enter(m, Phase::Restore);
                 let start = (crate::instr::count_with_workers(), crate::instr::cycles_with_workers());
+                let was_on_demand = cx.e.m.on_demand_unadopted.contains_key(&(k as u32));
                 let restored = stripe.as_ref().unwrap().install(&mut cx, &layout, k, row, &mut held) == super::checkpoint::Install::Installed;
+                if was_on_demand && !cx.e.m.on_demand_unadopted.contains_key(&(k as u32)) {
+                    adopted_on_demand.push(m.clone());
+                }
                 if let Some(slot) = installed.get_mut(k) { *slot = restored; }
                 recovery.leave();
                 if restored {
@@ -1424,6 +1429,7 @@ fn build_with(
         // Whether the module came from the user's cache, and whether from stock's `.olean` of it.
         let mut from_cache = false;
         let mut from_olean_module = false;
+        let was_on_demand = cx.e.m.on_demand_unadopted.contains_key(&(k as u32));
         let prior_fault = failure.and_then(|f| f.build.as_ref().or(f.stand_in.as_ref()));
         let cached_stand_in = cached.as_ref().filter(|r| r["standIn"] == true);
         let s = if let Some(j) = blocker {
@@ -1751,6 +1757,12 @@ fn build_with(
         let mut line = line;
         if from_cache { line["cached"] = json!(true); }
         if from_olean_module { line["olean"] = json!(true); }
+        if was_on_demand && !cx.e.m.on_demand_unadopted.contains_key(&(k as u32)) {
+            adopted_on_demand.push(m.clone());
+        }
+        if !adopted_on_demand.is_empty() {
+            line["adoptedOnDemand"] = json!(std::mem::take(&mut adopted_on_demand));
+        }
         if cx.artifacts.on_baseline_override(k) { line["ifaceHit"] = json!(true); }
         if let Some(d) = cx.artifacts.self_digests(k) {
             line["selfDigests"] = serde_json::to_value(d).expect("selfDigests json");

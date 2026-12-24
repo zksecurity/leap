@@ -2075,10 +2075,13 @@ pub struct Meta {
     /// Workspace modules installed into this process's `env`/`info`/`exts`/`root_kernels.sources` (built or restored
     /// from cache), mapped to their artifact hash.
     pub(crate) installed_workspace: FxHashMap<u32, crate::artifact::Hash>,
+    /// Workspace modules installed on demand via `Lean.importModules` that the regular static installer has not
+    /// yet adopted into the live kernel, mapped to the digest of their non-kernel artifact sections.
+    pub(crate) on_demand_unadopted: FxHashMap<u32, crate::artifact::Hash>,
     /// Workspace modules cleared for `importModules` in the current module (verified against `UserCache` and installed).
     pub(crate) on_demand_loaded: rustc_hash::FxHashSet<u32>,
     /// Whether the current module loaded or referenced an unimported workspace module via `Lean.importModules`,
-    /// making its cache entry ineligible for the published binary cache (`Scope::PathDependent`).
+    /// recording `on_demand_imports` on its cache entry so portable cache packing skips it.
     pub(crate) on_demand_used: bool,
     /// Revision on the off-main `env` branch holding workspace modules loaded on demand during the current module.
     pub(crate) on_demand_env_revision: Option<usize>,
@@ -2392,6 +2395,7 @@ impl Meta {
             visible_constants: None,
             import_revision: None,
             installed_workspace: Default::default(),
+            on_demand_unadopted: Default::default(),
             on_demand_loaded: Default::default(),
             on_demand_used: false,
             on_demand_env_revision: None,

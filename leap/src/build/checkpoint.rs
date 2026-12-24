@@ -697,6 +697,27 @@ pub(super) fn parse_module_parser_entries(
     Ok((Module { imports, entries }, has_parser_entries))
 }
 
+/// Digest of an artifact's non-kernel sections (`Constants`, `Records`, `Module`, `Entries`, `ColdEntries`, `Ir`)
+/// — the exact sections that adopting an already-installed on-demand workspace module skips. Equal across a kernel
+/// repack of the same artifact, and distinct if the module was rebuilt with different content.
+pub(super) fn artifact_non_kernel_digest(artifact: &Artifact) -> crate::artifact::Hash {
+    let mut h = blake3::Hasher::new();
+    for (tag, section) in [
+        (1u8, Section::Constants),
+        (2u8, Section::Records),
+        (3u8, Section::Module),
+        (4u8, Section::Entries),
+        (5u8, Section::ColdEntries),
+        (6u8, Section::Ir),
+    ] {
+        if let Ok((_, _, sec_hash)) = artifact.place(section) {
+            h.update(&[tag]);
+            h.update(&sec_hash);
+        }
+    }
+    *h.finalize().as_bytes()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn install_prefetched_artifact_timed(
     cx: &mut Cx,
@@ -750,11 +771,24 @@ fn install_prefetched_artifact_timed(
         super::driver::enter_module(cx, module);
     }
     let t_step0 = timings.is_some().then(std::time::Instant::now);
-    // If an earlier module in this lane already installed `k` on demand via `Lean.importModules`, its constants,
+    // If an earlier module in this process already installed `k` on demand via `Lean.importModules`, its constants,
     // extension entries, IR, records, recursion metadata, parser entries, partial axioms, and unexposed defs are
     // already settled on the main branch; only the live-kernel installation (or regular repack) and driver artifact
-    // bookkeeping remain.
-    let already_on_demand = !is_zygote && cx.e.m.installed_workspace.contains_key(&(k as u32));
+    // bookkeeping remain. Verify the non-kernel content digest matches what the on-demand load installed before
+    // skipping them (allowing a kernel repack of the same artifact while rejecting divergent content).
+    let already_on_demand = if let Some(installed_digest) = cx.e.m.on_demand_unadopted.remove(&(k as u32)) {
+        let actual_digest = artifact_non_kernel_digest(&artifact);
+        assert_eq!(
+            installed_digest,
+            actual_digest,
+            "{module}: on-demand artifact content digest ({}) differs from static import ({})",
+            crate::artifact::hex(&installed_digest),
+            crate::artifact::hex(&actual_digest),
+        );
+        true
+    } else {
+        false
+    };
     let defer_commit_side_effects = needs_repack || (!is_zygote && from_user_cache);
     if !already_on_demand && load_entries && !defer_commit_side_effects {
         crate::elab::lean_meta::install_module_entries(
@@ -9355,6 +9389,45 @@ mod stand_in_validation_tests {
         assert_eq!(meta.env.len(), env_len_before);
         assert_eq!(meta.environment_generation, gen_before);
         assert_eq!(meta.modules.as_ref().unwrap().current, current_before);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn artifact_non_kernel_digest_ignores_kernel_repack_only() {
+        let dir = std::env::temp_dir().join(format!("leap-non-kernel-digest-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let header = Header {
+            module: "Extra".into(),
+            origin: Origin::Built,
+            base: [0u8; 32],
+            direct: Vec::new(),
+        };
+        let store_art = |consts: &[u8], kernel: &[u8]| {
+            let hash = crate::artifact::store(
+                &dir,
+                &header,
+                &[],
+                &[
+                    (Section::Constants, consts),
+                    (Section::Module, b"{}"),
+                    (Section::Records, b"rec-v1"),
+                    (Section::Kernel, kernel),
+                ],
+            )
+            .unwrap();
+            Artifact::open(&dir, &hash).unwrap()
+        };
+
+        let a1 = store_art(b"consts-v1", b"kernel-v1");
+        let a2_repacked = store_art(b"consts-v1", b"kernel-v2-repacked");
+        let a3_changed = store_art(b"consts-v2", b"kernel-v1");
+
+        assert_ne!(a1.hash, a2_repacked.hash);
+        assert_eq!(artifact_non_kernel_digest(&a1), artifact_non_kernel_digest(&a2_repacked));
+        assert_ne!(artifact_non_kernel_digest(&a1), artifact_non_kernel_digest(&a3_changed));
 
         let _ = fs::remove_dir_all(&dir);
     }

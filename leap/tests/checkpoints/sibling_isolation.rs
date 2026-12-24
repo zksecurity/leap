@@ -1661,18 +1661,20 @@ fn import_modules_interface_hit_after_private_edit() {
     let (leap, home, elan) = leap_install(root);
     let lakefile = concat!(
         "name = \"impiface\"\n",
-        "defaultTargets = [\"ExtraBase\", \"Extra\", \"Reader\", \"StaticUser\"]\n\n",
+        "defaultTargets = [\"AReader\", \"ExtraBase\", \"Extra\", \"StaticUser\"]\n\n",
+        "[[lean_lib]]\nname = \"AReader\"\n",
         "[[lean_lib]]\nname = \"ExtraBase\"\n",
         "[[lean_lib]]\nname = \"Extra\"\n",
-        "[[lean_lib]]\nname = \"Reader\"\n",
         "[[lean_lib]]\nname = \"StaticUser\"\n",
     );
     let base_v1 = "module\npublic def basePub : Nat := 10\ndef privHelper : Nat := 1\n";
     let base_v2 = "module\npublic def basePub : Nat := 10\ndef privHelper : Nat := 2\n";
     let base_v3 = "module\npublic def basePub : Nat := 10\ndef privHelper : Nat := 3\n";
+    let base_v4 = "module\npublic def basePub : Nat := 10\ndef privHelper : Nat := 4\n";
     let extra_src = "module\npublic import ExtraBase\npublic def secret : Nat := basePub + 5\n";
     let reader_src = concat!(
         "import Lean\n",
+        "import ExtraBase\n",
         "open Lean in\n",
         "run_meta do\n",
         "  let env ← importModules #[{ module := `Extra }] {}\n",
@@ -1682,7 +1684,7 @@ fn import_modules_interface_hit_after_private_edit() {
     );
     let static_user_src = concat!(
         "module\n",
-        "public import Reader\n",
+        "public import AReader\n",
         "public import Extra\n",
         "public def useSecret : Nat := secret + 1\n",
     );
@@ -1692,9 +1694,9 @@ fn import_modules_interface_hit_after_private_edit() {
     for (rel, src) in [
         ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
         ("lakefile.toml", lakefile),
+        ("AReader.lean", reader_src),
         ("ExtraBase.lean", base_v1),
         ("Extra.lean", extra_src),
-        ("Reader.lean", reader_src),
         ("StaticUser.lean", static_user_src),
     ] {
         std::fs::write(ws.join(rel), src).unwrap();
@@ -1713,36 +1715,103 @@ fn import_modules_interface_hit_after_private_edit() {
             .env_remove("LEAP_BUILD_CACHE");
         run_fixture_command(&mut cmd)
     };
+    let read_status = |path: &std::path::Path| -> Vec<serde_json::Value> {
+        let text = std::fs::read_to_string(path).expect("status.jsonl present");
+        text.lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).expect("valid status.jsonl row"))
+            .collect()
+    };
 
     // 1. Initial build of Extra.
     let out = run_leap(&["build", "Extra"]);
     assert!(out.status.success(), "initial Extra build failed:\n{}", String::from_utf8_lossy(&out.stderr));
+    let extra_v1_artifact = read_status(&ws.join(".lake/leap/build/status.jsonl"))
+        .into_iter()
+        .find(|r| r["module"] == "Extra")
+        .and_then(|r| r["artifact"].as_str().map(str::to_owned))
+        .expect("Extra v1 artifact");
 
     // 2. Edit private body of ExtraBase (interface unchanged), rebuild Extra (interface hit!).
     std::fs::write(ws.join("ExtraBase.lean"), base_v2).unwrap();
     let out = run_leap(&["build", "Extra"]);
     assert!(out.status.success(), "Extra rebuild after private edit failed:\n{}", String::from_utf8_lossy(&out.stderr));
 
-    // 3. Build Reader: must find Extra via interface key and succeed.
-    let out = run_leap(&["build", "Reader"]);
+    // 3. Build AReader: must find Extra via interface key and succeed.
+    let out = run_leap(&["build", "AReader"]);
     assert!(
         out.status.success(),
-        "Reader failed after private-body edit + Extra interface hit\nstdout:\n{}\nstderr:\n{}",
+        "AReader failed after private-body edit + Extra interface hit\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr),
     );
 
-    // 4. Another private-body edit to ExtraBase, then build StaticUser (which imports both Reader and Extra) in one
-    //    lane: Reader runs first, loads Extra on demand with a root recheck, and then StaticUser statically imports
-    //    Extra in the same lane (adopting Extra and running the regular kernel repack without panicking).
+    // 4a. Supervised `leap build StaticUser` after another private-body edit to ExtraBase without pre-building it.
     std::fs::write(ws.join("ExtraBase.lean"), base_v3).unwrap();
-    std::fs::write(ws.join("Reader.lean"), format!("{reader_src}-- bump\n")).unwrap();
+    std::fs::write(ws.join("AReader.lean"), format!("{reader_src}-- bump3\n")).unwrap();
     let out = run_leap(&["build", "StaticUser"]);
     assert!(
         out.status.success(),
-        "StaticUser after on-demand recheck of Extra in same lane failed\nstdout:\n{}\nstderr:\n{}",
+        "StaticUser after on-demand recheck of Extra failed\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr),
+    );
+
+    // 4b. Single-process (`build-worker`) build of StaticUser after another private-body edit: ExtraBase is rebuilt
+    //     from source, AReader loads Extra on demand via `iface_key` with a root recheck (recording Extra in
+    //     `on_demand_unadopted`), then the same process adopts and repacks Extra statically without double-installing
+    //     it (`adoptedOnDemand: ["Extra"]`), and finally builds StaticUser.
+    std::fs::write(ws.join("ExtraBase.lean"), base_v4).unwrap();
+    std::fs::write(ws.join("AReader.lean"), format!("{reader_src}-- bump4\n")).unwrap();
+    let worker_out = root.join("worker-adopt-out");
+    std::fs::create_dir_all(&worker_out).unwrap();
+    let mut worker_cmd = Command::new(env!("CARGO_BIN_EXE_leap-elab"));
+    worker_cmd
+        .current_dir(&ws)
+        .arg("build-worker")
+        .arg("--plan")
+        .arg(ws.join(".lake/leap/plan.json"))
+        .arg(toolchain_set())
+        .arg(&worker_out)
+        .arg("StaticUser")
+        .env("HOME", &home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_TOOLCHAIN", toolchain_set())
+        .env("LAKE_NO_CACHE", "1")
+        .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH")
+        .env_remove("LEAP_BUILD_CACHE");
+    let out = run_fixture_command(&mut worker_cmd);
+    assert!(
+        out.status.success(),
+        "build-worker StaticUser adoption build failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    let rows = read_status(&worker_out.join("status.jsonl"));
+    let pos_base = rows.iter().position(|r| r["module"] == "ExtraBase").expect("ExtraBase row");
+    let pos_reader = rows.iter().position(|r| r["module"] == "AReader").expect("AReader row");
+    let pos_extra = rows.iter().position(|r| r["module"] == "Extra").expect("Extra row");
+    let pos_static = rows.iter().position(|r| r["module"] == "StaticUser").expect("StaticUser row");
+    assert!(
+        pos_base < pos_reader && pos_reader < pos_extra && pos_extra < pos_static,
+        "expected ExtraBase < AReader < Extra < StaticUser in build-worker; rows: {rows:?}"
+    );
+    assert_eq!(
+        rows[pos_extra]["adoptedOnDemand"],
+        serde_json::json!(["Extra"]),
+        "expected Extra to be adopted from on-demand install before static import; rows: {rows:?}"
+    );
+    assert_eq!(
+        rows[pos_extra]["cached"],
+        serde_json::json!(true),
+        "expected Extra to come from cache/repack; rows: {rows:?}"
+    );
+    assert_ne!(
+        rows[pos_extra]["artifact"].as_str(),
+        Some(extra_v1_artifact.as_str()),
+        "expected adopted Extra to be repacked to a new artifact hash; rows: {rows:?}"
     );
 }
 
