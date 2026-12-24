@@ -117,13 +117,11 @@ mod tests {
     }
 
     #[test]
-    fn a_set_and_a_map_keep_one_order_and_round_trip() {
+    fn a_set_and_a_map_keep_one_order() {
         let paths = ["/w/B/x.lean", "/w/A.lean", "/w/A/x.lean", "/w/A-b/y.lean", "/w/A"];
         let set: PathSet = paths.iter().map(PathBuf::from).collect();
         let map: PathMap<usize> = paths.iter().enumerate().map(|(i, p)| (PathBuf::from(p), i)).collect();
         assert!(set.iter().eq(map.iter().map(|(p, _)| p)));
         assert!(set.iter().is_sorted_by_key(|p| bytes(p)));
-        assert_eq!(serde_json::from_str::<PathSet>(&serde_json::to_string(&set).unwrap()).unwrap(), set);
-        assert_eq!(serde_json::from_str::<PathMap<usize>>(&serde_json::to_string(&map).unwrap()).unwrap(), map);
     }
 }

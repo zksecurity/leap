@@ -3644,6 +3644,35 @@ mod tests {
     }
 
     #[test]
+    fn merged_snapshots_keep_each_path_beside_its_value() {
+        use lean_rt::prims::paths::{PathMap, PathSet};
+        // `Path` orders `A/x` before `A-b/y` and `A.lean`, their bytes after them.
+        let kinds = [("/w/A/x", 1), ("/w/A-b/y", 2), ("/w/A.lean", 3), ("/w/A", 4), ("/w/A/", 5)];
+        let observed = |of: &[(&str, u8)]| {
+            let mut o = Observed::default();
+            o.captured.taken = 1;
+            for &(p, n) in of {
+                o.read.insert(p.into());
+                o.captured.read.insert(p.into(), (None, lean_rt::prims::io::CapturedReadContent::Hash(n.to_string())));
+                o.stat.insert(p.into());
+                o.captured.stat.insert(p.into(), n % 3);
+            }
+            let s = snapshot_from_observed(&o, &[]).unwrap();
+            (o, s)
+        };
+        let ((a, a_snap), (b, b_snap)) = (observed(&kinds[..3]), observed(&kinds[2..]));
+        let (all, all_snap) = merge_with_snapshot(&a, &a_snap, &b, &b_snap).unwrap();
+        let (whole, whole_snap) = observed(&kinds);
+        assert!(all.read == whole.read && all.stat == whole.stat && all.read.len() == kinds.len());
+        assert!(all_snap.read == whole_snap.read && all_snap.stat == whole_snap.stat);
+        assert_eq!(serde_json::from_str::<PathSet>(&serde_json::to_string(&all.read).unwrap()).unwrap(), all.read);
+        let map: PathMap<u8> = kinds.iter().map(|&(p, n)| (p.into(), n)).collect();
+        assert_eq!(serde_json::from_str::<PathMap<u8>>(&serde_json::to_string(&map).unwrap()).unwrap(), map);
+        let (c, c_snap) = observed(&[("/w/A.lean", 4)]);
+        assert!(merge_with_snapshot(&a, &a_snap, &c, &c_snap).is_none(), "two contents of one file");
+    }
+
+    #[test]
     fn snapshot_from_observed_captures_created_stat_deleted_and_changed_paths() {
         let dir = Dir::new("snap-from-obs");
         let d = dir.path();
