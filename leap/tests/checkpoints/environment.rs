@@ -2935,3 +2935,109 @@ fn bundled_programs_lake_configs_hit_on_cold_build_and_first_rebuild() {
         "first rebuild must not re-run Building native libraries:\n{log_edit1}",
     );
 }
+
+/// On Lean 4.36, `Environment.synthCache` drops its persistent tier on every monotonic
+/// `env.trackedGen` bump: `attribute [local instance]`, `attribute [-instance]`, `popScope`, and
+/// scoped `unif_hint` activations/pops. Entries cached before a scope must not resurface when the
+/// scope closes.
+#[test]
+fn synth_cache_436_drops_across_local_instance_erase_pop_scope() {
+    let fixture = Project::temporary("synth_cache_436_tracked_gen");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+
+    let src = r#"import Lean
+open Lean
+
+class MyLT (α : Type) where
+class MyOther (α : Type) where
+class MyWrap (α : Type) where
+  val : Nat
+
+instance instPiLT {ι : Type} {π : ι → Type} : MyLT ((i : ι) → π i) := ⟨⟩
+instance instWrap {α : Type} [MyLT α] : MyWrap α := ⟨0⟩
+@[instance_reducible] def otherInst : MyOther Nat := ⟨⟩
+instance instOtherGlobal : MyOther Bool := ⟨⟩
+
+namespace HintNs
+def wrap (n : Nat) : Nat := n
+scoped unif_hint (n : Nat) where
+  ⊢ wrap n =?= n
+end HintNs
+
+def findPiBinder : Expr → Option Name
+  | .forallE n _ _ _ => some n
+  | .app f a => findPiBinder a <|> findPiBinder f
+  | .lam _ _ b _ => findPiBinder b
+  | .letE _ _ _ b _ => findPiBinder b
+  | .mdata _ e => findPiBinder e
+  | _ => none
+
+def d1 : Nat := @MyWrap.val ((i : Nat) → Fin i) inferInstance
+def d2 : Nat := @MyWrap.val ((a : Nat) → Fin a) inferInstance
+
+section
+attribute [local instance] otherInst
+end
+def d3 : Nat := @MyWrap.val ((b : Nat) → Fin b) inferInstance
+
+attribute [local instance] otherInst in
+def d4 : Nat := @MyWrap.val ((c : Nat) → Fin c) inferInstance
+def d5 : Nat := @MyWrap.val ((d : Nat) → Fin d) inferInstance
+
+section
+attribute [-instance] instOtherGlobal
+end
+def d6 : Nat := @MyWrap.val ((e : Nat) → Fin e) inferInstance
+
+section
+open HintNs
+end
+def d7 : Nat := @MyWrap.val ((f : Nat) → Fin f) inferInstance
+
+open Elab Command in
+run_cmd do
+  let env ← getEnv
+  for nm in [`d1, `d2, `d3, `d4, `d5, `d6, `d7] do
+    let some (.defnInfo d) := env.find? nm | throwError "missing {nm}"
+    let instArg := d.value.appArg!
+    logInfo m!"BINDER:{nm}={findPiBinder instArg}"
+"#;
+
+    let run = |dir: &std::path::Path, bin: &std::path::Path, home: Option<&std::path::Path>| -> Vec<String> {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        std::fs::write(
+            dir.join("lakefile.toml"),
+            "name = \"synth436\"\ndefaultTargets = [\"Check\"]\n[[lean_lib]]\nname = \"Check\"\n",
+        ).unwrap();
+        std::fs::write(dir.join("Check.lean"), src).unwrap();
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(dir)
+            .args(["build"])
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        if let Some(h) = home {
+            cmd.env("HOME", h)
+                .env("LEAP_BUILD_CACHE", run_cache())
+                .env("LEAP_NATIVE", "off")
+                .env("LEAP_BUILD_LANES", "1")
+                .env("LEAP_NO_INSTR", "1");
+        }
+        let out = run_fixture_command(&mut cmd);
+        let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "build failed in {}:\n{combined}", dir.display());
+        combined
+            .lines()
+            .filter_map(|line| line.find("BINDER:").map(|i| line[i..].trim().to_string()))
+            .collect()
+    };
+
+    let stock_lines = run(&root.join("stock"), &elan.join("toolchains").join(toolchain).join("bin/lake"), None);
+    let leap_lines = run(&root.join("leap"), &leap, Some(&leap_home));
+    assert_eq!(stock_lines.len(), 7, "expected 7 BINDER lines from stock: {stock_lines:?}");
+    assert_eq!(leap_lines, stock_lines, "leap 4.36 SynthInstanceCache invalidation differs from stock");
+}

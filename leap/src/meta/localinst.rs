@@ -80,19 +80,16 @@ impl Meta {
         // A scope that differs only in opening namespaces without scoped instances (a declaration's own namespace)
         // has the same instance index: the namespaces change, and the caches across declarations stay.
         let same_index = self.instance_index_events(scope) == self.instance_index_events(&self.local.scope);
-        let prev_scope = std::mem::replace(&mut self.local.scope, scope.clone());
+        self.local.scope = scope.clone();
         if same_index {
             self.active_ns = scope_namespaces(scope);
             self.environment_generation += 1;
             self.synth.clear_scope_caches();
             return;
         }
-        // Lean 4.36 invalidates `Environment.synthCache` whenever `instanceExtension` bumps `trackedGen`
-        // (no per-class `Instances.classChanges`): opening/closing a namespace with scoped instances or changing a
-        // `View` drops the persistent cache; local instances and erasures are distinguished by `all_classes_sig`.
-        let kept = |e: &&InstanceScopeEvent| matches!(e.action, InstanceScopeAction::View(_) | InstanceScopeAction::Open(_));
-        let keep_xcache = scope.iter().filter(kept).eq(prev_scope.iter().filter(kept));
-        self.rebuild_instance_view_inner(keep_xcache);
+        // Lean 4.36 invalidates `Environment.synthCache` on every `instanceExtension` `trackedGen` bump
+        // (local instance additions, erasures, scoped activations, and popping any changed scope).
+        self.rebuild_instance_view();
         self.synth.change_view(&**scope);
     }
 
@@ -190,11 +187,7 @@ impl Meta {
     }
 
     pub(super) fn rebuild_instance_view(&mut self) {
-        self.rebuild_instance_view_inner(false);
-    }
-
-    fn rebuild_instance_view_inner(&mut self, keep_xcache: bool) {
-        self.invalidate_instance_scope_inner(!keep_xcache);
+        self.invalidate_instance_scope();
         self.clear_local_instance_suffix();
         self.local_insts.clear();
         self.erased_insts.clear();
@@ -300,7 +293,7 @@ impl Meta {
                 }
                 InstanceScopeAction::Open(_) => {}
                 InstanceScopeAction::Local(instance) => {
-                    self.invalidate_instance_scope_inner(!keep_xcache);
+                    self.invalidate_instance_scope();
                     self.local_insts.push(instance.clone());
                     self.push_local_instance_entry(instance);
                 }
@@ -314,7 +307,7 @@ impl Meta {
         for index in pending {
             self.apply_instance_registration(index, &mut scoped);
         }
-        self.invalidate_instance_scope_inner(!keep_xcache);
+        self.invalidate_instance_scope();
     }
 
     fn apply_instance_view_change(&mut self, change: &InstanceViewChange) {
@@ -771,21 +764,32 @@ mod tests {
     }
 
     #[test]
-    fn local_instance_scope_keeps_xcache_and_distinguishes_order() {
+    fn local_instance_and_erase_drop_xcache_across_scope_changes() {
         let (mut m, ty, class) = test_class();
         let scoped = m.n("scoped");
         let local = m.n("localInst");
         let ns = m.n("Scoped");
+        let empty_ns = m.n("EmptyNs");
         register(&mut m, class, scoped, 1000, Some(ns));
         m.env.push(Const { name: local, lparams: vec![], ty, kind: Kind::Axiom, unsafe_: false });
         m.initialize_instance_view();
         let scoped_expr = m.st.cnst(scoped, &[]);
         let local_expr = m.st.cnst(local, &[]);
 
-        // Seed xcache in empty scope, push and pop a Local instance (as `classical` does), and verify xcache survives.
+        // Opening a namespace with no scoped instances does not bump `trackedGen`: xcache survives.
         let k_empty = m.xkey(ty, &[], true).unwrap();
         m.xcache_put(k_empty, &Some(crate::meta::synth::Cached { expr: scoped_expr, num_mvars: 0, lparams: vec![] }));
         let before = m.local.scope.clone();
+        let with_empty_ns = Arc::new(vec![InstanceScopeEvent {
+            after: m.info.instance_record_count(),
+            action: InstanceScopeAction::Open(empty_ns),
+        }]);
+        m.set_instance_scope(&with_empty_ns);
+        let k_empty_ns = m.xkey(ty, &[], true).unwrap();
+        assert_eq!(m.xcache_get(&k_empty_ns).flatten().unwrap().expr, scoped_expr);
+        m.set_instance_scope(&before);
+
+        // Pushing a `Local` instance drops xcache, and popping back to `before` does not resurrect earlier entries.
         let with_local = Arc::new(vec![InstanceScopeEvent {
             after: m.info.instance_record_count(),
             action: m.local_instance(local, 10),
@@ -796,7 +800,21 @@ mod tests {
         m.xcache_put(k_local, &Some(crate::meta::synth::Cached { expr: local_expr, num_mvars: 0, lparams: vec![] }));
         m.set_instance_scope(&before);
         let k_after = m.xkey(ty, &[], true).unwrap();
-        assert_eq!(m.xcache_get(&k_after).flatten().unwrap().expr, scoped_expr);
+        assert!(m.xcache_get(&k_after).is_none(), "popScope after local instance must drop persistent xcache");
+
+        // Erasing an instance also drops xcache across push and pop.
+        m.xcache_put(k_after, &Some(crate::meta::synth::Cached { expr: scoped_expr, num_mvars: 0, lparams: vec![] }));
+        let with_erase = Arc::new(vec![InstanceScopeEvent {
+            after: m.info.instance_record_count(),
+            action: InstanceScopeAction::Erase(scoped),
+        }]);
+        m.set_instance_scope(&with_erase);
+        let k_erased = m.xkey(ty, &[], true).unwrap();
+        assert!(m.xcache_get(&k_erased).is_none());
+        m.xcache_put(k_erased, &Some(crate::meta::synth::Cached { expr: local_expr, num_mvars: 0, lparams: vec![] }));
+        m.set_instance_scope(&before);
+        let k_after_erase = m.xkey(ty, &[], true).unwrap();
+        assert!(m.xcache_get(&k_after_erase).is_none(), "popScope after erase must drop persistent xcache");
 
         // `[Open(ns), Local(local, 1000)]` and `[Local(local, 1000), Open(ns)]` differ in priority tie-break order.
         let after = m.info.instance_record_count();
