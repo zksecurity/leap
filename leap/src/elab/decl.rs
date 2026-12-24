@@ -2377,7 +2377,7 @@ impl<C: Core> Elab<C> {
         // The body under `withDeclName`: a fresh name generator, whose child the branch takes (`mkChild` of index 1).
         let aux_lemmas = self.module_aux_lemmas.len();
         let matchers = self.module_matchers.len();
-        let lean_aux_lemmas = if fork { self.aux_lemma_cache_mark() } else { None };
+        let lean_branch_exts = if fork { self.proof_branch_exts_mark() } else { None };
         if fork {
             self.proof_branch_starts.insert(decl_name, self.effects.consts.len());
         }
@@ -2483,8 +2483,8 @@ impl<C: Core> Elab<C> {
         })();
         if fork {
             self.truncate_module_lists(self.aux_decls.len(), aux_lemmas, matchers);
-            if let Some(mark) = lean_aux_lemmas {
-                self.restore_aux_lemma_cache(mark);
+            if let Some(mark) = lean_branch_exts {
+                self.restore_proof_branch_exts(mark);
             }
         }
         result

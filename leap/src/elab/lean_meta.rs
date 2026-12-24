@@ -1274,8 +1274,16 @@ fn take_up_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::State
     }
     let mut taken = Vec::new();
     let mut rest = Vec::new();
+    // `namespacesExt` has `asyncMode := .local`: additions inside a forked proof stay on the proof
+    // branch (carried for later tactics in the same proof, then restored at proof end) and are
+    // neither exported nor visible to other branches.
+    let keep_namespaces_local = rt.elab().async_proof.is_some();
     for c in changed {
-        if record_extension(rt, &c.0).map_err(tr)? { taken.push(c) } else { rest.push(c) }
+        if record_extension(rt, &c.0).map_err(tr)? && !(keep_namespaces_local && c.0 == env::NAMESPACES_EXT) {
+            taken.push(c)
+        } else {
+            rest.push(c)
+        }
     }
     // An extension the Lean code changed keeps the state it made, the module's from now on (its importers take
     // the entries it exports), and so does one without a persistent part; except one whose module states take
@@ -1461,7 +1469,9 @@ pub(super) fn take_up_before_native<C: Core, S: env::EnvState>(rt: &mut Rt<MetaH
     let env0 = env::environment(rt, module)?;
     if env.same(env0.ref_handle()) { return Ok(()); }
     let mut taken = Vec::new();
+    let keep_namespaces_local = rt.elab().async_proof.is_some();
     for c in env::changed_extensions(rt, env0.ref_handle(), env::Env::of(env)?)? {
+        if keep_namespaces_local && c.0 == env::NAMESPACES_EXT { continue; }
         if record_extension(rt, &c.0)? || KEPT_RECORDED_EXTENSIONS.contains(&c.0.as_str()) { taken.push(c); }
     }
     if taken.is_empty() { return Ok(()); }
