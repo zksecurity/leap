@@ -1661,10 +1661,11 @@ fn import_modules_interface_hit_after_private_edit() {
     let (leap, home, elan) = leap_install(root);
     let lakefile = concat!(
         "name = \"impiface\"\n",
-        "defaultTargets = [\"AReader\", \"ExtraBase\", \"Extra\", \"StaticUser\"]\n\n",
+        "defaultTargets = [\"AReader\", \"ExtraBase\", \"Extra\", \"ClientB\", \"StaticUser\"]\n\n",
         "[[lean_lib]]\nname = \"AReader\"\n",
         "[[lean_lib]]\nname = \"ExtraBase\"\n",
         "[[lean_lib]]\nname = \"Extra\"\n",
+        "[[lean_lib]]\nname = \"ClientB\"\n",
         "[[lean_lib]]\nname = \"StaticUser\"\n",
     );
     let base_v1 = "module\npublic def basePub : Nat := 10\ndef privHelper : Nat := 1\n";
@@ -1672,21 +1673,28 @@ fn import_modules_interface_hit_after_private_edit() {
     let base_v3 = "module\npublic def basePub : Nat := 10\ndef privHelper : Nat := 3\n";
     let base_v4 = "module\npublic def basePub : Nat := 10\ndef privHelper : Nat := 4\n";
     let extra_src = "module\npublic import ExtraBase\npublic def secret : Nat := basePub + 5\n";
+    let client_b_src = "module\npublic import Extra\npublic def clientVal : Nat := secret + 10\n";
     let reader_src = concat!(
         "import Lean\n",
         "import ExtraBase\n",
         "open Lean in\n",
         "run_meta do\n",
-        "  let env ← importModules #[{ module := `Extra }] {}\n",
+        "  let env ← importModules #[{ module := `ClientB }] {}\n",
         "  unless (env.find? `secret).isSome do throwError \"missing secret\"\n",
-        "  let ok := (Meta.isDefEq (mkConst `secret) (mkNatLit 15)).run' {} {} |>.run' { fileName := \"\", fileMap := default } { env }\n",
-        "  unless (← ok) do throwError \"secret != 15\"\n",
+        "  unless (env.find? `clientVal).isSome do throwError \"missing clientVal\"\n",
+        "  let ok := (Meta.isDefEq (mkConst `clientVal) (mkNatLit 25)).run' {} {} |>.run' { fileName := \"\", fileMap := default } { env }\n",
+        "  unless (← ok) do throwError \"clientVal != 25\"\n",
     );
     let static_user_src = concat!(
         "module\n",
+        "import Lean\n",
         "public import AReader\n",
         "public import Extra\n",
         "public def useSecret : Nat := secret + 1\n",
+        "open Lean in\n",
+        "run_meta do\n",
+        "  let env ← importModules #[{ module := `ClientB }] {}\n",
+        "  unless (env.find? `clientVal).isSome do throwError \"missing clientVal after Extra adoption\"\n",
     );
 
     let ws = root.join("leap");
@@ -1697,6 +1705,7 @@ fn import_modules_interface_hit_after_private_edit() {
         ("AReader.lean", reader_src),
         ("ExtraBase.lean", base_v1),
         ("Extra.lean", extra_src),
+        ("ClientB.lean", client_b_src),
         ("StaticUser.lean", static_user_src),
     ] {
         std::fs::write(ws.join(rel), src).unwrap();
@@ -1723,19 +1732,19 @@ fn import_modules_interface_hit_after_private_edit() {
             .collect()
     };
 
-    // 1. Initial build of Extra.
-    let out = run_leap(&["build", "Extra"]);
-    assert!(out.status.success(), "initial Extra build failed:\n{}", String::from_utf8_lossy(&out.stderr));
+    // 1. Initial build of ClientB (which builds ExtraBase and Extra too).
+    let out = run_leap(&["build", "ClientB"]);
+    assert!(out.status.success(), "initial ClientB build failed:\n{}", String::from_utf8_lossy(&out.stderr));
     let extra_v1_artifact = read_status(&ws.join(".lake/leap/build/status.jsonl"))
         .into_iter()
         .find(|r| r["module"] == "Extra")
         .and_then(|r| r["artifact"].as_str().map(str::to_owned))
         .expect("Extra v1 artifact");
 
-    // 2. Edit private body of ExtraBase (interface unchanged), rebuild Extra (interface hit!).
+    // 2. Edit private body of ExtraBase (interface unchanged), rebuild ClientB (interface hits for Extra and ClientB!).
     std::fs::write(ws.join("ExtraBase.lean"), base_v2).unwrap();
-    let out = run_leap(&["build", "Extra"]);
-    assert!(out.status.success(), "Extra rebuild after private edit failed:\n{}", String::from_utf8_lossy(&out.stderr));
+    let out = run_leap(&["build", "ClientB"]);
+    assert!(out.status.success(), "ClientB rebuild after private edit failed:\n{}", String::from_utf8_lossy(&out.stderr));
 
     // 3. Build AReader: must find Extra via interface key and succeed.
     let out = run_leap(&["build", "AReader"]);

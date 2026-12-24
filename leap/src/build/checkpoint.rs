@@ -718,6 +718,57 @@ pub(super) fn artifact_non_kernel_digest(artifact: &Artifact) -> crate::artifact
     *h.finalize().as_bytes()
 }
 
+/// Update an on-demand module's entry in `sources.imported` in place upon static adoption, or append a new
+/// static import. Updating in place preserves topological order before any unadopted on-demand consumer that
+/// imported `k`, and refreshes those consumers' direct-import hashes if adoption repacked `k`.
+fn adopt_or_push_imported(
+    meta: &mut crate::meta::Meta,
+    k: u32,
+    entry: (crate::kernel::worker::NativeModule, crate::kernel::worker::SectionAt, bool),
+    already_on_demand: bool,
+) {
+    if already_on_demand {
+        meta.on_demand_unadopted.remove(&k);
+        meta.root_kernels.sources.on_demand_recheck.remove(&k);
+        if let Some(pos) = meta.root_kernels.sources.imported.iter().position(|(m, _, _)| m.index == entry.0.index) {
+            let old_hash = meta.root_kernels.sources.imported[pos].1.hash;
+            let new_hash = entry.1.hash;
+            meta.root_kernels.sources.imported[pos] = entry;
+            if old_hash != new_hash {
+                let mut changed = rustc_hash::FxHashSet::default();
+                for (m, _, _) in &mut meta.root_kernels.sources.imported {
+                    let mut touched = false;
+                    for (imp_idx, imp_hash) in &mut m.imports {
+                        if *imp_idx == k {
+                            *imp_hash = new_hash;
+                            touched = true;
+                        }
+                    }
+                    if touched && meta.on_demand_unadopted.contains_key(&m.index) {
+                        changed.insert(m.index);
+                    }
+                }
+                while !changed.is_empty() {
+                    let prev = std::mem::take(&mut changed);
+                    for idx in &prev {
+                        meta.root_kernels.sources.on_demand_recheck.insert(*idx);
+                    }
+                    for (m, _, _) in &meta.root_kernels.sources.imported {
+                        if meta.on_demand_unadopted.contains_key(&m.index)
+                            && !meta.root_kernels.sources.on_demand_recheck.contains(&m.index)
+                            && m.imports.iter().any(|(imp, _)| prev.contains(imp))
+                        {
+                            changed.insert(m.index);
+                        }
+                    }
+                }
+            }
+            return;
+        }
+    }
+    meta.root_kernels.sources.imported.push(entry);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn install_prefetched_artifact_timed(
     cx: &mut Cx,
@@ -776,7 +827,7 @@ fn install_prefetched_artifact_timed(
     // already settled on the main branch; only the live-kernel installation (or regular repack) and driver artifact
     // bookkeeping remain. Verify the non-kernel content digest matches what the on-demand load installed before
     // skipping them (allowing a kernel repack of the same artifact while rejecting divergent content).
-    let already_on_demand = if let Some(installed_digest) = cx.e.m.on_demand_unadopted.remove(&(k as u32)) {
+    let already_on_demand = if let Some(&installed_digest) = cx.e.m.on_demand_unadopted.get(&(k as u32)) {
         let actual_digest = artifact_non_kernel_digest(&artifact);
         assert_eq!(
             installed_digest,
@@ -960,11 +1011,12 @@ fn install_prefetched_artifact_timed(
                 res.unwrap_or_else(|e| panic!("{module}: registering unexposed defs after repack: {e}"));
             }
         }
-        if already_on_demand {
-            meta.root_kernels.sources.imported.retain(|(m, _, _)| m.index != native.index);
-            meta.root_kernels.sources.on_demand_recheck.remove(&(k as u32));
-        }
-        meta.root_kernels.sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, false));
+        adopt_or_push_imported(
+            meta,
+            k as u32,
+            (crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, false),
+            already_on_demand,
+        );
         if meta.root_kernels.sources.partial_axioms.len() == prev_partial_axioms {
             meta.root_kernels.sources.partial_axioms.extend_from_slice(&cx.artifacts.partial_axioms()[prev_partial_axioms..]);
         } else {
@@ -994,11 +1046,12 @@ fn install_prefetched_artifact_timed(
         let at = crate::kernel::worker::SectionAt { path: artifact.path.clone(), offset: kernel_offset as u64, len: kernel_len as u64, hash: kernel_hash };
         let modules = meta.modules.as_ref().expect("the build's modules");
         let native = cx.artifacts.native(k, modules);
-        if already_on_demand {
-            meta.root_kernels.sources.imported.retain(|(m, _, _)| m.index != native.index);
-            meta.root_kernels.sources.on_demand_recheck.remove(&(k as u32));
-        }
-        meta.root_kernels.sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, from_user_cache));
+        adopt_or_push_imported(
+            meta,
+            k as u32,
+            (crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, from_user_cache),
+            already_on_demand,
+        );
         if meta.root_kernels.sources.partial_axioms.len() == prev_partial_axioms {
             meta.root_kernels.sources.partial_axioms.extend_from_slice(&cx.artifacts.partial_axioms()[prev_partial_axioms..]);
         } else {
@@ -1049,11 +1102,12 @@ fn install_prefetched_artifact_timed(
                 cx.e.m.env.push_lazy_structural(name, mapped_mod, struct_idx, index);
             }
         }
-        if already_on_demand {
-            cx.e.m.root_kernels.sources.imported.retain(|(m, _, _)| m.index != native.index);
-            cx.e.m.root_kernels.sources.on_demand_recheck.remove(&(k as u32));
-        }
-        cx.e.m.root_kernels.sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, from_user_cache));
+        adopt_or_push_imported(
+            &mut cx.e.m,
+            k as u32,
+            (crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, from_user_cache),
+            already_on_demand,
+        );
         if cx.e.m.root_kernels.sources.partial_axioms.len() == prev_partial_axioms {
             cx.e.m.root_kernels.sources.partial_axioms.extend_from_slice(&cx.artifacts.partial_axioms()[prev_partial_axioms..]);
         } else {

@@ -1364,6 +1364,9 @@ fn build_with(
         1
     };
     let mut lane_batch_done = 0usize;
+    // Modules adopted from an earlier on-demand load in this lane. In a lane build a module restored through
+    // `stripe.install` writes no status row of its own, so its name lands on the next module's row (and is not
+    // emitted if no row follows).
     let mut adopted_on_demand: Vec<String> = Vec::new();
     while let Some(k) = match (&stripe, &mut lane) { (Some(stripe), Some(lane)) => lane.next(stripe), _ => sequential.next() } {
         let batch_has_more = lane_batch_len > 1 && lane_batch_done + 1 < lane_batch_len;

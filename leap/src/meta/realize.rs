@@ -235,7 +235,9 @@ impl Meta {
         let sources = &self.root_kernels.sources;
         let batch_axioms = (!sources.partial_axioms.is_empty() && sources.imported.len() >= crate::build::artifacts::PARTIAL_AXIOM_BATCH_THRESHOLD)
             .then(|| crate::build::artifacts::PartialAxiomIndex::new(&sources.partial_axioms, modules));
-        sources.imported.iter().map(|(module, at, from_user_cache)| {
+        sources.imported.iter()
+            .filter(|(module, _, _)| !self.on_demand_unadopted.contains_key(&module.index))
+            .map(|(module, at, from_user_cache)| {
             let partial_axioms = match &batch_axioms {
                 Some(index) => index.seen_axioms(&sources.partial_axioms, modules, module.index),
                 None => crate::build::artifacts::module_partial_axioms(&sources.partial_axioms, modules, module.index),
@@ -1166,5 +1168,41 @@ mod tests {
         assert_eq!(pooled.whnf_memo.slots_len(), 0);
         assert_eq!(pooled.infer_memo.slots_len(), 0);
         assert_eq!(pooled.imv_memo.slots_len(), 0);
+    }
+
+    #[test]
+    fn kernel_imported_sections_excludes_unadopted_on_demand_modules() {
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Info::default());
+        m.modules = Some(crate::modules::Modules::empty());
+        let entry = |index: u32, name: &str| {
+            (
+                crate::kernel::worker::NativeModule {
+                    index,
+                    name: name.to_string(),
+                    imports: Vec::new(),
+                    partial_axioms: Vec::new(),
+                    expose_all: false,
+                    expose_private_of: Vec::new(),
+                    unexposed_defs: Default::default(),
+                },
+                crate::kernel::worker::SectionAt {
+                    path: std::path::PathBuf::from(format!("{name}.leap")),
+                    offset: 0,
+                    len: 0,
+                    hash: [index as u8; 32],
+                },
+                false,
+            )
+        };
+        m.root_kernels.sources.imported.push(entry(1, "StaticMod"));
+        m.root_kernels.sources.imported.push(entry(2, "ProvisionalMod"));
+        m.on_demand_unadopted.insert(2, [2u8; 32]);
+
+        let before: Vec<u32> = m.kernel_imported_sections().into_iter().map(|(nm, _, _)| nm.index).collect();
+        assert_eq!(before, vec![1], "shared-worker replay must skip unadopted on-demand sections");
+
+        m.on_demand_unadopted.remove(&2);
+        let after: Vec<u32> = m.kernel_imported_sections().into_iter().map(|(nm, _, _)| nm.index).collect();
+        assert_eq!(after, vec![1, 2], "adopted module should appear in shared-worker replay");
     }
 }

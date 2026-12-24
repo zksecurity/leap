@@ -341,17 +341,33 @@ impl KernelSources {
         module
     }
 
-    /// The imported sections in the closure of `imports`, in installation order.
+    /// The imported sections in the closure of `imports`, in topological order (dependencies before dependents),
+    /// regardless of the order entries sit in `self.imported`.
     pub(crate) fn closure(&self, imports: &[u32]) -> Vec<&(NativeModule, SectionAt, bool)> {
-        let mut wanted: rustc_hash::FxHashSet<u32> = imports.iter().copied().collect();
-        let mut taken = vec![false; self.imported.len()];
-        for (i, (module, _, _)) in self.imported.iter().enumerate().rev() {
-            if wanted.contains(&module.index) {
-                taken[i] = true;
-                wanted.extend(module.imports.iter().map(|&(index, _)| index));
+        let pos: rustc_hash::FxHashMap<u32, usize> = self.imported.iter().enumerate().map(|(i, (m, _, _))| (m.index, i)).collect();
+        let mut visited = vec![false; self.imported.len()];
+        let mut order: Vec<usize> = Vec::new();
+        fn visit(
+            idx: u32,
+            imported: &[(NativeModule, SectionAt, bool)],
+            pos: &rustc_hash::FxHashMap<u32, usize>,
+            visited: &mut [bool],
+            order: &mut Vec<usize>,
+        ) {
+            let Some(&i) = pos.get(&idx) else { return };
+            if visited[i] {
+                return;
             }
+            visited[i] = true;
+            for &(dep, _) in &imported[i].0.imports {
+                visit(dep, imported, pos, visited, order);
+            }
+            order.push(i);
         }
-        self.imported.iter().zip(taken).filter_map(|(m, t)| t.then_some(m)).collect()
+        for &imp in imports {
+            visit(imp, &self.imported, &pos, &mut visited, &mut order);
+        }
+        order.into_iter().map(|i| &self.imported[i]).collect()
     }
 }
 
@@ -5509,9 +5525,20 @@ fn requests_in(
     let mut imports_since_trim: u32 = 0;
     let mut is_root = root_only;
     // Process-local sections checked by this root worker during `LoadRootCheckImage`, never leaving this worker
-    // or writing to the build-wide trust log.
-    let mut root_checked: FxHashMap<(u32, crate::artifact::Hash), Vec<u8>> = FxHashMap::default();
-    let mut root_checked_base: Option<(std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>)> = None;
+    // or writing to the build-wide trust log. Each entry binds the exact `NativeModule<u32>` metadata checked
+    // in pass one alongside its committed bytes, and `root_checked_base` pins the exact base-image `Arc<Mmap>`
+    // so pass two reuses the identical mapped image without reopening or remapping.
+    struct RootCheckedEntry {
+        bytes: Vec<u8>,
+        name: String,
+        imports: Vec<(u32, crate::artifact::Hash)>,
+        partial_axioms: Vec<(u32, u32)>,
+        expose_all: bool,
+        expose_private_of: Vec<u32>,
+        unexposed_defs: HiddenNames,
+    }
+    let mut root_checked: FxHashMap<(u32, crate::artifact::Hash), RootCheckedEntry> = FxHashMap::default();
+    let mut root_checked_base: Option<(std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>, std::sync::Arc<memmap2::Mmap>)> = None;
     // An import root's view, once entered: the checkpoint it lasts in, never committed.
     let mut root: Option<leap_kernel::parse::Checkpoint> = None;
     let mut check_details = VecDeque::new();
@@ -5569,17 +5596,21 @@ fn requests_in(
                 }
                 res
             }
-            Request::AllowPreexisting(pairs) => (|| -> Result<Vec<u8>, String> {
-                let mut t = trust.lock().unwrap();
-                t.try_sync_from_log()?;
-                if t.build_started {
-                    return Err("cannot register preexisting kernel sections after build started".into());
-                }
-                for (idx, hash) in pairs {
-                    t.mark_committed(idx, hash)?;
-                }
-                Ok(Vec::new())
-            })(),
+            Request::AllowPreexisting(pairs) => if is_root {
+                Err("AllowPreexisting is not allowed in a root kernel".into())
+            } else {
+                (|| -> Result<Vec<u8>, String> {
+                    let mut t = trust.lock().unwrap();
+                    t.try_sync_from_log()?;
+                    if t.build_started {
+                        return Err("cannot register preexisting kernel sections after build started".into());
+                    }
+                    for (idx, hash) in pairs {
+                        t.mark_committed(idx, hash)?;
+                    }
+                    Ok(Vec::new())
+                })()
+            },
             Request::ImportSection(wm, at) => {
                 endpoint.wire_axioms.extend(wm.new_axioms);
                 let m = wm.module;
@@ -5726,11 +5757,15 @@ fn requests_in(
             Request::LoadRootImage(path, sections) => if root.is_some() || module.0.is_some() {
                 Err("cannot load a root image inside a module or entered root".into())
             } else {
-                if root_checked_base.as_ref().is_none_or(|(p, s)| p != &path || s != &sections) {
-                    root_checked.clear();
-                    root_checked_base = None;
-                }
-                load_root_image(&path, &sections)
+                let pinned = match &root_checked_base {
+                    Some((p, s, map)) if p == &path && s == &sections => Some(map.clone()),
+                    _ => {
+                        root_checked.clear();
+                        root_checked_base = None;
+                        None
+                    }
+                };
+                load_root_image_with_pinned(&path, &sections, pinned)
                     .map(|(input, map)| {
                         is_root = true;
                         imports_since_trim = 0;
@@ -5748,7 +5783,7 @@ fn requests_in(
                 root_checked.clear();
                 load_bootstrap_image(&path, &sections).map(|(input, map)| {
                     is_root = true;
-                    root_checked_base = Some((path, sections));
+                    root_checked_base = Some((path, sections, map.clone()));
                     imports_since_trim = 0;
                     endpoint.imports_since_image_trim = 0;
                     endpoint.imports_since_collect = 0;
@@ -5763,11 +5798,24 @@ fn requests_in(
                 let m = wm.module;
                 if !is_root {
                     Err("ImportRootChecked is only allowed in a root kernel".into())
-                } else if let Some(bytes) = root_checked.get(&(m.index, hash)) {
-                    import_section_bytes(kernel, &mut endpoint.wire_axioms, &m, hash, bytes).map(|()| {
-                        installed = Some(Installed::Import);
-                        Vec::new()
-                    })
+                } else if let Some(entry) = root_checked.get(&(m.index, hash)) {
+                    if m.name != entry.name
+                        || m.imports != entry.imports
+                        || m.partial_axioms != entry.partial_axioms
+                        || m.expose_all != entry.expose_all
+                        || m.expose_private_of != entry.expose_private_of
+                        || m.unexposed_defs != entry.unexposed_defs
+                    {
+                        Err(format!(
+                            "refusing to import root-checked section for module {} with changed metadata",
+                            m.name
+                        ))
+                    } else {
+                        import_section_bytes(kernel, &mut endpoint.wire_axioms, &m, hash, &entry.bytes).map(|()| {
+                            installed = Some(Installed::Import);
+                            Vec::new()
+                        })
+                    }
                 } else {
                     Err(format!(
                         "refusing to import unchecked root section for module {} ({})",
@@ -5815,15 +5863,33 @@ fn requests_in(
                 })
             }
             Request::CommitModule(provenance) => {
-                module.commit(kernel, &mut endpoint.wire_axioms, provenance).map(|(index, hash, mut bytes)| {
+                module.commit(kernel, &mut endpoint.wire_axioms, provenance).and_then(|(committed_mod, hash, mut bytes)| {
+                    let index = committed_mod.index;
                     if is_root {
-                        root_checked.insert((index, hash), bytes);
+                        // Register the committed module's unexposed definitions before any downstream
+                        // rechecked module begins in this check pass, matching `import_section_bytes` in
+                        // replay pass two and regular builds' post-commit registration.
+                        if !committed_mod.unexposed_defs.is_empty() {
+                            register_hidden(&mut kernel.input, vec![(index, committed_mod.unexposed_defs.clone())])?;
+                        }
+                        root_checked.insert(
+                            (index, hash),
+                            RootCheckedEntry {
+                                bytes,
+                                name: committed_mod.name,
+                                imports: committed_mod.imports,
+                                partial_axioms: committed_mod.partial_axioms,
+                                expose_all: committed_mod.expose_all,
+                                expose_private_of: committed_mod.expose_private_of,
+                                unexposed_defs: committed_mod.unexposed_defs,
+                            },
+                        );
                         installed = Some(Installed::Import);
-                        hash.to_vec()
+                        Ok(hash.to_vec())
                     } else {
                         installed = Some(Installed::Commit(index, hash));
                         bytes.splice(0..0, hash);
-                        bytes
+                        Ok(bytes)
                     }
                 })
             }
@@ -6325,7 +6391,7 @@ impl ModuleTransaction {
     }
     /// Commit the module. A commit the kernel refuses discards the module there (`commit_module_artifact` rolls it
     /// back), and the conversion memo goes back with it: the transaction ends either way.
-    fn commit(&mut self, kernel: &mut Kernel, axioms: &mut AxiomNames<'_>, provenance: Provenance) -> Result<(u32, crate::artifact::Hash, Vec<u8>), String> {
+    fn commit(&mut self, kernel: &mut Kernel, axioms: &mut AxiomNames<'_>, provenance: Provenance) -> Result<(NativeModule<u32>, crate::artifact::Hash, Vec<u8>), String> {
         let (module, checkpoint, memo) = self.0.take().expect("active module");
         let seen = axioms.seen(kernel, &module)?;
         let section = match module.with_kernel_axioms(&mut kernel.input, &seen, |input, m| input.commit_module_artifact(checkpoint, m, provenance.kernel())) {
@@ -6337,7 +6403,7 @@ impl ModuleTransaction {
                 return Err(kernel.to.input_error(e));
             }
         };
-        Ok((module.index, section.hash, section.bytes))
+        Ok((module, section.hash, section.bytes))
     }
     /// A refused commit already discarded the module. An installed module cannot reach rollback on failure.
     fn rollback(&mut self, kernel: &mut Kernel) -> Result<(), String> {
@@ -6572,15 +6638,25 @@ fn load_bootstrap_image_with(
     Ok((input, map))
 }
 
-/// The dependencies' kernel image at `path`, mapped, as an import root's kernel.
-fn load_root_image(path: &std::path::Path, sections: &[(u32, crate::artifact::Hash)]) -> Result<(leap_kernel::parse::Input, std::sync::Arc<memmap2::Mmap>), String> {
-    let cached = ROOT_IMAGE_CACHE.lock().unwrap().as_ref().filter(|(p, _)| p == path).and_then(|(_, w)| w.upgrade());
-    let map = match cached {
+/// The dependencies' kernel image at `path`, mapped, as an import root's kernel. When `pinned` is `Some`,
+/// reuses that exact `Arc<Mmap>` from the matching pass-one `LoadRootCheckImage` instead of reopening `path`.
+fn load_root_image_with_pinned(
+    path: &std::path::Path,
+    sections: &[(u32, crate::artifact::Hash)],
+    pinned: Option<std::sync::Arc<memmap2::Mmap>>,
+) -> Result<(leap_kernel::parse::Input, std::sync::Arc<memmap2::Mmap>), String> {
+    let map = match pinned {
         Some(m) => m,
         None => {
-            let m = map_image(path)?;
-            *ROOT_IMAGE_CACHE.lock().unwrap() = Some((path.to_path_buf(), std::sync::Arc::downgrade(&m)));
-            m
+            let cached = ROOT_IMAGE_CACHE.lock().unwrap().as_ref().filter(|(p, _)| p == path).and_then(|(_, w)| w.upgrade());
+            match cached {
+                Some(m) => m,
+                None => {
+                    let m = map_image(path)?;
+                    *ROOT_IMAGE_CACHE.lock().unwrap() = Some((path.to_path_buf(), std::sync::Arc::downgrade(&m)));
+                    m
+                }
+            }
         }
     };
     let input = leap_kernel::snapshot::load_bootstrap_mapped_root(map.clone(), sections, crate::artifact::toolchain(), std::num::NonZeroUsize::MIN)
@@ -11667,6 +11743,192 @@ mod tests {
         ed.check_tentative(&mut st, &env, &[], &[&uses_p], false, &Limits::NONE).unwrap();
         ed.rollback_module().unwrap();
         drop(ed);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn root_mode_enforces_unexposed_defs_rejects_allow_preexisting_and_metadata_mismatch() {
+        use crate::env::{Block, Const, Hints, Kind, Store};
+        use crate::kernel::worker::HiddenNames;
+        let dir = std::env::temp_dir().join(format!("leap-root-unexposed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = leap_elab_bin();
+
+        let mut st = Store::new();
+        let zero = st.lv.zero();
+        let one = st.lv.succ(zero);
+        let prop = st.sort(zero);
+        let ty0 = st.sort(one);
+        let env = crate::env::Env::new(Vec::new());
+
+        // M0 (base image): trivial definition `baseOk : Type := Prop`.
+        let base_ok = Const {
+            name: st.names.of("baseOk"),
+            lparams: vec![],
+            ty: ty0,
+            kind: Kind::Def { value: prop, hints: Hints::Regular(0), all: Block::Alone, partial: false },
+            unsafe_: false,
+        };
+        // Module A (index 1, rechecked): non-partial `hiddenVal : Type := Prop`, marked unexposed.
+        let hidden_name = st.names.of("hiddenVal");
+        let hidden_val = Const {
+            name: hidden_name,
+            lparams: vec![],
+            ty: ty0,
+            kind: Kind::Def { value: prop, hints: Hints::Regular(0), all: Block::Alone, partial: false },
+            unsafe_: false,
+        };
+        let hidden_expr = st.cnst(hidden_name, &[]);
+        // Module B (index 2, rechecked): `unfoldHidden : (hiddenVal -> Prop) -> (Prop -> Prop) := fun f => f`.
+        // Accepted only when `hiddenVal`'s body is exposed (`import all A`), refused on ordinary `import A`.
+        let f_name = st.names.of("f");
+        let x_name = st.names.of("x");
+        let hidden_to_prop = st.pi(x_name, crate::expr::BI::Default, hidden_expr, prop);
+        let prop_to_prop = st.pi(x_name, crate::expr::BI::Default, prop, prop);
+        let unfold_ty = st.pi(f_name, crate::expr::BI::Default, hidden_to_prop, prop_to_prop);
+        let bvar0 = st.bvar(0);
+        let unfold_val = st.lam(f_name, crate::expr::BI::Default, hidden_to_prop, bvar0);
+        let unfold_hidden = Const {
+            name: st.names.of("unfoldHidden"),
+            lparams: vec![],
+            ty: unfold_ty,
+            kind: Kind::Def { value: unfold_val, hints: Hints::Regular(0), all: Block::Alone, partial: false },
+            unsafe_: false,
+        };
+
+        let m0 = NativeModule {
+            index: 0,
+            name: "M0".into(),
+            imports: Vec::new(),
+            partial_axioms: Vec::new(),
+            expose_all: true,
+            expose_private_of: Vec::new(),
+            unexposed_defs: Default::default(),
+        };
+        let mut prod = BuildKernel::start_bin(&bin).unwrap();
+        prod.register_modules(&[(0, "M0".into())]).unwrap();
+        prod.begin_module(m0.clone()).unwrap();
+        prod.check(&st, &env, &[&base_ok]).unwrap();
+        let (h0, _) = prod.commit_module(Provenance::Source).unwrap();
+        let img = dir.join("base.img");
+        let snap = prod.write_image(&img).unwrap();
+        drop(prod);
+
+        let a_decls: std::sync::Arc<[u8]> = std::sync::Arc::from(crate::build::write::Writer::transport(&st, &[&hidden_val]));
+        let b_decls: std::sync::Arc<[u8]> = std::sync::Arc::from(crate::build::write::Writer::transport(&st, &[&unfold_hidden]));
+        let a_hidden: HiddenNames = vec![vec![Component::Str("hiddenVal".into())]].into();
+        let dummy_at = SectionAt { path: dir.join("stale.sec"), offset: 0, len: 0, hash: [0xAB; 32] };
+        let a_mod = NativeModule {
+            index: 1,
+            name: "ModA".into(),
+            imports: vec![(0, h0)],
+            partial_axioms: Vec::new(),
+            expose_all: false,
+            expose_private_of: Vec::new(),
+            unexposed_defs: a_hidden.clone(),
+        };
+        let b_mod = |expose_all_a: bool| NativeModule {
+            index: 2,
+            name: "ModB".into(),
+            imports: vec![(1, dummy_at.hash)],
+            partial_axioms: Vec::new(),
+            expose_all: false,
+            expose_private_of: if expose_all_a { vec![1] } else { Vec::new() },
+            unexposed_defs: Default::default(),
+        };
+
+        let mut sources = KernelSources::default();
+        sources.image = Some((img.clone(), snap.clone()));
+        sources.registered = vec![(1, "ModA".into()), (2, "ModB".into())];
+        sources.unexposed_defs.insert(1, a_hidden.clone());
+        sources.on_demand_recheck.insert(1, RecheckModule { provenance: Provenance::Source, declarations: a_decls.clone() });
+        sources.on_demand_recheck.insert(2, RecheckModule { provenance: Provenance::Source, declarations: b_decls.clone() });
+
+        // 1. Ordinary import (expose_private_of = []): ModA's unexposed_defs must be registered right after
+        //    ModA commits in pass one, so ModB unfolding `hiddenVal` is refused in pass one.
+        let imported_ord = vec![
+            (a_mod.clone(), dummy_at.clone(), true),
+            (b_mod(false), dummy_at.clone(), true),
+        ];
+        let err = BuildKernel::open_root_with(
+            || BuildKernel::start_bin(&bin),
+            &sources,
+            &imported_ord,
+            3,
+            "Root",
+            &[2],
+            &[],
+            false,
+            &[],
+            0,
+        )
+        .err()
+        .expect("rechecked ModB with ordinary import of ModA must fail when unfolding unexposed def");
+        assert!(
+            err.contains("type mismatch") || err.contains("Def") || err.contains("unfoldHidden"),
+            "expected kernel type-checking refusal for hidden body, got: {err}"
+        );
+
+        // 2. `import all ModA` (expose_private_of = [1]): ModB sees `hiddenVal`'s body and both pass one
+        //    (check) and pass two (pinned base image + ImportRootChecked) succeed.
+        let imported_all = vec![
+            (a_mod.clone(), dummy_at.clone(), true),
+            (b_mod(true), dummy_at.clone(), true),
+        ];
+        let root_ok = BuildKernel::open_root_with(
+            || BuildKernel::start_bin(&bin),
+            &sources,
+            &imported_all,
+            3,
+            "Root",
+            &[2],
+            &[],
+            false,
+            &[],
+            0,
+        );
+        assert!(root_ok.is_ok(), "rechecked ModB with `import all ModA` must succeed: {:?}", root_ok.err());
+        drop(root_ok);
+
+        // 3. `AllowPreexisting` is refused in root mode, and `ImportRootChecked` refuses changed metadata.
+        let mut raw = BuildKernel::start_bin(&bin).unwrap();
+        let BuildKernel::Background(w) = &mut raw else { unreachable!() };
+        w.request(&Request::LoadRootCheckImage(img.clone(), snap.clone()));
+        w.done().unwrap();
+        w.request(&Request::AllowPreexisting(vec![(1, [1; 32])]));
+        let err = w.done().expect_err("AllowPreexisting must be refused in root mode");
+        assert!(err.contains("AllowPreexisting"), "unexpected error: {err}");
+
+        w.request(&Request::RegisterModules(vec![(1, "ModA".into())]));
+        w.done().unwrap();
+        let checked_hash = BuildKernel::check_module_in_root(
+            w,
+            a_mod.clone(),
+            Provenance::Source,
+            &a_decls,
+            &FxHashMap::default(),
+        )
+        .unwrap();
+        w.request(&Request::LoadRootImage(img.clone(), snap.clone()));
+        w.done().unwrap();
+        w.request(&Request::RegisterModules(vec![(1, "ModA".into())]));
+        w.done().unwrap();
+        let mut tampered = a_mod.clone();
+        tampered.unexposed_defs = Default::default();
+        let wire = w.wire_module(tampered);
+        w.request(&Request::ImportRootChecked(wire, checked_hash));
+        let err = w.done().expect_err("ImportRootChecked must refuse tampered metadata");
+        assert!(err.contains("changed metadata"), "unexpected error: {err}");
+        drop(raw);
+
+        // 4. `KernelSources::closure` returns dependencies before dependents even if `imported` is out of order.
+        let mut rev_sources = KernelSources::default();
+        rev_sources.imported.push((b_mod(true), dummy_at.clone(), true));
+        rev_sources.imported.push((a_mod.clone(), dummy_at.clone(), true));
+        let got: Vec<u32> = rev_sources.closure(&[2]).into_iter().map(|(m, _, _)| m.index).collect();
+        assert_eq!(got, vec![1, 2], "closure must place dependency ModA before dependent ModB");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
