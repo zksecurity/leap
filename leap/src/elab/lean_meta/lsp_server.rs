@@ -109,11 +109,19 @@ pub(crate) fn mk_snap_input<C: Core>(
     env_obj: Ref<'_>,
     trees: Obj<Array<lean::InfoTree>>,
     messages: &[Ref<'_>],
+    report_messages: &[Ref<'_>],
 ) -> Result<Obj, String> {
     call_pure(
         rt,
         "LeapServer.mkSnapInput",
-        vec![held(stx.erase()), nat(end_pos), held(env_obj), Value::Obj(trees.erase()), array(messages)],
+        vec![
+            held(stx.erase()),
+            nat(end_pos),
+            held(env_obj),
+            Value::Obj(trees.erase()),
+            array(messages),
+            array(report_messages),
+        ],
     )
 }
 

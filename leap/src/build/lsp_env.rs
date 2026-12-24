@@ -1699,7 +1699,7 @@ impl LspSession {
                         if !lean_msgs.is_empty()
                             && let Some(si) = self.snapshots[snap_idx].snap_input.as_mut()
                         {
-                            si.push_messages(lean_msgs);
+                            si.push_report_messages(lean_msgs);
                         }
                         if let Some(fm) = self.lean_file_map.as_ref() {
                             let idiags = messages_to_interactive_diags(
@@ -1889,6 +1889,7 @@ impl LspSession {
                 .map_or(cmd_raw_end, |p| p as usize);
 
             let mut cmd_msgs: Vec<Rc<LogMessage>> = Vec::new();
+            let mut report_msgs: Vec<Rc<LogMessage>> = Vec::new();
             let mut extra_diags: Vec<LeanDiagnostic> = Vec::new();
 
             if let Some((d, _)) = self.fe.file.unsupported.iter().next() {
@@ -2129,6 +2130,8 @@ impl LspSession {
                         }
                     }
                     if !deferred {
+                        let (pre_lint_msgs, _) = self.cx.e.take_command_messages();
+                        cmd_msgs.extend(pre_lint_msgs);
                         flush_import_lints!(false);
                         drain_pending_kernel!();
                         let mut kernel_ready = !self.cx.e.m.kernel.as_ref().is_some_and(|k| k.has_pending_imports());
@@ -2179,8 +2182,8 @@ impl LspSession {
                         if let Err(x) = reported {
                             let _ = self.cx.e.with_ref(&top_ref, |e| e.log_command_exception(x));
                         }
-                        let (elab_msgs, _) = self.cx.e.take_command_messages();
-                        cmd_msgs.extend(elab_msgs);
+                        let (post_lint_msgs, _) = self.cx.e.take_command_messages();
+                        report_msgs.extend(post_lint_msgs);
                     }
                 }
                 let _ = self.cx.e.add_no_index_records();
@@ -2286,8 +2289,10 @@ impl LspSession {
             }
 
             check_internal_failure!();
+            let mut all_cmd_msgs = cmd_msgs.clone();
+            all_cmd_msgs.extend(report_msgs.iter().cloned());
             let mut cmd_diags =
-                messages_to_diagnostics(&cmd_msgs, file_map, self.silent_diagnostic_support);
+                messages_to_diagnostics(&all_cmd_msgs, file_map, self.silent_diagnostic_support);
             cmd_diags.extend(extra_diags);
             if !cmd_diags.is_empty() {
                 emit(ElaborateEvent::Diagnostics {
@@ -2301,9 +2306,10 @@ impl LspSession {
             }
             let t_cmd_snap0 = log_startup.then(std::time::Instant::now);
             let lean_msgs = extract_lean_messages(&cmd_msgs);
+            let lean_report_msgs = extract_lean_messages(&report_msgs);
             let snap_input = cmd_info
                 .or_else(|| self.cx.e.unlinted_info(&top_ref, &[]))
-                .and_then(|info| self.cx.e.editor_input(info, cmd_raw_end, lean_msgs));
+                .and_then(|info| self.cx.e.editor_input(info, cmd_raw_end, lean_msgs, lean_report_msgs));
             let interactive_diags = self
                 .lean_file_map
                 .as_ref()
@@ -2311,7 +2317,7 @@ impl LspSession {
                     messages_to_interactive_diags(
                         &mut self.cx.e,
                         fm.borrow(),
-                        &cmd_msgs,
+                        &all_cmd_msgs,
                         file_map,
                         self.has_widgets,
                     )
@@ -2593,7 +2599,7 @@ fn header_info(
     let trees = build_header_info_trees(e, stx);
     let lean_msgs = extract_lean_messages(&messages);
     let input = e.unlinted_info(stx, &trees)
-        .and_then(|info| e.editor_input(info, fe.file.pos as usize, lean_msgs));
+        .and_then(|info| e.editor_input(info, fe.file.pos as usize, lean_msgs, Vec::new()));
     let interactive = lean_file_map.map(|fm| {
         messages_to_interactive_diags(e, fm.borrow(), &messages, file_map, has_widgets)
     }).unwrap_or_default();

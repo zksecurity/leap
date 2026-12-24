@@ -54,10 +54,12 @@ structure SnapInput where
   env : Environment
   infoTrees : Array Elab.InfoTree
   messages : Array Message := #[]
+  reportMessages : Array Message := #[]
 
 def mkSnapInput (stx : Syntax) (endPos : Nat) (env : Environment)
-    (infoTrees : Array Elab.InfoTree) (messages : Array Message) : SnapInput :=
-  { stx, endPos, env, infoTrees, messages }
+    (infoTrees : Array Elab.InfoTree) (messages : Array Message)
+    (reportMessages : Array Message) : SnapInput :=
+  { stx, endPos, env, infoTrees, messages, reportMessages }
 
 def mkFileMap (src : String) : FileMap :=
   src.toFileMap
@@ -104,6 +106,8 @@ private def mkCmdParsedSnap (fileMap : FileMap) (s : SnapInput)
   let msgLog := s.messages.foldl (init := MessageLog.empty) (·.add ·)
   let cmdState := mkCmdState s.env tree msgLog
   let diagnostics ← Language.Snapshot.Diagnostics.ofMessageLog msgLog
+  let reportMsgLog := s.reportMessages.foldl (init := MessageLog.empty) (·.add ·)
+  let reportDiagnostics ← Language.Snapshot.Diagnostics.ofMessageLog reportMsgLog
   let leaf : Language.SnapshotLeaf := {
     desc := "command infoTree"
     diagnostics := .empty
@@ -120,7 +124,7 @@ private def mkCmdParsedSnap (fileMap : FileMap) (s : SnapInput)
     elabSnap := .finished none (Language.DynamicSnapshot.ofTyped (default : Language.SnapshotLeaf))
     resultSnap := .finished (some s.stx) resSnap
     infoTreeSnap := .finished (some s.stx) leaf
-    reportSnap := .finished none { element := default, children := #[] }
+    reportSnap := .finished none { element := { desc := "command report", diagnostics := reportDiagnostics }, children := #[] }
   }
   return {
     desc := "command parsed"
@@ -157,6 +161,7 @@ def buildDocument
     env := (snaps.back?.map (·.env)).getD header.env
     infoTrees := #[]
     messages := #[]
+    reportMessages := #[]
   } none
   let firstCmd ← snaps.foldrM (init := terminalSnap) fun s next =>
     mkCmdParsedSnap text s (some (.finished (some next.stx) next))

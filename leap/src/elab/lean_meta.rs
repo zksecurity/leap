@@ -7932,6 +7932,7 @@ pub(crate) struct EditorInput {
     info: CommandInfo,
     end_pos: usize,
     messages: Vec<Obj>,
+    report_messages: Vec<Obj>,
     ready: Option<Obj>,
 }
 
@@ -7943,10 +7944,10 @@ impl EditorInput {
         }
     }
 
-    pub(crate) fn push_messages(&mut self, msgs: impl IntoIterator<Item = Obj>) {
-        let before = self.messages.len();
-        self.messages.extend(msgs);
-        if self.messages.len() != before {
+    pub(crate) fn push_report_messages(&mut self, msgs: impl IntoIterator<Item = Obj>) {
+        let before = self.report_messages.len();
+        self.report_messages.extend(msgs);
+        if self.report_messages.len() != before {
             self.ready = None;
         }
     }
@@ -7957,6 +7958,7 @@ impl EditorInput {
         }
         let mut meta = Meta::enter(e).ok_or("meta layer unavailable")?;
         let msg_refs: Vec<Ref<'_>> = self.messages.iter().map(Obj::borrow).collect();
+        let report_refs: Vec<Ref<'_>> = self.report_messages.iter().map(Obj::borrow).collect();
         let input = lsp_server::mk_snap_input(
             &mut meta.rt,
             self.info.stx.borrow(),
@@ -7964,6 +7966,7 @@ impl EditorInput {
             self.env.borrow(),
             self.info.complete(),
             &msg_refs,
+            &report_refs,
         )?;
         self.ready = Some(input.clone());
         Ok(input)
@@ -8572,11 +8575,17 @@ impl<C: Core> Elab<C> {
         Some(CommandInfo::new(syntax::to_lean_cached(&mut meta.rt.host, stx), trees, Vec::new()))
     }
 
-    pub(crate) fn editor_input(&mut self, info: CommandInfo, end_pos: usize, messages: Vec<Obj>) -> Option<EditorInput> {
+    pub(crate) fn editor_input(
+        &mut self,
+        info: CommandInfo,
+        end_pos: usize,
+        messages: Vec<Obj>,
+        report_messages: Vec<Obj>,
+    ) -> Option<EditorInput> {
         let mut meta = Meta::enter(self)?;
         let module = meta.rt.elab().module;
         let env = env::lsp_snapshot_environment(&mut meta.rt, module).ok()?.into_obj();
-        Some(EditorInput { env, info, end_pos, messages, ready: None })
+        Some(EditorInput { env, info, end_pos, messages, report_messages, ready: None })
     }
 
     pub(crate) fn lean_meta_lsp_mk_file_map(&mut self, src: &str) -> Result<lean_rt::obj::Obj, String> {
