@@ -296,15 +296,60 @@ fn partition_dependency_set(
     Ok((base, of, extra.into_iter().map(|(_, m)| m).collect(), rest.into_iter().map(|(_, m)| m).collect()))
 }
 
+/// Byte offset of the first non-whitespace, non-comment token of a file header (`HeaderSyntax.startPos`),
+/// or `0` if the file has no explicit header tokens (`module`, `prelude`, `public`, `meta`, `import`).
+fn header_start_pos(input: &str) -> usize {
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    loop {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if input[i..].starts_with("--") {
+            match input[i..].find('\n') {
+                Some(nl) => i += nl + 1,
+                None => return 0,
+            }
+        } else if input[i..].starts_with("/-") {
+            let mut depth = 1usize;
+            i += 2;
+            while i < bytes.len() && depth > 0 {
+                if input[i..].starts_with("/-") {
+                    depth += 1;
+                    i += 2;
+                } else if input[i..].starts_with("-/") {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += input[i..].chars().next().map_or(1, char::len_utf8);
+                }
+            }
+        } else {
+            break;
+        }
+    }
+    let rest = &input[i..];
+    for kw in ["module", "prelude", "public", "meta", "import"] {
+        if let Some(after) = rest.strip_prefix(kw) {
+            let boundary = after.chars().next().is_none_or(|c| !c.is_alphanumeric() && c != '_' && c != '\'' && c != '!');
+            if boundary {
+                return i;
+            }
+        }
+    }
+    0
+}
+
 /// The fatal error of a file importing the modules `missing`, which its dependency set lacks:
-/// reports at `header_start` (`HeaderSyntax.startPos`), matching stock Lean's `processHeaderCore`
-/// and `findOLean` (`unknown module prefix '<root>'` when the root package does not exist, or
+/// reports at `HeaderSyntax.startPos`, matching stock Lean's `processHeaderCore` and `findOLean`
+/// (`unknown module prefix '<root>'` when the root package does not exist, or
 /// `object file '<path>.olean' of module <mod> does not exist` when the root exists).
 fn unknown_imports(
-    header_start: usize,
+    text: &str,
     known_names: &FxHashSet<String>,
     missing: Vec<String>,
 ) -> (usize, String) {
+    let header_start = header_start_pos(text);
     let first = &missing[0];
     let root = first.split('.').next().unwrap_or(first);
     let dot_root = format!("{root}.");
@@ -915,11 +960,11 @@ fn base_roots<'a>(base: &DependencySet, imports: impl IntoIterator<Item = impl I
 impl LspSession {
     /// The base the session of `config`'s file, of text `text`, enters ([`LspSession::enter`]).
     pub(crate) fn base_spec(config: &SessionConfig, text: &str) -> Result<BaseSpec, (usize, String)> {
-        let (_, direct_imports, header_start) = plan::parse_imports_with_header_start(text)?;
+        let (_, direct_imports) = plan::parse_imports(text)?;
         let set = DependencySet::load(&config.set_dir);
         let known_names: FxHashSet<String> = set.names().map(str::to_owned).collect();
         let (base, of, extra, rest) = partition_dependency_set(set, &config.module_name, &direct_imports)
-            .map_err(|missing| unknown_imports(header_start, &known_names, missing))?;
+            .map_err(|missing| unknown_imports(text, &known_names, missing))?;
         // When `base` is a project dependency layer above the toolchain, compute roots from `base` itself
         // (all leaf modules in `base`) so the template specification depends only on `base` and never misses
         // when a workspace rebuild changes the subset of workspace modules in `ws.set()`.
@@ -974,14 +1019,14 @@ impl LspSession {
     /// worker forked from the base's template: the template keeps the base's working directory and cache leases.
     pub(crate) fn enter(base: LspBase, config: SessionConfig, file_map: &FileMap) -> Result<Self, (usize, String)> {
         let text = file_map.text();
-        let (is_module, direct_imports, header_start) = plan::parse_imports_with_header_start(text)?;
+        let (is_module, direct_imports) = plan::parse_imports(text)?;
         let header_key = ParsedHeaderKey::from_imports(is_module, &direct_imports);
         lsp_phase("open: begin");
         let set_reader_lease = super::deps::acquire_reader_lease(&config.set_dir);
         let set = DependencySet::load(&config.set_dir);
         let known_names: FxHashSet<String> = set.names().map(str::to_owned).collect();
         let (base_deps, of, extra, _) = partition_dependency_set(set, &config.module_name, &direct_imports)
-            .map_err(|missing| unknown_imports(header_start, &known_names, missing))?;
+            .map_err(|missing| unknown_imports(text, &known_names, missing))?;
         let learned_dir = base.learned_dir();
         let dep_sections = base.cx.e.m.root_kernels.sources.image.as_ref().map(|(_, sections)| sections.clone());
         let LspBase { mut cx, base_key, of: base_of, work_dir, deps_lease, kernel_lease, set_reader_lease: base_reader_lease } = base;

@@ -1151,38 +1151,25 @@ pub fn parse_imports(input: &str) -> Result<(bool, Vec<Import>), (usize, String)
     })
 }
 
-/// Like [`parse_imports`], also returning `HeaderSyntax.startPos`: the byte offset of the first
-/// header token (`module`, `prelude`, or `import`), or `0` if the header is empty.
-pub(crate) fn parse_imports_with_header_start(input: &str) -> Result<(bool, Vec<Import>, usize), (usize, String)> {
-    parse_header_with_start(input, build_import)
-        .map(|(is_module, imports, _, header_start)| (is_module, imports, header_start))
-        .map_err(|(pos, msg)| {
-            let msg = if msg == HEADER_EOI { "unexpected end of input; expected identifier" } else { msg };
-            (pos, msg.to_owned())
-        })
-}
-
-fn build_import(parts: &[&str], import_all: bool, is_exported: bool, is_meta: bool) -> Import {
-    use crate::parse::chars::{is_id_first, is_id_rest};
-    let mut module = String::new();
-    for &part in parts {
-        if !module.is_empty() { module.push('.'); }
-        let mut chars = part.chars();
-        if chars.next().is_some_and(is_id_first) && chars.all(is_id_rest) {
-            module.push_str(part);
-        } else {
-            module.push('«');
-            module.push_str(part);
-            module.push('»');
-        }
-    }
-    Import { module, import_all, is_exported, is_meta }
-}
-
 /// A module's header as Lake's build reads it (`Lean.parseImports'`, `Lean.Elab.ParseImportsFast`): whether it is a
 /// module of the module system, and its imports, Init's first unless it says `prelude`; or the error at a byte position.
 pub(crate) fn lake_imports(input: &str) -> Result<(bool, Vec<Import>), (usize, &'static str)> {
-    parse_header(input, build_import).map(|(is_module, imports, _)| (is_module, imports))
+    parse_header(input, |parts, import_all, is_exported, is_meta| {
+        use crate::parse::chars::{is_id_first, is_id_rest};
+        let mut module = String::new();
+        for &part in parts {
+            if !module.is_empty() { module.push('.'); }
+            let mut chars = part.chars();
+            if chars.next().is_some_and(is_id_first) && chars.all(is_id_rest) {
+                module.push_str(part);
+            } else {
+                module.push('«');
+                module.push_str(part);
+                module.push('»');
+            }
+        }
+        Import { module, import_all, is_exported, is_meta }
+    }).map(|(is_module, imports, _)| (is_module, imports))
 }
 
 const HEADER_EOI: &str = "unexpected end of input";
@@ -1204,25 +1191,17 @@ pub(crate) fn same_header_input(a: &[u8], b: &[u8], examined: usize) -> bool {
 pub(crate) fn parse_header<'a, I>(
     input: &'a str, import: impl FnMut(&[&'a str], bool, bool, bool) -> I,
 ) -> Result<(bool, Vec<I>, usize), (usize, &'static str)> {
-    parse_header_with_start(input, import).map(|(is_module, imports, bytes, _)| (is_module, imports, bytes))
-}
-
-fn parse_header_with_start<'a, I>(
-    input: &'a str, import: impl FnMut(&[&'a str], bool, bool, bool) -> I,
-) -> Result<(bool, Vec<I>, usize, usize), (usize, &'static str)> {
     let mut s = HeaderState {
         input, import, pos: 0, examined: 0, imports: Vec::new(), prefix: "", parts: smallvec::SmallVec::new(),
         bad_modifier: false, error: None, is_module: false, is_meta: false, is_exported: false, import_all: false,
     };
     s.whitespace();
-    let first_token_pos = s.pos;
     if s.error.is_none() { s.header(); }
-    let header_start = if s.pos > first_token_pos { first_token_pos } else { 0 };
     let bytes = s.examined.max(s.pos.saturating_add(1)).min(input.len());
     crate::units::blocks(crate::units::Path::Scan, bytes);
     match s.error {
         Some(e) => Err((s.pos, e)),
-        None => Ok((s.is_module, s.imports, bytes, header_start)),
+        None => Ok((s.is_module, s.imports, bytes)),
     }
 }
 
