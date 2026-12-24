@@ -2735,16 +2735,7 @@ private theorem replayNamePlacement {s out : parse.Input} {rows : U32 → Option
           (congrArg (·.«local») keepViews)
         have minted' := mintedRoute.transport grew length (congrArg (·.minted) keepViews)
         obtain ⟨⟨receiver, useExact⟩, receiverAt, call⟩ := bind_eq_ok call
-        have receiverEq : receiver = named := by
-          split at receiverAt
-          · split at receiverAt
-            · obtain ⟨_, _, receiverAt⟩ := bind_eq_ok receiverAt
-              split at receiverAt
-              · exact (Prod.mk.inj (Result.ok_injective receiverAt)).1.symm
-              · obtain ⟨_, _, receiverAt⟩ := bind_eq_ok receiverAt
-                exact (Prod.mk.inj (Result.ok_injective receiverAt)).1.symm
-            · exact (Prod.mk.inj (Result.ok_injective receiverAt)).1.symm
-          · exact (Prod.mk.inj (Result.ok_injective receiverAt)).1.symm
+        have receiverEq := (ViewDeclarationNameProof.declaration_receiver (protect := false) receiverAt).1
         subst receiver
         cases useExact with
         | true =>
@@ -2752,62 +2743,16 @@ private theorem replayNamePlacement {s out : parse.Input} {rows : U32 → Option
           exact ⟨grew, namedRep, local', minted', ReplayNameState.of_env shape, d, den', .same _⟩
         | false =>
           obtain ⟨branch, selected, call⟩ := bind_eq_ok call
-          have selectedPlacement : match branch with
-              | .inl (next, option) =>
-                  next = named ∧ option = relocated
-              | .inr (key', next) =>
-                  ReplayNamePlacement named next rows d key' := by
-            cases relocated with
-            | none => cases Result.ok_injective selected; exact ⟨rfl, rfl⟩
-            | some candidate =>
-              obtain ⟨attempt, attemptAt, selected⟩ := bind_eq_ok selected
-              cases recursor with
-              | some _ =>
-                cases Sum.inl.inj (Result.ok_injective attemptAt)
-                cases Result.ok_injective selected
-                exact ⟨rfl, rfl⟩
-              | none =>
-              simp only [core.option.Option.is_none, Option.isNone, ↓reduceIte] at attemptAt
-              obtain ⟨takenC, htakenC, attemptAt⟩ := bind_eq_ok attemptAt
-              obtain ⟨candBranch, foundAt, attemptAt⟩ := bind_eq_ok attemptAt
-              cases candBranch with
-              | inl views =>
-                have same : views = named.views := by
-                  cases takenC with
-                  | true => exact (Sum.inl.inj (Result.ok_injective foundAt)).symm
-                  | false =>
-                    obtain ⟨_, _, foundAt⟩ := bind_eq_ok foundAt
-                    split at foundAt
-                    · exact (Sum.inl.inj (Result.ok_injective foundAt)).symm
-                    · iterate 5 obtain ⟨_, _, foundAt⟩ := bind_eq_ok foundAt
-                      cases Result.ok_injective foundAt
-                cases Sum.inl.inj (Result.ok_injective attemptAt)
-                cases Result.ok_injective selected
-                subst views
-                exact ⟨rfl, rfl⟩
-              | inr value =>
-                cases Sum.inr.inj (Result.ok_injective attemptAt)
-                cases Result.ok_injective selected
-                cases takenC with
-                | true => cases Result.ok_injective foundAt
-                | false =>
-                  obtain ⟨_, _, foundAt⟩ := bind_eq_ok foundAt
-                  split at foundAt
-                  · exact nomatch Result.ok_injective foundAt
-                  · obtain ⟨_, addedMinted, foundAt⟩ := bind_eq_ok foundAt
-                    obtain ⟨_, addedLocal, foundAt⟩ := bind_eq_ok foundAt
-                    simp only [lift, bind_ok] at foundAt
-                    obtain ⟨_, _, foundAt⟩ := bind_eq_ok foundAt
-                    obtain ⟨_, refreshed, foundAt⟩ := bind_eq_ok foundAt
-                    cases Sum.inr.inj (Result.ok_injective foundAt)
-                    obtain ⟨actual, denActual, place⟩ := replaced candidate rfl
-                    exact recordNamePlacement namedRep local' minted' den' denActual place
-                      addedMinted addedLocal refreshed
+          have selectedPlacement := ViewDeclarationNameProof.tryRelocated_cases
+            (recursor := recursor) (relocated := relocated) (named := named) (n := display) selected
           cases branch with
           | inr found =>
-            obtain ⟨_, _⟩ := found
+            obtain ⟨candidate, next⟩ := found
             cases Result.ok_injective call
-            exact selectedPlacement.prepend grew (ReplayNameState.of_env shape)
+            obtain ⟨hrel, _, _, _, _, _, addedMinted, addedLocal, refreshed⟩ := selectedPlacement
+            obtain ⟨actual, denActual, place⟩ := replaced key hrel
+            exact (recordNamePlacement namedRep local' minted' den' denActual place
+              addedMinted addedLocal refreshed).prepend grew (ReplayNameState.of_env shape)
           | inl found =>
             obtain ⟨next, opt⟩ := found
             obtain ⟨sameNext, sameOpt⟩ := selectedPlacement
