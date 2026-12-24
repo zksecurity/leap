@@ -11452,7 +11452,7 @@ pub(crate) struct LspWorkspaceSetup {
     pub precompiled: Vec<String>,
     pub src_search_path: String,
     /// Lean `.olean` search path (`Lean.initSearchPath`: `LEAN_PATH` entries + `<toolchain>/lib/lean`).
-    pub olean_search_path: Vec<PathBuf>,
+    pub olean_search_path: Vec<String>,
     /// Canonical `file://` URIs of workspace `.lean` files transitively imported by this document.
     pub import_closure: Vec<String>,
     /// Workspace modules from the Lake `Plan` (for module hierarchy of unopened workspace files).
@@ -11527,9 +11527,9 @@ fn plan_src_search_path(plan: Option<&Plan>) -> String {
 }
 
 /// Compute Lean's `.olean` search path (`Lean.initSearchPath`, `Lean/Util/Path.lean:105-119`):
-/// entries from `LEAN_PATH` (`Plan::env` when in a Lake workspace, otherwise the process
-/// environment) followed by `<toolchain>/lib/lean`.
-fn plan_olean_search_path(plan: Option<&Plan>, prefix: Option<&Path>) -> Vec<PathBuf> {
+/// raw `LEAN_PATH` entries (`SearchPath.parse`, preserving empty entries) from `Plan::env` when in
+/// a Lake workspace (or the process environment otherwise), followed by `<toolchain>/lib/lean`.
+fn plan_olean_search_path(plan: Option<&Plan>, prefix: Option<&Path>) -> Vec<String> {
     let mut dirs = Vec::new();
     let lean_path = match plan {
         Some(p) => p
@@ -11537,20 +11537,16 @@ fn plan_olean_search_path(plan: Option<&Plan>, prefix: Option<&Path>) -> Vec<Pat
             .iter()
             .rev()
             .find(|(k, _)| k == "LEAN_PATH")
-            .map(|(_, v)| v.as_deref().map(std::ffi::OsString::from))
-            .unwrap_or_else(|| std::env::var_os("LEAN_PATH")),
-        None => std::env::var_os("LEAN_PATH"),
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| std::env::var("LEAN_PATH").ok()),
+        None => std::env::var("LEAN_PATH").ok(),
     };
     if let Some(val) = lean_path {
-        for p in std::env::split_paths(&val) {
-            if !p.as_os_str().is_empty() {
-                dirs.push(p);
-            }
-        }
+        dirs.extend(val.split(':').map(String::from));
     }
     let lib_prefix = prefix.map(Path::to_path_buf).or_else(|| try_toolchain_prefix().ok());
     if let Some(pref) = lib_prefix {
-        dirs.push(pref.join("lib/lean"));
+        dirs.push(format!("{}/lib/lean", pref.display()));
     }
     dirs
 }
