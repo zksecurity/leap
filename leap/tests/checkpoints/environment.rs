@@ -83,6 +83,13 @@ fn caught_kernel_refusal_leaves_the_module_building() {
     ]);
 }
 
+/// A declaration that a partial definition's `all` names is checked as what it is: the kernel refuses a wrong body with
+/// stock's messages, whichever kind it has and in whichever order both are added.
+#[test]
+fn a_partial_definitions_block_leaves_out_other_declarations() {
+    check_project(&[("CompPoly", include_str!("../fixtures/partial_block_members.lean"))]);
+}
+
 /// A file that sets `Elab.async` itself runs Lean code outside the native elaborator's frames (its linters' tasks).
 #[test]
 fn file_setting_elab_async_builds() {
