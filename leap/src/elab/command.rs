@@ -219,6 +219,8 @@ pub enum HandlerCommand {
     /// Resume the handler after the preceding target's declarations have entered the environment, for the deriving
     /// clause's class `reference`.
     Derive { class: Name, targets: std::vec::IntoIter<Name>, reference: Syntax },
+    /// Run a deriving clause class after preceding commands of the declaration finish.
+    DeriveClass { cls: Syntax, types: Vec<Name> },
     FinishInductive { docs: Vec<Syntax>, attributes: Vec<(Name, Vec<Syntax>)>, binders: Vec<InductiveBinder> },
     /// An attribute a construction applies to its declaration `decl` itself (`attr.add`), not by a command.
     Attribute { decl: Name, inst: Syntax },
@@ -308,6 +310,10 @@ impl<C: Core> Elab<C> {
                 let r = me.with_handler_traces(&reference, |me| me.with_ref(&reference, |me| me.derive_targets(class, targets)));
                 me.deriving_ref = outer;
                 r
+            }
+            HandlerCommand::DeriveClass { cls, types } => {
+                let reference = cls.arg(1);
+                me.with_handler_traces(&reference, |me| me.derive_class(&cls, &types))
             }
         };
         let result = match &scope {
