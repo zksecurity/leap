@@ -541,9 +541,7 @@ impl<C: Core> Elab<C> {
     pub fn push_aux_decl(&mut self, d: AuxDecl, matcher: Option<crate::info::MatcherInfo>, red: Option<Red>) {
         let name = d.name;
         self.queue_aux_decl(d);
-        if self.async_proof.is_some() || !self.realizing.is_empty() {
-            let _ = self.register_name_prefixes(name);
-        }
+        self.register_name_prefixes(name).expect("register auxiliary declaration namespace prefixes");
         self.lean_code_aux(name);
         if let Some(mi) = matcher {
             let prev = self.m.info_mut().matchers.insert(name, mi);

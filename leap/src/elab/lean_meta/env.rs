@@ -8632,26 +8632,37 @@ fn namespaces_ext_obj<C: Core>(rt: &mut Rt<H<C>>) -> R<Option<Ref<'static>>> {
     Ok(Some(p.field(0)))
 }
 
-/// Saved `Lean.namespacesExt` state in `rt.host.exts`, restored when leaving a forked proof
-/// branch or a realization.
+/// Saved `Lean.namespacesExt` state in `rt.host.exts` (both `base` and `forwarded_exts`), restored
+/// when leaving a forked proof branch or a realization.
 struct NamespacesExtMark {
     index: Option<usize>,
     state: Option<State>,
     applied: Option<usize>,
     carried: bool,
+    forwarded_state: Option<Option<State>>,
 }
 
 fn namespaces_ext_mark<C: Core>(rt: &mut Rt<H<C>>) -> R<NamespacesExtMark> {
     let index = namespaces_ext_obj(rt)?.map(ext_idx);
-    let (state, applied, carried) = match index {
-        Some(i) => (
-            rt.host.exts.base.get(&i).cloned(),
-            rt.host.exts.applied.get(&i).map(|(_, t)| *t),
-            rt.host.exts.carried.contains(&i),
-        ),
-        None => (None, None, false),
+    let (state, applied, carried, forwarded_state) = match index {
+        Some(i) => {
+            let fwd = if let Some(exts) = rt.host.exts.forwarded_exts.clone() {
+                let from = exts_version(exts.ref_handle())?;
+                sync_version(rt, from)?;
+                Some(realize::version_state(rt, from, i))
+            } else {
+                None
+            };
+            (
+                rt.host.exts.base.get(&i).cloned(),
+                rt.host.exts.applied.get(&i).map(|(_, t)| *t),
+                rt.host.exts.carried.contains(&i),
+                fwd,
+            )
+        }
+        None => (None, None, false, None),
     };
-    Ok(NamespacesExtMark { index, state, applied, carried })
+    Ok(NamespacesExtMark { index, state, applied, carried, forwarded_state })
 }
 
 fn restore_namespaces_ext_mark<C: Core>(rt: &mut Rt<H<C>>, mark: NamespacesExtMark, label: &'static str) -> R<()> {
@@ -8672,6 +8683,20 @@ fn restore_namespaces_ext_mark<C: Core>(rt: &mut Rt<H<C>>, mark: NamespacesExtMa
             rt.host.exts.carried.remove(&ns_idx);
         }
         rt.host.exts.clear_envs();
+    }
+    if let (Some(saved_fwd), Some(exts)) = (mark.forwarded_state, rt.host.exts.forwarded_exts.clone()) {
+        let from = exts_version(exts.ref_handle())?;
+        sync_version(rt, from)?;
+        if realize::version_state(rt, from, ns_idx) != saved_fwd {
+            let mut states = realize::version_states(rt, from);
+            match saved_fwd {
+                Some(state) => { states.insert(ns_idx, state); }
+                None => { states.remove(&ns_idx); }
+            }
+            let scope = realize::extension_scope(rt, from);
+            rt.host.exts.forwarded_exts = Some(State::from(rt.host.exts.push_version(states, scope)));
+            rt.host.exts.clear_envs();
+        }
     }
     Ok(())
 }
@@ -8722,32 +8747,19 @@ impl<C: Core> crate::elab::Elab<C> {
         let rt = &mut meta.rt;
         let result: R<()> = (|| {
             let Some(ns_ext) = namespaces_ext_obj(rt)? else { return Ok(()) };
-            let lean_ns = super::syntax::lean_name_owned(&mut rt.host, ns);
-            if let Some(st_ref) = rt.host.core_state() {
-                st_ref.borrow().take_with(rt, |rt, st| {
-                    let env = st.borrow().env().to_owned();
-                    let mut st = st.into_mut();
-                    st.set_env(Obj::scalar(0));
-                    let env = lean_rt::calls::register_namespace(rt, env, lean_ns.clone())?;
-                    st.set_env(env);
-                    Ok((st.into_obj(), ()))
-                })?;
-            }
-            let module = rt.elab().module;
-            let env0 = environment(rt, module)?.into_obj();
-            let env1 = lean_rt::calls::register_namespace(rt, env0, lean_ns)?;
             let ns_idx = ext_idx(ns_ext);
-            let checked1 = Env::of(env1.borrow())?;
-            if !lean_states(checked1.exts()) {
-                let v1 = exts_version(checked1.exts())?;
-                if v1 != 0 && v1 & (1 << 63) == 0 {
-                    sync_version(rt, v1)?;
-                    let new_state = env_state(rt, ns_ext, v1, checked1)?;
-                    install_state(rt, ns_idx, new_state, "branch local namespace")?;
-                    rt.host.exts.carried.insert(ns_idx);
-                    rt.host.exts.clear_envs();
-                }
+            let lean_ns = super::syntax::lean_name_owned(&mut rt.host, ns);
+            let module = rt.elab().module;
+            let env0 = match rt.host.core_state() {
+                Some(cell) => cell.borrow().with_value(rt, |st| State::of(st.env())),
+                None => environment(rt, module)?,
+            };
+            let env1 = lean_rt::calls::register_namespace(rt, env0.into_obj(), lean_ns)?;
+            if let Some(cell) = rt.host.core_state() {
+                update_state_environment(rt, cell.borrow(), |_, _| env1.clone())?;
             }
+            carry(rt, Env::of(env1.borrow())?, &[ns_idx])?;
+            rt.host.exts.clear_envs();
             Ok(())
         })();
         drop(meta);
