@@ -237,6 +237,7 @@ mod branch_body_tests {
             lparams: vec![u], ty, decl_name: name,
             decl: Syntax::ident(name), decl_id: Syntax::ident(name),
             fun_local: Some(5), fun_lctx: crate::meta::Ctx(0), info_enabled: true,
+            proof_run_epoch: None,
         };
         let original = inputs.decl.clone();
         let published = source.st.publish();
@@ -355,6 +356,7 @@ struct AsyncProofCommit {
     fun_local: Option<u32>,
     fun_lctx: crate::meta::Ctx,
     info_enabled: bool,
+    proof_run_epoch: Option<u32>,
 }
 
 #[derive(Default)]
@@ -2181,12 +2183,16 @@ impl<C: Core> Elab<C> {
         };
         let result = if let Some((lparams, ty, export)) = signature {
             let abandoned = crate::env::Const { name: decl_name, lparams: lparams.clone(), ty, kind: crate::env::Kind::Axiom, unsafe_: false };
-            let commit = AsyncProofCommit { lparams, ty, decl_name, decl: decl.clone(), decl_id: decl_id.clone(),
-                fun_local, fun_lctx, info_enabled: proof_info.is_some() };
             // The signature owns the auxiliaries in its type. Publish them
             // before starting the proof on either schedule, so a realization
             // made in the proof follows the header in the module journal.
             let top_level = self.commands_running == 1 && !self.in_example;
+            let proof_run_epoch = (top_level && !self.async_branch).then(|| {
+                self.proof_run_epochs += 1;
+                self.proof_run_epochs
+            });
+            let commit = AsyncProofCommit { lparams, ty, decl_name, decl: decl.clone(), decl_id: decl_id.clone(),
+                fun_local, fun_lctx, info_enabled: proof_info.is_some(), proof_run_epoch };
             if top_level {
                 self.commit_aux_since(0)?;
                 self.publish_pending_entries();
@@ -2305,24 +2311,27 @@ impl<C: Core> Elab<C> {
     }
 
     fn finish_proof_body(&mut self, inputs: DeclBodyInputs, commit: AsyncProofCommit) -> R<Elaborated> {
-        // Core.wrapAsync gives the task a copy of the macro scope supply.
-        // Attributes on the parent resume at the end of the signature.
-        let n = self.m.st_ref().ex.len();
-        let answers = self.m.engine().enter_proof_answers();
-        let value = self.with_scopes_restored(|me| {
-            let proof = me.elaborate_decl_body(inputs)?;
-            me.commit_async_decl_body(proof, commit)
-        });
-        self.m.engine().leave_proof_answers(answers);
-        if let Some(nodes) = &mut self.proof_nodes {
-            *nodes = self.m.st_ref().ex.len().saturating_sub(n);
-        }
-        value
+        let proof_run_epoch = commit.proof_run_epoch;
+        super::lean_meta::with_proof_body_runs(self, proof_run_epoch, |me| {
+            // Core.wrapAsync gives the task a copy of the macro scope supply.
+            // Attributes on the parent resume at the end of the signature.
+            let n = me.m.st_ref().ex.len();
+            let answers = me.m.engine().enter_proof_answers();
+            let value = me.with_scopes_restored(|me| {
+                let proof = me.elaborate_decl_body(inputs)?;
+                me.commit_async_decl_body(proof, commit)
+            });
+            me.m.engine().leave_proof_answers(answers);
+            if let Some(nodes) = &mut me.proof_nodes {
+                *nodes = me.m.st_ref().ex.len().saturating_sub(n);
+            }
+            value
+        })
     }
 
     /// Check a proof against its committed signature and add the branch's binder info.
     fn commit_async_decl_body(&mut self, mut proof: Elaborated, commit: AsyncProofCommit) -> R<Elaborated> {
-        let AsyncProofCommit { lparams, ty, decl_name, decl, decl_id, fun_local, fun_lctx, info_enabled } = commit;
+        let AsyncProofCommit { lparams, ty, decl_name, decl, decl_id, fun_local, fun_lctx, info_enabled, proof_run_epoch: _ } = commit;
         // `commitConst` requires the proof declaration to agree with the main branch's signature.
         if proof.lparams != lparams {
             let names = |ps: &[Name]| ps.iter().map(|&p| self.m.st_ref().names.display(p)).collect::<Vec<_>>().join(", ");

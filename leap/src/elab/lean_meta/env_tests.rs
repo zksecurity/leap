@@ -1063,32 +1063,57 @@ fn anonymous_async_extension_reads_accept_engine_states_in_lean_environments() {
             let kernel = super::Env::of(base.ref_handle()).unwrap().kernel();
             // The collections are Lean's. The extension states in the kernel environment are the engine's.
             let kernel = kernel.downcast::<lean::KernelEnvironment>().unwrap().to_owned();
-            let env = lean_rt::calls::environment_of_kernel_env(rt, kernel).unwrap();
-            let checked = super::Env::of(env.borrow()).unwrap();
-            assert!(has_lean_async(checked));
-            assert!(!lean_states(checked.exts()));
+            let empty_env = lean_rt::calls::environment_of_kernel_env(rt, kernel.clone()).unwrap();
+            {
+                let empty_checked = super::Env::of(empty_env.borrow()).unwrap();
+                assert!(!has_lean_async(empty_checked));
+                assert!(!lean_states(empty_checked.exts()));
+            }
 
-            for tag in ["Lean.defeqAttr", "Lean.backwardDefeqAttr"] {
-                let init = super::super::fun(rt, tag);
-                let attr = rt.call_objs(init, Vec::new()).unwrap();
-                let ext = attr.borrow().field(1).field(0);
-                let mode = ext.field(2);
-                assert!(!mode.is_scalar());
-                let expected = state_from_array(rt, ext, checked.exts()).unwrap();
-                for suffix in ["", "._redArg"] {
-                    let name = format!("_private.Lean.Environment.0.Lean.EnvExtension.getStateUnsafe{suffix}");
-                    let f = super::super::fun(rt, &name);
-                    let mut args = vec![
-                        Value::Obj(Obj::scalar(0)),
-                        Value::Obj(ext.to_owned()),
-                        Value::Obj(env.clone()),
-                        Value::Obj(mode.to_owned()),
-                        Value::Obj(Obj::scalar(0)),
-                        Value::Scalar(0),
-                    ];
-                    if suffix.is_empty() { args.insert(0, Value::Scalar(0)); }
-                    let actual = rt.call_values(f, args).unwrap();
-                    assert!(actual.borrow().same(expected.ref_handle()), "{tag} via {name}");
+            // Populate `allRealizations` so the `reported == true` (`has_lean_async`) path with
+            // engine extension states is also exercised on anonymous async reads.
+            let owner = rt.tasks.owner_id();
+            let rname = Obj::<lean::Name>::of_str("Test.anonAsyncRealized");
+            let ty = rt.elab().m.st().prop();
+            let cv = Obj::ctor(0, [rname.clone().erase(), Obj::scalar(0), expr(&mut rt.host, ty)], 0);
+            let ci = Obj::ctor(0, [Obj::ctor(0, [cv], 1)], 0);
+            let info = async_constant_info(owner, &Constant::from(State::from(ci)));
+            let mut entry = Obj::ctor(0, [info, Obj::scalar(0), Obj::completed_task(Obj::scalar(0), owner)], 1);
+            entry.set_scalar_field::<u8>(3, 0, 1);
+            type Tree = Obj<lean::TreeImpl<lean::Name, Any>>;
+            let all = Tree::inner(Obj::<lean_rt::view::Nat>::small(1), rname, entry, Tree::leaf(), Tree::leaf());
+            let mut realized_env = empty_env.borrow().erase().copy_ctor();
+            realized_env.set(7, Obj::completed_task(all.erase(), owner));
+            {
+                let realized_checked = super::Env::of(realized_env.borrow()).unwrap();
+                assert!(has_lean_async(realized_checked));
+                assert!(!lean_states(realized_checked.exts()));
+            }
+
+            for env in [empty_env.erase(), realized_env] {
+                let checked = super::Env::of(env.borrow()).unwrap();
+                for tag in ["Lean.defeqAttr", "Lean.backwardDefeqAttr"] {
+                    let init = super::super::fun(rt, tag);
+                    let attr = rt.call_objs(init, Vec::new()).unwrap();
+                    let ext = attr.borrow().field(1).field(0);
+                    let mode = ext.field(2);
+                    assert!(!mode.is_scalar());
+                    let expected = state_from_array(rt, ext, checked.exts()).unwrap();
+                    for suffix in ["", "._redArg"] {
+                        let name = format!("_private.Lean.Environment.0.Lean.EnvExtension.getStateUnsafe{suffix}");
+                        let f = super::super::fun(rt, &name);
+                        let mut args = vec![
+                            Value::Obj(Obj::scalar(0)),
+                            Value::Obj(ext.to_owned()),
+                            Value::Obj(env.clone()),
+                            Value::Obj(mode.to_owned()),
+                            Value::Obj(Obj::scalar(0)),
+                            Value::Scalar(0),
+                        ];
+                        if suffix.is_empty() { args.insert(0, Value::Scalar(0)); }
+                        let actual = rt.call_values(f, args).unwrap();
+                        assert!(actual.borrow().same(expected.ref_handle()), "{tag} via {name}");
+                    }
                 }
             }
         });
@@ -1130,7 +1155,7 @@ fn async_extension_reads_use_the_exported_constants_and_selected_task_states() {
             let mut env = replace_field(env.borrow().erase(), 0, visibility);
             let owner = rt.tasks.owner_id();
             let task = Obj::completed_task(kernel.field(3).to_owned(), owner);
-            let info = async_constant_info(owner, &Constant::from(State::from(ci)));
+            let info = async_constant_info(owner, &Constant::from(State::from(ci.clone())));
             let mut entry = Obj::ctor(0, [info, some_obj(task), Obj::completed_task(Obj::scalar(0), owner)], 1);
             entry.set_scalar_field::<u8>(3, 0, 1);
             type Tree = Obj<lean::TreeImpl<lean::Name, Any>>;
@@ -1138,8 +1163,37 @@ fn async_extension_reads_use_the_exported_constants_and_selected_task_states() {
             env.set(7, Obj::completed_task(all.erase(), owner));
             for exporting in [false, true] {
                 env.set_scalar_field::<u8>(13, 0, exporting.into());
+                assert!(has_lean_async(super::Env::of(env.borrow()).unwrap()));
                 let got = get_state_unsafe_in(rt, false, Ref::scalar(0), ext, env.clone(), mode, name.clone().erase(), 0).unwrap();
                 assert!(got.borrow().same(if exporting { reported.ref_handle() } else { local.borrow() }));
+            }
+
+            // Engine extension states (`!lean_states(exts)`) with non-empty `allRealizations` on
+            // both an `ofKernelEnv` environment (empty `AsyncConsts`) and an engine `View`
+            // environment (`base == None`): exporting view must still read the realization task's
+            // extension state rather than skipping `async_extension_task`.
+            let task_reported = Obj::completed_task(Obj::array((0..idx + 1).map(|_| local.clone())), owner);
+            let info2 = async_constant_info(owner, &Constant::from(State::from(ci.clone())));
+            let mut entry2 = Obj::ctor(0, [info2, some_obj(task_reported), Obj::completed_task(Obj::scalar(0), owner)], 1);
+            entry2.set_scalar_field::<u8>(3, 0, 1);
+            let all2 = Tree::inner(Obj::<lean_rt::view::Nat>::small(1), name.clone(), entry2, Tree::leaf(), Tree::leaf());
+            let base_priv_const = constants_insert(rt, kernel.field(0), name.borrow().erase(), ci.borrow());
+            let eng_vis = Obj::ctor(0, [replace_field(kernel, 0, base_priv_const), kernel.to_owned()], 0);
+            let kenv_owned = kernel.downcast::<lean::KernelEnvironment>().unwrap().to_owned();
+            let of_kenv = lean_rt::calls::environment_of_kernel_env(rt, kenv_owned).unwrap();
+            for mut eng_env in [
+                replace_field(of_kenv.borrow().erase(), 0, eng_vis.clone()),
+                replace_field(base.ref_handle(), 0, eng_vis),
+            ] {
+                eng_env.set(7, Obj::completed_task(all2.clone().erase(), owner));
+                for exporting in [false, true] {
+                    eng_env.set_scalar_field::<u8>(13, 0, exporting.into());
+                    let checked = super::Env::of(eng_env.borrow()).unwrap();
+                    assert!(!lean_states(checked.exts()));
+                    assert!(has_lean_async(checked));
+                    let got = get_state_unsafe_in(rt, false, Ref::scalar(0), ext, eng_env.clone(), mode, name.clone().erase(), 0).unwrap();
+                    assert!(got.borrow().same(if exporting { local.borrow() } else { reported.ref_handle() }));
+                }
             }
         });
     }).unwrap().join().unwrap();

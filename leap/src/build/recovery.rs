@@ -167,7 +167,7 @@ struct OomTracker {
 
 impl OomTracker {
     fn new() -> Self {
-        let source = super::checkpoint::self_cgroup_v2_dir()
+        let source = leap_sys::memory::self_cgroup_v2_dir()
             .map(|dir| dir.join("memory.events"))
             .filter(|p| fs::read_to_string(p).ok().as_deref().and_then(parse_oom_kill_counter).is_some())
             .unwrap_or_else(|| PathBuf::from("/proc/vmstat"));
@@ -971,7 +971,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
     let mut recorder = track_mem.then(|| super::memory::Recorder::new(out, false));
     let mut oom_tracker = OomTracker::new();
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let total_mem = super::checkpoint::total_memory();
+    let total_mem = leap_sys::memory::total_memory();
     let pool_cap = lanes::plan_count(cores, total_mem, usize::MAX).max(lanes.source_cap);
     let mut lane_pool = MachineLanePool::open(crate::elab::lean_meta::cache_dir().join("lane-slots"), pool_cap, cores, total_mem);
     let mut admission = AdmissionController::with_source_cap(lanes.count, lanes.source_cap);
@@ -1214,7 +1214,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 admission.cached_high_avail = None;
             }
             let pool_avail = if active_builds > 1 {
-                *avail_batch.get_or_insert_with(|| admission.available_for_batch(batch_now, super::checkpoint::available_memory))
+                *avail_batch.get_or_insert_with(|| admission.available_for_batch(batch_now, leap_sys::memory::available_memory))
             } else {
                 u64::MAX
             };
@@ -1232,7 +1232,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 let avail = if running_forks.is_empty() && leaving.is_empty() {
                     u64::MAX
                 } else {
-                    *avail_batch.get_or_insert_with(|| admission.available_for_batch(now, super::checkpoint::available_memory))
+                    *avail_batch.get_or_insert_with(|| admission.available_for_batch(now, leap_sys::memory::available_memory))
                 };
                 match admission.admit(now, &running_forks, leaving.len(), avail) {
                     AdmitDecision::Allow => {}
@@ -1732,7 +1732,7 @@ mod lanes {
             .filter(|&(k, &taken)| taken && layout.oleans.get(k).is_some_and(Option::is_some))
             .count();
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let available = super::super::checkpoint::available_memory();
+        let available = leap_sys::memory::available_memory();
         (plan_counts(cores, available, modules, olean_modules), modules)
     }
 
