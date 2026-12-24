@@ -3762,6 +3762,139 @@ end RenameNs
     );
 }
 
+/// Editing below declarations refused by the kernel (including `maxHeartbeats` and `maxRecDepth`
+/// limits while workspace imports are in flight on open) must preserve refusals and limits across
+/// rollback, matching stock Lean 4.37.
+#[test]
+fn lsp_rollback_refusals_match_stock() {
+    use std::fs;
+    let fixture = Project::temporary("lsp_rollback_refusals_parity");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+
+    let dep_base = "\
+import Lean.Elab.Tactic.Basic
+open Lean Meta Elab Tactic
+
+elab \"proveLit \" n:num : tactic => do
+  let proof ← mkEqRefl (mkNatLit n.getNat)
+  (← getMainGoal).assign proof
+  replaceMainGoal []
+
+elab \"badProof\" : tactic => do
+  (← getMainGoal).assign (mkNatLit 0)
+  replaceMainGoal []
+
+def countDown : Nat → Nat
+  | 0 => 0
+  | n + 1 => countDown n
+
+def nested : Nat → Nat
+  | 0 => 0
+  | n + 1 => match nested n with | 0 => 0 | k + 1 => k + 1
+";
+
+    let lakefile = "\
+name = \"repro\"
+defaultTargets = [\"Main\"]
+
+[[lean_lib]]
+name = \"Dep\"
+
+[[lean_lib]]
+name = \"Main\"
+";
+
+    // Leap project: 60 small structure submodules under `Dep` so kernel import replay stays in
+    // flight while `Main.lean` starts elaborating on `didOpen`.
+    let leap_proj = root.join("leap_proj");
+    fs::create_dir_all(leap_proj.join("Dep")).unwrap();
+    fs::write(leap_proj.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    fs::write(leap_proj.join("lakefile.toml"), lakefile).unwrap();
+    fs::write(leap_proj.join("Dep/Base.lean"), dep_base).unwrap();
+    let mut dep_imports = String::from("import Dep.Base\n");
+    for m in 0..60 {
+        dep_imports.push_str(&format!("import Dep.D{m}\n"));
+        let mut src = String::from("import Dep.Base\n");
+        for i in 0..80 {
+            src.push_str(&format!("structure S{m}_{i} where\n  a : Nat\n  b : Nat\n  c : Nat\n"));
+        }
+        fs::write(leap_proj.join(format!("Dep/D{m}.lean")), src).unwrap();
+    }
+    fs::write(leap_proj.join("Dep.lean"), dep_imports).unwrap();
+    fs::write(leap_proj.join("Main.lean"), "import Dep\n").unwrap();
+
+    // Stock project: only `Dep.Base` (same declarations, same line numbers in `Main.lean`).
+    let stock_proj = root.join("stock_proj");
+    fs::create_dir_all(stock_proj.join("Dep")).unwrap();
+    fs::write(stock_proj.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    fs::write(stock_proj.join("lakefile.toml"), lakefile).unwrap();
+    fs::write(stock_proj.join("Dep/Base.lean"), dep_base).unwrap();
+    fs::write(stock_proj.join("Main.lean"), "import Dep.Base\n").unwrap();
+
+    // Prebuild `Dep` with leap and `Dep.Base` with stock Lake.
+    let mut leap_build = Command::new(&leap);
+    leap_build
+        .current_dir(&leap_proj)
+        .args(["build", "Dep"])
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_BUILD_CACHE", run_cache())
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let out = run_fixture_command(&mut leap_build);
+    assert!(
+        out.status.success(),
+        "leap build Dep:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let mut stock_build = Command::new(&stock_lake);
+    stock_build
+        .current_dir(&stock_proj)
+        .args(["build", "Dep.Base"])
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let out = run_fixture_command(&mut stock_build);
+    assert!(
+        out.status.success(),
+        "stock lake build Dep.Base:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let mut cmd = Command::new("python3");
+    cmd.args(["-B", "tests/fixtures/lsp_rollback_refusals_parity.py"])
+        .arg(&leap)
+        .arg(&stock_lake)
+        .arg(&leap_proj)
+        .arg(&stock_proj)
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_BUILD_CACHE", run_cache())
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let out = run_fixture_command(&mut cmd);
+    assert!(
+        out.status.success(),
+        "lsp_rollback_refusals_parity:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// `Environment.addDeclCore` on a saved environment returned by `importModules` must preserve the
 /// pre-addition `asyncConstsMap` across `add_to_saved` so Lean's `AsyncConsts.add` does not panic
 /// on duplicate declaration names (neither on the first addition, nor on subsequent additions,
