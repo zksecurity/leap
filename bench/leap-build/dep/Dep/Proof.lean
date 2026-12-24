@@ -1,1 +1,3 @@
-theorem Dep.proof : True := trivial
+module
+
+public theorem Dep.proof : True := trivial
