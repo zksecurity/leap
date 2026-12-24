@@ -132,6 +132,18 @@ impl<T: Clone> LocalEntries<T> {
         self.layers = Arc::new(layers);
     }
 
+    /// Discard entries appended after saved position `n`.
+    pub(super) fn truncate(&mut self, n: usize) {
+        if n >= self.mark() {
+            return;
+        }
+        let mut out = Self::default();
+        for entry in self.entries().take(n) {
+            out.push_in_view(entry.item, entry.layer, entry.visible);
+        }
+        *self = out;
+    }
+
     pub(super) fn settle_layers(&mut self) { self.journal = None; }
 }
 

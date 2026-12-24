@@ -4008,6 +4008,332 @@ fn import_modules_add_decl_core_matches_stock_without_async_consts_panic() {
     }
 }
 
+/// Environment mutations made within a command (`addDecl` prefix namespaces on succeeding and
+/// failing declarations, and forwarded native `elabCommand` namespaces / `meta` marks) are
+/// visible immediately in the command's `Environment`, disappear on `setEnv saved`, and never
+/// leak into later commands or exported module records. A refused inductive declaration leaves
+/// nothing behind (`POLICIES.md`), neither inside the `catch` nor in later commands or exports.
+#[test]
+fn env_mutations_visible_immediately_and_reverted_on_set_env() {
+    use std::fs;
+    let fixture = Project::temporary("env_mutation_visibility");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let lakefile = concat!(
+        "name = \"envmut\"\n",
+        "defaultTargets = [\"Probe\", \"CheckImport\"]\n\n",
+        "[[lean_lib]]\nname = \"Probe\"\n",
+        "[[lean_lib]]\nname = \"CheckImport\"\n",
+    );
+    let make_probe_src = |expect_refused_ind_in_catch: bool| {
+        let ind_check = if expect_refused_ind_in_catch {
+            "    unless !b && c && !r do throwError s!\"ind mismatch: b={b} c={c} r={r}\"\n\n"
+        } else {
+            "    unless !b && !c && !r do throwError s!\"ind mismatch: b={b} c={c} r={r}\"\n\n"
+        };
+        let ind_no_restore_check = if expect_refused_ind_in_catch {
+            "    unless c do throwError s!\"ind2 mismatch: c={c}\"\n\n"
+        } else {
+            "    unless !c do throwError s!\"ind2 mismatch: c={c}\"\n\n"
+        };
+        format!(
+            concat!(
+                "import Lean\n",
+                "open Lean Elab Command\n",
+                "set_option Elab.async false\n\n",
+                "-- 1a. Refused inductive `addDecl`, caught and restored via `setEnv`.\n",
+                "run_cmd do\n",
+                "  let t := mkConst `FailInd\n",
+                "  let xs := mkApp (mkConst `List [.zero]) t\n",
+                "  let decl := Declaration.inductDecl [] 0\n",
+                "    [⟨`FailInd, mkSort .one, [⟨`FailInd.mk, mkForall `x .default (mkApp xs t) t⟩]⟩] false\n",
+                "  liftCoreM do\n",
+                "    let saved ← getEnv\n",
+                "    let b := saved.isNamespace `FailInd\n",
+                "    let mut c := false\n",
+                "    try\n",
+                "      addDecl decl\n",
+                "    catch _ =>\n",
+                "      c := (← getEnv).isNamespace `FailInd\n",
+                "    setEnv saved\n",
+                "    let r := (← getEnv).isNamespace `FailInd\n",
+                "{ind_check}",
+                "-- 1b. Refused inductive `addDecl`, caught without `setEnv`.\n",
+                "run_cmd do\n",
+                "  let t := mkConst `FailIndNoRestore\n",
+                "  let xs := mkApp (mkConst `List [.zero]) t\n",
+                "  let decl := Declaration.inductDecl [] 0\n",
+                "    [⟨`FailIndNoRestore, mkSort .one, [⟨`FailIndNoRestore.mk, mkForall `x .default (mkApp xs t) t⟩]⟩] false\n",
+                "  liftCoreM do\n",
+                "    let mut c := false\n",
+                "    try\n",
+                "      addDecl decl\n",
+                "    catch _ =>\n",
+                "      c := (← getEnv).isNamespace `FailIndNoRestore\n",
+                "{ind_no_restore_check}",
+                "-- 1c. Succeeding inductive `addDecl`: reverted vs kept.\n",
+                "run_cmd do\n",
+                "  let revDecl := Declaration.inductDecl [] 0\n",
+                "    [⟨`IndRevNs.T, mkSort .one, [⟨`IndRevNs.T.mk, mkConst `IndRevNs.T⟩]⟩] false\n",
+                "  let keepDecl := Declaration.inductDecl [] 0\n",
+                "    [⟨`IndKeepNs.T, mkSort .one, [⟨`IndKeepNs.T.mk, mkConst `IndKeepNs.T⟩]⟩] false\n",
+                "  liftCoreM do\n",
+                "    let saved ← getEnv\n",
+                "    addDecl revDecl\n",
+                "    let a1 := (← getEnv).isNamespace `IndRevNs\n",
+                "    let a2 := (← getEnv).isNamespace `IndRevNs.T\n",
+                "    setEnv saved\n",
+                "    let r1 := (← getEnv).isNamespace `IndRevNs\n",
+                "    let r2 := (← getEnv).isNamespace `IndRevNs.T\n",
+                "    unless a1 && a2 && !r1 && !r2 do\n",
+                "      throwError s!\"indRev mismatch: a1={{a1}} a2={{a2}} r1={{r1}} r2={{r2}}\"\n",
+                "    addDecl keepDecl\n",
+                "    let k1 := (← getEnv).isNamespace `IndKeepNs\n",
+                "    let k2 := (← getEnv).isNamespace `IndKeepNs.T\n",
+                "    unless k1 && k2 do throwError s!\"indKeep mismatch: k1={{k1}} k2={{k2}}\"\n\n",
+                "-- 2. Failing definition `addDecl` with namespace prefix, caught and restored.\n",
+                "run_cmd do\n",
+                "  let decl := Declaration.defnDecl {{\n",
+                "    name := `FailDefNs.bad\n",
+                "    levelParams := []\n",
+                "    type := mkConst ``Bool\n",
+                "    value := mkNatLit 1\n",
+                "    hints := .opaque\n",
+                "    safety := .safe\n",
+                "  }}\n",
+                "  liftCoreM do\n",
+                "    let saved ← getEnv\n",
+                "    let b := saved.isNamespace `FailDefNs\n",
+                "    let mut c := false\n",
+                "    try\n",
+                "      addDecl decl\n",
+                "    catch _ =>\n",
+                "      c := (← getEnv).isNamespace `FailDefNs\n",
+                "    setEnv saved\n",
+                "    let r := (← getEnv).isNamespace `FailDefNs\n",
+                "    unless !b && c && !r do throwError s!\"def mismatch: b={{b}} c={{c}} r={{r}}\"\n\n",
+                "-- 3. Succeeding `addDecl`: reverted vs kept.\n",
+                "run_cmd do\n",
+                "  let revDecl := Declaration.axiomDecl {{ name := `AxRevertNs.v, levelParams := [], type := mkConst ``Nat, isUnsafe := false }}\n",
+                "  let keepDecl := Declaration.axiomDecl {{ name := `AxKeepNs.v, levelParams := [], type := mkConst ``Nat, isUnsafe := false }}\n",
+                "  liftCoreM do\n",
+                "    let saved ← getEnv\n",
+                "    addDecl revDecl\n",
+                "    let afterRev := (← getEnv).isNamespace `AxRevertNs\n",
+                "    setEnv saved\n",
+                "    let restRev := (← getEnv).isNamespace `AxRevertNs\n",
+                "    unless afterRev && !restRev do throwError s!\"axRev mismatch: after={{afterRev}} rest={{restRev}}\"\n",
+                "    addDecl keepDecl\n",
+                "    let afterKeep := (← getEnv).isNamespace `AxKeepNs\n",
+                "    unless afterKeep do throwError s!\"axKeep mismatch: after={{afterKeep}}\"\n\n",
+                "-- 4. Forwarded native commands (`elabCommand`) reverted via `setEnv`: namespace, def, @[extern], meta.\n",
+                "run_cmd do\n",
+                "  let saved ← getEnv\n",
+                "  let scopes ← getScopes\n",
+                "  let defId := mkIdent `FwdDefNs.v\n",
+                "  let nsId := mkIdent `FwdNs\n",
+                "  let extId := mkIdent `FwdExtNs.f\n",
+                "  let metaId := mkIdent `FwdMetaNs.m\n",
+                "  elabCommand (← `(def $defId : Nat := 1))\n",
+                "  let midDef := (← getEnv).isNamespace `FwdDefNs\n",
+                "  elabCommand (← `(namespace $nsId))\n",
+                "  let midNs := (← getEnv).isNamespace `FwdNs\n",
+                "  elabCommand (← `(@[extern \"c_fwd_ext\"] opaque $extId : Nat → Nat))\n",
+                "  let midExt := isExtern (← getEnv) `FwdNs.FwdExtNs.f\n",
+                "  elabCommand (← `(meta def $metaId : Nat := 1))\n",
+                "  let midMeta := isMarkedMeta (← getEnv) `FwdNs.FwdMetaNs.m\n",
+                "  setEnv saved\n",
+                "  modify fun s => {{ s with scopes := scopes }}\n",
+                "  let restNs := (← getEnv).isNamespace `FwdNs\n",
+                "  let restDef := (← getEnv).isNamespace `FwdDefNs\n",
+                "  let restExt := isExtern (← getEnv) `FwdNs.FwdExtNs.f\n",
+                "  let restMeta := isMarkedMeta (← getEnv) `FwdNs.FwdMetaNs.m\n",
+                "  unless midNs && midDef && midExt && midMeta && !restNs && !restDef && !restExt && !restMeta do\n",
+                "    throwError s!\"fwd mismatch: mid=({{midNs}},{{midDef}},{{midExt}},{{midMeta}}) rest=({{restNs}},{{restDef}},{{restExt}},{{restMeta}})\"\n\n",
+                "-- 5. Next command observes none of the reverted mutations and sees the kept ones.\n",
+                "run_cmd do\n",
+                "  let env ← getEnv\n",
+                "  for n in #[`FailInd, `IndRevNs, `IndRevNs.T, `FailDefNs, `AxRevertNs, `FwdNs, `FwdDefNs] do\n",
+                "    if env.isNamespace n then throwError s!\"reverted namespace leaked to next command: {{n}}\"\n",
+                "  if isExtern env `FwdNs.FwdExtNs.f then throwError \"reverted extern leaked\"\n",
+                "  if isMarkedMeta env `FwdNs.FwdMetaNs.m then throwError \"reverted meta leaked\"\n",
+                "{no_restore_next}",
+                "  for n in #[`IndKeepNs, `IndKeepNs.T, `AxKeepNs] do\n",
+                "    unless env.isNamespace n do throwError s!\"kept namespace missing in next command: {{n}}\"\n\n",
+                "-- 6. Re-registering previously reverted namespace / extern / meta must still take effect and export.\n",
+                "namespace FwdNs\n",
+                "def realVal : Nat := 7\n",
+                "@[extern \"c_fwd_ext\"] opaque FwdExtNs.f : Nat → Nat\n",
+                "meta def FwdMetaNs.m : Nat := 1\n",
+                "end FwdNs\n\n",
+                "-- 7. Async proof branches keep `namespacesExt` branch-local (`asyncMode := .local`): visible\n",
+                "-- across tactics in the same proof, absent in later commands and not exported.\n",
+                "elab \"add_proof_ns_aux\" : tactic => do\n",
+                "  let some parent ← Term.getDeclName? | throwError \"expected decl\"\n",
+                "  addDecl (.thmDecl {{ name := parent ++ `aux, levelParams := [], type := mkConst ``True, value := mkConst ``True.intro }})\n",
+                "  unless (← getEnv).isNamespace parent do throwError \"proof namespace missing immediately\"\n",
+                "elab \"check_proof_ns_aux\" : tactic => do\n",
+                "  let some parent ← Term.getDeclName? | throwError \"expected decl\"\n",
+                "  unless (← getEnv).isNamespace parent do throwError \"proof namespace missing in next tactic\"\n",
+                "set_option Elab.async true in\n",
+                "theorem proofNsThm : True := by\n",
+                "  add_proof_ns_aux\n",
+                "  check_proof_ns_aux\n",
+                "  exact True.intro\n\n",
+                "set_option Elab.async true in\n",
+                "theorem proofMatchNsThm (n : Nat) : n = n := by\n",
+                "  have _h : Nat := match n with | 0 => 0 | k + 1 => k\n",
+                "  check_proof_ns_aux\n",
+                "  rfl\n\n",
+                "-- 7c. Same native `match` outside async (`Elab.async false`): visible to the next tactic\n",
+                "-- AND exported to importers.\n",
+                "set_option Elab.async false in\n",
+                "theorem syncMatchNsThm (n : Nat) : n = n := by\n",
+                "  have _h : Nat := match n with | 0 => 0 | k + 1 => k\n",
+                "  check_proof_ns_aux\n",
+                "  rfl\n\n",
+                "-- 7d. Forwarded `elabCommand` on an async theorem with native `match` + `check_proof_ns_aux`:\n",
+                "-- visible in the next tactic, absent in the next command and not exported.\n",
+                "run_cmd do\n",
+                "  let id := mkIdent `fwdAsyncMatchNsThm\n",
+                "  elabCommand (← `(set_option Elab.async true in\n",
+                "    theorem $id (n : Nat) : n = n := by\n",
+                "      have _h : Nat := match n with | 0 => 0 | 1 => 1 | k + 2 => k\n",
+                "      check_proof_ns_aux\n",
+                "      rfl))\n\n",
+                "-- 7e. Async proofs with native `match` in an imported namespace (`Nat`) and in namespaces\n",
+                "-- opened earlier in the file (`EarlierOpenedNs` via `namespace`/`def`, `EarlierLeanNs`\n",
+                "-- via `registerNamespace`): registering the already-known parent namespace leaves Lean's\n",
+                "-- `namespacesExt` version unchanged, while the theorem's own namespace stays branch-local.\n",
+                "set_option Elab.async true in\n",
+                "theorem Nat.proofImportedNsMatchThm (n : Nat) : n = n := by\n",
+                "  have _h : Nat := match n with | 0 => 0 | 1 => 1 | 2 => 2 | k + 3 => k\n",
+                "  check_proof_ns_aux\n",
+                "  rfl\n\n",
+                "namespace EarlierOpenedNs\n",
+                "def earlierItem : Nat := 1\n",
+                "end EarlierOpenedNs\n",
+                "set_option Elab.async true in\n",
+                "theorem EarlierOpenedNs.proofEarlierNsMatchThm (n : Nat) : n = n := by\n",
+                "  have _h : Nat := match n with | 0 => 0 | 1 => 1 | 2 => 2 | 3 => 3 | k + 4 => k\n",
+                "  check_proof_ns_aux\n",
+                "  rfl\n\n",
+                "run_cmd modifyEnv (fun env => env.registerNamespace `EarlierLeanNs)\n",
+                "set_option Elab.async true in\n",
+                "theorem EarlierLeanNs.proofLeanNsMatchThm (n : Nat) : n = n := by\n",
+                "  have _h : Nat := match n with | 0 => 0 | 1 => 1 | 2 => 2 | 3 => 3 | 4 => 4 | k + 5 => k\n",
+                "  check_proof_ns_aux\n",
+                "  rfl\n\n",
+                "-- 8. `realizeConst` keeps `namespacesExt` local to the realization even across a\n",
+                "-- native callback (`Meta.isDefEq` / `take_up_before_native`): visible inside, absent in\n",
+                "-- the caller after `realizeConst` and not exported.\n",
+                "def realizeNsOwner : Nat := 1\n",
+                "run_meta do\n",
+                "  if (← getEnv).isNamespace `proofNsThm then throwError \"proof-branch namespace leaked to next command\"\n",
+                "  if (← getEnv).isNamespace `proofMatchNsThm then throwError \"proof-branch match namespace leaked to next command\"\n",
+                "  if (← getEnv).isNamespace `fwdAsyncMatchNsThm then throwError \"forwarded async match namespace leaked to next command\"\n",
+                "  if (← getEnv).isNamespace `Nat.proofImportedNsMatchThm then throwError \"imported-ns async match namespace leaked to next command\"\n",
+                "  if (← getEnv).isNamespace `EarlierOpenedNs.proofEarlierNsMatchThm then throwError \"earlier-ns async match namespace leaked to next command\"\n",
+                "  if (← getEnv).isNamespace `EarlierLeanNs.proofLeanNsMatchThm then throwError \"earlier-lean-ns async match namespace leaked to next command\"\n",
+                "  unless (← getEnv).isNamespace `EarlierOpenedNs do throwError \"EarlierOpenedNs missing in next command\"\n",
+                "  unless (← getEnv).isNamespace `EarlierLeanNs do throwError \"EarlierLeanNs missing in next command\"\n",
+                "  unless (← getEnv).isNamespace `syncMatchNsThm do throwError \"sync match namespace missing in next command\"\n",
+                "  Meta.realizeConst ``realizeNsOwner `realizeNsOwner.sub.item do\n",
+                "    addDecl (.thmDecl {{ name := `realizeNsOwner.sub.item, levelParams := [], type := mkConst ``True, value := mkConst ``True.intro }})\n",
+                "    let _ ← Meta.isDefEq (mkConst ``realizeNsOwner) (mkNatLit 1)\n",
+                "    unless (← getEnv).isNamespace `realizeNsOwner do throwError \"realization namespace missing inside\"\n",
+                "    unless (← getEnv).isNamespace `realizeNsOwner.sub do throwError \"realization sub-namespace missing inside\"\n",
+                "  if (← getEnv).isNamespace `realizeNsOwner then throwError \"realization namespace leaked to caller\"\n",
+                "  if (← getEnv).isNamespace `realizeNsOwner.sub then throwError \"realization sub-namespace leaked to caller\"\n",
+            ),
+            ind_check = ind_check,
+            ind_no_restore_check = ind_no_restore_check,
+            no_restore_next = if expect_refused_ind_in_catch {
+                "  unless env.isNamespace `FailIndNoRestore do throwError \"expected stock FailIndNoRestore\"\n"
+            } else {
+                "  if env.isNamespace `FailIndNoRestore then throwError \"refused inductive leaked to next command\"\n"
+            },
+        )
+    };
+    let make_check_import_src = |expect_refused_ind_exported: bool| {
+        let extra = if expect_refused_ind_exported {
+            "  unless env.isNamespace `FailIndNoRestore do throwError \"expected stock FailIndNoRestore export\"\n"
+        } else {
+            "  if env.isNamespace `FailIndNoRestore then throwError \"refused inductive exported\"\n"
+        };
+        format!(
+            concat!(
+                "import Lean\n",
+                "import Probe\n",
+                "open Lean in\n",
+                "run_cmd do\n",
+                "  let env ← getEnv\n",
+                "  for n in #[`FailInd, `IndRevNs, `IndRevNs.T, `FailDefNs, `AxRevertNs, `FwdDefNs, `proofNsThm, `proofMatchNsThm, `fwdAsyncMatchNsThm, `Nat.proofImportedNsMatchThm, `EarlierOpenedNs.proofEarlierNsMatchThm, `EarlierLeanNs.proofLeanNsMatchThm, `realizeNsOwner, `realizeNsOwner.sub] do\n",
+                "    if env.isNamespace n then throwError s!\"reverted or branch-local namespace exported: {{n}}\"\n",
+                "{extra}",
+                "  for n in #[`IndKeepNs, `IndKeepNs.T, `AxKeepNs, `FwdNs, `syncMatchNsThm, `EarlierOpenedNs, `EarlierLeanNs] do\n",
+                "    unless env.isNamespace n do throwError s!\"expected exported namespace missing: {{n}}\"\n",
+                "  unless isExtern env `FwdNs.FwdExtNs.f do throwError \"expected re-registered extern missing\"\n",
+                "  unless isMarkedMeta env `FwdNs.FwdMetaNs.m do throwError \"expected re-registered meta missing\"\n",
+            ),
+            extra = extra,
+        )
+    };
+
+    let write_ws = |dir: &std::path::Path, stock: bool| {
+        fs::create_dir_all(dir).unwrap();
+        let probe = make_probe_src(stock);
+        let check_import = make_check_import_src(stock);
+        for (rel, src) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+            ("lakefile.toml", lakefile),
+            ("Probe.lean", probe.as_str()),
+            ("CheckImport.lean", check_import.as_str()),
+        ] {
+            fs::write(dir.join(rel), src).unwrap();
+        }
+    };
+
+    let ws_stock = root.join("stock");
+    write_ws(&ws_stock, true);
+    let mut stock_cmd = Command::new(&stock_lake);
+    stock_cmd
+        .current_dir(&ws_stock)
+        .args(["build"])
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let stock_out = run_fixture_command(&mut stock_cmd);
+    assert!(
+        stock_out.status.success(),
+        "env_mutation_visibility: stock lake build failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&stock_out.stdout),
+        String::from_utf8_lossy(&stock_out.stderr),
+    );
+
+    let ws_leap = root.join("leap");
+    write_ws(&ws_leap, false);
+    let mut leap_cmd = Command::new(&leap);
+    leap_cmd
+        .current_dir(&ws_leap)
+        .args(["build", "--offline", "--no-olean"])
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_BUILD_CACHE", run_cache())
+        .env("LEAP_BUILD_LANES", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let leap_out = run_fixture_command(&mut leap_cmd);
+    assert!(
+        leap_out.status.success(),
+        "env_mutation_visibility: leap build failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&leap_out.stdout),
+        String::from_utf8_lossy(&leap_out.stderr),
+    );
+}
+
 /// Kernel error messages preserve user binder names and `BinderInfo` across all exception variants
 /// (`DeclTypeMismatch`, `ThmTypeIsNotProp`, `AppTypeMismatch`, `LetTypeMismatch`, `FunExpected`,
 /// `TypeExpected`, `InvalidProj`, inductive refusals, async/sync `addDecl`, and `Kernel.check`
