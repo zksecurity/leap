@@ -1600,14 +1600,15 @@ pub fn store_lean_pkg_configs(toolchain_key: &str, configs: &[ExtractedPkgConfig
 
         let mut extra_files: Vec<(String, Option<String>)> = Vec::new();
         let mut read_ok = true;
-        let extra_paths: std::collections::BTreeSet<&Path> = obs
+        // By their bytes: `p` and `p/` are two paths, with observations of their own.
+        let extra_paths: std::collections::BTreeSet<&std::ffi::OsStr> = obs
             .read
             .iter()
             .chain(obs.stat.iter())
             .chain(obs.lstat.iter())
-            .map(PathBuf::as_path)
+            .map(|p| p.as_os_str())
             .collect();
-        for extra_path in extra_paths {
+        for extra_path in extra_paths.into_iter().map(Path::new) {
             let Ok(rel) = extra_path.strip_prefix(pkg_dir) else { continue };
             // Ignore files belonging to nested workspace packages (monorepo path deps).
             if all_pkg_dirs.iter().enumerate().any(|(j, other)| {
@@ -2863,6 +2864,19 @@ root = "MyLib.Main"
         obs.captured.lstat.insert(lstat_opt, 1);
         store_lean_pkg_configs(&tc_key, std::slice::from_ref(&cfg), &obs);
         assert!(!orig_cached.exists(), "read + non-dir lstat observation must decline package-config caching");
+
+        // `p/` follows a symlink `p`: a directory beside the symlink, which must still decline.
+        let link = std::fs::canonicalize(&root).unwrap().join("linked");
+        let mut slashed = link.clone().into_os_string();
+        slashed.push("/");
+        for (seen, cached) in [(&[(PathBuf::from(&slashed), 2)][..], true), (&[(slashed.into(), 2), (link, 3)], false)] {
+            obs.read = std::iter::once(std::fs::canonicalize(&lf).unwrap()).collect();
+            obs.lstat = seen.iter().map(|(p, _)| p.clone()).collect();
+            obs.captured.lstat = seen.iter().cloned().collect();
+            store_lean_pkg_configs(&tc_key, std::slice::from_ref(&cfg), &obs);
+            assert_eq!(orig_cached.exists(), cached, "{seen:?}");
+            let _ = std::fs::remove_file(&orig_cached);
+        }
 
         let _ = std::fs::remove_dir_all(&root);
     }

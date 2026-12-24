@@ -2059,7 +2059,7 @@ fn resolve_from_meta_with_kept(
         let refs: Vec<&PathBuf> = read_files.iter().collect();
         let reals = super::plan_cache::canonicalize_paths(&refs);
         for (abs, real) in read_files.iter().zip(reals) {
-            captured.real.entry(abs.clone()).or_insert(real);
+            captured.real.insert_new(abs.clone(), || real);
         }
     }
 
@@ -2411,17 +2411,14 @@ fn walk_modules_in_dir(
         raw_names.push(raw);
         entries.push((name, entry.path()));
     }
-    captured
-        .listed
-        .entry(dir.to_path_buf())
-        .or_insert_with(|| Some(super::plan_cache::hash_dir_entries(&mut raw_names)));
+    captured.listed.insert_new(dir.to_path_buf(), || Some(super::plan_cache::hash_dir_entries(&mut raw_names)));
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     for (name, path) in entries {
         checked_paths.push(path.clone());
         let meta_res = std::fs::metadata(&path);
         let lmeta_res = std::fs::symlink_metadata(&path);
-        captured.stat.entry(path.clone()).or_insert_with(|| kind_of_metadata(&meta_res));
-        captured.lstat.entry(path.clone()).or_insert_with(|| kind_of_metadata(&lmeta_res));
+        captured.stat.insert_new(path.clone(), || kind_of_metadata(&meta_res));
+        captured.lstat.insert_new(path.clone(), || kind_of_metadata(&lmeta_res));
         let Ok(meta) = meta_res else { continue };
         if meta.is_dir() {
             if !is_plain_ident(&name) {
@@ -2468,14 +2465,14 @@ fn collect_lib_modules(
                     dir.push(part);
                 }
                 checked_paths.push(dir.clone());
-                captured.stat.entry(dir.clone()).or_insert_with(|| kind_of_metadata(&std::fs::metadata(&dir)));
-                captured.lstat.entry(dir.clone()).or_insert_with(|| kind_of_metadata(&std::fs::symlink_metadata(&dir)));
+                captured.stat.insert_new(dir.clone(), || kind_of_metadata(&std::fs::metadata(&dir)));
+                captured.lstat.insert_new(dir.clone(), || kind_of_metadata(&std::fs::symlink_metadata(&dir)));
                 match walk_modules_in_dir(&dir, &g.name, &mut mods, listed_dirs, captured, checked_paths) {
                     Ok(true) => {}
                     Ok(false) => return None,
                     Err(()) if ignore_missing_dir => {
                         listed_dirs.push(dir.clone());
-                        captured.listed.entry(dir).or_insert(None);
+                        captured.listed.insert_new(dir, || None);
                     }
                     Err(()) => return None,
                 }
@@ -2718,8 +2715,8 @@ pub fn resolve_targets_from_catalog(
             checked_paths.push(lex_path.clone());
             let lex_meta = std::fs::metadata(&lex_path);
             let lex_lmeta = std::fs::symlink_metadata(&lex_path);
-            captured.stat.entry(lex_path.clone()).or_insert_with(|| kind_of_metadata(&lex_meta));
-            captured.lstat.entry(lex_path.clone()).or_insert_with(|| kind_of_metadata(&lex_lmeta));
+            captured.stat.insert_new(lex_path.clone(), || kind_of_metadata(&lex_meta));
+            captured.lstat.insert_new(lex_path.clone(), || kind_of_metadata(&lex_lmeta));
             if let Ok(meta) = lex_meta && !meta.is_dir() {
                 match find_module_by_src(catalog, &parsed_libs, &lex_path, cwd) {
                     None => return CatalogResolve::Fallback,
@@ -2734,10 +2731,10 @@ pub fn resolve_targets_from_catalog(
                             && !canon.is_dir()
                         {
                             real_paths.push(lex_path.clone());
-                            captured.real.entry(lex_path.clone()).or_insert_with(|| Some(canon.clone()));
+                            captured.real.insert_new(lex_path.clone(), || Some(canon.clone()));
                             checked_paths.push(canon.clone());
-                            captured.stat.entry(canon.clone()).or_insert_with(|| kind_of_metadata(&std::fs::metadata(&canon)));
-                            captured.lstat.entry(canon.clone()).or_insert_with(|| kind_of_metadata(&std::fs::symlink_metadata(&canon)));
+                            captured.stat.insert_new(canon.clone(), || kind_of_metadata(&std::fs::metadata(&canon)));
+                            captured.lstat.insert_new(canon.clone(), || kind_of_metadata(&std::fs::symlink_metadata(&canon)));
                             match find_module_by_src(catalog, &parsed_libs, &canon, cwd) {
                                 None => return CatalogResolve::Fallback,
                                 Some(Some((mod_name, seed))) => {

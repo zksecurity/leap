@@ -16,6 +16,7 @@
 //! later write in the same clock tick could keep its time: a lookup reads only the files whose stamps differ.
 use super::plan::Plan;
 use lean_rt::prims::io::{Observed, Spawn};
+use lean_rt::prims::paths::PathMap;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -525,11 +526,11 @@ impl Snapshot {
 /// consumed by [`snapshot_captured`] without re-reading disk.
 #[derive(Default)]
 pub(crate) struct CapturedObs {
-    pub(crate) read: rustc_hash::FxHashMap<PathBuf, CapturedRead>,
-    pub(crate) listed: rustc_hash::FxHashMap<PathBuf, Option<String>>,
-    pub(crate) stat: rustc_hash::FxHashMap<PathBuf, Kind>,
-    pub(crate) lstat: rustc_hash::FxHashMap<PathBuf, Kind>,
-    pub(crate) real: rustc_hash::FxHashMap<PathBuf, Option<PathBuf>>,
+    pub(crate) read: PathMap<CapturedRead>,
+    pub(crate) listed: PathMap<Option<String>>,
+    pub(crate) stat: PathMap<Kind>,
+    pub(crate) lstat: PathMap<Kind>,
+    pub(crate) real: PathMap<Option<PathBuf>>,
 }
 
 fn kind_from_tag(tag: u8) -> Kind {
@@ -605,10 +606,10 @@ pub(crate) struct ObservedRecorder {
     obs: Observed,
     taken: i64,
     inconsistent: bool,
-    read: rustc_hash::FxHashMap<PathBuf, CapturedRead>,
-    stat: rustc_hash::FxHashMap<PathBuf, Kind>,
-    lstat: rustc_hash::FxHashMap<PathBuf, Kind>,
-    real: rustc_hash::FxHashMap<PathBuf, Option<PathBuf>>,
+    read: PathMap<CapturedRead>,
+    stat: PathMap<Kind>,
+    lstat: PathMap<Kind>,
+    real: PathMap<Option<PathBuf>>,
     env: rustc_hash::FxHashMap<String, Option<String>>,
     spawned_out: Vec<(Option<i32>, String)>,
 }
@@ -619,10 +620,10 @@ impl ObservedRecorder {
             obs: Observed::default(),
             taken: now(),
             inconsistent: false,
-            read: rustc_hash::FxHashMap::default(),
-            stat: rustc_hash::FxHashMap::default(),
-            lstat: rustc_hash::FxHashMap::default(),
-            real: rustc_hash::FxHashMap::default(),
+            read: PathMap::default(),
+            stat: PathMap::default(),
+            lstat: PathMap::default(),
+            real: PathMap::default(),
             env: rustc_hash::FxHashMap::default(),
             spawned_out: Vec::new(),
         }
@@ -2130,20 +2131,26 @@ pub fn refresh_file(entry: &Path, path: &Path, expected_bytes: &[u8], expected_p
         .and_then(|d| std::fs::canonicalize(d).ok())
         .zip(target_name)
         .map(|(d, n)| d.join(n));
+    // `p/` and `p/.` name directories only, so never this file, though `Path` takes them for `p`.
+    let names_a_directory = |p: &Path| {
+        let p = p.as_os_str().as_encoded_bytes();
+        p.ends_with(b"/") || p.ends_with(b"/.")
+    };
     let matches_target = |p: &Path| {
-        p == path
-            || p == abs_target
-            || expected_real.as_deref() == Some(p)
-            || canon_parent_target.as_deref() == Some(p)
-            || (target_name.is_some()
-                && p.file_name() == target_name
-                && (expected_real.is_some() && std::fs::canonicalize(p).ok() == expected_real
-                    || canon_parent_target.is_some()
-                        && p.parent()
-                            .and_then(|d| std::fs::canonicalize(d).ok())
-                            .zip(p.file_name())
-                            .map(|(d, n)| d.join(n))
-                            == canon_parent_target))
+        !names_a_directory(p)
+            && (p == path
+                || p == abs_target
+                || expected_real.as_deref() == Some(p)
+                || canon_parent_target.as_deref() == Some(p)
+                || (target_name.is_some()
+                    && p.file_name() == target_name
+                    && (expected_real.is_some() && std::fs::canonicalize(p).ok() == expected_real
+                        || canon_parent_target.is_some()
+                            && p.parent()
+                                .and_then(|d| std::fs::canonicalize(d).ok())
+                                .zip(p.file_name())
+                                .map(|(d, n)| d.join(n))
+                                == canon_parent_target)))
     };
 
     let mut changed = false;
@@ -2704,15 +2711,16 @@ pub(crate) fn merge_with_snapshot(
     }
     let taken = base_snap.taken.min(more_snap.taken);
     /// The values beside the elements of `union`, the union of two sorted sets whose elements come with their values as `a`
-    /// and `b`: `join` of both for an element of both, `None` when it has none.
-    fn beside<'k, K: PartialEq + 'k, V>(
+    /// and `b`: `join` of both for an element of both, `None` when it has none. Elements are the same when their bytes are, as
+    /// in the sets: `PathBuf`'s equality takes `p` and `p/` for one.
+    fn beside<'k, K: AsRef<std::ffi::OsStr> + 'k, V>(
         union: impl Iterator<Item = &'k K>,
         a: impl Iterator<Item = (&'k K, V)>,
         b: impl Iterator<Item = (&'k K, V)>,
         join: impl Fn(V, V) -> Option<V>,
     ) -> Option<Vec<V>> {
         let (mut a, mut b) = (a.peekable(), b.peekable());
-        union.map(|k| match (a.next_if(|(p, _)| *p == k), b.next_if(|(p, _)| *p == k)) {
+        union.map(|k| match (a.next_if(|(p, _)| p.as_ref() == k.as_ref()), b.next_if(|(p, _)| p.as_ref() == k.as_ref())) {
             (Some((_, x)), Some((_, y))) => join(x, y),
             (Some((_, x)), None) | (None, Some((_, x))) => Some(x),
             (None, None) => unreachable!("both sets keep the order of their union"),
@@ -3406,6 +3414,15 @@ mod tests {
         o.read.insert(deps.clone());
         o.read.insert(cfg.clone());
         o.stat.insert(deps.clone());
+        // Spellings that only a directory answers to: missing, whatever the file holds.
+        for end in ["/", "/."] {
+            let mut p = deps.clone().into_os_string();
+            p.push(end);
+            o.read.insert(p.clone().into());
+            o.stat.insert(p.clone().into());
+            o.lstat.insert(p.clone().into());
+            o.real.insert(p.into());
+        }
         o.listed.insert(src_dir.clone());
         let entry = d.join("plans").join(key(d, d, d, d, &[String::from("A")]));
         assert!(store_bytes(&entry, &plan_bytes, std::slice::from_ref(&src), &o, &[]));
@@ -3645,7 +3662,7 @@ mod tests {
 
     #[test]
     fn merged_snapshots_keep_each_path_beside_its_value() {
-        use lean_rt::prims::paths::{PathMap, PathSet};
+        use lean_rt::prims::paths::PathSet;
         // `Path` orders `A/x` before `A-b/y` and `A.lean`, their bytes after them.
         let kinds = [("/w/A/x", 1), ("/w/A-b/y", 2), ("/w/A.lean", 3), ("/w/A", 4), ("/w/A/", 5)];
         let observed = |of: &[(&str, u8)]| {
@@ -3668,6 +3685,14 @@ mod tests {
         assert_eq!(serde_json::from_str::<PathSet>(&serde_json::to_string(&all.read).unwrap()).unwrap(), all.read);
         let map: PathMap<u8> = kinds.iter().map(|&(p, n)| (p.into(), n)).collect();
         assert_eq!(serde_json::from_str::<PathMap<u8>>(&serde_json::to_string(&map).unwrap()).unwrap(), map);
+        // Two spellings of one path, each from one side: two entries, whether their values agree or not.
+        for (x, y) in [(1, 1), (1, 2)] {
+            let ((a, a_snap), (b, b_snap)) = (observed(&[("/w/A", x)]), observed(&[("/w/A/", y)]));
+            let (both, both_snap) = merge_with_snapshot(&a, &a_snap, &b, &b_snap).unwrap();
+            let (whole, whole_snap) = observed(&[("/w/A", x), ("/w/A/", y)]);
+            assert!(both.read == whole.read && both.stat == whole.stat && both.read.len() == 2);
+            assert!(both_snap.read == whole_snap.read && both_snap.stat == whole_snap.stat);
+        }
         let (c, c_snap) = observed(&[("/w/A.lean", 4)]);
         assert!(merge_with_snapshot(&a, &a_snap, &c, &c_snap).is_none(), "two contents of one file");
     }

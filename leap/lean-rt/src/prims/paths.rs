@@ -78,6 +78,8 @@ impl<V> Default for PathMap<V> {
 
 impl<V> PathMap<V> {
     pub fn insert(&mut self, p: PathBuf, v: V) -> Option<V> { self.0.insert(Key(p), v) }
+    /// Inserts what `v` gives when `p` has no value.
+    pub fn insert_new(&mut self, p: PathBuf, v: impl FnOnce() -> V) { self.0.entry(Key(p)).or_insert_with(v); }
     pub fn get(&self, p: impl AsRef<Path>) -> Option<&V> { self.0.get(bytes(p.as_ref())) }
     pub fn get_mut(&mut self, p: impl AsRef<Path>) -> Option<&mut V> { self.0.get_mut(bytes(p.as_ref())) }
     pub fn contains_key(&self, p: impl AsRef<Path>) -> bool { self.get(p).is_some() }
