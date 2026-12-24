@@ -14,6 +14,7 @@ use lean_rt::interp::Rt;
 type H<C> = super::MetaHost<C>;
 
 mod name_constants;
+pub mod executable;
 use name_constants::Constants;
 
 /// A name in the IR, compared and hashed structurally.

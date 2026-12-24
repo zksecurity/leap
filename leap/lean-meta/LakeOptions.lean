@@ -5,6 +5,8 @@ import Lake.Load.Workspace
 -- `Lake`, which a `lakefile.lean` imports: the program's images are the ones the lakefile's environment finds its
 -- imports' entries in, and Lake's DSL elaborators are builtin (`builtin_command_elab`), linked and initialized here.
 import Lake
+import Lake.Build.Module
+import Lake.Build.Common
 
 open Lean Lake
 
@@ -582,6 +584,97 @@ unsafe def withNativesSysroot (ws : Workspace) (nativesSysroot : System.FilePath
   let install ← LeanInstall.get nativesSysroot (collocated := true)
   return { ws with lakeEnv := { ws.lakeEnv with lean := install, lake := .ofLean install, noCache := true } }
 
+/-- Lake owns the object and executable traces. The C sources are checked side
+outputs of Leap's build, so fetching this facet never invokes a Lean frontend. -/
+private structure ExecutableBuild where
+  root : String
+  file : String
+  dir : System.FilePath
+  sources : Array (String × System.FilePath)
+  jobs : Nat
+  checkOnly : Bool
+  checker : System.FilePath
+  deriving FromJson
+
+private def executableWorkspace (ws : Workspace) (cfg : ExecutableBuild) : IO Workspace := do
+  let sources := Std.HashMap.ofArray cfg.sources
+  let c : ModuleFacetConfig Lake.Module.cFacet :=
+    mkFacetJobConfig fun mod => do
+      let some file := sources[mod.name.toString]?
+        | error s!"no checked C source for {mod.name}"
+      Job.async do
+        newTrace s!"{mod.name}:c"
+        addTrace (← computeTrace file)
+        addLeanTrace
+        return file
+  let active ← IO.mkRef (#[] : Array (Job System.FilePath))
+  let compile : ModuleFacetConfig Lake.Module.coExportFacet :=
+    mkFacetJobConfig fun mod => do
+      let jobs ← active.get
+      if jobs.size >= cfg.jobs then
+        let some first := jobs[0]? | error "expected a positive job count"
+        let _ ← first.wait
+        active.set (jobs.extract 1 jobs.size)
+      let pkg := mod.pkg
+      let pkg := { pkg with config := { pkg.config with irDir := cfg.dir / "ir" } }
+      let job ← Lake.Module.coExportFacetConfig.run {mod with lib := {mod.lib with pkg}}
+      active.modify (·.push job)
+      return job
+  return (ws.addModuleFacetConfig c).addModuleFacetConfig compile
+
+/-- Check the actual object inputs, including external targets, before asking
+Lake to link. A refusal is distinct from a compiler or linker failure. -/
+private def buildExecutable (kit : System.FilePath) (cfg : ExecutableBuild) (exe : LeanExe) : FetchM (Job Json) :=
+  withRegisterJob s!"{exe.name}:exe" <| withCurrPackage exe.pkg do
+    let infoJob ← exe.root.linkInfoNoExport.fetch
+    infoJob.mapM fun info => do
+      let args := exe.exeOnlyLinkArgs ++ info.args
+      let inputs := cfg.dir / "inputs.json"
+      let libs ← mkLinkOrder info.libs
+      IO.FS.writeFile inputs (Json.mkObj [
+        ("kit", toJson kit), ("objects", toJson info.objs),
+        ("libraries", toJson (libs.map (·.path))), ("args", toJson args)]).compress
+      let result ← IO.Process.output {cmd := cfg.checker.toString, args := #["executable-inputs", inputs.toString]}
+      unless result.exitCode == 0 do error s!"checking native inputs: {result.stderr}"
+      unless result.stdout.isEmpty do
+        if cfg.checkOnly then error "native inputs refused"
+        return Json.mkObj [("reason", toJson result.stdout.trimAscii.toString)]
+      -- Lake traces a raw object argument as a string. Trace its contents
+      -- too, so replacing that object invalidates a native executable.
+      for arg in args do
+        let path := System.FilePath.mk arg
+        if !arg.startsWith "-" && (← path.pathExists) && !(← path.isDir) then
+          addTrace (← computeTrace path)
+      addPureTrace exe.exeOnlyLinkArgs "LeanExe.exeOnlyLinkArgs"
+      let file ← buildLeanExeSync (cfg.dir / "program") info.objs info.libs args exe.sharedLean
+      return Json.mkObj [("program", toJson file)]
+
+unsafe def executable (ws : Workspace) (kit input out : System.FilePath) : IO Unit := do
+  let cfg : ExecutableBuild ← IO.ofExcept <| (Json.parse (← IO.FS.readFile input)).bind fromJson?
+  let some exe := (ws.packages.flatMap (·.leanExes)).find? fun e =>
+      e.root.name.toString == cfg.root && e.file.toString == cfg.file
+    | throw <| IO.userError s!"no executable for {cfg.root} at {cfg.file}"
+  let refuse := fun (why : String) => IO.FS.writeFile out (Json.mkObj [("reason", toJson why)]).compress
+  if exe.supportInterpreter then return ← refuse "the target requests interpreter support"
+  if exe.sharedLean then return ← refuse "the target requires shared Lean libraries"
+  for (name, _) in cfg.sources do
+    let some mod := (if name == cfg.root then some exe.root else ws.findModule? name.toName)
+      | return ← refuse s!"cannot resolve the native target for {name}"
+    if mod.postponeCompile then return ← refuse s!"{name} requests compiler.postponeCompile"
+    if mod.backend == .llvm then return ← refuse s!"{name} uses the LLVM backend"
+    for facet in mod.nativeFacets false do
+      unless [Lake.Module.oFacet, Lake.Module.coFacet, Lake.Module.oExportFacet, Lake.Module.coExportFacet].contains facet.name do
+        return ← refuse s!"{name} uses the custom native facet {facet.name}"
+  let ws ← executableWorkspace (← withNativesSysroot ws kit) cfg
+  let job := buildExecutable kit cfg exe
+  if cfg.checkOnly then
+    if ← ws.checkNoBuild job then
+      IO.FS.writeFile out (Json.mkObj [("program", toJson (cfg.dir / "program"))]).compress
+    else
+      refuse "native inputs changed"
+  else
+    IO.FS.writeFile out (← ws.runBuild job).compress
+
 /-- Build native inputs for the `PACKAGE LIBRARY` specs in `lines`, writing the result JSON to `out`. -/
 unsafe def buildNativesLines (ws : Workspace) (lines : Array String) (out : System.FilePath) : IO Unit := do
   let libs ← lines.mapM fun line => do
@@ -1124,6 +1217,7 @@ unsafe def script (ws : Workspace) (pkg name : String) (args : List String) : IO
 /-- `leap-lake-options options TARGETS PREFIX`: the options of the modules the file TARGETS lists (`options`);
 `leap-lake-options plan OUT PREFIX KEEP TARGET…`: the build plan of the Lake targets in the file OUT, with the other
 packages' modules the file KEEP lists (`plan`);
+`leap-lake-options executable INPUT OUT PREFIX KIT`: compile and link the checked C files of one executable;
 `leap-lake-options natives LIBRARIES OUT PREFIX NATIVES-SYSROOT`: the native inputs of the libraries the file LIBRARIES
 lists, built, in the file OUT (`natives`);
 `leap-lake-options natives-check LIBRARIES OUT PREFIX NATIVES-SYSROOT`: read-only freshness check of LIBRARIES (`nativesCheck`);
@@ -1142,6 +1236,8 @@ unsafe def runMain : List String → IO Unit
   | ["options", targetList, installPath] => do options (← loadWorkspaceHere installPath) targetList
   | "meta" :: out :: installPath :: keep :: nativesSysroot :: nativesOut :: specs => do
       workspaceMeta (← loadWorkspaceForCLI installPath) out keep nativesSysroot nativesOut specs
+  | ["executable", input, out, installPath, kit] => do
+      executable (← loadWorkspaceHere installPath) kit input out
   | ["natives", libraries, out, installPath, nativesSysroot] => do
       natives (← loadWorkspaceHere installPath) nativesSysroot libraries out
   | ["natives-check", libraries, out, installPath, nativesSysroot] => do

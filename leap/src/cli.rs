@@ -24,6 +24,7 @@
 //! the meta layer's LeapMeta built by leap, is the set installed at `~/.cache/leap/toolchains/NAME`, NAME the
 //! toolchain's directory name under elan's: every build and program runs on it ([`use_toolchain`]), and the runtime
 //! refuses a set whose LeapMeta is not the binary's.
+pub(crate) mod executable;
 use crate::build::plan::Plan;
 use crate::build::plan_cache;
 use std::path::{Path, PathBuf};
@@ -1201,7 +1202,7 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
             };
             let rest = &args[i + 1..];
             let (workspace, _) = opts.workspace_dir();
-            run_exe(&workspace_at(&workspace), name, rest, BuildCfg::new(LogStream::Other, &opts))
+            run_exe(&workspace_at(&workspace), name, rest, BuildCfg::new(LogStream::Other, &opts), true)
         }
         "test" | "lint" | "check-test" | "check-lint" => {
             let (positionals, rest) = match opts.parse_all(args, &mut i) {
@@ -1228,7 +1229,7 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
             let args = [driver.args, rest].concat();
             match driver.kind.as_str() {
                 "script" => ws.run_script(&driver.package, &driver.name, &args),
-                "exe" => run_exe(&ws, &driver.target, &args, cfg),
+                "exe" => run_exe(&ws, &driver.target, &args, cfg, false),
                 "lib" => {
                     if !args.is_empty() {
                         fail(&format!("{}: arguments cannot be passed to a library test driver", driver.package));
@@ -2319,7 +2320,7 @@ struct Driver {
 
 /// `lake exe NAME REST…`: build the executable target NAME and run it with the arguments `rest`, in the workspace's
 /// augmented environment.
-fn run_exe(ws: &Workspace, name: &str, rest: &[String], cfg: BuildCfg) -> i32 {
+fn run_exe(ws: &Workspace, name: &str, rest: &[String], cfg: BuildCfg, reuse_native: bool) -> i32 {
     let (mut plan, exe) = if let Some(mut cached) = ws.try_cached_plan(&[], cfg)
         && let Some(exe) = find_cached_exe_target(&cached, name).cloned()
         && Workspace::check_git_checkouts(&cached.git_checkouts, cfg)
@@ -2332,7 +2333,23 @@ fn run_exe(ws: &Workspace, name: &str, rest: &[String], cfg: BuildCfg) -> i32 {
         (plan, exe)
     };
     if ws.build(&mut plan, std::slice::from_ref(&exe.root), cfg, true) { return 1; }
-    ws.launcher(&exe);
+    let file = ws.exe_path(&exe);
+    if reuse_native && file.is_file() && executable::program_dir(ws, &file).join("program").is_file() {
+        let (files, verified) = ws.available_natives(&plan);
+        let keys = plan.native_fingerprints(&files, &verified);
+        let programs = executable::Programs::prepare(ws, &plan, std::slice::from_ref(&exe.root), &keys, cfg, true);
+        if programs.publish(ws, &exe, cfg, true) {
+            use std::os::unix::process::CommandExt;
+            let mut command = std::process::Command::new(&file);
+            for (name, value) in &plan.env {
+                if let Some(value) = value { command.env(name, value); } else { command.env_remove(name); }
+            }
+            let err = command.args(rest).exec();
+            fail(&format!("{}: {err}", file.display()));
+        }
+    } else {
+        ws.launcher(&exe);
+    }
     // As `lake exe` runs it: in the workspace's augmented environment.
     crate::launch::run_program_with_env(&ws.exe_path(&exe), rest, &plan.env)
 }
@@ -4480,8 +4497,24 @@ impl Workspace {
         let has_ad_hoc = plan.modules.iter().any(|m| m.is_ad_hoc_override());
         let dep_count = plan.dependencies_unordered().len();
         let mut failed: Vec<String> = Vec::new();
+        let roots: Vec<_> = if link_exes && !cfg.olean_only {
+            plan.targets.iter().filter_map(|t| t.exe.as_ref().map(|e| e.root.clone())).collect()
+        } else { Vec::new() };
+        let programs = (!roots.is_empty()).then(|| executable::Programs::prepare(self, plan, &roots, &native_keys, cfg, false));
+        let slots = programs.as_ref().map(|p| &p.slots).filter(|s| !s.is_empty());
         let mut dep_match = self.dependency_set_match(plan, &native_keys, cfg.no_olean, true, !cfg.olean_only);
-        if !cfg.no_cache && !cfg.olean_only {
+        // A packed dependency only supplies the checked artifact. If its C
+        // is missing, build the selected modules over the toolchain instead.
+        if let Some(slots) = slots {
+            let packed = match &dep_match {
+                DependencySetMatch::Complete(p) | DependencySetMatch::Partial { packed: p, .. } => Some(&p.dir),
+                DependencySetMatch::None => None,
+            };
+            if let Some(dir) = packed && load_manifest(dir).modules.iter().any(|(m, h)|
+                slots.get(m).is_some_and(|s| s.reusable.as_ref() != Some(h))) {
+                dep_match = DependencySetMatch::None;
+            }
+        } else if !cfg.no_cache && !cfg.olean_only {
             if dep_count == 0 {
                 // A workspace that imports none of its dependency packages yet has them ready for when it does.
                 self.admit_archives(plan, &native_keys, download_archives(self.archive_keys(plan), dependency_graph(plan), cfg), cfg);
@@ -4557,7 +4590,7 @@ impl Workspace {
             drop(dep_names);
             all_targets.extend(extra);
             let warm_natives = native_files.clone();
-            failed = self.run(plan, native_files, &verified_natives, &mut native_keys, &base_path, packed_msgs, &run_out, Some(all_targets), modules, cfg, &exact_set, raw_target_file);
+            failed = self.run(plan, native_files, &verified_natives, &mut native_keys, &base_path, packed_msgs, &run_out, Some(all_targets), modules, cfg, &exact_set, slots, raw_target_file);
             let full = self.dependency_set(plan, &native_keys, cfg.no_olean, true);
             if full.is_some() && !has_ad_hoc {
                 let dep_mods = plan.dependencies_unordered();
@@ -4585,7 +4618,7 @@ impl Workspace {
                 Some(p) => (p.dir, p.messages),
                 None => (self.base.clone(), Vec::new()),
             };
-            let own_failed = self.run(plan, native_files, &verified_natives, &mut native_keys, &base_dir, packed_msgs, &run_out, None, modules, cfg, &exact_set, raw_target_file);
+            let own_failed = self.run(plan, native_files, &verified_natives, &mut native_keys, &base_dir, packed_msgs, &run_out, None, modules, cfg, &exact_set, slots, raw_target_file);
             for m in own_failed {
                 if !failed.contains(&m) {
                     failed.push(m);
@@ -4652,7 +4685,11 @@ impl Workspace {
         if failed.is_empty() && link_exes {
             for target in &plan.targets {
                 if let Some(exe) = &target.exe {
-                    self.launcher(exe);
+                    if let Some(programs) = &programs {
+                        programs.publish(self, exe, cfg, false);
+                    } else {
+                        self.launcher(exe);
+                    }
                     if cfg.show_info() {
                         let name = target.target.trim_start_matches('«').trim_end_matches('»');
                         let line = format_status_header(&format!("✔ Built {name}"), cfg.use_ansi, false, false, None);
@@ -4837,6 +4874,7 @@ impl Workspace {
         requested: &[String],
         cfg: BuildCfg,
         exact_set: &ExactSet,
+        slots: Option<&crate::build::executable::Slots>,
         raw_target_file: Option<&str>,
     ) -> Vec<String> {
         let is_deps = with_dependencies.is_some();
@@ -4929,7 +4967,9 @@ impl Workspace {
                 hits.iter().any(|(m, _, _, is_iface)| *is_iface && needed.contains(m.as_str()))
             }
         };
-        if hits.len() == unbuilt.len() && !any_required_iface_hit {
+        let missing_c = slots.is_some_and(|slots| hits.iter().any(|(m, _, entry, _)|
+            slots.get(m).is_some_and(|s| s.reusable != Some(entry.artifact))));
+        if hits.len() == unbuilt.len() && !any_required_iface_hit && !missing_c {
             let hits: Vec<(String, crate::build::user_cache::Entry, bool)> =
                 hits.into_iter().map(|(m, _, entry, is_iface)| (m, entry, is_iface)).collect();
             let base_stand_ins = base_on_stand_ins(&base_set, plan);
@@ -4980,6 +5020,7 @@ impl Workspace {
                 .iter()
                 .any(|m| !present.contains(m.as_str()) && !exact_names.contains(m.as_str()));
             let ws_set = if !is_deps
+                && !missing_c
                 && !cfg.olean_only
                 && has_uncovered_scheduled
                 && exact_hits.len() >= WS_PREFIX_MIN_MODULES
@@ -5106,6 +5147,15 @@ impl Workspace {
             if let Some(j) = cfg.jobs {
                 build.env("LEAP_BUILD_LANES", j.to_string());
             }
+            let _sources = if let Some(slots) = slots {
+                let path = out.with_extension("sources");
+                write_output(&path, serde_json::to_vec(slots).expect("executable C slots"));
+                build.env(crate::build::executable::REQUEST, &path);
+                Some(TempPath::new(path))
+            } else {
+                build.env_remove(crate::build::executable::REQUEST);
+                None
+            };
             match exact_set {
                 ExactSet::All => {
                     build.env("LEAP_EXACT_SET", "1");

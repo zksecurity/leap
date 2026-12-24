@@ -1,0 +1,92 @@
+//! A release pins its optional compiler download by digest. Install under that
+//! digest, so a failed update cannot disturb a running compiler or linker.
+#![forbid(unsafe_code)]
+use crate::artifact::{Hash, hex};
+use crate::cli::{TOOLCHAIN, TempPath, distribution_root, fail, lock_file, release_tag, unique_suffix};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+
+fn read(path: &Path) -> Result<serde_json::Value, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+pub(super) fn obtain(base: &Hash, offline: bool) -> Result<PathBuf, String> {
+    let missing = "no native ABI record for this build";
+    let root = distribution_root().ok_or(missing)?;
+    let meta = read(&root.join("metadata.json"))?;
+    let sum = meta["executableKit"].as_str().ok_or(missing)?;
+    if sum.len() != 64
+        || !sum.bytes().all(|b| b.is_ascii_hexdigit())
+        || meta["toolchain"] != TOOLCHAIN
+        || meta["platform"] != format!("linux-{}", std::env::consts::ARCH)
+        || !meta["revision"]
+            .as_str()
+            .is_some_and(|s| s.starts_with(super::super::LEAP_COMMIT))
+        || meta["buildId"] != env!("LEAP_BUILD_ID")
+        || meta["baseKey"] != hex(base)
+    {
+        return Err(missing.into());
+    }
+    let dir = crate::elab::lean_meta::cache_dir().join("executable-kits");
+    let kit = dir.join(sum);
+    let _lock = lock_file(&dir.join("lock"), true).unwrap_or_else(|e| fail(&format!("{}: {e}", dir.display())));
+    if !kit.is_dir() {
+        if offline {
+            return Err("the native kit is not installed. Run leap build online to fetch it".into());
+        }
+        let tag = release_tag(&root).ok_or(missing)?;
+        let name = format!("leap-kit-{tag}-linux-{}.tar.zst", std::env::consts::ARCH);
+        let url = format!("https://github.com/zksecurity/leap/releases/download/{tag}/{name}");
+        install(&dir, &kit, &url, sum).unwrap_or_else(|e| fail(&format!("installing {name}: {e}")));
+    }
+    let record = read(&kit.join("identity.json"))?;
+    for key in [
+        "buildId",
+        "baseKey",
+        "toolchain",
+        "platform",
+        "revision",
+        "executableAbi",
+    ] {
+        if record[key] != meta[key] {
+            return Err(format!("native kit {key} mismatch"));
+        }
+    }
+    let table = std::fs::read(kit.join("abi.tsv")).map_err(|_| missing)?;
+    if meta["executableAbi"] != format!("{:x}", Sha256::digest(&table)) {
+        return Err("native ABI record is damaged".into());
+    }
+    Ok(kit)
+}
+
+fn install(dir: &Path, kit: &Path, url: &str, sum: &str) -> std::io::Result<()> {
+    let stage = TempPath::new(dir.join(format!(".tmp-{}", unique_suffix())));
+    std::fs::create_dir(stage.path())?;
+    let archive = stage.path().join("kit.tar.zst");
+    let status = std::process::Command::new("curl")
+        .args([
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--location",
+            "--proto",
+            "=https",
+            "--output",
+        ])
+        .arg(&archive)
+        .arg(url)
+        .status()?;
+    if !status.success() {
+        return Err(std::io::Error::other(format!("download failed ({status})")));
+    }
+    let mut file = std::fs::File::open(&archive)?;
+    let mut hash = Sha256::new();
+    std::io::copy(&mut file, &mut hash)?;
+    if format!("{:x}", hash.finalize()) != sum {
+        return Err(std::io::Error::other("SHA-256 mismatch"));
+    }
+    std::io::Seek::rewind(&mut file)?;
+    tar::Archive::new(zstd::Decoder::new(file)?).unpack(stage.path())?;
+    std::fs::rename(stage.path().join("kit"), kit)
+}

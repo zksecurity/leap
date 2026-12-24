@@ -12,6 +12,7 @@ mod do_handlers;
 pub(in crate::elab) use diagnostics::DeprecationHint;
 pub(in crate::elab) use do_handlers::DoOp;
 mod env;
+pub(crate) mod emit_c;
 #[cfg(test)]
 pub(crate) use env::{SPEC_CACHE_EXT, split_entries};
 pub(crate) mod stock;
@@ -39,6 +40,7 @@ mod discr_tree;
 mod handles;
 mod info;
 mod ir_compare;
+pub use ir_compare::executable::compare as compare_executable_abi;
 mod instances;
 mod kernel_exception;
 mod layers;
@@ -7418,7 +7420,6 @@ pub(self) fn is_build_module(name: &str) -> bool {
     BUILD_MODULES.with(|b| b.borrow().contains(name))
 }
 
-#[cfg(test)]
 pub fn set_imports(names: &[String]) {
     IMPORTS.with(|i| *i.borrow_mut() = Some(names.to_vec()));
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # release/build.sh SRC SET OUT: leap's release tarball of the checkout SRC for the platform it runs on, PLATFORM
 # (linux-x86_64 or linux-aarch64), into OUT: leap-COMMIT-PLATFORM.tar.gz (COMMIT the checkout's commit, ten hex digits),
-# its SHA256SUMS and metadata.json. SET is
+# a separate leap-kit-COMMIT-PLATFORM.tar.zst for native executable targets, SHA256SUMS and metadata.json. SET is
 # the artifact toolchain set of that commit's LeapMeta (Lean core and LeapMeta built by leap, with cadical in bin/), the
 # base every build runs on. The build names no release: release/publish.py gives it its tag when it publishes it, so a
 # build serves whatever tag it is published as.
@@ -181,8 +181,20 @@ Path(out).write_text(json.dumps({
 }, indent=1) + '\n')
 RECORD
 
+kit=leap-kit-${revision:0:10}-$platform.tar.zst
+env "${build_env[@]}" bash "$repo/release/executable-kit.sh" "${ELAN_HOME:-$HOME/.elan}/toolchains/$toolchain" "$root" "$stage/$kit"
+python3 - "$root/metadata.json" "$stage/$kit" <<'KIT'
+import hashlib, json, sys
+from pathlib import Path
+meta = Path(sys.argv[1])
+with open(sys.argv[2], "rb") as f:
+    digest = hashlib.file_digest(f, "sha256").hexdigest()
+meta.write_text(json.dumps({**json.loads(meta.read_text()), "executableKit": digest}, indent=1) + "\n")
+KIT
+bash "$repo/release/test-executable.sh" "$root" "$stage/$kit"
 mkdir -p "$out"
+mv "$stage/$kit" "$out/"
 tar -C "$stage" -czf "$out/$name.tar.gz" "$name"
 cp "$root/metadata.json" "$stage/build.json" "$stage/cargo-build.log" "$out/"
-(cd "$out" && sha256sum "$name.tar.gz" > SHA256SUMS)
+(cd "$out" && sha256sum "$name.tar.gz" "$kit" > SHA256SUMS)
 echo "release/build.sh: $out/$name.tar.gz ($(du -h "$out/$name.tar.gz" | cut -f1))"
