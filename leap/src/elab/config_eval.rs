@@ -601,6 +601,8 @@ impl<C: Core> Elab<C> {
             return Ok(true);
         }
         self.m.restore(saved);
+        // `check_config_struct` rules out parameters, indices and universe parameters, so field types from the
+        // environment contain no metavariables; the guard enforces `closed_expr_lean_hash`'s precondition.
         if !self.m.st_ref().has_fvar(ty) && !self.m.st_ref().ex.has_any_mvar(ty) {
             let st_ref = self.m.st_ref();
             let set = match st.to_derive.iter_mut().find(|(c, _)| *c == cls) {
