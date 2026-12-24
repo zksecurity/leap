@@ -1046,6 +1046,18 @@ mod tests {
     }
 
     #[test]
+    fn executable_checks_forwarded_captures() {
+        let decls = [
+            capturing_pap_copy("f._lam_5", "f._lam_0._boxed"), call("f._lam_0._boxed", name("f._lam_0")),
+            constant(name("f._lam_0"), 0), call("publicEntry", name("f._lam_5")),
+        ];
+        let names = decls.each_ref().map(|d| decl_name(d.borrow()));
+        let affected = executable::capture_forwarders(decls.iter().map(Obj::borrow), &[names[2]].into_iter().collect());
+        assert_eq!(affected.len(), 2);
+        assert!(affected.contains(&names[0]) && affected.contains(&names[1]));
+    }
+
+    #[test]
     fn ir_folds_duplicate_capturing_pap_closures() {
         let a = "f._lam_1";
         let b = "f._lam_2";

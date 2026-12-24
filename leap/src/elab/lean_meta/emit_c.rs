@@ -26,6 +26,7 @@ pub(crate) fn emit_c<C: Core>(e: &mut Elab<C>) -> Result<Emitted, String> {
                 command: true,
             },
         )?;
+        let env = spec.borrow().env().erase().to_owned();
         let state = lean_rt::calls::frame_spec_core_state(rt, spec.borrow(), Erased)?;
         let state = rt.new_ref(state);
         let ctx = lean_rt::calls::frame_spec_core_context(rt, spec, Erased)?;
@@ -50,13 +51,31 @@ pub(crate) fn emit_c<C: Core>(e: &mut Elab<C>) -> Result<Emitted, String> {
             .field(1)
             .downcast::<Array<LcnfSignature>>()
             .map_err(Trap)?;
-        let mangle = rt
-            .find_str("Lean.Name.mangle")
-            .ok_or_else(|| Trap("missing Lean.Name.mangle".into()))?;
+        // Match EmitC.toCName, including the C name of an @[export].
+        let export = rt
+            .find_str("Lean.getExportNameFor?")
+            .ok_or_else(|| Trap("missing Lean.getExportNameFor?".into()))?;
+        let stem = rt
+            .find_str("Lean.getSymbolStem")
+            .ok_or_else(|| Trap("missing Lean.getSymbolStem".into()))?;
+        let main = Obj::<lean_rt::views::Name>::of_str("main");
         let mut references = Vec::with_capacity(signatures.len());
         for sig in signatures.iter() {
-            let symbol = rt.call_objs(mangle, vec![sig.name().erase().to_owned(), Obj::string("l_")])?;
-            references.push(symbol.borrow().str().to_owned());
+            let args = || vec![env.clone(), sig.name().erase().to_owned()];
+            let alias = rt.call_objs(export, args())?;
+            let symbol = if alias.borrow().obj_tag() != 0 {
+                let name = alias
+                    .borrow()
+                    .field(0)
+                    .downcast::<lean_rt::views::Name>()
+                    .map_err(Trap)?;
+                lean_rt::name::to_string(name)
+            } else if sig.name().eq(main.borrow()) {
+                "_lean_main".to_owned()
+            } else {
+                rt.call_objs(stem, args())?.borrow().str().to_owned()
+            };
+            references.push(symbol);
         }
         Ok(Emitted {
             source: code.borrow().str().to_owned(),

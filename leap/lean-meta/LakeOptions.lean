@@ -660,7 +660,6 @@ unsafe def executable (ws : Workspace) (kit input out : System.FilePath) : IO Un
   for (name, _) in cfg.sources do
     let some mod := (if name == cfg.root then some exe.root else ws.findModule? name.toName)
       | return ← refuse s!"cannot resolve the native target for {name}"
-    if mod.postponeCompile then return ← refuse s!"{name} requests compiler.postponeCompile"
     if mod.backend == .llvm then return ← refuse s!"{name} uses the LLVM backend"
     for facet in mod.nativeFacets false do
       unless [Lake.Module.oFacet, Lake.Module.coFacet, Lake.Module.oExportFacet, Lake.Module.coExportFacet].contains facet.name do

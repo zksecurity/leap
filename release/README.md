@@ -16,7 +16,7 @@ Each platform has a separate `leap-kit-TAG-PLATFORM.tar.zst`. [The kit builder](
 
 `leap build NAME` downloads this kit on the first native executable build. That build needs C output from the executable’s imports, including any dependencies that have only cached module artifacts. Each module emits C in its own elaboration environment. The workspace keeps the C beside its input record under `.lake/leap/executables`. Lake tracks the objects and link inputs there. Building a library alone requires none of these files.
 
-A program that may load Leap modules at run time, or references incompatible core code, gets a launcher and a diagnostic. The launcher needs the Leap installation and its cache. With `--offline`, a missing kit also gives a launcher. `leap exe NAME` reuses a current native program and otherwise writes and runs a launcher. Test and lint drivers use the launcher.
+A program that may load Leap modules at run time, references incompatible core code, imports a core module with different initializers, or depends on postponed compilation gets a launcher and a diagnostic. The launcher needs the Leap installation and its cache. With `--offline`, a missing kit also gives a launcher. `leap exe NAME` reuses a current native program and otherwise writes and runs a launcher. Test and lint drivers use the launcher.
 
 ## Binary cache
 

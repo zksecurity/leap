@@ -19,6 +19,8 @@ const LOADERS: &[&str] = &[
     "lean_compacted_region_free",
     "lean_compacted_region_save",
     "lean_compacted_region_read",
+    "lean_load_dynlib",
+    "lean_load_plugin",
     "lean_dynlib_load",
     "lean_dynlib_get",
     "lean_dynlib_symbol_run_as_init",
@@ -32,10 +34,16 @@ struct Inputs {
     kit: PathBuf,
 }
 
-fn mismatches(kit: &Path) -> Result<BTreeMap<String, String>, String> {
+#[derive(Default)]
+struct Differences {
+    symbols: BTreeMap<String, String>,
+    initializers: FxHashMap<String, String>,
+}
+
+fn mismatches(kit: &Path) -> Result<Differences, String> {
     let path = kit.join("abi.tsv");
     let records = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut bad = BTreeMap::new();
+    let mut bad = Differences::default();
     for row in records.lines() {
         let mut fields = row.split('\t');
         let (Some(owner), Some(symbol), Some(reason), None) =
@@ -43,7 +51,13 @@ fn mismatches(kit: &Path) -> Result<BTreeMap<String, String>, String> {
         else {
             return Err(format!("invalid native ABI record in {}", path.display()));
         };
-        bad.insert(
+        if reason == "module-init" {
+            bad.initializers.insert(
+                owner.to_owned(),
+                format!("{owner} has different initializers from stock Lean"),
+            );
+        }
+        bad.symbols.insert(
             symbol.to_owned(),
             format!("{owner}: {symbol} differs from stock Lean ({reason})"),
         );
@@ -57,7 +71,10 @@ fn check_symbols(output: &str, bad: &BTreeMap<String, String>) -> Option<String>
         if LOADERS.contains(&name) {
             return Some(format!("external code requires Lean's runtime loader ({name})"));
         }
-        if let Some(reason) = bad.get(name.strip_prefix("_init_").unwrap_or(name)) {
+        if let Some(reason) = bad
+            .get(name)
+            .or_else(|| name.strip_prefix("_init_").and_then(|s| bad.get(s)))
+        {
             return Some(reason.clone());
         }
     }
@@ -137,7 +154,7 @@ fn inspect(mut inputs: Inputs) -> Result<Option<String>, String> {
         let Ok(text) = std::str::from_utf8(&out.stdout) else {
             return Ok(Some("cannot read native symbol names".into()));
         };
-        if let Some(reason) = check_symbols(text, &bad) {
+        if let Some(reason) = check_symbols(text, &bad.symbols) {
             return Ok(Some(reason));
         }
     }
@@ -155,35 +172,54 @@ pub(crate) fn check_inputs(path: &Path) {
     }
 }
 
-/// A module that imports the reader or loader, even through the core set,
-/// may need Leap's module store when it runs outside the build.
-fn loader_imports(ws: &Workspace, plan: &Plan) -> FxHashMap<String, String> {
-    let core = super::load_set(&ws.base);
-    let mut reasons = FxHashMap::default();
-    for (m, imports) in core.modules.iter().zip(core.imports()) {
-        let name = &m.header.module;
-        let reason = match name.as_str() {
-            "Lean.CompactedRegion" | "Lean.LoadDynlib" => Some(name.clone()),
-            _ => imports
-                .iter()
-                .find_map(|&(idx, _)| reasons.get(&core.modules[idx].header.module).cloned()),
-        };
-        if let Some(reason) = reason {
-            reasons.insert(name.clone(), reason);
+// Both lists are in import order. A module initializer calls the initializers
+// of its direct imports, even when no declaration in the import is referenced.
+fn propagate(ws: &Workspace, plan: &Plan, reasons: &mut FxHashMap<String, String>) {
+    for m in &super::load_set(&ws.base).modules {
+        if let Some(reason) = m.header.direct.iter().find_map(|i| reasons.get(&i.module).cloned()) {
+            reasons.entry(m.header.module.clone()).or_insert(reason);
         }
     }
     for m in &plan.modules {
         if let Some(reason) = m.imports.iter().find_map(|i| reasons.get(&i.module).cloned()) {
-            reasons.insert(m.name.clone(), reason);
+            reasons.entry(m.name.clone()).or_insert(reason);
         }
     }
-    reasons
+}
+
+// Setup options override exact -D keys. Keep weak keys distinct until Lean
+// reparses them, and decline native compilation if either requests postponement.
+fn postponed(row: &str) -> bool {
+    if !row.contains("postponeCompile") {
+        return false;
+    }
+    let opts: serde_json::Value = serde_json::from_str(row).expect("module settings");
+    ["compiler.postponeCompile", "weak.compiler.postponeCompile"]
+        .iter()
+        .any(|&key| {
+            let setup = opts["settings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|e| e["name"] == key)
+                .map(|e| &e["value"]);
+            let value = setup.or_else(|| {
+                opts["cliDefines"]
+                    .as_array()?
+                    .iter()
+                    .rev()
+                    .find(|d| d[0] == key)
+                    .map(|d| &d[1])
+            });
+            value.is_some_and(|v| v == true || v == "true")
+        })
 }
 
 pub(super) struct Programs {
     _lock: std::fs::File,
     kit: Option<PathBuf>,
     pub slots: Slots,
+    symbols: BTreeMap<String, String>,
     // The CLI releases the plan's modules while its build worker runs.
     closures: FxHashMap<String, Vec<String>>,
     sources: FxHashMap<String, (PathBuf, blake3::Hash)>,
@@ -210,19 +246,31 @@ impl Programs {
         let mut this = Self {
             _lock: lock,
             slots: Slots::default(),
+            symbols: BTreeMap::new(),
             closures: FxHashMap::default(),
             sources: FxHashMap::default(),
             refused: FxHashMap::default(),
             kit: None,
         };
-        let loaders = loader_imports(ws, plan);
+        let mut reasons = FxHashMap::default();
+        for name in ["Lean.CompactedRegion", "Lean.LoadDynlib"] {
+            reasons.insert(
+                name.to_owned(),
+                format!("imports {name}, which may load modules at run time"),
+            );
+        }
+        let candidates = transitive_module_closure(plan, roots);
+        let settings = plan.settings_for(&candidates);
+        for m in &plan.modules {
+            if m.module && settings.get(&m.name).is_some_and(|row| postponed(row.get())) {
+                reasons.insert(m.name.clone(), format!("{} requests compiler.postponeCompile", m.name));
+            }
+        }
+        propagate(ws, plan, &mut reasons);
         let mut eligible = Vec::new();
         for root in roots {
-            if let Some(module) = loaders.get(root) {
-                this.refused.insert(
-                    root.clone(),
-                    format!("imports {module}, which may load modules at run time"),
-                );
+            if let Some(reason) = reasons.get(root) {
+                this.refused.insert(root.clone(), reason.clone());
             } else {
                 eligible.push(root.clone());
             }
@@ -240,8 +288,20 @@ impl Programs {
                 return this;
             }
         };
+        let Differences {
+            symbols,
+            mut initializers,
+        } = mismatches(&kit).unwrap_or_else(|e| fail(&e));
+        this.symbols = symbols;
+        if !initializers.is_empty() {
+            propagate(ws, plan, &mut initializers);
+        }
         let mut selected = rustc_hash::FxHashSet::default();
         for root in eligible {
+            if let Some(reason) = initializers.get(&root) {
+                this.refused.insert(root, reason.clone());
+                continue;
+            }
             let needed = transitive_module_closure(plan, std::slice::from_ref(&root));
             if needed.is_empty() {
                 this.refused.insert(root, "no current native build plan".into());
@@ -252,7 +312,6 @@ impl Programs {
             names.sort_unstable();
             this.closures.insert(root, names);
         }
-        let settings = plan.settings_for(&selected);
         for m in plan.modules.iter().filter(|m| selected.contains(m.name.as_str())) {
             let path = ws.dir.join(&m.file);
             let source = std::fs::read(&path).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
@@ -282,7 +341,6 @@ impl Programs {
             return Err(reason.clone());
         }
         let kit = self.kit.as_ref().ok_or("no native kit")?;
-        let bad = mismatches(kit)?;
         let needed = &self.closures[&exe.root];
         let manifest = crate::build::deps::SetManifest::load(&ws.set());
         let installed: FxHashMap<_, _> = manifest.modules.iter().map(|(n, h)| (n.as_str(), h)).collect();
@@ -296,7 +354,7 @@ impl Programs {
                 return Err(format!("{name}: the checked artifact changed"));
             }
             for symbol in refs {
-                if let Some(reason) = bad.get(&symbol) {
+                if let Some(reason) = self.symbols.get(&symbol) {
                     return Err(format!("{name} references {reason}"));
                 }
             }
@@ -421,12 +479,28 @@ fn identical(a: &Path, b: &Path) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn postpone_before_requesting_c() {
+        assert!(postponed(
+            r#"{"settings":[{"name":"compiler.postponeCompile","value":true}]}"#
+        ));
+        assert!(postponed(
+            r#"{"settings":[],"cliDefines":[["compiler.postponeCompile","true"]]}"#
+        ));
+        assert!(!postponed(
+            r#"{"settings":[{"name":"compiler.postponeCompile","value":false}],"cliDefines":[["compiler.postponeCompile","true"]]}"#
+        ));
+    }
+
+    #[test]
     fn undefined_symbols_in_archives_and_initializers() {
         let bad = BTreeMap::from([("l_Lib_f".into(), "signature".into())]);
         assert_eq!(
             check_symbols("lib.a(member.o):\n_init_l_Lib_f\n", &bad).as_deref(),
             Some("signature")
         );
+        for name in ["lean_load_dynlib", "lean_load_plugin"] {
+            assert!(check_symbols(name, &bad).unwrap().contains(name));
+        }
         for name in LOADERS {
             assert!(check_symbols(&format!("{name}@LEAN"), &bad).unwrap().contains(name));
         }

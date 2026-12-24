@@ -4503,18 +4503,7 @@ impl Workspace {
         let programs = (!roots.is_empty()).then(|| executable::Programs::prepare(self, plan, &roots, &native_keys, cfg, false));
         let slots = programs.as_ref().map(|p| &p.slots).filter(|s| !s.is_empty());
         let mut dep_match = self.dependency_set_match(plan, &native_keys, cfg.no_olean, true, !cfg.olean_only);
-        // A packed dependency only supplies the checked artifact. If its C
-        // is missing, build the selected modules over the toolchain instead.
-        if let Some(slots) = slots {
-            let packed = match &dep_match {
-                DependencySetMatch::Complete(p) | DependencySetMatch::Partial { packed: p, .. } => Some(&p.dir),
-                DependencySetMatch::None => None,
-            };
-            if let Some(dir) = packed && load_manifest(dir).modules.iter().any(|(m, h)|
-                slots.get(m).is_some_and(|s| s.reusable.as_ref() != Some(h))) {
-                dep_match = DependencySetMatch::None;
-            }
-        } else if !cfg.no_cache && !cfg.olean_only {
+        if !cfg.no_cache && !cfg.olean_only {
             if dep_count == 0 {
                 // A workspace that imports none of its dependency packages yet has them ready for when it does.
                 self.admit_archives(plan, &native_keys, download_archives(self.archive_keys(plan), dependency_graph(plan), cfg), cfg);
@@ -4529,6 +4518,18 @@ impl Workspace {
                         dep_match = self.dependency_set_match(plan, &native_keys, cfg.no_olean, true, !cfg.olean_only);
                     }
                 }
+            }
+        }
+        // A packed dependency only supplies the checked artifact. If its C
+        // is missing, build the selected modules over the toolchain instead.
+        if let Some(slots) = slots {
+            let packed = match &dep_match {
+                DependencySetMatch::Complete(p) | DependencySetMatch::Partial { packed: p, .. } => Some(&p.dir),
+                DependencySetMatch::None => None,
+            };
+            if let Some(dir) = packed && load_manifest(dir).modules.iter().any(|(m, h)|
+                slots.get(m).is_some_and(|s| s.reusable.as_ref() != Some(h))) {
+                dep_match = DependencySetMatch::None;
             }
         }
         // Reclaim abandoned per-invocation build directories and workspace kernel staging files from

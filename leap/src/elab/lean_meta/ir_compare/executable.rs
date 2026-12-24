@@ -4,12 +4,12 @@
 //! slots must stay in order even when their representations agree.
 #![forbid(unsafe_code)]
 use super::super::{Meta, core_module, env::SPEC_CACHE_EXT, runtime_search_path, set_imports, toolchain_images};
-use super::{Sym, same};
+use super::{Role, Sym, decl_name, objects, same};
 use lean_rt::images::Images;
 use lean_rt::obj::{Obj, Ref};
 use lean_rt::region::{Region, module_data};
 use lean_rt::views::LcnfSignature;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
 
 type Entries = FxHashMap<String, Vec<Ref<'static>>>;
@@ -33,6 +33,65 @@ fn by_name(entries: &Entries, ext: &str, field: usize) -> FxHashMap<Sym<'static>
             // LCNF.findExtEntry? gives entries in the IR priority over
             // private entries of the same name. The two can differ.
             result.insert(name, item);
+        }
+    }
+    result
+}
+
+// InitAttr preserves declaration order. The private and IR entries may
+// overlap, so compare each exported sequence without sorting or deduplication.
+fn same_initializers(left: &[Ref<'_>], right: &[Ref<'_>]) -> bool {
+    let mut a = left.iter().filter(|xs| xs.array_size() != 0);
+    let mut b = right.iter().filter(|xs| xs.array_size() != 0);
+    loop {
+        match (a.next(), b.next()) {
+            (None, None) => return true,
+            (Some(x), Some(y)) if same(*x, *y) => {}
+            _ => return false,
+        }
+    }
+}
+
+fn symbols<'a>(stem: &'a str, exports: [Option<&'a str>; 2]) -> impl Iterator<Item = &'a str> {
+    // Keep the declaration key even when the export itself was added,
+    // removed or renamed. Objects may have been built against either side.
+    std::iter::once(stem).chain(exports.into_iter().flatten())
+}
+
+/// A lifted closure may pass its captures through several identical functions
+/// before one reads them in a different order. Follow lifted functions and
+/// their wrappers. Ordinary callers supply declared arguments, not captures.
+pub(super) fn capture_forwarders<'a>(
+    decls: impl Iterator<Item = Ref<'a>>,
+    changed: &FxHashSet<Sym<'a>>,
+) -> FxHashSet<Sym<'a>> {
+    let mut callers = FxHashMap::<_, Vec<_>>::default();
+    for d in decls {
+        let caller = decl_name(d);
+        if super::lifted_name(caller).is_none() {
+            continue;
+        }
+        objects(
+            d,
+            d,
+            Role::Decl,
+            false,
+            &mut FxHashSet::default(),
+            &mut |role, name, _| {
+                if matches!(role, Role::DirectCall | Role::Symbol) {
+                    callers.entry(name).or_default().push(caller);
+                }
+                true
+            },
+        );
+    }
+    let mut result = FxHashSet::default();
+    let mut todo: Vec<_> = changed.iter().copied().collect();
+    while let Some(name) = todo.pop() {
+        for &caller in callers.get(&name).into_iter().flatten() {
+            if !changed.contains(&caller) && result.insert(caller) {
+                todo.push(caller);
+            }
         }
     }
     result
@@ -79,6 +138,23 @@ pub fn compare(stock: &std::path::Path) {
             .unwrap()
             .unwrap_or_else(|| panic!("no stock module {owner}"))[2];
         let stock = entries(private, None, kit.find_ir(&owner).unwrap().unwrap_or(private));
+        let exports = [&ours, &stock].map(|es| by_name(es, "Lean.exportAttr", 0));
+        for ext in ["Lean.regularInitAttr", "Lean.builtinInitAttr"] {
+            if !same_initializers(
+                ours.get(ext).map_or(&[], Vec::as_slice),
+                stock.get(ext).map_or(&[], Vec::as_slice),
+            ) {
+                let stem = rt
+                    .call_objs(mangle, vec![module.name.erase().to_owned(), Obj::string("")])
+                    .expect("module name");
+                for prefix in ["", "runtime_", "meta_"] {
+                    mismatches.insert(format!(
+                        "{owner}\t{prefix}initialize_{}\tmodule-init",
+                        stem.borrow().str()
+                    ));
+                }
+            }
+        }
         for (ext, reason, field) in [
             ("Lean.Compiler.LCNF.impureSigExt", "signature", 0),
             ("Lean.IR.declMapExt", "body", 0),
@@ -93,11 +169,21 @@ pub fn compare(stock: &std::path::Path) {
             if reason == "signature" {
                 checked += left.len();
             }
+            let mut changed = FxHashSet::default();
+            let mut record = |name: Sym<'static>, stem: &str, reason: &str| {
+                let aliases = exports.each_ref().map(|side| {
+                    side.get(&name)
+                        .map(|p| Sym::of(p.field(1)).last_str().expect("exported C identifier"))
+                });
+                for symbol in symbols(stem, aliases) {
+                    mismatches.insert(format!("{owner}\t{symbol}\t{reason}"));
+                }
+            };
             for &name in right.keys().filter(|n| !left.contains_key(*n)) {
                 let symbol = rt
                     .call_objs(mangle, vec![name.0.erase().to_owned(), Obj::string("l_")])
                     .expect("symbol");
-                mismatches.insert(format!("{owner}\t{}\tstock-only-{reason}", symbol.borrow().str()));
+                record(name, symbol.borrow().str(), &format!("stock-only-{reason}"));
             }
             for (&name, &a) in &left {
                 let why = if let Some(&b) = right.get(&name) {
@@ -127,7 +213,20 @@ pub fn compare(stock: &std::path::Path) {
                 let symbol = rt
                     .call_objs(mangle, vec![name.0.erase().to_owned(), Obj::string("l_")])
                     .expect("symbol");
-                mismatches.insert(format!("{owner}\t{}\t{why}", symbol.borrow().str()));
+                record(name, symbol.borrow().str(), &why);
+                if reason == "body" {
+                    changed.insert(name);
+                }
+            }
+            if !changed.is_empty() {
+                // A body equal on both sides has the same references. A
+                // stock-only definition cannot be reached by an equal caller.
+                for name in capture_forwarders(left.values().copied(), &changed) {
+                    let symbol = rt
+                        .call_objs(mangle, vec![name.0.erase().to_owned(), Obj::string("l_")])
+                        .expect("symbol");
+                    record(name, symbol.borrow().str(), "forwards-captures");
+                }
             }
         }
     }
@@ -143,6 +242,21 @@ mod tests {
     use super::*;
     use lean_rt::view::{Array, List};
     use lean_rt::views::{Expr, LcnfParam, Name};
+
+    #[test]
+    fn init_order_and_exported_names() {
+        let sequence =
+            |names: [&str; 2]| Obj::<Array<Name>>::array_of(names.into_iter().map(Obj::<Name>::of_str)).erase();
+        let a = sequence(["first", "second"]);
+        let b = sequence(["second", "first"]);
+        assert!(same_initializers(&[a.borrow()], &[a.borrow()]));
+        assert!(!same_initializers(&[a.borrow()], &[b.borrow()]));
+        assert!(!same_initializers(&[a.borrow()], &[]));
+        assert_eq!(
+            symbols("l_f", [Some("new_f"), Some("old_f")]).collect::<Vec<_>>(),
+            ["l_f", "new_f", "old_f"]
+        );
+    }
 
     #[test]
     fn a_borrow_bit_is_part_of_the_calling_convention() {

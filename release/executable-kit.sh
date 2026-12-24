@@ -13,6 +13,11 @@ mkdir -p "$kit/bin" "$kit/lib/lean" "$stage/home"
 cp -a "$stock"/{LICENSE,LICENSES,include} "$kit/"
 cp -a "$stock"/bin/{clang,ld.lld,llvm-ar} "$kit/bin/"
 cp "$(rustc --print sysroot)/lib/rustlib/$(uname -m)-unknown-linux-gnu/bin/llvm-nm" "$kit/bin/"
+libs=$(LD_LIBRARY_PATH="$release/sysroot/lib/rustlib/$(uname -m)-unknown-linux-gnu/lib" ldd "$kit/bin/llvm-nm")
+if [[ $libs == *"not found"* ]]; then
+  echo "llvm-nm cannot run with the packaged libraries: $libs" >&2
+  exit 1
+fi
 cp -a "$stock"/lib/{*.o,*.a,*.so*,glibc,clang} "$kit/lib/"
 cp -a "$stock"/lib/lean/{libleancpp,libLean,libStd,libInit,libleanrt,libcadical,libLake,libLeanExport}.a "$kit/lib/lean/"
 cd "$stage"

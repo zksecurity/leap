@@ -32,6 +32,7 @@ set -eu
 while [ "$#" -gt 0 ] && [ "$1" != --output ]; do shift; done
 test "$#" = 3
 case "$3" in
+  */manifests/*.json.zst) echo "$3" >>"$HOME/requests"; printf 404; exit 0 ;;
   https://github.com/zksecurity/leap/releases/download/*-999.0/leap-kit-*-999.0-linux-*.tar.zst) ;;
   *) exit 1 ;;
 esac
@@ -66,6 +67,29 @@ test ! -e .lake/leap/executables
 run one | grep -Fx 'hello one'
 launcher
 test ! -e "$HOME/.cache/leap/executable-kits"
+# No kit or C output for a root importing a module compiled by leanir.
+mkdir "$work/postponed"
+cp lean-toolchain "$work/postponed/"
+(
+  cd "$work/postponed"
+  cat >lakefile.toml <<'TOML'
+name = "postponed"
+[[lean_lib]]
+name = "Deferred"
+leanOptions = { compiler.postponeCompile = true }
+[[lean_exe]]
+name = "delayed"
+root = "Main"
+TOML
+  printf '%s\n' 'module' 'public def deferred : Nat := 37' >Deferred.lean
+  printf '%s\n' 'import Deferred' 'def main : IO Unit := IO.println 37' >Main.lean
+  "$leap" -j 2 build delayed >postponed.log 2>&1 || { cat postponed.log; exit 1; }
+  grep -F 'Deferred requests compiler.postponeCompile' postponed.log
+  file=.lake/build/bin/delayed
+  launcher
+  test ! -e .lake/leap/executables/sources
+  test ! -e "$HOME/.cache/leap/executable-kits"
+)
 if LEAP_TEST_KIT=Main.lean "$leap" -j 2 build >bad.log 2>&1; then
   echo 'damaged kit accepted' >&2
   exit 1
@@ -90,6 +114,40 @@ echo 'def greeting := syntaxError' > Greetings.lean
 if build; then echo 'invalid input succeeded' >&2; exit 1; fi
 test "$("$file" seven)" = 'hi seven'
 
+# A library in a mixed build still requests its pinned dependency archive.
+mkdir "$work/dep" "$work/mixed"
+cp lean-toolchain "$work/dep/"
+cp lean-toolchain "$work/mixed/"
+(
+  cd "$work/dep"
+  printf '%s\n' 'name = "dep"' '[[lean_lib]]' 'name = "Dep"' >lakefile.toml
+  echo 'def other := 1' >Dep.lean
+  git init -q -b main
+  git add .
+  git -c user.name=test -c user.email=test@example.org commit -qm dep
+  cd "$work/mixed"
+  cat >lakefile.toml <<TOML
+name = "mixed"
+[[require]]
+name = "dep"
+git = "$work/dep"
+rev = "main"
+[[lean_lib]]
+name = "Other"
+[[lean_exe]]
+name = "hello"
+root = "Main"
+TOML
+  printf '%s\n' 'import Dep' 'example : other = 1 := rfl' >Other.lean
+  echo 'def main : IO Unit := IO.println "mixed"' >Main.lean
+  "$work/release/bin/lake" update
+  rm -f "$HOME/requests"
+  "$leap" -j 2 build Other hello
+  grep -q '/manifests/' "$HOME/requests"
+  if launcher; then echo 'expected native code in mixed build' >&2; exit 1; fi
+  test "$("$file")" = mixed
+)
+
 # An external archive, a raw object and a stripped link. Check that the kit
 # alone is enough and that an object edit invalidates the previously linked file.
 mkdir "$work/foreign"
@@ -111,7 +169,7 @@ public import Init
 public section
 initialize seed : IO.Ref UInt64 ← IO.mkRef 37
 @[extern "extern_adjust"] opaque adjust (x : UInt64) : UInt64
-def result (i : UInt64) : IO UInt64 := do
+@[noinline, export test_result] def result (i : UInt64) : IO UInt64 := do
   return adjust ((← seed.get) + i)
 LEAN
   cat >Main.lean <<'LEAN'
@@ -134,7 +192,8 @@ LEAN
     if launcher; then echo 'expected native external code' >&2; exit 1; fi
     test "$(PATH=/nonexistent "$file")" = "$((84+n))"
   done
-  echo 'extern void lean_dynlib_get(void); void load(void) { lean_dynlib_get(); }' >loader.c
+  grep -q '"test_result"' .lake/leap/executables/sources/*/record.json
+  echo 'extern void lean_load_plugin(void); void load(void) { lean_load_plugin(); }' >loader.c
   PATH=/nonexistent "$kit/bin/clang" -c loader.c -o extra.o
   build foreign >external.log 2>&1 || { cat external.log; exit 1; }
   grep -F 'external code requires Lean' external.log
@@ -144,23 +203,33 @@ LEAN
 # Simulate a release in which one reference has the wrong borrow convention.
 # Change the private fixture's metadata and kit together, leaving the release alone.
 echo 'def greeting := "hi"' > Greetings.lean
-python3 - "$root" "$work/release" <<'PYTHON'
+inject() {
+python3 - "$root" "$work/release" "$@" <<'PYTHON'
 import hashlib, json, os, sys
 from pathlib import Path
-root, fixture = map(Path, sys.argv[1:])
+root, fixture = map(Path, sys.argv[1:3])
 meta = json.loads((root / "metadata.json").read_bytes())
 kit = Path(os.environ["HOME"]) / ".cache/leap/executable-kits" / meta["executableKit"]
 table = kit / "abi.tsv"
 with table.open("a") as out:
-    print("Init.System.IO", "l_IO_getStdout", "signature", sep="\t", file=out)
+    print(*sys.argv[3:], sep="\t", file=out)
 meta["executableAbi"] = hashlib.sha256(table.read_bytes()).hexdigest()
 for file in [kit / "identity.json", fixture / "metadata.json"]:
     file.write_text(json.dumps(meta))
 PYTHON
+}
+inject Init.System.IO l_IO_getStdout signature
 "$leap" --offline -j 2 build hello >refusal.log 2>&1 || { cat refusal.log; exit 1; }
 grep -F 'l_IO_getStdout differs from stock Lean (signature)' refusal.log
 launcher
 test "$("$file" eight)" = 'hi eight'
+
+# Init.Prelude is only a transitive import. There is no reference to an
+# individual initializer in this program.
+inject Init.Prelude initialize_Init_Prelude module-init
+build hello >init.log 2>&1 || { cat init.log; exit 1; }
+grep -F 'Init.Prelude has different initializers from stock Lean' init.log
+launcher
 
 leap=$root/bin/leap
 printf '%s\n' 'import Lean' 'def main : IO Unit := IO.println "loader"' > Main.lean
