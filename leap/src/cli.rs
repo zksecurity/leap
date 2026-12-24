@@ -2322,6 +2322,7 @@ struct Driver {
 fn run_exe(ws: &Workspace, name: &str, rest: &[String], cfg: BuildCfg) -> i32 {
     let (mut plan, exe) = if let Some(mut cached) = ws.try_cached_plan(&[], cfg)
         && let Some(exe) = find_cached_exe_target(&cached, name).cloned()
+        && Workspace::check_git_checkouts(&cached.git_checkouts, cfg)
     {
         restrict_plan_to_module(&mut cached, &exe.root, true);
         (cached, exe)
@@ -2744,7 +2745,9 @@ fn run_leap_lean(
             // nontrivial `srcDir`, and individual symlinked `.lean` files to their own lexical module.
             let file_spec = file_in_ws.display().to_string();
             // 1. Exact `[file_spec]` cached plan (already resolved via `Workspace.findModuleBySrc?` with zero custom targets).
-            if let Some(mut plan) = ws.try_cached_plan(std::slice::from_ref(&file_spec), cfg) {
+            if let Some(mut plan) = ws.try_cached_plan(std::slice::from_ref(&file_spec), cfg)
+                && Workspace::check_git_checkouts(&plan.git_checkouts, cfg)
+            {
                 let modules = plan_modules(&plan);
                 let stripped_weak = if mode == LeanInvocationMode::LakeSetup {
                     modules.iter().fold(false, |acc, m| plan.strip_target_weak_lean_args(m) || acc)
@@ -2781,6 +2784,7 @@ fn run_leap_lean(
                     .iter()
                     .find(|m| m.file == file_in_ws && m.by_src_owner)
                     .map(|m| (m.name.clone(), m.package == plan.root))
+                && Workspace::check_git_checkouts(&plan.git_checkouts, cfg)
             {
                 let stripped_weak = if mode == LeanInvocationMode::LakeSetup {
                     plan.strip_target_weak_lean_args(&target_name)
@@ -2837,6 +2841,7 @@ fn run_leap_lean(
             // `weakLeanArgs` and server-only options.
             let root_plan = cached_default_plan
                 .or_else(|| ws.try_cached_plan(&[], cfg))
+                .filter(|plan| announced_resolving || Workspace::check_git_checkouts(&plan.git_checkouts, cfg))
                 .unwrap_or_else(|| ws.plan_with_state(&[String::from(NO_TARGETS_SPEC)], cfg, &mut announced_resolving));
             return build_standalone_file(
                 &ws.base,
@@ -3615,7 +3620,12 @@ impl Workspace {
         let catalog: crate::build::plan::WorkspaceCatalog = serde_json::from_slice(&bytes).ok()?;
         let result = crate::build::plan::resolve_targets_from_catalog(&catalog, targets, &self.kept(), &self.dir);
         if !matches!(result, crate::build::plan::CatalogResolve::Fallback) && !*announced_resolving {
-            Self::report_local_changes(&catalog.git_checkouts, cfg);
+            if !Self::check_git_checkouts(&catalog.git_checkouts, cfg) {
+                return None;
+            }
+            if matches!(result, crate::build::plan::CatalogResolve::UnknownTarget) {
+                *announced_resolving = true;
+            }
         }
         match result {
             crate::build::plan::CatalogResolve::Fallback => None,
@@ -3728,7 +3738,12 @@ impl Workspace {
         let mut plan_obs = catalog_obs.clone();
         let result = crate::build::plan::resolve_targets_from_catalog(&catalog, targets, &self.kept(), &self.dir);
         if !matches!(result, crate::build::plan::CatalogResolve::Fallback) && !*announced_resolving {
-            Self::report_local_changes(&catalog.git_checkouts, cfg);
+            if !Self::check_git_checkouts(&catalog.git_checkouts, cfg) {
+                return None;
+            }
+            if matches!(result, crate::build::plan::CatalogResolve::UnknownTarget) {
+                *announced_resolving = true;
+            }
         }
         match result {
             crate::build::plan::CatalogResolve::Fallback => None,
@@ -3811,16 +3826,18 @@ impl Workspace {
 
     /// Lake reports local changes during materialization. A reused or natively
     /// resolved plan skips that step, even for dependencies outside the target.
-    fn report_local_changes(checkouts: &[(String, PathBuf)], cfg: BuildCfg) {
-        if cfg.is_raw_lean() || cfg.out_level > LogLevel::Warning || checkouts.is_empty() {
-            return;
+    /// On a failed check, defer to Lake even when warnings are hidden.
+    fn check_git_checkouts(checkouts: &[(String, PathBuf)], cfg: BuildCfg) -> bool {
+        if cfg.is_raw_lean() || checkouts.is_empty() {
+            return true;
         }
-        let dirty = plan_cache::dirty_checkouts(checkouts);
+        let Some(dirty) = plan_cache::dirty_checkouts(checkouts) else { return false };
         for ((name, dir), changed) in checkouts.iter().zip(dirty) {
             if changed {
                 log_warn(cfg, &format!("warning: {name}: repository has local changes:\n  {}", dir.display()));
             }
         }
+        true
     }
 
     /// Resolve `targets` into a build plan, distinguishing `unknown target` from other resolver failures.
@@ -3832,7 +3849,8 @@ impl Workspace {
         let resolver = self.resolver_path();
         let given = resolver_given(&resolver, &self.base);
         let entry = self.state.join("plans").join(plan_cache::key(&resolver, &leap, &self.dir, &self.prefix, targets));
-        let cached = if cfg.reconfigure { None } else { plan_cache::lookup_with_hash(&entry, &given) };
+        let cached = if cfg.reconfigure { None } else { plan_cache::lookup_with_hash(&entry, &given) }
+            .filter(|(plan, _)| *announced_resolving || Self::check_git_checkouts(&plan.git_checkouts, cfg));
         self.cached_plan.set(cached.is_some());
         *self.inline_natives.borrow_mut() = None;
         *self.plan_entry.borrow_mut() = cached.as_ref().map(|(_, h)| (entry.clone(), *h));
@@ -3868,7 +3886,6 @@ impl Workspace {
             }
             if !*announced_resolving {
                 log_progress(cfg, "Using cached workspace plan.");
-                Self::report_local_changes(&plan.git_checkouts, cfg);
             }
             return Ok(plan);
         }

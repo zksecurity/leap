@@ -948,7 +948,9 @@ pub fn invalidate_query_cache() {
 
 /// Lake's `GitRepo.hasDiff` checks the whole checkout, including staged changes but
 /// excluding untracked files. Use the same query scope as plan and native validation.
-pub(crate) fn dirty_checkouts(checkouts: &[(String, PathBuf)]) -> Vec<bool> {
+/// Only exit code 1 means a difference. On any other failure let Lake
+/// materialize the workspace and diagnose the underlying Git error.
+pub(crate) fn dirty_checkouts(checkouts: &[(String, PathBuf)]) -> Option<Vec<bool>> {
     let cache = current_query_cache();
     super::par::map(checkouts, |(_, dir)| {
         let diff = Spawn {
@@ -959,8 +961,12 @@ pub(crate) fn dirty_checkouts(checkouts: &[(String, PathBuf)]) -> Vec<bool> {
             inherit_env: true,
             capture_stdout: false,
         };
-        run_query(&diff, cache.as_deref()).0 != Some(0)
-    })
+        match run_query(&diff, cache.as_deref()).0 {
+            Some(0) => Some(false),
+            Some(1) => Some(true),
+            _ => None,
+        }
+    }).into_iter().collect()
 }
 
 /// Query `s` run again as the resolver ran it: its exit status and the hash of its output.

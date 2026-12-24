@@ -60,7 +60,9 @@ started = [" ".join([s["cmd"]] + s["args"]) for s in o["spawned"]]
 print("plan-cache: the resolver read the variables", " ".join(o["env"]), "and started", started)
 assert not started, started
 for file in ("HEAD", "config"):
-    assert any(p.endswith("/gdep/.git/" + file) for p in o["read"]), o["read"]
+    path = next(p for p in o["read"] if p.endswith("/gdep/.git/" + file))
+    snap = json.load(open(entry.replace("observed.json", "snapshot.json")))
+    assert snap["stamps"][o["read"].index(path)] is not None, path
 PY
 expect hit "after a build that cloned a dependency"
 expect hit "nothing changed"
@@ -170,6 +172,33 @@ check_warning 1
 run
 check_warning 1
 grep -q 'Using cached workspace plan' "$work/build.log"
+# The file command can use either a workspace plan or an exact file plan.
+for args in 'lean Root.lean' 'lean --reconfigure Root.lean' 'lean Root.lean'; do
+  (exec -a leap "$leap" $args) > "$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
+  check_warning 1
+done
+# A failed diff must take Lake's materialization path, even with warnings hidden.
+# Leave HEAD and config intact so the cached plan can still see them.
+mv "$checkout/.git/objects" "$work/objects"
+for args in '' '--log-level error'; do
+  if (exec -a leap "$leap" build $args) > "$work/build.log" 2>&1; then
+    echo "plan-cache: accepted a broken Git checkout" >&2
+    exit 1
+  fi
+  check_warning 0
+  grep -Fq "external command 'git' exited with code" "$work/build.log" || { cat "$work/build.log" >&2; exit 1; }
+done
+mv "$work/objects" "$checkout/.git/objects"
+mkdir "$work/no-git"
+lake=$(command -v lake)
+for tool in lake leap; do
+  if (export PATH="$work/no-git"; exec -a "$tool" "${!tool}" build) > "$work/build.log" 2>&1; then
+    echo "plan-cache: $tool accepted a missing Git executable" >&2
+    exit 1
+  fi
+  check_warning 0
+  grep -Fq "failed to execute 'git'" "$work/build.log" || { cat "$work/build.log" >&2; exit 1; }
+done
 git -C "$checkout" restore README
 run
 check_warning 0

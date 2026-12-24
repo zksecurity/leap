@@ -1874,6 +1874,17 @@ fn is_full_sha1(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// Read regular Git metadata with a stamp only when it stayed stable across the read.
+fn git_file(path: &Path) -> Option<(String, lean_rt::prims::io::CapturedStamp)> {
+    let (_, stamp) = super::plan_cache::file_stamps(path)?;
+    let bytes = std::fs::read_to_string(path).ok()?;
+    if super::plan_cache::stamp(path)? != stamp {
+        return None;
+    }
+    let (len, modified, dev, ino) = stamp.parts();
+    Some((bytes, lean_rt::prims::io::CapturedStamp { len, modified, dev, ino }))
+}
+
 /// Git can redirect a checkout or rewrite its URL outside .git/config. Only
 /// consult the checkout files directly when the usual configuration applies.
 /// Track missing files and unset overrides too, without storing credentials.
@@ -1884,6 +1895,7 @@ fn git_context() -> Option<Observed> {
     for key in [
         "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_GLOBAL",
         "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_NOSYSTEM",
+        "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
     ] {
         if std::env::var_os(key).is_some() {
             return None;
@@ -1899,23 +1911,49 @@ fn git_context() -> Option<Observed> {
     };
     let home = env("HOME")?;
     let xdg = env("XDG_CONFIG_HOME").filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| home.join(".config"));
+    // A Git installed under another prefix can use a different system config.
+    // Notice a new git earlier on PATH even when PATH itself is unchanged.
+    let path = env("PATH")?;
+    let mut found_git = false;
+    for dir in std::env::split_paths(&path) {
+        let git = dir.join("git");
+        if !git.is_absolute() {
+            return None;
+        }
+        let exists = git.try_exists().ok()?;
+        obs.stat.insert(git.clone());
+        if exists {
+            let resolved = std::fs::canonicalize(&git).ok()?;
+            if resolved != Path::new("/usr/bin/git") {
+                return None;
+            }
+            obs.real.insert(git.clone());
+            obs.captured.real.insert(git.clone(), Some(resolved));
+            obs.captured.stat.insert(git, 1);
+            found_git = true;
+            break;
+        }
+        obs.captured.stat.insert(git, 0);
+    }
+    if !found_git {
+        return None;
+    }
     for file in [PathBuf::from("/etc/gitconfig"), home.join(".gitconfig"), xdg.join("git/config")] {
         let path = std::path::absolute(file).ok()?;
-        let content = match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                if text.lines().any(|line| {
-                    let s = line.trim_start().to_ascii_lowercase();
-                    s.starts_with("[include") || s.starts_with("[url") || s.starts_with("[remote")
-                }) {
-                    return None;
-                }
-                CapturedReadContent::Hash(blake3::hash(text.as_bytes()).to_hex().to_string())
+        let content = if path.try_exists().ok()? {
+            let (text, stamp) = git_file(&path)?;
+            if text.lines().any(|line| {
+                let s = line.trim_start().to_ascii_lowercase();
+                s.starts_with("[include") || s.starts_with("[url") || s.starts_with("[remote")
+            }) {
+                return None;
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => CapturedReadContent::Kind(0),
-            Err(_) => return None,
+            (Some(stamp), CapturedReadContent::Hash(blake3::hash(text.as_bytes()).to_hex().to_string()))
+        } else {
+            (None, CapturedReadContent::Kind(0))
         };
         obs.read.insert(path.clone());
-        obs.captured.read.insert(path, (None, content));
+        obs.captured.read.insert(path, content);
     }
     Some(obs)
 }
@@ -1982,7 +2020,8 @@ fn record_materialization(obs: &mut Observed, checkouts: &[(String, PathBuf)], c
 
     let mut used_context = false;
     for (_, repo) in checkouts {
-        let mut queries = obs.spawned.iter().enumerate().filter(|(_, s)| s.cwd == *repo);
+        let Ok(repo) = std::path::absolute(repo) else { continue };
+        let mut queries = obs.spawned.iter().enumerate().filter(|(_, s)| s.cwd == repo);
         let (Some((i, url)), Some((j, rev)), Some((k, diff)), None) =
             (queries.next(), queries.next(), queries.next(), queries.next()) else { continue };
         if j != i + 1 || k != j + 1
@@ -2003,7 +2042,8 @@ fn record_materialization(obs: &mut Observed, checkouts: &[(String, PathBuf)], c
         if context.is_none() || obs.read.contains(&head) || obs.read.contains(&config) {
             continue;
         }
-        let (Ok(raw_head), Ok(raw_config)) = (std::fs::read_to_string(&head), std::fs::read_to_string(&config)) else { continue };
+        let (Some((raw_head, head_stamp)), Some((raw_config, config_stamp))) =
+            (git_file(&head), git_file(&config)) else { continue };
         let Some(origin) = git_config_origin_url(&raw_config) else { continue };
         let matches = |idx: usize, value: &str| {
             let hash = blake3::hash(format!("{value}\n").as_bytes());
@@ -2012,10 +2052,10 @@ fn record_materialization(obs: &mut Observed, checkouts: &[(String, PathBuf)], c
         if !is_full_sha1(raw_head.trim()) || !matches(j, raw_head.trim()) || !matches(i, &origin) {
             continue;
         }
-        for (path, text) in [(head, raw_head), (config, raw_config)] {
+        for (path, text, stamp) in [(head, raw_head, head_stamp), (config, raw_config, config_stamp)] {
             let hash = blake3::hash(text.as_bytes()).to_hex().to_string();
             obs.read.insert(path.clone());
-            obs.captured.read.insert(path, (None, CapturedReadContent::Hash(hash)));
+            obs.captured.read.insert(path, (Some(stamp), CapturedReadContent::Hash(hash)));
         }
         obs.spawned.drain(i..=j);
         obs.captured.spawned.drain(i..=j);
@@ -2035,12 +2075,13 @@ fn git_config_origin_url(cfg: &str) -> Option<String> {
         if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
             continue;
         }
-        if line.starts_with('[') && line.ends_with(']') {
-            let section = line.to_ascii_lowercase();
-            if section.starts_with("[include") || section.starts_with("[url") || section.starts_with("[extensions") {
+        if line.starts_with('[') {
+            // Accept the ordinary clone syntax only. Git handles comments after
+            // headers, alternate remote spellings, includes and URL rewrites.
+            in_origin = line == "[remote \"origin\"]";
+            if !in_origin && line != "[core]" && !(line.starts_with("[branch \"") && line.ends_with("\"]")) {
                 return None;
             }
-            in_origin = line == "[remote \"origin\"]";
             continue;
         }
         if in_origin
@@ -2635,6 +2676,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ambiguous_origin_needs_git() {
+        let config = "[remote \"origin\"]\n  url = local\n";
+        assert_eq!(git_config_origin_url(config).as_deref(), Some("local"));
+        for extra in [
+            "[REMOTE \"origin\"]\n url = other",
+            "[remote  \"origin\"]\n url = other",
+            "[remote \"origin\"] # comment\n url = other",
+            "[include] # comment\n path = other",
+            "[url \"other\"] ; mirror\n insteadOf = local",
+            "[extensions] # comment\n worktreeConfig = true",
+        ] {
+            assert_eq!(git_config_origin_url(&format!("{config}{extra}")), None, "{extra}");
+        }
+    }
+
+    #[test]
     fn materialization_queries_must_match_the_observed_checkout() {
         let repo = std::env::temp_dir().join(format!("leap-observe-git-{}", std::process::id()));
         let git = repo.join(".git");
@@ -2663,6 +2720,7 @@ mod tests {
         assert!(ordinary.captured.spawned.is_empty());
         assert!(ordinary.read.contains(&git.join("HEAD")));
         assert!(ordinary.read.contains(&git.join("config")));
+        assert!(ordinary.captured.read.values().all(|(stamp, _)| stamp.is_some()));
         assert!(super::super::plan_cache::snapshot_from_observed(&ordinary, &[]).is_some());
 
         let mut incomplete = obs.clone();
