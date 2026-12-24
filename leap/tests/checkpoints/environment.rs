@@ -3762,6 +3762,101 @@ end RenameNs
     );
 }
 
+/// `Environment.addDeclCore` on a saved environment returned by `importModules` must preserve the
+/// pre-addition `asyncConstsMap` across `add_to_saved` so Lean's `AsyncConsts.add` does not panic
+/// on duplicate declaration names (neither on the first addition, nor on subsequent additions,
+/// multi-name inductive declarations, or `doCheck := false`).
+#[test]
+fn import_modules_add_decl_core_matches_stock_without_async_consts_panic() {
+    use std::fs;
+    let fixture = Project::temporary("import_modules_add_decl_core");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let lakefile = concat!(
+        "name = \"impadd\"\n",
+        "defaultTargets = [\"Check\"]\n\n",
+        "[[lean_lib]]\nname = \"Check\"\n",
+    );
+    let check_src = concat!(
+        "import Lean\n",
+        "open Lean\n",
+        "#eval show IO Unit from do\n",
+        "  let env ← importModules #[{ module := `Init.Core }] {}\n",
+        "  let decl1 := Declaration.thmDecl {\n",
+        "    name := `rootCheck\n",
+        "    levelParams := []\n",
+        "    type := mkConst ``True\n",
+        "    value := mkConst ``True.intro\n",
+        "  }\n",
+        "  let env1 ← match env.addDeclCore 0 0 decl1 none with\n",
+        "    | .ok e => pure e\n",
+        "    | .error _ => throw <| IO.userError \"decl1 failed\"\n",
+        "  if (env1.find? `rootCheck).isNone then throw <| IO.userError \"missing rootCheck\"\n",
+        "  let decl2 := Declaration.thmDecl {\n",
+        "    name := `rootCheck2\n",
+        "    levelParams := []\n",
+        "    type := mkConst ``True\n",
+        "    value := mkConst ``True.intro\n",
+        "  }\n",
+        "  let env2 ← match env1.addDeclCore 0 0 decl2 none with\n",
+        "    | .ok e => pure e\n",
+        "    | .error _ => throw <| IO.userError \"decl2 failed\"\n",
+        "  let indDecl := Declaration.inductDecl [] 0\n",
+        "    [⟨`RootInd, mkSort .one, [⟨`RootInd.mk, mkConst `RootInd⟩]⟩] false\n",
+        "  let env3 ← match env2.addDeclCore 0 0 indDecl none with\n",
+        "    | .ok e => pure e\n",
+        "    | .error _ => throw <| IO.userError \"indDecl failed\"\n",
+        "  let decl4 := Declaration.axiomDecl {\n",
+        "    name := `rootAx\n",
+        "    levelParams := []\n",
+        "    type := mkConst ``True\n",
+        "    isUnsafe := false\n",
+        "  }\n",
+        "  let env4 ← match env3.addDeclCore 0 0 decl4 none (doCheck := false) with\n",
+        "    | .ok e => pure e\n",
+        "    | .error _ => throw <| IO.userError \"decl4 failed\"\n",
+        "  for n in #[`rootCheck, `rootCheck2, `RootInd, `RootInd.mk, `RootInd.rec, `rootAx] do\n",
+        "    if (env4.find? n).isNone then throw <| IO.userError s!\"missing {n} in find?\"\n",
+        "  let locals := (← env4.getLocalConstantInfos).map (·.name)\n",
+        "  for n in #[`rootCheck, `rootCheck2, `RootInd, `RootInd.mk, `RootInd.rec, `rootAx] do\n",
+        "    unless locals.contains n do throw <| IO.userError s!\"missing {n} in getLocalConstantInfos\"\n",
+    );
+
+    for (label, is_leap) in [("stock", false), ("leap", true)] {
+        let ws = root.join(label);
+        fs::create_dir_all(&ws).unwrap();
+        for (rel, src) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+            ("lakefile.toml", lakefile),
+            ("Check.lean", check_src),
+        ] {
+            fs::write(ws.join(rel), src).unwrap();
+        }
+        let mut cmd = if is_leap { Command::new(&leap) } else { Command::new(&stock_lake) };
+        cmd.current_dir(&ws)
+            .args(["build", "Check"])
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        if is_leap {
+            cmd.env("HOME", &leap_home)
+                .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
+                .env("LEAP_BUILD_LANES", "1")
+                .env_remove("LEAP_BUILD_CACHE");
+        }
+        let out = run_fixture_command(&mut cmd);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{label} build Check failed:\nstdout:\n{stdout}\nstderr:\n{stderr}");
+        assert!(
+            !stdout.contains("PANIC") && !stderr.contains("PANIC"),
+            "{label} printed PANIC:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+    }
+}
+
 /// Kernel error messages preserve user binder names and `BinderInfo` across all exception variants
 /// (`DeclTypeMismatch`, `ThmTypeIsNotProp`, `AppTypeMismatch`, `LetTypeMismatch`, `FunExpected`,
 /// `TypeExpected`, `InvalidProj`, inductive refusals, async/sync `addDecl`, and `Kernel.check`
