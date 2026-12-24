@@ -3269,6 +3269,21 @@ fn term_elab_meta_isolates_duplicate_names_across_unrelated_modules() {
                 "protected theorem dupProt : True := trivial\n",
                 "end NS\n",
                 "@[elab_without_expected_type] theorem dupAttr : True := trivial\n",
+                "@[elab_as_elim] theorem dupElim {motive : Nat → Prop} (h : ∀ n, motive n) (n : Nat) : motive n := h n\n",
+                "set_option allowUnsafeReducibility true in @[irreducible] theorem dupRed : True := trivial\n",
+                "theorem dupNoIdx (x : Nat) : no_index (x + 0) = x := Nat.add_zero x\n",
+                "structure BaseA where\n",
+                "  x : Nat := 1\n",
+                "  ap : Nat := by exact 7\n",
+                "structure MidA extends BaseA where\n",
+                "  x := 11\n",
+                "  y : Nat := 2\n",
+                "structure LeafA extends MidA where\n",
+                "  z : Nat := 3\n",
+                "def matchA (n : Nat) : Nat := match n with | 0 => 1 | k + 1 => k\n",
+                "def srA : Nat → Nat | 0 => 0 | n + 1 => srA n\n",
+                "def wfA (n : Nat) : Nat := if h : n = 0 then 0 else wfA (n - 1)\n",
+                "termination_by n\n",
             ),
         ),
         (
@@ -3281,6 +3296,9 @@ fn term_elab_meta_isolates_duplicate_names_across_unrelated_modules() {
                 "theorem dupProt : True := True.intro\n",
                 "end NS\n",
                 "theorem dupAttr : True := True.intro\n",
+                "theorem dupElim {motive : Nat → Prop} (h : ∀ n, motive n) (n : Nat) : motive n := h n\n",
+                "theorem dupRed : True := True.intro\n",
+                "axiom dupNoIdx (x : Nat) : no_index (x + 0) = x\n",
             ),
         ),
         (
@@ -3290,6 +3308,7 @@ fn term_elab_meta_isolates_duplicate_names_across_unrelated_modules() {
                 "public theorem helper : True := trivial\n",
                 "public theorem T : helper = helper := rfl\n",
                 "public theorem T2 : helper = helper := Eq.refl _\n",
+                "public theorem dupNoIdx (x : Nat) : no_index (x + 0) = x := Nat.add_zero x\n",
             ),
         ),
         (
@@ -3299,6 +3318,7 @@ fn term_elab_meta_isolates_duplicate_names_across_unrelated_modules() {
                 "public theorem helper : True := True.intro\n",
                 "public theorem T : helper = helper := Eq.refl _\n",
                 "public theorem T2 : helper = helper := rfl\n",
+                "public axiom dupNoIdx (x : Nat) : no_index (x + 0) = x\n",
             ),
         ),
     ];
@@ -3352,11 +3372,17 @@ fn term_elab_meta_isolates_duplicate_names_across_unrelated_modules() {
     };
 
     for (pair_label, a, b) in [("regular", "ModA", "ModB"), ("module", "ModMA", "ModMB")] {
-        let combined = export(&format!("combined-{pair_label}"), &[a, b]);
         let solo_a = export(&format!("solo-{a}"), &[a]);
         let solo_b = export(&format!("solo-{b}"), &[b]);
-        assert_eq!(read_mod(&combined, a), read_mod(&solo_a, a), "{pair_label}: {a} differed from solo export");
-        assert_eq!(read_mod(&combined, b), read_mod(&solo_b, b), "{pair_label}: {b} differed from solo export");
+        let exp_a = read_mod(&solo_a, a);
+        let exp_b = read_mod(&solo_b, b);
+        assert!(exp_a.contains("\"noIndex\":[\"dupNoIdx\"]"), "{a} missing noIndex:\n{exp_a}");
+        assert!(!exp_b.contains("\"noIndex\":[\"dupNoIdx\"]"), "{b} unexpectedly had noIndex:\n{exp_b}");
+        for (ord_label, ord) in [("ab", [a, b]), ("ba", [b, a])] {
+            let combined = export(&format!("combined-{pair_label}-{ord_label}"), &ord);
+            assert_eq!(read_mod(&combined, a), exp_a, "{pair_label}/{ord_label}: {a} differed from solo export");
+            assert_eq!(read_mod(&combined, b), exp_b, "{pair_label}/{ord_label}: {b} differed from solo export");
+        }
     }
 }
 
