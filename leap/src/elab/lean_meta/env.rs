@@ -1146,6 +1146,9 @@ type LiveEpochs = std::rc::Rc<std::cell::RefCell<FxHashMap<usize, usize>>>;
 struct Constants {
     bindings: Bindings,
     epoch_scope: usize,
+    /// Optional ceiling on native `env.len()` for frozen LSP command snapshots:
+    /// native declarations added at index `>= max_env_len` by later commands are hidden.
+    max_env_len: Option<usize>,
     /// Unchecked `ConstantInfo`s inserted directly into this `SMap` (`SMap.insert` / `Kernel.Environment.add`,
     /// e.g. `lakeAdd` loading a cached `lakefile.olean`), kept lazily without materializing `map₁`.
     extra: Option<ExtraConsts>,
@@ -1194,15 +1197,23 @@ impl Drop for Constants {
 }
 
 fn constants_object(exts: &Exts, epoch_scope: usize, bindings: &Bindings, header: Ref<'_>) -> Obj {
-    constants_object_with_extra(exts, epoch_scope, bindings, imported_consts_handle(exts, header.field(7)), None)
+    constants_object_with_extra(exts, epoch_scope, bindings, imported_consts_handle(exts, header.field(7)), None, None)
 }
 
-fn constants_object_with_extra(exts: &Exts, epoch_scope: usize, bindings: &Bindings, imported: State, extra: Option<ExtraConsts>) -> Obj {
+fn constants_object_with_extra(
+    exts: &Exts,
+    epoch_scope: usize,
+    bindings: &Bindings,
+    imported: State,
+    extra: Option<ExtraConsts>,
+    max_env_len: Option<usize>,
+) -> Obj {
     let scope = epoch_scope >> 32;
     let live = exts.reader_live_epochs.as_ref().unwrap_or(&exts.live_epochs);
     let constants = Constants {
         bindings: bindings.clone(),
         epoch_scope,
+        max_env_len,
         extra,
         materialized: std::cell::Cell::new((0, 0)),
         imported,
@@ -1216,12 +1227,18 @@ fn constants_object_with_extra(exts: &Exts, epoch_scope: usize, bindings: &Bindi
     Obj::<lean_rt::containers::External<Constants>>::new(constants).erase()
 }
 
+fn constants_object_capped(exts: &Exts, consts: Ref<'_>, cap: usize) -> Obj {
+    let prev = constants_ref(consts);
+    let cap = prev.max_env_len.map_or(cap, |existing| existing.min(cap));
+    constants_object_with_extra(exts, prev.epoch_scope, &prev.bindings, prev.imported.clone(), prev.extra.clone(), Some(cap))
+}
+
 fn constants_insert<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, key: Ref<'_>, value: Ref<'_>) -> Obj {
     let n = super::syntax::native_name_ref(&mut rt.host, key);
     let prev = constants_ref(consts);
     let mut extra = prev.extra.clone().unwrap_or_default();
     extra.insert(n.0, std::rc::Rc::new(ExtraConst(Some(value.to_owned()), prev.retired.clone())));
-    constants_object_with_extra(&rt.host.exts, prev.epoch_scope, &prev.bindings, prev.imported.clone(), Some(extra))
+    constants_object_with_extra(&rt.host.exts, prev.epoch_scope, &prev.bindings, prev.imported.clone(), Some(extra), prev.max_env_len)
 }
 
 #[inline(always)]
@@ -2189,10 +2206,56 @@ pub fn lsp_snapshot_environment<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<S
     sync_version(rt, v)?;
     rt.host.exts.version_records[v - 1] = Marks::through(usize::MAX);
     rt.host.exts.frozen_lsp_versions.insert(v);
+    let cap = rt.elab().m.env().len();
+    let base_consts = Env::of(base.ref_handle())?.constants();
+    let frozen_consts = constants_object_capped(&rt.host.exts, base_consts, cap);
     let frozen = with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), base.ref_handle(), |kernel| {
-        replace_field(kernel, 3, extensions)
+        let k = replace_field(kernel, 0, frozen_consts);
+        replace_field(k.borrow(), 3, extensions)
     });
     Ok(State::from(frozen))
+}
+
+/// Cap an uncapped `Environment` (such as one stored inside a command's `CommandContextInfo`)
+/// to match `snap_env`'s constant cap and frozen LSP extension snapshot, preserving any
+/// environment that is already capped and frozen.
+///
+/// Nested `CommandContextInfo` nodes inside a command receive the end-of-command snapshot's
+/// environment and extension state rather than their mid-command state. Constants built by
+/// `reader.rs` or `forwarded_effects` do not carry `max_env_len`.
+pub(super) fn cap_env_to_lsp_snapshot<C: Core>(
+    rt: &mut Rt<H<C>>,
+    env_obj: Ref<'_>,
+    snap_env: Ref<'_>,
+) -> R<Obj> {
+    let snap = Env::of(snap_env)?;
+    let Some(cap) = constants_ref(snap.constants()).max_env_len else {
+        return Ok(env_obj.to_owned());
+    };
+    let snap_exts = snap.exts();
+    let cur = Env::of(env_obj)?;
+    let consts = cur.constants();
+    let already_capped = constants_ref(consts).max_env_len.is_some();
+    let already_frozen = exts_version(cur.exts())
+        .map(|v| rt.host.exts.frozen_lsp_versions.contains(&v))
+        .unwrap_or(false);
+    if already_capped && already_frozen {
+        return Ok(env_obj.to_owned());
+    }
+    let next_consts = if already_capped {
+        consts.to_owned()
+    } else {
+        constants_object_capped(&rt.host.exts, consts, cap)
+    };
+    let next_exts = if already_frozen {
+        cur.exts().to_owned()
+    } else {
+        snap_exts.to_owned()
+    };
+    Ok(with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), env_obj, |kernel| {
+        let k = replace_field(kernel, 0, next_consts);
+        replace_field(k.borrow(), 3, next_exts)
+    }))
 }
 
 /// Build the uncached environment for `module` from either the active realization environment or a fresh
@@ -2619,7 +2682,7 @@ fn diagnostic_auxiliary_environment<C: Core>(
         rt.host.exts.retired_bindings.keep(&binding.identity, RetiredConstant { forms: [Some(private), public], staged: None });
         bindings.insert(c.name.0, binding);
     }
-    let consts = constants_object_with_extra(&rt.host.exts, constants.epoch_scope, &bindings, constants.imported.clone(), constants.extra.clone());
+    let consts = constants_object_with_extra(&rt.host.exts, constants.epoch_scope, &bindings, constants.imported.clone(), constants.extra.clone(), constants.max_env_len);
     let mut env = State::from(with_env_constants(&mut rt.host.exts, rt.tasks.owner_id(), base.ref_handle(), consts));
     for aux in auxiliary {
         if let Some(info) = &aux.matcher {
@@ -3724,14 +3787,63 @@ pub(super) fn bound<C: Core>(rt: &Rt<H<C>>, n: Name) -> bool {
     rt.host.exts.added_at.contains_key(&n.0)
 }
 
+/// Whether `consts` does not see constant `n`: either Lean code added it after `consts`'s epoch,
+/// or `consts` is a frozen LSP snapshot capped before `n` was added natively.
+///
+/// Exempts constants explicitly bound in `consts` (e.g. added by a request handler on a derived
+/// environment), realized constants whose owner is under the cap (matching stock Lean's shared
+/// realization context), and proof auxiliaries whose parent declaration is under the cap.
+pub(super) fn hidden_at_env<C: Core>(rt: &Rt<H<C>>, consts: Ref<'_>, n: Name) -> bool {
+    if rt.host.exts.hidden_at(consts, n) {
+        return true;
+    }
+    let constants = constants_ref(consts);
+    if let Some(cap) = constants.max_env_len
+        && rt.host.has_elab()
+    {
+        let e = rt.host.elab_ref();
+        let m = &e.m;
+        if let Some(i) = m.env().index_of(n)
+            && i >= cap
+        {
+            if constants.bindings.contains_key(&n.0) {
+                return false;
+            }
+            let is_realized = e.command.realized_consts.contains(&n)
+                || e.branch_realized.contains(&n)
+                || e.command.async_realized.contains(&n)
+                || e.realizing_env_len.last().is_some_and(|&start| i >= start);
+            if is_realized {
+                let owner_capped = if let Some(owner) = e.realization_owner(n, Some(i)) {
+                    m.env().index_of(owner.name).is_some_and(|oi| oi >= cap)
+                } else if let Some(&owner) = e.realizing.last() {
+                    m.env().index_of(owner).is_some_and(|oi| oi >= cap)
+                } else {
+                    false
+                };
+                if !owner_capped {
+                    return false;
+                }
+            }
+            if let Some((parent, _)) = m.proof_parent(n)
+                && !m.env().index_of(parent).is_some_and(|pi| pi >= cap)
+            {
+                return false;
+            }
+            return true;
+        }
+    }
+    false
+}
+
 /// Whether environment `env` does not see constant `n`: Lean code added it after `env` was made.
 pub(super) fn hidden<C: Core>(rt: &Rt<H<C>>, env: Env<'_>, n: Name) -> bool {
-    if rt.host.exts.hidden_at(env.constants(), n) { return true; }
+    if hidden_at_env(rt, env.constants(), n) { return true; }
     if !rt.host.has_elab() { return false; }
     let e = rt.host.elab_ref();
     let m = &e.m;
     (m.env().has_pending_theorems() && m.branch_installation(n).is_none()
-        && m.proof_parent(n).is_some_and(|(p, _)| rt.host.exts.hidden_at(env.constants(), p)))
+        && m.proof_parent(n).is_some_and(|(p, _)| hidden_at_env(rt, env.constants(), p)))
         || (env.scope() == 0 && e.hidden_by_realization(n))
 }
 
@@ -3744,7 +3856,8 @@ fn imported_projection(env: Env<'_>) -> State {
 fn with_epoch<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, epoch: usize) -> Obj {
     let imported = imported_projection(env);
     let extra = if env.engine() { constants_ref(env.constants()).extra.clone() } else { None };
-    let consts = constants_object_with_extra(&rt.host.exts, realize::with_epoch_data(env, epoch), &rt.host.exts.added_at, imported, extra);
+    let max_env_len = if env.engine() { constants_ref(env.constants()).max_env_len } else { None };
+    let consts = constants_object_with_extra(&rt.host.exts, realize::with_epoch_data(env, epoch), &rt.host.exts.added_at, imported, extra, max_env_len);
     with_env_constants(&mut rt.host.exts, rt.tasks.owner_id(), env.get(), consts)
 }
 
@@ -4252,7 +4365,7 @@ pub fn forwarded_effects<C: Core>(rt: &mut Rt<H<C>>, before: ForwardedStart, nam
     let epoch = rt.host.exts.enter_constants_epoch(module, parent, &names);
     update_state_environment(rt, state, |rt, env| {
         let checked = Env::lean(env);
-        let consts = constants_object_with_extra(&rt.host.exts, realize::with_epoch_data(checked, epoch), &rt.host.exts.added_at, imported_projection(checked), None);
+        let consts = constants_object_with_extra(&rt.host.exts, realize::with_epoch_data(checked, epoch), &rt.host.exts.added_at, imported_projection(checked), None, None);
         with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), env, |kernel| {
             let mut kernel = replace_field(kernel, 0, consts);
             kernel.set(3, states.into_obj());
@@ -4859,7 +4972,7 @@ fn environment_entry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>) ->
                 Some(c) if rt.host.elab_ref().m.finds_imported(n) => {
                     slot = Some(rt.host.exts.find_memo.insert(name, bindings, public, generation, c.clone()));
                 }
-                None => {
+                None if constants_ref(consts).max_env_len.is_none() => {
                     rt.host.exts.find_memo.insert(name, bindings, public, generation, State::from(Obj::scalar(0)));
                 }
                 _ => {}
@@ -4990,7 +5103,7 @@ fn find_form_miss<C: Core>(
                 Some(c) if rt.host.elab_ref().m.finds_imported(n) => {
                     slot = Some(rt.host.exts.find_memo.insert(name, bindings, public, generation, c.clone()));
                 }
-                None => {
+                None if constants_ref(consts).max_env_len.is_none() => {
                     rt.host.exts.find_memo.insert(name, bindings, public, generation, State::from(Obj::scalar(0)));
                 }
                 _ => {}
@@ -5032,8 +5145,10 @@ fn module_constant_map_in<'a, C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'a>) -> R<
     let (made_at, addr) = constants.materialized.get();
     if made_at == revision && let Some(existing) = constants.cache.get(addr) { return Ok(existing); }
     let epoch = constants.epoch_scope;
-    // Captured readers can carry distinct bindings or `extra` overlays at the same epoch.
-    let cacheable = constants.extra.is_none() && constants.bindings.ptr_eq(&rt.host.exts.added_at);
+    // Captured readers and frozen LSP snapshots can carry distinct bindings, `extra` overlays, or caps at the same epoch.
+    let cacheable = constants.extra.is_none()
+        && constants.max_env_len.is_none()
+        && constants.bindings.ptr_eq(&rt.host.exts.added_at);
     let module = rt.elab().module;
     if cacheable && let Some((m, e, r, o)) = &rt.host.exts.module_constant_map
         && *m == module.0 && *e == epoch && *r == revision
@@ -6158,7 +6273,7 @@ fn constants_find<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, key: Ref<'_>) -> 
 
 fn constant_at<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, n: Name) -> R<Option<State>> {
     if let Some(ci) = retired_constant(rt, consts, n, false) { return Ok(ci); }
-    if rt.host.exts.hidden_at(consts, n) {
+    if hidden_at_env(rt, consts, n) {
         return Ok(None);
     }
     super::proof_worker::Owners::demand(rt, n, false)?;
@@ -8408,7 +8523,8 @@ pub(super) fn environments_equivalent<C: Core>(
         || !same_engine_consts(e2)
         || (e1.engine()
             && e2.engine()
-            && !extra_eq(&constants_ref(e1.constants()).extra, &constants_ref(e2.constants()).extra))
+            && (constants_ref(e1.constants()).max_env_len != constants_ref(e2.constants()).max_env_len
+                || !extra_eq(&constants_ref(e1.constants()).extra, &constants_ref(e2.constants()).extra)))
     {
         return Ok(false);
     }
@@ -9240,17 +9356,47 @@ fn import_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>) -> R<State> {
 }
 
 /// The module's environment as Lean's `Environment.checked` holds it, which a kernel exception carries
-/// (`Kernel.Exception.toMessageData` reads it through `ofKernelEnv`): the kernel's constants, the extensions Lean code
-/// changes with a `sync` or `async` mode (`modifyCheckedAsync`) as the module has them, the others as imported
-/// (`mainOnly` and `local` changes reach only `base`).
-pub(super) fn checked_environment<C: Core>(rt: &mut Rt<H<C>>) -> R<State> {
+/// (`Kernel.Exception.toMessageData` reads it through `ofKernelEnv`): the kernel's constants (plus any `provisional`
+/// constants the kernel had installed at a refusal, kept on this view's `Constants.extra` overlay so they remain
+/// visible after the refusal rolls back), the extensions Lean code changes with a `sync` or `async` mode
+/// (`modifyCheckedAsync`) as the module has them, the others as imported (`mainOnly` and `local` changes reach only
+/// `base`).
+pub(super) fn checked_environment<C: Core>(rt: &mut Rt<H<C>>, provisional: &[Const]) -> R<State> {
     let module = rt.elab().module;
     let env = environment(rt, module)?;
     let viewed = exts_version(Env::of(env.ref_handle()).map(|e| e.exts())?)?;
     let view = rt.host.exts.push_version(ExtensionStates::default(), 0);
     let index = exts_version(view.borrow())?;
     rt.host.exts.checked_views.insert(index, viewed);
-    Ok(State::from(with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), env.ref_handle(), |kernel| replace_field(kernel, 3, view))))
+    let encoded: Vec<(Name, Obj)> = provisional
+        .iter()
+        .filter_map(|c| encode_constant_info(&mut rt.host, c).map(|info| (c.name, info)))
+        .collect();
+    let consts = if encoded.is_empty() {
+        None
+    } else {
+        let prev = constants_ref(Env::of(env.ref_handle())?.constants());
+        let mut extra = prev.extra.clone().unwrap_or_default();
+        for (n, info) in encoded {
+            extra.insert(n.0, std::rc::Rc::new(ExtraConst(Some(info), prev.retired.clone())));
+        }
+        Some(constants_object_with_extra(
+            &rt.host.exts,
+            prev.epoch_scope,
+            &prev.bindings,
+            prev.imported.clone(),
+            Some(extra),
+            prev.max_env_len,
+        ))
+    };
+    let owner = rt.tasks.owner_id();
+    Ok(State::from(with_env_kernel(&mut rt.host.exts, owner, env.ref_handle(), |kernel| {
+        let mut next = replace_field(kernel, 3, view);
+        if let Some(consts) = consts {
+            next.set(0, consts);
+        }
+        next
+    })))
 }
 
 /// Work that Lean's import does before any command runs, here when a command first reads an extension's state:
@@ -14662,7 +14808,7 @@ fn reverse_field_lookup_names<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, field: &
             if let Some(ci) = retired_constant(rt, consts, n, false) {
                 return ci.is_some();
             }
-            if rt.host.exts.hidden_at(consts, n) {
+            if hidden_at_env(rt, consts, n) {
                 return false;
             }
             let viewing = rt.elab().m.suspend_branch_view();
@@ -18038,6 +18184,7 @@ mod import_tests {
         let payload = Constants {
             bindings: Default::default(),
             epoch_scope: 7,
+            max_env_len: None,
             extra: None,
             materialized: std::cell::Cell::new((0, map_addr)),
             imported: imported_consts_handle(&exts, Persistent::empty_array().get()),
