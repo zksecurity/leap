@@ -987,6 +987,7 @@ fn leap_exe_runs_a_program_whose_initializer_runs_a_task() {
 /// `leap env lean [--run] FILE` runs and checks a file whose module the workspace or the toolchain has too: a library's
 /// root and an executable's once they are built, and files named as a toolchain module or as no identifier. The file has
 /// the module name stock Lean gives it, `_stdin` where a loaded module has that name. An import nothing built is an error.
+/// A library's module whose name needs quotes is built, imported within a build and from an earlier one, and run.
 #[test]
 fn lean_runs_files_named_like_built_modules() {
     use std::fs;
@@ -995,13 +996,16 @@ fn lean_runs_files_named_like_built_modules() {
     let (leap, leap_home, elan) = leap_install(root);
     let workspace = root.join("workspace");
     fs::create_dir_all(workspace.join("scripts")).unwrap();
+    fs::create_dir_all(workspace.join("Hello")).unwrap();
     let show = "import Lean\nprivate def f := 1\nrun_cmd Lean.logInfo m!\"{``f}\"\ndef main : IO Unit := IO.println s!\"{``f}\"\n";
     for (path, source) in [
         ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
         ("lakefile.toml", "name = \"p\"\ndefaultTargets = [\"Hello\", \"app\"]\n[[lean_lib]]\nname = \"Hello\"\n[[lean_exe]]\nname = \"app\"\nroot = \"Main\"\n"),
-        ("Hello.lean", "def hello := \"hello\"\ndef main : IO Unit := IO.println hello\n"),
+        ("Hello/x-y.lean", "syntax \"xy\" : term\nmacro_rules | `(xy) => `(\"hello\")\ndef main : IO Unit := IO.println \"x-y\"\n"),
+        ("Hello/Use.lean", "import Hello.«x-y»\ndef use := xy\n"),
+        ("Hello.lean", "import Hello.Use\ndef hello := use\ndef main : IO Unit := IO.println hello\n"),
         ("Main.lean", "import Lean\ndef main (args : List String) : IO Unit := IO.println s!\"main {args}\"\n"),
-        ("scripts/Over.lean", "import Hello\ndef over : IO UInt32 := do IO.println s!\"over {hello}\"; return 3\n#eval over\n"),
+        ("scripts/Over.lean", "import Hello.«x-y»\nimport Hello.Use\ndef hello := xy ++ use\ndef over : IO UInt32 := do IO.println s!\"over {hello}\"; return 3\n#eval over\n"),
         ("scripts/Init.lean", show),
         ("scripts/a-b.lean", show),
         ("Lean.lean", show),
@@ -1023,11 +1027,12 @@ fn lean_runs_files_named_like_built_modules() {
     assert_eq!(code, Some(0), "{out}\n{err}");
     for (args, expected) in [
         (&["env", "lean", "--run", "Hello.lean"][..], "hello\n"),
+        (&["env", "lean", "--run", "Hello/x-y.lean"], "x-y\n"),
         (&["env", "lean", "--run", "Main.lean", "x", "y"], "main [x, y]\n"),
         (&["env", "lean", "--run", "scripts/Init.lean"], "_private.scripts.Init.0.f\n"),
         (&["env", "lean", "--run", "scripts/a-b.lean"], "_private.scripts.«a-b».0.f\n"),
         (&["env", "lean", "--run", "Lean.lean"], "_private._stdin.0.f\n"),
-        (&["env", "lean", "scripts/Over.lean"], "over hello\n3\n"),
+        (&["env", "lean", "scripts/Over.lean"], "over hellohello\n3\n"),
         (&["env", "lean", "scripts/Init.lean"], "_private.scripts.Init.0.f\n"),
         (&["env", "lean", "Lean.lean"], "_private._stdin.0.f\n"),
     ] {

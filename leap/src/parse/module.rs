@@ -175,7 +175,7 @@ pub fn header_is_module(header: &Stx) -> bool {
 }
 
 /// The modules a parsed header imports, `Init` first unless it says `prelude` (Lean's
-/// `HeaderSyntax.imports`).
+/// `HeaderSyntax.imports`), named as the build's plan names them (`A.«x-y»`).
 pub fn header_imports(names: &Names, header: &Stx) -> Vec<Import> {
     let a = header.args();
     let prelude = a.get(1).is_some_and(|p| !p.args().is_empty());
@@ -185,7 +185,7 @@ pub fn header_imports(names: &Names, header: &Stx) -> Vec<Import> {
     for i in a.get(2).map(Stx::args).unwrap_or_default() {
         if let Some(m) = i.args().iter().find_map(|a| if let Stx::Ident(_, _, m, _) = a { Some(*m) } else { None }) {
             let present = |index| i.args().get(index).is_some_and(|p: &Stx| !p.args().is_empty());
-            out.push(Import { module: names.display(m), exported: !is_module || present(0), all: present(3) });
+            out.push(Import { module: format_plan_module_name(names, m), exported: !is_module || present(0), all: present(3) });
         }
     }
     out
