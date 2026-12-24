@@ -9634,7 +9634,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// The exception Lean's synchronous `addDecl` raises for a kernel refusal.
-    pub(super) fn kernel_refusal_exception(&mut self, report: &crate::kernel::report::Report) -> R<crate::meta::Ex> {
+    pub(super) fn kernel_refusal_exception(&mut self, report: &crate::core::KernelReport) -> R<crate::meta::Ex> {
         use crate::meta::Ex;
 
         let mut meta = Meta::enter(self).ok_or_else(|| Ex::error("kernel exception rendering requires the Lean meta layer"))?;
