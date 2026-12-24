@@ -1280,8 +1280,29 @@ impl Meta {
 
     fn matcher_alt(&mut self, args: &[Expr], prefix: usize, nalts: usize, j: usize, rargs: &[Expr]) -> Matcher {
         let alt = self.st.apps(args[prefix + j], rargs);
-        let res = self.st.apps(alt, &args[prefix + nalts..]);
-        Matcher::Reduced(self.st.head_beta(res))
+        let extra = &args[prefix + nalts..];
+        if extra.is_empty() {
+            return Matcher::Reduced(self.st.head_beta(alt));
+        }
+        let res = self.st.apps(alt, extra);
+        // Lean 4.38 (`WHNF.lean:reduceMatcher?`): substitute only leading lambdas so extra arguments
+        // stay applied to an `MData`-marked body (e.g. `[sunfoldMatch]`) instead of stripping it.
+        let (f, all) = self.st.app_args(res);
+        let mut cur = f;
+        let mut num_lams = 0usize;
+        loop {
+            match self.st.get(cur) {
+                E::Lam(_, _, _, b) => {
+                    num_lams += 1;
+                    cur = b;
+                }
+                E::MData(_, b) => cur = b,
+                _ => break,
+            }
+        }
+        let consumed = num_lams.min(all.len());
+        let body = self.st.beta(f, &all[..consumed]);
+        Matcher::Reduced(self.st.apps(body, &all[consumed..]))
     }
     /// The selected alternative, its arguments and whether they mention the telescope locals.
     /// On a stuck reduction keep its auxiliary application's WHNF for `getStuckMVar?`.
@@ -2762,6 +2783,33 @@ mod tests {
         let extra = m.st.app(marked, x);
         let want = m.st.app(x, x);
         assert_eq!(m.smart_unfolding_reduce(extra).unwrap(), Some(want));
+    }
+
+    #[test]
+    fn matcher_reduction_with_extra_args_preserves_body_mdata() {
+        let (mut m, x) = nat_variable();
+        let nat = m.st.cnst(m.k.nat, &[]);
+        let y_name = m.n("y");
+        let y = m.push_local(y_name, nat, None, BI::Default, false);
+        let bv0 = m.st.bvar(0);
+        let marked_body = mark(&mut m, "sunfoldMatch", bv0);
+        let alt = m.st.lam(Name::ANON, BI::Default, nat, marked_body);
+        let matcher = m.n("test.match_extra");
+        m.info.matchers.insert(matcher, crate::info::MatcherInfo {
+            num_params: 0, num_discrs: 1, alt_num_params: vec![1], alt_infos: vec![],
+            uelim_pos: None, discr_hnames: vec![None], overlaps: vec![],
+        });
+        let f = m.st.cnst(matcher, &[]);
+        let prefix = m.st.apps(f, &[x, x]);
+        m.sync_reducibility();
+        m.caches.matcher.insert((prefix, m.transparency, m.cfg.whnf_bits()), Ok((0, &[x])));
+        let full = m.st.apps(prefix, &[alt, y]);
+        let want_head = mark(&mut m, "sunfoldMatch", x);
+        let want = m.st.app(want_head, y);
+        match m.reduce_matcher(full).unwrap() {
+            Matcher::Reduced(got) => assert_eq!(got, want),
+            _ => panic!("expected Matcher::Reduced"),
+        }
     }
 
     #[test]

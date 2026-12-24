@@ -27,6 +27,7 @@ thread_local! {
         Obj::<lean::Name>::str(Obj::<lean::Name>::of_str("debug"), Obj::string_of("synthInstance")),
         Obj::string_of("checkCacheHits"),
     );
+    static META_RESTRICT: Obj<lean::Name> = Obj::<lean::Name>::str(Obj::<lean::Name>::of_str("meta"), Obj::string_of("restrict"));
 }
 
 /// The options Lean code's snapshot installs while native work runs, with where its source scope starts.
@@ -326,9 +327,28 @@ lean_rt::prim! {
     }
 }
 
+lean_rt::prim! {
+    /// `Lean.isMetaRestricted : BaseIO Bool` — per-module so a multi-module build/server does not leak.
+    fn is_meta_restricted[C: Core](rt: MetaHost<C>) for lean_rt::overrides::IsMetaRestricted => (_w) -> u8 {
+        Ok(u8::from(rt.host.meta_restricted))
+    }
+}
+
+lean_rt::prim! {
+    /// `Lean.restrictMetaIfRequested (opts : Options) : BaseIO Unit`.
+    fn restrict_meta_if_requested[C: Core](rt: MetaHost<C>) for lean_rt::overrides::RestrictMetaIfRequested => (opts, _w) -> Obj {
+        if META_RESTRICT.with(|key| bool_in(opts, key.borrow(), false)) {
+            rt.host.meta_restricted = true;
+        }
+        Ok(Obj::scalar(0))
+    }
+}
+
 pub(super) fn register<C: Core>(rt: &mut Rt<MetaHost<C>>) {
     rt.over_sig(declaration::<C>());
     rt.over_sig(get_bool::<C>());
+    rt.over_sig(is_meta_restricted::<C>());
+    rt.over_sig(restrict_meta_if_requested::<C>());
     // This core specialization fixes `KVMap.Value Bool` to Lean's built-in dictionary.
     rt.over_typed("Lean.Option.get._at_.Lean.Meta.Simp.userPreSimprocs.spec_0", bool_option::<C>());
     rt.over_typed("Lean.Option.get._at_.Lean.Core.getMaxHeartbeats.spec_0", nat_option::<C>());
@@ -482,6 +502,11 @@ pub(super) fn in_server<C: Core>(rt: &Rt<MetaHost<C>>) -> bool {
     let Some((_, setup)) = &rt.host.file_setup else { return false };
     let key = lean_rt::name::mk_str(Obj::<lean::Name>::of_str("Elab"), "inServer");
     bool_in(setup.borrow().options(), key.borrow(), false)
+}
+
+pub(super) fn meta_restricted<C: Core>(rt: &Rt<MetaHost<C>>) -> bool {
+    let Some((_, setup)) = &rt.host.file_setup else { return false };
+    META_RESTRICT.with(|key| bool_in(setup.borrow().options(), key.borrow(), false))
 }
 
 pub(super) fn header<C: Core>(rt: &mut Rt<MetaHost<C>>) -> R<Obj<lean::Options>> {

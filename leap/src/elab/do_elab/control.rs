@@ -345,6 +345,21 @@ impl<C: Core> Elab<C> {
         if is_pattern {
             return err("A `do←` binder must be a variable. Bind a variable and `match` on it in the body.");
         }
+        // `expandFunBinders` leaves identifiers, holes and bracketed binders, which list their
+        // identifiers in argument 1 (`Lean/Elab/BuiltinDo/Forward.lean`).
+        let mut shadowed = Vec::new();
+        for b in &binders {
+            if b.ident_name().is_some() {
+                shadowed.push(b.clone());
+            } else if b.nargs() > 1 {
+                for id in b.arg(1).args() {
+                    if id.ident_name().is_some() {
+                        shadowed.push(id.clone());
+                    }
+                }
+            }
+        }
+        self.check_mut_shadowing(ctx, &shadowed)?;
         let lifted = self.with_fun_binders(&binders, Some(slot_ty), |me, xs, _| {
             let body = me.forwarder_lift(ctx, &forwarder, |me, ctx, pc| me.elab_do_seq(ctx, &arg.body, pc, true))?;
             me.m.mk_lambda(xs, body)

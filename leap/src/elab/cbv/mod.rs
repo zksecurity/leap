@@ -333,8 +333,37 @@ impl<C: Core> Elab<C> {
         Ok(SymRes::RFL)
     }
 
-    /// Lean's `isPartialApp`: `e`'s type is a function type (after `whnfD`).
+    /// Lean's `isPartialAppQuick` + `isPartialApp`: decides partial application from the head constant's
+    /// declared type when possible, falling back to `whnfD (Sym.inferType e)`.
     fn cbv_is_partial_app(&mut self, s: &mut SymState, e: Expr) -> R<bool> {
+        let (head, args) = self.m.st_ref().app_args(e);
+        if let E::Const(c, _) = self.m.st_ref().get(head)
+            && let Some(info) = self.m.find(c)
+        {
+            let mut ty = info.ty;
+            let mut ok = true;
+            for _ in 0..args.len() {
+                if let E::Pi(_, _, _, b) = self.m.st_ref().get(ty) {
+                    ty = b;
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok {
+                if matches!(self.m.st_ref().get(ty), E::Pi(..)) {
+                    return Ok(true);
+                }
+                let ty_head = self.m.st_ref().app_fn(ty);
+                match self.m.st_ref().get(ty_head) {
+                    E::Sort(..) => return Ok(false),
+                    E::Const(n, _) if matches!(self.m.const_kind(n), Some(crate::env::Kind::Induct { .. })) => {
+                        return Ok(false);
+                    }
+                    _ => {}
+                }
+            }
+        }
         let t = self.sym_infer(s, e)?;
         if matches!(self.m.st_ref().get(t), E::Pi(..)) {
             return Ok(true);
@@ -456,6 +485,7 @@ impl<C: Core> Elab<C> {
         let r = self.with_cbv_guard(cbv, t, |me| me.m.reduce_rec_matcher(e))?;
         match r {
             Some(e2) => {
+                let e2 = self.sym_share(cx.sym, e2)?;
                 if self.m.trace_enabled(crate::meta::trace::Class::CbvRewrite) {
                     self.m.trace_data(
                         crate::meta::trace::Class::CbvRewrite,

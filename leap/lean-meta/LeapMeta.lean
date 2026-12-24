@@ -15,6 +15,7 @@ import Lean.Meta.PPBinder
 import Lean.Elab.DeprecatedSyntax
 import Lean.Util.ProfilerServer
 public import Lean.Compiler.LCNF.Internalize
+import Lean.Compiler.LCNF.ToImpureType
 public import Lean.Compiler.Options
 public import Lean.Elab.PreDefinition.Structural.Eqns
 public import Lean.Meta.Tactic.Cbv.CbvSimproc
@@ -1713,12 +1714,14 @@ def checkDeclAutomationAttr (s : FrameSpec) (declName attrName : Name) (attrStx 
       Linter.checkDeprecatedAutomationAttr attrStx declName attrName removal?
 
 /-- `elabAttr`'s deprecation check of the frame's identifier, the `k`-th target `declName` of the `attribute` command
-adding the attributes `attrNames`: the warning unless no attribute is added or the target is deprecated (by them or
-before) and an automation attribute among them reports it instead. -/
-def checkAttributeTargetDeprecated (s : FrameSpec) (declName : Name) (attrNames : Array Name) : IO (Out Unit) :=
+adding the attributes `attrNames` (`anyDeprecated` is whether any of them marks the declaration deprecated, directly
+or via `AttributeImpl.forwardedAttrs`): the warning unless no attribute is added or the target is deprecated (by them
+or before) and an automation attribute among them reports it instead. -/
+def checkAttributeTargetDeprecated (s : FrameSpec) (declName : Name) (attrNames : Array Name) (anyDeprecated : Bool) :
+    IO (Out Unit) :=
   runFrame s do
     let automationAttrs ← attrNames.filterM (isAutomationAttr ·)
-    let isDeprecated := Linter.isDeprecated (← getEnv) declName || attrNames.any (· == `deprecated)
+    let isDeprecated := Linter.isDeprecated (← getEnv) declName || anyDeprecated
     unless attrNames.isEmpty || (isDeprecated && !automationAttrs.isEmpty) do
       Linter.checkDeprecatedAt s.ref declName
 
@@ -2746,6 +2749,38 @@ def attributeUseError (env : Environment) (name : Name) : Option String := Id.ru
           return some s!"Cannot use attribute `[{name}]`: module `{mod.module}` is loaded for IR \
             only (reached as a private `meta` dependency). Add an import of `{mod.module}`."
   return none
+
+/-- Forwarded `attrInstance` syntax nodes declared by `AttributeImpl.forwardedAttrs`. -/
+def attributeForwardedAttrs (env : Environment) (name : Name) (stx : Syntax) : Array Syntax :=
+  match getAttributeImpl env name with
+  | .ok impl => impl.forwardedAttrs stx
+  | .error _ => #[]
+
+/-- Pre-computed metadata for Lean 4.38 `setComputedFields`: field inline/specialize attributes and
+constructors without runtime-relevant fields (`Compiler.LCNF.ctorHasRelevantField`). -/
+def computedFieldsInfo (blocks : Array (Name × Array Name)) :
+    CoreM (Array (Name × Compiler.InlineAttributeKind) × Array Name × Array Name) := do
+  let env ← getEnv
+  let mut inlines := #[]
+  let mut specializes := #[]
+  let mut scalarCtors := #[]
+  for (indName, fields) in blocks do
+    for f in fields do
+      if let some k := Compiler.getInlineAttribute? env f then
+        inlines := inlines.push (f, k)
+      if Compiler.hasSpecializeAttribute env f then
+        specializes := specializes.push f
+    if let some (.inductInfo ind) := env.find? indName then
+      for ctor in ind.ctors do
+        if let some (.ctorInfo ctorInfo) := env.find? ctor then
+          if !(← Compiler.LCNF.ctorHasRelevantField ctorInfo) then
+            scalarCtors := scalarCtors.push ctor
+  return (inlines, specializes, scalarCtors)
+
+/-- Tag computed-field overrides with `@[nospecialize]` (`Compiler.nospecializeAttr.setTag`). -/
+def tagNospecialize (names : Array Name) : CoreM Unit := do
+  for declName in names do
+    Compiler.nospecializeAttr.setTag declName
 
 /-- The phase at which the registered handler runs, with the ordinary type-checking phase for unknown attributes. -/
 def attributeApplicationTime (env : Environment) (n : Name) : IO AttributeApplicationTime :=

@@ -11,7 +11,7 @@ use crate::level::Level;
 use crate::meta::msg_data::MsgData;
 use crate::meta::{R, err};
 use crate::name::Name;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// `ComputedFields.Context`: the type, its universe levels as parameters, its parameters and indices and a value `val`
 /// of it as locals, and its computed fields with a local for each field's value.
@@ -29,19 +29,26 @@ struct Ctx {
     val: Expr,
     comp_fields: Vec<Name>,
     comp_field_vars: Vec<Expr>,
+    scalar_ctors: FxHashSet<Name>,
 }
 
 impl<C: Core> Elab<C> {
     /// Lean's `setComputedFields`: for each inductive type of `blocks` (a mutual block's types), with the names of its
     /// computed fields, the definitions implementing them, then their compilation (`compileDecls` of the `casesOn`
     /// overrides, then of the constructors' and the fields' overrides). The types and the fields' definitions are in
-    /// the environment, the fields tagged `@[computed_field]`.
-    pub fn lean_computed_fields(&mut self, blocks: &[(Name, Vec<Name>)], inlines: &FxHashMap<Name, u8>) -> R<()> {
+    /// the environment, the fields tagged `@[computed_field]`. Returns all generated overrides so the caller tags
+    /// them `@[nospecialize]` before compilation.
+    pub fn lean_computed_fields(
+        &mut self,
+        blocks: &[(Name, Vec<Name>)],
+        inlines: &FxHashMap<Name, u8>,
+        specializes: &FxHashSet<Name>,
+        scalar_ctors: &FxHashSet<Name>,
+    ) -> R<Vec<Name>> {
         for (ind, fields) in blocks {
-            self.mk_computed_field_overrides(*ind, fields, inlines)?;
+            self.mk_computed_field_overrides(*ind, fields, inlines, specializes, scalar_ctors)?;
         }
         let cases: Vec<Name> = blocks.iter().map(|&(ind, _)| self.suffixed(ind, &["casesOn", "_override"])).collect();
-        self.compile_later(&cases);
         let mut to_compile = Vec::new();
         for (ind, fields) in blocks {
             for ctor in self.ctors_of(*ind)? {
@@ -53,8 +60,12 @@ impl<C: Core> Elab<C> {
                 }
             }
         }
+        let mut nospecialize = Vec::with_capacity(cases.len() + to_compile.len());
+        nospecialize.extend_from_slice(&cases);
+        nospecialize.extend_from_slice(&to_compile);
+        self.compile_later(&cases);
         self.compile_later(&to_compile);
-        Ok(())
+        Ok(nospecialize)
     }
 
     fn suffixed(&mut self, n: Name, parts: &[&str]) -> Name {
@@ -69,7 +80,14 @@ impl<C: Core> Elab<C> {
     }
 
     /// Lean's `mkComputedFieldOverrides`.
-    fn mk_computed_field_overrides(&mut self, ind: Name, comp_fields: &[Name], inlines: &FxHashMap<Name, u8>) -> R<()> {
+    fn mk_computed_field_overrides(
+        &mut self,
+        ind: Name,
+        comp_fields: &[Name],
+        inlines: &FxHashMap<Name, u8>,
+        specializes: &FxHashSet<Name>,
+        scalar_ctors: &FxHashSet<Name>,
+    ) -> R<()> {
         let Some(c) = self.m.env_get(ind).cloned() else {
             return err(format!("unknown constant '{}'", self.m.st_ref().names.display(ind)));
         };
@@ -102,8 +120,9 @@ impl<C: Core> Elab<C> {
             let cx = Ctx {
                 name: ind, lparam_names: c.lparams.clone(), lparams, ty: c.ty, nparams, ctors, flags, unsafe_: c.unsafe_,
                 params, indices, val, comp_fields: comp_fields.to_vec(), comp_field_vars,
+                scalar_ctors: scalar_ctors.clone(),
             };
-            self.validate_computed_fields(&cx)?;
+            self.validate_computed_fields(&cx, inlines, specializes)?;
             let ty = self.mk_impl_type(&cx)?;
             self.compile_later(&[ty]);
             self.override_cases_on(&cx)?;
@@ -136,8 +155,23 @@ impl<C: Core> Elab<C> {
         false
     }
 
-    /// Lean's `validateComputedFields`: a field's type depends neither on the value nor on the indices.
-    fn validate_computed_fields(&mut self, cx: &Ctx) -> R<()> {
+    /// Lean's `validateComputedFields`: computed fields must not carry `@[macro_inline]` or `@[specialize]`,
+    /// and a field's type depends neither on the value nor on the indices.
+    fn validate_computed_fields(&mut self, cx: &Ctx, inlines: &FxHashMap<Name, u8>, specializes: &FxHashSet<Name>) -> R<()> {
+        for &cfn in &cx.comp_fields {
+            let inline = self.inline_marks.iter().rev().find(|&&(n, _, attr)| n == cfn && attr)
+                .map(|&(_, k, _)| k).or_else(|| inlines.get(&cfn).copied());
+            if inline == Some(2) {
+                return self.throw_msg(crate::md![
+                    "computed field `", MsgData::ConstName(cfn), "` must not be tagged with `@[macro_inline]`"
+                ]);
+            }
+            if specializes.contains(&cfn) {
+                return self.throw_msg(crate::md![
+                    "computed field `", MsgData::ConstName(cfn), "` must not be tagged with `@[specialize]`"
+                ]);
+            }
+        }
         for &cf in &cx.comp_field_vars {
             let ty = self.m.infer(cf)?;
             if self.uses_fvar(ty, cx.val) {
@@ -150,9 +184,9 @@ impl<C: Core> Elab<C> {
         Ok(())
     }
 
-    /// Lean's `isScalarField`: a constructor without fields.
-    fn is_scalar_ctor(&self, ctor: Name) -> bool {
-        matches!(self.m.env_get(ctor).map(|c| &c.kind), Some(Kind::Ctor { nfields: 0, .. }))
+    /// Lean's `isScalarField`: a constructor with no runtime-relevant fields (`!Compiler.LCNF.ctorHasRelevantField`).
+    fn is_scalar_ctor(&self, cx: &Ctx, ctor: Name) -> bool {
+        cx.scalar_ctors.contains(&ctor)
     }
 
     /// The type of constructor `ctor` at the type's parameters, as locals for its fields, and its result type.
@@ -176,7 +210,7 @@ impl<C: Core> Elab<C> {
             let head = self.m.st().cnst(name, &cx.lparams);
             let ret = self.m.st().apps(head, &ret_args);
             let mut xs = cx.params.clone();
-            if !self.is_scalar_ctor(ctor) {
+            if !self.is_scalar_ctor(cx, ctor) {
                 xs.extend(&cx.comp_field_vars);
             }
             let nfields = (xs.len() - cx.params.len() + fields.len()) as u32;
@@ -333,7 +367,7 @@ impl<C: Core> Elab<C> {
                 let (margs, _) = self.telescope_locals(mt);
                 let body = self.m.st().apps(minor, &margs);
                 let body = self.mk_unsafe_cast_to(const_motive, body)?;
-                let mut bs = if self.is_scalar_ctor(ctor) { Vec::new() } else { cx.comp_field_vars.clone() };
+                let mut bs = if self.is_scalar_ctor(cx, ctor) { Vec::new() } else { cx.comp_field_vars.clone() };
                 bs.extend(&margs);
                 let lam = self.m.mk_lambda(&bs, body)?;
                 self.m.set_lctx(here);
@@ -367,7 +401,7 @@ impl<C: Core> Elab<C> {
                 let mut pf = cx.params.clone();
                 pf.extend(&fields);
                 let ctor_term = self.m.st().apps(k, &pf);
-                let vals = if self.is_scalar_ctor(ctor) {
+                let vals = if self.is_scalar_ctor(cx, ctor) {
                     Vec::new()
                 } else {
                     self.without_exporting(|me| cx.comp_fields.iter().map(|&f| me.computed_field_value(cx, f, ctor_term)).collect::<R<Vec<_>>>())?
@@ -388,7 +422,7 @@ impl<C: Core> Elab<C> {
             let name = self.suffixed(ctor, &["_override"]);
             self.add_unsafe_def(cx, name, ty, value)?;
             self.set_implemented_by(ctor, name);
-            if self.is_scalar_ctor(ctor) {
+            if self.is_scalar_ctor(cx, ctor) {
                 self.set_inline(name, 0);
             }
         }
@@ -420,7 +454,7 @@ impl<C: Core> Elab<C> {
                         let here = me.m.lctx();
                         let r = (|| {
                             let (fields, _) = me.ctor_fields(cx, ctor)?;
-                            if me.is_scalar_ctor(ctor) {
+                            if me.is_scalar_ctor(cx, ctor) {
                                 let k = me.m.st().cnst(ctor, &cx.lparams);
                                 let mut pf = cx.params.clone();
                                 pf.extend(&fields);

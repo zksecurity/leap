@@ -3741,36 +3741,56 @@ fn set_computed_fields_of<C: Core>(rt: &mut Rt<H<C>>, computed: Ref<'_, Array<Pr
     if !(rt.host.command && rt.host.realizing.is_empty()) {
         return meta_result(rt, "setComputedFields from Lean code outside a command elaborator");
     }
+    let info_out = lean_rt::calls::computed_fields_info(rt, computed, m.cctx, m.csref, Erased)?;
+    let info = match info_out.borrow().view() {
+        lean::EstOutView::Error(e) => return Ok(Obj::<IoResult<Any>>::error(e.field0().to_owned())),
+        lean::EstOutView::Ok(v) => v.field0().to_owned(),
+    };
+    let mut inlines = rustc_hash::FxHashMap::default();
+    let mut specializes = rustc_hash::FxHashSet::default();
+    let mut scalar_ctors = rustc_hash::FxHashSet::default();
+    for pair in info.borrow().fst().iter() {
+        let field = super::syntax::native_name_ref(&mut rt.host, pair.fst());
+        inlines.insert(field, pair.snd().obj_tag() as u8);
+    }
+    for name in info.borrow().snd().fst().iter() {
+        specializes.insert(super::syntax::native_name_ref(&mut rt.host, name));
+    }
+    for name in info.borrow().snd().snd().iter() {
+        scalar_ctors.insert(super::syntax::native_name_ref(&mut rt.host, name));
+    }
     let old = enter_elaborator(rt, m)?;
     if let Err(e) = entered_try!(rt, old, commit_command_aux(rt, m.cctx, m.csref)) {
         return old.leave_error(rt, e);
     }
     let env = state_env(m.csref);
     let mut blocks = Vec::new();
-    let mut inlines = rustc_hash::FxHashMap::default();
     for pair in computed.iter() {
         let ind = super::syntax::native_name_ref(&mut rt.host, pair.fst());
         let mut fields = Vec::with_capacity(pair.snd().len());
         for name in pair.snd().iter() {
-            let field = super::syntax::native_name_ref(&mut rt.host, name);
-            // The fields' definitions can already have attributes in this Lean command's environment.
-            let caller_env = m.csref.get_owned().borrow().env().to_owned();
-            let inline = entered_try!(rt, old, lean_rt::calls::get_inline_attribute(rt, caller_env, name.to_owned()));
-            if let Some(kind) = inline.borrow().get() {
-                inlines.insert(field, kind.obj_tag() as u8);
-            }
-            fields.push(field);
+            fields.push(super::syntax::native_name_ref(&mut rt.host, name));
         }
         blocks.push((ind, fields));
     }
     let before = rt.elab().effects.consts.len();
-    let r = entered_try!(rt, old, for_core_state(rt, m.csref, |rt| super::overlay::with(rt, env, |rt| Ok(rt.elab().lean_computed_fields(&blocks, &inlines)))).and_then(|r| r));
+    let r = entered_try!(rt, old, for_core_state(rt, m.csref, |rt| super::overlay::with(rt, env, |rt| Ok(rt.elab().lean_computed_fields(&blocks, &inlines, &specializes, &scalar_ctors)))).and_then(|r| r));
     let names: Vec<crate::name::Name> = rt.elab().effects.consts[before..].iter().map(|c| c.name).collect();
     super::env::added_constants(rt, &names, m.csref)?;
-    if let Err(e) = r {
-        return old.leave_error(rt, e);
-    }
+    let nospecialize = match r {
+        Ok(ns) => ns,
+        Err(e) => return old.leave_error(rt, e),
+    };
     leave(rt, old, &[])?;
+    if !nospecialize.is_empty() {
+        let lean_names = Obj::array_of(
+            nospecialize.into_iter().map(|n| super::syntax::lean_name_owned(&mut rt.host, n)),
+        );
+        let tag_out = lean_rt::calls::tag_nospecialize(rt, lean_names.borrow(), m.cctx, m.csref, Erased)?;
+        if let lean::EstOutView::Error(e) = tag_out.borrow().view() {
+            return Ok(Obj::<IoResult<Any>>::error(e.field0().to_owned()));
+        }
+    }
     Ok(Obj::<IoResult<Any>>::ok(Obj::scalar(0)))
 }
 

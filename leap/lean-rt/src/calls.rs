@@ -3333,10 +3333,10 @@ pub fn check_decl_automation_attr<H: Host>(rt: &mut Rt<H>, s: Obj<FrameSpec>, de
     rt.call_stub(553, (s, decl_name, attr_name, attr_stx, attrs_stx, field5, ))
 }
 
-/// `Leap.checkAttributeTargetDeprecated : Leap.FrameSpec → Lean.Name → Array Lean.Name → IO (Leap.Out Unit)`
+/// `Leap.checkAttributeTargetDeprecated : Leap.FrameSpec → Lean.Name → Array Lean.Name → Bool → IO (Leap.Out Unit)`
 #[inline(always)]
-pub fn check_attribute_target_deprecated<H: Host>(rt: &mut Rt<H>, s: Obj<FrameSpec>, decl_name: Obj<Name>, attr_names: Obj<Array<Name>>, field3: Erased) -> R<Obj<EstOut<Any, Any, FrameOut<Any>>>> {
-    rt.call_stub(554, (s, decl_name, attr_names, field3, ))
+pub fn check_attribute_target_deprecated<H: Host>(rt: &mut Rt<H>, s: Obj<FrameSpec>, decl_name: Obj<Name>, attr_names: Obj<Array<Name>>, any_deprecated: bool, field4: Erased) -> R<Obj<EstOut<Any, Any, FrameOut<Any>>>> {
+    rt.call_stub(554, (s, decl_name, attr_names, any_deprecated, field4, ))
 }
 
 /// `Leap.checkAttributeCommandAutomationAttr : Leap.FrameSpec → Lean.Syntax → Nat → Lean.Name → Lean.Name → Lean.Syntax → IO (Leap.Out Unit)`
@@ -3517,6 +3517,24 @@ pub fn library_deprecated<H: Host>(rt: &mut Rt<H>, env: Obj<Any>, decl_name: Obj
 #[inline(always)]
 pub fn lazy_discr_pre_push<H: Host>(rt: &mut Rt<H>, field0: Erased, d: Obj<LazyPreDiscrTree<Any>>, k: Obj<LazyDiscrKey>, e: Obj<Prod<Array<Expr>, Prod<Prod<LocalContext, Array<LocalInstance>>, Any>>>) -> R<Obj<LazyPreDiscrTree<Any>>> {
     rt.call_stub(584, (field0, d, k, e, ))
+}
+
+/// `Leap.attributeForwardedAttrs : Lean.Environment → Lean.Name → Lean.Syntax → Array Lean.Syntax`
+#[inline(always)]
+pub fn attribute_forwarded_attrs<H: Host>(rt: &mut Rt<H>, env: Obj<Any>, name: Obj<Name>, stx: Obj<Syntax>) -> R<Obj<Array<Syntax>>> {
+    rt.call_stub(585, (env, name, stx, ))
+}
+
+/// `Leap.computedFieldsInfo : Array (Prod Lean.Name (Array Lean.Name)) → Lean.Core.CoreM (Prod (Array (Prod Lean.Name Lean.Compiler.InlineAttributeKind)) (Prod (Array Lean.Name) (Array Lean.Name)))`
+#[inline(always)]
+pub fn computed_fields_info<H: Host>(rt: &mut Rt<H>, blocks: Ref<'_, Array<Prod<Name, Array<Name>>>>, a: Ref<'_, CoreContext>, a2: Ref<'_, StRef<CoreState>>, field3: Erased) -> R<Obj<EstOut<Any, Any, Prod<Array<Prod<Name, LcnfInlineAttributeKind>>, Prod<Array<Name>, Array<Name>>>>>> {
+    rt.call_stub(586, (blocks, a, a2, field3, ))
+}
+
+/// `Leap.tagNospecialize : Array Lean.Name → Lean.Core.CoreM Unit`
+#[inline(always)]
+pub fn tag_nospecialize<H: Host>(rt: &mut Rt<H>, names: Ref<'_, Array<Name>>, a: Ref<'_, CoreContext>, a2: Ref<'_, StRef<CoreState>>, field3: Erased) -> R<Obj<EstOut<Any, Any, Any>>> {
+    rt.call_stub(587, (names, a, a2, field3, ))
 }
 
 /// Each function's name and signature, by its index.
@@ -4075,7 +4093,7 @@ pub const CALLS: &[(&str, Sig)] = &[
     ("Leap.checkDeprecatedSyntaxAt", Sig { params: &[<Obj<FrameSpec> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, FrameOut<Any>>> as Param>::PASS }),
     ("Leap.checkDeprecatedOpenedNameAt", Sig { params: &[<Obj<FrameSpec> as Param>::PASS, <Obj<Name> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, FrameOut<Any>>> as Param>::PASS }),
     ("Leap.checkDeclAutomationAttr", Sig { params: &[<Obj<FrameSpec> as Param>::PASS, <Obj<Name> as Param>::PASS, <Obj<Name> as Param>::PASS, <Obj<Syntax> as Param>::PASS, <Obj<Syntax> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, FrameOut<Any>>> as Param>::PASS }),
-    ("Leap.checkAttributeTargetDeprecated", Sig { params: &[<Obj<FrameSpec> as Param>::PASS, <Obj<Name> as Param>::PASS, <Obj<Array<Name>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, FrameOut<Any>>> as Param>::PASS }),
+    ("Leap.checkAttributeTargetDeprecated", Sig { params: &[<Obj<FrameSpec> as Param>::PASS, <Obj<Name> as Param>::PASS, <Obj<Array<Name>> as Param>::PASS, <bool as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, FrameOut<Any>>> as Param>::PASS }),
     ("Leap.checkAttributeCommandAutomationAttr", Sig { params: &[<Obj<FrameSpec> as Param>::PASS, <Obj<Syntax> as Param>::PASS, <Obj<Nat> as Param>::PASS, <Obj<Name> as Param>::PASS, <Obj<Name> as Param>::PASS, <Obj<Syntax> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, FrameOut<Any>>> as Param>::PASS }),
     ("Leap.makeNativeSnapshotTask", Sig { params: &[<Obj<MessageLog> as Param>::PASS, <Obj<Array<Any>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<Any> as Param>::PASS }),
     ("Leap.newKernelCheckMarker", Sig { params: &[<Ref<'static, Nat> as Param>::PASS], result: <Obj<Any> as Param>::PASS }),
@@ -4106,4 +4124,7 @@ pub const CALLS: &[(&str, Sig)] = &[
     ("Lean.Meta.LazyDiscrTree.blacklistInsertion", Sig { params: &[<Obj<Any> as Param>::PASS, <Obj<Name> as Param>::PASS], result: <bool as Param>::PASS }),
     ("Lean.Linter.isDeprecated", Sig { params: &[<Obj<Any> as Param>::PASS, <Obj<Name> as Param>::PASS], result: <bool as Param>::PASS }),
     ("Lean.Meta.LazyDiscrTree.PreDiscrTree.push", Sig { params: &[<Erased as Param>::PASS, <Obj<LazyPreDiscrTree<Any>> as Param>::PASS, <Obj<LazyDiscrKey> as Param>::PASS, <Obj<Prod<Array<Expr>, Prod<Prod<LocalContext, Array<LocalInstance>>, Any>>> as Param>::PASS], result: <Obj<LazyPreDiscrTree<Any>> as Param>::PASS }),
+    ("Leap.attributeForwardedAttrs", Sig { params: &[<Obj<Any> as Param>::PASS, <Obj<Name> as Param>::PASS, <Obj<Syntax> as Param>::PASS], result: <Obj<Array<Syntax>> as Param>::PASS }),
+    ("Leap.computedFieldsInfo", Sig { params: &[<Ref<'static, Array<Prod<Name, Array<Name>>>> as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Prod<Array<Prod<Name, LcnfInlineAttributeKind>>, Prod<Array<Name>, Array<Name>>>>> as Param>::PASS }),
+    ("Leap.tagNospecialize", Sig { params: &[<Ref<'static, Array<Name>> as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Any>> as Param>::PASS }),
 ];

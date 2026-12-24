@@ -455,6 +455,7 @@ struct SavedCommandWork {
     implemented_by: Vec<(Name, Name)>,
     decl_doc_lctx: Option<(crate::meta::Ctx, u64)>,
     decl_attr_lists: rustc_hash::FxHashMap<(u32, u32), Syntax>,
+    forwarded_deprecated_attrs: Vec<std::sync::Arc<crate::syntax::Node>>,
 }
 
 /// A staged auxiliary registration. When its layer is suspended, the registration's value stays with the
@@ -798,6 +799,9 @@ pub struct Elab<C: Core> {
     /// The declaration attributes' lists (Lean's `Attribute.declAttrsStx?`): the `attributes` node each attribute
     /// the user wrote in the command came from, by the source range of its syntax.
     pub(in crate::elab) decl_attr_lists: rustc_hash::FxHashMap<(u32, u32), Syntax>,
+    /// Elaborated `attrInstance` syntax nodes that transitively forward `@[deprecated]`
+    /// via `AttributeImpl.forwardedAttrs` (`Attribute.marksDeprecated`).
+    pub(in crate::elab) forwarded_deprecated_attrs: Vec<std::sync::Arc<crate::syntax::Node>>,
     /// The constants added on a branch of their own (realizations, an asynchronous theorem and its
     /// auxiliaries), whose name prefixes do not become namespaces: the branch's namespace registrations are not kept.
     pub(in crate::elab) branch_decls: rustc_hash::FxHashSet<Name>,
@@ -952,7 +956,14 @@ impl<C: Core> Elab<C> {
     }
     /// Elaborating the header or value of an already deprecated declaration suppresses deprecation warnings.
     pub(super) fn with_deprecation_attrs<T>(&mut self, attrs: &[Syntax], f: impl FnOnce(&mut Self) -> T) -> T {
-        self.with_deprecation_context(attrs.iter().any(|attr| self.attr_named(attr, "deprecated")), f)
+        self.with_deprecation_context(attrs.iter().any(|attr| self.attr_marks_deprecated(attr)), f)
+    }
+
+    /// Whether attribute instance `a` marks a declaration deprecated, directly or by transitively
+    /// forwarding `@[deprecated]` (`Lean.Elab.Attribute.marksDeprecated`).
+    pub(crate) fn attr_marks_deprecated(&self, a: &Syntax) -> bool {
+        self.attr_named(a, "deprecated")
+            || self.forwarded_deprecated_attrs.iter().any(|p| std::sync::Arc::ptr_eq(p, &a.0))
     }
 
     /// `withoutCheckDeprecated` when `deprecated`: nothing deprecated is reported in `f`.
@@ -1172,6 +1183,7 @@ impl<C: Core> Elab<C> {
             aux_name_parents: Vec::new(),
             decl_attrs: false,
             decl_attr_lists: Default::default(),
+            forwarded_deprecated_attrs: Vec::new(),
             branch_decls: Default::default(),
             unlinted_realizations: Default::default(),
             linter_realized: Default::default(),

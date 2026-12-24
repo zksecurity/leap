@@ -1266,12 +1266,13 @@ impl<C: Core> Elab<C> {
                 self.commit_aux_since(before)?;
                 self.publish_pending_entries();
                 // An automation attribute on a deprecated target reports the target below instead.
-                self.lean_check_attribute_target_deprecated(ident, decl, &names)?;
+                let any_deprecated = additions.iter().any(|a| self.attr_marks_deprecated(a));
+                self.lean_check_attribute_target_deprecated(ident, decl, &names, any_deprecated)?;
                 // `elabAttr`: the declaration is a dependency, exported unless it is private or every attribute local.
                 let exporting = !self.m.st_ref().names.is_private(decl) && global.is_some();
                 self.with_exporting(exporting, |me| me.record_extra_mod_use_from_decl(decl, false))?;
                 // `applyAttributesCore` suppresses deprecation warnings if the target is deprecated or being deprecated.
-                let deprecated = additions.iter().any(|a| self.attr_named(a, "deprecated")) || self.is_deprecated_decl(decl)?;
+                let deprecated = any_deprecated || self.is_deprecated_decl(decl)?;
                 self.with_deprecation_context(deprecated, |me| me.with_aux_name_base(decl, |me| {
                     for attr in &additions {
                         // Each handler runs in the environment its preceding handlers leave.

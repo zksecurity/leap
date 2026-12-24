@@ -530,7 +530,7 @@ impl<C: Core> Elab<C> {
         for (decl, attrs) in out.attrs {
             let attrs = self.command_syntax(&attrs)?;
             let insts = self.elab_decl_attrs(&attrs)?;
-            let deprecated = insts.iter().any(|a| self.attr_named(a, "deprecated"));
+            let deprecated = insts.iter().any(|a| self.attr_marks_deprecated(a));
             for inst in insts {
                 let attr = self.attr_inst_name(&inst);
                 let name = self.m.st().names.str(Name::ANON, &attr);

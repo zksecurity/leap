@@ -28,6 +28,7 @@ pub(in crate::elab) struct CommandRuntime {
     shared_refs: std::sync::Arc<lean_rt::interp::SharedRefState>,
     active_image_scope: Option<std::sync::Arc<[bool]>>,
     imports: Option<Vec<String>>,
+    meta_restricted: bool,
 }
 
 impl CommandRuntime {
@@ -68,6 +69,7 @@ impl CommandRuntime {
             replay_imports, shared_refs,
             active_image_scope: rt.host.active_image_scope.clone(),
             imports: IMPORTS.with(|imports| imports.borrow().clone()),
+            meta_restricted: rt.host.meta_restricted,
         })
     }
 
@@ -82,6 +84,7 @@ impl CommandRuntime {
             imports_directory: rt.shared_imports(), replay_imports: self.replay_imports.clone(),
             shared_refs: self.shared_refs.clone(), active_image_scope: self.active_image_scope.clone(),
             imports: self.imports.clone(),
+            meta_restricted: self.meta_restricted,
         }
     }
 
@@ -100,6 +103,7 @@ impl CommandRuntime {
         }
         meta.rt.host.exts.artifacts = self.artifacts;
         meta.rt.host.initialized_images = self.initialized_images;
+        meta.rt.host.meta_restricted = self.meta_restricted;
         let actual = env::extension_names(&mut meta.rt).map_err(|Trap(error)| error)?;
         // Import initializers can append registrations during startup.
         // Every slot the owner published must retain the same meaning.

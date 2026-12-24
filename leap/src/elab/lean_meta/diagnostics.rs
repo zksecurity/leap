@@ -174,7 +174,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// `elabAttr`'s deprecation check of its target `decl` at `ident`, the command adding the attributes `attrs`.
-    pub(in crate::elab) fn lean_check_attribute_target_deprecated(&mut self, ident: &crate::syntax::Syntax, decl: Name, attrs: &[Name]) -> R<()> {
+    pub(in crate::elab) fn lean_check_attribute_target_deprecated(&mut self, ident: &crate::syntax::Syntax, decl: Name, attrs: &[Name], any_deprecated: bool) -> R<()> {
         if attrs.is_empty() || !self.check_deprecated.at(ident) || !self.is_deprecated_decl(decl)? { return Ok(()); }
         let lctx = self.m.lctx();
         let Some(mut meta) = Meta::enter(self) else { return Ok(()) };
@@ -182,7 +182,7 @@ impl<C: Core> Elab<C> {
         let result = messages::run_frame(rt, ident, lctx, &[], |rt, spec| {
             let decl = syntax::lean_name_owned(&mut rt.host, decl);
             let names: Vec<_> = attrs.iter().map(|&a| syntax::lean_name_owned(&mut rt.host, a)).collect();
-            lean_rt::calls::check_attribute_target_deprecated(rt, spec, decl, Obj::array_of(names.into_iter()), lean_rt::typed::Erased)
+            lean_rt::calls::check_attribute_target_deprecated(rt, spec, decl, Obj::array_of(names.into_iter()), any_deprecated, lean_rt::typed::Erased)
         }).map(drop);
         drop(meta);
         result

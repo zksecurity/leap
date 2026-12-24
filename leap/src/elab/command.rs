@@ -530,6 +530,7 @@ impl<C: Core> Elab<C> {
             implemented_by: std::mem::take(&mut self.implemented_by),
             decl_doc_lctx: self.decl_doc_lctx.take(),
             decl_attr_lists: std::mem::take(&mut self.decl_attr_lists),
+            forwarded_deprecated_attrs: std::mem::take(&mut self.forwarded_deprecated_attrs),
         }
     }
 
@@ -543,6 +544,7 @@ impl<C: Core> Elab<C> {
         self.implemented_by = work.implemented_by;
         self.decl_doc_lctx = work.decl_doc_lctx;
         self.decl_attr_lists = work.decl_attr_lists;
+        self.forwarded_deprecated_attrs = work.forwarded_deprecated_attrs;
     }
 
     fn clear_command_work(&mut self) {
@@ -553,6 +555,7 @@ impl<C: Core> Elab<C> {
         self.class_def_checks.clear();
         self.inline_marks.clear();
         self.decl_attr_lists.clear();
+        self.forwarded_deprecated_attrs.clear();
         self.implemented_by.clear();
         self.decl_doc_lctx = None;
     }
@@ -1883,7 +1886,7 @@ impl<C: Core> Elab<C> {
             let id = d.arg(1).arg(0).ident_name().ok_or_else(|| Ex::error("inductive name expected"))?;
             let short = self.short_decl_name(&d.arg(1), id, cmds[i].arg(0).arg(3).has_atom("protected"))?;
             Ok(super::inductive::IndView { d: d.clone(), ctors, name: names[i], user_name: users[i], short, unsafe_: cmds[i].arg(0).arg(5).nargs() != 0,
-                deprecated: attrs[i].iter().any(|a| self.attr_named(a, "deprecated")) })
+                deprecated: attrs[i].iter().any(|a| self.attr_marks_deprecated(a)) })
         }).collect::<R<_>>()?;
         let before_aux = self.aux_decls.len();
         let command_lctx = self.m.lctx();
@@ -1895,7 +1898,7 @@ impl<C: Core> Elab<C> {
                 }
                 let mut later = Vec::new();
                 let taken = std::mem::take(a);
-                let deprecated = taken.iter().any(|stx| stx.atom_val().is_none() && self.attr_named(stx, "deprecated"));
+                let deprecated = taken.iter().any(|stx| stx.atom_val().is_none() && self.attr_marks_deprecated(stx));
                 for stx in taken {
                     if stx.atom_val().is_some() { continue; }
                     let inst = stx;
@@ -2707,7 +2710,15 @@ impl<C: Core> Elab<C> {
     }
 
     fn elab_attr_instance(&mut self, inst: &Syntax) -> R<Syntax> {
+        self.elab_attr_instance_depth(inst, 0)
+    }
+
+    fn elab_attr_instance_depth(&mut self, inst: &Syntax, depth: u32) -> R<Syntax> {
         self.with_exporting(false, |me| {
+            let limit = me.m.opts().max_rec_depth;
+            if limit != 0 && depth >= limit {
+                return err("maximum recursion depth has been reached");
+            }
             if inst.arg(0).has_atom("scoped") && me.command.scope.ns.is_anon() {
                 return err("Scoped attributes must be used inside namespaces");
             }
@@ -2725,6 +2736,18 @@ impl<C: Core> Elab<C> {
                 me.check_attribute_use(name)?;
             }
             me.record_attribute_use(name)?;
+            // Lean 4.38 (`Elab/Attributes.lean:elabAttr`): elaborate attributes forwarded via
+            // `AttributeImpl.forwardedAttrs`, ignoring errors so the forwarding attribute's `add` reports them.
+            let forwarded = me.lean_attribute_forwarded_attrs(name, &instance.arg(1))?;
+            let mut marks_deprecated = false;
+            for fwd_inst in &forwarded {
+                if let Ok(fwd) = me.with_ref(fwd_inst, |me| me.elab_attr_instance_depth(fwd_inst, depth + 1)) {
+                    marks_deprecated |= me.attr_marks_deprecated(&fwd);
+                }
+            }
+            if marks_deprecated {
+                me.forwarded_deprecated_attrs.push(Arc::clone(&instance.0));
+            }
             Ok(instance)
         })
     }

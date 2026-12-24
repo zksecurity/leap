@@ -1315,3 +1315,28 @@ fn instance_answers_of_a_proof_end_with_it() {
 fn open_root_renaming() {
     check_project(&[("CompPoly", include_str!("../fixtures/open_root_renaming.lean"))]);
 }
+
+/// An attribute forwarding `@[deprecated]` via `AttributeImpl.forwardedAttrs` suppresses
+/// deprecation warnings (`Attribute.marksDeprecated`).
+#[test]
+fn forwarded_deprecated_attribute_suppresses_warnings() {
+    check_project(&[
+        ("CompPoly.Bivariate.Bytes", include_str!("../fixtures/forwarded_deprecated_attr_producer.lean")),
+        ("CompPoly", include_str!("../fixtures/forwarded_deprecated_attr_consumer.lean")),
+    ]);
+}
+
+/// Lean 4.38 `ComputedFields`: constructors with only erased `Prop` fields are scalar,
+/// generated `_override` declarations carry `@[nospecialize]`, and `@[macro_inline]` /
+/// `@[specialize]` on computed fields are rejected.
+#[test]
+fn computed_fields_follow_438_rules() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/computed_fields_438.lean"))]);
+}
+
+/// Lean 4.38 `PartialFixpoint.Induction` (`fix_strong_induct` + `mkSomeLeHyp`), `do←` mutable
+/// variable shadowing, and `set_option meta.restrict` rejection.
+#[test]
+fn partial_fixpoint_and_do_follow_438_rules() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/partial_fixpoint_and_do_438.lean"))]);
+}

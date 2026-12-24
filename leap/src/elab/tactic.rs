@@ -1696,7 +1696,7 @@ impl<C: Core> Elab<C> {
 
     /// `synthAppInstances`: retry failures when a later instance can determine their inputs
     /// through its output parameters.
-    fn synth_app_instances(&mut self, ms: &[Expr], bis: &[BI], synth_assigned: bool, allow_failures: bool, assignment_error: impl Fn(&mut Self) -> Ex) -> R<()> {
+    pub(super) fn synth_app_instances(&mut self, ms: &[Expr], bis: &[BI], synth_assigned: bool, allow_failures: bool, assignment_error: impl Fn(&mut Self) -> Ex) -> R<()> {
         let mut todo: Vec<Expr> = ms.iter().zip(bis).filter_map(|(&mv, &bi)| {
             (bi == BI::Inst && (synth_assigned || !self.m.is_assigned(self.mvar_id(mv)))).then_some(mv)
         }).collect();

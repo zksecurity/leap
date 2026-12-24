@@ -966,11 +966,12 @@ impl<C: Core> Elab<C> {
         Ok(())
     }
 
-    /// `Lean.Expr.applySymm` (returning `Ok(None)` when no binary-relation `@[symm]` lemma applies,
-    /// or `Err(SolveErr::Fallback)` if `symmExt` contains a key `native_key` cannot represent).
+    /// `Lean.Expr.applySymm` with `synthInstances := true` (returning `Ok(None)` when no binary-relation `@[symm]`
+    /// lemma applies, or `Err(SolveErr::Fallback)` if `symmExt` contains a key `native_key` cannot represent).
     fn apply_symm_expr(&mut self, symm_cache: &mut SymmCache, e: Expr) -> SR<Option<Expr>> {
         let tgt = self.m.infer(e)?;
         let tgt = self.m.instantiate_mvars(tgt);
+        let tgt = self.cleanup_annotations(tgt);
         let E::App(f, _) = self.m.st_ref().get(tgt) else { return Ok(None) };
         let E::App(rel, _) = self.m.st_ref().get(f) else { return Ok(None) };
         let symm: Rc<SymmTrie> = match symm_cache {
@@ -1008,24 +1009,35 @@ impl<C: Core> Elab<C> {
                 Err(ex) if is_runtime_or_stack(&ex) => return Err(SolveErr::Fail(ex)),
                 Err(_) => continue,
             };
-            let (args, _, body) = match self.with_transparency(T::Reducible, |me| {
+            let (args, bis, _) = match self.with_transparency(T::Reducible, |me| {
                 me.meta_telescope(lem_ty, usize::MAX)
             }) {
                 Ok(t) => t,
                 Err(ex) if is_runtime_or_stack(&ex) => return Err(SolveErr::Fail(ex)),
                 Err(_) => continue,
             };
-            let Some(&last) = args.last() else { continue };
-            match self.m.is_def_eq(last, e) {
+            let Some((&last, prefix)) = args.split_last() else { continue };
+            let E::MVar(h_mvar) = self.m.st_ref().get(last) else { continue };
+            let h_ty = self.m.mdecl(h_mvar).ty;
+            match self.m.is_def_eq(h_ty, tgt) {
                 Ok(true) => {
-                    let body = self.m.instantiate_mvars(body);
-                    let u = match self.m.get_level(body) {
-                        Ok(u) => u,
+                    self.m.assign(h_mvar, e);
+                    let prefix_bis = &bis[..prefix.len()];
+                    match self.synth_app_instances(prefix, prefix_bis, true, false, |_| {
+                        crate::meta::Ex::error("failed to assign synthesized symmetry instance")
+                    }) {
+                        Ok(()) => {}
                         Err(ex) if is_runtime_or_stack(&ex) => return Err(SolveErr::Fail(ex)),
                         Err(_) => continue,
-                    };
+                    }
+                    if !prefix.iter().all(|&mv| match self.m.st_ref().get(mv) {
+                        E::MVar(id) => self.m.is_assigned(id),
+                        _ => true,
+                    }) {
+                        continue;
+                    }
                     let app = self.m.st().apps(lem, &args);
-                    return Ok(Some(self.mk_const_app("id", &[u], &[body, app])));
+                    return Ok(Some(self.m.instantiate_mvars(app)));
                 }
                 Ok(false) => {}
                 Err(ex) if is_runtime_or_stack(&ex) => return Err(SolveErr::Fail(ex)),

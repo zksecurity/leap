@@ -600,6 +600,9 @@ impl<C: Core> Elab<C> {
             let n = self.m.st().names.erase_macro_scopes(n);
             self.m.st().names.display(n)
         }).unwrap_or_default();
+        if name == "meta.restrict" {
+            return err("Invalid `set_option` command: The option `meta.restrict` cannot be configured using `set_option`");
+        }
         let value = self.text(&stx.arg(3)).trim().to_string();
         let saved = *self.m.opts();
         self.m.opts_mut().set(&name, &value);

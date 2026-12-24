@@ -298,7 +298,7 @@ impl<C: Core> Elab<C> {
         Ok(self.m.st().apps(f, &c.expr_args))
     }
 
-    /// Lean's `etaStructExpand?`: `e` of a non-recursive structure type (not a proposition), as the constructor
+    /// Lean's `etaStructExpand?`: `e` of a structure type with eta (`InductFlags::has_eta`), as the constructor
     /// applied to its projections; `None` when `e` is a constructor application already.
     fn eta_struct_expand(&mut self, e: Expr) -> R<Option<Expr>> {
         if self.m.is_constructor_app(e).is_some() {
@@ -310,8 +310,8 @@ impl<C: Core> Elab<C> {
         let (h, targs) = self.m.st().app_args(t);
         let E::Const(ind, us) = self.m.st().get(h) else { return Ok(None) };
         let Some(si) = self.m.info().structures.get(&ind).map(|s| s.to_owned()) else { return Ok(None) };
-        let Some(Kind::Induct { ctors, is_rec: false, .. }) = self.m.const_kind(ind).cloned() else { return Ok(None) };
-        if self.m.is_prop(t)? {
+        let Some(Kind::Induct { ctors, flags, .. }) = self.m.const_kind(ind).cloned() else { return Ok(None) };
+        if !flags.has_eta {
             return Ok(None);
         }
         let Some(&ctor) = ctors.first() else { return Ok(None) };

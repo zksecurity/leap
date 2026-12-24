@@ -583,3 +583,6 @@ Leap.registerPersistentExtension._redArg as register_persistent_extension
 Lean.Meta.LazyDiscrTree.blacklistInsertion as lazy_discr_blacklist
 Lean.Linter.isDeprecated as library_deprecated
 Lean.Meta.LazyDiscrTree.PreDiscrTree.push as lazy_discr_pre_push
+Leap.attributeForwardedAttrs as attribute_forwarded_attrs
+Leap.computedFieldsInfo as computed_fields_info
+Leap.tagNospecialize as tag_nospecialize

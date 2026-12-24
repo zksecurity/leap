@@ -80,8 +80,8 @@ pub(in crate::elab) enum CongrInfo {
     None,
     FixedPrefix(usize, usize),
     Interlaced(Rc<Vec<bool>>),
-    /// A congruence theorem: its proof, its type and its argument kinds.
-    Theorem(Expr, Expr, Rc<Vec<crate::elab::simp::Kind>>),
+    /// A congruence theorem: its proof, its type, its argument kinds, and which binder indices appear in the RHS.
+    Theorem(Expr, Expr, Rc<Vec<crate::elab::simp::Kind>>, Rc<Vec<bool>>),
 }
 
 /// A sharing that met a term violating the checked `SymM` invariants.

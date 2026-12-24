@@ -624,19 +624,19 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `simpUsingCongrThm`: the arguments of kind `.eq` simplified, the theorem instantiated with the
     /// originals and the results, subsingleton instances resynthesized where their types changed.
-    fn sym_simp_using_congr_thm(&mut self, cx: &mut SimpCx<'_, C>, e: Expr, proof: Expr, ty: Expr, kinds: &[Kind]) -> R<SymRes> {
+    fn sym_simp_using_congr_thm(&mut self, cx: &mut SimpCx<'_, C>, e: Expr, proof: Expr, ty: Expr, kinds: &[Kind], rhs_var_mask: &[bool]) -> R<SymRes> {
         let n = self.m.st_ref().app_nargs(e);
         if n > kinds.len() {
             let k = kinds.len();
-            return self.sym_simp_over_applied(cx, e, n - k, &mut |me, cx, e| me.congr_thm_eq_args(cx, e, proof, ty, kinds));
+            return self.sym_simp_over_applied(cx, e, n - k, &mut |me, cx, e| me.congr_thm_eq_args(cx, e, proof, ty, kinds, rhs_var_mask));
         }
         if n < kinds.len() {
             return self.sym_simp_over_applied(cx, e, n, &mut |_, _, _| Ok(SymRes::RFL));
         }
-        self.congr_thm_eq_args(cx, e, proof, ty, kinds)
+        self.congr_thm_eq_args(cx, e, proof, ty, kinds, rhs_var_mask)
     }
 
-    fn congr_thm_eq_args(&mut self, cx: &mut SimpCx<'_, C>, e: Expr, proof: Expr, ty: Expr, kinds: &[Kind]) -> R<SymRes> {
+    fn congr_thm_eq_args(&mut self, cx: &mut SimpCx<'_, C>, e: Expr, proof: Expr, ty: Expr, kinds: &[Kind], rhs_var_mask: &[bool]) -> R<SymRes> {
         // `simpEqArgs`: from the last argument to the first, each `.eq` one simplified.
         let (_, args) = self.m.st_ref().app_args(e);
         let mut results: Vec<Option<SymRes>> = vec![None; args.len()];
@@ -692,8 +692,15 @@ impl<C: Core> Elab<C> {
                             subst.push(h);
                         }
                         SymRes::Step { e: a2, proof: h, .. } => {
-                            proof = self.m.st().apps(proof, &[a2, h]);
                             subst.push(a2);
+                            // A proof substituted into the RHS must be shared before rebuilding the application
+                            // (`Lean/Meta/Sym/Simp/App.lean`).
+                            let h = if rhs_var_mask.get(subst.len()).copied().unwrap_or(false) {
+                                self.sym_share(s, h)?
+                            } else {
+                                h
+                            };
+                            proof = self.m.st().apps(proof, &[a2, h]);
                             subst.push(h);
                         }
                     }
@@ -761,7 +768,7 @@ impl<C: Core> Elab<C> {
             CongrInfo::None => Ok(SymRes::RFL),
             CongrInfo::FixedPrefix(p, q) => self.sym_simp_fixed_prefix(cx, e, p, q),
             CongrInfo::Interlaced(mask) => self.sym_simp_interlaced(cx, e, &mask),
-            CongrInfo::Theorem(proof, ty, kinds) => self.sym_simp_using_congr_thm(cx, e, proof, ty, &kinds),
+            CongrInfo::Theorem(proof, ty, kinds, rhs_var_mask) => self.sym_simp_using_congr_thm(cx, e, proof, ty, &kinds, &rhs_var_mask),
         }
     }
 
@@ -824,16 +831,36 @@ impl<C: Core> Elab<C> {
             return Ok(CongrInfo::Interlaced(Rc::new(kinds.iter().map(|&k| k == Kind::Eq).collect())));
         }
         if let Some((proof, ty)) = self.global_simp_congr(f, &kinds)? {
-            return Ok(CongrInfo::Theorem(proof, ty, Rc::new(kinds)));
+            let mask = self.congr_thm_rhs_var_mask(ty);
+            return Ok(CongrInfo::Theorem(proof, ty, Rc::new(kinds), Rc::new(mask)));
         }
         let backs: Vec<Vec<usize>> = infos.iter().map(|p| p.back.clone()).collect();
         let saved = self.m.lctx();
         let r = self.mk_congr_simp(f, &backs, &kinds, BI::Inst);
         self.m.set_lctx(saved);
         match r? {
-            Some((ty, proof)) => Ok(CongrInfo::Theorem(proof, ty, Rc::new(kinds))),
+            Some((ty, proof)) => {
+                let mask = self.congr_thm_rhs_var_mask(ty);
+                Ok(CongrInfo::Theorem(proof, ty, Rc::new(kinds), Rc::new(mask)))
+            }
             None => Ok(CongrInfo::None),
         }
+    }
+
+    /// Lean's `mkCongrTheoremInfo`: which binder positions `0..arity` of a congruence theorem's type
+    /// occur in the RHS of its equality conclusion (`rhs.looseBVarMask arity`).
+    fn congr_thm_rhs_var_mask(&self, mut ty: Expr) -> Vec<bool> {
+        let st = self.m.st_ref();
+        let mut arity = 0usize;
+        while let E::Pi(_, _, _, b) = st.get(ty) {
+            arity += 1;
+            ty = b;
+        }
+        let rhs = match st.get(ty) {
+            E::App(_, a) => a,
+            _ => return vec![false; arity],
+        };
+        (0..arity).map(|pos| st.has_loose_bvar(rhs, (arity - 1 - pos) as u32)).collect()
     }
 }
 

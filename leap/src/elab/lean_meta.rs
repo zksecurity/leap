@@ -160,6 +160,8 @@ pub struct MetaHost<C: Core> {
     elab: lend::ElabSlot<C>,
     /// Frontend output written directly to the process, such as the profiler's listening address.
     console_to_process: bool,
+    /// Whether `meta.restrict` is active for the current module (`Lean.isMetaRestricted`).
+    meta_restricted: bool,
     /// Native names as Lean objects (persistent), and the native names of persistent Lean names by address.
     names: crate::shared::LaneMap<u32, Ref<'static, lean_rt::views::Name>>,
     native_names: crate::shared::LaneMap<usize, crate::name::Name>,
@@ -2777,6 +2779,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
     let host = MetaHost {
         elab: lend::ElabSlot::empty(),
         console_to_process: false,
+        meta_restricted: false,
         names: Default::default(),
         native_names: Default::default(),
         persistent_name_memo: vec![(0, crate::name::Name::ANON); 1 << syntax::NAME_MEMO_BITS].into_boxed_slice(),
@@ -5247,6 +5250,7 @@ pub fn begin_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, settings: 
         .map(|()| {
             let server = options::in_server(rt);
             rt.elab().m.set_server_level(module, server);
+            rt.host.meta_restricted = options::meta_restricted(rt);
         })
         .and_then(|()| traces::begin_profile(rt))
         .and_then(|()| match env::run_initializers(rt, module)? {
@@ -5314,6 +5318,7 @@ pub fn begin_stand_in_module<C: Core>(
         .map(|()| {
             let server = options::in_server(rt);
             rt.elab().m.set_server_level(module, server);
+            rt.host.meta_restricted = options::meta_restricted(rt);
         })
         .and_then(|()| traces::begin_profile(rt))
         .and_then(|()| {
@@ -10787,6 +10792,26 @@ impl<C: Core> Elab<C> {
             Ok(None) => Ok(()),
             Ok(Some(error)) | Err(Trap(error)) => err(error),
         }
+    }
+
+    /// Forwarded `attrInstance` syntax nodes declared by `AttributeImpl.forwardedAttrs` for `name`.
+    pub(super) fn lean_attribute_forwarded_attrs(&mut self, name: crate::name::Name, stx: &crate::syntax::Syntax) -> R<Vec<crate::syntax::Syntax>> {
+        let module = self.module;
+        let Some(mut meta) = Meta::enter(self) else { return Ok(Vec::new()) };
+        let rt = &mut meta.rt;
+        let result = env::environment(rt, module).and_then(|env| {
+            let name = syntax::lean_name_owned(&mut rt.host, name);
+            let stx = syntax::to_lean_owned(&mut rt.host, stx);
+            let out = lean_rt::calls::attribute_forwarded_attrs(rt, env.into_obj(), name, stx)?;
+            let arr = out.borrow();
+            let mut forwarded = Vec::with_capacity(arr.len());
+            for elem in arr.iter() {
+                forwarded.push(syntax::of_lean(&mut rt.host, elem.erase())?);
+            }
+            Ok(forwarded)
+        });
+        drop(meta);
+        result.map_err(|Trap(e)| crate::meta::Ex::error(e))
     }
 
     /// Lean’s registered application time for this attribute.

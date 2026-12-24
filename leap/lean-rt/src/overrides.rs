@@ -6484,3 +6484,28 @@ impl Signature for FormatterConcat {
     fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), args.get(5), ) }
 }
 
+/// `Lean.isMetaRestricted : BaseIO Bool`
+pub enum IsMetaRestricted {}
+
+impl Signature for IsMetaRestricted {
+    const NAME: &'static str = "Lean.isMetaRestricted";
+    const SIG: &'static Sig = &Sig { params: &[<Erased as Param>::PASS], result: <u8 as Give>::PASS };
+    type Params<'a> = (Erased, );
+    type Result = u8;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), ) }
+}
+
+/// `Lean.restrictMetaIfRequested : Lean.Options → BaseIO Unit`
+pub enum RestrictMetaIfRequested {}
+
+impl ParamAt<0> for RestrictMetaIfRequested { type T = Options; }
+impl Signature for RestrictMetaIfRequested {
+    const NAME: &'static str = "Lean.restrictMetaIfRequested";
+    const SIG: &'static Sig = &Sig { params: &[<Ref<'static, Options> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<Any> as Give>::PASS };
+    type Params<'a> = (Ref<'a, Options>, Erased, );
+    type Result = Obj<Any>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), ) }
+}
+

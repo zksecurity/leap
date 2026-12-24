@@ -155,6 +155,42 @@ impl<C: Core> Elab<C> {
             let adm = self.option_admissible(motive)?;
             value = self.m.st().app(value, adm);
         }
+        // State the hypotheses `g ⊑ f` in terms of `some` (`Lean/Elab/PreDefinition/PartialFixpoint/Induction.lean`).
+        let value = {
+            let value_ty = self.m.infer(value)?;
+            let hyp_pairs = {
+                let saved = self.m.lctx();
+                let res = (|| {
+                    let (hs, _) = self.forall_bounded(value_ty, infos.len())?;
+                    let mut out = Vec::with_capacity(hs.len());
+                    for &h in &hs {
+                        let ht = self.m.infer(h)?;
+                        let ht_beta = self.beta_reduce(ht);
+                        let new_ty = self.mk_some_le_hyp_type(ht_beta)?;
+                        out.push((new_ty, ht_beta));
+                    }
+                    Ok(out)
+                })();
+                self.m.set_lctx(saved);
+                res?
+            };
+            let saved = self.m.lctx();
+            let res = (|| {
+                let mut hs_new = Vec::with_capacity(hyp_pairs.len());
+                for (i, &(new_ty, _)) in hyp_pairs.iter().enumerate() {
+                    let nm = self.number_name(infos.len(), i, "h");
+                    hs_new.push(self.m.push_local(nm, new_ty, None, BI::Default, false));
+                }
+                let mut hs_proofs = Vec::with_capacity(hyp_pairs.len());
+                for (i, &(_, orig_ty)) in hyp_pairs.iter().enumerate() {
+                    hs_proofs.push(self.mk_some_le_hyp_proof(orig_ty, hs_new[i])?);
+                }
+                let applied = self.m.st().apps(value, &hs_proofs);
+                self.m.mk_lambda(&hs_new, applied)
+            })();
+            self.m.set_lctx(saved);
+            res?
+        };
         let value = self.m.mk_lambda(&motives, value)?;
         let ids: Vec<_> = xs.iter().map(|&x| self.m.fvar_id(x)).collect();
         let value = self.m.mk_binding(true, &ids, value, true)?;
@@ -166,6 +202,130 @@ impl<C: Core> Elab<C> {
         self.collect_lparams_pub(ty, &mut used);
         let lparams = infos[0].lparams.iter().copied().filter(|p| used.contains(p)).collect();
         Ok(Const { name: theorem, lparams, ty, kind: Kind::Thm { value: value.into(), all: Block::Alone }, unsafe_: false })
+    }
+
+    /// Lean's `isRelHyp?`: if `hle : g ⊑ f` where `g` is one of `approxs`, returns `Some((g, f))`.
+    fn is_rel_hyp(&mut self, approxs: &[Expr], hle: Expr) -> R<Option<(Expr, Expr)>> {
+        let ty = self.m.infer(hle)?;
+        let rel = self.m.n("Lean.Order.PartialOrder.rel");
+        let (h, args) = self.m.st_ref().app_args(ty);
+        let [_, _, g, f] = args[..] else { return Ok(None) };
+        if self.m.st_ref().const_name(h) != Some(rel) || !approxs.contains(&g) {
+            return Ok(None);
+        }
+        Ok(Some((g, f)))
+    }
+
+    /// Lean's `mkSomeLe`: for Option-valued functions `g f : ∀ ys, Option γ`, builds
+    /// `∀ ys r, g ys = some r → f ys = some r`.
+    fn mk_some_le(&mut self, g: Expr, f: Expr) -> R<Expr> {
+        let saved = self.m.lctx();
+        let res = (|| {
+            let g_ty = self.m.infer(g)?;
+            let (mut ys, ty) = self.m.forall_telescope_reducing(g_ty)?;
+            let ty = self.m.whnf(ty)?;
+            let option = self.m.n("Option");
+            let (h, args) = self.m.st_ref().app_args(ty);
+            let [gamma] = args[..] else {
+                return self.throw_msg(crate::md!["Expected `Option`, got:", crate::meta::msg_data::MsgData::Indent(ty)]);
+            };
+            if self.m.st_ref().const_name(h) != Some(option) {
+                return self.throw_msg(crate::md!["Expected `Option`, got:", crate::meta::msg_data::MsgData::Indent(ty)]);
+            }
+            let r_name = self.m.n("r");
+            let r = self.m.push_local(r_name, gamma, None, BI::Default, false);
+            let g_app = self.m.st().apps(g, &ys);
+            let f_app = self.m.st().apps(f, &ys);
+            let some_r = self.mk_app_m("Option.some", &[r])?;
+            let eq_g = self.mk_eq(g_app, some_r)?;
+            let eq_f = self.mk_eq(f_app, some_r)?;
+            let imp = self.mk_arrow(eq_g, eq_f)?;
+            ys.push(r);
+            self.m.mk_forall(&ys, imp)
+        })();
+        self.m.set_lctx(saved);
+        res
+    }
+
+    /// Lean's `mkSomeLeOfLe`: given `hle : g ⊑ f` for Option-valued functions, proves `mkSomeLe g f`.
+    fn mk_some_le_of_le(&mut self, g: Expr, f: Expr, hle: Expr) -> R<Expr> {
+        let saved = self.m.lctx();
+        let res = (|| {
+            let g_ty = self.m.infer(g)?;
+            let (mut ys, ty) = self.m.forall_telescope_reducing(g_ty)?;
+            let ty = self.m.whnf(ty)?;
+            let option = self.m.n("Option");
+            let (h, args) = self.m.st_ref().app_args(ty);
+            let [gamma] = args[..] else {
+                return self.throw_msg(crate::md!["Expected `Option`, got:", crate::meta::msg_data::MsgData::Indent(ty)]);
+            };
+            if self.m.st_ref().const_name(h) != Some(option) {
+                return self.throw_msg(crate::md!["Expected `Option`, got:", crate::meta::msg_data::MsgData::Indent(ty)]);
+            }
+            let u = self.dec_level_of(gamma)?;
+            let r_name = self.m.n("r");
+            let r = self.m.push_local(r_name, gamma, None, BI::Default, false);
+            let g_app = self.m.st().apps(g, &ys);
+            let f_app = self.m.st().apps(f, &ys);
+            let some_r = self.mk_app_m("Option.some", &[r])?;
+            let eq_g = self.mk_eq(g_app, some_r)?;
+            let h_name = self.m.n("h");
+            let h_var = self.m.push_local(h_name, eq_g, None, BI::Default, false);
+            let hle_ys = self.m.st().apps(hle, &ys);
+            let proof = self.mk_const_app("Lean.Order.Option.eq_some_of_rel", &[u], &[gamma, g_app, f_app, r, hle_ys, h_var]);
+            ys.push(r);
+            ys.push(h_var);
+            self.m.mk_lambda(&ys, proof)
+        })();
+        self.m.set_lctx(saved);
+        res
+    }
+
+    /// Type half of Lean's `mkSomeLeHyp`: replaces each `g ⊑ f` binder in `t` with `mkSomeLe g f`.
+    fn mk_some_le_hyp_type(&mut self, t: Expr) -> R<Expr> {
+        let saved = self.m.lctx();
+        let res = (|| {
+            let (args, body) = self.m.forall_telescope(t);
+            let mut hles = Vec::new();
+            let mut new_types = Vec::new();
+            for &arg in &args {
+                if let Some((g, f)) = self.is_rel_hyp(&args, arg)? {
+                    hles.push(arg);
+                    new_types.push(self.mk_some_le(g, f)?);
+                }
+            }
+            let hle_name = self.m.n("hle");
+            let new_hles: Vec<Expr> = new_types.into_iter()
+                .map(|ty| self.m.push_local(hle_name, ty, None, BI::Default, false))
+                .collect();
+            let args2: Vec<Expr> = args.iter().map(|&arg| {
+                hles.iter().position(|&h| h == arg).map(|i| new_hles[i]).unwrap_or(arg)
+            }).collect();
+            let out = self.m.mk_forall(&args2, body)?;
+            Ok(self.beta_reduce(out))
+        })();
+        self.m.set_lctx(saved);
+        res
+    }
+
+    /// Proof half of Lean's `mkSomeLeHyp`: given `h'` of the rewritten type, proves `orig_t`.
+    fn mk_some_le_hyp_proof(&mut self, orig_t: Expr, h_prime: Expr) -> R<Expr> {
+        let saved = self.m.lctx();
+        let res = (|| {
+            let (args, _) = self.m.forall_telescope(orig_t);
+            let mut args2 = Vec::with_capacity(args.len());
+            for &arg in &args {
+                if let Some((g, f)) = self.is_rel_hyp(&args, arg)? {
+                    args2.push(self.mk_some_le_of_le(g, f, arg)?);
+                } else {
+                    args2.push(arg);
+                }
+            }
+            let app = self.m.st().apps(h_prime, &args2);
+            self.m.mk_lambda(&args, app)
+        })();
+        self.m.set_lctx(saved);
+        res
     }
 
     /// Pointwise admissibility of the implication from an Option computation's successful result.
@@ -485,6 +645,7 @@ impl<C: Core> Elab<C> {
         for (i, d) in infos.iter().enumerate() {
             types.push(self.fixed_instantiate_forall(&info.perms.perms[i], d.ty, &xs)?);
         }
+        let finsts = self.folded_definitions(info, infos, &xs)?;
         let packed_type = self.pprod_pack(LevelStore::ZERO, &types)?;
         let prop = self.m.st().sort(LevelStore::ZERO);
         let mut motives = Vec::with_capacity(n);
@@ -513,17 +674,19 @@ impl<C: Core> Elab<C> {
         }
         let mut adms2 = Vec::with_capacity(n);
         for (i, &a) in adms.iter().enumerate() {
-            adms2.push(self.mk_adm_proj(inst, i, a)?);
+            adms2.push(self.mk_adm_proj(inst, n, i, a)?);
         }
         // `PProdN.genMk (mkAdmAnd α instCCPOα)`.
         let mut packed_adm = *adms2.last().expect("a function");
         for &a in adms2[..n - 1].iter().rev() {
             packed_adm = self.app_opt_m("Lean.Order.admissible_and", &[Some(alpha), Some(inst), None, None, Some(a), Some(packed_adm)])?;
         }
+        // Primed, so that the hypotheses `f' ⊑ f` show the function itself unqualified.
         let approx_names: Vec<Name> = infos.iter().map(|d| {
             let names = &self.m.st_ref().names;
-            names.last_str(d.name).map(str::to_string)
-        }).collect::<Vec<_>>().into_iter().map(|s| self.m.n(s.as_deref().unwrap_or("f"))).collect();
+            names.last_str(d.name).map(|s| format!("{s}'"))
+        }).collect::<Vec<_>>().into_iter().map(|s| self.m.n(s.as_deref().unwrap_or("f'"))).collect();
+        let hle_name = self.m.n("hle");
         let ih_name = self.m.n("ih");
         let mut h_types = Vec::with_capacity(n);
         let mut masks = Vec::with_capacity(n);
@@ -531,6 +694,10 @@ impl<C: Core> Elab<C> {
             let saved = self.m.lctx();
             let r = (|| {
                 let approxs: Vec<Expr> = (0..n).map(|j| self.m.push_local(approx_names[j], types[j], None, BI::Default, false)).collect();
+                let le_types = self.mk_le_types(&types, &insts, &finsts, &approxs)?;
+                let hles: Vec<Expr> = le_types.into_iter()
+                    .map(|t| self.m.push_local(hle_name, t, None, BI::Default, false))
+                    .collect();
                 let ihs: Vec<Expr> = (0..n).map(|j| {
                     let t = self.m.st().app(motives[j], approxs[j]);
                     self.m.push_local(ih_name, t, None, BI::Default, false)
@@ -544,7 +711,10 @@ impl<C: Core> Elab<C> {
                     let id = self.m.fvar_id(a);
                     self.depends_on(t, id)
                 }).collect();
-                let bound: Vec<Expr> = mask_array(&mask, &approxs).into_iter().chain(mask_array(&mask, &ihs)).collect();
+                let bound: Vec<Expr> = mask_array(&mask, &approxs).into_iter()
+                    .chain(mask_array(&mask, &hles))
+                    .chain(mask_array(&mask, &ihs))
+                    .collect();
                 Ok((self.m.mk_forall(&bound, t)?, mask))
             })();
             self.m.set_lctx(saved);
@@ -563,22 +733,31 @@ impl<C: Core> Elab<C> {
                 let an = self.m.n("approx");
                 let approx = self.m.push_local(an, packed_type, None, BI::Default, false);
                 let ih_type = self.m.st().beta(packed_motive, &[approx]);
+                let pord = self.app_opt_m("Lean.Order.CCPO.toPartialOrder", &[Some(alpha), Some(inst)])?;
+                let le_type = self.app_opt_m("Lean.Order.PartialOrder.rel", &[Some(alpha), Some(pord), Some(approx), Some(fix)])?;
+                let hle = self.m.push_local(hle_name, le_type, None, BI::Default, false);
                 let ih = self.m.push_local(ih_name, ih_type, None, BI::Default, false);
                 let approxs: Vec<Expr> = (0..n).map(|i| self.pprod_proj(n, i, packed_type, approx)).collect();
                 let ihs: Vec<Expr> = (0..n).map(|i| self.pprod_proj(n, i, ih_type, ih)).collect();
+                // The order on `PProd` is the componentwise order, so `hle` is a conjunction.
+                let le_types = self.mk_le_types(&types, &insts, &finsts, &approxs)?;
+                let packed_le_type = self.pprod_pack(LevelStore::ZERO, &le_types)?;
+                let hles: Vec<Expr> = (0..n).map(|i| self.pprod_proj(n, i, packed_le_type, hle)).collect();
                 let comps: Vec<Expr> = hs.iter().enumerate().map(|(i, &h)| {
-                    let args: Vec<Expr> = mask_array(&masks[i], &approxs).into_iter().chain(mask_array(&masks[i], &ihs)).collect();
+                    let args: Vec<Expr> = mask_array(&masks[i], &approxs).into_iter()
+                        .chain(mask_array(&masks[i], &hles))
+                        .chain(mask_array(&masks[i], &ihs))
+                        .collect();
                     self.m.st().apps(h, &args)
                 }).collect();
                 let e = self.pprod_mk(LevelStore::ZERO, &comps)?;
-                self.m.mk_lambda(&[approx, ih], e)
+                self.m.mk_lambda(&[approx, hle, ih], e)
             })();
             self.m.set_lctx(saved);
             r?
         };
-        let e = self.app_opt_m("Lean.Order.fix_induct", &[Some(alpha), Some(inst), Some(f), Some(hmono), Some(packed_motive), Some(packed_adm), Some(packed_h)])?;
+        let e = self.app_opt_m("Lean.Order.fix_strong_induct", &[Some(alpha), Some(inst), Some(f), Some(hmono), Some(packed_motive), Some(packed_adm), Some(packed_h)])?;
         // The type of `e`, with the function definitions folded.
-        let finsts = self.folded_definitions(info, infos, &xs)?;
         let concl: Vec<Expr> = finsts.iter().zip(&motives).map(|(&fi, &m)| self.m.st().app(m, fi)).collect();
         let packed_conclusion = self.pprod_pack(LevelStore::ZERO, &concl)?;
         let mut e = self.fixpoint_type_hint(e, packed_conclusion)?;
@@ -609,18 +788,33 @@ impl<C: Core> Elab<C> {
         Ok(insts)
     }
 
-    /// Lean's `mkAdmProj`: admissibility of component `i`'s motive as one of the packed fixpoint.
-    fn mk_adm_proj(&mut self, packed_inst: Expr, i: usize, e: Expr) -> R<Expr> {
+    /// The types `approxᵢ ⊑ fᵢ` of the hypotheses that the approximations lie below the functions.
+    fn mk_le_types(&mut self, types: &[Expr], insts: &[Expr], finsts: &[Expr], approxs: &[Expr]) -> R<Vec<Expr>> {
+        let mut out = Vec::with_capacity(approxs.len());
+        for (j, &approx) in approxs.iter().enumerate() {
+            let pord = self.app_opt_m("Lean.Order.CCPO.toPartialOrder", &[Some(types[j]), Some(insts[j])])?;
+            out.push(self.app_opt_m("Lean.Order.PartialOrder.rel", &[Some(types[j]), Some(pord), Some(approx), Some(finsts[j])])?);
+        }
+        Ok(out)
+    }
+
+    /// Lean's `mkAdmProj`: admissibility of component `i` of `n` as one of the packed fixpoint.
+    /// The last component may itself be a `PProd`, so we peel exactly `n - 1` layers.
+    fn mk_adm_proj(&mut self, packed_inst: Expr, n: usize, i: usize, e: Expr) -> R<Expr> {
+        if n <= 1 {
+            debug_assert_eq!(i, 0);
+            return Ok(e);
+        }
         let pp = self.m.n("Lean.Order.instCCPOPProd");
         let Some(inst) = self.whnf_until_head(packed_inst, pp)? else {
-            return Ok(e);
+            return self.throw_msg(crate::md!["mkAdmProj: unexpected instance ", packed_inst]);
         };
         let (_, args) = self.m.st_ref().app_args(inst);
         let [a, b, ia, ib] = args[..] else { return self.throw_msg(crate::md!["mkAdmProj: unexpected instance ", inst]) };
         if i == 0 {
             self.app_opt_m("Lean.Order.admissible_pprod_fst", &[Some(a), Some(b), Some(ia), Some(ib), None, Some(e)])
         } else {
-            let e = self.mk_adm_proj(ib, i - 1, e)?;
+            let e = self.mk_adm_proj(ib, n - 1, i - 1, e)?;
             self.app_opt_m("Lean.Order.admissible_pprod_snd", &[Some(a), Some(b), Some(ia), Some(ib), None, Some(e)])
         }
     }
