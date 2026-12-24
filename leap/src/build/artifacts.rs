@@ -52,7 +52,7 @@ pub(super) struct Artifacts {
     /// Each module's own computed `SelfDigests` (recorded in `UserCache` and `status.jsonl` even when `k < dep_end`).
     own_self_digests: Vec<Option<super::interface::SelfDigests>>,
     /// What was compared between each module's listing and its kernel section when this process stored them.
-    compared: Vec<Option<crate::artifact::Compared>>,
+    compared: Vec<Option<crate::kernel::recorded::Compared>>,
     /// Modules whose installed artifact in this process is a kernel-equivalent baseline substitute (or transitively
     /// depends on one), so any newly built module over them marks `ifaceHit: true` to keep `ws.set` manifest-exact.
     baseline_override: Vec<bool>,
@@ -193,11 +193,11 @@ impl Artifacts {
         self.digests[k] = Some(super::interface::ModuleDigests { self_d: propagated_self, trans_d });
     }
 
-    pub(super) fn set_compared(&mut self, k: usize, compared: crate::artifact::Compared) {
+    pub(super) fn set_compared(&mut self, k: usize, compared: crate::kernel::recorded::Compared) {
         self.compared[k] = Some(compared);
     }
 
-    pub(super) fn compared(&self, k: usize) -> Option<crate::artifact::Compared> {
+    pub(super) fn compared(&self, k: usize) -> Option<crate::kernel::recorded::Compared> {
         self.compared[k]
     }
 
@@ -895,12 +895,12 @@ mod tests {
         assert_eq!(artifacts.closure(4), vec![0, 2, 1, 3]);
         let expected = artifacts.manifest(4);
         assert_eq!(expected.len(), 3);
-        let h = crate::artifact::store_for_test(&dir, &artifacts.header(4, Origin::Built), &expected, &[(crate::artifact::Section::Records, b"")]).unwrap();
+        let h = crate::kernel::recorded::store_for_test(&dir, &artifacts.header(4, Origin::Built), &expected, &[(crate::artifact::Section::Records, b"")]).unwrap();
         let a = crate::artifact::Artifact::open(&dir, &h).unwrap();
         assert!(artifacts.manifest_matches(4, &a).unwrap());
         let mut wrong = expected.clone();
         wrong[0].hash = [9; 32];
-        let h_wrong = crate::artifact::store_for_test(&dir, &artifacts.header(4, Origin::Built), &wrong, &[(crate::artifact::Section::Records, b"")]).unwrap();
+        let h_wrong = crate::kernel::recorded::store_for_test(&dir, &artifacts.header(4, Origin::Built), &wrong, &[(crate::artifact::Section::Records, b"")]).unwrap();
         let a_wrong = crate::artifact::Artifact::open(&dir, &h_wrong).unwrap();
         assert!(!artifacts.manifest_matches(4, &a_wrong).unwrap());
         let _ = std::fs::remove_dir_all(&dir);

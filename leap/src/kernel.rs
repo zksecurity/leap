@@ -99,6 +99,8 @@ pub struct ToKernel {
     /// term may mention a renamed constant).
     rename: FxHashMap<Name, Name>,
     diagnostic: Option<Diagnostic>,
+    /// The declarations of the entered module that the kernel took as identical to an import's, installing nothing.
+    redeclared: Vec<Name>,
     /// The kernel's resolution of repeated names (`Input::view_generation`) the lasting term memo was made under.
     view: u64,
     /// The declaration's terms that name a constant through the module's view (one modules outside each other's
@@ -109,6 +111,7 @@ pub struct ToKernel {
 /// Where a lasting memo stands: [`ToKernel::rollback`] returns to it.
 #[derive(Clone, Copy)]
 pub struct Checkpoint {
+    redeclared: usize,
     names: usize,
     levels: usize,
     exprs: usize,
@@ -152,6 +155,7 @@ impl ToKernel {
 
     pub fn checkpoint(&self) -> Checkpoint {
         Checkpoint {
+            redeclared: self.redeclared.len(),
             names: self.name_log.len(),
             levels: self.level_log.len(),
             exprs: self.expr_log.len(),
@@ -161,6 +165,7 @@ impl ToKernel {
     /// Drop what was memoized since `cp`, whose kernel handles a rollback of the input to the matching checkpoint
     /// invalidates, and the declaration's own.
     pub fn rollback(&mut self, cp: Checkpoint) {
+        self.redeclared.truncate(cp.redeclared);
         for n in self.name_log.drain(cp.names..) {
             self.names.remove(&n);
         }
@@ -553,8 +558,9 @@ impl ToKernel {
         let (prefix, block) = cs.split_at(cs.len().checked_sub(count).ok_or("missing mutual definitions in kernel batch")?);
         self.declare(st, k, prefix)?;
         let declaration = self.mutual_definitions(st, k, block)?;
+        let had = self.had(st, k, block);
         k.declare(declaration).map_err(|e| self.check_error(st, k, e))?;
-        block.iter().try_for_each(|c| self.confirm(st, k, c))
+        self.confirm_all(st, k, block, had)
     }
 
     /// Declare the constants `cs` in order: an inductive type with its block (its types and constructors, by name
@@ -579,7 +585,7 @@ impl ToKernel {
                 continue;
             }
             // The constants the declaration `d` adds, each of which the kernel must then have as what it is here.
-            let mut added = vec![*c];
+            let mut added: smallvec::SmallVec<[&Const; 4]> = smallvec::smallvec![*c];
             let d = match &c.kind {
                 Kind::Axiom => Declaration::Axiom { signature: self.signature(st, k, c), unsafe_: c.unsafe_ },
                 Kind::Def { value, hints, partial, .. } => {
@@ -596,7 +602,7 @@ impl ToKernel {
                             done.insert(m.name);
                         }
                         let block = self.mutual_definitions(st, k, &members)?;
-                        added = members;
+                        added = members.into();
                         block
                     } else {
                         let signature = self.signature(st, k, c);
@@ -647,17 +653,33 @@ impl ToKernel {
                     continue;
                 }
             };
+            let had = self.had(st, k, &added);
             if let Err(e) = k.declare(d) {
                 let message = self.check_error(st, k, e);
                 if matches!(self.diagnostic, Some(Diagnostic::Internal)) { return Err(message); }
                 return Err(format!("{}: {message}", st.names.display(c.name)));
             }
-            added.into_iter().try_for_each(|c| self.confirm(st, k, c))?;
+            self.confirm_all(st, k, &added, had)?;
         }
         match apart.into_iter().find(|c| !with_types.contains(&c.name)) {
             Some(c) => Err(format!("{}: a constructor without its inductive type", st.names.display(c.name))),
             None => Ok(()),
         }
+    }
+
+    /// Whether the kernel has a declaration of the name of one of `added`, the constants of a declaration to submit: if it
+    /// takes the declaration, that is an identical one, and it installs nothing.
+    fn had(&mut self, st: &Store, k: &mut Input, added: &[&Const]) -> bool {
+        added.first().is_some_and(|c| {
+            let name = self.name(st, k, self.rename.get(&c.name).copied().unwrap_or(c.name));
+            k.declared(name)
+        })
+    }
+
+    /// [`Self::confirm`] of the constants of a declaration the kernel took, which it `had` already or not.
+    fn confirm_all(&mut self, st: &Store, k: &mut Input, added: &[&Const], had: bool) -> Result<(), String> {
+        if had { self.redeclared.extend(added.iter().map(|c| c.name)); }
+        added.iter().try_for_each(|c| self.confirm(st, k, c))
     }
 
     /// Whether the kernel has the constant `c`, just declared, as what it is here. It takes the kind and safety of a

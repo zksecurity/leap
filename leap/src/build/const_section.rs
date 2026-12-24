@@ -1308,6 +1308,17 @@ impl<'a> ConstSection<'a> {
         (node.pre, if node.num == 0 { crate::kernel::recorded::Part::Str(self.sym_str(node.val as u32)) } else { crate::kernel::recorded::Part::Num(node.val) })
     }
 
+    /// The name and the number of universe parameters in constant `idx`'s record, which its entry in the index repeats.
+    pub(crate) fn record_name_and_lparams(&self, idx: usize) -> (u32, u32) {
+        let mut head = self.record_head(idx);
+        (head.name, head.lparams.u32())
+    }
+
+    /// Where constant `idx`'s flags word is in the section.
+    pub(crate) fn flags_at(&self, idx: usize) -> usize {
+        self.record_head(idx).rest.1 - 4
+    }
+
     pub(crate) fn name_count(&self) -> usize { self.num_names }
 
     /// What the section records of constant `idx` but its terms and its block, its names' nodes as `name` numbers them.

@@ -1008,21 +1008,25 @@ impl Meta {
         }
     }
 
-    /// The constants named `n` module `m` can have in place of its own: the one it adopted, else those its imports, all of
-    /// them, installed.
+    /// Whether `c`, listed by module `m`, is the constant of its name that `m`'s imports have, as [`Meta::adopt_const`] and
+    /// [`Meta::adopt_stand_in_const`] compare them: its type, its value and all else.
+    pub(crate) fn is_imported_constant(&mut self, m: u32, c: &Const, lossy: bool) -> bool {
+        let modules = self.modules.as_ref().expect("the build's modules");
+        let (loaded, visible) = (modules.loaded(m), modules.visible(m));
+        let Some(i) = self.loaded_copy_in(m, &loaded, &visible, c.name) else { return false };
+        if self.modules.as_ref().is_some_and(|modules| modules.of_const(i) == m) { return false; }
+        self.can_adopt_const_at_in(Some(m), Some(&loaded), i, c)
+            || matches!(self.check_stand_in_adoption(m, &loaded, &visible, c, Exported::Absent, false, lossy), Ok(Some(_)))
+    }
+
+    /// The constants named `n` that module `m`'s imports installed.
     pub(crate) fn imported_constants(&self, m: u32, n: Name) -> Vec<&Const> {
         let modules = self.modules.as_ref().expect("the build's modules");
         let Some(i) = self.env.index_of(n) else { return Vec::new() };
+        let loaded = modules.loaded(m);
         let one = [i as u32];
-        let slots = self.env.copies(n).unwrap_or(&one).iter().map(|&i| i as usize);
-        let adopted: Vec<usize> = slots.clone().filter(|&i| modules.has_adopted_by(m, i)).collect();
-        let found = if adopted.is_empty() {
-            let loaded = modules.loaded(m);
-            slots.filter(|&i| modules.of_const(i) != m && loaded.contains(modules.of_const(i))).collect()
-        } else {
-            adopted
-        };
-        found.into_iter().map(|i| self.env.at(&self.st, i)).collect()
+        self.env.copies(n).unwrap_or(&one).iter().map(|&i| i as usize)
+            .filter(|&i| modules.of_const(i) != m && loaded.contains(modules.of_const(i))).map(|i| self.env.at(&self.st, i)).collect()
     }
 
     /// The constant named `n` the current module's environment has, of a module in its whole import closure or the
