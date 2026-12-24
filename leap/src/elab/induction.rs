@@ -1058,46 +1058,49 @@ impl<C: Core> Elab<C> {
             return Ok((introduced, None));
         };
         let saved_lctx = self.m.lctx();
-        if self.info.enabled && !fsub.is_empty() {
-            self.enter_goal(g_before);
-            let lctx = self.m.lctx();
-            for (&x, &e) in &fsub {
-                if let E::FVar(y) = self.m.st_ref().get(e)
-                    && self.m.ctx_contains(lctx, x)
-                {
-                    let user_name = self.m.fdecl(x).name;
-                    self.push_info_leaf(super::info_tree::Info::FVarAlias { user_name, id: y, base: x });
+        let res: R<u32> = (|| {
+            if self.info.enabled && !fsub.is_empty() {
+                self.enter_goal(g_before);
+                let lctx = self.m.lctx();
+                for (&x, &e) in &fsub {
+                    if let E::FVar(y) = self.m.st_ref().get(e)
+                        && self.m.ctx_contains(lctx, x)
+                    {
+                        let user_name = self.m.fdecl(x).name;
+                        self.push_info_leaf(super::info_tree::Info::FVarAlias { user_name, id: y, base: x });
+                    }
                 }
             }
-        }
-        if alt.info.proves_motive && !generalized.is_empty() {
-            let (gen_new, g2) = self.intro_n(g, generalized.len(), &[], false, true)?;
-            if self.info.enabled {
-                self.enter_goal(g2);
-                for (&x, &y) in generalized.iter().zip(&gen_new) {
-                    let user_name = self.m.fdecl(y).name;
-                    self.push_info_leaf(super::info_tree::Info::FVarAlias { user_name, id: y, base: x });
+            if alt.info.proves_motive && !generalized.is_empty() {
+                let (gen_new, g2) = self.intro_n(g, generalized.len(), &[], false, true)?;
+                if self.info.enabled {
+                    self.enter_goal(g2);
+                    for (&x, &y) in generalized.iter().zip(&gen_new) {
+                        let user_name = self.m.fdecl(y).name;
+                        self.push_info_leaf(super::info_tree::Info::FVarAlias { user_name, id: y, base: x });
+                    }
+                }
+                g = g2;
+            }
+            for &x in to_clear {
+                let x = match fsub.get(&x).map(|&e| self.m.st_ref().get(e)) {
+                    Some(E::FVar(y)) => y,
+                    Some(_) => continue,
+                    None => x,
+                };
+                g = self.try_clear(g, x);
+            }
+            if self.info.enabled && !to_tag.is_empty() {
+                self.enter_goal(g);
+                for (stx, fvar) in to_tag {
+                    let e = fsub.get(fvar).copied().unwrap_or_else(|| self.m.st().fvar(*fvar));
+                    self.add_local_var_info(stx, e);
                 }
             }
-            g = g2;
-        }
-        for &x in to_clear {
-            let x = match fsub.get(&x).map(|&e| self.m.st_ref().get(e)) {
-                Some(E::FVar(y)) => y,
-                Some(_) => continue,
-                None => x,
-            };
-            g = self.try_clear(g, x);
-        }
-        if self.info.enabled && !to_tag.is_empty() {
-            self.enter_goal(g);
-            for (stx, fvar) in to_tag {
-                let e = fsub.get(fvar).copied().unwrap_or_else(|| self.m.st().fvar(*fvar));
-                self.add_local_var_info(stx, e);
-            }
-        }
+            Ok(g)
+        })();
         self.m.set_lctx(saved_lctx);
-        Ok((introduced, Some(g)))
+        Ok((introduced, Some(res?)))
     }
 
     /// Lean's `elabElimTargets`: the targets of goal `g`, where a target that is not a variable, a
@@ -1118,9 +1121,14 @@ impl<C: Core> Elab<C> {
                         n
                     }
                     None => {
-                        h_idents.push(None);
                         let h = self.m.n("h");
-                        self.inaccessible(h)
+                        let name = self.inaccessible(h);
+                        let ident = Syntax::with_info(
+                            crate::syntax::Node::Ident(name, Vec::new()),
+                            hs.synth_info_canonical(),
+                        );
+                        h_idents.push(Some(ident));
+                        name
                     }
                 };
                 Some(name)

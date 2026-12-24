@@ -49,6 +49,19 @@ theorem testInductionGen (n acc : Nat) : n + acc = n + acc := by
     have _ := ih (acc + 1)
     have _ := k
     rfl
+
+theorem testAnonTargetAndRefs (o : Option Nat) : o = o := by
+  cases _ : o with
+  | none => rfl
+  | some _ => rfl
+
+theorem testTypedPatterns : Nat → Nat → Nat := by
+  rintro (aVal bVal : Nat)
+  obtain typedVal : Nat := aVal + bVal
+  exact typedVal
+
+theorem testRCasesNoWith (o : Option Nat) : o = o := by
+  rcases o <;> rfl
 """
 
 
@@ -115,6 +128,11 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None) -> dict:
             ("ind_acc_binder", "n acc : Nat", 3),
             ("ind_acc_use_zero", "have _ := acc", len("have _ := ") + 1),
             ("ind_acc_use_succ", "ih (acc + 1)", 5),
+            ("cases_anon_hole", "cases _ : o", len("cases ")),
+            ("rintro_typed_a", "aVal bVal : Nat", 1),
+            ("obtain_typed_val", "obtain typedVal : Nat", len("obtain ") + 1),
+            ("obtain_kw", "obtain typedVal : Nat", 2),
+            ("rcases_no_with_kw", "rcases o <;>", 2),
         ]
         for name, needle, off in probes:
             pos = pos_of(SRC, needle, off)
@@ -124,6 +142,12 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None) -> dict:
                 r = client.request(f"textDocument/{m}", base)
                 assert "error" not in r, (name, m, r)
                 p[m] = sort_locs(r["result"])
+            hov = client.request("textDocument/hover", base)
+            assert "error" not in hov, (name, "hover", hov)
+            hres = hov["result"]
+            p["hover_present"] = hres is not None
+            p["hover_range"] = hres.get("range") if isinstance(hres, dict) else None
+            p["hover_value"] = (hres.get("contents") or {}).get("value") if isinstance(hres, dict) else None
             refs = client.request("textDocument/references", {**base, "context": {"includeDeclaration": True}})
             assert "error" not in refs, (name, refs)
             p["references"] = sort_locs(refs["result"])
@@ -165,3 +189,6 @@ assert len(leap_res["obtain_binder_left"]["references"]) >= 2
 assert len(leap_res["cases_hOpt_binder"]["references"]) >= 3
 assert len(leap_res["rcases_hEq_binder"]["references"]) >= 2
 assert len(leap_res["ind_acc_binder"]["references"]) >= 4
+assert leap_res["cases_anon_hole"]["hover_present"]
+assert leap_res["rintro_typed_a"]["hover_present"]
+assert leap_res["obtain_typed_val"]["hover_present"]

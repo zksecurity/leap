@@ -437,7 +437,8 @@ impl<C: Core> Elab<C> {
     /// `rcases e,* (with pat)?`.
     pub(super) fn tac_rcases(&mut self, stx: &Syntax, goals: &mut Goals) -> R<()> {
         let g = self.main_goal_pub(goals)?;
-        let pat = if stx.arg(2).nargs() > 0 { self.parse_pat(&stx.arg(2).arg(1))? } else { Pat::Tuple(Syntax::missing(), Vec::new()) };
+        let tk = stx.arg(0);
+        let pat = if stx.arg(2).nargs() > 0 { self.parse_pat(&stx.arg(2).arg(1))? } else { Pat::Tuple(tk, Vec::new()) };
         let mut tgts = Vec::new();
         for t in stx.arg(1).args().iter().filter(|a| a.atom_val().is_none()) {
             // `h : e`, the name a `binderIdent`.
@@ -447,7 +448,12 @@ impl<C: Core> Elab<C> {
                     Some(n) => (Some(hs), n),
                     None => {
                         let h = self.m.n("h");
-                        (None, self.inaccessible(h))
+                        let name = self.inaccessible(h);
+                        let ident = Syntax::with_info(
+                            crate::syntax::Node::Ident(name, Vec::new()),
+                            hs.synth_info_canonical(),
+                        );
+                        (Some(ident), name)
                     }
                 }
             });
@@ -461,13 +467,13 @@ impl<C: Core> Elab<C> {
     /// `obtain pat (: ty)? (:= vals)?`.
     pub(super) fn tac_obtain(&mut self, stx: &Syntax, goals: &mut Goals) -> R<()> {
         let g = self.main_goal_pub(goals)?;
+        let tk = stx.arg(0);
         let pat = if stx.arg(1).nargs() > 0 { Some(self.parse_pat(&stx.arg(1).arg(0))?) } else { None };
         let ty = (stx.arg(2).nargs() > 0).then(|| stx.arg(2).arg(1));
         if stx.arg(3).nargs() > 0 {
-            let mut p = pat.unwrap_or_else(|| Pat::blank(&mut |s| self.m.n(s)));
+            let mut p = pat.unwrap_or_else(|| Pat::One(tk.clone(), self.m.n("_")));
             if let Some(t) = ty {
-                let r = p.ref_stx().clone();
-                p = Pat::Typed(r, Box::new(p), t, None);
+                p = Pat::Typed(tk, Box::new(p), t, None);
             }
             let vals: Vec<(Option<(Option<Syntax>, Name)>, Syntax)> = stx.arg(3).arg(1).args().iter().filter(|a| a.atom_val().is_none()).map(|a| (None, a.clone())).collect();
             let gs = self.rcases_targets(g, &vals, p)?;
@@ -481,7 +487,7 @@ impl<C: Core> Elab<C> {
         let this = self.m.n("this");
         let us = self.m.n("_");
         let rfl = self.m.n("rfl");
-        let p = pat.unwrap_or_else(|| Pat::One(Syntax::missing(), this));
+        let p = pat.unwrap_or_else(|| Pat::One(tk, this));
         let g1 = self.m.new_mvar(tye, MKind::SyntheticOpaque);
         let name = p.name(us, rfl).unwrap_or(this);
         let g2 = self.assert_hyp(g, name, tye, g1)?;
@@ -497,7 +503,7 @@ impl<C: Core> Elab<C> {
     /// `rintro pats* (: ty)?`.
     pub(super) fn tac_rintro(&mut self, stx: &Syntax, goals: &mut Goals) -> R<()> {
         let ty = (stx.arg(2).nargs() > 0).then(|| stx.arg(2).arg(1));
-        let pats = self.expand_rintro_patterns(stx.arg(1).args(), ty.as_ref())?;
+        let pats = self.expand_rintro_patterns(&Syntax::missing(), stx.arg(1).args(), ty.as_ref())?;
         let g = self.main_goal_pub(goals)?;
         let gs = self.rintro(g, &pats)?;
         goals.splice(0..1, gs);
@@ -521,20 +527,22 @@ impl<C: Core> Elab<C> {
     }
 
     /// Lean's `expandRIntroPats`: flatten grouped binders, applying the nearest enclosing type to each pattern.
-    pub(super) fn expand_rintro_patterns(&mut self, pats: &[Syntax], ty: Option<&Syntax>) -> R<Vec<Pat>> {
+    pub(super) fn expand_rintro_patterns(&mut self, ref_stx: &Syntax, pats: &[Syntax], ty: Option<&Syntax>) -> R<Vec<Pat>> {
         let mut out = Vec::new();
         for p in pats {
             match self.last_kind(p).as_str() {
                 "one" => {
                     let pat = self.parse_pat(&p.arg(0))?;
                     out.push(match ty {
-                        Some(ty) => Pat::Typed(p.clone(), Box::new(pat), ty.clone(), None),
+                        Some(ty) => Pat::Typed(ref_stx.clone(), Box::new(pat), ty.clone(), None),
                         None => pat,
                     });
                 }
                 "binder" => {
+                    let inner_pats = p.arg(1).args();
+                    let inner_ref = if inner_pats.len() == 1 { p.clone() } else { Syntax::missing() };
                     let inner_ty = (p.arg(2).nargs() > 0).then(|| p.arg(2).arg(1));
-                    out.extend(self.expand_rintro_patterns(p.arg(1).args(), inner_ty.as_ref().or(ty))?);
+                    out.extend(self.expand_rintro_patterns(&inner_ref, inner_pats, inner_ty.as_ref().or(ty))?);
                 }
                 _ => return err("rintro: unsupported binder pattern"),
             }
