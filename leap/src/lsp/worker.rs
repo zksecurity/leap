@@ -84,6 +84,8 @@ fn request_ready_at(method: &str, params_json: &str, file_map: &FileMap, elabora
             | "textDocument/inlayHint"
             | "textDocument/codeAction"
             | "codeAction/resolve"
+            | "$/leap/finishCodeAction"
+            | "$/leap/finishCodeActionResolve"
             | "completionItem/resolve"
     ) {
         return false;
@@ -129,6 +131,7 @@ fn empty_response_for_header_error(method: &str) -> Option<Value> {
         | "textDocument/foldingRange"
         | "textDocument/inlayHint"
         | "textDocument/codeAction"
+        | "$/leap/finishCodeAction"
         | "textDocument/documentHighlight"
         | "textDocument/references"
         | "textDocument/definition"
@@ -394,6 +397,8 @@ fn read_events(
                 | "textDocument/inlayHint"
                 | "textDocument/codeAction"
                 | "codeAction/resolve"
+                | "$/leap/finishCodeAction"
+                | "$/leap/finishCodeActionResolve"
                 | "$/lean/plainGoal"
                 | "$/lean/plainTermGoal"
                 | "$/lean/rpc/connect"
@@ -581,6 +586,7 @@ pub fn run(_args: &[String]) -> i32 {
         settings: setup.module_settings,
         natives: setup.natives.iter().map(|(k, v)| (k.clone(), PathBuf::from(v))).collect(),
         precompiled: setup.precompiled,
+        olean_search_path: setup.olean_search_path,
         silent_diagnostic_support: init.silent_diagnostic_support,
         init_params_json: init.init_params_json.clone(),
         has_widgets: init.has_widgets,
