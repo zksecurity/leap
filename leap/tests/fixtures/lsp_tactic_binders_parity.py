@@ -127,11 +127,11 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None) -> dict:
     try:
         client.initialize()
         client.did_open(main_uri, SRC, version=1)
-        diags = client.wait_for_diagnostics(main_uri, 1)
+        client.wait_for_diagnostics(main_uri, 1)
         client.request("$/lean/waitForILeans", {"uri": main_uri, "version": 1})
 
         out = {}
-        out["diagnostics"] = norm_diags(diags)
+        out["diagnostics"] = norm_diags(client.diagnostics.get(main_uri))
         sem = client.request("textDocument/semanticTokens/full", {"textDocument": {"uri": main_uri}})
         assert "error" not in sem, sem
         out["semanticTokens"] = sem["result"]["data"]
