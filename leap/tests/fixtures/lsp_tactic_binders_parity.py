@@ -62,6 +62,15 @@ theorem testTypedPatterns : Nat → Nat → Nat := by
 
 theorem testRCasesNoWith (o : Option Nat) : o = o := by
   rcases o <;> rfl
+
+set_option linter.unusedVariables true in
+theorem testShowMultiGoal :
+    (∀ y : Nat, True) ∧ (∀ y : Bool, True) ∧ (∀ y : String, y = y) := by
+  refine ⟨fun y => ?_, fun y => ?_, fun y => ?_⟩
+  show y = y
+  · rfl
+  · trivial
+  · trivial
 """
 
 
@@ -97,16 +106,32 @@ def norm_rename(val):
     return out
 
 
+def norm_diags(diags):
+    out = []
+    for d in diags:
+        sev = d.get("severity")
+        if sev not in (1, 2):
+            continue
+        r = d["range"]
+        out.append((
+            r["start"]["line"], r["start"]["character"],
+            r["end"]["line"], r["end"]["character"],
+            sev, d.get("message", "").strip(),
+        ))
+    return sorted(out)
+
+
 def collect(cmd: list[str], extra_env: dict[str, str] | None = None) -> dict:
     client = LspClient(cmd, project_dir, env=extra_env)
     client.start()
     try:
         client.initialize()
         client.did_open(main_uri, SRC, version=1)
-        client.wait_for_diagnostics(main_uri, 1)
+        diags = client.wait_for_diagnostics(main_uri, 1)
         client.request("$/lean/waitForILeans", {"uri": main_uri, "version": 1})
 
         out = {}
+        out["diagnostics"] = norm_diags(diags)
         sem = client.request("textDocument/semanticTokens/full", {"textDocument": {"uri": main_uri}})
         assert "error" not in sem, sem
         out["semanticTokens"] = sem["result"]["data"]
@@ -133,6 +158,8 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None) -> dict:
             ("obtain_typed_val", "obtain typedVal : Nat", len("obtain ") + 1),
             ("obtain_kw", "obtain typedVal : Nat", 2),
             ("rcases_no_with_kw", "rcases o <;>", 2),
+            ("show_y_use", "show y = y", len("show ")),
+            ("show_y_goal2_binder", "fun y => ?_⟩", len("fun ")),
         ]
         for name, needle, off in probes:
             pos = pos_of(SRC, needle, off)
@@ -192,3 +219,7 @@ assert len(leap_res["ind_acc_binder"]["references"]) >= 4
 assert leap_res["cases_anon_hole"]["hover_present"]
 assert leap_res["rintro_typed_a"]["hover_present"]
 assert leap_res["obtain_typed_val"]["hover_present"]
+assert len(leap_res["diagnostics"]) == 2, f"expected 2 unused-variable warnings: {leap_res['diagnostics']}"
+assert all("unused variable `y`" in d[5] for d in leap_res["diagnostics"]), leap_res["diagnostics"]
+assert "String" in (leap_res["show_y_use"]["hover_value"] or ""), leap_res["show_y_use"]
+assert len(leap_res["show_y_goal2_binder"]["references"]) == 3, leap_res["show_y_goal2_binder"]
