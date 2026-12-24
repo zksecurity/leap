@@ -61,9 +61,9 @@ Both `parse::artifact::Module` and `enter_root_view` take `expose_all` and `expo
 
 ## Repeated theorem statements
 
-When all visible declarations of a name are safe, non-partial theorems, their statements can match even when they refer to different copies of a helper theorem. Each such pair of references must have the same display name and universe arguments. The helper's visible declarations must also all be safe, non-partial theorems. The kernel compares their ordered universe parameters and statements recursively, without inspecting proofs.
+When all visible declarations of a name are safe, non-partial theorems, their statements can match even when they refer to different copies of a helper theorem. Each such pair of references must have the same display name and universe arguments, and all visible declarations of the helper must also be safe, non-partial theorems. The kernel compares their ordered universe parameters and statements recursively without inspecting proofs.
 
-An axiom or a definition visible as an axiom keeps the comparison strict for that name. Selecting one copy for future references preserves the original references in installed terms and saved checks.
+An axiom or a definition visible as an axiom keeps the comparison strict for that name. Selecting one copy for future references preserves the original references in installed terms and saved checks. As a result, Leap can reject an import that Lean accepts when matching helpers are axioms, definitions visible as axioms, or a mix of theorems and axioms.
 
 ## Import roots
 
