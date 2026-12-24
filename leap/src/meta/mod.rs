@@ -2134,21 +2134,12 @@ pub struct Meta {
 }
 
 /// Driver bookkeeping deferred from an on-demand `Lean.importModules` install until the current module finishes
-/// and `driver.rs` regains access to `Cx.artifacts`, `Cx.export`, and `Held`.
+/// and `driver.rs` regains access to `Cx.artifacts` and `Cx.export`.
 pub(crate) struct OnDemandSync {
     pub(crate) index: u32,
     pub(crate) name: String,
-    pub(crate) artifact: crate::artifact::Hash,
-    pub(crate) origin: crate::artifact::Origin,
-    pub(crate) kernel_hash: crate::artifact::Hash,
-    pub(crate) kernel_section: crate::kernel::worker::SectionAt,
-    pub(crate) native: crate::kernel::worker::NativeModule,
-    pub(crate) from_user_cache: bool,
-    pub(crate) rechecked: bool,
     pub(crate) partial_axioms: Vec<(u32, crate::kernel::worker::WireName)>,
     pub(crate) unexposed_defs: crate::kernel::worker::HiddenNames,
-    pub(crate) is_module: bool,
-    pub(crate) self_digests: crate::build::interface::SelfDigests,
     pub(crate) parser_module: crate::parse::state::Module,
     pub(crate) has_parser_entries: bool,
 }

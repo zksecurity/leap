@@ -1193,7 +1193,7 @@ fn build_with(
             deferred_restage = zygote.detach_kernel_restage(true);
             deferred_dep_write = zygote.take_pending_dep_write();
             _fallback_dep_lease = zygote.take_fallback_dep_lease();
-            zygote.configure_resolver_for_lane(&[only_k], None, None);
+            zygote.configure_resolver_for_lane(&[only_k], None);
             drop(zygote);
             let only_name = layout.names[only_k].clone();
             settings.retain(|k, _| k == &only_name);
@@ -1636,15 +1636,7 @@ fn build_with(
                 let s = module(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, forget_lane_state, &mut stages, None);
                 let used_on_demand_imports = cx.e.m.on_demand_used;
                 if !matches!(s, Status::Failed { .. }) {
-                    let needed_later = |u: usize| -> bool {
-                        if let Some(lane) = &lane {
-                            batch_has_more && lane.has_queued_importer(u)
-                        } else {
-                            sequential.as_slice().iter().any(|&next| layout.imports[next].iter().any(|&(j, _)| j == u))
-                        }
-                    };
-                    sync_on_demand_workspace_imports(&mut cx, &mut held, needed_later)
-                        .unwrap_or_else(|e| panic!("{m}: {e}"));
+                    sync_on_demand_workspace_imports(&mut cx);
                 }
                 let reads = if cache.is_some() { crate::elab::lean_meta::take_file_reads(&mut cx.e) } else { None };
                 let file_name = if cache.is_some() { crate::elab::lean_meta::take_file_name_verdict(&mut cx.e) } else { None };
@@ -3939,21 +3931,17 @@ fn cache_scope(
     })
 }
 
-/// Sync driver-level bookkeeping (`cx.artifacts`, `cx.export`, `meta.kernel`, `held.present`) for any workspace
-/// modules installed on demand via `Lean.importModules` during elaboration of the current module.
+/// Sync driver-level bookkeeping (`cx.artifacts` partial axioms / unexposed defs and `cx.export` parser state) for
+/// any workspace modules installed on demand via `Lean.importModules` during elaboration of the current module.
 ///
-/// Only modules statically imported by a remaining module in this lane (`needed_for_later_static`) are imported
-/// into the lane's live kernel (so purely on-demand loads never write `committed` rows to the build-wide trust
-/// log). Any kernel refusal on a module needed for a later static import is returned as an error rather than
-/// silently leaving `held.present[u]` false.
-fn sync_on_demand_workspace_imports(
-    cx: &mut Cx,
-    held: &mut super::checkpoint::Held,
-    needed_for_later_static: impl Fn(usize) -> bool,
-) -> Result<(), String> {
+/// Purely on-demand modules are intentionally left out of the lane's live kernel and `held.present` so they never
+/// write `committed` rows to the build-wide trust log; if a later module in the same lane statically imports one,
+/// `install_prefetched_artifact_timed` adopts the already-installed constants/records and runs the regular kernel
+/// import or repack then.
+fn sync_on_demand_workspace_imports(cx: &mut Cx) {
     let pending = std::mem::take(&mut cx.e.m.on_demand_sync);
     if pending.is_empty() {
-        return Ok(());
+        return;
     }
     for s in pending {
         let u = s.index as usize;
@@ -3965,60 +3953,9 @@ fn sync_on_demand_workspace_imports(
         if !s.has_parser_entries {
             cx.export.mark_empty_built(&s.name);
         }
-        if u < held.present.len() && !held.present[u] && needed_for_later_static(u) {
-            if s.rechecked {
-                return Err(format!(
-                    "{}: on-demand interface hit requires kernel recheck before a later static import in this lane",
-                    s.name
-                ));
-            }
-            cx.artifacts.set(u, s.artifact, s.origin);
-            cx.artifacts.set_digests(u, s.is_module, s.self_digests);
-            let already_in_ws = cx.e.m.ws_kernel_preinstalled.remove(&s.index)
-                && cx.artifacts.kernel_hash(u) == Some(s.kernel_hash);
-            if already_in_ws {
-                if !s.unexposed_defs.is_empty() {
-                    let mapped_u = cx.e.m.root_kernels.sources.image_index(s.index);
-                    if let Some(Err(e)) = cx.e.m.with_live_kernel(|kernel| kernel.register_unexposed_defs(mapped_u, s.unexposed_defs.clone())) {
-                        return Err(format!("{}: register unexposed defs for on-demand module: {e}", s.name));
-                    }
-                }
-                cx.artifacts.set_kernel(u, s.kernel_hash);
-                held.present[u] = true;
-            } else if cx.e.m.kernel.is_some() {
-                let mut native = s.native;
-                if let Some(modules) = cx.e.m.modules.as_ref() {
-                    native.partial_axioms = super::artifacts::module_partial_axioms(cx.artifacts.partial_axioms(), modules, s.index);
-                }
-                let mapped = cx.e.m.root_kernels.sources.image_module(native);
-                let import_res = cx.e.m.with_live_kernel(|kernel| {
-                    if s.from_user_cache {
-                        kernel.import_cached_section(mapped.clone(), s.kernel_section.clone())
-                    } else {
-                        kernel.import_section(mapped.clone(), s.kernel_section.clone())
-                    }
-                });
-                match import_res {
-                    Some(Ok(())) => {
-                        cx.artifacts.set_kernel(u, s.kernel_hash);
-                        held.present[u] = true;
-                    }
-                    Some(Err(e)) => {
-                        return Err(format!("{}: sync on-demand kernel import failed: {e}", s.name));
-                    }
-                    None => {
-                        return Err(format!("{}: lane kernel unavailable while syncing on-demand import", s.name));
-                    }
-                }
-            } else {
-                cx.artifacts.set_kernel(u, s.kernel_hash);
-                held.present[u] = true;
-            }
-        }
     }
     cx.e.m.root_kernels.sources.partial_axioms = cx.artifacts.partial_axioms().to_vec();
     cx.e.m.root_kernels.sources.unexposed_defs = cx.artifacts.unexposed_defs().clone();
-    Ok(())
 }
 
 /// Whether `messages` or the artifact `hash` in `store` embeds the module's source path, package root, or workspace

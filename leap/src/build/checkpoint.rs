@@ -750,8 +750,13 @@ fn install_prefetched_artifact_timed(
         super::driver::enter_module(cx, module);
     }
     let t_step0 = timings.is_some().then(std::time::Instant::now);
+    // If an earlier module in this lane already installed `k` on demand via `Lean.importModules`, its constants,
+    // extension entries, IR, records, recursion metadata, parser entries, partial axioms, and unexposed defs are
+    // already settled on the main branch; only the live-kernel installation (or regular repack) and driver artifact
+    // bookkeeping remain.
+    let already_on_demand = !is_zygote && cx.e.m.installed_workspace.contains_key(&(k as u32));
     let defer_commit_side_effects = needs_repack || (!is_zygote && from_user_cache);
-    if load_entries && !defer_commit_side_effects {
+    if !already_on_demand && load_entries && !defer_commit_side_effects {
         crate::elab::lean_meta::install_module_entries(
             &mut cx.e, module, &artifact, output.entries_immutable,
             output.cold_entries_immutable, output.cold_entries_exts.take(),
@@ -763,39 +768,43 @@ fn install_prefetched_artifact_timed(
     }
     let t_step1 = timings.is_some().then(std::time::Instant::now);
     let meta = &mut cx.e.m;
-    if lossy_stand_in
-        && let Some(modules) = meta.modules.as_mut()
-        && let Some(cur) = modules.current
-    {
-        modules.mark_lossy(cur);
-    }
     let first_env = meta.env.len();
     let index = meta.modules.as_ref().expect("the build's modules").current.expect("the module entered");
-    let decoded = decode_artifact_consts(&mut meta.st, module, &artifact, &output).unwrap_or_else(|e| panic!("{e}"));
-    let mapped = crate::env::MappedModule::deferred(artifact.path.clone(), decoded.const_off, decoded.const_len, artifact.hash);
-    let mapped_mod = meta.env.add_mapped_module(mapped);
-    if !defer_commit_side_effects {
-        for &(wf_idx, name) in &decoded.wf_names {
-            meta.env.push_lazy_wf(name, mapped_mod, wf_idx, index);
-        }
-        for &(struct_idx, name) in &decoded.structural_names {
-            meta.env.push_lazy_structural(name, mapped_mod, struct_idx, index);
-        }
-    }
     let already_in_dep_kernel = is_zygote && meta.kernel_preinstalled.remove(&(k as u32));
     let already_in_ws_kernel = in_kernel || is_zygote && meta.ws_kernel_preinstalled.remove(&(k as u32));
     let prev_partial_axioms = cx.artifacts.partial_axioms().len();
     let prev_unexposed_defs = cx.artifacts.unexposed_defs().clone();
-    let restored_unexposed = if already_in_dep_kernel {
-        Default::default()
+    let (mapped_mod, restored_unexposed, wf_names, structural_names) = if already_on_demand {
+        let restored_unexposed = cx.artifacts.unexposed_defs().get(&(k as u32)).cloned().unwrap_or_default();
+        (0u32, restored_unexposed, Vec::new(), Vec::new())
     } else {
-        cx.artifacts.record_partial_axioms_json(k, &mut meta.st.names, &output.partial_axioms);
-        cx.artifacts.record_unexposed_defs_list(k, decoded.unexposed.clone())
+        if lossy_stand_in
+            && let Some(modules) = meta.modules.as_mut()
+            && let Some(cur) = modules.current
+        {
+            modules.mark_lossy(cur);
+        }
+        let decoded = decode_artifact_consts(&mut meta.st, module, &artifact, &output).unwrap_or_else(|e| panic!("{e}"));
+        let mapped = crate::env::MappedModule::deferred(artifact.path.clone(), decoded.const_off, decoded.const_len, artifact.hash);
+        let mapped_mod = meta.env.add_mapped_module(mapped);
+        if !defer_commit_side_effects {
+            for &(wf_idx, name) in &decoded.wf_names {
+                meta.env.push_lazy_wf(name, mapped_mod, wf_idx, index);
+            }
+            for &(struct_idx, name) in &decoded.structural_names {
+                meta.env.push_lazy_structural(name, mapped_mod, struct_idx, index);
+            }
+        }
+        let restored_unexposed = if already_in_dep_kernel {
+            Default::default()
+        } else {
+            cx.artifacts.record_partial_axioms_json(k, &mut meta.st.names, &output.partial_axioms);
+            cx.artifacts.record_unexposed_defs_list(k, decoded.unexposed.clone())
+        };
+        install_const_entries_in(meta, module, ConstInstallTarget::Main, mapped_mod, &decoded, is_stand_in, needs_repack)
+            .unwrap_or_else(|e| panic!("{e}"));
+        (mapped_mod, restored_unexposed, decoded.wf_names, decoded.structural_names)
     };
-    install_const_entries_in(meta, module, ConstInstallTarget::Main, mapped_mod, &decoded, is_stand_in, needs_repack)
-        .unwrap_or_else(|e| panic!("{e}"));
-    let wf_names = decoded.wf_names;
-    let structural_names = decoded.structural_names;
     if let (Some(t), Some(t1_w)) = (timings.as_deref_mut(), t_step1) {
         t.consts_ns += t1_w.elapsed().as_nanos();
     }
@@ -814,7 +823,12 @@ fn install_prefetched_artifact_timed(
             // recorded on the worker and is returned by begin_module.
             let _ = meta.with_live_kernel(|kernel| kernel.flush_imports());
         }
-        let (mut added, unsafe_defs): (Vec<_>, Vec<_>) = meta.env.since(&meta.st, first_env).partition(|c| !c.unsafe_);
+        let (mut added, unsafe_defs): (Vec<_>, Vec<_>) = if already_on_demand {
+            let idxs: Vec<usize> = meta.modules.as_ref().expect("the build's modules").constants(index).collect();
+            idxs.into_iter().map(|i| meta.env.at(&meta.st, i)).partition(|c| !c.unsafe_)
+        } else {
+            meta.env.since(&meta.st, first_env).partition(|c| !c.unsafe_)
+        };
         added.extend(unsafe_defs);
         let native = cx.artifacts.native(k, meta.modules.as_ref().expect("the build's modules"));
         let provenance = if is_stand_in {
@@ -843,7 +857,12 @@ fn install_prefetched_artifact_timed(
             other => {
                 if let Some(Err(err)) = other {
                     let reason = match err {
-                        RequestError::Refused(reason) => reason,
+                        RequestError::Refused(reason) => {
+                            if already_on_demand {
+                                panic!("{module}: kernel repack failed for already-installed on-demand module: {reason}");
+                            }
+                            reason
+                        }
                         RequestError::Irreversible(reason) => {
                             // A lane must be replaced by its supervisor. The zygote can restore
                             // the accepted imports on a fresh kernel before retrying from source.
@@ -853,6 +872,8 @@ fn install_prefetched_artifact_timed(
                         }
                     };
                     eprintln!("{module}: kernel repack failed, rebuilding from source: {reason}");
+                } else if already_on_demand {
+                    panic!("{module}: kernel unavailable for repack of already-installed on-demand module");
                 }
                 cx.artifacts.truncate_partial_axioms(prev_partial_axioms);
                 cx.artifacts.restore_unexposed_defs(prev_unexposed_defs);
@@ -882,14 +903,16 @@ fn install_prefetched_artifact_timed(
             .unwrap_or_else(|e| output::fatal(format_args!("store repacked artifact for {module} in {}", cx.artifacts.dir.display()), e));
         let new_artifact = Artifact::open(&cx.artifacts.dir, &new_hash)
             .unwrap_or_else(|e| panic!("{module}: opening repacked artifact: {e}"));
-        let (new_const_off, new_const_len, _) = new_artifact.place(Section::Constants).unwrap_or_else(|e| panic!("{module}: {e}"));
-        let new_mapped = crate::env::MappedModule::deferred(new_artifact.path.clone(), new_const_off, new_const_len, new_artifact.hash);
-        let new_mapped_mod = meta.env.add_mapped_module(new_mapped);
-        for (wf_idx, name) in wf_names {
-            meta.env.push_lazy_wf(name, new_mapped_mod, wf_idx, index);
-        }
-        for (struct_idx, name) in structural_names {
-            meta.env.push_lazy_structural(name, new_mapped_mod, struct_idx, index);
+        if !already_on_demand {
+            let (new_const_off, new_const_len, _) = new_artifact.place(Section::Constants).unwrap_or_else(|e| panic!("{module}: {e}"));
+            let new_mapped = crate::env::MappedModule::deferred(new_artifact.path.clone(), new_const_off, new_const_len, new_artifact.hash);
+            let new_mapped_mod = meta.env.add_mapped_module(new_mapped);
+            for (wf_idx, name) in wf_names {
+                meta.env.push_lazy_wf(name, new_mapped_mod, wf_idx, index);
+            }
+            for (struct_idx, name) in structural_names {
+                meta.env.push_lazy_structural(name, new_mapped_mod, struct_idx, index);
+            }
         }
         let (new_k_off, new_k_len, new_k_hash) = new_artifact.place(Section::Kernel).unwrap_or_else(|e| panic!("{module}: {e}"));
         debug_assert_eq!(new_k_hash, new_kernel_hash);
@@ -903,6 +926,10 @@ fn install_prefetched_artifact_timed(
                 res.unwrap_or_else(|e| panic!("{module}: registering unexposed defs after repack: {e}"));
             }
         }
+        if already_on_demand {
+            meta.root_kernels.sources.imported.retain(|(m, _, _)| m.index != native.index);
+            meta.root_kernels.sources.on_demand_recheck.remove(&(k as u32));
+        }
         meta.root_kernels.sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, false));
         if meta.root_kernels.sources.partial_axioms.len() == prev_partial_axioms {
             meta.root_kernels.sources.partial_axioms.extend_from_slice(&cx.artifacts.partial_axioms()[prev_partial_axioms..]);
@@ -911,7 +938,7 @@ fn install_prefetched_artifact_timed(
         }
         meta.root_kernels.sources.unexposed_defs = cx.artifacts.unexposed_defs().clone();
         cx.artifacts.set_kernel(k, new_k_hash);
-        if load_entries {
+        if !already_on_demand && load_entries {
             crate::elab::lean_meta::install_module_entries(
                 &mut cx.e, module, &new_artifact, output.entries_immutable,
                 output.cold_entries_immutable, output.cold_entries_exts.take(),
@@ -933,6 +960,10 @@ fn install_prefetched_artifact_timed(
         let at = crate::kernel::worker::SectionAt { path: artifact.path.clone(), offset: kernel_offset as u64, len: kernel_len as u64, hash: kernel_hash };
         let modules = meta.modules.as_ref().expect("the build's modules");
         let native = cx.artifacts.native(k, modules);
+        if already_on_demand {
+            meta.root_kernels.sources.imported.retain(|(m, _, _)| m.index != native.index);
+            meta.root_kernels.sources.on_demand_recheck.remove(&(k as u32));
+        }
         meta.root_kernels.sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, from_user_cache));
         if meta.root_kernels.sources.partial_axioms.len() == prev_partial_axioms {
             meta.root_kernels.sources.partial_axioms.extend_from_slice(&cx.artifacts.partial_axioms()[prev_partial_axioms..]);
@@ -958,7 +989,7 @@ fn install_prefetched_artifact_timed(
             }).expect("checkpoint imports use the kernel");
             if let Err(err) = import_res {
                 let alive = cx.e.m.kernel.as_mut().is_some_and(|k| k.alive());
-                if !is_zygote && from_user_cache && alive {
+                if !already_on_demand && !is_zygote && from_user_cache && alive {
                     eprintln!("{module}: cached kernel import refused, rebuilding: {err}");
                     cx.artifacts.truncate_partial_axioms(prev_partial_axioms);
                     cx.artifacts.restore_unexposed_defs(prev_unexposed_defs);
@@ -976,13 +1007,17 @@ fn install_prefetched_artifact_timed(
                 cx.e.m.kernel_replayed.push((native.index, at.clone(), from_user_cache));
             }
         }
-        if defer_commit_side_effects {
+        if !already_on_demand && defer_commit_side_effects {
             for (wf_idx, name) in wf_names {
                 cx.e.m.env.push_lazy_wf(name, mapped_mod, wf_idx, index);
             }
             for (struct_idx, name) in structural_names {
                 cx.e.m.env.push_lazy_structural(name, mapped_mod, struct_idx, index);
             }
+        }
+        if already_on_demand {
+            cx.e.m.root_kernels.sources.imported.retain(|(m, _, _)| m.index != native.index);
+            cx.e.m.root_kernels.sources.on_demand_recheck.remove(&(k as u32));
         }
         cx.e.m.root_kernels.sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, from_user_cache));
         if cx.e.m.root_kernels.sources.partial_axioms.len() == prev_partial_axioms {
@@ -992,7 +1027,7 @@ fn install_prefetched_artifact_timed(
         }
         cx.e.m.root_kernels.sources.unexposed_defs = cx.artifacts.unexposed_defs().clone();
         cx.artifacts.set_kernel(k, kernel_hash);
-        if defer_commit_side_effects && load_entries {
+        if !already_on_demand && defer_commit_side_effects && load_entries {
             crate::elab::lean_meta::install_module_entries(
                 &mut cx.e, module, &artifact, output.entries_immutable,
                 output.cold_entries_immutable, output.cold_entries_exts.take(),
@@ -1007,22 +1042,25 @@ fn install_prefetched_artifact_timed(
     let meta = &mut cx.e.m;
     meta.kernel_pending.clear();
     let t2 = crate::instr::count_with_workers();
-    cx.e.restore_recursion(&output.recursion);
-    crate::record_bin::decode_each(&mut cx.e, |e| &mut e.m.st.names, &records, |e, record| {
-        if let crate::record::Record::FunIndInfo { name, fun_name, ref level_mask, ref params } = record {
-            e.record_fun_ind_info(name, fun_name, level_mask.clone(), params);
+    if !already_on_demand {
+        cx.e.restore_recursion(&output.recursion);
+        crate::record_bin::decode_each(&mut cx.e, |e| &mut e.m.st.names, &records, |e, record| {
+            if let crate::record::Record::FunIndInfo { name, fun_name, ref level_mask, ref params } = record {
+                e.record_fun_ind_info(name, fun_name, level_mask.clone(), params);
+            }
+            e.m.install_entry(&record);
+        }).expect("checkpoint records");
+        let meta = &mut cx.e.m;
+        crate::elab::lean_meta::drop_records(module);
+        meta.entries_changed();
+        let (parser_module, has_parser_entries) = parse_module_parser_entries(&mut meta.st.names, output.imports, &output.parser)
+            .unwrap_or_else(|e| panic!("{module}: {e}"));
+        cx.export.add(module.into(), parser_module);
+        if !has_parser_entries {
+            cx.export.mark_empty_built(module);
         }
-        e.m.install_entry(&record);
-    }).expect("checkpoint records");
-    let meta = &mut cx.e.m;
-    crate::elab::lean_meta::drop_records(module);
-    meta.entries_changed();
-    let (parser_module, has_parser_entries) = parse_module_parser_entries(&mut meta.st.names, output.imports, &output.parser)
-        .unwrap_or_else(|e| panic!("{module}: {e}"));
-    cx.export.add(module.into(), parser_module);
-    if !has_parser_entries {
-        cx.export.mark_empty_built(module);
     }
+    let meta = &mut cx.e.m;
     if cx.reference.is_some() && !output.renames.is_empty() {
         cx.renamed.insert(index, output.renames.iter().map(|(stock, ours)| {
             (crate::info::name(&mut meta.st.names, stock), crate::info::name(&mut meta.st.names, ours))
@@ -5673,12 +5711,9 @@ impl<'a> Zygote<'a> {
         &mut self,
         batch: &[usize],
         wait_file: Option<PathBuf>,
-        lane_stride: Option<(u32, u32)>,
     ) {
         let mut published_map = FxHashMap::default();
         let n = self.layout.names.len();
-        self.cx.e.m.root_kernels.sources.catalog_index_stride =
-            lane_stride.map(|(id, count)| (n as u32, id, count));
         for idx in self.layout.deps..n {
             if !self.lane.is_published(idx) {
                 continue;
@@ -6339,11 +6374,6 @@ impl Watch {
 }
 
 impl Lane {
-    /// Whether any module still queued in this lane statically imports module `u`.
-    pub(super) fn has_queued_importer(&self, u: usize) -> bool {
-        self.queue.iter().any(|&m| self.imports[m].contains(&u))
-    }
-
     fn new(stripe: &Stripe, layout: &Layout, selected: &[bool], held: &[bool]) -> Self {
         let n = layout.names.len();
         let imports: Vec<Vec<usize>> = layout.imports.iter().map(|is| is.iter().map(|&(j, _)| j).filter(|&j| j >= layout.deps).collect()).collect();

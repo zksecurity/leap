@@ -290,9 +290,6 @@ pub(crate) struct RecheckModule {
 pub struct KernelSources {
     /// Packed dependency slots in the kernel image, and its first free slot.
     pub(crate) image_slots: Option<(Vec<u32>, u32)>,
-    /// Disjoint kernel-index stride `(plan_len, lane_id, lane_count)` for catalog-discovered modules (`index >= plan_len`)
-    /// so parallel lanes never assign the same kernel index to different modules outside the build plan.
-    pub(crate) catalog_index_stride: Option<(u32, u32, u32)>,
     pub image: Option<(std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>)>,
     /// Dependency-only kernel image preserved when `image` is replaced with a workspace kernel image, so an import
     /// root whose workspace modules were rebuilt after the workspace image was captured can replay against the clean
@@ -320,20 +317,9 @@ pub struct KernelSources {
 }
 
 impl KernelSources {
-    fn raw_image_index(&self, index: u32) -> u32 {
+    pub(crate) fn image_index(&self, index: u32) -> u32 {
         let Some((slots, end)) = &self.image_slots else { return index };
         slots.get(index as usize).copied().unwrap_or_else(|| end + (index - slots.len() as u32))
-    }
-
-    pub(crate) fn image_index(&self, index: u32) -> u32 {
-        if let Some((plan_len, lane_id, lane_count)) = self.catalog_index_stride
-            && index >= plan_len
-            && lane_count > 1
-        {
-            let plan_end = self.raw_image_index(plan_len);
-            return plan_end + (index - plan_len) * lane_count + lane_id;
-        }
-        self.raw_image_index(index)
     }
 
     /// Only the modules present in this image have installed rows to register against.
@@ -346,7 +332,7 @@ impl KernelSources {
     }
 
     pub(crate) fn image_module(&self, mut module: NativeModule) -> NativeModule {
-        if self.image_slots.is_some() || self.catalog_index_stride.is_some() {
+        if self.image_slots.is_some() {
             module.index = self.image_index(module.index);
             for (i, _) in &mut module.imports { *i = self.image_index(*i); }
             for (i, _) in &mut module.partial_axioms { *i = self.image_index(*i); }
@@ -402,7 +388,7 @@ enum Request {
     /// Load a non-root kernel input in root mode (`is_root = true`) solely to check on-demand modules' declarations
     /// inside this worker process without writing to the build-wide trust log. Checked sections stay in process-local
     /// memory for a following `LoadRootImage` + `ImportRootChecked` on the same base image.
-    LoadRootCheckImage(Option<(std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>)>),
+    LoadRootCheckImage(std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>),
     /// Import a section previously checked and committed by this very root worker during `LoadRootCheckImage`.
     ImportRootChecked(WireModule, crate::artifact::Hash),
     /// Become the kernel of an import root of no imports: one without declarations (`Input::new_root`).
@@ -2163,8 +2149,6 @@ impl BuildKernel {
         Ok(kernel)
     }
 
-    /// Start a standalone kernel worker preloaded with `sources`'s base image (falling back to `dep_image` /
-    /// `dep_image_builder` whenever any section in `imported` differs from a workspace image slot) and the given
     /// Choose the base image for a root or on-demand check kernel: fall back to the dependencies-only image
     /// whenever the workspace image has a stale slot for any section in `imported` or any module rechecked on demand.
     fn select_root_image<'a>(
@@ -2252,7 +2236,7 @@ impl BuildKernel {
         if use_root_input {
             w.request(&Request::LoadRootImage(path.to_path_buf(), sections.to_vec()));
         } else {
-            w.request(&Request::LoadRootCheckImage(Some((path.to_path_buf(), sections.to_vec()))));
+            w.request(&Request::LoadRootCheckImage(path.to_path_buf(), sections.to_vec()));
         }
         w.done()?;
         let img_unexposed = sources.image_hidden(&sources.unexposed_defs, sections);
@@ -2405,21 +2389,13 @@ impl BuildKernel {
             None => Self::start_with_trust_log(sources.trust_log.as_deref())?,
         };
         let Self::Background(w) = &mut kernel else { unreachable!("a started kernel is a worker") };
-        let rechecked_hashes = if mapped_native.imports.is_empty() && sources.image.is_none() {
-            w.request(&Request::LoadRootCheckImage(None));
-            w.done()?;
-            w.request(&Request::RegisterModules(vec![(mapped_native.index, mapped_native.name.clone())]));
-            w.done()?;
-            FxHashMap::default()
-        } else {
-            Self::load_root_image_and_replay(
-                w,
-                sources,
-                imported,
-                Some((mapped_native.index, &mapped_native.name)),
-                false,
-            )?
-        };
+        let rechecked_hashes = Self::load_root_image_and_replay(
+            w,
+            sources,
+            imported,
+            Some((mapped_native.index, &mapped_native.name)),
+            false,
+        )?;
         Self::check_module_in_root(w, mapped_native, provenance, declarations, &rechecked_hashes)?;
         Ok(())
     }
@@ -4842,6 +4818,7 @@ struct Session {
     frozen: Option<std::sync::Arc<leap_kernel::snapshot::Frozen>>,
     id: EndpointId,
     threads: std::num::NonZeroUsize,
+    root_only: bool,
 }
 
 /// How long an idle session thread stays parked for fast reuse before exiting so mimalloc reclaims its thread-heap.
@@ -4975,7 +4952,12 @@ fn publish_frozen(
     }
 }
 
-fn open_session_slot(frozen: Option<std::sync::Arc<leap_kernel::snapshot::Frozen>>, name: &str, threads: usize) -> Result<EndpointId, String> {
+fn open_session_slot(
+    frozen: Option<std::sync::Arc<leap_kernel::snapshot::Frozen>>,
+    name: &str,
+    threads: usize,
+    root_only: bool,
+) -> Result<EndpointId, String> {
     use std::os::linux::net::SocketAddrExt;
     let address = std::os::unix::net::SocketAddr::from_abstract_name(name).map_err(|e| e.to_string())?;
     let listener = std::os::unix::net::UnixListener::bind_addr(&address).map_err(|e| format!("{name}: {e}"))?;
@@ -5019,7 +5001,7 @@ fn open_session_slot(frozen: Option<std::sync::Arc<leap_kernel::snapshot::Frozen
     slot.cancel.store(false, std::sync::atomic::Ordering::Relaxed);
     host.live += 1;
     let threads = std::num::NonZeroUsize::new(threads.max(1)).unwrap();
-    let session = Session { listener, frozen, id, threads };
+    let session = Session { listener, frozen, id, threads, root_only };
     if tx.send(session).is_err() {
         *slot.session.lock().unwrap() = (0, None);
         host.txs[slot.index as usize] = None;
@@ -5032,7 +5014,7 @@ fn open_session_slot(frozen: Option<std::sync::Arc<leap_kernel::snapshot::Frozen
 }
 
 fn open_session_from_frozen(frozen: std::sync::Arc<leap_kernel::snapshot::Frozen>, name: &str, threads: usize) -> Result<EndpointId, String> {
-    open_session_slot(Some(frozen), name, threads)
+    open_session_slot(Some(frozen), name, threads, false)
 }
 
 fn write_ctrl_err(stream: &mut std::os::unix::net::UnixStream, msg: &str) {
@@ -5094,7 +5076,7 @@ fn listen_for_forks() -> Result<(), String> {
                     if stream.read_exact(&mut name_buf).is_err() { continue; }
                     let res = String::from_utf8(name_buf)
                         .map_err(|e| format!("kernel root name: {e}"))
-                        .and_then(|sock_name| open_session_slot(None, &sock_name, 1));
+                        .and_then(|sock_name| open_session_slot(None, &sock_name, 1, true));
                     match res {
                         Ok(id) => {
                             let mut reply = [0u8; 17];
@@ -5372,7 +5354,7 @@ fn start_uncounted(name: String, body: Box<dyn FnOnce() + Send>) -> std::io::Res
 /// Serve a session's client from a thaw of the base it was opened on, with counters from zero, until it closes the
 /// connection or quits.
 fn serve_session(slot: &'static Slot, session: Session) -> Result<(), String> {
-    let Session { listener, frozen, id, threads } = session;
+    let Session { listener, frozen, id, threads, root_only } = session;
     let stream = loop {
         let (stream, _) = listener.accept().map_err(|e| format!("accept a kernel session's client: {e}"))?;
         if leap_sys::process::peer_is_self_uid(&stream).unwrap_or(false) {
@@ -5381,7 +5363,6 @@ fn serve_session(slot: &'static Slot, session: Session) -> Result<(), String> {
     };
     slot.session.lock().unwrap().1 = None;
     drop(listener);
-    let root_only = frozen.is_none();
     let mut kernel = match frozen {
         Some(frozen) => Kernel::from_input(leap_kernel::snapshot::thaw(&frozen, threads)),
         None => Kernel::empty(threads),
@@ -5761,24 +5742,18 @@ fn requests_in(
                         Vec::new()
                     })
             },
-            Request::LoadRootCheckImage(base) => if root.is_some() || module.0.is_some() {
+            Request::LoadRootCheckImage(path, sections) => if root.is_some() || module.0.is_some() {
                 Err("cannot load a root check image inside a module or entered root".into())
             } else {
                 root_checked.clear();
-                let loaded = match &base {
-                    Some((path, sections)) => load_bootstrap_image(path, sections).map(|(input, map)| (input, Some(map))),
-                    None => Ok((leap_kernel::parse::Input::new(std::num::NonZeroUsize::MIN), None)),
-                };
-                loaded.map(|(input, map)| {
+                load_bootstrap_image(&path, &sections).map(|(input, map)| {
                     is_root = true;
-                    root_checked_base = base;
+                    root_checked_base = Some((path, sections));
                     imports_since_trim = 0;
                     endpoint.imports_since_image_trim = 0;
                     endpoint.imports_since_collect = 0;
-                    if let Some(m) = map.as_ref() {
-                        let _ = crate::expr::release_mmap_pages(m);
-                    }
-                    endpoint.image = map;
+                    let _ = crate::expr::release_mmap_pages(&map);
+                    endpoint.image = Some(map);
                     kernel.replace_input(input);
                     Vec::new()
                 })
@@ -10616,7 +10591,6 @@ mod tests {
             dep_image_builder: None,
             image_slots: None,
             workspace_start: None,
-            catalog_index_stride: None,
             registered: vec![(1, "M1".into())],
             imported: vec![(m1.clone(), at1.clone(), false)],
             on_demand_recheck: Default::default(),
@@ -11157,7 +11131,6 @@ mod tests {
             dep_image_builder: None,
             image_slots: None,
             workspace_start: None,
-            catalog_index_stride: None,
             registered: vec![(1, "M1".into()), (2, "M2".into()), (3, "M3".into()), (4, "M4".into())],
             imported: vec![(m1.clone(), at1.clone(), false), (m2.clone(), at2.clone(), true), (m4.clone(), at4.clone(), true)],
             on_demand_recheck: Default::default(),
@@ -11245,7 +11218,6 @@ mod tests {
             })),
             image_slots: None,
             workspace_start: Some(1),
-            catalog_index_stride: None,
             registered: vec![(1, "M1".into()), (2, "M2".into()), (3, "M3".into()), (4, "M4".into())],
             imported: vec![(m1.clone(), at1.clone(), false), (m4.clone(), at4.clone(), true)],
             on_demand_recheck: Default::default(),

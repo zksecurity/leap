@@ -1183,7 +1183,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 lane_externs_len[i] = cur_len;
                 let solo_is_olean = zygote.has_olean(k);
                 let solo_slot = if solo_is_olean { None } else { lane_pool.try_acquire_slot(lane_pool.max_slots) };
-                zygote.configure_resolver_for_lane(&[k], Some(works[i].join("wait-imports.json")), Some((i as u32, works.len() as u32)));
+                zygote.configure_resolver_for_lane(&[k], Some(works[i].join("wait-imports.json")));
                 if let Some(i) = fork(i, vec![k], solo_is_olean, zygote.olean_size(k), kernel, solo_slot, &failures, &mut lane_dirty[i], &mut lane_had_skips[i], externs_stale, true, threads, &mut oom_tracker, &mut running, &mut watch[i]) {
                     for p in running.values_mut().chain(leaving.values_mut()) {
                         if let Some(s) = p.slot.as_mut() { s.disarm(); }
@@ -1330,7 +1330,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 let externs_stale = lane_externs_len[i] != cur_len;
                 lane_externs_len[i] = cur_len;
                 let width = if is_olean || acquired_slot.is_none() || active_builds > 1 { 1 } else { effective_slots.min(cores) };
-                zygote.configure_resolver_for_lane(&batch_modules, Some(works[i].join("wait-imports.json")), Some((i as u32, works.len() as u32)));
+                zygote.configure_resolver_for_lane(&batch_modules, Some(works[i].join("wait-imports.json")));
                 if let Some(i) = fork(i, batch_modules, is_olean, batch_bytes, kernel, acquired_slot, &failures, &mut lane_dirty[i], &mut lane_had_skips[i], externs_stale, false, width, &mut oom_tracker, &mut running, &mut watch[i]) {
                     for p in running.values_mut().chain(leaving.values_mut()) {
                         if let Some(s) = p.slot.as_mut() { s.disarm(); }
@@ -1571,7 +1571,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                         }
                     };
                     let replay_slot = if is_olean { None } else { process.slot };
-                    zygote.configure_resolver_for_lane(&[k], Some(works[i].join("wait-imports.json")), Some((i as u32, works.len() as u32)));
+                    zygote.configure_resolver_for_lane(&[k], Some(works[i].join("wait-imports.json")));
                     if let Some(i) = fork(i, vec![k], is_olean, zygote.olean_size(k), kernel, replay_slot, &failures, &mut lane_dirty[i], &mut lane_had_skips[i], externs_stale, process.solo, 1, &mut oom_tracker, &mut running, &mut watch[i]) {
                         for p in running.values_mut().chain(leaving.values_mut()) {
                             if let Some(s) = p.slot.as_mut() { s.disarm(); }

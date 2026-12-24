@@ -1661,13 +1661,15 @@ fn import_modules_interface_hit_after_private_edit() {
     let (leap, home, elan) = leap_install(root);
     let lakefile = concat!(
         "name = \"impiface\"\n",
-        "defaultTargets = [\"ExtraBase\", \"Extra\", \"Reader\"]\n\n",
+        "defaultTargets = [\"ExtraBase\", \"Extra\", \"Reader\", \"StaticUser\"]\n\n",
         "[[lean_lib]]\nname = \"ExtraBase\"\n",
         "[[lean_lib]]\nname = \"Extra\"\n",
         "[[lean_lib]]\nname = \"Reader\"\n",
+        "[[lean_lib]]\nname = \"StaticUser\"\n",
     );
     let base_v1 = "module\npublic def basePub : Nat := 10\ndef privHelper : Nat := 1\n";
     let base_v2 = "module\npublic def basePub : Nat := 10\ndef privHelper : Nat := 2\n";
+    let base_v3 = "module\npublic def basePub : Nat := 10\ndef privHelper : Nat := 3\n";
     let extra_src = "module\npublic import ExtraBase\npublic def secret : Nat := basePub + 5\n";
     let reader_src = concat!(
         "import Lean\n",
@@ -1678,6 +1680,12 @@ fn import_modules_interface_hit_after_private_edit() {
         "  let ok := (Meta.isDefEq (mkConst `secret) (mkNatLit 15)).run' {} {} |>.run' { fileName := \"\", fileMap := default } { env }\n",
         "  unless (← ok) do throwError \"secret != 15\"\n",
     );
+    let static_user_src = concat!(
+        "module\n",
+        "public import Reader\n",
+        "public import Extra\n",
+        "public def useSecret : Nat := secret + 1\n",
+    );
 
     let ws = root.join("leap");
     std::fs::create_dir_all(&ws).unwrap();
@@ -1687,6 +1695,7 @@ fn import_modules_interface_hit_after_private_edit() {
         ("ExtraBase.lean", base_v1),
         ("Extra.lean", extra_src),
         ("Reader.lean", reader_src),
+        ("StaticUser.lean", static_user_src),
     ] {
         std::fs::write(ws.join(rel), src).unwrap();
     }
@@ -1719,6 +1728,19 @@ fn import_modules_interface_hit_after_private_edit() {
     assert!(
         out.status.success(),
         "Reader failed after private-body edit + Extra interface hit\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+
+    // 4. Another private-body edit to ExtraBase, then build StaticUser (which imports both Reader and Extra) in one
+    //    lane: Reader runs first, loads Extra on demand with a root recheck, and then StaticUser statically imports
+    //    Extra in the same lane (adopting Extra and running the regular kernel repack without panicking).
+    std::fs::write(ws.join("ExtraBase.lean"), base_v3).unwrap();
+    std::fs::write(ws.join("Reader.lean"), format!("{reader_src}-- bump\n")).unwrap();
+    let out = run_leap(&["build", "StaticUser"]);
+    assert!(
+        out.status.success(),
+        "StaticUser after on-demand recheck of Extra in same lane failed\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr),
     );

@@ -62,8 +62,8 @@ fn format_out_of_date_error(target: &str) -> String {
 
 fn format_in_run_no_wait_error(target: &str) -> String {
     format!(
-        "`{target}` is scheduled later in this build and cannot be awaited in single-lane mode; run without \
-         `LEAP_BUILD_LANES=1` or build it first (`leap build {target}`)"
+        "`{target}` is scheduled later in this non-supervised build (`build-worker`) and cannot be awaited without \
+         the build supervisor; run via `leap build` or build it first (`leap build {target}`)"
     )
 }
 
@@ -263,6 +263,10 @@ impl WorkspaceImportResolver {
         Ok(())
     }
 
+    /// Defer the current lane to the build supervisor when a requested module is still being built in this run.
+    /// Every user command (`leap build` / `leap exe` / `leap test`) with more than one selected module runs through
+    /// `recovery::lanes::run`, which supplies `wait_file`; a single-module build cannot defer on another selected
+    /// module. `wait_file.is_none()` is only reachable if the internal `build-worker` subcommand is invoked directly.
     fn defer_for_selected(&self, wait_targets: &[usize]) -> Result<(), String> {
         if let Some(wait_file) = &self.wait_file {
             let bytes = serde_json::to_vec(wait_targets).expect("serialize wait targets");
@@ -1147,31 +1151,18 @@ impl WorkspaceImportResolver {
             if !meta.root_kernels.sources.registered.iter().any(|&(idx, _)| idx == mapped_u) {
                 meta.root_kernels.sources.registered.push((mapped_u, mod_name.clone()));
             }
-            let rechecked = recheck_payload.is_some();
             if let Some(recheck) = recheck_payload {
                 meta.root_kernels.sources.on_demand_recheck.insert(u, recheck);
             }
-            meta.root_kernels.sources.imported.push((native.clone(), at.clone(), res.from_user_cache));
+            meta.root_kernels.sources.imported.push((native, at, res.from_user_cache));
             meta.installed_workspace.insert(u, artifact.hash);
             meta.on_demand_loaded.insert(u);
             meta.on_demand_used = true;
-            let self_d = output
-                .self_digests
-                .unwrap_or_else(|| SelfDigests::opaque(artifact.hash));
             meta.on_demand_sync.push(OnDemandSync {
                 index: u,
                 name: mod_name,
-                artifact: artifact.hash,
-                origin: artifact.header.origin,
-                kernel_hash: actual_kernel_hash,
-                kernel_section: at,
-                native,
-                from_user_cache: res.from_user_cache,
-                rechecked,
                 partial_axioms,
                 unexposed_defs: unexposed_hidden,
-                is_module,
-                self_digests: self_d,
                 parser_module,
                 has_parser_entries,
             });
