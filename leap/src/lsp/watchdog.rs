@@ -955,6 +955,8 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                             init: ready.init,
                             config: ready.config,
                             module_name: ready.module_name,
+                            src_search_path: ready.src_search_path,
+                            workspace_module_names: ready.workspace_module_names,
                             latest_version: drain.latest_version,
                             pending: drain.pending,
                             emitted_setup_progress: ready.emitted_setup_progress,
