@@ -322,11 +322,32 @@ fn partition_dependency_set(
     Ok((base, of, extra.into_iter().map(|(_, m)| m).collect(), rest.into_iter().map(|(_, m)| m).collect()))
 }
 
-/// The fatal error of a file importing the modules `missing`, which its dependency set lacks.
-fn unknown_imports(missing: Vec<String>) -> (usize, String) {
+/// The fatal error of a file importing the modules `missing`, which its dependency set lacks:
+/// reports at `HeaderSyntax.startPos`, matching stock Lean's `processHeaderCore` and `findOLean`
+/// (`unknown module prefix '<root>'` when the root package does not exist, or
+/// `object file '<path>.olean' of module <mod> does not exist` when the root exists).
+fn unknown_imports(
+    text: &str,
+    known_names: &FxHashSet<String>,
+    missing: Vec<String>,
+) -> (usize, String) {
+    let header_start = crate::parse::module::raw_header_start_pos(text);
     let first = &missing[0];
-    let path = first.replace('.', "/");
-    (0, format!("unknown module prefix '{first}'\n\nNo directory '{path}' or file '{path}.olean' in the search path entries"))
+    let root = first.split('.').next().unwrap_or(first);
+    let dot_root = format!("{root}.");
+    let root_exists = known_names.contains(root)
+        || known_names.iter().any(|n| n.starts_with(&dot_root));
+    if !root_exists {
+        (
+            header_start,
+            format!(
+                "unknown module prefix '{root}'\n\nNo directory '{root}' or file '{root}.olean' in the search path entries"
+            ),
+        )
+    } else {
+        let path = first.replace('.', "/");
+        (header_start, format!("object file '{path}.olean' of module {first} does not exist"))
+    }
 }
 
 /// Build a single-module `Layout` over `base` + `extra` + `target_module`.
@@ -923,7 +944,9 @@ impl LspSession {
     pub(crate) fn base_spec(config: &SessionConfig, text: &str) -> Result<BaseSpec, (usize, String)> {
         let (_, direct_imports) = plan::parse_imports(text)?;
         let set = DependencySet::load(&config.set_dir);
-        let (base, of, extra, rest) = partition_dependency_set(set, &config.module_name, &direct_imports).map_err(unknown_imports)?;
+        let known_names: FxHashSet<String> = set.names().map(str::to_owned).collect();
+        let (base, of, extra, rest) = partition_dependency_set(set, &config.module_name, &direct_imports)
+            .map_err(|missing| unknown_imports(text, &known_names, missing))?;
         // When `base` is a project dependency layer above the toolchain, compute roots from `base` itself
         // (all leaf modules in `base`) so the template specification depends only on `base` and never misses
         // when a workspace rebuild changes the subset of workspace modules in `ws.set()`.
@@ -983,7 +1006,9 @@ impl LspSession {
         lsp_phase("open: begin");
         let set_reader_lease = super::deps::acquire_reader_lease(&config.set_dir);
         let set = DependencySet::load(&config.set_dir);
-        let (base_deps, of, extra, _) = partition_dependency_set(set, &config.module_name, &direct_imports).map_err(unknown_imports)?;
+        let known_names: FxHashSet<String> = set.names().map(str::to_owned).collect();
+        let (base_deps, of, extra, _) = partition_dependency_set(set, &config.module_name, &direct_imports)
+            .map_err(|missing| unknown_imports(text, &known_names, missing))?;
         let learned_dir = base.learned_dir();
         let dep_sections = base.cx.e.m.root_kernels.sources.image.as_ref().map(|(_, sections)| sections.clone());
         let LspBase { mut cx, base_key, of: base_of, work_dir, deps_lease, kernel_lease, set_reader_lease: base_reader_lease } = base;

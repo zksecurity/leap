@@ -3268,6 +3268,12 @@ fn lsp_ilean_refs_match_stock() {
 fn lsp_code_actions_match_stock() {
     use std::fs;
     let fixture = Project::temporary("lsp_code_actions_parity");
+/// Capabilities legend (Lean 4.37 markup semantic tokens + `workDoneProgress`), tactic macro
+/// go-to-definition (`rw`), and unknown-import diagnostic line/prefix match stock Lean 4.37.
+#[test]
+fn lsp_diagnostics_and_nav_match_stock() {
+    use std::fs;
+    let fixture = Project::temporary("lsp_diagnostics_and_nav_parity");
     let root = &fixture.0;
     let (leap, leap_home, elan) = leap_install(root);
     let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
@@ -3369,6 +3375,10 @@ end IleanTest
 
     let mut cmd = Command::new("python3");
     cmd.args(["-B", "tests/fixtures/lsp_code_actions_parity.py"])
+    fs::write(project.join("App/Main.lean"), "import Init\n").unwrap();
+
+    let mut cmd = Command::new("python3");
+    cmd.args(["-B", "tests/fixtures/lsp_diagnostics_and_nav_parity.py"])
         .arg(&leap)
         .arg(&stock_lake)
         .arg(&project)
@@ -3388,6 +3398,7 @@ end IleanTest
         "lsp_tactic_binders_parity:\n{}\n{}",
         "lsp_ilean_refs_parity:\n{}\n{}",
         "lsp_code_actions_parity:\n{}\n{}",
+        "lsp_diagnostics_and_nav_parity:\n{}\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
