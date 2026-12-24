@@ -7920,7 +7920,7 @@ mod tests {
         };
         let hit = |artifact: Hash, from_iface: bool, self_d: SelfDigests| Some(Some(PrecomputedHit {
             entry: super::super::user_cache::Entry { artifact, messages: String::new(), reads: Vec::new(), missing_reads: Vec::new(), stock_files: Vec::new(),
-                path_dependent: false, has_external_abs: false, stand_in: None, self_digests: Some(self_d) },
+                path_dependent: false, has_external_abs: false, stand_in: None, self_digests: Some(self_d), ilean: None },
             from_iface, iface_key: None,
             digests: ModuleDigests { self_d, trans_d: TransDigests { pub_hash: [0; 32], meta_hash: [0; 32], all_hash: [0; 32], legacy_hash: [0; 32] } },
         }));
@@ -8093,6 +8093,7 @@ mod tests {
                     has_external_abs: false,
                     stand_in: None,
                     self_digests: Some(self_d),
+                    ilean: None,
                 },
                 from_iface,
                 iface_key: None,
@@ -8286,6 +8287,7 @@ mod tests {
             has_external_abs: false,
             stand_in: None,
             self_digests: None,
+            ilean: None,
         };
         let mk_hit = |art| PrecomputedHit {
             entry: mk_entry(art),
@@ -9069,12 +9071,12 @@ mod stand_in_validation_tests {
         assert!(cache.record_with_interface(
             &mk_a, &exact_a, None, Some(sd_a_stale), &art_a_stale, "",
             &[obs_stale], &file_a, &ws, None, &build,
-            super::super::user_cache::Scope::Portable,
+            super::super::user_cache::Scope::Portable, None,
         ));
         assert!(cache.record_with_interface(
             &mk_a, &ik_a, None, Some(sd_a_iface), &art_a_iface, "",
             &[], &file_a, &ws, None, &build,
-            super::super::user_cache::Scope::Portable,
+            super::super::user_cache::Scope::Portable, None,
         ));
         // Now mutate `read_stale` so A's exact candidate fails Phase 2 validation and must fall back to `ik_a`.
         std::fs::write(&read_stale, "v2").unwrap();
@@ -9090,7 +9092,7 @@ mod stand_in_validation_tests {
         assert!(cache.record_with_interface(
             &mk_b, &ik_b, None, Some(sd_b), &art_b, "",
             &[], &file_b, &ws, None, &build,
-            super::super::user_cache::Scope::Portable,
+            super::super::user_cache::Scope::Portable, None,
         ));
 
         // C imports B (not visited in Phase 1 because B missed in Phase 1) and must still resolve in Phase 4!
@@ -9103,7 +9105,7 @@ mod stand_in_validation_tests {
         assert!(cache.record_with_interface(
             &mk_c, &ik_c, None, Some(sd_c), &art_c, "",
             &[], &file_c, &ws, None, &build,
-            super::super::user_cache::Scope::Portable,
+            super::super::user_cache::Scope::Portable, None,
         ));
 
         let preferred_stand_ins = rustc_hash::FxHashMap::default();
