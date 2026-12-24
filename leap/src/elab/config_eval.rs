@@ -601,7 +601,7 @@ impl<C: Core> Elab<C> {
             return Ok(true);
         }
         self.m.restore(saved);
-        if !self.m.st_ref().has_fvar(ty) {
+        if !self.m.st_ref().has_fvar(ty) && !self.m.st_ref().ex.has_any_mvar(ty) {
             let st_ref = self.m.st_ref();
             let set = match st.to_derive.iter_mut().find(|(c, _)| *c == cls) {
                 Some((_, tys)) => tys,
@@ -610,7 +610,7 @@ impl<C: Core> Elab<C> {
                     &mut st.to_derive.last_mut().unwrap().1
                 }
             };
-            set.insert_if_new_by(ty, (), |&e| st_ref.expr_lean_hash(e), |&a, &b| st_ref.expr_eqv(a, b));
+            set.insert_if_new_by(ty, (), |&e| st_ref.closed_expr_lean_hash(e), |&a, &b| st_ref.expr_eqv(a, b));
         }
         Ok(false)
     }

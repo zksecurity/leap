@@ -1702,22 +1702,23 @@ inductive CfgM | m1 | m2
 inductive CfgN | n1 | n2
 
 structure BigCfg where
-  f1 : CfgA := .a1
-  f2 : CfgB := .b1
-  f3 : CfgA := .a2
-  f4 : CfgC := .c1
-  f5 : CfgD := .d1
-  f6 : CfgE := .e1
-  f7 : CfgF := .f1
-  f8 : CfgG := .g1
-  f9 : CfgH := .h1
-  f10 : CfgI := .i1
-  f11 : CfgJ := .j1
-  f12 : CfgK := .k1
-  f13 : CfgL := .l1
-  f14 : CfgM := .m1
-  f15 : CfgN := .n1
-  f16 : CfgB := .b2
+  f1 : Option CfgA := none
+  f2 : Array CfgB := #[]
+  f3 : Option CfgA := some .a1
+  f4 : CfgC × CfgD := (.c1, .d1)
+  f5 : List (Option CfgE) := []
+  f6 : CfgF := .f1
+  f7 : CfgG := .g1
+  f8 : CfgH := .h1
+  f9 : CfgI := .i1
+  f10 : CfgJ := .j1
+  f11 : CfgK := .k1
+  f12 : CfgL := .l1
+  f13 : CfgM := .m1
+  f14 : CfgN := .n1
+  f15 : CfgF := .f2
+  f16 : CfgG := .g2
+  f17 : Array CfgB := #[.b1]
 
 declare_config_elab readBigConfig BigCfg
 ";
