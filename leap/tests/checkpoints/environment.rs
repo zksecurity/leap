@@ -4610,3 +4610,170 @@ run_cmd do
     assert_eq!(stock_cases.len(), 24, "expected 24 cases from stock:\n{stock_out}");
     assert_eq!(leap_cases, stock_cases, "leap kernel exception messages differ from stock Lean 4.37");
 }
+
+/// Branch-local and realization-local extension handling must follow each extension's own
+/// `asyncMode` and `replay?` metadata (`Lean/Environment.lean:1454-1552, 1694-1715, 3062, 3252`):
+/// - `asyncMode := .local` persistent extensions (such as `eqnOptionsExt`, even though
+///   `mkMapDeclarationExtension` attaches a `replay?`) stay visible inside a forked proof branch or
+///   `realizeConst`, do not leak to the caller or next command (including on memoized replay), and
+///   are not exported.
+/// - Non-`.local` extensions with `replay?` (`extraModUses`, `defeqAttr`) run `replay?` on exit
+///   from `realizeConst` so realization-only entries (e.g. `extraModUses`, or `defeqAttr` on a
+///   non-realized constant) are filtered out while entries for realized constants survive.
+/// - `.local` states written inside `realizeConst` (e.g. `matchEqnsExt`) remain readable via
+///   `.async .asyncEnv` on the realized constants (`Lean.Meta.Match.getEquationsFor`).
+#[test]
+fn metadata_driven_local_and_replay_extensions_match_stock() {
+    let fixture = Project::temporary("metadata_local_replay_exts");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+
+    let base_src = r#"import Lean
+open Lean Meta Elab Command Tactic
+
+theorem nonRealizedThm : True := trivial
+
+-- 1. `eqnOptionsExt` (`asyncMode := .local`, persistent) inside a forked async proof branch.
+elab "tactic_write_eqn_opts" : tactic => do
+  let opts : Array (Name × DataValue) := #[(`backward.eqns.nonrecursive, .ofBool true)]
+  modifyEnv fun env => Lean.Meta.eqnOptionsExt.insert env `branchEqnKey opts
+  let seen := (Lean.Meta.eqnOptionsExt.find? (asyncMode := .local) (← getEnv) `branchEqnKey).isSome
+  logInfo m!"CHECK:BRANCH_EQN_IN={seen}"
+
+set_option Elab.async true in
+theorem branchEqnThm : True := by
+  tactic_write_eqn_opts
+  trivial
+
+run_cmd do
+  let env ← getEnv
+  let seen := (Lean.Meta.eqnOptionsExt.find? (asyncMode := .local) env `branchEqnKey).isSome
+  logInfo m!"CHECK:BRANCH_EQN_NEXT={seen}"
+
+-- 2. `eqnOptionsExt` (`.local` + `replay?`), `extraModUses` (`.sync` + filtering `replay?`),
+--    and `defeqAttr` (`.async .mainEnv` + `replay?` keyed by `newConsts`) inside `realizeConst`.
+def realTarget : Nat := 1
+
+run_cmd liftTermElabM do
+  enableRealizationsForConst ``realTarget
+  let doRealize : MetaM Unit :=
+    realizeConst ``realTarget `realTarget.aux do
+      addDecl <| Declaration.thmDecl {
+        name := `realTarget.aux
+        levelParams := []
+        type := mkConst ``True
+        value := mkConst ``True.intro
+      }
+      let opts : Array (Name × DataValue) := #[(`backward.eqns.nonrecursive, .ofBool true)]
+      modifyEnv fun env =>
+        let env := Lean.Meta.eqnOptionsExt.insert env `realTarget.aux opts
+        Lean.Meta.eqnOptionsExt.insert env `realEqnKey opts
+      Lean.recordExtraModUse `Init.Core false
+      Lean.defeqAttr.setTag `realTarget.aux
+      Lean.defeqAttr.setTag ``nonRealizedThm
+      let env ← getEnv
+      let inSelf := (Lean.Meta.eqnOptionsExt.find? (asyncMode := .local) env `realTarget.aux).isSome
+      let inKey := (Lean.Meta.eqnOptionsExt.find? (asyncMode := .local) env `realEqnKey).isSome
+      let inDefeqSelf := Lean.defeqAttr.hasTag env `realTarget.aux
+      let inDefeqOther := Lean.defeqAttr.hasTag env ``nonRealizedThm
+      logInfo m!"CHECK:REAL_IN={inSelf},{inKey},{inDefeqSelf},{inDefeqOther}"
+  doRealize
+  let env ← getEnv
+  let afterSelf := (Lean.Meta.eqnOptionsExt.find? (asyncMode := .local) env `realTarget.aux).isSome
+  let afterKey := (Lean.Meta.eqnOptionsExt.find? (asyncMode := .local) env `realEqnKey).isSome
+  let afterDefeqSelf := Lean.defeqAttr.hasTag env `realTarget.aux
+  let afterDefeqOther := Lean.defeqAttr.hasTag env ``nonRealizedThm
+  logInfo m!"CHECK:REAL_AFTER={afterSelf},{afterKey},{afterDefeqSelf},{afterDefeqOther}"
+  -- Second call exercises memoized replay.
+  doRealize
+  let env2 ← getEnv
+  let memoSelf := (Lean.Meta.eqnOptionsExt.find? (asyncMode := .local) env2 `realTarget.aux).isSome
+  let memoKey := (Lean.Meta.eqnOptionsExt.find? (asyncMode := .local) env2 `realEqnKey).isSome
+  let memoDefeqSelf := Lean.defeqAttr.hasTag env2 `realTarget.aux
+  let memoDefeqOther := Lean.defeqAttr.hasTag env2 ``nonRealizedThm
+  logInfo m!"CHECK:REAL_MEMO={memoSelf},{memoKey},{memoDefeqSelf},{memoDefeqOther}"
+
+run_cmd do
+  let env ← getEnv
+  let nextSelf := (Lean.Meta.eqnOptionsExt.find? (asyncMode := .local) env `realTarget.aux).isSome
+  let nextKey := (Lean.Meta.eqnOptionsExt.find? (asyncMode := .local) env `realEqnKey).isSome
+  let nextDefeqSelf := Lean.defeqAttr.hasTag env `realTarget.aux
+  let nextDefeqOther := Lean.defeqAttr.hasTag env ``nonRealizedThm
+  logInfo m!"CHECK:REAL_NEXT={nextSelf},{nextKey},{nextDefeqSelf},{nextDefeqOther}"
+
+-- 3. `matchEqnsExt` (`.local`, read via `.async .asyncEnv` on realized matcher equations).
+def matchTarget (n : Nat) : Nat :=
+  match n with
+  | 0 => 1
+  | _ + 1 => 2
+
+run_cmd liftTermElabM do
+  let eqs1 ← Lean.Meta.Match.getEquationsFor ``matchTarget.match_1
+  let eqs2 ← Lean.Meta.Match.getEquationsFor ``matchTarget.match_1
+  logInfo m!"CHECK:MATCH_EQNS={eqs1.eqnNames.size},{eqs2.eqnNames.size}"
+"#;
+
+    let consumer_src = r#"import Lean
+import Base
+open Lean Elab Command
+
+run_cmd do
+  let env ← getEnv
+  let b := (Lean.Meta.eqnOptionsExt.find? (asyncMode := .local) env `branchEqnKey).isSome
+  let r1 := (Lean.Meta.eqnOptionsExt.find? (asyncMode := .local) env `realTarget.aux).isSome
+  let r2 := (Lean.Meta.eqnOptionsExt.find? (asyncMode := .local) env `realEqnKey).isSome
+  let d := Lean.defeqAttr.hasTag env ``nonRealizedThm
+  let modIdx := (env.getModuleIdx? `Base).get!
+  let extra := (Lean.getExtraModUses env modIdx).any (·.module == `Init.Core)
+  logInfo m!"CHECK:IMPORT={b},{r1},{r2},{d},{extra}"
+"#;
+
+    let run = |dir: &std::path::Path, bin: &std::path::Path, home: Option<&std::path::Path>| -> String {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        std::fs::write(
+            dir.join("lakefile.toml"),
+            "name = \"metaexts\"\ndefaultTargets = [\"Consumer\"]\n[[lean_lib]]\nname = \"Base\"\n[[lean_lib]]\nname = \"Consumer\"\n",
+        ).unwrap();
+        std::fs::write(dir.join("Base.lean"), base_src).unwrap();
+        std::fs::write(dir.join("Consumer.lean"), consumer_src).unwrap();
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(dir)
+            .args(["build"])
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        if let Some(h) = home {
+            cmd.env("HOME", h)
+                .env("LEAP_BUILD_CACHE", run_cache())
+                .env("LEAP_NATIVE", "off")
+                .env("LEAP_BUILD_LANES", "1")
+                .env("LEAP_NO_INSTR", "1");
+        }
+        let out = run_fixture_command(&mut cmd);
+        let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "build failed in {}:\n{combined}", dir.display());
+        combined
+    };
+
+    let extract_checks = |output: &str| -> Vec<String> {
+        let mut lines: Vec<String> = output
+            .lines()
+            .filter_map(|line| line.find("CHECK:").map(|i| line[i..].trim().to_string()))
+            .collect();
+        lines.sort();
+        lines
+    };
+
+    let stock_out = run(&root.join("stock"), &elan.join("toolchains").join(toolchain).join("bin/lake"), None);
+    let leap_out = run(&root.join("leap"), &leap, Some(&leap_home));
+    let stock_checks = extract_checks(&stock_out);
+    let leap_checks = extract_checks(&leap_out);
+    assert_eq!(stock_checks.len(), 8, "expected 8 CHECK lines from stock:\n{stock_out}");
+    assert_eq!(
+        leap_checks, stock_checks,
+        "leap metadata-driven local/replay extension behavior differs from stock Lean 4.37\nstock:\n{stock_out}\nleap:\n{leap_out}"
+    );
+}
