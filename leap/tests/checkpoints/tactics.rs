@@ -93,7 +93,7 @@ fn simp_decl_origin_stored_proof() {
 /// A stored local simp theorem keeps the index built by its caller.
 #[test]
 fn simp_term_index() {
-    check_project(&[("CompPoly", include_str!("../fixtures/simp_term_index.lean"))]);
+    check_project(&[("Aeneas", include_str!("../fixtures/simp_term_index.lean"))]);
 }
 
 /// Records Lean code drops with an environment leave the module's log before later ones: those stay in the states.
