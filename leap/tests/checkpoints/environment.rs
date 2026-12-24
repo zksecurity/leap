@@ -3148,6 +3148,8 @@ fn lsp_interactive_requests_answer_promptly() {
         "lsp_prompt_requests failed:\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
+    );
+}
 
 /// Tactic binders in `obtain`, `rcases`, `rintro`, `cases h : e`, and `induction ... generalizing`
 /// emit the same `TermInfo` and `FVarAliasInfo` leaves as stock Lean 4.37, so semantic tokens,
