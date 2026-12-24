@@ -20,7 +20,7 @@ project_dir = Path(project)
 main_file = project_dir / "App" / "Main.lean"
 main_uri = main_file.resolve().as_uri()
 
-SRC = """\
+SRC_V1 = """\
 import Init
 
 namespace ActionNs
@@ -36,9 +36,9 @@ def useOpenNs : Nat := openNsHelper 1
 
 open RenameNs renaming origHelper → renamedHelper in
 def useRenamed : Nat := renamedHelper 2
-
-def useShared : Nat := sharedHelperVal 5
 """
+
+SRC_V2 = SRC_V1 + "\ndef useShared : Nat := sharedHelperVal 5\n"
 
 
 def range_of(text: str, needle: str, target: str | None = None) -> dict:
@@ -80,40 +80,45 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None, check_stale
     client.start()
     try:
         client.initialize()
-        client.did_open(main_uri, SRC, version=1)
+        client.did_open(main_uri, SRC_V1, version=1)
         client.wait_for_diagnostics(main_uri, 1)
         client.request("$/lean/waitForILeans", {"textDocument": {"uri": main_uri}, "version": 1})
         out = {
-            "change_to": request_actions(client, range_of(SRC, "myUniqueHelperFn 3", "myUniqueHelperFn")),
-            "import_from": request_actions(client, range_of(SRC, "extraSpecialValue")),
-            "open_ns": request_actions(client, range_of(SRC, "openNsHelper 1", "openNsHelper")),
-            "renamed": request_actions(client, range_of(SRC, "renamedHelper 2", "renamedHelper")),
-            "two_modules": request_actions(client, range_of(SRC, "sharedHelperVal 5", "sharedHelperVal")),
+            "change_to": request_actions(client, range_of(SRC_V1, "myUniqueHelperFn 3", "myUniqueHelperFn")),
+            "import_from": request_actions(client, range_of(SRC_V1, "extraSpecialValue")),
+            "open_ns": request_actions(client, range_of(SRC_V1, "openNsHelper 1", "openNsHelper")),
+            "renamed": request_actions(client, range_of(SRC_V1, "renamedHelper 2", "renamedHelper")),
             "organize_imports": request_actions(
                 client,
-                range_of(SRC, "import Init"),
+                range_of(SRC_V1, "import Init"),
                 only=["source.organizeImports"],
             ),
         }
+
+        # Add the two-module ambiguous identifier in v2 so v1's `Import all` is unaffected by tie order (#715).
+        client.did_change(main_uri, 2, [{"text": SRC_V2}])
+        client.wait_for_diagnostics(main_uri, 2)
+        out["two_modules"] = request_actions(client, range_of(SRC_V2, "sharedHelperVal 5", "sharedHelperVal"))
+
         if check_stale:
             # 1. `didChange` between phase 1 and phase 2 must reject with ContentModified (-32801)
-            #    rather than pairing phase-1 query results against v2's document.
+            #    rather than pairing phase-1 query results against v3's document.
             _, q = client.request_async(
                 "textDocument/codeAction",
                 {
                     "textDocument": {"uri": main_uri},
-                    "range": range_of(SRC, "extraSpecialValue"),
+                    "range": range_of(SRC_V2, "extraSpecialValue"),
                     "context": {"diagnostics": []},
                 },
             )
             time.sleep(0.15)
-            v2_src = SRC + "\n-- edited during codeAction delay\n"
-            client.did_change(main_uri, 2, [{"text": v2_src}])
+            v3_src = SRC_V2 + "\n-- edited during codeAction delay\n"
+            client.did_change(main_uri, 3, [{"text": v3_src}])
             stale_resp = q.get(timeout=5.0)
             assert "error" in stale_resp and stale_resp["error"]["code"] == -32801, (
                 f"expected ContentModified (-32801) after didChange, got: {stale_resp}"
             )
-            client.wait_for_diagnostics(main_uri, 2)
+            client.wait_for_diagnostics(main_uri, 3)
 
             # 2. `$/cancelRequest` during the 1s delay wakes immediately with RequestCancelled (-32800).
             t0 = time.monotonic()
@@ -121,7 +126,7 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None, check_stale
                 "textDocument/codeAction",
                 {
                     "textDocument": {"uri": main_uri},
-                    "range": range_of(v2_src, "extraSpecialValue"),
+                    "range": range_of(v3_src, "extraSpecialValue"),
                     "context": {"diagnostics": []},
                 },
             )
@@ -142,7 +147,7 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None, check_stale
 
 
 main_file.parent.mkdir(parents=True, exist_ok=True)
-main_file.write_text(SRC)
+main_file.write_text(SRC_V1)
 
 stock_env = {k: v for k, v in os.environ.items() if not k.startswith("LEAP_")}
 stock_res = collect([stock_lake, "serve", "--", str(project_dir)], extra_env=stock_env)
@@ -153,10 +158,10 @@ for key in ("change_to", "import_from", "open_ns", "renamed", "organize_imports"
         f"{key} code actions differ:\nstock={stock_res[key]}\nleap={leap_res[key]}"
     )
 
-# Tie-breaking order across equal-score modules is tracked separately (#715); compare as sets of actions.
-assert sorted(leap_res["two_modules"], key=lambda a: a[0]) == sorted(
-    stock_res["two_modules"], key=lambda a: a[0]
-), f"two_modules code actions differ:\nstock={stock_res['two_modules']}\nleap={leap_res['two_modules']}"
+# Compare the individual `Import sharedHelperVal from ...` actions as a set (tie-breaking order is #715).
+leap_shared = sorted([a for a in leap_res["two_modules"] if a[0].startswith("Import sharedHelperVal ")], key=lambda a: a[0])
+stock_shared = sorted([a for a in stock_res["two_modules"] if a[0].startswith("Import sharedHelperVal ")], key=lambda a: a[0])
+assert leap_shared == stock_shared, f"two_modules code actions differ:\nstock={stock_shared}\nleap={leap_shared}"
 
 assert any(
     title == "Change to ActionNs.myUniqueHelperFn" for title, _, _ in leap_res["change_to"]
@@ -170,11 +175,7 @@ assert any(
 assert any(
     title == "Import RenameNs.origHelper from App.Extra" for title, _, _ in leap_res["renamed"]
 ), leap_res["renamed"]
-assert any(
-    title == "Import sharedHelperVal from App.Extra" for title, _, _ in leap_res["two_modules"]
-) and any(
-    title == "Import sharedHelperVal from App.Extra2" for title, _, _ in leap_res["two_modules"]
-), leap_res["two_modules"]
+assert len(leap_shared) == 2, leap_shared
 assert any(
     title == "Import all unambiguous unknown identifiers" for title, _, _ in leap_res["import_from"]
 ), leap_res["import_from"]
