@@ -393,7 +393,7 @@ fn app_mismatch_types(m: &mut impl Core, app: Expr, fn_type: Expr, arg_type: Exp
 
 fn handle_recovery_err(ex: crate::meta::Ex, budget: &mut RecoveryBudget) {
     match ex.into_caught() {
-        Ok(_) => budget.whnf_exhausted = true,
+        Ok(_) => {}
         Err(runtime) => match runtime.catch_runtime() {
             Ok(_disarmed) => budget.whnf_exhausted = true,
             Err(interrupt) => budget.interrupted = Some(interrupt.raise()),
