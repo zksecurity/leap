@@ -648,15 +648,26 @@ pub(crate) fn decode_section(section: &[u8]) -> Result<(Hash, Vec<u8>), String> 
 
 /// Materialize `artifact`'s `Section::Ilean` into `target` if missing or stale on disk, returning the
 /// uncompressed `.ilean` BLAKE3 digest when `Section::Ilean` is present. Skips decompression and disk
-/// writes when `FileStampStore` confirms `target` already matches the 32-byte raw digest.
+/// writes when `FileStampStore` confirms `target` already matches the 32-byte raw digest. When a
+/// non-stand-in artifact has no `Section::Ilean`, removes any stale `target` on disk.
 pub(crate) fn materialize_from_artifact(
     artifact: &Artifact,
     target: &Path,
     cache: Option<&UserCache>,
     canon_ws: Option<&Path>,
 ) -> Option<Hash> {
-    let sec = artifact.section(Section::Ilean).ok()?;
-    let raw_hash = section_raw_hash(sec)?;
+    let Ok(sec) = artifact.section(Section::Ilean) else {
+        if artifact.header().origin != crate::artifact::Origin::StandIn {
+            remove_ilean(target);
+        }
+        return None;
+    };
+    let Some(raw_hash) = section_raw_hash(sec) else {
+        if artifact.header().origin != crate::artifact::Origin::StandIn {
+            remove_ilean(target);
+        }
+        return None;
+    };
     if cache.is_some_and(|c| c.verify_blake3_hash(target, &raw_hash, canon_ws)) {
         return Some(raw_hash);
     }
@@ -707,9 +718,17 @@ pub(crate) fn materialize_from_store(
         return Some(*raw_hash);
     }
     let path = crate::artifact::path(store, artifact_hash);
-    let (_, directory, file) = Artifact::header_file(&path, artifact_hash).ok()?;
-    let (offset, len, _) = directory.place(Section::Ilean).ok()?;
+    let (header, directory, file) = Artifact::header_file(&path, artifact_hash).ok()?;
+    let Ok((offset, len, _)) = directory.place(Section::Ilean) else {
+        if header.origin != crate::artifact::Origin::StandIn {
+            remove_ilean(target);
+        }
+        return None;
+    };
     if len < 32 {
+        if header.origin != crate::artifact::Origin::StandIn {
+            remove_ilean(target);
+        }
         return None;
     }
     let mut raw_hash = [0u8; 32];
@@ -840,5 +859,41 @@ mod tests {
         let loaded = crate::lsp::refs::parse_ilean_file(&tmp).expect("watchdog parses emitted ilean");
         let _ = std::fs::remove_file(&tmp);
         assert_eq!(loaded.module, "App.Dep");
+    }
+
+    #[test]
+    fn materialize_removes_stale_ilean_when_built_artifact_lacks_section() {
+        use crate::artifact::{Artifact, Header, Origin, Section};
+        let root = std::env::temp_dir().join(format!("leap-ilean-missing-sec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = root.join("store");
+        std::fs::create_dir_all(&store).unwrap();
+        let target = root.join("Mod.ilean");
+
+        let mk_art = |origin: Origin| {
+            let header = Header { module: "Mod".into(), origin, base: [0; 32], direct: Vec::new() };
+            let h = Artifact::write(&store, &header, &[], &[(Section::Module, b"m")]).unwrap();
+            let a = Artifact::open(&crate::artifact::path(&store, &h), &h).unwrap();
+            (h, a)
+        };
+
+        // Built artifact without `Section::Ilean` removes stale `.ilean` on both materialize paths.
+        let (built_h, built_a) = mk_art(Origin::Built);
+        std::fs::write(&target, b"stale").unwrap();
+        assert!(materialize_from_store(&store, &built_h, None, &target, None, None).is_none());
+        assert!(!target.exists(), "stale .ilean must be removed on Built hit without Section::Ilean");
+        std::fs::write(&target, b"stale").unwrap();
+        assert!(materialize_from_artifact(&built_a, &target, None, None).is_none());
+        assert!(!target.exists(), "stale .ilean must be removed on Built artifact without Section::Ilean");
+
+        // StandIn artifact without `Section::Ilean` leaves stock's `.ilean` untouched.
+        let (standin_h, standin_a) = mk_art(Origin::StandIn);
+        std::fs::write(&target, b"stock").unwrap();
+        assert!(materialize_from_store(&store, &standin_h, None, &target, None, None).is_none());
+        assert_eq!(std::fs::read(&target).unwrap(), b"stock");
+        assert!(materialize_from_artifact(&standin_a, &target, None, None).is_none());
+        assert_eq!(std::fs::read(&target).unwrap(), b"stock");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

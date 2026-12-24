@@ -131,6 +131,7 @@ impl Layout {
         for m in &plan.modules {
             if let Some(&k) = index.get(m.name.as_str()) {
                 files[k] = m.file.clone();
+                ileans[k] = m.lake_ilean();
             }
         }
         // Place non-root dependency modules first in canonical order (matching `Workspace::dependency_set`) when none

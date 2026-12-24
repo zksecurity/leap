@@ -1470,6 +1470,7 @@ fn build_with(
                 // A conversion of stock's `.olean` the cache kept: from stock's `.olean`, as converted now.
                 from_olean_module = cache.as_ref().is_some_and(|cache| super::user_cache::stand_in(cache, &entry));
                 if emit_ilean
+                    && !from_olean_module
                     && let Some(dst) = layout.ileans[k].as_deref()
                 {
                     let art_hash = cx.artifacts.hash(k);
@@ -1504,7 +1505,7 @@ fn build_with(
                         let imports = layout.imports[k].iter().map(|(j, flags)| crate::parse::state::Import {
                             module: layout.names[*j].clone(), exported: flags.contains('p'), all: flags.contains('a') }).collect();
                         // The modules of its import closure leap built itself, but the toolchain's ([`mixing`]).
-                        let leap_built: Vec<(String, std::path::PathBuf)> = {
+                        let leap_built: Vec<(String, std::path::PathBuf, Option<std::path::PathBuf>)> = {
                             let mut seen = vec![false; layout.names.len()];
                             let mut todo: Vec<usize> = layout.imports[k].iter().map(|&(j, _)| j).collect();
                             let mut out = Vec::new();
@@ -1513,7 +1514,10 @@ fn build_with(
                                 todo.extend(layout.imports[j].iter().map(|&(i, _)| i));
                                 let n = &layout.names[j];
                                 let own = if j < layout.deps { !stock_deps.contains(n) } else { !held.stand_in[j] };
-                                if own && !crate::elab::lean_meta::toolchain_module(n) { out.push((n.clone(), layout.files[j].clone())); }
+                                if own && !crate::elab::lean_meta::toolchain_module(n) {
+                                    let olean = layout.ileans[j].as_ref().map(|p| p.with_extension("olean"));
+                                    out.push((n.clone(), layout.files[j].clone(), olean));
+                                }
                             }
                             out
                         };
@@ -1615,6 +1619,7 @@ fn build_with(
                 // Match stock `Module.buildLean` (`clearOutputArtifacts`): remove any stale `.ilean` before elaborating
                 // so a failed rebuild never leaves an old `.ilean` on disk.
                 if emit_ilean
+                    && !from_olean_module
                     && let Some(dst) = layout.ileans[k].as_deref()
                 {
                     let _ = std::fs::remove_file(dst);
@@ -5654,7 +5659,7 @@ fn stand_in(cx: &mut Cx, m: &str, k: usize, stock: usize, visibility: &str, star
 /// all stand-in state so a subsequent source build or sibling module on the same worker starts from clean state.
 /// On any post-commit or failed-rollback error (`OleanError::Irreversible`), leaves recovery/failure propagation to the caller.
 fn from_olean(cx: &mut Cx, m: &str, k: usize, olean: &std::path::Path, file: &std::path::Path,
-    imports: Vec<crate::parse::state::Import>, settings: Option<&str>, leap_built: &[(String, std::path::PathBuf)], start: usize, stages: &mut Stages,
+    imports: Vec<crate::parse::state::Import>, settings: Option<&str>, leap_built: &[(String, std::path::PathBuf, Option<std::path::PathBuf>)], start: usize, stages: &mut Stages,
     rollback_after_store: bool, is_precompile: bool, ilean_section: Option<&[u8]>)
     -> Result<(String, Vec<(std::path::PathBuf, crate::artifact::Hash)>), OleanError>
 {
@@ -5779,7 +5784,7 @@ fn olean_error_fault(phase: &str, module: &str) -> Result<(), String> {
 /// auxiliary definition. For a compiler-generated helper, even the same name and interface can denote another
 /// function. Require identical IR and check all its callees by the same rule. For helpers in the
 /// module's LCNF and specialisation cache, check the earlier compiler phases and their dependencies too.
-fn mixing(cx: &mut Cx, stock: &crate::elab::lean_meta::stock::StockModule, leap_built: &[(String, std::path::PathBuf)]) -> Result<(), String> {
+fn mixing(cx: &mut Cx, stock: &crate::elab::lean_meta::stock::StockModule, leap_built: &[(String, std::path::PathBuf, Option<std::path::PathBuf>)]) -> Result<(), String> {
     // The names the dependency set's own build gives apart from stock's (its recorded renames, the toolchain's among
     // them): stock's name, which the module mentions or calls, is another declaration of leap's, or none.
     if !cx.set_renamed_stock.is_empty() {
@@ -5799,7 +5804,7 @@ fn mixing(cx: &mut Cx, stock: &crate::elab::lean_meta::stock::StockModule, leap_
         }
     }
     if leap_built.is_empty() { return Ok(()) }
-    let theirs: FxHashSet<Name> = leap_built.iter().map(|(m, _)| crate::meta::discr::parse_name(&mut cx.e.m.st.names, m)).collect();
+    let theirs: FxHashSet<Name> = leap_built.iter().map(|(m, _, _)| crate::meta::discr::parse_name(&mut cx.e.m.st.names, m)).collect();
     // The auxiliary definitions of those the module takes, each with its import and how the module takes it: taken when
     // they are stock's ([`same_auxiliaries`]).
     let mut auxiliaries: Vec<(Name, Name, bool, String)> = Vec::new();
@@ -5825,8 +5830,8 @@ fn mixing(cx: &mut Cx, stock: &crate::elab::lean_meta::stock::StockModule, leap_
         }
     }
     let own_ir: FxHashSet<Name> = stock.own_ir.iter().copied().collect();
-    let sources: FxHashMap<Name, &std::path::Path> = leap_built.iter()
-        .map(|(m, file)| (crate::meta::discr::parse_name(&mut cx.e.m.st.names, m), file.as_path())).collect();
+    let sources: FxHashMap<Name, (&std::path::Path, Option<&std::path::Path>)> = leap_built.iter()
+        .map(|(m, file, olean)| (crate::meta::discr::parse_name(&mut cx.e.m.st.names, m), (file.as_path(), olean.as_deref()))).collect();
     // The gate's call of `LEAP_TEST_IR_USE` (which only its test sets): one no import defines, of no compiled code, or of
     // one stock's build has none of (`LEAP_TEST_STOCK_IR_DROP`, [`same_interfaces`]).
     let test_use = std::env::var("LEAP_TEST_IR_USE").ok().map(|f| crate::meta::discr::parse_name(&mut cx.e.m.st.names, &f));
@@ -5901,7 +5906,7 @@ fn mixing(cx: &mut Cx, stock: &crate::elab::lean_meta::stock::StockModule, leap_
 
 /// Reuse the current provider for further calls in a helper chain and its interfaces.
 /// Release it before reading the next provider, even if the next read fails.
-fn provider_code<'a>(provider: &'a mut Option<StockCode>, cx: &Cx, sources: &FxHashMap<Name, &std::path::Path>,
+fn provider_code<'a>(provider: &'a mut Option<StockCode>, cx: &Cx, sources: &FxHashMap<Name, (&std::path::Path, Option<&std::path::Path>)>,
     definer: Name, phase: HelperPhase) -> Result<&'a StockCode, String>
 {
     if provider.as_ref().is_none_or(|p| p.definer != definer) {
@@ -5919,7 +5924,7 @@ fn provider_code<'a>(provider: &'a mut Option<StockCode>, cx: &Cx, sources: &FxH
 /// an opaque definition (a `partial def`, whose code is its `_unsafe_rec`) both builds have `_unsafe_rec`, which is
 /// compared in turn, or neither, and then the definition is refused. Stock's build is read as [`same_interfaces`] reads
 /// it ([`stock_olean`]); a verdict is kept for the lane ([`Cx::stock_auxiliaries`]).
-fn same_auxiliaries(cx: &mut Cx, sources: &FxHashMap<Name, &std::path::Path>, theirs: &FxHashSet<Name>,
+fn same_auxiliaries(cx: &mut Cx, sources: &FxHashMap<Name, (&std::path::Path, Option<&std::path::Path>)>, theirs: &FxHashSet<Name>,
     mut todo: Vec<(Name, Name, bool, String)>) -> Result<(), String>
 {
     // The gate's auxiliary definition of `LEAP_TEST_STOCK_AUX_OTHER` (which only its test sets): stock's read as another.
@@ -6035,18 +6040,18 @@ fn stock_differs(st: &crate::env::Store, stock: &crate::env::Const, ours: &crate
 
 /// Stock's build of the import `definer` leap built: its `.olean` beside its source `sources[definer]`, whose trace
 /// records the source as it is (Lake's build of the module took it as up to date with it), read once per lane.
-fn stock_olean(cx: &mut Cx, sources: &FxHashMap<Name, &std::path::Path>, definer: Name) -> Result<crate::elab::lean_meta::StockOlean, String> {
+fn stock_olean(cx: &mut Cx, sources: &FxHashMap<Name, (&std::path::Path, Option<&std::path::Path>)>, definer: Name) -> Result<crate::elab::lean_meta::StockOlean, String> {
     if let Some(read) = cx.stock_oleans.get(&definer) { return read.clone(); }
     let read = stock_files(cx, sources, definer).and_then(|files| crate::elab::lean_meta::StockOlean::read(&files));
     cx.stock_oleans.insert(definer, read.clone());
     read
 }
 
-fn stock_files(cx: &Cx, sources: &FxHashMap<Name, &std::path::Path>, definer: Name) -> Result<crate::elab::lean_meta::StockFiles, String> {
+fn stock_files(cx: &Cx, sources: &FxHashMap<Name, (&std::path::Path, Option<&std::path::Path>)>, definer: Name) -> Result<crate::elab::lean_meta::StockFiles, String> {
     let module = cx.e.m.st.names.display(definer).to_string();
-    let file = sources[&definer];
-    match crate::build::plan::lake_olean(&module, file) {
-        Some(olean) if crate::build::plan::source_traced(&module, file, &olean) => crate::elab::lean_meta::StockFiles::of(&olean),
+    let (file, olean) = sources[&definer];
+    match olean {
+        Some(olean) if crate::build::plan::source_traced(&module, file, olean) => crate::elab::lean_meta::StockFiles::of(olean),
         Some(_) => Err("its build's trace does not record its source as it is".into()),
         None => Err(format!("its source is not at the path of {module}")),
     }
@@ -6144,7 +6149,7 @@ fn show(h: Option<&Head>) -> String {
 /// argument ([`reads_no_argument`]), kept the same parameters ([`same_mask`]). Stock's build of an import is its `.olean` beside its source `sources[definer]`, whose
 /// trace records the source as it is (Lake's build of the module took it as up to date with it), read once per import
 /// and lane for the functions asked of it ([`StockCode::heads`]).
-fn same_interfaces(cx: &mut Cx, sources: &FxHashMap<Name, &std::path::Path>, calls: &[(Name, Name)], mut provider: Option<StockCode>) -> Result<(), String> {
+fn same_interfaces(cx: &mut Cx, sources: &FxHashMap<Name, (&std::path::Path, Option<&std::path::Path>)>, calls: &[(Name, Name)], mut provider: Option<StockCode>) -> Result<(), String> {
     // The gate's import without stock's compiled code of `LEAP_TEST_STOCK_IR_DROP` (which only its test sets): a call of
     // it is refused.
     let dropped = std::env::var("LEAP_TEST_STOCK_IR_DROP").ok().map(|f| crate::meta::discr::parse_name(&mut cx.e.m.st.names, &f));

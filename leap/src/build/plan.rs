@@ -239,10 +239,10 @@ impl Module {
     }
 }
 
-const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0004";
-const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0004";
+const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0005";
+const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0005";
 
-/// Extra metadata carried alongside a per-invocation run plan (`LPRN0003`) so trimmed workspace run plans
+/// Extra metadata carried alongside a per-invocation run plan (`LPRN0005`) so trimmed workspace run plans
 /// preserve precomputed native keys and precompiled dependency module names without shipping full dependency rows.
 #[derive(Default)]
 pub struct RunPlanMeta {
@@ -725,8 +725,8 @@ impl Plan {
         Self::load_for_run(path).0
     }
 
-    /// Load a build plan file (per-invocation `LPRN0003` with optional precomputed native keys and trimmed
-    /// precompiled dependency names, `LPBN0003` binary plan, or JSON plan).
+    /// Load a build plan file (per-invocation `LPRN0005` with optional precomputed native keys and trimmed
+    /// precompiled dependency names, `LPBN0005` binary plan, or JSON plan).
     pub fn load_for_run(path: &Path) -> (Plan, RunPlanMeta) {
         let text = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         if let Some(decoded) = Self::from_run_bin(&text) {
@@ -749,7 +749,7 @@ impl Plan {
             .collect()
     }
 
-    /// Encode this plan in a compact binary format (`LPBN0003`) for fast internal cache and daemon IPC reads.
+    /// Encode this plan in a compact binary format (`LPBN0005`) for fast internal cache and daemon IPC reads.
     pub fn to_bin(&self) -> Vec<u8> {
         let bin = PlanBin::from_plan(self);
         let body = bincode::serialize(&bin).expect("serialize binary build plan");
@@ -759,7 +759,7 @@ impl Plan {
         out
     }
 
-    /// Encode a per-invocation run plan (`LPRN0003`), optionally carrying precomputed transitive native
+    /// Encode a per-invocation run plan (`LPRN0005`), optionally carrying precomputed transitive native
     /// fingerprints for the kept modules and the names of precompiled dependency modules omitted by trimming.
     pub fn to_run_bin(
         &self,
@@ -1452,22 +1452,6 @@ fn lake_lib_artifact(name: &str, lean_lib_dir: &Path, ext: &str) -> PathBuf {
         .map(|p| p.trim_start_matches('«').trim_end_matches('»'))
         .collect();
     lean_lib_dir.join(relative.with_extension(ext))
-}
-
-/// Where Lake's default build of module `name` of source `file` puts its `.olean` (for non-plan callers without
-/// resolved `lean_lib_dir`): `<package>/.lake/build/lib/lean/<M>.olean`, or none when `file` is not at `name`'s path.
-pub fn lake_olean(name: &str, file: &Path) -> Option<PathBuf> {
-    let parts: Vec<String> = name.split('.').map(|p| p.trim_start_matches('«').trim_end_matches('»').to_owned()).collect();
-    let relative: PathBuf = parts.iter().collect();
-    let mut root = file.to_path_buf();
-    root.set_extension("");
-    for part in parts.iter().rev() {
-        if root.file_name()? != part.as_str() { return None; }
-        root.pop();
-    }
-    // The package root: the source root, or the nearest directory above it with a Lake configuration.
-    let package = root.ancestors().find(|d| d.join("lakefile.lean").is_file() || d.join("lakefile.toml").is_file())?;
-    Some(package.join(".lake/build/lib/lean").join(relative.with_extension("olean")))
 }
 
 /// Whether the trace beside module `name`'s `.olean` (`olean`), of source `file`, records its source as it is now: the
@@ -2168,13 +2152,12 @@ fn resolve_from_meta_with_kept(
             None => return Err(format!("missing header scan for {name}")),
         };
 
-        let (pkg_id, pkg_base_name, pkg_key_name, rel_file, settings, lean_args, weak_lean_args, server_options, precompile, allow_non_modules) = match mref {
+        let (pkg_id, pkg_key_name, rel_file, settings, lean_args, weak_lean_args, server_options, precompile, allow_non_modules) = match mref {
             ModRef::Seed(i) => {
                 let s = &meta.seed_modules[i];
                 let server_options = s.server_options.as_ref().filter(|so| so.get() != s.settings.get()).cloned();
                 (
                     s.pkg_id.clone(),
-                    s.pkg_base_name.as_str(),
                     s.pkg_key_name.as_str(),
                     s.rel_file.clone(),
                     s.settings.clone(),
@@ -2193,7 +2176,6 @@ fn resolve_from_meta_with_kept(
                 let server_options = lib.server_options.as_ref().filter(|so| so.get() != lib.settings.get()).cloned();
                 (
                     lib.pkg_id.clone(),
-                    lib.pkg_base_name.as_str(),
                     lib.pkg_key_name.as_str(),
                     rel_file,
                     lib.settings.clone(),
@@ -2208,7 +2190,7 @@ fn resolve_from_meta_with_kept(
         let lean_lib_dir = meta
             .packages
             .iter()
-            .find(|p| p.base_name == pkg_base_name)
+            .find(|p| p.key_name == pkg_key_name)
             .and_then(|p| p.lean_lib_dir.clone());
 
         let by_src_owner = if let Some((owner_li, owner_parts)) = find_ws_lib_by_src(&file, parsed_libs, cwd) {
@@ -2957,13 +2939,16 @@ mod tests {
     }
 
     #[test]
-    fn lake_olean() {
-        let root = std::env::temp_dir().join(format!("leap-lake-olean-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("pkg/src/A")).unwrap();
-        std::fs::write(root.join("pkg/lakefile.toml"), "").unwrap();
-        assert_eq!(super::lake_olean("A.«B»", &root.join("pkg/src/A/B.lean")), Some(root.join("pkg/.lake/build/lib/lean/A/B.olean")));
-        assert_eq!(super::lake_olean("A.C", &root.join("pkg/src/A/B.lean")), None);
-        std::fs::remove_dir_all(&root).unwrap();
+    fn lake_olean_and_ilean() {
+        let lib_dir = std::path::PathBuf::from("/tmp/pkg/.lake/custom_build/lib/lean");
+        assert_eq!(
+            super::lake_lib_artifact("A.«B»", &lib_dir, "olean"),
+            lib_dir.join("A/B.olean")
+        );
+        assert_eq!(
+            super::lake_lib_artifact("A.«B»", &lib_dir, "ilean"),
+            lib_dir.join("A/B.ilean")
+        );
     }
 
     #[test]
@@ -3103,7 +3088,7 @@ mod tests {
     /// (never canonicalizing to the symlink target), so `fileName`, relative `include_str`, and `lake_olean` match Lake.
     #[test]
     fn resolve_meta_preserves_file_and_subdir_symlinks() {
-        use super::{WorkspaceMeta, lake_olean, resolve_from_meta};
+        use super::{WorkspaceMeta, resolve_from_meta};
         let root = std::env::temp_dir().join(format!("leap-resolve-meta-sym-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let ws = root.join("ws");
@@ -3152,24 +3137,29 @@ mod tests {
                     "settings": [], "precompile": false, "allowNonModules": false, "requiresModuleSystem": false, "hasNatives": false, "elabOnlyDefault": false
                 }
             ],
+            "packages": [{
+                "baseName": "ws",
+                "keyName": "ws",
+                "leanLibDir": ws.join(".lake/build/lib/lean")
+            }],
             "env": [],
             "customTargets": []
         })).unwrap();
 
         let (plan, scanned) = resolve_from_meta(meta, &ws.join("missing.txt"), &ws).unwrap();
         let read_files = scanned.files;
-        let by_name: std::collections::HashMap<&str, &std::path::Path> =
-            plan.modules.iter().map(|m| (m.name.as_str(), m.file.as_path())).collect();
-        assert_eq!(by_name["Pkg.Main"], ws.join("Pkg/Main.lean"));
-        assert_eq!(by_name["Sub.Helper"], ws.join("Sub/Helper.lean"));
+        let by_name: std::collections::HashMap<&str, &super::Module> =
+            plan.modules.iter().map(|m| (m.name.as_str(), m)).collect();
+        assert_eq!(by_name["Pkg.Main"].file, ws.join("Pkg/Main.lean"));
+        assert_eq!(by_name["Sub.Helper"].file, ws.join("Sub/Helper.lean"));
         assert!(read_files.contains(&ws.join("Pkg/Main.lean")));
         assert!(read_files.contains(&ws.join("Sub/Helper.lean")));
         assert_eq!(
-            lake_olean("Pkg.Main", by_name["Pkg.Main"]),
+            by_name["Pkg.Main"].lake_olean(),
             Some(ws.join(".lake/build/lib/lean/Pkg/Main.olean")),
         );
         assert_eq!(
-            lake_olean("Sub.Helper", by_name["Sub.Helper"]),
+            by_name["Sub.Helper"].lake_olean(),
             Some(ws.join(".lake/build/lib/lean/Sub/Helper.olean")),
         );
 

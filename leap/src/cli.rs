@@ -8824,7 +8824,7 @@ fn module_own_lake_fresh(m: &crate::build::plan::Module) -> bool {
 }
 
 /// Those of `targets` (a subset of `modules`) whose stock build Lake can take as it is as far as the sources tell,
-/// as Lake's check would find: each with its `.olean` in its package's build ([`crate::build::plan::lake_olean`])
+/// as Lake's check would find: each with its `.olean` in its package's build ([`crate::build::plan::Module::lake_olean`])
 /// beside a trace that records its source as it is now ([`crate::build::plan::source_traced`]), and so each of its
 /// imports among `modules`. Evaluates `targets`' own freshness in parallel first so an edited target whose own trace
 /// is stale never scans its cached imports, and parallelizes closure checks when fresh targets exist.
