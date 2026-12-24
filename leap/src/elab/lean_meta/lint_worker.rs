@@ -200,7 +200,7 @@ impl Input {
                 decl_kernel: Default::default(),
             };
             drop(values);
-            let (log, extra) = e.run_deferred_lint(pending, vec![], false).map_err(|x| e.failure_text(x))?;
+            let (log, extra, _) = e.run_deferred_lint(pending, vec![], false).map_err(|x| e.failure_text(x))?;
             Output::finish(e, log, extra)
             })().map_err(Decline::Unexpected)
         })?;

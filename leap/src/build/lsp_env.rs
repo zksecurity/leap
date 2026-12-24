@@ -1595,9 +1595,16 @@ impl LspSession {
                         self.cx.e.apply_refusal_fallbacks(&own_refusals, &mut self.consts);
                     }
                     match self.cx.e.run_deferred_lint(pending_lint, own_refusals, true) {
-                        Ok((msgs, extra_errors)) => {
+                        Ok((msgs, extra_errors, linted_trees)) => {
                             let (rendered, _) = self.cx.e.command_messages_from(msgs, extra_errors, &top_ref);
                             refusal_msgs.extend(rendered);
+                            if !linted_trees.is_empty() {
+                                if let Some(si) = self.snapshots[snap_idx].snap_input.as_mut() {
+                                    si.replace_trees(linted_trees);
+                                }
+                                self.snapshots[snap_idx].cached_refs = None;
+                                self.cached_doc = None;
+                            }
                         }
                         Err(x) => {
                             refusal_extra.push(fatal_header_diagnostic(file_map, prev_cmd_start, format!("{x:?}")));
@@ -1661,17 +1668,23 @@ impl LspSession {
                         });
                         self.snapshots[snap_idx].diagnostics.extend(diags);
                     }
-                    if !refusal_msgs.is_empty()
-                        && let Some(fm) = self.lean_file_map.as_ref()
-                    {
-                        let idiags = messages_to_interactive_diags(
-                            &mut self.cx.e,
-                            fm.borrow(),
-                            &refusal_msgs,
-                            file_map,
-                            self.has_widgets,
-                        );
-                        self.snapshots[snap_idx].interactive_diags.extend(idiags);
+                    if !refusal_msgs.is_empty() {
+                        let lean_msgs = extract_lean_messages(&refusal_msgs);
+                        if !lean_msgs.is_empty()
+                            && let Some(si) = self.snapshots[snap_idx].snap_input.as_mut()
+                        {
+                            si.push_messages(lean_msgs);
+                        }
+                        if let Some(fm) = self.lean_file_map.as_ref() {
+                            let idiags = messages_to_interactive_diags(
+                                &mut self.cx.e,
+                                fm.borrow(),
+                                &refusal_msgs,
+                                file_map,
+                                self.has_widgets,
+                            );
+                            self.snapshots[snap_idx].interactive_diags.extend(idiags);
+                        }
                     }
                     self.cached_doc = None;
                 }
@@ -2215,9 +2228,10 @@ impl LspSession {
                 t_kern_ns += t0.elapsed().as_nanos();
             }
             let t_cmd_snap0 = log_startup.then(std::time::Instant::now);
+            let lean_msgs = extract_lean_messages(&cmd_msgs);
             let snap_input = cmd_info
                 .or_else(|| self.cx.e.unlinted_info(&top_ref, &[]))
-                .and_then(|info| self.cx.e.editor_input(info, cmd_raw_end));
+                .and_then(|info| self.cx.e.editor_input(info, cmd_raw_end, lean_msgs));
             let interactive_diags = self
                 .lean_file_map
                 .as_ref()
@@ -2529,8 +2543,9 @@ fn header_info(
     let (messages, _) = e.take_command_messages();
     diagnostics.extend(messages_to_diagnostics(&messages, file_map, silent_diagnostic_support));
     let trees = build_header_info_trees(e, stx);
+    let lean_msgs = extract_lean_messages(&messages);
     let input = e.unlinted_info(stx, &trees)
-        .and_then(|info| e.editor_input(info, fe.file.pos as usize));
+        .and_then(|info| e.editor_input(info, fe.file.pos as usize, lean_msgs));
     let interactive = lean_file_map.map(|fm| {
         messages_to_interactive_diags(e, fm.borrow(), &messages, file_map, has_widgets)
     }).unwrap_or_default();
@@ -2568,6 +2583,13 @@ fn build_header_info_trees(
         )),
     );
     vec![root]
+}
+
+fn extract_lean_messages(msgs: &[Rc<LogMessage>]) -> Vec<lean_rt::obj::Obj> {
+    msgs.iter()
+        .filter(|m| !m.reported)
+        .filter_map(|m| m.lean.as_ref().map(|lm| lm.message().to_owned().erase()))
+        .collect()
 }
 
 fn messages_to_interactive_diags(

@@ -108,8 +108,13 @@ pub(crate) fn mk_snap_input<C: Core>(
     end_pos: usize,
     env_obj: Ref<'_>,
     trees: Obj<Array<lean::InfoTree>>,
+    messages: &[Ref<'_>],
 ) -> Result<Obj, String> {
-    call_pure(rt, "LeapServer.mkSnapInput", vec![held(stx.erase()), nat(end_pos), held(env_obj), Value::Obj(trees.erase())])
+    call_pure(
+        rt,
+        "LeapServer.mkSnapInput",
+        vec![held(stx.erase()), nat(end_pos), held(env_obj), Value::Obj(trees.erase()), array(messages)],
+    )
 }
 
 pub(crate) fn mk_sticky_diag<C: Core>(rt: &mut Rt<H<C>>, file_map: Ref<'_>, msg: &str) -> Result<Obj, String> {

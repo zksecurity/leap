@@ -5061,6 +5061,11 @@ def runFrontendLinters (s : FrameSpec) (stx : Syntax) (guarded : Bool) (trees : 
       getInfoState
     finally
       modifyInfoState fun _ => old
+    -- In the language server, keep the post-lint trees (including linter `TryThisInfo` / hint leaves)
+    -- so `textDocument/codeAction` can offer linter quick-fixes.
+    if Elab.inServer.get (← getOptions) then
+      let resolved := linted.substituteLazy.get
+      modifyInfoState fun _ => { old with trees := resolved.trees }
     -- `runFrontend`: accumulate per-command capture tasks without leaking them into the next command's state,
     -- then merge them into the module's environment at end of file.
     frontendCodeQualityEntryTasks.modify (· ++ (← get).codeQualityEntryTasks)

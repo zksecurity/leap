@@ -7927,22 +7927,46 @@ enum LintContext {
 
 /// The environment is fixed at the command boundary. Expanding the proof
 /// holes and building a server snapshot wait for a request or a reference scan.
-pub(crate) enum EditorInput {
-    Frozen { env: Obj, info: CommandInfo, end_pos: usize },
-    Ready(Obj),
+pub(crate) struct EditorInput {
+    env: Obj,
+    info: CommandInfo,
+    end_pos: usize,
+    messages: Vec<Obj>,
+    ready: Option<Obj>,
 }
 
 impl EditorInput {
-    pub(crate) fn read<C: Core>(&mut self, e: &mut Elab<C>) -> Result<Obj, String> {
-        match self {
-            Self::Ready(input) => Ok(input.clone()),
-            Self::Frozen { env, info, end_pos } => {
-                let mut meta = Meta::enter(e).ok_or("meta layer unavailable")?;
-                let input = lsp_server::mk_snap_input(&mut meta.rt, info.stx.borrow(), *end_pos, env.borrow(), info.complete())?;
-                *self = Self::Ready(input.clone());
-                Ok(input)
-            }
+    pub(crate) fn replace_trees(&mut self, trees: Vec<crate::elab::info_tree::LeanTree>) {
+        if !trees.is_empty() {
+            self.info.replace_trees(trees);
+            self.ready = None;
         }
+    }
+
+    pub(crate) fn push_messages(&mut self, msgs: impl IntoIterator<Item = Obj>) {
+        let before = self.messages.len();
+        self.messages.extend(msgs);
+        if self.messages.len() != before {
+            self.ready = None;
+        }
+    }
+
+    pub(crate) fn read<C: Core>(&mut self, e: &mut Elab<C>) -> Result<Obj, String> {
+        if let Some(input) = &self.ready {
+            return Ok(input.clone());
+        }
+        let mut meta = Meta::enter(e).ok_or("meta layer unavailable")?;
+        let msg_refs: Vec<Ref<'_>> = self.messages.iter().map(Obj::borrow).collect();
+        let input = lsp_server::mk_snap_input(
+            &mut meta.rt,
+            self.info.stx.borrow(),
+            self.end_pos,
+            self.env.borrow(),
+            self.info.complete(),
+            &msg_refs,
+        )?;
+        self.ready = Some(input.clone());
+        Ok(input)
     }
 }
 
@@ -8288,21 +8312,25 @@ impl<C: Core> Elab<C> {
 
     pub(crate) fn lint_frontend(&mut self, input: LintInput<'_>) -> R<Option<CommandInfo>> {
         self.with_command_aux_names(|me| {
-            let (info, context) = match input {
+            let (mut info, context) = match input {
                 LintInput::Recorded(stx) => (me.command_info(stx)?, LintContext::Command),
                 LintInput::Frozen(info) => (Some(info), LintContext::Prepared),
             };
-            if let Some(info) = &info {
-                me.run_frontend_linters(info, context)?;
+            if let Some(ref mut info) = info {
+                let linted_trees = me.run_frontend_linters(info, context)?;
+                if !linted_trees.is_empty() {
+                    info.replace_trees(linted_trees);
+                }
             }
             Ok(info)
         })
     }
 
-    fn run_frontend_linters(&mut self, info: &CommandInfo, context: LintContext) -> R<()> {
+    fn run_frontend_linters(&mut self, info: &CommandInfo, context: LintContext) -> R<Vec<crate::elab::info_tree::LeanTree>> {
         let stx = &info.stx;
         let in_place = self.lints_in_place();
-        let Some(mut meta) = Meta::enter(self) else { return Ok(()) };
+        let trees_before = self.info.trees.len();
+        let Some(mut meta) = Meta::enter(self) else { return Ok(Vec::new()) };
         let prof_linters = meta.rt.profile.is_some() || meta.rt.categories.is_some();
         let timing = prof_linters.then(|| (crate::instr::count(), std::time::Instant::now()));
         let result = (|| {
@@ -8337,12 +8365,24 @@ impl<C: Core> Elab<C> {
             meta.rt.host.linter_time[1] += started.elapsed();
         }
         drop(meta);
+        let linted_trees: Vec<crate::elab::info_tree::LeanTree> = if self.info.trees.len() > trees_before {
+            self.info
+                .trees
+                .drain(trees_before..)
+                .filter_map(|t| match t {
+                    crate::elab::info_tree::Tree::Lean(lt) => Some(lt),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         match result {
             Ok(Some(records)) => {
                 if context == LintContext::Command {
                     self.take_records(records)?;
                 }
-                Ok(())
+                Ok(linted_trees)
             }
             Ok(None) => err("unsupported frontend linter command"),
             Err(message) => err(message),
@@ -8426,7 +8466,7 @@ impl<C: Core> Elab<C> {
         pending: PendingCommandLint,
         refusals: Vec<crate::kernel::worker::Refusal>,
         log_lint_error: bool,
-    ) -> R<(super::log::MessageLog, Vec<String>)> {
+    ) -> R<(super::log::MessageLog, Vec<String>, Vec<crate::elab::info_tree::LeanTree>)> {
         let PendingCommandLint {
             command, frozen_env, info, saved_options, messages, task_logs, decl_kernel,
             frame: LintFrame {
@@ -8435,9 +8475,9 @@ impl<C: Core> Elab<C> {
             },
         } = pending;
         let hb = self.m.enter_realization_heartbeats();
-        let res = (|| -> R<(super::log::MessageLog, Vec<String>)> {
+        let res = (|| -> R<(super::log::MessageLog, Vec<String>, Vec<crate::elab::info_tree::LeanTree>)> {
             let Some(mut meta) = Meta::enter(self) else {
-                return Ok((messages, Vec::new()));
+                return Ok((messages, Vec::new(), Vec::new()));
             };
             let rt = &mut meta.rt;
             let setup_ref = top_ref.clone();
@@ -8469,7 +8509,7 @@ impl<C: Core> Elab<C> {
                     drop(state::initial(rt, &[])?);
                     let elab = rt.elab();
                     Ok(super::hygiene::with_quot_scope(quot, || {
-                        saved_options.with(|| -> R<(super::log::MessageLog, Vec<String>)> {
+                        saved_options.with(|| -> R<(super::log::MessageLog, Vec<String>, Vec<crate::elab::info_tree::LeanTree>)> {
                             if refusals.is_empty() && let Some(reference) = goals_accomplished {
                                 elab.log_goals_accomplished(&reference);
                             }
@@ -8477,19 +8517,23 @@ impl<C: Core> Elab<C> {
                             let lint_res = elab.with_command_aux_names(|me| {
                                 me.run_frontend_linters(&info, LintContext::Deferred)
                             });
-                            if let Err(x) = lint_res {
-                                if log_lint_error {
-                                    let _ = elab.with_ref(&top_ref, |e| e.log_command_exception(x));
-                                } else {
-                                    return Err(x);
+                            let linted_trees = match lint_res {
+                                Ok(ts) => ts,
+                                Err(x) => {
+                                    if log_lint_error {
+                                        let _ = elab.with_ref(&top_ref, |e| e.log_command_exception(x));
+                                        Vec::new()
+                                    } else {
+                                        return Err(x);
+                                    }
                                 }
-                            }
+                            };
                             let exp_res = elab.log_refused_exponents_list(refused_exponents);
                             let (msgs, mut extra_errors, ()) = elab.finish_command_log(|_| ());
                             if let Err(e) = exp_res {
                                 extra_errors.push(format!("exponent warnings: {e:?}"));
                             }
-                            Ok((msgs, extra_errors))
+                            Ok((msgs, extra_errors, linted_trees))
                         })
                     }))
                 },
@@ -8528,11 +8572,11 @@ impl<C: Core> Elab<C> {
         Some(CommandInfo::new(syntax::to_lean_cached(&mut meta.rt.host, stx), trees, Vec::new()))
     }
 
-    pub(crate) fn editor_input(&mut self, info: CommandInfo, end_pos: usize) -> Option<EditorInput> {
+    pub(crate) fn editor_input(&mut self, info: CommandInfo, end_pos: usize, messages: Vec<Obj>) -> Option<EditorInput> {
         let mut meta = Meta::enter(self)?;
         let module = meta.rt.elab().module;
         let env = env::lsp_snapshot_environment(&mut meta.rt, module).ok()?.into_obj();
-        Some(EditorInput::Frozen { env, info, end_pos })
+        Some(EditorInput { env, info, end_pos, messages, ready: None })
     }
 
     pub(crate) fn lean_meta_lsp_mk_file_map(&mut self, src: &str) -> Result<lean_rt::obj::Obj, String> {
