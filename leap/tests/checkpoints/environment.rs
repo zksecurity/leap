@@ -3148,6 +3148,8 @@ fn lsp_interactive_requests_answer_promptly() {
         "lsp_prompt_requests failed:\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
+    );
+}
 
 /// Capabilities legend (Lean 4.37 markup semantic tokens + `workDoneProgress`), tactic macro
 /// go-to-definition (`rw`), and unknown-import diagnostic line/prefix match stock Lean 4.37.
