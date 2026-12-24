@@ -489,6 +489,25 @@ fn restore_artifact_with_trust(
     install_prefetched_artifact(cx, k, module, hash, prefetched, load_entries, from_user_cache, defer_kernel, warmup, allow_repack)
 }
 
+/// A workspace image hit consumes its preinstalled slot once. Keep its section for workers
+/// that cannot use this image. A renewed manifest already has a section in the shared replay list.
+fn record_workspace_image_hit(
+    meta: &mut crate::meta::Meta,
+    artifacts: &super::artifacts::Artifacts,
+    k: usize,
+    at: crate::kernel::worker::SectionAt,
+    from_user_cache: bool,
+) {
+    let native = artifacts.native_for_replay(k, meta.modules.as_ref().expect("the build's modules"));
+    let sources = &mut meta.root_kernels.sources;
+    sources.imported.push((native, at, from_user_cache));
+    let names = artifacts.special_names(k);
+    sources.record_installed_special(k as u32, names);
+    for name in names {
+        sources.dep_special_owners.insert(name.clone(), k as u32);
+    }
+}
+
 fn flush_deferred_kernel_in(meta: &mut crate::meta::Meta, artifacts: &super::artifacts::Artifacts) {
     // Keep the current and remaining deferred entries in `meta.kernel_deferred` while importing so a
     // mid-flush `revive_kernel` skips them and `with_live_kernel` replays the current entry once.
@@ -873,16 +892,9 @@ fn install_prefetched_artifact_timed(
         assert_eq!(cx.artifacts.kernel_hash(k), Some(kernel_hash), "{module}: preinstalled kernel section hash mismatch");
     } else if already_in_ws_kernel {
         assert_eq!(cx.artifacts.kernel_hash(k), Some(kernel_hash), "{module}: preinstalled workspace kernel section hash mismatch");
-        let at = crate::kernel::worker::SectionAt { path: artifact.path.clone(), offset: kernel_offset as u64, len: kernel_len as u64, hash: kernel_hash };
-        let native = cx.artifacts.native(k, meta.modules.as_ref().expect("the build's modules"));
-        if !meta.root_kernels.sources.imported.iter().any(|(m, _, _)| m.index == native.index) {
-            meta.root_kernels.sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, from_user_cache));
-        }
-        if !output.special_names.is_empty() {
-            meta.root_kernels.sources.record_installed_special(k as u32, &output.special_names);
-            for name in &output.special_names {
-                meta.root_kernels.sources.dep_special_owners.insert(name.clone(), k as u32);
-            }
+        if !in_kernel {
+            let at = crate::kernel::worker::SectionAt { path: artifact.path.clone(), offset: kernel_offset as u64, len: kernel_len as u64, hash: kernel_hash };
+            record_workspace_image_hit(meta, &cx.artifacts, k, at, from_user_cache);
         }
         if !restored_unexposed.is_empty() {
             let mapped_k = meta.root_kernels.sources.image_index(k as u32);
@@ -1133,16 +1145,9 @@ fn install_repack_only_artifact(
         assert_eq!(cx.artifacts.kernel_hash(k), Some(kernel_hash), "{module}: preinstalled kernel section hash mismatch");
     } else if already_in_ws_kernel {
         assert_eq!(cx.artifacts.kernel_hash(k), Some(kernel_hash), "{module}: preinstalled workspace kernel section hash mismatch");
-        let at = crate::kernel::worker::SectionAt { path: artifact.path.clone(), offset: kernel_offset as u64, len: kernel_len as u64, hash: kernel_hash };
-        let native = cx.artifacts.native(k, meta.modules.as_ref().expect("the build's modules"));
-        if !meta.root_kernels.sources.imported.iter().any(|(m, _, _)| m.index == native.index) {
-            meta.root_kernels.sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, from_user_cache));
-        }
-        if !output.special_names.is_empty() {
-            meta.root_kernels.sources.record_installed_special(k as u32, &output.special_names);
-            for name in &output.special_names {
-                meta.root_kernels.sources.dep_special_owners.insert(name.clone(), k as u32);
-            }
+        if !in_kernel {
+            let at = crate::kernel::worker::SectionAt { path: artifact.path.clone(), offset: kernel_offset as u64, len: kernel_len as u64, hash: kernel_hash };
+            record_workspace_image_hit(meta, &cx.artifacts, k, at, from_user_cache);
         }
         if !restored_unexposed.is_empty() {
             let mapped_k = meta.root_kernels.sources.image_index(k as u32);

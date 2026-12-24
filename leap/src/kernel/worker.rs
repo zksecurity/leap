@@ -228,7 +228,7 @@ pub struct KernelSources {
     /// Protected names (`leap_kernel::is_special_name`) currently owned by modules installed in the shared kernel,
     /// mapping display spelling to owning module index (elaborator index).
     pub special_owners: FxHashMap<String, u32>,
-    /// Protected names owned by modules present in `image` (dependencies / preinstalled base).
+    /// Protected names of dependencies and preinstalled workspace modules. A projected image can omit some owners.
     pub dep_special_owners: FxHashMap<String, u32>,
     /// Workspace modules excluded from the shared kernel because their protected names (or an excluded import)
     /// conflict with modules already installed in the shared kernel.
@@ -345,9 +345,15 @@ impl KernelSources {
         out
     }
 
+    /// Membership uses mapped slots. A dependency suffix replayed separately is outside the image.
+    pub(crate) fn image_contains(&self, owner: u32) -> bool {
+        let slot = self.image_index(owner);
+        self.image.as_ref().is_some_and(|(_, sections)| sections.iter().any(|&(i, _)| i == slot))
+    }
+
     /// Whether `self.image` contains any protected-name owner outside `loaded`.
     pub(crate) fn image_conflicts_with(&self, loaded: impl Fn(u32) -> bool) -> bool {
-        self.dep_special_owners.values().any(|&owner| !loaded(owner))
+        self.dep_special_owners.values().any(|&owner| !loaded(owner) && self.image_contains(owner))
     }
 
     /// Whether loading `self.image` for an import root with transitive closure `loaded` and workspace sections
@@ -365,7 +371,7 @@ impl KernelSources {
         imported.iter().any(|(m, _, _)| {
             self.excluded_special_names.get(&m.index).is_some_and(|names| {
                 names.iter().any(|name| {
-                    self.dep_special_owners.get(name).is_some_and(|&owner| !loaded(owner))
+                    self.dep_special_owners.get(name).is_some_and(|&owner| !loaded(owner) && self.image_contains(owner))
                 })
             })
         })
@@ -11132,6 +11138,25 @@ mod tests {
 
         drop(kernel);
         assert_eq!(thread.join().unwrap(), Stop::Quit);
+    }
+
+    #[test]
+    fn only_protected_owners_in_mapped_image_slots_block_image_reuse() {
+        let mut sources = KernelSources {
+            image_slots: Some((vec![3, 0], 4)),
+            image: Some(("projected".into(), vec![(0, [0; 32])])),
+            ..Default::default()
+        };
+        let workspace = native(2);
+        let section = SectionAt { path: "ws".into(), offset: 0, len: 1, hash: [1; 32] };
+        sources.record_excluded(workspace, section, true, &["False".into()]);
+        for owner in [0, 1] {
+            sources.dep_special_owners.insert("False".into(), owner);
+            let closure = sources.closure(&[2]);
+            assert_eq!(sources.image_conflicts_with(|_| false), owner == 1);
+            assert_eq!(sources.root_image_conflicts_with(&closure, |_| false), owner == 1);
+            assert!(!sources.root_image_conflicts_with(&closure, |i| i == owner));
+        }
     }
 
     #[test]

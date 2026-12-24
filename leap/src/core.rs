@@ -906,6 +906,7 @@ impl Core for Meta {
         let current_loaded = current.map(|c| modules.loaded(c));
         let workspace_start = self.root_kernels.sources.workspace_start;
         let mut uses_workspace = false;
+        let mut image_only = self.root_kernels.sources.image.is_some();
         let mut check_loaded = |j: u32| -> bool {
             if workspace_start.is_some_and(|ws| j >= ws) {
                 if !current_loaded.as_ref().is_some_and(|cl| cl.contains(j)) {
@@ -913,10 +914,12 @@ impl Core for Meta {
                 }
                 uses_workspace = true;
             }
-            let Some((_, sections)) = &self.root_kernels.sources.image else { return true };
-            let mapped = self.root_kernels.sources.image_index(j);
-            sections.iter().any(|&(k, _)| k == mapped)
-                || self.root_kernels.sources.section_for(j).is_some()
+            let sources = &self.root_kernels.sources;
+            if sources.image.is_none() || sources.image_contains(j) {
+                return true;
+            }
+            image_only = false;
+            sources.section_for(j).is_some()
         };
         if let Some(&(i, ..)) = imports.iter().find(|&&(i, ..)| !check_loaded(i)) {
             return Err(ImportRootError::NotLoaded(modules.name(i)));
@@ -930,12 +933,12 @@ impl Core for Meta {
         let r = modules.add_module(root, &imports, is_module);
         modules.set_server_level(r, server);
         let visible = modules.visible(r);
-        let root_loaded = modules.loaded(r);
+        let root_loaded = std::cell::LazyCell::new(|| modules.loaded(r));
         let (view, order) = (modules.view(&visible), modules.import_order(r, &visible));
         let sources = &self.root_kernels.sources;
         let partial_axioms = crate::build::artifacts::seen_as_axioms(&sources.partial_axioms, modules, &visible);
         let imports: Vec<u32> = imports.iter().map(|&(i, ..)| i).collect();
-        let ws_closure = sources.closure(&imports);
+        let ws_closure = if image_only { Vec::new() } else { sources.closure(&imports) };
         let use_image = sources.image.is_some()
             && !sources.root_image_conflicts_with(&ws_closure, |o| o != r && root_loaded.contains(o));
         let mut dep_replay: Vec<(crate::kernel::worker::NativeModule, crate::kernel::worker::SectionAt, bool)> = Vec::new();
