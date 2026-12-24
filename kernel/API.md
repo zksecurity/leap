@@ -49,9 +49,19 @@ Rollback discards queued jobs, restores declarations, names, term/universe lengt
 
 - **Preserved and invalidated handles:** Handles created through `input.node`, `input.level`, and `input.str_name`/`num_name` survive `declare`, `flush`, freezing, and cache resets, and rollback preserves every handle created before its checkpoint (including immediately before it). Rollback invalidates handles created after the checkpoint and may reuse their numeric IDs, so callers must drop corresponding memo entries.
 - **Rewinds, caches, and forks:** `Terms::rewind` similarly invalidates its removed expression/universe suffix, whereas NDJSON record-local and worker-private scratch rewinds preserve existing input handles. Clearing evaluation stores invalidates internal evaluation values, not public handles. Shared-prefix handles keep the same meaning in a storage fork, while newly appended handles belong to that fork.
-- **Copy names on rollback:** Rollback forgets copy names minted by `Input::declaration_name` in the module view (even those minted before the checkpoint), so display names resolve to themselves again (`visible_constant`) and declaring a forgotten copy's handle fails screening; mint copy names again after rolling back.
+- **Copy names on rollback**. Rollback discards provisional name assignments, even those made before the checkpoint, and recomputes the view from the surviving declarations. Request a declaration name again before retrying a submission.
 - **Identical redeclarations:** An identical typed redeclaration (matching kind, safety, ordered universe parameters, type, body, and hints; for inductive blocks, matching every type and constructor, their order, and their mutual group) is accepted without queueing, installing, or incrementing the declaration count. A view that sees an imported definition as an axiom rejects redeclaration of the definition even if its body matches. Partial matches or differing fields error, and the NDJSON reader rejects all duplicates.
 - **Comparison storage:** Terms compare by handle where possible and otherwise by memoized structural equality. For this check the environment and snapshots retain bodies of opaque constants and NDJSON theorems, a 128-bit fingerprint of each typed theorem's body, and inductive source metadata.
+
+## Names in module and import-root views
+
+Pass the structural display name to `Input::declaration_name` for each declaration, including each inductive type and constructor. Use the returned handle in the signature. For references to declarations, resolve the display name with `Input::visible_constant`. Invalidate cached translations that depend on this resolution when `Input::view_generation` changes.
+
+A fresh ordinary declaration ending in `rec` or `rec_k` (a positive decimal slot without leading zeros that fits in `usize`) gets a separate key even if its display name is free. The kernel generates recursors under the physical key of the inductive type. Requesting a name alone does not reserve the display. For example, installing `T` can supersede an unused request for `T.rec`. Only the installed recursor then resolves through that display.
+
+Use `Input::display_name` to recover a declaration's display name for diagnostics. With read-only access, `Input::declaration_display` returns the display recorded for the exact handle. For an unregistered descendant, walk the prefixes until a recorded copy is found and append the remaining components. Keep binder names and universe parameter names unchanged.
+
+The kernel reserves the first component `_nested` for temporary declarations. A provisional signature or an exception term can mention a numbered auxiliary such as `_nested.1`.
 
 ## Imported definition bodies
 
