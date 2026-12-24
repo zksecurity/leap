@@ -1196,6 +1196,288 @@ impl ReferenceIndex {
             .collect();
         serde_json::to_value(symbols).expect("serialize SymbolInformation[]")
     }
+
+    /// Answer one `$/lean/queryModule` query over live workers and unopened `.ilean` modules
+    /// (matching `Lean/Server/Watchdog.lean:546-654` and `References.definitionsMatching`),
+    /// returning `None` if `cancel` is signalled while scanning.
+    pub fn query_module_one_cancellable(
+        &self,
+        query: &LeanModuleQuery,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Option<Vec<LeanIdentifier>> {
+        use std::sync::atomic::Ordering;
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let mut matches: Vec<(String, ModuleQueryMatch)> = Vec::new();
+        for (mod_name, w) in &self.workers {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            if w.is_setup_failure {
+                continue;
+            }
+            for (ident, info) in &w.refs {
+                let (RefIdent::Const { name, .. }, Some(_)) = (ident, &info.definition) else {
+                    continue;
+                };
+                if let Some(m) = match_against_query(query, name) {
+                    matches.push((mod_name.clone(), m));
+                }
+            }
+        }
+        for (idx, (mod_name, il)) in self.ileans.iter().enumerate() {
+            if (idx & 31) == 0 && cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            if self.has_live_worker(mod_name) {
+                continue;
+            }
+            for entry in &il.refs {
+                if entry.definition.is_none() {
+                    continue;
+                }
+                let Some(name) = self.pool.get(entry.name) else {
+                    continue;
+                };
+                if let Some(m) = match_against_query(query, name) {
+                    matches.push((mod_name.clone(), m));
+                }
+            }
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        matches.sort_by(|(_, m1), (_, m2)| m2.fast_compare(m1));
+        Some(
+            matches
+                .into_iter()
+                .take(10)
+                .map(|(module, m)| LeanIdentifier {
+                    module,
+                    decl: m.decl,
+                    is_exact_match: m.is_exact_match,
+                })
+                .collect(),
+        )
+    }
+
+    #[cfg(test)]
+    pub fn query_module(&self, queries: &[LeanModuleQuery]) -> Vec<Vec<LeanIdentifier>> {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        queries
+            .iter()
+            .map(|q| {
+                self.query_module_one_cancellable(q, &cancel)
+                    .expect("uncancelled query_module")
+            })
+            .collect()
+    }
+}
+
+/// Answer `$/lean/queryModule` over `queries`, acquiring the `ReferenceIndex` read lock
+/// per query so concurrent writers (such as `$/leap/moduleRefs` updates) are not stalled
+/// for an entire multi-query scan.
+pub fn query_module_with_lock(
+    refs: &std::sync::RwLock<ReferenceIndex>,
+    queries: &[LeanModuleQuery],
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Option<Vec<Vec<LeanIdentifier>>> {
+    use std::sync::atomic::Ordering;
+    let mut results = Vec::with_capacity(queries.len());
+    for query in queries {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let guard = refs.read().unwrap();
+        results.push(guard.query_module_one_cancellable(query, cancel)?);
+    }
+    Some(results)
+}
+
+/// Wire type matching `Lean.Lsp.OpenNamespace` (`Lean/Data/Lsp/Internal.lean:343`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OpenNamespace {
+    AllExcept {
+        namespace: String,
+        #[serde(default)]
+        exceptions: Vec<String>,
+    },
+    Renamed {
+        from: String,
+        to: String,
+    },
+}
+
+/// Wire type matching `Lean.Lsp.LeanModuleQuery` (`Lean/Data/Lsp/Internal.lean:351`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeanModuleQuery {
+    pub identifier: String,
+    #[serde(default)]
+    pub open_namespaces: Vec<OpenNamespace>,
+}
+
+/// Wire type matching `Lean.Lsp.LeanIdentifier` (`Lean/Data/Lsp/Internal.lean:376`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeanIdentifier {
+    pub module: String,
+    pub decl: String,
+    pub is_exact_match: bool,
+}
+
+#[derive(Clone, Debug)]
+struct ModuleQueryMatch {
+    is_exact_match: bool,
+    score: f64,
+    decl: String,
+    decl_char_len: usize,
+}
+
+impl ModuleQueryMatch {
+    /// Port of `ModuleQueryMatchScore.compare` (`Watchdog.lean:551-565`).
+    fn score_compare(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        if self.is_exact_match && !other.is_exact_match {
+            Ordering::Greater
+        } else if !self.is_exact_match && other.is_exact_match {
+            Ordering::Less
+        } else {
+            let d = self.score - other.score;
+            if d >= 0.0001 {
+                Ordering::Greater
+            } else if d <= -0.0001 {
+                Ordering::Less
+            } else {
+                Ordering::Equal
+            }
+        }
+    }
+
+    /// Port of `ModuleQueryMatch.fastCompare` (`Watchdog.lean:572-579`).
+    fn fast_compare(&self, other: &Self) -> std::cmp::Ordering {
+        let r = self.score_compare(other);
+        if r != std::cmp::Ordering::Equal {
+            r
+        } else {
+            other.decl_char_len.cmp(&self.decl_char_len)
+        }
+    }
+
+    /// Port of `ModuleQueryMatch.compare` (`Watchdog.lean:581-589`).
+    fn compare(&self, other: &Self) -> std::cmp::Ordering {
+        if name_is_suffix_of(&other.decl, &self.decl) {
+            std::cmp::Ordering::Less
+        } else if name_is_suffix_of(&self.decl, &other.decl) {
+            std::cmp::Ordering::Greater
+        } else {
+            self.fast_compare(other)
+        }
+    }
+}
+
+/// Split a printed Lean `Name` into top-level dot-separated components (ignoring dots inside `«...»`).
+fn split_name_components(name: &str) -> Vec<&str> {
+    if name.is_empty() {
+        return Vec::new();
+    }
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut in_guillemet = false;
+    for (i, ch) in name.char_indices() {
+        match ch {
+            '«' => in_guillemet = true,
+            '»' => in_guillemet = false,
+            '.' if !in_guillemet => {
+                parts.push(&name[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&name[start..]);
+    parts
+}
+
+fn is_private_decl_name(decl: &str) -> bool {
+    decl == "_private" || decl.starts_with("_private.")
+}
+
+fn name_replace_prefix(decl: &str, ns: &str) -> Option<String> {
+    if ns.is_empty() {
+        return Some(decl.to_owned());
+    }
+    let d_parts = split_name_components(decl);
+    let n_parts = split_name_components(ns);
+    if d_parts.len() < n_parts.len() || d_parts[..n_parts.len()] != n_parts[..] {
+        return None;
+    }
+    Some(d_parts[n_parts.len()..].join("."))
+}
+
+fn name_is_suffix_of(a: &str, b: &str) -> bool {
+    let a_parts = split_name_components(a);
+    let b_parts = split_name_components(b);
+    b_parts.len() >= a_parts.len() && b_parts[b_parts.len() - a_parts.len()..] == a_parts[..]
+}
+
+/// Port of `Watchdog.matchAgainstQuery?` (`Lean/Server/Watchdog.lean:591-624`).
+fn match_against_query(query: &LeanModuleQuery, decl: &str) -> Option<ModuleQueryMatch> {
+    if is_private_decl_name(decl) {
+        return None;
+    }
+    let match_decl = |identifier: &str| -> Option<ModuleQueryMatch> {
+        if identifier == query.identifier {
+            return Some(ModuleQueryMatch {
+                is_exact_match: true,
+                score: 1.0,
+                decl: decl.to_owned(),
+                decl_char_len: decl.chars().count(),
+            });
+        }
+        let score = fuzzy_match_score_with_threshold(&query.identifier, identifier, 0.1)?;
+        Some(ModuleQueryMatch {
+            is_exact_match: false,
+            score,
+            decl: decl.to_owned(),
+            decl_char_len: decl.chars().count(),
+        })
+    };
+    let choose_best = |cur: Option<ModuleQueryMatch>, cand: Option<ModuleQueryMatch>| match (cur, cand) {
+        (None, None) => None,
+        (None, Some(m)) => Some(m),
+        (Some(m), None) => Some(m),
+        (Some(m1), Some(m2)) => {
+            if m1.compare(&m2) == std::cmp::Ordering::Less {
+                Some(m2)
+            } else {
+                Some(m1)
+            }
+        }
+    };
+    let mut best = match_decl(decl);
+    for open_ns in &query.open_namespaces {
+        match open_ns {
+            OpenNamespace::AllExcept { namespace, exceptions } => {
+                if exceptions.iter().any(|e| e == decl) {
+                    continue;
+                }
+                let Some(stripped) = name_replace_prefix(decl, namespace) else {
+                    continue;
+                };
+                best = choose_best(best, match_decl(&stripped));
+            }
+            OpenNamespace::Renamed { from, to } => {
+                if decl != from {
+                    continue;
+                }
+                best = choose_best(best, match_decl(to));
+            }
+        }
+    }
+    best
 }
 
 // =============================================================================
@@ -1462,21 +1744,43 @@ fn string_roles(chars: &[char]) -> Vec<CharRole> {
         .collect()
 }
 
+/// ASCII-only lowercase matching Lean's `Char.toLower` (`Init/Data/Char/Basic.lean:156`).
 fn char_to_lower(c: char) -> char {
-    c.to_lowercase().next().unwrap_or(c)
+    c.to_ascii_lowercase()
 }
 
-fn contains_in_order_lower(pattern: &[char], word: &[char]) -> bool {
-    let mut pi = 0;
-    for &wc in word {
-        if pi == pattern.len() {
-            return true;
+/// Fast zero-allocation case-insensitive subsequence check (ASCII fast path with Unicode fallback).
+fn contains_in_order_lower_str(pattern: &str, word: &str) -> bool {
+    if pattern.is_ascii() && word.is_ascii() {
+        let pb = pattern.as_bytes();
+        let wb = word.as_bytes();
+        if pb.len() > wb.len() {
+            return false;
         }
-        if char_to_lower(pattern[pi]) == char_to_lower(wc) {
-            pi += 1;
+        let mut pi = 0;
+        for &b in wb {
+            if pi == pb.len() {
+                return true;
+            }
+            if pb[pi].to_ascii_lowercase() == b.to_ascii_lowercase() {
+                pi += 1;
+            }
+        }
+        return pi == pb.len();
+    }
+    let mut p_iter = pattern.chars().map(char_to_lower);
+    let Some(mut cur) = p_iter.next() else {
+        return true;
+    };
+    for wc in word.chars() {
+        if cur == char_to_lower(wc) {
+            let Some(next) = p_iter.next() else {
+                return true;
+            };
+            cur = next;
         }
     }
-    pi == pattern.len()
+    false
 }
 
 /// Port of `Lean.FuzzyMatching.fuzzyMatchScore?` (`Lean/Data/FuzzyMatching.lean`).
@@ -1484,9 +1788,12 @@ fn fuzzy_match_score(pattern: &str, word: &str) -> Option<f64> {
     if pattern.is_empty() {
         return Some(1.0);
     }
+    if !contains_in_order_lower_str(pattern, word) {
+        return None;
+    }
     let p: Vec<char> = pattern.chars().collect();
     let w: Vec<char> = word.chars().collect();
-    if p.len() > w.len() || !contains_in_order_lower(&p, &w) {
+    if p.len() > w.len() {
         return None;
     }
     let p_roles = string_roles(&p);
@@ -2098,5 +2405,122 @@ mod tests {
         idx.remove_ilean_by_path(&file);
         assert!(!idx.ileans.contains_key("Demo"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn query_module_matches_exact_fuzzy_open_namespaces_and_ileans() {
+        let mut idx = ReferenceIndex::default();
+        let uri_open = "file:///ws/OpenMod.lean";
+        idx.register_worker(uri_open, "OpenMod", "", &[]);
+        idx.update_worker_refs(
+            uri_open,
+            ModuleRefsNotification {
+                version: 1,
+                module: "OpenMod".into(),
+                is_setup_failure: false,
+                direct_imports: vec![],
+                references: vec![
+                    WireRefEntry {
+                        ident: RefIdent::Const { module: "OpenMod".into(), name: "ActionNs.myUniqueHelperFn".into() },
+                        definition: Some(WireRefLoc { start_line: 1, start_char: 4, end_line: 1, end_char: 20, parent_decl: None }),
+                        usages: vec![],
+                    },
+                    WireRefEntry {
+                        ident: RefIdent::Const { module: "OpenMod".into(), name: "_private.OpenMod.0.secretFn".into() },
+                        definition: Some(WireRefLoc { start_line: 2, start_char: 4, end_line: 2, end_char: 12, parent_decl: None }),
+                        usages: vec![],
+                    },
+                    WireRefEntry {
+                        ident: RefIdent::Const { module: "OpenMod".into(), name: "Foo.bar".into() },
+                        definition: Some(WireRefLoc { start_line: 3, start_char: 4, end_line: 3, end_char: 7, parent_decl: None }),
+                        usages: vec![],
+                    },
+                    WireRefEntry {
+                        ident: RefIdent::Const { module: "OpenMod".into(), name: "Foo.excluded".into() },
+                        definition: Some(WireRefLoc { start_line: 4, start_char: 4, end_line: 4, end_char: 12, parent_decl: None }),
+                        usages: vec![],
+                    },
+                    WireRefEntry {
+                        ident: RefIdent::Const { module: "OpenMod".into(), name: "Long.RenamedTarget".into() },
+                        definition: Some(WireRefLoc { start_line: 5, start_char: 4, end_line: 5, end_char: 17, parent_decl: None }),
+                        usages: vec![],
+                    },
+                ],
+                decls: BTreeMap::new(),
+            },
+        );
+        let ilean = parse_ilean_bytes(
+            br#"{"version":6,"module":"ExtraMod","directImports":[],"references":[[0,"ExtraMod","extraSpecialValue"],{"definition":[0,4,0,21],"usages":[]}],"decls":{}}"#,
+        )
+        .expect("parse ilean");
+        idx.add_ileans(vec![ilean]);
+
+        // 1. Exact match in unopened .ilean + fuzzy match against namespace-prefixed open worker decl.
+        let res = idx.query_module(&[
+            LeanModuleQuery { identifier: "extraSpecialValue".into(), open_namespaces: vec![] },
+            LeanModuleQuery { identifier: "myUniqueHelperFn".into(), open_namespaces: vec![] },
+            LeanModuleQuery { identifier: "secretFn".into(), open_namespaces: vec![] },
+            LeanModuleQuery {
+                identifier: "bar".into(),
+                open_namespaces: vec![OpenNamespace::AllExcept {
+                    namespace: "Foo".into(),
+                    exceptions: vec!["Foo.excluded".into()],
+                }],
+            },
+            LeanModuleQuery {
+                identifier: "excluded".into(),
+                open_namespaces: vec![OpenNamespace::AllExcept {
+                    namespace: "Foo".into(),
+                    exceptions: vec!["Foo.excluded".into()],
+                }],
+            },
+            LeanModuleQuery {
+                identifier: "shortAlias".into(),
+                open_namespaces: vec![OpenNamespace::Renamed {
+                    from: "Long.RenamedTarget".into(),
+                    to: "shortAlias".into(),
+                }],
+            },
+        ]);
+        assert_eq!(res[0], vec![LeanIdentifier { module: "ExtraMod".into(), decl: "extraSpecialValue".into(), is_exact_match: true }]);
+        assert_eq!(res[1], vec![LeanIdentifier { module: "OpenMod".into(), decl: "ActionNs.myUniqueHelperFn".into(), is_exact_match: false }]);
+        assert!(res[2].is_empty(), "private decl must be skipped: {:?}", res[2]);
+        assert_eq!(res[3], vec![LeanIdentifier { module: "OpenMod".into(), decl: "Foo.bar".into(), is_exact_match: true }]);
+        // `Foo.excluded` is in `exceptions`, so it is only a fuzzy match against full name `Foo.excluded`, not exact.
+        assert_eq!(res[4].len(), 1);
+        assert!(!res[4][0].is_exact_match);
+        assert_eq!(res[5], vec![LeanIdentifier { module: "OpenMod".into(), decl: "Long.RenamedTarget".into(), is_exact_match: true }]);
+
+        // Cancellation stops the scan immediately, and `query_module_with_lock` runs per-query under the RwLock.
+        let lock = std::sync::RwLock::new(idx);
+        let uncancelled = std::sync::atomic::AtomicBool::new(false);
+        let locked_res = query_module_with_lock(
+            &lock,
+            &[
+                LeanModuleQuery { identifier: "extraSpecialValue".into(), open_namespaces: vec![] },
+                LeanModuleQuery { identifier: "renamedHelper".into(), open_namespaces: vec![] },
+            ],
+            &uncancelled,
+        )
+        .expect("uncancelled query_module_with_lock");
+        assert_eq!(locked_res.len(), 2);
+        assert_eq!(locked_res[0][0].decl, "extraSpecialValue");
+
+        let cancelled = std::sync::atomic::AtomicBool::new(true);
+        assert!(
+            query_module_with_lock(
+                &lock,
+                &[LeanModuleQuery { identifier: "extraSpecialValue".into(), open_namespaces: vec![] }],
+                &cancelled,
+            )
+            .is_none()
+        );
+
+        // `char_to_lower` is ASCII-only, matching Lean's `Char.toLower` (`Init/Data/Char/Basic.lean:156`).
+        assert_eq!(char_to_lower('A'), 'a');
+        assert_eq!(char_to_lower('É'), 'É');
+        assert_eq!(char_to_lower('Ω'), 'Ω');
+        assert!(!contains_in_order_lower_str("é", "É"));
+        assert!(contains_in_order_lower_str("É", "É"));
     }
 }
