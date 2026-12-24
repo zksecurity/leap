@@ -1157,23 +1157,20 @@ pub fn parse_imports(input: &str) -> Result<(bool, Vec<Import>), (usize, String)
     })
 }
 
+/// The module name of the parts `parts` as a plan writes it: a part that is no identifier is quoted (`«a-b»`). None when a
+/// part has the closing quote, which no name can be written with.
+pub(crate) fn module_name(parts: &[&str]) -> Option<String> {
+    if parts.iter().any(|part| part.contains(crate::parse::chars::ID_END_ESCAPE)) { return None; }
+    let mut module = String::new();
+    for part in parts { crate::name::push_module_part(&mut module, part); }
+    Some(module)
+}
+
 /// A module's header as Lake's build reads it (`Lean.parseImports'`, `Lean.Elab.ParseImportsFast`): whether it is a
 /// module of the module system, and its imports, Init's first unless it says `prelude`; or the error at a byte position.
 pub(crate) fn lake_imports(input: &str) -> Result<(bool, Vec<Import>), (usize, &'static str)> {
     parse_header(input, |parts, import_all, is_exported, is_meta| {
-        use crate::parse::chars::{is_id_first, is_id_rest};
-        let mut module = String::new();
-        for &part in parts {
-            if !module.is_empty() { module.push('.'); }
-            let mut chars = part.chars();
-            if chars.next().is_some_and(is_id_first) && chars.all(is_id_rest) {
-                module.push_str(part);
-            } else {
-                module.push('«');
-                module.push_str(part);
-                module.push('»');
-            }
-        }
+        let module = module_name(parts).expect("an identifier's part has no closing quote");
         Import { module, import_all, is_exported, is_meta }
     }).map(|(is_module, imports, _)| (is_module, imports))
 }
@@ -1432,15 +1429,14 @@ impl<'a, F: FnMut(&[&'a str], bool, bool, bool) -> I, I> HeaderState<'a, F, I> {
 /// package, the directory holding its source's package root (the source's directory less the module's path), or none for
 /// a source that is not at its module's path.
 pub fn lake_olean(name: &str, file: &Path) -> Option<PathBuf> {
-    let parts: Vec<String> = name.split('.').map(|p| p.trim_start_matches('«').trim_end_matches('»').to_owned()).collect();
-    let relative: PathBuf = parts.iter().collect();
+    let parts: Vec<String> = crate::name::module_parts(name).map(str::to_owned).collect();
     let mut root = file.to_path_buf();
     root.set_extension("");
     for part in parts.iter().rev() {
         if root.file_name()? != part.as_str() { return None; }
         root.pop();
     }
-    let olean = relative.with_extension("olean");
+    let olean = crate::name::module_file(name, "olean");
     // The package root: the source root, or the nearest directory above it with a Lake configuration.
     let package = root.ancestors().find(|d| d.join("lakefile.lean").is_file() || d.join("lakefile.toml").is_file())?;
     Some(package.join(".lake/build/lib/lean").join(olean))
@@ -1453,7 +1449,7 @@ pub fn lake_olean(name: &str, file: &Path) -> Option<PathBuf> {
 pub fn source_traced(name: &str, file: &Path, olean: &Path) -> bool {
     let Ok(text) = std::fs::read_to_string(olean.with_extension("trace")) else { return false };
     let Ok(trace) = serde_json::from_str::<serde_json::Value>(&text) else { return false };
-    let relative: PathBuf = name.split('.').map(|p| p.trim_start_matches('«').trim_end_matches('»')).collect::<PathBuf>().with_extension("lean");
+    let relative = crate::name::module_file(name, "lean");
     fn recorded<'a>(v: &'a serde_json::Value, relative: &Path) -> Option<&'a str> {
         let serde_json::Value::Array(items) = v else { return None };
         if let [serde_json::Value::String(input), serde_json::Value::String(hash)] = items.as_slice()
