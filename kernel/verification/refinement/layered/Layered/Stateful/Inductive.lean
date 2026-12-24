@@ -9745,7 +9745,7 @@ private theorem nestedRecNamesPhysLoop (inds : Slice inductive.Ind) (ctors : Sli
     simp only [Aeneas.Std.uncurry_apply_pair] at call
     iterate 3
       obtain ⟨_, _, call⟩ := Leap.Refinement.Fixpoint.bind_eq_ok call
-      split at call
+      rcases Layered.Check.recursorBranch call with call | ⟨_, call⟩
       · obtain ⟨_, _, call⟩ := Leap.Refinement.Fixpoint.bind_eq_ok call
         cases Result.ok_injective call
         exact ⟨grow, checkedPhys, frame, fun _ _ accepted => by cases accepted⟩
@@ -9753,7 +9753,7 @@ private theorem nestedRecNamesPhysLoop (inds : Slice inductive.Ind) (ctors : Sli
       obtain ⟨_, _, call⟩ := Leap.Refinement.Fixpoint.bind_eq_ok call
       obtain ⟨⟨_, _⟩, _, call⟩ := Leap.Refinement.Fixpoint.bind_eq_ok call
       simp only [Aeneas.Std.uncurry_apply_pair] at call
-      split at call
+      rcases Layered.Check.recursorBranch call with call | ⟨_, call⟩
       · obtain ⟨_, _, call⟩ := Leap.Refinement.Fixpoint.bind_eq_ok call
         cases Result.ok_injective call
         exact ⟨grow, checkedPhys, frame, fun _ _ accepted => by cases accepted⟩
@@ -46505,31 +46505,29 @@ private theorem recursor_names_denotes_loop (inds : Slice inductive.Ind) (ctors 
     dsimp! only at run
     iterate 3
       obtain ⟨_, _, run⟩ := Leap.Refinement.Fixpoint.bind_eq_ok run
-      split at run
+      rcases Layered.Check.recursorBranch run with run | ⟨_, run⟩
       · obtain ⟨_, _, run⟩ := Leap.Refinement.Fixpoint.bind_eq_ok run
         cases Result.ok_injective run
     iterate 2
       obtain ⟨_, _, run⟩ := Leap.Refinement.Fixpoint.bind_eq_ok run
       obtain ⟨⟨_, _⟩, _, run⟩ := Leap.Refinement.Fixpoint.bind_eq_ok run
       dsimp! only at run
-      split at run
+      rcases Layered.Check.recursorBranch run with run | ⟨_, run⟩
       · obtain ⟨_, _, run⟩ := Leap.Refinement.Fixpoint.bind_eq_ok run
         cases Result.ok_injective run
     · obtain ⟨itInds, hitInds, run⟩ := Leap.Refinement.Fixpoint.bind_eq_ok run
       obtain ⟨⟨bInds, _⟩, hanyInds, run⟩ := Leap.Refinement.Fixpoint.bind_eq_ok run
       dsimp! only at run
-      split at run
+      rcases Layered.Check.recursorBranch run with run | ⟨hbI, run⟩
       · obtain ⟨_, _, run⟩ := Leap.Refinement.Fixpoint.bind_eq_ok run
         cases Result.ok_injective run
-      · rename_i hbI
-        obtain ⟨itCtors, hitCtors, run⟩ := Leap.Refinement.Fixpoint.bind_eq_ok run
+      · obtain ⟨itCtors, hitCtors, run⟩ := Leap.Refinement.Fixpoint.bind_eq_ok run
         obtain ⟨⟨bCtors, _⟩, hanyCtors, run⟩ := Leap.Refinement.Fixpoint.bind_eq_ok run
         dsimp! only at run
-        split at run
+        rcases Layered.Check.recursorBranch run with run | ⟨hbC, run⟩
         · obtain ⟨_, _, run⟩ := Leap.Refinement.Fixpoint.bind_eq_ok run
           cases Result.ok_injective run
-        · rename_i hbC
-          obtain ⟨names1, _, run⟩ := Leap.Refinement.Fixpoint.bind_eq_ok run
+        · obtain ⟨names1, _, run⟩ := Leap.Refinement.Fixpoint.bind_eq_ok run
           obtain ⟨map1, hpushMap, run⟩ := Leap.Refinement.Fixpoint.bind_eq_ok run
           have hfirstEq : firstRead = firstInd := by
             have hg := Layered.Terms.slice_index_usize_val hfirstRead

@@ -735,7 +735,9 @@ theorem primaryRecursorFrame {inp reserved out : parse.Input} {names : Slice U32
   obtain ⟨last, after⟩ := checkRecursorNamesFrame prior.tables prior.compact check
   exact ⟨by rw [last, first], prior.trans after, after⟩
 
-private theorem recursorBranch {α : Type} {b : Bool} {collision clear : Result α} {out : α}
+/-- A collision returns the diagnostic branch. Continuing discharges the slot test without
+simplifying the remaining checks or the input record. -/
+theorem recursorBranch {α : Type} {b : Bool} {collision clear : Result α} {out : α}
     (h : (if b = true then collision else clear) = .ok out) :
     collision = .ok out ∨ (b ≠ true ∧ clear = .ok out) := by
   split at h
