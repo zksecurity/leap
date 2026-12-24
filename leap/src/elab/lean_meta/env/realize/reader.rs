@@ -950,6 +950,7 @@ pub(in crate::elab::lean_meta) fn finish(rt: &mut Runtime) {
     rt.host.info_elaborators.clear();
     rt.host.deprecated_args.clear();
     rt.host.core_macro_kinds.clear();
+    rt.host.core_tactic_kinds.clear();
     lean_meta::TERM_ELAB_KIND_CACHE.with(|c| c.borrow_mut().clear());
     let exts = &mut rt.host.exts;
     exts.reader_live_epochs = None;
@@ -984,7 +985,7 @@ pub(in crate::elab::lean_meta) fn verify(rt: &Runtime) {
     assert!(host.persistent_name_memo.iter().all(|&(_, n)| st.names.is_stable(n))
         && host.name_memo.iter().all(|&(_, n)| st.names.is_stable(n)));
     assert!(host.ident_raws.iter().all(|(id, raw)| raw.is_none() || st.names.is_stable(Name(*id))));
-    assert!(host.info_elaborators.is_empty() && host.deprecated_args.is_empty() && host.core_macro_kinds.is_empty());
+    assert!(host.info_elaborators.is_empty() && host.deprecated_args.is_empty() && host.core_macro_kinds.is_empty() && host.core_tactic_kinds.is_empty());
     assert!(host.exts.module_idx_memo.is_none() && host.exts.public_axioms.is_empty());
     assert!(host.exts.realizations.imported.is_empty() && host.exts.realizations.memo_cells.is_empty());
     assert!(host.exts.realizations.lookups.is_empty() && host.exts.realizations.queries.is_empty());

@@ -3852,11 +3852,7 @@ impl<C: Core> Elab<C> {
         self.lean_meta_scope(op);
         match e {
             ParserEffect::PushScope(_) => self.parser_scopes += 1,
-            ParserEffect::PopScope(_) => {
-                self.parser_scopes -= 1;
-                self.invalidate_tactic_handlers();
-            }
-            ParserEffect::EndLocalScope(_, _) => self.invalidate_tactic_handlers(),
+            ParserEffect::PopScope(_) => self.parser_scopes -= 1,
             _ => {}
         }
         self.effects.parser.push(e);

@@ -715,7 +715,6 @@ impl<C: Core> Elab<C> {
 
     /// A native macro the module declared (`native_macro`), in force as `kind` says.
     fn add_native_macro(&mut self, kind: Kind, m: super::native_macro::NativeMacro) {
-        self.invalidate_tactic_handlers();
         let command = &mut *self.command;
         command.macro_seq += 1;
         let m = std::sync::Arc::new(m);

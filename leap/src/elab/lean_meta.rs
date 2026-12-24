@@ -236,12 +236,15 @@ pub struct MetaHost<C: Core> {
     pub(in crate::elab) linter_time: [std::time::Duration; 2],
     /// Macros and tactic elaborators by syntax kind, in import order, with the namespace scoped ones need (loaded lazily on first access).
     macros: KeyedTable,
-    /// The macro attribute's environment extension and the state used for negative lookups.
+    /// The macro and tactic attributes' environment extensions and the states used for cached lookups.
     macro_extension: Option<env::State>,
     macro_state: Option<env::State>,
+    tactic_extension: Option<env::State>,
+    tactic_state: Option<env::State>,
     do_builtins: Option<Obj<DoBuiltins>>,
-    /// Syntax kinds without a build macro in this state or a non-core macro in the images.
+    /// Syntax kinds without a build entry in this state or a non-core entry in the images.
     core_macro_kinds: rustc_hash::FxHashSet<crate::name::Name>,
+    core_tactic_kinds: rustc_hash::FxHashSet<crate::name::Name>,
     tactics: KeyedTable,
     commands: KeyedTable,
     terms: KeyedTable,
@@ -2884,8 +2887,11 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         macros: KeyedTable::Unloaded,
         macro_extension: None,
         macro_state: None,
+        tactic_extension: None,
+        tactic_state: None,
         do_builtins: None,
         core_macro_kinds: rustc_hash::FxHashSet::default(),
+        core_tactic_kinds: rustc_hash::FxHashSet::default(),
         tactics: KeyedTable::Unloaded,
         commands: KeyedTable::Unloaded,
         terms: KeyedTable::Unloaded,
@@ -3354,15 +3360,17 @@ impl<C: Core> Meta<C> {
         }
         log_meta("resolve_and_inits");
         let macro_attr = lean_rt::calls::macro_attribute(&mut rt).expect("the macro attribute");
+        let tactic_attr = lean_rt::calls::tactic_elab_attribute(&mut rt).expect("a builtin elaborator attribute");
         if file_build() {
             rt.host.macro_extension = Some(env::State::of(macro_attr.borrow().ext().ext().to_env_extension().erase()));
+            rt.host.tactic_extension = Some(env::State::of(tactic_attr.borrow().ext().ext().to_env_extension().erase()));
             let decls = lean_rt::calls::get_option_decls(&mut rt, lean_rt::typed::Erased).expect("frontend option declarations");
             rt.host.frontend_option_decls = Some(io_value(&mut rt, decls, "frontend option declarations").expect("frontend option declarations"));
         }
         let builtins = lean_rt::calls::do_elem_builtin_table(&mut rt, lean_rt::typed::Erased).expect("builtin do elaborator table");
         rt.host.do_builtins = Some(io_value(&mut rt, builtins, "builtin do elaborators").expect("builtin do elaborators"));
         rt.host.keyed_attrs[Table::Macros as usize] = Some(macro_attr);
-        rt.host.keyed_attrs[Table::Tactics as usize] = Some(lean_rt::calls::tactic_elab_attribute(&mut rt).expect("a builtin elaborator attribute"));
+        rt.host.keyed_attrs[Table::Tactics as usize] = Some(tactic_attr);
         rt.host.keyed_attrs[Table::Commands as usize] = Some(lean_rt::calls::command_elab_attribute(&mut rt).expect("a builtin elaborator attribute"));
         rt.host.keyed_attrs[Table::Terms as usize] = Some(lean_rt::calls::term_elab_attribute(&mut rt).expect("a builtin elaborator attribute"));
         rt.trace = std::env::var_os("LEAP_TRACE_META_IR").is_some();
@@ -3553,36 +3561,69 @@ impl<C: Core> Meta<C> {
         ms
     }
 
-    /// Whether `kind` has an applicable macro that a dependency declares (not Lean's own).
-    fn has_dependency_macro(&mut self, native_kind: crate::name::Name) -> bool {
-        if let Some(ext) = self.rt.host.macro_extension.clone() {
-            let rt = &mut self.rt;
-            let module = rt.elab().module;
-            let state = env::environment(rt, module).and_then(|e| env::built_state(rt, ext.ref_handle(), env::Env::of(e.ref_handle())?))
-                .unwrap_or_else(|e| panic!("meta layer: macro attribute state: {e:?}"));
-            if state.is_none() || state != rt.host.macro_state {
-                rt.host.core_macro_kinds.clear();
-                rt.host.macro_state = state;
-            }
+    /// Synchronize cached lookups for `which` (`Table::Macros` or `Table::Tactics`) against the
+    /// environment's extension state; returns `true` when the state changed.
+    fn sync_keyed_state(&mut self, which: Table) -> bool {
+        let ext = match which {
+            Table::Macros => self.rt.host.macro_extension.clone(),
+            Table::Tactics => self.rt.host.tactic_extension.clone(),
+            _ => return false,
+        };
+        let Some(ext) = ext else { return false };
+        let rt = &mut self.rt;
+        let module = rt.elab().module;
+        let state = env::environment(rt, module)
+            .and_then(|e| env::built_state(rt, ext.ref_handle(), env::Env::of(e.ref_handle())?))
+            .unwrap_or_else(|e| panic!("meta layer: keyed attribute state: {e:?}"));
+        let (slot, core_kinds) = match which {
+            Table::Macros => (&mut rt.host.macro_state, &mut rt.host.core_macro_kinds),
+            Table::Tactics => (&mut rt.host.tactic_state, &mut rt.host.core_tactic_kinds),
+            _ => unreachable!(),
+        };
+        let changed = state != *slot;
+        if state.is_none() || changed {
+            core_kinds.clear();
+            *slot = state;
         }
-        if self.rt.host.core_macro_kinds.contains(&native_kind) { return false; }
+        changed
+    }
+
+    /// Whether `native_kind` has an applicable entry in `which` (`Table::Macros` or `Table::Tactics`)
+    /// declared outside Lean's core (`Init`, `Std`, `Lean`, `Lake`).
+    fn has_dependency_keyed(&mut self, which: Table, native_kind: crate::name::Name) -> bool {
+        self.sync_keyed_state(which);
+        let core_kinds = match which {
+            Table::Macros => &self.rt.host.core_macro_kinds,
+            Table::Tactics => &self.rt.host.core_tactic_kinds,
+            _ => return false,
+        };
+        if core_kinds.contains(&native_kind) { return false; }
         let kind = NameRef(syntax::lean_name_ref(&mut self.rt.host, native_kind));
-        let table = take_keyed_table(&mut self.rt, Table::Macros);
-        let added = self.build_entries(Table::Macros, kind, table.get(&kind).map_or(&[][..], |es| es.as_slice()));
+        let table = take_keyed_table(&mut self.rt, which);
+        let added = self.build_entries(which, kind, table.get(&kind).map_or(&[][..], |es| es.as_slice()));
         if !added.is_empty() {
-            put_keyed_table(&mut self.rt, Table::Macros, table);
+            put_keyed_table(&mut self.rt, which, table);
             return true;
         }
         let core = &self.rt.host.core_modules;
         if !table.get(&kind).is_some_and(|es| es.iter().any(|e| e.2 != usize::MAX && !core.contains(&e.2))) {
-            self.rt.host.core_macro_kinds.insert(native_kind);
-            put_keyed_table(&mut self.rt, Table::Macros, table);
+            match which {
+                Table::Macros => { self.rt.host.core_macro_kinds.insert(native_kind); }
+                Table::Tactics => { self.rt.host.core_tactic_kinds.insert(native_kind); }
+                _ => {}
+            }
+            put_keyed_table(&mut self.rt, which, table);
             return false;
         }
-        let ms = self.applicable(Table::Macros, &table, kind);
-        let r = ms.iter().any(|&f| !self.is_core(&table, kind, f));
-        put_keyed_table(&mut self.rt, Table::Macros, table);
+        let fs = self.applicable(which, &table, kind);
+        let r = fs.iter().any(|&f| !self.is_core(&table, kind, f));
+        put_keyed_table(&mut self.rt, which, table);
         r
+    }
+
+    /// Whether `kind` has an applicable macro that a dependency declares (not Lean's own).
+    fn has_dependency_macro(&mut self, native_kind: crate::name::Name) -> bool {
+        self.has_dependency_keyed(Table::Macros, native_kind)
     }
 
     /// Expand `stx` (consumed) with the macro `f`: `Ok(None)` when it throws `unsupportedSyntax`.
@@ -8939,7 +8980,6 @@ impl<C: Core> Elab<C> {
             match meta.core_run(core, &kind, |meta| meta.run_command(f, l)) {
                 Ok(Some(recs)) => {
                     drop(meta);
-                    self.invalidate_tactic_handlers();
                     self.take_records(recs)?;
                     self.commit_aux_since(before)?;
                     return Ok(CommandStep::Ran);
@@ -8982,10 +9022,7 @@ impl<C: Core> Elab<C> {
         });
         drop(meta);
         match out {
-            Ok(Some(recs)) => {
-                self.invalidate_tactic_handlers();
-                self.take_records(recs)
-            }
+            Ok(Some(recs)) => self.take_records(recs),
             Ok(None) => err(format!("unexpected syntax {label}")),
             Err(msg) => err(msg),
         }
@@ -9053,10 +9090,7 @@ impl<C: Core> Elab<C> {
         });
         drop(meta);
         match out {
-            Ok(Some(recs)) => {
-                self.invalidate_tactic_handlers();
-                self.take_records(recs)
-            }
+            Ok(Some(recs)) => self.take_records(recs),
             Ok(None) => err(format!("unexpected syntax {label}")),
             Err(msg) => err(msg),
         }
@@ -9803,10 +9837,7 @@ impl<C: Core> Elab<C> {
         let ran = meta.run_attribute(decl, n, inst);
         drop(meta);
         Some(match ran {
-            Ok(Some(recs)) => {
-                self.invalidate_tactic_handlers();
-                self.take_records(recs)
-            }
+            Ok(Some(recs)) => self.take_records(recs),
             Ok(None) => err(format!("attribute {name} rejects its syntax")),
             Err(msg) => err(msg),
         })
@@ -9828,10 +9859,7 @@ impl<C: Core> Elab<C> {
         });
         drop(meta);
         match ran {
-            Ok(Some(recs)) => {
-                self.invalidate_tactic_handlers();
-                self.take_records(recs)
-            }
+            Ok(Some(recs)) => self.take_records(recs),
             Ok(None) => err("attribute erasure rejects its syntax"),
             Err(msg) => err(msg),
         }
@@ -10212,16 +10240,36 @@ impl<C: Core> Elab<C> {
         Ok(())
     }
 
-    /// Clear memoized tactic/macro handler lookups after an attribute, macro, command or scope change
-    /// that can alter the active entries for the current module.
+    /// Whether the Lean meta layer is loaded in this process.
+    pub(in crate::elab) fn meta_layer_loaded(&self) -> bool {
+        Meta::<C>::loaded()
+    }
+
+    /// Clear memoized tactic/macro handler lookups (on rollback or module change).
     pub(in crate::elab) fn invalidate_tactic_handlers(&mut self) {
         self.lean_handlers.clear();
         self.macro_candidates_of.clear();
     }
 
+    /// Invalidate `lean_handlers` / `macro_candidates_of` whenever the environment's `macroAttribute`
+    /// or `tacticElabAttribute` state has changed.
+    fn sync_handler_caches(&mut self) {
+        let Some(mut meta) = Meta::enter(self) else { return };
+        let changed_m = meta.sync_keyed_state(Table::Macros);
+        let changed_t = meta.sync_keyed_state(Table::Tactics);
+        drop(meta);
+        if changed_m || changed_t {
+            self.lean_handlers.clear();
+            if changed_m {
+                self.macro_candidates_of.clear();
+            }
+        }
+    }
+
     /// The handler Lean's `expandEval` runs for a tactic of kind `kind` whose declaration it records,
     /// together with whether any applicable macro or tactic elaborator comes from outside Lean's core.
     pub(in crate::elab) fn lean_tactic_handler(&mut self, kind: crate::name::Name) -> R<TacticHandler> {
+        self.sync_handler_caches();
         let key = (self.module, kind, self.active_namespaces_hash(), self.records_exporting());
         if let Some(&h) = self.lean_handlers.get(&key) { return Ok(h); }
         let h = self.lean_tactic_handler_uncached(kind)?;
@@ -10242,29 +10290,26 @@ impl<C: Core> Elab<C> {
         };
         let key = NameRef(syntax::lean_name_ref(&mut meta.rt.host, kind));
         let macros = take_keyed_table(&mut meta.rt, Table::Macros);
-        let ms = meta.applicable(Table::Macros, &macros, key);
-        let non_core_macro = ms.iter().any(|&f| !meta.is_core(&macros, key, f));
-        let first_macro = ms.into_iter().next();
+        let m = meta.applicable(Table::Macros, &macros, key).into_iter().next();
         put_keyed_table(&mut meta.rt, Table::Macros, macros);
-        let (record, non_core_tactic) = match first_macro {
-            Some(f) if non_core_macro => (Some((f, true)), false),
-            first_macro => {
+        let found = match m {
+            Some(f) => Some((f, true)),
+            None => {
                 let tactics = take_keyed_table(&mut meta.rt, Table::Tactics);
-                let ts = meta.applicable(Table::Tactics, &tactics, key);
-                let non_core_tactic = ts.iter().any(|&f| !meta.is_core(&tactics, key, f));
-                let record = match first_macro {
-                    Some(f) => Some((f, true)),
-                    None => ts.into_iter().next()
-                        .filter(|&f| !tactics.get(&key).into_iter().flatten().any(|e| e.0 == f && e.2 == usize::MAX))
-                        .map(|f| (f, false)),
-                };
+                let t = meta.applicable(Table::Tactics, &tactics, key).into_iter().next()
+                    .filter(|&f| !tactics.get(&key).into_iter().flatten().any(|e| e.0 == f && e.2 == usize::MAX));
                 put_keyed_table(&mut meta.rt, Table::Tactics, tactics);
-                (record, non_core_tactic)
+                t.map(|f| (f, false))
             }
         };
+        let has_non_core = meta.has_dependency_keyed(Table::Macros, kind)
+            || meta.has_dependency_keyed(Table::Tactics, kind);
+        // Latch newly materialized extension states so the next lookup hits `lean_handlers`.
+        meta.sync_keyed_state(Table::Macros);
+        meta.sync_keyed_state(Table::Tactics);
         Ok(TacticHandler {
-            record: record.map(|(f, is_macro)| (meta.decl_name(f), is_macro)),
-            has_non_core: non_core_macro || non_core_tactic,
+            record: found.map(|(f, is_macro)| (meta.decl_name(f), is_macro)),
+            has_non_core,
         })
     }
 
@@ -10802,6 +10847,7 @@ impl<C: Core> Elab<C> {
     /// The macros of `kind` that apply in the current scope, the latest first: their functions, whether builtin, and
     /// their declarations.
     pub(in crate::elab) fn macro_candidates(&mut self, kind: crate::name::Name) -> std::rc::Rc<[(u32, bool, crate::name::Name)]> {
+        self.sync_handler_caches();
         let key = (self.module, kind, self.active_namespaces_hash(), self.records_exporting());
         if let Some(c) = self.macro_candidates_of.get(&key) {
             return c.clone();

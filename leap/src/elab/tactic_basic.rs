@@ -1196,12 +1196,10 @@ impl<C: Core> Elab<C> {
     /// `assumption`.
     pub(super) fn tac_trivial(&mut self, goals: &mut Goals) -> R<()> {
         let k = self.k.tactic_trivial;
-        if !self.module_macros_for(k).is_empty() || self.lean_tactic_handler(k)?.has_non_core {
-            let stx = Syntax::node(k, vec![Syntax::atom("trivial")]);
-            if let Some(r) = self.lean_meta_tactic(&stx, goals) {
-                return r;
-            }
-        }
+        self.eval_or_native_tactic(k, "trivial", goals, Self::tac_trivial_native)
+    }
+
+    fn tac_trivial_native(&mut self, goals: &mut Goals) -> R<()> {
         let and_intro = self.m.n("And.intro");
         let Err(and) = self.backtracking(goals, |me, gs| {
             let g = me.main_goal_pub(gs)?;
@@ -1220,10 +1218,10 @@ impl<C: Core> Elab<C> {
         };
         let true_intro = self.m.n("True.intro");
         let alts: [fn(&mut Self, &mut Goals) -> R<()>; 4] = [
-            |me, gs| me.decide_core("decide", DecideConfig::default(), gs),
-            |me, gs| me.tac_contradiction(gs),
+            |me, gs| me.eval_or_native_tactic(me.k.tactic_decide, "decide", gs, |me, gs| me.decide_core("decide", DecideConfig::default(), gs)),
+            |me, gs| me.eval_or_native_tactic(me.k.tactic_contradiction, "contradiction", gs, Self::tac_contradiction),
             |me, gs| me.tac_rfl(gs),
-            |me, gs| me.tac_assumption_pub(gs),
+            |me, gs| me.eval_or_native_tactic(me.k.tactic_assumption, "assumption", gs, Self::tac_assumption_pub),
         ];
         if self.backtracking(goals, |me, gs| me.apply_const_pub(true_intro, gs))?.is_ok() {
             return Ok(());
