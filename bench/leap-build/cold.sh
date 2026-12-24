@@ -5,10 +5,11 @@
 # caches. Prints the build's time and outcome, the modules' counts by status and each failure with the number of
 # modules it blocks; the build's output is in ~/cold/NAME/build.out, its statuses in .lake/leap/{dependencies,build}.
 set -u
+[ $# = 1 ] || { echo "usage: cold.sh PROJECT" >&2; exit 2; }
+project=$(cd "$1" && pwd) && [ "$project" != / ] || { echo "not a project: $1" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 source "$repo/bench/lean-version.sh"
-project=$(cd "${1:?usage: cold.sh PROJECT}" && pwd)
 scratch=${SCRATCH:-$HOME/code/leap-scratch}
 name=$(cd "$repo" && python3 -B bench/leapmeta-key.py dir HEAD)
 [[ $name =~ ^[0-9a-f]{64}$ ]] || { echo "leapmeta-key.py dir HEAD: not a set name: $name" >&2; exit 2; }
