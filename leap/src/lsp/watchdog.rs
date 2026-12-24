@@ -1165,6 +1165,8 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                 }
             }
             Event::IleansAdded(modules) => {
+                // `$/lean/waitForILeans` releases after the initial search-path scan (`IleansLoaded`),
+                // while Lake plan-discovered directories (e.g. path dependencies) merge in asynchronously here.
                 wd.refs.add_ileans(modules);
                 crate::elab::return_freed_memory();
             }

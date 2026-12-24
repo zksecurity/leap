@@ -2995,7 +2995,7 @@ impl<C: Core> Elab<C> {
     /// when `after_compilation`, else those applied after type checking, in order.
     pub(super) fn apply_decl_attrs_at(&mut self, decl: Name, attrs: &[Syntax], after_compilation: bool) -> R<()> {
         // `applyAttributesCore` under `withoutCheckDeprecated` (when deprecated) and `withDeclName`.
-        self.with_deprecation_attrs(attrs, |me| me.with_aux_name_base(decl, |me| {
+        self.with_deprecation_attrs(attrs, |me| me.with_save_parent_decl_info_context(decl, |me| me.with_aux_name_base(decl, |me| {
             for a in attrs {
                 if me.attr_after_compilation(a) == after_compilation {
                     if after_compilation {
@@ -3011,7 +3011,7 @@ impl<C: Core> Elab<C> {
                 }
             }
             Ok(())
-        }))
+        })))
     }
 
     /// Lean's attribute application in a file: `inst`, an `attrInstance`, applied to the constant `decl`, its
