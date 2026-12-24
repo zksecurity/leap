@@ -153,6 +153,14 @@ impl Syntax {
         }
     }
 
+    /// Lean's `SourceInfo.fromRef (canonical := true)`: canonical synthetic range of `self`.
+    pub fn synth_info_canonical(&self) -> Info {
+        match (self.head_pos(), self.tail_end()) {
+            (Some(pos), Some(end)) => Info::Synth { pos, end, canonical: true },
+            _ => Info::None,
+        }
+    }
+
     /// The source ranges of the components of an original identifier, including identifier escapes.
     /// As in `Syntax.identComponents?`, mismatched source and name arity leave the original range intact.
     pub fn identifier_component_spans(&self, text: &str, count: usize) -> Vec<Info> {

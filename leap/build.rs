@@ -60,7 +60,12 @@ fn leapmeta_key(build_id: &mut blake3::Hasher) {
 }
 
 fn main() {
-    // Cargo runs build scripts in the package root and can reuse the executable across checkouts.
+    // Cargo keys `rerun-if-env-changed` on variables in its own environment (not `CARGO_MANIFEST_DIR`,
+    // which Cargo injects only for the build script). Key on `PWD` so switching checkouts via shell `cd`
+    // with a shared `CARGO_TARGET_DIR` and older mtimes still recomputes `LEAP_BUILD_ID` and `LEAP_COMMIT`,
+    // without forcing rebuilds when staying in the same checkout. (Does not cover a parent that sets a
+    // working directory via `cwd=` / `current_dir` without updating `PWD`.)
+    println!("cargo:rerun-if-env-changed=PWD");
     lean_version(Path::new("lean-meta/lean-toolchain"));
     // A build's native libraries link C code compiled against Lean's `lean.h`: it calls the runtime's C ABI
     // (`lean_rt::capi`) and mimalloc, which resolve against the executable's exports when the library is loaded, as do
