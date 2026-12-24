@@ -14888,63 +14888,76 @@ lean_rt::prim! {
     }
 }
 
-fn find_native_sparse_cases_on<C: Core>(rt: &mut Rt<H<C>>, csref: CoreRef<'_>, ind: Ref<'_>, ctors: Ref<'_>) -> R<Option<Obj>> {
+fn find_native_sparse_cases_on<C: Core>(
+    rt: &mut Rt<H<C>>,
+    csref: CoreRef<'_>,
+    ind: Ref<'_, lean::Name>,
+    ctors: Ref<'_, lean_rt::view::Array<lean::Name>>,
+) -> R<Option<Obj<lean::Name>>> {
     let env_obj = csref.with_value(rt, |st| st.env().to_owned());
     let checked = Env::of(env_obj.borrow())?;
     if !checked.engine() {
         return Ok(None);
     }
     let is_private = checked.is_module() && !checked.exporting();
-    let ind_name = super::syntax::native_name_ref(&mut rt.host, ind);
-    let ctor_names: Vec<Name> = (0..ctors.array_size())
-        .map(|i| super::syntax::native_name_ref(&mut rt.host, ctors.array_get(i)))
+    let ind_name = super::syntax::native_name_ref(&mut rt.host, ind.erase());
+    let ctor_names: Vec<Name> = ctors.iter()
+        .map(|c| super::syntax::native_name_ref(&mut rt.host, c.erase()))
         .collect();
     let found = realize::with_environment(rt, checked, |rt| {
         rt.elab().find_sparse_cases_on(ind_name, &ctor_names, is_private)
             .map_err(|e| Trap(format!("findSparseCasesOn?: {e:?}")))
     })?;
     let Some(name) = found else { return Ok(None); };
-    let lean_name = super::syntax::lean_name_owned(&mut rt.host, name).erase();
-    let present = in_environments_view(rt, |rt| environment_contains_miss(rt, checked, lean_name.borrow(), false))?;
+    let lean_name = super::syntax::lean_name_owned(&mut rt.host, name);
+    let present = in_environments_view(rt, |rt| environment_contains_miss(rt, checked, lean_name.borrow().erase(), false))?;
     Ok((present != 0).then_some(lean_name))
 }
 
 lean_rt::prim! {
-    /// `Lean.Meta.findSparseCasesOn?._redArg (indName) (ctors) (csref : @&) (w)`:
-    /// falls back to the native sparse `casesOn` cache when `sparseCasesOnCacheExt` has no entry.
-    fn find_sparse_cases_on_red_arg[C: Core](rt: H<C>, ind: Obj, ctors: Obj, csref: Ref<lean_rt::view::StRef<lean_rt::views::CoreState>>, _w: Erased) -> Obj {
-        let out: Obj = rt.fallback_fn((ind.clone(), ctors.clone(), csref.erase(), Erased))?;
-        if !out.borrow().is_scalar() && out.borrow().tag() == 0 && out.borrow().field(0).is_scalar()
+    /// `Lean.Meta.findSparseCasesOn?._redArg`: fall back to the native sparse `casesOn` cache
+    /// when `sparseCasesOnCacheExt` has no entry.
+    fn find_sparse_cases_on_red_arg[C: Core](rt: H<C>) for lean_rt::overrides::FindSparseCasesOnRedArg
+        => (ind, ctors, csref, w) -> Obj<lean_rt::view::IoResult<lean_rt::view::Opt<lean::Name>>>
+    {
+        let out: Obj<lean_rt::view::IoResult<lean_rt::view::Opt<lean::Name>>> =
+            rt.fallback_fn((ind.clone(), ctors.clone(), csref, w))?;
+        if let Some(opt) = out.borrow().ok() && opt.is_none()
             && let Some(name) = find_native_sparse_cases_on(rt, csref, ind.borrow(), ctors.borrow())?
         {
-            return Ok(Obj::ctor(0, [Obj::ctor(1, [name], 0)], 0));
+            return Ok(Obj::ok(Obj::some(name)));
         }
         Ok(out)
     }
 }
 
 lean_rt::prim! {
-    /// `Lean.Meta.findSparseCasesOn? (indName) (ctors) (cctx : @&) (csref : @&) (w)`:
-    /// falls back to the native sparse `casesOn` cache when `sparseCasesOnCacheExt` has no entry.
-    fn find_sparse_cases_on_prim[C: Core](rt: H<C>, ind: Obj, ctors: Obj, cctx: Ref, csref: Ref<lean_rt::view::StRef<lean_rt::views::CoreState>>, _w: Erased) -> Obj {
-        let out: Obj = rt.fallback_fn((ind.clone(), ctors.clone(), cctx, csref.erase(), Erased))?;
-        if !out.borrow().is_scalar() && out.borrow().tag() == 0 && out.borrow().field(0).is_scalar()
+    /// `Lean.Meta.findSparseCasesOn?`: fall back to the native sparse `casesOn` cache
+    /// when `sparseCasesOnCacheExt` has no entry.
+    fn find_sparse_cases_on_prim[C: Core](rt: H<C>) for lean_rt::overrides::FindSparseCasesOn
+        => (ind, ctors, cctx, csref, w) -> Obj<lean_rt::view::IoResult<lean_rt::view::Opt<lean::Name>>>
+    {
+        let out: Obj<lean_rt::view::IoResult<lean_rt::view::Opt<lean::Name>>> =
+            rt.fallback_fn((ind.clone(), ctors.clone(), cctx, csref, w))?;
+        if let Some(opt) = out.borrow().ok() && opt.is_none()
             && let Some(name) = find_native_sparse_cases_on(rt, csref, ind.borrow(), ctors.borrow())?
         {
-            return Ok(Obj::ctor(0, [Obj::ctor(1, [name], 0)], 0));
+            return Ok(Obj::ok(Obj::some(name)));
         }
         Ok(out)
     }
 }
 
 lean_rt::prim! {
-    /// `Lean.Meta.mkSparseCasesOn (indName) (ctors) (mctx : @&) (mstate : @&) (cctx : @&) (csref : @&) (w)`:
-    /// reuses a sparse `casesOn` already built natively in this module before creating a new one.
-    fn mk_sparse_cases_on_prim[C: Core](rt: H<C>, ind: Obj, ctors: Obj, mctx: Ref, mstate: Ref, cctx: Ref, csref: Ref<lean_rt::view::StRef<lean_rt::views::CoreState>>, _w: Erased) -> Obj {
+    /// `Lean.Meta.mkSparseCasesOn`: reuse a sparse `casesOn` already built natively in this module
+    /// before creating a new one.
+    fn mk_sparse_cases_on_prim[C: Core](rt: H<C>) for lean_rt::overrides::MkSparseCasesOn
+        => (ind, ctors, mctx, mstate, cctx, csref, w) -> Obj<lean_rt::view::IoResult<lean::Name>>
+    {
         if let Some(name) = find_native_sparse_cases_on(rt, csref, ind.borrow(), ctors.borrow())? {
-            return Ok(Obj::ctor(0, [name], 0));
+            return Ok(Obj::ok(name));
         }
-        rt.fallback_fn((ind, ctors, mctx, mstate, cctx, csref.erase(), Erased))
+        rt.fallback_fn((ind, ctors, mctx, mstate, cctx, csref, w))
     }
 }
 
@@ -18297,9 +18310,6 @@ pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
         ("_private.Lean.Environment.0.Lean.EnvExtension.getStateUnsafe", get_state_unsafe::<C>()),
         ("_private.Lean.Environment.0.Lean.EnvExtension.getStateUnsafe._redArg", get_state_unsafe_red_arg::<C>()),
         ("_private.Lean.Elab.App.0.Lean.Elab.Term.reverseFieldLookup", reverse_field_lookup::<C>()),
-        ("Lean.Meta.findSparseCasesOn?._redArg", find_sparse_cases_on_red_arg::<C>()),
-        ("Lean.Meta.findSparseCasesOn?", find_sparse_cases_on_prim::<C>()),
-        ("Lean.Meta.mkSparseCasesOn", mk_sparse_cases_on_prim::<C>()),
         ("Leap.throwDottedNoExpectedType", throw_dotted_no_expected_type::<C>()),
         ("Lean.PersistentEnvExtension.getState._redArg", persistent_state::<C>()),
         ("Lean.SimplePersistentEnvExtension.getState._redArg", simple_state::<C>()),
@@ -18321,6 +18331,9 @@ pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_sig(original_kind::<C>());
     rt.over_sig(add_decl::<C>());
     rt.over_sig(realize_const::<C>());
+    rt.over_sig(find_sparse_cases_on_red_arg::<C>());
+    rt.over_sig(find_sparse_cases_on_prim::<C>());
+    rt.over_sig(mk_sparse_cases_on_prim::<C>());
     // Their bodies serve each arity they are called at.
     rt.over("Std.DHashMap.Internal.Raw₀.contains", realize::modules_contains, Own::Borrow);
     rt.over("Lean.compileDecls", compile_decls, Own::Borrow);

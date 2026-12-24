@@ -6509,3 +6509,52 @@ impl Signature for RestrictMetaIfRequested {
     fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), ) }
 }
 
+/// `Lean.Meta.findSparseCasesOn? : Lean.Name → Array Lean.Name → Lean.Core.CoreM (Option Lean.Name)`
+pub enum FindSparseCasesOn {}
+
+impl ParamAt<0> for FindSparseCasesOn { type T = Name; }
+impl ParamAt<1> for FindSparseCasesOn { type T = Array<Name>; }
+impl ParamAt<2> for FindSparseCasesOn { type T = CoreContext; }
+impl ParamAt<3> for FindSparseCasesOn { type T = StRef<CoreState>; }
+impl Signature for FindSparseCasesOn {
+    const NAME: &'static str = "Lean.Meta.findSparseCasesOn?";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<Name> as Param>::PASS, <Obj<Array<Name>> as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Opt<Name>>> as Give>::PASS };
+    type Params<'a> = (Obj<Name>, Obj<Array<Name>>, Ref<'a, CoreContext>, Ref<'a, StRef<CoreState>>, Erased, );
+    type Result = Obj<EstOut<Any, Any, Opt<Name>>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), ) }
+}
+
+/// `Lean.Meta.findSparseCasesOn?._redArg`, of `Lean.Meta.findSparseCasesOn? : Lean.Name → Array Lean.Name → Lean.Core.CoreM (Option Lean.Name)`
+pub enum FindSparseCasesOnRedArg {}
+
+impl ParamAt<0> for FindSparseCasesOnRedArg { type T = Name; }
+impl ParamAt<1> for FindSparseCasesOnRedArg { type T = Array<Name>; }
+impl ParamAt<2> for FindSparseCasesOnRedArg { type T = StRef<CoreState>; }
+impl Signature for FindSparseCasesOnRedArg {
+    const NAME: &'static str = "Lean.Meta.findSparseCasesOn?._redArg";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<Name> as Param>::PASS, <Obj<Array<Name>> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Opt<Name>>> as Give>::PASS };
+    type Params<'a> = (Obj<Name>, Obj<Array<Name>>, Ref<'a, StRef<CoreState>>, Erased, );
+    type Result = Obj<EstOut<Any, Any, Opt<Name>>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), ) }
+}
+
+/// `Lean.Meta.mkSparseCasesOn : Lean.Name → Array Lean.Name → Lean.Meta.MetaM Lean.Name`
+pub enum MkSparseCasesOn {}
+
+impl ParamAt<0> for MkSparseCasesOn { type T = Name; }
+impl ParamAt<1> for MkSparseCasesOn { type T = Array<Name>; }
+impl ParamAt<2> for MkSparseCasesOn { type T = MetaContext; }
+impl ParamAt<3> for MkSparseCasesOn { type T = StRef<MetaState>; }
+impl ParamAt<4> for MkSparseCasesOn { type T = CoreContext; }
+impl ParamAt<5> for MkSparseCasesOn { type T = StRef<CoreState>; }
+impl Signature for MkSparseCasesOn {
+    const NAME: &'static str = "Lean.Meta.mkSparseCasesOn";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<Name> as Param>::PASS, <Obj<Array<Name>> as Param>::PASS, <Ref<'static, MetaContext> as Param>::PASS, <Ref<'static, StRef<MetaState>> as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Name>> as Give>::PASS };
+    type Params<'a> = (Obj<Name>, Obj<Array<Name>>, Ref<'a, MetaContext>, Ref<'a, StRef<MetaState>>, Ref<'a, CoreContext>, Ref<'a, StRef<CoreState>>, Erased, );
+    type Result = Obj<EstOut<Any, Any, Name>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), args.get(5), args.get(6), ) }
+}
+

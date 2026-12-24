@@ -417,3 +417,6 @@ Lean.Syntax.Traverser.left as SyntaxLeft
 Lean.PrettyPrinter.Formatter.concat as FormatterConcat
 Lean.isMetaRestricted as IsMetaRestricted
 Lean.restrictMetaIfRequested as RestrictMetaIfRequested
+Lean.Meta.findSparseCasesOn? as FindSparseCasesOn
+Lean.Meta.findSparseCasesOn?._redArg as FindSparseCasesOnRedArg
+Lean.Meta.mkSparseCasesOn as MkSparseCasesOn
