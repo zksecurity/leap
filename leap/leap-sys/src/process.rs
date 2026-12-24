@@ -1,107 +1,272 @@
 //! Child processes as Lean's runtime starts and ends them (`IO.Process.spawn`, `Child.wait`, `Child.kill`), process
 //! forking/waiting/polling/signals/env for the build driver, and exit/terminal queries.
 use crate::stdio::errno;
-use std::ffi::{CStr, CString, OsStr};
+use crate::{perf::Counter, stdio::Stream, uv};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::ffi::{CString, OsStr};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::ExitStatus;
-use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::{Mutex, Once};
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Once, mpsc};
 
-/// How a child's standard stream is set up.
+/// Standard streams of a Lean child. The parent's pipe ends are regular Lean file handles.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Stdio {
-    /// A pipe, whose other end the spawner keeps.
-    Piped,
-    /// The spawner's own stream.
-    Inherit,
-    /// `/dev/null`.
-    Null,
-}
+pub enum Stdio { Piped, Inherit, Null }
 
-/// A started child: its process id, and for each piped standard stream the spawner's end of the pipe (the write end
-/// of its input, the read end of its outputs), close-on-exec.
 pub struct Spawned {
+    pub child: Arc<Child>,
+    pub ours: [Option<Stream>; 3],
+}
+
+/// Errors during pipe setup have no filename. A launch error needs the command or working directory.
+#[derive(Debug)]
+pub enum SpawnError { Pipe(i32), Launch(i32) }
+
+#[derive(Clone, Copy)]
+pub struct Exit {
+    pub code: u32,
+    pub signal: bool,
+    pub instructions: u64,
+}
+
+/// The process object remains usable after libuv has reaped the process and released its handle.
+pub struct Child {
     pub pid: i32,
-    pub ours: [Option<i32>; 3],
+    setsid: bool,
+    exit: Mutex<Option<Exit>>,
+    exited: Condvar,
 }
 
-/// Start program `argv[0]` with arguments `argv` and environment `env`, executing the first of `candidates` (its
-/// resolutions on the search path) that runs, in directory `cwd`, leading a session of its own with `setsid`, with its
-/// standard streams set up as `stdio` says: the child, or `errno`.
-pub fn spawn(argv: &[CString], env: &[CString], candidates: &[CString], cwd: Option<&CStr>, setsid: bool, stdio: [Stdio; 3]) -> Result<Spawned, i32> {
-    use std::os::fd::IntoRawFd;
-    let mut argv_p: Vec<*const libc::c_char> = argv.iter().map(|a| a.as_ptr()).collect();
-    argv_p.push(std::ptr::null());
-    let mut env_p: Vec<*const libc::c_char> = env.iter().map(|e| e.as_ptr()).collect();
-    env_p.push(std::ptr::null());
-    let mut pipes: [Option<(std::io::PipeReader, std::io::PipeWriter)>; 3] = [None, None, None];
-    let mut raw_pipes: [Option<[i32; 2]>; 3] = [None; 3];
-    for (i, m) in stdio.iter().enumerate() {
-        if *m == Stdio::Piped {
-            let (rx, tx) = std::io::pipe().map_err(|e| e.raw_os_error().unwrap_or(libc::EMFILE))?;
-            raw_pipes[i] = Some([rx.as_raw_fd(), tx.as_raw_fd()]);
-            pipes[i] = Some((rx, tx));
-        }
+impl Child {
+    pub fn wait(&self) -> Exit {
+        self.exited.wait_while(self.exit.lock().unwrap(), |s| s.is_none()).unwrap().unwrap()
     }
-    // SAFETY: the child calls only async-signal-safe functions, on C strings and descriptors made before the fork.
-    let pid = unsafe { libc::fork() };
-    if pid == 0 {
-        child(&argv[0], &argv_p, &env_p, candidates, cwd, setsid, stdio, &raw_pipes)
+
+    pub fn try_wait(&self) -> Option<Exit> { *self.exit.lock().unwrap() }
+
+    pub fn kill(self: &Arc<Self>, force: bool) -> Result<(), i32> {
+        // The group can outlive its leader. For an individual process, serialize the check and
+        // signal with reaping so a reused pid is never signalled.
+        let result = if self.setsid {
+            kill_force(self.pid, true, force)
+        } else if self.try_wait().is_some() {
+            Ok(())
+        } else {
+            let child = self.clone();
+            on_process_loop(move |_| {
+                if child.try_wait().is_some() { Ok(()) } else { kill_force(child.pid, false, force) }
+            })?
+        };
+        match result { Err(libc::ESRCH) => Ok(()), r => r }
     }
-    if pid == -1 {
-        return Err(errno());
-    }
-    let mut ours = [None; 3];
-    for (fd, p) in pipes.into_iter().enumerate() {
-        if let Some((rx, tx)) = p {
-            ours[fd] = Some(if fd == 0 { drop(rx); tx.into_raw_fd() } else { drop(tx); rx.into_raw_fd() });
-        }
-    }
-    Ok(Spawned { pid, ours })
 }
 
-/// The forked child: set up its standard streams, directory and session, then execute the program; it never returns.
-#[allow(clippy::too_many_arguments)]
-fn child(program: &CStr, argv_p: &[*const libc::c_char], env_p: &[*const libc::c_char], candidates: &[CString],
-    cwd: Option<&CStr>, setsid: bool, stdio: [Stdio; 3], pipes: &[Option<[i32; 2]>; 3]) -> ! {
-    // SAFETY: async-signal-safe calls on descriptors and C strings made before the fork (the caller's contract).
+// Lean's runtime/uv/process.cpp. The Linux libuv ABI uses a pointer-sized union for the
+// descriptor or stream, and uid_t/gid_t for the last two fields of uv_process_options_t.
+#[repr(C)]
+struct StdioContainer {
+    flags: i32,
+    fd: usize,
+}
+
+#[repr(C)]
+struct ProcessOptions {
+    exit_cb: extern "C" fn(*mut uv::uv_handle_t, i64, i32),
+    file: *const libc::c_char,
+    args: *const *const libc::c_char,
+    env: *const *const libc::c_char,
+    cwd: *const libc::c_char,
+    flags: u32,
+    stdio_count: i32,
+    stdio: *mut StdioContainer,
+    uid: libc::uid_t,
+    gid: libc::gid_t,
+}
+
+unsafe extern "C" {
+    fn uv_spawn(l: *mut uv::uv_loop_t, h: *mut uv::uv_handle_t, options: *const ProcessOptions) -> i32;
+    fn uv_process_get_pid(h: *mut uv::uv_handle_t) -> i32;
+    fn uv_loop_close(l: *mut uv::uv_loop_t) -> i32;
+}
+
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+
+/// Active process handles count towards Lean's `Std.Internal.UV.Loop.alive`.
+pub fn children_active() -> bool { ACTIVE.load(Ordering::Acquire) != 0 }
+
+thread_local! {
+    static RUNNING: RefCell<BTreeMap<usize, (Arc<Child>, Counter)>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+extern "C" fn child_exited(h: *mut uv::uv_handle_t, status: i64, signal: i32) {
+    let h = uv::UvHandle::of_callback(h);
+    let (child, counter) = RUNNING.with_borrow_mut(|m| m.remove(&h.addr()).unwrap());
+    h.close();
+    ACTIVE.fetch_sub(1, Ordering::Release);
+    *child.exit.lock().unwrap() = Some(Exit {
+        code: if signal == 0 { status as u32 } else { 128 + signal as u32 },
+        signal: signal != 0,
+        instructions: counter.close(),
+    });
+    child.exited.notify_all();
+}
+
+type Job = Box<dyn FnOnce(*mut uv::uv_loop_t) + Send>;
+struct Queue {
+    wake: usize,
+    jobs: Vec<Job>,
+}
+
+static PROCESS_LOOP: Mutex<Option<Queue>> = Mutex::new(None);
+
+/// Child exits must be collected even while the Lean task isn't polling its own loop. Share one
+/// loop between concurrent children, and retire it when idle so build workers can fork.
+fn on_process_loop<T: Send + 'static>(f: impl FnOnce(*mut uv::uv_loop_t) -> T + Send + 'static) -> Result<T, i32> {
+    let (send, receive) = mpsc::channel();
+    let mut slot = PROCESS_LOOP.lock().unwrap();
+    if slot.is_none() {
+        let (ready, address) = mpsc::channel();
+        std::thread::Builder::new().name("leap-process".into()).spawn(move || process_loop(ready))
+            .map_err(|e| e.raw_os_error().unwrap_or(libc::EAGAIN))?;
+        *slot = Some(Queue { wake: address.recv().unwrap()?, jobs: Vec::new() });
+    }
+    let queue = slot.as_mut().unwrap();
+    queue.jobs.push(Box::new(move |l| { let _ = send.send(f(l)); }));
+    uv::async_send(queue.wake);
+    drop(slot);
+    Ok(receive.recv().unwrap())
+}
+
+fn process_loop(ready: mpsc::Sender<Result<usize, i32>>) {
+    extern "C" fn wake(_: *mut uv::uv_handle_t) {}
+    let mut storage = vec![0u128; uv::uv_loop_size().div_ceil(16)];
+    let mut notify = vec![0u128; uv::uv_handle_size(uv::UV_ASYNC).div_ceil(16)];
+    let l = storage.as_mut_ptr().cast();
+    let h = notify.as_mut_ptr().cast();
+    // SAFETY: the loop and async handle have libuv's sizes and stable aligned storage on this
+    // thread. Other threads can only notify h under PROCESS_LOOP, until the queue is removed.
     unsafe {
-        for (fd, m) in stdio.iter().enumerate() {
-            let fd = fd as i32;
-            let input = fd == 0;
-            if let Some(p) = pipes[fd as usize] {
-                libc::dup2(if input { p[0] } else { p[1] }, fd);
-            } else if *m == Stdio::Null {
-                let n = libc::open(c"/dev/null".as_ptr(), if input { libc::O_RDONLY } else { libc::O_WRONLY });
-                libc::dup2(n, fd);
+        let err = uv::uv_loop_init(l);
+        if err != 0 { return ready.send(Err(-err)).unwrap(); }
+        let err = uv::uv_async_init(l, h, wake);
+        if err != 0 {
+            uv_loop_close(l);
+            return ready.send(Err(-err)).unwrap();
+        }
+        ready.send(Ok(h as usize)).unwrap();
+        loop {
+            let mut slot = PROCESS_LOOP.lock().unwrap();
+            let jobs = std::mem::take(&mut slot.as_mut().unwrap().jobs);
+            if jobs.is_empty() && RUNNING.with_borrow(|m| m.is_empty()) {
+                *slot = None;
+                uv::uv_close(h, None);
+                uv::uv_run(l, 0);
+                assert_eq!(uv_loop_close(l), 0);
+                return;
             }
+            drop(slot);
+            let mode = if jobs.is_empty() { uv::UV_RUN_ONCE } else { uv::UV_RUN_NOWAIT };
+            for job in jobs { job(l); }
+            uv::uv_run(l, mode);
         }
-        if let Some(d) = cwd
-            && libc::chdir(d.as_ptr()) < 0
-        {
-            child_message(&[b"could not change directory to ", d.to_bytes(), b"\n"]);
-            libc::_exit(255);
-        }
-        if setsid {
-            libc::setsid();
-        }
-        for c in candidates {
-            libc::execve(c.as_ptr(), argv_p.as_ptr(), env_p.as_ptr());
-        }
-        child_message(&[b"could not execute external process '", program.to_bytes(), b"'\n"]);
-        libc::_exit(255)
     }
 }
 
-/// Write `parts` to the standard error of a forked child, which must not allocate.
-fn child_message(parts: &[&[u8]]) {
-    for p in parts {
-        // SAFETY: a write of a borrowed buffer of its length.
-        unsafe { libc::write(2, p.as_ptr() as *const libc::c_void, p.len()) };
+/// Run the child with libuv's signal dispositions, session, environment and PATH search.
+pub fn spawn(argv: Vec<CString>, env: Vec<CString>, cwd: Option<CString>, setsid: bool, modes: [Stdio; 3]) -> Result<Spawned, SpawnError> {
+    use std::os::fd::IntoRawFd;
+    if argv.is_empty() { return Err(SpawnError::Launch(libc::EINVAL)); }
+    let mut ours = [None, None, None];
+    let mut ends: [Option<OwnedFd>; 3] = [None, None, None];
+    for (i, mode) in modes.iter().enumerate() {
+        if *mode == Stdio::Piped {
+            let (rx, tx) = io::pipe().map_err(|e| SpawnError::Pipe(e.raw_os_error().unwrap_or(libc::EMFILE)))?;
+            let parent = if i == 0 {
+                ends[i] = Some(rx.into());
+                Stream::of_fd(tx.into_raw_fd(), c"wb")
+            } else {
+                ends[i] = Some(tx.into());
+                Stream::of_fd(rx.into_raw_fd(), c"rb")
+            };
+            ours[i] = Some(parent.map_err(SpawnError::Pipe)?);
+        }
     }
+    let child = on_process_loop(move |l| {
+        let mut stdio = [0, 1, 2].map(|i| StdioContainer {
+            flags: if modes[i] == Stdio::Null { 0 } else { 2 }, // UV_IGNORE or UV_INHERIT_FD
+            fd: ends[i].as_ref().map_or(i, |e| e.as_raw_fd() as usize),
+        });
+        let ptrs = |args: &[CString]| args.iter().map(|s| s.as_ptr()).chain([std::ptr::null()]).collect::<Vec<_>>();
+        let args = ptrs(&argv);
+        let envp = ptrs(&env);
+        let mut opts = ProcessOptions {
+            exit_cb: child_exited, file: args[0], args: args.as_ptr(), env: envp.as_ptr(),
+            cwd: cwd.as_ref().map_or(std::ptr::null(), |d| d.as_ptr()),
+            flags: if setsid { 8 } else { 0 }, // UV_PROCESS_DETACHED
+            stdio_count: 3, stdio: stdio.as_mut_ptr(), uid: 0, gid: 0,
+        };
+        let counter = Counter::start();
+        let launch = |options: &ProcessOptions| {
+            const UV_PROCESS: i32 = 10;
+            // SAFETY: on the process loop, the strings, null-terminated arrays and descriptors
+            // live through uv_spawn. The loop frees each handle once, on failure or on exit.
+            unsafe {
+                let h = libc::malloc(uv::uv_handle_size(UV_PROCESS));
+                if h.is_null() { return Err(libc::ENOMEM); }
+                let err = uv_spawn(l, h, options);
+                if err != 0 {
+                    uv::UvHandle::of_callback(h).close();
+                    return Err(-err);
+                }
+                Ok((h as usize, uv_process_get_pid(h)))
+            }
+        };
+        let result = match launch(&opts) {
+            Err(libc::ENOEXEC) => retry_with_shell(&mut opts, &argv, &env, launch),
+            other => other,
+        };
+        drop(ends);
+        let (handle, pid) = result?;
+        let child = Arc::new(Child { pid, setsid, exit: Mutex::new(None), exited: Condvar::new() });
+        RUNNING.with_borrow_mut(|m| m.insert(handle, (child.clone(), counter)));
+        ACTIVE.fetch_add(1, Ordering::Release);
+        Ok(child)
+    }).and_then(|r| r).map_err(SpawnError::Launch)?;
+    Ok(Spawned { child, ours })
+}
+
+/// On ENOEXEC, find the actual executable by retrying the PATH search. An executable whose
+/// interpreter is missing fails with ENOENT and must not be passed to the shell.
+fn retry_with_shell<T>(opts: &mut ProcessOptions, argv: &[CString], env: &[CString],
+    launch: impl Fn(&ProcessOptions) -> Result<T, i32>) -> Result<T, i32> {
+    let program = argv[0].as_bytes();
+    let shell = |opts: &mut ProcessOptions| {
+        let args: Vec<_> = [c"/bin/sh".as_ptr(), opts.file].into_iter()
+            .chain(argv[1..].iter().map(|s| s.as_ptr())).chain([std::ptr::null()]).collect();
+        opts.file = args[0];
+        opts.args = args.as_ptr();
+        launch(opts)
+    };
+    if program.contains(&b'/') { return shell(opts); }
+    let path = env.iter().find_map(|e| e.as_bytes().strip_prefix(b"PATH=")).unwrap_or(b"/bin:/usr/bin");
+    let mut error = libc::ENOENT;
+    let mut denied = false;
+    for dir in path.split(|&c| c == b':').filter(|d| d.len() < libc::PATH_MAX as usize) {
+        let dir = if dir.is_empty() { b"." } else { dir };
+        let file = CString::new([dir, b"/", program].concat()).unwrap();
+        opts.file = file.as_ptr();
+        match launch(opts) {
+            Err(libc::ENOEXEC) => return shell(opts),
+            Err(libc::EACCES) => denied = true,
+            Err(e @ (libc::ENOENT | libc::ENOTDIR)) => error = e,
+            other => return other,
+        }
+    }
+    Err(if denied { libc::EACCES } else { error })
 }
 
 fn waitpid_flags(pid: i32, flags: i32) -> Result<Option<i32>, i32> {
@@ -827,7 +992,7 @@ mod tests {
                 // `r+` registers the stream in `OUTPUT_STREAMS` while a background thread blocks
                 // inside `getline`, holding its glibc `FILE*` lock indefinitely.
                 let (a, mut b) = UnixStream::pair().unwrap();
-                let blocked = Arc::new(crate::stdio::Stream::of_fd(a.into_raw_fd(), c"r+"));
+                let blocked = Arc::new(crate::stdio::Stream::of_fd(a.into_raw_fd(), c"r+").unwrap());
                 let entered = Arc::new(AtomicBool::new(false));
                 let b_reader = Arc::clone(&blocked);
                 let entered_bg = Arc::clone(&entered);

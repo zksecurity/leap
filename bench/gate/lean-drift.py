@@ -772,6 +772,10 @@ def compute_drift(ver_a, ver_b, src_a, src_b, rev='HEAD', cwd=None):
     # 3. Native ports: manual lean-ports.tsv + auto-discovered `.lean` citations in leap/src comments.
     all_lean_files = sorted(set(file_a) | set(file_b))
     ports = {}  # lean_file -> (set[rust_path], list[snippet], is_manual_only)
+    # Manual ports can also live in the runtime and system crates. Include those
+    # files in the port hash without scanning them for elaborator citations.
+    extra = {p for paths in manual_ports.values() for p in paths if p.endswith('.rs') and p not in src_blobs}
+    port_blobs = src_blobs | {p: strip_cfg_test_mods(blob) for p, blob in git_show_many(rev, extra, cwd=cwd).items()}
     for lf, rps in manual_ports.items():
         ports[lf] = (set(rps), [], True)
     for token, (rpaths, snippets) in cited_file_tokens.items():
@@ -804,8 +808,8 @@ def compute_drift(ver_a, ver_b, src_a, src_b, rev='HEAD', cwd=None):
                 # Manual-only rows have no cited function block; hash their declared Rust files.
                 m_snips = []
                 for rp in sorted(rpaths):
-                    if rp in src_blobs:
-                        m_snips.append(f'{rp}:{src_blobs[rp]}')
+                    if rp in port_blobs:
+                        m_snips.append(f'{rp}:{port_blobs[rp]}')
                     else:
                         for sp, sblob in sorted(src_blobs.items()):
                             if sp.startswith(rp.rstrip('/') + '/'):

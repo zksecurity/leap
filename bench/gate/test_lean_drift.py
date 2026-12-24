@@ -224,6 +224,23 @@ end Lean
         self.assertIn("option     new        shiftLeft.threshold", r.stdout)
         self.assertNotIn("unresolved", r.stdout)
 
+    def test_manual_runtime_port_tracks_its_implementation(self):
+        path = "leap/leap-sys/src/process.rs"
+        self.write("bench/gate/lean-ports.tsv", f"Lean/Environment.lean\t{path}\n")
+
+        def port_row(n):
+            self.write(path, f"pub fn spawn() -> u32 {{ {n} }}\n")
+            self.commit(f"runtime edit {n}")
+            r = self.run_drift(
+                "list", "v4.36.0", "v4.37.0", "--tsv",
+                "--src-a", str(self.toolchains / "leanprover--lean4---v4.36.0/src/lean"),
+                "--src-b", str(self.toolchains / "leanprover--lean4---v4.37.0/src/lean"),
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return next(row for row in r.stdout.splitlines() if "\tport\tLean/Environment.lean\t" in row)
+
+        self.assertNotEqual(port_row(1), port_row(2))
+
     def test_unresolved_items_are_reported_and_require_review(self):
         self.write(
             "leap/lean-rt/src/overrides.list",
