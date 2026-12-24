@@ -7938,7 +7938,9 @@ impl EditorInput {
             Self::Ready(input) => Ok(input.clone()),
             Self::Frozen { env, info, end_pos } => {
                 let mut meta = Meta::enter(e).ok_or("meta layer unavailable")?;
-                let input = lsp_server::mk_snap_input(&mut meta.rt, info.stx.borrow(), *end_pos, env.borrow(), info.complete())?;
+                let trees = info::cap_lsp_info_trees(&mut meta.rt, info.complete(), env.borrow())
+                    .map_err(|Trap(t)| t)?;
+                let input = lsp_server::mk_snap_input(&mut meta.rt, info.stx.borrow(), *end_pos, env.borrow(), trees)?;
                 *self = Self::Ready(input.clone());
                 Ok(input)
             }

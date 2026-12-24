@@ -2216,6 +2216,44 @@ pub fn lsp_snapshot_environment<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<S
     Ok(State::from(frozen))
 }
 
+/// Cap an uncapped `Environment` (such as one stored inside a command's `CommandContextInfo`)
+/// to match `snap_env`'s constant cap and frozen LSP extension snapshot, preserving any
+/// environment that is already capped and frozen.
+pub(super) fn cap_env_to_lsp_snapshot<C: Core>(
+    rt: &mut Rt<H<C>>,
+    env_obj: Ref<'_>,
+    snap_env: Ref<'_>,
+) -> R<Obj> {
+    let snap = Env::of(snap_env)?;
+    let Some(cap) = constants_ref(snap.constants()).max_env_len else {
+        return Ok(env_obj.to_owned());
+    };
+    let snap_exts = snap.exts();
+    let cur = Env::of(env_obj)?;
+    let consts = cur.constants();
+    let already_capped = constants_ref(consts).max_env_len.is_some();
+    let already_frozen = exts_version(cur.exts())
+        .map(|v| rt.host.exts.frozen_lsp_versions.contains(&v))
+        .unwrap_or(false);
+    if already_capped && already_frozen {
+        return Ok(env_obj.to_owned());
+    }
+    let next_consts = if already_capped {
+        consts.to_owned()
+    } else {
+        constants_object_capped(&rt.host.exts, consts, cap)
+    };
+    let next_exts = if already_frozen {
+        cur.exts().to_owned()
+    } else {
+        snap_exts.to_owned()
+    };
+    Ok(with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), env_obj, |kernel| {
+        let k = replace_field(kernel, 0, next_consts);
+        replace_field(k.borrow(), 3, next_exts)
+    }))
+}
+
 /// Build the uncached environment for `module` from either the active realization environment or a fresh
 /// kernel environment at import level. `with_async_consts` controls whether `async_consts_map` is populated.
 /// Returns `(env, fresh)` where `fresh` is true when a new kernel environment was built (and not already
