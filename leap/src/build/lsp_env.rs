@@ -2636,7 +2636,7 @@ fn build_header_info_trees(
 fn extract_lean_messages(msgs: &[Rc<LogMessage>]) -> Vec<lean_rt::obj::Obj> {
     msgs.iter()
         .filter(|m| !m.reported)
-        .filter_map(|m| m.lean.as_ref().map(|lm| lm.message().to_owned().erase()))
+        .filter_map(|m| m.lean.as_ref().map(|lm| lm.message_obj()))
         .collect()
 }
 
