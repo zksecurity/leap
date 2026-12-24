@@ -431,8 +431,15 @@ impl<C: Core> Elab<C> {
             return Ok(None);
         }
         let k = stx.kind();
-        let kk = &self.k;
-        let is_plain_kind = k == kk.do_let || k == kk.do_have || k == kk.do_reassign;
+        let (do_let, do_have, do_reassign, let_id_decl_no_binders, let_id_decl, let_decl) = (
+            self.k.do_let,
+            self.k.do_have,
+            self.k.do_reassign,
+            self.k.let_id_decl_no_binders,
+            self.k.let_id_decl,
+            self.k.let_decl,
+        );
+        let is_plain_kind = k == do_let || k == do_have || k == do_reassign;
         if !is_plain_kind || self.do_elem_overrides_builtin(k)? {
             return Ok(None);
         }
@@ -443,26 +450,26 @@ impl<C: Core> Elab<C> {
         if !lifted.is_empty() {
             return Ok(None);
         }
-        let (kind, raw_decl) = if k == kk.do_let {
+        let (kind, raw_decl) = if k == do_let {
             if stx_clean.arg(2).arg(0).nargs() != 0 {
                 return Ok(None);
             }
             let mutable = stx_clean.arg(1).nargs() > 0;
             (LetKind::Let { mutable, erased: false }, stx_clean.arg(3))
-        } else if k == kk.do_have {
+        } else if k == do_have {
             if stx_clean.arg(1).arg(0).nargs() != 0 {
                 return Ok(None);
             }
             (LetKind::Have, stx_clean.arg(2))
         } else {
             let d = stx_clean.arg(0);
-            if d.kind() != kk.let_id_decl_no_binders {
+            if d.kind() != let_id_decl_no_binders {
                 return Ok(None);
             }
-            let id_decl = Syntax::node(kk.let_id_decl, d.args().to_vec());
-            (LetKind::Reassign, Syntax::node(kk.let_decl, vec![id_decl]))
+            let id_decl = Syntax::node(let_id_decl, d.args().to_vec());
+            (LetKind::Reassign, Syntax::node(let_decl, vec![id_decl]))
         };
-        if raw_decl.arg(0).kind() != kk.let_id_decl {
+        if raw_decl.arg(0).kind() != let_id_decl {
             return Ok(None);
         }
         let vars = self.do_let_decl_vars(&raw_decl)?;
