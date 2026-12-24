@@ -4372,6 +4372,17 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             cx.ps.put(ps_back);
             parser_entries = entries_back;
             if let Some(status) = failed { return first_error.unwrap_or(status); }
+            let r = r.or_else(|x| match x.into_caught() {
+                Err(interrupt) if interrupt.kind() == crate::meta::RuntimeLimit::Interrupt => {
+                    interrupt.report();
+                    Ok(())
+                }
+                x => Err(x.map_or_else(crate::meta::Runtime::raise, crate::meta::Caught::raise)),
+            });
+            if r.is_err() {
+                todo.clear();
+                e.effects.commands.clear();
+            }
             let r = if todo.is_empty() && e.effects.commands.is_empty() {
                 let uses = e.record_used_syntax_kinds(&top_ref, &cx.ps.builtin.kinds);
                 r.and(uses)
@@ -4381,13 +4392,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             if profiling && !(todo.is_empty() && e.effects.commands.is_empty()) { profile_command(&mut e.m).emit(m, cmd_line, k, Boundary::End); }
             // `withLoggingExceptions`: the command's exception is logged, an interrupt silently, and the next command
             // elaborates.
-            if let Err(x) = r.or_else(|x| match x.into_caught() {
-                Err(interrupt) if interrupt.kind() == crate::meta::RuntimeLimit::Interrupt => {
-                    interrupt.report();
-                    Ok(())
-                }
-                x => Err(x.map_or_else(crate::meta::Runtime::raise, crate::meta::Caught::raise)),
-            }) {
+            if let Err(x) = r {
                 if crate::stack::take_exceeded() {
                     flush_pending_lint!();
                     return first_error.unwrap_or(Status::Failed { stage: "elaborate", command: Some(k), line: Some(cmd_line), kind, reason: "declined: recursion depth".into() });
