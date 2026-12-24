@@ -2888,6 +2888,7 @@ pub fn resolve_targets_from_catalog(
         root_server_options: catalog.root_server_options.clone(),
         git_checkouts: catalog.git_checkouts.clone(),
         pkg_configs: Vec::new(),
+        git_checkouts: catalog.git_checkouts.clone(),
         kept_checked: false,
         kept_text: None,
     };
@@ -2943,6 +2944,7 @@ pub fn resolve_modules_from_catalog(
         more_global_server_args: catalog.more_global_server_args.clone(),
         root_server_options: catalog.root_server_options.clone(),
         pkg_configs: Vec::new(),
+        git_checkouts: catalog.git_checkouts.clone(),
         kept_checked: false,
         kept_text: None,
     };
