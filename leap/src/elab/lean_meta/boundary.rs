@@ -5867,7 +5867,7 @@ mod expression_tests {
                 //    must invalidate `rt.host.reducibility`.
                 assert_eq!(reducibility_status_cached(rt, env.borrow(), red_name_lean.borrow()).unwrap(), 1);
                 let env_addr = env.borrow().addr();
-                let mod_str = rt.elab().m.st_ref().names.display(module).to_string();
+                let mod_str = rt.elab().m.st_ref().names.module_text(module);
                 super::super::log_record(|| mod_str.clone(), &crate::record::Record::Reducibility {
                     name: red_name,
                     status: "reducible".to_string(),

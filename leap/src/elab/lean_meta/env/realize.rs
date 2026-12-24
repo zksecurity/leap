@@ -723,7 +723,7 @@ fn freeze_context<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>, imported: boo
     }
     let mut records = super::super::RECORDS.with(|r| r.borrow().clone());
     if imported {
-        let current = rt.elab().m.st_ref().names.display(module);
+        let current = rt.elab().m.st_ref().names.module_text(module);
         let is_image = rt.host.exts.module_indices.get(&current).copied();
         let mut changed_visible = false;
         if let Some(image) = is_image {

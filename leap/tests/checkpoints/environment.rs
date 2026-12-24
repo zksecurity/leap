@@ -1001,11 +1001,11 @@ fn lean_runs_files_named_like_built_modules() {
     for (path, source) in [
         ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
         ("lakefile.toml", "name = \"p\"\ndefaultTargets = [\"Hello\", \"app\"]\n[[lean_lib]]\nname = \"Hello\"\n[[lean_exe]]\nname = \"app\"\nroot = \"Main\"\n"),
-        ("Hello/x-y.lean", "syntax \"xy\" : term\nmacro_rules | `(xy) => `(\"hello\")\ndef main : IO Unit := IO.println \"x-y\"\n"),
-        ("Hello/Use.lean", "import Hello.«x-y»\ndef use := xy\n"),
+        ("Hello/x-y.lean", "syntax \"xy\" : term\nmacro_rules | `(xy) => `(\"hello\")\ndef q := 1\n@[simp] theorem q_eq : q = 1 := rfl\nclass C where v : Nat\ninstance : C := ⟨7⟩\ndef main : IO Unit := IO.println \"x-y\"\n"),
+        ("Hello/Use.lean", "import Hello.«x-y»\ndef use := xy\nexample : q = 1 := by simp only [q_eq]\ntheorem two : q + 1 = 2 := by simp\ndef v := C.v\n"),
         ("Hello.lean", "import Hello.Use\ndef hello := use\ndef main : IO Unit := IO.println hello\n"),
         ("Main.lean", "import Lean\ndef main (args : List String) : IO Unit := IO.println s!\"main {args}\"\n"),
-        ("scripts/Over.lean", "import Hello.«x-y»\nimport Hello.Use\ndef hello := xy ++ use\ndef over : IO UInt32 := do IO.println s!\"over {hello}\"; return 3\n#eval over\n"),
+        ("scripts/Over.lean", "import Hello.«x-y»\nimport Hello.Use\nexample : q + 1 = 2 := by simp\ndef hello := xy ++ use ++ toString (C.v + v)\ndef over : IO UInt32 := do IO.println s!\"over {hello}\"; return 3\n#eval over\n"),
         ("scripts/Init.lean", show),
         ("scripts/a-b.lean", show),
         ("Lean.lean", show),
@@ -1032,7 +1032,7 @@ fn lean_runs_files_named_like_built_modules() {
         (&["env", "lean", "--run", "scripts/Init.lean"], "_private.scripts.Init.0.f\n"),
         (&["env", "lean", "--run", "scripts/a-b.lean"], "_private.scripts.«a-b».0.f\n"),
         (&["env", "lean", "--run", "Lean.lean"], "_private._stdin.0.f\n"),
-        (&["env", "lean", "scripts/Over.lean"], "over hellohello\n3\n"),
+        (&["env", "lean", "scripts/Over.lean"], "over hellohello14\n3\n"),
         (&["env", "lean", "scripts/Init.lean"], "_private.scripts.Init.0.f\n"),
         (&["env", "lean", "Lean.lean"], "_private._stdin.0.f\n"),
     ] {

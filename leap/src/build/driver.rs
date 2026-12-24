@@ -5950,7 +5950,7 @@ fn stock_olean(cx: &mut Cx, sources: &FxHashMap<Name, &std::path::Path>, definer
 }
 
 fn stock_files(cx: &Cx, sources: &FxHashMap<Name, &std::path::Path>, definer: Name) -> Result<crate::elab::lean_meta::StockFiles, String> {
-    let module = cx.e.m.st.names.display(definer).to_string();
+    let module = cx.e.m.st.names.module_text(definer);
     let file = sources[&definer];
     match crate::build::plan::lake_olean(&module, file) {
         Some(olean) if crate::build::plan::source_traced(&module, file, &olean) => crate::elab::lean_meta::StockFiles::of(&olean),

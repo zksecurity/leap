@@ -722,6 +722,32 @@ impl Names {
         s
     }
 
+    /// Module `n`'s name as plans, artifacts and the tables of modules spell it: a component that is no identifier is
+    /// quoted (`A.«x-y»`, `«#A.B»`), so that `meta::discr::parse_name` reads the same name back.
+    pub fn module_text(&self, n: Name) -> String {
+        use crate::parse::chars::{ID_BEGIN_ESCAPE, ID_END_ESCAPE, is_id_first, is_id_rest};
+        if n.is_anon() { return "[anonymous]".into(); }
+        let mut out = String::new();
+        for (i, part) in self.parts(n).into_iter().enumerate() {
+            if i > 0 { out.push('.'); }
+            match part {
+                Part::Str(x) => {
+                    let s = self.sym_str(x);
+                    let mut chars = s.chars();
+                    if chars.next().is_some_and(is_id_first) && chars.all(is_id_rest) || s.contains(ID_END_ESCAPE) {
+                        out.push_str(s);
+                    } else {
+                        out.push(ID_BEGIN_ESCAPE);
+                        out.push_str(s);
+                        out.push(ID_END_ESCAPE);
+                    }
+                }
+                Part::Num(k) => out.push_str(&k.to_string()),
+            }
+        }
+        out
+    }
+
     /// The number of symbols.
     pub fn sym_count(&self) -> usize {
         self.first_symbol + self.syms.len()

@@ -2612,7 +2612,7 @@ fn caught_up_pins<C: Core>(rt: &mut Rt<H<C>>, pinned: &PinnedStates) -> R<(Exten
                 && rt.host.exts.scoped_descrs.as_ref().is_none_or(|m| m.contains_key(i))
         }).collect();
     let mut states = pinned.states.clone();
-    let module = { let e = rt.elab(); e.m.st_ref().names.display(e.module).to_string() };
+    let module = { let e = rt.elab(); e.m.st_ref().names.module_text(e.module) };
     let records = record_key(&module);
     // The states that had not taken the module's latest records, through the last they had.
     let last = super::last_record(&module);
@@ -3007,7 +3007,7 @@ fn build_module_data<C: Core>(rt: &mut Rt<H<C>>, m: Name, id: ModuleId, level: O
     root.set_scalar_field::<u8>(7, 0, is_module as u8);
     let source = if level.is_some() { ModuleDataSource::Build(m) } else { ModuleDataSource::Ir(m, id) };
     let d = State::of(module_data_external(rt, source, level == Some(OLeanLevel::Private), root.persist()));
-    let text = rt.elab().m.st_ref().names.display(m);
+    let text = rt.elab().m.st_ref().names.module_text(m);
     let content = rt.host.exts.artifacts.module_names.ids.get(text.as_str())
         .and_then(|id| rt.host.exts.artifacts.module_entries_content.get(id))
         .copied();
@@ -7004,7 +7004,7 @@ pub fn is_build_constant<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_, lean::Name>) -> 
     let c = native_name_ref(&mut rt.host, n);
     match rt.elab().m.module_of(c) {
         Some(m) => {
-            let m = rt.elab().m.st_ref().names.display(m);
+            let m = rt.elab().m.st_ref().names.module_text(m);
             !module_indices(rt).contains_key(&m)
         }
         None => rt.elab().m.find(c).is_some(),
@@ -7370,7 +7370,7 @@ pub(super) fn module_data_field<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_>, i: usize
             }
             lean_rt::region::module_data::EXTRA_CONST_NAMES => empty_array(),
             lean_rt::region::module_data::ENTRIES => {
-                let text = rt.elab().m.st_ref().names.display(m);
+                let text = rt.elab().m.st_ref().names.module_text(m);
                 let mut exts = Vec::new();
                 if let Some(id) = rt.host.exts.artifacts.module_names.ids.get(text.as_str()).copied() {
                     ensure_module_entries_by_id(rt, id);
@@ -8879,7 +8879,7 @@ fn pending_records<C: Core>(rt: &mut Rt<H<C>>, i: usize) -> bool {
     };
     let module = rt.elab().module;
     if rt.host.exts.record_module.as_ref().is_none_or(|(name, _)| *name != module) {
-        let name = rt.elab().m.st_ref().names.display(module);
+        let name = rt.elab().m.st_ref().names.module_text(module);
         rt.host.exts.record_module = Some((module, name));
     }
     super::last_record_for_bucket(&rt.host.exts.record_module.as_ref().expect("current module").1, bucket) > taken
@@ -9027,7 +9027,7 @@ fn sync_version<C: Core>(rt: &mut Rt<H<C>>, v: usize) -> R<()> {
         return Ok(());
     }
     let module = rt.elab().module;
-    let mod_name = rt.elab().m.st_ref().names.display(module);
+    let mod_name = rt.elab().m.st_ref().names.module_text(module);
     let held_buckets: Vec<u8> = held.iter().map(|(i, p, _)| ext_record_bucket_for(rt, *i, p.ref_handle())).collect();
     let any_pending = held.iter().zip(&held_buckets).any(|((_, _, through), &b)| {
         super::last_record_for_bucket(&mod_name, b) > *through
@@ -9163,7 +9163,7 @@ pub(super) fn hold_logged<C: Core>(rt: &mut Rt<H<C>>, versions: &[usize]) {
 /// The module's entries after the live log prefix through `since`, and the subset held by `env`.
 pub(super) fn recent_entries<C: Core>(rt: &mut Rt<H<C>>, since: usize, start: &State, env: Env<'_>) -> R<(State, State)> {
     let module = rt.elab().module;
-    let name = rt.elab().m.st_ref().names.display(module).to_string();
+    let name = rt.elab().m.st_ref().names.module_text(module);
 
     // Decoding a native entry may need a proof synthesized after the frame began.
     let env_root = environment(rt, module)?;
@@ -11620,7 +11620,7 @@ fn build_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>) -> R<ImportState> {
     // A declaration replay loads the current module's image, but its declarations are local to the
     // environment. Declaration extensions keep those entries in their state, rather than importedEntries.
     if !super::file_build() && replay_map {
-        let current = rt.elab().m.st_ref().names.display(module);
+        let current = rt.elab().m.st_ref().names.module_text(module);
         if let Some(&m) = rt.host.exts.module_indices.get(&current) {
             purity = ImportPurity::Unknown;
             rt.host.exts.replay_local.insert(i);
@@ -11712,14 +11712,14 @@ pub fn enter_module_names<C: Core>(
             let id = match rt.host.exts.module_id_by_name.get(&n) {
                 Some(&id) => id,
                 None => {
-                    let id = rt.host.exts.intern_module(&names.display(n));
+                    let id = rt.host.exts.intern_module(&names.module_text(n));
                     rt.host.exts.module_id_by_name.insert(n, id);
                     id
                 }
             };
             project.push((id, private));
             if !super::file_build() && missing.is_none() {
-                missing = Some(format!("meta layer: module {} is not among LEAP_LEAN_IMPORTS's", names.display(n)));
+                missing = Some(format!("meta layer: module {} is not among LEAP_LEAN_IMPORTS's", names.module_text(n)));
             }
         }
     }
@@ -11728,7 +11728,7 @@ pub fn enter_module_names<C: Core>(
         let id = match rt.host.exts.module_id_by_name.get(&n) {
             Some(&id) => id,
             None => {
-                let id = rt.host.exts.intern_module(&names.display(n));
+                let id = rt.host.exts.intern_module(&names.module_text(n));
                 rt.host.exts.module_id_by_name.insert(n, id);
                 id
             }
@@ -12141,7 +12141,7 @@ pub(super) fn module_export<C: Core>(rt: &mut Rt<H<C>>, is_module: bool, consts:
     let mut levels: [Vec<(String, Obj)>; 3] = Default::default();
     let mut cold_levels: [Vec<(String, Obj)>; 3] = Default::default();
     let mut legacy_ir: Vec<(String, Obj)> = Vec::new();
-    let current = rt.elab().m.st_ref().names.display(module).to_string();
+    let current = rt.elab().m.st_ref().names.module_text(module);
     // Decode the original journal entries with their Lean payloads.
     let mut by_extension: FxHashMap<String, Vec<State>> = FxHashMap::default();
     let use_order = &order.uses;
@@ -13590,7 +13590,7 @@ fn ensure_ir_for_name<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>, key: IrNameKey, on
         if let Some(native) = super::syntax::known_native_name(&mut rt.host, cur) {
             if let Some(owner_mod) = rt.elab().m.module_of(native) {
                 let mod_id = rt.host.exts.module_id_by_name.get(&owner_mod).copied().or_else(|| {
-                    let owner_name = rt.elab().m.st_ref().names.display(owner_mod);
+                    let owner_name = rt.elab().m.st_ref().names.module_text(owner_mod);
                     rt.host.exts.artifacts.module_names.ids.get(owner_name.as_str()).copied()
                 });
                 if let Some(id) = mod_id
@@ -15562,7 +15562,7 @@ fn local_decl_state_empty<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>
         let bucket = ext_record_bucket_for(rt, i, p.ref_handle());
         let module = rt.elab().module;
         if rt.host.exts.record_module.as_ref().is_none_or(|(name, _)| *name != module) {
-            let name = rt.elab().m.st_ref().names.display(module);
+            let name = rt.elab().m.st_ref().names.module_text(module);
             rt.host.exts.record_module = Some((module, name));
         }
         let mod_name = &rt.host.exts.record_module.as_ref().expect("current module").1;
@@ -16477,7 +16477,7 @@ pub(super) fn imported_parser_info<C: Core>(
     // parsers in the zygote (`is_restore_view()`), its entries are already installed, so keep
     // them lazy rather than evaluating them eagerly.
     let owner = match module_hint {
-        Some(m) => rt.elab().m.st().names.of(m),
+        Some(m) => crate::meta::discr::parse_name(&mut rt.elab().m.st().names, m),
         None => match rt.elab().m.defining_module_of(decl) {
             Some(owner) => owner,
             None => return Ok(None),
@@ -18040,15 +18040,15 @@ fn import_root_of<C: Core>(rt: &mut Rt<H<C>>, key: realize::ImportKey, opts: Ref
             let import_root = match rt.elab().m.import_root(root, &key.0, key.1 != OLeanLevel::Private, key.1 == OLeanLevel::Server) {
                 Ok(r) => r,
                 Err(crate::core::ImportRootError::Unknown(m)) => {
-                    let m = rt.elab().m.st_ref().names.display(m);
+                    let m = rt.elab().m.st_ref().names.module_text(m);
                     return Ok(Err(user_error_raw(&format!("unknown module '{m}': not among the build's modules"))));
                 }
                 Err(crate::core::ImportRootError::Current(m)) => {
-                    let m = rt.elab().m.st_ref().names.display(m);
+                    let m = rt.elab().m.st_ref().names.module_text(m);
                     return Ok(Err(user_error_raw(&format!("importModules: the imports reach {m}, the module the program is"))));
                 }
                 Err(crate::core::ImportRootError::NotLoaded(m)) => {
-                    let m = rt.elab().m.st_ref().names.display(m);
+                    let m = rt.elab().m.st_ref().names.module_text(m);
                     return Ok(Err(user_error_raw(&format!("importModules: {m} is not loaded in this process, which imports only its own modules' dependencies"))));
                 }
             };

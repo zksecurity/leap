@@ -185,7 +185,7 @@ pub fn header_imports(names: &Names, header: &Stx) -> Vec<Import> {
     for i in a.get(2).map(Stx::args).unwrap_or_default() {
         if let Some(m) = i.args().iter().find_map(|a| if let Stx::Ident(_, _, m, _) = a { Some(*m) } else { None }) {
             let present = |index| i.args().get(index).is_some_and(|p: &Stx| !p.args().is_empty());
-            out.push(Import { module: format_plan_module_name(names, m), exported: !is_module || present(0), all: present(3) });
+            out.push(Import { module: names.module_text(m), exported: !is_module || present(0), all: present(3) });
         }
     }
     out
@@ -594,43 +594,6 @@ pub fn strip_hash_lang(source: &str) -> Result<&str, String> {
     Ok(source)
 }
 
-/// Iterative round-trippable module name spelling for `plan::Import.module`: escapes every
-/// non-identifier component with `«...»` (including pseudo-syntax like `#A.B`) so `«#A.B»` and
-/// `«#A».B` stay distinct without quadratic prefix copying.
-fn format_plan_module_name(names: &Names, n: Name) -> String {
-    let parts = names.parts(n);
-    if parts.is_empty() {
-        return "[anonymous]".into();
-    }
-    use super::chars::{is_id_first, is_id_rest};
-    use std::fmt::Write;
-    let mut out = String::new();
-    for (i, part) in parts.into_iter().enumerate() {
-        if i > 0 {
-            out.push('.');
-        }
-        match part {
-            crate::name::Part::Str(sym) => {
-                let s = names.sym_str(sym);
-                let mut cs = s.chars();
-                if cs.next().is_some_and(is_id_first) && cs.all(is_id_rest) {
-                    out.push_str(s);
-                } else if s.contains('»') {
-                    out.push_str(s);
-                } else {
-                    out.push('«');
-                    out.push_str(s);
-                    out.push('»');
-                }
-            }
-            crate::name::Part::Num(k) => {
-                let _ = write!(out, "{k}");
-            }
-        }
-    }
-    out
-}
-
 /// Semantic import-modifier validation from `Lean.Parser.parseHeader` (`Lean/Parser/Module.lean:87–108`).
 fn collect_header_modifier_errors(names: &Names, stx: &Stx, errors: &mut Vec<(u32, Option<u32>, String)>) {
     let header_args = stx.args();
@@ -1016,7 +979,7 @@ fn finish_raw_header(
             return Err(anon_err());
         }
         imports.push(crate::build::plan::Import {
-            module: format_plan_module_name(names, *m),
+            module: names.module_text(*m),
             import_all: has_all,
             is_exported: !is_module || has_pub,
             is_meta: has_meta,

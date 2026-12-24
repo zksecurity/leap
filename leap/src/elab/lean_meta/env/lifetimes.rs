@@ -108,9 +108,9 @@ pub(in crate::elab::lean_meta) fn plan<C: Core>(rt: &mut Rt<H<C>>, e: &crate::el
         let chain = modules.import_order(target, &visible).into_iter().filter(|&(module, _)| module != modules.name(target))
             .map(|(module, private)| match images.get(&module) {
                 Some(&image) => ImportSource::Image(image, private),
-                None => ImportSource::Entries(rt.host.exts.intern_module(&names.display(module)), private),
+                None => ImportSource::Entries(rt.host.exts.intern_module(&names.module_text(module)), private),
             }).collect();
-        (names.display(modules.name(target)), chain)
+        (names.module_text(modules.name(target)), chain)
     }).collect();
     rt.host.exts.import_plan = plan_views(&mut rt.host.exts.imports, views);
     if rt.host.exts.import_plan.modules.len() > 1 { rt.host.exts.imported_paths = Some(Default::default()); }
