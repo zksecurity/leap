@@ -1229,6 +1229,121 @@ fn shared_project_image_over_projected_dependencies() {
 }
 
 #[test]
+fn lsp_reuses_projected_dependency_and_workspace_images() {
+    use std::{fs, os::unix::fs::symlink};
+
+    let project = projected_fixture();
+    let dir = &project.0;
+    let orig_home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let elan = std::env::var_os("ELAN_HOME").map_or_else(|| orig_home.join(".elan"), PathBuf::from);
+    let cache = dir.join(".cache/leap");
+    fs::create_dir_all(cache.join("toolchains")).unwrap();
+    symlink(toolchain_set(), cache.join("toolchains").join(env!("LEAN_ELAN"))).unwrap();
+    symlink(orig_home.join(".cache/leap/native"), cache.join("native")).unwrap();
+    let lake = dir.join(".bin/lake");
+    fs::create_dir_all(lake.parent().unwrap()).unwrap();
+    symlink(env!("CARGO_BIN_EXE_leap-elab"), &lake).unwrap();
+
+    let write = |path: &str, body: &str| fs::write(dir.join(path), body).unwrap();
+    write("App/Warm.lean", "module\npublic import App.Seed\npublic import Lib.A\n");
+    build_projected_fixture(dir, "+App.Warm");
+
+    // A single chain guarantees the halfway ws-kernel image holds `B0..B17` (so `B17` is in-image
+    // with 17 workspace imports >= `MIN_WS_KERNEL_IMAGE_MODULES`), and every module references the
+    // dependency (`Lib.A`) whose physical slot differs from its elaborator index.
+    let mut imports = String::from("module\npublic import App.Seed\n");
+    for i in 0..40 {
+        let prev = if i == 0 { String::new() } else { format!("public import App.B{}\n", i - 1) };
+        write(&format!("App/B{i}.lean"), &format!("module\npublic import Lib.A\n{prev}public abbrev b{i} := a + {i}\n"));
+        imports.push_str(&format!("public import App.B{i}\n"));
+    }
+    write("App/Test.lean", &format!("{imports}public theorem test : b0 + z0 = 42 := by\n  rfl\n"));
+    let log = build_projected_fixture(dir, "+App.Test");
+    assert!(log.contains("kernel.image: projected 65/65"), "{log}");
+
+    let ws_root = cache.join("ws-kernels");
+    let ws_images = || {
+        fs::read_dir(&ws_root).unwrap().map(|e| e.unwrap().path())
+            .filter(|p| p.join("kernel.image").is_file())
+            .collect::<Vec<_>>()
+    };
+    let images = ws_images();
+    assert_eq!(images.len(), 1, "expected one halfway ws-kernel image");
+    let ws_image = images[0].clone();
+    let ws_lease = fs::File::open(ws_image.with_extension("lease")).unwrap();
+    ws_lease.set_modified(std::time::UNIX_EPOCH).unwrap();
+
+    let tc_len = fs::read_to_string(toolchain_set().join("modules.txt")).unwrap().lines().count();
+    let dep_image = fs::read_dir(cache.join("snapshots")).unwrap().map(|e| e.unwrap().path())
+        .find(|p| fs::metadata(p.join("sections.bin")).is_ok_and(|m| m.len() == ((tc_len + 65) * 36) as u64))
+        .expect("projected dependency image");
+
+    let run_lsp = |tag: &str, in_image: Option<&str>| -> String {
+        let stderr_path = dir.join(format!("lsp-{tag}.stderr"));
+        let mut cmd = Command::new("python3");
+        cmd.arg("tests/fixtures/lsp_projected_open.py")
+            .arg(&lake)
+            .arg(dir)
+            .arg("App/Test.lean")
+            .arg(in_image.unwrap_or(""))
+            .arg(&stderr_path)
+            .env("HOME", dir)
+            .env("ELAN_HOME", &elan)
+            .env("LEAP_TOOLCHAIN", toolchain_set())
+            .env("LEAP_NATIVE", "off")
+            .env("LEAP_NO_INSTR", "1")
+            .env("LAKE_NO_CACHE", "1")
+            .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
+            .env("LEAP_LOG_STARTUP", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH")
+            .env_remove("LEAP_BUILD_CACHE")
+            .env_remove("LEAP_RUN_CACHE_DIR");
+        let output = run_fixture_command(&mut cmd);
+        let stderr = fs::read_to_string(&stderr_path).unwrap_or_default();
+        assert!(
+            output.status.success(),
+            "{tag} failed:\nstdout: {}\nfixture stderr: {}\nserver stderr: {stderr}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        stderr
+    };
+
+    // 1. Valid projected dependency image + valid halfway ws-kernel image:
+    //    both `App/Test.lean` (outside image) and `App/B17.lean` (inside image) hit the shared images.
+    let s1 = run_lsp("hit", Some("App/B17.lean"));
+    assert!(s1.contains("kernel.image: projected 65/65"), "{s1}");
+    assert!(s1.contains("open: ws kernel image"), "{s1}");
+    assert!(s1.contains("lsp ws_imports summary: n=41 preinstalled=") && !s1.contains("n=41 preinstalled=0"), "{s1}");
+    assert!(s1.contains("lsp ws_imports summary: n=17 preinstalled=17"), "{s1}");
+    assert!(!s1.contains("dependency kernel image unreadable"), "{s1}");
+    assert!(ws_lease.metadata().unwrap().modified().unwrap() > std::time::UNIX_EPOCH, "{s1}");
+    assert_eq!(ws_images().len(), 1, "editor must not write new ws-kernel images");
+
+    // 2. Damaged ws-kernel image over valid projected dependency image:
+    //    skips ws-kernel gracefully and replays workspace imports over the projected dependency image.
+    damage_kernel_image(&ws_image);
+    let s2 = run_lsp("damaged-ws", None);
+    assert!(s2.contains("kernel.image: projected 65/65"), "{s2}");
+    assert!(s2.contains("lsp ws_imports summary: n=41 preinstalled=0"), "{s2}");
+    assert!(!s2.contains("dependency kernel image unreadable"), "{s2}");
+
+    // 3. Refused/damaged projected dependency image:
+    //    replays compactly from the toolchain prefix, clears `image_slots`, evicts the bad image,
+    //    and repairs the compact dependency image for subsequent opens.
+    damage_kernel_image(&dep_image);
+    let s3 = run_lsp("damaged-dep", None);
+    assert!(s3.contains("dependency kernel image unreadable"), "{s3}");
+    assert!(s3.contains(&format!("replaying 65/{} modules (prefix {tc_len})", tc_len + 65)), "{s3}");
+    assert!(!dep_image.exists(), "damaged projected dependency image should be evicted");
+
+    // 4. Subsequent open hits the repaired compact dependency image without replaying.
+    let s4 = run_lsp("repaired", None);
+    assert!(!s4.contains("unreadable") && !s4.contains("kernel.image: replaying"), "{s4}");
+}
+
+#[test]
 fn damaged_projected_images_replay_from_the_toolchain() {
     use std::fs;
     let project = projected_fixture();
