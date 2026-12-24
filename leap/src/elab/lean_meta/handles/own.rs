@@ -2934,7 +2934,7 @@ mod tests {
     #[test]
     fn unchanged_cycle_through_converted_task_preserves_result_identity() {
         type Native = crate::meta::Meta;
-        let (mut rt, _) = super::super::load_rt::<Native>(lean_rt::images::Images::new(Vec::new()), None);
+        let (mut rt, _) = crate::elab::lean_meta::load_rt::<Native>(lean_rt::images::Images::new(Vec::new()), None);
         let mut elab = crate::elab::Elab::new(Native::new(
             crate::env::Store::empty(),
             crate::env::Env::new(Vec::new()),
@@ -2960,7 +2960,7 @@ mod tests {
             assert!(task.borrow().task_result_owned().unwrap().borrow().same(realize_result.borrow()));
             assert_eq!(ref_cell.borrow().cell_context(), ESCAPED_CONTEXT);
 
-            let (kept_pub, stable) = objects.copy_published_checked(rt, exception.borrow()).unwrap();
+            let (kept_pub, stable) = objects.copy_immutable_indexed(rt, exception.borrow()).unwrap();
             assert!(!stable);
             assert!(kept_pub.borrow().same(exception.borrow()));
             assert!(task.borrow().task_result_owned().unwrap().borrow().same(realize_result.borrow()));
@@ -2972,7 +2972,7 @@ mod tests {
     #[test]
     fn changing_cycle_retries_with_shell_and_defers_task_and_cell_mutations() {
         type Native = crate::meta::Meta;
-        let (mut rt, _) = super::super::load_rt::<Native>(lean_rt::images::Images::new(Vec::new()), None);
+        let (mut rt, _) = crate::elab::lean_meta::load_rt::<Native>(lean_rt::images::Images::new(Vec::new()), None);
         let mut elab = crate::elab::Elab::new(Native::new(
             crate::env::Store::empty(),
             crate::env::Env::new(Vec::new()),
@@ -3017,7 +3017,7 @@ mod tests {
     #[test]
     fn converted_task_reaching_mutated_ref_with_changing_cycle_keeps_task_result() {
         type Native = crate::meta::Meta;
-        let (mut rt, _) = super::super::load_rt::<Native>(lean_rt::images::Images::new(Vec::new()), None);
+        let (mut rt, _) = crate::elab::lean_meta::load_rt::<Native>(lean_rt::images::Images::new(Vec::new()), None);
         let mut elab = crate::elab::Elab::new(Native::new(
             crate::env::Store::empty(),
             crate::env::Env::new(Vec::new()),
