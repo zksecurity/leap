@@ -500,12 +500,26 @@ impl ToKernel {
     /// A mutual block's definitions: every member's signature first, so that the names the module's view declares
     /// them under (their copies, when other modules declare their names) are what the members' values name each
     /// other by.
-    fn mutual_definitions(&mut self, st: &Store, k: &mut Input, members: &[&Const]) -> Vec<MutualDefinition> {
+    /// The declaration of the mutual block `members`. The kernel doesn't type-check the bodies of an unsafe or partial
+    /// block, so each member must be a definition of the block's own safety: another one would count as checked.
+    fn mutual_definitions(&mut self, st: &Store, k: &mut Input, members: &[&Const]) -> Result<Declaration, String> {
+        let first = members.first().ok_or("invalid empty mutual definition")?;
+        let safety = match first.kind {
+            Kind::Def { .. } if first.unsafe_ => Safety::Unsafe,
+            Kind::Def { partial: true, .. } => Safety::Partial,
+            _ => return Err("invalid mutual definition, declaration is not tagged as unsafe/partial".into()),
+        };
+        if members.iter().any(|m| m.unsafe_ != first.unsafe_
+            || !matches!(m.kind, Kind::Def { partial, .. } if m.unsafe_ || partial))
+        {
+            return Err("invalid mutual definition, declarations must have the same safety annotation".into());
+        }
         let signatures: Vec<Signature> = members.iter().map(|m| self.signature(st, k, m)).collect();
-        members.iter().zip(signatures).map(|(m, signature)| {
-            let Kind::Def { value, hints, .. } = &m.kind else { unreachable!("a mutual definition") };
+        let defs = members.iter().zip(signatures).map(|(m, signature)| {
+            let Kind::Def { value, hints, .. } = &m.kind else { unreachable!("a definition, as checked above") };
             MutualDefinition { signature, value: self.expr(st, k, *value), hints: kernel_hints(hints) }
-        }).collect()
+        }).collect();
+        Ok(Declaration::MutualDefinitions { defs, safety })
     }
 
     fn signature(&mut self, st: &Store, k: &mut Input, c: &Const) -> Signature {
@@ -537,10 +551,8 @@ impl ToKernel {
         let Some(count) = mutual else { return self.declare(st, k, cs) };
         let (prefix, block) = cs.split_at(cs.len().checked_sub(count).ok_or("missing mutual definitions in kernel batch")?);
         self.declare(st, k, prefix)?;
-        let first = block.first().ok_or("invalid empty mutual definition")?;
-        let safety = if first.unsafe_ { Safety::Unsafe } else { Safety::Partial };
-        let defs = self.mutual_definitions(st, k, block);
-        k.declare(Declaration::MutualDefinitions { defs, safety }).map_err(|e| self.check_error(st, k, e))
+        let block = self.mutual_definitions(st, k, block)?;
+        k.declare(block).map_err(|e| self.check_error(st, k, e))
     }
 
     /// Declare the constants `cs` in order: an inductive type with its block (its types and constructors, by name
@@ -567,7 +579,7 @@ impl ToKernel {
                     let clique = if c.unsafe_ {
                         unsafe_clique(st, c, &by_name, &done)
                     } else if *partial {
-                        c.all().iter().filter(|&&n| n != c.name && !done.contains(&n)).filter_map(|n| by_name.get(n).copied()).collect()
+                        partial_block(c, &by_name).into_iter().filter(|m| !done.contains(&m.name)).collect()
                     } else {
                         Vec::new()
                     };
@@ -576,8 +588,7 @@ impl ToKernel {
                         for m in &members {
                             done.insert(m.name);
                         }
-                        let defs = self.mutual_definitions(st, k, &members);
-                        Declaration::MutualDefinitions { defs, safety: if *partial { Safety::Partial } else { Safety::Unsafe } }
+                        self.mutual_definitions(st, k, &members)?
                     } else {
                         let signature = self.signature(st, k, c);
                         let safety = if c.unsafe_ { Safety::Unsafe } else { Safety::Safe };
@@ -710,6 +721,14 @@ fn kernel_hints(h: &Hints) -> leap_kernel::env::Hints {
         Hints::Abbrev => leap_kernel::env::Hints::Abbrev,
         Hints::Regular(h) => leap_kernel::env::Hints::Regular(*h),
     }
+}
+
+/// The members of the partial definition `c`'s block among `by_name`, but for `c`: the partial definitions its `all`
+/// names. A declaration's `all` is what a metaprogram wrote there. It may name any other declaration, and the members of
+/// one block, whose bodies name each other, may have different ones.
+fn partial_block<'a>(c: &Const, by_name: &FxHashMap<Name, &'a Const>) -> Vec<&'a Const> {
+    c.all().iter().filter(|&&n| n != c.name).filter_map(|n| by_name.get(n).copied())
+        .filter(|m| !m.unsafe_ && matches!(m.kind, Kind::Def { partial: true, .. })).collect()
 }
 
 /// The unsafe definitions among `by_name`, not `done` and other than `c`, that the unsafe definition `c`'s value
