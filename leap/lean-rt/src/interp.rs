@@ -8849,7 +8849,7 @@ mod tests {
             let body = Obj::<IrFnBody>::vdecl(
                 id(1),
                 Obj::<IrType>::object(),
-                Obj::<IrExpr>::fap(Obj::<Name>::of_str(callee), Obj::array_of([Obj::<IrArg>::var(id(0))].into_iter())),
+                Obj::<IrExpr>::fap(Obj::<Name>::of_str(callee), Obj::array_of([Obj::<IrArg>::var(id(0))].into_iter()), Obj::<Name>::anonymous_impl()),
                 Obj::<IrFnBody>::ret(Obj::<IrArg>::var(id(1))),
             );
             let info = Obj::<IrDeclInfo>::new(Obj::none(), id(0), id(2));
@@ -8896,7 +8896,7 @@ mod tests {
             let call_arm = Obj::<IrFnBody>::vdecl(
                 id(1),
                 Obj::<IrType>::object(),
-                Obj::<IrExpr>::fap(Obj::<Name>::of_str(callee), Obj::array_of([Obj::<IrArg>::var(id(0))].into_iter())),
+                Obj::<IrExpr>::fap(Obj::<Name>::of_str(callee), Obj::array_of([Obj::<IrArg>::var(id(0))].into_iter()), Obj::<Name>::anonymous_impl()),
                 Obj::<IrFnBody>::ret(Obj::<IrArg>::var(id(1))),
             );
             let body = Obj::<IrFnBody>::case(
@@ -8920,7 +8920,7 @@ mod tests {
                 Obj::<IrFnBody>::vdecl(
                     id(1),
                     Obj::<IrType>::object(),
-                    Obj::<IrExpr>::fap(Obj::<Name>::of_str(callee), Obj::array_of([Obj::<IrArg>::var(id(0))].into_iter())),
+                    Obj::<IrExpr>::fap(Obj::<Name>::of_str(callee), Obj::array_of([Obj::<IrArg>::var(id(0))].into_iter()), Obj::<Name>::anonymous_impl()),
                     Obj::<IrFnBody>::dec(id(0), id(1), false, false, Obj::<IrFnBody>::ret(Obj::<IrArg>::var(id(1)))),
                 ),
             );
