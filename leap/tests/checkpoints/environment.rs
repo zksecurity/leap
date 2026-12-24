@@ -3148,6 +3148,8 @@ fn lsp_interactive_requests_answer_promptly() {
         "lsp_prompt_requests failed:\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
+    );
+}
 
 /// Unopened-module `.ilean` references match stock Lean 4.37 for `workspace/symbol`,
 /// cross-file `references`, cross-file `rename`, and `callHierarchy`.
