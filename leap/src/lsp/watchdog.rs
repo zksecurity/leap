@@ -1083,11 +1083,15 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                                     | "textDocument/declaration"
                                     | "textDocument/typeDefinition"
                             )
-                            && let Ok(p) = serde_json::from_value::<TextDocumentPositionParams>(req.params)
+                            && let Some(pos) = req
+                                .params
+                                .get("position")
+                                .cloned()
+                                .and_then(|v| serde_json::from_value::<Position>(v).ok())
                         {
                             *result = wd.refs.bend_location_links(
                                 &req.uri,
-                                p.position,
+                                pos,
                                 std::mem::take(result),
                             );
                         }
