@@ -502,7 +502,7 @@ impl ReferenceIndex {
         if let Some(wm) = self.workspace_modules.get(mod_name) {
             return Some(wm.uri.clone());
         }
-        let rel = format!("{}.lean", mod_name.replace('.', "/"));
+        let rel = crate::name::module_file(mod_name, "lean");
         for dir in &self.src_search_paths {
             let candidate = dir.join(&rel);
             if candidate.is_file() {

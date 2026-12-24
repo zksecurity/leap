@@ -46,7 +46,7 @@ fn load_preferred_stand_ins(leap_only: bool) -> FxHashMap<String, crate::artifac
     };
     let mut out = FxHashMap::default();
     for line in text.lines() {
-        let Some((module, hex)) = line.split_once(' ') else { continue };
+        let Some((module, hex)) = line.rsplit_once(' ') else { continue };
         let Ok(hash) = crate::artifact::of_hex(hex) else { continue };
         out.insert(module.to_owned(), hash);
     }

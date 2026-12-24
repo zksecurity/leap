@@ -2390,9 +2390,17 @@ const UNNAMED_MODULE: &str = "_stdin";
 /// The name Lake gives a file outside the workspace's libraries (`setupExternalModule`, `Lake/Build/Module.lean`).
 const EXTERNAL_MODULE: &str = "_unknown";
 
+/// The first of `names` that is not `taken`, else the last one with a number. A file that is no module of a library is
+/// built over a set of modules, in which a name is one module's, so it cannot have the name of one there, as it can in
+/// Lean, which loads only what the file imports.
+fn free_module_name(names: &[&str], taken: impl Fn(&str) -> bool) -> String {
+    let last = names.last().expect("a name");
+    names.iter().map(|name| (*name).to_owned()).chain((1..).map(|i| format!("{last}{i}")))
+        .find(|name| !taken(name)).expect("a free name")
+}
+
 /// The module name `lean FILE` gives `file`: its real path under the current directory (`Lean.moduleNameOfFileName`), else
-/// `_stdin`. The file is built over a set of modules, in which a name is one module's: a file whose name is `taken` there
-/// (a library's root file, `Init.lean`) is `_stdin` too.
+/// `_stdin`; `_stdin` too when the first is `taken` (a library's root file, `Init.lean`).
 fn raw_lean_module_name(file: &Path, taken: impl Fn(&str) -> bool) -> String {
     let named = || {
         let file = std::fs::canonicalize(file).ok()?.with_extension("");
@@ -2400,13 +2408,16 @@ fn raw_lean_module_name(file: &Path, taken: impl Fn(&str) -> bool) -> String {
         let parts: Option<Vec<&str>> = file.strip_prefix(root).ok()?.iter().map(|part| part.to_str()).collect();
         crate::build::plan::module_name(&parts?)
     };
-    named().filter(|name| !taken(name)).unwrap_or_else(|| UNNAMED_MODULE.to_owned())
+    match named() {
+        Some(name) => free_module_name(&[&name, UNNAMED_MODULE], taken),
+        None => free_module_name(&[UNNAMED_MODULE], taken),
+    }
 }
 
 /// The name of `file`, no module of a library, built over the modules named by `taken`.
 fn invocation_module_name(file: &Path, mode: LeanInvocationMode, taken: impl Fn(&str) -> bool) -> String {
     match mode {
-        LeanInvocationMode::LakeSetup => EXTERNAL_MODULE.to_owned(),
+        LeanInvocationMode::LakeSetup => free_module_name(&[EXTERNAL_MODULE], taken),
         LeanInvocationMode::RawLean => raw_lean_module_name(file, taken),
     }
 }
@@ -2919,11 +2930,11 @@ enum PlanError {
 
 /// The module whose source file is `file`, relative to the workspace.
 fn module_of(file: &Path) -> String {
-    let parts: Vec<String> = file.with_extension("").components().filter_map(|c| match c {
-        std::path::Component::Normal(p) => Some(p.to_string_lossy().into_owned()),
-        _ => None,
-    }).collect();
-    parts.join(".")
+    let mut module = String::new();
+    for c in file.with_extension("").components() {
+        if let std::path::Component::Normal(part) = c { crate::name::push_module_part(&mut module, &part.to_string_lossy()); }
+    }
+    module
 }
 
 /// The targets' modules, each once, in the plan's order of targets.
@@ -6166,7 +6177,7 @@ impl Workspace {
             let mut base_matches = true;
             for b in &base.modules {
                 let Some(line) = lines.next() else { base_matches = false; break; };
-                let Some((name, hex_hash)) = line.split_once(' ') else { base_matches = false; break; };
+                let Some((name, hex_hash)) = line.rsplit_once(' ') else { base_matches = false; break; };
                 if name != b.header.module || crate::artifact::of_hex(hex_hash).ok() != Some(b.hash) {
                     base_matches = false;
                     break;
@@ -6178,7 +6189,7 @@ impl Workspace {
             let built_names: rustc_hash::FxHashSet<&str> = built.iter().map(|(m, _)| m.as_str()).collect();
             let mut has_uncovered = false;
             for line in lines {
-                if let Some((name, _)) = line.split_once(' ')
+                if let Some((name, _)) = line.rsplit_once(' ')
                     && !built_names.contains(name)
                 {
                     has_uncovered = true;
@@ -9115,7 +9126,7 @@ fn cached_prefix(cache: &crate::build::user_cache::UserCache, base: crate::build
             .map(|text| {
                 text.lines()
                     .filter_map(|line| {
-                        let (name, hex_hash) = line.split_once(' ')?;
+                        let (name, hex_hash) = line.rsplit_once(' ')?;
                         if base_hashes.contains_key(name) {
                             return None;
                         }
@@ -11576,7 +11587,7 @@ fn plan_src_search_path(plan: Option<&Plan>) -> String {
     let mut seen: rustc_hash::FxHashSet<PathBuf> = Default::default();
     if let Some(plan) = plan {
         for m in &plan.modules {
-            let depth = m.name.split('.').count();
+            let depth = crate::name::module_parts(&m.name).count();
             let mut root = m.file.as_path();
             let mut ok = true;
             for _ in 0..depth {
@@ -11699,7 +11710,7 @@ fn valid_set_modules(dir: &Path) -> Option<rustc_hash::FxHashSet<String>> {
     Some(
         manifest
             .lines()
-            .filter_map(|l| l.split_once(' ').map(|(m, _)| m.to_owned()))
+            .filter_map(|l| l.rsplit_once(' ').map(|(m, _)| m.to_owned()))
             .collect(),
     )
 }
@@ -12034,7 +12045,7 @@ fn ws_imports_up_to_date(
     }
     let mut ws_entries: Vec<(&str, crate::artifact::Hash)> = Vec::new();
     for line in manifest.lines() {
-        let Some((module, hex)) = line.split_once(' ') else {
+        let Some((module, hex)) = line.rsplit_once(' ') else {
             log_reason("malformed_modules_txt");
             return false;
         };
@@ -12652,6 +12663,7 @@ mod tests {
     #[test]
     fn module_of() {
         assert_eq!(super::module_of(std::path::Path::new("./Frontend/Main.lean")), "Frontend.Main");
+        assert_eq!(super::module_of(std::path::Path::new("a-b/x.y.lean")), "«a-b».«x.y»");
     }
 
     #[test]
@@ -13366,6 +13378,7 @@ mod tests {
             let name = format!("{prefix}.{module}");
             assert_eq!(super::raw_lean_module_name(&dir.join(file), |_| false), name);
             assert_eq!(super::raw_lean_module_name(&dir.join(file), |taken| taken == name), "_stdin");
+            assert_eq!(super::raw_lean_module_name(&dir.join(file), |taken| taken == name || taken == "_stdin"), "_stdin1");
         }
         std::fs::write(dir.join("a».lean"), "").unwrap();
         assert_eq!(super::raw_lean_module_name(&dir.join("a».lean"), |_| false), "_stdin");

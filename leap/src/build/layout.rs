@@ -475,7 +475,7 @@ impl Layout {
 
 /// The source file of module `m` in the checkout at `project`.
 pub fn source(project: &Path, m: &str) -> PathBuf {
-    project.join(m.replace('.', "/") + ".lean")
+    project.join(crate::name::module_file(m, "lean"))
 }
 
 #[cfg(test)]

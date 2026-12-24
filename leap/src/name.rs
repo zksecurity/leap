@@ -146,6 +146,14 @@ pub(crate) fn module_parts(text: &str) -> impl DoubleEndedIterator<Item = &str> 
     parts.into_iter()
 }
 
+/// The path of the module spelled `text`'s file of extension `ext`, relative to its source or output root
+/// (`Lean.modToFilePath`): `A/x.y.olean` for `A.«x.y»`.
+pub(crate) fn module_file(text: &str, ext: &str) -> std::path::PathBuf {
+    let mut path: std::path::PathBuf = module_parts(text).collect();
+    path.as_mut_os_string().push(format!(".{ext}"));
+    path
+}
+
 /// A module's name spelled as [`push_module_part`] does, as its prefix, if it has one, and its last component, unquoted.
 pub(crate) fn split_module_text(text: &str) -> (Option<&str>, &str) {
     let last = module_parts(text).next_back().expect("a name has a component");
@@ -1353,6 +1361,8 @@ mod publication_tests {
             assert_eq!(crate::meta::discr::parse_name(&mut names, &text), n);
         }
         assert_eq!(names.find_module("A.x-z"), None);
+        assert_eq!(module_file("A.«x.y»", "olean"), std::path::Path::new("A/x.y.olean"));
+        assert_eq!(module_file("«a.b».C", "lean"), std::path::Path::new("a.b/C.lean"));
     }
 
     #[test]

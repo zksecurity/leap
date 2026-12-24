@@ -1430,14 +1430,13 @@ impl<'a, F: FnMut(&[&'a str], bool, bool, bool) -> I, I> HeaderState<'a, F, I> {
 /// a source that is not at its module's path.
 pub fn lake_olean(name: &str, file: &Path) -> Option<PathBuf> {
     let parts: Vec<String> = crate::name::module_parts(name).map(str::to_owned).collect();
-    let relative: PathBuf = parts.iter().collect();
     let mut root = file.to_path_buf();
     root.set_extension("");
     for part in parts.iter().rev() {
         if root.file_name()? != part.as_str() { return None; }
         root.pop();
     }
-    let olean = relative.with_extension("olean");
+    let olean = crate::name::module_file(name, "olean");
     // The package root: the source root, or the nearest directory above it with a Lake configuration.
     let package = root.ancestors().find(|d| d.join("lakefile.lean").is_file() || d.join("lakefile.toml").is_file())?;
     Some(package.join(".lake/build/lib/lean").join(olean))
@@ -1450,7 +1449,7 @@ pub fn lake_olean(name: &str, file: &Path) -> Option<PathBuf> {
 pub fn source_traced(name: &str, file: &Path, olean: &Path) -> bool {
     let Ok(text) = std::fs::read_to_string(olean.with_extension("trace")) else { return false };
     let Ok(trace) = serde_json::from_str::<serde_json::Value>(&text) else { return false };
-    let relative: PathBuf = crate::name::module_parts(name).collect::<PathBuf>().with_extension("lean");
+    let relative = crate::name::module_file(name, "lean");
     fn recorded<'a>(v: &'a serde_json::Value, relative: &Path) -> Option<&'a str> {
         let serde_json::Value::Array(items) = v else { return None };
         if let [serde_json::Value::String(input), serde_json::Value::String(hash)] = items.as_slice()
