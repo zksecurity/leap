@@ -2745,7 +2745,7 @@ private theorem quietEval_replay_witness {p : Nat} {tls : ThreadLocal p} :
     apply QuietEval.bind (QuietEval.lift (reader_count_zero (List.replicate 4 0#u8) htail4
       (by simp; scalar_tac) 37#usize (by decide)))
     dsimp only
-    apply QuietEval.bind (QuietEval.lift (v := emptyHashSet U32) (by
+    iterate 2 apply QuietEval.bind (QuietEval.lift (v := emptyHashSet U32) (by
       unfold std.collections.hash.set.HashSetTSGlobal.Insts.CoreDefaultDefault.default
         std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default
       simp [rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault.default, bind_ok]; rfl))
