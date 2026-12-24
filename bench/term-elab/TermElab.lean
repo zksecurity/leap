@@ -887,141 +887,12 @@ def MetaOut.emit (o : MetaOut) (fields : List (String × Json)) : IO Unit := do
   o.counts.modify (·.alter kind (some <| ·.getD 0 + 1))
 
 /-- Per-module lookup helpers for `emitConstant`, reading only module `i`'s own extension entries
-(and module `i`'s transitive import closure for structure parents/default helpers) so unrelated
-modules that declare the same constant name never bleed attributes or metadata into each other. -/
-private structure PrivateConstantExts where
-  structureExt : PersistentEnvExtension EnvExtensionEntry EnvExtensionEntry EnvExtensionState
-  sparseCasesOnExt : PersistentEnvExtension EnvExtensionEntry EnvExtensionEntry EnvExtensionState
-  sparseCasesOnInfoExt : PersistentEnvExtension EnvExtensionEntry EnvExtensionEntry EnvExtensionState
-  metaExt : PersistentEnvExtension EnvExtensionEntry EnvExtensionEntry EnvExtensionState
-
-private unsafe def findPrivateExtImpl (name : Name) :
-    IO (PersistentEnvExtension EnvExtensionEntry EnvExtensionEntry EnvExtensionState) := do
-  let some ext := (← persistentEnvExtensionsRef.get).find? (·.name == name)
-    | throw <| IO.userError s!"no extension {name}"
-  return unsafeCast ext
-
-@[implemented_by findPrivateExtImpl]
-private opaque findPrivateExt (name : Name) :
-    IO (PersistentEnvExtension EnvExtensionEntry EnvExtensionEntry EnvExtensionState)
-
-private unsafe def loadPrivateConstantExtsImpl : IO PrivateConstantExts := do
-  let structureExt ← findPrivateExtImpl (mkPrivateNameCore `Lean.Structure `Lean.structureExt)
-  let sparseCasesOnExt ← findPrivateExtImpl (mkPrivateNameCore `Lean.AuxRecursor `Lean.sparseCasesOnExt)
-  let sparseCasesOnInfoExt ← findPrivateExtImpl
-    (mkPrivateNameCore `Lean.Meta.Constructions.SparseCasesOn `Lean.Meta.sparseCasesOnInfoExt)
-  let metaExt ← findPrivateExtImpl (mkPrivateNameCore `Lean.Compiler.MetaAttr `Lean.metaExt)
-  return { structureExt, sparseCasesOnExt, sparseCasesOnInfoExt, metaExt }
-
-@[implemented_by loadPrivateConstantExtsImpl]
-private opaque loadPrivateConstantExts : IO PrivateConstantExts
-
-private unsafe def privateModEntriesImpl (α : Type)
-    (ext : PersistentEnvExtension EnvExtensionEntry EnvExtensionEntry EnvExtensionState)
-    (env : Environment) (i : ModuleIdx) : Array α :=
-  unsafeCast (ext.getModuleEntries env i)
-
-@[implemented_by privateModEntriesImpl]
-private opaque privateModEntries (α : Type)
-    (ext : PersistentEnvExtension EnvExtensionEntry EnvExtensionEntry EnvExtensionState)
-    (env : Environment) (i : ModuleIdx) : Array α
-
+so unrelated modules that declare the same constant name never bleed attributes into each other. -/
 private def hasModTag (ext : TagDeclarationExtension) (env : Environment) (i : ModuleIdx) (n : Name) : Bool :=
   (ext.getModuleEntries env i).binSearchContains n Name.quickLt
 
 private def hasModAttrTag (attr : TagAttribute) (env : Environment) (i : ModuleIdx) (n : Name) : Bool :=
   (attr.ext.getModuleEntries env i).binSearchContains n Name.quickLt
-
-private def findModMap? [Inhabited α] (ext : MapDeclarationExtension α) (env : Environment)
-    (i : ModuleIdx) (n : Name) : Option α :=
-  ((ext.getModuleEntries env i).binSearch (n, default) (fun a b => Name.quickLt a.1 b.1)).map (·.2)
-
-private def hasPrivateModTag (ext : PersistentEnvExtension EnvExtensionEntry EnvExtensionEntry EnvExtensionState)
-    (env : Environment) (i : ModuleIdx) (n : Name) : Bool :=
-  (privateModEntries Name ext env i).binSearchContains n Name.quickLt
-
-private def findPrivateModMap? [Inhabited α]
-    (ext : PersistentEnvExtension EnvExtensionEntry EnvExtensionEntry EnvExtensionState)
-    (env : Environment) (i : ModuleIdx) (n : Name) : Option α :=
-  ((privateModEntries (Name × α) ext env i).binSearch (n, default) (fun a b => Name.quickLt a.1 b.1)).map (·.2)
-
-private def modStructureInfo? (exts : PrivateConstantExts) (env : Environment)
-    (i : ModuleIdx) (n : Name) : Option StructureInfo :=
-  (privateModEntries StructureInfo exts.structureExt env i).binSearch { structName := n } StructureInfo.lt
-
-/-- Transitive import closure of module `i` (with `i` first), as an array and membership set. -/
-private def moduleImportClosure (env : Environment) (modIdxByName : Std.HashMap Name ModuleIdx)
-    (i : ModuleIdx) : Array ModuleIdx × Std.HashSet ModuleIdx := Id.run do
-  let mut seen : Std.HashSet ModuleIdx := ({} : Std.HashSet ModuleIdx).insert i
-  let mut order : Array ModuleIdx := #[i]
-  let mut cursor := 0
-  while cursor < order.size do
-    let m := order[cursor]!
-    cursor := cursor + 1
-    for imp in env.header.moduleData[m]!.imports do
-      if let some j := modIdxByName[imp.module]? then
-        if !seen.contains j then
-          seen := seen.insert j
-          order := order.push j
-  return (order, seen)
-
-private def structureInfoIn? (exts : PrivateConstantExts) (env : Environment)
-    (visible : Array ModuleIdx) (visibleSet : Std.HashSet ModuleIdx) (n : Name) : Option StructureInfo :=
-  match env.getModuleIdxFor? n with
-  | some j =>
-    if visibleSet.contains j then
-      modStructureInfo? exts env j n
-    else Id.run do
-      for m in visible do
-        if let some info := modStructureInfo? exts env m n then
-          return some info
-      return none
-  | none => none
-
-private def containsInVisible (env : Environment) (visible : Array ModuleIdx)
-    (visibleSet : Std.HashSet ModuleIdx) (n : Name) : Bool :=
-  match env.getModuleIdxFor? n with
-  | some j =>
-    if visibleSet.contains j then
-      true
-    else
-      visible.any fun m => env.header.moduleData[m]!.constNames.contains n
-  | none => false
-
-private def fnForFieldIn? (exts : PrivateConstantExts) (env : Environment)
-    (visible : Array ModuleIdx) (visibleSet : Std.HashSet ModuleIdx)
-    (mkName : Name → Name) (structName fieldName : Name) : Option Name :=
-  let field := (structureInfoIn? exts env visible visibleSet structName).bind fun info =>
-    info.fieldInfo.binSearch { fieldName, projFn := default, subobject? := none, binderInfo := default } StructureFieldInfo.lt
-  let defFn := match field with
-    | some fi => mkName fi.projFn
-    | none => mkName (structName ++ fieldName)
-  if containsInVisible env visible visibleSet defFn then some defFn else none
-
-private partial def resolutionOrderIn (exts : PrivateConstantExts) (env : Environment)
-    (visible : Array ModuleIdx) (visibleSet : Std.HashSet ModuleIdx) (n : Name) :
-    StateM (Std.HashMap Name (Array Name)) (Array Name) := do
-  if let some order := (← get)[n]? then return order
-  let parents := ((structureInfoIn? exts env visible visibleSet n).map (·.parentInfo)).getD #[] |>.map (·.structName)
-  let parentOrders ← parents.mapM (resolutionOrderIn exts env visible visibleSet)
-  let mut resOrders := (#[parents] ++ parentOrders).filter (!·.isEmpty)
-  let mut order := #[n]
-  while !resOrders.isEmpty do
-    let name := select resOrders
-    order := order.push name
-    resOrders := resOrders.map (·.filter (· != name)) |>.filter (!·.isEmpty)
-  modify (·.insert n order)
-  return order
-where
-  select (resOrders : Array (Array Name)) : Name := Id.run do
-    for n' in [0:resOrders.size] do
-      let hi := resOrders.size - n'
-      for i in [0:hi] do
-        let parent := resOrders[i]![0]!
-        let consistent (r : Array Name) := (r.extract 1 r.size).all (· != parent)
-        if (resOrders.extract 0 i).all consistent && (resOrders.extract (i + 1) hi).all consistent then
-          return parent
-    return resOrders[0]![0]!
 
 /-- The reducibility status module `i` itself gives `n` (without overrides of later modules, which
 `emitModuleEntries` writes where they are made, and without consulting other modules that declare `n`). -/
@@ -1099,108 +970,39 @@ def emitConstantOwned (o : MetaOut) (i : ModuleIdx) (n : Name) : CoreM Unit := d
           o.emit [("noIndex", j), ("inv", toJson inv),
             ("keys", Json.arr (thms.map fun t => toJson (t.keys.map keyToString)))]
 
-def emitConstantCollision (o : MetaOut) (exts : PrivateConstantExts) (i : ModuleIdx)
-    (matchersRef : IO.Ref (Option (Std.HashMap Name Meta.MatcherInfo)))
-    (visibleRef : IO.Ref (Option (Array ModuleIdx × Std.HashSet ModuleIdx)))
-    (modIdxByName : Std.HashMap Name ModuleIdx)
-    (c? : Option ConstantInfo) (n : Name) : CoreM Unit := do
+/-- Per-module constant metadata for a constant whose name collides across unrelated modules in the
+combined `importModules` environment. Lean's `subsumesInfo` only admits `(thmInfo, thmInfo)`,
+`(thmInfo, axiomInfo)`, and `(Prop axiomInfo, Prop axiomInfo)` collisions with identical type and
+level parameters, so only attributes applicable to theorems or axioms can appear here. -/
+def emitConstantCollision (o : MetaOut) (i : ModuleIdx) (c? : Option ConstantInfo) (n : Name) : CoreM Unit := do
   let env ← getEnv
+  match c? with
+  | some (.thmInfo _) | some (.axiomInfo _) => pure ()
+  | _ =>
+    throwError "TermElab.lean: unexpected non-theorem/non-axiom constant collision for {n} in module {env.header.moduleNames[i]!}"
   let j := nameToJson n
   let status := declaredReducibilityStatusIn env i n
   if status != .semireducible then
     o.emit [("reducibility", j), ("status", reducibilityToString status), ("scope", Json.null)]
-  if let some info := modStructureInfo? exts env i n then
-    let (visible, visibleSet) ← match ← visibleRef.get with
-      | some v => pure v
-      | none =>
-        let v := moduleImportClosure env modIdxByName i
-        visibleRef.set (some v)
-        pure v
-    let default? f := fnForFieldIn? exts env visible visibleSet mkDefaultFnOfProjFn n f
-    let fields := info.fieldNames.filterMap fun f =>
-      info.fieldInfo.binSearch { fieldName := f, projFn := default, subobject? := none, binderInfo := default }
-        StructureFieldInfo.lt |>.map fun fi =>
-      Json.mkObj [("name", nameToJson f), ("projFn", nameToJson fi.projFn),
-        ("subobject", optName fi.subobject?), ("binderInfo", binderInfoToString fi.binderInfo),
-        ("default", optName (default? f)),
-        ("inheritedDefault", optName (((default? f) <|> fnForFieldIn? exts env visible visibleSet mkInheritedDefaultFnOfProjFn n f).filter
-          (some · != default? f))),
-        ("autoParam", optName (fnForFieldIn? exts env visible visibleSet mkAutoParamFnOfProjFn n f))]
-    let parents := info.parentInfo.map fun p => Json.mkObj [("structName", nameToJson p.structName),
-      ("subobject", p.subobject), ("projFn", nameToJson p.projFn)]
-    let order := (resolutionOrderIn exts env visible visibleSet n).run' {}
-    o.emit [("structure", j), ("fieldNames", Json.arr (info.fieldNames.map nameToJson)),
-      ("fields", Json.arr fields), ("parents", Json.arr parents),
-      ("resolutionOrder", Json.arr (order.map nameToJson))]
-  if let some p := findModMap? auxParentProjInfoExt env i n then
-    o.emit [("auxParentProjection", j), ("nparams", p.numParams), ("fromClass", p.fromClass)]
-  if let some p := findModMap? projectionFnInfoExt env i n then
-    o.emit [("projection", j), ("ctor", nameToJson p.ctorName), ("nparams", p.numParams),
-      ("i", p.i), ("fromClass", p.fromClass)]
-  let isMatcherName := match n.eraseMacroScopes with | .str _ s => s.startsWith "match_" | _ => false
-  if isMatcherName then
-    let matchers ← match ← matchersRef.get with
-      | some m => pure m
-      | none =>
-        let mut m : Std.HashMap Name Meta.MatcherInfo := {}
-        for e in Meta.Match.Extension.extension.getModuleEntries env i do
-          m := m.insert e.name e.info
-        matchersRef.set (some m)
-        pure m
-    if let some m := matchers[n]? then
-      let overlaps := (m.overlaps.map.toArray.qsort (·.1 < ·.1)).map fun (i, s) =>
-        Json.arr #[i, Json.arr ((s.toArray.qsort (· < ·)).map toJson)]
-      o.emit [("matcher", j), ("numParams", m.numParams), ("numDiscrs", m.numDiscrs),
-        ("altNumParams", toJson m.altNumParams),
-        ("altInfos", Json.arr (m.altInfos.map fun a => Json.mkObj [("numFields", a.numFields),
-          ("numOverlaps", a.numOverlaps), ("hasUnitThunk", a.hasUnitThunk)])),
-        ("uElimPos", toJson m.uElimPos?),
-        ("discrInfos", Json.arr (m.discrInfos.map fun d => Json.mkObj [("hName", optName d.hName?)])),
-        ("overlaps", Json.arr overlaps)]
-  if let some s := findPrivateModMap? (α := Meta.SparseCasesOnInfo) exts.sparseCasesOnInfoExt env i n then
-    o.emit [("sparseCasesOn", j), ("indName", nameToJson s.indName), ("majorPos", s.majorPos),
-      ("arity", s.arity), ("ctors", Json.arr (s.insterestingCtors.map nameToJson))]
-  else if hasPrivateModTag exts.sparseCasesOnExt env i n then
-    o.emit [("ctorElim", j)]
   if hasModAttrTag Elab.Term.elabAsElim env i n then o.emit [("elabAsElim", j)]
   if hasModAttrTag Elab.Term.elabWithoutExpectedTypeAttr env i n then o.emit [("elabWithoutExpectedType", j)]
   if hasModAttrTag Meta.coeDeclAttr env i n then o.emit [("coeDecl", j)]
   if hasModTag protectedExt env i n then o.emit [("protected", j)]
   if hasModAttrTag defeqAttr env i n then o.emit [("defeq", j)]
   if hasModAttrTag backwardDefeqAttr env i n then o.emit [("backwardDefeq", j)]
-  if hasModTag auxRecExt env i n || n == ``Eq.ndrec || n == ``Eq.ndrec_symm || n == ``Eq.ndrecOn then
-    o.emit [("auxRecursor", j)]
-  if hasModTag Meta.matcherLikeExt env i n then o.emit [("matcherLike", j)]
   if hasModTag Meta.completionBlackListExt env i n then o.emit [("completionBlackList", j)]
-  if hasPrivateModTag exts.metaExt env i n then o.emit [("meta", j)]
-  if hasModTag noncomputableExt env i n then o.emit [("noncomputable", j)]
   if hasModAttrTag matchPatternAttr env i n then o.emit [("matchPattern", j)]
-  if let some info := findModMap? noConfusionExt env i n then
-    o.emit <| ("noConfusion", j) :: match info with
-      | .regular arity lhs rhs => [("arity", toJson arity), ("lhs", toJson lhs), ("rhs", toJson rhs)]
-      | .perCtor arity fields => [("arity", toJson arity), ("fields", toJson fields)]
-  if let some info := findModMap? Elab.Structural.eqnInfoExt env i n then
-    o.emit [("structuralRec", j), ("recArgPos", info.recArgPos)]
-  if (findModMap? Elab.WF.eqnInfoExt env i n).isSome then o.emit [("wfRec", j)]
-  if (findModMap? Elab.PartialFixpoint.eqnInfoExt env i n).isSome then o.emit [("partialFixpoint", j)]
+  -- On a collision `subsumesInfo` guarantees `c?` and `env.find? n` share `type` and `levelParams`,
+  -- so once gated on module `i`'s own `c?` being a theorem, `mkSimpTheoremFromConst n` yields module `i`'s keys.
   if let some (.thmInfo t) := c? then
     if (t.type.find? Meta.DiscrTree.hasNoindexAnnotation).isSome then
       for inv in [false, true] do
-        let thms? ← try
-          withoutModifyingEnv do
-            let aliasName := Name.mkNum (n ++ `_termElab_noIndex) i.toNat
-            addDecl (.axiomDecl { name := aliasName, levelParams := t.levelParams, type := t.type, isUnsafe := false })
-            some <$> (Meta.mkSimpTheoremFromConst aliasName (inv := inv)).run'
-        catch _ => pure none
+        let thms? ← try some <$> (Meta.mkSimpTheoremFromConst n (inv := inv)).run' catch _ => pure none
         if let some thms := thms? then
           o.emit [("noIndex", j), ("inv", toJson inv),
             ("keys", Json.arr (thms.map fun t => toJson (t.keys.map keyToString)))]
 
-def emitConstant (o : MetaOut) (exts : PrivateConstantExts) (i : ModuleIdx)
-    (matchersRef : IO.Ref (Option (Std.HashMap Name Meta.MatcherInfo)))
-    (visibleRef : IO.Ref (Option (Array ModuleIdx × Std.HashSet ModuleIdx)))
-    (modIdxByName : Std.HashMap Name ModuleIdx)
-    (c? : Option ConstantInfo) (n : Name) : CoreM Unit := do
+def emitConstant (o : MetaOut) (i : ModuleIdx) (c? : Option ConstantInfo) (n : Name) : CoreM Unit := do
   let env ← getEnv
   if env.getModuleIdxFor? n == some i then
     -- Even when module `i` won `env.getModuleIdxFor? n`, `env.find? n` may still hold a later
@@ -1214,9 +1016,9 @@ def emitConstant (o : MetaOut) (exts : PrivateConstantExts) (i : ModuleIdx)
     if sameKind then
       emitConstantOwned o i n
     else
-      emitConstantCollision o exts i matchersRef visibleRef modIdxByName c? n
+      emitConstantCollision o i c? n
   else
-    emitConstantCollision o exts i matchersRef visibleRef modIdxByName c? n
+    emitConstantCollision o i c? n
 
 /-- The `@[method_specs]` entries of module `i`, from the private `methodSpecsAttr` found by name. -/
 unsafe def methodSpecsEntriesImpl (env : Environment) (i : ModuleIdx) : IO (Array (Name × MethodSpecsAttrData)) := do
@@ -1500,10 +1302,6 @@ def exportMeta (dir : System.FilePath) (modules : List Name) (only? : Option (Li
   let o ← file "head.jsonl"
   emitBuiltinSimprocs o
   o.h.flush
-  let privateExts ← loadPrivateConstantExts
-  let mut modIdxByName : Std.HashMap Name ModuleIdx := {}
-  for i in [0:names.size] do
-    modIdxByName := modIdxByName.insert names[i]! i
   let act : CoreM Unit := do
     for i in [0:names.size] do
       if only?.any (!·.contains names[i]!) then continue
@@ -1511,12 +1309,10 @@ def exportMeta (dir : System.FilePath) (modules : List Name) (only? : Option (Li
       emitModuleEntries o env i
       emitSimpEntries o env i
       emitGrindEntries o env i
-      let matchersRef ← IO.mkRef none
-      let visibleRef ← IO.mkRef none
       let mdata := env.header.moduleData[i]!
       for idx in [0:mdata.constNames.size] do
         let n := mdata.constNames[idx]!
-        emitConstant o privateExts i matchersRef visibleRef modIdxByName mdata.constants[idx]? n
+        emitConstant o i mdata.constants[idx]? n
       for (a, t) in aliasExtension.getModuleEntries env i do
         o.emit [("alias", nameToJson a), ("target", nameToJson t)]
       for n in namespaceEntries env i do
