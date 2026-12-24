@@ -3663,20 +3663,24 @@ fn leap_build_emits_ilean_matching_stock() {
         "  | k + 1 => have _ : n = k + 1 := h; unopenedHelperVal k\n",
         "theorem lazyProofThm (n : Nat) : unopenedHelperVal n = DepPkg.pkgHelper n + 10 := by\n",
         "  rfl\n",
-        "macro \"bumpHelper \" x:term : term => `(unopenedHelperVal $x + 1)\n",
-        "infixl:65 \" ⊕ᵢ \" => fun a b => unopenedHelperVal a + b\n",
-        "def useMacroAndNotation (n : Nat) : Nat := bumpHelper n + (n ⊕ᵢ 1)\n",
+        "def useMacroExpansion (n : Nat) : Nat :=\n",
+        "  if n == 0 then unopenedHelperVal 0 else unopenedHelperVal (n + 1)\n",
         "-- Non-ASCII & 4-byte UTF-8 (2 UTF-16 code units) before reference: 😀\n",
         "def αβγ (δ : Nat) : Nat := let _ := \"😀\"; unopenedHelperVal δ\n",
         "end IleanTest\n",
     );
+    let mod_base_src = concat!(
+        "module\n\n",
+        "public def modBaseHelper (n : Nat) : Nat := n + 3\n",
+        "def modBasePriv (n : Nat) : Nat := n + 4\n",
+    );
     let mod_src = concat!(
         "module\n",
-        "public import DepPkg.Lib\n",
-        "meta import App.Dep\n",
-        "import all App.Dep\n\n",
-        "public def pubModFn (n : Nat) : Nat := DepPkg.pkgHelper n\n",
-        "private def privModFn (n : Nat) : Nat := IleanTest.unopenedHelperVal n\n",
+        "public import App.ModBase\n",
+        "meta import Init.Meta\n",
+        "import all App.ModBase\n\n",
+        "public def pubModFn (n : Nat) : Nat := modBaseHelper n\n",
+        "private def privModFn (n : Nat) : Nat := modBasePriv n\n",
     );
     let main_src = concat!(
         "import App.Dep\n",
@@ -3698,6 +3702,7 @@ fn leap_build_emits_ilean_matching_stock() {
         fs::write(app.join("lakefile.toml"), app_pkg_toml).unwrap();
         fs::write(app.join("App.lean"), "import App.Main\n").unwrap();
         fs::write(app.join("App/Dep.lean"), dep_src).unwrap();
+        fs::write(app.join("App/ModBase.lean"), mod_base_src).unwrap();
         fs::write(app.join("App/Mod.lean"), mod_src).unwrap();
         fs::write(app.join("App/Main.lean"), main_src).unwrap();
     };

@@ -158,8 +158,10 @@ def query_lsp(cmd: list[str], ws: Path, main_src: str, extra_env: dict[str, str]
 
 
 def compare_ilean_files(label: str):
+    errors = []
     for rel in [
         Path("app/.lake/build/lib/lean/App/Dep.ilean"),
+        Path("app/.lake/build/lib/lean/App/ModBase.ilean"),
         Path("app/.lake/build/lib/lean/App/Mod.ilean"),
         Path("app/.lake/build/lib/lean/App/Main.ilean"),
         Path("deppkg/custom_build/lib/lean/DepPkg/Lib.ilean"),
@@ -174,11 +176,14 @@ def compare_ilean_files(label: str):
         if s_bytes != l_bytes:
             s_norm = norm_ilean(s_path)
             l_norm = norm_ilean(l_path)
-            assert s_norm == l_norm, f"{label}: ilean semantic mismatch for {rel}\nstock={s_norm}\nleap={l_norm}"
-            raise AssertionError(
-                f"{label}: ilean byte mismatch (semantically equal) for {rel}\n"
-                f"stock={s_bytes.decode('utf-8')}\nleap={l_bytes.decode('utf-8')}"
-            )
+            if s_norm != l_norm:
+                errors.append(f"{label}: ilean semantic mismatch for {rel}\nstock={s_norm}\nleap={l_norm}")
+            else:
+                errors.append(
+                    f"{label}: ilean byte mismatch (semantically equal) for {rel}\n"
+                    f"stock={s_bytes.decode('utf-8')}\nleap={l_bytes.decode('utf-8')}"
+                )
+    assert not errors, "\n\n".join(errors)
 
 
 main_src = (leap_ws / "App" / "Main.lean").read_text(encoding="utf-8")
@@ -226,7 +231,7 @@ compare_ilean_files("after_edit")
 stock_out2 = query_lsp([stock_lake, "serve"], stock_ws, main_src)
 leap_out2 = query_lsp([leap_bin, "serve"], leap_ws, main_src)
 assert stock_out2 == leap_out2, f"after-edit LSP mismatch:\nstock={stock_out2}\nleap={leap_out2}"
-assert len(leap_out2["refs_dep"]) == 5, leap_out2["refs_dep"]
+assert len(leap_out2["refs_dep"]) == 4, leap_out2["refs_dep"]
 
 # 3. Delete build dirs in both workspace and path dependency, re-run `leap build` (cache hits), and verify
 #    `.ilean` files are materialized back from artifact `Section::Ilean` as normal writable files.

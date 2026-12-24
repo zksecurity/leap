@@ -646,6 +646,29 @@ pub(crate) fn decode_section(section: &[u8]) -> Result<(Hash, Vec<u8>), String> 
     Ok((raw_hash, json))
 }
 
+/// Materialize `artifact`'s `Section::Ilean` into `target` if missing or stale on disk, returning the
+/// uncompressed `.ilean` BLAKE3 digest when `Section::Ilean` is present. Skips decompression and disk
+/// writes when `FileStampStore` confirms `target` already matches the 32-byte raw digest.
+pub(crate) fn materialize_from_artifact(
+    artifact: &Artifact,
+    target: &Path,
+    cache: Option<&UserCache>,
+    canon_ws: Option<&Path>,
+) -> Option<Hash> {
+    let sec = artifact.section(Section::Ilean).ok()?;
+    let raw_hash = section_raw_hash(sec)?;
+    if cache.is_some_and(|c| c.verify_blake3_hash(target, &raw_hash, canon_ws)) {
+        return Some(raw_hash);
+    }
+    let (_, json) = decode_section(sec).ok()?;
+    if write_ilean_atomic(target, &json)
+        && let Some(c) = cache
+    {
+        let _ = c.verify_blake3_hash(target, &raw_hash, canon_ws);
+    }
+    Some(raw_hash)
+}
+
 /// Materialize an `.ilean` directly from uncompressed `json_bytes` (`raw_hash` already computed) into
 /// `target` unless `FileStampStore` confirms `target` already holds `raw_hash`.
 pub(crate) fn materialize_raw(
