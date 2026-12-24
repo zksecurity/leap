@@ -3957,7 +3957,11 @@ mod tests {
 
     #[test]
     fn end_local_scope_propagates_only_post_marker_local_attrs_across_nested_scopes() {
-        let mut e = Elab::new(Meta::new(Store::empty(), Env::new(Vec::new()), Default::default()));
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let mut modules = crate::modules::Modules::empty();
+        modules.current = Some(modules.add_module(m.st.names.of("Example"), &[], false));
+        m.modules = Some(modules);
+        let mut e = Elab::new(m);
         let ns_a = e.m.n("A");
         let ns_b = e.m.n("B");
         let ns_c = e.m.n("C");
