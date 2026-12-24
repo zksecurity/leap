@@ -54,7 +54,7 @@ v4.37.0	v4.38.0-rc2	view	Lean.ReducibilityHints	6948a8194f67	657e319be325	0171f4
 v4.37.0	v4.38.0-rc2	port	Init/Data/Char/Basic.lean	08b2bfff3151	aa4fe2fc3156	1af8e31e63f3	deprecated alias renames only; scalar value range unchanged in parse/module.rs
 v4.37.0	v4.38.0-rc2	port	Init/Meta/Defs.lean	8f5f5c847c9b	b2aba7451222	72b84229e512	ported decodeByteStrLit in syntax_cmds/mod.rs
 v4.37.0	v4.38.0-rc2	port	Lean/AddDecl.lean	4081f4edd7a2	3307a489da94	d6266389b300	ported trustEvalAsAxioms and nativeComputationRefExt in uses_sorry.rs and env.rs
-v4.37.0	v4.38.0-rc2	port	Lean/Attributes.lean	fdfef4342e42	841e10491900	d318d8ad2614	ported forwardedAttrs, Attribute.marksDeprecated, and modIdx? in diagnostics/command/decl/env
+v4.37.0	v4.38.0-rc2	port	Lean/Attributes.lean	fdfef4342e42	841e10491900	da76acbddfcb	ported forwardedAttrs, Attribute.marksDeprecated, and modIdx? in diagnostics/command/decl/env
 v4.37.0	v4.38.0-rc2	port	Lean/Compiler/IR/Checker.lean	4f5ea212c5b1	727f788a51e4	aac0fb35313d	4.38 IR.Expr.fap/pap mod field and byteArray lit handled in lcnf_worklists.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Compiler/LCNF/InferBorrow.lean	cca8976f5b33	e370abeec70f	ca472477e22c	ported exported borrow isPossibleRef check and initParamsIfNotExported in lcnf_worklists.rs
 v4.37.0	v4.38.0-rc2	port	Lean/Compiler/LCNF/ToLCNF.lean	2bdf19994099	88791e9e4791	eb480d28c1b1	ported ByteArray literal and exportBorrowAnnotation delegation in lcnf_to_lcnf.rs
