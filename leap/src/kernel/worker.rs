@@ -11318,7 +11318,7 @@ mod tests {
                             unexposed_defs: Default::default(),
                         },
                     },
-                    KernelSection { path: std::path::PathBuf::from("/nonexistent"), offset: 0, len: 0, hash: [0; 32] },
+                    SectionAt { path: std::path::PathBuf::from("/nonexistent"), offset: 0, len: 0, hash: [0; 32] },
                 )
             } else {
                 Request::RegisterModule { index: i as u32, name: format!("{big_name}_{i}") }
