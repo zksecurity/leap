@@ -33,8 +33,11 @@ pub(super) struct Scopes {
     /// Only `RealizationContext.realizeMapRef` cells can be read as a
     /// memo table. Keep their identities valid until their contexts retire.
     memo_cells: FxHashMap<usize, (State, std::sync::Arc<()>)>,
-    /// The import roots programs' `importModules` made, by their imports ([`ImportKey`]): kept for the process.
-    import_roots: FxHashMap<ImportKey, Rc<Context>>,
+    /// The import roots programs' `importModules` made, by their imports ([`ImportKey`]), paired with whether the root
+    /// imports any workspace module (`uses_workspace`): roots without workspace imports are kept for the process, while
+    /// workspace-dependent roots are evicted at module boundaries (`end_module`) so a lane cannot reuse them across
+    /// modules with different imports.
+    import_roots: FxHashMap<ImportKey, (Rc<Context>, bool)>,
     /// Lean's persistent `localRealizationCtxMap`, shared by every consumer of this environment.
     declared: Option<State>,
     pub(super) active: usize,
@@ -473,11 +476,12 @@ impl Scopes {
     pub(super) fn end_declaration(&mut self) { self.objects.end_declaration(); }
     pub(super) fn active(&self) -> usize { self.active }
     pub(super) fn is_import_root(&self, module: Name) -> bool {
-        self.import_roots.values().any(|c| c.module == module)
+        self.import_roots.values().any(|(c, _)| c.module == module)
     }
     pub(super) fn finish_initializers(&mut self, module: Name) { self.imported.remove(&module.0); }
     pub(super) fn end_module(&mut self) {
         self.objects.end_module();
+        self.import_roots.retain(|_, (_, uses_workspace)| !*uses_workspace);
         self.memo_cells.retain(|_, (v, _)| v.ref_handle().ref_count() != 1);
         self.declared = None;
     }
@@ -530,6 +534,15 @@ impl Scopes {
     }
     pub(super) fn root(&self, id: usize) -> Root {
         Root { id, context: Some(self.context(id)), const2modidx: std::cell::OnceCell::new(), retired: Some(self.retired.clone()), retired_objects: None }
+    }
+    pub(super) fn binding_identity(
+        &self, scope: usize, bindings: &Bindings, epochs: &epochs::EpochTree, epoch: usize, n: Name,
+    ) -> Option<std::sync::Arc<()>> {
+        let ctx = self.context(scope);
+        let body = ctx.body.borrow();
+        let body = body.as_ref()?;
+        let binding = bindings.get(&n.0).or_else(|| body.view.added_at.get(&n.0))?;
+        binding.seen_by(epochs, epoch).map(|b| b.identity.clone())
     }
     fn context(&self, id: usize) -> Rc<Context> {
         self.contexts[id - 1].upgrade().expect("a referenced realization context")
@@ -798,7 +811,7 @@ fn register_context<C: Core>(rt: &mut Rt<H<C>>, context: impl FnOnce(ContextSlot
 /// the `IO.Error` an initializer threw, owned; the root is then not kept for another import of the same key, which
 /// runs the initializers not reached.
 pub(super) fn import_root_environment<C: Core>(rt: &mut Rt<H<C>>, root: Name, native: crate::meta::realize::Environment,
-    view: &[(String, bool)], order: &[(String, bool)], key: ImportKey, opts: Ref<'_>) -> R<Result<Obj, O>> {
+    view: &[(String, bool)], order: &[(String, bool)], key: ImportKey, uses_workspace: bool, opts: Ref<'_>) -> R<Result<Obj, O>> {
     let (trust_level, load_exts) = (key.2, key.3);
     let mut header = header(rt, root)?.ref_handle().copy_ctor();
     header.set(0, Obj::scalar(0));
@@ -841,7 +854,7 @@ pub(super) fn import_root_environment<C: Core>(rt: &mut Rt<H<C>>, root: Name, na
     let context = register_context(rt, |_slot| Context { module: root, module_file, body,
         template, extensions_loaded: load_exts, built: Default::default(), query_view: Default::default(), const2modidx: Default::default(), cached_layers: std::cell::Cell::new(None), _slot });
     let env = root_environment(rt, &context, opts)?;
-    rt.host.exts.realizations.import_roots.insert(key.clone(), context.clone());
+    rt.host.exts.realizations.import_roots.insert(key.clone(), (context.clone(), uses_workspace));
     if load_exts && let Err(e) = with_scope(rt, context._slot.id, |rt| run_initializers(rt, root))? {
         rt.host.exts.realizations.import_roots.remove(&key);
         return Ok(Err(e));
@@ -857,7 +870,8 @@ pub(super) type ImportKey = (Vec<(Name, bool, bool, bool)>, super::OLeanLevel, u
 /// options `opts` (borrowed): the import of the same modules again, at the same level and trust, with or without the
 /// extensions as before, is the same context.
 pub(super) fn reused_import_root<C: Core>(rt: &mut Rt<H<C>>, key: &ImportKey, opts: Ref<'_>) -> R<Option<Obj>> {
-    let Some(context) = rt.host.exts.realizations.import_roots.get(key).cloned() else { return Ok(None) };
+    let Some((context, _)) = rt.host.exts.realizations.import_roots.get(key) else { return Ok(None) };
+    let context = context.clone();
     root_environment(rt, &context, opts).map(Some)
 }
 
@@ -1256,7 +1270,7 @@ fn retag_environment<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, from_id: usize, t
     let ep = epoch(constants_data(kenv0.field(0)));
     let constants = constants_ref(kenv0.field(0));
     let mut kcopy = kenv0.copy_ctor();
-    kcopy.set(0, constants_object_with_extra(&rt.host.exts, to_id << SCOPE_BITS | ep, bindings, constants.imported.clone(), constants.extra.clone()));
+    kcopy.set(0, constants_object_with_extra(&rt.host.exts, to_id << SCOPE_BITS | ep, bindings, constants.imported.clone(), constants.extra.clone(), constants.max_env_len));
     kcopy.set(2, rt.host.exts.realizations.modules(to_id, &rt.host.exts.retired_objects));
     kcopy.set(3, new_k_exts);
     kcopy.set(4, Obj::external_word(K_IR_EXTS, to_id));
@@ -1886,7 +1900,7 @@ mod tests {
                 let key = (vec![(dep, true, false, false)], OLeanLevel::Exported, 0, false);
                 let native = rt.elab().m.import_root(root, &key.0, true, false).ok().unwrap();
                 let opts = super::super::super::options::caller(rt).unwrap().erase();
-                let initial = import_root_environment(rt, root, native.environment, &[], &[], key.clone(), opts.borrow()).unwrap().ok().unwrap();
+                let initial = import_root_environment(rt, root, native.environment, &[], &[], key.clone(), native.uses_workspace, opts.borrow()).unwrap().ok().unwrap();
                 let old = super::Env::lean(initial.borrow()).kernel().field(7).field(7).to_owned();
                 drop(initial);
                 rt.host.exts.forget_module_headers();

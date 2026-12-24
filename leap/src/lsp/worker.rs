@@ -6,10 +6,11 @@
 //! cooperatively cancels stale elaborations whenever a newer `didChange` arrives.
 #![forbid(unsafe_code)]
 use crate::build::lsp_env::{
-    CooperativeAction, ElaborateEvent, ElaborateOutcome, LspSession, SessionConfig,
+    CooperativeAction, ElaborateEvent, ElaborateOutcome, LspSession, ModuleRefsStep, SessionConfig,
     fatal_header_diagnostic,
 };
 use crate::lsp::file_map::FileMap;
+use crate::lsp::import_completion::ImportCompleter;
 use crate::lsp::jsonrpc::{self, ErrorCode, Message, RequestId};
 use crate::lsp::protocol::*;
 use serde_json::{Value, json};
@@ -83,6 +84,8 @@ fn request_ready_at(method: &str, params_json: &str, file_map: &FileMap, elabora
             | "textDocument/inlayHint"
             | "textDocument/codeAction"
             | "codeAction/resolve"
+            | "$/leap/finishCodeAction"
+            | "$/leap/finishCodeActionResolve"
             | "completionItem/resolve"
     ) {
         return false;
@@ -96,7 +99,28 @@ fn request_ready_at(method: &str, params_json: &str, file_map: &FileMap, elabora
     let Ok(pos) = serde_json::from_value::<Position>(pos_val.clone()) else {
         return false;
     };
-    file_map.lsp_to_utf8(pos) < elaborated_end
+    let pos_byte = file_map.lsp_to_utf8(pos);
+    pos_byte < elaborated_end || (elaborated_end == file_map.text().len() && pos_byte <= elaborated_end)
+}
+
+/// Interactive cursor/RPC queries that should answer ahead of whole-file background queries
+/// (`documentSymbol`, `semanticTokens`, `foldingRange`, `inlayHint`, `codeAction`) and post-edit
+/// housekeeping (`$/leap/moduleRefs`, memory release).
+fn is_interactive_request(method: &str) -> bool {
+    matches!(
+        method,
+        "$/lean/rpc/connect"
+            | "$/lean/rpc/call"
+            | "$/lean/plainGoal"
+            | "$/lean/plainTermGoal"
+            | "textDocument/hover"
+            | "textDocument/completion"
+            | "completionItem/resolve"
+            | "textDocument/definition"
+            | "textDocument/declaration"
+            | "textDocument/typeDefinition"
+            | "textDocument/signatureHelp"
+    )
 }
 
 /// Neutral LSP response when the file header failed to import/parse, so VS Code does not spam
@@ -107,6 +131,7 @@ fn empty_response_for_header_error(method: &str) -> Option<Value> {
         | "textDocument/foldingRange"
         | "textDocument/inlayHint"
         | "textDocument/codeAction"
+        | "$/leap/finishCodeAction"
         | "textDocument/documentHighlight"
         | "textDocument/references"
         | "textDocument/definition"
@@ -127,14 +152,26 @@ fn empty_response_for_header_error(method: &str) -> Option<Value> {
     }
 }
 
-fn dispatch_worker_request(
-    session: Option<&mut LspSession>,
+fn dispatch_worker_request<S: SessionBackend>(
+    session: Option<&mut S>,
+    file_map: &FileMap,
+    imports: &mut ImportCompleter,
     io_out: &WorkerIo,
     id: RequestId,
     method: &str,
     params_json: &str,
 ) -> io::Result<()> {
+    if method == "textDocument/completion"
+        && let Some(list) = imports.try_complete(&io_out.uri, file_map, params_json)
+    {
+        return io_out.write_msg(&Message::response(id, list));
+    }
     let Some(sess) = session else {
+        if method == "completionItem/resolve"
+            && let Ok(item) = serde_json::from_str::<Value>(params_json)
+        {
+            return io_out.write_msg(&Message::response(id, item));
+        }
         if let Some(empty) = empty_response_for_header_error(method) {
             return io_out.write_msg(&Message::response(id, empty));
         }
@@ -360,6 +397,8 @@ fn read_events(
                 | "textDocument/inlayHint"
                 | "textDocument/codeAction"
                 | "codeAction/resolve"
+                | "$/leap/finishCodeAction"
+                | "$/leap/finishCodeActionResolve"
                 | "$/lean/plainGoal"
                 | "$/lean/plainTermGoal"
                 | "$/lean/rpc/connect"
@@ -397,6 +436,8 @@ pub(super) struct HandoffReady {
     pub(super) init: WorkerInitParams,
     pub(super) config: SessionConfig,
     pub(super) module_name: String,
+    pub(super) src_search_path: String,
+    pub(super) workspace_module_names: Vec<String>,
     pub(super) emitted_setup_progress: bool,
 }
 
@@ -418,6 +459,8 @@ pub(super) struct Handoff {
     pub(super) init: WorkerInitParams,
     pub(super) config: SessionConfig,
     pub(super) module_name: String,
+    pub(super) src_search_path: String,
+    pub(super) workspace_module_names: Vec<String>,
     pub(super) latest_version: i64,
     pub(super) pending: Vec<WorkerEvent>,
     pub(super) emitted_setup_progress: bool,
@@ -498,7 +541,9 @@ pub fn run(_args: &[String]) -> i32 {
 
     crate::build::lsp_env::lsp_phase("worker: workspace setup");
     let toolchain_override = (!setup.toolchain_dir.as_os_str().is_empty()).then_some(setup.toolchain_dir.as_path());
-    let src_search_override = (!setup.src_search_path.is_empty()).then_some(setup.src_search_path.clone());
+    let src_search_path = setup.src_search_path.clone();
+    let workspace_module_names: Vec<String> = setup.workspace_modules.iter().map(|m| m.name.clone()).collect();
+    let src_search_override = (!src_search_path.is_empty()).then_some(src_search_path.clone());
 
     let setup_notif = WorkerSetupParams {
         uri: init.uri.clone(),
@@ -526,7 +571,8 @@ pub fn run(_args: &[String]) -> i32 {
     };
     let serve_failed = |mut io_out: WorkerIo, rx: mpsc::Receiver<WorkerEvent>, pos: usize, err: String| {
         failed(&mut io_out, pos, err);
-        serve(Loop { io_out, file_map: FileMap::new(&init.text), version, processed_version: version, latest_version: latest_version.clone(),
+        serve(Loop { io_out, file_map: FileMap::new(&init.text), imports: ImportCompleter::new(src_search_path.clone(), workspace_module_names.clone()),
+            version, processed_version: version, latest_version: latest_version.clone(),
             exiting: exiting.clone(), rx, module_name: module_name.clone() }, None)
     };
     if let Some(err) = setup.startup_error {
@@ -540,6 +586,7 @@ pub fn run(_args: &[String]) -> i32 {
         settings: setup.module_settings,
         natives: setup.natives.iter().map(|(k, v)| (k.clone(), PathBuf::from(v))).collect(),
         precompiled: setup.precompiled,
+        olean_search_path: setup.olean_search_path,
         silent_diagnostic_support: init.silent_diagnostic_support,
         init_params_json: init.init_params_json.clone(),
         has_widgets: init.has_widgets,
@@ -557,7 +604,7 @@ pub fn run(_args: &[String]) -> i32 {
     };
     // Tell the watchdog the template is listening so it can close our stdin pipe, receive any drained
     // events, and connect directly to the template — letting this setup process exit immediately.
-    let ready = HandoffReady { socket, init, config, module_name, emitted_setup_progress };
+    let ready = HandoffReady { socket, init, config, module_name, src_search_path, workspace_module_names, emitted_setup_progress };
     if io_out.write_msg(&Message::notification(
         "$/leap/handoffReady",
         serde_json::to_value(ready).expect("serialize HandoffReady"),
@@ -599,7 +646,7 @@ pub(crate) fn run_forked(base: crate::build::lsp_env::LspBase, stream: UnixStrea
         },
         _ => return 1,
     };
-    let Handoff { cache_failure, cache_evict, init, config, module_name, latest_version, pending, emitted_setup_progress } = handoff;
+    let Handoff { cache_failure, cache_evict, init, config, module_name, src_search_path, workspace_module_names, latest_version, pending, emitted_setup_progress } = handoff;
     // This worker's, which the template forked it from does not share.
     crate::build::partial::report_failures_to(cache_failure, cache_evict);
     let protocol_out: Out = Arc::new(Mutex::new(BufWriter::new(Box::new(stream) as Box<dyn io::Write + Send>)));
@@ -647,13 +694,15 @@ pub(crate) fn run_forked(base: crate::build::lsp_env::LspBase, stream: UnixStrea
             None
         }
     };
-    serve(Loop { io_out, file_map, version, processed_version, latest_version, exiting, rx, module_name }, session)
+    let imports = ImportCompleter::new(src_search_path, workspace_module_names);
+    serve(Loop { io_out, file_map, imports, version, processed_version, latest_version, exiting, rx, module_name }, session)
 }
 
 /// What a worker's loop runs over: its protocol output, the document, and the events its reader passes it.
 struct Loop {
     io_out: WorkerIo,
     file_map: FileMap,
+    imports: ImportCompleter,
     version: i64,
     processed_version: i64,
     latest_version: Arc<AtomicI64>,
@@ -662,16 +711,114 @@ struct Loop {
     module_name: String,
 }
 
+/// Backend operations used by `serve_with`, implemented by `LspSession` in production and mocked
+/// in unit tests to verify worker scheduling deterministically.
+trait SessionBackend {
+    fn elaborate(
+        &mut self,
+        file_map: &FileMap,
+        version: i64,
+        is_initial: bool,
+        is_cancelled: &dyn Fn() -> bool,
+        emit: impl FnMut(ElaborateEvent),
+        poll_action: impl FnMut(usize) -> Option<CooperativeAction>,
+        send_response: impl FnMut(RequestId, Result<String, String>),
+    ) -> ElaborateOutcome;
+    fn kernel_failure(&self) -> Option<&str>;
+    fn save_learned(&self);
+    fn step_module_refs(&mut self, version: i64) -> Result<ModuleRefsStep, String>;
+    fn add_sticky_diagnostic(&mut self, msg: String);
+    fn rpc_keep_alive(&mut self, params_json: &str) -> Result<(), String>;
+    fn rpc_release(&mut self, params_json: &str) -> Result<(), String>;
+    fn dispatch_request(&mut self, method: &str, params_json: &str) -> Result<String, String>;
+    fn finish_run() {}
+    fn release_memory() {}
+    fn log_stats(&self, _uri: &str, _version: i64, _reused: usize, _elaborated: usize, _resubmitted: usize) {}
+}
+
+impl SessionBackend for LspSession {
+    fn elaborate(
+        &mut self,
+        file_map: &FileMap,
+        version: i64,
+        is_initial: bool,
+        is_cancelled: &dyn Fn() -> bool,
+        emit: impl FnMut(ElaborateEvent),
+        poll_action: impl FnMut(usize) -> Option<CooperativeAction>,
+        send_response: impl FnMut(RequestId, Result<String, String>),
+    ) -> ElaborateOutcome {
+        LspSession::elaborate(self, file_map, version, is_initial, is_cancelled, emit, poll_action, send_response)
+    }
+
+    fn kernel_failure(&self) -> Option<&str> {
+        LspSession::kernel_failure(self)
+    }
+
+    fn save_learned(&self) {
+        LspSession::save_learned(self)
+    }
+
+    fn step_module_refs(&mut self, version: i64) -> Result<ModuleRefsStep, String> {
+        LspSession::step_module_refs(self, version)
+    }
+
+    fn add_sticky_diagnostic(&mut self, msg: String) {
+        LspSession::add_sticky_diagnostic(self, msg)
+    }
+
+    fn rpc_keep_alive(&mut self, params_json: &str) -> Result<(), String> {
+        LspSession::rpc_keep_alive(self, params_json)
+    }
+
+    fn rpc_release(&mut self, params_json: &str) -> Result<(), String> {
+        LspSession::rpc_release(self, params_json)
+    }
+
+    fn dispatch_request(&mut self, method: &str, params_json: &str) -> Result<String, String> {
+        LspSession::dispatch_request(self, method, params_json)
+    }
+
+    fn finish_run() {
+        crate::elab::lean_meta::finish_run::<crate::meta::Meta>();
+    }
+
+    fn release_memory() {
+        lean_rt::obj::release_unused_small_objects();
+        crate::elab::return_freed_memory();
+    }
+
+    fn log_stats(&self, uri: &str, version: i64, reused: usize, elaborated: usize, resubmitted: usize) {
+        let counts = crate::elab::lean_meta::memory_counts::<crate::meta::Meta>();
+        let exts = &counts["extensions"];
+        let ctxs = exts["realizationContexts"].as_u64().unwrap_or(0);
+        let active_vers = exts["versions"].as_u64().unwrap_or(0)
+            .saturating_sub(exts["freeVersions"].as_u64().unwrap_or(0));
+        let memo_cells = exts["memoCells"].as_u64().unwrap_or(0);
+        eprintln!(
+            "leap-lsp-stats: uri={uri} version={version} reused={reused} elaborated={elaborated} kernel_resubmitted={resubmitted} realization_contexts={ctxs} active_versions={active_vers} memo_cells={memo_cells}"
+        );
+    }
+}
+
 /// The worker's loop over `session` (none for a file whose header failed): elaborate each new version, answer
 /// requests, until the file closes or its header changes.
-fn serve(l: Loop, mut session: Option<LspSession>) -> i32 {
-    let Loop { mut io_out, mut file_map, mut version, mut processed_version, latest_version, exiting, rx, module_name } = l;
+fn serve(l: Loop, session: Option<LspSession>) -> i32 {
+    serve_with(l, session)
+}
+
+fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
+    let Loop { mut io_out, mut file_map, mut imports, mut version, mut processed_version, latest_version, exiting, rx, module_name } = l;
     let mut waiters: Vec<(RequestId, i64)> = Vec::new();
     let mut pending_requests: Vec<(RequestId, String, String)> = Vec::new();
     let mut deferred_events: Vec<WorkerEvent> = Vec::new();
     let stats_enabled = std::env::var_os("LEAP_LSP_STATS").is_some();
-    // What the first version's elaboration learned goes to the template once.
+    // Background housekeeping queued after elaboration completes; interactive requests and new edits
+    // preempt every step so goals, hover, and completion never wait behind refs or cleanup.
     let mut learned_saved = false;
+    let mut pending_refs_version: Option<i64> = None;
+    let mut pending_save_learned = false;
+    let mut pending_initial_finish = false;
+    let mut pending_memory_release = false;
 
     let flush_waiters = |io_out: &WorkerIo, waiters: &mut Vec<(RequestId, i64)>, processed: i64| -> io::Result<()> {
         let mut remaining = Vec::new();
@@ -712,6 +859,7 @@ fn serve(l: Loop, mut session: Option<LspSession>) -> i32 {
                     latest_ref.load(Ordering::Acquire) > my_version || exiting_ref.load(Ordering::Acquire)
                 };
                 let out_for_coop = io_out.out.clone();
+                let uri_for_coop = io_out.uri.clone();
                 let mut coop_notifications: std::collections::VecDeque<CooperativeAction> =
                     std::collections::VecDeque::new();
                 sess.elaborate(
@@ -777,11 +925,18 @@ fn serve(l: Loop, mut session: Option<LspSession>) -> i32 {
                         if let Some(act) = coop_notifications.pop_front() {
                             return Some(act);
                         }
-                        if let Some(idx) = pending_requests
+                        while let Some(idx) = pending_requests
                             .iter()
                             .position(|(_, m, p)| request_ready_at(m, p, &file_map, elaborated_end))
                         {
                             let (id, method, params_json) = pending_requests.remove(idx);
+                            if method == "textDocument/completion"
+                                && let Some(list) = imports.try_complete(&uri_for_coop, &file_map, &params_json)
+                            {
+                                let mut guard = out_for_coop.lock().expect("stdout lock");
+                                let _ = jsonrpc::write_message(&mut *guard, &Message::response(id, list));
+                                continue;
+                            }
                             return Some(CooperativeAction::Request { id, method, params_json });
                         }
                         None
@@ -812,22 +967,8 @@ fn serve(l: Loop, mut session: Option<LspSession>) -> i32 {
 
             match outcome {
                 ElaborateOutcome::Done { reused_commands, elaborated_commands, kernel_resubmitted } => {
-                    if !learned_saved && let Some(sess) = session.as_ref() {
-                        sess.save_learned();
-                        learned_saved = true;
-                    }
-                    if stats_enabled {
-                        let counts = crate::elab::lean_meta::memory_counts::<crate::meta::Meta>();
-                        let exts = &counts["extensions"];
-                        let ctxs = exts["realizationContexts"].as_u64().unwrap_or(0);
-                        let active_vers = exts["versions"].as_u64().unwrap_or(0)
-                            .saturating_sub(exts["freeVersions"].as_u64().unwrap_or(0));
-                        let memo_cells = exts["memoCells"].as_u64().unwrap_or(0);
-                        eprintln!(
-                            "leap-lsp-stats: uri={} version={} reused={} elaborated={} kernel_resubmitted={} realization_contexts={} active_versions={} memo_cells={}",
-                            io_out.uri, version, reused_commands, elaborated_commands, kernel_resubmitted,
-                            ctxs, active_vers, memo_cells
-                        );
+                    if stats_enabled && let Some(sess) = session.as_ref() {
+                        sess.log_stats(&io_out.uri, version, reused_commands, elaborated_commands, kernel_resubmitted);
                     }
                     if io_out.emit_progress(version, Vec::new()).is_err() {
                         return 1;
@@ -836,41 +977,14 @@ fn serve(l: Loop, mut session: Option<LspSession>) -> i32 {
                     if flush_waiters(&io_out, &mut waiters, processed_version).is_err() {
                         return 1;
                     }
-                    for (id, method, params_json) in pending_requests.drain(..) {
-                        if dispatch_worker_request(session.as_mut(), &io_out, id, &method, &params_json).is_err() {
-                            return 1;
-                        }
-                    }
-                    let refs_cancelled = || {
-                        latest_version.load(Ordering::Acquire) > version || exiting.load(Ordering::Acquire)
-                    };
-                    if !refs_cancelled()
-                        && let Some(sess) = session.as_mut()
-                    {
-                        match sess.collect_module_refs(&refs_cancelled) {
-                            Ok(Some(refs_json)) => {
-                                if io_out.emit_module_refs_json(&refs_json).is_err() {
-                                    return 1;
-                                }
-                            }
-                            Ok(None) => {}
-                            Err(err) => {
-                                if stats_enabled || crate::cli::is_verbose() {
-                                    eprintln!("leap-lsp: collect_module_refs failed: {err}");
-                                }
-                                if io_out.emit_module_refs_failure(version, &module_name).is_err() {
-                                    return 1;
-                                }
-                            }
-                        }
+                    pending_refs_version = Some(version);
+                    if !learned_saved {
+                        pending_save_learned = true;
                     }
                     if was_initial {
-                        crate::elab::lean_meta::finish_run::<crate::meta::Meta>();
+                        pending_initial_finish = true;
                     }
-                    if !refs_cancelled() {
-                        lean_rt::obj::release_unused_small_objects();
-                        crate::elab::return_freed_memory();
-                    }
+                    pending_memory_release = true;
                 }
                 ElaborateOutcome::Fatal => {
                     let _ = io_out.emit_module_refs_failure(version, &module_name);
@@ -878,13 +992,10 @@ fn serve(l: Loop, mut session: Option<LspSession>) -> i32 {
                     if flush_waiters(&io_out, &mut waiters, processed_version).is_err() {
                         return 1;
                     }
-                    for (id, method, params_json) in pending_requests.drain(..) {
-                        if dispatch_worker_request(session.as_mut(), &io_out, id, &method, &params_json).is_err() {
-                            return 1;
-                        }
-                    }
+                    pending_refs_version = None;
+                    pending_memory_release = false;
                     if was_initial {
-                        crate::elab::lean_meta::finish_run::<crate::meta::Meta>();
+                        pending_initial_finish = true;
                     }
                 }
                 ElaborateOutcome::HeaderChanged => {
@@ -897,34 +1008,36 @@ fn serve(l: Loop, mut session: Option<LspSession>) -> i32 {
                         "$/leap/headerChanged",
                         serde_json::to_value(params).expect("serialize HeaderChangedParams"),
                     ));
-                    crate::elab::lean_meta::finish_run::<crate::meta::Meta>();
+                    S::finish_run();
                     return 0;
                 }
-                ElaborateOutcome::Cancelled => {}
+                ElaborateOutcome::Cancelled => {
+                    pending_refs_version = None;
+                    pending_memory_release = false;
+                }
             }
         }
 
-        // Drain any events deferred during cooperative elaboration; otherwise block for the next event.
-        let mut events = if !deferred_events.is_empty() {
-            std::mem::take(&mut deferred_events)
-        } else {
-            match rx.recv() {
-                Ok(ev) => vec![ev],
-                Err(_) => {
-                    crate::elab::lean_meta::finish_run::<crate::meta::Meta>();
-                    return 0;
+        // Drain all currently available events (deferred from elaboration plus anything in `rx`)
+        // before dispatching requests or running any background housekeeping.
+        let mut events = std::mem::take(&mut deferred_events);
+        let mut disconnected = false;
+        loop {
+            match rx.try_recv() {
+                Ok(ev) => events.push(ev),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
                 }
             }
-        };
-        while let Ok(ev) = rx.try_recv() {
-            events.push(ev);
         }
 
         let mut restart_for_header = false;
         for ev in events {
             match ev {
                 WorkerEvent::Exit => {
-                    crate::elab::lean_meta::finish_run::<crate::meta::Meta>();
+                    S::finish_run();
                     return 0;
                 }
                 WorkerEvent::DidChange(change) => {
@@ -947,6 +1060,8 @@ fn serve(l: Loop, mut session: Option<LspSession>) -> i32 {
                             }
                         }
                         pending_requests = keep_reqs;
+                        pending_refs_version = None;
+                        pending_memory_release = false;
                         if session.is_none() {
                             restart_for_header = true;
                         } else {
@@ -954,6 +1069,9 @@ fn serve(l: Loop, mut session: Option<LspSession>) -> i32 {
                         }
                     } else if version > processed_version && !need_elaborate && !restart_for_header {
                         processed_version = version;
+                        if pending_refs_version.is_some() {
+                            pending_refs_version = Some(version);
+                        }
                         let _ = flush_waiters(&io_out, &mut waiters, processed_version);
                     }
                 }
@@ -1002,15 +1120,7 @@ fn serve(l: Loop, mut session: Option<LspSession>) -> i32 {
                     }
                 }
                 WorkerEvent::Request { id, method, params_json } => {
-                    if method == "$/lean/rpc/connect"
-                        || (!need_elaborate && !restart_for_header && processed_version >= version)
-                    {
-                        if dispatch_worker_request(session.as_mut(), &io_out, id, &method, &params_json).is_err() {
-                            return 1;
-                        }
-                    } else {
-                        pending_requests.push((id, method, params_json));
-                    }
+                    pending_requests.push((id, method, params_json));
                 }
                 WorkerEvent::Cancel(cancel_id) => {
                     if let Some(idx) = waiters.iter().position(|(id, _)| *id == cancel_id) {
@@ -1033,15 +1143,109 @@ fn serve(l: Loop, mut session: Option<LspSession>) -> i32 {
                 "$/leap/headerChanged",
                 serde_json::to_value(params).expect("serialize HeaderChangedParams"),
             ));
+            S::finish_run();
             return 0;
+        }
+        if need_elaborate {
+            // Answer any `$/lean/rpc/connect` immediately before entering elaboration.
+            while let Some(idx) = pending_requests.iter().position(|(_, m, _)| m == "$/lean/rpc/connect") {
+                let (id, method, params_json) = pending_requests.remove(idx);
+                if dispatch_worker_request(session.as_mut(), &file_map, &mut imports, &io_out, id, &method, &params_json).is_err() {
+                    return 1;
+                }
+            }
+            continue;
+        }
+
+        // Dispatch one ready request per turn, prioritizing interactive cursor/RPC queries ahead of
+        // whole-file requests and re-draining `rx` between requests so edits cancel stale work immediately.
+        let next_req = if processed_version >= version {
+            pending_requests
+                .iter()
+                .position(|(_, m, _)| is_interactive_request(m))
+                .or_else(|| (!pending_requests.is_empty()).then_some(0))
+        } else {
+            pending_requests.iter().position(|(_, m, _)| m == "$/lean/rpc/connect")
+        };
+        if let Some(idx) = next_req {
+            let (id, method, params_json) = pending_requests.remove(idx);
+            if dispatch_worker_request(session.as_mut(), &file_map, &mut imports, &io_out, id, &method, &params_json).is_err() {
+                return 1;
+            }
+            continue;
+        }
+
+        // Only when no edits or requests are pending, advance background housekeeping by one step
+        // and loop back to check `rx` before the next step.
+        let stale = latest_version.load(Ordering::Acquire) > version || exiting.load(Ordering::Acquire);
+        if stale {
+            pending_refs_version = None;
+            pending_memory_release = false;
+        } else if !disconnected {
+            if pending_refs_version == Some(version)
+                && let Some(sess) = session.as_mut()
+            {
+                match sess.step_module_refs(version) {
+                    Ok(ModuleRefsStep::Pending) => continue,
+                    Ok(ModuleRefsStep::Ready(refs_json)) => {
+                        pending_refs_version = None;
+                        if io_out.emit_module_refs_json(&refs_json).is_err() {
+                            return 1;
+                        }
+                        continue;
+                    }
+                    Err(err) => {
+                        pending_refs_version = None;
+                        if stats_enabled || crate::cli::is_verbose() {
+                            eprintln!("leap-lsp: step_module_refs failed: {err}");
+                        }
+                        if io_out.emit_module_refs_failure(version, &module_name).is_err() {
+                            return 1;
+                        }
+                        continue;
+                    }
+                }
+            }
+            if pending_save_learned {
+                pending_save_learned = false;
+                learned_saved = true;
+                if let Some(sess) = session.as_ref() {
+                    sess.save_learned();
+                }
+                continue;
+            }
+            if pending_initial_finish {
+                pending_initial_finish = false;
+                S::finish_run();
+                continue;
+            }
+            if pending_memory_release {
+                pending_memory_release = false;
+                S::release_memory();
+                continue;
+            }
+        }
+
+        if disconnected {
+            S::finish_run();
+            return 0;
+        }
+        match rx.recv() {
+            Ok(ev) => deferred_events.push(ev),
+            Err(_) => {
+                S::finish_run();
+                return 0;
+            }
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::empty_response_for_header_error;
+    use super::*;
+    use crate::build::lsp_env::request_needs_diagnostics;
     use serde_json::{Value, json};
+    use std::io::Cursor;
 
     #[test]
     fn header_error_returns_neutral_responses_for_editor_queries() {
@@ -1056,5 +1260,302 @@ mod tests {
         assert_eq!(empty_response_for_header_error("textDocument/hover"), Some(Value::Null));
         assert_eq!(empty_response_for_header_error("$/lean/plainGoal"), Some(Value::Null));
         assert_eq!(empty_response_for_header_error("$/lean/rpc/call"), None);
+    }
+
+    #[test]
+    fn request_needs_diagnostics_and_eof_ready_at() {
+        assert!(!request_needs_diagnostics("$/lean/plainGoal", "{}"));
+        assert!(!request_needs_diagnostics("$/lean/plainTermGoal", "{}"));
+        assert!(!request_needs_diagnostics("textDocument/hover", "{}"));
+        assert!(!request_needs_diagnostics("textDocument/completion", "{}"));
+        assert!(!request_needs_diagnostics("$/lean/rpc/connect", "{}"));
+        assert!(!request_needs_diagnostics(
+            "$/lean/rpc/call",
+            r#"{"method":"Lean.Widget.getInteractiveGoals","position":{"line":0,"character":0}}"#
+        ));
+        assert!(request_needs_diagnostics(
+            "$/lean/rpc/call",
+            r#"{"method":"Lean.Widget.getInteractiveDiagnostics","position":{"line":0,"character":0}}"#
+        ));
+        assert!(request_needs_diagnostics("textDocument/codeAction", "{}"));
+
+        let fm = FileMap::new("def a := 1\ndef b := 2");
+        let eof_pos = json!({"position": {"line": 1, "character": 10}}).to_string();
+        assert!(!request_ready_at("$/lean/plainGoal", &eof_pos, &fm, 11));
+        assert!(request_ready_at("$/lean/plainGoal", &eof_pos, &fm, fm.text().len()));
+    }
+
+    /// Shared buffer backing `WorkerIo` in unit tests so we can parse emitted JSON-RPC messages.
+    #[derive(Clone, Default)]
+    struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+    impl io::Write for SharedBuf {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    }
+
+    fn read_all_messages(buf: &SharedBuf) -> Vec<Message> {
+        let bytes = buf.0.lock().unwrap().clone();
+        let mut cur = BufReader::new(Cursor::new(bytes));
+        let mut msgs = Vec::new();
+        while let Ok(Some(m)) = jsonrpc::read_message(&mut cur) {
+            msgs.push(m);
+        }
+        msgs
+    }
+
+    struct MockSession {
+        log: Arc<Mutex<Vec<String>>>,
+        total_ref_steps: usize,
+        ref_steps_done: usize,
+        on_ref_step: Box<dyn FnMut(usize, i64)>,
+        on_dispatch: Box<dyn FnMut(&str)>,
+        on_elab_done: Box<dyn FnMut(i64)>,
+    }
+
+    impl SessionBackend for MockSession {
+        fn elaborate(
+            &mut self,
+            _file_map: &FileMap,
+            version: i64,
+            _is_initial: bool,
+            _is_cancelled: &dyn Fn() -> bool,
+            _emit: impl FnMut(ElaborateEvent),
+            _poll_action: impl FnMut(usize) -> Option<CooperativeAction>,
+            _send_response: impl FnMut(RequestId, Result<String, String>),
+        ) -> ElaborateOutcome {
+            self.ref_steps_done = 0;
+            self.log.lock().unwrap().push(format!("elab:v{version}"));
+            (self.on_elab_done)(version);
+            ElaborateOutcome::Done { reused_commands: 0, elaborated_commands: 1, kernel_resubmitted: 0 }
+        }
+        fn kernel_failure(&self) -> Option<&str> { None }
+        fn save_learned(&self) {
+            self.log.lock().unwrap().push("save_learned".into());
+        }
+        fn step_module_refs(&mut self, version: i64) -> Result<ModuleRefsStep, String> {
+            self.ref_steps_done += 1;
+            let step = self.ref_steps_done;
+            self.log.lock().unwrap().push(format!("refs_step:{step}:v{version}"));
+            (self.on_ref_step)(step, version);
+            if step <= self.total_ref_steps {
+                Ok(ModuleRefsStep::Pending)
+            } else {
+                Ok(ModuleRefsStep::Ready(
+                    json!({
+                        "version": version,
+                        "module": "Test",
+                        "isSetupFailure": false,
+                        "directImports": [],
+                        "references": [],
+                        "decls": {}
+                    })
+                    .to_string(),
+                ))
+            }
+        }
+        fn add_sticky_diagnostic(&mut self, _msg: String) {}
+        fn rpc_keep_alive(&mut self, _params_json: &str) -> Result<(), String> { Ok(()) }
+        fn rpc_release(&mut self, _params_json: &str) -> Result<(), String> { Ok(()) }
+        fn dispatch_request(&mut self, method: &str, _params_json: &str) -> Result<String, String> {
+            self.log.lock().unwrap().push(format!("req:{method}"));
+            (self.on_dispatch)(method);
+            Ok(json!({"ok": method}).to_string())
+        }
+    }
+
+    fn test_loop(tx_out: &SharedBuf) -> (Loop, mpsc::Sender<WorkerEvent>, Arc<AtomicI64>, Arc<AtomicBool>) {
+        let (tx, rx) = mpsc::channel();
+        let latest = Arc::new(AtomicI64::new(1));
+        let exiting = Arc::new(AtomicBool::new(false));
+        let out: Out = Arc::new(Mutex::new(BufWriter::new(Box::new(tx_out.clone()) as Box<dyn io::Write + Send>)));
+        let io_out = WorkerIo {
+            out,
+            uri: "file:///Test.lean".into(),
+            incremental_diagnostic_support: true,
+            sticky_diags: Vec::new(),
+            accumulated_diags: Vec::new(),
+        };
+        let l = Loop {
+            io_out,
+            file_map: FileMap::new("def a := 1\n"),
+            imports: ImportCompleter::new(String::new(), Vec::new()),
+            version: 1,
+            processed_version: 0,
+            latest_version: latest.clone(),
+            exiting: exiting.clone(),
+            rx,
+            module_name: "Test".into(),
+        };
+        (l, tx, latest, exiting)
+    }
+
+    #[test]
+    fn interactive_requests_preempt_post_edit_module_refs() {
+        let buf = SharedBuf::default();
+        let (l, tx, _latest, _exiting) = test_loop(&buf);
+        let log = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let tx_refs = tx.clone();
+        let tx_end = tx.clone();
+        let mock = MockSession {
+            log: log.clone(),
+            total_ref_steps: 3,
+            ref_steps_done: 0,
+            on_elab_done: Box::new(|_| {}),
+            on_ref_step: Box::new(move |step, _v| {
+                if step == 1 {
+                    // Hover, goal, and completion arrive mid-moduleRefs collection.
+                    tx_refs.send(WorkerEvent::Request {
+                        id: RequestId::Int(10),
+                        method: "$/lean/plainGoal".into(),
+                        params_json: "{}".into(),
+                    }).unwrap();
+                    tx_refs.send(WorkerEvent::Request {
+                        id: RequestId::Int(11),
+                        method: "textDocument/hover".into(),
+                        params_json: "{}".into(),
+                    }).unwrap();
+                    tx_refs.send(WorkerEvent::Request {
+                        id: RequestId::Int(12),
+                        method: "textDocument/completion".into(),
+                        params_json: "{}".into(),
+                    }).unwrap();
+                } else if step == 4 {
+                    tx_end.send(WorkerEvent::Exit).unwrap();
+                }
+            }),
+            on_dispatch: Box::new(|_| {}),
+        };
+        drop(tx);
+        assert_eq!(serve_with(l, Some(mock)), 0);
+
+        let events = log.lock().unwrap().clone();
+        assert_eq!(
+            events,
+            vec![
+                "elab:v1",
+                "refs_step:1:v1",
+                "req:$/lean/plainGoal",
+                "req:textDocument/hover",
+                "req:textDocument/completion",
+                "refs_step:2:v1",
+                "refs_step:3:v1",
+                "refs_step:4:v1",
+            ],
+            "interactive requests must preempt moduleRefs between snapshots"
+        );
+        // On the wire, all three interactive responses must arrive BEFORE $/leap/moduleRefs.
+        let msgs = read_all_messages(&buf);
+        let resp_pos = |id: i64| {
+            msgs.iter().position(|m| matches!(m, Message::Response { id: RequestId::Int(i), .. } if *i == id)).unwrap()
+        };
+        let refs_pos = msgs.iter().position(|m| matches!(m, Message::Notification { method, .. } if method == "$/leap/moduleRefs")).unwrap();
+        assert!(resp_pos(10) < refs_pos && resp_pos(11) < refs_pos && resp_pos(12) < refs_pos);
+    }
+
+    #[test]
+    fn interactive_request_runs_before_whole_file_requests_and_did_change_cancels_stale() {
+        let buf = SharedBuf::default();
+        let (l, tx, latest, _exiting) = test_loop(&buf);
+        let log = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let tx_elab = tx.clone();
+        let tx_disp = tx.clone();
+        let latest_disp = latest.clone();
+        let tx_done = tx.clone();
+        let mock = MockSession {
+            log: log.clone(),
+            total_ref_steps: 1,
+            ref_steps_done: 0,
+            on_elab_done: Box::new(move |v| {
+                if v == 1 {
+                    // Whole-file request queued BEFORE interactive goal request.
+                    tx_elab.send(WorkerEvent::Request {
+                        id: RequestId::Int(20),
+                        method: "textDocument/semanticTokens/full".into(),
+                        params_json: "{}".into(),
+                    }).unwrap();
+                    tx_elab.send(WorkerEvent::Request {
+                        id: RequestId::Int(21),
+                        method: "$/lean/plainGoal".into(),
+                        params_json: "{}".into(),
+                    }).unwrap();
+                }
+            }),
+            on_dispatch: Box::new(move |method| {
+                if method == "$/lean/plainGoal" {
+                    // A new edit arrives right as plainGoal finishes: semanticTokens must get ContentModified.
+                    latest_disp.store(2, Ordering::Release);
+                    tx_disp.send(WorkerEvent::DidChange(DidChangeTextDocumentParams {
+                        text_document: VersionedTextDocumentIdentifier { uri: "file:///Test.lean".into(), version: Some(2) },
+                        content_changes: vec![TextDocumentContentChangeEvent { range: None, text: "def a := 2\n".into() }],
+                    })).unwrap();
+                }
+            }),
+            on_ref_step: Box::new(move |step, v| {
+                if v == 2 && step == 2 {
+                    tx_done.send(WorkerEvent::Exit).unwrap();
+                }
+            }),
+        };
+        drop(tx);
+        assert_eq!(serve_with(l, Some(mock)), 0);
+
+        let events = log.lock().unwrap().clone();
+        assert_eq!(
+            events,
+            vec!["elab:v1", "req:$/lean/plainGoal", "elab:v2", "refs_step:1:v2", "refs_step:2:v2"],
+            "plainGoal must run ahead of semanticTokens, and DidChange must cancel semanticTokens and v1 moduleRefs"
+        );
+        let msgs = read_all_messages(&buf);
+        assert!(msgs.iter().any(|m| matches!(
+            m,
+            Message::ResponseError { id: RequestId::Int(20), code, .. } if *code == ErrorCode::ContentModified as i32
+        )));
+    }
+
+    #[test]
+    fn did_change_mid_module_refs_drops_stale_refs_and_elaborates_new_version() {
+        let buf = SharedBuf::default();
+        let (l, tx, latest, _exiting) = test_loop(&buf);
+        let log = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let tx_refs = tx.clone();
+        let latest_refs = latest.clone();
+        let mock = MockSession {
+            log: log.clone(),
+            total_ref_steps: 3,
+            ref_steps_done: 0,
+            on_elab_done: Box::new(|_| {}),
+            on_dispatch: Box::new(|_| {}),
+            on_ref_step: Box::new(move |step, v| {
+                if v == 1 && step == 1 {
+                    latest_refs.store(2, Ordering::Release);
+                    tx_refs.send(WorkerEvent::DidChange(DidChangeTextDocumentParams {
+                        text_document: VersionedTextDocumentIdentifier { uri: "file:///Test.lean".into(), version: Some(2) },
+                        content_changes: vec![TextDocumentContentChangeEvent { range: None, text: "def a := 2\n".into() }],
+                    })).unwrap();
+                } else if v == 2 && step == 4 {
+                    tx_refs.send(WorkerEvent::Exit).unwrap();
+                }
+            }),
+        };
+        drop(tx);
+        assert_eq!(serve_with(l, Some(mock)), 0);
+
+        let events = log.lock().unwrap().clone();
+        assert_eq!(
+            events,
+            vec!["elab:v1", "refs_step:1:v1", "elab:v2", "refs_step:1:v2", "refs_step:2:v2", "refs_step:3:v2", "refs_step:4:v2"]
+        );
+        let msgs = read_all_messages(&buf);
+        let ref_versions: Vec<i64> = msgs.iter().filter_map(|m| match m {
+            Message::Notification { method, params } if method == "$/leap/moduleRefs" => params["version"].as_i64(),
+            _ => None,
+        }).collect();
+        assert_eq!(ref_versions, vec![2], "stale v1 moduleRefs must never be emitted");
     }
 }

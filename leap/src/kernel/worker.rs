@@ -87,15 +87,6 @@ pub struct NativeModule<A = (u32, WireName)> {
     pub(crate) unexposed_defs: HiddenNames,
 }
 
-impl NativeModule {
-    fn with_kernel<T>(&self, input: &mut leap_kernel::parse::Input,
-        f: impl FnOnce(&mut leap_kernel::parse::Input, &leap_kernel::parse::artifact::Module<'_>) -> T,
-    ) -> T {
-        let partial_axioms: Vec<_> = self.partial_axioms.iter().map(|(owner, name)| (*owner, kernel_name(input, name))).collect();
-        self.with_kernel_axioms(input, &partial_axioms, f)
-    }
-}
-
 impl<A> NativeModule<A> {
     fn with_kernel_axioms<T>(&self, input: &mut leap_kernel::parse::Input, partial_axioms: &[(u32, leap_kernel::term::Name)],
         f: impl FnOnce(&mut leap_kernel::parse::Input, &leap_kernel::parse::artifact::Module<'_>) -> T,
@@ -148,23 +139,92 @@ impl From<String> for BootstrapImageError {
 
 type BootstrapImageReply = Result<Option<Vec<(u32, crate::artifact::Hash)>>, BootstrapImageError>;
 
-/// The kernel names of a [`BootstrapSections`]' partial axioms in one kernel input, each interned when a module first
-/// sees it.
+/// A module sent over a kernel-worker connection, with its partial axioms deduplicated
+/// against the connection's wire table (`WireAxiomEncoder` / `Endpoint::wire_axioms`).
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct WireModule {
+    new_axioms: Vec<(u32, WireName)>,
+    module: NativeModule<u32>,
+}
+
+/// Per-connection encoder mapping `(owner, WireName)` partial axioms to monotonic wire indices.
+#[derive(Default)]
+struct WireAxiomEncoder {
+    index: rustc_hash::FxHashMap<(u32, WireName), u32>,
+}
+
+impl WireAxiomEncoder {
+    fn encode(&mut self, module: NativeModule) -> WireModule {
+        let mut new_axioms = Vec::new();
+        let mut partial_axioms = Vec::with_capacity(module.partial_axioms.len());
+        for pair in module.partial_axioms {
+            let idx = match self.index.get(&pair) {
+                Some(&idx) => idx,
+                None => {
+                    let idx = u32::try_from(self.index.len()).expect("partial axiom index fits u32");
+                    self.index.insert(pair.clone(), idx);
+                    new_axioms.push(pair);
+                    idx
+                }
+            };
+            partial_axioms.push(idx);
+        }
+        WireModule {
+            new_axioms,
+            module: NativeModule {
+                index: module.index,
+                name: module.name,
+                imports: module.imports,
+                partial_axioms,
+                expose_all: module.expose_all,
+                expose_private_of: module.expose_private_of,
+                unexposed_defs: module.unexposed_defs,
+            },
+        }
+    }
+}
+
+/// The kernel names of partial axioms in one kernel input, each interned when a module first
+/// sees it. Reused for both [`BootstrapSections`] replay (borrowed table) and per-connection
+/// `WireModule` decoding (owned table). Cached handles are invalidated whenever `Kernel::input_gen`
+/// changes (input replacement or rollback).
 struct AxiomNames<'a> {
-    all: &'a [(u32, WireName)],
+    all: std::borrow::Cow<'a, [(u32, WireName)]>,
     names: Vec<Option<leap_kernel::term::Name>>,
+    input_gen: u64,
 }
 
 impl<'a> AxiomNames<'a> {
     fn new(all: &'a [(u32, WireName)]) -> Self {
-        Self { all, names: vec![None; all.len()] }
+        Self { all: std::borrow::Cow::Borrowed(all), names: vec![None; all.len()], input_gen: 0 }
     }
 
-    fn seen(&mut self, input: &mut leap_kernel::parse::Input, module: &NativeModule<u32>) -> Vec<(u32, leap_kernel::term::Name)> {
-        module.partial_axioms.iter().map(|&i| {
-            let (owner, name) = &self.all[i as usize];
-            (*owner, *self.names[i as usize].get_or_insert_with(|| kernel_name(input, name)))
-        }).collect()
+    fn owned() -> AxiomNames<'static> {
+        AxiomNames { all: std::borrow::Cow::Owned(Vec::new()), names: Vec::new(), input_gen: 0 }
+    }
+
+    fn extend(&mut self, new_axioms: Vec<(u32, WireName)>) {
+        if new_axioms.is_empty() {
+            return;
+        }
+        self.names.resize(self.names.len() + new_axioms.len(), None);
+        self.all.to_mut().extend(new_axioms);
+    }
+
+    fn seen(&mut self, kernel: &mut Kernel, module: &NativeModule<u32>) -> Result<Vec<(u32, leap_kernel::term::Name)>, String> {
+        if self.input_gen != kernel.input_gen {
+            self.names.fill(None);
+            self.input_gen = kernel.input_gen;
+        }
+        let mut out = Vec::with_capacity(module.partial_axioms.len());
+        for &i in &module.partial_axioms {
+            let idx = i as usize;
+            let (owner, name) = self.all.get(idx)
+                .ok_or_else(|| format!("unknown partial axiom index {i} (known: {})", self.all.len()))?;
+            let kname = *self.names[idx].get_or_insert_with(|| kernel_name(&mut kernel.input, name));
+            out.push((*owner, kname));
+        }
+        Ok(out)
     }
 }
 
@@ -211,6 +271,9 @@ pub struct KernelSources {
     /// Packed dependency slots in the kernel image, and its first free slot.
     pub(crate) image_slots: Option<(Vec<u32>, u32)>,
     pub image: Option<(std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>)>,
+    /// First workspace module index (`full_deps` in a build, `layout.deps` in LSP): modules at or above this index are
+    /// workspace modules, logically loaded for `importModules` only when imported by the current module.
+    pub(crate) workspace_start: Option<u32>,
     pub registered: Vec<(u32, String)>,
     /// Each without its partial axioms, which grow with the build: an import root computes those of the sections it
     /// takes (`Core::import_root`). The boolean records whether the section was imported from the shared user cache
@@ -273,10 +336,10 @@ enum Request {
     RegisterUnexposedDefs(Vec<(u32, HiddenNames)>),
     /// Install a module built in this build from its kernel section, over its imports already installed.
     /// After module elaboration begins, the kernel accepts only digests it committed itself in this build.
-    ImportSection(NativeModule, SectionAt),
+    ImportSection(WireModule, SectionAt),
     /// Install a module from a pre-existing artifact in the user cache store (`~/.cache/leap/artifacts`), verifying
     /// the path resolves inside the cache directory and the module was not begun for elaboration in this build.
-    ImportCachedSection(NativeModule, SectionAt),
+    ImportCachedSection(WireModule, SectionAt),
     /// Register `(module_index, section_hash)` pairs of checkpoints that already existed before this build started.
     /// Accepted only before the first `BeginModule` or `Fork`.
     AllowPreexisting(Vec<(u32, crate::artifact::Hash)>),
@@ -306,7 +369,7 @@ enum Request {
         expose_private_of: Vec<u32>,
     },
     /// Enter a module over its imports' sections.
-    BeginModule(NativeModule),
+    BeginModule(WireModule),
     /// Commit the entered module and answer its kernel section (BLAKE3, then the bytes).
     CommitModule(Provenance),
     RollbackModule,
@@ -817,10 +880,11 @@ impl BuildKernel {
         };
         for (imp_mod, imp_at, from_cache) in extra_imports {
             let imp_at = crate::build::partial::kernel_section(imp_at);
+            let wire = worker.wire_module(imp_mod.clone());
             let req = if *from_cache {
-                Request::ImportCachedSection(imp_mod.clone(), imp_at)
+                Request::ImportCachedSection(wire, imp_at)
             } else {
-                Request::ImportSection(imp_mod.clone(), imp_at)
+                Request::ImportSection(wire, imp_at)
             };
             worker.request(&req);
             worker.pending_imports += 1;
@@ -830,7 +894,8 @@ impl BuildKernel {
             }
         }
         worker.finish_pending()?;
-        worker.request(&Request::BeginModule(native));
+        let wire = worker.wire_module(native);
+        worker.request(&Request::BeginModule(wire));
         worker.answer()??;
         let has_check = if let Some(bytes) = packet {
             worker.request(&Request::CheckStrict(bytes, Limits::NONE.check_limit()));
@@ -1600,7 +1665,8 @@ impl BuildKernel {
                 w.finish_pending()?;
                 let section = crate::build::partial::kernel_section(&section);
                 let (index, hash, len) = (module.index, section.hash, section.len);
-                w.request(&Request::ImportSection(module, section));
+                let wire = w.wire_module(module);
+                w.request(&Request::ImportSection(wire, section));
                 w.answer()??;
                 w.installed.push((index, hash));
                 w.replayed += len;
@@ -1625,7 +1691,8 @@ impl BuildKernel {
                 }
                 let section = crate::build::partial::kernel_section(&section);
                 let (index, hash, len) = (module.index, section.hash, section.len);
-                w.request(&Request::ImportSection(module, section));
+                let wire = w.wire_module(module);
+                w.request(&Request::ImportSection(wire, section));
                 w.pending_imports += 1;
                 w.pending_cached.push_back(None);
                 w.installed.push((index, hash));
@@ -1645,7 +1712,8 @@ impl BuildKernel {
                 w.finish_pending()?;
                 let section = crate::build::partial::kernel_section(&section);
                 let (index, hash, len) = (module.index, section.hash, section.len);
-                w.request(&Request::ImportCachedSection(module, section));
+                let wire = w.wire_module(module);
+                w.request(&Request::ImportCachedSection(wire, section));
                 w.answer()??;
                 w.installed.push((index, hash));
                 w.replayed += len;
@@ -1668,7 +1736,8 @@ impl BuildKernel {
                 let section = crate::build::partial::kernel_section(&section);
                 let (index, hash, len) = (module.index, section.hash, section.len);
                 let cached = crate::artifact::hash_of(&section.path).map(|artifact| (artifact, module.name.clone()));
-                w.request(&Request::ImportCachedSection(module, section));
+                let wire = w.wire_module(module);
+                w.request(&Request::ImportCachedSection(wire, section));
                 w.pending_imports += 1;
                 w.pending_cached.push_back(cached);
                 w.installed.push((index, hash));
@@ -2142,10 +2211,11 @@ impl BuildKernel {
                 mapped.unexposed_defs = names.clone();
             }
             let sec = crate::build::partial::kernel_section(at);
+            let wire = w.wire_module(mapped);
             if *from_user_cache {
-                w.request(&Request::ImportCachedSection(mapped, sec));
+                w.request(&Request::ImportCachedSection(wire, sec));
             } else {
-                w.request(&Request::ImportSection(mapped, sec));
+                w.request(&Request::ImportSection(wire, sec));
             }
             in_flight += 1;
         }
@@ -2173,7 +2243,8 @@ impl BuildKernel {
                 w.settled_begin_module = None;
                 w.settle_transaction()?;
                 let idx = module.index;
-                w.request(&Request::BeginModule(module));
+                let wire = w.wire_module(module);
+                w.request(&Request::BeginModule(wire));
                 w.transaction_reply()?;
                 w.active_module = Some(idx);
                 w.kept.begin_module();
@@ -2195,7 +2266,8 @@ impl BuildKernel {
                 w.settled_begin_module = None;
                 w.settle_transaction()?;
                 let idx = module.index;
-                w.request(&Request::BeginModule(module));
+                let wire = w.wire_module(module);
+                w.request(&Request::BeginModule(wire));
                 w.pending_begin_module = Some(idx);
                 Ok(())
             }
@@ -2236,7 +2308,8 @@ impl BuildKernel {
                 w.settle_before_pipelined()?;
                 w.drain_ready()?;
                 let idx = module.index;
-                w.request(&Request::BeginModule(module));
+                let wire = w.wire_module(module);
+                w.request(&Request::BeginModule(wire));
                 w.pending_imports += 1;
                 w.pending_cached.push_back(None);
                 w.active_module = Some(idx);
@@ -2498,6 +2571,8 @@ pub struct Worker {
     pending_cached: VecDeque<Option<(crate::artifact::Hash, String)>>,
     /// Unexposed definitions by module, registered before the next request ([`Self::send_unexposed`]).
     unexposed: Vec<(u32, HiddenNames)>,
+    /// Per-connection partial-axiom encoder keeping `WireModule` indices in lockstep with `Endpoint::wire_axioms`.
+    wire_axioms: WireAxiomEncoder,
     /// In-flight `Request::BeginModule` started by [`BuildKernel::begin_module_start`], awaiting its single reply.
     pending_begin_module: Option<u32>,
     /// Outcome recorded if `finish_pending` settled `pending_begin_module` before [`BuildKernel::begin_module_finish`],
@@ -2985,7 +3060,7 @@ impl Worker {
     /// The worker on these pipes, once it reports that it is ready.
     fn ready(child: Option<Child>, input: Box<dyn Write + Send>, output: Box<dyn Read + Send>, fd: std::os::fd::RawFd) -> Result<BuildKernel, String> {
         let mut worker = Worker {
-            output: BufReader::new(output), input: BufWriter::new(input), fd, endpoint: EndpointId { pid: 0, slot: 0, serial: 0 }, child, pending: VecDeque::new(), submitted: 0, pending_imports: 0, pending_cached: VecDeque::new(), pending_replay: Vec::new(), unexposed: Vec::new(), pending_begin_module: None, settled_begin_module: None, pending_bootstrap: None, import_failure: None, deferred_failure: None, lost: None, child_exited: None,
+            output: BufReader::new(output), input: BufWriter::new(input), fd, endpoint: EndpointId { pid: 0, slot: 0, serial: 0 }, child, pending: VecDeque::new(), submitted: 0, pending_imports: 0, pending_cached: VecDeque::new(), pending_replay: Vec::new(), unexposed: Vec::new(), wire_axioms: WireAxiomEncoder::default(), pending_begin_module: None, settled_begin_module: None, pending_bootstrap: None, import_failure: None, deferred_failure: None, lost: None, child_exited: None,
             kept: Kept::default(), absent: FxHashSet::default(), branch: None, revision: None, own_from: 0, report: None, refused: Vec::new(), refused_before: Default::default(), limits: Default::default(),
             installed: Vec::new(), replayed: 0, active_module: None, registered: Vec::new(), retired: Vec::new(),
             trust_log: None, owns_trust_log: false, ended: false,
@@ -2993,6 +3068,10 @@ impl Worker {
         };
         worker.endpoint = EndpointId::from_bytes(&worker.read_reply()??)?;
         Ok(BuildKernel::Background(worker))
+    }
+
+    fn wire_module(&mut self, module: NativeModule) -> WireModule {
+        self.wire_axioms.encode(module)
     }
 
     fn request(&mut self, request: &Request) {
@@ -4609,8 +4688,7 @@ fn publish_frozen(
             drop(old_latest);
             let old_frozen = frozen.replace(f);
             drop(old_frozen);
-            kernel.input = leap_kernel::snapshot::thaw(frozen.as_ref().unwrap(), threads);
-            kernel.to = super::ToKernel::new();
+            kernel.replace_input(leap_kernel::snapshot::thaw(frozen.as_ref().unwrap(), threads));
             *changed = false;
             Ok(())
         }
@@ -5028,7 +5106,7 @@ fn serve_session(slot: &'static Slot, session: Session) -> Result<(), String> {
     slot.session.lock().unwrap().1 = None;
     drop(listener);
     let mut kernel = match frozen {
-        Some(frozen) => Kernel { input: leap_kernel::snapshot::thaw(&frozen, threads), to: super::ToKernel::new() },
+        Some(frozen) => Kernel::from_input(leap_kernel::snapshot::thaw(&frozen, threads)),
         None => Kernel::empty(threads),
     };
     let mut input = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
@@ -5073,6 +5151,8 @@ struct Endpoint {
     imports_since_collect: u32,
     /// Base worker `ImportSection` count since the last `LoadBootstrapImage`.
     replayed_count: usize,
+    /// Partial axioms registered by this connection's `WireModule` requests, in monotonic wire order.
+    wire_axioms: AxiomNames<'static>,
 }
 
 impl Endpoint {
@@ -5088,6 +5168,7 @@ impl Endpoint {
             imports_since_image_trim: 0,
             imports_since_collect: 0,
             replayed_count: 0,
+            wire_axioms: AxiomNames::owned(),
         }
     }
 
@@ -5224,7 +5305,9 @@ fn requests(
                 }
                 Ok(Vec::new())
             })(),
-            Request::ImportSection(m, at) => {
+            Request::ImportSection(wm, at) => {
+                endpoint.wire_axioms.extend(wm.new_axioms);
+                let m = wm.module;
                 let allowed = {
                     let mut t = trust.lock().unwrap();
                     if t.committed.contains(&(m.index, at.hash)) {
@@ -5243,12 +5326,14 @@ fn requests(
                         })
                     }
                 };
-                allowed.and_then(|()| import_section(kernel, &m, &at)).map(|()| {
+                allowed.and_then(|()| import_section(kernel, &mut endpoint.wire_axioms, &m, &at)).map(|()| {
                     installed = Some(Installed::Import);
                     Vec::new()
                 })
             }
-            Request::ImportCachedSection(m, at) => {
+            Request::ImportCachedSection(wm, at) => {
+                endpoint.wire_axioms.extend(wm.new_axioms);
+                let m = wm.module;
                 let allowed = {
                     let mut t = trust.lock().unwrap();
                     if t.committed.contains(&(m.index, at.hash)) {
@@ -5267,7 +5352,7 @@ fn requests(
                         })
                     }
                 };
-                allowed.and_then(|()| import_section(kernel, &m, &at)).map(|()| {
+                allowed.and_then(|()| import_section(kernel, &mut endpoint.wire_axioms, &m, &at)).map(|()| {
                     installed = Some(Installed::Cached(m.index, at.hash));
                     Vec::new()
                 })
@@ -5290,7 +5375,7 @@ fn requests(
                     endpoint.replayed_count = 0;
                     *BASE_IMAGE.lock().unwrap() = Some(std::sync::Arc::downgrade(&map));
                     endpoint.image = Some(map);
-                    *kernel = Kernel { input, to: super::ToKernel::new() };
+                    kernel.replace_input(input);
                     if !in_session() && module.0.is_none() {
                         publish_frozen(kernel, frozen, &mut endpoint.changed, 0)?;
                         // Keep name and declaration pages visible to startup working-set recording.
@@ -5317,7 +5402,7 @@ fn requests(
                 {
                     let (input, map) = load_bootstrap_image(path, secs)?;
                     let _ = crate::expr::release_mmap_pages(&map);
-                    (Kernel { input, to: super::ToKernel::new() }, Some(map), secs.len())
+                    (Kernel::from_input(input), Some(map), secs.len())
                 } else {
                     (Kernel::empty(bootstrap_threads()), None, 0)
                 };
@@ -5362,7 +5447,7 @@ fn requests(
                     endpoint.imports_since_collect = 0;
                     let _ = crate::expr::release_mmap_pages(&map);
                     endpoint.image = Some(map);
-                    *kernel = Kernel { input, to: super::ToKernel::new() };
+                    kernel.replace_input(input);
                     Vec::new()
                 }),
             Request::NewRoot => {
@@ -5371,7 +5456,7 @@ fn requests(
                 endpoint.imports_since_image_trim = 0;
                 endpoint.imports_since_collect = 0;
                 endpoint.image = None;
-                *kernel = Kernel { input: leap_kernel::parse::Input::new_root(std::num::NonZeroUsize::MIN), to: super::ToKernel::new() };
+                kernel.replace_input(leap_kernel::parse::Input::new_root(std::num::NonZeroUsize::MIN));
                 Ok(Vec::new())
             }
             Request::EnterRoot { index, name, imports, partial_axioms, expose_all, expose_private_of } => {
@@ -5382,9 +5467,11 @@ fn requests(
                     .map(|checkpoint| { root = Some(checkpoint); Vec::new() })
             }
             // A module the kernel cannot enter (an import clash) leaves no transaction behind.
-            Request::BeginModule(m) => {
+            Request::BeginModule(wm) => {
+                endpoint.wire_axioms.extend(wm.new_axioms);
+                let m = wm.module;
                 let idx = m.index;
-                module.begin(kernel, m).and_then(|()| {
+                module.begin(kernel, &mut endpoint.wire_axioms, m).and_then(|()| {
                     if let Err(e) = trust.lock().unwrap().mark_begun(idx) {
                         let _ = module.rollback(kernel);
                         return Err(e);
@@ -5393,7 +5480,7 @@ fn requests(
                 })
             }
             Request::CommitModule(provenance) => {
-                module.commit(kernel, provenance).map(|(index, hash, mut bytes)| {
+                module.commit(kernel, &mut endpoint.wire_axioms, provenance).map(|(index, hash, mut bytes)| {
                     installed = Some(Installed::Commit(index, hash));
                     bytes.splice(0..0, hash);
                     bytes
@@ -5624,6 +5711,7 @@ fn probe_declarations(
     })();
     let rollback = kernel.input.rollback(checkpoint.input).map_err(|e| e.to_string());
     kernel.to.rollback(checkpoint.memo);
+    kernel.invalidate_handles();
     rollback.and(result)
 }
 
@@ -5666,6 +5754,7 @@ fn validate(kernel: &mut Kernel, st: &Store, cs: &[&Const], mutual: Option<usize
         .and_then(|()| kernel.input.flush().map_err(|e| e.to_string()));
     let rollback = kernel.input.rollback(checkpoint.input).map_err(|e| e.to_string());
     kernel.to.rollback(checkpoint.memo);
+    kernel.invalidate_handles();
     rollback.and(result)
 }
 
@@ -5821,6 +5910,7 @@ fn attempt(kernel: &mut Kernel, st: &Store, cs: &[&Const], budget: CheckLimit) -
         Err(message) => {
             kernel.input.rollback(checkpoint.input).map_err(|e| e.to_string())?;
             kernel.to.rollback(checkpoint.memo);
+            kernel.invalidate_handles();
             // Retrying as individual declarations or replacing one with an axiom
             // requires a verdict. Leave host failures for the request's caller.
             if matches!(kernel.to.diagnostic, Some(Diagnostic::Internal)) { return Err(message); }
@@ -5844,6 +5934,7 @@ impl Tentative {
             Err(e) => {
                 kernel.input.rollback(checkpoint.input).map_err(|e| e.to_string())?;
                 kernel.to.rollback(checkpoint.memo);
+                kernel.invalidate_handles();
                 Err(e)
             }
         }
@@ -5854,6 +5945,7 @@ impl Tentative {
             let checkpoint = self.0.pop().expect("a tentative layer");
             kernel.input.rollback(checkpoint.input).map_err(|e| e.to_string())?;
             kernel.to.rollback(checkpoint.memo);
+            kernel.invalidate_handles();
         }
         Ok(())
     }
@@ -5869,23 +5961,32 @@ impl Tentative {
 /// The transaction of the module being built: its declarations are accepted together at its end, and written as its
 /// kernel section, or discarded before stock's stand-in replaces a failed build. Each request's own transactions
 /// (declarations accepted or refused together, a query's temporary declarations) nest inside it.
-struct ModuleTransaction(Option<(NativeModule, leap_kernel::parse::artifact::ModuleCheckpoint, super::Checkpoint)>);
+struct ModuleTransaction(Option<(NativeModule<u32>, leap_kernel::parse::artifact::ModuleCheckpoint, super::Checkpoint)>);
 
 impl ModuleTransaction {
-    fn begin(&mut self, kernel: &mut Kernel, module: NativeModule) -> Result<(), String> {
+    fn begin(&mut self, kernel: &mut Kernel, axioms: &mut AxiomNames<'_>, module: NativeModule<u32>) -> Result<(), String> {
         assert!(self.0.is_none(), "a module transaction is active");
-        let checkpoint = module.with_kernel(&mut kernel.input, |input, m| input.begin_module_artifact(m)).map_err(|e| kernel.to.input_error(e))?;
+        let seen = axioms.seen(kernel, &module)?;
+        let checkpoint = match module.with_kernel_axioms(&mut kernel.input, &seen, |input, m| input.begin_module_artifact(m)) {
+            Ok(checkpoint) => checkpoint,
+            Err(e) => {
+                kernel.invalidate_handles();
+                return Err(kernel.to.input_error(e));
+            }
+        };
         self.0 = Some((module, checkpoint, kernel.to.checkpoint()));
         Ok(())
     }
     /// Commit the module. A commit the kernel refuses discards the module there (`commit_module_artifact` rolls it
     /// back), and the conversion memo goes back with it: the transaction ends either way.
-    fn commit(&mut self, kernel: &mut Kernel, provenance: Provenance) -> Result<(u32, crate::artifact::Hash, Vec<u8>), String> {
+    fn commit(&mut self, kernel: &mut Kernel, axioms: &mut AxiomNames<'_>, provenance: Provenance) -> Result<(u32, crate::artifact::Hash, Vec<u8>), String> {
         let (module, checkpoint, memo) = self.0.take().expect("active module");
-        let section = match module.with_kernel(&mut kernel.input, |input, m| input.commit_module_artifact(checkpoint, m, provenance.kernel())) {
+        let seen = axioms.seen(kernel, &module)?;
+        let section = match module.with_kernel_axioms(&mut kernel.input, &seen, |input, m| input.commit_module_artifact(checkpoint, m, provenance.kernel())) {
             Ok(section) => section,
             Err(e) => {
                 kernel.to.rollback(memo);
+                kernel.invalidate_handles();
                 release_checking_memory(kernel)?;
                 return Err(kernel.to.input_error(e));
             }
@@ -5897,6 +5998,7 @@ impl ModuleTransaction {
         let Some((_, checkpoint, memo)) = self.0.take() else { return Ok(()) };
         kernel.input.rollback_module_artifact(checkpoint).map_err(|e| e.to_string())?;
         kernel.to.rollback(memo);
+        kernel.invalidate_handles();
         release_checking_memory(kernel)
     }
 }
@@ -5932,7 +6034,7 @@ fn write_bootstrap_image_bounded(
     // The encoder streams the mapped prefix into the next image.
     let load = |path: &std::path::Path, order: &[(u32, crate::artifact::Hash)]| {
         load_bootstrap_image_with(path, order, memmap2::Advice::Sequential)
-            .map(|(input, _)| Kernel { input, to: super::ToKernel::new() })
+            .map(|(input, _)| Kernel::from_input(input))
     };
     let base = base.filter(|&(_, secs)| !secs.is_empty() && secs.len() < sections.len());
     let (mut kernel, mut start) = base
@@ -6052,7 +6154,7 @@ fn replay_bootstrap_sections(
     }
     let mut names = AxiomNames::new(partial_axioms);
     let mut import = |kernel: &mut Kernel, m: &NativeModule<u32>, bytes: &[u8], hash| -> Result<(), leap_kernel::error::Error> {
-        let seen = names.seen(&mut kernel.input, m);
+        let seen = names.seen(kernel, m)?;
         m.with_kernel_axioms(&mut kernel.input, &seen, |input, m| import_artifact(input, m, bytes, hash))?;
         if let Some(ns) = unexposed_defs.get(&m.index) {
             ns.register(&mut kernel.input, m.index)?;
@@ -6105,7 +6207,7 @@ fn replay_bootstrap_sections(
 
 /// The dependencies' kernel image at `path`, mapped.
 fn load_bootstrap_image(path: &std::path::Path, sections: &[(u32, crate::artifact::Hash)]) -> Result<(leap_kernel::parse::Input, std::sync::Arc<memmap2::Mmap>), String> {
-    load_bootstrap_image_with(path, sections, memmap2::Advice::Random)
+    load_bootstrap_image_with(path, sections, leap_sys::mmap::scattered_reads())
 }
 
 fn bootstrap_threads() -> std::num::NonZeroUsize {
@@ -6141,9 +6243,8 @@ fn load_root_image(path: &std::path::Path, sections: &[(u32, crate::artifact::Ha
 }
 
 fn map_image(path: &std::path::Path) -> Result<std::sync::Arc<memmap2::Mmap>, String> {
-    // Checks read the image's records scattered over it: readahead around each fault would leave most of the image
-    // resident in every worker.
-    map_image_with(path, memmap2::Advice::Random)
+    // Checks read the image's records scattered over it.
+    map_image_with(path, leap_sys::mmap::scattered_reads())
 }
 
 fn map_image_with(path: &std::path::Path, advice: memmap2::Advice) -> Result<std::sync::Arc<memmap2::Mmap>, String> {
@@ -6169,12 +6270,13 @@ fn enter_root(
         Ok(()) => Ok(checkpoint),
         Err(e) => {
             kernel.input.rollback(checkpoint).map_err(|e| e.to_string())?;
+            kernel.invalidate_handles();
             Err(e.to_string())
         }
     }
 }
 
-/// Read a kernel section slice directly with `pread` (no `mmap`/`munmap` or `MADV_RANDOM` fault storms on sequential reads).
+/// Read a kernel section slice directly with `pread` (no `mmap`/`munmap` or a fault for each page).
 fn read_section_bytes(at: &SectionAt) -> Result<Vec<u8>, String> {
     use std::os::unix::fs::FileExt;
     let len = usize::try_from(at.len)
@@ -6217,10 +6319,18 @@ pub(crate) fn damaged_sections(sections: &[(String, SectionAt)]) -> Vec<(crate::
 }
 
 /// Install `module` from the kernel section at `at`. The kernel validates and replays the bytes it is handed.
-fn import_section(kernel: &mut Kernel, module: &NativeModule, at: &SectionAt) -> Result<(), String> {
+fn import_section(
+    kernel: &mut Kernel,
+    axioms: &mut AxiomNames<'_>,
+    module: &NativeModule<u32>,
+    at: &SectionAt,
+) -> Result<(), String> {
     let bytes = read_section_bytes(at)?;
-    module.with_kernel(&mut kernel.input, |input, m| import_artifact(input, m, &bytes, at.hash))
-        .map_err(|e| kernel.to.input_error(e))?;
+    let seen = axioms.seen(kernel, module)?;
+    if let Err(e) = module.with_kernel_axioms(&mut kernel.input, &seen, |input, m| import_artifact(input, m, &bytes, at.hash)) {
+        kernel.invalidate_handles();
+        return Err(kernel.to.input_error(e));
+    }
     module.unexposed_defs.register(&mut kernel.input, module.index)
 }
 
@@ -6304,7 +6414,24 @@ mod tests {
     fn test_kernel() -> Kernel {
         super::super::configure_rules();
         Endpoint::local();
-        Kernel { input: leap_kernel::parse::Input::new(std::num::NonZeroUsize::MIN), to: super::super::ToKernel::new() }
+        Kernel::from_input(leap_kernel::parse::Input::new(std::num::NonZeroUsize::MIN))
+    }
+
+    /// Wrap a `NativeModule` with no partial axioms as a `WireModule` for direct `Request` tests.
+    fn wire_mod(module: NativeModule) -> WireModule {
+        assert!(module.partial_axioms.is_empty(), "use WireAxiomEncoder for modules with partial axioms");
+        WireModule {
+            new_axioms: Vec::new(),
+            module: NativeModule {
+                index: module.index,
+                name: module.name,
+                imports: module.imports,
+                partial_axioms: Vec::new(),
+                expose_all: module.expose_all,
+                expose_private_of: module.expose_private_of,
+                unexposed_defs: module.unexposed_defs,
+            },
+        }
     }
 
     const fn h(heartbeats: u64) -> CheckLimit { CheckLimit { heartbeats, max_rec_depth: 0 } }
@@ -6506,7 +6633,7 @@ mod tests {
         let a_ref = st.cnst(a.name, &[]);
         let b = Const { name: st.names.of("b"), lparams: vec![], ty: prop, kind: Kind::Def { value: a_ref, hints: Hints::Regular(1), all: Block::Alone, partial: false }, unsafe_: false };
         let mut first = Vec::new();
-        for request in [register(0), register(1), Request::BeginModule(native(0)), check(Writer::transport(&st, &[&a])),
+        for request in [register(0), register(1), Request::BeginModule(wire_mod(native(0))), check(Writer::transport(&st, &[&a])),
             Request::CommitModule(Provenance::Source)] {
             send(&mut first, &request).unwrap();
         }
@@ -6529,7 +6656,7 @@ mod tests {
         // Module 1 is checked by a kernel that installed its dependency from the section, written where an artifact would hold it.
         let module1 = NativeModule { imports: vec![(0, dependency.0)], ..native(1) };
         let mut second = Vec::new();
-        for request in [register(0), register(1), Request::ImportSection(native(0), at("0", &dependency)), Request::BeginModule(module1.clone()),
+        for request in [register(0), register(1), Request::ImportSection(wire_mod(native(0)), at("0", &dependency)), Request::BeginModule(wire_mod(module1.clone())),
             check(Writer::transport(&st, &[&b])), Request::CommitModule(Provenance::Source), Request::Quit] {
             send(&mut second, &request).unwrap();
         }
@@ -6539,7 +6666,7 @@ mod tests {
         let built = section(receive::<Response>(&mut output).unwrap().result);
         // A fresh kernel installs both from their sections.
         let mut third = Vec::new();
-        for request in [register(0), register(1), Request::ImportSection(native(0), at("0", &dependency)), Request::ImportSection(module1, at("1", &built)),
+        for request in [register(0), register(1), Request::ImportSection(wire_mod(native(0)), at("0", &dependency)), Request::ImportSection(wire_mod(module1), at("1", &built)),
             Request::Declared(name(&st, a.name)), Request::Declared(name(&st, b.name)), Request::Quit] {
             send(&mut third, &request).unwrap();
         }
@@ -6568,10 +6695,10 @@ mod tests {
         let mut input = Vec::new();
         let packet = |c: &Const| Writer::transport(&st, &[c]);
         // Module 1's build fails and is rolled back; it is entered again for its stand-in.
-        for request in [register(0), register(1), Request::BeginModule(native(0)), check(packet(&kept)), Request::CommitModule(Provenance::Source),
-            Request::BeginModule(native(1)), check(packet(&pending)), check(packet(&bad)), Request::RollbackModule,
+        for request in [register(0), register(1), Request::BeginModule(wire_mod(native(0))), check(packet(&kept)), Request::CommitModule(Provenance::Source),
+            Request::BeginModule(wire_mod(native(1))), check(packet(&pending)), check(packet(&bad)), Request::RollbackModule,
             Request::Declared(name(&st, kept.name)), Request::Declared(name(&st, pending.name)), Request::Declared(name(&st, bad.name)),
-            Request::BeginModule(native(1)), check(packet(&standin)), Request::CommitModule(Provenance::StandIn),
+            Request::BeginModule(wire_mod(native(1))), check(packet(&standin)), Request::CommitModule(Provenance::StandIn),
             Request::Declared(name(&st, pending.name)), Request::Quit] {
             send(&mut input, &request).unwrap();
         }
@@ -6608,7 +6735,7 @@ mod tests {
         let ill_typed = st.app(prop, prop);
         let query = |value| Const { name: Name::ANON, kind: Kind::Def { value, hints: Hints::Opaque, all: Block::Alone, partial: false }, ..prefix.clone() };
         let mut input = Vec::new();
-        for request in [register(3), Request::BeginModule(native(3)), check(Writer::transport(&st, &[&prefix])),
+        for request in [register(3), Request::BeginModule(wire_mod(native(3))), check(Writer::transport(&st, &[&prefix])),
             Request::KernelQuery(Writer::transport(&st, &[&aux, &query(value)]), 0, super::super::Op::Check),
             Request::KernelQuery(Writer::transport(&st, &[&aux, &query(ill_typed)]), 0, super::super::Op::Check),
             check(Writer::transport(&st, &[&suffix])), Request::RollbackModule,
@@ -6828,7 +6955,7 @@ mod tests {
         let packet = |c: &Const| Writer::transport(&st, &[c]);
         let declared = |c: &Const| Request::Declared(name(&st, c.name));
         let mut input = Vec::new();
-        for request in [register(1), Request::BeginModule(native(1)), Request::Tentative(packet(&bad), None, Budget::NONE), Request::Tentative(packet(&good), None, Budget::NONE),
+        for request in [register(1), Request::BeginModule(wire_mod(native(1))), Request::Tentative(packet(&bad), None, Budget::NONE), Request::Tentative(packet(&good), None, Budget::NONE),
             Request::Retract(0), declared(&good), Request::Tentative(packet(&good), None, Budget::NONE), Request::Tentative(packet(&other), None, Budget::NONE),
             // A checked batch is a layer too: retracting it keeps the earlier ones.
             Request::Retract(1), declared(&other), declared(&good), check(packet(&after)), Request::Retract(1),
@@ -6866,8 +6993,8 @@ mod tests {
         let packet = |c: &Const| Writer::transport(&st, &[c]);
         let mut input = Vec::new();
         for request in [register(0), register(1),
-            Request::BeginModule(native(0)), check(packet(&x)), Request::CommitModule(Provenance::Source),
-            Request::BeginModule(native(1)), Request::Tentative(packet(&x), None, Budget::NONE), Request::Tentative(packet(&other), None, Budget::NONE), Request::Retract(1),
+            Request::BeginModule(wire_mod(native(0))), check(packet(&x)), Request::CommitModule(Provenance::Source),
+            Request::BeginModule(wire_mod(native(1))), Request::Tentative(packet(&x), None, Budget::NONE), Request::Tentative(packet(&other), None, Budget::NONE), Request::Retract(1),
             check(packet(&x)), Request::CommitModule(Provenance::Source), Request::Quit] {
             send(&mut input, &request).unwrap();
         }
@@ -6895,8 +7022,8 @@ mod tests {
         let section = |result: Result<Vec<u8>, RequestError>| { let mut bytes = result.unwrap(); let rest = bytes.split_off(32); (<[u8; 32]>::try_from(bytes).unwrap(), rest) };
         let mut first = Vec::new();
         for request in [register(0), register(1), register(2),
-            Request::BeginModule(native(0)), check(packet(&x)), Request::CommitModule(Provenance::Source),
-            Request::BeginModule(native(1)), check(packet(&x)), Request::CommitModule(Provenance::Source), Request::Quit] {
+            Request::BeginModule(wire_mod(native(0))), check(packet(&x)), Request::CommitModule(Provenance::Source),
+            Request::BeginModule(wire_mod(native(1))), check(packet(&x)), Request::CommitModule(Provenance::Source), Request::Quit] {
             send(&mut first, &request).unwrap();
         }
         let mut kernel = test_kernel();
@@ -6910,7 +7037,7 @@ mod tests {
         let copy = section(receive::<Response>(&mut output).unwrap().result);
         let module2 = NativeModule { imports: vec![(1, copy.0)], ..native(2) };
         let mut second = Vec::new();
-        for request in [Request::BeginModule(module2), check(packet(&x)), Request::CommitModule(Provenance::Source), Request::Quit] {
+        for request in [Request::BeginModule(wire_mod(module2)), check(packet(&x)), Request::CommitModule(Provenance::Source), Request::Quit] {
             send(&mut second, &request).unwrap();
         }
         let mut output = Vec::new();
@@ -6937,7 +7064,7 @@ mod tests {
         let after = Const { name: st.names.of("after"), ..first.clone() };
         let declared = |c: &Const| Request::Declared(name(&st, c.name));
         let mut input = Vec::new();
-        for request in [register(1), Request::BeginModule(native(1)), check(Writer::transport(&st, &[&first, &bad_thm, &bad_def, &after])), Request::CheckDetails,
+        for request in [register(1), Request::BeginModule(wire_mod(native(1))), check(Writer::transport(&st, &[&first, &bad_thm, &bad_def, &after])), Request::CheckDetails,
             Request::CommitModule(Provenance::Source), declared(&first), declared(&bad_thm), declared(&bad_def), declared(&after), Request::Quit] {
             send(&mut input, &request).unwrap();
         }
@@ -6972,7 +7099,7 @@ mod tests {
         let nope = st.cnst(nope, &[]);
         let bad = Const { name: st.names.of("bad"), ty: nope, kind: Kind::Def { value: nope, hints: Hints::Opaque, all: Block::Alone, partial: false }, ..good.clone() };
         let mut input = Vec::new();
-        for request in [register(4), Request::BeginModule(native(4)), check(Writer::transport(&st, &[&bad])),
+        for request in [register(4), Request::BeginModule(wire_mod(native(4))), check(Writer::transport(&st, &[&bad])),
             check(Writer::transport(&st, &[&good])), Request::CommitModule(Provenance::Source),
             Request::Declared(name(&st, good.name)), Request::Declared(name(&st, bad.name)), Request::Quit] {
             send(&mut input, &request).unwrap();
@@ -7008,7 +7135,7 @@ mod tests {
         let constructor = Const { name: ctor, ty: unit,
             kind: Kind::Ctor { induct: root, cidx: 0, nparams: 0, nfields: 0 }, ..prefix.clone() };
         let mut input = Vec::new();
-        for request in [register(5), Request::BeginModule(native(5)), check(Writer::transport(&st, &[&prefix])),
+        for request in [register(5), Request::BeginModule(wire_mod(native(5))), check(Writer::transport(&st, &[&prefix])),
             Request::Inductive(Writer::transport(&st, &[&block, &constructor])),
             check(Writer::transport(&st, &[&suffix])), Request::RollbackModule,
             Request::Declared(name(&st, prefix.name)), Request::Declared(name(&st, root)),
@@ -7269,7 +7396,7 @@ mod tests {
     #[test]
     fn failed_forward_stops_before_pipelined_rollback() {
         let mut input = Vec::new();
-        for request in [register(0), Request::BeginModule(native(0)), Request::CommitModule(Provenance::Source), Request::RollbackModule, Request::Quit] {
+        for request in [register(0), Request::BeginModule(wire_mod(native(0))), Request::CommitModule(Provenance::Source), Request::RollbackModule, Request::Quit] {
             send(&mut input, &request).unwrap();
         }
         let mut input = input.as_slice();
@@ -7377,8 +7504,9 @@ mod tests {
         let mut producer = test_kernel();
         producer.input.name_native_module(0, "Module0").unwrap();
         let mut module = ModuleTransaction(None);
-        module.begin(&mut producer, native(0)).unwrap();
-        let (_, hash, bytes) = module.commit(&mut producer, Provenance::Source).unwrap();
+        let mut axioms = AxiomNames::owned();
+        module.begin(&mut producer, &mut axioms, wire_mod(native(0)).module).unwrap();
+        let (_, hash, bytes) = module.commit(&mut producer, &mut axioms, Provenance::Source).unwrap();
         let path = std::env::temp_dir().join(format!("leap-forward-{}.sec", std::process::id()));
         std::fs::write(&path, &bytes).unwrap();
         let at = SectionAt { path: path.clone(), offset: 0, len: bytes.len() as u64, hash };
@@ -7426,7 +7554,7 @@ mod tests {
 
         // Produce a valid section bytes blob in an independent kernel so its digest is NOT committed in the test kernel.
         let mut other_in = Vec::new();
-        for req in [register(0), Request::BeginModule(native(0)), Request::Check(packet.clone(), Vec::new()), Request::CommitModule(Provenance::Source), Request::Quit] {
+        for req in [register(0), Request::BeginModule(wire_mod(native(0))), Request::Check(packet.clone(), Vec::new()), Request::CommitModule(Provenance::Source), Request::Quit] {
             send(&mut other_in, &req).unwrap();
         }
         let mut other_out = Vec::new();
@@ -7447,11 +7575,11 @@ mod tests {
         for req in [
             register(0),
             register(1),
-            Request::BeginModule(native(1)),
+            Request::BeginModule(wire_mod(native(1))),
             Request::CommitModule(Provenance::Source),
-            Request::ImportSection(native(0), forged_at.clone()),
+            Request::ImportSection(wire_mod(native(0)), forged_at.clone()),
             Request::AllowPreexisting(vec![(0, forged_hash)]),
-            Request::ImportCachedSection(native(0), forged_at),
+            Request::ImportCachedSection(wire_mod(native(0)), forged_at),
             Request::Quit,
         ] {
             send(&mut reqs, &req).unwrap();
@@ -7487,7 +7615,7 @@ mod tests {
         // Kernel 1 commits module 0 and writes to the shared trust log before ending.
         let trust1 = std::sync::Mutex::new(TrustState::with_log(&trust_log).unwrap());
         let mut reqs1 = Vec::new();
-        for req in [register(0), Request::BeginModule(native(0)), Request::Check(packet_a, Vec::new()), Request::CommitModule(Provenance::Source), Request::Quit] {
+        for req in [register(0), Request::BeginModule(wire_mod(native(0))), Request::Check(packet_a, Vec::new()), Request::CommitModule(Provenance::Source), Request::Quit] {
             send(&mut reqs1, &req).unwrap();
         }
         let mut out1 = Vec::new();
@@ -7502,7 +7630,7 @@ mod tests {
 
         // An independent kernel produces a valid section for module 1 that kernel 1 never committed.
         let mut other_in = Vec::new();
-        for req in [register(1), Request::BeginModule(native(1)), Request::Check(packet_b, Vec::new()), Request::CommitModule(Provenance::Source), Request::Quit] {
+        for req in [register(1), Request::BeginModule(wire_mod(native(1))), Request::Check(packet_b, Vec::new()), Request::CommitModule(Provenance::Source), Request::Quit] {
             send(&mut other_in, &req).unwrap();
         }
         let mut other_out = Vec::new();
@@ -7522,8 +7650,8 @@ mod tests {
         for req in [
             register(0),
             register(1),
-            Request::ImportSection(native(0), at_a),
-            Request::ImportSection(native(1), at_b),
+            Request::ImportSection(wire_mod(native(0)), at_a),
+            Request::ImportSection(wire_mod(native(1)), at_b),
             Request::AllowPreexisting(vec![(1, hash_b)]),
             Request::Quit,
         ] {
@@ -7584,7 +7712,7 @@ mod tests {
         // Produce two valid kernel sections from independent builds: one in the trusted store, one outside.
         let produce = |idx: u32, packet: Vec<u8>, path: std::path::PathBuf| {
             let mut reqs = Vec::new();
-            for req in [register(idx), Request::BeginModule(native(idx)), Request::Check(packet, Vec::new()), Request::CommitModule(Provenance::Source), Request::Quit] {
+            for req in [register(idx), Request::BeginModule(wire_mod(native(idx))), Request::Check(packet, Vec::new()), Request::CommitModule(Provenance::Source), Request::Quit] {
                 send(&mut reqs, &req).unwrap();
             }
             let mut out = Vec::new();
@@ -7609,8 +7737,8 @@ mod tests {
         for req in [
             register(0),
             register(1),
-            Request::ImportSection(native(0), at_in),
-            Request::ImportSection(native(1), at_out),
+            Request::ImportSection(wire_mod(native(0)), at_in),
+            Request::ImportSection(wire_mod(native(1)), at_out),
             Request::Quit,
         ] {
             send(&mut reqs, &req).unwrap();
@@ -7630,8 +7758,8 @@ mod tests {
     #[test]
     fn a_rollback_after_a_refused_commit_is_answered() {
         let mut input = Vec::new();
-        for request in [register(4), Request::BeginModule(native(4)), Request::RollbackModule, Request::RollbackModule,
-            Request::BeginModule(native(4)), Request::CommitModule(Provenance::Source), Request::Quit] {
+        for request in [register(4), Request::BeginModule(wire_mod(native(4))), Request::RollbackModule, Request::RollbackModule,
+            Request::BeginModule(wire_mod(native(4))), Request::CommitModule(Provenance::Source), Request::Quit] {
             send(&mut input, &request).unwrap();
         }
         let mut kernel = test_kernel();
@@ -7681,7 +7809,7 @@ mod tests {
         };
         // Build module 0 (A), module 1 (b over A), and 16 independent empty modules to exercise the parallel path (>= 16).
         let mut first = Vec::new();
-        for request in [register(0), Request::BeginModule(native(0)), check(Writer::transport(&st, &[&a])),
+        for request in [register(0), Request::BeginModule(wire_mod(native(0))), check(Writer::transport(&st, &[&a])),
             Request::CommitModule(Provenance::Source), Request::Quit] {
             send(&mut first, &request).unwrap();
         }
@@ -7692,8 +7820,8 @@ mod tests {
 
         let mod1 = NativeModule { imports: vec![(0, sec0.0)], ..native(1) };
         let mut second = Vec::new();
-        for request in [register(0), register(1), Request::ImportSection(native(0), at("0", &sec0)),
-            Request::BeginModule(mod1.clone()), check(Writer::transport(&st, &[&b])),
+        for request in [register(0), register(1), Request::ImportSection(wire_mod(native(0)), at("0", &sec0)),
+            Request::BeginModule(wire_mod(mod1.clone())), check(Writer::transport(&st, &[&b])),
             Request::CommitModule(Provenance::Source), Request::Quit] {
             send(&mut second, &request).unwrap();
         }
@@ -7705,7 +7833,7 @@ mod tests {
         let mut all_sections = vec![(native(0), at("0", &sec0)), (mod1.clone(), at("1", &sec1))];
         for idx in 2u32..18u32 {
             let mut reqs = Vec::new();
-            for request in [register(idx), Request::BeginModule(native(idx)),
+            for request in [register(idx), Request::BeginModule(wire_mod(native(idx))),
                 Request::CommitModule(Provenance::Source), Request::Quit] {
                 send(&mut reqs, &request).unwrap();
             }
@@ -7738,7 +7866,7 @@ mod tests {
         };
         let expected = "unexpected internal error: kernel: checker unavailable";
         for request in [
-            Request::ImportSection(native(0), all_sections[0].1.clone()),
+            Request::ImportSection(wire_mod(native(0)), all_sections[0].1.clone()),
             Request::LoadAndReplayBootstrap(None, bootstrap(18)),
         ] {
             let reply = fail_import(request);
@@ -7818,9 +7946,9 @@ mod tests {
         let mut perm_reqs = Vec::new();
         for request in [
             register(0), register(1), register(2),
-            Request::ImportSection(all_sections[0].0.clone(), all_sections[0].1.clone()),
-            Request::ImportSection(all_sections[2].0.clone(), all_sections[2].1.clone()),
-            Request::ImportSection(all_sections[1].0.clone(), all_sections[1].1.clone()),
+            Request::ImportSection(wire_mod(all_sections[0].0.clone()), all_sections[0].1.clone()),
+            Request::ImportSection(wire_mod(all_sections[2].0.clone()), all_sections[2].1.clone()),
+            Request::ImportSection(wire_mod(all_sections[1].0.clone()), all_sections[1].1.clone()),
             Request::WriteImage(dir.join("perm-prefix.image"), vec![order[0], order[2], order[1]]),
             Request::Quit,
         ] {
@@ -8544,7 +8672,7 @@ mod tests {
             let mut reqs = Vec::new();
             for r in [
                 Request::RegisterModule { index, name: mod_name.into() },
-                Request::BeginModule(NativeModule { index, name: mod_name.into(), imports: Vec::new(), partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default() }),
+                Request::BeginModule(wire_mod(NativeModule { index, name: mod_name.into(), imports: Vec::new(), partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default() })),
                 Request::Check(pkt, Vec::new()),
                 Request::CommitModule(Provenance::Source),
                 Request::Quit,
@@ -8602,8 +8730,8 @@ mod tests {
             Request::AllowPreexisting(vec![(1, at_pre.hash)]),
             Request::LoadBootstrapImage(dep_img, vec![(0, at_dep.hash)], vec![]),
             Request::RegisterModules(vec![(1, "Pre".into()), (2, "NonPrefix".into())]),
-            Request::ImportSection(NativeModule { index: m_pre.index, name: m_pre.name.clone(), imports: Vec::new(), partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default() }, at_pre),
-            Request::ImportSection(NativeModule { index: m_non.index, name: m_non.name.clone(), imports: Vec::new(), partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default() }, at_non),
+            Request::ImportSection(wire_mod(NativeModule { index: m_pre.index, name: m_pre.name.clone(), imports: Vec::new(), partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default() }), at_pre),
+            Request::ImportSection(wire_mod(NativeModule { index: m_non.index, name: m_non.name.clone(), imports: Vec::new(), partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default() }), at_non),
             Request::Declared(name(&st, d_dep.name)),
             Request::Declared(name(&st, d_pre.name)),
             Request::Declared(name(&st, d_non.name)),
@@ -9235,7 +9363,7 @@ mod tests {
             let mut reqs = Vec::new();
             for r in [
                 Request::RegisterModule { index, name: mod_name.into() },
-                Request::BeginModule(NativeModule { index, name: mod_name.into(), imports: Vec::new(), partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default() }),
+                Request::BeginModule(wire_mod(NativeModule { index, name: mod_name.into(), imports: Vec::new(), partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default() })),
                 Request::Check(pkt, Vec::new()),
                 Request::CommitModule(Provenance::Source),
                 Request::Quit,
@@ -9374,7 +9502,7 @@ mod tests {
             let mut reqs = Vec::new();
             for r in [
                 Request::RegisterModule { index, name: mod_name.into() },
-                Request::BeginModule(NativeModule { index, name: mod_name.into(), imports: Vec::new(), partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default() }),
+                Request::BeginModule(wire_mod(NativeModule { index, name: mod_name.into(), imports: Vec::new(), partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default() })),
                 Request::Check(pkt, Vec::new()),
                 Request::CommitModule(Provenance::Source),
                 Request::Quit,
@@ -9485,7 +9613,7 @@ mod tests {
             let mut reqs = Vec::new();
             for r in [
                 Request::RegisterModule { index, name: mod_name.into() },
-                Request::BeginModule(NativeModule { index, name: mod_name.into(), imports: Vec::new(), partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default() }),
+                Request::BeginModule(wire_mod(NativeModule { index, name: mod_name.into(), imports: Vec::new(), partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default() })),
                 Request::Check(Writer::transport(&st, &[c]), Vec::new()),
                 Request::CommitModule(Provenance::Source),
                 Request::Quit,
@@ -9605,7 +9733,7 @@ mod tests {
         let mut reqs1 = Vec::new();
         for r in [
             Request::RegisterModules(vec![(0, "M0".into()), (1, "M1".into()), (2, "M2".into())]),
-            Request::BeginModule(m0.clone()),
+            Request::BeginModule(wire_mod(m0.clone())),
             Request::CheckStrict(pkt_m0, h(0)),
             Request::CommitModule(Provenance::Source),
         ] {
@@ -9623,7 +9751,7 @@ mod tests {
         let m1 = NativeModule { index: 1, name: "M1".into(), imports: vec![(0, m0_hash)], partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default() };
         let mut reqs2 = Vec::new();
         for r in [
-            Request::BeginModule(m1),
+            Request::BeginModule(wire_mod(m1)),
             Request::CheckStrict(pkt_m1, h(0)),
             Request::CommitModule(Provenance::Source),
             Request::Fork("unused-session".into(), 0),
@@ -9640,7 +9768,7 @@ mod tests {
         let m2 = NativeModule { index: 2, name: "M2".into(), imports: vec![(0, m0_hash)], partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default() };
         let mut reqs3 = Vec::new();
         for r in [
-            Request::BeginModule(m2),
+            Request::BeginModule(wire_mod(m2)),
             Request::CheckStrict(pkt_m2, h(0)),
             Request::CommitModule(Provenance::Source),
             Request::Quit,
@@ -10104,6 +10232,7 @@ mod tests {
         let sources = KernelSources {
             image: Some((base_img.clone(), vec![(0, h0)])),
             image_slots: None,
+            workspace_start: None,
             registered: vec![(1, "M1".into())],
             imported: vec![(m1.clone(), at1.clone(), false)],
             partial_axioms: Vec::new(),
@@ -10397,7 +10526,7 @@ mod tests {
         peer.mark_started().unwrap();
         let mut reqs2 = Vec::new();
         send(&mut reqs2, &Request::RegisterModule { index: 0, name: "M0".into() }).unwrap();
-        send(&mut reqs2, &Request::ImportSection(m0.clone(), at0.clone())).unwrap();
+        send(&mut reqs2, &Request::ImportSection(wire_mod(m0.clone()), at0.clone())).unwrap();
         send(&mut reqs2, &Request::Quit).unwrap();
         let mut out2 = Vec::new();
         requests(&mut kernel, &mut reqs2.as_slice(), &mut out2, &mut ep, &mut frozen, &trust).unwrap();
@@ -10437,7 +10566,7 @@ mod tests {
         let trust_cached = std::sync::Mutex::new(ts_cached);
         let mut cached_reqs = Vec::new();
         send(&mut cached_reqs, &Request::RegisterModule { index: 0, name: "M0".into() }).unwrap();
-        send(&mut cached_reqs, &Request::ImportCachedSection(m0.clone(), at0.clone())).unwrap();
+        send(&mut cached_reqs, &Request::ImportCachedSection(wire_mod(m0.clone()), at0.clone())).unwrap();
         send(&mut cached_reqs, &Request::Quit).unwrap();
         let mut cached_out = Vec::new();
         let cached_res = requests(&mut test_kernel(), &mut cached_reqs.as_slice(), &mut cached_out, &mut Endpoint::local(), &mut None, &trust_cached);
@@ -10457,7 +10586,7 @@ mod tests {
         let trust_commit = std::sync::Mutex::new(ts_commit);
         let mut commit_reqs = Vec::new();
         send(&mut commit_reqs, &Request::RegisterModule { index: 0, name: "M0".into() }).unwrap();
-        send(&mut commit_reqs, &Request::BeginModule(m0.clone())).unwrap();
+        send(&mut commit_reqs, &Request::BeginModule(wire_mod(m0.clone()))).unwrap();
         send(&mut commit_reqs, &Request::CommitModule(Provenance::Source)).unwrap();
         send(&mut commit_reqs, &Request::Quit).unwrap();
         let mut commit_out = Vec::new();
@@ -10640,6 +10769,7 @@ mod tests {
         let sources = KernelSources {
             image: Some((boot_img.clone(), vec![(0, h0)])),
             image_slots: None,
+            workspace_start: None,
             registered: vec![(1, "M1".into()), (2, "M2".into()), (3, "M3".into()), (4, "M4".into())],
             imported: vec![(m1.clone(), at1.clone(), false), (m2.clone(), at2.clone(), true), (m4.clone(), at4.clone(), true)],
             partial_axioms: Vec::new(),
@@ -10751,5 +10881,332 @@ mod tests {
         kernel.commit_module(Provenance::Source).unwrap();
         drop(kernel);
         assert_eq!(thread.join().unwrap(), Stop::Quit);
+    }
+
+    #[test]
+    fn wire_partial_axioms_dedup_and_unknown_index_refused() {
+        let dir = std::env::temp_dir().join(format!("leap-wire-axioms-dedup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let p: WireName = vec![Component::Str("p".into())];
+        let q: WireName = vec![Component::Str("q".into())];
+
+        // 1. WireAxiomEncoder assigns monotonic indices and sends each (owner, WireName) once.
+        let mut enc = WireAxiomEncoder::default();
+        let mut m1 = native(1);
+        m1.partial_axioms = vec![(0, p.clone())];
+        let w1 = enc.encode(m1);
+        assert_eq!(w1.new_axioms, vec![(0, p.clone())]);
+        assert_eq!(w1.module.partial_axioms, vec![0]);
+
+        let mut m2 = native(2);
+        m2.partial_axioms = vec![(0, p.clone()), (0, q.clone())];
+        let w2 = enc.encode(m2);
+        assert_eq!(w2.new_axioms, vec![(0, q.clone())]);
+        assert_eq!(w2.module.partial_axioms, vec![0, 1]);
+
+        let mut m3 = native(3);
+        m3.partial_axioms = vec![(0, p.clone())];
+        let w3 = enc.encode(m3);
+        assert!(w3.new_axioms.is_empty(), "repeated partial axiom must not be resent");
+        assert_eq!(w3.module.partial_axioms, vec![0]);
+
+        // Build a valid M0 section with partial def `p : Type := Prop` and a valid M1 section.
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let one = st.lv.succ(crate::level::LevelStore::ZERO);
+        let ty0 = st.sort(one);
+        let p_const = Const {
+            name: st.names.of("p"),
+            lparams: vec![],
+            ty: ty0,
+            kind: Kind::Def { value: prop, hints: Hints::Regular(0), all: Block::Alone, partial: true },
+            unsafe_: false,
+        };
+        let sec_of = |reqs: Vec<Request>, reply_idx: usize, fname: &str| {
+            let mut buf = Vec::new();
+            for r in &reqs { send(&mut buf, r).unwrap(); }
+            let mut out = Vec::new();
+            requests(&mut test_kernel(), &mut buf.as_slice(), &mut out, &mut Endpoint::local(), &mut None, &std::sync::Mutex::new(TrustState::new())).unwrap();
+            let mut cur = out.as_slice();
+            let mut bytes = Vec::new();
+            for i in 0..=reply_idx {
+                let res = receive::<Response>(&mut cur).unwrap().result.unwrap();
+                if i == reply_idx { bytes = res; }
+            }
+            let hash: crate::artifact::Hash = bytes[..32].try_into().unwrap();
+            let path = dir.join(fname);
+            std::fs::write(&path, &bytes[32..]).unwrap();
+            SectionAt { path, offset: 0, len: (bytes.len() - 32) as u64, hash }
+        };
+        let at0 = sec_of(vec![
+            register(0),
+            Request::BeginModule(wire_mod(native(0))),
+            check(Writer::transport(&st, &[&p_const])),
+            Request::CommitModule(Provenance::Source),
+            Request::Quit,
+        ], 3, "m0.sec");
+        let mut m1_mod = native(1);
+        m1_mod.imports = vec![(0, at0.hash)];
+        let at1 = sec_of(vec![
+            register(0),
+            register(1),
+            Request::ImportSection(wire_mod(native(0)), at0.clone()),
+            Request::BeginModule(wire_mod(m1_mod.clone())),
+            Request::CommitModule(Provenance::Source),
+            Request::Quit,
+        ], 4, "m1.sec");
+
+        // 2. Unknown partial-axiom indices must be refused (never skipped) on ImportSection,
+        //    ImportCachedSection, and BeginModule, and a refused request carrying new_axioms must
+        //    still keep Endpoint::wire_axioms in lockstep with the client.
+        let bad_imp = WireModule {
+            new_axioms: Vec::new(),
+            module: NativeModule {
+                index: 1, name: "Module1".into(), imports: vec![(0, at0.hash)],
+                partial_axioms: vec![0], expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default(),
+            },
+        };
+        let bad_begin = WireModule {
+            new_axioms: Vec::new(),
+            module: NativeModule {
+                index: 2, name: "Module2".into(), imports: vec![(0, at0.hash)],
+                partial_axioms: vec![7], expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default(),
+            },
+        };
+        // Refused ImportSection (bad section path) that introduces index 0 = (0, p).
+        let failing_with_new = WireModule {
+            new_axioms: vec![(0, p.clone())],
+            module: NativeModule {
+                index: 1, name: "Module1".into(), imports: vec![(0, at0.hash)],
+                partial_axioms: vec![0], expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default(),
+            },
+        };
+        let missing_at = SectionAt { path: dir.join("missing.sec"), offset: 0, len: 1, hash: at1.hash };
+        // Follow-up BeginModule reusing index 0 with empty new_axioms.
+        let good_reuse = WireModule {
+            new_axioms: Vec::new(),
+            module: NativeModule {
+                index: 2, name: "Module2".into(), imports: vec![(0, at0.hash)],
+                partial_axioms: vec![0], expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default(),
+            },
+        };
+        let mut reqs = Vec::new();
+        for r in [
+            register(0),
+            register(1),
+            register(2),
+            Request::ImportSection(wire_mod(native(0)), at0.clone()),
+            Request::ImportSection(bad_imp.clone(), at1.clone()),
+            Request::ImportCachedSection(bad_imp, at1.clone()),
+            Request::BeginModule(bad_begin),
+            Request::ImportSection(failing_with_new, missing_at),
+            Request::BeginModule(good_reuse),
+            Request::CommitModule(Provenance::Source),
+            Request::Quit,
+        ] {
+            send(&mut reqs, &r).unwrap();
+        }
+        let mut out = Vec::new();
+        requests(&mut test_kernel(), &mut reqs.as_slice(), &mut out, &mut Endpoint::local(), &mut None, &std::sync::Mutex::new(TrustState::new())).unwrap();
+        let mut cur = out.as_slice();
+        for _ in 0..4 { receive::<Response>(&mut cur).unwrap().result.unwrap(); }
+        for label in ["ImportSection", "ImportCachedSection", "BeginModule"] {
+            let err = receive::<Response>(&mut cur).unwrap().result.unwrap_err();
+            let RequestError::Refused(msg) = err else { panic!("{label}: expected Refused, got {err:?}") };
+            assert!(msg.contains("unknown partial axiom index"), "{label}: unexpected error: {msg}");
+        }
+        // failing_with_new is refused on missing file, yet registers index 0 = (0, p).
+        assert!(matches!(receive::<Response>(&mut cur).unwrap().result, Err(RequestError::Refused(_))));
+        // good_reuse uses index 0 without resending (0, p) and commits cleanly.
+        receive::<Response>(&mut cur).unwrap().result.unwrap();
+        receive::<Response>(&mut cur).unwrap().result.unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wire_partial_axioms_after_restart_fork_restage_and_rollback() {
+        let pid = std::process::id();
+        let dir = std::env::temp_dir().join(format!("leap-wire-axioms-lifecycle-{pid}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let exe = std::env::current_exe().unwrap();
+        let bin = exe.ancestors().map(|d| d.join("leap-elab")).find(|p| p.is_file())
+            .unwrap_or_else(|| panic!("no leap-elab binary above {}", exe.display()));
+
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let one = st.lv.succ(crate::level::LevelStore::ZERO);
+        let ty0 = st.sort(one);
+        let p_name = st.names.of("p");
+        let p_const = Const {
+            name: p_name,
+            lparams: vec![],
+            ty: ty0,
+            kind: Kind::Def { value: prop, hints: Hints::Regular(0), all: Block::Alone, partial: true },
+            unsafe_: false,
+        };
+        let p_expr = st.cnst(p_name, &[]);
+        // A partial def referencing `p`: valid when `p` is NOT a partial axiom, REFUSED when `p` IS a partial axiom.
+        let uses_p = Const {
+            name: st.names.of("usesP"),
+            lparams: vec![],
+            ty: ty0,
+            kind: Kind::Def { value: p_expr, hints: Hints::Regular(0), all: Block::Alone, partial: true },
+            unsafe_: false,
+        };
+        let ok1 = Const {
+            name: st.names.of("ok1"),
+            lparams: vec![],
+            ty: ty0,
+            kind: Kind::Def { value: prop, hints: Hints::Regular(0), all: Block::Alone, partial: false },
+            unsafe_: false,
+        };
+        let ok2 = Const {
+            name: st.names.of("ok2"),
+            lparams: vec![],
+            ty: ty0,
+            kind: Kind::Def { value: prop, hints: Hints::Regular(0), all: Block::Alone, partial: false },
+            unsafe_: false,
+        };
+
+        let env = crate::env::Env::new(Vec::new());
+        let p_wire: WireName = vec![Component::Str("p".into())];
+        let write_sec = |fname: &str, hash: crate::artifact::Hash, bytes: Vec<u8>| {
+            let path = dir.join(fname);
+            std::fs::write(&path, &bytes).unwrap();
+            SectionAt { path, offset: 0, len: bytes.len() as u64, hash }
+        };
+
+        // Produce sections for M0 (`p`), M1 (`ok1`), M2 (`ok2`), and M3 (`usesP`, built without partial axiom `p`).
+        let mut prod = BuildKernel::start_bin(&bin).unwrap();
+        prod.register_modules(&[(0, "M0".into()), (1, "M1".into()), (2, "M2".into()), (3, "M3".into())]).unwrap();
+        let m0 = NativeModule { index: 0, name: "M0".into(), imports: Vec::new(), partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default() };
+        prod.begin_module(m0.clone()).unwrap();
+        prod.check(&st, &env, &[&p_const]).unwrap();
+        let (h0, b0_sec) = prod.commit_module(Provenance::Source).unwrap();
+        let at0 = write_sec("m0.sec", h0, b0_sec);
+
+        let mod_with = |index: u32, name: &str, with_p: bool| NativeModule {
+            index,
+            name: name.into(),
+            imports: vec![(0, h0)],
+            partial_axioms: if with_p { vec![(0, p_wire.clone())] } else { Vec::new() },
+            expose_all: true,
+            expose_private_of: Vec::new(),
+            unexposed_defs: Default::default(),
+        };
+
+        prod.begin_module(mod_with(1, "M1", true)).unwrap();
+        prod.check(&st, &env, &[&ok1]).unwrap();
+        let (h1, b1_sec) = prod.commit_module(Provenance::Source).unwrap();
+        let at1 = write_sec("m1.sec", h1, b1_sec);
+
+        prod.begin_module(mod_with(2, "M2", true)).unwrap();
+        prod.check(&st, &env, &[&ok2]).unwrap();
+        let (h2, b2_sec) = prod.commit_module(Provenance::Source).unwrap();
+        let at2 = write_sec("m2.sec", h2, b2_sec);
+
+        prod.begin_module(mod_with(3, "M3", false)).unwrap();
+        prod.check(&st, &env, &[&uses_p]).unwrap();
+        let (h3, b3_sec) = prod.commit_module(Provenance::Source).unwrap();
+        let at3 = write_sec("m3.sec", h3, b3_sec);
+        drop(prod);
+
+        // Sanity: importing M3 WITHOUT partial axiom `p` succeeds; WITH `p` is refused by the kernel.
+        let assert_enforces_p = |w: &mut BuildKernel, label: &str| {
+            let err = w.import_section(mod_with(3, "M3", true), at3.clone())
+                .expect_err(&format!("{label}: M3 using partial def `p` must be refused when `p` is a partial axiom"));
+            assert!(!err.contains("unknown partial axiom index"), "{label}: unexpected wire index error: {err}");
+            assert!(!err.contains("uncommitted"), "{label}: M3 must fail on partial-axiom check, not trust: {err}");
+        };
+
+        // 1. Restart: fresh BuildKernel process starts with an empty wire table and re-learns `(0, p)`.
+        let mut w_restart = BuildKernel::start_bin(&bin).unwrap();
+        w_restart.register_modules(&[(0, "M0".into()), (1, "M1".into()), (2, "M2".into()), (3, "M3".into())]).unwrap();
+        w_restart.import_section(m0.clone(), at0.clone()).unwrap();
+        w_restart.import_section(mod_with(1, "M1", true), at1.clone()).unwrap();
+        w_restart.import_section(mod_with(2, "M2", true), at2.clone()).unwrap();
+        assert_enforces_p(&mut w_restart, "restart");
+        drop(w_restart);
+
+        // 2. Fork: both the forked session (fresh connection) AND the base worker (whose `kernel.input`
+        //    was frozen & thawed by `publish_frozen`, bumping `input_gen`) resolve `(0, p)` correctly.
+        let mut base = BuildKernel::start_bin(&bin).unwrap();
+        base.allow_preexisting(vec![(2, h2), (3, h3)]).unwrap();
+        base.register_modules(&[(0, "M0".into()), (1, "M1".into()), (2, "M2".into()), (3, "M3".into())]).unwrap();
+        base.import_section(m0.clone(), at0.clone()).unwrap();
+        base.import_section(mod_with(1, "M1", true), at1.clone()).unwrap();
+        let sock = format!("leap-test-wire-axioms-fork-{pid}");
+        base.fork(&sock, 1).unwrap();
+
+        let mut forked = BuildKernel::connect(&sock).unwrap();
+        forked.import_section(mod_with(2, "M2", true), at2.clone()).unwrap();
+        assert_enforces_p(&mut forked, "forked-session");
+        drop(forked);
+
+        // Base worker reuses wire index 0 on its freshly thawed input, then restages `[M0, M1]`.
+        let restage_img = dir.join("restage.image");
+        let snap = base.start_restage(&restage_img).unwrap();
+        base.await_restage(&restage_img).unwrap();
+        base.import_section(mod_with(2, "M2", true), at2.clone()).unwrap();
+        assert_enforces_p(&mut base, "base-after-fork");
+
+        // 3. Restage: both a restaged replacement worker (replaying `M2` with partial axiom `p` in
+        //    its tail) AND a same-connection `load_bootstrap_image` (re-interning wire index 0 in
+        //    the new input).
+        let img_m0_m1 = dir.join("m0-m1.image");
+        std::fs::copy(&restage_img, &img_m0_m1).unwrap();
+        base.restage_with(
+            || {
+                let mut w = BuildKernel::start_bin(&bin)?;
+                w.allow_preexisting(vec![(2, h2), (3, h3)])?;
+                Ok(w)
+            },
+            &restage_img,
+            snap.clone(),
+            &[(mod_with(2, "M2", true), at2.clone(), false)],
+            &[],
+        ).unwrap();
+        base.flush_imports().unwrap();
+        assert_enforces_p(&mut base, "restaged-worker");
+
+        // Same-connection LoadBootstrapImage replaces `kernel.input` while keeping wire index 0.
+        base.load_bootstrap_image(&img_m0_m1, snap, Vec::new()).unwrap();
+        base.register_modules(&[(2, "M2".into()), (3, "M3".into())]).unwrap();
+        base.import_section(mod_with(2, "M2", true), at2.clone()).unwrap();
+        assert_enforces_p(&mut base, "same-conn-reload-after-restage");
+        drop(base);
+
+        // 4. Editor rollback (`Retract` + `RollbackModule`): cached kernel handles are invalidated and
+        //    subsequent imports and `BeginModule` on the same connection still enforce `(0, p)`.
+        let mut ed = BuildKernel::start_bin(&bin).unwrap();
+        ed.allow_preexisting(vec![(1, h1), (3, h3)]).unwrap();
+        ed.register_modules(&[(0, "M0".into()), (1, "M1".into()), (2, "M2".into()), (3, "M3".into())]).unwrap();
+        ed.import_section(m0.clone(), at0.clone()).unwrap();
+        ed.begin_module(mod_with(1, "M1", true)).unwrap();
+        let cp = ed.command_checkpoint(0).unwrap();
+        ed.check_tentative(&mut st, &env, &[], &[&ok1], false, &Limits::NONE).unwrap();
+        assert!(ed.rollback_to_command(&cp).unwrap());
+        ed.rollback_module().unwrap();
+
+        // After Retract + RollbackModule, import with wire index 0 succeeds for M1 and refuses M3.
+        ed.import_section(mod_with(1, "M1", true), at1.clone()).unwrap();
+        assert_enforces_p(&mut ed, "editor-after-rollback");
+        // And BeginModule with wire index 0 exposes `p` as an unsafe partial axiom (`usesP` refused),
+        // while empty `partial_axioms` keeps `p` as a partial definition (`usesP` accepted).
+        ed.begin_module(mod_with(2, "M2", true)).unwrap();
+        assert!(ed.check_tentative(&mut st, &env, &[], &[&uses_p], false, &Limits::NONE).is_err(),
+            "after rollback, BeginModule with partial axiom `p` must reject partial def referencing `p`");
+        ed.rollback_module().unwrap();
+        ed.begin_module(mod_with(2, "M2", false)).unwrap();
+        ed.check_tentative(&mut st, &env, &[], &[&uses_p], false, &Limits::NONE).unwrap();
+        ed.rollback_module().unwrap();
+        drop(ed);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

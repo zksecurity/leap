@@ -683,6 +683,7 @@ fn build_with(
     if let Some(slots) = early_sources.image_slots {
         m.root_kernels.sources.image_slots = Some(slots);
     }
+    m.root_kernels.sources.workspace_start = Some(full_deps as u32);
     startup_phase("native environment", &mut phase);
     // The set's modules' renames, agreed across them once ([`visible_renames`]): every module of the build sees its set.
     let set_renames: FxHashMap<u32, Vec<(Name, Name)>> = set_data.renames(&mut m.st.names);
@@ -3252,7 +3253,7 @@ fn try_start_live_ws_replay(
         return None;
     }
     let suffix_bytes: u64 = placed[start..].iter().map(|at| at.len).sum();
-    if suffix_bytes > super::checkpoint::available_memory() / 4 {
+    if suffix_bytes > leap_sys::memory::available_memory() / 4 {
         return None;
     }
     let manifest_meta = dep_manifest_meta_for(set, placed);
@@ -4916,7 +4917,7 @@ impl Proofs {
         if self.width != 0 { return true; }
         if !self.admission.ready(start, total) { return false; }
         let limit = recovery::module_width();
-        let mut count = super::completion::proof_readers(limit, super::checkpoint::available_memory());
+        let mut count = super::completion::proof_readers(limit, leap_sys::memory::available_memory());
         if recovery::in_lane() {
             self.slots = recovery::proof_slots(limit, count);
             count = self.slots.len();
@@ -5150,7 +5151,7 @@ impl LintResults {
                 if self.trace && matches!(reason, lint_worker::Decline::Unexpected(_)) {
                     return Err(report.failure(reason.to_string()));
                 }
-                let (messages, extra) = e.run_deferred_lint(fallback, vec![], false)
+                let (messages, extra, _, _) = e.run_deferred_lint(fallback, vec![], false)
                     .map_err(|x| report.failure(message(e, x)))?;
                 crate::elab::Elab::<crate::meta::Meta>::render_log(messages, extra)
             }
@@ -5241,7 +5242,7 @@ impl LintResults {
         let i0 = crate::instr::raw();
         let ran = e.run_deferred_lint(lint, refusals, false);
         stages.elaborated(i0, meta0, workers0);
-        let (msgs, extra) = ran.map_err(|x| report.failure(message(e, x)))?;
+        let (msgs, extra, _, _) = ran.map_err(|x| report.failure(message(e, x)))?;
         report.complete(e, crate::elab::Elab::<crate::meta::Meta>::render_log(msgs, extra), first_error);
         Ok(())
     }

@@ -4,8 +4,9 @@
 //! `callHierarchy/outgoingCalls`, `$/lean/prepareModuleHierarchy`,
 //! `$/lean/moduleHierarchy/imports`, `$/lean/moduleHierarchy/importedBy`, `workspace/symbol`).
 //!
-//! Mirrors stock Lean 4.35 (`Lean/Server/References.lean`, `Lean/Server/Watchdog.lean`,
-//! `Lean/Data/FuzzyMatching.lean`) in native Rust without `.ilean` files.
+//! Mirrors stock Lean (`Lean/Server/References.lean`, `Lean/Server/Watchdog.lean`,
+//! `Lean/Data/FuzzyMatching.lean`) in native Rust, combining live worker `$/leap/moduleRefs`
+//! with on-disk `.ilean` v6 indices for unopened modules.
 use crate::lsp::protocol::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -218,6 +219,69 @@ struct DocumentRefInfo {
     parent_info: Option<ParentDecl>,
 }
 
+/// Deduplicated string pool (`u32` IDs; `0` = none, `id >= 1` indexes `strings[id - 1]`).
+#[derive(Default)]
+struct StrPool {
+    strings: Vec<std::sync::Arc<str>>,
+    index: FxHashMap<std::sync::Arc<str>, u32>,
+}
+
+impl StrPool {
+    fn intern(&mut self, s: &str) -> u32 {
+        if let Some(&id) = self.index.get(s) {
+            return id;
+        }
+        let id = (self.strings.len() + 1) as u32;
+        let arc: std::sync::Arc<str> = std::sync::Arc::from(s);
+        self.strings.push(arc.clone());
+        self.index.insert(arc, id);
+        id
+    }
+
+    fn get_id(&self, s: &str) -> Option<u32> {
+        self.index.get(s).copied()
+    }
+
+    fn get(&self, id: u32) -> Option<&str> {
+        id.checked_sub(1).and_then(|i| self.strings.get(i as usize)).map(AsRef::as_ref)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CompactRefLoc {
+    range: Range,
+    /// `0` = no parent declaration, else 1-based ID in `ReferenceIndex::pool`.
+    parent_decl: u32,
+}
+
+#[derive(Clone, Debug)]
+struct CompactRefEntry {
+    module: u32,
+    name: u32,
+    definition: Option<CompactRefLoc>,
+    usages: Box<[CompactRefLoc]>,
+}
+
+struct CompactIleanModule {
+    path: PathBuf,
+    direct_imports: Box<[RawImportInfo]>,
+    /// Sorted by `(module, name)` for O(log n) lookup without per-entry tree-node overhead.
+    refs: Box<[CompactRefEntry]>,
+    /// Sorted by `name` ID for O(log n) lookup.
+    decls: Box<[(u32, DeclInfo)]>,
+}
+
+/// Unopened-module references parsed from an `.ilean` v6 file on disk before interning into
+/// [`ReferenceIndex`].
+#[derive(Clone, Debug)]
+pub struct IleanModule {
+    pub module: String,
+    pub path: PathBuf,
+    direct_imports: Vec<RawImportInfo>,
+    refs: Vec<(String, String, RefInfo)>,
+    decls: Vec<(String, DeclInfo)>,
+}
+
 /// Watchdog-side reference & module-hierarchy index.
 #[derive(Default)]
 pub struct ReferenceIndex {
@@ -225,12 +289,20 @@ pub struct ReferenceIndex {
     uri_to_module: FxHashMap<String, String>,
     /// Open file workers' live references, keyed by module name.
     workers: BTreeMap<String, WorkerModuleRefs>,
+    /// Interned strings shared across all loaded `.ilean` modules.
+    pool: StrPool,
+    /// Unopened modules' references loaded from `.ilean` files, keyed by module name.
+    ileans: BTreeMap<String, CompactIleanModule>,
+    /// Whether the initial background `.ilean` scan has completed.
+    ileans_loaded: bool,
     /// Workspace modules learned from Lake `Plan`s, keyed by module name.
     workspace_modules: BTreeMap<String, WorkspaceModuleInfo>,
     /// Cached explicit imports parsed on demand from source files (e.g. Lean core modules).
     source_imports_cache: FxHashMap<String, Vec<RawImportInfo>>,
     /// Source search directories (workspace roots + toolchain `src/lean`), in search order.
     src_search_paths: Vec<PathBuf>,
+    /// Search directories holding `.ilean` files (for `workspace/didChangeWatchedFiles`).
+    ilean_dirs: Vec<PathBuf>,
     /// Latest finalized document version per open URI (for `$/lean/waitForILeans`).
     finalized_versions: FxHashMap<String, i64>,
 }
@@ -258,6 +330,91 @@ impl ReferenceIndex {
         for wm in workspace_modules {
             self.workspace_modules.insert(wm.name.clone(), wm.clone());
         }
+    }
+
+    pub fn add_src_search_dirs(&mut self, dirs: impl IntoIterator<Item = PathBuf>) {
+        for p in dirs {
+            if !p.as_os_str().is_empty() && !self.src_search_paths.contains(&p) {
+                self.src_search_paths.push(p);
+            }
+        }
+    }
+
+    /// Record `.ilean` search directories, returning any newly added canonical directories.
+    pub fn add_ilean_dirs(&mut self, dirs: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+        let mut added = Vec::new();
+        for p in dirs {
+            if p.as_os_str().is_empty() {
+                continue;
+            }
+            let canon = p.canonicalize().unwrap_or(p);
+            if !self.ilean_dirs.contains(&canon) {
+                self.ilean_dirs.push(canon.clone());
+                added.push(canon);
+            }
+        }
+        added
+    }
+
+    /// Whether `path` lies inside one of the known `.ilean` search directories (matching stock's
+    /// `searchModuleNameOfFileName path oleanSearchPath` check in `handleDidChangeWatchedFiles`).
+    pub fn is_ilean_in_search_path(&self, path: &Path) -> bool {
+        let norm = normalize_ilean_path(path);
+        self.ilean_dirs.iter().any(|dir| norm.starts_with(dir))
+    }
+
+    /// Remove any loaded `.ilean` whose normalized on-disk path equals `path`.
+    pub fn remove_ilean_by_path(&mut self, path: &Path) {
+        let norm = normalize_ilean_path(path);
+        self.ileans.retain(|_, m| m.path != norm);
+    }
+
+    pub fn add_ileans(&mut self, modules: Vec<IleanModule>) {
+        for m in modules {
+            let mut refs: Vec<CompactRefEntry> = Vec::with_capacity(m.refs.len());
+            for (ref_mod, ref_name, info) in m.refs {
+                let module = self.pool.intern(&ref_mod);
+                let name = self.pool.intern(&ref_name);
+                let definition = info.definition.map(|loc| CompactRefLoc {
+                    range: loc.range,
+                    parent_decl: loc.parent_decl.as_deref().map_or(0, |p| self.pool.intern(p)),
+                });
+                let usages: Box<[CompactRefLoc]> = info
+                    .usages
+                    .into_iter()
+                    .map(|loc| CompactRefLoc {
+                        range: loc.range,
+                        parent_decl: loc.parent_decl.as_deref().map_or(0, |p| self.pool.intern(p)),
+                    })
+                    .collect();
+                refs.push(CompactRefEntry { module, name, definition, usages });
+            }
+            refs.sort_unstable_by_key(|e| (e.module, e.name));
+            refs.dedup_by_key(|e| (e.module, e.name));
+            let mut decls: Vec<(u32, DeclInfo)> = m
+                .decls
+                .into_iter()
+                .map(|(k, v)| (self.pool.intern(&k), v))
+                .collect();
+            decls.sort_unstable_by_key(|&(id, _)| id);
+            self.ileans.insert(
+                m.module,
+                CompactIleanModule {
+                    path: m.path,
+                    direct_imports: m.direct_imports.into_boxed_slice(),
+                    refs: refs.into_boxed_slice(),
+                    decls: decls.into_boxed_slice(),
+                },
+            );
+        }
+    }
+
+    pub fn mark_ileans_loaded(&mut self) {
+        self.ileans_loaded = true;
+    }
+
+    pub fn ileans_loaded(&self) -> bool {
+        self.ileans_loaded
     }
 
     pub fn remove_worker(&mut self, uri: &str) {
@@ -378,6 +535,9 @@ impl ReferenceIndex {
         {
             return w.direct_imports.clone();
         }
+        if let Some(il) = self.ileans.get(mod_name) {
+            return il.direct_imports.to_vec();
+        }
         if let Some(wm) = self.workspace_modules.get(mod_name) {
             return wm.direct_imports.clone();
         }
@@ -419,29 +579,8 @@ impl ReferenceIndex {
         None
     }
 
-    fn all_refs_for<'a>(&'a self, ident: &RefIdent) -> Vec<(&'a str, &'a WorkerModuleRefs, &'a RefInfo)> {
-        let mut out = Vec::new();
-        match ident {
-            RefIdent::Const { .. } => {
-                for (mod_name, w) in &self.workers {
-                    if w.is_setup_failure {
-                        continue;
-                    }
-                    if let Some(info) = w.refs.get(ident) {
-                        out.push((mod_name.as_str(), w, info));
-                    }
-                }
-            }
-            RefIdent::FVar { module, .. } => {
-                if let Some((mod_name, w)) = self.workers.get_key_value(module)
-                    && !w.is_setup_failure
-                    && let Some(info) = w.refs.get(ident)
-                {
-                    out.push((mod_name.as_str(), w, info));
-                }
-            }
-        }
-        out
+    fn has_live_worker(&self, mod_name: &str) -> bool {
+        self.workers.get(mod_name).is_some_and(|w| !w.is_setup_failure)
     }
 
     fn parent_decl_of(decls: &BTreeMap<String, DeclInfo>, parent_name: Option<&str>) -> Option<ParentDecl> {
@@ -454,43 +593,171 @@ impl ReferenceIndex {
         })
     }
 
+    fn compact_parent_decl_of(&self, decls: &[(u32, DeclInfo)], parent_id: u32) -> Option<ParentDecl> {
+        if parent_id == 0 {
+            return None;
+        }
+        let idx = decls.binary_search_by_key(&parent_id, |&(id, _)| id).ok()?;
+        let d = decls[idx].1;
+        let name = self.pool.get(parent_id)?;
+        Some(ParentDecl {
+            name: name.to_owned(),
+            range: d.range,
+            selection_range: d.selection_range,
+        })
+    }
+
     fn referring_to(&self, ident: &RefIdent, include_definition: bool) -> Vec<DocumentRefInfo> {
         let mut out = Vec::new();
-        for (module, w, info) in self.all_refs_for(ident) {
-            if include_definition
-                && let Some(loc) = &info.definition
-            {
-                out.push(DocumentRefInfo {
-                    uri: w.uri.clone(),
-                    range: loc.range,
-                    module: module.to_owned(),
-                    parent_info: Self::parent_decl_of(&w.decls, loc.parent_decl.as_deref()),
-                });
+        match ident {
+            RefIdent::Const { module: target_mod, name: target_name } => {
+                for (mod_name, w) in &self.workers {
+                    if w.is_setup_failure {
+                        continue;
+                    }
+                    if let Some(info) = w.refs.get(ident) {
+                        if include_definition
+                            && let Some(loc) = &info.definition
+                        {
+                            out.push(DocumentRefInfo {
+                                uri: w.uri.clone(),
+                                range: loc.range,
+                                module: mod_name.clone(),
+                                parent_info: Self::parent_decl_of(&w.decls, loc.parent_decl.as_deref()),
+                            });
+                        }
+                        for loc in &info.usages {
+                            out.push(DocumentRefInfo {
+                                uri: w.uri.clone(),
+                                range: loc.range,
+                                module: mod_name.clone(),
+                                parent_info: Self::parent_decl_of(&w.decls, loc.parent_decl.as_deref()),
+                            });
+                        }
+                    }
+                }
+                if let (Some(mod_id), Some(name_id)) =
+                    (self.pool.get_id(target_mod), self.pool.get_id(target_name))
+                {
+                    let key = (mod_id, name_id);
+                    for (mod_name, il) in &self.ileans {
+                        if self.has_live_worker(mod_name) {
+                            continue;
+                        }
+                        let Ok(idx) = il.refs.binary_search_by_key(&key, |e| (e.module, e.name)) else {
+                            continue;
+                        };
+                        let Some(uri) = self.document_uri_from_module(mod_name) else {
+                            continue;
+                        };
+                        let entry = &il.refs[idx];
+                        if include_definition
+                            && let Some(loc) = entry.definition
+                        {
+                            out.push(DocumentRefInfo {
+                                uri: uri.clone(),
+                                range: loc.range,
+                                module: mod_name.clone(),
+                                parent_info: self.compact_parent_decl_of(&il.decls, loc.parent_decl),
+                            });
+                        }
+                        for loc in &entry.usages {
+                            out.push(DocumentRefInfo {
+                                uri: uri.clone(),
+                                range: loc.range,
+                                module: mod_name.clone(),
+                                parent_info: self.compact_parent_decl_of(&il.decls, loc.parent_decl),
+                            });
+                        }
+                    }
+                }
             }
-            for loc in &info.usages {
-                out.push(DocumentRefInfo {
-                    uri: w.uri.clone(),
-                    range: loc.range,
-                    module: module.to_owned(),
-                    parent_info: Self::parent_decl_of(&w.decls, loc.parent_decl.as_deref()),
-                });
+            RefIdent::FVar { module, .. } => {
+                if let Some((mod_name, w)) = self.workers.get_key_value(module)
+                    && !w.is_setup_failure
+                    && let Some(info) = w.refs.get(ident)
+                {
+                    if include_definition
+                        && let Some(loc) = &info.definition
+                    {
+                        out.push(DocumentRefInfo {
+                            uri: w.uri.clone(),
+                            range: loc.range,
+                            module: mod_name.clone(),
+                            parent_info: Self::parent_decl_of(&w.decls, loc.parent_decl.as_deref()),
+                        });
+                    }
+                    for loc in &info.usages {
+                        out.push(DocumentRefInfo {
+                            uri: w.uri.clone(),
+                            range: loc.range,
+                            module: mod_name.clone(),
+                            parent_info: Self::parent_decl_of(&w.decls, loc.parent_decl.as_deref()),
+                        });
+                    }
+                }
             }
         }
         out
     }
 
     fn definition_of(&self, ident: &RefIdent) -> Option<DocumentRefInfo> {
-        for (module, w, info) in self.all_refs_for(ident) {
-            if let Some(loc) = &info.definition {
-                return Some(DocumentRefInfo {
+        match ident {
+            RefIdent::Const { module: target_mod, name: target_name } => {
+                for (mod_name, w) in &self.workers {
+                    if w.is_setup_failure {
+                        continue;
+                    }
+                    if let Some(info) = w.refs.get(ident)
+                        && let Some(loc) = &info.definition
+                    {
+                        return Some(DocumentRefInfo {
+                            uri: w.uri.clone(),
+                            range: loc.range,
+                            module: mod_name.clone(),
+                            parent_info: Self::parent_decl_of(&w.decls, loc.parent_decl.as_deref()),
+                        });
+                    }
+                }
+                let mod_id = self.pool.get_id(target_mod)?;
+                let name_id = self.pool.get_id(target_name)?;
+                let key = (mod_id, name_id);
+                for (mod_name, il) in &self.ileans {
+                    if self.has_live_worker(mod_name) {
+                        continue;
+                    }
+                    let Ok(idx) = il.refs.binary_search_by_key(&key, |e| (e.module, e.name)) else {
+                        continue;
+                    };
+                    let Some(loc) = il.refs[idx].definition else {
+                        continue;
+                    };
+                    let Some(uri) = self.document_uri_from_module(mod_name) else {
+                        continue;
+                    };
+                    return Some(DocumentRefInfo {
+                        uri,
+                        range: loc.range,
+                        module: mod_name.clone(),
+                        parent_info: self.compact_parent_decl_of(&il.decls, loc.parent_decl),
+                    });
+                }
+                None
+            }
+            RefIdent::FVar { module, .. } => {
+                let (mod_name, w) = self.workers.get_key_value(module)?;
+                if w.is_setup_failure {
+                    return None;
+                }
+                let loc = w.refs.get(ident)?.definition.as_ref()?;
+                Some(DocumentRefInfo {
                     uri: w.uri.clone(),
                     range: loc.range,
-                    module: module.to_owned(),
+                    module: mod_name.clone(),
                     parent_info: Self::parent_decl_of(&w.decls, loc.parent_decl.as_deref()),
-                });
+                })
             }
         }
-        None
     }
 
     fn call_hierarchy_item_of(&self, ident: &RefIdent) -> Option<CallHierarchyItem> {
@@ -525,6 +792,57 @@ impl ReferenceIndex {
     // -------------------------------------------------------------------------
     // Public LSP Request Handlers (mirroring stock `Watchdog.lean`)
     // -------------------------------------------------------------------------
+
+    /// Port of `Watchdog.bendLocationLinks`: updates `LeanLocationLink` target ranges from the
+    /// live reference index, strips internal `ident`/`isDefault` fields, and falls back to
+    /// reference-based definition lookup when all links are fallback/default (including empty,
+    /// e.g. for `FVarAliasInfo` binders such as `induction ... generalizing`).
+    pub fn bend_location_links(&self, uri: &str, pos: Position, links: Value) -> Value {
+        let Value::Array(arr) = links else {
+            return links;
+        };
+        let mut all_default = true;
+        let mut out = Vec::with_capacity(arr.len());
+        for mut item in arr {
+            if let Value::Object(ref mut map) = item {
+                let is_default = map.remove("isDefault").and_then(|v| v.as_bool()).unwrap_or(false);
+                if !is_default {
+                    all_default = false;
+                }
+                if let Some(ident_val) = map.remove("ident")
+                    && let Some(ident_obj) = ident_val.as_object()
+                    && let (Some(module), Some(decl)) = (
+                        ident_obj.get("module").and_then(Value::as_str),
+                        ident_obj.get("decl").and_then(Value::as_str),
+                    )
+                    && let Some(def) = self.definition_of(&RefIdent::Const {
+                        module: module.to_owned(),
+                        name: decl.to_owned(),
+                    })
+                {
+                    let range_val = serde_json::to_value(def.range).expect("serialize Range");
+                    map.insert("targetUri".into(), Value::String(def.uri));
+                    map.insert("targetRange".into(), range_val.clone());
+                    map.insert("targetSelectionRange".into(), range_val);
+                }
+            } else {
+                all_default = false;
+            }
+            out.push(item);
+        }
+        if all_default && let Some(module) = self.module_for_uri(uri) {
+            let mut defs = Vec::new();
+            for ident in self.find_at(module, pos, true) {
+                if let Some(def) = self.definition_of(&ident) {
+                    defs.push(Location { uri: def.uri, range: def.range });
+                }
+            }
+            if !defs.is_empty() {
+                return json!(defs);
+            }
+        }
+        Value::Array(out)
+    }
 
     pub fn handle_references(&self, params: ReferenceParams) -> Value {
         let Some(module) = self.module_for_uri(&params.text_document.uri) else {
@@ -644,34 +962,63 @@ impl ReferenceIndex {
         else {
             return json!([]);
         };
-        let Some(w) = self.workers.get(&item_data.module) else {
-            return json!([]);
-        };
-        if w.is_setup_failure {
-            return json!([]);
-        }
         let mut grouped: Vec<(CallHierarchyItem, Vec<Range>)> = Vec::new();
-        for (ident, info) in &w.refs {
-            let outgoing_ranges: Vec<Range> = info
-                .usages
-                .iter()
-                .filter(|u| u.parent_decl.as_deref() == Some(item_data.name.as_str()))
-                .map(|u| u.range)
-                .collect();
-            if outgoing_ranges.is_empty() {
-                continue;
+        if let Some(w) = self.workers.get(&item_data.module)
+            && !w.is_setup_failure
+        {
+            for (ident, info) in &w.refs {
+                let outgoing_ranges: Vec<Range> = info
+                    .usages
+                    .iter()
+                    .filter(|u| u.parent_decl.as_deref() == Some(item_data.name.as_str()))
+                    .map(|u| u.range)
+                    .collect();
+                if outgoing_ranges.is_empty() {
+                    continue;
+                }
+                let Some(target) = self.call_hierarchy_item_of(ident) else {
+                    continue;
+                };
+                if target.name == params.item.name {
+                    continue;
+                }
+                if let Some((_, ranges)) = grouped.iter_mut().find(|(k, _)| *k == target) {
+                    ranges.extend(outgoing_ranges);
+                } else {
+                    grouped.push((target, outgoing_ranges));
+                }
             }
-            let Some(target) = self.call_hierarchy_item_of(ident) else {
-                continue;
-            };
-            if target.name == params.item.name {
-                continue;
+        } else if let Some(il) = self.ileans.get(&item_data.module)
+            && let Some(parent_id) = self.pool.get_id(&item_data.name)
+        {
+            for entry in &il.refs {
+                let outgoing_ranges: Vec<Range> = entry
+                    .usages
+                    .iter()
+                    .filter(|u| u.parent_decl == parent_id)
+                    .map(|u| u.range)
+                    .collect();
+                if outgoing_ranges.is_empty() {
+                    continue;
+                }
+                let (Some(m), Some(n)) = (self.pool.get(entry.module), self.pool.get(entry.name)) else {
+                    continue;
+                };
+                let ident = RefIdent::Const { module: m.to_owned(), name: n.to_owned() };
+                let Some(target) = self.call_hierarchy_item_of(&ident) else {
+                    continue;
+                };
+                if target.name == params.item.name {
+                    continue;
+                }
+                if let Some((_, ranges)) = grouped.iter_mut().find(|(k, _)| *k == target) {
+                    ranges.extend(outgoing_ranges);
+                } else {
+                    grouped.push((target, outgoing_ranges));
+                }
             }
-            if let Some((_, ranges)) = grouped.iter_mut().find(|(k, _)| *k == target) {
-                ranges.extend(outgoing_ranges);
-            } else {
-                grouped.push((target, outgoing_ranges));
-            }
+        } else {
+            return json!([]);
         }
         grouped.sort_by(|(a, _), (b, _)| a.name.cmp(&b.name));
         let calls: Vec<CallHierarchyOutgoingCall> = grouped
@@ -744,6 +1091,28 @@ impl ReferenceIndex {
                 });
             }
         }
+        for (mod_name, il) in &self.ileans {
+            if seen.contains(mod_name) {
+                continue;
+            }
+            let Some(uri) = self.document_uri_from_module(mod_name) else { continue };
+            seen.insert(mod_name.clone());
+            let matching: Vec<ModuleImport> = self
+                .convert_import_infos(&il.direct_imports)
+                .into_iter()
+                .filter(|i| i.module == target)
+                .collect();
+            if let Some(collapsed) = collapse_identical_imports(&matching) {
+                out.push(LeanImport {
+                    module: LeanModule { name: mod_name.clone(), uri, data: None },
+                    kind: LeanImportKind {
+                        is_private: collapsed.is_private,
+                        is_all: collapsed.is_all,
+                        meta_kind: collapsed.meta_kind,
+                    },
+                });
+            }
+        }
         for (mod_name, wm) in &self.workspace_modules {
             if seen.contains(mod_name) {
                 continue;
@@ -787,6 +1156,27 @@ impl ReferenceIndex {
                 }
             }
         }
+        for (mod_name, il) in &self.ileans {
+            if self.has_live_worker(mod_name) {
+                continue;
+            }
+            let mut cached_uri: Option<Option<String>> = None;
+            for entry in &il.refs {
+                let Some(loc) = entry.definition else {
+                    continue;
+                };
+                let Some(name) = self.pool.get(entry.name) else {
+                    continue;
+                };
+                let user = private_to_user_name(name);
+                if let Some(score) = fuzzy_match_score_with_threshold(&params.query, &user, 0.1) {
+                    let uri = cached_uri.get_or_insert_with(|| self.document_uri_from_module(mod_name));
+                    if let Some(uri) = uri {
+                        matched.push((user, score, Location { uri: uri.clone(), range: loc.range }));
+                    }
+                }
+            }
+        }
         matched.sort_by(|(n1, s1, _), (n2, s2, _)| {
             if s1 == s2 {
                 n1.len().cmp(&n2.len()).then_with(|| n1.cmp(n2))
@@ -806,6 +1196,288 @@ impl ReferenceIndex {
             .collect();
         serde_json::to_value(symbols).expect("serialize SymbolInformation[]")
     }
+
+    /// Answer one `$/lean/queryModule` query over live workers and unopened `.ilean` modules
+    /// (matching `Lean/Server/Watchdog.lean:546-654` and `References.definitionsMatching`),
+    /// returning `None` if `cancel` is signalled while scanning.
+    pub fn query_module_one_cancellable(
+        &self,
+        query: &LeanModuleQuery,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Option<Vec<LeanIdentifier>> {
+        use std::sync::atomic::Ordering;
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let mut matches: Vec<(String, ModuleQueryMatch)> = Vec::new();
+        for (mod_name, w) in &self.workers {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            if w.is_setup_failure {
+                continue;
+            }
+            for (ident, info) in &w.refs {
+                let (RefIdent::Const { name, .. }, Some(_)) = (ident, &info.definition) else {
+                    continue;
+                };
+                if let Some(m) = match_against_query(query, name) {
+                    matches.push((mod_name.clone(), m));
+                }
+            }
+        }
+        for (idx, (mod_name, il)) in self.ileans.iter().enumerate() {
+            if (idx & 31) == 0 && cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            if self.has_live_worker(mod_name) {
+                continue;
+            }
+            for entry in &il.refs {
+                if entry.definition.is_none() {
+                    continue;
+                }
+                let Some(name) = self.pool.get(entry.name) else {
+                    continue;
+                };
+                if let Some(m) = match_against_query(query, name) {
+                    matches.push((mod_name.clone(), m));
+                }
+            }
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        matches.sort_by(|(_, m1), (_, m2)| m2.fast_compare(m1));
+        Some(
+            matches
+                .into_iter()
+                .take(10)
+                .map(|(module, m)| LeanIdentifier {
+                    module,
+                    decl: m.decl,
+                    is_exact_match: m.is_exact_match,
+                })
+                .collect(),
+        )
+    }
+
+    #[cfg(test)]
+    pub fn query_module(&self, queries: &[LeanModuleQuery]) -> Vec<Vec<LeanIdentifier>> {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        queries
+            .iter()
+            .map(|q| {
+                self.query_module_one_cancellable(q, &cancel)
+                    .expect("uncancelled query_module")
+            })
+            .collect()
+    }
+}
+
+/// Answer `$/lean/queryModule` over `queries`, acquiring the `ReferenceIndex` read lock
+/// per query so concurrent writers (such as `$/leap/moduleRefs` updates) are not stalled
+/// for an entire multi-query scan.
+pub fn query_module_with_lock(
+    refs: &std::sync::RwLock<ReferenceIndex>,
+    queries: &[LeanModuleQuery],
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Option<Vec<Vec<LeanIdentifier>>> {
+    use std::sync::atomic::Ordering;
+    let mut results = Vec::with_capacity(queries.len());
+    for query in queries {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let guard = refs.read().unwrap();
+        results.push(guard.query_module_one_cancellable(query, cancel)?);
+    }
+    Some(results)
+}
+
+/// Wire type matching `Lean.Lsp.OpenNamespace` (`Lean/Data/Lsp/Internal.lean:343`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OpenNamespace {
+    AllExcept {
+        namespace: String,
+        #[serde(default)]
+        exceptions: Vec<String>,
+    },
+    Renamed {
+        from: String,
+        to: String,
+    },
+}
+
+/// Wire type matching `Lean.Lsp.LeanModuleQuery` (`Lean/Data/Lsp/Internal.lean:351`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeanModuleQuery {
+    pub identifier: String,
+    #[serde(default)]
+    pub open_namespaces: Vec<OpenNamespace>,
+}
+
+/// Wire type matching `Lean.Lsp.LeanIdentifier` (`Lean/Data/Lsp/Internal.lean:376`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeanIdentifier {
+    pub module: String,
+    pub decl: String,
+    pub is_exact_match: bool,
+}
+
+#[derive(Clone, Debug)]
+struct ModuleQueryMatch {
+    is_exact_match: bool,
+    score: f64,
+    decl: String,
+    decl_char_len: usize,
+}
+
+impl ModuleQueryMatch {
+    /// Port of `ModuleQueryMatchScore.compare` (`Watchdog.lean:551-565`).
+    fn score_compare(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        if self.is_exact_match && !other.is_exact_match {
+            Ordering::Greater
+        } else if !self.is_exact_match && other.is_exact_match {
+            Ordering::Less
+        } else {
+            let d = self.score - other.score;
+            if d >= 0.0001 {
+                Ordering::Greater
+            } else if d <= -0.0001 {
+                Ordering::Less
+            } else {
+                Ordering::Equal
+            }
+        }
+    }
+
+    /// Port of `ModuleQueryMatch.fastCompare` (`Watchdog.lean:572-579`).
+    fn fast_compare(&self, other: &Self) -> std::cmp::Ordering {
+        let r = self.score_compare(other);
+        if r != std::cmp::Ordering::Equal {
+            r
+        } else {
+            other.decl_char_len.cmp(&self.decl_char_len)
+        }
+    }
+
+    /// Port of `ModuleQueryMatch.compare` (`Watchdog.lean:581-589`).
+    fn compare(&self, other: &Self) -> std::cmp::Ordering {
+        if name_is_suffix_of(&other.decl, &self.decl) {
+            std::cmp::Ordering::Less
+        } else if name_is_suffix_of(&self.decl, &other.decl) {
+            std::cmp::Ordering::Greater
+        } else {
+            self.fast_compare(other)
+        }
+    }
+}
+
+/// Split a printed Lean `Name` into top-level dot-separated components (ignoring dots inside `«...»`).
+fn split_name_components(name: &str) -> Vec<&str> {
+    if name.is_empty() {
+        return Vec::new();
+    }
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut in_guillemet = false;
+    for (i, ch) in name.char_indices() {
+        match ch {
+            '«' => in_guillemet = true,
+            '»' => in_guillemet = false,
+            '.' if !in_guillemet => {
+                parts.push(&name[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&name[start..]);
+    parts
+}
+
+fn is_private_decl_name(decl: &str) -> bool {
+    decl == "_private" || decl.starts_with("_private.")
+}
+
+fn name_replace_prefix(decl: &str, ns: &str) -> Option<String> {
+    if ns.is_empty() {
+        return Some(decl.to_owned());
+    }
+    let d_parts = split_name_components(decl);
+    let n_parts = split_name_components(ns);
+    if d_parts.len() < n_parts.len() || d_parts[..n_parts.len()] != n_parts[..] {
+        return None;
+    }
+    Some(d_parts[n_parts.len()..].join("."))
+}
+
+fn name_is_suffix_of(a: &str, b: &str) -> bool {
+    let a_parts = split_name_components(a);
+    let b_parts = split_name_components(b);
+    b_parts.len() >= a_parts.len() && b_parts[b_parts.len() - a_parts.len()..] == a_parts[..]
+}
+
+/// Port of `Watchdog.matchAgainstQuery?` (`Lean/Server/Watchdog.lean:591-624`).
+fn match_against_query(query: &LeanModuleQuery, decl: &str) -> Option<ModuleQueryMatch> {
+    if is_private_decl_name(decl) {
+        return None;
+    }
+    let match_decl = |identifier: &str| -> Option<ModuleQueryMatch> {
+        if identifier == query.identifier {
+            return Some(ModuleQueryMatch {
+                is_exact_match: true,
+                score: 1.0,
+                decl: decl.to_owned(),
+                decl_char_len: decl.chars().count(),
+            });
+        }
+        let score = fuzzy_match_score_with_threshold(&query.identifier, identifier, 0.1)?;
+        Some(ModuleQueryMatch {
+            is_exact_match: false,
+            score,
+            decl: decl.to_owned(),
+            decl_char_len: decl.chars().count(),
+        })
+    };
+    let choose_best = |cur: Option<ModuleQueryMatch>, cand: Option<ModuleQueryMatch>| match (cur, cand) {
+        (None, None) => None,
+        (None, Some(m)) => Some(m),
+        (Some(m), None) => Some(m),
+        (Some(m1), Some(m2)) => {
+            if m1.compare(&m2) == std::cmp::Ordering::Less {
+                Some(m2)
+            } else {
+                Some(m1)
+            }
+        }
+    };
+    let mut best = match_decl(decl);
+    for open_ns in &query.open_namespaces {
+        match open_ns {
+            OpenNamespace::AllExcept { namespace, exceptions } => {
+                if exceptions.iter().any(|e| e == decl) {
+                    continue;
+                }
+                let Some(stripped) = name_replace_prefix(decl, namespace) else {
+                    continue;
+                };
+                best = choose_best(best, match_decl(&stripped));
+            }
+            OpenNamespace::Renamed { from, to } => {
+                if decl != from {
+                    continue;
+                }
+                best = choose_best(best, match_decl(to));
+            }
+        }
+    }
+    best
 }
 
 // =============================================================================
@@ -1072,21 +1744,43 @@ fn string_roles(chars: &[char]) -> Vec<CharRole> {
         .collect()
 }
 
+/// ASCII-only lowercase matching Lean's `Char.toLower` (`Init/Data/Char/Basic.lean:156`).
 fn char_to_lower(c: char) -> char {
-    c.to_lowercase().next().unwrap_or(c)
+    c.to_ascii_lowercase()
 }
 
-fn contains_in_order_lower(pattern: &[char], word: &[char]) -> bool {
-    let mut pi = 0;
-    for &wc in word {
-        if pi == pattern.len() {
-            return true;
+/// Fast zero-allocation case-insensitive subsequence check (ASCII fast path with Unicode fallback).
+fn contains_in_order_lower_str(pattern: &str, word: &str) -> bool {
+    if pattern.is_ascii() && word.is_ascii() {
+        let pb = pattern.as_bytes();
+        let wb = word.as_bytes();
+        if pb.len() > wb.len() {
+            return false;
         }
-        if char_to_lower(pattern[pi]) == char_to_lower(wc) {
-            pi += 1;
+        let mut pi = 0;
+        for &b in wb {
+            if pi == pb.len() {
+                return true;
+            }
+            if pb[pi].to_ascii_lowercase() == b.to_ascii_lowercase() {
+                pi += 1;
+            }
+        }
+        return pi == pb.len();
+    }
+    let mut p_iter = pattern.chars().map(char_to_lower);
+    let Some(mut cur) = p_iter.next() else {
+        return true;
+    };
+    for wc in word.chars() {
+        if cur == char_to_lower(wc) {
+            let Some(next) = p_iter.next() else {
+                return true;
+            };
+            cur = next;
         }
     }
-    pi == pattern.len()
+    false
 }
 
 /// Port of `Lean.FuzzyMatching.fuzzyMatchScore?` (`Lean/Data/FuzzyMatching.lean`).
@@ -1094,9 +1788,12 @@ fn fuzzy_match_score(pattern: &str, word: &str) -> Option<f64> {
     if pattern.is_empty() {
         return Some(1.0);
     }
+    if !contains_in_order_lower_str(pattern, word) {
+        return None;
+    }
     let p: Vec<char> = pattern.chars().collect();
     let w: Vec<char> = word.chars().collect();
-    if p.len() > w.len() || !contains_in_order_lower(&p, &w) {
+    if p.len() > w.len() {
         return None;
     }
     let p_roles = string_roles(&p);
@@ -1211,6 +1908,310 @@ fn fuzzy_match_score(pattern: &str, word: &str) -> Option<f64> {
 
 pub fn fuzzy_match_score_with_threshold(pattern: &str, word: &str, threshold: f64) -> Option<f64> {
     fuzzy_match_score(pattern, word).filter(|&s| s > threshold)
+}
+
+// =============================================================================
+// `.ilean` v6 loader (matching stock `Lean.Server.Ilean.load` + `Watchdog.startLoadingReferences`)
+// =============================================================================
+
+#[derive(Deserialize)]
+struct RawIleanFile {
+    version: u32,
+    module: String,
+    #[serde(default, rename = "directImports")]
+    direct_imports: Vec<(String, bool, bool, bool)>,
+    #[serde(default, deserialize_with = "deserialize_ilean_refs")]
+    references: Vec<(String, String, RefInfo)>,
+    #[serde(default)]
+    decls: BTreeMap<String, [u32; 8]>,
+}
+
+struct IleanLoc(RefLocation);
+
+impl<'de> Deserialize<'de> for IleanLoc {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct LocVisitor;
+        impl<'de> serde::de::Visitor<'de> for LocVisitor {
+            type Value = IleanLoc;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a 4- or 5-element ilean location array")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let start_line: u32 = seq
+                    .next_element()?
+                    .ok_or_else(|| serde::de::Error::invalid_length(0, &self))?;
+                let start_char: u32 = seq
+                    .next_element()?
+                    .ok_or_else(|| serde::de::Error::invalid_length(1, &self))?;
+                let end_line: u32 = seq
+                    .next_element()?
+                    .ok_or_else(|| serde::de::Error::invalid_length(2, &self))?;
+                let end_char: u32 = seq
+                    .next_element()?
+                    .ok_or_else(|| serde::de::Error::invalid_length(3, &self))?;
+                let parent_decl: Option<String> = seq
+                    .next_element::<String>()?
+                    .filter(|s| !s.is_empty());
+                if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                    return Err(serde::de::Error::invalid_length(6, &self));
+                }
+                Ok(IleanLoc(RefLocation {
+                    range: Range {
+                        start: Position { line: start_line, character: start_char },
+                        end: Position { line: end_line, character: end_char },
+                    },
+                    parent_decl,
+                }))
+            }
+        }
+        deserializer.deserialize_seq(LocVisitor)
+    }
+}
+
+#[derive(Deserialize)]
+struct RawIleanRefInfo {
+    #[serde(default)]
+    definition: Option<IleanLoc>,
+    #[serde(default)]
+    usages: Vec<IleanLoc>,
+}
+
+/// Deserialize Lean 4.37 `Lsp.ModuleRefs`: a flat even-length array
+/// `[ident0, info0, ident1, info1, ...]`, keeping `const` (`kind == 0`) entries
+/// and skipping `fvar` (`kind == 1`) entries without allocating their `RefInfo`.
+fn deserialize_ilean_refs<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<(String, String, RefInfo)>, D::Error> {
+    struct RefsVisitor;
+    impl<'de> serde::de::Visitor<'de> for RefsVisitor {
+        type Value = Vec<(String, String, RefInfo)>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an even-length array alternating [kind, module, name] and RefInfo")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut refs = Vec::new();
+            while let Some((kind, module, name)) = seq.next_element::<(u8, String, String)>()? {
+                if kind == 0 {
+                    let info: RawIleanRefInfo = seq
+                        .next_element()?
+                        .ok_or_else(|| serde::de::Error::custom("odd-length references array"))?;
+                    let definition = info.definition.map(|l| l.0);
+                    let usages: Vec<RefLocation> = info.usages.into_iter().map(|l| l.0).collect();
+                    if definition.is_some() || !usages.is_empty() {
+                        refs.push((module, name, RefInfo { definition, usages }));
+                    }
+                } else if kind == 1 {
+                    let _: serde::de::IgnoredAny = seq
+                        .next_element()?
+                        .ok_or_else(|| serde::de::Error::custom("odd-length references array"))?;
+                } else {
+                    return Err(serde::de::Error::custom(format!(
+                        "unexpected RefIdent kind {kind}"
+                    )));
+                }
+            }
+            Ok(refs)
+        }
+    }
+    deserializer.deserialize_seq(RefsVisitor)
+}
+
+/// Canonicalize an `.ilean` path even when the file has just been deleted (by canonicalizing its
+/// parent directory and reattaching the file name).
+pub fn normalize_ilean_path(path: &Path) -> PathBuf {
+    if let Ok(canon) = path.canonicalize() {
+        return canon;
+    }
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+        && let Ok(canon_parent) = parent.canonicalize()
+    {
+        return canon_parent.join(name);
+    }
+    path.to_path_buf()
+}
+
+/// Parse a Lean 4.37 `.ilean` v6 file into an [`IleanModule`], ignoring local `fvar` entries
+/// (which never participate in cross-file queries or `workspace/symbol`).
+pub fn parse_ilean_file(path: &Path) -> Option<IleanModule> {
+    let bytes = std::fs::read(path).ok()?;
+    let mut m = parse_ilean_bytes(&bytes)?;
+    m.path = normalize_ilean_path(path);
+    Some(m)
+}
+
+fn parse_ilean_bytes(bytes: &[u8]) -> Option<IleanModule> {
+    let raw: RawIleanFile = serde_json::from_slice(bytes).ok()?;
+    if raw.version != 6 || raw.module.is_empty() {
+        return None;
+    }
+    let direct_imports = raw
+        .direct_imports
+        .into_iter()
+        .map(|(module, is_private, is_all, is_meta)| RawImportInfo {
+            module,
+            is_private,
+            is_all,
+            is_meta,
+        })
+        .collect();
+    let decls = raw
+        .decls
+        .into_iter()
+        .map(|(k, v)| (k, DeclInfo::from_wire(v)))
+        .collect();
+    Some(IleanModule {
+        module: raw.module,
+        path: PathBuf::new(),
+        direct_imports,
+        refs: raw.references,
+        decls,
+    })
+}
+
+/// Extract `.ilean` (`LEAN_PATH`) and source (`LEAN_SRC_PATH`) directories from a resolved Lake
+/// `Plan`'s augmented environment (`Workspace.augmentedEnvVars`), covering path dependencies and
+/// custom build/package directories.
+pub fn collect_ilean_and_src_dirs_from_env(
+    env: &[(String, Option<String>)],
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut ilean_dirs = Vec::new();
+    let mut src_dirs = Vec::new();
+    for (k, v) in env {
+        let Some(val) = v.as_deref() else { continue };
+        if k == "LEAN_PATH" {
+            for p in std::env::split_paths(val) {
+                if p.is_dir() {
+                    let canon = p.canonicalize().unwrap_or(p);
+                    if !ilean_dirs.contains(&canon) {
+                        ilean_dirs.push(canon);
+                    }
+                }
+            }
+        } else if k == "LEAN_SRC_PATH" {
+            for p in std::env::split_paths(val) {
+                if p.is_dir() {
+                    let canon = p.canonicalize().unwrap_or(p);
+                    if !src_dirs.contains(&canon) {
+                        src_dirs.push(canon);
+                    }
+                }
+            }
+        }
+    }
+    (ilean_dirs, src_dirs)
+}
+
+fn collect_ilean_files_in(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_ilean_files_in(&path, out);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("ilean") {
+            out.push(path);
+        }
+    }
+}
+
+/// Search directories holding `.ilean` files for `workspace_dir` (workspace build, Lake packages,
+/// `LEAN_PATH`, and toolchain `lib/lean`), plus matching source roots for URI resolution.
+pub fn collect_ilean_and_src_dirs(workspace_dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut ilean_dirs = Vec::new();
+    let mut seen_ilean: FxHashSet<PathBuf> = FxHashSet::default();
+    let mut push_ilean = |p: PathBuf| {
+        if p.is_dir() {
+            let canon = p.canonicalize().unwrap_or(p);
+            if seen_ilean.insert(canon.clone()) {
+                ilean_dirs.push(canon);
+            }
+        }
+    };
+
+    let mut src_dirs = Vec::new();
+    let mut seen_src: FxHashSet<PathBuf> = FxHashSet::default();
+    let mut push_src = |p: PathBuf| {
+        if p.is_dir() {
+            let canon = p.canonicalize().unwrap_or(p);
+            if seen_src.insert(canon.clone()) {
+                src_dirs.push(canon);
+            }
+        }
+    };
+
+    if !workspace_dir.as_os_str().is_empty() {
+        push_src(workspace_dir.to_path_buf());
+        push_ilean(workspace_dir.join(".lake/build/lib/lean"));
+        if let Ok(pkgs) = std::fs::read_dir(workspace_dir.join(".lake/packages")) {
+            for entry in pkgs.flatten() {
+                let pkg = entry.path();
+                if pkg.is_dir() {
+                    push_src(pkg.clone());
+                    push_src(pkg.join("src"));
+                    push_ilean(pkg.join(".lake/build/lib/lean"));
+                }
+            }
+        }
+    }
+    if let Ok(lean_path) = std::env::var("LEAN_PATH") {
+        for p in std::env::split_paths(&lean_path) {
+            push_ilean(p);
+        }
+    }
+    if let Ok(prefix) = crate::cli::try_toolchain_prefix() {
+        push_ilean(prefix.join("lib/lean"));
+    }
+    for d in crate::cli::default_lean_src_dirs() {
+        push_src(d);
+    }
+    (ilean_dirs, src_dirs)
+}
+
+/// Load all `.ilean` v6 files under `dirs` in parallel (up to 4 threads), deduplicating canonical paths.
+pub fn load_ileans_from_dirs(dirs: &[PathBuf]) -> Vec<IleanModule> {
+    let mut paths = Vec::new();
+    let mut seen = FxHashSet::default();
+    for dir in dirs {
+        let mut found = Vec::new();
+        collect_ilean_files_in(dir, &mut found);
+        for p in found {
+            let canon = p.canonicalize().unwrap_or(p);
+            if seen.insert(canon.clone()) {
+                paths.push(canon);
+            }
+        }
+    }
+    if paths.is_empty() {
+        return Vec::new();
+    }
+    let workers = std::thread::available_parallelism().map_or(1, usize::from).min(4).min(paths.len());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results = std::sync::Mutex::new(Vec::with_capacity(paths.len()));
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                let mut local = Vec::new();
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if i >= paths.len() {
+                        break;
+                    }
+                    if let Some(m) = parse_ilean_file(&paths[i]) {
+                        local.push(m);
+                    }
+                }
+                if !local.is_empty() {
+                    results.lock().expect("ilean results lock").extend(local);
+                }
+            });
+        }
+    });
+    results.into_inner().expect("ilean results lock")
 }
 
 #[cfg(test)]
@@ -1344,5 +2345,182 @@ mod tests {
         let incoming = idx.handle_call_hierarchy_incoming(CallHierarchyIncomingCallsParams { item });
         assert_eq!(incoming.as_array().unwrap().len(), 1);
         assert_eq!(incoming[0]["from"]["name"], "caller");
+    }
+
+    #[test]
+    fn parse_ilean_v6_flat_alternating_references() {
+        let json = br#"{
+            "version": 6,
+            "module": "Demo.Use",
+            "directImports": [["Demo.Defs", false, false, false]],
+            "references": [
+                [0, "Demo.Defs", "helper"],
+                {"definition": null, "usages": [[3, 10, 3, 16, "caller"], [4, 2, 4, 8]]},
+                [1, "Demo.Use", "_fvar.42"],
+                {"definition": [3, 4, 3, 5], "usages": [[3, 17, 3, 18]]},
+                [0, "Demo.Use", "caller"],
+                {"definition": [3, 4, 3, 10, "caller"], "usages": []}
+            ],
+            "decls": {"caller": [3, 0, 4, 10, 3, 4, 3, 10]}
+        }"#;
+        let parsed = parse_ilean_bytes(json).expect("valid v6 ilean");
+        assert_eq!(parsed.module, "Demo.Use");
+        assert_eq!(parsed.direct_imports.len(), 1);
+        assert_eq!(parsed.direct_imports[0].module, "Demo.Defs");
+        assert_eq!(parsed.refs.len(), 2);
+        let helper = parsed
+            .refs
+            .iter()
+            .find_map(|(m, n, info)| (m == "Demo.Defs" && n == "helper").then_some(info))
+            .expect("helper ref");
+        assert!(helper.definition.is_none());
+        assert_eq!(helper.usages.len(), 2);
+        assert_eq!(helper.usages[0].parent_decl.as_deref(), Some("caller"));
+        assert_eq!(helper.usages[1].parent_decl, None);
+        assert!(parsed.decls.iter().any(|(k, _)| k == "caller"));
+    }
+
+    #[test]
+    fn ilean_watch_search_path_and_remove_by_path() {
+        let dir = std::env::temp_dir().join(format!("leap-ilean-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Demo.ilean");
+        std::fs::write(
+            &file,
+            r#"{"version":6,"module":"Demo","directImports":[],"references":[[0,"Demo","foo"],{"definition":[0,0,0,3],"usages":[]}],"decls":{}}"#,
+        )
+        .unwrap();
+
+        let mut idx = ReferenceIndex::default();
+        idx.add_ilean_dirs([dir.clone()]);
+        assert!(idx.is_ilean_in_search_path(&file));
+        assert!(!idx.is_ilean_in_search_path(Path::new("/nonexistent/outside/Demo.ilean")));
+
+        let loaded = parse_ilean_file(&file).expect("parse ilean");
+        idx.add_ileans(vec![loaded]);
+        assert!(idx.ileans.contains_key("Demo"));
+
+        std::fs::remove_file(&file).unwrap();
+        idx.remove_ilean_by_path(&file);
+        assert!(!idx.ileans.contains_key("Demo"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn query_module_matches_exact_fuzzy_open_namespaces_and_ileans() {
+        let mut idx = ReferenceIndex::default();
+        let uri_open = "file:///ws/OpenMod.lean";
+        idx.register_worker(uri_open, "OpenMod", "", &[]);
+        idx.update_worker_refs(
+            uri_open,
+            ModuleRefsNotification {
+                version: 1,
+                module: "OpenMod".into(),
+                is_setup_failure: false,
+                direct_imports: vec![],
+                references: vec![
+                    WireRefEntry {
+                        ident: RefIdent::Const { module: "OpenMod".into(), name: "ActionNs.myUniqueHelperFn".into() },
+                        definition: Some(WireRefLoc { start_line: 1, start_char: 4, end_line: 1, end_char: 20, parent_decl: None }),
+                        usages: vec![],
+                    },
+                    WireRefEntry {
+                        ident: RefIdent::Const { module: "OpenMod".into(), name: "_private.OpenMod.0.secretFn".into() },
+                        definition: Some(WireRefLoc { start_line: 2, start_char: 4, end_line: 2, end_char: 12, parent_decl: None }),
+                        usages: vec![],
+                    },
+                    WireRefEntry {
+                        ident: RefIdent::Const { module: "OpenMod".into(), name: "Foo.bar".into() },
+                        definition: Some(WireRefLoc { start_line: 3, start_char: 4, end_line: 3, end_char: 7, parent_decl: None }),
+                        usages: vec![],
+                    },
+                    WireRefEntry {
+                        ident: RefIdent::Const { module: "OpenMod".into(), name: "Foo.excluded".into() },
+                        definition: Some(WireRefLoc { start_line: 4, start_char: 4, end_line: 4, end_char: 12, parent_decl: None }),
+                        usages: vec![],
+                    },
+                    WireRefEntry {
+                        ident: RefIdent::Const { module: "OpenMod".into(), name: "Long.RenamedTarget".into() },
+                        definition: Some(WireRefLoc { start_line: 5, start_char: 4, end_line: 5, end_char: 17, parent_decl: None }),
+                        usages: vec![],
+                    },
+                ],
+                decls: BTreeMap::new(),
+            },
+        );
+        let ilean = parse_ilean_bytes(
+            br#"{"version":6,"module":"ExtraMod","directImports":[],"references":[[0,"ExtraMod","extraSpecialValue"],{"definition":[0,4,0,21],"usages":[]}],"decls":{}}"#,
+        )
+        .expect("parse ilean");
+        idx.add_ileans(vec![ilean]);
+
+        // 1. Exact match in unopened .ilean + fuzzy match against namespace-prefixed open worker decl.
+        let res = idx.query_module(&[
+            LeanModuleQuery { identifier: "extraSpecialValue".into(), open_namespaces: vec![] },
+            LeanModuleQuery { identifier: "myUniqueHelperFn".into(), open_namespaces: vec![] },
+            LeanModuleQuery { identifier: "secretFn".into(), open_namespaces: vec![] },
+            LeanModuleQuery {
+                identifier: "bar".into(),
+                open_namespaces: vec![OpenNamespace::AllExcept {
+                    namespace: "Foo".into(),
+                    exceptions: vec!["Foo.excluded".into()],
+                }],
+            },
+            LeanModuleQuery {
+                identifier: "excluded".into(),
+                open_namespaces: vec![OpenNamespace::AllExcept {
+                    namespace: "Foo".into(),
+                    exceptions: vec!["Foo.excluded".into()],
+                }],
+            },
+            LeanModuleQuery {
+                identifier: "shortAlias".into(),
+                open_namespaces: vec![OpenNamespace::Renamed {
+                    from: "Long.RenamedTarget".into(),
+                    to: "shortAlias".into(),
+                }],
+            },
+        ]);
+        assert_eq!(res[0], vec![LeanIdentifier { module: "ExtraMod".into(), decl: "extraSpecialValue".into(), is_exact_match: true }]);
+        assert_eq!(res[1], vec![LeanIdentifier { module: "OpenMod".into(), decl: "ActionNs.myUniqueHelperFn".into(), is_exact_match: false }]);
+        assert!(res[2].is_empty(), "private decl must be skipped: {:?}", res[2]);
+        assert_eq!(res[3], vec![LeanIdentifier { module: "OpenMod".into(), decl: "Foo.bar".into(), is_exact_match: true }]);
+        // `Foo.excluded` is in `exceptions`, so it is only a fuzzy match against full name `Foo.excluded`, not exact.
+        assert_eq!(res[4].len(), 1);
+        assert!(!res[4][0].is_exact_match);
+        assert_eq!(res[5], vec![LeanIdentifier { module: "OpenMod".into(), decl: "Long.RenamedTarget".into(), is_exact_match: true }]);
+
+        // Cancellation stops the scan immediately, and `query_module_with_lock` runs per-query under the RwLock.
+        let lock = std::sync::RwLock::new(idx);
+        let uncancelled = std::sync::atomic::AtomicBool::new(false);
+        let locked_res = query_module_with_lock(
+            &lock,
+            &[
+                LeanModuleQuery { identifier: "extraSpecialValue".into(), open_namespaces: vec![] },
+                LeanModuleQuery { identifier: "renamedHelper".into(), open_namespaces: vec![] },
+            ],
+            &uncancelled,
+        )
+        .expect("uncancelled query_module_with_lock");
+        assert_eq!(locked_res.len(), 2);
+        assert_eq!(locked_res[0][0].decl, "extraSpecialValue");
+
+        let cancelled = std::sync::atomic::AtomicBool::new(true);
+        assert!(
+            query_module_with_lock(
+                &lock,
+                &[LeanModuleQuery { identifier: "extraSpecialValue".into(), open_namespaces: vec![] }],
+                &cancelled,
+            )
+            .is_none()
+        );
+
+        // `char_to_lower` is ASCII-only, matching Lean's `Char.toLower` (`Init/Data/Char/Basic.lean:156`).
+        assert_eq!(char_to_lower('A'), 'a');
+        assert_eq!(char_to_lower('É'), 'É');
+        assert_eq!(char_to_lower('Ω'), 'Ω');
+        assert!(!contains_in_order_lower_str("é", "É"));
+        assert!(contains_in_order_lower_str("É", "É"));
     }
 }

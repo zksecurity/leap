@@ -918,6 +918,22 @@ unsafe def stockNative (ws : Workspace) (modules out : System.FilePath) (githash
     ("cc", toJson lean.cc.toString), ("leanPath", toJson ws.leanPath.toString),
     ("modules", Json.mkObj rows.toList), ("libraries", Json.mkObj libRows.toList)]).compress
 
+/-- Git checkouts visited by `Workspace.materializeDeps`, in package order. A package
+can live in a subdirectory of its checkout, and a workspace override can replace its source. -/
+private def gitCheckouts (ws : Workspace) : IO (Array (String × String)) := do
+  let some manifest ← Manifest.load? ws.manifestFile | return #[]
+  let overrides ← Manifest.tryLoadEntries ws.packageOverridesFile
+  let entries := (manifest.packages ++ overrides).foldl (init := mkNameMap PackageEntry)
+    fun map entry => map.insert entry.name entry
+  let dir := ws.dir / (manifest.packagesDir?.getD ws.relPkgsDir)
+  let mut repos := #[]
+  for pkg in ws.packages do
+    unless pkg.isRoot do
+      if let some entry := entries.find? pkg.baseName then
+        if let .git .. := entry.src then
+          repos := repos.push (entry.prettyName, (dir / entry.dirName).toString)
+  return repos
+
 /-- Emit slim workspace metadata (packages, libraries, globs, target roots) to `out` so the Rust driver scans all
 module headers in parallel; when `nativesOut` is non-empty, read reached `PACKAGE LIBRARY` lines from stdin, build
 their native inputs inside the already-loaded workspace without a second resolver invocation, and immediately run a
@@ -1014,6 +1030,7 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
     ("libs", Json.arr libs),
     ("exes", Json.arr exes),
     ("packages", Json.arr packages),
+    ("gitCheckouts", toJson (← gitCheckouts ws)),
     ("env", Json.arr env),
     ("customTargets", Json.arr customTargets),
     ("elabOnlyTargets", toJson elabOnlyMods),
