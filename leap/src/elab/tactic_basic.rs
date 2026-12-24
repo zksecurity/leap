@@ -1085,7 +1085,7 @@ impl<C: Core> Elab<C> {
     /// `doKernel`'s error when the kernel refuses the lemma: the kernel's exception when the elaborator reduces the
     /// instance to `true`, else `decide`'s diagnosis of the reduction.
     fn decide_kernel_failure<A>(
-        &mut self, g: u32, d: Expr, ex: crate::meta::Ex, report: Option<&crate::kernel::report::Report>,
+        &mut self, g: u32, d: Expr, ex: crate::meta::Ex, report: Option<&crate::core::KernelReport>,
     ) -> R<A> {
         use crate::meta::Ex;
 
