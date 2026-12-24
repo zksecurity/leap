@@ -1620,9 +1620,9 @@ def withGenuineUnused (e : E) : Std.Format :=
         .args(["lean", "Test.lean"])
         .env("HOME", &home)
         .env("ELAN_HOME", &elan)
-        .env("LEAP_BUILD_CACHE", run_cache())
         .env("LEAP_NATIVE", "off")
         .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_BUILD_CACHE")
         .env_remove("LEAP_BUILD_ERROR_SOCKET")
         .env_remove("LEAP_RUN_CACHE_DIR")
         .env_remove("LEAN_PATH")
@@ -1635,17 +1635,31 @@ def withGenuineUnused (e : E) : Std.Format :=
         String::from_utf8_lossy(&leap_out.stderr)
     );
 
-    let norm = |out: &std::process::Output| -> String {
+    let extract_warnings = |out: &std::process::Output| -> String {
         let prefix = format!("{}/", root.display());
         let combined = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
-        combined.replace(&prefix, "")
+        let mut lines = Vec::new();
+        let mut in_warning = false;
+        for raw in combined.lines() {
+            let line = raw.replace(&prefix, "");
+            if let Some(rest) = line.strip_prefix("warning: ") {
+                in_warning = true;
+                lines.push(rest.to_string());
+            } else if let Some((loc, rest)) = line.split_once(": warning: ") {
+                in_warning = true;
+                lines.push(format!("{loc}: {rest}"));
+            } else if in_warning {
+                lines.push(line);
+            }
+        }
+        lines.join("\n")
     };
-    let stock_msgs = norm(&stock_out);
-    let leap_msgs = norm(&leap_out);
+    let stock_msgs = extract_warnings(&stock_out);
+    let leap_msgs = extract_warnings(&leap_out);
     assert!(stock_msgs.contains("unusedVar"), "expected genuine unusedVar warning in stock:\n{stock_msgs}");
     assert!(!stock_msgs.contains("`k`"), "unexpected warning on `k` in stock:\n{stock_msgs}");
     assert!(!stock_msgs.contains("`procExc`"), "unexpected warning on `procExc` in stock:\n{stock_msgs}");
