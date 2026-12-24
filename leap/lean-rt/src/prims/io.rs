@@ -65,6 +65,15 @@ enum OpenedRead {
     Hashed(Arc<std::sync::Mutex<ReadCapture>>),
 }
 
+impl OpenedRead {
+    fn close(&self) {
+        match self {
+            Self::Buffered(read) => read.closed.store(true, Ordering::Relaxed),
+            Self::Hashed(cap) => cap.lock().unwrap_or_else(|e| e.into_inner()).closed = true,
+        }
+    }
+}
+
 /// The largest file whose observed read is buffered whole ([`ObservedReadBuf`]); a larger one's bytes are hashed as Lean
 /// reads them ([`ReadCapture`]).
 const MAX_BUFFERED_READ: usize = 64 * 1024 * 1024;
@@ -662,6 +671,14 @@ impl Io {
             }
         }
     }
+    /// Drop the buckets `gone` without their records: a handle still open belongs to none of the later ones.
+    fn forget_reads(&mut self, gone: impl Fn(u64) -> bool) {
+        self.opened_reads.retain(|(read, bucket)| {
+            let gone = gone(*bucket);
+            if gone { read.close(); }
+            !gone
+        });
+    }
     fn active_bucket_id(&self) -> u64 {
         if !self.observed_frozen { self.capture_bucket_id } else { self.after_bucket_id }
     }
@@ -685,7 +702,7 @@ impl Io {
         self.observed_after = None;
         self.observed_after_segments.clear();
         self.spawn_captures.clear();
-        self.opened_reads.clear();
+        self.forget_reads(|_| true);
         self.after_bucket_id = 0;
         self.source_relative_read = false;
         self.capture_values = capture_values;
@@ -709,7 +726,7 @@ impl Io {
     pub fn take_observed_after_segments(&mut self) -> Vec<Observed> {
         self.observed_after = None;
         self.spawn_captures.clear();
-        self.opened_reads.clear();
+        self.forget_reads(|_| true);
         std::mem::take(&mut self.observed_after_segments)
     }
     /// Mark whether subsequent `IO.FS.Handle.mk` reads originate from builtin static-relative `include_str`,
@@ -750,6 +767,10 @@ impl Io {
     fn is_capturing_values(&self) -> bool {
         self.capture_values && self.is_observing()
     }
+    /// Whether the first bucket has ended and a later one can begin.
+    fn is_between_buckets(&self) -> bool {
+        self.capture_values && !self.is_observing()
+    }
     /// Whether filesystem/world observations are currently being recorded.
     pub fn is_observing_active(&self) -> bool {
         !self.observed_frozen && self.observed.is_some()
@@ -783,6 +804,8 @@ impl Io {
         };
         if self.observed_after_rename.as_ref().is_some_and(|after| abs == *after) {
             self.post_freeze_child_env_active = false;
+            let kept = self.capture_bucket_id;
+            self.forget_reads(|bucket| bucket != kept);
             self.after_bucket_id = self.after_bucket_id.max(self.capture_bucket_id).wrapping_add(1).max(1);
             self.observed_after = Some(fresh_after(self.capture_values));
             self.observed_after_segments.clear();
@@ -1160,7 +1183,7 @@ crate::prim! {
         // Opening a regular file, or creating one, does not wait for another process (a FIFO's open does).
         let meta_res = std::fs::metadata(&resolved);
         let regular = meta_res.as_ref().map_or(true, |m| m.is_file());
-        let missing = meta_res.is_err();
+        let looked = kind_tag_of_meta(meta_res.as_ref().map_err(|e| e.kind()));
         let mut hashed = false;
         let capture_regular = if rt.io.is_capturing_values() && matches!(mode, 0 | 3) {
             let abs = absolute_path(&resolved);
@@ -1170,17 +1193,12 @@ crate::prim! {
                         hashed = m.len() > MAX_BUFFERED_READ as u64;
                         Some(abs)
                     }
-                    Err(ref e) => {
-                        let k = kind_tag_of_meta(Err(e.kind()));
-                        observe(rt, |o| o.captured.record_read(abs, None, CapturedReadContent::Kind(k)));
-                        None
-                    }
-                    Ok(ref m) if m.is_dir() => {
-                        observe(rt, |o| o.captured.record_read(abs, None, CapturedReadContent::Kind(2)));
-                        None
-                    }
-                    Ok(_) => {
+                    Ok(ref m) if !m.is_dir() => {
                         unrecorded(rt, &resolved);
+                        None
+                    }
+                    _ => {
+                        observe(rt, |o| o.captured.record_read(abs, None, CapturedReadContent::Kind(looked)));
                         None
                     }
                 }
@@ -1215,9 +1233,13 @@ crate::prim! {
                     rt.io.opened_reads.push((OpenedRead::Buffered(Arc::clone(&record)), bucket));
                     let state = std::sync::Mutex::new(ObservedReadBuf { record, buf: None, failed: None });
                     Handle::ObservedRead { stream: Arc::new(stream), state }
+                } else if mode == 0 && regular && rt.io.is_between_buckets() {
+                    let mut cap = ReadCapture::new(absolute_path(&resolved));
+                    cap.closed = true;
+                    Handle::HashedRead { stream: Arc::new(stream), cap: Arc::new(std::sync::Mutex::new(cap)) }
                 } else {
-                    // Another process made the file after its absence was recorded.
-                    if missing && mode == 0 && rt.io.is_capturing_values() { unrecorded(rt, &resolved); }
+                    // Only a directory opens as what the look recorded: another process can have put a file in its place.
+                    if mode == 0 && rt.io.is_capturing_values() && !(looked == 2 && is_directory(&stream)) { unrecorded(rt, &resolved); }
                     Handle::File(Arc::new(stream))
                 };
                 ok(wrap(h).erase())
@@ -1226,6 +1248,11 @@ crate::prim! {
                 if let Some(abs) = capture_regular {
                     let k = kind_tag_of_meta(std::fs::metadata(&resolved).as_ref().map_err(|er| er.kind()));
                     observe(rt, |o| o.captured.record_read(abs, None, CapturedReadContent::Kind(k)));
+                } else if mode == 0 && rt.io.is_capturing_values() && meta_res.is_err()
+                    && kind_tag_of_meta(Err(std::io::Error::from_raw_os_error(error).kind())) != looked
+                {
+                    // It failed for another reason than the recorded one.
+                    unrecorded(rt, &resolved);
                 }
                 fail(io_error(error, Some(path)))
             }
@@ -1296,6 +1323,11 @@ crate::prim! {
         }
     }
 }
+/// Whether `stream` is of a directory, which opens for reading like a file.
+fn is_directory(stream: &Stream) -> bool {
+    std::fs::metadata(format!("/proc/self/fd/{}", stream.fileno())).is_ok_and(|m| m.is_dir())
+}
+
 /// Tell the capture of handle `h`, when it is of a large file, of an operation on it. One after the bucket that observes
 /// the file ended leaves the current bucket without a record of what Lean saw.
 fn on_large_read<H: Host>(rt: &mut Rt<H>, h: Ref<HandleObj>, f: impl FnOnce(&mut ReadCapture)) {
@@ -2842,6 +2874,57 @@ mod tests {
         let segments = rt.io.take_observed_after_segments();
         assert_eq!(segments.iter().map(|o| o.captured.incomplete).collect::<Vec<_>>(), [false, true, false], "the second read a buffer the first recorded");
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_handle_of_an_earlier_observation_leaves_a_later_one_incomplete() {
+        let path = std::env::temp_dir().join(format!("leap-read-later-{}", std::process::id()));
+        std::fs::write(&path, "0123456789").unwrap();
+        let name = Obj::string(path.to_str().unwrap());
+        let open = |rt: &mut Rt<NoHost>| run_io(rt, handle_mk().imp, &[name.borrow().addr() as u64, 0]);
+        let read = |rt: &mut Rt<NoHost>, h: &Obj| { run_io(rt, read().imp, &[h.borrow().addr() as u64, 1]); };
+        let [until, after, sep] = ["until", "after", "sep"].map(|n| std::env::temp_dir().join(format!("leap-read-later-{n}")));
+
+        let mut rt = Rt::new(NoHost);
+        rt.io.start_observing_with_values(None, None, None);
+        let h = open(&mut rt);
+        read(&mut rt, &h);
+        rt.io.start_observing_with_values(None, None, None);
+        read(&mut rt, &h);
+        assert!(rt.io.take_observed().unwrap().captured.incomplete, "an observation started anew");
+
+        // One handle from between the two parts, one from a later part that is begun again.
+        rt.io.start_observing_with_values(Some(until.clone()), Some(after.clone()), Some(sep.clone()));
+        rt.io.note_rename(&until);
+        let between = open(&mut rt);
+        read(&mut rt, &between);
+        rt.io.note_rename(&after);
+        read(&mut rt, &between);
+        rt.io.note_rename(&sep);
+        let h = open(&mut rt);
+        read(&mut rt, &h);
+        rt.io.note_rename(&sep);
+        assert_eq!(rt.io.observed_after_segments.iter().map(|o| o.captured.incomplete).collect::<Vec<_>>(), [true, false]);
+        let h = open(&mut rt);
+        read(&mut rt, &h);
+        rt.io.note_rename(&after);
+        read(&mut rt, &h);
+        rt.io.note_rename(&sep);
+        assert!(!rt.io.take_observed().unwrap().captured.incomplete);
+        assert_eq!(rt.io.take_observed_after_segments().iter().map(|o| o.captured.incomplete).collect::<Vec<_>>(), [true]);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn an_opened_directory_is_recorded_as_one() {
+        let dir = std::env::temp_dir();
+        let name = Obj::string(dir.to_str().unwrap());
+        let mut rt = Rt::new(NoHost);
+        rt.io.start_observing_with_values(None, None, None);
+        run_io(&mut rt, handle_mk().imp, &[name.borrow().addr() as u64, 0]);
+        let observed = rt.io.take_observed().unwrap().captured;
+        assert!(!observed.incomplete);
+        assert!(matches!(observed.read.get(&absolute_path(&dir)), Some((_, CapturedReadContent::Kind(2)))));
     }
 
     #[test]
