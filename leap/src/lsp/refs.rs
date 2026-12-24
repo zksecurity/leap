@@ -223,6 +223,7 @@ struct DocumentRefInfo {
 #[derive(Clone, Debug)]
 pub struct IleanModule {
     pub module: String,
+    pub path: PathBuf,
     direct_imports: Vec<RawImportInfo>,
     refs: BTreeMap<RefIdent, RefInfo>,
     decls: BTreeMap<String, DeclInfo>,
@@ -245,6 +246,8 @@ pub struct ReferenceIndex {
     source_imports_cache: FxHashMap<String, Vec<RawImportInfo>>,
     /// Source search directories (workspace roots + toolchain `src/lean`), in search order.
     src_search_paths: Vec<PathBuf>,
+    /// Search directories holding `.ilean` files (for `workspace/didChangeWatchedFiles`).
+    ilean_dirs: Vec<PathBuf>,
     /// Latest finalized document version per open URI (for `$/lean/waitForILeans`).
     finalized_versions: FxHashMap<String, i64>,
 }
@@ -280,6 +283,35 @@ impl ReferenceIndex {
                 self.src_search_paths.push(p);
             }
         }
+    }
+
+    /// Record `.ilean` search directories, returning any newly added canonical directories.
+    pub fn add_ilean_dirs(&mut self, dirs: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+        let mut added = Vec::new();
+        for p in dirs {
+            if p.as_os_str().is_empty() {
+                continue;
+            }
+            let canon = p.canonicalize().unwrap_or(p);
+            if !self.ilean_dirs.contains(&canon) {
+                self.ilean_dirs.push(canon.clone());
+                added.push(canon);
+            }
+        }
+        added
+    }
+
+    /// Whether `path` lies inside one of the known `.ilean` search directories (matching stock's
+    /// `searchModuleNameOfFileName path oleanSearchPath` check in `handleDidChangeWatchedFiles`).
+    pub fn is_ilean_in_search_path(&self, path: &Path) -> bool {
+        let norm = normalize_ilean_path(path);
+        self.ilean_dirs.iter().any(|dir| norm.starts_with(dir))
+    }
+
+    /// Remove any loaded `.ilean` whose normalized on-disk path equals `path`.
+    pub fn remove_ilean_by_path(&mut self, path: &Path) {
+        let norm = normalize_ilean_path(path);
+        self.ileans.retain(|_, m| m.path != norm);
     }
 
     pub fn add_ileans(&mut self, modules: Vec<IleanModule>) {
@@ -1421,11 +1453,27 @@ fn deserialize_ilean_refs<'de, D: serde::Deserializer<'de>>(
     deserializer.deserialize_seq(RefsVisitor)
 }
 
+/// Canonicalize an `.ilean` path even when the file has just been deleted (by canonicalizing its
+/// parent directory and reattaching the file name).
+pub fn normalize_ilean_path(path: &Path) -> PathBuf {
+    if let Ok(canon) = path.canonicalize() {
+        return canon;
+    }
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+        && let Ok(canon_parent) = parent.canonicalize()
+    {
+        return canon_parent.join(name);
+    }
+    path.to_path_buf()
+}
+
 /// Parse a Lean 4.37 `.ilean` v6 file into an [`IleanModule`], ignoring local `fvar` entries
 /// (which never participate in cross-file queries or `workspace/symbol`).
 pub fn parse_ilean_file(path: &Path) -> Option<IleanModule> {
     let bytes = std::fs::read(path).ok()?;
-    parse_ilean_bytes(&bytes)
+    let mut m = parse_ilean_bytes(&bytes)?;
+    m.path = normalize_ilean_path(path);
+    Some(m)
 }
 
 fn parse_ilean_bytes(bytes: &[u8]) -> Option<IleanModule> {
@@ -1450,10 +1498,44 @@ fn parse_ilean_bytes(bytes: &[u8]) -> Option<IleanModule> {
         .collect();
     Some(IleanModule {
         module: raw.module,
+        path: PathBuf::new(),
         direct_imports,
         refs: raw.references,
         decls,
     })
+}
+
+/// Extract `.ilean` (`LEAN_PATH`) and source (`LEAN_SRC_PATH`) directories from a resolved Lake
+/// `Plan`'s augmented environment (`Workspace.augmentedEnvVars`), covering path dependencies and
+/// custom build/package directories.
+pub fn collect_ilean_and_src_dirs_from_env(
+    env: &[(String, Option<String>)],
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut ilean_dirs = Vec::new();
+    let mut src_dirs = Vec::new();
+    for (k, v) in env {
+        let Some(val) = v.as_deref() else { continue };
+        if k == "LEAN_PATH" {
+            for p in std::env::split_paths(val) {
+                if p.is_dir() {
+                    let canon = p.canonicalize().unwrap_or(p);
+                    if !ilean_dirs.contains(&canon) {
+                        ilean_dirs.push(canon);
+                    }
+                }
+            }
+        } else if k == "LEAN_SRC_PATH" {
+            for p in std::env::split_paths(val) {
+                if p.is_dir() {
+                    let canon = p.canonicalize().unwrap_or(p);
+                    if !src_dirs.contains(&canon) {
+                        src_dirs.push(canon);
+                    }
+                }
+            }
+        }
+    }
+    (ilean_dirs, src_dirs)
 }
 
 fn collect_ilean_files_in(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -1726,5 +1808,32 @@ mod tests {
         assert_eq!(helper.usages[0].parent_decl.as_deref(), Some("caller"));
         assert_eq!(helper.usages[1].parent_decl, None);
         assert!(parsed.decls.contains_key("caller"));
+    }
+
+    #[test]
+    fn ilean_watch_search_path_and_remove_by_path() {
+        let dir = std::env::temp_dir().join(format!("leap-ilean-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Demo.ilean");
+        std::fs::write(
+            &file,
+            r#"{"version":6,"module":"Demo","directImports":[],"references":[[0,"Demo","foo"],{"definition":[0,0,0,3],"usages":[]}],"decls":{}}"#,
+        )
+        .unwrap();
+
+        let mut idx = ReferenceIndex::default();
+        idx.add_ilean_dirs([dir.clone()]);
+        assert!(idx.is_ilean_in_search_path(&file));
+        assert!(!idx.is_ilean_in_search_path(Path::new("/nonexistent/outside/Demo.ilean")));
+
+        let loaded = parse_ilean_file(&file).expect("parse ilean");
+        idx.add_ileans(vec![loaded]);
+        assert!(idx.ileans.contains_key("Demo"));
+
+        std::fs::remove_file(&file).unwrap();
+        idx.remove_ilean_by_path(&file);
+        assert!(!idx.ileans.contains_key("Demo"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

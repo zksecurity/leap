@@ -14,7 +14,7 @@ use crate::lsp::refs::{
     LeanModuleHierarchyImportsParams, LeanPrepareModuleHierarchyParams,
     ModuleRefsNotification, PrepareRenameParams, ReferenceIndex, ReferenceParams,
     RenameParams, WaitForILeansParams, WorkspaceSymbolParams,
-    collect_ilean_and_src_dirs, load_ileans_from_dirs,
+    collect_ilean_and_src_dirs, load_ileans_from_dirs, parse_ilean_file,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Value, json};
@@ -32,10 +32,17 @@ enum Event {
     WorkerEof { uri: String, generation: u64, reader_id: u64 },
     WorkerStream { uri: String, generation: u64, reader_id: u64, stream: UnixStream },
     TemplateFailed { uri: String, generation: u64, reader_id: u64, module_name: String, version: i64, message: String, socket: String },
-    /// The whole workspace's modules, resolved in the background after the first worker's setup.
-    WorkspaceModules(Vec<crate::lsp::refs::WorkspaceModuleInfo>),
+    /// The whole workspace's modules and Lake `LEAN_PATH`/`LEAN_SRC_PATH` dirs, resolved in the
+    /// background after the first worker's setup.
+    WorkspaceModules {
+        modules: Vec<crate::lsp::refs::WorkspaceModuleInfo>,
+        ilean_dirs: Vec<std::path::PathBuf>,
+        src_dirs: Vec<std::path::PathBuf>,
+    },
     /// Unopened modules' `.ilean` references loaded asynchronously at startup.
     IleansLoaded(Vec<IleanModule>),
+    /// Additional `.ilean` references loaded from newly discovered Lake `Plan` directories.
+    IleansAdded(Vec<IleanModule>),
 }
 
 enum WorkerSink {
@@ -505,10 +512,26 @@ impl Watchdog {
             "workspace/didChangeWatchedFiles" => {
                 if let Ok(watched) = serde_json::from_value::<DidChangeWatchedFilesParams>(params) {
                     for change in watched.changes {
-                        if let Some(path) = uri_to_path(&change.uri)
-                            && path.extension().and_then(|e| e.to_str()) == Some("lean")
-                        {
-                            self.notify_stale_dependents(&change.uri);
+                        let Some(path) = uri_to_path(&change.uri) else { continue };
+                        match path.extension().and_then(|e| e.to_str()) {
+                            Some("lean") => self.notify_stale_dependents(&change.uri),
+                            Some("ilean") => {
+                                // `FileChangeType`: 1 = Created, 2 = Changed, 3 = Deleted
+                                // (`Watchdog.lean:1292-1310`).
+                                if change.kind == 3 {
+                                    self.refs.remove_ilean_by_path(&path);
+                                } else if self.refs.is_ilean_in_search_path(&path) {
+                                    if change.kind == 2 {
+                                        self.refs.remove_ilean_by_path(&path);
+                                    }
+                                    if let Some(m) = parse_ilean_file(&path) {
+                                        self.refs.add_ileans(vec![m]);
+                                    } else {
+                                        self.refs.remove_ilean_by_path(&path);
+                                    }
+                                }
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -810,7 +833,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
         }
     }
 
-    // 3. Register `.lean` file watcher (matching stock's Watchdog.lean:1616).
+    // 3. Register `.lean` and `.ilean` file watchers (matching stock's Watchdog.lean:1626).
     let register_req = Message::request(
         RequestId::Str("register_lean_watcher".into()),
         "client/registerCapability",
@@ -819,7 +842,10 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                 "id": "lean_watcher",
                 "method": "workspace/didChangeWatchedFiles",
                 "registerOptions": {
-                    "watchers": [{ "globPattern": "**/*.lean" }]
+                    "watchers": [
+                        { "globPattern": "**/*.lean" },
+                        { "globPattern": "**/*.ilean" }
+                    ]
                 }
             }]
         }),
@@ -862,6 +888,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
     let (ilean_dirs, initial_src_dirs) = collect_ilean_and_src_dirs(std::path::Path::new(&workspace_dir));
     let mut initial_refs = ReferenceIndex::default();
     initial_refs.add_src_search_dirs(initial_src_dirs);
+    initial_refs.add_ilean_dirs(ilean_dirs.clone());
     if ilean_dirs.is_empty() {
         initial_refs.mark_ileans_loaded();
     } else {
@@ -1066,11 +1093,12 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                             wd.workspace_modules_requested = true;
                             let (tx, dir, lake_mode) = (wd.tx.clone(), std::path::PathBuf::from(&wd.workspace_dir), wd.lake_mode);
                             thread::spawn(move || {
-                                let modules = crate::cli::lsp_workspace_modules(&file, &dir, lake_mode);
+                                let (modules, ilean_dirs, src_dirs) =
+                                    crate::cli::lsp_workspace_modules(&file, &dir, lake_mode);
                                 // The workspace's plan was parsed whole to list its modules; the watchdog then mostly
                                 // waits, so its freed pages go back now.
                                 crate::elab::return_freed_memory();
-                                let _ = tx.send(Event::WorkspaceModules(modules));
+                                let _ = tx.send(Event::WorkspaceModules { modules, ilean_dirs, src_dirs });
                             });
                         }
                     }
@@ -1113,8 +1141,19 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                     return 1;
                 }
             }
-            Event::WorkspaceModules(modules) => {
+            Event::WorkspaceModules { modules, ilean_dirs, src_dirs } => {
                 wd.refs.add_workspace_modules(&modules);
+                wd.refs.add_src_search_dirs(src_dirs);
+                let new_dirs = wd.refs.add_ilean_dirs(ilean_dirs);
+                if !new_dirs.is_empty() {
+                    let ilean_tx = wd.tx.clone();
+                    thread::spawn(move || {
+                        let loaded = load_ileans_from_dirs(&new_dirs);
+                        if !loaded.is_empty() {
+                            let _ = ilean_tx.send(Event::IleansAdded(loaded));
+                        }
+                    });
+                }
             }
             Event::IleansLoaded(modules) => {
                 wd.refs.add_ileans(modules);
@@ -1123,6 +1162,9 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                     wd.close_all_workers();
                     return 1;
                 }
+            }
+            Event::IleansAdded(modules) => {
+                wd.refs.add_ileans(modules);
             }
             Event::WorkerStream { uri, generation, reader_id, mut stream } => {
                 if let Some(w) = wd.workers.get_mut(&uri).filter(|w| w.generation == generation && w.reader_id == reader_id) {

@@ -25,6 +25,9 @@ end IleanTest
 MAIN_SRC = """\
 import App.Dep
 
+structure MainBox where
+  val : Nat
+
 def mainCaller (n : Nat) : Nat := IleanTest.unopenedHelperVal n
 """
 
@@ -120,6 +123,52 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None) -> dict:
                 for c in (outg.get("result") or [])
             )
 
+        # 4. Call hierarchy outgoingCalls on a structure includes field type references (`Nat`).
+        box_pos = pos_of(MAIN_SRC, "MainBox", 2)
+        ch_box = client.request(
+            "textDocument/prepareCallHierarchy",
+            {"textDocument": {"uri": main_uri}, "position": box_pos},
+        )
+        assert "error" not in ch_box, ch_box
+        box_items = ch_box.get("result") or []
+        if box_items:
+            outg_box = client.request("callHierarchy/outgoingCalls", {"item": box_items[0]})
+            assert "error" not in outg_box, outg_box
+            out["ch_box_outgoing"] = sorted(
+                (c["to"]["name"], c["to"]["uri"], len(c["fromRanges"]))
+                for c in (outg_box.get("result") or [])
+            )
+
+        # 5. Watching `.ilean` deletion removes the module's references; re-creating restores them.
+        dep_ilean = project_dir / ".lake" / "build" / "lib" / "lean" / "App" / "Dep.ilean"
+        dep_ilean_uri = dep_ilean.resolve().as_uri()
+        saved_ilean = dep_ilean.read_bytes()
+        try:
+            dep_ilean.unlink()
+            client.notify(
+                "workspace/didChangeWatchedFiles",
+                {"changes": [{"uri": dep_ilean_uri, "type": 3}]},
+            )
+            ws_del = client.request("workspace/symbol", {"query": "unopenedCaller"})
+            assert "error" not in ws_del, ws_del
+            out["ws_after_delete"] = [
+                s["name"] for s in (ws_del.get("result") or []) if "unopenedCaller" in s["name"]
+            ]
+
+            dep_ilean.write_bytes(saved_ilean)
+            client.notify(
+                "workspace/didChangeWatchedFiles",
+                {"changes": [{"uri": dep_ilean_uri, "type": 1}]},
+            )
+            ws_readd = client.request("workspace/symbol", {"query": "unopenedCaller"})
+            assert "error" not in ws_readd, ws_readd
+            out["ws_after_recreate"] = [
+                s["name"] for s in (ws_readd.get("result") or []) if "unopenedCaller" in s["name"]
+            ]
+        finally:
+            if not dep_ilean.exists():
+                dep_ilean.write_bytes(saved_ilean)
+
         client.did_close(main_uri)
         assert client.shutdown_and_exit() == 0
         return out
@@ -131,7 +180,17 @@ stock_env = {k: v for k, v in os.environ.items() if not k.startswith("LEAP_")}
 stock_res = collect([stock_lake, "serve", "--", str(project_dir)], extra_env=stock_env)
 leap_res = collect([leap_bin, "serve"])
 
-for key in ("ws_sym", "refs", "rename", "ch_prepare", "ch_incoming", "ch_outgoing"):
+for key in (
+    "ws_sym",
+    "refs",
+    "rename",
+    "ch_prepare",
+    "ch_incoming",
+    "ch_outgoing",
+    "ch_box_outgoing",
+    "ws_after_delete",
+    "ws_after_recreate",
+):
     assert leap_res[key] == stock_res[key], (
         f"{key} mismatch:\nstock={stock_res[key]}\nleap={leap_res[key]}"
     )
@@ -141,3 +200,6 @@ assert dep_uri in leap_res["rename"] and main_uri in leap_res["rename"]
 assert len(leap_res["refs"]) == 3  # def in Dep, call in Dep, call in Main
 assert any(u == dep_uri for _, u, _ in leap_res["ch_incoming"])
 assert any(u == dep_uri for _, u, _ in leap_res["ch_outgoing"])
+assert any(name == "Nat" for name, _, _ in leap_res["ch_box_outgoing"])
+assert leap_res["ws_after_delete"] == []
+assert leap_res["ws_after_recreate"] == ["IleanTest.unopenedCaller"]

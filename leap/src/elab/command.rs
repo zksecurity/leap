@@ -1903,7 +1903,7 @@ impl<C: Core> Elab<C> {
                     let attr = self.m.n(&attr);
                     if self.lean_attr_time(attr) == super::lean_meta::AttrTime::BeforeElaboration {
                         let before = self.aux_decls.len();
-                        self.with_deprecation_context(deprecated, |me| me.with_aux_name_base(user, |me| me.apply_attr(user, &inst)))?;
+                        self.with_deprecation_context(deprecated, |me| me.with_save_parent_decl_info_context(user, |me| me.with_aux_name_base(user, |me| me.apply_attr(user, &inst))))?;
                         self.commit_aux_since(before)?;
                         self.publish_pending_entries();
                     } else {

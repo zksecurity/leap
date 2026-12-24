@@ -275,7 +275,9 @@ impl<C: Core> Elab<C> {
         })?;
         let var_fvars = self.add_auto_bound_inferring_names(var_autos, var_fvars, &mut [])?;
         let save_rec_app_syntax = std::mem::replace(&mut self.save_rec_app_syntax, false);
-        let result = self.elab_inductive_headers_and_constructors(views, vars, var_fvars, unsafe_);
+        let result = self.with_save_parent_decl_info_context(views[0].user_name, |me| {
+            me.elab_inductive_headers_and_constructors(views, vars, var_fvars, unsafe_)
+        });
         self.save_rec_app_syntax = save_rec_app_syntax;
         result
     }

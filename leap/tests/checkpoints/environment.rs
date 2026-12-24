@@ -3180,7 +3180,7 @@ end IleanTest
     ).unwrap();
     fs::write(
         project.join("App/Main.lean"),
-        "import App.Dep\n\ndef mainCaller (n : Nat) : Nat := IleanTest.unopenedHelperVal n\n",
+        "import App.Dep\n\nstructure MainBox where\n  val : Nat\n\ndef mainCaller (n : Nat) : Nat := IleanTest.unopenedHelperVal n\n",
     ).unwrap();
 
     // Build `App.Dep` with stock Lake (producing `App/Dep.ilean`) and with leap (warm leap cache).

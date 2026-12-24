@@ -9962,22 +9962,33 @@ fn workspace_module_infos(plan: &Plan) -> Vec<crate::lsp::refs::WorkspaceModuleI
         .collect()
 }
 
-/// The modules of the whole workspace of `file`, for the language server's reference index: resolved in memory via
-/// the plan cache without writing any shared `plan.json`. Empty outside a workspace or when it does not resolve.
-pub(crate) fn lsp_workspace_modules(file: &Path, workspace_dir: &Path, lake_mode: bool) -> Vec<crate::lsp::refs::WorkspaceModuleInfo> {
-    let Ok(base) = try_toolchain_set() else { return Vec::new() };
+/// The workspace's modules plus Lake's `LEAN_PATH` / `LEAN_SRC_PATH` directories (including path
+/// dependencies and custom build dirs), resolved in memory via the plan cache without writing any
+/// shared `plan.json`. Empty outside a workspace or when it does not resolve.
+pub(crate) fn lsp_workspace_modules(
+    file: &Path,
+    workspace_dir: &Path,
+    lake_mode: bool,
+) -> (Vec<crate::lsp::refs::WorkspaceModuleInfo>, Vec<PathBuf>, Vec<PathBuf>) {
+    let Ok(base) = try_toolchain_set() else { return (Vec::new(), Vec::new(), Vec::new()) };
     let Some(dir) = find_lake_workspace(file).or_else(|| if lake_mode { find_lake_workspace(workspace_dir) } else { None }) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new(), Vec::new());
     };
     let dir = clean_lexical_path(&dir);
     let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
-    let Ok(prefix) = try_toolchain_prefix() else { return Vec::new() };
+    let Ok(prefix) = try_toolchain_prefix() else { return (Vec::new(), Vec::new(), Vec::new()) };
     if crate::elab::lean_meta::in_run(&dir).is_err() {
-        return Vec::new();
+        return (Vec::new(), Vec::new(), Vec::new());
     }
     let state = dir.join(".lake/leap");
     let ws = Workspace { dir, prefix, base, state, cached_plan: std::cell::Cell::new(false), plan_entry: Default::default(), inline_natives: Default::default(), inline_stock: Default::default(), plan_store: Default::default(), pack_prewarm: Default::default(), _query_scope: plan_cache::QueryScope::enter() };
-    try_workspace_plan_with_progress(&ws, &[], &mut |_| {}).map_or_else(|_| Vec::new(), |plan| workspace_module_infos(&plan))
+    try_workspace_plan_with_progress(&ws, &[], &mut |_| {}).map_or_else(
+        |_| (Vec::new(), Vec::new(), Vec::new()),
+        |plan| {
+            let (ilean_dirs, src_dirs) = crate::lsp::refs::collect_ilean_and_src_dirs_from_env(&plan.env);
+            (workspace_module_infos(&plan), ilean_dirs, src_dirs)
+        },
+    )
 }
 
 /// The cached dependency set of `LeapServer` built once over `base` (`~/.cache/leap/lsp-server/KEY`),
