@@ -2773,16 +2773,16 @@ fn resubmit_retained_prefix(
     own_refs: &[&crate::env::Const],
     allow_discard: bool,
 ) -> Result<bool, String> {
-    let mut saved_holds = Vec::new();
+    let mut saved_holds: Vec<Option<crate::env::Const>> = Vec::with_capacity(own_refs.len());
     let mut saved_limits = Vec::new();
     for &c in own_refs {
         if let Some(idx) = env.index_of(c.name) {
-            if let Some(held) = kernel.held_replacement_of(idx) {
-                saved_holds.push((c.name, held));
-            }
+            saved_holds.push(kernel.held_replacement_of(idx));
             if let Some(lim) = kernel.check_limit_of(idx) {
                 saved_limits.push((idx, lim));
             }
+        } else {
+            saved_holds.push(None);
         }
     }
     kernel.rollback_module().unwrap_or_else(|reason| panic!("{reason}"));
@@ -2793,13 +2793,20 @@ fn resubmit_retained_prefix(
     if own_refs.is_empty() {
         return Ok(true);
     }
-    for (name, held) in saved_holds {
-        kernel.hold(env, name, held);
+    for (&c, held) in own_refs.iter().zip(&saved_holds) {
+        if let Some(held) = held {
+            kernel.hold(env, c.name, held.clone());
+        }
     }
     for (idx, lim) in saved_limits {
         kernel.limit_pending(idx, lim.heartbeats, lim.max_rec_depth);
     }
-    let check_res = kernel.submit(st, env, own_refs).and_then(|()| kernel.finish());
+    let to_submit: Vec<&crate::env::Const> = own_refs
+        .iter()
+        .zip(&saved_holds)
+        .map(|(&c, held)| held.as_ref().unwrap_or(c))
+        .collect();
+    let check_res = kernel.submit(st, env, &to_submit).and_then(|()| kernel.finish());
     match check_res {
         Ok(()) => Ok(kernel.take_refusals().is_empty()),
         Err(reason) => {
