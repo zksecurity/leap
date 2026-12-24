@@ -535,6 +535,15 @@ impl Scopes {
     pub(super) fn root(&self, id: usize) -> Root {
         Root { id, context: Some(self.context(id)), const2modidx: std::cell::OnceCell::new(), retired: Some(self.retired.clone()), retired_objects: None }
     }
+    pub(super) fn binding_identity(
+        &self, scope: usize, bindings: &Bindings, epochs: &epochs::EpochTree, epoch: usize, n: Name,
+    ) -> Option<std::sync::Arc<()>> {
+        let ctx = self.context(scope);
+        let body = ctx.body.borrow();
+        let body = body.as_ref()?;
+        let binding = bindings.get(&n.0).or_else(|| body.view.added_at.get(&n.0))?;
+        binding.seen_by(epochs, epoch).map(|b| b.identity.clone())
+    }
     fn context(&self, id: usize) -> Rc<Context> {
         self.contexts[id - 1].upgrade().expect("a referenced realization context")
     }
@@ -1261,7 +1270,7 @@ fn retag_environment<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, from_id: usize, t
     let ep = epoch(constants_data(kenv0.field(0)));
     let constants = constants_ref(kenv0.field(0));
     let mut kcopy = kenv0.copy_ctor();
-    kcopy.set(0, constants_object_with_extra(&rt.host.exts, to_id << SCOPE_BITS | ep, bindings, constants.imported.clone(), constants.extra.clone()));
+    kcopy.set(0, constants_object_with_extra(&rt.host.exts, to_id << SCOPE_BITS | ep, bindings, constants.imported.clone(), constants.extra.clone(), constants.max_env_len));
     kcopy.set(2, rt.host.exts.realizations.modules(to_id, &rt.host.exts.retired_objects));
     kcopy.set(3, new_k_exts);
     kcopy.set(4, Obj::external_word(K_IR_EXTS, to_id));
