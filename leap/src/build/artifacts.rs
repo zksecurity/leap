@@ -265,6 +265,14 @@ impl Artifacts {
         self.partial_axioms_gen = self.partial_axioms_gen.wrapping_add(1);
     }
 
+    pub(super) fn record_on_demand_partial_axioms(&mut self, entries: &[(u32, WireName)]) {
+        if entries.is_empty() {
+            return;
+        }
+        self.partial_axioms.extend_from_slice(entries);
+        self.partial_axioms_gen = self.partial_axioms_gen.wrapping_add(1);
+    }
+
     /// The partial definitions the build's modules export as axioms, by module.
     pub(super) fn partial_axioms(&self) -> &[(u32, WireName)] {
         &self.partial_axioms
@@ -303,14 +311,18 @@ impl Artifacts {
 
     pub(super) fn record_unexposed_defs_list(&mut self, k: usize, defs: Vec<WireName>) -> HiddenNames {
         let names: HiddenNames = defs.into();
+        self.record_unexposed_defs_hidden(k, names.clone());
+        names
+    }
+
+    pub(super) fn record_unexposed_defs_hidden(&mut self, k: usize, names: HiddenNames) {
         if names.is_empty() {
             if self.unexposed_defs.contains_key(&(k as u32)) {
                 self.unexposed_defs.remove(&(k as u32));
             }
         } else {
-            self.unexposed_defs.insert(k as u32, names.clone());
+            self.unexposed_defs.insert(k as u32, names);
         }
-        names
     }
 
     pub(super) fn name(&self, k: usize) -> &str {

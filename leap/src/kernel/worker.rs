@@ -203,6 +203,18 @@ pub struct SectionAt {
     pub hash: crate::artifact::Hash,
 }
 
+/// A leased dependency kernel image on disk, keeping its cache lease alive while referenced by [`KernelSources`].
+#[derive(Clone)]
+pub(crate) struct DepImageRef {
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) sections: Vec<(u32, crate::artifact::Hash)>,
+    pub(crate) _lease: Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>,
+}
+
+/// On-demand builder for a dependency kernel image when a build started from a workspace kernel image without
+/// materializing the dependency image up front.
+pub(crate) type DepImageBuilder = std::sync::Arc<dyn Fn() -> Result<DepImageRef, String> + Send + Sync>;
+
 /// What a build's kernel was given besides its modules' checks, which an import root's kernel takes again
 /// ([`BuildKernel::open_root`]): the dependencies' image and its sections, the modules named, the sections of the build's
 /// modules it installed or committed, in order, and the partial definitions the modules export as axioms.
@@ -214,7 +226,9 @@ pub struct KernelSources {
     /// Dependency-only kernel image preserved when `image` is replaced with a workspace kernel image, so an import
     /// root whose workspace modules were rebuilt after the workspace image was captured can replay against the clean
     /// dependency base without colliding on stale workspace slots.
-    pub(crate) dep_image: Option<(std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>)>,
+    pub(crate) dep_image: Option<DepImageRef>,
+    /// Lazy fallback builder for `dep_image` when the dependency image was not yet materialized on disk.
+    pub(crate) dep_image_builder: Option<DepImageBuilder>,
     /// First workspace module index (`full_deps` in a build, `layout.deps` in LSP): modules at or above this index are
     /// workspace modules, logically loaded for `importModules` only when imported by the current module.
     pub(crate) workspace_start: Option<u32>,
@@ -2052,6 +2066,72 @@ impl BuildKernel {
         Ok(kernel)
     }
 
+    /// Start a standalone kernel worker preloaded with `sources`'s base image (falling back to `dep_image` /
+    /// `dep_image_builder` whenever any section in `imported` differs from a workspace image slot) and the given
+    /// `imported` sections, ready for `begin_module` / `check_stand_in` / `commit_module` repacking.
+    pub(crate) fn open_for_repack(
+        sources: &KernelSources,
+        imported: &[(NativeModule, SectionAt, bool)],
+    ) -> Result<Self, String> {
+        let trust_log = sources.trust_log.as_deref();
+        let mut kernel = Self::start_with_trust_log(trust_log)?;
+        let mut use_dep_image = false;
+        if let Some((_, img_secs)) = &sources.image {
+            for (module, at, _) in imported {
+                let mapped_idx = sources.image_index(module.index);
+                if img_secs.iter().any(|&(k, h)| k == mapped_idx && h != at.hash) {
+                    use_dep_image = true;
+                    break;
+                }
+            }
+        }
+        let built_dep_image;
+        let (path, sections): (&std::path::PathBuf, &Vec<(u32, crate::artifact::Hash)>) = if use_dep_image {
+            if let Some(dep) = sources.dep_image.as_ref() {
+                (&dep.path, &dep.sections)
+            } else if let Some(builder) = sources.dep_image_builder.as_ref() {
+                built_dep_image = builder()?;
+                (&built_dep_image.path, &built_dep_image.sections)
+            } else {
+                return Err("repacking a workspace module needs the dependencies' image because the workspace image has stale slots".into());
+            }
+        } else {
+            let (p, s) = sources.image.as_ref()
+                .ok_or("repacking a workspace module needs the dependencies' image")?;
+            (p, s)
+        };
+        let img_unexposed = sources.image_hidden(&sources.unexposed_defs, sections);
+        kernel.load_bootstrap_image(path, sections.clone(), img_unexposed)?;
+        let in_image: FxHashSet<u32> = sections.iter().map(|&(k, _)| k).collect();
+        let mut to_register = sources.registered.clone();
+        let mut registered_ids: FxHashSet<u32> = to_register.iter().map(|&(k, _)| k).collect();
+        for (module, _, _) in imported {
+            let mapped_idx = sources.image_index(module.index);
+            if !in_image.contains(&mapped_idx) && registered_ids.insert(mapped_idx) {
+                to_register.push((mapped_idx, module.name.clone()));
+            }
+        }
+        if !to_register.is_empty() {
+            kernel.register_modules(&to_register)?;
+        }
+        for (module, at, from_user_cache) in imported {
+            let mut mapped = sources.image_module(module.clone());
+            if in_image.contains(&mapped.index) {
+                continue;
+            }
+            if let Some(names) = sources.unexposed_defs.get(&module.index) {
+                mapped.unexposed_defs = names.clone();
+            }
+            if *from_user_cache {
+                kernel.import_cached_section_async(mapped, at.clone())?;
+            } else {
+                kernel.import_section_async(mapped, at.clone())?;
+            }
+        }
+        kernel.flush_imports()?;
+        Ok(kernel)
+    }
+
     /// Take `new` (a kernel [`Self::from_sources`]) in place of this one, whose process ended: the counters carry on.
     pub fn replace_lost(&mut self, new: Self) {
         let (Self::Background(old), Self::Background(mut new)) = (&mut *self, new) else { unreachable!("file builds use the kernel process") };
@@ -2136,12 +2216,21 @@ impl BuildKernel {
                 }
             }
         }
-        let (path, sections) = if use_dep_image {
-            sources.dep_image.as_ref().or(sources.image.as_ref())
+        let built_dep_image;
+        let (path, sections): (&std::path::PathBuf, &Vec<(u32, crate::artifact::Hash)>) = if use_dep_image {
+            if let Some(dep) = sources.dep_image.as_ref() {
+                (&dep.path, &dep.sections)
+            } else if let Some(builder) = sources.dep_image_builder.as_ref() {
+                built_dep_image = builder()?;
+                (&built_dep_image.path, &built_dep_image.sections)
+            } else {
+                return Err("an import root's kernel needs the dependencies' image because the workspace image has stale slots".into());
+            }
         } else {
-            sources.image.as_ref()
-        }
-        .ok_or("an import root's kernel needs the dependencies' image")?;
+            let (p, s) = sources.image.as_ref()
+                .ok_or("an import root's kernel needs the dependencies' image")?;
+            (p, s)
+        };
         w.request(&Request::LoadRootImage(path.clone(), sections.clone()));
         w.done()?;
         let img_unexposed = sources.image_hidden(&sources.unexposed_defs, sections);
@@ -10137,6 +10226,7 @@ mod tests {
         let sources = KernelSources {
             image: Some((base_img.clone(), vec![(0, h0)])),
             dep_image: None,
+            dep_image_builder: None,
             image_slots: None,
             workspace_start: None,
             registered: vec![(1, "M1".into())],
@@ -10675,6 +10765,7 @@ mod tests {
         let sources = KernelSources {
             image: Some((boot_img.clone(), vec![(0, h0)])),
             dep_image: None,
+            dep_image_builder: None,
             image_slots: None,
             workspace_start: None,
             registered: vec![(1, "M1".into()), (2, "M2".into()), (3, "M3".into()), (4, "M4".into())],
@@ -10709,6 +10800,71 @@ mod tests {
         ).unwrap();
         assert!(root_k.declared(&st, e_n));
         drop(root_k);
+
+        // 2b. When `sources.image` has a stale workspace slot for an imported module and `dep_image` is absent,
+        // `open_root_with` invokes `dep_image_builder` instead of falling back to the stale workspace image.
+        let stale_ws_img = dir.join("stale-ws.image");
+        std::fs::copy(&boot_img, &stale_ws_img).unwrap();
+        let builder_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let builder_calls_clone = builder_calls.clone();
+        let boot_img_clone = boot_img.clone();
+        let sources_stale_ws = KernelSources {
+            image: Some((stale_ws_img, vec![(0, h0), (1, [0xEE; 32])])),
+            dep_image: None,
+            dep_image_builder: Some(std::sync::Arc::new(move || {
+                builder_calls_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(DepImageRef {
+                    path: boot_img_clone.clone(),
+                    sections: vec![(0, h0)],
+                    _lease: None,
+                })
+            })),
+            image_slots: None,
+            workspace_start: Some(1),
+            registered: vec![(1, "M1".into()), (2, "M2".into()), (3, "M3".into()), (4, "M4".into())],
+            imported: vec![(m1.clone(), at1.clone(), false), (m4.clone(), at4.clone(), true)],
+            partial_axioms: Vec::new(),
+            unexposed_defs: Default::default(),
+            trust_log: trust_log.clone(),
+        };
+        let mut root_from_builder = BuildKernel::open_root_with(
+            || BuildKernel::start_bin_with_trust(&bin, None, trust_log.clone(), false, None),
+            &sources_stale_ws,
+            &[(m1.clone(), at1.clone(), false), (m4.clone(), at4.clone(), true)],
+            5,
+            "RootM5FromBuilder",
+            &[4],
+            &[],
+            true,
+            &[],
+            0,
+        ).unwrap();
+        assert_eq!(builder_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(root_from_builder.declared(&st, e_n));
+        drop(root_from_builder);
+
+        // Without either `dep_image` or `dep_image_builder`, a stale workspace slot must return an error, never
+        // load the stale workspace image over the occupied slot.
+        let sources_no_fallback = KernelSources {
+            dep_image_builder: None,
+            ..sources_stale_ws
+        };
+        let no_fb_err = match BuildKernel::open_root_with(
+            || BuildKernel::start_bin_with_trust(&bin, None, trust_log.clone(), false, None),
+            &sources_no_fallback,
+            &[(m1.clone(), at1.clone(), false), (m4.clone(), at4.clone(), true)],
+            5,
+            "RootM5NoFallback",
+            &[4],
+            &[],
+            true,
+            &[],
+            0,
+        ) {
+            Ok(_) => panic!("stale workspace slot without dep image fallback must fail"),
+            Err(e) => e,
+        };
+        assert!(no_fb_err.contains("stale slots"), "unexpected error: {no_fb_err}");
 
         // 3. Trust boundaries remain intact: an uncommitted section outside user cache is refused even when
         // marked `from_user_cache = true`, and an uncommitted section with `from_user_cache = false` is refused.

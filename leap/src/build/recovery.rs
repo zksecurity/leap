@@ -530,6 +530,10 @@ impl Watch {
 /// A lane process's exit status after the module it built: the zygote forks the lane again for its next one.
 pub(super) const NEXT_MODULE: i32 = 75;
 
+/// A lane process's exit status when `Lean.importModules` needs one or more unbuilt modules of the running build:
+/// the zygote records the dynamic wait edge, checks for cross-lane cycles, and schedules the module again once ready.
+pub(super) const WAIT_FOR_IMPORT: i32 = 77;
+
 /// End a lane's process with `code`, its output flushed: without the thread-local destructors and exit handlers that
 /// `std::process::exit` runs, which would free the state the process shares with its zygote and so copy its pages.
 pub(super) fn end_lane(code: i32) -> ! {
@@ -1179,6 +1183,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 lane_externs_len[i] = cur_len;
                 let solo_is_olean = zygote.has_olean(k);
                 let solo_slot = if solo_is_olean { None } else { lane_pool.try_acquire_slot(lane_pool.max_slots) };
+                zygote.configure_resolver_for_lane(&[k], Some(works[i].join("wait-imports.json")));
                 if let Some(i) = fork(i, vec![k], solo_is_olean, zygote.olean_size(k), kernel, solo_slot, &failures, &mut lane_dirty[i], &mut lane_had_skips[i], externs_stale, true, threads, &mut oom_tracker, &mut running, &mut watch[i]) {
                     for p in running.values_mut().chain(leaving.values_mut()) {
                         if let Some(s) = p.slot.as_mut() { s.disarm(); }
@@ -1325,6 +1330,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 let externs_stale = lane_externs_len[i] != cur_len;
                 lane_externs_len[i] = cur_len;
                 let width = if is_olean || acquired_slot.is_none() || active_builds > 1 { 1 } else { effective_slots.min(cores) };
+                zygote.configure_resolver_for_lane(&batch_modules, Some(works[i].join("wait-imports.json")));
                 if let Some(i) = fork(i, batch_modules, is_olean, batch_bytes, kernel, acquired_slot, &failures, &mut lane_dirty[i], &mut lane_had_skips[i], externs_stale, false, width, &mut oom_tracker, &mut running, &mut watch[i]) {
                     for p in running.values_mut().chain(leaving.values_mut()) {
                         if let Some(s) = p.slot.as_mut() { s.disarm(); }
@@ -1460,6 +1466,23 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
             } else {
                 (process.status_len, process.trace_len)
             };
+            if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == WAIT_FOR_IMPORT {
+                let wait_path = works[i].join("wait-imports.json");
+                let needs: Vec<usize> = std::fs::read(&wait_path)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                    .unwrap_or_default();
+                for f in ["active.json", "panic.txt", "committed.pos", "wait-imports.json"] {
+                    remove_if_present(&works[i].join(f)).expect("clear a lane's position");
+                }
+                rollback_lane_attempt(&lanes.root.join(i.to_string()), out, &lanes.names[k], status_len, trace_len)
+                    .expect("rollback deferred lane attempt");
+                zygote.lane_ended(i);
+                let _ = zygote.unclaim_all(i);
+                zygote.defer_for_imports(k, &needs);
+                idle.insert(i);
+                continue;
+            }
             if oom_evidence {
                 let prior = oom_retries.get(&k).copied().unwrap_or(0);
                 match plan_oom_retry(process.was_concurrent, prior) {
@@ -1548,6 +1571,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                         }
                     };
                     let replay_slot = if is_olean { None } else { process.slot };
+                    zygote.configure_resolver_for_lane(&[k], Some(works[i].join("wait-imports.json")));
                     if let Some(i) = fork(i, vec![k], is_olean, zygote.olean_size(k), kernel, replay_slot, &failures, &mut lane_dirty[i], &mut lane_had_skips[i], externs_stale, process.solo, 1, &mut oom_tracker, &mut running, &mut watch[i]) {
                         for p in running.values_mut().chain(leaving.values_mut()) {
                             if let Some(s) = p.slot.as_mut() { s.disarm(); }

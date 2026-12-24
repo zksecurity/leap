@@ -1055,7 +1055,9 @@ impl LspSession {
                         let ws_root = super::cache::ws_kernel_root(&cache_source);
                         super::cache::touch_lease(&ws_root, &pre.cache_key);
                         if cx.e.m.root_kernels.sources.dep_image.is_none() {
-                            cx.e.m.root_kernels.sources.dep_image = cx.e.m.root_kernels.sources.image.clone();
+                            cx.e.m.root_kernels.sources.dep_image = cx.e.m.root_kernels.sources.image.clone().map(
+                                |(path, sections)| crate::kernel::worker::DepImageRef { path, sections, _lease: None },
+                            );
                         }
                         cx.e.m.root_kernels.sources.image = Some((ws_img_path, pre.sections.clone()));
                         cx.e.m.root_kernels.sources.registered.clear();

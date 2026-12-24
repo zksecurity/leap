@@ -3267,6 +3267,8 @@ struct Workspace {
     cached_plan: std::cell::Cell<bool>,
     /// The plan cache's entry of the last plan, when it has one.
     plan_entry: std::cell::RefCell<Option<(PathBuf, crate::artifact::Hash)>>,
+    /// The validated workspace catalog produced or verified during planning in this process.
+    last_catalog: std::cell::RefCell<Option<crate::build::plan::WorkspaceCatalog>>,
     /// Native build outputs produced inline by the last plan's resolver run, kept in memory so concurrent builds
     /// cannot clobber a shared `natives-built.json`.
     inline_natives: std::cell::RefCell<Option<Vec<BuiltNative>>>,
@@ -3312,6 +3314,7 @@ impl Workspace {
             state,
             cached_plan: std::cell::Cell::new(false),
             plan_entry: Default::default(),
+            last_catalog: Default::default(),
             inline_natives: Default::default(),
             inline_stock: Default::default(),
             plan_store: Default::default(),
@@ -3612,6 +3615,7 @@ impl Workspace {
         let (bytes, catalog_obs_orig, catalog_snap) = plan_cache::lookup_value_with_snapshot(&catalog_entry, given)?;
         let mut plan_obs = catalog_obs_orig.clone();
         let catalog: crate::build::plan::WorkspaceCatalog = serde_json::from_slice(&bytes).ok()?;
+        *self.last_catalog.borrow_mut() = Some(catalog.clone());
         match crate::build::plan::resolve_targets_from_catalog(&catalog, targets, &self.kept(), &self.dir) {
             crate::build::plan::CatalogResolve::Fallback => None,
             crate::build::plan::CatalogResolve::UnknownTarget => Some(Err(PlanError::UnknownTarget)),
@@ -3760,6 +3764,7 @@ impl Workspace {
                     plan_obs.real.insert(path);
                 }
                 self.cached_plan.set(false);
+                *self.last_catalog.borrow_mut() = Some(catalog.clone());
                 *self.inline_natives.borrow_mut() = None;
                 *self.inline_stock.borrow_mut() = None;
                 let source_set: std::collections::HashSet<&Path> = plan
@@ -4332,6 +4337,7 @@ impl Workspace {
                 plan_observed.clear_captured();
                 catalog_obs.clear_captured();
                 let catalog_entry_bg = self.workspace_catalog_entry(&resolver, &leap);
+                *self.last_catalog.borrow_mut() = Some(catalog.clone());
                 let catalog_payload = catalog_snap
                     .and_then(|cat_snap| serde_json::to_vec(&catalog).ok().map(|b| (b, cat_snap)));
                 self.plan_store.borrow_mut().0 = Some(std::thread::spawn(move || {
@@ -4347,7 +4353,10 @@ impl Workspace {
                 plan.source_hash = Some(plan_hash);
                 return Ok(plan);
             }
-            if again { return Ok(plan); }
+            if again {
+                *self.last_catalog.borrow_mut() = Some(catalog);
+                return Ok(plan);
+            }
         }
         unreachable!("the second run returns")
     }
@@ -5037,6 +5046,7 @@ impl Workspace {
             let run_plan_guard = self.write_run_plan(
                 plan,
                 native_files,
+                verified_natives,
                 &oleans,
                 (!is_deps && oleans.is_empty()).then_some((&present, &ws_covered_names, &*native_keys)),
                 cfg,
@@ -5247,11 +5257,27 @@ impl Workspace {
     /// When `trim` is `Some((present, ws_covered, native_keys))` (workspace builds with no stock `.olean` conversions),
     /// omits modules already provided by `build_base` and embeds precomputed transitive native fingerprints for the kept
     /// modules so the child supervisor and worker do not serialize/deserialize thousands of already-built modules.
+    fn validated_catalog(&self) -> Option<crate::build::plan::WorkspaceCatalog> {
+        if let Some(cat) = self.last_catalog.borrow().clone() {
+            return Some(cat);
+        }
+        self.flush_plan_store();
+        let leap = std::env::current_exe().expect("this executable");
+        let resolver = self.resolver_path();
+        let given = resolver_given(&resolver, &self.base);
+        let entry = self.workspace_catalog_entry(&resolver, &leap);
+        let (bytes, _, _) = plan_cache::lookup_value_with_snapshot(&entry, &given)?;
+        let cat: crate::build::plan::WorkspaceCatalog = serde_json::from_slice(&bytes).ok()?;
+        *self.last_catalog.borrow_mut() = Some(cat.clone());
+        Some(cat)
+    }
+
     #[allow(clippy::type_complexity)]
     fn write_run_plan(
         &self,
         plan: &Plan,
         native_files: Vec<crate::build::plan::NativeFile>,
+        verified_natives: &rustc_hash::FxHashSet<(String, String)>,
         oleans: &rustc_hash::FxHashMap<String, PathBuf>,
         trim: Option<(
             &rustc_hash::FxHashSet<&str>,
@@ -5309,14 +5335,14 @@ impl Workspace {
         };
         let path = self.state.join(format!("plan-run-{}.bin", unique_suffix()));
         let guard = TempPath::new(path.clone());
-        let leap = std::env::current_exe().expect("this executable");
-        let resolver = self.resolver_path();
-        let catalog_file = self.workspace_catalog_entry(&resolver, &leap).join("value.json");
+        let workspace_catalog = self.validated_catalog();
+        let verified_list: Vec<(String, String)> = verified_natives.iter().cloned().collect();
         let kept_dir = self.kept();
         let bytes = run_plan.to_run_bin(
             kept_native_keys.as_ref(),
             &precompiled_deps,
-            Some(catalog_file.as_path()),
+            workspace_catalog.as_ref(),
+            &verified_list,
             Some(kept_dir.as_path()),
         );
         std::fs::write(&path, bytes).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
@@ -9985,7 +10011,7 @@ pub(crate) fn lsp_workspace_modules(file: &Path, workspace_dir: &Path, lake_mode
         return Vec::new();
     }
     let state = dir.join(".lake/leap");
-    let ws = Workspace { dir, prefix, base, state, cached_plan: std::cell::Cell::new(false), plan_entry: Default::default(), inline_natives: Default::default(), inline_stock: Default::default(), plan_store: Default::default(), pack_prewarm: Default::default(), _query_scope: plan_cache::QueryScope::enter() };
+    let ws = Workspace { dir, prefix, base, state, cached_plan: std::cell::Cell::new(false), plan_entry: Default::default(), last_catalog: Default::default(), inline_natives: Default::default(), inline_stock: Default::default(), plan_store: Default::default(), pack_prewarm: Default::default(), _query_scope: plan_cache::QueryScope::enter() };
     try_workspace_plan_with_progress(&ws, &[], &mut |_| {}).map_or_else(|_| Vec::new(), |plan| workspace_module_infos(&plan))
 }
 
@@ -12233,7 +12259,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
         };
     }
     let ws = Workspace {
-        dir: ws_dir.clone(), prefix, base: base_toolchain.clone(), state, cached_plan: std::cell::Cell::new(false), plan_entry: Default::default(), inline_natives: Default::default(), inline_stock: Default::default(), plan_store: Default::default(), pack_prewarm: Default::default(), _query_scope: plan_cache::QueryScope::enter(),
+        dir: ws_dir.clone(), prefix, base: base_toolchain.clone(), state, cached_plan: std::cell::Cell::new(false), plan_entry: Default::default(), last_catalog: Default::default(), inline_natives: Default::default(), inline_stock: Default::default(), plan_store: Default::default(), pack_prewarm: Default::default(), _query_scope: plan_cache::QueryScope::enter(),
     };
 
     let file_lex = clean_lexical_path(&file_path);
@@ -13341,6 +13367,7 @@ package dep
             inline_natives: std::cell::RefCell::new(None),
             inline_stock: std::cell::RefCell::new(None),
             plan_entry: std::cell::RefCell::new(None),
+            last_catalog: std::cell::RefCell::new(None),
             plan_store: std::cell::RefCell::new(super::JoinOnDrop(None)),
             pack_prewarm: std::cell::RefCell::new(super::JoinOnDrop(None)),
             _query_scope: super::plan_cache::QueryScope::enter(),
@@ -15899,6 +15926,7 @@ package dep
             inline_natives: std::cell::RefCell::new(None),
             inline_stock: std::cell::RefCell::new(None),
             plan_entry: std::cell::RefCell::new(None),
+            last_catalog: std::cell::RefCell::new(None),
             plan_store: std::cell::RefCell::new(super::JoinOnDrop(None)),
             pack_prewarm: std::cell::RefCell::new(super::JoinOnDrop(None)),
             _query_scope: super::plan_cache::QueryScope::enter(),

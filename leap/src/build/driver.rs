@@ -358,7 +358,7 @@ fn build_with(
     let _set_reader_lease = super::deps::acquire_reader_lease(&set.dir);
     #[derive(serde::Deserialize)]
     struct Precompile { precompile: bool }
-    let (settings, plan_precompiled, leap_only, olean_only, skip_precompile, mut native_keys, run_catalog_file, run_kept_dir) = match inputs {
+    let (settings, plan_precompiled, leap_only, olean_only, skip_precompile, mut native_keys, run_workspace_catalog, run_native_files, run_verified_natives, run_kept_dir) = match inputs {
         super::Inputs::Stock { project, .. } => {
             let targets: Vec<_> = (full_deps..layout.names.len()).filter(|&k| selected[k]).map(|k| layout.names[k].as_str()).collect();
             let mut settings = super::options::resolve(project, lake_workspace, &targets);
@@ -373,13 +373,16 @@ fn build_with(
                 .filter(|(_, row)| serde_json::from_str::<Precompile>(row.get()).expect("a resolved module's precompile flag").precompile)
                 .map(|(m, _)| m.clone())
                 .collect();
-            (settings, plan_precompiled, false, false, rustc_hash::FxHashSet::default(), std::collections::HashMap::new(), None, None)
+            (settings, plan_precompiled, false, false, rustc_hash::FxHashSet::default(), std::collections::HashMap::new(), None, Vec::new(), rustc_hash::FxHashSet::default(), None)
         }
         super::Inputs::Plan { plan, .. } => {
             let (rows, run_meta) = loaded_plan
                 .take()
                 .unwrap_or_else(|| super::plan::Plan::load_for_run(plan));
             let resolved = rows.resolve_natives_for_run_with(plan, run_meta.native_keys);
+            let native_files_for_resolver = rows.native_files.clone().unwrap_or_default();
+            let verified_natives_for_resolver: rustc_hash::FxHashSet<(String, String)> =
+                run_meta.verified_natives.into_iter().collect();
             crate::elab::lean_meta::precompiled::set_natives(resolved.files);
             let plan_precompiled = rows.precompiled_modules(&run_meta.precompiled_deps);
             let buildable: rustc_hash::FxHashSet<&str> = layout.names[full_deps..].iter().map(String::as_str).collect();
@@ -390,7 +393,9 @@ fn build_with(
                 rows.olean_only,
                 resolved.unverified_modules,
                 resolved.fingerprints,
-                run_meta.catalog_file,
+                run_meta.workspace_catalog,
+                native_files_for_resolver,
+                verified_natives_for_resolver,
                 run_meta.kept_dir,
             )
         }
@@ -816,7 +821,8 @@ fn build_with(
     }
     crate::elab::lean_meta::set_build_imports(&roots, startup_roots, &layout.names[full_deps..], images);
     crate::elab::lean_meta::set_direct_imports(direct_fallback.zip(reachable_names));
-    if lanes.is_none() {
+    let need_workspace_resolver = matches!(inputs, super::Inputs::Plan { .. }) && !toolchain;
+    if lanes.is_none() && !need_workspace_resolver {
         set_digests.clear();
         set_digests.shrink_to_fit();
         crate::elab::return_freed_memory();
@@ -1055,21 +1061,34 @@ fn build_with(
         held.present[k] = true;
         cx.e.reset();
     }
-    if matches!(inputs, super::Inputs::Plan { .. }) && !toolchain {
+    struct ClearWorkspaceImportResolver;
+    impl Drop for ClearWorkspaceImportResolver {
+        fn drop(&mut self) {
+            crate::elab::lean_meta::set_workspace_import_resolver(None);
+        }
+    }
+    let _clear_workspace_import_resolver = ClearWorkspaceImportResolver;
+    if need_workspace_resolver {
         let resolver_cache = super::user_cache::UserCache::open();
+        let resolver_digests = if lanes.is_none() { std::mem::take(&mut set_digests) } else { set_digests.clone() };
         crate::elab::lean_meta::set_workspace_import_resolver(Some(
             super::workspace_imports::WorkspaceImportResolver::new(
                 resolver_cache,
                 base,
                 set_hashes.clone(),
+                resolver_digests,
                 dep_kernel_hashes,
                 &layout,
+                &selected,
                 settings.clone(),
                 native_keys.clone(),
+                run_native_files,
+                run_verified_natives,
                 leap_only,
                 preferred_stand_ins.clone(),
                 workspace.clone(),
-                run_catalog_file.clone(),
+                cx.artifacts.dir.clone(),
+                run_workspace_catalog,
                 run_kept_dir.clone(),
             ),
         ));
@@ -1174,6 +1193,7 @@ fn build_with(
             deferred_restage = zygote.detach_kernel_restage(true);
             deferred_dep_write = zygote.take_pending_dep_write();
             _fallback_dep_lease = zygote.take_fallback_dep_lease();
+            zygote.configure_resolver_for_lane(&[only_k], None);
             drop(zygote);
             let only_name = layout.names[only_k].clone();
             settings.retain(|k, _| k == &only_name);
@@ -1614,6 +1634,10 @@ fn build_with(
                     && run_main.is_none()
                     && cx.reference.is_none();
                 let s = module(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, forget_lane_state, &mut stages, None);
+                let used_on_demand_imports = cx.e.m.on_demand_used;
+                if !matches!(s, Status::Failed { .. }) {
+                    sync_on_demand_workspace_imports(&mut cx, &mut held);
+                }
                 let reads = if cache.is_some() { crate::elab::lean_meta::take_file_reads(&mut cx.e) } else { None };
                 let file_name = if cache.is_some() { crate::elab::lean_meta::take_file_name_verdict(&mut cx.e) } else { None };
                 if !(forget_lane_state && matches!(s, Status::Built { .. })) {
@@ -1625,7 +1649,7 @@ fn build_with(
                 publish_messages(&cx.out, top_out, m, &messages);
                 if let (Some(cache), Some(module), Some(key), Some(reads), Status::Built { .. }) = (&cache, &module_key, &key, &reads, &s)
                     && let Some(scope) = cache_scope(
-                        file_name, &cx.artifacts.dir, &cx.artifacts.hash(k), &messages, &layout.files[k], &workspace, m,
+                        file_name, used_on_demand_imports, &cx.artifacts.dir, &cx.artifacts.hash(k), &messages, &layout.files[k], &workspace, m,
                     )
                 {
                     cache.record_with_interface(
@@ -3339,6 +3363,19 @@ fn try_start_live_ws_replay(
     })
 }
 
+pub(super) fn try_build_dep_kernel_image_from_sections(
+    source: &Path,
+    key: &str,
+    placed: &[crate::kernel::worker::SectionAt],
+    sections: crate::kernel::worker::BootstrapSections,
+    manifest_meta: Option<DepManifestMeta>,
+) -> Result<DependencyImage, String> {
+    prepare_dependency_image(source, key, placed, |staging| {
+        write_dependency_image(staging, sections, None, manifest_meta).map_err(build_image_error)
+    })
+    .map_err(|e| format!("prepare dependency kernel image: {e}"))
+}
+
 pub(super) fn build_dep_kernel_image_from_placed(
     artifacts: &super::artifacts::Artifacts,
     modules: &crate::modules::Modules,
@@ -3867,10 +3904,13 @@ pub(super) fn cache_key(layout: &Layout, module: &crate::artifact::Hash, set_has
 }
 
 /// The [`super::user_cache::Scope`] of a built module's cache entry: path-dependent when its messages or artifact
-/// embed its path, else as its elaboration observed `fileName` (`verdict`). Fails closed (returns `None`, declining to
-/// cache) if the verdict is unknown or the artifact cannot be opened for scanning.
+/// embed its path, or when it loaded an unimported workspace module via `Lean.importModules` (which its cache key
+/// does not encode, so it must stay out of the published binary cache), else as its elaboration observed `fileName`
+/// (`verdict`). Fails closed (returns `None`, declining to cache) if the verdict is unknown or the artifact cannot be
+/// opened for scanning.
 fn cache_scope(
     verdict: Option<crate::elab::lean_meta::FileNameVerdict>,
+    used_on_demand_imports: bool,
     store: &Path,
     hash: &crate::artifact::Hash,
     messages: &str,
@@ -3881,6 +3921,9 @@ fn cache_scope(
     use super::user_cache::Scope;
     use crate::elab::lean_meta::FileNameVerdict;
     let verdict = verdict?;
+    if used_on_demand_imports {
+        return Some(Scope::PathDependent);
+    }
     if embeds_source_path(store, hash, messages, file, workspace, module_name).ok()? {
         return Some(Scope::PathDependent);
     }
@@ -3889,6 +3932,66 @@ fn cache_scope(
         FileNameVerdict::Prefix { last, digest } => Scope::Conditional { prefix: Some((last, digest)), named: false },
         FileNameVerdict::Full { named } => Scope::Conditional { prefix: None, named },
     })
+}
+
+/// Sync driver-level bookkeeping (`cx.artifacts`, `cx.export`, `meta.kernel`, `held.present`) for any workspace
+/// modules installed on demand via `Lean.importModules` during elaboration of the current module, so subsequent
+/// modules in the same lane neither lose their partial axioms / unexposed definitions nor re-install them if
+/// statically imported later.
+fn sync_on_demand_workspace_imports(cx: &mut Cx, held: &mut super::checkpoint::Held) {
+    let pending = std::mem::take(&mut cx.e.m.on_demand_sync);
+    if pending.is_empty() {
+        return;
+    }
+    for s in pending {
+        let u = s.index as usize;
+        cx.artifacts.record_on_demand_partial_axioms(&s.partial_axioms);
+        if !s.unexposed_defs.is_empty() {
+            cx.artifacts.record_unexposed_defs_hidden(u, s.unexposed_defs.clone());
+        }
+        cx.export.add(s.name.clone(), s.parser_module);
+        if !s.has_parser_entries {
+            cx.export.mark_empty_built(&s.name);
+        }
+        if u < held.present.len() && !held.present[u] {
+            cx.artifacts.set(u, s.artifact, s.origin);
+            cx.artifacts.set_digests(u, s.is_module, s.self_digests);
+            let already_in_ws = cx.e.m.ws_kernel_preinstalled.remove(&s.index)
+                && cx.artifacts.kernel_hash(u) == Some(s.kernel_hash);
+            if already_in_ws {
+                if !s.unexposed_defs.is_empty() {
+                    let mapped_u = cx.e.m.root_kernels.sources.image_index(s.index);
+                    if let Some(res) = cx.e.m.with_live_kernel(|kernel| kernel.register_unexposed_defs(mapped_u, s.unexposed_defs.clone())) {
+                        let _ = res;
+                    }
+                }
+                cx.artifacts.set_kernel(u, s.kernel_hash);
+                held.present[u] = true;
+            } else if cx.e.m.kernel.is_some() {
+                let mut native = s.native;
+                if let Some(modules) = cx.e.m.modules.as_ref() {
+                    native.partial_axioms = super::artifacts::module_partial_axioms(cx.artifacts.partial_axioms(), modules, s.index);
+                }
+                let mapped = cx.e.m.root_kernels.sources.image_module(native);
+                let import_res = cx.e.m.with_live_kernel(|kernel| {
+                    if s.from_user_cache {
+                        kernel.import_cached_section(mapped.clone(), s.kernel_section.clone())
+                    } else {
+                        kernel.import_section(mapped.clone(), s.kernel_section.clone())
+                    }
+                });
+                if let Some(Ok(())) = import_res {
+                    cx.artifacts.set_kernel(u, s.kernel_hash);
+                    held.present[u] = true;
+                }
+            } else {
+                cx.artifacts.set_kernel(u, s.kernel_hash);
+                held.present[u] = true;
+            }
+        }
+    }
+    cx.e.m.root_kernels.sources.partial_axioms = cx.artifacts.partial_axioms().to_vec();
+    cx.e.m.root_kernels.sources.unexposed_defs = cx.artifacts.unexposed_defs().clone();
 }
 
 /// Whether `messages` or the artifact `hash` in `store` embeds the module's source path, package root, or workspace
@@ -5377,8 +5480,31 @@ pub(super) fn submit_declarations(m: &mut crate::meta::Meta, unloaded: &Option<S
 }
 
 /// Discard the failed build of module `m`, whose constants start at `start` in the environment: its kernel module
-/// transaction, its records and its constants.
+/// transaction, any unsynced on-demand workspace imports, its records and its constants.
 fn discard_build(cx: &mut Cx, m: &str, start: usize) {
+    if !cx.e.m.on_demand_sync.is_empty()
+        || !cx.e.m.on_demand_loaded.is_empty()
+        || cx.e.m.on_demand_used
+        || !cx.e.m.on_demand_const_indices.is_empty()
+        || !cx.e.m.on_demand_records.is_empty()
+        || cx.e.m.on_demand_env_revision.is_some()
+    {
+        let pending = std::mem::take(&mut cx.e.m.on_demand_sync);
+        for s in pending {
+            cx.e.m.installed_workspace.remove(&s.index);
+            cx.e.m.root_kernels.sources.imported.retain(|(nm, _, _)| nm.index != s.index);
+            if let Some(modules) = cx.e.m.modules.as_mut() {
+                modules.rollback_module_consts(s.index, start);
+            }
+        }
+        cx.e.m.on_demand_loaded.clear();
+        cx.e.m.on_demand_used = false;
+        cx.e.m.on_demand_const_indices.clear();
+        cx.e.m.on_demand_records.clear();
+        cx.e.m.on_demand_env_revision = None;
+        cx.e.m.root_kernels.sources.partial_axioms = cx.artifacts.partial_axioms().to_vec();
+        cx.e.m.root_kernels.sources.unexposed_defs = cx.artifacts.unexposed_defs().clone();
+    }
     if let Some(kernel) = &mut cx.e.m.kernel {
         kernel.rollback_module().expect("rollback the kernel module transaction");
     }
@@ -6771,6 +6897,17 @@ fn store_artifact_opt(cx: &mut Cx, k: usize, origin: crate::artifact::Origin, co
     let (offset, len, kernel_hash) = artifact.place(Section::Kernel)?;
     let at = crate::kernel::worker::SectionAt { path: artifact.path.clone(), offset: offset as u64, len: len as u64, hash: kernel_hash };
     let native = cx.artifacts.native(k, cx.e.m.modules.as_ref().expect("the build's modules"));
+    // Preserve any on-demand workspace partial axioms / unexposed defs recorded during this module's elaboration
+    // before `sources` is refreshed from `cx.artifacts`.
+    for s in &mut cx.e.m.on_demand_sync {
+        if !s.partial_axioms.is_empty() {
+            cx.artifacts.record_on_demand_partial_axioms(&s.partial_axioms);
+            s.partial_axioms.clear();
+        }
+        if !s.unexposed_defs.is_empty() {
+            cx.artifacts.record_unexposed_defs_hidden(s.index as usize, s.unexposed_defs.clone());
+        }
+    }
     let sources = &mut cx.e.m.root_kernels.sources;
     sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, false));
     sources.partial_axioms = cx.artifacts.partial_axioms().to_vec();
@@ -7168,7 +7305,7 @@ mod tests {
         let src = root.join("Mod.lean");
         std::fs::write(&src, "def x := 1\n").unwrap();
         let canon = src.canonicalize().unwrap();
-        let scope = |v, hash: &crate::artifact::Hash, messages: &str| super::cache_scope(v, &store, hash, messages, &src, &root, "Mod");
+        let scope = |v, hash: &crate::artifact::Hash, messages: &str| super::cache_scope(v, false, &store, hash, messages, &src, &root, "Mod");
 
         let missing_hash = [0xAA; 32];
         assert_eq!(scope(None, &missing_hash, ""), None);
@@ -7179,6 +7316,7 @@ mod tests {
         let pure_hash = crate::artifact::store(&store, &hdr, &[], &[(Section::Constants, b"pure body")]).unwrap();
         assert_eq!(scope(None, &pure_hash, ""), None);
         assert_eq!(scope(Some(Unobserved), &pure_hash, ""), Some(Scope::Portable));
+        assert_eq!(super::cache_scope(Some(Unobserved), true, &store, &pure_hash, "", &src, &root, "Mod"), Some(Scope::PathDependent));
         for named in [true, false] {
             assert_eq!(scope(Some(Full { named }), &pure_hash, ""), Some(Scope::Conditional { prefix: None, named }));
         }

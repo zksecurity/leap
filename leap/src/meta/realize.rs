@@ -475,7 +475,7 @@ impl Meta {
     /// module's (`realization_environment(true)`). The root's import closure does not have the build's current module,
     /// whose constants and instances come after the import's.
     pub fn import_root_environment(&mut self, root: Name) -> Environment {
-        let modules = self.modules.as_ref().expect("an import root without the build's modules");
+        let modules = self.installed_modules().expect("an import root without the build's modules");
         let r = modules.index(root).expect("an import root among the modules");
         let (visible, loaded) = (modules.visible(r), modules.loaded(r));
         let import_all_modules = modules.view(&visible).into_iter()
@@ -495,8 +495,7 @@ impl Meta {
         local.base = info.instances.len();
         let trie = info.inst_trie.clone();
         let parameters = self.xcands.parameters(info.instances.len());
-        let revision = self.on_demand_env_revision
-            .unwrap_or_else(|| self.import_revision.map_or(self.env.revision(), |(rev, _)| rev));
+        let revision = self.on_demand_env_revision.unwrap_or_else(|| self.env.revision());
         Environment {
             exporting: false, revision, constants: self.env.len(),
             visible_constants: Some(visible.clone()),
@@ -682,6 +681,8 @@ impl Meta {
         Self::swap_variables(a, b);
         shared!(
             st, env, kernel, root_kernels,
+            installed_workspace, on_demand_loaded, on_demand_used, on_demand_env_revision,
+            on_demand_const_indices, on_demand_records, on_demand_sync,
             realization_stores, realization_envs, realization_memos, membership_pool
         );
         std::mem::swap(&mut a.st.fvar_alias, &mut b.st.fvar_alias);

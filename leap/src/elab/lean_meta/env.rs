@@ -17980,8 +17980,10 @@ fn import_root_of<C: Core>(rt: &mut Rt<H<C>>, key: realize::ImportKey, opts: Ref
                     return Ok(Err(user_error_raw(&format!("unknown module '{m}': not among the build's modules"))));
                 }
                 Err(crate::core::ImportRootError::Current(m)) => {
-                    let m = rt.elab().m.st_ref().names.display(m);
-                    return Ok(Err(user_error_raw(&format!("importModules: the imports reach {m}, the module the program is"))));
+                    let cur = rt.elab().m.st_ref().names.display(m);
+                    let target = key.0.first().map(|&(n, ..)| rt.elab().m.st_ref().names.display(n)).unwrap_or_else(|| cur.clone());
+                    let msg = crate::build::workspace_imports::format_static_cycle_error(&target, &cur);
+                    return Ok(Err(user_error_raw(&format!("importModules: {msg}"))));
                 }
                 Err(crate::core::ImportRootError::NotLoaded(m)) => {
                     let m = rt.elab().m.st_ref().names.display(m);

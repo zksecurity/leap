@@ -491,15 +491,23 @@ impl Meta {
             Some(_) => self.env.push_repeated_lazy(name, source, lparams),
             None => self.env.push_lazy(name, source, lparams),
         };
-        if self.realization_parent.is_some()
-            && let Some(modules) = self.installed_slot().as_mut()
-        {
+        if let Some(modules) = self.installed_slot().as_mut() {
             modules.push_lazy_const(module, i, export);
         }
-        if let Some(modules) = self.modules.as_mut() {
-            modules.push_lazy_const(module, i, export);
+        self.on_demand_const_indices.push((module, name, i));
+        i
+    }
+    /// Register an eagerly decoded constant for an unimported workspace module `module` loaded on demand during
+    /// `Lean.importModules`, without touching the current module's kernel or elaboration generation.
+    pub(crate) fn add_const_for_module(&mut self, module: u32, c: Const, export: Exported) -> usize {
+        let name = c.name;
+        let i = match self.env.index_of(name) {
+            Some(_) => self.env.push_repeated(c.clone()),
+            None => self.env.push(c.clone()),
+        };
+        if let Some(modules) = self.installed_slot().as_mut() {
+            modules.push_const(module, i, &c, export);
         }
-        self.on_demand_consts += 1;
         self.on_demand_const_indices.push((module, name, i));
         i
     }
@@ -507,7 +515,7 @@ impl Meta {
     /// `Lean.importModules`, when `module`'s import closure already defines the matching constant.
     pub(crate) fn adopt_const_for_module(&mut self, module: u32, loaded: &ModuleSet, visible: &ModuleSet, c: &Const, export: Exported) -> bool {
         let Some(i) = self.loaded_copy_in(module, loaded, visible, c.name) else { return false };
-        if !self.can_adopt_const_at(i, c) {
+        if !self.can_adopt_const_at_in(Some(module), Some(loaded), i, c) {
             return false;
         }
         let mut k = self.env.at(&self.st, i).clone();
@@ -515,38 +523,69 @@ impl Meta {
         if record_exact {
             k.ty = self.st.persist(c.ty).expect("the persistent segment is full");
         }
-        if self.realization_parent.is_some()
-            && let Some(modules) = self.installed_slot().as_mut()
-        {
-            modules.adopt(module, i, &k, export);
-        }
-        if let Some(modules) = self.modules.as_mut() {
+        if let Some(modules) = self.installed_slot().as_mut() {
             modules.adopt(module, i, &k, export);
         }
         self.env.point(i);
         true
     }
+    /// Validate and adopt an already-installed constant for an unimported stand-in workspace module `module` loaded on
+    /// demand during `Lean.importModules`.
+    pub(crate) fn adopt_stand_in_const_for_module(
+        &mut self,
+        module: u32,
+        loaded: &ModuleSet,
+        visible: &ModuleSet,
+        c: &Const,
+        export: Exported,
+        replay: bool,
+    ) -> Result<Option<StandInAdoption>, String> {
+        let Some(mut adoption) = self.check_stand_in_adoption(module, loaded, visible, c, export, replay, false)? else {
+            return Ok(None);
+        };
+        let record_exact = self.installed_modules().is_some_and(|ms| ms.is_lossy(ms.of_const(adoption.index)) && !ms.is_lossy(module));
+        if record_exact {
+            adoption.installed.ty = self.st.persist(c.ty).expect("the persistent segment is full");
+        }
+        if let Some(modules) = self.installed_slot().as_mut() {
+            modules.adopt(module, adoption.index, &adoption.installed, adoption.export);
+        }
+        self.env.point(adoption.index);
+        Ok(Some(adoption))
+    }
     /// Settle workspace modules loaded on demand during the previous module onto the main `env` branch and `info`
     /// before entering the next module in the same lane.
     pub(crate) fn settle_on_demand_workspace_imports(&mut self) {
         self.on_demand_loaded.clear();
+        self.on_demand_used = false;
         if self.on_demand_const_indices.is_empty() && self.on_demand_records.is_empty() {
             self.on_demand_env_revision = None;
-            self.on_demand_consts = 0;
             return;
         }
         for (_, name, idx) in self.on_demand_const_indices.drain(..) {
             self.env.attach_index(name, idx);
         }
-        for (u, records) in self.on_demand_records.drain(..) {
-            for r in records.iter() {
-                if !matches!(r, crate::record::Record::ExtraModUse { .. }) {
-                    self.info.apply_record(&mut self.st.names, r, u, None, false);
-                }
+        let saved_current = self.modules.as_ref().and_then(|m| m.current);
+        let saved_restore_view_only = self.restore_view_only;
+        self.restore_view_only = true;
+        let records = std::mem::take(&mut self.on_demand_records);
+        for (u, mod_records) in records {
+            if let Some(modules) = self.modules.as_mut() {
+                modules.current = Some(u);
+            }
+            for r in mod_records.iter() {
+                self.install_entry(r);
+            }
+            if let Some(name) = self.modules.as_ref().map(|m| self.st.names.display(m.name(u))) {
+                crate::elab::lean_meta::drop_records(&name);
             }
         }
+        self.restore_view_only = saved_restore_view_only;
+        if let Some(modules) = self.modules.as_mut() {
+            modules.current = saved_current;
+        }
+        self.entries_changed();
         self.on_demand_env_revision = None;
-        self.on_demand_consts = 0;
     }
     /// `c`, the module's checked constant of its name, in place of the installation the module's elaboration had
     /// (a refused declaration's preliminary constant): the modules after it see `c`.

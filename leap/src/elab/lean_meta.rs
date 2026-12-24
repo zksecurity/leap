@@ -7449,6 +7449,16 @@ pub(crate) fn set_workspace_import_resolver(resolver: Option<crate::build::works
     WORKSPACE_IMPORTS.with(|r| *r.borrow_mut() = resolver);
 }
 
+pub(crate) fn with_workspace_import_resolver(
+    f: impl FnOnce(&mut crate::build::workspace_imports::WorkspaceImportResolver),
+) {
+    WORKSPACE_IMPORTS.with(|r| {
+        if let Some(resolver) = r.borrow_mut().as_mut() {
+            f(resolver);
+        }
+    });
+}
+
 pub(super) fn ensure_workspace_imports<C: Core>(
     rt: &mut Rt<MetaHost<C>>,
     imports: &[(crate::name::Name, bool, bool, bool)],
