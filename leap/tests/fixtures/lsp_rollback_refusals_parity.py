@@ -76,7 +76,7 @@ def run_sequence(
         client.wait_for_diagnostics(main_uri, 1)
         results.append(norm_diags(client.diagnostics.get(main_uri)))
         for idx, text in enumerate(full_versions[1:], start=2):
-            client.did_change(main_uri, idx, text)
+            client.did_change(main_uri, idx, [{"text": text}])
             client.wait_for_diagnostics(main_uri, idx)
             results.append(norm_diags(client.diagnostics.get(main_uri)))
         client.did_close(main_uri)
