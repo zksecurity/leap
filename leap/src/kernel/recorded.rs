@@ -600,6 +600,7 @@ mod tests {
             ("M.T", |c| { let K::Induct { ctors, .. } = &mut c.kind else { unreachable!() }; ctors.reverse() }),
             ("M.T", |c| { let K::Induct { ctors, .. } = &mut c.kind else { unreachable!() }; ctors.pop(); }),
             ("M.T", |c| { let K::Induct { all, ctors, .. } = &mut c.kind else { unreachable!() }; all.push(ctors[0]) }),
+            ("M.T", |c| { let K::Induct { all, .. } = &mut c.kind else { unreachable!() }; all.clear() }),
             ("M.T", |c| count(c, 0)), ("M.T", |c| count(c, 1)), ("M.T", |c| count(c, 2)),
             ("M.T.node", |c| count(c, 0)), ("M.T.node", |c| count(c, 1)), ("M.T.node", |c| count(c, 2)),
             ("M.T.node", |c| { let name = c.name; let K::Ctor { induct, .. } = &mut c.kind else { unreachable!() }; *induct = name }),
