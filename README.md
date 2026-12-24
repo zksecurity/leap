@@ -4,7 +4,7 @@ Leap is a **fast, experimental Lean 4 toolchain** written from scratch in Rust. 
 
 Leap's own Lean kernel checks every declaration Leap builds and every `.olean` it converts. It has a [machine-checked proof of soundness and consistency](kernel/verification/README.md) and is >20x faster than the official kernel on Mathlib in the [Lean Kernel Arena](https://arena.lean-lang.org/). At the time of writing it's by far the fastest formally verified checker.
 
-Leap currently supports Lean **4.35** and **4.36**, with 4.37 coming soon. It successfully builds most major Lean projects, targeting full compatibility. 
+Leap currently supports Lean **4.36** and **4.37**. It successfully builds most major Lean projects, targeting full compatibility. 
 
 Leap caches builds in its custom format, `.oleap`. Existing `.olean` caches are kernel-checked and converted to `.oleap`.
 
@@ -30,17 +30,17 @@ Leap has its own LSP that is compatible with the popular Lean4 VS code extension
 
 ## Benchmarks
 
-leap 4.36-0.10 against stock Lean 4.36.0 on Mathlib, on a 14-core Intel Core Ultra 5 235. Ratio above 1 means leap is better.
+leap 4.37-0.14 against stock Lean 4.37.0 on Mathlib, on 8 cores of an AMD Ryzen 9 7950X3D. Ratio above 1 means leap is better.
 
 | Time | Stock Lean | leap | Ratio |
 | --- | ---: | ---: | ---: |
-| Mathlib from source | 28m 04s | 14m 19s | 1.96× |
-| New project importing Mathlib, cache download + build | 29s | 1m 03s | 0.46× |
+| Mathlib from source | 27m 17s | 11m 55s | 2.29× |
+| New project importing Mathlib, cache download + build | 23.9s | 22.2s | 1.08× |
 
 | Peak memory | Stock Lean | leap | Ratio |
 | --- | ---: | ---: | ---: |
-| Mathlib from source | 4.7 GiB | 2.3 GiB | 2.04× |
-| New project importing Mathlib, cache download + build | 0.5 GiB | 1.2 GiB | 0.46× |
+| Mathlib from source | 2.9 GiB | 2.0 GiB | 1.48× |
+| New project importing Mathlib, cache download + build | 0.53 GiB | 0.59 GiB | 0.89× |
 
 [Mathlib benchmarks](bench/mathlib.md) has the method and full figures, and the [project matrix](bench/projects/README.md) covers other Lean projects.
 
