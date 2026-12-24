@@ -498,7 +498,11 @@ fn flush_deferred_kernel_in(meta: &mut crate::meta::Meta, artifacts: &super::art
         let native = artifacts.native(k, meta.modules.as_ref().expect("the build's modules"));
         if !meta.root_kernels.sources.can_install(index, artifacts.direct_imports(k), artifacts.special_names(k)) {
             meta.kernel_deferred.pop_front();
-            meta.root_kernels.sources.record_excluded(native, at, from_cache, artifacts.special_names(k));
+            // A deferred section is already available to import roots. Move it out of the shared
+            // replay list so a root sees it once and a restarted shared worker never sees it.
+            let sources = &mut meta.root_kernels.sources;
+            sources.imported.retain(|(m, _, _)| m.index != index);
+            sources.record_excluded(native, at, from_cache, artifacts.special_names(k));
             continue;
         }
         let mapped = meta.root_kernels.sources.image_module(native.clone());
@@ -1173,8 +1177,8 @@ fn install_repack_only_artifact(
                     panic!("{module}: installing its kernel section: {err}");
                 }
                 cx.e.m.kernel_replayed.push((native.index, at.clone(), from_user_cache));
+                cx.e.m.root_kernels.sources.record_installed_special(k as u32, &output.special_names);
             }
-            cx.e.m.root_kernels.sources.record_installed_special(k as u32, &output.special_names);
             cx.e.m.root_kernels.sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, from_user_cache));
         }
         if cx.e.m.root_kernels.sources.partial_axioms.len() == prev_partial_axioms {
@@ -9649,6 +9653,46 @@ mod stand_in_validation_tests {
         memo[6] = None;
         assert!(!compute(5, false, &mut memo, &rows));
         assert!(!compute(6, false, &mut memo, &rows));
+    }
+
+    #[test]
+    fn deferred_conflict_moves_the_whole_branch_to_import_root_replay_once() {
+        use crate::env::{Env, Store};
+        use crate::kernel::worker::SectionAt;
+        let layout = Layout {
+            deps: 0, dep_end: 0,
+            names: ["A", "B", "Client"].map(String::from).to_vec(),
+            imports: vec![vec![], vec![], vec![(1, "")]],
+            stock: vec![0; 3], files: vec![PathBuf::new(); 3], module: vec![false; 3],
+            unbuildable: Default::default(), sourceless: vec![false; 3], oleans: vec![None; 3],
+        };
+        let set = super::super::deps::DependencySet { dir: PathBuf::new(), modules: vec![], layers: None, lossy_modules: vec![], reader_lease: None };
+        let mut artifacts = super::super::artifacts::Artifacts::new(PathBuf::new(), &set, &layout, vec![], Default::default());
+        let mut meta = crate::meta::Meta::new(Store::empty(), Env::new(vec![]), crate::info::Info::default());
+        let mut modules = crate::modules::Modules::empty();
+        let sources = &mut meta.root_kernels.sources;
+        for (k, name) in layout.names.iter().enumerate() {
+            let imports: Vec<_> = layout.imports[k].iter().map(|&(i, _)| (i as u32, true, false, false)).collect();
+            let index = modules.add_module(meta.st.names.of(name), &imports, false);
+            let at = SectionAt { path: name.into(), offset: 0, len: 1, hash: [k as u8; 32] };
+            artifacts.set_kernel(k, at.hash);
+            if k < 2 {
+                artifacts.set_special_names(k, vec!["Lean.trustCompiler".into()]);
+            }
+            assert!(sources.can_install(index, artifacts.direct_imports(k), artifacts.special_names(k)));
+            sources.imported.push((artifacts.native(k, &modules), at.clone(), true));
+            meta.kernel_deferred.push_back((index, at, true));
+        }
+        meta.modules = Some(modules);
+        // A finishes first. B and its client must both leave the shared queue before any worker request.
+        meta.kernel_replayed.push(meta.kernel_deferred.pop_front().unwrap());
+        sources.record_installed_special(0, artifacts.special_names(0));
+        flush_deferred_kernel_in(&mut meta, &artifacts);
+        let sources = &meta.root_kernels.sources;
+        assert!(meta.kernel_deferred.is_empty());
+        assert_eq!(sources.imported.iter().map(|(m, _, _)| m.index).collect::<Vec<_>>(), [0]);
+        assert_eq!(sources.closure(&[2]).into_iter().map(|(m, _, cached)| (m.index, *cached)).collect::<Vec<_>>(), [(1, true), (2, true)]);
+        assert_eq!(sources.special_owners["Lean.trustCompiler"], 0);
     }
 
     #[test]
