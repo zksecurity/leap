@@ -4284,3 +4284,140 @@ run_cmd do
     assert_eq!(stock_cases.len(), 24, "expected 24 cases from stock:\n{stock_out}");
     assert_eq!(leap_cases, stock_cases, "leap kernel exception messages differ from stock Lean 4.37");
 }
+
+/// Native `syntax`, `syntax_abbrev`, `macro`, `notation`, `mixfix`, `macro_rules`, `elab`, `let rec`,
+/// and `where` commands must produce the same `InfoTree` references (`findModuleRefs`, including
+/// `Lean.Parser.Category.*`, parser aliases, `ParserDescr.*` annotations, binder `TermInfo`s, and
+/// `parentDecl?` contexts) as stock Lean 4.37.
+#[test]
+fn syntax_cmds_and_let_rec_info_tree_matches_stock() {
+    use std::process::Command;
+
+    let leap = leap_elab();
+    let elan = std::env::var_os("ELAN_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(std::env::var("HOME").unwrap()).join(".elan"));
+    let toolchain = env!("LEAN_TOOLCHAIN").replace('/', "--").replace(':', "---");
+    let root = std::env::temp_dir().join(format!(
+        "leap-syntax-info-tree-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let leap_home = root.join("home");
+    std::fs::create_dir_all(&leap_home).unwrap();
+    let real_home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+    for rel in ["code/leap-scratch", ".cache/leap", ".elan"] {
+        let src = real_home.join(rel);
+        if src.exists() {
+            let dst = leap_home.join(rel);
+            std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
+            let _ = std::os::unix::fs::symlink(&src, &dst);
+        }
+    }
+
+    let linter_src = r#"import Lean.Server.References
+
+open Lean Elab Command Server
+
+private def fmtRef (r : Reference) : String :=
+  let s := r.range.start
+  let e := r.range.end
+  s!"{s.line}:{s.character}-{e.line}:{e.character}@{r.ci.parentDecl?}"
+
+def dumpRefsLinter : Linter where
+  run _ := do
+    let text ← getFileMap
+    let trees := (← getInfoTrees).toArray
+    let refs := findModuleRefs text trees (localVars := false)
+    let mut parts : Array String := #[]
+    for (ident, info) in refs do
+      let idStr := match ident with
+        | .const m n => s!"const:{m}:{n}"
+        | .fvar m id => s!"fvar:{m}:{id}"
+      let defStr := match info.definition with
+        | some d => fmtRef d
+        | none => "none"
+      let usesStr := ",".intercalate (info.usages.map fmtRef |>.toList)
+      parts := parts.push s!"{idStr}|def={defStr}|uses=[{usesStr}]"
+    if !parts.isEmpty then
+      logInfo m!"REFS_CMD: {"; ".intercalate parts.toList}"
+
+initialize addLinter dumpRefsLinter
+"#;
+
+    let check_src = r#"import CheckLinter
+
+def helper (n : Nat) : Nat := n + 1
+
+syntax (name := myStx) "my_stx" ident "," sepBy(term, ",") : term
+
+syntax myAbbrev := term "+" term
+
+syntax term " ▷ " term : term
+
+syntax "opt_stx" optional(term) &"kw" unicode(" ≥ ", " >= ") : term
+
+macro "bump " x:term : term => `(helper $x + 1)
+
+infixl:65 " ⊕ᵢ " => fun a b => helper a + b
+
+notation:60 "⟪" a "⟫" => helper a
+
+def useLetRec (n : Nat) : Nat :=
+  let rec go (k : Nat) : Nat :=
+    match k with
+    | 0 => 0
+    | k + 1 => go k
+  go n
+
+def useWhere (n : Nat) : Nat :=
+  addOne n
+where
+  addOne (k : Nat) : Nat := helper k
+"#;
+
+    let run = |dir: &std::path::Path, bin: &std::path::Path, home: Option<&std::path::Path>| -> String {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        std::fs::write(
+            dir.join("lakefile.toml"),
+            "name = \"stxinfo\"\ndefaultTargets = [\"Check\"]\n[[lean_lib]]\nname = \"CheckLinter\"\n[[lean_lib]]\nname = \"Check\"\n",
+        ).unwrap();
+        std::fs::write(dir.join("CheckLinter.lean"), linter_src).unwrap();
+        std::fs::write(dir.join("Check.lean"), check_src).unwrap();
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(dir)
+            .args(["build"])
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        if let Some(h) = home {
+            cmd.env("HOME", h)
+                .env("LEAP_BUILD_CACHE", run_cache())
+                .env("LEAP_NATIVE", "off")
+                .env("LEAP_BUILD_LANES", "1")
+                .env("LEAP_NO_INSTR", "1");
+        }
+        let out = run_fixture_command(&mut cmd);
+        let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "build failed in {}:\n{combined}", dir.display());
+        combined
+    };
+
+    let extract_refs = |output: &str| -> Vec<String> {
+        output
+            .lines()
+            .filter_map(|line| line.find("REFS_CMD:").map(|i| line[i..].trim().to_string()))
+            .collect()
+    };
+
+    let stock_out = run(&root.join("stock"), &elan.join("toolchains").join(toolchain).join("bin/lake"), None);
+    let leap_out = run(&root.join("leap"), &leap, Some(&leap_home));
+    let _ = std::fs::remove_dir_all(&root);
+    let stock_refs = extract_refs(&stock_out);
+    let leap_refs = extract_refs(&leap_out);
+    assert!(stock_refs.len() >= 9, "expected >= 9 REFS_CMD lines from stock:\n{stock_out}");
+    assert_eq!(leap_refs, stock_refs, "leap InfoTree references differ from stock Lean 4.37");
+}

@@ -197,6 +197,37 @@ impl<C: Core> Host for ElabHost<'_, C> {
     fn is_deprecated_syntax(&mut self, kind: Name) -> bool {
         self.e.syntax_is_deprecated(kind).unwrap_or(false)
     }
+    fn add_const_term_info(&mut self, stx: &Stx, decl: Name) {
+        if !self.e.info.enabled || matches!(stx, Stx::Missing) || self.e.m.find(decl).is_none() {
+            return;
+        }
+        let e = self.e.m.st().cnst(decl, &[]);
+        let syn = stx.to_syntax();
+        let _ = self.e.with_save_info_context(|me| {
+            me.add_term_info(&syn, e, None, None, crate::elab::info_tree::Elaborator::Anonymous, false);
+            Ok(())
+        });
+    }
+    fn with_parent_decl_info<T>(&mut self, decl: Name, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        if !self.e.info.enabled {
+            return f(self);
+        }
+        let mut view = self.view.clone();
+        let mut res: Option<R<T>> = None;
+        let saved = self.e.with_save_info_context(|e| {
+            e.with_save_parent_decl_info_context(decl, |e| {
+                let mut h = ElabHost { e, view: view.clone() };
+                res = Some(f(&mut h));
+                view = h.view;
+                Ok(())
+            })
+        });
+        self.view = view;
+        if let Err(e) = saved {
+            return Err(e.into());
+        }
+        res.expect("parent decl info closure ran")
+    }
 }
 
 impl<C: Core> Elab<C> {
@@ -575,6 +606,9 @@ impl<C: Core> Elab<C> {
                 self.register_name_prefixes(name)?;
             }
         }
+        for (decl, stx) in out.binder_infos {
+            self.add_decl_binder_info(&stx.to_syntax(), decl, true)?;
+        }
         // Each compiled as its `meta def` command is elaborated.
         let parsers: Vec<Name> = out.parser.iter().filter_map(|(e, _)| match e {
             crate::parse::state::Entry::Parser { decl, .. } => Some(*decl),
@@ -604,6 +638,9 @@ impl<C: Core> Elab<C> {
             self.finish_predef_realizations(&group.realizations)?;
             for (name, attrs) in &group.members {
                 self.apply_decl_attrs_at(*name, attrs, true)?;
+                if let Some((_, ref_)) = group.refs.iter().find(|(n, _)| n == name) {
+                    self.add_decl_binder_info(ref_, *name, true)?;
+                }
             }
             Ok(())
         });

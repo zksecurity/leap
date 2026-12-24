@@ -362,6 +362,8 @@ struct AsyncProofCommit {
 #[derive(Default)]
 pub struct PreDefGroup {
     pub members: Vec<(Name, Vec<Syntax>)>,
+    /// The members' declaration-name syntax refs (`PreDefinition.ref`), for `addPreDefInfo` on lifted definitions.
+    pub refs: Vec<(Name, Syntax)>,
     /// The members' doc comments with their parameter binders, which `addPreDefDocs` adds after the clique compiles.
     pub docs: Vec<(Name, Syntax, Syntax)>,
     pub realizations: Vec<PreDefRealization>,

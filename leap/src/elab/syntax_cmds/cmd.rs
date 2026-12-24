@@ -151,11 +151,14 @@ pub struct SyntaxCmd {
     /// The parser's items, as a null node.
     pub ps: Stx,
     pub cat: Name,
+    /// The category identifier syntax (`: $catStx`), for `Term.addCategoryInfo`.
+    pub cat_stx: Stx,
 }
 
 /// `elabSyntax` on a `syntax` command.
 pub fn elab_syntax_cmd<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) -> R<Name> {
-    let cat = ident(&arg(stx, 9)).ok_or("unsupported syntax")?;
+    let cat_stx = arg(stx, 9);
+    let cat = ident(&cat_stx).ok_or("unsupported syntax")?;
     let kind = attr_kind(h, stx, 2);
     let kind = kind.map_err(|e| out.errors.push(e)).ok();
     // `elabSyntax` evaluates the priority in its exporting view (`notation` and `macro` before, at the command's).
@@ -163,7 +166,7 @@ pub fn elab_syntax_cmd<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) -> R<Name> 
     let outer = h.set_exporting(!matches!(kind, Some(Kind::Local)));
     let prio = if is_none(h, &prio_stx) { Ok(1000) } else { eval_num(h, &arg(&arg(&prio_stx, 0), 3), "priority") };
     h.set_exporting(outer);
-    let cmd = SyntaxCmd { doc: arg(stx, 0), attrs: arg(stx, 1), kind, prec: arg(stx, 4), name: arg(stx, 5), prio: prio?, ps: arg(stx, 7), cat };
+    let cmd = SyntaxCmd { doc: arg(stx, 0), attrs: arg(stx, 1), kind, prec: arg(stx, 4), name: arg(stx, 5), prio: prio?, ps: arg(stx, 7), cat, cat_stx };
     elab_syntax(h, &cmd, out)
 }
 
@@ -218,6 +221,7 @@ fn elab_syntax_exporting<H: Host>(h: &mut H, c: &SyntaxCmd, out: &mut Out) -> R<
     };
     // The category must be imported but is not directly referenced afterwards.
     h.record_extra_mod_use_from_decl(cat_decl, true)?;
+    h.add_const_term_info(&c.cat_stx, cat_decl);
     let ps = c.ps.clone();
     let prec_default = if is_atom_like(h, &ps) { MAX_PREC } else { LEAD_PREC };
     let prec = opt_prec(h, &c.prec)?.unwrap_or(prec_default);
@@ -291,6 +295,9 @@ fn elab_syntax_exporting<H: Host>(h: &mut H, c: &SyntaxCmd, out: &mut Out) -> R<
     };
     let (cst, exported) = def(h, decl, ty, value, &c.attrs);
     out.add_meta_def(h, cst, exported);
+    if !is_none(h, &named) {
+        out.binder_infos.push((decl, arg(&arg(&named, 0), 3)));
+    }
     out.decorate(h, decl, &c.doc, &c.attrs);
     // The parser attribute's `addSyntaxNodeKind` of the parser's kinds, global whatever the attribute's kind.
     if c.kind.is_some() {
@@ -330,6 +337,7 @@ fn elab_syntax_abbrev_exporting<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) ->
     let value = mk.app("Lean.ParserDescr.nodeWithAntiquot", &[s, k, val]);
     let (c, exported) = def(h, decl, "Lean.ParserDescr", value, &Stx::Missing);
     out.add_meta_def(h, c, exported);
+    out.binder_infos.push((decl, arg(stx, 3)));
     out.decorate(h, decl, &arg(stx, 0), &Stx::Missing);
     Ok(())
 }

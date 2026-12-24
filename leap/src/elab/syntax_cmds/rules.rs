@@ -112,7 +112,7 @@ fn no_kind_group_scopes(i: usize, n: usize) -> usize {
 pub fn aux_def<H: Host, T>(h: &mut H, decl: Name, define: impl FnOnce(&mut H) -> R<T>) -> R<T> {
     h.take_macro_scopes(4);
     let outer = h.enter_decl_context(decl);
-    let r = define(h);
+    let r = h.with_parent_decl_info(decl, define);
     h.leave_decl_context(outer);
     r
 }
