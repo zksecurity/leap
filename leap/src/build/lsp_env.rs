@@ -322,50 +322,6 @@ fn partition_dependency_set(
     Ok((base, of, extra.into_iter().map(|(_, m)| m).collect(), rest.into_iter().map(|(_, m)| m).collect()))
 }
 
-/// Byte offset of the first non-whitespace, non-comment token of a file header (`HeaderSyntax.startPos`),
-/// or `0` if the file has no explicit header tokens (`module`, `prelude`, `public`, `meta`, `import`).
-fn header_start_pos(input: &str) -> usize {
-    let bytes = input.as_bytes();
-    let mut i = 0;
-    loop {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if input[i..].starts_with("--") {
-            match input[i..].find('\n') {
-                Some(nl) => i += nl + 1,
-                None => return 0,
-            }
-        } else if input[i..].starts_with("/-") {
-            let mut depth = 1usize;
-            i += 2;
-            while i < bytes.len() && depth > 0 {
-                if input[i..].starts_with("/-") {
-                    depth += 1;
-                    i += 2;
-                } else if input[i..].starts_with("-/") {
-                    depth -= 1;
-                    i += 2;
-                } else {
-                    i += input[i..].chars().next().map_or(1, char::len_utf8);
-                }
-            }
-        } else {
-            break;
-        }
-    }
-    let rest = &input[i..];
-    for kw in ["module", "prelude", "public", "meta", "import"] {
-        if let Some(after) = rest.strip_prefix(kw) {
-            let boundary = after.chars().next().is_none_or(|c| !c.is_alphanumeric() && c != '_' && c != '\'' && c != '!');
-            if boundary {
-                return i;
-            }
-        }
-    }
-    0
-}
-
 /// The fatal error of a file importing the modules `missing`, which its dependency set lacks:
 /// reports at `HeaderSyntax.startPos`, matching stock Lean's `processHeaderCore` and `findOLean`
 /// (`unknown module prefix '<root>'` when the root package does not exist, or
@@ -375,7 +331,7 @@ fn unknown_imports(
     known_names: &FxHashSet<String>,
     missing: Vec<String>,
 ) -> (usize, String) {
-    let header_start = header_start_pos(text);
+    let header_start = crate::parse::module::raw_header_start_pos(text);
     let first = &missing[0];
     let root = first.split('.').next().unwrap_or(first);
     let dot_root = format!("{root}.");
