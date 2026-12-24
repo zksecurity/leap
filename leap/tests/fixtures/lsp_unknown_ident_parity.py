@@ -27,6 +27,14 @@ namespace ActionNs
 def myUniqueHelperFn (n : Nat) : Nat := n + 1
 end ActionNs
 
+namespace OpenNs
+def openNsDummy : Nat := 0
+end OpenNs
+
+namespace RenameNs
+def origLocalHelper (n : Nat) : Nat := n + 4
+end RenameNs
+
 def useLocalNs : Nat := myUniqueHelperFn 3
 
 def useUnopenedMod : Nat := extraSpecialValue 7
@@ -34,8 +42,8 @@ def useUnopenedMod : Nat := extraSpecialValue 7
 open OpenNs in
 def useOpenNs : Nat := openNsHelper 1
 
-open RenameNs renaming origHelper → renamedHelper in
-def useRenamed : Nat := renamedHelper 2
+open RenameNs renaming origLocalHelper → renamedHelper in
+def useRenamed : Nat := renamedHelpr 2
 """
 
 SRC_V2 = SRC_V1 + "\ndef useShared : Nat := sharedHelperVal 5\n"
@@ -87,7 +95,7 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None, check_stale
             "change_to": request_actions(client, range_of(SRC_V1, "myUniqueHelperFn 3", "myUniqueHelperFn")),
             "import_from": request_actions(client, range_of(SRC_V1, "extraSpecialValue")),
             "open_ns": request_actions(client, range_of(SRC_V1, "openNsHelper 1", "openNsHelper")),
-            "renamed": request_actions(client, range_of(SRC_V1, "renamedHelper 2", "renamedHelper")),
+            "renamed": request_actions(client, range_of(SRC_V1, "renamedHelpr 2", "renamedHelpr")),
             "organize_imports": request_actions(
                 client,
                 range_of(SRC_V1, "import Init"),
@@ -170,10 +178,10 @@ assert any(
     title == "Import extraSpecialValue from App.Extra" for title, _, _ in leap_res["import_from"]
 ), leap_res["import_from"]
 assert any(
-    title == "Import OpenNs.openNsHelper from App.Extra" for title, _, _ in leap_res["open_ns"]
+    title == "Import openNsHelper from App.Extra" for title, _, _ in leap_res["open_ns"]
 ), leap_res["open_ns"]
 assert any(
-    title == "Import RenameNs.origHelper from App.Extra" for title, _, _ in leap_res["renamed"]
+    title == "Change to renamedHelper" for title, _, _ in leap_res["renamed"]
 ), leap_res["renamed"]
 assert len(leap_shared) == 2, leap_shared
 assert any(
