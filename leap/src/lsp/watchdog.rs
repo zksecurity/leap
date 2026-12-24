@@ -1423,20 +1423,8 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
             }
             Event::QueryModuleDone { id, uri, generation, version, cancel, finish_method, finish_params, cancelled } => {
                 remove_query_cancel_if_same(&mut wd.query_cancels, &id, &cancel);
-                if cancelled {
+                if cancelled || !wd.pending_requests.contains_key(&id) {
                     continue;
-                }
-                match wd.pending_requests.get(&id) {
-                    None => continue,
-                    Some(req) if req.cancelled => {
-                        wd.pending_requests.remove(&id);
-                        if wd.write_client(&Message::error(id, ErrorCode::RequestCancelled, "")).is_err() {
-                            wd.close_all_workers();
-                            return 1;
-                        }
-                        continue;
-                    }
-                    Some(_) => {}
                 }
                 let Some(w) = wd.workers.get_mut(&uri) else {
                     continue;
@@ -1744,7 +1732,7 @@ mod tests {
     }
 
     #[test]
-    fn query_cancel_wakes_sleep_immediately() {
+    fn query_cancel_wakes_sleep_before_timeout() {
         let cancel = Arc::new(QueryCancel::default());
         let bg = cancel.clone();
         let ready = Arc::new(std::sync::Barrier::new(2));
