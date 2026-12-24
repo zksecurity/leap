@@ -1197,80 +1197,102 @@ impl ReferenceIndex {
         serde_json::to_value(symbols).expect("serialize SymbolInformation[]")
     }
 
-    /// Answer `$/lean/queryModule` over live workers and unopened `.ilean` modules
+    /// Answer one `$/lean/queryModule` query over live workers and unopened `.ilean` modules
     /// (matching `Lean/Server/Watchdog.lean:546-654` and `References.definitionsMatching`),
     /// returning `None` if `cancel` is signalled while scanning.
-    pub fn query_module_cancellable(
+    pub fn query_module_one_cancellable(
         &self,
-        queries: &[LeanModuleQuery],
+        query: &LeanModuleQuery,
         cancel: &std::sync::atomic::AtomicBool,
-    ) -> Option<Vec<Vec<LeanIdentifier>>> {
+    ) -> Option<Vec<LeanIdentifier>> {
         use std::sync::atomic::Ordering;
-        let mut results = Vec::with_capacity(queries.len());
-        for query in queries {
-            if cancel.load(Ordering::Relaxed) {
-                return None;
-            }
-            let mut matches: Vec<(String, ModuleQueryMatch)> = Vec::new();
-            for (mod_name, w) in &self.workers {
-                if cancel.load(Ordering::Relaxed) {
-                    return None;
-                }
-                if w.is_setup_failure {
-                    continue;
-                }
-                for (ident, info) in &w.refs {
-                    let (RefIdent::Const { name, .. }, Some(_)) = (ident, &info.definition) else {
-                        continue;
-                    };
-                    if let Some(m) = match_against_query(query, name) {
-                        matches.push((mod_name.clone(), m));
-                    }
-                }
-            }
-            for (idx, (mod_name, il)) in self.ileans.iter().enumerate() {
-                if (idx & 31) == 0 && cancel.load(Ordering::Relaxed) {
-                    return None;
-                }
-                if self.has_live_worker(mod_name) {
-                    continue;
-                }
-                for entry in &il.refs {
-                    if entry.definition.is_none() {
-                        continue;
-                    }
-                    let Some(name) = self.pool.get(entry.name) else {
-                        continue;
-                    };
-                    if let Some(m) = match_against_query(query, name) {
-                        matches.push((mod_name.clone(), m));
-                    }
-                }
-            }
-            if cancel.load(Ordering::Relaxed) {
-                return None;
-            }
-            matches.sort_by(|(_, m1), (_, m2)| m2.fast_compare(m1));
-            results.push(
-                matches
-                    .into_iter()
-                    .take(10)
-                    .map(|(module, m)| LeanIdentifier {
-                        module,
-                        decl: m.decl,
-                        is_exact_match: m.is_exact_match,
-                    })
-                    .collect(),
-            );
+        if cancel.load(Ordering::Relaxed) {
+            return None;
         }
-        Some(results)
+        let mut matches: Vec<(String, ModuleQueryMatch)> = Vec::new();
+        for (mod_name, w) in &self.workers {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            if w.is_setup_failure {
+                continue;
+            }
+            for (ident, info) in &w.refs {
+                let (RefIdent::Const { name, .. }, Some(_)) = (ident, &info.definition) else {
+                    continue;
+                };
+                if let Some(m) = match_against_query(query, name) {
+                    matches.push((mod_name.clone(), m));
+                }
+            }
+        }
+        for (idx, (mod_name, il)) in self.ileans.iter().enumerate() {
+            if (idx & 31) == 0 && cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            if self.has_live_worker(mod_name) {
+                continue;
+            }
+            for entry in &il.refs {
+                if entry.definition.is_none() {
+                    continue;
+                }
+                let Some(name) = self.pool.get(entry.name) else {
+                    continue;
+                };
+                if let Some(m) = match_against_query(query, name) {
+                    matches.push((mod_name.clone(), m));
+                }
+            }
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        matches.sort_by(|(_, m1), (_, m2)| m2.fast_compare(m1));
+        Some(
+            matches
+                .into_iter()
+                .take(10)
+                .map(|(module, m)| LeanIdentifier {
+                    module,
+                    decl: m.decl,
+                    is_exact_match: m.is_exact_match,
+                })
+                .collect(),
+        )
     }
 
     #[cfg(test)]
     pub fn query_module(&self, queries: &[LeanModuleQuery]) -> Vec<Vec<LeanIdentifier>> {
-        self.query_module_cancellable(queries, &std::sync::atomic::AtomicBool::new(false))
-            .expect("uncancelled query_module")
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        queries
+            .iter()
+            .map(|q| {
+                self.query_module_one_cancellable(q, &cancel)
+                    .expect("uncancelled query_module")
+            })
+            .collect()
     }
+}
+
+/// Answer `$/lean/queryModule` over `queries`, acquiring the `ReferenceIndex` read lock
+/// per query so concurrent writers (such as `$/leap/moduleRefs` updates) are not stalled
+/// for an entire multi-query scan.
+pub fn query_module_with_lock(
+    refs: &std::sync::RwLock<ReferenceIndex>,
+    queries: &[LeanModuleQuery],
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Option<Vec<Vec<LeanIdentifier>>> {
+    use std::sync::atomic::Ordering;
+    let mut results = Vec::with_capacity(queries.len());
+    for query in queries {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let guard = refs.read().unwrap();
+        results.push(guard.query_module_one_cancellable(query, cancel)?);
+    }
+    Some(results)
 }
 
 /// Wire type matching `Lean.Lsp.OpenNamespace` (`Lean/Data/Lsp/Internal.lean:343`).
@@ -2469,10 +2491,25 @@ mod tests {
         assert!(!res[4][0].is_exact_match);
         assert_eq!(res[5], vec![LeanIdentifier { module: "OpenMod".into(), decl: "Long.RenamedTarget".into(), is_exact_match: true }]);
 
-        // Cancellation stops the scan immediately.
+        // Cancellation stops the scan immediately, and `query_module_with_lock` runs per-query under the RwLock.
+        let lock = std::sync::RwLock::new(idx);
+        let uncancelled = std::sync::atomic::AtomicBool::new(false);
+        let locked_res = query_module_with_lock(
+            &lock,
+            &[
+                LeanModuleQuery { identifier: "extraSpecialValue".into(), open_namespaces: vec![] },
+                LeanModuleQuery { identifier: "renamedHelper".into(), open_namespaces: vec![] },
+            ],
+            &uncancelled,
+        )
+        .expect("uncancelled query_module_with_lock");
+        assert_eq!(locked_res.len(), 2);
+        assert_eq!(locked_res[0][0].decl, "extraSpecialValue");
+
         let cancelled = std::sync::atomic::AtomicBool::new(true);
         assert!(
-            idx.query_module_cancellable(
+            query_module_with_lock(
+                &lock,
                 &[LeanModuleQuery { identifier: "extraSpecialValue".into(), open_namespaces: vec![] }],
                 &cancelled,
             )

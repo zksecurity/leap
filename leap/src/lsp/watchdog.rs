@@ -71,6 +71,7 @@ enum Event {
         uri: String,
         generation: u64,
         version: i64,
+        cancel: Arc<QueryCancel>,
         finish_method: String,
         finish_params: Value,
         cancelled: bool,
@@ -1292,7 +1293,11 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                             // Keep the original client request in `pending_requests` so a header-change
                             // restart replays it cleanly into the fresh worker.
                             let cancel = Arc::new(QueryCancel::default());
-                            wd.query_cancels.insert(req_id.clone(), (req_uri.clone(), cancel.clone()));
+                            if let Some((_, old)) =
+                                wd.query_cancels.insert(req_id.clone(), (req_uri.clone(), cancel.clone()))
+                            {
+                                old.cancel();
+                            }
                             let refs = wd.refs.clone();
                             let tx = wd.tx.clone();
                             let delay = if phase == "codeAction" {
@@ -1311,22 +1316,22 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                                         uri: req_uri,
                                         generation,
                                         version,
+                                        cancel,
                                         finish_method: String::new(),
                                         finish_params: Value::Null,
                                         cancelled: true,
                                     });
                                     return;
                                 }
-                                let query_results = {
-                                    let guard = refs.read().unwrap();
-                                    guard.query_module_cancellable(&queries, &cancel.flag)
-                                };
+                                let query_results =
+                                    crate::lsp::refs::query_module_with_lock(&refs, &queries, &cancel.flag);
                                 let Some(query_results) = query_results else {
                                     let _ = tx.send(Event::QueryModuleDone {
                                         id: req_id,
                                         uri: req_uri,
                                         generation,
                                         version,
+                                        cancel,
                                         finish_method: String::new(),
                                         finish_params: Value::Null,
                                         cancelled: true,
@@ -1358,6 +1363,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                                     uri: req_uri,
                                     generation,
                                     version,
+                                    cancel,
                                     finish_method,
                                     finish_params,
                                     cancelled: false,
@@ -1395,8 +1401,8 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                     return 1;
                 }
             }
-            Event::QueryModuleDone { id, uri, generation, version, finish_method, finish_params, cancelled } => {
-                wd.query_cancels.remove(&id);
+            Event::QueryModuleDone { id, uri, generation, version, cancel, finish_method, finish_params, cancelled } => {
+                remove_query_cancel_if_same(&mut wd.query_cancels, &id, &cancel);
                 if cancelled || !wd.pending_requests.contains_key(&id) {
                     continue;
                 }
@@ -1638,9 +1644,25 @@ fn cache_failure_file(uri: &str, generation: u64, reader_id: u64) -> std::path::
     std::env::temp_dir().join(format!("leap-lsp-{}-{uri}-{generation}-{reader_id}.cache-failure", std::process::id()))
 }
 
+/// Remove `id` from `cancels` only if the entry still points to the same `QueryCancel`
+/// handle, so a late `QueryModuleDone` from an older cancelled scan cannot clear the
+/// handle of a replayed successor scan with the same request id.
+fn remove_query_cancel_if_same(
+    cancels: &mut FxHashMap<RequestId, (String, Arc<QueryCancel>)>,
+    id: &RequestId,
+    cancel: &Arc<QueryCancel>,
+) {
+    if cancels.get(id).is_some_and(|(_, current)| Arc::ptr_eq(current, cancel)) {
+        cancels.remove(id);
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::ImportData;
+    use super::{ImportData, QueryCancel, remove_query_cancel_if_same};
+    use crate::lsp::jsonrpc::RequestId;
+    use rustc_hash::FxHashMap;
+    use std::sync::Arc;
 
     #[test]
     fn import_data_tracks_and_erases_dependents() {
@@ -1664,5 +1686,28 @@ mod tests {
         data.erase(doc_1);
         assert!(data.dependents_of(dep_b).is_empty());
         assert_eq!(data.dependents_of(dep_a), vec![doc_2]);
+    }
+
+    #[test]
+    fn stale_query_done_does_not_clear_successor_cancel_handle() {
+        let mut cancels: FxHashMap<RequestId, (String, Arc<QueryCancel>)> = FxHashMap::default();
+        let id = RequestId::Int(42);
+        let uri = "file:///ws/Main.lean".to_owned();
+        let first = Arc::new(QueryCancel::default());
+        let second = Arc::new(QueryCancel::default());
+
+        cancels.insert(id.clone(), (uri.clone(), first.clone()));
+        // Simulate a restart cancelling `first` and replaying the request with `second`.
+        first.cancel();
+        cancels.insert(id.clone(), (uri, second.clone()));
+
+        // A late QueryModuleDone for `first` must leave `second` registered and cancellable.
+        remove_query_cancel_if_same(&mut cancels, &id, &first);
+        let (_, active) = cancels.get(&id).expect("successor cancel handle preserved");
+        assert!(Arc::ptr_eq(active, &second));
+
+        // When `second` finishes, its own handle is removed.
+        remove_query_cancel_if_same(&mut cancels, &id, &second);
+        assert!(!cancels.contains_key(&id));
     }
 }

@@ -109,8 +109,10 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None, check_stale
         out["two_modules"] = request_actions(client, range_of(SRC_V2, "sharedHelperVal 5", "sharedHelperVal"))
 
         if check_stale:
-            # 1. `didChange` between phase 1 and phase 2 must reject with ContentModified (-32801)
+            # 1. `didChange` between phase 1 and phase 2 rejects with ContentModified (-32801)
             #    rather than pairing phase-1 query results against v3's document.
+            #    This `-32801` assertion is leap's own behavior, not stock's (stock finishes on
+            #    its old document snapshot; tracked in #715).
             _, q = client.request_async(
                 "textDocument/codeAction",
                 {
