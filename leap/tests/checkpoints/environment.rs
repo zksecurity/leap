@@ -3249,6 +3249,13 @@ fn kernel_exception_environment_keeps_provisional_inductive_constants() {
 fn lsp_completion_matches_stock() {
     use std::fs;
     let fixture = Project::temporary("lsp_completion_parity");
+/// Tactic binders in `obtain`, `rcases`, `rintro`, `cases h : e`, and `induction ... generalizing`
+/// emit the same `TermInfo` and `FVarAliasInfo` leaves as stock Lean 4.37, so semantic tokens,
+/// go-to-definition, document highlights, references, and rename match stock.
+#[test]
+fn lsp_tactic_binders_match_stock() {
+    use std::fs;
+    let fixture = Project::temporary("lsp_tactic_binders_parity");
     let root = &fixture.0;
     let (leap, leap_home, elan) = leap_install(root);
     let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
@@ -3320,6 +3327,10 @@ end AppHelper
 
     let mut cmd = Command::new("python3");
     cmd.args(["-B", "tests/fixtures/lsp_completion_parity.py"])
+    fs::write(project.join("App/Main.lean"), "import Init\n").unwrap();
+
+    let mut cmd = Command::new("python3");
+    cmd.args(["-B", "tests/fixtures/lsp_tactic_binders_parity.py"])
         .arg(&leap)
         .arg(&stock_lake)
         .arg(&project)
@@ -3336,6 +3347,7 @@ end AppHelper
     assert!(
         out.status.success(),
         "lsp_completion_parity:\n{}\n{}",
+        "lsp_tactic_binders_parity:\n{}\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
