@@ -515,6 +515,9 @@ fn with_in_server_setting(settings: Option<&str>) -> String {
 pub(crate) struct LspBase {
     cx: Cx,
     base_key: Hash,
+    /// Dependency key matching the loaded kernel image's physical order for `ws-kernels` lookup
+    /// (`base_key` for compact images, or the projected dependency key for exact permutations).
+    ws_kernel_base_key: Hash,
     of: BaseOf,
     /// The base's working directory (the snapshot's link).
     work_dir: WorkDir,
@@ -591,10 +594,11 @@ impl LspBase {
 
         // Point `Artifacts::dir` at `set_dir/artifacts` so `checkpoint::restore_artifact` reads
         // root-package artifacts directly without copying them.
+        let layout = base_layout(&base);
         let artifacts = Artifacts::new(
             set_dir.join("artifacts"),
             &base,
-            &base_layout(&base),
+            &layout,
             partial_axioms,
             unexposed_defs,
         );
@@ -740,10 +744,32 @@ impl LspBase {
         }
 
         lsp_phase("open: elab setup");
-        let mut kernel_lease = kernel_worker
-            .is_ok()
-            .then(|| prepare_dependencies(&mut cx, &base, &cache_source))
-            .transpose().map_err(|e| (0, format!("prepare dependency kernel image: {e}")))?;
+        let mut ws_kernel_base_key = base_key;
+        let mut kernel_lease = if kernel_worker.is_ok() {
+            let plan = (matches!(of, BaseOf::Layer(_))
+                && driver::try_read_dep_kernel_sections(&base_key, base.modules.len(), &cache_source).is_none())
+            .then(|| {
+                let hashes: Vec<Hash> = base.modules.iter().map(|m| m.hash).collect();
+                driver::project_dependencies(&base, &layout, &cache_source, &hashes)
+            })
+            .flatten()
+            .filter(|p| p.workspace_key.is_some());
+            if let Some(plan) = plan {
+                for (idx, hash) in plan.sections {
+                    cx.artifacts.set_kernel(idx as usize, hash);
+                }
+                cx.e.m.root_kernels.sources.image_slots = Some(plan.slots);
+                ws_kernel_base_key = plan.workspace_key.expect("checked workspace_key");
+                Some(plan.image)
+            } else {
+                Some(
+                    prepare_dependencies(&mut cx, &base, &cache_source)
+                        .map_err(|e| (0, format!("prepare dependency kernel image: {e}")))?,
+                )
+            }
+        } else {
+            None
+        };
         cx.unloaded = match kernel_worker {
             Ok(kernel) => {
                 cx.e.m.kernel = Some(kernel);
@@ -753,11 +779,13 @@ impl LspBase {
         };
         if cx.e.m.kernel.is_some() {
             kernel_lease = install_dependencies(&mut cx, kernel_lease.take().expect("kernel image"));
+            if kernel_lease.is_none() {
+                ws_kernel_base_key = base_key;
+            }
         }
         lsp_phase("open: kernel dependencies");
-        let base_key = base.key();
         drop(base);
-        Ok(LspBase { cx, base_key, of, work_dir, deps_lease, kernel_lease, set_reader_lease })
+        Ok(LspBase { cx, base_key, ws_kernel_base_key, of, work_dir, deps_lease, kernel_lease, set_reader_lease })
     }
 }
 
@@ -986,7 +1014,7 @@ impl LspSession {
         let (base_deps, of, extra, _) = partition_dependency_set(set, &config.module_name, &direct_imports).map_err(unknown_imports)?;
         let learned_dir = base.learned_dir();
         let dep_sections = base.cx.e.m.root_kernels.sources.image.as_ref().map(|(_, sections)| sections.clone());
-        let LspBase { mut cx, base_key, of: base_of, work_dir, deps_lease, kernel_lease, set_reader_lease: base_reader_lease } = base;
+        let LspBase { mut cx, base_key, ws_kernel_base_key, of: base_of, work_dir, deps_lease, kernel_lease, set_reader_lease: base_reader_lease } = base;
         std::mem::forget((work_dir, deps_lease, kernel_lease, base_reader_lease));
         // The base the template loaded, whose kernel sections and artifacts the session takes, is the set's base now.
         if of != base_of || base_deps.key() != base_key {
@@ -1036,9 +1064,10 @@ impl LspSession {
             if let Some(pre) = checkpoint::select_reusable_ws_kernel_for_lsp(
                 &cache_source,
                 dep_sections,
-                &base_key,
+                &ws_kernel_base_key,
                 &extra,
-            ) {
+            ) && (cx.e.m.root_kernels.sources.image_slots.is_none() || pre.sections.starts_with(dep_sections))
+            {
                 let target_in_image = pre.manifest.modules.iter().any(|m| m.name == config.module_name);
                 let live_kernel_name = target_in_image.then(|| format!("__leap_lsp_live__{}", config.module_name));
                 let mut aligned_layout = layout.clone();
@@ -1087,7 +1116,10 @@ impl LspSession {
         std::mem::forget(old_artifacts);
         cx.e.m.root_kernels.sources.workspace_start = Some(layout.deps as u32);
         if let Some(sections) = ws_kernel_sections {
+            // `LspBase::load` accepts only exact-permutation dependency projections (`workspace_key.is_some()`),
+            // so physical and logical workspace indices agree from `layout.deps` onward.
             for &(idx, k_hash) in &sections[ws_kernel_dep_len..] {
+                debug_assert_eq!(cx.e.m.root_kernels.sources.image_index(idx), idx);
                 in_ws_image.insert(idx);
                 if selected.get(idx as usize).copied().unwrap_or(false) {
                     cx.artifacts.set_kernel(idx as usize, k_hash);
@@ -1128,7 +1160,7 @@ impl LspSession {
                     } else {
                         layout.names[k].clone()
                     };
-                    (k as u32, name)
+                    (cx.e.m.root_kernels.sources.image_index(k as u32), name)
                 })
                 .collect();
             if !mods.is_empty() {
@@ -1283,6 +1315,7 @@ impl LspSession {
         if let Some(live_name) = target_kernel_name {
             native_module.name = live_name;
         }
+        let native_module = cx.e.m.root_kernels.sources.image_module(native_module);
         let kernel_cp0 = if let Some(kernel) = &mut cx.e.m.kernel {
             kernel
                 .begin_module_async(native_module.clone())

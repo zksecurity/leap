@@ -429,19 +429,13 @@ fn build_with(
         } else if let Some(sections) = try_read_dep_kernel_sections(&base_artifacts, set.modules.len(), cache_source) {
             Some(sections)
         } else if stripe.is_none() && !*startup_only
-            && let Some(plan) = packed_kernel_image_plan(&set, &layout, cache_source)
+            && let Some(plan) = project_dependencies(&set, &layout, cache_source, &set_hashes)
         {
-            // Pin the authorized image before alignment. Supersets can serve this
-            // build, but only a permutation leaves the workspace slots unchanged.
             early_sources.image_slots = Some(plan.slots);
-            let sections = if let Some(key) = super::checkpoint::projected_dependency_key(
-                &plan.image.sections, &set_hashes, &early_sources, |k| Some(plan.sections[k].1),
-            ) {
+            let sections = plan.workspace_key.map(|key| {
                 base_artifacts = key;
-                Some(plan.image.sections.clone())
-            } else {
-                None
-            };
+                plan.image.sections.clone()
+            });
             early_kernel_hashes = Some(plan.sections);
             bootstrap_lease_early = Some(plan.image);
             sections
@@ -973,9 +967,9 @@ fn build_with(
             });
         let cached = cache.as_ref().map(|cache| super::checkpoint::CacheInputs { cache, base, set_hashes: &set_hashes, set_digests: &set_digests, settings: &settings, native_keys: &native_keys, leap_only, preferred_stand_ins: &preferred_stand_ins });
         let sources = &cx.e.m.root_kernels.sources;
-        let shared_projection = if layout.dep_end == layout.deps && sources.image_slots.is_some() {
+        let shared_projection = if layout.dep_end == layout.deps && let Some(slots) = &sources.image_slots {
             bootstrap_lease.as_ref().and_then(|image| {
-                super::checkpoint::projected_dependency_key(&image.sections, &set_hashes, sources, |k| cx.artifacts.kernel_hash(k))
+                super::checkpoint::projected_dependency_key(&image.sections, &set_hashes, slots, |k| cx.artifacts.kernel_hash(k))
             })
         } else {
             None
@@ -2643,6 +2637,33 @@ struct PackedKernelPlan {
     image: DependencyImage,
     sections: Vec<(u32, crate::artifact::Hash)>,
     slots: (Vec<u32>, u32),
+}
+
+/// A leased dependency image in kernel order, with the corresponding sections and
+/// slot translation in elaborator order. Only a permutation preserves workspace indices.
+pub(super) struct ProjectedDependencies {
+    pub(super) image: DependencyImage,
+    pub(super) sections: Vec<(u32, crate::artifact::Hash)>,
+    pub(super) slots: (Vec<u32>, u32),
+    pub(super) workspace_key: Option<crate::artifact::Hash>,
+}
+
+pub(super) fn project_dependencies(
+    set: &super::deps::DependencySet,
+    layout: &Layout,
+    source: &Path,
+    hashes: &[crate::artifact::Hash],
+) -> Option<ProjectedDependencies> {
+    let plan = packed_kernel_image_plan(set, layout, source)?;
+    let workspace_key = super::checkpoint::projected_dependency_key(
+        &plan.image.sections, hashes, &plan.slots, |k| Some(plan.sections[k].1),
+    );
+    Some(ProjectedDependencies {
+        image: plan.image,
+        sections: plan.sections,
+        slots: plan.slots,
+        workspace_key,
+    })
 }
 
 /// The slot in the image of each module of a set: the toolchain's `base` modules keep theirs, and each of `wanted`, in the

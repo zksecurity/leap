@@ -5993,10 +5993,10 @@ fn validate_ws_manifest_against_sections(
 pub(super) fn projected_dependency_key(
     sections: &[(u32, crate::artifact::Hash)],
     hashes: &[crate::artifact::Hash],
-    sources: &crate::kernel::worker::KernelSources,
+    image_slots: &(Vec<u32>, u32),
     kernel_hash: impl Fn(usize) -> Option<crate::artifact::Hash>,
 ) -> Option<crate::artifact::Hash> {
-    let logical = workspace_permutation(sections, hashes.len(), sources, kernel_hash)?;
+    let logical = workspace_permutation(sections, hashes.len(), image_slots, kernel_hash)?;
     Some(super::deps::DependencySet::key_of(logical.iter().map(|&i| &hashes[i])))
 }
 
@@ -6004,10 +6004,10 @@ pub(super) fn projected_dependency_key(
 fn workspace_permutation(
     sections: &[(u32, crate::artifact::Hash)],
     dep_end: usize,
-    sources: &crate::kernel::worker::KernelSources,
+    image_slots: &(Vec<u32>, u32),
     kernel_hash: impl Fn(usize) -> Option<crate::artifact::Hash>,
 ) -> Option<Vec<usize>> {
-    let (slots, end) = sources.image_slots.as_ref()?;
+    let (slots, end) = image_slots;
     if slots.len() != dep_end || *end as usize != dep_end { return None; }
     let mut logical = vec![usize::MAX; dep_end];
     for (index, &slot) in slots.iter().enumerate() {
@@ -6023,10 +6023,10 @@ fn validate_workspace_base(
     sources: &crate::kernel::worker::KernelSources,
     kernel_hash: impl Fn(usize) -> Option<crate::artifact::Hash>,
 ) -> bool {
-    if sources.image_slots.is_none() {
-        return validate_dep_sections_with(sections, dep_end, kernel_hash);
+    match &sources.image_slots {
+        None => validate_dep_sections_with(sections, dep_end, kernel_hash),
+        Some(slots) => workspace_permutation(sections, dep_end, slots, kernel_hash).is_some(),
     }
-    workspace_permutation(sections, dep_end, sources, kernel_hash).is_some()
 }
 
 fn validate_ws_sections_for_capture(
@@ -7521,16 +7521,14 @@ mod tests {
 
     #[test]
     fn projected_key_matches_combined_build_order_even_for_equal_sections() {
-        let mut sources = crate::kernel::worker::KernelSources::default();
         let hashes = [[0; 32], [1; 32], [2; 32]];
         let sections = [(0, [3; 32]), (2, [3; 32]), (1, [3; 32])];
-        let key = |s: &_| projected_dependency_key(&sections, &hashes, s, |_| Some([3; 32]));
-        assert_eq!(key(&sources), None);
-        sources.image_slots = Some((vec![0, 2, 1], 3));
+        let key = |slots| projected_dependency_key(&sections, &hashes, &slots, |_| Some([3; 32]));
         let combined = super::super::deps::DependencySet::key_of([&hashes[0], &hashes[2], &hashes[1]]);
-        assert_eq!(key(&sources), Some(combined));
-        sources.image_slots = Some((vec![0, 1, 2], 3));
-        assert_ne!(key(&sources), Some(combined));
+        assert_eq!(key((vec![0, 2, 1], 3)), Some(combined));
+        assert_ne!(key((vec![0, 1, 2], 3)), Some(combined));
+        assert_eq!(key((vec![0, 2, 1], 4)), None);
+        assert_eq!(key((vec![0, 2, 2], 3)), None);
     }
 
     #[test]
