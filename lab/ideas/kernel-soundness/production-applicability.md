@@ -47,7 +47,7 @@ Six files under `leap/src/` call into the kernel. The three build files `build/a
 
 ### Are the calls modeled?
 
-Of the 41 operations used, 26 are in `Call` (the proof’s list of session operations) and 15 in `MultiProcess.Call` (its list of module operations). `name_text` is unused, while `term_counts` and the unmodeled `Input::count` are test-only.
+Of the 42 modeled operations used in production, 26 are in `Call` (the proof’s list of session operations) and 16 in `MultiProcess.Call` (its list of module operations). `name_text` is unused, while `term_counts` and the unmodeled `Input::count` are test-only.
 
 Eight helpers handle paths (`snapshot::path`), spelling (`is_special_name`), universe arguments (`universe_args`, `UniverseArgs::as_slice`), diagnostics (`Error::exception`, `Error::provisional_constants`, `Input::declaration_display`), and checking limits (`with_limits`).
 
@@ -61,7 +61,7 @@ Eight helpers handle paths (`snapshot::path`), spelling (`is_special_name`), uni
 |---|---|---|---|
 | **Session operations (`Call`)** | `Input::new`, builders, `declare`, `flush`, `checkpoint`, `commit_checkpoint`, `rollback`, queries, inspections, memory calls | `CallReturn` | `kernel.rs`, `kernel/report.rs`, `kernel/worker.rs` |
 | **Root creation** | `Input::new_root(threads)` (`parse.rs`) | `InputId` (`root = true`) | `kernel/worker.rs` |
-| **Module identity and root view** | `Input::name_native_module(index, name)`, `Input::enter_root_view(index, name, imports, partial_axioms)` (`parse/views.rs`) | `Result<()>` | `kernel/worker.rs` |
+| **Module identity and root view** | `Input::name_native_module(module, name)`, `Input::register_unexposed_defs(module, display_names)`, `Input::enter_root_view(module, name, imports, partial_axioms, expose_all, expose_private_of)` (`parse/views.rs`) | `Result<()>` | `kernel/worker.rs` |
 | **View naming and inspection** | `visible_constant`, `declaration_name`, `declared`, `display_name`, `repeated`, `view_generation` (`parse/views.rs`) | `Name` / `bool` / `u64` | `kernel.rs` |
 | **Module artifacts** | `begin_module_artifact`, `commit_module_artifact`, `rollback_module_artifact`, `import_module_artifact` (`artifact/{mod,io}.rs`) | `ModuleCheckpoint` / `Section` / `()` / `Provenance` | `kernel/worker.rs` |
 | **Bootstrap snapshots** | `snapshot::write_bootstrap`, `snapshot::load_bootstrap_mapped`, `snapshot::load_bootstrap_mapped_root` (`snapshot.rs`) | `io::Result<()>` / `io::Result<InputId>` | `build/dependency_cache.rs`, `kernel/worker.rs` |
