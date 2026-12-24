@@ -50,7 +50,8 @@ def probeIdPrefix : Nat := Nat.ad
 def probeDangling : Nat := Nat.
 def probeDotMethod (xs : List Nat) := xs.
 def probeDotId : Option Nat := .s
-def probeStructField : MyRec := { fo
+def probeStructField : MyRec := { fo }
+def probeBroadId := fo
 def probeRootAlias1 := monadL
 def probeRootAlias2 := forI
 def probeImportedMeta := AppHelper.
@@ -103,6 +104,7 @@ def collect_for(cmd: list[str], extra_env: dict[str, str] | None = None) -> dict
             ("dot_method", "xs."),
             ("dot_id", ":= .s"),
             ("struct_field", "{ fo"),
+            ("broad_id", "probeBroadId := fo"),
             ("root_alias_monad", "monadL"),
             ("root_alias_forin", "forI"),
             ("imported_meta", "AppHelper."),
@@ -185,6 +187,7 @@ for key in [
     "dot_method",
     "dot_id",
     "struct_field",
+    "broad_id",
     "root_alias_monad",
     "root_alias_forin",
     "imported_meta",
