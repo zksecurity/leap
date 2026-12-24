@@ -1679,3 +1679,37 @@ run_cmd do
         }
     }
 }
+
+/// Catching and formatting an exception thrown inside `realizeValue` keeps the cyclic
+/// `Exception -> MessageData -> Environment -> RealizationContext -> Task -> Exception` graph intact instead
+/// of rebuilding the converted task's result.
+#[test]
+fn realize_value_error_cycle_formats_message_without_panicking() {
+    let source = r#"import Lean
+open Lean Meta
+
+structure MyKey where
+  x : Nat
+deriving BEq, Hashable, TypeName
+
+def foo : Nat := 1
+
+#eval show MetaM Unit from do
+  let opts ← getOptions
+  let env ← getEnv
+  setEnv (← env.enableRealizationsForConst opts ``foo)
+  try
+    let _ : MyKey ← realizeValue ``foo ({ x := 1 } : MyKey) do
+      throwError "intentional realization failure"
+  catch e =>
+    let s ← e.toMessageData.toString
+    IO.println s!"caught: {s}"
+"#;
+    let project = fixture_header_references(&[("Aeneas", source)]);
+    let out = project.0.join("out");
+    let log = run_build_header_references(&project, &out, "Aeneas", &[]);
+    let row = rows(&out).remove(0);
+    let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap_or_default();
+    assert_eq!(row["status"], "built", "{messages}\n{log}");
+    assert!(messages.contains("caught: intentional realization failure"), "{messages}\n{log}");
+}
