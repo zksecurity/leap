@@ -599,6 +599,10 @@ fn receive_next<T: serde::de::DeserializeOwned>(r: &mut impl Read) -> Result<Opt
 /// Source of framed requests for [`requests`]: either a direct reader (tests) or a [`QueuedReader`] thread.
 trait RequestSource {
     fn next_request(&mut self) -> Result<Option<Request>, String>;
+    /// Join a reader thread that already broke on a terminal request (`Quit`/`Retire`), returning its
+    /// final `[user, sys]` CPU nanoseconds so inherited perf counters and CPU time are folded before
+    /// the reply is sampled.
+    fn finish_terminal(&mut self) -> [u64; 2] { [0; 2] }
 }
 
 impl<R: Read> RequestSource for R {
@@ -693,6 +697,10 @@ impl RequestSource for QueuedReader {
             Ok(item) => item,
             Err(_) => Ok(None),
         }
+    }
+
+    fn finish_terminal(&mut self) -> [u64; 2] {
+        self.join()
     }
 }
 
@@ -5719,7 +5727,12 @@ fn requests(
                 }
                 Ok(Vec::new())
             }
-            Request::Retire => { retiring = true; Ok(Vec::new()) }
+            Request::Retire => {
+                endpoint.add_cpu(input.finish_terminal());
+                retiring = true;
+                sample_cpu = true;
+                Ok(Vec::new())
+            }
             Request::Quit => return Ok(Stop::Quit),
         };
         // A successful installation closes the transaction. No later error can be
@@ -11450,11 +11463,23 @@ mod tests {
 
     #[test]
     fn base_irreversible_failure_exits_with_open_pipe_and_partial_frame() {
-        // Real OS pipes (as used by the base worker's stdin/stdout): after an irreversible
-        // post-install failure, the client leaves the write end open with a partial next frame
-        // already buffered. The base exit path must not block joining the reader thread.
+        // Real OS pipes (as used by the base worker's stdin/stdout): prefill the pipe before
+        // starting the reader with an irreversible commit followed by a real bincode-encoded
+        // nonterminal request truncated by 1 byte, and keep `req_w` open. The reader blocks in
+        // `read()` waiting for the final byte, and the base exit path must not hang joining it.
         let (req_r, mut req_w) = std::io::pipe().unwrap();
         let (resp_r, mut resp_w) = std::io::pipe().unwrap();
+
+        let mut prefill = Vec::new();
+        send(&mut prefill, &register(0)).unwrap();
+        send(&mut prefill, &Request::BeginModule(wire_mod(native(0)))).unwrap();
+        send(&mut prefill, &Request::CommitModule(Provenance::Source)).unwrap();
+        let mut partial = Vec::new();
+        send(&mut partial, &register(1)).unwrap();
+        assert!(partial.len() > 1);
+        prefill.extend_from_slice(&partial[..partial.len() - 1]);
+        req_w.write_all(&prefill).unwrap();
+        req_w.flush().unwrap();
 
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
@@ -11464,17 +11489,13 @@ mod tests {
             let stop = requests(&mut test_kernel(), &mut reader, &mut resp_w, &mut ep, &mut None, &trust).unwrap();
             assert_eq!(stop, Stop::Irreversible);
             ep.add_cpu(join_base_reader_on_stop(&stop, &mut reader));
-            let _ = done_tx.send(());
+            // Give the reader a brief moment to reach the partial frame's blocking `read()`,
+            // proving that `join_base_reader_on_stop` skipped joining a still-blocked reader.
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let still_blocked = reader.handle.as_ref().is_some_and(|h| !h.is_finished());
+            assert!(still_blocked, "reader must still be blocked on the open pipe's partial frame");
+            let _ = done_tx.send(reader);
         });
-
-        send(&mut req_w, &register(0)).unwrap();
-        send(&mut req_w, &Request::BeginModule(wire_mod(native(0)))).unwrap();
-        send(&mut req_w, &Request::CommitModule(Provenance::Source)).unwrap();
-        // Write a partial following frame (4-byte length = 100, only 3 bytes of payload) and keep
-        // `req_w` open so the reader thread stays blocked in `read()`.
-        req_w.write_all(&100u32.to_le_bytes()).unwrap();
-        req_w.write_all(b"abc").unwrap();
-        req_w.flush().unwrap();
 
         let mut replies = BufReader::new(resp_r);
         assert!(receive::<Response>(&mut replies).unwrap().result.is_ok());
@@ -11482,9 +11503,11 @@ mod tests {
         assert!(matches!(receive::<Response>(&mut replies).unwrap().result, Err(RequestError::Irreversible(_))));
 
         // Worker must reach exit promptly while `req_w` is still open.
-        done_rx.recv_timeout(std::time::Duration::from_secs(2))
+        let mut reader = done_rx.recv_timeout(std::time::Duration::from_secs(2))
             .expect("base worker blocked joining stdin reader after irreversible failure with open pipe");
         worker.join().unwrap();
+        // Close the pipe now so the detached reader sees EOF on the partial frame and exits cleanly.
         drop(req_w);
+        let _ = reader.join();
     }
 }
