@@ -78,7 +78,7 @@ def portable(cache: Path, name: str, first: str, second: str) -> tuple[list[str]
                     if e.get("source_path", "").startswith(root + "/")})
     made, kept = set(), {}
     for key, marker in entries.items():
-        if marker.get("path_dependent") is not True or "source_path" in marker:
+        if marker.get("path_dependent") is not True or "source_path" in marker or marker.get("on_demand_imports") is True:
             continue
         for file in files:
             sources = [f"{root}/{file}" for root in roots]

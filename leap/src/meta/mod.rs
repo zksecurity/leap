@@ -2144,6 +2144,7 @@ pub(crate) struct OnDemandSync {
     pub(crate) kernel_section: crate::kernel::worker::SectionAt,
     pub(crate) native: crate::kernel::worker::NativeModule,
     pub(crate) from_user_cache: bool,
+    pub(crate) rechecked: bool,
     pub(crate) partial_axioms: Vec<(u32, crate::kernel::worker::WireName)>,
     pub(crate) unexposed_defs: crate::kernel::worker::HiddenNames,
     pub(crate) is_module: bool,

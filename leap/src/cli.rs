@@ -7585,9 +7585,13 @@ impl Workspace {
         let mine: Vec<usize> = all.iter().copied().filter(|i| kept.contains(i)).collect();
         let omitted = all.len() - mine.len();
         if omitted > 0 {
-            // Those that depend on their path themselves, also another package's, which take the modules that import them along.
-            let tied: Vec<&str> = entries.iter().filter(|(_, _, e)| e.path_dependent || e.has_external_abs).map(|(m, _, _)| m.as_str()).collect();
-            eprintln!("left out as path-dependent, with the modules that import them: {}", tied.join(", "));
+            // Those that are path-dependent or loaded unimported workspace modules on demand, with the modules that import them.
+            let tied: Vec<&str> = entries
+                .iter()
+                .filter(|(_, _, e)| e.path_dependent || e.has_external_abs || e.on_demand_imports)
+                .map(|(m, _, _)| m.as_str())
+                .collect();
+            eprintln!("left out as non-portable (path-dependent or on-demand imports), with the modules that import them: {}", tied.join(", "));
         }
         // The cache the entries are read from: the home cache, also when this run caches apart from it.
         let root = crate::elab::lean_meta::cache_base_dir().unwrap_or_else(crate::elab::lean_meta::cache_dir);
@@ -9053,8 +9057,9 @@ fn cached_artifacts(cache: &crate::build::user_cache::UserCache, base: &crate::b
 }
 
 /// Indices of portable dependency entries to include in a release dependency archive: omits any module that is itself
-/// `path_dependent` or transitively imports an omitted dependency module (whose artifact hash and elaborated content
-/// depend on the packer's checkout path). Assumes `dependencies` and `entries` are aligned in topological import order.
+/// `path_dependent`, depends on an external absolute path, loaded unimported workspace modules on demand
+/// (`on_demand_imports`), or transitively imports an omitted dependency module. Assumes `dependencies` and `entries`
+/// are aligned in topological import order.
 fn portable_pack_indices(
     dependencies: &[&crate::build::plan::Module],
     entries: &[(String, crate::artifact::Hash, crate::build::user_cache::Entry)],
@@ -9063,7 +9068,11 @@ fn portable_pack_indices(
     let mut kept = Vec::with_capacity(entries.len());
     for (i, (dep, (name, _, entry))) in dependencies.iter().zip(entries).enumerate() {
         debug_assert_eq!(dep.name, *name);
-        if entry.path_dependent || entry.has_external_abs || dep.imports.iter().any(|imp| omitted.contains(imp.module.as_str())) {
+        if entry.path_dependent
+            || entry.has_external_abs
+            || entry.on_demand_imports
+            || dep.imports.iter().any(|imp| omitted.contains(imp.module.as_str()))
+        {
             omitted.insert(dep.name.as_str());
             continue;
         }
@@ -13848,6 +13857,7 @@ package dep
                 missing_reads: Vec::new(),
                 stock_files: Vec::new(),
                 path_dependent,
+                on_demand_imports: false,
                 has_external_abs: false,
                 stand_in: None,
                 self_digests: None,
@@ -13867,6 +13877,17 @@ package dep
             mk_entry("Dep.Sibling", 5, false),
         ];
         assert_eq!(super::portable_pack_indices(&deps, &entries), vec![0, 4]);
+
+        // Modules marked `on_demand_imports` (even when not path-dependent) and their transitive importers are also omitted.
+        let mut on_demand_entries = vec![
+            mk_entry("Dep.Pure", 1, false),
+            mk_entry("Dep.Embed", 2, false),
+            mk_entry("Dep.Down1", 3, false),
+            mk_entry("Dep.Down2", 4, false),
+            mk_entry("Dep.Sibling", 5, false),
+        ];
+        on_demand_entries[1].2.on_demand_imports = true;
+        assert_eq!(super::portable_pack_indices(&deps, &on_demand_entries), vec![0, 4]);
     }
 
     #[test]
@@ -14818,6 +14839,7 @@ package dep
             missing_reads: Vec::new(),
             stock_files: Vec::new(),
             path_dependent: false,
+            on_demand_imports: false,
             has_external_abs: false,
             stand_in: None,
             self_digests: sd,
@@ -14999,6 +15021,7 @@ package dep
             missing_reads: Vec::new(),
             stock_files: Vec::new(),
             path_dependent: false,
+            on_demand_imports: false,
             has_external_abs: false,
             stand_in: None,
             self_digests: None,
@@ -15442,6 +15465,7 @@ package dep
             missing_reads: Vec::new(),
             stock_files: Vec::new(),
             path_dependent: false,
+            on_demand_imports: false,
             has_external_abs: false,
             stand_in,
             self_digests: Some(crate::build::interface::SelfDigests::opaque(artifact)),
@@ -15627,6 +15651,7 @@ package dep
             missing_reads: Vec::new(),
             stock_files: Vec::new(),
             path_dependent: false,
+            on_demand_imports: false,
             has_external_abs: false,
             stand_in: Some(false),
             self_digests: Some(crate::build::interface::SelfDigests::opaque(artifact)),
@@ -15952,6 +15977,7 @@ package dep
                 missing_reads: Vec::new(),
                 stock_files: Vec::new(),
                 path_dependent: false,
+                on_demand_imports: false,
                 has_external_abs: false,
                 stand_in,
                 self_digests: None,

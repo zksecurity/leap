@@ -215,6 +215,14 @@ pub(crate) struct DepImageRef {
 /// materializing the dependency image up front.
 pub(crate) type DepImageBuilder = std::sync::Arc<dyn Fn() -> Result<DepImageRef, String> + Send + Sync>;
 
+/// Declarations of an on-demand interface-hit module whose direct import's kernel inputs changed.
+/// Checked directly inside each root session that needs it without writing to the build-wide trust log.
+#[derive(Clone)]
+pub(crate) struct RecheckModule {
+    pub(crate) provenance: Provenance,
+    pub(crate) declarations: std::sync::Arc<[u8]>,
+}
+
 /// What a build's kernel was given besides its modules' checks, which an import root's kernel takes again
 /// ([`BuildKernel::open_root`]): the dependencies' image and its sections, the modules named, the sections of the build's
 /// modules it installed or committed, in order, and the partial definitions the modules export as axioms.
@@ -222,6 +230,9 @@ pub(crate) type DepImageBuilder = std::sync::Arc<dyn Fn() -> Result<DepImageRef,
 pub struct KernelSources {
     /// Packed dependency slots in the kernel image, and its first free slot.
     pub(crate) image_slots: Option<(Vec<u32>, u32)>,
+    /// Disjoint kernel-index stride `(plan_len, lane_id, lane_count)` for catalog-discovered modules (`index >= plan_len`)
+    /// so parallel lanes never assign the same kernel index to different modules outside the build plan.
+    pub(crate) catalog_index_stride: Option<(u32, u32, u32)>,
     pub image: Option<(std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>)>,
     /// Dependency-only kernel image preserved when `image` is replaced with a workspace kernel image, so an import
     /// root whose workspace modules were rebuilt after the workspace image was captured can replay against the clean
@@ -237,6 +248,9 @@ pub struct KernelSources {
     /// takes (`Core::import_root`). The boolean records whether the section was imported from the shared user cache
     /// (`ImportCachedSection`) rather than committed in this build (`ImportSection`).
     pub imported: Vec<(NativeModule, SectionAt, bool)>,
+    /// On-demand interface-hit modules whose direct import changed for the kernel, keyed by module index.
+    /// Root kernels check their declarations directly instead of importing a stale cached section.
+    pub(crate) on_demand_recheck: FxHashMap<u32, RecheckModule>,
     /// The partial definitions the build's modules export as axioms, by module (`Artifacts::partial_axioms`).
     pub partial_axioms: Vec<(u32, WireName)>,
     /// The non-partial definitions the build's modules export as axioms, grouped by module.
@@ -246,9 +260,20 @@ pub struct KernelSources {
 }
 
 impl KernelSources {
-    pub(crate) fn image_index(&self, index: u32) -> u32 {
+    fn raw_image_index(&self, index: u32) -> u32 {
         let Some((slots, end)) = &self.image_slots else { return index };
         slots.get(index as usize).copied().unwrap_or_else(|| end + (index - slots.len() as u32))
+    }
+
+    pub(crate) fn image_index(&self, index: u32) -> u32 {
+        if let Some((plan_len, lane_id, lane_count)) = self.catalog_index_stride
+            && index >= plan_len
+            && lane_count > 1
+        {
+            let plan_end = self.raw_image_index(plan_len);
+            return plan_end + (index - plan_len) * lane_count + lane_id;
+        }
+        self.raw_image_index(index)
     }
 
     /// Only the modules present in this image have installed rows to register against.
@@ -261,7 +286,7 @@ impl KernelSources {
     }
 
     pub(crate) fn image_module(&self, mut module: NativeModule) -> NativeModule {
-        if self.image_slots.is_some() {
+        if self.image_slots.is_some() || self.catalog_index_stride.is_some() {
             module.index = self.image_index(module.index);
             for (i, _) in &mut module.imports { *i = self.image_index(*i); }
             for (i, _) in &mut module.partial_axioms { *i = self.image_index(*i); }
@@ -2068,73 +2093,191 @@ impl BuildKernel {
 
     /// Start a standalone kernel worker preloaded with `sources`'s base image (falling back to `dep_image` /
     /// `dep_image_builder` whenever any section in `imported` differs from a workspace image slot) and the given
-    /// `imported` sections, ready for `begin_module` / `check_stand_in` / `commit_module` repacking.
-    pub(crate) fn open_for_repack(
-        sources: &KernelSources,
+    /// Choose the base image for a root or on-demand check kernel: fall back to the dependencies-only image
+    /// whenever the workspace image has a stale slot for any section in `imported` or any module rechecked on demand.
+    fn select_root_image<'a>(
+        sources: &'a KernelSources,
         imported: &[(NativeModule, SectionAt, bool)],
-        target: (u32, &str),
-    ) -> Result<Self, String> {
-        let trust_log = sources.trust_log.as_deref();
-        let mut kernel = Self::start_with_trust_log(trust_log)?;
+        extra_recheck: Option<u32>,
+        built_dep_image: &'a mut Option<DepImageRef>,
+    ) -> Result<(&'a std::path::PathBuf, &'a [(u32, crate::artifact::Hash)]), String> {
         let mut use_dep_image = false;
         if let Some((_, img_secs)) = &sources.image {
-            for (module, at, _) in imported {
-                let mapped_idx = sources.image_index(module.index);
-                if img_secs.iter().any(|&(k, h)| k == mapped_idx && h != at.hash) {
-                    use_dep_image = true;
-                    break;
+            if let Some(target_idx) = extra_recheck
+                && img_secs.iter().any(|&(k, _)| k == target_idx)
+            {
+                use_dep_image = true;
+            }
+            if !use_dep_image {
+                for (module, at, _) in imported {
+                    let mapped_idx = sources.image_index(module.index);
+                    let rechecked = sources.on_demand_recheck.contains_key(&module.index);
+                    if img_secs.iter().any(|&(k, h)| k == mapped_idx && (rechecked || h != at.hash)) {
+                        use_dep_image = true;
+                        break;
+                    }
                 }
             }
         }
-        let built_dep_image;
-        let (path, sections): (&std::path::PathBuf, &Vec<(u32, crate::artifact::Hash)>) = if use_dep_image {
+        if use_dep_image {
             if let Some(dep) = sources.dep_image.as_ref() {
-                (&dep.path, &dep.sections)
+                Ok((&dep.path, &dep.sections))
             } else if let Some(builder) = sources.dep_image_builder.as_ref() {
-                built_dep_image = builder()?;
-                (&built_dep_image.path, &built_dep_image.sections)
+                let dep = built_dep_image.insert(builder()?);
+                Ok((&dep.path, &dep.sections))
             } else {
-                return Err("repacking a workspace module needs the dependencies' image because the workspace image has stale slots".into());
+                Err("an import root's kernel needs the dependencies' image because the workspace image has stale slots".into())
             }
         } else {
             let (p, s) = sources.image.as_ref()
-                .ok_or("repacking a workspace module needs the dependencies' image")?;
-            (p, s)
-        };
+                .ok_or("an import root's kernel needs the dependencies' image")?;
+            Ok((p, s))
+        }
+    }
+
+    /// Check one module inside an already-entered root session (`is_root == true`), returning its computed
+    /// kernel section hash without writing to the build-wide trust log.
+    fn check_module_in_root(
+        w: &mut Worker,
+        mut mapped: NativeModule,
+        provenance: Provenance,
+        declarations: &[u8],
+        rechecked_hashes: &FxHashMap<u32, crate::artifact::Hash>,
+    ) -> Result<crate::artifact::Hash, String> {
+        for (imp_idx, imp_hash) in &mut mapped.imports {
+            if let Some(&h) = rechecked_hashes.get(imp_idx) {
+                *imp_hash = h;
+            }
+        }
+        w.request(&Request::BeginModule(mapped));
+        w.done()?;
+        if !declarations.is_empty() {
+            w.request(&Request::CheckStrict(declarations.to_vec(), Limits::NONE.check_limit()));
+            w.done()?;
+        }
+        w.request(&Request::CommitModule(provenance));
+        let bytes = w.answer()??;
+        crate::artifact::Hash::try_from(bytes.as_slice())
+            .map_err(|_| format!("root commit returned {} bytes instead of a 32-byte hash", bytes.len()))
+    }
+
+    /// Load the selected root image onto `w` (putting the worker permanently into root mode) and replay
+    /// `imported` in installation order, rechecking any module in `sources.on_demand_recheck` directly.
+    fn load_root_image_and_replay(
+        w: &mut Worker,
+        sources: &KernelSources,
+        imported: &[(NativeModule, SectionAt, bool)],
+        extra_register: Option<(u32, &str)>,
+    ) -> Result<FxHashMap<u32, crate::artifact::Hash>, String> {
+        let mut built_dep_image = None;
+        let (path, sections) = Self::select_root_image(
+            sources,
+            imported,
+            extra_register.map(|(idx, _)| idx),
+            &mut built_dep_image,
+        )?;
+        w.request(&Request::LoadRootImage(path.clone(), sections.to_vec()));
+        w.done()?;
         let img_unexposed = sources.image_hidden(&sources.unexposed_defs, sections);
-        kernel.load_bootstrap_image(path, sections.clone(), img_unexposed)?;
-        let in_image: FxHashSet<u32> = sections.iter().map(|&(k, _)| k).collect();
+        if !img_unexposed.is_empty() {
+            w.request(&Request::RegisterUnexposedDefs(img_unexposed));
+            w.done()?;
+        }
         let mut to_register = sources.registered.clone();
         let mut registered_ids: FxHashSet<u32> = to_register.iter().map(|&(k, _)| k).collect();
+        let in_image: FxHashMap<u32, crate::artifact::Hash> = sections.iter().copied().collect();
         for (module, _, _) in imported {
             let mapped_idx = sources.image_index(module.index);
-            if !in_image.contains(&mapped_idx) && registered_ids.insert(mapped_idx) {
+            if !in_image.contains_key(&mapped_idx) && registered_ids.insert(mapped_idx) {
                 to_register.push((mapped_idx, module.name.clone()));
             }
         }
-        let (target_idx, target_name) = target;
-        if !in_image.contains(&target_idx) && registered_ids.insert(target_idx) {
+        if let Some((target_idx, target_name)) = extra_register
+            && !in_image.contains_key(&target_idx)
+            && registered_ids.insert(target_idx)
+        {
             to_register.push((target_idx, target_name.to_owned()));
         }
         if !to_register.is_empty() {
-            kernel.register_modules(&to_register)?;
+            w.request(&Request::RegisterModules(to_register));
+            w.done()?;
         }
+        let mut in_flight = 0usize;
+        let mut rechecked_hashes: FxHashMap<u32, crate::artifact::Hash> = FxHashMap::default();
         for (module, at, from_user_cache) in imported {
             let mut mapped = sources.image_module(module.clone());
-            if in_image.contains(&mapped.index) {
-                continue;
-            }
             if let Some(names) = sources.unexposed_defs.get(&module.index) {
                 mapped.unexposed_defs = names.clone();
             }
-            if *from_user_cache {
-                kernel.import_cached_section_async(mapped, at.clone())?;
-            } else {
-                kernel.import_section_async(mapped, at.clone())?;
+            if let Some(recheck) = sources.on_demand_recheck.get(&module.index) {
+                while in_flight > 0 {
+                    w.done()?;
+                    in_flight -= 1;
+                }
+                let idx = mapped.index;
+                let h = Self::check_module_in_root(
+                    w,
+                    mapped,
+                    recheck.provenance,
+                    &recheck.declarations,
+                    &rechecked_hashes,
+                )?;
+                rechecked_hashes.insert(idx, h);
+                continue;
             }
+            if in_image.get(&mapped.index) == Some(&at.hash) {
+                continue;
+            }
+            if in_flight >= 32 {
+                w.done()?;
+                in_flight -= 1;
+            }
+            let sec = crate::build::partial::kernel_section(at);
+            if *from_user_cache {
+                w.request(&Request::ImportCachedSection(mapped, sec));
+            } else {
+                w.request(&Request::ImportSection(mapped, sec));
+            }
+            in_flight += 1;
         }
-        kernel.flush_imports()?;
-        Ok(kernel)
+        while in_flight > 0 {
+            w.done()?;
+            in_flight -= 1;
+        }
+        Ok(rechecked_hashes)
+    }
+
+    /// Verify an on-demand interface-hit module's declarations against `imported` inside a root session
+    /// (`is_root == true`), without writing `begun` or `committed` rows to the build-wide trust log.
+    pub(crate) fn check_on_demand_module(
+        parent_pid: Option<u32>,
+        sources: &KernelSources,
+        imported: &[(NativeModule, SectionAt, bool)],
+        mapped_native: NativeModule,
+        provenance: Provenance,
+        declarations: &[u8],
+    ) -> Result<(), String> {
+        let mut kernel = match parent_pid {
+            Some(pid) => Self::open_session_on(pid)?,
+            None => Self::start_with_trust_log(sources.trust_log.as_deref())?,
+        };
+        let Self::Background(w) = &mut kernel else { unreachable!("a started kernel is a worker") };
+        let rechecked_hashes = if mapped_native.imports.is_empty() && sources.image.is_none() {
+            w.request(&Request::NewRoot);
+            w.done()?;
+            w.request(&Request::RegisterModules(vec![(mapped_native.index, mapped_native.name.clone())]));
+            w.done()?;
+            FxHashMap::default()
+        } else {
+            Self::load_root_image_and_replay(
+                w,
+                sources,
+                imported,
+                Some((mapped_native.index, &mapped_native.name)),
+            )?
+        };
+        Self::check_module_in_root(w, mapped_native, provenance, declarations, &rechecked_hashes)?;
+        Ok(())
     }
 
     /// Take `new` (a kernel [`Self::from_sources`]) in place of this one, whose process ended: the counters carry on.
@@ -2211,76 +2354,7 @@ impl BuildKernel {
             w.done()?;
             return Ok(kernel);
         }
-        let mut use_dep_image = false;
-        if let Some((_, img_secs)) = &sources.image {
-            for (module, at, _) in imported {
-                let mapped_idx = sources.image_index(module.index);
-                if img_secs.iter().any(|&(k, h)| k == mapped_idx && h != at.hash) {
-                    use_dep_image = true;
-                    break;
-                }
-            }
-        }
-        let built_dep_image;
-        let (path, sections): (&std::path::PathBuf, &Vec<(u32, crate::artifact::Hash)>) = if use_dep_image {
-            if let Some(dep) = sources.dep_image.as_ref() {
-                (&dep.path, &dep.sections)
-            } else if let Some(builder) = sources.dep_image_builder.as_ref() {
-                built_dep_image = builder()?;
-                (&built_dep_image.path, &built_dep_image.sections)
-            } else {
-                return Err("an import root's kernel needs the dependencies' image because the workspace image has stale slots".into());
-            }
-        } else {
-            let (p, s) = sources.image.as_ref()
-                .ok_or("an import root's kernel needs the dependencies' image")?;
-            (p, s)
-        };
-        w.request(&Request::LoadRootImage(path.clone(), sections.clone()));
-        w.done()?;
-        let img_unexposed = sources.image_hidden(&sources.unexposed_defs, sections);
-        if !img_unexposed.is_empty() {
-            w.request(&Request::RegisterUnexposedDefs(img_unexposed));
-            w.done()?;
-        }
-        let mut to_register = sources.registered.clone();
-        let mut registered_ids: FxHashSet<u32> = to_register.iter().map(|&(k, _)| k).collect();
-        let in_image: FxHashMap<u32, crate::artifact::Hash> = sections.iter().copied().collect();
-        for (module, _, _) in imported {
-            let mapped_idx = sources.image_index(module.index);
-            if !in_image.contains_key(&mapped_idx) && registered_ids.insert(mapped_idx) {
-                to_register.push((mapped_idx, module.name.clone()));
-            }
-        }
-        if !to_register.is_empty() {
-            w.request(&Request::RegisterModules(to_register));
-            w.done()?;
-        }
-        let mut in_flight = 0usize;
-        for (module, at, from_user_cache) in imported {
-            let mut mapped = sources.image_module(module.clone());
-            if in_image.get(&mapped.index) == Some(&at.hash) {
-                continue;
-            }
-            if in_flight >= 32 {
-                w.done()?;
-                in_flight -= 1;
-            }
-            if let Some(names) = sources.unexposed_defs.get(&module.index) {
-                mapped.unexposed_defs = names.clone();
-            }
-            let sec = crate::build::partial::kernel_section(at);
-            if *from_user_cache {
-                w.request(&Request::ImportCachedSection(mapped, sec));
-            } else {
-                w.request(&Request::ImportSection(mapped, sec));
-            }
-            in_flight += 1;
-        }
-        while in_flight > 0 {
-            w.done()?;
-            in_flight -= 1;
-        }
+        let _ = Self::load_root_image_and_replay(w, sources, imported, None)?;
         w.request(&Request::EnterRoot {
             index: sources.image_index(root),
             name: name.to_owned(),
@@ -5155,6 +5229,7 @@ fn serve_session(slot: &'static Slot, session: Session) -> Result<(), String> {
     };
     slot.session.lock().unwrap().1 = None;
     drop(listener);
+    let root_only = frozen.is_none();
     let mut kernel = match frozen {
         Some(frozen) => Kernel { input: leap_kernel::snapshot::thaw(&frozen, threads), to: super::ToKernel::new() },
         None => Kernel::empty(threads),
@@ -5164,7 +5239,7 @@ fn serve_session(slot: &'static Slot, session: Session) -> Result<(), String> {
     let mut endpoint = Endpoint::begin(id);
     send(&mut output, &endpoint.response(Ok(id.bytes()), None, false))?;
     let mut no_frozen = None;
-    let res = match requests(&mut kernel, &mut input, &mut output, &mut endpoint, &mut no_frozen, process_trust())? {
+    let res = match requests_in(&mut kernel, &mut input, &mut output, &mut endpoint, &mut no_frozen, process_trust(), root_only)? {
         Stop::Closed => Ok(()),
         Stop::Quit => send(&mut output, &endpoint.response(Ok(Vec::new()), None, true)),
         Stop::Fork(..) | Stop::StartWriteImage(_, _) | Stop::Retire => Err("a session opens no sessions and is not retired".into()),
@@ -5273,6 +5348,18 @@ fn requests(
     frozen: &mut Option<std::sync::Arc<leap_kernel::snapshot::Frozen>>,
     trust: &std::sync::Mutex<TrustState>,
 ) -> Result<Stop, String> {
+    requests_in(kernel, input, output, endpoint, frozen, trust, false)
+}
+
+fn requests_in(
+    kernel: &mut Kernel,
+    input: &mut impl Read,
+    output: &mut impl Write,
+    endpoint: &mut Endpoint,
+    frozen: &mut Option<std::sync::Arc<leap_kernel::snapshot::Frozen>>,
+    trust: &std::sync::Mutex<TrustState>,
+    root_only: bool,
+) -> Result<Stop, String> {
     let mut initial = Store::empty();
     // The decoder's zero level and empty level list survive request-local arena resets.
     initial.lv.checkpoint();
@@ -5284,7 +5371,7 @@ fn requests(
     let mut tentative = Tentative(Vec::new());
     let mut retiring = false;
     let mut imports_since_trim: u32 = 0;
-    let mut is_root = false;
+    let mut is_root = root_only;
     // An import root's view, once entered: the checkpoint it lasts in, never committed.
     let mut root: Option<leap_kernel::parse::Checkpoint> = None;
     let mut check_details = VecDeque::new();
@@ -5396,7 +5483,7 @@ fn requests(
                     }
                 };
                 allowed.and_then(|()| import_section(kernel, &m, &at)).map(|()| {
-                    installed = Some(Installed::Cached(m.index, at.hash));
+                    installed = Some(if is_root { Installed::Import } else { Installed::Cached(m.index, at.hash) });
                     Vec::new()
                 })
             }
@@ -5405,33 +5492,40 @@ fn requests(
                 let reply = write_bootstrap_image(&path, &set, base);
                 Ok(bincode::serialize(&reply).expect("serialize kernel image reply"))
             }
-            Request::LoadBootstrapImage(path, sections, hidden) => load_bootstrap_image(&path, &sections)
-                .and_then(|(mut input, map)| {
-                    let _ = crate::expr::release_mmap_pages(&map);
-                    let has_hidden = !hidden.is_empty();
-                    // Validate the export forms on the incoming image before replacing the worker's live state.
-                    register_hidden(&mut input, hidden)?;
-                    is_root = false;
-                    imports_since_trim = 0;
-                    endpoint.imports_since_image_trim = 0;
-                    endpoint.imports_since_collect = 0;
-                    endpoint.replayed_count = 0;
-                    *BASE_IMAGE.lock().unwrap() = Some(std::sync::Arc::downgrade(&map));
-                    endpoint.image = Some(map);
-                    *kernel = Kernel { input, to: super::ToKernel::new() };
-                    if !in_session() && module.0.is_none() {
-                        publish_frozen(kernel, frozen, &mut endpoint.changed, 0)?;
-                        // Keep name and declaration pages visible to startup working-set recording.
-                        // Release the transient wire names and discarded decode pages before opening lanes.
-                        if has_hidden {
-                            collect_pages();
-                        } else if let Some(map) = endpoint.image.as_deref() {
-                            let _ = crate::expr::release_mmap_pages(map);
+            Request::LoadBootstrapImage(path, sections, hidden) => if is_root {
+                Err("a root kernel cannot load a bootstrap image".into())
+            } else {
+                load_bootstrap_image(&path, &sections)
+                    .and_then(|(mut input, map)| {
+                        let _ = crate::expr::release_mmap_pages(&map);
+                        let has_hidden = !hidden.is_empty();
+                        // Validate the export forms on the incoming image before replacing the worker's live state.
+                        register_hidden(&mut input, hidden)?;
+                        is_root = false;
+                        imports_since_trim = 0;
+                        endpoint.imports_since_image_trim = 0;
+                        endpoint.imports_since_collect = 0;
+                        endpoint.replayed_count = 0;
+                        *BASE_IMAGE.lock().unwrap() = Some(std::sync::Arc::downgrade(&map));
+                        endpoint.image = Some(map);
+                        *kernel = Kernel { input, to: super::ToKernel::new() };
+                        if !in_session() && module.0.is_none() {
+                            publish_frozen(kernel, frozen, &mut endpoint.changed, 0)?;
+                            // Keep name and declaration pages visible to startup working-set recording.
+                            // Release the transient wire names and discarded decode pages before opening lanes.
+                            if has_hidden {
+                                collect_pages();
+                            } else if let Some(map) = endpoint.image.as_deref() {
+                                let _ = crate::expr::release_mmap_pages(map);
+                            }
                         }
-                    }
-                    Ok(Vec::new())
-                }),
+                        Ok(Vec::new())
+                    })
+            },
             Request::LoadAndReplayBootstrap(base, set) => (|| -> Result<Vec<u8>, String> {
+                if is_root {
+                    return Err("a root kernel cannot load a bootstrap image".into());
+                }
                 {
                     let mut t = trust.lock().unwrap();
                     t.try_sync_from_log()?;
@@ -5513,7 +5607,9 @@ fn requests(
             Request::BeginModule(m) => {
                 let idx = m.index;
                 module.begin(kernel, m).and_then(|()| {
-                    if let Err(e) = trust.lock().unwrap().mark_begun(idx) {
+                    if !is_root
+                        && let Err(e) = trust.lock().unwrap().mark_begun(idx)
+                    {
                         let _ = module.rollback(kernel);
                         return Err(e);
                     }
@@ -5522,9 +5618,14 @@ fn requests(
             }
             Request::CommitModule(provenance) => {
                 module.commit(kernel, provenance).map(|(index, hash, mut bytes)| {
-                    installed = Some(Installed::Commit(index, hash));
-                    bytes.splice(0..0, hash);
-                    bytes
+                    if is_root {
+                        installed = Some(Installed::Import);
+                        hash.to_vec()
+                    } else {
+                        installed = Some(Installed::Commit(index, hash));
+                        bytes.splice(0..0, hash);
+                        bytes
+                    }
                 })
             }
             Request::RollbackModule => module.rollback(kernel).map(|()| Vec::new()),

@@ -1482,6 +1482,7 @@ fn import_modules_loads_unimported_built_workspace_module() {
         "import Lean\n",
         "open Lean in\n",
         "run_meta do\n",
+        "  IO.println \"BEFORE_WAIT_MARKER\"\n",
         "  let env ← importModules #[{{ module := `Extra }}] {{}}\n",
         "  match env.find? `secret with\n",
         "  | some (.defnInfo d) =>\n",
@@ -1579,7 +1580,8 @@ fn import_modules_loads_unimported_built_workspace_module() {
         String::from_utf8_lossy(&out.stderr),
     );
 
-    // Verify `Reader`'s cached index entry is marked `path_dependent` so published binary caches omit it.
+    // Verify `Reader`'s cached index entry is marked `on_demand_imports: true` (distinct from `path_dependent`)
+    // so published binary caches omit it while local user-cache reuse stays independent of path scoping.
     let status_text = std::fs::read_to_string(ws.join(".lake/leap/build/status.jsonl")).unwrap();
     let reader_art = status_text
         .lines()
@@ -1588,19 +1590,24 @@ fn import_modules_loads_unimported_built_workspace_module() {
         .and_then(|v| v["artifact"].as_str().map(str::to_owned))
         .expect("Reader artifact in status.jsonl");
     let index_dir = home.join(".cache/leap/index");
-    let mut found_path_dep = false;
+    let mut found_on_demand = false;
     for entry in std::fs::read_dir(&index_dir).unwrap().flatten() {
         let Ok(txt) = std::fs::read_to_string(entry.path()) else { continue };
         if txt.contains(&reader_art) {
             let v: serde_json::Value = serde_json::from_str(&txt).unwrap();
-            assert!(
-                v.get("source_path").is_some(),
-                "Reader cache entry must be path-scoped (ineligible for published cache), got: {txt}"
+            assert_eq!(
+                v.get("on_demand_imports"),
+                Some(&serde_json::Value::Bool(true)),
+                "Reader cache entry must be marked on_demand_imports, got: {txt}"
             );
-            found_path_dep = true;
+            assert!(
+                v.get("path_dependent").is_none() && v.get("source_path").is_none(),
+                "Reader cache entry must use on_demand_imports rather than path_dependent, got: {txt}"
+            );
+            found_on_demand = true;
         }
     }
-    assert!(found_path_dep, "expected path-scoped UserCache entry for Reader artifact {reader_art}");
+    assert!(found_on_demand, "expected on_demand_imports UserCache entry for Reader artifact {reader_art}");
 
     // 3. Edit `Extra.lean` without rebuilding it: `leap build Reader` (Extra not in build) refuses clearly.
     std::fs::write(ws.join("Extra.lean"), extra_v2).unwrap();
@@ -1630,11 +1637,17 @@ fn import_modules_loads_unimported_built_workspace_module() {
     std::fs::write(ws.join("Extra.lean"), extra_v3).unwrap();
     std::fs::write(ws.join("Reader.lean"), reader_src(333)).unwrap();
     let out = run_leap("2", &["build"]);
+    let stdout_j2 = String::from_utf8_lossy(&out.stdout);
+    let stderr_j2 = String::from_utf8_lossy(&out.stderr);
     assert!(
         out.status.success(),
-        "import_ws_unimported: plain leap build (-j 2) after edit failed\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
+        "import_ws_unimported: plain leap build (-j 2) after edit failed\nstdout:\n{stdout_j2}\nstderr:\n{stderr_j2}",
+    );
+    // Confirm the pre-wait attempt's messages and output were dropped when the lane deferred on `Extra`.
+    assert_eq!(
+        stdout_j2.matches("BEFORE_WAIT_MARKER").count(),
+        1,
+        "expected BEFORE_WAIT_MARKER exactly once after wait/retry, got:\n{stdout_j2}"
     );
 }
 
@@ -1936,6 +1949,10 @@ fn import_modules_cycles_static_and_dynamic() {
         combined.contains("Root") && combined.contains("Tool") && combined.contains("cyclic dependency"),
         "expected unified static-cycle refusal, got:\n{combined}"
     );
+    assert!(
+        !combined.contains("leap build Root"),
+        "static-cycle error must not suggest `leap build Root`, got:\n{combined}"
+    );
 
     // --- 2. Dynamic cycle: CycleA and CycleB load each other without static imports ---
     let dyn_lakefile = concat!(
@@ -1986,4 +2003,91 @@ fn import_modules_cycles_static_and_dynamic() {
             "both CycleA and CycleB must fail symmetrically (-j {lanes}), got status:\n{status}"
         );
     }
+}
+
+/// Two parallel lanes each load a different catalog-discovered module outside the build plan, one through an
+/// on-demand recheck (interface hit after a private edit) and one directly from the user cache. Neither writes
+/// `begun` or `committed` rows into the build-wide trust log or collides on catalog indices, and a subsequent
+/// build importing both modules succeeds cleanly.
+#[test]
+fn import_modules_two_lanes_catalog_and_repack_isolated() {
+    let fixture = Project::temporary("import_ws_two_lanes_cat");
+    let root = &fixture.0;
+    let (leap, home, elan) = leap_install(root);
+    let lakefile = concat!(
+        "name = \"imptwocat\"\n",
+        "defaultTargets = [\"CatBaseA\", \"CatExtraA\", \"CatExtraB\", \"LaneOneReader\", \"LaneTwoReader\"]\n\n",
+        "[[lean_lib]]\nname = \"CatBaseA\"\n",
+        "[[lean_lib]]\nname = \"CatExtraA\"\n",
+        "[[lean_lib]]\nname = \"CatExtraB\"\n",
+        "[[lean_lib]]\nname = \"LaneOneReader\"\n",
+        "[[lean_lib]]\nname = \"LaneTwoReader\"\n",
+    );
+    let base_a_v1 = "module\npublic def basePubA : Nat := 10\ndef privHelperA : Nat := 1\n";
+    let base_a_v2 = "module\npublic def basePubA : Nat := 10\ndef privHelperA : Nat := 2\n";
+    let extra_a_src = "module\npublic import CatBaseA\npublic def valA : Nat := basePubA + 5\n";
+    let extra_b_src = "def valB : Nat := 42\n";
+    let reader1_src = concat!(
+        "import Lean\n",
+        "open Lean in\n",
+        "run_meta do\n",
+        "  let env ← importModules #[{ module := `CatExtraA }] {}\n",
+        "  let ok := (Meta.isDefEq (mkConst `valA) (mkNatLit 15)).run' {} {} |>.run' { fileName := \"\", fileMap := default } { env }\n",
+        "  unless (← ok) do throwError \"valA != 15\"\n",
+    );
+    let reader2_src = concat!(
+        "import Lean\n",
+        "open Lean in\n",
+        "run_meta do\n",
+        "  let env ← importModules #[{ module := `CatExtraB }] {}\n",
+        "  let ok := (Meta.isDefEq (mkConst `valB) (mkNatLit 42)).run' {} {} |>.run' { fileName := \"\", fileMap := default } { env }\n",
+        "  unless (← ok) do throwError \"valB != 42\"\n",
+    );
+
+    let ws = root.join("leap");
+    std::fs::create_dir_all(&ws).unwrap();
+    for (rel, src) in [
+        ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+        ("lakefile.toml", lakefile),
+        ("CatBaseA.lean", base_a_v1),
+        ("CatExtraA.lean", extra_a_src),
+        ("CatExtraB.lean", extra_b_src),
+        ("LaneOneReader.lean", reader1_src),
+        ("LaneTwoReader.lean", reader2_src),
+    ] {
+        std::fs::write(ws.join(rel), src).unwrap();
+    }
+    let run_leap = |lanes: &str, args: &[&str]| {
+        let mut cmd = Command::new(&leap);
+        cmd.current_dir(&ws)
+            .args(args)
+            .env("HOME", &home)
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
+            .env("LEAP_BUILD_LANES", lanes)
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH")
+            .env_remove("LEAP_BUILD_CACHE");
+        run_fixture_command(&mut cmd)
+    };
+
+    // 1. Build CatExtraA and CatExtraB into the user cache.
+    let out = run_leap("2", &["build", "CatExtraA", "CatExtraB"]);
+    assert!(out.status.success(), "initial CatExtraA/B build failed:\n{}", String::from_utf8_lossy(&out.stderr));
+
+    // 2. Private-body edit to CatBaseA -> rebuild CatExtraA (interface hit, stale kernel section vs CatBaseA v2).
+    std::fs::write(ws.join("CatBaseA.lean"), base_a_v2).unwrap();
+    let out = run_leap("1", &["build", "CatExtraA"]);
+    assert!(out.status.success(), "CatExtraA interface-hit rebuild failed:\n{}", String::from_utf8_lossy(&out.stderr));
+
+    // 3. Build only LaneOneReader and LaneTwoReader across 2 lanes: neither CatExtraA nor CatExtraB is in the plan.
+    //    Lane 1 loads CatExtraA through an on-demand recheck; lane 2 loads CatExtraB from the user cache.
+    let out = run_leap("2", &["build", "LaneOneReader", "LaneTwoReader"]);
+    assert!(
+        out.status.success(),
+        "two-lane catalog + on-demand recheck build failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
 }

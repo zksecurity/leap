@@ -651,6 +651,8 @@ where
 struct RawIndexEntry {
     #[serde(default, deserialize_with = "deserialize_opt_bool")]
     path_dependent: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_opt_bool")]
+    on_demand_imports: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_raw_opt_string")]
     artifact: RawOptString,
     #[serde(default, deserialize_with = "deserialize_raw_opt_string")]
@@ -680,6 +682,7 @@ pub(crate) struct CandidateEntry {
     stock_files: Vec<(String, Hash)>,
     norm_src: PathBuf,
     path_dependent: bool,
+    on_demand_imports: bool,
     pub(crate) from_stand_in: bool,
     stand_in: Option<bool>,
     pub(crate) self_digests: Option<crate::build::interface::SelfDigests>,
@@ -706,6 +709,10 @@ pub(crate) struct Entry {
     pub(crate) stock_files: Vec<PathBuf>,
     /// Whether the module's elaboration observed or embedded its source path (scoped per source path).
     pub(crate) path_dependent: bool,
+    /// Whether the module loaded an unimported workspace module on demand via `Lean.importModules`:
+    /// reusable in the local user cache, omitted from published binary caches because the cache key does not
+    /// capture the undeclared workspace dependency.
+    pub(crate) on_demand_imports: bool,
     /// Whether the entry depends on an absolute file outside the workspace/package tree (e.g. a toolchain binary):
     /// reusable across worktrees on the same machine, omitted from portable release dependency packs.
     pub(crate) has_external_abs: bool,
@@ -1123,6 +1130,7 @@ impl UserCache {
             missing_reads,
             stock_files,
             path_dependent: cand.path_dependent,
+            on_demand_imports: cand.on_demand_imports,
             has_external_abs,
             stand_in: cand.stand_in,
             self_digests: cand.self_digests,
@@ -1170,6 +1178,7 @@ impl UserCache {
         } else {
             entry.stand_in
         };
+        let on_demand_imports = entry.on_demand_imports == Some(true);
         Some(CandidateEntry {
             artifact,
             messages,
@@ -1177,6 +1186,7 @@ impl UserCache {
             stock_files,
             norm_src: source.to_path_buf(),
             path_dependent,
+            on_demand_imports,
             from_stand_in,
             stand_in,
             self_digests,
@@ -1357,7 +1367,7 @@ impl UserCache {
         path_dependent: bool,
     ) -> bool {
         let scope = if path_dependent { Scope::PathDependent } else { Scope::Portable };
-        self.record_with_interface(module, key, None, None, artifact, messages, reads, source, workspace, None, build, scope)
+        self.record_with_interface(module, key, None, None, artifact, messages, reads, source, workspace, None, build, scope, false)
     }
 
     /// Like [`UserCache::record`], with the entry's [`Scope`] `scope`, additionally publishing under `iface_key` and
@@ -1366,6 +1376,8 @@ impl UserCache {
     /// module that learnt its checkout's path from `fileName` alone and whose build at another path decides whether it is
     /// portable ([`Scope::Conditional`], `named`, without a prefix): that read is recorded relative to the module, and the
     /// entries of two checkouts are the same only when both read the same file of the package.
+    /// When `on_demand_imports` is true, the index entry records `"on_demand_imports": true` so published binary
+    /// caches exclude it and its importers independently of path-dependence.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record_with_interface(
         &self,
@@ -1381,6 +1393,7 @@ impl UserCache {
         module_name: Option<&str>,
         build: &Path,
         scope: Scope,
+        on_demand_imports: bool,
     ) -> bool {
         if output::skip_cache_writes() { return false; }
         let norm_src = normalize_source(source);
@@ -1463,9 +1476,17 @@ impl UserCache {
         }
         let real_src = canonical_path(&norm_src);
         let site = Site { source: &norm_src, real_source: &real_src, workspace: &canon_ws, package_root: mod_root.as_deref() };
-        self.write_source_index(key, iface_key, artifact, messages, &recorded_reads, &site, scope, self_digests);
+        self.write_source_index(key, iface_key, artifact, messages, &recorded_reads, &site, scope, on_demand_imports, self_digests);
         self.touch_module_mark(module);
         !output::skip_cache_writes()
+    }
+
+    fn path_dependent_marker(on_demand_imports: bool) -> serde_json::Value {
+        if on_demand_imports {
+            serde_json::json!({"path_dependent": true, "on_demand_imports": true})
+        } else {
+            serde_json::json!({"path_dependent": true})
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1478,11 +1499,15 @@ impl UserCache {
         recorded_reads: &[serde_json::Value],
         site: &Site<'_>,
         scope: Scope,
+        on_demand_imports: bool,
         self_digests: Option<crate::build::interface::SelfDigests>,
     ) {
         let mut entry = serde_json::json!({"artifact": crate::artifact::hex(artifact), "messages": messages, "reads": recorded_reads});
         if let Ok(origin) = crate::artifact::Artifact::read_origin(&crate::artifact::path(&self.store, artifact)) {
             entry["stand_in"] = serde_json::Value::Bool(origin == crate::artifact::Origin::StandIn);
+        }
+        if on_demand_imports {
+            entry["on_demand_imports"] = serde_json::Value::Bool(true);
         }
         if let Some(d) = self_digests {
             entry["self_digests"] = serde_json::to_value(d).expect("self_digests");
@@ -1495,9 +1520,10 @@ impl UserCache {
                 }
             }
             Scope::PathDependent => {
+                let marker = Self::path_dependent_marker(on_demand_imports);
                 for k in std::iter::once(key).chain(iface_key) {
                     self.write_scoped(k, entry.clone(), site.source);
-                    self.write_index(k, &serde_json::json!({"path_dependent": true}));
+                    self.write_index(k, &marker);
                 }
             }
             Scope::Conditional { prefix, .. } => self.write_conditional(key, iface_key, entry, site, prefix),
@@ -1527,9 +1553,10 @@ impl UserCache {
         let portable = |c: &Self, k: &Hash| {
             c.read_index(k).is_some_and(|(_, e)| e.get("path_dependent").and_then(|v| v.as_bool()) != Some(true) && same_entry(&e, &entry))
         };
+        let on_demand = entry.get("on_demand_imports").and_then(|v| v.as_bool()) == Some(true);
         if let Some(ik) = iface_key && !portable(self, ik) {
             self.write_scoped(ik, entry.clone(), site.source);
-            self.write_index(ik, &serde_json::json!({"path_dependent": true}));
+            self.write_index(ik, &Self::path_dependent_marker(on_demand));
         }
         if portable(self, key) {
             return;
@@ -1565,7 +1592,11 @@ impl UserCache {
         if let Some((last, digest)) = prefix {
             verify["prefix"] = serde_json::json!([last, crate::artifact::hex(&digest)]);
         }
-        self.write_index(key, &serde_json::json!({"path_dependent": true, "verify": verify}));
+        let mut marker = serde_json::json!({"path_dependent": true, "verify": verify});
+        if on_demand {
+            marker["on_demand_imports"] = serde_json::Value::Bool(true);
+        }
+        self.write_index(key, &marker);
     }
 
     /// The entry of `key` another source path made, which serves `source` in `workspace` once the module is verified
@@ -1765,11 +1796,13 @@ impl UserCache {
                 self.write_index(iface_key, &e);
             }
             Kind::PathScoped(mut e) => {
+                let on_demand = e.get("on_demand_imports").and_then(|v| v.as_bool()) == Some(true);
+                let marker = Self::path_dependent_marker(on_demand);
                 e["artifact"] = serde_json::Value::String(new_hex);
                 self.write_index(&key_for_path(exact_key, &norm_src, &real_src), &e);
-                self.write_index(exact_key, &serde_json::json!({"path_dependent": true}));
+                self.write_index(exact_key, &marker);
                 self.write_index(&key_for_path(iface_key, &norm_src, &real_src), &e);
-                self.write_index(iface_key, &serde_json::json!({"path_dependent": true}));
+                self.write_index(iface_key, &marker);
             }
             Kind::StandIn(mut e) => {
                 e["artifact"] = serde_json::Value::String(new_hex);
@@ -2257,7 +2290,7 @@ mod tests {
         let (art, other_art) = (write_art(b"artifact"), write_art(b"other artifact"));
         let module = [1; 32];
         let record = |key: &Hash, c: &str, art: &Hash, prefix: Option<(usize, Hash)>| {
-            assert!(cache.record_with_interface(&module, key, None, None, art, "", &[], &src(c), &ws(c), Some("Pkg.M"), &build, Scope::Conditional { prefix, named: true }));
+            assert!(cache.record_with_interface(&module, key, None, None, art, "", &[], &src(c), &ws(c), Some("Pkg.M"), &build, Scope::Conditional { prefix, named: true }, false));
         };
 
         // Prefix: a hit in its own checkout, unverified in another, portable once verified there.
@@ -2301,7 +2334,7 @@ mod tests {
                 std::fs::write(ws(c).join("Pkg").join(file), content).unwrap();
                 let path = ws(c).join("Pkg").join(file);
                 let read = ObservedRead { raw: path.clone(), abs: path, source_relative: false, redirected_from: None };
-                assert!(cache.record_with_interface(&module, &key, None, None, &art, "", &[read], &src(c), &ws(c), Some("Pkg.M"), &build, Scope::Conditional { prefix: None, named: true }));
+                assert!(cache.record_with_interface(&module, &key, None, None, &art, "", &[read], &src(c), &ws(c), Some("Pkg.M"), &build, Scope::Conditional { prefix: None, named: true }, false));
                 assert!(cache.lookup(&key, &src(c)).is_some_and(|e| e.artifact == art), "its own checkout's");
             }
             assert_eq!(cache.lookup(&key, &src("bb")).unwrap().path_dependent, !portable, "{file} {content}");
@@ -2316,7 +2349,7 @@ mod tests {
                 let path = if file == "../x" { root.join("x") } else { ws(c).join(file) };
                 std::fs::write(&path, "one").unwrap();
                 let read = ObservedRead { raw: path.clone(), abs: path, source_relative: false, redirected_from: None };
-                assert!(cache.record_with_interface(&module, &key, None, None, &art, "", &[read], &src(c), &root, Some("Pkg.M"), &build, scope));
+                assert!(cache.record_with_interface(&module, &key, None, None, &art, "", &[read], &src(c), &root, Some("Pkg.M"), &build, scope, false));
             }
             // Kept to its path for good: a marker that no build elsewhere verifies.
             assert_eq!(cache.read_index(&key).unwrap().1, serde_json::json!({"path_dependent": true}), "{file}");
@@ -2324,7 +2357,7 @@ mod tests {
 
         // A portable entry that is the same stays; another (its reads changed since) gives way.
         let key = [7; 32];
-        assert!(cache.record_with_interface(&module, &key, None, None, &art, "", &[], &src("a"), &ws("a"), Some("Pkg.M"), &build, Scope::Portable));
+        assert!(cache.record_with_interface(&module, &key, None, None, &art, "", &[], &src("a"), &ws("a"), Some("Pkg.M"), &build, Scope::Portable, false));
         record(&key, "ccc", &art, None);
         assert!(cache.lookup(&key, &src("bb")).is_some_and(|e| !e.path_dependent && e.artifact == art));
         record(&key, "bb", &other_art, None);
@@ -3053,7 +3086,7 @@ mod tests {
 
         assert!(cache.record_with_interface(
             &mod_key, &exact_old, Some(&iface_key), Some(digests),
-            &art_old, "warn\n", std::slice::from_ref(&read), &src, &ws, None, &build, Scope::Portable,
+            &art_old, "warn\n", std::slice::from_ref(&read), &src, &ws, None, &build, Scope::Portable, false,
         ));
         let hit = cache.lookup_in(&iface_key, &src, &ws, false).expect("interface key hits");
         assert_eq!(hit.artifact, art_old);
@@ -3140,6 +3173,7 @@ mod tests {
             Some("Mathlib.Data.Foo"),
             &build,
             Scope::Portable,
+            false,
         ));
         let hit2 = cache.lookup_in(&key_hdr, &src2, &wt2.join("app"), false).expect("portable hit in wt2");
         assert!(!hit2.path_dependent);
@@ -3169,6 +3203,7 @@ mod tests {
             Some("Mathlib.Data.Lit"),
             &build,
             Scope::Portable,
+            false,
         ));
         assert!(cache.lookup_in(&key_lit, &src_lit1, &wt1.join("app"), false).unwrap().path_dependent);
         assert!(cache.lookup_in(&key_lit, &src_lit2, &wt2.join("app"), false).is_none());
@@ -3189,6 +3224,7 @@ mod tests {
             Some("Mathlib.Data.Foo"),
             &build,
             Scope::Portable,
+            false,
         ));
         let ext_hit = cache.lookup_in(&key_ext, &src2, &wt2.join("app"), false).expect("cross-worktree hit for toolchain binary");
         assert!(!ext_hit.path_dependent);
@@ -3643,6 +3679,49 @@ mod tests {
 
         // Missing source with missing target still errors.
         assert!(super::link(&root.join("missing"), &root.join("also-missing")).is_err());
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn on_demand_imports_marker_preserves_local_reuse_and_marks_entry() {
+        let root = std::env::temp_dir().join(format!("leap-user-cache-on-demand-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache = UserCache::open_in(root.clone(), None);
+        let build = root.join("build");
+        for dir in [&cache.store, &cache.index, &cache.modules, &build, &root.join("ws/Pkg")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let src = root.join("ws/Pkg/M.lean");
+        std::fs::write(&src, "def x := 1").unwrap();
+        let art = *blake3::hash(b"on-demand-art").as_bytes();
+        let art_path = crate::artifact::path(&build, &art);
+        std::fs::create_dir_all(art_path.parent().unwrap()).unwrap();
+        std::fs::write(&art_path, b"on-demand-art").unwrap();
+
+        // Portable scope + on_demand_imports: local hit succeeds with `on_demand_imports = true` and `path_dependent = false`.
+        let key_port = [91; 32];
+        assert!(cache.record_with_interface(
+            &[90; 32], &key_port, None, None, &art, "", &[], &src, &root.join("ws"), Some("Pkg.M"), &build,
+            Scope::Portable, true,
+        ));
+        let hit = cache.lookup(&key_port, &src).expect("on-demand portable entry hits locally");
+        assert!(!hit.path_dependent);
+        assert!(hit.on_demand_imports);
+
+        // PathDependent scope + on_demand_imports: marker and scoped entry both carry `on_demand_imports = true`.
+        let key_pd = [92; 32];
+        assert!(cache.record_with_interface(
+            &[90; 32], &key_pd, None, None, &art, "", &[], &src, &root.join("ws"), Some("Pkg.M"), &build,
+            Scope::PathDependent, true,
+        ));
+        assert_eq!(
+            cache.read_index(&key_pd).unwrap().1,
+            serde_json::json!({"path_dependent": true, "on_demand_imports": true}),
+        );
+        let pd_hit = cache.lookup(&key_pd, &src).expect("on-demand path-dependent entry hits locally");
+        assert!(pd_hit.path_dependent);
+        assert!(pd_hit.on_demand_imports);
 
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -1587,8 +1587,10 @@ pub(super) struct Zygote<'a> {
     dynamic_pending: FxHashMap<usize, rustc_hash::FxHashSet<usize>>,
     /// Dynamic-import targets refused for a module because waiting on them would close a cross-lane cycle.
     import_cycle_refused: FxHashMap<usize, rustc_hash::FxHashSet<usize>>,
-    /// Dynamic-import targets refused for a module because they failed to build (or finished unresolvable).
+    /// Dynamic-import targets refused for a module because they failed to build in this run.
     import_failed_refused: FxHashMap<usize, rustc_hash::FxHashSet<usize>>,
+    /// Dynamic-import targets refused for a module because they finished building in this run yet remained unresolvable.
+    import_unresolvable_refused: FxHashMap<usize, rustc_hash::FxHashSet<usize>>,
 }
 
 #[derive(Clone)]
@@ -2160,6 +2162,7 @@ impl<'a> Zygote<'a> {
             dynamic_pending: Default::default(),
             import_cycle_refused: Default::default(),
             import_failed_refused: Default::default(),
+            import_unresolvable_refused: Default::default(),
         }
     }
 
@@ -5544,8 +5547,10 @@ impl<'a> Zygote<'a> {
             }
             if self.is_published(t) {
                 let already_waited = self.dynamic_deps.get(&k).is_some_and(|v| v.contains(&t));
-                if self.published_artifact(t).is_none() || already_waited {
+                if self.published_artifact(t).is_none() {
                     self.import_failed_refused.entry(k).or_default().insert(t);
+                } else if already_waited {
+                    self.import_unresolvable_refused.entry(k).or_default().insert(t);
                 } else {
                     self.dynamic_deps.entry(k).or_default().push(t);
                 }
@@ -5664,9 +5669,16 @@ impl<'a> Zygote<'a> {
     /// Pass the current build's published workspace artifacts, cycle/failure refusals, and wait file path into the
     /// thread-local [`super::workspace_imports::WorkspaceImportResolver`] right before forking a lane (or running a
     /// single module in-process).
-    pub(super) fn configure_resolver_for_lane(&mut self, batch: &[usize], wait_file: Option<PathBuf>) {
+    pub(super) fn configure_resolver_for_lane(
+        &mut self,
+        batch: &[usize],
+        wait_file: Option<PathBuf>,
+        lane_stride: Option<(u32, u32)>,
+    ) {
         let mut published_map = FxHashMap::default();
         let n = self.layout.names.len();
+        self.cx.e.m.root_kernels.sources.catalog_index_stride =
+            lane_stride.map(|(id, count)| (n as u32, id, count));
         for idx in self.layout.deps..n {
             if !self.lane.is_published(idx) {
                 continue;
@@ -5694,6 +5706,7 @@ impl<'a> Zygote<'a> {
         }
         let mut refused_cycle: FxHashMap<u32, rustc_hash::FxHashSet<u32>> = FxHashMap::default();
         let mut refused_failed: FxHashMap<u32, rustc_hash::FxHashSet<u32>> = FxHashMap::default();
+        let mut refused_unresolvable: FxHashMap<u32, rustc_hash::FxHashSet<u32>> = FxHashMap::default();
         for &k in batch {
             if let Some(s) = self.import_cycle_refused.get(&k) {
                 refused_cycle.insert(k as u32, s.iter().map(|&t| t as u32).collect());
@@ -5701,10 +5714,20 @@ impl<'a> Zygote<'a> {
             if let Some(s) = self.import_failed_refused.get(&k) {
                 refused_failed.insert(k as u32, s.iter().map(|&t| t as u32).collect());
             }
+            if let Some(s) = self.import_unresolvable_refused.get(&k) {
+                refused_unresolvable.insert(k as u32, s.iter().map(|&t| t as u32).collect());
+            }
         }
         let selected = self.lane.selected.clone();
         crate::elab::lean_meta::with_workspace_import_resolver(|resolver| {
-            resolver.set_lane_state(published_map, selected, refused_cycle, refused_failed, wait_file);
+            resolver.set_lane_state(
+                published_map,
+                selected,
+                refused_cycle,
+                refused_failed,
+                refused_unresolvable,
+                wait_file,
+            );
         });
     }
 
@@ -6316,6 +6339,11 @@ impl Watch {
 }
 
 impl Lane {
+    /// Whether any module still queued in this lane statically imports module `u`.
+    pub(super) fn has_queued_importer(&self, u: usize) -> bool {
+        self.queue.iter().any(|&m| self.imports[m].contains(&u))
+    }
+
     fn new(stripe: &Stripe, layout: &Layout, selected: &[bool], held: &[bool]) -> Self {
         let n = layout.names.len();
         let imports: Vec<Vec<usize>> = layout.imports.iter().map(|is| is.iter().map(|&(j, _)| j).filter(|&j| j >= layout.deps).collect()).collect();
@@ -8433,7 +8461,7 @@ mod tests {
         };
         let hit = |artifact: Hash, from_iface: bool, self_d: SelfDigests| Some(Some(PrecomputedHit {
             entry: super::super::user_cache::Entry { artifact, messages: String::new(), reads: Vec::new(), missing_reads: Vec::new(), stock_files: Vec::new(),
-                path_dependent: false, has_external_abs: false, stand_in: None, self_digests: Some(self_d) },
+                path_dependent: false, on_demand_imports: false, has_external_abs: false, stand_in: None, self_digests: Some(self_d) },
             from_iface, iface_key: None,
             digests: ModuleDigests { self_d, trans_d: TransDigests { pub_hash: [0; 32], meta_hash: [0; 32], all_hash: [0; 32], legacy_hash: [0; 32] } },
         }));
@@ -8603,6 +8631,7 @@ mod tests {
                     missing_reads: Vec::new(),
                     stock_files: Vec::new(),
                     path_dependent: false,
+                    on_demand_imports: false,
                     has_external_abs: false,
                     stand_in: None,
                     self_digests: Some(self_d),
@@ -8796,6 +8825,7 @@ mod tests {
             missing_reads: Vec::new(),
             stock_files: Vec::new(),
             path_dependent: false,
+            on_demand_imports: false,
             has_external_abs: false,
             stand_in: None,
             self_digests: None,
@@ -9583,11 +9613,13 @@ mod stand_in_validation_tests {
             &mk_a, &exact_a, None, Some(sd_a_stale), &art_a_stale, "",
             &[obs_stale], &file_a, &ws, None, &build,
             super::super::user_cache::Scope::Portable,
+            false,
         ));
         assert!(cache.record_with_interface(
             &mk_a, &ik_a, None, Some(sd_a_iface), &art_a_iface, "",
             &[], &file_a, &ws, None, &build,
             super::super::user_cache::Scope::Portable,
+            false,
         ));
         // Now mutate `read_stale` so A's exact candidate fails Phase 2 validation and must fall back to `ik_a`.
         std::fs::write(&read_stale, "v2").unwrap();
@@ -9604,6 +9636,7 @@ mod stand_in_validation_tests {
             &mk_b, &ik_b, None, Some(sd_b), &art_b, "",
             &[], &file_b, &ws, None, &build,
             super::super::user_cache::Scope::Portable,
+            false,
         ));
 
         // C imports B (not visited in Phase 1 because B missed in Phase 1) and must still resolve in Phase 4!
@@ -9617,6 +9650,7 @@ mod stand_in_validation_tests {
             &mk_c, &ik_c, None, Some(sd_c), &art_c, "",
             &[], &file_c, &ws, None, &build,
             super::super::user_cache::Scope::Portable,
+            false,
         ));
 
         let preferred_stand_ins = rustc_hash::FxHashMap::default();
