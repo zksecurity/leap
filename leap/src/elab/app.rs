@@ -60,7 +60,6 @@ pub(crate) struct CommandElabSnapshot {
     parser_scopes: usize,
     command_aux_name_idx: usize,
     module_records_len: usize,
-    new_namespaces: Vec<Name>,
     refused_consts: Vec<Name>,
 }
 
@@ -106,6 +105,8 @@ pub(super) struct EnvSaved {
     eqn_thm_owner: super::PersistentMap<Name, Name>,
     main_projections: super::PersistentSet<Name>,
     mod_uses: super::command_state::ModUses,
+    file_namespaces: super::command_state::LayeredNameSet,
+    extern_decls: super::command_state::LayeredNameSet,
 }
 
 /// An overloaded alternative's state (Lean's `observing`): its metavariable assignments, pending problems, level
@@ -182,7 +183,7 @@ pub(super) struct EnvForward {
     compile_queue: Vec<super::CompileGroup>,
     inline_marks: Vec<(Name, u8, bool)>,
     implemented_by: Vec<(Name, Name)>,
-    marked_meta: Vec<Name>,
+    marked_meta: super::local_entries::LocalEntries<Name>,
     effects: (Vec<crate::env::Const>, super::command::TaggedEntries, Vec<super::command::ParserEffect>, Vec<(super::command::HandlerCommand, super::command::HandlerScope)>),
     realized: Vec<super::RealizationUndo>,
     realized_now: Vec<(Name, bool, bool)>,
@@ -293,6 +294,8 @@ impl<C: Core> Elab<C> {
             eqn_thm_owner: self.command.eqn_thm_owner.clone(),
             main_projections: self.command.main_projections.clone(),
             mod_uses: self.command.mod_uses.clone(),
+            file_namespaces: self.command.file_namespaces.clone(),
+            extern_decls: self.command.extern_decls.clone(),
         }
     }
     /// What was added to the environment since `base`, to replay with [`Self::replay_env`].
@@ -378,6 +381,8 @@ impl<C: Core> Elab<C> {
         self.command.eqn_thm_owner = f.after.eqn_thm_owner.clone();
         self.command.main_projections = f.after.main_projections.clone();
         self.command.mod_uses = f.after.mod_uses.clone();
+        self.command.file_namespaces = f.after.file_namespaces.clone();
+        self.command.extern_decls = f.after.extern_decls.clone();
         self.restore_hint_scopes(&f.after);
         self.new_entries.restore_visibility(&f.after.layers.0);
         self.effects.entries.restore_visibility(&f.after.layers.1);
@@ -433,6 +438,8 @@ impl<C: Core> Elab<C> {
         self.command.eqn_thm_owner = s.eqn_thm_owner.clone();
         self.command.main_projections = s.main_projections.clone();
         self.command.mod_uses = s.mod_uses.clone();
+        self.command.file_namespaces = s.file_namespaces.clone();
+        self.command.extern_decls = s.extern_decls.clone();
         self.command.marked_meta.truncate(s.marked_meta);
         let mut undone = Vec::new();
         while self.realized_undo.len() > s.realized {
@@ -500,7 +507,6 @@ impl<C: Core> Elab<C> {
             parser_scopes: self.parser_scopes,
             command_aux_name_idx: self.command_aux_name_idx,
             module_records_len: self.module_records.len(),
-            new_namespaces: self.new_namespaces.clone(),
             refused_consts: self.refused_consts.clone(),
         }
     }
@@ -509,7 +515,6 @@ impl<C: Core> Elab<C> {
         self.parser_scopes = s.parser_scopes;
         self.command_aux_name_idx = s.command_aux_name_idx;
         self.module_records.truncate(s.module_records_len);
-        self.new_namespaces = s.new_namespaces.clone();
         self.clear_command_tasks();
         self.refused_consts = s.refused_consts.clone();
 

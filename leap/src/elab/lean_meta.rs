@@ -4563,7 +4563,6 @@ fn forget_dropped<C: Core>(rt: &mut Rt<MetaHost<C>>, dropped: Vec<Name>) -> Resu
         e.aux_decls.extract_from(0, |a| a.name == n).for_each(drop);
         e.module_aux_lemmas.extract_from(0, |a| a.name == n).for_each(drop);
         e.module_matchers.extract_from(0, |a| a.name == n).for_each(drop);
-        e.unregister_name_prefixes(n);
     }
     Ok(())
 }
@@ -9039,24 +9038,18 @@ impl<C: Core> Elab<C> {
         }
     }
 
-    /// The records a dependency's command or attribute made, taken up with the command's other records when it ends;
-    /// a namespace as the native elaborator registers its own.
+    /// The records a dependency's command or attribute made, taken up with the command's other records when it ends.
     fn take_records(&mut self, recs: Vec<LeanRecord>) -> R<()> {
         for r in recs {
             let rec = crate::record::Record::from_json(&mut self.m.st().names, &crate::json::J::parse(&r.record))
                 .map_err(|e| crate::meta::Ex::error(format!("meta layer: a record {}: {e}", r.record)))?;
             self.take_lean_structural_info(&rec, &r.entries)?;
-            match rec {
-                crate::record::Record::Tag(crate::record::Tag::Namespace, n) => self.register_namespace(n)?,
-                rec => {
-                    if let Some(logged) = self.take_lean_record(rec, &r.entries) {
-                        // Retaining the entries' terms reads this elaborator's store.
-                        let mut meta = Meta::enter(self).expect("records come from the meta layer");
-                        let cached = env::retain_record_entries(&mut meta.rt, &logged, r.entries);
-                        drop(meta);
-                        cached.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}")))?;
-                    }
-                }
+            if let Some(logged) = self.take_lean_record(rec, &r.entries) {
+                // Retaining the entries' terms reads this elaborator's store.
+                let mut meta = Meta::enter(self).expect("records come from the meta layer");
+                let cached = env::retain_record_entries(&mut meta.rt, &logged, r.entries);
+                drop(meta);
+                cached.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}")))?;
             }
         }
         Ok(())
@@ -9104,6 +9097,9 @@ impl<C: Core> Elab<C> {
         }
         if let crate::record::Record::FunIndInfo { name, fun_name, ref level_mask, ref params } = r {
             self.record_fun_ind_info(name, fun_name, level_mask.clone(), params);
+        }
+        if !self.in_example && let crate::record::Record::Tag(crate::record::Tag::Namespace, n) = r {
+            self.command.file_namespaces.insert(n, self.effects.entries.layer);
         }
         self.m.add_held_entry(&r);
         // An `example` discards its environment, the entries its Lean code's realizations made with it.
@@ -10108,7 +10104,6 @@ impl<C: Core> Elab<C> {
             Some(axiom) => self.install_const_held_with_limit(c, export, limit, axiom)?,
             None => self.install_const_with_limit(c, export, limit)?,
         }
-        self.register_name_prefixes(name)?;
         // The environment's copy, whose terms outlive this command's.
         let added = self.m.env_get(name).cloned().expect("a constant add_const added");
         self.effects.consts.push(added);
@@ -10562,13 +10557,6 @@ impl<C: Core> Elab<C> {
             });
         }
         block.extend(ctor_consts);
-        for k in &block {
-            self.register_name_prefixes(k.name)?;
-            if matches!(k.kind, Kind::Induct { .. }) {
-                let rec = self.m.st().names.str(k.name, "rec");
-                self.register_name_prefixes(rec)?;
-            }
-        }
         self.declare_inductive(&block, crate::env::NestedRecursors::Kernel).map_err(crate::meta::Ex::error)?;
         let mut names: Vec<crate::name::Name> = block.iter().map(|c| c.name).collect();
         for &t in &all {

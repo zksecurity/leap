@@ -3628,3 +3628,164 @@ end RenameNs
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// Environment mutations made within a command (`addDecl` prefix namespaces on both failing and
+/// succeeding declarations, and forwarded native `elabCommand` namespaces / `meta` marks) are
+/// visible immediately in the command's `Environment`, disappear on `setEnv saved`, and never
+/// leak into later commands or exported module records, matching stock Lean 4.37.
+#[test]
+fn env_mutations_visible_immediately_and_reverted_on_set_env() {
+    use std::fs;
+    let fixture = Project::temporary("env_mutation_visibility");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let lakefile = concat!(
+        "name = \"envmut\"\n",
+        "defaultTargets = [\"Probe\", \"CheckImport\"]\n\n",
+        "[[lean_lib]]\nname = \"Probe\"\n",
+        "[[lean_lib]]\nname = \"CheckImport\"\n",
+    );
+    let probe_src = concat!(
+        "import Lean\n",
+        "open Lean Elab Command\n",
+        "set_option Elab.async false\n\n",
+        "-- 1. Failing inductive `addDecl`, caught and restored via `setEnv`.\n",
+        "run_cmd do\n",
+        "  let t := mkConst `FailInd\n",
+        "  let xs := mkApp (mkConst `List [.zero]) t\n",
+        "  let decl := Declaration.inductDecl [] 0\n",
+        "    [⟨`FailInd, mkSort .one, [⟨`FailInd.mk, mkForall `x .default (mkApp xs t) t⟩]⟩] false\n",
+        "  liftCoreM do\n",
+        "    let saved ← getEnv\n",
+        "    let b := saved.isNamespace `FailInd\n",
+        "    let mut c := false\n",
+        "    try\n",
+        "      addDecl decl\n",
+        "    catch _ =>\n",
+        "      c := (← getEnv).isNamespace `FailInd\n",
+        "    setEnv saved\n",
+        "    let r := (← getEnv).isNamespace `FailInd\n",
+        "    unless !b && c && !r do throwError s!\"ind mismatch: b={b} c={c} r={r}\"\n\n",
+        "-- 2. Failing definition `addDecl` with namespace prefix, caught and restored.\n",
+        "run_cmd do\n",
+        "  let decl := Declaration.defnDecl {\n",
+        "    name := `FailDefNs.bad\n",
+        "    levelParams := []\n",
+        "    type := mkConst ``Bool\n",
+        "    value := mkNatLit 1\n",
+        "    hints := .opaque\n",
+        "    safety := .safe\n",
+        "  }\n",
+        "  liftCoreM do\n",
+        "    let saved ← getEnv\n",
+        "    let b := saved.isNamespace `FailDefNs\n",
+        "    let mut c := false\n",
+        "    try\n",
+        "      addDecl decl\n",
+        "    catch _ =>\n",
+        "      c := (← getEnv).isNamespace `FailDefNs\n",
+        "    setEnv saved\n",
+        "    let r := (← getEnv).isNamespace `FailDefNs\n",
+        "    unless !b && c && !r do throwError s!\"def mismatch: b={b} c={c} r={r}\"\n\n",
+        "-- 3. Succeeding `addDecl`: reverted vs kept.\n",
+        "run_cmd do\n",
+        "  let revDecl := Declaration.axiomDecl { name := `AxRevertNs.v, levelParams := [], type := mkConst ``Nat, isUnsafe := false }\n",
+        "  let keepDecl := Declaration.axiomDecl { name := `AxKeepNs.v, levelParams := [], type := mkConst ``Nat, isUnsafe := false }\n",
+        "  liftCoreM do\n",
+        "    let saved ← getEnv\n",
+        "    addDecl revDecl\n",
+        "    let afterRev := (← getEnv).isNamespace `AxRevertNs\n",
+        "    setEnv saved\n",
+        "    let restRev := (← getEnv).isNamespace `AxRevertNs\n",
+        "    unless afterRev && !restRev do throwError s!\"axRev mismatch: after={afterRev} rest={restRev}\"\n",
+        "    addDecl keepDecl\n",
+        "    let afterKeep := (← getEnv).isNamespace `AxKeepNs\n",
+        "    unless afterKeep do throwError s!\"axKeep mismatch: after={afterKeep}\"\n\n",
+        "-- 4. Forwarded native commands (`elabCommand`) reverted via `setEnv`.\n",
+        "run_cmd do\n",
+        "  let saved ← getEnv\n",
+        "  let scopes ← getScopes\n",
+        "  elabCommand (← `(def FwdDefNs.v : Nat := 1))\n",
+        "  let midDef := (← getEnv).isNamespace `FwdDefNs\n",
+        "  elabCommand (← `(namespace FwdNs))\n",
+        "  let midNs := (← getEnv).isNamespace `FwdNs\n",
+        "  setEnv saved\n",
+        "  modify fun s => { s with scopes := scopes }\n",
+        "  let restNs := (← getEnv).isNamespace `FwdNs\n",
+        "  let restDef := (← getEnv).isNamespace `FwdDefNs\n",
+        "  unless midNs && midDef && !restNs && !restDef do\n",
+        "    throwError s!\"fwd mismatch: midNs={midNs} midDef={midDef} restNs={restNs} restDef={restDef}\"\n\n",
+        "-- 5. Next command observes none of the reverted namespaces and sees `AxKeepNs`.\n",
+        "run_cmd do\n",
+        "  let env ← getEnv\n",
+        "  for n in #[`FailInd, `FailDefNs, `AxRevertNs, `FwdNs, `FwdDefNs] do\n",
+        "    if env.isNamespace n then throwError s!\"reverted namespace leaked to next command: {n}\"\n",
+        "  unless env.isNamespace `AxKeepNs do throwError \"kept namespace missing in next command\"\n\n",
+        "-- 6. Re-registering a previously reverted namespace must still take effect and export.\n",
+        "namespace FwdNs\n",
+        "def realVal : Nat := 7\n",
+        "end FwdNs\n",
+    );
+    let check_import_src = concat!(
+        "import Lean\n",
+        "import Probe\n",
+        "open Lean in\n",
+        "run_cmd do\n",
+        "  let env ← getEnv\n",
+        "  for n in #[`FailInd, `FailDefNs, `AxRevertNs, `FwdDefNs] do\n",
+        "    if env.isNamespace n then throwError s!\"reverted namespace exported: {n}\"\n",
+        "  for n in #[`AxKeepNs, `FwdNs] do\n",
+        "    unless env.isNamespace n do throwError s!\"expected exported namespace missing: {n}\"\n",
+    );
+
+    let write_ws = |dir: &std::path::Path| {
+        fs::create_dir_all(dir).unwrap();
+        for (rel, src) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+            ("lakefile.toml", lakefile),
+            ("Probe.lean", probe_src),
+            ("CheckImport.lean", check_import_src),
+        ] {
+            fs::write(dir.join(rel), src).unwrap();
+        }
+    };
+
+    let ws_stock = root.join("stock");
+    write_ws(&ws_stock);
+    let mut stock_cmd = Command::new(&stock_lake);
+    stock_cmd
+        .current_dir(&ws_stock)
+        .args(["build"])
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let stock_out = run_fixture_command(&mut stock_cmd);
+    assert!(
+        stock_out.status.success(),
+        "env_mutation_visibility: stock lake build failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&stock_out.stdout),
+        String::from_utf8_lossy(&stock_out.stderr),
+    );
+
+    let ws_leap = root.join("leap");
+    write_ws(&ws_leap);
+    let mut leap_cmd = Command::new(&leap);
+    leap_cmd
+        .current_dir(&ws_leap)
+        .args(["build", "--offline", "--no-olean"])
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_BUILD_CACHE", run_cache())
+        .env("LEAP_BUILD_LANES", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let leap_out = run_fixture_command(&mut leap_cmd);
+    assert!(
+        leap_out.status.success(),
+        "env_mutation_visibility: leap build failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&leap_out.stdout),
+        String::from_utf8_lossy(&leap_out.stderr),
+    );
+}

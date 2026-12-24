@@ -16866,6 +16866,11 @@ fn add_inductive_decl<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>, nested_fron
     if !(rt.host.command && rt.host.realizing.is_empty() || nested_frontend) {
         return super::boundary::meta_error(rt, "addDecl from Lean code: an inductive type outside a command elaborator");
     }
+    let env = call.state.get_owned().borrow().env().to_owned();
+    let checked = Env::of(env.borrow())?;
+    select_constants_epoch(rt, checked);
+    super::layers::select_environment(rt, checked.epoch(), super::layers::Selection::After(0)).map_err(lean_rt::interp::Trap)?;
+    drop(env);
     let (lparams, nparams, types, unsafe_) = decode_inductive(rt, call.decl)?;
     if let Some(refusal) = rt.elab().inductive_term_refusal(&types) {
         let opts = lean_rt::calls::core_options(rt, call.ctx)?;
@@ -17202,8 +17207,92 @@ fn check_staged_add_decl<C: Core>(
     Ok(Some(error))
 }
 
+/// Register the proper string-only namespace prefixes of `decl.getNames` (`Lean/AddDecl.lean:60-72,124`)
+/// directly on the caller's `Core.State.env` (`namespacesExt`), before any declaration validation or kernel
+/// check, so `(← getEnv).isNamespace` observes them immediately (including in a `catch` block) and drops
+/// them when the caller restores a saved environment via `setEnv`.
+fn register_decl_name_prefixes<C: Core>(rt: &mut Rt<H<C>>, d: Ref<'_>, state: CoreRef<'_>) -> R<()> {
+    let mut raw_names: smallvec::SmallVec<[Name; 8]> = smallvec::SmallVec::new();
+    match if d.is_scalar() { 4 } else { d.obj_tag() } {
+        // `axiomDecl`, `defnDecl`, `thmDecl`, `opaqueDecl`: field 0 is `*Val`, whose field 0 is `ConstantVal` (`name` at 0).
+        0..=3 => {
+            raw_names.push(super::syntax::native_name_ref(&mut rt.host, d.field(0).field(0).field(0)));
+        }
+        // `quotDecl`: `[Quot, Quot.mk, Quot.lift, Quot.ind]` — unique proper prefix `Quot`.
+        4 => {
+            let quot_mk = rt.elab().m.st().names.of("Quot.mk");
+            raw_names.push(quot_mk);
+        }
+        // `mutualDefnDecl`: `List DefinitionVal`.
+        5 => {
+            let mut l = d.field(0);
+            while !l.is_scalar() {
+                raw_names.push(super::syntax::native_name_ref(&mut rt.host, l.field(0).field(0).field(0)));
+                l = l.field(1);
+            }
+        }
+        // `inductDecl`: `types.flatMap fun t => t.name :: (t.name.appendCore `rec) :: t.ctors.map (·.name)`.
+        6 => {
+            let mut ts = d.field(2);
+            while !ts.is_scalar() {
+                let t = ts.field(0);
+                let tn = super::syntax::native_name_ref(&mut rt.host, t.field(0));
+                let rec = rt.elab().m.st().names.str(tn, "rec");
+                raw_names.push(tn);
+                raw_names.push(rec);
+                let mut cs = t.field(2);
+                while !cs.is_scalar() {
+                    let c = cs.field(0);
+                    raw_names.push(super::syntax::native_name_ref(&mut rt.host, c.field(0)));
+                    cs = cs.field(1);
+                }
+                ts = ts.field(1);
+            }
+        }
+        _ => return Ok(()),
+    }
+    let mut prefixes: smallvec::SmallVec<[Name; 8]> = smallvec::SmallVec::new();
+    {
+        let elab = rt.elab();
+        for name in raw_names {
+            let user = elab.private_to_user(name);
+            let internal = elab.m.st_ref().names.last_str(user).is_none_or(|s| s.starts_with('_'));
+            if internal {
+                continue;
+            }
+            let mut p = elab.m.st().names.prefix(user);
+            while p != Name::ANON
+                && elab.m.st().names.parts(p).iter().all(|c| matches!(c, crate::name::Part::Str(_)))
+            {
+                if !prefixes.contains(&p) {
+                    prefixes.push(p);
+                }
+                p = elab.m.st().names.prefix(p);
+            }
+        }
+    }
+    if prefixes.is_empty() {
+        return Ok(());
+    }
+    let lean_prefixes: smallvec::SmallVec<[Obj<lean::Name>; 8]> = prefixes
+        .into_iter()
+        .map(|p| super::syntax::lean_name_owned(&mut rt.host, p))
+        .collect();
+    state.take_with(rt, |rt, st| {
+        let mut st = st.into_mut();
+        let mut env = st.borrow().env().to_owned();
+        st.set_env(Obj::scalar(0));
+        for ns in lean_prefixes {
+            env = lean_rt::calls::register_namespace(rt, env, ns)?;
+        }
+        st.set_env(env);
+        Ok((st.into_obj(), ()))
+    })
+}
+
 fn add_decl_active<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>, opts: Ref<'_, lean::Options>, async_check: bool, nested_frontend: bool) -> R<Obj<lean_rt::view::IoResult<Any>>> {
     let d = call.decl;
+    register_decl_name_prefixes(rt, d, call.state)?;
     match if d.is_scalar() { 4 } else { d.obj_tag() } {
         0..=3 | 5 => {}
         6 => {

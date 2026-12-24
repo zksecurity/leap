@@ -262,8 +262,8 @@ pub struct OuterScope {
 pub struct NsView<'a> {
     pub scope: &'a Scope,
     pub namespaces: &'a crate::name::NameSet,
-    /// The namespaces the file's `namespace` and `section` commands registered.
-    pub file: &'a super::PersistentSet<Name>,
+    /// The namespaces this file registered.
+    pub file: &'a super::command_state::LayeredNameSet,
 }
 
 impl crate::parse::eval::NsScope for NsView<'_> {
@@ -560,11 +560,6 @@ impl<C: Core> Elab<C> {
     /// The records of declarations already added, visible to the compiler and to a caller
     /// that catches a compilation exception. Each record belongs to the layer adding it.
     pub(super) fn publish_command_entries(&mut self) {
-        for ns in std::mem::take(&mut self.new_namespaces) {
-            let rec = crate::record::Record::Tag(crate::record::Tag::Namespace, ns);
-            self.m.add_entry(&rec);
-            self.effects.entries.push(rec);
-        }
         self.publish_pending_entries();
     }
 
@@ -1035,7 +1030,6 @@ impl<C: Core> Elab<C> {
         self.parser_scopes = 0;
         self.realized_kernel_groups.clear();
         self.realized_kernel_group_of.clear();
-        self.new_namespaces.clear();
         self.new_entries.clear();
         self.module_matchers.clear();
         self.command_aux_name_idx = 1;
@@ -3049,7 +3043,7 @@ impl<C: Core> Elab<C> {
             }
             "specialize" | "nospecialize" | "never_extract" | "csimp" | "extern" => {
                 if name == "extern" {
-                    self.command.extern_decls.insert(decl);
+                    self.command.extern_decls.insert(decl, self.m.local_entry_layer());
                 }
                 return if super::lean_meta::in_file_build() { self.other_attr(decl, inst, &name) } else { Ok(()) };
             }
@@ -3250,27 +3244,6 @@ impl<C: Core> Elab<C> {
             p = self.m.st().names.prefix(p);
         }
         Ok(())
-    }
-
-    /// The namespaces this command registered for `name` alone, which its environment dropped: they go with it, unless
-    /// a constant the command keeps has them.
-    pub(super) fn unregister_name_prefixes(&mut self, name: Name) {
-        let user = self.private_to_user(name);
-        let mut p = self.m.st().names.prefix(user);
-        while p != Name::ANON {
-            if self.new_namespaces.contains(&p) {
-                let kept: Vec<Name> = self.effects.consts.iter().map(|c| c.name).chain(self.aux_decls.iter().map(|a| a.name)).collect();
-                let needed = kept.into_iter().any(|c| {
-                    let u = self.private_to_user(c);
-                    self.m.st_ref().names.is_prefix_of(p, u) && u != p
-                });
-                if !needed {
-                    self.new_namespaces.retain(|&n| n != p);
-                    self.command.file_namespaces.remove(&p);
-                }
-            }
-            p = self.m.st().names.prefix(p);
-        }
     }
 
     /// Register an inductive type or axiom as a class before subsequent attributes inspect it.
@@ -3578,6 +3551,9 @@ impl<C: Core> Elab<C> {
         if std::mem::take(&mut self.read_selected) { self.restore_frame_selection(); }
         self.new_entries.discard_hidden();
         self.command.mod_uses.settle();
+        self.command.file_namespaces.settle();
+        self.command.extern_decls.settle();
+        self.command.marked_meta.settle();
         self.m.settle_record_layers();
         if super::lean_meta::settle_record_layers::<C>() {
             self.settle_scope_layers();
@@ -3819,9 +3795,14 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `registerNamespace`: export even the anonymous namespace registered by a top-level
     /// section. Importers need it to resolve a bare `_root_` in open declarations.
+    /// Recorded immediately in the active `RecordLayer` so Lean code sees it at once and
+    /// environment restores (`setEnv`) drop it cleanly.
     pub(super) fn register_namespace(&mut self, ns: Name) -> R<()> {
-        if self.command.file_namespaces.insert(ns).is_none() && !self.m.namespace_exported(ns) {
-            self.new_namespaces.push(ns);
+        let layer = self.m.local_entry_layer();
+        if self.command.file_namespaces.insert(ns, layer) && !self.m.namespace_exported(ns) {
+            let rec = crate::record::Record::Tag(crate::record::Tag::Namespace, ns);
+            self.m.add_entry(&rec);
+            self.effects.entries.push(rec);
         }
         Ok(())
     }

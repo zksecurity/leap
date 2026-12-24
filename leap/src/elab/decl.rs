@@ -997,7 +997,6 @@ impl<C: Core> Elab<C> {
             if self.m.sees_name_in_view(name) { return Ok(None) }
             self.install_const_with_limit(c, export, limits.check_limit())?;
             self.m.kernel_omit(name);
-            self.register_name_prefixes(name)?;
             return Ok(Some(name));
         };
         let name = axiom.name;
@@ -2642,7 +2641,7 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `markMeta`: `n` is a `meta` declaration from now on (the compiler sees it), recorded for its importers.
     pub(in crate::elab) fn mark_meta(&mut self, n: Name) {
-        if self.command.marked_meta.insert(n) {
+        if self.command.marked_meta.insert_at(n, self.m.local_entry_layer()) {
             let rec = crate::record::Record::Tag(crate::record::Tag::Meta, n);
             self.m.add_entry(&rec);
             self.effects.entries.push(rec);
