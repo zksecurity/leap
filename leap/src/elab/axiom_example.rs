@@ -91,11 +91,12 @@ impl<C: Core> Elab<C> {
         let scope_univs: Vec<Name> = self.level_names.iter().copied().filter(|u| !explicit.contains(u)).collect();
         let binders: Vec<Syntax> = sig.arg(0).args().to_vec();
         let ty_stx = sig.arg(1).arg(1);
-        let ((xs, ty), autos) = self.with_deprecation_attrs(attrs, |me| me.with_auto_bound_forbidding(&[short], |me| me.elab_binders_then(&binders, |me, xs| {
+        let decl_name = self.decl_name;
+        let ((xs, ty), autos) = self.with_deprecation_attrs(attrs, |me| me.with_save_parent_decl_info_context(decl_name, |me| me.with_auto_bound_forbidding(&[short], |me| me.elab_binders_then(&binders, |me, xs| {
             let ty = me.elab_type(&ty_stx)?;
             me.synthesize(Postpone::No)?;
             Ok((xs, ty))
-        })))?;
+        }))))?;
         let ty = self.m.instantiate_mvars(ty);
         let bound = self.collect_auto_bound(autos, xs)?;
         let ty = self.mk_forall_bound(&bound, ty, false)?;

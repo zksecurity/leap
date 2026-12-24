@@ -2041,13 +2041,13 @@ impl<C: Core> Elab<C> {
         let decl_name = self.decl_name;
         let short = [self.decl_short];
         let (((binder_ids, bfvars), ty), autos) = self.with_public_def_view(|me| {
-            me.with_reuse_context(&header_ref, |me| me.with_deprecation_attrs(&modifiers.attrs, |me| me.with_aux_name_base(decl_name, |me| me.with_auto_bound_forbidding(&short, |me| me.elab_binders_ex_then(&binders, |me, xs| {
+            me.with_reuse_context(&header_ref, |me| me.with_deprecation_attrs(&modifiers.attrs, |me| me.with_save_parent_decl_info_context(decl_name, |me| me.with_aux_name_base(decl_name, |me| me.with_auto_bound_forbidding(&short, |me| me.elab_binders_ex_then(&binders, |me, xs| {
                 let (binder_ids, bfvars): (Vec<Syntax>, Vec<Expr>) = xs.into_iter().unzip();
                 let ty = me.elab_def_header_type(ty_stx.as_ref(), val)?;
                 me.register_def_type_error(ty, decl, ty_stx.as_ref(), kind);
                 me.synthesize(Postpone::No)?;
                 Ok(((binder_ids, bfvars), ty))
-            })))))
+            }))))))
         })?;
         let mut ty = self.m.instantiate_mvars(ty);
         if kind == DeclKind::Instance {
