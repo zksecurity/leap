@@ -14,7 +14,9 @@ pub(super) struct Parent {
     installed: Option<crate::modules::Modules>,
     walk: crate::env::Walk,
     wf: crate::shared::Shared<rustc_hash::FxHashMap<Name, crate::env::WfEqnInfo>>,
+    wf_multi: crate::shared::Shared<rustc_hash::FxHashMap<Name, Vec<crate::env::WfEqnInfo>>>,
     structural: crate::shared::Shared<rustc_hash::FxHashMap<Name, crate::env::StructuralEqnInfo>>,
+    structural_multi: crate::shared::Shared<rustc_hash::FxHashMap<Name, Vec<crate::env::StructuralEqnInfo>>>,
 }
 
 /// The kernels of the import roots of the module's running programs (`Core::import_root`), each a kernel of its own
@@ -105,7 +107,9 @@ pub struct Environment {
     info: Info,
     modules: Option<crate::modules::Modules>,
     wf: crate::shared::Shared<rustc_hash::FxHashMap<Name, crate::env::WfEqnInfo>>,
+    wf_multi: crate::shared::Shared<rustc_hash::FxHashMap<Name, Vec<crate::env::WfEqnInfo>>>,
     structural: crate::shared::Shared<rustc_hash::FxHashMap<Name, crate::env::StructuralEqnInfo>>,
+    structural_multi: crate::shared::Shared<rustc_hash::FxHashMap<Name, Vec<crate::env::StructuralEqnInfo>>>,
     rank: std::sync::Arc<[u32]>,
     trie: super::discr::InstTrie,
     visible: Option<ModuleSet>,
@@ -212,7 +216,9 @@ pub(super) struct Tables {
     info: Info,
     modules: Option<crate::modules::Modules>,
     wf: crate::shared::Shared<rustc_hash::FxHashMap<Name, crate::env::WfEqnInfo>>,
+    wf_multi: crate::shared::Shared<rustc_hash::FxHashMap<Name, Vec<crate::env::WfEqnInfo>>>,
     structural: crate::shared::Shared<rustc_hash::FxHashMap<Name, crate::env::StructuralEqnInfo>>,
+    structural_multi: crate::shared::Shared<rustc_hash::FxHashMap<Name, Vec<crate::env::StructuralEqnInfo>>>,
     trie: super::discr::InstTrie,
     local: super::localinst::LocalInsts,
     registrations: super::xcache::Registrations,
@@ -283,7 +289,9 @@ impl Meta {
             _ => {
                 let tables = std::sync::Arc::new(Tables {
                     info: self.info.clone(), modules: self.modules.clone(), wf: self.env.tables.wf.clone(),
-                    structural: self.env.tables.structural.clone(), trie: self.inst_trie.clone(), local: self.local.environment(),
+                    wf_multi: self.env.tables.wf_multi.clone(),
+                    structural: self.env.tables.structural.clone(),
+                    structural_multi: self.env.tables.structural_multi.clone(), trie: self.inst_trie.clone(), local: self.local.environment(),
                     registrations: self.xcache.registrations(), parameters: self.xcands.parameters(self.info.instances.len()),
                 });
                 *memo = Some((key, tables.clone()));
@@ -364,7 +372,9 @@ impl Meta {
         self.env.select(saved.revision);
         self.exporting = saved.exporting;
         self.env.tables.wf = saved.tables.wf.clone();
+        self.env.tables.wf_multi = saved.tables.wf_multi.clone();
         self.env.tables.structural = saved.tables.structural.clone();
+        self.env.tables.structural_multi = saved.tables.structural_multi.clone();
         self.info.restore(saved.tables.info.clone());
         self.modules = saved.tables.modules.clone();
         if let Some(modules) = &mut self.modules { modules.reserve_constants(self.env.len()); }
@@ -443,7 +453,8 @@ impl Meta {
             exporting: self.exporting, revision, constants,
             visible_constants: self.visible_constants.clone(),
             registrations: self.xcache.registrations(), parameters, local, info, modules: self.modules.clone(),
-            wf: self.env.tables.wf.clone(), structural: self.env.tables.structural.clone(), rank: self.import_rank.clone(), trie, visible, loaded,
+            wf: self.env.tables.wf.clone(), wf_multi: self.env.tables.wf_multi.clone(),
+            structural: self.env.tables.structural.clone(), structural_multi: self.env.tables.structural_multi.clone(), rank: self.import_rank.clone(), trie, visible, loaded,
             hidden: if imported { Vec::new() } else { self.hidden_names().collect() },
             hidden_instances: if imported { Default::default() } else { self.hidden_instances.clone() },
             import_all_modules: self.import_all_modules.clone(),
@@ -470,20 +481,21 @@ impl Meta {
         let import_all_modules = modules.view(&visible).into_iter()
             .filter_map(|(n, _)| (n != root && visible.private(modules.index(n).expect("visible module"))).then_some(n)).collect();
         let rank = modules.import_rank(r).into();
-        let mut info = self.info.clone_module_view(&self.st.names, modules, &visible, self.local.base);
+        // The constants Lean code adds to the environment are the root's, which its view sees.
+        let mut root_modules = modules.clone();
+        root_modules.current = Some(r);
+        let mut info = self.info.clone_module_view(&self.st.names, &root_modules, &visible, self.local.base);
         info.instances.truncate(self.local.base);
         let mut local = super::localinst::LocalInsts::imported(&info);
         local.base = info.instances.len();
         let trie = info.inst_trie.clone();
         let parameters = self.xcands.parameters(info.instances.len());
-        // The constants Lean code adds to the environment are the root's, which its view sees.
-        let mut root_modules = modules.clone();
-        root_modules.current = Some(r);
         Environment {
             exporting: false, revision: self.env.revision(), constants: self.env.len(),
             visible_constants: Some(visible.clone()),
             registrations: self.xcache.registrations(), parameters, local, info, modules: Some(root_modules),
-            wf: self.env.tables.wf.clone(), structural: self.env.tables.structural.clone(), rank, trie,
+            wf: self.env.tables.wf.clone(), wf_multi: self.env.tables.wf_multi.clone(),
+            structural: self.env.tables.structural.clone(), structural_multi: self.env.tables.structural_multi.clone(), rank, trie,
             visible: Some(visible), loaded: Some(loaded),
             hidden: Vec::new(), hidden_instances: Default::default(), import_all_modules,
             aux: super::aux::Snapshot::default(), opts: self.project_opts, active: Vec::new(),
@@ -585,9 +597,13 @@ impl Meta {
         inner.use_environment(env);
         let walk = inner.env.enter(env.revision);
         let wf = std::mem::replace(&mut inner.env.tables.wf, env.wf.clone());
+        let wf_multi = std::mem::replace(&mut inner.env.tables.wf_multi, env.wf_multi.clone());
         let structural = std::mem::replace(&mut inner.env.tables.structural, env.structural.clone());
+        let structural_multi = std::mem::replace(&mut inner.env.tables.structural_multi, env.structural_multi.clone());
         let installed = self.installed_slot().take();
-        inner.realization_parent = Some(Parent { independent_locals: false, installed, kernels, walk, wf, structural });
+        inner.realization_parent = Some(Parent {
+            independent_locals: false, installed, kernels, walk, wf, wf_multi, structural, structural_multi,
+        });
         inner.hb.units = self.hb.units;
         inner.hb.remainder = self.hb.remainder;
         inner.hb.core_init = lean_rt::obj::heartbeats();
@@ -598,7 +614,9 @@ impl Meta {
         let origin = inner.origin();
         inner.go_to_trail(origin);
         self.kernel_missed |= inner.kernel_missed;
-        let Parent { independent_locals, installed, kernels, walk, wf, structural } = inner.realization_parent.take().expect("an isolated realization");
+        let Parent {
+            independent_locals, installed, kernels, walk, wf, wf_multi, structural, structural_multi,
+        } = inner.realization_parent.take().expect("an isolated realization");
         *self.installed_slot() = installed;
         if independent_locals { Self::swap_variables(self, &mut inner); }
         if let Some((from, to)) = kernels {
@@ -608,7 +626,9 @@ impl Meta {
         }
         inner.env.leave(&walk);
         inner.env.tables.wf = wf;
+        inner.env.tables.wf_multi = wf_multi;
         inner.env.tables.structural = structural;
+        inner.env.tables.structural_multi = structural_multi;
         let mut membership = std::mem::take(&mut inner.ctx_membership);
         membership.clear();
         inner.membership_pool.push(membership);

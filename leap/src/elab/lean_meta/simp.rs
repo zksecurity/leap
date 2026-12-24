@@ -652,6 +652,20 @@ fn lean_config(cfg: &SimpCfg) -> Obj<lean::MetaSimpConfig> {
         cfg.locals, cfg.instances)
 }
 
+impl<C: Core> crate::meta::discr::LiberalMatch for Elab<C> {
+    fn engine(&mut self) -> &mut crate::meta::Meta {
+        self.m.engine()
+    }
+
+    fn cmp_fvars(&mut self, x: u32, y: u32) -> std::cmp::Ordering {
+        if super::Meta::<C>::loaded() && let Some(meta) = super::Meta::<C>::enter_alone() {
+            meta.rt.host.hs.cmp_fvar_keys(x, y)
+        } else {
+            x.cmp(&y)
+        }
+    }
+}
+
 impl<C: Core> Elab<C> {
     pub(crate) fn lean_simp_fvar_name(&mut self, x: u32) -> Name {
         let local_name = self.m.local_name(self.m.lctx(), x);
@@ -721,23 +735,10 @@ fn closure_of<C: Core>(rt: &Rt<H<C>>, c: Ref<'_>, fixed: usize) -> Option<String
     Some(rt.name_of(c.fun_id()))
 }
 
-/// Cbv imports the complete simproc tree. Keep the keys that native simp
-/// declines when selecting its own subset, including arbitrary natural literals.
+/// Cbv imports the complete simproc tree, including arbitrary natural and byte-array literals.
 pub(super) fn cbv_key<C: Core>(rt: &mut Rt<H<C>>, k: Ref<'_, lean::DiscrKey>) -> Result<Key, String> {
-    match k.view() {
-        DiscrKeyView::Fvar(x) => {
-            let id = x.field0();
-            let arity = x.field1().to_machine().ok_or("key arity")?;
-            let var = match rt.host.hs.fvar_of.get(&NameRef(id)) {
-                Some(&i) => i,
-                None => {
-                    let e = super::handles::undeclared_fvar(&mut rt.host, id);
-                    rt.elab().m.fvar_id(e)
-                }
-            };
-            return Ok(Key::FVar(rt.elab().m.st_ref().fvar_root(var), arity));
-        }
-        DiscrKeyView::Lit(x) => match x.field0().view() {
+    if let DiscrKeyView::Lit(x) = k.view() {
+        match x.field0().view() {
             LiteralView::NatVal(v) => {
                 if let Some(n) = v.val().to_machine() {
                     return Ok(Key::Lit(n));
@@ -754,10 +755,25 @@ pub(super) fn cbv_key<C: Core>(rt: &mut Rt<H<C>>, k: Ref<'_, lean::DiscrKey>) ->
                 return Ok(Key::ByteArray(*table.entry(bs).or_insert(next)));
             }
             _ => {}
-        },
-        _ => {}
+        }
     }
-    native_key(rt, k)
+    local_key(rt, k)
+}
+
+/// A theorem specialized in the caller's context can index a free variable even with a declaration
+/// origin. Use the same variable root as the native discrimination tree when looking up the term.
+fn local_key<C: Core>(rt: &mut Rt<H<C>>, k: Ref<'_, lean::DiscrKey>) -> Result<Key, String> {
+    let DiscrKeyView::Fvar(x) = k.view() else { return native_key(rt, k) };
+    let id = x.field0();
+    let arity = x.field1().to_machine().ok_or("key arity")?;
+    let var = match rt.host.hs.fvar_of.get(&NameRef(id)) {
+        Some(&i) => i,
+        None => {
+            let e = super::handles::undeclared_fvar(&mut rt.host, id);
+            rt.elab().m.fvar_id(e)
+        }
+    };
+    Ok(Key::FVar(rt.elab().m.st_ref().fvar_root(var), arity))
 }
 
 /// Lean's `DiscrTree.Key` as the native one.
@@ -948,7 +964,7 @@ fn map<C: Core>(rt: &mut Rt<H<C>>, args: &MainCore<'_>, cfg: SimpCfg) -> Result<
             let Some(prio) = th.priority().to_machine() else {
                 return unmapped("a theorem priority beyond u32");
             };
-            let keys = |rt: &mut Rt<H<C>>| th.keys().iter().map(|k| native_key(rt, k)).collect::<Result<Vec<_>, _>>();
+            let keys = |rt: &mut Rt<H<C>>| th.keys().iter().map(|k| local_key(rt, k)).collect::<Result<Vec<_>, _>>();
             // A proof that is a constant (not a host handle): its name.
             let proof_const = (proof.erase().obj_tag() == EXPR_CONST as usize && !proof.is_external())
                 .then(|| proof.erase().field(0).downcast::<lean::Name>().expect("a constant's name"));
@@ -3475,6 +3491,14 @@ mod tests {
                     assert!(key_eq(roundtrip.borrow(), key.borrow()), "{decoded:?}");
                 }
                 assert!(rt.elab().m.info().big_lits.contains_key(&big));
+                let local = |s| K::fvar(Obj::<lean::Name>::of_str(s), n(2));
+                let (root, alias) = (local("head"), local("alias"));
+                let Key::FVar(root, 2) = local_key(rt, root.borrow()).unwrap() else { panic!() };
+                let Key::FVar(id, 2) = local_key(rt, alias.borrow()).unwrap() else { panic!() };
+                assert_ne!(id, root);
+                rt.elab().m.st().add_fvar_alias(id, root);
+                assert_eq!(local_key(rt, alias.borrow()).unwrap(), Key::FVar(root, 2));
+                assert!(native_key(rt, alias.borrow()).is_err());
             });
         }).unwrap().join().unwrap();
     }

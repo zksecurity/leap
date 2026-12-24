@@ -498,6 +498,11 @@ fn pad(out: &mut Vec<u8>, align: usize) {
 
 /// Encode a module's constants, `wf`, and `structural` equation sources into the random-access binary layout.
 pub(crate) fn write(st: &Store, cs: &[&Const], env: &Env) -> Vec<u8> {
+    write_in(st, cs, env, None)
+}
+
+/// Like [`write`], scoped to `wf` and `structural` equation entries owned by `module` when provided.
+pub(crate) fn write_in(st: &Store, cs: &[&Const], env: &Env, module: Option<u32>) -> Vec<u8> {
     let mut w = Writer::new(st, cs.len());
 
     // Pass 0: intern declaration, wf, and structural names first so `Zygote::install` touches only the name prefix.
@@ -505,10 +510,10 @@ pub(crate) fn write(st: &Store, cs: &[&Const], env: &Env) -> Vec<u8> {
     let mut wf_entries: Vec<(u32, &WfEqnInfo)> = Vec::new();
     let mut structural_entries: Vec<(u32, &StructuralEqnInfo)> = Vec::new();
     for c in cs {
-        if let Some(info) = env.wf_get(st, c.name) {
+        if let Some(info) = env.wf_get_in(st, c.name, module) {
             wf_entries.push((w.name(c.name), info));
         }
-        if let Some(info) = env.structural_get(st, c.name) {
+        if let Some(info) = env.structural_get_in(st, c.name, module) {
             structural_entries.push((w.name(c.name), info));
         }
     }

@@ -328,6 +328,47 @@ impl InstTrieVis for Trie {
     }
 }
 
+/// Liberal matching compares sibling keys even when they refer to distinct locals.
+/// The caller owns the mapping from native variables to Lean's `FVarId` names.
+pub(crate) trait LiberalMatch {
+    fn engine(&mut self) -> &mut Meta;
+    fn cmp_fvars(&mut self, x: u32, y: u32) -> std::cmp::Ordering;
+}
+
+/// Lean's `getMatchLiberal` visits the star root and then every leaf beneath the matching root.
+/// The order of siblings breaks ties between theorems with the same priority.
+pub(crate) fn dt_get_match_liberal<T: MatchTree>(ctx: &mut impl LiberalMatch, trie: &T, e: Expr) -> R<Vec<(T::Value, u32)>> {
+    let root = trie.root();
+    if !trie.has_children(ctx.engine(), root) {
+        return Ok(Vec::new());
+    }
+    let m = ctx.engine();
+    let reduced = m.dt_reduce(e, true)?;
+    let (_, args) = m.st.app_args(reduced);
+    let num_args = args.len() as u32;
+    let (key, _) = m.dt_key_args_mode(reduced, true, true)?;
+    let mut out = Vec::new();
+    if let Some(star) = trie.edge(ctx.engine(), root, Key::Star) {
+        trie.push_values(star, &mut out);
+    }
+    if key != Key::Star {
+        let mut todo = trie.edge(ctx.engine(), root, key).into_iter().collect::<Vec<_>>();
+        let mut keys = Vec::new();
+        while let Some(node) = todo.pop() {
+            crate::units::unit(crate::units::Path::Traverse);
+            trie.push_values(node, &mut out);
+            trie.push_child_keys(ctx.engine(), node, &mut keys);
+            keys.sort_unstable_by(|&a, &b| match (a, b) {
+                (Key::FVar(x, i), Key::FVar(y, j)) if x != y => ctx.cmp_fvars(x, y).then(i.cmp(&j)),
+                _ => ctx.engine().dt_key_cmp(a, b),
+            });
+            keys.dedup();
+            todo.extend(keys.drain(..).rev().filter_map(|key| trie.edge(ctx.engine(), node, key)));
+        }
+    }
+    Ok(out.into_iter().map(|value| (value, num_args)).collect())
+}
+
 /// Shape of a `MatchTree` node's visible outgoing edges.
 #[derive(Clone, Copy)]
 pub enum ChildShape<N> {
@@ -1442,7 +1483,7 @@ impl MappedFlatTrie {
     fn try_map(path: &std::path::Path, stamp: u64, schema: u64, validate_contents: bool) -> Result<Self, String> {
         let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mmap = crate::artifact::map_immutable(&file).map_err(|e| format!("{}: {e}", path.display()))?;
-        mmap.advise(memmap2::Advice::Random).map_err(|e| format!("{}: {e}", path.display()))?;
+        mmap.advise(leap_sys::mmap::scattered_reads()).map_err(|e| format!("{}: {e}", path.display()))?;
         let mmap = std::sync::Arc::new(mmap);
         let data: &[u8] = &mmap;
         if data.len() < 56 || &data[..8] != INST_TRIE_MAGIC {
@@ -2596,36 +2637,6 @@ impl Meta {
         Ok(self.dt_get_match_core(trie, e)?.1)
     }
 
-    /// Lean's `getMatchLiberal` visits the star root and then every leaf beneath the matching root.
-    pub fn dt_get_match_liberal<Tr: MatchTree + ?Sized>(&mut self, trie: &Tr, e: Expr) -> R<Vec<(Tr::Value, u32)>> {
-        let root = trie.root();
-        if !trie.has_children(self, root) {
-            return Ok(Vec::new());
-        }
-        self.with_transparency(T::Reducible, |m| {
-            let reduced = m.dt_reduce(e, true)?;
-            let (_, args) = m.st.app_args(reduced);
-            let num_args = args.len() as u32;
-            let (key, _) = m.dt_key_args_mode(reduced, true, true)?;
-            let mut out = Vec::new();
-            if let Some(star) = trie.edge(m, root, Key::Star) {
-                trie.push_values(star, &mut out);
-            }
-            if key != Key::Star {
-                let mut todo = trie.edge(m, root, key).into_iter().collect::<Vec<_>>();
-                let mut keys = Vec::new();
-                while let Some(node) = todo.pop() {
-                    crate::units::unit(crate::units::Path::Traverse);
-                    trie.push_values(node, &mut out);
-                    trie.push_child_keys(m, node, &mut keys);
-                    keys.sort_unstable_by(|&a, &b| m.dt_key_cmp(a, b));
-                    keys.dedup();
-                    todo.extend(keys.drain(..).rev().filter_map(|key| trie.edge(m, node, key)));
-                }
-            }
-            Ok(out.into_iter().map(|value| (value, num_args)).collect())
-        })
-    }
     /// The matches of `e` and the key of `e` (Lean's `getMatchCore`).
     fn dt_get_match_core<Tr: MatchTree + ?Sized>(&mut self, trie: &Tr, e: Expr) -> R<(Key, Vec<Tr::Value>)> {
         let root = trie.root();

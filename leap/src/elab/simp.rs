@@ -3099,7 +3099,7 @@ impl<C: Core> Elab<C> {
             if ctx.cfg.index {
                 me.m.dt_get_match_with_extra(trie, e)
             } else {
-                me.m.dt_get_match_liberal(trie, e)
+                crate::meta::discr::dt_get_match_liberal(me, trie, e)
             }
         })
     }

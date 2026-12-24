@@ -270,11 +270,12 @@ fn decode_perms(cur: &mut &[u8]) -> Option<FixedParamPerms> {
 }
 
 /// Encode a module's `recursion` JSON value (from `ModuleData`) into the compact binary clique
-/// stream `blob`, recording `(name_hash, clique_offset)` entries into `index`.
+/// stream `blob`, recording `(name_hash, clique_offset, module_idx)` entries into `index`.
 pub(crate) fn encode_cliques_json_into(
+    module: u32,
     cliques: &serde_json::Value,
     blob: &mut Vec<u8>,
-    index: &mut Vec<(u64, u32)>,
+    index: &mut Vec<(u64, u32, u32)>,
 ) {
     if cliques.is_null() || cliques.as_object().is_some_and(|o| o.is_empty()) {
         return;
@@ -287,7 +288,7 @@ pub(crate) fn encode_cliques_json_into(
             blob.extend_from_slice(&(decls.len() as u32).to_le_bytes());
             for dn in decls {
                 encode_json_name(dn, blob);
-                index.push((hash_json_name(dn), off));
+                index.push((hash_json_name(dn), off, module));
             }
             let pos = clique["recArgPos"].as_array().expect("recArgPos");
             blob.extend_from_slice(&(pos.len() as u32).to_le_bytes());
@@ -302,7 +303,7 @@ pub(crate) fn encode_cliques_json_into(
             blob.extend_from_slice(&(decls.len() as u32).to_le_bytes());
             for dn in decls {
                 encode_json_name(dn, blob);
-                index.push((hash_json_name(dn), off));
+                index.push((hash_json_name(dn), off, module));
             }
             encode_json_name(&clique["nonRec"], blob);
             let var_namess = clique["varNamess"].as_array().expect("variable names");
@@ -347,14 +348,15 @@ impl BaseRecEqnIndex {
     }
 
     #[inline]
-    fn index_entry(&self, i: usize) -> (u64, u32) {
-        let base = self.index_start + i * 12;
+    fn index_entry(&self, i: usize) -> (u64, u32, u32) {
+        let base = self.index_start + i * 16;
         let h = u64::from_le_bytes(self.raw[base..base + 8].try_into().unwrap());
         let off = u32::from_le_bytes(self.raw[base + 8..base + 12].try_into().unwrap());
-        (h, off)
+        let module = u32::from_le_bytes(self.raw[base + 12..base + 16].try_into().unwrap());
+        (h, off, module)
     }
 
-    fn find_matching(&self, names: &crate::name::Names, mut n: Name) -> Option<(u32, usize, usize)> {
+    fn find_matching(&self, names: &crate::name::Names, mut n: Name, owner: Option<u32>) -> Option<(u32, usize, usize)> {
         if self.index_count == 0 {
             return None;
         }
@@ -366,7 +368,7 @@ impl BaseRecEqnIndex {
         parts.reverse();
         let h = hash_native_parts(names, &parts);
 
-        // Lower bound for `h` in the sorted `(hash, offset)` index.
+        // Lower bound for `h` in the sorted `(hash, offset, module)` index.
         let mut lo = 0usize;
         let mut hi = self.index_count;
         while lo < hi {
@@ -385,10 +387,14 @@ impl BaseRecEqnIndex {
             end += 1;
         }
 
-        // Scan matching hashes in reverse offset order to preserve last-wins semantics.
+        // Scan matching hashes in reverse offset order to preserve last-wins semantics;
+        // when `owner` is known, restrict to cliques belonging to that dependency module.
         let blob = self.blob();
         for i in (lo..end).rev() {
-            let (_, off) = self.index_entry(i);
+            let (_, off, module) = self.index_entry(i);
+            if let Some(want) = owner && module != want {
+                continue;
+            }
             let mut cur = &blob[off as usize..];
             let kind = read_u8(&mut cur).expect("corrupt set-data.bin recursion record");
             assert!(kind <= 1, "corrupt set-data.bin recursion kind {kind}");
@@ -402,16 +408,16 @@ impl BaseRecEqnIndex {
         None
     }
 
-    pub(crate) fn contains(&self, names: &crate::name::Names, n: Name) -> bool {
-        self.find_matching(names, n).is_some()
+    pub(crate) fn contains(&self, names: &crate::name::Names, n: Name, owner: Option<u32>) -> bool {
+        self.find_matching(names, n, owner).is_some()
     }
 
-    pub(crate) fn is_mutual_head(&self, names: &crate::name::Names, n: Name) -> bool {
-        matches!(self.find_matching(names, n), Some((_, 0, n_decls)) if n_decls > 1)
+    pub(crate) fn is_mutual_head(&self, names: &crate::name::Names, n: Name, owner: Option<u32>) -> bool {
+        matches!(self.find_matching(names, n, owner), Some((_, 0, n_decls)) if n_decls > 1)
     }
 
-    pub(crate) fn get(&self, names: &mut crate::name::Names, n: Name) -> Option<std::sync::Arc<RecEqnInfo>> {
-        let (off, _, _) = self.find_matching(names, n)?;
+    pub(crate) fn get(&self, names: &mut crate::name::Names, n: Name, owner: Option<u32>) -> Option<std::sync::Arc<RecEqnInfo>> {
+        let (off, _, _) = self.find_matching(names, n, owner)?;
         let mut cur = &self.blob()[off as usize..];
         let info = decode_clique_into(names, &mut cur).expect("corrupt set-data.bin recursion clique");
         Some(std::sync::Arc::new(info))
@@ -488,10 +494,56 @@ impl FunIndInfo {
 }
 
 impl<C: Core> Elab<C> {
+    /// Owning module key for [`DefinitionMetadata`] lookups: `Name::ANON` when running without module tracking,
+    /// otherwise the defining module visible for `name` (falling back to the current module for in-progress decls).
+    #[inline]
+    pub(in crate::elab) fn def_owner(&self, name: Name) -> Name {
+        if self.m.installed_modules().is_none() {
+            Name::ANON
+        } else {
+            self.m.defining_module_of(name).unwrap_or(self.module)
+        }
+    }
+
+    /// Owning module key for [`DefinitionMetadata`] insertions in the active module.
+    #[inline]
+    pub(in crate::elab) fn current_def_owner(&self) -> Name {
+        if self.m.installed_modules().is_none() { Name::ANON } else { self.module }
+    }
+
+    /// Look up `FunIndInfo` for realized principle `induct_name` in the current module, any visible
+    /// loaded holder module (covering both the original defining module and adopters when a
+    /// realization merged with an imported copy), or Lean's `funIndInfoExt` (for dependency images).
+    /// Taking the first visible holder that has an entry matches stock's first-holder lookup because
+    /// every holder that realized an outer principle records identical metadata, while a nested unary
+    /// principle is exported by none.
+    pub(in crate::elab) fn lookup_fun_ind_info(&mut self, induct_name: Name) -> R<Option<FunIndInfo>> {
+        let cur = self.current_def_owner();
+        if let Some(info) = self.command.definitions.fun_ind_infos.get(&(induct_name, cur)) {
+            return Ok(Some(info.clone()));
+        }
+        let holders = self.m.module_holders(induct_name);
+        for &holder in &holders {
+            if holder != cur
+                && let Some(info) = self.command.definitions.fun_ind_infos.get(&(induct_name, holder))
+            {
+                return Ok(Some(info.clone()));
+            }
+        }
+        let found = self.lean_meta_fun_ind_info(induct_name)?;
+        if let Some(ref info) = found
+            && let [holder] = holders.as_slice()
+        {
+            self.command.definitions.fun_ind_infos.insert((induct_name, *holder), info.clone());
+        }
+        Ok(found)
+    }
+
     /// Record an imported or Lean-realized `FunIndInfo` in the current elaborator's definition metadata.
     pub(crate) fn record_fun_ind_info(&mut self, name: Name, fun_name: Name, level_mask: Vec<bool>, params: &[String]) {
         if let Some(info) = FunIndInfo::from_record(name, fun_name, level_mask, params) {
-            self.command.definitions.fun_ind_infos.insert(name, info);
+            let owner = self.current_def_owner();
+            self.command.definitions.fun_ind_infos.insert((name, owner), info);
         }
     }
     /// The recursion metadata of the cliques whose functions are constants from `first` on, as JSON: what a module
@@ -500,9 +552,10 @@ impl<C: Core> Elab<C> {
         use serde_json::json;
         let names = &self.m.st_ref().names;
         let env = self.m.env();
+        let owner = self.current_def_owner();
         let name = |n| crate::record::name_json(names, n);
         let mut seen = rustc_hash::FxHashSet::default();
-        let cliques = env.since(self.m.st_ref(), first).filter_map(|c| self.command.definitions.rec_eqn_infos.get(&c.name))
+        let cliques = env.since(self.m.st_ref(), first).filter_map(|c| self.command.definitions.rec_eqn_infos.get(&(c.name, owner)))
             .filter(|info| seen.insert(std::sync::Arc::as_ptr(info)));
         let perms_json = |p: &FixedParamPerms| json!({"numFixed": p.num_fixed, "perms": p.perms, "revDeps": p.rev_deps});
         cliques.into_iter().map(|info| match &**info {
@@ -525,7 +578,8 @@ impl<C: Core> Elab<C> {
         wf: &[(Name, crate::env::WfEqnInfo)],
         wf_packers: &[(Name, Vec<Vec<Name>>)],
         structural: &[(Name, crate::env::StructuralEqnInfo)],
-    ) -> Vec<(Name, Option<std::sync::Arc<RecEqnInfo>>)> {
+    ) -> Vec<((Name, Name), Option<std::sync::Arc<RecEqnInfo>>)> {
+        let owner = self.current_def_owner();
         let to_perms = |num_fixed: u32, perms: &[Vec<Option<u32>>], rev_deps: &[Vec<Vec<u32>>]| FixedParamPerms {
             num_fixed: num_fixed as usize,
             perms: perms.iter().map(|p| p.iter().map(|x| x.map(|k| k as usize)).collect()).collect(),
@@ -549,7 +603,7 @@ impl<C: Core> Elab<C> {
             });
             for &dn in &w.decl_names {
                 seen_wf.insert(dn);
-                prev.push((dn, self.command.definitions.rec_eqn_infos.insert(dn, info.clone())));
+                prev.push(((dn, owner), self.command.definitions.rec_eqn_infos.insert((dn, owner), info.clone())));
             }
         }
         let struct_pos: rustc_hash::FxHashMap<Name, usize> = structural.iter().map(|(n, s)| (*n, s.rec_arg_pos as usize)).collect();
@@ -566,18 +620,18 @@ impl<C: Core> Elab<C> {
             });
             for &dn in &s.decl_names {
                 seen_struct.insert(dn);
-                prev.push((dn, self.command.definitions.rec_eqn_infos.insert(dn, info.clone())));
+                prev.push(((dn, owner), self.command.definitions.rec_eqn_infos.insert((dn, owner), info.clone())));
             }
         }
         prev
     }
 
     /// Roll back [`Self::install_stand_in_recursion`] on a retryable stand-in failure.
-    pub fn rollback_stand_in_recursion(&mut self, prev: Vec<(Name, Option<std::sync::Arc<RecEqnInfo>>)>) {
-        for (n, old) in prev.into_iter().rev() {
+    pub fn rollback_stand_in_recursion(&mut self, prev: Vec<((Name, Name), Option<std::sync::Arc<RecEqnInfo>>)>) {
+        for (k, old) in prev.into_iter().rev() {
             match old {
-                Some(info) => { self.command.definitions.rec_eqn_infos.insert(n, info); }
-                None => { self.command.definitions.rec_eqn_infos.remove(&n); }
+                Some(info) => { self.command.definitions.rec_eqn_infos.insert(k, info); }
+                None => { self.command.definitions.rec_eqn_infos.remove(&k); }
             }
         }
     }
@@ -587,32 +641,53 @@ impl<C: Core> Elab<C> {
         self.command.definitions.rec_eqn_base = base;
     }
 
+    /// Returns `Some(owner_mod_idx)` when `name` may be read from `rec_eqn_base`:
+    /// `Some(None)` without a module table, `Some(Some(idx))` when owned by an imported module `idx`,
+    /// and `None` when not visible or owned by the current module.
+    fn base_rec_owner(&self, name: Name) -> Option<Option<u32>> {
+        let Some(modules) = self.m.installed_modules() else { return Some(None) };
+        let owner_name = self.m.defining_module_of(name)?;
+        if owner_name == self.module {
+            return None;
+        }
+        Some(Some(modules.index(owner_name)?))
+    }
+
     /// Whether `name` has structural or well-founded recursion metadata (local/restored or in the snapshot base).
     pub(in crate::elab) fn has_rec_eqn_info(&self, name: Name) -> bool {
-        self.command.definitions.rec_eqn_infos.contains_key(&name)
-            || self.command.definitions.rec_eqn_base.as_ref().is_some_and(|b| b.contains(&self.m.st_ref().names, name))
+        let owner = self.def_owner(name);
+        self.command.definitions.rec_eqn_infos.contains_key(&(name, owner))
+            || self.base_rec_owner(name).is_some_and(|owner_idx| {
+                self.command.definitions.rec_eqn_base.as_ref().is_some_and(|b| b.contains(&self.m.st_ref().names, name, owner_idx))
+            })
     }
 
     /// Whether `name` is the first function of a mutual recursion clique.
     fn is_mutual_rec_head(&self, name: Name) -> bool {
-        if let Some(info) = self.command.definitions.rec_eqn_infos.get(&name) {
+        let owner = self.def_owner(name);
+        if let Some(info) = self.command.definitions.rec_eqn_infos.get(&(name, owner)) {
             let (RecEqnInfo::Structural { decl_names, .. } | RecEqnInfo::Wf { decl_names, .. }) = &**info;
             return decl_names.len() > 1 && decl_names[0] == name;
         }
-        self.command.definitions.rec_eqn_base.as_ref().is_some_and(|b| b.is_mutual_head(&self.m.st_ref().names, name))
+        self.base_rec_owner(name).is_some_and(|owner_idx| {
+            self.command.definitions.rec_eqn_base.as_ref().is_some_and(|b| b.is_mutual_head(&self.m.st_ref().names, name, owner_idx))
+        })
     }
 
     /// Look up `name`'s recursion metadata, decoding it on demand from the snapshot base on a miss.
     pub(in crate::elab) fn rec_eqn_info(&mut self, name: Name) -> Option<std::sync::Arc<RecEqnInfo>> {
-        if let Some(info) = self.command.definitions.rec_eqn_infos.get(&name) {
+        let owner = self.def_owner(name);
+        if let Some(info) = self.command.definitions.rec_eqn_infos.get(&(name, owner)) {
             return Some(info.clone());
         }
+        let owner_idx = self.base_rec_owner(name)?;
         let base = self.command.definitions.rec_eqn_base.clone()?;
-        base.get(&mut self.m.st().names, name)
+        base.get(&mut self.m.st().names, name, owner_idx)
     }
 
     /// Install the recursion metadata [`Self::recursion_json`] recorded under each function of its clique.
     pub fn restore_recursion(&mut self, cliques: &serde_json::Value) {
+        let owner = self.current_def_owner();
         fn parse<T: serde::de::DeserializeOwned>(v: &serde_json::Value) -> T { serde_json::from_value(v.clone()).expect("recursion metadata") }
         for clique in cliques.as_array().expect("recursion cliques") {
             let names = &mut self.m.st().names;
@@ -630,7 +705,7 @@ impl<C: Core> Elab<C> {
             let info = std::sync::Arc::new(info);
             let (RecEqnInfo::Structural { decl_names, .. } | RecEqnInfo::Wf { decl_names, .. }) = &*info;
             for &n in decl_names {
-                self.command.definitions.rec_eqn_infos.insert(n, info.clone());
+                self.command.definitions.rec_eqn_infos.insert((n, owner), info.clone());
             }
         }
     }
@@ -1739,7 +1814,8 @@ impl<C: Core> Elab<C> {
     /// keeps none of it (`MapDeclarationExtension`'s `replay?` takes the outer realization's constants' entries).
     fn set_fun_ind_info(&mut self, info: FunIndInfo, exported: bool) {
         let record = crate::record::Record::FunIndInfo { name: info.induct_name, fun_name: info.fun_name, level_mask: info.level_mask.clone(), params: info.params.iter().map(|p| p.to_string()).collect() };
-        self.command.definitions.fun_ind_infos.insert(info.induct_name, info);
+        let owner = self.current_def_owner();
+        self.command.definitions.fun_ind_infos.insert((info.induct_name, owner), info);
         if self.in_file && exported {
             self.m.add_entry(&record);
             self.effects.entries.push(record);
@@ -2049,7 +2125,7 @@ impl<C: Core> Elab<C> {
         let t = self.m.let_to_have(t)?;
         self.add_realized_const(decl_names[0], Const { name: induct, lparams: ci.lparams.clone(), ty: t, kind: Kind::Thm { value: value.into(), all: Block::Alone }, unsafe_: false })?;
         if decl_names.len() == 1 {
-            let unary_info = self.command.definitions.fun_ind_infos.get(&unary).cloned().ok_or_else(|| crate::meta::Ex::error("unary induction principle has no argument metadata"))?;
+            let unary_info = self.lookup_fun_ind_info(unary)?.ok_or_else(|| crate::meta::Ex::error("unary induction principle has no argument metadata"))?;
             let mut j = 0;
             let params = perms.perms[0].iter().map(|p| {
                 if p.is_some() {
@@ -2645,8 +2721,8 @@ mod reserved_tests {
             decl_names: vec![first, second], rec_arg_pos: vec![0, 0],
             perms: FixedParamPerms { num_fixed: 0, perms: vec![], rev_deps: vec![] },
         });
-        e.command.definitions.rec_eqn_infos.insert(first, info.clone());
-        e.command.definitions.rec_eqn_infos.insert(second, info);
+        e.command.definitions.rec_eqn_infos.insert((first, Name::ANON), info.clone());
+        e.command.definitions.rec_eqn_infos.insert((second, Name::ANON), info);
         e
     }
 
@@ -2700,5 +2776,191 @@ mod reserved_tests {
             let n = e.m.st.names.str(matcher, s);
             assert!(e.reserved_name(n).is_none());
         }
+    }
+
+    #[test]
+    fn unimported_sibling_is_invisible_to_module_of_and_rec_eqn_info() {
+        use crate::modules::{Exported, Modules};
+
+        let mut meta = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let ty = meta.st.prop();
+        let dep = meta.st.names.of("Pkg.Dep");
+        let sib_b = meta.st.names.of("Pkg.SibB");
+        let sib_a = meta.st.names.of("Pkg.SibA");
+        let only_in_b = meta.st.names.of("onlyInB");
+        let shared = meta.st.names.of("shared");
+
+        let mut modules = Modules::empty();
+        let dep_id = modules.add_module(dep, &[], false);
+        let sib_b_id = modules.add_module(sib_b, &[], false);
+        let _sib_a_id = modules.add_module(sib_a, &[(dep_id, false, false, false)], false);
+        meta.modules = Some(modules);
+
+        let mk_def = |name| Const {
+            name,
+            lparams: vec![],
+            ty,
+            kind: Kind::Def { value: ty, hints: Hints::Abbrev, all: Block::Alone, partial: false },
+            unsafe_: false,
+        };
+
+        meta.enter_module(dep);
+        meta.add_const(mk_def(shared), Exported::AsIs);
+        meta.enter_module(sib_b);
+        meta.add_const(mk_def(only_in_b), Exported::AsIs);
+        meta.add_const(mk_def(shared), Exported::AsIs);
+
+        let mut e = Elab::new(meta);
+        e.module = sib_b;
+        let b_info = std::sync::Arc::new(RecEqnInfo::Structural {
+            decl_names: vec![only_in_b],
+            rec_arg_pos: vec![0],
+            perms: FixedParamPerms { num_fixed: 0, perms: vec![], rev_deps: vec![] },
+        });
+        e.command.definitions.rec_eqn_infos.insert((only_in_b, sib_b), b_info);
+
+        // Also put `onlyInB` (owned by `sib_b_id`) and `shared` (owned by `dep_id` and `sib_b_id`)
+        // in a `BaseRecEqnIndex`.
+        let clique_b_json = serde_json::json!([
+            {
+                "structural": [["onlyInB"]],
+                "recArgPos": [0],
+                "perms": { "numFixed": 0, "perms": [[]], "revDeps": [[]] }
+            },
+            {
+                "structural": [["shared"]],
+                "recArgPos": [1],
+                "perms": { "numFixed": 0, "perms": [[]], "revDeps": [[]] }
+            }
+        ]);
+        let clique_dep_json = serde_json::json!([{
+            "structural": [["shared"]],
+            "recArgPos": [0],
+            "perms": { "numFixed": 0, "perms": [[]], "revDeps": [[]] }
+        }]);
+        let mut blob = Vec::new();
+        let mut index = Vec::new();
+        encode_cliques_json_into(sib_b_id, &clique_b_json, &mut blob, &mut index);
+        encode_cliques_json_into(dep_id, &clique_dep_json, &mut blob, &mut index);
+        index.sort_unstable();
+        let mut raw = Vec::new();
+        let blob_start = 0;
+        raw.extend_from_slice(&blob);
+        let blob_end = raw.len();
+        let index_start = raw.len();
+        for &(h, off, mod_idx) in &index {
+            raw.extend_from_slice(&h.to_le_bytes());
+            raw.extend_from_slice(&off.to_le_bytes());
+            raw.extend_from_slice(&mod_idx.to_le_bytes());
+        }
+        e.set_base_recursion(Some(std::sync::Arc::new(BaseRecEqnIndex::from_validated(
+            std::sync::Arc::from(raw),
+            blob_start,
+            blob_end,
+            index_start,
+            index.len(),
+        ))));
+
+        // Switch to `SibA` (imports `Dep`, does NOT import `SibB`, has NOT defined `onlyInB`).
+        e.module = sib_a;
+        e.m.enter_module(sib_a);
+
+        assert_eq!(e.m.defining_module_of(only_in_b), None);
+        assert_eq!(e.m.module_of(only_in_b), None);
+        assert!(!e.is_imported_const(only_in_b));
+        assert!(!e.has_rec_eqn_info(only_in_b));
+        assert!(e.rec_eqn_info(only_in_b).is_none());
+
+        assert_eq!(e.m.defining_module_of(shared), Some(dep));
+        assert_eq!(e.m.module_of(shared), Some(dep));
+        assert!(e.is_imported_const(shared));
+        assert!(e.has_rec_eqn_info(shared));
+        match e.rec_eqn_info(shared).as_deref() {
+            Some(RecEqnInfo::Structural { rec_arg_pos, .. }) => assert_eq!(rec_arg_pos, &[0]),
+            other => panic!("expected Dep's structural RecEqnInfo for shared, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fun_ind_info_lookup_handles_adopted_realization_and_preserves_sibling_isolation() {
+        use crate::modules::{Exported, Modules};
+
+        let mut meta = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let ty = meta.st.prop();
+        let def_mod = meta.st.names.of("Pkg.Def");
+        let real1 = meta.st.names.of("Pkg.Real1");
+        let real2 = meta.st.names.of("Pkg.Real2");
+        let down = meta.st.names.of("Pkg.Down");
+        let sib = meta.st.names.of("Pkg.Sib");
+        let f_name = meta.st.names.of("f");
+        let unary_ind = meta.st.names.of("f._unary.induct_unfolding");
+        let pub_ind = meta.st.names.of("f.induct_unfolding");
+
+        let mut modules = Modules::empty();
+        let def_id = modules.add_module(def_mod, &[], true);
+        let real1_id = modules.add_module(real1, &[(def_id, false, false, false)], true);
+        let real2_id = modules.add_module(real2, &[(real1_id, false, false, false), (def_id, false, false, false)], true);
+        let _down_id = modules.add_module(down, &[(real2_id, false, false, false), (real1_id, false, false, false), (def_id, false, false, false)], true);
+        let _sib_id = modules.add_module(sib, &[(def_id, false, false, false)], true);
+        meta.modules = Some(modules);
+
+        let mk_thm = |name| Const {
+            name,
+            lparams: vec![],
+            ty,
+            kind: Kind::Thm { value: ty.into(), all: Block::Alone },
+            unsafe_: false,
+        };
+        let mk_def = |name| Const {
+            name,
+            lparams: vec![],
+            ty,
+            kind: Kind::Def { value: ty, hints: Hints::Abbrev, all: Block::Alone, partial: false },
+            unsafe_: false,
+        };
+
+        // `Def` defines `f`; `Real1` realizes both principles privately without exporting `FunIndInfo`.
+        meta.enter_module(def_mod);
+        meta.add_const(mk_def(f_name), Exported::AsIs);
+        meta.enter_module(real1);
+        meta.add_const(mk_thm(unary_ind), Exported::Absent);
+        meta.add_const(mk_thm(pub_ind), Exported::Absent);
+
+        // `Real2` imports `Real1`, adopts `Real1`'s copies (`def_owner` stays `Real1`),
+        // keeps `unary_ind` private (`Exported::Absent`) and exports `pub_ind` (`Exported::Axiom`),
+        // recording both `FunIndInfo` entries under `current_def_owner()` (`Real2`).
+        meta.enter_module(real2);
+        assert!(meta.adopt_const(&mk_thm(unary_ind), Exported::Absent));
+        assert!(meta.adopt_const(&mk_thm(pub_ind), Exported::Axiom));
+        let mut e = Elab::new(meta);
+        e.module = real2;
+        assert_eq!(e.def_owner(unary_ind), real1);
+        assert_eq!(e.def_owner(pub_ind), real1);
+        assert_eq!(e.current_def_owner(), real2);
+        e.set_fun_ind_info(
+            FunIndInfo { fun_name: f_name, induct_name: unary_ind, level_mask: vec![], params: vec!["param", "target"] },
+            false,
+        );
+        e.set_fun_ind_info(
+            FunIndInfo { fun_name: f_name, induct_name: pub_ind, level_mask: vec![], params: vec!["target", "target"] },
+            true,
+        );
+        let found_in_real2 = e.lookup_fun_ind_info(unary_ind).unwrap().expect("must find current module's FunIndInfo on adopted unary");
+        assert_eq!(found_in_real2.params, vec!["param", "target"]);
+
+        // `Down` imports `Real2` plainly: `pub_ind` is exposed by adopter `Real2` (while `def_owner` is
+        // still `Real1`), whereas `Real2`'s private `unary_ind` is not exposed.
+        e.module = down;
+        e.m.enter_module(down);
+        assert_eq!(e.def_owner(pub_ind), real1);
+        let found_in_down = e.lookup_fun_ind_info(pub_ind).unwrap().expect("must find visible adopter's FunIndInfo");
+        assert_eq!(found_in_down.params, vec!["target", "target"]);
+        assert!(e.lookup_fun_ind_info(unary_ind).unwrap().is_none(), "private adopted realization must not leak to plain importer");
+
+        // Unrelated sibling `Sib` (imports only `Def`) must not see `Real2`'s `FunIndInfo`.
+        e.module = sib;
+        e.m.enter_module(sib);
+        assert!(e.lookup_fun_ind_info(pub_ind).unwrap().is_none());
+        assert!(e.lookup_fun_ind_info(unary_ind).unwrap().is_none());
     }
 }

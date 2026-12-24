@@ -539,8 +539,9 @@ impl<C: Core> Elab<C> {
                 lparams: clique[0].lparams.clone(),
                 fix_eq,
             });
+            let owner = self.current_def_owner();
             for &nm in &names {
-                self.command.definitions.pf_eqn_infos.insert(nm, info.clone());
+                self.command.definitions.pf_eqn_infos.insert((nm, owner), info.clone());
                 self.m.info_mut().partial_fixpoint.insert(nm);
                 self.pend_entry(crate::record::Record::Tag(crate::record::Tag::PartialFixpoint, nm));
             }
@@ -569,7 +570,8 @@ impl<C: Core> Elab<C> {
     /// whose fixed parameters come first, `fun xs => fix α inst F h` (`lfp_monotone` for a lattice), its value `F`
     /// applied to the function at `xs`.
     pub(in crate::elab) fn pf_eqn_info(&mut self, c: Name) -> Option<std::sync::Arc<EqnInfo>> {
-        if let Some(info) = self.command.definitions.pf_eqn_infos.get(&c) {
+        let owner = self.def_owner(c);
+        if let Some(info) = self.command.definitions.pf_eqn_infos.get(&(c, owner)) {
             return Some(info.clone());
         }
         if !self.m.info().partial_fixpoint.contains(&c) {
@@ -578,7 +580,7 @@ impl<C: Core> Elab<C> {
         if let Some(info) = crate::elab::lean_meta::partial_fixpoint_eqn_info(self, c) {
             let info = std::sync::Arc::new(info);
             for &nm in &info.decl_names {
-                self.command.definitions.pf_eqn_infos.insert(nm, info.clone());
+                self.command.definitions.pf_eqn_infos.insert((nm, owner), info.clone());
             }
             return Some(info);
         }
@@ -633,7 +635,7 @@ impl<C: Core> Elab<C> {
         })();
         self.m.set_lctx(saved);
         let info = std::sync::Arc::new(r?);
-        self.command.definitions.pf_eqn_infos.insert(c, info.clone());
+        self.command.definitions.pf_eqn_infos.insert((c, owner), info.clone());
         Some(info)
     }
 

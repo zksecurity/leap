@@ -1,7 +1,7 @@
 //! Parsing a file (`Lean/Parser/Module.lean`): the header, then one command at a time from where the last one
 //! stopped, recovering from errors as stock does; and the [`Frontend`] a driver runs a file with, which keeps
 //! the parser state between commands.
-use super::engine::{Antiquot, Arg, Ctx, Engine, Graph, Interp, Kinds, P, Pid, Scope, St, line_starts};
+use super::engine::{Antiquot, Arg, Ctx, DepCheck, Engine, Graph, Interp, Kinds, P, Pid, Scope, St, line_starts};
 use super::eval::{Preds, Rt, V};
 use super::tokens::TokenTable;
 use super::parsers::{Parsers, Src};
@@ -86,9 +86,20 @@ impl File {
 
     /// `parseCommand`: the next command in `scope`.
     pub fn command(&mut self, ps: &Parsers, rt: &mut dyn Interp, scope: &Arc<Scope>) -> Stx {
+        self.command_with_deps(ps, rt, scope, None)
+    }
+
+    pub(super) fn command_with_deps(
+        &mut self,
+        ps: &Parsers,
+        rt: &mut dyn Interp,
+        scope: &Arc<Scope>,
+        dep_check: Option<DepCheck<'_>>,
+    ) -> Stx {
         let c = Ctx { verso: self.verso, verso_module: self.verso_module, ..Parsers::ctx(scope.clone()) };
         let mut e = Engine::new(&ps.g, rt, &ps.k, &self.src, &self.lines, ps.antiquot_expr);
         e.verso_k = Some(&ps.verso_k);
+        e.dep_check = dep_check;
         let mut stx;
         self.errors.clear();
         loop {
@@ -204,12 +215,24 @@ pub struct Frontend {
     pub imports: Vec<Import>,
     /// Whether the header declares `module` (`globalLevel != .private`).
     pub is_module: bool,
+    /// Categories present in the imported scope (plus any imported scoped categories materialized later).
+    /// Cached imported parsers check `DeclDep::Cat` lazily against this set on first dispatch (stock
+    /// captures `s.categories` at each `OLeanEntry.toEntry` in import order; these differ only if a
+    /// later-imported module declares a category referenced by an earlier module's parser, or if a
+    /// scoped parser depends on a category from another module).
+    imported_cats: rustc_hash::FxHashSet<Name>,
+    /// First `Pid` allocated after the imported scope was constructed; parsers at or above this id
+    /// were compiled locally for this module and skip imported-dependency checks.
+    local_pid_start: Pid,
+    /// Per-module memo of lazy first-dispatch dependency checks for cached imported parser `Pid`s.
+    checked_pids: FxHashMap<Pid, Option<Arc<str>>>,
 }
 
 /// A frontend's parser state (`Frontend::save`).
 pub struct Saved {
     scopes: Vec<Arc<Scope>>,
     delimits_local: Vec<bool>,
+    imported_cats: rustc_hash::FxHashSet<Name>,
 }
 
 impl Frontend {
@@ -223,19 +246,49 @@ impl Frontend {
         };
         let is_module = header_is_module(&header);
         let imports = header_imports(src.names(), &header);
-        (Frontend { file, scopes: Vec::new(), delimits_local: Vec::new(), imports, is_module }, header)
+        (Frontend {
+            file,
+            scopes: Vec::new(),
+            delimits_local: Vec::new(),
+            imports,
+            is_module,
+            imported_cats: Default::default(),
+            local_pid_start: 0,
+            checked_pids: FxHashMap::default(),
+        }, header)
+    }
+
+    /// Build a `Frontend` directly from parsed imports (used by unit tests).
+    #[cfg(test)]
+    pub(crate) fn for_test(text: &str, imports: Vec<Import>, is_module: bool) -> Frontend {
+        Frontend {
+            file: File::new(text),
+            scopes: Vec::new(),
+            delimits_local: Vec::new(),
+            imports,
+            is_module,
+            imported_cats: Default::default(),
+            local_pid_start: 0,
+            checked_pids: FxHashMap::default(),
+        }
     }
 
     /// The parser state the file starts from: what its imports declare.
     pub fn start(&mut self, ps: &mut Parsers, src: &mut Src, export: &Export) {
         self.scopes = vec![Arc::new(ps.scope(src, export, &self.imports, self.is_module))];
         self.delimits_local = vec![true];
+        self.imported_cats = self.scope().cats.keys().copied().collect();
+        self.local_pid_start = ps.g.next_pid();
+        self.checked_pids.clear();
     }
 
     /// Like [`Frontend::start`], for a single-module build that does not reuse prefix scopes.
     pub fn start_once(&mut self, ps: &mut Parsers, src: &mut Src, export: &Export) {
         self.scopes = vec![Arc::new(ps.scope_once(src, export, &self.imports, self.is_module))];
         self.delimits_local = vec![true];
+        self.imported_cats = self.scope().cats.keys().copied().collect();
+        self.local_pid_start = ps.g.next_pid();
+        self.checked_pids.clear();
     }
 
     /// The parser state in force.
@@ -252,7 +305,13 @@ impl Frontend {
                 let mut preds = Preds::new(ps.command_memo());
                 let mut rt = Rt::new(src, &ps.k, self.file.src.clone(), &mut preds);
                 let scope = self.scope().clone();
-                self.file.command(ps, &mut rt, &scope)
+                let dep_check = Some(DepCheck {
+                    ps,
+                    imported_cats: &self.imported_cats,
+                    local_pid_start: self.local_pid_start,
+                    checked: &mut self.checked_pids,
+                });
+                self.file.command_with_deps(ps, &mut rt, &scope, dep_check)
             };
             if let Some(failure) = self.file.lean_error.take() { ps.failures.push(failure); }
             if self.file.needed.is_empty() && self.file.needed_unsupported.is_empty() && self.file.needed_scoped.is_empty() && self.file.needed_lean_binds.is_empty() {
@@ -348,13 +407,19 @@ impl Frontend {
 
     /// The parser state, for `Frontend::restore`.
     pub fn save(&self) -> Saved {
-        Saved { scopes: self.scopes.clone(), delimits_local: self.delimits_local.clone() }
+        Saved {
+            scopes: self.scopes.clone(),
+            delimits_local: self.delimits_local.clone(),
+            imported_cats: self.imported_cats.clone(),
+        }
     }
 
     /// Go back to the parser state `save` gave.
     pub fn restore(&mut self, s: &Saved) {
         self.scopes.clone_from(&s.scopes);
         self.delimits_local.clone_from(&s.delimits_local);
+        self.imported_cats.clone_from(&s.imported_cats);
+        self.checked_pids.clear();
     }
 
     /// `activateScoped`: the entries scoped to `ns` come into force in the current scope.
@@ -372,19 +437,22 @@ impl Frontend {
                     for entry in compiled.iter().skip(prev_len) {
                         if let crate::parse::engine::Scoped::Category(c, _) = entry {
                             cats.insert(*c);
+                            self.imported_cats.insert(*c);
                         }
                     }
                 }
                 crate::parse::engine::DeferredScoped::Decoded(entry) => {
                     if let crate::parse::engine::Scoped::Category(c, _) = entry {
                         cats.insert(*c);
+                        self.imported_cats.insert(*c);
                     }
                     ps.push_deferred_scoped(entry.clone(), &mut compiled);
                 }
-                crate::parse::engine::DeferredScoped::Raw(module, e) => match ps.read(src, &cats, e) {
-                    Ok(x) => {
+                crate::parse::engine::DeferredScoped::Raw(module, e) => match ps.read_imported(src, &cats, Some(&**module), e) {
+                    Ok((x, _)) => {
                         if let crate::parse::engine::Scoped::Category(c, _) = &x {
                             cats.insert(*c);
+                            self.imported_cats.insert(*c);
                         }
                         compiled.push_back(x);
                     }
@@ -1022,6 +1090,27 @@ pub fn parse_raw_header_or_builtin(
         return builtin_res;
     }
     res
+}
+
+/// Parse a Lean file header with the standalone `Parser.parseHeader` grammar (`HEADER_BUILTIN_TOKENS`,
+/// `identWithPartialTrailingDot`) and pass the resulting `Lean.Parser.Module.header` syntax tree
+/// (including partial/erroneous headers, as stock `Parser.parseHeader` returns) to `f`.
+pub fn with_parsed_raw_header<R>(source: &str, f: impl FnOnce(&Names, &Stx) -> R) -> R {
+    RAW_HEADER_GRAMMAR.with(|cell| {
+        let RawHeaderGrammar { g, k, scope, header, antiquot_expr, names } = &mut *cell.borrow_mut();
+        let src_rc: Arc<str> = source.into();
+        let lines = line_starts(source);
+        let c = Parsers::ctx(scope.clone());
+        let mut rt = NullInterp { names, saw_nested_antiquot: false };
+        let mut e = Engine::new(g, &mut rt, k, &src_rc, &lines, *antiquot_expr);
+        let mut s = St::new(source.len(), 0);
+        e.whitespace(&c, &mut s);
+        if !s.has_error() {
+            e.run(*header, &c, &mut s);
+        }
+        let stx = if s.size() == 0 { Stx::Missing } else { s.back() };
+        f(rt.names, &stx)
+    })
 }
 
 /// Parse a Lean file header with Lean's full `Parser.parseHeader` grammar and error reporting

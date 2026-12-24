@@ -218,8 +218,8 @@ pub struct MetaHost<C: Core> {
     /// next live conversion continues.
     info_projection: Option<info::Projection>,
     info_history: crate::meta::projection::History,
-    /// Lazy imported-declaration index for fast LSP `textDocument/completion`.
-    completion_index: Option<lsp_server::CompletionIndex>,
+    /// Lazy imported-declaration index and pending batch state for fast LSP `textDocument/completion`.
+    completion: lsp_server::CompletionState,
     /// The `[deprecated_arg]` entries of the declarations whose applications named arguments so far in the module.
     pub(in crate::elab) deprecated_args: FxHashMap<crate::name::Name, Vec<(crate::name::Name, Option<crate::name::Name>)>>,
     /// The module's linter step so far (`lean_meta_frontend_linters`): instructions converting its info trees, and
@@ -271,11 +271,25 @@ pub struct MetaHost<C: Core> {
     diagnostic_runs: usize,
     /// Nesting depth of read-only diagnostic/linter frames (inherited by tasks they spawn).
     in_diagnostic_run: usize,
+    /// Active isolated realization scope (`realize::isolated_scope`), shared with tasks forked inside it so each
+    /// scope starts from a fixed depth-sliced base without repeating run IDs across tasks or nested scopes.
+    realize_scope: Option<std::rc::Rc<std::cell::RefCell<RealizeRunScope>>>,
+    /// Overflow counter when an isolated scope exceeds `REALIZE_MAX_DEPTH` or `REALIZE_DEPTH_STRIDE` runs.
+    realize_overflow_runs: usize,
+    /// Active top-level asynchronous theorem proof epoch, isolating proof-body Lean runs from `runs`.
+    proof_run_epoch: Option<u32>,
+    /// Per-epoch counter of Lean runs executed inside each top-level theorem proof body.
+    proof_run_counts: FxHashMap<u32, usize>,
+    /// Overflow counter when a module exceeds `PROOF_RUN_MAX_EPOCHS` or a proof exceeds `PROOF_RUN_STRIDE` runs.
+    proof_overflow_runs: usize,
     /// The engine's universe metavariable count when each Lean run started, for the order of the metavariables the
     /// run names (`LMVarOrder`).
     run_lmvar_counts: Vec<u32>,
     /// The engine's universe metavariable count when each diagnostic/linter Lean run started (`LMVarOrder`).
     diagnostic_run_lmvar_counts: Vec<u32>,
+    /// The engine's universe metavariable count when each proof-body or overflow Lean run started (`LMVarOrder`),
+    /// keyed by run ID.
+    proof_run_lmvar_counts: FxHashMap<usize, u32>,
     /// The images the interpreter's objects live in.
     im: Images,
     /// `Simp.mainCore` calls on the native simp, and those that ran from IR by reason.
@@ -330,12 +344,6 @@ pub struct MetaHost<C: Core> {
     tasks: Vec<Option<TaskMark>>,
     /// The environments of the `evalConst`s running, innermost last: where the IR of a function the runtime lacks
     /// is found (`Host::resolve`).
-    /// Changed Lean `EnvExtension` states (for extensions with `replay?`) captured during a realization, replayed
-    /// onto requesting branches when a memoized realization is reused.
-    realization_ext_replays: FxHashMap<crate::name::Name, Vec<env::RealizationExtReplay>>,
-    /// Post-realization extension state snapshots keyed by each realized constant name, served for
-    /// `EnvExtension.getState (asyncMode := .async _) (asyncDecl := d)` across branches (like `matchEqnsExt`).
-    realization_exts: FxHashMap<crate::name::Name, Obj>,
     eval_envs: Vec<env::State>,
     /// The environments of `eval_envs` the running task began with, held for it.
     eval_envs_held: Vec<Obj>,
@@ -504,11 +512,22 @@ impl<C: Core> Drop for TaskElaboration<C> {
     fn drop(&mut self) { self.sync.end_declaration(); }
 }
 
+/// Per-`isolated_scope` Lean run counter and lmvar table, shared via `Rc` with any Lean `Task` forked inside the
+/// scope so a task polled during a nested scope or after the scope exits continues advancing its own scope's
+/// monotonic counter rather than colliding with another scope's reset counter.
+pub(super) struct RealizeRunScope {
+    pub(super) depth: usize,
+    pub(super) runs: usize,
+    pub(super) lmvar_counts: Vec<u32>,
+}
+
 /// The host's state of the native calls running in a task (`MetaHost`'s fields of the same names).
 struct TaskCalls<C: Core> {
     tasks: Vec<Option<TaskMark>>,
     core_depth: u32,
     in_diagnostic_run: usize,
+    realize_scope: Option<std::rc::Rc<std::cell::RefCell<RealizeRunScope>>>,
+    proof_run_epoch: Option<u32>,
     simp_runs: Vec<simp::ActiveRun>,
     parsing: parser::Parsing<C>,
     core_state: Option<Obj<lean_rt::view::StRef<lean_rt::views::CoreState>>>,
@@ -558,6 +577,8 @@ impl<C: Core> TaskContext<C> {
                 tasks: Vec::new(),
                 core_depth: h.core_depth,
                 in_diagnostic_run: h.in_diagnostic_run,
+                realize_scope: h.realize_scope.clone(),
+                proof_run_epoch: h.proof_run_epoch,
                 simp_runs: Vec::new(),
                 parsing: Default::default(),
                 core_state: None,
@@ -629,7 +650,7 @@ impl<C: Core> TaskContext<C> {
         let h = &mut rt.host;
         let c = &mut self.calls;
         macro_rules! fields { ($($f:ident),* $(,)?) => { $(swap(&mut h.$f, &mut c.$f);)* } }
-        fields!(tasks, core_depth, in_diagnostic_run, simp_runs, parsing, info_conv, realizing, command, lean_frames, command_aux, adds_native, eval_envs,
+        fields!(tasks, core_depth, in_diagnostic_run, realize_scope, proof_run_epoch, simp_runs, parsing, info_conv, realizing, command, lean_frames, command_aux, adds_native, eval_envs,
             eval_envs_held, term_states, unfold_failure, fresh_marks, message_scope, forward_depth, formatting_message, format_names,
             unfold_reducible_caches);
         // Native code holds the cell; the task's Lean caller is its value.
@@ -657,6 +678,13 @@ impl<C: Core> Host for MetaHost<C> {
     }
     fn can_hold_local_handles(&self) -> bool { self.has_elab() }
     fn resolve_export_symbol(&self, sym: &str) -> Option<Option<usize>> { precompiled::resolve_export_symbol(self, sym) }
+    #[inline(always)]
+    fn bind_closure_target(rt: &mut Rt<Self>, g: u32) -> lean_rt::interp::R<u32> {
+        if rt.host.exts.enclosing_scopes.is_empty() {
+            return Ok(g);
+        }
+        env::bind_isolated_closure_target(rt, g)
+    }
     fn cell_context(rt: &Rt<Self>) -> &usize { env::cell_context(rt) }
     /// Printed output goes into the message lines of the module elaborating.
     fn console(rt: &mut Rt<Self>, fd: i32, b: &[u8]) -> std::io::Result<()> {
@@ -774,6 +802,40 @@ impl<C: Core> Host for MetaHost<C> {
     /// module's.
     fn resolve(rt: &mut Rt<Self>, f: u32) -> lean_rt::interp::R<bool> {
         let work = |rt: &mut Rt<Self>| -> lean_rt::interp::R<bool> {
+            if rt.is_absorbing() && rt.host.eval_envs.is_empty() {
+                if !rt.host.has_elab() {
+                    return Ok(false);
+                }
+                let resolve_absorbed = |rt: &mut Rt<Self>, id: u32| -> lean_rt::interp::R<bool> {
+                    let raw = rt.fns[id as usize].raw_name();
+                    if env::is_multi_owner_fun(rt, id, raw) || (id as usize) < rt.fns.imported_len() {
+                        return Ok(false);
+                    }
+                    let Some(decl) = env::unambiguous_build_ir_decl(rt, raw) else {
+                        return Ok(false);
+                    };
+                    let ir_addr = decl.addr();
+                    let ir = decl.downcast::<lean_rt::views::IrDecl>().map_err(Trap)?;
+                    rt.add_ir_decl(ir);
+                    rt.refuse_signature_errors();
+                    rt.host.exts.resolved_ir.insert(id, ir_addr);
+                    Ok(true)
+                };
+                if !resolve_absorbed(rt, f)? {
+                    return Ok(false);
+                }
+                let pending = rt.pending_direct_callees(f);
+                for g in pending {
+                    if !rt.has_pending_direct_callees(f) {
+                        break;
+                    }
+                    if !resolve_absorbed(rt, g)? {
+                        rt.revoke_decl_module_for(f);
+                        break;
+                    }
+                }
+                return Ok(true);
+            }
             let env = match rt.host.eval_envs.last() {
                 Some(env) => env.clone(),
                 // No module is being elaborated (the runtime's initializers).
@@ -2330,7 +2392,7 @@ fn write_startup_pack_if_missing(mut raw: Vec<([u8; 32], std::path::PathBuf, usi
     let idx_tmp = dir.join(format!("{stem}.idx.tmp.{}", std::process::id()));
     let out_file = std::fs::File::create(&pack_tmp).ok()?;
     // Cap individual write(2) calls at 64 KiB so filesystems with large folios (e.g. ext4 on Linux 7.0)
-    // do not allocate 1-2 MiB folios in the page cache that inflate subsequent `MADV_RANDOM` mmap PSS.
+    // do not allocate 1-2 MiB folios in the page cache that inflate the PSS of later mappings.
     const WRITE_CHUNK: usize = 64 << 10;
     let mut writer = std::io::BufWriter::with_capacity(WRITE_CHUNK, out_file);
     let mut entries: Vec<([u8; 32], PackedSection)> = Vec::with_capacity(planned.len());
@@ -2810,7 +2872,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         find_neg_cache: FxHashMap::default(),
         info_projection: None,
         info_history: Default::default(),
-        completion_index: None,
+        completion: Default::default(),
         deprecated_args: FxHashMap::default(),
         linter_instructions: [0; 2],
         linter_time: [std::time::Duration::ZERO; 2],
@@ -2846,8 +2908,14 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         runs: 0,
         diagnostic_runs: 0,
         in_diagnostic_run: 0,
+        realize_scope: None,
+        realize_overflow_runs: 0,
+        proof_run_epoch: None,
+        proof_run_counts: FxHashMap::default(),
+        proof_overflow_runs: 0,
         run_lmvar_counts: Vec::new(),
         diagnostic_run_lmvar_counts: Vec::new(),
+        proof_run_lmvar_counts: FxHashMap::default(),
         im: Images::new(Vec::new()),
         simp_counts: simp::Counts::default(),
         simp_runs: Vec::new(),
@@ -2870,8 +2938,6 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         record_exts: None,
         adds_native: None,
         tasks: Vec::new(),
-        realization_ext_replays: FxHashMap::default(),
-        realization_exts: FxHashMap::default(),
         eval_envs: Vec::new(),
         eval_envs_held: Vec::new(),
         term_states: Default::default(),
@@ -5165,8 +5231,7 @@ pub(crate) fn restore_frontend_linters<C: Core>(e: &mut Elab<C>, saved: &Fronten
     rt.host.info_projection = None;
     rt.host.info_history = Default::default();
     rt.host.deprecated_args.clear();
-    rt.host.realization_ext_replays.clear();
-    rt.host.realization_exts.clear();
+    rt.host.exts.clear_realization_state();
     rt.host.section_vars = None;
     rt.host.open_decls_cache = None;
     rt.host.outer_scopes.clear();
@@ -5218,11 +5283,18 @@ pub fn begin_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, settings: 
     }
     let rt = &mut meta.rt;
     rt.clear_shared_refs();
+    rt.elab().proof_run_epochs = 0;
     rt.host.runs = 0;
     rt.host.diagnostic_runs = 0;
     rt.host.in_diagnostic_run = 0;
+    rt.host.realize_scope = None;
+    rt.host.realize_overflow_runs = 0;
+    rt.host.proof_run_epoch = None;
+    rt.host.proof_run_counts.clear();
+    rt.host.proof_overflow_runs = 0;
     rt.host.run_lmvar_counts.clear();
     rt.host.diagnostic_run_lmvar_counts.clear();
+    rt.host.proof_run_lmvar_counts.clear();
     rt.host.info_epoch = 0;
     rt.host.frozen_mctxs.clear();
     rt.host.reducible_target_cache = None;
@@ -5234,8 +5306,7 @@ pub fn begin_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, settings: 
     rt.host.info_projection = None;
     rt.host.info_history = Default::default();
     rt.host.deprecated_args.clear();
-    rt.host.realization_ext_replays.clear();
-    rt.host.realization_exts.clear();
+    rt.host.exts.clear_realization_state();
     rt.host.info_elaborators_key = None;
     rt.host.info_elaborators.clear();
     rt.host.boxed_fn_cache.clear();
@@ -5283,11 +5354,18 @@ pub fn begin_stand_in_module<C: Core>(
         return Ok(());
     };
     let rt = &mut meta.rt;
+    rt.elab().proof_run_epochs = 0;
     rt.host.runs = 0;
     rt.host.diagnostic_runs = 0;
     rt.host.in_diagnostic_run = 0;
+    rt.host.realize_scope = None;
+    rt.host.realize_overflow_runs = 0;
+    rt.host.proof_run_epoch = None;
+    rt.host.proof_run_counts.clear();
+    rt.host.proof_overflow_runs = 0;
     rt.host.run_lmvar_counts.clear();
     rt.host.diagnostic_run_lmvar_counts.clear();
+    rt.host.proof_run_lmvar_counts.clear();
     rt.host.info_epoch = 0;
     rt.host.frozen_mctxs.clear();
     rt.host.reducible_target_cache = None;
@@ -5299,8 +5377,7 @@ pub fn begin_stand_in_module<C: Core>(
     rt.host.info_projection = None;
     rt.host.info_history = Default::default();
     rt.host.deprecated_args.clear();
-    rt.host.realization_ext_replays.clear();
-    rt.host.realization_exts.clear();
+    rt.host.exts.clear_realization_state();
     rt.host.info_elaborators_key = None;
     rt.host.info_elaborators.clear();
     rt.host.boxed_fn_cache.clear();
@@ -7391,6 +7468,45 @@ pub(in crate::elab::lean_meta) fn with_diagnostic_run<C: Core, T>(
     out
 }
 
+/// Run a top-level asynchronous theorem proof body in its own `proof_run_epoch` ID slice so whether the proof runs
+/// inline on the owner or on a proof reader never shifts `rt.host.runs` or the proof's own `_uniq` names.
+pub(in crate::elab) fn with_proof_body_runs<C: Core, T>(
+    e: &mut Elab<C>,
+    epoch: Option<u32>,
+    f: impl FnOnce(&mut Elab<C>) -> T,
+) -> T {
+    let Some(epoch) = epoch else { return f(e); };
+    let entered = Meta::<C>::enter_alone().map(|mut meta| {
+        let prev = meta.rt.host.proof_run_epoch;
+        let fresh = prev.is_none();
+        if fresh {
+            meta.rt.host.proof_run_epoch = Some(epoch);
+            meta.rt.host.proof_run_counts.remove(&epoch);
+        }
+        (prev, fresh)
+    });
+    struct Reset<C: Core> {
+        entered: Option<(Option<u32>, bool)>,
+        epoch: u32,
+        _marker: std::marker::PhantomData<fn() -> C>,
+    }
+    impl<C: Core> Drop for Reset<C> {
+        fn drop(&mut self) {
+            if let Some((prev, fresh)) = self.entered {
+                let mut meta = Meta::<C>::enter_alone().expect("meta layer loaded on proof-body exit");
+                meta.rt.host.proof_run_epoch = prev;
+                if fresh && (self.epoch as usize) <= frame::PROOF_RUN_MAX_EPOCHS {
+                    let lo = frame::PROOF_RUN_BASE + (self.epoch as usize - 1) * frame::PROOF_RUN_STRIDE;
+                    let hi = lo + frame::PROOF_RUN_STRIDE;
+                    meta.rt.host.proof_run_lmvar_counts.retain(|&id, _| id < lo || id >= hi);
+                }
+            }
+        }
+    }
+    let _reset = Reset::<C> { entered, epoch, _marker: std::marker::PhantomData };
+    f(e)
+}
+
 fn file_build() -> bool {
     IMPORTS.with(|i| i.borrow().is_some())
 }
@@ -7825,7 +7941,9 @@ impl EditorInput {
             Self::Ready(input) => Ok(input.clone()),
             Self::Frozen { env, info, end_pos } => {
                 let mut meta = Meta::enter(e).ok_or("meta layer unavailable")?;
-                let input = lsp_server::mk_snap_input(&mut meta.rt, info.stx.borrow(), *end_pos, env.borrow(), info.complete())?;
+                let trees = info::cap_lsp_info_trees(&mut meta.rt, info.complete(), env.borrow())
+                    .map_err(|Trap(t)| t)?;
+                let input = lsp_server::mk_snap_input(&mut meta.rt, info.stx.borrow(), *end_pos, env.borrow(), trees)?;
                 *self = Self::Ready(input.clone());
                 Ok(input)
             }

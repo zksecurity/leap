@@ -889,6 +889,10 @@ pub(in crate::elab::lean_meta) fn lookup_simp_folders_in_env<C: Core>(
     Ok(Some((folders, builtin_only)))
 }
 
+pub(super) fn cached_ir_decl_map_ext<C: Core>(rt: &Rt<H<C>>) -> Option<Ref<'static>> {
+    rt.host.exts.compiler_entries.ir_decl_map_ext
+}
+
 pub(super) fn ir_decl_map_ext<C: Core>(rt: &mut Rt<H<C>>) -> R<Option<Ref<'static>>> {
     if let Some(ext) = rt.host.exts.compiler_entries.ir_decl_map_ext {
         return Ok(Some(ext));

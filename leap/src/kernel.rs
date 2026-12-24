@@ -29,13 +29,6 @@ fn internal_message(e: &leap_kernel::error::Error) -> Option<String> {
     matches!(e, leap_kernel::error::Error::Internal(_)).then(|| format!("unexpected internal error: kernel: {e}"))
 }
 
-/// A lasting memo entry, logged for rollback.
-enum Logged {
-    Name(Name),
-    Level(Level),
-    Expr(Expr),
-}
-
 /// Sparse pages split between base (`< PERSIST_BASE`) and persisted (`>= PERSIST_BASE`) segments
 /// so persisted IDs never allocate an 8 MiB gap table.
 #[derive(Default)]
@@ -96,7 +89,11 @@ pub struct ToKernel {
     local_dense: Vec<(u32, kt::Expr)>,
     local_gen: u32,
     local_base: u32,
-    log: Vec<Logged>,
+    name_log: Vec<Name>,
+    level_log: Vec<Level>,
+    expr_log: Vec<Expr>,
+    /// Counts wholesale clears of `exprs`; a checkpoint from another epoch has no offset in `expr_log`.
+    expr_epoch: u64,
     /// Constants declared under another name; while there are any, every term is the declaration's own (a lasting
     /// term may mention a renamed constant).
     rename: FxHashMap<Name, Name>,
@@ -110,7 +107,12 @@ pub struct ToKernel {
 
 /// Where a lasting memo stands: [`ToKernel::rollback`] returns to it.
 #[derive(Clone, Copy)]
-pub struct Checkpoint(usize);
+pub struct Checkpoint {
+    names: usize,
+    levels: usize,
+    exprs: usize,
+    expr_epoch: u64,
+}
 
 impl ToKernel {
     const LOCAL_DENSE_LIMIT: usize = 1 << 20;
@@ -148,17 +150,30 @@ impl ToKernel {
     }
 
     pub fn checkpoint(&self) -> Checkpoint {
-        Checkpoint(self.log.len())
+        Checkpoint {
+            names: self.name_log.len(),
+            levels: self.level_log.len(),
+            exprs: self.expr_log.len(),
+            expr_epoch: self.expr_epoch,
+        }
     }
     /// Drop what was memoized since `cp`, whose kernel handles a rollback of the input to the matching checkpoint
     /// invalidates, and the declaration's own.
     pub fn rollback(&mut self, cp: Checkpoint) {
-        for l in self.log.drain(cp.0..) {
-            match l {
-                Logged::Name(n) => { self.names.remove(&n); }
-                Logged::Level(l) => { self.levels.remove(&l); }
-                Logged::Expr(e) => self.exprs.remove(e),
+        for n in self.name_log.drain(cp.names..) {
+            self.names.remove(&n);
+        }
+        for l in self.level_log.drain(cp.levels..) {
+            self.levels.remove(&l);
+        }
+        if self.expr_epoch == cp.expr_epoch {
+            for e in self.expr_log.drain(cp.exprs..) {
+                self.exprs.remove(e);
             }
+        } else {
+            self.exprs = ExprMemo::default();
+            self.expr_log.clear();
+            self.expr_epoch += 1;
         }
         self.reset();
     }
@@ -176,7 +191,7 @@ impl ToKernel {
             Part::Num(i) => k.num_name(pre, i.into()),
         };
         self.names.insert(n, h);
-        self.log.push(Logged::Name(n));
+        self.name_log.push(n);
         h
     }
 
@@ -197,7 +212,7 @@ impl ToKernel {
         let h = k.level(u);
         if lasting {
             self.levels.insert(l, h);
-            self.log.push(Logged::Level(l));
+            self.level_log.push(l);
         } else {
             self.local_levels.insert(l, h);
         }
@@ -233,7 +248,7 @@ impl ToKernel {
         if self.rename.is_empty() {
             if st.ex.is_lasting(e) && (self.view_terms.is_empty() || !self.view_terms.contains(&e)) {
                 self.exprs.insert(e, h);
-                self.log.push(Logged::Expr(e));
+                self.expr_log.push(e);
                 return;
             }
             if !st.ex.is_lasting(e) && let Some(idx) = Self::local_dense_idx(st, e) {
@@ -263,7 +278,8 @@ impl ToKernel {
         if k.view_generation() != self.view {
             self.view = k.view_generation();
             self.exprs = ExprMemo::default();
-            self.log.retain(|l| !matches!(l, Logged::Expr(_)));
+            self.expr_log.clear();
+            self.expr_epoch += 1;
             self.local_exprs.clear();
             self.bump_local_gen();
             self.view_terms.clear();
@@ -2197,6 +2213,130 @@ mod kernel_query_tests {
         let fresh = to.expr(&st, &mut k, term);
         let name = to.name(&st, &mut k, c);
         assert_eq!(k.get_node(fresh), Node::Const(name, kt::universe_args(&[])));
+    }
+
+    /// A view-generation change clears the lasting expression memo without shrinking or shifting the name/level
+    /// rollback logs, so rolling back to an earlier checkpoint never panics out-of-bounds.
+    #[test]
+    fn conversion_memo_rollback_survives_view_generation_change() {
+        use leap_kernel::parse::artifact::{Module as ArtifactModule, Provenance};
+        let mut st = Store::empty();
+        let dup = st.names.of("dup");
+        let e1 = st.prop();
+        let one = st.lv.succ(crate::level::LevelStore::ZERO);
+        let e2 = st.sort(one);
+        let e3 = st.app(e1, e2);
+        let e4 = st.app(e2, e1);
+        st.ex.set_checkpoint();
+        st.lv.checkpoint();
+
+        let mut k = Input::new(NonZeroUsize::MIN);
+        k.name_native_module(0, "HiddenA").unwrap();
+        k.name_native_module(1, "TargetB").unwrap();
+        let mod_a = ArtifactModule { index: 0, name: "HiddenA", toolchain: [0; 32], imports: &[], partial_axioms: &[], expose_all: true, expose_private_of: &[] };
+        let cp_a = k.begin_module_artifact(&mod_a).unwrap();
+        let dup_a = k.str_name(0, "dup");
+        let zero_a = k.level(Univ::Zero);
+        let prop_a = k.node(Node::Sort(zero_a));
+        k.declare(Declaration::Axiom {
+            signature: Signature { name: dup_a, params: Vec::new(), ty: prop_a },
+            unsafe_: false,
+        }).unwrap();
+        k.commit_module_artifact(cp_a, &mod_a, Provenance::Source).unwrap();
+
+        let mod_b = ArtifactModule { index: 1, name: "TargetB", toolchain: [0; 32], imports: &[], partial_axioms: &[], expose_all: true, expose_private_of: &[] };
+        let _cp_b = k.begin_module_artifact(&mod_b).unwrap();
+        let mut to = ToKernel::new();
+        // Populate lasting expression entries before the checkpoint.
+        let _ = to.expr(&st, &mut k, e1);
+        let _ = to.expr(&st, &mut k, e2);
+        let _ = to.expr(&st, &mut k, e3);
+        let _ = to.expr(&st, &mut k, e4);
+
+        let cp = k.checkpoint().unwrap();
+        let memo = to.checkpoint();
+        // Declaring `dup` in `TargetB` mints a copy and bumps `k.view_generation()`.
+        let dup_raw = to.name(&st, &mut k, dup);
+        let _ = k.declaration_name(dup_raw);
+        let _ = to.expr(&st, &mut k, e1);
+        k.rollback(cp).unwrap();
+        to.rollback(memo);
+        assert!(to.get(&st, e1).is_none());
+        assert!(!to.names.contains_key(&dup));
+    }
+
+    /// Even when enough names and levels are logged after a view-generation bump to grow past an earlier checkpoint,
+    /// rollback still removes every post-checkpoint name and level so later declarations cannot alias freed handles.
+    #[test]
+    fn conversion_memo_rollback_drops_post_checkpoint_names_and_levels_after_view_change() {
+        use leap_kernel::parse::artifact::{Module as ArtifactModule, Provenance};
+        let mut st = Store::empty();
+        let dup = st.names.of("dup");
+        let n1 = st.names.of("post_a");
+        let n2 = st.names.of("post_b");
+        let n3 = st.names.of("post_c");
+        let other = st.names.of("after_rollback");
+        let u = st.names.of("u");
+        let v = st.names.of("v");
+        let lu = st.lv.param(u);
+        let lv = st.lv.param(v);
+        let l_max = st.lv.max(lu, lv);
+        let l_succ = st.lv.succ(crate::level::LevelStore::ZERO);
+        let e1 = st.prop();
+        let e2 = st.app(e1, e1);
+        let e3 = st.app(e2, e1);
+        st.ex.set_checkpoint();
+        st.lv.checkpoint();
+
+        let mut k = Input::new(NonZeroUsize::MIN);
+        k.name_native_module(0, "HiddenA").unwrap();
+        k.name_native_module(1, "TargetB").unwrap();
+        let mod_a = ArtifactModule { index: 0, name: "HiddenA", toolchain: [0; 32], imports: &[], partial_axioms: &[], expose_all: true, expose_private_of: &[] };
+        let cp_a = k.begin_module_artifact(&mod_a).unwrap();
+        let dup_a = k.str_name(0, "dup");
+        let zero_a = k.level(Univ::Zero);
+        let prop_a = k.node(Node::Sort(zero_a));
+        k.declare(Declaration::Axiom {
+            signature: Signature { name: dup_a, params: Vec::new(), ty: prop_a },
+            unsafe_: false,
+        }).unwrap();
+        k.commit_module_artifact(cp_a, &mod_a, Provenance::Source).unwrap();
+
+        let mod_b = ArtifactModule { index: 1, name: "TargetB", toolchain: [0; 32], imports: &[], partial_axioms: &[], expose_all: true, expose_private_of: &[] };
+        let _cp_b = k.begin_module_artifact(&mod_b).unwrap();
+        let mut to = ToKernel::new();
+        // Record 3 lasting expression entries before the checkpoint.
+        let _ = to.expr(&st, &mut k, e1);
+        let _ = to.expr(&st, &mut k, e2);
+        let _ = to.expr(&st, &mut k, e3);
+
+        let cp = k.checkpoint().unwrap();
+        let memo = to.checkpoint();
+        let dup_raw = to.name(&st, &mut k, dup);
+        let _ = k.declaration_name(dup_raw);
+        let _ = to.expr(&st, &mut k, e1);
+        // Log more than 3 new names/levels after the view-generation bump.
+        let _ = to.name(&st, &mut k, n1);
+        let _ = to.name(&st, &mut k, n2);
+        let _ = to.name(&st, &mut k, n3);
+        let _ = to.level(&st, &mut k, l_max);
+
+        k.rollback(cp).unwrap();
+        to.rollback(memo);
+        assert!(!to.names.contains_key(&n1));
+        assert!(!to.names.contains_key(&n2));
+        assert!(!to.names.contains_key(&n3));
+        assert!(!to.levels.contains_key(&l_max));
+
+        // Re-interning different names and levels after rollback reuses the freed kernel indices;
+        // looking up the rolled-back entries afterwards must intern fresh handles rather than aliasing them.
+        let h_other = to.name(&st, &mut k, other);
+        let h_succ = to.level(&st, &mut k, l_succ);
+        let h_n1 = to.name(&st, &mut k, n1);
+        let h_max = to.level(&st, &mut k, l_max);
+        assert_ne!(h_n1, h_other);
+        assert_ne!(h_max, h_succ);
+        assert!(matches!(k.get_level(h_max), Univ::Max(_, _)));
     }
 
     #[test]

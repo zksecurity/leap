@@ -682,7 +682,8 @@ impl<C: Core> Elab<C> {
                 Some(crate::info::Red::Reducible),
             )?;
             self.fork_on_add(kind, false);
-            self.command.definitions.height_overrides.insert(f_name, f_height);
+            let owner = self.current_def_owner();
+            self.command.definitions.height_overrides.insert((f_name, owner), f_height);
             let c = self.cnst(f_name, &us);
             *fa = self.m.st().apps(c, xs);
         }

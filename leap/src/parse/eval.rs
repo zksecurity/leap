@@ -1448,6 +1448,9 @@ impl Interp for Rt<'_, '_> {
     fn names_mut(&mut self) -> &mut Names {
         self.src.names_mut()
     }
+    fn env_contains(&self, n: Name) -> bool {
+        self.src.env_contains(n) || self.src.boot().is_some_and(|(_, b)| b.contains(n))
+    }
     fn pred(&mut self, f: &V, arg: Arg) -> Result<bool, String> {
         let mut src = self.src.builtin();
         let mut e = Eval::new(&mut src, &mut self.preds.g, self.k, &mut self.preds.memo);

@@ -334,6 +334,11 @@ pub struct State {
 }
 
 impl State {
+    #[cfg(test)]
+    pub(crate) fn new_for_test<H: Host>() -> Box<State> {
+        Self::new::<H>()
+    }
+
     fn new<H: Host>() -> Box<State> {
         let tables: std::rc::Rc<[std::cell::Cell<*mut u64>]> =
             (0..MAX_MODULES).map(|_| std::cell::Cell::new(std::ptr::null_mut())).collect();

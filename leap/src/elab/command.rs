@@ -2005,6 +2005,45 @@ impl<C: Core> Elab<C> {
             let added = self.m.env_get(n).cloned().expect("a constant declare_inductive added");
             self.effects.consts.push(added);
         }
+        // Stock `addAuxRecs` (`Lean/Elab/MutualInductive.lean`) runs for non-coinductive
+        // inductives (`addAndFinalizeInductiveDecl`, not `elabFlatInductiveViews`): for each
+        // type in the block, it registers `t.rec_1`, `t.rec_2`, ... from `env.toKernelEnv.find?`
+        // until a name is absent, committing each as `.recursor`. A pre-existing constant at the
+        // next index (e.g. an imported `def T.rec_2`) is therefore rejected as a kind mismatch.
+        if !coinductive {
+            let check = self.with_exporting(false, |me| {
+                for &t in &types {
+                    let mut i = 1usize;
+                    loop {
+                        let Some(aux_rec) = me.m.st_ref().names.find_str(t, &format!("rec_{i}")) else { break };
+                        let Some(c) = me.m.find_kernel(aux_rec) else { break };
+                        let found_kind = match c.kind {
+                            crate::env::Kind::Rec { .. } => None,
+                            crate::env::Kind::Def { .. } => Some("Lean.ConstantKind.defn"),
+                            crate::env::Kind::Thm { .. } => Some("Lean.ConstantKind.thm"),
+                            crate::env::Kind::Axiom { .. } => Some("Lean.ConstantKind.axiom"),
+                            crate::env::Kind::Opaque { .. } => Some("Lean.ConstantKind.opaque"),
+                            crate::env::Kind::Quot { .. } => Some("Lean.ConstantKind.quot"),
+                            crate::env::Kind::Induct { .. } => Some("Lean.ConstantKind.induct"),
+                            crate::env::Kind::Ctor { .. } => Some("Lean.ConstantKind.ctor"),
+                        };
+                        if let Some(kind) = found_kind {
+                            return me.with_ref(&view_ref, |_| {
+                                err(format!(
+                                    "AddConstAsyncResult.commitConst: constant has kind {kind} but expected Lean.ConstantKind.recursor"
+                                ))
+                            });
+                        }
+                        i += 1;
+                    }
+                }
+                Ok(())
+            });
+            if let Err(e) = check {
+                self.set_exporting(command_view);
+                return Err(e);
+            }
+        }
         self.compile_published(&types)?;
         let structure = ds[0].kind() == self.k.structure;
         let class_inductive = ds[0].kind() == self.k.class_inductive;

@@ -77,8 +77,7 @@ fn link<H: Host>(
 ) -> Result<Linked, region::Error> {
     let start_mod = prefix.map_or(0, |p| p.modules);
     let start_fn = prefix.map_or(0, |p| p.fns);
-    // Individual `.oleap` regions are mapped with `MADV_RANDOM`, which disables kernel readahead
-    // and turns a cold uncached IR scan into serial single-page faults. Prefetch concurrently first.
+    // A cold uncached IR scan waits for each region's pages in turn. Prefetch concurrently first.
     if im.modules().len().saturating_sub(start_mod) >= 32 {
         let ranges: Vec<region::RegionRange> = im.modules()[start_mod..]
             .iter()

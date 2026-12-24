@@ -211,7 +211,9 @@ PY
 
 check_sidecars() {
   local home=$1 label=$2
-  local views slots
+  local views slots visibility
+  visibility=$(find "$home/.cache/leap/snapshot-mirrors" -name module-visibility.bin -type l -lname "$dist/programs/snapshots/*/module-visibility.bin" -print -quit)
+  [ -s "$visibility" ] || { echo "readonly-dist ($label): expected a link to the bundled module visibility table" >&2; exit 1; }
   views=$(find "$home/.cache/leap/snapshot-mirrors" -path '*/views/*.bin' 2> /dev/null | wc -l)
   slots=$(find "$home/.cache/leap/native-slots" -name '*.slots-*' 2> /dev/null | wc -l)
   [ "$views" -gt 0 ] || { echo "readonly-dist ($label): expected dependency views in $home/.cache/leap/snapshot-mirrors" >&2; exit 1; }

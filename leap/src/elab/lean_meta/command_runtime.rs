@@ -475,6 +475,12 @@ impl Reader {
             let mut handles = std::mem::take(&mut rt.host.hs);
             handles.retire_reader_private(rt.host.elab_ref().m.st_ref());
             rt.host.hs = handles;
+            rt.host.proof_run_epoch = None;
+            rt.host.proof_run_counts.clear();
+            rt.host.proof_overflow_runs = 0;
+            rt.host.proof_run_lmvar_counts.clear();
+            rt.host.realize_scope = None;
+            rt.host.realize_overflow_runs = 0;
         }
         if self.verify {
             let layer = Meta::<NativeMeta>::enter(&mut e).expect("reader runtime");
