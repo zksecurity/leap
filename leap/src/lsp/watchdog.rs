@@ -157,6 +157,7 @@ struct PendingRequest {
     uri: String,
     method: String,
     params: Value,
+    cancelled: bool,
 }
 
 /// Tracks transitive workspace imports per open document for stale-dependency notifications
@@ -356,12 +357,21 @@ impl Watchdog {
 
         // Re-forward preserved pending requests (e.g. `waitForDiagnostics` across a header-change restart).
         if preserve_waiters {
-            let to_resend: Vec<(RequestId, String, Value)> = self
-                .pending_requests
-                .iter()
-                .filter(|(_, req)| req.uri == uri)
-                .map(|(id, req)| (id.clone(), req.method.clone(), req.params.clone()))
-                .collect();
+            let mut to_resend: Vec<(RequestId, String, Value)> = Vec::new();
+            let mut to_cancel: Vec<RequestId> = Vec::new();
+            for (id, req) in &self.pending_requests {
+                if req.uri == uri {
+                    if req.cancelled {
+                        to_cancel.push(id.clone());
+                    } else {
+                        to_resend.push((id.clone(), req.method.clone(), req.params.clone()));
+                    }
+                }
+            }
+            for id in to_cancel {
+                self.pending_requests.remove(&id);
+                let _ = self.write_client(&Message::error(id, ErrorCode::RequestCancelled, ""));
+            }
             for (id, method, params) in to_resend {
                 let _ = handle.send(&Message::request(id, method, params));
             }
@@ -590,10 +600,12 @@ impl Watchdog {
                         qcancel.cancel();
                         self.pending_requests.remove(&cancel.id);
                         let _ = self.write_client(&Message::error(cancel.id, ErrorCode::RequestCancelled, ""));
-                    } else if let Some(uri) = self.pending_requests.get(&cancel.id).map(|r| r.uri.clone())
-                        && let Some(worker) = self.workers.get_mut(&uri)
-                    {
-                        let _ = worker.send(&Message::notification(method, params));
+                    } else if let Some(req) = self.pending_requests.get_mut(&cancel.id) {
+                        req.cancelled = true;
+                        let uri = req.uri.clone();
+                        if let Some(worker) = self.workers.get_mut(&uri) {
+                            let _ = worker.send(&Message::notification(method, params));
+                        }
                     }
                 }
             }
@@ -835,7 +847,7 @@ impl Watchdog {
         let crashed = worker.crashed;
         self.pending_requests.insert(
             id.clone(),
-            PendingRequest { uri, method: method.clone(), params: params.clone() },
+            PendingRequest { uri, method: method.clone(), params: params.clone(), cancelled: false },
         );
         // A crashed worker's requests wait for the restart its next `didChange` makes, as stock queues them.
         if crashed {
@@ -1238,10 +1250,18 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                             && let Some(qm) = result.get("__leapQueryModule").cloned()
                         {
                             let req_id = id.clone();
-                            let (req_uri, req_params) = {
+                            let (req_uri, req_params, was_cancelled) = {
                                 let req = wd.pending_requests.get(&req_id).expect("checked above");
-                                (req.uri.clone(), req.params.clone())
+                                (req.uri.clone(), req.params.clone(), req.cancelled)
                             };
+                            if was_cancelled {
+                                wd.pending_requests.remove(&req_id);
+                                if wd.write_client(&Message::error(req_id, ErrorCode::RequestCancelled, "")).is_err() {
+                                    wd.close_all_workers();
+                                    return 1;
+                                }
+                                continue;
+                            }
                             let parsed: Result<(String, i64, Vec<crate::lsp::refs::LeanModuleQuery>, Option<(String, Value)>), String> = (|| {
                                 let phase = qm.get("phase").and_then(Value::as_str)
                                     .ok_or_else(|| "missing or invalid __leapQueryModule.phase".to_owned())?;
@@ -1709,5 +1729,23 @@ mod tests {
         // When `second` finishes, its own handle is removed.
         remove_query_cancel_if_same(&mut cancels, &id, &second);
         assert!(!cancels.contains_key(&id));
+    }
+
+    #[test]
+    fn query_cancel_wakes_sleep_before_timeout() {
+        let cancel = Arc::new(QueryCancel::default());
+        let bg = cancel.clone();
+        let ready = Arc::new(std::sync::Barrier::new(2));
+        let bg_ready = ready.clone();
+        let started = std::time::Instant::now();
+        let t = std::thread::spawn(move || {
+            bg_ready.wait();
+            bg.sleep_cancellable(std::time::Duration::from_secs(60))
+        });
+        ready.wait();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cancel.cancel();
+        assert!(t.join().unwrap(), "sleep_cancellable must report cancellation");
+        assert!(started.elapsed() < std::time::Duration::from_secs(30), "cancel must wake sleep before full timeout");
     }
 }
