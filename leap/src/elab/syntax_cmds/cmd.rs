@@ -221,7 +221,7 @@ fn elab_syntax_exporting<H: Host>(h: &mut H, c: &SyntaxCmd, out: &mut Out) -> R<
     };
     // The category must be imported but is not directly referenced afterwards.
     h.record_extra_mod_use_from_decl(cat_decl, true)?;
-    h.add_const_term_info(&c.cat_stx, cat_decl, None);
+    h.add_const_term_info(&c.cat_stx, cat_decl, None)?;
     let ps = c.ps.clone();
     let prec_default = if is_atom_like(h, &ps) { MAX_PREC } else { LEAD_PREC };
     let prec = opt_prec(h, &c.prec)?.unwrap_or(prec_default);

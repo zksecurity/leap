@@ -113,8 +113,8 @@ pub fn aux_def<H: Host, T>(h: &mut H, decl: Name, define: impl FnOnce(&mut H) ->
     h.take_macro_scopes(4);
     let outer = h.enter_decl_context(decl);
     let r = define(h);
-    h.leave_decl_context(outer);
-    r
+    let left = h.leave_decl_context(outer);
+    r.and_then(|v| left.map(|()| v))
 }
 
 /// `elabAuxDef`'s name: `_aux_<module>___<suggestions>_<i>` in the current namespace, the first index

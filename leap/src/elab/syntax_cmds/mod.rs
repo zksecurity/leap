@@ -118,7 +118,7 @@ pub trait Host {
     /// Enter the quotation context of the definition `decl` a command elaborates (`withInitQuotContext` of its
     /// `declId`, `decl`'s last component): the scopes taken in it are its own.
     fn enter_decl_context(&mut self, decl: Name) -> Self::DeclContext;
-    fn leave_decl_context(&mut self, outer: Self::DeclContext);
+    fn leave_decl_context(&mut self, outer: Self::DeclContext) -> R<()>;
     /// The variables a quotation's expansion binds, `info`, `scp` and `quotCtx`: hygienic names in the macro scope
     /// the expansion runs in, fresh for each expansion.
     fn quot_vars(&mut self) -> [Name; 3];
@@ -164,7 +164,9 @@ pub trait Host {
     /// Record a `TermInfo` referencing `decl` at `stx` when `decl` is in the environment (`addCategoryInfo`,
     /// `addAliasInfo`, `elabParserName?`, `with_annotate_term`), wrapped in `ParentDeclCtx(parent)` when the
     /// annotation lives in a generated declaration's body (`with_annotate_term` in `ParserDescr`).
-    fn add_const_term_info(&mut self, _stx: &Stx, _decl: Name, _parent: Option<Name>) {}
+    fn add_const_term_info(&mut self, _stx: &Stx, _decl: Name, _parent: Option<Name>) -> R<()> {
+        Ok(())
+    }
 }
 
 /// What a command adds: constants in order, parser entries with how they are in force, and for the

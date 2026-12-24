@@ -114,7 +114,7 @@ impl<H: Host> Descr<'_, H> {
             "Lean.Parser.Syntax.nonReserved" => {
                 let atom = self.valid_atom(&arg(stx, 1))?;
                 let c = self.mk().n("Lean.ParserDescr.nonReservedSymbol");
-                self.h.add_const_term_info(&arg(stx, 0), c, self.parser_decl);
+                self.h.add_const_term_info(&arg(stx, 0), c, self.parser_decl)?;
                 let a = self.mk().str(&atom);
                 let f = self.mk().bool(false);
                 Ok((self.mk().app("Lean.ParserDescr.nonReservedSymbol", &[a, f]), 1))
@@ -124,7 +124,7 @@ impl<H: Host> Descr<'_, H> {
                 let ascii = self.valid_atom(&arg(stx, 3))?;
                 let preserve = !super::is_none(self.h, &arg(stx, 4));
                 let c = self.mk().n("Lean.ParserDescr.unicodeSymbol");
-                self.h.add_const_term_info(&arg(stx, 0), c, self.parser_decl);
+                self.h.add_const_term_info(&arg(stx, 0), c, self.parser_decl)?;
                 let (a, b, p) = (self.mk().str(&atom), self.mk().str(&ascii), self.mk().bool(preserve));
                 Ok((self.mk().app("Lean.ParserDescr.unicodeSymbol", &[a, b, p]), 1))
             }
@@ -189,7 +189,7 @@ impl<H: Host> Descr<'_, H> {
             return Ok(false);
         }
         if let Some(cat_decl) = self.h.parser_scope().cats.get(&cat).map(|c| c.decl) {
-            self.h.add_const_term_info(stx, cat_decl, None);
+            self.h.add_const_term_info(stx, cat_decl, None)?;
         }
         let prec = opt_prec(self.h, &arg(stx, 1))?;
         if !ctx.left_rec {
@@ -217,7 +217,7 @@ impl<H: Host> Descr<'_, H> {
         let name = self.erase(ident(id).ok_or("unsupported syntax")?);
         let alias_info = self.h.alias(name);
         if let Some(alias_info) = alias_info {
-            self.h.add_const_term_info(id, alias_info.decl, None);
+            self.h.add_const_term_info(id, alias_info.decl, None)?;
         }
         let info = alias_info.unwrap_or(AliasInfo::DEFAULT);
         let mut ps = args.iter().map(|a| self.process(a, ctx.nested())).collect::<R<Vec<_>>>()?;
@@ -314,12 +314,12 @@ impl<H: Host> Descr<'_, H> {
                 let decl = self.h.parser_scope().cats.get(&erased).map(|c| c.decl);
                 if let Some(decl) = decl {
                     self.h.record_extra_mod_use_from_decl(decl, true)?;
-                    self.h.add_const_term_info(id_stx, decl, None);
+                    self.h.add_const_term_info(id_stx, decl, None)?;
                 }
             }
             Res::Parser(c) | Res::Descr(c) => {
                 self.h.record_extra_mod_use_from_decl(c, true)?;
-                self.h.add_const_term_info(id_stx, c, None);
+                self.h.add_const_term_info(id_stx, c, None)?;
                 self.h.check_deprecated_const(id_stx, c)?;
             }
             Res::Alias => {}
@@ -379,7 +379,7 @@ impl<H: Host> Descr<'_, H> {
         let t = self.mk().bool(trailing);
         let f = if one { "Lean.ParserDescr.sepBy1" } else { "Lean.ParserDescr.sepBy" };
         let c = self.mk().n(f);
-        self.h.add_const_term_info(&arg(stx, 0), c, self.parser_decl);
+        self.h.add_const_term_info(&arg(stx, 0), c, self.parser_decl)?;
         Ok((self.mk().app(f, &[p, sep_e, psep, t]), 1))
     }
 }

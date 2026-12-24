@@ -4352,6 +4352,15 @@ macro_rules
 elab "elab_demo " x:term : term => do
   Lean.Elab.Term.elabTerm x none
 
+syntax (name := elabRuleStx) "elab_rule_demo " term : term
+
+elab_rules : term
+  | `(term| elab_rule_demo $x) => Lean.Elab.Term.elabTerm x none
+
+namespace LocalNs
+local syntax "local_sep1" sepBy1(term, ";") : tactic
+end LocalNs
+
 def useLetRec (n : Nat) : Nat :=
   let rec go (k : Nat) : Nat :=
     match k with

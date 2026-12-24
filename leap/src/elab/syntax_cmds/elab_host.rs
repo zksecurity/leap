@@ -125,9 +125,9 @@ impl<C: Core> Host for ElabHost<'_, C> {
         let info = self.e.enter_parent_decl_info_context();
         (quot, info, decl)
     }
-    fn leave_decl_context(&mut self, (outer, info, decl): Self::DeclContext) {
-        let _ = self.e.leave_parent_decl_info_context(info, decl);
+    fn leave_decl_context(&mut self, (outer, info, decl): Self::DeclContext) -> R<()> {
         self.e.leave_decl_quot_context(outer);
+        self.e.leave_parent_decl_info_context(info, decl).map_err(super::Error::from)
     }
     fn hygiene(&self) -> bool {
         self.e.m.opts().hygiene
@@ -200,22 +200,24 @@ impl<C: Core> Host for ElabHost<'_, C> {
     fn is_deprecated_syntax(&mut self, kind: Name) -> bool {
         self.e.syntax_is_deprecated(kind).unwrap_or(false)
     }
-    fn add_const_term_info(&mut self, stx: &Stx, decl: Name, parent: Option<Name>) {
+    fn add_const_term_info(&mut self, stx: &Stx, decl: Name, parent: Option<Name>) -> R<()> {
         if !self.e.info.enabled || matches!(stx, Stx::Missing) || self.e.m.find(decl).is_none() {
-            return;
+            return Ok(());
         }
         let e = self.e.m.st().cnst(decl, &[]);
         let syn = stx.to_syntax();
-        let _ = self.e.with_save_info_context(|me| {
-            let emit = |me: &mut Elab<C>| {
-                me.add_term_info(&syn, e, None, None, crate::elab::info_tree::Elaborator::Anonymous, false);
-                Ok(())
-            };
-            match parent {
-                Some(p) => me.with_save_parent_decl_info_context(p, emit),
-                None => emit(me),
-            }
-        });
+        self.e
+            .with_save_info_context(|me| {
+                let emit = |me: &mut Elab<C>| {
+                    me.add_term_info(&syn, e, None, None, crate::elab::info_tree::Elaborator::Anonymous, false);
+                    Ok(())
+                };
+                match parent {
+                    Some(p) => me.with_save_parent_decl_info_context(p, emit),
+                    None => emit(me),
+                }
+            })
+            .map_err(super::Error::from)
     }
 }
 

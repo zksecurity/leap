@@ -113,7 +113,9 @@ impl Host for Checker<'_> {
     fn take_section_variable_scopes(&mut self) {}
     type DeclContext = ();
     fn enter_decl_context(&mut self, _: Name) {}
-    fn leave_decl_context(&mut self, (): ()) {}
+    fn leave_decl_context(&mut self, (): ()) -> R<()> {
+        Ok(())
+    }
     fn hygiene(&self) -> bool {
         self.e.m.opts.hygiene
     }

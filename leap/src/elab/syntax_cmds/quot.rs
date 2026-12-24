@@ -388,7 +388,7 @@ impl<'a, H: Host> Q<'a, H> {
 
     /// `addNamedQuotInfo` (`Lean/Elab/Quotation.lean`): attach a synthetic `TermInfo` on the category/parser
     /// name inside `` `(foo| ...) `` (`stx[0]` is atom ``"`(foo|"``).
-    fn add_named_quot_info(&mut self, stx: &Stx, k: Name) -> Name {
+    fn add_named_quot_info(&mut self, stx: &Stx, k: Name) -> R<Name> {
         if stx.args().len() == 3
             && let Stx::Atom(info, s) = &stx.args()[0]
             && s.len() > 3
@@ -405,16 +405,21 @@ impl<'a, H: Host> Q<'a, H> {
                 let cat = self.n("Lean.Parser.Category");
                 self.h.st().names.append(cat, k)
             };
-            self.h.add_const_term_info(&name, decl, None);
+            self.h.add_const_term_info(&name, decl, None)?;
         }
-        k
+        Ok(k)
     }
 
     /// `getQuotKind`.
+    /// Quotation patterns and terms in `match_syntax` / `macro_rules` / `elab_rules` arrive as a one-argument
+    /// `Lean.Parser.Term.quot` wrapper around the concrete quotation node (e.g. `Lean.Parser.Term.dynamicQuot`,
+    /// `Lean.Parser.Tactic.quot`, `Lean.Parser.Command.quot`), matching stock's `stxQuot.expand` unwrapping
+    /// `stx[0]` before calling `getQuotKind`. Unwrapping here ensures `dynamicQuot` resolves its parser
+    /// identifier and static quotations match their inner category kind.
     fn quot_kind(&mut self, stx: &Stx) -> R<Name> {
         let stx = if stx.args().len() == 1 { arg(stx, 0) } else { stx.clone() };
         let k = self.kind(&stx);
-        Ok(match k.as_str() {
+        match k.as_str() {
             "Lean.Parser.Command.quot" => {
                 let kind = self.n("command");
                 self.add_named_quot_info(&stx, kind)
@@ -436,7 +441,7 @@ impl<'a, H: Host> Q<'a, H> {
                 let outer = self.h.set_exporting(false);
                 let r = super::descr::quot_kind_of(self.h, &arg(&stx, 1));
                 self.h.set_exporting(outer);
-                return r;
+                r
             }
             _ => {
                 let kn = stx.node_kind().unwrap();
@@ -444,10 +449,10 @@ impl<'a, H: Host> Q<'a, H> {
                     let kind = self.h.st_ref().names.prefix(kn);
                     self.add_named_quot_info(&stx, kind)
                 } else {
-                    return Err(format!("unexpected quotation kind {k}").into());
+                    Err(format!("unexpected quotation kind {k}").into())
                 }
             }
-        })
+        }
     }
 
     /// `stxQuot.expand`.
