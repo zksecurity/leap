@@ -1294,10 +1294,11 @@ fn sibling_isolation_ordinary_recursor_names() {
     });
 }
 
-/// Two unrelated `prelude` modules declaring protected kernel names (`Nat`, `Nat.zero`, `Nat.succ`,
-/// `Eq`, `Eq.refl`, `Iff`, `propext`, `autoParam`) alongside a normal `Init`-importing module must
-/// build identically to stock in cold `-j 1`, cold `-j 4`, and warm cached incremental rebuilds,
-/// keeping incompatible protected-name modules isolated and out of shared `ws-kernels/` images.
+/// Two unrelated `prelude` modules declaring protected kernel names (`True`, `True.intro`, `Eq`,
+/// `Eq.refl`, `Iff`, `Iff.intro`, `propext`, `autoParam`) alongside a normal `Init`-importing
+/// module must build identically to stock in cold `-j 1`, cold `-j 4`, and warm cached incremental
+/// rebuilds, keeping incompatible protected-name modules isolated and out of shared `ws-kernels/`
+/// images.
 #[test]
 fn sibling_isolation_protected_names_cold_and_cached() {
     let fixture = Project::temporary("sib_protected_names");
@@ -1307,39 +1308,43 @@ fn sibling_isolation_protected_names_cold_and_cached() {
 
     let prelude_a = concat!(
         "prelude\n",
-        "inductive Nat where\n",
-        "  | zero : Nat\n",
-        "  | succ (n : Nat) : Nat\n",
+        "universe u\n",
+        "inductive PUnit : Sort (u + 1) where\n",
+        "  | unit : PUnit\n",
         "inductive Eq {α : Sort u} (a : α) : α → Prop where\n",
         "  | refl : Eq a a\n",
+        "inductive True : Prop where\n",
+        "  | intro : True\n",
         "inductive Iff (a b : Prop) : Prop where\n",
         "  | intro (mp : a → b) (mpr : b → a) : Iff a b\n",
         "axiom propext {a b : Prop} : Iff a b → Eq a b\n",
-        "def autoParam (α : Sort u) (_ : Nat) : Sort u := α\n",
-        "def tagA : Nat := Nat.succ Nat.zero\n",
+        "def autoParam (α : Sort u) (_ : True) : Sort u := α\n",
+        "def tagA : Prop := True\n",
     );
     let use_a = concat!(
         "prelude\n",
         "import S.DefA\n",
-        "def useA : Eq tagA (Nat.succ Nat.zero) := Eq.refl\n",
+        "theorem useA : Eq tagA True := Eq.refl\n",
     );
     let prelude_b = concat!(
         "prelude\n",
-        "inductive Nat where\n",
-        "  | zero : Nat\n",
-        "  | succ (n : Nat) : Nat\n",
+        "universe u\n",
+        "inductive PUnit : Sort (u + 1) where\n",
+        "  | unit : PUnit\n",
         "inductive Eq {α : Sort u} (a : α) : α → Prop where\n",
         "  | refl : Eq a a\n",
+        "inductive True : Prop where\n",
+        "  | intro : True\n",
         "inductive Iff (a b : Prop) : Prop where\n",
         "  | intro (mp : a → b) (mpr : b → a) : Iff a b\n",
         "axiom propext {a b : Prop} : Iff a b → Eq a b\n",
-        "def autoParam (α : Sort u) (_ : Nat) : Sort u := α\n",
-        "def tagB : Nat := Nat.succ (Nat.succ Nat.zero)\n",
+        "def autoParam (α : Sort u) (_ : True) : Sort u := α\n",
+        "def tagB : Prop := Iff True True\n",
     );
     let use_b = concat!(
         "prelude\n",
         "import S.DefB\n",
-        "def useB : Eq tagB (Nat.succ (Nat.succ Nat.zero)) := Eq.refl\n",
+        "theorem useB : Eq tagB (Iff True True) := Eq.refl\n",
     );
     let normal = "def normalVal : Nat := 42\nexample : normalVal = 42 := rfl\n";
 
@@ -1411,7 +1416,7 @@ fn sibling_isolation_protected_names_cold_and_cached() {
             // Warm incremental edit of S.UseB (restoring DefA/DefB/UseA/Normal from UserCache).
             std::fs::write(
                 ws.join("S/UseB.lean"),
-                format!("{use_b}def useB2 : Eq tagB (Nat.succ (Nat.succ Nat.zero)) := Eq.refl\n"),
+                format!("{use_b}theorem useB2 : Eq tagB (Iff True True) := Eq.refl\n"),
             ).unwrap();
             let warm = run_sibling_leap_build(&leap, &home, &elan, &ws, "4", "sib_protected_names/warm-j4");
             for m in ["S.DefA", "S.UseA", "S.DefB", "S.UseB", "S.Normal"] {
@@ -1445,7 +1450,7 @@ fn sibling_isolation_protected_names_cold_and_cached() {
         if lanes == "4" {
             std::fs::write(
                 ws.join("S/UseB.lean"),
-                format!("{use_b}def useB2 : Eq tagB (Nat.succ (Nat.succ Nat.zero)) := Eq.refl\n"),
+                format!("{use_b}theorem useB2 : Eq tagB (Iff True True) := Eq.refl\n"),
             ).unwrap();
             let warm = run_sibling_leap_build(&leap, &home, &elan, &ws, "4", "sib_protected_names/pure-warm-j4");
             for m in ["S.DefA", "S.UseA", "S.DefB", "S.UseB"] {
@@ -1483,9 +1488,9 @@ fn report_display_names_for_recursor_and_sibling_copy_errors() {
                 "    hints := .opaque\n",
                 "    safety := .safe\n",
                 "  }\n",
-                "  let _ ← match env.addDeclCore 0 d none with\n",
+                "  match env.addDeclCore 0 0 d none with\n",
                 "    | .ok _ => throwError \"unexpected ok\"\n",
-                "    | .error ex => throwError \"{← ex.toMessageData (← getOptions)}\"\n",
+                "    | .error ex => throwError \"{ex.toMessageData (← getOptions)}\"\n",
             ),
         ),
     ];

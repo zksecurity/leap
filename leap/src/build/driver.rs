@@ -1615,22 +1615,25 @@ fn build_with(
                 let mut saved_shared_kernel: Option<crate::kernel::worker::BuildKernel> = None;
                 let mut used_prefix_refs = false;
                 if !cx.e.m.kernel_in_isolated && cx.e.m.kernel.is_some() {
-                    let closure = cx.artifacts.transitive_imports(k);
-                    let imports_excluded = closure.iter().any(|&j| cx.e.m.root_kernels.sources.excluded.contains(&(j as u32)));
-                    if imports_excluded {
-                        match build_isolated_kernel_for(&cx, k) {
-                            Ok(isolated) => {
-                                saved_shared_kernel = cx.e.m.kernel.replace(isolated);
-                                cx.e.m.kernel_in_isolated = true;
+                    let sources = &cx.e.m.root_kernels.sources;
+                    if !sources.excluded.is_empty() || !sources.special_owners.is_empty() {
+                        let loaded = cx.e.m.modules.as_ref().expect("the build's modules").loaded(k as u32);
+                        let imports_excluded = !sources.excluded.is_empty()
+                            && sources.excluded.iter().any(|&ex| ex != k as u32 && loaded.contains(ex));
+                        if imports_excluded {
+                            match build_isolated_kernel_for(&cx, k) {
+                                Ok(isolated) => {
+                                    saved_shared_kernel = cx.e.m.kernel.replace(isolated);
+                                    cx.e.m.kernel_in_isolated = true;
+                                }
+                                Err(reason) => panic!("{m}: opening isolated kernel: {reason}"),
                             }
-                            Err(reason) => panic!("{m}: opening isolated kernel: {reason}"),
-                        }
-                    } else {
-                        let closure_set: FxHashSet<u32> = closure.iter().map(|&j| j as u32).collect();
-                        let hidden = cx.e.m.root_kernels.sources.hidden_special_for(|o| closure_set.contains(&o));
-                        if !hidden.is_empty() {
-                            used_prefix_refs = true;
-                            cx.e.m.kernel.as_mut().unwrap().set_hidden_special(hidden);
+                        } else {
+                            let hidden = sources.hidden_special_for(|o| o != k as u32 && loaded.contains(o));
+                            if !hidden.is_empty() {
+                                used_prefix_refs = true;
+                                cx.e.m.kernel.as_mut().unwrap().set_hidden_special(hidden);
+                            }
                         }
                     }
                 }
@@ -6374,10 +6377,9 @@ fn install_stand_in(cx: &mut Cx, m: &str, k: usize, s: StandIn, limits: &crate::
         let need_isolated = {
             let meta = &cx.e.m;
             let stand_in_special = super::artifacts::special_names_of(&meta.st.names, meta.env.since(&meta.st, first));
-            let direct_imports = cx.artifacts.direct_imports(k);
             !meta.kernel_in_isolated
                 && meta.kernel.is_some()
-                && !meta.root_kernels.sources.can_install(k as u32, &direct_imports, &stand_in_special)
+                && !meta.root_kernels.sources.can_install(k as u32, cx.artifacts.direct_imports(k), &stand_in_special)
         };
         let saved_shared = if need_isolated {
             let iso = build_isolated_kernel_for(cx, k).map_err(OleanError::retryable)?;
@@ -6911,15 +6913,18 @@ fn store_artifact_opt(cx: &mut Cx, k: usize, origin: crate::artifact::Origin, co
 /// Reuses `sources.image` when it contains no protected-name owner outside `k`'s import closure; otherwise starts
 /// empty and replays dependencies from `sources.dep_store` alongside workspace sections.
 pub(super) fn build_isolated_kernel_for(cx: &Cx, k: usize) -> Result<crate::kernel::worker::BuildKernel, String> {
-    let closure = cx.artifacts.transitive_imports(k);
-    let closure_set: FxHashSet<u32> = closure.iter().map(|&j| j as u32).collect();
-    let sources = &cx.e.m.root_kernels.sources;
-    let use_image = sources.image.is_some() && !sources.image_conflicts_with(&closure_set);
     let modules = cx.e.m.modules.as_ref().expect("the build's modules");
+    let loaded = modules.loaded(k as u32);
+    let sources = &cx.e.m.root_kernels.sources;
+    let use_image = sources.image.is_some() && !sources.image_conflicts_with(|o| o != k as u32 && loaded.contains(o));
     let deps = cx.artifacts.deps_len();
     let mut register = Vec::new();
     let mut imported = Vec::new();
-    for &j in &closure {
+    for j_u32 in loaded.iter() {
+        let j = j_u32 as usize;
+        if j == k {
+            continue;
+        }
         if j < deps {
             if !use_image {
                 let dep_store = sources.dep_store.as_deref()

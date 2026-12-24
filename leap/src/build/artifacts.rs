@@ -308,27 +308,8 @@ impl Artifacts {
         self.deps
     }
 
-    pub(super) fn direct_imports(&self, k: usize) -> Vec<usize> {
-        self.direct[k].iter().map(|&(j, _)| j).collect()
-    }
-
-    /// Transitive import closure of `k`, sorted in topological (layout) order.
-    pub(super) fn transitive_imports(&self, k: usize) -> Vec<usize> {
-        let mut seen = rustc_hash::FxHashSet::default();
-        let mut out = Vec::new();
-        let mut stack: Vec<usize> = self.direct[k].iter().map(|&(j, _)| j).collect();
-        while let Some(j) = stack.pop() {
-            if seen.insert(j) {
-                out.push(j);
-                for &(dep, _) in &self.direct[j] {
-                    if !seen.contains(&dep) {
-                        stack.push(dep);
-                    }
-                }
-            }
-        }
-        out.sort_unstable();
-        out
+    pub(super) fn direct_imports(&self, k: usize) -> impl Iterator<Item = usize> + '_ {
+        self.direct[k].iter().map(|&(j, _)| j)
     }
 
     pub(super) fn record_partial_axioms<'a>(&mut self, k: usize, st: &crate::env::Store,

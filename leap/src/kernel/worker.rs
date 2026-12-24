@@ -287,8 +287,11 @@ impl KernelSources {
 
     /// Whether module `k` with direct imports `imports` and declared special names `special_names` can be installed
     /// into the shared kernel without colliding on protected names or missing an excluded import.
-    pub(crate) fn can_install(&self, k: u32, imports: &[usize], special_names: &[String]) -> bool {
-        if imports.iter().any(|&j| self.excluded.contains(&(j as u32))) {
+    pub(crate) fn can_install(&self, k: u32, imports: impl IntoIterator<Item = usize>, special_names: &[String]) -> bool {
+        if self.excluded.is_empty() && special_names.is_empty() {
+            return true;
+        }
+        if !self.excluded.is_empty() && imports.into_iter().any(|j| self.excluded.contains(&(j as u32))) {
             return false;
         }
         for name in special_names {
@@ -328,9 +331,9 @@ impl KernelSources {
         out
     }
 
-    /// Whether `self.image` contains any protected-name owner outside `closure`.
-    pub(crate) fn image_conflicts_with(&self, closure: &FxHashSet<u32>) -> bool {
-        self.dep_special_owners.values().any(|owner| !closure.contains(owner))
+    /// Whether `self.image` contains any protected-name owner outside `loaded`.
+    pub(crate) fn image_conflicts_with(&self, loaded: impl Fn(u32) -> bool) -> bool {
+        self.dep_special_owners.values().any(|&owner| !loaded(owner))
     }
 
     /// Find the recorded section (imported or excluded) of workspace module `index`.
@@ -2315,7 +2318,7 @@ impl BuildKernel {
             closure_indices.insert(m.index);
             closure_indices.extend(m.imports.iter().map(|&(idx, _)| idx));
         }
-        let use_image = sources.image.is_some() && !sources.image_conflicts_with(&closure_indices);
+        let use_image = sources.image.is_some() && !sources.image_conflicts_with(|o| closure_indices.contains(&o));
         if use_image {
             let (path, sections) = sources.image.as_ref().expect("image checked above");
             w.request(&Request::LoadRootImage(path.clone(), sections.clone()));
@@ -11010,9 +11013,9 @@ mod tests {
         let propext = Const { name: st.names.of("propext"), lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false };
         let env = crate::env::Env::new(Vec::new());
         let mut sources = KernelSources::default();
-        assert!(sources.can_install(0, &[], &["propext".to_owned()]));
+        assert!(sources.can_install(0, std::iter::empty(), &["propext".to_owned()]));
         sources.record_installed_special(0, &["propext".to_owned()]);
-        assert!(!sources.can_install(1, &[], &["propext".to_owned()]));
+        assert!(!sources.can_install(1, std::iter::empty(), &["propext".to_owned()]));
         let hidden = sources.hidden_special_for(|o| o == 1);
         assert!(hidden.contains("propext"));
 

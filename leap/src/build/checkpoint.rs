@@ -496,8 +496,7 @@ fn flush_deferred_kernel_in(meta: &mut crate::meta::Meta, artifacts: &super::art
         let at = at.clone();
         let k = index as usize;
         let native = artifacts.native(k, meta.modules.as_ref().expect("the build's modules"));
-        let direct_imports = artifacts.direct_imports(k);
-        if !meta.root_kernels.sources.can_install(index, &direct_imports, artifacts.special_names(k)) {
+        if !meta.root_kernels.sources.can_install(index, artifacts.direct_imports(k), artifacts.special_names(k)) {
             meta.kernel_deferred.pop_front();
             meta.root_kernels.sources.record_excluded(native, at, from_cache);
             continue;
@@ -714,10 +713,9 @@ fn install_prefetched_artifact_timed(
     // The kernel installs the module from its section, or re-checks its declarations over interface-identical
     // updated imports to produce a fresh kernel section when `needs_repack` is set.
     if needs_repack {
-        let direct_imports = cx.artifacts.direct_imports(k);
         let isolated_repack = !meta.kernel_in_isolated
             && meta.kernel.is_some()
-            && !meta.root_kernels.sources.can_install(k as u32, &direct_imports, &output.special_names);
+            && !meta.root_kernels.sources.can_install(k as u32, cx.artifacts.direct_imports(k), &output.special_names);
         if !isolated_repack && is_zygote && !meta.kernel_deferred.is_empty() {
             flush_deferred_kernel_in(meta, &cx.artifacts);
         }
@@ -887,8 +885,7 @@ fn install_prefetched_artifact_timed(
         let at = crate::kernel::worker::SectionAt { path: artifact.path.clone(), offset: kernel_offset as u64, len: kernel_len as u64, hash: kernel_hash };
         let modules = meta.modules.as_ref().expect("the build's modules");
         let native = cx.artifacts.native(k, modules);
-        let direct_imports = cx.artifacts.direct_imports(k);
-        let can_install = meta.root_kernels.sources.can_install(k as u32, &direct_imports, &output.special_names);
+        let can_install = meta.root_kernels.sources.can_install(k as u32, cx.artifacts.direct_imports(k), &output.special_names);
         if !can_install {
             meta.root_kernels.sources.record_excluded(native, at, from_user_cache);
         } else if is_zygote && defer_kernel {
@@ -1136,8 +1133,7 @@ fn install_repack_only_artifact(
         let at = crate::kernel::worker::SectionAt { path: artifact.path.clone(), offset: kernel_offset as u64, len: kernel_len as u64, hash: kernel_hash };
         let modules = meta.modules.as_ref().expect("the build's modules");
         let native = cx.artifacts.native(k, modules);
-        let direct_imports = cx.artifacts.direct_imports(k);
-        if !meta.root_kernels.sources.can_install(k as u32, &direct_imports, &output.special_names) {
+        if !meta.root_kernels.sources.can_install(k as u32, cx.artifacts.direct_imports(k), &output.special_names) {
             meta.root_kernels.sources.record_excluded(native, at, from_user_cache);
         } else {
             if defer_kernel {
@@ -3282,8 +3278,7 @@ impl<'a> Zygote<'a> {
         let at = crate::kernel::worker::SectionAt { path: artifact.path.clone(), offset: offset as u64, len: len as u64, hash };
         self.flush_deferred_workspace_kernel();
         let native = self.cx.artifacts.native(k, self.cx.e.m.modules.as_ref().expect("the build's modules"));
-        let direct_imports = self.cx.artifacts.direct_imports(k);
-        if !self.cx.e.m.root_kernels.sources.can_install(k as u32, &direct_imports, prefetched.special_names()) {
+        if !self.cx.e.m.root_kernels.sources.can_install(k as u32, self.cx.artifacts.direct_imports(k), prefetched.special_names()) {
             *self.not_renewed.entry("incompatible protected names").or_insert(0) += 1;
             return Err(prefetched);
         }
@@ -3387,8 +3382,7 @@ impl<'a> Zygote<'a> {
             } else {
                 crate::kernel::worker::Provenance::Source
             };
-            let direct_imports = self.cx.artifacts.direct_imports(k);
-            let need_isolated = !self.cx.e.m.root_kernels.sources.can_install(k as u32, &direct_imports, item.prefetched.special_names());
+            let need_isolated = !self.cx.e.m.root_kernels.sources.can_install(k as u32, self.cx.artifacts.direct_imports(k), item.prefetched.special_names());
             let target = if need_isolated {
                 RepackTarget::Isolated(super::driver::build_isolated_kernel_for(self.cx, k))
             } else {
@@ -4696,8 +4690,7 @@ impl<'a> Zygote<'a> {
             let modules = this.cx.e.m.modules.as_ref().expect("the build's modules");
             let native = this.cx.artifacts.native(k, modules);
             this.cx.artifacts.set_special_names(k, meta.special_names.clone());
-            let direct_imports = this.cx.artifacts.direct_imports(k);
-            if !this.cx.e.m.root_kernels.sources.can_install(k as u32, &direct_imports, &meta.special_names) {
+            if !this.cx.e.m.root_kernels.sources.can_install(k as u32, this.cx.artifacts.direct_imports(k), &meta.special_names) {
                 return Err(format!("{m}: incompatible protected names in dependency set"));
             }
             let mapped = this.cx.e.m.root_kernels.sources.image_module(native.clone());
