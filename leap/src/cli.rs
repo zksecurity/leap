@@ -2482,8 +2482,7 @@ fn build_standalone_file(
         more_global_server_args: Vec::new(),
         root_server_options: None,
         git_checkouts: Vec::new(),
-        libraries: Vec::new(),
-        exe_roots: Vec::new(),
+        workspace: Default::default(),
         source_hash: None,
     };
     let plan_path = temp.path().join("plan.json");
@@ -3514,7 +3513,7 @@ impl Workspace {
             leap,
             &self.dir,
             &self.prefix,
-            &[String::from("__workspace_catalog_v1")],
+            &[String::from("__workspace_catalog_v2")],
         ))
     }
 
@@ -5347,8 +5346,7 @@ impl Workspace {
                 more_global_server_args: plan.more_global_server_args.clone(),
                 root_server_options: plan.root_server_options.clone(),
                 git_checkouts: plan.git_checkouts.clone(),
-                libraries: plan.libraries.clone(),
-                exe_roots: plan.exe_roots.clone(),
+                workspace: Default::default(),
                 source_hash: None,
             };
             (trimmed, Some(kept_keys), precompiled_deps)
@@ -11517,9 +11515,8 @@ pub(crate) struct LspWorkspaceSetup {
     pub src_search_path: String,
     /// Lean `.olean` search path (`Lean.initSearchPath`: `LEAN_PATH` entries + `<toolchain>/lib/lean`).
     pub olean_search_path: Vec<String>,
-    /// `(lean_lib_dir, root_prefix)` pairs for workspace modules built in leap's dependency set
-    /// without on-disk `.olean` files.
-    pub leap_built_roots: Vec<(String, String)>,
+    /// Workspace dependency set and layout for lazy built-root lookup on missing-import errors.
+    pub workspace_roots: Option<crate::build::lsp_env::WorkspaceRootIndex>,
     /// Canonical `file://` URIs of workspace `.lean` files transitively imported by this document.
     pub import_closure: Vec<String>,
     /// Workspace modules from the Lake `Plan` (for module hierarchy of unopened workspace files).
@@ -12266,7 +12263,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
                 precompiled: Vec::new(),
                 src_search_path: plan_src_search_path(None),
                 olean_search_path: plan_olean_search_path(None, None),
-                leap_built_roots: Vec::new(),
+                workspace_roots: None,
                 import_closure: Vec::new(),
                 workspace_modules: Vec::new(),
                 startup_error: Some(err),
@@ -12287,7 +12284,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
             precompiled: Vec::new(),
             src_search_path: plan_src_search_path(None),
             olean_search_path: plan_olean_search_path(None, None),
-            leap_built_roots: Vec::new(),
+            workspace_roots: None,
             import_closure: Vec::new(),
             workspace_modules: Vec::new(),
             startup_error: None,
@@ -12309,7 +12306,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
                 precompiled: Vec::new(),
                 src_search_path: plan_src_search_path(None),
                 olean_search_path: plan_olean_search_path(None, None),
-                leap_built_roots: Vec::new(),
+                workspace_roots: None,
                 import_closure: Vec::new(),
                 workspace_modules: Vec::new(),
                 startup_error: Some(err),
@@ -12330,7 +12327,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
             precompiled: Vec::new(),
             src_search_path: plan_src_search_path(None),
             olean_search_path: plan_olean_search_path(None, Some(&prefix)),
-            leap_built_roots: Vec::new(),
+            workspace_roots: None,
             import_closure: Vec::new(),
             workspace_modules: Vec::new(),
             startup_error: Some(e),
@@ -12381,7 +12378,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
                 precompiled: Vec::new(),
                 src_search_path: plan_src_search_path(None),
                 olean_search_path: plan_olean_search_path(None, Some(&ws.prefix)),
-                leap_built_roots: Vec::new(),
+                workspace_roots: None,
                 import_closure: Vec::new(),
                 workspace_modules: Vec::new(),
                 startup_error: Some(err),
@@ -12429,18 +12426,11 @@ pub(crate) fn resolve_lsp_document_with_progress(
         Ok((_, imports)) => imports.into_iter().map(|i| i.module).collect(),
         Err(_) => Vec::new(),
     };
-    let identified_mod: Option<(String, String)> = if let Some(pm) = plan_mod {
-        let rel = plan
-            .rel_lean_file(&pm.name, &file_in_ws)
-            .unwrap_or_else(|| file_path.display().to_string());
-        Some((pm.name.clone(), rel))
-    } else {
-        plan.find_module_by_src(&file_in_ws, &ws.dir)
-    };
+    let identified_mod = plan.workspace.find_module_by_src(&file_in_ws, &ws.dir);
     let never = matches!(build_mode, crate::lsp::protocol::DependencyBuildMode::Never);
-    if !parsed_imports.is_empty() && !plan.libraries.is_empty() {
+    if !parsed_imports.is_empty() && !plan.workspace.libraries.is_empty() {
         let mut self_import = false;
-        let mut missing_ws_imports: Vec<(String, PathBuf)> = Vec::new();
+        let mut missing_ws_imports: Vec<(String, PathBuf, bool)> = Vec::new();
         let mut seen_missing: rustc_hash::FxHashSet<(String, PathBuf)> = Default::default();
         for imp in &parsed_imports {
             if identified_mod.as_ref().is_some_and(|(m, _)| m == imp) {
@@ -12450,11 +12440,11 @@ pub(crate) fn resolve_lsp_document_with_progress(
             if base_modules.contains(imp) {
                 continue;
             }
-            for lib in plan.find_buildable_libs(imp) {
+            for (idx, lib) in plan.workspace.find_buildable_libs(imp).into_iter().enumerate() {
                 let raw_src = lib.src_file(imp);
                 let src = clean_lexical_path(&if raw_src.is_absolute() { raw_src } else { ws.dir.join(raw_src) });
                 if !src.is_file() && seen_missing.insert((imp.clone(), src.clone())) {
-                    missing_ws_imports.push((imp.clone(), src));
+                    missing_ws_imports.push((imp.clone(), src, idx == 0));
                 }
             }
         }
@@ -12483,7 +12473,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
                 precompiled,
                 src_search_path: plan_src_search_path(Some(&plan)),
                 olean_search_path: plan_olean_search_path(Some(&plan), Some(&ws.prefix)),
-                leap_built_roots: Vec::new(),
+                workspace_roots: None,
                 import_closure: Vec::new(),
                 workspace_modules: workspace_module_infos(&plan),
                 startup_error: Some(err),
@@ -12609,23 +12599,11 @@ pub(crate) fn resolve_lsp_document_with_progress(
     crate::build::lsp_env::lsp_phase("setup: natives");
     let src_search_path = plan_src_search_path(Some(&plan));
     let olean_search_path = plan_olean_search_path(Some(&plan), Some(&ws.prefix));
-    let mut leap_built_roots: Vec<(String, String)> = Vec::new();
-    let mut seen_built_roots: rustc_hash::FxHashSet<(String, String)> = Default::default();
-    if let Some(ws_built) = valid_set_modules(&ws.set()) {
-        for m in &ws_built {
-            if base_modules.contains(m) {
-                continue;
-            }
-            if let Some(lib_dir) = plan.module_lean_lib_dir(m) {
-                let root = m.split('.').next().unwrap_or(m);
-                let pair = (lib_dir.to_owned(), root.to_owned());
-                if seen_built_roots.insert(pair.clone()) {
-                    leap_built_roots.push(pair);
-                }
-            }
-        }
-    }
     let workspace_modules = workspace_module_infos(&plan);
+    let workspace_roots = (!plan.workspace.is_empty()).then(|| crate::build::lsp_env::WorkspaceRootIndex {
+        ws_set_dir: ws.set(),
+        layout: plan.workspace,
+    });
     LspWorkspaceSetup {
         toolchain_dir: ws.base,
         set_dir,
@@ -12636,7 +12614,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
         precompiled,
         src_search_path,
         olean_search_path,
-        leap_built_roots,
+        workspace_roots,
         import_closure,
         workspace_modules,
         startup_error: dep_build_error,
@@ -12645,47 +12623,53 @@ pub(crate) fn resolve_lsp_document_with_progress(
 
 /// Format Lake's file-setup error when an open document imports itself or a nonexistent module
 /// covered by a workspace library (`Lean/Server/FileWorker/SetupFile.lean:97`,
-/// `Lake/CLI/Serve.lean:77`, `Lake/Build/Module.lean:51,110,472`).
+/// `Lake/CLI/Serve.lean:77`, `Lake/Build/Run.lean:128-140`, `Lake/Build/Module.lean:110,477-510,1793`).
 fn format_missing_workspace_imports(
     lake_bin: &Path,
-    file_in_ws: &Path,
+    file_path: &Path,
     plan_mod_name: Option<&str>,
     display_file: &str,
     never: bool,
     self_import: bool,
-    missing: &[(String, PathBuf)],
+    missing: &[(String, PathBuf, bool)],
 ) -> String {
-    let mut cmd = format!("{} setup-file {} -", lake_bin.display(), file_in_ws.display());
+    let mut cmd = format!("{} setup-file {} -", lake_bin.display(), file_path.display());
     if never {
         cmd.push_str(" --no-build --no-cache");
     }
+    let setup_file_failed = self_import || missing.iter().any(|(_, _, is_first_pkg)| *is_first_pkg);
+    let total = missing.len() + usize::from(setup_file_failed);
     let mut stderr = String::new();
-    for (_, src) in missing {
+    for (i, (mod_name, src, _)) in missing.iter().enumerate() {
         stderr.push_str(&format!(
-            "error: no such file or directory (error code: 2)\n  file: {}\n",
+            "✖ [{}/{}] Running {mod_name}\nerror: no such file or directory (error code: 2)\n  file: {}\n",
+            i + 1,
+            total,
             src.display()
         ));
     }
-    if let Some(mod_name) = plan_mod_name {
-        stderr.push_str(&format!("trace: file identified as module: {mod_name}\n"));
-    }
-    if self_import {
-        stderr.push_str(&format!("error: {display_file}: module imports itself\n"));
-    }
-    let mut seen_bad: rustc_hash::FxHashSet<&str> = Default::default();
-    for (mod_name, _) in missing {
-        if seen_bad.insert(mod_name.as_str()) {
-            stderr.push_str(&format!("error: {display_file}: bad import '{mod_name}'\n"));
+    if setup_file_failed {
+        stderr.push_str(&format!("✖ [{total}/{total}] Running setup-file {}\n", file_path.display()));
+        if let Some(mod_name) = plan_mod_name {
+            stderr.push_str(&format!("trace: file identified as module: {mod_name}\n"));
+        }
+        if self_import {
+            stderr.push_str(&format!("error: {display_file}: module imports itself\n"));
+        }
+        for (mod_name, _, is_first_pkg) in missing {
+            if *is_first_pkg {
+                stderr.push_str(&format!("error: {display_file}: bad import '{mod_name}'\n"));
+            }
         }
     }
     stderr.push_str("Some required targets logged failures:\n");
-    for (mod_name, _) in missing {
+    for (mod_name, _, _) in missing {
         stderr.push_str(&format!("- {mod_name}\n"));
     }
-    stderr.push_str(&format!(
-        "- setup-file {}\nFailed to build module dependencies.\n",
-        file_in_ws.display()
-    ));
+    if setup_file_failed {
+        stderr.push_str(&format!("- setup-file {}\n", file_path.display()));
+    }
+    stderr.push_str("Failed to build module dependencies.\n");
     format!("`{cmd}` failed:\n\nstderr:\n{stderr}")
 }
 
@@ -13784,8 +13768,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            libraries: Vec::new(),
-            exe_roots: Vec::new(),
+            workspace: Default::default(),
             source_hash: None,
         };
         super::restrict_plan_to_module(&mut plan, "Foo.Basic", true);
@@ -13826,8 +13809,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            libraries: Vec::new(),
-            exe_roots: Vec::new(),
+            workspace: Default::default(),
             source_hash: None,
         };
         assert_eq!(super::find_cached_exe_target(&plan, "cli-test"), Some(&exe));
@@ -14104,8 +14086,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            libraries: Vec::new(),
-            exe_roots: Vec::new(),
+            workspace: Default::default(),
             source_hash: None,
         };
         let plan_override = super::Plan {
@@ -14124,8 +14105,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            libraries: Vec::new(),
-            exe_roots: Vec::new(),
+            workspace: Default::default(),
             source_hash: None,
         };
 
@@ -14273,8 +14253,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            libraries: Vec::new(),
-            exe_roots: Vec::new(),
+            workspace: Default::default(),
             source_hash: None,
         };
         let empty_verified = rustc_hash::FxHashSet::default();
@@ -14364,8 +14343,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            libraries: Vec::new(),
-            exe_roots: Vec::new(),
+            workspace: Default::default(),
             source_hash: None,
         };
         let plan_empty_raw = super::Plan {
@@ -14384,8 +14362,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            libraries: Vec::new(),
-            exe_roots: Vec::new(),
+            workspace: Default::default(),
             source_hash: None,
         };
         let sd = plan_empty_def.settings();
@@ -14430,8 +14407,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            libraries: Vec::new(),
-            exe_roots: Vec::new(),
+            workspace: Default::default(),
             source_hash: None,
         };
         let deps: Vec<&str> = plan_dep_raw.dependencies().iter().map(|m| m.name.as_str()).collect();
@@ -14496,8 +14472,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            libraries: Vec::new(),
-            exe_roots: Vec::new(),
+            workspace: Default::default(),
             source_hash: None,
         };
         let closure_a = super::transitive_module_closure(&plan, &["App.UsesA".into()]);
@@ -14786,8 +14761,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            libraries: Vec::new(),
-            exe_roots: Vec::new(),
+            workspace: Default::default(),
             source_hash: None,
         };
 
@@ -14862,8 +14836,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            libraries: Vec::new(),
-            exe_roots: Vec::new(),
+            workspace: Default::default(),
             source_hash: None,
         };
 
@@ -15603,8 +15576,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            libraries: Vec::new(),
-            exe_roots: Vec::new(),
+            workspace: Default::default(),
             source_hash: None,
         };
         let hits = vec![
@@ -15783,8 +15755,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            libraries: Vec::new(),
-            exe_roots: Vec::new(),
+            workspace: Default::default(),
             source_hash: None,
         };
 
@@ -16011,8 +15982,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            libraries: Vec::new(),
-            exe_roots: Vec::new(),
+            workspace: Default::default(),
             source_hash: Some([7u8; 32]),
         };
 
@@ -16109,8 +16079,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            libraries: Vec::new(),
-            exe_roots: Vec::new(),
+            workspace: Default::default(),
             source_hash: None,
         };
         let msg_json = r#"{"severity":"warning","pos":{"line":2,"column":4},"endPos":{"line":2,"column":8},"data":"unused variable"}"#;
@@ -16213,8 +16182,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            libraries: Vec::new(),
-            exe_roots: Vec::new(),
+            workspace: Default::default(),
             source_hash: Some([11u8; 32]),
         };
         let native_keys = std::collections::HashMap::new();

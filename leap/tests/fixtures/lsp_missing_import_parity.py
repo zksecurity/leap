@@ -8,6 +8,7 @@
    when leap built the workspace with `--no-olean` (no `.olean` files on disk under `LEAN_PATH`).
 """
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -18,13 +19,14 @@ leap_bin, stock_lake, stock_project, leap_project = sys.argv[1:]
 stock_dir = Path(stock_project).resolve()
 leap_dir = Path(leap_project).resolve()
 
+JOB_COUNTER_RE = re.compile(r"^(\u2716 )\[\d+/\d+\]( Running )")
+
 
 def normalize_setup_msg(msg: str, project_dir: Path) -> list[str]:
-    """Strip Lake's internal `[k/n] Running ...` progress lines and normalize the project path."""
+    """Normalize only Lake's polling-dependent `[k/n]` job counters and the project path."""
     out = []
     for line in msg.splitlines():
-        if line.startswith("\u2716 [") and "] Running " in line:
-            continue
+        line = JOB_COUNTER_RE.sub(r"\1[K/N]\2", line)
         out.append(line.replace(str(project_dir), "<PROJ>"))
     return out
 
@@ -40,17 +42,20 @@ def collect(cmd: list[str], project_dir: Path, extra_env: dict[str, str] | None 
             client.initialize(project_dir.as_uri())
             cases = [
                 ("in_pkg_missing", check_file, "import App.Missing\ndef x := 1\n"),
+                ("dep_missing", check_file, "import Dep.Missing\ndef x := 1\n"),
                 ("self_import", check_file, "import App.Check\ndef x := 1\n"),
                 ("outside_missing", outside_file, "import App.Missing\ndef x := 1\n"),
                 ("two_missing", check_file, "import App.MissingA\nimport App.MissingB\ndef x := 1\n"),
                 ("nonexistent_plus_buildable", check_file, "import NoSuch.Mod\nimport App.Missing\ndef x := 1\n"),
+                ("shared_second_pkg_missing", check_file, "import Shared.Ok\ndef x := 1\n"),
                 ("tool_missing", check_file, "import Tool.Missing\ndef x := 1\n"),
                 ("sub_missing", check_file, "import Sub.Missing\ndef x := 1\n"),
+                ("dep_sub_missing", check_file, "import DepSub.Missing\ndef x := 1\n"),
             ]
             ver = 1
             opened: set[str] = set()
             for name, path, text in cases:
-                if mode == "never" and name not in ("in_pkg_missing", "tool_missing"):
+                if mode == "never" and name not in ("in_pkg_missing", "tool_missing", "dep_sub_missing"):
                     continue
                 uri = path.resolve().as_uri()
                 if uri not in opened:
@@ -100,6 +105,10 @@ for key in sorted(stock_res):
 # Confirm the setup-file cases emitted Lake's setup failure and the non-library built-root cases
 # emitted `findOLean`'s object-file error despite leap having zero `.olean` files on disk.
 assert any(
+    line == "\u2716 [K/N] Running App.Missing"
+    for line in leap_res["always:in_pkg_missing"][0][3]
+), leap_res["always:in_pkg_missing"]
+assert any(
     "error: App/Check.lean: bad import 'App.Missing'" in line
     for line in leap_res["always:in_pkg_missing"][0][3]
 ), leap_res["always:in_pkg_missing"]
@@ -107,9 +116,16 @@ assert any(
     "setup-file <PROJ>/App/Check.lean - --no-build --no-cache" in line
     for line in leap_res["never:in_pkg_missing"][0][3]
 ), leap_res["never:in_pkg_missing"]
+assert not any(
+    "bad import 'Shared.Ok'" in line
+    for line in leap_res["always:shared_second_pkg_missing"][0][3]
+), leap_res["always:shared_second_pkg_missing"]
 assert leap_res["always:tool_missing"][0][3] == [
     "object file '<PROJ>/.lake/build/lib/lean/Tool/Missing.olean' of module Tool.Missing does not exist"
 ], leap_res["always:tool_missing"]
 assert leap_res["always:sub_missing"][0][3] == [
     "object file '<PROJ>/.lake/build/lib/lean/Sub/Missing.olean' of module Sub.Missing does not exist"
 ], leap_res["always:sub_missing"]
+assert leap_res["always:dep_sub_missing"][0][3] == [
+    "object file '<PROJ>/dep/.lake/build/lib/lean/DepSub/Missing.olean' of module DepSub.Missing does not exist"
+], leap_res["always:dep_sub_missing"]

@@ -4300,14 +4300,41 @@ fn lsp_missing_import_match_stock() {
     let leap_proj = root.join("leap");
 
     let populate = |dir: &std::path::Path| {
+        let dep_dir = dir.join("dep");
         fs::create_dir_all(dir.join("App")).unwrap();
         fs::create_dir_all(dir.join("Sub")).unwrap();
+        fs::create_dir_all(dir.join("Shared")).unwrap();
+        fs::create_dir_all(dep_dir.join("DepSub")).unwrap();
         fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        fs::write(dep_dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        fs::write(
+            dep_dir.join("lakefile.toml"),
+            "\
+name = \"dep\"
+defaultTargets = [\"Dep\", \"DepSub\"]
+
+[[lean_lib]]
+name = \"Dep\"
+
+[[lean_lib]]
+name = \"DepSub\"
+roots = [\"DepSub.A\"]
+
+[[lean_lib]]
+name = \"Shared\"
+",
+        ).unwrap();
+        fs::write(dep_dir.join("Dep.lean"), "def depVal : Nat := 2\n").unwrap();
+        fs::write(dep_dir.join("DepSub/A.lean"), "def depSubA : Nat := 2\n").unwrap();
         fs::write(
             dir.join("lakefile.toml"),
             "\
 name = \"app\"
 defaultTargets = [\"App\", \"Sub\", \"tool\"]
+
+[[require]]
+name = \"dep\"
+path = \"dep\"
 
 [[lean_lib]]
 name = \"App\"
@@ -4316,6 +4343,9 @@ name = \"App\"
 name = \"Sub\"
 roots = [\"Sub.A\"]
 
+[[lean_lib]]
+name = \"Shared\"
+
 [[lean_exe]]
 name = \"tool\"
 root = \"Tool\"
@@ -4323,6 +4353,7 @@ root = \"Tool\"
         ).unwrap();
         fs::write(dir.join("App.lean"), "def appVal : Nat := 1\n").unwrap();
         fs::write(dir.join("Sub/A.lean"), "def subA : Nat := 1\n").unwrap();
+        fs::write(dir.join("Shared/Ok.lean"), "def sharedOk : Nat := 3\n").unwrap();
         fs::write(dir.join("Tool.lean"), "def main : IO Unit := pure ()\n").unwrap();
         fs::write(dir.join("App/Check.lean"), "import App\ndef x := 1\n").unwrap();
         fs::write(dir.join("Outside.lean"), "import App\ndef x := 1\n").unwrap();
@@ -4333,7 +4364,7 @@ root = \"Tool\"
     let mut stock_build = Command::new(&stock_lake);
     stock_build
         .current_dir(&stock_proj)
-        .args(["build"])
+        .args(["build", "App", "Sub", "tool", "Dep", "DepSub", "Shared.Ok"])
         .env("ELAN_HOME", &elan)
         .env("LAKE_NO_CACHE", "1")
         .env_remove("LEAN_PATH")
@@ -4346,11 +4377,11 @@ root = \"Tool\"
         String::from_utf8_lossy(&out.stderr)
     );
 
-    // Build leap's workspace with `--no-olean` so `.lake/build/lib/lean` has zero `.olean` files on disk.
+    // Build leap's workspace with `--no-olean` so neither package writes `.olean` files on disk.
     let mut leap_build = Command::new(&leap);
     leap_build
         .current_dir(&leap_proj)
-        .args(["build", "--no-olean", "App", "Sub", "Tool"])
+        .args(["build", "--no-olean", "App", "Sub", "Tool", "Dep", "DepSub", "Shared.Ok"])
         .env("HOME", &leap_home)
         .env("ELAN_HOME", &elan)
         .env("LEAP_BUILD_CACHE", run_cache())
@@ -4368,7 +4399,8 @@ root = \"Tool\"
     );
     assert!(
         !leap_proj.join(".lake/build/lib/lean/Tool.olean").exists()
-            && !leap_proj.join(".lake/build/lib/lean/Sub").exists(),
+            && !leap_proj.join(".lake/build/lib/lean/Sub").exists()
+            && !leap_proj.join("dep/.lake/build/lib/lean/DepSub").exists(),
         "leap --no-olean should not write stock .olean paths"
     );
 

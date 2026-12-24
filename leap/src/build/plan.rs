@@ -53,27 +53,46 @@ pub struct Plan {
     /// Materialized Git dependencies in Lake traversal order, including packages outside the target closure.
     #[serde(default, rename = "gitCheckouts", skip_serializing_if = "Vec::is_empty")]
     pub git_checkouts: Vec<(String, PathBuf)>,
-    /// Workspace libraries in `Workspace.findModule?` search order (packages forward, each package's `leanLibs` reversed).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub libraries: Vec<WorkspaceLib>,
-    /// Workspace executable root modules in `Workspace.findTargetModule?` search order.
-    #[serde(default, rename = "exeRoots", skip_serializing_if = "Vec::is_empty")]
-    pub exe_roots: Vec<WorkspaceExe>,
+    /// Workspace packages, libraries, and executable roots in Lake search order.
+    #[serde(default, skip_serializing_if = "WorkspaceLayout::is_empty")]
+    pub workspace: WorkspaceLayout,
     /// BLAKE3 digest of the serialized `plan.json` bytes this plan was loaded from or written to.
     /// Cleared whenever the plan is mutated in place so fast dependency-memo lookups never observe stale hashes.
     #[serde(skip)]
     pub(crate) source_hash: Option<crate::artifact::Hash>,
 }
 
-/// A workspace library in `Workspace.findModule?` search order, carrying the fields needed for
-/// `Lake.LeanLibConfig.isBuildableModule`, source-file lookup, and package `leanLibDir` mapping.
+/// Workspace packages, libraries, and executable roots in Lake search order (`ws.packages` forward,
+/// each package's `leanLibs` / `leanExes` reversed), keyed by unique package `keyName`.
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceLayout {
+    pub packages: Vec<WorkspacePkg>,
+    pub libraries: Vec<WorkspaceLib>,
+    pub exe_roots: Vec<WorkspaceExe>,
+}
+
+impl WorkspaceLayout {
+    pub fn is_empty(&self) -> bool {
+        self.packages.is_empty() && self.libraries.is_empty() && self.exe_roots.is_empty()
+    }
+}
+
+/// A workspace package in `ws.packages` order, carrying its unique `keyName`, directory, and `leanLibDir`.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspacePkg {
+    pub key_name: String,
+    pub dir: PathBuf,
+    pub lean_lib_dir: String,
+}
+
+/// A workspace library in `Workspace.findModule?` search order (packages forward, `pkg.leanLibs` reversed).
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceLib {
-    pub pkg_base_name: String,
-    pub pkg_dir: PathBuf,
+    pub pkg_key_name: String,
     pub src_dir: PathBuf,
-    pub lean_lib_dir: String,
     pub roots: Vec<String>,
     pub globs: Vec<GlobMeta>,
 }
@@ -82,10 +101,9 @@ pub struct WorkspaceLib {
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceExe {
+    pub pkg_key_name: String,
     pub root: String,
-    pub pkg_dir: PathBuf,
     pub src_file: PathBuf,
-    pub lean_lib_dir: String,
 }
 
 /// One library's linked native inputs, persisted in `.lake/leap/natives.json` and embedded in a build's plan.
@@ -257,7 +275,7 @@ impl Module {
 const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0004";
 const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0004";
 
-/// Extra metadata carried alongside a per-invocation run plan (`LPRN0003`) so trimmed workspace run plans
+/// Extra metadata carried alongside a per-invocation run plan (`LPRN0004`) so trimmed workspace run plans
 /// preserve precomputed native keys and precompiled dependency module names without shipping full dependency rows.
 #[derive(Default)]
 pub struct RunPlanMeta {
@@ -308,8 +326,7 @@ pub(crate) struct PlanBin {
     more_global_server_args: Vec<String>,
     root_server_options: Option<String>,
     git_checkouts: Vec<(String, PathBuf)>,
-    libraries: Vec<WorkspaceLib>,
-    exe_roots: Vec<WorkspaceExe>,
+    workspace: WorkspaceLayout,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -395,8 +412,7 @@ impl PlanBin {
             more_global_server_args: plan.more_global_server_args.clone(),
             root_server_options: plan.root_server_options.as_ref().map(|r| r.get().to_owned()),
             git_checkouts: plan.git_checkouts.clone(),
-            libraries: plan.libraries.clone(),
-            exe_roots: plan.exe_roots.clone(),
+            workspace: plan.workspace.clone(),
         }
     }
 
@@ -464,8 +480,7 @@ impl PlanBin {
             more_global_server_args: self.more_global_server_args,
             root_server_options: self.root_server_options.map(RawValue::from_string).transpose()?,
             git_checkouts: self.git_checkouts,
-            libraries: self.libraries,
-            exe_roots: self.exe_roots,
+            workspace: self.workspace,
             source_hash: None,
         })
     }
@@ -1601,6 +1616,8 @@ pub struct ExeMeta {
 pub struct PkgMeta {
     pub base_name: String,
     pub key_name: String,
+    pub dir: PathBuf,
+    pub lean_lib_dir: String,
     #[serde(default)]
     pub default_targets: Vec<String>,
     #[serde(default)]
@@ -1765,32 +1782,58 @@ impl<'a> ParsedLib<'a> {
 
     /// `Lake.LeanLibConfig.isBuildableModule`.
     fn is_buildable_module(&self, mod_parts: &[&str]) -> bool {
-        self.globs.iter().any(|(k, gp)| glob_matches(*k, gp, mod_parts))
-            || self.roots.iter().any(|rp| {
-                name_is_prefix_of(rp, mod_parts)
-                    && self.globs.iter().any(|(k, gp)| glob_matches(*k, gp, rp))
-            })
+        is_buildable_module_parts(&self.roots, &self.globs, mod_parts)
     }
+}
+
+/// `Lake.LeanLibConfig.isBuildableModule` (`Lake/Config/LeanLibConfig.lean:140-142`) on parsed roots and globs.
+fn is_buildable_module_parts(
+    roots: &[Vec<&str>],
+    globs: &[(GlobKind, Vec<&str>)],
+    mod_parts: &[&str],
+) -> bool {
+    globs.iter().any(|(k, gp)| glob_matches(*k, gp, mod_parts))
+        || roots.iter().any(|rp| {
+            name_is_prefix_of(rp, mod_parts)
+                && globs.iter().any(|(k, gp)| glob_matches(*k, gp, rp))
+        })
+}
+
+fn parse_glob_metas<'a>(globs: &'a [GlobMeta]) -> Vec<(GlobKind, Vec<&'a str>)> {
+    globs
+        .iter()
+        .filter_map(|g| {
+            let kind = match g.kind.as_str() {
+                "one" => GlobKind::One,
+                "submodules" => GlobKind::Submodules,
+                "andSubmodules" => GlobKind::AndSubmodules,
+                _ => return None,
+            };
+            Some((kind, split_lean_name(&g.name)))
+        })
+        .collect()
+}
+
+/// Extract module components from `clean_file` relative to `clean_src` (without the `.lean` extension).
+fn src_file_module_parts(clean_file: &Path, clean_src: &Path) -> Option<Vec<String>> {
+    let rel = clean_file.strip_prefix(clean_src).ok()?;
+    let rel_no_ext = rel.with_extension("");
+    let mut parts = Vec::new();
+    for c in rel_no_ext.components() {
+        match c {
+            std::path::Component::Normal(os) => parts.push(os.to_str()?.to_owned()),
+            _ => return None,
+        }
+    }
+    (!parts.is_empty()).then_some(parts)
 }
 
 impl WorkspaceLib {
     /// `Lake.LeanLibConfig.isBuildableModule` on split module components.
     pub fn is_buildable_parts(&self, mod_parts: &[&str]) -> bool {
-        let glob_matches_meta = |g: &GlobMeta, target: &[&str]| -> bool {
-            let kind = match g.kind.as_str() {
-                "one" => GlobKind::One,
-                "submodules" => GlobKind::Submodules,
-                "andSubmodules" => GlobKind::AndSubmodules,
-                _ => return false,
-            };
-            let gp = split_lean_name(&g.name);
-            glob_matches(kind, &gp, target)
-        };
-        self.globs.iter().any(|g| glob_matches_meta(g, mod_parts))
-            || self.roots.iter().any(|r| {
-                let rp = split_lean_name(r);
-                name_is_prefix_of(&rp, mod_parts) && self.globs.iter().any(|g| glob_matches_meta(g, &rp))
-            })
+        let roots: Vec<Vec<&str>> = self.roots.iter().map(|r| split_lean_name(r)).collect();
+        let globs = parse_glob_metas(&self.globs);
+        is_buildable_module_parts(&roots, &globs, mod_parts)
     }
 
     /// Source file path (`Lake.Module.leanFile`) for `module` in this library.
@@ -1799,84 +1842,71 @@ impl WorkspaceLib {
     }
 }
 
-impl Plan {
+impl WorkspaceLayout {
     /// Mirror `Workspace.findModules` (`Lake/Config/Workspace.lean:285`): for each workspace package
     /// in package order, return the first library (in reversed `pkg.leanLibs` order) where `module`
     /// is buildable (`LeanLibConfig.isBuildableModule`).
     pub fn find_buildable_libs(&self, module: &str) -> Vec<&WorkspaceLib> {
         let parts = split_lean_name(module);
         let mut out = Vec::new();
-        let mut seen_pkgs = rustc_hash::FxHashSet::default();
-        for lib in &self.libraries {
-            if !seen_pkgs.contains(lib.pkg_base_name.as_str()) && lib.is_buildable_parts(&parts) {
-                seen_pkgs.insert(lib.pkg_base_name.as_str());
+        for pkg in &self.packages {
+            if let Some(lib) = self
+                .libraries
+                .iter()
+                .find(|l| l.pkg_key_name == pkg.key_name && l.is_buildable_parts(&parts))
+            {
                 out.push(lib);
             }
         }
         out
     }
 
-    /// The Lake `leanLibDir` (`LEAN_PATH` entry) of the package that owns `module` (either as a
-    /// library module or an executable root).
+    /// The Lake `leanLibDir` (`LEAN_PATH` entry) of the package that owns `module` (searching each
+    /// package's libraries then executable roots in `Workspace.findTargetModule?` order).
     pub fn module_lean_lib_dir(&self, module: &str) -> Option<&str> {
         let parts = split_lean_name(module);
-        if let Some(lib) = self.libraries.iter().find(|l| l.is_buildable_parts(&parts))
-            && !lib.lean_lib_dir.is_empty()
-        {
-            return Some(lib.lean_lib_dir.as_str());
-        }
-        if let Some(exe) = self.exe_roots.iter().find(|e| e.root == module)
-            && !exe.lean_lib_dir.is_empty()
-        {
-            return Some(exe.lean_lib_dir.as_str());
+        for pkg in &self.packages {
+            let owned = self
+                .libraries
+                .iter()
+                .any(|l| l.pkg_key_name == pkg.key_name && l.is_buildable_parts(&parts))
+                || self
+                    .exe_roots
+                    .iter()
+                    .any(|e| e.pkg_key_name == pkg.key_name && e.root == module);
+            if owned {
+                return Some(pkg.lean_lib_dir.as_str());
+            }
         }
         None
     }
 
-    /// Relative `.lean` path from the owning package directory (`Lake.Module.relLeanFile`).
-    pub fn rel_lean_file(&self, module: &str, abs_file: &Path) -> Option<String> {
-        let parts = split_lean_name(module);
-        let pkg_dir = self
-            .libraries
-            .iter()
-            .find(|l| l.is_buildable_parts(&parts))
-            .map(|l| l.pkg_dir.as_path())
-            .or_else(|| self.exe_roots.iter().find(|e| e.root == module).map(|e| e.pkg_dir.as_path()))?;
-        Some(rel_path_from(&pkg_dir.display().to_string(), abs_file))
-    }
-
-    /// Mirror `Workspace.findModuleBySrc?` over `self.libraries` and `self.exe_roots`: returns
-    /// `(module_name, rel_lean_file)` if `abs_file` is a buildable `.lean` file in the workspace.
+    /// Mirror `Workspace.findModuleBySrc?` (`Lake/Config/Workspace.lean:293`, `LeanExe.lean:138-140`):
+    /// search package by package (`leanLibs` reversed, then `leanExes` reversed), returning
+    /// `(module_name, rel_lean_file)` for the owning buildable `.lean` file.
     pub fn find_module_by_src(&self, abs_file: &Path, cwd: &Path) -> Option<(String, String)> {
         if abs_file.extension() != Some(std::ffi::OsStr::new("lean")) {
             return None;
         }
         let clean_file = clean_lexical_path(cwd, abs_file);
-        for lib in &self.libraries {
-            let clean_src = clean_lexical_path(cwd, &lib.src_dir);
-            let Ok(rel) = clean_file.strip_prefix(&clean_src) else { continue };
-            let stem = rel.with_extension("");
-            let parts: Vec<String> = stem
-                .components()
-                .filter_map(|c| match c {
-                    std::path::Component::Normal(os) => os.to_str().map(str::to_owned),
-                    _ => None,
-                })
-                .collect();
-            if parts.is_empty() {
-                continue;
+        for pkg in &self.packages {
+            for lib in self.libraries.iter().filter(|l| l.pkg_key_name == pkg.key_name) {
+                let clean_src = clean_lexical_path(cwd, &lib.src_dir);
+                let Some(parts) = src_file_module_parts(&clean_file, &clean_src) else {
+                    continue;
+                };
+                let part_refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+                if lib.is_buildable_parts(&part_refs) {
+                    let mod_name = parts.join(".");
+                    let rel_file = rel_path_from(&pkg.dir.display().to_string(), &clean_file);
+                    return Some((mod_name, rel_file));
+                }
             }
-            let part_refs: Vec<&str> = parts.iter().map(String::as_str).collect();
-            if lib.is_buildable_parts(&part_refs) {
-                let mod_name = parts.join(".");
-                let rel_file = rel_path_from(&lib.pkg_dir.display().to_string(), &clean_file);
-                return Some((mod_name, rel_file));
-            }
-        }
-        for exe in &self.exe_roots {
-            if clean_lexical_path(cwd, &exe.src_file) == clean_file {
-                let rel_file = rel_path_from(&exe.pkg_dir.display().to_string(), &clean_file);
-                return Some((exe.root.clone(), rel_file));
+            for exe in self.exe_roots.iter().filter(|e| e.pkg_key_name == pkg.key_name) {
+                if clean_lexical_path(cwd, &exe.src_file) == clean_file {
+                    let rel_file = rel_path_from(&pkg.dir.display().to_string(), &clean_file);
+                    return Some((exe.root.clone(), rel_file));
+                }
             }
         }
         None
@@ -1933,28 +1963,7 @@ fn find_ws_lib_by_src<'a>(abs_file: &'a Path, parsed_libs: &[ParsedLib<'_>], cwd
                 owned_src_dir.as_path()
             }
         };
-        let Ok(rel) = abs_file.strip_prefix(src_dir) else { continue };
-        let rel_no_ext = rel.with_extension("");
-        let mut parts: Vec<String> = Vec::new();
-        let mut ok = true;
-        for c in rel_no_ext.components() {
-            match c {
-                std::path::Component::Normal(os) => match os.to_str() {
-                    Some(s) => parts.push(s.to_owned()),
-                    None => {
-                        ok = false;
-                        break;
-                    }
-                },
-                _ => {
-                    ok = false;
-                    break;
-                }
-            }
-        }
-        if !ok || parts.is_empty() {
-            continue;
-        }
+        let Some(parts) = src_file_module_parts(abs_file, src_dir) else { continue };
         let part_refs: Vec<&str> = parts.iter().map(String::as_str).collect();
         if parsed.is_buildable_module(&part_refs) {
             return Some((li, parts));
@@ -2454,61 +2463,36 @@ fn resolve_from_meta_with_kept(
         }
     }
 
-    // Map each package `baseName` to its Lake `leanLibDir` from `LEAN_PATH`.
-    // `Workspace.leanPath` (`Lake/Config/Workspace.lean:358`) folds `ws.packages` in forward order
-    // onto a list head, so the first `packages.len()` entries of `LEAN_PATH` are each package's
-    // `leanLibDir` in reverse package order.
-    let lean_path_entries: Vec<&str> = meta
-        .env
-        .iter()
-        .rev()
-        .find(|(k, _)| k == "LEAN_PATH")
-        .and_then(|(_, v)| v.as_deref())
-        .map(|s| s.split(':').collect())
-        .unwrap_or_default();
-    let pkg_lib_dirs: FxHashMap<&str, String> = if !meta.packages.is_empty() && lean_path_entries.len() >= meta.packages.len() {
-        let n = meta.packages.len();
-        meta.packages
+    let workspace = WorkspaceLayout {
+        packages: meta
+            .packages
             .iter()
-            .enumerate()
-            .map(|(i, p)| (p.base_name.as_str(), lean_path_entries[n - 1 - i].to_owned()))
-            .collect()
-    } else {
-        FxHashMap::default()
-    };
-    let pkg_dirs_by_base: FxHashMap<&str, PathBuf> = meta
-        .libs
-        .iter()
-        .map(|l| (l.pkg_base_name.as_str(), PathBuf::from(&l.pkg_dir)))
-        .collect();
-    let libraries: Vec<WorkspaceLib> = meta
-        .libs
-        .iter()
-        .map(|l| WorkspaceLib {
-            pkg_base_name: l.pkg_base_name.clone(),
-            pkg_dir: PathBuf::from(&l.pkg_dir),
-            src_dir: l.src_dir.clone(),
-            lean_lib_dir: pkg_lib_dirs.get(l.pkg_base_name.as_str()).cloned().unwrap_or_default(),
-            roots: l.roots.clone(),
-            globs: l.globs.clone(),
-        })
-        .collect();
-    let exe_roots: Vec<WorkspaceExe> = meta
-        .exes
-        .iter()
-        .map(|e| {
-            let pkg_dir = pkg_dirs_by_base
-                .get(e.pkg_base_name.as_str())
-                .cloned()
-                .unwrap_or_else(|| cwd.to_path_buf());
-            WorkspaceExe {
+            .map(|p| WorkspacePkg {
+                key_name: p.key_name.clone(),
+                dir: p.dir.clone(),
+                lean_lib_dir: p.lean_lib_dir.clone(),
+            })
+            .collect(),
+        libraries: meta
+            .libs
+            .iter()
+            .map(|l| WorkspaceLib {
+                pkg_key_name: l.pkg_key_name.clone(),
+                src_dir: l.src_dir.clone(),
+                roots: l.roots.clone(),
+                globs: l.globs.clone(),
+            })
+            .collect(),
+        exe_roots: meta
+            .exes
+            .iter()
+            .map(|e| WorkspaceExe {
+                pkg_key_name: e.pkg_key_name.clone(),
                 root: e.root.name.clone(),
-                pkg_dir,
                 src_file: e.root.file.clone(),
-                lean_lib_dir: pkg_lib_dirs.get(e.pkg_base_name.as_str()).cloned().unwrap_or_default(),
-            }
-        })
-        .collect();
+            })
+            .collect(),
+    };
 
     let plan = Plan {
         root: meta.root,
@@ -2526,8 +2510,7 @@ fn resolve_from_meta_with_kept(
         more_global_server_args: meta.more_global_server_args,
         root_server_options: meta.root_server_options.filter(|so| so.get() != "[]"),
         git_checkouts: meta.git_checkouts,
-        libraries,
-        exe_roots,
+        workspace,
         source_hash: None,
     };
     Ok((plan, ScannedHeaders { taken: scan_started, files: read_files, captured }))
@@ -3410,8 +3393,7 @@ mod tests {
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            libraries: Vec::new(),
-            exe_roots: Vec::new(),
+            workspace: super::WorkspaceLayout::default(),
             source_hash: None,
         };
         let r_unv = plan.resolve_natives_for_run(&plan_path);
@@ -3566,8 +3548,7 @@ mod tests {
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            libraries: Vec::new(),
-            exe_roots: Vec::new(),
+            workspace: super::WorkspaceLayout::default(),
             source_hash: None,
         };
         let rows = vec![mk_row("Base", "h_base_1"), mk_row("Left", "h_left_1"), mk_row("Right", "h_right_1")];
@@ -3628,8 +3609,7 @@ mod tests {
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            libraries: Vec::new(),
-            exe_roots: Vec::new(),
+            workspace: super::WorkspaceLayout::default(),
             source_hash: None,
         };
         let mut big_ver = rustc_hash::FxHashSet::default();
@@ -3768,8 +3748,7 @@ mod tests {
             more_global_server_args: s(&["-DmaxHeartbeats=15000"]),
             root_server_options: Some(server_opts),
             git_checkouts: Vec::new(),
-            libraries: Vec::new(),
-            exe_roots: Vec::new(),
+            workspace: super::WorkspaceLayout::default(),
             source_hash: None,
         };
 
@@ -4758,8 +4737,7 @@ mod tests {
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: vec![("a".into(), "/tmp/repo".into())],
-            libraries: Vec::new(),
-            exe_roots: Vec::new(),
+            workspace: super::WorkspaceLayout::default(),
             source_hash: None,
         };
         let decoded = Plan::from_bin(&plan.to_bin()).expect("Plan::from_bin must round-trip standalone natives");
@@ -4842,8 +4820,7 @@ mod tests {
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            libraries: Vec::new(),
-            exe_roots: Vec::new(),
+            workspace: super::WorkspaceLayout::default(),
             source_hash: None,
         };
         let full_resolved = full.resolve_natives_for_run(std::path::Path::new("/tmp/full.bin"));
@@ -4934,7 +4911,7 @@ mod tests {
 
     #[test]
     fn workspace_libs_and_exe_roots_match_lake_lookup_and_roundtrip_plan_bin() {
-        use super::{GlobMeta, Plan, WorkspaceExe, WorkspaceLib};
+        use super::{GlobMeta, Plan, WorkspaceExe, WorkspaceLayout, WorkspaceLib, WorkspacePkg};
         use std::path::PathBuf;
 
         let plan = Plan {
@@ -4953,56 +4930,62 @@ mod tests {
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            libraries: vec![
-                WorkspaceLib {
-                    pkg_base_name: "app".into(),
-                    pkg_dir: PathBuf::from("/ws"),
-                    src_dir: PathBuf::from("/ws"),
-                    lean_lib_dir: "/ws/.lake/build/lib/lean".into(),
-                    roots: vec!["App".into()],
-                    globs: vec![GlobMeta { kind: "one".into(), name: "App".into() }],
-                },
-                WorkspaceLib {
-                    pkg_base_name: "app".into(),
-                    pkg_dir: PathBuf::from("/ws"),
-                    src_dir: PathBuf::from("/ws"),
-                    lean_lib_dir: "/ws/.lake/build/lib/lean".into(),
-                    roots: vec!["Sub.A".into()],
-                    globs: vec![GlobMeta { kind: "one".into(), name: "Sub.A".into() }],
-                },
-                WorkspaceLib {
-                    pkg_base_name: "dep".into(),
-                    pkg_dir: PathBuf::from("/ws/.lake/packages/dep"),
-                    src_dir: PathBuf::from("/ws/.lake/packages/dep"),
-                    lean_lib_dir: "/ws/.lake/packages/dep/.lake/build/lib/lean".into(),
-                    roots: vec!["Dep".into()],
-                    globs: vec![GlobMeta { kind: "andSubmodules".into(), name: "Dep".into() }],
-                },
-            ],
-            exe_roots: vec![WorkspaceExe {
-                root: "Tool".into(),
-                pkg_dir: PathBuf::from("/ws"),
-                src_file: PathBuf::from("/ws/Tool.lean"),
-                lean_lib_dir: "/ws/.lake/build/lib/lean".into(),
-            }],
+            workspace: WorkspaceLayout {
+                packages: vec![
+                    WorkspacePkg {
+                        key_name: "app".into(),
+                        dir: PathBuf::from("/ws"),
+                        lean_lib_dir: "/ws/.lake/build/lib/lean".into(),
+                    },
+                    WorkspacePkg {
+                        key_name: "dep".into(),
+                        dir: PathBuf::from("/ws/.lake/packages/dep"),
+                        lean_lib_dir: "/ws/.lake/packages/dep/.lake/build/lib/lean".into(),
+                    },
+                ],
+                libraries: vec![
+                    WorkspaceLib {
+                        pkg_key_name: "app".into(),
+                        src_dir: PathBuf::from("/ws"),
+                        roots: vec!["App".into()],
+                        globs: vec![GlobMeta { kind: "one".into(), name: "App".into() }],
+                    },
+                    WorkspaceLib {
+                        pkg_key_name: "app".into(),
+                        src_dir: PathBuf::from("/ws"),
+                        roots: vec!["Sub.A".into()],
+                        globs: vec![GlobMeta { kind: "one".into(), name: "Sub.A".into() }],
+                    },
+                    WorkspaceLib {
+                        pkg_key_name: "dep".into(),
+                        src_dir: PathBuf::from("/ws/.lake/packages/dep"),
+                        roots: vec!["Dep".into()],
+                        globs: vec![GlobMeta { kind: "andSubmodules".into(), name: "Dep".into() }],
+                    },
+                ],
+                exe_roots: vec![WorkspaceExe {
+                    pkg_key_name: "app".into(),
+                    root: "Tool".into(),
+                    src_file: PathBuf::from("/ws/Tool.lean"),
+                }],
+            },
             source_hash: None,
         };
 
-        let decoded = Plan::from_bin(&plan.to_bin()).expect("Plan::from_bin must round-trip workspace libs and exe roots");
-        assert_eq!(decoded.libraries, plan.libraries);
-        assert_eq!(decoded.exe_roots, plan.exe_roots);
-        assert_eq!(decoded.find_buildable_libs("App.Missing").len(), 1);
-        assert_eq!(decoded.find_buildable_libs("Sub.Missing").len(), 0);
-        assert_eq!(decoded.find_buildable_libs("Tool.Missing").len(), 0);
-        assert_eq!(decoded.module_lean_lib_dir("Tool"), Some("/ws/.lake/build/lib/lean"));
-        assert_eq!(decoded.module_lean_lib_dir("Sub.A"), Some("/ws/.lake/build/lib/lean"));
-        assert_eq!(decoded.module_lean_lib_dir("Dep.Foo"), Some("/ws/.lake/packages/dep/.lake/build/lib/lean"));
+        let decoded = Plan::from_bin(&plan.to_bin()).expect("Plan::from_bin must round-trip workspace layout");
+        assert_eq!(decoded.workspace, plan.workspace);
+        assert_eq!(decoded.workspace.find_buildable_libs("App.Missing").len(), 1);
+        assert_eq!(decoded.workspace.find_buildable_libs("Sub.Missing").len(), 0);
+        assert_eq!(decoded.workspace.find_buildable_libs("Tool.Missing").len(), 0);
+        assert_eq!(decoded.workspace.module_lean_lib_dir("Tool"), Some("/ws/.lake/build/lib/lean"));
+        assert_eq!(decoded.workspace.module_lean_lib_dir("Sub.A"), Some("/ws/.lake/build/lib/lean"));
+        assert_eq!(decoded.workspace.module_lean_lib_dir("Dep.Foo"), Some("/ws/.lake/packages/dep/.lake/build/lib/lean"));
         assert_eq!(
-            decoded.find_module_by_src(std::path::Path::new("/ws/App/Check.lean"), std::path::Path::new("/ws")),
+            decoded.workspace.find_module_by_src(std::path::Path::new("/ws/App/Check.lean"), std::path::Path::new("/ws")),
             Some(("App.Check".into(), "App/Check.lean".into()))
         );
         assert_eq!(
-            decoded.find_module_by_src(std::path::Path::new("/ws/Tool.lean"), std::path::Path::new("/ws")),
+            decoded.workspace.find_module_by_src(std::path::Path::new("/ws/Tool.lean"), std::path::Path::new("/ws")),
             Some(("Tool".into(), "Tool.lean".into()))
         );
     }

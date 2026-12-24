@@ -586,7 +586,7 @@ pub fn run(_args: &[String]) -> i32 {
         natives: setup.natives.iter().map(|(k, v)| (k.clone(), PathBuf::from(v))).collect(),
         precompiled: setup.precompiled,
         olean_search_path: setup.olean_search_path,
-        leap_built_roots: setup.leap_built_roots,
+        workspace_roots: setup.workspace_roots,
         silent_diagnostic_support: init.silent_diagnostic_support,
         init_params_json: init.init_params_json.clone(),
         has_widgets: init.has_widgets,
