@@ -11149,7 +11149,7 @@ mod tests {
         // 2. Fork: both the forked session (fresh connection) AND the base worker (whose `kernel.input`
         //    was frozen & thawed by `publish_frozen`, bumping `input_gen`) resolve `(0, p)` correctly.
         let mut base = BuildKernel::start_bin(&bin).unwrap();
-        base.allow_preexisting(&[(2, h2), (3, h3)]).unwrap();
+        base.allow_preexisting(vec![(2, h2), (3, h3)]).unwrap();
         base.register_modules(&[(0, "M0".into()), (1, "M1".into()), (2, "M2".into()), (3, "M3".into())]).unwrap();
         base.import_section(m0.clone(), at0.clone()).unwrap();
         base.import_section(mod_with(1, "M1", true), at1.clone()).unwrap();
@@ -11176,7 +11176,7 @@ mod tests {
         base.restage_with(
             || {
                 let mut w = BuildKernel::start_bin(&bin)?;
-                w.allow_preexisting(&[(2, h2), (3, h3)])?;
+                w.allow_preexisting(vec![(2, h2), (3, h3)])?;
                 Ok(w)
             },
             &restage_img,
@@ -11197,7 +11197,7 @@ mod tests {
         // 4. Editor rollback (`Retract` + `RollbackModule`): cached kernel handles are invalidated and
         //    subsequent imports and `BeginModule` on the same connection still enforce `(0, p)`.
         let mut ed = BuildKernel::start_bin(&bin).unwrap();
-        ed.allow_preexisting(&[(1, h1), (3, h3)]).unwrap();
+        ed.allow_preexisting(vec![(1, h1), (3, h3)]).unwrap();
         ed.register_modules(&[(0, "M0".into()), (1, "M1".into()), (2, "M2".into()), (3, "M3".into())]).unwrap();
         ed.import_section(m0.clone(), at0.clone()).unwrap();
         ed.begin_module(mod_with(1, "M1", true)).unwrap();
