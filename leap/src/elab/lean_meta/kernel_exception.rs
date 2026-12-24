@@ -449,10 +449,16 @@ fn same_head_tag_under(st: &Store, mut cur: Expr, bvars: &[Expr], mut target: Ex
     std::mem::discriminant(&st.get(cur)) == std::mem::discriminant(&st.get(target))
 }
 
+enum SiteStep {
+    Visit(Expr),
+    EnterBinder(MatchedBinder, Expr),
+    PopBinder,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn find_expr_site(
     st: &mut Store,
-    mut cur: Expr,
+    root: Expr,
     bound: &[Expr],
     bound_info: &[(Expr, Option<Expr>)],
     target: Expr,
@@ -460,68 +466,73 @@ fn find_expr_site(
     seen: &mut FxHashSet<(Expr, usize)>,
     budget: &mut usize,
 ) -> Option<Expr> {
-    if *budget == 0 {
-        return None;
-    }
-    *budget -= 1;
-    while let E::MData(_, inner) = st.get(cur) {
-        cur = inner;
-    }
-    let depth = path.len();
-    if !seen.insert((cur, depth)) {
-        return None;
-    }
-    let bvars = &bound[..depth];
-    if depth == bound.len()
-        && same_head_tag_under(st, cur, bvars, target)
-        && same_up_to_binders_under(st, cur, bvars, target, budget)
-    {
-        return Some(cur);
-    }
-    match st.get(cur) {
-        E::App(f, a) => {
-            find_expr_site(st, f, bound, bound_info, target, path, seen, budget)
-                .or_else(|| find_expr_site(st, a, bound, bound_info, target, path, seen, budget))
-        }
-        E::Proj(_, _, x) => find_expr_site(st, x, bound, bound_info, target, path, seen, budget),
-        E::Lam(n, bi, d, b) | E::Pi(n, bi, d, b) => {
-            if let Some(hit) = find_expr_site(st, d, bound, bound_info, target, path, seen, budget) {
-                return Some(hit);
-            }
-            if depth < bound.len()
-                && bound_info[depth].1.is_none()
-                && binder_ty_matches_under(st, d, bvars, bound_info[depth].0, budget)
-            {
-                path.push(MatchedBinder { name: n, bi, ty: d, value: None });
-                if let Some(hit) = find_expr_site(st, b, bound, bound_info, target, path, seen, budget) {
-                    return Some(hit);
-                }
+    let mut stack = vec![SiteStep::Visit(root)];
+    while let Some(step) = stack.pop() {
+        match step {
+            SiteStep::PopBinder => {
                 path.pop();
             }
-            None
-        }
-        E::Let(n, t, v, b, _) => {
-            if let Some(hit) = find_expr_site(st, t, bound, bound_info, target, path, seen, budget) {
-                return Some(hit);
-            }
-            if let Some(hit) = find_expr_site(st, v, bound, bound_info, target, path, seen, budget) {
-                return Some(hit);
-            }
-            if depth < bound.len()
-                && let Some(k_val) = bound_info[depth].1
-                && binder_ty_matches_under(st, t, bvars, bound_info[depth].0, budget)
-                && binder_ty_matches_under(st, v, bvars, k_val, budget)
-            {
-                path.push(MatchedBinder { name: n, bi: BI::Default, ty: t, value: Some(v) });
-                if let Some(hit) = find_expr_site(st, b, bound, bound_info, target, path, seen, budget) {
-                    return Some(hit);
+            SiteStep::EnterBinder(mb, body) => {
+                let depth = path.len();
+                let bvars = &bound[..depth];
+                let ok = match (mb.value, bound_info[depth].1) {
+                    (None, None) => binder_ty_matches_under(st, mb.ty, bvars, bound_info[depth].0, budget),
+                    (Some(v), Some(k_val)) => {
+                        binder_ty_matches_under(st, mb.ty, bvars, bound_info[depth].0, budget)
+                            && binder_ty_matches_under(st, v, bvars, k_val, budget)
+                    }
+                    _ => false,
+                };
+                if ok {
+                    path.push(mb);
+                    stack.push(SiteStep::PopBinder);
+                    stack.push(SiteStep::Visit(body));
                 }
-                path.pop();
             }
-            None
+            SiteStep::Visit(mut cur) => {
+                if *budget == 0 {
+                    return None;
+                }
+                *budget -= 1;
+                while let E::MData(_, inner) = st.get(cur) {
+                    cur = inner;
+                }
+                let depth = path.len();
+                if !seen.insert((cur, depth)) {
+                    continue;
+                }
+                let bvars = &bound[..depth];
+                if depth == bound.len()
+                    && same_head_tag_under(st, cur, bvars, target)
+                    && same_up_to_binders_under(st, cur, bvars, target, budget)
+                {
+                    return Some(cur);
+                }
+                match st.get(cur) {
+                    E::App(f, a) => {
+                        stack.push(SiteStep::Visit(a));
+                        stack.push(SiteStep::Visit(f));
+                    }
+                    E::Proj(_, _, x) => stack.push(SiteStep::Visit(x)),
+                    E::Lam(n, bi, d, b) | E::Pi(n, bi, d, b) => {
+                        if depth < bound.len() && bound_info[depth].1.is_none() {
+                            stack.push(SiteStep::EnterBinder(MatchedBinder { name: n, bi, ty: d, value: None }, b));
+                        }
+                        stack.push(SiteStep::Visit(d));
+                    }
+                    E::Let(n, t, v, b, _) => {
+                        if depth < bound.len() && bound_info[depth].1.is_some() {
+                            stack.push(SiteStep::EnterBinder(MatchedBinder { name: n, bi: BI::Default, ty: t, value: Some(v) }, b));
+                        }
+                        stack.push(SiteStep::Visit(v));
+                        stack.push(SiteStep::Visit(t));
+                    }
+                    _ => {}
+                }
+            }
         }
-        _ => None,
     }
+    None
 }
 
 /// Search `roots` for the `let` expression that triggered `LetTypeMismatch`, recovering the bound locals,
@@ -566,7 +577,7 @@ fn recover_site_let(
 #[allow(clippy::too_many_arguments)]
 fn find_let_site(
     m: &mut impl Core,
-    mut cur: Expr,
+    root: Expr,
     bound: &[Expr],
     bound_info: &[(Expr, Option<Expr>)],
     given_type: Expr,
@@ -576,77 +587,82 @@ fn find_let_site(
     budget: &mut usize,
     infer_left: &mut usize,
 ) -> Option<Expr> {
-    if *budget == 0 {
-        return None;
-    }
-    *budget -= 1;
-    while let E::MData(_, inner) = m.st_ref().get(cur) {
-        cur = inner;
-    }
-    let depth = path.len();
-    if !seen.insert((cur, depth)) {
-        return None;
-    }
-    let bvars = &bound[..depth];
-    match m.st_ref().get(cur) {
-        E::Let(n, t, v, b, _) => {
-            if depth == bound.len()
-                && *infer_left > 0
-                && binder_ty_matches_under(m.st(), t, bvars, expected_type, budget)
-            {
-                *infer_left -= 1;
-                *budget = budget.saturating_sub(LET_INFER_COST);
-                // Instantiate only for the bounded set of matching `let` candidates so traversal never allocates.
-                let v_inst = m.st().instantiate_rev(v, bvars);
-                let inferred = m.with_transparency(Transparency::All, |m| {
-                    m.with_smart_unfolding(false, |m| m.infer(v_inst).ok().map(|x| m.instantiate_mvars(x)))
-                });
-                if let Some(inf) = inferred && binder_ty_matches_under(m.st(), inf, &[], given_type, budget) {
-                    return Some(cur);
-                }
-            }
-            if let Some(hit) = find_let_site(m, t, bound, bound_info, given_type, expected_type, path, seen, budget, infer_left) {
-                return Some(hit);
-            }
-            if let Some(hit) = find_let_site(m, v, bound, bound_info, given_type, expected_type, path, seen, budget, infer_left) {
-                return Some(hit);
-            }
-            if depth < bound.len()
-                && let Some(k_val) = bound_info[depth].1
-                && binder_ty_matches_under(m.st(), t, bvars, bound_info[depth].0, budget)
-                && binder_ty_matches_under(m.st(), v, bvars, k_val, budget)
-            {
-                path.push(MatchedBinder { name: n, bi: BI::Default, ty: t, value: Some(v) });
-                if let Some(hit) = find_let_site(m, b, bound, bound_info, given_type, expected_type, path, seen, budget, infer_left) {
-                    return Some(hit);
-                }
+    let mut stack = vec![SiteStep::Visit(root)];
+    while let Some(step) = stack.pop() {
+        match step {
+            SiteStep::PopBinder => {
                 path.pop();
             }
-            None
-        }
-        E::App(f, a) => {
-            find_let_site(m, f, bound, bound_info, given_type, expected_type, path, seen, budget, infer_left)
-                .or_else(|| find_let_site(m, a, bound, bound_info, given_type, expected_type, path, seen, budget, infer_left))
-        }
-        E::Proj(_, _, x) => find_let_site(m, x, bound, bound_info, given_type, expected_type, path, seen, budget, infer_left),
-        E::Lam(n, bi, d, b) | E::Pi(n, bi, d, b) => {
-            if let Some(hit) = find_let_site(m, d, bound, bound_info, given_type, expected_type, path, seen, budget, infer_left) {
-                return Some(hit);
-            }
-            if depth < bound.len()
-                && bound_info[depth].1.is_none()
-                && binder_ty_matches_under(m.st(), d, bvars, bound_info[depth].0, budget)
-            {
-                path.push(MatchedBinder { name: n, bi, ty: d, value: None });
-                if let Some(hit) = find_let_site(m, b, bound, bound_info, given_type, expected_type, path, seen, budget, infer_left) {
-                    return Some(hit);
+            SiteStep::EnterBinder(mb, body) => {
+                let depth = path.len();
+                let bvars = &bound[..depth];
+                let ok = match (mb.value, bound_info[depth].1) {
+                    (None, None) => binder_ty_matches_under(m.st(), mb.ty, bvars, bound_info[depth].0, budget),
+                    (Some(v), Some(k_val)) => {
+                        binder_ty_matches_under(m.st(), mb.ty, bvars, bound_info[depth].0, budget)
+                            && binder_ty_matches_under(m.st(), v, bvars, k_val, budget)
+                    }
+                    _ => false,
+                };
+                if ok {
+                    path.push(mb);
+                    stack.push(SiteStep::PopBinder);
+                    stack.push(SiteStep::Visit(body));
                 }
-                path.pop();
             }
-            None
+            SiteStep::Visit(mut cur) => {
+                if *budget == 0 {
+                    return None;
+                }
+                *budget -= 1;
+                while let E::MData(_, inner) = m.st_ref().get(cur) {
+                    cur = inner;
+                }
+                let depth = path.len();
+                if !seen.insert((cur, depth)) {
+                    continue;
+                }
+                let bvars = &bound[..depth];
+                match m.st_ref().get(cur) {
+                    E::Let(n, t, v, b, _) => {
+                        if depth == bound.len()
+                            && *infer_left > 0
+                            && binder_ty_matches_under(m.st(), t, bvars, expected_type, budget)
+                        {
+                            *infer_left -= 1;
+                            *budget = budget.saturating_sub(LET_INFER_COST);
+                            // Instantiate only for the bounded set of matching `let` candidates so traversal never allocates.
+                            let v_inst = m.st().instantiate_rev(v, bvars);
+                            let inferred = m.with_transparency(Transparency::All, |m| {
+                                m.with_smart_unfolding(false, |m| m.infer(v_inst).ok().map(|x| m.instantiate_mvars(x)))
+                            });
+                            if let Some(inf) = inferred && binder_ty_matches_under(m.st(), inf, &[], given_type, budget) {
+                                return Some(cur);
+                            }
+                        }
+                        if depth < bound.len() && bound_info[depth].1.is_some() {
+                            stack.push(SiteStep::EnterBinder(MatchedBinder { name: n, bi: BI::Default, ty: t, value: Some(v) }, b));
+                        }
+                        stack.push(SiteStep::Visit(v));
+                        stack.push(SiteStep::Visit(t));
+                    }
+                    E::App(f, a) => {
+                        stack.push(SiteStep::Visit(a));
+                        stack.push(SiteStep::Visit(f));
+                    }
+                    E::Proj(_, _, x) => stack.push(SiteStep::Visit(x)),
+                    E::Lam(n, bi, d, b) | E::Pi(n, bi, d, b) => {
+                        if depth < bound.len() && bound_info[depth].1.is_none() {
+                            stack.push(SiteStep::EnterBinder(MatchedBinder { name: n, bi, ty: d, value: None }, b));
+                        }
+                        stack.push(SiteStep::Visit(d));
+                    }
+                    _ => {}
+                }
+            }
         }
-        _ => None,
     }
+    None
 }
 
 #[allow(clippy::too_many_arguments)]
