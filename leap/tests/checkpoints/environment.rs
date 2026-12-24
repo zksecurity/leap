@@ -4186,6 +4186,77 @@ run_cmd do
       out := out ++ s!"\nLET_FIELDS:{n}|{gStr}|{eStr}"
     logInfo (out ++ "\nEND_CASE")
 
+abbrev MyFn (T : Type) := {impA : T} → Bool
+
+run_cmd do
+  let env ← getEnv
+  let piImp := Expr.forallE `impA (mkConst ``Nat) (mkConst ``Bool) .implicit
+  let okVal := Expr.lam `x (mkConst ``Nat) (mkConst ``Bool.true) .implicit
+  let badVal := Expr.lam `y (mkConst ``Nat) (mkLit (.natVal 0)) .implicit
+  let logCase (tag : String) (d : Declaration) : Elab.Command.CommandElabM Unit := do
+    match env.toKernelEnv.addDeclCore 0 1000 d none with
+    | .ok _ => throwError "{tag}: unexpectedly accepted"
+    | .error ex =>
+      let msg ← (ex.toMessageData (← getOptions)).toString
+      let mut out := s!"CASE:{tag}\n{msg}"
+      if let .letTypeMismatch kenv lctx2 n gt et := ex then
+        let gStr ← (MessageData.withContext { env := .ofKernelEnv kenv, mctx := {}, lctx := lctx2, opts := {} } (toMessageData gt)).toString
+        let eStr ← (MessageData.withContext { env := .ofKernelEnv kenv, mctx := {}, lctx := lctx2, opts := {} } (toMessageData et)).toString
+        out := out ++ s!"\nLET_FIELDS:{n}|{gStr}|{eStr}"
+      logInfo (out ++ "\nEND_CASE")
+
+  -- 25. #764 reproducer: >8 preceding `let`s of the same expected type before a failing `let`.
+  let mut body25 : Expr := Expr.letE `tenthLet piImp badVal (mkLit (.natVal 0)) false
+  for i in [:12] do
+    body25 := Expr.letE (`okLet ++ Name.mkNum .anonymous i) piImp okVal body25 false
+  logCase "bad_many_lets" <| Declaration.defnDecl {
+    name := `badManyLets, levelParams := [], type := mkConst ``Nat, value := body25,
+    hints := .abbrev, safety := .safe
+  }
+
+  -- 26. 40-deep nested `let` chain referencing earlier `let`s inside a `λ`, ending in `AppTypeMismatch`.
+  let mut body26 : Expr :=
+    mkApp2 (mkConst ``Nat.add) (mkBVar 0)
+      (mkApp (Expr.lam `fnArg piImp (mkLit (.natVal 0)) .default)
+             (Expr.lam `y (mkConst ``Nat) (mkBVar 41) .implicit))
+  for i in [:40] do
+    body26 := Expr.letE (`chainLet ++ Name.mkNum .anonymous i) (mkConst ``Nat) (mkBVar 0) body26 false
+  let lam26 := Expr.lam `outerParam (mkConst ``Nat) body26 .implicit
+  logCase "bad_deep_let_chain" <| Declaration.defnDecl {
+    name := `badDeepLetChain, levelParams := [],
+    type := Expr.forallE `outerParam (mkConst ``Nat) (mkConst ``Nat) .implicit,
+    value := lam26, hints := .abbrev, safety := .safe
+  }
+
+  -- 27. `LetTypeMismatch` whose expected type is an `abbrev` reduced by the kernel.
+  let myFnNat := mkApp (mkConst ``MyFn) (mkConst ``Nat)
+  let body27 := Expr.letE `abbrevLet myFnNat badVal (mkLit (.natVal 0)) false
+  logCase "bad_reduced_abbrev_let" <| Declaration.defnDecl {
+    name := `badReducedAbbrevLet, levelParams := [], type := mkConst ``Nat, value := body27,
+    hints := .abbrev, safety := .safe
+  }
+
+  -- 28. `DeclTypeMismatch` whose expected type reduces an `abbrev` under a `Pi` binder.
+  let ty28 := Expr.forallE `outerN (mkConst ``Nat) myFnNat .implicit
+  let val28 := Expr.lam `innerN (mkConst ``Nat) badVal .implicit
+  logCase "bad_reduced_abbrev_decl" <| Declaration.defnDecl {
+    name := `badReducedAbbrevDecl, levelParams := [], type := ty28, value := val28,
+    hints := .abbrev, safety := .safe
+  }
+
+  -- 29. Two open `let`s with identical raw `(t, v)` where only the second fails in its `let` env.
+  let okBranch := Expr.letE `v (mkConst ``Nat) (mkBVar 0)
+    (Expr.letE `sharedLet (mkConst ``Nat) (mkBVar 0) (mkLit (.natVal 0)) false) false
+  let badBranch := Expr.letE `v (mkConst ``Bool) (mkConst ``Bool.true)
+    (Expr.letE `sharedLet (mkConst ``Nat) (mkBVar 0) (mkLit (.natVal 0)) false) false
+  let body29 := Expr.lam `outerParam (mkConst ``Nat)
+    (mkApp2 (mkConst ``Nat.add) okBranch badBranch) .implicit
+  logCase "bad_open_let_disambig" <| Declaration.defnDecl {
+    name := `badOpenLetDisambig, levelParams := [],
+    type := Expr.forallE `outerParam (mkConst ``Nat) (mkConst ``Nat) .implicit,
+    value := body29, hints := .abbrev, safety := .safe
+  }
+
 /--
 error: (kernel) declaration type mismatch, 'asyncBadThm' has type
   ∀ (f : Nat → Nat), 0 = 0
@@ -4281,6 +4352,6 @@ run_cmd do
     let leap_out = run(&root.join("leap"), &leap, Some(&leap_home));
     let stock_cases = extract_cases(&stock_out);
     let leap_cases = extract_cases(&leap_out);
-    assert_eq!(stock_cases.len(), 24, "expected 24 cases from stock:\n{stock_out}");
+    assert_eq!(stock_cases.len(), 29, "expected 29 cases from stock:\n{stock_out}");
     assert_eq!(leap_cases, stock_cases, "leap kernel exception messages differ from stock Lean 4.37");
 }
