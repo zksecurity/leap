@@ -656,7 +656,7 @@ impl<C: Core> Elab<C> {
             |_, _| err("`change` tactic failed"))
     }
 
-    /// `show` elaborates against each goal in order, restoring the elaboration state between attempts.
+    /// `show` elaborates against each goal in order, restoring the elaboration and info state between attempts.
     pub(super) fn tac_show(&mut self, t_stx: &Syntax, goals: &mut Goals) -> R<()> {
         self.main_goal_pub(goals)?;
         let simple = ChangeError::Show;
@@ -664,7 +664,7 @@ impl<C: Core> Elab<C> {
             let mut candidate = vec![goals[i]];
             let probe = i + 1 < goals.len() || (i > 0 && self.tactic_recover);
             let ok = if probe {
-                self.discarding(|el| el.backtracking(&mut candidate, |el, gs| {
+                self.discarding(|el| el.backtracking_info(&mut candidate, |el, gs| {
                     el.without_recover(|el| el.change_at(t_stx, None, gs, simple))
                 }))?.is_ok()
             } else {
@@ -1085,7 +1085,7 @@ impl<C: Core> Elab<C> {
     /// `doKernel`'s error when the kernel refuses the lemma: the kernel's exception when the elaborator reduces the
     /// instance to `true`, else `decide`'s diagnosis of the reduction.
     fn decide_kernel_failure<A>(
-        &mut self, g: u32, d: Expr, ex: crate::meta::Ex, report: Option<&crate::kernel::report::Report>,
+        &mut self, g: u32, d: Expr, ex: crate::meta::Ex, report: Option<&crate::core::KernelReport>,
     ) -> R<A> {
         use crate::meta::Ex;
 

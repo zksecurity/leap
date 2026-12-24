@@ -2032,6 +2032,8 @@ pub struct Meta {
     pub modules: Option<crate::modules::Modules>,
     /// The kernel declarations are checked with, when a run has one (a file build does).
     pub kernel: Option<crate::kernel::worker::BuildKernel>,
+    /// Original elaborator input for the last refused kernel check (populated only on error).
+    pub(crate) refusal_source: Option<crate::core::RefusalSource>,
     /// The kernels of the import roots of the module's running programs, and what they are made from.
     pub root_kernels: realize::RootKernels,
     /// The constants the current module added that the kernel has not declared yet (it checks them at the module's
@@ -2345,6 +2347,7 @@ impl Meta {
             checkpoint_tables: Default::default(),
             modules: None,
             kernel: None,
+            refusal_source: None,
             root_kernels: Default::default(),
             kernel_pending: Default::default(),
             kernel_replayed: Vec::new(),

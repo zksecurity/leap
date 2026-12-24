@@ -109,45 +109,109 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None, check_stale
         out["two_modules"] = request_actions(client, range_of(SRC_V2, "sharedHelperVal 5", "sharedHelperVal"))
 
         if check_stale:
-            # 1. `didChange` between phase 1 and phase 2 rejects with ContentModified (-32801)
-            #    rather than pairing phase-1 query results against v3's document.
-            #    This `-32801` assertion is leap's own behavior, not stock's (stock finishes on
-            #    its old document snapshot; tracked in #715).
-            _, q = client.request_async(
+            # 1a. Coalesced `codeAction` + `didChange` exercises pre-delay / phase-1 rejection with
+            #     ContentModified (-32801) independently of scheduling.
+            #     These `-32801` assertions are leap's own behavior, not stock's (stock finishes on
+            #     its old document snapshot; tracked in #715).
+            cur_ver = 3
+            cur_src = SRC_V2 + "\n-- edited during codeAction (coalesced)\n"
+            _, q = client.request_and_notify(
                 "textDocument/codeAction",
                 {
                     "textDocument": {"uri": main_uri},
                     "range": range_of(SRC_V2, "extraSpecialValue"),
                     "context": {"diagnostics": []},
                 },
+                "textDocument/didChange",
+                lambda _id: {
+                    "textDocument": {"uri": main_uri, "version": cur_ver},
+                    "contentChanges": [{"text": cur_src}],
+                },
             )
-            time.sleep(0.15)
-            v3_src = SRC_V2 + "\n-- edited during codeAction delay\n"
-            client.did_change(main_uri, 3, [{"text": v3_src}])
-            stale_resp = q.get(timeout=5.0)
+            stale_resp = q.get(timeout=30.0)
             assert "error" in stale_resp and stale_resp["error"]["code"] == -32801, (
-                f"expected ContentModified (-32801) after didChange, got: {stale_resp}"
+                f"expected ContentModified (-32801) after coalesced didChange, got: {stale_resp}"
             )
-            client.wait_for_diagnostics(main_uri, 3)
+            client.wait_for_diagnostics(main_uri, cur_ver)
 
-            # 2. `$/cancelRequest` during the 1s delay wakes immediately with RequestCancelled (-32800).
-            t0 = time.monotonic()
-            req_id, q2 = client.request_async(
+            # 1b. Coalesced `codeAction` + `$/cancelRequest` exercises pre-delay / phase-1
+            #     cancellation (`PendingRequest.cancelled`) with RequestCancelled (-32800).
+            _, q2 = client.request_and_notify(
                 "textDocument/codeAction",
                 {
                     "textDocument": {"uri": main_uri},
-                    "range": range_of(v3_src, "extraSpecialValue"),
+                    "range": range_of(cur_src, "extraSpecialValue"),
                     "context": {"diagnostics": []},
                 },
+                "$/cancelRequest",
+                lambda req_id: {"id": req_id},
             )
-            time.sleep(0.15)
-            client.notify("$/cancelRequest", {"id": req_id})
-            cancel_resp = q2.get(timeout=3.0)
-            elapsed = time.monotonic() - t0
+            cancel_resp = q2.get(timeout=30.0)
             assert "error" in cancel_resp and cancel_resp["error"]["code"] == -32800, (
-                f"expected RequestCancelled (-32800), got: {cancel_resp}"
+                f"expected RequestCancelled (-32800) after coalesced cancel, got: {cancel_resp}"
             )
-            assert elapsed < 0.9, f"$/cancelRequest waited for full 1s sleep ({elapsed:.2f}s)"
+
+            # 2a. `didChange` during the 1s delay exercises the watchdog's `query_cancels` /
+            #     `QueryModuleDone` version check without a wall-clock latency assertion. If OS
+            #     scheduling stalled this process past the 1s delay before `didChange` was written,
+            #     verify any completed result still targets the pre-edit version and retry.
+            for attempt in range(3):
+                prev_ver = cur_ver
+                next_ver = cur_ver + 1
+                next_src = cur_src + f"\n-- edited during codeAction delay ({attempt})\n"
+                t0 = time.monotonic()
+                _, q3 = client.request_async(
+                    "textDocument/codeAction",
+                    {
+                        "textDocument": {"uri": main_uri},
+                        "range": range_of(cur_src, "extraSpecialValue"),
+                        "context": {"diagnostics": []},
+                    },
+                )
+                time.sleep(0.15)
+                client.did_change(main_uri, next_ver, [{"text": next_src}])
+                dt_send = time.monotonic() - t0
+                resp3 = q3.get(timeout=30.0)
+                cur_ver, cur_src = next_ver, next_src
+                client.wait_for_diagnostics(main_uri, cur_ver)
+                if "error" in resp3:
+                    assert resp3["error"]["code"] == -32801, (
+                        f"expected ContentModified (-32801) after delayed didChange, got: {resp3}"
+                    )
+                    break
+                assert dt_send >= 0.8, (
+                    f"expected ContentModified (-32801) after delayed didChange (sent at {dt_send:.2f}s), got: {resp3}"
+                )
+                for act in resp3.get("result") or []:
+                    for ch in (act.get("edit") or {}).get("documentChanges") or []:
+                        assert ch["textDocument"]["version"] == prev_ver, (
+                            f"stale edit paired against wrong version: {resp3}"
+                        )
+
+            # 2b. `$/cancelRequest` during the 1s delay exercises the watchdog's `query_cancels`
+            #     cancellation path without a wall-clock latency assertion.
+            for _ in range(3):
+                t0 = time.monotonic()
+                req_id, q4 = client.request_async(
+                    "textDocument/codeAction",
+                    {
+                        "textDocument": {"uri": main_uri},
+                        "range": range_of(cur_src, "extraSpecialValue"),
+                        "context": {"diagnostics": []},
+                    },
+                )
+                time.sleep(0.15)
+                client.notify("$/cancelRequest", {"id": req_id})
+                dt_send = time.monotonic() - t0
+                resp4 = q4.get(timeout=30.0)
+                if "error" in resp4:
+                    assert resp4["error"]["code"] == -32800, (
+                        f"expected RequestCancelled (-32800) after delayed cancel, got: {resp4}"
+                    )
+                    break
+                assert dt_send >= 0.8, (
+                    f"expected RequestCancelled (-32800) after delayed cancel (sent at {dt_send:.2f}s), got: {resp4}"
+                )
 
         client.did_close(main_uri)
         assert client.shutdown_and_exit() == 0

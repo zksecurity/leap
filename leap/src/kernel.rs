@@ -1859,7 +1859,7 @@ impl crate::meta::Meta {
             // A query before publication sees the same checked forms as a
             // dependent addDecl. Keep this probe out of the committed layers.
             self.select_kernel_branch();
-            let kernel = self.kernel.as_mut().ok_or_else(|| crate::meta::Ex::error("no kernel environment"))?;
+            self.clear_kernel_report();
             let pending = self.kernel_pending.iter().map(|&n| self.env.get(&self.st, n)
                 .ok_or_else(|| crate::meta::Ex::error("pending declaration is absent"))).collect::<crate::meta::R<Vec<_>>>()?;
             let staged: Vec<_> = aux.into_iter().map(|c| {
@@ -1869,8 +1869,16 @@ impl crate::meta::Meta {
                 };
                 (c, limit)
             }).collect();
-            let refused = kernel.probe_declarations(&mut self.st, &self.env, &pending, &staged, &[], false, &worker::Limits::NONE)
-                .map_err(crate::meta::Ex::error)?;
+            let kernel = self.kernel.as_mut().ok_or_else(|| crate::meta::Ex::error("no kernel environment"))?;
+            let refused = match kernel.probe_declarations(&mut self.st, &self.env, &pending, &staged, &[], false, &worker::Limits::NONE) {
+                Ok(refused) => refused,
+                Err(e) => {
+                    let mut decls: Vec<Const> = staged.into_iter().map(|(c, _)| c).collect();
+                    decls.extend(pending.into_iter().cloned());
+                    self.refusal_source = Some(crate::core::RefusalSource::decls(decls));
+                    return Err(crate::meta::Ex::error(e));
+                }
+            };
             let forms: rustc_hash::FxHashMap<_, _> = refused.iter().map(|r| (r.name(&mut self.st), r.fallback)).collect();
             aux = staged.into_iter().filter_map(|(c, _)| match forms.get(&c.name) {
                 Some(form) if matches!(self.aux.check(c.name), Check::Staged(_)) => form.replacement(&mut self.st, &c),
@@ -1878,6 +1886,15 @@ impl crate::meta::Meta {
             }).collect();
         }
         Ok((xs, params, aux))
+    }
+
+    /// Drop any unconsumed refusal report and its paired source before starting a new kernel check,
+    /// so a later failure or success never pairs an older refusal's report with a newer source.
+    pub(crate) fn clear_kernel_report(&mut self) {
+        self.refusal_source = None;
+        if let Some(kernel) = self.kernel.as_mut() {
+            let _ = kernel.take_report();
+        }
     }
 
     /// Lean's `Kernel.check` in the current local context: `e` checked by the kernel (`Op::Check`), independently of
@@ -1911,22 +1928,51 @@ impl crate::meta::Meta {
             }
             closed.push(c);
         }
+        self.clear_kernel_report();
         self.select_kernel_branch();
         let Some(mut kernel) = self.kernel.take() else {
             self.kernel_missed = true;
             return err("kernel query: no kernel environment");
         };
-        // The environment's pending declarations are checked as a tentative layer, as `addDecl` checks them: an
-        // environment Lean code drops after the query (`#eval`'s `withoutModifyingEnv`) takes them back.
-        let result = (|| {
-            let pending = self.kernel_pending.iter().map(|&n| self.env.get(&self.st, n).ok_or_else(|| Ex::error("kernel check: pending declaration is absent"))).collect::<crate::meta::R<Vec<_>>>()?;
-            if !pending.is_empty() || kernel.has_parked() {
-                kernel.submit(&self.st, &self.env, &pending).map_err(Ex::error)?;
-                self.kernel_pending.clear();
+        // Submit pending declarations before the query so any refusal from `submit` carries the
+        // pending declarations as its source, never the query's locals and terms.
+        let pending = match self.kernel_pending.iter().map(|&n| {
+            self.env.get(&self.st, n).ok_or_else(|| Ex::error("kernel check: pending declaration is absent"))
+        }).collect::<crate::meta::R<Vec<_>>>() {
+            Ok(pending) => pending,
+            Err(e) => {
+                self.kernel = Some(kernel);
+                return Err(e);
             }
-            kernel.query(&mut self.st, &self.env, &params, &aux, &closed, xs.len(), op).map_err(Ex::error)
-        })();
+        };
+        if !pending.is_empty() || kernel.has_parked() {
+            let submit_res = kernel.submit(&self.st, &self.env, &pending).map_err(Ex::error);
+            if let Err(e) = submit_res {
+                let decls = pending.into_iter().cloned().collect();
+                self.kernel = Some(kernel);
+                self.refusal_source = Some(crate::core::RefusalSource::decls(decls));
+                return Err(e);
+            }
+            self.kernel_pending.clear();
+        }
+        let _ = kernel.take_report();
+        let result = kernel.query(&mut self.st, &self.env, &params, &aux, &closed, xs.len(), op).map_err(Ex::error);
         self.kernel = Some(kernel);
+        if result.is_err() {
+            let mut query_locals = Vec::with_capacity(xs.len());
+            for &id in &xs {
+                let d = self.fvars[id as usize].clone();
+                let ty = self.instantiate_mvars(d.ty);
+                let value = d.val.map(|v| self.instantiate_mvars(v));
+                query_locals.push(crate::core::QueryLocal { fvar_id: id, name: d.name, bi: d.bi, ty, value });
+            }
+            self.refusal_source = Some(crate::core::RefusalSource {
+                decls: aux,
+                query_locals,
+                query_terms: terms,
+            });
+            return Err(result.unwrap_err());
+        }
         match result? {
             Answer::Whnf(mut e) => {
                 for _ in 0..xs.len() {
