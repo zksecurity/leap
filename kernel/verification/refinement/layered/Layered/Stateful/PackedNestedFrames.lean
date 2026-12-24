@@ -1369,15 +1369,20 @@ theorem auxiliaryNameLoopStoreCore (rows : U32 → Option env.Decl) :
   intro loop ih root text nst s out call phys rootIn
   obtain ⟨_, _, call⟩ := bind_eq_ok call
   obtain ⟨⟨aux, ev⟩, intern, call⟩ := bind_eq_ok call
-  obtain ⟨grow, core, frame, namesLe, auxIn⟩ := num_name_store_core phys rootIn intern
+  obtain ⟨grow, store, frame, namesLe, auxIn⟩ := num_name_store_core phys rootIn intern
   unwind call
-  all_goals first
-    | (obtain ⟨later, post, kept, last⟩ := ih _ _ _ _ _ call core (rootIn.trans_le namesLe)
-       exact ⟨grow.trans later, post, frame.trans kept, last⟩)
-    | (cases Result.ok_injective call
-       refine ⟨grow, core, frame, ?_⟩
-       intro value eq
-       cases eq <;> exact auxIn)
+  case h_1.isFalse.isFalse =>
+    cases Result.ok_injective call
+    refine ⟨grow, store, frame, ?_⟩
+    intro value eq
+    cases core.result.Result.Ok.inj eq
+    exact auxIn
+  case h_2 =>
+    cases Result.ok_injective call
+    exact ⟨grow, store, frame, fun _ impossible => by cases impossible⟩
+  all_goals
+    obtain ⟨later, post, kept, last⟩ := ih _ _ _ _ _ call store (rootIn.trans_le namesLe)
+    exact ⟨grow.trans later, post, frame.trans kept, last⟩
 
 private theorem arenaCell_after_push {T : Type} [ArenaRecord T]
     {a b : verified_arena.Arena T} {x y : T} {i : Nat}
