@@ -46,39 +46,62 @@ struct ObservedReadBuf {
 const MAX_BUFFERED_READ: usize = 64 * 1024 * 1024;
 
 /// The digest of a large file's bytes, hashed as Lean reads them while value-capturing observation is enabled. It stands
-/// for the file's contents when Lean read all of them, from the start to the end.
+/// for the file's contents when each pass over the file (from its opening or a rewind) that Lean began ran to the end
+/// undisturbed, and there was one: anything else leaves the observation without the contents.
 struct ReadCapture {
     abs: std::path::PathBuf,
     hasher: blake3::Hasher,
-    /// The digests of the passes a rewind followed.
+    /// The digests of the complete passes before the current one.
     passes: Vec<blake3::Hash>,
-    started: bool,
-    eof: bool,
-    /// Lean used bytes that no digest stands for.
+    pass: Pass,
+    /// Lean used bytes, or saw a failure, that no digest stands for.
     lost: bool,
+    /// The bucket that observes the file has ended, so a later read belongs to another one.
+    closed: bool,
+}
+
+/// How far a pass over a large file has come.
+#[derive(Clone, Copy, PartialEq)]
+enum Pass {
+    Unread,
+    Begun,
+    /// A read showed where the file ended (a short read, a last line without its newline).
+    End,
+    /// Lean read past the last byte and got none.
+    Complete,
 }
 
 impl ReadCapture {
     fn new(abs: std::path::PathBuf) -> Self {
-        Self { abs, hasher: blake3::Hasher::new(), passes: Vec::new(), started: false, eof: false, lost: false }
+        Self { abs, hasher: blake3::Hasher::new(), passes: Vec::new(), pass: Pass::Unread, lost: false, closed: false }
     }
-    /// Lean read `bytes`, none at the end of the file; `failed` when the read failed.
-    fn read(&mut self, bytes: &[u8], failed: bool) {
-        self.started = true;
-        self.lost |= failed;
-        self.eof = bytes.is_empty() && !failed;
+    /// Lean read `bytes`, none at the end of the file; `end` when they show that the file ended after them.
+    fn read(&mut self, bytes: &[u8], end: bool) {
+        // Bytes after an end that Lean saw: the file grew, and a reader of the whole file would see another one.
+        self.lost |= matches!(self.pass, Pass::End | Pass::Complete) && !bytes.is_empty();
         self.hasher.update(bytes);
+        self.pass = if bytes.is_empty() { Pass::Complete } else if end { Pass::End } else { Pass::Begun };
     }
     /// The next read starts at the file's beginning.
     fn rewound(&mut self) {
-        if self.started {
-            if self.eof { self.passes.push(self.hasher.finalize()); } else { self.lost = true; }
+        match self.pass {
+            Pass::Unread => {}
+            Pass::Complete => self.passes.push(self.hasher.finalize()),
+            Pass::Begun | Pass::End => self.lost = true,
         }
         self.hasher.reset();
-        (self.started, self.eof) = (false, false);
+        self.pass = Pass::Unread;
     }
-    /// The file may have changed since the bytes read so far (Lean waited for its lock).
-    fn locked(&mut self) { self.lost |= self.started; }
+    /// The digests that stand for the contents, one for each pass, when they do.
+    fn digests(&self) -> Option<Vec<blake3::Hash>> {
+        let last = match self.pass {
+            Pass::Unread => None,
+            Pass::Complete => Some(self.hasher.finalize()),
+            Pass::Begun | Pass::End => return None,
+        };
+        let digests: Vec<_> = self.passes.iter().copied().chain(last).collect();
+        (!self.lost && !digests.is_empty()).then_some(digests)
+    }
 }
 
 /// Captures a child process's stdout digest and exit status while value-capturing observation is enabled.
@@ -558,6 +581,14 @@ impl Io {
     ) {
         self.start_observing_inner(until, after_rename, after_sep, true);
     }
+    /// Lean observed the file `abs` without a record of its contents in `obs`.
+    fn note_unrecorded(&self, obs: &mut Observed, abs: &std::path::Path) {
+        if self.is_contained_in_redirect_target(abs) {
+            obs.captured.changed_paths.insert(lexical_abs(abs));
+        } else {
+            obs.captured.incomplete = true;
+        }
+    }
     fn finalize_captures(&mut self, bucket_id: u64, obs: &mut Observed) {
         if bucket_id == 0 {
             return;
@@ -590,16 +621,13 @@ impl Io {
                 continue;
             }
             let (cap, _) = self.read_captures.swap_remove(i);
-            let cap = cap.lock().unwrap_or_else(|e| e.into_inner());
-            for hash in cap.passes.iter().copied().chain(cap.eof.then(|| cap.hasher.finalize())) {
-                obs.captured.record_read(cap.abs.clone(), None, CapturedReadContent::Hash(hash.to_hex().to_string()));
-            }
-            if cap.lost || cap.started && !cap.eof {
-                if self.is_contained_in_redirect_target(&cap.abs) {
-                    obs.captured.changed_paths.insert(lexical_abs(&cap.abs));
-                } else {
-                    obs.captured.incomplete = true;
-                }
+            let mut cap = cap.lock().unwrap_or_else(|e| e.into_inner());
+            cap.closed = true;
+            match cap.digests() {
+                Some(digests) => for hash in digests {
+                    obs.captured.record_read(cap.abs.clone(), None, CapturedReadContent::Hash(hash.to_hex().to_string()));
+                },
+                None => self.note_unrecorded(obs, &cap.abs),
             }
         }
     }
@@ -1247,6 +1275,16 @@ crate::prim! {
         }
     }
 }
+/// Tell the capture of handle `h`, when it is of a large file, of an operation on it. One after the bucket that observes
+/// the file ended leaves the current bucket without a record of what Lean saw.
+fn on_large_read<H: Host>(rt: &mut Rt<H>, h: Ref<HandleObj>, f: impl FnOnce(&mut ReadCapture)) {
+    let Handle::HashedRead { cap, .. } = handle(h) else { return };
+    let mut cap = cap.lock().unwrap_or_else(|e| e.into_inner());
+    if !cap.closed { return f(&mut cap); }
+    let redirected = rt.io.is_contained_in_redirect_target(&cap.abs);
+    observe(rt, |o| if redirected { o.captured.changed_paths.insert(lexical_abs(&cap.abs)); } else { o.captured.incomplete = true; });
+}
+
 /// Read all bytes from `fp` (from its current position to EOF) and record their BLAKE3 digest with `stamp = None`
 /// (omitting pathname stamps so a replaced pathname can never attach its stamp to an already-open descriptor's bytes).
 fn read_all_observed<H: Host>(
@@ -1337,15 +1375,14 @@ crate::prim! {
         // A buffer of `n` bytes that cannot be had is an out-of-memory error, as stock's allocation reports it.
         let mut buf: Vec<u8> = Vec::new();
         if buf.try_reserve_exact(n).is_err() {
+            on_large_read(rt, h, |cap| cap.lost = true);
             return fail(io_error(libc::ENOMEM, None));
         }
         let (buf, eof, e) = on_stream(rt, &Arc::clone(&fp), move || {
             let (eof, e) = fp.read(&mut buf, n);
             (buf, eof, e)
         })?;
-        if let Handle::HashedRead { cap, .. } = handle(h) {
-            cap.lock().unwrap_or_else(|e| e.into_inner()).read(&buf, buf.is_empty() && !eof);
-        }
+        on_large_read(rt, h, |cap| if buf.is_empty() && !eof { cap.lost = true } else { cap.read(&buf, buf.len() < n) });
         if let Some(cap) = pipe_cap {
             let mut g = cap.lock().unwrap_or_else(|e| e.into_inner());
             if !buf.is_empty() {
@@ -1390,9 +1427,7 @@ crate::prim! {
         };
         let fp = stream!(h);
         let (bytes, failed) = on_stream(rt, &Arc::clone(&fp), move || fp.get_line())?;
-        if let Handle::HashedRead { cap, .. } = handle(h) {
-            cap.lock().unwrap_or_else(|e| e.into_inner()).read(&bytes, failed.is_some());
-        }
+        on_large_read(rt, h, |cap| if failed.is_some() { cap.lost = true } else { cap.read(&bytes, !bytes.ends_with(b"\n")) });
         if let Some(cap) = pipe_cap {
             let mut g = cap.lock().unwrap_or_else(|e| e.into_inner());
             if failed.is_some() {
@@ -1442,9 +1477,7 @@ crate::prim! {
         }
         let fp = stream!(h);
         let (result, error) = on_stream(rt, &Arc::clone(&fp), move || fp.rewind())?;
-        if result == 0 && let Handle::HashedRead { cap, .. } = handle(h) {
-            cap.lock().unwrap_or_else(|e| e.into_inner()).rewound();
-        }
+        if result == 0 { on_large_read(rt, h, ReadCapture::rewound); }
         if result == 0 { unit() } else { fail(io_error(error, None)) }
     }
 }
@@ -1468,9 +1501,8 @@ fn flock<H: Host>(rt: &mut Rt<H>, h: Ref<HandleObj>, op: i32) -> Result<(i32, i3
 }
 /// Refresh any pre-lock buffer after acquiring `flock` while preserving the logical read offset `pos`.
 fn on_lock_acquired<H: Host>(rt: &mut Rt<H>, h: Ref<HandleObj>) {
-    if let Handle::HashedRead { cap, .. } = handle(h) {
-        cap.lock().unwrap_or_else(|e| e.into_inner()).locked();
-    }
+    // The file may have changed since the bytes read before the lock.
+    on_large_read(rt, h, |cap| cap.lost |= cap.pass != Pass::Unread);
     if let Handle::ObservedRead { stream, state } = handle(h) {
         let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(old) = st.buf.take() {
@@ -2753,12 +2785,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The result of `prim`, an IO action, applied to `args` and the world.
+    /// The result of `prim`, an IO action that succeeds, applied to `args` and the world.
     fn run_io(rt: &mut Rt<NoHost>, prim: crate::interp::Prim<NoHost>, args: &[u64]) -> Obj {
+        let (ok, value) = try_io(rt, prim, args);
+        assert!(ok, "the action failed");
+        value
+    }
+
+    /// Whether `prim` applied to `args` and the world succeeds, with its result or error.
+    fn try_io(rt: &mut Rt<NoHost>, prim: crate::interp::Prim<NoHost>, args: &[u64]) -> (bool, Obj) {
         let word = prim(rt, &[args, &[1]].concat()).map_err(|t| t.0).unwrap();
         let result = <Obj as crate::typed::Plain>::decode(word).unwrap();
-        assert_eq!(result.borrow().tag(), 0, "the action failed");
-        result.borrow().field(0).to_owned()
+        (result.borrow().tag() == 0, result.borrow().field(0).to_owned())
     }
 
     #[test]
@@ -2797,8 +2835,14 @@ mod tests {
         let part = observe(&|rt| { let h = open(rt); read_to(rt, &h, len - 5000); });
         assert!(part.incomplete && part.read.is_empty());
 
-        let unread = observe(&|rt| { open(rt); });
-        assert!(!unread.incomplete && unread.read.is_empty(), "nothing stands for the contents of a file opened alone");
+        let unread = observe(&|rt| {
+            open(rt);
+            let moved = path.with_extension("moved");
+            std::fs::rename(&path, &moved).unwrap();
+            assert!(!try_io(rt, handle_mk().imp, &[name.borrow().addr() as u64, 0]).0);
+            std::fs::rename(&moved, &path).unwrap();
+        });
+        assert!(unread.incomplete, "its absence alone does not stand for a file that opened before");
 
         let twice = observe(&|rt| {
             let h = open(rt);
@@ -2824,6 +2868,45 @@ mod tests {
             read_to(rt, &h, u64::MAX);
         });
         assert!(changed.changed_paths.contains(&abs));
+
+        let grown = observe(&|rt| {
+            let h = open(rt);
+            read_to(rt, &h, u64::MAX);
+            file.write_all_at(b"x", len).unwrap();
+            assert_eq!(read_to(rt, &h, u64::MAX), 1);
+        });
+        file.set_len(len).unwrap();
+        assert!(grown.incomplete, "a reader of the grown file sees one end, not two");
+
+        let line = |rt: &mut Rt<NoHost>, h: &Obj| run_io(rt, get_line().imp, &[h.borrow().addr() as u64]).borrow().downcast::<crate::view::Str>().unwrap().bytes().len();
+        let grown_line = observe(&|rt| {
+            let h = open(rt);
+            assert_eq!((line(rt, &h) as u64, { file.write_all_at(b"x", len).unwrap(); line(rt, &h) }, line(rt, &h)), (len, 1, 0));
+        });
+        file.set_len(len).unwrap();
+        assert!(grown_line.incomplete, "a last line without its newline shows the end");
+
+        let twice_at_the_end = observe(&|rt| { let h = open(rt); read_to(rt, &h, u64::MAX); assert_eq!(read_to(rt, &h, u64::MAX), 0); });
+        assert!(!twice_at_the_end.incomplete && twice_at_the_end.read.contains_key(&abs));
+
+        let too_long = observe(&|rt| {
+            let h = open(rt);
+            assert!(!try_io(rt, read().imp, &[h.borrow().addr() as u64, u64::MAX]).0);
+            read_to(rt, &h, u64::MAX);
+        });
+        assert!(too_long.incomplete, "Lean may have caught the failure");
+
+        let (start, sep) = (std::env::temp_dir().join("leap-large-read-start"), std::env::temp_dir().join("leap-large-read-sep"));
+        let mut rt = Rt::new(NoHost);
+        rt.io.start_observing_with_values(Some(start.clone()), Some(start.clone()), Some(sep.clone()));
+        rt.io.note_rename(&start);
+        let h = open(&mut rt);
+        rt.io.note_rename(&sep);
+        read_to(&mut rt, &h, u64::MAX);
+        rt.io.note_rename(&sep);
+        rt.io.note_rename(&sep);
+        let segments = rt.io.take_observed_after_segments();
+        assert_eq!(segments.iter().map(|o| o.captured.incomplete).collect::<Vec<_>>(), [true, true, false], "one opened the file, the next read it");
         std::fs::remove_file(&path).unwrap();
     }
 }
