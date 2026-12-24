@@ -51,6 +51,10 @@ pub(crate) struct SessionConfig {
     pub precompiled: Vec<String>,
     /// Lean `.olean` search path (`Lean.initSearchPath`: `LEAN_PATH` + `<toolchain>/lib/lean`).
     pub olean_search_path: Vec<String>,
+    /// `(lean_lib_dir, root_prefix)` pairs for workspace modules built in leap's dependency set
+    /// without on-disk `.olean` files, so `format_unknown_import` matches stock's `findOLean`.
+    #[serde(default)]
+    pub leap_built_roots: Vec<(String, String)>,
     /// Whether the LSP client supports `isSilent` diagnostics.
     pub silent_diagnostic_support: bool,
     /// Raw `InitializeParams` JSON forwarded from the client (for `LeapServer`).
@@ -329,12 +333,16 @@ fn partition_dependency_set(
 
 /// Format the missing-import error message matching stock Lean's `findOLean` (`Lean/Util/Path.lean:141-156`)
 /// and `readModuleDataPartsOfMod` (`Lean/Environment.lean:2480-2483`).
-fn format_unknown_import(first: &str, search_path: &[String]) -> String {
+/// `built_roots` lists `(lean_lib_dir, root)` pairs for workspace modules built in leap's own dependency
+/// set without `.olean` output on disk, so a built root reports the object-file message as stock does.
+fn format_unknown_import(first: &str, search_path: &[String], built_roots: &[(String, String)]) -> String {
     let root = first.split('.').next().unwrap_or(first);
     let root_dir = search_path.iter().find(|p| {
         let dir_path = format!("{p}/{root}");
         let file_path = format!("{p}/{root}.olean");
-        Path::new(&dir_path).is_dir() || Path::new(&file_path).exists()
+        Path::new(&dir_path).is_dir()
+            || Path::new(&file_path).exists()
+            || built_roots.iter().any(|(d, r)| d == *p && r == root)
     });
     if let Some(dir) = root_dir {
         let m_file = format!("{dir}/{}.olean", first.replace('.', "/"));
@@ -349,12 +357,18 @@ fn format_unknown_import(first: &str, search_path: &[String]) -> String {
 
 /// The fatal error of a file importing the modules `missing`, which its dependency set lacks:
 /// reports at `HeaderSyntax.startPos`, matching stock Lean's `processHeaderCore` and `findOLean`.
-fn unknown_imports(text: &str, search_path: &[String], missing: Vec<String>) -> (usize, String) {
+fn unknown_imports(
+    text: &str,
+    search_path: &[String],
+    built_roots: &[(String, String)],
+    missing: Vec<String>,
+) -> (usize, String) {
     let header_start = crate::parse::module::raw_header_start_pos(text);
-    (header_start, format_unknown_import(&missing[0], search_path))
+    (header_start, format_unknown_import(&missing[0], search_path, built_roots))
 }
 
 /// Build a single-module `Layout` over `base` + `extra` + `target_module`.
+#[allow(clippy::too_many_arguments)]
 fn build_session_layout(
     base: &DependencySet,
     extra: &[super::deps::Module],
@@ -364,6 +378,7 @@ fn build_session_layout(
     is_module: bool,
     direct_imports: &[plan::Import],
     search_path: &[String],
+    built_roots: &[(String, String)],
 ) -> Result<Layout, String> {
     let mut names: Vec<String> = base.names().map(String::from).collect();
     let mut imports = base.imports();
@@ -396,7 +411,7 @@ fn build_session_layout(
     let mut target_imports = Vec::with_capacity(direct_imports.len());
     for imp in direct_imports {
         let &j = index.get(imp.module.as_str()).ok_or_else(|| {
-            format_unknown_import(&imp.module, search_path)
+            format_unknown_import(&imp.module, search_path, built_roots)
         })?;
         target_imports.push((j, imp.flags()));
     }
@@ -494,6 +509,30 @@ pub(crate) fn fatal_header_diagnostic(file_map: &FileMap, byte_pos: usize, msg: 
     LeanDiagnostic {
         range,
         full_range: Some(range),
+        severity: Some(DiagnosticSeverity::Error as u8),
+        is_silent: None,
+        code: None,
+        source: Some("Lean 4".into()),
+        message: msg,
+        tags: None,
+        lean_tags: None,
+    }
+}
+
+/// Construct a Lake file-setup header diagnostic matching stock Lean's `diagnosticsOfHeaderError`
+/// (`Lean/Language/Basic.lean:485-492`) and `msgToInteractiveDiagnostic` (`range` capped to line 1
+/// on multiline files, `fullRange` spanning `(0, 0)..eof`).
+pub(crate) fn setup_header_diagnostic(file_map: &FileMap, msg: String) -> LeanDiagnostic {
+    let start = crate::lsp::protocol::Position { line: 0, character: 0 };
+    let full_end = file_map.end_position();
+    let end = if full_end.line > 0 {
+        crate::lsp::protocol::Position { line: 1, character: 0 }
+    } else {
+        full_end
+    };
+    LeanDiagnostic {
+        range: Range { start, end },
+        full_range: Some(Range { start, end: full_end }),
         severity: Some(DiagnosticSeverity::Error as u8),
         is_silent: None,
         code: None,
@@ -945,7 +984,7 @@ impl LspSession {
         let (_, direct_imports) = plan::parse_imports(text)?;
         let set = DependencySet::load(&config.set_dir);
         let (base, of, extra, rest) = partition_dependency_set(set, &config.module_name, &direct_imports)
-            .map_err(|missing| unknown_imports(text, &config.olean_search_path, missing))?;
+            .map_err(|missing| unknown_imports(text, &config.olean_search_path, &config.leap_built_roots, missing))?;
         // When `base` is a project dependency layer above the toolchain, compute roots from `base` itself
         // (all leaf modules in `base`) so the template specification depends only on `base` and never misses
         // when a workspace rebuild changes the subset of workspace modules in `ws.set()`.
@@ -1006,7 +1045,7 @@ impl LspSession {
         let set_reader_lease = super::deps::acquire_reader_lease(&config.set_dir);
         let set = DependencySet::load(&config.set_dir);
         let (base_deps, of, extra, _) = partition_dependency_set(set, &config.module_name, &direct_imports)
-            .map_err(|missing| unknown_imports(text, &config.olean_search_path, missing))?;
+            .map_err(|missing| unknown_imports(text, &config.olean_search_path, &config.leap_built_roots, missing))?;
         let learned_dir = base.learned_dir();
         let dep_sections = base.cx.e.m.root_kernels.sources.image.as_ref().map(|(_, sections)| sections.clone());
         let LspBase { mut cx, base_key, of: base_of, work_dir, deps_lease, kernel_lease, set_reader_lease: base_reader_lease } = base;
@@ -1038,6 +1077,7 @@ impl LspSession {
             is_module,
             &direct_imports,
             &config.olean_search_path,
+            &config.leap_built_roots,
         )
         .map_err(|e| (0usize, e))?;
         let old_target_k = layout.names.len() - 1;
@@ -2904,7 +2944,7 @@ mod tests {
             format!("{}/", tc_lib.display()),
         ];
 
-        let unknown = super::format_unknown_import("NoSuch.Mod", &sp);
+        let unknown = super::format_unknown_import("NoSuch.Mod", &sp, &[]);
         assert_eq!(
             unknown,
             format!(
@@ -2914,7 +2954,7 @@ mod tests {
             )
         );
 
-        let missing_tc = super::format_unknown_import("Init.NoSuch.Child", &sp);
+        let missing_tc = super::format_unknown_import("Init.NoSuch.Child", &sp, &[]);
         assert_eq!(
             missing_tc,
             format!(
@@ -2925,8 +2965,21 @@ mod tests {
 
         // Unbuilt workspace root without a directory or `.olean` on `search_path` reports unknown prefix,
         // matching `Lean.findOLean`, rather than guessing an arbitrary search-path entry.
-        let unbuilt_ws = super::format_unknown_import("App.Missing", &sp);
+        let unbuilt_ws = super::format_unknown_import("App.Missing", &sp, &[]);
         assert!(unbuilt_ws.starts_with("unknown module prefix 'App'\n\nNo directory 'App' or file 'App.olean'"));
+
+        // A workspace root built in leap's dependency set (no `.olean` on disk) matches its own
+        // package's `leanLibDir` on `search_path` and reports the object-file message as stock does.
+        let built_roots = vec![(ws_lib.display().to_string(), "Tool".to_owned())];
+        let built_ws = super::format_unknown_import("Tool.Missing", &sp, &built_roots);
+        assert_eq!(
+            built_ws,
+            format!("object file '{}/Tool/Missing.olean' of module Tool.Missing does not exist", ws_lib.display()),
+        );
+        // Built roots only match their own `leanLibDir`, not unrelated search-path entries.
+        let wrong_dir = vec![("/other/lib/lean".to_owned(), "App".to_owned())];
+        let still_unknown = super::format_unknown_import("App.Missing", &sp, &wrong_dir);
+        assert!(still_unknown.starts_with("unknown module prefix 'App'\n"));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
