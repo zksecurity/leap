@@ -194,8 +194,8 @@ impl XCache {
     pub(crate) fn keep_older_than(&mut self, index: usize) {
         self.keep(|e| e.consts as usize <= index);
     }
-    /// Drop only the cached answers whose search consulted unification hints (Lean 4.37's
-    /// `unificationHintsExtension` dependency tracking).
+    /// Drop only the cached answers whose search consulted unification hints.
+    #[cfg(test)]
     pub(crate) fn drop_consulted_hints(&mut self) {
         self.keep(|e| !e.consulted_hints);
     }
@@ -578,11 +578,16 @@ impl Meta {
     }
 
     fn build_class_sigs(&self, deps: &super::synth::SynthDeps) -> Box<[(Name, u64)]> {
-        if deps.classes.is_empty() {
-            Box::from([(Name::ANON, self.local.all_classes_sig)])
-        } else {
-            deps.classes.iter().map(|&cls| (cls, self.local.class_sig(cls))).collect()
+        // Lean 4.36 tracks `instanceExtension` as a single `trackedGen` (no per-class `Instances.classChanges`),
+        // so `(Name::ANON, all_classes_sig)` invalidates on any class change. Keep each consulted class alongside
+        // it so `merge_entry_deps` still records them in `synth.deps.classes` for enclosing comparisons
+        // (`defeq_closed` and `caches.binding` check `deps.has_searches()`).
+        let mut sigs = Vec::with_capacity(1 + deps.classes.len());
+        sigs.push((Name::ANON, self.local.all_classes_sig));
+        for &cls in &deps.classes {
+            sigs.push((cls, self.local.class_sig(cls)));
         }
+        sigs.into_boxed_slice()
     }
 
     fn branch_views_same(a: Option<&super::BranchView>, b: Option<&super::BranchView>) -> bool {
@@ -629,7 +634,7 @@ impl Meta {
         if !self.entry_class_sigs_match(e) {
             return (false, false);
         }
-        if e.consulted_hints && e.hints_sig != self.overlay_hints_sig {
+        if e.hints_sig != self.overlay_hints_sig {
             return (false, false);
         }
         if let Some(d) = e.read_pending_depth && d != self.opts.max_synth_pending_depth {
@@ -750,6 +755,7 @@ impl Meta {
 
     /// Look up a `.noMVars` query by its type alone, matching entries whose consulted classes agree on the
     /// relevant subset of local instances (Lean 4.37's `findRelevantResult?`).
+    #[cfg(test)]
     pub(crate) fn xcache_get_relevant(&mut self, key_ty: Expr, insts: &[u32]) -> super::R<Option<Option<Cached>>> {
         let Some(base_key) = self.xkey_mode(key_ty, &[], true) else {
             return Ok(None);
@@ -932,6 +938,7 @@ impl Meta {
 
     /// Store a `.noMVars` search answer under its type-only key with only the relevant local instances
     /// (Lean 4.37's `cacheRelevantResult`).
+    #[cfg(test)]
     pub(crate) fn xcache_put_relevant(
         &mut self,
         key_ty: Expr,
@@ -2300,5 +2307,193 @@ mod invalidation_tests {
         let ex_len_before = m.st.ex.len();
         assert!(m.xkey(dep_indirect, &[], false).is_none());
         assert_eq!(m.st.ex.len(), ex_len_before);
+    }
+
+    fn setup_pi_binder_synth() -> (super::Meta, super::Name, super::Name, super::Name, super::Expr, super::Expr) {
+        use super::{BI, Meta};
+        use crate::env::{Const, Env, Kind, Store};
+        use crate::info::{ALWAYS, ClassInfo, Info};
+        let mut st = Store::empty();
+        let one = st.lv.one();
+        let two = st.lv.succ(one);
+        let type0 = st.sort(one);
+        let type1 = st.sort(two);
+        let my_lt = st.names.of("MyLT");
+        let my_dec = st.names.of("MyDecEq");
+        let my_sup = st.names.of("MySup");
+        let inst_lt = st.names.of("instMyLT");
+        let a_n = st.names.of("α");
+        let class_ty = st.pi(a_n, BI::Default, type0, type1);
+        let my_lt_c = st.cnst(my_lt, &[]);
+        let bv0 = st.bvar(0);
+        let inst_lt_body = st.app(my_lt_c, bv0);
+        let inst_lt_ty = st.pi(a_n, BI::Implicit, type0, inst_lt_body);
+        let env = Env::new(vec![
+            Const { name: my_lt, lparams: vec![], ty: class_ty, kind: Kind::Axiom, unsafe_: false },
+            Const { name: my_dec, lparams: vec![], ty: class_ty, kind: Kind::Axiom, unsafe_: false },
+            Const { name: my_sup, lparams: vec![], ty: class_ty, kind: Kind::Axiom, unsafe_: false },
+            Const { name: inst_lt, lparams: vec![], ty: inst_lt_ty, kind: Kind::Axiom, unsafe_: false },
+        ]);
+        let mut info = Info::default();
+        info.classes.insert(my_lt, ClassInfo::default());
+        info.classes.insert(my_dec, ClassInfo::default());
+        info.classes.insert(my_sup, ClassInfo::default());
+        let rec = crate::record::Record::Instance {
+            name: inst_lt,
+            class: Some(my_lt),
+            priority: 1000u32.into(),
+            scope: None,
+            synth_order: vec![],
+            keys: vec!["const:MyLT:1".into(), "*".into()],
+        };
+        assert!(info.add_record(&mut st.names, &rec, ALWAYS));
+        let mut m = Meta::new(st, env, info);
+        m.initialize_instance_view();
+        let my_lt_e = m.st.cnst(my_lt, &[]);
+        let my_dec_e = m.st.cnst(my_dec, &[]);
+        (m, my_lt, my_dec, my_sup, my_lt_e, my_dec_e)
+    }
+
+    fn synthesized_pi_binder(m: &super::Meta, e: super::Expr) -> super::Name {
+        use super::E;
+        let E::App(_, arg) = m.st.get(e) else { panic!("expected instMyLT app, got {:?}", m.st.get(e)) };
+        let E::Pi(binder, ..) = m.st.get(arg) else { panic!("expected Pi argument, got {:?}", m.st.get(arg)) };
+        binder
+    }
+
+    /// Stock Lean 4.36 has no `relevant` tier: a query with an extra unrelated local instance
+    /// (`update_lt_update_iff` adding `[DecidableEq ι]`) must not reuse an earlier declaration's
+    /// cached answer with different `Pi` binder names.
+    #[test]
+    fn synth_436_does_not_share_across_extra_unrelated_local_instances() {
+        use super::BI;
+        let (mut m, _my_lt, _my_dec, _my_sup, my_lt_e, my_dec_e) = setup_pi_binder_synth();
+        let one = m.st.lv.one();
+        let type0 = m.st.sort(one);
+        let bv0 = m.st.bvar(0);
+        let iota_n = m.n("ι");
+        let pi_n = m.n("π");
+        let i_n = m.n("i");
+        let a_n = m.n("a");
+        let d_n = m.n("instDec");
+
+        let base_lctx = m.lctx;
+        let iota = m.push_local(iota_n, type0, None, BI::Implicit, false);
+        let pi_ty = m.st.pi(i_n, BI::Default, iota, type0);
+        let pi_f = m.push_local(pi_n, pi_ty, None, BI::Implicit, false);
+        let pi_body = m.st.app(pi_f, bv0);
+        let pi_i = m.st.pi(i_n, BI::Default, iota, pi_body);
+        let goal_i = m.st.app(my_lt_e, pi_i);
+        let ans1 = m.synth_instance(goal_i).unwrap().expect("synthesizes MyLT ((i : ι) → π i)");
+        assert_eq!(synthesized_pi_binder(&m, ans1), i_n);
+
+        // Second declaration: fresh declaration cache, extra unrelated local instance `[MyDecEq ι]`,
+        // and binder name `a` instead of `i`.
+        m.synth.clear_answers();
+        m.lctx = base_lctx;
+        let iota2 = m.push_local(iota_n, type0, None, BI::Implicit, false);
+        let pi_ty2 = m.st.pi(i_n, BI::Default, iota2, type0);
+        let pi_f2 = m.push_local(pi_n, pi_ty2, None, BI::Implicit, false);
+        let dec_ty = m.st.app(my_dec_e, iota2);
+        let _dec = m.push_local(d_n, dec_ty, None, BI::Inst, false);
+        let pi_body2 = m.st.app(pi_f2, bv0);
+        let pi_a = m.st.pi(a_n, BI::Default, iota2, pi_body2);
+        let goal_a = m.st.app(my_lt_e, pi_a);
+        let ans2 = m.synth_instance(goal_a).unwrap().expect("synthesizes MyLT ((a : ι) → π a)");
+        assert_eq!(synthesized_pi_binder(&m, ans2), a_n);
+    }
+
+    /// Stock Lean 4.36 invalidates `Environment.synthCache` on any `instanceExtension` write
+    /// (`sSup_apply` following `instance Pi.supSet`) and on any `unificationHintsExt` write.
+    #[test]
+    fn synth_436_invalidates_all_classes_on_unrelated_instance_or_hint_change() {
+        use super::BI;
+        use crate::env::{Const, Kind};
+        use crate::info::ALWAYS;
+        let (mut m, _my_lt, _my_dec, my_sup, my_lt_e, _my_dec_e) = setup_pi_binder_synth();
+        let one = m.st.lv.one();
+        let type0 = m.st.sort(one);
+        let bv0 = m.st.bvar(0);
+        let iota_n = m.n("ι");
+        let pi_n = m.n("π");
+        let i_n = m.n("i");
+        let a_n = m.n("a");
+        let b_n = m.n("b");
+
+        let iota = m.push_local(iota_n, type0, None, BI::Implicit, false);
+        let pi_ty = m.st.pi(i_n, BI::Default, iota, type0);
+        let pi_f = m.push_local(pi_n, pi_ty, None, BI::Implicit, false);
+        let pi_body = m.st.app(pi_f, bv0);
+        let pi_i = m.st.pi(i_n, BI::Default, iota, pi_body);
+        let goal_i = m.st.app(my_lt_e, pi_i);
+        let ans1 = m.synth_instance(goal_i).unwrap().expect("first search");
+        assert_eq!(synthesized_pi_binder(&m, ans1), i_n);
+
+        // Register a global instance of the unrelated class `MySup`.
+        let inst_sup = m.n("instMySup");
+        let my_sup_c = m.st.cnst(my_sup, &[]);
+        let sup_body = m.st.app(my_sup_c, bv0);
+        let sup_ty = m.st.pi(a_n, BI::Implicit, type0, sup_body);
+        m.env.push(Const { name: inst_sup, lparams: vec![], ty: sup_ty, kind: Kind::Axiom, unsafe_: false });
+        let idx = m.info.instances.len();
+        let rec = crate::record::Record::Instance {
+            name: inst_sup,
+            class: Some(my_sup),
+            priority: 1000u32.into(),
+            scope: None,
+            synth_order: vec![],
+            keys: vec!["const:MySup:1".into(), "*".into()],
+        };
+        assert!(m.info.add_record(&mut m.st.names, &rec, ALWAYS));
+        m.index_instance_registration(idx as u32);
+        m.extend_instance_view(idx, false);
+        m.registered_view(&rec);
+        m.synth.clear_answers();
+
+        let pi_a = m.st.pi(a_n, BI::Default, iota, pi_body);
+        let goal_a = m.st.app(my_lt_e, pi_a);
+        let ans2 = m.synth_instance(goal_a).unwrap().expect("search after unrelated instance");
+        assert_eq!(synthesized_pi_binder(&m, ans2), a_n);
+
+        // A unification-hint change also drops unrelated persistent entries via `trackedGen`.
+        m.unification_hints_changed();
+        let pi_b = m.st.pi(b_n, BI::Default, iota, pi_body);
+        let goal_b = m.st.app(my_lt_e, pi_b);
+        let ans3 = m.synth_instance(goal_b).unwrap().expect("search after unification hint change");
+        assert_eq!(synthesized_pi_binder(&m, ans3), b_n);
+    }
+
+    #[test]
+    fn synth_436_xcache_hit_preserves_consulted_classes_for_defeq_deps() {
+        use crate::expr::BI;
+        let (mut m, my_lt, _my_dec, _my_sup, my_lt_e, _my_dec_e) = setup_pi_binder_synth();
+        let one = m.st.lv.one();
+        let type0 = m.st.sort(one);
+        let bv0 = m.st.bvar(0);
+        let iota_n = m.n("ι");
+        let pi_n = m.n("π");
+        let i_n = m.n("i");
+
+        let iota = m.push_local(iota_n, type0, None, BI::Implicit, false);
+        let pi_ty = m.st.pi(i_n, BI::Default, iota, type0);
+        let pi_f = m.push_local(pi_n, pi_ty, None, BI::Implicit, false);
+        let pi_body = m.st.app(pi_f, bv0);
+        let pi_i = m.st.pi(i_n, BI::Default, iota, pi_body);
+        let goal = m.st.app(my_lt_e, pi_i);
+
+        // Prime `xcache`, then clear per-declaration `synth.cache` so the second query hits `xcache`.
+        assert!(m.synth_instance(goal).unwrap().is_some());
+        m.synth.clear_answers();
+        let hits_before = m.xcache.hits;
+
+        m.synth.comparing += 1;
+        let outer = std::mem::take(&mut m.synth.deps);
+        let res = m.synth_instance(goal);
+        m.synth.comparing -= 1;
+        let deps = std::mem::replace(&mut m.synth.deps, outer);
+        assert!(res.unwrap().is_some());
+        assert_eq!(m.xcache.hits, hits_before + 1);
+        assert!(deps.has_searches(), "xcache hit must report consulted classes to enclosing defeq comparisons");
+        assert!(deps.classes.contains(&my_lt));
     }
 }

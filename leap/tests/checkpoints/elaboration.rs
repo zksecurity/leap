@@ -1329,3 +1329,10 @@ fn erased_instances_leave_the_class_they_were_registered_for() {
 fn instance_answers_of_a_proof_end_with_it() {
     check_project(&[("CompPoly", include_str!("../fixtures/instance_answers_of_a_proof.lean"))]);
 }
+
+/// Lean 4.36's persistent `SynthInstanceCache` keys on all local instances and clears on any
+/// instance or unification-hint registration.
+#[test]
+fn instance_answers_follow_436_cache() {
+    check_project(&[("CompPoly", include_str!("../fixtures/instance_cache_436.lean"))]);
+}

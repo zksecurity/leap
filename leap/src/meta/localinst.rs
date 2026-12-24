@@ -80,17 +80,19 @@ impl Meta {
         // A scope that differs only in opening namespaces without scoped instances (a declaration's own namespace)
         // has the same instance index: the namespaces change, and the caches across declarations stay.
         let same_index = self.instance_index_events(scope) == self.instance_index_events(&self.local.scope);
-        self.local.scope = scope.clone();
+        let prev_scope = std::mem::replace(&mut self.local.scope, scope.clone());
         if same_index {
             self.active_ns = scope_namespaces(scope);
             self.environment_generation += 1;
             self.synth.clear_scope_caches();
             return;
         }
-        // Lean 4.37 tracks instance changes per class (`Instances.classChanges`), so opening/closing
-        // namespaces, local instances, erasures, and `View` overlays keep the persistent cache (entries
-        // validate their consulted classes against `LocalInsts::class_sig` and `global_sig`).
-        self.rebuild_instance_view_inner(true);
+        // Lean 4.36 invalidates `Environment.synthCache` whenever `instanceExtension` bumps `trackedGen`
+        // (no per-class `Instances.classChanges`): opening/closing a namespace with scoped instances or changing a
+        // `View` drops the persistent cache; local instances and erasures are distinguished by `all_classes_sig`.
+        let kept = |e: &&InstanceScopeEvent| matches!(e.action, InstanceScopeAction::View(_) | InstanceScopeAction::Open(_));
+        let keep_xcache = scope.iter().filter(kept).eq(prev_scope.iter().filter(kept));
+        self.rebuild_instance_view_inner(keep_xcache);
         self.synth.change_view(&**scope);
     }
 
@@ -115,7 +117,7 @@ impl Meta {
             self.local.base = self.info.instances.len();
         }
         self.apply_instance_view_change(&change);
-        self.invalidate_instance_scope_inner(false);
+        self.invalidate_instance_scope();
         self.synth.change_view(&**self.local.scope);
     }
 
@@ -176,9 +178,9 @@ impl Meta {
     pub(super) fn extend_instance_view(&mut self, first: usize, rebuild: bool) {
         self.prepare_instance_indexes();
         if rebuild {
-            self.rebuild_instance_view_inner(true);
+            self.rebuild_instance_view();
         } else {
-            self.invalidate_instance_scope_inner(false);
+            self.invalidate_instance_scope();
             for index in first..self.info.instances.len() {
                 if self.info.instances.at(index).scope.is_none_or(|ns| self.active_ns.contains(&ns)) {
                     self.activate_instance(index as u32);
@@ -904,13 +906,14 @@ impl Meta {
 
     /// Go back to the entries `save_entries` saved, its local instances in force again.
     pub fn restore_entries(&mut self, saved: EntriesSnapshot) {
-        let xcache_unchanged = self.info.class_version() == saved.info.class_version();
-        let hints_unchanged = self.info.unification_hints.version() == saved.info.unification_hints.version();
-        let inst_unchanged = xcache_unchanged
-            && self.info.red.version() == saved.info.red.version()
+        let xcache_unchanged = self.info.class_version() == saved.info.class_version()
             && self.info.instance_version() == saved.info.instance_version()
             && self.info.instances.len() == saved.info.instances.len()
-            && hints_unchanged
+            && self.info.unification_hints.version() == saved.info.unification_hints.version()
+            && self.local.scope.iter().filter(|e| matches!(e.action, InstanceScopeAction::View(_)))
+                .eq(saved.local.scope.iter().filter(|e| matches!(e.action, InstanceScopeAction::View(_))));
+        let inst_unchanged = xcache_unchanged
+            && self.info.red.version() == saved.info.red.version()
             && self.synth.view == saved.view
             && self.local.base == saved.local.base
             && self.local.local_count == saved.local.local_count
@@ -930,7 +933,6 @@ impl Meta {
             self.truncate_instance_lparams(self.local.base);
             self.prepare_instance_indexes();
             self.invalidate_instance_scope_inner(!xcache_unchanged);
-            if !hints_unchanged { self.xcache.drop_consulted_hints(); }
         } else {
             self.prepare_instance_lparams();
             if gen_changed {

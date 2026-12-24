@@ -798,13 +798,29 @@ impl<K, V> Default for RuntimeValues<K, V> {
 
 impl<K, V> RuntimeValues<K, V> {
     fn get(&self, key: &K) -> Option<&V> {
-        self.values.get(&std::ptr::from_ref(key).addr()).map(|(_, v)| v)
+        self.values.get(&std::ptr::from_ref(key).addr())
+            .filter(|(w, _)| w.strong_count() > 0)
+            .map(|(_, v)| v)
     }
 
     fn keep(&mut self, key: &std::sync::Arc<K>, value: V) {
         let address = std::sync::Arc::as_ptr(key).addr();
         let old = self.values.insert(address, (std::sync::Arc::downgrade(key), value));
-        assert!(old.is_none(), "a runtime value is installed once");
+        assert!(old.is_none_or(|(w, _)| w.strong_count() == 0), "a runtime value is installed once");
+    }
+
+    fn keep_if_absent(&mut self, key: &std::sync::Arc<K>, value: V) {
+        let address = std::sync::Arc::as_ptr(key).addr();
+        if self.values.get(&address).is_some_and(|(w, _)| w.strong_count() > 0) {
+            return;
+        }
+        self.values.insert(address, (std::sync::Arc::downgrade(key), value));
+        self.sweep();
+    }
+
+    fn clear(&mut self) {
+        self.values.clear();
+        self.live = 0;
     }
 
     fn sweep(&mut self) {
@@ -1461,6 +1477,11 @@ pub struct Exts {
     /// The epoch at which Lean code, or a command it elaborated natively, added each constant.
     added_at: BoundConstants,
     retired_bindings: RuntimeValues<(), RetiredConstant>,
+    /// Post-realization extension state snapshots keyed by each realized constant's binding identity,
+    /// served for `EnvExtension.getState (asyncMode := .async _) (asyncDecl := d)` across branches
+    /// sharing that installation (like `matchEqnsExt`), without leaking into superseded installations
+    /// or other realization scopes.
+    realization_exts: RuntimeValues<(), Obj>,
     journal_payloads: RuntimeValues<super::Logged, State>,
     /// The highest constants epoch the environments of the Lean frames that finished during the running native call
     /// ended at (`Out.env`): what Lean code the native elaborator ran for its Lean caller added and kept. Each
@@ -1814,6 +1835,7 @@ impl Exts {
             let views_before = self.async_views.len();
             self.forget_terms();
             self.retired_bindings.collect();
+            self.realization_exts.collect();
             self.journal_payloads.collect();
             self.collect_realizations();
             let swept = self.realizations.sweep_rollback();
@@ -1994,11 +2016,16 @@ impl Exts {
         self.collect_realizations();
     }
 
+    pub(super) fn clear_realization_exts(&mut self) {
+        self.realization_exts.clear();
+    }
+
     fn finish_module(&mut self) {
         self.published_declarations = Default::default();
         self.published_extensions = Default::default();
         self.realizations.end_module();
         self.retired_bindings.collect();
+        self.realization_exts.collect();
         self.journal_payloads.collect();
         self.collect_realizations();
     }
@@ -2008,6 +2035,7 @@ impl Exts {
         loop {
             self.collect_versions();
             self.retired_bindings.sweep();
+            self.realization_exts.sweep();
             self.journal_payloads.sweep();
             let collected = self.realizations.collect();
             let retired = std::mem::take(&mut *self.retired_objects.borrow_mut());
@@ -3479,6 +3507,21 @@ impl Exts {
         let map = constants_ref(consts);
         let binding = map.bindings.get(&n.0).or_else(|| self.added_at.get(&n.0));
         binding.is_some_and(|b| b.seen_by(&self.epochs, realize::epoch(map.epoch_scope)).is_none())
+    }
+
+    fn binding_identity(&self, consts: Ref<'_>, n: Name) -> Option<std::sync::Arc<()>> {
+        let map = constants_ref(consts);
+        let scope = realize::scope_of(map.epoch_scope);
+        let epoch = realize::epoch(map.epoch_scope);
+        if scope == self.realizations.active {
+            let binding = map.bindings.get(&n.0).or_else(|| self.added_at.get(&n.0))?;
+            binding.seen_by(&self.epochs, epoch).map(|b| b.identity.clone())
+        } else if scope != 0 {
+            self.realizations.binding_identity(scope, &map.bindings, &self.epochs, epoch, n)
+        } else {
+            let binding = map.bindings.get(&n.0)?;
+            binding.seen_by(&self.epochs, epoch).map(|b| b.identity.clone())
+        }
     }
 
     /// A new epoch, child of `parent`, binding `names` with their native installations.
@@ -13420,9 +13463,9 @@ fn get_state_unsafe_in<C: Core>(
     }
     if !async_mode.is_scalar() && !async_decl.borrow().is_scalar() && checked_env.engine() {
         let decl_name = super::syntax::native_name_ref(&mut rt.host, async_decl.borrow());
-        if let Some(real_exts) = rt.host.realization_exts.get(&decl_name).cloned()
-            && !rt.elab().command.dropped_realized.contains(&decl_name)
-            && rt.elab().m.find(decl_name).is_some()
+        if let Some(real_exts) = rt.host.exts.binding_identity(checked_env.constants(), decl_name)
+            .and_then(|id| rt.host.exts.realization_exts.get(&id))
+            .cloned()
         {
             return task_extension_state(rt, inst, ext, real_exts.borrow());
         }
@@ -16133,7 +16176,7 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
         let made = memo.consts.clone();
         let snapshot = rt.elab().command.realized_by.snapshot(&n);
         replayed_constants(rt, &made, core_state)?;
-        if let Some(replays) = rt.host.realization_ext_replays.get(&n).cloned() {
+        if let Some(replays) = rt.host.realization_ext_replays.get(&(rt.host.exts.realizations.active, n)).cloned() {
             let cur_env = core_state.get_owned().borrow().env().to_owned();
             let next_env = apply_realization_ext_replays(rt, cur_env, &made, &replays)?;
             update_state_environment(rt, core_state, |_, _| next_env)?;
@@ -16281,13 +16324,16 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
         Ok(Obj::<lean_rt::view::IoResult<Any>>::ok(Obj::scalar(0)))
     })();
     super::layers::leave_into(rt, layer, core_state)?;
-    let (ext_replays, real_exts) = if realized {
+    let (ext_replays, real_exts, env1_consts) = if realized {
         let env1 = core_state.get_owned().borrow().env().to_owned();
         let replays = capture_realization_ext_replays(rt, env0.ref_handle(), env1.borrow())?;
-        let exts = Env::of(env1.borrow()).ok().map(|e| e.exts().to_owned());
-        (replays, exts)
+        let (exts, consts) = match Env::of(env1.borrow()).ok() {
+            Some(e) => (Some(e.exts().to_owned()), e.engine().then(|| e.constants().to_owned())),
+            None => (None, None),
+        };
+        (replays, exts, consts)
     } else {
-        (Vec::new(), None)
+        (Vec::new(), None, None)
     };
     drop(env0);
     // The realization's constants and records, the metadata just taken among them, are its memo.
@@ -16303,7 +16349,7 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
         };
         rt.elab().memoize_realization(n, start, snapshot);
         if !ext_replays.is_empty() {
-            rt.host.realization_ext_replays.insert(n, ext_replays);
+            rt.host.realization_ext_replays.insert((rt.host.exts.realizations.active, n), ext_replays);
         }
         let e = rt.elab();
         let made = e.command.realized_by[&n].consts.clone();
@@ -16311,9 +16357,11 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
             e.note_realization_owner(m, for_const);
             e.note_realized(m);
         }
-        if let Some(real_exts) = real_exts {
+        if let (Some(real_exts), Some(env1_consts)) = (real_exts, env1_consts) {
             for m in fresh {
-                rt.host.realization_exts.insert(m, real_exts.clone());
+                if let Some(id) = rt.host.exts.binding_identity(env1_consts.borrow(), m) {
+                    rt.host.exts.realization_exts.keep_if_absent(&id, real_exts.clone());
+                }
             }
         }
     }
@@ -16881,13 +16929,20 @@ mod import_tests {
             super::super::set_imports(&["Lean".into()]);
             let mut layer = super::super::Meta::<Native>::load().expect("meta image");
             let mut e = crate::elab::Elab::new(Native::new(crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default()));
-            // The IR comes from the toolchain. Give evalConstCheck the matching declaration types.
+            // The IR comes from the toolchain. Give evalConst / evalConstCheck the matching declaration types.
             let tactics = ["Lean.Elab.Tactic.evalSkip", "Lean.Elab.Tactic.evalDone", "Lean.Elab.Tactic.evalAssumption"];
             let tactic = e.m.st.names.of("Lean.Elab.Tactic.Tactic");
             let ty = e.m.st.cnst(tactic, &[]);
             for decl in tactics {
                 let name = e.m.st.names.of(decl);
                 e.m.add_const(Const { name, lparams: vec![], ty, kind: Kind::Axiom, unsafe_: false }, Exported::AsIs);
+            }
+            let parser_descrs = ["Lean.Json.termJson%_", "Lean.Json.jsonNull", "Lean.Json.jsonTrue"];
+            let parser_descr = e.m.st.names.of("Lean.ParserDescr");
+            let parser_ty = e.m.st.cnst(parser_descr, &[]);
+            for decl in parser_descrs {
+                let name = e.m.st.names.of(decl);
+                e.m.add_const(Const { name, lparams: vec![], ty: parser_ty, kind: Kind::Axiom, unsafe_: false }, Exported::AsIs);
             }
             layer.rt.with_test_elab(&mut e, |rt| {
                 let registered = lean_rt::calls::pexts_ref(rt).unwrap().borrow().get_owned().erase();
@@ -16903,7 +16958,9 @@ mod import_tests {
                 let scoped = |e| Obj::<lean::ScopedEntry<Any>>::scoped(ns.clone(), e).erase();
                 let global = |e| Obj::<lean::ScopedEntry<Any>>::global(e).erase();
 
-                // A lazy scoped parser captures the category table of the complete global fold.
+                // A deferred scoped parser compiles against the category table of the complete global fold:
+                // `a` declares `json` (as required in topological import order), `b` adds a scoped parser
+                // referencing `json`, and `c` updates `categories` after `b` while `b` stays deferred.
                 let p = ext("Lean.Parser.parserExtension");
                 let i = ext_idx(p.field(0));
                 let descr = scoped_descr(rt, i).unwrap().unwrap();
@@ -16913,52 +16970,40 @@ mod import_tests {
                     Obj::<lean::ParserExtensionEntry>::parser(cat, Obj::of_str(name), true,
                         Obj::ctor(0, [info, Obj::scalar(0)], 0), Obj::small(1024)).erase()
                 };
-                fn captures(root: Ref<'_>, categories: Ref<'_>) -> usize {
-                    let mut todo = vec![root];
-                    let mut thunks = FxHashSet::default();
-                    while let Some(node) = todo.pop() {
-                        if let GraphNode::Thunk = node.graph_node() {
-                            let (_, fun) = node.cell_contents().unwrap();
-                            assert!(fun.unwrap().borrow().children().any(|o| o.same(categories)));
-                            thunks.insert(node.addr());
-                        } else {
-                            todo.extend(node.children());
-                        }
-                    }
-                    thunks.len()
-                }
-                let entry = parser(Obj::of_str("term"), "ImportTest.parser");
-                let category = Obj::<lean::ParserExtensionEntry>::category(Obj::of_str("newCategory"), Obj::of_str("ImportTest.newCategory"), 0);
-                let a = Obj::array([scoped(rt.apply_obj(to_entry.to_owned(), [entry]).unwrap())].into_iter()).persist();
-                let b = Obj::array([global(rt.apply_obj(to_entry.to_owned(), [category.erase()]).unwrap())].into_iter()).persist();
-                let image = |_: &mut Rt<H<Native>>, m: usize, _| Ok([a, b][m]);
+                let json_cat = Obj::<lean::ParserExtensionEntry>::category(Obj::of_str("json"), Obj::of_str("Lean.Json.json"), 0);
+                let entry = parser(Obj::of_str("term"), "Lean.Json.termJson%_");
+                let a = Obj::array([global(rt.apply_obj(to_entry.to_owned(), [json_cat.erase()]).unwrap())].into_iter()).persist();
+                let b = Obj::array([scoped(rt.apply_obj(to_entry.to_owned(), [entry]).unwrap())].into_iter()).persist();
+                let cat = Obj::<lean::Name>::of_str("json");
+                let extra_cat = Obj::<lean::ParserExtensionEntry>::category(Obj::of_str("newCategory"), Obj::of_str("ImportTest.newCategory"), 0);
+                let c_entries = [
+                    global(rt.apply_obj(to_entry.to_owned(), [extra_cat.erase()]).unwrap()),
+                    global(rt.apply_obj(to_entry.to_owned(), [parser(cat.clone(), "Lean.Json.jsonNull")]).unwrap()),
+                    global(rt.apply_obj(to_entry.to_owned(), [parser(cat.clone(), "Lean.Json.jsonTrue")]).unwrap()),
+                ];
+                let c = Obj::array(c_entries.into_iter()).persist();
+                let third = rt.host.exts.imports.extend(second, ImportSource::Image(2, false));
+                let image = |_: &mut Rt<H<Native>>, m: usize, _| Ok([a, b, c][m]);
+
                 let mut previous: Option<Obj> = None;
-                for target in [first, second] {
+                for (target, n) in [(second, 2usize), (third, 3usize)] {
                     let (got, _) = scoped_state(rt, p, descr.ref_handle(), ctx.borrow(), target, image).unwrap();
                     let key = rt.host.exts.cached_entry_key(i, target).unwrap();
                     let prefix = &rt.host.exts.scoped_imports[&i].states[&key];
                     let deferred = prefix.deferred.ref_handle();
-                    assert!(deferred.field(0).same(a.array_get(0)) && deferred.field(1).is_scalar());
+                    assert!(deferred.field(0).same(b.array_get(0)) && deferred.field(1).is_scalar());
                     let categories = prefix.global.ref_handle().downcast::<lean::ParserExtensionState>().unwrap().categories();
-                    assert!(!previous.as_ref().is_some_and(|p| p.borrow().same(categories.erase())));
-                    assert_eq!(captures(got.ref_handle().field(1), categories.erase()), 1);
+                    assert!(!previous.as_ref().is_some_and(|prev| prev.borrow().same(categories.erase())));
                     previous = Some(categories.erase().to_owned());
+                    let entries = Obj::array([a, b, c].into_iter().take(n).map(|x| x.to_owned()));
+                    let out = rt.apply_obj(p.field(2).to_owned(), [entries, ctx.clone(), Obj::scalar(0)]).unwrap();
+                    let expected = est_value_obj(rt, out, "parser import").unwrap();
+                    assert!(same(got.ref_handle().field(1), expected.borrow().field(1)));
                 }
-
-                // Both lazy parsers see the category declared in the saved prefix. Inserting
-                // the first parser updates its tables without changing the second parser's view.
-                let third = rt.host.exts.imports.extend(second, ImportSource::Image(2, false));
-                let cat = Obj::<lean::Name>::of_str("newCategory");
-                let parsers = ["ImportTest.one", "ImportTest.two"].map(|name| {
-                    global(rt.apply_obj(to_entry.to_owned(), [parser(cat.clone(), name)]).unwrap())
-                });
-                let c = Obj::array(parsers.into_iter()).persist();
-                let (got, _) = scoped_state(rt, p, descr.ref_handle(), ctx.borrow(), third,
-                    |_, m, _| Ok([a, b, c][m])).unwrap();
+                let (got, _) = scoped_state(rt, p, descr.ref_handle(), ctx.borrow(), third, image).unwrap();
                 let state = got.ref_handle().field(0).field(0).field(0).downcast::<lean::ParserExtensionState>().unwrap();
-                let (_, category) = super::super::phm::phm_find(state.categories(), lean_rt::name::hash(cat.borrow()),
-                    |k| Ok::<_, std::convert::Infallible>(lean_rt::name::eq(cat.borrow(), k))).unwrap().unwrap();
-                assert_eq!(captures(category.tables().leading_parsers().erase(), previous.unwrap().borrow()), 2);
+                assert!(super::super::phm::phm_find(state.categories(), lean_rt::name::hash(cat.borrow()),
+                    |k| Ok::<_, std::convert::Infallible>(lean_rt::name::eq(cat.borrow(), k))).unwrap().is_some());
 
                 // A keyed cache hit after a miss must not be inserted ahead of the deferred entry.
                 let p = ext("Lean.Elab.Tactic.tacticElabAttribute");
@@ -18033,6 +18078,54 @@ pub(super) const VERIFIED_IGNORED_IMPORT_EXTS: &[&str] = &[
                 }
             });
         }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn realization_exts_isolate_superseded_bindings_and_share_branch_replays() {
+        let mut exts = Exts::default();
+        let module = Name(1);
+        let splitter = Name(2);
+        let base_epoch = exts.current_epoch;
+        let c_base = constants_object(&exts, base_epoch, &exts.added_at);
+        assert!(exts.binding_identity(c_base.borrow(), splitter).is_none());
+
+        // Branch 0 realizes `splitter` at installation 10 and records its extension snapshot.
+        let e0 = exts.enter_constants_epoch(module, base_epoch, &[(splitter, Some(10))]);
+        let c0 = constants_object(&exts, e0, &exts.added_at);
+        let id0 = exts.binding_identity(c0.borrow(), splitter).expect("branch 0 binding");
+        let snap0 = Obj::scalar(100);
+        exts.realization_exts.keep_if_absent(&id0, snap0.clone());
+        // Nested realizations keep the innermost snapshot already recorded for the same binding.
+        exts.realization_exts.keep_if_absent(&id0, Obj::scalar(999));
+        assert!(exts.realization_exts.get(&id0).unwrap().borrow().same(snap0.borrow()));
+
+        // A branch that replays the same installation (10) shares `id0` and sees `snap0`.
+        let e_replay = exts.enter_constants_epoch(module, base_epoch, &[(splitter, Some(10))]);
+        let c_replay = constants_object(&exts, e_replay, &exts.added_at);
+        let id_replay = exts.binding_identity(c_replay.borrow(), splitter).expect("replayed binding");
+        assert!(std::sync::Arc::ptr_eq(&id0, &id_replay));
+        assert!(exts.realization_exts.get(&id_replay).unwrap().borrow().same(snap0.borrow()));
+
+        // Branch 1 supersedes the hidden constant with a fresh installation (11): it gets a distinct
+        // identity and must NOT see branch 0's `snap0` while its own realization is still running.
+        let e1 = exts.enter_constants_epoch(module, base_epoch, &[(splitter, Some(11))]);
+        let c1 = constants_object(&exts, e1, &exts.added_at);
+        let id1 = exts.binding_identity(c1.borrow(), splitter).expect("branch 1 binding");
+        assert!(!std::sync::Arc::ptr_eq(&id0, &id1));
+        assert!(exts.realization_exts.get(&id1).is_none());
+
+        // Base snapshot before either realization still sees no binding.
+        assert!(exts.binding_identity(c_base.borrow(), splitter).is_none());
+        // Branch 0 still resolves to `id0` / `snap0`.
+        let id0_again = exts.binding_identity(c0.borrow(), splitter).expect("branch 0 binding kept");
+        assert!(std::sync::Arc::ptr_eq(&id0, &id0_again));
+        assert!(exts.realization_exts.get(&id0_again).unwrap().borrow().same(snap0.borrow()));
+
+        // Once branch 1 completes its realization, both snapshots coexist independently.
+        let snap1 = Obj::scalar(200);
+        exts.realization_exts.keep_if_absent(&id1, snap1.clone());
+        assert!(exts.realization_exts.get(&id0).unwrap().borrow().same(snap0.borrow()));
+        assert!(exts.realization_exts.get(&id1).unwrap().borrow().same(snap1.borrow()));
     }
 }
 

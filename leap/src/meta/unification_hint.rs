@@ -149,7 +149,8 @@ impl Meta {
 
     pub(crate) fn unification_hints_changed(&mut self) {
         self.unification_hints_overlay_changed();
-        self.xcache.drop_consulted_hints();
+        // Lean 4.36 `Environment.synthCache` drops all persistent entries when `unificationHintsExt` bumps `trackedGen`.
+        self.xcache.clear_answers();
     }
 
     pub(super) fn try_unification_hints(&mut self, t: Expr, s: Expr) -> R<bool> {

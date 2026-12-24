@@ -326,11 +326,8 @@ pub struct MetaHost<C: Core> {
     /// The environments of the `evalConst`s running, innermost last: where the IR of a function the runtime lacks
     /// is found (`Host::resolve`).
     /// Changed Lean `EnvExtension` states (for extensions with `replay?`) captured during a realization, replayed
-    /// onto requesting branches when a memoized realization is reused.
-    realization_ext_replays: FxHashMap<crate::name::Name, Vec<env::RealizationExtReplay>>,
-    /// Post-realization extension state snapshots keyed by each realized constant name, served for
-    /// `EnvExtension.getState (asyncMode := .async _) (asyncDecl := d)` across branches (like `matchEqnsExt`).
-    realization_exts: FxHashMap<crate::name::Name, Obj>,
+    /// onto requesting branches when a memoized realization is reused, keyed by `(scope, const_name)`.
+    realization_ext_replays: FxHashMap<(usize, crate::name::Name), Vec<env::RealizationExtReplay>>,
     eval_envs: Vec<env::State>,
     /// The environments of `eval_envs` the running task began with, held for it.
     eval_envs_held: Vec<Obj>,
@@ -2866,7 +2863,6 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         adds_native: None,
         tasks: Vec::new(),
         realization_ext_replays: FxHashMap::default(),
-        realization_exts: FxHashMap::default(),
         eval_envs: Vec::new(),
         eval_envs_held: Vec::new(),
         term_states: Default::default(),
@@ -5155,7 +5151,7 @@ pub(crate) fn restore_frontend_linters<C: Core>(e: &mut Elab<C>, saved: &Fronten
     rt.host.info_history = Default::default();
     rt.host.deprecated_args.clear();
     rt.host.realization_ext_replays.clear();
-    rt.host.realization_exts.clear();
+    rt.host.exts.clear_realization_exts();
     rt.host.section_vars = None;
     rt.host.open_decls_cache = None;
     rt.host.outer_scopes.clear();
@@ -5224,7 +5220,7 @@ pub fn begin_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, settings: 
     rt.host.info_history = Default::default();
     rt.host.deprecated_args.clear();
     rt.host.realization_ext_replays.clear();
-    rt.host.realization_exts.clear();
+    rt.host.exts.clear_realization_exts();
     rt.host.info_elaborators_key = None;
     rt.host.info_elaborators.clear();
     rt.host.boxed_fn_cache.clear();
@@ -5289,7 +5285,7 @@ pub fn begin_stand_in_module<C: Core>(
     rt.host.info_history = Default::default();
     rt.host.deprecated_args.clear();
     rt.host.realization_ext_replays.clear();
-    rt.host.realization_exts.clear();
+    rt.host.exts.clear_realization_exts();
     rt.host.info_elaborators_key = None;
     rt.host.info_elaborators.clear();
     rt.host.boxed_fn_cache.clear();
@@ -6979,10 +6975,9 @@ pub(super) fn parser_ft_cache_dir() -> Option<std::path::PathBuf> {
 /// A `ModuleData` root over the entries `entries` of the region `reg`: the module's imports `imports`, no constants
 /// (`empty`), and whether it is a module of the module system.
 fn wrap_module_data(reg: lean_rt::region::Region, entries: Ref<'static>, imports: Persistent, empty: Persistent, is_module: bool) -> lean_rt::region::Region {
-    // `ModuleData`: imports, constNames, constants, extraConstNames, entries, constTrie?, extraConstTrie?; isModule.
+    // `ModuleData`: imports, constNames, constants, extraConstNames, entries; isModule.
     let entries = Persistent::from_region(&reg, entries).expect("a mapped image's entries");
-    let none = Persistent::scalar(0);
-    let data = Persistent::ctor_with_scalars(0, [imports, empty, empty, empty, entries, none, none], &[is_module as u8]);
+    let data = Persistent::ctor_with_scalars(0, [imports, empty, empty, empty, entries], &[is_module as u8]);
     reg.with_root(data.get())
 }
 
@@ -11363,5 +11358,25 @@ mod region_header_cache_tests {
         elab.command.mod_uses.settle();
         assert!(elab.command.mod_uses.hidden(key, None));
         assert!(!elab.command.mod_uses.hidden(key, Some(proof)));
+    }
+
+    #[test]
+    fn wrap_module_data_matches_lean_436_layout() {
+        let empty = Persistent::empty_array();
+        let reg = lean_rt::region::Region {
+            base: 0,
+            begin: 0,
+            size: 0,
+            map_begin: 0,
+            map_len: 0,
+            root: std::ptr::null_mut(),
+            fingerprint: [0; 32],
+        };
+        for is_module in [false, true] {
+            let wrapped = wrap_module_data(reg, empty.get(), empty, empty, is_module);
+            let md = wrapped.root().downcast::<lean_rt::views::ModuleData>()
+                .expect("wrap_module_data must produce a valid Lean 4.36 ModuleData");
+            assert_eq!(md.is_module(), is_module);
+        }
     }
 }
