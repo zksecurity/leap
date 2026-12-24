@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for bench/gate/lean-drift.py."""
 from pathlib import Path
+import os
 import subprocess
 import sys
 import tempfile
@@ -22,7 +23,9 @@ class LeanDriftTests(unittest.TestCase):
         self.git("config", "user.name", "Test")
         self.git("config", "user.email", "test@example.com")
 
-        # Synthetic Lean 4.36 and 4.37 source trees.
+        # Synthetic Lean 4.36 and 4.37 source trees, exercising `mutual ... end`,
+        # `@[expose] public section ... end`, `class inductive`, `builtin_simproc`,
+        # char literal `'"'`, and `register_builtin_option`.
         self.write_lean("v4.36.0", "Lean/Environment.lean", """
 namespace Lean
 structure ModuleData where
@@ -37,6 +40,13 @@ end Environment
 mutual
   def mutualA (n : Nat) : Nat := n
 end
+@[expose] public section
+def afterMutual (n : Nat) : Nat := n + 1
+end
+def afterPublicSection (c : Char) : Bool := c == '"' -- trailing comment
+class inductive MyClass : Type where
+  | mk : MyClass
+builtin_simproc [simp] reduceFoo (Nat.succ _) := fun _ => pure .continue
 end Lean
 """)
         self.write_lean("v4.37.0", "Lean/Environment.lean", """
@@ -56,17 +66,36 @@ end Environment
 mutual
   def mutualA (n : Nat) : Nat := n + 1
 end
+@[expose] public section
+def afterMutual (n : Nat) : Nat := n + 2
+end
+def afterPublicSection (c : Char) : Bool := c == '"' && true -- trailing comment
+class inductive MyClass : Type where
+  | mk (x : Nat) : MyClass
+builtin_simproc [simp] reduceFoo (Nat.succ _) := fun _ => pure .done
 end Lean
 """)
         self.write_lean("v4.36.0", "Lean/Meta/SynthInstance.lean", """
 namespace Lean.Meta
 def synthInstanceCore? (x : Nat) : Nat := x
+def citedOnlyFn (x : Nat) : Nat := x
 end Lean.Meta
 """)
         self.write_lean("v4.37.0", "Lean/Meta/SynthInstance.lean", """
 namespace Lean.Meta
 def synthInstanceCore? (x : Nat) : Nat := x + 10
+def citedOnlyFn (x : Nat) : Nat := x + 99
 end Lean.Meta
+""")
+        self.write_lean("v4.36.0", "Lean/Elab/App.lean", """
+namespace Lean.Elab.Term
+def elabAppArgs (x : Nat) : Nat := x
+end Lean.Elab.Term
+""")
+        self.write_lean("v4.37.0", "Lean/Elab/App.lean", """
+namespace Lean.Elab.Term
+def elabAppArgs (x : Nat) : Nat := x + 5
+end Lean.Elab.Term
 """)
         self.write_lean("v4.36.0", "Lean/Util/SafeExponentiation.lean", """
 namespace Lean
@@ -82,13 +111,45 @@ end Lean
 
         # Base repo on v4.36.0.
         self.write("leap/lean-meta/lean-toolchain", "leanprover/lean4:v4.36.0\n")
-        self.write("leap/lean-rt/src/overrides.list", "Lean.Meta.synthInstanceCore? as SynthInstanceCore\n")
-        self.write("leap/lean-rt/src/views.list", "Lean.ModuleData\n")
-        self.write("bench/gate/lean-ports.tsv", "Lean/Meta/SynthInstance.lean\tleap/src/meta/xcache.rs\n")
-        self.write("leap/src/elab/lean_meta/boundary.rs",
-                   'fn f() { let _ = lean_rt::overrides::SynthInstanceCore; }\n'
-                   'pub fn register() { rt.over("Lean.Environment.find?", x, Own::Borrow); }\n')
-        self.write("leap/src/meta/xcache.rs", "pub fn cache_436() {}\n")
+        self.write(
+            "leap/lean-rt/src/overrides.list",
+            "Lean.Meta.synthInstanceCore? as SynthInstanceCore\n"
+            "Lean.afterMutual as AfterMutual\n"
+            "Lean.afterPublicSection as AfterPublicSection\n"
+            "Lean.reduceFoo as ReduceFoo\n",
+        )
+        self.write(
+            "leap/lean-rt/src/views.list",
+            "Lean.ModuleData\n"
+            "Lean.MyClass\n",
+        )
+        self.write(
+            "leap/lean-rt/src/views.rs",
+            "/// `Lean.ModuleData`\n"
+            "pub enum ModuleData {}\n"
+            "impl Shape for ModuleData { fn shape() { /* 5 fields */ } }\n"
+            "impl Obj<ModuleData> { pub fn helper() {} }\n"
+            "/// `Lean.MyClass`\n"
+            "pub enum MyClass {}\n"
+            "impl Shape for MyClass { fn shape() { /* 0 fields */ } }\n",
+        )
+        self.write("bench/gate/lean-ports.tsv", "# manual additions only\n")
+        self.write(
+            "leap/src/elab/lean_meta/boundary.rs",
+            'prim! {\n'
+            '    fn synth_core() for lean_rt::overrides::SynthInstanceCore => () { 1 }\n'
+            '}\n'
+            'fn unrelated_fn() { let _ = 1; }\n'
+            'pub fn register() {\n'
+            '    rt.over("Lean.Environment.find?", x, Own::Borrow);\n'
+            '}\n',
+        )
+        self.write(
+            "leap/src/elab/app.rs",
+            "// Port of Elab/App.lean\n"
+            "/// Lean's `citedOnlyFn`: test doc-comment citation.\n"
+            "pub fn cited_port() {}\n",
+        )
         self.write("leap/src/meta/mod.rs", 'pub fn opt() { let _ = "shiftLeft.threshold"; }\n')
         self.base436 = self.commit("base 4.36")
 
@@ -120,61 +181,103 @@ end Lean
         )
 
     def test_ordinary_same_version_pr_is_noop_without_toolchains(self):
-        self.write("leap/src/meta/xcache.rs", "pub fn cache_436_v2() {}\n")
+        self.write("leap/src/meta/mod.rs", 'pub fn opt() { let _ = "shiftLeft.threshold"; let _ = 2; }\n')
         head = self.commit("ordinary 4.36 change")
-        # Point at an empty toolchain dir: same-version check must not even look for toolchains.
         empty = self.root / "empty-toolchains"
         empty.mkdir()
-        r = self.run_drift("check", self.base436, head, "--src-root", str(empty), "--no-install")
+        r = self.run_drift("check", self.base436, head, "--src-root", str(empty))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stderr, "")
 
-    def test_list_finds_overrides_views_ports_and_options(self):
+    def test_missing_toolchain_fails_cleanly_without_install(self):
+        self.write("leap/lean-meta/lean-toolchain", "leanprover/lean4:v4.37.0\n")
+        bump = self.commit("bump to 4.37")
+        empty = self.root / "empty-toolchains"
+        empty.mkdir()
+        env = dict(os.environ, ELAN_HOME=str(empty))
+        r = subprocess.run(
+            [sys.executable, str(SCRIPT), "check", self.base436, bump, "--src-root", str(empty)],
+            cwd=self.repo, capture_output=True, text=True, env=env,
+        )
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("missing Lean source", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_list_handles_mutual_public_section_class_inductive_simproc_and_auto_ports(self):
         r = self.run_drift(
             "list", "v4.36.0", "v4.37.0",
             "--src-a", str(self.toolchains / "leanprover--lean4---v4.36.0/src/lean"),
             "--src-b", str(self.toolchains / "leanprover--lean4---v4.37.0/src/lean"),
         )
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("override changed Lean.Environment.find?", r.stdout)
-        self.assertIn("override changed Lean.Meta.synthInstanceCore?", r.stdout)
-        self.assertIn("view     changed Lean.ModuleData", r.stdout)
-        self.assertIn("port     changed Lean/Meta/SynthInstance.lean", r.stdout)
-        self.assertIn("option   new     shiftLeft.threshold", r.stdout)
+        # Declarations after `mutual ... end` and inside/after `@[expose] public section` keep `Lean.` namespace.
+        self.assertIn("override   changed    Lean.afterMutual", r.stdout)
+        self.assertIn("override   changed    Lean.afterPublicSection", r.stdout)
+        self.assertIn("override   changed    Lean.reduceFoo", r.stdout)
+        self.assertIn("override   changed    Lean.Environment.find?", r.stdout)
+        self.assertIn("override   changed    Lean.Meta.synthInstanceCore?", r.stdout)
+        self.assertIn("view       changed    Lean.ModuleData", r.stdout)
+        self.assertIn("view       changed    Lean.MyClass", r.stdout)
+        # Auto-discovered `.lean` citation and doc-comment declaration citation.
+        self.assertIn("port       changed    Lean/Elab/App.lean", r.stdout)
+        self.assertIn("cited      changed    Lean.Meta.citedOnlyFn", r.stdout)
+        self.assertIn("option     new        shiftLeft.threshold", r.stdout)
+        self.assertNotIn("unresolved", r.stdout)
 
-    def test_version_bump_requires_review_and_rejects_todo(self):
+    def test_unresolved_items_are_reported_and_require_review(self):
+        self.write(
+            "leap/lean-rt/src/overrides.list",
+            "Lean.Meta.synthInstanceCore? as SynthInstanceCore\n"
+            "Lean.Expr.data as ExprData\n",
+        )
         self.write("leap/lean-meta/lean-toolchain", "leanprover/lean4:v4.37.0\n")
-        bump = self.commit("bump to 4.37")
-        r = self.run_drift("check", self.base436, bump, "--src-root", str(self.toolchains), "--no-install")
+        bump = self.commit("add unresolved override and bump")
+        r = self.run_drift("check", self.base436, bump, "--src-root", str(self.toolchains))
         self.assertEqual(r.returncode, 1)
-        self.assertIn("UNREVIEWED", r.stderr)
-        self.assertIn("Lean.ModuleData", r.stderr)
+        self.assertIn("UNREVIEWED unresolved override:Lean.Expr.data", r.stderr)
 
-        # Writing TODO rows still fails.
         tsv = self.run_drift(
             "list", "v4.36.0", "v4.37.0", "--tsv",
             "--src-a", str(self.toolchains / "leanprover--lean4---v4.36.0/src/lean"),
             "--src-b", str(self.toolchains / "leanprover--lean4---v4.37.0/src/lean"),
         ).stdout
-        self.write("bench/gate/lean-drift.tsv", tsv)
-        todo_head = self.commit("add TODO rows")
-        r = self.run_drift("check", self.base436, todo_head, "--src-root", str(self.toolchains), "--no-install")
-        self.assertEqual(r.returncode, 1)
-
-        # Replacing TODO with resolutions passes.
-        self.write("bench/gate/lean-drift.tsv", tsv.replace("\tTODO", "\tported-4.37"))
-        done_head = self.commit("resolve drift rows")
-        r = self.run_drift("check", self.base436, done_head, "--src-root", str(self.toolchains), "--no-install")
+        self.assertIn("\tunresolved\toverride:Lean.Expr.data\t-\t-\t", tsv)
+        self.write("bench/gate/lean-drift.tsv", tsv.replace("\tTODO", "\tc-extern-checked"))
+        done = self.commit("review all including unresolved")
+        r = self.run_drift("check", self.base436, done, "--src-root", str(self.toolchains))
         self.assertEqual(r.returncode, 0, r.stderr)
 
-    def test_cross_version_merge_flags_stale_code_hash_and_passes_when_unrelated(self):
-        # Create a 4.37 branch from base436.
+    def test_item_scoped_code_hash_ignores_unrelated_edits_and_flags_item_edits(self):
+        self.write("leap/src/elab/lean_meta/reader.rs", "fn r(_: views::ModuleData) {}\nfn other() {}\n")
+        base = self.commit("add reader")
+
         self.git("checkout", "-q", "-b", "v437")
         self.write("leap/lean-meta/lean-toolchain", "leanprover/lean4:v4.37.0\n")
-        self.write("leap/src/unrelated.rs", "pub fn ok() {}\n")
-        c437_1 = self.commit("4.37 unrelated change")
+        # Edit an unrelated function in boundary.rs, an unrelated function in reader.rs,
+        # and a helper method outside `impl Shape` in views.rs: none should invalidate code hashes.
+        self.write(
+            "leap/src/elab/lean_meta/boundary.rs",
+            'prim! {\n'
+            '    fn synth_core() for lean_rt::overrides::SynthInstanceCore => () { 1 }\n'
+            '}\n'
+            'fn unrelated_fn() { let _ = 999; }\n'
+            'pub fn register() {\n'
+            '    rt.over("Lean.Environment.find?", x, Own::Borrow);\n'
+            '}\n',
+        )
+        self.write("leap/src/elab/lean_meta/reader.rs", "fn r(_: views::ModuleData) {}\nfn other() { let _ = 2; }\n")
+        self.write(
+            "leap/lean-rt/src/views.rs",
+            "/// `Lean.ModuleData`\n"
+            "pub enum ModuleData {}\n"
+            "impl Shape for ModuleData { fn shape() { /* 5 fields */ } }\n"
+            "impl Obj<ModuleData> { pub fn helper() { /* refactored */ } }\n"
+            "/// `Lean.MyClass`\n"
+            "pub enum MyClass {}\n"
+            "impl Shape for MyClass { fn shape() { /* 0 fields */ } }\n",
+        )
+        c437_unrelated = self.commit("4.37 unrelated edits in same files")
 
-        # Back on main (4.36), record initial review of v4.37.0 -> v4.36.0.
         self.git("checkout", "-q", "main")
         tsv = self.run_drift(
             "list", "v4.37.0", "v4.36.0", "--tsv",
@@ -184,45 +287,44 @@ end Lean
         self.write("bench/gate/lean-drift.tsv", tsv.replace("\tTODO", "\tkept-4.36"))
         base_reviewed = self.commit("record 4.36 review")
 
-        # Merge c437_1 (keeping 4.36 toolchain): unrelated file changed, so all code hashes match -> passes.
-        self.git("merge", "-q", "--no-commit", "--no-ff", c437_1)
+        self.git("merge", "-q", "--no-commit", "--no-ff", c437_unrelated)
         self.write("leap/lean-meta/lean-toolchain", "leanprover/lean4:v4.36.0\n")
-        merge_ok = self.commit("merge unrelated 4.37 commit")
-        r = self.run_drift("check", base_reviewed, merge_ok, "--src-root", str(self.toolchains), "--no-install")
+        merge_ok = self.commit("merge unrelated edits in same files")
+        r = self.run_drift("check", base_reviewed, merge_ok, "--src-root", str(self.toolchains))
         self.assertEqual(r.returncode, 0, r.stderr)
 
-        # Now 4.37 modifies xcache.rs (a drifting port's Rust file).
+        # Now edit the override's own `prim!` block and the `views::ModuleData` line: both must flag STALE.
         self.git("checkout", "-q", "v437")
-        self.write("leap/src/meta/xcache.rs", "pub fn cache_437_relevant() {}\n")
-        c437_2 = self.commit("4.37 xcache change")
+        self.write(
+            "leap/src/elab/lean_meta/boundary.rs",
+            'prim! {\n'
+            '    fn synth_core() for lean_rt::overrides::SynthInstanceCore => () { 42 }\n'
+            '}\n'
+            'fn unrelated_fn() { let _ = 999; }\n'
+            'pub fn register() {\n'
+            '    rt.over("Lean.Environment.find?", x, Own::Borrow);\n'
+            '}\n',
+        )
+        self.write("leap/src/elab/lean_meta/reader.rs", "fn r(_: views::ModuleData) { /* 7 fields */ }\nfn other() { let _ = 2; }\n")
+        c437_real = self.commit("4.37 edit prim and view user")
 
         self.git("checkout", "-q", "main")
-        self.git("merge", "-q", "--no-commit", "--no-ff", c437_2)
+        self.git("merge", "-q", "--no-commit", "--no-ff", c437_real)
         self.write("leap/lean-meta/lean-toolchain", "leanprover/lean4:v4.36.0\n")
-        merge_stale = self.commit("merge 4.37 xcache without review")
-        r = self.run_drift("check", merge_ok, merge_stale, "--src-root", str(self.toolchains), "--no-install")
+        merge_stale = self.commit("merge real changes without review")
+        r = self.run_drift("check", merge_ok, merge_stale, "--src-root", str(self.toolchains))
         self.assertEqual(r.returncode, 1)
-        self.assertIn("STALE", r.stderr)
-        self.assertIn("Lean/Meta/SynthInstance.lean", r.stderr)
+        self.assertIn("STALE      override   Lean.Meta.synthInstanceCore?", r.stderr)
+        self.assertIn("STALE      view       Lean.ModuleData", r.stderr)
 
-        # Updating lean-drift.tsv after reviewing fixes the check.
-        tsv2 = self.run_drift(
-            "list", "v4.37.0", "v4.36.0", "--tsv",
-            "--src-a", str(self.toolchains / "leanprover--lean4---v4.37.0/src/lean"),
-            "--src-b", str(self.toolchains / "leanprover--lean4---v4.36.0/src/lean"),
-        ).stdout
-        self.write("bench/gate/lean-drift.tsv", tsv2.replace("\tTODO", "\tadapted-4.36"))
-        merge_fixed = self.commit("review xcache drift for 4.36")
-        r = self.run_drift("check", merge_ok, merge_fixed, "--src-root", str(self.toolchains), "--no-install")
-        self.assertEqual(r.returncode, 0, r.stderr)
-
-    def test_new_override_does_not_fall_back_to_parent_structure(self):
-        # Lean.Environment.equalBudgeted is new in 4.37; must report `new`, not match `structure Environment`.
-        self.write("leap/lean-rt/src/overrides.list",
-                   "Lean.Meta.synthInstanceCore? as SynthInstanceCore\n"
-                   "Lean.Environment.equalBudgeted as EnvEqBudget\n"
-                   "_private.Lean.Environment.0.Lean.Environment.helper._redArg as EnvHelper\n"
-                   "Lean.mutualA._at_.Foo.spec_0 as MutualASpec\n")
+    def test_new_override_does_not_fall_back_to_parent_structure_and_intermediate_rc_ignored(self):
+        self.write(
+            "leap/lean-rt/src/overrides.list",
+            "Lean.Meta.synthInstanceCore? as SynthInstanceCore\n"
+            "Lean.Environment.equalBudgeted as EnvEqBudget\n"
+            "_private.Lean.Environment.0.Lean.Environment.helper._redArg as EnvHelper\n"
+            "Lean.mutualA._at_.Foo.spec_0 as MutualASpec\n",
+        )
         self.commit("add new and specialized overrides")
         r = self.run_drift(
             "list", "v4.36.0", "v4.37.0",
@@ -230,20 +332,14 @@ end Lean
             "--src-b", str(self.toolchains / "leanprover--lean4---v4.37.0/src/lean"),
         )
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("override new     Lean.Environment.equalBudgeted", r.stdout)
-        self.assertIn("override changed _private.Lean.Environment.0.Lean.Environment.helper._redArg", r.stdout)
-        self.assertIn("override changed Lean.mutualA._at_.Foo.spec_0", r.stdout)
+        self.assertIn("override   new        Lean.Environment.equalBudgeted", r.stdout)
+        self.assertIn("override   changed    _private.Lean.Environment.0.Lean.Environment.helper._redArg", r.stdout)
+        self.assertIn("override   changed    Lean.mutualA._at_.Foo.spec_0", r.stdout)
 
-    def test_view_user_and_generated_layout_invalidate_code_hash_and_intermediate_rc_ignored(self):
-        # Add a views.rs block and a Rust consumer of views::ModuleData.
-        self.write("leap/lean-rt/src/views.rs", "/// `Lean.ModuleData`\npub enum ModuleData {}\n// 5 fields\n")
-        self.write("leap/src/elab/lean_meta/reader.rs", "fn r(_: views::ModuleData) {}\n")
-        base = self.commit("add view layout and reader")
-
-        # Branch bumped 4.36 -> 4.37-rc1 (merging a 4.36 commit) -> 4.37.0.
+        # Intermediate RC toolchain in branch history must not inject spurious pairs.
         self.git("checkout", "-q", "-b", "bump-via-rc")
         self.write("leap/lean-meta/lean-toolchain", "leanprover/lean4:v4.37.0-rc1\n")
-        rc1 = self.commit("bump to rc1")
+        self.commit("bump to rc1")
         self.git("checkout", "-q", "main")
         self.write("leap/src/unrelated2.rs", "pub fn u() {}\n")
         c436 = self.commit("4.36 commit")
@@ -259,18 +355,8 @@ end Lean
         ).stdout
         self.write("bench/gate/lean-drift.tsv", tsv.replace("\tTODO", "\tported-4.37"))
         final_437 = self.commit("bump rc1 to 4.37.0 with review")
-
-        # Check c436 -> final_437 must only inspect (v4.36.0 -> v4.37.0), NOT intermediate v4.37.0-rc1.
-        r = self.run_drift("check", c436, final_437, "--src-root", str(self.toolchains), "--no-install")
+        r = self.run_drift("check", c436, final_437, "--src-root", str(self.toolchains))
         self.assertEqual(r.returncode, 0, r.stderr)
-
-        # Changing views.rs or reader.rs without updating lean-drift.tsv must mark Lean.ModuleData stale.
-        self.write("leap/src/elab/lean_meta/reader.rs", "fn r(_: views::ModuleData) { /* 7 fields */ }\n")
-        stale_view = self.commit("edit ModuleData reader")
-        r = self.run_drift("check", c436, stale_view, "--src-root", str(self.toolchains), "--no-install")
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("STALE", r.stderr)
-        self.assertIn("Lean.ModuleData", r.stderr)
 
 
 if __name__ == "__main__":

@@ -3,17 +3,33 @@
 
 Commands:
   list VER_A VER_B [--rev REV] [--src-a DIR] [--src-b DIR] [--tsv]
-      List every replaced Lean function (overrides.list + string-registered overrides + externs),
-      data-structure view (views.list), native port (bench/gate/lean-ports.tsv), and referenced
-      builtin option whose Lean source differs between VER_A and VER_B.
+      List every drifting or unresolved item between VER_A and VER_B:
+        - override:   overrides.list entries, string-registered .over* overrides (lean_meta/ and
+                      lean-rt/src/prims/), externs.rs registrations, and register() tables
+        - view:       views.list structures and inductives
+        - port:       Lean files cited in leap/src comments or added in bench/gate/lean-ports.tsv
+        - cited:      Lean declarations cited in leap/src doc comments (`///` / `//!`)
+        - option:     register_builtin_option entries referenced as string literals in leap/src
+        - unresolved: overrides or views that resolve to no declaration in either Lean version
+                      (e.g. C-only externs or generated constructors; never silently skipped)
 
-  check BASE HEAD [--src-root DIR]
-      Landing guard (bench/gate/landing-guards.sh). Exits 0 immediately when HEAD, BASE, and every
-      merge parent in BASE..HEAD target the same Lean toolchain (leap/lean-meta/lean-toolchain), so
-      ordinary PRs incur almost no cost and need no toolchains installed. When BASE..HEAD bumps the
-      Lean toolchain or merges a commit from another Lean toolchain, requires every drifting item
-      for each (other_ver, target_ver) pair to have a matching reviewed row in
-      bench/gate/lean-drift.tsv (matching Lean source digests and owning Rust code digest).
+  check BASE HEAD [--src-root DIR] [--install]
+      Landing guard (bench/gate/landing-guards.sh). Exits 0 immediately when HEAD, BASE, and merge
+      parents of merge commits targeting HEAD's toolchain in BASE..HEAD all target the same Lean
+      version (leap/lean-meta/lean-toolchain), so ordinary PRs incur almost no cost and need no
+      toolchains installed. On a toolchain bump or cross-version merge, requires every drifting or
+      unresolved item for each (other_ver, target_ver) pair to have a reviewed row in
+      bench/gate/lean-drift.tsv matching its Lean digests and item-scoped code digest. Never
+      installs toolchains unless `--install` is passed.
+
+Known limits (a green check does NOT prove zero drift):
+  - Sees cross-version merges and toolchain bumps only. A backport cherry-picked or written as an
+    ordinary commit on one branch does not trigger `check`.
+  - Not transitive: if a replaced Lean function is unchanged while a helper it calls changed, the
+    replaced function is not flagged (unless the helper is itself cited or in a ported file).
+  - Does not inspect Lean's C++ runtime or kernel sources; covers Lean/, Init/, and Std/ only.
+  - Builtin options are tracked only when leap references the option name as a string literal; a
+    brand-new Lean option leap never names shows up only through the Lean function that reads it.
 """
 import argparse
 import hashlib
@@ -32,19 +48,27 @@ REVIEW_TSV = 'bench/gate/lean-drift.tsv'
 
 LEAN_ROOTS = ('Lean', 'Init', 'Std')
 OWN_PREFIXES = ('Leap.', 'leap.')
-COMMENT_TOKEN_RE = re.compile(r'\\.|"|/-|-/|--[^\n]*')
+# Match char literals (e.g. '"') before string quotes so `'"'` never flips string state.
+COMMENT_TOKEN_RE = re.compile(r"'(?:\\.|[^'\\])'|\\.|\"|/-|-/|--[^\n]*")
 
 DECL_RE = re.compile(
     r'^(?P<indent>[ \t]*)'
     r'(?:@\[[^\]]*\]\s*)*'
     r'(?:(?:private|protected|public|partial|unsafe|noncomputable|nonrec|meta|scoped|local)\s+)*'
-    r'(?P<kw>def|theorem|abbrev|instance|structure|inductive|class|opaque|'
-    r'builtin_initialize|initialize|register_builtin_option|macro|syntax|elab|declare_syntax_cat)\s+'
+    r'(?P<kw>class[ \t]+inductive|class[ \t]+abbrev|def|theorem|abbrev|instance|structure|inductive|class|'
+    r'opaque|axiom|builtin_initialize|initialize|register_builtin_option|macro|syntax|elab|'
+    r'declare_syntax_cat|(?:builtin_)?d?simproc(?:_decl)?)\s+'
+    r'(?:\[[^\]]*\]\s+)?'
     r'(?P<name>[^\s:(\[{]+)',
     re.M,
 )
-NS_RE = re.compile(r'^[ \t]*(namespace|section|end)(?:[ \t]+([^\s]+))?[ \t]*$')
-STRUCT_KW = {'structure', 'inductive', 'class'}
+NS_RE = re.compile(
+    r'^[ \t]{0,2}'
+    r'(?:@\[[^\]]*\]\s*)*'
+    r'(?:(?:public|private|protected|noncomputable|meta|unsafe|partial)\s+)*'
+    r'(namespace|section|mutual|end)(?:[ \t]+([^\s]+))?[ \t]*$'
+)
+STRUCT_KW = {'structure', 'inductive', 'class', 'class inductive'}
 
 # Matches string-registered overrides: rt.over*("Lean...", ...), externs t(_, "Lean..."),
 # and table rows ("Lean...", fn_name) inside register() functions.
@@ -52,6 +76,11 @@ OVER_CALL_RE = re.compile(r'\.over(?:_typed|_specialized)?\s*\(\s*"((?:_private\
 EXTERN_T_RE = re.compile(r'\bt\s*\(\s*"[^"]+"\s*,\s*"((?:_private\.|Lean\.|Init\.|Std\.)[^"]+)"')
 TABLE_PAIR_RE = re.compile(r'\(\s*"((?:_private\.|Lean\.|Init\.|Std\.)[^"]+)"\s*,')
 ARRAY_STR_RE = re.compile(r'"((?:_private\.|Lean\.|Init\.|Std\.)[^"]+)"')
+OVERRIDE_ALIAS_RE = re.compile(r'\b(?:lean_rt|crate)::overrides::([A-Za-z0-9_]+)\b')
+VIEW_REF_RE = re.compile(r'\b(?:views|lean)::([A-Z][A-Za-z0-9_]*)\b')
+LEAN_FILE_CITE_RE = re.compile(r'\b((?:[A-Z][A-Za-z0-9_]+/)*[A-Z][A-Za-z0-9_]+\.lean)\b')
+DOC_QUAL_IDENT_RE = re.compile(r'`([A-Z][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_?!\']*)+)`')
+DOC_LEANS_IDENT_RE = re.compile(r"Lean's\s+`([A-Za-z_][A-Za-z0-9_?!'.]*)`")
 
 
 def git(*args, cwd=None, check=True):
@@ -65,6 +94,40 @@ def git_show(rev, path, cwd=None):
         ['git', 'show', f'{rev}:{path}'], cwd=cwd, capture_output=True, text=True
     )
     return r.stdout if r.returncode == 0 else None
+
+
+def git_show_many(rev, paths, cwd=None):
+    """Fetch many blobs at `rev` in one `git cat-file --batch` call."""
+    paths = list(dict.fromkeys(paths))
+    if not paths:
+        return {}
+    proc = subprocess.Popen(
+        ['git', 'cat-file', '--batch'],
+        cwd=cwd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
+    req = ''.join(f'{rev}:{p}\n' for p in paths).encode('utf-8')
+    out_bytes, _ = proc.communicate(req)
+    result = {}
+    mv = memoryview(out_bytes)
+    pos = 0
+    n = len(out_bytes)
+    for p in paths:
+        nl = out_bytes.find(b'\n', pos)
+        if nl < 0:
+            break
+        header = out_bytes[pos:nl].decode('utf-8', errors='replace')
+        pos = nl + 1
+        if header.endswith(' missing'):
+            continue
+        parts = header.split()
+        size = int(parts[2])
+        result[p] = bytes(mv[pos:pos + size]).decode('utf-8', errors='replace')
+        pos += size + 1  # trailing newline after blob
+        if pos > n:
+            break
+    return result
 
 
 def git_ls_tree(rev, prefix, cwd=None):
@@ -101,20 +164,27 @@ def resolve_lean_src(ver_or_tc, explicit=None, src_root=None, allow_install=Fals
     elan_home = Path(os.environ.get('ELAN_HOME', Path.home() / '.elan'))
     roots.append(elan_home / 'toolchains')
     for root in roots:
-        for candidate in (root / elan_name / 'src' / 'lean', root / toolchain_version(ver_or_tc) / 'src' / 'lean', root / toolchain_version(ver_or_tc)):
+        for candidate in (
+            root / elan_name / 'src' / 'lean',
+            root / toolchain_version(ver_or_tc) / 'src' / 'lean',
+            root / toolchain_version(ver_or_tc),
+        ):
             if candidate.is_dir() and any((candidate / r).is_dir() for r in LEAN_ROOTS):
                 return candidate
     if allow_install:
         tc = ver_or_tc.strip()
         if ':' not in tc:
             tc = f'leanprover/lean4:{tc}'
-        subprocess.run(['elan', 'toolchain', 'install', '--no-self-update', tc], check=True)
+        try:
+            subprocess.run(['elan', 'toolchain', 'install', '--no-self-update', tc], check=True)
+        except FileNotFoundError:
+            raise SystemExit(f'lean-drift: missing Lean source for {ver_or_tc} and `elan` is not installed')
         candidate = elan_home / 'toolchains' / elan_name / 'src' / 'lean'
         if candidate.is_dir():
             return candidate
     raise SystemExit(
-        f'lean-drift: Lean source for {ver_or_tc} not found under {elan_home / "toolchains"} '
-        f'(install with `elan toolchain install {ver_or_tc}` or pass --src-a/--src-b)'
+        f'lean-drift: missing Lean source for {ver_or_tc} under {elan_home / "toolchains"} '
+        f'(install with `elan toolchain install {ver_or_tc}` or pass --src-root)'
     )
 
 
@@ -169,7 +239,7 @@ def strip_lean_comments(text):
 
 
 def parse_lean_file(path, rel):
-    """Return dict of full_name -> (kw, normalized_body, rel) and list of (short_name, full_name)."""
+    """Return dict of full_name -> list of (kw, normalized_body, rel)."""
     try:
         raw = path.read_text(encoding='utf-8')
     except OSError:
@@ -177,16 +247,14 @@ def parse_lean_file(path, rel):
     clean = strip_lean_comments(raw)
     lines = clean.splitlines(keepends=True)
 
-    # Track namespace/section stack per character offset.
     offsets = []
     pos = 0
     for line in lines:
         offsets.append(pos)
         pos += len(line)
 
-    # Build list of (offset, ns_stack_tuple) at every namespace/section/end line.
     ns_events = []
-    stack = []  # list of ('ns', [parts]) or ('sec', name_or_None)
+    stack = []  # ('ns', [parts]) | ('sec', [parts]) | ('mutual', [])
     for idx, line in enumerate(lines):
         m = NS_RE.match(line.rstrip('\r\n'))
         if not m:
@@ -196,6 +264,8 @@ def parse_lean_file(path, rel):
             stack.append(('ns', arg.split('.')))
         elif kw == 'section':
             stack.append(('sec', arg.split('.') if arg else []))
+        elif kw == 'mutual':
+            stack.append(('mutual', []))
         elif kw == 'end':
             if not arg:
                 if stack:
@@ -204,6 +274,9 @@ def parse_lean_file(path, rel):
                 parts = arg.split('.')
                 while stack and parts:
                     kind, top = stack[-1]
+                    if not top:
+                        stack.pop()
+                        continue
                     if top == parts[-len(top):]:
                         parts = parts[:-len(top)]
                         stack.pop()
@@ -226,12 +299,11 @@ def parse_lean_file(path, rel):
     matches = list(DECL_RE.finditer(clean))
     decls = {}
     for i, m in enumerate(matches):
-        # Allow top-level declarations (indent == '') and declarations inside `mutual` blocks (2-space indent).
         if len(m.group('indent')) > 2:
             continue
         end = matches[i + 1].start() if i + 1 < len(matches) else len(clean)
         body = re.sub(r'\s+', ' ', clean[m.start():end]).strip()
-        kw = m.group('kw')
+        kw = re.sub(r'\s+', ' ', m.group('kw'))
         raw_name = m.group('name').strip('«»')
         if raw_name.startswith('_root_.'):
             full = raw_name[len('_root_.'):]
@@ -245,7 +317,7 @@ def parse_lean_file(path, rel):
 def load_lean_tree(src_dir):
     """Index all declarations across Lean/, Init/, Std/."""
     by_full = {}     # full_name -> list of (kw, body, rel)
-    by_file = {}     # rel -> dict[full_name, list[(kw, body)]]
+    by_file = {}     # rel -> dict[full_name, list[(kw, body, rel)]]
     by_short = {}    # short_name -> set[full_name]
     options = {}     # option_name -> (body, rel)
     for root in LEAN_ROOTS:
@@ -265,8 +337,6 @@ def load_lean_tree(src_dir):
                     by_short.setdefault(full.rsplit('.', 1)[-1], set()).add(full)
                     for kw, body, _ in entries:
                         if kw == 'register_builtin_option':
-                            # Option names in Lean are the declared name stripped of any namespace prefix?
-                            # Actually register_builtin_option uses the exact identifier given (not namespaced unless inside).
                             opt_m = re.search(r'register_builtin_option\s+([^\s:]+)', body)
                             if opt_m:
                                 options[opt_m.group(1)] = (body, rel)
@@ -277,13 +347,10 @@ def normalize_override_name(name):
     """Map an IR override symbol name to (target_rel_or_None, base_lean_name)."""
     target_rel = None
     s = name
-    # Strip specialization suffix: Foo._at_.Bar.spec_0 -> Foo
     s = re.sub(r'\._at_\..*$', '', s)
-    # Strip compiler suffixes
     for suf in ('._redArg', '._boxed', '._impl', '._closed_0', '._cstage1', '._cstage2'):
         if s.endswith(suf):
             s = s[:-len(suf)]
-    # Handle _private.<Mod>.0.<Decl>
     m = re.match(r'^_private\.(.+?)\.\d+\.(.+)$', s)
     if m:
         mod_path, decl = m.group(1), m.group(2)
@@ -293,7 +360,7 @@ def normalize_override_name(name):
 
 
 def parse_views_rs_blocks(text):
-    """Split generated leap/lean-rt/src/views.rs into {lean_type: generated_section}."""
+    """Split generated leap/lean-rt/src/views.rs into {lean_type: impl Shape layout block}."""
     if not text:
         return {}
     header_re = re.compile(r'^/// `([^`]+)`\n(?:pub (?:enum|struct|type) )', re.M)
@@ -301,15 +368,120 @@ def parse_views_rs_blocks(text):
     blocks = {}
     for i, m in enumerate(matches):
         end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-        blocks[m.group(1)] = text[m.start():end]
+        section = text[m.start():end]
+        # Hash the `impl Shape` layout (tags, field counts, scalar sizes, field types) rather than
+        # helper method codegen so Rust-only Views.lean refactors don't churn unrelated views.
+        sm = re.search(r'impl(?:<[^>]*>)?\s+Shape\s+for\s+[^{]+\{', section)
+        if sm:
+            blocks[m.group(1)] = extract_braced_block(section, sm.start())
+        else:
+            blocks[m.group(1)] = section
     return blocks
 
 
+def extract_braced_block(src, start):
+    """Return `src[start..=matching_close_brace]` starting from the first `{` at or after `start`."""
+    brace = src.find('{', start)
+    if brace < 0:
+        return src[start:].splitlines()[0]
+    depth = 0
+    i = brace
+    n = len(src)
+    in_str = False
+    while i < n:
+        ch = src[i]
+        if in_str:
+            if ch == '\\' and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == '{':
+                depth += 1
+            elif ch == '}':
+                depth -= 1
+                if depth == 0:
+                    return src[start:i + 1].strip()
+        i += 1
+    return src[start:].strip()
+
+
+def strip_cfg_test_mods(src):
+    """Remove inline `#[cfg(test)] mod <name> { ... }` blocks without dropping non-test items."""
+    out = []
+    pos = 0
+    for m in re.finditer(r'^[ \t]*#\[cfg\(test\)\][ \t]*\n[ \t]*(?:pub\s+)?mod\s+[A-Za-z0-9_]+\s*\{', src, re.M):
+        if m.start() < pos:
+            continue
+        out.append(src[pos:m.start()])
+        block = extract_braced_block(src, m.start())
+        end = src.find(block, m.start()) + len(block)
+        pos = end
+    out.append(src[pos:])
+    return ''.join(out)
+
+
+def extract_enclosing_block(src, match_pos):
+    """Extract the enclosing `prim! { ... }` or `fn ... { ... }` block (or line) around `match_pos`."""
+    line_start = src.rfind('\n', 0, match_pos) + 1
+    line_end = src.find('\n', match_pos)
+    if line_end < 0:
+        line_end = len(src)
+    # Look back up to 6 lines for `prim! {` or `fn ` header.
+    search_start = line_start
+    for _ in range(6):
+        prev = src.rfind('\n', 0, max(0, search_start - 1))
+        search_start = prev + 1 if prev >= 0 else 0
+    window = src[search_start:line_end]
+    hdr = None
+    for m in re.finditer(r'(?:lean_rt::)?prim!\s*\{|(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?fn\s+[A-Za-z0-9_]+', window):
+        hdr = search_start + m.start()
+    if hdr is None:
+        return src[line_start:line_end].strip()
+    brace = src.find('{', hdr)
+    if brace < 0 or brace > match_pos + 400:
+        return src[line_start:line_end].strip()
+    depth = 0
+    i = brace
+    n = len(src)
+    in_str = False
+    while i < n:
+        ch = src[i]
+        if in_str:
+            if ch == '\\' and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == '{':
+                depth += 1
+            elif ch == '}':
+                depth -= 1
+                if depth == 0:
+                    return src[hdr:i + 1].strip()
+        i += 1
+    return src[line_start:line_end].strip()
+
+
 def extract_leap_items(rev, cwd=None):
-    """Extract overrides, views, ports, and referenced option strings at git revision `rev`."""
-    # 1. overrides.list
-    overrides = {}  # lean_symbol -> set[rust_path]
-    ov_text = git_show(rev, OVERRIDES_LIST, cwd=cwd) or ''
+    """Extract overrides, views, ports, cited declarations, and Rust sources at git revision `rev`."""
+    rust_src_files = [p for p in git_ls_tree(rev, 'leap/src', cwd=cwd) if p.endswith('.rs')]
+    rt_files = [
+        p for p in git_ls_tree(rev, 'leap/lean-rt/src', cwd=cwd)
+        if p.endswith('.rs') and p not in (VIEWS_RS, 'leap/lean-rt/src/calls.rs', 'leap/lean-rt/src/overrides.rs')
+    ]
+    meta_paths = [OVERRIDES_LIST, VIEWS_LIST, VIEWS_RS, PORTS_TSV]
+    blobs = git_show_many(rev, meta_paths + rust_src_files + rt_files, cwd=cwd)
+
+    # 1. overrides.list + string/table registrations + per-item Rust snippets
+    overrides = {}  # lean_symbol -> (set[rust_path], list[snippet])
+    ov_text = blobs.get(OVERRIDES_LIST, '')
     alias_to_sym = {}
     for line in ov_text.splitlines():
         line = line.split('#', 1)[0].strip()
@@ -318,7 +490,9 @@ def extract_leap_items(rev, cwd=None):
         sym = line.split()[0]
         if sym.startswith(OWN_PREFIXES):
             continue
-        overrides.setdefault(sym, set()).add(OVERRIDES_LIST)
+        overrides.setdefault(sym, (set(), []))
+        overrides[sym][0].add(OVERRIDES_LIST)
+        overrides[sym][1].append(f'list:{line}')
         if ' as ' in line:
             _, alias = [x.strip() for x in line.split(' as ', 1)]
             alias_to_sym[alias] = sym
@@ -327,38 +501,52 @@ def extract_leap_items(rev, cwd=None):
             alias_to_sym[alias] = sym
 
     scan_files = [
-        p for p in (
-            git_ls_tree(rev, 'leap/src/elab/lean_meta', cwd=cwd)
-            + git_ls_tree(rev, 'leap/lean-rt/src/prims', cwd=cwd)
-        )
-        if p.endswith('.rs')
+        p for p in rust_src_files + rt_files
+        if p.startswith(('leap/src/elab/lean_meta/', 'leap/lean-rt/src/prims/'))
     ]
     for rel in scan_files:
-        src = git_show(rev, rel, cwd=cwd) or ''
-        for m in re.finditer(r'lean_rt::overrides::([A-Za-z0-9_]+)', src):
+        src = strip_cfg_test_mods(blobs.get(rel, ''))
+        for m in OVERRIDE_ALIAS_RE.finditer(src):
             sym = alias_to_sym.get(m.group(1))
             if sym and sym in overrides:
-                overrides[sym].add(rel)
+                overrides[sym][0].add(rel)
+                overrides[sym][1].append(f'{rel}:{extract_enclosing_block(src, m.start())}')
         for m in OVER_CALL_RE.finditer(src):
-            overrides.setdefault(m.group(1), set()).add(rel)
+            sym = m.group(1)
+            overrides.setdefault(sym, (set(), []))
+            overrides[sym][0].add(rel)
+            overrides[sym][1].append(f'{rel}:{extract_enclosing_block(src, m.start())}')
         if rel.endswith('/externs.rs'):
             for m in EXTERN_T_RE.finditer(src):
-                overrides.setdefault(m.group(1), set()).add(rel)
+                sym = m.group(1)
+                overrides.setdefault(sym, (set(), []))
+                overrides[sym][0].add(rel)
+                ls = src.rfind('\n', 0, m.start()) + 1
+                le = src.find('\n', m.end())
+                overrides[sym][1].append(f'{rel}:{src[ls:(le if le >= 0 else len(src))].strip()}')
         if rel.endswith(('/env.rs', '/boundary.rs', '/env/compiler.rs')):
-            # Scan register() function body for string-table registrations.
             reg_m = re.search(r'\bfn register\b', src)
             if reg_m:
                 tail = src[reg_m.start():]
                 for m in TABLE_PAIR_RE.finditer(tail):
-                    overrides.setdefault(m.group(1), set()).add(rel)
+                    sym = m.group(1)
+                    overrides.setdefault(sym, (set(), []))
+                    overrides[sym][0].add(rel)
+                    ls = tail.rfind('\n', 0, m.start()) + 1
+                    le = tail.find('\n', m.end())
+                    overrides[sym][1].append(f'{rel}:{tail[ls:(le if le >= 0 else len(tail))].strip()}')
                 for m in re.finditer(r'for\s+n\s+in\s+\[([^\]]+)\]', tail):
                     for sm in ARRAY_STR_RE.finditer(m.group(1)):
-                        overrides.setdefault(sm.group(1), set()).add(rel)
+                        sym = sm.group(1)
+                        overrides.setdefault(sym, (set(), []))
+                        overrides[sym][0].add(rel)
+                        overrides[sym][1].append(f'{rel}:{m.group(0).strip()}')
 
-    # 2. views.list + generated layout block from views.rs + direct Rust users
-    views = {}  # lean_type -> set[rust_path]
-    view_alias = {}  # rust_alias -> lean_type
-    vw_text = git_show(rev, VIEWS_LIST, cwd=cwd) or ''
+    # 2. views.list + generated views.rs block + exact referencing lines
+    views = {}  # lean_type -> (set[rust_path], list[snippet])
+    view_alias = {}
+    vw_text = blobs.get(VIEWS_LIST, '')
+    views_blocks = parse_views_rs_blocks(blobs.get(VIEWS_RS, ''))
     for line in vw_text.splitlines():
         line = line.split('#', 1)[0].strip()
         if not line:
@@ -367,7 +555,11 @@ def extract_leap_items(rev, cwd=None):
         ty = tokens[0]
         if ty.startswith(OWN_PREFIXES):
             continue
-        views.setdefault(ty, set()).add(VIEWS_LIST)
+        views.setdefault(ty, (set(), []))
+        views[ty][0].add(VIEWS_LIST)
+        views[ty][1].append(f'list:{line}')
+        if ty in views_blocks:
+            views[ty][1].append(f'views.rs:{views_blocks[ty]}')
         if 'as' in tokens:
             idx = tokens.index('as')
             rust_name = tokens[idx + 1] if idx + 1 < len(tokens) else ty.rsplit('.', 1)[-1]
@@ -375,32 +567,64 @@ def extract_leap_items(rev, cwd=None):
             rust_name = ty.rsplit('.', 1)[-1]
         view_alias[rust_name] = ty
 
-    # 3. lean-ports.tsv
-    ports = {}  # lean_file -> list[rust_path]
-    pt_text = git_show(rev, PORTS_TSV, cwd=cwd) or ''
+    src_blobs = {p: strip_cfg_test_mods(blobs.get(p, '')) for p in rust_src_files}
+    rt_blobs = {p: strip_cfg_test_mods(blobs.get(p, '')) for p in rt_files}
+    for p, blob in list(src_blobs.items()) + list(rt_blobs.items()):
+        for line in blob.splitlines():
+            if '::' not in line:
+                continue
+            for m in VIEW_REF_RE.finditer(line):
+                ty = view_alias.get(m.group(1))
+                if ty and ty in views:
+                    views[ty][0].add(p)
+                    views[ty][1].append(f'{p}:{line.strip()}')
+
+    # 3. Manual additions in lean-ports.tsv + automatic `.lean` file and doc-comment citations
+    manual_ports = {}  # lean_file -> set[rust_path]
+    pt_text = blobs.get(PORTS_TSV, '')
     for line in pt_text.splitlines():
         line = line.strip()
         if not line or line.startswith('#'):
             continue
         lean_file, rust_paths = line.split('\t', 1)
-        ports[lean_file] = [p.strip() for p in rust_paths.split(',') if p.strip()]
+        manual_ports[lean_file] = {p.strip() for p in rust_paths.split(',') if p.strip()}
 
-    # 4. Rust blobs under leap/src and non-generated leap/lean-rt/src (for options and view users)
-    rust_files = [p for p in git_ls_tree(rev, 'leap/src', cwd=cwd) if p.endswith('.rs')]
-    rt_files = [
-        p for p in git_ls_tree(rev, 'leap/lean-rt/src', cwd=cwd)
-        if p.endswith('.rs') and p not in (VIEWS_RS, 'leap/lean-rt/src/calls.rs', 'leap/lean-rt/src/overrides.rs')
-    ]
-    src_blobs = {p: (git_show(rev, p, cwd=cwd) or '') for p in rust_files}
-    view_ref_re = re.compile(r'\b(?:views|lean)::([A-Z][A-Za-z0-9_]*)\b')
-    for p, blob in list(src_blobs.items()) + [(p, git_show(rev, p, cwd=cwd) or '') for p in rt_files]:
-        for m in view_ref_re.finditer(blob):
-            ty = view_alias.get(m.group(1))
-            if ty and ty in views:
-                views[ty].add(p)
+    cited_file_tokens = {}  # token -> set[rust_path]
+    cited_decl_tokens = {}  # (ident, is_leans_bare) -> (set[rust_path], list[snippet])
+    for p, blob in src_blobs.items():
+        lines = blob.splitlines()
+        for idx, line in enumerate(lines):
+            s = line.lstrip()
+            if not s.startswith('//'):
+                continue
+            for m in LEAN_FILE_CITE_RE.finditer(s):
+                cited_file_tokens.setdefault(m.group(1), set()).add(p)
+            if s.startswith(('///', '//!')):
+                # Next non-comment signature line (if any) for fine-grained code hash.
+                sig = ''
+                for k in range(idx + 1, min(idx + 8, len(lines))):
+                    nxt = lines[k].strip()
+                    if not nxt or nxt.startswith(('///', '//!', '#[')):
+                        continue
+                    sig = nxt
+                    break
+                snip = f'{p}:{s.strip()}|{sig}'
+                for m in DOC_QUAL_IDENT_RE.finditer(s):
+                    tok = m.group(1)
+                    if tok.startswith(OWN_PREFIXES):
+                        continue
+                    cited_decl_tokens.setdefault((tok, False), (set(), []))
+                    cited_decl_tokens[(tok, False)][0].add(p)
+                    cited_decl_tokens[(tok, False)][1].append(snip)
+                for m in DOC_LEANS_IDENT_RE.finditer(s):
+                    tok = m.group(1)
+                    if tok.startswith(OWN_PREFIXES) or '.' in tok:
+                        continue
+                    cited_decl_tokens.setdefault((tok, True), (set(), []))
+                    cited_decl_tokens[(tok, True)][0].add(p)
+                    cited_decl_tokens[(tok, True)][1].append(snip)
 
-    views_blocks = parse_views_rs_blocks(git_show(rev, VIEWS_RS, cwd=cwd) or '')
-    return overrides, views, views_blocks, ports, src_blobs
+    return overrides, views, manual_ports, cited_file_tokens, cited_decl_tokens, src_blobs
 
 
 def decl_digest(entries):
@@ -410,7 +634,14 @@ def decl_digest(entries):
     return short_hash(norm)
 
 
-def resolve_decl(name, by_full, by_file, by_short, target_rel=None):
+def snippet_digest(snippets):
+    if not snippets:
+        return '-'
+    norm = '\n'.join(sorted(set(snippets)))
+    return short_hash(norm)
+
+
+def resolve_decl(name, by_full, by_file, target_rel=None):
     """Find declaration entries matching `name` (optionally scoped to `target_rel`)."""
     def non_type_entries(entries):
         return [e for e in entries if e[0] not in STRUCT_KW]
@@ -425,7 +656,6 @@ def resolve_decl(name, by_full, by_file, by_short, target_rel=None):
                 matches.extend(entries)
         if matches:
             return matches
-        # Check parent function for `.go` / `.loop` / `.aux` where-locals (never fall back to a type decl).
         if '.' in name:
             parent = name.rsplit('.', 1)[0]
             if parent in fmap:
@@ -443,84 +673,83 @@ def resolve_decl(name, by_full, by_file, by_short, target_rel=None):
     return []
 
 
-def entry_code_hash(rev, paths, list_line=None, cwd=None):
-    """Deterministic digest of a drifting item's owning Rust files/list entry at `rev`."""
-    resolved = []
-    for p in sorted(set(paths)):
-        if p in (OVERRIDES_LIST, VIEWS_LIST):
-            continue
-        blob = git_show(rev, p, cwd=cwd)
-        if blob is not None:
-            resolved.append((p, blob))
-        else:
-            for sub in sorted(git_ls_tree(rev, p, cwd=cwd)):
-                if sub.endswith('.rs'):
-                    resolved.append((sub, git_show(rev, sub, cwd=cwd) or ''))
-    if not resolved and list_line is None:
-        return '-'
-    h = hashlib.sha256()
-    if list_line is not None:
-        h.update(b'line\0')
-        h.update(list_line.encode('utf-8'))
-        h.update(b'\0')
-    for p, blob in resolved:
-        h.update(p.encode('utf-8'))
-        h.update(b'\0')
-        h.update(blob.encode('utf-8'))
-        h.update(b'\0')
-    return h.hexdigest()[:12]
+def resolve_cited_file(token, all_files):
+    """Resolve a `.lean` citation like `Elab/App.lean` or `CoreM.lean` to a unique Lean file."""
+    if token in all_files:
+        return token
+    suffix = '/' + token
+    matches = [f for f in all_files if f.endswith(suffix)]
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
+def build_suffix_index(all_full_names):
+    """Index every dot-suffix of full Lean names to the set of full names having that suffix."""
+    idx = {}
+    for full in all_full_names:
+        parts = full.split('.')
+        for i in range(1, len(parts)):
+            suf = '.'.join(parts[i:])
+            idx.setdefault(suf, set()).add(full)
+    return idx
 
 
 def compute_drift(ver_a, ver_b, src_a, src_b, rev='HEAD', cwd=None):
-    """Return sorted list of drifting items:
+    """Return sorted list of drifting/unresolved items:
     (kind, name, lean_file, change, digest_a, digest_b, code_hash, rust_paths).
     """
     full_a, file_a, short_a, opts_a = load_lean_tree(src_a)
     full_b, file_b, short_b, opts_b = load_lean_tree(src_b)
-    overrides, views, views_blocks, ports, src_blobs = extract_leap_items(rev, cwd=cwd)
+    overrides, views, manual_ports, cited_file_tokens, cited_decl_tokens, src_blobs = extract_leap_items(rev, cwd=cwd)
 
     items = []
+    covered_full_names = set()
 
     # 1. Replaced functions (overrides)
-    ov_lines = {}
-    for line in (git_show(rev, OVERRIDES_LIST, cwd=cwd) or '').splitlines():
-        s = line.split('#', 1)[0].strip()
-        if s:
-            ov_lines[s.split()[0]] = s
-    for sym, rpaths in sorted(overrides.items()):
+    for sym, (rpaths, snippets) in sorted(overrides.items()):
         trel, base = normalize_override_name(sym)
-        ea = resolve_decl(base, full_a, file_a, short_a, trel)
-        eb = resolve_decl(base, full_b, file_b, short_b, trel)
+        ea = resolve_decl(base, full_a, file_a, trel)
+        eb = resolve_decl(base, full_b, file_b, trel)
         da, db = decl_digest(ea), decl_digest(eb)
+        if da == '-' and db == '-':
+            chash = snippet_digest(snippets)
+            items.append(('unresolved', f'override:{sym}', trel or '-', 'unresolved', '-', '-', chash, sorted(rpaths)))
+            continue
+        covered_full_names.add(base)
         if da != db:
             lfile = (eb or ea)[0][2] if (eb or ea) else (trel or '-')
             chg = 'new' if da == '-' else 'gone' if db == '-' else 'changed'
-            chash = entry_code_hash(rev, rpaths, list_line=ov_lines.get(sym), cwd=cwd)
+            chash = snippet_digest(snippets)
             items.append(('override', sym, lfile, chg, da, db, chash, sorted(rpaths)))
 
     # 2. Data-structure views (views.list)
-    vw_lines = {}
-    for line in (git_show(rev, VIEWS_LIST, cwd=cwd) or '').splitlines():
-        s = line.split('#', 1)[0].strip()
-        if s:
-            vw_lines[s.split()[0]] = s
-    for ty, rpaths in sorted(views.items()):
+    for ty, (rpaths, snippets) in sorted(views.items()):
         trel, base = normalize_override_name(ty)
-        ea = [e for e in resolve_decl(base, full_a, file_a, short_a, trel) if e[0] in STRUCT_KW]
-        eb = [e for e in resolve_decl(base, full_b, file_b, short_b, trel) if e[0] in STRUCT_KW]
+        ea = [e for e in resolve_decl(base, full_a, file_a, trel) if e[0] in STRUCT_KW]
+        eb = [e for e in resolve_decl(base, full_b, file_b, trel) if e[0] in STRUCT_KW]
         if not ea and not eb:
-            ea = resolve_decl(base, full_a, file_a, short_a, trel)
-            eb = resolve_decl(base, full_b, file_b, short_b, trel)
+            ea = resolve_decl(base, full_a, file_a, trel)
+            eb = resolve_decl(base, full_b, file_b, trel)
         da, db = decl_digest(ea), decl_digest(eb)
+        if da == '-' and db == '-':
+            chash = snippet_digest(snippets)
+            items.append(('unresolved', f'view:{ty}', trel or '-', 'unresolved', '-', '-', chash, sorted(rpaths)))
+            continue
+        covered_full_names.add(base)
         if da != db:
             lfile = (eb or ea)[0][2] if (eb or ea) else (trel or '-')
             chg = 'new' if da == '-' else 'gone' if db == '-' else 'changed'
-            vblock = views_blocks.get(ty)
-            meta_line = vw_lines.get(ty, '') + ('\n' + vblock if vblock else '')
-            chash = entry_code_hash(rev, rpaths, list_line=meta_line, cwd=cwd)
+            chash = snippet_digest(snippets)
             items.append(('view', ty, lfile, chg, da, db, chash, sorted(rpaths)))
 
-    # 3. Native ports (lean-ports.tsv)
+    # 3. Native ports: manual lean-ports.tsv + auto-discovered `.lean` citations in leap/src comments.
+    all_lean_files = sorted(set(file_a) | set(file_b))
+    ports = {lf: set(rps) for lf, rps in manual_ports.items()}
+    for token, rpaths in cited_file_tokens.items():
+        resolved = resolve_cited_file(token, all_lean_files)
+        if resolved:
+            ports.setdefault(resolved, set()).update(rpaths)
     for lfile, rpaths in sorted(ports.items()):
         fa = file_a.get(lfile, {})
         fb = file_b.get(lfile, {})
@@ -536,10 +765,44 @@ def compute_drift(ver_a, ver_b, src_a, src_b, rev='HEAD', cwd=None):
         if changed_a or changed_b:
             da, db = decl_digest(changed_a), decl_digest(changed_b)
             chg = 'new' if da == '-' else 'gone' if db == '-' else 'changed'
-            chash = entry_code_hash(rev, rpaths, cwd=cwd)
-            items.append(('port', lfile, lfile, chg, da, db, chash, sorted(rpaths)))
+            # File-level ports track Lean source drift without hashing whole Rust files (which churn constantly).
+            items.append(('port', lfile, lfile, chg, da, db, '-', sorted(rpaths)))
 
-    # 4. Builtin options referenced in leap/src
+    # 4. Lean declarations cited in leap/src doc comments (`///` / `//!`), resolving uniquely and not already covered.
+    all_full = set(full_a) | set(full_b)
+    suffix_idx = build_suffix_index(all_full)
+    cited_resolved = {}  # full_name -> (set[rust_path], list[snippet])
+    for (tok, is_bare), (rpaths, snippets) in cited_decl_tokens.items():
+        target = None
+        if tok in all_full:
+            target = tok
+        elif not is_bare:
+            cands = suffix_idx.get(tok)
+            if cands and len(cands) == 1:
+                target = next(iter(cands))
+        else:
+            cands = (short_a.get(tok, set()) | short_b.get(tok, set()))
+            # Restrict bare `Lean's \`foo\`` lookups to declarations under `Lean/`.
+            lean_cands = {c for c in cands if c.startswith('Lean.')}
+            if len(lean_cands) == 1:
+                target = next(iter(lean_cands))
+        if not target or target in covered_full_names:
+            continue
+        cited_resolved.setdefault(target, (set(), []))
+        cited_resolved[target][0].update(rpaths)
+        cited_resolved[target][1].extend(snippets)
+
+    for full, (rpaths, snippets) in sorted(cited_resolved.items()):
+        ea = full_a.get(full, [])
+        eb = full_b.get(full, [])
+        da, db = decl_digest(ea), decl_digest(eb)
+        if da != db:
+            lfile = (eb or ea)[0][2]
+            chg = 'new' if da == '-' else 'gone' if db == '-' else 'changed'
+            chash = snippet_digest(snippets)
+            items.append(('cited', full, lfile, chg, da, db, chash, sorted(rpaths)))
+
+    # 5. Builtin options referenced as string literals in leap/src
     all_opts = sorted(set(opts_a) | set(opts_b))
     for opt in all_opts:
         ba = opts_a.get(opt)
@@ -549,12 +812,20 @@ def compute_drift(ver_a, ver_b, src_a, src_b, rev='HEAD', cwd=None):
         if da == db:
             continue
         needle = f'"{opt}"'
-        users = sorted(p for p, blob in src_blobs.items() if needle in blob)
+        users = []
+        snippets = []
+        for p, blob in sorted(src_blobs.items()):
+            if needle not in blob:
+                continue
+            users.append(p)
+            for line in blob.splitlines():
+                if needle in line:
+                    snippets.append(f'{p}:{line.strip()}')
         if not users:
             continue
         lfile = (bb or ba)[1]
         chg = 'new' if da == '-' else 'gone' if db == '-' else 'changed'
-        chash = entry_code_hash(rev, users, cwd=cwd)
+        chash = snippet_digest(snippets)
         items.append(('option', opt, lfile, chg, da, db, chash, users))
 
     return items
@@ -616,8 +887,8 @@ def cmd_list(args):
             print(f'{va}\t{vb}\t{kind}\t{name}\t{da}\t{db}\t{chash}\tTODO')
     else:
         for kind, name, lfile, chg, da, db, chash, rpaths in items:
-            print(f'{kind:8s} {chg:7s} {name}  ({lfile})  [{da}->{db} code={chash}]  {",".join(rpaths[:3])}')
-        print(f'# {len(items)} drifting items between {va} and {vb}', file=sys.stderr)
+            print(f'{kind:10s} {chg:10s} {name}  ({lfile})  [{da}->{db} code={chash}]  {",".join(rpaths[:3])}')
+        print(f'# {len(items)} drifting/unresolved items between {va} and {vb}', file=sys.stderr)
     return 0
 
 
@@ -631,10 +902,10 @@ def cmd_check(args):
     missing = []
     stale = []
     for from_v, to_v in pairs:
-        src_a = resolve_lean_src(from_v, src_root=args.src_root, allow_install=not args.no_install)
-        src_b = resolve_lean_src(to_v, src_root=args.src_root, allow_install=not args.no_install)
+        src_a = resolve_lean_src(from_v, src_root=args.src_root, allow_install=args.install)
+        src_b = resolve_lean_src(to_v, src_root=args.src_root, allow_install=args.install)
         items = compute_drift(from_v, to_v, src_a, src_b, rev=head)
-        for kind, name, lfile, chg, da, db, chash, rpaths in items:
+        for kind, name, lfile, chg, da, db, chash, _rpaths in items:
             row = reviewed.get((from_v, to_v, kind, name))
             if row is None:
                 missing.append((from_v, to_v, kind, name, lfile, chg, da, db, chash))
@@ -652,7 +923,7 @@ def cmd_check(args):
         file=sys.stderr,
     )
     for from_v, to_v, kind, name, lfile, chg, da, db, chash in missing:
-        print(f'  UNREVIEWED {kind:8s} {name} ({lfile}, {chg})', file=sys.stderr)
+        print(f'  UNREVIEWED {kind:10s} {name} ({lfile}, {chg})', file=sys.stderr)
         print(f'    {from_v}\t{to_v}\t{kind}\t{name}\t{da}\t{db}\t{chash}\t<resolution>', file=sys.stderr)
     for from_v, to_v, kind, name, lfile, chg, da, db, chash, r_da, r_db, r_chash in stale:
         why = []
@@ -660,7 +931,7 @@ def cmd_check(args):
             why.append(f'lean {r_da}->{r_db} != {da}->{db}')
         if r_chash != chash:
             why.append(f'rust {r_chash} != {chash}')
-        print(f'  STALE      {kind:8s} {name} ({lfile}, {", ".join(why)})', file=sys.stderr)
+        print(f'  STALE      {kind:10s} {name} ({lfile}, {", ".join(why)})', file=sys.stderr)
         print(f'    {from_v}\t{to_v}\t{kind}\t{name}\t{da}\t{db}\t{chash}\t<resolution>', file=sys.stderr)
     return 1
 
@@ -669,7 +940,7 @@ def main():
     p = argparse.ArgumentParser(description='Detect Lean-version drift across leap overrides, views, ports and options.')
     sub = p.add_subparsers(dest='cmd', required=True)
 
-    p_list = sub.add_parser('list', help='List drifting items between two Lean versions')
+    p_list = sub.add_parser('list', help='List drifting/unresolved items between two Lean versions')
     p_list.add_argument('ver_a')
     p_list.add_argument('ver_b')
     p_list.add_argument('--rev', default='HEAD')
@@ -682,7 +953,7 @@ def main():
     p_check.add_argument('base')
     p_check.add_argument('head')
     p_check.add_argument('--src-root', default=None)
-    p_check.add_argument('--no-install', action='store_true')
+    p_check.add_argument('--install', action='store_true', help='Install missing Lean toolchains via elan')
     p_check.set_defaults(func=cmd_check)
 
     args = p.parse_args()
