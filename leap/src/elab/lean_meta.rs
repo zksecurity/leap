@@ -1274,10 +1274,10 @@ fn take_up_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::State
     }
     let mut taken = Vec::new();
     let mut rest = Vec::new();
-    // `namespacesExt` has `asyncMode := .local`: additions inside a forked proof stay on the proof
-    // branch (carried for later tactics in the same proof, then restored at proof end) and are
-    // neither exported nor visible to other branches.
-    let keep_namespaces_local = rt.elab().async_proof.is_some();
+    // `namespacesExt` has `asyncMode := .local` and `replay? := none`: additions inside a forked
+    // proof or realization stay local (carried for later steps in the same branch/realization,
+    // then restored on exit) and are neither exported nor visible outside.
+    let keep_namespaces_local = rt.elab().async_proof.is_some() || !rt.elab().realizing.is_empty();
     for c in changed {
         if record_extension(rt, &c.0).map_err(tr)? && !(keep_namespaces_local && c.0 == env::NAMESPACES_EXT) {
             taken.push(c)
@@ -1469,7 +1469,7 @@ pub(super) fn take_up_before_native<C: Core, S: env::EnvState>(rt: &mut Rt<MetaH
     let env0 = env::environment(rt, module)?;
     if env.same(env0.ref_handle()) { return Ok(()); }
     let mut taken = Vec::new();
-    let keep_namespaces_local = rt.elab().async_proof.is_some();
+    let keep_namespaces_local = rt.elab().async_proof.is_some() || !rt.elab().realizing.is_empty();
     for c in env::changed_extensions(rt, env0.ref_handle(), env::Env::of(env)?)? {
         if keep_namespaces_local && c.0 == env::NAMESPACES_EXT { continue; }
         if record_extension(rt, &c.0)? || KEPT_RECORDED_EXTENSIONS.contains(&c.0.as_str()) { taken.push(c); }
@@ -9100,6 +9100,11 @@ impl<C: Core> Elab<C> {
     /// states of the extensions that take the module's records (`env::catch_up`). The caller retains the
     /// payload on the returned journal entry. Other entries are already in the carried Lean state.
     pub(in crate::elab::lean_meta) fn take_lean_record(&mut self, r: crate::record::Record, entries: &Obj<lean_rt::view::Array<Any>>) -> Option<std::sync::Arc<Logged>> {
+        if (self.async_proof.is_some() || !self.realizing.is_empty())
+            && matches!(r, crate::record::Record::Tag(crate::record::Tag::Namespace, _))
+        {
+            return None;
+        }
         let logged = (file_build() && !entries.borrow().is_empty())
             .then(|| push_record(self.m.st_ref().names.display(self.module).to_string(), &r, self.effects.entries.layer));
         if self.realizing.is_empty() && let crate::record::Record::ExtraModUse { module, exported, meta } = r {

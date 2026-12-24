@@ -3796,13 +3796,18 @@ impl<C: Core> Elab<C> {
     /// Lean's `registerNamespace`: export even the anonymous namespace registered by a top-level
     /// section. Importers need it to resolve a bare `_root_` in open declarations.
     /// Recorded immediately in the active `RecordLayer` so Lean code sees it at once and
-    /// environment restores (`setEnv`) drop it cleanly. Skipped on forked proof branches and
-    /// inside realizations, where `namespacesExt` (`asyncMode := .local`) stays branch-local.
+    /// environment restores (`setEnv`) drop it cleanly. On forked proof branches and inside
+    /// realizations (`namespacesExt` has `asyncMode := .local`), register locally for the branch
+    /// without emitting a module record; branch exit restores both `file_namespaces` and
+    /// `namespacesExt`.
     pub(super) fn register_namespace(&mut self, ns: Name) -> R<()> {
+        let layer = self.m.local_entry_layer();
         if self.async_proof.is_some() || !self.realizing.is_empty() {
+            if self.command.file_namespaces.insert(ns, layer) {
+                self.register_branch_local_namespace(ns);
+            }
             return Ok(());
         }
-        let layer = self.m.local_entry_layer();
         if self.command.file_namespaces.insert(ns, layer) && !self.m.namespace_exported(ns) {
             let rec = crate::record::Record::Tag(crate::record::Tag::Namespace, ns);
             self.m.add_entry(&rec);

@@ -8632,15 +8632,56 @@ fn namespaces_ext_obj<C: Core>(rt: &mut Rt<H<C>>) -> R<Option<Ref<'static>>> {
     Ok(Some(p.field(0)))
 }
 
+/// Saved `Lean.namespacesExt` state in `rt.host.exts`, restored when leaving a forked proof
+/// branch or a realization.
+struct NamespacesExtMark {
+    index: Option<usize>,
+    state: Option<State>,
+    applied: Option<usize>,
+    carried: bool,
+}
+
+fn namespaces_ext_mark<C: Core>(rt: &mut Rt<H<C>>) -> R<NamespacesExtMark> {
+    let index = namespaces_ext_obj(rt)?.map(ext_idx);
+    let (state, applied, carried) = match index {
+        Some(i) => (
+            rt.host.exts.base.get(&i).cloned(),
+            rt.host.exts.applied.get(&i).map(|(_, t)| *t),
+            rt.host.exts.carried.contains(&i),
+        ),
+        None => (None, None, false),
+    };
+    Ok(NamespacesExtMark { index, state, applied, carried })
+}
+
+fn restore_namespaces_ext_mark<C: Core>(rt: &mut Rt<H<C>>, mark: NamespacesExtMark, label: &'static str) -> R<()> {
+    let Some(ns_idx) = mark.index else { return Ok(()) };
+    let state_changed = rt.host.exts.base.get(&ns_idx) != mark.state.as_ref();
+    let carried_changed = rt.host.exts.carried.contains(&ns_idx) != mark.carried;
+    if state_changed || carried_changed {
+        match mark.state {
+            Some(state) => { install_state(rt, ns_idx, state, label)?; }
+            None => { rt.host.exts.base.remove(&ns_idx); }
+        }
+        if let (Some(taken), Some((_, cur))) = (mark.applied, rt.host.exts.applied.get_mut(&ns_idx)) {
+            *cur = taken;
+        }
+        if mark.carried {
+            rt.host.exts.carried.insert(ns_idx);
+        } else {
+            rt.host.exts.carried.remove(&ns_idx);
+        }
+        rt.host.exts.clear_envs();
+    }
+    Ok(())
+}
+
 /// Module states of `asyncMode := .local` extensions (`auxLemmasExt`, `namespacesExt`) at the
 /// start of a forked proof body ([`crate::elab::Elab::proof_branch_exts_mark`]).
 pub(crate) struct ProofBranchExtsMark {
     aux_index: usize,
     aux_state: Option<State>,
-    ns_index: Option<usize>,
-    ns_state: Option<State>,
-    ns_applied: Option<usize>,
-    ns_carried: bool,
+    ns: NamespacesExtMark,
 }
 
 impl<C: Core> crate::elab::Elab<C> {
@@ -8652,18 +8693,8 @@ impl<C: Core> crate::elab::Elab<C> {
         let rt = &mut meta.rt;
         let aux_index = aux_lemmas_ext_index(rt).unwrap_or_else(|e| panic!("meta layer: auxLemmasExt: {e:?}"));
         let aux_state = rt.host.exts.base.get(&aux_index).cloned();
-        let ns_index = namespaces_ext_obj(rt)
-            .unwrap_or_else(|e| panic!("meta layer: namespacesExt: {e:?}"))
-            .map(ext_idx);
-        let (ns_state, ns_applied, ns_carried) = match ns_index {
-            Some(i) => (
-                rt.host.exts.base.get(&i).cloned(),
-                rt.host.exts.applied.get(&i).map(|(_, t)| *t),
-                rt.host.exts.carried.contains(&i),
-            ),
-            None => (None, None, false),
-        };
-        Some(ProofBranchExtsMark { aux_index, aux_state, ns_index, ns_state, ns_applied, ns_carried })
+        let ns = namespaces_ext_mark(rt).unwrap_or_else(|e| panic!("meta layer: namespacesExt: {e:?}"));
+        Some(ProofBranchExtsMark { aux_index, aux_state, ns })
     }
     /// Lean's `auxLemmasExt` and `namespacesExt` as they were at `mark`: what Lean code added to
     /// them in a forked proof body stays on the body's branch (`asyncMode := .local`), as the
@@ -8676,29 +8707,51 @@ impl<C: Core> crate::elab::Elab<C> {
                 Some(state) => { install_state(rt, mark.aux_index, state, "proof branch")?; }
                 None => { rt.host.exts.base.remove(&mark.aux_index); }
             }
-            if let Some(ns_idx) = mark.ns_index {
-                let state_changed = rt.host.exts.base.get(&ns_idx) != mark.ns_state.as_ref();
-                let carried_changed = rt.host.exts.carried.contains(&ns_idx) != mark.ns_carried;
-                if state_changed || carried_changed {
-                    match mark.ns_state {
-                        Some(state) => { install_state(rt, ns_idx, state, "proof branch")?; }
-                        None => { rt.host.exts.base.remove(&ns_idx); }
-                    }
-                    if let (Some(taken), Some((_, cur))) = (mark.ns_applied, rt.host.exts.applied.get_mut(&ns_idx)) {
-                        *cur = taken;
-                    }
-                    if mark.ns_carried {
-                        rt.host.exts.carried.insert(ns_idx);
-                    } else {
-                        rt.host.exts.carried.remove(&ns_idx);
-                    }
+            restore_namespaces_ext_mark(rt, mark.ns, "proof branch")?;
+            Ok(())
+        })();
+        drop(meta);
+        result.unwrap_or_else(|e| panic!("meta layer: restoring proof-branch extensions: {e:?}"))
+    }
+
+    /// Register `ns` in `Lean.namespacesExt` for the active forked proof branch or realization
+    /// without emitting a module-level `Record::Tag(Tag::Namespace, ns)`.
+    pub(in crate::elab) fn register_branch_local_namespace(&mut self, ns: Name) {
+        if !super::Meta::<C>::loaded() { return; }
+        let Some(mut meta) = super::Meta::enter(self) else { return };
+        let rt = &mut meta.rt;
+        let result: R<()> = (|| {
+            let Some(ns_ext) = namespaces_ext_obj(rt)? else { return Ok(()) };
+            let lean_ns = super::syntax::lean_name_owned(&mut rt.host, ns);
+            if let Some(st_ref) = rt.host.core_state() {
+                st_ref.borrow().take_with(rt, |rt, st| {
+                    let env = st.borrow().env().to_owned();
+                    let mut st = st.into_mut();
+                    st.set_env(Obj::scalar(0));
+                    let env = lean_rt::calls::register_namespace(rt, env, lean_ns.clone())?;
+                    st.set_env(env);
+                    Ok((st.into_obj(), ()))
+                })?;
+            }
+            let module = rt.elab().module;
+            let env0 = environment(rt, module)?.into_obj();
+            let env1 = lean_rt::calls::register_namespace(rt, env0, lean_ns)?;
+            let ns_idx = ext_idx(ns_ext);
+            let checked1 = Env::of(env1.borrow())?;
+            if !lean_states(checked1.exts()) {
+                let v1 = exts_version(checked1.exts())?;
+                if v1 != 0 && v1 & (1 << 63) == 0 {
+                    sync_version(rt, v1)?;
+                    let new_state = env_state(rt, ns_ext, v1, checked1)?;
+                    install_state(rt, ns_idx, new_state, "branch local namespace")?;
+                    rt.host.exts.carried.insert(ns_idx);
                     rt.host.exts.clear_envs();
                 }
             }
             Ok(())
         })();
         drop(meta);
-        result.unwrap_or_else(|e| panic!("meta layer: restoring proof-branch extensions: {e:?}"))
+        result.unwrap_or_else(|e| panic!("meta layer: register branch-local namespace: {e:?}"))
     }
     /// Enter the auxiliary lemma `name` the native elaborator made into the `auxLemmasExt` of the environment Lean
     /// code sees (the caller's in a Lean callback), so that Lean's `mkAuxLemma` finds it as it finds its own.
@@ -17928,6 +17981,8 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     let args = [meta_ctx.erase(), call.meta_state.to_owned().erase(), realize_ctx.clone().erase(), core_state.to_owned().erase(), Obj::scalar(0)];
     let start = rt.elab().realization_start();
     let layer = super::layers::enter(rt);
+    let saved_file_namespaces = rt.elab().command.file_namespaces.clone();
+    let saved_ns_ext = namespaces_ext_mark(rt)?;
     let start_env_len = rt.elab().m.env().len();
     rt.elab().realizing.push(for_const);
     rt.elab().realizing_env_len.push(start_env_len);
@@ -17936,6 +17991,8 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     rt.elab().command_scope = outer_scope;
     rt.elab().realizing_env_len.pop();
     rt.elab().realizing.pop();
+    rt.elab().command.file_namespaces = saved_file_namespaces;
+    restore_namespaces_ext_mark(rt, saved_ns_ext, "realization")?;
     let mut snapshot = None;
     let ended = lean_rt::calls::end_realization_state(rt, outer.clone(), core_state.get_owned(), realize_ctx, Erased);
     let r = (|| {

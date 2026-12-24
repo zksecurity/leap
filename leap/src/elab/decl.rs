@@ -541,6 +541,9 @@ impl<C: Core> Elab<C> {
     pub fn push_aux_decl(&mut self, d: AuxDecl, matcher: Option<crate::info::MatcherInfo>, red: Option<Red>) {
         let name = d.name;
         self.queue_aux_decl(d);
+        if self.async_proof.is_some() || !self.realizing.is_empty() {
+            let _ = self.register_name_prefixes(name);
+        }
         self.lean_code_aux(name);
         if let Some(mi) = matcher {
             let prev = self.m.info_mut().matchers.insert(name, mi);
@@ -2377,6 +2380,7 @@ impl<C: Core> Elab<C> {
         // The body under `withDeclName`: a fresh name generator, whose child the branch takes (`mkChild` of index 1).
         let aux_lemmas = self.module_aux_lemmas.len();
         let matchers = self.module_matchers.len();
+        let saved_namespaces = fork.then(|| self.command.file_namespaces.clone());
         let lean_branch_exts = if fork { self.proof_branch_exts_mark() } else { None };
         if fork {
             self.proof_branch_starts.insert(decl_name, self.effects.consts.len());
@@ -2483,6 +2487,9 @@ impl<C: Core> Elab<C> {
         })();
         if fork {
             self.truncate_module_lists(self.aux_decls.len(), aux_lemmas, matchers);
+            if let Some(ns) = saved_namespaces {
+                self.command.file_namespaces = ns;
+            }
             if let Some(mark) = lean_branch_exts {
                 self.restore_proof_branch_exts(mark);
             }
