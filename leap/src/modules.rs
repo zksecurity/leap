@@ -1297,6 +1297,12 @@ impl ModuleSet {
     pub fn exports(&self, m: u32) -> bool {
         has(&self.exported, m)
     }
+    /// Every module index in this set, in ascending order.
+    pub fn iter(&self) -> impl Iterator<Item = u32> + '_ {
+        self.access.iter().enumerate().filter(|&(_, &w)| w != 0).flat_map(|(word_idx, &word)| {
+            (0..32u32).filter_map(move |slot| (((word >> (2 * slot)) & 3) != 0).then_some(word_idx as u32 * 32 + slot))
+        })
+    }
 }
 
 /// The modules whose private parts the module-system file `root` sees, and the kernel exposes to it: those it reaches

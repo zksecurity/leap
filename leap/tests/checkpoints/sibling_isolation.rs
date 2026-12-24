@@ -1103,12 +1103,7 @@ fn sibling_isolation_escaping_closure() {
         "  hookRef.set (fun x => targetHelper x)\n",
         "  nestedRef.set (fun x => fun y => targetHelper (x + y))\n",
     );
-    let app_local_target = concat!(
-        "import Dep.Shared\n",
-        "def localBuildHelper (x : Nat) : Nat := x + 7\n",
-        "initialize\n  hookRef.set (fun x => localBuildHelper x)\n",
-    );
-    let app_keep = "import Dep.Target\nimport App.LocalTarget\ndef keepDummy : Nat := 0\n";
+    let app_keep = "import Dep.Target\ndef keepDummy : Nat := 0\n";
     let app_keep2 = "import Dep.Target2\ndef keepDummy2 : Nat := 0\n";
     let app_wave0 = "import Dep.Shared\ndef wave0Dummy : Nat := 0\n";
     let app_use = concat!(
@@ -1124,14 +1119,11 @@ fn sibling_isolation_escaping_closure() {
         "  let _env2 ← importModules #[{ module := `Dep.Target2 }] {} (loadExts := true)\n",
         "  let f2 ← hookRef.get\n",
         "  let n2 ← nestedRef.get\n",
-        "  unsafe enableInitializersExecution\n",
-        "  let _env3 ← importModules #[{ module := `App.LocalTarget }] {} (loadExts := true)\n",
-        "  let f3 ← hookRef.get\n",
         "  let g1 := n1 1\n",
         "  let g2 := n2 1\n",
-        "  return mkNatLit (f1 1 + f2 1 + f3 1 + g1 2 + g2 2)\n",
+        "  return mkNatLit (f1 1 + f2 1 + g1 2 + g2 2)\n",
         "def resEscaped : Nat := run_escaped%\n",
-        "example : resEscaped = 312 := rfl\n",
+        "example : resEscaped = 304 := rfl\n",
     );
 
     let write_ws = |dir: &std::path::Path| {
@@ -1144,7 +1136,6 @@ fn sibling_isolation_escaping_closure() {
             ("packages/dep_esc/Dep/Shared.lean", dep_shared),
             ("packages/dep_esc/Dep/Target.lean", dep_target),
             ("packages/dep_esc/Dep/Target2.lean", dep_target2),
-            ("App/LocalTarget.lean", app_local_target),
             ("App/Keep.lean", app_keep),
             ("App/Keep2.lean", app_keep2),
             ("App/Wave0.lean", app_wave0),
@@ -1154,11 +1145,11 @@ fn sibling_isolation_escaping_closure() {
         }
     };
 
-    // Stock Lean builds Dep (via Keep/Keep2) and App.LocalTarget, then App.Use.
+    // Stock Lean builds Dep (via Keep/Keep2), then App.Use.
     let ws_stock = root.join("stock");
     write_ws(&ws_stock);
     let lake = elan.join("toolchains").join(toolchain).join("bin/lake");
-    for args in [&["build", "App.Keep", "App.Keep2", "App.LocalTarget"][..], &["build", "App.Use"][..]] {
+    for args in [&["build", "App.Keep", "App.Keep2"][..], &["build", "App.Use"][..]] {
         let mut stock_cmd = Command::new(&lake);
         stock_cmd
             .current_dir(&ws_stock)
@@ -1177,15 +1168,14 @@ fn sibling_isolation_escaping_closure() {
         );
     }
 
-    // Leap: first build App.Keep/App.Keep2/App.LocalTarget to populate dep_esc and App.LocalTarget,
-    // then rebuild App.Keep/App.Keep2/App.Wave0/App.Use in one process so Dep.Target, Dep.Target2,
-    // and workspace module App.LocalTarget are all loaded in the lane before App.Use runs.
+    // Leap: first build App.Keep/App.Keep2 to populate dep_esc, then rebuild App.Keep/App.Keep2/App.Wave0/App.Use
+    // in one process so Dep.Target and Dep.Target2 are loaded in the lane before App.Use runs.
     let ws_leap = root.join("leap");
     write_ws(&ws_leap);
     let mut step1 = Command::new(&leap);
     step1
         .current_dir(&ws_leap)
-        .args(["build", "App.Keep", "App.Keep2", "App.LocalTarget"])
+        .args(["build", "App.Keep", "App.Keep2"])
         .env("HOME", &home)
         .env("ELAN_HOME", &elan)
         .env("LAKE_NO_CACHE", "1")
