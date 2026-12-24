@@ -1,4 +1,5 @@
 import Lean.Elab.Tactic.Simp
+import Lean.Elab.Tactic.Guard
 
 open Lean Meta Elab Tactic
 
@@ -23,3 +24,33 @@ elab "check_term_index" : tactic => withMainContext do
 example : True := by
   check_term_index
   trivial
+
+elab "check_big_key" : tactic => withMainContext do
+  let n := mkRawNatLit 18446744073709551616
+  withLocalDeclD `h (← mkEq n (mkNatLit 1)) fun h => do
+    let #[rule] ← mkSimpTheoremFromExpr (.fvar h.fvarId!) #[] h (post := false) | throwError "expected one theorem"
+    unless rule.keys == #[.lit (.natVal 18446744073709551616)] do
+      throwError "unexpected key {rule.keys}"
+    let thms := ({} : SimpTheorems).addSimpTheorem rule
+    let ctx ← Simp.mkContext {} (simpTheorems := #[thms]) (← getSimpCongrTheorems)
+    let (result, _) ← simp n ctx
+    unless result.expr == mkNatLit 1 do
+      throwError "expected 1, got {result.expr}"
+
+example : True := by
+  check_big_key
+  trivial
+
+-- Both rules match by Unit eta. The smaller natural key comes first even
+-- though the larger literal entered the tree first.
+opaque observe : Nat → Unit
+opaque small : Unit
+opaque large : Unit
+
+theorem large_rule : observe 340282366920938463463374607431768211456 = large := rfl
+theorem small_rule : observe 18446744073709551616 = small := rfl
+
+example (p : Unit → Prop) (h : p small) : p (observe 0) := by
+  simp -index only [↓large_rule, ↓small_rule]
+  guard_target =ₛ p small
+  exact h

@@ -2527,6 +2527,8 @@ impl Meta {
             hx.cmp(&hy).then_with(|| quick_cmp_aux(names, x, y))
         };
         match (a, b) {
+            // Lean's Literal.lt compares arbitrary naturals by value. Interning order is unrelated.
+            (Key::BigLit(x), Key::BigLit(y)) if x != y => self.info.big_lit_value(x).cmp(&self.info.big_lit_value(y)),
             (Key::Lit(x), Key::Lit(y)) => x.cmp(&y),
             (Key::Str(x), Key::Str(y)) => names.last_str(x).unwrap().cmp(names.last_str(y).unwrap()),
             (Key::Lit(_), Key::BigLit(_) | Key::Str(_)) | (Key::BigLit(_), Key::Str(_)) => Ordering::Less,
@@ -3346,6 +3348,19 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn large_literal_keys_sort_by_value_and_group_duplicates() {
+        let mut m = Meta::new(crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default());
+        let mut parse = |s| parse_key(&mut m.st.names, &mut m.info.big_lits, s);
+        let large = parse("lit:340282366920938463463374607431768211456");
+        let small = parse("lit:18446744073709551616");
+        let text = parse("lit:\"0\"");
+        let mut keys = vec![large, small, large, text, Key::Lit(u64::MAX), small];
+        keys.sort_unstable_by(|&a, &b| m.dt_key_cmp(a, b));
+        keys.dedup();
+        assert_eq!(keys, [Key::Lit(u64::MAX), small, large, text]);
+    }
+
     #[test]
     fn fvar_key_uses_canonical_fvar_root_for_aliased_locals() {
         let st = crate::env::Store::empty();

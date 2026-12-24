@@ -718,8 +718,9 @@ fn closure_of<C: Core>(rt: &Rt<H<C>>, c: Ref<'_>, fixed: usize) -> Option<String
     Some(rt.name_of(c.fun_id()))
 }
 
-/// Cbv imports the complete simproc tree, including arbitrary natural literals.
-pub(super) fn cbv_key<C: Core>(rt: &mut Rt<H<C>>, k: Ref<'_, lean::DiscrKey>) -> Result<Key, String> {
+/// Cbv simprocs and simp theorems use the full key, including arbitrary naturals and
+/// variables from the caller's context. Match the roots used by the native tree.
+pub(super) fn local_key<C: Core>(rt: &mut Rt<H<C>>, k: Ref<'_, lean::DiscrKey>) -> Result<Key, String> {
     if let DiscrKeyView::Lit(x) = k.view()
         && let LiteralView::NatVal(v) = x.field0().view()
     {
@@ -731,12 +732,6 @@ pub(super) fn cbv_key<C: Core>(rt: &mut Rt<H<C>>, k: Ref<'_, lean::DiscrKey>) ->
         let next = table.len() as u32;
         return Ok(Key::BigLit(*table.entry(n).or_insert(next)));
     }
-    local_key(rt, k)
-}
-
-/// A theorem specialized in the caller's context can index a free variable even with a declaration
-/// origin. Use the same variable root as the native discrimination tree when looking up the term.
-fn local_key<C: Core>(rt: &mut Rt<H<C>>, k: Ref<'_, lean::DiscrKey>) -> Result<Key, String> {
     let DiscrKeyView::Fvar(x) = k.view() else { return native_key(rt, k) };
     let id = x.field0();
     let arity = x.field1().to_machine().ok_or("key arity")?;
@@ -1671,7 +1666,7 @@ fn lean_discr_key<C: Core>(rt: &mut Rt<H<C>>, key: Key) -> Obj<lean::DiscrKey> {
         }
         Key::Lit(n) => K::lit(Obj::<lean::Literal>::nat_val(Obj::<Nat>::of_u64(n))),
         Key::BigLit(id) => {
-            let (n, _) = rt.elab().m.info().big_lits.iter().find(|&(_, &v)| id == v).expect("a big literal key");
+            let n = rt.elab().m.info().big_lit_value(id).expect("a big literal key");
             K::lit(Obj::<lean::Literal>::nat_val(Obj::<Nat>::of_big(n.clone().into())))
         }
     }
@@ -3446,8 +3441,8 @@ mod tests {
                     K::lit(Obj::<lean::Literal>::str_val(Obj::string_of(" s:β\n"))),
                 ];
                 for key in &keys {
-                    let decoded = cbv_key(rt, key.borrow()).unwrap();
-                    assert_eq!(cbv_key(rt, key.borrow()).unwrap(), decoded);
+                    let decoded = local_key(rt, key.borrow()).unwrap();
+                    assert_eq!(local_key(rt, key.borrow()).unwrap(), decoded);
                     let roundtrip = lean_discr_key(rt, decoded);
                     assert!(key_eq(roundtrip.borrow(), key.borrow()), "{decoded:?}");
                 }
