@@ -361,17 +361,17 @@ local macro "release_arena_lemma " declName:ident " for " elem:term
     release_arena_visit $visit $wrapper $arc at run with cache, legal)
 
 release_arena_lemma trimPackedNodes for scope_backend.PackedNode by
-  i4227463359.LeapRefinement.Host.Twin.Bodies.L000_8 i3134639538.LeapRefinement.Host.Twin.Bodies.L000_8 i4120713175.LeapRefinement.Host.Twin.Bodies.L000_8
+  i4227463359.LeapRefinement.Host.Twin.Bodies.L000_9 i3134639538.LeapRefinement.Host.Twin.Bodies.L000_9 i4120713175.LeapRefinement.Host.Twin.Bodies.L000_9
 release_arena_lemma trimPairs for (Array U32 2#usize) by
-  i2163598328.LeapRefinement.Host.Twin.Bodies.L000_8 i734584529.LeapRefinement.Host.Twin.Bodies.L000_8 i1458559391.LeapRefinement.Host.Twin.Bodies.L000_8
+  i2163598328.LeapRefinement.Host.Twin.Bodies.L000_9 i734584529.LeapRefinement.Host.Twin.Bodies.L000_9 i1458559391.LeapRefinement.Host.Twin.Bodies.L000_9
 release_arena_lemma trimLevelArgs for U32 by
-  i1273455923.LeapRefinement.Host.Twin.Bodies.L000_8 i1585774436.LeapRefinement.Host.Twin.Bodies.L000_8 i1685856456.LeapRefinement.Host.Twin.Bodies.L000_8
+  i1273455923.LeapRefinement.Host.Twin.Bodies.L000_9 i1585774436.LeapRefinement.Host.Twin.Bodies.L000_9 i1685856456.LeapRefinement.Host.Twin.Bodies.L000_9
 release_arena_lemma trimWideMasks for U64 by
-  i3390629112.LeapRefinement.Host.Twin.Bodies.L000_8 i4002152244.LeapRefinement.Host.Twin.Bodies.L000_8 i1788638063.LeapRefinement.Host.Twin.Bodies.L000_8
+  i3390629112.LeapRefinement.Host.Twin.Bodies.L000_9 i4002152244.LeapRefinement.Host.Twin.Bodies.L000_9 i1788638063.LeapRefinement.Host.Twin.Bodies.L000_9
 release_arena_lemma trimNats for (alloc.sync.Arc num_bigint.biguint.BigUint) by
-  i2867786309.LeapRefinement.Host.Twin.Bodies.L000_8 i3656721854.LeapRefinement.Host.Twin.Bodies.L000_8 i1688405007.LeapRefinement.Host.Twin.Bodies.L000_8
+  i2867786309.LeapRefinement.Host.Twin.Bodies.L000_9 i3656721854.LeapRefinement.Host.Twin.Bodies.L000_9 i1688405007.LeapRefinement.Host.Twin.Bodies.L000_9
 release_arena_lemma trimStrs for (alloc.sync.Arc String) by
-  i4170767556.LeapRefinement.Host.Twin.Bodies.L000_8 i3759648656.LeapRefinement.Host.Twin.Bodies.L000_8 i2189042690.LeapRefinement.Host.Twin.Bodies.L000_8
+  i4170767556.LeapRefinement.Host.Twin.Bodies.L000_9 i3759648656.LeapRefinement.Host.Twin.Bodies.L000_9 i2189042690.LeapRefinement.Host.Twin.Bodies.L000_9
 release_arena_lemma trimNames for (alloc.sync.Arc Str) by
   i2295365121.LeapRefinement.Host.Twin.Bodies.L000_1 i2066494994.LeapRefinement.Host.Twin.Bodies.L000_1 i1762170487.LeapRefinement.Host.Twin.Bodies.L000_1
 release_arena_lemma trimNameKeys for env.NameKey by

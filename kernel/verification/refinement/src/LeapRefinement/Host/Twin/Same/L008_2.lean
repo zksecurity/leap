@@ -5,7 +5,10 @@ public import LeapRefinement.Host.Twin.Bodies.L008_2
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_0
+public import LeapRefinement.Host.Twin.Same.L000_1
 public import LeapRefinement.Host.Twin.Same.L000_5
+public import LeapRefinement.Host.Twin.Same.L001_0
+public import LeapRefinement.Host.Twin.Same.L002_4
 public import LeapRefinement.Host.Twin.Same.L003_0
 public import LeapRefinement.Host.Twin.Same.L003_4
 public import LeapRefinement.Host.Twin.Same.L007_3

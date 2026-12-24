@@ -13,6 +13,9 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.snapshot.encode.order_hint_bucket_loop1
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.synthetic.known
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.term.Terms.Insts.CoreDefaultDefault.default
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.term.Terms.max
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.term.Terms.succ
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.term.Universes.imax

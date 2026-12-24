@@ -67,14 +67,6 @@ derive_transfer_source Leap.Host.Transfer.check.declaration_error_src
   from Leap.Host.Twin.Body.Kernel.check.declaration_error
   with "1.0.0.0"
 
-derive_transfer_source Leap.Host.Transfer.env.Environment.append_after_loop0_src
-  from Leap.Host.Twin.Body.Kernel.env.Environment.append_after_loop0
-  with "1.3.0"
-
-derive_transfer_source Leap.Host.Transfer.env.Environment.append_after_loop1_src
-  from Leap.Host.Twin.Body.Kernel.env.Environment.append_after_loop1
-  with "0.3.0"
-
 derive_transfer_source Leap.Host.Transfer.inductive.Nested.replace_uncached.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut_src
   from Leap.Host.Twin.Body.Kernel.inductive.Nested.replace_uncached.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
   with "0.0.0.0"
@@ -213,7 +205,7 @@ theorem Leap.Host.Transfer.nbe.Engine.is_level_zero_src {self : Kernel.nbe.Engin
   exact Leap.Host.Transfer.nbe.Engine.level_eq_flat_src hw legal run
 
 derive_transfer_source Leap.Host.Transfer.projection_extra_pair_index_src
-  from Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i3110139888.LeapRefinement.Host.Twin.Bodies.L000_7
+  from Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i3110139888.LeapRefinement.Host.Twin.Bodies.L000_8
   with "0.0"
 
 derive_transfer_source Leap.Host.Transfer.projection_level_arg_index_src

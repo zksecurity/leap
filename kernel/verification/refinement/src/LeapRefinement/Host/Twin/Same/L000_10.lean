@@ -9,6 +9,8 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.synthetic.is_spelling
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.synthetic.known.closure.Insts.CoreOpsFunctionFnTupleShared1StrOptionU32.call
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.synthetic.resolve
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.term.Universes.freeze
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.verified_cache.Cache.release

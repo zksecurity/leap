@@ -11,7 +11,6 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.free_bounds_prefix_below
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.free_variable
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.from_image_parts
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.has_free_at
@@ -23,4 +22,5 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Stor
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.mask_from_packed
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.nat_literal
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.nodes_equal_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.packed_ref
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L001_6

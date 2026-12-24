@@ -4212,9 +4212,9 @@ private theorem input_shape_update {s a : parse.Input} {t : term.Terms}
   rw [ha]
 
 private theorem auxiliaryNameTermsFrame {nst nst' : inductive.Nested} {s s' : parse.Input}
-    {j : U32} {r : core.result.Result U32 (error_ast.Error error.Diagnostic)}
+    {r : core.result.Result U32 (error_ast.Error error.Diagnostic)}
     (ht : TermsPhysOK s.t) (hnst : NestedTermsWF nst s.t) (hloc : nst.local_names.isSome)
-    (hcall : inductive.Nested.auxiliary_name nst s j = .ok (r, nst', s')) :
+    (hcall : inductive.Nested.auxiliary_name nst s = .ok (r, nst', s')) :
     s' = { s with t := s'.t } ∧ TermsPhysOK s'.t ∧ TermsPrefix s.t s'.t ∧
     TermsMetaKept s.t s'.t ∧ NestedTermsWF nst' s'.t ∧ nst'.local_names.isSome := by
   unfold inductive.Nested.auxiliary_name at hcall

@@ -9,6 +9,8 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backend.FrozenStorage.shared_page_bytes
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backend.Storage.extra_uncached
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backend.Storage.free_bound_lookup_base_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backend.Storage.free_bounds_prefix_below_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backend.Storage.from_frozen
@@ -19,6 +21,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backend.Stor
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backend.Storage.nat_uncached
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backend.Storage.packed_uncached
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backend.Storage.str_literal_at
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backend.Storage.str_uncached
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backend.Storage.trim_pass
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L000_8

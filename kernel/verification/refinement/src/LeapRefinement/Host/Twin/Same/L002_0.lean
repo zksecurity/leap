@@ -7,8 +7,8 @@ public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_0
 public import LeapRefinement.Host.Twin.Same.L001_0
 public import LeapRefinement.Host.Twin.Same.L001_1
+public import LeapRefinement.Host.Twin.Same.L001_4
 public import LeapRefinement.Host.Twin.Same.L001_6
-public import LeapRefinement.Host.Twin.Same.L001_7
 public import LeapRefinement.Host.Twin.Same.L001_8
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
@@ -22,9 +22,9 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L002_0 Kernel.declaration.identi
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_0 Kernel.env.Environment.get
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_0 Kernel.env.Environment.num_name_in
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_0 Kernel.env.Environment.str_name_in
+derive_same_for LeapRefinement.Host.Twin.Bodies.L002_0 Kernel.env.Environment.taken
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_0 Kernel.error.Importer.level_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_0 Kernel.flat.Image.load
-derive_same_for LeapRefinement.Host.Twin.Bodies.L002_0 Kernel.inductive.Nested.replace_uncached.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
-derive_same_for LeapRefinement.Host.Twin.Bodies.L002_0 Kernel.inductive.Nested.source_error_loop2
-derive_same_for LeapRefinement.Host.Twin.Bodies.L002_0 Kernel.inductive.Nested.source_error_loop3
+derive_same_for LeapRefinement.Host.Twin.Bodies.L002_0 Kernel.inductive.Nested.recursor_names.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndBool.call_mut
+derive_same_for LeapRefinement.Host.Twin.Bodies.L002_0 Kernel.inductive.Nested.recursor_names.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0CtorBool.call_mut
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L002_0

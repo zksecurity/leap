@@ -9,6 +9,7 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.View.class
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.View.delta_rank
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.View.identity_levels_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.View.name
@@ -20,5 +21,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.string_schema.
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nbe.string_schema.supported.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleU32OptionShared0ArcDecl.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.nested_key.same_level
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.parse.Input.clique_complete
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_4 Kernel.parse.Input.dispatch_batch.closure_2.Insts.CoreOpsFunctionFnMutTupleUsizeMutexPairUsizeUsize.call_mut
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L000_4

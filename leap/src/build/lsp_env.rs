@@ -1064,6 +1064,7 @@ impl LspSession {
         let extended = cx.artifacts.extended(&base_deps, &layout);
         let old_artifacts = std::mem::replace(&mut cx.artifacts, extended);
         std::mem::forget(old_artifacts);
+        cx.e.m.root_kernels.sources.workspace_start = Some(layout.deps as u32);
         if let Some(sections) = ws_kernel_sections {
             for &(idx, k_hash) in &sections[ws_kernel_dep_len..] {
                 in_ws_image.insert(idx);

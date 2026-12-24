@@ -899,6 +899,52 @@ fn an_import_root_refuses_a_build_module_its_module_does_not_import() {
         "{stderr}\n{status}");
 }
 
+/// Building an unrelated module earlier in the same process must not make it visible to a later module's
+/// `importModules` (#643): availability depends on the current module's imports, never on lane order or saved images.
+#[test]
+fn an_import_root_refuses_an_unimported_build_module_from_earlier_in_lane() {
+    let files = [
+        ("Aeneas", include_str!("../fixtures/root_build_module_producer.lean")),
+        ("AeneasMeta", include_str!("../fixtures/root_build_module_consumer.lean")),
+    ];
+    let project = fixture(&files);
+    let out = project.0.join("out");
+    let scratch = scratch();
+    let lean_path = project.lean_path(&scratch);
+    let bin = env!("CARGO_BIN_EXE_leap-elab");
+    let output = Command::new(bin)
+        .arg("build")
+        .arg(&project.0)
+        .arg(scratch.join(format!("deps/{}", project.1)))
+        .arg(project.0.join("export"))
+        .arg(project.0.join("meta"))
+        .arg(project.0.join("parse.jsonl"))
+        .arg(&out)
+        .arg("Aeneas")
+        .arg("AeneasMeta")
+        .env("LEAP_TOOLCHAIN", toolchain_set())
+        .env("LEAP_LEAN_PATH", &lean_path)
+        .env("LEAP_LANES", "1")
+        .output()
+        .expect("run leap-elab build");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let status = std::fs::read_to_string(out.join("status.jsonl")).unwrap_or_default();
+    let order: Vec<&str> = status
+        .lines()
+        .filter_map(|l| l.split("\"module\":\"").nth(1)?.split('"').next())
+        .collect();
+    let pos = |name: &str| order.iter().position(|&m| m == name).unwrap_or_else(|| panic!("missing {name} in {order:?}"));
+    assert!(
+        pos("Aeneas") < pos("AeneasMeta"),
+        "expected Aeneas to build before AeneasMeta in the single lane, got order: {order:?}"
+    );
+    assert!(
+        stderr.contains("importModules: Aeneas is not loaded in this process")
+            || status.contains("importModules: Aeneas is not loaded in this process"),
+        "{stderr}\n{status}"
+    );
+}
+
 /// An importer's `#print axioms` of a structure reads the axioms its module exported for it, which stock collects
 /// walking the module's constants in its constant map's order: a structure first reached from its constructor's
 /// type has none of its fields' axioms (`S9`, `S15` and `S27` of the fixture's).
@@ -3060,4 +3106,69 @@ fn damaged_dependency_image_replays_the_requested_modules() {
     let (log, _) = build("+App.Small", "1");
     assert!(!log.contains("kernel.image: replaying") && !log.contains("dependency kernel image unreadable"), "{log}");
     assert!(fs::read_dir(cache.join("ws-dep-staging")).unwrap().all(|e| !e.unwrap().path().is_dir()));
+}
+
+/// Check each kernel's spelling in the exception term and rendered diagnostic, then check rollback.
+#[test]
+fn nested_auxiliaries_in_kernel_exceptions() {
+    let source = include_str!("../fixtures/nested_auxiliary_errors.lean");
+    let project = fixture(&[("Aeneas", source)]);
+    let numeric = source.replace("let aux := `_nested.List_1", "let aux := Name.num `_nested 1");
+    assert_ne!(numeric, source);
+    std::fs::write(project.0.join("Aeneas.lean"), numeric).unwrap();
+    let out = project.0.join("out");
+    let stderr = run_build(&project, &out, "Aeneas", &[]);
+    assert_eq!(statuses(&out, &stderr), ["Aeneas"]);
+}
+
+#[test]
+fn visible_recursor_clashes_report_the_declaration_name() {
+    check_project(&[("Aeneas", include_str!("../fixtures/recursor_name_clash.lean"))]);
+}
+
+/// An unrelated module in a projected workspace image owns both recursor spellings.
+/// Adding it to the imports must turn the same successful edit into two ordinary errors.
+#[test]
+fn projected_workspace_recursor_names_follow_imports() {
+    use std::fs;
+    use std::os::unix::process::CommandExt;
+
+    let project = Project::temporary("RecNames");
+    let dir = &project.0;
+    let write = |path: &str, body: &str| fs::write(dir.join(path), body).unwrap();
+    fs::create_dir(dir.join("S")).unwrap();
+    write("lean-toolchain", include_str!("../../lean-meta/lean-toolchain"));
+    write("lakefile.toml", "name = \"RecNames\"\n[[lean_lib]]\nname = \"S\"\n");
+    write("S/Owner.lean", "def T.rec : Nat := 7\ndef Tree.rec_1 : Nat := 9\n");
+    // Retain enough of the workspace to reuse its image even without the owner.
+    let mut imports = String::new();
+    for i in 0..256 {
+        write(&format!("S/Pad{i}.lean"), &format!("def pad{i} : Nat := {i}\n"));
+        imports.push_str(&format!("import S.Pad{i}\n"));
+    }
+    write("S/Seed.lean", &format!("{imports}import S.Owner\nexample : T.rec + 2 = Tree.rec_1 := rfl\n"));
+    let build = |target: &str, success: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_leap-elab"));
+        cmd.arg0("leap").args(["build", "--offline", "--no-olean", "-j", "3", target]).current_dir(dir)
+            .env("HOME", dir).env("LEAP_TOOLCHAIN", toolchain_set()).env("LEAP_NATIVE", "off")
+            .env_remove("LEAP_BUILD_CACHE").env("LEAP_LOG_STARTUP", "1").env("LEAP_NO_INSTR", "1");
+        let out = run_fixture_command(&mut cmd);
+        let messages = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.success(), success, "{messages}");
+        if target == "+S.Leaf" {
+            let log = fs::read_to_string(dir.join(".lake/leap/build.log")).unwrap();
+            assert!(log.contains("kernel.image: projected"), "{log}");
+        }
+        messages
+    };
+    build("+S.Seed", true);
+    let decls = "inductive T where | mk\ninductive Tree where | mk (xs : List Tree)\n";
+    write("S/Leaf.lean", &format!("{imports}{decls}"));
+    build("+S.Leaf", true);
+    write("S/Leaf.lean", &format!("{imports}import S.Owner\n{decls}"));
+    let errors = build("+S.Leaf", false);
+    for name in ["T.rec", "Tree.rec_1"] {
+        assert!(errors.contains(&format!("constant has already been declared '{name}'")), "{errors}");
+    }
+    assert!(!errors.contains("panicked") && !errors.contains("_leap_copy"), "{errors}");
 }

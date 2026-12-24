@@ -4,7 +4,6 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L005_0
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L000_0
 public import LeapRefinement.Host.Twin.Same.L001_0
 public import LeapRefinement.Host.Twin.Same.L001_6
 public import LeapRefinement.Host.Twin.Same.L001_7
@@ -25,11 +24,11 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L005_0 Kernel.check.Checker.cons
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_0 Kernel.core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_1
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_0 Kernel.declaration.identical.Equal.expr_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_0 Kernel.declaration.identical.Fingerprints.constant_expr_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L005_0 Kernel.env.Environment.append_after
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_0 Kernel.env.Environment.name
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_0 Kernel.inductive.Gadgets.find
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_0 Kernel.inductive.LevelCopy.level
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_0 Kernel.inductive.Nested.group_order_loop0_loop1
-derive_same_for LeapRefinement.Host.Twin.Bodies.L005_0 Kernel.inductive.Nested.recursor_names
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_0 Kernel.inductive.Nested.zero_rank_ordinary_family
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_0 Kernel.inductive.block_header
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_0 Kernel.inductive.check_block_closed
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L005_0

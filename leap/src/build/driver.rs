@@ -695,6 +695,7 @@ fn build_with(
             m.root_kernels.sources.dep_special_owners.insert(name.clone(), dep_idx);
         }
     }
+    m.root_kernels.sources.workspace_start = Some(full_deps as u32);
     startup_phase("native environment", &mut phase);
     // The set's modules' renames, agreed across them once ([`visible_renames`]): every module of the build sees its set.
     let set_renames: FxHashMap<u32, Vec<(Name, Name)>> = set_data.renames(&mut m.st.names);

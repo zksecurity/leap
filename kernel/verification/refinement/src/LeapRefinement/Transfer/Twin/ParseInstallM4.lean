@@ -215,9 +215,9 @@ private theorem arenaTryGet_NameKey_agree {own : Option InputId}
     {a : verified_arena.Arena env.NameKey} {i : Usize}
     (hb : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord a.base) :
     PureReplyAgreement own
-      ((Twin.Body.Kernel.verified_arena.Arena.try_get.i1724899455.LeapRefinement.Host.Twin.Bodies.L003_4 a i).eval
-        (Twin.Body.Kernel.verified_arena.Arena.try_get.i1724899455.LeapRefinement.Host.Twin.Bodies.L003_4 a i).entry) := by
-  rw [Twin.Body.Kernel.verified_arena.Arena.try_get.i1724899455.LeapRefinement.Host.Twin.Bodies.L003_4.eq_body]
+      ((Twin.Body.Kernel.verified_arena.Arena.try_get.i1724899455.LeapRefinement.Host.Twin.Bodies.L003_5 a i).eval
+        (Twin.Body.Kernel.verified_arena.Arena.try_get.i1724899455.LeapRefinement.Host.Twin.Bodies.L003_5 a i).entry) := by
+  rw [Twin.Body.Kernel.verified_arena.Arena.try_get.i1724899455.LeapRefinement.Host.Twin.Bodies.L003_5.eq_body]
   refine PrefixAgreement.bind PrefixAgreement.lift fun b _ _ hlift => ?_
   have hbEq : b = a.base.deref := (Result.ok_injective (body_lift_ok hlift).1).symm
   subst b

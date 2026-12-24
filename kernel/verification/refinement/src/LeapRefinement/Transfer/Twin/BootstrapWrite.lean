@@ -126,9 +126,9 @@ theorem storage.Map.index_L000_5_PairU32ArcInstalled_src {own : Option InputId}
 private theorem bootstrap_writable_all0_agree {own : Option InputId}
     {it : core.slice.iter.Iter (U32 × Array U8 32#usize)} {inp : parse.Input} :
     PureReplyAgreement own
-      ((Twin.Body.StdModel.all.i827400028.LeapRefinement.Host.Twin.Bodies.L002_4 it inp).eval
-        (Twin.Body.StdModel.all.i827400028.LeapRefinement.Host.Twin.Bodies.L002_4 it inp).entry) := by
-  rw [Twin.Body.StdModel.all.i827400028.LeapRefinement.Host.Twin.Bodies.L002_4.eq_body]
+      ((Twin.Body.StdModel.all.i827400028.LeapRefinement.Host.Twin.Bodies.L002_5 it inp).eval
+        (Twin.Body.StdModel.all.i827400028.LeapRefinement.Host.Twin.Bodies.L002_5 it inp).entry) := by
+  rw [Twin.Body.StdModel.all.i827400028.LeapRefinement.Host.Twin.Bodies.L002_5.eq_body]
   refine PrefixAgreement.mutual (fun _ _ => True) ?_ trivial
   intro i st; cases i; intro calls oracle
   refine MemberAgreement.introCore fun _ => ?_
@@ -153,9 +153,9 @@ private theorem bootstrap_writable_all1_agree {own : Option InputId}
     {it : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter (U32 × Array U8 32#usize))}
     {inp : parse.Input} :
     PureReplyAgreement own
-      ((Twin.Body.StdModel.all.i2302669535.LeapRefinement.Host.Twin.Bodies.L002_4 it inp).eval
-        (Twin.Body.StdModel.all.i2302669535.LeapRefinement.Host.Twin.Bodies.L002_4 it inp).entry) := by
-  rw [Twin.Body.StdModel.all.i2302669535.LeapRefinement.Host.Twin.Bodies.L002_4.eq_body]
+      ((Twin.Body.StdModel.all.i2302669535.LeapRefinement.Host.Twin.Bodies.L002_5 it inp).eval
+        (Twin.Body.StdModel.all.i2302669535.LeapRefinement.Host.Twin.Bodies.L002_5 it inp).entry) := by
+  rw [Twin.Body.StdModel.all.i2302669535.LeapRefinement.Host.Twin.Bodies.L002_5.eq_body]
   refine PrefixAgreement.mutual (fun _ _ => True) ?_ trivial
   intro i st; cases i; intro calls oracle
   refine MemberAgreement.introCore fun _ => ?_
@@ -418,7 +418,7 @@ derive_transfer_source Leap.Host.Transfer.private_arena_get_uncached_nats_src
   with "0.0"
 
 derive_transfer_source Leap.Host.Transfer.private_arena_get_uncached_strs_src
-  from Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.i1761229317.LeapRefinement.Host.Twin.Bodies.L000_8
+  from Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.i1761229317.LeapRefinement.Host.Twin.Bodies.L000_9
   with "0.0"
 
 derive_transfer_source Leap.Host.Transfer.private_decode_view_unpack_uncached_src
@@ -482,19 +482,19 @@ derive_transfer_source Leap.Host.Transfer.storage.producer.Arena.get_uncached_na
   with "0.0"
 
 derive_transfer_source Leap.Host.Transfer.storage.producer.Arena.get_uncached_name_keys_src
-  from Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.i1736192178.LeapRefinement.Host.Twin.Bodies.L006_4
+  from Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.i1736192178.LeapRefinement.Host.Twin.Bodies.L006_5
   with "0.0"
 
 derive_transfer_source Leap.Host.Transfer.storage.producer.Arena.get_uncached_levels_src
-  from Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.i1008706402.LeapRefinement.Host.Twin.Bodies.L006_4
+  from Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.i1008706402.LeapRefinement.Host.Twin.Bodies.L006_5
   with "0.0"
 
 derive_transfer_source Leap.Host.Transfer.storage.producer.Map.sorted_sources_uncached_decls_src
-  from Leap.Host.Twin.Body.Kernel.storage.producer.Map.sorted_sources_uncached.i3050075409.LeapRefinement.Host.Twin.Bodies.L006_4
+  from Leap.Host.Twin.Body.Kernel.storage.producer.Map.sorted_sources_uncached.i3050075409.LeapRefinement.Host.Twin.Bodies.L006_5
   with "0"
 
 derive_transfer_source Leap.Host.Transfer.private_base_get_uncached_decl_src
-  from Leap.Host.Twin.Body.Kernel.storage.producer.Base.get_uncached.i605055842.LeapRefinement.Host.Twin.Bodies.L006_4
+  from Leap.Host.Twin.Body.Kernel.storage.producer.Base.get_uncached.i605055842.LeapRefinement.Host.Twin.Bodies.L006_5
   with "0"
 
 theorem storage.producer.Map.get_sorted_value_uncached_decls_src
@@ -505,14 +505,14 @@ theorem storage.producer.Map.get_sorted_value_uncached_decls_src
     {res : storage.producer.EntryRef (alloc.sync.Arc env.Decl)}
     (hflat : ∀ fm, self.flat = some fm → FlatBaseOK PageRecordKind.PairU32ArcDecl.record fm.entries)
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (hrun : (Twin.Body.Kernel.storage.producer.Map.get_sorted_value_uncached.i4048495468.LeapRefinement.Host.Twin.Bodies.L006_4
+    (hrun : (Twin.Body.Kernel.storage.producer.Map.get_sorted_value_uncached.i4048495468.LeapRefinement.Host.Twin.Bodies.L006_5
       self key source).eval
-      (Twin.Body.Kernel.storage.producer.Map.get_sorted_value_uncached.i4048495468.LeapRefinement.Host.Twin.Bodies.L006_4
+      (Twin.Body.Kernel.storage.producer.Map.get_sorted_value_uncached.i4048495468.LeapRefinement.Host.Twin.Bodies.L006_5
       self key source).entry q = .ok (res, rest)) :
     storage.producer.Map.get_sorted_value_uncached U32.Insts.CoreHashHash core.cmp.EqU32
       U32.Insts.Leap_kernelStorageStableHash PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord
       self key source = .ok res := by
-  rw [Twin.Body.Kernel.storage.producer.Map.get_sorted_value_uncached.i4048495468.LeapRefinement.Host.Twin.Bodies.L006_4.eq_body] at hrun
+  rw [Twin.Body.Kernel.storage.producer.Map.get_sorted_value_uncached.i4048495468.LeapRefinement.Host.Twin.Bodies.L006_5.eq_body] at hrun
   unfold storage.producer.Map.get_sorted_value_uncached
   cases source with
   | Local => exact (body_lift_ok hrun).1
@@ -619,11 +619,11 @@ private theorem private_write_hints_fresh_closure1_agree {own : Option InputId}
     (hn : FlatBaseOK PageRecordKind.ArcBigUint.record c.1.t.scope.nats.base)
     (hs : FlatBaseOK PageRecordKind.ArcString.record c.1.t.scope.strs.base) :
     PureReplyAgreement own
-      ((Twin.Body.Kernel.snapshot.encode.write_hints_fresh.closure_1.Insts.CoreOpsFunctionFnMutTupleU32TupleU32U64U32.call_mut.i1970146321.LeapRefinement.Host.Twin.Bodies.L006_4
+      ((Twin.Body.Kernel.snapshot.encode.write_hints_fresh.closure_1.Insts.CoreOpsFunctionFnMutTupleU32TupleU32U64U32.call_mut.i1970146321.LeapRefinement.Host.Twin.Bodies.L006_5
         c tupled_args).eval
-        (Twin.Body.Kernel.snapshot.encode.write_hints_fresh.closure_1.Insts.CoreOpsFunctionFnMutTupleU32TupleU32U64U32.call_mut.i1970146321.LeapRefinement.Host.Twin.Bodies.L006_4
+        (Twin.Body.Kernel.snapshot.encode.write_hints_fresh.closure_1.Insts.CoreOpsFunctionFnMutTupleU32TupleU32U64U32.call_mut.i1970146321.LeapRefinement.Host.Twin.Bodies.L006_5
         c tupled_args).entry) := by
-  rw [Twin.Body.Kernel.snapshot.encode.write_hints_fresh.closure_1.Insts.CoreOpsFunctionFnMutTupleU32TupleU32U64U32.call_mut.i1970146321.LeapRefinement.Host.Twin.Bodies.L006_4.eq_body]
+  rw [Twin.Body.Kernel.snapshot.encode.write_hints_fresh.closure_1.Insts.CoreOpsFunctionFnMutTupleU32TupleU32U64U32.call_mut.i1970146321.LeapRefinement.Host.Twin.Bodies.L006_5.eq_body]
   refine (AgreePost.bind (P := fun s => s = c.1.t.scope) (Q := fun _ => True)
     (AgreePost.lift fun s hs' => by
       simp only [term.Terms.Insts.CoreOpsDerefDerefStorage.deref] at hs'
@@ -646,9 +646,9 @@ private theorem private_write_hints_fresh_closure1_src {own : Option InputId}
     (hn : FlatBaseOK PageRecordKind.ArcBigUint.record c.1.t.scope.nats.base)
     (hs : FlatBaseOK PageRecordKind.ArcString.record c.1.t.scope.strs.base)
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (hrun : (Twin.Body.Kernel.snapshot.encode.write_hints_fresh.closure_1.Insts.CoreOpsFunctionFnMutTupleU32TupleU32U64U32.call_mut.i1970146321.LeapRefinement.Host.Twin.Bodies.L006_4
+    (hrun : (Twin.Body.Kernel.snapshot.encode.write_hints_fresh.closure_1.Insts.CoreOpsFunctionFnMutTupleU32TupleU32U64U32.call_mut.i1970146321.LeapRefinement.Host.Twin.Bodies.L006_5
       c tupled_args).eval
-      (Twin.Body.Kernel.snapshot.encode.write_hints_fresh.closure_1.Insts.CoreOpsFunctionFnMutTupleU32TupleU32U64U32.call_mut.i1970146321.LeapRefinement.Host.Twin.Bodies.L006_4
+      (Twin.Body.Kernel.snapshot.encode.write_hints_fresh.closure_1.Insts.CoreOpsFunctionFnMutTupleU32TupleU32U64U32.call_mut.i1970146321.LeapRefinement.Host.Twin.Bodies.L006_5
       c tupled_args).entry q = .ok (res, rest)) :
     snapshot.encode.write_hints_fresh.closure_1.Insts.CoreOpsFunctionFnMutTupleU32TupleU32U64U32.call_mut
       (alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoWriteWrite std.fs.File.Insts.CoreIoWriteWrite)
@@ -656,7 +656,7 @@ private theorem private_write_hints_fresh_closure1_src {own : Option InputId}
         std.fs.File.Insts.CoreIoWriteWrite std.fs.File.Insts.CoreIoSeekSeek)
       c tupled_args = .ok res :=
   PrefixAgreement.source_eq
-    (Twin.Body.Kernel.snapshot.encode.write_hints_fresh.closure_1.Insts.CoreOpsFunctionFnMutTupleU32TupleU32U64U32.call_mut.i1970146321.LeapRefinement.Host.Twin.Bodies.L006_4.recovers
+    (Twin.Body.Kernel.snapshot.encode.write_hints_fresh.closure_1.Insts.CoreOpsFunctionFnMutTupleU32TupleU32U64U32.call_mut.i1970146321.LeapRefinement.Host.Twin.Bodies.L006_5.recovers
       c tupled_args)
     (private_write_hints_fresh_closure1_agree hp he hla hwm hn hs) hrun hq
 
@@ -674,9 +674,9 @@ theorem snapshot.encode.write_hints_fresh_iterToList_src
     (hn : FlatBaseOK PageRecordKind.ArcBigUint.record iter.f.1.t.scope.nats.base)
     (hs : FlatBaseOK PageRecordKind.ArcString.record iter.f.1.t.scope.strs.base)
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (hrun : (Twin.Body.Aeneas.Std.alloc.vec.FromIteratorVec.iterToList.i1075040158.LeapRefinement.Host.Twin.Bodies.L006_4
+    (hrun : (Twin.Body.Aeneas.Std.alloc.vec.FromIteratorVec.iterToList.i1075040158.LeapRefinement.Host.Twin.Bodies.L006_5
       iter acc).eval
-      (Twin.Body.Aeneas.Std.alloc.vec.FromIteratorVec.iterToList.i1075040158.LeapRefinement.Host.Twin.Bodies.L006_4
+      (Twin.Body.Aeneas.Std.alloc.vec.FromIteratorVec.iterToList.i1075040158.LeapRefinement.Host.Twin.Bodies.L006_5
       iter acc).entry q = .ok (res, rest)) :
     alloc.vec.FromIteratorVec.iterToList
       (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
@@ -687,11 +687,11 @@ theorem snapshot.encode.write_hints_fresh_iterToList_src
             std.fs.File.Insts.CoreIoWriteWrite std.fs.File.Insts.CoreIoSeekSeek)))
       iter acc = .ok res := by
   have hagree : PureReplyAgreement own
-      ((Twin.Body.Aeneas.Std.alloc.vec.FromIteratorVec.iterToList.i1075040158.LeapRefinement.Host.Twin.Bodies.L006_4
+      ((Twin.Body.Aeneas.Std.alloc.vec.FromIteratorVec.iterToList.i1075040158.LeapRefinement.Host.Twin.Bodies.L006_5
         iter acc).eval
-        (Twin.Body.Aeneas.Std.alloc.vec.FromIteratorVec.iterToList.i1075040158.LeapRefinement.Host.Twin.Bodies.L006_4
+        (Twin.Body.Aeneas.Std.alloc.vec.FromIteratorVec.iterToList.i1075040158.LeapRefinement.Host.Twin.Bodies.L006_5
         iter acc).entry) := by
-    rw [Twin.Body.Aeneas.Std.alloc.vec.FromIteratorVec.iterToList.i1075040158.LeapRefinement.Host.Twin.Bodies.L006_4.eq_body]
+    rw [Twin.Body.Aeneas.Std.alloc.vec.FromIteratorVec.iterToList.i1075040158.LeapRefinement.Host.Twin.Bodies.L006_5.eq_body]
     refine (AgreePost.mutualUnit (Q := fun _ => True) (fun p => p.1.f = iter.f) ?_ rfl).agree
     intro p calls oracle hpF
     refine AgreePost.mbind (P := fun a => a.2.f = iter.f) (Q := fun _ => True)
@@ -701,9 +701,9 @@ theorem snapshot.encode.write_hints_fresh_iterToList_src
       | none => exact AgreePost.mlift fun r hr => by cases Result.ok_injective hr; exact hpF
       | some val =>
         have hcl : AgreePost own
-            ((Twin.Body.Kernel.snapshot.encode.write_hints_fresh.closure_1.Insts.CoreOpsFunctionFnMutTupleU32TupleU32U64U32.call_mut.i1970146321.LeapRefinement.Host.Twin.Bodies.L006_4
+            ((Twin.Body.Kernel.snapshot.encode.write_hints_fresh.closure_1.Insts.CoreOpsFunctionFnMutTupleU32TupleU32U64U32.call_mut.i1970146321.LeapRefinement.Host.Twin.Bodies.L006_5
               p.1.f val).eval
-              (Twin.Body.Kernel.snapshot.encode.write_hints_fresh.closure_1.Insts.CoreOpsFunctionFnMutTupleU32TupleU32U64U32.call_mut.i1970146321.LeapRefinement.Host.Twin.Bodies.L006_4
+              (Twin.Body.Kernel.snapshot.encode.write_hints_fresh.closure_1.Insts.CoreOpsFunctionFnMutTupleU32TupleU32U64U32.call_mut.i1970146321.LeapRefinement.Host.Twin.Bodies.L006_5
               p.1.f val).entry) (fun r => r.2 = iter.f) := by
           intro q' r' rest' hrun' hq'
           have hsrc := private_write_hints_fresh_closure1_src
@@ -725,7 +725,7 @@ theorem snapshot.encode.write_hints_fresh_iterToList_src
       | none => exact AgreePost.mlift fun _ _ => trivial
       | some val => exact AgreePost.mcall (oracle _) ha
   exact PrefixAgreement.source_eq
-    (Twin.Body.Aeneas.Std.alloc.vec.FromIteratorVec.iterToList.i1075040158.LeapRefinement.Host.Twin.Bodies.L006_4.recovers
+    (Twin.Body.Aeneas.Std.alloc.vec.FromIteratorVec.iterToList.i1075040158.LeapRefinement.Host.Twin.Bodies.L006_5.recovers
       iter acc)
     hagree hrun hq
 

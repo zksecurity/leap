@@ -5,7 +5,6 @@ public import LeapRefinement.Host.Twin.Bodies.L001_5
 public import LeapRefinement.Host.ReadsWithin
 public import LeapRefinement.Host.Twin.Reads.L000_0
 public import LeapRefinement.Host.Twin.Reads.L000_1
-public import LeapRefinement.Host.Twin.Reads.L000_6
 public import LeapRefinement.Host.Twin.Reads.L000_7
 public import LeapRefinement.Host.Twin.Reads.L000_8
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -13,7 +12,6 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.views.ModuleViews.restore_partial_definitions_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.views.ModuleViews.select_partial_axioms_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.views.ModuleViews.visible
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.parse.views.bootstrap.Input.bootstrap_layout_writable.closure.Insts.CoreOpsFunctionFnOnceTupleShared0PairU32ArrayU832Bool.call_once
@@ -25,4 +23,5 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.scope_backen
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.scope_backend.Storage.fingerprint_packed_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.scope_backend.Storage.flush_free_tail_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.scope_backend.Storage.free_bound_lookup_base
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_5 Kernel.scope_backend.Storage.free_bounds_prefix_below
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L001_5

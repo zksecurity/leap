@@ -4,9 +4,9 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L023_0
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L003_1
+public import LeapRefinement.Host.Twin.Same.L003_2
 public import LeapRefinement.Host.Twin.Same.L005_1
-public import LeapRefinement.Host.Twin.Same.L006_1
+public import LeapRefinement.Host.Twin.Same.L006_2
 public import LeapRefinement.Host.Twin.Same.L007_0
 public import LeapRefinement.Host.Twin.Same.L012_0
 public import LeapRefinement.Host.Twin.Same.L017_0

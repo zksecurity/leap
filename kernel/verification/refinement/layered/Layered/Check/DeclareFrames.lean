@@ -378,22 +378,22 @@ theorem validate_all_outer_eq {inp inp' : parse.Input}
   obtain ⟨iter, _, h⟩ := bind_eq_ok h
   exact validate iter inp (r, inp') h
 
-private theorem nested_auxiliary_name_loop_outer_eq (j : U32) :
-    ∀ (self : inductive.Nested) (input : parse.Input) (out : inductive.Nested × parse.Input × U32),
-      inductive.Nested.auxiliary_name_loop self input j = Result.ok out →
-      GenCtxFrame out.2.1 input := by
+private theorem nested_auxiliary_name_loop_outer_eq :
+    ∀ (j : U32) (text : Str) (self : inductive.Nested) (input : parse.Input) (out : core.result.Result U32 (error_ast.Error error.Diagnostic) × inductive.Nested × parse.Input),
+      inductive.Nested.auxiliary_name_loop self input j text = Result.ok out →
+      GenCtxFrame out.2.2 input := by
   partial_induct inductive.Nested.auxiliary_name_loop
-  intro loop ih self input out h
+  intro loop ih j text self input out h
   unwind h
   all_goals first
     | (cases Result.ok_injective h; exact GenCtxFrame.refl _)
-    | exact (ih _ _ _ h).trans (GenCtxFrame.refl _)
+    | exact (ih _ _ _ _ _ h).trans (GenCtxFrame.refl _)
 
 private theorem nested_auxiliary_name_loop_outer_eq' {self : inductive.Nested} {input : parse.Input}
-    {j : U32} {out : inductive.Nested × parse.Input × U32}
-    (h : inductive.Nested.auxiliary_name_loop self input j = Result.ok out) :
-    GenCtxFrame out.2.1 input := by
-  exact nested_auxiliary_name_loop_outer_eq j self input out h
+    {j : U32} {text : Str} {out : core.result.Result U32 (error_ast.Error error.Diagnostic) × inductive.Nested × parse.Input}
+    (h : inductive.Nested.auxiliary_name_loop self input j text = Result.ok out) :
+    GenCtxFrame out.2.2 input := by
+  exact nested_auxiliary_name_loop_outer_eq j text self input out h
 
 private theorem nested_instantiate_params_outer_eq {ns : inductive.Nested} {s s' : parse.Input}
     {e : U32} {ps : Slice U32} {r0}
@@ -460,12 +460,14 @@ private theorem nested_add_auxiliary_outer_eq {ns0 ns1 : inductive.Nested} {s0 s
     {j : U32} {us params : Slice U32} {r0 : core.result.Result U32 (error_ast.Error error.Diagnostic)}
     (ha : inductive.Nested.add_auxiliary ns0 s0 j us params = Result.ok (r0, ns1, s1)) :
     GenCtxFrame s1 s0 := by
-  have nameFrame {n : inductive.Nested} {i : parse.Input} {j : U32}
+  have nameFrame {n : inductive.Nested} {i : parse.Input}
       {out : core.result.Result U32 (error_ast.Error error.Diagnostic) × inductive.Nested × parse.Input}
-      (h : inductive.Nested.auxiliary_name n i j = Result.ok out) : GenCtxFrame out.2.2 i := by
+      (h : inductive.Nested.auxiliary_name n i = Result.ok out) : GenCtxFrame out.2.2 i := by
     unfold inductive.Nested.auxiliary_name at h
-    unwind h using [nested_auxiliary_name_loop_outer_eq']
-    all_goals (cases Result.ok_injective h; clear_steps; simp_all only [GenCtxFrame, GenFrame, InputOuterEq, DepFields, BlockExtraFields, and_self])
+    unwind h
+    all_goals first
+      | (cases Result.ok_injective h; exact GenCtxFrame.refl _)
+      | exact (nested_auxiliary_name_loop_outer_eq' h).trans (GenCtxFrame.refl _)
   unfold inductive.Nested.add_auxiliary at ha
   unwind ha using [nameFrame, nested_instantiate_params_outer_eq, nested_bind_outer_eq,
     nested_add_auxiliary_loop_outer_eq']

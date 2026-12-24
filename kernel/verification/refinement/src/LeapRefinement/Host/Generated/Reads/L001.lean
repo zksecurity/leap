@@ -16,15 +16,13 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.decl
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.declaration.identical.Fingerprints.constant
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.declaration.identical.Fingerprints.name_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.declaration.identical.Input.identical_mutual_definitions.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared2Shared0MutualDefinitionBool.call_once
-derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.env.Environment.append_after_loop0
-derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.env.Environment.append_after_loop1
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.env.Environment.get.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic.call_once
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.env.Environment.has_root
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.env.Environment.insert_arc
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.env.Environment.intern_name_in
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.env.Environment.num_name_in_loop
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.env.Environment.recursor_family
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.env.Environment.str_name_in_loop
-derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.env.Environment.taken
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.error.duplicate_mutual
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.error.duplicate_universe
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.error.undefined_universe
@@ -65,6 +63,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.pars
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.parse.pages.Budget.visit_input
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.parse.views.Input.artifact_imports
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.parse.views.Input.current_module_is
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.parse.views.Input.declaration_display
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.parse.views.Input.resolve_unexposed_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.parse.views.ModuleViews.add_module
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.parse.views.ModuleViews.opaque_mask_loop

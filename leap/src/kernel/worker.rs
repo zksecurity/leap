@@ -211,6 +211,9 @@ pub struct KernelSources {
     /// Packed dependency slots in the kernel image, and its first free slot.
     pub(crate) image_slots: Option<(Vec<u32>, u32)>,
     pub image: Option<(std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>)>,
+    /// First workspace module index (`full_deps` in a build, `layout.deps` in LSP): modules at or above this index are
+    /// workspace modules, logically loaded for `importModules` only when imported by the current module.
+    pub(crate) workspace_start: Option<u32>,
     pub registered: Vec<(u32, String)>,
     /// Each without its partial axioms, which grow with the build: an import root computes those of the sections it
     /// takes (`Core::import_root`). The boolean records whether the section was imported from the shared user cache
@@ -10330,6 +10333,7 @@ mod tests {
         let sources = KernelSources {
             image: Some((base_img.clone(), vec![(0, h0)])),
             image_slots: None,
+            workspace_start: None,
             registered: vec![(1, "M1".into())],
             imported: vec![(m1.clone(), at1.clone(), false)],
             partial_axioms: Vec::new(),
@@ -10867,6 +10871,7 @@ mod tests {
         let sources = KernelSources {
             image: Some((boot_img.clone(), vec![(0, h0)])),
             image_slots: None,
+            workspace_start: None,
             registered: vec![(1, "M1".into()), (2, "M2".into()), (3, "M3".into()), (4, "M4".into())],
             imported: vec![(m1.clone(), at1.clone(), false), (m2.clone(), at2.clone(), true), (m4.clone(), at4.clone(), true)],
             partial_axioms: Vec::new(),

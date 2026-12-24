@@ -4,10 +4,10 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L003_3
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
+public import LeapRefinement.Host.Twin.Same.L000_8
 public import LeapRefinement.Host.Twin.Same.L002_0
 public import LeapRefinement.Host.Twin.Same.L002_2
 public import LeapRefinement.Host.Twin.Same.L002_3
-public import LeapRefinement.Host.Twin.Same.L002_4
 public import LeapRefinement.Host.Twin.Same.L002_5
 public import LeapRefinement.Host.Twin.Same.L002_6
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -15,6 +15,9 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.nbe.View.quot_family_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.nbe.View.quot_family_loop1
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.nbe.View.str_literal
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.nbe.View.view_node.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.nbe.mask_slow
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.parse.Input.get_decl
@@ -24,7 +27,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.parse.Input.instal
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.parse.Input.level
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.parse.Input.mutual_definitions.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.parse.Input.mutual_definitions.closure_3.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnTupleShared1StrOptionU32.call
-derive_same_for LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.parse.Input.visible_operations_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.parse.artifact.Module.resolve_imports
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L003_3

@@ -7,10 +7,8 @@ public import LeapRefinement.Host.Twin.Reads.L000_0
 public import LeapRefinement.Host.Twin.Reads.L001_1
 public import LeapRefinement.Host.Twin.Reads.L001_7
 public import LeapRefinement.Host.Twin.Reads.L001_8
-public import LeapRefinement.Host.Twin.Reads.L002_3
-public import LeapRefinement.Host.Twin.Reads.L003_2
+public import LeapRefinement.Host.Twin.Reads.L002_4
 public import LeapRefinement.Host.Twin.Reads.L003_6
-public import LeapRefinement.Host.Twin.Reads.L004_3
 public import LeapRefinement.Host.Twin.Reads.L004_4
 public import LeapRefinement.Host.Twin.Reads.L004_5
 public import LeapRefinement.Host.Twin.Reads.L004_6
@@ -20,8 +18,6 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.Input.release_checking_memory_loop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.Input.stage_store
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnOnceTupleShared1StrOptionU32.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.artifact.arena.Encoder.write_term_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.artifact.arena.read_tables
@@ -32,4 +28,6 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.query.
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.transaction.Input.checkpoint_after_flush
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.transaction.Input.clear_checking_stores_for_mask
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.views.Input.check_quotient_bucket_loop
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.views.Input.display_name
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.views.Input.minted_prefix
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L005_5

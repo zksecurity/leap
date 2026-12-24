@@ -2047,3 +2047,32 @@ fn visible_ordinary_child_blocks_both_exact_and_copied_inductives() {
         assert!(module(&mut input, 5, &[0, 2], |_| Ok(())).is_err());
     }
 }
+
+#[test]
+fn an_omitted_recursor_is_reserved_by_its_visible_copied_parent() {
+    let mut input = Input::new(NonZeroUsize::MIN);
+    module(&mut input, 0, &[], |input| inductive(input, false)).unwrap();
+    module(&mut input, 1, &[], |input| inductive(input, true)).unwrap();
+    let display = input.env.name("T.rec");
+    let reserved = resolved(&mut input, 2, &[1], display);
+    assert_ne!(reserved, display);
+    // Retain the package and its routes, as for an export without the recursor row.
+    input.env.decls_mut().remove(&reserved);
+    let declare = |input: &mut Input| {
+        let name = input.declaration_name(display);
+        let ty = input.t.node(Node::Sort(0));
+        input.declare(Declaration::Axiom { signature: Signature { name, params: vec![], ty }, unsafe_: false })?;
+        input.flush()
+    };
+    let err = module(&mut input, 3, &[1], |input| {
+        assert!(!input.declared(display));
+        assert_eq!(input.declaration_name(display), reserved);
+        declare(input)
+    }).unwrap_err();
+    assert!(matches!(err.exception(), crate::error::KernelException::AlreadyDeclared { name } if *name == reserved), "{err}");
+    module(&mut input, 3, &[], declare).unwrap();
+    let ordinary = resolved(&mut input, 4, &[3], display);
+    assert_ne!(ordinary, reserved);
+    assert_ne!(ordinary, display);
+    assert_eq!(resolved(&mut input, 5, &[0], display), display);
+}

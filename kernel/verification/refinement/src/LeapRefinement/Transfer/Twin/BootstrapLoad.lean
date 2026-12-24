@@ -705,10 +705,10 @@ private theorem bootstrap_layout_matches_agree {own : Option InputId} {self : pa
       ((Twin.Body.Kernel.parse.views.bootstrap.Input.bootstrap_layout_matches self sections).eval
        (Twin.Body.Kernel.parse.views.bootstrap.Input.bootstrap_layout_matches self sections).entry) := by
   have hAll1 : ∀ iter, PureReplyAgreement own
-      ((Twin.Body.StdModel.all.i827400028.LeapRefinement.Host.Twin.Bodies.L002_4 iter self).eval
-       (Twin.Body.StdModel.all.i827400028.LeapRefinement.Host.Twin.Bodies.L002_4 iter self).entry) := by
+      ((Twin.Body.StdModel.all.i827400028.LeapRefinement.Host.Twin.Bodies.L002_5 iter self).eval
+       (Twin.Body.StdModel.all.i827400028.LeapRefinement.Host.Twin.Bodies.L002_5 iter self).entry) := by
     intro iter
-    rw [Twin.Body.StdModel.all.i827400028.LeapRefinement.Host.Twin.Bodies.L002_4.eq_body]
+    rw [Twin.Body.StdModel.all.i827400028.LeapRefinement.Host.Twin.Bodies.L002_5.eq_body]
     refine (AgreePost.mutual (Inv := fun _ st => st.2 = self) (Post := fun _ _ _ => True) ?_ rfl).agree
     intro idx st calls oracle hst; cases idx; subst hst
     refine AgreePost.mbind (AgreePost.mlift fun _ _ => trivial) fun a _ => ?_
@@ -727,10 +727,10 @@ private theorem bootstrap_layout_matches_agree {own : Option InputId} {self : pa
       refine AgreePost.mdite (fun _ => AgreePost.mcall (oracle () _) ha1)
         (fun _ => AgreePost.mlift fun _ _ => trivial)
   have hAll2 : ∀ iter, PureReplyAgreement own
-      ((Twin.Body.StdModel.all.i2302669535.LeapRefinement.Host.Twin.Bodies.L002_4 iter self).eval
-       (Twin.Body.StdModel.all.i2302669535.LeapRefinement.Host.Twin.Bodies.L002_4 iter self).entry) := by
+      ((Twin.Body.StdModel.all.i2302669535.LeapRefinement.Host.Twin.Bodies.L002_5 iter self).eval
+       (Twin.Body.StdModel.all.i2302669535.LeapRefinement.Host.Twin.Bodies.L002_5 iter self).entry) := by
     intro iter
-    rw [Twin.Body.StdModel.all.i2302669535.LeapRefinement.Host.Twin.Bodies.L002_4.eq_body]
+    rw [Twin.Body.StdModel.all.i2302669535.LeapRefinement.Host.Twin.Bodies.L002_5.eq_body]
     refine (AgreePost.mutual (Inv := fun _ st => st.2 = self) (Post := fun _ _ _ => True) ?_ rfl).agree
     intro idx st calls oracle hst; cases idx; subst hst
     refine AgreePost.mbind (AgreePost.mlift fun _ _ => trivial) fun a _ => ?_

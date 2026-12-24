@@ -7,12 +7,16 @@ public import LeapRefinement.Host.Twin.Reads.L000_2
 public import LeapRefinement.Host.Twin.Reads.L001_0
 public import LeapRefinement.Host.Twin.Reads.L002_0
 public import LeapRefinement.Host.Twin.Reads.L002_1
+public import LeapRefinement.Host.Twin.Reads.L002_4
+public import LeapRefinement.Host.Twin.Reads.L003_0
+public import LeapRefinement.Host.Twin.Reads.L003_1
 public import LeapRefinement.Host.Twin.Reads.L003_6
 public import LeapRefinement.Host.Twin.Reads.L004_0
 public import LeapRefinement.Host.Twin.Reads.L004_6
 public import LeapRefinement.Host.Twin.Reads.L005_0
 public import LeapRefinement.Host.Twin.Reads.L005_1
 public import LeapRefinement.Host.Twin.Reads.L005_2
+public import LeapRefinement.Host.Twin.Reads.L005_5
 public import LeapRefinement.Host.Twin.Reads.L005_6
 public import LeapRefinement.Host.Twin.Reads.L005_7
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -26,10 +30,10 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_0 Kernel.check.Checke
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_0 Kernel.declaration.identical.Equal.expr
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_0 Kernel.declaration.identical.Fingerprints.constant_expr
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_0 Kernel.error.Diagnostic.attach_loop1
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_0 Kernel.inductive.Nested.auxiliary_name_loop
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_0 Kernel.inductive.Nested.auxiliary_name
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_0 Kernel.inductive.Nested.check_container_levels_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_0 Kernel.inductive.Nested.recursor_names_loop
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_0 Kernel.inductive.check_recursor_names_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_0 Kernel.inductive.dependencies.check_loop8
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_0 Kernel.inductive.fresh_universe
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_0 Kernel.inductive.generation_error_loop0
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_0 Kernel.inductive.has_occ
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L006_0

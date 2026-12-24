@@ -376,6 +376,33 @@ private theorem mutual_scan_src {s : parse.Input}
         subst step
         cases Result.ok_injective (MBody.evalWith_lift_ok route).1
         exact (MBody.evalWith_lift_ok finish).1
+      obtain ⟨nested, _, readRoot, run⟩ := bind_body_ok run
+      rw [env.Environment.has_root_src reads.keys legal readRoot, bind_ok]
+      obtain ⟨_, front⟩ := body_prefix _ _ readRoot
+      replace legal := allReplies_suffix (front ▸ legal)
+      by_cases reserved : nested = true
+      · rw [ite_eq_left reserved]
+        replace run := (evalWith_dite_pos reserved).symm.trans run
+        obtain ⟨arena, arenaRun, run⟩ := bind_lift_ok run
+        have arenaEq : arena = s.env.names := (Result.ok_injective arenaRun).symm
+        subst arena
+        obtain ⟨display, _, readDisplay, run⟩ := bind_body_ok run
+        rw [arenaRun, bind_ok, parse.views.Input.declaration_display_src legal readDisplay, bind_ok]
+        obtain ⟨_, front⟩ := body_prefix _ _ readDisplay
+        replace legal := allReplies_suffix (front ▸ legal)
+        obtain ⟨i, castRun, run⟩ := bind_lift_ok run
+        obtain ⟨text, _, readText, run⟩ := bind_body_ok run
+        have source : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
+            alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord s.env.names i = Result.ok text :=
+          arena_index_transfer .ArcStr reads.names.base legal readText
+        rw [castRun, bind_ok, source, bind_ok]
+        have leaf := (MBody.evalWith_lift_ok run).1
+        rw [leaf, bind_ok]
+        unwind leaf
+        cases Result.ok_injective leaf
+        simpa only [bind_ok] using (rejected _ _ rfl)
+      rw [ite_eq_right reserved]
+      replace run := (evalWith_dite_neg reserved).symm.trans run
       obtain ⟨taken, _, readTaken, run⟩ := bind_body_ok run
       have namesWF := reads.names
       rw [env.Environment.taken_src reads.declMap reads.keys.base legal readTaken, bind_ok]

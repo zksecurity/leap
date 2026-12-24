@@ -4527,13 +4527,6 @@ axiom
   std.collections.hash.set.HashSet T S A → Result
     (std.collections.hash.set.Iter T)
 
-/-- [alloc::string::{alloc::string::String}::with_capacity]:
-    Source: '/rustc/library/alloc/src/string.rs', lines 493:4-493:51
-    Name pattern: [alloc::string::{alloc::string::String}::with_capacity]
-    Visibility: public -/
-@[rust_fun "alloc::string::{alloc::string::String}::with_capacity"]
-axiom alloc.string.String.with_capacity : Std.Usize → Result String
-
 /-- [core::tuple::{impl core::cmp::PartialEq<(X, W, V, U, T)> for (X, W, V, U, T)}::ne]:
     Source: '/rustc/library/core/src/tuple.rs', lines 34:16-34:55; this code is generated from a macro invocation at: '/rustc/library/core/src/tuple.rs', lines 238:0-238:37
     Name pattern: [core::tuple::{core::cmp::PartialEq<(@X, @W, @V, @U, @T), (@X, @W, @V, @U, @T)>}::ne]
@@ -5632,6 +5625,13 @@ axiom alloc.slice.Slice.sort_by
   core.ops.function.FnMut F (T × T) Ordering) :
   Slice T → F → Result (Slice T)
 
+/-- [alloc::string::{alloc::string::String}::with_capacity]:
+    Source: '/rustc/library/alloc/src/string.rs', lines 493:4-493:51
+    Name pattern: [alloc::string::{alloc::string::String}::with_capacity]
+    Visibility: public -/
+@[rust_fun "alloc::string::{alloc::string::String}::with_capacity"]
+axiom alloc.string.String.with_capacity : Std.Usize → Result String
+
 /-- [alloc::string::{impl core::cmp::PartialEq<&'_0 str> for alloc::string::String}::ne]:
     Source: '/rustc/library/alloc/src/string.rs', lines 2744:12-2744:46; this code is generated from a macro invocation at: '/rustc/library/alloc/src/string.rs', lines 2764:0-2764:25
     Name pattern: [alloc::string::{core::cmp::PartialEq<alloc::string::String, &'0 str>}::ne]
@@ -5849,7 +5849,7 @@ axiom parse.artifact.io.section_hash
   : Slice Std.U8 → Result (Array Std.U8 32#usize)
 
 /-- [leap_kernel::parse::catch_worker]:
-    Source: 'src/parse.rs', lines 3483:0-3485:1 -/
+    Source: 'src/parse.rs', lines 3486:0-3488:1 -/
 axiom parse.catch_worker
   {S : Type _} {O : Type _} {R : Type _} {F : Type _}
   (coreopsfunctionFnOnceFPairSMut0ORInst : core.ops.function.FnOnce F (S × O)

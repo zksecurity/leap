@@ -2190,4 +2190,34 @@ mod group_order_tests {
             .to_string();
         assert!(err.contains("Outside") && err.contains("outside its block dependency closure"), "{err}");
     }
+
+    #[test]
+    fn auxiliary_counter_keeps_all_bits_and_never_wraps() {
+        let mut input = Input::new(NonZeroUsize::MIN);
+        let name = input.env.name("Tree");
+        let ty = input.t.node(Node::Sort(0));
+        let signature = Signature { name, params: vec![], ty };
+        let ind = Ind {
+            d: signature.into_decl(&mut input, Kind::Axiom, false, false).unwrap(),
+            params: 0,
+            indices: 0,
+            ctors: vec![],
+            nested: 0,
+            recursive: false,
+            reflexive: false,
+            all: vec![name],
+        };
+        let mut checks = Store::default();
+        let mut nested = Nested::new(&mut input, crate::limits::Config::DEFAULT, &mut checks, &[ind], &[]).unwrap();
+        nested.next = u64::MAX - 1;
+        let penultimate = nested.auxiliary_name(&mut input).unwrap();
+        let root = input.env.name("_nested");
+        assert_eq!(penultimate, input.env.num_name(root, (u64::MAX - 1).into()));
+        let before = input.env.names().len();
+        let err = nested.auxiliary_name(&mut input).unwrap_err();
+        assert_eq!(err.to_string(), "nested auxiliary name exhausted");
+        assert_eq!(nested.next, u64::MAX);
+        assert_eq!(input.env.names().len(), before + 1);
+        assert!(nested.mapping.is_empty());
+    }
 }

@@ -9,7 +9,6 @@ public import LeapRefinement.Host.Twin.Reads.L001_3
 public import LeapRefinement.Host.Twin.Reads.L001_4
 public import LeapRefinement.Host.Twin.Reads.L002_3
 public import LeapRefinement.Host.Twin.Reads.L003_0
-public import LeapRefinement.Host.Twin.Reads.L003_3
 public import LeapRefinement.Host.Twin.Reads.L003_4
 public import LeapRefinement.Host.Twin.Reads.L003_5
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -17,6 +16,7 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.Input.visible_operations
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.artifact.Input.artifact_commit_imports
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.artifact.arena.Encoder.address_literal_support_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.artifact.arena.Encoder.level
@@ -28,5 +28,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.views.
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.views.Input.enter_module_view.closure_1.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.views.Input.refresh_context
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.views.Input.register_installed_loop0
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.views.Input.register_installed_loop1
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L004_5

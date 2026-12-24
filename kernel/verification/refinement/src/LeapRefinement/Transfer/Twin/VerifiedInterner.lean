@@ -814,14 +814,14 @@ theorem verified_interner.Interner.freeze_loop.i3348346675_src
     {entries : std.collections.hash.map.Iter U32 U32}
     {own : Option InputId} {q rest : Cursor pureSignature} {r : storage.Map U32 U32}
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Leap.Host.Twin.Body.Kernel.verified_interner.Interner.freeze_loop.i3348346675.LeapRefinement.Host.Twin.Bodies.L003_5
+    (h : (Leap.Host.Twin.Body.Kernel.verified_interner.Interner.freeze_loop.i3348346675.LeapRefinement.Host.Twin.Bodies.L003_6
         hm b i base remaining entries).eval
-      (Leap.Host.Twin.Body.Kernel.verified_interner.Interner.freeze_loop.i3348346675.LeapRefinement.Host.Twin.Bodies.L003_5
+      (Leap.Host.Twin.Body.Kernel.verified_interner.Interner.freeze_loop.i3348346675.LeapRefinement.Host.Twin.Bodies.L003_6
         hm b i base remaining entries).entry q = ok (r, rest)) :
     verified_interner.Interner.freeze_loop U32.Insts.CoreHashHash core.cmp.EqU32
       U32.Insts.Leap_kernelStorageStableHash core.marker.CopyU32 core.clone.CloneU32
       PairU32U32.Insts.Leap_kernelStoragePageRecord hm b i base remaining entries = ok r := by
-  rw [Leap.Host.Twin.Body.Kernel.verified_interner.Interner.freeze_loop.i3348346675.LeapRefinement.Host.Twin.Bodies.L003_5.eq_body] at h
+  rw [Leap.Host.Twin.Body.Kernel.verified_interner.Interner.freeze_loop.i3348346675.LeapRefinement.Host.Twin.Bodies.L003_6.eq_body] at h
   refine Body.mutual_spec
     (spec := fun (_ : Unit)
       (p : std.collections.hash.map.HashMap U32 U32 rustc_hash.FxBuildHasher alloc.alloc.Global ×
@@ -892,14 +892,14 @@ theorem verified_interner.Interner.freeze.i1696678116_src
     {own : Option InputId} {q rest : Cursor pureSignature}
     {r : Bool × verified_interner.Interner U32 U32}
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Leap.Host.Twin.Body.Kernel.verified_interner.Interner.freeze.i1696678116.LeapRefinement.Host.Twin.Bodies.L003_5
+    (h : (Leap.Host.Twin.Body.Kernel.verified_interner.Interner.freeze.i1696678116.LeapRefinement.Host.Twin.Bodies.L003_6
         self).eval
-      (Leap.Host.Twin.Body.Kernel.verified_interner.Interner.freeze.i1696678116.LeapRefinement.Host.Twin.Bodies.L003_5
+      (Leap.Host.Twin.Body.Kernel.verified_interner.Interner.freeze.i1696678116.LeapRefinement.Host.Twin.Bodies.L003_6
         self).entry q = ok (r, rest)) :
     verified_interner.Interner.freeze U32.Insts.CoreHashHash core.cmp.EqU32
       U32.Insts.Leap_kernelStorageStableHash core.marker.CopyU32 core.clone.CloneU32
       PairU32U32.Insts.Leap_kernelStoragePageRecord self = ok r := by
-  rw [Leap.Host.Twin.Body.Kernel.verified_interner.Interner.freeze.i1696678116.LeapRefinement.Host.Twin.Bodies.L003_5.eq_body] at h
+  rw [Leap.Host.Twin.Body.Kernel.verified_interner.Interner.freeze.i1696678116.LeapRefinement.Host.Twin.Bodies.L003_6.eq_body] at h
   unfold verified_interner.Interner.freeze
   obtain ⟨b, hb, h⟩ := body_bind_lift_ok h
   rw [hb, bind_ok]
