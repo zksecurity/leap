@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "bench/lsp"))
 from diff import LspClient
 
 leap_bin, stock_lake, project = sys.argv[1:]
-project_dir = Path(project)
+project_dir = Path(project).resolve()
 main_file = project_dir / "App" / "Main.lean"
 main_uri = main_file.resolve().as_uri()
 
@@ -75,7 +75,7 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None) -> dict:
         client.wait_for_diagnostics(main_uri, 2)
         diags = client.diagnostics.get(main_uri)
         out["bad_import"] = [
-            (d["range"], d["severity"], d["message"].splitlines()[0])
+            (d["range"], d["severity"], d["message"])
             for d in diags
         ]
 
@@ -83,7 +83,7 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None) -> dict:
         client.wait_for_diagnostics(main_uri, 3)
         diags2 = client.diagnostics.get(main_uri)
         out["bad_submod"] = [
-            (d["range"], d["severity"], d["message"].splitlines()[0])
+            (d["range"], d["severity"], d["message"])
             for d in diags2
         ]
 
@@ -116,14 +116,13 @@ assert leap_res["bad_import"] == stock_res["bad_import"], (
     f"bad_import mismatch:\nstock={stock_res['bad_import']}\nleap={leap_res['bad_import']}"
 )
 assert leap_res["bad_import"][0][0]["start"] == {"line": 1, "character": 0}, leap_res["bad_import"]
-assert leap_res["bad_import"][0][2] == "unknown module prefix 'Nonexistent'", leap_res["bad_import"]
+assert leap_res["bad_import"][0][2].startswith(
+    "unknown module prefix 'Nonexistent'\n\nNo directory 'Nonexistent' or file 'Nonexistent.olean' in the search path entries:\n"
+), leap_res["bad_import"]
 
-assert len(leap_res["bad_submod"]) == len(stock_res["bad_submod"]) == 1, (
-    f"bad_submod count mismatch:\nstock={stock_res['bad_submod']}\nleap={leap_res['bad_submod']}"
+assert leap_res["bad_submod"] == stock_res["bad_submod"], (
+    f"bad_submod mismatch:\nstock={stock_res['bad_submod']}\nleap={leap_res['bad_submod']}"
 )
-assert leap_res["bad_submod"][0][:2] == stock_res["bad_submod"][0][:2], (
-    f"bad_submod range/severity mismatch:\nstock={stock_res['bad_submod']}\nleap={leap_res['bad_submod']}"
-)
+assert len(leap_res["bad_submod"]) == 1, leap_res["bad_submod"]
 assert leap_res["bad_submod"][0][0]["start"] == {"line": 1, "character": 0}, leap_res["bad_submod"]
 assert "of module Init.NoSuchChild.GrandChild does not exist" in leap_res["bad_submod"][0][2], leap_res["bad_submod"]
-assert "of module Init.NoSuchChild.GrandChild does not exist" in stock_res["bad_submod"][0][2], stock_res["bad_submod"]

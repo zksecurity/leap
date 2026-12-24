@@ -49,6 +49,9 @@ pub(crate) struct SessionConfig {
     pub natives: std::collections::HashMap<String, PathBuf>,
     /// Precompiled module names from the Lake plan.
     pub precompiled: Vec<String>,
+    /// Lean `.olean` search path (`Lean.initSearchPath`: `LEAN_PATH` + `<toolchain>/lib/lean`).
+    #[serde(default)]
+    pub olean_search_path: Vec<PathBuf>,
     /// Whether the LSP client supports `isSilent` diagnostics.
     pub silent_diagnostic_support: bool,
     /// Raw `InitializeParams` JSON forwarded from the client (for `LeapServer`).
@@ -322,32 +325,53 @@ fn partition_dependency_set(
     Ok((base, of, extra.into_iter().map(|(_, m)| m).collect(), rest.into_iter().map(|(_, m)| m).collect()))
 }
 
+/// Format the missing-import error message matching stock Lean's `findOLean` (`Lean/Util/Path.lean:141-156`)
+/// and `readModuleDataPartsOfMod` (`Lean/Environment.lean:2480-2483`).
+fn format_unknown_import(
+    first: &str,
+    search_path: &[PathBuf],
+    known_names: &FxHashSet<String>,
+) -> String {
+    let root = first.split('.').next().unwrap_or(first);
+    let root_dir = search_path
+        .iter()
+        .find(|p| p.join(root).is_dir() || p.join(format!("{root}.olean")).exists());
+    let fallback_root = if root_dir.is_none() {
+        let dot_root = format!("{root}.");
+        let root_exists =
+            known_names.contains(root) || known_names.iter().any(|n| n.starts_with(&dot_root));
+        root_exists.then(|| search_path.first()).flatten()
+    } else {
+        None
+    };
+    if let Some(dir) = root_dir.or(fallback_root) {
+        let mut m_file = dir.clone();
+        for part in first.split('.') {
+            m_file.push(part);
+        }
+        let mut os = m_file.into_os_string();
+        os.push(".olean");
+        let m_file = PathBuf::from(os);
+        format!("object file '{}' of module {first} does not exist", m_file.display())
+    } else {
+        let entries: Vec<String> = search_path.iter().map(|p| p.display().to_string()).collect();
+        format!(
+            "unknown module prefix '{root}'\n\nNo directory '{root}' or file '{root}.olean' in the search path entries:\n{}",
+            entries.join("\n")
+        )
+    }
+}
+
 /// The fatal error of a file importing the modules `missing`, which its dependency set lacks:
-/// reports at `HeaderSyntax.startPos`, matching stock Lean's `processHeaderCore` and `findOLean`
-/// (`unknown module prefix '<root>'` when the root package does not exist, or
-/// `object file '<path>.olean' of module <mod> does not exist` when the root exists).
+/// reports at `HeaderSyntax.startPos`, matching stock Lean's `processHeaderCore` and `findOLean`.
 fn unknown_imports(
     text: &str,
+    search_path: &[PathBuf],
     known_names: &FxHashSet<String>,
     missing: Vec<String>,
 ) -> (usize, String) {
     let header_start = crate::parse::module::raw_header_start_pos(text);
-    let first = &missing[0];
-    let root = first.split('.').next().unwrap_or(first);
-    let dot_root = format!("{root}.");
-    let root_exists = known_names.contains(root)
-        || known_names.iter().any(|n| n.starts_with(&dot_root));
-    if !root_exists {
-        (
-            header_start,
-            format!(
-                "unknown module prefix '{root}'\n\nNo directory '{root}' or file '{root}.olean' in the search path entries"
-            ),
-        )
-    } else {
-        let path = first.replace('.', "/");
-        (header_start, format!("object file '{path}.olean' of module {first} does not exist"))
-    }
+    (header_start, format_unknown_import(&missing[0], search_path, known_names))
 }
 
 /// Build a single-module `Layout` over `base` + `extra` + `target_module`.
@@ -359,6 +383,8 @@ fn build_session_layout(
     target_file: &Path,
     is_module: bool,
     direct_imports: &[plan::Import],
+    search_path: &[PathBuf],
+    known_names: &FxHashSet<String>,
 ) -> Result<Layout, String> {
     let mut names: Vec<String> = base.names().map(String::from).collect();
     let mut imports = base.imports();
@@ -391,12 +417,7 @@ fn build_session_layout(
     let mut target_imports = Vec::with_capacity(direct_imports.len());
     for imp in direct_imports {
         let &j = index.get(imp.module.as_str()).ok_or_else(|| {
-            format!(
-                "unknown module prefix '{}'\n\nNo directory '{}' or file '{}.olean' in the search path entries",
-                imp.module,
-                imp.module.replace('.', "/"),
-                imp.module.replace('.', "/")
-            )
+            format_unknown_import(&imp.module, search_path, known_names)
         })?;
         target_imports.push((j, imp.flags()));
     }
@@ -946,7 +967,7 @@ impl LspSession {
         let set = DependencySet::load(&config.set_dir);
         let known_names: FxHashSet<String> = set.names().map(str::to_owned).collect();
         let (base, of, extra, rest) = partition_dependency_set(set, &config.module_name, &direct_imports)
-            .map_err(|missing| unknown_imports(text, &known_names, missing))?;
+            .map_err(|missing| unknown_imports(text, &config.olean_search_path, &known_names, missing))?;
         // When `base` is a project dependency layer above the toolchain, compute roots from `base` itself
         // (all leaf modules in `base`) so the template specification depends only on `base` and never misses
         // when a workspace rebuild changes the subset of workspace modules in `ws.set()`.
@@ -1008,7 +1029,7 @@ impl LspSession {
         let set = DependencySet::load(&config.set_dir);
         let known_names: FxHashSet<String> = set.names().map(str::to_owned).collect();
         let (base_deps, of, extra, _) = partition_dependency_set(set, &config.module_name, &direct_imports)
-            .map_err(|missing| unknown_imports(text, &known_names, missing))?;
+            .map_err(|missing| unknown_imports(text, &config.olean_search_path, &known_names, missing))?;
         let learned_dir = base.learned_dir();
         let dep_sections = base.cx.e.m.root_kernels.sources.image.as_ref().map(|(_, sections)| sections.clone());
         let LspBase { mut cx, base_key, of: base_of, work_dir, deps_lease, kernel_lease, set_reader_lease: base_reader_lease } = base;
@@ -1039,6 +1060,8 @@ impl LspSession {
             &config.file_path,
             is_module,
             &direct_imports,
+            &config.olean_search_path,
+            &known_names,
         )
         .map_err(|e| (0usize, e))?;
         let old_target_k = layout.names.len() - 1;
@@ -2780,5 +2803,53 @@ mod tests {
         assert_eq!(layer_split(layers, Some(4)), 3);
         assert_eq!(layer_split(layers, Some(2)), 2);
         assert_eq!(layer_split(layers, None), 3);
+    }
+
+    #[test]
+    fn unknown_import_formats_search_path_and_full_olean_path() {
+        use rustc_hash::FxHashSet;
+        use std::path::PathBuf;
+
+        let tmp = std::env::temp_dir().join(format!("leap-unknown-imp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let ws_lib = tmp.join("ws/lib/lean");
+        let tc_lib = tmp.join("tc/lib/lean");
+        std::fs::create_dir_all(&ws_lib).unwrap();
+        std::fs::create_dir_all(tc_lib.join("Init")).unwrap();
+
+        let sp = vec![ws_lib.clone(), tc_lib.clone()];
+        let mut known = FxHashSet::default();
+        known.insert("Init".to_owned());
+        known.insert("App.Main".to_owned());
+
+        let unknown = super::format_unknown_import("NoSuch.Mod", &sp, &known);
+        assert_eq!(
+            unknown,
+            format!(
+                "unknown module prefix 'NoSuch'\n\nNo directory 'NoSuch' or file 'NoSuch.olean' in the search path entries:\n{}\n{}",
+                ws_lib.display(),
+                tc_lib.display(),
+            )
+        );
+
+        let missing_tc = super::format_unknown_import("Init.NoSuch.Child", &sp, &known);
+        assert_eq!(
+            missing_tc,
+            format!(
+                "object file '{}' of module Init.NoSuch.Child does not exist",
+                tc_lib.join("Init/NoSuch/Child.olean").display(),
+            )
+        );
+
+        let missing_ws = super::format_unknown_import("App.Missing", &sp, &known);
+        assert_eq!(
+            missing_ws,
+            format!(
+                "object file '{}' of module App.Missing does not exist",
+                ws_lib.join("App/Missing.olean").display(),
+            )
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
