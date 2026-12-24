@@ -164,10 +164,6 @@ pub trait Host {
     /// Record a `TermInfo` referencing `decl` at `stx` when `decl` is in the environment (`addCategoryInfo`,
     /// `addAliasInfo`, `elabParserName?`, `with_annotate_term`).
     fn add_const_term_info(&mut self, _stx: &Stx, _decl: Name) {}
-    /// Wrap `f` in `withSaveInfoContext` + `withSaveParentDeclInfoContext decl` (`elabAuxDef` -> `elabMutualDef`).
-    fn with_parent_decl_info<T>(&mut self, _decl: Name, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
-        f(self)
-    }
 }
 
 /// What a command adds: constants in order, parser entries with how they are in force, and for the

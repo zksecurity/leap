@@ -115,15 +115,18 @@ impl<C: Core> Host for ElabHost<'_, C> {
     fn take_section_variable_scopes(&mut self) {
         self.e.take_section_variable_scopes();
     }
-    type DeclContext = crate::elab::hygiene::DeclQuotOuter;
+    type DeclContext = (crate::elab::hygiene::DeclQuotOuter, bool, Name);
     fn enter_decl_context(&mut self, decl: Name) -> Self::DeclContext {
         let names = &mut self.e.m.st().names;
         let last = names.last_str(decl).expect("an auxiliary definition's name").to_string();
         let id = names.str(Name::ANON, &last);
         let hint = crate::elab::hygiene::names_hash(names, &[id]);
-        self.e.enter_decl_quot_context(hint)
+        let quot = self.e.enter_decl_quot_context(hint);
+        let info = self.e.enter_parent_decl_info_context();
+        (quot, info, decl)
     }
-    fn leave_decl_context(&mut self, outer: Self::DeclContext) {
+    fn leave_decl_context(&mut self, (outer, info, decl): Self::DeclContext) {
+        let _ = self.e.leave_parent_decl_info_context(info, decl);
         self.e.leave_decl_quot_context(outer);
     }
     fn hygiene(&self) -> bool {
@@ -207,26 +210,6 @@ impl<C: Core> Host for ElabHost<'_, C> {
             me.add_term_info(&syn, e, None, None, crate::elab::info_tree::Elaborator::Anonymous, false);
             Ok(())
         });
-    }
-    fn with_parent_decl_info<T>(&mut self, decl: Name, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
-        if !self.e.info.enabled {
-            return f(self);
-        }
-        let mut view = self.view.clone();
-        let mut res: Option<R<T>> = None;
-        let saved = self.e.with_save_info_context(|e| {
-            e.with_save_parent_decl_info_context(decl, |e| {
-                let mut h = ElabHost { e, view: view.clone() };
-                res = Some(f(&mut h));
-                view = h.view;
-                Ok(())
-            })
-        });
-        self.view = view;
-        if let Err(e) = saved {
-            return Err(e.into());
-        }
-        res.expect("parent decl info closure ran")
     }
 }
 

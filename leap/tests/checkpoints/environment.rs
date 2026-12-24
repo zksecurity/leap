@@ -4293,28 +4293,10 @@ run_cmd do
 fn syntax_cmds_and_let_rec_info_tree_matches_stock() {
     use std::process::Command;
 
-    let leap = leap_elab();
-    let elan = std::env::var_os("ELAN_HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(std::env::var("HOME").unwrap()).join(".elan"));
-    let toolchain = env!("LEAN_TOOLCHAIN").replace('/', "--").replace(':', "---");
-    let root = std::env::temp_dir().join(format!(
-        "leap-syntax-info-tree-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
-    let leap_home = root.join("home");
-    std::fs::create_dir_all(&leap_home).unwrap();
-    let real_home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
-    for rel in ["code/leap-scratch", ".cache/leap", ".elan"] {
-        let src = real_home.join(rel);
-        if src.exists() {
-            let dst = leap_home.join(rel);
-            std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
-            let _ = std::os::unix::fs::symlink(&src, &dst);
-        }
-    }
+    let fixture = Project::temporary("syntax_info_tree");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
 
     let linter_src = r#"import Lean.Server.References
 
@@ -4415,7 +4397,6 @@ where
 
     let stock_out = run(&root.join("stock"), &elan.join("toolchains").join(toolchain).join("bin/lake"), None);
     let leap_out = run(&root.join("leap"), &leap, Some(&leap_home));
-    let _ = std::fs::remove_dir_all(&root);
     let stock_refs = extract_refs(&stock_out);
     let leap_refs = extract_refs(&leap_out);
     assert!(stock_refs.len() >= 9, "expected >= 9 REFS_CMD lines from stock:\n{stock_out}");
