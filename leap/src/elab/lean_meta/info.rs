@@ -2819,6 +2819,78 @@ fn freeze_info_tree_in<C: Core>(rt: &mut Rt<H<C>>, mctx: Option<Ref<'_, MetavarC
     }
 }
 
+/// Cap every uncapped `CommandContextInfo` inside `t` to the command's frozen end-of-command
+/// snapshot (`snap_env`). Nested contexts inherit the end-of-command environment and extension state.
+fn cap_lsp_info_tree<C: Core>(
+    rt: &mut Rt<H<C>>,
+    t: Ref<'_, lean::InfoTree>,
+    snap_env: Ref<'_>,
+) -> R<Obj<lean::InfoTree>> {
+    use lean::{InfoTreeView as TV, PartialContextInfoView as CV};
+    match t.view() {
+        TV::Context(c) => {
+            let pci = c.i();
+            let new_pci = match pci.view() {
+                CV::CommandCtx(cc) => {
+                    let ci = cc.info();
+                    let new_env = env::cap_env_to_lsp_snapshot(rt, ci.env(), snap_env)?;
+                    let new_cmd_env = match ci.cmd_env().get() {
+                        Some(ce) => {
+                            let capped = env::cap_env_to_lsp_snapshot(rt, ce, snap_env)?;
+                            if capped.borrow().same(ce) {
+                                None
+                            } else {
+                                Some(Obj::<Opt<Any>>::some(capped))
+                            }
+                        }
+                        None => None,
+                    };
+                    if new_env.borrow().same(ci.env()) && new_cmd_env.is_none() {
+                        pci.to_owned()
+                    } else {
+                        let mut ci_mut = ci.to_owned().into_mut();
+                        ci_mut.set_env(new_env);
+                        if let Some(ce) = new_cmd_env {
+                            ci_mut.set_cmd_env(ce);
+                        }
+                        Obj::<lean::PartialContextInfo>::command_ctx(ci_mut.into_obj())
+                    }
+                }
+                _ => pci.to_owned(),
+            };
+            let new_t = cap_lsp_info_tree(rt, c.t(), snap_env)?;
+            if new_pci.borrow().same(pci) && new_t.borrow().same(c.t()) {
+                Ok(t.to_owned())
+            } else {
+                Ok(Obj::<lean::InfoTree>::context(new_pci, new_t))
+            }
+        }
+        TV::Node(n) => {
+            let new_cs = state::pa_map_ref(n.children(), &mut |ch| cap_lsp_info_tree(rt, ch, snap_env))?;
+            if new_cs.borrow().same(n.children()) {
+                Ok(t.to_owned())
+            } else {
+                Ok(Obj::<lean::InfoTree>::node(n.i().to_owned(), new_cs))
+            }
+        }
+        TV::Hole(_) => Ok(t.to_owned()),
+    }
+}
+
+/// Cap `CommandContextInfo` environments inside a command's info trees to `snap_env`'s constant cap
+/// and frozen extension version so later commands cannot leak into earlier snapshots' completion/hover.
+pub(super) fn cap_lsp_info_trees<C: Core>(
+    rt: &mut Rt<H<C>>,
+    trees: Obj<Array<lean::InfoTree>>,
+    snap_env: Ref<'_>,
+) -> R<Obj<Array<lean::InfoTree>>> {
+    let mut out = Vec::with_capacity(trees.borrow().len());
+    for t in trees.borrow().iter() {
+        out.push(cap_lsp_info_tree(rt, t, snap_env)?);
+    }
+    Ok(Obj::array_of(out.into_iter()))
+}
+
 lean_rt::prim! {
     /// `Leap.freezeExpr (e : @&)`.
     fn freeze_expr[C: Core](rt: H<C>) for lean_rt::overrides::LeapFreezeExpr => (e) -> Obj<lean::Expr> {
