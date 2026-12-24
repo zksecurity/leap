@@ -31,7 +31,7 @@ private theorem RecursorReads.after_name {before after : env.Environment} {pre r
   exact ⟨nameBacking_reads frame names keys intern nameMap, declsEq.symm ▸ decls⟩
 
 /-- Intern both recursor names and check collisions before each recursive call. -/
-theorem inductive.Nested.recursor_names_loop_src {inds : Slice inductive.Ind}
+theorem inductive.Nested.recursor_names_loop_src {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor}
     {iter : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter inductive.Ind)}
     {n : inductive.Nested} {input out : parse.Input}
     {aux : alloc.vec.Vec U32} {recMap : alloc.vec.Vec (U32 × U32)}
@@ -45,22 +45,24 @@ theorem inductive.Nested.recursor_names_loop_src {inds : Slice inductive.Ind}
       FlatBaseOK PairArcStrU32.Insts.Leap_kernelStoragePageRecord fm.deref.entries)
     (decls : ∀ fm, input.env.decls.deref.flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord fm.deref.entries)
+    (closures : FlatBaseOK Accessors.GetKind.VecU64.kind.record input.views.closures)
     (legal : AllReplies (LegalReply pureClosures own) q)
-    (run : (Twin.Body.Kernel.inductive.Nested.recursor_names_loop inds iter n input aux recMap).eval
-      (Twin.Body.Kernel.inductive.Nested.recursor_names_loop inds iter n input aux recMap).entry q =
+    (run : (Twin.Body.Kernel.inductive.Nested.recursor_names_loop inds ctors iter n input aux recMap).eval
+      (Twin.Body.Kernel.inductive.Nested.recursor_names_loop inds ctors iter n input aux recMap).entry q =
         .ok ((r, out), rest)) :
-    inductive.Nested.recursor_names_loop inds iter n input aux recMap = .ok (r, out) := by
+    inductive.Nested.recursor_names_loop inds ctors iter n input aux recMap = .ok (r, out) := by
   rw [Twin.Body.Kernel.inductive.Nested.recursor_names_loop.eq_body] at run
-  let spec (_ : Unit) (p : Slice inductive.Ind × RecursorIter × inductive.Nested × parse.Input ×
+  let spec (_ : Unit) (p : Slice inductive.Ind × Slice inductive.Ctor × RecursorIter × inductive.Nested × parse.Input ×
       alloc.vec.Vec U32 × alloc.vec.Vec (U32 × U32))
       (cursor : Cursor pureSignature) (out : RecursorResult × parse.Input) (_ : Cursor pureSignature) :=
-    let (inds, iter, n, input, aux, recMap) := p
-    RecursorReads input.env → AllReplies (LegalReply pureClosures own) cursor →
-      inductive.Nested.recursor_names_loop inds iter n input aux recMap = Result.ok out
-  refine Body.mutual_spec (spec := spec) _ ?_ () (inds, iter, n, input, aux, recMap)
-    q (r, out) rest run ⟨⟨names, keys, intern, nameMap⟩, decls⟩ legal
-  intro _ ⟨inds, iter, n, input, aux, recMap⟩ calls ih cursor out tail run wf legal
-  dsimp only at wf run ⊢
+    let (inds, ctors, iter, n, input, aux, recMap) := p
+    RecursorReads input.env → FlatBaseOK Accessors.GetKind.VecU64.kind.record input.views.closures →
+      AllReplies (LegalReply pureClosures own) cursor →
+      inductive.Nested.recursor_names_loop inds ctors iter n input aux recMap = Result.ok out
+  refine Body.mutual_spec (spec := spec) _ ?_ () (inds, ctors, iter, n, input, aux, recMap)
+    q (r, out) rest run ⟨⟨names, keys, intern, nameMap⟩, decls⟩ closures legal
+  intro _ ⟨inds, ctors, iter, n, input, aux, recMap⟩ calls ih cursor out tail run wf closure legal
+  dsimp only at wf closure run ⊢
   rw [inductive.Nested.recursor_names_loop.eq_def]
   obtain ⟨⟨next, iter⟩, iterEq, run⟩ := bind_lift_ok run
   rw [iterEq, bind_ok]
@@ -89,18 +91,76 @@ theorem inductive.Nested.recursor_names_loop_src {inds : Slice inductive.Ind}
     have legalNew := allReplies_suffix (preNew ▸ legalOld)
     rw [newEq, bind_ok]
     simp only [Aeneas.Std.uncurry_apply_pair]
-    obtain ⟨taken, _, takenRun, run⟩ := bind_body_ok run
-    have takenEq := env.Environment.taken_src wfNew.2 wfNew.1.2.1 legalNew takenRun
-    obtain ⟨_, preTaken⟩ := body_prefix _ _ takenRun
-    have legalTaken := allReplies_suffix (preTaken ▸ legalNew)
-    rw [takenEq, bind_ok]
+    obtain ⟨⟨display, nextInput⟩, _, displayRun, run⟩ := bind_body_ok run
+    obtain ⟨displayEq, frame, views⟩ := parse.views.Input.display_name_replay wfNew.1.1 wfNew.1.2.1
+      wfNew.1.2.2.1 wfNew.1.2.2.2 legalNew displayRun
+    have declEq : nextInput.env.decls = e'.decls := congrArg (·.2.2.2.2) frame
+    have wfNext : RecursorReads nextInput.env :=
+      ⟨nameBacking_reads frame wfNew.1.1 wfNew.1.2.1 wfNew.1.2.2.1 wfNew.1.2.2.2, declEq.symm ▸ wfNew.2⟩
+    have cl : FlatBaseOK Accessors.GetKind.VecU64.kind.record nextInput.views.closures := by
+      rw [views]; exact closure
+    obtain ⟨_, preDisplay⟩ := body_prefix _ _ displayRun
+    have legal0 := allReplies_suffix (preDisplay ▸ legalNew)
+    rw [displayEq, bind_ok]
+    simp only [Aeneas.Std.uncurry_apply_pair]
+    obtain ⟨taken, _, run0, run⟩ := bind_body_ok run
+    have eq0 := env.Environment.taken_src wfNext.2 wfNext.1.2.1 legal0 run0
+    obtain ⟨_, pre0⟩ := body_prefix _ _ run0
+    have legal1 := allReplies_suffix (pre0 ▸ legal0)
+    rw [eq0, bind_ok]
     by_cases collision : taken = true
     · rw [ite_eq_left collision]
       exact (MBody.evalWith_lift_ok ((evalWith_dite_pos collision).symm.trans run)).1
     rw [ite_eq_right collision]
     replace run := (evalWith_dite_neg collision).symm.trans run
+    obtain ⟨declared, _, run1, run⟩ := bind_body_ok run
+    have eq1 := parse.views.Input.declared_src (fun _ hm => by cases Result.ok_injective hm; exact wfNext.2) cl legal1 run1
+    obtain ⟨_, pre1⟩ := body_prefix _ _ run1
+    have legal2 := allReplies_suffix (pre1 ▸ legal1)
+    rw [eq1, bind_ok]
+    by_cases collision : declared = true
+    · rw [ite_eq_left collision]
+      exact (MBody.evalWith_lift_ok ((evalWith_dite_pos collision).symm.trans run)).1
+    rw [ite_eq_right collision]
+    replace run := (evalWith_dite_neg collision).symm.trans run
+    obtain ⟨reserved, _, run2, run⟩ := bind_body_ok run
+    have eq2 := parse.views.Input.visible_reservation_src wfNext.1.2.1 wfNext.2 cl legal2 run2
+    obtain ⟨_, pre2⟩ := body_prefix _ _ run2
+    have legal3 := allReplies_suffix (pre2 ▸ legal2)
+    rw [eq2, bind_ok]
+    by_cases collision : reserved = true
+    · rw [ite_eq_left collision]
+      exact (MBody.evalWith_lift_ok ((evalWith_dite_pos collision).symm.trans run)).1
+    rw [ite_eq_right collision]
+    replace run := (evalWith_dite_neg collision).symm.trans run
+    obtain ⟨_, itEq3, run⟩ := bind_lift_ok run
+    rw [itEq3, bind_ok]
+    obtain ⟨⟨displayInd, _⟩, _, run3, run⟩ := bind_body_ok run
+    have eq3 := StdModel.any.i1377568272_src legal3 run3
+    obtain ⟨_, pre3⟩ := body_prefix _ _ run3
+    have legal4 := allReplies_suffix (pre3 ▸ legal3)
+    rw [eq3, bind_ok]
+    simp only [Aeneas.Std.uncurry_apply_pair]
+    by_cases collision : displayInd = true
+    · rw [ite_eq_left collision]
+      exact (MBody.evalWith_lift_ok ((evalWith_dite_pos collision).symm.trans run)).1
+    rw [ite_eq_right collision]
+    replace run := (evalWith_dite_neg collision).symm.trans run
+    obtain ⟨_, itEq4, run⟩ := bind_lift_ok run
+    rw [itEq4, bind_ok]
+    obtain ⟨⟨displayCtor, _⟩, _, run4, run⟩ := bind_body_ok run
+    have eq4 := StdModel.any.i3317020224_src legal4 run4
+    obtain ⟨_, pre4⟩ := body_prefix _ _ run4
+    have legal5 := allReplies_suffix (pre4 ▸ legal4)
+    rw [eq4, bind_ok]
+    simp only [Aeneas.Std.uncurry_apply_pair]
+    by_cases collision : displayCtor = true
+    · rw [ite_eq_left collision]
+      exact (MBody.evalWith_lift_ok ((evalWith_dite_pos collision).symm.trans run)).1
+    rw [ite_eq_right collision]
+    replace run := (evalWith_dite_neg collision).symm.trans run
     obtain ⟨_, sliceEq, run⟩ := bind_lift_ok run
-    rw [sliceEq, bind_ok]
+    rw [← itEq3, sliceEq, bind_ok]
     obtain ⟨⟨former, _⟩, formerEq, run⟩ := bind_lift_ok run
     rw [formerEq, bind_ok]
     simp only [Aeneas.Std.uncurry_apply_pair]
@@ -123,10 +183,10 @@ theorem inductive.Nested.recursor_names_loop_src {inds : Slice inductive.Ind}
     rw [auxEq, bind_ok]
     obtain ⟨_, mapEq, run⟩ := bind_lift_ok run
     rw [mapEq, bind_ok]
-    exact ih () _ _ _ _ (MBody.evalWith_call_ok run) wfNew legalTaken
+    exact ih () _ _ _ _ (MBody.evalWith_call_ok run) wfNext cl legal5
 
 /-- Replay the nested recursor-name scan starting from the public recursor names. -/
-theorem inductive.Nested.recursor_names_src {n : inductive.Nested} {inds : Slice inductive.Ind}
+theorem inductive.Nested.recursor_names_src {n : inductive.Nested} {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor}
     {recnames : Slice U32} {input out : parse.Input}
     {r : core.result.Result (alloc.vec.Vec U32 × alloc.vec.Vec (U32 × U32)) (error_ast.Error error.Diagnostic)}
     {own : Option InputId} {q rest : Cursor pureSignature}
@@ -138,10 +198,11 @@ theorem inductive.Nested.recursor_names_src {n : inductive.Nested} {inds : Slice
       FlatBaseOK PairArcStrU32.Insts.Leap_kernelStoragePageRecord fm.deref.entries)
     (decls : ∀ fm, input.env.decls.deref.flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord fm.deref.entries)
+    (closures : FlatBaseOK Accessors.GetKind.VecU64.kind.record input.views.closures)
     (legal : AllReplies (LegalReply pureClosures own) q)
-    (run : (Twin.Body.Kernel.inductive.Nested.recursor_names n input inds recnames).eval
-      (Twin.Body.Kernel.inductive.Nested.recursor_names n input inds recnames).entry q = .ok ((r, out), rest)) :
-    n.recursor_names input inds recnames = .ok (r, out) := by
+    (run : (Twin.Body.Kernel.inductive.Nested.recursor_names n input inds ctors recnames).eval
+      (Twin.Body.Kernel.inductive.Nested.recursor_names n input inds ctors recnames).entry q = .ok ((r, out), rest)) :
+    n.recursor_names input inds ctors recnames = .ok (r, out) := by
   rw [Twin.Body.Kernel.inductive.Nested.recursor_names.eq_body] at run
   rw [inductive.Nested.recursor_names.eq_def]
   obtain ⟨_, namesEq, run⟩ := body_bind_lift_ok run
@@ -150,7 +211,7 @@ theorem inductive.Nested.recursor_names_src {n : inductive.Nested} {inds : Slice
   iterate 3
     obtain ⟨_, stepEq, run⟩ := body_bind_lift_ok run
     rw [stepEq, bind_ok]
-  exact inductive.Nested.recursor_names_loop_src names keys intern nameMap decls legal run
+  exact inductive.Nested.recursor_names_loop_src names keys intern nameMap decls closures legal run
 
 /-- `validate_all`'s formatting closure (`inductive.rs:1041`): when no declaration was found, it reads the
 captured name from the environment's names arena to format the unknown-constant error; the rest is pure
