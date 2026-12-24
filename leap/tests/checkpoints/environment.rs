@@ -3156,7 +3156,7 @@ fn lsp_interactive_requests_answer_promptly() {
 #[test]
 fn repeated_theorems_can_mention_repeated_proofs() {
     let a = ("CompPoly.Bivariate.CMvEquiv", "theorem helper : True := trivial\ntheorem T : helper = helper := rfl\n");
-    let b = ("CompPoly.Data.Bytes.Bias", "theorem helper : True := True.intro\ntheorem T : helper = helper := Eq.refl _\n");
+    let b = ("CompPoly.Data.Bytes.Bias", "theorem helper : True := True.intro\ntheorem T : helper = helper := rfl\n");
     let c = ("CompPoly.Data.Classes.LawfulBEq", "theorem helper : True := by constructor\n");
     let ab = ("CompPoly.Data.Option.Lemmas", "import CompPoly.Bivariate.CMvEquiv\nimport CompPoly.Data.Bytes.Bias\ntheorem fromAB : helper = helper := T\n");
     check_project(&[a, b, ab, ("CompPoly", "import CompPoly.Data.Bytes.Bias\nimport CompPoly.Bivariate.CMvEquiv\nimport CompPoly.Data.Option.Lemmas\ntheorem fromBA : helper = helper := T.trans fromAB\n")]);
