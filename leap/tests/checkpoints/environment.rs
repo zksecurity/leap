@@ -3648,7 +3648,7 @@ def mkPoly {α : Type} {elem : α} (x : α) : α := x
 axiom irrVal : IrrFn
 def alreadyPi : {firstName : Nat} → Bool := fun {_} => true
 def chooseTy : Nat → Type | 0 => Nat → Nat | _ + 1 => Nat
-def mkChoose : (n : Nat) → chooseTy n | 0 => fun k => k | _ + 1 => 0
+def mkChoose : (n : Nat) → chooseTy n | 0 => fun k => k | _ + 1 => (0 : Nat)
 
 run_cmd do
   let piImp := Expr.forallE `impA (mkConst ``Nat) (mkConst ``Bool) .implicit
