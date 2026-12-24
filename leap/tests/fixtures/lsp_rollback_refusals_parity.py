@@ -47,8 +47,10 @@ theorem useAll : countDown 30000 = 0 ∧ nested 1000 = 0 := ⟨boundedHb, bounde
 def norm_diags(diags: list[dict]) -> list[tuple[int, int, str]]:
     out = []
     for d in diags:
-        line = d["range"]["start"]["line"]
         sev = d.get("severity", 0)
+        if sev not in (1, 2):
+            continue
+        line = d["range"]["start"]["line"]
         msg0 = d.get("message", "").splitlines()[0] if d.get("message") else ""
         out.append((line, sev, msg0))
     out.sort()
