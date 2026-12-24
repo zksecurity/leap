@@ -135,6 +135,9 @@ struct CommandSnapshot {
     elab: CommandElabSnapshot,
     linters: FrontendLinterCheckpoint,
     kernel: Option<crate::kernel::worker::KernelCommandCheckpoint>,
+    /// Whether this command's declarations completed kernel checking cleanly (so its snapshot
+    /// diagnostics and `consts` reflect the kernel's verdict and may be reused across edits).
+    kernel_checked: bool,
     fe_saved: FrontendSaved,
     file_mark: FileMark,
     parser_entries_len: usize,
@@ -181,6 +184,9 @@ pub(crate) struct LspSession {
     aliases: Arc<FxHashMap<Name, AliasInfo>>,
     native_module: crate::kernel::worker::NativeModule,
     consts: Vec<crate::env::Const>,
+    /// Per-declaration kernel check limits (`maxHeartbeats` / `maxRecDepth`), keyed by `env` index,
+    /// preserved across full module rollbacks (`rollback_module` clears the kernel's copy).
+    decl_limits: rustc_hash::FxHashMap<usize, crate::kernel::worker::CheckLimit>,
     parser_entries: Vec<(Option<Name>, ParserEntry)>,
     registered_parser_decls: Vec<Name>,
     snapshots: Vec<CommandSnapshot>,
@@ -1350,6 +1356,7 @@ impl LspSession {
             elab: cx.e.save_command_snapshot(),
             linters: lean_meta::save_frontend_linters(&mut cx.e),
             kernel: kernel_cp0,
+            kernel_checked: true,
             fe_saved: fe.save(),
             file_mark: fe.file.mark(),
             parser_entries_len: 0,
@@ -1367,6 +1374,7 @@ impl LspSession {
             aliases,
             native_module,
             consts: Vec::new(),
+            decl_limits: rustc_hash::FxHashMap::default(),
             parser_entries: Vec::new(),
             registered_parser_decls: Vec::new(),
             snapshots: vec![snap0],
@@ -1398,8 +1406,11 @@ impl LspSession {
     }
 
     /// Roll back all elaborator, parser, linter, and kernel state to `snapshots[keep]`.
-    /// If the checkpoint no longer identifies the checked prefix, resubmit the retained declarations.
-    fn rollback_to(&mut self, keep: usize, new_text: &str, force_kernel_rollback: bool) -> Result<usize, String> {
+    /// If the checkpoint no longer identifies the checked prefix, resubmit the retained declarations
+    /// under their original limits. If any retained declaration is refused on resubmit, fall back to
+    /// snapshot 0 so the caller re-elaborates and reports every refusal instead of reusing stale diagnostics.
+    /// Returns `(actual_keep, kernel_resubmitted)`.
+    fn rollback_to(&mut self, keep: usize, new_text: &str, force_kernel_rollback: bool) -> Result<(usize, usize), String> {
         debug_assert!(keep < self.snapshots.len());
         let dropped_cmds = self.snapshots.len() - 1 > keep;
         self.snapshots.truncate(keep + 1);
@@ -1407,6 +1418,10 @@ impl LspSession {
         let snap = &self.snapshots[keep];
 
         self.cx.e.restore_command_snapshot(&snap.elab);
+        // Retained snapshots have already completed kernel checking; clear any `kernel_pending`
+        // entries saved before `flush_import_lints!` drained them.
+        self.cx.e.m.kernel_pending.clear();
+        self.decl_limits.retain(|&idx, _| idx < self.cx.e.m.env.len());
         self.cx.e.reset();
         lean_meta::restore_frontend_linters(&mut self.cx.e, &snap.linters);
 
@@ -1441,23 +1456,25 @@ impl LspSession {
                 None => false,
             };
             if !fast_ok {
-                kernel.rollback_module().unwrap_or_else(|reason| panic!("{reason}"));
-                kernel.begin_module(self.native_module.clone()).map_err(|error| match error {
-                    crate::kernel::worker::RequestError::Refused(reason) => reason,
-                    crate::kernel::worker::RequestError::Irreversible(reason) => panic!("{reason}"),
-                })?;
-                if !own_refs.is_empty() {
-                    kernel.submit(&self.cx.e.m.st, &self.cx.e.m.env, &own_refs)?;
-                    kernel.finish()?;
-                    let _ = kernel.take_refusals();
-                    resubmitted = own_refs.len();
+                let accepted = resubmit_retained_prefix(
+                    kernel,
+                    &self.cx.e.m.st,
+                    &self.cx.e.m.env,
+                    &self.native_module,
+                    &own_refs,
+                    &self.decl_limits,
+                    keep > 0,
+                )?;
+                if !accepted {
+                    return self.rollback_to(0, new_text, true);
                 }
+                resubmitted = own_refs.len();
                 if let Ok(cp) = kernel.command_checkpoint(self.cx.e.m.env.len()) {
                     self.snapshots[keep].kernel = Some(cp);
                 }
             }
         }
-        Ok(resubmitted)
+        Ok((keep, resubmitted))
     }
 
     pub(crate) fn kernel_failure(&self) -> Option<&str> {
@@ -1510,7 +1527,7 @@ impl LspSession {
                 // Whitespace/comment change inside header (same imports): re-parse header cleanly
                 // to update `header_end` and roll back to post-header snapshot 0.
                 match self.rollback_to(0, new_text, false) {
-                    Ok(n) => kernel_resubmitted = n,
+                    Ok((_, n)) => kernel_resubmitted = n,
                     Err(reason) => {
                         emit(ElaborateEvent::Fatal {
                             diagnostics: vec![fatal_header_diagnostic(file_map, 0, reason)],
@@ -1544,14 +1561,17 @@ impl LspSession {
                 let mut keep = 0usize;
                 for i in 1..self.snapshots.len() {
                     let s = &self.snapshots[i];
-                    if s.raw_end < diff_pos && s.token_end < diff_pos {
+                    if s.kernel_checked && s.raw_end < diff_pos && s.token_end < diff_pos {
                         keep = i;
                     } else {
                         break;
                     }
                 }
                 match self.rollback_to(keep, new_text, false) {
-                    Ok(n) => kernel_resubmitted = n,
+                    Ok((actual_keep, n)) => {
+                        kernel_resubmitted = n;
+                        actual_keep
+                    }
                     Err(reason) => {
                         emit(ElaborateEvent::Fatal {
                             diagnostics: vec![fatal_header_diagnostic(file_map, 0, reason)],
@@ -1559,7 +1579,6 @@ impl LspSession {
                         return ElaborateOutcome::Fatal;
                     }
                 }
-                keep
             }
         };
 
@@ -1617,8 +1636,8 @@ impl LspSession {
                     pending_import_lints.clear();
                     self.cx.e.suppress_elab_errors = false;
                     let last_idx = snap_idx.saturating_sub(1);
-                    let valid_end = self.snapshots[last_idx].raw_end.min(new_text.len());
-                    let _ = self.rollback_to(last_idx, new_text, true);
+                    let actual_keep = self.rollback_to(last_idx, new_text, true).map_or(0, |(k, _)| k);
+                    let valid_end = self.snapshots[actual_keep].raw_end.min(new_text.len());
                     self.last_text = new_text[..valid_end].to_owned();
                     return ElaborateOutcome::Cancelled;
                 }
@@ -1665,8 +1684,8 @@ impl LspSession {
                     pending_import_lints.clear();
                     self.cx.e.suppress_elab_errors = false;
                     let last_idx = snap_idx.saturating_sub(1);
-                    let valid_end = self.snapshots[last_idx].raw_end.min(new_text.len());
-                    let _ = self.rollback_to(last_idx, new_text, true);
+                    let actual_keep = self.rollback_to(last_idx, new_text, true).map_or(0, |(k, _)| k);
+                    let valid_end = self.snapshots[actual_keep].raw_end.min(new_text.len());
                     self.last_text = new_text[..valid_end].to_owned();
                     return ElaborateOutcome::Cancelled;
                 }
@@ -1708,6 +1727,7 @@ impl LspSession {
                 } else {
                     None
                 };
+                self.snapshots[snap_idx].kernel_checked = finish_ok;
                 if !sync_msgs.is_empty() || !refusal_msgs.is_empty() || !refusal_extra.is_empty() {
                     let mut all_msgs = sync_msgs.clone();
                     all_msgs.extend(refusal_msgs.iter().cloned());
@@ -1893,8 +1913,8 @@ impl LspSession {
         loop {
             if is_cancelled() {
                 let last_idx = earliest_unlinted_snap!();
-                let valid_end = self.snapshots[last_idx].raw_end.min(new_text.len());
-                let _ = self.rollback_to(last_idx, new_text, true);
+                let actual_keep = self.rollback_to(last_idx, new_text, true).map_or(0, |(k, _)| k);
+                let valid_end = self.snapshots[actual_keep].raw_end.min(new_text.len());
                 self.last_text = new_text[..valid_end].to_owned();
                 return ElaborateOutcome::Cancelled;
             }
@@ -1947,8 +1967,8 @@ impl LspSession {
                 service_coop!(eof);
                 if is_cancelled() {
                     let last_idx = earliest_unlinted_snap!();
-                    let valid_end = self.snapshots[last_idx].raw_end.min(new_text.len());
-                    let _ = self.rollback_to(last_idx, new_text, true);
+                    let actual_keep = self.rollback_to(last_idx, new_text, true).map_or(0, |(k, _)| k);
+                    let valid_end = self.snapshots[actual_keep].raw_end.min(new_text.len());
                     self.last_text = new_text[..valid_end].to_owned();
                     return ElaborateOutcome::Cancelled;
                 }
@@ -1965,8 +1985,8 @@ impl LspSession {
                 cmd_msgs.extend(eoi_msgs);
                 if is_cancelled() {
                     let last_idx = earliest_unlinted_snap!();
-                    let valid_end = self.snapshots[last_idx].raw_end.min(new_text.len());
-                    let _ = self.rollback_to(last_idx, new_text, true);
+                    let actual_keep = self.rollback_to(last_idx, new_text, true).map_or(0, |(k, _)| k);
+                    let valid_end = self.snapshots[actual_keep].raw_end.min(new_text.len());
                     self.last_text = new_text[..valid_end].to_owned();
                     return ElaborateOutcome::Cancelled;
                 }
@@ -1990,6 +2010,9 @@ impl LspSession {
                     let t_k0 = log_startup.then(std::time::Instant::now);
                     let extra_names: Vec<crate::name::Name> = self.cx.e.m.kernel_pending.iter().copied().collect();
                     if let Err(reason) = submit_declarations(&mut self.cx.e.m, &self.cx.unloaded, &mut stages) {
+                        if let Some(last) = self.snapshots.last_mut() {
+                            last.kernel_checked = false;
+                        }
                         extra_diags.push(fatal_header_diagnostic(file_map, cmd_start, reason));
                     } else if let Some(kernel) = self.cx.e.m.kernel.as_ref() {
                         let last_snap = self.snapshots.len().saturating_sub(1);
@@ -2009,6 +2032,9 @@ impl LspSession {
                 // Drain any remaining unowned kernel refusals at end of file.
                 if let Some(kernel) = &mut self.cx.e.m.kernel {
                     if let Err(reason) = kernel.finish() {
+                        if let Some(last) = self.snapshots.last_mut() {
+                            last.kernel_checked = false;
+                        }
                         extra_diags.push(fatal_header_diagnostic(file_map, cmd_start, reason));
                     } else {
                         let stray = kernel.take_refusals();
@@ -2064,6 +2090,7 @@ impl LspSession {
             let mut cmd_info = None;
             // Whether the command's linters had the kernel check its declarations: the kernel moved on.
             let mut lint_checked = false;
+            let mut lint_sync_failed = false;
             let cmd = crate::elab::command::HandlerCommand::Elaborate(stx.clone());
             let mut todo = std::collections::VecDeque::from([(
                 cmd,
@@ -2170,11 +2197,14 @@ impl LspSession {
                             if let Some(kernel) = self.cx.e.m.kernel.as_mut() {
                                 match kernel.flush_imports() {
                                     Ok(()) => kernel_ready = true,
-                                    Err(err) => extra_diags.push(fatal_header_diagnostic(
-                                        file_map,
-                                        cmd_start,
-                                        format!("kernel import flush: {err}"),
-                                    )),
+                                    Err(err) => {
+                                        lint_sync_failed = true;
+                                        extra_diags.push(fatal_header_diagnostic(
+                                            file_map,
+                                            cmd_start,
+                                            format!("kernel import flush: {err}"),
+                                        ));
+                                    }
                                 }
                             }
                         }
@@ -2193,7 +2223,10 @@ impl LspSession {
                                     }
                                 }
                             }
-                            Err(reason) => extra_diags.push(fatal_header_diagnostic(file_map, cmd_start, reason)),
+                            Err(reason) => {
+                                lint_sync_failed = true;
+                                extra_diags.push(fatal_header_diagnostic(file_map, cmd_start, reason));
+                            }
                         }
                         check_internal_failure!();
                         let mut consts = std::mem::take(&mut self.cx.e.effects.consts);
@@ -2239,6 +2272,15 @@ impl LspSession {
                         extra_diags.push(fatal_header_diagnostic(file_map, cmd_start, x));
                     }
                 }
+                if let Some(kernel) = self.cx.e.m.kernel.as_ref() {
+                    for c in &effects.consts {
+                        if let Some(idx) = self.cx.e.m.env.index_of(c.name)
+                            && let Some(lim) = kernel.pending_limit(idx)
+                        {
+                            self.decl_limits.insert(idx, lim);
+                        }
+                    }
+                }
                 cmd_const_names.extend(effects.consts.iter().map(|c| c.name));
                 self.consts.extend(effects.consts);
                 self.cx.e.module_records.extend(effects.entries.into_records());
@@ -2252,8 +2294,8 @@ impl LspSession {
                 drop(captured_lint);
                 let _ = self.cx.e.take_command_messages();
                 let last_idx = earliest_unlinted_snap!();
-                let valid_end = self.snapshots[last_idx].raw_end.min(new_text.len());
-                let _ = self.rollback_to(last_idx, new_text, true);
+                let actual_keep = self.rollback_to(last_idx, new_text, true).map_or(0, |(k, _)| k);
+                let valid_end = self.snapshots[actual_keep].raw_end.min(new_text.len());
                 self.last_text = new_text[..valid_end].to_owned();
                 return ElaborateOutcome::Cancelled;
             }
@@ -2365,12 +2407,21 @@ impl LspSession {
             } else {
                 self.cx.e.m.kernel.as_ref().and_then(|k| k.command_checkpoint(env_len).ok())
             };
+            let deferred_to_kernel = if imports_in_flight {
+                captured_lint.is_some() || (!lint_checked && !cmd_const_names.is_empty())
+            } else {
+                captured_lint.is_some() || !extra_names.is_empty()
+            };
             let snap = CommandSnapshot {
                 raw_end: cmd_raw_end,
                 token_end: cmd_token_end,
                 elab: self.cx.e.save_command_snapshot(),
                 linters: lean_meta::save_frontend_linters(&mut self.cx.e),
                 kernel: kernel_cp,
+                kernel_checked: !deferred_to_kernel
+                    && !submission_failed
+                    && !lint_sync_failed
+                    && self.cx.e.m.kernel_pending.is_empty(),
                 fe_saved: self.fe.save(),
                 file_mark: self.fe.file.mark(),
                 parser_entries_len: self.parser_entries.len(),
@@ -2714,6 +2765,55 @@ fn messages_to_interactive_diags(
     out
 }
 
+/// Re-install the retained prefix's checked constants after a full module rollback, restoring
+/// held fallback axioms and per-declaration check limits cleared by `rollback_module`.
+/// Returns `Ok(true)` if the kernel accepted every retained constant cleanly, `Ok(false)` if any
+/// retained constant was refused (so the caller must discard the prefix and re-elaborate from
+/// snapshot 0), or `Err(reason)` on a fatal or host-level kernel error.
+fn resubmit_retained_prefix(
+    kernel: &mut crate::kernel::worker::BuildKernel,
+    st: &crate::store::Store,
+    env: &crate::env::Env,
+    native_module: &crate::kernel::worker::NativeModule,
+    own_refs: &[&crate::env::Const],
+    decl_limits: &rustc_hash::FxHashMap<usize, crate::kernel::worker::CheckLimit>,
+    allow_discard: bool,
+) -> Result<bool, String> {
+    kernel.rollback_module().unwrap_or_else(|reason| panic!("{reason}"));
+    kernel.begin_module(native_module.clone()).map_err(|error| match error {
+        crate::kernel::worker::RequestError::Refused(reason) => reason,
+        crate::kernel::worker::RequestError::Irreversible(reason) => panic!("{reason}"),
+    })?;
+    if own_refs.is_empty() {
+        return Ok(true);
+    }
+    for &c in own_refs {
+        if let Some((idx, installed)) = env.get_indexed(st, c.name) {
+            let is_fallback = matches!(c.kind, crate::env::Kind::Axiom)
+                && (!matches!(installed.kind, crate::env::Kind::Axiom)
+                    || c.ty != installed.ty
+                    || c.lparams != installed.lparams);
+            if is_fallback {
+                kernel.hold(env, c.name, c.clone());
+            }
+            if let Some(&lim) = decl_limits.get(&idx) {
+                kernel.limit_pending(idx, lim.heartbeats, lim.max_rec_depth);
+            }
+        }
+    }
+    let check_res = kernel.submit(st, env, own_refs).and_then(|()| kernel.finish());
+    match check_res {
+        Ok(()) => Ok(kernel.take_refusals().is_empty()),
+        Err(reason) => {
+            if kernel.internal_failure().is_some() || !allow_discard {
+                Err(reason)
+            } else {
+                Ok(false)
+            }
+        }
+    }
+}
+
 /// Generate a non-zero, non-repeating 64-bit RPC session ID using OS entropy so session IDs
 /// never collide across open files, Restart File, or Server Restart (matching stock
 /// `RpcSession.new`, without altering `IO.getRandomBytes`'s determinism for file builds).
@@ -2818,5 +2918,130 @@ mod tests {
         assert!(unbuilt_ws.starts_with("unknown module prefix 'App'\n\nNo directory 'App' or file 'App.olean'"));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn resubmit_retained_prefix_rejects_refusals_and_enforces_decl_limits() {
+        use crate::env::{Block, Const, Env, Hints, Kind};
+        use crate::kernel::worker::{BuildKernel, CheckLimit, NativeModule};
+        use crate::store::Store;
+
+        let (mut bk, server) = BuildKernel::in_process_for_test();
+        let mut st = Store::empty();
+        let one = st.lv.succ(crate::level::LevelStore::ZERO);
+        let type0 = st.sort(one);
+        let nat_n = st.names.of("MyNat");
+        let zero_n = st.names.of("MyNat.zero");
+        let succ_n = st.names.of("MyNat.succ");
+        let nat_e = st.cnst(nat_n, &[]);
+        let zero_e = st.cnst(zero_n, &[]);
+        let succ_e = st.cnst(succ_n, &[]);
+        let n_name = st.names.of("n");
+        let succ_ty = st.pi(n_name, crate::expr::BI::Default, nat_e, nat_e);
+        let c_nat = Const { name: nat_n, lparams: vec![], ty: type0, kind: Kind::Axiom, unsafe_: false };
+        let c_zero = Const { name: zero_n, lparams: vec![], ty: nat_e, kind: Kind::Axiom, unsafe_: false };
+        let c_succ = Const { name: succ_n, lparams: vec![], ty: succ_ty, kind: Kind::Axiom, unsafe_: false };
+        let mut deep_val = zero_e;
+        for _ in 0..48 {
+            deep_val = st.app(succ_e, deep_val);
+        }
+        let deep_n = st.names.of("Deep.val");
+        let c_deep = Const {
+            name: deep_n,
+            lparams: vec![],
+            ty: nat_e,
+            kind: Kind::Def { value: deep_val, hints: Hints::Regular(0), all: Block::Alone, partial: false },
+            unsafe_: false,
+        };
+        let bad_n = st.names.of("Bad.def");
+        let c_bad = Const {
+            name: bad_n,
+            lparams: vec![],
+            ty: type0,
+            kind: Kind::Def { value: zero_e, hints: Hints::Regular(0), all: Block::Alone, partial: false },
+            unsafe_: false,
+        };
+        let c_bad_fallback = Const {
+            name: bad_n,
+            lparams: vec![],
+            ty: type0,
+            kind: Kind::Axiom,
+            unsafe_: false,
+        };
+        let env = Env::new(vec![c_nat.clone(), c_zero.clone(), c_succ.clone(), c_deep.clone(), c_bad.clone()]);
+        let deep_idx = env.index_of(deep_n).unwrap();
+        let native = NativeModule {
+            index: 0,
+            name: "Test".into(),
+            imports: Vec::new(),
+            partial_axioms: Vec::new(),
+            expose_all: true,
+            expose_private_of: Vec::new(),
+            unexposed_defs: Default::default(),
+        };
+        bk.register_module(0, "Test").unwrap();
+        bk.begin_module(native.clone()).unwrap();
+
+        let no_limits = rustc_hash::FxHashMap::default();
+
+        // 1. A genuinely ill-typed retained constant must be rejected (never silently dropped).
+        let accepted = super::resubmit_retained_prefix(
+            &mut bk,
+            &st,
+            &env,
+            &native,
+            &[&c_nat, &c_zero, &c_bad],
+            &no_limits,
+            true,
+        )
+        .unwrap();
+        assert!(!accepted, "refused constant in retained prefix must force prefix discard");
+
+        // 2. A retained constant that passes unlimited must still fail under its heartbeat limit.
+        let mut hb_limits = rustc_hash::FxHashMap::default();
+        hb_limits.insert(deep_idx, CheckLimit { heartbeats: 10, max_rec_depth: 512 });
+        let accepted = super::resubmit_retained_prefix(
+            &mut bk,
+            &st,
+            &env,
+            &native,
+            &[&c_nat, &c_zero, &c_succ, &c_deep],
+            &hb_limits,
+            true,
+        )
+        .unwrap();
+        assert!(!accepted, "heartbeat-limited constant must not pass on rollback resubmit");
+
+        // 3. Same constant must fail under its maxRecDepth limit (48 apps > 1*16 frames).
+        let mut depth_limits = rustc_hash::FxHashMap::default();
+        depth_limits.insert(deep_idx, CheckLimit { heartbeats: 0, max_rec_depth: 1 });
+        let accepted = super::resubmit_retained_prefix(
+            &mut bk,
+            &st,
+            &env,
+            &native,
+            &[&c_nat, &c_zero, &c_succ, &c_deep],
+            &depth_limits,
+            true,
+        )
+        .unwrap();
+        assert!(!accepted, "maxRecDepth-limited constant must not pass on rollback resubmit");
+
+        // 4. Unlimited retained constants and held fallback axioms succeed cleanly.
+        let accepted = super::resubmit_retained_prefix(
+            &mut bk,
+            &st,
+            &env,
+            &native,
+            &[&c_nat, &c_zero, &c_succ, &c_deep, &c_bad_fallback],
+            &no_limits,
+            true,
+        )
+        .unwrap();
+        assert!(accepted, "valid constants and fallback axiom must be accepted on resubmit");
+        assert!(bk.declared(&st, bad_n), "held fallback axiom must be installed in kernel");
+
+        drop(bk);
+        server.join().unwrap();
     }
 }

@@ -1492,6 +1492,35 @@ impl BuildKernel {
         }
     }
 
+    pub(crate) fn pending_limit(&self, index: usize) -> Option<CheckLimit> {
+        match self {
+            Self::Background(w) => w.limits.get(&index).copied(),
+            #[cfg(test)]
+            Self::Local(_) => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn in_process_for_test() -> (Self, std::thread::JoinHandle<()>) {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::net::UnixStream;
+        let (client_rw, server_rw) = UnixStream::pair().unwrap();
+        let client_r = client_rw.try_clone().unwrap();
+        let server_r = server_rw.try_clone().unwrap();
+        let client_fd = client_r.as_raw_fd();
+        let server_thread = std::thread::spawn(move || {
+            let mut ep = Endpoint::local();
+            let mut out = BufWriter::new(server_rw);
+            let mut inp = BufReader::new(server_r);
+            send(&mut out, &ep.response(Ok(ep.id.bytes().to_vec()), None, false)).unwrap();
+            let trust = std::sync::Mutex::new(TrustState::new());
+            let mut kernel = Kernel::empty(std::num::NonZeroUsize::new(1).unwrap());
+            let _ = requests(&mut kernel, &mut inp, &mut out, &mut ep, &mut None, &trust);
+        });
+        let bk = Worker::ready(None, Box::new(client_rw), Box::new(client_r), client_fd).unwrap();
+        (bk, server_thread)
+    }
+
     pub fn finish(&mut self) -> Result<(), String> {
         match self {
             Self::Background(w) => w.finish(),
