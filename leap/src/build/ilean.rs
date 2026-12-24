@@ -657,14 +657,14 @@ pub(crate) fn materialize_from_artifact(
     canon_ws: Option<&Path>,
 ) -> Option<Hash> {
     let Ok(sec) = artifact.section(Section::Ilean) else {
-        if artifact.header().origin != crate::artifact::Origin::StandIn {
-            remove_ilean(target);
+        if artifact.header.origin != crate::artifact::Origin::StandIn {
+            let _ = std::fs::remove_file(target);
         }
         return None;
     };
     let Some(raw_hash) = section_raw_hash(sec) else {
-        if artifact.header().origin != crate::artifact::Origin::StandIn {
-            remove_ilean(target);
+        if artifact.header.origin != crate::artifact::Origin::StandIn {
+            let _ = std::fs::remove_file(target);
         }
         return None;
     };
@@ -721,13 +721,13 @@ pub(crate) fn materialize_from_store(
     let (header, directory, file) = Artifact::header_file(&path, artifact_hash).ok()?;
     let Ok((offset, len, _)) = directory.place(Section::Ilean) else {
         if header.origin != crate::artifact::Origin::StandIn {
-            remove_ilean(target);
+            let _ = std::fs::remove_file(target);
         }
         return None;
     };
     if len < 32 {
         if header.origin != crate::artifact::Origin::StandIn {
-            remove_ilean(target);
+            let _ = std::fs::remove_file(target);
         }
         return None;
     }
@@ -872,8 +872,8 @@ mod tests {
 
         let mk_art = |origin: Origin| {
             let header = Header { module: "Mod".into(), origin, base: [0; 32], direct: Vec::new() };
-            let h = Artifact::write(&store, &header, &[], &[(Section::Module, b"m")]).unwrap();
-            let a = Artifact::open(&crate::artifact::path(&store, &h), &h).unwrap();
+            let h = crate::artifact::store(&store, &header, &[], &[(Section::Module, b"m")]).unwrap();
+            let a = Artifact::open(&store, &h).unwrap();
             (h, a)
         };
 
