@@ -892,28 +892,85 @@ impl<C: Core> Elab<C> {
     }
 
     fn elab_do_elems_from(&mut self, ctx: &DoCtx<C>, elems: Rc<Vec<Syntax>>, mut i: usize, dec: DoCont<C>, unit: (Name, Expr), catch_postpone: bool) -> R<Expr> {
+        enum BatchStep<C: Core> {
+            Batched(DoCtx<C>),
+            Done(Expr),
+        }
+        let make_next_dec = |elems: &Rc<Vec<Syntax>>, next_i: usize, dec: &DoCont<C>| {
+            let elems = elems.clone();
+            let dec = dec.clone();
+            let k: DoK<C> = Rc::new(move |me: &mut Self, ctx: &DoCtx<C>| {
+                me.elab_do_elems_from(ctx, elems.clone(), next_i, dec.clone(), unit, catch_postpone)
+            });
+            DoCont { name: unit.0, ty: unit.1, k, dup: false }
+        };
         let mut cur_ctx = ctx.clone();
         let mut batch_ids = Vec::new();
         let outer_lctx = self.m.lctx();
         let res = (|| -> R<Expr> {
+            let mut body = None;
             if cur_ctx.liveness == CodeLiveness::Alive {
                 while i + 1 < elems.len() {
                     let el = elems[i].clone();
-                    match self.try_batch_do_let_elem(&cur_ctx, &el, catch_postpone, &mut batch_ids)? {
-                        Some(next_ctx) => {
+                    let Some(candidate) = self.batch_do_let_candidate(&cur_ctx, &el)? else {
+                        break;
+                    };
+                    let step = self.with_do_elem_frame(&el, |me| {
+                        if let Some(r) = me.expand_macro_reporting_deprecated(&el) {
+                            let s = r?;
+                            let next_dec = make_next_dec(&elems, i + 1, &dec);
+                            let b = me.with_macro_expansion_info(&el, &s, |me| {
+                                me.with_deprecation_context_for_do_elem(&el, next_dec, |me, dec| me.elab_do_elem(&cur_ctx, &s, dec, true))
+                            })?;
+                            return Ok(BatchStep::Done(b));
+                        }
+                        me.check_deprecated_syntax(&el)?;
+                        let saved = me.save_elab();
+                        let saved_lctx = me.m.lctx();
+                        match me.elab_batch_do_let(&cur_ctx, &el, &candidate, &mut batch_ids) {
+                            Ok(next_ctx) => Ok(BatchStep::Batched(next_ctx)),
+                            Err(ex) if ex.is_postpone() && catch_postpone => {
+                                me.restore_elab(&saved);
+                                me.m.set_lctx(saved_lctx);
+                                let scope = me.command_scope;
+                                let stx = el.clone();
+                                let next_dec = make_next_dec(&elems, i + 1, &dec);
+                                let b = me.postpone_do(&cur_ctx, move |me, ctx| {
+                                    me.with_macro_scope(scope, |me| {
+                                        me.with_deprecation_context_for_do_elem(&stx, next_dec.clone(), |me, dec| me.elab_do_elem_core(ctx, &stx, dec, false))
+                                    })
+                                })?;
+                                Ok(BatchStep::Done(b))
+                            }
+                            Err(ex) => {
+                                me.m.set_lctx(saved_lctx);
+                                Err(ex)
+                            }
+                        }
+                    })?;
+                    match step {
+                        BatchStep::Batched(next_ctx) => {
                             cur_ctx = next_ctx;
                             i += 1;
                         }
-                        None => break,
+                        BatchStep::Done(b) => {
+                            body = Some(b);
+                            break;
+                        }
                     }
                 }
             }
-            let el = elems[i].clone();
-            let body = if i + 1 == elems.len() {
-                self.elab_do_elem(&cur_ctx, &el, dec, catch_postpone)?
-            } else {
-                let k: DoK<C> = Rc::new(move |me: &mut Self, ctx: &DoCtx<C>| me.elab_do_elems_from(ctx, elems.clone(), i + 1, dec.clone(), unit, catch_postpone));
-                self.elab_do_elem(&cur_ctx, &el, DoCont { name: unit.0, ty: unit.1, k, dup: false }, catch_postpone)?
+            let body = match body {
+                Some(b) => b,
+                None => {
+                    let el = elems[i].clone();
+                    if i + 1 == elems.len() {
+                        self.elab_do_elem(&cur_ctx, &el, dec, catch_postpone)?
+                    } else {
+                        let next_dec = make_next_dec(&elems, i + 1, &dec);
+                        self.elab_do_elem(&cur_ctx, &el, next_dec, catch_postpone)?
+                    }
+                }
             };
             if batch_ids.is_empty() {
                 Ok(body)

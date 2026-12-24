@@ -18,6 +18,12 @@ enum LetKind {
     Reassign,
 }
 
+pub(super) struct BatchDoLet {
+    kind: LetKind,
+    raw_decl: Syntax,
+    vars: Vec<Syntax>,
+}
+
 impl<C: Core> Elab<C> {
     /// The elaborator of the `do` element `stx` (Lean's `doElemElabAttribute` entries).
     pub(super) fn elab_do_elem_core(&mut self, ctx: &DoCtx<C>, stx: &Syntax, dec: DoCont<C>, catch_postpone: bool) -> R<Expr> {
@@ -420,18 +426,9 @@ impl<C: Core> Elab<C> {
         tv
     }
 
-    /// Elaborate one plain, non-final `let` / `let mut` / `have` / reassignment element in a `do` sequence,
-    /// pushing its binder into the current local context so consecutive bindings can be closed in one
-    /// `mk_let_fvars` call instead of `O(n²)` single-variable abstractions. Returns `Ok(None)` when the element
-    /// needs the general `elab_do_elem` path (macros, nested actions, config options, patterns, erased vars, or
-    /// postponement).
-    pub(super) fn try_batch_do_let_elem(
-        &mut self,
-        ctx: &DoCtx<C>,
-        stx: &Syntax,
-        catch_postpone: bool,
-        batch_ids: &mut Vec<u32>,
-    ) -> R<Option<DoCtx<C>>> {
+    /// Parsed syntactic shape of a plain, non-final `let` / `let mut` / `have` / reassignment element eligible for
+    /// batched `mk_let_fvars` closure.
+    pub(super) fn batch_do_let_candidate(&mut self, ctx: &DoCtx<C>, stx: &Syntax) -> R<Option<BatchDoLet>> {
         if crate::tactic_dump::enabled() {
             return Ok(None);
         }
@@ -474,52 +471,40 @@ impl<C: Core> Elab<C> {
         if Self::is_erased_binding(ctx, kind, &vars) {
             return Ok(None);
         }
-        let saved = self.save_elab();
-        let saved_lctx = self.m.lctx();
-        let step = self.with_do_elem_frame(stx, |me| -> R<Option<DoCtx<C>>> {
-            if me.expand_macro_reporting_deprecated(stx).is_some() {
-                return Ok(None);
+        Ok(Some(BatchDoLet { kind, raw_decl, vars }))
+    }
+
+    /// Elaborate one [`BatchDoLet`] inside an already-entered `with_do_elem_frame`, pushing its binder into the
+    /// current local context so consecutive bindings can be closed in one `mk_let_fvars` call instead of `O(n²)`
+    /// single-variable abstractions.
+    pub(super) fn elab_batch_do_let(
+        &mut self,
+        ctx: &DoCtx<C>,
+        stx: &Syntax,
+        candidate: &BatchDoLet,
+        batch_ids: &mut Vec<u32>,
+    ) -> R<DoCtx<C>> {
+        let (ty, val, name, nondep) = self.with_deprecation_context_for_syntax(stx, |me| {
+            match candidate.kind {
+                LetKind::Reassign => me.check_mut_declared(ctx, &candidate.vars)?,
+                _ => me.check_mut_shadowing(ctx, &candidate.vars)?,
             }
-            me.check_deprecated_syntax(stx)?;
-            let (ty, val, name, nondep) = me.with_deprecation_context_for_syntax(stx, |me| {
-                match kind {
-                    LetKind::Reassign => me.check_mut_declared(ctx, &vars)?,
-                    _ => me.check_mut_shadowing(ctx, &vars)?,
-                }
-                let decl = if kind == LetKind::Reassign {
-                    me.push_type_into_reassignment(&raw_decl)?
-                } else {
-                    raw_decl.clone()
-                };
-                let name = vars.first().and_then(Syntax::ident_name).unwrap_or_else(|| me.macro_scoped("x"));
-                let nondep = kind == LetKind::Have;
-                let (ty, val) = me.elab_do_let_id_tv(&decl.arg(0), nondep)?;
-                Ok((ty, val, name, nondep))
-            })?;
-            let x = me.m.push_binder(name, ty, Some(val), BI::Default, nondep);
-            if let Some(ident) = vars.first() {
-                me.add_local_var_info(ident, x);
-            }
-            batch_ids.push(me.m.fvar_id(x));
-            Ok(Some(me.apply_do_let_ctx(ctx, kind, &vars)?))
-        });
-        match step {
-            Ok(Some(next_ctx)) => Ok(Some(next_ctx)),
-            Ok(None) => {
-                self.restore_elab(&saved);
-                self.m.set_lctx(saved_lctx);
-                Ok(None)
-            }
-            Err(ex) if ex.is_postpone() && catch_postpone => {
-                self.restore_elab(&saved);
-                self.m.set_lctx(saved_lctx);
-                Ok(None)
-            }
-            Err(ex) => {
-                self.m.set_lctx(saved_lctx);
-                Err(ex)
-            }
+            let decl = if candidate.kind == LetKind::Reassign {
+                me.push_type_into_reassignment(&candidate.raw_decl)?
+            } else {
+                candidate.raw_decl.clone()
+            };
+            let name = candidate.vars.first().and_then(Syntax::ident_name).unwrap_or_else(|| me.macro_scoped("x"));
+            let nondep = candidate.kind == LetKind::Have;
+            let (ty, val) = me.elab_do_let_id_tv(&decl.arg(0), nondep)?;
+            Ok((ty, val, name, nondep))
+        })?;
+        let x = self.m.push_binder(name, ty, Some(val), BI::Default, nondep);
+        if let Some(ident) = candidate.vars.first() {
+            self.add_local_var_info(ident, x);
         }
+        batch_ids.push(self.m.fvar_id(x));
+        self.apply_do_let_ctx(ctx, candidate.kind, &candidate.vars)
     }
 
     /// `pushTypeIntoReassignment`: a reassignment's declaration with the type of the variables it assigns.
