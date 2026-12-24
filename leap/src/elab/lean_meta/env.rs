@@ -8753,7 +8753,7 @@ impl<C: Core> crate::elab::Elab<C> {
                 Some(cell) => cell.borrow().with_value(rt, |st| State::of(st.env())),
                 None => environment(rt, module)?,
             };
-            let v0 = exts_version(Env::of(env0.borrow())?.exts())?;
+            let v0 = exts_version(Env::of(env0.ref_handle())?.exts())?;
             let env1 = lean_rt::calls::register_namespace(rt, env0.into_obj(), lean_ns)?;
             let env1_ref = Env::of(env1.borrow())?;
             if exts_version(env1_ref.exts())? == v0 {
