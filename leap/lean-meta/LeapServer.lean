@@ -335,11 +335,7 @@ def handleDefinition (doc : EditableDocument) (initParams : InitializeParams) (k
   match parseJsonParam (α := TextDocumentPositionParams) paramsJson with
   | .error e => return encodeErr e.code e.message
   | .ok p =>
-    runRequestJson doc initParams do
-      let t ← FileWorker.handleDefinition goToKind p
-      return t.mapCheap fun
-        | .error e => .error e
-        | .ok links => .ok (links.map (·.toLocationLink))
+    runRequestJson doc initParams (FileWorker.handleDefinition goToKind p)
 
 def handlePlainGoal (doc : EditableDocument) (initParams : InitializeParams) (paramsJson : String) : IO String := do
   match parseJsonParam (α := PlainGoalParams) paramsJson with

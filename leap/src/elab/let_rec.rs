@@ -132,14 +132,14 @@ impl<C: Core> Elab<C> {
                     }
                     let outer = std::mem::replace(&mut self.decl_name, v.decl_name);
                     // The value in a body node (`mkBodyInfo`), for the unused variables linter.
-                    let value = self.with_aux_name_base(v.decl_name, |me| me.with_info_context(
+                    let value = self.with_save_parent_decl_info_context(v.decl_name, |me| me.with_aux_name_base(v.decl_name, |me| me.with_info_context(
                         |me| {
                             let value = me.elab_ensuring(&v.val_stx, Some(t))?;
                             me.m.mk_lambda(&xs, value)
                         },
                         |_, &e| Made::Node(Info::Body { stx: v.val_stx.clone(), value: Some(e) }),
                         |_| Info::Body { stx: v.val_stx.clone(), value: None },
-                    ));
+                    )));
                     self.decl_name = outer;
                     value
                 })();

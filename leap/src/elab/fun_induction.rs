@@ -306,7 +306,7 @@ impl<C: Core> Elab<C> {
         })();
         self.tac_incremental = incremental;
         let (info, targets) = setup?;
-        self.eval_induction_core(stx, info, targets, 2, 3, goals)
+        self.eval_induction_core(stx, info, targets, &[], 2, 3, goals)
     }
 
     /// `fun_cases f ... (with alts)?` (Lean's `evalFunCases`).
@@ -321,6 +321,6 @@ impl<C: Core> Elab<C> {
         })();
         self.tac_incremental = incremental;
         let (info, targets) = setup?;
-        self.eval_cases_core(stx, info, targets, 2, goals)
+        self.eval_cases_core(stx, info, targets, &[], 2, goals)
     }
 }
