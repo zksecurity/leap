@@ -1252,6 +1252,10 @@ impl ReferenceIndex {
                     }
                 }
                 ModSource::Ilean(mod_name, il) => {
+                    // Stock `ModuleRefs` is a `TreeMap RefIdent` ordered by `(moduleName, identName)`.
+                    // `CompactIleanModule.refs` is ordered by interned pool IDs, so sort this module's
+                    // matches in `(module, name)` string order before appending.
+                    let mut mod_matches: Vec<(&str, &str, ModuleQueryMatch)> = Vec::new();
                     for entry in &il.refs {
                         if entry.definition.is_none() {
                             continue;
@@ -1259,9 +1263,16 @@ impl ReferenceIndex {
                         let Some(name) = self.pool.get(entry.name) else {
                             continue;
                         };
-                        if let Some(m) = match_against_query(query, &name) {
-                            matches.push((mod_name.to_owned(), m));
+                        if let Some(m) = match_against_query(query, name) {
+                            let entry_mod = self.pool.get(entry.module).unwrap_or("");
+                            mod_matches.push((entry_mod, name, m));
                         }
+                    }
+                    mod_matches.sort_unstable_by(|(m1, n1, _), (m2, n2, _)| {
+                        m1.cmp(m2).then_with(|| n1.cmp(n2))
+                    });
+                    for (_, _, m) in mod_matches {
+                        matches.push((mod_name.to_owned(), m));
                     }
                 }
             }
@@ -1301,31 +1312,73 @@ impl ReferenceIndex {
     }
 }
 
-/// Lean's `Name.hash` on a dot-separated module name (`Lean/Data/Name.lean`).
-fn lean_name_hash(name: &str) -> u64 {
-    if name.is_empty() {
-        return 1723;
+/// Parse a printed Lean `Name` (supporting `«...»`-escaped and numeric components) into its raw
+/// components in prefix-to-leaf order (`Init.Meta.Defs.splitNameLitAux`).
+fn parse_lean_name_components<'a>(name: &'a str) -> smallvec::SmallVec<[crate::parse::chars::NameComponent<'a>; 6]> {
+    use crate::parse::chars::{NameComponent, take_name_component};
+    if name.is_empty() || name == "[anonymous]" {
+        return smallvec::SmallVec::new();
     }
-    name.split('.').fold(1723u64, |acc, part| {
-        lean_rt::name::mix_hash(acc, lean_rt::name::string_hash(part.as_bytes()))
+    let mut parts = smallvec::SmallVec::new();
+    let mut rest = name;
+    loop {
+        let Some((part, tail)) = take_name_component(rest) else {
+            return name.split('.').map(NameComponent::Str).collect();
+        };
+        parts.push(part);
+        if tail.is_empty() {
+            return parts;
+        }
+        let Some(next) = tail.strip_prefix('.') else {
+            return name.split('.').map(NameComponent::Str).collect();
+        };
+        rest = next;
+    }
+}
+
+/// Lean's `Name.hash` on a printed module name (`Lean/Data/Name.lean`).
+fn lean_name_hash(name: &str) -> u64 {
+    use crate::parse::chars::NameComponent;
+    parse_lean_name_components(name).into_iter().fold(1723u64, |acc, part| {
+        let h = match part {
+            NameComponent::Str(s) => lean_rt::name::string_hash(s.as_bytes()),
+            NameComponent::Num(n) => n.parse::<u64>().unwrap_or(17),
+        };
+        lean_rt::name::mix_hash(acc, h)
     })
 }
 
-/// Lean's `Name.quickCmp` on dot-separated module names (`Lean/Data/Name.lean:85-113`):
-/// compares `Name.hash` first, then components right-to-left.
+fn cmp_decimal_nat(a: &str, b: &str) -> std::cmp::Ordering {
+    let a = a.trim_start_matches('0');
+    let b = b.trim_start_matches('0');
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+}
+
+/// Lean's `Name.quickCmp` on printed module names (`Lean/Data/Name.lean:85-113`):
+/// compares `Name.hash` first, then components right-to-left (`num` < `str`, shorter < longer).
 fn lean_name_quick_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use crate::parse::chars::NameComponent;
     lean_name_hash(a).cmp(&lean_name_hash(b)).then_with(|| {
-        let mut ia = a.split('.').rev();
-        let mut ib = b.split('.').rev();
+        let pa = parse_lean_name_components(a);
+        let pb = parse_lean_name_components(b);
+        let mut ia = pa.iter().rev();
+        let mut ib = pb.iter().rev();
         loop {
             match (ia.next(), ib.next()) {
                 (None, None) => return std::cmp::Ordering::Equal,
                 (None, Some(_)) => return std::cmp::Ordering::Less,
                 (Some(_), None) => return std::cmp::Ordering::Greater,
-                (Some(pa), Some(pb)) => match pa.cmp(pb) {
-                    std::cmp::Ordering::Equal => continue,
-                    ord => return ord,
-                },
+                (Some(ca), Some(cb)) => {
+                    let ord = match (ca, cb) {
+                        (NameComponent::Num(na), NameComponent::Num(nb)) => cmp_decimal_nat(na, nb),
+                        (NameComponent::Num(_), NameComponent::Str(_)) => std::cmp::Ordering::Less,
+                        (NameComponent::Str(_), NameComponent::Num(_)) => std::cmp::Ordering::Greater,
+                        (NameComponent::Str(sa), NameComponent::Str(sb)) => sa.cmp(sb),
+                    };
+                    if ord != std::cmp::Ordering::Equal {
+                        return ord;
+                    }
+                }
             }
         }
     })
@@ -2624,5 +2677,33 @@ mod tests {
         expected.reverse();
         expected.truncate(10);
         assert_eq!(got, expected);
+
+        // Within a single unopened `.ilean` module, equal-score ties follow `(module, name)` string
+        // order (matching stock `TreeMap RefIdent`) regardless of interned pool order.
+        let mut idx2 = ReferenceIndex::default();
+        let multi_json = concat!(
+            r#"{"version":6,"module":"App.Multi","directImports":[],"references":["#,
+            r#"[0,"App.Multi","NsZ.tieSym"],{"definition":[0,0,0,1],"usages":[]},"#,
+            r#"[0,"App.Multi","NsA.tieSym"],{"definition":[1,0,1,1],"usages":[]},"#,
+            r#"[0,"App.Multi","NsM.tieSym"],{"definition":[2,0,2,1],"usages":[]}"#,
+            r#"],"decls":{}}"#,
+        );
+        idx2.add_ileans(vec![parse_ilean_bytes(multi_json.as_bytes()).expect("parse multi ilean")]);
+        let multi_got: Vec<String> = idx2
+            .query_module(&[LeanModuleQuery { identifier: "tieSym".into(), open_namespaces: vec![] }])[0]
+            .iter()
+            .map(|id| id.decl.clone())
+            .collect();
+        // `TreeMap RefIdent` yields NsA, NsM, NsZ; strict mergeSort reverses equal-score ties.
+        assert_eq!(multi_got, vec!["NsZ.tieSym", "NsM.tieSym", "NsA.tieSym"]);
+
+        // Escaped module names strip guillemets and keep embedded dots in a single component.
+        let escaped_hash = lean_name_hash("App.«a.b»");
+        let manual_hash = lean_rt::name::mix_hash(
+            lean_rt::name::mix_hash(1723, lean_rt::name::string_hash(b"App")),
+            lean_rt::name::string_hash(b"a.b"),
+        );
+        assert_eq!(escaped_hash, manual_hash);
+        assert_ne!(escaped_hash, lean_name_hash("App.a.b"));
     }
 }

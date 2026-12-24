@@ -46,7 +46,7 @@ open RenameNs renaming origLocalHelper → renamedHelper in
 def useRenamed : Nat := renamedHelpr 2
 """
 
-SRC_V2 = SRC_V1 + "\ndef useShared : Nat := sharedHelperVal 5\ndef useManyTie : Nat := manyTieVal 9\n"
+SRC_V2 = SRC_V1 + "\ndef useShared : Nat := sharedHelperVal 5\ndef useManyTie : Nat := manyTieVal 9\ndef useMultiDecl : Nat := multiDeclTie 11\n"
 
 
 def range_of(text: str, needle: str, target: str | None = None) -> dict:
@@ -108,6 +108,7 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None, check_cance
         client.wait_for_diagnostics(main_uri, 2)
         out["two_modules"] = request_actions(client, range_of(SRC_V2, "sharedHelperVal 5", "sharedHelperVal"))
         out["many_ties"] = request_actions(client, range_of(SRC_V2, "manyTieVal 9", "manyTieVal"))
+        out["multi_decl"] = request_actions(client, range_of(SRC_V2, "multiDeclTie 11", "multiDeclTie"))
 
         # In-flight `didChange` probes run against BOTH stock and leap (#715):
         # 1a. Coalesced `codeAction` + `didChange`: both servers finish on the pre-edit v2 snapshot
@@ -238,6 +239,7 @@ for key in (
     "organize_imports",
     "two_modules",
     "many_ties",
+    "multi_decl",
     "did_change_coalesced",
     "did_change_delayed",
 ):
@@ -247,6 +249,7 @@ for key in (
 
 leap_shared = [a for a in leap_res["two_modules"] if a[0].startswith("Import sharedHelperVal ")]
 leap_many = [a for a in leap_res["many_ties"] if a[0].startswith("Import manyTieVal ")]
+leap_multi_decl = [a for a in leap_res["multi_decl"] if "multiDeclTie from App.MultiDecl" in a[0]]
 
 assert any(
     title == "Change to ActionNs.myUniqueHelperFn" for title, _, _ in leap_res["change_to"]
@@ -262,6 +265,7 @@ assert any(
 ), leap_res["renamed"]
 assert len(leap_shared) == 2, leap_shared
 assert len(leap_many) == 10, leap_many
+assert len(leap_multi_decl) == 10, leap_multi_decl
 assert any(
     title == "Import all unambiguous unknown identifiers" for title, _, _ in leap_res["import_from"]
 ), leap_res["import_from"]

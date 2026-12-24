@@ -585,9 +585,12 @@ impl Watchdog {
                     if let Some(pos) = self.pending_wait_for_ileans.iter().position(|(id, _, _)| *id == cancel.id) {
                         let (id, _, _) = self.pending_wait_for_ileans.remove(pos);
                         let _ = self.write_client(&Message::error(id, ErrorCode::RequestCancelled, ""));
-                    } else if let Some((_, qcancel)) = self.query_cancels.remove(&cancel.id) {
+                    } else if let Some((uri, qcancel)) = self.query_cancels.remove(&cancel.id) {
                         qcancel.cancel();
                         self.pending_requests.remove(&cancel.id);
+                        if let Some(worker) = self.workers.get_mut(&uri) {
+                            let _ = worker.send(&Message::notification(method, params));
+                        }
                         let _ = self.write_client(&Message::error(cancel.id, ErrorCode::RequestCancelled, ""));
                     } else if let Some(req) = self.pending_requests.get_mut(&cancel.id) {
                         req.cancelled = true;
@@ -1279,6 +1282,11 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                                 Ok(v) => v,
                                 Err(err) => {
                                     wd.pending_requests.remove(&req_id);
+                                    if let Some(w) = wd.workers.get_mut(&req_uri)
+                                        && w.generation == generation
+                                    {
+                                        let _ = w.send(&Message::notification("$/cancelRequest", json!({ "id": req_id })));
+                                    }
                                     if wd.write_client(&Message::error(req_id, ErrorCode::InternalError, err)).is_err() {
                                         wd.close_all_workers();
                                         return 1;

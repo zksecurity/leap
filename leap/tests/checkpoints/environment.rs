@@ -3730,6 +3730,14 @@ end RenameNs
         ).unwrap();
         build_targets.push(mod_name);
     }
+    // One unopened module with 12 equal-length tying declarations in non-alphabetical source order
+    // to verify intra-module `(module, name)` string ordering matches stock `TreeMap RefIdent` (#715).
+    let mut multi_src = String::from("import Init\n\n");
+    for ns in ["Ns11", "Ns00", "Ns05", "Ns02", "Ns09", "Ns01", "Ns07", "Ns03", "Ns10", "Ns04", "Ns08", "Ns06"] {
+        multi_src.push_str(&format!("def {ns}.multiDeclTie (n : Nat) : Nat := n + 1\n"));
+    }
+    fs::write(project.join("App/MultiDecl.lean"), &multi_src).unwrap();
+    build_targets.push("App.MultiDecl".to_owned());
     fs::write(project.join("App/Main.lean"), "import Init\n").unwrap();
 
     // Build `App.Extra`, `App.Extra2`, and `App.Tie00..11` with stock Lake so their `.ilean`s exist for both servers.

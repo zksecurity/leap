@@ -69,6 +69,7 @@ pub(crate) enum ElaborateEvent {
 /// Interactive work serviced cooperatively between commands during `LspSession::elaborate`.
 pub(crate) enum CooperativeAction {
     Request { id: crate::lsp::jsonrpc::RequestId, method: String, params_json: String },
+    DropCodeActionDoc(crate::lsp::jsonrpc::RequestId),
     RpcKeepAlive(String),
     RpcRelease(String),
 }
@@ -200,10 +201,10 @@ pub(crate) struct LspSession {
     lean_file_map: Option<lean_rt::obj::Obj>,
     sticky_messages: Vec<String>,
     cached_doc: Option<lean_rt::obj::Obj>,
-    /// Recent pre-edit `EditableDocument` snapshots keyed by document version, retained while
-    /// background unknown-identifier `codeAction` / `codeAction/resolve` queries finish after a
-    /// subsequent `didChange` (matching stock `Lean/Server/Requests.lean:179-182`).
-    code_action_docs: std::collections::VecDeque<(i64, lean_rt::obj::Obj)>,
+    /// Pre-edit `EditableDocument` snapshots keyed by client request id, saved when phase 1 of a
+    /// `codeAction` / `codeAction/resolve` returns `__leapQueryModule`, taken on finish, and
+    /// dropped on cancellation (matching stock `Lean/Server/Requests.lean:179-182`).
+    code_action_docs: FxHashMap<crate::lsp::jsonrpc::RequestId, lean_rt::obj::Obj>,
     /// Temporary working directory (persisted terms backing file), cleaned up on drop.
     work_dir: PathBuf,
     /// Where the template the session's worker was forked from takes what the worker learned.
@@ -1391,7 +1392,7 @@ impl LspSession {
             lean_file_map,
             sticky_messages: Vec::new(),
             cached_doc: None,
-            code_action_docs: std::collections::VecDeque::new(),
+            code_action_docs: FxHashMap::default(),
             work_dir,
             learned_dir,
             set_reader_lease,
@@ -1889,6 +1890,9 @@ impl LspSession {
                             CooperativeAction::RpcRelease(p) => {
                                 let _ = self.rpc_release(&p);
                             }
+                            CooperativeAction::DropCodeActionDoc(id) => {
+                                self.drop_code_action_doc(&id);
+                            }
                             CooperativeAction::Request { id, method, params_json } => {
                                 active_request = Some(id);
                                 if request_needs_diagnostics(&method, &params_json) {
@@ -1896,7 +1900,7 @@ impl LspSession {
                                     drain_pending_kernel!();
                                 }
                                 check_internal_failure!();
-                                let res = self.dispatch_request(&method, &params_json);
+                                let res = self.dispatch_request(active_request.as_ref().unwrap(), &method, &params_json);
                                 check_internal_failure!();
                                 send_response(active_request.take().unwrap(), res);
                             }
@@ -2582,39 +2586,51 @@ impl LspSession {
         out
     }
 
-    fn handle_code_action_request(&mut self, fn_name: &str, params_json: &str) -> Result<String, String> {
+    fn handle_code_action_request(
+        &mut self,
+        id: &crate::lsp::jsonrpc::RequestId,
+        fn_name: &str,
+        params_json: &str,
+    ) -> Result<String, String> {
         lsp_phase("request: begin");
         let (doc, init) = self.ensure_document()?;
         lsp_phase("request: document");
         let out = self.cx.e.lean_meta_lsp_request(fn_name, doc.borrow(), init.borrow(), params_json)?;
         lsp_phase(fn_name);
-        if out.contains("\"__leapQueryModule\"") {
-            let ver = self.doc_version;
-            self.code_action_docs.retain(|(v, _)| *v != ver);
-            self.code_action_docs.push_back((ver, doc));
-            while self.code_action_docs.len() > 8 {
-                self.code_action_docs.pop_front();
-            }
+        let is_query_module = serde_json::from_str::<serde_json::Value>(&out)
+            .ok()
+            .and_then(|v| {
+                v.get("ok")?
+                    .as_object()
+                    .map(|o| o.contains_key("__leapQueryModule"))
+            })
+            .unwrap_or(false);
+        if is_query_module {
+            self.code_action_docs.insert(id.clone(), doc);
         }
         Ok(out)
     }
 
-    fn handle_finish_code_action_request(&mut self, fn_name: &str, params_json: &str) -> Result<String, String> {
+    fn handle_finish_code_action_request(
+        &mut self,
+        id: &crate::lsp::jsonrpc::RequestId,
+        fn_name: &str,
+        params_json: &str,
+    ) -> Result<String, String> {
         lsp_phase("request: begin");
-        let saved_doc = serde_json::from_str::<serde_json::Value>(params_json)
-            .ok()
-            .and_then(|v| v.get("version").and_then(|n| n.as_i64()))
-            .and_then(|ver| self.code_action_docs.iter().rev().find(|(v, _)| *v == ver).map(|(_, d)| d.clone()));
-        let (doc, init) = if let Some(doc) = saved_doc {
-            let init = self.init_params_obj.clone().ok_or_else(|| "initParams unavailable".to_owned())?;
-            (doc, init)
-        } else {
-            self.ensure_document()?
-        };
+        let doc = self
+            .code_action_docs
+            .remove(id)
+            .ok_or_else(|| "code action snapshot unavailable".to_owned())?;
+        let init = self.init_params_obj.clone().ok_or_else(|| "initParams unavailable".to_owned())?;
         lsp_phase("request: document");
         let out = self.cx.e.lean_meta_lsp_request(fn_name, doc.borrow(), init.borrow(), params_json);
         lsp_phase(fn_name);
         out
+    }
+
+    pub(crate) fn drop_code_action_doc(&mut self, id: &crate::lsp::jsonrpc::RequestId) {
+        self.code_action_docs.remove(id);
     }
 
     /// Advance background `$/leap/moduleRefs` collection by at most one uncached snapshot so
@@ -2648,7 +2664,12 @@ impl LspSession {
             .map(ModuleRefsStep::Ready)
     }
 
-    pub(crate) fn dispatch_request(&mut self, method: &str, params_json: &str) -> Result<String, String> {
+    pub(crate) fn dispatch_request(
+        &mut self,
+        id: &crate::lsp::jsonrpc::RequestId,
+        method: &str,
+        params_json: &str,
+    ) -> Result<String, String> {
         match method {
             "$/lean/rpc/connect" => self.rpc_connect(),
             "textDocument/hover" => self.handle_hover(params_json),
@@ -2667,10 +2688,10 @@ impl LspSession {
             "textDocument/semanticTokens/full" => self.handle_lean_request("LeapServer.handleSemanticTokensFull", params_json),
             "textDocument/semanticTokens/range" => self.handle_lean_request("LeapServer.handleSemanticTokensRange", params_json),
             "textDocument/inlayHint" => self.handle_lean_request("LeapServer.handleInlayHints", params_json),
-            "textDocument/codeAction" => self.handle_code_action_request("LeapServer.handleCodeAction", params_json),
-            "codeAction/resolve" => self.handle_code_action_request("LeapServer.handleCodeActionResolve", params_json),
-            "$/leap/finishCodeAction" => self.handle_finish_code_action_request("LeapServer.finishCodeAction", params_json),
-            "$/leap/finishCodeActionResolve" => self.handle_finish_code_action_request("LeapServer.finishCodeActionResolve", params_json),
+            "textDocument/codeAction" => self.handle_code_action_request(id, "LeapServer.handleCodeAction", params_json),
+            "codeAction/resolve" => self.handle_code_action_request(id, "LeapServer.handleCodeActionResolve", params_json),
+            "$/leap/finishCodeAction" => self.handle_finish_code_action_request(id, "LeapServer.finishCodeAction", params_json),
+            "$/leap/finishCodeActionResolve" => self.handle_finish_code_action_request(id, "LeapServer.finishCodeActionResolve", params_json),
             _ => Err(format!("No request handler found for '{method}'")),
         }
     }

@@ -182,7 +182,7 @@ fn dispatch_worker_request<S: SessionBackend>(
             "File session unavailable.",
         ));
     };
-    let raw = sess.dispatch_request(method, params_json);
+    let raw = sess.dispatch_request(&id, method, params_json);
     send_server_envelope(io_out, id, raw)
 }
 
@@ -731,7 +731,8 @@ trait SessionBackend {
     fn add_sticky_diagnostic(&mut self, msg: String);
     fn rpc_keep_alive(&mut self, params_json: &str) -> Result<(), String>;
     fn rpc_release(&mut self, params_json: &str) -> Result<(), String>;
-    fn dispatch_request(&mut self, method: &str, params_json: &str) -> Result<String, String>;
+    fn drop_code_action_doc(&mut self, _id: &RequestId) {}
+    fn dispatch_request(&mut self, id: &RequestId, method: &str, params_json: &str) -> Result<String, String>;
     fn finish_run() {}
     fn release_memory() {}
     fn log_stats(&self, _uri: &str, _version: i64, _reused: usize, _elaborated: usize, _resubmitted: usize) {}
@@ -775,8 +776,12 @@ impl SessionBackend for LspSession {
         LspSession::rpc_release(self, params_json)
     }
 
-    fn dispatch_request(&mut self, method: &str, params_json: &str) -> Result<String, String> {
-        LspSession::dispatch_request(self, method, params_json)
+    fn drop_code_action_doc(&mut self, id: &RequestId) {
+        LspSession::drop_code_action_doc(self, id)
+    }
+
+    fn dispatch_request(&mut self, id: &RequestId, method: &str, params_json: &str) -> Result<String, String> {
+        LspSession::dispatch_request(self, id, method, params_json)
     }
 
     fn finish_run() {
@@ -909,6 +914,7 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                                     pending_requests.push((id, method, params_json));
                                 }
                                 WorkerEvent::Cancel(cancel_id) => {
+                                    coop_notifications.push_back(CooperativeAction::DropCodeActionDoc(cancel_id.clone()));
                                     if let Some(idx) = pending_requests.iter().position(|(id, _, _)| *id == cancel_id) {
                                         let (id, _, _) = pending_requests.remove(idx);
                                         let mut guard = out_for_coop.lock().expect("stdout lock");
@@ -916,9 +922,10 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                                             &mut *guard,
                                             &Message::error(id, ErrorCode::RequestCancelled, ""),
                                         );
-                                    } else {
-                                        deferred_events.push(WorkerEvent::Cancel(cancel_id));
                                     }
+                                    // Always defer so `drop_code_action_doc` runs even if elaboration exits
+                                    // before `coop_notifications` is drained.
+                                    deferred_events.push(WorkerEvent::Cancel(cancel_id));
                                 }
                                 other => deferred_events.push(other),
                             }
@@ -1060,6 +1067,7 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                             ) {
                                 keep_reqs.push((id, method, params_json));
                             } else if !need_elaborate
+                                && processed_version >= version
                                 && session.is_some()
                                 && matches!(method.as_str(), "textDocument/codeAction" | "codeAction/resolve")
                             {
@@ -1145,6 +1153,9 @@ fn serve_with<S: SessionBackend>(l: Loop, mut session: Option<S>) -> i32 {
                     pending_requests.push((id, method, params_json));
                 }
                 WorkerEvent::Cancel(cancel_id) => {
+                    if let Some(sess) = session.as_mut() {
+                        sess.drop_code_action_doc(&cancel_id);
+                    }
                     if let Some(idx) = waiters.iter().position(|(id, _)| *id == cancel_id) {
                         let (id, _) = waiters.remove(idx);
                         let _ = io_out.write_msg(&Message::error(id, ErrorCode::RequestCancelled, ""));
@@ -1381,7 +1392,7 @@ mod tests {
         fn add_sticky_diagnostic(&mut self, _msg: String) {}
         fn rpc_keep_alive(&mut self, _params_json: &str) -> Result<(), String> { Ok(()) }
         fn rpc_release(&mut self, _params_json: &str) -> Result<(), String> { Ok(()) }
-        fn dispatch_request(&mut self, method: &str, _params_json: &str) -> Result<String, String> {
+        fn dispatch_request(&mut self, _id: &RequestId, method: &str, _params_json: &str) -> Result<String, String> {
             self.log.lock().unwrap().push(format!("req:{method}"));
             (self.on_dispatch)(method);
             Ok(json!({"ok": method}).to_string())
