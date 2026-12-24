@@ -8104,6 +8104,10 @@ impl<C: Core> Elab<C> {
         for i in 0..2 { compile.runs[i] += crate::instr::delta(after[i], before[i]); }
         COMPILE_INSTRUCTIONS.set(compile);
         self.note_compiled(clock.elapsed());
+        if std::env::var_os("LEAP_TEST_COMPILE_TRACE").is_some() && !groups.is_empty() {
+            let names: Vec<_> = groups.iter().take(3).map(|g| self.m.st_ref().names.display(g.names[0]).to_string()).collect();
+            eprintln!("compile batch: {:.1?}, {:.3} G, {} groups: {}", clock.elapsed(), elapsed as f64 / 1e9, groups.len(), names.join(" "));
+        }
         r
     }
 
