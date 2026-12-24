@@ -188,15 +188,11 @@ impl<C: Core> Elab<C> {
                     return self.throw_msg(crate::md!["Insufficient number of targets for `", MsgData::Expr(info.elim), "`"]);
                 };
                 ti += 1;
-                let tt = self.m.infer(target)?;
                 let old = self.m.cfg_mut().assign_synthetic_opaque;
                 self.m.cfg_mut().assign_synthetic_opaque = true;
-                let ok = self.m.is_def_eq(tt, d);
+                let res = self.ensure_has_type(Some(d), target);
                 self.m.cfg_mut().assign_synthetic_opaque = old;
-                if !ok? {
-                    return self.throw_type_mismatch("", d, tt, target);
-                }
-                target
+                res?
             } else {
                 match bi {
                     BI::Implicit | BI::StrictImplicit => self.m.new_mvar(d, MKind::Natural),
@@ -583,8 +579,8 @@ impl<C: Core> Elab<C> {
                 if let Some(g) = self.injection_offset(g, h, a, b)? {
                     return Ok(Some((g, fsub, 1)));
                 }
-                let ac = self.constructor_app_of_lit(a);
-                let bc = self.constructor_app_of_lit(b);
+                let ac = self.constructor_app(a)?;
+                let bc = self.constructor_app(b)?;
                 if ac.is_some() && bc.is_some() {
                     return Ok(self.injection_core(g, h)?.map(|(g, k)| (g, fsub, k)));
                 }

@@ -891,13 +891,38 @@ impl<C: Core> Elab<C> {
         self.elab_do_elems_from(ctx, elems, 0, dec, (r, unit), catch_postpone)
     }
 
-    fn elab_do_elems_from(&mut self, ctx: &DoCtx<C>, elems: Rc<Vec<Syntax>>, i: usize, dec: DoCont<C>, unit: (Name, Expr), catch_postpone: bool) -> R<Expr> {
-        let el = elems[i].clone();
-        if i + 1 == elems.len() {
-            return self.elab_do_elem(ctx, &el, dec, catch_postpone);
-        }
-        let k: DoK<C> = Rc::new(move |me: &mut Self, ctx: &DoCtx<C>| me.elab_do_elems_from(ctx, elems.clone(), i + 1, dec.clone(), unit, catch_postpone));
-        self.elab_do_elem(ctx, &el, DoCont { name: unit.0, ty: unit.1, k, dup: false }, catch_postpone)
+    fn elab_do_elems_from(&mut self, ctx: &DoCtx<C>, elems: Rc<Vec<Syntax>>, mut i: usize, dec: DoCont<C>, unit: (Name, Expr), catch_postpone: bool) -> R<Expr> {
+        let mut cur_ctx = ctx.clone();
+        let mut batch_ids = Vec::new();
+        let outer_lctx = self.m.lctx();
+        let res = (|| -> R<Expr> {
+            if cur_ctx.liveness == CodeLiveness::Alive {
+                while i + 1 < elems.len() {
+                    let el = elems[i].clone();
+                    match self.try_batch_do_let_elem(&cur_ctx, &el, catch_postpone, &mut batch_ids)? {
+                        Some(next_ctx) => {
+                            cur_ctx = next_ctx;
+                            i += 1;
+                        }
+                        None => break,
+                    }
+                }
+            }
+            let el = elems[i].clone();
+            let body = if i + 1 == elems.len() {
+                self.elab_do_elem(&cur_ctx, &el, dec, catch_postpone)?
+            } else {
+                let k: DoK<C> = Rc::new(move |me: &mut Self, ctx: &DoCtx<C>| me.elab_do_elems_from(ctx, elems.clone(), i + 1, dec.clone(), unit, catch_postpone));
+                self.elab_do_elem(&cur_ctx, &el, DoCont { name: unit.0, ty: unit.1, k, dup: false }, catch_postpone)?
+            };
+            if batch_ids.is_empty() {
+                Ok(body)
+            } else {
+                self.m.mk_let_fvars(&batch_ids, body, false)
+            }
+        })();
+        self.m.set_lctx(outer_lctx);
+        res
     }
 
     /// `elabDoElem`: the element's macro expanded, its nested actions lifted, then its elaborator.

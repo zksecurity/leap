@@ -1595,13 +1595,10 @@ impl<C: Core> Elab<C> {
                 if self.m.is_def_eq(max, ty).unwrap_or(false) {
                     return Ok(Tree::Term(reference, trees, e));
                 }
-                let value = self.with_ref(&reference, |me| me.mk_coe_pub(max, e))?;
+                let value = self.with_ref(&reference, |me| me.mk_coe(max, e, None, ""))?;
                 Ok(Tree::Term(reference, trees, value))
             }
         }
-    }
-    pub fn mk_coe_pub(&mut self, expected: Expr, e: Expr) -> R<Expr> {
-        self.ensure_has_type(Some(expected), e)
     }
 
     fn op_to_expr(&mut self, t: Tree, expected: Option<Expr>) -> R<Expr> {

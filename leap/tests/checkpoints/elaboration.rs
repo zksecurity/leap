@@ -1539,3 +1539,11 @@ fn inductive_aux_rec_name_collision() {
     let l_mod_out = format!("{}\n{}", String::from_utf8_lossy(&l_mod.stdout), String::from_utf8_lossy(&l_mod.stderr));
     assert_eq!(extract_errors(&l_mod_out, &ws_leap), s_mod_errors, "leap Test.ModUse:\n{l_mod_out}");
 }
+
+/// Throwing deriving handlers stop subsequent clauses, `mkElimApp` checks targets with `ensureHasType`,
+/// `unifyEq?` recognizes `Fin` literals via `litToCtor`, `applyCoe` calls `mkCoe` directly, and batched
+/// `do` `let`/`let mut`/reassignment chains match stock elaboration.
+#[test]
+fn elab_general_compat_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/elab_general_compat.lean"))]);
+}

@@ -339,40 +339,9 @@ impl<C: Core> Elab<C> {
             return err("unsupported syntax");
         }
         let name = vars.first().and_then(Syntax::ident_name).unwrap_or_else(|| self.macro_scoped("x"));
-        let binders: Vec<Syntax> = d.arg(1).args().to_vec();
-        let ty_stx = if d.arg(2).nargs() > 0 { d.arg(2).arg(0).arg(1) } else { self.do_hole() };
-        let val_stx = d.arg(4);
         let nondep = cfg.nondep || kind == LetKind::Have;
         let lctx = self.m.lctx();
-        let tv = self.elab_binders_then(&binders, |me, xs| {
-            let ty = me.with_synthesize_as(super::super::Postpone::Partial, |me| me.elab_type(&ty_stx))?;
-            me.register_level_error(ty, &ty_stx, if nondep { crate::meta::LevelErrorSite::Have } else { crate::meta::LevelErrorSite::Let });
-            me.register_let_type_error(ty, &ty_stx, nondep);
-            let original = me.m.lctx();
-            let mut replacements = super::super::goal::FVarSubst::default();
-            let mut clean_xs = Vec::with_capacity(xs.len());
-            me.m.set_lctx(lctx);
-            for &x in &xs {
-                let id = me.m.fvar_id(x);
-                let d = me.m.fdecl(id);
-                let (domain, nondep) = (d.ty, d.nondep);
-                let domain = me.cleanup_annotations(domain);
-                let local = me.push_do_local_decl(original, id, domain, nondep, &mut replacements);
-                clean_xs.push(crate::meta::binding::Bound::FVar(me.m.fvar_id(local)));
-            }
-            let expected = me.fsub_apply(&replacements, ty);
-            let val = me.elab_ensuring(&val_stx, Some(expected))?;
-            let opts = crate::meta::binding::BindingOpts {
-                lambda: true, used_only: false, used_let_only: false,
-                eta_reduce: false, generalize_nondep: true, mvar_bi: BI::Implicit,
-            };
-            let val = me.m.mk_binding_vars(&clean_xs, val, opts, &[])?;
-            me.m.set_lctx(original);
-            let ty = me.m.mk_forall(&xs, ty)?;
-            Ok((ty, val))
-        });
-        self.m.set_lctx(lctx);
-        let (ty, val) = tv?;
+        let (ty, val) = self.elab_do_let_id_tv(&d, nondep)?;
         let r = (|| {
             let x = self.m.push_binder(name, ty, Some(val), BI::Default, nondep);
             if let Some(ident) = vars.first() { self.add_local_var_info(ident, x); }
@@ -407,6 +376,160 @@ impl<C: Core> Elab<C> {
         })();
         self.m.set_lctx(lctx);
         r
+    }
+
+    /// Elaborate the type and value of a `letIdDecl` in `do` notation.
+    fn elab_do_let_id_tv(&mut self, d: &Syntax, nondep: bool) -> R<(Expr, Expr)> {
+        let binders: Vec<Syntax> = d.arg(1).args().to_vec();
+        let ty_stx = if d.arg(2).nargs() > 0 { d.arg(2).arg(0).arg(1) } else { self.do_hole() };
+        let val_stx = d.arg(4);
+        let lctx = self.m.lctx();
+        let tv = self.elab_binders_then(&binders, |me, xs| {
+            let ty = me.with_synthesize_as(super::super::Postpone::Partial, |me| me.elab_type(&ty_stx))?;
+            me.register_level_error(ty, &ty_stx, if nondep { crate::meta::LevelErrorSite::Have } else { crate::meta::LevelErrorSite::Let });
+            me.register_let_type_error(ty, &ty_stx, nondep);
+            let original = me.m.lctx();
+            let mut replacements = super::super::goal::FVarSubst::default();
+            let mut clean_xs = Vec::with_capacity(xs.len());
+            me.m.set_lctx(lctx);
+            for &x in &xs {
+                let id = me.m.fvar_id(x);
+                let d = me.m.fdecl(id);
+                let (domain, nondep) = (d.ty, d.nondep);
+                let domain = me.cleanup_annotations(domain);
+                let local = me.push_do_local_decl(original, id, domain, nondep, &mut replacements);
+                clean_xs.push(crate::meta::binding::Bound::FVar(me.m.fvar_id(local)));
+            }
+            let expected = me.fsub_apply(&replacements, ty);
+            let val = me.elab_ensuring(&val_stx, Some(expected))?;
+            let opts = crate::meta::binding::BindingOpts {
+                lambda: true, used_only: false, used_let_only: false,
+                eta_reduce: false, generalize_nondep: true, mvar_bi: BI::Implicit,
+            };
+            let val = me.m.mk_binding_vars(&clean_xs, val, opts, &[])?;
+            me.m.set_lctx(original);
+            let ty = me.m.mk_forall(&xs, ty)?;
+            Ok((ty, val))
+        });
+        self.m.set_lctx(lctx);
+        tv
+    }
+
+    /// Elaborate one plain, non-final `let` / `let mut` / `have` / reassignment element in a `do` sequence,
+    /// pushing its binder into the current local context so consecutive bindings can be closed in one
+    /// `mk_let_fvars` call instead of `O(n²)` single-variable abstractions. Returns `Ok(None)` when the element
+    /// needs the general `elab_do_elem` path (macros, nested actions, config options, patterns, erased vars, or
+    /// postponement).
+    pub(super) fn try_batch_do_let_elem(
+        &mut self,
+        ctx: &DoCtx<C>,
+        stx: &Syntax,
+        catch_postpone: bool,
+        batch_ids: &mut Vec<u32>,
+    ) -> R<Option<DoCtx<C>>> {
+        if crate::tactic_dump::enabled() {
+            return Ok(None);
+        }
+        let k = stx.kind();
+        let kk = &self.k;
+        let is_plain_kind = k == kk.do_let || k == kk.do_have || k == kk.do_reassign;
+        if !is_plain_kind || self.do_elem_overrides_builtin(k)? {
+            return Ok(None);
+        }
+        if !self.module_macros_for(k).is_empty() || self.has_dependency_macro_of(stx) {
+            return Ok(None);
+        }
+        let (lifted, stx_clean) = self.expand_nested_actions(stx)?;
+        if !lifted.is_empty() {
+            return Ok(None);
+        }
+        let (kind, raw_decl) = if k == kk.do_let {
+            if stx_clean.arg(2).arg(0).nargs() != 0 {
+                return Ok(None);
+            }
+            let mutable = stx_clean.arg(1).nargs() > 0;
+            (LetKind::Let { mutable, erased: false }, stx_clean.arg(3))
+        } else if k == kk.do_have {
+            if stx_clean.arg(1).arg(0).nargs() != 0 {
+                return Ok(None);
+            }
+            (LetKind::Have, stx_clean.arg(2))
+        } else {
+            let d = stx_clean.arg(0);
+            if d.kind() != kk.let_id_decl_no_binders {
+                return Ok(None);
+            }
+            let id_decl = Syntax::node(kk.let_id_decl, d.args().to_vec());
+            (LetKind::Reassign, Syntax::node(kk.let_decl, vec![id_decl]))
+        };
+        if raw_decl.arg(0).kind() != kk.let_id_decl {
+            return Ok(None);
+        }
+        let vars = self.do_let_decl_vars(&raw_decl)?;
+        if Self::is_erased_binding(ctx, kind, &vars) {
+            return Ok(None);
+        }
+        let saved = self.save_elab();
+        let saved_lctx = self.m.lctx();
+        let step = (|| -> R<DoCtx<C>> {
+            if self.m.opts().trace_elab_do_step {
+                self.capture_trace("Elab.do.step", &[
+                    crate::elab::lean_meta::traces::Part::Text("do element: "),
+                    crate::elab::lean_meta::traces::Part::Syntax(stx),
+                ])?;
+            }
+            if !self.m.tick() {
+                return Err(self.m.limit_error("do element elaborator"));
+            }
+            let (ty, val, name, nondep) = self.with_ref(&stx_clean, |me| me.with_inc_rec_depth(|me| {
+                let scope = me.fresh_macro_scope();
+                me.with_macro_scope(scope, |me| {
+                    me.check_deprecated_syntax(&stx_clean)?;
+                    me.with_deprecation_context_for_syntax(&stx_clean, |me| {
+                        match kind {
+                            LetKind::Reassign => me.check_mut_declared(ctx, &vars)?,
+                            _ => me.check_mut_shadowing(ctx, &vars)?,
+                        }
+                        let decl = if kind == LetKind::Reassign {
+                            me.push_type_into_reassignment(&raw_decl)?
+                        } else {
+                            raw_decl.clone()
+                        };
+                        let name = vars.first().and_then(Syntax::ident_name).unwrap_or_else(|| me.macro_scoped("x"));
+                        let nondep = kind == LetKind::Have;
+                        let (ty, val) = me.elab_do_let_id_tv(&decl.arg(0), nondep)?;
+                        Ok((ty, val, name, nondep))
+                    })
+                })
+            }))?;
+            let x = self.m.push_binder(name, ty, Some(val), BI::Default, nondep);
+            if let Some(ident) = vars.first() {
+                self.add_local_var_info(ident, x);
+            }
+            batch_ids.push(self.m.fvar_id(x));
+            let next_ctx = match kind {
+                LetKind::Let { mutable: true, erased } => self.declare_mut_vars(ctx, &vars, erased)?,
+                _ => ctx.clone(),
+            };
+            if kind == LetKind::Reassign {
+                for id in &vars {
+                    self.register_mut_var_alias(&next_ctx, id.ident_name().unwrap())?;
+                }
+            }
+            Ok(next_ctx)
+        })();
+        match step {
+            Ok(next_ctx) => Ok(Some(next_ctx)),
+            Err(ex) if ex.is_postpone() && catch_postpone => {
+                self.restore_elab(&saved);
+                self.m.set_lctx(saved_lctx);
+                Ok(None)
+            }
+            Err(ex) => {
+                self.m.set_lctx(saved_lctx);
+                Err(ex)
+            }
+        }
     }
 
     /// `pushTypeIntoReassignment`: a reassignment's declaration with the type of the variables it assigns.
