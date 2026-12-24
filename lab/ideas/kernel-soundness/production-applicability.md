@@ -43,13 +43,15 @@ All 20 packages in `kernel/Cargo.lock` match `leap/Cargo.lock` by version, sourc
 
 ### Which code calls the kernel?
 
-Only five files under `leap/src/` call into the kernel, namely `build/checkpoint.rs`, `build/driver.rs`, `kernel.rs`, `kernel/report.rs`, and `kernel/worker.rs`. The first two use only the helper that computes a file path. Direct local checking is test-only (`kernel/worker.rs:436–440`). The kernel worker runs all production checks.
+Six files under `leap/src/` call into the kernel. The three build files `build/artifacts.rs`, `build/cache.rs`, and `build/dependency_cache.rs` call only `is_special_name`, `snapshot::path`, and `snapshot::load_bootstrap_mapped`, respectively. The other callers are `kernel.rs`, `kernel/report.rs`, and `kernel/worker.rs`. Direct local checking is test-only (`BuildKernel::local_test`). The kernel worker runs all production declaration checks.
 
 ### Are the calls modeled?
 
 Of the 41 operations used, 26 are in `Call` (the proof’s list of session operations) and 15 in `MultiProcess.Call` (its list of module operations). `name_text` is unused, while `term_counts` and the unmodeled `Input::count` are test-only.
 
-Seven helpers handle paths (`snapshot::path`), spelling (`is_special_name`), universe arguments (`universe_args`, `UniverseArgs::as_slice`), diagnostics (`Error::exception`, `Error::provisional_constants`), and checking limits (`with_limits`).
+Eight helpers handle paths (`snapshot::path`), spelling (`is_special_name`), universe arguments (`universe_args`, `UniverseArgs::as_slice`), diagnostics (`Error::exception`, `Error::provisional_constants`, `Input::declaration_display`), and checking limits (`with_limits`).
+
+`kernel/report.rs` uses `Input::declaration_display` as a read-only diagnostic lookup outside the modeled session trace. It returns a copied `Name` without interning or retaining a borrow. The reporter walks the prefixes itself. The modeled `display_name` operation can intern names as it walks the prefixes.
 
 ### Call alphabet and release checklist
 
@@ -62,7 +64,7 @@ Seven helpers handle paths (`snapshot::path`), spelling (`is_special_name`), uni
 | **Module identity and root view** | `Input::name_native_module(index, name)`, `Input::enter_root_view(index, name, imports, partial_axioms)` (`parse/views.rs`) | `Result<()>` | `kernel/worker.rs` |
 | **View naming and inspection** | `visible_constant`, `declaration_name`, `declared`, `display_name`, `repeated`, `view_generation` (`parse/views.rs`) | `Name` / `bool` / `u64` | `kernel.rs` |
 | **Module artifacts** | `begin_module_artifact`, `commit_module_artifact`, `rollback_module_artifact`, `import_module_artifact` (`artifact/{mod,io}.rs`) | `ModuleCheckpoint` / `Section` / `()` / `Provenance` | `kernel/worker.rs` |
-| **Bootstrap snapshots** | `snapshot::write_bootstrap`, `snapshot::load_bootstrap_mapped`, `snapshot::load_bootstrap_mapped_root` (`snapshot.rs`) | `io::Result<()>` / `io::Result<InputId>` | `kernel/worker.rs` |
+| **Bootstrap snapshots** | `snapshot::write_bootstrap`, `snapshot::load_bootstrap_mapped`, `snapshot::load_bootstrap_mapped_root` (`snapshot.rs`) | `io::Result<()>` / `io::Result<InputId>` | `build/dependency_cache.rs`, `kernel/worker.rs` |
 | **In-process freeze/thaw** | `snapshot::freeze`, `snapshot::thaw` (`snapshot/thaw.rs`) | `Result<Arc<Frozen>, (io::Error, Input)>` / `InputId` | `kernel/worker.rs` |
 | **Checking pools** | `checker_pool`, `Checkers::clone`, `Input::bind_checkers` | `PoolId` / `()` | `kernel/worker.rs` |
 
@@ -71,9 +73,9 @@ Applying `Leap.Statement.kernel_sound` or `Leap.Statement.MultiProcess.kernel_so
 - **Source and build match.** Run `python3 -I kernel/verification/audit/check-image.py HEAD` against the release revision to verify kernel sources, `Cargo.toml`, `Cargo.lock`, build script, extraction inputs, and generated Lean image against `Generated.stamp`. Verify that the release builds that kernel with matching target pointer width (`Usize`), feature flags, conditional compilation, overflow and debug-assertion settings, and `panic = "abort"`.
 #### Call inventory
 
-Audit every public kernel call in each configured mode (`leap/src/build/{checkpoint,driver}.rs`, `kernel.rs`, `kernel/{report,worker}.rs`), including wrappers, imports, and callbacks. `ConsumerCallsCovered` (`ReleaseAudit.Coverage`) checks supplied entry lists against `Call`, and `MultiProcess.ConsumerCallsCovered` (`ReleaseAudit.DagCoverage`) checks supplied entry lists against `MultiProcess.Call` plus the exempt `snapshot::path` helper.
+Audit every public kernel call in each configured mode (`leap/src/build/{artifacts,cache,dependency_cache}.rs`, `kernel.rs`, `kernel/{report,worker}.rs`), including wrappers, imports, and callbacks. `ConsumerCallsCovered` (`ReleaseAudit.Coverage`) checks supplied entry lists against `Call`, and `MultiProcess.ConsumerCallsCovered` (`ReleaseAudit.DagCoverage`) checks supplied entry lists against `MultiProcess.Call` plus the exempt `snapshot::path` helper.
 
-Neither establishes list completeness. `Input::count` and the standalone NDJSON reader `read_and_check` are outside both modeled alphabets. Account for `with_limits` scopes and cancellation polls, `is_special_name`, `universe_args` / `UniverseArgs::as_slice`, and `Error::exception` / `Error::provisional_constants`.
+Neither establishes list completeness. `Input::count` and the standalone NDJSON reader `read_and_check` are outside both modeled alphabets. Account for `with_limits` scopes and cancellation polls, `is_special_name`, `universe_args` / `UniverseArgs::as_slice`, and `Error::exception` / `Error::provisional_constants` / `Input::declaration_display`.
 #### Safe-caller and execution rules
 
 Safe Rust enforces the borrow, exclusive-access, and move rules (`CallerBorrowing`, `MultiProcess.CallerBorrowing`), synchronous calls pair returns with invocations (`CallReturnPairing`, `MultiProcess.CallReturnPairing`), and `panic = "abort"` ends the process on panic so no input is reused after an unwind (`NoReuseAfterUnwind`, `MultiProcess.NoReuseAfterUnwind`).
@@ -157,6 +159,8 @@ Trace every module used to build the image, including any prefix loaded from a p
 ### Local files and reused mappings
 
 Account for the user cache, workspace files, imports from before a build starts, and any store the worker has permission to read. For a root image reused from `ROOT_IMAGE_CACHE`, trace the file already mapped in memory (`worker.rs:4447–4452`). Paths, build identifiers, permission records, and matching hashes alone cannot establish producer history. Unused files need no producer.
+
+When `open_isolated` skips the image, it can trust the dependency store for kernel sections. Each such section must still trace to the same producer as when building the image.
 
 ### Shipped libraries and downloads
 

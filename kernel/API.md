@@ -61,7 +61,7 @@ A fresh ordinary declaration ending in `rec` or `rec_k` (a positive decimal slot
 
 Use `Input::display_name` to recover a declaration's display name for diagnostics. With read-only access, `Input::declaration_display` returns the display recorded for the exact handle. For an unregistered descendant, walk the prefixes until a recorded copy is found and append the remaining components. Keep binder names and universe parameter names unchanged.
 
-The kernel reserves the first name component `_nested` for temporary declarations. A provisional signature or an exception term can mention a numbered auxiliary declaration such as `_nested.1`. As a known bug, Leap rejects members of unsafe and partial mutual definitions under `_nested` that stock Lean accepts.
+The kernel reserves the first name component `_nested` for temporary declarations. A provisional signature or an exception term can mention a numbered auxiliary declaration such as `_nested.1`. Leap rejects all declarations under `_nested`. This is a known bug for declarations that stock Lean accepts, including ordinary definitions and members of unsafe or partial mutual definitions.
 
 ## Imported definition bodies
 
