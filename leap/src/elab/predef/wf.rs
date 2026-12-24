@@ -624,7 +624,7 @@ impl<C: Core> Elab<C> {
             if gs.is_empty() {
                 continue;
             }
-            self.with_aux_name_base(fun_name, |me| match decreasing_by {
+            self.with_save_parent_decl_info_context(fun_name, |me| me.with_aux_name_base(fun_name, |me| match decreasing_by {
                 None => {
                     for g in gs {
                         let t = me.m.instantiate_mvars(me.m.mdecl(g).ty);
@@ -649,7 +649,7 @@ impl<C: Core> Elab<C> {
                     let tactics: SmallVec<[&Syntax; 2]> = clean.iter().chain(std::iter::once(&tactic)).collect();
                     me.with_goal_copies(&gs, |me, copies| me.run_tactics_reporting(copies, &tactics))
                 }),
-            })?;
+            }))?;
         }
         Ok(self.m.instantiate_mvars(value))
     }
@@ -803,7 +803,7 @@ impl<C: Core> Elab<C> {
             };
             // `elabWFRel` and its continuation under `withDeclName` of the unary function: `mkFix` in an environment
             // that is discarded (`withoutModifyingEnv'`), the constants its tactics made unfolded (`unfoldDeclsFrom`).
-            let (v, made) = self.with_aux_name_base(unary.name, |me| {
+            let (v, made) = self.with_save_parent_decl_info_context(unary.name, |me| me.with_aux_name_base(unary.name, |me| {
                 let rel = me.elab_wf_rel(&names, &perms, &fixed, &ap, arg_type, &measures)?;
                 me.fork_on_add_axioms(1);
                 let (v, made) = me.without_modifying_env(|me| {
@@ -819,7 +819,7 @@ impl<C: Core> Elab<C> {
                     me.copy_extra_mod_use(module, exported, meta)?;
                 }
                 Ok((v, made))
-            })?;
+            }))?;
             Ok(self.unfold_decls_from(v, &made))
         })();
         self.m.set_lctx(saved);

@@ -41,23 +41,23 @@ impl<C: Core> Elab<C> {
         let saved = self.m.lctx();
         // Without `errToSorry`.
         let outer = std::mem::replace(&mut self.err_to_sorry, false);
-        let r = (|| {
-            let (ys, t) = self.forall_bounded_clean(ty, arity - extra_params)?;
+        let r = self.with_save_parent_decl_info_context(fn_name, |me| {
+            let (ys, t) = me.forall_bounded_clean(ty, arity - extra_params)?;
             // `elabFunBinders` against the expected type: each variable, an explicit binder, binds the next parameter.
             let mut xs = Vec::new();
             let mut t = t;
             for v in &hint.vars {
-                let w = if matches!(self.m.st_ref().get(t), E::Pi(..)) { t } else { self.m.whnf(t)? };
-                let E::Pi(_, _, d, b) = self.m.st_ref().get(w) else { return err("termination_by: too many variables") };
-                let name = v.ident_name().unwrap_or_else(|| self.macro_scoped("x"));
-                let d = self.cleanup_annotations(d);
-                let x = self.m.push_local(name, d, None, BI::Default, false);
-                t = self.m.st().instantiate1(b, x);
+                let w = if matches!(me.m.st_ref().get(t), E::Pi(..)) { t } else { me.m.whnf(t)? };
+                let E::Pi(_, _, d, b) = me.m.st_ref().get(w) else { return err("termination_by: too many variables") };
+                let name = v.ident_name().unwrap_or_else(|| me.macro_scoped("x"));
+                let d = me.cleanup_annotations(d);
+                let x = me.m.push_local(name, d, None, BI::Default, false);
+                t = me.m.st().instantiate1(b, x);
                 xs.push(x);
             }
-            let body = self.elab_ensuring(&hint.body, None)?;
-            self.synthesize(Postpone::No)?;
-            let body = self.m.instantiate_mvars(body);
+            let body = me.elab_ensuring(&hint.body, None)?;
+            me.synthesize(Postpone::No)?;
+            let body = me.m.instantiate_mvars(body);
             let mut all = ys.clone();
             all.extend(xs.iter().copied());
             if hint.structural && !all.contains(&body) {
@@ -73,13 +73,13 @@ impl<C: Core> Elab<C> {
                 if all.is_empty() { params.push(MsgData::Text("– none –".into())); }
                 let msg = crate::md!["The termination measure of a structurally recursive function must be one of the parameters ",
                     MsgData::Compose(params), ", but", MsgData::indent_expr(body), "\nisn't one of these."];
-                return self.with_ref(&hint.ref_, |el| el.throw_msg(msg));
+                return me.with_ref(&hint.ref_, |el| el.throw_msg(msg));
             }
-            let (zs, _) = self.forall_bounded(t, extra_params - hint.vars.len())?;
+            let (zs, _) = me.forall_bounded(t, extra_params - hint.vars.len())?;
             all.extend(zs);
-            let f = self.m.mk_lambda(&all, body)?;
-            Ok(self.m.instantiate_mvars(f))
-        })();
+            let f = me.m.mk_lambda(&all, body)?;
+            Ok(me.m.instantiate_mvars(f))
+        });
         self.err_to_sorry = outer;
         self.m.set_lctx(saved);
         let f = r?;
