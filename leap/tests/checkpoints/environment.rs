@@ -2996,10 +2996,37 @@ open HintNs
 end
 def d7 : Nat := @MyWrap.val ((f : Nat) → Fin f) inferInstance
 
+-- Opening an already-active namespace with a scoped instance is a no-op in `activateScoped`
+-- (no `trackedGen` bump on `open` or `end`), so the cached binder survives.
+namespace ActiveScopedNs
+scoped instance instActiveScoped : MyOther String := ⟨⟩
+end ActiveScopedNs
+
+open ActiveScopedNs
+def d8 : Nat := @MyWrap.val ((g : Nat) → Fin g) inferInstance
+section
+open ActiveScopedNs
+end
+def d9 : Nat := @MyWrap.val ((h : Nat) → Fin h) inferInstance
+
+-- A scoped instance declared inside its own namespace bumps at the declaration and again at `end`.
+namespace OwnScopedNs
+scoped instance instOwnScoped : MyOther Unit := ⟨⟩
+def d10 : Nat := @MyWrap.val ((j : Nat) → Fin j) inferInstance
+end OwnScopedNs
+def d11 : Nat := @MyWrap.val ((k : Nat) → Fin k) inferInstance
+
+-- A `local unif_hint` in a section bumps on entry and on `end`.
+section
+local unif_hint (n : Nat) where
+  ⊢ HintNs.wrap n =?= n
+end
+def d12 : Nat := @MyWrap.val ((m : Nat) → Fin m) inferInstance
+
 open Elab Command in
 run_cmd do
   let env ← getEnv
-  for nm in [`d1, `d2, `d3, `d4, `d5, `d6, `d7] do
+  for nm in [`d1, `d2, `d3, `d4, `d5, `d6, `d7, `d8, `d9, `OwnScopedNs.d10, `d11, `d12] do
     let some (.defnInfo d) := env.find? nm | throwError "missing {nm}"
     let instArg := d.value.appArg!
     logInfo m!"BINDER:{nm}={findPiBinder instArg}"
@@ -3038,6 +3065,6 @@ run_cmd do
 
     let stock_lines = run(&root.join("stock"), &elan.join("toolchains").join(toolchain).join("bin/lake"), None);
     let leap_lines = run(&root.join("leap"), &leap, Some(&leap_home));
-    assert_eq!(stock_lines.len(), 7, "expected 7 BINDER lines from stock: {stock_lines:?}");
+    assert_eq!(stock_lines.len(), 12, "expected 12 BINDER lines from stock: {stock_lines:?}");
     assert_eq!(leap_lines, stock_lines, "leap 4.36 SynthInstanceCache invalidation differs from stock");
 }

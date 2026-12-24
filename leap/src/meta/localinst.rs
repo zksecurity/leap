@@ -95,7 +95,7 @@ impl Meta {
 
     /// The events of `scope` the instance index depends on, with their positions: all but the opening of a
     /// namespace without scoped instances.
-    fn instance_index_events<'a>(&self, scope: &'a InstanceScope) -> Vec<&'a InstanceScopeEvent> {
+    pub(super) fn instance_index_events<'a>(&self, scope: &'a InstanceScope) -> Vec<&'a InstanceScopeEvent> {
         scope.iter().filter(|event| match &event.action {
             InstanceScopeAction::Open(namespace) => self.local.scoped_imports.contains_key(namespace) || self.xcache.has_scoped(namespace),
             _ => true,
@@ -928,8 +928,8 @@ impl Meta {
             && self.info.instance_version() == saved.info.instance_version()
             && self.info.instances.len() == saved.info.instances.len()
             && self.info.unification_hints.version() == saved.info.unification_hints.version()
-            && self.local.scope.iter().filter(|e| matches!(e.action, InstanceScopeAction::View(_)))
-                .eq(saved.local.scope.iter().filter(|e| matches!(e.action, InstanceScopeAction::View(_))));
+            && (Arc::ptr_eq(&self.local.scope, &saved.local.scope)
+                || self.instance_index_events(&self.local.scope) == self.instance_index_events(&saved.local.scope));
         let inst_unchanged = xcache_unchanged
             && self.info.red.version() == saved.info.red.version()
             && self.synth.view == saved.view

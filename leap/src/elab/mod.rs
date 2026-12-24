@@ -237,15 +237,18 @@ impl Scope {
     }
 
     /// Activate namespace `ns`, in environment layer `layer`.
+    /// Matches Lean's `ScopedEnvExtension.activateScoped`: an already-active namespace is a no-op
+    /// (no scope-event push, no `trackedGen` bump, and no change on `end`).
     fn open_namespace(&mut self, ns: Name, info: &crate::info::Info, layer: RecordLayer) {
+        if self.active.contains(&ns) {
+            return;
+        }
         let action = crate::info::UnificationHintAction::Open(ns);
         self.unification_hint_scope.push(crate::info::UnificationHintScope { after: info.unification_hints.entries.len(), action }, layer);
         self.instance_event(info, crate::info::InstanceScopeAction::Open(ns), layer);
-        if !self.active.contains(&ns) {
-            self.red_scope.push(crate::info::RedScopeEvent {
-                after: info.red.extra_len(), change: crate::info::RedScopeChange::Open(ns),
-            }, layer);
-        }
+        self.red_scope.push(crate::info::RedScopeEvent {
+            after: info.red.extra_len(), change: crate::info::RedScopeChange::Open(ns),
+        }, layer);
         self.active.push(ns, layer);
     }
 

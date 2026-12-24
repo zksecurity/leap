@@ -360,7 +360,9 @@ impl Meta {
             && self.info.red.version() == saved.tables.info.red.version()
             && self.info.unification_hints.version() == saved.tables.info.unification_hints.version()
             && self.unification_hint_scope == saved.unification_hint_scope
-            && self.hint_overlay.as_ref().map(std::sync::Arc::as_ptr) == saved.hint_overlay.as_ref().map(std::sync::Arc::as_ptr);
+            && self.hint_overlay.as_ref().map(std::sync::Arc::as_ptr) == saved.hint_overlay.as_ref().map(std::sync::Arc::as_ptr)
+            && (std::sync::Arc::ptr_eq(&self.local.scope, &saved.tables.local.scope)
+                || self.instance_index_events(&self.local.scope) == self.instance_index_events(&saved.tables.local.scope));
         self.env.select(saved.revision);
         self.exporting = saved.exporting;
         self.env.tables.wf = saved.tables.wf.clone();
