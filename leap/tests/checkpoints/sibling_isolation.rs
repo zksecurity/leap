@@ -20,14 +20,13 @@ struct SiblingBuildResult {
     messages: std::collections::BTreeMap<String, String>,
 }
 
-fn run_sibling_leap_build(
+fn sibling_build_output(
     leap: &std::path::Path,
     leap_home: &std::path::Path,
     elan: &std::path::Path,
     ws: &std::path::Path,
     lanes: &str,
-    label: &str,
-) -> SiblingBuildResult {
+) -> std::process::Output {
     let mut cmd = Command::new(leap);
     cmd.current_dir(ws)
         .args(["build"])
@@ -39,7 +38,18 @@ fn run_sibling_leap_build(
         .env_remove("LEAN_PATH")
         .env_remove("LEAP_LEAN_PATH")
         .env_remove("LEAP_BUILD_CACHE");
-    let out = run_fixture_command(&mut cmd);
+    run_fixture_command(&mut cmd)
+}
+
+fn run_sibling_leap_build(
+    leap: &std::path::Path,
+    leap_home: &std::path::Path,
+    elan: &std::path::Path,
+    ws: &std::path::Path,
+    lanes: &str,
+    label: &str,
+) -> SiblingBuildResult {
+    let out = sibling_build_output(leap, leap_home, elan, ws, lanes);
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -1839,5 +1849,20 @@ fn import_root_over_image_deps_and_excluded_workspace() {
             let out = run_fixture_command(&mut cmd);
             assert!(out.status.success(), "opening and editing App.RootExcl failed: {}", String::from_utf8_lossy(&out.stderr));
         }
+
+        // A failed import blocks the client even when another import requires an isolated kernel.
+        std::fs::write(ws.join("App/Broken.lean"), "def broken : Nat := true\n").unwrap();
+        std::fs::write(ws.join("App/RootExcl.lean"), "import App.ExclWs\nimport App.Broken\n#check exclVal\n").unwrap();
+        let out = sibling_build_output(&leap, &home, &elan, &ws, lanes);
+        assert_eq!(out.status.code(), Some(1), "blocked-j{lanes}: {out:?}");
+        let log = std::fs::read_to_string(ws.join(".lake/leap/build.log")).unwrap();
+        assert!(!log.contains("panicked at"), "blocked-j{lanes}: {log}");
+        let statuses = rows(&ws.join(".lake/leap/build"));
+        let row = |name: &str| statuses.iter().find(|r| r["module"] == name)
+            .unwrap_or_else(|| panic!("blocked-j{lanes}: no row for {name}: {out:?}"));
+        assert_eq!(row("App.ExclWs")["status"], "built");
+        assert_eq!(row("App.Broken")["status"], "failed");
+        assert_eq!(row("App.RootExcl")["status"], "blocked");
+        assert_eq!(row("App.RootExcl")["by"], "App.Broken");
     }
 }

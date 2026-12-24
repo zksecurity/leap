@@ -2076,6 +2076,11 @@ impl<'a> Zygote<'a> {
         is_dependency_chain(&chain, &self.lane.imports)
     }
 
+    /// A failed import without a stand-in is settled, but has no section to replay.
+    fn imports_held(&self, k: usize) -> bool {
+        self.lane.imports[k].iter().all(|&j| self.held.present[j])
+    }
+
     /// Prepare to execute the sole remaining unpublished module directly in-process without forking a lane or kernel.
     /// Returns `Some(k)` if exactly one unpublished selected module remains and all of its project imports are installed.
     pub(super) fn prepare_single_in_process(&mut self) -> Option<usize> {
@@ -2089,7 +2094,7 @@ impl<'a> Zygote<'a> {
         }
         let only_k = (self.layout.deps..self.layout.names.len())
             .find(|&k| self.lane.selected[k] && !self.lane.is_published(k))?;
-        if self.lane.imports[only_k].iter().any(|&j| j >= self.layout.deps && !self.held.present[j]) {
+        if !self.imports_held(only_k) {
             return None;
         }
         self.flush_deferred_workspace_kernel();
@@ -3532,7 +3537,7 @@ impl<'a> Zygote<'a> {
 
                     let start = (crate::instr::count_with_workers(), crate::instr::cycles_with_workers());
                     let defer_kernel = self.defer_workspace_kernel() && k >= self.layout.dep_end;
-                    let all_imports_held = self.lane.imports[k].iter().all(|&j| j < self.layout.deps || self.held.present[j]);
+                    let all_imports_held = self.imports_held(k);
                     match item.prefetched.rewritten(new_artifact, false) {
                         PrefetchedForRepack::Full(pf) if all_imports_held => {
                             let (install, _) = self.stripe.install_prefetched(
@@ -3820,7 +3825,7 @@ impl<'a> Zygote<'a> {
                     };
                     let mut class = self.classify_async_repack(k, &pf);
                     let mut renewed = false;
-                    if class == Some(true) && self.lane.imports[k].iter().all(|&j| j < self.layout.deps || self.held.present[j]) {
+                    if class == Some(true) && self.imports_held(k) {
                         match self.renew_manifest(k, pf, item.from_user_cache) {
                             Ok(new) => (pf, renewed, class) = (new, true, Some(false)),
                             Err(old) => pf = old,
@@ -5577,7 +5582,7 @@ impl<'a> Zygote<'a> {
         self.cx.e.m.kernel_lane_extra.clear();
         self.cx.e.m.kernel_lane_isolated = super::recovery::isolated_lane_module(
             &self.lane_modules[lane], failure, |k| self.needs_isolated_kernel(k),
-        );
+        ).filter(|&k| self.imports_held(k));
         if self.cx.e.m.kernel_lane_isolated.is_some() {
             return Ok(None);
         }
