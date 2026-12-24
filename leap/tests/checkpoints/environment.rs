@@ -3079,3 +3079,50 @@ fn nested_auxiliaries_in_kernel_exceptions() {
 fn visible_recursor_clashes_report_the_declaration_name() {
     check_project(&[("Aeneas", include_str!("../fixtures/recursor_name_clash.lean"))]);
 }
+
+/// An unrelated module in a projected workspace image owns both recursor spellings.
+/// Adding it to the imports must turn the same successful edit into two ordinary errors.
+#[test]
+fn projected_workspace_recursor_names_follow_imports() {
+    use std::fs;
+    use std::os::unix::process::CommandExt;
+
+    let project = Project::temporary("RecNames");
+    let dir = &project.0;
+    let write = |path: &str, body: &str| fs::write(dir.join(path), body).unwrap();
+    fs::create_dir(dir.join("S")).unwrap();
+    write("lean-toolchain", include_str!("../../lean-meta/lean-toolchain"));
+    write("lakefile.toml", "name = \"RecNames\"\n[[lean_lib]]\nname = \"S\"\n");
+    write("S/Owner.lean", "def T.rec : Nat := 7\ndef Tree.rec_1 : Nat := 9\n");
+    // Retain enough of the workspace to reuse its image even without the owner.
+    let mut imports = String::new();
+    for i in 0..256 {
+        write(&format!("S/Pad{i}.lean"), &format!("def pad{i} : Nat := {i}\n"));
+        imports.push_str(&format!("import S.Pad{i}\n"));
+    }
+    write("S/Seed.lean", &format!("{imports}import S.Owner\nexample : T.rec + 2 = Tree.rec_1 := rfl\n"));
+    let build = |target: &str, success: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_leap-elab"));
+        cmd.arg0("leap").args(["build", "--offline", "--no-olean", "-j", "3", target]).current_dir(dir)
+            .env("HOME", dir).env("LEAP_TOOLCHAIN", toolchain_set()).env("LEAP_NATIVE", "off")
+            .env_remove("LEAP_BUILD_CACHE").env("LEAP_LOG_STARTUP", "1").env("LEAP_NO_INSTR", "1");
+        let out = run_fixture_command(&mut cmd);
+        let messages = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.success(), success, "{messages}");
+        if target == "+S.Leaf" {
+            let log = fs::read_to_string(dir.join(".lake/leap/build.log")).unwrap();
+            assert!(log.contains("kernel.image: projected"), "{log}");
+        }
+        messages
+    };
+    build("+S.Seed", true);
+    let decls = "inductive T where | mk\ninductive Tree where | mk (xs : List Tree)\n";
+    write("S/Leaf.lean", &format!("{imports}{decls}"));
+    build("+S.Leaf", true);
+    write("S/Leaf.lean", &format!("{imports}import S.Owner\n{decls}"));
+    let errors = build("+S.Leaf", false);
+    for name in ["T.rec", "Tree.rec_1"] {
+        assert!(errors.contains(&format!("constant has already been declared '{name}'")), "{errors}");
+    }
+    assert!(!errors.contains("panicked") && !errors.contains("_leap_copy"), "{errors}");
+}
