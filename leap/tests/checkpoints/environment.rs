@@ -4053,6 +4053,6 @@ run_cmd do
     let leap_out = run(&root.join("leap"), &leap, Some(&leap_home));
     let stock_cases = extract_cases(&stock_out);
     let leap_cases = extract_cases(&leap_out);
-    assert_eq!(stock_cases.len(), 23, "expected 23 cases from stock:\n{stock_out}");
+    assert_eq!(stock_cases.len(), 24, "expected 24 cases from stock:\n{stock_out}");
     assert_eq!(leap_cases, stock_cases, "leap kernel exception messages differ from stock Lean 4.37");
 }
