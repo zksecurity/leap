@@ -107,6 +107,23 @@ class KernelSectionsEqual(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn('names another version of its imports', out)
 
+    def test_a_row_of_an_import_where_only_own_rows_are(self):
+        """Each table a section writes whole: the kernel would read such a row in the import's table, which may have another
+        name, level or term there."""
+        whole = self.build([0, 1, 2, 3], b'x')
+        kernel = whole['Use'][128 + len(b'proofs'):]
+        name, level = kernel.index(blob(b'use')) - 8, kernel.index(b'\1' + u32(SELF, 0) + b'\2') + 1
+        declared = kernel.index(bytes([0] * 32) + u32(SELF, 1)) + 32
+        body, ty = kernel.rindex(b'\1' + u32(SELF, 1)) + 1, kernel.rindex(u32(SELF, 0))
+        for label, at in (('name', name), ('level', level), ('declaration', declared), ('body', body), ('type', ty)):
+            with self.subTest(label):
+                self.assertEqual(kernel[at:at + 4], u32(SELF))
+                other = whole | {'Use': artifact(kernel[:at] + u32(0) + kernel[at + 4:], digest=b'h')}
+                for a, b in ((whole, other), (other, whole)):
+                    code, out = self.compare(a, b)
+                    self.assertEqual(code, 1, out)
+                    self.assertIn('of import 0', out)
+
     def test_an_artifact_that_was_cut_off(self):
         whole = self.build([0, 1, 2, 3], b'x')
         for length in (13, 134, len(whole['Use']) - 1):

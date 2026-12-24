@@ -22,6 +22,11 @@ class R:
     def u32(s): return struct.unpack('<I',s.by(4))[0]
     def blob(s): return s.by(s.u32())
     def row(s): return s.u32(),s.u32()
+    def own(s):
+        """The index of a row of the section's own table: names, levels and terms are written with every section."""
+        slot,i=s.row()
+        if slot!=SELF: raise SystemExit(f'a name, level or term of import {slot}, which no section refers to')
+        return i
     def nat(s): return tuple(s.u32() for _ in range(s.u32()))
 def parse(b,imp):
     """imp(module, index) -> how an imported declaration is named"""
@@ -31,13 +36,13 @@ def parse(b,imp):
     for _ in range(r.u32()):
         t=r.u8()
         if t==0: names.append(()); continue
-        s,i=r.row(); assert s==SELF; names.append(names[i]+((r.blob().decode(),) if t==1 else (r.nat(),)))
+        i=r.own(); names.append(names[i]+((r.blob().decode(),) if t==1 else (r.nat(),)))
     lv=[]
-    def L(): s,i=r.row(); assert s==SELF; return lv[i]
+    L=lambda: lv[r.own()]
     for _ in range(r.u32()):
         t=r.u8()
         if t==0: lv.append(('0',))
-        elif t==1: s,i=r.row(); lv.append(('p',names[i]))
+        elif t==1: lv.append(('p',names[r.own()]))
         elif t==2: lv.append(('s',L()))
         else: a=L(); lv.append((t,a,L()))
         lv[-1]=(lv[-1][0],)+(tuple(H(x) if t>=2 else x for x in lv[-1][1:]))
@@ -45,11 +50,11 @@ def parse(b,imp):
     for _ in range(r.u32()):
         g=r.u8(); n=r.u32(); ad=r.by(32); mem=[]
         for k in range(n):
-            nm=names[r.row()[1]]; par=r.u32() if r.u8() else None; ar=r.u32(); decls.append(nm); mem.append((nm,par,ar))
+            nm=names[r.own()]; par=r.u32() if r.u8() else None; ar=r.u32(); decls.append(nm); mem.append((nm,par,ar))
         blocks.append((g,ad,mem))
     D=lambda rw: decls[rw[1]] if rw[0]==SELF else ('import',)+imp(o['refs'][rw[0]][0],rw[1])
     tm=[]
-    T=lambda: tm[r.row()[1]]
+    T=lambda: tm[r.own()]
     raw=0
     for _ in range(r.u32()):
         t=r.u8(); raw+=1
@@ -62,7 +67,7 @@ def parse(b,imp):
         elif t==8: k=(8,r.nat())
         else: k=(9,r.blob())
         tm.append(H(*k))
-    NN=lambda: tuple(names[r.row()[1]] for _ in range(r.u32()))
+    NN=lambda: tuple(names[r.own()] for _ in range(r.u32()))
     DD=lambda: tuple(D(r.row()) for _ in range(r.u32()))
     out=[]
     for g,ad,mem in blocks:
@@ -114,13 +119,13 @@ def side(d,both):
                 for _ in range(r.u32()):
                     t=r.u8()
                     if t==0: ns.append(()); continue
-                    i=r.row()[1]; ns.append(ns[i]+((r.blob().decode(),) if t==1 else (r.nat(),)))
+                    i=r.own(); ns.append(ns[i]+((r.blob().decode(),) if t==1 else (r.nat(),)))
                 for _ in range(r.u32()): t=r.u8(); r.by({0:0,1:8,2:8,3:16,4:16}[t])
                 ds=[]
                 for _ in range(r.u32()):
                     r.u8(); n=r.u32(); r.by(32)
                     for _ in range(n):
-                        ds.append(ns[r.row()[1]]); r.u8() and r.u32(); r.u32()
+                        ds.append(ns[r.own()]); r.u8() and r.u32(); r.u32()
                 cache[m]=ds
         return cache[m]
     return lambda m,i: (m,i) if order(m) is None else (m,order(m)[i])
