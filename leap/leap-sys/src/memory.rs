@@ -61,18 +61,34 @@ pub fn total_memory() -> u64 {
 /// The memory this process can still take: the system's available memory, within the limit of each cgroup it runs in (its
 /// headroom there counts the inactive file pages, which the kernel reclaims first).
 pub fn available_memory() -> u64 {
-    let meminfo = fs::read_to_string("/proc/meminfo").expect("read /proc/meminfo");
-    let available = meminfo.lines().find_map(|l| l.strip_prefix("MemAvailable:")?.split_whitespace().next()?.parse::<u64>().ok())
-        .expect("MemAvailable") * 1024;
-    match self_cgroup_v2_dir() {
+    try_available_memory().expect("MemAvailable in /proc/meminfo")
+}
+
+/// [`available_memory`], or `None` where the system does not tell: `/proc/meminfo` cannot be read or lacks the figure.
+pub fn try_available_memory() -> Option<u64> {
+    let available = mem_available(&fs::read_to_string("/proc/meminfo").ok()?)?;
+    Some(match self_cgroup_v2_dir() {
         Some(dir) => cgroup_available_in(dir, Path::new("/sys/fs/cgroup"), available),
         None => available,
-    }
+    })
+}
+
+/// The bytes of the `MemAvailable` line of `/proc/meminfo`'s text.
+fn mem_available(meminfo: &str) -> Option<u64> {
+    meminfo.lines().find_map(|l| l.strip_prefix("MemAvailable:")?.split_whitespace().next()?.parse::<u64>().ok())?.checked_mul(1024)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mem_available_reads_its_line_or_nothing() {
+        assert_eq!(mem_available("MemTotal:       131072 kB\nMemAvailable:    2048 kB\n"), Some(2 << 20));
+        assert_eq!(mem_available("MemTotal:       131072 kB\nMemFree:         2048 kB\n"), None);
+        assert_eq!(mem_available("MemAvailable:\n"), None);
+        assert_eq!(mem_available(""), None);
+    }
 
     #[test]
     fn cgroup_v2_rel_parses_single_and_mixed_cgroup_files() {

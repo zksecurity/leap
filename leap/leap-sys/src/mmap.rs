@@ -14,10 +14,14 @@ const READ_AHEAD_MEMORY: u64 = 4 << 30;
 
 /// Whether the system reads ahead around the faults in mapped files whose readers touch pages scattered over them:
 /// with enough memory available when the process first maps one, so that a build whose files are not in memory waits for
-/// the disk far less often. With less, only the pages touched are read.
+/// the disk far less often. With less, or where the system does not tell, only the pages touched are read.
 pub fn reads_ahead() -> bool {
     static READS_AHEAD: OnceLock<bool> = OnceLock::new();
-    *READS_AHEAD.get_or_init(|| crate::memory::available_memory() >= READ_AHEAD_MEMORY)
+    *READS_AHEAD.get_or_init(|| reads_ahead_with(crate::memory::try_available_memory()))
+}
+
+fn reads_ahead_with(available: Option<u64>) -> bool {
+    available.is_some_and(|available| available >= READ_AHEAD_MEMORY)
 }
 
 /// The advice for a mapped file whose readers touch pages scattered over it (see [`reads_ahead`]).
@@ -688,6 +692,13 @@ pub fn collapse_heap() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_ahead_from_4_gib_available() {
+        assert!(!reads_ahead_with(None));
+        assert!(!reads_ahead_with(Some((4 << 30) - 1)));
+        assert!(reads_ahead_with(Some(4 << 30)));
+    }
 
     #[test]
     fn recycling_a_slab_never_reuses_a_live_view() {

@@ -23,7 +23,7 @@ for unit in "${units[@]}"; do
   case $unit in
     leap) crate=leap args=(--lib --bins) ;;
     lean-rt) crate=leap/lean-rt args=(--lib --bins --tests) ;;
-    leap-sys) crate=leap/leap-sys args=(--locked --lib) ;;
+    leap-sys) crate=leap/leap-sys args=(--locked --lib -- --test-threads=1) ;;  # its fork tests need a process without other threads
     lean-native) crate=leap args=(-p lean-native --lib) ;;
     kernel) crate=kernel args=(--locked) ;;
     kernel-faults) crate=kernel args=(--locked --features fault-injection --test cli) ;;
