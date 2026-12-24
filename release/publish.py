@@ -22,7 +22,8 @@ X.Y.Z become the release TAG X.Y-VERSION. Nothing is public before all of it is 
 6. The files are left in OUT/TAG.
 
 Run again after a failure, or after it was killed, it goes on: a public TAG's files never change, and are checked to be
-the same, by the SHA-256 GitHub records; a draft is made again. One run at a time works in OUT. The releases' binary caches are built apart, per package (release/cache-package.sh)."""
+the same, by the SHA-256 GitHub records; a draft is made again. Run again with the builds of a platform that the public TAGs
+lack, linux-aarch64's when they came later, beside the same others, it adds that platform's files to them and its line to their SHA256SUMS. One run at a time works in OUT. The releases' binary caches are built apart, per package (release/cache-package.sh)."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -72,11 +73,9 @@ class Release:
     def suffix(self, platform: str) -> str:
         return "" if platform == "linux-x86_64" else f"-{platform}"
 
-    def tarballs(self) -> list[str]:
-        return [f"leap-{self.tag}-{p}.tar.gz" for p in self.builds]
-
-    def records(self) -> list[str]:
-        return ["SHA256SUMS", *(f"{kind}{self.suffix(p)}.json" for p in self.builds for kind in ("metadata", "build"))]
+    def files(self, platform: str) -> list[str]:
+        """PLATFORM's own files, its tarball last."""
+        return [*(f"{kind}{self.suffix(platform)}.json" for kind in ("metadata", "build")), f"leap-{self.tag}-{platform}.tar.gz"]
 
 
 def sha256(path: Path) -> str:
@@ -205,8 +204,12 @@ def make(release: Release, out: Path) -> None:
             shutil.copy(metadata, out / f"metadata{suffix}.json")
             shutil.copy(build / "build.json", out / f"build{suffix}.json")
             shutil.rmtree(Path(tmp) / name)
-    (out / "SHA256SUMS").write_text(subprocess.run(["sha256sum", *release.tarballs()], cwd=out, check=True,
-                                                   stdout=subprocess.PIPE, text=True).stdout)
+    (out / "SHA256SUMS").write_text(sums(release, out, list(release.builds)))
+
+
+def sums(release: Release, out: Path, platforms: list[str]) -> str:
+    """The SHA256SUMS of RELEASE's tarballs of PLATFORMS in OUT."""
+    return "".join(f"{sha256(out / name)}  {name}\n" for p in platforms for name in release.files(p)[-1:])
 
 
 def state(tag: str) -> str:
@@ -215,22 +218,49 @@ def state(tag: str) -> str:
     return next(("draft" if r["isDraft"] else "public" for r in releases if r["tagName"] == tag), "none")
 
 
-def compare(release: Release, out: Path) -> None:
-    """RELEASE's files on GitHub are OUT's, by the SHA-256 GitHub records of each file it stores."""
+def lacking(release: Release, out: Path) -> list[str]:
+    """The files of OUT that the public RELEASE lacks, in the order they are added, by the SHA-256 GitHub records of each
+    file it stores. The files it has are OUT's, x86-64's among them always. SHA256SUMS says which platforms it has whole; it
+    is replaced last, so that one of an addition that broke off has its files as far as they came, and a release without
+    SHA256SUMS has every platform's."""
     found = json.loads(run("gh", "api", f"repos/{REPO}/releases/tags/{release.tag}"))["assets"]
     assets = {a["name"]: a["digest"] for a in found if a["state"] == "uploaded"}
-    for name in (*release.tarballs(), *release.records()):
-        if assets.pop(name, None) != f"sha256:{sha256(out / name)}":
-            raise Refused(f"{release.tag} is published without this {name}")
+    if unknown := sorted(name for name, digest in assets.items() if not digest):
+        raise Refused(f"{release.tag} is published with {', '.join(unknown)}, of which GitHub records no digest")
+    platforms = list(release.builds)  # linux-x86_64 first
+    whole, listed = platforms, assets.pop("SHA256SUMS", None)
+    if listed is not None:
+        known = {f"sha256:{hashlib.sha256(sums(release, out, ps).encode()).hexdigest()}": ps for ps in (platforms[:n] for n in range(1, len(platforms) + 1))}
+        if listed not in known:
+            raise Refused(f"{release.tag} is published without this SHA256SUMS")
+        whole = known[listed]
+    names = []
+    for platform in platforms:
+        for name in release.files(platform):
+            digest = assets.pop(name, None)
+            if digest is None and platform not in whole:
+                names.append(name)
+            elif digest != f"sha256:{sha256(out / name)}":
+                raise Refused(f"{release.tag} is published without this {name}")
     if assets:
         raise Refused(f"{release.tag} is published with {', '.join(sorted(assets))} too")
+    return names if listed is not None and whole == platforms else [*names, "SHA256SUMS"]
+
+
+def add(release: Release, out: Path, names: list[str]) -> None:
+    """OUT's files NAMES, which the public RELEASE lacks, added to it one by one, each in the place of what a broken upload
+    left of it, SHA256SUMS last and in the other's: until then install.sh finds no build of the new platform. An install in the moment between the two SHA256SUMS fails, and succeeds
+    when it is run again."""
+    for name in names:
+        run("gh", "release", "upload", release.tag, "-R", REPO, "--clobber", out / name)
 
 
 def upload(release: Release, out: Path) -> bool:
-    """RELEASE's draft with OUT's files, made afresh; false when it is public already, with the same files."""
+    """RELEASE's draft with OUT's files, made afresh; false when it is public already, with the same files, those of a
+    platform it lacked added."""
     match state(release.tag):
         case "public":
-            compare(release, out)
+            add(release, out, lacking(release, out))
             return False
         case "draft":
             run("gh", "release", "delete", release.tag, "-R", REPO, "--yes")
@@ -238,7 +268,7 @@ def upload(release: Release, out: Path) -> bool:
         f.write(notes(release))
         f.flush()
         run("gh", "release", "create", release.tag, "-R", REPO, "--draft", "--target", release.revision, "--title", f"leap {release.tag}",
-            "--notes-file", f.name, *(out / name for name in (*release.tarballs(), *release.records())))
+            "--notes-file", f.name, out / "SHA256SUMS", *(out / name for p in release.builds for name in release.files(p)))
     return True
 
 
@@ -267,13 +297,16 @@ def expose(releases: list[Release], drafts: list[Release]) -> None:
 
 
 def keep(made: Path, out: Path) -> None:
-    """MADE, a TAG's files, as OUT, which an earlier run may have left: the same files then."""
+    """MADE, a TAG's files, as OUT, which an earlier run may have left: the same files then, but for a platform added since."""
     if not out.exists():
         made.rename(out)
         return
-    names = {f.name for f in made.iterdir()}
-    if {f.name for f in out.iterdir()} != names or any((made / n).read_bytes() != (out / n).read_bytes() for n in names):
+    names, there = {f.name for f in made.iterdir()}, {f.name for f in out.iterdir()}
+    same = there if there == names else there - {"SHA256SUMS"}
+    if not there <= names or any(sha256(made / n) != sha256(out / n) for n in same):
         raise Refused(f"{out} holds other files than the published ones")
+    for n in sorted(names - same):
+        (made / n).replace(out / n)
 
 
 def pull_request(number: str) -> dict[str, object]:
