@@ -46465,6 +46465,11 @@ private theorem recursor_names_next_inv {inds : Slice inductive.Ind} {nst : indu
         exact hnewDen
   · rw [hmap1Val, List.length_append, List.length_singleton, hmapLen, hcntEq]
 
+private theorem recursor_counter_succ {i next : Usize} (eq : next.val = i.val + 1) :
+    (Usize.wrapping_add i 1#usize).val = i.val + 1 :=
+  Leap.Refinement.Models.usize_wrapping_succ_val i (len := next.val)
+    (by rw [eq]; exact Nat.lt_succ_self _) (by scalar_tac)
+
 private theorem recursor_names_denotes_loop (inds : Slice inductive.Ind) (ctors : Slice inductive.Ctor) (nst : inductive.Nested)
     (firstInd : inductive.Ind) (firstName : Model.Name) (priv : Nat → Model.Name)
     (hfirstAt : inds.val[0]? = some firstInd) :
@@ -46509,7 +46514,7 @@ private theorem recursor_names_denotes_loop (inds : Slice inductive.Ind) (ctors 
     obtain ⟨_, _, run⟩ := Leap.Refinement.Fixpoint.bind_eq_ok run
     obtain ⟨_, suffixRead, run⟩ := Leap.Refinement.Fixpoint.bind_eq_ok run
     obtain ⟨⟨_, checked⟩, shown, run⟩ := Leap.Refinement.Fixpoint.bind_eq_ok run
-    dsimp! only at run
+    simp only [Aeneas.Std.uncurry_apply_pair] at run
     iterate 3
       obtain ⟨_, _, run⟩ := Leap.Refinement.Fixpoint.bind_eq_ok run
       rcases Layered.Check.recursorBranch run with run | ⟨_, run⟩
@@ -46518,19 +46523,19 @@ private theorem recursor_names_denotes_loop (inds : Slice inductive.Ind) (ctors 
     iterate 2
       obtain ⟨_, _, run⟩ := Leap.Refinement.Fixpoint.bind_eq_ok run
       obtain ⟨⟨_, _⟩, _, run⟩ := Leap.Refinement.Fixpoint.bind_eq_ok run
-      dsimp! only at run
+      simp only [Aeneas.Std.uncurry_apply_pair] at run
       rcases Layered.Check.recursorBranch run with run | ⟨_, run⟩
       · obtain ⟨_, _, run⟩ := Leap.Refinement.Fixpoint.bind_eq_ok run
         cases Result.ok_injective run
     · obtain ⟨itInds, hitInds, run⟩ := Leap.Refinement.Fixpoint.bind_eq_ok run
       obtain ⟨⟨bInds, _⟩, hanyInds, run⟩ := Leap.Refinement.Fixpoint.bind_eq_ok run
-      dsimp! only at run
+      simp only [Aeneas.Std.uncurry_apply_pair] at run
       rcases Layered.Check.recursorBranch run with run | ⟨hbI, run⟩
       · obtain ⟨_, _, run⟩ := Leap.Refinement.Fixpoint.bind_eq_ok run
         cases Result.ok_injective run
       · obtain ⟨itCtors, hitCtors, run⟩ := Leap.Refinement.Fixpoint.bind_eq_ok run
         obtain ⟨⟨bCtors, _⟩, hanyCtors, run⟩ := Leap.Refinement.Fixpoint.bind_eq_ok run
-        dsimp! only at run
+        simp only [Aeneas.Std.uncurry_apply_pair] at run
         rcases Layered.Check.recursorBranch run with run | ⟨hbC, run⟩
         · obtain ⟨_, _, run⟩ := Leap.Refinement.Fixpoint.bind_eq_ok run
           cases Result.ok_injective run
@@ -46547,11 +46552,8 @@ private theorem recursor_names_denotes_loop (inds : Slice inductive.Ind) (ctors 
           have hcurDen := hrestDen 0 _ hcurHead
           rw [Nat.add_zero] at hcurDen
           have hi1Val : i1.val = it.count.val + 1 := by
-            have hadd := Result.ok_injective hi1
-            subst i1
-            have hle := hcntEq
-            exact Leap.Refinement.Models.usize_wrapping_succ_val it.count
-              (len := nextIt.count.val) (by omega) (by scalar_tac)
+            rw [← Result.ok_injective hi1]
+            exact recursor_counter_succ hcntEq
           obtain ⟨hk2, hcomp2, hkey12, hlen12, holdDen, hnewDen⟩ :=
             recursor_names_step_names hkeys hcomp (hrestBd _ hcurMem) hfirstBd hcurDen hfirstDen hold hsuf0
               hi1Val hi2 hsuf1 hstrS hnew
