@@ -6919,9 +6919,9 @@ pub(crate) fn run_main<C: Core>(e: &mut Elab<C>, args: &[String], app_path: &str
     meta.rt.io.start_observing_with_values(until, after_rename, after_sep);
     let result = env::run_module_main(&mut meta.rt, args, app_path).map_err(|lean_rt::interp::Trap(msg)| msg);
     meta.rt.io.clear_post_freeze_child_env();
-    meta.rt.io.clear_path_redirect();
     let record = meta.rt.io.take_observed().expect("the program's observations");
     let after_segments = meta.rt.io.take_observed_after_segments();
+    meta.rt.io.clear_path_redirect();
     let code = result?;
     std::fs::write(observed, serde_json::to_vec(&record).expect("observations as JSON")).expect("write the program's observations");
     if let Some(path) = after_out

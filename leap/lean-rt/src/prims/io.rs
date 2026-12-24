@@ -22,6 +22,7 @@ use crate::view::Opt;
 use std::ffi::CString;
 use std::io::Write;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const K_HANDLE: usize = 200;
 
@@ -31,23 +32,36 @@ struct MemBuf {
     pos: usize,
 }
 
+#[cfg(test)]
+thread_local! { static DROPPED_BUFFERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+#[cfg(test)]
+impl Drop for MemBuf {
+    fn drop(&mut self) { DROPPED_BUFFERS.set(DROPPED_BUFFERS.get() + 1); }
+}
+
 /// Lazy snapshot state for an observed read-only regular file: bytes are read from `stream` only on the first
 /// `read`/`getLine` (after any `flock`), and cleared if `flock` is acquired later, preserving exact POSIX locking
 /// semantics while recording the exact bytes Lean consumed.
 struct ObservedReadBuf {
-    abs: std::path::PathBuf,
+    record: Arc<BufferedRead>,
     buf: Option<MemBuf>,
     /// Error from a failed post-lock refresh; cleared only if a subsequent `rewind` succeeds.
     failed: Option<i32>,
+}
+
+/// What the bucket that observes a buffered file needs of it at its end. The bytes are the handle's alone, and go with it.
+struct BufferedRead {
+    abs: std::path::PathBuf,
     /// Whether a digest of the bytes was recorded.
-    recorded: bool,
-    /// The bucket that observes the file has ended, so a later read belongs to another one.
-    closed: bool,
+    recorded: AtomicBool,
+    /// The bucket has ended, so a later read belongs to another one.
+    closed: AtomicBool,
 }
 
 /// A file opened for reading, for the end of the bucket that observes it.
 enum OpenedRead {
-    Buffered(Arc<std::sync::Mutex<ObservedReadBuf>>),
+    Buffered(Arc<BufferedRead>),
     Hashed(Arc<std::sync::Mutex<ReadCapture>>),
 }
 
@@ -129,7 +143,7 @@ enum Handle {
     /// A C stream: a file, a pipe to or from a child, or the process's standard input.
     File(Arc<Stream>),
     /// A read-only regular file captured lazily on first read (after any `flock`).
-    ObservedRead { stream: Arc<Stream>, state: Arc<std::sync::Mutex<ObservedReadBuf>> },
+    ObservedRead { stream: Arc<Stream>, state: std::sync::Mutex<ObservedReadBuf> },
     /// A read-only regular file too large to buffer, hashed as Lean reads it.
     HashedRead { stream: Arc<Stream>, cap: Arc<std::sync::Mutex<ReadCapture>> },
     /// A child stdout pipe whose streamed bytes are hashed as Lean reads them.
@@ -631,10 +645,9 @@ impl Io {
                 continue;
             }
             match self.opened_reads.swap_remove(i).0 {
-                OpenedRead::Buffered(state) => {
-                    let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
-                    state.closed = true;
-                    if !state.recorded { self.note_unrecorded(obs, &state.abs); }
+                OpenedRead::Buffered(read) => {
+                    read.closed.store(true, Ordering::Relaxed);
+                    if !read.recorded.load(Ordering::Relaxed) { self.note_unrecorded(obs, &read.abs); }
                 }
                 OpenedRead::Hashed(cap) => {
                     let mut cap = cap.lock().unwrap_or_else(|e| e.into_inner());
@@ -1147,6 +1160,7 @@ crate::prim! {
         // Opening a regular file, or creating one, does not wait for another process (a FIFO's open does).
         let meta_res = std::fs::metadata(&resolved);
         let regular = meta_res.as_ref().map_or(true, |m| m.is_file());
+        let missing = meta_res.is_err();
         let mut hashed = false;
         let capture_regular = if rt.io.is_capturing_values() && matches!(mode, 0 | 3) {
             let abs = absolute_path(&resolved);
@@ -1196,11 +1210,14 @@ crate::prim! {
                     rt.io.opened_reads.push((OpenedRead::Hashed(Arc::clone(&cap)), bucket));
                     Handle::HashedRead { stream: Arc::new(stream), cap }
                 } else if let Some(abs) = capture_regular {
-                    let state = Arc::new(std::sync::Mutex::new(ObservedReadBuf { abs, buf: None, failed: None, recorded: false, closed: false }));
+                    let record = Arc::new(BufferedRead { abs, recorded: AtomicBool::new(false), closed: AtomicBool::new(false) });
                     let bucket = rt.io.active_bucket_id();
-                    rt.io.opened_reads.push((OpenedRead::Buffered(Arc::clone(&state)), bucket));
+                    rt.io.opened_reads.push((OpenedRead::Buffered(Arc::clone(&record)), bucket));
+                    let state = std::sync::Mutex::new(ObservedReadBuf { record, buf: None, failed: None });
                     Handle::ObservedRead { stream: Arc::new(stream), state }
                 } else {
+                    // Another process made the file after its absence was recorded.
+                    if missing && mode == 0 && rt.io.is_capturing_values() { unrecorded(rt, &resolved); }
                     Handle::File(Arc::new(stream))
                 };
                 ok(wrap(h).erase())
@@ -1331,15 +1348,15 @@ fn ensure_observed_read<H: Host>(
     st: &mut ObservedReadBuf,
 ) -> Result<(), i32> {
     // The bytes stand in the bucket that ended.
-    if st.closed { unrecorded(rt, &st.abs); }
+    if st.record.closed.load(Ordering::Relaxed) { unrecorded(rt, &st.record.abs); }
     if let Some(e) = st.failed {
         return Err(e);
     }
     if st.buf.is_some() {
         return Ok(());
     }
-    let bytes = read_all_observed(rt, fp, &st.abs)?;
-    st.recorded = true;
+    let bytes = read_all_observed(rt, fp, &st.record.abs)?;
+    st.record.recorded.store(true, Ordering::Relaxed);
     st.buf = Some(MemBuf { bytes, pos: 0 });
     Ok(())
 }
@@ -1511,19 +1528,19 @@ fn on_lock_acquired<H: Host>(rt: &mut Rt<H>, h: Ref<HandleObj>) {
             let fp = Arc::clone(stream);
             let (rew, rew_err) = fp.rewind();
             if rew == 0 {
-                match read_all_observed(rt, &fp, &st.abs) {
+                match read_all_observed(rt, &fp, &st.record.abs) {
                     Ok(bytes) => {
                         st.buf = Some(MemBuf { bytes, pos: old_pos });
                         st.failed = None;
                     }
                     Err(e) => {
                         st.failed = Some(if e != 0 { e } else { libc::EIO });
-                        unrecorded(rt, &st.abs);
+                        unrecorded(rt, &st.record.abs);
                     }
                 }
             } else {
                 st.failed = Some(if rew_err != 0 { rew_err } else { libc::EIO });
-                unrecorded(rt, &st.abs);
+                unrecorded(rt, &st.record.abs);
             }
         }
     }
@@ -2824,6 +2841,26 @@ mod tests {
         rt.io.note_rename(&sep);
         let segments = rt.io.take_observed_after_segments();
         assert_eq!(segments.iter().map(|o| o.captured.incomplete).collect::<Vec<_>>(), [false, true, false], "the second read a buffer the first recorded");
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_buffered_files_bytes_go_with_its_handle() {
+        let path = std::env::temp_dir().join(format!("leap-read-lifetime-{}", std::process::id()));
+        std::fs::write(&path, "0123456789").unwrap();
+        let name = Obj::string(path.to_str().unwrap());
+        let mut rt = Rt::new(NoHost);
+        rt.io.start_observing_with_values(None, None, None);
+        for n in 1..=16 {
+            let before = DROPPED_BUFFERS.get();
+            let h = run_io(&mut rt, handle_mk().imp, &[name.borrow().addr() as u64, 0]);
+            drop(run_io(&mut rt, read().imp, &[h.borrow().addr() as u64, 1]));
+            assert_eq!(DROPPED_BUFFERS.get(), before);
+            drop(h);
+            assert_eq!(DROPPED_BUFFERS.get(), before + 1, "the bucket holds the bytes of handle {n}");
+        }
+        let observed = rt.io.take_observed().unwrap().captured;
+        assert!(!observed.incomplete && observed.read.contains_key(&absolute_path(&path)));
         std::fs::remove_file(&path).unwrap();
     }
 
