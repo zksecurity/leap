@@ -33,11 +33,13 @@ pub(super) struct BatchDoBindCandidate {
 
 pub(super) struct BatchDoBind {
     pub(super) id: u32,
+    pub(super) r_id: u32,
     pub(super) name: Name,
     pub(super) ety: Expr,
     pub(super) kty: Expr,
     pub(super) e: Expr,
     pub(super) lctx_with_x: crate::meta::Ctx,
+    pub(super) lctx_with_r: crate::meta::Ctx,
 }
 
 pub(super) enum BatchBindStep<C: Core> {
@@ -562,12 +564,14 @@ impl<C: Core> Elab<C> {
     }
 
     /// Elaborate one [`BatchDoBindCandidate`] inside an already-entered `with_do_elem_frame`, pushing its
-    /// bound variable into the local context so consecutive binds can abstract their shared body in one pass.
+    /// bound variable and the following `continueWithUnit` binder into the local context so consecutive binds
+    /// match stock's local context while still abstracting their shared body in one pass when metavariable-free.
     pub(super) fn elab_batch_do_bind(
         &mut self,
         ctx: &DoCtx<C>,
         stx: &Syntax,
         candidate: &BatchDoBindCandidate,
+        unit: (Name, Expr, Expr),
     ) -> R<BatchBindStep<C>> {
         let (ety, e) = self.with_deprecation_context_for_syntax(stx, |me| {
             me.check_mut_shadowing(ctx, std::slice::from_ref(&candidate.id))?;
@@ -582,7 +586,8 @@ impl<C: Core> Elab<C> {
             Ok((ety, e))
         })?;
         let e1 = self.consume_mdata(e);
-        if self.is_pure_app(ctx, e1)?.is_some() {
+        let head_is_mvar = matches!(self.m.st_ref().get(self.m.st_ref().app_fn(e1)), crate::expr::E::MVar(_));
+        if head_is_mvar || self.is_pure_app(ctx, e1)?.is_some() {
             return Ok(BatchBindStep::PureFallback {
                 ety,
                 e,
@@ -601,10 +606,53 @@ impl<C: Core> Elab<C> {
         } else {
             ctx.clone()
         };
+        let r = self.m.push_binder(unit.0, unit.1, Some(unit.2), BI::Default, true);
+        let r_id = self.m.fvar_id(r);
+        let lctx_with_r = self.m.lctx();
         Ok(BatchBindStep::Batched(
             next_ctx,
-            BatchDoBind { id, name: x, ety, kty, e, lctx_with_x },
+            BatchDoBind { id, r_id, name: x, ety, kty, e, lctx_with_x, lctx_with_r },
         ))
+    }
+
+    /// Whether any expression in `roots` contains a free variable whose root is in `fvar_ids`.
+    pub(super) fn exprs_use_any_fvar(&self, roots: &[Expr], fvar_ids: &[u32]) -> bool {
+        if fvar_ids.is_empty() {
+            return false;
+        }
+        let st = self.m.st_ref();
+        let mut set = rustc_hash::FxHashSet::default();
+        let mut min_lb = u32::MAX;
+        for &id in fvar_ids {
+            set.insert(st.fvar_root(id));
+            min_lb = min_lb.min(st.fvar_lower_bound(id));
+        }
+        let mut stack: Vec<Expr> = roots.to_vec();
+        let mut seen = rustc_hash::FxHashSet::default();
+        while let Some(e) = stack.pop() {
+            if e.0 < min_lb || !st.ex.has_fvar(e) || !seen.insert(e) {
+                continue;
+            }
+            match st.get(e) {
+                crate::expr::E::FVar(id) => {
+                    if set.contains(&st.fvar_root(id)) {
+                        return true;
+                    }
+                }
+                crate::expr::E::App(a, b) | crate::expr::E::Lam(_, _, a, b) | crate::expr::E::Pi(_, _, a, b) => {
+                    stack.push(a);
+                    stack.push(b);
+                }
+                crate::expr::E::Let(_, t, v, b, _) => {
+                    stack.push(t);
+                    stack.push(v);
+                    stack.push(b);
+                }
+                crate::expr::E::Proj(_, _, x) | crate::expr::E::MData(_, x) => stack.push(x),
+                _ => {}
+            }
+        }
+        false
     }
 
     /// `pushTypeIntoReassignment`: a reassignment's declaration with the type of the variables it assigns.

@@ -469,6 +469,13 @@ impl<C: Core> Elab<C> {
         }
     }
 
+    /// `replaceFVarsM #[x] #[val]`: eliminate metavariable dependencies on `id`, then substitute `val`.
+    pub(super) fn replace_fvar_m(&mut self, id: u32, val: Expr, body: Expr) -> R<Expr> {
+        let b = self.m.elim_mvar_deps(&[id], body)?;
+        let b = self.m.st().abstract_fvars(b, &[id]);
+        Ok(self.m.st().instantiate1(b, val))
+    }
+
     /// `mapLetDeclZeta`: `k` with `name : ty := val` in context, the variable replaced by `val` in its result.
     fn map_let_decl_zeta(&mut self, name: Name, ty: Expr, val: Expr, k: impl FnOnce(&mut Self) -> R<Expr>) -> R<Expr> {
         let lctx = self.m.lctx();
@@ -476,10 +483,7 @@ impl<C: Core> Elab<C> {
             let x = self.m.push_binder(name, ty, Some(val), BI::Default, true);
             let b = k(self)?;
             let id = self.m.fvar_id(x);
-            // `replaceFVarsM`: `abstractM`, which eliminates the metavariables' dependencies on `x` first.
-            let b = self.m.elim_mvar_deps(&[id], b)?;
-            let b = self.m.st().abstract_fvars(b, &[id]);
-            Ok(self.m.st().instantiate1(b, val))
+            self.replace_fvar_m(id, val, b)
         })();
         self.m.set_lctx(lctx);
         r
@@ -905,6 +909,8 @@ impl<C: Core> Elab<C> {
             DoCont { name: unit.0, ty: unit.1, k, dup: false }
         };
         let mut cur_ctx = ctx.clone();
+        let punit_unit = self.punit_unit(ctx);
+        let unit_binder = (unit.0, unit.1, punit_unit);
         let mut batch_ids = Vec::new();
         let mut batch_binds: Vec<elems::BatchDoBind> = Vec::new();
         let outer_lctx = self.m.lctx();
@@ -990,7 +996,7 @@ impl<C: Core> Elab<C> {
                             me.check_deprecated_syntax(&el)?;
                             let saved = me.save_elab();
                             let saved_lctx = me.m.lctx();
-                            match me.elab_batch_do_bind(&cur_ctx, &el, &candidate) {
+                            match me.elab_batch_do_bind(&cur_ctx, &el, &candidate, unit_binder) {
                                 Ok(elems::BatchBindStep::Batched(next_ctx, bind)) => {
                                     batch_binds.push(bind);
                                     Ok(BatchStep::Batched(next_ctx))
@@ -1069,7 +1075,7 @@ impl<C: Core> Elab<C> {
             if !batch_ids.is_empty() {
                 self.m.mk_let_fvars(&batch_ids, body, false)
             } else if !batch_binds.is_empty() {
-                self.close_batch_do_binds(&cur_ctx, batch_binds, body)
+                self.close_batch_do_binds(&cur_ctx, batch_binds, body, punit_unit)
             } else {
                 Ok(body)
             }
@@ -1094,18 +1100,33 @@ impl<C: Core> Elab<C> {
     }
 
     /// Close a run of batched `let x ← e` elements around `body`. When `body` and the bind arguments are
-    /// metavariable-free (where `mk_lambda_fvars_lazily` would abstract eagerly), abstracts all bound
+    /// metavariable-free and do not reference the synthetic `continueWithUnit` binders, abstracts all bound
     /// variables from `body` in one linear pass instead of `O(k²)` single-variable abstractions.
-    fn close_batch_do_binds(&mut self, ctx: &DoCtx<C>, mut binds: Vec<elems::BatchDoBind>, mut body: Expr) -> R<Expr> {
-        // First try to contract `e >>= pure` on the innermost bind (matching `mk_bind_unless_pure`).
-        let body1 = self.consume_mdata(body);
+    fn close_batch_do_binds(
+        &mut self,
+        ctx: &DoCtx<C>,
+        mut binds: Vec<elems::BatchDoBind>,
+        mut body: Expr,
+        punit_unit: Expr,
+    ) -> R<Expr> {
+        // First close the innermost `continueWithUnit` binder if needed and try to contract `e >>= pure`
+        // (matching `mk_bind_unless_pure`).
+        let mut last_r_closed = false;
         if let Some(last) = binds.last() {
+            if self.m.st_ref().has_mvar(body) || self.exprs_use_any_fvar(&[body], &[last.r_id]) {
+                self.m.set_lctx(last.lctx_with_r);
+                body = self.replace_fvar_m(last.r_id, punit_unit, body)?;
+                last_r_closed = true;
+            }
+            self.m.set_lctx(last.lctx_with_x);
+            let body1 = self.consume_mdata(body);
             let xf = self.m.st().fvar(last.id);
             if self.is_pure_app(ctx, body1)? == Some(xf) {
                 let body2 = self.mk_pure_app(ctx, last.ety, xf)?;
                 if self.m.new_depth(|m| m.is_def_eq(body1, body2))? {
                     body = last.e;
                     binds.pop();
+                    last_r_closed = false;
                 }
             }
         }
@@ -1113,15 +1134,22 @@ impl<C: Core> Elab<C> {
             return Ok(body);
         }
         let last_idx = binds.len() - 1;
+        let body_had_mvar = self.m.st_ref().has_mvar(body);
+        if body_had_mvar && !last_r_closed {
+            self.m.set_lctx(binds[last_idx].lctx_with_r);
+            body = self.replace_fvar_m(binds[last_idx].r_id, punit_unit, body)?;
+            last_r_closed = true;
+        }
         self.m.set_lctx(binds[last_idx].lctx_with_x);
         let last_body_ty = self.monad_app(ctx, binds[last_idx].kty)?;
         body = self.ensure_has_type(Some(last_body_ty), body)?;
-        body = self.m.instantiate_mvars(body);
+        let body_inst = self.m.instantiate_mvars(body);
 
         let MonadInfo { m, u, v } = ctx.mi;
         let m_inst = self.m.instantiate_mvars(m);
         let can_batch_abs = binds.len() > 1
-            && !self.m.st_ref().has_mvar(body)
+            && !body_had_mvar
+            && !self.m.st_ref().has_mvar(body_inst)
             && !self.m.st_ref().has_mvar(m_inst);
 
         let mut split = binds.len();
@@ -1133,12 +1161,17 @@ impl<C: Core> Elab<C> {
                 inst: Expr,
                 binder_ty: Expr,
             }
+            let batch_saved = self.save_elab();
             let l = self.m.st().lv.succ(u);
             let s = self.m.st().sort(l);
             let mut resolved_rev: Vec<ResolvedBind> = Vec::with_capacity(binds.len());
             let mut cur_ty = last_body_ty;
             let mut stop_at: Option<usize> = None;
             for j in (0..binds.len()).rev() {
+                if self.m.st_ref().has_mvar(binds[j].e) || self.m.st_ref().has_mvar(binds[j].ety) {
+                    stop_at = Some(j);
+                    break;
+                }
                 let saved = self.save_elab();
                 self.m.set_lctx(binds[j].lctx_with_x);
                 if j < last_idx {
@@ -1189,34 +1222,48 @@ impl<C: Core> Elab<C> {
                 None => 0,
             };
             if start < binds.len() {
-                resolved_rev.reverse();
-                let xs: Vec<u32> = binds[start..].iter().map(|b| b.id).collect();
-                let mut acc = self.m.st().abstract_fvars(body, &xs);
-                for idx in (0..xs.len()).rev() {
-                    let b = &binds[start + idx];
-                    let r = &resolved_rev[idx];
-                    let prefix = &xs[..idx];
-                    let ty_abs = self.m.st().abstract_fvars(r.binder_ty, prefix);
-                    let lam = self.m.st().lam(b.name, BI::Default, ty_abs, acc);
-                    let m_abs = self.m.st().abstract_fvars(m_inst, prefix);
-                    let inst_abs = self.m.st().abstract_fvars(r.inst, prefix);
-                    let a_abs = self.m.st().abstract_fvars(r.a, prefix);
-                    let kty_abs = self.m.st().abstract_fvars(r.kty, prefix);
-                    let e_abs = self.m.st().abstract_fvars(r.e, prefix);
-                    acc = self.mk_const_app("Bind.bind", &[u, v], &[m_abs, inst_abs, a_abs, kty_abs, e_abs, lam]);
+                let r_ids: Vec<u32> = binds[start..].iter().map(|b| b.r_id).collect();
+                let mut roots = Vec::with_capacity(resolved_rev.len() * 5 + 2);
+                roots.push(body_inst);
+                roots.push(m_inst);
+                for r in &resolved_rev {
+                    roots.extend([r.a, r.kty, r.e, r.inst, r.binder_ty]);
                 }
-                body = acc;
-                split = start;
+                if !self.exprs_use_any_fvar(&roots, &r_ids) {
+                    resolved_rev.reverse();
+                    let xs: Vec<u32> = binds[start..].iter().map(|b| b.id).collect();
+                    let mut acc = self.m.st().abstract_fvars(body_inst, &xs);
+                    for idx in (0..xs.len()).rev() {
+                        let b = &binds[start + idx];
+                        let r = &resolved_rev[idx];
+                        let prefix = &xs[..idx];
+                        let ty_abs = self.m.st().abstract_fvars(r.binder_ty, prefix);
+                        let lam = self.m.st().lam(b.name, BI::Default, ty_abs, acc);
+                        let m_abs = self.m.st().abstract_fvars(m_inst, prefix);
+                        let inst_abs = self.m.st().abstract_fvars(r.inst, prefix);
+                        let a_abs = self.m.st().abstract_fvars(r.a, prefix);
+                        let kty_abs = self.m.st().abstract_fvars(r.kty, prefix);
+                        let e_abs = self.m.st().abstract_fvars(r.e, prefix);
+                        acc = self.mk_const_app("Bind.bind", &[u, v], &[m_abs, inst_abs, a_abs, kty_abs, e_abs, lam]);
+                    }
+                    body = acc;
+                    split = start;
+                } else {
+                    self.restore_elab(&batch_saved);
+                }
             }
         }
 
         for j in (0..split).rev() {
             let b = &binds[j];
+            if j < last_idx || !last_r_closed {
+                self.m.set_lctx(b.lctx_with_r);
+                body = self.replace_fvar_m(b.r_id, punit_unit, body)?;
+            }
             self.m.set_lctx(b.lctx_with_x);
             let body_ty = self.monad_app(ctx, b.kty)?;
             if j < last_idx {
                 body = self.ensure_has_type(Some(body_ty), body)?;
-                body = self.m.instantiate_mvars(body);
             }
             let xf = self.m.st().fvar(b.id);
             let k = self.m.mk_lambda(&[xf], body)?;
