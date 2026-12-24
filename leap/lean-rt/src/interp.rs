@@ -3289,7 +3289,7 @@ impl<H: Host> Rt<H> {
         }
         self.project_constant_folds(f, &mut tree);
         let mut inlined = Vec::new();
-        if !self.trace {
+        if !self.trace && !self.check_ownership {
             crate::inline::inline(&mut tree, &mut |g| {
                 let b = self.inline_body(f, g);
                 if b.is_some() { inlined.push(g); }
@@ -8882,12 +8882,35 @@ mod tests {
         assert!(rt2.fns[caller2 as usize].code.is_some());
 
         // 3. A pure constant calling a deferred function during absorb must trap and fail the constant
-        //    (leaving it to lanes) rather than running the deferred function unchecked.
+        //    (leaving it to lanes) rather than running the deferred function unchecked, even when the
+        //    unresolved callee sits on an untaken branch and the helper is small enough to inline.
+        let mk_branching_caller = |name: &str, callee: &str| {
+            let params = Obj::array_of([Obj::<IrParam>::new(id(0), true, Obj::<IrType>::object())].into_iter());
+            let ctor0 = Obj::<crate::views::IrCtorInfo>::new(Obj::<Name>::of_str("Bool.false"), id(0), id(0), id(0), id(0));
+            let call_arm = Obj::<IrFnBody>::vdecl(
+                id(1),
+                Obj::<IrType>::object(),
+                Obj::<IrExpr>::fap(Obj::<Name>::of_str(callee), Obj::array_of([Obj::<IrArg>::var(id(0))].into_iter())),
+                Obj::<IrFnBody>::ret(Obj::<IrArg>::var(id(1))),
+            );
+            let body = Obj::<IrFnBody>::case(
+                Obj::<Name>::of_str("Bool"),
+                id(0),
+                Obj::<IrType>::object(),
+                Obj::array_of([
+                    Obj::<crate::views::IrAlt>::ctor_(ctor0, Obj::<IrFnBody>::ret(Obj::<IrArg>::erased())),
+                    Obj::<crate::views::IrAlt>::default(call_arm),
+                ].into_iter()),
+            );
+            let info = Obj::<IrDeclInfo>::new(Obj::none(), id(0), id(2));
+            Obj::<IrDecl>::fdecl(Obj::<Name>::of_str(name), params, Obj::<IrType>::object(), body, info)
+        };
         let mk_const = |name: &str, callee: &str| {
+            let ctor0 = Obj::<crate::views::IrCtorInfo>::new(Obj::<Name>::of_str("Bool.false"), id(0), id(0), id(0), id(0));
             let body = Obj::<IrFnBody>::vdecl(
                 id(0),
                 Obj::<IrType>::object(),
-                Obj::<IrExpr>::lit(Obj::<crate::views::IrLitVal>::str_(Obj::string_of("const-arg"))),
+                Obj::<IrExpr>::ctor_(ctor0, Obj::array_of(std::iter::empty())),
                 Obj::<IrFnBody>::vdecl(
                     id(1),
                     Obj::<IrType>::object(),
@@ -8900,7 +8923,7 @@ mod tests {
         };
         let mut rt3 = Rt::new(ResolveHost { decl: None, saw_absorbing: false });
         rt3.check_ownership = true;
-        rt3.add_ir_decl(mk_caller("Test.absorbConstCaller", "Test.absorbConstCallee").borrow());
+        rt3.add_ir_decl(mk_branching_caller("Test.absorbConstCaller", "Test.absorbConstCallee").borrow());
         rt3.add_ir_decl(mk_const("Test.absorbConst", "Test.absorbConstCaller").borrow());
         let c_caller = rt3.find_str("Test.absorbConstCaller").unwrap();
         let c_callee = rt3.fun_id_of(Obj::<Name>::of_str("Test.absorbConstCallee").borrow());
