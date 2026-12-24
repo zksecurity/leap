@@ -1432,6 +1432,39 @@ impl<'a, F: FnMut(&[&'a str], bool, bool, bool) -> I, I> HeaderState<'a, F, I> {
 /// package, the directory holding its source's package root (the source's directory less the module's path), or none for
 /// a source that is not at its module's path.
 pub fn lake_olean(name: &str, file: &Path) -> Option<PathBuf> {
+    let (package, relative) = lake_package_and_relative(name, file)?;
+    Some(package.join(".lake/build/lib/lean").join(relative.with_extension("olean")))
+}
+
+/// Where Lake's build of module `name` of source `file` puts its `.ilean`. Prefers any `LEAN_PATH` entry owned by the
+/// module's package (respecting custom `buildDir` / `leanLibDir` settings without matching nested `.lake/packages`),
+/// falling back to `<package>/.lake/build/lib/lean/<M>.ilean`.
+pub fn lake_ilean(name: &str, file: &Path, lean_path_dirs: &[PathBuf]) -> Option<PathBuf> {
+    let (package, relative) = lake_package_and_relative(name, file)?;
+    let ilean = relative.with_extension("ilean");
+    let pkg_canon = package.canonicalize().ok();
+    for dir in lean_path_dirs {
+        let owner = dir.ancestors().find(|d| d.join("lakefile.lean").is_file() || d.join("lakefile.toml").is_file());
+        let matches = owner.is_some_and(|o| {
+            o == package
+                || pkg_canon.as_ref().is_some_and(|pc| o.canonicalize().ok().as_deref() == Some(pc.as_path()))
+        });
+        if matches {
+            return Some(dir.join(&ilean));
+        }
+    }
+    Some(package.join(".lake/build/lib/lean").join(ilean))
+}
+
+/// Extract directory entries from a Lake `Plan`'s `LEAN_PATH` environment variable.
+pub fn lean_path_dirs(env: &[(String, Option<String>)]) -> Vec<PathBuf> {
+    let Some((_, Some(raw))) = env.iter().find(|(k, _)| k == "LEAN_PATH") else {
+        return Vec::new();
+    };
+    std::env::split_paths(raw).filter(|p| !p.as_os_str().is_empty()).collect()
+}
+
+fn lake_package_and_relative(name: &str, file: &Path) -> Option<(PathBuf, PathBuf)> {
     let parts: Vec<String> = name.split('.').map(|p| p.trim_start_matches('«').trim_end_matches('»').to_owned()).collect();
     let relative: PathBuf = parts.iter().collect();
     let mut root = file.to_path_buf();
@@ -1440,10 +1473,9 @@ pub fn lake_olean(name: &str, file: &Path) -> Option<PathBuf> {
         if root.file_name()? != part.as_str() { return None; }
         root.pop();
     }
-    let olean = relative.with_extension("olean");
     // The package root: the source root, or the nearest directory above it with a Lake configuration.
     let package = root.ancestors().find(|d| d.join("lakefile.lean").is_file() || d.join("lakefile.toml").is_file())?;
-    Some(package.join(".lake/build/lib/lean").join(olean))
+    Some((package.to_path_buf(), relative))
 }
 
 /// Whether the trace beside module `name`'s `.olean` (`olean`), of source `file`, records its source as it is now: the

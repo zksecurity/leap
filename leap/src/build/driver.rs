@@ -300,6 +300,15 @@ fn build_with(
             None => inputs.layout_with_plan(),
         },
     };
+    let lean_path_dirs = loaded_plan
+        .as_ref()
+        .map(|p| super::plan::lean_path_dirs(&p.0.env))
+        .unwrap_or_default();
+    let emit_ilean = matches!(inputs, super::Inputs::Plan { .. })
+        && run_main.is_none()
+        && parser_bootstrap.is_none()
+        && !toolchain
+        && !*startup_only;
     // When running a program (`--run-main` over `Inputs::Plan`), split `set` at its base layer
     // (`deps::Layers::base`: the dependency set the workspace's own modules were built over) into that already-cached
     // prefix and the small suffix of program modules built over it. Reusing the base snapshot, kernel image, and
@@ -1464,6 +1473,13 @@ fn build_with(
             if let Some(entry) = restored {
                 // A conversion of stock's `.olean` the cache kept: from stock's `.olean`, as converted now.
                 from_olean_module = cache.as_ref().is_some_and(|cache| super::user_cache::stand_in(cache, &entry));
+                if emit_ilean
+                    && let (Some(cache), Some(ilean_hash)) = (&cache, entry.ilean.as_ref())
+                    && let Some(dst) = super::plan::lake_ilean(m, &layout.files[k], &lean_path_dirs)
+                {
+                    let canon_ws = workspace.canonicalize().unwrap_or_else(|_| workspace.clone());
+                    cache.materialize_ilean(ilean_hash, &dst, Some(&canon_ws));
+                }
                 publish_messages(&cx.out, top_out, m, &entry.messages);
                 from_cache = true;
                 Status::Built { compared: None }
@@ -1531,11 +1547,21 @@ fn build_with(
                     // The messages stock's build logged, which Lake replays for the module.
                     from_olean_module = true;
                     publish_messages(&cx.out, top_out, m, &messages);
+                    let ilean_hash = if emit_ilean
+                        && let (Some(cache), Some(olean)) = (&cache, layout.oleans[k].as_ref())
+                        && let Ok(bytes) = std::fs::read(olean.with_extension("ilean"))
+                    {
+                        let target = super::plan::lake_ilean(m, &layout.files[k], &lean_path_dirs);
+                        let canon_ws = workspace.canonicalize().unwrap_or_else(|_| workspace.clone());
+                        Some(cache.store_and_materialize_ilean(&bytes, target.as_deref(), Some(&canon_ws)))
+                    } else {
+                        None
+                    };
                     if let (Some(cache), Some(module), Some(key)) = (&cache, &module_key, &key) {
                         // Stock `.olean` elaboration was not observed by `lean-rt`: scope conservatively to this
                         // workspace, canonical source, and stock file hashes rather than publishing to `index/<key>`.
                         cache.record_stand_in_with_interface(
-                            module, key, iface_key.as_ref(), cx.artifacts.self_digests(k), &cx.artifacts.hash(k), &messages, &layout.files[k], &workspace, &stock_files, &cx.artifacts.dir,
+                            module, key, iface_key.as_ref(), cx.artifacts.self_digests(k), &cx.artifacts.hash(k), &messages, &layout.files[k], &workspace, &stock_files, &cx.artifacts.dir, ilean_hash.as_ref(),
                         );
                     }
                     Status::Built { compared: None }
@@ -1580,7 +1606,21 @@ fn build_with(
                     && !batch_has_more
                     && run_main.is_none()
                     && cx.reference.is_none();
-                let s = module(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, forget_lane_state, &mut stages, None);
+                let mut ilean_bytes: Option<Vec<u8>> = None;
+                let s = module(
+                    &mut cx,
+                    &layout.files[k],
+                    m,
+                    k,
+                    layout.stock[k],
+                    start,
+                    settings.as_deref().map(|raw| raw.get()),
+                    drop_export_after_start,
+                    forget_lane_state,
+                    &mut stages,
+                    None,
+                    emit_ilean.then_some(&mut ilean_bytes),
+                );
                 let reads = if cache.is_some() { crate::elab::lean_meta::take_file_reads(&mut cx.e) } else { None };
                 let file_name = if cache.is_some() { crate::elab::lean_meta::take_file_name_verdict(&mut cx.e) } else { None };
                 if !(forget_lane_state && matches!(s, Status::Built { .. })) {
@@ -1590,6 +1630,20 @@ fn build_with(
                 let msgs = cx.e.take_module_messages();
                 let messages = if msgs.is_empty() { String::new() } else { msgs.join("\n") + "\n" };
                 publish_messages(&cx.out, top_out, m, &messages);
+                let ilean_hash = if let (Some(bytes), Status::Built { .. }) = (ilean_bytes.as_deref(), &s) {
+                    let target = super::plan::lake_ilean(m, &layout.files[k], &lean_path_dirs);
+                    if let Some(cache) = &cache {
+                        let canon_ws = workspace.canonicalize().unwrap_or_else(|_| workspace.clone());
+                        Some(cache.store_and_materialize_ilean(bytes, target.as_deref(), Some(&canon_ws)))
+                    } else {
+                        if let Some(dst) = target.as_deref() {
+                            super::user_cache::write_ilean_atomic(dst, bytes);
+                        }
+                        None
+                    }
+                } else {
+                    None
+                };
                 if let (Some(cache), Some(module), Some(key), Some(reads), Status::Built { .. }) = (&cache, &module_key, &key, &reads, &s)
                     && let Some(scope) = cache_scope(
                         file_name, &cx.artifacts.dir, &cx.artifacts.hash(k), &messages, &layout.files[k], &workspace, m,
@@ -1608,6 +1662,7 @@ fn build_with(
                         Some(m),
                         &cx.artifacts.dir,
                         scope,
+                        ilean_hash.as_ref(),
                     );
                 }
                 // `--run-main`: the elaborated module's `main`, before a stand-in replaces the module.
@@ -3955,7 +4010,7 @@ pub(super) fn enter_module_lean_meta(cx: &Cx) {
 /// With `stop_after`, it stops after that top-level command and its linters, as [`Status::Probed`], its declarations
 /// not submitted to the kernel.
 #[allow(clippy::too_many_arguments)]
-fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usize, settings: Option<&str>, drop_export_after_start: bool, forget_lane_state: bool, stages: &mut Stages, stop_after: Option<usize>) -> Status {
+fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usize, settings: Option<&str>, drop_export_after_start: bool, forget_lane_state: bool, stages: &mut Stages, stop_after: Option<usize>, ilean_out: Option<&mut Option<Vec<u8>>>) -> Status {
     use crate::parse::module::Frontend;
     use crate::parse::parsers::Src;
     let mut mod_phase = crate::instr::raw();
@@ -4130,6 +4185,10 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         proofs: Proofs::new(), pending_lints: Default::default(), lints: LintResults::default(),
     };
     pipeline.lints.trace = reader_available;
+    if ilean_out.is_some() {
+        let direct_imports = super::ilean::collect_header_imports(&e.m.st.names, &header);
+        pipeline.lints.ilean = Some(super::ilean::IleanCollector::new(m.to_owned(), &text, direct_imports));
+    }
     let mut last_prepared = None;
     let mut line_pos: usize = 0;
     let mut line_num: usize = 1;
@@ -4510,8 +4569,15 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
                     // already done. Its counter is independent of the command's,
                     // just as when run_deferred_lint completes the same work.
                     let hb = matches!(input, crate::elab::lean_meta::LintInput::Frozen(_)).then(|| e.m.enter_realization_heartbeats());
-                    let (linted, later, later_packed) = match lint_command_sync(e, &cx.unloaded, stages, input, &all, &mut consts, lint_in_place, true, drop) {
-                        Ok(l) => (l.linted, l.later, l.later_packed),
+                    let (linted, later, later_packed) = match lint_command_sync(e, &cx.unloaded, stages, input, &all, &mut consts, lint_in_place, true, |info| info) {
+                        Ok(l) => {
+                            let linted = l.linted.map(|info| {
+                                if let (Some(c), Some(info)) = (pipeline.lints.ilean.as_mut(), info.as_ref()) {
+                                    c.collect_command(e, info);
+                                }
+                            });
+                            (linted, l.later, l.later_packed)
+                        }
                         Err(reason) => {
                             if let Some(hb) = hb { e.m.leave_realization_heartbeats(hb); }
                             return first_error.unwrap_or(Status::Failed { stage: "check", command: None, line: None, kind: None, reason });
@@ -4662,6 +4728,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         return first_error.unwrap_or(Status::Failed { stage: "verify", command: None, line: None, kind: None, reason: "the module ends before the command to stop after".into() });
     }
     let mut order = std::mem::take(&mut pipeline.proofs.order);
+    let ilean_collector = pipeline.lints.ilean.take();
     drop(pipeline);
     let meta0 = meta_instructions();
     let workers0 = (crate::instr::background(), crate::instr::tools());
@@ -4774,6 +4841,11 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     };
     let parser = crate::parse::state::Module { imports, entries: parser_entries };
     let s = finish(cx, m, k, stock, start, &refs, &entries, &parser, region, drop_export_after_start, stages);
+    if matches!(s, Status::Built { .. })
+        && let (Some(slot), Some(collector)) = (ilean_out, ilean_collector)
+    {
+        *slot = Some(collector.finish(&cx.e.m.st.names, &entries));
+    }
     startup_phase("module finish", &mut mod_phase);
     if !drop_export_after_start && !forget_lane_state && !matches!(s, Status::Incompatible { .. }) {
         cx.export.add(m.to_string(), parser);
@@ -5092,6 +5164,7 @@ struct LintResults {
     retired_reader: usize,
     failed_reader: usize,
     start_decline: Option<lint_worker::Decline>,
+    ilean: Option<super::ilean::IleanCollector>,
 }
 
 struct RunningLint {
@@ -5139,6 +5212,9 @@ impl LintResults {
         &mut self, e: &mut crate::elab::Elab<crate::meta::Meta>, first_error: &mut Option<Status>,
     ) -> Result<(), Status> {
         let RunningLint { report, reply, fallback, .. } = self.running.pop_front().expect("an unfinished command");
+        if let Some(c) = self.ilean.as_mut() {
+            c.collect_command(e, &fallback.info);
+        }
         let log = match reply.finish(e) {
             Ok(log) => {
                 self.completed_reader += 1;
@@ -5240,6 +5316,9 @@ impl LintResults {
         let meta0 = meta_instructions();
         let workers0 = (crate::instr::background(), crate::instr::tools());
         let i0 = crate::instr::raw();
+        if let Some(c) = self.ilean.as_mut() {
+            c.collect_command(e, &lint.info);
+        }
         let ran = e.run_deferred_lint(lint, refusals, false);
         stages.elaborated(i0, meta0, workers0);
         let (msgs, extra, _, _) = ran.map_err(|x| report.failure(message(e, x)))?;
@@ -5367,7 +5446,7 @@ fn verify_prefix(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, star
     // holds; a command that asks the kernel for a check or query fails the verification.
     let kernel = cx.e.m.kernel.take();
     cx.e.m.kernel_missed = false;
-    let s = module(cx, file, m, k, stock, start, settings, false, false, stages, Some(last));
+    let s = module(cx, file, m, k, stock, start, settings, false, false, stages, Some(last), None);
     cx.e.m.kernel = kernel;
     let kernel_missed = std::mem::take(&mut cx.e.m.kernel_missed);
     let reads = crate::elab::lean_meta::take_file_reads(&mut cx.e);
