@@ -30,6 +30,8 @@ pub struct Layout {
     /// Each module's `.olean` of stock's build that is up to date for it (its plan row's `olean`), which the build
     /// converts into its artifact when the user's cache has none.
     pub oleans: Vec<Option<PathBuf>>,
+    /// Each module's `.ilean` output path in its package's Lake `leanLibDir`, when resolved by a Lake plan.
+    pub ileans: Vec<Option<PathBuf>>,
 }
 
 impl Layout {
@@ -107,8 +109,9 @@ impl Layout {
             sourceless.push(!has_source);
         }
         let oleans = vec![None; names.len()];
+        let ileans = vec![None; names.len()];
         let deps_len = deps.modules.len();
-        Layout { deps: deps_len, dep_end: deps_len, names, imports, stock, files, module, unbuildable, sourceless, oleans }
+        Layout { deps: deps_len, dep_end: deps_len, names, imports, stock, files, module, unbuildable, sourceless, oleans, ileans }
     }
 
     /// The layout of a build of the Lake plan `plan` over the dependency set `deps`: the set's modules in its order, then
@@ -120,6 +123,7 @@ impl Layout {
         let n = names.len();
         let (mut stock, mut files, mut module, mut sourceless) = (vec![usize::MAX; n], vec![PathBuf::new(); n], vec![false; n], vec![false; n]);
         let mut oleans = vec![None; n];
+        let mut ileans = vec![None; n];
         let mut index: rustc_hash::FxHashMap<&str, usize> = deps.names().enumerate().map(|(k, n)| (n, k)).collect();
         let mut unbuildable = rustc_hash::FxHashMap::default();
         // Trimmed workspace run plans omit modules already in `deps`, leaving their `files[k]` empty;
@@ -176,6 +180,7 @@ impl Layout {
                     module.push(m.module);
                     sourceless.push(false);
                     oleans.push(m.olean.clone());
+                    ileans.push(m.lake_ilean());
                     if dep_all_buildable && pos < dep_mods_len {
                         dep_end = names.len();
                     }
@@ -187,7 +192,7 @@ impl Layout {
             }
         }
         if !dep_all_buildable { dep_end = deps.modules.len(); }
-        Layout { deps: deps.modules.len(), dep_end, names, imports, stock, files, module, unbuildable, sourceless, oleans }
+        Layout { deps: deps.modules.len(), dep_end, names, imports, stock, files, module, unbuildable, sourceless, oleans, ileans }
     }
 
     /// Stock's visibility rows of the project's modules (the stock export's `visibility.jsonl`), by stock index, to
@@ -501,6 +506,7 @@ mod tests {
             unbuildable: Default::default(),
             sourceless: vec![false; n],
             oleans: vec![None; n],
+            ileans: vec![None; n],
         }
     }
 

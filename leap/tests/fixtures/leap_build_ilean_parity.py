@@ -160,34 +160,46 @@ def query_lsp(cmd: list[str], ws: Path, main_src: str, extra_env: dict[str, str]
 def compare_ilean_files(label: str):
     for rel in [
         Path("app/.lake/build/lib/lean/App/Dep.ilean"),
+        Path("app/.lake/build/lib/lean/App/Mod.ilean"),
         Path("app/.lake/build/lib/lean/App/Main.ilean"),
-        Path("deppkg/.lake/build/lib/lean/DepPkg/Lib.ilean"),
+        Path("deppkg/custom_build/lib/lean/DepPkg/Lib.ilean"),
     ]:
         s_path = root / "stock" / rel
         l_path = root / "leap" / rel
         assert s_path.is_file(), f"{label}: missing stock ilean {s_path}"
         assert l_path.is_file(), f"{label}: missing leap ilean {l_path}"
         assert l_path.stat().st_nlink == 1, f"{label}: leap ilean must not be hard-linked ({l_path})"
-        s_norm = norm_ilean(s_path)
-        l_norm = norm_ilean(l_path)
-        assert s_norm == l_norm, f"{label}: ilean mismatch for {rel}\nstock={s_norm}\nleap={l_norm}"
+        s_bytes = s_path.read_bytes()
+        l_bytes = l_path.read_bytes()
+        if s_bytes != l_bytes:
+            s_norm = norm_ilean(s_path)
+            l_norm = norm_ilean(l_path)
+            assert s_norm == l_norm, f"{label}: ilean semantic mismatch for {rel}\nstock={s_norm}\nleap={l_norm}"
+            raise AssertionError(
+                f"{label}: ilean byte mismatch (semantically equal) for {rel}\n"
+                f"stock={s_bytes.decode('utf-8')}\nleap={l_bytes.decode('utf-8')}"
+            )
 
 
 main_src = (leap_ws / "App" / "Main.lean").read_text(encoding="utf-8")
 
-# 1. Fresh build `.ilean` files and LSP responses match stock `lake build` + `lake serve`.
+# 1. Fresh build `.ilean` files (byte-for-byte!) and LSP responses match stock `lake build` + `lake serve`.
 compare_ilean_files("fresh")
+# Ensure no stray `.lake/build/lib/lean/DepPkg/Lib.ilean` was written outside `buildDir = "custom_build"`.
+assert not (root / "leap" / "deppkg" / ".lake/build/lib/lean/DepPkg/Lib.ilean").exists(), \
+    "custom buildDir dependency .ilean must not be written to fallback .lake/build/lib/lean"
+
 stock_out = query_lsp([stock_lake, "serve"], stock_ws, main_src)
-leap_out = query_lsp([leap_bin, "serve"], leap_ws, main_src, extra_env={"LEAP_BUILD_LANES": "1"})
+leap_out = query_lsp([leap_bin, "serve"], leap_ws, main_src)
 assert stock_out == leap_out, f"fresh LSP mismatch:\nstock={stock_out}\nleap={leap_out}"
 assert any("unopenedCaller" in x[0] for x in leap_out["ws_unopenedCaller"]), leap_out
 assert any("pkgHelper" in x[0] for x in leap_out["ws_pkgHelper"]), leap_out
-assert len(leap_out["refs_dep"]) == 3, leap_out["refs_dep"]
-assert len(leap_out["refs_pkg"]) >= 3, leap_out["refs_pkg"]
+assert len(leap_out["refs_dep"]) >= 8, leap_out["refs_dep"]
+assert len(leap_out["refs_pkg"]) >= 4, leap_out["refs_pkg"]
 
 # 2. Edit `App/Dep.lean`, rebuild both, verify updated `.ilean` and LSP parity, and verify untouched dep `.ilean`
 #    was not rewritten on disk.
-dep_ilean_pkg = root / "leap" / "deppkg" / ".lake/build/lib/lean/DepPkg/Lib.ilean"
+dep_ilean_pkg = root / "leap" / "deppkg" / "custom_build/lib/lean/DepPkg/Lib.ilean"
 pkg_stat_before = (dep_ilean_pkg.stat().st_ino, dep_ilean_pkg.stat().st_mtime_ns)
 
 dep_v2 = """\
@@ -212,30 +224,32 @@ assert pkg_stat_before == pkg_stat_after, "untouched dependency .ilean was needl
 compare_ilean_files("after_edit")
 
 stock_out2 = query_lsp([stock_lake, "serve"], stock_ws, main_src)
-leap_out2 = query_lsp([leap_bin, "serve"], leap_ws, main_src, extra_env={"LEAP_BUILD_LANES": "1"})
+leap_out2 = query_lsp([leap_bin, "serve"], leap_ws, main_src)
 assert stock_out2 == leap_out2, f"after-edit LSP mismatch:\nstock={stock_out2}\nleap={leap_out2}"
-assert len(leap_out2["refs_dep"]) == 4, leap_out2["refs_dep"]
+assert len(leap_out2["refs_dep"]) == 5, leap_out2["refs_dep"]
 
-# 3. Delete `.lake/build` in both workspace and path dependency, re-run `leap build` (cache hits), and verify
-#    `.ilean` files are materialized back from `~/.cache/leap/ileans` as normal writable files.
+# 3. Delete build dirs in both workspace and path dependency, re-run `leap build` (cache hits), and verify
+#    `.ilean` files are materialized back from artifact `Section::Ilean` as normal writable files.
 shutil.rmtree(leap_ws / ".lake" / "build")
-shutil.rmtree(root / "leap" / "deppkg" / ".lake" / "build")
-# Also drop `dependency-set.json` memo to exercise fresh-checkout dependency materialization from UserCache.
-dep_memo = leap_ws / ".lake" / "leap" / "dependency-set.json"
-if dep_memo.exists():
-    dep_memo.unlink()
-dep_memo_bin = leap_ws / ".lake" / "leap" / "dependency-set.bin"
-if dep_memo_bin.exists():
-    dep_memo_bin.unlink()
+shutil.rmtree(root / "leap" / "deppkg" / "custom_build")
 subprocess.run([leap_bin, "build", "--offline", "--no-olean"], cwd=leap_ws, check=True)
-compare_ilean_files("cache_restore")
+compare_ilean_files("cache_restore_memo")
 
-# 4. A failed build must not emit an `.ilean` for the failing module.
+# Also drop `dependency-set` memo to exercise fresh-checkout dependency materialization from `UserCache`.
+shutil.rmtree(root / "leap" / "deppkg" / "custom_build")
+for name in ("dependency-set.json", "dependency-set.bin"):
+    p = leap_ws / ".lake" / "leap" / name
+    if p.exists():
+        p.unlink()
+subprocess.run([leap_bin, "build", "--offline", "--no-olean"], cwd=leap_ws, check=True)
+compare_ilean_files("cache_restore_no_memo")
+
+# 4. A failed rebuild must remove any stale `.ilean` for the failing module (matching stock `clearOutputArtifacts`).
 main_ilean = leap_ws / ".lake/build/lib/lean/App/Main.ilean"
-main_ilean.unlink()
+assert main_ilean.is_file(), "precondition: Main.ilean must exist before failing rebuild"
 (leap_ws / "App" / "Main.lean").write_text("import App.Dep\ndef broken : Nat := \"not a nat\"\n", encoding="utf-8")
 res = subprocess.run([leap_bin, "build", "--offline", "--no-olean"], cwd=leap_ws)
 assert res.returncode != 0, "broken module should fail leap build"
-assert not main_ilean.exists(), "failed build must not write .ilean"
+assert not main_ilean.exists(), "failed rebuild must remove stale .ilean"
 
 print("leap_build_ilean_parity: PASS")

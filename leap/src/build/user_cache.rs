@@ -224,12 +224,10 @@ pub(crate) struct UserCache {
     read_store: PathBuf,
     read_index: PathBuf,
     read_modules: PathBuf,
-    read_ileans: PathBuf,
     /// Where entries are recorded.
     store: PathBuf,
     index: PathBuf,
     modules: PathBuf,
-    ileans: PathBuf,
     stamps_dir: Option<PathBuf>,
     file_stamps: RwLock<Option<FileStampStore>>,
     /// The index of an archive being admitted, read where the cache's own has no entry ([`UserCache::with_staged`]).
@@ -671,8 +669,6 @@ struct RawIndexEntry {
     stand_in: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_opt_self_digests")]
     self_digests: Option<crate::build::interface::SelfDigests>,
-    #[serde(default, deserialize_with = "deserialize_raw_opt_string")]
-    ilean: RawOptString,
 }
 
 /// Candidate entry read from an index file before validating its `stock_files` and `reads` hashes,
@@ -687,7 +683,6 @@ pub(crate) struct CandidateEntry {
     pub(crate) from_stand_in: bool,
     stand_in: Option<bool>,
     pub(crate) self_digests: Option<crate::build::interface::SelfDigests>,
-    pub(crate) ilean: Option<Hash>,
 }
 
 impl CandidateEntry {
@@ -718,8 +713,6 @@ pub(crate) struct Entry {
     pub(crate) stand_in: Option<bool>,
     /// Cached per-level interface digests (`pub`, `meta`, `all`) when recorded by the producer.
     pub(crate) self_digests: Option<crate::build::interface::SelfDigests>,
-    /// Content hash (BLAKE3) of the module's `.ilean` v6 index stored under `<cache>/ileans/`, if recorded.
-    pub(crate) ilean: Option<Hash>,
 }
 
 enum StandInLookup {
@@ -735,14 +728,8 @@ impl UserCache {
 
     /// The cache in `root`, its entries looked up in `base` instead when a run caches apart from its read-only home cache.
     pub(crate) fn open_in(root: PathBuf, base: Option<PathBuf>) -> UserCache {
-        let (store, index, modules, ileans, stamps_dir) = (
-            root.join("artifacts"),
-            root.join("index"),
-            root.join("modules"),
-            root.join("ileans"),
-            root.join("file-stamps"),
-        );
-        for dir in [&store, &index, &modules, &ileans] {
+        let (store, index, modules, stamps_dir) = (root.join("artifacts"), root.join("index"), root.join("modules"), root.join("file-stamps"));
+        for dir in [&store, &index, &modules] {
             if output::skip_cache_writes() { break; }
             if let Err(e) = std::fs::create_dir_all(dir) { output::cache_failure(dir, e); }
         }
@@ -754,11 +741,9 @@ impl UserCache {
             read_store: read.join("artifacts"),
             read_index: read.join("index"),
             read_modules: read.join("modules"),
-            read_ileans: read.join("ileans"),
             store,
             index,
             modules,
-            ileans,
             stamps_dir,
             file_stamps: RwLock::new(None),
             staged: None,
@@ -830,7 +815,7 @@ impl UserCache {
         file_digest(path)
     }
 
-    fn verify_blake3_hash(&self, path: &Path, expected: &Hash, canon_ws: Option<&Path>) -> bool {
+    pub(crate) fn verify_blake3_hash(&self, path: &Path, expected: &Hash, canon_ws: Option<&Path>) -> bool {
         self.digest_for_file(path, canon_ws).is_some_and(|actual| actual == *expected)
     }
 
@@ -939,64 +924,6 @@ impl UserCache {
     /// Whether the cache has an entry under a key of module key `module`.
     pub(crate) fn has_module(&self, module: &Hash) -> bool {
         self.read_modules.join(crate::artifact::hex(module)).exists()
-    }
-
-    /// Content-addressed path for an `.ilean` blob inside `dir` (2-hex-char fanout, matching `artifact::path`).
-    fn ilean_blob_path(dir: &Path, hash: &Hash) -> PathBuf {
-        let hex = crate::artifact::hex(hash);
-        dir.join(&hex[..2]).join(format!("{hex}.ilean"))
-    }
-
-    /// Store `.ilean` v6 bytes in the user cache (`<cache>/ileans/<h[..2]>/<h>.ilean`), returning their BLAKE3 hash.
-    pub(crate) fn store_ilean(&self, bytes: &[u8]) -> Hash {
-        let hash: Hash = *blake3::hash(bytes).as_bytes();
-        if output::skip_cache_writes() {
-            return hash;
-        }
-        let target = Self::ilean_blob_path(&self.ileans, &hash);
-        if !target.is_file() {
-            let _ = write_ilean_atomic(&target, bytes);
-        }
-        hash
-    }
-
-    /// Store `.ilean` bytes in the cache and materialize them at `target` (unless `target` already matches `hash` in
-    /// `FileStampStore`), returning their BLAKE3 hash. Never hard-links cached blobs into the workspace build tree.
-    pub(crate) fn store_and_materialize_ilean(
-        &self,
-        bytes: &[u8],
-        target: Option<&Path>,
-        canon_ws: Option<&Path>,
-    ) -> Hash {
-        let hash = self.store_ilean(bytes);
-        if let Some(dst) = target
-            && !self.verify_blake3_hash(dst, &hash, canon_ws)
-            && write_ilean_atomic(dst, bytes)
-        {
-            let _ = self.verify_blake3_hash(dst, &hash, canon_ws);
-        }
-        hash
-    }
-
-    /// Materialize a cached `.ilean` blob (`hash`) into `target` if missing or stale on disk. Skips rewriting when
-    /// `FileStampStore` confirms `target` already holds `hash` (avoiding I/O and LSP file-watcher churn).
-    pub(crate) fn materialize_ilean(&self, hash: &Hash, target: &Path, canon_ws: Option<&Path>) {
-        if self.verify_blake3_hash(target, hash, canon_ws) {
-            return;
-        }
-        let path = {
-            let p = Self::ilean_blob_path(&self.read_ileans, hash);
-            if p.is_file() { p } else { Self::ilean_blob_path(&self.ileans, hash) }
-        };
-        let Ok(bytes) = std::fs::read(&path) else {
-            return;
-        };
-        if blake3::hash(&bytes).as_bytes() != hash {
-            return;
-        }
-        if write_ilean_atomic(target, &bytes) {
-            let _ = self.verify_blake3_hash(target, hash, canon_ws);
-        }
     }
 
     /// The store, where each artifact is the file its hash names.
@@ -1199,7 +1126,6 @@ impl UserCache {
             has_external_abs,
             stand_in: cand.stand_in,
             self_digests: cand.self_digests,
-            ilean: cand.ilean,
         })
     }
 
@@ -1239,7 +1165,6 @@ impl UserCache {
             RawOptString::Missing | RawOptString::Other => panic!("an index entry's messages"),
         };
         let self_digests = entry.self_digests;
-        let ilean = entry.ilean.as_str().and_then(|s| crate::artifact::of_hex(s).ok());
         let stand_in = if from_stand_in {
             Some(true)
         } else {
@@ -1255,7 +1180,6 @@ impl UserCache {
             from_stand_in,
             stand_in,
             self_digests,
-            ilean,
         })
     }
 
@@ -1433,7 +1357,7 @@ impl UserCache {
         path_dependent: bool,
     ) -> bool {
         let scope = if path_dependent { Scope::PathDependent } else { Scope::Portable };
-        self.record_with_interface(module, key, None, None, artifact, messages, reads, source, workspace, None, build, scope, None)
+        self.record_with_interface(module, key, None, None, artifact, messages, reads, source, workspace, None, build, scope)
     }
 
     /// Like [`UserCache::record`], with the entry's [`Scope`] `scope`, additionally publishing under `iface_key` and
@@ -1457,7 +1381,6 @@ impl UserCache {
         module_name: Option<&str>,
         build: &Path,
         scope: Scope,
-        ilean: Option<&Hash>,
     ) -> bool {
         if output::skip_cache_writes() { return false; }
         let norm_src = normalize_source(source);
@@ -1540,7 +1463,7 @@ impl UserCache {
         }
         let real_src = canonical_path(&norm_src);
         let site = Site { source: &norm_src, real_source: &real_src, workspace: &canon_ws, package_root: mod_root.as_deref() };
-        self.write_source_index(key, iface_key, artifact, messages, &recorded_reads, &site, scope, self_digests, ilean);
+        self.write_source_index(key, iface_key, artifact, messages, &recorded_reads, &site, scope, self_digests);
         self.touch_module_mark(module);
         !output::skip_cache_writes()
     }
@@ -1556,7 +1479,6 @@ impl UserCache {
         site: &Site<'_>,
         scope: Scope,
         self_digests: Option<crate::build::interface::SelfDigests>,
-        ilean: Option<&Hash>,
     ) {
         let mut entry = serde_json::json!({"artifact": crate::artifact::hex(artifact), "messages": messages, "reads": recorded_reads});
         if let Ok(origin) = crate::artifact::Artifact::read_origin(&crate::artifact::path(&self.store, artifact)) {
@@ -1564,9 +1486,6 @@ impl UserCache {
         }
         if let Some(d) = self_digests {
             entry["self_digests"] = serde_json::to_value(d).expect("self_digests");
-        }
-        if let Some(h) = ilean {
-            entry["ilean"] = serde_json::Value::String(crate::artifact::hex(h));
         }
         match scope {
             Scope::Portable => {
@@ -1721,7 +1640,7 @@ impl UserCache {
         stock_files: &[(PathBuf, Hash)],
         build: &Path,
     ) -> bool {
-        self.record_stand_in_with_interface(module, key, None, None, artifact, messages, source, workspace, stock_files, build, None)
+        self.record_stand_in_with_interface(module, key, None, None, artifact, messages, source, workspace, stock_files, build)
     }
 
     /// Like [`UserCache::record_stand_in`], additionally publishing under `iface_key` and storing `self_digests`.
@@ -1738,7 +1657,6 @@ impl UserCache {
         workspace: &Path,
         stock_files: &[(PathBuf, Hash)],
         build: &Path,
-        ilean: Option<&Hash>,
     ) -> bool {
         if output::skip_cache_writes() { return false; }
         if stock_files.is_empty() {
@@ -1772,9 +1690,6 @@ impl UserCache {
         });
         if let Some(d) = self_digests {
             entry["self_digests"] = serde_json::to_value(d).expect("self_digests");
-        }
-        if let Some(h) = ilean {
-            entry["ilean"] = serde_json::Value::String(crate::artifact::hex(h));
         }
         self.write_index(&stand_in_key(key, &canon_ws, &norm_src, &real_src), &entry);
         if let Some(ik) = iface_key {
@@ -1913,22 +1828,18 @@ impl<'a> Site<'a> {
     }
 }
 
-/// Whether two index entries of a module have the same artifact, messages and reads (in any order).
-static ILEAN_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+static ILEAN_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Atomically write an `.ilean` file (`target`) as a normal writable file via a hidden sibling temp file
 /// (so `**/*.ilean` watchers never observe partial JSON and `lake build` can freely overwrite it later).
-/// Silently ignores read-only or non-writable directories (e.g. immutable external package trees).
+/// Returns `false` if the target directory is not writable (e.g. an immutable external package tree).
 pub(crate) fn write_ilean_atomic(target: &Path, bytes: &[u8]) -> bool {
     let Some(parent) = target.parent() else { return false };
-    if let Err(e) = std::fs::create_dir_all(parent) {
-        if matches!(e.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem) {
-            return false;
-        }
+    if std::fs::create_dir_all(parent).is_err() {
         return false;
     }
     let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("module");
-    let seq = ILEAN_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let seq = ILEAN_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = parent.join(format!(".{name}.tmp.{}.{seq}", std::process::id()));
     if std::fs::write(&tmp, bytes).is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -1941,6 +1852,7 @@ pub(crate) fn write_ilean_atomic(target: &Path, bytes: &[u8]) -> bool {
     true
 }
 
+/// Whether two index entries of a module have the same artifact, messages and reads (in any order).
 fn same_entry(a: &serde_json::Value, b: &serde_json::Value) -> bool {
     let reads = |e: &serde_json::Value| {
         let mut r: Vec<String> = e.get("reads").and_then(|v| v.as_array()).map(|a| a.iter().map(|x| x.to_string()).collect()).unwrap_or_default();
@@ -2369,7 +2281,7 @@ mod tests {
         let (art, other_art) = (write_art(b"artifact"), write_art(b"other artifact"));
         let module = [1; 32];
         let record = |key: &Hash, c: &str, art: &Hash, prefix: Option<(usize, Hash)>| {
-            assert!(cache.record_with_interface(&module, key, None, None, art, "", &[], &src(c), &ws(c), Some("Pkg.M"), &build, Scope::Conditional { prefix, named: true }, None));
+            assert!(cache.record_with_interface(&module, key, None, None, art, "", &[], &src(c), &ws(c), Some("Pkg.M"), &build, Scope::Conditional { prefix, named: true }));
         };
 
         // Prefix: a hit in its own checkout, unverified in another, portable once verified there.
@@ -2413,7 +2325,7 @@ mod tests {
                 std::fs::write(ws(c).join("Pkg").join(file), content).unwrap();
                 let path = ws(c).join("Pkg").join(file);
                 let read = ObservedRead { raw: path.clone(), abs: path, source_relative: false, redirected_from: None };
-                assert!(cache.record_with_interface(&module, &key, None, None, &art, "", &[read], &src(c), &ws(c), Some("Pkg.M"), &build, Scope::Conditional { prefix: None, named: true }, None));
+                assert!(cache.record_with_interface(&module, &key, None, None, &art, "", &[read], &src(c), &ws(c), Some("Pkg.M"), &build, Scope::Conditional { prefix: None, named: true }));
                 assert!(cache.lookup(&key, &src(c)).is_some_and(|e| e.artifact == art), "its own checkout's");
             }
             assert_eq!(cache.lookup(&key, &src("bb")).unwrap().path_dependent, !portable, "{file} {content}");
@@ -2428,7 +2340,7 @@ mod tests {
                 let path = if file == "../x" { root.join("x") } else { ws(c).join(file) };
                 std::fs::write(&path, "one").unwrap();
                 let read = ObservedRead { raw: path.clone(), abs: path, source_relative: false, redirected_from: None };
-                assert!(cache.record_with_interface(&module, &key, None, None, &art, "", &[read], &src(c), &root, Some("Pkg.M"), &build, scope, None));
+                assert!(cache.record_with_interface(&module, &key, None, None, &art, "", &[read], &src(c), &root, Some("Pkg.M"), &build, scope));
             }
             // Kept to its path for good: a marker that no build elsewhere verifies.
             assert_eq!(cache.read_index(&key).unwrap().1, serde_json::json!({"path_dependent": true}), "{file}");
@@ -2436,7 +2348,7 @@ mod tests {
 
         // A portable entry that is the same stays; another (its reads changed since) gives way.
         let key = [7; 32];
-        assert!(cache.record_with_interface(&module, &key, None, None, &art, "", &[], &src("a"), &ws("a"), Some("Pkg.M"), &build, Scope::Portable, None));
+        assert!(cache.record_with_interface(&module, &key, None, None, &art, "", &[], &src("a"), &ws("a"), Some("Pkg.M"), &build, Scope::Portable));
         record(&key, "ccc", &art, None);
         assert!(cache.lookup(&key, &src("bb")).is_some_and(|e| !e.path_dependent && e.artifact == art));
         record(&key, "bb", &other_art, None);
@@ -2994,11 +2906,9 @@ mod tests {
                 store: root.join("artifacts"),
                 index: root.join("index"),
                 modules: root.join("modules"),
-                ileans: root.join("ileans"),
                 read_store: root.join("artifacts"),
                 read_index: root.join("index"),
                 read_modules: root.join("modules"),
-                read_ileans: root.join("ileans"),
                 stamps_dir: Some(stamps_dir.clone()),
                 file_stamps: std::sync::RwLock::new(None),
                 staged: None,
@@ -3059,11 +2969,9 @@ mod tests {
             store: root.join("artifacts"),
             index: root.join("index"),
             modules: root.join("modules"),
-            ileans: root.join("ileans"),
             read_store: root.join("artifacts"),
             read_index: root.join("index"),
             read_modules: root.join("modules"),
-            read_ileans: root.join("ileans"),
             stamps_dir: None,
             file_stamps: std::sync::RwLock::new(None),
             staged: None,
@@ -3133,11 +3041,9 @@ mod tests {
             store: root.join("store"),
             index: root.join("index"),
             modules: root.join("modules"),
-            ileans: root.join("ileans"),
             read_store: root.join("store"),
             read_index: root.join("index"),
             read_modules: root.join("modules"),
-            read_ileans: root.join("ileans"),
             stamps_dir: None,
             file_stamps: std::sync::RwLock::new(None),
             staged: None,
@@ -3171,7 +3077,7 @@ mod tests {
 
         assert!(cache.record_with_interface(
             &mod_key, &exact_old, Some(&iface_key), Some(digests),
-            &art_old, "warn\n", std::slice::from_ref(&read), &src, &ws, None, &build, Scope::Portable, None,
+            &art_old, "warn\n", std::slice::from_ref(&read), &src, &ws, None, &build, Scope::Portable,
         ));
         let hit = cache.lookup_in(&iface_key, &src, &ws, false).expect("interface key hits");
         assert_eq!(hit.artifact, art_old);
@@ -3258,7 +3164,6 @@ mod tests {
             Some("Mathlib.Data.Foo"),
             &build,
             Scope::Portable,
-            None,
         ));
         let hit2 = cache.lookup_in(&key_hdr, &src2, &wt2.join("app"), false).expect("portable hit in wt2");
         assert!(!hit2.path_dependent);
@@ -3288,7 +3193,6 @@ mod tests {
             Some("Mathlib.Data.Lit"),
             &build,
             Scope::Portable,
-            None,
         ));
         assert!(cache.lookup_in(&key_lit, &src_lit1, &wt1.join("app"), false).unwrap().path_dependent);
         assert!(cache.lookup_in(&key_lit, &src_lit2, &wt2.join("app"), false).is_none());
@@ -3309,7 +3213,6 @@ mod tests {
             Some("Mathlib.Data.Foo"),
             &build,
             Scope::Portable,
-            None,
         ));
         let ext_hit = cache.lookup_in(&key_ext, &src2, &wt2.join("app"), false).expect("cross-worktree hit for toolchain binary");
         assert!(!ext_hit.path_dependent);

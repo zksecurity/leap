@@ -300,10 +300,6 @@ fn build_with(
             None => inputs.layout_with_plan(),
         },
     };
-    let lean_path_dirs = loaded_plan
-        .as_ref()
-        .map(|p| super::plan::lean_path_dirs(&p.0.env))
-        .unwrap_or_default();
     let emit_ilean = matches!(inputs, super::Inputs::Plan { .. })
         && run_main.is_none()
         && parser_bootstrap.is_none()
@@ -1474,11 +1470,18 @@ fn build_with(
                 // A conversion of stock's `.olean` the cache kept: from stock's `.olean`, as converted now.
                 from_olean_module = cache.as_ref().is_some_and(|cache| super::user_cache::stand_in(cache, &entry));
                 if emit_ilean
-                    && let (Some(cache), Some(ilean_hash)) = (&cache, entry.ilean.as_ref())
-                    && let Some(dst) = super::plan::lake_ilean(m, &layout.files[k], &lean_path_dirs)
+                    && let Some(dst) = layout.ileans[k].as_deref()
                 {
+                    let art_hash = cx.artifacts.hash(k);
                     let canon_ws = workspace.canonicalize().unwrap_or_else(|_| workspace.clone());
-                    cache.materialize_ilean(ilean_hash, &dst, Some(&canon_ws));
+                    super::ilean::materialize_from_store(
+                        cx.artifacts.store_of(&art_hash),
+                        &art_hash,
+                        None,
+                        dst,
+                        cache.as_ref(),
+                        Some(&canon_ws),
+                    );
                 }
                 publish_messages(&cx.out, top_out, m, &entry.messages);
                 from_cache = true;
@@ -1514,14 +1517,23 @@ fn build_with(
                             }
                             out
                         };
+                        let stand_in_ilean: Option<(crate::artifact::Hash, Vec<u8>, Vec<u8>)> = if emit_ilean
+                            && let Ok(raw) = std::fs::read(olean.with_extension("ilean"))
+                        {
+                            let (raw_hash, encoded) = super::ilean::encode_section(&raw);
+                            Some((raw_hash, raw, encoded))
+                        } else {
+                            None
+                        };
                         let i0 = crate::instr::count_with_workers();
                         let r = from_olean(&mut cx, m, k, &olean, &layout.files[k], imports, settings.as_deref().map(|raw| raw.get()),
-                            &leap_built, start, &mut stages, batch_has_more, crate::elab::lean_meta::is_precompiled_module(m));
+                            &leap_built, start, &mut stages, batch_has_more, crate::elab::lean_meta::is_precompiled_module(m),
+                            stand_in_ilean.as_ref().map(|(_, _, enc)| enc.as_slice()));
                         stages.stand_in += delta(crate::instr::count_with_workers(), i0);
                         match r {
                             Ok(stood) => {
                                 recovery.leave();
-                                Some(stood)
+                                Some((stood, stand_in_ilean))
                             }
                             Err(OleanError::Retryable { kind, reason }) => {
                                 recovery.leave();
@@ -1543,25 +1555,19 @@ fn build_with(
                 } else {
                     None
                 };
-                if let Some((messages, stock_files)) = stood {
+                if let Some(((messages, stock_files), stand_in_ilean)) = stood {
                     // The messages stock's build logged, which Lake replays for the module.
                     from_olean_module = true;
                     publish_messages(&cx.out, top_out, m, &messages);
-                    let ilean_hash = if emit_ilean
-                        && let (Some(cache), Some(olean)) = (&cache, layout.oleans[k].as_ref())
-                        && let Ok(bytes) = std::fs::read(olean.with_extension("ilean"))
-                    {
-                        let target = super::plan::lake_ilean(m, &layout.files[k], &lean_path_dirs);
+                    if let (Some((raw_hash, raw_bytes, _)), Some(dst)) = (stand_in_ilean.as_ref(), layout.ileans[k].as_deref()) {
                         let canon_ws = workspace.canonicalize().unwrap_or_else(|_| workspace.clone());
-                        Some(cache.store_and_materialize_ilean(&bytes, target.as_deref(), Some(&canon_ws)))
-                    } else {
-                        None
-                    };
+                        super::ilean::materialize_raw(raw_bytes, raw_hash, dst, cache.as_ref(), Some(&canon_ws));
+                    }
                     if let (Some(cache), Some(module), Some(key)) = (&cache, &module_key, &key) {
                         // Stock `.olean` elaboration was not observed by `lean-rt`: scope conservatively to this
                         // workspace, canonical source, and stock file hashes rather than publishing to `index/<key>`.
                         cache.record_stand_in_with_interface(
-                            module, key, iface_key.as_ref(), cx.artifacts.self_digests(k), &cx.artifacts.hash(k), &messages, &layout.files[k], &workspace, &stock_files, &cx.artifacts.dir, ilean_hash.as_ref(),
+                            module, key, iface_key.as_ref(), cx.artifacts.self_digests(k), &cx.artifacts.hash(k), &messages, &layout.files[k], &workspace, &stock_files, &cx.artifacts.dir,
                         );
                     }
                     Status::Built { compared: None }
@@ -1606,7 +1612,14 @@ fn build_with(
                     && !batch_has_more
                     && run_main.is_none()
                     && cx.reference.is_none();
-                let mut ilean_bytes: Option<Vec<u8>> = None;
+                // Match stock `Module.buildLean` (`clearOutputArtifacts`): remove any stale `.ilean` before elaborating
+                // so a failed rebuild never leaves an old `.ilean` on disk.
+                if emit_ilean
+                    && let Some(dst) = layout.ileans[k].as_deref()
+                {
+                    let _ = std::fs::remove_file(dst);
+                }
+                let mut ilean_raw: Option<(crate::artifact::Hash, Vec<u8>)> = None;
                 let s = module(
                     &mut cx,
                     &layout.files[k],
@@ -1619,7 +1632,7 @@ fn build_with(
                     forget_lane_state,
                     &mut stages,
                     None,
-                    emit_ilean.then_some(&mut ilean_bytes),
+                    emit_ilean.then_some(&mut ilean_raw),
                 );
                 let reads = if cache.is_some() { crate::elab::lean_meta::take_file_reads(&mut cx.e) } else { None };
                 let file_name = if cache.is_some() { crate::elab::lean_meta::take_file_name_verdict(&mut cx.e) } else { None };
@@ -1630,20 +1643,12 @@ fn build_with(
                 let msgs = cx.e.take_module_messages();
                 let messages = if msgs.is_empty() { String::new() } else { msgs.join("\n") + "\n" };
                 publish_messages(&cx.out, top_out, m, &messages);
-                let ilean_hash = if let (Some(bytes), Status::Built { .. }) = (ilean_bytes.as_deref(), &s) {
-                    let target = super::plan::lake_ilean(m, &layout.files[k], &lean_path_dirs);
-                    if let Some(cache) = &cache {
-                        let canon_ws = workspace.canonicalize().unwrap_or_else(|_| workspace.clone());
-                        Some(cache.store_and_materialize_ilean(bytes, target.as_deref(), Some(&canon_ws)))
-                    } else {
-                        if let Some(dst) = target.as_deref() {
-                            super::user_cache::write_ilean_atomic(dst, bytes);
-                        }
-                        None
-                    }
-                } else {
-                    None
-                };
+                if let (Some((raw_hash, bytes)), Status::Built { .. }, Some(dst)) =
+                    (ilean_raw.as_ref(), &s, layout.ileans[k].as_deref())
+                {
+                    let canon_ws = workspace.canonicalize().unwrap_or_else(|_| workspace.clone());
+                    super::ilean::materialize_raw(bytes, raw_hash, dst, cache.as_ref(), Some(&canon_ws));
+                }
                 if let (Some(cache), Some(module), Some(key), Some(reads), Status::Built { .. }) = (&cache, &module_key, &key, &reads, &s)
                     && let Some(scope) = cache_scope(
                         file_name, &cx.artifacts.dir, &cx.artifacts.hash(k), &messages, &layout.files[k], &workspace, m,
@@ -1662,7 +1667,6 @@ fn build_with(
                         Some(m),
                         &cx.artifacts.dir,
                         scope,
-                        ilean_hash.as_ref(),
                     );
                 }
                 // `--run-main`: the elaborated module's `main`, before a stand-in replaces the module.
@@ -4010,7 +4014,7 @@ pub(super) fn enter_module_lean_meta(cx: &Cx) {
 /// With `stop_after`, it stops after that top-level command and its linters, as [`Status::Probed`], its declarations
 /// not submitted to the kernel.
 #[allow(clippy::too_many_arguments)]
-fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usize, settings: Option<&str>, drop_export_after_start: bool, forget_lane_state: bool, stages: &mut Stages, stop_after: Option<usize>, ilean_out: Option<&mut Option<Vec<u8>>>) -> Status {
+fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usize, settings: Option<&str>, drop_export_after_start: bool, forget_lane_state: bool, stages: &mut Stages, stop_after: Option<usize>, ilean_out: Option<&mut Option<(crate::artifact::Hash, Vec<u8>)>>) -> Status {
     use crate::parse::module::Frontend;
     use crate::parse::parsers::Src;
     let mut mod_phase = crate::instr::raw();
@@ -4840,11 +4844,16 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         Err(reason) => return Status::Failed { stage: "write", command: None, line: None, kind: None, reason },
     };
     let parser = crate::parse::state::Module { imports, entries: parser_entries };
-    let s = finish(cx, m, k, stock, start, &refs, &entries, &parser, region, drop_export_after_start, stages);
+    let ilean_encoded = ilean_collector.map(|collector| {
+        let raw = collector.finish(&cx.e.m.st.names, &entries);
+        let (raw_hash, section) = super::ilean::encode_section(&raw);
+        (raw_hash, raw, section)
+    });
+    let s = finish(cx, m, k, stock, start, &refs, &entries, &parser, region, ilean_encoded.as_ref().map(|(_, _, sec)| sec.as_slice()), drop_export_after_start, stages);
     if matches!(s, Status::Built { .. })
-        && let (Some(slot), Some(collector)) = (ilean_out, ilean_collector)
+        && let (Some(slot), Some((raw_hash, raw, _))) = (ilean_out, ilean_encoded)
     {
-        *slot = Some(collector.finish(&cx.e.m.st.names, &entries));
+        *slot = Some((raw_hash, raw));
     }
     startup_phase("module finish", &mut mod_phase);
     if !drop_export_after_start && !forget_lane_state && !matches!(s, Status::Incompatible { .. }) {
@@ -5622,7 +5631,7 @@ fn stand_in(cx: &mut Cx, m: &str, k: usize, stock: usize, visibility: &str, star
     // all CLI stock `.olean` reuse goes through `from_olean` with the module's effective `Limits::from_options`.
     assert!(cx.reference.is_some(), "reference-only stand-in requires cx.reference");
     install_stand_in(cx, m, k, StandIn { consts, wf: wf.into_iter().collect(), wf_packers: Vec::new(), structural: structural.into_iter().collect(),
-        visibility, records: Records::Lines(lines), parse, regions }, &crate::kernel::worker::Limits::NONE, stages, true, false)
+        visibility, records: Records::Lines(lines), parse, regions }, &crate::kernel::worker::Limits::NONE, stages, true, false, None)
         .map_err(|error| match error {
             OleanError::Retryable { reason, .. } => reason,
             OleanError::Irreversible { reason, .. } => {
@@ -5641,7 +5650,7 @@ fn stand_in(cx: &mut Cx, m: &str, k: usize, stock: usize, visibility: &str, star
 /// On any post-commit or failed-rollback error (`OleanError::Irreversible`), leaves recovery/failure propagation to the caller.
 fn from_olean(cx: &mut Cx, m: &str, k: usize, olean: &std::path::Path, file: &std::path::Path,
     imports: Vec<crate::parse::state::Import>, settings: Option<&str>, leap_built: &[(String, std::path::PathBuf)], start: usize, stages: &mut Stages,
-    rollback_after_store: bool, is_precompile: bool)
+    rollback_after_store: bool, is_precompile: bool, ilean_section: Option<&[u8]>)
     -> Result<(String, Vec<(std::path::PathBuf, crate::artifact::Hash)>), OleanError>
 {
     let mod_name = crate::meta::discr::parse_name(&mut cx.e.m.st.names, m);
@@ -5696,7 +5705,7 @@ fn from_olean(cx: &mut Cx, m: &str, k: usize, olean: &std::path::Path, file: &st
         }).collect();
         let parse = crate::parse::state::Module { imports, entries: stock.parser };
         install_stand_in(cx, m, k, StandIn { consts, wf: stock.wf, wf_packers: stock.wf_packers, structural: stock.structural, visibility: stock.visibility,
-            records, parse, regions: Some(regions) }, &limits, stages, !recovery::in_lane(), is_precompile)?;
+            records, parse, regions: Some(regions) }, &limits, stages, !recovery::in_lane(), is_precompile, ilean_section)?;
         olean_fault("install", m);
         Ok((files.messages(), consumed))
     })();
@@ -6188,7 +6197,7 @@ fn same_interfaces(cx: &mut Cx, sources: &FxHashMap<Name, &std::path::Path>, cal
 /// Install the stand-in `s` of module `m` (the `k`-th), entered ([`enter_stand_in`]): its constants checked
 /// atomically by the kernel under `limits`, its records, its parser entries and its extension entries, in an
 /// artifact of its own (origin `StandIn`).
-fn install_stand_in(cx: &mut Cx, m: &str, k: usize, s: StandIn, limits: &crate::kernel::worker::Limits, stages: &mut Stages, keep_installed: bool, is_precompile: bool) -> Result<(), OleanError> {
+fn install_stand_in(cx: &mut Cx, m: &str, k: usize, s: StandIn, limits: &crate::kernel::worker::Limits, stages: &mut Stages, keep_installed: bool, is_precompile: bool, ilean_section: Option<&[u8]>) -> Result<(), OleanError> {
     use crate::modules::Exported;
     let StandIn { consts, wf, wf_packers, structural, visibility: mut v, records, parse, regions } = s;
     let prev_rec = cx.e.install_stand_in_recursion(&wf, &wf_packers, &structural);
@@ -6368,7 +6377,7 @@ fn install_stand_in(cx: &mut Cx, m: &str, k: usize, s: StandIn, limits: &crate::
             visibility: v, renames: Vec::new(), recursion: cx.e.recursion_json(first), partial_axioms, entries_immutable, ir_immutable, ir_exts: ir_exts.clone(), ir_decls: ir_decls.clone(), cold_entries_immutable, cold_entries_exts: cold_entries_exts.clone(), self_digests: None };
         let need_open_artifact = keep_installed || is_precompile;
         let artifact = olean_error_fault("post-commit-store", m)
-            .and_then(|()| store_artifact_opt(cx, k, crate::artifact::Origin::StandIn, &const_refs, &parsed_records, &parse, data, regions.as_ref(), section, need_open_artifact))
+            .and_then(|()| store_artifact_opt(cx, k, crate::artifact::Origin::StandIn, &const_refs, &parsed_records, &parse, data, regions.as_ref(), section, ilean_section, need_open_artifact))
             .map_err(|reason| OleanError::irreversible(None, reason))?;
         if regions.is_some() {
             olean_error_fault("post-commit-entries", m)
@@ -6616,11 +6625,11 @@ pub(super) fn visible_renames(renamed: &FxHashMap<u32, Vec<(Name, Name)>>, visib
 /// export of it (the `stock`-th module there). `m` is module `k` of the build, whose constants start at `start` in the
 /// environment.
 #[allow(clippy::too_many_arguments)]
-fn finish(cx: &mut Cx, m: &str, k: usize, stock: usize, start: usize, consts: &[&crate::env::Const], entries: &[crate::record::Record], parser: &crate::parse::state::Module, region: Option<crate::elab::lean_meta::ExportedRegions>, terminal_single: bool, stages: &mut Stages) -> Status {
+fn finish(cx: &mut Cx, m: &str, k: usize, stock: usize, start: usize, consts: &[&crate::env::Const], entries: &[crate::record::Record], parser: &crate::parse::state::Module, region: Option<crate::elab::lean_meta::ExportedRegions>, ilean_section: Option<&[u8]>, terminal_single: bool, stages: &mut Stages) -> Status {
     let our_visibility = super::equiv::visibility(&cx.e.m, consts);
     let our_parser = super::equiv::parser_entries(&cx.e.m.st.names, parser);
     let Some(reference) = &cx.reference else {
-        if let Err(status) = commit_module(cx, m, k, start, consts, entries, parser, &our_parser, &our_visibility, region, terminal_single, stages) {
+        if let Err(status) = commit_module(cx, m, k, start, consts, entries, parser, &our_parser, &our_visibility, region, ilean_section, terminal_single, stages) {
             return status;
         }
         return Status::Built { compared: None };
@@ -6668,7 +6677,7 @@ fn finish(cx: &mut Cx, m: &str, k: usize, stock: usize, start: usize, consts: &[
         let owner = cx.e.m.modules.as_ref().expect("the build's modules").current.expect("the built module");
         cx.renamed.insert(owner, pairs);
     }
-    if let Err(status) = commit_module(cx, m, k, start, consts, entries, parser, &our_parser, &our_visibility, region, false, stages) {
+    if let Err(status) = commit_module(cx, m, k, start, consts, entries, parser, &our_parser, &our_visibility, region, ilean_section, false, stages) {
         return status;
     }
     let i0 = crate::instr::raw();
@@ -6682,7 +6691,7 @@ fn finish(cx: &mut Cx, m: &str, k: usize, stock: usize, start: usize, consts: &[
 /// Commit module `m` and store its artifact. Only pre-commit failures return to in-process recovery.
 #[allow(clippy::too_many_arguments)]
 fn commit_module(cx: &mut Cx, m: &str, k: usize, start: usize, consts: &[&crate::env::Const], records: &[crate::record::Record], parser: &crate::parse::state::Module,
-    our_parser: &serde_json::Value, our_visibility: &serde_json::Value, region: Option<crate::elab::lean_meta::ExportedRegions>, terminal_single: bool, stages: &mut Stages) -> Result<(), Status> {
+    our_parser: &serde_json::Value, our_visibility: &serde_json::Value, region: Option<crate::elab::lean_meta::ExportedRegions>, ilean_section: Option<&[u8]>, terminal_single: bool, stages: &mut Stages) -> Result<(), Status> {
     let i0 = crate::instr::count_with_workers();
     let section = match cx.e.m.kernel.as_mut().map(|kernel| kernel.commit_module(crate::kernel::worker::Provenance::Source)) {
         Some(Ok(section)) => section,
@@ -6700,7 +6709,7 @@ fn commit_module(cx: &mut Cx, m: &str, k: usize, start: usize, consts: &[&crate:
     };
     stages.check += delta(crate::instr::count_with_workers(), i0);
     let i0 = crate::instr::raw();
-    if let Err(reason) = write_artifact(cx, m, k, start, consts, records, parser, our_parser, our_visibility, region, section, terminal_single) {
+    if let Err(reason) = write_artifact(cx, m, k, start, consts, records, parser, our_parser, our_visibility, region, section, ilean_section, terminal_single) {
         cx.retire_kernel(format!("writing {m} after kernel commit: {reason}"));
         return Err(Status::Failed { stage: "write", command: None, line: None, kind: None, reason });
     }
@@ -6712,7 +6721,7 @@ fn commit_module(cx: &mut Cx, m: &str, k: usize, start: usize, consts: &[&crate:
 /// install its Lean entries from there for the modules after it.
 #[allow(clippy::too_many_arguments)]
 fn write_artifact(cx: &mut Cx, m: &str, k: usize, start: usize, consts: &[&crate::env::Const], records: &[crate::record::Record], module: &crate::parse::state::Module,
-    parser: &serde_json::Value, visibility: &serde_json::Value, regions: Option<crate::elab::lean_meta::ExportedRegions>, kernel: (crate::artifact::Hash, Vec<u8>), terminal_single: bool) -> Result<(), String> {
+    parser: &serde_json::Value, visibility: &serde_json::Value, regions: Option<crate::elab::lean_meta::ExportedRegions>, kernel: (crate::artifact::Hash, Vec<u8>), ilean_section: Option<&[u8]>, terminal_single: bool) -> Result<(), String> {
     let names = &cx.e.m.st.names;
     let name = |n| crate::record::name_json(names, n);
     let renames = cx.renamed.get(&(k as u32)).into_iter().flatten().map(|&(stock, ours)| (name(stock), name(ours))).collect();
@@ -6729,7 +6738,7 @@ fn write_artifact(cx: &mut Cx, m: &str, k: usize, start: usize, consts: &[&crate
     // re-opening the artifact, installing its entries, and updating root-kernel sources that die with the process.
     let terminal_lane = (recovery::in_lane() || terminal_single) && cx.reference.is_none();
     let precompiled = crate::elab::lean_meta::precompiled::is_precompiled(m);
-    let artifact = store_artifact_opt(cx, k, crate::artifact::Origin::Built, consts, records, module, data, regions.as_ref(), kernel, !terminal_lane || precompiled)?;
+    let artifact = store_artifact_opt(cx, k, crate::artifact::Origin::Built, consts, records, module, data, regions.as_ref(), kernel, ilean_section, !terminal_lane || precompiled)?;
     if let Some(artifact) = artifact && regions.is_some() {
         crate::elab::lean_meta::install_module_entries(&mut cx.e, m, &artifact, entries_immutable, cold_entries_immutable, cold_entries_exts, ir_immutable, ir_exts, ir_decls)?;
         if recovery::in_lane() && precompiled {
@@ -6746,12 +6755,12 @@ fn write_artifact(cx: &mut Cx, m: &str, k: usize, start: usize, consts: &[&crate
 #[allow(clippy::too_many_arguments)]
 fn store_artifact(cx: &mut Cx, k: usize, origin: crate::artifact::Origin, consts: &[&crate::env::Const], records: &[crate::record::Record], parser: &crate::parse::state::Module, data: ModuleData,
     regions: Option<&crate::elab::lean_meta::ExportedRegions>, kernel: (crate::artifact::Hash, Vec<u8>)) -> Result<crate::artifact::Artifact, String> {
-    Ok(store_artifact_opt(cx, k, origin, consts, records, parser, data, regions, kernel, true)?.expect("opened artifact"))
+    Ok(store_artifact_opt(cx, k, origin, consts, records, parser, data, regions, kernel, None, true)?.expect("opened artifact"))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn store_artifact_opt(cx: &mut Cx, k: usize, origin: crate::artifact::Origin, consts: &[&crate::env::Const], records: &[crate::record::Record], parser: &crate::parse::state::Module, data: ModuleData,
-    regions: Option<&crate::elab::lean_meta::ExportedRegions>, kernel: (crate::artifact::Hash, Vec<u8>), install_for_next: bool) -> Result<Option<crate::artifact::Artifact>, String> {
+    regions: Option<&crate::elab::lean_meta::ExportedRegions>, kernel: (crate::artifact::Hash, Vec<u8>), ilean_section: Option<&[u8]>, install_for_next: bool) -> Result<Option<crate::artifact::Artifact>, String> {
     use crate::artifact::Section;
     assert!(data.self_digests.is_none(), "ModuleData passed to store_artifact_opt must not carry self_digests");
     let module_data_raw = serde_json::to_vec(&data).expect("module data");
@@ -6790,6 +6799,9 @@ fn store_artifact_opt(cx: &mut Cx, k: usize, origin: crate::artifact::Origin, co
             sections.push((Section::ColdEntries, &cold.bytes, section_hashes.cold_entries));
         }
         sections.push((Section::Ir, &regions.ir.bytes, section_hashes.ir));
+    }
+    if let Some(ilean) = ilean_section {
+        sections.push((Section::Ilean, ilean, None));
     }
     let hash = crate::artifact::store_refs_prehashed(&cx.artifacts.dir, &header, &manifest, &sections)
         .unwrap_or_else(|e| output::fatal(format_args!("store artifact for {} in {}", header.module, cx.artifacts.dir.display()), e));

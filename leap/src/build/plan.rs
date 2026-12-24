@@ -211,6 +211,10 @@ pub struct Module {
     /// an executable's or shadowed library's options).
     #[serde(default, rename = "bySrcOwner", skip_serializing_if = "is_false")]
     pub by_src_owner: bool,
+    /// The module's package `leanLibDir` (`pkg.buildDir / pkg.config.leanLibDir`), reported by the workspace
+    /// resolver: single source of truth for both `.olean` and `.ilean` paths under Lake.
+    #[serde(default, rename = "leanLibDir", skip_serializing_if = "Option::is_none")]
+    pub lean_lib_dir: Option<PathBuf>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -223,10 +227,20 @@ impl Module {
     pub fn is_ad_hoc_override(&self) -> bool {
         self.raw_lean || !self.cli_defines.is_empty() || self.skip_stock_olean
     }
+
+    /// Where Lake puts this module's `.olean` (`<pkg.leanLibDir>/<M>.olean`), from the resolver's `lean_lib_dir`.
+    pub fn lake_olean(&self) -> Option<PathBuf> {
+        Some(lake_lib_artifact(&self.name, self.lean_lib_dir.as_deref()?, "olean"))
+    }
+
+    /// Where Lake puts this module's `.ilean` (`<pkg.leanLibDir>/<M>.ilean`), from the resolver's `lean_lib_dir`.
+    pub fn lake_ilean(&self) -> Option<PathBuf> {
+        Some(lake_lib_artifact(&self.name, self.lean_lib_dir.as_deref()?, "ilean"))
+    }
 }
 
-const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0003";
-const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0003";
+const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0004";
+const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0004";
 
 /// Extra metadata carried alongside a per-invocation run plan (`LPRN0003`) so trimmed workspace run plans
 /// preserve precomputed native keys and precompiled dependency module names without shipping full dependency rows.
@@ -299,6 +313,7 @@ struct ModuleBin {
     cli_defines: Vec<(String, String)>,
     raw_lean: bool,
     by_src_owner: bool,
+    lean_lib_dir: Option<PathBuf>,
 }
 
 impl PlanBin {
@@ -326,6 +341,7 @@ impl PlanBin {
                     cli_defines: m.cli_defines.clone(),
                     raw_lean: m.raw_lean,
                     by_src_owner: m.by_src_owner,
+                    lean_lib_dir: m.lean_lib_dir.clone(),
                 })
                 .collect(),
             env: plan.env.clone(),
@@ -389,6 +405,7 @@ impl PlanBin {
                 cli_defines: m.cli_defines,
                 raw_lean: m.raw_lean,
                 by_src_owner: m.by_src_owner,
+                lean_lib_dir: m.lean_lib_dir,
             });
         }
         Ok(Plan {
@@ -1428,43 +1445,18 @@ impl<'a, F: FnMut(&[&'a str], bool, bool, bool) -> I, I> HeaderState<'a, F, I> {
     }
 }
 
-/// Where Lake's build of module `name` of source `file` puts its `.olean`: `.lake/build/lib/lean/M.olean` in its
-/// package, the directory holding its source's package root (the source's directory less the module's path), or none for
-/// a source that is not at its module's path.
+/// Path of a module's Lake build artifact with extension `ext` inside its package's `lean_lib_dir`.
+fn lake_lib_artifact(name: &str, lean_lib_dir: &Path, ext: &str) -> PathBuf {
+    let relative: PathBuf = name
+        .split('.')
+        .map(|p| p.trim_start_matches('«').trim_end_matches('»'))
+        .collect();
+    lean_lib_dir.join(relative.with_extension(ext))
+}
+
+/// Where Lake's default build of module `name` of source `file` puts its `.olean` (for non-plan callers without
+/// resolved `lean_lib_dir`): `<package>/.lake/build/lib/lean/<M>.olean`, or none when `file` is not at `name`'s path.
 pub fn lake_olean(name: &str, file: &Path) -> Option<PathBuf> {
-    let (package, relative) = lake_package_and_relative(name, file)?;
-    Some(package.join(".lake/build/lib/lean").join(relative.with_extension("olean")))
-}
-
-/// Where Lake's build of module `name` of source `file` puts its `.ilean`. Prefers any `LEAN_PATH` entry owned by the
-/// module's package (respecting custom `buildDir` / `leanLibDir` settings without matching nested `.lake/packages`),
-/// falling back to `<package>/.lake/build/lib/lean/<M>.ilean`.
-pub fn lake_ilean(name: &str, file: &Path, lean_path_dirs: &[PathBuf]) -> Option<PathBuf> {
-    let (package, relative) = lake_package_and_relative(name, file)?;
-    let ilean = relative.with_extension("ilean");
-    let pkg_canon = package.canonicalize().ok();
-    for dir in lean_path_dirs {
-        let owner = dir.ancestors().find(|d| d.join("lakefile.lean").is_file() || d.join("lakefile.toml").is_file());
-        let matches = owner.is_some_and(|o| {
-            o == package
-                || pkg_canon.as_ref().is_some_and(|pc| o.canonicalize().ok().as_deref() == Some(pc.as_path()))
-        });
-        if matches {
-            return Some(dir.join(&ilean));
-        }
-    }
-    Some(package.join(".lake/build/lib/lean").join(ilean))
-}
-
-/// Extract directory entries from a Lake `Plan`'s `LEAN_PATH` environment variable.
-pub fn lean_path_dirs(env: &[(String, Option<String>)]) -> Vec<PathBuf> {
-    let Some((_, Some(raw))) = env.iter().find(|(k, _)| k == "LEAN_PATH") else {
-        return Vec::new();
-    };
-    std::env::split_paths(raw).filter(|p| !p.as_os_str().is_empty()).collect()
-}
-
-fn lake_package_and_relative(name: &str, file: &Path) -> Option<(PathBuf, PathBuf)> {
     let parts: Vec<String> = name.split('.').map(|p| p.trim_start_matches('«').trim_end_matches('»').to_owned()).collect();
     let relative: PathBuf = parts.iter().collect();
     let mut root = file.to_path_buf();
@@ -1475,7 +1467,7 @@ fn lake_package_and_relative(name: &str, file: &Path) -> Option<(PathBuf, PathBu
     }
     // The package root: the source root, or the nearest directory above it with a Lake configuration.
     let package = root.ancestors().find(|d| d.join("lakefile.lean").is_file() || d.join("lakefile.toml").is_file())?;
-    Some((package.to_path_buf(), relative))
+    Some(package.join(".lake/build/lib/lean").join(relative.with_extension("olean")))
 }
 
 /// Whether the trace beside module `name`'s `.olean` (`olean`), of source `file`, records its source as it is now: the
@@ -1598,6 +1590,8 @@ pub struct ExeMeta {
 pub struct PkgMeta {
     pub base_name: String,
     pub key_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lean_lib_dir: Option<PathBuf>,
     #[serde(default)]
     pub default_targets: Vec<String>,
     #[serde(default)]
@@ -2174,12 +2168,13 @@ fn resolve_from_meta_with_kept(
             None => return Err(format!("missing header scan for {name}")),
         };
 
-        let (pkg_id, pkg_key_name, rel_file, settings, lean_args, weak_lean_args, server_options, precompile, allow_non_modules) = match mref {
+        let (pkg_id, pkg_base_name, pkg_key_name, rel_file, settings, lean_args, weak_lean_args, server_options, precompile, allow_non_modules) = match mref {
             ModRef::Seed(i) => {
                 let s = &meta.seed_modules[i];
                 let server_options = s.server_options.as_ref().filter(|so| so.get() != s.settings.get()).cloned();
                 (
                     s.pkg_id.clone(),
+                    s.pkg_base_name.as_str(),
                     s.pkg_key_name.as_str(),
                     s.rel_file.clone(),
                     s.settings.clone(),
@@ -2198,6 +2193,7 @@ fn resolve_from_meta_with_kept(
                 let server_options = lib.server_options.as_ref().filter(|so| so.get() != lib.settings.get()).cloned();
                 (
                     lib.pkg_id.clone(),
+                    lib.pkg_base_name.as_str(),
                     lib.pkg_key_name.as_str(),
                     rel_file,
                     lib.settings.clone(),
@@ -2209,6 +2205,11 @@ fn resolve_from_meta_with_kept(
                 )
             }
         };
+        let lean_lib_dir = meta
+            .packages
+            .iter()
+            .find(|p| p.base_name == pkg_base_name)
+            .and_then(|p| p.lean_lib_dir.clone());
 
         let by_src_owner = if let Some((owner_li, owner_parts)) = find_ws_lib_by_src(&file, parsed_libs, cwd) {
             let name_parts = split_lean_name(name);
@@ -2294,6 +2295,7 @@ fn resolve_from_meta_with_kept(
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner,
+            lean_lib_dir,
         });
         Ok(())
     }
@@ -3209,6 +3211,7 @@ mod tests {
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            lean_lib_dir: None,
         };
 
         // 1. olean_only with no natives.json must not panic, returns empty files, marks unverified,
@@ -3354,6 +3357,7 @@ mod tests {
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            lean_lib_dir: None,
         };
         let mk_row = |lib: &str, hash: &str| NativeFile {
             package: "r".into(),
@@ -3539,6 +3543,7 @@ mod tests {
                     cli_defines: Vec::new(),
                     raw_lean: false,
                     by_src_owner: false,
+            lean_lib_dir: None,
                 },
                 Module {
                     name: "Root".into(),
@@ -3557,6 +3562,7 @@ mod tests {
                     cli_defines: Vec::new(),
                     raw_lean: false,
                     by_src_owner: false,
+            lean_lib_dir: None,
                 },
                 Module {
                     name: "Plain".into(),
@@ -3575,6 +3581,7 @@ mod tests {
                     cli_defines: Vec::new(),
                     raw_lean: false,
                     by_src_owner: false,
+            lean_lib_dir: None,
                 },
             ],
             env: Vec::new(),
@@ -4613,6 +4620,7 @@ mod tests {
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            lean_lib_dir: None,
         };
         let leaf_mod = Module {
             name: "Ws.Leaf".into(),
@@ -4631,6 +4639,7 @@ mod tests {
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            lean_lib_dir: None,
         };
         let native_row = NativeFile {
             package: "dep".into(),

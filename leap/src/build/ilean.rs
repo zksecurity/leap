@@ -1,14 +1,16 @@
-//! Pure-Rust `.ilean` v6 collector and serializer for `leap build`.
+//! Pure-Rust `.ilean` v6 collector, serializer, and artifact section codec for `leap build`.
 //!
 //! Mirrors Lean 4.37's `Lean.Server.findModuleRefs (localVars := false)`, `toLspModuleRefs`, and
-//! `Lean.Server.Ilean` (`Lean/Server/References.lean`, `Lean/Data/Lsp/Internal.lean`,
-//! `Lean/Elab/Frontend.lean:394-405`). Each command's references and `FVarAliasInfo` pairs are
-//! extracted from its completed `CommandInfo` right before it is dropped, so no `InfoTree`s are
-//! retained across commands.
+//! `Lean.Server.Ilean` (`Lean/Server/References.lean`, `Lean/Data/Lsp/Internal.lean`, and
+//! `Lean.Elab.Frontend.runFrontend` in `Lean/Elab/Frontend.lean`). Each command's references and
+//! `FVarAliasInfo` pairs are extracted from its completed `CommandInfo` right before it is dropped,
+//! so no `InfoTree`s are retained across commands.
 #![forbid(unsafe_code)]
 
+use crate::artifact::{Artifact, Hash, Section};
+use crate::build::user_cache::{UserCache, write_ilean_atomic};
 use crate::elab::Elab;
-use crate::elab::lean_meta::CommandInfo;
+use crate::elab::lean_meta::{CommandInfo, expr_handle_with_tag, expr_tags};
 use crate::expr::E;
 use crate::lsp::file_map::FileMap;
 use crate::lsp::protocol::Position;
@@ -19,11 +21,7 @@ use lean_rt::obj::{Any, Ref};
 use lean_rt::views::{self as lean, InfoTreeView, InfoView, PartialContextInfoView, PersistentArrayNodeView, SourceInfoView, SyntaxView};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
-
-/// Constructor tag for `K_EXPR` external handles (`leap/src/elab/lean_meta/handles.rs`).
-const K_EXPR: usize = 1;
-const EXPR_TAG_FVAR: usize = 1;
-const EXPR_TAG_CONST: usize = 4;
+use std::path::Path;
 
 /// Half-open UTF-16 LSP range (`(start_line, start_char, end_line, end_char)`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -134,13 +132,6 @@ impl IleanCollector {
         let trees = info.complete();
         for tree in trees.borrow().iter() {
             self.visit_tree(elab, tree, None);
-        }
-    }
-
-    /// Extract all references and `FVarAliasInfo` pairs from pre-completed Lean `InfoTree`s.
-    pub(crate) fn collect_trees(&mut self, elab: &Elab<Meta>, trees: &[crate::elab::info_tree::LeanTree]) {
-        for tree in trees {
-            self.visit_tree(elab, tree.0.borrow(), None);
         }
     }
 
@@ -259,30 +250,28 @@ impl IleanCollector {
         if raw.is_scalar() {
             return None;
         }
-        if let Some((k_full, _)) = raw.external_word() {
-            if (k_full & 0xff) != K_EXPR {
-                return None;
-            }
-            let tag = (k_full >> 16) & 0xff;
-            if tag != EXPR_TAG_CONST && tag != EXPR_TAG_FVAR {
-                return None;
-            }
-            let id = crate::expr::Expr((k_full >> 32) as u32);
+        if let Some(id) = expr_handle_with_tag(raw, expr_tags::CONST) {
             return match elab.m.st.get(id) {
                 E::Const(n, _) => Some(self.const_ident_from_native_name(elab, n)),
-                E::FVar(fv) => Some(RawIdent::FVar {
-                    module: self.module_name.clone(),
-                    id: format!("_leap_fvar.{}", elab.m.st.fvar_root(fv)),
-                }),
                 _ => None,
             };
         }
+        // `CommandInfo` is always frozen (`info::Conv::stable_expr` only keeps `K_EXPR` handles with
+        // `!has_any_mvar && !has_fvar`), so every fvar is already a materialized Lean `Expr.fvar`
+        // whose name matches `FVarAliasInfo` in the same conversion.
+        debug_assert!(
+            expr_handle_with_tag(raw, expr_tags::FVAR).is_none(),
+            "frozen CommandInfo must not retain K_EXPR fvar handles"
+        );
+        if raw.is_external() {
+            return None;
+        }
         match raw.obj_tag() {
-            4 => {
+            expr_tags::CONST => {
                 let name = raw.field(0).downcast::<lean::Name>().ok()?;
                 Some(self.const_ident_from_lean_name(elab, name))
             }
-            1 => {
+            expr_tags::FVAR => {
                 let id = raw.field(0).downcast::<lean::Name>().ok()?;
                 Some(RawIdent::FVar {
                     module: self.module_name.clone(),
@@ -386,7 +375,7 @@ fn lean_name_to_string(name: Ref<'_, lean::Name>) -> String {
 }
 
 /// Return `(start_byte, end_byte)` iff `stx.getHeadInfo` is `.original` and `stx.getTailPos? (canonicalOnly := true)`
-/// returns `Some(end)` — matching `Lean.Server.findReferences` (`Lean/Server/References.lean:288-296`).
+/// returns `Some(end)` — matching `Lean.Server.findReferences` in `Lean/Server/References.lean`.
 fn original_canonical_range(stx: Ref<'_, lean::Syntax>) -> Option<(usize, usize)> {
     let head = syntax_head_info(stx)?;
     let SourceInfoView::Original(orig) = head.view() else {
@@ -495,11 +484,15 @@ fn combine_idents(module_name: &str, refs: Vec<RawRef>, fvar_aliases: Vec<(Strin
         }
     }
     let mut id_map: FxHashMap<RawIdent, RawIdent> = FxHashMap::default();
-    for (rep, members) in classes {
+    for (rep, mut members) in classes {
+        // Sort members so representative selection is deterministic even if an fvar-rooted class
+        // ever contains multiple distinct constants (independent of hash-map iteration order).
+        members.sort();
         let mut best = rep;
         for m in &members {
             if matches!(best, RawIdent::FVar { .. }) && matches!(m, RawIdent::Const { .. }) {
                 best = m.clone();
+                break;
             }
         }
         for m in members {
@@ -566,11 +559,19 @@ fn build_ilean_json(
         }
     }
 
-    // Serialize `.ilean` v6 JSON directly for minimal allocation and fast output.
+    // Serialize `.ilean` v6 JSON directly with keys sorted lexicographically (`decls`, `directImports`,
+    // `module`, `references`, `version`), matching Lean's `Json.compress` (`Std.TreeMap String Json`).
     let mut buf = Vec::with_capacity(256 + module_refs.len() * 96 + used_decls.len() * 48);
-    buf.extend_from_slice(b"{\"version\":6,\"module\":");
-    write_json_str(&mut buf, module_name);
-    buf.extend_from_slice(b",\"directImports\":[");
+    buf.extend_from_slice(b"{\"decls\":{");
+    for (idx, (decl, a)) in used_decls.iter().enumerate() {
+        if idx > 0 {
+            buf.push(b',');
+        }
+        write_json_str(&mut buf, decl);
+        buf.push(b':');
+        write_u32_array8(&mut buf, *a);
+    }
+    buf.extend_from_slice(b"},\"directImports\":[");
     for (idx, imp) in direct_imports.iter().enumerate() {
         if idx > 0 {
             buf.push(b',');
@@ -585,7 +586,9 @@ fn build_ilean_json(
         buf.extend_from_slice(if imp.is_meta { b"true" } else { b"false" });
         buf.push(b']');
     }
-    buf.extend_from_slice(b"],\"references\":[");
+    buf.extend_from_slice(b"],\"module\":");
+    write_json_str(&mut buf, module_name);
+    buf.extend_from_slice(b",\"references\":[");
     for (idx, ((m, n), info)) in module_refs.iter().enumerate() {
         if idx > 0 {
             buf.push(b',');
@@ -608,17 +611,101 @@ fn build_ilean_json(
         }
         buf.extend_from_slice(b"]}");
     }
-    buf.extend_from_slice(b"],\"decls\":{");
-    for (idx, (decl, a)) in used_decls.iter().enumerate() {
-        if idx > 0 {
-            buf.push(b',');
-        }
-        write_json_str(&mut buf, decl);
-        buf.push(b':');
-        write_u32_array8(&mut buf, *a);
-    }
-    buf.extend_from_slice(b"}}");
+    buf.extend_from_slice(b"],\"version\":6}");
     buf
+}
+
+/// Encode uncompressed `.ilean` v6 JSON bytes into a `Section::Ilean` payload:
+/// `[32-byte BLAKE3 of uncompressed JSON][zstd level-3 frame]`.
+/// Storing the raw-JSON digest in the first 32 bytes lets warm builds check `FileStampStore`
+/// against the on-disk `.ilean` without decompressing.
+pub(crate) fn encode_section(json_bytes: &[u8]) -> (Hash, Vec<u8>) {
+    let raw_hash: Hash = *blake3::hash(json_bytes).as_bytes();
+    let compressed = zstd::encode_all(json_bytes, 3).expect("zstd-compress .ilean section");
+    let mut out = Vec::with_capacity(32 + compressed.len());
+    out.extend_from_slice(&raw_hash);
+    out.extend_from_slice(&compressed);
+    (raw_hash, out)
+}
+
+/// The 32-byte BLAKE3 digest of the uncompressed `.ilean` JSON stored at the front of `Section::Ilean`.
+pub(crate) fn section_raw_hash(section: &[u8]) -> Option<Hash> {
+    let head = section.get(..32)?;
+    let mut hash = [0u8; 32];
+    hash.copy_from_slice(head);
+    Some(hash)
+}
+
+/// Decode a `Section::Ilean` payload back into `(raw_hash, uncompressed_json)`, checking the raw digest.
+pub(crate) fn decode_section(section: &[u8]) -> Result<(Hash, Vec<u8>), String> {
+    let raw_hash = section_raw_hash(section).ok_or_else(|| "truncated Ilean section".to_string())?;
+    let json = zstd::decode_all(&section[32..]).map_err(|e| format!("corrupt Ilean section: {e}"))?;
+    if blake3::hash(&json).as_bytes() != &raw_hash {
+        return Err("Ilean section raw digest mismatch".into());
+    }
+    Ok((raw_hash, json))
+}
+
+/// Materialize an `.ilean` directly from uncompressed `json_bytes` (`raw_hash` already computed) into
+/// `target` unless `FileStampStore` confirms `target` already holds `raw_hash`.
+pub(crate) fn materialize_raw(
+    json_bytes: &[u8],
+    raw_hash: &Hash,
+    target: &Path,
+    cache: Option<&UserCache>,
+    canon_ws: Option<&Path>,
+) {
+    if cache.is_some_and(|c| c.verify_blake3_hash(target, raw_hash, canon_ws)) {
+        return;
+    }
+    if write_ilean_atomic(target, json_bytes)
+        && let Some(c) = cache
+    {
+        let _ = c.verify_blake3_hash(target, raw_hash, canon_ws);
+    }
+}
+
+/// Materialize `artifact_hash`'s `Section::Ilean` from `store` into `target` if missing or stale on disk.
+/// When `known_raw_hash` is provided (e.g. from a dependency-set memo), warm files are verified via
+/// `FileStampStore` without opening the `.oleap` artifact; otherwise reads only the header and `Section::Ilean`
+/// via `read_exact_at` (no `mmap`/`munmap` TLB shootdowns across parallel materialization).
+pub(crate) fn materialize_from_store(
+    store: &Path,
+    artifact_hash: &Hash,
+    known_raw_hash: Option<&Hash>,
+    target: &Path,
+    cache: Option<&UserCache>,
+    canon_ws: Option<&Path>,
+) -> Option<Hash> {
+    use std::os::unix::fs::FileExt;
+    if let (Some(raw_hash), Some(c)) = (known_raw_hash, cache)
+        && c.verify_blake3_hash(target, raw_hash, canon_ws)
+    {
+        return Some(*raw_hash);
+    }
+    let path = crate::artifact::path(store, artifact_hash);
+    let (_, directory, file) = Artifact::header_file(&path, artifact_hash).ok()?;
+    let (offset, len, _) = directory.place(Section::Ilean).ok()?;
+    if len < 32 {
+        return None;
+    }
+    let mut raw_hash = [0u8; 32];
+    file.read_exact_at(&mut raw_hash, offset as u64).ok()?;
+    if cache.is_some_and(|c| c.verify_blake3_hash(target, &raw_hash, canon_ws)) {
+        return Some(raw_hash);
+    }
+    let mut sec = vec![0u8; len];
+    sec[..32].copy_from_slice(&raw_hash);
+    if len > 32 {
+        file.read_exact_at(&mut sec[32..], (offset + 32) as u64).ok()?;
+    }
+    let (_, json) = decode_section(&sec).ok()?;
+    if write_ilean_atomic(target, &json)
+        && let Some(c) = cache
+    {
+        let _ = c.verify_blake3_hash(target, &raw_hash, canon_ws);
+    }
+    Some(raw_hash)
 }
 
 fn write_json_str(out: &mut Vec<u8>, s: &str) {
@@ -694,6 +781,10 @@ mod tests {
         }];
 
         let bytes = build_ilean_json("App.Dep", &imports, raw_refs, aliases, &decl_ranges);
+        // Verify exact sorted key order matching stock Lean's `Json.compress`.
+        let text = std::str::from_utf8(&bytes).expect("utf-8");
+        assert!(text.starts_with("{\"decls\":{"));
+        assert!(text.ends_with(",\"version\":6}"));
         let parsed: serde_json::Value = serde_json::from_slice(&bytes).expect("valid JSON");
         assert_eq!(parsed["version"], 6);
         assert_eq!(parsed["module"], "App.Dep");
@@ -712,6 +803,13 @@ mod tests {
         assert!(parsed["decls"].get("App.Dep.helper").is_some());
         assert!(parsed["decls"].get("App.Dep.caller").is_some());
         assert!(parsed["decls"].get("App.Dep.unreferenced").is_none());
+
+        // Round-trip through the zstd-compressed `Section::Ilean` codec.
+        let (raw_hash, encoded) = encode_section(&bytes);
+        assert_eq!(section_raw_hash(&encoded), Some(raw_hash));
+        let (decoded_hash, decoded_bytes) = decode_section(&encoded).expect("decode Ilean section");
+        assert_eq!(decoded_hash, raw_hash);
+        assert_eq!(decoded_bytes, bytes);
 
         // Round-trip through the watchdog's `.ilean` v6 parser.
         let tmp = std::env::temp_dir().join(format!("leap-ilean-test-{}.ilean", std::process::id()));

@@ -3610,7 +3610,13 @@ fn leap_build_emits_ilean_matching_stock() {
     let (leap, leap_home, elan) = leap_install(root);
     let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
 
-    let dep_pkg_toml = "name = \"DepPkg\"\ndefaultTargets = [\"DepPkg\"]\n[[lean_lib]]\nname = \"DepPkg\"\n";
+    let dep_pkg_toml = concat!(
+        "name = \"DepPkg\"\n",
+        "buildDir = \"custom_build\"\n",
+        "defaultTargets = [\"DepPkg\"]\n",
+        "[[lean_lib]]\n",
+        "name = \"DepPkg\"\n",
+    );
     let app_pkg_toml = concat!(
         "name = \"App\"\n",
         "defaultTargets = [\"App\"]\n\n",
@@ -3623,6 +3629,12 @@ fn leap_build_emits_ilean_matching_stock() {
     let lib_src = concat!(
         "namespace DepPkg\n",
         "def pkgHelper (n : Nat) : Nat := n * 2\n",
+        "structure Box where\n",
+        "  val : Nat\n",
+        "class Weigh (α : Type) where\n",
+        "  weight : α → Nat\n",
+        "instance : Weigh Box where\n",
+        "  weight b := b.val\n",
         "end DepPkg\n",
     );
     let dep_src = concat!(
@@ -3630,11 +3642,46 @@ fn leap_build_emits_ilean_matching_stock() {
         "namespace IleanTest\n",
         "def unopenedHelperVal (n : Nat) : Nat := DepPkg.pkgHelper n + 10\n",
         "def unopenedCaller (n : Nat) : Nat := unopenedHelperVal n + 1\n",
+        "def useFieldAndClass (b : DepPkg.Box) : Nat := b.val + DepPkg.Weigh.weight b\n",
+        "set_option pp.explicit false in\n",
+        "def useOption (n : Nat) : Nat := unopenedHelperVal n\n",
+        "set_option doc.verso true in\n",
+        "/-- Calls {name}`unopenedHelperVal` on its input. -/\n",
+        "def useDocLink (n : Nat) : Nat := unopenedHelperVal n\n",
+        "def useWhereAndTactic (n : Nat) : Nat := by\n",
+        "  exact helper n\n",
+        "where\n",
+        "  helper (k : Nat) : Nat := unopenedHelperVal k\n",
+        "def useLetRec (n : Nat) : Nat :=\n",
+        "  let rec go : Nat → Nat\n",
+        "    | 0 => 0\n",
+        "    | k + 1 => go k + 1\n",
+        "  go n\n",
+        "def useMatchAlias (n : Nat) : Nat :=\n",
+        "  match h : n with\n",
+        "  | 0 => 0\n",
+        "  | k + 1 => have _ : n = k + 1 := h; unopenedHelperVal k\n",
+        "theorem lazyProofThm (n : Nat) : unopenedHelperVal n = DepPkg.pkgHelper n + 10 := by\n",
+        "  rfl\n",
+        "macro \"bumpHelper \" x:term : term => `(unopenedHelperVal $x + 1)\n",
+        "infixl:65 \" ⊕ᵢ \" => fun a b => unopenedHelperVal a + b\n",
+        "def useMacroAndNotation (n : Nat) : Nat := bumpHelper n + (n ⊕ᵢ 1)\n",
+        "-- Non-ASCII & 4-byte UTF-8 (2 UTF-16 code units) before reference: 😀\n",
+        "def αβγ (δ : Nat) : Nat := let _ := \"😀\"; unopenedHelperVal δ\n",
         "end IleanTest\n",
     );
+    let mod_src = concat!(
+        "module\n",
+        "public import DepPkg.Lib\n",
+        "meta import App.Dep\n",
+        "import all App.Dep\n\n",
+        "public def pubModFn (n : Nat) : Nat := DepPkg.pkgHelper n\n",
+        "private def privModFn (n : Nat) : Nat := IleanTest.unopenedHelperVal n\n",
+    );
     let main_src = concat!(
-        "import App.Dep\n\n",
-        "def mainCaller (n : Nat) : Nat := IleanTest.unopenedHelperVal n + DepPkg.pkgHelper n\n",
+        "import App.Dep\n",
+        "import App.Mod\n\n",
+        "def mainCaller (n : Nat) : Nat := IleanTest.unopenedHelperVal n + DepPkg.pkgHelper n + pubModFn n\n",
     );
 
     let write_pair = |base: &std::path::Path| {
@@ -3651,6 +3698,7 @@ fn leap_build_emits_ilean_matching_stock() {
         fs::write(app.join("lakefile.toml"), app_pkg_toml).unwrap();
         fs::write(app.join("App.lean"), "import App.Main\n").unwrap();
         fs::write(app.join("App/Dep.lean"), dep_src).unwrap();
+        fs::write(app.join("App/Mod.lean"), mod_src).unwrap();
         fs::write(app.join("App/Main.lean"), main_src).unwrap();
     };
     write_pair(&root.join("stock"));
@@ -3673,7 +3721,7 @@ fn leap_build_emits_ilean_matching_stock() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    // Build leap workspace with `leap build --offline --no-olean` alone (never runs `lake build`).
+    // Build leap workspace with `leap build --offline --no-olean` alone using default lanes (never runs `lake build`).
     let mut leap_build = Command::new(&leap);
     leap_build
         .current_dir(root.join("leap/app"))
@@ -3682,8 +3730,8 @@ fn leap_build_emits_ilean_matching_stock() {
         .env("ELAN_HOME", &elan)
         .env("LAKE_NO_CACHE", "1")
         .env("LEAP_BUILD_CACHE", run_cache())
-        .env("LEAP_BUILD_LANES", "1")
         .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_BUILD_LANES")
         .env_remove("LEAN_PATH")
         .env_remove("LEAP_LEAN_PATH");
     let out = run_fixture_command(&mut leap_build);
@@ -3703,8 +3751,8 @@ fn leap_build_emits_ilean_matching_stock() {
         .env("ELAN_HOME", &elan)
         .env("LAKE_NO_CACHE", "1")
         .env("LEAP_BUILD_CACHE", run_cache())
-        .env("LEAP_BUILD_LANES", "1")
         .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_BUILD_LANES")
         .env_remove("LEAP_BUILD_ERROR_SOCKET")
         .env_remove("LEAP_RUN_CACHE_DIR")
         .env_remove("LEAN_PATH")
