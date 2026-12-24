@@ -61,21 +61,21 @@ opaque fastCompletionPushItems (items : @& Array (String × String × String)) :
     BaseIO Unit
 
 @[extern "leap_fast_completion_push_id"]
-opaque fastCompletionPushId (env : @& Environment) (cPos : Nat)
+opaque fastCompletionPushId (env : @& Environment) (cPos : @& Nat)
     (namespaces : @& Array (Name × Array Name)) (id : @& Name) (danglingDot : Bool) :
     BaseIO (Array Name × Array (Name × Name))
 
 @[extern "leap_fast_completion_push_dot"]
-opaque fastCompletionPushDot (env : @& Environment) (cPos : Nat) (typeNames : @& Array Name) :
+opaque fastCompletionPushDot (env : @& Environment) (cPos : @& Nat) (typeNames : @& Array Name) :
     BaseIO (Array Name × Array Name)
 
 @[extern "leap_fast_completion_push_dot_id"]
-opaque fastCompletionPushDotId (env : @& Environment) (cPos : Nat)
+opaque fastCompletionPushDotId (env : @& Environment) (cPos : @& Nat)
     (typeNames : @& Array Name) (filter : @& String) :
     BaseIO (Array Name × Array Name)
 
 @[extern "leap_fast_completion_finish"]
-opaque fastCompletionFinish (uri : @& String) (line col : Nat) (isIncomplete : Bool)
+opaque fastCompletionFinish (uri : @& String) (line col : @& Nat) (isIncomplete : Bool)
     (resolvedKinds : @& Array (Name × UInt8)) : BaseIO String
 
 /-- Per-command (or header) snapshot input supplied by leap's Rust file worker. -/
