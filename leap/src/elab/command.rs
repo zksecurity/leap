@@ -1951,12 +1951,12 @@ impl<C: Core> Elab<C> {
             // build.
             if self.m.kernel_internal_failure().is_some() { return Err(Ex::error(e)); }
             let report = self.m.take_kernel_report();
-            if !report.as_ref().is_some_and(crate::kernel::report::Report::exhausted) {
+            if !report.as_ref().is_some_and(crate::core::KernelReport::exhausted) {
                 self.add_block_as_axiom(&block)?;
             }
             return match report {
                 Some(rep) if super::lean_meta::in_file_build() => {
-                    super::lean_meta::log_kernel_refusal(self, &view_ref, &rep)?;
+                    super::lean_meta::log_kernel_refusal(self, &view_ref, &rep.report, &rep.source)?;
                     Err(Ex::abort())
                 }
                 _ => Err(Ex::error(e)),
