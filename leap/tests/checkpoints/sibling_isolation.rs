@@ -1690,3 +1690,136 @@ fn sibling_isolation_absorb_ownership_check() {
         );
     }
 }
+
+/// Import roots (`Lean.importModules`) over an image-backed dependency whose dependency image contains an unrelated
+/// protected-name owner, and over a workspace module excluded from the shared kernel because its protected name
+/// collides with that unimported dependency owner in the image.
+#[test]
+fn import_root_over_image_deps_and_excluded_workspace() {
+    let fixture = Project::temporary("root_iso_image_excl");
+    let root = &fixture.0;
+    let (leap, base_home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+
+    let fresh_home = |tag: &str| {
+        let h = root.join(format!("home-{tag}"));
+        let cache = h.join(".cache/leap");
+        std::fs::create_dir_all(cache.join("toolchains")).unwrap();
+        std::os::unix::fs::symlink(
+            base_home.join(".cache/leap/toolchains").join(toolchain),
+            cache.join("toolchains").join(toolchain),
+        ).unwrap();
+        std::os::unix::fs::symlink(
+            base_home.join(".cache/leap/native"),
+            cache.join("native"),
+        ).unwrap();
+        h
+    };
+
+    let dep_lakefile = "name = \"dep_pkg\"\ndefaultTargets = [\"DepOwner\", \"DepBase\"]\n\n[[lean_lib]]\nname = \"DepOwner\"\n\n[[lean_lib]]\nname = \"DepBase\"\n";
+    let app_lakefile = "name = \"app\"\ndefaultTargets = [\"App\"]\n\n[[require]]\nname = \"dep_pkg\"\npath = \"packages/dep_pkg\"\n\n[[lean_lib]]\nname = \"App\"\nglobs = [\"App.+\"]\n";
+    let dep_owner = "import Init\naxiom Lean.trustCompiler : True\ndef depOwnerVal : Nat := 1\n";
+    let dep_base = "import Init\ndef depBaseVal : Nat := 7\n";
+    let keep_dep = "import DepOwner\ndef keepDep : Nat := depOwnerVal\n";
+    let excl_ws = "import DepBase\naxiom Lean.trustCompiler : True\ndef exclVal : Nat := depBaseVal + 3\n";
+    let root_image_dep = concat!(
+        "import Lean\n",
+        "import DepBase\n",
+        "open Lean\n",
+        "#eval show IO Unit from do\n",
+        "  for modName in #[`Init.Core, `DepBase] do\n",
+        "    let env ← importModules #[{ module := modName }] {}\n",
+        "    let decl := Declaration.axiomDecl {\n",
+        "      name := `rootDepCheck\n",
+        "      levelParams := []\n",
+        "      type := mkConst ``Nat\n",
+        "      isUnsafe := false\n",
+        "    }\n",
+        "    match env.addDeclCore 0 0 decl none with\n",
+        "    | .ok env' =>\n",
+        "      if (env'.find? `depOwnerVal).isSome then\n",
+        "        throw <| IO.userError s!\"leaked depOwnerVal into {modName}\"\n",
+        "      if (env'.find? `rootDepCheck).isNone then\n",
+        "        throw <| IO.userError s!\"missing rootDepCheck in {modName}\"\n",
+        "      if modName == `DepBase && (env'.find? `depBaseVal).isNone then\n",
+        "        throw <| IO.userError \"missing depBaseVal\"\n",
+        "    | .error _ => throw <| IO.userError s!\"addDeclCore failed for {modName}\"\n",
+    );
+    let root_excl = concat!(
+        "import Lean\n",
+        "import App.ExclWs\n",
+        "open Lean\n",
+        "#eval show IO Unit from do\n",
+        "  let env ← importModules #[{ module := `App.ExclWs }] {}\n",
+        "  let decl := Declaration.thmDecl {\n",
+        "    name := `rootExclCheck\n",
+        "    levelParams := []\n",
+        "    type := mkConst ``True\n",
+        "    value := mkConst ``Lean.trustCompiler\n",
+        "  }\n",
+        "  match env.addDeclCore 0 0 decl none with\n",
+        "  | .ok env' =>\n",
+        "    if (env'.find? `exclVal).isNone then\n",
+        "      throw <| IO.userError \"missing exclVal\"\n",
+        "    if (env'.find? `depOwnerVal).isSome then\n",
+        "      throw <| IO.userError \"leaked depOwnerVal\"\n",
+        "    if (env'.find? `rootExclCheck).isNone then\n",
+        "      throw <| IO.userError \"missing rootExclCheck\"\n",
+        "  | .error _ => throw <| IO.userError \"addDeclCore failed for App.ExclWs\"\n",
+    );
+
+    let write_ws = |dir: &std::path::Path| {
+        std::fs::create_dir_all(dir.join("packages/dep_pkg")).unwrap();
+        std::fs::create_dir_all(dir.join("App")).unwrap();
+        for (rel, src) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+            ("lakefile.toml", app_lakefile),
+            ("packages/dep_pkg/lakefile.toml", dep_lakefile),
+            ("packages/dep_pkg/DepOwner.lean", dep_owner),
+            ("packages/dep_pkg/DepBase.lean", dep_base),
+            ("App/KeepDep.lean", keep_dep),
+            ("App/ExclWs.lean", excl_ws),
+            ("App/RootImageDep.lean", root_image_dep),
+            ("App/RootExcl.lean", root_excl),
+        ] {
+            std::fs::write(dir.join(rel), src).unwrap();
+        }
+    };
+
+    // 1. Stock Lean sanity check.
+    let ws_stock = root.join("stock");
+    write_ws(&ws_stock);
+    let mut stock_cmd = Command::new(elan.join("toolchains").join(toolchain).join("bin/lake"));
+    stock_cmd
+        .current_dir(&ws_stock)
+        .args(["build"])
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let stock_out = run_fixture_command(&mut stock_cmd);
+    assert!(
+        stock_out.status.success(),
+        "root_iso_image_excl: stock lake build failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&stock_out.stdout),
+        String::from_utf8_lossy(&stock_out.stderr),
+    );
+
+    // 2. Cold and warm Leap builds at -j 1 and -j 2.
+    for lanes in ["1", "2"] {
+        let ws = root.join(format!("leap-j{lanes}"));
+        let home = fresh_home(&format!("j{lanes}"));
+        write_ws(&ws);
+        let cold = run_sibling_leap_build(&leap, &home, &elan, &ws, lanes, &format!("root_iso_image_excl/cold-j{lanes}"));
+        for m in ["App.KeepDep", "App.ExclWs", "App.RootImageDep", "App.RootExcl"] {
+            assert!(cold.artifacts.contains_key(m), "cold-j{lanes}: missing artifact for {m}");
+        }
+        // Touch the two root-checking modules to force a warm rebuild over the cached dependency image and ExclWs.
+        std::fs::write(ws.join("App/RootImageDep.lean"), format!("{root_image_dep}def warmTag1 : Nat := 1\n")).unwrap();
+        std::fs::write(ws.join("App/RootExcl.lean"), format!("{root_excl}def warmTag2 : Nat := 2\n")).unwrap();
+        let warm = run_sibling_leap_build(&leap, &home, &elan, &ws, lanes, &format!("root_iso_image_excl/warm-j{lanes}"));
+        for m in ["App.KeepDep", "App.ExclWs", "App.RootImageDep", "App.RootExcl"] {
+            assert!(warm.artifacts.contains_key(m), "warm-j{lanes}: missing artifact for {m}");
+        }
+    }
+}
