@@ -1492,6 +1492,43 @@ impl BuildKernel {
         }
     }
 
+    pub(crate) fn check_limit_of(&self, index: usize) -> Option<CheckLimit> {
+        match self {
+            Self::Background(w) => w.limits.get(&index).copied(),
+            #[cfg(test)]
+            Self::Local(_) => None,
+        }
+    }
+
+    pub(crate) fn held_replacement_of(&self, index: usize) -> Option<Const> {
+        match self {
+            Self::Background(w) => w.kept.held.get(&index).cloned(),
+            #[cfg(test)]
+            Self::Local(_) => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn in_process_for_test() -> (Self, std::thread::JoinHandle<()>) {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::net::UnixStream;
+        let (client_rw, server_rw) = UnixStream::pair().unwrap();
+        let client_r = client_rw.try_clone().unwrap();
+        let server_r = server_rw.try_clone().unwrap();
+        let client_fd = client_r.as_raw_fd();
+        let server_thread = std::thread::spawn(move || {
+            let mut ep = Endpoint::local();
+            let mut out = BufWriter::new(server_rw);
+            let mut inp = BufReader::new(server_r);
+            send(&mut out, &ep.response(Ok(ep.id.bytes().to_vec()), None, false)).unwrap();
+            let trust = std::sync::Mutex::new(TrustState::new());
+            let mut kernel = Kernel::empty(std::num::NonZeroUsize::new(1).unwrap());
+            let _ = requests(&mut kernel, &mut inp, &mut out, &mut ep, &mut None, &trust);
+        });
+        let bk = Worker::ready(None, Box::new(client_rw), Box::new(client_r), client_fd).unwrap();
+        (bk, server_thread)
+    }
+
     pub fn finish(&mut self) -> Result<(), String> {
         match self {
             Self::Background(w) => w.finish(),
@@ -6251,6 +6288,12 @@ fn map_image_with(path: &std::path::Path, advice: memmap2::Advice) -> Result<std
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let map = crate::artifact::map_immutable(&file).map_err(|e| format!("{}: {e}", path.display()))?;
     map.advise(advice).map_err(|e| format!("{}: {e}", path.display()))?;
+    if leap_sys::mmap::reads_ahead() && leap_sys::mmap::page_size() == 4096 {
+        // An image loaded in large pages takes fewer faults, each mapping more of it. A build writes its images in
+        // pieces large enough for them; this asks for them when an image comes from the disk. Around a fault, Linux then
+        // reads two large pages' worth of the file, also where files get none: 4 MiB here, too much with larger base pages.
+        let _ = map.advise(memmap2::Advice::HugePage);
+    }
     Ok(std::sync::Arc::new(map))
 }
 
