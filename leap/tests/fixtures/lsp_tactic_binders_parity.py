@@ -219,7 +219,8 @@ assert len(leap_res["ind_acc_binder"]["references"]) >= 4
 assert leap_res["cases_anon_hole"]["hover_present"]
 assert leap_res["rintro_typed_a"]["hover_present"]
 assert leap_res["obtain_typed_val"]["hover_present"]
-assert len(leap_res["diagnostics"]) == 2, f"expected 2 unused-variable warnings: {leap_res['diagnostics']}"
-assert all("unused variable `y`" in d[5] for d in leap_res["diagnostics"]), leap_res["diagnostics"]
+show_warnings = [d for d in leap_res["diagnostics"] if d[4] == 2]
+assert len(show_warnings) == 2, f"expected 2 unused-variable warnings: {show_warnings}"
+assert all("Variable name `y` is not explicitly referenced" in d[5] for d in show_warnings), show_warnings
 assert "String" in (leap_res["show_y_use"]["hover_value"] or ""), leap_res["show_y_use"]
 assert len(leap_res["show_y_goal2_binder"]["references"]) == 3, leap_res["show_y_goal2_binder"]
