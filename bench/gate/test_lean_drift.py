@@ -293,7 +293,8 @@ end Lean
         r = self.run_drift("check", base_reviewed, merge_ok, "--src-root", str(self.toolchains))
         self.assertEqual(r.returncode, 0, r.stderr)
 
-        # Now edit the override's own `prim!` block and the `views::ModuleData` line: both must flag STALE.
+        # Now edit the override's own `prim!` block, the `views::ModuleData` line, and the body
+        # of the `cited` function (without touching its doc comment or signature): all must flag STALE.
         self.git("checkout", "-q", "v437")
         self.write(
             "leap/src/elab/lean_meta/boundary.rs",
@@ -306,7 +307,13 @@ end Lean
             '}\n',
         )
         self.write("leap/src/elab/lean_meta/reader.rs", "fn r(_: views::ModuleData) { /* 7 fields */ }\nfn other() { let _ = 2; }\n")
-        c437_real = self.commit("4.37 edit prim and view user")
+        self.write(
+            "leap/src/elab/app.rs",
+            "// Port of Elab/App.lean\n"
+            "/// Lean's `citedOnlyFn`: test doc-comment citation.\n"
+            "pub fn cited_port() { let _ = 7; }\n",
+        )
+        c437_real = self.commit("4.37 edit prim, view user, and cited body")
 
         self.git("checkout", "-q", "main")
         self.git("merge", "-q", "--no-commit", "--no-ff", c437_real)
@@ -316,6 +323,7 @@ end Lean
         self.assertEqual(r.returncode, 1)
         self.assertIn("STALE      override   Lean.Meta.synthInstanceCore?", r.stderr)
         self.assertIn("STALE      view       Lean.ModuleData", r.stderr)
+        self.assertIn("STALE      cited      Lean.Meta.citedOnlyFn", r.stderr)
 
     def test_new_override_does_not_fall_back_to_parent_structure_and_intermediate_rc_ignored(self):
         self.write(

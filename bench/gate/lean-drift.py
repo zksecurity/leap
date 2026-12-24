@@ -27,6 +27,9 @@ Known limits (a green check does NOT prove zero drift):
     ordinary commit on one branch does not trigger `check`.
   - Not transitive: if a replaced Lean function is unchanged while a helper it calls changed, the
     replaced function is not flagged (unless the helper is itself cited or in a ported file).
+  - For an `override` whose `prim!` wrapper delegates to a separate helper function, the code digest
+    covers the wrapper/registration block rather than every transitive Rust callee.
+  - Declaration citations (`cited`) scan `///` and `//!` doc comments, not inline `//` comments.
   - Does not inspect Lean's C++ runtime or kernel sources; covers Lean/, Init/, and Std/ only.
   - Builtin options are tracked only when leap references the option name as a string literal; a
     brand-new Lean option leap never names shows up only through the Lean function that reads it.
@@ -409,6 +412,24 @@ def extract_braced_block(src, start):
     return src[start:].strip()
 
 
+def extract_following_item(src, line_offsets, idx):
+    """Return the Rust item body following a doc comment at line `idx` (or empty string)."""
+    lines = src.splitlines()
+    for k in range(idx + 1, min(idx + 16, len(lines))):
+        nxt = lines[k].strip()
+        if not nxt or nxt.startswith(('///', '//!', '#[')):
+            continue
+        return extract_braced_block(src, line_offsets[k])
+    return ''
+
+
+def line_start_offsets(src):
+    offsets = []
+    pos = 0
+    for line in src.splitlines(keepends=True):
+        offsets.append(pos)
+        pos += len(line)
+    return offsets
 def strip_cfg_test_mods(src):
     """Remove inline `#[cfg(test)] mod <name> { ... }` blocks without dropping non-test items."""
     out = []
@@ -589,26 +610,31 @@ def extract_leap_items(rev, cwd=None):
         lean_file, rust_paths = line.split('\t', 1)
         manual_ports[lean_file] = {p.strip() for p in rust_paths.split(',') if p.strip()}
 
-    cited_file_tokens = {}  # token -> set[rust_path]
+    cited_file_tokens = {}  # token -> (set[rust_path], list[snippet])
     cited_decl_tokens = {}  # (ident, is_leans_bare) -> (set[rust_path], list[snippet])
     for p, blob in src_blobs.items():
         lines = blob.splitlines()
+        offsets = line_start_offsets(blob)
         for idx, line in enumerate(lines):
             s = line.lstrip()
             if not s.startswith('//'):
                 continue
-            for m in LEAN_FILE_CITE_RE.finditer(s):
-                cited_file_tokens.setdefault(m.group(1), set()).add(p)
+            file_hits = list(LEAN_FILE_CITE_RE.finditer(s))
+            if file_hits:
+                if s.startswith('///'):
+                    body = extract_following_item(blob, offsets, idx)
+                    fsnip = f'{p}:{s.strip()}\n{body}'
+                elif s.startswith('//!'):
+                    fsnip = f'{p}:{s.strip()}'
+                else:
+                    fsnip = f'{p}:{extract_enclosing_block(blob, offsets[idx])}'
+                for m in file_hits:
+                    cited_file_tokens.setdefault(m.group(1), (set(), []))
+                    cited_file_tokens[m.group(1)][0].add(p)
+                    cited_file_tokens[m.group(1)][1].append(fsnip)
             if s.startswith(('///', '//!')):
-                # Next non-comment signature line (if any) for fine-grained code hash.
-                sig = ''
-                for k in range(idx + 1, min(idx + 8, len(lines))):
-                    nxt = lines[k].strip()
-                    if not nxt or nxt.startswith(('///', '//!', '#[')):
-                        continue
-                    sig = nxt
-                    break
-                snip = f'{p}:{s.strip()}|{sig}'
+                body = extract_following_item(blob, offsets, idx) if s.startswith('///') else ''
+                snip = f'{p}:{s.strip()}\n{body}' if body else f'{p}:{s.strip()}'
                 for m in DOC_QUAL_IDENT_RE.finditer(s):
                     tok = m.group(1)
                     if tok.startswith(OWN_PREFIXES):
@@ -745,12 +771,19 @@ def compute_drift(ver_a, ver_b, src_a, src_b, rev='HEAD', cwd=None):
 
     # 3. Native ports: manual lean-ports.tsv + auto-discovered `.lean` citations in leap/src comments.
     all_lean_files = sorted(set(file_a) | set(file_b))
-    ports = {lf: set(rps) for lf, rps in manual_ports.items()}
-    for token, rpaths in cited_file_tokens.items():
+    ports = {}  # lean_file -> (set[rust_path], list[snippet], is_manual_only)
+    for lf, rps in manual_ports.items():
+        ports[lf] = (set(rps), [], True)
+    for token, (rpaths, snippets) in cited_file_tokens.items():
         resolved = resolve_cited_file(token, all_lean_files)
         if resolved:
-            ports.setdefault(resolved, set()).update(rpaths)
-    for lfile, rpaths in sorted(ports.items()):
+            if resolved in ports:
+                ports[resolved][0].update(rpaths)
+                ports[resolved][1].extend(snippets)
+                ports[resolved] = (ports[resolved][0], ports[resolved][1], False)
+            else:
+                ports[resolved] = (set(rpaths), list(snippets), False)
+    for lfile, (rpaths, snippets, manual_only) in sorted(ports.items()):
         fa = file_a.get(lfile, {})
         fb = file_b.get(lfile, {})
         all_names = sorted(set(fa) | set(fb))
@@ -765,8 +798,22 @@ def compute_drift(ver_a, ver_b, src_a, src_b, rev='HEAD', cwd=None):
         if changed_a or changed_b:
             da, db = decl_digest(changed_a), decl_digest(changed_b)
             chg = 'new' if da == '-' else 'gone' if db == '-' else 'changed'
-            # File-level ports track Lean source drift without hashing whole Rust files (which churn constantly).
-            items.append(('port', lfile, lfile, chg, da, db, '-', sorted(rpaths)))
+            if snippets:
+                chash = snippet_digest(snippets)
+            elif manual_only:
+                # Manual-only rows have no cited function block; hash their declared Rust files.
+                m_snips = []
+                for rp in sorted(rpaths):
+                    if rp in src_blobs:
+                        m_snips.append(f'{rp}:{src_blobs[rp]}')
+                    else:
+                        for sp, sblob in sorted(src_blobs.items()):
+                            if sp.startswith(rp.rstrip('/') + '/'):
+                                m_snips.append(f'{sp}:{sblob}')
+                chash = snippet_digest(m_snips)
+            else:
+                chash = '-'
+            items.append(('port', lfile, lfile, chg, da, db, chash, sorted(rpaths)))
 
     # 4. Lean declarations cited in leap/src doc comments (`///` / `//!`), resolving uniquely and not already covered.
     all_full = set(full_a) | set(full_b)
@@ -943,7 +990,7 @@ def main():
     p_list = sub.add_parser('list', help='List drifting/unresolved items between two Lean versions')
     p_list.add_argument('ver_a')
     p_list.add_argument('ver_b')
-    p_list.add_argument('--rev', default='HEAD')
+    p_list.add_argument('--rev', default='HEAD', help='Git revision to inspect (reads overrides, views, ports TSV, and Rust sources at REV)')
     p_list.add_argument('--src-a', default=None)
     p_list.add_argument('--src-b', default=None)
     p_list.add_argument('--tsv', action='store_true')
