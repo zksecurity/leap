@@ -2753,9 +2753,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The result of `prim`, an IO action, applied to `args`.
+    /// The result of `prim`, an IO action, applied to `args` and the world.
     fn run_io(rt: &mut Rt<NoHost>, prim: crate::interp::Prim<NoHost>, args: &[u64]) -> Obj {
-        let word = prim(rt, args).map_err(|t| t.0).unwrap();
+        let word = prim(rt, &[args, &[1]].concat()).map_err(|t| t.0).unwrap();
         let result = <Obj as crate::typed::Plain>::decode(word).unwrap();
         assert_eq!(result.borrow().tag(), 0, "the action failed");
         result.borrow().field(0).to_owned()
