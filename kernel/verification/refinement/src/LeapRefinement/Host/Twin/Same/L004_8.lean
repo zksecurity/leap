@@ -12,6 +12,8 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_8 Kernel.term.Terms.new
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_8 Kernel.term.Terms.param_levels
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_8 Kernel.term.Universes.level_eq
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_8 Kernel.term.Universes.subst_level
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_8 Kernel.universe.Terms.level_le

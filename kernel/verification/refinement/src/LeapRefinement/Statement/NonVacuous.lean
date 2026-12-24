@@ -3817,9 +3817,9 @@ private theorem quietEval_has_root_D {p : Nat} {tls : ThreadLocal p} :
     simp only [alloc.sync.Arc.as_ref, lift, bind_ok, strD_eq_toStr_false "_nested" (by decide)]))
   exact MQuietEval.lift rfl
 
-private theorem quietEval_recursor_family_D {p : Nat} {tls : ThreadLocal p} :
-    QuietEval tls (Body.Kernel.env.Environment.recursor_family env1 1#u32) none := by
-  unfold Body.Kernel.env.Environment.recursor_family
+private theorem quietEval_recursor_slot_D {p : Nat} {tls : ThreadLocal p} :
+    QuietEval tls (Body.Kernel.env.Environment.recursor_slot env1 1#u32) none := by
+  unfold Body.Kernel.env.Environment.recursor_slot
   apply QuietEval.bind (QuietEval.lift (v := 1#usize) (by
     simp only [lift]; exact congrArg Result.ok (cast_u32_to_usize_eq rfl)))
   apply QuietEval.bind (a := nameKeyD)
@@ -3838,16 +3838,18 @@ private theorem quietEval_recursor_family_D {p : Nat} {tls : ThreadLocal p} :
       exact QuietEval.lift rfl
     · exact QuietEval.lift (by simp [core.option.Option.expect])
   · dsimp only [nameKeyD]
-    apply QuietEval.bind (QuietEval.lift (v := strD) (by simp [alloc.sync.Arc.deref, lift]))
-    apply QuietEval.bind (QuietEval.lift (v := Slice.from (List.cons 68#u8 List.nil) (by simp; scalar_tac)) (by
-      unfold strD stringToStr core.str.Str.as_bytes; rfl))
-    split
-    · exact QuietEval.lift rfl
-    · rename_i hno
-      have hlt : (Slice.from (List.cons 68#u8 List.nil) (by simp; scalar_tac)).len < 3#usize := by
-        change (Slice.from (List.cons 68#u8 List.nil) (by simp; scalar_tac)).len.val < (3#usize).val
-        simp [Slice.len, Slice.from_val, Usize.ofNatCore_val_eq]
-      exact absurd hlt hno
+    apply QuietEval.lift
+    have short : (Slice.from (List.cons 68#u8 List.nil) (by simp; scalar_tac)).len < 3#usize := by
+      change (Slice.from (List.cons 68#u8 List.nil) (by simp; scalar_tac)).len.val < (3#usize).val
+      simp [Slice.len, Slice.from_val, Usize.ofNatCore_val_eq]
+    have bytes : core.str.Str.as_bytes strD = .ok (Slice.from [68#u8] (by simp; scalar_tac)) := by
+      unfold strD stringToStr core.str.Str.as_bytes; rfl
+    simp only [alloc.sync.Arc.deref, lift, bind_ok, bytes, short, ↓reduceIte]
+
+private theorem quietEval_recursor_family_D {p : Nat} {tls : ThreadLocal p} :
+    QuietEval tls (Body.Kernel.env.Environment.recursor_family env1 1#u32) none := by
+  unfold Body.Kernel.env.Environment.recursor_family
+  exact QuietEval.bind quietEval_recursor_slot_D (QuietEval.lift rfl)
 
 private theorem quietEval_env_insert_arc_D {p : Nat} {tls : ThreadLocal p} (tyId : U32) :
     QuietEval tls (Body.Kernel.env.Environment.insert_arc env1 (envDeclDef tyId)) (.Ok (), env2 tyId) := by

@@ -8,7 +8,6 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.synthetic.is_spelling
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.synthetic.known.closure.Insts.CoreOpsFunctionFnTupleShared1StrOptionU32.call
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.synthetic.resolve
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.term.Universes.freeze

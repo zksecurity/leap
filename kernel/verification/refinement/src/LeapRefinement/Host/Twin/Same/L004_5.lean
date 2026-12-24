@@ -17,6 +17,7 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnMutTupleShared1StrOptionU32.call_mut
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.Input.visible_operations
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.artifact.Input.artifact_commit_imports
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.artifact.arena.Encoder.address_literal_support_loop
@@ -28,5 +29,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.artifact.io.
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.views.Input.display
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.views.Input.enter_module_view.closure_1.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.views.Input.refresh_context
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.views.Input.register_installed_loop0
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L004_5

@@ -654,10 +654,91 @@ private theorem recNameSuffix {prefixText decimal : String} {i : U64} {part : St
   exact (show sbv "rec" <+: sbv "rec_" by rw [Layered.Session.sbv_eq_encode, Layered.Session.sbv_eq_encode]; decide).trans
     (List.prefix_append ..)
 
-private theorem nestedRecNamesLoop (inds : Slice inductive.Ind) (nst : inductive.Nested) :
+/-- The extra display check can only intern the same recursor suffix on a different parent. -/
+theorem recursorDisplayFrame {inp out : parse.Input} {pre physical display : U32} {part : Str}
+    (ht : NameTablesOK inp.env) (hc : inp.env.compact_name_intern = none)
+    (prefixBytes : sbv "rec" <+: bv part)
+    (h : inductive.recursor_display inp pre part physical = .ok (display, out)) :
+    ∃ ev, out = { inp with env := ev } ∧ NestedNameFrame inp.env ev := by
+  unfold inductive.recursor_display at h
+  obtain ⟨parent, _, h⟩ := bind_eq_ok h
+  split at h
+  · cases Result.ok_injective h
+    exact ⟨_, rfl, .refl ht hc⟩
+  · obtain ⟨⟨_, ev⟩, call, h⟩ := bind_eq_ok h
+    cases Result.ok_injective h
+    exact ⟨ev, rfl, (recNameFrame ht hc prefixBytes call).1⟩
+
+/-- Checking a primary slot appends at most the same suffix under the display parent. -/
+theorem checkRecursorNamesFrame {inp out : parse.Input} {names recnames : Slice U32}
+    {ctors : Slice inductive.Ctor} {r}
+    (ht : NameTablesOK inp.env) (hc : inp.env.compact_name_intern = none)
+    (call : inductive.check_recursor_names inp recnames names ctors = .ok (r, out)) :
+    out = { inp with env := out.env } ∧ NestedNameFrame inp.env out.env := by
+  have work : ∀ (it : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter U32))
+      (s : parse.Input) result,
+      inductive.check_recursor_names_loop names ctors it s = .ok result →
+      NameTablesOK s.env → s.env.compact_name_intern = none →
+      result.2 = { s with env := result.2.env } ∧ NestedNameFrame s.env result.2.env := by
+    partial_induct inductive.check_recursor_names_loop
+    intro loop ih it s result run tables compact
+    obtain ⟨⟨next, _⟩, _, run⟩ := bind_eq_ok run
+    cases next with
+    | none =>
+      cases Result.ok_injective run
+      exact ⟨rfl, .refl tables compact⟩
+    | some pair =>
+      obtain ⟨_, _⟩ := pair
+      obtain ⟨_, _, run⟩ := bind_eq_ok run
+      obtain ⟨⟨_, _⟩, shown, run⟩ := bind_eq_ok run
+      have prefixBytes : sbv "rec" <+: bv (toStr "rec") := by
+        rw [bv_strOfString (strOfString_toStr (lit_fits "rec" (by decide)))]
+      obtain ⟨ev, rfl, frame⟩ := recursorDisplayFrame tables compact prefixBytes shown
+      unwind run
+      all_goals first
+        | (cases Result.ok_injective run; exact ⟨rfl, frame⟩)
+        | (obtain ⟨fields, tail⟩ := ih _ _ _ run frame.tables frame.compact
+           exact ⟨fields, frame.trans tail⟩)
+  unfold inductive.check_recursor_names at call
+  iterate 2 obtain ⟨_, _, call⟩ := bind_eq_ok call
+  exact work _ _ _ call ht hc
+
+/-- Physical recursor allocation and the subsequent display check only intern
+recursor-shaped keys, so they preserve all fixed spelling lookups. -/
+theorem primaryRecursorFrame {inp reserved out : parse.Input} {names : Slice U32}
+    {recnames : alloc.vec.Vec U32} {ctors : Slice inductive.Ctor} {r}
+    (ht : NameTablesOK inp.env) (hc : inp.env.compact_name_intern = none)
+    (intern : inductive.reserved_recursor_names inp names = .ok (recnames, reserved))
+    (check : inductive.check_recursor_names reserved recnames.deref names ctors = .ok (r, out)) :
+    out = { inp with env := out.env } ∧ NestedNameFrame inp.env out.env ∧ NestedNameFrame reserved.env out.env := by
+  have work : ∀ (it : core.slice.iter.Iter U32) (s : parse.Input) (acc : alloc.vec.Vec U32) result,
+      inductive.reserved_recursor_names_loop it s acc = .ok result →
+      NameTablesOK s.env → s.env.compact_name_intern = none →
+      result.2 = { s with env := result.2.env } ∧ NestedNameFrame s.env result.2.env := by
+    partial_induct inductive.reserved_recursor_names_loop
+    intro loop ih it s acc result run tables compact
+    obtain ⟨⟨next, _⟩, _, run⟩ := bind_eq_ok run
+    cases next with
+    | none =>
+      cases Result.ok_injective run
+      exact ⟨rfl, .refl tables compact⟩
+    | some n =>
+      obtain ⟨⟨_, _⟩, created, run⟩ := bind_eq_ok run
+      obtain ⟨_, _, run⟩ := bind_eq_ok run
+      have frame := reservedRecNameFrame tables compact created
+      obtain ⟨fields, tail⟩ := ih _ _ _ _ run frame.tables frame.compact
+      exact ⟨fields, frame.trans tail⟩
+  unfold inductive.reserved_recursor_names at intern
+  obtain ⟨_, _, loop⟩ := bind_eq_ok intern
+  obtain ⟨first, prior⟩ := work _ _ _ _ loop ht hc
+  change reserved = { inp with env := reserved.env } at first
+  obtain ⟨last, after⟩ := checkRecursorNamesFrame prior.tables prior.compact check
+  exact ⟨by rw [last, first], prior.trans after, after⟩
+
+private theorem nestedRecNamesLoop (inds : Slice inductive.Ind) (ctors : Slice inductive.Ctor) (nst : inductive.Nested) :
     ∀ (it : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter inductive.Ind))
       (inp : parse.Input) (names : alloc.vec.Vec U32) (map : alloc.vec.Vec (U32 × U32)) out,
-      inductive.Nested.recursor_names_loop inds it nst inp names map = .ok out →
+      inductive.Nested.recursor_names_loop inds ctors it nst inp names map = .ok out →
       ∀ tailNames tailMap, out.1 = .Ok (tailNames, tailMap) →
       NameTablesOK inp.env → inp.env.compact_name_intern = none →
       (∀ n ∈ names.val, RecGood inp.env n) → (∀ p ∈ map.val, RecGood inp.env p.2) →
@@ -683,48 +764,54 @@ private theorem nestedRecNamesLoop (inds : Slice inductive.Ind) (nst : inductive
     obtain ⟨first, goodOld⟩ := recNameFrame ht hc oldPrefix holdName
     obtain ⟨second, goodNew⟩ := recNameFrame first.tables first.compact
       (recNameSuffix start digits render) hnewName
-    have both := first.trans second
     obtain ⟨_, _, h⟩ := bind_eq_ok h
+    obtain ⟨_, rendered, h⟩ := bind_eq_ok h
+    obtain ⟨⟨_, next⟩, shown, h⟩ := bind_eq_ok h
+    obtain ⟨finalEnv, rfl, third⟩ := recursorDisplayFrame second.tables second.compact
+      (recNameSuffix start digits rendered) shown
+    have both := first.trans (second.trans third)
+    simp only [Aeneas.Std.uncurry_apply_pair] at h
+    obtain ⟨taken, hTaken, h⟩ := bind_eq_ok h
     split at h
     · obtain ⟨_, _, h⟩ := bind_eq_ok h
       cases Result.ok_injective h
       cases success
-    · obtain ⟨_, _, h⟩ := bind_eq_ok h
+    iterate 2
+      obtain ⟨_, _, h⟩ := bind_eq_ok h
+      split at h
+      · obtain ⟨_, _, h⟩ := bind_eq_ok h
+        cases Result.ok_injective h
+        cases success
+    iterate 4
+      obtain ⟨_, _, h⟩ := bind_eq_ok h
       obtain ⟨⟨_, _⟩, _, h⟩ := bind_eq_ok h
       simp only [Aeneas.Std.uncurry_apply_pair] at h
       split at h
       · obtain ⟨_, _, h⟩ := bind_eq_ok h
         cases Result.ok_injective h
         cases success
-      · obtain ⟨_, _, h⟩ := bind_eq_ok h
-        obtain ⟨⟨_, _⟩, _, h⟩ := bind_eq_ok h
-        simp only [Aeneas.Std.uncurry_apply_pair] at h
-        split at h
-        · obtain ⟨_, _, h⟩ := bind_eq_ok h
-          cases Result.ok_injective h
-          cases success
-        · obtain ⟨names', pushNames, h⟩ := bind_eq_ok h
-          obtain ⟨map', pushMap, h⟩ := bind_eq_ok h
-          have namesEq := vecPushValues pushNames
-          have mapEq := vecPushValues pushMap
-          have keptNames : ∀ n ∈ names'.val, RecGood nextEnv n := by
-            intro n mem
-            rw [namesEq, List.mem_append, List.mem_singleton] at mem
-            rcases mem with mem | rfl
-            · exact (goodNames _ mem).mono ht.1 both.tables.1 both.names
-            · exact goodOld.mono first.tables.1 second.tables.1 second.names
-          have keptMap : ∀ p ∈ map'.val, RecGood nextEnv p.2 := by
-            intro p mem
-            rw [mapEq, List.mem_append, List.mem_singleton] at mem
-            rcases mem with mem | rfl
-            · exact (goodMap _ mem).mono ht.1 both.tables.1 both.names
-            · exact goodNew
-          obtain ⟨eq, frame, len, hn, hm⟩ :=
-            ih _ _ _ _ _ h _ _ success both.tables both.compact keptNames keptMap
-          refine ⟨eq, both.trans frame, ?_, hn, hm⟩
-          rw [sliceEq, indexEq, namesEq] at len
-          simp only [List.length_append, List.length_cons, List.length_nil] at len
-          omega
+    · obtain ⟨names', pushNames, h⟩ := bind_eq_ok h
+      obtain ⟨map', pushMap, h⟩ := bind_eq_ok h
+      have namesEq := vecPushValues pushNames
+      have mapEq := vecPushValues pushMap
+      have keptNames : ∀ n ∈ names'.val, RecGood finalEnv n := by
+        intro n mem
+        rw [namesEq, List.mem_append, List.mem_singleton] at mem
+        rcases mem with mem | rfl
+        · exact (goodNames _ mem).mono ht.1 both.tables.1 both.names
+        · exact goodOld.mono first.tables.1 both.tables.1 (second.trans third).names
+      have keptMap : ∀ p ∈ map'.val, RecGood finalEnv p.2 := by
+        intro p mem
+        rw [mapEq, List.mem_append, List.mem_singleton] at mem
+        rcases mem with mem | rfl
+        · exact (goodMap _ mem).mono ht.1 both.tables.1 both.names
+        · exact goodNew.mono second.tables.1 third.tables.1 third.names
+      obtain ⟨eq, frame, len, hn, hm⟩ :=
+        ih _ _ _ _ _ h _ _ success both.tables both.compact keptNames keptMap
+      refine ⟨eq, both.trans frame, ?_, hn, hm⟩
+      rw [sliceEq, indexEq, namesEq] at len
+      simp only [List.length_append, List.length_cons, List.length_nil] at len
+      omega
 
 /-- Without a local name supply, requesting a name returns none and leaves the state unchanged. -/
 theorem freshLocalNameNone {nst nst' : inductive.Nested} {len : Usize} {r}
@@ -1289,7 +1376,8 @@ theorem replaceCtorsNames {self next : inductive.Nested} {inp out : parse.Input}
 
 private theorem nestedRecNames {inp out : parse.Input} {nst : inductive.Nested} {inds : Slice inductive.Ind}
     {recnames : Slice U32} {names : alloc.vec.Vec U32} {map : alloc.vec.Vec (U32 × U32)}
-    (h : inductive.Nested.recursor_names nst inp inds recnames = .ok (.Ok (names, map), out))
+    {ctors : Slice inductive.Ctor}
+    (h : inductive.Nested.recursor_names nst inp inds ctors recnames = .ok (.Ok (names, map), out))
     (ht : NameTablesOK inp.env) (hc : inp.env.compact_name_intern = none)
     (hlen : inds.val.length ≤ recnames.val.length)
     (good : ∀ n ∈ recnames.val, RecGood inp.env n) :
@@ -1308,7 +1396,7 @@ private theorem nestedRecNames {inp out : parse.Input} {nst : inductive.Nested} 
     have spec := Slice.clone_spec (s := recnames) (clone := core.clone.CloneU32.clone) (fun _ _ => rfl)
     rw [step, WP.spec_ok] at spec
     exact (congrArg Slice.val spec).symm
-  obtain ⟨fields, frame, len, hn, hm⟩ := nestedRecNamesLoop _ _ _ _ _ _ _ h _ _ rfl ht hc
+  obtain ⟨fields, frame, len, hn, hm⟩ := nestedRecNamesLoop _ _ _ _ _ _ _ _ h _ _ rfl ht hc
     (by simpa only [priorEq] using good) (by simp [alloc.vec.Vec.new])
   refine ⟨fields, frame, ?_, hn, hm⟩
   unfold core.iter.traits.iterator.Iterator.enumerate.trait_default at henum
@@ -1332,7 +1420,8 @@ theorem nestedRecursorNameFrame {inp out : parse.Input} {nst : inductive.Nested}
     {inds : Slice inductive.Ind} {recnames : Slice U32}
     {r : core.result.Result (alloc.vec.Vec U32 × alloc.vec.Vec (U32 × U32))
       (error_ast.Error error.Diagnostic)}
-    (h : inductive.Nested.recursor_names nst inp inds recnames = .ok (r, out))
+    {ctors : Slice inductive.Ctor}
+    (h : inductive.Nested.recursor_names nst inp inds ctors recnames = .ok (r, out))
     (tables : NameTablesOK inp.env) (compact : inp.env.compact_name_intern = none)
     {rows : U32 → Option env.Decl} (rowMap : EnvRows inp.env rows) :
     out = { inp with env := out.env } ∧ NestedInputNames inp out ∧
@@ -1340,7 +1429,7 @@ theorem nestedRecursorNameFrame {inp out : parse.Input} {nst : inductive.Nested}
       names.val = recnames.val ++ map.val.map Prod.fst ∧ ∀ p ∈ map.val, rows p.2 = none := by
   have work : ∀ (it : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter inductive.Ind))
       (s : parse.Input) (names : alloc.vec.Vec U32) (map : alloc.vec.Vec (U32 × U32)) result,
-      inductive.Nested.recursor_names_loop inds it nst s names map = .ok result →
+      inductive.Nested.recursor_names_loop inds ctors it nst s names map = .ok result →
       NameTablesOK s.env → s.env.compact_name_intern = none → EnvRows s.env rows →
       (names.val = recnames.val ++ map.val.map Prod.fst) → (∀ p ∈ map.val, rows p.2 = none) →
       result.2 = { s with env := result.2.env } ∧ NestedNameFrame s.env result.2.env ∧
@@ -1371,15 +1460,28 @@ theorem nestedRecursorNameFrame {inp out : parse.Input} {nst : inductive.Nested}
       obtain ⟨first, _⟩ := recNameFrame nt cn oldPrefix holdName
       obtain ⟨second, _⟩ := recNameFrame first.tables first.compact
         (recNameSuffix start digits render) hnewName
-      have both := first.trans second
+      obtain ⟨_, _, run⟩ := bind_eq_ok run
+      obtain ⟨_, rendered, run⟩ := bind_eq_ok run
+      obtain ⟨⟨_, next⟩, shown, run⟩ := bind_eq_ok run
+      obtain ⟨finalEnv, rfl, third⟩ := recursorDisplayFrame second.tables second.compact
+        (recNameSuffix start digits rendered) shown
+      have both := first.trans (second.trans third)
+      simp only [Aeneas.Std.uncurry_apply_pair] at run
       obtain ⟨taken, hTaken, run⟩ := bind_eq_ok run
       split at run
       · obtain ⟨_, _, run⟩ := bind_eq_ok run
         cases Result.ok_injective run
         exact ⟨rfl, both, fun _ _ accepted => by cases accepted⟩
-      · rename_i notTaken
-        have free : rows new = none := taken_false_rows (er.kept both.declarations)
-          (by have eq : taken = false := Bool.eq_false_of_not_eq_true notTaken; simpa only [eq] using hTaken)
+      rename_i notTaken
+      have free : rows new = none := taken_false_rows (er.kept both.declarations)
+        (by have eq : taken = false := Bool.eq_false_of_not_eq_true notTaken; simpa only [eq] using hTaken)
+      iterate 2
+        obtain ⟨_, _, run⟩ := bind_eq_ok run
+        split at run
+        · obtain ⟨_, _, run⟩ := bind_eq_ok run
+          cases Result.ok_injective run
+          exact ⟨rfl, both, fun _ _ accepted => by cases accepted⟩
+      iterate 4
         obtain ⟨_, _, run⟩ := bind_eq_ok run
         obtain ⟨⟨_, _⟩, _, run⟩ := bind_eq_ok run
         simp only [Aeneas.Std.uncurry_apply_pair] at run
@@ -1387,28 +1489,21 @@ theorem nestedRecursorNameFrame {inp out : parse.Input} {nst : inductive.Nested}
         · obtain ⟨_, _, run⟩ := bind_eq_ok run
           cases Result.ok_injective run
           exact ⟨rfl, both, fun _ _ accepted => by cases accepted⟩
-        · obtain ⟨_, _, run⟩ := bind_eq_ok run
-          obtain ⟨⟨_, _⟩, _, run⟩ := bind_eq_ok run
-          simp only [Aeneas.Std.uncurry_apply_pair] at run
-          split at run
-          · obtain ⟨_, _, run⟩ := bind_eq_ok run
-            cases Result.ok_injective run
-            exact ⟨rfl, both, fun _ _ accepted => by cases accepted⟩
-          · obtain ⟨names', pushNames, run⟩ := bind_eq_ok run
-            obtain ⟨map', pushMap, run⟩ := bind_eq_ok run
-            have namesEq := vecPushValues pushNames
-            have mapEq := vecPushValues pushMap
-            have appended : names'.val = recnames.val ++ map'.val.map Prod.fst := by
-              simp only [namesEq, mapEq, acc, List.map_append, List.map_cons, List.map_nil, List.append_assoc]
-            have freeMap : ∀ p ∈ map'.val, rows p.2 = none := by
-              intro p mem
-              rw [mapEq, List.mem_append, List.mem_singleton] at mem
-              rcases mem with mem | rfl
-              · exact fresh _ mem
-              · exact free
-            obtain ⟨shape, frame, final⟩ := ih _ _ _ _ _ run both.tables both.compact
-              (er.kept both.declarations) appended freeMap
-            exact ⟨shape, both.trans frame, final⟩
+      · obtain ⟨names', pushNames, run⟩ := bind_eq_ok run
+        obtain ⟨map', pushMap, run⟩ := bind_eq_ok run
+        have namesEq := vecPushValues pushNames
+        have mapEq := vecPushValues pushMap
+        have appended : names'.val = recnames.val ++ map'.val.map Prod.fst := by
+          simp only [namesEq, mapEq, acc, List.map_append, List.map_cons, List.map_nil, List.append_assoc]
+        have freeMap : ∀ p ∈ map'.val, rows p.2 = none := by
+          intro p mem
+          rw [mapEq, List.mem_append, List.mem_singleton] at mem
+          rcases mem with mem | rfl
+          · exact fresh _ mem
+          · exact free
+        obtain ⟨shape, frame, final⟩ := ih _ _ _ _ _ run both.tables both.compact
+          (er.kept both.declarations) appended freeMap
+        exact ⟨shape, both.trans frame, final⟩
   unfold inductive.Nested.recursor_names at h
   obtain ⟨prior, hprior, h⟩ := bind_eq_ok h
   iterate 3 obtain ⟨_, _, h⟩ := bind_eq_ok h
@@ -4710,7 +4805,7 @@ def NestedPrefixFrameAt (u : Bool) : Prop :=
     inductive.Nested.new inp cfg checks inds ctors = Result.ok (.Ok nst, inp1, checks1) →
     inductive.Nested.replace_ctors nst inp1 = Result.ok (.Ok (), nst1, inp2) → nst1.mapping.val ≠ [] →
     inductive.Nested.set_nested_count nst1 nested = Result.ok nst2 →
-    inductive.Nested.recursor_names nst2 inp2 inds recnames = Result.ok (.Ok (auxrecnames, recmap), inpR) →
+    inductive.Nested.recursor_names nst2 inp2 inds ctors recnames = Result.ok (.Ok (auxrecnames, recmap), inpR) →
     inpR = { inp with t := inpR.t, env := inpR.env } ∧
     inpR.views = inp.views ∧
     TermsGrow inp.t inpR.t ∧ ArenaExtends inp.env.names inpR.env.names ∧
@@ -4767,7 +4862,7 @@ theorem nested_prefix_lit {cfg : limits.Config} {u : Bool} {gL : LitGate} {Allow
     (hnew : inductive.Nested.new inp cfg checks inds ctors = Result.ok (.Ok nst, inp1, checks1))
     (hreplace : inductive.Nested.replace_ctors nst inp1 = Result.ok (.Ok (), nst1, inp2))
     (hcount : inductive.Nested.set_nested_count nst1 nested = Result.ok nst2)
-    (hrec : inductive.Nested.recursor_names nst2 inp2 inds recnames = Result.ok (.Ok (auxrecnames, recmap), inpR)) :
+    (hrec : inductive.Nested.recursor_names nst2 inp2 inds ctors recnames = Result.ok (.Ok (auxrecnames, recmap), inpR)) :
     inpR = { inp with t := inpR.t, env := inpR.env } ∧
     inpR.views = inp.views ∧
     TermsGrow inp.t inpR.t ∧ ArenaExtends inp.env.names inpR.env.names ∧

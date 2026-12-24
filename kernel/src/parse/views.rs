@@ -8,7 +8,8 @@
 //! name with several copies to
 //! the one its import closure sees; two visible copies are an import clash unless one subsumes the other as stock's
 //! `subsumesInfo` decides (equal types and universe parameters, a theorem over a theorem or an axiom, or two
-//! propositional axioms), and then resolve to the subsuming one.
+//! propositional axioms), and then resolve to the subsuming one. In an all-theorem view of a name, statements
+//! can refer to distinct copies of a helper theorem with matching statements of its own.
 //!
 //! Base declarations have no module unless [`Input::base_owner`] names one, and every module sees them. The NDJSON
 //! reader never enters a module: without a view, resolution is the identity, so a repeated name stays a duplicate
@@ -18,6 +19,7 @@ use crate::check::Result;
 use crate::env::{Decl, Environment, Identity, Kind, NameKey};
 use crate::storage::{Base, Map};
 use crate::term::{Expr, Name, Terms};
+use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
 #[path = "views/bootstrap.rs"]
@@ -345,9 +347,10 @@ impl ModuleViews {
         let mut local = Map::default();
         let mut i = 0;
         let mut ranks = None;
+        let mut pairs = TheoremPairs::default();
         while i < self.repeated.len() {
             let display = self.repeated[i];
-            if let Some(chosen) = self.select(t, env, display, &mut ranks)?
+            if let Some(chosen) = self.select(t, env, display, &mut ranks, &mut pairs)?
                 && chosen != display
             {
                 local.insert(display, chosen);
@@ -361,7 +364,14 @@ impl ModuleViews {
         Ok(())
     }
     /// The declaration of `display` the current view sees, as stock's import keeps one of several copies.
-    fn select(&self, t: &Terms, env: &Environment, display: Name, ranks: &mut Option<Vec<usize>>) -> Result<Option<Name>> {
+    fn select(
+        &self,
+        t: &Terms,
+        env: &Environment,
+        display: Name,
+        ranks: &mut Option<Vec<usize>>,
+        pairs: &mut TheoremPairs,
+    ) -> Result<Option<Name>> {
         let copies = &self.copies[&display];
         let mut chosen: Option<Name> = None;
         let mut i = 0;
@@ -373,8 +383,8 @@ impl ModuleViews {
             }
             chosen = match chosen {
                 None => Some(c),
-                Some(prev) if subsumes(t, env, &self.current_opaque, c, prev) => {
-                    if subsumes(t, env, &self.current_opaque, prev, c) {
+                Some(prev) if subsumes(t, env, self, pairs, c, prev) => {
+                    if subsumes(t, env, self, pairs, prev, c) {
                         if ranks.is_none() {
                             *ranks = Some(self.canonical_ranks());
                         }
@@ -385,7 +395,7 @@ impl ModuleViews {
                         Some(c)
                     }
                 }
-                Some(prev) if subsumes(t, env, &self.current_opaque, prev, c) => Some(prev),
+                Some(prev) if subsumes(t, env, self, pairs, prev, c) => Some(prev),
                 Some(_) => {
                     return Err(crate::error::Error::structured(
                         crate::error::KernelException::AlreadyDeclared { name: display },
@@ -512,9 +522,9 @@ impl ModuleViews {
                     self.copies.insert(display, copies);
                 }
             }
-            // An earlier request for this display can have minted a key without submitting
-            // it. Keep the reverse mint for descendants, but resolve the installed row.
-            if self.local.remove(&display) {
+            // Generated recursors bypass declaration_name. Clear a provisional request for
+            // this slot so the exact row wins, keeping its reverse mint for descendants.
+            if env.recursor_slot(display).is_some() && self.local.remove(&display) {
                 self.generation = self.generation.checked_add(1).expect("view generation overflow");
                 return true;
             }
@@ -561,26 +571,161 @@ fn axiom_form(mask: &Option<Arc<crate::synthetic::OpaqueMask>>, name: Name, d: &
         || (matches!(d.kind, Kind::Definition { .. }) && !d.partial && mask.as_ref().is_some_and(|m| m.is_hidden(name)))
 }
 
+fn is_theorem(d: &Decl) -> bool {
+    matches!(d.kind, Kind::Opaque)
+        && matches!(d.identity.as_deref(), Some(Identity::Body { theorem: true, .. } | Identity::Theorem { .. }))
+}
+
+/// Each selection pass has one immutable declaration table, closure and mask. A missing pair is
+/// unseen, false means we have entered it, and true means all children have matched.
+/// A mismatch leaves the failed pair and its unfinished ancestors false, since
+/// each depends on that mismatch for the rest of the pass.
+#[derive(Default)]
+struct TheoremPairs {
+    expressions: FxHashMap<(Expr, Expr), bool>,
+    declarations: FxHashMap<(Name, Name), bool>,
+    buckets: FxHashMap<Name, bool>,
+}
+
+enum Compare {
+    Expression(Expr, Expr),
+    Declaration(Name, Name),
+    FinishExpression(Expr, Expr),
+    FinishDeclaration(Name, Name),
+}
+
+impl TheoremPairs {
+    /// A visible axiom or masked definition anywhere among the candidates keeps the
+    /// entire fold strict, even when two of the theorems happen to meet first.
+    fn all_theorems(&mut self, views: &ModuleViews, env: &Environment, display: Name) -> bool {
+        if let Some(&answer) = self.buckets.get(&display) {
+            return answer;
+        }
+        let Some(copies) = views.copies.get(&display) else { return false };
+        let mut i = 0;
+        while i < copies.len() {
+            let name = copies[i];
+            if views.visible(name) {
+                let Ok(d) = env.get(name) else { return false };
+                if !is_theorem(d) || d.unsafe_ || d.partial {
+                    self.buckets.insert(display, false);
+                    return false;
+                }
+            }
+            i += 1;
+        }
+        self.buckets.insert(display, true);
+        true
+    }
+
+    /// Syntactic comparison except that different references to a theorem may have
+    /// matching statements of their own. Never unfold a proof or identify its key.
+    fn matches(&mut self, views: &ModuleViews, env: &Environment, t: &Terms, a: Name, b: Name) -> bool {
+        use Compare::*;
+        let mut work = vec![Declaration(a, b)];
+        while let Some(step) = work.pop() {
+            let matched = match step {
+                FinishDeclaration(a, b) => { self.declarations.insert((a, b), true); true }
+                FinishExpression(a, b) => { self.expressions.insert((a, b), true); true }
+                Declaration(a, b) => self.compare_declaration(views, env, &mut work, a, b),
+                Expression(a, b) => self.compare_expression(t, &mut work, a, b),
+            };
+            if !matched { return false; }
+        }
+        true
+    }
+
+    fn compare_declaration(
+        &mut self, views: &ModuleViews, env: &Environment, work: &mut Vec<Compare>, a: Name, b: Name,
+    ) -> bool {
+        use Compare::*;
+        if let Some(&complete) = self.declarations.get(&(a, b)) {
+            return complete;
+        }
+        let display = views.copy_of.get(&a).copied().unwrap_or(a);
+        if views.copy_of.get(&b).copied().unwrap_or(b) != display
+            || !views.visible(a) || !views.visible(b) || !self.all_theorems(views, env, display)
+        {
+            return false;
+        }
+        let (Ok(left), Ok(right)) = (env.get(a), env.get(b)) else { return false };
+        if !is_theorem(left) || left.unsafe_ || left.partial
+            || !is_theorem(right) || right.unsafe_ || right.partial || left.params != right.params
+        {
+            return false;
+        }
+        self.declarations.insert((a, b), false);
+        work.push(FinishDeclaration(a, b));
+        work.push(Expression(left.ty, right.ty));
+        true
+    }
+
+    fn compare_expression(&mut self, t: &Terms, work: &mut Vec<Compare>, a: Expr, b: Expr) -> bool {
+        use crate::scope_backend::NodeView;
+        use Compare::*;
+        if a == b { return true; }
+        if let Some(&complete) = self.expressions.get(&(a, b)) {
+            return complete;
+        }
+        self.expressions.insert((a, b), false);
+        work.push(FinishExpression(a, b));
+        match (t.view_node(a), t.view_node(b)) {
+            (NodeView::App(x, y), NodeView::App(u, v))
+            | (NodeView::Lam(x, y), NodeView::Lam(u, v))
+            | (NodeView::Pi(x, y), NodeView::Pi(u, v)) => {
+                work.push(Expression(y, v));
+                work.push(Expression(x, u));
+            }
+            (NodeView::Let(x, y, z), NodeView::Let(u, v, w)) => {
+                work.push(Expression(z, w));
+                work.push(Expression(y, v));
+                work.push(Expression(x, u));
+            }
+            (NodeView::Proj(n, i, x), NodeView::Proj(m, j, y)) => {
+                if n != m || i != j { return false; }
+                work.push(Expression(x, y));
+            }
+            (NodeView::Const(n, _), NodeView::Const(m, _)) if n != m => {
+                if t.const_universe_args(a).as_slice() != t.const_universe_args(b).as_slice() {
+                    return false;
+                }
+                work.push(Declaration(n, m));
+            }
+            _ => if !t.nodes_equal(a, b) { return false; },
+        }
+        true
+    }
+}
+
 /// Stock's `subsumesInfo`: `a` may stand for `b` when both have the same type and universe parameters and `a` is a
 /// theorem and `b` a theorem or a safe axiom (including a masked non-exposed safe definition), or both are axioms of
 /// the same safety with propositional types.
 fn subsumes(
     t: &Terms,
     env: &Environment,
-    opaque: &Option<Arc<crate::synthetic::OpaqueMask>>,
+    views: &ModuleViews,
+    pairs: &mut TheoremPairs,
     a_name: Name,
     b_name: Name,
 ) -> bool {
     let (Ok(a), Ok(b)) = (env.get(a_name), env.get(b_name)) else { return false };
-    if a.params != b.params || !t.same_structure(a.ty, b.ty) {
+    if a.params != b.params {
         return false;
     }
-    let theorem = |d: &crate::env::Decl| {
-        matches!(d.kind, Kind::Opaque)
-            && matches!(d.identity.as_deref(), Some(Identity::Body { theorem: true, .. } | Identity::Theorem { .. }))
-    };
-    if theorem(a) {
-        return theorem(b) || (axiom_form(opaque, b_name, b) && !b.unsafe_);
+    if a.ty != b.ty {
+        if is_theorem(a) && is_theorem(b) {
+            let display = views.copy_of.get(&a_name).copied().unwrap_or(a_name);
+            if pairs.all_theorems(views, env, display) {
+                return pairs.matches(views, env, t, a_name, b_name);
+            }
+        }
+        if !t.same_structure(a.ty, b.ty) {
+            return false;
+        }
+    }
+    let opaque = &views.current_opaque;
+    if is_theorem(a) {
+        return is_theorem(b) || (axiom_form(opaque, b_name, b) && !b.unsafe_);
     }
     axiom_form(opaque, a_name, a)
         && axiom_form(opaque, b_name, b)

@@ -12,6 +12,8 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.Storage.const_universe_args_from_packed
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.Storage.free_from_packed
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.Storage.freeze
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.Storage.matches_hint
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.Storage.meta_slow
@@ -22,6 +24,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backen
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.Storage.try_view_node.closure.Insts.CoreOpsFunctionFnOnceTuplePackedNodeNodeView.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.Storage.view_node
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.StorageView.decode_view.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.StorageView.polymorphic_at
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.snapshot.encode.new_hint_entries
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L003_6

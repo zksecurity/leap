@@ -7,11 +7,12 @@ public import LeapRefinement.Host.Twin.Reads.L002_3
 public import LeapRefinement.Host.Twin.Reads.L002_4
 public import LeapRefinement.Host.Twin.Reads.L003_5
 public import LeapRefinement.Host.Twin.Reads.L004_6
+public import LeapRefinement.Host.Twin.Reads.L004_7
 public import LeapRefinement.Host.Twin.Reads.L005_0
-public import LeapRefinement.Host.Twin.Reads.L005_5
+public import LeapRefinement.Host.Twin.Reads.L005_6
 public import LeapRefinement.Host.Twin.Reads.L006_2
 public import LeapRefinement.Host.Twin.Reads.L006_4
-public import LeapRefinement.Host.Twin.Reads.L007_4
+public import LeapRefinement.Host.Twin.Reads.L007_3
 public import LeapRefinement.Host.Twin.Reads.L008_2
 public import LeapRefinement.Host.Twin.Reads.L012_0
 public import LeapRefinement.Host.Twin.Reads.L013_0

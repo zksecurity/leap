@@ -8,12 +8,14 @@ public import LeapRefinement.Host.Twin.Same.L001_0
 public import LeapRefinement.Host.Twin.Same.L001_6
 public import LeapRefinement.Host.Twin.Same.L001_7
 public import LeapRefinement.Host.Twin.Same.L002_0
+public import LeapRefinement.Host.Twin.Same.L002_4
 public import LeapRefinement.Host.Twin.Same.L002_6
 public import LeapRefinement.Host.Twin.Same.L003_0
 public import LeapRefinement.Host.Twin.Same.L004_0
+public import LeapRefinement.Host.Twin.Same.L004_1
 public import LeapRefinement.Host.Twin.Same.L004_5
-public import LeapRefinement.Host.Twin.Same.L004_6
 public import LeapRefinement.Host.Twin.Same.L004_7
+public import LeapRefinement.Host.Twin.Same.L004_8
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
@@ -28,7 +30,7 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L005_0 Kernel.env.Environment.na
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_0 Kernel.inductive.Gadgets.find
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_0 Kernel.inductive.LevelCopy.level
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_0 Kernel.inductive.Nested.group_order_loop0_loop1
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_0 Kernel.inductive.Nested.recursor_names_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_0 Kernel.inductive.Nested.zero_rank_ordinary_family
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_0 Kernel.inductive.block_header
-derive_same_for LeapRefinement.Host.Twin.Bodies.L005_0 Kernel.inductive.check_block_closed
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L005_0

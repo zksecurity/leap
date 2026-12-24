@@ -6,7 +6,7 @@ public import LeapRefinement.Host.ReadsWithin
 public import LeapRefinement.Host.Twin.Reads.L000_5
 public import LeapRefinement.Host.Twin.Reads.L004_3
 public import LeapRefinement.Host.Twin.Reads.L005_1
-public import LeapRefinement.Host.Twin.Reads.L007_0
+public import LeapRefinement.Host.Twin.Reads.L006_0
 public import LeapRefinement.Host.Twin.Reads.L007_1
 public import LeapRefinement.Host.Twin.Reads.L008_0
 public import LeapRefinement.Host.Twin.Reads.L010_0

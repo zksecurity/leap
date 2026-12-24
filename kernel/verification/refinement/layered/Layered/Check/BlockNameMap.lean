@@ -311,6 +311,15 @@ private theorem reserved_recursor_names_total {inp out : parse.Input} {names : S
   unwind h
   exact loopTotal _ inp _ _ h total
 
+private theorem recursor_display_total {inp out : parse.Input} {pre physical display : U32} {part : Str}
+    (h : inductive.recursor_display inp pre part physical = .ok (display, out))
+    (total : NameMapTotal inp.env) : NameMapTotal out.env := by
+  unfold inductive.recursor_display at h
+  unwind h
+  all_goals first
+    | (cases Result.ok_injective h; exact total)
+    | (cases Result.ok_injective h; exact str_name_total (by assumption) total)
+
 private theorem nested_recursor_names_total {ns : inductive.Nested} {inds : Slice inductive.Ind}
     {inp out : parse.Input} {recnames : Slice U32} {r}
     {ctors : Slice inductive.Ctor}
@@ -326,8 +335,10 @@ private theorem nested_recursor_names_total {ns : inductive.Nested} {inds : Slic
     all_goals first
       | (cases Result.ok_injective run; exact prior)
       | (cases Result.ok_injective run
-         exact str_name_total (by assumption) (by exact str_name_total (by assumption) prior))
-      | exact ih _ _ _ _ _ run (str_name_total (by assumption) (by exact str_name_total (by assumption) prior))
+         exact recursor_display_total (by assumption) (by
+           exact str_name_total (by assumption) (by exact str_name_total (by assumption) prior)))
+      | exact ih _ _ _ _ _ run (recursor_display_total (by assumption) (by
+           exact str_name_total (by assumption) (by exact str_name_total (by assumption) prior)))
   unfold inductive.Nested.recursor_names at h
   unwind h
   exact loopTotal _ inp _ _ _ h total

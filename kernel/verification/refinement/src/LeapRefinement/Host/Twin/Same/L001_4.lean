@@ -25,5 +25,5 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L001_4 Kernel.parse.views.Module
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_4 Kernel.parse.views.ModuleViews.opaque_mask_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_4 Kernel.parse.views.ModuleViews.pop_ready_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_4 Kernel.parse.views.ModuleViews.push_ready_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_4 Kernel.parse.views.ModuleViews.restore_partial_definitions_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_4 Kernel.parse.views.ModuleViews.register
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L001_4

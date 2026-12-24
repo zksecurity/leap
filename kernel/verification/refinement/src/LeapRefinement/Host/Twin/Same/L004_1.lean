@@ -5,6 +5,7 @@ public import LeapRefinement.Host.Twin.Bodies.L004_1
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L001_0
+public import LeapRefinement.Host.Twin.Same.L001_4
 public import LeapRefinement.Host.Twin.Same.L001_7
 public import LeapRefinement.Host.Twin.Same.L002_0
 public import LeapRefinement.Host.Twin.Same.L002_1
@@ -25,7 +26,7 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L004_1 Kernel.inductive.independ
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_1 Kernel.inductive.may_have_nested_loop0_loop1
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_1 Kernel.inductive.params_within.closure.Insts.CoreOpsFunctionFnOnceTupleShared2SliceU32Bool.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_1 Kernel.inductive.pi_arity_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_1 Kernel.inductive.recursor_display
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_1 Kernel.inductive.reject_nested_names_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_1 Kernel.inductive.reserve_names
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_1 Kernel.inductive.reserved_recursor_names_loop
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L004_1

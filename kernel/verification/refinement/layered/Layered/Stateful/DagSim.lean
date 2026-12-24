@@ -812,6 +812,7 @@ derive_tx_frame Kernel.inductive.Nested.check_zero_rank_inner
 derive_tx_frame Kernel.inductive.Nested.check_zero_rank_loop
 derive_tx_frame Kernel.inductive.Nested.check_zero_rank
 derive_tx_frame Kernel.inductive.Nested.new
+derive_tx_frame Kernel.inductive.recursor_display
 derive_tx_frame Kernel.inductive.Nested.recursor_names_loop
 derive_tx_frame Kernel.inductive.Nested.recursor_names
 derive_tx_frame Kernel.inductive.check_restored
@@ -914,6 +915,8 @@ derive_tx_frame Kernel.parse.Input.with_saved_decls0TupleBoolBoolU32VecU32VecDec
 derive_tx_frame Kernel.inductive.generate_nested
 derive_tx_frame Kernel.inductive.install_inductive_metadata_loop
 derive_tx_frame Kernel.inductive.install_inductive_metadata
+derive_tx_frame Kernel.inductive.check_recursor_names_loop
+derive_tx_frame Kernel.inductive.check_recursor_names
 derive_tx_frame Kernel.inductive.reserved_recursor_names_loop
 derive_tx_frame Kernel.inductive.reserved_recursor_names
 derive_tx_frame Kernel.parse.Input.check_dependencies_loop_loop

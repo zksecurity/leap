@@ -4,10 +4,13 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L007_3
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
+public import LeapRefinement.Host.Twin.Same.L000_6
 public import LeapRefinement.Host.Twin.Same.L001_4
+public import LeapRefinement.Host.Twin.Same.L002_0
 public import LeapRefinement.Host.Twin.Same.L003_4
-public import LeapRefinement.Host.Twin.Same.L003_6
+public import LeapRefinement.Host.Twin.Same.L003_7
 public import LeapRefinement.Host.Twin.Same.L004_5
+public import LeapRefinement.Host.Twin.Same.L004_6
 public import LeapRefinement.Host.Twin.Same.L005_5
 public import LeapRefinement.Host.Twin.Same.L005_6
 public import LeapRefinement.Host.Twin.Same.L005_7
@@ -19,8 +22,6 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.nbe.string_schema.matches_schema.closure_12.closure_1.closure_1'.closure_1''.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.Input.mutual_definitions_loop0_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.Input.params_within_fast_loop0_loop0_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.Input.params_within_fast_loop0_loop1
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.artifact.arena.Encoder.write_term
@@ -31,4 +32,6 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.artifact.io.
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.reorder_jobs_loop1
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.views.Input.check_quotient_members_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.views.Input.declaration_name
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.views.Input.quotient_member
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_3 Kernel.parse.views.Input.register_installed
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L007_3

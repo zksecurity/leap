@@ -5,23 +5,25 @@ public import LeapRefinement.Host.Twin.Bodies.L005_4
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_1
-public import LeapRefinement.Host.Twin.Same.L000_10
 public import LeapRefinement.Host.Twin.Same.L000_4
+public import LeapRefinement.Host.Twin.Same.L000_9
 public import LeapRefinement.Host.Twin.Same.L001_0
+public import LeapRefinement.Host.Twin.Same.L001_2
 public import LeapRefinement.Host.Twin.Same.L002_2
 public import LeapRefinement.Host.Twin.Same.L002_5
-public import LeapRefinement.Host.Twin.Same.L003_2
 public import LeapRefinement.Host.Twin.Same.L003_6
 public import LeapRefinement.Host.Twin.Same.L004_3
 public import LeapRefinement.Host.Twin.Same.L004_4
 public import LeapRefinement.Host.Twin.Same.L004_5
-public import LeapRefinement.Host.Twin.Same.L004_6
 public import LeapRefinement.Host.Twin.Same.L004_7
+public import LeapRefinement.Host.Twin.Same.L004_8
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_4 Kernel.nbe.string_schema.matches_schema.closure_3.closure_1.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_4 Kernel.nbe.string_schema.matches_schema.closure_6.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_4 Kernel.nbe.string_schema.matches_schema.closure_6.closure_1.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_4 Kernel.nbe.string_schema.matches_schema.closure_7.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_4 Kernel.nbe.string_schema.matches_schema.closure_8.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
@@ -32,6 +34,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L005_4 Kernel.parse.Input.litera
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_4 Kernel.parse.Input.live_known
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_4 Kernel.parse.Input.new
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_4 Kernel.parse.Input.pooled_store
-derive_same_for LeapRefinement.Host.Twin.Bodies.L005_4 Kernel.parse.Input.release_checking_memory_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L005_4 Kernel.parse.Input.stage_store
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L005_4

@@ -3881,17 +3881,25 @@ private theorem screen_copy_name_grown {s out : parse.Input} {key : U32} {nm : M
   split at screen
   · rename_i marked
     rw [ite_eq_left marked]
-    obtain ⟨seen, mint, screen⟩ := bind_eq_ok screen
-    rw [mint, bind_ok]
+    obtain ⟨seen, copy, screen⟩ := bind_eq_ok screen
+    rw [copy, bind_ok]
     cases seen
     · simp only [Bool.false_eq_true, ↓reduceIte] at screen ⊢
-      obtain ⟨seen, copy, screen⟩ := bind_eq_ok screen
-      rw [copy, bind_ok]
-      cases seen
-      · simp only [Bool.false_eq_true, ↓reduceIte] at screen
+      obtain ⟨entry, mint, screen⟩ := bind_eq_ok screen
+      rw [mint, bind_ok]
+      cases entry with
+      | none =>
         unwind screen
         cases Result.ok_injective screen
-      · rfl
+      | some display =>
+        obtain ⟨_, route, screen⟩ := bind_eq_ok screen
+        obtain ⟨live, compareRoute, screen⟩ := bind_eq_ok screen
+        simp only [route, bind_ok, compareRoute]
+        cases live
+        · simp only [Bool.false_eq_true, ↓reduceIte] at screen
+          unwind screen
+          cases Result.ok_injective screen
+        · rfl
     · rfl
   · rename_i unmarked
     rw [ite_eq_right unmarked]
@@ -6432,17 +6440,17 @@ private theorem inductive_block_routes {s before after : parse.Input}
         have hpres := heqStep d named
         have hpresShown : key = dst ∨ d ≠ dst ∨ lookupModU32 shown.views.«local» d = .ok (some key) := by
           simpa only [hviewsShown] using hpres
-        exact (register_view_local_kept write hpresShown).trans (by rw [hviewsShown]; exact old.eqLocal d named)
+        exact (register_view_local_kept write (eq_recursor_slot_none rfl (named.mono (hgs.trans hgrowS))) hpresShown).trans (by rw [hviewsShown]; exact old.eqLocal d named)
       · intro d h read
         rw [(register_local_lookup hactShown write).2.2 d, hviewsShown] at read
         split at read
         · rename_i wrote
           cases wrote.2
-          cases Option.some.inj (Result.ok_injective read)
-          exact .inr ⟨keyMem, by
-            by_cases same : key = dst
-            · exact .inl same
-            · exact .inr (atKey same)⟩
+          split at read
+          · cases Result.ok_injective read
+          · rename_i different
+            cases Option.some.inj (Result.ok_injective read)
+            exact .inr ⟨keyMem, .inr (atKey different)⟩
         · exact (old.localRead d h read).imp id (fun ⟨mem, src⟩ =>
             ⟨stays h mem, src.imp id (keepCopy h d)⟩)
       · intro d h cs read mem
@@ -8669,119 +8677,6 @@ private theorem root_declaration_src {s : parse.Input} {names : Slice U32} {fres
     simp only [hm, Bool.false_eq_true, ↓reduceIte]
     exact (body_lift_ok h).1
 
-private theorem moduleViews_register_src {mv : parse.views.ModuleViews} {n display : U32}
-    {ev : env.Environment} {own : Option InputId} {q rest : Cursor pureSignature}
-    {r : Bool × parse.views.ModuleViews}
-    (hdecls : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
-      FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
-    (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Twin.Body.Kernel.parse.views.ModuleViews.register mv n display ev).eval
-      (Twin.Body.Kernel.parse.views.ModuleViews.register mv n display ev).entry q = .ok (r, rest)) :
-    parse.views.ModuleViews.register mv n display ev = .ok r := by
-  rw [Twin.Body.Kernel.parse.views.ModuleViews.register.eq_body] at h
-  unfold parse.views.ModuleViews.register
-  cases hcur : mv.current with
-  | none =>
-    rw [hcur] at h
-    exact (body_lift_ok h).1
-  | some cur =>
-    rw [hcur] at h
-    dsimp only
-    obtain ⟨idx, hidx, h⟩ := body_bind_lift_ok h
-    rw [hidx, bind_ok]
-    obtain ⟨idOpt, mid1, hid, h⟩ := body_bind_ok h
-    obtain ⟨u1, hu1⟩ := body_prefix _ _ hid
-    have hq1 := allReplies_suffix (hu1 ▸ hq)
-    rw [baseIndex_panic_OptionArcStr hq hid, bind_ok]
-    obtain ⟨_, hmass, h⟩ := body_bind_lift_ok h
-    rw [hmass, bind_ok]
-    obtain ⟨⟨i1, row⟩, hnr, h⟩ := body_bind_lift_ok h
-    rw [hnr, bind_ok]
-    simp only [Aeneas.Std.uncurry_apply_pair]
-    obtain ⟨om, hom, h⟩ := body_bind_lift_ok h
-    rw [hom, bind_ok]
-    by_cases hsame : display = n
-    · replace h := (body_dite_pos hsame).symm.trans h
-      simp only [hsame, ↓reduceIte]
-      obtain ⟨coOpt, mid2, hco, h⟩ := body_bind_ok h
-      obtain ⟨u2, hu2⟩ := body_prefix _ _ hco
-      have hq2 := allReplies_suffix (hu2 ▸ hq1)
-      have hco' := Leap.Host.Accessors.mapGet_U32_Vec_EqU32_Blanket_PairU32VecU32 hq1 hco
-      rw [hsame] at hco'
-      rw [hco', bind_ok]
-      cases coOpt with
-      | none => exact (body_lift_ok h).1
-      | some copies =>
-        dsimp only
-        obtain ⟨c1, hc1, h⟩ := body_bind_lift_ok h
-        obtain ⟨b1, hb1, h⟩ := body_bind_lift_ok h
-        rw [hc1, bind_ok, hb1, bind_ok]
-        by_cases hcont : b1 = true
-        · replace h := (body_dite_pos hcont).symm.trans h
-          simp only [hcont, ↓reduceIte]
-          exact (body_lift_ok h).1
-        · replace h := (body_dite_neg hcont).symm.trans h
-          simp only [hcont, Bool.false_eq_true, ↓reduceIte]
-          obtain ⟨c2, hc2, h⟩ := body_bind_lift_ok h
-          rw [hc2, bind_ok]
-          obtain ⟨m', _, hm', h⟩ := body_bind_ok h
-          have hm'' := Leap.Host.Accessors.mapInsert_U32_Vec_EqU32_CloneU32_PairU32VecU32 hq2 hm'
-          rw [hsame] at hm''
-          rw [hm'', bind_ok]
-          exact (body_lift_ok h).1
-    · replace h := (body_dite_neg hsame).symm.trans h
-      simp only [hsame, ↓reduceIte]
-      obtain ⟨coOpt, mid2, hco, h⟩ := body_bind_ok h
-      obtain ⟨u2, hu2⟩ := body_prefix _ _ hco
-      have hq2 := allReplies_suffix (hu2 ▸ hq1)
-      have hco' := Leap.Host.Accessors.mapGet_U32_Vec_EqU32_Blanket_PairU32VecU32 hq1 hco
-      rw [hco', bind_ok]
-      obtain ⟨⟨repB, copies⟩, mid3, hprep, h⟩ := body_bind_ok h
-      obtain ⟨u3, hu3⟩ := body_prefix _ _ hprep
-      have hq3 := allReplies_suffix (hu3 ▸ hq2)
-      have hprep_ok : ∀ (mprep : Result (storage.Base U32 × alloc.vec.Vec U32))
-          (kcont : storage.Base U32 × alloc.vec.Vec U32 → Result (Bool × parse.views.ModuleViews)),
-          mprep = .ok (repB, copies) → kcont (repB, copies) = .ok r → (mprep >>= kcont) = .ok r := by
-        intro mprep kcont hm hk; rw [hm, Aeneas.Std.bind_tc_ok, hk]
-      refine hprep_ok _ _ ?_ ?_
-      · cases coOpt with
-        | some copies1 => exact (body_lift_ok hprep).1
-        | none =>
-          dsimp only
-          obtain ⟨b2, hb2, hprep⟩ := body_bind_lift_ok hprep
-          obtain ⟨dm, hdm, hprep⟩ := body_bind_lift_ok hprep
-          have hdmEq : dm = alloc.sync.Arc.deref ev.decls := (Result.ok_injective hdm).symm
-          obtain ⟨b3, _, hb3, hprep⟩ := body_bind_ok hprep
-          rw [hb2, bind_ok, hdm, bind_ok,
-            DeclareTransfer.decls_contains_key_L000_7_src (hdmEq ▸ hdecls) hq2 hb3, bind_ok]
-          exact (body_lift_ok hprep).1
-      · simp only [Aeneas.Std.uncurry_apply_pair]
-        obtain ⟨c1, hc1, h⟩ := body_bind_lift_ok h
-        rw [hc1, bind_ok]
-        obtain ⟨m, mid4, hm, h⟩ := body_bind_ok h
-        obtain ⟨u4, hu4⟩ := body_prefix _ _ hm
-        have hq4 := allReplies_suffix (hu4 ▸ hq3)
-        rw [Leap.Host.Accessors.mapInsert_U32_Vec_EqU32_CloneU32_PairU32VecU32 hq3 hm, bind_ok]
-        obtain ⟨m1, mid5, hm1, h⟩ := body_bind_ok h
-        obtain ⟨u5, hu5⟩ := body_prefix _ _ hm1
-        have hq5 := allReplies_suffix (hu5 ▸ hq4)
-        rw [Leap.Host.Accessors.mapInsert_U32_EqU32_CloneU32_PairU32U32 hq4 hm1, bind_ok]
-        obtain ⟨o2, mid6, ho2, h⟩ := body_bind_ok h
-        obtain ⟨u6, hu6⟩ := body_prefix _ _ ho2
-        have hq6 := allReplies_suffix (hu6 ▸ hq5)
-        rw [Leap.Host.Accessors.mapGet_U32_EqU32_Blanket_PairU32U32 hq5 ho2, bind_ok]
-        obtain ⟨b2, hb2, h⟩ := body_bind_lift_ok h
-        rw [hb2, bind_ok]
-        by_cases hchg : b2 = true
-        · replace h := (body_dite_pos hchg).symm.trans h
-          simp only [hchg, ↓reduceIte]
-          obtain ⟨m2, _, hm2, h⟩ := body_bind_ok h
-          rw [Leap.Host.Accessors.mapInsert_U32_EqU32_CloneU32_PairU32U32 hq6 hm2, bind_ok]
-          exact (body_lift_ok h).1
-        · replace h := (body_dite_neg hchg).symm.trans h
-          simp only [hchg, Bool.false_eq_true, ↓reduceIte]
-          exact (body_lift_ok h).1
-
 private theorem RegisterBacking.of_str_name {s : parse.Input} {ev' : env.Environment}
     {pre r : U32} {part : Str} (hb : RegisterBacking s)
     (hcall : env.Environment.str_name s.env pre part = .ok (r, ev')) :
@@ -8942,7 +8837,7 @@ private theorem register_installed_loop2_src {s : parse.Input} {inst : alloc.vec
     obtain ⟨⟨b, mv⟩, mid2, hreg, hrun⟩ := bind_body_ok hrun
     obtain ⟨u2, hu2⟩ := body_prefix _ _ hreg
     have hq2 := allReplies_suffix (hu2 ▸ hq1)
-    have hreg' := moduleViews_register_src hb1.decls hq1 hreg
+    have hreg' := Leap.Host.Transfer.parse.views.ModuleViews.register_src hb1.keys hb1.identities hb1.decls hq1 hreg
     have hb2 : RegisterBacking { s1 with views := mv } := by
       have hflat : mv.copy_of.flat = none ∧ mv.minted.flat = none ∧ mv.«local».flat = none ∧
           mv.closures = s1.views.closures ∧ mv.identities = s1.views.identities := by
@@ -8960,14 +8855,7 @@ private theorem register_installed_loop2_src {s : parse.Input} {inst : alloc.vec
             · exact (congrArg (·.flat) heq).trans hb1.copyOf
             · exact (map_insert_flat hins).trans hb1.copyOf
           have hlo : mv.«local».flat = none := by
-            have hloc := hw.2.2.2.1
-            cases b with
-            | false =>
-              simp only [Bool.false_eq_true, ↓reduceIte] at hloc
-              exact (congrArg (·.flat) hloc).trans hb1.localNone
-            | true =>
-              simp only [↓reduceIte] at hloc
-              exact (map_insert_flat hloc).trans hb1.localNone
+            exact (register_local_lookup hcur hreg').1.trans hb1.localNone
           have hclo : mv.closures = s1.views.closures :=
             congrArg Prod.fst (Layered.Check.ModuleCodec.register_view_fields hreg').2
           exact ⟨hco, (congrArg (·.flat) hw.2.2.2.2.1).trans hb1.minted, hlo, hclo, hw.2.2.2.2.2.2.2.1⟩

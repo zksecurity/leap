@@ -24,5 +24,5 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_4 Kernel.parse.views.
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_4 Kernel.parse.views.ModuleViews.opaque_mask_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_4 Kernel.parse.views.ModuleViews.pop_ready_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_4 Kernel.parse.views.ModuleViews.push_ready_loop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_4 Kernel.parse.views.ModuleViews.restore_partial_definitions_loop
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_4 Kernel.parse.views.ModuleViews.register
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L001_4

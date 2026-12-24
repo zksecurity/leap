@@ -4,9 +4,12 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L004_3
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L001_2
+public import LeapRefinement.Host.Twin.Same.L000_2
+public import LeapRefinement.Host.Twin.Same.L000_4
+public import LeapRefinement.Host.Twin.Same.L001_1
 public import LeapRefinement.Host.Twin.Same.L002_2
 public import LeapRefinement.Host.Twin.Same.L002_6
+public import LeapRefinement.Host.Twin.Same.L003_1
 public import LeapRefinement.Host.Twin.Same.L003_2
 public import LeapRefinement.Host.Twin.Same.L003_3
 public import LeapRefinement.Host.Twin.Same.L003_7
@@ -15,6 +18,7 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.Engine.check_constant
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.Engine.check_telescope_inner_loop0_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.Engine.nat_constructor
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.Engine.positive_instance
@@ -26,5 +30,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.Store.reset_ke
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.Store.with_verdicts
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.View.mask
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.View.peel_apps_from_loop0
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.View.quot_family
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L004_3

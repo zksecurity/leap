@@ -61,13 +61,19 @@ A fresh ordinary declaration ending in `rec` or `rec_k` (a positive decimal slot
 
 Use `Input::display_name` to recover a declaration's display name for diagnostics. With read-only access, `Input::declaration_display` returns the display recorded for the exact handle. For an unregistered descendant, walk the prefixes until a recorded copy is found and append the remaining components. Keep binder names and universe parameter names unchanged.
 
-The kernel reserves the first component `_nested` for temporary declarations. A provisional signature or an exception term can mention a numbered auxiliary such as `_nested.1`.
+The kernel reserves the first name component `_nested` for temporary declarations. A provisional signature or an exception term can mention a numbered auxiliary declaration such as `_nested.1`. As a known bug, Leap rejects members of unsafe and partial mutual definitions under `_nested` that stock Lean accepts.
 
 ## Imported definition bodies
 
 After installing a module and finishing its queued checks, call `Input::register_unexposed_defs(module, display_names)` outside any active view. Pass the display names of the module's non-partial definitions exported as axioms, including unsafe ones. The kernel resolves each display name to the copy owned by that module and validates the whole list before registering it. Registrations follow checkpoint commit and rollback. When loading a bootstrap image, supply the registrations for the modules in the image before replaying downstream sections.
 
 Both `parse::artifact::Module` and `enter_root_view` take `expose_all` and `expose_private_of`. For a legacy file, set `expose_all` and pass an empty list. For a `module` file, clear it and list each imported module reached through a chain of `import all` edges once. The other registered definitions retain their installed bodies but appear as axioms of the same safety for duplicate resolution and do not unfold during checking or queries. Authorized native arithmetic can still compute on operands that reduce to numerals. Pass partial definitions separately in `partial_axioms`.
+
+## Repeated theorem statements
+
+When all visible declarations of a name are safe, non-partial theorems, their statements can match even when they refer to different copies of a helper theorem. Each such pair of references must have the same display name and universe arguments, and all visible declarations of the helper must also be safe, non-partial theorems. The kernel compares their ordered universe parameters and statements recursively without inspecting proofs.
+
+An axiom or a definition visible as an axiom keeps the comparison strict for that name. Selecting one copy for future references preserves the original references in installed terms and saved checks. As a result, Leap can reject an import that Lean accepts when matching helpers are axioms, definitions visible as axioms, or a mix of theorems and axioms.
 
 ## Import roots
 

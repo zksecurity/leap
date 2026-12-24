@@ -25,7 +25,7 @@ derive_transfer_source Leap.Host.Transfer.StdModel.any.i1321165747_src
 
 -- The iterator transport preserves the projected capture at each step.
 derive_transfer_source Leap.Host.Transfer.StdModel.any.i1755419342_src
-  from Leap.Host.Twin.Body.StdModel.any.i1755419342.LeapRefinement.Host.Twin.Bodies.L004_2
+  from Leap.Host.Twin.Body.StdModel.any.i1755419342.LeapRefinement.Host.Twin.Bodies.L004_3
   with "1.0.0.0"
 
 -- The iterator transport preserves the projected capture at each step.
@@ -35,7 +35,7 @@ derive_transfer_source Leap.Host.Transfer.StdModel.any.i3142245353_src
 
 -- The iterator transport preserves the projected capture at each step.
 derive_transfer_source Leap.Host.Transfer.StdModel.find.i3007632758_src
-  from Leap.Host.Twin.Body.StdModel.find.i3007632758.LeapRefinement.Host.Twin.Bodies.L004_2
+  from Leap.Host.Twin.Body.StdModel.find.i3007632758.LeapRefinement.Host.Twin.Bodies.L004_3
   with "1.0.0.0"
 
 -- The level loop combines level and name agreement at each step.

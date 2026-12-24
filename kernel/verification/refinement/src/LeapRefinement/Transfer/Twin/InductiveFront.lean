@@ -139,58 +139,87 @@ local macro "display_any_agreement" eq:ident : tactic =>
 theorem StdModel.any.i2473070307_src {it : core.slice.iter.Iter U32} {p : inductive.check_recursor_names.closure}
     {own : Option InputId} {q rest : Cursor pureSignature} {r : Bool × core.slice.iter.Iter U32}
     (legal : AllReplies (LegalReply pureClosures own) q)
-    (run : (Twin.Body.StdModel.any.i2473070307.LeapRefinement.Host.Twin.Bodies.L006_0 it p).eval
-      (Twin.Body.StdModel.any.i2473070307.LeapRefinement.Host.Twin.Bodies.L006_0 it p).entry q = ok (r, rest)) :
+    (run : (Twin.Body.StdModel.any.i2473070307.LeapRefinement.Host.Twin.Bodies.L005_1 it p).eval
+      (Twin.Body.StdModel.any.i2473070307.LeapRefinement.Host.Twin.Bodies.L005_1 it p).entry q = ok (r, rest)) :
     core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.any
       inductive.check_recursor_names.closure.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool it p = ok r := by
-  refine PrefixAgreement.source_eq (Twin.Body.StdModel.any.i2473070307.LeapRefinement.Host.Twin.Bodies.L006_0.recovers it p) ?_ run legal
-  display_any_agreement Twin.Body.StdModel.any.i2473070307.LeapRefinement.Host.Twin.Bodies.L006_0.eq_body
+  refine PrefixAgreement.source_eq (Twin.Body.StdModel.any.i2473070307.LeapRefinement.Host.Twin.Bodies.L005_1.recovers it p) ?_ run legal
+  display_any_agreement Twin.Body.StdModel.any.i2473070307.LeapRefinement.Host.Twin.Bodies.L005_1.eq_body
 
 theorem StdModel.any.i3656253692_src {it : core.slice.iter.Iter inductive.Ctor} {p : inductive.check_recursor_names.closure_1}
     {own : Option InputId} {q rest : Cursor pureSignature} {r : Bool × core.slice.iter.Iter inductive.Ctor}
     (legal : AllReplies (LegalReply pureClosures own) q)
-    (run : (Twin.Body.StdModel.any.i3656253692.LeapRefinement.Host.Twin.Bodies.L006_0 it p).eval
-      (Twin.Body.StdModel.any.i3656253692.LeapRefinement.Host.Twin.Bodies.L006_0 it p).entry q = ok (r, rest)) :
+    (run : (Twin.Body.StdModel.any.i3656253692.LeapRefinement.Host.Twin.Bodies.L005_1 it p).eval
+      (Twin.Body.StdModel.any.i3656253692.LeapRefinement.Host.Twin.Bodies.L005_1 it p).entry q = ok (r, rest)) :
     core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.any
       inductive.check_recursor_names.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0CtorBool it p = ok r := by
-  refine PrefixAgreement.source_eq (Twin.Body.StdModel.any.i3656253692.LeapRefinement.Host.Twin.Bodies.L006_0.recovers it p) ?_ run legal
-  display_any_agreement Twin.Body.StdModel.any.i3656253692.LeapRefinement.Host.Twin.Bodies.L006_0.eq_body
+  refine PrefixAgreement.source_eq (Twin.Body.StdModel.any.i3656253692.LeapRefinement.Host.Twin.Bodies.L005_1.recovers it p) ?_ run legal
+  display_any_agreement Twin.Body.StdModel.any.i3656253692.LeapRefinement.Host.Twin.Bodies.L005_1.eq_body
 
 theorem StdModel.any.i1377568272_src {it : core.slice.iter.Iter inductive.Ind} {p : inductive.Nested.recursor_names.closure}
     {own : Option InputId} {q rest : Cursor pureSignature} {r : Bool × core.slice.iter.Iter inductive.Ind}
     (legal : AllReplies (LegalReply pureClosures own) q)
-    (run : (Twin.Body.StdModel.any.i1377568272.LeapRefinement.Host.Twin.Bodies.L006_0 it p).eval
-      (Twin.Body.StdModel.any.i1377568272.LeapRefinement.Host.Twin.Bodies.L006_0 it p).entry q = ok (r, rest)) :
+    (run : (Twin.Body.StdModel.any.i1377568272.LeapRefinement.Host.Twin.Bodies.L005_0 it p).eval
+      (Twin.Body.StdModel.any.i1377568272.LeapRefinement.Host.Twin.Bodies.L005_0 it p).entry q = ok (r, rest)) :
     core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.any
       inductive.Nested.recursor_names.closure.Insts.CoreOpsFunctionFnMutTupleShared0IndBool it p = ok r := by
-  refine PrefixAgreement.source_eq (Twin.Body.StdModel.any.i1377568272.LeapRefinement.Host.Twin.Bodies.L006_0.recovers it p) ?_ run legal
-  display_any_agreement Twin.Body.StdModel.any.i1377568272.LeapRefinement.Host.Twin.Bodies.L006_0.eq_body
+  refine PrefixAgreement.source_eq (Twin.Body.StdModel.any.i1377568272.LeapRefinement.Host.Twin.Bodies.L005_0.recovers it p) ?_ run legal
+  display_any_agreement Twin.Body.StdModel.any.i1377568272.LeapRefinement.Host.Twin.Bodies.L005_0.eq_body
 
 theorem StdModel.any.i3317020224_src {it : core.slice.iter.Iter inductive.Ctor} {p : inductive.Nested.recursor_names.closure_1}
     {own : Option InputId} {q rest : Cursor pureSignature} {r : Bool × core.slice.iter.Iter inductive.Ctor}
     (legal : AllReplies (LegalReply pureClosures own) q)
-    (run : (Twin.Body.StdModel.any.i3317020224.LeapRefinement.Host.Twin.Bodies.L006_0 it p).eval
-      (Twin.Body.StdModel.any.i3317020224.LeapRefinement.Host.Twin.Bodies.L006_0 it p).entry q = ok (r, rest)) :
+    (run : (Twin.Body.StdModel.any.i3317020224.LeapRefinement.Host.Twin.Bodies.L005_0 it p).eval
+      (Twin.Body.StdModel.any.i3317020224.LeapRefinement.Host.Twin.Bodies.L005_0 it p).entry q = ok (r, rest)) :
     core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.any
       inductive.Nested.recursor_names.closure_1.Insts.CoreOpsFunctionFnMutTupleShared0CtorBool it p = ok r := by
-  refine PrefixAgreement.source_eq (Twin.Body.StdModel.any.i3317020224.LeapRefinement.Host.Twin.Bodies.L006_0.recovers it p) ?_ run legal
-  display_any_agreement Twin.Body.StdModel.any.i3317020224.LeapRefinement.Host.Twin.Bodies.L006_0.eq_body
+  refine PrefixAgreement.source_eq (Twin.Body.StdModel.any.i3317020224.LeapRefinement.Host.Twin.Bodies.L005_0.recovers it p) ?_ run legal
+  display_any_agreement Twin.Body.StdModel.any.i3317020224.LeapRefinement.Host.Twin.Bodies.L005_0.eq_body
+
+/-- The direct parent lookup is read-only. Interning a displayed child preserves
+the backing used by the rest of the collision checks. -/
+theorem inductive.recursor_display_replay {s : parse.Input} {pre physical : U32} {part : Str}
+    {own : Option InputId} {q rest : Cursor pureSignature} {r : U32 × parse.Input}
+    (bases : NameBasesOK s.env)
+    (legal : AllReplies (LegalReply pureClosures own) q)
+    (run : (Twin.Body.Kernel.inductive.recursor_display s pre part physical).eval
+      (Twin.Body.Kernel.inductive.recursor_display s pre part physical).entry q = ok (r, rest)) :
+    inductive.recursor_display s pre part physical = ok r ∧
+      nameBacking r.2.env = nameBacking s.env ∧ r.2.views = s.views := by
+  rw [Twin.Body.Kernel.inductive.recursor_display.eq_body] at run
+  unfold inductive.recursor_display
+  obtain ⟨parent, _, lookup, run⟩ := body_bind_ok run
+  rw [parse.views.Input.declaration_display_src legal lookup, bind_ok]
+  by_cases same : parent = pre
+  · rw [ite_eq_left same]
+    replace run := (body_dite_pos same).symm.trans run
+    have eq := (body_lift_ok run).1
+    exact ⟨eq, by rw [← Result.ok_injective eq]; exact ⟨rfl, rfl⟩⟩
+  rw [ite_eq_right same]
+  replace run := (body_dite_neg same).symm.trans run
+  obtain ⟨_, prefix⟩ := body_prefix _ _ lookup
+  obtain ⟨⟨_, ev⟩, _, added, run⟩ := body_bind_ok run
+  have source := env.Environment.str_name_src bases.1 bases.2.1 bases.2.2.1 bases.2.2.2
+    (allReplies_suffix (prefix ▸ legal)) added
+  rw [source, bind_ok]
+  have eq := (body_lift_ok run).1
+  exact ⟨eq, by rw [← Result.ok_injective eq]; exact ⟨str_name_backing source, rfl⟩⟩
 
 /-- Page-backed reads for physical and display collisions, including the parent view. -/
 def RecursorReadsOK (input : parse.Input) : Prop :=
   (∀ fm, input.env.decls.deref.flat = some fm →
     FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord fm.deref.entries) ∧
-  NameBasesOK input.env ∧ FlatBaseOK GetKind.VecU64.kind.record input.views.closures
+  NameBasesOK input.env ∧ (∀ current, input.views.current = some current → FlatBaseOK GetKind.VecU64.kind.record input.views.closures)
 
 /-- `check_recursor_names_loop` refuses a primary recursor name that is taken, submitted or a constructor's; a legal
 twin run is the source's result. -/
 theorem inductive.check_recursor_names_loop_src {names : Slice U32} {ctors : Slice inductive.Ctor}
-    {iter : core.slice.iter.Iter U32} {input : parse.Input} {own : Option InputId} {q rest : Cursor pureSignature}
+    {iter : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter U32)} {input : parse.Input} {own : Option InputId} {q rest : Cursor pureSignature}
     {r : core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.Input}
     (hdecls : ∀ fm, (alloc.sync.Arc.deref input.env.decls).flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (hnames : NameBasesOK input.env)
-    (hclosure : FlatBaseOK GetKind.VecU64.kind.record input.views.closures)
+    (hclosure : (∀ current, input.views.current = some current → FlatBaseOK GetKind.VecU64.kind.record input.views.closures))
     (hq : AllReplies (LegalReply pureClosures own) q)
     (h : (Leap.Host.Twin.Body.Kernel.inductive.check_recursor_names_loop names ctors iter input).eval
       (Leap.Host.Twin.Body.Kernel.inductive.check_recursor_names_loop names ctors iter input).entry q =
@@ -203,7 +232,7 @@ theorem inductive.check_recursor_names_loop_src {names : Slice U32} {ctors : Sli
         inductive.check_recursor_names_loop names ctors iter input = ok r) := by
     refine Body.mutual_spec
       (spec := fun (_ : Unit)
-        (p : Slice U32 × Slice inductive.Ctor × core.slice.iter.Iter U32 × parse.Input)
+        (p : Slice U32 × Slice inductive.Ctor × core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter U32) × parse.Input)
         (q : Cursor pureSignature) (w : core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.Input)
         (mid : Cursor pureSignature) =>
         (∃ used, q = used ++ mid) ∧
@@ -221,18 +250,20 @@ theorem inductive.check_recursor_names_loop_src {names : Slice U32} {ctors : Sli
     rw [hnext, bind_ok]
     cases o with
     | none => exact (MBody.evalWith_lift_ok hrun).1
-    | some n =>
-      dsimp only at hrun
+    | some pair =>
+      rcases pair with ⟨idx, n⟩
+      dsimp only at hrun ⊢
+      obtain ⟨parent, parentAt, hrun⟩ := bind_lift_ok hrun
+      rw [parentAt, bind_ok]
       obtain ⟨⟨display, next⟩, _, displayRun, hrun⟩ := bind_body_ok hrun
       obtain ⟨decls, ⟨names, keys, intern, nameMap⟩, closures⟩ := ht'
       obtain ⟨shown, frame, views⟩ :=
-        parse.views.Input.display_name_replay names keys intern nameMap hq' displayRun
+        inductive.recursor_display_replay ⟨names, keys, intern, nameMap⟩ hq' displayRun
       have declEq : next.env.decls = inp.env.decls := congrArg (·.2.2.2.2) frame
       have nextReads : RecursorReadsOK next :=
         ⟨declEq.symm ▸ decls, nameBacking_reads frame names keys intern nameMap, views.symm ▸ closures⟩
       obtain ⟨_, pre⟩ := body_prefix _ _ displayRun
       have legal0 := allReplies_suffix (pre ▸ hq')
-      change Std.bind (parse.views.Input.display_name inp n) _ = ok w0
       rw [shown, bind_ok]
       dsimp only at hrun
       simp only [Aeneas.Std.uncurry_apply_pair]
@@ -329,16 +360,17 @@ theorem inductive.check_recursor_names_src {input : parse.Input} {recnames names
     (hdecls : ∀ fm, (alloc.sync.Arc.deref input.env.decls).flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (hnames : NameBasesOK input.env)
-    (hclosure : FlatBaseOK GetKind.VecU64.kind.record input.views.closures)
+    (hclosure : (∀ current, input.views.current = some current → FlatBaseOK GetKind.VecU64.kind.record input.views.closures))
     (hq : AllReplies (LegalReply pureClosures own) q)
     (h : (Leap.Host.Twin.Body.Kernel.inductive.check_recursor_names input recnames names ctors).eval
       (Leap.Host.Twin.Body.Kernel.inductive.check_recursor_names input recnames names ctors).entry q =
         ok (r, rest)) :
     inductive.check_recursor_names input recnames names ctors = ok r := by
   rw [Leap.Host.Twin.Body.Kernel.inductive.check_recursor_names.eq_body] at h
+  obtain ⟨_, sliceEq, h⟩ := body_bind_lift_ok h
   obtain ⟨iter, iterEq, h⟩ := body_bind_lift_ok h
   unfold inductive.check_recursor_names
-  rw [iterEq, bind_ok]
+  rw [sliceEq, bind_ok, iterEq, bind_ok]
   exact inductive.check_recursor_names_loop_src hdecls hnames hclosure hq h
 
 /-- `reserve_names_loop` inserts each submitted name into the used set until a name is taken or repeated; a legal

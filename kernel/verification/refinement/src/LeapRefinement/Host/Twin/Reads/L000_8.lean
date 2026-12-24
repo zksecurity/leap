@@ -8,7 +8,6 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backend.FrozenStorage.shared_page_bytes
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backend.Storage.extra_uncached
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backend.Storage.free_bound_lookup_base_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backend.Storage.free_bounds_prefix_below_loop
@@ -20,4 +19,5 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backen
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backend.Storage.nat_uncached
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backend.Storage.packed_uncached
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backend.Storage.str_literal_at
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backend.Storage.str_uncached
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L000_8

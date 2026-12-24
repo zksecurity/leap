@@ -3172,3 +3172,58 @@ fn projected_workspace_recursor_names_follow_imports() {
     }
     assert!(!errors.contains("panicked") && !errors.contains("_leap_copy"), "{errors}");
 }
+
+/// Interactive LSP queries (`plainGoal`, `getInteractiveGoals`, `hover`, `completion`) must answer
+/// promptly once the elaboration they depend on is ready, without waiting behind trailing commands
+/// or post-edit `$/leap/moduleRefs` collection.
+#[test]
+fn lsp_interactive_requests_answer_promptly() {
+    let fixture = Project::temporary("lsp_prompt");
+    let root = &fixture.0;
+    let inst = root.join("install");
+    std::fs::create_dir_all(&inst).unwrap();
+    let (leap, leap_home, elan) = leap_install(&inst);
+    let lake = leap.parent().unwrap().join("lake");
+    std::os::unix::fs::symlink(&leap, &lake).unwrap();
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(ws.join("lean-toolchain"), include_str!("../../lean-meta/lean-toolchain")).unwrap();
+    std::fs::write(
+        ws.join("lakefile.toml"),
+        "name = \"Example\"\ndefaultTargets = [\"Example\"]\n[[lean_lib]]\nname = \"Example\"\n",
+    )
+    .unwrap();
+    let mut cmd = Command::new("python3");
+    cmd.arg("tests/fixtures/lsp_prompt_requests.py")
+        .arg(&lake)
+        .arg(&ws)
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_TOOLCHAIN", toolchain_set())
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1")
+        .env("LAKE_NO_CACHE", "1")
+        .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH")
+        .env_remove("LEAP_BUILD_CACHE");
+    let output = run_fixture_command(&mut cmd);
+    assert!(
+        output.status.success(),
+        "lsp_prompt_requests failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
+/// Each T mentions its own copy of helper. Check both import orders, then add a
+/// third module that supplies the selected helper while T comes from another owner.
+#[test]
+fn repeated_theorems_can_mention_repeated_proofs() {
+    let a = ("CompPoly.Bivariate.CMvEquiv", "theorem helper : True := trivial\ntheorem T : helper = helper := rfl\n");
+    let b = ("CompPoly.Data.Bytes.Bias", "theorem helper : True := True.intro\ntheorem T : helper = helper := Eq.refl _\n");
+    let c = ("CompPoly.Data.Classes.LawfulBEq", "theorem helper : True := by constructor\n");
+    let ab = ("CompPoly.Data.Option.Lemmas", "import CompPoly.Bivariate.CMvEquiv\nimport CompPoly.Data.Bytes.Bias\ntheorem fromAB : helper = helper := T\n");
+    check_project(&[a, b, ab, ("CompPoly", "import CompPoly.Data.Bytes.Bias\nimport CompPoly.Bivariate.CMvEquiv\nimport CompPoly.Data.Option.Lemmas\ntheorem fromBA : helper = helper := T.trans fromAB\n")]);
+    check_project(&[a, b, c, ("CompPoly", "import CompPoly.Bivariate.CMvEquiv\nimport CompPoly.Data.Bytes.Bias\nimport CompPoly.Data.Classes.LawfulBEq\nexample : helper = helper := T\n")]);
+}

@@ -69,6 +69,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.pars
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.parse.views.ModuleViews.opaque_mask_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.parse.views.ModuleViews.pop_ready_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.parse.views.ModuleViews.push_ready_loop
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.parse.views.ModuleViews.register
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.parse.views.ModuleViews.restore_partial_definitions_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.parse.views.ModuleViews.select_partial_axioms_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.parse.views.ModuleViews.visible

@@ -18,6 +18,7 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.nbe.View.quot_family
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.nbe.View.universe_args
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.nbe.View.view_node
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.nbe.string_schema.Syntax.bound
@@ -29,5 +30,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.parse.Input.num_na
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.parse.Input.params_within_fast.closure.Insts.CoreOpsFunctionFnOnceTupleShared4SliceU32TupleBoolBoolU128.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.parse.Input.params_within_fast.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared4SliceU32TupleBoolBoolU128.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.parse.Input.str_name
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnMutTupleShared1StrOptionU32.call_mut
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L004_4

@@ -2519,7 +2519,7 @@ private theorem otherTransferSource {c : Call} {args : SimpleArgs c} {out : Simp
             Result.ok_injective (by simpa only [Kernel.env.Environment.impl.decls] using hm.symm)
           subst hsame
           rw [show args.env.decls.deref.flat = none from hdecls] at hf; exact nomatch hf)
-        (views_idle_closures_flatBaseOK hidle) hq hrun'
+        (fun _ _ => views_idle_closures_flatBaseOK hidle) hq hrun'
     case repeated n =>
       have hrun' : (Twin.Body.Kernel.parse.views.Input.repeated args n).eval
           (Twin.Body.Kernel.parse.views.Input.repeated args n).entry q = Result.ok (out, []) := by

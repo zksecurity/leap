@@ -23,7 +23,7 @@ derive_transfer_source Leap.Host.Transfer.storage.Map.get_decls_L000_4_may_have_
 
 -- Agreement checks the declarations reached by the fixed mention predicate.
 derive_transfer_source Leap.Host.Transfer.inductive.nested_container_hit_mentions_src
-  from Leap.Host.Twin.Body.Kernel.inductive.nested_container_hit.i2000994470.LeapRefinement.Host.Twin.Bodies.L007_2
+  from Leap.Host.Twin.Body.Kernel.inductive.nested_container_hit.i2000994470.LeapRefinement.Host.Twin.Bodies.L007_1
   with "0.0.0.0" "0.0.1.0" "1.0"
 
 -- Agreement follows both visits of the worklist search and the nested container lookup.

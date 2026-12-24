@@ -418,7 +418,7 @@ derive_transfer_source Leap.Host.Transfer.private_arena_get_uncached_nats_src
   with "0.0"
 
 derive_transfer_source Leap.Host.Transfer.private_arena_get_uncached_strs_src
-  from Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.i1761229317.LeapRefinement.Host.Twin.Bodies.L000_9
+  from Leap.Host.Twin.Body.Kernel.storage.producer.Arena.get_uncached.i1761229317.LeapRefinement.Host.Twin.Bodies.L000_8
   with "0.0"
 
 derive_transfer_source Leap.Host.Transfer.private_decode_view_unpack_uncached_src

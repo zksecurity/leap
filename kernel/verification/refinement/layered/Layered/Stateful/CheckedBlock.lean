@@ -927,7 +927,7 @@ private theorem check_block_with_store_accepted_runs {cfg : limits.Config} {s s'
     (hrun : (Twin.Body.Kernel.inductive.check_block_with_store s cfg checks inds ctors header .Generated).eval
       (Twin.Body.Kernel.inductive.check_block_with_store s cfg checks inds ctors header .Generated).entry q =
         .ok ((.Ok (), s', checks'), rest)) :
-    ∃ (first : inductive.Ind) (input1 input3 input4 input5 : parse.Input) (used : NameSet)
+    ∃ (first : inductive.Ind) (input1 input2 input3 input4 input5 : parse.Input) (used : NameSet)
       (recnames : alloc.vec.Vec U32) (generated : alloc.vec.Vec env.Decl) (recursive reflexive : Bool) (nested : Usize)
       (result : U32) (idx : alloc.vec.Vec U32) (used' : NameSet) (recs : Slice inductive.Rec)
       (q₁ q₂ q₃ q₄ q₅ q₆ q₇ q₈ q₉ : Cursor pureSignature),
@@ -953,10 +953,10 @@ private theorem check_block_with_store_accepted_runs {cfg : limits.Config} {s s'
           .ok (.Ok (), q₅) ∧
       (Twin.Body.Kernel.inductive.reserved_recursor_names input1 header.names.deref).eval
         (Twin.Body.Kernel.inductive.reserved_recursor_names input1 header.names.deref).entry q₅ =
-          .ok ((recnames, input3), q₆) ∧
-      (Twin.Body.Kernel.inductive.check_recursor_names input3 recnames.deref header.names.deref ctors.deref).eval
-        (Twin.Body.Kernel.inductive.check_recursor_names input3 recnames.deref header.names.deref ctors.deref).entry
-          q₆ = .ok (.Ok (), q₇) ∧
+          .ok ((recnames, input2), q₆) ∧
+      (Twin.Body.Kernel.inductive.check_recursor_names input2 recnames.deref header.names.deref ctors.deref).eval
+        (Twin.Body.Kernel.inductive.check_recursor_names input2 recnames.deref header.names.deref ctors.deref).entry
+          q₆ = .ok ((.Ok (), input3), q₇) ∧
       (Twin.Body.Kernel.inductive.generate_nested input3 cfg checks inds.deref ctors.deref recnames.deref
           .Generated).eval
         (Twin.Body.Kernel.inductive.generate_nested input3 cfg checks inds.deref ctors.deref recnames.deref
@@ -1003,8 +1003,8 @@ private theorem check_block_with_store_accepted_runs {cfg : limits.Config} {s s'
   cases rNested with
   | Err _ => obtain ⟨h, -⟩ := body_lift_ok hrun; cases Result.ok_injective h
   | Ok _ =>
-  obtain ⟨⟨recnames, input3⟩, q₆, recRun, hrun⟩ := body_bind_ok hrun
-  obtain ⟨rRec, q₇, validRec, hrun⟩ := body_bind_ok hrun
+  obtain ⟨⟨recnames, input2⟩, q₆, recRun, hrun⟩ := body_bind_ok hrun
+  obtain ⟨⟨rRec, input3⟩, q₇, validRec, hrun⟩ := body_bind_ok hrun
   cases rRec with
   | Err _ => obtain ⟨h, -⟩ := body_lift_ok hrun; cases Result.ok_injective h
   | Ok _ =>
@@ -1032,7 +1032,7 @@ private theorem check_block_with_store_accepted_runs {cfg : limits.Config} {s s'
   cases Result.ok_injective h
   unfold SharedAVec.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter core.slice.Slice.iter at startIter
   cases Result.ok_injective startIter
-  exact ⟨first, input1, input3, input4, input5, used, recnames, generated, recursive, reflexive, nested, result,
+  exact ⟨first, input1, input2, input3, input4, input5, used, recnames, generated, recursive, reflexive, nested, result,
     idx, used', recs, q₁, q₂, q₃, q₄, q₅, q₆, q₇, q₈, q₉, hfirst, hrecs, closed, lit,
     names, hmeta, params, noNested, recRun, validRec, generate, extend, install, validate⟩
 
@@ -1670,7 +1670,7 @@ theorem generate_nested_run_frame {cfg : limits.Config} {s₀ s s' : parse.Input
             obtain ⟨⟨rRn, input3⟩, _, rnRun, hrun⟩ := body_bind_ok hrun
             have hrnSrc := Leap.Host.Transfer.inductive.Nested.recursor_names_src
               hstage2.store.keys.tables.1.base hstage2.store.keys.tables.2.1.base
-              hstage2.store.nameIntern hstage2.store.nameMap hstage2.store.declMap leg4 rnRun
+              hstage2.store.nameIntern hstage2.store.nameMap hstage2.store.declMap hstage2.views.closures leg4 rnRun
             obtain ⟨_, preRn⟩ := body_prefix _ _ rnRun
             have leg5 := allReplies_suffix (preRn ▸ leg4)
             have hwf2 := hwf.extend hstage.store hstage2.store hgrow12
@@ -2181,7 +2181,7 @@ private theorem generate_nested_accepted_replay {cfg : limits.Config} {s₀ s s'
             obtain ⟨⟨rRn, input3⟩, _, rnRun, hrun'⟩ := body_bind_ok hrun'
             have hrnSrc := Leap.Host.Transfer.inductive.Nested.recursor_names_src
               hstage2.store.keys.tables.1.base hstage2.store.keys.tables.2.1.base
-              hstage2.store.nameIntern hstage2.store.nameMap hstage2.store.declMap leg4 rnRun
+              hstage2.store.nameIntern hstage2.store.nameMap hstage2.store.declMap hstage2.views.closures leg4 rnRun
             obtain ⟨_, preRn⟩ := body_prefix _ _ rnRun
             have leg5 := allReplies_suffix (preRn ▸ leg4)
             have hwf2 := hwf.extend hstage.store hstage2.store hgrow12
@@ -2269,10 +2269,11 @@ denotes them. -/
 theorem BlockStageCore.check_recursor_names_fresh {s₀ s : parse.Input} {g : RepGhost} {rows : List Model.Row}
     {checks : nbe.Store} {recnames names : Slice U32} {ctors : Slice inductive.Ctor}
     (hstage : BlockStageCore s₀ g rows List.nil s checks)
-    (hcall : inductive.check_recursor_names s recnames names ctors = .ok (.Ok ())) :
+    {out : parse.Input} (hcall : inductive.check_recursor_names s recnames names ctors = .ok (.Ok (), out)) :
     ∀ n ∈ recnames.val, ∀ row ∈ rows, ¬ DenotesName s n row.name := by
   intro n mem row rowMem den
-  have absent := taken_false_rows hstage.store.envRows (check_recursor_names_sound hcall n mem).1
+  obtain ⟨⟨_, kept, free⟩, _⟩ := check_recursor_names_sound hcall n mem
+  have absent := taken_false_rows (hstage.store.envRows.kept kept) free
   obtain ⟨h, raw, present, rowDen⟩ := hstage.forward row rowMem
   have named : DenotesName s h row.name := hstage.store.envRows.names h raw present ▸ rowDen.name
   have same := DenotesName.inj hstage.store.keys den named
@@ -2345,16 +2346,17 @@ private theorem check_block_with_store_stages {s taken : parse.Input} {k : Model
       (∀ n ∈ recnames.val, n.val < arenaLen input3.env.names) ∧
       BlockInputsWF input1 (alloc.vec.Vec.deref inds).val (alloc.vec.Vec.deref ctors).val ∧
       BlockInputsWF input3 (alloc.vec.Vec.deref inds).val (alloc.vec.Vec.deref ctors).val) ∧
-    (∀ input3 recnames r q q₇,
-      BlockStageCore taken g rows List.nil input3 checks →
+    (∀ input2 input3 recnames r q q₇,
+      BlockStageCore taken g rows List.nil input2 checks →
       AllReplies (LegalReply pureClosures o) q →
-      (Twin.Body.Kernel.inductive.check_recursor_names input3 (alloc.vec.Vec.deref recnames)
+      (Twin.Body.Kernel.inductive.check_recursor_names input2 (alloc.vec.Vec.deref recnames)
           (alloc.vec.Vec.deref header.names) (alloc.vec.Vec.deref ctors)).eval
-        (Twin.Body.Kernel.inductive.check_recursor_names input3 (alloc.vec.Vec.deref recnames)
-          (alloc.vec.Vec.deref header.names) (alloc.vec.Vec.deref ctors)).entry q = .ok (r, q₇) →
-      inductive.check_recursor_names input3 (alloc.vec.Vec.deref recnames) (alloc.vec.Vec.deref header.names)
-        (alloc.vec.Vec.deref ctors) = .ok r ∧
-      (r = .Ok () → ∀ n ∈ recnames.val, ∀ row ∈ rows, ¬ DenotesName input3 n row.name)) ∧
+        (Twin.Body.Kernel.inductive.check_recursor_names input2 (alloc.vec.Vec.deref recnames)
+          (alloc.vec.Vec.deref header.names) (alloc.vec.Vec.deref ctors)).entry q = .ok ((r, input3), q₇) →
+      inductive.check_recursor_names input2 (alloc.vec.Vec.deref recnames) (alloc.vec.Vec.deref header.names)
+        (alloc.vec.Vec.deref ctors) = .ok (r, input3) ∧
+      ArenasExtend input2 input3 ∧ BlockStageCore taken g rows List.nil input3 checks ∧
+      (r = .Ok () → ∀ n ∈ recnames.val, ∀ row ∈ rows, ¬ DenotesName input2 n row.name)) ∧
     (∀ input3 input4 input5 (recursive reflexive : Bool) (nested : Usize) (result : U32) (idx : alloc.vec.Vec U32)
         q q₉,
       BlockStageCore taken g rows List.nil input3 checks →
@@ -2419,10 +2421,12 @@ private theorem check_block_with_store_stages {s taken : parse.Input} {k : Model
     have wf1 := wf0.extend entry.store stage1.store stage1.arenas
     have wf3 := wf1.extend stage1.store stage3.store grow3
     exact ⟨recSrc, grow3, stage3, recBound, wf1, wf3⟩
-  · intro input3 recnames r q q₇ stage3 hq validRec
+  · intro input2 input3 recnames r q q₇ stage3 hq validRec
     have recOk := Leap.Host.Transfer.inductive.check_recursor_names_src stage3.store.declMap
-      stage3.store.keys.tables.2.1.base hq validRec
-    refine ⟨recOk, fun hr => ?_⟩
+      ⟨stage3.store.keys.tables.1.base, stage3.store.keys.tables.2.1.base,
+        stage3.store.nameIntern, stage3.store.nameMap⟩ stage3.views.closures hq validRec
+    obtain ⟨growth, stage⟩ := stage3.check_recursor_names recOk
+    refine ⟨recOk, growth, stage, fun hr => ?_⟩
     subst hr
     simpa only [vec_deref_val] using stage3.check_recursor_names_fresh recOk
   · intro input3 input4 input5 recursive reflexive nested result idx q q₉ stage3 wf3 grow4 core4 track4
@@ -2529,21 +2533,27 @@ private theorem check_block_with_store_run_frame {cfg : limits.Config} {s taken 
     cases Result.ok_injective h
     exact exit stage1
   | Ok _ =>
-  obtain ⟨⟨recnames, input3⟩, q₆, recRun, hrun⟩ := body_bind_ok hrun
+  obtain ⟨⟨recnames, input2⟩, q₆, recRun, hrun⟩ := body_bind_ok hrun
   obtain ⟨_, cut₆⟩ := body_prefix _ _ recRun
   have hq₆ : AllReplies (LegalReply pureClosures o) q₆ := allReplies_suffix (cut₆ ▸ hq₅)
-  obtain ⟨-, grow3, stage3, recBound, wf1, wf3⟩ := hRecNameStage input1 recnames input3 q₅ q₆ stage1 env1 hq₅ recRun
-  obtain ⟨rRec, q₇, validRec, hrun⟩ := body_bind_ok hrun
+  obtain ⟨-, grow2, stage2, bound2, wf1, wf2⟩ := hRecNameStage input1 recnames input2 q₅ q₆ stage1 env1 hq₅ recRun
+  obtain ⟨⟨rRec, input3⟩, q₇, validRec, hrun⟩ := body_bind_ok hrun
   obtain ⟨_, cut₇⟩ := body_prefix _ _ validRec
   have hq₇ : AllReplies (LegalReply pureClosures o) q₇ := allReplies_suffix (cut₇ ▸ hq₆)
+  obtain ⟨-, step, stage3, hRecFresh⟩ := hCheckRecStage input2 input3 recnames rRec q₆ q₇ stage2 hq₆ validRec
   cases rRec with
   | Err _ =>
     obtain ⟨h, -⟩ := body_lift_ok hrun
     cases Result.ok_injective h
     exact exit stage3
   | Ok _ =>
-  obtain ⟨-, hRecFresh⟩ := hCheckRecStage input3 recnames (.Ok ()) q₆ q₇ stage3 hq₆ validRec
-  have recFresh := hRecFresh rfl
+  have grow3 := grow2.trans step
+  have wf3 := wf2.extend stage2.store stage3.store step
+  have le := arenaLen_le_of_extends stage2.store.keys.tables.1 stage3.store.keys.tables.1 step.2.2.2.2.1
+  have recBound : ∀ n ∈ recnames.val, n.val < arenaLen input3.env.names :=
+    fun n mem => (bound2 n mem).trans_le le
+  have recFresh : ∀ n ∈ recnames.val, ∀ row ∈ rows, ¬ DenotesName input3 n row.name :=
+    fun n mem => fresh_names_extend (hRecFresh rfl n mem) stage2.store.keys (bound2 n mem) step
   have formers3 : ∀ ind ∈ (alloc.vec.Vec.deref inds).val, ∀ row ∈ rows, ¬ DenotesName input3 ind.d.«name» row.name :=
     fun ind mem => fresh_names_extend (formersFresh ind mem) stage1.store.keys ((wf1.1 ind mem).2.1.1) grow3
   have ctors3 : ∀ c ∈ (alloc.vec.Vec.deref ctors).val, ∀ row ∈ rows, ¬ DenotesName input3 c.d.«name» row.name :=
@@ -2595,10 +2605,11 @@ private theorem check_block_with_store_accepted_src {cfg : limits.Config} {s tak
       body.eval body.entry q = .ok ((.Ok (), checked, checks'), rest)) :
     ∃ reply : env.Environment → DeclMapReply, (∀ ev, Leap.Host.Transfer.ArcReplyOK ev.decls (reply ev)) ∧
       checkBlockWithStoreReply reply taken cfg checks inds ctors header .Generated = .ok (.Ok (), checked, checks') ∧
-      (∀ input1 input3 recnames pkg out outStore,
+      (∀ input1 input2 input3 recnames pkg out outStore,
         inductive.check_block_literals taken (alloc.vec.Vec.deref inds) (alloc.vec.Vec.deref ctors) .Generated =
           .ok (.Ok (), input1) →
-        inductive.reserved_recursor_names input1 (alloc.vec.Vec.deref header.names) = .ok (recnames, input3) →
+        inductive.reserved_recursor_names input1 (alloc.vec.Vec.deref header.names) = .ok (recnames, input2) →
+        inductive.check_recursor_names input2 recnames.deref header.names.deref ctors.deref = .ok (.Ok (), input3) →
         generateNestedReply reply input3 cfg checks (alloc.vec.Vec.deref inds) (alloc.vec.Vec.deref ctors)
           (alloc.vec.Vec.deref recnames) .Generated = .ok (.Ok pkg, out, outStore) →
         ∃ q' rest', AllReplies (LegalReply pureClosures o) q' ∧
@@ -2607,7 +2618,7 @@ private theorem check_block_with_store_accepted_src {cfg : limits.Config} {s tak
           (Twin.Body.Kernel.inductive.generate_nested input3 cfg checks (alloc.vec.Vec.deref inds)
             (alloc.vec.Vec.deref ctors) (alloc.vec.Vec.deref recnames) .Generated).entry q' =
             .ok ((.Ok pkg, out, outStore), rest')) := by
-  obtain ⟨first, input1, input3, input4, input5, used, recnames, generated, recursive, reflexive, nested, result,
+  obtain ⟨first, input1, input2, input3, input4, input5, used, recnames, generated, recursive, reflexive, nested, result,
     idx, used', recs, q₁, q₂, q₃, q₄, q₅, q₆, q₇, q₈, q₉, hfirst, hrecs, closed, lit, names, hmeta, params,
     noNested, recRun, validRec, generate, extend, install, validate⟩ := check_block_with_store_accepted_runs hrun
   obtain ⟨_, cut₁⟩ := body_prefix _ _ closed
@@ -2636,9 +2647,15 @@ private theorem check_block_with_store_accepted_src {cfg : limits.Config} {s tak
   obtain ⟨formersFresh, ctorsFresh, baseFresh⟩ := hFresh1 used rfl
   have paramsSrc := hParamsStage input1 first.d.unsafe_ (.Ok ()) q₃ q₄ stage1 hq₃ params
   have nestedSrc := hNestedStage input1 (.Ok ()) q₄ q₅ stage1 hq₄ noNested
-  obtain ⟨recSrc, grow3, stage3, recBound, wf1, wf3⟩ := hRecNameStage input1 recnames input3 q₅ q₆ stage1 env1 hq₅ recRun
-  obtain ⟨checkRecSrc, hRecFresh⟩ := hCheckRecStage input3 recnames (.Ok ()) q₆ q₇ stage3 hq₆ validRec
-  have recFresh := hRecFresh rfl
+  obtain ⟨recSrc, grow2, stage2, bound2, wf1, wf2⟩ := hRecNameStage input1 recnames input2 q₅ q₆ stage1 env1 hq₅ recRun
+  obtain ⟨checkRecSrc, step, stage3, hRecFresh⟩ := hCheckRecStage input2 input3 recnames (.Ok ()) q₆ q₇ stage2 hq₆ validRec
+  have grow3 := grow2.trans step
+  have wf3 := wf2.extend stage2.store stage3.store step
+  have le := arenaLen_le_of_extends stage2.store.keys.tables.1 stage3.store.keys.tables.1 step.2.2.2.2.1
+  have recBound : ∀ n ∈ recnames.val, n.val < arenaLen input3.env.names :=
+    fun n mem => (bound2 n mem).trans_le le
+  have recFresh : ∀ n ∈ recnames.val, ∀ row ∈ rows, ¬ DenotesName input3 n row.name :=
+    fun n mem => fresh_names_extend (hRecFresh rfl n mem) stage2.store.keys (bound2 n mem) step
   have formers3 : ∀ ind ∈ (alloc.vec.Vec.deref inds).val, ∀ row ∈ rows, ¬ DenotesName input3 ind.d.«name» row.name :=
     fun ind mem => fresh_names_extend (formersFresh ind mem) stage1.store.keys ((wf1.1 ind mem).2.1.1) grow3
   have ctors3 : ∀ c ∈ (alloc.vec.Vec.deref ctors).val, ∀ row ∈ rows, ¬ DenotesName input3 c.d.«name» row.name :=
@@ -2677,13 +2694,15 @@ private theorem check_block_with_store_accepted_src {cfg : limits.Config} {s tak
                             (EvalPollSim.bind_ok_of installSrc
                               (EvalPollSim.bind_ok_of validateSrc
                                 (EvalPollSim.bind_ok_of hmap rfl))))))))))))))
-  · intro input1' input3' recnames' pkg' out' outStore' hlit' hrecn' hgen'
+  · intro input1' input2' input3' recnames' pkg' out' outStore' hlit' hrecn' hcheck' hgen'
     have h1 : input1' = input1 := by
       have := Result.ok_injective (hlit'.symm.trans litSrc)
       exact (Prod.mk.inj this).2
     subst h1
     have h3 := Result.ok_injective (hrecn'.symm.trans recSrc)
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj h3
+    have checked := Result.ok_injective (hcheck'.symm.trans checkRecSrc)
+    cases (Prod.mk.inj checked).2
     have h4 := Result.ok_injective (hgen'.symm.trans genSrc)
     obtain ⟨hOk, rfl, rfl⟩ := Prod.mk.inj h4
     cases hOk
@@ -2740,7 +2759,7 @@ private theorem check_block_accepted_split {cfg : limits.Config} {s₀ s taken c
           (RepPhys s g.rows → RepPhys s' rows') := by
   have wf := LoweredBlock.inputsWF hin₀.store.keys hin₀.store.terms hin₀.store.termNames lowered
   obtain ⟨reply, hreply, hcheck, hgenRun⟩ := check_block_with_store_accepted_src hin hsplit wf.1 wf.2 hq hrun
-  obtain ⟨_, recs, _, _, _, _, _, _, _, _, _, _, _, _, _, -, hrecs, -, -, hreserve, -⟩ :=
+  obtain ⟨_, recs, _, _, _, _, _, _, _, _, _, _, _, _, _, _, -, hrecs, -, -, hreserve, -⟩ :=
     check_block_with_store_reply_accepted hcheck
   have hdistinct : (blockNames inds.val ctors.val List.nil).Nodup := by
     simpa only [vec_deref_val, hrecs] using (reserve_names_sound hreserve).1

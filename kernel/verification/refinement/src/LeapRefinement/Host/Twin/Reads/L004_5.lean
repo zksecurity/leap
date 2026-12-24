@@ -16,6 +16,7 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnMutTupleShared1StrOptionU32.call_mut
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.Input.visible_operations
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.artifact.Input.artifact_commit_imports
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.artifact.arena.Encoder.address_literal_support_loop
@@ -27,5 +28,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.artifa
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.views.Input.display
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.views.Input.enter_module_view.closure_1.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.views.Input.refresh_context
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_5 Kernel.parse.views.Input.register_installed_loop0
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L004_5

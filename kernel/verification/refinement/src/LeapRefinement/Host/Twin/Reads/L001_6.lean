@@ -10,6 +10,7 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.free_bounds_prefix_below
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.free_variable
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.from_image_parts
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.has_free_at
@@ -21,5 +22,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backen
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.mask_from_packed
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.nat_literal
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.nodes_equal_loop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.packed_ref
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L001_6

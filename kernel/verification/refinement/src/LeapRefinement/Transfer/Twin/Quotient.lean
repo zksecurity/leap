@@ -1,7 +1,8 @@
 module
 
-public import LeapRefinement.Host.Twin.Bodies.L000_7
+public import LeapRefinement.Host.Twin.Bodies.L000_0
 public import LeapRefinement.Host.Twin.Bodies.L004_6
+public import LeapRefinement.Host.Twin.Bodies.L004_7
 public import LeapRefinement.Transfer.Twin.ScopeBackend
 public import LeapRefinement.Host.Twin.Bodies.L003_6
 
@@ -49,7 +50,7 @@ private def singleConstantLoopMBody {F : Type}
                   (fun a_2 _ =>
                     (MBody.lift (env.Environment.impl.decls p.2.1.env)).bind fun m =>
                       (MBody.ofBody
-                        (Twin.Body.Kernel.storage.Map.get.i1676951880.LeapRefinement.Host.Twin.Bodies.L000_7
+                        (Twin.Body.Kernel.storage.Map.get.i1676951880.LeapRefinement.Host.Twin.Bodies.L000_0
                           m a_2)).bind fun o1 =>
                         MBody.lift do
                           let b1 ←
@@ -212,14 +213,14 @@ theorem quotient.single_constant_loop.i265976983_src {todo : alloc.vec.Vec U32}
     (hdecls : ∀ fm, (alloc.sync.Arc.deref input.env.decls).flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (hrun : (Leap.Host.Twin.Body.Kernel.quotient.single_constant_loop.i265976983.LeapRefinement.Host.Twin.Bodies.L004_6
+    (hrun : (Leap.Host.Twin.Body.Kernel.quotient.single_constant_loop.i265976983.LeapRefinement.Host.Twin.Bodies.L004_7
         todo input wanted found seen).eval
-      (Leap.Host.Twin.Body.Kernel.quotient.single_constant_loop.i265976983.LeapRefinement.Host.Twin.Bodies.L004_6
+      (Leap.Host.Twin.Body.Kernel.quotient.single_constant_loop.i265976983.LeapRefinement.Host.Twin.Bodies.L004_7
         todo input wanted found seen).entry q = ok (out, rest)) :
     quotient.single_constant_loop
       quotient.single_inductive.closure.Insts.CoreOpsFunctionFnTupleShared0KindBool
       todo input wanted found seen = ok out := by
-  rw [Leap.Host.Twin.Body.Kernel.quotient.single_constant_loop.i265976983.LeapRefinement.Host.Twin.Bodies.L004_6.eq_body] at hrun
+  rw [Leap.Host.Twin.Body.Kernel.quotient.single_constant_loop.i265976983.LeapRefinement.Host.Twin.Bodies.L004_7.eq_body] at hrun
   exact single_constant_loop_src_aux _ hpacked hextra hdecls hq hrun
 
 /-- A returning pure run of the `single_constant_loop` body for the `family` predicate on a cursor of legal
@@ -270,13 +271,13 @@ theorem quotient.single_constant.i4278866335_src {input : parse.Input} {ty : U32
     (hdecls : ∀ fm, (alloc.sync.Arc.deref input.env.decls).flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (hrun : (Leap.Host.Twin.Body.Kernel.quotient.single_constant.i4278866335.LeapRefinement.Host.Twin.Bodies.L004_6
+    (hrun : (Leap.Host.Twin.Body.Kernel.quotient.single_constant.i4278866335.LeapRefinement.Host.Twin.Bodies.L004_7
         input ty wanted).eval
-      (Leap.Host.Twin.Body.Kernel.quotient.single_constant.i4278866335.LeapRefinement.Host.Twin.Bodies.L004_6
+      (Leap.Host.Twin.Body.Kernel.quotient.single_constant.i4278866335.LeapRefinement.Host.Twin.Bodies.L004_7
         input ty wanted).entry q = ok (out, rest)) :
     quotient.single_constant quotient.single_inductive.closure.Insts.CoreOpsFunctionFnTupleShared0KindBool
       input ty wanted = ok out := by
-  rw [Leap.Host.Twin.Body.Kernel.quotient.single_constant.i4278866335.LeapRefinement.Host.Twin.Bodies.L004_6.eq_body] at hrun
+  rw [Leap.Host.Twin.Body.Kernel.quotient.single_constant.i4278866335.LeapRefinement.Host.Twin.Bodies.L004_7.eq_body] at hrun
   exact single_constant_src_aux _ (fun _ _ _ _ _ hq' hrun' =>
     quotient.single_constant_loop.i265976983_src hpacked hextra hdecls hq' hrun') hq hrun
 

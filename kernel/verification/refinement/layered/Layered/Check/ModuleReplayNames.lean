@@ -417,6 +417,14 @@ private theorem mutual_definitions_loop0_compact (decls : alloc.vec.Vec (env.Dec
           cases Result.ok_injective hs1
           intro hbad; cases hbad
         | Ok _ =>
+          obtain ⟨nested, -, hs1⟩ := bind_eq_ok hs1
+          by_cases reserved : nested = true
+          · simp only [reserved, ↓reduceIte] at hs1
+            unwind hs1
+            cases Result.ok_injective hs1
+            intro impossible
+            cases impossible
+          simp only [reserved] at hs1
           obtain ⟨b, -, hs1⟩ := bind_eq_ok hs1
           by_cases hb : b = true
           · simp only [hb, ↓reduceIte] at hs1

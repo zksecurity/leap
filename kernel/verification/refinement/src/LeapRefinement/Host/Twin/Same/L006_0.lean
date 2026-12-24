@@ -8,17 +8,12 @@ public import LeapRefinement.Host.Twin.Same.L000_2
 public import LeapRefinement.Host.Twin.Same.L001_0
 public import LeapRefinement.Host.Twin.Same.L002_0
 public import LeapRefinement.Host.Twin.Same.L002_1
-public import LeapRefinement.Host.Twin.Same.L002_4
-public import LeapRefinement.Host.Twin.Same.L003_0
-public import LeapRefinement.Host.Twin.Same.L003_1
 public import LeapRefinement.Host.Twin.Same.L003_6
 public import LeapRefinement.Host.Twin.Same.L004_0
-public import LeapRefinement.Host.Twin.Same.L004_6
+public import LeapRefinement.Host.Twin.Same.L004_7
 public import LeapRefinement.Host.Twin.Same.L005_0
 public import LeapRefinement.Host.Twin.Same.L005_1
 public import LeapRefinement.Host.Twin.Same.L005_2
-public import LeapRefinement.Host.Twin.Same.L005_5
-public import LeapRefinement.Host.Twin.Same.L005_6
 public import LeapRefinement.Host.Twin.Same.L005_7
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
@@ -33,8 +28,8 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L006_0 Kernel.declaration.identi
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_0 Kernel.error.Diagnostic.attach_loop1
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_0 Kernel.inductive.Nested.auxiliary_name
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_0 Kernel.inductive.Nested.check_container_levels_loop0
-derive_same_for LeapRefinement.Host.Twin.Bodies.L006_0 Kernel.inductive.Nested.recursor_names_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L006_0 Kernel.inductive.check_recursor_names_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L006_0 Kernel.inductive.Nested.recursor_names
+derive_same_for LeapRefinement.Host.Twin.Bodies.L006_0 Kernel.inductive.check_recursor_names
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_0 Kernel.inductive.dependencies.check_loop8
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_0 Kernel.inductive.fresh_universe
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L006_0

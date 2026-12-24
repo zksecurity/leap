@@ -45,7 +45,7 @@ theorem inductive.Nested.recursor_names_loop_src {inds : Slice inductive.Ind} {c
       FlatBaseOK PairArcStrU32.Insts.Leap_kernelStoragePageRecord fm.deref.entries)
     (decls : ∀ fm, input.env.decls.deref.flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord fm.deref.entries)
-    (closures : FlatBaseOK Accessors.GetKind.VecU64.kind.record input.views.closures)
+    (closures : (∀ current, input.views.current = some current → FlatBaseOK Accessors.GetKind.VecU64.kind.record input.views.closures))
     (legal : AllReplies (LegalReply pureClosures own) q)
     (run : (Twin.Body.Kernel.inductive.Nested.recursor_names_loop inds ctors iter n input aux recMap).eval
       (Twin.Body.Kernel.inductive.Nested.recursor_names_loop inds ctors iter n input aux recMap).entry q =
@@ -56,7 +56,7 @@ theorem inductive.Nested.recursor_names_loop_src {inds : Slice inductive.Ind} {c
       alloc.vec.Vec U32 × alloc.vec.Vec (U32 × U32))
       (cursor : Cursor pureSignature) (out : RecursorResult × parse.Input) (_ : Cursor pureSignature) :=
     let (inds, ctors, iter, n, input, aux, recMap) := p
-    RecursorReads input.env → FlatBaseOK Accessors.GetKind.VecU64.kind.record input.views.closures →
+    RecursorReads input.env → (∀ current, input.views.current = some current → FlatBaseOK Accessors.GetKind.VecU64.kind.record input.views.closures) →
       AllReplies (LegalReply pureClosures own) cursor →
       inductive.Nested.recursor_names_loop inds ctors iter n input aux recMap = Result.ok out
   refine Body.mutual_spec (spec := spec) _ ?_ () (inds, ctors, iter, n, input, aux, recMap)
@@ -91,13 +91,15 @@ theorem inductive.Nested.recursor_names_loop_src {inds : Slice inductive.Ind} {c
     have legalNew := allReplies_suffix (preNew ▸ legalOld)
     rw [newEq, bind_ok]
     simp only [Aeneas.Std.uncurry_apply_pair]
+    iterate 2
+      obtain ⟨_, stepEq, run⟩ := bind_lift_ok run
+      rw [stepEq, bind_ok]
     obtain ⟨⟨display, nextInput⟩, _, displayRun, run⟩ := bind_body_ok run
-    obtain ⟨displayEq, frame, views⟩ := parse.views.Input.display_name_replay wfNew.1.1 wfNew.1.2.1
-      wfNew.1.2.2.1 wfNew.1.2.2.2 legalNew displayRun
+    obtain ⟨displayEq, frame, views⟩ := inductive.recursor_display_replay wfNew.1 legalNew displayRun
     have declEq : nextInput.env.decls = e'.decls := congrArg (·.2.2.2.2) frame
     have wfNext : RecursorReads nextInput.env :=
       ⟨nameBacking_reads frame wfNew.1.1 wfNew.1.2.1 wfNew.1.2.2.1 wfNew.1.2.2.2, declEq.symm ▸ wfNew.2⟩
-    have cl : FlatBaseOK Accessors.GetKind.VecU64.kind.record nextInput.views.closures := by
+    have cl : (∀ current, nextInput.views.current = some current → FlatBaseOK Accessors.GetKind.VecU64.kind.record nextInput.views.closures) := by
       rw [views]; exact closure
     obtain ⟨_, preDisplay⟩ := body_prefix _ _ displayRun
     have legal0 := allReplies_suffix (preDisplay ▸ legalNew)
@@ -198,7 +200,7 @@ theorem inductive.Nested.recursor_names_src {n : inductive.Nested} {inds : Slice
       FlatBaseOK PairArcStrU32.Insts.Leap_kernelStoragePageRecord fm.deref.entries)
     (decls : ∀ fm, input.env.decls.deref.flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord fm.deref.entries)
-    (closures : FlatBaseOK Accessors.GetKind.VecU64.kind.record input.views.closures)
+    (closures : (∀ current, input.views.current = some current → FlatBaseOK Accessors.GetKind.VecU64.kind.record input.views.closures))
     (legal : AllReplies (LegalReply pureClosures own) q)
     (run : (Twin.Body.Kernel.inductive.Nested.recursor_names n input inds ctors recnames).eval
       (Twin.Body.Kernel.inductive.Nested.recursor_names n input inds ctors recnames).entry q = .ok ((r, out), rest)) :

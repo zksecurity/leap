@@ -37,6 +37,7 @@ with the extracted source equation. -/
 theorem parse.views.Input.register_artifact_declaration_src
     {self : parse.Input} {nm display : U32}
     {own : Option InputId} {q rest : Cursor pureSignature} {r : parse.Input}
+    (hkeys : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord self.env.name_keys.base)
     (hnameMap : ∀ fm, (alloc.sync.Arc.deref self.env.name_map).flat = some fm →
       FlatBaseOK PairArcStrU32.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (hdecls : ∀ fm, (alloc.sync.Arc.deref self.env.decls).flat = some fm →
@@ -52,7 +53,7 @@ theorem parse.views.Input.register_artifact_declaration_src
   rw [Twin.Body.Kernel.parse.views.Input.register_artifact_declaration.eq_body] at hrun
   unfold parse.views.Input.register_artifact_declaration
   obtain ⟨⟨changed, ready⟩, _, regRun, finish⟩ := body_bind_ok hrun
-  have regEq := parse.views.ModuleViews.register_src hid hdecls hq regRun
+  have regEq := parse.views.ModuleViews.register_src hkeys hid hdecls hq regRun
   obtain ⟨_, hcls, hcur⟩ := views_register_fields regEq
   obtain ⟨_, pre⟩ := body_prefix _ _ regRun
   have hq' := allReplies_suffix (pre ▸ hq)
@@ -104,6 +105,7 @@ theorem parse.artifact.decls.BlockReader.read_block_loop0_loop0_src
     {group : parse.artifact.decls.Group} {size start i1 : Usize} {g : parse.artifact.decls.Group}
     {own : Option InputId} {q rest : Cursor pureSignature}
     {out : parse.Input × parse.artifact.wire.Reader}
+    (hkeys : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord input.env.name_keys.base)
     (hnameMap : ∀ fm, (alloc.sync.Arc.deref input.env.name_map).flat = some fm →
       FlatBaseOK PairArcStrU32.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (hdecls : ∀ fm, (alloc.sync.Arc.deref input.env.decls).flat = some fm →
@@ -126,7 +128,8 @@ theorem parse.artifact.decls.BlockReader.read_block_loop0_loop0_src
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries) ∧
     FlatBaseOK core.option.OptionArcStr.Insts.Leap_kernelStoragePageRecord s.views.identities ∧
     (∀ current, s.views.current = some current →
-      FlatBaseOK GetKind.VecU64.kind.record s.views.closures)
+      FlatBaseOK GetKind.VecU64.kind.record s.views.closures) ∧
+    FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord s.env.name_keys.base
   let spec (_ : Unit) (p : parse.artifact.decls.BlockReader ×
       core.iter.adapters.enumerate.Enumerate (alloc.vec.into_iter.IntoIter U32) × U32 ×
       parse.Input × parse.artifact.wire.Reader × parse.artifact.decls.Group ×
@@ -139,7 +142,7 @@ theorem parse.artifact.decls.BlockReader.read_block_loop0_loop0_src
         self iter i input r group size start i1 g = .ok res
   refine Body.mutual_spec (spec := spec) _ ?_ ()
     (self, iter, i, input, r, group, size, start, i1, g) q out rest hrun
-    ⟨hnameMap, hdecls, hid, hclosures⟩ hq
+    ⟨hnameMap, hdecls, hid, hclosures, hkeys⟩ hq
   intro _ ⟨self, iter, i, input, r, group, size, start, i1, g⟩ calls ih cursor res tail run hinv legal
   rw [parse.artifact.decls.BlockReader.read_block_loop0_loop0.eq_def]
   obtain ⟨⟨item, nextIter⟩, nextEq, run⟩ := bind_lift_ok run
@@ -152,12 +155,12 @@ theorem parse.artifact.decls.BlockReader.read_block_loop0_loop0_src
     obtain ⟨disp, dispEq, run⟩ := bind_lift_ok run
     obtain ⟨input1, _, regRun, run⟩ := bind_body_ok run
     have regEq := parse.views.Input.register_artifact_declaration_src
-      hinv.1 hinv.2.1 hinv.2.2.1 hinv.2.2.2 legal regRun
+      hinv.2.2.2.2 hinv.1 hinv.2.1 hinv.2.2.1 hinv.2.2.2.1 legal regRun
     obtain ⟨henv, hid', hcls', hcur'⟩ := register_artifact_declaration_fields regEq
     obtain ⟨_, pre⟩ := body_prefix _ _ regRun
     have hinv1 : Inv input1 :=
       ⟨henv.symm ▸ hinv.1, henv.symm ▸ hinv.2.1, hid'.symm ▸ hinv.2.2.1,
-        fun cur hc => hcls'.symm ▸ hinv.2.2.2 cur (hcur'.symm.trans hc)⟩
+        (fun cur hc => hcls'.symm ▸ hinv.2.2.2.1 cur (hcur'.symm.trans hc)), henv.symm ▸ hinv.2.2.2.2⟩
     have tailEq := ih () _ _ _ _ (MBody.evalWith_call_ok run) hinv1 (allReplies_suffix (pre ▸ legal))
     exact (Accessors.bind_ok_of offEq).trans
       ((Accessors.bind_ok_of dispEq).trans
@@ -173,6 +176,7 @@ theorem parse.artifact.decls.BlockReader.read_block_loop0_loop1_src
       (core.result.Result Unit (error_ast.Error error.Diagnostic) ×
         parse.Input × parse.artifact.wire.Reader)}
     (hnames : ArenaWF input.env.names)
+    (hkeys : FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord input.env.name_keys.base)
     (hnameMap : ∀ fm, (alloc.sync.Arc.deref input.env.name_map).flat = some fm →
       FlatBaseOK PairArcStrU32.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (hdecls : ∀ fm, (alloc.sync.Arc.deref input.env.decls).flat = some fm →
@@ -196,7 +200,8 @@ theorem parse.artifact.decls.BlockReader.read_block_loop0_loop1_src
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries) ∧
     FlatBaseOK core.option.OptionArcStr.Insts.Leap_kernelStoragePageRecord s.views.identities ∧
     (∀ current, s.views.current = some current →
-      FlatBaseOK GetKind.VecU64.kind.record s.views.closures)
+      FlatBaseOK GetKind.VecU64.kind.record s.views.closures) ∧
+    FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord s.env.name_keys.base
   let spec (_ : Unit) (p : parse.artifact.decls.Directory × alloc.vec.Vec env.Decl ×
       parse.Input × parse.artifact.wire.Reader × Usize × Usize)
       (cursor : Cursor pureSignature)
@@ -210,7 +215,7 @@ theorem parse.artifact.decls.BlockReader.read_block_loop0_loop1_src
         d declarations input r start i = .ok res
   refine Body.mutual_spec (spec := spec) _ ?_ ()
     (d, declarations, input, r, start, i) q out rest hrun
-    ⟨hnames, hnameMap, hdecls, hid, hclosures⟩ hq
+    ⟨hnames, hnameMap, hdecls, hid, hclosures, hkeys⟩ hq
   intro _ ⟨d, declarations, input, r, start, i⟩ calls ih cursor res tail run hinv legal
   rw [parse.artifact.decls.BlockReader.read_block_loop0_loop1.eq_def]
   obtain ⟨⟨item, remaining⟩, popped, run⟩ := bind_lift_ok run
@@ -220,7 +225,7 @@ theorem parse.artifact.decls.BlockReader.read_block_loop0_loop1_src
   | some row =>
     obtain ⟨⟨status, after⟩, _, insRun, run⟩ := bind_body_ok run
     have insEq := parse.Input.insert_decl_src
-      hinv.1 hinv.2.1 hinv.2.2.1 hinv.2.2.2.2 legal insRun
+      hinv.1 hinv.2.1 hinv.2.2.1 hinv.2.2.2.2.1 legal insRun
     obtain ⟨_, pre1⟩ := body_prefix _ _ insRun
     have legal1 := allReplies_suffix (pre1 ▸ legal)
     refine (Accessors.bind_ok_of insEq).trans ?_
@@ -231,23 +236,24 @@ theorem parse.artifact.decls.BlockReader.read_block_loop0_loop1_src
       have envEq := Layered.Check.insert_decl_env insEq
       have arcEq : input.env.insert_arc (alloc.sync.Arc.new row) = Result.ok (.Ok (), after.env) := by
         simpa only [env.Environment.insert, lift, bind_ok] using envEq
-      obtain ⟨namesEq, mapEq, _, _⟩ := Layered.Check.env_insert_arc_name_tables arcEq
+      obtain ⟨namesEq, mapEq, keysEq, _⟩ := Layered.Check.env_insert_arc_name_tables arcEq
       have declsEq := Layered.Check.env_insert_decls_flat_ok envEq
       have viewsEq : after.views = input.views := congrArg (·.views) (Layered.Check.insert_decl_frame insEq).1
       have hinvAfter : Inv after :=
         ⟨namesEq.symm ▸ hinv.1, mapEq.symm ▸ hinv.2.1, declsEq.symm ▸ hinv.2.2.1,
-          viewsEq.symm ▸ hinv.2.2.2.1, viewsEq.symm ▸ hinv.2.2.2.2⟩
+          viewsEq.symm ▸ hinv.2.2.2.1, viewsEq.symm ▸ hinv.2.2.2.2.1, keysEq.symm ▸ hinv.2.2.2.2.2⟩
       obtain ⟨off, offEq, run⟩ := bind_lift_ok run
       obtain ⟨disp, dispEq, run⟩ := bind_lift_ok run
       obtain ⟨input2, _, regRun, run⟩ := bind_body_ok run
       have regEq := parse.views.Input.register_artifact_declaration_src
-        hinvAfter.2.1 hinvAfter.2.2.1 hinvAfter.2.2.2.1 hinvAfter.2.2.2.2 legal1 regRun
+        hinvAfter.2.2.2.2.2 hinvAfter.2.1 hinvAfter.2.2.1 hinvAfter.2.2.2.1 hinvAfter.2.2.2.2.1 legal1 regRun
       obtain ⟨henv2, hid2, hcls2, hcur2⟩ := register_artifact_declaration_fields regEq
       obtain ⟨_, pre2⟩ := body_prefix _ _ regRun
       have hinv2 : Inv input2 :=
         ⟨henv2.symm ▸ hinvAfter.1, henv2.symm ▸ hinvAfter.2.1, henv2.symm ▸ hinvAfter.2.2.1,
           hid2.symm ▸ hinvAfter.2.2.2.1,
-          fun cur hc => hcls2.symm ▸ hinvAfter.2.2.2.2 cur (hcur2.symm.trans hc)⟩
+          (fun cur hc => hcls2.symm ▸ hinvAfter.2.2.2.2.1 cur (hcur2.symm.trans hc)),
+          henv2.symm ▸ hinvAfter.2.2.2.2.2⟩
       obtain ⟨nextIdx, nextEq, run⟩ := bind_lift_ok run
       have tailEq := ih () _ _ _ _ (MBody.evalWith_call_ok run) hinv2 (allReplies_suffix (pre2 ▸ legal1))
       exact (Accessors.bind_ok_of offEq).trans

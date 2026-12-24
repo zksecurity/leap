@@ -227,12 +227,15 @@ private theorem views_register_backing {before after : parse.views.ModuleViews}
     (call : before.register key display ev = .ok (changed, after)) :
     after.identities = before.identities ∧ after.closures = before.closures ∧
       after.«local».flat = before.«local».flat := by
-  unfold parse.views.ModuleViews.register at call
-  unwind call
-  all_goals
+  cases current : before.current with
+  | none =>
+    unfold parse.views.ModuleViews.register at call
+    rw [current] at call
     cases Result.ok_injective call
-    refine ⟨rfl, rfl, ?_⟩
-    first | rfl | exact map_insert_flat (by assumption)
+    exact ⟨rfl, rfl, rfl⟩
+  | some _ =>
+    exact ⟨(register_active_view_writes current call).2.2.2.2.2.2.2.1,
+      congrArg Prod.fst (ModuleCodec.register_view_fields call).2, (register_local_lookup current call).1⟩
 
 private theorem ReplayViewBacking.congr {s out : parse.Input}
     (prior : ReplayViewBacking s) (views : out.views = s.views) : ReplayViewBacking out :=
@@ -2553,6 +2556,68 @@ private theorem ReplayNamePlacement.prepend {s middle out : parse.Input} {rows :
   obtain ⟨growth, packed, localRoute, mintedRoute, later, actual⟩ := result
   exact ⟨grow.trans growth, packed, localRoute, mintedRoute, shape.trans later, actual⟩
 
+private theorem slotLoopNoParent (bytes : Slice U8) :
+    ∀ value index result, env.Environment.recursor_slot_loop bytes value index = .ok result →
+      ∀ p, result ≠ .inl (some p) := by
+  partial_induct env.Environment.recursor_slot_loop
+  intro loop ih value index result call p eq
+  subst result
+  dsimp only at call
+  unwind call
+  all_goals first | exact ih _ _ _ call p rfl | cases Result.ok_injective call
+
+private theorem slotParent {ev : env.Environment} {key parent pre : U32}
+    {number : Usize} {suffix : alloc.sync.Arc Str}
+    (slot : ev.recursor_slot key = .ok (some (parent, number)))
+    (read : ev.name_key key = .ok (.Str pre suffix)) : parent = pre := by
+  unfold env.Environment.name_key at read
+  unfold env.Environment.recursor_slot at slot
+  simp only [lift, bind_ok] at read slot
+  rw [read, bind_ok] at slot
+  unwind slot
+  all_goals cases Result.ok_injective slot
+  all_goals first | rfl | exact (slotLoopNoParent _ _ _ _ (by assumption) _ rfl).elim
+
+private theorem replayReservedPlacement {s : parse.Input} {rows : U32 → Option env.Decl}
+    {display parent chosen pre key : U32} {d : Model.Name} {ev : env.Environment}
+    {number : Usize} {text : alloc.sync.Arc Str} (hp : RepPacked s rows)
+    (localRoute : LocalNameRoute s) (mintedRoute : MintedNameRoute s)
+    (den : DenotesName s display d)
+    (slot : s.env.recursor_slot display = .ok (some (parent, number)))
+    (selected : parse.views.Input.visible_constant s parent = .ok chosen)
+    (read : s.env.name_key display = .ok (.Str pre text))
+    (named : s.env.str_name chosen (alloc.sync.Arc.deref text) = .ok (key, ev)) :
+    ReplayNamePlacement s { s with env := ev } rows d key := by
+  have same := slotParent slot read
+  subst pre
+  have cell := name_key_cell_of read
+  obtain ⟨base, suffix, utf, pDen, rfl⟩ :
+      ∃ base suffix, strToUTF8? text = some suffix ∧ DenotesName s parent base ∧ d = .str base suffix := by
+    cases den with
+    | root h => rw [cell] at h; cases Option.some.inj h
+    | str h utf pDen => rw [cell] at h; cases Option.some.inj h; exact ⟨_, _, utf, pDen, rfl⟩
+    | num h _ => rw [cell] at h; cases Option.some.inj h
+  have placed : ∃ a, DenotesName s chosen a ∧ ViewNamePlacement base a := by
+    unfold parse.views.Input.visible_constant at selected
+    obtain ⟨_, _, selected⟩ := bind_eq_ok selected
+    split at selected
+    · cases Result.ok_injective selected
+      exact ⟨_, pDen, .same _⟩
+    · obtain ⟨entry, get, selected⟩ := bind_eq_ok selected
+      simp only [core.option.OptionShared0T.copied, bind_ok] at selected
+      cases entry with
+      | none =>
+        cases Result.ok_injective selected
+        exact ⟨_, pDen, .same _⟩
+      | some found =>
+        cases Result.ok_injective selected
+        exact (localRoute _ _ get).2.2 _ pDen
+  obtain ⟨actual, denActual, place⟩ := placed
+  obtain ⟨grow, packed, child⟩ := tableStrNameDenotes hp denActual utf named
+  have len := nameArena_le hp packed grow
+  exact ⟨grow, packed, localRoute.transport hp.keys.keys grow len rfl,
+    mintedRoute.transport grow len rfl, ReplayNameState.of_env rfl, _, child, .str place suffix⟩
+
 private theorem replayNamePlacement {s out : parse.Input} {rows : U32 → Option env.Decl}
     {display key : U32} {d : Model.Name} (hp : RepPacked s rows)
     (localRoute : LocalNameRoute s) (mintedRoute : MintedNameRoute s)
@@ -2564,39 +2629,103 @@ private theorem replayNamePlacement {s out : parse.Input} {rows : U32 → Option
   split at call
   · cases Result.ok_injective call
     exact ⟨.refl _, hp, localRoute, mintedRoute, .refl _, d, den, .same _⟩
-  · obtain ⟨registered, get, call⟩ := bind_eq_ok call
-    cases registered with
-    | some found =>
+  · obtain ⟨slot, hslot, call⟩ := bind_eq_ok call
+    simp only [core.option.OptionShared0T.copied, bind_ok] at call
+    obtain ⟨localBranch, localAt, call⟩ := bind_eq_ok call
+    cases localBranch with
+    | inr found =>
+      have localEq : slot = some found.1 ∧ found.2 = s := by
+        cases slot with
+        | none => cases Result.ok_injective localAt
+        | some _ =>
+          unwind localAt
+          all_goals cases Result.ok_injective localAt
+          exact ⟨rfl, rfl⟩
       cases Result.ok_injective call
-      exact ⟨.refl _, hp, localRoute, mintedRoute, .refl _, (localRoute _ _ get).2.2 _ den⟩
-    | none =>
-      obtain ⟨taken, _, call⟩ := bind_eq_ok call
-      obtain ⟨choice, selected, call⟩ := bind_eq_ok call
-      cases choice with
+      obtain ⟨rfl, eq⟩ := localEq
+      change out = s at eq
+      subst out
+      exact ⟨.refl _, hp, localRoute, mintedRoute, .refl _, (localRoute _ _ hslot).2.2 _ den⟩
+    | inl pending =>
+      have pendingEq : pending = slot := by
+        cases slot with
+        | none => exact (Sum.inl.inj (Result.ok_injective localAt)).symm
+        | some _ =>
+          unwind localAt
+          all_goals cases Result.ok_injective localAt
+          all_goals rfl
+      subst pending
+      simp only [env.Environment.impl.decls, bind_ok] at call
+      obtain ⟨taken, htaken, call⟩ := bind_eq_ok call
+      obtain ⟨branch, selected, call⟩ := bind_eq_ok call
+      cases branch with
       | inr found =>
         have same : found = (display, s) := by
           cases taken with
           | false => cases Result.ok_injective selected
           | true =>
-            obtain ⟨visible, _, selected⟩ := bind_eq_ok selected
-            cases visible with
+            obtain ⟨vis, _, selected⟩ := bind_eq_ok selected
+            cases vis with
             | false => cases Result.ok_injective selected
             | true => exact (Sum.inr.inj (Result.ok_injective selected)).symm
-        rw [same] at call
         cases Result.ok_injective call
+        obtain ⟨hretEq, hs'Eq⟩ := Prod.mk.inj same
+        change key = display at hretEq
+        change out = s at hs'Eq
+        subst out
+        subst key
         exact ⟨.refl _, hp, localRoute, mintedRoute, .refl _, d, den, .same _⟩
-      | inl idle =>
-        obtain ⟨hasCopy, _, call⟩ := bind_eq_ok call
-        obtain ⟨⟨named, relocated⟩, relocatedAt, call⟩ := bind_eq_ok call
-        obtain ⟨shape, grew, namedRep, replaced⟩ : PrefixPlacement s rows d (relocated, named) := by
-          cases hasCopy with
-          | true =>
-            cases Result.ok_injective relocatedAt
-            exact ⟨rfl, .refl _, hp, fun _ h => by cases h⟩
-          | false =>
-            obtain ⟨⟨_, next⟩, moved, returned⟩ := bind_eq_ok relocatedAt
-            cases Result.ok_injective returned
-            exact mintedPrefixPlacement hp localRoute den moved
+      | inl _ =>
+        obtain ⟨recursor, slotAt, call⟩ := bind_eq_ok call
+        obtain ⟨reservation, reservedAt, call⟩ := bind_eq_ok call
+        cases reservation with
+        | inr found =>
+          cases Result.ok_injective call
+          cases recursor with
+          | none => cases Result.ok_injective reservedAt
+          | some pair =>
+            rcases pair with ⟨parent, number⟩
+            obtain ⟨chosen, chosenAt, reservedAt⟩ := bind_eq_ok reservedAt
+            obtain ⟨visible, _, reservedAt⟩ := bind_eq_ok reservedAt
+            obtain ⟨branch, selected, reservedAt⟩ := bind_eq_ok reservedAt
+            cases branch with
+            | inl _ => cases Result.ok_injective reservedAt
+            | inr value =>
+              cases Sum.inr.inj (Result.ok_injective reservedAt)
+              cases visible with
+              | false => cases Result.ok_injective selected
+              | true =>
+                obtain ⟨reserved, _, selected⟩ := bind_eq_ok selected
+                cases reserved with
+                | false => cases Result.ok_injective selected
+                | true =>
+                  simp only [↓reduceIte] at selected
+                  split at selected
+                  · cases Sum.inr.inj (Result.ok_injective selected)
+                    exact ⟨.refl _, hp, localRoute, mintedRoute, .refl _, d, den, .same _⟩
+                  · obtain ⟨key, keyAt, selected⟩ := bind_eq_ok selected
+                    rw [nameKey_clone key, bind_ok] at selected
+                    cases key with
+                    | Root | Num _ _ => cases Result.ok_injective selected
+                    | Str pre suf =>
+                      simp only [lift, bind_ok] at selected
+                      obtain ⟨⟨_, _⟩, named, selected⟩ := bind_eq_ok selected
+                      cases Sum.inr.inj (Result.ok_injective selected)
+                      exact replayReservedPlacement hp localRoute mintedRoute den slotAt chosenAt keyAt named
+        | inl recursor =>
+        cases slot with
+        | some _ =>
+          cases Result.ok_injective call
+          exact ⟨.refl _, hp, localRoute, mintedRoute, .refl _, (localRoute _ _ hslot).2.2 _ den⟩
+        | none =>
+        obtain ⟨hasCopy, hcopy, call⟩ := bind_eq_ok call
+        cases hasCopy with
+        | true =>
+          cases Result.ok_injective call
+          exact ⟨.refl _, hp, localRoute, mintedRoute, .refl _, d, den, .same _⟩
+        | false =>
+        obtain ⟨⟨relocated, named⟩, moved, call⟩ := bind_eq_ok call
+        obtain ⟨shape, grew, namedRep, replaced⟩ := mintedPrefixPlacement hp localRoute den moved
         have keepViews : named.views = s.views := by
           have same := congrArg (fun x : parse.Input => x.views) shape
           exact same
@@ -2608,11 +2737,13 @@ private theorem replayNamePlacement {s out : parse.Input} {rows : U32 → Option
         obtain ⟨⟨receiver, useExact⟩, receiverAt, call⟩ := bind_eq_ok call
         have receiverEq : receiver = named := by
           split at receiverAt
-          · obtain ⟨_, _, receiverAt⟩ := bind_eq_ok receiverAt
-            split at receiverAt
-            · exact (Prod.mk.inj (Result.ok_injective receiverAt)).1.symm
+          · split at receiverAt
             · obtain ⟨_, _, receiverAt⟩ := bind_eq_ok receiverAt
-              exact (Prod.mk.inj (Result.ok_injective receiverAt)).1.symm
+              split at receiverAt
+              · exact (Prod.mk.inj (Result.ok_injective receiverAt)).1.symm
+              · obtain ⟨_, _, receiverAt⟩ := bind_eq_ok receiverAt
+                exact (Prod.mk.inj (Result.ok_injective receiverAt)).1.symm
+            · exact (Prod.mk.inj (Result.ok_injective receiverAt)).1.symm
           · exact (Prod.mk.inj (Result.ok_injective receiverAt)).1.symm
         subst receiver
         cases useExact with
@@ -2629,26 +2760,36 @@ private theorem replayNamePlacement {s out : parse.Input} {rows : U32 → Option
             cases relocated with
             | none => cases Result.ok_injective selected; exact ⟨rfl, rfl⟩
             | some candidate =>
-              obtain ⟨taken, _, selected⟩ := bind_eq_ok selected
-              obtain ⟨found, foundAt, selected⟩ := bind_eq_ok selected
-              cases found with
+              obtain ⟨attempt, attemptAt, selected⟩ := bind_eq_ok selected
+              cases recursor with
+              | some _ =>
+                cases Sum.inl.inj (Result.ok_injective attemptAt)
+                cases Result.ok_injective selected
+                exact ⟨rfl, rfl⟩
+              | none =>
+              simp only [core.option.Option.is_none, Option.isNone, ↓reduceIte] at attemptAt
+              obtain ⟨takenC, htakenC, attemptAt⟩ := bind_eq_ok attemptAt
+              obtain ⟨candBranch, foundAt, attemptAt⟩ := bind_eq_ok attemptAt
+              cases candBranch with
               | inl views =>
                 have same : views = named.views := by
-                  cases taken with
+                  cases takenC with
                   | true => exact (Sum.inl.inj (Result.ok_injective foundAt)).symm
                   | false =>
                     obtain ⟨_, _, foundAt⟩ := bind_eq_ok foundAt
                     split at foundAt
                     · exact (Sum.inl.inj (Result.ok_injective foundAt)).symm
                     · iterate 5 obtain ⟨_, _, foundAt⟩ := bind_eq_ok foundAt
-                      exact nomatch Result.ok_injective foundAt
+                      cases Result.ok_injective foundAt
+                cases Sum.inl.inj (Result.ok_injective attemptAt)
                 cases Result.ok_injective selected
                 subst views
                 exact ⟨rfl, rfl⟩
               | inr value =>
+                cases Sum.inr.inj (Result.ok_injective attemptAt)
                 cases Result.ok_injective selected
-                cases taken with
-                | true => exact nomatch Result.ok_injective foundAt
+                cases takenC with
+                | true => cases Result.ok_injective foundAt
                 | false =>
                   obtain ⟨_, _, foundAt⟩ := bind_eq_ok foundAt
                   split at foundAt
@@ -11958,63 +12099,36 @@ private theorem replayRegisterEffects {before after : parse.views.ModuleViews}
   have ownerFrame : ∀ stamps, ModuleCodec.OwnerJournaled before.owners stamps →
       ModuleCodec.OwnerJournaled after.owners stamps ∧ after.owners.base = before.owners.base :=
     fun _ journal => registration.journal journal
-  unfold parse.views.ModuleViews.register at call
   cases current : before.current with
   | none =>
+    unfold parse.views.ModuleViews.register at call
     rw [current] at call
     cases Result.ok_injective call
     exact ⟨by rw [← current], fun stamps journal => ⟨journal, rfl⟩,
       fun stamps journal => ⟨journal, rfl⟩, ownerFrame, BaseExtends.refl⟩
   | some view =>
-    rw [current] at call
-    simp only [lift, bind_ok] at call
-    iterate 2 obtain ⟨_, _, call⟩ := bind_eq_ok call
-    obtain ⟨⟨nextRow, row⟩, _, call⟩ := bind_eq_ok call
-    obtain ⟨owners, _, call⟩ := bind_eq_ok call
-    split at call
-    · obtain ⟨found, _, call⟩ := bind_eq_ok call
-      cases found with
-      | none =>
-        cases Result.ok_injective call
-        exact ⟨rfl, fun stamps journal => ⟨journal, rfl⟩,
-          fun stamps journal => ⟨journal, rfl⟩, ownerFrame, BaseExtends.refl⟩
-      | some copies =>
-        iterate 2 obtain ⟨_, _, call⟩ := bind_eq_ok call
-        split at call
-        · cases Result.ok_injective call
-          exact ⟨rfl, fun stamps journal => ⟨journal, rfl⟩,
-            fun stamps journal => ⟨journal, rfl⟩, ownerFrame, BaseExtends.refl⟩
-        · obtain ⟨_, _, call⟩ := bind_eq_ok call
-          obtain ⟨_, wrote, call⟩ := bind_eq_ok call
-          cases Result.ok_injective call
-          exact ⟨rfl, fun stamps journal => journaled_insert _ _ _ _ lawfulKey_u32 journal wrote,
-            fun stamps journal => ⟨journal, rfl⟩, ownerFrame, BaseExtends.refl⟩
-    · obtain ⟨found, _, call⟩ := bind_eq_ok call
-      obtain ⟨⟨repeated, copies⟩, prepared, call⟩ := bind_eq_ok call
-      have grows (valid : BaseLenWF before.repeated) : BaseExtends before.repeated repeated := by
-        cases found with
-        | some stored =>
-          obtain ⟨_, _, prepared⟩ := bind_eq_ok prepared
-          cases Result.ok_injective prepared
-          exact BaseExtends.refl valid
-        | none =>
-          obtain ⟨_, pushed, prepared⟩ := bind_eq_ok prepared
-          iterate 3 obtain ⟨_, _, prepared⟩ := bind_eq_ok prepared
-          cases Result.ok_injective prepared
-          exact (base_push_extends_and_index (r := U32.Insts.Leap_kernelStoragePageRecord) valid pushed).1
-      obtain ⟨_, _, call⟩ := bind_eq_ok call
-      obtain ⟨_, copiesAt, call⟩ := bind_eq_ok call
-      obtain ⟨_, copyOfAt, call⟩ := bind_eq_ok call
-      iterate 2 obtain ⟨_, _, call⟩ := bind_eq_ok call
-      split at call
-      · obtain ⟨_, _, call⟩ := bind_eq_ok call
-        obtain ⟨_, _, call⟩ := bind_eq_ok call
-        cases Result.ok_injective call
-        exact ⟨rfl, fun stamps journal => journaled_insert _ _ _ _ lawfulKey_u32 journal copiesAt,
-          fun stamps journal => journaled_insert _ _ _ _ lawfulKey_u32 journal copyOfAt, ownerFrame, grows⟩
-      · cases Result.ok_injective call
-        exact ⟨rfl, fun stamps journal => journaled_insert _ _ _ _ lawfulKey_u32 journal copiesAt,
-          fun stamps journal => journaled_insert _ _ _ _ lawfulKey_u32 journal copyOfAt, ownerFrame, grows⟩
+    obtain ⟨copyOf, copies, repeated, _⟩ := register_active_view_writes current call
+    refine ⟨?_, ?_, ?_, ownerFrame, ?_⟩
+    · unfold parse.views.ModuleViews.register at call
+      simp only [current, lift, bind_ok] at call
+      iterate 4 obtain ⟨_, _, call⟩ := bind_eq_ok call
+      unwind call
+      all_goals cases Result.ok_injective call; rfl
+    · intro stamps journal
+      rcases copies with same | ⟨_, wrote⟩
+      · rw [same]
+        exact ⟨journal, rfl⟩
+      · exact journaled_insert _ _ _ _ lawfulKey_u32 journal wrote
+    · intro stamps journal
+      rcases copyOf with ⟨same, _⟩ | ⟨_, wrote⟩
+      · rw [same]
+        exact ⟨journal, rfl⟩
+      · exact journaled_insert _ _ _ _ lawfulKey_u32 journal wrote
+    · intro valid
+      rcases repeated with same | pushed
+      · rw [same]
+        exact BaseExtends.refl valid
+      · exact (base_push_extends_and_index (r := U32.Insts.Leap_kernelStoragePageRecord) valid pushed).1
 
 private theorem replayQuotientState {cfg : limits.Config} {s s' : parse.Input} {row : env.Decl} {display : U32}
     {status : core.result.Result Unit (error_ast.Error error.Diagnostic)}
@@ -14704,6 +14818,7 @@ private theorem replay_block_loop_run {owner : Option InputId}
             obtain ⟨⟨_, _⟩, _, publish, partialRun⟩ := bind_body_ok partialRun
             have viewsReady := views.congr frame.views
             have registered := parse.artifact.decls.BlockReader.read_block_loop0_loop0_src
+              ready.keys.keys.tables.2.1.base
               (fun fm hf => (ready.nameMapFlat.flatOK fm hf).1)
               (fun fm hf => (ready.declsFlat.flatOK fm hf).1)
               viewsReady.identities
@@ -14880,7 +14995,7 @@ private theorem replay_block_loop_run {owner : Option InputId}
                     obtain ⟨installed, _, publish, run⟩ := bind_body_ok run
                     have placed := parse.artifact.decls.BlockReader.read_block_loop0_loop1_src
                       (input := { ready with count })
-                      phys.keys.keys.tables.1
+                      phys.keys.keys.tables.1 phys.keys.keys.tables.2.1.base
                       (fun fm hf => (phys.nameMapFlat.flatOK fm hf).1)
                       (fun fm hf => (phys.declsFlat.flatOK fm hf).1)
                       readyViews.identities

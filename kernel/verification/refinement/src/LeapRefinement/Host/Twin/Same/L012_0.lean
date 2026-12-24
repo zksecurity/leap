@@ -8,7 +8,7 @@ public import LeapRefinement.Host.Twin.Same.L000_0
 public import LeapRefinement.Host.Twin.Same.L001_2
 public import LeapRefinement.Host.Twin.Same.L002_2
 public import LeapRefinement.Host.Twin.Same.L003_6
-public import LeapRefinement.Host.Twin.Same.L004_6
+public import LeapRefinement.Host.Twin.Same.L004_7
 public import LeapRefinement.Host.Twin.Same.L005_0
 public import LeapRefinement.Host.Twin.Same.L006_2
 public import LeapRefinement.Host.Twin.Same.L011_0
@@ -18,7 +18,6 @@ meta import LeapRefinement.Host.SameCores
 @[expose] public section
 
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.check.Checker.local
-derive_same_for LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_2
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.declaration.identical.Input.identical_block_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.inductive.copy_levels
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.inductive.copy_levels.go
@@ -31,4 +30,5 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.native.Verifier.li
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.native.Verifier.prop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.nbe.Engine.congruent_chain
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.nbe.string_schema.supported
+derive_same_for LeapRefinement.Host.Twin.Bodies.L012_0 Kernel.parse.Input.node
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L012_0

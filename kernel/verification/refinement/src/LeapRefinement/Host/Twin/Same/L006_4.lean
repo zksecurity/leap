@@ -8,6 +8,7 @@ public import LeapRefinement.Host.Twin.Same.L000_0
 public import LeapRefinement.Host.Twin.Same.L000_1
 public import LeapRefinement.Host.Twin.Same.L000_7
 public import LeapRefinement.Host.Twin.Same.L000_9
+public import LeapRefinement.Host.Twin.Same.L001_4
 public import LeapRefinement.Host.Twin.Same.L001_5
 public import LeapRefinement.Host.Twin.Same.L001_6
 public import LeapRefinement.Host.Twin.Same.L002_0
@@ -18,7 +19,7 @@ public import LeapRefinement.Host.Twin.Same.L003_0
 public import LeapRefinement.Host.Twin.Same.L003_5
 public import LeapRefinement.Host.Twin.Same.L004_5
 public import LeapRefinement.Host.Twin.Same.L004_6
-public import LeapRefinement.Host.Twin.Same.L004_7
+public import LeapRefinement.Host.Twin.Same.L004_8
 public import LeapRefinement.Host.Twin.Same.L005_0
 public import LeapRefinement.Host.Twin.Same.L005_4
 public import LeapRefinement.Host.Twin.Same.L005_5
@@ -33,7 +34,7 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.parse.views.Input.
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.parse.views.Input.restore_partial_definitions
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.parse.views.Input.view_declaration_name
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.parse.views.ModuleViews.canonical_ranks
-derive_same_for LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.parse.views.subsumes
+derive_same_for LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.parse.views.TheoremPairs.matches_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.quotient.prerequisite
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.scope_backend.Storage.find_hinted
 derive_same_for LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.scope_backend.Storage.meta_of.closure.Insts.CoreOpsFunctionFnTupleShared1U32Meta.call

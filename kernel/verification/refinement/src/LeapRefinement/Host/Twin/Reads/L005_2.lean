@@ -8,6 +8,7 @@ public import LeapRefinement.Host.Twin.Reads.L001_1
 public import LeapRefinement.Host.Twin.Reads.L002_2
 public import LeapRefinement.Host.Twin.Reads.L003_2
 public import LeapRefinement.Host.Twin.Reads.L003_6
+public import LeapRefinement.Host.Twin.Reads.L004_1
 public import LeapRefinement.Host.Twin.Reads.L004_2
 public import LeapRefinement.Host.Twin.Reads.L004_3
 public import LeapRefinement.Host.Twin.Reads.L004_4
@@ -17,6 +18,8 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_2 Kernel.inductive.reject_nested_names
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_2 Kernel.inductive.reserved_recursor_names
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_2 Kernel.inductive.signature_binder_origins_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_2 Kernel.inductive.verify_rec_loop0_loop1
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_2 Kernel.inductive.zero_rank_peel_domains
@@ -27,6 +30,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_2 Kernel.nbe.Engine.c
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_2 Kernel.nbe.Engine.exact_vars_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_2 Kernel.nbe.Engine.level_eq
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_2 Kernel.nbe.Engine.new
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_2 Kernel.nbe.Engine.same_closure
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_2 Kernel.nbe.Engine.subst_level
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L005_2

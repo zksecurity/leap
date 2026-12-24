@@ -561,6 +561,66 @@ theorem str_name_store_core {s : parse.Input} {ev : env.Environment}
   obtain ⟨_, _, run⟩ := str_name_intern phys.compactNone call
   exact intern_name_store_core phys keysOK names keys nameBound (by intro eq; cases eq) run
 
+/-- A returning interning call either finds a key with a live parent or reads the parent
+to form its display. This also covers a parent taken from an arbitrary module view. -/
+private theorem strNameParentBound {ev ev' : env.Environment} {parent n : U32} {part : Str}
+    (keys : NameKeysOK ev) (compact : ev.compact_name_intern = none)
+    (call : ev.str_name parent part = .ok (n, ev')) : parent.val < arenaLen ev.names := by
+  obtain ⟨_, _, run⟩ := str_name_intern compact call
+  rcases intern_name_old_or_display keys.tables run with old | ⟨_, read⟩
+  · rw [keys.tables.2.2.1]
+    exact (keys.strParent _ _ _ old).trans (keys.tables.2.1.some_lt old)
+  unfold keyDisplay at read
+  obtain ⟨⟨_, _⟩, formatted, _⟩ := bind_eq_ok read
+  unfold env.format_str_display at formatted
+  split at formatted
+  · next zero =>
+    subst zero
+    rw [keys.tables.2.2.1]
+    exact keys.tables.2.1.some_lt keys.tables.2.2.2.1
+  · simp only [lift, bind_ok] at formatted
+    obtain ⟨_, indexed, _⟩ := bind_eq_ok formatted
+    have cell := Layered.Check.index_cell_iff.mp indexed
+    have index : (UScalar.cast .Usize parent).val = parent.val := by scalar_tac
+    rw [index] at cell
+    exact keys.tables.1.some_lt cell
+
+theorem recursor_display_keys {s out : parse.Input} {pre physical display : U32} {part : Str}
+    (keys : NameKeysOK s.env) (compact : s.env.compact_name_intern = none)
+    (utf8 : ∃ str, strToUTF8? part = some str)
+    (call : inductive.recursor_display s pre part physical = .ok (display, out)) :
+    ∃ ev, out = { s with env := ev } ∧ NameKeysOK ev ∧ ev.compact_name_intern = none ∧
+      ArenaExtends s.env.name_keys ev.name_keys ∧ arenaLen s.env.names ≤ arenaLen ev.names := by
+  unfold inductive.recursor_display at call
+  obtain ⟨_, _, call⟩ := bind_eq_ok call
+  split at call
+  · cases Result.ok_injective call
+    exact ⟨_, rfl, keys, compact, .refl _, le_rfl⟩
+  · obtain ⟨⟨_, ev⟩, intern, call⟩ := bind_eq_ok call
+    cases Result.ok_injective call
+    obtain ⟨keys', names, grow, _⟩ := str_name_keys keys compact
+      (strNameParentBound keys compact intern) utf8 intern
+    exact ⟨ev, rfl, keys', str_name_compact compact intern, grow,
+      arenaLen_le_of_extends keys.tables.1 keys'.tables.1 names⟩
+
+/-- Resolving a recursor's display can only extend the name arenas. -/
+theorem recursor_display_store_core {s out : parse.Input} {pre physical display : U32} {part : Str}
+    {rows : U32 → Option env.Decl} (phys : RepStoreCore s rows)
+    (utf8 : ∃ str, strToUTF8? part = some str)
+    (call : inductive.recursor_display s pre part physical = .ok (display, out)) :
+    ArenasExtend s out ∧ RepStoreCore out rows ∧ BlockPackedFrame s out ∧
+      arenaLen s.env.names ≤ arenaLen out.env.names := by
+  unfold inductive.recursor_display at call
+  obtain ⟨_, _, call⟩ := bind_eq_ok call
+  split at call
+  · cases Result.ok_injective call
+    exact ⟨.refl _, phys, .refl _, le_rfl⟩
+  · obtain ⟨⟨_, _⟩, intern, call⟩ := bind_eq_ok call
+    cases Result.ok_injective call
+    obtain ⟨grow, store, frame, le, _⟩ := str_name_store_core phys
+      (strNameParentBound phys.keys phys.compactNone intern) utf8 intern
+    exact ⟨grow, store, frame, le⟩
+
 theorem num_name_store_core {s : parse.Input} {ev : env.Environment}
     {rows : U32 → Option env.Decl} {parent n : U32} {part : num_bigint.biguint.BigUint}
     (phys : RepStoreCore s rows) (parentBound : parent.val < arenaLen s.env.names)

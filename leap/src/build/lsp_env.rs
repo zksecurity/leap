@@ -71,6 +71,32 @@ pub(crate) enum CooperativeAction {
     RpcRelease(String),
 }
 
+/// Result of one resumable step of background `$/leap/moduleRefs` collection.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ModuleRefsStep {
+    /// Collected references for one snapshot; more snapshots or final encoding remain.
+    Pending,
+    /// All snapshots collected and encoded into the `$/leap/moduleRefs` JSON payload.
+    Ready(String),
+}
+
+/// Whether an interactive request reads command diagnostics (kernel refusals / deferred linters)
+/// and therefore must flush pending kernel checks before answering.
+pub(crate) fn request_needs_diagnostics(method: &str, params_json: &str) -> bool {
+    match method {
+        "textDocument/codeAction" | "codeAction/resolve" => true,
+        "$/lean/rpc/call" => serde_json::from_str::<serde_json::Value>(params_json)
+            .ok()
+            .and_then(|v| {
+                v.get("method")
+                    .and_then(serde_json::Value::as_str)
+                    .map(|m| m == "Lean.Widget.getInteractiveDiagnostics")
+            })
+            .unwrap_or(true),
+        _ => false,
+    }
+}
+
 /// Result of elaborating a document version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ElaborateOutcome {
@@ -116,7 +142,7 @@ struct CommandSnapshot {
     diagnostics: Vec<LeanDiagnostic>,
     /// The command's frozen input, shared by interactive queries and reference scans.
     snap_input: Option<lean_meta::EditorInput>,
-    /// Cached `(Lsp.ModuleRefs × Server.Decls)` extracted from `snap_input` for incremental `collect_module_refs`.
+    /// Cached `(Lsp.ModuleRefs × Server.Decls)` extracted from `snap_input` for incremental `step_module_refs`.
     cached_refs: Option<lean_rt::obj::Obj>,
     /// Cached `Widget.InteractiveDiagnostic` objects for this command (preserves RPC identity across edits below).
     interactive_diags: Vec<lean_rt::obj::Obj>,
@@ -1787,6 +1813,44 @@ impl LspSession {
             }};
         }
 
+        macro_rules! service_coop {
+            ($elaborated_end:expr) => {
+                if !is_cancelled() {
+                    let end = $elaborated_end;
+                    while let Some(action) = poll_action(end) {
+                        match action {
+                            CooperativeAction::RpcKeepAlive(p) => {
+                                let _ = self.rpc_keep_alive(&p);
+                            }
+                            CooperativeAction::RpcRelease(p) => {
+                                let _ = self.rpc_release(&p);
+                            }
+                            CooperativeAction::Request { id, method, params_json } => {
+                                active_request = Some(id);
+                                if request_needs_diagnostics(&method, &params_json) {
+                                    flush_import_lints!(true);
+                                    drain_pending_kernel!();
+                                }
+                                check_internal_failure!();
+                                let res = self.dispatch_request(&method, &params_json);
+                                check_internal_failure!();
+                                send_response(active_request.take().unwrap(), res);
+                            }
+                        }
+                        if is_cancelled() {
+                            break;
+                        }
+                    }
+                }
+            };
+        }
+
+        // Service ready requests satisfied by the reused prefix before elaborating changed commands.
+        if let Some(last) = self.snapshots.last() {
+            let reused_end = last.raw_end;
+            service_coop!(reused_end);
+        }
+
         // 4. Parse & elaborate commands from `keep` onward.
         loop {
             if is_cancelled() {
@@ -1841,6 +1905,14 @@ impl LspSession {
             cmd_msgs.extend(parse_msgs);
 
             if Frontend::is_eoi(&self.cx.ps, &stx) {
+                service_coop!(eof);
+                if is_cancelled() {
+                    let last_idx = earliest_unlinted_snap!();
+                    let valid_end = self.snapshots[last_idx].raw_end.min(new_text.len());
+                    let _ = self.rollback_to(last_idx, new_text, true);
+                    self.last_text = new_text[..valid_end].to_owned();
+                    return ElaborateOutcome::Cancelled;
+                }
                 flush_import_lints!(true);
                 drain_pending_kernel!();
                 self.cx.e.enter_top_level_command(&stx, &self.fe.file.src);
@@ -2299,29 +2371,7 @@ impl LspSession {
             self.cached_doc = None;
             elaborated_commands += 1;
 
-            if !is_cancelled() {
-                while let Some(action) = poll_action(cmd_raw_end) {
-                    match action {
-                        CooperativeAction::RpcKeepAlive(p) => {
-                            let _ = self.rpc_keep_alive(&p);
-                        }
-                        CooperativeAction::RpcRelease(p) => {
-                            let _ = self.rpc_release(&p);
-                        }
-                        CooperativeAction::Request { id, method, params_json } => {
-                            active_request = Some(id);
-                            flush_import_lints!(true);
-                            drain_pending_kernel!();
-                            let res = self.dispatch_request(&method, &params_json);
-                            check_internal_failure!();
-                            send_response(active_request.take().unwrap(), res);
-                        }
-                    }
-                    if is_cancelled() {
-                        break;
-                    }
-                }
-            }
+            service_coop!(cmd_raw_end);
 
             if terminal {
                 flush_import_lints!(true);
@@ -2434,27 +2484,25 @@ impl LspSession {
         out
     }
 
-    pub(crate) fn collect_module_refs(&mut self, is_cancelled: &dyn Fn() -> bool) -> Result<Option<String>, String> {
+    /// Advance background `$/leap/moduleRefs` collection by at most one uncached snapshot so
+    /// interactive requests and edits can preempt between snapshots; once every snapshot is cached,
+    /// encode and return the notification JSON for `version`.
+    pub(crate) fn step_module_refs(&mut self, version: i64) -> Result<ModuleRefsStep, String> {
         let fm = self.lean_file_map.clone().ok_or_else(|| "fileMap unavailable".to_owned())?;
-        let header = self
-            .snapshots
-            .first_mut()
-            .and_then(|s| s.input(&mut self.cx.e))
-            .ok_or_else(|| "header snapshot unavailable".to_owned())?;
         for i in 0..self.snapshots.len() {
-            if is_cancelled() {
-                return Ok(None);
-            }
             if self.snapshots[i].cached_refs.is_none()
                 && let Some(snap) = self.snapshots[i].input(&mut self.cx.e)
             {
                 let refs = self.cx.e.lean_meta_lsp_collect_snap_refs(fm.borrow(), snap.borrow())?;
                 self.snapshots[i].cached_refs = Some(refs);
+                return Ok(ModuleRefsStep::Pending);
             }
         }
-        if is_cancelled() {
-            return Ok(None);
-        }
+        let header = self
+            .snapshots
+            .first_mut()
+            .and_then(|s| s.input(&mut self.cx.e))
+            .ok_or_else(|| "header snapshot unavailable".to_owned())?;
         let cached: Vec<lean_rt::obj::Obj> = self
             .snapshots
             .iter()
@@ -2463,8 +2511,8 @@ impl LspSession {
         let part_refs: Vec<lean_rt::obj::Ref<'_>> = cached.iter().map(|o| o.borrow()).collect();
         self.cx
             .e
-            .lean_meta_lsp_encode_module_refs(self.doc_version, &self.module_name, header.borrow(), &part_refs)
-            .map(Some)
+            .lean_meta_lsp_encode_module_refs(version, &self.module_name, header.borrow(), &part_refs)
+            .map(ModuleRefsStep::Ready)
     }
 
     pub(crate) fn dispatch_request(&mut self, method: &str, params_json: &str) -> Result<String, String> {

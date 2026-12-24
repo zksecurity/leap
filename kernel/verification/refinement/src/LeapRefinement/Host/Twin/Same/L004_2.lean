@@ -4,18 +4,15 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L004_2
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L000_2
-public import LeapRefinement.Host.Twin.Same.L000_4
-public import LeapRefinement.Host.Twin.Same.L001_1
-public import LeapRefinement.Host.Twin.Same.L002_2
 public import LeapRefinement.Host.Twin.Same.L002_5
-public import LeapRefinement.Host.Twin.Same.L003_1
+public import LeapRefinement.Host.Twin.Same.L003_0
 public import LeapRefinement.Host.Twin.Same.L003_6
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.inductive.reserved_recursor_names_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.inductive.same_term
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.inductive.signature_binder_origins.closure.Insts.CoreOpsFunctionFnOnceTupleU32NodeView.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.inductive.unannotated_loop
@@ -27,5 +24,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.inductive.zero_ran
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.inductive.zero_rank_scan_field_loop2
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.native.Closure.of_loop0_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.native.bitwise_function
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.nbe.Engine.check_constant
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L004_2

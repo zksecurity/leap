@@ -566,6 +566,12 @@ private theorem nested_replace_ctors_outer_eq {ns ns' : inductive.Nested} {s s' 
       | (have h1 := ih _ _ _ _ hl; clear_steps; simp_all only [GenCtxFrame, GenFrame, InputOuterEq, DepFields, BlockExtraFields, and_self])
   exact hLoop ns s 0#usize (r0, ns', s') hr
 
+private theorem recursor_display_outer_eq {s s' : parse.Input} {pre physical display : U32} {part : Str}
+    (h : inductive.recursor_display s pre part physical = .ok (display, s')) : GenCtxFrame s' s := by
+  unfold inductive.recursor_display at h
+  unwind h
+  all_goals cases Result.ok_injective h; exact GenCtxFrame.refl _
+
 private theorem nested_recursor_names_outer_eq {ns : inductive.Nested} {s s' : parse.Input}
     {is0 : Slice inductive.Ind} {rn : Slice U32} {r0}
     {ctors : Slice inductive.Ctor}
@@ -576,10 +582,10 @@ private theorem nested_recursor_names_outer_eq {ns : inductive.Nested} {s s' : p
       inductive.Nested.recursor_names_loop is0 ctors it ns s v1 v2 = Result.ok out → GenCtxFrame out.2 s := by
     partial_induct inductive.Nested.recursor_names_loop
     intro loop ih it s v1 v2 out hl
-    unwind hl
+    unwind hl using [recursor_display_outer_eq]
     all_goals first
-      | (cases Result.ok_injective hl; exact GenCtxFrame.refl _)
-      | exact (ih _ _ _ _ _ hl).trans (GenCtxFrame.refl _)
+      | (cases Result.ok_injective hl; chain_gen_frame)
+      | (have frame := ih _ _ _ _ _ hl; chain_gen_frame)
   unfold inductive.Nested.recursor_names at hr
   unwind hr
   exact hLoop _ s _ _ (r0, s') hr

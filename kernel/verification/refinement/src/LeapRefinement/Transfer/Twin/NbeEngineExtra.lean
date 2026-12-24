@@ -1374,11 +1374,11 @@ private theorem check_constant_any_src {self : core.slice.iter.Iter U32}
     {q rest : Cursor pureSignature} {r : Bool × core.slice.iter.Iter U32}
     (hw : ArenaWF p.1.levels)
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Leap.Host.Twin.Body.StdModel.any.i1755419342.LeapRefinement.Host.Twin.Bodies.L004_2 self p).eval
-      (Leap.Host.Twin.Body.StdModel.any.i1755419342.LeapRefinement.Host.Twin.Bodies.L004_2 self p).entry q = ok (r, rest)) :
+    (h : (Leap.Host.Twin.Body.StdModel.any.i1755419342.LeapRefinement.Host.Twin.Bodies.L004_3 self p).eval
+      (Leap.Host.Twin.Body.StdModel.any.i1755419342.LeapRefinement.Host.Twin.Bodies.L004_3 self p).entry q = ok (r, rest)) :
     core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.any
       nbe.Engine.check_constant.closure.Insts.CoreOpsFunctionFnMutTupleShared1U32Bool self p = ok r := by
-  rw [Leap.Host.Twin.Body.StdModel.any.i1755419342.LeapRefinement.Host.Twin.Bodies.L004_2.eq_body] at h
+  rw [Leap.Host.Twin.Body.StdModel.any.i1755419342.LeapRefinement.Host.Twin.Bodies.L004_3.eq_body] at h
   have hmain : ArenaWF p.1.levels → AllReplies (LegalReply pureClosures own) q →
       StdModel.any (core.iter.traits.iterator.IteratorSliceIter U32)
         nbe.Engine.check_constant.closure.Insts.CoreOpsFunctionFnMutTupleShared1U32Bool self p = ok r := by
@@ -1430,11 +1430,11 @@ private theorem check_constant_find_src {self : core.slice.iter.Iter U32}
     {q rest : Cursor pureSignature} {r : Option U32 × core.slice.iter.Iter U32}
     (hw : ArenaWF p.1.levels)
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Leap.Host.Twin.Body.StdModel.find.i3007632758.LeapRefinement.Host.Twin.Bodies.L004_2 self p).eval
-      (Leap.Host.Twin.Body.StdModel.find.i3007632758.LeapRefinement.Host.Twin.Bodies.L004_2 self p).entry q = ok (r, rest)) :
+    (h : (Leap.Host.Twin.Body.StdModel.find.i3007632758.LeapRefinement.Host.Twin.Bodies.L004_3 self p).eval
+      (Leap.Host.Twin.Body.StdModel.find.i3007632758.LeapRefinement.Host.Twin.Bodies.L004_3 self p).entry q = ok (r, rest)) :
     core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.find
       nbe.Engine.check_constant.closure_1.Insts.CoreOpsFunctionFnMutTupleShared4Shared1U32Bool self p = ok r := by
-  rw [Leap.Host.Twin.Body.StdModel.find.i3007632758.LeapRefinement.Host.Twin.Bodies.L004_2.eq_body] at h
+  rw [Leap.Host.Twin.Body.StdModel.find.i3007632758.LeapRefinement.Host.Twin.Bodies.L004_3.eq_body] at h
   have hmain : ArenaWF p.1.levels → AllReplies (LegalReply pureClosures own) q →
       StdModel.find (core.iter.traits.iterator.IteratorSliceIter U32)
         nbe.Engine.check_constant.closure_1.Insts.CoreOpsFunctionFnMutTupleShared4Shared1U32Bool self p = ok r := by

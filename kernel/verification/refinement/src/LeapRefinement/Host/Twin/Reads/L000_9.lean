@@ -8,7 +8,6 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.str_uncached
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.trim_pass
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.try_packed_uncached
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.unpack_uncached.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
@@ -20,4 +19,5 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.snapshot.STA
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.snapshot.Staged.discard
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.snapshot.encode.write_hints_fresh_loop0_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.synthetic.is_protected
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.synthetic.is_spelling
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L000_9

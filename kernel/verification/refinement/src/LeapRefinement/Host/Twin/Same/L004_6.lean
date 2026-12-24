@@ -6,7 +6,6 @@ public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_0
 public import LeapRefinement.Host.Twin.Same.L000_6
-public import LeapRefinement.Host.Twin.Same.L000_8
 public import LeapRefinement.Host.Twin.Same.L002_0
 public import LeapRefinement.Host.Twin.Same.L003_0
 public import LeapRefinement.Host.Twin.Same.L003_5
@@ -16,16 +15,16 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.parse.views.Input.register_installed_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.parse.views.Input.register_installed_loop1
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.parse.views.Input.reject_copy_name
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.parse.views.Input.relocate_minted_prefix
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.parse.views.Input.screen_copy_names_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.parse.views.Input.view_declaration_name_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.parse.views.ModuleViews.release_dependents
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.parse.views.TheoremPairs.all_theorems
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.parse.views.prop_cheap_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.parse.views.prop_cheap_loop1
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.parse.views.prop_cheap_loop2
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.quotient.family
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.quotient.single_inductive
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.scope_backend.Storage.const_universe_args
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L004_6

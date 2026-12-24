@@ -9,7 +9,6 @@ public import LeapRefinement.Host.Twin.Same.L001_6
 public import LeapRefinement.Host.Twin.Same.L001_7
 public import LeapRefinement.Host.Twin.Same.L003_6
 public import LeapRefinement.Host.Twin.Same.L004_0
-public import LeapRefinement.Host.Twin.Same.L004_6
 public import LeapRefinement.Host.Twin.Same.L004_7
 public import LeapRefinement.Host.Twin.Same.L006_0
 public import LeapRefinement.Host.Twin.Same.L006_1
@@ -28,8 +27,8 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.declaration.identi
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.inductive.Nested.check_container_levels
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.inductive.Nested.check_zero_rank_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.inductive.Nested.has_own_prefix_loop0_loop0
-derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.inductive.Nested.recursor_names
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.inductive.Nested.replace_uncached.closure.Insts.CoreOpsFunctionFnOnceTupleShared3SliceU32Bool.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.inductive.Nested.replace_uncached.closure_2.Insts.CoreOpsFunctionFnMutTupleShared3Shared0PairU32U32Bool.call_mut
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.inductive.Nested.restore_recursor.closure_5.Insts.CoreOpsFunctionFnOnceTupleShared0PairU32U32U32.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.inductive.Nested.source_error_loop0
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L007_0
