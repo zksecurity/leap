@@ -1602,6 +1602,14 @@ struct WsKernelCapture {
 }
 
 impl WsKernelCapture {
+    /// Modules waiting for their imports can still hit the interface cache.
+    /// Only a lane claim proves a module needs building. Completed modules
+    /// retain their claims, while cache hits are published without one.
+    fn due(&self, installed: usize, workspace_claims: &[bool]) -> bool {
+        self.window.contains(&installed)
+            && workspace_claims.iter().filter(|&&claimed| claimed).nth(MIN_WS_KERNEL_IMAGE_MODULES - 1).is_some()
+    }
+
     fn fits(&self, image: Option<&Path>, replayed: u64) -> bool {
         let base = match (self.restaged_bytes, image) {
             (Some(bytes), _) => bytes,
@@ -4735,7 +4743,7 @@ impl<'a> Zygote<'a> {
         let dep_end = self.layout.dep_end;
         let Some(kernel) = self.cx.e.m.kernel.as_mut() else { return };
         let ws_len = kernel.installed_sections().len().saturating_sub(dep_end);
-        if !capture.window.contains(&ws_len) || kernel.has_retired_alive() {
+        if kernel.has_retired_alive() || !capture.due(ws_len, &self.lane.claimed[dep_end..]) {
             return;
         }
         let replayed = kernel.replayed_since_image();
@@ -8922,11 +8930,17 @@ mod stand_in_validation_tests {
         assert_eq!(ws_capture_window(15, 938), None);
         assert_eq!(ws_capture_window(16, 16), None);
         assert_eq!(ws_capture_window(16, 25), Some(16..25));
-        let window = ws_capture_window(16, 939).unwrap();
-        assert!(!window.contains(&468));
-        assert!(window.contains(&469));
-        assert!(window.contains(&500)); // A temporary restage finished late.
-        assert!(!window.contains(&939));
+        let capture = WsKernelCapture {
+            cache_source: Default::default(), window: ws_capture_window(393, 939).unwrap(), restaged_bytes: None,
+        };
+        let mut claims = [false; 939];
+        claims[500..515].fill(true);
+        assert!(!capture.due(547, &claims));
+        claims[801] = true;
+        assert!(!capture.due(468, &claims));
+        assert!(capture.due(469, &claims));
+        assert!(capture.due(547, &claims)); // The sixteenth claim or a temporary restage finished late.
+        assert!(!capture.due(939, &claims));
     }
 
     #[test]
