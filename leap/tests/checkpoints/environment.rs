@@ -1001,7 +1001,7 @@ fn lean_runs_files_named_like_built_modules() {
     for (path, source) in [
         ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
         ("lakefile.toml", "name = \"p\"\ndefaultTargets = [\"Hello\", \"app\"]\n[[lean_lib]]\nname = \"Hello\"\n[[lean_exe]]\nname = \"app\"\nroot = \"Main\"\n"),
-        ("Hello/x-y.lean", "syntax \"xy\" : term\nmacro_rules | `(xy) => `(\"hello\")\ndef q := 1\n@[simp] theorem q_eq : q = 1 := rfl\nclass C where v : Nat\ninstance : C := ⟨7⟩\ndef main : IO Unit := IO.println \"x-y\"\n"),
+        ("Hello/x-y.lean", "syntax \"xy\" : term\nmacro_rules | `(xy) => `(\"hello\")\ndef q := 1\n@[simp] theorem q_eq : q = 1 := rfl\nclass C where v : Nat\ninstance : C := ⟨7⟩\n#eval q\ndef main : IO Unit := IO.println \"x-y\"\n"),
         ("Hello/Use.lean", "import Hello.«x-y»\ndef use := xy\nexample : q = 1 := by simp only [q_eq]\ntheorem two : q + 1 = 2 := by simp\ndef v := C.v\n"),
         ("Hello.lean", "import Hello.Use\ndef hello := use\ndef main : IO Unit := IO.println hello\n"),
         ("Main.lean", "import Lean\ndef main (args : List String) : IO Unit := IO.println s!\"main {args}\"\n"),
@@ -1025,6 +1025,7 @@ fn lean_runs_files_named_like_built_modules() {
     assert!(code == Some(1) && out.starts_with("scripts/Over.lean:1:0: error: unknown module prefix 'Hello'\n"), "{code:?}\n{out}\n{err}");
     let (code, out, err) = run(&["build"]);
     assert_eq!(code, Some(0), "{out}\n{err}");
+    assert!(format!("{out}{err}").contains("Hello/x-y.lean:7:0: 1"), "{out}\n{err}");
     for (args, expected) in [
         (&["env", "lean", "--run", "Hello.lean"][..], "hello\n"),
         (&["env", "lean", "--run", "Hello/x-y.lean"], "x-y\n"),
