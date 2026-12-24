@@ -211,6 +211,10 @@ pub struct KernelSources {
     /// Packed dependency slots in the kernel image, and its first free slot.
     pub(crate) image_slots: Option<(Vec<u32>, u32)>,
     pub image: Option<(std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>)>,
+    /// Dependency-only kernel image preserved when `image` is replaced with a workspace kernel image, so an import
+    /// root whose workspace modules were rebuilt after the workspace image was captured can replay against the clean
+    /// dependency base without colliding on stale workspace slots.
+    pub(crate) dep_image: Option<(std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>)>,
     /// First workspace module index (`full_deps` in a build, `layout.deps` in LSP): modules at or above this index are
     /// workspace modules, logically loaded for `importModules` only when imported by the current module.
     pub(crate) workspace_start: Option<u32>,
@@ -2122,7 +2126,22 @@ impl BuildKernel {
             w.done()?;
             return Ok(kernel);
         }
-        let (path, sections) = sources.image.as_ref().ok_or("an import root's kernel needs the dependencies' image")?;
+        let mut use_dep_image = false;
+        if let Some((_, img_secs)) = &sources.image {
+            for (module, at, _) in imported {
+                let mapped_idx = sources.image_index(module.index);
+                if img_secs.iter().any(|&(k, h)| k == mapped_idx && h != at.hash) {
+                    use_dep_image = true;
+                    break;
+                }
+            }
+        }
+        let (path, sections) = if use_dep_image {
+            sources.dep_image.as_ref().or(sources.image.as_ref())
+        } else {
+            sources.image.as_ref()
+        }
+        .ok_or("an import root's kernel needs the dependencies' image")?;
         w.request(&Request::LoadRootImage(path.clone(), sections.clone()));
         w.done()?;
         let img_unexposed = sources.image_hidden(&sources.unexposed_defs, sections);
@@ -2130,17 +2149,29 @@ impl BuildKernel {
             w.request(&Request::RegisterUnexposedDefs(img_unexposed));
             w.done()?;
         }
-        if !sources.registered.is_empty() {
-            w.request(&Request::RegisterModules(sources.registered.clone()));
+        let mut to_register = sources.registered.clone();
+        let mut registered_ids: FxHashSet<u32> = to_register.iter().map(|&(k, _)| k).collect();
+        let in_image: FxHashMap<u32, crate::artifact::Hash> = sections.iter().copied().collect();
+        for (module, _, _) in imported {
+            let mapped_idx = sources.image_index(module.index);
+            if !in_image.contains_key(&mapped_idx) && registered_ids.insert(mapped_idx) {
+                to_register.push((mapped_idx, module.name.clone()));
+            }
+        }
+        if !to_register.is_empty() {
+            w.request(&Request::RegisterModules(to_register));
             w.done()?;
         }
         let mut in_flight = 0usize;
         for (module, at, from_user_cache) in imported {
+            let mut mapped = sources.image_module(module.clone());
+            if in_image.get(&mapped.index) == Some(&at.hash) {
+                continue;
+            }
             if in_flight >= 32 {
                 w.done()?;
                 in_flight -= 1;
             }
-            let mut mapped = sources.image_module(module.clone());
             if let Some(names) = sources.unexposed_defs.get(&module.index) {
                 mapped.unexposed_defs = names.clone();
             }
@@ -10106,6 +10137,7 @@ mod tests {
         let trust_log = w.trust_log_path().map(std::path::Path::to_path_buf);
         let sources = KernelSources {
             image: Some((base_img.clone(), vec![(0, h0)])),
+            dep_image: None,
             image_slots: None,
             workspace_start: None,
             registered: vec![(1, "M1".into())],
@@ -10643,6 +10675,7 @@ mod tests {
 
         let sources = KernelSources {
             image: Some((boot_img.clone(), vec![(0, h0)])),
+            dep_image: None,
             image_slots: None,
             workspace_start: None,
             registered: vec![(1, "M1".into()), (2, "M2".into()), (3, "M3".into()), (4, "M4".into())],

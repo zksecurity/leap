@@ -1339,6 +1339,36 @@ impl Info {
         info
     }
 
+    /// Like [`Self::clone_module_view`], additionally folding records from on-demand imported workspace modules that
+    /// are visible in `visible` without modifying `self` or `self.views`.
+    pub(crate) fn clone_module_view_with_records(
+        &mut self,
+        names: &mut Names,
+        modules: &crate::modules::Modules,
+        visible: &crate::modules::ModuleSet,
+        instances: usize,
+        extra: &[(u32, std::sync::Arc<Vec<Record>>)],
+    ) -> Self {
+        if !extra.iter().any(|&(u, _)| visible.contains(u)) {
+            return self.clone_module_view(names, modules, visible, instances);
+        }
+        let views = std::mem::take(&mut self.views);
+        let mut info = self.clone();
+        self.views = views;
+        if info.instances.len() > instances { info.instances.truncate(instances); }
+        for &(u, ref records) in extra {
+            if visible.contains(u) {
+                for r in records.iter() {
+                    if !matches!(r, Record::ExtraModUse { .. }) {
+                        info.apply_record(names, r, u, None, false);
+                    }
+                }
+            }
+        }
+        info.module_view(names, modules, visible);
+        info
+    }
+
     /// Go back to `saved`, a clone of this one, keeping the module views built since. `saved` must be a state of the
     /// view this one materializes: its view fields hold its own view's entries, and another view's would bring that
     /// view's instances, attributes and coercions into this one.

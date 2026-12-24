@@ -85,6 +85,8 @@ pub trait Core: 'static {
     fn module_base_len(&self) -> usize;
     /// Constants added on the current module/realization branch since [`Self::module_base_len`].
     fn local_const_len(&self) -> usize;
+    /// Whether constant `i` belongs to a concrete module other than the current one.
+    fn is_other_module_const(&self, _i: usize) -> bool { false }
     fn info(&self) -> &Info;
     fn info_mut(&mut self) -> &mut Info;
     fn k(&self) -> &Known;
@@ -905,10 +907,11 @@ impl Core for Meta {
         }
         let current_loaded = current.map(|c| modules.loaded(c));
         let workspace_start = self.root_kernels.sources.workspace_start;
+        let on_demand = &self.on_demand_loaded;
         let mut uses_workspace = false;
         let mut check_loaded = |j: u32| -> bool {
             if workspace_start.is_some_and(|ws| j >= ws) {
-                if !current_loaded.as_ref().is_some_and(|cl| cl.contains(j)) {
+                if !current_loaded.as_ref().is_some_and(|cl| cl.contains(j)) && !on_demand.contains(&j) {
                     return false;
                 }
                 uses_workspace = true;
@@ -971,7 +974,10 @@ impl Core for Meta {
         self.import_revision.map_or(self.env.imported_len(), |(_, n)| n)
     }
     fn local_const_len(&self) -> usize {
-        self.env.len().min(self.environment_limit).saturating_sub(self.module_base_len())
+        self.env.len().min(self.environment_limit).saturating_sub(self.module_base_len() + self.on_demand_consts)
+    }
+    fn is_other_module_const(&self, i: usize) -> bool {
+        self.modules.as_ref().is_some_and(|ms| ms.is_other_module_const(i))
     }
     fn info(&self) -> &Info {
         &self.info
@@ -1242,7 +1248,8 @@ impl Core for Meta {
             self.env.forget(n);
             // Its earlier installations, which branches Lean code went back from had, leave with it.
             let base = self.module_base_len();
-            self.env.unlist(n, |i| i < base);
+            let modules = self.modules.as_ref();
+            self.env.unlist(n, |i| i < base || modules.is_some_and(|ms| ms.is_other_module_const(i)));
         }
         retracted.retain(|installation| !names.contains(&installation.name));
         // The caches keyed by the names or by terms naming them answer for the constants that left.

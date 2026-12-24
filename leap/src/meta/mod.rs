@@ -2072,6 +2072,21 @@ pub struct Meta {
     /// The constant index right after the current module's imports (`enter_module`): its revision and length; before
     /// a module, every constant is an import.
     pub(crate) import_revision: Option<(usize, usize)>,
+    /// Workspace modules installed into this process's `env`/`info`/`exts`/`root_kernels.sources` (built or restored
+    /// from cache), mapped to their artifact hash.
+    pub(crate) installed_workspace: FxHashMap<u32, crate::artifact::Hash>,
+    /// Workspace modules cleared for `importModules` in the current module (verified against `UserCache` and installed).
+    pub(crate) on_demand_loaded: rustc_hash::FxHashSet<u32>,
+    /// Revision on the off-main `env` branch holding workspace modules loaded on demand during the current module.
+    pub(crate) on_demand_env_revision: Option<usize>,
+    /// Number of constants appended to `env` by on-demand workspace loads since `import_revision`.
+    pub(crate) on_demand_consts: usize,
+    /// `(module, name, env_index)` for constants appended on the off-main branch, settled onto the main branch on the
+    /// next `enter_module`.
+    pub(crate) on_demand_const_indices: Vec<(u32, Name, usize)>,
+    /// Decoded `Record`s of on-demand workspace modules, folded into `import_root_environment`'s `Info` without
+    /// mutating the current module's `self.info`.
+    pub(crate) on_demand_records: Vec<(u32, std::sync::Arc<Vec<crate::record::Record>>)>,
     /// The modules the current module's environment has, all when none (`Modules::loaded`).
     pub loaded: Option<crate::modules::ModuleSet>,
     /// Effective `import all` modules, in environment order, excluding the current module.
@@ -2361,6 +2376,12 @@ impl Meta {
             visible: None,
             visible_constants: None,
             import_revision: None,
+            installed_workspace: Default::default(),
+            on_demand_loaded: Default::default(),
+            on_demand_env_revision: None,
+            on_demand_consts: 0,
+            on_demand_const_indices: Vec::new(),
+            on_demand_records: Vec::new(),
             loaded: None,
             import_all_modules: Vec::new(),
             exporting: true,

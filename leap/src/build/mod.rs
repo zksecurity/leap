@@ -33,6 +33,7 @@ pub(crate) mod slim_image;
 pub(crate) mod toml_parse;
 pub(crate) mod toml_workspace;
 pub(crate) mod user_cache;
+pub(crate) mod workspace_imports;
 pub mod write;
 
 use std::path::{Path, PathBuf};

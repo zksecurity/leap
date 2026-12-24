@@ -17821,6 +17821,9 @@ fn import_root_of<C: Core>(rt: &mut Rt<H<C>>, key: realize::ImportKey, opts: Ref
     let env = match realize::reused_import_root(rt, &key, opts)? {
         Some(env) => env,
         None => {
+            if let Err(err) = super::ensure_workspace_imports(rt, &key.0) {
+                return Ok(Err(user_error_raw(&format!("importModules: {err}"))));
+            }
             rt.host.exts.import_roots += 1;
             let root_name = Obj::<lean::Name>::of_str(&format!("_leap_import_root_{}", rt.host.exts.import_roots));
             let root = super::syntax::native_name_ref(&mut rt.host, root_name.borrow());

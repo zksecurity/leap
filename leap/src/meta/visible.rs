@@ -484,6 +484,70 @@ impl Meta {
             kernel.published(&self.st, &self.env, i);
         }
     }
+    /// Register an artifact-backed constant for an unimported workspace module `module` loaded on demand during
+    /// `Lean.importModules`, without touching the current module's kernel or elaboration generation.
+    pub(crate) fn add_lazy_const_for_module(&mut self, module: u32, name: Name, source: (u32, u32), lparams: u32, export: Exported) -> usize {
+        let i = match self.env.index_of(name) {
+            Some(_) => self.env.push_repeated_lazy(name, source, lparams),
+            None => self.env.push_lazy(name, source, lparams),
+        };
+        if self.realization_parent.is_some()
+            && let Some(modules) = self.installed_slot().as_mut()
+        {
+            modules.push_lazy_const(module, i, export);
+        }
+        if let Some(modules) = self.modules.as_mut() {
+            modules.push_lazy_const(module, i, export);
+        }
+        self.on_demand_consts += 1;
+        self.on_demand_const_indices.push((module, name, i));
+        i
+    }
+    /// Adopt an existing imported constant for an unimported workspace module `module` loaded on demand during
+    /// `Lean.importModules`, when `module`'s import closure already defines the matching constant.
+    pub(crate) fn adopt_const_for_module(&mut self, module: u32, loaded: &ModuleSet, visible: &ModuleSet, c: &Const, export: Exported) -> bool {
+        let Some(i) = self.loaded_copy_in(module, loaded, visible, c.name) else { return false };
+        if !self.can_adopt_const_at(i, c) {
+            return false;
+        }
+        let mut k = self.env.at(&self.st, i).clone();
+        let record_exact = self.installed_modules().is_some_and(|ms| ms.is_lossy(ms.of_const(i)) && !ms.is_lossy(module));
+        if record_exact {
+            k.ty = self.st.persist(c.ty).expect("the persistent segment is full");
+        }
+        if self.realization_parent.is_some()
+            && let Some(modules) = self.installed_slot().as_mut()
+        {
+            modules.adopt(module, i, &k, export);
+        }
+        if let Some(modules) = self.modules.as_mut() {
+            modules.adopt(module, i, &k, export);
+        }
+        self.env.point(i);
+        true
+    }
+    /// Settle workspace modules loaded on demand during the previous module onto the main `env` branch and `info`
+    /// before entering the next module in the same lane.
+    pub(crate) fn settle_on_demand_workspace_imports(&mut self) {
+        self.on_demand_loaded.clear();
+        if self.on_demand_const_indices.is_empty() && self.on_demand_records.is_empty() {
+            self.on_demand_env_revision = None;
+            self.on_demand_consts = 0;
+            return;
+        }
+        for (_, name, idx) in self.on_demand_const_indices.drain(..) {
+            self.env.attach_index(name, idx);
+        }
+        for (u, records) in self.on_demand_records.drain(..) {
+            for r in records.iter() {
+                if !matches!(r, crate::record::Record::ExtraModUse { .. }) {
+                    self.info.apply_record(&mut self.st.names, r, u, None, false);
+                }
+            }
+        }
+        self.on_demand_env_revision = None;
+        self.on_demand_consts = 0;
+    }
     /// `c`, the module's checked constant of its name, in place of the installation the module's elaboration had
     /// (a refused declaration's preliminary constant): the modules after it see `c`.
     pub fn install_checked_const(&mut self, c: Const) {
@@ -1080,6 +1144,7 @@ impl Meta {
     /// Elaborate the following declarations as declarations of `module`: see only its import closure and itself.
     /// Cross-declaration results that depend on what is visible (instance answers and candidates) are dropped.
     pub fn enter_module(&mut self, module: Name) {
+        self.settle_on_demand_workspace_imports();
         self.simp_entries.clear();
         // No environment layer of an earlier module can be selected again: its journals' entries, taken in that
         // module's view, are settled before the view changes.
@@ -1142,6 +1207,7 @@ impl Meta {
     /// `info.views` / `inst_trie` / `synth` state. Call [`Self::ensure_stand_in_elaboration_view`] lazily only when
     /// a stand-in module actually runs `MetaM` (`no_index` simp keys) or realizes `sparse_cases_on`.
     pub fn enter_module_for_stand_in(&mut self, module: Name) {
+        self.settle_on_demand_workspace_imports();
         self.simp_entries.clear();
         self.settle_record_layers();
         self.root_kernels.close();
@@ -1211,6 +1277,7 @@ impl Meta {
     /// its prefixes. The lane still computes import ranks, resolves repeated constants and activates
     /// instances.
     pub fn enter_module_for_restore(&mut self, module: Name, warm_views: bool) {
+        self.settle_on_demand_workspace_imports();
         self.simp_entries.clear();
         self.settle_record_layers();
         self.root_kernels.close();

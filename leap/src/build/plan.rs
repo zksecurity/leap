@@ -223,14 +223,17 @@ impl Module {
 }
 
 const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0002";
-const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0002";
+const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0003";
 
-/// Extra metadata carried alongside a per-invocation run plan (`LPRN0002`) so trimmed workspace run plans
-/// preserve precomputed native keys and precompiled dependency module names without shipping full dependency rows.
+/// Extra metadata carried alongside a per-invocation run plan (`LPRN0003`) so trimmed workspace run plans
+/// preserve precomputed native keys, precompiled dependency module names, and workspace catalog location without
+/// shipping full dependency rows.
 #[derive(Default)]
 pub struct RunPlanMeta {
     pub native_keys: Option<std::collections::HashMap<String, String>>,
     pub precompiled_deps: Vec<String>,
+    pub catalog_file: Option<PathBuf>,
+    pub kept_dir: Option<PathBuf>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -736,18 +739,28 @@ impl Plan {
         out
     }
 
-    /// Encode a per-invocation run plan (`LPRN0002`), optionally carrying precomputed transitive native
-    /// fingerprints for the kept modules and the names of precompiled dependency modules omitted by trimming.
+    /// Encode a per-invocation run plan (`LPRN0003`), optionally carrying precomputed transitive native
+    /// fingerprints for the kept modules, precompiled dependency module names omitted by trimming, and the workspace
+    /// catalog/kept paths for on-demand `importModules` resolution.
     pub fn to_run_bin(
         &self,
         native_keys: Option<&std::collections::HashMap<String, String>>,
         precompiled_deps: &[String],
+        catalog_file: Option<&Path>,
+        kept_dir: Option<&Path>,
     ) -> Vec<u8> {
         let bin = PlanBin::from_plan(self);
         let keys: Option<Vec<(String, String)>> = native_keys.map(|m| {
             m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
         });
-        let body = bincode::serialize(&(bin, keys, precompiled_deps)).expect("serialize binary run plan");
+        let body = bincode::serialize(&(
+            bin,
+            keys,
+            precompiled_deps,
+            catalog_file.map(Path::to_path_buf),
+            kept_dir.map(Path::to_path_buf),
+        ))
+        .expect("serialize binary run plan");
         let mut out = Vec::with_capacity(RUN_PLAN_BIN_MAGIC.len() + body.len());
         out.extend_from_slice(RUN_PLAN_BIN_MAGIC);
         out.extend_from_slice(&body);
@@ -764,11 +777,16 @@ impl Plan {
     /// Decode a per-invocation run plan previously encoded by [`Plan::to_run_bin`].
     pub fn from_run_bin(bytes: &[u8]) -> Option<(Plan, RunPlanMeta)> {
         let body = bytes.strip_prefix(RUN_PLAN_BIN_MAGIC)?;
-        let (bin, keys, precompiled_deps): (PlanBin, Option<Vec<(String, String)>>, Vec<String>) =
-            bincode::deserialize(body).ok()?;
+        let (bin, keys, precompiled_deps, catalog_file, kept_dir): (
+            PlanBin,
+            Option<Vec<(String, String)>>,
+            Vec<String>,
+            Option<PathBuf>,
+            Option<PathBuf>,
+        ) = bincode::deserialize(body).ok()?;
         let plan = bin.into_plan().ok()?;
         let native_keys = keys.map(|v| v.into_iter().collect());
-        Some((plan, RunPlanMeta { native_keys, precompiled_deps }))
+        Some((plan, RunPlanMeta { native_keys, precompiled_deps, catalog_file, kept_dir }))
     }
 
     /// The modules of the workspace's other packages in plan order (without canonical topological sorting),
@@ -4629,8 +4647,8 @@ mod tests {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         let precompiled_deps = vec!["Dep.Native".to_owned()];
-        let bytes = trimmed.to_run_bin(Some(&kept_keys), &precompiled_deps);
-        let (decoded, meta) = Plan::from_run_bin(&bytes).expect("decode LPRN0002");
+        let bytes = trimmed.to_run_bin(Some(&kept_keys), &precompiled_deps, None, None);
+        let (decoded, meta) = Plan::from_run_bin(&bytes).expect("decode LPRN0003");
         assert_eq!(decoded.modules.len(), 1);
         assert_eq!(decoded.precompiled_modules(&meta.precompiled_deps), vec!["Dep.Native".to_owned()]);
         assert_eq!(full_pre.precompiled_modules(&[]), vec!["Dep.Native".to_owned()]);

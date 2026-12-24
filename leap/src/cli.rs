@@ -5309,7 +5309,16 @@ impl Workspace {
         };
         let path = self.state.join(format!("plan-run-{}.bin", unique_suffix()));
         let guard = TempPath::new(path.clone());
-        let bytes = run_plan.to_run_bin(kept_native_keys.as_ref(), &precompiled_deps);
+        let leap = std::env::current_exe().expect("this executable");
+        let resolver = self.resolver_path();
+        let catalog_file = self.workspace_catalog_entry(&resolver, &leap).join("value.json");
+        let kept_dir = self.kept();
+        let bytes = run_plan.to_run_bin(
+            kept_native_keys.as_ref(),
+            &precompiled_deps,
+            Some(catalog_file.as_path()),
+            Some(kept_dir.as_path()),
+        );
         std::fs::write(&path, bytes).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
         guard
     }

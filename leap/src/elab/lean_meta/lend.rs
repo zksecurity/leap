@@ -115,7 +115,7 @@ impl<C: Core> std::ops::DerefMut for Entered<'_, C> {
 }
 
 /// The runtime's way to the native elaborator and to native code that may enter the layer.
-pub(super) trait Lend<C: Core> {
+pub(crate) trait Lend<C: Core> {
     /// Lend the runtime to the native code the caller runs next, until it uses the runtime again: native code that
     /// enters the layer meanwhile gets this runtime.
     fn lend(&mut self);

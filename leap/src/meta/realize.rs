@@ -484,14 +484,21 @@ impl Meta {
         // The constants Lean code adds to the environment are the root's, which its view sees.
         let mut root_modules = modules.clone();
         root_modules.current = Some(r);
-        let mut info = self.info.clone_module_view(&self.st.names, &root_modules, &visible, self.local.base);
-        info.instances.truncate(self.local.base);
+        let info = self.info.clone_module_view_with_records(
+            &mut self.st.names,
+            &root_modules,
+            &visible,
+            self.local.base,
+            &self.on_demand_records,
+        );
         let mut local = super::localinst::LocalInsts::imported(&info);
         local.base = info.instances.len();
         let trie = info.inst_trie.clone();
         let parameters = self.xcands.parameters(info.instances.len());
+        let revision = self.on_demand_env_revision
+            .unwrap_or_else(|| self.import_revision.map_or(self.env.revision(), |(rev, _)| rev));
         Environment {
-            exporting: false, revision: self.env.revision(), constants: self.env.len(),
+            exporting: false, revision, constants: self.env.len(),
             visible_constants: Some(visible.clone()),
             registrations: self.xcache.registrations(), parameters, local, info, modules: Some(root_modules),
             wf: self.env.tables.wf.clone(), wf_multi: self.env.tables.wf_multi.clone(),
@@ -519,7 +526,7 @@ impl Meta {
         }
     }
 
-    fn installed_slot(&mut self) -> &mut Option<crate::modules::Modules> {
+    pub(crate) fn installed_slot(&mut self) -> &mut Option<crate::modules::Modules> {
         match &mut self.realization_parent {
             Some(parent) => &mut parent.installed,
             None => &mut self.modules,

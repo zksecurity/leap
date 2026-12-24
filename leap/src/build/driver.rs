@@ -358,7 +358,7 @@ fn build_with(
     let _set_reader_lease = super::deps::acquire_reader_lease(&set.dir);
     #[derive(serde::Deserialize)]
     struct Precompile { precompile: bool }
-    let (settings, plan_precompiled, leap_only, olean_only, skip_precompile, mut native_keys) = match inputs {
+    let (settings, plan_precompiled, leap_only, olean_only, skip_precompile, mut native_keys, run_catalog_file, run_kept_dir) = match inputs {
         super::Inputs::Stock { project, .. } => {
             let targets: Vec<_> = (full_deps..layout.names.len()).filter(|&k| selected[k]).map(|k| layout.names[k].as_str()).collect();
             let mut settings = super::options::resolve(project, lake_workspace, &targets);
@@ -373,7 +373,7 @@ fn build_with(
                 .filter(|(_, row)| serde_json::from_str::<Precompile>(row.get()).expect("a resolved module's precompile flag").precompile)
                 .map(|(m, _)| m.clone())
                 .collect();
-            (settings, plan_precompiled, false, false, rustc_hash::FxHashSet::default(), std::collections::HashMap::new())
+            (settings, plan_precompiled, false, false, rustc_hash::FxHashSet::default(), std::collections::HashMap::new(), None, None)
         }
         super::Inputs::Plan { plan, .. } => {
             let (rows, run_meta) = loaded_plan
@@ -383,7 +383,16 @@ fn build_with(
             crate::elab::lean_meta::precompiled::set_natives(resolved.files);
             let plan_precompiled = rows.precompiled_modules(&run_meta.precompiled_deps);
             let buildable: rustc_hash::FxHashSet<&str> = layout.names[full_deps..].iter().map(String::as_str).collect();
-            (rows.settings_for(&buildable), plan_precompiled, rows.leap_only, rows.olean_only, resolved.unverified_modules, resolved.fingerprints)
+            (
+                rows.settings_for(&buildable),
+                plan_precompiled,
+                rows.leap_only,
+                rows.olean_only,
+                resolved.unverified_modules,
+                resolved.fingerprints,
+                run_meta.catalog_file,
+                run_meta.kept_dir,
+            )
         }
     };
     let mut settings = share_settings(settings);
@@ -397,6 +406,9 @@ fn build_with(
     };
     let workspace = std::env::current_dir().unwrap_or_default();
     let set_hashes: Vec<crate::artifact::Hash> = set.modules.iter().map(|m| m.hash).collect();
+    let dep_kernel_hashes: Vec<crate::artifact::Hash> = set.modules.iter()
+        .map(|m| m.directory.place(crate::artifact::Section::Kernel).expect("dep kernel section").2)
+        .collect();
     let mut set_digests = super::interface::dep_set_digests(&set);
     // The toolchain's set the build lies over, which its artifacts and cache keys name, whatever of the rest the
     // dependency set holds.
@@ -1042,6 +1054,27 @@ fn build_with(
         .unwrap_or_else(|| panic!("{}: failed to restore program module from dependency set", dep_mod.header.module));
         held.present[k] = true;
         cx.e.reset();
+    }
+    if matches!(inputs, super::Inputs::Plan { .. }) && !toolchain {
+        let resolver_cache = super::user_cache::UserCache::open();
+        crate::elab::lean_meta::set_workspace_import_resolver(Some(
+            super::workspace_imports::WorkspaceImportResolver::new(
+                resolver_cache,
+                base,
+                set_hashes.clone(),
+                dep_kernel_hashes,
+                &layout,
+                settings.clone(),
+                native_keys.clone(),
+                leap_only,
+                preferred_stand_ins.clone(),
+                workspace.clone(),
+                run_catalog_file.clone(),
+                run_kept_dir.clone(),
+            ),
+        ));
+    } else {
+        crate::elab::lean_meta::set_workspace_import_resolver(None);
     }
     let top_out = out;
     let lane_out;
@@ -5403,13 +5436,17 @@ fn discard_prefix(cx: &mut Cx, m: &str, start: usize) -> bool {
 
 /// Forget the environment's constants from the `start`-th on: a module's partial build.
 pub(super) fn forget_since(meta: &mut crate::meta::Meta, start: usize) {
-    let partial: Vec<crate::name::Name> = (start..meta.env.len()).map(|i| meta.env.name_at(i)).collect();
     let cur_mod = meta.modules.as_ref().and_then(|m| m.current);
+    let partial: Vec<crate::name::Name> = (start..meta.env.len())
+        .filter(|&i| !meta.modules.as_ref().is_some_and(|ms| ms.is_other_module_const(i)))
+        .map(|i| meta.env.name_at(i))
+        .collect();
     for n in partial {
-        if meta.env.index_of(n).is_some_and(|i| i >= start) {
+        if meta.env.index_of(n).is_some_and(|i| i >= start && !meta.modules.as_ref().is_some_and(|ms| ms.is_other_module_const(i))) {
             meta.env.forget(n);
         }
-        meta.env.unlist(n, |i| i < start);
+        let modules = meta.modules.as_ref();
+        meta.env.unlist(n, |i| i < start || modules.is_some_and(|ms| ms.is_other_module_const(i)));
         meta.env.remove_wf_for_module(n, cur_mod);
         meta.env.remove_structural_for_module(n, cur_mod);
     }
@@ -6738,6 +6775,9 @@ fn store_artifact_opt(cx: &mut Cx, k: usize, origin: crate::artifact::Origin, co
     sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, false));
     sources.partial_axioms = cx.artifacts.partial_axioms().to_vec();
     sources.unexposed_defs = cx.artifacts.unexposed_defs().clone();
+    if sources.workspace_start.is_some_and(|ws| k as u32 >= ws) {
+        cx.e.m.installed_workspace.insert(k as u32, hash);
+    }
     Ok(Some(artifact))
 }
 

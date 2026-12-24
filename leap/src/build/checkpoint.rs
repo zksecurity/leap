@@ -820,6 +820,10 @@ fn install_prefetched_artifact_timed(
                 res.unwrap_or_else(|e| panic!("{module}: registering preinstalled ws unexposed defs: {e}"));
             }
         }
+        let at = crate::kernel::worker::SectionAt { path: artifact.path.clone(), offset: kernel_offset as u64, len: kernel_len as u64, hash: kernel_hash };
+        let modules = meta.modules.as_ref().expect("the build's modules");
+        let native = cx.artifacts.native(k, modules);
+        meta.root_kernels.sources.imported.push((crate::kernel::worker::NativeModule { partial_axioms: Vec::new(), ..native }, at, from_user_cache));
         if meta.root_kernels.sources.partial_axioms.len() == prev_partial_axioms {
             meta.root_kernels.sources.partial_axioms.extend_from_slice(&cx.artifacts.partial_axioms()[prev_partial_axioms..]);
         } else {
@@ -916,6 +920,9 @@ fn install_prefetched_artifact_timed(
         }).collect());
     }
     cx.artifacts.set(k, final_hash, artifact.header.origin);
+    if meta.root_kernels.sources.workspace_start.is_some_and(|ws| k as u32 >= ws) {
+        meta.installed_workspace.insert(k as u32, final_hash);
+    }
     let is_module = output.visibility.get("module").and_then(|v| v.as_bool()).unwrap_or(false);
     let self_d = output.self_digests.unwrap_or_else(|| super::interface::SelfDigests::opaque(final_hash));
     cx.artifacts.set_digests(k, is_module, self_d);
@@ -1663,6 +1670,21 @@ impl WsFallbackDep {
             Self::BuildOnDemand { expected_sections, .. } => expected_sections,
         }
     }
+
+    fn dep_image(&self) -> Option<(std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>)> {
+        match self {
+            Self::Ready(image) => Some((image.lease.path.join("kernel.image"), image.sections.clone())),
+            Self::BuildOnDemand { source, key, expected_sections, .. } => {
+                if let Some(lease) = super::cache::Lease::try_acquire_bundled(key) {
+                    Some((lease.path.join("kernel.image"), expected_sections.clone()))
+                } else {
+                    let root = super::cache::cache_root(source);
+                    let (dir, _lease) = super::cache::try_lease_existing(&root, key)?;
+                    Some((dir.join("kernel.image"), expected_sections.clone()))
+                }
+            }
+        }
+    }
 }
 
 struct WsKernelFallback {
@@ -2158,6 +2180,9 @@ impl<'a> Zygote<'a> {
             match load_res {
                 Ok(()) => {
                     super::cache::touch_lease(&ws_root, &pre.cache_key);
+                    if self.cx.e.m.root_kernels.sources.dep_image.is_none() {
+                        self.cx.e.m.root_kernels.sources.dep_image = fallback_dep.dep_image();
+                    }
                     self.cx.e.m.root_kernels.sources.image = Some((ws_img_path, pre.sections.clone()));
                     self.cx.e.m.root_kernels.sources.partial_axioms = self.cx.artifacts.partial_axioms().to_vec();
                     self.cx.e.m.root_kernels.sources.unexposed_defs = self.cx.artifacts.unexposed_defs().clone();
@@ -2254,6 +2279,9 @@ impl<'a> Zygote<'a> {
                 match load_res {
                     Ok(()) => {
                         super::cache::touch_lease(&ws_root, &cache_key);
+                        if self.cx.e.m.root_kernels.sources.dep_image.is_none() {
+                            self.cx.e.m.root_kernels.sources.dep_image = fallback_dep.dep_image();
+                        }
                         self.cx.e.m.root_kernels.sources.image = Some((ws_img_path, ws_sections.clone()));
                         self.cx.e.m.root_kernels.sources.partial_axioms = self.cx.artifacts.partial_axioms().to_vec();
                         self.cx.e.m.root_kernels.sources.unexposed_defs = self.cx.artifacts.unexposed_defs().clone();

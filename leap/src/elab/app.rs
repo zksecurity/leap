@@ -554,7 +554,10 @@ impl<C: Core> Elab<C> {
         let consts0 = self.m.env().len();
         let r = f(self);
         let mut added: Vec<(Name, Vec<Name>, Expr)> = Vec::new();
-        for c in self.m.env().since(self.m.st_ref(), consts0) {
+        for (offset, c) in self.m.env().since(self.m.st_ref(), consts0).enumerate() {
+            if self.m.is_other_module_const(consts0 + offset) {
+                continue;
+            }
             if let crate::env::Kind::Def { value, .. } = c.kind {
                 added.push((c.name, c.lparams.clone(), value));
             } else if let crate::env::Kind::Thm { ref value, .. } = c.kind
