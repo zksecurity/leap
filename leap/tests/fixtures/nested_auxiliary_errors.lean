@@ -7,6 +7,7 @@ set_option Elab.async false
 -- The test harness supplies each kernel's spelling of the temporary family.
 run_cmd do
   let aux := `_nested.List_1
+  let printed := "_nested.List_1"
   let tree := mkConst `HygTree
   let pi := fun a b => mkForall `x BinderInfo.default a b
   let xs := mkApp (mkConst `List [.zero]) tree
@@ -20,10 +21,10 @@ run_cmd do
     let (term, expected, message) ← match ex, isFun with
       | .funExpected _ _ term, true =>
         pure (term, mkApp (mkConst aux) tree,
-          s!"(kernel) function expected\n  {aux} HygTree")
+          s!"(kernel) function expected\n  {printed} HygTree")
       | .appTypeMismatch _ _ term _ _, false =>
         pure (term, mkApp succ (mkConst aux),
-          s!"(kernel) application type mismatch\n  Nat.succ {aux}\nargument has type\n  Type\nbut function has type\n  Nat → Nat")
+          s!"(kernel) application type mismatch\n  Nat.succ {printed}\nargument has type\n  Type\nbut function has type\n  Nat → Nat")
       | _, _ => throwError "wrong kernel exception"
     unless term == expected do
       throwError "expected {expected} in exception, got {term}"

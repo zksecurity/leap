@@ -3108,13 +3108,18 @@ fn damaged_dependency_image_replays_the_requested_modules() {
     assert!(fs::read_dir(cache.join("ws-dep-staging")).unwrap().all(|e| !e.unwrap().path().is_dir()));
 }
 
+/// The exception contains a numeric name. Lean's pretty printer marks it as inaccessible in expressions.
+fn numbered_nested_auxiliary(src: &str) -> String {
+    assert!(src.contains("`_nested.List_1") && src.contains("\"_nested.List_1\""));
+    src.replace("`_nested.List_1", "(Name.num `_nested 1)").replace("\"_nested.List_1\"", "\"_nested✝¹⁻⁰\"")
+}
+
 /// Check each kernel's spelling in the exception term and rendered diagnostic, then check rollback.
 #[test]
 fn nested_auxiliaries_in_kernel_exceptions() {
     let source = include_str!("../fixtures/nested_auxiliary_errors.lean");
     let project = fixture(&[("Aeneas", source)]);
-    let numeric = source.replace("let aux := `_nested.List_1", "let aux := Name.num `_nested 1");
-    assert_ne!(numeric, source);
+    let numeric = numbered_nested_auxiliary(source);
     std::fs::write(project.0.join("Aeneas.lean"), numeric).unwrap();
     let out = project.0.join("out");
     let stderr = run_build(&project, &out, "Aeneas", &[]);
@@ -3270,8 +3275,7 @@ fn kernel_exception_environment_keeps_provisional_inductive_constants() {
         "    throwError \"case3: Bad survived rollback\"\n",
     );
 
-    let numeric = src.replace("`_nested.List_1", "(Name.num `_nested 1)").replace("_nested.List_1", "_nested.1");
-    assert_ne!(numeric, src);
+    let numeric = numbered_nested_auxiliary(src);
     let run = |src: &str, dir: &std::path::Path, bin: &std::path::Path, home: Option<&std::path::Path>| -> String {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
