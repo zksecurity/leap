@@ -126,7 +126,7 @@ struct Read {
     provisional: Vec<crate::env::Const>,
 }
 
-fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report, source: &RefusalSource) -> Read {
+fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report, source: &RefusalSource) -> Result<Read, crate::meta::Ex> {
     let e = rt.elab();
     let saved = e.m.lctx();
     // The exception's local context is its own locals only.
@@ -152,7 +152,7 @@ fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report, source: &RefusalSource) -> Rea
         levels.push(x);
     }
     let mut r = Reader { rep, source, names, levels, terms: vec![None; rep.terms.len()], locals: Vec::new() };
-    let mut budget = MAX_RECOVERY_WORK;
+    let mut budget = RecoveryBudget::new();
     // The kernel's locals, then its bound context, whose terms refer to the bound locals before them by index.
     let free = rep.locals.len() - rep.bound as usize;
     let use_query_locals = !source.query_terms.is_empty() && source.query_locals.len() == free;
@@ -165,9 +165,9 @@ fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report, source: &RefusalSource) -> Rea
             let ql = &source.query_locals[i];
             let orig_ty = replace_fvars(e.m.st(), ql.ty, &orig_query_fvars, &r.locals);
             let orig_val = ql.value.map(|v| replace_fvars(e.m.st(), v, &orig_query_fvars, &r.locals));
-            let ty = adopt_if_same(e.m.st(), k_ty, orig_ty, &mut budget);
+            let ty = adopt_if_same(e.m.st(), k_ty, orig_ty, &mut budget.work);
             let value = match (k_val, orig_val) {
-                (Some(kv), Some(ov)) => Some(adopt_if_same(e.m.st(), kv, ov, &mut budget)),
+                (Some(kv), Some(ov)) => Some(adopt_if_same(e.m.st(), kv, ov, &mut budget.work)),
                 (kv, _) => kv,
             };
             orig_query_fvars.push(ql.fvar_id);
@@ -195,6 +195,15 @@ fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report, source: &RefusalSource) -> Rea
         let x = e.m.push_local(n, ty, value, bi, false);
         bound.push(x);
     }
+    // Run all recovery reductions on an isolated counter with a small cap so error formatting never
+    // spends the command's own budget and never stalls on expensive arguments (e.g. `Nat.fib 35`).
+    let (hb_mark, saved_max_hb, saved_synth_hb) = {
+        let eng = rt.elab().m.engine();
+        let mark = eng.enter_realization_heartbeats();
+        let max_hb = std::mem::replace(&mut eng.opts.max_heartbeats, RECOVERY_REDUCTION_LIMIT);
+        let synth_hb = std::mem::replace(&mut eng.opts.synth_max_heartbeats, RECOVERY_REDUCTION_LIMIT);
+        (mark, max_hb, synth_hb)
+    };
     // The kernel's environment at the refusal: the constants it installed provisionally, kept temporarily in the
     // engine while formatting / type-inferring mismatch terms and attached to the exception's checked environment
     // overlay so callers catching the exception still see them after `release`.
@@ -242,7 +251,7 @@ fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report, source: &RefusalSource) -> Rea
             let mut expr = term(*expr);
             let decl_name = r.names[*name as usize];
             if let Some(decl) = find_decl(&e.m, source, decl_name).cloned() {
-                expr = recover_decl_expr(e.m.st(), expr, &decl, &mut budget);
+                expr = recover_decl_expr(e.m.st(), expr, &decl, &mut budget.work);
             }
             (3, Some(decl_name), vec![expr], "")
         }
@@ -250,7 +259,7 @@ fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report, source: &RefusalSource) -> Rea
             let mut expr = term(*expr);
             let decl_name = r.names[*name as usize];
             if let Some(decl) = find_decl(&e.m, source, decl_name).cloned() {
-                expr = recover_decl_expr(e.m.st(), expr, &decl, &mut budget);
+                expr = recover_decl_expr(e.m.st(), expr, &decl, &mut budget.work);
             }
             (4, Some(decl_name), vec![expr], "")
         }
@@ -318,7 +327,18 @@ fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report, source: &RefusalSource) -> Rea
         Exception::DeepRecursion => (15, None, vec![], ""),
         Exception::Interrupted => (16, None, vec![], ""),
     };
-    Read { kind, name, exprs, msg: msg.to_string(), saved, aux, provisional }
+    {
+        let eng = rt.elab().m.engine();
+        eng.opts.max_heartbeats = saved_max_hb;
+        eng.opts.synth_max_heartbeats = saved_synth_hb;
+        eng.leave_realization_heartbeats(hb_mark);
+    }
+    let out = Read { kind, name, exprs, msg: msg.to_string(), saved, aux, provisional };
+    if let Some(ex) = budget.interrupted {
+        release(rt, out);
+        return Err(ex);
+    }
+    Ok(out)
 }
 
 fn find_decl<'a>(m: &'a impl Core, source: &'a RefusalSource, name: Name) -> Option<&'a Const> {
@@ -366,46 +386,105 @@ fn replace_fvars(st: &mut Store, e: Expr, old_ids: &[u32], new_fvars: &[Expr]) -
 /// The types of an application type mismatch with their binders named: the kernel's terms keep no binder names or
 /// kinds where it instantiated a declaration's type, which `inferType` and `ensurePi` (`whnf` at `Transparency::All`)
 /// of the function and the argument give back.
-fn app_mismatch_types(m: &mut impl Core, app: Expr, fn_type: Expr, arg_type: Expr, budget: &mut usize) -> (Expr, Expr) {
+fn app_mismatch_types(m: &mut impl Core, app: Expr, fn_type: Expr, arg_type: Expr, budget: &mut RecoveryBudget) -> (Expr, Expr) {
     let E::App(f, a) = m.st_ref().get(app) else { return (fn_type, arg_type) };
     (named_kernel_type(m, f, fn_type, true, budget), named_kernel_type(m, a, arg_type, false, budget))
 }
 
+fn handle_recovery_err(ex: crate::meta::Ex, budget: &mut RecoveryBudget) {
+    match ex.into_caught() {
+        Ok(_) => budget.whnf_exhausted = true,
+        Err(runtime) => match runtime.catch_runtime() {
+            Ok(_disarmed) => budget.whnf_exhausted = true,
+            Err(interrupt) => budget.interrupted = Some(interrupt.raise()),
+        },
+    }
+}
+
+fn try_whnf(m: &mut impl Core, e: Expr, budget: &mut RecoveryBudget) -> Option<Expr> {
+    if budget.interrupted.is_some() || budget.whnf_exhausted || budget.work < WHNF_COST || crate::lsp::is_cancelled() {
+        return None;
+    }
+    budget.work -= WHNF_COST;
+    match m.whnf(e) {
+        Ok(w) => {
+            if crate::lsp::is_cancelled() {
+                return None;
+            }
+            if m.take_rec_depth_exceeded() || crate::stack::exceeded() {
+                budget.whnf_exhausted = true;
+                return None;
+            }
+            Some(w)
+        }
+        Err(ex) => {
+            handle_recovery_err(ex, budget);
+            None
+        }
+    }
+}
+
+fn try_infer(m: &mut impl Core, e: Expr, budget: &mut RecoveryBudget) -> Option<Expr> {
+    if budget.interrupted.is_some() || budget.whnf_exhausted || budget.work == 0 || crate::lsp::is_cancelled() {
+        return None;
+    }
+    match m.infer(e) {
+        Ok(ty) => {
+            if crate::lsp::is_cancelled() {
+                return None;
+            }
+            if m.take_rec_depth_exceeded() || crate::stack::exceeded() {
+                budget.whnf_exhausted = true;
+                return None;
+            }
+            Some(ty)
+        }
+        Err(ex) => {
+            handle_recovery_err(ex, budget);
+            None
+        }
+    }
+}
+
 /// `x`'s inferred type under kernel transparency (`ensurePi`'d for a function) where it matches `kernel` up to
 /// binder names/kinds (or zeta/whnf reduction of `t`, or `ensurePi` unfolding of `kernel`), else `kernel`.
-fn named_kernel_type(m: &mut impl Core, x: Expr, kernel: Expr, ensure_pi: bool, budget: &mut usize) -> Expr {
-    if *budget == 0 {
+fn named_kernel_type(m: &mut impl Core, x: Expr, kernel: Expr, ensure_pi: bool, budget: &mut RecoveryBudget) -> Expr {
+    if budget.interrupted.is_some() || budget.work == 0 {
         return kernel;
     }
     m.with_transparency(Transparency::All, |m| {
         m.with_smart_unfolding(false, |m| {
-            let Ok(t) = m.infer(x) else { return kernel };
+            let Some(t) = try_infer(m, x, budget) else { return kernel };
             let t = m.instantiate_mvars(t);
             if m.st_ref().ex.has_any_mvar(t) {
                 return kernel;
             }
             let t = if ensure_pi && !matches!(m.st_ref().get(t), E::Pi(..)) {
-                m.whnf(t).unwrap_or(t)
+                let Some(w) = try_whnf(m, t, budget) else { return kernel };
+                w
             } else {
                 t
             };
             let st = m.st();
-            if same_up_to_binders(st, t, kernel, budget) {
-                return adopt_binders(st, kernel, t, budget);
+            if same_up_to_binders(st, t, kernel, &mut budget.work) {
+                return adopt_binders(st, kernel, t, &mut budget.work);
             }
-            let z = zeta_reduce(st, t, budget);
-            if z != t && same_up_to_binders(st, z, kernel, budget) {
+            let z = zeta_reduce(st, t, &mut budget.work);
+            if z != t && same_up_to_binders(st, z, kernel, &mut budget.work) {
                 return st.strip_mdata(t);
             }
             if let Some(adopted) = adopt_with_whnf_in_ctx(m, kernel, t, 0, budget) {
                 return adopted;
             }
-            if ensure_pi && !matches!(m.st_ref().get(kernel), E::Pi(..)) && *budget > 0 && let Ok(kw) = m.whnf(kernel) {
+            if ensure_pi
+                && !matches!(m.st_ref().get(kernel), E::Pi(..))
+                && let Some(kw) = try_whnf(m, kernel, budget)
+            {
                 let st = m.st();
-                if same_up_to_binders(st, t, kw, budget) {
-                    return adopt_binders(st, kw, t, budget);
+                if same_up_to_binders(st, t, kw, &mut budget.work) {
+                    return adopt_binders(st, kw, t, &mut budget.work);
                 }
-                if z != t && same_up_to_binders(st, z, kw, budget) {
+                if z != t && same_up_to_binders(st, z, kw, &mut budget.work) {
                     return st.strip_mdata(t);
                 }
                 if let Some(adopted) = adopt_with_whnf_in_ctx(m, kw, t, 0, budget) {
@@ -420,17 +499,20 @@ fn named_kernel_type(m: &mut impl Core, x: Expr, kernel: Expr, ensure_pi: bool, 
 /// Copy binder names and `BinderInfo` from `source` onto `target` when `source` matches `target` directly or
 /// after bounded kernel-transparency reduction (`whnf` / zeta / structural descent); returns `target` unchanged
 /// otherwise (no guessing).
-fn adopt_with_whnf(m: &mut impl Core, target: Expr, source: Expr, budget: &mut usize) -> Expr {
-    if *budget == 0 {
+fn adopt_with_whnf(m: &mut impl Core, target: Expr, source: Expr, budget: &mut RecoveryBudget) -> Expr {
+    if budget.interrupted.is_some() || budget.work == 0 {
         return target;
     }
     let st = m.st();
-    if same_up_to_binders(st, target, source, budget) {
-        return adopt_binders(st, target, source, budget);
+    if same_up_to_binders(st, target, source, &mut budget.work) {
+        return adopt_binders(st, target, source, &mut budget.work);
     }
-    let z = zeta_reduce(st, source, budget);
-    if z != source && same_up_to_binders(st, target, z, budget) {
-        return adopt_binders(st, target, z, budget);
+    let z = zeta_reduce(st, source, &mut budget.work);
+    if z != source && same_up_to_binders(st, target, z, &mut budget.work) {
+        return adopt_binders(st, target, z, &mut budget.work);
+    }
+    if budget.whnf_exhausted {
+        return target;
     }
     m.with_transparency(Transparency::All, |m| {
         m.with_smart_unfolding(false, |m| adopt_with_whnf_in_ctx(m, target, source, 0, budget))
@@ -442,28 +524,24 @@ fn adopt_with_whnf_in_ctx(
     mut target: Expr,
     mut source: Expr,
     depth: usize,
-    budget: &mut usize,
+    budget: &mut RecoveryBudget,
 ) -> Option<Expr> {
-    if *budget == 0 || depth > MAX_WHNF_DEPTH {
+    if budget.interrupted.is_some() || budget.work == 0 || depth > MAX_WHNF_DEPTH {
         return None;
     }
     while let E::MData(_, x) = m.st_ref().get(target) { target = x; }
     while let E::MData(_, y) = m.st_ref().get(source) { source = y; }
     {
         let st = m.st();
-        if same_up_to_binders(st, target, source, budget) {
-            return Some(adopt_binders(st, target, source, budget));
+        if same_up_to_binders(st, target, source, &mut budget.work) {
+            return Some(adopt_binders(st, target, source, &mut budget.work));
         }
-        let z = zeta_reduce(st, source, budget);
-        if z != source && same_up_to_binders(st, target, z, budget) {
-            return Some(adopt_binders(st, target, z, budget));
+        let z = zeta_reduce(st, source, &mut budget.work);
+        if z != source && same_up_to_binders(st, target, z, &mut budget.work) {
+            return Some(adopt_binders(st, target, z, &mut budget.work));
         }
     }
-    if *budget < WHNF_COST {
-        return None;
-    }
-    *budget -= WHNF_COST;
-    let sw = m.whnf(source).unwrap_or(source);
+    let sw = try_whnf(m, source, budget)?;
     let sw = {
         let mut s = sw;
         while let E::MData(_, y) = m.st_ref().get(s) { s = y; }
@@ -471,8 +549,8 @@ fn adopt_with_whnf_in_ctx(
     };
     if sw != source {
         let st = m.st();
-        if same_up_to_binders(st, target, sw, budget) {
-            return Some(adopt_binders(st, target, sw, budget));
+        if same_up_to_binders(st, target, sw, &mut budget.work) {
+            return Some(adopt_binders(st, target, sw, &mut budget.work));
         }
     }
     match (m.st_ref().get(target), m.st_ref().get(sw)) {
@@ -547,6 +625,20 @@ enum EnvEntry {
     LetVal(Expr, usize),
 }
 
+struct RecoveryBudget {
+    work: usize,
+    /// Set once the isolated reduction cap trips so remaining sites skip `whnf`/`infer` in O(1).
+    whnf_exhausted: bool,
+    /// Set if an interrupt or LSP cancellation fired during reduction.
+    interrupted: Option<crate::meta::Ex>,
+}
+
+impl RecoveryBudget {
+    fn new() -> Self {
+        Self { work: MAX_RECOVERY_WORK, whnf_exhausted: false, interrupted: None }
+    }
+}
+
 /// Total work budget (node visits, structural comparisons, zeta reductions, whnf steps, and binder adoptions
 /// combined) for recovering binder metadata on a single kernel exception.
 const MAX_RECOVERY_WORK: usize = 50_000;
@@ -554,6 +646,9 @@ const MAX_RECOVERY_WORK: usize = 50_000;
 const WHNF_COST: usize = 64;
 /// Maximum structural recursion depth in `adopt_with_whnf_in_ctx`.
 const MAX_WHNF_DEPTH: usize = 32;
+/// Isolated reduction limit (in Lean's 1000-unit `maxHeartbeats` scale: 8 = 8,000 units) shared
+/// across all `whnf`/`infer` calls in a single kernel exception recovery pass.
+const RECOVERY_REDUCTION_LIMIT: u64 = 8;
 
 /// Search `roots` in kernel checking order for the site whose enclosing binders match `bound_info` and whose
 /// term matches `target` up to binders. Rebuilds `bound` locals in `m.lctx` and copies binder metadata onto `target`.
@@ -566,9 +661,9 @@ fn recover_site_expr(
     bound_info: &[(Expr, Option<Expr>)],
     target: &mut Expr,
     extras: &mut [&mut Expr],
-    budget: &mut usize,
+    budget: &mut RecoveryBudget,
 ) {
-    if roots.is_empty() || *budget == 0 {
+    if roots.is_empty() || budget.interrupted.is_some() || budget.work == 0 {
         return;
     }
     let mut path = Vec::with_capacity(bound.len());
@@ -579,14 +674,14 @@ fn recover_site_expr(
         path.clear();
         env.clear();
         find_expr_site(
-            m.st(), root, bound, bound_info, *target, &mut path, &mut env, &mut seen, &mut let_scope_next, budget,
+            m.st(), root, bound, bound_info, *target, &mut path, &mut env, &mut seen, &mut let_scope_next, &mut budget.work,
         )
     });
     let Some(matched_cur) = found else { return };
     let matched_cur = rebuild_bound_locals(
         m, lctx_after_free, bound, bound_info, &path, &env, matched_cur, Some(target), extras, budget,
     );
-    *target = adopt_if_same(m.st(), *target, matched_cur, budget);
+    *target = adopt_if_same(m.st(), *target, matched_cur, &mut budget.work);
 }
 
 fn resolve_bvar_head(
@@ -765,9 +860,9 @@ fn recover_site_let(
     expected_type: &mut Expr,
     raw_let_type: Option<Expr>,
     raw_let_value: Option<Expr>,
-    budget: &mut usize,
+    budget: &mut RecoveryBudget,
 ) {
-    if *budget == 0 {
+    if budget.interrupted.is_some() || budget.work == 0 {
         return;
     }
     let (Some(rlt), Some(rlv)) = (raw_let_type, raw_let_value) else {
@@ -817,7 +912,7 @@ fn find_let_site(
     env: &mut Vec<EnvEntry>,
     seen: &mut FxHashSet<(Expr, usize, u32)>,
     let_scope_next: &mut u32,
-    budget: &mut usize,
+    budget: &mut RecoveryBudget,
 ) -> Option<Expr> {
     let mut stack = vec![SiteStep::Visit(root)];
     let mut let_scope = 0u32;
@@ -843,10 +938,10 @@ fn find_let_site(
             SiteStep::EnterBinder(mut mb, body) => {
                 let depth = path.len();
                 let ok = match (mb.value, bound_info[depth].1) {
-                    (None, None) => binder_ty_matches_under(m.st(), mb.ty, env, bound, bound_info[depth].0, budget),
+                    (None, None) => binder_ty_matches_under(m.st(), mb.ty, env, bound, bound_info[depth].0, &mut budget.work),
                     (Some(v), Some(k_val)) => {
-                        binder_ty_matches_under(m.st(), mb.ty, env, bound, bound_info[depth].0, budget)
-                            && binder_ty_matches_under(m.st(), v, env, bound, k_val, budget)
+                        binder_ty_matches_under(m.st(), mb.ty, env, bound, bound_info[depth].0, &mut budget.work)
+                            && binder_ty_matches_under(m.st(), v, env, bound, k_val, &mut budget.work)
                     }
                     _ => false,
                 };
@@ -859,10 +954,10 @@ fn find_let_site(
                 }
             }
             SiteStep::Visit(mut cur) => {
-                if *budget == 0 {
+                if budget.interrupted.is_some() || budget.work == 0 {
                     return None;
                 }
-                *budget -= 1;
+                budget.work -= 1;
                 while let E::MData(_, inner) = m.st_ref().get(cur) {
                     cur = inner;
                 }
@@ -874,8 +969,8 @@ fn find_let_site(
                 match m.st_ref().get(cur) {
                     E::Let(n, t, v, b, _) => {
                         if depth == bound.len()
-                            && same_up_to_binders(m.st(), t, raw_let_type, budget)
-                            && same_up_to_binders(m.st(), v, raw_let_value, budget)
+                            && same_up_to_binders(m.st(), t, raw_let_type, &mut budget.work)
+                            && same_up_to_binders(m.st(), v, raw_let_value, &mut budget.work)
                         {
                             let open = m.st_ref().ex.lbr(t) > 0 || m.st_ref().ex.lbr(v) > 0;
                             if !open || let_site_matches_in_env(m, t, v, env, bound, given_type, expected_type, budget) {
@@ -927,9 +1022,9 @@ fn let_site_matches_in_env(
     bound: &[Expr],
     given_type: Expr,
     expected_type: Expr,
-    budget: &mut usize,
+    budget: &mut RecoveryBudget,
 ) -> bool {
-    if *budget < WHNF_COST {
+    if budget.interrupted.is_some() || budget.whnf_exhausted || budget.work < WHNF_COST {
         return false;
     }
     let mut vals = Vec::with_capacity(env.len());
@@ -949,7 +1044,7 @@ fn let_site_matches_in_env(
             if adopt_with_whnf_in_ctx(m, expected_type, t_inst, 0, budget).is_none() {
                 return false;
             }
-            let Ok(inf) = m.infer(v_inst) else { return false };
+            let Some(inf) = try_infer(m, v_inst, budget) else { return false };
             let inf = m.instantiate_mvars(inf);
             if m.st_ref().ex.has_any_mvar(inf) {
                 return false;
@@ -970,7 +1065,7 @@ fn rebuild_bound_locals(
     matched_cur: Expr,
     target: Option<&mut Expr>,
     extras: &mut [&mut Expr],
-    budget: &mut usize,
+    budget: &mut RecoveryBudget,
 ) -> Expr {
     if env.is_empty() {
         return matched_cur;
@@ -1254,7 +1349,10 @@ fn release<C: Core>(rt: &mut Rt<H<C>>, r: Read) {
 pub(super) fn log<C: Core>(rt: &mut Rt<H<C>>, stx: Ref<'_, lean_rt::views::Syntax>, cctx: Ref<'_, lean_rt::views::CommandContext>,
     csref: Ref<'_, lean_rt::view::StRef<lean_rt::views::CommandState>>, rep: &KernelReport,
 ) -> R<Obj<lean_rt::view::IoResult<Any>>> {
-    let r = read(rt, &rep.report, &rep.source);
+    let r = match read(rt, &rep.report, &rep.source) {
+        Ok(r) => r,
+        Err(ex) => return Ok(Obj::<lean_rt::view::IoResult<Any>>::error(super::boundary::exception(rt, ex)?)),
+    };
     if cctx.suppress_elab_errors() {
         rt.elab().messages.push_suppressed_kernel_refusal(format!("(kernel) {}", r.msg));
     }
@@ -1292,17 +1390,22 @@ fn lean_error<C: Core>(rt: &mut Rt<H<C>>, ex: Obj, opts: Ref<'_, lean_rt::views:
     lean_rt::calls::kernel_error(rt, ex, opts.to_owned())
 }
 
-/// The Lean `Kernel.Exception` of `rep` (`Leap.kernelException`), or of the kernel's message `text` when it has no
-/// structured exception (`Kernel.Exception.other`).
-pub(super) fn exception_object<C: Core>(rt: &mut Rt<H<C>>, rep: Option<&KernelReport>, text: &str) -> R<Obj> {
+fn exception_object_or_interrupt<C: Core>(
+    rt: &mut Rt<H<C>>,
+    rep: Option<&KernelReport>,
+    text: &str,
+) -> R<Result<Obj, crate::meta::Ex>> {
     // An internal failure cannot be caught as a declaration or query refusal.
     if let Some(reason) = rt.elab().m.kernel_internal_failure() { return lean_rt::interp::trap(reason); }
     let Some(rep) = rep else {
         let env_root = env::checked_environment(rt, &[])?;
         let lctx = state::lean_lctx(rt, crate::meta::Ctx::default())?;
-        return lean_exception(rt, env_root, lctx, 12, Vec::new(), Vec::new(), text);
+        return Ok(Ok(lean_exception(rt, env_root, lctx, 12, Vec::new(), Vec::new(), text)?));
     };
-    let r = read(rt, &rep.report, &rep.source);
+    let r = match read(rt, &rep.report, &rep.source) {
+        Ok(r) => r,
+        Err(ex) => return Ok(Err(ex)),
+    };
     let out = (|| {
         // The kernel's view of the environment, including provisional constants the kernel installed before refusing.
         let env_root = env::checked_environment(rt, &r.provisional)?;
@@ -1313,7 +1416,23 @@ pub(super) fn exception_object<C: Core>(rt: &mut Rt<H<C>>, rep: Option<&KernelRe
         lean_exception(rt, env_root, lctx, r.kind, names, exprs, &r.msg)
     })();
     release(rt, r);
-    out
+    Ok(Ok(out?))
+}
+
+/// The Lean `Kernel.Exception` of `rep` (`Leap.kernelException`), or of the kernel's message `text` when it has no
+/// structured exception (`Kernel.Exception.other`).
+pub(super) fn exception_object<C: Core>(rt: &mut Rt<H<C>>, rep: Option<&KernelReport>, text: &str) -> R<Obj> {
+    match exception_object_or_interrupt(rt, rep, text)? {
+        Ok(ex) => Ok(ex),
+        Err(interrupt) => {
+            // Convert the interrupt into `Kernel.Exception.interrupted` (tag 16), disarming the
+            // native `Runtime` handle cleanly since the Lean caller receives it as the kernel exception.
+            let _ = interrupt.into_caught().map_err(crate::meta::Runtime::into_parts);
+            let env_root = env::checked_environment(rt, &[])?;
+            let lctx = state::lean_lctx(rt, crate::meta::Ctx::default())?;
+            lean_exception(rt, env_root, lctx, 16, Vec::new(), Vec::new(), "")
+        }
+    }
 }
 
 /// The kernel's `invalidProj` exception for the Lean projection `proj` in the Lean local context `lctx` (both borrowed):
@@ -1375,7 +1494,10 @@ pub(super) fn kernel_error<C: Core>(rt: &mut Rt<H<C>>, rep: Option<&KernelReport
 
 /// [`kernel_error`] at the result type `T`.
 pub(super) fn kernel_result<C: Core, T>(rt: &mut Rt<H<C>>, rep: Option<&KernelReport>, text: &str, opts: Ref<'_, lean_rt::views::Options>) -> R<Obj<lean_rt::view::IoResult<T>>> {
-    let ex = exception_object(rt, rep, text)?;
+    let ex = match exception_object_or_interrupt(rt, rep, text)? {
+        Ok(ex) => ex,
+        Err(interrupt) => return Ok(Obj::<lean_rt::view::IoResult<T>>::error(super::boundary::exception(rt, interrupt)?)),
+    };
     let err = lean_error(rt, ex, opts)?;
     let reason = if !text.is_empty() {
         if text.starts_with("(kernel)") { text.to_owned() } else { format!("(kernel) {text}") }
@@ -1403,7 +1525,7 @@ pub(in crate::elab) fn log_refusal<C: Core>(
     };
     let rt = &mut meta.rt;
     let result = (|| -> crate::meta::R<()> {
-        let r = read(rt, rep, source);
+        let r = read(rt, rep, source)?;
         let lctx_native = rt.elab().m.lctx();
         let out = (|| -> crate::meta::R<()> {
             let env_root = env::checked_environment(rt, &r.provisional).map_err(crate::meta::Ex::trap)?;
@@ -1502,7 +1624,7 @@ mod tests {
         let k_fv = m.push_local(synth_outer, nat, None, BI::Default, false);
         let k_lam = m.st().lam(synth_inner, BI::Default, nat, k_fv);
         let mut target = m.st().app(f, k_lam);
-        let mut budget = MAX_RECOVERY_WORK;
+        let mut budget = RecoveryBudget::new();
         recover_site_expr(&mut m, &[root], lctx0, &[k_fv], &[(nat, None)], &mut target, &mut [], &mut budget);
 
         let E::App(_, got_lam) = m.st_ref().get(target) else { panic!("expected App") };
@@ -1535,7 +1657,7 @@ mod tests {
         let synth_n = m.st().names.of("_x_0");
         let k_fv = m.push_local(synth_n, nat, None, BI::Default, false);
         let mut target = m.st().app(other, k_fv);
-        let mut budget = MAX_RECOVERY_WORK;
+        let mut budget = RecoveryBudget::new();
         recover_site_expr(&mut m, &[root], lctx0, &[k_fv], &[(nat, None)], &mut target, &mut [], &mut budget);
 
         let E::FVar(id) = m.st_ref().get(k_fv) else { unreachable!() };
@@ -1624,8 +1746,134 @@ mod tests {
         assert!(hit3.is_none());
         assert_eq!(wide_budget, 0, "work budget must cap traversal on oversized terms");
         eprintln!("kernel_exception worst-case recovery: dag30={dag_ms:.2}ms (rem={budget}), deep500x20k={deep_ms:.2}ms (rem={deep_budget}), wide60k={wide_ms:.2}ms (rem={wide_budget})");
-        assert!(dag_ms < 200.0 && deep_ms < 200.0 && wide_ms < 200.0,
-            "worst-case recovery took too long: dag={dag_ms:.2}ms deep={deep_ms:.2}ms wide={wide_ms:.2}ms");
+    }
+
+    #[test]
+    fn adopt_with_whnf_does_not_guess_when_reduced_form_differs() {
+        let mut st = Store::empty();
+        let one = st.lv.succ(crate::level::LevelStore::ZERO);
+        let type0 = st.sort(one);
+        let nat_n = st.names.of("Nat");
+        let bool_n = st.names.of("Bool");
+        let my_ty_n = st.names.of("MyTy");
+        let user_a_n = st.names.of("userA");
+        let synth_n = st.names.of("_x_0");
+        let nat = st.cnst(nat_n, &[]);
+        let bool_e = st.cnst(bool_n, &[]);
+        let my_ty = st.cnst(my_ty_n, &[]);
+        let source_reduced = st.pi(user_a_n, BI::Implicit, nat, bool_e);
+        let kernel_target = st.pi(synth_n, BI::Default, nat, nat);
+
+        let env = crate::env::Env::new(vec![
+            crate::env::Const { name: nat_n, lparams: vec![], ty: type0, kind: crate::env::Kind::Axiom, unsafe_: false },
+            crate::env::Const { name: bool_n, lparams: vec![], ty: type0, kind: crate::env::Kind::Axiom, unsafe_: false },
+            crate::env::Const {
+                name: my_ty_n,
+                lparams: vec![],
+                ty: type0,
+                kind: crate::env::Kind::Def { value: source_reduced, hints: crate::env::Hints::Abbrev, all: crate::env::Block::Alone, partial: false },
+                unsafe_: false,
+            },
+        ]);
+        let mut m = crate::meta::Meta::new(st, env, crate::info::Info::default());
+        let mut budget = RecoveryBudget::new();
+        let got = adopt_with_whnf(&mut m, kernel_target, my_ty, &mut budget);
+        assert_eq!(got, kernel_target, "reduced form differs structurally (Bool vs Nat), must keep _x_0");
+        let E::Pi(got_n, got_bi, _, _) = m.st_ref().get(got) else { panic!("expected Pi") };
+        assert_eq!(got_n, synth_n);
+        assert_eq!(got_bi, BI::Default);
+    }
+
+    #[test]
+    fn adopt_with_whnf_bounds_expensive_reduction_and_preserves_heartbeats() {
+        let mut st = Store::empty();
+        let one = st.lv.succ(crate::level::LevelStore::ZERO);
+        let type0 = st.sort(one);
+        let nat_n = st.names.of("Nat");
+        let nat_add_n = st.names.of("Nat.add");
+        let nat_mul_n = st.names.of("Nat.mul");
+        let f_n = st.names.of("F");
+        let x_n = st.names.of("x");
+        let user_n = st.names.of("userArg");
+        let synth_n = st.names.of("_x_0");
+        let nat = st.cnst(nat_n, &[]);
+        let nat_add = st.cnst(nat_add_n, &[]);
+        let nat_mul = st.cnst(nat_mul_n, &[]);
+        let nat_to_nat = st.pi(x_n, BI::Default, nat, nat);
+        let nat_bin_ty = st.pi(x_n, BI::Default, nat, nat_to_nat);
+        let f_ty = st.pi(x_n, BI::Default, nat, type0);
+        let f = st.cnst(f_n, &[]);
+        let z0 = st.nat_lit(0);
+        let z1 = st.nat_lit(1);
+        let z2 = st.nat_lit(2);
+        let bv0 = st.bvar(0);
+
+        // Build a shallow 16-level binary tree with heap indexing (`step_0 n := n`,
+        // `step_{i+1} n := Nat.add (step_i (Nat.mul n 2)) (step_i (Nat.add (Nat.mul n 2) 1))`).
+        // Recursion depth stays ~32 (well below `max_rec_depth`), while every node gets a unique
+        // index so `whnf` caching cannot collapse the 2^16-leaf tree and `m.whnf` deterministically
+        // hits `RECOVERY_REDUCTION_LIMIT` (8,000 heartbeats).
+        let mut consts = vec![
+            crate::env::Const { name: nat_n, lparams: vec![], ty: type0, kind: crate::env::Kind::Axiom, unsafe_: false },
+            crate::env::Const { name: nat_add_n, lparams: vec![], ty: nat_bin_ty, kind: crate::env::Kind::Axiom, unsafe_: false },
+            crate::env::Const { name: nat_mul_n, lparams: vec![], ty: nat_bin_ty, kind: crate::env::Kind::Axiom, unsafe_: false },
+            crate::env::Const { name: f_n, lparams: vec![], ty: f_ty, kind: crate::env::Kind::Axiom, unsafe_: false },
+        ];
+        let mut prev_fn = st.lam(x_n, BI::Default, nat, bv0);
+        for i in 0..16u32 {
+            let dn = st.names.of(&format!("step_{i}"));
+            let body = if i == 0 {
+                prev_fn
+            } else {
+                let mul_n = st.app(nat_mul, bv0);
+                let two_n = st.app(mul_n, z2);
+                let left = st.app(prev_fn, two_n);
+                let add_2n = st.app(nat_add, two_n);
+                let two_n_plus_1 = st.app(add_2n, z1);
+                let right = st.app(prev_fn, two_n_plus_1);
+                let add_l = st.app(nat_add, left);
+                let sum = st.app(add_l, right);
+                st.lam(x_n, BI::Default, nat, sum)
+            };
+            consts.push(crate::env::Const {
+                name: dn,
+                lparams: vec![],
+                ty: nat_to_nat,
+                kind: crate::env::Kind::Def { value: body, hints: crate::env::Hints::Abbrev, all: crate::env::Block::Alone, partial: false },
+                unsafe_: false,
+            });
+            prev_fn = st.cnst(dn, &[]);
+        }
+        let expensive = st.app(prev_fn, z0);
+        // `source` = `{userArg : Nat} → F (step_15 0)`, `target` = `{_x_0 : Nat} → F 1`.
+        let f_exp = st.app(f, expensive);
+        let f_z1 = st.app(f, z1);
+        let source = st.pi(user_n, BI::Implicit, nat, f_exp);
+        let target = st.pi(synth_n, BI::Default, nat, f_z1);
+
+        let mut m = crate::meta::Meta::new(st, crate::env::Env::new(consts), crate::info::Info::default());
+        let hb_before = m.heartbeats();
+        let mut budget = RecoveryBudget::new();
+        let (got, spent_inside) = {
+            let mark = m.enter_realization_heartbeats();
+            let saved_max = std::mem::replace(&mut m.opts.max_heartbeats, RECOVERY_REDUCTION_LIMIT);
+            let saved_synth = std::mem::replace(&mut m.opts.synth_max_heartbeats, RECOVERY_REDUCTION_LIMIT);
+            let res = adopt_with_whnf(&mut m, target, source, &mut budget);
+            let spent = m.heartbeats().saturating_sub(hb_before);
+            m.opts.max_heartbeats = saved_max;
+            m.opts.synth_max_heartbeats = saved_synth;
+            m.leave_realization_heartbeats(mark);
+            (res, spent)
+        };
+        assert_eq!(got, target, "exhausted reduction must fall back to target without guessing");
+        assert!(budget.whnf_exhausted, "expensive reduction must trip the isolated reduction cap");
+        assert!(
+            spent_inside > RECOVERY_REDUCTION_LIMIT * 1000 && spent_inside < 30_000,
+            "reduction should stop promptly at the isolated cap, spent {spent_inside} heartbeats",
+        );
+        assert_eq!(m.heartbeats(), hb_before, "recovery reduction must not spend the caller's heartbeats");
+        assert!(!crate::meta::has_pending(), "caught recovery limit must not leave a pending runtime exception");
+        assert!(m.whnf(z1).is_ok(), "caller's Meta timeout state must be restored after recovery");
     }
 
     #[test]

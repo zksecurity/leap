@@ -4188,6 +4188,11 @@ run_cmd do
 
 abbrev MyFn (T : Type) := {impA : T} → Bool
 
+def slowFib : Nat → Nat
+  | 0 => 0
+  | 1 => 1
+  | n + 2 => slowFib n + slowFib (n + 1)
+
 run_cmd do
   let env ← getEnv
   let piImp := Expr.forallE `impA (mkConst ``Nat) (mkConst ``Bool) .implicit
@@ -4255,6 +4260,27 @@ run_cmd do
     name := `badOpenLetDisambig, levelParams := [],
     type := Expr.forallE `outerParam (mkConst ``Nat) (mkConst ``Nat) .implicit,
     value := body29, hints := .abbrev, safety := .safe
+  }
+
+  -- 30. Mismatch whose recovery encounters an expensive reduction (`match slowFib 35 with ...`)
+  --     in a preceding open `let`: recovery must bound reduction on an isolated counter so
+  --     formatting stays prompt, preserves command heartbeats, and matches stock's message.
+  let fib35 := mkApp (mkConst ``slowFib) (mkLit (.natVal 35))
+  let slowTy := mkApp4 (mkConst ``Nat.casesOn [1])
+    (Expr.lam `n (mkConst ``Nat) (mkSort 1) .default)
+    fib35
+    (mkConst ``Nat)
+    (Expr.lam `k (mkConst ``Nat) (mkConst ``Bool) .default)
+  let okSlow := Expr.letE `T (mkSort 1) slowTy
+    (Expr.letE `sharedExp (mkBVar 0) (mkBVar 1) (mkLit (.natVal 0)) false) false
+  let badFast := Expr.letE `T (mkSort 1) (mkConst ``Bool)
+    (Expr.letE `sharedExp (mkBVar 0) (mkBVar 1) (mkLit (.natVal 0)) false) false
+  let body30 := Expr.lam `hSlow slowTy
+    (Expr.lam `hNat (mkConst ``Nat) (mkApp2 (mkConst ``Nat.add) okSlow badFast) .default) .default
+  let ty30 := Expr.forallE `hSlow slowTy (Expr.forallE `hNat (mkConst ``Nat) (mkConst ``Nat) .default) .default
+  logCase "bad_expensive_arg_mismatch" <| Declaration.defnDecl {
+    name := `badExpensiveArgMismatch, levelParams := [], type := ty30, value := body30,
+    hints := .abbrev, safety := .safe
   }
 
 /--
@@ -4352,6 +4378,6 @@ run_cmd do
     let leap_out = run(&root.join("leap"), &leap, Some(&leap_home));
     let stock_cases = extract_cases(&stock_out);
     let leap_cases = extract_cases(&leap_out);
-    assert_eq!(stock_cases.len(), 29, "expected 29 cases from stock:\n{stock_out}");
+    assert_eq!(stock_cases.len(), 30, "expected 30 cases from stock:\n{stock_out}");
     assert_eq!(leap_cases, stock_cases, "leap kernel exception messages differ from stock Lean 4.37");
 }

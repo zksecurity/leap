@@ -294,6 +294,8 @@ pub fn of_error(k: &Input, e: &leap_kernel::error::Error, binders: Binders<'_>) 
                 Some(name) => name,
                 None => b.name(0),
             };
+            // The binder of a `LetTypeMismatch` is always a `Node::Let`; the fallback arm avoids
+            // panicking in the kernel worker process if a malformed node were ever reported.
             let (let_type, let_value) = match k.get_node(*binder) {
                 Node::Let(t, v, _) => (Some(b.term(t)), Some(b.term(v))),
                 _ => (None, None),
