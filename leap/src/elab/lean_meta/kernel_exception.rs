@@ -1121,7 +1121,8 @@ mod tests {
         let mut path = Vec::new();
         let mut seen = FxHashSet::default();
         let mut budget = MAX_RECOVERY_WORK;
-        let hit = find_expr_site(&mut st, root, &[k_fv], &[(nat, Some(z1))], target, &mut path, &mut seen, &mut budget);
+        let mut let_insts = MAX_LET_BODY_INSTS;
+        let hit = find_expr_site(&mut st, root, &[k_fv], &[(nat, Some(z1))], target, &mut path, &mut seen, &mut budget, &mut let_insts);
         assert!(hit.is_some(), "must match second let with value 1");
         assert_eq!(path.len(), 1);
         assert_eq!(path[0].name, second_n, "must not match first let whose value is 0");
@@ -1186,7 +1187,8 @@ mod tests {
         let mut path = Vec::new();
         let mut seen = FxHashSet::default();
         let mut budget = MAX_RECOVERY_WORK;
-        let hit = find_expr_site(&mut st, dag_root, &dag_bound, &dag_info, dag_target, &mut path, &mut seen, &mut budget);
+        let mut let_insts = MAX_LET_BODY_INSTS;
+        let hit = find_expr_site(&mut st, dag_root, &dag_bound, &dag_info, dag_target, &mut path, &mut seen, &mut budget, &mut let_insts);
         let dag_ms = t0.elapsed().as_secs_f64() * 1e3;
         assert!(hit.is_none());
         assert!(budget > 0, "DAG deduplication should visit only O(nodes), remaining budget={budget}");
@@ -1208,7 +1210,8 @@ mod tests {
         path.clear();
         seen.clear();
         let mut deep_budget = MAX_RECOVERY_WORK;
-        let hit2 = find_expr_site(&mut st, deep_root, &deep_bound, &deep_info, deep_target, &mut path, &mut seen, &mut deep_budget);
+        let mut deep_insts = MAX_LET_BODY_INSTS;
+        let hit2 = find_expr_site(&mut st, deep_root, &deep_bound, &deep_info, deep_target, &mut path, &mut seen, &mut deep_budget, &mut deep_insts);
         let deep_ms = t1.elapsed().as_secs_f64() * 1e3;
         assert!(hit2.is_none());
 
@@ -1222,7 +1225,8 @@ mod tests {
         path.clear();
         seen.clear();
         let mut wide_budget = MAX_RECOVERY_WORK;
-        let hit3 = find_expr_site(&mut st, wide, &[], &[], deep_target, &mut path, &mut seen, &mut wide_budget);
+        let mut wide_insts = MAX_LET_BODY_INSTS;
+        let hit3 = find_expr_site(&mut st, wide, &[], &[], deep_target, &mut path, &mut seen, &mut wide_budget, &mut wide_insts);
         let wide_ms = t2.elapsed().as_secs_f64() * 1e3;
         assert!(hit3.is_none());
         assert_eq!(wide_budget, 0, "work budget must cap traversal on oversized terms");
