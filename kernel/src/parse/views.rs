@@ -666,7 +666,9 @@ impl TheoremPairs {
                             work.push(Expression(x, y));
                         }
                         (NodeView::Const(n, _), NodeView::Const(m, _)) if n != m => {
-                            if t.const_universe_args(a) != t.const_universe_args(b) { return false; }
+                            if t.const_universe_args(a).as_slice() != t.const_universe_args(b).as_slice() {
+                                return false;
+                            }
                             work.push(Declaration(n, m));
                         }
                         _ => if !t.nodes_equal(a, b) { return false; },
