@@ -2400,7 +2400,8 @@ fn free_module_name(names: &[&str], taken: impl Fn(&str) -> bool) -> String {
 }
 
 /// The module name `lean FILE` gives `file`: its real path under the current directory (`Lean.moduleNameOfFileName`), else
-/// `_stdin`; `_stdin` too when the first is `taken` (a library's root file, `Init.lean`).
+/// `_stdin`; `_stdin` too when the first is `taken` (a library's root file, `Init.lean`), or cannot be stored: a set lists
+/// a module a line, and a build names files after its modules (`MODULE.messages`), at most 255 bytes long.
 fn raw_lean_module_name(file: &Path, taken: impl Fn(&str) -> bool) -> String {
     let named = || {
         let file = std::fs::canonicalize(file).ok()?.with_extension("");
@@ -2408,7 +2409,8 @@ fn raw_lean_module_name(file: &Path, taken: impl Fn(&str) -> bool) -> String {
         let parts: Option<Vec<&str>> = file.strip_prefix(root).ok()?.iter().map(|part| part.to_str()).collect();
         crate::build::plan::module_name(&parts?)
     };
-    match named() {
+    const LONGEST: usize = 200;
+    match named().filter(|name| name.len() <= LONGEST && !name.contains(char::is_control)) {
         Some(name) => free_module_name(&[&name, UNNAMED_MODULE], taken),
         None => free_module_name(&[UNNAMED_MODULE], taken),
     }
@@ -13384,8 +13386,10 @@ mod tests {
             assert_eq!(super::raw_lean_module_name(&dir.join(file), |taken| taken == name), "_stdin");
             assert_eq!(super::raw_lean_module_name(&dir.join(file), |taken| taken == name || taken == "_stdin"), "_stdin1");
         }
-        std::fs::write(dir.join("a».lean"), "").unwrap();
-        assert_eq!(super::raw_lean_module_name(&dir.join("a».lean"), |_| false), "_stdin");
+        for file in ["a».lean".to_owned(), "a\nb.lean".to_owned(), format!("{}.lean", "a".repeat(201))] {
+            std::fs::write(dir.join(&file), "").unwrap();
+            assert_eq!(super::raw_lean_module_name(&dir.join(file), |_| false), "_stdin");
+        }
         assert_eq!(super::raw_lean_module_name(std::path::Path::new("/dev/null"), |_| false), "_stdin");
     }
 
