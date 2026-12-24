@@ -2404,7 +2404,7 @@ fn raw_lean_module_name(file: &Path, taken: impl Fn(&str) -> bool) -> String {
 }
 
 /// The name of `file`, no module of a library, built over the modules named by `taken`.
-fn standalone_module_name(file: &Path, mode: LeanInvocationMode, taken: impl Fn(&str) -> bool) -> String {
+fn invocation_module_name(file: &Path, mode: LeanInvocationMode, taken: impl Fn(&str) -> bool) -> String {
     match mode {
         LeanInvocationMode::LakeSetup => EXTERNAL_MODULE.to_owned(),
         LeanInvocationMode::RawLean => raw_lean_module_name(file, taken),
@@ -2447,7 +2447,7 @@ fn build_standalone_file(
 ) -> i32 {
     let temp = TempDir::new("leap-lean");
     let base_set = load_manifest(base);
-    let module_name = standalone_module_name(file_abs, mode, |name| base_set.names().any(|n| n == name));
+    let module_name = invocation_module_name(file_abs, mode, |name| base_set.names().any(|n| n == name));
     let settings = root_lean_options
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| serde_json::value::RawValue::from_string("[]".to_owned()).expect("empty settings"));
@@ -2863,7 +2863,7 @@ fn run_leap_lean(
         }
         let mut plan = ws.plan_with_state(&ws_imports, cfg, &mut announced_resolving);
         let base_set = load_manifest(&ws.base);
-        let synth_name = standalone_module_name(&file_in_ws, mode, |name| {
+        let synth_name = invocation_module_name(&file_in_ws, mode, |name| {
             plan.modules.iter().any(|m| m.name == name) || base_set.names().any(|n| n == name)
         });
         let settings = plan
