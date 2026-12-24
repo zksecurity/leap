@@ -1701,7 +1701,9 @@ pub struct Exts {
     env_exts_ref_fn: Option<u32>,
     /// Number of entries in `Lean.EnvExtension.envExtensionsRef` already classified into `local_exts`.
     local_exts_scanned: usize,
-    /// Indices of `EnvExtension`s whose `asyncMode` is `.local` (`Lean/Environment.lean:1454-1552`).
+    /// Indices of `EnvExtension`s whose declared `asyncMode` is `.local` (`Lean/Environment.lean:1454-1552`).
+    /// Per-call `asyncMode := .local` writes on non-`.local` extensions (such as `ScopedEnvExtension`'s
+    /// `modifyState (asyncMode := .local)` on `.mainOnly` extensions) are tracked by `scope_log`, not here.
     local_exts: FxHashSet<usize>,
     persistent_ext_names: FxHashMap<usize, std::rc::Rc<str>>,
     image_entry_tables: FxHashMap<String, std::rc::Rc<ImageEntryTable>>,
@@ -8083,14 +8085,13 @@ fn capture_realization_ext_replays<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, en
     let mut targets: Vec<(Obj, Obj)> = Vec::new();
     for i in idxs {
         if i >= all_len { continue; }
-        let ext = all_exts.borrow().array_get(i);
+        let ext = env_ext_view(all_exts.borrow().array_get(i))?;
         // `asyncMode := .local` extensions only write to `realizeEnv'.base.private.extensions`,
         // never to `realizeEnv'.checked`, so stock `replayKernel` never replays them even when
         // a helper like `mkMapDeclarationExtension` attaches a `replay?` (e.g. `eqnOptionsExt`).
         if ext_is_local(ext) { continue; }
-        let replay_opt = ext.field(3);
-        if replay_opt.is_scalar() { continue; }
-        targets.push((ext.to_owned(), replay_opt.field(0).to_owned()));
+        let Some(replay) = ext.replay().get() else { continue; };
+        targets.push((ext.erase().to_owned(), replay.to_owned()));
     }
     if targets.is_empty() {
         return Ok(Vec::new());
@@ -8638,25 +8639,35 @@ fn namespaces_ext_obj<C: Core>(rt: &mut Rt<H<C>>) -> R<Option<Ref<'static>>> {
     Ok(Some(p.field(0)))
 }
 
+#[inline]
+fn env_ext_view(ext: Ref<'_>) -> R<Ref<'_, lean::EnvExtension<Any>>> {
+    ext.downcast::<lean::EnvExtension<Any>>().map_err(Trap)
+}
+
+#[inline]
+fn ext_view_idx(ext: Ref<'_, lean::EnvExtension<Any>>) -> R<usize> {
+    ext.idx().small().ok_or_else(|| Trap("EnvExtension.idx out of range".into()))
+}
+
 /// Whether `EnvExtension` `ext` has `asyncMode := .local` (`Lean/Environment.lean:1454-1552`:
 /// `sync = 0`, `local = 1`, `mainOnly = 2`, `async _ = ctor 3`).
 #[inline]
-fn ext_is_local(ext: Ref<'_>) -> bool {
-    let mode = ext.field(2);
+fn ext_is_local(ext: Ref<'_, lean::EnvExtension<Any>>) -> bool {
+    let mode = ext.async_mode();
     mode.is_scalar() && mode.obj_tag() == 1
 }
 
-/// Incrementally classify newly registered `EnvExtension`s in `envExtensionsRef` whose `asyncMode`
-/// is `.local`. `envExtensionsRef` is append-only for the lifetime of the runtime.
+/// Incrementally classify newly registered `EnvExtension`s in `envExtensionsRef` whose declared
+/// `asyncMode` is `.local`. `envExtensionsRef` is append-only for the lifetime of the runtime.
 fn refresh_local_exts<C: Core>(rt: &mut Rt<H<C>>) -> R<()> {
     let all_exts = env_extensions_array(rt)?;
     let all_ref = all_exts.borrow();
     let len = all_ref.array_size();
     let start = rt.host.exts.local_exts_scanned;
     for i in start..len {
-        let ext = all_ref.array_get(i);
+        let ext = env_ext_view(all_ref.array_get(i))?;
         if ext_is_local(ext) {
-            rt.host.exts.local_exts.insert(ext_idx(ext));
+            rt.host.exts.local_exts.insert(ext_view_idx(ext)?);
         }
     }
     rt.host.exts.local_exts_scanned = len;
@@ -8679,22 +8690,41 @@ struct LocalExtsMark {
 
 fn local_exts_mark<C: Core>(rt: &mut Rt<H<C>>) -> R<LocalExtsMark> {
     refresh_local_exts(rt)?;
-    let mut entries = FxHashMap::default();
-    for &idx in &rt.host.exts.local_exts {
-        let state = rt.host.exts.base.get(&idx).cloned();
-        let applied = rt.host.exts.applied.get(&idx).map(|(_, t)| *t);
-        let carried = rt.host.exts.carried.contains(&idx);
-        if state.is_some() || applied.is_some() || carried {
-            entries.insert(idx, LocalExtSnapshot { state, applied, carried });
+    let local_exts = &rt.host.exts.local_exts;
+    let mut entries: FxHashMap<usize, LocalExtSnapshot> = FxHashMap::default();
+    for (&idx, state) in &rt.host.exts.base {
+        if local_exts.contains(&idx) {
+            entries.insert(idx, LocalExtSnapshot {
+                state: Some(state.clone()),
+                applied: None,
+                carried: false,
+            });
+        }
+    }
+    for (&idx, &(_, taken)) in &rt.host.exts.applied {
+        if local_exts.contains(&idx) {
+            entries
+                .entry(idx)
+                .and_modify(|e| e.applied = Some(taken))
+                .or_insert(LocalExtSnapshot { state: None, applied: Some(taken), carried: false });
+        }
+    }
+    for &idx in &rt.host.exts.carried {
+        if local_exts.contains(&idx) {
+            entries
+                .entry(idx)
+                .and_modify(|e| e.carried = true)
+                .or_insert(LocalExtSnapshot { state: None, applied: None, carried: true });
         }
     }
     let forwarded = if let Some(exts) = rt.host.exts.forwarded_exts.clone() {
         let from = exts_version(exts.ref_handle())?;
         sync_version(rt, from)?;
+        let states = realize::version_states(rt, from);
+        let local_exts = &rt.host.exts.local_exts;
         let mut fwd = FxHashMap::default();
-        let local_ids: smallvec::SmallVec<[usize; 16]> = rt.host.exts.local_exts.iter().copied().collect();
-        for idx in local_ids {
-            if let Some(st) = realize::version_state(rt, from, idx) {
+        for (idx, st) in states {
+            if local_exts.contains(&idx) {
                 fwd.insert(idx, st);
             }
         }
@@ -8707,51 +8737,77 @@ fn local_exts_mark<C: Core>(rt: &mut Rt<H<C>>) -> R<LocalExtsMark> {
 
 fn restore_local_exts_mark<C: Core>(rt: &mut Rt<H<C>>, mark: LocalExtsMark, label: &'static str) -> R<()> {
     refresh_local_exts(rt)?;
-    let local_ids: smallvec::SmallVec<[usize; 16]> = rt.host.exts.local_exts.iter().copied().collect();
-    let mut any_changed = false;
-    for &idx in &local_ids {
+    let mut changed: smallvec::SmallVec<[usize; 8]> = smallvec::SmallVec::new();
+    {
+        let exts = &rt.host.exts;
+        for (&idx, saved) in &mark.entries {
+            if exts.base.get(&idx) != saved.state.as_ref() || exts.carried.contains(&idx) != saved.carried {
+                changed.push(idx);
+            }
+        }
+        for &idx in exts.base.keys() {
+            if !mark.entries.contains_key(&idx) && exts.local_exts.contains(&idx) {
+                changed.push(idx);
+            }
+        }
+        for &idx in &exts.carried {
+            if !mark.entries.contains_key(&idx) && !exts.base.contains_key(&idx) && exts.local_exts.contains(&idx) {
+                changed.push(idx);
+            }
+        }
+    }
+    let mut any_changed = !changed.is_empty();
+    for idx in changed {
         let saved = mark.entries.get(&idx);
         let saved_state = saved.and_then(|s| s.state.as_ref());
         let saved_applied = saved.and_then(|s| s.applied);
         let saved_carried = saved.is_some_and(|s| s.carried);
-        let state_changed = rt.host.exts.base.get(&idx) != saved_state;
-        let carried_changed = rt.host.exts.carried.contains(&idx) != saved_carried;
-        if state_changed || carried_changed {
-            match saved_state {
-                Some(state) => { install_state(rt, idx, state.clone(), label)?; }
-                None => { rt.host.exts.base.remove(&idx); }
-            }
-            match saved_applied {
-                Some(taken) => {
-                    if let Some((_, cur)) = rt.host.exts.applied.get_mut(&idx) {
-                        *cur = taken;
-                    }
-                }
-                None => {
-                    rt.host.exts.applied.remove(&idx);
+        match saved_state {
+            Some(state) => { install_state(rt, idx, state.clone(), label)?; }
+            None => { rt.host.exts.base.remove(&idx); }
+        }
+        match saved_applied {
+            Some(taken) => {
+                if let Some((_, cur)) = rt.host.exts.applied.get_mut(&idx) {
+                    *cur = taken;
                 }
             }
-            if saved_carried {
-                rt.host.exts.carried.insert(idx);
-            } else {
-                rt.host.exts.carried.remove(&idx);
+            None => {
+                rt.host.exts.applied.remove(&idx);
             }
-            any_changed = true;
+        }
+        if saved_carried {
+            rt.host.exts.carried.insert(idx);
+        } else {
+            rt.host.exts.carried.remove(&idx);
         }
     }
     if let Some(exts) = rt.host.exts.forwarded_exts.clone() {
         let from = exts_version(exts.ref_handle())?;
         sync_version(rt, from)?;
-        let fwd_changed = local_ids.iter().any(|&idx| {
-            let saved = mark.forwarded.as_ref().and_then(|m| m.get(&idx)).cloned();
-            realize::version_state(rt, from, idx) != saved
+        let cur_states = realize::version_states(rt, from);
+        let local_exts = &rt.host.exts.local_exts;
+        let saved_fwd = mark.forwarded.as_ref();
+        let fwd_changed = saved_fwd.is_some_and(|m| {
+            m.iter().any(|(idx, saved_st)| cur_states.get(idx) != Some(saved_st))
+        }) || cur_states.keys().any(|idx| {
+            local_exts.contains(idx) && saved_fwd.is_none_or(|m| !m.contains_key(idx))
         });
         if fwd_changed {
-            let mut states = realize::version_states(rt, from);
-            for &idx in &local_ids {
-                match mark.forwarded.as_ref().and_then(|m| m.get(&idx)) {
-                    Some(state) => { states.insert(idx, state.clone()); }
-                    None => { states.remove(&idx); }
+            let mut states = cur_states;
+            let to_remove: smallvec::SmallVec<[usize; 8]> = states
+                .keys()
+                .copied()
+                .filter(|idx| local_exts.contains(idx) && saved_fwd.is_none_or(|m| !m.contains_key(idx)))
+                .collect();
+            for idx in to_remove {
+                states.remove(&idx);
+            }
+            if let Some(m) = mark.forwarded {
+                for (idx, state) in m {
+                    if states.get(&idx) != Some(&state) {
+                        states.insert(idx, state);
+                    }
                 }
             }
             let scope = realize::extension_scope(rt, from);
@@ -17853,12 +17909,13 @@ fn states_unchanged(old: Ref<'_>, replayed: Ref<'_>) -> bool {
 /// Returns `(new_exts, updates_applied, all_checked_ext_changes_restored_to_old)`.
 fn reconcile_ext_version<C: Core>(
     rt: &mut Rt<H<C>>,
-    all_exts: &Obj,
+    all_exts: &mut Option<Obj>,
     env0_obj: Ref<'_>,
     env1_obj: Ref<'_>,
     v0: usize,
     v1: usize,
-    consts_list: &Obj,
+    made: &[Name],
+    consts_list: &mut Option<Obj>,
 ) -> R<(Option<Obj>, Vec<(Obj, Obj)>, bool)> {
     sync_version(rt, v0)?;
     sync_version(rt, v1)?;
@@ -17870,7 +17927,11 @@ fn reconcile_ext_version<C: Core>(
     if changed_idxs.is_empty() {
         return Ok((None, Vec::new(), true));
     }
-    let all_len = all_exts.borrow().array_size();
+    let all_exts_ref = match all_exts {
+        Some(a) => a,
+        None => all_exts.insert(env_extensions_array(rt)?),
+    };
+    let all_len = all_exts_ref.borrow().array_size();
     let mut updates: Vec<(Obj, Obj)> = Vec::new();
     let mut all_checked_restored = true;
     for i in changed_idxs {
@@ -17880,29 +17941,39 @@ fn reconcile_ext_version<C: Core>(
             }
             continue;
         }
-        let ext = all_exts.borrow().array_get(i).to_owned();
+        let ext_raw = all_exts_ref.borrow().array_get(i).to_owned();
+        let ext_view = env_ext_view(ext_raw.borrow())?;
+        let replay = (!ext_is_local(ext_view))
+            .then(|| ext_view.replay().get().map(Ref::to_owned))
+            .flatten();
         let env0 = Env::of(env0_obj)?;
-        let old_state = env_state(rt, ext.borrow(), v0, env0)?.into_obj();
-        let replay_opt = ext.borrow().field(3);
-        if ext_is_local(ext.borrow()) || replay_opt.is_scalar() {
-            updates.push((ext, old_state));
+        let old_state = env_state(rt, ext_raw.borrow(), v0, env0)?.into_obj();
+        let Some(replay) = replay else {
+            updates.push((ext_raw, old_state));
+            continue;
+        };
+        let env1 = Env::of(env1_obj)?;
+        let new_state = env_state(rt, ext_raw.borrow(), v1, env1)?.into_obj();
+        let cl = consts_list.get_or_insert_with(|| {
+            let mut list = Obj::scalar(0);
+            for &c in made.iter().rev() {
+                let cn = super::syntax::lean_name_owned(&mut rt.host, c).erase();
+                list = Obj::ctor(1, [cn, list], 0);
+            }
+            list
+        });
+        let replayed: Obj = rt.apply_obj(
+            replay,
+            [old_state.clone(), new_state.clone(), cl.clone(), old_state.clone()],
+        )?;
+        if states_unchanged(old_state.borrow(), replayed.borrow()) {
+            updates.push((ext_raw, old_state));
         } else {
-            let replay = replay_opt.field(0).to_owned();
-            let env1 = Env::of(env1_obj)?;
-            let new_state = env_state(rt, ext.borrow(), v1, env1)?.into_obj();
-            let replayed: Obj = rt.apply_obj(
-                replay,
-                [old_state.clone(), new_state.clone(), consts_list.clone(), old_state.clone()],
-            )?;
-            if states_unchanged(old_state.borrow(), replayed.borrow()) {
-                updates.push((ext, old_state));
-            } else {
-                if rt.host.exts.checked_extensions.contains(&i) {
-                    all_checked_restored = false;
-                }
-                if !replayed.borrow().same(new_state.borrow()) {
-                    updates.push((ext, replayed));
-                }
+            if rt.host.exts.checked_extensions.contains(&i) {
+                all_checked_restored = false;
+            }
+            if !replayed.borrow().same(new_state.borrow()) {
+                updates.push((ext_raw, replayed));
             }
         }
     }
@@ -17958,17 +18029,26 @@ fn reconcile_realization_exts<C: Core>(
             (same_epoch, None, None)
         }
     };
-    let mut consts_list = Obj::scalar(0);
-    for &c in made.iter().rev() {
-        let cn = super::syntax::lean_name_owned(&mut rt.host, c).erase();
-        consts_list = Obj::ctor(1, [cn, consts_list], 0);
+    let same_checked = env0.field(2).same(env1.borrow().field(2));
+    if v1_opt.is_none() && same_checked {
+        return Ok(env1);
     }
-    let all_exts = env_extensions_array(rt)?;
+    let mut all_exts: Option<Obj> = None;
+    let mut consts_list: Option<Obj> = None;
     let env0_owned = env0.to_owned();
     let (new_local_exts, local_updates, local_only_restored_changed) =
         if let (Some(v0), Some(v1)) = (v0_opt, v1_opt) {
             let env1_snap = env1.clone();
-            reconcile_ext_version(rt, &all_exts, env0_owned.borrow(), env1_snap.borrow(), v0, v1, &consts_list)?
+            reconcile_ext_version(
+                rt,
+                &mut all_exts,
+                env0_owned.borrow(),
+                env1_snap.borrow(),
+                v0,
+                v1,
+                made,
+                &mut consts_list,
+            )?
         } else {
             (None, Vec::new(), true)
         };
@@ -17977,7 +18057,7 @@ fn reconcile_realization_exts<C: Core>(
         let kernel = replace_field(base.field(0), 3, new_exts);
         env1 = replace_field(env1.borrow(), 0, replace_field(base, 0, kernel));
     }
-    if !env0.field(2).same(env1.borrow().field(2)) {
+    if !same_checked {
         let new_checked_task = if let Some(k1) = env1.borrow().field(2).task_result().map(|r| r.to_owned()) {
             let ce1 = k1.borrow().field(3);
             if !lean_states(ce1) {
@@ -17990,12 +18070,13 @@ fn reconcile_realization_exts<C: Core>(
                             if cv1 != cv0 {
                                 let (new_ce, _, _) = reconcile_ext_version(
                                     rt,
-                                    &all_exts,
+                                    &mut all_exts,
                                     k0.borrow(),
                                     k1.borrow(),
                                     cv0,
                                     cv1,
-                                    &consts_list,
+                                    made,
+                                    &mut consts_list,
                                 )?;
                                 new_ce.map(|ce| {
                                     let new_k1 = replace_field(k1.borrow(), 3, ce);
