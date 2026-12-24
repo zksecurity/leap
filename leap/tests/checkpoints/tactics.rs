@@ -836,3 +836,9 @@ fn grind_attr_ematch_matches_stock() {
 fn fun_induction_imported_realize_matches_stock() {
     check_project(&[("CompPoly", include_str!("../fixtures/fun_induction_imported_realize.lean"))]);
 }
+
+/// Equal-priority simp rules on projections of local variables follow Lean's key order.
+#[test]
+fn simp_fvar_order() {
+    check_project(&[("CompPoly", include_str!("../fixtures/simp_fvar_order.lean"))]);
+}
