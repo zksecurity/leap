@@ -1057,9 +1057,12 @@ mod tests {
     #[test]
     fn let_site_distinguishes_same_type_different_values() {
         let mut st = Store::empty();
-        let nat = st.cnst(st.names.of("Nat"), &[]);
-        let mk_choose = st.cnst(st.names.of("mkChoose"), &[]);
-        let pair = st.cnst(st.names.of("pair"), &[]);
+        let nat_n = st.names.of("Nat");
+        let mk_choose_n = st.names.of("mkChoose");
+        let pair_n = st.names.of("pair");
+        let nat = st.cnst(nat_n, &[]);
+        let mk_choose = st.cnst(mk_choose_n, &[]);
+        let pair = st.cnst(pair_n, &[]);
         let z0 = st.nat_lit(0);
         let z1 = st.nat_lit(1);
         let first_n = st.names.of("firstLet");
@@ -1092,9 +1095,12 @@ mod tests {
     #[test]
     fn site_recovery_does_not_guess_when_target_is_absent() {
         let mut st = Store::empty();
-        let nat = st.cnst(st.names.of("Nat"), &[]);
-        let helper = st.cnst(st.names.of("helper"), &[]);
-        let other = st.cnst(st.names.of("other"), &[]);
+        let nat_n = st.names.of("Nat");
+        let helper_n = st.names.of("helper");
+        let other_n = st.names.of("other");
+        let nat = st.cnst(nat_n, &[]);
+        let helper = st.cnst(helper_n, &[]);
+        let other = st.cnst(other_n, &[]);
         let outer_n = st.names.of("outerParam");
         let inner_n = st.names.of("innerParam");
         let bv0 = st.bvar(0);
@@ -1111,17 +1117,20 @@ mod tests {
         recover_site_expr(&mut m, &[root], lctx0, &[k_fv], &[(nat, None)], &mut target, &mut [], &mut budget);
 
         let E::FVar(id) = m.st_ref().get(k_fv) else { unreachable!() };
-        let decl = m.lctx_ref().find(id).expect("synthetic local preserved");
-        assert_eq!(decl.name, synth_n, "must keep _x_0 instead of guessing outerParam");
+        assert_eq!(m.local_name(m.lctx(), id), synth_n, "must keep _x_0 instead of guessing outerParam");
     }
 
     #[test]
     fn site_recovery_bounds_total_work_on_exponential_dag_and_deep_binders() {
         let mut st = Store::empty();
-        let nat = st.cnst(st.names.of("Nat"), &[]);
-        let combine = st.cnst(st.names.of("combine"), &[]);
-        let f = st.cnst(st.names.of("f"), &[]);
-        let miss = st.cnst(st.names.of("neverAppears"), &[]);
+        let nat_n = st.names.of("Nat");
+        let combine_n = st.names.of("combine");
+        let f_n = st.names.of("f");
+        let miss_n = st.names.of("neverAppears");
+        let nat = st.cnst(nat_n, &[]);
+        let combine = st.cnst(combine_n, &[]);
+        let f = st.cnst(f_n, &[]);
+        let miss = st.cnst(miss_n, &[]);
         let x_name = st.names.of("x");
 
         // 1. 30-level binary DAG (2^30 tree paths) under 8 matching binders.
