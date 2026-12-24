@@ -840,6 +840,17 @@ impl<K, V> RuntimeValues<K, V> {
         assert!(old.is_none(), "a runtime value is installed once");
     }
 
+    /// Record `value` for `key` if no entry is already stored for it.
+    fn keep_if_absent(&mut self, key: &std::sync::Arc<K>, value: V) {
+        let address = std::sync::Arc::as_ptr(key).addr();
+        self.values.entry(address).or_insert_with(|| (std::sync::Arc::downgrade(key), value));
+    }
+
+    fn clear(&mut self) {
+        self.values.clear();
+        self.live = 0;
+    }
+
     fn sweep(&mut self) {
         if self.values.len() <= self.live + self.live / 2 { return; }
         self.collect();
@@ -1594,6 +1605,12 @@ pub struct Exts {
     added_at: BoundConstants,
     retired_bindings: RuntimeValues<(), RetiredConstant>,
     journal_payloads: RuntimeValues<super::Logged, State>,
+    /// Post-realization extension state snapshots keyed by each realized constant's `Binding.identity`,
+    /// served for `EnvExtension.getState (asyncMode := .async _) (asyncDecl := d)` across branches.
+    realization_exts: RuntimeValues<(), Obj>,
+    /// Changed Lean `EnvExtension` states (for extensions with `replay?`) captured during a realization,
+    /// keyed by the realized constant's `Binding.identity` and replayed when a memoized realization is reused.
+    realization_ext_replays: RuntimeValues<(), Vec<RealizationExtReplay>>,
     /// The highest constants epoch the environments of the Lean frames that finished during the running native call
     /// ended at (`Out.env`): what Lean code the native elaborator ran for its Lean caller added and kept. Each
     /// native callback and each Lean command counts afresh, and restoring an extension view brings back the view's.
@@ -1951,6 +1968,8 @@ impl Exts {
             self.forget_terms();
             self.retired_bindings.collect();
             self.journal_payloads.collect();
+            self.realization_exts.collect();
+            self.realization_ext_replays.collect();
             self.collect_realizations();
             let swept = self.realizations.sweep_rollback();
             self.purge_retired();
@@ -2137,7 +2156,14 @@ impl Exts {
         self.realizations.end_module();
         self.retired_bindings.collect();
         self.journal_payloads.collect();
+        self.realization_exts.collect();
+        self.realization_ext_replays.collect();
         self.collect_realizations();
+    }
+
+    pub(super) fn clear_realization_state(&mut self) {
+        self.realization_exts.clear();
+        self.realization_ext_replays.clear();
     }
 
     /// Reclaim expired/retired realization contexts, extension versions and retired objects immediately.
@@ -2146,6 +2172,8 @@ impl Exts {
             self.collect_versions();
             self.retired_bindings.sweep();
             self.journal_payloads.sweep();
+            self.realization_exts.sweep();
+            self.realization_ext_replays.sweep();
             let collected = self.realizations.collect();
             let retired = std::mem::take(&mut *self.retired_objects.borrow_mut());
             if retired.is_empty() && !collected { break; }
@@ -3694,6 +3722,24 @@ impl Exts {
         let map = constants_ref(consts);
         let binding = map.bindings.get(&n.0).or_else(|| self.added_at.get(&n.0));
         binding.is_some_and(|b| b.seen_by(&self.epochs, realize::epoch(map.epoch_scope)).is_none())
+    }
+
+    /// The installation identity of constant `n` as seen by the engine `Constants` object `consts`:
+    /// shared across `Binding::on_branch` replays, distinct for superseded or rolled-back bindings,
+    /// and `None` at epochs that do not see `n`.
+    fn binding_identity(&self, consts: Ref<'_>, n: Name) -> Option<std::sync::Arc<()>> {
+        let map = consts.external::<Constants>()?.get();
+        let scope = realize::scope_of(map.epoch_scope);
+        let epoch = realize::epoch(map.epoch_scope);
+        if scope == self.realizations.active {
+            let binding = map.bindings.get(&n.0).or_else(|| self.added_at.get(&n.0))?;
+            binding.seen_by(&self.epochs, epoch).map(|b| b.identity.clone())
+        } else if scope != 0 {
+            self.realizations.binding_identity(scope, &map.bindings, &self.epochs, epoch, n)
+        } else {
+            let binding = map.bindings.get(&n.0)?;
+            binding.seen_by(&self.epochs, epoch).map(|b| b.identity.clone())
+        }
     }
 
     /// A new epoch, child of `parent`, binding `names` with their native installations.
@@ -14732,9 +14778,9 @@ fn get_state_unsafe_in<C: Core>(
     }
     if !async_mode.is_scalar() && !async_decl.borrow().is_scalar() && checked_env.engine() {
         let decl_name = super::syntax::native_name_ref(&mut rt.host, async_decl.borrow());
-        if let Some(real_exts) = rt.host.realization_exts.get(&decl_name).cloned()
-            && !rt.elab().command.dropped_realized.contains(&decl_name)
-            && rt.elab().m.find(decl_name).is_some()
+        if let Some(real_exts) = rt.host.exts.binding_identity(checked_env.constants(), decl_name)
+            .and_then(|id| rt.host.exts.realization_exts.get(&id))
+            .cloned()
         {
             return task_extension_state(rt, inst, ext, real_exts.borrow());
         }
@@ -17627,8 +17673,12 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
         let made = memo.consts.clone();
         let snapshot = rt.elab().command.realized_by.snapshot(&n);
         replayed_constants(rt, &made, core_state)?;
-        if let Some(replays) = rt.host.realization_ext_replays.get(&n).cloned() {
-            let cur_env = core_state.get_owned().borrow().env().to_owned();
+        let cur_env = core_state.get_owned().borrow().env().to_owned();
+        if let Ok(checked_cur) = Env::of(cur_env.borrow())
+            && let Some(replays) = rt.host.exts.binding_identity(checked_cur.constants(), n)
+                .and_then(|id| rt.host.exts.realization_ext_replays.get(&id))
+                .cloned()
+        {
             let next_env = apply_realization_ext_replays(rt, cur_env, &made, &replays)?;
             update_state_environment(rt, core_state, |_, _| next_env)?;
         }
@@ -17735,7 +17785,6 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     rt.elab().m.leave_realization_heartbeats(hb);
     rt.elab().info.enabled = info_enabled;
     rt.host.realizing.pop();
-    let realized = r.as_ref().is_ok_and(|o| o.borrow().obj_tag() == 0);
     let advanced = super::boundary::set_core_decl_ngen(rt, core_state, caller_gen).and_then(|()| advance_decl_ngen(rt, core_state));
     rt.elab().note_realized(n);
     let result = (|| {
@@ -17774,14 +17823,17 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
         }
         Ok(Obj::<lean_rt::view::IoResult<Any>>::ok(Obj::scalar(0)))
     })();
+    let realized = result.as_ref().is_ok_and(|o| o.borrow().obj_tag() == 0);
     super::layers::leave_into(rt, layer, core_state)?;
-    let (ext_replays, real_exts) = if realized {
+    let (ext_replays, real_exts, env1_consts) = if realized {
         let env1 = core_state.get_owned().borrow().env().to_owned();
         let replays = capture_realization_ext_replays(rt, env0.ref_handle(), env1.borrow())?;
-        let exts = Env::of(env1.borrow()).ok().map(|e| e.exts().to_owned());
-        (replays, exts)
+        let checked1 = Env::of(env1.borrow()).ok();
+        let exts = checked1.map(|e| e.exts().to_owned());
+        let consts = checked1.map(|e| e.constants().to_owned());
+        (replays, exts, consts)
     } else {
-        (Vec::new(), None)
+        (Vec::new(), None, None)
     };
     drop(env0);
     // The realization's constants and records, the metadata just taken among them, are its memo.
@@ -17791,16 +17843,19 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
         }
         let fresh: Vec<Name> = if real_exts.is_some() {
             let e = rt.elab();
-            std::iter::once(n)
-                .chain(e.effects.consts.get(start.consts..).unwrap_or_default().iter().map(|c| c.name))
+            e.effects.consts.get(start.consts..).unwrap_or_default().iter().map(|c| c.name)
                 .chain(e.aux_decls.get(start.aux_decls..).unwrap_or_default().iter().map(|d| d.name))
                 .collect()
         } else {
             Vec::new()
         };
         rt.elab().memoize_realization(n, start, snapshot);
-        if !ext_replays.is_empty() {
-            rt.host.realization_ext_replays.insert(n, ext_replays);
+        if !ext_replays.is_empty()
+            && let Some(env1_consts) = &env1_consts
+        {
+            let id = rt.host.exts.binding_identity(env1_consts.borrow(), n)
+                .expect("realized constant must be bound in its resulting environment");
+            rt.host.exts.realization_ext_replays.keep_if_absent(&id, ext_replays);
         }
         let e = rt.elab();
         let made = e.command.realized_by[&n].consts.clone();
@@ -17808,9 +17863,14 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
             e.note_realization_owner(m, for_const);
             e.note_realized(m);
         }
-        if let Some(real_exts) = real_exts {
+        if let (Some(real_exts), Some(env1_consts)) = (real_exts, env1_consts) {
+            let id = rt.host.exts.binding_identity(env1_consts.borrow(), n)
+                .expect("realized constant must be bound in its resulting environment");
+            rt.host.exts.realization_exts.keep_if_absent(&id, real_exts.clone());
             for m in fresh {
-                rt.host.realization_exts.insert(m, real_exts.clone());
+                if m != n && let Some(id) = rt.host.exts.binding_identity(env1_consts.borrow(), m) {
+                    rt.host.exts.realization_exts.keep_if_absent(&id, real_exts.clone());
+                }
             }
         }
     }
@@ -20000,6 +20060,69 @@ pub(super) const VERIFIED_IGNORED_IMPORT_EXTS: &[&str] = &[
                 }
             });
         }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn realization_state_isolates_superseded_bindings_and_shares_branch_replays() {
+        let mut exts = Exts::default();
+        let module = Name(1);
+        let splitter = Name(2);
+        let base_epoch = exts.current_epoch;
+        let header = Obj::ctor(0, std::array::from_fn::<_, 8, _>(|_| Obj::scalar(0)), 0);
+        let mk_consts = |exts: &Exts, epoch: usize| {
+            constants_object(exts, epoch, &exts.added_at, header.borrow())
+        };
+        let c_base = mk_consts(&exts, base_epoch);
+        assert!(exts.binding_identity(c_base.borrow(), splitter).is_none());
+
+        // Branch 0 realizes `splitter` at installation 10 and records its extension snapshot and replays.
+        let e0 = exts.enter_constants_epoch(module, base_epoch, &[(splitter, Some(10))]);
+        let c0 = mk_consts(&exts, e0);
+        let id0 = exts.binding_identity(c0.borrow(), splitter).expect("branch 0 binding");
+        let snap0 = Obj::scalar(100);
+        let replay0 = RealizationExtReplay { ext: Obj::scalar(1), replay: Obj::scalar(2), old_state: Obj::scalar(3), new_state: Obj::scalar(4) };
+        exts.realization_exts.keep_if_absent(&id0, snap0.clone());
+        exts.realization_ext_replays.keep_if_absent(&id0, vec![replay0.clone()]);
+        // Nested realizations keep the innermost snapshot and replays already recorded for the same binding.
+        exts.realization_exts.keep_if_absent(&id0, Obj::scalar(999));
+        exts.realization_ext_replays.keep_if_absent(&id0, Vec::new());
+        assert!(exts.realization_exts.get(&id0).unwrap().borrow().same(snap0.borrow()));
+        assert_eq!(exts.realization_ext_replays.get(&id0).unwrap().len(), 1);
+
+        // A branch that replays the same installation (10) shares `id0` and sees both `snap0` and `replay0`.
+        let e_replay = exts.enter_constants_epoch(module, base_epoch, &[(splitter, Some(10))]);
+        let c_replay = mk_consts(&exts, e_replay);
+        let id_replay = exts.binding_identity(c_replay.borrow(), splitter).expect("replayed binding");
+        assert!(std::sync::Arc::ptr_eq(&id0, &id_replay));
+        assert!(exts.realization_exts.get(&id_replay).unwrap().borrow().same(snap0.borrow()));
+        assert_eq!(exts.realization_ext_replays.get(&id_replay).unwrap().len(), 1);
+
+        // Branch 1 supersedes the hidden constant with a fresh installation (11): it gets a distinct
+        // identity and sees neither branch 0's `snap0` nor branch 0's `replay0`.
+        let e1 = exts.enter_constants_epoch(module, base_epoch, &[(splitter, Some(11))]);
+        let c1 = mk_consts(&exts, e1);
+        let id1 = exts.binding_identity(c1.borrow(), splitter).expect("branch 1 binding");
+        assert!(!std::sync::Arc::ptr_eq(&id0, &id1));
+        assert!(exts.realization_exts.get(&id1).is_none());
+        assert!(exts.realization_ext_replays.get(&id1).is_none());
+
+        // Base snapshot before either realization still sees no binding.
+        assert!(exts.binding_identity(c_base.borrow(), splitter).is_none());
+        // Branch 0 still resolves to `id0` / `snap0` / `replay0`.
+        let id0_again = exts.binding_identity(c0.borrow(), splitter).expect("branch 0 binding kept");
+        assert!(std::sync::Arc::ptr_eq(&id0, &id0_again));
+        assert!(exts.realization_exts.get(&id0_again).unwrap().borrow().same(snap0.borrow()));
+        assert_eq!(exts.realization_ext_replays.get(&id0_again).unwrap().len(), 1);
+
+        // Once branch 1 completes its realization, both snapshots and replays coexist independently.
+        let snap1 = Obj::scalar(200);
+        let replay1 = RealizationExtReplay { ext: Obj::scalar(4), replay: Obj::scalar(5), old_state: Obj::scalar(6), new_state: Obj::scalar(7) };
+        exts.realization_exts.keep_if_absent(&id1, snap1.clone());
+        exts.realization_ext_replays.keep_if_absent(&id1, vec![replay1.clone(), replay0]);
+        assert!(exts.realization_exts.get(&id0).unwrap().borrow().same(snap0.borrow()));
+        assert!(exts.realization_exts.get(&id1).unwrap().borrow().same(snap1.borrow()));
+        assert_eq!(exts.realization_ext_replays.get(&id0).unwrap().len(), 1);
+        assert_eq!(exts.realization_ext_replays.get(&id1).unwrap().len(), 2);
     }
 }
 
