@@ -1517,3 +1517,176 @@ fn report_display_names_for_recursor_and_sibling_copy_errors() {
     assert!(combined.contains("Sib"), "diagnostic must name Sib:\n{combined}");
     assert!(!combined.contains("_leap_copy"), "diagnostic leaked internal _leap_copy:\n{combined}");
 }
+
+/// Absorbing learned macros in the zygote under `LEAP_CHECK_OWNERSHIP=1`:
+/// 1. A `module` file's public macro (`p2_partial%`) calls a private `meta def` (`shapeOf`, using
+///    `Macro.throwError` so `Macro.Context` is borrowed) whose IR lives in `Section::Ir`. After
+///    `S.Unrolled` itself (whose `project_imports` strips `current`) or an unrelated module is restored
+///    last in the zygote while `e.module == Name::ANON`, absorption must still resolve the unique
+///    private callee's signature instead of assuming owned arguments and aborting.
+/// 2. A single-owner macro (`call_sib_a%`) calling a colliding multi-owner helper (`sharedBorrow`,
+///    declared in both `S.SibA` and `S.SibB`) with a borrowed parameter must defer preparing/checking
+///    to lanes (where the visible owner resolves) rather than aborting in the zygote.
+/// Includes >= 16 workspace modules so `is_multi_module_build()` enables `ZygotePack` and
+/// `warm_module_keyed_decodes`, ensuring the zygote actually absorbs and prepares the macros.
+#[test]
+fn sibling_isolation_absorb_ownership_check() {
+    let fixture = Project::temporary("sib_absorb_rc");
+    let root = &fixture.0;
+    let stock_inst = root.join("install-stock");
+    std::fs::create_dir_all(&stock_inst).unwrap();
+    let (_, _, elan) = leap_install(&stock_inst);
+    let toolchain = env!("LEAN_ELAN");
+    let mut owned_files: Vec<(String, String)> = vec![
+        (
+            "S/Unrolled.lean".into(),
+            concat!(
+                "module\n",
+                "public meta import Lean\n",
+                "open Lean\n",
+                "@[noinline] private meta def shapeOf : Name → MacroM Nat\n",
+                "  | `a => return 11\n",
+                "  | `b => return 22\n",
+                "  | f => Macro.throwError s!\"unknown {f}\"\n",
+                "@[noinline] private meta def mkLit (k : Nat) : MacroM Term :=\n",
+                "  return Syntax.mkNumLit (toString k)\n",
+                "macro \"p2_partial%\" f:ident : term => do\n",
+                "  mkLit (← shapeOf f.getId)\n",
+            ).into(),
+        ),
+        (
+            "S/SibA.lean".into(),
+            concat!(
+                "module\n",
+                "public meta import Lean\n",
+                "open Lean\n",
+                "@[noinline] public meta def sharedBorrow : Name → MacroM Nat\n",
+                "  | `a => return 10\n",
+                "  | `b => return 20\n",
+                "  | f => Macro.throwError s!\"unknownA {f}\"\n",
+            ).into(),
+        ),
+        (
+            "S/SibB.lean".into(),
+            concat!(
+                "module\n",
+                "public meta import Lean\n",
+                "open Lean\n",
+                "@[noinline] public meta def sharedBorrow : Name → MacroM Nat\n",
+                "  | `a => return 100\n",
+                "  | `b => return 200\n",
+                "  | f => Macro.throwError s!\"unknownB {f}\"\n",
+            ).into(),
+        ),
+        (
+            "S/CallA.lean".into(),
+            concat!(
+                "module\n",
+                "public meta import S.SibA\n",
+                "public meta import Lean\n",
+                "open Lean\n",
+                "@[noinline] private meta def mkLitA (k : Nat) : MacroM Term :=\n",
+                "  return Syntax.mkNumLit (toString k)\n",
+                "macro \"call_sib_a%\" f:ident : term => do\n",
+                "  mkLitA (← sharedBorrow f.getId)\n",
+            ).into(),
+        ),
+        (
+            "S/CallB.lean".into(),
+            concat!(
+                "module\n",
+                "public meta import S.SibB\n",
+                "public meta import Lean\n",
+                "open Lean\n",
+                "@[noinline] private meta def mkLitB (k : Nat) : MacroM Term :=\n",
+                "  return Syntax.mkNumLit (toString k)\n",
+                "macro \"call_sib_b%\" f:ident : term => do\n",
+                "  mkLitB (← sharedBorrow f.getId)\n",
+            ).into(),
+        ),
+        (
+            "S/Warm.lean".into(),
+            "module\nimport S.Unrolled\nimport S.CallA\ndef warmVal : Nat := (p2_partial% a) + (call_sib_a% a)\nexample : warmVal = 21 := rfl\n".into(),
+        ),
+        (
+            "S/Use1.lean".into(),
+            "module\nimport S.Warm\nimport S.Unrolled\nimport S.CallA\ndef use1 : Nat := (p2_partial% b) + (call_sib_a% b)\nexample : use1 = 42 := rfl\n".into(),
+        ),
+        (
+            "S/Leaf1.lean".into(),
+            "module\nimport S.Use1\nimport S.Unrolled\ndef leaf1 : Nat := p2_partial% a\nexample : leaf1 = 11 := rfl\n".into(),
+        ),
+        (
+            "S/Leaf2.lean".into(),
+            "module\nimport S.CallB\ndef leaf2 : Nat := call_sib_b% a\nexample : leaf2 = 100 := rfl\n".into(),
+        ),
+    ];
+    for i in 1..=8 {
+        owned_files.push((
+            format!("S/Pad{i:02}.lean"),
+            format!("module\n@[expose] public def pad{i:02} : Nat := {i}\n"),
+        ));
+    }
+    let files: Vec<(&str, &str)> = owned_files.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect();
+
+    let ws_stock = root.join("stock");
+    write_sibling_workspace(&ws_stock, &files, false);
+    let mut stock_cmd = Command::new(elan.join("toolchains").join(toolchain).join("bin/lake"));
+    stock_cmd
+        .current_dir(&ws_stock)
+        .args(["build"])
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let stock_out = run_fixture_command(&mut stock_cmd);
+    assert!(
+        stock_out.status.success(),
+        "sib_absorb_rc: stock lake build failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&stock_out.stdout),
+        String::from_utf8_lossy(&stock_out.stderr),
+    );
+
+    for (label, lanes, interp) in [("j1-rc", "1", false), ("j1-rc-interp", "1", true)] {
+        let ws = root.join(label);
+        let inst = root.join(format!("install-{label}"));
+        std::fs::create_dir_all(&inst).unwrap();
+        let (leap, leap_home, elan) = leap_install(&inst);
+        write_sibling_workspace(&ws, &files, false);
+        let mut cmd = Command::new(&leap);
+        cmd.current_dir(&ws)
+            .args(["build"])
+            .env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
+            .env("LEAP_BUILD_LANES", lanes)
+            .env("LEAP_CHECK_OWNERSHIP", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH")
+            .env_remove("LEAP_BUILD_CACHE");
+        if interp {
+            cmd.env("LEAP_NATIVE", "off");
+        }
+        let out = run_fixture_command(&mut cmd);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let build_log = std::fs::read_to_string(ws.join(".lake/leap/build.log")).unwrap_or_default();
+        assert!(
+            out.status.success(),
+            "sib_absorb_rc/{label}: leap build failed (exit {:?})\nstdout:\n{stdout}\nstderr:\n{stderr}\nbuild.log:\n{build_log}",
+            out.status.code()
+        );
+        let prepared_any = build_log.lines().any(|line| {
+            line.starts_with("[learned] ")
+                && line.split(" functions prepared").next()
+                    .and_then(|lhs| lhs.rsplit(' ').next())
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .is_some_and(|n| n > 0)
+        });
+        assert!(
+            prepared_any,
+            "sib_absorb_rc/{label}: expected zygote learned absorption to prepare functions\nbuild.log:\n{build_log}",
+        );
+    }
+}

@@ -800,6 +800,40 @@ impl<C: Core> Host for MetaHost<C> {
     /// module's.
     fn resolve(rt: &mut Rt<Self>, f: u32) -> lean_rt::interp::R<bool> {
         let work = |rt: &mut Rt<Self>| -> lean_rt::interp::R<bool> {
+            if rt.is_absorbing() && rt.host.eval_envs.is_empty() {
+                if !rt.host.has_elab() {
+                    return Ok(false);
+                }
+                let resolve_absorbed = |rt: &mut Rt<Self>, id: u32| -> lean_rt::interp::R<bool> {
+                    let raw = rt.fns[id as usize].raw_name();
+                    if env::is_multi_owner_fun(rt, id, raw) || (id as usize) < rt.fns.imported_len() {
+                        return Ok(false);
+                    }
+                    let Some(decl) = env::unambiguous_build_ir_decl(rt, raw) else {
+                        return Ok(false);
+                    };
+                    let ir_addr = decl.addr();
+                    let ir = decl.downcast::<lean_rt::views::IrDecl>().map_err(Trap)?;
+                    rt.add_ir_decl(ir);
+                    rt.refuse_signature_errors();
+                    rt.host.exts.resolved_ir.insert(id, ir_addr);
+                    Ok(true)
+                };
+                if !resolve_absorbed(rt, f)? {
+                    return Ok(false);
+                }
+                let pending = rt.pending_direct_callees(f);
+                for g in pending {
+                    if !rt.has_pending_direct_callees(f) {
+                        break;
+                    }
+                    if !resolve_absorbed(rt, g)? {
+                        rt.revoke_decl_module_for(f);
+                        break;
+                    }
+                }
+                return Ok(true);
+            }
             let env = match rt.host.eval_envs.last() {
                 Some(env) => env.clone(),
                 // No module is being elaborated (the runtime's initializers).
