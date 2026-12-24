@@ -1033,6 +1033,24 @@ impl<C: Core> Elab<C> {
         goals: &mut Goals,
         f: impl FnOnce(&mut Self, &mut Goals) -> R<T>,
     ) -> R<Result<T, crate::meta::Caught>> {
+        self.backtracking_core(goals, false, f)
+    }
+
+    /// Like `backtracking`, also restoring the info state (`SavedState.restore (restoreInfo := true)`).
+    pub(super) fn backtracking_info<T>(
+        &mut self,
+        goals: &mut Goals,
+        f: impl FnOnce(&mut Self, &mut Goals) -> R<T>,
+    ) -> R<Result<T, crate::meta::Caught>> {
+        self.backtracking_core(goals, true, f)
+    }
+
+    fn backtracking_core<T>(
+        &mut self,
+        goals: &mut Goals,
+        restore_info: bool,
+        f: impl FnOnce(&mut Self, &mut Goals) -> R<T>,
+    ) -> R<Result<T, crate::meta::Caught>> {
         let s = self.save_elab();
         let saved_goals = goals.clone();
         let lctx = self.m.lctx();
@@ -1048,7 +1066,11 @@ impl<C: Core> Elab<C> {
                 {
                     eprintln!("{:w$}backtracked over: {msg}", "", w = self.depth * 2);
                 }
-                self.restore_elab(&s);
+                if restore_info {
+                    self.restore_elab_info(&s);
+                } else {
+                    self.restore_elab(&s);
+                }
                 *goals = saved_goals;
                 self.m.set_lctx(lctx);
                 Ok(Err(caught))

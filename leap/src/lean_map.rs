@@ -1,5 +1,6 @@
 //! Lean's `Std.HashMap` (`DHashMap.Internal`), kept as Lean keeps it so that iterating it visits its entries in
 //! Lean's order.
+#![forbid(unsafe_code)]
 
 /// A key's Lean `hash`.
 pub trait LeanHash {
@@ -22,28 +23,40 @@ impl<K, V> Default for LeanMap<K, V> {
     }
 }
 
-impl<K: LeanHash + Eq, V> LeanMap<K, V> {
-    fn index(&self, x: &K) -> usize {
-        let h = x.lean_hash();
+impl<K, V> LeanMap<K, V> {
+    #[inline]
+    fn bucket_index(h: u64, nbuckets: usize) -> usize {
         let f = h ^ (h >> 32);
-        ((f ^ (f >> 16)) as usize) & (self.buckets.len() - 1)
-    }
-    pub fn get(&self, x: &K) -> Option<&V> {
-        self.buckets[self.index(x)].iter().find(|(k, _)| k == x).map(|(_, v)| v)
-    }
-    pub fn contains(&self, x: &K) -> bool {
-        self.get(x).is_some()
+        ((f ^ (f >> 16)) as usize) & (nbuckets - 1)
     }
     pub fn is_empty(&self) -> bool {
         self.size == 0
     }
-    /// `insert`: a present key's value replaced in place, a new key consed onto its bucket.
-    pub fn insert(&mut self, x: K, v: V) {
-        let i = self.index(&x);
-        if let Some(e) = self.buckets[i].iter_mut().find(|(k, _)| *k == x) {
+    pub fn get_by(&self, x: &K, mut hash: impl FnMut(&K) -> u64, mut eq: impl FnMut(&K, &K) -> bool) -> Option<&V> {
+        let i = Self::bucket_index(hash(x), self.buckets.len());
+        self.buckets[i].iter().find(|(k, _)| eq(k, x)).map(|(_, v)| v)
+    }
+    pub fn contains_by(&self, x: &K, hash: impl FnMut(&K) -> u64, eq: impl FnMut(&K, &K) -> bool) -> bool {
+        self.get_by(x, hash, eq).is_some()
+    }
+    /// `insert` with caller-supplied Lean hash and equality.
+    pub fn insert_by(&mut self, x: K, v: V, mut hash: impl FnMut(&K) -> u64, mut eq: impl FnMut(&K, &K) -> bool) {
+        let i = Self::bucket_index(hash(&x), self.buckets.len());
+        if let Some(e) = self.buckets[i].iter_mut().find(|(k, _)| eq(k, &x)) {
             *e = (x, v);
             return;
         }
+        self.insert_fresh(i, x, v, hash);
+    }
+    /// `HashSet.insert` (`insertIfNew`) with caller-supplied Lean hash and equality: a present key is left as it is.
+    pub fn insert_if_new_by(&mut self, x: K, v: V, mut hash: impl FnMut(&K) -> u64, mut eq: impl FnMut(&K, &K) -> bool) {
+        let i = Self::bucket_index(hash(&x), self.buckets.len());
+        if self.buckets[i].iter().any(|(k, _)| eq(k, &x)) {
+            return;
+        }
+        self.insert_fresh(i, x, v, hash);
+    }
+    fn insert_fresh(&mut self, i: usize, x: K, v: V, mut hash: impl FnMut(&K) -> u64) {
         self.buckets[i].push((x, v));
         self.size += 1;
         if self.size * 4 / 3 > self.buckets.len() {
@@ -51,20 +64,31 @@ impl<K: LeanHash + Eq, V> LeanMap<K, V> {
             let old = std::mem::replace(&mut self.buckets, (0..n).map(|_| Vec::new()).collect());
             for bucket in old {
                 for (k, v) in bucket.into_iter().rev() {
-                    let j = self.index(&k);
+                    let j = Self::bucket_index(hash(&k), n);
                     self.buckets[j].push((k, v));
                 }
             }
         }
     }
-    /// `HashSet.insert` (`insertIfNew`): a present key left as it is.
-    pub fn insert_if_new(&mut self, x: K, v: V) {
-        if !self.contains(&x) {
-            self.insert(x, v);
-        }
-    }
     /// The entries in Lean's iteration order.
     pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
         self.buckets.iter().flat_map(|b| b.iter().rev().map(|(k, v)| (k, v)))
+    }
+}
+
+impl<K: LeanHash + Eq, V> LeanMap<K, V> {
+    pub fn get(&self, x: &K) -> Option<&V> {
+        self.get_by(x, LeanHash::lean_hash, PartialEq::eq)
+    }
+    pub fn contains(&self, x: &K) -> bool {
+        self.contains_by(x, LeanHash::lean_hash, PartialEq::eq)
+    }
+    /// `insert`: a present key's value replaced in place, a new key consed onto its bucket.
+    pub fn insert(&mut self, x: K, v: V) {
+        self.insert_by(x, v, LeanHash::lean_hash, PartialEq::eq);
+    }
+    /// `HashSet.insert` (`insertIfNew`): a present key left as it is.
+    pub fn insert_if_new(&mut self, x: K, v: V) {
+        self.insert_if_new_by(x, v, LeanHash::lean_hash, PartialEq::eq);
     }
 }
