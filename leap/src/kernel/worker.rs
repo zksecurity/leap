@@ -10001,10 +10001,7 @@ mod tests {
         ).unwrap();
         zygote.await_bootstrap_image().unwrap();
 
-        // Exercise the exact production seeding helper used by `finish_live_ws_bootstrap`.
-        let suffix_imported = vec![(m1, at1)];
-        let mut kernel_replayed: Vec<(u32, SectionAt, bool)> = Vec::new();
-        crate::build::driver::seed_live_replayed_suffix(&mut kernel_replayed, &suffix_imported);
+        let mut kernel_replayed: Vec<(u32, SectionAt, bool)> = vec![(m1.index, at1, false)];
         // `register_modules` freezes the worker's `replayed_count` (== 1 from the suffix).
         zygote.register_modules(&[(2, "M2".into()), (3, "M3".into())]).unwrap();
 

@@ -2288,8 +2288,8 @@ struct LoadedSubpack {
 }
 
 /// Minimum `(num, den)` fraction of sections and bytes a subpack must cover to be reused.
-/// Builds allowed to create a shared pack (`--startup-only` dependency warmup, workspace-prefix sets,
-/// or multi-module builds) require 75% so they do not stay stuck on a toolchain-only subpack; one-off
+/// Builds allowed to create a shared pack (`--startup-only` dependency warmup or
+/// multi-module builds) require 75% so they do not stay stuck on a toolchain-only subpack; one-off
 /// single-module builds that will not write a new pack accept 25%.
 fn subpack_min_ratio(allow_create: bool) -> (usize, usize) {
     if allow_create { (3, 4) } else { (1, 4) }
@@ -2561,7 +2561,7 @@ thread_local! {
     static ALLOW_STARTUP_PACK_CREATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Allow single-target builds over a cached workspace-prefix set to write a shared read-only region pack.
+/// Allow a `--startup-only` run to write a shared read-only region pack.
 pub(crate) fn set_allow_startup_pack_create(allow: bool) {
     ALLOW_STARTUP_PACK_CREATE.with(|c| c.set(allow));
 }
@@ -2656,7 +2656,7 @@ fn visit_startup_pack_sections(
 fn prepare_startup_pack(roots: &[String]) -> StartupPackMatch {
     if region_packs_off() { return StartupPackMatch::None; }
     // Only write a new pack when building enough modules that lane forking amortizes pack creation,
-    // or when building over a cached workspace-prefix set shared across incremental edits.
+    // or when warming a dependency set.
     let allow_create = is_multi_module_build() || ALLOW_STARTUP_PACK_CREATE.with(std::cell::Cell::get);
     let partials = partial_record_hashes();
     let mut keys: Vec<([u8; 32], usize)> = Vec::new();

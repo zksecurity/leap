@@ -121,7 +121,7 @@ def forget_kernel_images():
 def forget_images():
     """What builds prepared from the artifacts: the next one reads them."""
     for d in (work / "home/.cache/leap").iterdir():
-        if d.name not in ("artifacts", "index", "modules", "partial", "sets", "ws-sets", "toolchains", "prepared"): shutil.rmtree(d) if d.is_dir() else d.unlink()
+        if d.name not in ("artifacts", "index", "modules", "partial", "sets", "toolchains", "prepared"): shutil.rmtree(d) if d.is_dir() else d.unlink()
 
 for label, spoil in [("no permission", unreadable), ("cut short", cut_in_place), ("other bytes", in_place)]:
     shutil.rmtree(proj / ".lake/leap/set", ignore_errors=True)
@@ -177,11 +177,11 @@ def use(k):
     (user / "User/U.lean").write_text(f"module\npublic import Dep.D2\npublic theorem u{k} (n : Nat) : n + 0 = n := d2 n\n")
 use(0)
 leap("build", "--no-cache", cwd=user)
-sets = lambda h: [p for root in ("sets", "ws-sets") for p in (work / "home/.cache/leap" / root).glob(f"*/artifacts/{h}.oleap")]
+sets = lambda h: [p for p in (work / "home/.cache/leap/sets").glob(f"*/artifacts/{h}.oleap")]
 for k, (label, spoil, forget) in enumerate([("no permission", unreadable, forget_images), ("cut short", cut_in_place, forget_images),
         ("cut short, without the kernel's image", cut_in_place, forget_kernel_images), ("another kernel section", kernel_in_place, forget_images)]):
     # Sets that link to the cache's files, as a build writes them.
-    for root in ("sets", "ws-sets"): shutil.rmtree(work / "home/.cache/leap" / root, ignore_errors=True)
+    shutil.rmtree(work / "home/.cache/leap/sets", ignore_errors=True)
     use(10 * k)
     leap("build", "--no-cache", "--offline", cwd=user)
     hashes = [p.stem for p in store.iterdir() if p.suffix == ".oleap" and b"Dep.D1" in p.read_bytes()[:4000] and sets(p.stem)]

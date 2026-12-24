@@ -1403,8 +1403,6 @@ pub(super) struct Zygote<'a> {
     info_dirty: bool,
     /// In-flight asynchronous kernel image write (`StartWriteImage` running on a worker thread).
     pending_kernel_restage: Option<PendingKernelRestage>,
-    /// In-flight asynchronous workspace-prefix dependency kernel image write (`ws-snapshots/`).
-    pending_dep_write: Option<super::driver::DetachedDepKernelWrite>,
     /// In-flight asynchronous `simp-restage` helper child.
     pending_simp_restage: Option<PendingFileRestage>,
     /// In-flight asynchronous `inst-restage` helper child.
@@ -1636,31 +1634,10 @@ fn ws_capture_window(unpublished: usize, imported: usize) -> Option<std::ops::Ra
     (unpublished >= MIN_WS_KERNEL_IMAGE_MODULES && halfway < imported).then_some(halfway..imported)
 }
 
-/// Dependency kernel image backing a preselected workspace kernel image (either already leased on disk, or built
-/// on demand only if the workspace kernel image fails to load or fails mid-install verification).
-pub(super) enum WsFallbackDep {
-    Ready(super::driver::DependencyImage),
-    BuildOnDemand {
-        source: std::path::PathBuf,
-        key: String,
-        placed: Vec<crate::kernel::worker::SectionAt>,
-        expected_sections: Vec<(u32, crate::artifact::Hash)>,
-        manifest_meta: Option<super::driver::DepManifestMeta>,
-        dep_partial_axioms_len: usize,
-    },
-}
-
-impl WsFallbackDep {
-    fn expected_sections(&self) -> &[(u32, crate::artifact::Hash)] {
-        match self {
-            Self::Ready(image) => &image.sections,
-            Self::BuildOnDemand { expected_sections, .. } => expected_sections,
-        }
-    }
-}
-
+/// What the build goes on with when a workspace kernel image fails to load or fails verification: the dependencies'
+/// image, and the workspace modules settled since.
 struct WsKernelFallback {
-    dep: WsFallbackDep,
+    dep: super::driver::DependencyImage,
     prefix_order: Vec<(usize, crate::artifact::Hash, bool)>,
 }
 
@@ -1855,7 +1832,7 @@ impl<'a> Zygote<'a> {
             olean_sizes: layout.oleans.iter().map(|o| o.as_ref().and_then(|p| fs::metadata(p).ok()).map_or(0, |m| m.len())).collect(),
             ended: Vec::new(), absorbed_directory: false, uncached_count: 0, install_stamp: (u64::MAX, 0), progress, reported: vec![false; n], needs_verify,
             cached_from_user: vec![false; n], published_rows: vec![None; n], info_dirty: true,
-            pending_kernel_restage: None, pending_dep_write: None, pending_simp_restage: None, pending_inst_restage: None,
+            pending_kernel_restage: None, pending_simp_restage: None, pending_inst_restage: None,
             dep_kernel_cache, dep_kernel_boundary_done: false,
             deferred_preexisting, shared_base_key: None, ws_kernel_capture: None, ws_kernel_fallback: None, fallback_dep_lease: None, precomputed_hits,
             module_digests, iface_hit: vec![false; n], iface_keys: vec![None; n],
@@ -1886,9 +1863,6 @@ impl<'a> Zygote<'a> {
         }
         if let Some(k) = self.pending_kernel_restage.take() {
             std::mem::forget(k);
-        }
-        if let Some(d) = self.pending_dep_write.take() {
-            std::mem::forget(d);
         }
         self.deferred_multi_lane_warm = None;
         let mut this = std::mem::ManuallyDrop::new(self);
@@ -2043,24 +2017,6 @@ impl<'a> Zygote<'a> {
         )
     }
 
-    /// Hand an in-flight background dependency kernel image write (`ws-snapshots/`) to `Zygote` so `poll_restages`
-    /// publishes it as soon as the kernel worker finishes writing and coordinates it with subsequent restages/captures.
-    pub(super) fn set_pending_dep_write(&mut self, write: Option<super::driver::DetachedDepKernelWrite>) {
-        self.pending_dep_write = write;
-    }
-
-    /// Transfer any still-pending background dependency kernel image write back out of `Zygote`.
-    pub(super) fn take_pending_dep_write(&mut self) -> Option<super::driver::DetachedDepKernelWrite> {
-        self.pending_dep_write.take()
-    }
-
-    /// Publish at successful shutdown, retaining a stalled write until after worker shutdown.
-    pub(super) fn finish_pending_dep_write(&mut self) -> Option<super::driver::DetachedDepKernelWrite> {
-        self.pending_dep_write
-            .take()
-            .and_then(|dep_write| dep_write.finish_bounded(&mut self.cx.e.m.kernel, &self.cx.out))
-    }
-
     /// Transfer any on-demand fallback dependency image lease out of `Zygote` so the caller keeps it alive
     /// through single-module in-process execution or shutdown.
     pub(super) fn take_fallback_dep_lease(&mut self) -> Option<super::driver::DependencyImage> {
@@ -2082,29 +2038,7 @@ impl<'a> Zygote<'a> {
         });
     }
 
-    fn install_fallback_dep(&mut self, dep: WsFallbackDep) {
-        let image = match dep {
-            WsFallbackDep::Ready(image) => image,
-            WsFallbackDep::BuildOnDemand {
-                source,
-                key,
-                placed,
-                manifest_meta,
-                dep_partial_axioms_len,
-                ..
-            } => {
-                let modules = self.cx.e.m.modules.as_ref().expect("the build's modules");
-                super::driver::build_dep_kernel_image_from_placed(
-                    &self.cx.artifacts,
-                    modules,
-                    &source,
-                    &key,
-                    &placed,
-                    manifest_meta,
-                    Some(dep_partial_axioms_len),
-                )
-            }
-        };
+    fn install_fallback_dep(&mut self, image: super::driver::DependencyImage) {
         self.fallback_dep_lease = super::driver::install_dependencies(self.cx, image);
         if self.fallback_dep_lease.is_none() && self.shared_base_key.take().is_some() {
             // Compact recovery invalidates the projected registry and its capture.
@@ -2117,7 +2051,7 @@ impl<'a> Zygote<'a> {
     /// and cancelling the planned capture on a hit.
     pub(super) fn init_kernel_image(
         &mut self,
-        fallback_dep: WsFallbackDep,
+        fallback_dep: super::driver::DependencyImage,
         ws_kernel_source: Option<&Path>,
         preselected: Option<PreselectedWsKernel>,
         shared_projection: Option<crate::artifact::Hash>,
@@ -2137,7 +2071,7 @@ impl<'a> Zygote<'a> {
         if let Some(cache_source) = ws_kernel_source
             && let Some(pre) = preselected
             && self.dep_kernel_cache.is_none()
-            && validate_ws_manifest_against_sections(&pre.manifest, &pre.sections, fallback_dep.expected_sections())
+            && validate_ws_manifest_against_sections(&pre.manifest, &pre.sections, &fallback_dep.sections)
             && ws_prefix.len() >= MIN_WS_KERNEL_IMAGE_MODULES
         {
             let ws_root = super::cache::ws_kernel_root(cache_source);
@@ -2159,7 +2093,7 @@ impl<'a> Zygote<'a> {
                     self.cx.e.m.root_kernels.sources.unexposed_defs = self.cx.artifacts.unexposed_defs().clone();
                     self.cx.e.m.root_kernels.sources.trust_log = self.cx.e.m.kernel.as_ref()
                         .and_then(|k| k.trust_log_path().map(std::path::Path::to_path_buf));
-                    let dep_len = fallback_dep.expected_sections().len();
+                    let dep_len = fallback_dep.sections.len();
                     let (in_ws_image, preinstalled) = select_preinstalled_ws_kernel_entries(
                         &pre.sections[dep_len..],
                         &pre.manifest.modules,
@@ -2219,7 +2153,7 @@ impl<'a> Zygote<'a> {
             let key_items: Vec<(usize, &str, crate::artifact::Hash)> = ws_prefix.iter()
                 .map(|&(k, h, _)| (k, self.layout.names[k].as_str(), h))
                 .collect();
-            let dep_secs = fallback_dep.expected_sections();
+            let dep_secs = &fallback_dep.sections;
             let base_artifacts = self.base_artifacts(dep_secs.len());
             let cache_key = base_artifacts.map(|base| ws_kernel_image_key(dep_secs, &base, &key_items));
             let prefix_indices: Vec<usize> = ws_prefix.iter().map(|&(k, _, _)| k).collect();
@@ -2281,11 +2215,10 @@ impl<'a> Zygote<'a> {
         }
         // The projected dependency image can already be installed when a
         // workspace extension misses. Keep its lease through worker restarts.
-        match fallback_dep {
-            WsFallbackDep::Ready(image) if self.cx.e.m.root_kernels.sources.image.is_some() => {
-                self.fallback_dep_lease = Some(image);
-            }
-            dep => self.install_fallback_dep(dep),
+        if self.cx.e.m.root_kernels.sources.image.is_some() {
+            self.fallback_dep_lease = Some(fallback_dep);
+        } else {
+            self.install_fallback_dep(fallback_dep);
         }
         if let Some(kernel) = self.cx.e.m.kernel.as_mut() {
             let mods: Vec<(u32, String)> = (self.layout.deps..self.layout.names.len())
@@ -4054,10 +3987,6 @@ impl<'a> Zygote<'a> {
         if let Some(res) = self.cx.e.m.with_live_kernel(|kernel| kernel.drain_ready()) {
             res.unwrap_or_else(|e| panic!("zygote kernel import failed: {e}"));
         }
-        if self.pending_dep_write.as_ref().is_some_and(|w| w.progress().is_done(&mut self.cx.e.m.kernel)) {
-            let dep_write = self.pending_dep_write.take().unwrap();
-            dep_write.finish(&mut self.cx.e.m.kernel);
-        }
         if let Some(pending) = &self.pending_kernel_restage {
             let current_pid = self.cx.e.m.kernel.as_ref().and_then(|k| k.worker_pid());
             let err_path = pending.image.with_extension("err");
@@ -4236,7 +4165,6 @@ impl<'a> Zygote<'a> {
     /// Keeping at most one restage in flight bounds temporary anon + file memory spikes during peak lane concurrency.
     fn any_restage_in_flight(&self) -> bool {
         self.pending_kernel_restage.is_some()
-            || self.pending_dep_write.is_some()
             || self.pending_simp_restage.is_some()
             || self.pending_inst_restage.is_some()
     }
@@ -6717,21 +6645,6 @@ pub(super) fn select_reusable_ws_kernel(
     find_ws_kernel(cache_source, dep_sections, base_artifacts, &selected_by_name, MIN_WS_KERNEL_IMAGE_MODULES)
 }
 
-/// A full hit lets the CLI pack a single edit's entire common prefix or
-/// leave a multi-module plan intact for the lane scheduler.
-pub(crate) fn covers_workspace_hits(
-    base: super::deps::SetView<'_>,
-    hits: &[(&str, &super::user_cache::Entry)],
-    misses: &rustc_hash::FxHashSet<&str>,
-) -> bool {
-    let source = crate::elab::lean_meta::cache_dir();
-    let base_key = base.key();
-    let Some(sections) = super::driver::try_read_dep_kernel_sections(&base_key, base.len(), &source) else { return false };
-    let selected = hits.iter().map(|&(name, e)| (name, Some(e.artifact)))
-        .chain(misses.iter().map(|&name| (name, None))).collect();
-    find_ws_kernel(&source, &sections, &base_key, &selected, hits.len()).is_some()
-}
-
 pub(super) fn build_dep_kernel_manifest(
     dep_count: usize,
     dep_sections: &[(u32, crate::artifact::Hash)],
@@ -6810,12 +6723,6 @@ fn build_dep_kernel_manifest_with(
     }
     validate_ws_manifest_against_sections(&manifest, installed, &installed[..toolchain_len])
         .then_some(manifest)
-}
-
-/// A short tail is cheaper to replay than to capture. Require a whole image for small
-/// closures and at least one capture's worth of hits when projecting a larger one.
-pub(super) fn workspace_projection_min_matches(count: usize) -> usize {
-    count.saturating_sub(MIN_WS_KERNEL_IMAGE_MODULES - 1).max(MIN_WS_KERNEL_IMAGE_MODULES).min(count)
 }
 
 /// A cached workspace kernel image over the base whose kernel sections are `dep_sections` and whose artifacts' identity is
@@ -8232,10 +8139,7 @@ mod tests {
         assert!(find_ws_kernel(&export_src, &dep_sections, &base_artifacts, &wanted, n_shared).is_some());
         wanted.insert("AnotherImport", Some(make_hash(0xaa)));
         assert!(find_ws_kernel(&export_src, &dep_sections, &base_artifacts, &wanted, n_shared + 1).is_none());
-        let needed = workspace_projection_min_matches(n_shared + 1);
-        assert!(find_ws_kernel(&export_src, &dep_sections, &base_artifacts, &wanted, needed).is_some());
-        assert_eq!(workspace_projection_min_matches(8), 8);
-        assert!(workspace_projection_min_matches(2 * n_shared) > n_shared);
+        assert!(find_ws_kernel(&export_src, &dep_sections, &base_artifacts, &wanted, n_shared).is_some());
         wanted.insert("Extra0", None);
         assert!(find_ws_kernel(&export_src, &dep_sections, &base_artifacts, &wanted, n_shared).is_none());
 
@@ -9261,7 +9165,7 @@ mod stand_in_validation_tests {
 
     #[test]
     fn module_on_stand_ins_propagates_from_ws_set_batch_and_lane_checkpoints() {
-        // Indices 0..2 are deps (0 = clean dep, 1 = ws-set stand-in).
+        // Indices 0..2 are deps (0 = clean dep, 1 = dependency stand-in).
         // Indices 2..8 are workspace modules:
         //   2 = Clean (imports 0)
         //   3 = WsSetImporter (imports 1)
@@ -9294,7 +9198,7 @@ mod stand_in_validation_tests {
         };
 
         assert!(!compute(2, false, &mut memo, &rows), "clean module stays off stand-ins");
-        assert!(compute(3, false, &mut memo, &rows), "ws-set stand-in propagates to cached importer");
+        assert!(compute(3, false, &mut memo, &rows), "a dependency's stand-in propagates to cached importer");
         assert!(compute(5, false, &mut memo, &rows), "lane-published olean module propagates to cached importer");
         assert!(compute(6, false, &mut memo, &rows), "transitive cached importer stays on stand-ins");
         assert!(compute(7, true, &mut memo, &rows), "stand-in importing stand-in gets upstream=true");

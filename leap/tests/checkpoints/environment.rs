@@ -1258,7 +1258,6 @@ fn shared_project_image_over_projected_dependencies() {
     let lease = fs::File::open(image.with_extension("lease")).unwrap();
     lease.set_modified(std::time::UNIX_EPOCH).unwrap();
 
-    // Two misses with disjoint workspace imports prevent prefix packing.
     let edit = |i| {
         write("App/Other.lean", &format!("module\npublic import Lib.A\npublic abbrev other := a + {i}\n"));
         write("App/Next.lean", &format!("{imports}public import App.Other\npublic theorem next{i} : b0 + z0 + {i} = other := rfl\n"));
@@ -1281,60 +1280,6 @@ fn shared_project_image_over_projected_dependencies() {
     assert!(log.contains(&format!("replaying 65/{} modules (prefix {tc_len})", tc_len + 65)), "{log}");
     assert!(!base.exists());
     let log = edit(4);
-    assert!(!log.contains("unreadable") && !log.contains("kernel.image: replaying"), "{log}");
-}
-
-#[test]
-fn damaged_projected_images_replay_from_the_toolchain() {
-    use std::fs;
-    let project = projected_fixture();
-    let dir = &project.0;
-    let tc_len = fs::read_to_string(toolchain_set().join("modules.txt")).unwrap().lines().count();
-    let cache = dir.join(".cache/leap");
-    let write = |path: &str, body: &str| fs::write(dir.join(path), body).unwrap();
-    let mut imports = String::from("module\npublic import App.Seed\n");
-    for i in 0..15 {
-        write(&format!("App/B{i}.lean"), &format!("module\npublic import Lib.A\npublic abbrev b{i} := a + {i}\n"));
-        imports.push_str(&format!("public import App.B{i}\n"));
-    }
-    let edit = |i: usize| {
-        write("App/Test.lean", &format!("{imports}public theorem test{i} : b0 + z0 = 42 := rfl\n"));
-        build_projected_fixture(dir, "+App.Test")
-    };
-    edit(0);
-    let log = edit(1);
-    assert!(log.contains("kernel.image: projected 65/65") && log.contains("replaying 16"), "{log}");
-    let image_dir = |root: &str, count: usize| {
-        let mut dirs = fs::read_dir(cache.join(root)).unwrap().map(|e| e.unwrap().path())
-            .filter(|dir| fs::metadata(dir.join("sections.bin")).is_ok_and(|m| m.len() == (count * 36) as u64));
-        let path = dirs.next().expect("expected image");
-        assert!(dirs.next().is_none());
-        path
-    };
-    let base = image_dir("snapshots", tc_len + 65);
-    let prefix = image_dir("ws-projected", tc_len + 81);
-    let base_lease = fs::File::open(base.with_extension("lease")).unwrap();
-    base_lease.set_modified(std::time::UNIX_EPOCH).unwrap();
-    let log = edit(2);
-    assert!(!log.contains("replaying") && !log.contains("unreadable"), "{log}");
-    assert!(base_lease.metadata().unwrap().modified().unwrap() > std::time::UNIX_EPOCH);
-
-    let recover = |i| {
-        let log = edit(i);
-        assert!(log.contains("dependency kernel image unreadable"), "{log}");
-        assert!(log.contains(&format!("replaying 81/{} modules (prefix {tc_len})", tc_len + 81)), "{log}");
-    };
-    damage_kernel_image(&prefix);
-    recover(3);
-    assert!(!prefix.exists());
-    let log = edit(4);
-    assert!(!log.contains("unreadable") && !log.contains("kernel.image: replaying"), "{log}");
-    // Remove the compact recovery so the next edit tries the base alone.
-    fs::remove_dir_all(image_dir("ws-snapshots", tc_len + 81)).unwrap();
-    damage_kernel_image(&base);
-    recover(5);
-    assert!(!base.exists());
-    let log = edit(6);
     assert!(!log.contains("unreadable") && !log.contains("kernel.image: replaying"), "{log}");
 }
 
@@ -2861,7 +2806,7 @@ fn disk_full_skips_cache_writes_and_stops_on_required_output() {
     std::fs::create_dir(dir.join("Example")).unwrap();
     std::fs::write(dir.join("Example.lean"), "import Example.B\n").unwrap();
     std::fs::write(dir.join("Example/B.lean"), "import Example.A\ndef b := a\n").unwrap();
-    let snapshots = dir.join("ws-snapshots");
+    let snapshots = dir.join("snapshots");
     let run = |target: &str, code: i32| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_leap-elab"));
         cmd.arg0("leap").args(["-j", "3", "build", "--offline"]).current_dir(dir)

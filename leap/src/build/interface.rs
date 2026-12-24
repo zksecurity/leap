@@ -186,21 +186,14 @@ const DEP_DIGESTS_MAGIC: &[u8; 8] = b"LEAPDIG1";
 const DEP_DIGESTS_RECORD_BYTES: usize = 8 * 32;
 const DEP_DIGESTS_HEADER_BYTES: usize = 8 + 32 + 4;
 
-fn dep_set_digests_cache_key(set: &crate::build::deps::DependencySet, ws_meta_raw: Option<&[u8]>) -> Hash {
+fn dep_set_digests_cache_key(set: &crate::build::deps::DependencySet) -> Hash {
     // Each module's artifact hash (`m.hash`) cryptographically commits to `m.header` (including
-    // `module` and every `direct` import and flag), so hashing the ordered artifact hashes plus
-    // `ws-meta.bin` uniquely identifies all inputs without re-hashing ~40k import strings per start.
+    // `module` and every `direct` import and flag), so hashing the ordered artifact hashes
+    // uniquely identifies all inputs without re-hashing ~40k import strings per start.
     let mut h = blake3::Hasher::new_derive_key("leap dep set digests cache v2");
     h.update(&(set.modules.len() as u64).to_le_bytes());
     for m in &set.modules {
         h.update(&m.hash);
-    }
-    if let Some(raw) = ws_meta_raw {
-        h.update(&[1u8]);
-        h.update(&(raw.len() as u64).to_le_bytes());
-        h.update(raw);
-    } else {
-        h.update(&[0u8]);
     }
     *h.finalize().as_bytes()
 }
@@ -282,9 +275,9 @@ fn write_dep_digests_file(path: &std::path::Path, cache_key: &Hash, digests: &[M
 }
 
 /// Compute [`ModuleDigests`] for every module of a [`crate::build::deps::DependencySet`] in topological order.
-/// Dependency-set modules without stored `self_digests` safely fall back to their full artifact hashes.
+/// A dependency-set module's own digest is its full artifact hash.
 /// For sets of at least 16 modules, results are cached on disk beside `set-index.bin` (with a fallback under
-/// `cache_dir()/set-digests/` for read-only sets) keyed by the exact module headers, hashes, and `ws-meta.bin`.
+/// `cache_dir()/set-digests/` for read-only sets) keyed by the exact module headers and hashes.
 /// In isolated runs (`cache_base_dir().is_some()`), disk caching is disabled so project-writable run caches cannot
 /// supply unverified interface digests.
 pub(crate) fn dep_set_digests(set: &crate::build::deps::DependencySet) -> Vec<ModuleDigests> {
@@ -292,9 +285,8 @@ pub(crate) fn dep_set_digests(set: &crate::build::deps::DependencySet) -> Vec<Mo
 }
 
 fn dep_set_digests_with_cache(set: &crate::build::deps::DependencySet, use_disk_cache: bool) -> Vec<ModuleDigests> {
-    let ws_meta_raw = crate::build::deps::WsSetMeta::read_raw(&set.dir);
     let cache_key = (use_disk_cache && set.modules.len() >= 16)
-        .then(|| dep_set_digests_cache_key(set, ws_meta_raw.as_deref()));
+        .then(|| dep_set_digests_cache_key(set));
     if let Some(key) = cache_key.as_ref() {
         let local = set.dir.join(DEP_DIGESTS_FILE);
         if let Some(cached) = read_dep_digests_file(&local, key, set.modules.len())
@@ -303,23 +295,10 @@ fn dep_set_digests_with_cache(set: &crate::build::deps::DependencySet, use_disk_
             return cached;
         }
     }
-    let ws_self: FxHashMap<String, SelfDigests> = ws_meta_raw
-        .as_deref()
-        .and_then(crate::build::deps::WsSetMeta::decode_raw)
-        .map(|meta| {
-            meta.modules
-                .into_iter()
-                .filter_map(|m| m.self_digests.map(|d| (m.name, d)))
-                .collect()
-        })
-        .unwrap_or_default();
     let mut by_name: FxHashMap<&str, ModuleDigests> = FxHashMap::with_capacity_and_hasher(set.modules.len(), Default::default());
     let mut out = Vec::with_capacity(set.modules.len());
     for m in &set.modules {
-        let self_d = ws_self
-            .get(&m.header.module)
-            .copied()
-            .unwrap_or_else(|| SelfDigests::opaque(m.hash));
+        let self_d = SelfDigests::opaque(m.hash);
         // Dependency sets are immutable during a workspace build; whether a set module is `module` or legacy does not
         // matter when `self_d` is opaque, and its direct imports' `public`/`all`/`meta` flags are in `m.header.direct`.
         let (_, trans_d) = compute_import_and_trans(
@@ -2634,7 +2613,7 @@ mod tests {
     #[test]
     fn dep_set_digests_disk_cache_roundtrips_and_invalidates_on_change() {
         use crate::artifact::{DirectImport, Header, Origin, Section};
-        use crate::build::deps::{DependencySet, WsSetMeta, WsSetModule};
+        use crate::build::deps::DependencySet;
 
         let dir = std::env::temp_dir().join(format!("leap-dep-digests-cache-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2679,30 +2658,13 @@ mod tests {
         let second = dep_set_digests_with_cache(&set, true);
         assert_eq!(first, second);
 
-        // Updating ws-meta.bin with a real SelfDigests invalidates the cached digests and updates downstream trans_d.
-        let custom_sd = SelfDigests { pub_hash: [7; 32], meta_hash: [8; 32], all_hash: [9; 32], kernel_pub_hash: [10; 32] };
-        WsSetMeta::write_atomic(&set_dir, &WsSetMeta {
-            base_key: [1; 32],
-            workspace: [2; 32],
-            modules: vec![WsSetModule {
-                name: "Pkg.M00".into(),
-                artifact: made[0].1,
-                is_stand_in: false,
-                self_digests: Some(custom_sd),
-            }],
-        }).unwrap();
-        let third = dep_set_digests_with_cache(&set, true);
-        assert_eq!(third[0].self_d, custom_sd);
-        assert_ne!(third[1].trans_d, first[1].trans_d);
-        assert_eq!(dep_set_digests_with_cache(&set, true), third);
-
         // Isolated-run mode (`use_disk_cache = false`, matching `cache_base_dir().is_some()`) ignores even a
         // header-valid, key-matching tampered `dep-digests.bin` and recomputes the true digests.
-        let key_third = dep_set_digests_cache_key(&set, WsSetMeta::read_raw(&set_dir).as_deref());
-        let mut tampered = third.clone();
+        let key = dep_set_digests_cache_key(&set);
+        let mut tampered = first.clone();
         tampered[0].self_d.pub_hash = [0xEE; 32];
-        assert!(write_dep_digests_file(&cache_file, &key_third, &tampered));
-        assert_eq!(dep_set_digests_with_cache(&set, false), third);
+        assert!(write_dep_digests_file(&cache_file, &key, &tampered));
+        assert_eq!(dep_set_digests_with_cache(&set, false), first);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -383,8 +383,7 @@ impl Layout {
 
     /// Dependency roots for the meta layer, canonicalizing the external dependency layer
     /// (`toolchain_len..dep_layer_end`) to its own leaf modules whenever `order` reaches that layer.
-    /// Every target build over the same external dependency set (or a workspace-prefix set layered
-    /// over it) then traverses the same external module prefix in the same order and shares one
+    /// Every target build over the same external dependency set then traverses the same external module prefix in the same order and shares one
     /// `startup/` index and IR function directory cache.
     pub fn canonical_roots(
         &self,
@@ -450,13 +449,13 @@ impl Layout {
         }
         let mut roots = Vec::new();
         // External dependency layer leaves first so `load_images` produces the exact same ordered
-        // prefix for `0..dep_layer_end` across all targets and workspace-prefix sets.
+        // prefix for `0..dep_layer_end` across all targets.
         for j in toolchain_len..dep_layer_end {
             if !imported_in_ext[j - toolchain_len] {
                 roots.push(self.names[j].as_str());
             }
         }
-        // Directly imported toolchain modules (e.g. `Lake`) and workspace-prefix layer roots
+        // Directly imported toolchain modules (e.g. `Lake`) and the roots of a layer over the external one
         // (`dep_layer_end..self.deps`) follow after the canonical external prefix so `startup/`
         // prefix reuse hits the full external layer.
         for j in 0..toolchain_len {
@@ -597,10 +596,10 @@ mod tests {
     }
 
     #[test]
-    fn canonical_roots_keeps_external_prefix_before_ws_set_layer() {
+    fn canonical_roots_keeps_external_prefix_before_a_layer_over_it() {
         // 0: Init (toolchain_len = 1)
         // 1: ExtA -> [0], 2: ExtB -> [1], 3: ExtC -> [0] (dep_layer_end = 4)
-        // 4: WsPure -> [0], 5: WsMath -> [1] (ws-set layer 4..6)
+        // 4: WsPure -> [0], 5: WsMath -> [1] (a layer over it, 4..6)
         // 6: TargetPure -> [4], 7: TargetMath -> [5]
         let mut layout = test_layout(6, &[("TargetPure", &[4]), ("TargetMath", &[5])]);
         layout.names[0] = "Init".into();
@@ -615,11 +614,11 @@ mod tests {
         layout.imports[4] = vec![(0, "")];
         layout.imports[5] = vec![(1, "")];
 
-        // Target reaching external deps through a ws-set module puts canonical external leaves first.
+        // Target reaching external deps through the upper layer puts canonical external leaves first.
         assert_eq!(layout.canonical_roots(&[7], 1, 4), vec!["ExtB", "ExtC", "WsMath"]);
-        // Target reaching only pure-toolchain ws-set modules does not pull in external deps.
+        // Target reaching only pure-toolchain modules of that layer does not pull in external deps.
         assert_eq!(layout.canonical_roots(&[6], 1, 4), vec!["WsPure"]);
-        // A ws-set over a pure toolchain (`dep_layer_end == toolchain_len`) keeps direct roots.
+        // A layer over a pure toolchain (`dep_layer_end == toolchain_len`) keeps direct roots.
         assert_eq!(layout.canonical_roots(&[7], 1, 1), vec!["WsMath"]);
         // Reachable closure of TargetPure excludes external deps and unrelated ws modules.
         assert_eq!(layout.reachable(&[6]), vec![true, false, false, false, true, false, true, false]);

@@ -99,12 +99,6 @@ pub fn acquire_reader_lease(dir: &Path) -> Option<SetLock> {
     lock_set_file(dir, READERS_LOCK, false, false)
 }
 
-/// Try to acquire a non-blocking exclusive reader lock on dependency set `dir` (returns `None` if any reader holds a
-/// lease), used before pruning old cached workspace-prefix sets.
-pub(crate) fn try_lock_set_exclusive(dir: &Path) -> Option<SetLock> {
-    lock_set_file(dir, READERS_LOCK, true, true)
-}
-
 /// Acquire the metadata update lock on dependency set `dir` (shared for consistent reads of `format`/`layers`/
 /// `modules.txt`, exclusive for [`DependencySet::update`]). Returns `None` on read-only/missing sets.
 pub fn lock_update(dir: &Path, exclusive: bool) -> Option<SetLock> {
@@ -542,10 +536,6 @@ impl SetManifest {
         self.modules.iter().map(|(name, _)| name.as_str())
     }
 
-    pub fn len(&self) -> usize {
-        self.modules.len()
-    }
-
     pub fn key(&self) -> Hash {
         self.key
     }
@@ -574,20 +564,6 @@ impl<'a> SetView<'a> {
         match self {
             Self::Full(s) => &s.dir,
             Self::Manifest(m) => &m.dir,
-        }
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        match self {
-            Self::Full(s) => s.modules.len(),
-            Self::Manifest(m) => m.modules.len(),
-        }
-    }
-
-    pub(crate) fn key(&self) -> Hash {
-        match self {
-            Self::Full(s) => s.key(),
-            Self::Manifest(m) => m.key(),
         }
     }
 
@@ -1736,51 +1712,6 @@ pub fn empty(head: &Path, parse: &Path, set: &Path) {
         .unwrap_or_else(|e| crate::cli::fail(&format!("{}: {e}", set.display())));
 }
 
-/// Per-module metadata recorded for a cached workspace-prefix dependency set (`ws-sets/`).
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub(crate) struct WsSetModule {
-    pub(crate) name: String,
-    pub(crate) artifact: Hash,
-    pub(crate) is_stand_in: bool,
-    pub(crate) self_digests: Option<super::interface::SelfDigests>,
-}
-
-/// Sidecar metadata (`ws-meta.bin`) describing the workspace modules baked into a cached `ws-set` over `base_key`.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub(crate) struct WsSetMeta {
-    pub(crate) base_key: Hash,
-    pub(crate) workspace: Hash,
-    pub(crate) modules: Vec<WsSetModule>,
-}
-
-const WS_SET_META_FILE: &str = "ws-meta.bin";
-const WS_SET_META_MAGIC: &[u8; 8] = b"LWSM0002";
-
-impl WsSetMeta {
-    pub(crate) fn read_raw(dir: &Path) -> Option<Vec<u8>> {
-        std::fs::read(dir.join(WS_SET_META_FILE)).ok()
-    }
-
-    pub(crate) fn decode_raw(bytes: &[u8]) -> Option<Self> {
-        let body = bytes.strip_prefix(WS_SET_META_MAGIC)?;
-        bincode::deserialize(body).ok()
-    }
-
-    pub(crate) fn read(dir: &Path) -> Option<Self> {
-        let bytes = Self::read_raw(dir)?;
-        Self::decode_raw(&bytes)
-    }
-
-    pub(crate) fn write_atomic(dir: &Path, meta: &Self) -> std::io::Result<()> {
-        let body = bincode::serialize(meta)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        let mut bytes = Vec::with_capacity(WS_SET_META_MAGIC.len() + body.len());
-        bytes.extend_from_slice(WS_SET_META_MAGIC);
-        bytes.extend_from_slice(&body);
-        crate::cli::write_atomic(&dir.join(WS_SET_META_FILE), &bytes)
-    }
-}
-
 const SET_DATA_BIN_MAGIC: &[u8; 8] = b"LSDT0003";
 
 /// The part of a set module's data ([`ModuleData`]) a build reads at startup: its auxiliary renaming, its recursion
@@ -2282,7 +2213,8 @@ mod tests {
     /// neither keeps a lock its parent released nor releases one its parent still holds.
     #[test]
     fn a_forked_child_neither_keeps_nor_releases_its_parents_set_locks() {
-        use super::{acquire_reader_lease, try_lock_set_exclusive};
+        let try_lock_set_exclusive = |dir: &Path| lock_set_file(dir, READERS_LOCK, true, true);
+        use super::{READERS_LOCK, acquire_reader_lease, lock_set_file};
         use std::io::{Read, Write};
         struct CleanDir(std::path::PathBuf);
         impl Drop for CleanDir {
@@ -3042,7 +2974,7 @@ mod tests {
         for d in [&base_dir, &layer_dir] {
             let full = DependencySet::load(d);
             let manifest = SetManifest::load(d);
-            assert_eq!(manifest.len(), full.modules.len());
+            assert_eq!(manifest.modules.len(), full.modules.len());
             assert_eq!(manifest.key(), full.key());
             assert_eq!(manifest.toolchain_key(), full.toolchain_key());
             assert_eq!(manifest.layers, full.layers);
