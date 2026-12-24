@@ -16,6 +16,12 @@ import Lean.Elab.DeprecatedSyntax
 import Lean.Util.ProfilerServer
 public import Lean.Compiler.LCNF.Internalize
 public import Lean.Compiler.Options
+import all Lean.Compiler.LCNF.PhaseExt
+import all Lean.Compiler.LCNF.PublicDeclsExt
+import all Lean.Compiler.LCNF.Specialize
+import all Lean.Compiler.LCNF.ElimDeadBranches
+import all Lean.Compiler.LCNF.SimpleGroundExpr
+import all Lean.Compiler.MetaAttr
 public import Lean.Elab.PreDefinition.Structural.Eqns
 public import Lean.Meta.Tactic.Cbv.CbvSimproc
 import all Lean.Meta.Tactic.Cbv.Main
@@ -4552,14 +4558,61 @@ def runCompileCommand (s : FrameSpec) (cmd : Command.CommandElab) :
     IO (Bool × Option (Environment × Nat × Array Elab.InfoTree × Option (List Command.Scope))) :=
   runCommandWith s cmd .missing Prod.mk
 
+/-- Reset local compiler extensions to match `LeanIR.lean`'s fresh compilation process before
+recompiling all postponed declarations of a `compiler.postponeCompile = true` module in
+declaration order, preserving `@[extern]` entries as `LeanIR.lean:118-131` does. -/
+private def resetCompilerForLeanIR (env : Environment) : Environment :=
+  let unbox : Name → Name
+    | .str f "_boxed" => f
+    | f => f
+  let externSigs := (Compiler.LCNF.impureSigExt.getState env).foldl (init := #[]) fun acc _ sig =>
+    if isExtern env sig.name then acc.push sig else acc
+  let externIr := (Lean.IR.declMapExt.getEntries env).reverse.filter fun d =>
+    isExtern env (unbox d.name)
+  let externMeta := (Lean.declMetaExt.getEntries env).reverse.filter fun n =>
+    isExtern env (unbox n)
+  let env := PersistentEnvExtension.setState Compiler.LCNF.baseExt env {}
+  let env := PersistentEnvExtension.setState Compiler.LCNF.monoExt env {}
+  let env := Compiler.LCNF.impureExt.setState env {}
+  let env := PersistentEnvExtension.setState Compiler.LCNF.impureSigExt env {}
+  let env := externSigs.foldl (fun env sig => Compiler.LCNF.impureSigExt.addEntry env sig) env
+  let env := Compiler.LCNF.publicDeclsExt.setState env ([], {})
+  let env := externSigs.foldl (fun env sig => Compiler.LCNF.setDeclPublic env sig.name) env
+  let env := Compiler.LCNF.baseTransparentDeclsExt.setState env ([], {})
+  let env := Compiler.LCNF.monoTransparentDeclsExt.setState env ([], {})
+  let env := Compiler.LCNF.impureTransparentDeclsExt.setState env ([], {})
+  let env := Compiler.LCNF.declOrderExt.setState env ([], {})
+  let specCache := Compiler.LCNF.Specialize.specCacheExt.getState env
+  let specCache := if specCache.stage₁ then SMap.empty.switch else { specCache with map₂ := {} }
+  let env := PersistentEnvExtension.setState Compiler.LCNF.Specialize.specCacheExt env ([], specCache)
+  let env := PersistentEnvExtension.setState Compiler.LCNF.specExtension env ([], {})
+  let env := PersistentEnvExtension.setState Compiler.LCNF.UnreachableBranches.functionSummariesExt env ([], {})
+  let env := Lean.closedTermCacheExt.setState env {}
+  let env := Compiler.LCNF.simpleGroundDeclExt.setState env {}
+  let env := Compiler.LCNF.auxDeclCacheExt.toEnvExtension.setState env ([], {})
+  let env := PersistentEnvExtension.setState Lean.declMetaExt env ([], {})
+  let env := externMeta.foldl (fun env n => Lean.declMetaExt.addEntry env n) env
+  let env := PersistentEnvExtension.setState Lean.IR.declMapExt env ([], {})
+  externIr.foldl (fun env d => Lean.IR.declMapExt.addEntry env d) env
+
 /-- Resume declarations postponed by `compiler.postponeCompile` in the current module, matching
 `LeanIR.lean`'s compilation loop under `baseOpts` (`compiler.inLeanIR := true`,
-`maxHeartbeats := 0`). -/
+`maxHeartbeats := 0`). When `compiler.postponeCompile` is enabled at the module level, resets
+local compiler extensions first (preserving `@[extern]` entries) and recompiles every postponed
+entry in declaration order, including `meta` and on-demand `#eval`-compiled definitions. -/
 def resumePostponedCommand (baseOpts : Options) : Command.CommandElab := fun _ => do
   let env ← getEnv
-  if (Compiler.LCNF.postponedCompileDeclsExt.getState env).isEmpty then
-    return
   let decls := (Compiler.LCNF.postponedCompileDeclsExt.getEntries env).reverse
+  if decls.isEmpty then
+    return
+  let fullReset := Compiler.compiler.postponeCompile.get baseOpts
+  if !fullReset && (Compiler.LCNF.postponedCompileDeclsExt.getState env).isEmpty then
+    return
+  if fullReset then
+    modifyEnv fun env =>
+      let env := resetCompilerForLeanIR env
+      Compiler.LCNF.postponedCompileDeclsExt.setState env
+        (decls.foldl (fun s e => e.declNames.foldl (·.insert · e) s) {})
   Command.liftCoreM do
     for entry in decls do
       for decl in entry.declNames do

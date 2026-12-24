@@ -4345,9 +4345,26 @@ fn postpone_compile_imported_defs_match_stock() {
         "public meta def metaCallsPostponed (n : Nat) : Nat := postponedForMeta n + 1\n",
         "public meta def metaSpecUser (x : Nat) : Nat := applyTwice (· + 1) x\n",
         "public def runtimeSpecUser (x : Nat) : Nat := applyTwice (· + 1) x\n",
+        "public def runtimeSpecFirst (x : Nat) : Nat := applyTwice (· + 2) x\n",
+        "public meta def metaSpecSecond (x : Nat) : Nat := applyTwice (· + 2) x\n",
+        "public def runtimeEvalSecond (x : Nat) : Nat := applyTwice (· + 3) x\n",
+        "public def evaledSecond (x : Nat) : Nat := applyTwice (· + 3) x\n",
+        "#eval evaledSecond 1\n",
+        "@[extern \"lean_nat_add\"] public opaque extAdd (a b : Nat) : Nat\n",
+        "public def callExtAdd (a b : Nat) : Nat := extAdd a b\n",
     );
     let main_src = concat!(
         "import Deferred\n",
+        "import Lean.Compiler.IR.CompilerM\n",
+        "open Lean in\n",
+        "#eval show CoreM Unit from do\n",
+        "  IO.println \"DEFERRED_IR_START\"\n",
+        "  let env ← getEnv\n",
+        "  let some idx := env.getModuleIdx? `Deferred | throwError \"missing Deferred\"\n",
+        "  let irs := Lean.IR.declMapExt.getModuleIREntries env idx\n",
+        "  for d in irs do\n",
+        "    IO.println s!\"DEFERRED_IR_NAME:{d.name}\"\n",
+        "    IO.println s!\"DEFERRED_IR_BODY:{d.name}={(Lean.IR.formatDecl d).pretty 100000 |>.replace \"\\n\" \"\\\\n\"}\"\n",
         "def main : IO Unit := do\n",
         "  IO.println deferred\n",
         "  IO.println (inlinePriv 4)\n",
@@ -4357,7 +4374,10 @@ fn postpone_compile_imported_defs_match_stock() {
         "  IO.println (evaledEarly 3)\n",
         "  IO.println (postponedForMeta 4)\n",
         "  IO.println (runtimeSpecUser 5)\n",
-        "#eval s!\"POSTPONED_OK:{deferred}:{inlinePriv 4}:{implSpec 2}:{isEvenP 6}:{useCsimp 4}:{evaledEarly 3}:{metaVal}:{metaCallsPostponed 4}:{metaSpecUser 5}:{runtimeSpecUser 5}\"\n",
+        "  IO.println (runtimeSpecFirst 5)\n",
+        "  IO.println (runtimeEvalSecond 5)\n",
+        "  IO.println (callExtAdd 2 3)\n",
+        "#eval s!\"POSTPONED_OK:{deferred}:{inlinePriv 4}:{implSpec 2}:{isEvenP 6}:{useCsimp 4}:{evaledEarly 3}:{metaVal}:{metaCallsPostponed 4}:{metaSpecUser 5}:{runtimeSpecUser 5}:{runtimeSpecFirst 5}:{metaSpecSecond 5}:{runtimeEvalSecond 5}:{evaledSecond 5}\"\n",
     );
 
     let ws = root.join("ws");
@@ -4373,7 +4393,35 @@ fn postpone_compile_imported_defs_match_stock() {
         fs::write(ws.join(rel), src).unwrap();
     }
 
-    let expected = "POSTPONED_OK:37:7:102:true:5:23:5:9:7:7";
+    let expected = "POSTPONED_OK:37:7:102:true:5:23:5:9:7:7:9:9:11:11";
+    // Stock `leanir` imports the module's own `.olean.private`, so a `meta` def compiled during
+    // elaboration leaves its old `_lam_0` in `monoExt`'s imported entries and `leanir` bumps its
+    // lifted lambda index to `_lam_1`. Normalize only `_lam_<n>` auxiliary lambda indices while
+    // keeping all user declaration names, specialization owners (`.spec_0`), and IR bodies exact.
+    let norm_lam_idx = |s: &str| -> String {
+        let mut out = String::with_capacity(s.len());
+        let mut rest = s;
+        while let Some(pos) = rest.find("._lam_") {
+            out.push_str(&rest[..pos + "._lam_".len()]);
+            rest = &rest[pos + "._lam_".len()..];
+            let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+            if digits > 0 {
+                out.push('N');
+                rest = &rest[digits..];
+            }
+        }
+        out.push_str(rest);
+        out
+    };
+    let ir_lines = |out: &str| -> Vec<String> {
+        let mut lines: Vec<String> = out
+            .lines()
+            .filter(|l| l.starts_with("DEFERRED_IR_NAME:") || l.starts_with("DEFERRED_IR_BODY:"))
+            .map(&norm_lam_idx)
+            .collect();
+        lines.sort();
+        lines
+    };
 
     // 1. Stock Lake builds `PrivDep`, `SpecDep`, `Deferred`, `Deferred:irArts`, and `Main`.
     let mut stock_cmd = Command::new(&stock_lake);
@@ -4394,6 +4442,16 @@ fn postpone_compile_imported_defs_match_stock() {
     assert!(
         stock_combined.contains(expected),
         "unexpected stock output:\n{stock_combined}"
+    );
+    let stock_ir = ir_lines(&stock_combined);
+    assert!(
+        stock_ir.iter().any(|l| l == "DEFERRED_IR_NAME:runtimeSpecFirst")
+            && stock_ir.iter().any(|l| l == "DEFERRED_IR_NAME:applyTwice._at_.runtimeSpecFirst.spec_0")
+            && stock_ir.iter().any(|l| l == "DEFERRED_IR_NAME:applyTwice._at_.runtimeEvalSecond.spec_0")
+            && stock_ir.iter().any(|l| l == "DEFERRED_IR_NAME:applyTwice._at_.metaSpecUser.spec_0")
+            && stock_ir.iter().any(|l| l == "DEFERRED_IR_NAME:extAdd")
+            && stock_ir.iter().any(|l| l == "DEFERRED_IR_NAME:callExtAdd"),
+        "expected Deferred IR entries in stock output:\n{stock_combined}"
     );
 
     // 2. Leap `--offline --no-olean -j 2 build Main` (pure source build).
@@ -4426,6 +4484,11 @@ fn postpone_compile_imported_defs_match_stock() {
     assert!(
         !no_olean_combined.contains("PANIC"),
         "leap --no-olean printed PANIC:\n{no_olean_combined}"
+    );
+    assert_eq!(
+        ir_lines(&no_olean_combined),
+        stock_ir,
+        "Deferred exported IR from leap --no-olean differs from stock leanir (#783)"
     );
 
     // 3. Leap `--offline -j 2 build Main` with stock `.olean`s for `PrivDep`, `SpecDep`, and
@@ -4466,5 +4529,10 @@ fn postpone_compile_imported_defs_match_stock() {
     assert!(
         !olean_combined.contains("PANIC"),
         "leap (with stock .olean) printed PANIC:\n{olean_combined}"
+    );
+    assert_eq!(
+        ir_lines(&olean_combined),
+        stock_ir,
+        "Deferred exported IR from leap (with stock .olean) differs from stock leanir (#783)"
     );
 }
