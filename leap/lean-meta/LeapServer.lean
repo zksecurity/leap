@@ -853,6 +853,7 @@ private def headerImportInsertionRange (doc : EditableDocument) : Lsp.Range :=
 
 private structure FinishCodeActionParams where
   params : CodeActionParams
+  version : Nat
   kind : String
   base : Array CodeAction
   queryResults : Array LeanQueriedModule
@@ -860,6 +861,7 @@ private structure FinishCodeActionParams where
 
 private structure FinishCodeActionResolveParams where
   action : CodeAction
+  version : Nat
   queryResults : Array LeanQueriedModule
   deriving FromJson
 
@@ -891,6 +893,7 @@ def handleCodeAction (doc : EditableDocument) (initParams : InitializeParams) (p
       return Json.mkObj [
         ("__leapQueryModule", Json.mkObj [
           ("phase", toJson "codeAction"),
+          ("version", toJson doc.meta.version),
           ("kind", toJson kind),
           ("base", toJson base),
           ("queries", toJson (queries.map (·.toLeanModuleQuery)))
@@ -902,6 +905,8 @@ def finishCodeAction (doc : EditableDocument) (initParams : InitializeParams) (p
   | .error e => return encodeErr e.code e.message
   | .ok fp =>
     runDirectJson doc initParams do
+      if doc.meta.version != fp.version then
+        throw (RequestError.mk .contentModified "Document changed while computing unknown identifier code actions")
       let requestedRange := doc.meta.text.lspRangeToUtf8Range fp.params.range
       let queries ← FileWorker.computeQueries doc requestedRange.stop
       if queries.isEmpty || fp.queryResults.isEmpty then
@@ -970,6 +975,7 @@ def handleCodeActionResolve (doc : EditableDocument) (initParams : InitializePar
         return Json.mkObj [
           ("__leapQueryModule", Json.mkObj [
             ("phase", toJson "resolveImportAll"),
+            ("version", toJson doc.meta.version),
             ("queries", toJson (queries.map (·.toLeanModuleQuery)))
           ])
         ]
@@ -983,6 +989,8 @@ def finishCodeActionResolve (doc : EditableDocument) (initParams : InitializePar
   | .error e => return encodeErr e.code e.message
   | .ok fp =>
     runDirectJson doc initParams do
+      if doc.meta.version != fp.version then
+        throw (RequestError.mk .contentModified "Document changed while resolving unknown identifier code actions")
       let unknownIdentifierRanges ← FileWorker.waitAllUnknownIdentifierMessageRanges doc
       if unknownIdentifierRanges.isEmpty then
         return toJson fp.action

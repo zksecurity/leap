@@ -1198,42 +1198,60 @@ impl ReferenceIndex {
     }
 
     /// Answer `$/lean/queryModule` over live workers and unopened `.ilean` modules
-    /// (matching `Lean/Server/Watchdog.lean:546-654` and `References.definitionsMatching`).
-    pub fn query_module(&self, queries: &[LeanModuleQuery]) -> Vec<Vec<LeanIdentifier>> {
-        queries
-            .iter()
-            .map(|query| {
-                let mut matches: Vec<(String, ModuleQueryMatch)> = Vec::new();
-                for (mod_name, w) in &self.workers {
-                    if w.is_setup_failure {
+    /// (matching `Lean/Server/Watchdog.lean:546-654` and `References.definitionsMatching`),
+    /// returning `None` if `cancel` is signalled while scanning.
+    pub fn query_module_cancellable(
+        &self,
+        queries: &[LeanModuleQuery],
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Option<Vec<Vec<LeanIdentifier>>> {
+        use std::sync::atomic::Ordering;
+        let mut results = Vec::with_capacity(queries.len());
+        for query in queries {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            let mut matches: Vec<(String, ModuleQueryMatch)> = Vec::new();
+            for (mod_name, w) in &self.workers {
+                if cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+                if w.is_setup_failure {
+                    continue;
+                }
+                for (ident, info) in &w.refs {
+                    let (RefIdent::Const { name, .. }, Some(_)) = (ident, &info.definition) else {
                         continue;
-                    }
-                    for (ident, info) in &w.refs {
-                        let (RefIdent::Const { name, .. }, Some(_)) = (ident, &info.definition) else {
-                            continue;
-                        };
-                        if let Some(m) = match_against_query(query, name) {
-                            matches.push((mod_name.clone(), m));
-                        }
+                    };
+                    if let Some(m) = match_against_query(query, name) {
+                        matches.push((mod_name.clone(), m));
                     }
                 }
-                for (mod_name, il) in &self.ileans {
-                    if self.has_live_worker(mod_name) {
+            }
+            for (idx, (mod_name, il)) in self.ileans.iter().enumerate() {
+                if (idx & 31) == 0 && cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+                if self.has_live_worker(mod_name) {
+                    continue;
+                }
+                for entry in &il.refs {
+                    if entry.definition.is_none() {
                         continue;
                     }
-                    for entry in &il.refs {
-                        if entry.definition.is_none() {
-                            continue;
-                        }
-                        let Some(name) = self.pool.get(entry.name) else {
-                            continue;
-                        };
-                        if let Some(m) = match_against_query(query, name) {
-                            matches.push((mod_name.clone(), m));
-                        }
+                    let Some(name) = self.pool.get(entry.name) else {
+                        continue;
+                    };
+                    if let Some(m) = match_against_query(query, name) {
+                        matches.push((mod_name.clone(), m));
                     }
                 }
-                matches.sort_by(|(_, m1), (_, m2)| m2.fast_compare(m1));
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            matches.sort_by(|(_, m1), (_, m2)| m2.fast_compare(m1));
+            results.push(
                 matches
                     .into_iter()
                     .take(10)
@@ -1242,9 +1260,16 @@ impl ReferenceIndex {
                         decl: m.decl,
                         is_exact_match: m.is_exact_match,
                     })
-                    .collect()
-            })
-            .collect()
+                    .collect(),
+            );
+        }
+        Some(results)
+    }
+
+    #[cfg(test)]
+    pub fn query_module(&self, queries: &[LeanModuleQuery]) -> Vec<Vec<LeanIdentifier>> {
+        self.query_module_cancellable(queries, &std::sync::atomic::AtomicBool::new(false))
+            .expect("uncancelled query_module")
     }
 }
 
@@ -1697,8 +1722,9 @@ fn string_roles(chars: &[char]) -> Vec<CharRole> {
         .collect()
 }
 
+/// ASCII-only lowercase matching Lean's `Char.toLower` (`Init/Data/Char/Basic.lean:156`).
 fn char_to_lower(c: char) -> char {
-    c.to_lowercase().next().unwrap_or(c)
+    c.to_ascii_lowercase()
 }
 
 /// Fast zero-allocation case-insensitive subsequence check (ASCII fast path with Unicode fallback).
@@ -2442,5 +2468,22 @@ mod tests {
         assert_eq!(res[4].len(), 1);
         assert!(!res[4][0].is_exact_match);
         assert_eq!(res[5], vec![LeanIdentifier { module: "OpenMod".into(), decl: "Long.RenamedTarget".into(), is_exact_match: true }]);
+
+        // Cancellation stops the scan immediately.
+        let cancelled = std::sync::atomic::AtomicBool::new(true);
+        assert!(
+            idx.query_module_cancellable(
+                &[LeanModuleQuery { identifier: "extraSpecialValue".into(), open_namespaces: vec![] }],
+                &cancelled,
+            )
+            .is_none()
+        );
+
+        // `char_to_lower` is ASCII-only, matching Lean's `Char.toLower` (`Init/Data/Char/Basic.lean:156`).
+        assert_eq!(char_to_lower('A'), 'a');
+        assert_eq!(char_to_lower('É'), 'É');
+        assert_eq!(char_to_lower('Ω'), 'Ω');
+        assert!(!contains_in_order_lower_str("é", "É"));
+        assert!(contains_in_order_lower_str("É", "É"));
     }
 }

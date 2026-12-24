@@ -3568,15 +3568,32 @@ fn lsp_unknown_ident_match_stock() {
     ).unwrap();
     fs::write(
         project.join("App/Extra.lean"),
-        "import Init\n\ndef extraSpecialValue (n : Nat) : Nat := n + 2\n",
+        "\
+import Init
+
+def extraSpecialValue (n : Nat) : Nat := n + 2
+def sharedHelperVal (n : Nat) : Nat := n + 10
+
+namespace OpenNs
+def openNsHelper (n : Nat) : Nat := n + 3
+end OpenNs
+
+namespace RenameNs
+def origHelper (n : Nat) : Nat := n + 4
+end RenameNs
+",
+    ).unwrap();
+    fs::write(
+        project.join("App/Extra2.lean"),
+        "import Init\n\ndef sharedHelperVal (n : Nat) : Nat := n + 20\n",
     ).unwrap();
     fs::write(project.join("App/Main.lean"), "import Init\n").unwrap();
 
-    // Build `App.Extra` with stock Lake so `.lake/build/lib/lean/App/Extra.ilean` exists for both servers.
+    // Build `App.Extra` and `App.Extra2` with stock Lake so their `.ilean`s exist for both servers.
     let mut stock_build = Command::new(&stock_lake);
     stock_build
         .current_dir(&project)
-        .args(["build", "App.Extra"])
+        .args(["build", "App.Extra", "App.Extra2"])
         .env("ELAN_HOME", &elan)
         .env("LAKE_NO_CACHE", "1")
         .env_remove("LEAN_PATH")

@@ -23,8 +23,41 @@ use std::io::{self, BufReader, BufWriter};
 use std::io::Write as _;
 use std::os::unix::net::UnixStream;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
+use std::time::Duration;
+
+/// Cancellation handle shared between the watchdog event loop and a background `query_module` task.
+#[derive(Default)]
+struct QueryCancel {
+    flag: AtomicBool,
+    mu: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl QueryCancel {
+    fn cancel(&self) {
+        self.flag.store(true, Ordering::Relaxed);
+        let mut stopped = self.mu.lock().unwrap();
+        *stopped = true;
+        self.cv.notify_all();
+    }
+
+    /// Wait up to `delay`, returning `true` if cancelled before or during the wait.
+    fn sleep_cancellable(&self, delay: Duration) -> bool {
+        if self.flag.load(Ordering::Relaxed) {
+            return true;
+        }
+        let guard = self.mu.lock().unwrap();
+        if *guard {
+            return true;
+        }
+        let (guard, _) = self.cv.wait_timeout_while(guard, delay, |stopped| !*stopped).unwrap();
+        *guard || self.flag.load(Ordering::Relaxed)
+    }
+}
 
 enum Event {
     Client(io::Result<Option<Message>>),
@@ -32,6 +65,16 @@ enum Event {
     WorkerEof { uri: String, generation: u64, reader_id: u64 },
     WorkerStream { uri: String, generation: u64, reader_id: u64, stream: UnixStream },
     TemplateFailed { uri: String, generation: u64, reader_id: u64, module_name: String, version: i64, message: String, socket: String },
+    /// Background `query_module` scan completed (or was cancelled) for an unknown-identifier codeAction.
+    QueryModuleDone {
+        id: RequestId,
+        uri: String,
+        generation: u64,
+        version: i64,
+        finish_method: String,
+        finish_params: Value,
+        cancelled: bool,
+    },
     /// The whole workspace's modules and Lake `LEAN_PATH`/`LEAN_SRC_PATH` dirs, resolved in the
     /// background after the first worker's setup.
     WorkspaceModules {
@@ -167,8 +210,10 @@ struct Watchdog {
     tx: Sender<Event>,
     workers: FxHashMap<String, WorkerHandle>,
     import_data: ImportData,
-    refs: ReferenceIndex,
+    refs: Arc<RwLock<ReferenceIndex>>,
     pending_requests: FxHashMap<RequestId, PendingRequest>,
+    /// Active background `query_module` tasks keyed by client request id (`(uri, cancel)`).
+    query_cancels: FxHashMap<RequestId, (String, Arc<QueryCancel>)>,
     pending_wait_for_ileans: Vec<(RequestId, Option<String>, Option<i64>)>,
     next_gen: u64,
     incremental_diagnostic_support: bool,
@@ -206,6 +251,10 @@ impl Watchdog {
                     ErrorCode::ContentModified,
                     &format!("The file worker for {uri} has been restarted."),
                 );
+            } else {
+                // Cancel in-flight background `query_module` scans from the old generation while
+                // keeping the original client requests in `pending_requests` so they replay cleanly.
+                self.cancel_query_modules_for_uri(&uri);
             }
             old.terminate_async();
         }
@@ -336,7 +385,22 @@ impl Watchdog {
         }
     }
 
+    fn cancel_query_modules_for_uri(&mut self, uri: &str) -> Vec<RequestId> {
+        let ids: Vec<RequestId> = self
+            .query_cancels
+            .iter()
+            .filter_map(|(id, (u, _))| (u == uri).then(|| id.clone()))
+            .collect();
+        for id in &ids {
+            if let Some((_, cancel)) = self.query_cancels.remove(id) {
+                cancel.cancel();
+            }
+        }
+        ids
+    }
+
     fn fail_pending_for_uri(&mut self, uri: &str, code: ErrorCode, reason: &str) {
+        self.cancel_query_modules_for_uri(uri);
         let ids: Vec<RequestId> = self
             .pending_requests
             .iter()
@@ -359,23 +423,29 @@ impl Watchdog {
     }
 
     fn flush_wait_for_ileans(&mut self) -> io::Result<()> {
-        if !self.refs.ileans_loaded() {
+        let refs = self.refs.read().unwrap();
+        if !refs.ileans_loaded() {
             return Ok(());
         }
         let mut keep = Vec::new();
         let drained: Vec<_> = self.pending_wait_for_ileans.drain(..).collect();
+        let mut ready_ids = Vec::new();
         for (id, req_uri, target) in drained {
             let ready = match (&req_uri, target) {
-                (Some(uri), Some(v)) => self.refs.finalized_version(uri).is_some_and(|fin| fin >= v),
+                (Some(uri), Some(v)) => refs.finalized_version(uri).is_some_and(|fin| fin >= v),
                 _ => true,
             };
             if ready {
-                self.write_client(&Message::response(id, json!({})))?;
+                ready_ids.push(id);
             } else {
                 keep.push((id, req_uri, target));
             }
         }
+        drop(refs);
         self.pending_wait_for_ileans = keep;
+        for id in ready_ids {
+            self.write_client(&Message::response(id, json!({})))?;
+        }
         Ok(())
     }
 
@@ -403,7 +473,10 @@ impl Watchdog {
             w.terminate();
         }
         self.import_data.clear();
-        self.refs.clear();
+        self.refs.write().unwrap().clear();
+        for (_, (_, cancel)) in self.query_cancels.drain() {
+            cancel.cancel();
+        }
         self.pending_requests.clear();
         self.pending_wait_for_ileans.clear();
     }
@@ -431,6 +504,16 @@ impl Watchdog {
             "textDocument/didChange" => {
                 if let Ok(change) = serde_json::from_value::<DidChangeTextDocumentParams>(params.clone()) {
                     let uri = change.text_document.uri.clone();
+                    // Cancel any background `query_module` scan computed for an older document version
+                    // so stale codeAction edits are never paired against the new document.
+                    for id in self.cancel_query_modules_for_uri(&uri) {
+                        self.pending_requests.remove(&id);
+                        self.write_client(&Message::error(
+                            id,
+                            ErrorCode::ContentModified,
+                            "Document changed while computing unknown identifier code actions",
+                        ))?;
+                    }
                     let mut restart = None;
                     if let Some(worker) = self.workers.get_mut(&uri) {
                         worker.doc.apply_changes(&change.content_changes);
@@ -469,7 +552,7 @@ impl Watchdog {
                     let uri = close.text_document.uri;
                     self.cache_retried.remove(&uri);
                     self.import_data.erase(&uri);
-                    self.refs.remove_worker(&uri);
+                    self.refs.write().unwrap().remove_worker(&uri);
                     let removed = self.workers.remove(&uri);
                     let closed_version = removed.as_ref().map(|w| w.latest_version);
                     if removed.is_some() {
@@ -502,6 +585,10 @@ impl Watchdog {
                     if let Some(pos) = self.pending_wait_for_ileans.iter().position(|(id, _, _)| *id == cancel.id) {
                         let (id, _, _) = self.pending_wait_for_ileans.remove(pos);
                         let _ = self.write_client(&Message::error(id, ErrorCode::RequestCancelled, ""));
+                    } else if let Some((_, qcancel)) = self.query_cancels.remove(&cancel.id) {
+                        qcancel.cancel();
+                        self.pending_requests.remove(&cancel.id);
+                        let _ = self.write_client(&Message::error(cancel.id, ErrorCode::RequestCancelled, ""));
                     } else if let Some(uri) = self.pending_requests.get(&cancel.id).map(|r| r.uri.clone())
                         && let Some(worker) = self.workers.get_mut(&uri)
                     {
@@ -519,15 +606,17 @@ impl Watchdog {
                                 // `FileChangeType`: 1 = Created, 2 = Changed, 3 = Deleted
                                 // (`Watchdog.lean:1292-1310`).
                                 if change.kind == 3 {
-                                    self.refs.remove_ilean_by_path(&path);
-                                } else if self.refs.is_ilean_in_search_path(&path) {
+                                    self.refs.write().unwrap().remove_ilean_by_path(&path);
+                                } else if self.refs.read().unwrap().is_ilean_in_search_path(&path) {
+                                    let parsed = parse_ilean_file(&path);
+                                    let mut refs = self.refs.write().unwrap();
                                     if change.kind == 2 {
-                                        self.refs.remove_ilean_by_path(&path);
+                                        refs.remove_ilean_by_path(&path);
                                     }
-                                    if let Some(m) = parse_ilean_file(&path) {
-                                        self.refs.add_ileans(vec![m]);
+                                    if let Some(m) = parsed {
+                                        refs.add_ileans(vec![m]);
                                     } else {
-                                        self.refs.remove_ilean_by_path(&path);
+                                        refs.remove_ilean_by_path(&path);
                                     }
                                 }
                             }
@@ -552,7 +641,7 @@ impl Watchdog {
             "textDocument/references" => {
                 match serde_json::from_value::<ReferenceParams>(params) {
                     Ok(p) => {
-                        let res = self.refs.handle_references(p);
+                        let res = self.refs.read().unwrap().handle_references(p);
                         self.write_client(&Message::response(id, res))?;
                     }
                     Err(e) => {
@@ -564,7 +653,7 @@ impl Watchdog {
             "textDocument/prepareRename" => {
                 match serde_json::from_value::<PrepareRenameParams>(params) {
                     Ok(p) => {
-                        let res = self.refs.handle_prepare_rename(p);
+                        let res = self.refs.read().unwrap().handle_prepare_rename(p);
                         self.write_client(&Message::response(id, res))?;
                     }
                     Err(e) => {
@@ -575,7 +664,7 @@ impl Watchdog {
             }
             "textDocument/rename" => {
                 match serde_json::from_value::<RenameParams>(params) {
-                    Ok(p) => match self.refs.handle_rename(p) {
+                    Ok(p) => match self.refs.read().unwrap().handle_rename(p) {
                         Ok(res) => self.write_client(&Message::response(id, res))?,
                         Err(msg) => self.write_client(&Message::error(id, ErrorCode::InternalError, msg))?,
                     },
@@ -588,7 +677,7 @@ impl Watchdog {
             "textDocument/prepareCallHierarchy" => {
                 match serde_json::from_value::<CallHierarchyPrepareParams>(params) {
                     Ok(p) => {
-                        let res = self.refs.handle_prepare_call_hierarchy(p);
+                        let res = self.refs.read().unwrap().handle_prepare_call_hierarchy(p);
                         self.write_client(&Message::response(id, res))?;
                     }
                     Err(e) => {
@@ -600,7 +689,7 @@ impl Watchdog {
             "callHierarchy/incomingCalls" => {
                 match serde_json::from_value::<CallHierarchyIncomingCallsParams>(params) {
                     Ok(p) => {
-                        let res = self.refs.handle_call_hierarchy_incoming(p);
+                        let res = self.refs.read().unwrap().handle_call_hierarchy_incoming(p);
                         self.write_client(&Message::response(id, res))?;
                     }
                     Err(e) => {
@@ -612,7 +701,7 @@ impl Watchdog {
             "callHierarchy/outgoingCalls" => {
                 match serde_json::from_value::<CallHierarchyOutgoingCallsParams>(params) {
                     Ok(p) => {
-                        let res = self.refs.handle_call_hierarchy_outgoing(p);
+                        let res = self.refs.read().unwrap().handle_call_hierarchy_outgoing(p);
                         self.write_client(&Message::response(id, res))?;
                     }
                     Err(e) => {
@@ -624,7 +713,7 @@ impl Watchdog {
             "$/lean/prepareModuleHierarchy" => {
                 match serde_json::from_value::<LeanPrepareModuleHierarchyParams>(params) {
                     Ok(p) => {
-                        let res = self.refs.handle_prepare_module_hierarchy(p);
+                        let res = self.refs.read().unwrap().handle_prepare_module_hierarchy(p);
                         self.write_client(&Message::response(id, res))?;
                     }
                     Err(e) => {
@@ -636,7 +725,7 @@ impl Watchdog {
             "$/lean/moduleHierarchy/imports" => {
                 match serde_json::from_value::<LeanModuleHierarchyImportsParams>(params) {
                     Ok(p) => {
-                        let res = self.refs.handle_module_hierarchy_imports(p);
+                        let res = self.refs.read().unwrap().handle_module_hierarchy_imports(p);
                         self.write_client(&Message::response(id, res))?;
                     }
                     Err(e) => {
@@ -648,7 +737,7 @@ impl Watchdog {
             "$/lean/moduleHierarchy/importedBy" => {
                 match serde_json::from_value::<LeanModuleHierarchyImportedByParams>(params) {
                     Ok(p) => {
-                        let res = self.refs.handle_module_hierarchy_imported_by(p);
+                        let res = self.refs.read().unwrap().handle_module_hierarchy_imported_by(p);
                         self.write_client(&Message::response(id, res))?;
                     }
                     Err(e) => {
@@ -660,7 +749,7 @@ impl Watchdog {
             "workspace/symbol" => {
                 match serde_json::from_value::<WorkspaceSymbolParams>(params) {
                     Ok(p) => {
-                        let res = self.refs.handle_workspace_symbol(p);
+                        let res = self.refs.read().unwrap().handle_workspace_symbol(p);
                         self.write_client(&Message::response(id, res))?;
                     }
                     Err(e) => {
@@ -683,22 +772,25 @@ impl Watchdog {
                 };
                 match (p.uri, p.version) {
                     (Some(uri), Some(target)) => {
+                        let ready = {
+                            let refs = self.refs.read().unwrap();
+                            refs.ileans_loaded()
+                                && refs.finalized_version(&uri).is_some_and(|v| v >= target)
+                        };
                         if !self.workers.contains_key(&uri) {
                             self.write_client(&Message::error(
                                 id,
                                 ErrorCode::ContentModified,
                                 format!("Cannot process '$/lean/waitForILeans' request to closed file '{uri}'"),
                             ))?;
-                        } else if self.refs.ileans_loaded()
-                            && self.refs.finalized_version(&uri).is_some_and(|v| v >= target)
-                        {
+                        } else if ready {
                             self.write_client(&Message::response(id, json!({})))?;
                         } else {
                             self.pending_wait_for_ileans.push((id, Some(uri), Some(target)));
                         }
                     }
                     _ => {
-                        if self.refs.ileans_loaded() {
+                        if self.refs.read().unwrap().ileans_loaded() {
                             self.write_client(&Message::response(id, json!({})))?;
                         } else {
                             self.pending_wait_for_ileans.push((id, None, None));
@@ -904,8 +996,9 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
         tx,
         workers: FxHashMap::default(),
         import_data: ImportData::default(),
-        refs: initial_refs,
+        refs: Arc::new(RwLock::new(initial_refs)),
         pending_requests: FxHashMap::default(),
+        query_cancels: FxHashMap::default(),
         pending_wait_for_ileans: Vec::new(),
         next_gen: 1,
         incremental_diagnostic_support: lean_caps.incremental_diagnostic_support,
@@ -1080,7 +1173,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                     && method == "$/leap/workerSetup"
                 {
                     if let Ok(setup) = serde_json::from_value::<WorkerSetupParams>(params.clone()) {
-                        wd.refs.register_worker(
+                        wd.refs.write().unwrap().register_worker(
                             &setup.uri,
                             &setup.module_name,
                             &setup.src_search_path,
@@ -1124,7 +1217,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                     && method == "$/leap/moduleRefs"
                 {
                     if let Ok(payload) = serde_json::from_value::<ModuleRefsNotification>(params.clone()) {
-                        wd.refs.update_worker_refs(&uri, payload);
+                        wd.refs.write().unwrap().update_worker_refs(&uri, payload);
                         if wd.flush_wait_for_ileans().is_err() {
                             wd.close_all_workers();
                             return 1;
@@ -1134,66 +1227,139 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                 }
                 match &mut msg {
                     Message::Response { id, result } => {
-                        if let Some(qm) = result.get("__leapQueryModule").cloned() {
-                            let Some(req) = wd.pending_requests.remove(id) else {
-                                continue;
-                            };
-                            let queries: Vec<crate::lsp::refs::LeanModuleQuery> = qm
-                                .get("queries")
-                                .cloned()
-                                .and_then(|v| serde_json::from_value(v).ok())
-                                .unwrap_or_default();
-                            let query_results = wd.refs.query_module(&queries);
-                            let phase = qm.get("phase").and_then(Value::as_str).unwrap_or("");
-                            let (finish_method, finish_params) = if phase == "resolveImportAll" {
-                                (
-                                    "$/leap/finishCodeActionResolve".to_owned(),
-                                    json!({
-                                        "action": req.params,
-                                        "queryResults": query_results,
-                                    }),
-                                )
-                            } else {
-                                let kind = qm.get("kind").and_then(Value::as_str).unwrap_or("quickfix");
-                                let base = qm.get("base").cloned().unwrap_or_else(|| json!([]));
-                                (
-                                    "$/leap/finishCodeAction".to_owned(),
-                                    json!({
-                                        "params": req.params,
-                                        "kind": kind,
-                                        "base": base,
-                                        "queryResults": query_results,
-                                    }),
-                                )
-                            };
+                        let is_code_action = wd.pending_requests.get(id).is_some_and(|req| {
+                            matches!(req.method.as_str(), "textDocument/codeAction" | "codeAction/resolve")
+                        });
+                        if is_code_action
+                            && let Some(qm) = result.get("__leapQueryModule").cloned()
+                        {
                             let req_id = id.clone();
-                            let uri = req.uri.clone();
-                            wd.pending_requests.insert(
-                                req_id.clone(),
-                                PendingRequest {
-                                    uri: uri.clone(),
-                                    method: finish_method.clone(),
-                                    params: finish_params.clone(),
-                                },
-                            );
-                            let send_err = match wd.workers.get_mut(&uri) {
-                                Some(w) => w.send(&Message::request(req_id.clone(), finish_method, finish_params)).err(),
-                                None => Some(io::Error::new(io::ErrorKind::BrokenPipe, "worker closed")),
+                            let (req_uri, req_params) = {
+                                let req = wd.pending_requests.get(&req_id).expect("checked above");
+                                (req.uri.clone(), req.params.clone())
                             };
-                            if let Some(e) = send_err {
+                            let parsed: Result<(String, i64, Vec<crate::lsp::refs::LeanModuleQuery>, Option<(String, Value)>), String> = (|| {
+                                let phase = qm.get("phase").and_then(Value::as_str)
+                                    .ok_or_else(|| "missing or invalid __leapQueryModule.phase".to_owned())?;
+                                let version_u = qm.get("version").and_then(Value::as_u64)
+                                    .ok_or_else(|| "missing or invalid __leapQueryModule.version".to_owned())?;
+                                let version = i64::try_from(version_u)
+                                    .map_err(|_| "invalid __leapQueryModule.version".to_owned())?;
+                                let queries_val = qm.get("queries").cloned()
+                                    .ok_or_else(|| "missing __leapQueryModule.queries".to_owned())?;
+                                let queries: Vec<crate::lsp::refs::LeanModuleQuery> = serde_json::from_value(queries_val)
+                                    .map_err(|e| format!("invalid __leapQueryModule.queries: {e}"))?;
+                                match phase {
+                                    "codeAction" => {
+                                        let kind = qm.get("kind").and_then(Value::as_str)
+                                            .ok_or_else(|| "missing or invalid __leapQueryModule.kind".to_owned())?
+                                            .to_owned();
+                                        let base = qm.get("base").cloned()
+                                            .ok_or_else(|| "missing __leapQueryModule.base".to_owned())?;
+                                        Ok((phase.to_owned(), version, queries, Some((kind, base))))
+                                    }
+                                    "resolveImportAll" => Ok((phase.to_owned(), version, queries, None)),
+                                    other => Err(format!("unknown __leapQueryModule.phase '{other}'")),
+                                }
+                            })();
+                            let (phase, version, queries, ca_extra) = match parsed {
+                                Ok(v) => v,
+                                Err(err) => {
+                                    wd.pending_requests.remove(&req_id);
+                                    if wd.write_client(&Message::error(req_id, ErrorCode::InternalError, err)).is_err() {
+                                        wd.close_all_workers();
+                                        return 1;
+                                    }
+                                    continue;
+                                }
+                            };
+                            let latest_version = wd.workers.get(&req_uri).map(|w| w.latest_version);
+                            if latest_version != Some(version) {
                                 wd.pending_requests.remove(&req_id);
-                                if wd
-                                    .write_client(&Message::error(
-                                        req_id,
-                                        ErrorCode::WorkerCrashed,
-                                        format!("Failed to forward codeAction query result: {e}"),
-                                    ))
-                                    .is_err()
-                                {
+                                if wd.write_client(&Message::error(
+                                    req_id,
+                                    ErrorCode::ContentModified,
+                                    "Document changed while computing unknown identifier code actions",
+                                )).is_err() {
                                     wd.close_all_workers();
                                     return 1;
                                 }
+                                continue;
                             }
+                            // Keep the original client request in `pending_requests` so a header-change
+                            // restart replays it cleanly into the fresh worker.
+                            let cancel = Arc::new(QueryCancel::default());
+                            wd.query_cancels.insert(req_id.clone(), (req_uri.clone(), cancel.clone()));
+                            let refs = wd.refs.clone();
+                            let tx = wd.tx.clone();
+                            let delay = if phase == "codeAction" {
+                                // Match stock `FileWorker.lean:836-840`: wait 1s after typing stops
+                                // before running the expensive `.ilean` scan.
+                                Some(Duration::from_millis(1000))
+                            } else {
+                                None
+                            };
+                            thread::spawn(move || {
+                                if let Some(d) = delay
+                                    && cancel.sleep_cancellable(d)
+                                {
+                                    let _ = tx.send(Event::QueryModuleDone {
+                                        id: req_id,
+                                        uri: req_uri,
+                                        generation,
+                                        version,
+                                        finish_method: String::new(),
+                                        finish_params: Value::Null,
+                                        cancelled: true,
+                                    });
+                                    return;
+                                }
+                                let query_results = {
+                                    let guard = refs.read().unwrap();
+                                    guard.query_module_cancellable(&queries, &cancel.flag)
+                                };
+                                let Some(query_results) = query_results else {
+                                    let _ = tx.send(Event::QueryModuleDone {
+                                        id: req_id,
+                                        uri: req_uri,
+                                        generation,
+                                        version,
+                                        finish_method: String::new(),
+                                        finish_params: Value::Null,
+                                        cancelled: true,
+                                    });
+                                    return;
+                                };
+                                let (finish_method, finish_params) = match ca_extra {
+                                    Some((kind, base)) => (
+                                        "$/leap/finishCodeAction".to_owned(),
+                                        json!({
+                                            "params": req_params,
+                                            "version": version,
+                                            "kind": kind,
+                                            "base": base,
+                                            "queryResults": query_results,
+                                        }),
+                                    ),
+                                    None => (
+                                        "$/leap/finishCodeActionResolve".to_owned(),
+                                        json!({
+                                            "action": req_params,
+                                            "version": version,
+                                            "queryResults": query_results,
+                                        }),
+                                    ),
+                                };
+                                let _ = tx.send(Event::QueryModuleDone {
+                                    id: req_id,
+                                    uri: req_uri,
+                                    generation,
+                                    version,
+                                    finish_method,
+                                    finish_params,
+                                    cancelled: false,
+                                });
+                            });
                             continue;
                         }
                         if let Some(req) = wd.pending_requests.remove(id)
@@ -1209,7 +1375,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                                 .cloned()
                                 .and_then(|v| serde_json::from_value::<Position>(v).ok())
                         {
-                            *result = wd.refs.bend_location_links(
+                            *result = wd.refs.read().unwrap().bend_location_links(
                                 &req.uri,
                                 pos,
                                 std::mem::take(result),
@@ -1226,10 +1392,48 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                     return 1;
                 }
             }
+            Event::QueryModuleDone { id, uri, generation, version, finish_method, finish_params, cancelled } => {
+                wd.query_cancels.remove(&id);
+                if cancelled || !wd.pending_requests.contains_key(&id) {
+                    continue;
+                }
+                let Some(w) = wd.workers.get_mut(&uri) else {
+                    continue;
+                };
+                if w.generation != generation {
+                    continue;
+                }
+                if w.latest_version != version {
+                    wd.pending_requests.remove(&id);
+                    if wd.write_client(&Message::error(
+                        id,
+                        ErrorCode::ContentModified,
+                        "Document changed while computing unknown identifier code actions",
+                    )).is_err() {
+                        wd.close_all_workers();
+                        return 1;
+                    }
+                    continue;
+                }
+                if let Err(e) = w.send(&Message::request(id.clone(), finish_method, finish_params)) {
+                    wd.pending_requests.remove(&id);
+                    if wd.write_client(&Message::error(
+                        id,
+                        ErrorCode::WorkerCrashed,
+                        format!("Failed to forward codeAction query result: {e}"),
+                    )).is_err() {
+                        wd.close_all_workers();
+                        return 1;
+                    }
+                }
+            }
             Event::WorkspaceModules { modules, ilean_dirs, src_dirs } => {
-                wd.refs.add_workspace_modules(&modules);
-                wd.refs.add_src_search_dirs(src_dirs);
-                let new_dirs = wd.refs.add_ilean_dirs(ilean_dirs);
+                let new_dirs = {
+                    let mut refs = wd.refs.write().unwrap();
+                    refs.add_workspace_modules(&modules);
+                    refs.add_src_search_dirs(src_dirs);
+                    refs.add_ilean_dirs(ilean_dirs)
+                };
                 if !new_dirs.is_empty() {
                     let ilean_tx = wd.tx.clone();
                     thread::spawn(move || {
@@ -1241,8 +1445,11 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                 }
             }
             Event::IleansLoaded(modules) => {
-                wd.refs.add_ileans(modules);
-                wd.refs.mark_ileans_loaded();
+                {
+                    let mut refs = wd.refs.write().unwrap();
+                    refs.add_ileans(modules);
+                    refs.mark_ileans_loaded();
+                }
                 crate::elab::return_freed_memory();
                 if wd.flush_wait_for_ileans().is_err() {
                     wd.close_all_workers();
@@ -1252,7 +1459,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
             Event::IleansAdded(modules) => {
                 // `$/lean/waitForILeans` releases after the initial search-path scan (`IleansLoaded`),
                 // while Lake plan-discovered directories (e.g. path dependencies) merge in asynchronously here.
-                wd.refs.add_ileans(modules);
+                wd.refs.write().unwrap().add_ileans(modules);
                 crate::elab::return_freed_memory();
             }
             Event::WorkerStream { uri, generation, reader_id, mut stream } => {
@@ -1296,7 +1503,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                             kind: LeanFileProgressKind::FatalError as u8,
                         }],
                     };
-                    wd.refs.update_worker_refs(&uri, ModuleRefsNotification {
+                    wd.refs.write().unwrap().update_worker_refs(&uri, ModuleRefsNotification {
                         module: module_name,
                         version,
                         is_setup_failure: true,
@@ -1339,7 +1546,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                             kind: LeanFileProgressKind::FatalError as u8,
                         }],
                     };
-                    wd.refs.remove_worker(&uri);
+                    wd.refs.write().unwrap().remove_worker(&uri);
                     // A cache failure is no crash: the file reports it, and the user's remedy, as its error.
                     let failure_file = cache_failure_file(&uri, generation, reader_id);
                     let cache_failure = std::fs::read_to_string(&failure_file).ok()
