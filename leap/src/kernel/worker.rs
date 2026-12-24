@@ -5398,6 +5398,7 @@ fn requests(
                 | Request::LoadRootImage(..)
                 | Request::WriteBootstrapImage(..)
                 | Request::WriteImage(..)
+                | Request::Retire
                 | Request::Quit
         );
         let check = matches!(request, Request::Check(..));
@@ -5730,7 +5731,6 @@ fn requests(
             Request::Retire => {
                 endpoint.add_cpu(input.finish_terminal());
                 retiring = true;
-                sample_cpu = true;
                 Ok(Vec::new())
             }
             Request::Quit => return Ok(Stop::Quit),
