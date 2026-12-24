@@ -81,6 +81,7 @@ pub struct HostState(pub Option<Box<dyn std::any::Any>>);
 struct Context {
     stack: crate::interp::Stack,
     frames: Vec<u32>,
+    trapped_frames: Vec<u32>,
     beats: u64,
     import_thunks: bool,
     streams: [Option<Obj>; 3],
@@ -96,6 +97,7 @@ impl Context {
         Context {
             stack,
             frames: Vec::new(),
+            trapped_frames: Vec::new(),
             beats: 0,
             import_thunks: false,
             streams: [None, None, None],
@@ -283,6 +285,7 @@ fn current<H: Host>(rt: &mut Rt<H>) -> usize {
 fn swap_context<H: Host>(rt: &mut Rt<H>, ctx: &mut Context, saving: bool) {
     std::mem::swap(&mut rt.stack, &mut ctx.stack);
     std::mem::swap(&mut rt.frames, &mut ctx.frames);
+    std::mem::swap(&mut rt.trapped_frames, &mut ctx.trapped_frames);
     std::mem::swap(&mut rt.import_thunks, &mut ctx.import_thunks);
     // `file_name_ptr` and `file_name_observed` are intentionally shared across fibers of the module:
     // any task observing the module's `fileName` marks it observed for the module.
@@ -372,7 +375,8 @@ fn spawn<H: Host>(rt: &mut Rt<H>, task: Obj, host: HostState, run: impl FnOnce(&
     let start: Box<dyn FnOnce(*mut c_void)> = Box::new(move |rt: *mut c_void| {
         let rt = unsafe { &mut *(rt as *mut Rt<H>) };
         if let Err(e) = run(rt) {
-            fail_task(rt, failed_task.borrow(), e);
+            let trail = rt.trap_frames();
+            fail_task(rt, failed_task.borrow(), with_trail(e, &trail));
         }
     });
     let s = &mut rt.tasks.sched;
@@ -679,6 +683,10 @@ fn wait_on<H: Host>(rt: &mut Rt<H>, source: Ref<'_>, task: Ref<'_>) {
     rt.tasks.seen_completion = u64::MAX;
 }
 
+fn with_trail(error: Trap, trail: &str) -> Trap {
+    if trail.is_empty() { error } else { Trap(format!("{} (in {trail})", error.0)) }
+}
+
 fn fail_task<H: Host>(rt: &mut Rt<H>, task: Ref<'_>, error: Trap) {
     let mut failed = vec![task.to_owned()];
     while let Some(task) = failed.pop() {
@@ -717,7 +725,8 @@ fn schedule<H: Host>(rt: &mut Rt<H>, task: Obj) -> R<()> {
         return Ok(());
     }
     if let Err(error) = advance(rt, task.borrow()) {
-        fail_task(rt, task.borrow(), Trap(error.0.clone()));
+        let trail = rt.peek_trap_frames();
+        fail_task(rt, task.borrow(), with_trail(Trap(error.0.clone()), &trail));
         return Err(error);
     }
     Ok(())
@@ -1400,5 +1409,86 @@ mod tests {
         let st = rt.native.as_ref().unwrap();
         assert_eq!(st.ctx.trapped.get(), 0);
         assert!(st.trap.is_none());
+    }
+
+    fn test_named(rt: &mut Rt<NoHost>, s: &str) -> u32 {
+        rt.fun_id_of(crate::name::mk_str(Obj::<crate::views::Name>::anonymous_impl(), s).borrow())
+    }
+
+    fn test_ir(rt: &mut Rt<NoHost>, name: &str, np: u32, ops: Vec<crate::prog::Op>, args: Vec<u32>) -> u32 {
+        use crate::interp::Kind;
+        use crate::ir::{DeclHead, Param, Ty};
+        use crate::prog::{Op, Prog};
+        let f = test_named(rt, name);
+        let nvars = ops.iter().map(|op| match *op {
+            Op::Fap { x, .. } | Op::Val { x, .. } => x as u32 + 1,
+            Op::Ret { y } => y as u32 + 1,
+            _ => 0,
+        }).max().unwrap_or(0).max(np).max(2);
+        let p = Box::leak(Box::new(Prog { ops, args, tables: Vec::new(), wide: Vec::new(), nvars, np, erased: false }));
+        rt.fns[f as usize].head = Some(DeclHead::new(
+            rt.fns[f as usize].name(),
+            (0..np).map(|x| Param { x, borrow: false, ty: Ty::Object }).collect(),
+            Ty::Object,
+            None,
+        ).into());
+        rt.fns[f as usize].kind = Kind::Ir;
+        rt.fns[f as usize].code = Some(p);
+        f
+    }
+
+    #[test]
+    fn unawaited_failing_task_does_not_leave_stale_trapped_frames() {
+        use crate::interp::{Kind, Own};
+        use crate::prog::Op;
+        fn boom(_rt: &mut Rt<NoHost>, _a: &[u64]) -> R<u64> { trap("boom") }
+        let mut rt = Rt::new(NoHost);
+        let prim_boom = test_named(&mut rt, "prim_boom");
+        rt.fns[prim_boom as usize].kind = Kind::prim(boom, Own::Borrow);
+        let task_boom = test_ir(&mut rt, "task_boom", 0,
+            vec![Op::Fap { x: 0, f: prim_boom, a: 0, n: 0 }, Op::Ret { y: 0 }], vec![]);
+        let later_boom = test_ir(&mut rt, "later_boom", 0,
+            vec![Op::Fap { x: 0, f: prim_boom, a: 0, n: 0 }, Op::Ret { y: 0 }], vec![]);
+
+        let unawaited = pending_task(&mut rt, Obj::scalar(0));
+        spawn(&mut rt, unawaited.clone(), HostState::default(), move |rt| {
+            let _ = rt.call(task_boom, &[])?;
+            Ok(())
+        });
+        // The spawned fiber failed and published its trap with its trail, without polluting the caller's frames.
+        assert!(rt.trapped_frames.is_empty());
+        assert_eq!(try_result(unawaited.borrow()).err().unwrap().0, "boom (in prim_boom < task_boom)");
+        drop(unawaited);
+
+        // A later unrelated trap on the main fiber reports its own frames, never `task_boom`.
+        assert_eq!(rt.call(later_boom, &[]).unwrap_err().0, "boom");
+        assert_eq!(rt.trap_frames(), "prim_boom < later_boom");
+        assert!(rt.trapped_frames.is_empty());
+    }
+
+    #[test]
+    fn awaited_failing_task_preserves_task_and_waiter_trap_frames() {
+        use crate::interp::{Kind, Own};
+        use crate::prog::Op;
+        fn boom(_rt: &mut Rt<NoHost>, _a: &[u64]) -> R<u64> { trap("boom") }
+        let mut rt = Rt::new(NoHost);
+        rt.over_typed("prim_wait", task_get_own());
+        let prim_wait = test_named(&mut rt, "prim_wait");
+        let prim_boom = test_named(&mut rt, "prim_boom");
+        rt.fns[prim_boom as usize].kind = Kind::prim(boom, Own::Borrow);
+        let task_inner = test_ir(&mut rt, "task_inner", 0,
+            vec![Op::Fap { x: 0, f: prim_boom, a: 0, n: 0 }, Op::Ret { y: 0 }], vec![]);
+        let waiter_outer = test_ir(&mut rt, "waiter_outer", 1,
+            vec![Op::Val { x: 1, v: 0 }, Op::Fap { x: 2, f: prim_wait, a: 0, n: 2 }, Op::Ret { y: 2 }], vec![1, 0]);
+
+        let failing = pending_task(&mut rt, Obj::scalar(0));
+        spawn(&mut rt, failing.clone(), HostState::default(), move |rt| {
+            let _ = rt.call(task_inner, &[])?;
+            Ok(())
+        });
+        let err = rt.call(waiter_outer, &[failing.into_raw() as u64]).unwrap_err();
+        assert_eq!(err.0, "boom (in prim_boom < task_inner)");
+        assert_eq!(rt.trap_frames(), "prim_wait < waiter_outer");
+        assert!(rt.trapped_frames.is_empty());
     }
 }

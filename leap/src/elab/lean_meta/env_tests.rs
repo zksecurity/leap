@@ -469,7 +469,7 @@ fn ordered_entries_share_only_closed_empty_fields_and_preserve_reader_updates() 
 
 fn local_constants(exts: &Exts, epoch: usize) -> Obj {
     let imported = imported_consts_handle(exts, Persistent::empty_array().get());
-    constants_object_with_extra(exts, epoch, &exts.added_at, imported, None)
+    constants_object_with_extra(exts, epoch, &exts.added_at, imported, None, None)
 }
 
 #[test]
@@ -827,10 +827,10 @@ fn constants_extra_overlay_is_persistent_and_retires_on_drop() {
     let (a1, a2) = (v1.borrow().addr(), v2.borrow().addr());
     let mut map1 = ExtraConsts::default();
     map1.insert(10, std::rc::Rc::new(ExtraConst(Some(v1), exts.retired_objects.clone())));
-    let c1 = State::from(constants_object_with_extra(&exts, 0, &exts.added_at, constants_ref(base.ref_handle()).imported.clone(), Some(map1.clone())));
+    let c1 = State::from(constants_object_with_extra(&exts, 0, &exts.added_at, constants_ref(base.ref_handle()).imported.clone(), Some(map1.clone()), None));
     let mut map2 = map1;
     map2.insert(20, std::rc::Rc::new(ExtraConst(Some(v2), exts.retired_objects.clone())));
-    let c2 = State::from(constants_object_with_extra(&exts, 0, &exts.added_at, constants_ref(base.ref_handle()).imported.clone(), Some(map2)));
+    let c2 = State::from(constants_object_with_extra(&exts, 0, &exts.added_at, constants_ref(base.ref_handle()).imported.clone(), Some(map2), None));
     assert_eq!(extra_constant(base.ref_handle(), Name(10)).map(|s| s.ref_handle().addr()), None);
     assert_eq!(extra_constant(c1.ref_handle(), Name(10)).map(|s| s.ref_handle().addr()), Some(a1));
     assert_eq!(extra_constant(c1.ref_handle(), Name(20)).map(|s| s.ref_handle().addr()), None);
@@ -922,7 +922,7 @@ fn contains_imported_fast_path_respects_exporting_extra_and_async_realized() {
             let mut extra = ExtraConsts::default();
             extra.insert(nat_id.0, std::rc::Rc::new(ExtraConst(None, rt.host.exts.retired_objects.clone())));
             let imported = imported_projection(super::Env::of(env_priv.borrow()).unwrap());
-            let erased_consts = constants_object_with_extra(&rt.host.exts, 0, &rt.host.exts.added_at, imported, Some(extra));
+            let erased_consts = constants_object_with_extra(&rt.host.exts, 0, &rt.host.exts.added_at, imported, Some(extra), None);
             let env_erased_priv = with_env_constants(&mut rt.host.exts, rt.tasks.owner_id(), env_priv.borrow(), erased_consts);
             let mut env_erased_pub = env_erased_priv.borrow().copy_ctor();
             env_erased_pub.set_scalar_field::<u8>(13, 0, 1);
@@ -988,7 +988,7 @@ fn contains_imported_fast_path_respects_exporting_extra_and_async_realized() {
             let mut extra_async = ExtraConsts::default();
             extra_async.insert(extra_only_id.0, std::rc::Rc::new(ExtraConst(Some(nat_ci), rt.host.exts.retired_objects.clone())));
             let imported_async = imported_projection(super::Env::of(env_async_priv.borrow()).unwrap());
-            let extra_async_consts = constants_object_with_extra(&rt.host.exts, 0, &rt.host.exts.added_at, imported_async, Some(extra_async));
+            let extra_async_consts = constants_object_with_extra(&rt.host.exts, 0, &rt.host.exts.added_at, imported_async, Some(extra_async), None);
             let env_async_extra_priv = with_env_constants(
                 &mut rt.host.exts, rt.tasks.owner_id(), env_async_priv.borrow(), extra_async_consts,
             );

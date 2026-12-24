@@ -214,8 +214,8 @@ pub struct MetaHost<C: Core> {
     /// next live conversion continues.
     info_projection: Option<info::Projection>,
     info_history: crate::meta::projection::History,
-    /// Lazy imported-declaration index for fast LSP `textDocument/completion`.
-    completion_index: Option<lsp_server::CompletionIndex>,
+    /// Lazy imported-declaration index and pending batch state for fast LSP `textDocument/completion`.
+    completion: lsp_server::CompletionState,
     /// The `[deprecated_arg]` entries of the declarations whose applications named arguments so far in the module.
     pub(in crate::elab) deprecated_args: FxHashMap<crate::name::Name, Vec<(crate::name::Name, Option<crate::name::Name>)>>,
     /// The module's linter step so far (`lean_meta_frontend_linters`): instructions converting its info trees, and
@@ -2393,7 +2393,7 @@ fn write_startup_pack_if_missing(mut raw: Vec<([u8; 32], std::path::PathBuf, usi
     let idx_tmp = dir.join(format!("{stem}.idx.tmp.{}", std::process::id()));
     let out_file = std::fs::File::create(&pack_tmp).ok()?;
     // Cap individual write(2) calls at 64 KiB so filesystems with large folios (e.g. ext4 on Linux 7.0)
-    // do not allocate 1-2 MiB folios in the page cache that inflate subsequent `MADV_RANDOM` mmap PSS.
+    // do not allocate 1-2 MiB folios in the page cache that inflate the PSS of later mappings.
     const WRITE_CHUNK: usize = 64 << 10;
     let mut writer = std::io::BufWriter::with_capacity(WRITE_CHUNK, out_file);
     let mut entries: Vec<([u8; 32], PackedSection)> = Vec::with_capacity(planned.len());
@@ -2872,7 +2872,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         find_neg_cache: FxHashMap::default(),
         info_projection: None,
         info_history: Default::default(),
-        completion_index: None,
+        completion: Default::default(),
         deprecated_args: FxHashMap::default(),
         linter_instructions: [0; 2],
         linter_time: [std::time::Duration::ZERO; 2],
@@ -7974,7 +7974,9 @@ impl EditorInput {
             Self::Ready(input) => Ok(input.clone()),
             Self::Frozen { env, info, end_pos } => {
                 let mut meta = Meta::enter(e).ok_or("meta layer unavailable")?;
-                let input = lsp_server::mk_snap_input(&mut meta.rt, info.stx.borrow(), *end_pos, env.borrow(), info.complete())?;
+                let trees = info::cap_lsp_info_trees(&mut meta.rt, info.complete(), env.borrow())
+                    .map_err(|Trap(t)| t)?;
+                let input = lsp_server::mk_snap_input(&mut meta.rt, info.stx.borrow(), *end_pos, env.borrow(), trees)?;
                 *self = Self::Ready(input.clone());
                 Ok(input)
             }
