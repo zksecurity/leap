@@ -13411,9 +13411,9 @@ fn bind_isolated_closure_target_inner<C: Core>(rt: &mut Rt<H<C>>, g: u32, cur: N
 
     let env = resolve_environment(rt, cur)?;
     let find_in_cur = |rt: &mut Rt<H<C>>, m: Ref<'_, lean::Name>| -> R<Option<Obj<lean::IrDecl>>> {
-        let d = lean_rt::calls::find_ir_decl(rt, env.clone().into_obj(), m.to_owned())?;
+        let d = lean_rt::calls::find_ir_decl(rt, env.ref_handle(), m)?;
         if let Some(found) = d.borrow().get() {
-            return Ok(Some(found.to_owned()));
+            return Ok(Some(found.fst().to_owned()));
         }
         if let Some(k) = lean_module_idx(rt, m.erase())?
             && let Some((src, _)) = rt.host.exts.headers.get(&cur.0).and_then(|h| h.srcs.get(k).copied())
