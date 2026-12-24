@@ -200,15 +200,21 @@ impl<C: Core> Host for ElabHost<'_, C> {
     fn is_deprecated_syntax(&mut self, kind: Name) -> bool {
         self.e.syntax_is_deprecated(kind).unwrap_or(false)
     }
-    fn add_const_term_info(&mut self, stx: &Stx, decl: Name) {
+    fn add_const_term_info(&mut self, stx: &Stx, decl: Name, parent: Option<Name>) {
         if !self.e.info.enabled || matches!(stx, Stx::Missing) || self.e.m.find(decl).is_none() {
             return;
         }
         let e = self.e.m.st().cnst(decl, &[]);
         let syn = stx.to_syntax();
         let _ = self.e.with_save_info_context(|me| {
-            me.add_term_info(&syn, e, None, None, crate::elab::info_tree::Elaborator::Anonymous, false);
-            Ok(())
+            let emit = |me: &mut Elab<C>| {
+                me.add_term_info(&syn, e, None, None, crate::elab::info_tree::Elaborator::Anonymous, false);
+                Ok(())
+            };
+            match parent {
+                Some(p) => me.with_save_parent_decl_info_context(p, emit),
+                None => emit(me),
+            }
         });
     }
 }

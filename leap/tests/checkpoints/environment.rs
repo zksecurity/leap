@@ -4298,11 +4298,11 @@ fn syntax_cmds_and_let_rec_info_tree_matches_stock() {
     let (leap, leap_home, elan) = leap_install(root);
     let toolchain = env!("LEAN_ELAN");
 
-    let linter_src = r#"import Lean.Server.References
+    let linter_src = r#"import Lean
 
 open Lean Elab Command Server
 
-private def fmtRef (r : Reference) : String :=
+private def fmtRef (r : Lean.Server.Reference) : String :=
   let s := r.range.start
   let e := r.range.end
   s!"{s.line}:{s.character}-{e.line}:{e.character}@{r.ci.parentDecl?}"
@@ -4345,6 +4345,12 @@ macro "bump " x:term : term => `(helper $x + 1)
 infixl:65 " ⊕ᵢ " => fun a b => helper a + b
 
 notation:60 "⟪" a "⟫" => helper a
+
+macro_rules
+  | `(term| $a ▷ $b) => `(helper ($a + $b))
+
+elab "elab_demo " x:term : term => do
+  Lean.Elab.Term.elabTerm x none
 
 def useLetRec (n : Nat) : Nat :=
   let rec go (k : Nat) : Nat :=

@@ -221,7 +221,7 @@ fn elab_syntax_exporting<H: Host>(h: &mut H, c: &SyntaxCmd, out: &mut Out) -> R<
     };
     // The category must be imported but is not directly referenced afterwards.
     h.record_extra_mod_use_from_decl(cat_decl, true)?;
-    h.add_const_term_info(&c.cat_stx, cat_decl);
+    h.add_const_term_info(&c.cat_stx, cat_decl, None);
     let ps = c.ps.clone();
     let prec_default = if is_atom_like(h, &ps) { MAX_PREC } else { LEAD_PREC };
     let prec = opt_prec(h, &c.prec)?.unwrap_or(prec_default);
@@ -267,9 +267,13 @@ fn elab_syntax_exporting<H: Host>(h: &mut H, c: &SyntaxCmd, out: &mut Out) -> R<
     if matches!(kind, Kind::Local) {
         node_kind = private_name(h, node_kind);
     }
+    let mut decl = decl_name(h, ns, name);
+    if matches!(kind, Kind::Local) {
+        decl = private_name(h, decl);
+    }
     // `runTermElabM fun _ => Term.toParserDescr …`.
     h.take_section_variable_scopes();
-    let (val, lhs_prec) = to_parser_descr(h, &ps, cat)?;
+    let (val, lhs_prec) = to_parser_descr(h, &ps, cat, decl)?;
     // `elabCommand` on the parser's definition: its own scope and those of the two declaration macros Lean tries; for
     // a name in a namespace, `expandNamespacedDeclaration`'s expansion too (the sequence, `namespace`,
     // `end_local_scope`, the declaration with its scope and two macros, `end`).
@@ -279,10 +283,6 @@ fn elab_syntax_exporting<H: Host>(h: &mut H, c: &SyntaxCmd, out: &mut Out) -> R<
         && !names.prefix(written).is_anon()
         && matches!(names.part(written), Part::Str(_));
     h.take_macro_scopes(if namespaced { 10 } else { 3 });
-    let mut decl = decl_name(h, ns, name);
-    if matches!(kind, Kind::Local) {
-        decl = private_name(h, decl);
-    }
     let mut mk = Mk(h);
     let k = mk.name(node_kind);
     let p = mk.nat(prec as u64);
@@ -323,14 +323,14 @@ fn elab_syntax_abbrev_exporting<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) ->
     let private = !is_none(h, &vis) && kind_is(h, &arg(&vis, 0), "Lean.Parser.Command.private");
     let id = ident(&arg(stx, 3)).ok_or("unsupported syntax")?;
     let ps = arg(stx, 5);
-    h.take_section_variable_scopes();
-    let (val, _) = to_parser_descr(h, &ps, Name::ANON)?;
     let ns = h.namespace();
     let node_kind = h.st().names.append(ns, id);
     let mut decl = decl_name(h, ns, id);
     if private {
         decl = private_name(h, decl);
     }
+    h.take_section_variable_scopes();
+    let (val, _) = to_parser_descr(h, &ps, Name::ANON, decl)?;
     let text = crate::pretty::names::to_string(&h.st_ref().names, id);
     let mut mk = Mk(h);
     let (s, k) = (mk.str(&text), mk.name(node_kind));
