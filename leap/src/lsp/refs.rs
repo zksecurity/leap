@@ -526,6 +526,57 @@ impl ReferenceIndex {
     // Public LSP Request Handlers (mirroring stock `Watchdog.lean`)
     // -------------------------------------------------------------------------
 
+    /// Port of `Watchdog.bendLocationLinks`: updates `LeanLocationLink` target ranges from the
+    /// live reference index, strips internal `ident`/`isDefault` fields, and falls back to
+    /// reference-based definition lookup when all links are fallback/default (including empty,
+    /// e.g. for `FVarAliasInfo` binders such as `induction ... generalizing`).
+    pub fn bend_location_links(&self, uri: &str, pos: Position, links: Value) -> Value {
+        let Value::Array(arr) = links else {
+            return links;
+        };
+        let mut all_default = true;
+        let mut out = Vec::with_capacity(arr.len());
+        for mut item in arr {
+            if let Value::Object(ref mut map) = item {
+                let is_default = map.remove("isDefault").and_then(|v| v.as_bool()).unwrap_or(false);
+                if !is_default {
+                    all_default = false;
+                }
+                if let Some(ident_val) = map.remove("ident")
+                    && let Some(ident_obj) = ident_val.as_object()
+                    && let (Some(module), Some(decl)) = (
+                        ident_obj.get("module").and_then(Value::as_str),
+                        ident_obj.get("decl").and_then(Value::as_str),
+                    )
+                    && let Some(def) = self.definition_of(&RefIdent::Const {
+                        module: module.to_owned(),
+                        name: decl.to_owned(),
+                    })
+                {
+                    let range_val = serde_json::to_value(def.range).expect("serialize Range");
+                    map.insert("targetUri".into(), Value::String(def.uri));
+                    map.insert("targetRange".into(), range_val.clone());
+                    map.insert("targetSelectionRange".into(), range_val);
+                }
+            } else {
+                all_default = false;
+            }
+            out.push(item);
+        }
+        if all_default && let Some(module) = self.module_for_uri(uri) {
+            let mut defs = Vec::new();
+            for ident in self.find_at(module, pos, true) {
+                if let Some(def) = self.definition_of(&ident) {
+                    defs.push(Location { uri: def.uri, range: def.range });
+                }
+            }
+            if !defs.is_empty() {
+                return json!(defs);
+            }
+        }
+        Value::Array(out)
+    }
+
     pub fn handle_references(&self, params: ReferenceParams) -> Value {
         let Some(module) = self.module_for_uri(&params.text_document.uri) else {
             return json!([]);
