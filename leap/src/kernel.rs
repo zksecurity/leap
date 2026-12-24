@@ -1237,17 +1237,39 @@ pub fn configure_rules() {
     leap_kernel::limits::configure(kernel_rules()).expect("configure kernel rules");
 }
 
+fn next_input_gen() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A leap-kernel input and every declaration it accepted, with the conversions between its handles and ours.
 pub struct Kernel {
     input: Input,
     to: ToKernel,
+    /// Monotonic generation identifying `input`; bumped whenever `input` is constructed or replaced
+    /// so per-connection name interning caches (`AxiomNames`) never reuse handles across inputs.
+    input_gen: u64,
 }
 
 impl Kernel {
+    /// Wrap an existing kernel input with a fresh conversion memo and generation.
+    pub(super) fn from_input(input: Input) -> Kernel {
+        Kernel { input, to: ToKernel::new(), input_gen: next_input_gen() }
+    }
+    /// Replace `input`, clearing the conversion memo and bumping `input_gen`.
+    pub(super) fn replace_input(&mut self, input: Input) {
+        self.input = input;
+        self.to = ToKernel::new();
+        self.input_gen = next_input_gen();
+    }
+    /// Invalidate cached kernel name handles after any rollback that may discard interned names.
+    pub(super) fn invalidate_handles(&mut self) {
+        self.input_gen = next_input_gen();
+    }
     /// A kernel without declarations.
     pub fn empty(threads: std::num::NonZeroUsize) -> Kernel {
         configure_rules();
-        Kernel { input: Input::new(threads), to: ToKernel::new() }
+        Self::from_input(Input::new(threads))
     }
     /// Declare the constants `cs` and check them, as one transaction (see [`ToKernel::constants`]).
     pub fn check(&mut self, st: &Store, cs: &[&Const]) -> Result<(), String> {
@@ -2483,7 +2505,7 @@ mod kernel_query_tests {
             // Do not call `configure_rules()` on this worker thread: it must see the parent's configuration.
             let mut st = Store::empty();
             let prop = st.prop();
-            let mut k = Kernel { input: Input::new(NonZeroUsize::MIN), to: ToKernel::new() };
+            let mut k = Kernel::from_input(Input::new(NonZeroUsize::MIN));
             let ans = k.query(&mut st, &[], &[], &[prop], 0, Op::Check).unwrap();
             assert!(matches!(ans, Answer::Checked));
             let mut m = Meta::new(Store::empty(), crate::env::Env::new(Vec::new()), Default::default());

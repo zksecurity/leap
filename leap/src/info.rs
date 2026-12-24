@@ -2125,6 +2125,11 @@ pub fn name(names: &mut Names, v: &Value) -> Name {
 }
 
 impl Info {
+    /// The natural number represented by an interned discrimination tree literal.
+    pub(crate) fn big_lit_value(&self, id: u32) -> Option<&num_bigint::BigUint> {
+        self.big_lits.iter().find_map(|(n, &i)| (i == id).then_some(n))
+    }
+
     /// Lean's `getDefaultInstances`: `class`'s default instances with their priorities, in the order the import added them.
     pub fn default_instances_of(&self, class: Name) -> Vec<(Name, u32)> {
         let Some(defs) = self.default_instances.get(&class) else { return Vec::new() };

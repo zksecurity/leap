@@ -430,13 +430,14 @@ impl StructuredMessage {
 }
 
 /// A Lean message, with the live environment it was logged in until its text is formatted (`render_texts`).
-pub(in crate::elab) struct LeanMessage {
+pub(crate) struct LeanMessage {
     message: Obj<LeanMsg>,
     environment: std::cell::Cell<Option<Rc<LiveEnvironment>>>,
 }
 
 impl LeanMessage {
     pub(crate) fn message(&self) -> Ref<'_, LeanMsg> { self.message.borrow() }
+    pub(crate) fn message_obj(&self) -> Obj { self.message.clone().erase() }
 }
 #[derive(Clone)]
 pub(in crate::elab) struct LeanMessageLog(pub(super) Obj<lean::MessageLog>);

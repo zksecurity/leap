@@ -1113,6 +1113,12 @@ pub fn with_parsed_raw_header<R>(source: &str, f: impl FnOnce(&Names, &Stx) -> R
     })
 }
 
+/// Byte offset of the first header token (`HeaderSyntax.startPos`), or `0` when the file has no
+/// header tokens, computed with the standalone `Parser.parseHeader` grammar.
+pub fn raw_header_start_pos(source: &str) -> usize {
+    with_parsed_raw_header(source, |_, stx| stx.head_info().and_then(Info::pos).unwrap_or(0) as usize)
+}
+
 /// Parse a Lean file header with Lean's full `Parser.parseHeader` grammar and error reporting
 /// (`Lean/Parser/Module.lean:67–115`), returning `(is_module, imports)` on success or all
 /// `(start_byte, end_byte_opt, message)` diagnostics on error. Expects LF-normalized input

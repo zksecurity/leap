@@ -23,3 +23,5 @@ Lean/Meta/Tactic/Contradiction.lean	leap/src/elab/tactic_basic.rs,leap/src/elab/
 Lean/Meta/Tactic/Simp/Main.lean	leap/src/elab/simp.rs
 Lean/Meta/Tactic/Simp/Rewrite.lean	leap/src/elab/simp.rs
 Lean/Util/SafeExponentiation.lean	leap/src/meta/mod.rs
+# IO.Process uses libuv from Lean 4.37. The lean-4.36 branch keeps runtime/process.cpp semantics.
+Init/System/IO.lean	leap/lean-rt/src/prims/io.rs,leap/lean-rt/src/prims/uv/mod.rs,leap/lean-rt/src/tasks/mod.rs,leap/leap-sys/src/process.rs,leap/leap-sys/src/stdio.rs

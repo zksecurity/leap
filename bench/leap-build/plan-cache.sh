@@ -2,7 +2,7 @@
 # `leap build`'s plan cache (`build::plan_cache`) on a copy of the smoke workspace (root/ and dep/) with a globbed library
 # `Extra` and a Git dependency `gdep` added, in an isolated HOME over the checkout's own toolchain set (as smoke.sh): the
 # plan is resolved again after each change of what it was made from (a lakefile, the manifest, a globbed directory's
-# listing, a module's header, a Git dependency's working tree, a variable Lake reads, the targets, the list of kept
+# listing, a module's header, a Git dependency's revision, a variable Lake reads, the targets, the list of kept
 # dependencies), and not after an edit below a module's header, a build that cloned a dependency or one with nothing
 # changed. A plan resolved again writes its entry anew, so a miss shows as a changed entry and a hit as the same one.
 set -eu
@@ -17,6 +17,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export ELAN_HOME=${ELAN_HOME:-$HOME/.elan}
 export HOME=$work/home
+export XDG_CONFIG_HOME=$HOME/.config
+unset GIT_CONFIG_SYSTEM GIT_CONFIG_GLOBAL GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_CONFIG_NOSYSTEM
 mkdir -p "$HOME/.cache/leap/toolchains"
 ln -s "$scratch/deps/leap/$name" "$HOME/.cache/leap/toolchains/$LEAN_ELAN"
 cp -r "$here/root" "$here/dep" "$work/"
@@ -56,7 +58,11 @@ import json, sys
 o = json.load(open(entry))
 started = [" ".join([s["cmd"]] + s["args"]) for s in o["spawned"]]
 print("plan-cache: the resolver read the variables", " ".join(o["env"]), "and started", started)
-assert started and all(s.startswith(("git rev-parse ", "git remote get-url ", "git diff --exit-code ")) for s in started), "the kept plan is of a run that changed the workspace"
+assert not started, started
+for file in ("HEAD", "config"):
+    path = next(p for p in o["read"] if p.endswith("/gdep/.git/" + file))
+    snap = json.load(open(entry.replace("observed.json", "snapshot.json")))
+    assert snap["stamps"][o["read"].index(path)] is not None, path
 PY
 expect hit "after a build that cloned a dependency"
 expect hit "nothing changed"
@@ -65,8 +71,53 @@ expect miss "root lakefile"
 echo "-- edited" >> ../dep/lakefile.lean
 expect miss "dependency lakefile"
 expect hit "nothing changed after a miss"
-echo "changed" >> .lake/packages/gdep/README
-expect miss "a Git dependency's working tree"
+# A change in the checkout affects Lake's diagnostic on every invocation, even
+# for a target that does not import the package. The diff is not a plan input.
+checkout=$PWD/.lake/packages/gdep
+check_warning() {
+  local want=$1
+  if [ "$(grep -cF 'repository has local changes:' "$work/build.log" || true)" != "$want" ] ||
+     { [ "$want" = 1 ] && ! grep -FxA1 "warning: gdep: repository has local changes:" "$work/build.log" | grep -Fxq "  $checkout"; }; then
+    cat "$work/build.log" >&2
+    exit 1
+  fi
+}
+echo untracked > "$checkout/new"
+expect hit "an untracked file"
+check_warning 0
+echo changed >> "$checkout/README"
+expect hit "a tracked file"
+check_warning 1
+run -q Extra
+check_warning 1
+run --log-level error Extra
+check_warning 0
+git -C "$checkout" add README
+expect hit "a staged change"
+check_warning 1
+run --wfail Extra
+check_warning 1
+run -q --reconfigure Extra
+check_warning 1
+run --reconfigure Extra
+check_warning 1
+GIT_TRACE2_EVENT="$work/git.json" run Extra
+check_warning 1
+python3 - "$work/git.json" <<'PY'
+import json, sys
+queries = [r["argv"][1:] for r in map(json.loads, open(sys.argv[1])) if r["event"] == "start"]
+assert queries == [["diff", "--exit-code", "HEAD"]], queries
+PY
+git -C "$checkout" restore --staged --worktree README
+expect hit "a restored checkout"
+check_warning 0
+git -C "$checkout" remote set-url origin "$work/wrong"
+expect miss "a changed remote"
+[ "$(git -C "$checkout" remote get-url origin)" = "$work/gdep" ]
+rev=$(git -C "$checkout" rev-parse HEAD)
+git -C "$checkout" -c user.name=t -c user.email=t@t commit -qm local --allow-empty
+expect miss "a changed revision"
+[ "$(git -C "$checkout" rev-parse HEAD)" = "$rev" ]
 [ -f lake-manifest.json ] || { echo "plan-cache: the resolver wrote no manifest" >&2; exit 1; }
 echo >> lake-manifest.json
 expect miss "manifest"
@@ -88,5 +139,82 @@ expect miss "the kept dependencies" -- Extra
 grep -q '"Dep"' .lake/leap/plan.json || { echo "plan-cache: the plan of Extra lacks the kept Dep" >&2; fails=$((fails + 1)); }
 expect hit "the earlier targets' entry" -- Extra Root
 expect hit "these targets' entry" -- Extra
+# A TOML workspace with a package below the repository root. Lake checks
+# the whole checkout, including tracked files outside the package.
+mkdir -p "$work/sub/lean" "$work/toml"
+cd "$work/sub"
+printf 'name = "gdep"\n[[lean_lib]]\nname = "Gdep"\n' > lean/lakefile.toml
+echo 'def g : Nat := 7' > lean/Gdep.lean
+echo original > README
+git init -q
+git add .
+git -c user.name=t -c user.email=t@t commit -qm sub
+rev=$(git rev-parse HEAD)
+cd "$work/toml"
+echo "$LEAN_TOOLCHAIN" > lean-toolchain
+cat >lakefile.toml <<EOF_TOML
+name = "test"
+defaultTargets = ["Root"]
+[[require]]
+name = "gdep"
+git = "$work/sub"
+rev = "$rev"
+subDir = "lean"
+[[lean_lib]]
+name = "Root"
+EOF_TOML
+printf 'import Gdep\nexample : g = 7 := rfl\n' > Root.lean
+lake update
+checkout=$PWD/.lake/packages/gdep
+echo changed >> "$checkout/README"
+run
+check_warning 1
+run
+check_warning 1
+grep -q 'Using cached workspace plan' "$work/build.log"
+# The file command can use either a workspace plan or an exact file plan.
+for args in 'lean Root.lean' 'lean --reconfigure Root.lean' 'lean Root.lean'; do
+  (exec -a leap "$leap" $args) > "$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
+  check_warning 1
+done
+# A failed diff must take Lake's materialization path, even with warnings hidden.
+# Leave HEAD and config intact so the cached plan can still see them.
+mv "$checkout/.git/objects" "$work/objects"
+for args in '' '--log-level error'; do
+  if (exec -a leap "$leap" build $args) > "$work/build.log" 2>&1; then
+    echo "plan-cache: accepted a broken Git checkout" >&2
+    exit 1
+  fi
+  check_warning 0
+  grep -Fq "external command 'git' exited with code" "$work/build.log" || { cat "$work/build.log" >&2; exit 1; }
+done
+mv "$work/objects" "$checkout/.git/objects"
+mkdir "$work/no-git"
+# A missing Git must give the same error as a full workspace resolution.
+for mode in cached full; do
+  args=()
+  if [ "$mode" = full ]; then args+=(--reconfigure); fi
+  if (export PATH="$work/no-git"; exec -a leap "$leap" build "${args[@]}") > "$work/build.log" 2>&1; then
+    echo "plan-cache: $mode accepted a missing Git executable" >&2
+    exit 1
+  fi
+  check_warning 0
+  grep -q "^error: .*'git'" "$work/build.log" || { cat "$work/build.log" >&2; exit 1; }
+  sed -n '/^error: /,$p' "$work/build.log" > "$work/$mode.error"
+done
+diff -u "$work/full.error" "$work/cached.error"
+git -C "$checkout" restore README
+run
+check_warning 0
+echo 'def g : Nat := 8' > "$checkout/lean/Gdep.lean"
+if (exec -a leap "$leap" build) > "$work/build.log" 2>&1; then
+  echo "plan-cache: accepted a proof against a stale dependency" >&2
+  exit 1
+fi
+grep -q 'Root.lean:.*Type mismatch' "$work/build.log"
+check_warning 1
+git -C "$checkout" restore lean/Gdep.lean
+run
+check_warning 0
 [ "$fails" = 0 ] || { echo "plan-cache: $fails failed" >&2; exit 1; }
 echo "plan-cache: pass"

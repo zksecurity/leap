@@ -5143,6 +5143,11 @@ def runFrontendLinters (s : FrameSpec) (stx : Syntax) (guarded : Bool) (trees : 
       getInfoState
     finally
       modifyInfoState fun _ => old
+    -- In the language server, keep the post-lint trees (including linter `TryThisInfo` / hint leaves)
+    -- so `textDocument/codeAction` can offer linter quick-fixes.
+    if Elab.inServer.get (← getOptions) then
+      let resolved := linted.substituteLazy.get
+      modifyInfoState fun _ => { old with trees := resolved.trees }
     -- `runFrontend`: accumulate per-command capture tasks without leaking them into the next command's state,
     -- then merge them into the module's environment at end of file.
     frontendCodeQualityEntryTasks.modify (· ++ (← get).codeQualityEntryTasks)
@@ -5198,18 +5203,18 @@ def parentDeclCtx (n : Name) : Elab.PartialContextInfo := .parentDeclCtx n
 
 def autoImplicitCtx (xs : Array Expr) : Elab.PartialContextInfo := .autoImplicitCtx xs
 
-/-- The first elaborator of syntax kind `kind` among the term (`cat` 0), command (1) or tactic (2) elaborators, the
-one whose declaration an `ElabInfo` names. -/
+/-- The first elaborator of syntax kind `kind` among the term (`cat` 0), command (1) or tactic (2) elaborators,
+falling back to `macroAttribute` when a syntax kind is expanded by a macro (`mkTermInfo`/`mkTacticInfo`/`mkCommandInfo`). -/
 def elaboratorOf (env : Environment) (cat : Nat) (kind : Name) : Name :=
   let first {γ} (a : KeyedDeclsAttribute γ) : Name :=
     (a.getEntries env kind).head?.map (·.declName) |>.getD .anonymous
-  match cat with
-  -- A term of a kind without term elaborators is elaborated as its macro expands it (`mkTermInfo decl`).
-  | 0 => match first Term.termElabAttribute with
-    | .anonymous => first macroAttribute
-    | n => n
-  | 1 => first Command.commandElabAttribute
-  | _ => first Tactic.tacticElabAttribute
+  let found := match cat with
+    | 0 => first Term.termElabAttribute
+    | 1 => first Command.commandElabAttribute
+    | _ => first Tactic.tacticElabAttribute
+  match found with
+  | .anonymous => first macroAttribute
+  | n => n
 
 /-! Lean's exceptions and records for what the native implementations of Meta functions reject or record. -/
 
