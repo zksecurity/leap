@@ -6108,7 +6108,7 @@ fn replay_bootstrap_sections(
 
 /// The dependencies' kernel image at `path`, mapped.
 fn load_bootstrap_image(path: &std::path::Path, sections: &[(u32, crate::artifact::Hash)]) -> Result<(leap_kernel::parse::Input, std::sync::Arc<memmap2::Mmap>), String> {
-    load_bootstrap_image_with(path, sections, memmap2::Advice::Random)
+    load_bootstrap_image_with(path, sections, leap_sys::mmap::scattered_reads())
 }
 
 fn bootstrap_threads() -> std::num::NonZeroUsize {
@@ -6144,9 +6144,8 @@ fn load_root_image(path: &std::path::Path, sections: &[(u32, crate::artifact::Ha
 }
 
 fn map_image(path: &std::path::Path) -> Result<std::sync::Arc<memmap2::Mmap>, String> {
-    // Checks read the image's records scattered over it: readahead around each fault would leave most of the image
-    // resident in every worker.
-    map_image_with(path, memmap2::Advice::Random)
+    // Checks read the image's records scattered over it.
+    map_image_with(path, leap_sys::mmap::scattered_reads())
 }
 
 fn map_image_with(path: &std::path::Path, advice: memmap2::Advice) -> Result<std::sync::Arc<memmap2::Mmap>, String> {
@@ -6177,7 +6176,7 @@ fn enter_root(
     }
 }
 
-/// Read a kernel section slice directly with `pread` (no `mmap`/`munmap` or `MADV_RANDOM` fault storms on sequential reads).
+/// Read a kernel section slice directly with `pread` (no `mmap`/`munmap` or a fault for each page).
 fn read_section_bytes(at: &SectionAt) -> Result<Vec<u8>, String> {
     use std::os::unix::fs::FileExt;
     let len = usize::try_from(at.len)
