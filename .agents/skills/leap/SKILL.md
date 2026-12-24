@@ -11,7 +11,7 @@ Leap is a Lean 4 toolchain written in Rust with an independent type-checking ker
 
 - **Supported platform:** Linux x86-64 with AVX2 (`x86-64-v3`). macOS and other non-Linux platforms are not supported yet.
 - **Required host tools:** `curl`, `tar`, `sha256sum`, `git`, a C compiler (`cc`), `nm`, and `flock`. Lean, `elan`, and Rust do not need to be installed.
-- **Supported Lean versions:** Check [published Lean versions](https://github.com/zksecurity/leap/blob/main/release/versions.txt) (Lean 4.35 and 4.36) and [the release list](https://github.com/zksecurity/leap/releases).
+- **Supported Lean versions:** Check [published Lean versions](https://github.com/zksecurity/leap/blob/main/release/versions.txt) (Lean 4.35, 4.36 and 4.37) and [the release list](https://github.com/zksecurity/leap/releases).
 
 ## Installation, Upgrades, Toolchains, and Caches
 
@@ -59,6 +59,7 @@ Run `leap` in place of `lake` from any directory containing `lakefile.lean` or `
 
 **New Mathlib projects:** `lake new NAME math` tracks Mathlib's `master`, which may target a Lean version newer than the published Leap toolchains. Pin Mathlib in `lakefile.toml`'s `[[require]]` entry to a supported release and run `lake update`:
 
+- Lean 4.37.0 (`leanprover/lean4:v4.37.0`): `rev = "b19a33db3379b26e9dd8e640ee93c4f0548fca0a"`
 - Lean 4.36.0 (`leanprover/lean4:v4.36.0`): `rev = "fc4f59e577feb1a4956671bc04ac18aaaf8cd842"`
 - Lean 4.35.0 (`leanprover/lean4:v4.35.0`): `rev = "56a005855ea17e0b0958f73ec801ae140b0a1679"`
 
@@ -92,7 +93,7 @@ To switch a project back to stock Lean, run `elan override unset` and restart th
 
 - **Supported projects and features:** Lake projects (`lakefile.lean` and `lakefile.toml`), Lean core with compiled IR, Mathlib, verification libraries (CompPoly, CompStark, Aeneas, Clean, Veil), precompiled modules, `extern_lib`, `moreLinkObjs`, and native executables.
 - **Kernel checking and stock `.olean` interoperability:** Local `leap-kernel` checks run on the new declarations of modules elaborated from source, converted from stock `.olean` files (such as those fetched by `lake exe cache get`), or repacked from a cached module for a different set of imports on this machine (a declaration already present in an import can be adopted from that import). If conversion declines a module, Leap builds it from source. Direct imports of cached kernel sections and loads of cached or release-bundled kernel images (whether fetched by `leap cache get`, fetched automatically by `leap build`, reused from `~/.cache/leap`, or shipped with the release) skip local re-checking. Leap stores its compiled Lake config under `.lake/leap/config`, leaving `.lake/config` intact for stock Lake. Leap writes `.oleap` artifacts rather than `.olean` files, so stock Lean and Lake do not consume Leap's build outputs.
-- **Prebuilt dependency caches:** Published for Mathlib v4.36.0 (`fc4f59e577`) and v4.35.0 (`56a005855e`) and their dependencies. Projects on other Mathlib revisions convert stock `.olean` files when present or build from source on first use.
+- **Prebuilt dependency caches:** Published for Mathlib v4.37.0 (`b19a33db33`), v4.36.0 (`fc4f59e577`) and v4.35.0 (`56a005855e`) and their dependencies. Projects on other Mathlib revisions convert stock `.olean` files when present or build from source on first use.
 - **Known differences from stock Lean:**
   - A proof can time out in `leap-kernel` at the same heartbeat limit as stock Lean when comparing applications of the same function with repeated arguments. Check the unchanged file with stock Lean before raising the limit.
   - If a metaprogram catches a type mismatch after a declaration check has used part of its heartbeat budget, Leap can give recovery a fresh budget and install a named axiom where stock leaves the name unavailable. Use `#print axioms MyTheorem` to inspect dependencies.
