@@ -156,8 +156,10 @@ try:
     assert "error" not in ileans1, ileans1
 
     # Case 1: edit midAnchor (invalidating 60 downstream snapshots), wait only for fileProgress done,
-    # and immediately send interactive queries + waitForILeans. Interactive queries must preempt
-    # background $/leap/moduleRefs collection and answer strictly before waitForILeans.
+    # and immediately send interactive queries + waitForILeans. Preemption ordering against
+    # `step_module_refs` is tested deterministically by `lsp::worker::tests`; here we check that
+    # interactive queries and `waitForILeans` all succeed cleanly end-to-end over the incremental
+    # module-refs path without stalling or returning stale/empty results.
     v2_text = base_text.replace("def midAnchor : Nat := 1", "def midAnchor : Nat := 2", 1)
     fast_goal_pos = find_pos(v2_text, "rfl\n\ndef midAnchor")
     fast_hover_pos = find_pos(v2_text, "fastVal = 1")
@@ -220,13 +222,11 @@ try:
 
     req_ids = {id_goal, id_rpc_goal, id_hover, id_comp, id_ileans}
     got: dict[int, dict] = {}
-    order: list[int] = []
     while not req_ids.issubset(got.keys()):
         msg = read_msg(proc.stdout)
         rid = msg.get("id")
         if rid in req_ids:
             got[rid] = msg
-            order.append(rid)
 
     for rid in req_ids:
         assert "error" not in got[rid], f"request {rid} failed: {got[rid]}"
@@ -235,12 +235,6 @@ try:
     assert got[id_hover]["result"] and got[id_hover]["result"].get("contents"), got[id_hover]
     comp_res = got[id_comp]["result"]
     assert comp_res and (isinstance(comp_res, list) and len(comp_res) > 0 or comp_res.get("items")), got[id_comp]
-
-    ileans_idx = order.index(id_ileans)
-    for rid in (id_goal, id_rpc_goal, id_hover, id_comp):
-        assert order.index(rid) < ileans_idx, (
-            f"interactive request {rid} was blocked behind $/leap/moduleRefs (waitForILeans={id_ileans}): order={order}"
-        )
 
     # Case 2: edit below fastGoal with a single heavy tail command and query fastGoal immediately;
     # reused-prefix cooperative polling must answer before v3 fileProgress done.
