@@ -1,0 +1,29 @@
+# Native Rust subsystems porting Lean source files (checked by bench/gate/lean-drift.py).
+# Columns: lean_file<TAB>rust_paths (comma-separated)
+Lean/Attributes.lean	leap/src/elab/command.rs,leap/src/elab/decl.rs,leap/src/elab/lean_meta/env.rs
+Lean/Elab/Attributes.lean	leap/src/elab/command.rs,leap/src/elab/decl.rs
+Lean/Elab/BuiltinCommand.lean	leap/src/elab/command.rs
+Lean/Elab/DeclModifiers.lean	leap/src/elab/decl.rs,leap/src/elab/command.rs,leap/src/elab/mod.rs
+Lean/Elab/Declaration.lean	leap/src/elab/decl.rs,leap/src/elab/command.rs
+Lean/Elab/Do/Elab.lean	leap/src/elab/do_elab
+Lean/Elab/MutualDef.lean	leap/src/elab/mutual_def.rs,leap/src/elab/decl.rs
+Lean/Elab/MutualInductive.lean	leap/src/elab/inductive.rs,leap/src/elab/inductive/headers.rs
+Lean/Elab/PreDefinition/Eqns.lean	leap/src/elab/predef/eqns.rs,leap/src/elab/predef/eqn_types.rs,leap/src/elab/eqn_proofs.rs
+Lean/Elab/PreDefinition/Structural/Main.lean	leap/src/elab/predef/mod.rs,leap/src/elab/predef/structural.rs
+Lean/Elab/PreDefinition/Structural/SmartUnfolding.lean	leap/src/elab/predef/smart_unfolding.rs,leap/src/elab/predef/mod.rs
+Lean/Elab/PreDefinition/WF/Main.lean	leap/src/elab/predef/mod.rs,leap/src/elab/predef/wf.rs
+Lean/Elab/Term/TermElabM.lean	leap/src/elab/decl.rs,leap/src/elab/command.rs
+Lean/Environment.lean	leap/src/elab/lean_meta/env.rs,leap/src/elab/lean_meta/env/realize.rs,leap/src/elab/lean_meta.rs
+Lean/Meta/Basic.lean	leap/src/meta/mod.rs,leap/src/meta/localinst.rs,leap/src/meta/xcache.rs
+Lean/Meta/DiscrTree/Main.lean	leap/src/meta/discr.rs
+Lean/Meta/ExprDefEq.lean	leap/src/meta/defeq.rs
+Lean/Meta/Match/MatchEqs.lean	leap/src/elab/predef/match_eqs.rs
+Lean/Meta/SynthInstance.lean	leap/src/meta/synth.rs,leap/src/meta/xcache.rs,leap/src/meta/localinst.rs
+Lean/Meta/Tactic/Grind/Attr.lean	leap/src/elab/grind_attr.rs
+Lean/Meta/Tactic/Grind/EMatchTheorem.lean	leap/src/elab/grind_ematch.rs
+Lean/Meta/Tactic/Simp/Main.lean	leap/src/elab/simp.rs
+Lean/Meta/Tactic/Simp/Rewrite.lean	leap/src/elab/simp.rs
+Lean/Meta/Tactic/Simp/SimpTheorems.lean	leap/src/elab/simp.rs,leap/src/elab/simp_attr.rs
+Lean/Meta/Tactic/Simp/Types.lean	leap/src/elab/simp.rs,leap/src/elab/lean_meta/simp.rs
+Lean/Meta/WHNF.lean	leap/src/meta/whnf.rs
+Lean/Util/SafeExponentiation.lean	leap/src/meta/mod.rs
