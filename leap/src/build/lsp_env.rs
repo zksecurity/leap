@@ -2585,6 +2585,8 @@ impl LspSession {
             "textDocument/inlayHint" => self.handle_lean_request("LeapServer.handleInlayHints", params_json),
             "textDocument/codeAction" => self.handle_lean_request("LeapServer.handleCodeAction", params_json),
             "codeAction/resolve" => self.handle_lean_request("LeapServer.handleCodeActionResolve", params_json),
+            "$/leap/finishCodeAction" => self.handle_lean_request("LeapServer.finishCodeAction", params_json),
+            "$/leap/finishCodeActionResolve" => self.handle_lean_request("LeapServer.finishCodeActionResolve", params_json),
             _ => Err(format!("No request handler found for '{method}'")),
         }
     }

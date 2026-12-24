@@ -1134,6 +1134,68 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                 }
                 match &mut msg {
                     Message::Response { id, result } => {
+                        if let Some(qm) = result.get("__leapQueryModule").cloned() {
+                            let Some(req) = wd.pending_requests.remove(id) else {
+                                continue;
+                            };
+                            let queries: Vec<crate::lsp::refs::LeanModuleQuery> = qm
+                                .get("queries")
+                                .cloned()
+                                .and_then(|v| serde_json::from_value(v).ok())
+                                .unwrap_or_default();
+                            let query_results = wd.refs.query_module(&queries);
+                            let phase = qm.get("phase").and_then(Value::as_str).unwrap_or("");
+                            let (finish_method, finish_params) = if phase == "resolveImportAll" {
+                                (
+                                    "$/leap/finishCodeActionResolve".to_owned(),
+                                    json!({
+                                        "action": req.params,
+                                        "queryResults": query_results,
+                                    }),
+                                )
+                            } else {
+                                let kind = qm.get("kind").and_then(Value::as_str).unwrap_or("quickfix");
+                                let base = qm.get("base").cloned().unwrap_or_else(|| json!([]));
+                                (
+                                    "$/leap/finishCodeAction".to_owned(),
+                                    json!({
+                                        "params": req.params,
+                                        "kind": kind,
+                                        "base": base,
+                                        "queryResults": query_results,
+                                    }),
+                                )
+                            };
+                            let req_id = id.clone();
+                            let uri = req.uri.clone();
+                            wd.pending_requests.insert(
+                                req_id.clone(),
+                                PendingRequest {
+                                    uri: uri.clone(),
+                                    method: finish_method.clone(),
+                                    params: finish_params.clone(),
+                                },
+                            );
+                            let send_err = match wd.workers.get_mut(&uri) {
+                                Some(w) => w.send(&Message::request(req_id.clone(), finish_method, finish_params)).err(),
+                                None => Some(io::Error::new(io::ErrorKind::BrokenPipe, "worker closed")),
+                            };
+                            if let Some(e) = send_err {
+                                wd.pending_requests.remove(&req_id);
+                                if wd
+                                    .write_client(&Message::error(
+                                        req_id,
+                                        ErrorCode::WorkerCrashed,
+                                        format!("Failed to forward codeAction query result: {e}"),
+                                    ))
+                                    .is_err()
+                                {
+                                    wd.close_all_workers();
+                                    return 1;
+                                }
+                            }
+                            continue;
+                        }
                         if let Some(req) = wd.pending_requests.remove(id)
                             && matches!(
                                 req.method.as_str(),

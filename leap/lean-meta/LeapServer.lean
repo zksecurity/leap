@@ -828,15 +828,189 @@ def handleInlayHints (doc : EditableDocument) (initParams : InitializeParams) (p
     let (resp, _) ← FileWorker.handleInlayHints p FileWorker.InlayHintState.init
     return resp.response
 
+private def mkImportText (ctx : Elab.ContextInfo) (mod : Name) : String := Id.run do
+  let mut text := s!"import {mod}\n"
+  if let some parentDecl := ctx.parentDecl? then
+    if isMarkedMeta ctx.env parentDecl then
+      text := s!"meta {text}"
+      if !isPrivateName parentDecl then
+        text := s!"public {text}"
+    else if ctx.env.isExporting then
+      text := s!"public {text}"
+  text
+
+private def headerImportInsertionRange (doc : EditableDocument) : Lsp.Range :=
+  let text := doc.meta.text
+  let pos : Lsp.Position :=
+    match doc.initSnap.stx.getTailPos? with
+    | some headerTailPos => {
+        line := (text.utf8PosToLspPos headerTailPos |>.line) + 1
+        character := 0
+      }
+    | none => { line := 0, character := 0 }
+  ⟨pos, pos⟩
+
+private structure FinishCodeActionParams where
+  params : CodeActionParams
+  kind : String
+  base : Array CodeAction
+  queryResults : Array LeanQueriedModule
+  deriving FromJson
+
+private structure FinishCodeActionResolveParams where
+  action : CodeAction
+  queryResults : Array LeanQueriedModule
+  deriving FromJson
+
 def handleCodeAction (doc : EditableDocument) (initParams : InitializeParams) (paramsJson : String) : IO String := do
   match parseJsonParam (α := CodeActionParams) paramsJson with
   | .error e => return encodeErr e.code e.message
-  | .ok p => runRequestJson doc initParams (Server.handleCodeAction p)
+  | .ok p =>
+    runDirectJson doc initParams do
+      let baseTask ← Server.handleCodeAction p
+      let base ← match baseTask.get with
+        | .ok acts => pure acts
+        | .error e => throw e
+      let isSourceAction := p.context.only?.any fun only =>
+        only.contains "source" || only.contains "source.organizeImports"
+      if isSourceAction then
+        let unknownIdentifierRanges ← FileWorker.waitAllUnknownIdentifierMessageRanges doc
+        if unknownIdentifierRanges.isEmpty then
+          return toJson base
+        return toJson <| base.push <| FileWorker.importAllUnknownIdentifiersCodeAction p "source.organizeImports"
+      let requestedRange := doc.meta.text.lspRangeToUtf8Range p.range
+      let (unknownIdentifierRanges, isAnyUnknownIdentifierMessage) ←
+        FileWorker.waitUnknownIdentifierRanges doc requestedRange
+      if unknownIdentifierRanges.isEmpty then
+        return toJson base
+      let queries ← FileWorker.computeQueries doc requestedRange.stop
+      if queries.isEmpty then
+        return toJson base
+      let kind := if isAnyUnknownIdentifierMessage then "quickfix" else "refactor"
+      return Json.mkObj [
+        ("__leapQueryModule", Json.mkObj [
+          ("phase", toJson "codeAction"),
+          ("kind", toJson kind),
+          ("base", toJson base),
+          ("queries", toJson (queries.map (·.toLeanModuleQuery)))
+        ])
+      ]
+
+def finishCodeAction (doc : EditableDocument) (initParams : InitializeParams) (paramsJson : String) : IO String := do
+  match parseJsonParam (α := FinishCodeActionParams) paramsJson with
+  | .error e => return encodeErr e.code e.message
+  | .ok fp =>
+    runDirectJson doc initParams do
+      let requestedRange := doc.meta.text.lspRangeToUtf8Range fp.params.range
+      let queries ← FileWorker.computeQueries doc requestedRange.stop
+      if queries.isEmpty || fp.queryResults.isEmpty then
+        return toJson fp.base
+      let importInsertionRange := headerImportInsertionRange doc
+      let mut unknownIdentifierCodeActions : Array CodeAction := #[]
+      let mut hasUnambiguousImportCodeAction := false
+      for query in queries, result in fp.queryResults do
+        for ⟨mod, decl, isExactMatch⟩ in result do
+          let isDeclInEnv := query.ctx.env.contains decl
+          if !isDeclInEnv && mod == query.ctx.env.mainModule then
+            continue
+          let insertion := query.determineInsertion decl
+          if !isDeclInEnv then
+            unknownIdentifierCodeActions := unknownIdentifierCodeActions.push {
+              title := s!"Import {insertion.fullName} from {mod}"
+              kind? := fp.kind
+              edit? := WorkspaceEdit.ofTextDocumentEdit {
+                textDocument := doc.versionedIdentifier
+                edits := #[
+                  {
+                    range := importInsertionRange
+                    newText := mkImportText query.ctx mod
+                  },
+                  insertion.edit
+                ]
+              }
+              data? := some <| toJson <| FileWorker.mkUnknownIdentifierCodeActionData fp.params
+            }
+            if isExactMatch then
+              hasUnambiguousImportCodeAction := true
+          else
+            unknownIdentifierCodeActions := unknownIdentifierCodeActions.push {
+              title := s!"Change to {insertion.fullName}"
+              kind? := fp.kind
+              edit? := WorkspaceEdit.ofTextDocumentEdit {
+                textDocument := doc.versionedIdentifier
+                edits := #[insertion.edit]
+              }
+              data? := some <| toJson <| FileWorker.mkUnknownIdentifierCodeActionData fp.params
+            }
+      if hasUnambiguousImportCodeAction then
+        unknownIdentifierCodeActions := unknownIdentifierCodeActions.push <|
+          FileWorker.importAllUnknownIdentifiersCodeAction fp.params "quickfix"
+      return toJson (fp.base ++ unknownIdentifierCodeActions)
 
 def handleCodeActionResolve (doc : EditableDocument) (initParams : InitializeParams) (paramsJson : String) : IO String := do
   match parseJsonParam (α := CodeAction) paramsJson with
   | .error e => return encodeErr e.code e.message
-  | .ok p => runRequestJson doc initParams (Server.handleCodeActionResolve p)
+  | .ok p =>
+    runDirectJson doc initParams do
+      let some dataJson := p.data?
+        | throw (RequestError.invalidParams "Expected a data field on CodeAction.")
+      let data ← match Server.parseRequestParams CodeActionResolveData dataJson with
+        | .ok d => pure d
+        | .error e => throw e
+      if data.providerName == FileWorker.importUnknownIdentifiersProvider then
+        return toJson p
+      if data.providerName == FileWorker.importAllUnknownIdentifiersProvider then
+        let unknownIdentifierRanges ← FileWorker.waitAllUnknownIdentifierMessageRanges doc
+        if unknownIdentifierRanges.isEmpty then
+          return toJson p
+        let queries ← unknownIdentifierRanges.flatMapM fun r => FileWorker.computeQueries doc r.stop
+        if queries.isEmpty then
+          return toJson p
+        return Json.mkObj [
+          ("__leapQueryModule", Json.mkObj [
+            ("phase", toJson "resolveImportAll"),
+            ("queries", toJson (queries.map (·.toLeanModuleQuery)))
+          ])
+        ]
+      let task ← Server.handleCodeActionResolve p
+      match task.get with
+      | .ok resolved => return toJson resolved
+      | .error e => throw e
+
+def finishCodeActionResolve (doc : EditableDocument) (initParams : InitializeParams) (paramsJson : String) : IO String := do
+  match parseJsonParam (α := FinishCodeActionResolveParams) paramsJson with
+  | .error e => return encodeErr e.code e.message
+  | .ok fp =>
+    runDirectJson doc initParams do
+      let unknownIdentifierRanges ← FileWorker.waitAllUnknownIdentifierMessageRanges doc
+      if unknownIdentifierRanges.isEmpty then
+        return toJson fp.action
+      let queries ← unknownIdentifierRanges.flatMapM fun r => FileWorker.computeQueries doc r.stop
+      if queries.isEmpty then
+        return toJson fp.action
+      let importInsertionRange := headerImportInsertionRange doc
+      let mut edits : Array TextEdit := #[]
+      let mut imports : Std.HashSet Name := ∅
+      for q in queries, result in fp.queryResults do
+        let some ⟨mod, decl, _⟩ := result.find? fun id =>
+            id.isExactMatch && !q.ctx.env.contains id.decl
+          | continue
+        if mod == q.ctx.env.mainModule then
+          continue
+        let insertion := q.determineInsertion decl
+        if !imports.contains mod then
+          edits := edits.push {
+            range := importInsertionRange
+            newText := mkImportText q.ctx mod
+          }
+        edits := edits.push insertion.edit
+        imports := imports.insert mod
+      return toJson { fp.action with
+        edit? := WorkspaceEdit.ofTextDocumentEdit {
+          textDocument := doc.versionedIdentifier
+          edits
+        }
+      }
 
 private def serializeRefLoc (loc : Lsp.RefInfo.Location) : Json :=
   Json.mkObj [
