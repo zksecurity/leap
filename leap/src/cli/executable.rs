@@ -347,12 +347,15 @@ impl Programs {
         let mut files = Vec::new();
         for name in needed {
             let slot = self.slots.get(name).ok_or_else(|| format!("{name}: no C input"))?;
-            let Some((hash, refs)) = slot.read() else {
+            let Some(record) = slot.read() else {
                 return Err(format!("{name}: no current C output"));
             };
-            if installed.get(name.as_str()).copied() != Some(&hash) {
+            if installed.get(name.as_str()).copied() != Some(&record.artifact) {
                 return Err(format!("{name}: the checked artifact changed"));
             }
+            let Some(refs) = record.references else {
+                return Err(format!("{name} has declarations deferred by compiler.postponeCompile"));
+            };
             for symbol in refs {
                 if let Some(reason) = self.symbols.get(&symbol) {
                     return Err(format!("{name} references {reason}"));

@@ -15,10 +15,12 @@ pub(crate) struct Slot {
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
-struct Record {
+pub(crate) struct Record {
     inputs: Hash,
-    artifact: Hash,
-    references: Vec<String>,
+    pub artifact: Hash,
+    // None records an outstanding leanir compilation. There is no C file
+    // in this case, but the checked artifact is still reusable.
+    pub references: Option<Vec<String>>,
     digest: Hash,
 }
 
@@ -27,22 +29,26 @@ impl Slot {
         self.dir.join("module.c")
     }
 
-    pub fn read(&self) -> Option<(Hash, Vec<String>)> {
+    pub fn read(&self) -> Option<Record> {
         let rec: Record = serde_json::from_slice(&std::fs::read(self.dir.join("record.json")).ok()?).ok()?;
         if rec.inputs != self.inputs {
             return None;
         }
-        let source = std::fs::read(self.path()).ok()?;
-        let digest = Self::digest(&source, &rec.references, &rec.artifact, &rec.inputs);
-        (digest == rec.digest).then_some((rec.artifact, rec.references))
+        let source = match rec.references {
+            Some(_) => std::fs::read(self.path()).ok()?,
+            None => Vec::new(),
+        };
+        let digest = Self::digest(&source, rec.references.as_deref(), &rec.artifact, &rec.inputs);
+        (digest == rec.digest).then_some(rec)
     }
 
-    fn digest(source: &[u8], refs: &[String], artifact: &Hash, inputs: &Hash) -> Hash {
+    fn digest(source: &[u8], refs: Option<&[String]>, artifact: &Hash, inputs: &Hash) -> Hash {
         let mut h = blake3::Hasher::new();
-        h.update(inputs)
+        h.update(&[u8::from(refs.is_some())])
+            .update(inputs)
             .update(artifact)
             .update(blake3::hash(source).as_bytes());
-        for symbol in refs {
+        for symbol in refs.unwrap_or_default() {
             h.update(&(symbol.len() as u64).to_le_bytes()).update(symbol.as_bytes());
         }
         h.finalize().into()
@@ -55,22 +61,32 @@ impl Slot {
             inputs,
             reusable: None,
         };
-        slot.reusable = slot.read().map(|(hash, _)| hash);
+        slot.reusable = slot.read().map(|rec| rec.artifact);
         slot
     }
 
-    pub fn save(&self, artifact: Hash, output: crate::elab::lean_meta::emit_c::Emitted) -> Result<(), String> {
-        let source = output.source.as_bytes();
-        let digest = Self::digest(source, &output.references, &artifact, &self.inputs);
+    pub fn save(&self, artifact: Hash, output: Option<crate::elab::lean_meta::emit_c::Emitted>) -> Result<(), String> {
+        let path = self.path();
+        let write = |err| format!("writing {}: {err}", path.display());
+        let (source, references) = if let Some(output) = output {
+            crate::cli::write_atomic(&path, output.source.as_bytes()).map_err(write)?;
+            (output.source, Some(output.references))
+        } else {
+            if let Err(e) = std::fs::remove_file(&path)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(write(e));
+            }
+            (String::new(), None)
+        };
         let rec = Record {
             artifact,
             inputs: self.inputs,
-            references: output.references,
-            digest,
+            digest: Self::digest(source.as_bytes(), references.as_deref(), &artifact, &self.inputs),
+            references,
         };
-        crate::cli::write_atomic(&self.path(), source)
-            .and_then(|_| crate::cli::write_atomic(&self.dir.join("record.json"), &serde_json::to_vec(&rec)?))
-            .map_err(|e| format!("writing {}: {e}", self.path().display()))
+        let bytes = serde_json::to_vec(&rec).map_err(|e| write(e.into()))?;
+        crate::cli::write_atomic(&self.dir.join("record.json"), &bytes).map_err(write)
     }
 }
 
@@ -97,4 +113,19 @@ pub(super) fn slot(name: &str) -> Option<&'static Slot> {
 
 pub(super) fn accepts(name: &str, artifact: &Hash) -> bool {
     slot(name).is_none_or(|slot| slot.reusable.as_ref() == Some(artifact))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn postponed_is_distinct_from_c_with_no_references() {
+        let artifact = [1; 32];
+        let inputs = [2; 32];
+        assert_ne!(
+            Slot::digest(&[], None, &artifact, &inputs),
+            Slot::digest(&[], Some(&[]), &artifact, &inputs),
+        );
+    }
 }

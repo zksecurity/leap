@@ -58,43 +58,70 @@ fn symbols<'a>(stem: &'a str, exports: [Option<&'a str>; 2]) -> impl Iterator<It
     std::iter::once(stem).chain(exports.into_iter().flatten())
 }
 
-/// A lifted closure may pass its captures through several identical functions
-/// before one reads them in a different order. Follow lifted functions and
-/// their wrappers. Ordinary callers supply declared arguments, not captures.
-pub(super) fn capture_forwarders<'a>(
-    decls: impl Iterator<Item = Ref<'a>>,
-    changed: &FxHashSet<Sym<'a>>,
-) -> FxHashSet<Sym<'a>> {
-    let mut callers = FxHashMap::<_, Vec<_>>::default();
-    for d in decls {
-        let caller = decl_name(d);
-        if super::lifted_name(caller).is_none() {
-            continue;
+/// A closure may pass its captures through identical code in several modules
+/// before one function reads them in a different order. Stop at stock Lean
+/// constants: callers supply their declared arguments. Lambda lifting creates
+/// compiler declarations only, so this includes every lifted helper and wrapper
+/// regardless of its name, macro scopes or subsequent specialization.
+#[derive(Default)]
+pub(super) struct Forwarders<'a> {
+    callers: FxHashMap<Sym<'a>, Vec<Sym<'a>>>,
+    origins: Vec<(Sym<'a>, usize, [Option<&'a str>; 2])>,
+}
+
+impl<'a> Forwarders<'a> {
+    pub(super) fn module(
+        &mut self,
+        owner: usize,
+        constants: Ref<'a>,
+        decls: impl Iterator<Item = Ref<'a>>,
+        aliases: impl Fn(Sym<'a>) -> [Option<&'a str>; 2],
+    ) {
+        let declared: FxHashSet<_> = (0..constants.array_size())
+            .map(|i| Sym::of(constants.array_get(i)))
+            .collect();
+        for d in decls {
+            let caller = decl_name(d);
+            if declared.contains(&caller) {
+                continue;
+            }
+            self.origins.push((caller, owner, aliases(caller)));
+            objects(
+                d,
+                d,
+                Role::Decl,
+                false,
+                &mut FxHashSet::default(),
+                &mut |role, name, _| {
+                    if matches!(role, Role::DirectCall | Role::Symbol) {
+                        self.callers.entry(name).or_default().push(caller);
+                    }
+                    true
+                },
+            );
         }
-        objects(
-            d,
-            d,
-            Role::Decl,
-            false,
-            &mut FxHashSet::default(),
-            &mut |role, name, _| {
-                if matches!(role, Role::DirectCall | Role::Symbol) {
-                    callers.entry(name).or_default().push(caller);
-                }
-                true
-            },
-        );
     }
-    let mut result = FxHashSet::default();
-    let mut todo: Vec<_> = changed.iter().copied().collect();
-    while let Some(name) = todo.pop() {
-        for &caller in callers.get(&name).into_iter().flatten() {
-            if !changed.contains(&caller) && result.insert(caller) {
-                todo.push(caller);
+
+    pub(super) fn affected(
+        &self,
+        changed: FxHashSet<Sym<'a>>,
+        mut record: impl FnMut(Sym<'a>, usize, [Option<&'a str>; 2]),
+    ) {
+        let mut forwarded = FxHashSet::default();
+        let mut todo: Vec<_> = changed.iter().copied().collect();
+        while let Some(name) = todo.pop() {
+            for &caller in self.callers.get(&name).into_iter().flatten() {
+                if !changed.contains(&caller) && forwarded.insert(caller) {
+                    todo.push(caller);
+                }
+            }
+        }
+        for &(name, owner, aliases) in &self.origins {
+            if forwarded.contains(&name) {
+                record(name, owner, aliases);
             }
         }
     }
-    result
 }
 
 fn same_signature(a: Ref<'_>, b: Ref<'_>) -> bool {
@@ -126,6 +153,8 @@ pub fn compare(stock: &std::path::Path) {
     let mangle = rt.find_str("Lean.Name.mangle").expect("Lean.Name.mangle");
     let mut mismatches = BTreeSet::new();
     let mut checked = 0;
+    let mut graph = Forwarders::default();
+    let mut changed = FxHashSet::default();
     for (i, module) in images.modules().iter().enumerate() {
         let owner = lean_rt::name::to_string(module.name);
         if !core_module(&owner) {
@@ -169,13 +198,14 @@ pub fn compare(stock: &std::path::Path) {
             if reason == "signature" {
                 checked += left.len();
             }
-            let mut changed = FxHashSet::default();
-            let mut record = |name: Sym<'static>, stem: &str, reason: &str| {
-                let aliases = exports.each_ref().map(|side| {
+            let aliases = |name: Sym<'static>| {
+                exports.each_ref().map(|side| {
                     side.get(&name)
                         .map(|p| Sym::of(p.field(1)).last_str().expect("exported C identifier"))
-                });
-                for symbol in symbols(stem, aliases) {
+                })
+            };
+            let mut record = |name: Sym<'static>, stem: &str, reason: &str| {
+                for symbol in symbols(stem, aliases(name)) {
                     mismatches.insert(format!("{owner}\t{symbol}\t{reason}"));
                 }
             };
@@ -184,6 +214,9 @@ pub fn compare(stock: &std::path::Path) {
                     .call_objs(mangle, vec![name.0.erase().to_owned(), Obj::string("l_")])
                     .expect("symbol");
                 record(name, symbol.borrow().str(), &format!("stock-only-{reason}"));
+                if reason == "body" {
+                    changed.insert(name);
+                }
             }
             for (&name, &a) in &left {
                 let why = if let Some(&b) = right.get(&name) {
@@ -218,18 +251,27 @@ pub fn compare(stock: &std::path::Path) {
                     changed.insert(name);
                 }
             }
-            if !changed.is_empty() {
-                // A body equal on both sides has the same references. A
-                // stock-only definition cannot be reached by an equal caller.
-                for name in capture_forwarders(left.values().copied(), &changed) {
-                    let symbol = rt
-                        .call_objs(mangle, vec![name.0.erase().to_owned(), Obj::string("l_")])
-                        .expect("symbol");
-                    record(name, symbol.borrow().str(), "forwards-captures");
-                }
+            if reason == "body" {
+                // Both producers have the same edges at every unchanged caller.
+                // Changed and one-sided bodies already seed the traversal.
+                graph.module(
+                    i,
+                    private.root().field(module_data::CONST_NAMES),
+                    left.values().copied(),
+                    aliases,
+                );
             }
         }
     }
+    graph.affected(changed, |name, i, aliases| {
+        let owner = lean_rt::name::to_string(images.modules()[i].name);
+        let stem = rt
+            .call_objs(mangle, vec![name.0.erase().to_owned(), Obj::string("l_")])
+            .expect("symbol");
+        for symbol in symbols(stem.borrow().str(), aliases) {
+            mismatches.insert(format!("{owner}\t{symbol}\tforwards-captures"));
+        }
+    });
     assert!(checked > 0, "no core signatures");
     eprintln!("checked {checked} signatures");
     for row in mismatches {

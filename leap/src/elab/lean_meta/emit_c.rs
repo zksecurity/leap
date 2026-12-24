@@ -2,21 +2,21 @@
 //! by EmitC are local to the module and cannot be recovered from an imported IR.
 #![forbid(unsafe_code)]
 use super::{Core, Elab, Meta, Trap, env, frame, io_value, syntax};
-use lean_rt::obj::Obj;
+use lean_rt::obj::{Any, Obj};
 use lean_rt::typed::Erased;
-use lean_rt::view::Array;
-use lean_rt::views::{LcnfSignature, Syntax};
+use lean_rt::view::{Array, Prod};
+use lean_rt::views::{LcnfSignature, Name, PersistentEnvExtension, Syntax, TreeImpl, TreeImplView};
 
 pub(crate) struct Emitted {
     pub source: String,
     pub references: Vec<String>,
 }
 
-pub(crate) fn emit_c<C: Core>(e: &mut Elab<C>) -> Result<Emitted, String> {
+pub(crate) fn emit_c<C: Core>(e: &mut Elab<C>) -> Result<Option<Emitted>, String> {
     let module = e.module;
     let mut meta = Meta::enter(e).ok_or("emitting C requires the compiler")?;
     let rt = &mut meta.rt;
-    let mut emit = || -> lean_rt::interp::R<Emitted> {
+    let mut emit = || -> lean_rt::interp::R<Option<Emitted>> {
         let spec = frame::current_scope_spec(
             rt,
             frame::FrameIn {
@@ -27,6 +27,33 @@ pub(crate) fn emit_c<C: Core>(e: &mut Elab<C>) -> Result<Emitted, String> {
             },
         )?;
         let env = spec.borrow().env().erase().to_owned();
+        // A scoped set_option may have ended by now. Read the outstanding
+        // work, not the persistent entry list: resumeCompilation erases a
+        // group from the NameMap but keeps its entry for leanir.
+        let ext = rt
+            .find_str("Lean.Compiler.LCNF.postponedCompileDeclsExt")
+            .ok_or_else(|| Trap("missing postponedCompileDeclsExt".into()))?;
+        let ext = rt.call_objs(ext, Vec::new())?;
+        let ext = ext
+            .borrow()
+            .downcast::<PersistentEnvExtension<Any, Any, Any>>()
+            .map_err(Trap)?;
+        let pending = lean_rt::calls::pext_get_state(
+            rt,
+            Obj::scalar(0),
+            ext,
+            env.clone(),
+            ext.to_env_extension().async_mode(),
+            Obj::<Name>::anonymous_impl(),
+            false,
+        )?;
+        let pending = pending
+            .borrow()
+            .downcast::<Prod<Any, TreeImpl<Name, Any>>>()
+            .map_err(Trap)?;
+        if !matches!(pending.snd().view(), TreeImplView::Leaf) {
+            return Ok(None);
+        }
         let state = lean_rt::calls::frame_spec_core_state(rt, spec.borrow(), Erased)?;
         let state = rt.new_ref(state);
         let ctx = lean_rt::calls::frame_spec_core_context(rt, spec, Erased)?;
@@ -77,10 +104,10 @@ pub(crate) fn emit_c<C: Core>(e: &mut Elab<C>) -> Result<Emitted, String> {
             };
             references.push(symbol);
         }
-        Ok(Emitted {
+        Ok(Some(Emitted {
             source: code.borrow().str().to_owned(),
             references,
-        })
+        }))
     };
     emit().map_err(|Trap(message)| message)
 }

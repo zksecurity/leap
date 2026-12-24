@@ -114,6 +114,35 @@ echo 'def greeting := syntaxError' > Greetings.lean
 if build; then echo 'invalid input succeeded' >&2; exit 1; fi
 test "$("$file" seven)" = 'hi seven'
 
+# A declaration postponed inside the file is absent from the local C input.
+# The same module can also resume compilation before the end of the file.
+(
+  cd "$work/postponed"
+  sed -i '/^leanOptions =/d' lakefile.toml
+  file=.lake/build/bin/delayed
+  cat > Deferred.lean <<'LEAN'
+module
+set_option compiler.postponeCompile true in
+public def deferred : Nat := 37
+LEAN
+  check_deferred() {
+    build delayed >scoped.log 2>&1 || { cat scoped.log; exit 1; }
+    grep -F 'Deferred has declarations deferred by compiler.postponeCompile' scoped.log
+    launcher
+    test "$("$file")" = 37
+    test "$(find .lake/leap/executables/sources -name module.c | wc -l)" = 1
+  }
+  check_deferred
+  check_deferred
+  grep -F '2 modules cached' scoped.log
+  echo 'public def forceCompile : Nat := deferred + 1' >>Deferred.lean
+  build delayed
+  if launcher; then echo 'expected native code after resuming compilation' >&2; exit 1; fi
+  test "$("$file")" = 37
+  sed -i '/forceCompile/d' Deferred.lean
+  check_deferred
+)
+
 # A library in a mixed build still requests its pinned dependency archive.
 mkdir "$work/dep" "$work/mixed"
 cp lean-toolchain "$work/dep/"
