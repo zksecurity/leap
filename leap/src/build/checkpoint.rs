@@ -2059,6 +2059,7 @@ impl<'a> Zygote<'a> {
         if let Some(cache_source) = ws_kernel_source {
             self.shared_base_key = shared_projection;
             super::cache::sweep_ws_kernel_staging(cache_source);
+            super::cache::sweep_packed_workspaces(&crate::elab::lean_meta::cache_dir(), std::time::SystemTime::now());
         }
         let ws_prefix = if ws_kernel_source.is_some() && self.dep_kernel_cache.is_none() {
             self.cached_workspace_prefix()

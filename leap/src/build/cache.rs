@@ -714,6 +714,30 @@ pub(crate) fn sweep_ws_kernel_staging_in(ws_root: &Path) {
     sweep_legacy_ws_staging_files(ws_root);
 }
 
+/// Delete what leap 0.15 and older packed of finished workspace modules in the cache `user`: the dependency sets in
+/// `ws-sets/`, and their snapshots and kernel images in `ws-snapshots/`. Such a release may be installed beside this
+/// one, and dates an entry anew whenever it uses it: one that no process reads goes once nothing used it for
+/// [`KEEP`](super::startup_files::KEEP).
+pub(crate) fn sweep_packed_workspaces(user: &Path, now: SystemTime) {
+    let keep = super::startup_files::KEEP;
+    let expired = |file: &Path| fs::metadata(file).and_then(|m| m.modified())
+        .is_ok_and(|used| now.duration_since(used).unwrap_or_default() >= keep);
+    let entries = |root: &Path| fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    for set in entries(&user.join("ws-sets")) {
+        if set.is_dir() && expired(&set.join("ws-meta.bin"))
+            && let Some(_unread) = super::deps::try_lock_set_exclusive(&set)
+        {
+            super::deps::retire_dir(&set);
+        }
+    }
+    let snapshots = user.join("ws-snapshots");
+    if entries(&snapshots).iter().any(|e| e.extension().is_some_and(|x| x == "lease") && expired(e))
+        && let Err(e) = prune(&snapshots, "", now, Retention { keep: usize::MAX, idle: Some(keep), workspace: None })
+    {
+        eprintln!("{}: {e}", snapshots.display());
+    }
+}
+
 fn staging_file_pids(name: &str) -> Vec<u32> {
     let mut pids = Vec::new();
     let Some(rest) = name.strip_prefix("ws-staging-") else { return pids };
@@ -1347,6 +1371,29 @@ pub(crate) mod tests {
     }
     impl Drop for Project {
         fn drop(&mut self) { std::fs::remove_dir_all(&self.0).unwrap(); }
+    }
+
+    #[test]
+    fn packed_workspaces_go_once_no_release_used_them_for_long() {
+        let project = Project::new();
+        let user = &project.0;
+        let (sets, snapshots) = (user.join("ws-sets"), user.join("ws-snapshots"));
+        let old = SystemTime::now() - crate::build::startup_files::KEEP;
+        for (name, used) in [("idle", old), ("read", old), ("recent", SystemTime::now())] {
+            let set = sets.join(name);
+            std::fs::create_dir_all(&set).unwrap();
+            std::fs::File::create(set.join("ws-meta.bin")).unwrap().set_modified(used).unwrap();
+            std::fs::create_dir_all(snapshots.join(name)).unwrap();
+            open_lock(&snapshots.join(format!("{name}.lease"))).unwrap().set_modified(used).unwrap();
+        }
+        let _set = crate::build::deps::acquire_reader_lease(&sets.join("read")).unwrap();
+        let snapshot = open_lock(&snapshots.join("read.lease")).unwrap();
+        lock(&snapshot, libc::LOCK_SH).unwrap();
+        sweep_packed_workspaces(user, SystemTime::now());
+        for root in [&sets, &snapshots] {
+            let left: Vec<_> = ["idle", "read", "recent"].into_iter().filter(|n| root.join(n).is_dir()).collect();
+            assert_eq!(left, ["read", "recent"], "{}", root.display());
+        }
     }
 
     #[test]

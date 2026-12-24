@@ -34,7 +34,7 @@ use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 /// How long a list no build uses is kept.
-const KEEP: std::time::Duration = std::time::Duration::from_secs(14 * 24 * 3600);
+pub(super) const KEEP: std::time::Duration = std::time::Duration::from_secs(14 * 24 * 3600);
 
 /// The pieces the list's ranges are read in.
 const PIECE: u64 = 8 << 20;

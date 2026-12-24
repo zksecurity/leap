@@ -99,6 +99,12 @@ pub fn acquire_reader_lease(dir: &Path) -> Option<SetLock> {
     lock_set_file(dir, READERS_LOCK, false, false)
 }
 
+/// Try to acquire a non-blocking exclusive reader lock on dependency set `dir` (returns `None` if any reader holds a
+/// lease), taken before deleting it.
+pub(crate) fn try_lock_set_exclusive(dir: &Path) -> Option<SetLock> {
+    lock_set_file(dir, READERS_LOCK, true, true)
+}
+
 /// Acquire the metadata update lock on dependency set `dir` (shared for consistent reads of `format`/`layers`/
 /// `modules.txt`, exclusive for [`DependencySet::update`]). Returns `None` on read-only/missing sets.
 pub fn lock_update(dir: &Path, exclusive: bool) -> Option<SetLock> {
@@ -2213,8 +2219,7 @@ mod tests {
     /// neither keeps a lock its parent released nor releases one its parent still holds.
     #[test]
     fn a_forked_child_neither_keeps_nor_releases_its_parents_set_locks() {
-        let try_lock_set_exclusive = |dir: &Path| lock_set_file(dir, READERS_LOCK, true, true);
-        use super::{READERS_LOCK, acquire_reader_lease, lock_set_file};
+        use super::{acquire_reader_lease, try_lock_set_exclusive};
         use std::io::{Read, Write};
         struct CleanDir(std::path::PathBuf);
         impl Drop for CleanDir {
