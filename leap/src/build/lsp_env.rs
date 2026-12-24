@@ -49,6 +49,8 @@ pub(crate) struct SessionConfig {
     pub natives: std::collections::HashMap<String, PathBuf>,
     /// Precompiled module names from the Lake plan.
     pub precompiled: Vec<String>,
+    /// Lean `.olean` search path (`Lean.initSearchPath`: `LEAN_PATH` + `<toolchain>/lib/lean`).
+    pub olean_search_path: Vec<String>,
     /// Whether the LSP client supports `isSilent` diagnostics.
     pub silent_diagnostic_support: bool,
     /// Raw `InitializeParams` JSON forwarded from the client (for `LeapServer`).
@@ -322,11 +324,31 @@ fn partition_dependency_set(
     Ok((base, of, extra.into_iter().map(|(_, m)| m).collect(), rest.into_iter().map(|(_, m)| m).collect()))
 }
 
-/// The fatal error of a file importing the modules `missing`, which its dependency set lacks.
-fn unknown_imports(missing: Vec<String>) -> (usize, String) {
-    let first = &missing[0];
-    let path = first.replace('.', "/");
-    (0, format!("unknown module prefix '{first}'\n\nNo directory '{path}' or file '{path}.olean' in the search path entries"))
+/// Format the missing-import error message matching stock Lean's `findOLean` (`Lean/Util/Path.lean:141-156`)
+/// and `readModuleDataPartsOfMod` (`Lean/Environment.lean:2480-2483`).
+fn format_unknown_import(first: &str, search_path: &[String]) -> String {
+    let root = first.split('.').next().unwrap_or(first);
+    let root_dir = search_path.iter().find(|p| {
+        let dir_path = format!("{p}/{root}");
+        let file_path = format!("{p}/{root}.olean");
+        Path::new(&dir_path).is_dir() || Path::new(&file_path).exists()
+    });
+    if let Some(dir) = root_dir {
+        let m_file = format!("{dir}/{}.olean", first.replace('.', "/"));
+        format!("object file '{m_file}' of module {first} does not exist")
+    } else {
+        format!(
+            "unknown module prefix '{root}'\n\nNo directory '{root}' or file '{root}.olean' in the search path entries:\n{}",
+            search_path.join("\n")
+        )
+    }
+}
+
+/// The fatal error of a file importing the modules `missing`, which its dependency set lacks:
+/// reports at `HeaderSyntax.startPos`, matching stock Lean's `processHeaderCore` and `findOLean`.
+fn unknown_imports(text: &str, search_path: &[String], missing: Vec<String>) -> (usize, String) {
+    let header_start = crate::parse::module::raw_header_start_pos(text);
+    (header_start, format_unknown_import(&missing[0], search_path))
 }
 
 /// Build a single-module `Layout` over `base` + `extra` + `target_module`.
@@ -338,6 +360,7 @@ fn build_session_layout(
     target_file: &Path,
     is_module: bool,
     direct_imports: &[plan::Import],
+    search_path: &[String],
 ) -> Result<Layout, String> {
     let mut names: Vec<String> = base.names().map(String::from).collect();
     let mut imports = base.imports();
@@ -370,12 +393,7 @@ fn build_session_layout(
     let mut target_imports = Vec::with_capacity(direct_imports.len());
     for imp in direct_imports {
         let &j = index.get(imp.module.as_str()).ok_or_else(|| {
-            format!(
-                "unknown module prefix '{}'\n\nNo directory '{}' or file '{}.olean' in the search path entries",
-                imp.module,
-                imp.module.replace('.', "/"),
-                imp.module.replace('.', "/")
-            )
+            format_unknown_import(&imp.module, search_path)
         })?;
         target_imports.push((j, imp.flags()));
     }
@@ -923,7 +941,8 @@ impl LspSession {
     pub(crate) fn base_spec(config: &SessionConfig, text: &str) -> Result<BaseSpec, (usize, String)> {
         let (_, direct_imports) = plan::parse_imports(text)?;
         let set = DependencySet::load(&config.set_dir);
-        let (base, of, extra, rest) = partition_dependency_set(set, &config.module_name, &direct_imports).map_err(unknown_imports)?;
+        let (base, of, extra, rest) = partition_dependency_set(set, &config.module_name, &direct_imports)
+            .map_err(|missing| unknown_imports(text, &config.olean_search_path, missing))?;
         // When `base` is a project dependency layer above the toolchain, compute roots from `base` itself
         // (all leaf modules in `base`) so the template specification depends only on `base` and never misses
         // when a workspace rebuild changes the subset of workspace modules in `ws.set()`.
@@ -983,7 +1002,8 @@ impl LspSession {
         lsp_phase("open: begin");
         let set_reader_lease = super::deps::acquire_reader_lease(&config.set_dir);
         let set = DependencySet::load(&config.set_dir);
-        let (base_deps, of, extra, _) = partition_dependency_set(set, &config.module_name, &direct_imports).map_err(unknown_imports)?;
+        let (base_deps, of, extra, _) = partition_dependency_set(set, &config.module_name, &direct_imports)
+            .map_err(|missing| unknown_imports(text, &config.olean_search_path, missing))?;
         let learned_dir = base.learned_dir();
         let dep_sections = base.cx.e.m.root_kernels.sources.image.as_ref().map(|(_, sections)| sections.clone());
         let LspBase { mut cx, base_key, of: base_of, work_dir, deps_lease, kernel_lease, set_reader_lease: base_reader_lease } = base;
@@ -1014,6 +1034,7 @@ impl LspSession {
             &config.file_path,
             is_module,
             &direct_imports,
+            &config.olean_search_path,
         )
         .map_err(|e| (0usize, e))?;
         let old_target_k = layout.names.len() - 1;
@@ -1607,6 +1628,7 @@ impl LspSession {
                     return ElaborateOutcome::Cancelled;
                 }
                 let finish_ok: bool = $finish_ok;
+                let mut sync_msgs: Vec<Rc<LogMessage>> = Vec::new();
                 let mut refusal_msgs: Vec<Rc<LogMessage>> = Vec::new();
                 let mut refusal_extra: Vec<LeanDiagnostic> = Vec::new();
                 let consts_before = self.consts.len();
@@ -1626,9 +1648,18 @@ impl LspSession {
                         self.cx.e.apply_refusal_fallbacks(&own_refusals, &mut self.consts);
                     }
                     match self.cx.e.run_deferred_lint(pending_lint, own_refusals, true) {
-                        Ok((msgs, extra_errors)) => {
+                        Ok((msgs, extra_errors, linted_trees, sync_msg_count)) => {
                             let (rendered, _) = self.cx.e.command_messages_from(msgs, extra_errors, &top_ref);
-                            refusal_msgs.extend(rendered);
+                            let split = sync_msg_count.min(rendered.len());
+                            sync_msgs.extend(rendered[..split].iter().cloned());
+                            refusal_msgs.extend(rendered[split..].iter().cloned());
+                            if !linted_trees.is_empty() {
+                                if let Some(si) = self.snapshots[snap_idx].snap_input.as_mut() {
+                                    si.replace_trees(linted_trees);
+                                }
+                                self.snapshots[snap_idx].cached_refs = None;
+                                self.cached_doc = None;
+                            }
                         }
                         Err(x) => {
                             refusal_extra.push(fatal_header_diagnostic(file_map, prev_cmd_start, format!("{x:?}")));
@@ -1682,8 +1713,10 @@ impl LspSession {
                 } else {
                     None
                 };
-                if !refusal_msgs.is_empty() || !refusal_extra.is_empty() {
-                    let mut diags = messages_to_diagnostics(&refusal_msgs, file_map, self.silent_diagnostic_support);
+                if !sync_msgs.is_empty() || !refusal_msgs.is_empty() || !refusal_extra.is_empty() {
+                    let mut all_msgs = sync_msgs.clone();
+                    all_msgs.extend(refusal_msgs.iter().cloned());
+                    let mut diags = messages_to_diagnostics(&all_msgs, file_map, self.silent_diagnostic_support);
                     diags.extend(refusal_extra);
                     if !diags.is_empty() {
                         emit(ElaborateEvent::Diagnostics {
@@ -1692,17 +1725,27 @@ impl LspSession {
                         });
                         self.snapshots[snap_idx].diagnostics.extend(diags);
                     }
-                    if !refusal_msgs.is_empty()
-                        && let Some(fm) = self.lean_file_map.as_ref()
-                    {
-                        let idiags = messages_to_interactive_diags(
-                            &mut self.cx.e,
-                            fm.borrow(),
-                            &refusal_msgs,
-                            file_map,
-                            self.has_widgets,
-                        );
-                        self.snapshots[snap_idx].interactive_diags.extend(idiags);
+                    if !all_msgs.is_empty() {
+                        let lean_sync = extract_lean_messages(&sync_msgs);
+                        let lean_report = extract_lean_messages(&refusal_msgs);
+                        if let Some(si) = self.snapshots[snap_idx].snap_input.as_mut() {
+                            if !lean_sync.is_empty() {
+                                si.push_messages(lean_sync);
+                            }
+                            if !lean_report.is_empty() {
+                                si.push_report_messages(lean_report);
+                            }
+                        }
+                        if let Some(fm) = self.lean_file_map.as_ref() {
+                            let idiags = messages_to_interactive_diags(
+                                &mut self.cx.e,
+                                fm.borrow(),
+                                &all_msgs,
+                                file_map,
+                                self.has_widgets,
+                            );
+                            self.snapshots[snap_idx].interactive_diags.extend(idiags);
+                        }
                     }
                     self.cached_doc = None;
                 }
@@ -1881,6 +1924,7 @@ impl LspSession {
                 .map_or(cmd_raw_end, |p| p as usize);
 
             let mut cmd_msgs: Vec<Rc<LogMessage>> = Vec::new();
+            let mut report_msgs: Vec<Rc<LogMessage>> = Vec::new();
             let mut extra_diags: Vec<LeanDiagnostic> = Vec::new();
 
             if let Some((d, _)) = self.fe.file.unsupported.iter().next() {
@@ -2121,6 +2165,8 @@ impl LspSession {
                         }
                     }
                     if !deferred {
+                        let (pre_lint_msgs, _) = self.cx.e.take_command_messages();
+                        cmd_msgs.extend(pre_lint_msgs);
                         flush_import_lints!(false);
                         drain_pending_kernel!();
                         let mut kernel_ready = !self.cx.e.m.kernel.as_ref().is_some_and(|k| k.has_pending_imports());
@@ -2171,8 +2217,8 @@ impl LspSession {
                         if let Err(x) = reported {
                             let _ = self.cx.e.with_ref(&top_ref, |e| e.log_command_exception(x));
                         }
-                        let (elab_msgs, _) = self.cx.e.take_command_messages();
-                        cmd_msgs.extend(elab_msgs);
+                        let (post_lint_msgs, _) = self.cx.e.take_command_messages();
+                        report_msgs.extend(post_lint_msgs);
                     }
                 }
                 let _ = self.cx.e.add_no_index_records();
@@ -2278,8 +2324,10 @@ impl LspSession {
             }
 
             check_internal_failure!();
+            let mut all_cmd_msgs = cmd_msgs.clone();
+            all_cmd_msgs.extend(report_msgs.iter().cloned());
             let mut cmd_diags =
-                messages_to_diagnostics(&cmd_msgs, file_map, self.silent_diagnostic_support);
+                messages_to_diagnostics(&all_cmd_msgs, file_map, self.silent_diagnostic_support);
             cmd_diags.extend(extra_diags);
             if !cmd_diags.is_empty() {
                 emit(ElaborateEvent::Diagnostics {
@@ -2292,9 +2340,11 @@ impl LspSession {
                 t_kern_ns += t0.elapsed().as_nanos();
             }
             let t_cmd_snap0 = log_startup.then(std::time::Instant::now);
+            let lean_msgs = extract_lean_messages(&cmd_msgs);
+            let lean_report_msgs = extract_lean_messages(&report_msgs);
             let snap_input = cmd_info
                 .or_else(|| self.cx.e.unlinted_info(&top_ref, &[]))
-                .and_then(|info| self.cx.e.editor_input(info, cmd_raw_end));
+                .and_then(|info| self.cx.e.editor_input(info, cmd_raw_end, lean_msgs, lean_report_msgs));
             let interactive_diags = self
                 .lean_file_map
                 .as_ref()
@@ -2302,7 +2352,7 @@ impl LspSession {
                     messages_to_interactive_diags(
                         &mut self.cx.e,
                         fm.borrow(),
-                        &cmd_msgs,
+                        &all_cmd_msgs,
                         file_map,
                         self.has_widgets,
                     )
@@ -2536,6 +2586,8 @@ impl LspSession {
             "textDocument/inlayHint" => self.handle_lean_request("LeapServer.handleInlayHints", params_json),
             "textDocument/codeAction" => self.handle_lean_request("LeapServer.handleCodeAction", params_json),
             "codeAction/resolve" => self.handle_lean_request("LeapServer.handleCodeActionResolve", params_json),
+            "$/leap/finishCodeAction" => self.handle_lean_request("LeapServer.finishCodeAction", params_json),
+            "$/leap/finishCodeActionResolve" => self.handle_lean_request("LeapServer.finishCodeActionResolve", params_json),
             _ => Err(format!("No request handler found for '{method}'")),
         }
     }
@@ -2582,8 +2634,9 @@ fn header_info(
     let (messages, _) = e.take_command_messages();
     diagnostics.extend(messages_to_diagnostics(&messages, file_map, silent_diagnostic_support));
     let trees = build_header_info_trees(e, stx);
+    let lean_msgs = extract_lean_messages(&messages);
     let input = e.unlinted_info(stx, &trees)
-        .and_then(|info| e.editor_input(info, fe.file.pos as usize));
+        .and_then(|info| e.editor_input(info, fe.file.pos as usize, lean_msgs, Vec::new()));
     let interactive = lean_file_map.map(|fm| {
         messages_to_interactive_diags(e, fm.borrow(), &messages, file_map, has_widgets)
     }).unwrap_or_default();
@@ -2621,6 +2674,13 @@ fn build_header_info_trees(
         )),
     );
     vec![root]
+}
+
+fn extract_lean_messages(msgs: &[Rc<LogMessage>]) -> Vec<lean_rt::obj::Obj> {
+    msgs.iter()
+        .filter(|m| !m.reported)
+        .filter_map(|m| m.lean.as_ref().map(|lm| lm.message_obj()))
+        .collect()
 }
 
 fn messages_to_interactive_diags(
@@ -2721,5 +2781,47 @@ mod tests {
         assert_eq!(layer_split(layers, Some(4)), 3);
         assert_eq!(layer_split(layers, Some(2)), 2);
         assert_eq!(layer_split(layers, None), 3);
+    }
+
+    #[test]
+    fn unknown_import_formats_search_path_and_full_olean_path() {
+        let tmp = std::env::temp_dir().join(format!("leap-unknown-imp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let ws_lib = tmp.join("ws/lib/lean");
+        let tc_lib = tmp.join("tc/lib/lean");
+        std::fs::create_dir_all(&ws_lib).unwrap();
+        std::fs::create_dir_all(tc_lib.join("Init")).unwrap();
+
+        let sp = vec![
+            ws_lib.display().to_string(),
+            String::new(),
+            format!("{}/", tc_lib.display()),
+        ];
+
+        let unknown = super::format_unknown_import("NoSuch.Mod", &sp);
+        assert_eq!(
+            unknown,
+            format!(
+                "unknown module prefix 'NoSuch'\n\nNo directory 'NoSuch' or file 'NoSuch.olean' in the search path entries:\n{}\n\n{}/",
+                ws_lib.display(),
+                tc_lib.display(),
+            )
+        );
+
+        let missing_tc = super::format_unknown_import("Init.NoSuch.Child", &sp);
+        assert_eq!(
+            missing_tc,
+            format!(
+                "object file '{}/Init/NoSuch/Child.olean' of module Init.NoSuch.Child does not exist",
+                format!("{}/", tc_lib.display()),
+            )
+        );
+
+        // Unbuilt workspace root without a directory or `.olean` on `search_path` reports unknown prefix,
+        // matching `Lean.findOLean`, rather than guessing an arbitrary search-path entry.
+        let unbuilt_ws = super::format_unknown_import("App.Missing", &sp);
+        assert!(unbuilt_ws.starts_with("unknown module prefix 'App'\n\nNo directory 'App' or file 'App.olean'"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
