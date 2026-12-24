@@ -44,7 +44,7 @@ def importedCompletionSets (env : Environment) : Array Name × Array Name := Id.
   let mut deprecated : Array Name := #[]
   let nMods := env.header.moduleNames.size
   for i in [:nMods] do
-    for n in Lean.Meta.completionBlackListExt.toPersistentEnvExtension.getModuleEntries env i do
+    for n in Lean.Meta.completionBlackListExt.getModuleEntries env i do
       blacklisted := blacklisted.push n
     for (n, _) in Lean.Linter.deprecatedAttr.ext.getModuleEntries env i do
       deprecated := deprecated.push n
@@ -563,7 +563,7 @@ private def fastIdCompletion
         if let some label ← bestLabelLocal? namespaces declName id danglingDot then
           let cur ← localDeclsRef.get
           localDeclsRef.set (← addDeclItem cur label declName c)
-    let preItems ← localDeclsRef.get
+    preItems ← localDeclsRef.get
     if !preItems.isEmpty then
       fastCompletionPushItems (encodeExtraItems preItems)
     phase "completion: local declarations"
@@ -606,7 +606,7 @@ private def fastIdCompletion
             if Lean.Meta.allowCompletion env declName then
               let cur ← postRef.get
               postRef.set (← addDeclItem cur (.mkSimple alias.getString!) declName c)
-    let mut postItems ← postRef.get
+    postItems ← postRef.get
     phase "completion: aliases"
     -- 4. Keywords.
     if !danglingDot then
@@ -657,7 +657,7 @@ private def fastDotCompletion
             let (kind, tags) ← cachedDeclMeta declName c
             extraRef.modify (·.push (mkResolvableItem uri pos cPos c.name.getString!
               (id? := some (.const c.name)) (kind? := some kind) (tags? := some tags)))
-    let extra ← extraRef.get
+    extra ← extraRef.get
     if !extra.isEmpty then
       fastCompletionPushItems (encodeExtraItems extra)
     return resolvedKinds
@@ -698,7 +698,7 @@ private def fastDotIdCompletion
               let (kind, tags) ← cachedDeclMeta declName c
               extraRef.modify (·.push (mkResolvableItem uri pos cPos label.toString
                 (id? := some (.const c.name)) (kind? := some kind) (tags? := some tags)))
-    let extra ← extraRef.get
+    extra ← extraRef.get
     if !extra.isEmpty then
       fastCompletionPushItems (encodeExtraItems extra)
     return resolvedKinds
