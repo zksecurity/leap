@@ -3256,6 +3256,12 @@ fn lsp_completion_matches_stock() {
 fn lsp_tactic_binders_match_stock() {
     use std::fs;
     let fixture = Project::temporary("lsp_tactic_binders_parity");
+/// Unopened-module `.ilean` references match stock Lean 4.37 for `workspace/symbol`,
+/// cross-file `references`, cross-file `rename`, and `callHierarchy`.
+#[test]
+fn lsp_ilean_refs_match_stock() {
+    use std::fs;
+    let fixture = Project::temporary("lsp_ilean_refs_parity");
     let root = &fixture.0;
     let (leap, leap_home, elan) = leap_install(root);
     let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
@@ -3301,6 +3307,26 @@ end AppHelper
     stock_build
         .current_dir(&project)
         .args(["build", "App.Helper"])
+        project.join("App/Dep.lean"),
+        "\
+import Init
+
+namespace IleanTest
+def unopenedHelperVal (n : Nat) : Nat := n + 10
+def unopenedCaller (n : Nat) : Nat := unopenedHelperVal n + 1
+end IleanTest
+",
+    ).unwrap();
+    fs::write(
+        project.join("App/Main.lean"),
+        "import App.Dep\n\nstructure MainBox where\n  val : Nat\n\ndef mainCaller (n : Nat) : Nat := IleanTest.unopenedHelperVal n\n",
+    ).unwrap();
+
+    // Build `App.Dep` with stock Lake (producing `App/Dep.ilean`) and with leap (warm leap cache).
+    let mut stock_build = Command::new(&stock_lake);
+    stock_build
+        .current_dir(&project)
+        .args(["build", "App.Dep"])
         .env("ELAN_HOME", &elan)
         .env("LAKE_NO_CACHE", "1")
         .env_remove("LEAN_PATH")
@@ -3313,6 +3339,7 @@ end AppHelper
     leap_build
         .current_dir(&project)
         .args(["build", "--offline", "--no-olean", "+App.Helper"])
+        .args(["build", "--offline", "--no-olean", "+App.Dep"])
         .env("HOME", &leap_home)
         .env("ELAN_HOME", &elan)
         .env("LEAP_BUILD_CACHE", run_cache())
@@ -3331,6 +3358,7 @@ end AppHelper
 
     let mut cmd = Command::new("python3");
     cmd.args(["-B", "tests/fixtures/lsp_tactic_binders_parity.py"])
+    cmd.args(["-B", "tests/fixtures/lsp_ilean_refs_parity.py"])
         .arg(&leap)
         .arg(&stock_lake)
         .arg(&project)
@@ -3348,6 +3376,7 @@ end AppHelper
         out.status.success(),
         "lsp_completion_parity:\n{}\n{}",
         "lsp_tactic_binders_parity:\n{}\n{}",
+        "lsp_ilean_refs_parity:\n{}\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
