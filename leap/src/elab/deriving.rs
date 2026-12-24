@@ -22,11 +22,10 @@ fn and_list(xs: &[String]) -> String {
     }
 }
 
-/// Lean's `Deriving.Context` (`mkContext`): the instance name, the types of the derived type's mutual block, an
-/// auxiliary function name for each, and whether the functions are `partial` (a nested or mutual block, or a
+/// Lean's `Deriving.Context` (`mkContext`): the types of the derived type's mutual block, an auxiliary function name
+/// for each (prefixed with the instance's name), and whether the functions are `partial` (a nested or mutual block, or a
 /// recursive type the class's functions do not recurse over structurally).
 pub(super) struct DerivCtx {
-    pub inst: Name,
     pub types: Vec<Induct>,
     pub aux: Vec<Name>,
     pub partial: bool,
@@ -315,7 +314,7 @@ impl<C: Core> Elab<C> {
         } else {
             (1..=all.len()).map(|i| self.m.st().names.str(inst, &format!("{prefix}_{i}"))).collect()
         };
-        Ok(DerivCtx { inst, types, aux, partial: nnested > 0 || all.len() > 1 || (is_rec && !supports_rec) })
+        Ok(DerivCtx { types, aux, partial: nnested > 0 || all.len() > 1 || (is_rec && !supports_rec) })
     }
 
     /// `mkLocalInstanceLetDecls` and `mkLet`: `let localinst {indices} : class (@Tⱼ params indices) := ⟨auxⱼ⟩; …`
