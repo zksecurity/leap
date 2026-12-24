@@ -655,18 +655,12 @@ impl<C: Core> crate::meta::discr::LiberalMatch for Elab<C> {
         self.m.engine()
     }
 
-    /// `DiscrTree.Key.lt` compares free variable IDs by name, independently of user names and allocation order.
     fn cmp_fvars(&mut self, x: u32, y: u32) -> std::cmp::Ordering {
-        let Some(mut meta) = super::Meta::enter(self) else {
-            // Without a Lean caller both IDs have the engine's generated names.
-            let prefix = Obj::<lean::Name>::of_str("_leap_fvar");
-            let id = |i: u32| lean_rt::name::mk_num(prefix.clone(), i.into());
-            return id(x).borrow().quick_cmp(id(y).borrow());
-        };
-        let host = &mut meta.rt.host;
-        let x = super::handles::fvar_name(host, x);
-        let y = super::handles::fvar_name(host, y);
-        x.borrow().quick_cmp(y.borrow())
+        if super::Meta::<C>::loaded() && let Some(meta) = super::Meta::<C>::enter_alone() {
+            meta.rt.host.hs.cmp_fvar_keys(x, y)
+        } else {
+            x.cmp(&y)
+        }
     }
 }
 
