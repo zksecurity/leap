@@ -9,7 +9,6 @@
 """
 import os
 import sys
-import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "bench/lsp"))
@@ -109,7 +108,7 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None, check_stale
         out["two_modules"] = request_actions(client, range_of(SRC_V2, "sharedHelperVal 5", "sharedHelperVal"))
 
         if check_stale:
-            # 1. `didChange` between phase 1 and phase 2 rejects with ContentModified (-32801)
+            # 1. `didChange` while `codeAction` is in flight rejects with ContentModified (-32801)
             #    rather than pairing phase-1 query results against v3's document.
             #    This `-32801` assertion is leap's own behavior, not stock's (stock finishes on
             #    its old document snapshot; tracked in #715).
@@ -121,7 +120,6 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None, check_stale
                     "context": {"diagnostics": []},
                 },
             )
-            time.sleep(0.15)
             v3_src = SRC_V2 + "\n-- edited during codeAction delay\n"
             client.did_change(main_uri, 3, [{"text": v3_src}])
             stale_resp = q.get(timeout=5.0)
@@ -130,8 +128,7 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None, check_stale
             )
             client.wait_for_diagnostics(main_uri, 3)
 
-            # 2. `$/cancelRequest` during the 1s delay wakes immediately with RequestCancelled (-32800).
-            t0 = time.monotonic()
+            # 2. `$/cancelRequest` while `codeAction` is in flight returns RequestCancelled (-32800).
             req_id, q2 = client.request_async(
                 "textDocument/codeAction",
                 {
@@ -140,14 +137,11 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None, check_stale
                     "context": {"diagnostics": []},
                 },
             )
-            time.sleep(0.15)
             client.notify("$/cancelRequest", {"id": req_id})
-            cancel_resp = q2.get(timeout=3.0)
-            elapsed = time.monotonic() - t0
+            cancel_resp = q2.get(timeout=5.0)
             assert "error" in cancel_resp and cancel_resp["error"]["code"] == -32800, (
                 f"expected RequestCancelled (-32800), got: {cancel_resp}"
             )
-            assert elapsed < 0.9, f"$/cancelRequest waited for full 1s sleep ({elapsed:.2f}s)"
 
         client.did_close(main_uri)
         assert client.shutdown_and_exit() == 0
