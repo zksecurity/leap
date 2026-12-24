@@ -971,7 +971,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                 wd.close_all_workers();
                 return 1;
             }
-            Event::WorkerMsg { uri, generation, reader_id, msg } => {
+            Event::WorkerMsg { uri, generation, reader_id, mut msg } => {
                 let is_current = wd.workers.get(&uri).is_some_and(|w| w.generation == generation && w.reader_id == reader_id);
                 if !is_current {
                     continue;
@@ -1011,6 +1011,8 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                             init: ready.init,
                             config: ready.config,
                             module_name: ready.module_name,
+                            src_search_path: ready.src_search_path,
+                            workspace_module_names: ready.workspace_module_names,
                             latest_version: drain.latest_version,
                             pending: drain.pending,
                             emitted_setup_progress: ready.emitted_setup_progress,
@@ -1130,8 +1132,29 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                     }
                     continue;
                 }
-                match &msg {
-                    Message::Response { id, .. } | Message::ResponseError { id, .. } => {
+                match &mut msg {
+                    Message::Response { id, result } => {
+                        if let Some(req) = wd.pending_requests.remove(id)
+                            && matches!(
+                                req.method.as_str(),
+                                "textDocument/definition"
+                                    | "textDocument/declaration"
+                                    | "textDocument/typeDefinition"
+                            )
+                            && let Some(pos) = req
+                                .params
+                                .get("position")
+                                .cloned()
+                                .and_then(|v| serde_json::from_value::<Position>(v).ok())
+                        {
+                            *result = wd.refs.bend_location_links(
+                                &req.uri,
+                                pos,
+                                std::mem::take(result),
+                            );
+                        }
+                    }
+                    Message::ResponseError { id, .. } => {
                         wd.pending_requests.remove(id);
                     }
                     _ => {}
