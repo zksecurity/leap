@@ -43,7 +43,7 @@ import time
 REPO = "zksecurity/leap"
 HERE = Path(__file__).resolve().parent
 PLATFORMS = ("linux-x86_64", "linux-aarch64")
-INPUTS = ("release", "CHANGELOG.md", "leap/lean-meta/lean-toolchain")  # what of the checkout a publication reads
+INPUTS = ("release", "CHANGELOG.md", "leap/lean-meta/lean-toolchain", "leap/lean-meta/lean-patches.tsv")  # what of the checkout a publication reads
 POLL = 60.0  # seconds between two looks at the lists' pull request
 
 
@@ -61,9 +61,10 @@ def git(*args: str) -> str:
 
 @dataclass
 class Release:
-    """One Lean version's release: its TAG, commit, line and the build directory of each platform."""
+    """One Lean version line's release: its TAG, base Lean version, supported patches, commit, line and platform builds."""
     tag: str
     lean: str
+    patches: list[str]
     line: str
     revision: str
     builds: dict[str, Path] = field(default_factory=dict)
@@ -86,7 +87,8 @@ def sha256(path: Path) -> str:
 def lines() -> dict[str, str]:
     """The maintained Lean versions, X.Y to the branch that builds it, of origin/main just fetched."""
     git("fetch", "-q", "origin", "refs/heads/main:refs/remotes/origin/main")
-    if differs := run("git", "-C", HERE.parent, "diff", "--name-only", "origin/main", "--", *INPUTS):
+    if differs := run("git", "-C", HERE.parent, "diff", "--name-only", "origin/main", "--",
+                      *(p for p in INPUTS if (HERE.parent / p).exists() or subprocess.run(["git", "-C", str(HERE.parent), "cat-file", "-e", f"origin/main:{p}"], stderr=subprocess.DEVNULL).returncode == 0)):
         raise Refused(f"this checkout is not origin/main's in {', '.join(differs.splitlines())}")
     current = (HERE.parent / "leap/lean-meta/lean-toolchain").read_text().strip()
     m = re.fullmatch(r"leanprover/lean4:v(\d+\.\d+)\.\d+(-rc\d+)?", current)
@@ -105,14 +107,15 @@ def grouped(version: str, builds: list[Path]) -> list[Release]:
     for build in builds:
         meta = json.loads((build / "metadata.json").read_text())
         lean, platform, revision = meta["toolchain"].removeprefix("leanprover/lean4:v"), meta["platform"], meta["revision"]
+        patches = list(meta.get("patches") or [lean])
         minor = ".".join(lean.split(".")[:2])
         if not re.fullmatch(r"\d+\.\d+\.\d+(-rc\d+)?", lean) or minor not in maintained:
             raise Refused(f"{build} is of Lean {lean}, which leap does not maintain ({', '.join(maintained)})")
         if platform not in PLATFORMS:
             raise Refused(f"{build} is of another platform: {platform}")
-        release = releases.setdefault(minor, Release(f"{minor}-{version}", lean, maintained[minor], revision))
-        if (release.lean, release.revision) != (lean, revision):
-            raise Refused(f"the builds of Lean {minor} are of {release.revision} (Lean {release.lean}) and {revision} (Lean {lean})")
+        release = releases.setdefault(minor, Release(f"{minor}-{version}", lean, patches, maintained[minor], revision))
+        if (release.lean, release.patches, release.revision) != (lean, patches, revision):
+            raise Refused(f"the builds of Lean {minor} are of {release.revision} (Lean {release.lean}, patches {release.patches}) and {revision} (Lean {lean}, patches {patches})")
         if platform in release.builds:
             raise Refused(f"two builds of Lean {minor} for {platform}")
         release.builds[platform] = build
@@ -131,8 +134,19 @@ def notes(release: Release) -> str:
     section = re.search(rf"^## {re.escape(release.tag)}\n(.*?)(?=^## |\Z)", (HERE.parent / "CHANGELOG.md").read_text(), re.M | re.S)
     if not section or not section[1].strip():
         raise Refused(f"CHANGELOG.md has no section {release.tag}")
-    return (f"{section[1].strip()}\n\nLeap for Lean {release.lean}. Install it with\n\n```sh\n"
+    lean_label = ", ".join(release.patches)
+    return (f"{section[1].strip()}\n\nLeap for Lean {lean_label}. Install it with\n\n```sh\n"
             f"curl -fsSL https://raw.githubusercontent.com/{REPO}/main/install.sh | sh -s -- {release.tag}\n```\n")
+
+
+def commit_patches(revision: str, base: str) -> list[str]:
+    """The Lean patches COMMIT lists in leap/lean-meta/lean-patches.tsv, or [BASE] when that file is absent."""
+    res = subprocess.run(["git", "-C", str(HERE), "show", f"{revision}:leap/lean-meta/lean-patches.tsv"],
+                         capture_output=True, text=True)
+    if res.returncode != 0:
+        return [base]
+    return [line.split("\t")[0].strip() for line in res.stdout.splitlines()
+            if line.strip() and not line.lstrip().startswith("#")]
 
 
 def check(release: Release) -> None:
@@ -143,6 +157,9 @@ def check(release: Release) -> None:
         raise Refused(f"{release.revision} is not on origin/{release.line}")
     if (pinned := git("show", f"{release.revision}:leap/lean-meta/lean-toolchain")) != f"leanprover/lean4:v{release.lean}":
         raise Refused(f"{release.revision} builds {pinned}, not Lean {release.lean}")
+    expected_patches = commit_patches(release.revision, release.lean)
+    if release.patches != expected_patches:
+        raise Refused(f"{release.revision} lists patches {expected_patches}, not {release.patches}")
     refs = git("ls-remote", "origin", f"refs/tags/{release.tag}^{{}}", f"refs/tags/{release.tag}").splitlines()
     if refs and (tagged := refs[-1].split()[0]) != release.revision:
         raise Refused(f"{release.tag} names {tagged}, not {release.revision}")
@@ -275,12 +292,15 @@ def listed(releases: list[Release]) -> dict[str, str]:
     with tempfile.TemporaryDirectory() as tmp:
         shutil.copy(HERE / "tags.txt", tmp)
         for release in sorted(releases, key=lambda r: r.line != "main"):
-            run("bash", HERE / "index.sh", tmp, release.tag, release.lean)
+            run("bash", HERE / "index.sh", tmp, release.tag, *release.patches)
         lists = {name: (Path(tmp) / name).read_text() for name in ("tags.txt", "versions.txt")}
     for release in releases:
-        if f"{release.tag} {release.lean}" not in lists["tags.txt"].splitlines() or not re.search(
-                rf"^{re.escape(release.lean)} {re.escape(release.tag)} {'active' if release.line == 'main' else 'maintenance'}$", lists["versions.txt"], re.M):
-            raise Refused(f"the lists of releases would not offer {release.tag} for Lean {release.lean}")
+        active_patch = release.patches[-1] if release.line == "main" else None
+        for patch in release.patches:
+            status = "active" if patch == active_patch else "maintenance"
+            if f"{release.tag} {patch}" not in lists["tags.txt"].splitlines() or not re.search(
+                    rf"^{re.escape(patch)} {re.escape(release.tag)} {status}$", lists["versions.txt"], re.M):
+                raise Refused(f"the lists of releases would not offer {release.tag} for Lean {patch} ({status})")
     return lists
 
 

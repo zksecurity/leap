@@ -33,6 +33,16 @@ pub fn run_program(exe: &Path, args: &[String]) -> i32 {
 
 pub fn run_program_with_env(exe: &Path, args: &[String], env: &[(String, Option<String>)]) -> i32 {
     let payload = format::read(exe).unwrap_or_else(|e| fail(&e));
+    match payload.lean_version.as_deref() {
+        Some(v) => {
+            if let Err(e) = lean_rt::patches::set_active_version(v) {
+                fail(&format!("{}: {e}", exe.display()));
+            }
+        }
+        None => {
+            lean_rt::patches::set_active_newest();
+        }
+    }
     let toolchain_dir = crate::cli::toolchain_set();
     let toolchain = DependencySet::load(&toolchain_dir);
     if hex(&toolchain.key()) != payload.toolchain {

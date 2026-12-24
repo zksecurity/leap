@@ -74,7 +74,7 @@ fn main() {
     println!("cargo:rustc-link-arg-bins=-Wl,--export-dynamic-symbol=mi_*");
     println!("cargo:rustc-link-arg-bins=-Wl,--export-dynamic-symbol=leap_call_export");
     let mut hash = blake3::Hasher::new();
-    for path in ["build.rs", "Cargo.toml", "Cargo.lock", "src",
+    for path in ["build.rs", "Cargo.toml", "Cargo.lock", "src", "lean-meta/lean-patches.tsv",
         "leap-sys/build.rs", "leap-sys/Cargo.toml", "leap-sys/src",
         "lean-rt/build.rs", "lean-rt/Cargo.toml", "lean-rt/Cargo.lock", "lean-rt/src",
         "../kernel/build.rs", "../kernel/Cargo.toml", "../kernel/Cargo.lock", "../kernel/src"]

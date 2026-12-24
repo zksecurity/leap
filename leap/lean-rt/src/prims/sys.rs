@@ -219,15 +219,20 @@ macro_rules! konst {
     };
 }
 konst!(
-    /// The Lean version's numbers (`leap/lean-meta/lean-toolchain`).
+    /// The Lean version's major and minor numbers (`leap/lean-meta/lean-toolchain`).
     version_major, number(env!("LEAN_VERSION_MAJOR"))
 );
 konst!(version_minor, number(env!("LEAN_VERSION_MINOR")));
+crate::prim! {
+    /// The active Lean patch version (`leap/lean-meta/lean-patches.tsv`).
+    pub(crate) fn version_patch(rt, _u: Obj) -> Obj {
+        Ok(Obj::<Nat>::of_u64(crate::patches::active().patch).erase())
+    }
+}
 konst!(
-    /// The patch version of a Lean release (X.Y.0), and the defaults of a Lean built without memory or heartbeat limits.
+    /// Zero, the default of a Lean built without memory or heartbeat limits.
     zero_nat, 0
 );
-const _: () = assert!(number(env!("LEAN_VERSION_PATCH")) == 0, "Lean.version.patch is zero_nat");
 
 /// The decimal number `s`, at compile time.
 const fn number(s: &str) -> u64 {
@@ -379,7 +384,7 @@ crate::prim! {
 }
 crate::prim! {
     pub(crate) fn githash(rt, _u: Obj) -> Obj {
-        Ok(Obj::string(env!("LEAN_GITHASH")))
+        Ok(Obj::string(crate::patches::active().githash))
     }
 }
 crate::prim! {
@@ -574,14 +579,18 @@ crate::prim! {
         }))
     }
 }
-konst!(
-    /// `Lean.openSSLVersionFn`: OpenSSL 4.1.0's `OPENSSL_VERSION_NUMBER`.
-    openssl_version, 0x4010_0000
-);
-konst!(
-    /// `Lean.openSSLLinkedVersionFn`: OpenSSL 4.1.0's `OpenSSL_version_num()`.
-    openssl_linked_version, 0x4010_0000
-);
+crate::prim! {
+    /// `Lean.openSSLVersionFn`: the active patch's `OPENSSL_VERSION_NUMBER` (`leap/lean-meta/lean-patches.tsv`).
+    pub(crate) fn openssl_version(rt, _u: Obj) -> Obj {
+        Ok(Obj::<Nat>::of_u64(crate::patches::active().openssl_version).erase())
+    }
+}
+crate::prim! {
+    /// `Lean.openSSLLinkedVersionFn`: the active patch's `OpenSSL_version_num()` (`leap/lean-meta/lean-patches.tsv`).
+    pub(crate) fn openssl_linked_version(rt, _u: Obj) -> Obj {
+        Ok(Obj::<Nat>::of_u64(crate::patches::active().openssl_version).erase())
+    }
+}
 
 // `Lean.Dynlib`: shared libraries, loaded with `RTLD_GLOBAL` as stock loads them.
 pub const K_DYNLIB: usize = 206;

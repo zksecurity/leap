@@ -53,6 +53,9 @@ pub struct Plan {
     /// Materialized Git dependencies in Lake traversal order, including packages outside the target closure.
     #[serde(default, rename = "gitCheckouts", skip_serializing_if = "Vec::is_empty")]
     pub git_checkouts: Vec<(String, PathBuf)>,
+    /// Active Lean patch version (`leap/lean-meta/lean-patches.tsv`) selected by the parent process for this plan.
+    #[serde(default, rename = "leanVersion", skip_serializing_if = "Option::is_none")]
+    pub lean_version: Option<String>,
     /// BLAKE3 digest of the serialized `plan.json` bytes this plan was loaded from or written to.
     /// Cleared whenever the plan is mutated in place so fast dependency-memo lookups never observe stale hashes.
     #[serde(skip)]
@@ -225,8 +228,8 @@ impl Module {
     }
 }
 
-const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0003";
-const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0003";
+const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0004";
+const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0004";
 
 /// Extra metadata carried alongside a per-invocation run plan (`LPRN0003`) so trimmed workspace run plans
 /// preserve precomputed native keys and precompiled dependency module names without shipping full dependency rows.
@@ -279,6 +282,7 @@ pub(crate) struct PlanBin {
     more_global_server_args: Vec<String>,
     root_server_options: Option<String>,
     git_checkouts: Vec<(String, PathBuf)>,
+    lean_version: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -364,6 +368,7 @@ impl PlanBin {
             more_global_server_args: plan.more_global_server_args.clone(),
             root_server_options: plan.root_server_options.as_ref().map(|r| r.get().to_owned()),
             git_checkouts: plan.git_checkouts.clone(),
+            lean_version: plan.lean_version.clone(),
         }
     }
 
@@ -431,6 +436,7 @@ impl PlanBin {
             more_global_server_args: self.more_global_server_args,
             root_server_options: self.root_server_options.map(RawValue::from_string).transpose()?,
             git_checkouts: self.git_checkouts,
+            lean_version: self.lean_version,
             source_hash: None,
         })
     }
@@ -708,18 +714,23 @@ impl Plan {
         Self::load_for_run(path).0
     }
 
-    /// Load a build plan file (per-invocation `LPRN0003` with optional precomputed native keys and trimmed
-    /// precompiled dependency names, `LPBN0003` binary plan, or JSON plan).
+    /// Load a build plan file (per-invocation `LPRN0004` with optional precomputed native keys and trimmed
+    /// precompiled dependency names, `LPBN0004` binary plan, or JSON plan), applying its `leanVersion` when set.
     pub fn load_for_run(path: &Path) -> (Plan, RunPlanMeta) {
         let text = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        if let Some(decoded) = Self::from_run_bin(&text) {
-            return decoded;
+        let (plan, meta) = if let Some(decoded) = Self::from_run_bin(&text) {
+            decoded
+        } else if let Some(plan) = Self::from_bin(&text) {
+            (plan, RunPlanMeta::default())
+        } else {
+            let plan = serde_json::from_slice(&text).unwrap_or_else(|e| panic!("{}: a Lake build plan: {e}", path.display()));
+            (plan, RunPlanMeta::default())
+        };
+        if let Some(ref version) = plan.lean_version {
+            lean_rt::patches::set_active_version(version)
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         }
-        if let Some(plan) = Self::from_bin(&text) {
-            return (plan, RunPlanMeta::default());
-        }
-        let plan = serde_json::from_slice(&text).unwrap_or_else(|e| panic!("{}: a Lake build plan: {e}", path.display()));
-        (plan, RunPlanMeta::default())
+        (plan, meta)
     }
 
     /// Names of all precompiled modules in this plan, including any omitted from a trimmed run plan (`extra`).
@@ -2325,6 +2336,7 @@ fn resolve_from_meta_with_kept(
         more_global_server_args: meta.more_global_server_args,
         root_server_options: meta.root_server_options.filter(|so| so.get() != "[]"),
         git_checkouts: meta.git_checkouts,
+        lean_version: Some(lean_rt::patches::active().version.to_owned()),
         source_hash: None,
     };
     Ok((plan, ScannedHeaders { taken: scan_started, files: read_files, captured }))
@@ -3207,6 +3219,7 @@ mod tests {
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
+            lean_version: None,
             source_hash: None,
         };
         let r_unv = plan.resolve_natives_for_run(&plan_path);
@@ -3361,6 +3374,7 @@ mod tests {
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
+            lean_version: None,
             source_hash: None,
         };
         let rows = vec![mk_row("Base", "h_base_1"), mk_row("Left", "h_left_1"), mk_row("Right", "h_right_1")];
@@ -3421,6 +3435,7 @@ mod tests {
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
+            lean_version: None,
             source_hash: None,
         };
         let mut big_ver = rustc_hash::FxHashSet::default();
@@ -3559,6 +3574,7 @@ mod tests {
             more_global_server_args: s(&["-DmaxHeartbeats=15000"]),
             root_server_options: Some(server_opts),
             git_checkouts: Vec::new(),
+            lean_version: None,
             source_hash: None,
         };
 
@@ -4547,6 +4563,7 @@ mod tests {
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: vec![("a".into(), "/tmp/repo".into())],
+            lean_version: None,
             source_hash: None,
         };
         let decoded = Plan::from_bin(&plan.to_bin()).expect("Plan::from_bin must round-trip standalone natives");
@@ -4629,6 +4646,7 @@ mod tests {
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
+            lean_version: None,
             source_hash: None,
         };
         let full_resolved = full.resolve_natives_for_run(std::path::Path::new("/tmp/full.bin"));

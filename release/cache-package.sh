@@ -16,11 +16,25 @@
 # release/cache-publish.sh puts OUT on the server. Needs network and, for Mathlib, the room and cores of a large
 # machine.
 set -euo pipefail
-tag=$1 name=$2
-out=$(realpath -m "$3")
+tag=$1
+shift
+lean=
+if [ "${1:-}" = "--lean" ]; then
+  lean=$2
+  shift 2
+fi
+name=$1
+out=$(realpath -m "$2")
 here=$(cd "$(dirname "$0")" && pwd)
-lean=$(awk -v t="$tag" '$1 == t {print $2}' "$here/tags.txt")
-[ -n "$lean" ] || { echo "release/cache-package.sh: $tag is not in release/tags.txt" >&2; exit 1; }
+if [ -n "$lean" ]; then
+  awk -v t="$tag" -v l="$lean" '$1 == t && $2 == l {found=1} END {exit !found}' "$here/tags.txt" ||
+    { echo "release/cache-package.sh: $tag for Lean $lean is not in release/tags.txt" >&2; exit 1; }
+else
+  mapfile -t leans < <(awk -v t="$tag" '$1 == t {print $2}' "$here/tags.txt")
+  [ "${#leans[@]}" -gt 0 ] || { echo "release/cache-package.sh: $tag is not in release/tags.txt" >&2; exit 1; }
+  [ "${#leans[@]}" -eq 1 ] || { echo "release/cache-package.sh: $tag serves multiple Lean versions (${leans[*]}): pass --lean LEAN" >&2; exit 1; }
+  lean=${leans[0]}
+fi
 read -r url module < <(awk -v n="$name" '!/^#/ && $1 == n {print $2, $3}' "$here/cached-packages.txt")
 [ -n "${module:-}" ] || { echo "release/cache-package.sh: $name is not in release/cached-packages.txt" >&2; exit 1; }
 [ ! -e "$out" ] || { echo "release/cache-package.sh: $out exists" >&2; exit 1; }

@@ -37,9 +37,16 @@ set -euo pipefail
 repo=$(realpath "$1")
 set=$(realpath "$2")
 out=$(realpath -m "$3")
-# The Lean version the release builds (REPO's leap/lean-meta/lean-toolchain, the version's one source).
+# The base Lean version (REPO's leap/lean-meta/lean-toolchain) and all patches this release serves
+# (leap/lean-meta/lean-patches.tsv, falling back to the base version when absent).
 lean_toolchain=$(cat "$repo/leap/lean-meta/lean-toolchain")
-toolchain=leanprover--lean4---v${lean_toolchain#leanprover/lean4:v}
+base_lean=${lean_toolchain#leanprover/lean4:v}
+toolchain=leanprover--lean4---v$base_lean
+if [ -f "$repo/leap/lean-meta/lean-patches.tsv" ]; then
+  mapfile -t lean_patches < <(awk '!/^[[:space:]]*(#|$)/ {print $1}' "$repo/leap/lean-meta/lean-patches.tsv")
+else
+  lean_patches=("$base_lean")
+fi
 for f in format modules.txt leapmeta-key bin/cadical; do
   [ -e "$set/$f" ] || { echo "release/build.sh: $set has no $f: not an artifact toolchain set" >&2; exit 1; }
 done
@@ -78,7 +85,10 @@ if [[ $arch = x86_64 ]]; then
     { echo "PGO crate identities changed. Run bench/pgo.sh to retrain." >&2; exit 1; }
 fi
 root=$stage/$name
-mkdir -p "$root/bin" "$root/elan/toolchains/$toolchain"
+mkdir -p "$root/bin"
+for patch in "${lean_patches[@]}"; do
+  mkdir -p "$root/elan/toolchains/leanprover--lean4---v$patch"
+done
 cp "$repo/leap/target/measure/leap-elab" "$repo/leap/target/measure/leap-launch" "$root/bin/"
 cp -a "$set" "$root/toolchain"
 # The native library is keyed by the binary's content and the toolchain's images: built for the copied binary.
@@ -119,15 +129,16 @@ HOME=$stage/home LEAP_TOOLCHAIN=$root/toolchain "$root/bin/leap-elab" bundle-pro
 
 # What the binary's keys in the release server's cache hash besides a package's own (release/cache-key.py reads them).
 LEAP_TOOLCHAIN=$root/toolchain "$root/bin/leap-elab" cache-identity > "$stage/identity.json"
-python3 - "$root/metadata.json" "$revision" "$platform" "$set" "$lean_toolchain" "$stage/identity.json" <<'META'
+python3 - "$root/metadata.json" "$revision" "$platform" "$set" "$lean_toolchain" "$stage/identity.json" "${lean_patches[@]}" <<'META'
 import json, sys
 from pathlib import Path
-out, revision, platform, set_, toolchain, identity = sys.argv[1:]
+out, revision, platform, set_, toolchain, identity, *patches = sys.argv[1:]
 s = Path(set_)
 Path(out).write_text(json.dumps({
     "revision": revision,
     "platform": platform,
     "toolchain": toolchain,
+    "patches": patches,
     "artifactFormat": (s / "format").read_text().strip(),
     "leapmetaKey": (s / "leapmeta-key").read_text().strip(),
     **json.loads(Path(identity).read_text()),

@@ -55,12 +55,14 @@ class Handler(SimpleHTTPRequestHandler):
         pass
 
 
-def serve(caches: Path, upstream: str, port: int) -> ThreadingHTTPServer:
-    roots = sorted(p for p in caches.glob("cache-*/*") if p.is_dir())
+def serve(caches: Path, upstream: str, port: int, lean: str | None = None) -> ThreadingHTTPServer:
+    pattern = f"cache-*/{lean}" if lean else "cache-*/*"
+    roots = sorted(p for p in caches.glob(pattern) if p.is_dir())
     return ThreadingHTTPServer(("127.0.0.1", port), partial(Handler, roots=roots, upstream=upstream.rstrip("/")))
 
 
 if __name__ == "__main__":
-    server = serve(Path(sys.argv[1]), sys.argv[2], int(sys.argv[3]))
+    lean = sys.argv[4] if len(sys.argv) > 4 else None
+    server = serve(Path(sys.argv[1]), sys.argv[2], int(sys.argv[3]), lean)
     print(server.server_address[1], flush=True)
     server.serve_forever()

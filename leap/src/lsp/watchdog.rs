@@ -968,6 +968,11 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                 .map(|p| p.display().to_string())
                 .unwrap_or_default()
         });
+    if !workspace_dir.is_empty()
+        && let Err(e) = crate::cli::init_lean_patch_for_dir(std::path::Path::new(&workspace_dir))
+    {
+        eprintln!("leap-lsp: {e}");
+    }
 
     let (tx, rx): (Sender<Event>, Receiver<Event>) = mpsc::channel();
     let client_tx = tx.clone();

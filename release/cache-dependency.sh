@@ -10,11 +10,25 @@
 # another revision than NAME's own manifest pins, or when it does not build or pack or the pack leaves out a module as
 # path-dependent; any other failure exits 1. When the server has the archive already, nothing is built.
 set -euo pipefail
-tag=$1 name=$2 url=$3 rev=$4 subdir=$5
-out=$(realpath -m "$6")
+tag=$1
+shift
+lean=
+if [ "${1:-}" = "--lean" ]; then
+  lean=$2
+  shift 2
+fi
+name=$1 url=$2 rev=$3 subdir=$4
+out=$(realpath -m "$5")
 here=$(cd "$(dirname "$0")" && pwd)
-lean=$(awk -v t="$tag" '$1 == t {print $2}' "$here/tags.txt")
-[ -n "$lean" ] || { echo "release/cache-dependency.sh: $tag is not in release/tags.txt" >&2; exit 1; }
+if [ -n "$lean" ]; then
+  awk -v t="$tag" -v l="$lean" '$1 == t && $2 == l {found=1} END {exit !found}' "$here/tags.txt" ||
+    { echo "release/cache-dependency.sh: $tag for Lean $lean is not in release/tags.txt" >&2; exit 1; }
+else
+  mapfile -t leans < <(awk -v t="$tag" '$1 == t {print $2}' "$here/tags.txt")
+  [ "${#leans[@]}" -gt 0 ] || { echo "release/cache-dependency.sh: $tag is not in release/tags.txt" >&2; exit 1; }
+  [ "${#leans[@]}" -eq 1 ] || { echo "release/cache-dependency.sh: $tag serves multiple Lean versions (${leans[*]}): pass --lean LEAN" >&2; exit 1; }
+  lean=${leans[0]}
+fi
 [[ $name =~ ^[A-Za-z0-9_.-]+$ && $url =~ ^https://[A-Za-z0-9./_-]+$ && $rev =~ ^[0-9a-f]{40}$ && $subdir =~ ^[A-Za-z0-9._/-]+$ && $subdir != *..* ]] ||
   { echo "release/cache-dependency.sh: not a package name, git URL, commit and directory: $name $url $rev $subdir" >&2; exit 1; }
 [ ! -e "$out" ] || { echo "release/cache-dependency.sh: $out exists" >&2; exit 1; }
