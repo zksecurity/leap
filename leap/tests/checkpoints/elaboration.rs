@@ -1564,3 +1564,52 @@ fn computed_fields_follow_438_rules() {
 fn partial_fixpoint_and_do_follow_438_rules() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/partial_fixpoint_and_do_438.lean"))]);
 }
+
+/// Lean 4.38 `meta.restrict`: blocks `#eval` and `@[init]` in a restricted library without
+/// leaking the process restriction to an unrestricted dependent module built on the same lane.
+#[test]
+fn meta_restrict_blocks_eval_and_init_without_leaking_across_modules() {
+    let fixture = Project::temporary("meta_restrict_438");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(ws.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    std::fs::write(
+        ws.join("lakefile.toml"),
+        concat!(
+            "name = \"mr\"\n",
+            "defaultTargets = [\"Restricted\", \"Unrestricted\"]\n\n",
+            "[[lean_lib]]\n",
+            "name = \"Restricted\"\n",
+            "leanOptions = { meta.restrict = true }\n\n",
+            "[[lean_lib]]\n",
+            "name = \"Unrestricted\"\n",
+        ),
+    )
+    .unwrap();
+    std::fs::write(ws.join("Restricted.lean"), include_str!("../fixtures/meta_restrict_438.lean")).unwrap();
+    std::fs::write(
+        ws.join("Unrestricted.lean"),
+        "import Restricted\ndef okEval438 : Nat := 7\n/-- info: 7 -/\n#guard_msgs in\n#eval okEval438\n",
+    )
+    .unwrap();
+    let mut command = Command::new(&leap);
+    command
+        .current_dir(&ws)
+        .args(["build", "Restricted", "Unrestricted"])
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_BUILD_CACHE", run_cache())
+        .env("LAKE_NO_CACHE", "1")
+        .env("LEAP_BUILD_LANES", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let output = run_fixture_command(&mut command);
+    assert!(
+        output.status.success(),
+        "meta.restrict multi-module build failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
