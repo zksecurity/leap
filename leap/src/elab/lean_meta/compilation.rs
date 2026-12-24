@@ -337,7 +337,14 @@ pub(super) fn run<C: Core>(
     }).map_err(|Trap(t)| t)?;
     let cells = Cells::current(rt)?;
     let submit = Input::capture(rt, &spec, &action, &cells).and_then(|(input, version, inputs)| {
-        let result = lane.submit(version, move |e, values| input.run(e, values))?;
+        let trace = std::env::var_os("LEAP_TEST_COMPILE_TRACE").is_some();
+        let submitted = std::time::Instant::now();
+        let result = lane.submit(version, move |e, values| {
+            let (waited, i0) = (submitted.elapsed(), crate::instr::raw());
+            let r = input.run(e, values);
+            if trace { eprintln!("compile beside: batch began {waited:.1?} after its submission, ran {:.1?}, {:.2} G", submitted.elapsed() - waited, crate::instr::delta(crate::instr::raw(), i0) as f64 / 1e9); }
+            r
+        })?;
         Ok((inputs, result))
     });
     let (inputs, result) = match submit {

@@ -25,6 +25,7 @@ pub(crate) struct Beside<C: Core> {
     impls: Vec<(Name, Name)>,
     options: Option<(String, Vec<(String, String)>)>,
     counts: Counts,
+    begun: std::time::Instant,
 }
 
 #[derive(Default, Debug)]
@@ -36,7 +37,8 @@ impl<C: Core> Beside<C> {
         after: std::time::Duration, trace: bool,
     ) -> Self {
         Self { open, install, after, trace, spent: Default::default(), retry: after, lane: None, running: None, groups: Vec::new(),
-            inlines: Vec::new(), impls: Vec::new(), options: None, counts: Counts::default() }
+            inlines: Vec::new(), impls: Vec::new(), options: None, counts: Counts::default(),
+            begun: std::time::Instant::now() }
     }
 
     fn idle(&self) -> bool { self.running.is_none() && self.groups.is_empty() && self.inlines.is_empty() && self.impls.is_empty() }
@@ -69,10 +71,11 @@ impl<C: Core> Elab<C> {
         if b.lane.is_none() {
             if b.spent < b.retry { return Ok(false); }
             let mut b = self.beside.take().expect("compilation beside");
+            let start = b.begun.elapsed();
             b.lane = (b.open)(self);
             b.retry = b.spent * 2;
             let open = b.lane.is_some();
-            if b.trace { eprintln!("compile beside: reader {} after {:?}", if open { "opened" } else { "refused" }, b.spent); }
+            if b.trace { eprintln!("compile beside: {start:.1?} reader {} in {:.1?} after {:.1?} compiling", if open { "opened" } else { "refused" }, b.begun.elapsed() - start, b.spent); }
             self.beside = Some(b);
             if !open { return Ok(false); }
         }
@@ -108,8 +111,10 @@ impl<C: Core> Elab<C> {
                 self.reset();
                 let lane = Rc::clone(lane);
                 b.counts.batches += 1;
+                let (start, n) = (b.begun.elapsed(), b.groups.len());
                 self.submit_compilation(&std::mem::take(&mut b.groups), &std::mem::take(&mut b.inlines), &std::mem::take(&mut b.impls), &lane, &mut b.running)?;
                 if b.running.is_none() { b.counts.owner += 1; }
+                if b.trace { eprintln!("compile beside: {start:.1?} {n} groups submitted in {:.1?}{}", b.begun.elapsed() - start, if b.running.is_none() { ", compiled here" } else { "" }); }
             }
             Ok(())
         })();
@@ -118,12 +123,14 @@ impl<C: Core> Elab<C> {
     }
 
     fn install_compiled(&mut self, b: &mut Beside<C>) -> R<()> {
-        let Some(job) = b.running.take() else { return Ok(()) };
+        let Some(mut job) = b.running.take() else { return Ok(()) };
+        let (start, ready) = (b.begun.elapsed(), job.ready());
         // A batch whose compiler threw has logged its error.
         if let Err(x) = (b.install)(self, job) {
             b.counts.failed += 1;
             if b.trace { eprintln!("compile beside: failed: {}", self.failure_text(x)); }
         }
+        if b.trace { eprintln!("compile beside: {start:.1?} installed in {:.1?}{}", b.begun.elapsed() - start, if ready { "" } else { ", waiting for it" }); }
         Ok(())
     }
 
@@ -138,7 +145,7 @@ impl<C: Core> Elab<C> {
         });
         b.counts.waits += 1;
         b.counts.waited += start.elapsed();
-        if b.trace { eprintln!("compile beside: settled for {why} in {:?}, {n} groups here", start.elapsed()); }
+        if b.trace { eprintln!("compile beside: {:.1?} settled for {why} in {:.1?}, {n} groups here", b.begun.elapsed(), start.elapsed()); }
         self.beside = Some(b);
         r
     }
