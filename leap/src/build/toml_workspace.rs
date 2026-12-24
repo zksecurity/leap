@@ -1874,10 +1874,94 @@ fn is_full_sha1(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// Read regular Git metadata with a stamp only when it stayed stable across the read.
+fn git_file(path: &Path) -> Option<(String, lean_rt::prims::io::CapturedStamp)> {
+    let (_, stamp) = super::plan_cache::file_stamps(path)?;
+    let bytes = std::fs::read_to_string(path).ok()?;
+    if super::plan_cache::stamp(path)? != stamp {
+        return None;
+    }
+    let (len, modified, dev, ino) = stamp.parts();
+    Some((bytes, lean_rt::prims::io::CapturedStamp { len, modified, dev, ino }))
+}
+
+/// Git can redirect a checkout or rewrite its URL outside .git/config. Only
+/// consult the checkout files directly when the usual configuration applies.
+/// Track missing files and unset overrides too, without storing credentials.
+fn git_context() -> Option<Observed> {
+    use lean_rt::prims::io::CapturedReadContent;
+
+    let mut obs = Observed::default();
+    for key in [
+        "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_NOSYSTEM",
+        "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
+    ] {
+        if std::env::var_os(key).is_some() {
+            return None;
+        }
+        obs.env.insert(key.into());
+        obs.captured.env.insert(key.into(), None);
+    }
+    let mut env = |key: &str| {
+        let value = std::env::var(key).ok();
+        obs.env.insert(key.into());
+        obs.captured.env.insert(key.into(), value.clone());
+        value.map(PathBuf::from)
+    };
+    let home = env("HOME")?;
+    let xdg = env("XDG_CONFIG_HOME").filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| home.join(".config"));
+    // A Git installed under another prefix can use a different system config.
+    // Notice a new git earlier on PATH even when PATH itself is unchanged.
+    let path = env("PATH")?;
+    let mut found_git = false;
+    for dir in std::env::split_paths(&path) {
+        let git = dir.join("git");
+        if !git.is_absolute() {
+            return None;
+        }
+        let exists = git.try_exists().ok()?;
+        obs.stat.insert(git.clone());
+        if exists {
+            let resolved = std::fs::canonicalize(&git).ok()?;
+            if resolved != Path::new("/usr/bin/git") {
+                return None;
+            }
+            obs.real.insert(git.clone());
+            obs.captured.real.insert(git.clone(), Some(resolved));
+            obs.captured.stat.insert(git, 1);
+            found_git = true;
+            break;
+        }
+        obs.captured.stat.insert(git, 0);
+    }
+    if !found_git {
+        return None;
+    }
+    for file in [PathBuf::from("/etc/gitconfig"), home.join(".gitconfig"), xdg.join("git/config")] {
+        let path = std::path::absolute(file).ok()?;
+        let content = if path.try_exists().ok()? {
+            let (text, stamp) = git_file(&path)?;
+            if text.lines().any(|line| {
+                let s = line.trim_start().to_ascii_lowercase();
+                s.starts_with("[include") || s.starts_with("[url") || s.starts_with("[remote")
+            }) {
+                return None;
+            }
+            (Some(stamp), CapturedReadContent::Hash(blake3::hash(text.as_bytes()).to_hex().to_string()))
+        } else {
+            (None, CapturedReadContent::Kind(0))
+        };
+        obs.read.insert(path.clone());
+        obs.captured.read.insert(path, content);
+    }
+    Some(obs)
+}
+
 /// Fast-verify an already-materialized git dependency without spawning git subprocesses when
 /// `.git/HEAD` is detached at `rev` and `.git/config` has `origin` at `url`; otherwise fall back
 /// to read-only git queries (or return `Fallback` if checkout/fetch/warning is needed).
-fn verify_git_dep(obs: &mut super::plan_cache::ObservedRecorder, repo_dir: &Path, url: &str, rev: &str) -> bool {
+fn verify_git_dep(obs: &mut super::plan_cache::ObservedRecorder, repo_dir: &Path, url: &str, rev: &str, direct: bool) -> bool {
     let git_dir = repo_dir.join(".git");
     if !path_exists_observed(obs, &git_dir) {
         return false;
@@ -1895,7 +1979,8 @@ fn verify_git_dep(obs: &mut super::plan_cache::ObservedRecorder, repo_dir: &Path
     // Fast path: regular `.git` directory with detached HEAD == `rev` and matching `[remote "origin"] url`.
     let head_path = git_dir.join("HEAD");
     let config_path = git_dir.join("config");
-    if is_full_sha1(rev)
+    if direct
+        && is_full_sha1(rev)
         && let Some(head_text) = read_observed_file(obs, &head_path)
         && head_text.trim() == rev
         && let Some(cfg_text) = read_observed_file(obs, &config_path)
@@ -1917,6 +2002,71 @@ fn verify_git_dep(obs: &mut super::plan_cache::ObservedRecorder, repo_dir: &Path
     head_rev == rev
 }
 
+/// In a plan made by Lake, replace the materializer's three queries by the same
+/// checkout observations as native resolution. Only accept the exact queries for
+/// a known checkout, with HEAD and origin matching what Git actually returned.
+/// A lakefile's own queries remain inputs, even if it also asks for a diff.
+pub(crate) fn record_git_checkouts(obs: &mut Observed, checkouts: &[(String, PathBuf)]) {
+    if checkouts.is_empty() || obs.captured.incomplete || obs.captured.spawned.len() != obs.spawned.len()
+        || !super::plan_cache::can_cache(obs)
+    {
+        return;
+    }
+    record_materialization(obs, checkouts, git_context());
+}
+
+fn record_materialization(obs: &mut Observed, checkouts: &[(String, PathBuf)], context: Option<Observed>) {
+    use lean_rt::prims::io::CapturedReadContent;
+
+    let mut used_context = false;
+    for (_, repo) in checkouts {
+        let Ok(repo) = std::path::absolute(repo) else { continue };
+        let mut queries = obs.spawned.iter().enumerate().filter(|(_, s)| s.cwd == repo);
+        let (Some((i, url)), Some((j, rev)), Some((k, diff)), None) =
+            (queries.next(), queries.next(), queries.next(), queries.next()) else { continue };
+        if j != i + 1 || k != j + 1
+            || [url, rev, diff].iter().any(|q| !q.inherit_env || !q.env.is_empty())
+            || !url.capture_stdout || url.args != ["remote", "get-url", "origin"]
+            || !rev.capture_stdout || rev.args != ["rev-parse", "--verify", "--end-of-options", "HEAD"]
+            || diff.capture_stdout || diff.args != ["diff", "--exit-code", "HEAD"]
+            || !matches!(obs.captured.spawned[k], Some((Some(_), _)))
+        {
+            continue;
+        }
+        // The diff decides a live diagnostic, not what the plan builds.
+        obs.spawned.remove(k);
+        obs.captured.spawned.remove(k);
+        let git = repo.join(".git");
+        let head = git.join("HEAD");
+        let config = git.join("config");
+        if context.is_none() || obs.read.contains(&head) || obs.read.contains(&config) {
+            continue;
+        }
+        let (Some((raw_head, head_stamp)), Some((raw_config, config_stamp))) =
+            (git_file(&head), git_file(&config)) else { continue };
+        let Some(origin) = git_config_origin_url(&raw_config) else { continue };
+        let matches = |idx: usize, value: &str| {
+            let hash = blake3::hash(format!("{value}\n").as_bytes());
+            matches!(&obs.captured.spawned[idx], Some((Some(0), h)) if h == hash.to_hex().as_str())
+        };
+        if !is_full_sha1(raw_head.trim()) || !matches(j, raw_head.trim()) || !matches(i, &origin) {
+            continue;
+        }
+        for (path, text, stamp) in [(head, raw_head, head_stamp), (config, raw_config, config_stamp)] {
+            let hash = blake3::hash(text.as_bytes()).to_hex().to_string();
+            obs.read.insert(path.clone());
+            obs.captured.read.insert(path, (Some(stamp), CapturedReadContent::Hash(hash)));
+        }
+        obs.spawned.drain(i..=j);
+        obs.captured.spawned.drain(i..=j);
+        used_context = true;
+    }
+    if used_context && let Some(mut extra) = context {
+        obs.captured.extend_from(std::mem::take(&mut extra.captured));
+        super::plan_cache::merge(obs, extra);
+    }
+}
+
 fn git_config_origin_url(cfg: &str) -> Option<String> {
     let mut in_origin = false;
     let mut found = None;
@@ -1925,14 +2075,22 @@ fn git_config_origin_url(cfg: &str) -> Option<String> {
         if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
             continue;
         }
-        if line.starts_with('[') && line.ends_with(']') {
+        if line.starts_with('[') {
+            // Accept the ordinary clone syntax only. Git handles comments after
+            // headers, alternate remote spellings, includes and URL rewrites.
             in_origin = line == "[remote \"origin\"]";
+            if !in_origin && line != "[core]" && !(line.starts_with("[branch \"") && line.ends_with("\"]")) {
+                return None;
+            }
             continue;
         }
         if in_origin
             && let Some((k, v)) = line.split_once('=')
             && k.trim().eq_ignore_ascii_case("url")
         {
+            if found.is_some() {
+                return None;
+            }
             found = Some(v.trim().to_owned());
         }
     }
@@ -2214,6 +2372,8 @@ pub fn resolve_workspace(
         Vec::new()
     };
 
+    let mut git_checkouts = Vec::new();
+    let git_inputs = std::cell::OnceCell::new();
     let mut pkg_entries: FxHashMap<LeanName, ManifestEntry> = FxHashMap::default();
     let rel_pkgs_dir = if let Some(ref m) = manifest {
         if !m.packages.is_empty() && m.packages_dir.as_deref() != Some(root_pkg.packages_dir.as_str()) {
@@ -2272,10 +2432,12 @@ pub fn resolve_workspace(
                     let rel_git = format!("{rel_pkgs_dir}/{}", entry.name.to_string_unescaped());
                     let git_dir = join_relative(ws_dir, Path::new(&rel_git));
                     let eff_url = pkg_url_map.get(&entry.name).map(String::as_str).unwrap_or(url.as_str());
-                    if !verify_git_dep(&mut obs, &git_dir, eff_url, rev) {
+                    let direct = git_inputs.get_or_init(git_context).is_some();
+                    if !verify_git_dep(&mut obs, &git_dir, eff_url, rev, direct) {
                         // Dependency not yet materialized or at a different rev/url: fall back to Lake.
                         return NativeTomlResult::Fallback;
                     }
+                    git_checkouts.push((entry.name.to_string_unescaped(), git_dir));
                     match sub_dir {
                         Some(sub) => format!("{rel_git}/{sub}"),
                         None => rel_git,
@@ -2485,6 +2647,7 @@ pub fn resolve_workspace(
         libs: libs_meta,
         exes: exes_meta,
         packages: packages_meta,
+        git_checkouts,
         env,
         root_lean_options: Some(root_lean_options),
         root_lean_args: root.lean.more_lean_args.clone(),
@@ -2492,13 +2655,102 @@ pub fn resolve_workspace(
         root_server_options: Some(root_server_options),
     };
 
-    let (observed, snapshot) = obs.into_parts(given);
+    let (mut observed, mut snapshot) = obs.into_parts(given);
+    if let Some(Some(extra)) = git_inputs.into_inner() {
+        let combined = snapshot.as_ref().and_then(|snap| {
+            let inputs = super::plan_cache::snapshot_from_observed(&extra, given)?;
+            super::plan_cache::merge_with_snapshot(&observed, snap, &extra, &inputs)
+        });
+        if let Some((all, snap)) = combined {
+            observed = all;
+            snapshot = Some(snap);
+        } else {
+            snapshot = None;
+        }
+    }
     NativeTomlResult::Resolved { catalog, observed, snapshot, mutated: false }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ambiguous_origin_needs_git() {
+        let config = "[remote \"origin\"]\n  url = local\n";
+        assert_eq!(git_config_origin_url(config).as_deref(), Some("local"));
+        for extra in [
+            "[REMOTE \"origin\"]\n url = other",
+            "[remote  \"origin\"]\n url = other",
+            "[remote \"origin\"] # comment\n url = other",
+            "[include] # comment\n path = other",
+            "[url \"other\"] ; mirror\n insteadOf = local",
+            "[extensions] # comment\n worktreeConfig = true",
+        ] {
+            assert_eq!(git_config_origin_url(&format!("{config}{extra}")), None, "{extra}");
+        }
+    }
+
+    #[test]
+    fn materialization_queries_must_match_the_observed_checkout() {
+        let repo = std::env::temp_dir().join(format!("leap-observe-git-{}", std::process::id()));
+        let git = repo.join(".git");
+        std::fs::create_dir_all(&git).unwrap();
+        let rev = "0123456789012345678901234567890123456789";
+        std::fs::write(git.join("HEAD"), format!("{rev}\n")).unwrap();
+        std::fs::write(git.join("config"), "[remote \"origin\"]\n\turl = local\n").unwrap();
+        let checkouts = vec![("dep".to_owned(), repo.clone())];
+        let query = |args: &[&str], capture_stdout| Spawn {
+            cmd: "git".into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            cwd: repo.clone(),
+            env: Vec::new(),
+            inherit_env: true,
+            capture_stdout,
+        };
+        let mut obs = Observed::default();
+        obs.spawned.push(query(&["remote", "get-url", "origin"], true));
+        obs.spawned.push(query(&["rev-parse", "--verify", "--end-of-options", "HEAD"], true));
+        obs.spawned.push(query(&["diff", "--exit-code", "HEAD"], false));
+        let answer = |s: &str| Some((Some(0), blake3::hash(s.as_bytes()).to_hex().to_string()));
+        obs.captured.spawned = vec![answer("local\n"), answer(&format!("{rev}\n")), Some((Some(1), String::new()))];
+        let mut ordinary = obs.clone();
+        record_materialization(&mut ordinary, &checkouts, Some(Observed::default()));
+        assert!(ordinary.spawned.is_empty());
+        assert!(ordinary.captured.spawned.is_empty());
+        assert!(ordinary.read.contains(&git.join("HEAD")));
+        assert!(ordinary.read.contains(&git.join("config")));
+        assert!(ordinary.captured.read.values().all(|(stamp, _)| stamp.is_some()));
+        assert!(super::super::plan_cache::snapshot_from_observed(&ordinary, &[]).is_some());
+
+        let mut incomplete = obs.clone();
+        incomplete.captured.spawned[2] = None;
+        record_git_checkouts(&mut incomplete, &checkouts);
+        assert_eq!(incomplete.spawned, obs.spawned);
+
+        let mut external = obs.clone();
+        record_materialization(&mut external, &checkouts, None);
+        assert_eq!(external.spawned, obs.spawned[..2]);
+
+        let mut other = obs.clone();
+        other.spawned.push(other.spawned[2].clone());
+        other.captured.spawned.push(Some((Some(1), String::new())));
+        record_materialization(&mut other, &checkouts, Some(Observed::default()));
+        assert_eq!(other.spawned.len(), 4, "a lakefile's own diff must still invalidate the plan");
+
+        for wrong in [0, 1] {
+            let mut changed = obs.clone();
+            changed.captured.spawned[wrong] = answer("other\n");
+            record_materialization(&mut changed, &checkouts, Some(Observed::default()));
+            assert_eq!(changed.spawned, obs.spawned[..2]);
+            assert_eq!(changed.captured.spawned.len(), 2);
+            assert!(changed.read.is_empty());
+        }
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        record_materialization(&mut obs, &checkouts, Some(Observed::default()));
+        assert_eq!(obs.spawned.len(), 2, "Git resolves symbolic HEAD");
+        std::fs::remove_dir_all(repo).unwrap();
+    }
 
     #[test]
     fn concurrent_pkg_config_writers() {
