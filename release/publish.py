@@ -201,37 +201,41 @@ def state(tag: str) -> str:
     return next(("draft" if r["isDraft"] else "public" for r in releases if r["tagName"] == tag), "none")
 
 
-def compare(release: Release, out: Path) -> list[str]:
-    """The platforms of RELEASE that the public one lacks, by the SHA-256 GitHub records of each file it stores: its other
-    files are OUT's. SHA256SUMS says which platforms it has; a run that ended while it added one can have left some of
-    that one's files, or no SHA256SUMS."""
+def lacking(release: Release, out: Path) -> list[str]:
+    """The files of OUT that the public RELEASE lacks, in the order they are added, by the SHA-256 GitHub records of each
+    file it stores. The files it has are OUT's, x86-64's among them always. SHA256SUMS says which platforms it has whole; it
+    is replaced last, so that one of an addition that broke off has its files as far as they came, and a release without
+    SHA256SUMS has every platform's."""
     found = json.loads(run("gh", "api", f"repos/{REPO}/releases/tags/{release.tag}"))["assets"]
     assets = {a["name"]: a["digest"] for a in found if a["state"] == "uploaded"}
-    listed, have = assets.pop("SHA256SUMS", None), [] if release.files("linux-x86_64")[-1] not in assets else ["linux-x86_64"]
-    others = [p for p in release.builds if p != "linux-x86_64"]
+    if unknown := sorted(name for name, digest in assets.items() if not digest):
+        raise Refused(f"{release.tag} is published with {', '.join(unknown)}, of which GitHub records no digest")
+    platforms = list(release.builds)  # linux-x86_64 first
+    whole, listed = platforms, assets.pop("SHA256SUMS", None)
     if listed is not None:
-        # The first platforms of the order they are in: x86-64 alone, or with those after it.
-        known = {hashlib.sha256(sums(release, out, ps).encode()).hexdigest(): ps for ps in (have + others[:n] for n in range(len(others) + 1))}
-        if (ps := known.get(listed.removeprefix("sha256:"))) is None:
+        known = {f"sha256:{hashlib.sha256(sums(release, out, ps).encode()).hexdigest()}": ps for ps in (platforms[:n] for n in range(1, len(platforms) + 1))}
+        if listed not in known:
             raise Refused(f"{release.tag} is published without this SHA256SUMS")
-        have = ps
-    for platform in release.builds:
+        whole = known[listed]
+    names = []
+    for platform in platforms:
         for name in release.files(platform):
             digest = assets.pop(name, None)
-            if digest != f"sha256:{sha256(out / name)}" and (platform in have or digest is not None):
+            if digest is None and platform not in whole:
+                names.append(name)
+            elif digest != f"sha256:{sha256(out / name)}":
                 raise Refused(f"{release.tag} is published without this {name}")
     if assets:
         raise Refused(f"{release.tag} is published with {', '.join(sorted(assets))} too")
-    return [p for p in release.builds if p not in have] if listed is not None else [p for p in release.builds]
+    return names if listed is not None and whole == platforms else [*names, "SHA256SUMS"]
 
 
-def add(release: Release, out: Path, platforms: list[str]) -> None:
-    """OUT's files of PLATFORMS added to the public RELEASE, then the SHA256SUMS that names them in the other's place:
-    until then install.sh finds none for them. An install that asks for it in the moment between the two fails, and
-    succeeds when it is run again."""
-    names = [name for p in platforms for name in release.files(p)]
-    run("gh", "release", "upload", release.tag, "-R", REPO, "--clobber", *(out / name for name in names))
-    run("gh", "release", "upload", release.tag, "-R", REPO, "--clobber", out / "SHA256SUMS")
+def add(release: Release, out: Path, names: list[str]) -> None:
+    """OUT's files NAMES, which the public RELEASE lacks, added to it one by one, each in the place of what a broken upload
+    left of it, SHA256SUMS last and in the other's: until then install.sh finds no build of the new platform. An install in the moment between the two SHA256SUMS fails, and succeeds
+    when it is run again."""
+    for name in names:
+        run("gh", "release", "upload", release.tag, "-R", REPO, "--clobber", out / name)
 
 
 def upload(release: Release, out: Path) -> bool:
@@ -239,8 +243,7 @@ def upload(release: Release, out: Path) -> bool:
     platform it lacked added."""
     match state(release.tag):
         case "public":
-            if lacking := compare(release, out):
-                add(release, out, lacking)
+            add(release, out, lacking(release, out))
             return False
         case "draft":
             run("gh", "release", "delete", release.tag, "-R", REPO, "--yes")
