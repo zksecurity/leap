@@ -747,7 +747,7 @@ fn install_prefetched_artifact_timed(
             let _ = meta.with_live_kernel(|kernel| kernel.flush_imports());
         }
         let saved_shared = if isolated_repack {
-            match super::driver::build_isolated_kernel_for(cx, k) {
+            match super::driver::build_isolated_kernel_for(cx, k, module) {
                 Ok(iso) => {
                     let prev = cx.e.m.kernel.replace(iso);
                     cx.e.m.kernel_in_isolated = true;
@@ -3415,7 +3415,7 @@ impl<'a> Zygote<'a> {
             };
             let need_isolated = !self.cx.e.m.root_kernels.sources.can_install(k as u32, self.cx.artifacts.direct_imports(k), item.prefetched.special_names());
             let target = if need_isolated {
-                RepackTarget::Isolated(super::driver::build_isolated_kernel_for(self.cx, k))
+                RepackTarget::Isolated(super::driver::build_isolated_kernel_for(self.cx, k, &native.name))
             } else {
                 self.kernels += 1;
                 let sock_name = format!("leap-repack-{}-{k}-{}", std::process::id(), self.kernels);
@@ -9709,7 +9709,10 @@ mod stand_in_validation_tests {
         let sources = &meta.root_kernels.sources;
         assert!(meta.kernel_deferred.is_empty());
         assert_eq!(sources.imported.iter().map(|(m, _, _)| m.index).collect::<Vec<_>>(), [0, 1]);
-        let replay = |imports: &[u32]| sources.closure(imports).into_iter().map(|(m, _, cached)| (m.index, *cached)).collect::<Vec<_>>();
+        let replay = |imports: &[u32]| {
+            sources.replay_plan(meta.modules.as_ref().unwrap(), imports, crate::kernel::worker::ReplayFor::ImportRoot, |j| layout.names[j as usize].clone())
+                .unwrap().sections.into_iter().map(|(m, _, cached)| (m.index, cached)).collect::<Vec<_>>()
+        };
         assert_eq!(replay(&[3]), [(2, true), (3, true)]);
         assert_eq!(replay(&[4, 3]), [(2, true), (4, true), (3, true)]);
         assert_eq!(sources.special_owners["Lean.trustCompiler"], 1);
@@ -9866,7 +9869,10 @@ mod stand_in_validation_tests {
         assert!(!cached);
         assert_eq!(fs::read(saved.path).unwrap(), sec0);
         assert!(meta.root_kernels.sources.replay_section(0, [0; 32]).is_err());
-        assert_eq!(meta.root_kernels.sources.closure(&[3]).iter().map(|e| e.0.index).collect::<Vec<_>>(), [1, 2, 3]);
+        let plan = meta.root_kernels.sources.replay_plan(meta.modules.as_ref().unwrap(), &[3],
+            crate::kernel::worker::ReplayFor::ImportRoot, |j| layout.names[j as usize].clone()).unwrap();
+        assert!(plan.use_image);
+        assert_eq!(plan.sections.iter().map(|e| e.0.index).collect::<Vec<_>>(), [1, 2, 3]);
         assert!(meta.kernel_deferred.is_empty());
         assert_eq!(meta.kernel_replayed.iter().map(|&(i, _, c)| (i, c)).collect::<Vec<_>>(), vec![(1, false), (2, true), (3, true)]);
         let k = meta.kernel.as_mut().unwrap();

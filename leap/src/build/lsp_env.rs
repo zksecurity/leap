@@ -1293,6 +1293,13 @@ impl LspSession {
         if let Some(live_name) = target_kernel_name {
             native_module.name = live_name;
         }
+        // The editor restores only the file's transitive imports. If any were excluded from
+        // the shared worker, begin and resume the file on the same isolated worker and live name.
+        if cx.e.m.kernel.is_some() && !cx.e.m.root_kernels.sources.excluded.is_empty() {
+            let kernel = driver::build_isolated_kernel_for(&cx, target_k, &native_module.name).map_err(|e| (0, e))?;
+            cx.e.m.kernel = Some(kernel);
+            cx.e.m.kernel_in_isolated = true;
+        }
         let kernel_cp0 = if let Some(kernel) = &mut cx.e.m.kernel {
             kernel
                 .begin_module_async(native_module.clone())

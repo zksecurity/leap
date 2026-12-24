@@ -1255,7 +1255,7 @@ fn build_with(
                     .expect("an isolated module index")
                     .parse()
                     .expect("a module index");
-                match build_isolated_kernel_for(&cx, isolated_k) {
+                match build_isolated_kernel_for(&cx, isolated_k, cx.artifacts.name(isolated_k)) {
                     Ok(kernel) => {
                         cx.e.m.kernel = Some(kernel);
                         cx.e.m.kernel_in_isolated = true;
@@ -1615,7 +1615,7 @@ fn build_with(
                         let imports_excluded = !sources.excluded.is_empty()
                             && sources.excluded.iter().any(|&ex| ex != k as u32 && loaded.contains(ex));
                         if imports_excluded {
-                            match build_isolated_kernel_for(&cx, k) {
+                            match build_isolated_kernel_for(&cx, k, cx.artifacts.name(k)) {
                                 Ok(isolated) => {
                                     saved_shared_kernel = cx.e.m.kernel.replace(isolated);
                                     cx.e.m.kernel_in_isolated = true;
@@ -1646,7 +1646,7 @@ fn build_with(
                     drop(cx.e.take_module_messages());
                     let _ = discard_prefix(&mut cx, m, start);
                     start = cx.e.m.env.len();
-                    match build_isolated_kernel_for(&cx, k) {
+                    match build_isolated_kernel_for(&cx, k, cx.artifacts.name(k)) {
                         Ok(isolated) => {
                             saved_shared_kernel = cx.e.m.kernel.replace(isolated);
                             cx.e.m.kernel_in_isolated = true;
@@ -6376,7 +6376,7 @@ fn install_stand_in(cx: &mut Cx, m: &str, k: usize, s: StandIn, limits: &crate::
                 && !meta.root_kernels.sources.can_install(k as u32, cx.artifacts.direct_imports(k), &stand_in_special)
         };
         let saved_shared = if need_isolated {
-            let iso = build_isolated_kernel_for(cx, k).map_err(OleanError::retryable)?;
+            let iso = build_isolated_kernel_for(cx, k, cx.artifacts.name(k)).map_err(OleanError::retryable)?;
             let prev = cx.e.m.kernel.replace(iso);
             cx.e.m.kernel_in_isolated = true;
             prev
@@ -6903,48 +6903,19 @@ fn store_artifact_opt(cx: &mut Cx, k: usize, origin: crate::artifact::Origin, co
     Ok(Some(artifact))
 }
 
-/// A prefix or projected image can leave gaps even among dependency modules. Compare kernel
-/// slots, retaining elaborator indices and import order for the sections that need replay.
-fn isolated_replay_indices(
-    sources: &crate::kernel::worker::KernelSources,
-    use_image: bool,
-    loaded: impl Iterator<Item = u32>,
-    current: u32,
-) -> impl Iterator<Item = u32> {
-    let mut installed = FxHashSet::default();
-    if use_image && let Some((_, sections)) = &sources.image {
-        installed.extend(sections.iter().map(|&(slot, _)| slot));
-    }
-    loaded.filter(move |&j| j != current && !installed.contains(&sources.image_index(j)))
-}
-
-/// Open an isolated kernel worker for module `k`. Reuse the image only when all its protected-name
-/// owners are imported, then replay the rest of the import closure in topological order.
-pub(super) fn build_isolated_kernel_for(cx: &Cx, k: usize) -> Result<crate::kernel::worker::BuildKernel, String> {
+/// Open a build or editor worker with the target's actual kernel name and import closure.
+pub(super) fn build_isolated_kernel_for(cx: &Cx, k: usize, target: &str) -> Result<crate::kernel::worker::BuildKernel, String> {
     let modules = cx.e.m.modules.as_ref().expect("the build's modules");
-    let loaded = modules.loaded(k as u32);
     let sources = &cx.e.m.root_kernels.sources;
-    let use_image = sources.image.is_some() && !sources.image_conflicts_with(|o| o != k as u32 && loaded.contains(o));
-    let deps = cx.artifacts.deps_len();
-    let mut register = Vec::new();
-    let mut imported = Vec::new();
-    for index in isolated_replay_indices(sources, use_image, loaded.iter(), k as u32) {
-        let j = index as usize;
-        let (at, from_cache) = if !use_image && (j < deps || sources.workspace_image.contains_key(&index)) {
-            let expected = cx.artifacts.kernel_hash(j)
-                .ok_or_else(|| format!("missing kernel hash for {}", cx.artifacts.name(j)))?;
-            sources.replay_section(index, expected)
-                .map_err(|e| format!("isolated kernel for {}: {e}", cx.artifacts.name(k)))?
-        } else {
-            let (_, at, from_cache) = sources.section_for(index)
-                .ok_or_else(|| format!("isolated kernel for {}: missing imported section for {}", cx.artifacts.name(k), cx.artifacts.name(j)))?;
-            (at.clone(), *from_cache)
-        };
-        register.push((sources.image_index(index), cx.artifacts.name(j).to_owned()));
-        imported.push((cx.artifacts.native(j, modules), at, from_cache));
+    let imports: Vec<_> = modules.import_indices(k as u32).collect();
+    let plan = sources.replay_plan(modules, &imports, crate::kernel::worker::ReplayFor::Module,
+        |j| cx.artifacts.name(j as usize).to_owned()).map_err(|(_, why)| format!("isolated kernel for {target}: {why}"))?;
+    for (module, at, _) in &plan.sections {
+        if cx.artifacts.kernel_hash(module.index as usize) != Some(at.hash) {
+            return Err(format!("kernel section hash mismatch for {}", module.name));
+        }
     }
-    register.push((sources.image_index(k as u32), cx.artifacts.name(k).to_owned()));
-    crate::kernel::worker::BuildKernel::open_isolated(sources, use_image, &register, imported)
+    crate::kernel::worker::BuildKernel::open_isolated(sources, plan, k as u32, target)
 }
 
 /// The constants the constants `cs` mention, in their types and values.
@@ -7836,22 +7807,6 @@ mod tests {
         for bad in [("A", [9; 32], [11; 32]), ("B", [2; 32], [0; 32])] {
             assert!(super::project_kernel_slots(2, 8, &entries, [bad].into_iter()).is_none());
         }
-    }
-
-    #[test]
-    fn isolated_replay_keeps_dependency_suffixes_and_projected_gaps() {
-        let mut sources = crate::kernel::worker::KernelSources {
-            image: Some(("prefix".into(), vec![(0, [0; 32]), (1, [1; 32])])),
-            ..Default::default()
-        };
-        // Dependencies 0..4, workspace import 4 and current module 5.
-        let replay = |sources: &crate::kernel::worker::KernelSources, use_image| {
-            super::isolated_replay_indices(sources, use_image, 0..=5, 5).collect::<Vec<_>>()
-        };
-        assert_eq!(replay(&sources, true), [2, 3, 4]);
-        sources.image_slots = Some((vec![0, 4, 1, 5], 6));
-        assert_eq!(replay(&sources, true), [1, 3, 4]);
-        assert_eq!(replay(&sources, false), [0, 1, 2, 3, 4]);
     }
 
     #[test]

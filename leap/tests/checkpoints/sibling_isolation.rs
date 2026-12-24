@@ -1821,5 +1821,23 @@ fn import_root_over_image_deps_and_excluded_workspace() {
         for m in ["App.KeepDep", "App.ExclWs", "App.RootImageDep", "App.RootExcl"] {
             assert!(warm.artifacts.contains_key(m), "warm-j{lanes}: missing artifact for {m}");
         }
+        if lanes == "1" {
+            let mut cmd = Command::new("python3");
+            cmd.args(["-B", "tests/fixtures/lsp_excluded_import.py"])
+                .arg(&leap)
+                .arg(&ws)
+                .env("HOME", &home)
+                .env("ELAN_HOME", &elan)
+                .env("LEAP_TOOLCHAIN", toolchain_set())
+                .env("LEAP_NATIVE", "off")
+                .env("LEAP_NO_INSTR", "1")
+                .env("LAKE_NO_CACHE", "1")
+                .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
+                .env_remove("LEAN_PATH")
+                .env_remove("LEAP_LEAN_PATH")
+                .env_remove("LEAP_BUILD_CACHE");
+            let out = run_fixture_command(&mut cmd);
+            assert!(out.status.success(), "opening and editing App.RootExcl failed: {}", String::from_utf8_lossy(&out.stderr));
+        }
     }
 }

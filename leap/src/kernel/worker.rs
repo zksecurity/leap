@@ -204,7 +204,7 @@ pub struct SectionAt {
 }
 
 /// What a build's kernel was given besides its modules' checks, which an import root's kernel takes again
-/// ([`BuildKernel::open_root`]): the dependencies' image and its sections, the modules named, the sections of the build's
+/// ([`BuildKernel::open_root_with`]): the dependencies' image and its sections, the modules named, the sections of the build's
 /// modules it installed or committed, in order, and the partial definitions the modules export as axioms.
 #[derive(Clone, Default)]
 pub struct KernelSources {
@@ -246,6 +246,17 @@ pub struct KernelSources {
     pub dep_store: Option<std::path::PathBuf>,
     /// Artifact hashes of dependency modules `0..deps`, matching `dep_store`.
     pub dep_artifacts: std::sync::Arc<[crate::artifact::Hash]>,
+}
+
+/// An import root can mint a copy of a protected name for its own declarations. A build or
+/// editor module needs the exact name free. Replayed sections keep their keys in both cases.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReplayFor { Module, ImportRoot }
+
+#[derive(Default)]
+pub(crate) struct ReplayPlan {
+    pub use_image: bool,
+    pub sections: Vec<(NativeModule, SectionAt, bool)>,
 }
 
 impl KernelSources {
@@ -308,24 +319,81 @@ impl KernelSources {
         module
     }
 
-    /// Replay each section after its imports. A client can be excluded immediately while its
-    /// parent is still deferred, so neither the shared nor the excluded list determines the order.
-    pub(crate) fn closure(&self, imports: &[u32]) -> Vec<&(NativeModule, SectionAt, bool)> {
-        let sections: FxHashMap<_, _> = self.imported.iter().chain(&self.excluded_sections)
-            .map(|entry| (entry.0.index, entry)).collect();
-        let mut seen = FxHashSet::default();
+    /// Resolve the whole import graph before opening a worker. For each logical module there is
+    /// exactly one choice: keep its image slot, replay that slot from its producer, or replay a
+    /// recorded section outside the image. Only the image directory uses mapped indices.
+    pub(crate) fn replay_plan(
+        &self,
+        modules: &crate::modules::Modules,
+        imports: &[u32],
+        purpose: ReplayFor,
+        name: impl Fn(u32) -> String,
+    ) -> Result<ReplayPlan, (u32, String)> {
+        if imports.is_empty() && purpose == ReplayFor::ImportRoot {
+            return Ok(ReplayPlan::default());
+        }
+        // Exclusion and installation order can both differ from import order.
+        let mut loaded = FxHashSet::default();
         let mut stack: Vec<_> = imports.iter().rev().map(|&i| (i, false)).collect();
-        let mut ordered = Vec::new();
+        let mut order = Vec::new();
         while let Some((i, expanded)) = stack.pop() {
-            let Some(&entry) = sections.get(&i) else { continue };
             if expanded {
-                ordered.push(entry);
-            } else if seen.insert(i) {
+                order.push(i);
+            } else if loaded.insert(i) {
                 stack.push((i, true));
-                stack.extend(entry.0.imports.iter().rev().map(|&(j, _)| (j, false)));
+                stack.extend(modules.import_indices(i).rev().map(|j| (j, false)));
             }
         }
-        ordered
+        let image: FxHashMap<_, _> = self.image.iter().flat_map(|(_, sections)| sections.iter().copied()).collect();
+        let in_image = |i| image.get(&self.image_index(i)).copied();
+        let conflict = self.dep_special_owners.iter().any(|(key, &owner)| {
+            !loaded.contains(&owner) && in_image(owner).is_some() && (purpose == ReplayFor::Module
+                || self.excluded_special_names.iter().any(|(i, names)| loaded.contains(i) && names.contains(key)))
+        });
+        let use_image = self.image.is_some() && !conflict;
+        if use_image && order.iter().all(|&i| in_image(i).is_some()) {
+            return Ok(ReplayPlan { use_image, sections: Vec::new() });
+        }
+        let recorded: FxHashMap<_, _> = self.imported.iter().chain(&self.excluded_sections)
+            .map(|entry| (entry.0.index, entry)).collect();
+        let mut sections = Vec::new();
+        let mut hashes = FxHashMap::default();
+        for i in order {
+            let (at, cached) = if let Some(hash) = in_image(i) {
+                if use_image {
+                    hashes.insert(i, hash);
+                    continue;
+                }
+                self.replay_section(i, hash).map_err(|why| (i, why))?
+            } else if let Some((_, at, cached)) = recorded.get(&i) {
+                (at.clone(), *cached)
+            } else {
+                return Err((i, format!("missing kernel section for {}", name(i))));
+            };
+            let mut direct = Vec::new();
+            for j in modules.import_indices(i) {
+                let Some(&hash) = hashes.get(&j) else {
+                    return Err((j, format!("missing import of {}", name(i))));
+                };
+                direct.push((j, hash));
+            }
+            hashes.insert(i, at.hash);
+            let (expose_all, expose_private_of) = modules.body_visibility(i);
+            let native = NativeModule {
+                index: i, name: name(i), imports: direct, partial_axioms: Vec::new(),
+                expose_all, expose_private_of, unexposed_defs: self.unexposed_defs.get(&i).cloned().unwrap_or_default(),
+            };
+            sections.push((native, at, cached));
+        }
+        let batch = (!self.partial_axioms.is_empty() && sections.len() >= crate::build::artifacts::PARTIAL_AXIOM_BATCH_THRESHOLD)
+            .then(|| crate::build::artifacts::PartialAxiomIndex::new(&self.partial_axioms, modules));
+        for (module, _, _) in &mut sections {
+            module.partial_axioms = match &batch {
+                Some(index) => index.seen_axioms(&self.partial_axioms, modules, module.index),
+                None => crate::build::artifacts::module_partial_axioms(&self.partial_axioms, modules, module.index),
+            };
+        }
+        Ok(ReplayPlan { use_image, sections })
     }
 
     /// Whether module `k` with direct imports `imports` and declared special names `special_names` can be installed
@@ -381,43 +449,6 @@ impl KernelSources {
             }
         }
         out
-    }
-
-    /// Membership uses mapped slots. A dependency suffix replayed separately is outside the image.
-    pub(crate) fn image_contains(&self, owner: u32) -> bool {
-        let slot = self.image_index(owner);
-        self.image.as_ref().is_some_and(|(_, sections)| sections.iter().any(|&(i, _)| i == slot))
-    }
-
-    /// Whether `self.image` contains any protected-name owner outside `loaded`.
-    pub(crate) fn image_conflicts_with(&self, loaded: impl Fn(u32) -> bool) -> bool {
-        self.dep_special_owners.values().any(|&owner| !loaded(owner) && self.image_contains(owner))
-    }
-
-    /// Whether loading `self.image` for an import root with transitive closure `loaded` and workspace sections
-    /// `imported` would conflict with any replayed section's protected names. Fresh declarations inside a root always
-    /// mint copies for protected names (`Input::declaration_name`), so an unrelated protected owner in `self.image`
-    /// only conflicts when a replayed excluded workspace section in `imported` declares that protected name.
-    pub(crate) fn root_image_conflicts_with(
-        &self,
-        imported: &[&(NativeModule, SectionAt, bool)],
-        loaded: impl Fn(u32) -> bool,
-    ) -> bool {
-        if self.image.is_none() || self.dep_special_owners.is_empty() || self.excluded_special_names.is_empty() {
-            return false;
-        }
-        imported.iter().any(|(m, _, _)| {
-            self.excluded_special_names.get(&m.index).is_some_and(|names| {
-                names.iter().any(|name| {
-                    self.dep_special_owners.get(name).is_some_and(|&owner| !loaded(owner) && self.image_contains(owner))
-                })
-            })
-        })
-    }
-
-    /// Find the recorded section (imported or excluded) of workspace module `index`.
-    pub(crate) fn section_for(&self, index: u32) -> Option<&(NativeModule, SectionAt, bool)> {
-        self.imported.iter().chain(self.excluded_sections.iter()).find(|(m, _, _)| m.index == index)
     }
 }
 
@@ -2242,40 +2273,28 @@ impl BuildKernel {
         Ok(kernel)
     }
 
-    /// An isolated kernel worker for a module whose protected names (or an excluded import) are incompatible with
-    /// the shared kernel: starts either over `sources.image` (when `use_image` is true and `sources.image` has no
-    /// conflicting protected-name owners) or completely empty, registers `register`, and replays only `imported`.
-    pub fn open_isolated(
+    /// Open a build or editor worker with exactly the planned imports and the live target.
+    pub(crate) fn open_isolated(
         sources: &KernelSources,
-        use_image: bool,
-        register: &[(u32, String)],
-        imported: Vec<(NativeModule, SectionAt, bool)>,
+        plan: ReplayPlan,
+        target: u32,
+        name: &str,
     ) -> Result<Self, String> {
-        let trust_log = sources.trust_log.as_deref();
-        let trusted_store = (!use_image).then(|| sources.dep_store.as_deref()).flatten();
-        let mut kernel = Self::start_with_trust_log_and_store(trust_log, trusted_store)?;
-        let mut in_image = rustc_hash::FxHashSet::default();
-        if use_image && let Some((path, sections)) = sources.image.as_ref() {
-            let img_unexposed = sources.image_hidden(&sources.unexposed_defs, sections);
-            kernel.load_bootstrap_image(path, sections.clone(), img_unexposed)?;
-            in_image.extend(sections.iter().map(|&(k, _)| k));
+        let trusted_store = if plan.use_image { None } else { sources.dep_store.as_deref() };
+        let mut kernel = Self::start_with_trust_log_and_store(sources.trust_log.as_deref(), trusted_store)?;
+        if plan.use_image {
+            let (path, sections) = sources.image.as_ref().expect("planned image");
+            let hidden = sources.image_hidden(&sources.unexposed_defs, sections);
+            kernel.load_bootstrap_image(path, sections.clone(), hidden)?;
         }
-        let pending: Vec<(u32, String)> = register.iter()
-            .filter(|(index, _)| !in_image.contains(index))
-            .cloned()
+        let register: Vec<_> = plan.sections.iter()
+            .map(|(m, _, _)| (sources.image_index(m.index), m.name.clone()))
+            .chain(std::iter::once((sources.image_index(target), name.to_owned())))
             .collect();
-        if !pending.is_empty() {
-            kernel.register_modules(&pending)?;
-        }
-        for (module, at, from_user_cache) in imported {
-            let mut mapped = sources.image_module(module.clone());
-            if in_image.contains(&mapped.index) {
-                continue;
-            }
-            if let Some(names) = sources.unexposed_defs.get(&module.index) {
-                mapped.unexposed_defs = names.clone();
-            }
-            if from_user_cache {
+        kernel.register_modules(&register)?;
+        for (module, at, cached) in plan.sections {
+            let mapped = sources.image_module(module);
+            if cached {
                 kernel.import_cached_section_async(mapped, at)?;
             } else {
                 kernel.import_section_async(mapped, at)?;
@@ -2329,47 +2348,12 @@ impl BuildKernel {
         *self = Self::Background(new);
     }
 
-    /// A kernel of its own for import root `root` (a running Lean program's environment of its own imports,
-    /// `Core::import_root`): a new worker over the dependencies' image `sources` has, with the sections of the build's
-    /// modules among the root's imports, which enters the root's view. Its declarations reach no module's section.
-    /// `imported` are the imported sections of the root's import closure, in installation order, with their partial
-    /// axioms. `own_from` is the environment's length when the root was made ([`Worker::own_from`]).
-    #[allow(clippy::too_many_arguments)]
-    pub fn open_root(
-        sources: &KernelSources,
-        use_image: bool,
-        imported: &[(NativeModule, SectionAt, bool)],
-        root: u32,
-        name: &str,
-        imports: &[u32],
-        partial_axioms: &[(u32, WireName)],
-        expose_all: bool,
-        expose_private_of: &[u32],
-        own_from: usize,
-    ) -> Result<Self, String> {
-        let trust_log = sources.trust_log.as_deref();
-        let trusted_store = (!use_image && !imports.is_empty()).then(|| sources.dep_store.as_deref()).flatten();
-        Self::open_root_with(
-            || Self::start_with_trust_log_and_store(trust_log, trusted_store),
-            sources,
-            use_image,
-            imported,
-            root,
-            name,
-            imports,
-            partial_axioms,
-            expose_all,
-            expose_private_of,
-            own_from,
-        )
-    }
-
+    /// Open an import root over the sections selected when its environment was made.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_root_with(
         start: impl FnOnce() -> Result<Self, String>,
         sources: &KernelSources,
-        use_image: bool,
-        imported: &[(NativeModule, SectionAt, bool)],
+        plan: &ReplayPlan,
         root: u32,
         name: &str,
         imports: &[u32],
@@ -2396,11 +2380,10 @@ impl BuildKernel {
             w.done()?;
             return Ok(kernel);
         }
-        let mut in_image = rustc_hash::FxHashSet::default();
-        if use_image && let Some((path, sections)) = sources.image.as_ref() {
+        if plan.use_image {
+            let (path, sections) = sources.image.as_ref().expect("planned image");
             w.request(&Request::LoadRootImage(path.clone(), sections.clone()));
             w.done()?;
-            in_image.extend(sections.iter().map(|&(k, _)| k));
             let img_unexposed = sources.image_hidden(&sources.unexposed_defs, sections);
             if !img_unexposed.is_empty() {
                 w.request(&Request::RegisterUnexposedDefs(img_unexposed));
@@ -2410,35 +2393,19 @@ impl BuildKernel {
             w.request(&Request::NewRoot);
             w.done()?;
         }
-        let mut seen_reg = in_image.clone();
-        let mut pending_reg: Vec<(u32, String)> = Vec::new();
-        for &(idx, ref nm) in &sources.registered {
-            if seen_reg.insert(idx) {
-                pending_reg.push((idx, nm.clone()));
-            }
-        }
-        for (module, _, _) in imported {
-            let mapped = sources.image_index(module.index);
-            if seen_reg.insert(mapped) {
-                pending_reg.push((mapped, module.name.clone()));
-            }
-        }
+        let pending_reg: Vec<_> = plan.sections.iter()
+            .map(|(m, _, _)| (sources.image_index(m.index), m.name.clone()))
+            .collect();
         if !pending_reg.is_empty() {
             w.request(&Request::RegisterModules(pending_reg));
             w.done()?;
         }
         let mut in_flight = 0usize;
-        for (module, at, from_user_cache) in imported {
-            let mut mapped = sources.image_module(module.clone());
-            if in_image.contains(&mapped.index) {
-                continue;
-            }
+        for (module, at, from_user_cache) in &plan.sections {
+            let mapped = sources.image_module(module.clone());
             if in_flight >= 32 {
                 w.done()?;
                 in_flight -= 1;
-            }
-            if let Some(names) = sources.unexposed_defs.get(&module.index) {
-                mapped.unexposed_defs = names.clone();
             }
             let sec = crate::build::partial::kernel_section(at);
             if *from_user_cache {
@@ -7531,8 +7498,7 @@ mod tests {
             BuildKernel::open_root_with(
                 || BuildKernel::open_session_on(parent_pid),
                 &KernelSources::default(),
-                false,
-                &[],
+                &ReplayPlan::default(),
                 1,
                 "_leap_import_root_1",
                 &[],
@@ -10441,8 +10407,7 @@ mod tests {
         let mut root_k = BuildKernel::open_root_with(
             || BuildKernel::start_bin_with_trust(&bin, None, trust_log.clone(), false, None),
             &sources,
-            true,
-            &[(m1.clone(), at1.clone(), false)],
+            &ReplayPlan { use_image: true, sections: vec![(m1.clone(), at1.clone(), false)] },
             2,
             "RootM2",
             &[1],
@@ -10992,8 +10957,7 @@ mod tests {
         let mut root_k = BuildKernel::open_root_with(
             || BuildKernel::start_bin_with_trust(&bin, None, trust_log.clone(), false, None),
             &sources,
-            true,
-            &[(m1.clone(), at1.clone(), false), (m4.clone(), at4.clone(), true)],
+            &ReplayPlan { use_image: true, sections: vec![(m1.clone(), at1.clone(), false), (m4.clone(), at4.clone(), true)] },
             5,
             "RootM5",
             &[4],
@@ -11179,21 +11143,72 @@ mod tests {
     }
 
     #[test]
-    fn only_protected_owners_in_mapped_image_slots_block_image_reuse() {
-        let mut sources = KernelSources {
-            image_slots: Some((vec![3, 0], 4)),
-            image: Some(("projected".into(), vec![(0, [0; 32])])),
-            ..Default::default()
-        };
-        let workspace = native(2);
-        let section = SectionAt { path: "ws".into(), offset: 0, len: 1, hash: [1; 32] };
-        sources.record_excluded(workspace, section, true, &["False".into()]);
-        for owner in [0, 1] {
-            sources.dep_special_owners.insert("False".into(), owner);
-            let closure = sources.closure(&[2]);
-            assert_eq!(sources.image_conflicts_with(|_| false), owner == 1);
-            assert_eq!(sources.root_image_conflicts_with(&closure, |_| false), owner == 1);
-            assert!(!sources.root_image_conflicts_with(&closure, |i| i == owner));
+    fn replay_plan_covers_diamonds_with_projected_images_gaps_and_exclusions() {
+        // 0 is shared by 1 and 2, both imported by 3. Module 4 is an unrelated protected owner.
+        let edge = |j| (j, true, false, false);
+        let modules = crate::modules::Modules::from_import_graph(
+            &[vec![], vec![edge(0)], vec![edge(0)], vec![edge(1), edge(2)], vec![]], &[false; 5],
+        );
+        let slots = [3, 0, 7, 5, 1];
+        // For each required module: missing, shared, excluded, image, image plus shared,
+        // or an image slot whose backing artifact is missing. Only closed images are valid.
+        for code in 0..6usize.pow(4) {
+            let state: [usize; 4] = std::array::from_fn(|i| code / 6usize.pow(i as u32) % 6);
+            let image = |i: usize| state[i] >= 3;
+            if (image(1) || image(2)) && !image(0) || image(3) && !(image(1) && image(2)) {
+                continue;
+            }
+            for owner_present in [false, true] {
+                let mut sources = KernelSources { image_slots: Some((slots.to_vec(), 8)), ..Default::default() };
+                let mut directory = Vec::new();
+                if owner_present {
+                    directory.push((slots[4], [4; 32]));
+                }
+                sources.dep_special_owners.insert("False".into(), 4);
+                // Install in reverse order to decouple recording order from replay order.
+                for i in (0..4).rev() {
+                    let k = i as u32;
+                    let at = SectionAt { path: format!("M{i}").into(), hash: [i as u8; 32], len: 1, offset: 0 };
+                    if image(i) {
+                        directory.push((slots[i], at.hash));
+                        if state[i] != 5 {
+                            sources.workspace_image.insert(k, (at.clone(), true));
+                        }
+                    }
+                    match state[i] {
+                        1 | 4 => sources.imported.push((native(k), at, true)),
+                        2 => sources.record_excluded(native(k), at, false, &["False".into()]),
+                        _ => {}
+                    }
+                }
+                if !directory.is_empty() {
+                    sources.image = Some(("image".into(), directory));
+                }
+                for purpose in [ReplayFor::Module, ReplayFor::ImportRoot] {
+                    let conflict = owner_present && (purpose == ReplayFor::Module || state.contains(&2));
+                    let keep = sources.image.is_some() && !conflict;
+                    let plan = sources.replay_plan(&modules, &[3, 2, 3], purpose, |i| format!("M{i}"));
+                    if state.contains(&0) || (!keep && state.contains(&5)) {
+                        assert!(plan.is_err(), "{state:?}");
+                        continue;
+                    }
+                    let plan = plan.unwrap();
+                    assert_eq!(plan.use_image, keep, "{state:?}");
+                    let mut installed = [false; 4];
+                    for i in 0..4 { installed[i] = keep && image(i); }
+                    for (module, at, cached) in plan.sections {
+                        let i = module.index as usize;
+                        assert!(!installed[i], "{state:?}: duplicate {i}");
+                        assert_eq!(at.hash, [i as u8; 32]);
+                        assert_eq!(cached, state[i] != 2);
+                        let expected: Vec<_> = modules.import_indices(module.index).map(|j| (j, [j as u8; 32])).collect();
+                        assert_eq!(module.imports, expected);
+                        assert!(module.imports.iter().all(|&(j, _)| installed[j as usize]), "{state:?}: early {i}");
+                        installed[i] = true;
+                    }
+                    assert!(installed.into_iter().all(|present| present), "{state:?}");
+                }
+            }
         }
     }
 
@@ -11341,19 +11356,17 @@ mod tests {
         owners.insert(2, vec!["False".into()]);
         sources.set_dependencies(dep_store.clone(), [art0_hash, art1_hash, art2_hash].into(), &owners);
         assert!(sources.replay_section(1, k0_hash).is_err());
-        let (at0, cache0) = sources.replay_section(0, k0_hash).unwrap();
-        let (at1, cache1) = sources.replay_section(1, k1_hash).unwrap();
-        assert!(cache0 && cache1);
-        sources.record_excluded(m3.clone(), at3.clone(), false, &["False".into()]);
-
-        // 1. Image-only dependency M1 (transitively imports protected M0) while unrelated M2 owns `False` in image:
-        //    no workspace section conflicts with image -> `use_image = true` loads image directly without dropping M1.
-        assert!(!sources.root_image_conflicts_with(&[], |o| o == 0 || o == 1));
+        sources.record_excluded(m3, at3, false, &["False".into()]);
+        let modules = crate::modules::Modules::from_import_graph(
+            &[vec![], vec![(0, true, false, false)], vec![], vec![(1, true, false, false)]], &[false; 4],
+        );
+        let name = |i: u32| ["Dep0", "Dep1", "DepOther", "WsExcl"][i as usize].to_owned();
+        let dep = sources.replay_plan(&modules, &[1], ReplayFor::ImportRoot, name).unwrap();
+        assert!(dep.use_image && dep.sections.is_empty());
         let mut root_dep = BuildKernel::open_root_with(
             || BuildKernel::start_bin_with_trust(&bin, None, trust_log.clone(), false, None),
             &sources,
-            true,
-            &[],
+            &dep,
             4,
             "RootDepOnly",
             &[1],
@@ -11370,15 +11383,16 @@ mod tests {
         root_dep.check(&st, &env, &[&fresh_in_root]).unwrap();
         drop(root_dep);
 
-        // 2. Excluded workspace module M3 (declaring protected `False` over M1) conflicts with M2 in image:
-        //    `root_image_conflicts_with` disables image, and replaying M0 + M1 from `dep_store` + M3 over `NewRoot` succeeds.
-        let m3_entry = (m3.clone(), at3.clone(), false);
-        assert!(sources.root_image_conflicts_with(&[&m3_entry], |o| o == 0 || o == 1 || o == 3));
+        // A recorded dependency can also be present in the image. Only one copy may reach the worker.
+        sources.imported.push((m1, at1, true));
+        let workspace = sources.replay_plan(&modules, &[3], ReplayFor::ImportRoot, name).unwrap();
+        assert!(!workspace.use_image);
+        assert_eq!(workspace.sections.iter().map(|(m, _, cached)| (m.index, *cached)).collect::<Vec<_>>(),
+            [(0, true), (1, true), (3, false)]);
         let mut root_excl = BuildKernel::open_root_with(
             || BuildKernel::start_bin_with_trust(&bin, None, trust_log.clone(), false, sources.dep_store.as_deref()),
             &sources,
-            false,
-            &[(m0, at0, cache0), (m1, at1, cache1), m3_entry],
+            &workspace,
             5,
             "RootExclWs",
             &[3],
@@ -11394,6 +11408,22 @@ mod tests {
         let fresh_excl = Const { name: st.names.of("FreshExclAx"), lparams: vec![], ty: false_c, kind: Kind::Axiom, unsafe_: false };
         root_excl.check(&st, &env, &[&fresh_excl]).unwrap();
         drop(root_excl);
+
+        // A live editor target can have a different registration from the saved file in the image.
+        let plan = sources.replay_plan(&modules, &[3], ReplayFor::Module, name).unwrap();
+        assert!(!plan.use_image);
+        let live = NativeModule {
+            name: "__leap_lsp_live__App.Target".into(), imports: vec![(3, k3_hash)], ..native(4)
+        };
+        let mut editor = BuildKernel::open_isolated(&sources, plan, live.index, &live.name).unwrap();
+        for _ in 0..2 {
+            editor.begin_module(live.clone()).unwrap();
+            assert!(editor.declared(&st, wval_n));
+            assert!(!editor.declared(&st, oval_n));
+            editor.check(&st, &env, &[&fresh_excl]).unwrap();
+            editor.rollback_module().unwrap();
+        }
+        drop(editor);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -906,79 +906,34 @@ impl Core for Meta {
         let current_loaded = current.map(|c| modules.loaded(c));
         let workspace_start = self.root_kernels.sources.workspace_start;
         let mut uses_workspace = false;
-        let mut image_only = self.root_kernels.sources.image.is_some();
-        let mut check_loaded = |j: u32| -> bool {
-            if workspace_start.is_some_and(|ws| j >= ws) {
-                if !current_loaded.as_ref().is_some_and(|cl| cl.contains(j)) {
-                    return false;
+        let indices: Vec<_> = imports.iter().map(|&(i, ..)| i).collect();
+        if let Some(start) = workspace_start {
+            for &i in &indices {
+                for j in modules.loaded(i).iter().filter(|&j| j >= start) {
+                    if !current_loaded.as_ref().is_some_and(|cl| cl.contains(j)) {
+                        return Err(ImportRootError::NotLoaded(modules.name(j)));
+                    }
+                    uses_workspace = true;
                 }
-                uses_workspace = true;
             }
-            let sources = &self.root_kernels.sources;
-            if sources.image.is_none() || sources.image_contains(j) {
-                return true;
-            }
-            image_only = false;
-            sources.section_for(j).is_some()
+        }
+        let sources = &self.root_kernels.sources;
+        let plan = if self.kernel.is_none() && sources.image.is_none() && sources.imported.is_empty() && sources.excluded.is_empty() {
+            // An elaborator without a kernel worker has no sections to install.
+            Default::default()
+        } else {
+            sources.replay_plan(modules, &indices, crate::kernel::worker::ReplayFor::ImportRoot, |j| self.st.names.display(modules.name(j)))
+                .map_err(|(i, _)| ImportRootError::NotLoaded(modules.name(i)))?
         };
-        if let Some(&(i, ..)) = imports.iter().find(|&&(i, ..)| !check_loaded(i)) {
-            return Err(ImportRootError::NotLoaded(modules.name(i)));
-        }
-        for &(i, ..) in &imports {
-            let closure = modules.loaded(i);
-            if let Some(j) = closure.iter().find(|&j| !check_loaded(j)) {
-                return Err(ImportRootError::NotLoaded(modules.name(j)));
-            }
-        }
         let r = modules.add_module(root, &imports, is_module);
         modules.set_server_level(r, server);
         let visible = modules.visible(r);
-        let root_loaded = std::cell::LazyCell::new(|| modules.loaded(r));
         let (view, order) = (modules.view(&visible), modules.import_order(r, &visible));
-        let sources = &self.root_kernels.sources;
         let partial_axioms = crate::build::artifacts::seen_as_axioms(&sources.partial_axioms, modules, &visible);
-        let imports: Vec<u32> = imports.iter().map(|&(i, ..)| i).collect();
-        let ws_closure = if image_only { Vec::new() } else { sources.closure(&imports) };
-        let use_image = sources.image.is_some()
-            && !sources.root_image_conflicts_with(&ws_closure, |o| o != r && root_loaded.contains(o));
-        // A root that skips the image replays its loaded subset before the recorded suffix.
-        // The image is closed under imports, and its section digests use mapped kernel slots.
-        let mut sections = Vec::new();
-        if !use_image && !imports.is_empty() && let Some((_, image)) = &sources.image {
-            let hashes: rustc_hash::FxHashMap<_, _> = image.iter().copied().collect();
-            let indices: Vec<_> = root_loaded.iter().filter(|&j| j != r && hashes.contains_key(&sources.image_index(j))).collect();
-            let batch = (!sources.partial_axioms.is_empty() && indices.len() >= crate::build::artifacts::PARTIAL_AXIOM_BATCH_THRESHOLD)
-                .then(|| crate::build::artifacts::PartialAxiomIndex::new(&sources.partial_axioms, modules));
-            for j in indices {
-                let name = self.st.names.display(modules.name(j));
-                let (at, cached) = sources.replay_section(j, hashes[&sources.image_index(j)])
-                    .unwrap_or_else(|e| panic!("replaying {name} for import root: {e}"));
-                let imports = modules.import_indices(j).into_iter()
-                    .map(|d| (d, hashes[&sources.image_index(d)])).collect();
-                let partial_axioms = match &batch {
-                    Some(index) => index.seen_axioms(&sources.partial_axioms, modules, j),
-                    None => crate::build::artifacts::module_partial_axioms(&sources.partial_axioms, modules, j),
-                };
-                let (expose_all, expose_private_of) = modules.body_visibility(j);
-                let unexposed_defs = sources.unexposed_defs.get(&j).cloned().unwrap_or_default();
-                let native = crate::kernel::worker::NativeModule {
-                    index: j, name, imports, partial_axioms, expose_all, expose_private_of, unexposed_defs,
-                };
-                sections.push((native, at, cached));
-            }
-        }
-        let batch_axioms = (!sources.partial_axioms.is_empty() && ws_closure.len() >= crate::build::artifacts::PARTIAL_AXIOM_BATCH_THRESHOLD)
-            .then(|| crate::build::artifacts::PartialAxiomIndex::new(&sources.partial_axioms, modules));
-        sections.extend(ws_closure.into_iter().map(|(module, at, from_user_cache)| {
-            let partial_axioms = match &batch_axioms {
-                Some(index) => index.seen_axioms(&sources.partial_axioms, modules, module.index),
-                None => crate::build::artifacts::module_partial_axioms(&sources.partial_axioms, modules, module.index),
-            };
-            (crate::kernel::worker::NativeModule { partial_axioms, ..module.clone() }, at.clone(), *from_user_cache)
-        }));
         let (expose_all, expose_private_of) = modules.body_visibility(r);
         self.root_kernels.add_root(r, crate::meta::realize::Root {
-            name: self.st.names.display(root), imports, partial_axioms, expose_all, expose_private_of, sections, own_from: self.env.len(), use_image,
+            name: self.st.names.display(root), imports: indices, partial_axioms, expose_all, expose_private_of,
+            plan, own_from: self.env.len(),
         });
         Ok(ImportRoot { environment: self.import_root_environment(root), view, order, uses_workspace })
     }
