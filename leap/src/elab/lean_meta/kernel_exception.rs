@@ -4,19 +4,23 @@
 #![forbid(unsafe_code)]
 use crate::elab::lean_meta::lend::Lend as _;
 use super::{MetaHost, env, handles, state, syntax};
-use crate::core::Core;
+use crate::core::{Core, KernelReport, RefusalSource};
+use crate::env::{Const, Store};
 use crate::expr::{BI, E, Expr};
 use crate::kernel::report::{Binder, Exception, Level as RLevel, Part, Report, Term};
 use crate::level::Level;
+use crate::meta::Transparency;
 use crate::name::Name;
 use lean_rt::interp::{R, Rt};
 use lean_rt::obj::*;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 type H<C> = MetaHost<C>;
 
 /// The report's names, levels and terms as the engine's: terms on demand, a local by its free variable.
 struct Reader<'a> {
     rep: &'a Report,
+    source: &'a RefusalSource,
     names: Vec<Name>,
     levels: Vec<Level>,
     terms: Vec<Option<Expr>>,
@@ -25,10 +29,10 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     fn binder(&self, m: &mut impl Core, b: Binder, i: usize) -> (Name, BI) {
-        // A binder of an earlier declaration's constructor type: its name and kind there.
+        // A binder of a constructor's type (in the failing block or an earlier declaration): its name and kind there.
         if b.name.is_none()
             && let Some((c, k)) = b.origin
-            && let Some(mut t) = m.find(self.names[c as usize]).map(|c| c.ty)
+            && let Some(mut t) = find_decl(m, self.source, self.names[c as usize]).map(|c| c.ty)
         {
             for _ in 0..k {
                 let E::Pi(_, _, _, body) = m.st_ref().get(t) else { break };
@@ -122,7 +126,7 @@ struct Read {
     provisional: Vec<crate::env::Const>,
 }
 
-fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report) -> Read {
+fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report, source: &RefusalSource) -> Read {
     let e = rt.elab();
     let saved = e.m.lctx();
     // The exception's local context is its own locals only.
@@ -147,21 +151,48 @@ fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report) -> Read {
         };
         levels.push(x);
     }
-    let mut r = Reader { rep, names, levels, terms: vec![None; rep.terms.len()], locals: Vec::new() };
+    let mut r = Reader { rep, source, names, levels, terms: vec![None; rep.terms.len()], locals: Vec::new() };
     // The kernel's locals, then its bound context, whose terms refer to the bound locals before them by index.
     let free = rep.locals.len() - rep.bound as usize;
+    let use_query_locals = !source.query_locals.is_empty() && source.query_locals.len() == free;
+    let mut orig_query_fvars: Vec<u32> = Vec::new();
+    for (i, l) in rep.locals[..free].iter().enumerate() {
+        let e = rt.elab();
+        let k_ty = r.term(&mut e.m, l.ty);
+        let k_val = l.value.map(|v| r.term(&mut e.m, v));
+        let (n, bi, ty, value) = if use_query_locals {
+            let ql = &source.query_locals[i];
+            let orig_ty = replace_fvars(e.m.st(), ql.ty, &orig_query_fvars, &r.locals);
+            let orig_val = ql.value.map(|v| replace_fvars(e.m.st(), v, &orig_query_fvars, &r.locals));
+            let ty = adopt_if_same(e.m.st(), k_ty, orig_ty);
+            let value = match (k_val, orig_val) {
+                (Some(kv), Some(ov)) => Some(adopt_if_same(e.m.st(), kv, ov)),
+                (kv, _) => kv,
+            };
+            orig_query_fvars.push(ql.fvar_id);
+            (ql.name, ql.bi, ty, value)
+        } else {
+            let (n, bi) = r.binder(&mut e.m, l.binder, i);
+            (n, bi, k_ty, k_val)
+        };
+        let x = e.m.push_local(n, ty, value, bi, false);
+        r.locals.push(x);
+    }
+    let lctx_after_free = rt.elab().m.lctx();
     let mut bound: Vec<Expr> = Vec::new();
-    for (i, l) in rep.locals.iter().enumerate() {
+    let mut bound_info: Vec<(Expr, Option<Expr>)> = Vec::new();
+    for (offset, l) in rep.locals[free..].iter().enumerate() {
+        let i = free + offset;
         let e = rt.elab();
         let (n, bi) = r.binder(&mut e.m, l.binder, i);
         let ty = r.term(&mut e.m, l.ty);
         let value = l.value.map(|v| r.term(&mut e.m, v));
-        let (ty, value) = if i < free { (ty, value) } else {
-            let st = e.m.st();
-            (st.instantiate_rev(ty, &bound), value.map(|v| st.instantiate_rev(v, &bound)))
-        };
+        let st = e.m.st();
+        let ty = st.instantiate_rev(ty, &bound);
+        let value = value.map(|v| st.instantiate_rev(v, &bound));
+        bound_info.push((ty, value));
         let x = e.m.push_local(n, ty, value, bi, false);
-        if i < free { r.locals.push(x) } else { bound.push(x) }
+        bound.push(x);
     }
     // The kernel's environment at the refusal: the constants it installed provisionally, kept temporarily in the
     // engine while formatting / type-inferring mismatch terms and attached to the exception's checked environment
@@ -170,9 +201,13 @@ fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report) -> Read {
     let mut provisional = Vec::with_capacity(rep.provisional.len());
     for (n, ps, ty) in &rep.provisional {
         let e = rt.elab();
-        let ty = r.term(&mut e.m, *ty);
+        let cname = r.names[*n as usize];
+        let mut ty = r.term(&mut e.m, *ty);
+        if let Some(orig) = find_decl(&e.m, source, cname).cloned() {
+            ty = adopt_if_same(e.m.st(), ty, orig.ty);
+        }
         let c = crate::env::Const {
-            name: r.names[*n as usize],
+            name: cname,
             lparams: ps.iter().map(|&p| r.names[p as usize]).collect(),
             ty,
             kind: crate::env::Kind::Axiom,
@@ -182,72 +217,688 @@ fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report) -> Read {
         provisional.push(c);
     }
     let e = rt.elab();
+    let roots = collect_roots(&mut e.m, source, use_query_locals, &orig_query_fvars, &r.locals);
     let mut term = |i: u32| {
         let t = r.term(&mut e.m, i);
         e.m.st().instantiate_rev(t, &bound)
     };
-    let (kind, name, exprs, msg): (usize, Option<u32>, Vec<Expr>, &str) = match &rep.exception {
-        Exception::UnknownConstant { name } => (0, Some(*name), vec![], ""),
-        Exception::AlreadyDeclared { name } => (1, Some(*name), vec![], ""),
-        Exception::DeclTypeMismatch { name, expected_type, given_type } => (2, Some(*name), vec![term(*expected_type), term(*given_type)], ""),
-        Exception::DeclHasMVars { name, expr } => (3, Some(*name), vec![term(*expr)], ""),
-        Exception::DeclHasFVars { name, expr } => (4, Some(*name), vec![term(*expr)], ""),
-        Exception::FunExpected { expr } => (5, None, vec![term(*expr)], ""),
-        Exception::TypeExpected { expr } => (6, None, vec![term(*expr)], ""),
-        Exception::LetTypeMismatch { name, given_type, expected_type } => (7, Some(*name), vec![term(*given_type), term(*expected_type)], ""),
-        Exception::ExprTypeMismatch { expr, expected_type } => (8, None, vec![term(*expr), term(*expected_type)], ""),
+    let (kind, name, exprs, msg): (usize, Option<Name>, Vec<Expr>, &str) = match &rep.exception {
+        Exception::UnknownConstant { name } => (0, Some(r.names[*name as usize]), vec![], ""),
+        Exception::AlreadyDeclared { name } => (1, Some(r.names[*name as usize]), vec![], ""),
+        Exception::DeclTypeMismatch { name, expected_type, given_type } => {
+            let mut expected = term(*expected_type);
+            let mut given = term(*given_type);
+            let decl_name = r.names[*name as usize];
+            if let Some(decl) = find_decl(&e.m, source, decl_name).cloned() {
+                expected = adopt_if_same(e.m.st(), expected, decl.ty);
+                if let Some(val) = decl.ready_value() {
+                    let rec = named_kernel_type(&mut e.m, val, given, false);
+                    given = if rec != given { rec } else { adopt_lam_spine_to_pi(e.m.st(), given, val) };
+                }
+            }
+            (2, Some(decl_name), vec![expected, given], "")
+        }
+        Exception::DeclHasMVars { name, expr } => {
+            let mut expr = term(*expr);
+            let decl_name = r.names[*name as usize];
+            if let Some(decl) = find_decl(&e.m, source, decl_name).cloned() {
+                expr = recover_decl_expr(e.m.st(), expr, &decl);
+            }
+            (3, Some(decl_name), vec![expr], "")
+        }
+        Exception::DeclHasFVars { name, expr } => {
+            let mut expr = term(*expr);
+            let decl_name = r.names[*name as usize];
+            if let Some(decl) = find_decl(&e.m, source, decl_name).cloned() {
+                expr = recover_decl_expr(e.m.st(), expr, &decl);
+            }
+            (4, Some(decl_name), vec![expr], "")
+        }
+        Exception::FunExpected { expr } => {
+            let mut expr = term(*expr);
+            recover_site_expr(&mut e.m, &roots, lctx_after_free, &bound, &bound_info, &mut expr, &mut []);
+            (5, None, vec![expr], "")
+        }
+        Exception::TypeExpected { expr } => {
+            let mut expr = term(*expr);
+            recover_site_expr(&mut e.m, &roots, lctx_after_free, &bound, &bound_info, &mut expr, &mut []);
+            (6, None, vec![expr], "")
+        }
+        Exception::LetTypeMismatch { name, given_type, expected_type } => {
+            let mut given = term(*given_type);
+            let mut expected = term(*expected_type);
+            let mut let_name = r.names[*name as usize];
+            recover_site_let(&mut e.m, &roots, lctx_after_free, &bound, &bound_info, &mut let_name, &mut given, &mut expected);
+            (7, Some(let_name), vec![given, expected], "")
+        }
+        Exception::ExprTypeMismatch { expr, expected_type } => {
+            let mut expr = term(*expr);
+            let mut expected = term(*expected_type);
+            recover_site_expr(&mut e.m, &roots, lctx_after_free, &bound, &bound_info, &mut expr, &mut [&mut expected]);
+            (8, None, vec![expr, expected], "")
+        }
         Exception::AppTypeMismatch { app, fn_type, arg_type } => {
-            let (app, fn_type, arg_type) = (term(*app), term(*fn_type), term(*arg_type));
+            let mut app = term(*app);
+            let mut fn_type = term(*fn_type);
+            let mut arg_type = term(*arg_type);
+            recover_site_expr(&mut e.m, &roots, lctx_after_free, &bound, &bound_info, &mut app, &mut [&mut fn_type, &mut arg_type]);
             let (fn_type, arg_type) = app_mismatch_types(&mut e.m, app, fn_type, arg_type);
             (9, None, vec![app, fn_type, arg_type], "")
         }
-        Exception::InvalidProj { proj } => (10, None, vec![term(*proj)], ""),
-        Exception::ThmTypeIsNotProp { name, ty } => (11, Some(*name), vec![term(*ty)], ""),
+        Exception::InvalidProj { proj } => {
+            let mut proj = term(*proj);
+            recover_site_expr(&mut e.m, &roots, lctx_after_free, &bound, &bound_info, &mut proj, &mut []);
+            (10, None, vec![proj], "")
+        }
+        Exception::ThmTypeIsNotProp { name, ty } => {
+            let mut ty = term(*ty);
+            let decl_name = r.names[*name as usize];
+            if let Some(decl) = find_decl(&e.m, source, decl_name).cloned() {
+                ty = adopt_if_same(e.m.st(), ty, decl.ty);
+            }
+            (11, Some(decl_name), vec![ty], "")
+        }
         Exception::Other(m) => (12, None, vec![], m.as_str()),
         Exception::DeterministicTimeout => (13, None, vec![], ""),
         Exception::ExcessiveMemory => (14, None, vec![], ""),
         Exception::DeepRecursion => (15, None, vec![], ""),
         Exception::Interrupted => (16, None, vec![], ""),
     };
-    let name = name.map(|n| r.names[n as usize]);
     Read { kind, name, exprs, msg: msg.to_string(), saved, aux, provisional }
 }
 
+fn find_decl<'a>(m: &'a impl Core, source: &'a RefusalSource, name: Name) -> Option<&'a Const> {
+    source.decls.iter().find(|c| c.name == name)
+        .or_else(|| m.env_get(name))
+        .or_else(|| m.find(name))
+}
+
+fn collect_roots(
+    m: &mut impl Core, source: &RefusalSource, use_query_locals: bool, orig_query_fvars: &[u32], locals: &[Expr],
+) -> Vec<Expr> {
+    let mut roots = Vec::new();
+    if !source.query_terms.is_empty() && use_query_locals {
+        for &qt in &source.query_terms {
+            roots.push(replace_fvars(m.st(), qt, orig_query_fvars, locals));
+        }
+    }
+    for c in &source.decls {
+        roots.push(c.ty);
+        if let Some(val) = c.ready_value() {
+            roots.push(val);
+        }
+    }
+    roots
+}
+
+fn recover_decl_expr(st: &mut Store, expr: Expr, decl: &Const) -> Expr {
+    if same_up_to_binders(st, expr, decl.ty) {
+        return adopt_binders(st, expr, decl.ty);
+    }
+    if let Some(val) = decl.ready_value() && same_up_to_binders(st, expr, val) {
+        return adopt_binders(st, expr, val);
+    }
+    expr
+}
+
+fn replace_fvars(st: &mut Store, e: Expr, old_ids: &[u32], new_fvars: &[Expr]) -> Expr {
+    if old_ids.is_empty() || !st.ex.has_fvar(e) || !st.ex.closed(e) {
+        return e;
+    }
+    let abs = st.abstract_fvars(e, old_ids);
+    st.instantiate_rev(abs, new_fvars)
+}
+
 /// The types of an application type mismatch with their binders named: the kernel's terms keep no binder names or
-/// kinds where it instantiated a declaration's type, which `inferType` and `ensurePi` (`whnf`) of the function and
-/// the argument give back. Each is the inferred one where that is the kernel's up to binder names and kinds.
+/// kinds where it instantiated a declaration's type, which `inferType` and `ensurePi` (`whnf` at `Transparency::All`)
+/// of the function and the argument give back.
 fn app_mismatch_types(m: &mut impl Core, app: Expr, fn_type: Expr, arg_type: Expr) -> (Expr, Expr) {
     let E::App(f, a) = m.st_ref().get(app) else { return (fn_type, arg_type) };
-    (named_type(m, f, fn_type, true), named_type(m, a, arg_type, false))
+    (named_kernel_type(m, f, fn_type, true), named_kernel_type(m, a, arg_type, false))
 }
 
-/// `x`'s inferred type (`ensurePi`'d for a function) where it is `kernel` up to binder names and kinds, else `kernel`.
-fn named_type(m: &mut impl Core, x: Expr, kernel: Expr, ensure_pi: bool) -> Expr {
-    let Ok(t) = m.infer(x) else { return kernel };
-    let t = m.instantiate_mvars(t);
-    let t = if ensure_pi && !matches!(m.st_ref().get(t), E::Pi(..)) { m.whnf(t).unwrap_or(t) } else { t };
-    if same_up_to_binders(m, t, kernel) { t } else { kernel }
+/// `x`'s inferred type under kernel transparency (`ensurePi`'d for a function) where it matches `kernel` up to
+/// binder names/kinds (or zeta reduction of `let`s, or `ensurePi` unfolding of `kernel`), else `kernel`.
+fn named_kernel_type(m: &mut impl Core, x: Expr, kernel: Expr, ensure_pi: bool) -> Expr {
+    m.with_transparency(Transparency::All, |m| {
+        m.with_smart_unfolding(false, |m| {
+            let Ok(t) = m.infer(x) else { return kernel };
+            let t = m.instantiate_mvars(t);
+            if m.st_ref().ex.has_any_mvar(t) {
+                return kernel;
+            }
+            let t = if ensure_pi && !matches!(m.st_ref().get(t), E::Pi(..)) {
+                m.whnf(t).unwrap_or(t)
+            } else {
+                t
+            };
+            let st = m.st();
+            if same_up_to_binders(st, t, kernel) {
+                return adopt_binders(st, kernel, t);
+            }
+            let z = zeta_reduce(st, t);
+            if same_up_to_binders(st, z, kernel) {
+                return st.strip_mdata(t);
+            }
+            if ensure_pi && !matches!(st.get(kernel), E::Pi(..)) && let Ok(kw) = m.whnf(kernel) {
+                let st = m.st();
+                if same_up_to_binders(st, t, kw) {
+                    return adopt_binders(st, kw, t);
+                }
+                if same_up_to_binders(st, z, kw) {
+                    return st.strip_mdata(t);
+                }
+            }
+            kernel
+        })
+    })
 }
 
-/// `a` and `b` equal apart from their binders' names and kinds.
-fn same_up_to_binders(m: &impl Core, a: Expr, b: Expr) -> bool {
-    let st = m.st_ref();
+/// Fallback for `DeclTypeMismatch`: when full `infer` did not match `given_type` (e.g. a reduced subterm),
+/// copy binder names and kinds along matching leading `Lam` → `Pi` binders from `val` onto `given_type`.
+fn adopt_lam_spine_to_pi(st: &mut Store, given_type: Expr, mut val: Expr) -> Expr {
+    let mut binders: Vec<(Name, BI, Expr)> = Vec::new();
+    let mut pi = given_type;
+    loop {
+        while let E::MData(_, inner) = st.get(val) {
+            val = inner;
+        }
+        match st.get(val) {
+            E::Let(_, _, v, b, _) => {
+                val = st.instantiate1(b, v);
+                continue;
+            }
+            E::Lam(n, bi, d, b) => {
+                let E::Pi(_, _, kd, kb) = st.get(pi) else { break };
+                let dom = if same_up_to_binders(st, d, kd) {
+                    adopt_binders(st, kd, d)
+                } else {
+                    let zd = zeta_reduce(st, d);
+                    if same_up_to_binders(st, zd, kd) { kd } else { break }
+                };
+                binders.push((n, bi, dom));
+                val = b;
+                pi = kb;
+            }
+            _ => break,
+        }
+    }
+    if binders.is_empty() {
+        return given_type;
+    }
+    let mut out = pi;
+    for (n, bi, dom) in binders.into_iter().rev() {
+        out = st.pi(n, bi, dom, out);
+    }
+    out
+}
+
+#[derive(Clone)]
+struct MatchedBinder {
+    name: Name,
+    bi: BI,
+    ty: Expr,
+    value: Option<Expr>,
+}
+
+const MAX_SEARCH_VISITS: usize = 50_000;
+
+/// Search `roots` in kernel checking order for the site whose enclosing binders match `bound_info` and whose
+/// term matches `target` up to binders. Rebuilds `bound` locals in `m.lctx` and copies binder metadata onto `target`.
+fn recover_site_expr(
+    m: &mut impl Core,
+    roots: &[Expr],
+    lctx_after_free: crate::meta::Ctx,
+    bound: &[Expr],
+    bound_info: &[(Expr, Option<Expr>)],
+    target: &mut Expr,
+    extras: &mut [&mut Expr],
+) {
+    if roots.is_empty() {
+        return;
+    }
+    let mut path = Vec::with_capacity(bound.len());
+    let mut visits = 0;
+    let found = roots.iter().find_map(|&root| {
+        path.clear();
+        find_expr_site(m.st(), root, bound, bound_info, *target, &mut path, &mut visits)
+    });
+    let Some(matched_cur) = found else {
+        recover_bound_spine(m, roots, lctx_after_free, bound, bound_info, Some(target), extras);
+        return;
+    };
+    let matched_cur = rebuild_bound_locals(m, lctx_after_free, bound, bound_info, &path, matched_cur, Some(target), extras);
+    *target = adopt_if_same(m.st(), *target, matched_cur);
+}
+
+fn find_expr_site(
+    st: &mut Store,
+    mut cur: Expr,
+    bound: &[Expr],
+    bound_info: &[(Expr, Option<Expr>)],
+    target: Expr,
+    path: &mut Vec<MatchedBinder>,
+    visits: &mut usize,
+) -> Option<Expr> {
+    if *visits >= MAX_SEARCH_VISITS {
+        return None;
+    }
+    *visits += 1;
+    while let E::MData(_, inner) = st.get(cur) {
+        cur = inner;
+    }
+    let depth = path.len();
+    if depth == bound.len() && same_up_to_binders(st, cur, target) {
+        return Some(cur);
+    }
+    match st.get(cur) {
+        E::App(f, a) => {
+            find_expr_site(st, f, bound, bound_info, target, path, visits)
+                .or_else(|| find_expr_site(st, a, bound, bound_info, target, path, visits))
+        }
+        E::Proj(_, _, x) => find_expr_site(st, x, bound, bound_info, target, path, visits),
+        E::Lam(n, bi, d, b) | E::Pi(n, bi, d, b) => {
+            if let Some(hit) = find_expr_site(st, d, bound, bound_info, target, path, visits) {
+                return Some(hit);
+            }
+            if depth < bound.len() && bound_info[depth].1.is_none() && binder_ty_matches(st, d, bound_info[depth].0) {
+                path.push(MatchedBinder { name: n, bi, ty: d, value: None });
+                let b_inst = st.instantiate1(b, bound[depth]);
+                if let Some(hit) = find_expr_site(st, b_inst, bound, bound_info, target, path, visits) {
+                    return Some(hit);
+                }
+                path.pop();
+            }
+            None
+        }
+        E::Let(n, t, v, b, _) => {
+            if let Some(hit) = find_expr_site(st, t, bound, bound_info, target, path, visits) {
+                return Some(hit);
+            }
+            if let Some(hit) = find_expr_site(st, v, bound, bound_info, target, path, visits) {
+                return Some(hit);
+            }
+            if depth < bound.len() && bound_info[depth].1.is_some() && binder_ty_matches(st, t, bound_info[depth].0) {
+                path.push(MatchedBinder { name: n, bi: BI::Default, ty: t, value: Some(v) });
+                let b_inst = st.instantiate1(b, bound[depth]);
+                if let Some(hit) = find_expr_site(st, b_inst, bound, bound_info, target, path, visits) {
+                    return Some(hit);
+                }
+                path.pop();
+            } else {
+                let b_zeta = st.instantiate1(b, v);
+                if let Some(hit) = find_expr_site(st, b_zeta, bound, bound_info, target, path, visits) {
+                    return Some(hit);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Search `roots` for the `let` expression that triggered `LetTypeMismatch`, recovering the bound locals,
+/// the `let` binder's name, `expected_type`, and `given_type`.
+fn recover_site_let(
+    m: &mut impl Core,
+    roots: &[Expr],
+    lctx_after_free: crate::meta::Ctx,
+    bound: &[Expr],
+    bound_info: &[(Expr, Option<Expr>)],
+    let_name: &mut Name,
+    given_type: &mut Expr,
+    expected_type: &mut Expr,
+) {
+    if roots.is_empty() {
+        return;
+    }
+    let mut path = Vec::with_capacity(bound.len());
+    let mut visits = 0;
+    let found = roots.iter().find_map(|&root| {
+        path.clear();
+        find_let_site(m, root, bound, bound_info, *given_type, *expected_type, &mut path, &mut visits)
+    });
+    let Some(matched_let) = found else {
+        recover_bound_spine(m, roots, lctx_after_free, bound, bound_info, None, &mut [given_type, expected_type]);
+        return;
+    };
+    let matched_let = rebuild_bound_locals(
+        m, lctx_after_free, bound, bound_info, &path, matched_let, None, &mut [given_type, expected_type],
+    );
+    if let E::Let(ln, lt, lv, _, _) = m.st_ref().get(matched_let) {
+        *let_name = ln;
+        let st = m.st();
+        *expected_type = if same_up_to_binders(st, lt, *expected_type) {
+            adopt_binders(st, *expected_type, lt)
+        } else {
+            st.strip_mdata(lt)
+        };
+        *given_type = named_kernel_type(m, lv, *given_type, false);
+    }
+}
+
+fn find_let_site(
+    m: &mut impl Core,
+    mut cur: Expr,
+    bound: &[Expr],
+    bound_info: &[(Expr, Option<Expr>)],
+    given_type: Expr,
+    expected_type: Expr,
+    path: &mut Vec<MatchedBinder>,
+    visits: &mut usize,
+) -> Option<Expr> {
+    if *visits >= MAX_SEARCH_VISITS {
+        return None;
+    }
+    *visits += 1;
+    while let E::MData(_, inner) = m.st_ref().get(cur) {
+        cur = inner;
+    }
+    let depth = path.len();
+    match m.st_ref().get(cur) {
+        E::Let(n, t, v, b, _) => {
+            if depth == bound.len() && binder_ty_matches(m.st(), t, expected_type) {
+                // Verify the value's inferred type matches `given_type` (up to binders or zeta) so an unrelated
+                // well-typed `let` with the same annotation is not picked.
+                let inferred = m.with_transparency(Transparency::All, |m| {
+                    m.with_smart_unfolding(false, |m| m.infer(v).ok().map(|x| m.instantiate_mvars(x)))
+                });
+                if let Some(inf) = inferred && binder_ty_matches(m.st(), inf, given_type) {
+                    return Some(cur);
+                }
+            }
+            if let Some(hit) = find_let_site(m, t, bound, bound_info, given_type, expected_type, path, visits) {
+                return Some(hit);
+            }
+            if let Some(hit) = find_let_site(m, v, bound, bound_info, given_type, expected_type, path, visits) {
+                return Some(hit);
+            }
+            if depth < bound.len() && bound_info[depth].1.is_some() && binder_ty_matches(m.st(), t, bound_info[depth].0) {
+                path.push(MatchedBinder { name: n, bi: BI::Default, ty: t, value: Some(v) });
+                let b_inst = m.st().instantiate1(b, bound[depth]);
+                if let Some(hit) = find_let_site(m, b_inst, bound, bound_info, given_type, expected_type, path, visits) {
+                    return Some(hit);
+                }
+                path.pop();
+            } else {
+                let b_zeta = m.st().instantiate1(b, v);
+                if let Some(hit) = find_let_site(m, b_zeta, bound, bound_info, given_type, expected_type, path, visits) {
+                    return Some(hit);
+                }
+            }
+            None
+        }
+        E::App(f, a) => {
+            find_let_site(m, f, bound, bound_info, given_type, expected_type, path, visits)
+                .or_else(|| find_let_site(m, a, bound, bound_info, given_type, expected_type, path, visits))
+        }
+        E::Proj(_, _, x) => find_let_site(m, x, bound, bound_info, given_type, expected_type, path, visits),
+        E::Lam(n, bi, d, b) | E::Pi(n, bi, d, b) => {
+            if let Some(hit) = find_let_site(m, d, bound, bound_info, given_type, expected_type, path, visits) {
+                return Some(hit);
+            }
+            if depth < bound.len() && bound_info[depth].1.is_none() && binder_ty_matches(m.st(), d, bound_info[depth].0) {
+                path.push(MatchedBinder { name: n, bi, ty: d, value: None });
+                let b_inst = m.st().instantiate1(b, bound[depth]);
+                if let Some(hit) = find_let_site(m, b_inst, bound, bound_info, given_type, expected_type, path, visits) {
+                    return Some(hit);
+                }
+                path.pop();
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Fallback when the failing term itself was produced by reduction/unfolding and is not a syntactic subterm of
+/// `roots`: if a unique leading binder spine among `roots` matches every `bound` local's domain up to binders,
+/// recover those locals' names, kinds, and domain types.
+fn recover_bound_spine(
+    m: &mut impl Core,
+    roots: &[Expr],
+    lctx_after_free: crate::meta::Ctx,
+    bound: &[Expr],
+    bound_info: &[(Expr, Option<Expr>)],
+    target: Option<&mut Expr>,
+    extras: &mut [&mut Expr],
+) {
+    if bound.is_empty() || roots.is_empty() {
+        return;
+    }
+    let mut matched_path: Option<Vec<MatchedBinder>> = None;
+    for &root in roots {
+        let mut cur = root;
+        let mut path = Vec::with_capacity(bound.len());
+        let st = m.st();
+        let mut ok = true;
+        while path.len() < bound.len() {
+            while let E::MData(_, inner) = st.get(cur) {
+                cur = inner;
+            }
+            let depth = path.len();
+            match st.get(cur) {
+                E::Lam(n, bi, d, b) | E::Pi(n, bi, d, b)
+                    if bound_info[depth].1.is_none() && binder_ty_matches(st, d, bound_info[depth].0) =>
+                {
+                    path.push(MatchedBinder { name: n, bi, ty: d, value: None });
+                    cur = st.instantiate1(b, bound[depth]);
+                }
+                E::Let(n, t, v, b, _) => {
+                    if bound_info[depth].1.is_some() && binder_ty_matches(st, t, bound_info[depth].0) {
+                        path.push(MatchedBinder { name: n, bi: BI::Default, ty: t, value: Some(v) });
+                        cur = st.instantiate1(b, bound[depth]);
+                    } else {
+                        cur = st.instantiate1(b, v);
+                    }
+                }
+                _ => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok && path.len() == bound.len() {
+            if matched_path.is_some() {
+                return;
+            }
+            matched_path = Some(path);
+        }
+    }
+    if let Some(path) = matched_path {
+        let dummy = bound[0];
+        let _ = rebuild_bound_locals(m, lctx_after_free, bound, bound_info, &path, dummy, target, extras);
+    }
+}
+
+fn rebuild_bound_locals(
+    m: &mut impl Core,
+    lctx_after_free: crate::meta::Ctx,
+    bound: &[Expr],
+    bound_info: &[(Expr, Option<Expr>)],
+    path: &[MatchedBinder],
+    matched_cur: Expr,
+    target: Option<&mut Expr>,
+    extras: &mut [&mut Expr],
+) -> Expr {
+    if path.is_empty() {
+        return matched_cur;
+    }
+    let old_ids: Vec<u32> = bound.iter().map(|&x| match m.st_ref().get(x) {
+        E::FVar(id) => id,
+        _ => unreachable!("bound local is an fvar"),
+    }).collect();
+    m.set_lctx(lctx_after_free);
+    let mut new_bound: Vec<Expr> = Vec::with_capacity(path.len());
+    for (k, mb) in path.iter().enumerate() {
+        let orig_ty = replace_fvars(m.st(), mb.ty, &old_ids[..k], &new_bound[..k]);
+        let k_ty = replace_fvars(m.st(), bound_info[k].0, &old_ids[..k], &new_bound[..k]);
+        let ty = adopt_if_same(m.st(), k_ty, orig_ty);
+        let value = match (bound_info[k].1, mb.value) {
+            (Some(kv), Some(ov)) => {
+                let kv = replace_fvars(m.st(), kv, &old_ids[..k], &new_bound[..k]);
+                let ov = replace_fvars(m.st(), ov, &old_ids[..k], &new_bound[..k]);
+                Some(adopt_if_same(m.st(), kv, ov))
+            }
+            (Some(kv), None) => Some(replace_fvars(m.st(), kv, &old_ids[..k], &new_bound[..k])),
+            (None, _) => None,
+        };
+        new_bound.push(m.push_local(mb.name, ty, value, mb.bi, false));
+    }
+    if let Some(target) = target {
+        *target = replace_fvars(m.st(), *target, &old_ids, &new_bound);
+    }
+    for extra in extras.iter_mut() {
+        **extra = replace_fvars(m.st(), **extra, &old_ids, &new_bound);
+    }
+    replace_fvars(m.st(), matched_cur, &old_ids, &new_bound)
+}
+
+fn binder_ty_matches(st: &mut Store, source_ty: Expr, kernel_ty: Expr) -> bool {
+    if same_up_to_binders(st, source_ty, kernel_ty) {
+        return true;
+    }
+    let z = zeta_reduce(st, source_ty);
+    z != source_ty && same_up_to_binders(st, z, kernel_ty)
+}
+
+fn adopt_if_same(st: &mut Store, target: Expr, source: Expr) -> Expr {
+    if same_up_to_binders(st, target, source) {
+        adopt_binders(st, target, source)
+    } else {
+        target
+    }
+}
+
+fn levels_equiv(st: &mut Store, a: Level, b: Level) -> bool {
+    a == b || st.lv.is_equiv(&st.names, a, b)
+}
+
+/// `a` and `b` equal apart from their binders' names, kinds, `MData` annotations, and equivalent universe levels.
+fn same_up_to_binders(st: &mut Store, a: Expr, b: Expr) -> bool {
+    let mut seen: FxHashSet<(Expr, Expr)> = FxHashSet::default();
     let mut todo = vec![(a, b)];
-    while let Some((a, b)) = todo.pop() {
-        if a == b {
+    while let Some((mut a, mut b)) = todo.pop() {
+        while let E::MData(_, x) = st.get(a) { a = x; }
+        while let E::MData(_, y) = st.get(b) { b = y; }
+        if a == b || !seen.insert((a, b)) {
             continue;
         }
+        if seen.len() > MAX_SEARCH_VISITS {
+            return false;
+        }
         match (st.get(a), st.get(b)) {
+            (E::Sort(l1), E::Sort(l2)) => {
+                if !levels_equiv(st, l1, l2) { return false; }
+            }
+            (E::Const(c1, us1), E::Const(c2, us2)) if c1 == c2 => {
+                let l1: Vec<Level> = st.lv.list_get(us1).to_vec();
+                let l2: Vec<Level> = st.lv.list_get(us2).to_vec();
+                if l1.len() != l2.len() || !l1.into_iter().zip(l2).all(|(x, y)| levels_equiv(st, x, y)) {
+                    return false;
+                }
+            }
             (E::App(f, x), E::App(g, y)) => todo.extend([(f, g), (x, y)]),
             (E::Lam(_, _, t, x), E::Lam(_, _, u, y)) | (E::Pi(_, _, t, x), E::Pi(_, _, u, y)) => todo.extend([(t, u), (x, y)]),
             (E::Let(_, t, v, x, _), E::Let(_, u, w, y, _)) => todo.extend([(t, u), (v, w), (x, y)]),
-            (E::MData(_, x), _) => todo.push((x, b)),
-            (_, E::MData(_, y)) => todo.push((a, y)),
             (E::Proj(s, i, x), E::Proj(t, j, y)) if s == t && i == j => todo.push((x, y)),
             _ => return false,
         }
     }
     true
+}
+
+/// Copy binder names, `BinderInfo`, and `Let` `non_dep` flags from `source` onto `target`, preserving `target`'s
+/// own structure and universe levels. Assumes `same_up_to_binders(st, target, source)`.
+fn adopt_binders(st: &mut Store, target: Expr, source: Expr) -> Expr {
+    fn go(st: &mut Store, mut target: Expr, mut source: Expr, memo: &mut FxHashMap<(Expr, Expr), Expr>) -> Expr {
+        while let E::MData(_, y) = st.get(source) { source = y; }
+        while let E::MData(_, x) = st.get(target) { target = x; }
+        if target == source {
+            return target;
+        }
+        if let Some(&cached) = memo.get(&(target, source)) {
+            return cached;
+        }
+        let out = match (st.get(target), st.get(source)) {
+            (E::App(kf, ka), E::App(sf, sa)) => {
+                let f = go(st, kf, sf, memo);
+                let a = go(st, ka, sa, memo);
+                if f == kf && a == ka { target } else { st.app(f, a) }
+            }
+            (E::Lam(_, _, kt, kb), E::Lam(n, bi, st_ty, sb)) => {
+                let t = go(st, kt, st_ty, memo);
+                let b = go(st, kb, sb, memo);
+                st.lam(n, bi, t, b)
+            }
+            (E::Pi(_, _, kt, kb), E::Pi(n, bi, st_ty, sb)) => {
+                let t = go(st, kt, st_ty, memo);
+                let b = go(st, kb, sb, memo);
+                st.pi(n, bi, t, b)
+            }
+            (E::Let(_, kt, kv, kb, _), E::Let(n, st_ty, sv, sb, nd)) => {
+                let t = go(st, kt, st_ty, memo);
+                let v = go(st, kv, sv, memo);
+                let b = go(st, kb, sb, memo);
+                st.mk(E::Let(n, t, v, b, nd))
+            }
+            (E::Proj(s, i, kx), E::Proj(_, _, sx)) => {
+                let x = go(st, kx, sx, memo);
+                if x == kx { target } else { st.mk(E::Proj(s, i, x)) }
+            }
+            _ => target,
+        };
+        memo.insert((target, source), out);
+        out
+    }
+    let mut memo = FxHashMap::default();
+    go(st, target, source, &mut memo)
+}
+
+/// Zeta-reduce `let` expressions and strip `MData` annotations, bounded to prevent blowup on deeply nested `let`s.
+fn zeta_reduce(st: &mut Store, e: Expr) -> Expr {
+    fn go(st: &mut Store, e: Expr, memo: &mut FxHashMap<Expr, Expr>, budget: &mut usize) -> Expr {
+        if *budget == 0 {
+            return e;
+        }
+        if let Some(&cached) = memo.get(&e) {
+            return cached;
+        }
+        *budget -= 1;
+        let out = match st.get(e) {
+            E::MData(_, x) => go(st, x, memo, budget),
+            E::Let(_, _, v, b, _) => {
+                let v = go(st, v, memo, budget);
+                let inst = st.instantiate1(b, v);
+                go(st, inst, memo, budget)
+            }
+            E::App(f, a) => {
+                let f2 = go(st, f, memo, budget);
+                let a2 = go(st, a, memo, budget);
+                if f2 == f && a2 == a { e } else { st.app(f2, a2) }
+            }
+            E::Lam(n, bi, t, b) => {
+                let t2 = go(st, t, memo, budget);
+                let b2 = go(st, b, memo, budget);
+                if t2 == t && b2 == b { e } else { st.lam(n, bi, t2, b2) }
+            }
+            E::Pi(n, bi, t, b) => {
+                let t2 = go(st, t, memo, budget);
+                let b2 = go(st, b, memo, budget);
+                if t2 == t && b2 == b { e } else { st.pi(n, bi, t2, b2) }
+            }
+            E::Proj(s, i, x) => {
+                let x2 = go(st, x, memo, budget);
+                if x2 == x { e } else { st.mk(E::Proj(s, i, x2)) }
+            }
+            _ => e,
+        };
+        memo.insert(e, out);
+        out
+    }
+    let mut memo = FxHashMap::default();
+    let mut budget = MAX_SEARCH_VISITS;
+    go(st, e, &mut memo, &mut budget)
 }
 
 /// Drop what `read` added and restore the local context.
@@ -262,9 +913,9 @@ fn release<C: Core>(rt: &mut Rt<H<C>>, r: Read) {
 /// Log the kernel exception `rep` at the command `stx` with the command context `cctx` and state reference `csref`:
 /// Lean's message of it, its terms in the local context of its locals.
 pub(super) fn log<C: Core>(rt: &mut Rt<H<C>>, stx: Ref<'_, lean_rt::views::Syntax>, cctx: Ref<'_, lean_rt::views::CommandContext>,
-    csref: Ref<'_, lean_rt::view::StRef<lean_rt::views::CommandState>>, rep: &Report,
+    csref: Ref<'_, lean_rt::view::StRef<lean_rt::views::CommandState>>, rep: &KernelReport,
 ) -> R<Obj<lean_rt::view::IoResult<Any>>> {
-    let r = read(rt, rep);
+    let r = read(rt, &rep.report, &rep.source);
     if cctx.suppress_elab_errors() {
         rt.elab().messages.push_suppressed_kernel_refusal(format!("(kernel) {}", r.msg));
     }
@@ -304,7 +955,7 @@ fn lean_error<C: Core>(rt: &mut Rt<H<C>>, ex: Obj, opts: Ref<'_, lean_rt::views:
 
 /// The Lean `Kernel.Exception` of `rep` (`Leap.kernelException`), or of the kernel's message `text` when it has no
 /// structured exception (`Kernel.Exception.other`).
-pub(super) fn exception_object<C: Core>(rt: &mut Rt<H<C>>, rep: Option<&Report>, text: &str) -> R<Obj> {
+pub(super) fn exception_object<C: Core>(rt: &mut Rt<H<C>>, rep: Option<&KernelReport>, text: &str) -> R<Obj> {
     // An internal failure cannot be caught as a declaration or query refusal.
     if let Some(reason) = rt.elab().m.kernel_internal_failure() { return lean_rt::interp::trap(reason); }
     let Some(rep) = rep else {
@@ -312,7 +963,7 @@ pub(super) fn exception_object<C: Core>(rt: &mut Rt<H<C>>, rep: Option<&Report>,
         let lctx = state::lean_lctx(rt, crate::meta::Ctx::default())?;
         return lean_exception(rt, env_root, lctx, 12, Vec::new(), Vec::new(), text);
     };
-    let r = read(rt, rep);
+    let r = read(rt, &rep.report, &rep.source);
     let out = (|| {
         // The kernel's view of the environment, including provisional constants the kernel installed before refusing.
         let env_root = env::checked_environment(rt, &r.provisional)?;
@@ -379,18 +1030,18 @@ pub(super) fn decl_term_error<C: Core>(rt: &mut Rt<H<C>>, kind: usize, name: Nam
 
 /// The error result of Lean's `addDecl` for the kernel's refusal `rep` (or its message `text`) under the options
 /// `opts` (borrowed): `throwKernelException`'s error, `Leap.kernelError`.
-pub(super) fn kernel_error<C: Core>(rt: &mut Rt<H<C>>, rep: Option<&Report>, text: &str, opts: Ref<'_, lean_rt::views::Options>) -> R<Obj<lean_rt::view::IoResult<Any>>> {
+pub(super) fn kernel_error<C: Core>(rt: &mut Rt<H<C>>, rep: Option<&KernelReport>, text: &str, opts: Ref<'_, lean_rt::views::Options>) -> R<Obj<lean_rt::view::IoResult<Any>>> {
     kernel_result::<C, Any>(rt, rep, text, opts)
 }
 
 /// [`kernel_error`] at the result type `T`.
-pub(super) fn kernel_result<C: Core, T>(rt: &mut Rt<H<C>>, rep: Option<&Report>, text: &str, opts: Ref<'_, lean_rt::views::Options>) -> R<Obj<lean_rt::view::IoResult<T>>> {
+pub(super) fn kernel_result<C: Core, T>(rt: &mut Rt<H<C>>, rep: Option<&KernelReport>, text: &str, opts: Ref<'_, lean_rt::views::Options>) -> R<Obj<lean_rt::view::IoResult<T>>> {
     let ex = exception_object(rt, rep, text)?;
     let err = lean_error(rt, ex, opts)?;
     let reason = if !text.is_empty() {
         if text.starts_with("(kernel)") { text.to_owned() } else { format!("(kernel) {text}") }
     } else if let Some(rep) = rep {
-        match &rep.exception {
+        match &rep.report.exception {
             Exception::Other(m) if !m.is_empty() => format!("(kernel) {m}"),
             _ => "(kernel) declaration refused".to_owned(),
         }
@@ -403,7 +1054,9 @@ pub(super) fn kernel_result<C: Core, T>(rt: &mut Rt<H<C>>, rep: Option<&Report>,
 
 /// Log the kernel's refusal `rep` of a declaration checked after its command, at `reference` (Lean's message of the
 /// exception, `Leap.nativeKernelMessage`).
-pub(in crate::elab) fn log_refusal<C: Core>(e: &mut crate::elab::Elab<C>, reference: &crate::syntax::Syntax, rep: &Report) -> crate::meta::R<()> {
+pub(in crate::elab) fn log_refusal<C: Core>(
+    e: &mut crate::elab::Elab<C>, reference: &crate::syntax::Syntax, rep: &Report, source: &RefusalSource,
+) -> crate::meta::R<()> {
     let Some(mut meta) = super::Meta::enter(e) else {
         return Err(crate::meta::Ex::trap(lean_rt::interp::Trap(
             "kernel refusal formatting requires the meta layer".into(),
@@ -411,7 +1064,7 @@ pub(in crate::elab) fn log_refusal<C: Core>(e: &mut crate::elab::Elab<C>, refere
     };
     let rt = &mut meta.rt;
     let result = (|| -> crate::meta::R<()> {
-        let r = read(rt, rep);
+        let r = read(rt, rep, source);
         let lctx_native = rt.elab().m.lctx();
         let out = (|| -> crate::meta::R<()> {
             let env_root = env::checked_environment(rt, &r.provisional).map_err(crate::meta::Ex::trap)?;
@@ -500,8 +1153,8 @@ mod tests {
                     if input.same(name_obj.borrow().erase()) { assert!(value.borrow().same(Ref::scalar(0))); }
                 }
                 drop(environment);
-                let report = Report { names: Vec::new(), levels: Vec::new(), terms: Vec::new(),
-                    locals: Vec::new(), bound: 0, provisional: Vec::new(), exception: Exception::Other("a kernel error".into()) };
+                let report = KernelReport::without_source(Report { names: Vec::new(), levels: Vec::new(), terms: Vec::new(),
+                    locals: Vec::new(), bound: 0, provisional: Vec::new(), exception: Exception::Other("a kernel error".into()) });
                 let cctx = pair.borrow().field(0).downcast::<lean_rt::views::CommandContext>().unwrap();
                 let csref = reference.borrow();
                 for _ in 0..3 {

@@ -15,6 +15,52 @@ use crate::meta::{Ctx, Delayed, FVarDecl, MKind, MVarDecl, Meta, Opts, R, Saved,
 use crate::name::Name;
 use num_bigint::BigUint;
 
+/// A local declaration closed over by a kernel query (`Kernel.check`, `Kernel.whnf`, `Kernel.isDefEq`),
+/// in the order opened by the kernel's query checker.
+#[derive(Clone, Debug)]
+pub struct QueryLocal {
+    pub fvar_id: u32,
+    pub name: Name,
+    pub bi: BI,
+    pub ty: Expr,
+    pub value: Option<Expr>,
+}
+
+/// Original elaborator input for a refused kernel check, used to recover user binder names and
+/// `BinderInfo` that the nameless kernel strips or collapses by hash-consing.
+#[derive(Clone, Debug, Default)]
+pub struct RefusalSource {
+    /// Original declarations checked in the refused call (or looked up for an async refusal).
+    pub decls: Vec<Const>,
+    /// Query local declarations in kernel `Free(i)` order, for `Kernel.{check,whnf,isDefEq}`.
+    pub query_locals: Vec<QueryLocal>,
+    /// Original query terms (instantiated mvars, referencing `query_locals` via `FVar(fvar_id)`).
+    pub query_terms: Vec<Expr>,
+}
+
+impl RefusalSource {
+    pub fn decls(decls: Vec<Const>) -> Self {
+        Self { decls, query_locals: Vec::new(), query_terms: Vec::new() }
+    }
+}
+
+/// A kernel refusal report paired with the original elaborator input it came from.
+#[derive(Clone, Debug)]
+pub struct KernelReport {
+    pub report: crate::kernel::report::Report,
+    pub source: RefusalSource,
+}
+
+impl KernelReport {
+    pub fn without_source(report: crate::kernel::report::Report) -> Self {
+        Self { report, source: RefusalSource::default() }
+    }
+
+    pub fn exhausted(&self) -> bool {
+        self.report.exhausted()
+    }
+}
+
 /// Native recursion accounting, with a limit supplied by the active Lean reader when there is one.
 #[derive(Clone, Copy, Default)]
 pub struct RecursionDepth {
@@ -277,8 +323,8 @@ pub trait Core: 'static {
     fn abandon_commit(&mut self, name: Name);
     /// A host failure precludes declaration recovery, even when Lean catches the error.
     fn kernel_internal_failure(&self) -> Option<&str>;
-    /// The structured exception of the last declaration the kernel refused, once.
-    fn take_kernel_report(&mut self) -> Option<crate::kernel::report::Report>;
+    /// The structured exception of the last declaration or query the kernel refused, paired with its original source.
+    fn take_kernel_report(&mut self) -> Option<KernelReport>;
     /// Take up a record of `TermElab.lean meta` the current module adds (Lean's `modifyEnv` on an extension), in
     /// force at once.
     fn add_entry(&mut self, r: &crate::record::Record);
@@ -1330,7 +1376,13 @@ impl Core for Meta {
         let pending = self.kernel_pending.iter().map(|&n| {
             self.env.get(&self.st, n).ok_or_else(|| crate::meta::Ex::error("kernel check: pending declaration is absent"))
         }).collect::<R<Vec<_>>>()?;
-        kernel.check_tentative(&mut self.st, &self.env, &pending, cs, mutual, limits).map_err(crate::meta::Ex::error)
+        let res = kernel.check_tentative(&mut self.st, &self.env, &pending, cs, mutual, limits).map_err(crate::meta::Ex::error);
+        self.refusal_source = res.is_err().then(|| {
+            let mut decls: Vec<Const> = cs.iter().map(|c| (*c).clone()).collect();
+            decls.extend(pending.into_iter().cloned());
+            RefusalSource::decls(decls)
+        });
+        res
     }
     fn check_pending_decide(&mut self, c: &Const) -> R<()> {
         self.select_kernel_branch();
@@ -1342,7 +1394,13 @@ impl Core for Meta {
         let pending = self.kernel_pending.iter().map(|&n| {
             self.env.get(&self.st, n).ok_or_else(|| crate::meta::Ex::error("kernel check: pending declaration is absent"))
         }).collect::<R<Vec<_>>>()?;
-        kernel.check_pending_decide(&mut self.st, &self.env, &pending, c, &limits).map_err(crate::meta::Ex::error)
+        let res = kernel.check_pending_decide(&mut self.st, &self.env, &pending, c, &limits).map_err(crate::meta::Ex::error);
+        self.refusal_source = res.is_err().then(|| {
+            let mut decls = vec![c.clone()];
+            decls.extend(pending.into_iter().cloned());
+            RefusalSource::decls(decls)
+        });
+        res
     }
     fn retract_pending_decide(&mut self, names: &[Name]) {
         if let Some(kernel) = self.kernel.as_mut() {
@@ -1372,13 +1430,21 @@ impl Core for Meta {
         let pending = self.kernel_pending.iter().map(|&n| {
             self.env.get(&self.st, n).ok_or_else(|| crate::meta::Ex::error("kernel check: pending declaration is absent"))
         }).collect::<R<Vec<_>>>()?;
-        kernel.probe_declarations(&mut self.st, &self.env, &pending, prefix, cs, mutual, limits).map(|_| ()).map_err(crate::meta::Ex::error)
+        let res = kernel.probe_declarations(&mut self.st, &self.env, &pending, prefix, cs, mutual, limits).map(|_| ()).map_err(crate::meta::Ex::error);
+        self.refusal_source = res.is_err().then(|| {
+            let mut decls: Vec<Const> = cs.iter().map(|c| (*c).clone()).collect();
+            decls.extend(prefix.iter().map(|(c, _)| c.clone()));
+            decls.extend(pending.into_iter().cloned());
+            RefusalSource::decls(decls)
+        });
+        res
     }
     fn kernel_internal_failure(&self) -> Option<&str> {
         self.kernel.as_ref().and_then(|k| k.internal_failure())
     }
-    fn take_kernel_report(&mut self) -> Option<crate::kernel::report::Report> {
-        self.kernel.as_mut().and_then(|k| k.take_report())
+    fn take_kernel_report(&mut self) -> Option<KernelReport> {
+        let source = self.refusal_source.take().unwrap_or_default();
+        self.kernel.as_mut().and_then(|k| k.take_report()).map(|report| KernelReport { report, source })
     }
     fn add_entry(&mut self, r: &crate::record::Record) {
         Meta::add_entry(self, r)

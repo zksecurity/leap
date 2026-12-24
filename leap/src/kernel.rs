@@ -1905,6 +1905,22 @@ impl crate::meta::Meta {
             kernel.query(&mut self.st, &self.env, &params, &aux, &closed, xs.len(), op).map_err(Ex::error)
         })();
         self.kernel = Some(kernel);
+        if result.is_err() {
+            let mut query_locals = Vec::with_capacity(xs.len());
+            for &id in &xs {
+                let d = self.fvars[id as usize].clone();
+                let ty = self.instantiate_mvars(d.ty);
+                let value = d.val.map(|v| self.instantiate_mvars(v));
+                query_locals.push(crate::core::QueryLocal { fvar_id: id, name: d.name, bi: d.bi, ty, value });
+            }
+            self.refusal_source = Some(crate::core::RefusalSource {
+                decls: aux,
+                query_locals,
+                query_terms: terms,
+            });
+            return Err(result.unwrap_err());
+        }
+        self.refusal_source = None;
         match result? {
             Answer::Whnf(mut e) => {
                 for _ in 0..xs.len() {
