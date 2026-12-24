@@ -190,15 +190,19 @@ for args in '' '--log-level error'; do
 done
 mv "$work/objects" "$checkout/.git/objects"
 mkdir "$work/no-git"
-lake=$(command -v lake)
-for tool in lake leap; do
-  if (export PATH="$work/no-git"; exec -a "$tool" "${!tool}" build) > "$work/build.log" 2>&1; then
-    echo "plan-cache: $tool accepted a missing Git executable" >&2
+# A missing Git must give the same error as a full workspace resolution.
+for mode in cached full; do
+  args=()
+  if [ "$mode" = full ]; then args+=(--reconfigure); fi
+  if (export PATH="$work/no-git"; exec -a leap "$leap" build "${args[@]}") > "$work/build.log" 2>&1; then
+    echo "plan-cache: $mode accepted a missing Git executable" >&2
     exit 1
   fi
   check_warning 0
-  grep -Fq "failed to execute 'git'" "$work/build.log" || { cat "$work/build.log" >&2; exit 1; }
+  grep -q "^error: .*'git'" "$work/build.log" || { cat "$work/build.log" >&2; exit 1; }
+  sed -n '/^error: /,$p' "$work/build.log" > "$work/$mode.error"
 done
+diff -u "$work/full.error" "$work/cached.error"
 git -C "$checkout" restore README
 run
 check_warning 0
