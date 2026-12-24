@@ -11447,7 +11447,7 @@ pub(crate) struct LspWorkspaceSetup {
     pub startup_error: Option<String>,
 }
 
-fn default_lean_src_dirs() -> Vec<PathBuf> {
+pub(crate) fn default_lean_src_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let mut push_lean_src = |root: &Path| {
         let lean_src = root.join("src/lean");
@@ -11513,7 +11513,7 @@ fn plan_src_search_path(plan: Option<&Plan>) -> String {
         .unwrap_or_default()
 }
 
-fn try_toolchain_prefix() -> Result<PathBuf, String> {
+pub(crate) fn try_toolchain_prefix() -> Result<PathBuf, String> {
     let name = toolchain_name();
     if let Some(root) = exe_root() {
         let bundled = root.join("elan/toolchains").join(&name);
