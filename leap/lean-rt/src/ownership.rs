@@ -497,7 +497,7 @@ impl<H: crate::interp::Host> crate::interp::Rt<H> {
                 let _ = H::resolve(self, g);
             }
         }
-        if self.absorbing_learned {
+        if self.absorbing {
             let mut fap_callees = Vec::new();
             collect_fap_callees(&code.body, &mut fap_callees);
             for jp in &code.jps {

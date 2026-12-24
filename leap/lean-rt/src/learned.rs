@@ -210,7 +210,7 @@ impl<H: Host> Rt<H> {
                 entries.push((f, *computed));
             }
         }
-        self.absorbing_learned = true;
+        self.absorbing = true;
         for (f, computed) in entries {
             // Decode the signature (`Head`'s `Deref`) here, before the fork, rather than in each process.
             if let Some(h) = &self.fns[f as usize].head { let _: &crate::ir::DeclHead = h; }
@@ -223,7 +223,6 @@ impl<H: Host> Rt<H> {
             }
         }
         // Each constant once all of this report's are known: a report lists them in no order of need.
-        self.absorbing = true;
         for f in computed_ids {
             if !self.fns[f as usize].const_failed && self.computable(f) {
                 // A constant's value is persistent, or shared with a reference for each use.
@@ -238,7 +237,6 @@ impl<H: Host> Rt<H> {
             }
         }
         self.absorbing = false;
-        self.absorbing_learned = false;
         self.refuse_signature_errors();
         (added, prepared)
     }

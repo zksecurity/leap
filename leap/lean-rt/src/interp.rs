@@ -1812,10 +1812,9 @@ pub struct Rt<H: Host> {
     pub(crate) learning: Option<Box<crate::learned::Learning>>,
     /// The constants forked processes learned as computed without an effect, which [`Rt::absorb`] may compute.
     pub(crate) pure_constants: rustc_hash::FxHashSet<u32>,
-    /// Computing learned pure constants ahead in [`Rt::absorb`]: reject unlearned constants and stdio.
+    /// Preparing learned code or computing pure constants in [`Rt::absorb`]: reject unlearned constants and stdio,
+    /// resolve only unambiguous build IR, and defer ownership checks whose callees cannot be resolved in the zygote.
     pub(crate) absorbing: bool,
-    /// Preparing learned code or computing pure constants in [`Rt::absorb`]: the zygote has no active module.
-    pub(crate) absorbing_learned: bool,
     /// The key of the function directory the imports were numbered by, when they come from or go to the directory
     /// cache: runs under the same key number every imported function alike.
     pub(crate) directory_key: Option<blake3::Hash>,
@@ -1883,7 +1882,7 @@ pub(crate) fn observe_str_capi(addr: usize) {
 
 impl<H: Host> Rt<H> {
     pub fn new(host: H) -> Self {
-        Rt { linked: Default::default(), registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), ir_dup_collisions: Vec::new(), extern_links: Vec::new(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), import_thunks: false, trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), initialized_startup: Vec::new(), init_origins: Vec::new(), io: Default::default(), tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), shared_init_roots: FxHashMap::default(), changed_cells: FxHashMap::default(), learning: None, pure_constants: Default::default(), absorbing: false, absorbing_learned: false, directory_key: None, slots_cache: Default::default(), file_name_ptr: 0, file_name_observed: false, ref_undo_active: false, ref_undo_local_context: None, ref_undo: None, ref_undo_stack: Vec::new(), shared_refs: None }
+        Rt { linked: Default::default(), registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), ir_dup_collisions: Vec::new(), extern_links: Vec::new(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), import_thunks: false, trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), initialized_startup: Vec::new(), init_origins: Vec::new(), io: Default::default(), tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), shared_init_roots: FxHashMap::default(), changed_cells: FxHashMap::default(), learning: None, pure_constants: Default::default(), absorbing: false, directory_key: None, slots_cache: Default::default(), file_name_ptr: 0, file_name_observed: false, ref_undo_active: false, ref_undo_local_context: None, ref_undo: None, ref_undo_stack: Vec::new(), shared_refs: None }
     }
 
     /// Configure where resolved native call-slot sidecars are read from and persisted.
@@ -3229,13 +3228,9 @@ impl<H: Host> Rt<H> {
 
     /// Whether [`Rt::absorb`] is currently preparing learned code or computing pure constants in the zygote.
     #[inline]
-    pub fn is_absorbing_learned(&self) -> bool {
-        self.absorbing_learned
+    pub fn is_absorbing(&self) -> bool {
+        self.absorbing
     }
-
-    /// Prepare `f`'s code now ([`crate::learned`]).
-    #[cfg(test)]
-    pub(crate) fn code_of(&mut self, f: u32) { self.cached_code(f); }
 
     /// Prepare `f`'s code now ([`crate::learned`]), returning `false` without caching when ownership checking had to
     /// defer because a callee signature could not be resolved during absorption.
@@ -3243,18 +3238,18 @@ impl<H: Host> Rt<H> {
         if self.fns[f as usize].code.is_some() {
             return true;
         }
-        let Some((p, _)) = self.code(f, true) else {
+        let Some(p) = self.code(f) else {
             return false;
         };
         self.install_cached_code(f, p);
         true
     }
 
-    fn code_prog(&mut self, f: u32) -> Prog {
-        self.code(f, false).expect("unchecked code returned").0
+    fn code_prog(&mut self, f: u32) -> R<Prog> {
+        self.code(f).ok_or_else(|| Trap(format!("ownership check deferred during absorb: {}", self.name_of(f))))
     }
 
-    fn code(&mut self, f: u32, defer_unchecked: bool) -> Option<(Prog, bool)> {
+    fn code(&mut self, f: u32) -> Option<Prog> {
         // Preparing an IR function body on first call (decoding literals / interning names) is runtime setup, not
         // command work (ideas/heartbeats.md, rule 6): restore the heartbeat counter on every exit from the slow path.
         struct RestoreBeats(u64);
@@ -3262,14 +3257,13 @@ impl<H: Host> Rt<H> {
             fn drop(&mut self) { crate::obj::set_heartbeats(self.0); }
         }
         let _restore_beats = RestoreBeats(crate::obj::heartbeats());
-        let checked = !self.check_ownership || self.check_function(f);
-        if !checked && defer_unchecked {
+        if self.check_ownership && !self.check_function(f) {
             return None;
         }
-        if checked && self.prepared.is_some()
+        if self.prepared.is_some()
             && let Some(p) = self.prepared_code(f)
         {
-            return Some((p, true));
+            return Some(p);
         }
         struct Res<'a, H: Host>(&'a mut Rt<H>, Vec<u32>);
         impl<H: Host> Resolve for Res<'_, H> {
@@ -3305,10 +3299,10 @@ impl<H: Host> Rt<H> {
         let lits = if self.prepared.is_some() { crate::prepared::literals(&tree) } else { Vec::new() };
         let bi = |g: u32| self.builtin(g);
         let p = flatten(f, tree, &bi);
-        if checked && self.prepared.is_some() {
+        if self.prepared.is_some() {
             self.record_prepared(f, &p, &decoded, &inlined, &lits);
         }
-        Some((p, checked))
+        Some(p)
     }
 
     // Recognize a fold in the function that projects its accumulator, before inlining can
@@ -3333,16 +3327,12 @@ impl<H: Host> Rt<H> {
         c
     }
 
-    fn cached_code(&mut self, f: u32) -> &'static Prog {
+    fn cached_code(&mut self, f: u32) -> R<&'static Prog> {
         if let Some(c) = self.fns[f as usize].code {
-            return c;
+            return Ok(c);
         }
-        let (p, checked) = self.code(f, false).expect("unchecked code returned");
-        if checked {
-            self.install_cached_code(f, p)
-        } else {
-            Box::leak(Box::new(p))
-        }
+        let p = self.code_prog(f)?;
+        Ok(self.install_cached_code(f, p))
     }
 
     /// The body that calls of `g` from `f` run inline: a small function run from its IR (not a constant, nor `f`
@@ -3890,7 +3880,7 @@ impl<H: Host> Rt<H> {
                 if self.trace {
                     eprintln!("[ir] {} {:x?}", self.fns[f as usize].name().to_string(), args);
                 }
-                let code = self.cached_code(f);
+                let code = self.cached_code(f)?;
                 self.enter(f, code, args)
             }
         }
@@ -3918,8 +3908,7 @@ impl<H: Host> Rt<H> {
         let r = if let Some(n) = fallback {
             self.call_native(n, args)
         } else {
-            let code = self.cached_code(f);
-            self.enter(f, code, args)
+            self.cached_code(f).and_then(|code| self.enter(f, code, args))
         };
         if outer && let Some(p) = &mut self.profile { p.sample(&[f]); }
         self.meter_switch(metered);
@@ -3970,8 +3959,7 @@ impl<H: Host> Rt<H> {
                 && !fun.head.as_ref().is_some_and(|h| args.is_empty() && h.params_is_empty())
             {
                 let metered = self.meter_switch(1);
-                let prog = self.code_prog(f);
-                let r = self.enter(f, &prog, args);
+                let r = self.code_prog(f).and_then(|prog| self.enter(f, &prog, args));
                 self.meter_switch(metered);
                 return r;
             }
@@ -4129,7 +4117,7 @@ impl<H: Host> Rt<H> {
         } else if let Some(code) = self.fns.quick_code(f as usize) {
             self.enter(f, code, &[])?
         } else {
-            let prog = self.code_prog(f);
+            let prog = self.code_prog(f)?;
             self.enter(f, &prog, &[])?
         };
         let ret_obj = self.fns.quick_return_type(f as usize).unwrap().is_obj();
@@ -5851,7 +5839,7 @@ mod tests {
         rt.fns[result as usize].host = true;
         let body = rt.inline_body_of(caller).unwrap();
         assert!(matches!(&body.body.instrs[..], [Instr::VDecl(_, _, Expr::Fap(g, _))] if *g == result));
-        assert!(matches!(rt.code_prog(caller).ops[0], Op::Tail { f, .. } if f == result));
+        assert!(matches!(rt.code_prog(caller).unwrap().ops[0], Op::Tail { f, .. } if f == result));
 
         let other = crate::name::mk_str(Obj::<Name>::anonymous_impl(), name);
         rt.add_ir_decl(decl("other", project(other)).borrow());
@@ -8831,7 +8819,7 @@ mod tests {
             fn ext_proj<'a>(_: &mut Rt<Self>, _: Ref<'a>, _: usize) -> R<Ref<'a>> { unreachable!() }
             fn ext_sproj(_: &mut Rt<Self>, _: Ref<'_>, _: usize, _: usize) -> R<u64> { unreachable!() }
             fn resolve(rt: &mut Rt<Self>, f: u32) -> R<bool> {
-                if rt.is_absorbing_learned() {
+                if rt.is_absorbing() {
                     rt.host.saw_absorbing = true;
                 }
                 if let Some((target, decl)) = &rt.host.decl && *target == f {
@@ -8892,6 +8880,40 @@ mod tests {
         assert!(rt2.host.saw_absorbing);
         assert_eq!(prepared2, 1, "caller with resolved callee prepares during absorb");
         assert!(rt2.fns[caller2 as usize].code.is_some());
+
+        // 3. A pure constant calling a deferred function during absorb must trap and fail the constant
+        //    (leaving it to lanes) rather than running the deferred function unchecked.
+        let mk_const = |name: &str, callee: &str| {
+            let body = Obj::<IrFnBody>::vdecl(
+                id(0),
+                Obj::<IrType>::object(),
+                Obj::<IrExpr>::lit(Obj::<crate::views::IrLitVal>::str_(Obj::string_of("const-arg"))),
+                Obj::<IrFnBody>::vdecl(
+                    id(1),
+                    Obj::<IrType>::object(),
+                    Obj::<IrExpr>::fap(Obj::<Name>::of_str(callee), Obj::array_of([Obj::<IrArg>::var(id(0))].into_iter())),
+                    Obj::<IrFnBody>::dec(id(0), id(1), false, false, Obj::<IrFnBody>::ret(Obj::<IrArg>::var(id(1)))),
+                ),
+            );
+            let info = Obj::<IrDeclInfo>::new(Obj::none(), id(0), id(2));
+            Obj::<IrDecl>::fdecl(Obj::<Name>::of_str(name), Obj::array_of(std::iter::empty()), Obj::<IrType>::object(), body, info)
+        };
+        let mut rt3 = Rt::new(ResolveHost { decl: None, saw_absorbing: false });
+        rt3.check_ownership = true;
+        rt3.add_ir_decl(mk_caller("Test.absorbConstCaller", "Test.absorbConstCallee").borrow());
+        rt3.add_ir_decl(mk_const("Test.absorbConst", "Test.absorbConstCaller").borrow());
+        let c_caller = rt3.find_str("Test.absorbConstCaller").unwrap();
+        let c_callee = rt3.fun_id_of(Obj::<Name>::of_str("Test.absorbConstCallee").borrow());
+        let c_const = rt3.find_str("Test.absorbConst").unwrap();
+        let learned_const = (crate::native::encode_name(Obj::<Name>::of_str("Test.absorbConst").borrow()), 0, true);
+        rt3.absorb(&[learned("Test.absorbConstCaller"), learned_const]);
+        assert!(rt3.fns[c_caller as usize].code.is_none(), "deferred helper must not be prepared during absorb");
+        assert!(rt3.fns[c_const as usize].const_failed, "constant calling deferred helper must fail during absorb");
+        assert!(!rt3.has_value(c_const), "deferred constant must not be cached unchecked");
+        // In a lane where the callee is resolvable, the constant checks and evaluates cleanly.
+        rt3.host.decl = Some((c_callee, mk_callee("Test.absorbConstCallee")));
+        assert_eq!(rt3.constant(c_const).unwrap(), bx(0) as u64);
+        assert!(rt3.fns[c_caller as usize].code.is_some());
     }
 
     #[test]

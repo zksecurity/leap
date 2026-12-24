@@ -800,7 +800,7 @@ impl<C: Core> Host for MetaHost<C> {
     /// module's.
     fn resolve(rt: &mut Rt<Self>, f: u32) -> lean_rt::interp::R<bool> {
         let work = |rt: &mut Rt<Self>| -> lean_rt::interp::R<bool> {
-            if rt.is_absorbing_learned() && rt.host.eval_envs.is_empty() {
+            if rt.is_absorbing() && rt.host.eval_envs.is_empty() {
                 if !rt.host.has_elab() {
                     return Ok(false);
                 }
@@ -816,9 +816,7 @@ impl<C: Core> Host for MetaHost<C> {
                     let ir = decl.downcast::<lean_rt::views::IrDecl>().map_err(Trap)?;
                     rt.add_ir_decl(ir);
                     rt.refuse_signature_errors();
-                    if ir_addr != 0 {
-                        rt.host.exts.resolved_ir.insert(id, ir_addr);
-                    }
+                    rt.host.exts.resolved_ir.insert(id, ir_addr);
                     Ok(true)
                 };
                 if !resolve_absorbed(rt, f)? {

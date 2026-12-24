@@ -12942,10 +12942,10 @@ pub(super) fn restored_current_module_id<C: Core>(rt: &Rt<H<C>>) -> Option<Modul
 /// learned functions in the zygote where no module is active (`exts.visible`/`project` may still hold
 /// the last restored module's view). Returns `None` when multiple build modules own `n`.
 pub fn unambiguous_build_ir_decl<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> Option<Ref<'static>> {
-    let key = ir_name_key_ref(n);
     if rt.host.exts.has_unresolved_ir_unknown() {
-        ensure_ir_for_name(rt, n, key, None);
+        return None;
     }
+    let key = ir_name_key_ref(n);
     if rt.host.exts.artifacts.ir_owners.has_multi() && rt.host.exts.artifacts.ir_owners.is_multi(key) {
         return None;
     }
