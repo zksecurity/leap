@@ -10,26 +10,26 @@ use crate::name::Name;
 /// and terms built over each), so a term its id misses is looked up by its structure.
 #[derive(Default)]
 struct AnpMemo {
-    by_id: rustc_hash::FxHashMap<Expr, Expr>,
-    by_shape: rustc_hash::FxHashMap<u64, Vec<Expr>>,
+    by_id: rustc_hash::FxHashMap<(Expr, crate::meta::Ctx), Expr>,
+    by_shape: rustc_hash::FxHashMap<(u64, crate::meta::Ctx), Vec<Expr>>,
     shapes: rustc_hash::FxHashMap<Expr, u64>,
 }
 
 impl AnpMemo {
-    fn get(&mut self, st: &crate::env::Store, e: Expr) -> Option<Expr> {
-        if let Some(&r) = self.by_id.get(&e) {
+    fn get(&mut self, st: &crate::env::Store, e: Expr, ctx: crate::meta::Ctx) -> Option<Expr> {
+        if let Some(&r) = self.by_id.get(&(e, ctx)) {
             return Some(r);
         }
         let h = shape_hash(st, e, &mut self.shapes);
-        let k = self.by_shape.get(&h)?.iter().copied().find(|&k| st.expr_equal(k, e, true))?;
-        let r = self.by_id[&k];
-        self.by_id.insert(e, r);
+        let k = self.by_shape.get(&(h, ctx))?.iter().copied().find(|&k| st.expr_equal(k, e, true))?;
+        let r = self.by_id[&(k, ctx)];
+        self.by_id.insert((e, ctx), r);
         Some(r)
     }
-    fn insert(&mut self, st: &crate::env::Store, e: Expr, r: Expr) {
+    fn insert(&mut self, st: &crate::env::Store, e: Expr, ctx: crate::meta::Ctx, r: Expr) {
         let h = shape_hash(st, e, &mut self.shapes);
-        self.by_shape.entry(h).or_default().push(e);
-        self.by_id.insert(e, r);
+        self.by_shape.entry((h, ctx)).or_default().push(e);
+        self.by_id.insert((e, ctx), r);
     }
 }
 
@@ -69,7 +69,15 @@ impl<C: Core> Elab<C> {
             return Ok(e);
         }
         let mut memo = AnpMemo::default();
-        self.anp_visit(e, base, cache, &mut memo)
+        let mut bvars = Vec::new();
+        let mut bvar_ids = Vec::new();
+        self.anp_visit(e, &mut bvars, &mut bvar_ids, base, cache, &mut memo)
+    }
+
+    fn anp_visit_closed(&mut self, e: Expr, base: Name, cache: bool, memo: &mut AnpMemo) -> R<Expr> {
+        let mut bvars = Vec::new();
+        let mut bvar_ids = Vec::new();
+        self.anp_visit(e, &mut bvars, &mut bvar_ids, base, cache, memo)
     }
 
     /// Whether `e` is a constant, sort, bound or free variable, literal or metavariable (Lean's `isAtomic`).
@@ -77,9 +85,9 @@ impl<C: Core> Elab<C> {
         matches!(self.m.st_ref().get(e), E::Const(..) | E::Sort(_) | E::BVar(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) | E::MVar(_) | E::FVar(_))
     }
 
-    /// Lean's `isNonTrivialProof`.
-    fn is_non_trivial_proof(&mut self, e: Expr) -> R<bool> {
-        if !self.m.is_proof(e)? {
+    /// Lean's `isNonTrivialProof` under deferred loose-bvar bindings `bvars`.
+    fn is_non_trivial_proof_under(&mut self, e: Expr, bvars: &[Expr]) -> R<bool> {
+        if !self.m.is_proof_under(e, bvars)? {
             return Ok(false);
         }
         let (f, args) = self.m.st_ref().app_args(e);
@@ -96,87 +104,250 @@ impl<C: Core> Elab<C> {
         Ok(!self.is_atomic_expr(f) || args2.iter().any(|&a| !self.is_atomic_expr(a)))
     }
 
-    fn anp_visit(&mut self, e: Expr, base: Name, cache: bool, memo: &mut AnpMemo) -> R<Expr> {
+    fn anp_visit(
+        &mut self,
+        e: Expr,
+        bvars: &mut Vec<Expr>,
+        bvar_ids: &mut Vec<u32>,
+        base: Name,
+        cache: bool,
+        memo: &mut AnpMemo,
+    ) -> R<Expr> {
         if self.is_atomic_expr(e) {
             return Ok(e);
         }
-        if let Some(r) = memo.get(self.m.st_ref(), e) {
+        let ctx_key = if self.m.st_ref().ex.closed(e) { crate::meta::Ctx(0) } else { self.m.lctx() };
+        if let Some(r) = memo.get(self.m.st_ref(), e, ctx_key) {
             return Ok(r);
         }
-        let r = if self.is_non_trivial_proof(e)? && !self.has_sorry(e) {
-            self.abstract_proof(e, base, cache, memo)?
+        let r = if self.is_non_trivial_proof_under(e, bvars)? && !self.has_sorry(e) {
+            let closed = self.m.st_ref().ex.closed(e);
+            if bvars.is_empty() || closed {
+                self.abstract_proof(e, base, cache, memo)?
+            } else {
+                let e_inst = self.m.st().instantiate_rev(e, bvars);
+                let r_inst = match memo.get(self.m.st_ref(), e_inst, crate::meta::Ctx(0)) {
+                    Some(cached) => cached,
+                    None => {
+                        let r_inst = self.abstract_proof(e_inst, base, cache, memo)?;
+                        memo.insert(self.m.st_ref(), e_inst, crate::meta::Ctx(0), r_inst);
+                        r_inst
+                    }
+                };
+                self.m.st().abstract_fvars(r_inst, bvar_ids)
+            }
         } else {
             match self.m.st_ref().get(e) {
                 E::Lam(..) | E::Let(..) => {
                     let saved = self.m.lctx();
-                    let r = (|| {
-                        let mut xs = Vec::new();
-                        let mut b = e;
-                        loop {
-                            match self.m.st_ref().get(b) {
-                                E::Lam(x, bi, d, body) => {
-                                    let d = self.m.st().instantiate_rev(d, &xs);
-                                    xs.push(self.m.push_local(x, d, None, bi, false));
-                                    b = body;
+                    let eager = self.m.st_ref().has_mvar(e);
+                    let r = if eager {
+                        let e_inst = if bvars.is_empty() || self.m.st_ref().ex.closed(e) {
+                            e
+                        } else {
+                            self.m.st().instantiate_rev(e, bvars)
+                        };
+                        (|| {
+                            let mut xs = Vec::new();
+                            let mut b = e_inst;
+                            loop {
+                                match self.m.st_ref().get(b) {
+                                    E::Lam(x, bi, d, body) => {
+                                        let d = self.m.st().instantiate_rev(d, &xs);
+                                        xs.push(self.m.push_local(x, d, None, bi, false));
+                                        b = body;
+                                    }
+                                    E::Let(x, t, v, body, nd) => {
+                                        let t = self.m.st().instantiate_rev(t, &xs);
+                                        let v = self.m.st().instantiate_rev(v, &xs);
+                                        xs.push(self.m.push_local(x, t, Some(v), crate::expr::BI::Default, nd));
+                                        b = body;
+                                    }
+                                    _ => break,
                                 }
-                                E::Let(x, t, v, body, nd) => {
-                                    let t = self.m.st().instantiate_rev(t, &xs);
-                                    let v = self.m.st().instantiate_rev(v, &xs);
-                                    xs.push(self.m.push_local(x, t, Some(v), crate::expr::BI::Default, nd));
-                                    b = body;
-                                }
-                                _ => break,
                             }
-                        }
-                        let b = self.m.st().instantiate_rev(b, &xs);
-                        self.anp_visit_binders(&xs, base, cache, memo, |this, memo| {
-                            let b = this.anp_visit(b, base, cache, memo)?;
-                            this.mk_lambda_keeping_haves(&xs, b)
-                        })
-                    })();
+                            let b = self.m.st().instantiate_rev(b, &xs);
+                            self.anp_visit_binders(&xs, base, cache, memo, |this, memo| {
+                                let b = this.anp_visit_closed(b, base, cache, memo)?;
+                                let res = this.mk_lambda_keeping_haves(&xs, b)?;
+                                Ok(if bvar_ids.is_empty() { res } else { this.m.st().abstract_fvars(res, bvar_ids) })
+                            })
+                        })()
+                    } else {
+                        let outer = bvars.len();
+                        let res = (|| {
+                            let mut info: Vec<(bool, Name, crate::expr::BI, bool, Expr, Option<Expr>)> = Vec::new();
+                            let mut b = e;
+                            loop {
+                                match self.m.st_ref().get(b) {
+                                    E::Lam(x, bi, d, body) => {
+                                        let d_inst = self.m.st().instantiate_rev(d, bvars);
+                                        let fv = self.m.push_local(x, d_inst, None, bi, false);
+                                        bvar_ids.push(self.m.fvar_id(fv));
+                                        bvars.push(fv);
+                                        info.push((false, x, bi, false, d_inst, None));
+                                        b = body;
+                                    }
+                                    E::Let(x, t, v, body, nd) => {
+                                        let t_inst = self.m.st().instantiate_rev(t, bvars);
+                                        let v_inst = self.m.st().instantiate_rev(v, bvars);
+                                        let fv = self.m.push_local(x, t_inst, Some(v_inst), crate::expr::BI::Default, nd);
+                                        bvar_ids.push(self.m.fvar_id(fv));
+                                        bvars.push(fv);
+                                        info.push((true, x, crate::expr::BI::Default, nd, t_inst, Some(v_inst)));
+                                        b = body;
+                                    }
+                                    _ => break,
+                                }
+                            }
+                            let mut visited = Vec::with_capacity(info.len());
+                            let mut binders_changed = false;
+                            for idx in 0..info.len() {
+                                let id = bvar_ids[outer + idx];
+                                let (ty, val) = (self.m.fdecl(id).ty, self.m.fdecl(id).val);
+                                let ty2 = self.anp_visit_closed(ty, base, cache, memo)?;
+                                let val2 = match val {
+                                    Some(v) => Some(self.anp_visit_closed(v, base, cache, memo)?),
+                                    None => None,
+                                };
+                                let ty_final = if !info[idx].0 { self.m.st().head_beta(ty2) } else { ty2 };
+                                binders_changed |= ty_final != info[idx].4 || val2 != info[idx].5;
+                                visited.push((id, ty2, val2, ty_final));
+                            }
+                            let orig: Vec<_> = visited
+                                .iter()
+                                .map(|&(id, ty, val, _)| (id, self.m.set_local_type_value(id, ty, val)))
+                                .collect();
+                            let b2 = self.anp_visit(b, bvars, bvar_ids, base, cache, memo);
+                            for (id, (ty, val)) in orig {
+                                self.m.set_local_type_value(id, ty, val);
+                            }
+                            let b2 = b2?;
+                            if !binders_changed && b2 == b {
+                                return Ok(e);
+                            }
+                            let mut acc = b2;
+                            for k in (0..info.len()).rev() {
+                                let (is_let, name, bi, nd, _, _) = info[k];
+                                let (_, _, val2, ty_final) = visited[k];
+                                let prefix = &bvar_ids[..outer + k];
+                                let ty_abs = self.m.st().abstract_fvars(ty_final, prefix);
+                                if is_let {
+                                    let val_abs = self.m.st().abstract_fvars(val2.unwrap(), prefix);
+                                    acc = self.m.st().mk(E::Let(name, ty_abs, val_abs, acc, nd));
+                                } else {
+                                    acc = self.m.st().lam(name, bi, ty_abs, acc);
+                                }
+                            }
+                            Ok(acc)
+                        })();
+                        bvars.truncate(outer);
+                        bvar_ids.truncate(outer);
+                        res
+                    };
                     self.m.set_lctx(saved);
                     r?
                 }
                 E::Pi(..) => {
                     let saved = self.m.lctx();
-                    let r = (|| {
-                        let mut xs = Vec::new();
-                        let mut b = e;
-                        while let E::Pi(x, bi, d, body) = self.m.st_ref().get(b) {
-                            let d = self.m.st().instantiate_rev(d, &xs);
-                            xs.push(self.m.push_local(x, d, None, bi, false));
-                            b = body;
-                        }
-                        let b = self.m.st().instantiate_rev(b, &xs);
-                        self.anp_visit_binders(&xs, base, cache, memo, |this, memo| {
-                            let b = this.anp_visit(b, base, cache, memo)?;
-                            this.m.mk_forall(&xs, b)
-                        })
-                    })();
+                    let eager = self.m.st_ref().has_mvar(e);
+                    let r = if eager {
+                        let e_inst = if bvars.is_empty() || self.m.st_ref().ex.closed(e) {
+                            e
+                        } else {
+                            self.m.st().instantiate_rev(e, bvars)
+                        };
+                        (|| {
+                            let mut xs = Vec::new();
+                            let mut b = e_inst;
+                            while let E::Pi(x, bi, d, body) = self.m.st_ref().get(b) {
+                                let d = self.m.st().instantiate_rev(d, &xs);
+                                xs.push(self.m.push_local(x, d, None, bi, false));
+                                b = body;
+                            }
+                            let b = self.m.st().instantiate_rev(b, &xs);
+                            self.anp_visit_binders(&xs, base, cache, memo, |this, memo| {
+                                let b = this.anp_visit_closed(b, base, cache, memo)?;
+                                let res = this.m.mk_forall(&xs, b)?;
+                                Ok(if bvar_ids.is_empty() { res } else { this.m.st().abstract_fvars(res, bvar_ids) })
+                            })
+                        })()
+                    } else {
+                        let outer = bvars.len();
+                        let res = (|| {
+                            let mut info: Vec<(Name, crate::expr::BI, Expr)> = Vec::new();
+                            let mut b = e;
+                            while let E::Pi(x, bi, d, body) = self.m.st_ref().get(b) {
+                                let d_inst = self.m.st().instantiate_rev(d, bvars);
+                                let fv = self.m.push_local(x, d_inst, None, bi, false);
+                                bvar_ids.push(self.m.fvar_id(fv));
+                                bvars.push(fv);
+                                info.push((x, bi, d_inst));
+                                b = body;
+                            }
+                            let mut visited = Vec::with_capacity(info.len());
+                            let mut binders_changed = false;
+                            for idx in 0..info.len() {
+                                let id = bvar_ids[outer + idx];
+                                let ty = self.m.fdecl(id).ty;
+                                let ty2 = self.anp_visit_closed(ty, base, cache, memo)?;
+                                let ty_final = self.m.st().head_beta(ty2);
+                                binders_changed |= ty_final != info[idx].2;
+                                visited.push((id, ty2, ty_final));
+                            }
+                            let orig: Vec<_> = visited
+                                .iter()
+                                .map(|&(id, ty, _)| (id, self.m.set_local_type_value(id, ty, None)))
+                                .collect();
+                            let b2 = self.anp_visit(b, bvars, bvar_ids, base, cache, memo);
+                            for (id, (ty, val)) in orig {
+                                self.m.set_local_type_value(id, ty, val);
+                            }
+                            let b2 = b2?;
+                            if !binders_changed && b2 == b {
+                                return Ok(e);
+                            }
+                            let mut acc = b2;
+                            for k in (0..info.len()).rev() {
+                                let (name, bi, _) = info[k];
+                                let (_, _, ty_final) = visited[k];
+                                let prefix = &bvar_ids[..outer + k];
+                                let ty_abs = self.m.st().abstract_fvars(ty_final, prefix);
+                                acc = self.m.st().pi(name, bi, ty_abs, acc);
+                            }
+                            Ok(acc)
+                        })();
+                        bvars.truncate(outer);
+                        bvar_ids.truncate(outer);
+                        res
+                    };
                     self.m.set_lctx(saved);
                     r?
                 }
                 E::MData(kv, b) => {
-                    let b = self.anp_visit(b, base, cache, memo)?;
-                    self.m.st().mdata(kv, b)
+                    let b2 = self.anp_visit(b, bvars, bvar_ids, base, cache, memo)?;
+                    if b2 == b { e } else { self.m.st().mdata(kv, b2) }
                 }
                 E::Proj(s, i, b) => {
-                    let b = self.anp_visit(b, base, cache, memo)?;
-                    self.m.st().mk(E::Proj(s, i, b))
+                    let b2 = self.anp_visit(b, bvars, bvar_ids, base, cache, memo)?;
+                    if b2 == b { e } else { self.m.st().mk(E::Proj(s, i, b2)) }
                 }
                 E::App(..) => {
                     let (f, args) = self.m.st_ref().app_args(e);
-                    let f = self.anp_visit(f, base, cache, memo)?;
-                    let mut out = Vec::new();
+                    let f2 = self.anp_visit(f, bvars, bvar_ids, base, cache, memo)?;
+                    let mut changed = f2 != f;
+                    let mut out = Vec::with_capacity(args.len());
                     for &a in args.iter() {
-                        out.push(self.anp_visit(a, base, cache, memo)?);
+                        let a2 = self.anp_visit(a, bvars, bvar_ids, base, cache, memo)?;
+                        changed |= a2 != a;
+                        out.push(a2);
                     }
-                    self.m.st().apps(f, &out)
+                    if !changed { e } else { self.m.st().apps(f2, &out) }
                 }
                 _ => e,
             }
         };
-        memo.insert(self.m.st_ref(), e, r);
+        memo.insert(self.m.st_ref(), e, ctx_key, r);
         Ok(r)
     }
 
@@ -195,9 +366,9 @@ impl<C: Core> Elab<C> {
         for &x in xs {
             let id = self.m.fvar_id(x);
             let (ty, val) = (self.m.fdecl(id).ty, self.m.fdecl(id).val);
-            let ty = self.anp_visit(ty, base, cache, memo)?;
+            let ty = self.anp_visit_closed(ty, base, cache, memo)?;
             let val = match val {
-                Some(v) => Some(self.anp_visit(v, base, cache, memo)?),
+                Some(v) => Some(self.anp_visit_closed(v, base, cache, memo)?),
                 None => None,
             };
             visited.push((id, ty, val));
@@ -249,7 +420,7 @@ impl<C: Core> Elab<C> {
         let ty = self.m.instantiate_mvars(ty?);
         let ty = self.beta_reduce(ty);
         let ty = self.zeta_reduce(ty);
-        let ty = self.anp_visit(ty, base, cache, memo)?;
+        let ty = self.anp_visit_closed(ty, base, cache, memo)?;
         let cache = cache && !self.has_sorry(proof);
         self.mk_aux_theorem(ty, proof, base, cache)
     }
@@ -531,5 +702,169 @@ mod tests {
         let aux_name = e.m.st_ref().const_name(call).expect("aux theorem const");
         let aux = e.m.find(aux_name).expect("aux theorem added");
         assert_eq!(aux.ty, unfolded);
+    }
+
+    /// Deep nested lambdas with no nested proofs stay linear in `Store` work, while a proof nested
+    /// under those lambdas that references outer bound variables is still abstracted with its binders.
+    #[test]
+    fn nested_proofs_defers_bvars_linearly_and_abstracts_deep_proofs() {
+        let mut e = Elab::new(Meta::new(Store::empty(), Env::new(vec![]), Default::default()));
+        let prop = e.m.st.prop();
+        let one = e.m.st.lv.of_nat(1);
+        let type0 = e.m.st.sort(one);
+        let a_ty = axiom(&mut e, "A", type0);
+        let a_to_a = e.m.st.pi(Name::ANON, BI::Default, a_ty, a_ty);
+        let wrap_ty = e.m.st.pi(Name::ANON, BI::Default, a_to_a, a_ty);
+        let wrap = axiom(&mut e, "wrap", wrap_ty);
+        let add_ty = e.m.st.pi(Name::ANON, BI::Default, a_ty, a_to_a);
+        let add = axiom(&mut e, "add", add_ty);
+        let p_ty = e.m.st.pi(Name::ANON, BI::Default, a_ty, prop);
+        let p = axiom(&mut e, "P", p_ty);
+        let b0 = e.m.st.bvar(0);
+        let pb0 = e.m.st.app(p, b0);
+        let mk_ty = e.m.st.pi(Name::ANON, BI::Default, a_ty, pb0);
+        let mk = axiom(&mut e, "mkP", mk_ty);
+        // `useP : (x : A) → P x → A`
+        let use_p_inner = e.m.st.pi(Name::ANON, BI::Default, pb0, a_ty);
+        let use_p_ty = e.m.st.pi(Name::ANON, BI::Default, a_ty, use_p_inner);
+        let use_p = axiom(&mut e, "useP", use_p_ty);
+        let x_n = e.m.n("x");
+        let base_n = e.m.n("D");
+
+        let build_no_proof = |e: &mut Elab<Meta>, n: usize| -> Expr {
+            let mut sum = e.m.st.bvar((n - 1) as u32);
+            for i in (0..n - 1).rev() {
+                let bv = e.m.st.bvar(i as u32);
+                sum = e.m.st.apps(add, &[sum, bv]);
+            }
+            let mut cur = sum;
+            for _ in 0..n {
+                let lam = e.m.st.lam(x_n, BI::Default, a_ty, cur);
+                cur = e.m.st.app(wrap, lam);
+            }
+            cur
+        };
+
+        let measure = |e: &mut Elab<Meta>, n: usize| -> u64 {
+            let term = build_no_proof(e, n);
+            let before = crate::units::by_path()[crate::units::Path::Store as usize];
+            let out = e.abstract_nested_proofs(term, base_n, false).unwrap();
+            let after = crate::units::by_path()[crate::units::Path::Store as usize];
+            assert_eq!(out, term, "proof-free term should be returned unchanged");
+            after - before
+        };
+
+        let s50 = measure(&mut e, 50);
+        let s200 = measure(&mut e, 200);
+        assert!(
+            s200 <= s50 * 6 + 64,
+            "abstract_nested_proofs store work grew superlinearly on proof-free chain: n=50 -> {s50}, n=200 -> {s200}"
+        );
+
+        // Now place a non-atomic proof `mkP (add #3 #0)` under 4 nested lambdas and verify abstraction.
+        let b3 = e.m.st.bvar(3);
+        let arg = e.m.st.apps(add, &[b3, b0]);
+        let proof = e.m.st.app(mk, arg);
+        let mut cur = e.m.st.apps(use_p, &[arg, proof]);
+        for _ in 0..4 {
+            let lam = e.m.st.lam(x_n, BI::Default, a_ty, cur);
+            cur = e.m.st.app(wrap, lam);
+        }
+        let out = e.abstract_nested_proofs(cur, base_n, false).unwrap();
+        assert_ne!(out, cur, "nested non-atomic proof under deferred lambdas should be abstracted");
+        let mut leaf = out;
+        for _ in 0..4 {
+            let E::App(_, lam) = e.m.st.get(leaf) else { panic!("expected wrap app") };
+            let E::Lam(_, _, _, body) = e.m.st.get(lam) else { panic!("expected lam") };
+            leaf = body;
+        }
+        let (_, args) = e.m.st.app_args(leaf);
+        assert_eq!(args.len(), 2);
+        let (aux_head, aux_args) = e.m.st.app_args(args[1]);
+        let aux_name = e.m.st.const_name(aux_head).expect("abstracted proof should call aux theorem");
+        assert!(e.m.find(aux_name).is_some(), "aux theorem must exist in environment");
+        assert_eq!(aux_args.as_slice(), &[b3, b0], "aux theorem call should pass the two referenced outer bvars");
+    }
+
+    /// With `cache = false`, the same instantiated proof under sibling binders and at different
+    /// depths shares one auxiliary theorem, matching Lean's `checkCache` on instantiated terms.
+    #[test]
+    fn nested_proofs_shares_instantiated_proof_across_binders_and_depths_without_cache() {
+        let mut e = Elab::new(Meta::new(Store::empty(), Env::new(vec![]), Default::default()));
+        let prop = e.m.st.prop();
+        let one = e.m.st.lv.of_nat(1);
+        let type0 = e.m.st.sort(one);
+        let a_ty = axiom(&mut e, "A", type0);
+        let a_to_a = e.m.st.pi(Name::ANON, BI::Default, a_ty, a_ty);
+        let add_ty = e.m.st.pi(Name::ANON, BI::Default, a_ty, a_to_a);
+        let add = axiom(&mut e, "add", add_ty);
+        let pair_ty = e.m.st.pi(Name::ANON, BI::Default, a_ty, a_to_a);
+        let pair = axiom(&mut e, "pair", pair_ty);
+        let wrap_ty = e.m.st.pi(Name::ANON, BI::Default, a_to_a, a_ty);
+        let wrap = axiom(&mut e, "wrap", wrap_ty);
+        let p_ty = e.m.st.pi(Name::ANON, BI::Default, a_ty, prop);
+        let p = axiom(&mut e, "P", p_ty);
+        let b0 = e.m.st.bvar(0);
+        let b1 = e.m.st.bvar(1);
+        let pb0 = e.m.st.app(p, b0);
+        let mk_ty = e.m.st.pi(Name::ANON, BI::Default, a_ty, pb0);
+        let mk = axiom(&mut e, "mkP", mk_ty);
+        let use_p_inner = e.m.st.pi(Name::ANON, BI::Default, pb0, a_ty);
+        let use_p_ty = e.m.st.pi(Name::ANON, BI::Default, a_ty, use_p_inner);
+        let use_p = axiom(&mut e, "useP", use_p_ty);
+        let x_n = e.m.n("x");
+        let y_n = e.m.n("y");
+        let z_n = e.m.n("z");
+
+        // 1. Sibling binders: `fun x => pair (wrap fun y => useP (add x x) (mkP (add x x)))
+        //                                    (wrap fun z => useP (add x x) (mkP (add x x)))`
+        let add_b1 = e.m.st.apps(add, &[b1, b1]);
+        let pf_b1 = e.m.st.app(mk, add_b1);
+        let use_b1 = e.m.st.apps(use_p, &[add_b1, pf_b1]);
+        let lam_y = e.m.st.lam(y_n, BI::Default, a_ty, use_b1);
+        let branch_y = e.m.st.app(wrap, lam_y);
+        let lam_z = e.m.st.lam(z_n, BI::Default, a_ty, use_b1);
+        let branch_z = e.m.st.app(wrap, lam_z);
+        let sib_body = e.m.st.apps(pair, &[branch_y, branch_z]);
+        let sib_term = e.m.st.lam(x_n, BI::Default, a_ty, sib_body);
+        let base_sib = e.m.n("Sib");
+        let out_sib = e.abstract_nested_proofs(sib_term, base_sib, false).unwrap();
+        let E::Lam(_, _, _, out_sib_body) = e.m.st.get(out_sib) else { panic!("expected lam") };
+        let (_, sib_args) = e.m.st.app_args(out_sib_body);
+        let extract_wrapped_aux = |st: &crate::env::Store, wrapped: Expr| -> (Name, Vec<Expr>) {
+            let E::App(_, lam) = st.get(wrapped) else { panic!("expected wrap app") };
+            let E::Lam(_, _, _, body) = st.get(lam) else { panic!("expected lam") };
+            let (_, args) = st.app_args(body);
+            let (h, h_args) = st.app_args(args[1]);
+            (st.const_name(h).expect("aux const"), h_args.to_vec())
+        };
+        let (aux_y, args_y) = extract_wrapped_aux(&e.m.st, sib_args[0]);
+        let (aux_z, args_z) = extract_wrapped_aux(&e.m.st, sib_args[1]);
+        assert_eq!(aux_y, aux_z, "sibling binders sharing `mkP (add x x)` must reuse one aux theorem");
+        assert_eq!(args_y, vec![b1]);
+        assert_eq!(args_z, vec![b1]);
+        let sib_proof_2 = e.m.n("Sib._proof_2");
+        assert!(e.m.find(sib_proof_2).is_none(), "second aux theorem must not be created");
+
+        // 2. Two depths: `fun x => pair (useP (add x x) (mkP (add x x)))
+        //                               (wrap fun y => useP (add x x) (mkP (add x x)))`
+        let add_b0 = e.m.st.apps(add, &[b0, b0]);
+        let pf_b0 = e.m.st.app(mk, add_b0);
+        let use_b0 = e.m.st.apps(use_p, &[add_b0, pf_b0]);
+        let depth_body = e.m.st.apps(pair, &[use_b0, branch_y]);
+        let depth_term = e.m.st.lam(x_n, BI::Default, a_ty, depth_body);
+        let base_depth = e.m.n("Depth");
+        let out_depth = e.abstract_nested_proofs(depth_term, base_depth, false).unwrap();
+        let E::Lam(_, _, _, out_depth_body) = e.m.st.get(out_depth) else { panic!("expected lam") };
+        let (_, depth_args) = e.m.st.app_args(out_depth_body);
+        let (_, shallow_args) = e.m.st.app_args(depth_args[0]);
+        let (sh_h, sh_args) = e.m.st.app_args(shallow_args[1]);
+        let aux_shallow = e.m.st.const_name(sh_h).expect("aux const at depth 1");
+        let (aux_deep, deep_args) = extract_wrapped_aux(&e.m.st, depth_args[1]);
+        assert_eq!(aux_shallow, aux_deep, "same instantiated proof at two depths must reuse one aux theorem");
+        assert_eq!(sh_args.as_slice(), &[b0]);
+        assert_eq!(deep_args, vec![b1]);
+        let depth_proof_2 = e.m.n("Depth._proof_2");
+        assert!(e.m.find(depth_proof_2).is_none(), "second aux theorem must not be created across depths");
     }
 }
