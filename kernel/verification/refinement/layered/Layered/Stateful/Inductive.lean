@@ -3365,6 +3365,25 @@ private theorem captureShapesIn {ck : check.Checker} {cap : inductive.check_ctor
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _⟩ := cap
   exact h.2.2
 
+private theorem ctorTelescopeRestFrame {rows : U32 → Option env.Decl} {ck : check.Checker}
+    {cap : inductive.check_ctor.closure} {values : alloc.vec.Vec U32} {body rest : U32} {t : term.Terms}
+    {b₀ b₁ : inductive.check_ctor.closure → alloc.vec.Vec U32}
+    {b₂ : inductive.check_ctor.closure → Bool} {b₃ : inductive.check_ctor.closure → CtorShapeVec}
+    (hp : EnginePhysOK rows ck.en) (hb : body.val < termLen ck.en.t.scope)
+    (hvalues : ∀ v ∈ values.val, v.val < termLen ck.en.t.scope) (hcap : ctorCaptureIn ck cap)
+    (hshLen : (capturedShapes cap).val.length = values.val.length - cap.1.val)
+    (sub : ck.en.t.subst_many body (alloc.vec.Vec.deref values) = .ok (rest, t))
+    (back : b₃ cap = capturedShapes cap) :
+    ctorTelescopeFrame rows ck cap.1
+      (.Ok (values, rest), { ck with en := { ck.en with t } }, cap, b₀, b₁, b₂, b₃) := by
+  obtain ⟨phys, namesOK, pre, restBound⟩ := terms_subst_many_phys_frame hp.terms.terms hp.names.tNames hb
+    (fun p mem => hvalues p (by simpa [alloc.vec.Vec.deref] using mem)) sub
+  have step := ckStep_withTerms hp phys namesOK pre
+  refine ⟨step, fun _ _ got => ?_⟩
+  cases got
+  rw [back]
+  exact ⟨restBound, captureShapesIn (ctorCaptureIn_mono hcap (step.termLen_le hp)), hshLen⟩
+
 private theorem checkCtorTelescopeLoopFrame (rows : U32 → Option env.Decl) :
     ∀ (back back1 : inductive.check_ctor.closure → alloc.vec.Vec U32)
       (back2 : inductive.check_ctor.closure → Bool)
@@ -3446,20 +3465,8 @@ private theorem checkCtorTelescopeLoopFrame (rows : U32 → Option env.Decl) :
         exact ⟨total.trans tail, exit⟩
   all_goals
     obtain ⟨⟨rest, t⟩, sub, call⟩ := Leap.Refinement.Fixpoint.bind_eq_ok call
-    obtain ⟨phys, namesOK, pre, restBound⟩ := terms_subst_many_phys_frame hp.terms.terms hp.names.tNames hb
-      (fun p mem => hvalues p (by simpa [alloc.vec.Vec.deref] using mem)) sub
     cases Result.ok_injective call
-    have step := ckStep_withTerms hp phys namesOK pre
-    refine ⟨step, fun _ _ got => ?_⟩
-    cases got
-    refine ⟨restBound, ?_, ?_⟩
-    · change ctorShapesIn _ (back3 (np, params, c, opened, res, fields, inds, levels, earlier, names, reflexive, shapes))
-      erw [hback]
-      exact captureShapesIn (ctorCaptureIn_mono hcap (step.termLen_le hp))
-    · change (back3 (np, params, c, opened, res, fields, inds, levels, earlier, names, reflexive, shapes)).val.length =
-        values.val.length - np.val
-      erw [hback]
-      exact hshLen
+    exact ctorTelescopeRestFrame hp hb hvalues hcap hshLen sub (hback _)
 
 private theorem check_ctor_phys_core {rows : U32 → Option env.Decl} {ck ck' : check.Checker}
     {c : inductive.Ctor} {inds : Slice inductive.Ind}
@@ -9821,7 +9828,7 @@ private theorem nestedRecNamesPhysLoop (inds : Slice inductive.Ind) (ctors : Sli
         have ha' : a' < nextIt.iter.slice.val.length - nextIt.iter.i := by rw [sliceEq, hiEq]; omega
         have hbound' : nextIt.count.val + (nextIt.iter.slice.val.length - nextIt.iter.i) ≤ Usize.max := by
           rw [hcntEq, sliceEq, hiEq]; omega
-        obtain ⟨p, hp, hpDen⟩ := hden first firstName hfirst0 (hfirstDen.mono (firstGrow.trans secondGrow)) hbound' a' ha'
+        obtain ⟨p, hp, hpDen⟩ := hden first firstName hfirst0 (hfirstDen.mono grow) hbound' a' ha'
         have hidx1 : map'.val.length + a' = map.val.length + (a' + 1) := by
           rw [hmap'Eq, List.length_append, List.length_singleton]; omega
         have hidx2 : nextIt.count.val + a' + 1 = it.count.val + (a' + 1) + 1 := by rw [hcntEq]; omega
