@@ -925,8 +925,8 @@ impl<C: Core> Elab<C> {
         res
     }
 
-    /// `elabDoElem`: the element's macro expanded, its nested actions lifted, then its elaborator.
-    fn elab_do_elem(&mut self, ctx: &DoCtx<C>, stx: &Syntax, dec: DoCont<C>, catch_postpone: bool) -> R<Expr> {
+    /// Run `f` inside one `do` element's frame: trace, heartbeat tick, syntax ref, recursion depth, and macro scope.
+    pub(super) fn with_do_elem_frame<T>(&mut self, stx: &Syntax, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
         if self.m.opts().trace_elab_do_step {
             self.capture_trace("Elab.do.step", &[
                 crate::elab::lean_meta::traces::Part::Text("do element: "),
@@ -938,24 +938,29 @@ impl<C: Core> Elab<C> {
         }
         self.with_ref(stx, |me| me.with_inc_rec_depth(|me| {
             let scope = me.fresh_macro_scope();
-            me.with_macro_scope(scope, |me| match ctx.liveness {
-                CodeLiveness::DeadSyntactically => {
-                    me.log_at(stx, super::log::Severity::Warning, "This `do` element and its control-flow region are dead code. Consider removing it.".into())?;
-                    let ty = me.monad_app(ctx, ctx.block_ty)?;
-                    let goal = me.m.new_mvar(ty, MKind::Natural);
-                    let name = me.m.n("deadCode");
-                    let id = me.mvar_id(goal);
-                    me.m.set_mvar_user_name(id, name);
-                    Ok(goal)
-                }
-                CodeLiveness::DeadSemantically => {
-                    me.log_at(stx, super::log::Severity::Warning, "This `do` element and its control-flow region are dead code. Consider refactoring your code to remove it.".into())?;
-                    let live = DoCtx { liveness: CodeLiveness::Alive, ..ctx.clone() };
-                    me.elab_live_do_elem(&live, stx, dec, catch_postpone)
-                }
-                CodeLiveness::Alive => me.elab_live_do_elem(ctx, stx, dec, catch_postpone),
-            })
+            me.with_macro_scope(scope, f)
         }))
+    }
+
+    /// `elabDoElem`: the element's macro expanded, its nested actions lifted, then its elaborator.
+    fn elab_do_elem(&mut self, ctx: &DoCtx<C>, stx: &Syntax, dec: DoCont<C>, catch_postpone: bool) -> R<Expr> {
+        self.with_do_elem_frame(stx, |me| match ctx.liveness {
+            CodeLiveness::DeadSyntactically => {
+                me.log_at(stx, super::log::Severity::Warning, "This `do` element and its control-flow region are dead code. Consider removing it.".into())?;
+                let ty = me.monad_app(ctx, ctx.block_ty)?;
+                let goal = me.m.new_mvar(ty, MKind::Natural);
+                let name = me.m.n("deadCode");
+                let id = me.mvar_id(goal);
+                me.m.set_mvar_user_name(id, name);
+                Ok(goal)
+            }
+            CodeLiveness::DeadSemantically => {
+                me.log_at(stx, super::log::Severity::Warning, "This `do` element and its control-flow region are dead code. Consider refactoring your code to remove it.".into())?;
+                let live = DoCtx { liveness: CodeLiveness::Alive, ..ctx.clone() };
+                me.elab_live_do_elem(&live, stx, dec, catch_postpone)
+            }
+            CodeLiveness::Alive => me.elab_live_do_elem(ctx, stx, dec, catch_postpone),
+        })
     }
 
     fn elab_live_do_elem(&mut self, ctx: &DoCtx<C>, stx: &Syntax, dec: DoCont<C>, catch_postpone: bool) -> R<Expr> {

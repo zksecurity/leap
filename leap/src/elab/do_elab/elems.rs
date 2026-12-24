@@ -229,16 +229,21 @@ impl<C: Core> Elab<C> {
     }
 
     /// `elabWithReassignments` then `continueWithUnit`.
-    fn continue_with_reassignments(&mut self, ctx: &DoCtx<C>, kind: LetKind, vars: &[Syntax], dec: DoCont<C>) -> R<Expr> {
-        let ctx = match kind {
+    fn apply_do_let_ctx(&mut self, ctx: &DoCtx<C>, kind: LetKind, vars: &[Syntax]) -> R<DoCtx<C>> {
+        let next_ctx = match kind {
             LetKind::Let { mutable: true, erased } => self.declare_mut_vars(ctx, vars, erased)?,
             _ => ctx.clone(),
         };
         if kind == LetKind::Reassign {
             for id in vars {
-                self.register_mut_var_alias(&ctx, id.ident_name().unwrap())?;
+                self.register_mut_var_alias(&next_ctx, id.ident_name().unwrap())?;
             }
         }
+        Ok(next_ctx)
+    }
+
+    fn continue_with_reassignments(&mut self, ctx: &DoCtx<C>, kind: LetKind, vars: &[Syntax], dec: DoCont<C>) -> R<Expr> {
+        let ctx = self.apply_do_let_ctx(ctx, kind, vars)?;
         if Self::is_erased_binding(&ctx, kind, vars) {
             self.with_erased_projections(&ctx, vars.iter(), true, |me| me.continue_with_unit(&ctx, dec))
         } else {
@@ -440,29 +445,22 @@ impl<C: Core> Elab<C> {
             self.k.let_decl,
         );
         let is_plain_kind = k == do_let || k == do_have || k == do_reassign;
-        if !is_plain_kind || self.do_elem_overrides_builtin(k)? {
-            return Ok(None);
-        }
-        if !self.module_macros_for(k).is_empty() || self.has_dependency_macro_of(stx) {
-            return Ok(None);
-        }
-        let (lifted, stx_clean) = self.expand_nested_actions(stx)?;
-        if !lifted.is_empty() {
+        if !is_plain_kind || self.do_elem_overrides_builtin(k)? || self.has_nested_actions(stx) {
             return Ok(None);
         }
         let (kind, raw_decl) = if k == do_let {
-            if stx_clean.arg(2).arg(0).nargs() != 0 {
+            if stx.arg(2).arg(0).nargs() != 0 {
                 return Ok(None);
             }
-            let mutable = stx_clean.arg(1).nargs() > 0;
-            (LetKind::Let { mutable, erased: false }, stx_clean.arg(3))
+            let mutable = stx.arg(1).nargs() > 0;
+            (LetKind::Let { mutable, erased: false }, stx.arg(3))
         } else if k == do_have {
-            if stx_clean.arg(1).arg(0).nargs() != 0 {
+            if stx.arg(1).arg(0).nargs() != 0 {
                 return Ok(None);
             }
-            (LetKind::Have, stx_clean.arg(2))
+            (LetKind::Have, stx.arg(2))
         } else {
-            let d = stx_clean.arg(0);
+            let d = stx.arg(0);
             if d.kind() != let_id_decl_no_binders {
                 return Ok(None);
             }
@@ -478,55 +476,40 @@ impl<C: Core> Elab<C> {
         }
         let saved = self.save_elab();
         let saved_lctx = self.m.lctx();
-        let step = (|| -> R<DoCtx<C>> {
-            if self.m.opts().trace_elab_do_step {
-                self.capture_trace("Elab.do.step", &[
-                    crate::elab::lean_meta::traces::Part::Text("do element: "),
-                    crate::elab::lean_meta::traces::Part::Syntax(stx),
-                ])?;
+        let step = self.with_do_elem_frame(stx, |me| -> R<Option<DoCtx<C>>> {
+            if me.expand_macro_reporting_deprecated(stx).is_some() {
+                return Ok(None);
             }
-            if !self.m.tick() {
-                return Err(self.m.limit_error("do element elaborator"));
-            }
-            let (ty, val, name, nondep) = self.with_ref(&stx_clean, |me| me.with_inc_rec_depth(|me| {
-                let scope = me.fresh_macro_scope();
-                me.with_macro_scope(scope, |me| {
-                    me.check_deprecated_syntax(&stx_clean)?;
-                    me.with_deprecation_context_for_syntax(&stx_clean, |me| {
-                        match kind {
-                            LetKind::Reassign => me.check_mut_declared(ctx, &vars)?,
-                            _ => me.check_mut_shadowing(ctx, &vars)?,
-                        }
-                        let decl = if kind == LetKind::Reassign {
-                            me.push_type_into_reassignment(&raw_decl)?
-                        } else {
-                            raw_decl.clone()
-                        };
-                        let name = vars.first().and_then(Syntax::ident_name).unwrap_or_else(|| me.macro_scoped("x"));
-                        let nondep = kind == LetKind::Have;
-                        let (ty, val) = me.elab_do_let_id_tv(&decl.arg(0), nondep)?;
-                        Ok((ty, val, name, nondep))
-                    })
-                })
-            }))?;
-            let x = self.m.push_binder(name, ty, Some(val), BI::Default, nondep);
-            if let Some(ident) = vars.first() {
-                self.add_local_var_info(ident, x);
-            }
-            batch_ids.push(self.m.fvar_id(x));
-            let next_ctx = match kind {
-                LetKind::Let { mutable: true, erased } => self.declare_mut_vars(ctx, &vars, erased)?,
-                _ => ctx.clone(),
-            };
-            if kind == LetKind::Reassign {
-                for id in &vars {
-                    self.register_mut_var_alias(&next_ctx, id.ident_name().unwrap())?;
+            me.check_deprecated_syntax(stx)?;
+            let (ty, val, name, nondep) = me.with_deprecation_context_for_syntax(stx, |me| {
+                match kind {
+                    LetKind::Reassign => me.check_mut_declared(ctx, &vars)?,
+                    _ => me.check_mut_shadowing(ctx, &vars)?,
                 }
+                let decl = if kind == LetKind::Reassign {
+                    me.push_type_into_reassignment(&raw_decl)?
+                } else {
+                    raw_decl.clone()
+                };
+                let name = vars.first().and_then(Syntax::ident_name).unwrap_or_else(|| me.macro_scoped("x"));
+                let nondep = kind == LetKind::Have;
+                let (ty, val) = me.elab_do_let_id_tv(&decl.arg(0), nondep)?;
+                Ok((ty, val, name, nondep))
+            })?;
+            let x = me.m.push_binder(name, ty, Some(val), BI::Default, nondep);
+            if let Some(ident) = vars.first() {
+                me.add_local_var_info(ident, x);
             }
-            Ok(next_ctx)
-        })();
+            batch_ids.push(me.m.fvar_id(x));
+            Ok(Some(me.apply_do_let_ctx(ctx, kind, &vars)?))
+        });
         match step {
-            Ok(next_ctx) => Ok(Some(next_ctx)),
+            Ok(Some(next_ctx)) => Ok(Some(next_ctx)),
+            Ok(None) => {
+                self.restore_elab(&saved);
+                self.m.set_lctx(saved_lctx);
+                Ok(None)
+            }
             Err(ex) if ex.is_postpone() && catch_postpone => {
                 self.restore_elab(&saved);
                 self.m.set_lctx(saved_lctx);

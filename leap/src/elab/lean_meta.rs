@@ -10691,7 +10691,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// Whether a dependency (not Lean itself) declares a macro for `stx`'s kind that applies.
-    pub(super) fn has_dependency_macro_of(&mut self, stx: &Stx) -> bool {
+    fn has_dependency_macro_of(&mut self, stx: &Stx) -> bool {
         let native_kind = match &*stx.0 {
             crate::syntax::Node::Node(k, _) => *k,
             _ => return false,

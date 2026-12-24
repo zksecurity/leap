@@ -1592,8 +1592,11 @@ impl<C: Core> Elab<C> {
                 {
                     return Ok(Tree::Term(reference, trees, e));
                 }
-                if self.m.is_def_eq(max, ty).unwrap_or(false) {
-                    return Ok(Tree::Term(reference, trees, e));
+                match self.m.is_def_eq(max, ty) {
+                    Ok(true) => return Ok(Tree::Term(reference, trees, e)),
+                    Ok(false) => {}
+                    Err(ex) if ex.is_runtime() => return Err(ex),
+                    Err(_) => {}
                 }
                 let value = self.with_ref(&reference, |me| me.mk_coe(max, e, None, ""))?;
                 Ok(Tree::Term(reference, trees, value))

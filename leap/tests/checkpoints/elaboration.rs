@@ -1545,5 +1545,8 @@ fn inductive_aux_rec_name_collision() {
 /// `do` `let`/`let mut`/reassignment chains match stock elaboration.
 #[test]
 fn elab_general_compat_matches_stock() {
-    check_project(&[("CompPoly", include_str!("../fixtures/elab_general_compat.lean"))]);
+    check_project(&[
+        ("CompPoly.Bivariate.Bytes", include_str!("../fixtures/elab_general_compat_handler.lean")),
+        ("CompPoly", include_str!("../fixtures/elab_general_compat.lean")),
+    ]);
 }
