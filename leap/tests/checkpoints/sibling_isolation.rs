@@ -1222,6 +1222,59 @@ fn sibling_isolation_simproc() {
     });
 }
 
+/// Realizing a packed well-founded `induct_unfolding` for an imported non-exposed definition in two
+/// `module` files, where the second imports the first (mirroring `Init.Data.String.Slice.Pattern` ->
+/// `Pattern.Pred` -> `Pattern.Char`): the second module adopts the first's private unary principle copy
+/// and must still find its own `FunIndInfo` metadata during `unpack_unary_induction`.
+#[test]
+fn fun_induction_realizes_imported_packed_unary_across_modules() {
+    let fixture = Project::temporary("fun_ind_adopted_unary");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+    let files: &[(&str, &str)] = &[
+        (
+            "S/Def.lean",
+            "module\npublic def wfPair (a b : Nat) : Nat :=\n  match a, b with\n  | 0, _ => 0\n  | _, 0 => 0\n  | a + 1, b + 1 => wfPair a b + 1\ntermination_by a + b\n",
+        ),
+        (
+            "S/Real1.lean",
+            "module\npublic import S.Def\nimport all S.Def\npublic theorem real1_eq (a b : Nat) : wfPair a b = wfPair a b := by\n  fun_induction wfPair a b with\n  | case1 => rfl\n  | case2 => rfl\n  | case3 _ _ _ => rfl\n",
+        ),
+        (
+            "S/Real2.lean",
+            "module\npublic import S.Real1\npublic import S.Def\nimport all S.Def\npublic theorem real2_le (a b : Nat) : wfPair a b ≤ a := by\n  fun_induction wfPair a b with\n  | case1 => exact Nat.zero_le _\n  | case2 => exact Nat.zero_le _\n  | case3 a b ih => exact Nat.succ_le_succ ih\n",
+        ),
+        (
+            "S/Down.lean",
+            "module\nimport all S.Real2\npublic import S.Def\nimport all S.Def\npublic theorem down_le (a b : Nat) : wfPair a b ≤ b := by\n  fun_induction wfPair a b with\n  | case1 => exact Nat.zero_le _\n  | case2 => exact Nat.zero_le _\n  | case3 a b ih => exact Nat.succ_le_succ ih\n",
+        ),
+    ];
+
+    let ws_stock = root.join("stock");
+    write_sibling_workspace(&ws_stock, files, false);
+    let mut stock_cmd = Command::new(elan.join("toolchains").join(toolchain).join("bin/lake"));
+    stock_cmd
+        .current_dir(&ws_stock)
+        .args(["build"])
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let stock_out = run_fixture_command(&mut stock_cmd);
+    assert!(
+        stock_out.status.success(),
+        "fun_ind_adopted_unary: stock lake build failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&stock_out.stdout),
+        String::from_utf8_lossy(&stock_out.stderr),
+    );
+
+    let ws_leap = root.join("leap");
+    write_sibling_workspace(&ws_leap, files, false);
+    let res = run_sibling_leap_build(&leap, &leap_home, &elan, &ws_leap, "1", "fun_ind_adopted_unary/j1");
+    assert!(res.artifacts.contains_key("S.Real2") && res.artifacts.contains_key("S.Down"));
+}
+
 /// Absorbing learned macros in the zygote under `LEAP_CHECK_OWNERSHIP=1`:
 /// 1. A `module` file's public macro (`p2_partial%`) calls a private `meta def` (`shapeOf`, using
 ///    `Macro.throwError` so `Macro.Context` is borrowed) whose IR lives in `Section::Ir`. After
