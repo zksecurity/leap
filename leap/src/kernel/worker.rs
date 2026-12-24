@@ -7504,8 +7504,9 @@ mod tests {
         let mut producer = test_kernel();
         producer.input.name_native_module(0, "Module0").unwrap();
         let mut module = ModuleTransaction(None);
-        module.begin(&mut producer, native(0)).unwrap();
-        let (_, hash, bytes) = module.commit(&mut producer, Provenance::Source).unwrap();
+        let mut axioms = AxiomNames::owned();
+        module.begin(&mut producer, &mut axioms, wire_mod(native(0)).module).unwrap();
+        let (_, hash, bytes) = module.commit(&mut producer, &mut axioms, Provenance::Source).unwrap();
         let path = std::env::temp_dir().join(format!("leap-forward-{}.sec", std::process::id()));
         std::fs::write(&path, &bytes).unwrap();
         let at = SectionAt { path: path.clone(), offset: 0, len: bytes.len() as u64, hash };
