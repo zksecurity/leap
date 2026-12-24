@@ -96,9 +96,7 @@ pub(in crate::elab::lean_meta) fn plan<C: Core>(rt: &mut Rt<H<C>>, e: &crate::el
     let names = &e.m.st.names;
     // Resolve each image name once. Every import occurrence then uses its interned native name.
     let images: FxHashMap<_, _> = module_indices(rt).iter().filter_map(|(text, &image)| {
-        let mut native = Name::ANON;
-        for component in text.split('.') { native = names.find_str(native, component)?; }
-        Some((native, image))
+        Some((names.find_module(text)?, image))
     }).collect();
     let modules = e.m.modules.as_ref().expect("the build's modules");
     // Each target's scoped import chain as `ensure_import_layers` makes it when the target is entered: its imports in
@@ -149,9 +147,7 @@ pub(in crate::elab::lean_meta) fn scoped_prefixes<C: Core>(rt: &mut Rt<H<C>>, e:
     if targets.is_empty() { return Ok(Vec::new()); }
     let names = &e.m.st.names;
     let images: FxHashMap<_, _> = module_indices(rt).iter().filter_map(|(text, &image)| {
-        let mut native = Name::ANON;
-        for component in text.split('.') { native = names.find_str(native, component)?; }
-        Some((native, image))
+        Some((names.find_module(text)?, image))
     }).collect();
     let modules = e.m.modules.as_ref().expect("the build's modules");
     // Only keyed declarations depend on constant evaluation. Stop before images whose decode
@@ -528,9 +524,7 @@ pub(in crate::elab::lean_meta) fn shared_image_cover_targets<C: Core>(
     let names = &e.m.st.names;
     let images: FxHashMap<Name, usize> = module_indices(rt).iter().filter_map(|(text, &image)| {
         if !present.contains(&image) { return None; }
-        let mut native = Name::ANON;
-        for component in text.split('.') { native = names.find_str(native, component)?; }
-        Some((native, image))
+        Some((names.find_module(text)?, image))
     }).collect();
     let modules = e.m.modules.as_ref().expect("the build's modules");
     let mut present_mods: Vec<(u32, usize)> = images.iter()

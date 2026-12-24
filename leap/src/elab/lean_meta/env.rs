@@ -1397,7 +1397,7 @@ impl Exts {
             Some(vis) => {
                 let idx = self.module_indices.get(module).copied().or_else(|| {
                     im?.modules().iter().enumerate().find_map(|(i, m)| {
-                        (lean_rt::name::to_string(m.name) == module).then_some(i)
+                        (crate::name::lean_module_text(m.name) == module).then_some(i)
                     })
                 })?;
                 if let Some(depth) = self
@@ -2745,7 +2745,7 @@ fn module_indices<C: Core>(rt: &mut Rt<H<C>>) -> &FxHashMap<String, usize> {
     if rt.host.exts.module_indices.is_empty() {
         rt.host.exts.module_indices = rt.host.im.modules().iter().enumerate()
             .filter(|&(i, _)| rt.host.active_image_scope.as_ref().is_none_or(|s| s.get(i).copied().unwrap_or(false)))
-            .map(|(i, m)| (lean_rt::name::to_string(m.name), i))
+            .map(|(i, m)| (crate::name::lean_module_text(m.name), i))
             .filter(|(n, _)| !super::is_build_module(n))
             .collect();
     }
@@ -2872,7 +2872,7 @@ fn build_imported<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Imported> {
             match rt.host.exts.image_by_name.get(name) {
                 Some(&i) => i,
                 None => {
-                    let text = rt.elab().m.st_ref().names.display(*name);
+                    let text = rt.elab().m.st_ref().names.module_text(*name);
                     let i = rt.host.exts.module_indices.get(&text).copied();
                     let id = rt.host.exts.intern_module(&text);
                     rt.host.exts.module_id_by_name.insert(*name, id);
@@ -2903,7 +2903,7 @@ fn build_imported<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Imported> {
                         let id = match rt.host.exts.module_id_by_name.get(name) {
                             Some(&id) => id,
                             None => {
-                                let text = rt.elab().m.st_ref().names.display(*name);
+                                let text = rt.elab().m.st_ref().names.module_text(*name);
                                 let id = rt.host.exts.intern_module(&text);
                                 rt.host.exts.module_id_by_name.insert(*name, id);
                                 id
@@ -6981,7 +6981,7 @@ pub(crate) fn ir_definer<C: Core>(rt: &mut Rt<H<C>>, module: Name, f: Name) -> R
 /// A module of this build's has its IR among the build's; one of the dependency set, in its image.
 pub(crate) fn ir_head<C: Core>(rt: &mut Rt<H<C>>, definer: Name, f: Name, via: bool) -> R<Option<(String, Option<String>)>> {
     let name = super::syntax::lean_name_owned(&mut rt.host, f);
-    let text = rt.elab().m.st_ref().names.display(definer).to_string();
+    let text = rt.elab().m.st_ref().names.module_text(definer);
     if let Some(&id) = rt.host.exts.artifacts.module_names.ids.get(text.as_str()) {
         ensure_module_ir_by_id(rt, id);
         if let Some(d) = find_ir_decl_in_module(rt, id, name.borrow().erase()) {
@@ -7085,21 +7085,8 @@ pub fn build_image_caches<C: Core>(rt: &mut Rt<H<C>>) -> R<()> {
     let n_im = rt.host.im.modules().len();
     for i in 0..n_im {
         let lean_name = rt.host.im.module_name(i);
-        let text = lean_rt::name::to_string(lean_name);
-        let native = {
-            let names = &rt.elab().m.st_ref().names;
-            let mut n = Name::ANON;
-            let mut ok = true;
-            for part in text.split('.') {
-                if let Some(next) = names.find_str(n, part) {
-                    n = next;
-                } else {
-                    ok = false;
-                    break;
-                }
-            }
-            ok.then_some(n)
-        };
+        let text = crate::name::lean_module_text(lean_name);
+        let native = rt.elab().m.st_ref().names.find_module(&text);
         if let Some(native) = native {
             let idx = rt.host.exts.module_indices.get(&text).copied();
             let id = rt.host.exts.intern_module(&text);
@@ -7189,7 +7176,7 @@ pub fn warm_imported_image_caches<C: Core>(rt: &mut Rt<H<C>>) {
     let n_im = rt.host.im.modules().len();
     for i in 0..n_im {
         let im_name = rt.host.im.module_name(i);
-        let text = lean_rt::name::to_string(im_name);
+        let text = crate::name::lean_module_text(im_name);
         let idx = rt.host.exts.module_indices.get(&text).copied();
         let native = super::syntax::native_name_ref(&mut rt.host, im_name);
         rt.host.exts.image_by_name.insert(native, idx);
@@ -7251,13 +7238,7 @@ pub fn warm_restored_module_caches<C: Core>(rt: &mut Rt<H<C>>, module: &str) {
     if module.is_empty() {
         return;
     }
-    let mut native = Name::ANON;
-    for part in module.split('.') {
-        let Some(next) = rt.elab().m.st_ref().names.find_str(native, part) else {
-            return;
-        };
-        native = next;
-    }
+    let Some(native) = rt.elab().m.st_ref().names.find_module(module) else { return };
     let id = rt.host.exts.intern_module(module);
     rt.host.exts.image_by_name.insert(native, None);
     rt.host.exts.module_id_by_name.insert(native, id);
@@ -7274,13 +7255,7 @@ pub fn warm_precompiled_module<C: Core>(rt: &mut Rt<H<C>>, module: &str) {
     if !super::precompiled::is_precompiled(module) {
         return;
     }
-    let mut native = Name::ANON;
-    for part in module.split('.') {
-        let Some(next) = rt.elab().m.st_ref().names.find_str(native, part) else {
-            return;
-        };
-        native = next;
-    }
+    let Some(native) = rt.elab().m.st_ref().names.find_module(module) else { return };
     if let Some(decls) = module_ir_entries(rt, module, "Lean.IR.declMapExt")
         && let Some(&content) = rt.host.exts.artifacts.module_names.ids.get(module)
             .and_then(|id| rt.host.exts.artifacts.module_entries_content.get(id))
@@ -11678,7 +11653,7 @@ pub fn enter_module_names<C: Core>(
     let valid = nlen >= rt.host.exts.name_cache_len
         && match &rt.host.exts.name_cache_anchor {
             None => true,
-            Some((an, at)) => names.display(*an) == *at,
+            Some((an, at)) => names.module_text(*an) == *at,
         };
     if !valid {
         rt.host.exts.image_by_name = Default::default();
@@ -11689,7 +11664,7 @@ pub fn enter_module_names<C: Core>(
     if rt.host.exts.name_cache_anchor.is_none()
         && let Some(&(first, _)) = view.first().or_else(|| order.first())
     {
-        rt.host.exts.name_cache_anchor = Some((first, names.display(first)));
+        rt.host.exts.name_cache_anchor = Some((first, names.module_text(first)));
     }
     let mut visible = FxHashMap::with_capacity_and_hasher(view.len(), Default::default());
     let mut project = Vec::new();
@@ -11698,7 +11673,7 @@ pub fn enter_module_names<C: Core>(
         let img = match rt.host.exts.image_by_name.get(&n) {
             Some(&i) => i,
             None => {
-                let text = names.display(n);
+                let text = names.module_text(n);
                 let i = rt.host.exts.module_indices.get(&text).copied();
                 let id = rt.host.exts.intern_module(&text);
                 rt.host.exts.module_id_by_name.insert(n, id);
@@ -12864,7 +12839,7 @@ pub(super) fn lookup_ir_decl<'a>(decls: Ref<'a>, n: Ref<'_>) -> Option<Ref<'a>> 
 
 /// The defining module's own compiled functions, including private helpers and their bodies.
 pub(super) fn module_functions<C: Core>(rt: &mut Rt<H<C>>, definer: Name) -> Option<Ref<'static>> {
-    let text = rt.elab().m.st_ref().names.display(definer).to_string();
+    let text = rt.elab().m.st_ref().names.module_text(definer);
     let ext = "Lean.IR.declMapExt";
     if let Some(&i) = module_indices(rt).get(&text) {
         return Images::ir_decls(&rt.host.im.modules()[i]).map(|ds| ds.erase());
@@ -12875,7 +12850,7 @@ pub(super) fn module_functions<C: Core>(rt: &mut Rt<H<C>>, definer: Name) -> Opt
 /// The two views of a provider a downstream compiler can see, even if the current
 /// importer only sees its exported entries. Map only this module's parts.
 pub(super) fn provider_entries<C: Core>(rt: &mut Rt<H<C>>, definer: Name, ext: &str) -> Result<[Ref<'static>; 2], String> {
-    let text = rt.elab().m.st_ref().names.display(definer).to_string();
+    let text = rt.elab().m.st_ref().names.module_text(definer);
     if let Some(&i) = module_indices(rt).get(&text) {
         let parts = match rt.host.im.cold_olean_for(i, ext) {
             Some(parts) => parts,
@@ -13132,7 +13107,7 @@ pub(super) fn restored_current_module_id<C: Core>(rt: &Rt<H<C>>) -> Option<Modul
         return None;
     }
     rt.host.exts.module_id_by_name.get(&cur).copied().or_else(|| {
-        let name = rt.host.elab_ref().m.st_ref().names.display(cur);
+        let name = rt.host.elab_ref().m.st_ref().names.module_text(cur);
         rt.host.exts.artifacts.module_names.ids.get(name.as_str()).copied()
     })
 }
@@ -13917,15 +13892,7 @@ fn index_module_entries<C: Core>(
 /// installed, so forked lanes inherit them via `LaneMap` without per-lane allocations or CoW page faults.
 fn prepopulate_build_header_entries<C: Core>(rt: &mut Rt<H<C>>, module: &str, id: ModuleId) {
     use crate::modules::IrPhases;
-    let native = {
-        let names = &rt.elab().m.st_ref().names;
-        let mut n = Name::ANON;
-        for part in module.split('.') {
-            let Some(next) = names.find_str(n, part) else { return };
-            n = next;
-        }
-        n
-    };
+    let Some(native) = rt.elab().m.st_ref().names.find_module(module) else { return };
     rt.host.exts.image_by_name.insert(native, None);
     rt.host.exts.module_id_by_name.insert(native, id);
     let Some(is_module) = rt.elab().m.module_is_module(native) else { return };
@@ -14229,7 +14196,7 @@ fn ir_sources<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<std::rc::Rc<IrSourc
             if let Some(&img) = rt.host.exts.image_by_name.get(&n) {
                 return img;
             }
-            let text = rt.elab().m.st_ref().names.display(n);
+            let text = rt.elab().m.st_ref().names.module_text(n);
             let img = rt.host.exts.module_indices.get(&text).copied();
             rt.host.exts.image_by_name.insert(n, img);
             img
@@ -16497,7 +16464,7 @@ pub(super) fn imported_parser_info<C: Core>(
             level.map(|lvl| (src, lvl == OLeanLevel::Private))
         })
     } else {
-        let owner_str = rt.elab().m.st_ref().names.display(owner);
+        let owner_str = rt.elab().m.st_ref().names.module_text(owner);
         if let Some(&id) = rt.host.exts.artifacts.module_names.ids.get(owner_str.as_str()) {
             Some((Src::Build(owner, id), true))
         } else if let Some(&i) = rt.host.exts.module_indices.get(owner_str.as_str()) {
@@ -18053,13 +18020,13 @@ fn import_root_of<C: Core>(rt: &mut Rt<H<C>>, key: realize::ImportKey, opts: Ref
                 }
             };
             let names = |rt: &mut Rt<H<C>>, v: &[(Name, bool)]| -> Vec<(String, bool)> {
-                v.iter().map(|&(n, private)| (rt.elab().m.st_ref().names.display(n), private)).collect()
+                v.iter().map(|&(n, private)| (rt.elab().m.st_ref().names.module_text(n), private)).collect()
             };
             let (view, order) = (names(rt, &import_root.view), names(rt, &import_root.order));
             // A module of the dependencies is imported from its image: one this process did not load (a build loads
             // those its modules import) has no entries here.
             module_indices(rt);
-            let root_text = rt.elab().m.st_ref().names.display(root);
+            let root_text = rt.elab().m.st_ref().names.module_text(root);
             if let Some((m, _)) = view.iter().find(|(m, _)| *m != root_text && !rt.host.exts.module_indices.contains_key(m) && !super::is_build_module(m)) {
                 return Ok(Err(user_error_raw(&format!("importModules: {m} is not loaded in this process, which imports only its own modules' dependencies"))));
             }

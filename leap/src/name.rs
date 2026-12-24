@@ -114,6 +114,61 @@ pub(crate) struct NameBuffers {
     syms: StrTable,
 }
 
+/// Append the component `part` to `out`, a module's name as plans, artifacts and the tables of modules spell it: a
+/// component that is no identifier is quoted (`A.«x-y»`), so that [`module_parts`] reads the same components back.
+pub(crate) fn push_module_part(out: &mut String, part: &str) {
+    use crate::parse::chars::{ID_BEGIN_ESCAPE, ID_END_ESCAPE, is_id_first, is_id_rest};
+    if !out.is_empty() { out.push('.'); }
+    let mut chars = part.chars();
+    if chars.next().is_some_and(is_id_first) && chars.all(is_id_rest) || part.contains(ID_END_ESCAPE) {
+        out.push_str(part);
+    } else {
+        out.push(ID_BEGIN_ESCAPE);
+        out.push_str(part);
+        out.push(ID_END_ESCAPE);
+    }
+}
+
+/// The components of a module's name spelled as [`push_module_part`] does, without their quotes.
+pub(crate) fn module_parts(text: &str) -> impl DoubleEndedIterator<Item = &str> {
+    use crate::parse::chars::{ID_BEGIN_ESCAPE, ID_END_ESCAPE};
+    let mut parts: smallvec::SmallVec<[&str; 8]> = Default::default();
+    let mut rest = Some(text);
+    while let Some(text) = rest {
+        let quoted = text.strip_prefix(ID_BEGIN_ESCAPE).and_then(|t| t.split_once(ID_END_ESCAPE));
+        let (part, after) = match quoted {
+            Some((part, after)) => (part, after.strip_prefix('.')),
+            None => text.split_once('.').map_or((text, None), |(part, after)| (part, Some(after))),
+        };
+        parts.push(part);
+        rest = after;
+    }
+    parts.into_iter()
+}
+
+/// A module's name spelled as [`push_module_part`] does, as its prefix, if it has one, and its last component, unquoted.
+pub(crate) fn split_module_text(text: &str) -> (Option<&str>, &str) {
+    let last = module_parts(text).next_back().expect("a name has a component");
+    let start = last.as_ptr() as usize - text.as_ptr() as usize;
+    let prefix = text[..start].trim_end_matches(crate::parse::chars::ID_BEGIN_ESCAPE);
+    (prefix.strip_suffix('.'), last)
+}
+
+/// The Lean name `n` of a module, spelled as [`Names::module_text`] spells it.
+pub(crate) fn lean_module_text(n: lean_rt::view::Ref<'_, lean_rt::views::Name>) -> String {
+    let mut out = String::new();
+    for part in lean_rt::name::name_components(n) {
+        match part {
+            lean_rt::name::Comp::Str(s) => push_module_part(&mut out, s),
+            lean_rt::name::Comp::Num(k) => {
+                if !out.is_empty() { out.push('.'); }
+                out.push_str(&k.to_string());
+            }
+        }
+    }
+    out
+}
+
 impl Names {
     pub(crate) fn into_buffers(mut self) -> NameBuffers {
         self.nodes.truncate(0);
@@ -722,30 +777,25 @@ impl Names {
         s
     }
 
-    /// Module `n`'s name as plans, artifacts and the tables of modules spell it: a component that is no identifier is
-    /// quoted (`A.«x-y»`, `«#A.B»`), so that `meta::discr::parse_name` reads the same name back.
+    /// Module `n`'s name as plans, artifacts and the tables of modules spell it ([`push_module_part`]).
     pub fn module_text(&self, n: Name) -> String {
-        use crate::parse::chars::{ID_BEGIN_ESCAPE, ID_END_ESCAPE, is_id_first, is_id_rest};
         if n.is_anon() { return "[anonymous]".into(); }
         let mut out = String::new();
-        for (i, part) in self.parts(n).into_iter().enumerate() {
-            if i > 0 { out.push('.'); }
+        for part in self.parts(n) {
             match part {
-                Part::Str(x) => {
-                    let s = self.sym_str(x);
-                    let mut chars = s.chars();
-                    if chars.next().is_some_and(is_id_first) && chars.all(is_id_rest) || s.contains(ID_END_ESCAPE) {
-                        out.push_str(s);
-                    } else {
-                        out.push(ID_BEGIN_ESCAPE);
-                        out.push_str(s);
-                        out.push(ID_END_ESCAPE);
-                    }
+                Part::Str(x) => push_module_part(&mut out, self.sym_str(x)),
+                Part::Num(k) => {
+                    if !out.is_empty() { out.push('.'); }
+                    out.push_str(&k.to_string());
                 }
-                Part::Num(k) => out.push_str(&k.to_string()),
             }
         }
         out
+    }
+
+    /// The name of the module spelled `text` ([`Names::module_text`]), if it is interned.
+    pub fn find_module(&self, text: &str) -> Option<Name> {
+        module_parts(text).try_fold(Name::ANON, |n, part| self.find_str(n, part))
     }
 
     /// The number of symbols.
@@ -1289,6 +1339,21 @@ mod tests {
 #[cfg(test)]
 mod publication_tests {
     use super::*;
+
+    #[test]
+    fn module_names_read_back_as_spelled() {
+        let mut names = Names::new();
+        for parts in [&["Hello"][..], &["A", "x-y"], &["a.b", "C", "01"], &["scripts", "my script"], &["λ₁", "x'!"]] {
+            let n = parts.iter().fold(Name::ANON, |n, part| names.str(n, part));
+            let text = names.module_text(n);
+            assert_eq!(module_parts(&text).collect::<Vec<_>>(), parts);
+            let prefix = names.prefix(n);
+            assert_eq!(split_module_text(&text), ((!prefix.is_anon()).then(|| names.module_text(prefix)).as_deref(), *parts.last().unwrap()));
+            assert_eq!(names.find_module(&text), Some(n));
+            assert_eq!(crate::meta::discr::parse_name(&mut names, &text), n);
+        }
+        assert_eq!(names.find_module("A.x-z"), None);
+    }
 
     #[test]
     fn a_name_version_shares_spelling_and_keeps_private_interning_local() {

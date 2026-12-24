@@ -1160,21 +1160,9 @@ pub fn parse_imports(input: &str) -> Result<(bool, Vec<Import>), (usize, String)
 /// The module name of the parts `parts` as a plan writes it: a part that is no identifier is quoted (`«a-b»`). None when a
 /// part has the closing quote, which no name can be written with.
 pub(crate) fn module_name(parts: &[&str]) -> Option<String> {
-    use crate::parse::chars::{ID_BEGIN_ESCAPE, ID_END_ESCAPE, is_id_first, is_id_rest};
+    if parts.iter().any(|part| part.contains(crate::parse::chars::ID_END_ESCAPE)) { return None; }
     let mut module = String::new();
-    for &part in parts {
-        if !module.is_empty() { module.push('.'); }
-        let mut chars = part.chars();
-        if chars.next().is_some_and(is_id_first) && chars.all(is_id_rest) {
-            module.push_str(part);
-        } else if part.contains(ID_END_ESCAPE) {
-            return None;
-        } else {
-            module.push(ID_BEGIN_ESCAPE);
-            module.push_str(part);
-            module.push(ID_END_ESCAPE);
-        }
-    }
+    for part in parts { crate::name::push_module_part(&mut module, part); }
     Some(module)
 }
 
@@ -1441,7 +1429,7 @@ impl<'a, F: FnMut(&[&'a str], bool, bool, bool) -> I, I> HeaderState<'a, F, I> {
 /// package, the directory holding its source's package root (the source's directory less the module's path), or none for
 /// a source that is not at its module's path.
 pub fn lake_olean(name: &str, file: &Path) -> Option<PathBuf> {
-    let parts: Vec<String> = name.split('.').map(|p| p.trim_start_matches('«').trim_end_matches('»').to_owned()).collect();
+    let parts: Vec<String> = crate::name::module_parts(name).map(str::to_owned).collect();
     let relative: PathBuf = parts.iter().collect();
     let mut root = file.to_path_buf();
     root.set_extension("");
@@ -1462,7 +1450,7 @@ pub fn lake_olean(name: &str, file: &Path) -> Option<PathBuf> {
 pub fn source_traced(name: &str, file: &Path, olean: &Path) -> bool {
     let Ok(text) = std::fs::read_to_string(olean.with_extension("trace")) else { return false };
     let Ok(trace) = serde_json::from_str::<serde_json::Value>(&text) else { return false };
-    let relative: PathBuf = name.split('.').map(|p| p.trim_start_matches('«').trim_end_matches('»')).collect::<PathBuf>().with_extension("lean");
+    let relative: PathBuf = crate::name::module_parts(name).collect::<PathBuf>().with_extension("lean");
     fn recorded<'a>(v: &'a serde_json::Value, relative: &Path) -> Option<&'a str> {
         let serde_json::Value::Array(items) = v else { return None };
         if let [serde_json::Value::String(input), serde_json::Value::String(hash)] = items.as_slice()

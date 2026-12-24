@@ -131,7 +131,7 @@ impl StockPrecompiledCache {
         if olean.extension() == Some(std::ffi::OsStr::new("oleap")) {
             return false;
         }
-        let Some(dir) = (0..module.split('.').count()).try_fold(olean, |p, _| p.parent()) else { return false };
+        let Some(dir) = (0..crate::name::module_parts(module).count()).try_fold(olean, |p, _| p.parent()) else { return false };
         let files = match self.so_files.get(dir) {
             Some(files) => files,
             None => {
@@ -152,7 +152,7 @@ impl StockPrecompiledCache {
         if files.is_empty() {
             return false;
         }
-        let suffix = format!("_{}.so", module.replace('.', "_"));
+        let suffix = format!("_{}.so", crate::name::module_parts(module).collect::<Vec<_>>().join("_"));
         files.iter().any(|n| n.ends_with(&suffix))
     }
 }
@@ -161,8 +161,8 @@ impl StockPrecompiledCache {
 /// shared library for it, `PACKAGE_MODULE.so` with the name's components joined by `_`, lies in the library directory.
 #[cfg(test)]
 pub(super) fn stock_precompiled(olean: &std::path::Path, module: &str) -> bool {
-    let Some(dir) = (0..module.split('.').count()).try_fold(olean, |p, _| p.parent()) else { return false };
-    let suffix = format!("_{}.so", module.replace('.', "_"));
+    let Some(dir) = (0..crate::name::module_parts(module).count()).try_fold(olean, |p, _| p.parent()) else { return false };
+    let suffix = format!("_{}.so", crate::name::module_parts(module).collect::<Vec<_>>().join("_"));
     std::fs::read_dir(dir).is_ok_and(|entries| entries.flatten().any(|e| e.file_name().to_str().is_some_and(|n| n.ends_with(&suffix))))
 }
 
