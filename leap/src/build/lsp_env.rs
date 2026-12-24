@@ -1089,7 +1089,10 @@ impl LspSession {
         let old_artifacts = std::mem::replace(&mut cx.artifacts, extended);
         std::mem::forget(old_artifacts);
         if let Some(sections) = ws_kernel_sections {
+            // `LspBase::load` accepts only exact-permutation dependency projections (`workspace_key.is_some()`),
+            // so physical and logical workspace indices agree from `layout.deps` onward.
             for &(idx, k_hash) in &sections[ws_kernel_dep_len..] {
+                debug_assert_eq!(cx.e.m.root_kernels.sources.image_index(idx), idx);
                 in_ws_image.insert(idx);
                 if selected.get(idx as usize).copied().unwrap_or(false) {
                     cx.artifacts.set_kernel(idx as usize, k_hash);
