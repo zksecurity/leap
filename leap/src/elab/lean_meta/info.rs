@@ -2210,6 +2210,11 @@ impl CommandInfo {
         Ok(())
     }
 
+    pub(super) fn replace_trees(&mut self, trees: Vec<LeanTree>) {
+        self.trees = Obj::array_of(trees.into_iter().map(|t| t.0));
+        self.bodies = None;
+    }
+
     pub(super) fn complete(&self) -> Trees {
         let Some(bodies) = &self.bodies else { return self.trees.clone() };
         bodies.complete.get_or_init(|| substitute_lazy(self.trees.borrow(), bodies.lazy.borrow())).clone()
