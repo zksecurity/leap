@@ -1231,17 +1231,16 @@ fn halfway_workspace_image() {
     assert_eq!(images().count(), 0);
 }
 
-#[test]
-fn shared_project_image_over_projected_dependencies() {
+/// A project whose two chains of 20 modules each use the dependency whose physical slot differs from its elaborator
+/// index, after a long build that wrote its image halfway: the project, the import lines of a module over both chains, the
+/// project's image and the dependencies'.
+fn shared_image_fixture() -> (Project, String, PathBuf, PathBuf) {
     use std::fs;
     let project = projected_fixture();
     let dir = &project.0;
     let write = |path: &str, body: &str| fs::write(dir.join(path), body).unwrap();
     write("App/Warm.lean", "module\npublic import App.Seed\npublic import Lib.A\n");
     build_projected_fixture(dir, "+App.Warm");
-
-    // Two chains let the worker install a partial prefix. Every module
-    // uses the dependency whose physical slot differs from its elaborator index.
     let mut imports = String::from("module\npublic import App.Seed\n");
     for i in 0..40 {
         let prev = if i < 2 { String::new() } else { format!("public import App.B{}\n", i - 2) };
@@ -1251,18 +1250,44 @@ fn shared_project_image_over_projected_dependencies() {
     write("App/Test.lean", &format!("{imports}public theorem test : b0 + z0 = 42 := rfl\n"));
     let log = build_projected_fixture(dir, "+App.Test");
     assert!(log.contains("kernel.image: projected 65/65"), "{log}");
-    let root = dir.join(".cache/leap/ws-kernels");
-    let mut images = fs::read_dir(&root).unwrap().map(|e| e.unwrap().path()).filter(|p| p.join("kernel.image").is_file());
+    let mut images = fs::read_dir(dir.join(".cache/leap/ws-kernels")).unwrap().map(|e| e.unwrap().path())
+        .filter(|p| p.join("kernel.image").is_file());
     let image = images.next().expect("a shared project image");
     assert!(images.next().is_none());
+    let sections = (fs::read_to_string(toolchain_set().join("modules.txt")).unwrap().lines().count() + 65) * 36;
+    let base = fs::read_dir(dir.join(".cache/leap/snapshots")).unwrap().map(|e| e.unwrap().path())
+        .find(|dir| fs::metadata(dir.join("sections.bin")).is_ok_and(|m| m.len() == sections as u64))
+        .expect("projected dependency image");
+    (project, imports, image, base)
+}
+
+/// Build a leaf over both chains, edited to its version `i`.
+fn build_leaf_edit(dir: &std::path::Path, imports: &str, i: usize) -> String {
+    use std::fs;
+    fs::write(dir.join("App/Other.lean"), format!("module\npublic import Lib.A\npublic abbrev other := a + {i}\n")).unwrap();
+    fs::write(dir.join("App/Next.lean"),
+        format!("{imports}public import App.Other\npublic theorem next{i} : b0 + z0 + {i} = other := rfl\n")).unwrap();
+    build_projected_fixture(dir, "+App.Next")
+}
+
+/// Whether the build that logged `log` replayed the 65 dependencies over the toolchain's image.
+fn replayed_dependencies(log: &str) -> bool {
+    let toolchain = std::fs::read_to_string(toolchain_set().join("modules.txt")).unwrap().lines().count();
+    log.contains(&format!("replaying 65/{} modules (prefix {toolchain})", toolchain + 65))
+}
+
+/// Whether the build that logged `log` found every image it needed.
+fn replayed_nothing(log: &str) -> bool {
+    !log.contains("unreadable") && !log.contains("load skipped") && !log.contains("kernel.image: replaying")
+}
+
+#[test]
+fn shared_project_image_over_projected_dependencies() {
+    use std::fs;
+    let (project, imports, image, base) = shared_image_fixture();
+    let edit = |i| build_leaf_edit(&project.0, &imports, i);
     let lease = fs::File::open(image.with_extension("lease")).unwrap();
     lease.set_modified(std::time::UNIX_EPOCH).unwrap();
-
-    let edit = |i| {
-        write("App/Other.lean", &format!("module\npublic import Lib.A\npublic abbrev other := a + {i}\n"));
-        write("App/Next.lean", &format!("{imports}public import App.Other\npublic theorem next{i} : b0 + z0 + {i} = other := rfl\n"));
-        build_projected_fixture(dir, "+App.Next")
-    };
     let log = edit(1);
     assert!(lease.metadata().unwrap().modified().unwrap() > std::time::UNIX_EPOCH, "{log}");
     damage_kernel_image(&image);
@@ -1270,17 +1295,59 @@ fn shared_project_image_over_projected_dependencies() {
     assert!(log.contains("workspace kernel image load skipped"), "{log}");
     assert!(!log.contains("dependency kernel image unreadable"), "{log}");
 
-    let tc_len = fs::read_to_string(toolchain_set().join("modules.txt")).unwrap().lines().count();
-    let base = fs::read_dir(dir.join(".cache/leap/snapshots")).unwrap().map(|e| e.unwrap().path())
-        .find(|dir| fs::metadata(dir.join("sections.bin")).is_ok_and(|m| m.len() == ((tc_len + 65) * 36) as u64))
-        .expect("projected dependency image");
     damage_kernel_image(&base);
     let log = edit(3);
-    assert!(log.contains("dependency kernel image unreadable"), "{log}");
-    assert!(log.contains(&format!("replaying 65/{} modules (prefix {tc_len})", tc_len + 65)), "{log}");
+    assert!(log.contains("dependency kernel image unreadable") && replayed_dependencies(&log), "{log}");
     assert!(!base.exists());
     let log = edit(4);
-    assert!(!log.contains("unreadable") && !log.contains("kernel.image: replaying"), "{log}");
+    assert!(replayed_nothing(&log), "{log}");
+}
+
+/// The project's image holds the dependencies too: a refused image of theirs costs nothing until the project's is
+/// refused as well, and then one replay.
+#[test]
+fn refused_projected_dependencies_beside_a_usable_project_image() {
+    use std::fs;
+    let (project, imports, image, base) = shared_image_fixture();
+    let edit = |i| build_leaf_edit(&project.0, &imports, i);
+    damage_kernel_image(&base);
+    for i in 1..3 {
+        let lease = fs::File::open(image.with_extension("lease")).unwrap();
+        lease.set_modified(std::time::UNIX_EPOCH).unwrap();
+        let log = edit(i);
+        assert!(lease.metadata().unwrap().modified().unwrap() > std::time::UNIX_EPOCH, "{log}");
+        assert!(replayed_nothing(&log), "{log}");
+    }
+    damage_kernel_image(&image);
+    let log = edit(3);
+    assert!(log.contains("workspace kernel image load skipped"), "{log}");
+    assert!(log.contains("dependency kernel image unreadable") && replayed_dependencies(&log), "{log}");
+    let log = edit(4);
+    assert!(replayed_nothing(&log), "{log}");
+}
+
+/// An edit in a module the project's image holds makes that image unusable, so the build needs the dependencies' own.
+#[test]
+fn unusable_projected_dependencies_when_the_project_image_holds_the_edit() {
+    use std::fs;
+    let cut = |dir: &std::path::Path| {
+        let image = fs::File::options().write(true).open(dir.join("kernel.image")).unwrap();
+        image.set_len(image.metadata().unwrap().len() / 2).unwrap();
+    };
+    for damage in [damage_kernel_image as fn(&std::path::Path), cut] {
+        let (project, imports, _, base) = shared_image_fixture();
+        let dir = &project.0;
+        let edit = |i: usize| {
+            fs::write(dir.join("App/B0.lean"), format!("module\npublic import Lib.A\npublic abbrev b0 := a + 0\npublic abbrev edit{i} := {i}\n")).unwrap();
+            fs::write(dir.join("App/Test.lean"), format!("{imports}public theorem test : b0 + z0 + edit{i} = 42 + {i} := rfl\n")).unwrap();
+            build_projected_fixture(dir, "+App.Test")
+        };
+        damage(&base);
+        let log = edit(1);
+        assert!(replayed_dependencies(&log), "{log}");
+        let log = edit(2);
+        assert!(replayed_nothing(&log), "{log}");
+    }
 }
 
 /// Lean metaprograms query string literals in the imported String environment.
