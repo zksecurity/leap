@@ -10,6 +10,7 @@ use crate::build::lsp_env::{
     fatal_header_diagnostic,
 };
 use crate::lsp::file_map::FileMap;
+use crate::lsp::import_completion::ImportCompleter;
 use crate::lsp::jsonrpc::{self, ErrorCode, Message, RequestId};
 use crate::lsp::protocol::*;
 use serde_json::{Value, json};
@@ -129,12 +130,24 @@ fn empty_response_for_header_error(method: &str) -> Option<Value> {
 
 fn dispatch_worker_request(
     session: Option<&mut LspSession>,
+    file_map: &FileMap,
+    imports: &mut ImportCompleter,
     io_out: &WorkerIo,
     id: RequestId,
     method: &str,
     params_json: &str,
 ) -> io::Result<()> {
+    if method == "textDocument/completion"
+        && let Some(list) = imports.try_complete(&io_out.uri, file_map, params_json)
+    {
+        return io_out.write_msg(&Message::response(id, list));
+    }
     let Some(sess) = session else {
+        if method == "completionItem/resolve"
+            && let Ok(item) = serde_json::from_str::<Value>(params_json)
+        {
+            return io_out.write_msg(&Message::response(id, item));
+        }
         if let Some(empty) = empty_response_for_header_error(method) {
             return io_out.write_msg(&Message::response(id, empty));
         }
@@ -397,6 +410,8 @@ pub(super) struct HandoffReady {
     pub(super) init: WorkerInitParams,
     pub(super) config: SessionConfig,
     pub(super) module_name: String,
+    pub(super) src_search_path: String,
+    pub(super) workspace_module_names: Vec<String>,
     pub(super) emitted_setup_progress: bool,
 }
 
@@ -418,6 +433,8 @@ pub(super) struct Handoff {
     pub(super) init: WorkerInitParams,
     pub(super) config: SessionConfig,
     pub(super) module_name: String,
+    pub(super) src_search_path: String,
+    pub(super) workspace_module_names: Vec<String>,
     pub(super) latest_version: i64,
     pub(super) pending: Vec<WorkerEvent>,
     pub(super) emitted_setup_progress: bool,
@@ -498,7 +515,9 @@ pub fn run(_args: &[String]) -> i32 {
 
     crate::build::lsp_env::lsp_phase("worker: workspace setup");
     let toolchain_override = (!setup.toolchain_dir.as_os_str().is_empty()).then_some(setup.toolchain_dir.as_path());
-    let src_search_override = (!setup.src_search_path.is_empty()).then_some(setup.src_search_path.clone());
+    let src_search_path = setup.src_search_path.clone();
+    let workspace_module_names: Vec<String> = setup.workspace_modules.iter().map(|m| m.module.clone()).collect();
+    let src_search_override = (!src_search_path.is_empty()).then_some(src_search_path.clone());
 
     let setup_notif = WorkerSetupParams {
         uri: init.uri.clone(),
@@ -526,7 +545,8 @@ pub fn run(_args: &[String]) -> i32 {
     };
     let serve_failed = |mut io_out: WorkerIo, rx: mpsc::Receiver<WorkerEvent>, pos: usize, err: String| {
         failed(&mut io_out, pos, err);
-        serve(Loop { io_out, file_map: FileMap::new(&init.text), version, processed_version: version, latest_version: latest_version.clone(),
+        serve(Loop { io_out, file_map: FileMap::new(&init.text), imports: ImportCompleter::new(src_search_path.clone(), workspace_module_names.clone()),
+            version, processed_version: version, latest_version: latest_version.clone(),
             exiting: exiting.clone(), rx, module_name: module_name.clone() }, None)
     };
     if let Some(err) = setup.startup_error {
@@ -557,7 +577,7 @@ pub fn run(_args: &[String]) -> i32 {
     };
     // Tell the watchdog the template is listening so it can close our stdin pipe, receive any drained
     // events, and connect directly to the template — letting this setup process exit immediately.
-    let ready = HandoffReady { socket, init, config, module_name, emitted_setup_progress };
+    let ready = HandoffReady { socket, init, config, module_name, src_search_path, workspace_module_names, emitted_setup_progress };
     if io_out.write_msg(&Message::notification(
         "$/leap/handoffReady",
         serde_json::to_value(ready).expect("serialize HandoffReady"),
@@ -599,7 +619,7 @@ pub(crate) fn run_forked(base: crate::build::lsp_env::LspBase, stream: UnixStrea
         },
         _ => return 1,
     };
-    let Handoff { cache_failure, cache_evict, init, config, module_name, latest_version, pending, emitted_setup_progress } = handoff;
+    let Handoff { cache_failure, cache_evict, init, config, module_name, src_search_path, workspace_module_names, latest_version, pending, emitted_setup_progress } = handoff;
     // This worker's, which the template forked it from does not share.
     crate::build::partial::report_failures_to(cache_failure, cache_evict);
     let protocol_out: Out = Arc::new(Mutex::new(BufWriter::new(Box::new(stream) as Box<dyn io::Write + Send>)));
@@ -647,13 +667,15 @@ pub(crate) fn run_forked(base: crate::build::lsp_env::LspBase, stream: UnixStrea
             None
         }
     };
-    serve(Loop { io_out, file_map, version, processed_version, latest_version, exiting, rx, module_name }, session)
+    let imports = ImportCompleter::new(src_search_path, workspace_module_names);
+    serve(Loop { io_out, file_map, imports, version, processed_version, latest_version, exiting, rx, module_name }, session)
 }
 
 /// What a worker's loop runs over: its protocol output, the document, and the events its reader passes it.
 struct Loop {
     io_out: WorkerIo,
     file_map: FileMap,
+    imports: ImportCompleter,
     version: i64,
     processed_version: i64,
     latest_version: Arc<AtomicI64>,
@@ -665,7 +687,7 @@ struct Loop {
 /// The worker's loop over `session` (none for a file whose header failed): elaborate each new version, answer
 /// requests, until the file closes or its header changes.
 fn serve(l: Loop, mut session: Option<LspSession>) -> i32 {
-    let Loop { mut io_out, mut file_map, mut version, mut processed_version, latest_version, exiting, rx, module_name } = l;
+    let Loop { mut io_out, mut file_map, mut imports, mut version, mut processed_version, latest_version, exiting, rx, module_name } = l;
     let mut waiters: Vec<(RequestId, i64)> = Vec::new();
     let mut pending_requests: Vec<(RequestId, String, String)> = Vec::new();
     let mut deferred_events: Vec<WorkerEvent> = Vec::new();
@@ -712,6 +734,7 @@ fn serve(l: Loop, mut session: Option<LspSession>) -> i32 {
                     latest_ref.load(Ordering::Acquire) > my_version || exiting_ref.load(Ordering::Acquire)
                 };
                 let out_for_coop = io_out.out.clone();
+                let uri_for_coop = io_out.uri.clone();
                 let mut coop_notifications: std::collections::VecDeque<CooperativeAction> =
                     std::collections::VecDeque::new();
                 sess.elaborate(
@@ -777,11 +800,18 @@ fn serve(l: Loop, mut session: Option<LspSession>) -> i32 {
                         if let Some(act) = coop_notifications.pop_front() {
                             return Some(act);
                         }
-                        if let Some(idx) = pending_requests
+                        while let Some(idx) = pending_requests
                             .iter()
                             .position(|(_, m, p)| request_ready_at(m, p, &file_map, elaborated_end))
                         {
                             let (id, method, params_json) = pending_requests.remove(idx);
+                            if method == "textDocument/completion"
+                                && let Some(list) = imports.try_complete(&uri_for_coop, &file_map, &params_json)
+                            {
+                                let mut guard = out_for_coop.lock().expect("stdout lock");
+                                let _ = jsonrpc::write_message(&mut *guard, &Message::response(id, list));
+                                continue;
+                            }
                             return Some(CooperativeAction::Request { id, method, params_json });
                         }
                         None
@@ -837,7 +867,7 @@ fn serve(l: Loop, mut session: Option<LspSession>) -> i32 {
                         return 1;
                     }
                     for (id, method, params_json) in pending_requests.drain(..) {
-                        if dispatch_worker_request(session.as_mut(), &io_out, id, &method, &params_json).is_err() {
+                        if dispatch_worker_request(session.as_mut(), &file_map, &mut imports, &io_out, id, &method, &params_json).is_err() {
                             return 1;
                         }
                     }
@@ -879,7 +909,7 @@ fn serve(l: Loop, mut session: Option<LspSession>) -> i32 {
                         return 1;
                     }
                     for (id, method, params_json) in pending_requests.drain(..) {
-                        if dispatch_worker_request(session.as_mut(), &io_out, id, &method, &params_json).is_err() {
+                        if dispatch_worker_request(session.as_mut(), &file_map, &mut imports, &io_out, id, &method, &params_json).is_err() {
                             return 1;
                         }
                     }
@@ -1005,7 +1035,7 @@ fn serve(l: Loop, mut session: Option<LspSession>) -> i32 {
                     if method == "$/lean/rpc/connect"
                         || (!need_elaborate && !restart_for_header && processed_version >= version)
                     {
-                        if dispatch_worker_request(session.as_mut(), &io_out, id, &method, &params_json).is_err() {
+                        if dispatch_worker_request(session.as_mut(), &file_map, &mut imports, &io_out, id, &method, &params_json).is_err() {
                             return 1;
                         }
                     } else {
