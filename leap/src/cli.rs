@@ -8034,16 +8034,16 @@ impl<'a, 'm> ReportScope<'a, 'm> {
         let no_ir_arts = if plan.elab_only_targets.is_empty() {
             Default::default()
         } else {
-            let imported: rustc_hash::FxHashSet<String> = plan
+            let imported: rustc_hash::FxHashSet<&str> = plan
                 .modules
                 .iter()
                 .filter(|m| needed.contains(m.name.as_str()))
-                .flat_map(|m| m.imports.iter().map(|imp| imp.module.replace(['«', '»'], "")))
+                .flat_map(|m| m.imports.iter().map(|imp| imp.module.as_str()))
                 .collect();
             plan.elab_only_targets
                 .iter()
-                .map(|m| m.replace(['«', '»'], ""))
-                .filter(|m| !imported.contains(m))
+                .filter(|m| !imported.contains(m.as_str()))
+                .cloned()
                 .collect()
         };
         Self { targets, needed, raw_target_file, no_ir_arts }
@@ -8070,11 +8070,6 @@ fn transitive_module_closure<'a>(plan: &'a Plan, roots: &[String]) -> rustc_hash
     for root in roots {
         if let Some(&idx) = by_name.get(root.as_str()) {
             stack.push(idx);
-        } else {
-            let unescaped = root.replace(['«', '»'], "");
-            if let Some(&idx) = by_name.get(unescaped.as_str()) {
-                stack.push(idx);
-            }
         }
     }
     while let Some(i) = stack.pop() {
@@ -8184,9 +8179,9 @@ fn emit_status_row_to_writers(
         reason: row["reason"].as_str(),
     };
     emit_status_row_ref_to_writers(
-        &mut |stripped| {
+        &mut |module| {
             files
-                .get(stripped)
+                .get(module)
                 .map(|f| f.strip_prefix(display_root).unwrap_or(f).display().to_string())
                 .unwrap_or_default()
         },
@@ -8222,18 +8217,12 @@ fn emit_status_row_ref_to_writers(
         return Vec::new();
     }
     let m = row.module;
-    let stripped: std::borrow::Cow<'_, str> = if m.contains(['«', '»']) {
-        std::borrow::Cow::Owned(m.replace(['«', '»'], ""))
-    } else {
-        std::borrow::Cow::Borrowed(m)
-    };
-    let in_needed = scope.needed.contains(m) || scope.needed.contains(stripped.as_ref());
-    if !in_needed {
+    if !scope.needed.contains(m) {
         return Vec::new();
     }
-    let is_target = scope.targets.contains(m) || scope.targets.contains(stripped.as_ref());
+    let is_target = scope.targets.contains(m);
     if let OutputMode::RawLean { include_end_pos } = cfg.output {
-        let file = file_of(stripped.as_ref());
+        let file = file_of(m);
         if is_target {
             let target_file = scope.raw_target_file.unwrap_or(file.as_str());
             let lines = raw_lean_messages(messages, target_file, include_end_pos);
@@ -8278,7 +8267,7 @@ fn emit_status_row_ref_to_writers(
     if status == Some("blocked") {
         // A module whose imports failed: its job fails with them, its log the import info's warnings, logged before
         // the imports are fetched; its `irArts` job fails with it and logs nothing.
-        let warnings = plan_warnings.get(stripped.as_ref()).copied().unwrap_or_default();
+        let warnings = plan_warnings.get(m).copied().unwrap_or_default();
         let lv = (!warnings.is_empty()).then_some(LogLevel::Warning);
         let failed = (cfg.replay_deps || is_target) && lv.is_some_and(|lv| lv >= cfg.fail_level);
         let has_output = failed || lv.is_some_and(|lv| lv >= cfg.out_level);
@@ -8295,18 +8284,18 @@ fn emit_status_row_ref_to_writers(
                 }
             }
         }
-        if verbose_progress && !scope.no_ir_arts.contains(stripped.as_ref()) {
+        if verbose_progress && !scope.no_ir_arts.contains(m) {
             writeln!(w, "✔ {progress} Ran {m}:irArts").expect("write the build's log");
         }
         let _ = w.flush();
         return failed.then(|| m.to_owned()).into_iter().collect();
     }
     let mut lines: Vec<(&'static str, String)> = plan_warnings
-        .get(stripped.as_ref())
+        .get(m)
         .map(|ws| ws.iter().map(|w| ("warning", w.clone())).collect())
         .unwrap_or_default();
     if !messages.is_empty() {
-        let file = file_of(stripped.as_ref());
+        let file = file_of(m);
         lines.extend(lake_messages(messages, &file));
     }
     let max_lv = lines.iter().map(|(severity, _)| LogLevel::of_severity(severity)).max();
@@ -8375,9 +8364,9 @@ fn emit_status_row_ref_to_writers(
     // Lake's `irArts` job of the module consumes its import info too, so its log repeats the import info's warnings
     // whenever the module's own job runs or replays. When the module's job fails, the `irArts` job fails with it and
     // logs nothing.
-    if matches!(status, Some("built" | "failed")) && !scope.no_ir_arts.contains(stripped.as_ref()) {
+    if matches!(status, Some("built" | "failed")) && !scope.no_ir_arts.contains(m) {
         let warnings = if status == Some("built") {
-            plan_warnings.get(stripped.as_ref()).copied().unwrap_or_default()
+            plan_warnings.get(m).copied().unwrap_or_default()
         } else {
             &[]
         };
@@ -8491,11 +8480,11 @@ fn report_cached_build_rows_to_writers(
             reason: None,
         };
         failed.extend(emit_status_row_ref_to_writers(
-            &mut |stripped| {
+            &mut |module| {
                 let map = files.get_or_insert_with(|| {
                     plan.modules.iter().map(|m| (m.name.as_str(), m.file.as_path())).collect()
                 });
-                map.get(stripped)
+                map.get(module)
                     .map(|f| f.strip_prefix(display_root).unwrap_or(f).display().to_string())
                     .unwrap_or_default()
             },
@@ -8661,7 +8650,7 @@ fn run_build_streaming(
                 if let Some(module) = row["module"].as_str() {
                     let cached = row["cached"] == true;
                     let tells = || {
-                        plan_warnings.contains_key(module.replace(['«', '»'], "").as_str())
+                        plan_warnings.contains_key(module)
                             || std::fs::metadata(out.join(format!("{module}.messages"))).is_ok_and(|m| m.len() > 0)
                     };
                     let index = match seen_modules.get(module) {
