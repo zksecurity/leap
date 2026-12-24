@@ -3108,6 +3108,49 @@ fn damaged_dependency_image_replays_the_requested_modules() {
     assert!(fs::read_dir(cache.join("ws-dep-staging")).unwrap().all(|e| !e.unwrap().path().is_dir()));
 }
 
+/// Interactive LSP queries (`plainGoal`, `getInteractiveGoals`, `hover`, `completion`) must answer
+/// promptly once the elaboration they depend on is ready, without waiting behind trailing commands
+/// or post-edit `$/leap/moduleRefs` collection.
+#[test]
+fn lsp_interactive_requests_answer_promptly() {
+    let fixture = Project::temporary("lsp_prompt");
+    let root = &fixture.0;
+    let inst = root.join("install");
+    std::fs::create_dir_all(&inst).unwrap();
+    let (leap, leap_home, elan) = leap_install(&inst);
+    let lake = leap.parent().unwrap().join("lake");
+    std::os::unix::fs::symlink(&leap, &lake).unwrap();
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(ws.join("lean-toolchain"), include_str!("../../lean-meta/lean-toolchain")).unwrap();
+    std::fs::write(
+        ws.join("lakefile.toml"),
+        "name = \"Example\"\ndefaultTargets = [\"Example\"]\n[[lean_lib]]\nname = \"Example\"\n",
+    )
+    .unwrap();
+    let mut cmd = Command::new("python3");
+    cmd.arg("tests/fixtures/lsp_prompt_requests.py")
+        .arg(&lake)
+        .arg(&ws)
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_TOOLCHAIN", toolchain_set())
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1")
+        .env("LAKE_NO_CACHE", "1")
+        .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH")
+        .env_remove("LEAP_BUILD_CACHE");
+    let output = run_fixture_command(&mut cmd);
+    assert!(
+        output.status.success(),
+        "lsp_prompt_requests failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
 /// LSP completion matches stock Lean 4.37 on body queries (prefix, dangling dot, dot-method,
 /// dot-id, structure field, root-level aliases, deprecated tags, kinds including `whnf` fallback,
 /// snapshot isolation against later declarations, and `completionItem/resolve`) as well as header
