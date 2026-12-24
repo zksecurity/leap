@@ -12938,6 +12938,30 @@ pub(super) fn restored_current_module_id<C: Core>(rt: &Rt<H<C>>) -> Option<Modul
     })
 }
 
+/// The IR declaration named `n` (borrowed) from its unique owning build module, used while absorbing
+/// learned functions in the zygote where no module is active (`exts.visible`/`project` may still hold
+/// the last restored module's view). Returns `None` when multiple build modules own `n` or when any
+/// loaded artifact has unresolved legacy IR entries.
+pub fn unambiguous_build_ir_decl<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> Option<Ref<'static>> {
+    if rt.host.exts.has_unresolved_ir_unknown() {
+        return None;
+    }
+    let key = ir_name_key_ref(n);
+    if rt.host.exts.artifacts.ir_owners.has_multi() && rt.host.exts.artifacts.ir_owners.is_multi(key) {
+        return None;
+    }
+    let hash = CachedIrDecl::hash(n);
+    if let Some(e) = rt.host.exts.build_ir_cache.find(hash, |e| e.matches(hash, n)) {
+        return Some(e.decl);
+    }
+    let owners = rt.host.exts.artifacts.ir_owners.get(key)?;
+    let [id] = *owners.as_slice() else {
+        return None;
+    };
+    ensure_module_ir_by_id(rt, id);
+    find_ir_decl_in_module(rt, id, n)
+}
+
 /// The IR declaration named `n` (borrowed) exported by a finished build module imported by the current module
 /// (or by the just-restored module itself during zygote warming, or by an enclosing elaboration scope when
 /// running inside an isolated scope).
@@ -17826,7 +17850,7 @@ fn import_root_of<C: Core>(rt: &mut Rt<H<C>>, key: realize::ImportKey, opts: Ref
             if let Some((m, _)) = view.iter().find(|(m, _)| *m != root_text && !rt.host.exts.module_indices.contains_key(m) && !super::is_build_module(m)) {
                 return Ok(Err(user_error_raw(&format!("importModules: {m} is not loaded in this process, which imports only its own modules' dependencies"))));
             }
-            match realize::import_root_environment(rt, root, import_root.environment, &view, &order, key, opts)? {
+            match realize::import_root_environment(rt, root, import_root.environment, &view, &order, key, import_root.uses_workspace, opts)? {
                 Ok(env) => env,
                 Err(e) => return Ok(Err(e)),
             }
