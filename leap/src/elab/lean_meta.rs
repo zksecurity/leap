@@ -8208,12 +8208,24 @@ impl<C: Core> Elab<C> {
         // At the deriving clause's class (`applyDerivingHandlers`' `withRef`), which the handler's quotations take
         // their positions from.
         let reference = syntax::to_lean_owned(&mut meta.rt.host, &deriving_ref);
+        let mut threw = false;
         let r = meta.run_lean_command(reference, |rt, spec| {
-            lean_rt::calls::run_command(rt, spec, cmd.clone(), Obj::<lean_rt::views::Syntax>::missing(), lean_rt::typed::Erased)
+            let result = lean_rt::calls::run_compile_command(rt, spec, cmd.clone(), lean_rt::typed::Erased)?;
+            let Some(pair) = result.borrow().ok() else { return Ok(result.rethrow()); };
+            threw = pair.fst().unbox() != 0;
+            Ok(Obj::<lean_rt::view::IoResult<CommandOut>>::ok(pair.snd().to_owned()))
         });
         drop(meta);
         match r {
-            Ok(Some(recs)) => self.take_records(recs),
+            Ok(Some(recs)) => {
+                self.take_records(recs)?;
+                if threw {
+                    self.publish_command_entries();
+                    self.retain_meta_traces()?;
+                    return Err(crate::meta::Ex::abort());
+                }
+                Ok(())
+            }
             Ok(None) => err("deriving handlers: unsupported syntax"),
             Err(m) => err(m),
         }
@@ -8229,12 +8241,24 @@ impl<C: Core> Elab<C> {
         let cs = Obj::array_of(cs.into_iter());
         let f = meta.rt.host.fns.def_deriving_command;
         let cmd = partial(&mut meta.rt, f, vec![n.erase(), cs.erase()]).map_err(|Trap(t)| crate::meta::Ex::error(format!("delta deriving: {t}")))?;
+        let mut threw = false;
         let r = meta.run_lean_command(Obj::<lean_rt::views::Syntax>::missing(), |rt, spec| {
-            lean_rt::calls::run_command(rt, spec, cmd.clone(), Obj::<lean_rt::views::Syntax>::missing(), lean_rt::typed::Erased)
+            let result = lean_rt::calls::run_compile_command(rt, spec, cmd.clone(), lean_rt::typed::Erased)?;
+            let Some(pair) = result.borrow().ok() else { return Ok(result.rethrow()); };
+            threw = pair.fst().unbox() != 0;
+            Ok(Obj::<lean_rt::view::IoResult<CommandOut>>::ok(pair.snd().to_owned()))
         });
         drop(meta);
         match r {
-            Ok(Some(recs)) => self.take_records(recs),
+            Ok(Some(recs)) => {
+                self.take_records(recs)?;
+                if threw {
+                    self.publish_command_entries();
+                    self.retain_meta_traces()?;
+                    return Err(crate::meta::Ex::abort());
+                }
+                Ok(())
+            }
             Ok(None) => err("delta deriving: unsupported syntax"),
             Err(m) => err(m),
         }
