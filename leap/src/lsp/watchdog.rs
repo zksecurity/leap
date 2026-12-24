@@ -10,10 +10,11 @@ use crate::lsp::jsonrpc::{self, ErrorCode, Message, RequestId};
 use crate::lsp::protocol::*;
 use crate::lsp::refs::{
     CallHierarchyIncomingCallsParams, CallHierarchyOutgoingCallsParams,
-    CallHierarchyPrepareParams, LeanModuleHierarchyImportedByParams,
+    CallHierarchyPrepareParams, IleanModule, LeanModuleHierarchyImportedByParams,
     LeanModuleHierarchyImportsParams, LeanPrepareModuleHierarchyParams,
     ModuleRefsNotification, PrepareRenameParams, ReferenceIndex, ReferenceParams,
     RenameParams, WaitForILeansParams, WorkspaceSymbolParams,
+    collect_ilean_and_src_dirs, load_ileans_from_dirs, parse_ilean_file,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Value, json};
@@ -31,8 +32,17 @@ enum Event {
     WorkerEof { uri: String, generation: u64, reader_id: u64 },
     WorkerStream { uri: String, generation: u64, reader_id: u64, stream: UnixStream },
     TemplateFailed { uri: String, generation: u64, reader_id: u64, module_name: String, version: i64, message: String, socket: String },
-    /// The whole workspace's modules, resolved in the background after the first worker's setup.
-    WorkspaceModules(Vec<crate::lsp::refs::WorkspaceModuleInfo>),
+    /// The whole workspace's modules and Lake `LEAN_PATH`/`LEAN_SRC_PATH` dirs, resolved in the
+    /// background after the first worker's setup.
+    WorkspaceModules {
+        modules: Vec<crate::lsp::refs::WorkspaceModuleInfo>,
+        ilean_dirs: Vec<std::path::PathBuf>,
+        src_dirs: Vec<std::path::PathBuf>,
+    },
+    /// Unopened modules' `.ilean` references loaded asynchronously at startup.
+    IleansLoaded(Vec<IleanModule>),
+    /// Additional `.ilean` references loaded from newly discovered Lake `Plan` directories.
+    IleansAdded(Vec<IleanModule>),
 }
 
 enum WorkerSink {
@@ -159,7 +169,7 @@ struct Watchdog {
     import_data: ImportData,
     refs: ReferenceIndex,
     pending_requests: FxHashMap<RequestId, PendingRequest>,
-    pending_wait_for_ileans: Vec<(RequestId, String, i64)>,
+    pending_wait_for_ileans: Vec<(RequestId, Option<String>, Option<i64>)>,
     next_gen: u64,
     incremental_diagnostic_support: bool,
     silent_diagnostic_support: bool,
@@ -339,7 +349,7 @@ impl Watchdog {
         let mut keep = Vec::new();
         let drained: Vec<_> = self.pending_wait_for_ileans.drain(..).collect();
         for (id, req_uri, target) in drained {
-            if req_uri == uri {
+            if req_uri.as_deref() == Some(uri) {
                 let _ = self.write_client(&Message::error(id, code, reason));
             } else {
                 keep.push((id, req_uri, target));
@@ -348,11 +358,18 @@ impl Watchdog {
         self.pending_wait_for_ileans = keep;
     }
 
-    fn flush_wait_for_ileans(&mut self, uri: &str, finalized: i64) -> io::Result<()> {
+    fn flush_wait_for_ileans(&mut self) -> io::Result<()> {
+        if !self.refs.ileans_loaded() {
+            return Ok(());
+        }
         let mut keep = Vec::new();
         let drained: Vec<_> = self.pending_wait_for_ileans.drain(..).collect();
         for (id, req_uri, target) in drained {
-            if req_uri == uri && target <= finalized {
+            let ready = match (&req_uri, target) {
+                (Some(uri), Some(v)) => self.refs.finalized_version(uri).is_some_and(|fin| fin >= v),
+                _ => true,
+            };
+            if ready {
                 self.write_client(&Message::response(id, json!({})))?;
             } else {
                 keep.push((id, req_uri, target));
@@ -495,10 +512,26 @@ impl Watchdog {
             "workspace/didChangeWatchedFiles" => {
                 if let Ok(watched) = serde_json::from_value::<DidChangeWatchedFilesParams>(params) {
                     for change in watched.changes {
-                        if let Some(path) = uri_to_path(&change.uri)
-                            && path.extension().and_then(|e| e.to_str()) == Some("lean")
-                        {
-                            self.notify_stale_dependents(&change.uri);
+                        let Some(path) = uri_to_path(&change.uri) else { continue };
+                        match path.extension().and_then(|e| e.to_str()) {
+                            Some("lean") => self.notify_stale_dependents(&change.uri),
+                            Some("ilean") => {
+                                // `FileChangeType`: 1 = Created, 2 = Changed, 3 = Deleted
+                                // (`Watchdog.lean:1292-1310`).
+                                if change.kind == 3 {
+                                    self.refs.remove_ilean_by_path(&path);
+                                } else if self.refs.is_ilean_in_search_path(&path) {
+                                    if change.kind == 2 {
+                                        self.refs.remove_ilean_by_path(&path);
+                                    }
+                                    if let Some(m) = parse_ilean_file(&path) {
+                                        self.refs.add_ileans(vec![m]);
+                                    } else {
+                                        self.refs.remove_ilean_by_path(&path);
+                                    }
+                                }
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -656,14 +689,20 @@ impl Watchdog {
                                 ErrorCode::ContentModified,
                                 format!("Cannot process '$/lean/waitForILeans' request to closed file '{uri}'"),
                             ))?;
-                        } else if self.refs.finalized_version(&uri).is_some_and(|v| v >= target) {
+                        } else if self.refs.ileans_loaded()
+                            && self.refs.finalized_version(&uri).is_some_and(|v| v >= target)
+                        {
                             self.write_client(&Message::response(id, json!({})))?;
                         } else {
-                            self.pending_wait_for_ileans.push((id, uri, target));
+                            self.pending_wait_for_ileans.push((id, Some(uri), Some(target)));
                         }
                     }
                     _ => {
-                        self.write_client(&Message::response(id, json!({})))?;
+                        if self.refs.ileans_loaded() {
+                            self.write_client(&Message::response(id, json!({})))?;
+                        } else {
+                            self.pending_wait_for_ileans.push((id, None, None));
+                        }
                     }
                 }
                 return Ok(false);
@@ -794,7 +833,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
         }
     }
 
-    // 3. Register `.lean` file watcher (matching stock's Watchdog.lean:1616).
+    // 3. Register `.lean` and `.ilean` file watchers (matching stock's Watchdog.lean:1626).
     let register_req = Message::request(
         RequestId::Str("register_lean_watcher".into()),
         "client/registerCapability",
@@ -803,7 +842,10 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                 "id": "lean_watcher",
                 "method": "workspace/didChangeWatchedFiles",
                 "registerOptions": {
-                    "watchers": [{ "globPattern": "**/*.lean" }]
+                    "watchers": [
+                        { "globPattern": "**/*.lean" },
+                        { "globPattern": "**/*.ilean" }
+                    ]
                 }
             }]
         }),
@@ -843,12 +885,26 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
         }
     });
 
+    let (ilean_dirs, initial_src_dirs) = collect_ilean_and_src_dirs(std::path::Path::new(&workspace_dir));
+    let mut initial_refs = ReferenceIndex::default();
+    initial_refs.add_src_search_dirs(initial_src_dirs);
+    initial_refs.add_ilean_dirs(ilean_dirs.clone());
+    if ilean_dirs.is_empty() {
+        initial_refs.mark_ileans_loaded();
+    } else {
+        let ilean_tx = tx.clone();
+        thread::spawn(move || {
+            let loaded = load_ileans_from_dirs(&ilean_dirs);
+            let _ = ilean_tx.send(Event::IleansLoaded(loaded));
+        });
+    }
+
     let mut wd = Watchdog {
         out: stdout,
         tx,
         workers: FxHashMap::default(),
         import_data: ImportData::default(),
-        refs: ReferenceIndex::default(),
+        refs: initial_refs,
         pending_requests: FxHashMap::default(),
         pending_wait_for_ileans: Vec::new(),
         next_gen: 1,
@@ -1039,11 +1095,12 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                             wd.workspace_modules_requested = true;
                             let (tx, dir, lake_mode) = (wd.tx.clone(), std::path::PathBuf::from(&wd.workspace_dir), wd.lake_mode);
                             thread::spawn(move || {
-                                let modules = crate::cli::lsp_workspace_modules(&file, &dir, lake_mode);
+                                let (modules, ilean_dirs, src_dirs) =
+                                    crate::cli::lsp_workspace_modules(&file, &dir, lake_mode);
                                 // The workspace's plan was parsed whole to list its modules; the watchdog then mostly
                                 // waits, so its freed pages go back now.
                                 crate::elab::return_freed_memory();
-                                let _ = tx.send(Event::WorkspaceModules(modules));
+                                let _ = tx.send(Event::WorkspaceModules { modules, ilean_dirs, src_dirs });
                             });
                         }
                     }
@@ -1067,9 +1124,8 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                     && method == "$/leap/moduleRefs"
                 {
                     if let Ok(payload) = serde_json::from_value::<ModuleRefsNotification>(params.clone()) {
-                        let ver = payload.version;
                         wd.refs.update_worker_refs(&uri, payload);
-                        if wd.flush_wait_for_ileans(&uri, ver).is_err() {
+                        if wd.flush_wait_for_ileans().is_err() {
                             wd.close_all_workers();
                             return 1;
                         }
@@ -1108,8 +1164,34 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                     return 1;
                 }
             }
-            Event::WorkspaceModules(modules) => {
+            Event::WorkspaceModules { modules, ilean_dirs, src_dirs } => {
                 wd.refs.add_workspace_modules(&modules);
+                wd.refs.add_src_search_dirs(src_dirs);
+                let new_dirs = wd.refs.add_ilean_dirs(ilean_dirs);
+                if !new_dirs.is_empty() {
+                    let ilean_tx = wd.tx.clone();
+                    thread::spawn(move || {
+                        let loaded = load_ileans_from_dirs(&new_dirs);
+                        if !loaded.is_empty() {
+                            let _ = ilean_tx.send(Event::IleansAdded(loaded));
+                        }
+                    });
+                }
+            }
+            Event::IleansLoaded(modules) => {
+                wd.refs.add_ileans(modules);
+                wd.refs.mark_ileans_loaded();
+                crate::elab::return_freed_memory();
+                if wd.flush_wait_for_ileans().is_err() {
+                    wd.close_all_workers();
+                    return 1;
+                }
+            }
+            Event::IleansAdded(modules) => {
+                // `$/lean/waitForILeans` releases after the initial search-path scan (`IleansLoaded`),
+                // while Lake plan-discovered directories (e.g. path dependencies) merge in asynchronously here.
+                wd.refs.add_ileans(modules);
+                crate::elab::return_freed_memory();
             }
             Event::WorkerStream { uri, generation, reader_id, mut stream } => {
                 if let Some(w) = wd.workers.get_mut(&uri).filter(|w| w.generation == generation && w.reader_id == reader_id) {
@@ -1160,7 +1242,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                         references: Default::default(),
                         decls: Default::default(),
                     });
-                    let _ = wd.flush_wait_for_ileans(&uri, version);
+                    let _ = wd.flush_wait_for_ileans();
                     if wd.write_client(&Message::notification(
                         "textDocument/publishDiagnostics",
                         serde_json::to_value(diag_params).expect("serialize PublishDiagnosticsParams"),

@@ -9773,7 +9773,7 @@ impl<C: Core> Elab<C> {
                 let n = syntax::native_name_ref(&mut rt.host, p.fst());
                 let phase = p.snd().fst().to_machine::<usize>().and_then(|i| d.trees.get_mut(i))
                     .ok_or_else(|| Trap("invalid cbv simproc phase".into()))?;
-                let keys = p.snd().snd().iter().map(|k| simp::cbv_key(rt, k)).collect::<Result<Vec<_>, _>>().map_err(Trap)?;
+                let keys = p.snd().snd().iter().map(|k| simp::local_key(rt, k)).collect::<Result<Vec<_>, _>>().map_err(Trap)?;
                 phase.insert(&keys, d.procs.len() as u32);
                 d.procs.push(n);
             }
