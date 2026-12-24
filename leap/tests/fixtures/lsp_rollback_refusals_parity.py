@@ -73,12 +73,12 @@ def run_sequence(
         client.initialize()
         results = []
         client.did_open(main_uri, full_versions[0], version=1)
-        diags = client.wait_for_diagnostics(main_uri, 1)
-        results.append(norm_diags(diags))
+        client.wait_for_diagnostics(main_uri, 1)
+        results.append(norm_diags(client.diagnostics.get(main_uri)))
         for idx, text in enumerate(full_versions[1:], start=2):
             client.did_change(main_uri, text, version=idx)
-            diags = client.wait_for_diagnostics(main_uri, idx)
-            results.append(norm_diags(diags))
+            client.wait_for_diagnostics(main_uri, idx)
+            results.append(norm_diags(client.diagnostics.get(main_uri)))
         client.did_close(main_uri)
         assert client.shutdown_and_exit() == 0
         return results
