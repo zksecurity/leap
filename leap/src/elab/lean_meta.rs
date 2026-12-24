@@ -7944,6 +7944,14 @@ impl EditorInput {
         }
     }
 
+    pub(crate) fn push_messages(&mut self, msgs: impl IntoIterator<Item = Obj>) {
+        let before = self.messages.len();
+        self.messages.extend(msgs);
+        if self.messages.len() != before {
+            self.ready = None;
+        }
+    }
+
     pub(crate) fn push_report_messages(&mut self, msgs: impl IntoIterator<Item = Obj>) {
         let before = self.report_messages.len();
         self.report_messages.extend(msgs);
@@ -8471,7 +8479,7 @@ impl<C: Core> Elab<C> {
         pending: PendingCommandLint,
         refusals: Vec<crate::kernel::worker::Refusal>,
         log_lint_error: bool,
-    ) -> R<(super::log::MessageLog, Vec<String>, Vec<crate::elab::info_tree::LeanTree>)> {
+    ) -> R<(super::log::MessageLog, Vec<String>, Vec<crate::elab::info_tree::LeanTree>, usize)> {
         let PendingCommandLint {
             command, frozen_env, info, saved_options, messages, task_logs, decl_kernel,
             frame: LintFrame {
@@ -8479,10 +8487,11 @@ impl<C: Core> Elab<C> {
                 linter_realized, branch_realized, command_aux_name_idx, all: _, parser_view,
             },
         } = pending;
+        let sync_msg_count = messages.iter().filter(|m| !m.reported).count();
         let hb = self.m.enter_realization_heartbeats();
-        let res = (|| -> R<(super::log::MessageLog, Vec<String>, Vec<crate::elab::info_tree::LeanTree>)> {
+        let res = (|| -> R<(super::log::MessageLog, Vec<String>, Vec<crate::elab::info_tree::LeanTree>, usize)> {
             let Some(mut meta) = Meta::enter(self) else {
-                return Ok((messages, Vec::new(), Vec::new()));
+                return Ok((messages, Vec::new(), Vec::new(), sync_msg_count));
             };
             let rt = &mut meta.rt;
             let setup_ref = top_ref.clone();
@@ -8514,7 +8523,7 @@ impl<C: Core> Elab<C> {
                     drop(state::initial(rt, &[])?);
                     let elab = rt.elab();
                     Ok(super::hygiene::with_quot_scope(quot, || {
-                        saved_options.with(|| -> R<(super::log::MessageLog, Vec<String>, Vec<crate::elab::info_tree::LeanTree>)> {
+                        saved_options.with(|| -> R<(super::log::MessageLog, Vec<String>, Vec<crate::elab::info_tree::LeanTree>, usize)> {
                             if refusals.is_empty() && let Some(reference) = goals_accomplished {
                                 elab.log_goals_accomplished(&reference);
                             }
@@ -8538,7 +8547,7 @@ impl<C: Core> Elab<C> {
                             if let Err(e) = exp_res {
                                 extra_errors.push(format!("exponent warnings: {e:?}"));
                             }
-                            Ok((msgs, extra_errors, linted_trees))
+                            Ok((msgs, extra_errors, linted_trees, sync_msg_count))
                         })
                     }))
                 },

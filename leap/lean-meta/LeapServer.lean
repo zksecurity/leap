@@ -149,13 +149,16 @@ private def mkCmdParsedSnap (fileMap : FileMap) (s : SnapInput)
     diagnostics
     cmdState
   }
+  let reportChildren :=
+    if reportMsgLog.isEmpty then #[]
+    else #[.finished none { element := { desc := "command report", diagnostics := reportDiagnostics }, children := #[] }]
   let elabSnap : Language.Lean.CommandElaboratingSnapshot := {
     desc := "command elab"
     diagnostics := .empty
     elabSnap := .finished none (Language.DynamicSnapshot.ofTyped (default : Language.SnapshotLeaf))
     resultSnap := .finished (some s.stx) resSnap
     infoTreeSnap := .finished (some s.stx) leaf
-    reportSnap := .finished none { element := { desc := "command report", diagnostics := reportDiagnostics }, children := #[] }
+    reportSnap := .finished none { element := default, children := reportChildren }
   }
   return {
     desc := "command parsed"
