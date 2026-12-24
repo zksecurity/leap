@@ -4515,6 +4515,8 @@ private theorem copies_index_lookup {mv : parse.views.ModuleViews} {display : U3
 
 namespace EnterViewProof
 
+open Leap.Refinement.Fixpoint (bind_eq_ok)
+
 theorem select_loop_mem_vis (mv : parse.views.ModuleViews) (t : term.Terms) (env1 : env.Environment)
     (display : U32) (copies : alloc.vec.Vec U32) :
     ∀ (ranks : Option (alloc.vec.Vec Usize)) (pairs : parse.views.TheoremPairs) (chosen : Option U32) (i : Usize)
