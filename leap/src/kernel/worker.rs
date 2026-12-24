@@ -11305,6 +11305,19 @@ mod tests {
             let mut frame = Vec::new();
             let req = if i == 100 {
                 // Unknown module index / bad section in the middle of the burst: refused individually.
+                Request::BeginModule(WireModule {
+                    new_axioms: Vec::new(),
+                    module: NativeModule {
+                        index: i as u32,
+                        name: big_name.clone(),
+                        imports: Vec::new(),
+                        partial_axioms: vec![999],
+                        expose_all: false,
+                        expose_private_of: Vec::new(),
+                        unexposed_defs: Default::default(),
+                    },
+                })
+            } else if i == 101 {
                 Request::ImportSection(
                     WireModule {
                         new_axioms: Vec::new(),
@@ -11312,7 +11325,7 @@ mod tests {
                             index: i as u32,
                             name: big_name.clone(),
                             imports: Vec::new(),
-                            partial_axioms: vec![999],
+                            partial_axioms: Vec::new(),
                             expose_all: false,
                             expose_private_of: Vec::new(),
                             unexposed_defs: Default::default(),
@@ -11351,6 +11364,10 @@ mod tests {
                 let err = resp.result.unwrap_err();
                 assert!(matches!(err, RequestError::Refused(ref m) if m.contains("unknown partial axiom index")),
                     "expected per-module refusal at index 100, got {err:?}");
+            } else if i == 101 {
+                let err = resp.result.unwrap_err();
+                assert!(matches!(err, RequestError::Refused(ref m) if m.contains("/nonexistent")),
+                    "expected per-module section refusal at index 101, got {err:?}");
             } else {
                 assert!(resp.result.is_ok(), "request {i} should succeed after mid-burst refusal");
             }
