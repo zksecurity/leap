@@ -4286,9 +4286,10 @@ run_cmd do
 }
 
 /// Importing definitions from a `module` built with `compiler.postponeCompile = true` (including
-/// private helpers, `meta def`s, mutual blocks, `@[implemented_by]`, later `@[csimp]` replacements,
-/// and `@[inline]` public defs referencing private imports) must compile and evaluate identically
-/// to stock Lean 4.37 under both `--no-olean` and stock-`.olean` builds (#780).
+/// private helpers, `meta def`s calling postponed defs, on-demand `#eval`s, shared specializations
+/// between `meta` and runtime defs, mutual blocks, `@[implemented_by]`, later `@[csimp]`
+/// replacements, and `@[inline]` public defs referencing private imports) must compile and evaluate
+/// identically to stock Lean 4.37 under both `--no-olean` and stock-`.olean` builds (#780).
 #[test]
 fn postpone_compile_imported_defs_match_stock() {
     use std::fs;
@@ -4302,6 +4303,8 @@ fn postpone_compile_imported_defs_match_stock() {
         "[[lean_lib]]\n",
         "name = \"PrivDep\"\n",
         "[[lean_lib]]\n",
+        "name = \"SpecDep\"\n",
+        "[[lean_lib]]\n",
         "name = \"Deferred\"\n",
         "leanOptions = { compiler.postponeCompile = true }\n",
         "[[lean_lib]]\n",
@@ -4311,11 +4314,17 @@ fn postpone_compile_imported_defs_match_stock() {
         "module\n",
         "public def privAdd (n : Nat) : Nat := n + 3\n",
     );
+    let spec_dep_src = concat!(
+        "module\n",
+        "@[specialize] public def applyTwice (f : Nat → Nat) (x : Nat) : Nat := f (f x)\n",
+    );
     let deferred_src = concat!(
         "module\n",
         "import PrivDep\n",
+        "import SpecDep\n",
+        "public meta import SpecDep\n",
         "private def helper : Nat := 37\n",
-        "meta def metaVal : Nat := 5\n",
+        "public meta def metaVal : Nat := 5\n",
         "public def deferred : Nat := helper\n",
         "@[inline] public def inlinePriv (n : Nat) : Nat := privAdd n\n",
         "private def implFast (n : Nat) : Nat := n + 100\n",
@@ -4329,6 +4338,13 @@ fn postpone_compile_imported_defs_match_stock() {
         "public def useCsimp (n : Nat) : Nat := csimpSlow n\n",
         "public def csimpFast (n : Nat) : Nat := 1 + n\n",
         "@[csimp] public theorem csimpSlow_eq : @csimpSlow = @csimpFast := funext fun n => Nat.add_comm n 1\n",
+        "public def evaledEarly (n : Nat) : Nat := n + 20\n",
+        "#eval evaledEarly 1\n",
+        "public def postponedForMeta (n : Nat) : Nat := n * 2\n",
+        "set_option compiler.relaxedMetaCheck true in\n",
+        "public meta def metaCallsPostponed (n : Nat) : Nat := postponedForMeta n + 1\n",
+        "public meta def metaSpecUser (x : Nat) : Nat := applyTwice (· + 1) x\n",
+        "public def runtimeSpecUser (x : Nat) : Nat := applyTwice (· + 1) x\n",
     );
     let main_src = concat!(
         "import Deferred\n",
@@ -4338,7 +4354,10 @@ fn postpone_compile_imported_defs_match_stock() {
         "  IO.println (implSpec 2)\n",
         "  IO.println (isEvenP 6)\n",
         "  IO.println (useCsimp 4)\n",
-        "#eval s!\"POSTPONED_OK:{deferred}:{inlinePriv 4}:{implSpec 2}:{isEvenP 6}:{useCsimp 4}\"\n",
+        "  IO.println (evaledEarly 3)\n",
+        "  IO.println (postponedForMeta 4)\n",
+        "  IO.println (runtimeSpecUser 5)\n",
+        "#eval s!\"POSTPONED_OK:{deferred}:{inlinePriv 4}:{implSpec 2}:{isEvenP 6}:{useCsimp 4}:{evaledEarly 3}:{metaVal}:{metaCallsPostponed 4}:{metaSpecUser 5}:{runtimeSpecUser 5}\"\n",
     );
 
     let ws = root.join("ws");
@@ -4347,13 +4366,16 @@ fn postpone_compile_imported_defs_match_stock() {
         ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
         ("lakefile.toml", lakefile),
         ("PrivDep.lean", priv_dep_src),
+        ("SpecDep.lean", spec_dep_src),
         ("Deferred.lean", deferred_src),
         ("Main.lean", main_src),
     ] {
         fs::write(ws.join(rel), src).unwrap();
     }
 
-    // 1. Stock Lake builds `PrivDep`, `Deferred`, `Deferred:irArts`, and `Main`.
+    let expected = "POSTPONED_OK:37:7:102:true:5:23:5:9:7:7";
+
+    // 1. Stock Lake builds `PrivDep`, `SpecDep`, `Deferred`, `Deferred:irArts`, and `Main`.
     let mut stock_cmd = Command::new(&stock_lake);
     stock_cmd
         .current_dir(&ws)
@@ -4370,7 +4392,7 @@ fn postpone_compile_imported_defs_match_stock() {
     );
     assert!(stock_out.status.success(), "stock lake build Main failed:\n{stock_combined}");
     assert!(
-        stock_combined.contains("POSTPONED_OK:37:7:102:true:5"),
+        stock_combined.contains(expected),
         "unexpected stock output:\n{stock_combined}"
     );
 
@@ -4398,7 +4420,7 @@ fn postpone_compile_imported_defs_match_stock() {
         "leap --no-olean build Main failed:\n{no_olean_combined}"
     );
     assert!(
-        no_olean_combined.contains("POSTPONED_OK:37:7:102:true:5"),
+        no_olean_combined.contains(expected),
         "unexpected leap --no-olean output:\n{no_olean_combined}"
     );
     assert!(
@@ -4406,9 +4428,9 @@ fn postpone_compile_imported_defs_match_stock() {
         "leap --no-olean printed PANIC:\n{no_olean_combined}"
     );
 
-    // 3. Leap `--offline -j 2 build Main` with stock `.olean`s for `PrivDep` and `Deferred` on
-    // disk, forcing `Main` to build from source so `Deferred`'s IR-less `.trace` is rejected and
-    // rebuilt cleanly instead of loaded without IR.
+    // 3. Leap `--offline -j 2 build Main` with stock `.olean`s for `PrivDep`, `SpecDep`, and
+    // `Deferred` on disk, forcing `Main` to build from source so `Deferred`'s IR-less `.trace` is
+    // rejected and rebuilt cleanly instead of loaded without IR.
     for ext in ["olean", "olean.server", "olean.private", "trace", "ir", "ir.sig", "ir.trace"] {
         let _ = fs::remove_file(ws.join(".lake/build/lib/lean").join(format!("Main.{ext}")));
     }
@@ -4438,7 +4460,7 @@ fn postpone_compile_imported_defs_match_stock() {
         "leap (with stock .olean) build Main failed:\n{olean_combined}"
     );
     assert!(
-        olean_combined.contains("POSTPONED_OK:37:7:102:true:5"),
+        olean_combined.contains(expected),
         "unexpected leap (with stock .olean) output:\n{olean_combined}"
     );
     assert!(

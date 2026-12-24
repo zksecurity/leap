@@ -14518,18 +14518,15 @@ fn single_module_server_entries<C: Core>(
     Ok(SingleModule::Entries(es.filter(|&a| non_empty_array(a)).map(State::of)))
 }
 
-/// Declaration names still pending in `Lean.Compiler.LCNF.postponedCompileDeclsExt`, one per
-/// postponed mutual group in original declaration order.
-pub(super) fn postponed_compile_decl_names<C: Core>(rt: &mut Rt<H<C>>) -> R<Vec<crate::name::Name>> {
+/// Whether persistent extension `ext_name` may hold local modifications in the current module.
+pub(super) fn has_modified_persistent_ext<C: Core>(rt: &mut Rt<H<C>>, ext_name: &str) -> R<bool> {
     let module = rt.elab().module;
     let env_root = environment(rt, module)?;
     let env = env_root.ref_handle();
-    let checked = Env::of(env)?;
-    let exts = checked.exts();
+    let exts = Env::of(env)?.exts();
     let exts_ver = if !lean_states(exts) { Some(exts_version(exts)?) } else { None };
     let pexts_ref = lean_rt::calls::pexts_ref(rt)?;
     let pexts = pexts_ref.borrow().get_owned();
-    let mut found = None;
     for p in pexts.borrow().iter() {
         let ext = p.to_env_extension().erase();
         let i = ext_idx(ext);
@@ -14537,61 +14534,18 @@ pub(super) fn postponed_compile_decl_names<C: Core>(rt: &mut Rt<H<C>>) -> R<Vec<
             Some(n) => n,
             None => std::rc::Rc::from(name_text(p.name().erase())),
         };
-        if name.as_ref() == "Lean.Compiler.LCNF.postponedCompileDeclsExt" {
-            found = Some((ext.to_owned(), i));
-            break;
+        if name.as_ref() != ext_name {
+            continue;
         }
-    }
-    let Some((ext, i)) = found else { return Ok(Vec::new()) };
-    if let Some(v) = exts_ver
-        && !rt.host.exts.carried.contains(&i)
-        && !may_have_modified_ext_state(rt, ext.borrow(), v)?
-    {
-        return Ok(Vec::new());
-    }
-    let st = if lean_states(exts) {
-        if i >= exts.array_size() {
-            return Ok(Vec::new());
+        if rt.host.exts.carried.contains(&i) {
+            return Ok(true);
         }
-        exts.array_get(i).to_owned()
-    } else {
-        env_state(rt, ext.borrow(), exts_ver.unwrap(), checked)?.into_obj()
-    };
-    let pair = st.borrow().field(1);
-    // `SimplePersistentEnvExtension.State` holds `(entries : List PostponedCompileDecls, state : NameMap ...)`.
-    let state = pair.field(1);
-    if state.is_scalar() {
-        return Ok(Vec::new());
+        return match exts_ver {
+            Some(v) => may_have_modified_ext_state(rt, ext, v),
+            None => Ok(true),
+        };
     }
-    // Collect currently pending keys from `state` (`Std.DTreeMap.Internal.Impl`) so already-compiled
-    // entries (`meta def`s or declarations compiled on demand by `#eval`) are skipped.
-    let mut pending = rustc_hash::FxHashSet::default();
-    let mut work = vec![state];
-    while let Some(node) = work.pop() {
-        if !node.is_scalar() {
-            pending.insert(super::syntax::native_name_ref(&mut rt.host, node.field(1)));
-            work.push(node.field(3));
-            work.push(node.field(4));
-        }
-    }
-    if pending.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut reps = Vec::new();
-    let mut cur = pair.field(0);
-    while !cur.is_scalar() {
-        let decl_names = cur.field(0).field(0);
-        for k in 0..decl_names.array_size() {
-            let n = super::syntax::native_name_ref(&mut rt.host, decl_names.array_get(k));
-            if pending.contains(&n) {
-                reps.push(n);
-                break;
-            }
-        }
-        cur = cur.field(1);
-    }
-    reps.reverse();
-    Ok(reps)
+    Ok(false)
 }
 
 /// Whether `version` may hold local modifications for extension `ext` beyond the empty imported local map.

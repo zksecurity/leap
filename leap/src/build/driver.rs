@@ -4689,8 +4689,8 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         }
         return failed;
     }
-    match e.postponed_compile_decl_names() {
-        Ok(decls) if !decls.is_empty() => {
+    match e.has_postponed_compile_decls() {
+        Ok(true) => {
             // Finish kernel checks before compiling postponed declarations, matching `leanir`
             // running only after elaboration and kernel checking succeed.
             if let Err(reason) = submit_declarations(&mut e.m, &cx.unloaded, stages) {
@@ -4714,7 +4714,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             let meta0 = meta_instructions();
             let workers0 = (crate::instr::background(), crate::instr::tools());
             let i0 = crate::instr::raw();
-            let resumed = e.lean_meta_resume_postponed_compile(&decls);
+            let resumed = e.lean_meta_resume_postponed_compile();
             let (errors, ()) = e.report_command(|_| ());
             stages.elaborated(i0, meta0, workers0);
             if let Err(x) = resumed {
@@ -4725,7 +4725,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
                 return Status::Failed { stage: "elaborate", command: None, line: None, kind: None, reason: errors.join("\n") };
             }
         }
-        Ok(_) => {}
+        Ok(false) => {}
         Err(x) => return Status::Failed { stage: "elaborate", command: None, line: None, kind: None, reason: message(e, x) },
     }
     let imports = std::mem::take(&mut fe.imports);

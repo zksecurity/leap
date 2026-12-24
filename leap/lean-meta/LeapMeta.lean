@@ -4552,6 +4552,23 @@ def runCompileCommand (s : FrameSpec) (cmd : Command.CommandElab) :
     IO (Bool × Option (Environment × Nat × Array Elab.InfoTree × Option (List Command.Scope))) :=
   runCommandWith s cmd .missing Prod.mk
 
+/-- Resume declarations postponed by `compiler.postponeCompile` in the current module, matching
+`LeanIR.lean`'s compilation loop with `compiler.inLeanIR := true` and `maxHeartbeats := 0`. -/
+def resumePostponedCommand (baseOpts : Options) : Command.CommandElab := fun _ => do
+  let env ← getEnv
+  if (Compiler.LCNF.postponedCompileDeclsExt.getState env).isEmpty then
+    return
+  let decls := (Compiler.LCNF.postponedCompileDeclsExt.getEntries env).reverse
+  let opts := Compiler.compiler.inLeanIR.set baseOpts true
+  let opts := maxHeartbeats.set opts 0
+  Command.liftCoreM do
+    for entry in decls do
+      for decl in entry.declNames do
+        try
+          Compiler.LCNF.resumeCompilation decl opts
+        finally
+          addTraceAsMessages
+
 /-- Lean's parser extension takes up the entries a command of the native elaborator registered (`scope`: 0 global, 1
 scoped to `ns`, 2 local), as `addSyntaxNodeKind`, `addToken`, `registerParserCategory` and the parser attributes add them;
 a parser is made of its declaration (`mkParserOfConstant`), its tokens and node kinds taken up before it as
