@@ -825,7 +825,8 @@ impl<C: Core> Elab<C> {
         if !has_cand || self.m.st_ref().const_name(body) != Some(false_n) {
             return Ok(Some(ty));
         }
-        let outer: FxHashSet<u32> = self.m.ctx_fvars(self.m.lctx()).into_iter().collect();
+        let saved_lctx = self.m.lctx();
+        let outer: FxHashSet<u32> = self.m.ctx_fvars(saved_lctx).into_iter().collect();
         let saved = self.save_elab();
         let res = (|| -> R<Option<Expr>> {
             let mv = self.m.new_mvar(ty, crate::meta::MKind::SyntheticOpaque);
@@ -843,6 +844,7 @@ impl<C: Core> Elab<C> {
             Ok(Some(self.m.instantiate_mvars(simplified)))
         })();
         self.restore_elab(&saved);
+        self.m.set_lctx(saved_lctx);
         res
     }
 

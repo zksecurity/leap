@@ -19,7 +19,7 @@ use crate::level::{Level, LevelStore};
 use crate::meta::{Ctx, Ex, MKind, R, err, msg_data::MsgData};
 use crate::name::{Name, Part};
 use crate::syntax::{Node, Pre, Syntax};
-pub(super) use control_info::ControlInfo;
+pub(super) use control_info::{ControlInfo, ControlInfoCache};
 use std::rc::Rc;
 
 /// An elaborator an `elabToSyntax%` node stands for (Lean's `FixedTermElab`).
@@ -124,11 +124,12 @@ pub(super) struct DoCtx<C: Core> {
     pub(super) block_ty: Expr,
     pub(super) ci: Rc<ContInfo<C>>,
     pub(super) ops: Option<lean_rt::obj::Obj>,
+    pub(super) control_info_cache: ControlInfoCache,
 }
 
 impl<C: Core> Clone for DoCtx<C> {
     fn clone(&self) -> Self {
-        DoCtx { mi: self.mi, liveness: self.liveness, muts: self.muts.clone(), block_ty: self.block_ty, ci: self.ci.clone(), ops: self.ops.clone() }
+        DoCtx { mi: self.mi, liveness: self.liveness, muts: self.muts.clone(), block_ty: self.block_ty, ci: self.ci.clone(), ops: self.ops.clone(), control_info_cache: self.control_info_cache.clone() }
     }
 }
 
@@ -162,7 +163,7 @@ impl<C: Core> Elab<C> {
                 me.mk_pure_app(ctx, t, x)
             }),
         };
-        let ctx = DoCtx { mi, liveness: CodeLiveness::Alive, muts: Rc::new(Vec::new()), block_ty: ty, ci: Rc::new(ContInfo { ret, brk: None, cont: None }), ops: None };
+        let ctx = DoCtx { mi, liveness: CodeLiveness::Alive, muts: Rc::new(Vec::new()), block_ty: ty, ci: Rc::new(ContInfo { ret, brk: None, cont: None }), ops: None, control_info_cache: ControlInfoCache::default() };
         let cont = self.pure_cont(ty);
         let res = self.elab_do_seq(&ctx, &stx.arg(1), cont, true)?;
         let res_inst = self.m.instantiate_mvars(res);
@@ -1346,6 +1347,7 @@ mod tests {
             muts: Rc::default(),
             block_ty: prop,
             ops: None,
+            control_info_cache: ControlInfoCache::default(),
             ci: Rc::new(ContInfo {
                 ret: ReturnCont { ty: prop, k: Rc::new(|_, _, value| Ok(value)) },
                 brk: None,

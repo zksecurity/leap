@@ -968,7 +968,7 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `sparseCasesOnCacheExt` lookup: the module's sparse `casesOn` of `ind` with arms for `ctors` and
     /// matching `SparseCasesOnKey.isPrivate` (`isModule && !isExporting`).
-    fn find_sparse_cases_on(&mut self, ind: Name, ctors: &[Name], is_private: bool) -> R<Option<Name>> {
+    pub(in crate::elab) fn find_sparse_cases_on(&mut self, ind: Name, ctors: &[Name], is_private: bool) -> R<Option<Name>> {
         let (skip_lo, skip_hi) = self.realization_matcher_skip;
         let entries: Vec<_> = self.module_matchers.iter().enumerate()
             .filter(|&(idx, _)| idx < skip_lo || idx >= skip_hi)

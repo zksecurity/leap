@@ -71,7 +71,7 @@ impl<C: Core> Elab<C> {
         let alpha = self.m.new_mvar_named(ta, MKind::Natural, alpha_name);
         let rho = self.m.new_mvar_named(tr, MKind::Natural, rho_name);
         let xs = self.elab_ensuring(&d.arg(3), Some(rho))?;
-        let info = self.control_info_seq(&body)?;
+        let info = self.control_info_seq(ctx, &body)?;
         let old_ret = ctx.ci.ret.clone();
         let ret_name = self.fresh_user_name("__r");
         let loop_muts: Rc<Vec<MutVar>> = Rc::new(ctx.muts.iter().filter(|v| info.reassigns.contains(&v.name)).cloned().collect());

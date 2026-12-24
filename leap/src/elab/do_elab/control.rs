@@ -336,7 +336,7 @@ impl<C: Core> Elab<C> {
         let app = Syntax::node(self.k.app, vec![head.clone(), self.null(vec![hole])]);
         let probe = self.elab(&app, None)?;
         self.validate_do_forward(&head, slot, probe)?;
-        let info = self.control_info_seq(&arg.body)?;
+        let info = self.control_info_seq(ctx, &arg.body)?;
         let forwarder = self.forwarder(ctx, &info, dec)?;
         let slot_ty = self.m.infer(slot)?;
         let slot_ty = self.m.instantiate_mvars(slot_ty);
@@ -437,7 +437,7 @@ impl<C: Core> Elab<C> {
             return err("Invalid `try`. There must be a `catch` or `finally`.");
         }
         let mi = ctx.mi;
-        let info = self.control_info_elem(stx)?;
+        let info = self.control_info_elem(ctx, stx)?;
         let fw = self.forwarder(ctx, &info, dec)?;
         let try_seq = stx.arg(1);
         let mut body = self.forwarder_lift(ctx, &fw, |me, ctx, pc| me.elab_do_seq(ctx, &try_seq, pc, true))?;
@@ -460,7 +460,7 @@ impl<C: Core> Elab<C> {
                 me.register_hole_error(beta, &fin);
                 // Lean 4.37's `enterFinally` / `withoutControl`: reject reassignments of in-scope `mut`
                 // variables and `break`/`continue`/`return` inside a `finally` block, at the `finally` token.
-                let fin_info = me.control_info_seq(&fin)?;
+                let fin_info = me.control_info_seq(ctx, &fin)?;
                 let reassigned: Vec<String> = ctx.muts.iter()
                     .filter(|v| fin_info.reassigns.contains(&v.name))
                     .map(|v| format!("`{}`", me.m.st_ref().names.display(v.name)))

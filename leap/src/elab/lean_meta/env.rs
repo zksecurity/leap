@@ -14888,6 +14888,67 @@ lean_rt::prim! {
     }
 }
 
+fn find_native_sparse_cases_on<C: Core>(rt: &mut Rt<H<C>>, csref: Ref<'_>, ind: Ref<'_>, ctors: Ref<'_>) -> R<Option<Obj>> {
+    let env_obj = csref.downcast::<lean_rt::view::StRef<lean_rt::views::CoreState>>()
+        .map_err(Trap)?.get_owned().borrow().env().to_owned();
+    let checked = Env::of(env_obj.borrow())?;
+    if !checked.engine() {
+        return Ok(None);
+    }
+    let is_private = checked.is_module() && !checked.exporting();
+    let ind_name = super::syntax::native_name_ref(&mut rt.host, ind);
+    let ctor_names: Vec<Name> = (0..ctors.array_size())
+        .map(|i| super::syntax::native_name_ref(&mut rt.host, ctors.array_get(i)))
+        .collect();
+    let found = realize::with_environment(rt, checked, |rt| {
+        rt.elab().find_sparse_cases_on(ind_name, &ctor_names, is_private)
+            .map_err(|e| Trap(format!("findSparseCasesOn?: {e:?}")))
+    })?;
+    let Some(name) = found else { return Ok(None); };
+    let lean_name = super::syntax::lean_name_owned(&mut rt.host, name).erase();
+    let present = in_environments_view(rt, |rt| environment_contains_miss(rt, checked, lean_name.borrow(), false))?;
+    Ok((present != 0).then_some(lean_name))
+}
+
+lean_rt::prim! {
+    /// `Lean.Meta.findSparseCasesOn?._redArg (indName) (ctors) (csref : @&) (w)`:
+    /// falls back to the native sparse `casesOn` cache when `sparseCasesOnCacheExt` has no entry.
+    fn find_sparse_cases_on_red_arg[C: Core](rt: H<C>, ind: Obj, ctors: Obj, csref: Ref, _w: Erased) -> Obj {
+        let out = rt.fallback_fn((ind.clone(), ctors.clone(), csref, Erased))?;
+        if !out.borrow().is_scalar() && out.borrow().tag() == 0 && out.borrow().field(0).is_scalar()
+            && let Some(name) = find_native_sparse_cases_on(rt, csref, ind.borrow(), ctors.borrow())?
+        {
+            return Ok(Obj::ctor(0, [Obj::ctor(1, [name], 0)], 0));
+        }
+        Ok(out)
+    }
+}
+
+lean_rt::prim! {
+    /// `Lean.Meta.findSparseCasesOn? (indName) (ctors) (cctx : @&) (csref : @&) (w)`:
+    /// falls back to the native sparse `casesOn` cache when `sparseCasesOnCacheExt` has no entry.
+    fn find_sparse_cases_on_prim[C: Core](rt: H<C>, ind: Obj, ctors: Obj, cctx: Ref, csref: Ref, _w: Erased) -> Obj {
+        let out = rt.fallback_fn((ind.clone(), ctors.clone(), cctx, csref, Erased))?;
+        if !out.borrow().is_scalar() && out.borrow().tag() == 0 && out.borrow().field(0).is_scalar()
+            && let Some(name) = find_native_sparse_cases_on(rt, csref, ind.borrow(), ctors.borrow())?
+        {
+            return Ok(Obj::ctor(0, [Obj::ctor(1, [name], 0)], 0));
+        }
+        Ok(out)
+    }
+}
+
+lean_rt::prim! {
+    /// `Lean.Meta.mkSparseCasesOn (indName) (ctors) (mctx : @&) (mstate : @&) (cctx : @&) (csref : @&) (w)`:
+    /// reuses a sparse `casesOn` already built natively in this module before creating a new one.
+    fn mk_sparse_cases_on_prim[C: Core](rt: H<C>, ind: Obj, ctors: Obj, mctx: Ref, mstate: Ref, cctx: Ref, csref: Ref, _w: Erased) -> Obj {
+        if let Some(name) = find_native_sparse_cases_on(rt, csref, ind.borrow(), ctors.borrow())? {
+            return Ok(Obj::ctor(0, [name], 0));
+        }
+        rt.fallback_fn((ind, ctors, mctx, mstate, cctx, csref, Erased))
+    }
+}
+
 lean_rt::prim! {
     /// `Leap.throwDottedNoExpectedType (id : Name) : MetaM Unit`:
     /// same diagnostic, hint, suggestions, and `lean.invalidDottedIdent` error tag as
@@ -18237,6 +18298,9 @@ pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
         ("_private.Lean.Environment.0.Lean.EnvExtension.getStateUnsafe", get_state_unsafe::<C>()),
         ("_private.Lean.Environment.0.Lean.EnvExtension.getStateUnsafe._redArg", get_state_unsafe_red_arg::<C>()),
         ("_private.Lean.Elab.App.0.Lean.Elab.Term.reverseFieldLookup", reverse_field_lookup::<C>()),
+        ("Lean.Meta.findSparseCasesOn?._redArg", find_sparse_cases_on_red_arg::<C>()),
+        ("Lean.Meta.findSparseCasesOn?", find_sparse_cases_on_prim::<C>()),
+        ("Lean.Meta.mkSparseCasesOn", mk_sparse_cases_on_prim::<C>()),
         ("Leap.throwDottedNoExpectedType", throw_dotted_no_expected_type::<C>()),
         ("Lean.PersistentEnvExtension.getState._redArg", persistent_state::<C>()),
         ("Lean.SimplePersistentEnvExtension.getState._redArg", simple_state::<C>()),

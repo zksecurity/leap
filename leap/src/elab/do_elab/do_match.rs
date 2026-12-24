@@ -99,7 +99,7 @@ impl<C: Core> Elab<C> {
         }
         let mut info = super::control_info::ControlInfo::empty();
         for a in &alts {
-            let i = self.control_info_seq(&a.rhs)?;
+            let i = self.control_info_seq(ctx, &a.rhs)?;
             info = info.alternative(i);
         }
         let alts = Rc::new(alts);
@@ -133,7 +133,7 @@ impl<C: Core> Elab<C> {
         }
         let mut info = super::control_info::ControlInfo::empty();
         for a in &alts {
-            let i = self.control_info_seq(&a.arg(3))?;
+            let i = self.control_info_seq(ctx, &a.arg(3))?;
             info = info.alternative(i);
         }
         let stx = stx.clone();
@@ -202,7 +202,7 @@ impl<C: Core> Elab<C> {
     /// `elabDoMatchExpr`: the term `match_expr` with the alternatives' `do` sequences as right-hand sides, on the
     /// discriminant's metavariables instantiated (bound to a fresh variable) unless `(meta := false)`.
     pub(super) fn elab_do_match_expr(&mut self, ctx: &DoCtx<C>, stx: &Syntax, dec: DoCont<C>) -> R<Expr> {
-        let info = self.control_info_elem(stx)?;
+        let info = self.control_info_elem(ctx, stx)?;
         let (discr, alts) = (stx.arg(2), stx.arg(4));
         if stx.arg(1).nargs() > 0 {
             return self.do_match_expr_no_meta(ctx, &info, discr, alts, dec);

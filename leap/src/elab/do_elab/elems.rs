@@ -594,8 +594,8 @@ impl<C: Core> Elab<C> {
             }
         }
         let ref_info = stx.synth_info();
-        let ti = self.control_info_seq(&then)?;
-        let ei = self.control_info_seq(&els)?;
+        let ti = self.control_info_seq(ctx, &then)?;
+        let ei = self.control_info_seq(ctx, &els)?;
         let info = ti.alternative(ei);
         let caller = Rc::new(move |me: &mut Self, ctx: &DoCtx<C>, dec: DoCont<C>| {
             let (dt, de) = (dec.clone(), dec);
@@ -630,7 +630,7 @@ impl<C: Core> Elab<C> {
         let mut token = Syntax::atom("for");
         token.1 = stx.arg(0).synth_info();
         let mut expanded = Syntax::node(self.k.do_for, vec![token, self.null(vec![d]), stx.arg(1), stx.arg(2), Syntax::atom("do"), seq.clone()]);
-        let info = self.control_info_seq(&seq)?;
+        let info = self.control_info_seq(ctx, &seq)?;
         let unit = self.punit(ctx);
         if !info.breaks && !self.do_def_eq_guarded(dec.ty, unit) {
             let mut u_tok = Syntax::atom("unreachable!");

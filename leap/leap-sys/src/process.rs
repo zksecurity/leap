@@ -28,20 +28,53 @@ pub struct Spawned {
     pub ours: [Option<i32>; 3],
 }
 
+/// Where [`spawn`] failed before reaching the target program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpawnStage {
+    /// Parent-side setup (`pipe` or `fork`).
+    Setup,
+    /// Changing into `cwd` in the child.
+    Cwd,
+    /// Executing the program (or `/bin/sh` fallback) in the child.
+    Exec,
+}
+
+/// Error from [`spawn`]: which stage failed and the OS `errno`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpawnError {
+    pub stage: SpawnStage,
+    pub errno: i32,
+}
+
 /// Start program `argv[0]` with arguments `argv` and environment `env`, executing the first of `candidates` (its
 /// resolutions on the search path) that runs, in directory `cwd`, leading a session of its own with `setsid`, with its
-/// standard streams set up as `stdio` says: the child, or `errno`.
-pub fn spawn(argv: &[CString], env: &[CString], candidates: &[CString], cwd: Option<&CStr>, setsid: bool, stdio: [Stdio; 3]) -> Result<Spawned, i32> {
+/// standard streams set up as `stdio` says: the child, or [`SpawnError`].
+pub fn spawn(argv: &[CString], env: &[CString], candidates: &[CString], cwd: Option<&CStr>, setsid: bool, stdio: [Stdio; 3]) -> Result<Spawned, SpawnError> {
+    use std::io::Read;
     use std::os::fd::IntoRawFd;
+    let setup_err = |e: io::Error| SpawnError {
+        stage: SpawnStage::Setup,
+        errno: e.raw_os_error().unwrap_or(libc::EMFILE),
+    };
     let mut argv_p: Vec<*const libc::c_char> = argv.iter().map(|a| a.as_ptr()).collect();
     argv_p.push(std::ptr::null());
+    let sh = c"/bin/sh";
+    let mut sh_argv: Vec<*const libc::c_char> = Vec::with_capacity(argv.len() + 2);
+    sh_argv.push(sh.as_ptr());
+    sh_argv.push(std::ptr::null());
+    for a in argv.iter().skip(1) {
+        sh_argv.push(a.as_ptr());
+    }
+    sh_argv.push(std::ptr::null());
     let mut env_p: Vec<*const libc::c_char> = env.iter().map(|e| e.as_ptr()).collect();
     env_p.push(std::ptr::null());
+    let (mut err_rx, err_tx) = std::io::pipe().map_err(setup_err)?;
+    let err_fd = err_tx.as_raw_fd();
     let mut pipes: [Option<(std::io::PipeReader, std::io::PipeWriter)>; 3] = [None, None, None];
     let mut raw_pipes: [Option<[i32; 2]>; 3] = [None; 3];
     for (i, m) in stdio.iter().enumerate() {
         if *m == Stdio::Piped {
-            let (rx, tx) = std::io::pipe().map_err(|e| e.raw_os_error().unwrap_or(libc::EMFILE))?;
+            let (rx, tx) = std::io::pipe().map_err(setup_err)?;
             raw_pipes[i] = Some([rx.as_raw_fd(), tx.as_raw_fd()]);
             pipes[i] = Some((rx, tx));
         }
@@ -49,10 +82,28 @@ pub fn spawn(argv: &[CString], env: &[CString], candidates: &[CString], cwd: Opt
     // SAFETY: the child calls only async-signal-safe functions, on C strings and descriptors made before the fork.
     let pid = unsafe { libc::fork() };
     if pid == 0 {
-        child(&argv[0], &argv_p, &env_p, candidates, cwd, setsid, stdio, &raw_pipes)
+        child(&argv_p, &mut sh_argv, &env_p, candidates, cwd, setsid, stdio, &raw_pipes, err_fd)
     }
     if pid == -1 {
-        return Err(errno());
+        return Err(SpawnError { stage: SpawnStage::Setup, errno: errno() });
+    }
+    drop(err_tx);
+    let mut buf = [0u8; 5];
+    let mut got = 0usize;
+    while got < buf.len() {
+        match err_rx.read(&mut buf[got..]) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    drop(err_rx);
+    if got >= 5 {
+        let _ = wait(pid);
+        let stage = if buf[0] == 1 { SpawnStage::Cwd } else { SpawnStage::Exec };
+        let code = i32::from_le_bytes([buf[1], buf[2], buf[3], buf[4]]);
+        return Err(SpawnError { stage, errno: code });
     }
     let mut ours = [None; 3];
     for (fd, p) in pipes.into_iter().enumerate() {
@@ -63,44 +114,96 @@ pub fn spawn(argv: &[CString], env: &[CString], candidates: &[CString], cwd: Opt
     Ok(Spawned { pid, ours })
 }
 
-/// The forked child: set up its standard streams, directory and session, then execute the program; it never returns.
+/// The forked child: set up its standard streams, signals, directory and session, then execute the program; it never
+/// returns, reporting setup or `execve` failures back to the parent over `err_fd`.
 #[allow(clippy::too_many_arguments)]
-fn child(program: &CStr, argv_p: &[*const libc::c_char], env_p: &[*const libc::c_char], candidates: &[CString],
-    cwd: Option<&CStr>, setsid: bool, stdio: [Stdio; 3], pipes: &[Option<[i32; 2]>; 3]) -> ! {
+fn child(argv_p: &[*const libc::c_char], sh_argv: &mut [*const libc::c_char], env_p: &[*const libc::c_char],
+    candidates: &[CString], cwd: Option<&CStr>, setsid: bool, stdio: [Stdio; 3], pipes: &[Option<[i32; 2]>; 3],
+    err_fd: i32) -> ! {
     // SAFETY: async-signal-safe calls on descriptors and C strings made before the fork (the caller's contract).
     unsafe {
+        let mut err_fd = err_fd;
+        if err_fd <= 2 {
+            let moved = libc::fcntl(err_fd, libc::F_DUPFD_CLOEXEC, 3);
+            if moved >= 0 {
+                err_fd = moved;
+            }
+        }
         for (fd, m) in stdio.iter().enumerate() {
             let fd = fd as i32;
             let input = fd == 0;
             if let Some(p) = pipes[fd as usize] {
-                libc::dup2(if input { p[0] } else { p[1] }, fd);
+                let src = if input { p[0] } else { p[1] };
+                if src == fd {
+                    let flags = libc::fcntl(fd, libc::F_GETFD);
+                    if flags >= 0 {
+                        libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC);
+                    }
+                } else {
+                    libc::dup2(src, fd);
+                }
             } else if *m == Stdio::Null {
                 let n = libc::open(c"/dev/null".as_ptr(), if input { libc::O_RDONLY } else { libc::O_WRONLY });
-                libc::dup2(n, fd);
+                if n >= 0 && n != fd {
+                    libc::dup2(n, fd);
+                    if n > 2 {
+                        libc::close(n);
+                    }
+                }
             }
         }
+        let mut empty: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut empty);
+        libc::pthread_sigmask(libc::SIG_SETMASK, &empty, std::ptr::null_mut());
+        let mut old: libc::sigaction = std::mem::zeroed();
+        let mut dfl: libc::sigaction = std::mem::zeroed();
+        dfl.sa_sigaction = libc::SIG_DFL;
+        libc::sigemptyset(&mut dfl.sa_mask);
+        for sig in 1..64 {
+            if sig == libc::SIGKILL || sig == libc::SIGSTOP {
+                continue;
+            }
+            if libc::sigaction(sig, std::ptr::null(), &mut old) == 0 && old.sa_sigaction == libc::SIG_IGN {
+                libc::sigaction(sig, &dfl, std::ptr::null_mut());
+            }
+        }
+        let report = |stage: u8, code: i32| -> ! {
+            let mut msg = [0u8; 5];
+            msg[0] = stage;
+            msg[1..5].copy_from_slice(&code.to_le_bytes());
+            let _ = libc::write(err_fd, msg.as_ptr() as *const libc::c_void, msg.len());
+            libc::_exit(127)
+        };
         if let Some(d) = cwd
             && libc::chdir(d.as_ptr()) < 0
         {
-            child_message(&[b"could not change directory to ", d.to_bytes(), b"\n"]);
-            libc::_exit(255);
+            report(1, errno());
         }
         if setsid {
             libc::setsid();
         }
+        let mut saw_eacces = false;
+        let mut last_err = libc::ENOENT;
         for c in candidates {
             libc::execve(c.as_ptr(), argv_p.as_ptr(), env_p.as_ptr());
+            let e = errno();
+            if e == libc::ENOEXEC {
+                sh_argv[1] = c.as_ptr();
+                libc::execve(c"/bin/sh".as_ptr(), sh_argv.as_ptr(), env_p.as_ptr());
+                report(2, errno());
+            }
+            if e == libc::EACCES {
+                saw_eacces = true;
+            } else if matches!(
+                e,
+                libc::ENOENT | libc::ENOTDIR | libc::ENAMETOOLONG | libc::ELOOP | libc::ESTALE | libc::ENODEV | libc::ETIMEDOUT
+            ) {
+                last_err = e;
+            } else {
+                report(2, e);
+            }
         }
-        child_message(&[b"could not execute external process '", program.to_bytes(), b"'\n"]);
-        libc::_exit(255)
-    }
-}
-
-/// Write `parts` to the standard error of a forked child, which must not allocate.
-fn child_message(parts: &[&[u8]]) {
-    for p in parts {
-        // SAFETY: a write of a borrowed buffer of its length.
-        unsafe { libc::write(2, p.as_ptr() as *const libc::c_void, p.len()) };
+        report(2, if saw_eacces { libc::EACCES } else { last_err })
     }
 }
 

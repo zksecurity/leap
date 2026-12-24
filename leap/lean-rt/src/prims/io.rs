@@ -24,6 +24,7 @@ use std::io::Write;
 use std::sync::Arc;
 
 pub const K_HANDLE: usize = 200;
+pub const K_CHILD: usize = 208;
 
 /// What a handle reads or writes.
 struct MemBuf {
@@ -2082,10 +2083,10 @@ fn stdio(m: u8) -> leap_sys::process::Stdio {
         _ => Stdio::Null,
     }
 }
-/// String `s` as a C string, up to its first NUL byte.
-fn c_text(s: Ref) -> CString {
-    let b = s.str().as_bytes();
-    CString::new(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).unwrap()
+/// String `s` as a C string, rejecting embedded NUL bytes with `IO.Error.invalidArgument (some s)`.
+fn check_c_text(s: Ref) -> Result<CString, R<Obj>> {
+    crate::interp::observe_str_capi(s.addr());
+    CString::new(s.str().as_bytes()).map_err(|_| fail(embedded_nul_error(s)))
 }
 const INTERNAL_CHILD_ENV_STRIP: &[&str] = &[
     "LEAP_LAKE_CONFIG_FROM",
@@ -2120,9 +2121,17 @@ fn merge_child_env_vars(
 }
 
 /// The environment a child starts with: the process's when `inherit` (plus any active post-freeze overrides),
-/// then `env`'s entries set (`some v`) or removed (`none`).
-fn child_env(inherit: bool, env: Ref, post_freeze: &[(Vec<u8>, Vec<u8>)]) -> Vec<CString> {
+/// then `env`'s entries set (`some v`) or removed (`none`). Rejects NUL bytes in any key or value.
+fn child_env(inherit: bool, env: Ref, post_freeze: &[(Vec<u8>, Vec<u8>)]) -> Result<Vec<CString>, R<Obj>> {
     use std::os::unix::ffi::OsStrExt;
+    let mut explicit = Vec::with_capacity(env.array_size());
+    for i in 0..env.array_size() {
+        let entry = env.array_get(i);
+        let key = check_c_text(entry.field(0))?.into_bytes();
+        let value = entry.field(1);
+        let val = if value.is_scalar() { None } else { Some(check_c_text(value.field(0))?.into_bytes()) };
+        explicit.push((key, val));
+    }
     let base: Vec<(Vec<u8>, Vec<u8>)> = if inherit {
         std::env::vars_os()
             .filter(|(k, _)| !INTERNAL_CHILD_ENV_STRIP.iter().any(|s| k == s))
@@ -2131,33 +2140,127 @@ fn child_env(inherit: bool, env: Ref, post_freeze: &[(Vec<u8>, Vec<u8>)]) -> Vec
     } else {
         Vec::new()
     };
-    let mut explicit = Vec::with_capacity(env.array_size());
-    for i in 0..env.array_size() {
-        let entry = env.array_get(i);
-        let key = c_text(entry.field(0)).into_bytes();
-        let value = entry.field(1);
-        let val = (!value.is_scalar()).then(|| c_text(value.field(0)).into_bytes());
-        explicit.push((key, val));
-    }
-    merge_child_env_vars(base, if inherit { post_freeze } else { &[] }, explicit)
+    Ok(merge_child_env_vars(base, if inherit { post_freeze } else { &[] }, explicit))
 }
 /// The paths `execvp` tries for `program` under `env`: `program` itself when it names a path, otherwise each
-/// directory of the environment's `PATH` (by default `/bin:/usr/bin`) joined with it.
+/// directory of the environment's `PATH` (by default `/bin:/usr/bin`) joined with it. Empty `PATH` entries use `./`
+/// so a `/bin/sh` fallback resolves against the child's working directory instead of searching `PATH` again.
 fn exec_candidates(program: &CString, env: &[CString]) -> Vec<CString> {
     let p = program.as_bytes();
+    if p.is_empty() {
+        return Vec::new();
+    }
     if p.contains(&b'/') {
         return vec![program.clone()];
     }
     let path = env.iter().find_map(|e| e.as_bytes().strip_prefix(b"PATH=")).unwrap_or(b"/bin:/usr/bin");
     path.split(|&c| c == b':').map(|d| {
-        let mut c = if d.is_empty() { Vec::new() } else { d.to_vec() };
-        if !c.is_empty() {
-            c.push(b'/');
-        }
+        let mut c = if d.is_empty() { b".".to_vec() } else { d.to_vec() };
+        c.push(b'/');
         c.extend_from_slice(p);
         CString::new(c).unwrap()
     }).collect()
 }
+
+struct ChildInner {
+    exited: Option<i32>,
+    waiting: bool,
+}
+
+struct ChildState {
+    pid: i32,
+    setsid: bool,
+    inner: std::sync::Mutex<ChildInner>,
+    cv: std::sync::Condvar,
+}
+
+impl ChildState {
+    fn new(pid: i32, setsid: bool) -> Self {
+        Self {
+            pid,
+            setsid,
+            inner: std::sync::Mutex::new(ChildInner { exited: None, waiting: false }),
+            cv: std::sync::Condvar::new(),
+        }
+    }
+
+    fn wait_blocking(&self) -> Result<i32, i32> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(s) = g.exited {
+                return Ok(s);
+            }
+            if !g.waiting {
+                g.waiting = true;
+                drop(g);
+                let res = leap_sys::process::wait(self.pid);
+                let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                g.waiting = false;
+                if let Ok(s) = res {
+                    g.exited = Some(s);
+                }
+                self.cv.notify_all();
+                return res;
+            }
+            g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+impl Drop for ChildState {
+    fn drop(&mut self) {
+        let exited = match self.inner.get_mut() {
+            Ok(g) => g.exited,
+            Err(e) => e.into_inner().exited,
+        };
+        if exited.is_none() {
+            enqueue_orphan_reap(self.pid);
+        }
+    }
+}
+
+fn enqueue_orphan_reap(pid: i32) {
+    static REAPER: std::sync::OnceLock<(std::sync::Mutex<Vec<i32>>, std::sync::Condvar)> = std::sync::OnceLock::new();
+    let (lock, cv) = REAPER.get_or_init(|| {
+        let state = (std::sync::Mutex::new(Vec::new()), std::sync::Condvar::new());
+        let _ = std::thread::Builder::new().name("leap-child-reaper".into()).spawn(|| {
+            let (lock, cv) = REAPER.get().expect("reaper initialized");
+            let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                while g.is_empty() {
+                    g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
+                }
+                let mut pending = std::mem::take(&mut *g);
+                drop(g);
+                pending.retain(|&p| matches!(leap_sys::process::try_wait(p), Ok(None)));
+                g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                if !pending.is_empty() {
+                    g.extend(pending);
+                    let (next, _) = cv.wait_timeout(g, std::time::Duration::from_millis(10))
+                        .unwrap_or_else(|e| e.into_inner());
+                    g = next;
+                }
+            }
+        });
+        state
+    });
+    let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+    g.push(pid);
+    cv.notify_one();
+}
+
+struct ChildHandle(Arc<ChildState>);
+
+impl ExternalKind for ChildHandle {
+    const KIND: usize = K_CHILD;
+}
+
+type ChildObj = External<ChildHandle>;
+
+fn child_state<'a>(ch: Ref<'a>) -> &'a Arc<ChildState> {
+    &ch.field(3).downcast::<ChildObj>().expect("IO.Process.Child handle").get().0
+}
+
 crate::prim! {
     /// `IO.Process.spawn (args)`: `SpawnArgs` { stdio config; cmd, args, cwd, env; inheritEnv, setsid }.
     pub(crate) fn spawn(rt, spawn_args: Obj, _w: Erased) -> Obj {
@@ -2168,21 +2271,42 @@ crate::prim! {
         if modes[0] == leap_sys::process::Stdio::Inherit {
             let _ = std::io::stdout().flush();
         }
-        let program = c_text(sa.field(1));
+        let cmd_ref = sa.field(1);
+        let program = match check_c_text(cmd_ref) {
+            Ok(p) => p,
+            Err(e) => return e,
+        };
         let args_arr = sa.field(2);
-        let mut argv: Vec<CString> = vec![program.clone()];
-        argv.extend((0..args_arr.array_size()).map(|i| c_text(args_arr.array_get(i))));
-        let cwd = sa.field(3);
-        let cwd = if cwd.is_scalar() { None } else { Some(c_text(cwd.field(0))) };
+        let mut argv: Vec<CString> = Vec::with_capacity(args_arr.array_size() + 1);
+        argv.push(program.clone());
+        for i in 0..args_arr.array_size() {
+            match check_c_text(args_arr.array_get(i)) {
+                Ok(a) => argv.push(a),
+                Err(e) => return e,
+            }
+        }
+        let cwd_field = sa.field(3);
+        let cwd_ref = (!cwd_field.is_scalar()).then(|| cwd_field.field(0));
+        let cwd = match cwd_ref {
+            None => None,
+            Some(c) => match check_c_text(c) {
+                Ok(p) => Some(p),
+                Err(e) => return e,
+            },
+        };
         let inherit_env = sa.scalar_field::<u8>(5, 0) != 0;
         let setsid = sa.scalar_field::<u8>(5, 1) != 0;
+        let env = match child_env(inherit_env, sa.field(4), rt.io.active_post_freeze_child_env()) {
+            Ok(env) => env,
+            Err(e) => return e,
+        };
         let all_null = modes == [leap_sys::process::Stdio::Null; 3];
         let capture_stdout = !all_null;
         if rt.io.is_observing() {
-            let string = |o: Ref| String::from_utf8_lossy(c_text(o).as_bytes()).into_owned();
+            let string = |o: Ref| o.str().to_owned();
             let vars = sa.field(4);
             let spawn = Spawn {
-                cmd: string(sa.field(1)),
+                cmd: string(cmd_ref),
                 args: (0..args_arr.array_size()).map(|i| string(args_arr.array_get(i))).collect(),
                 cwd: cwd.as_ref().map_or_else(|| std::env::current_dir().unwrap_or_default(), |c| absolute(&String::from_utf8_lossy(c.as_bytes()))),
                 env: (0..vars.array_size()).map(|i| {
@@ -2208,7 +2332,6 @@ crate::prim! {
             });
             idx.map(|i| (i, bid))
         }).flatten();
-        let env = child_env(inherit_env, sa.field(4), rt.io.active_post_freeze_child_env());
         let candidates = exec_candidates(&program, &env);
         let counter = Counter::start();
         let spawned = match leap_sys::process::spawn(&argv, &env, &candidates, cwd.as_deref(), setsid, modes) {
@@ -2222,7 +2345,12 @@ crate::prim! {
                         }
                     });
                 }
-                return fail(io_error(e, None));
+                let file = match e.stage {
+                    leap_sys::process::SpawnStage::Cwd => cwd_ref,
+                    leap_sys::process::SpawnStage::Exec => Some(cmd_ref),
+                    leap_sys::process::SpawnStage::Setup => None,
+                };
+                return fail(io_error(e.errno, file));
             }
         };
         let pid = spawned.pid;
@@ -2253,7 +2381,7 @@ crate::prim! {
         } else {
             None
         };
-        let ours = [0, 1, 2].map(|fd| spawned.ours[fd].map_or_else(|| Obj::scalar(0), |mine| {
+        let [s0, s1, s2] = [0, 1, 2].map(|fd| spawned.ours[fd].map_or_else(|| Obj::scalar(0), |mine| {
             let st = Stream::of_fd(mine, if fd == 0 { c"w" } else { c"r" });
             let h = if fd == 1 && let Some(ref cap) = stdout_cap {
                 Handle::CapturedPipe { stream: Arc::new(st), cap: Arc::clone(cap) }
@@ -2263,18 +2391,10 @@ crate::prim! {
             wrap(h).erase()
         }));
         rt.io.children.push((pid as u32, counter));
-        let mut ch = Obj::ctor(0, ours, 5);
-        ch.set_scalar_field(3, 0, pid as u32);
-        ch.set_scalar_field(3, 4, setsid as u8);
+        let handle = Obj::<ChildObj>::new(ChildHandle(Arc::new(ChildState::new(pid, setsid)))).erase();
+        let ch = Obj::ctor(0, [s0, s1, s2, handle], 0);
         ok(ch)
     }
-}
-fn child_pid(ch: Ref) -> u32 {
-    ch.scalar_field::<u32>(3, 0)
-}
-/// Whether child `ch` leads a session of its own.
-fn child_setsid(ch: Ref) -> u8 {
-    ch.scalar_field::<u8>(3, 4)
 }
 /// Count the instructions of child `pid`, which has ended, and record its exit status for spawn capture.
 fn reaped<H: Host>(rt: &mut Rt<H>, pid: u32, status: i32) {
@@ -2298,8 +2418,16 @@ fn exit_code(s: i32) -> u32 {
 crate::prim! {
     /// `Child.wait (cfg : @&) (child : @&)`.
     pub(crate) fn child_wait(rt, _cfg: Ref, child: Ref, _w: Erased) -> Obj {
-        let pid = child_pid(child);
-        let s = match crate::tasks::blocking(rt, move || leap_sys::process::wait(pid as i32))? {
+        let state = Arc::clone(child_state(child));
+        let pid = state.pid as u32;
+        if let Some(s) = state.inner.lock().unwrap_or_else(|e| e.into_inner()).exited {
+            reaped(rt, pid, s);
+            return ok(Obj::scalar(exit_code(s) as usize));
+        }
+        if crate::prims::uv::inside_run() {
+            return user_fail("cannot wait for a child process on the event loop thread");
+        }
+        let s = match crate::tasks::blocking(rt, move || state.wait_blocking())? {
             Ok(s) => s,
             Err(e) => return fail(io_error(e, None)),
         };
@@ -2310,11 +2438,24 @@ crate::prim! {
 crate::prim! {
     /// `Child.tryWait (cfg : @&) (child : @&)`: `Option UInt32`.
     pub(crate) fn child_try_wait(rt, _cfg: Ref, child: Ref, _w: Erased) -> Obj {
-        let pid = child_pid(child);
-        match leap_sys::process::try_wait(pid as i32) {
+        let state = child_state(child);
+        let pid = state.pid as u32;
+        let mut g = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = g.exited {
+            drop(g);
+            reaped(rt, pid, s);
+            return ok(some(Obj::scalar(exit_code(s) as usize)));
+        }
+        if g.waiting {
+            return ok(Obj::scalar(0));
+        }
+        match leap_sys::process::try_wait(state.pid) {
             Err(e) => fail(io_error(e, None)),
             Ok(None) => ok(Obj::scalar(0)),
             Ok(Some(s)) => {
+                g.exited = Some(s);
+                state.cv.notify_all();
+                drop(g);
                 reaped(rt, pid, s);
                 ok(some(Obj::scalar(exit_code(s) as usize)))
             }
@@ -2325,10 +2466,13 @@ crate::prim! {
     /// `Child.kill (cfg : @&) (child : @&) (force : Bool)`: `SIGKILL` (when `force`) or `SIGTERM` to the child or its session.
     pub(crate) fn child_kill(rt, _cfg: Ref, child: Ref, force: u8, _w: Erased) -> Obj {
         rt.check_reader_side_effect()?;
-        let pid = child_pid(child) as i32;
-        let setsid = child_setsid(child) != 0;
-        match leap_sys::process::kill_force(pid, setsid, force != 0) {
-            Ok(()) => unit(),
+        let state = child_state(child);
+        let g = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.setsid && g.exited.is_some() {
+            return unit();
+        }
+        match leap_sys::process::kill_force(state.pid, state.setsid, force != 0) {
+            Ok(()) | Err(libc::ESRCH) => unit(),
             Err(e) => fail(io_error(e, None)),
         }
     }
@@ -2336,7 +2480,7 @@ crate::prim! {
 crate::prim! {
     /// `Child.pid (cfg : @&) (child : @&)`.
     pub(crate) fn child_pid_prim(rt, _cfg: Ref, child: Ref) -> u32 {
-        Ok(child_pid(child))
+        Ok(child_state(child).pid as u32)
     }
 }
 crate::prim! {
@@ -2344,9 +2488,7 @@ crate::prim! {
     pub(crate) fn take_stdin(rt, _cfg: Ref, child: Obj, _w: Erased) -> Obj {
         rt.check_reader_side_effect()?;
         let c = child.borrow();
-        let mut rest = Obj::ctor(0, [Obj::scalar(0), c.field(1).to_owned(), c.field(2).to_owned()], 5);
-        rest.set_scalar_field(3, 0, child_pid(c));
-        rest.set_scalar_field(3, 4, child_setsid(c));
+        let rest = Obj::ctor(0, [Obj::scalar(0), c.field(1).to_owned(), c.field(2).to_owned(), c.field(3).to_owned()], 0);
         ok(Obj::ctor(0, [c.field(0).to_owned(), rest], 0))
     }
 }

@@ -9057,6 +9057,15 @@ impl<C: Core> Elab<C> {
         if let crate::record::Record::FunIndInfo { name, fun_name, ref level_mask, ref params } = r {
             self.record_fun_ind_info(name, fun_name, level_mask.clone(), params);
         }
+        if let crate::record::Record::SparseCasesOn { name, .. } = r {
+            let private = self.module_file && self.m.st_ref().names.is_private(name);
+            if !self.module_matchers.iter().any(|m| m.name == name) {
+                self.module_matchers.push(super::matcher::ModuleMatcher {
+                    name,
+                    kind: super::matcher::ModuleMatcherKind::SparseCasesOn { private },
+                });
+            }
+        }
         self.m.add_held_entry(&r);
         // An `example` discards its environment, the entries its Lean code's realizations made with it.
         if !self.in_example {

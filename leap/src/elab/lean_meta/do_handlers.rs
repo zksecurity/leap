@@ -3,7 +3,7 @@
 use crate::elab::lean_meta::lend::Lend as _;
 use super::{Elab, InternalException, Meta, MetaHost, StructuredMessage, boundary, env, frame, handles, register_pending, syntax};
 use crate::core::Core;
-use crate::elab::do_elab::{CodeLiveness, ContInfo, ControlInfo, DoAction, DoCont, DoCtx, DoK, MonadInfo, MutVar, ReturnCont};
+use crate::elab::do_elab::{CodeLiveness, ContInfo, ControlInfo, ControlInfoCache, DoAction, DoCont, DoCtx, DoK, MonadInfo, MutVar, ReturnCont};
 use crate::level::Level;
 use crate::name::Name;
 use std::rc::Rc;
@@ -298,7 +298,7 @@ fn decode_reader<C: Core>(rt: &mut Rt<MetaHost<C>>, reader: Ref) -> RuntimeResul
         1 => CodeLiveness::DeadSemantically,
         _ => CodeLiveness::Alive,
     };
-    Ok(DoCtx { mi: MonadInfo { m, u, v }, liveness, muts: Rc::new(muts), block_ty, ci: Rc::new(ci), ops: Some(reader.field(5).to_owned()) })
+    Ok(DoCtx { mi: MonadInfo { m, u, v }, liveness, muts: Rc::new(muts), block_ty, ci: Rc::new(ci), ops: Some(reader.field(5).to_owned()), control_info_cache: ControlInfoCache::default() })
 }
 
 fn reader_expr<C: Core>(rt: &mut Rt<MetaHost<C>>, value: Ref) -> RuntimeResult<Expr> {
