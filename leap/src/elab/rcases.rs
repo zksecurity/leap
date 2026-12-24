@@ -244,7 +244,8 @@ impl<C: Core> Elab<C> {
             let saved = self.m.lctx();
             self.enter_goal(g);
             for (stx, fvar) in to_tag {
-                let e = self.apply_subst(fs, self.m.st().fvar(*fvar));
+                let fv = self.m.st().fvar(*fvar);
+                let e = self.apply_subst(fs, fv);
                 self.add_local_var_info(stx, e);
             }
             self.m.set_lctx(saved);
