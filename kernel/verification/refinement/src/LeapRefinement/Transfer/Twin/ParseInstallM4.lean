@@ -293,13 +293,18 @@ private theorem screen_copy_name_agree {own : Option InputId} {s : parse.Input} 
   refine PrefixAgreement.dite (fun _ => ?_) (fun _ => PrefixAgreement.lift)
   refine PrefixAgreement.bind mapContainsKey_PairU32U32_agree fun b2 _ _ _ => ?_
   refine PrefixAgreement.dite (fun _ => PrefixAgreement.lift) fun _ => ?_
-  refine PrefixAgreement.bind mapContainsKey_PairU32U32_agree fun b3 _ _ _ => ?_
-  refine PrefixAgreement.dite (fun _ => PrefixAgreement.lift) fun _ => ?_
-  refine PrefixAgreement.bind PrefixAgreement.lift fun a1 _ _ ha1 => ?_
-  have ha1Eq : a1 = s.env.names := (Result.ok_injective (body_lift_ok ha1).1).symm
-  subst a1
-  refine PrefixAgreement.bind PrefixAgreement.lift fun _ _ _ _ => ?_
-  exact PrefixAgreement.bind (arenaIndex_ArcStr_agree names) fun _ _ _ _ => PrefixAgreement.lift
+  refine PrefixAgreement.bind mapGet_PairU32U32_agree fun route _ _ _ => ?_
+  cases route
+  case' some =>
+    refine PrefixAgreement.bind mapGet_PairU32U32_agree fun _ _ _ _ => ?_
+    refine PrefixAgreement.bind PrefixAgreement.lift fun _ _ _ _ => ?_
+    refine PrefixAgreement.dite (fun _ => PrefixAgreement.lift) fun _ => ?_
+  all_goals
+    refine PrefixAgreement.bind PrefixAgreement.lift fun a1 _ _ ha1 => ?_
+    have ha1Eq : a1 = s.env.names := (Result.ok_injective (body_lift_ok ha1).1).symm
+    subst a1
+    refine PrefixAgreement.bind PrefixAgreement.lift fun _ _ _ _ => ?_
+    exact PrefixAgreement.bind (arenaIndex_ArcStr_agree names) fun _ _ _ _ => PrefixAgreement.lift
 
 /-- Screening a single name against the reserved copy component agrees with the source under only
 the name-key and name-arena flat bases (`views.minted` and `views.copy_of` are panic-decoded
