@@ -29,16 +29,14 @@ def dependencies(lean: str, text: str) -> list[dict[str, str]]:
     """The builds of the git packages that a manifest's TEXT pins for Lean version LEAN."""
     packages = json.loads(text)["packages"] if text else []
     return [{"id": f"{lean}-{p['name']}-{p['rev']}", "script": "cache-dependency.sh",
-             "args": " ".join(["--lean", lean, p["name"], p["url"], p["rev"], p.get("subDir") or "."])}
+             "args": " ".join([lean, p["name"], p["url"], p["rev"], p.get("subDir") or "."])}
             for p in packages if p["type"] == "git"]
 
 
 def listed_patches() -> list[str]:
     tsv = ROOT / "leap/lean-meta/lean-patches.tsv"
-    if tsv.is_file():
-        return [line.split("\t")[0].strip() for line in tsv.read_text().splitlines()
-                if line.strip() and not line.lstrip().startswith("#")]
-    return [(ROOT / "leap/lean-meta/lean-toolchain").read_text().strip().removeprefix("leanprover/lean4:v")]
+    return [line.split("\t")[0].strip() for line in tsv.read_text().splitlines()
+            if line.strip() and not line.lstrip().startswith("#")]
 
 
 def main() -> None:
@@ -52,7 +50,7 @@ def main() -> None:
             pkg_id = f"{lean}-{name}"
             if pkg_id not in seen_ids:
                 seen_ids.add(pkg_id)
-                builds.append({"id": pkg_id, "script": "cache-package.sh", "args": f"--lean {lean} {name}"})
+                builds.append({"id": pkg_id, "script": "cache-package.sh", "args": f"{lean} {name}"})
             for d in dependencies(lean, manifest(url, f"refs/tags/v{lean}")):
                 if d["id"] not in seen_ids:
                     seen_ids.add(d["id"])

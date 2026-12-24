@@ -54,12 +54,8 @@ STUB
 }
 project() { mkdir -p "$tmp/$1/sub" && echo "leanprover/lean4:v$2" > "$tmp/$1/lean-toolchain"; }
 
-if [ -f "$here/../leap/lean-meta/lean-patches.tsv" ]; then
-  active=$(awk '!/^[[:space:]]*(#|$)/ {v = $1} END {print v}' "$here/../leap/lean-meta/lean-patches.tsv")
-else
-  active=$(sed -n 's/^leanprover\/lean4:v//p' "$here/../leap/lean-meta/lean-toolchain")
-fi
-[ -n "$active" ] || fail "could not read Lean version from leap/lean-meta"
+active=$(awk '!/^[[:space:]]*(#|$)/ {v = $1} END {print v}' "$here/../leap/lean-meta/lean-patches.tsv")
+[ -n "$active" ] || fail "could not read Lean version from leap/lean-meta/lean-patches.tsv"
 active_series=${active%.*}
 
 # Multi-patch stub release helper: one tarball listed for two patches of the same X.Y line.

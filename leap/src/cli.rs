@@ -823,10 +823,6 @@ fn parse_toolchain_patch(tc: &str) -> Result<Option<&'static lean_rt::patches::L
     ))
 }
 
-fn is_supported_toolchain(tc: &str) -> bool {
-    parse_toolchain_patch(tc).is_ok()
-}
-
 /// Resolve the Lean patch for `dir` from the nearest `lean-toolchain` at or above `dir`, defaulting to the
 /// newest listed patch when no `lean-toolchain` exists or names no numeric Lean version (pure, no global state mutation).
 fn resolve_lean_patch_for_dir(dir: &Path) -> Result<&'static lean_rt::patches::LeanPatch, String> {
@@ -858,22 +854,6 @@ fn resolve_lean_patch_for_dir(dir: &Path) -> Result<&'static lean_rt::patches::L
 pub(crate) fn init_lean_patch_for_dir(dir: &Path) -> Result<&'static lean_rt::patches::LeanPatch, String> {
     let patch = resolve_lean_patch_for_dir(dir)?;
     lean_rt::patches::set_active_version(patch.version)
-}
-
-/// Fast-fail only when `lean-toolchain` exists and explicitly names an unsupported Lean version.
-/// Like Lake, missing or empty `lean-toolchain` files are allowed.
-fn check_lean_toolchain(dir: &Path) {
-    let path = dir.join("lean-toolchain");
-    match std::fs::read_to_string(&path) {
-        Ok(text) => {
-            let first = text.lines().next().unwrap_or("");
-            if let Err(e) = parse_toolchain_patch(first) {
-                fail(&format!("{e} (in {})", dir.display()));
-            }
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => fail(&format!("{}: {e}", path.display())),
-    }
 }
 
 fn validate_workspace_dir(dir: &Path) {
@@ -1104,7 +1084,7 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
         fail_usage(&e);
     }
     if opts.wants_version && i == args.len() {
-        let patch = resolve_lean_patch_for_dir(&opts.workspace_dir().0).unwrap_or_else(|_| lean_rt::patches::newest());
+        let patch = resolve_lean_patch_for_dir(&opts.workspace_dir().0).unwrap_or_else(|e| fail(&e));
         print_version(as_lake, patch);
         maybe_hint_update(as_lake, opts.verbosity == Verbosity::Quiet, opts.offline);
         return 0;
@@ -1117,7 +1097,7 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
         fail_usage("expected a command (run `leap --help` for usage)");
     }
     if opts.wants_version {
-        let patch = resolve_lean_patch_for_dir(&opts.workspace_dir().0).unwrap_or_else(|_| lean_rt::patches::newest());
+        let patch = resolve_lean_patch_for_dir(&opts.workspace_dir().0).unwrap_or_else(|e| fail(&e));
         print_version(as_lake, patch);
         return 0;
     }
@@ -1127,12 +1107,6 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
     let _release = if !as_lake && matches!(cmd, "update" | "self-update" | "toolchain") {
         None
     } else {
-        // Resolve eagerly from any leading `-d`/cwd for commands that elaborate or inspect caches; pure
-        // queries (`help`, `env`) do not touch active patch state, and commands that parse a trailing `-d`
-        // re-resolve once their workspace directory is known (`workspace_at`, `run_leap_lean`, `export`).
-        if !matches!(cmd, "help" | "env") && init_lean_patch_for_dir(&opts.workspace_dir().0).is_err() {
-            lean_rt::patches::set_active_newest();
-        }
         running_release()
     };
 
@@ -1445,13 +1419,14 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
                 if let [run, file, rest @ ..] = prog_args
                     && run == "--run"
                 {
+                    init_lean_patch_for_dir(&workspace).unwrap_or_else(|e| fail(&e));
                     let ws_set = workspace.join(".lake/leap/set");
                     let ws_ok = std::fs::read_to_string(ws_set.join("format"))
                         .is_ok_and(|f| f.trim() == crate::artifact::hex(&crate::artifact::toolchain()));
                     return run_lean_script(ws_ok.then_some(ws_set.as_path()), file, rest);
                 }
                 if is_shim_flag || prog_args.is_empty() {
-                    return lean_main(prog_args);
+                    return lean_main_in(prog_args, &workspace);
                 }
                 match parse_lean_shim_file_args(prog_args) {
                     Ok(Some((defines, file))) => {
@@ -2653,7 +2628,7 @@ fn build_standalone_file(
         more_global_server_args: Vec::new(),
         root_server_options: None,
         git_checkouts: Vec::new(),
-        lean_version: Some(lean_rt::patches::active().version.to_owned()),
+        lean_version: lean_rt::patches::active().version.to_owned(),
         source_hash: None,
     };
     let plan_path = temp.path().join("plan.json");
@@ -2909,7 +2884,6 @@ fn run_leap_lean(
     };
 
     if has_lakefile(&ws_abs) {
-        check_lean_toolchain(&ws_abs);
         let ws = Workspace::new(ws_abs.clone());
         let mut announced_resolving = false;
         let mut cached_default_plan: Option<Plan> = None;
@@ -4923,6 +4897,7 @@ impl Workspace {
             "env": [],
             "natives": dep_natives,
             "nativeFiles": native_files,
+            "leanVersion": lean_rt::patches::active().version,
             "modules": [{
                 "name": "Leap.StartupSeed",
                 "file": seed_file,
@@ -5518,7 +5493,7 @@ impl Workspace {
                 more_global_server_args: plan.more_global_server_args.clone(),
                 root_server_options: plan.root_server_options.clone(),
                 git_checkouts: plan.git_checkouts.clone(),
-                lean_version: Some(lean_rt::patches::active().version.to_owned()),
+                lean_version: lean_rt::patches::active().version.to_owned(),
                 source_hash: None,
             };
             (trimmed, Some(kept_keys), precompiled_deps)
@@ -5527,7 +5502,7 @@ impl Workspace {
             full.leap_only = cfg.no_olean;
             full.olean_only = cfg.olean_only;
             full.native_files = Some(native_files);
-            full.lean_version = Some(lean_rt::patches::active().version.to_owned());
+            full.lean_version = lean_rt::patches::active().version.to_owned();
             full.source_hash = None;
             for m in &mut full.modules {
                 m.olean = oleans.get(&m.name).cloned();
@@ -6014,11 +5989,22 @@ impl Workspace {
         }
         let include = sysroot.join("include/lean");
         std::fs::create_dir_all(&include).unwrap_or_else(|e| fail(&format!("{}: {e}", include.display())));
+        let patch = lean_rt::patches::active();
+        let base = lean_rt::patches::base();
         for (name, text) in LEAN_HEADERS {
-            // `version.h` names stock's x86-64 platform (`LEAN_PLATFORM_TARGET`): C code gets the host's.
-            let text = &*text.replace("x86_64-unknown-linux-gnu", lean_rt::TARGET_TRIPLE);
+            // `version.h` names stock's x86-64 platform (`LEAN_PLATFORM_TARGET`) and base patch: C code gets the
+            // host's target and the active Lean patch.
+            let mut text = text.replace("x86_64-unknown-linux-gnu", lean_rt::TARGET_TRIPLE);
+            if name == "version.h" && patch.version != base.version {
+                text = text
+                    .replace(
+                        &format!("#define LEAN_VERSION_PATCH {}", base.patch),
+                        &format!("#define LEAN_VERSION_PATCH {}", patch.patch),
+                    )
+                    .replace(base.version, patch.version);
+            }
             let dest = include.join(name);
-            if std::fs::read_to_string(&dest).ok().as_deref() != Some(text) {
+            if std::fs::read_to_string(&dest).ok().as_deref() != Some(text.as_str()) {
                 write_atomic(&dest, text.as_bytes()).unwrap_or_else(|e| fail(&format!("{}: {e}", dest.display())));
             }
         }
@@ -7837,7 +7823,7 @@ impl Workspace {
             root: exe.root.clone(),
             modules,
             base,
-            lean_version: Some(lean_rt::patches::active().version.to_owned()),
+            lean_version: lean_rt::patches::active().version.to_owned(),
         });
     }
 }
@@ -10447,6 +10433,7 @@ pub(crate) fn lake_options(dir: &Path, modules: &[&str]) -> serde_json::Map<Stri
 pub fn lake_options_command(args: &[String]) -> i32 {
     let [dir, modules @ ..] = args else { fail("expected `lake-options DIR MODULE...`") };
     let dir = std::fs::canonicalize(dir).unwrap_or_else(|e| fail(&format!("{dir}: {e}")));
+    init_lean_patch_for_dir(&dir).unwrap_or_else(|e| fail(&e));
     let modules: Vec<&str> = modules.iter().map(String::as_str).collect();
     println!("{}", serde_json::Value::Object(lake_options(&dir, &modules)));
     0
@@ -11609,6 +11596,11 @@ fn run_lean_script(workspace_set: Option<&Path>, file: &str, rest: &[String]) ->
 }
 
 pub fn lean_main(args: &[String]) -> i32 {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    lean_main_in(args, &cwd)
+}
+
+fn lean_main_in(args: &[String], dir: &Path) -> i32 {
     let _release = running_release();
     if let Some(pos) = args.iter().position(|a| a == "--server") {
         let mut rest = Vec::with_capacity(args.len() - 1);
@@ -11633,23 +11625,17 @@ pub fn lean_main(args: &[String]) -> i32 {
     {
         let start = Path::new(file).parent().filter(|p| !p.as_os_str().is_empty())
             .map(Path::to_path_buf)
-            .unwrap_or_else(|| std::env::current_dir().expect("cwd"));
+            .unwrap_or_else(|| dir.to_path_buf());
         init_lean_patch_for_dir(&start).unwrap_or_else(|e| fail(&e));
         return run_lean_script(None, file, rest);
     }
     if args.is_empty() || args.iter().any(|a| a == "--help" || a == "-h") {
-        let patch = std::env::current_dir()
-            .ok()
-            .and_then(|cwd| resolve_lean_patch_for_dir(&cwd).ok())
-            .unwrap_or_else(lean_rt::patches::newest);
+        let patch = resolve_lean_patch_for_dir(dir).unwrap_or_else(|_| lean_rt::patches::newest());
         print_lean_shim_help(patch);
         return 0;
     }
     if args.iter().any(|a| a == "--version" || a == "-v") {
-        let patch = std::env::current_dir()
-            .ok()
-            .and_then(|cwd| resolve_lean_patch_for_dir(&cwd).ok())
-            .unwrap_or_else(lean_rt::patches::newest);
+        let patch = resolve_lean_patch_for_dir(dir).unwrap_or_else(|e| fail(&e));
         println!("Lean (version {}, {}, commit {LEAP_COMMIT}, leap)", lean_version_tag(patch), lean_rt::TARGET_TRIPLE);
         return 0;
     }
@@ -11817,27 +11803,22 @@ fn plan_olean_search_path(plan: Option<&Plan>, prefix: Option<&Path>) -> Vec<Str
 
 pub(crate) fn try_toolchain_prefix() -> Result<PathBuf, String> {
     let active_name = toolchain_name();
-    let base_name = toolchain_name_for(lean_rt::patches::base().version);
     if let Some(root) = exe_root() {
-        for name in [&active_name, &base_name] {
-            let bundled = root.join("elan/toolchains").join(name);
-            if bundled.is_dir() {
-                return Ok(bundled);
-            }
+        let bundled = root.join("elan/toolchains").join(&active_name);
+        if bundled.is_dir() {
+            return Ok(bundled);
         }
     }
     let elan = std::env::var_os("ELAN_HOME")
         .map_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".elan"), PathBuf::from);
-    for name in [&active_name, &base_name] {
-        let prefix = elan.join("toolchains").join(name);
-        if prefix.is_dir() {
-            return Ok(prefix);
-        }
+    let prefix = elan.join("toolchains").join(&active_name);
+    if prefix.is_dir() {
+        return Ok(prefix);
     }
     Err(format!(
         "toolchain leanprover/lean4:v{} is not installed at {}",
         lean_rt::patches::active().version,
-        elan.join("toolchains").join(&active_name).display()
+        prefix.display()
     ))
 }
 
@@ -11858,20 +11839,17 @@ pub(crate) fn try_toolchain_set() -> Result<PathBuf, String> {
         }
     }
     let active_name = toolchain_name();
-    let base_name = toolchain_name_for(lean_rt::patches::base().version);
     let tc_root = crate::elab::lean_meta::cache_dir().join("toolchains");
-    for name in [&active_name, &base_name] {
-        let base = tc_root.join(name);
-        if base.join("modules.txt").is_file() {
-            let set = std::fs::canonicalize(&base).map_err(|e| format!("{}: {e}", base.display()))?;
-            crate::build::deps::toolchain_programs(&set)?;
-            return Ok(set);
-        }
+    let base = tc_root.join(&active_name);
+    if base.join("modules.txt").is_file() {
+        let set = std::fs::canonicalize(&base).map_err(|e| format!("{}: {e}", base.display()))?;
+        crate::build::deps::toolchain_programs(&set)?;
+        return Ok(set);
     }
     Err(format!(
         "no base dependency set for leanprover/lean4:v{} at {}",
         lean_rt::patches::active().version,
-        tc_root.join(&active_name).display()
+        base.display()
     ))
 }
 
@@ -12869,7 +12847,7 @@ mod tests {
         let pin = include_str!("../lean-meta/lean-toolchain").trim();
         assert_eq!(super::TOOLCHAIN, pin);
         let version = pin.strip_prefix("leanprover/lean4:v").unwrap();
-        assert_eq!(lean_rt::region::lean_version(), version);
+        assert_eq!(lean_rt::patches::base().version, version);
         assert!(line.contains(&format!(", Lean {version}, artifact format ")));
     }
 
@@ -13274,22 +13252,21 @@ mod tests {
     fn supported_toolchain_check() {
         for patch in lean_rt::patches::PATCHES {
             let v = patch.version;
-            assert!(super::is_supported_toolchain(&format!("leanprover/lean4:v{v}\n")));
-            assert!(super::is_supported_toolchain(&format!("leanprover/lean4:{v}")));
-            assert!(super::is_supported_toolchain(&format!("v{v}")));
-            assert!(super::is_supported_toolchain(v));
-            assert!(super::is_supported_toolchain(&format!("{v}-leap")));
-            assert_eq!(super::parse_toolchain_patch(&format!("leanprover/lean4:v{v}")).unwrap(), Some(patch));
+            assert_eq!(super::parse_toolchain_patch(&format!("leanprover/lean4:v{v}\n")).unwrap(), Some(patch));
+            assert_eq!(super::parse_toolchain_patch(&format!("leanprover/lean4:{v}")).unwrap(), Some(patch));
+            assert_eq!(super::parse_toolchain_patch(&format!("v{v}")).unwrap(), Some(patch));
+            assert_eq!(super::parse_toolchain_patch(v).unwrap(), Some(patch));
+            assert_eq!(super::parse_toolchain_patch(&format!("{v}-leap")).unwrap(), Some(patch));
         }
-        assert!(super::is_supported_toolchain("leap"));
-        assert!(super::is_supported_toolchain("leap-v0.1.1"));
-        assert!(super::is_supported_toolchain(""));
-        assert!(super::is_supported_toolchain("../../../build/release/stage1\n"));
-        assert!(super::is_supported_toolchain(&format!("/opt/lean/v{}", super::LEAN_VERSION)));
-        assert!(!super::is_supported_toolchain("leanprover/lean4:v4.14.0"));
-        assert!(!super::is_supported_toolchain("leanprover/lean4:v4.34.0"));
-        assert!(!super::is_supported_toolchain(&format!("leanprover/lean4:v{}-rc1", super::LEAN_VERSION)));
-        assert!(!super::is_supported_toolchain("leanprover/lean4:nightly-2026-01-01"));
+        assert_eq!(super::parse_toolchain_patch("leap").unwrap(), None);
+        assert_eq!(super::parse_toolchain_patch("leap-v0.1.1").unwrap(), None);
+        assert_eq!(super::parse_toolchain_patch("").unwrap(), None);
+        assert_eq!(super::parse_toolchain_patch("../../../build/release/stage1\n").unwrap(), None);
+        assert_eq!(super::parse_toolchain_patch(&format!("/opt/lean/v{}", super::LEAN_VERSION)).unwrap(), None);
+        assert!(super::parse_toolchain_patch("leanprover/lean4:v4.14.0").is_err());
+        assert!(super::parse_toolchain_patch("leanprover/lean4:v4.34.0").is_err());
+        assert!(super::parse_toolchain_patch(&format!("leanprover/lean4:v{}-rc1", super::LEAN_VERSION)).is_err());
+        assert!(super::parse_toolchain_patch("leanprover/lean4:nightly-2026-01-01").is_err());
         let err = super::parse_toolchain_patch("leanprover/lean4:v4.37.99").unwrap_err();
         for patch in lean_rt::patches::PATCHES {
             assert!(err.contains(patch.version), "error should list {}: {err}", patch.version);
@@ -13297,7 +13274,6 @@ mod tests {
 
         // Missing lean-toolchain file is allowed (matching Lake) and resolves to the newest listed patch.
         let tmp = super::TempDir::new("leap-tc-test");
-        super::check_lean_toolchain(tmp.path());
         assert_eq!(super::resolve_lean_patch_for_dir(tmp.path()).unwrap(), lean_rt::patches::newest());
         let sub = tmp.path().join("a/b");
         std::fs::create_dir_all(&sub).unwrap();
@@ -13390,13 +13366,19 @@ mod tests {
         let parsed = crate::build::targets(&args);
         assert_eq!(parsed.only, vec!["Foo.A", "Foo.B", "Foo.C"]);
 
-        let legacy_json = r#"{"root":"pkg","targets":[],"modules":[{"name":"M","file":"M.lean","package":"pkg","module":false,"imports":[],"settings":[],"precompile":false}],"env":[],"natives":[]}"#;
-        let legacy: crate::build::plan::Plan = serde_json::from_str(legacy_json).unwrap();
+        let legacy_json = format!(
+            r#"{{"root":"pkg","targets":[],"modules":[{{"name":"M","file":"M.lean","package":"pkg","module":false,"imports":[],"settings":[],"precompile":false}}],"env":[],"natives":[],"leanVersion":"{}"}}"#,
+            lean_rt::patches::base().version
+        );
+        let legacy: crate::build::plan::Plan = serde_json::from_str(&legacy_json).unwrap();
         assert!(legacy.custom_targets.is_empty());
         assert!(legacy.modules[0].warnings.is_empty());
 
-        let new_json = r#"{"root":"pkg","targets":[],"modules":[{"name":"M","file":"M.lean","package":"pkg","module":false,"imports":[],"settings":[],"precompile":false,"warnings":["warning: M.lean: test"]}],"env":[],"natives":[],"customTargets":[{"package":"pkg","target":"auditModules"}]}"#;
-        let new_plan: crate::build::plan::Plan = serde_json::from_str(new_json).unwrap();
+        let new_json = format!(
+            r#"{{"root":"pkg","targets":[],"modules":[{{"name":"M","file":"M.lean","package":"pkg","module":false,"imports":[],"settings":[],"precompile":false,"warnings":["warning: M.lean: test"]}}],"env":[],"natives":[],"leanVersion":"{}","customTargets":[{{"package":"pkg","target":"auditModules"}}]}}"#,
+            lean_rt::patches::base().version
+        );
+        let new_plan: crate::build::plan::Plan = serde_json::from_str(&new_json).unwrap();
         assert_eq!(new_plan.custom_targets.len(), 1);
         assert_eq!(new_plan.custom_targets[0].target, "auditModules");
         assert_eq!(new_plan.modules[0].warnings, vec!["warning: M.lean: test"]);
@@ -13935,7 +13917,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            lean_version: None,
+            lean_version: lean_rt::patches::base().version.to_owned(),
             source_hash: None,
         };
         super::restrict_plan_to_module(&mut plan, "Foo.Basic", true);
@@ -13976,7 +13958,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            lean_version: None,
+            lean_version: lean_rt::patches::base().version.to_owned(),
             source_hash: None,
         };
         assert_eq!(super::find_cached_exe_target(&plan, "cli-test"), Some(&exe));
@@ -14253,7 +14235,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            lean_version: None,
+            lean_version: lean_rt::patches::base().version.to_owned(),
             source_hash: None,
         };
         let plan_override = super::Plan {
@@ -14272,7 +14254,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            lean_version: None,
+            lean_version: lean_rt::patches::base().version.to_owned(),
             source_hash: None,
         };
 
@@ -14420,7 +14402,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            lean_version: None,
+            lean_version: lean_rt::patches::base().version.to_owned(),
             source_hash: None,
         };
         let empty_verified = rustc_hash::FxHashSet::default();
@@ -14510,7 +14492,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            lean_version: None,
+            lean_version: lean_rt::patches::base().version.to_owned(),
             source_hash: None,
         };
         let plan_empty_raw = super::Plan {
@@ -14529,7 +14511,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            lean_version: None,
+            lean_version: lean_rt::patches::base().version.to_owned(),
             source_hash: None,
         };
         let sd = plan_empty_def.settings();
@@ -14574,7 +14556,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            lean_version: None,
+            lean_version: lean_rt::patches::base().version.to_owned(),
             source_hash: None,
         };
         let deps: Vec<&str> = plan_dep_raw.dependencies().iter().map(|m| m.name.as_str()).collect();
@@ -14639,7 +14621,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            lean_version: None,
+            lean_version: lean_rt::patches::base().version.to_owned(),
             source_hash: None,
         };
         let closure_a = super::transitive_module_closure(&plan, &["App.UsesA".into()]);
@@ -14928,7 +14910,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            lean_version: None,
+            lean_version: lean_rt::patches::base().version.to_owned(),
             source_hash: None,
         };
 
@@ -15003,7 +14985,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            lean_version: None,
+            lean_version: lean_rt::patches::base().version.to_owned(),
             source_hash: None,
         };
 
@@ -15743,7 +15725,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            lean_version: None,
+            lean_version: lean_rt::patches::base().version.to_owned(),
             source_hash: None,
         };
         let hits = vec![
@@ -15922,7 +15904,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            lean_version: None,
+            lean_version: lean_rt::patches::base().version.to_owned(),
             source_hash: None,
         };
 
@@ -16149,7 +16131,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            lean_version: None,
+            lean_version: lean_rt::patches::base().version.to_owned(),
             source_hash: Some([7u8; 32]),
         };
 
@@ -16246,7 +16228,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            lean_version: None,
+            lean_version: lean_rt::patches::base().version.to_owned(),
             source_hash: None,
         };
         let msg_json = r#"{"severity":"warning","pos":{"line":2,"column":4},"endPos":{"line":2,"column":8},"data":"unused variable"}"#;
@@ -16349,7 +16331,7 @@ package dep
             more_global_server_args: Vec::new(),
             root_server_options: None,
             git_checkouts: Vec::new(),
-            lean_version: None,
+            lean_version: lean_rt::patches::base().version.to_owned(),
             source_hash: Some([11u8; 32]),
         };
         let native_keys = std::collections::HashMap::new();

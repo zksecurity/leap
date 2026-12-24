@@ -217,11 +217,6 @@ pub fn read(path: &std::path::Path, deps: &[Region]) -> Result<Region, Error> {
     map_file(path, &f, 0, metadata.len() as usize, fingerprint, deps, crate::patches::active().version)
 }
 
-/// The active Lean patch version string.
-pub fn lean_version() -> &'static str {
-    crate::patches::active().version
-}
-
 /// Cached header metadata for a single compacted-region artifact section, keyed by its 32-byte
 /// content hash. Allows mapping an un-displaced section with zero file reads and zero page faults.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -524,6 +524,7 @@ pub fn run(_args: &[String]) -> i32 {
     };
     if let Err(e) = crate::cli::init_lean_patch_for_dir(&patch_dir) {
         eprintln!("leap-lsp-worker: {e}");
+        return 1;
     }
 
     // Resolve workspace setup (and rebuild stale dependencies when requested) inside the worker,

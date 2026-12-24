@@ -1,40 +1,26 @@
 #!/usr/bin/env bash
-# release/cache-package.sh TAG NAME OUT: the binary cache archive of package NAME of release/cached-packages.txt for the
-# published release TAG, into OUT/LEAN/FORMAT/ (LEAN the release's Lean version, from release/tags.txt), as a user of
-# TAG gets it: TAG installed from GitHub by this checkout's install.sh into a HOME of its own, then a workspace that
-# requires the package at its tag vLEAN and imports its MODULE, built cold with every module of `@NAME`, then copied to
-# a path one character longer, its module changed and built again there over the dependency set (as a user's next build
-# does, which derives the set's snapshot and startup caches), and NAME's modules packed (`leap cache pack OUT/LEAN
-# NAME`): FORMAT/manifests/KEY.json.zst and the packs it names under FORMAT/packs/, KEY the key `leap cache key` names
-# for NAME. NAME's manifest is the workspace's top one, which names what the build derived from the dependency set:
-# the set, and a pack of its kernel image and one of its snapshot. OUT/dependencies.tsv lists the other packages the workspace's dependencies are (NAME GIT-URL REV SUBDIR, from the
-# workspace's manifest), whose archives release/cache-dependency.sh makes, each from a build of its own: this build runs
-# NAME's code, which is trusted for NAME's archive alone. When the server has NAME's archive already, nothing is built
-# and OUT gets the log and dependencies.tsv. A workspace that does not build or pack, whose archive lacks the set's
-# snapshot and kernel image, or whose pack leaves out a module as path-dependent fails with exit status 4, the
-# package's failure; any other failure (the release's install, the package's resolution) exits 1.
-# release/cache-publish.sh puts OUT on the server. Needs network and, for Mathlib, the room and cores of a large
-# machine.
+# release/cache-package.sh TAG LEAN NAME OUT: the binary cache archive of package NAME of release/cached-packages.txt
+# for the published release TAG and Lean version LEAN (listed together in release/tags.txt), into OUT/LEAN/FORMAT/, as a
+# user of TAG gets it: TAG installed from GitHub by this checkout's install.sh into a HOME of its own, then a workspace
+# that requires the package at its tag vLEAN and imports its MODULE, built cold with every module of `@NAME`, then
+# copied to a path one character longer, its module changed and built again there over the dependency set (as a user's
+# next build does, which derives the set's snapshot and startup caches), and NAME's modules packed (`leap cache pack
+# OUT/LEAN NAME`): FORMAT/manifests/KEY.json.zst and the packs it names under FORMAT/packs/, KEY the key `leap cache
+# key` names for NAME. NAME's manifest is the workspace's top one, which names what the build derived from the
+# dependency set: the set, and a pack of its kernel image and one of its snapshot. OUT/dependencies.tsv lists the other
+# packages the workspace's dependencies are (NAME GIT-URL REV SUBDIR, from the workspace's manifest), whose archives
+# release/cache-dependency.sh makes, each from a build of its own: this build runs NAME's code, which is trusted for
+# NAME's archive alone. When the server has NAME's archive already, nothing is built and OUT gets the log and
+# dependencies.tsv. A workspace that does not build or pack, whose archive lacks the set's snapshot and kernel image, or
+# whose pack leaves out a module as path-dependent fails with exit status 4, the package's failure; any other failure
+# (the release's install, the package's resolution) exits 1. release/cache-publish.sh puts OUT on the server. Needs
+# network and, for Mathlib, the room and cores of a large machine.
 set -euo pipefail
-tag=$1
-shift
-lean=
-if [ "${1:-}" = "--lean" ]; then
-  lean=$2
-  shift 2
-fi
-name=$1
-out=$(realpath -m "$2")
+tag=$1 lean=$2 name=$3
+out=$(realpath -m "$4")
 here=$(cd "$(dirname "$0")" && pwd)
-if [ -n "$lean" ]; then
-  awk -v t="$tag" -v l="$lean" '$1 == t && $2 == l {found=1} END {exit !found}' "$here/tags.txt" ||
-    { echo "release/cache-package.sh: $tag for Lean $lean is not in release/tags.txt" >&2; exit 1; }
-else
-  mapfile -t leans < <(awk -v t="$tag" '$1 == t {print $2}' "$here/tags.txt")
-  [ "${#leans[@]}" -gt 0 ] || { echo "release/cache-package.sh: $tag is not in release/tags.txt" >&2; exit 1; }
-  [ "${#leans[@]}" -eq 1 ] || { echo "release/cache-package.sh: $tag serves multiple Lean versions (${leans[*]}): pass --lean LEAN" >&2; exit 1; }
-  lean=${leans[0]}
-fi
+awk -v t="$tag" -v l="$lean" '$1 == t && $2 == l {found=1} END {exit !found}' "$here/tags.txt" ||
+  { echo "release/cache-package.sh: $tag for Lean $lean is not in release/tags.txt" >&2; exit 1; }
 read -r url module < <(awk -v n="$name" '!/^#/ && $1 == n {print $2, $3}' "$here/cached-packages.txt")
 [ -n "${module:-}" ] || { echo "release/cache-package.sh: $name is not in release/cached-packages.txt" >&2; exit 1; }
 [ ! -e "$out" ] || { echo "release/cache-package.sh: $out exists" >&2; exit 1; }

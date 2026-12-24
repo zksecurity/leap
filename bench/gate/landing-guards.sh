@@ -27,5 +27,10 @@ over=$(python3 -B "$remote/../gate/unsafe-budget.py" check "$checked" "$head") |
 python3 -B "$remote/../gate/lean-drift.py" check "$checked" "$head" >&2 ||
   { echo "land: cross-version merge or toolchain change has unreviewed Lean-version drift (above): inspect each item against the target Lean version and record it in bench/gate/lean-drift.tsv" >&2; exit 1; }
 # Lean patch table: validates leap/lean-meta/lean-patches.tsv and compares installed stock toolchains.
-python3 -B "$remote/../gate/lean-patches.py" "$head" >&2 ||
+# When the table or lean-toolchain changed, every listed stock toolchain must be installed so the comparison runs.
+patch_flags=()
+if git diff --name-only "$checked" "$head" -- leap/lean-meta/lean-patches.tsv leap/lean-meta/lean-toolchain | grep -q .; then
+  patch_flags+=(--require-installed)
+fi
+python3 -B "$remote/../gate/lean-patches.py" "${patch_flags[@]}" "$head" >&2 ||
   { echo "land: leap/lean-meta/lean-patches.tsv failed validation (above)" >&2; exit 1; }

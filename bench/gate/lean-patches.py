@@ -129,13 +129,16 @@ def compare_trees(base_ver: str, base_dir: Path, patch_ver: str, patch_dir: Path
                     if len(errors) >= 10:
                         return errors
 
-    # 2. lib/lean prebuilt .olean*/.ilean/.ir comparison with .olean header bytes 7..80 masked.
+    # 2. lib/lean comparison: every non-native file (.a/.so excluded), with .olean-magic header bytes 7..80 masked.
     lib_a, lib_b = base_dir / "lib/lean", patch_dir / "lib/lean"
+    def is_native_lib(name: str) -> bool:
+        return name.endswith((".a", ".so")) or ".so." in name
+
     def prebuilt(root: Path) -> set[Path]:
         return {
             p.relative_to(root)
             for p in root.rglob("*")
-            if p.is_file() and (p.name.endswith((".olean", ".ilean", ".ir")) or ".olean." in p.name)
+            if p.is_file() and not is_native_lib(p.name)
         }
     pa, pb = prebuilt(lib_a), prebuilt(lib_b)
     if pa != pb:

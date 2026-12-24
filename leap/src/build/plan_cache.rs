@@ -2853,7 +2853,7 @@ mod tests {
 
     fn plan(dir: &Path) -> Plan {
         let file = std::fs::canonicalize(dir.join("A.lean")).unwrap();
-        let json = serde_json::json!({"root": "r", "targets": [], "env": [], "natives": [], "modules": [{"name": "A", "file": file, "package": "r",
+        let json = serde_json::json!({"root": "r", "targets": [], "env": [], "natives": [], "leanVersion": lean_rt::patches::base().version, "modules": [{"name": "A", "file": file, "package": "r",
             "module": false, "imports": [], "settings": [], "precompile": false}]});
         serde_json::from_str(&json.to_string()).unwrap()
     }
@@ -2979,6 +2979,7 @@ mod tests {
                 "targets": [{"target": name, "modules": [name], "exe": null}],
                 "env": [],
                 "natives": [],
+                "leanVersion": lean_rt::patches::base().version,
                 "modules": [{
                     "name": name, "file": canon, "package": "r",
                     "module": false, "imports": [], "settings": [], "precompile": false
@@ -3105,7 +3106,7 @@ mod tests {
         std::fs::write(&t2, "def a := 1\n").unwrap();
         std::os::unix::fs::symlink(&t1, &link).unwrap();
 
-        let json = serde_json::json!({"root": "r", "targets": [], "env": [], "natives": [], "modules": [{"name": "A",
+        let json = serde_json::json!({"root": "r", "targets": [], "env": [], "natives": [], "leanVersion": lean_rt::patches::base().version, "modules": [{"name": "A",
             "file": &link, "package": "r", "module": false, "imports": [], "settings": [], "precompile": false}]});
         let p: Plan = serde_json::from_str(&json.to_string()).unwrap();
 
@@ -3988,6 +3989,7 @@ mod tests {
             "targets": [],
             "env": [],
             "natives": [],
+            "leanVersion": lean_rt::patches::base().version,
             "modules": mod_entries,
         });
         let p: Plan = serde_json::from_value(plan_json).unwrap();

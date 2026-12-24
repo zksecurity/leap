@@ -38,15 +38,11 @@ repo=$(realpath "$1")
 set=$(realpath "$2")
 out=$(realpath -m "$3")
 # The base Lean version (REPO's leap/lean-meta/lean-toolchain) and all patches this release serves
-# (leap/lean-meta/lean-patches.tsv, falling back to the base version when absent).
+# (leap/lean-meta/lean-patches.tsv).
 lean_toolchain=$(cat "$repo/leap/lean-meta/lean-toolchain")
 base_lean=${lean_toolchain#leanprover/lean4:v}
 toolchain=leanprover--lean4---v$base_lean
-if [ -f "$repo/leap/lean-meta/lean-patches.tsv" ]; then
-  mapfile -t lean_patches < <(awk '!/^[[:space:]]*(#|$)/ {print $1}' "$repo/leap/lean-meta/lean-patches.tsv")
-else
-  lean_patches=("$base_lean")
-fi
+mapfile -t lean_patches < <(awk '!/^[[:space:]]*(#|$)/ {print $1}' "$repo/leap/lean-meta/lean-patches.tsv")
 for f in format modules.txt leapmeta-key bin/cadical; do
   [ -e "$set/$f" ] || { echo "release/build.sh: $set has no $f: not an artifact toolchain set" >&2; exit 1; }
 done

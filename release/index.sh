@@ -16,11 +16,7 @@ put() { chmod 644 "$dir/$1.tmp" && mv "$dir/$1.tmp" "$dir/$1"; }
 # A tag may list multiple patches of one X.Y line (e.g. 4.37.0 and 4.37.1), never two different X.Y lines.
 bad=$(awk '{split($2, v, "."); key = v[1] "." v[2]; if ($1 in seen && seen[$1] != key) print $1; seen[$1] = key}' "$dir/tags.txt.tmp")
 [ -z "$bad" ] || { echo "release/index.sh: $bad is listed with another Lean minor line" >&2; exit 1; }
-if [ -f "$here/../leap/lean-meta/lean-patches.tsv" ]; then
-  active=$(awk '!/^[[:space:]]*(#|$)/ {v = $1} END {print v}' "$here/../leap/lean-meta/lean-patches.tsv")
-else
-  active=$(sed -n 's/^leanprover\/lean4:v//p' "$here/../leap/lean-meta/lean-toolchain")
-fi
+active=$(awk '!/^[[:space:]]*(#|$)/ {v = $1} END {print v}' "$here/../leap/lean-meta/lean-patches.tsv")
 grep -q " $active\$" "$dir/tags.txt.tmp" ||
   { echo "release/index.sh: Lean $active, the version this checkout builds, has no release: publish one first" >&2; exit 1; }
 put tags.txt

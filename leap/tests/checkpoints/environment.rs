@@ -667,10 +667,28 @@ fn leap_install(root: &std::path::Path) -> (PathBuf, PathBuf, PathBuf) {
     symlink(env!("CARGO_BIN_EXE_leap-elab"), &leap).unwrap();
     let leap_home = root.join("home");
     let cache = leap_home.join(".cache/leap");
+    let elan_root = root.join("elan");
+    let elan_tc = elan_root.join("toolchains");
+    fs::create_dir_all(&elan_tc).unwrap();
+    for extra in ["bin", "settings.toml"] {
+        let src = elan.join(extra);
+        if src.exists() {
+            symlink(&src, elan_root.join(extra)).unwrap();
+        }
+    }
     fs::create_dir_all(cache.join("toolchains")).unwrap();
-    symlink(set, cache.join("toolchains").join(env!("LEAN_ELAN"))).unwrap();
+    for patch in lean_rt::patches::PATCHES {
+        let name = format!("leanprover--lean4---v{}", patch.version);
+        let stock = elan.join("toolchains").join(&name);
+        if stock.is_dir() {
+            symlink(&stock, elan_tc.join(&name)).unwrap();
+        } else {
+            fs::create_dir_all(elan_tc.join(&name)).unwrap();
+        }
+        symlink(&set, cache.join("toolchains").join(&name)).unwrap();
+    }
     symlink(home.join(".cache/leap/native"), cache.join("native")).unwrap();
-    (leap, leap_home, elan)
+    (leap, leap_home, elan_root)
 }
 
 /// Each lakefile elaborates with its own declarations, including Lake's generated `_package`.

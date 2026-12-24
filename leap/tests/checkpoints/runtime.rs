@@ -1489,13 +1489,17 @@ def main : IO Unit :=
         )
     };
 
-    // `--version` follows the project's lean-toolchain and defaults to the newest listed patch.
+    // `--version` follows the project's lean-toolchain, supports `-d`, defaults to newest, and rejects unlisted patches.
     let (ok, out, err) = run_in(&p_base, &["--version"]);
     assert!(ok && out.contains(&format!("Lean {}", base.version)), "base --version: {out}{err}");
     let (ok, out, err) = run_in(&p_newest, &["--version"]);
     assert!(ok && out.contains(&format!("Lean {}", newest.version)), "newest --version: {out}{err}");
+    let (ok, out, err) = run_in(&p_base, &["-d", p_newest.to_str().unwrap(), "--version"]);
+    assert!(ok && out.contains(&format!("Lean {}", newest.version)), "base -d newest --version: {out}{err}");
     let (ok, out, err) = run_in(&p_default, &["--version"]);
     assert!(ok && out.contains(&format!("Lean {}", newest.version)), "default --version: {out}{err}");
+    let (ok, out, err) = run_in(&p_bad, &["--version"]);
+    assert!(!ok && format!("{out}{err}").contains(newest.version), "unlisted patch --version should fail: {out}{err}");
 
     // Unlisted patch fails with a clear message naming every supported patch.
     let (ok, out, err) = run_in(&p_bad, &["build"]);
@@ -1534,6 +1538,14 @@ def main : IO Unit :=
     assert!(direct_out.status.success() && direct_text.contains(&base_run_want),
         "direct exe run expected {base_run_want:?}, got:\n{direct_text}\n{}", String::from_utf8_lossy(&direct_out.stderr));
 
+    // `leap env lean --run` inside `p_newest` elaborates and runs under the newest patch.
+    let newest_ver_str = format!("{}, commit {}", newest.version, newest.githash);
+    fs::write(p_newest.join("Script.lean"), "def main : IO Unit := IO.println s!\"SCRIPT:{Lean.versionString}\"\n").unwrap();
+    let (ok, out, err) = run_in(&p_newest, &["env", "lean", "--run", "Script.lean"]);
+    let script_want = format!("SCRIPT:{newest_ver_str}");
+    assert!(ok && out.contains(&script_want),
+        "env lean --run in p_newest expected {script_want:?}, got:\n{out}\n{err}");
+
     // A child `leap` spawned from inside a base-patch Lean process (`IO.Process`) targeting the newest-patch
     // project must resolve its own `lean-toolchain` and never inherit the parent's patch identity.
     let child_src = format!(
@@ -1545,4 +1557,87 @@ def main : IO Unit :=
     let (ok, out, err) = run_in(&p_base, &["env", "lean", "--run", "Child.lean"]);
     assert!(ok && out.contains(&format!("Lean {}", newest.version)),
         "child leap spawned from base-patch Lean should report Lean {}, got:\n{out}\n{err}", newest.version);
+
+    // Language server (`leap serve`) in `p_newest` elaborates open documents under the newest patch.
+    use std::io::{BufRead, BufReader, Read, Write};
+    let mut lsp = Command::new(&leap)
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_TOOLCHAIN", toolchain_set())
+        .env("LAKE_NO_CACHE", "1")
+        .env_remove("LEAP_BUILD_CACHE")
+        .env_remove("XDG_CACHE_HOME")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH")
+        .current_dir(&p_newest)
+        .arg("serve")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn leap serve");
+    let mut lsp_in = lsp.stdin.take().unwrap();
+    let mut lsp_out = BufReader::new(lsp.stdout.take().unwrap());
+    let send_lsp = |w: &mut std::process::ChildStdin, msg: &serde_json::Value| {
+        let body = msg.to_string();
+        write!(w, "Content-Length: {}\r\n\r\n{}", body.len(), body).unwrap();
+        w.flush().unwrap();
+    };
+    let read_lsp = |r: &mut BufReader<std::process::ChildStdout>| -> Option<serde_json::Value> {
+        let mut len: Option<usize> = None;
+        loop {
+            let mut line = String::new();
+            if r.read_line(&mut line).ok()? == 0 {
+                return None;
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                break;
+            }
+            if let Some(v) = trimmed.strip_prefix("Content-Length:") {
+                len = v.trim().parse().ok();
+            }
+        }
+        let mut buf = vec![0u8; len?];
+        r.read_exact(&mut buf).ok()?;
+        serde_json::from_slice(&buf).ok()
+    };
+    let root_uri = format!("file://{}", p_newest.canonicalize().unwrap().display());
+    let file_uri = format!("{root_uri}/App.lean");
+    send_lsp(&mut lsp_in, &serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": { "processId": null, "rootUri": root_uri, "capabilities": {} }
+    }));
+    while let Some(msg) = read_lsp(&mut lsp_out) {
+        if msg.get("id") == Some(&serde_json::json!(1)) {
+            break;
+        }
+    }
+    send_lsp(&mut lsp_in, &serde_json::json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
+    send_lsp(&mut lsp_in, &serde_json::json!({
+        "jsonrpc": "2.0", "method": "textDocument/didOpen",
+        "params": { "textDocument": { "uri": file_uri, "languageId": "lean4", "version": 1, "text": src } }
+    }));
+    let lsp_want = format!("ELAB:{newest_ver_str}:{}:{}:{}", newest.githash, newest.openssl_version, newest.openssl_version);
+    let mut saw_diag = false;
+    let mut seen_diags = Vec::new();
+    while let Some(msg) = read_lsp(&mut lsp_out) {
+        if msg.get("method").and_then(|v| v.as_str()) == Some("textDocument/publishDiagnostics") {
+            let text = msg.to_string();
+            if text.contains(&lsp_want) {
+                saw_diag = true;
+                break;
+            }
+            seen_diags.push(text);
+            if seen_diags.len() >= 20 {
+                break;
+            }
+        }
+    }
+    send_lsp(&mut lsp_in, &serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": null }));
+    let _ = read_lsp(&mut lsp_out);
+    send_lsp(&mut lsp_in, &serde_json::json!({ "jsonrpc": "2.0", "method": "exit", "params": null }));
+    drop(lsp_in);
+    let _ = lsp.wait();
+    assert!(saw_diag, "LSP in p_newest did not publish diagnostic containing {lsp_want:?}; saw: {seen_diags:?}");
 }
