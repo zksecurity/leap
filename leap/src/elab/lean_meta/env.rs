@@ -2060,6 +2060,13 @@ impl Exts {
         self.push_marked_version(states, scope, Marks::through(super::record_revision()))
     }
 
+    #[cfg(test)]
+    pub(super) fn push_test_version(&mut self, state: Obj) -> Obj {
+        let mut states = ExtensionStates::default();
+        states.insert(0, State::from(state));
+        self.push_version(states, 0)
+    }
+
     /// A version of `states`, which hold the module's records through `records`.
     fn push_marked_version(&mut self, states: ExtensionStates, scope: usize, records: Marks) -> Obj {
         let collect = self.dead_versions.borrow().len() >= 64;

@@ -1699,6 +1699,13 @@ impl Objects {
             Cell { cell: Obj, value: Option<Obj>, fun: Option<Obj> },
             TaskConvert { task: Obj, result: Obj, stable: bool },
             TaskStable { task: Obj },
+            Persistent(usize),
+            Published(Obj),
+            Stable { key: usize, orig: Obj, out: Obj },
+            Escaped(Obj),
+            EscapedCell(usize),
+            EscapedWithRefs(Obj),
+            EscapedRefCell(usize),
         }
         let frontier = self.published.declarations.clone();
         let holder = lean_rt::obj::Holder::default();
@@ -1708,14 +1715,16 @@ impl Objects {
         let mut force_shell: FxHashSet<usize> = FxHashSet::default();
         let mut needs_shell: Vec<usize> = Vec::new();
         let mut deferred: Vec<Deferred> = Vec::new();
+        let mut deferred_extensions: Vec<Obj> = Vec::new();
         let result = (|| loop {
             values.clear();
             pending.clear();
             stack.clear();
             needs_shell.clear();
             deferred.clear();
-            // Defer in-place cell/task mutations and cache updates once a cycle is hit (or on a retry pass)
-            // so an aborted pass leaves cells, tasks, and publication tables intact for the retry.
+            deferred_extensions.clear();
+            // Defer in-place cell/task mutations, extension ownership, and cache table updates once a cycle is hit
+            // (or on a retry pass) so an aborted pass leaves cells, tasks, extensions, and publication tables intact.
             let mut defer_mutations = !force_shell.is_empty();
             stack.push((root, previous));
             while let Some((first, second)) = stack.pop() {
@@ -2038,38 +2047,58 @@ impl Objects {
                 }
                 if compound && unchanged && shell.is_none() {
                     if stable {
-                        if !defer_mutations {
-                            let rc = o.ref_count();
-                            if rc == 0 {
+                        let rc = o.ref_count();
+                        if rc == 0 {
+                            if defer_mutations {
+                                deferred.push(Deferred::Persistent(key));
+                                if node.tracked { values.insert(key, Out::DoneStable(o.to_owned())); }
+                            } else {
                                 self.persistent.insert(key);
                                 if node.tracked { values.remove(&key); }
-                            } else if PUBLISH {
-                                let shared = rc.unsigned_abs() > 1;
-                                if o.same(root) || shared {
+                            }
+                        } else if PUBLISH {
+                            let shared = rc.unsigned_abs() > 1;
+                            if o.same(root) || shared {
+                                if defer_mutations {
+                                    deferred.push(Deferred::Published(o.to_owned()));
+                                    if node.tracked { values.insert(key, Out::DoneStable(o.to_owned())); }
+                                } else {
                                     self.published.retain(o);
                                     if node.tracked { values.remove(&key); }
                                 }
-                            } else {
-                                let owned = o.to_owned();
-                                self.stable.insert(key, (owned.clone(), owned));
-                                if node.tracked { values.remove(&key); }
+                            } else if defer_mutations && node.tracked {
+                                values.insert(key, Out::DoneStable(o.to_owned()));
                             }
-                        } else if node.tracked {
-                            values.insert(key, Out::DoneStable(o.to_owned()));
+                        } else if defer_mutations {
+                            let owned = o.to_owned();
+                            deferred.push(Deferred::Stable { key, orig: owned.clone(), out: owned.clone() });
+                            if node.tracked { values.insert(key, Out::DoneStable(owned)); }
+                        } else {
+                            let owned = o.to_owned();
+                            self.stable.insert(key, (owned.clone(), owned));
+                            if node.tracked { values.remove(&key); }
                         }
                     } else if escaped_thunk_safe {
-                        if PUBLISH && !defer_mutations {
+                        if PUBLISH {
                             let rc = o.ref_count();
                             if rc != 0 && (o.same(root) || rc > 1 || rc < 0) {
-                                self.escaped.insert(Root::of(o));
+                                if defer_mutations {
+                                    deferred.push(Deferred::Escaped(o.to_owned()));
+                                } else {
+                                    self.escaped.insert(Root::of(o));
+                                }
                             }
                         }
                         values.insert(key, Out::UnchangedEscaped);
                     } else if escaped_ref_safe {
-                        if PUBLISH && !defer_mutations {
+                        if PUBLISH {
                             let rc = o.ref_count();
                             if rc != 0 && (o.same(root) || rc > 1 || rc < 0) {
-                                self.escaped_with_refs.insert(Root::of(o));
+                                if defer_mutations {
+                                    deferred.push(Deferred::EscapedWithRefs(o.to_owned()));
+                                } else {
+                                    self.escaped_with_refs.insert(Root::of(o));
+                                }
                             }
                         }
                         values.insert(key, Out::UnchangedEscapedRef);
@@ -2133,20 +2162,34 @@ impl Objects {
                             o.escape_cell(v, f);
                         }
                         if escaped_thunk_safe {
-                            if PUBLISH && !defer_mutations {
-                                self.escaped_cells.insert(key);
+                            if PUBLISH {
                                 let rc = o.ref_count();
-                                if rc != 0 && (o.same(root) || rc > 1 || rc < 0) {
-                                    self.escaped.insert(Root::of(o));
+                                if defer_mutations {
+                                    deferred.push(Deferred::EscapedCell(key));
+                                    if rc != 0 && (o.same(root) || rc > 1 || rc < 0) {
+                                        deferred.push(Deferred::Escaped(o.to_owned()));
+                                    }
+                                } else {
+                                    self.escaped_cells.insert(key);
+                                    if rc != 0 && (o.same(root) || rc > 1 || rc < 0) {
+                                        self.escaped.insert(Root::of(o));
+                                    }
                                 }
                             }
                             values.insert(key, Out::UnchangedEscaped);
                         } else if escaped_ref_safe {
-                            if PUBLISH && !defer_mutations {
-                                self.escaped_ref_cells.insert(key);
+                            if PUBLISH {
                                 let rc = o.ref_count();
-                                if rc != 0 && (o.same(root) || rc > 1 || rc < 0) {
-                                    self.escaped_with_refs.insert(Root::of(o));
+                                if defer_mutations {
+                                    deferred.push(Deferred::EscapedRefCell(key));
+                                    if rc != 0 && (o.same(root) || rc > 1 || rc < 0) {
+                                        deferred.push(Deferred::EscapedWithRefs(o.to_owned()));
+                                    }
+                                } else {
+                                    self.escaped_ref_cells.insert(key);
+                                    if rc != 0 && (o.same(root) || rc > 1 || rc < 0) {
+                                        self.escaped_with_refs.insert(Root::of(o));
+                                    }
                                 }
                             }
                             values.insert(key, Out::UnchangedEscapedRef);
@@ -2178,18 +2221,26 @@ impl Objects {
                                 values.remove(&key);
                             }
                         } else if escaped_thunk_safe {
-                            if PUBLISH && !defer_mutations {
+                            if PUBLISH {
                                 let rc = o.ref_count();
                                 if rc != 0 && (o.same(root) || rc > 1 || rc < 0) {
-                                    self.escaped.insert(Root::of(o));
+                                    if defer_mutations {
+                                        deferred.push(Deferred::Escaped(o.to_owned()));
+                                    } else {
+                                        self.escaped.insert(Root::of(o));
+                                    }
                                 }
                             }
                             values.insert(key, Out::UnchangedEscaped);
                         } else if escaped_ref_safe {
-                            if PUBLISH && !defer_mutations {
+                            if PUBLISH {
                                 let rc = o.ref_count();
                                 if rc != 0 && (o.same(root) || rc > 1 || rc < 0) {
-                                    self.escaped_with_refs.insert(Root::of(o));
+                                    if defer_mutations {
+                                        deferred.push(Deferred::EscapedWithRefs(o.to_owned()));
+                                    } else {
+                                        self.escaped_with_refs.insert(Root::of(o));
+                                    }
                                 }
                             }
                             values.insert(key, Out::UnchangedEscapedRef);
@@ -2201,33 +2252,55 @@ impl Objects {
                         if immutable_version {
                             values.insert(key, Out::UnchangedEscaped);
                         } else {
-                            super::super::env::own_extension_version(rt, self, o)?;
+                            if defer_mutations {
+                                deferred_extensions.push(o.to_owned());
+                            } else {
+                                super::super::env::own_extension_version(rt, self, o)?;
+                            }
                             values.insert(key, Out::UnchangedUnstable);
                         }
                         continue;
                     }
                     Shape::Plain => unreachable!("an atomic object has no changed children"),
                 };
-                if !defer_mutations {
-                    let rc = o.ref_count();
-                    let out = output.borrow();
-                    if stable && o.same(out) && rc == 0 {
+                let rc = o.ref_count();
+                let out = output.borrow();
+                if stable && o.same(out) && rc == 0 {
+                    if defer_mutations {
+                        deferred.push(Deferred::Persistent(key));
+                    } else {
                         self.persistent.insert(key);
-                    } else if stable && PUBLISH && compound {
-                        let shared = rc.unsigned_abs() > if o.same(out) { 2 } else { 1 };
-                        if o.same(root) || shared {
+                    }
+                } else if stable && PUBLISH && compound {
+                    let shared = rc.unsigned_abs() > if o.same(out) { 2 } else { 1 };
+                    if o.same(root) || shared {
+                        if defer_mutations {
+                            deferred.push(Deferred::Published(output.clone()));
+                        } else {
                             self.published.retain(out);
                         }
-                    } else if stable {
+                    }
+                } else if stable {
+                    if defer_mutations {
+                        deferred.push(Deferred::Stable { key, orig: o.to_owned(), out: output.clone() });
+                    } else {
                         self.stable.insert(key, (o.to_owned(), output.clone()));
-                    } else if escaped_thunk_safe && PUBLISH && compound && out.ref_count() != 0 {
-                        let shared = if o.same(out) { rc > 2 || rc < 0 } else { rc > 1 || rc < 0 };
-                        if o.same(root) || shared {
+                    }
+                } else if escaped_thunk_safe && PUBLISH && compound && out.ref_count() != 0 {
+                    let shared = if o.same(out) { rc > 2 || rc < 0 } else { rc > 1 || rc < 0 };
+                    if o.same(root) || shared {
+                        if defer_mutations {
+                            deferred.push(Deferred::Escaped(output.clone()));
+                        } else {
                             self.escaped.insert(Root::of(out));
                         }
-                    } else if escaped_ref_safe && PUBLISH && compound && out.ref_count() != 0 {
-                        let shared = if o.same(out) { rc > 2 || rc < 0 } else { rc > 1 || rc < 0 };
-                        if o.same(root) || shared {
+                    }
+                } else if escaped_ref_safe && PUBLISH && compound && out.ref_count() != 0 {
+                    let shared = if o.same(out) { rc > 2 || rc < 0 } else { rc > 1 || rc < 0 };
+                    if o.same(root) || shared {
+                        if defer_mutations {
+                            deferred.push(Deferred::EscapedWithRefs(output.clone()));
+                        } else {
                             self.escaped_with_refs.insert(Root::of(out));
                         }
                     }
@@ -2256,7 +2329,17 @@ impl Objects {
                         task.borrow().convert_task_result(rt.tasks.owner_id(), result, stable);
                     }
                     Deferred::TaskStable { task } => task.borrow().task_mark_result_stable(),
+                    Deferred::Persistent(key) => { self.persistent.insert(key); }
+                    Deferred::Published(obj) => self.published.retain(obj.borrow()),
+                    Deferred::Stable { key, orig, out } => { self.stable.insert(key, (orig, out)); }
+                    Deferred::Escaped(obj) => { self.escaped.insert(Root::of(obj.borrow())); }
+                    Deferred::EscapedCell(key) => { self.escaped_cells.insert(key); }
+                    Deferred::EscapedWithRefs(obj) => { self.escaped_with_refs.insert(Root::of(obj.borrow())); }
+                    Deferred::EscapedRefCell(key) => { self.escaped_ref_cells.insert(key); }
                 }
+            }
+            for ext in deferred_extensions.drain(..) {
+                super::super::env::own_extension_version(rt, self, ext.borrow())?;
             }
             let out = match values.get(&root.addr()) {
                 Some(Out::DoneStable(v)) => (v.clone(), true, EscapedKind::ThunksOnly),
@@ -3047,6 +3130,49 @@ mod tests {
             let cell_val = ref_cell.borrow().cell_contents().unwrap().0.unwrap();
             assert!(cell_val.borrow().same(converted.borrow()));
             assert!(task.borrow().task_result_owned().unwrap().borrow().same(result.borrow()));
+
+            ref_cell.borrow().set_cell(Obj::scalar(0));
+        });
+    }
+
+    #[test]
+    fn deferred_extension_version_and_cache_tables_commit_after_cycle_pass() {
+        type Native = crate::meta::Meta;
+        let (mut rt, _) = crate::elab::lean_meta::load_rt::<Native>(lean_rt::images::Images::new(Vec::new()), None);
+        let mut elab = crate::elab::Elab::new(Native::new(
+            crate::env::Store::empty(),
+            crate::env::Env::new(Vec::new()),
+            crate::info::Info::default(),
+        ));
+        rt.with_test_elab(&mut elab, |rt| {
+            let mut objects = Objects::default();
+            // Visit order (children pushed in reverse, popped left-to-right):
+            // 1. `cycle_branch`: hits back-edge to `root` (`Out::PendingCycle`, sets `defer_mutations = true`).
+            // 2. `task`: unconverted task queued in `Deferred::TaskConvert`.
+            // 3. `pure_sibling`: shared pure subtree visited AFTER the back-edge; must still be recorded in `published`.
+            // 4. `ext`: unowned extension version whose state ALSO holds `task`; must run AFTER `Deferred::TaskConvert`
+            //    so `own_extension_version` sees `task` already converted instead of panicking on double conversion.
+            let ref_cell = Obj::new_cell(Obj::scalar(0));
+            let task = Obj::pending_task(Obj::scalar(0), rt.tasks.owner_id());
+            assert!(matches!(
+                task.borrow().task_try_publish_local(Obj::ctor(0, [Obj::string("task-payload")], 0)),
+                lean_rt::obj::TaskLocalPublish::Published
+            ));
+            let pure_leaf = Obj::ctor(0, [Obj::string("shared-pure")], 0);
+            let pure_sibling = Obj::ctor(0, [pure_leaf.clone(), pure_leaf.clone()], 0);
+            let ext = rt.host.exts.push_test_version(Obj::ctor(0, [task.clone()], 0));
+
+            let root = Obj::ctor(0, [ref_cell.clone(), task.clone(), pure_sibling.clone(), ext.clone()], 0);
+            ref_cell.borrow().set_cell(root.clone());
+
+            let (kept, stable) = objects.copy_immutable_indexed(rt, root.borrow()).unwrap();
+            assert!(!stable);
+            assert!(kept.borrow().same(root.borrow()));
+            assert!(task.borrow().task_state().converted);
+            assert!(task.borrow().task_state().stable);
+            assert!(objects.published.contains(pure_sibling.borrow()));
+            let v = super::super::super::env::exts_version(ext.borrow()).unwrap();
+            assert!(objects.owned_versions.contains_key(&v));
 
             ref_cell.borrow().set_cell(Obj::scalar(0));
         });
