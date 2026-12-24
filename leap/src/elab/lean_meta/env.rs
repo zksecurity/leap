@@ -12940,7 +12940,8 @@ pub(super) fn restored_current_module_id<C: Core>(rt: &Rt<H<C>>) -> Option<Modul
 
 /// The IR declaration named `n` (borrowed) from its unique owning build module, used while absorbing
 /// learned functions in the zygote where no module is active (`exts.visible`/`project` may still hold
-/// the last restored module's view). Returns `None` when multiple build modules own `n`.
+/// the last restored module's view). Returns `None` when multiple build modules own `n` or when any
+/// loaded artifact has unresolved legacy IR entries.
 pub fn unambiguous_build_ir_decl<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> Option<Ref<'static>> {
     if rt.host.exts.has_unresolved_ir_unknown() {
         return None;

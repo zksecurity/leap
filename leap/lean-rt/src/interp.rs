@@ -3260,7 +3260,8 @@ impl<H: Host> Rt<H> {
         if self.check_ownership && !self.check_function(f) {
             return None;
         }
-        if self.prepared.is_some()
+        if !self.check_ownership
+            && self.prepared.is_some()
             && let Some(p) = self.prepared_code(f)
         {
             return Some(p);
@@ -3296,10 +3297,10 @@ impl<H: Host> Rt<H> {
                 b
             });
         }
-        let lits = if self.prepared.is_some() { crate::prepared::literals(&tree) } else { Vec::new() };
+        let lits = if !self.check_ownership && self.prepared.is_some() { crate::prepared::literals(&tree) } else { Vec::new() };
         let bi = |g: u32| self.builtin(g);
         let p = flatten(f, tree, &bi);
-        if self.prepared.is_some() {
+        if !self.check_ownership && self.prepared.is_some() {
             self.record_prepared(f, &p, &decoded, &inlined, &lits);
         }
         Some(p)
