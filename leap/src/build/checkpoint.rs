@@ -9661,10 +9661,10 @@ mod stand_in_validation_tests {
         use crate::kernel::worker::SectionAt;
         let layout = Layout {
             deps: 0, dep_end: 0,
-            names: ["A", "B", "Client"].map(String::from).to_vec(),
-            imports: vec![vec![], vec![], vec![(1, "")]],
-            stock: vec![0; 3], files: vec![PathBuf::new(); 3], module: vec![false; 3],
-            unbuildable: Default::default(), sourceless: vec![false; 3], oleans: vec![None; 3],
+            names: ["Owner", "A", "B", "Client", "Immediate"].map(String::from).to_vec(),
+            imports: vec![vec![], vec![], vec![], vec![(2, "")], vec![(2, "")]],
+            stock: vec![0; 5], files: vec![PathBuf::new(); 5], module: vec![false; 5],
+            unbuildable: Default::default(), sourceless: vec![false; 5], oleans: vec![None; 5],
         };
         let set = super::super::deps::DependencySet { dir: PathBuf::new(), modules: vec![], layers: None, lossy_modules: vec![], reader_lease: None };
         let mut artifacts = super::super::artifacts::Artifacts::new(PathBuf::new(), &set, &layout, vec![], Default::default());
@@ -9676,23 +9676,38 @@ mod stand_in_validation_tests {
             let index = modules.add_module(meta.st.names.of(name), &imports, false);
             let at = SectionAt { path: name.into(), offset: 0, len: 1, hash: [k as u8; 32] };
             artifacts.set_kernel(k, at.hash);
-            if k < 2 {
-                artifacts.set_special_names(k, vec!["Lean.trustCompiler".into()]);
+            match k {
+                0 | 4 => artifacts.set_special_names(k, vec!["False".into()]),
+                1 | 2 => artifacts.set_special_names(k, vec!["Lean.trustCompiler".into()]),
+                _ => {}
             }
-            assert!(sources.can_install(index, artifacts.direct_imports(k), artifacts.special_names(k)));
-            sources.imported.push((artifacts.native(k, &modules), at.clone(), true));
-            meta.kernel_deferred.push_back((index, at, true));
+            let native = artifacts.native(k, &modules);
+            let names = artifacts.special_names(k);
+            if !sources.can_install(index, artifacts.direct_imports(k), names) {
+                assert_eq!(k, 4);
+                sources.record_excluded(native, at, true, names);
+            } else {
+                sources.imported.push((native, at.clone(), true));
+                if k == 0 {
+                    sources.record_installed_special(index, names);
+                } else {
+                    meta.kernel_deferred.push_back((index, at, true));
+                }
+            }
         }
         meta.modules = Some(modules);
-        // A finishes first. B and its client must both leave the shared queue before any worker request.
+        // Immediate is excluded before B. A wins the other name when the deferred queue drains.
+        assert_eq!(sources.excluded_sections[0].0.index, 4);
         meta.kernel_replayed.push(meta.kernel_deferred.pop_front().unwrap());
-        sources.record_installed_special(0, artifacts.special_names(0));
+        sources.record_installed_special(1, artifacts.special_names(1));
         flush_deferred_kernel_in(&mut meta, &artifacts);
         let sources = &meta.root_kernels.sources;
         assert!(meta.kernel_deferred.is_empty());
-        assert_eq!(sources.imported.iter().map(|(m, _, _)| m.index).collect::<Vec<_>>(), [0]);
-        assert_eq!(sources.closure(&[2]).into_iter().map(|(m, _, cached)| (m.index, *cached)).collect::<Vec<_>>(), [(1, true), (2, true)]);
-        assert_eq!(sources.special_owners["Lean.trustCompiler"], 0);
+        assert_eq!(sources.imported.iter().map(|(m, _, _)| m.index).collect::<Vec<_>>(), [0, 1]);
+        let replay = |imports: &[u32]| sources.closure(imports).into_iter().map(|(m, _, cached)| (m.index, *cached)).collect::<Vec<_>>();
+        assert_eq!(replay(&[3]), [(2, true), (3, true)]);
+        assert_eq!(replay(&[4, 3]), [(2, true), (4, true), (3, true)]);
+        assert_eq!(sources.special_owners["Lean.trustCompiler"], 1);
     }
 
     #[test]

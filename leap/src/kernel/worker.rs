@@ -270,24 +270,24 @@ impl KernelSources {
         module
     }
 
-    /// The imported sections in the closure of `imports`, in installation order.
+    /// Replay each section after its imports. A client can be excluded immediately while its
+    /// parent is still deferred, so neither the shared nor the excluded list determines the order.
     pub(crate) fn closure(&self, imports: &[u32]) -> Vec<&(NativeModule, SectionAt, bool)> {
-        let mut wanted: rustc_hash::FxHashSet<u32> = imports.iter().copied().collect();
-        let all: Vec<&(NativeModule, SectionAt, bool)> = self.imported.iter().chain(self.excluded_sections.iter()).collect();
-        let mut taken = vec![false; all.len()];
-        // Iterate until fixpoint because excluded sections may interleave with imported sections in topological order.
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for (i, (module, _, _)) in all.iter().enumerate().rev() {
-                if !taken[i] && wanted.contains(&module.index) {
-                    taken[i] = true;
-                    changed = true;
-                    wanted.extend(module.imports.iter().map(|&(index, _)| index));
-                }
+        let sections: FxHashMap<_, _> = self.imported.iter().chain(&self.excluded_sections)
+            .map(|entry| (entry.0.index, entry)).collect();
+        let mut seen = FxHashSet::default();
+        let mut stack: Vec<_> = imports.iter().rev().map(|&i| (i, false)).collect();
+        let mut ordered = Vec::new();
+        while let Some((i, expanded)) = stack.pop() {
+            let Some(&entry) = sections.get(&i) else { continue };
+            if expanded {
+                ordered.push(entry);
+            } else if seen.insert(i) {
+                stack.push((i, true));
+                stack.extend(entry.0.imports.iter().rev().map(|&(j, _)| (j, false)));
             }
         }
-        all.into_iter().zip(taken).filter_map(|(m, t)| t.then_some(m)).collect()
+        ordered
     }
 
     /// Whether module `k` with direct imports `imports` and declared special names `special_names` can be installed
