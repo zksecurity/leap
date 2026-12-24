@@ -633,7 +633,8 @@ impl<C: Core> Elab<C> {
     fn elab_match_alt_views(&mut self, generalizing: Option<bool>, discrs: Vec<Discr>, match_type: Expr, alts: Vec<AltView>) -> R<(Vec<Discr>, Expr, Vec<(AltLhs, Expr)>, bool)> {
         let (mut discrs, mut match_type, mut alts) = (discrs, match_type, alts);
         let mut to_clear: Vec<u32> = Vec::new();
-        let mut first: Option<(super::app::ElabSaved<C>, crate::meta::Ex)> = None;
+        let base_trees = self.info.trees.len();
+        let mut first: Option<(super::app::ElabSaved<C>, Vec<super::info_tree::Tree>, crate::meta::Ex)> = None;
         loop {
             let s = self.save_elab();
             let (discrs2, to_clear2, match_type2, alts2, refined) = self.match_generalize(discrs.clone(), match_type, alts.clone(), generalizing)?;
@@ -651,10 +652,12 @@ impl<C: Core> Elab<C> {
                 }
             }
             let Some(ex) = failure else { return Ok((discrs2, match_type2, out, first.is_some() || refined)) };
-            let throw = |me: &mut Self, first: Option<(super::app::ElabSaved<C>, crate::meta::Ex)>, ex: crate::meta::Ex| -> R<(Vec<Discr>, Expr, Vec<(AltLhs, Expr)>, bool)> {
+            let throw = |me: &mut Self, first: Option<(super::app::ElabSaved<C>, Vec<super::info_tree::Tree>, crate::meta::Ex)>, ex: crate::meta::Ex| -> R<(Vec<Discr>, Expr, Vec<(AltLhs, Expr)>, bool)> {
                 match first {
-                    Some((st, e)) => {
-                        me.restore_elab(&st);
+                    Some((st, trees, e)) => {
+                        me.restore_elab_info(&st);
+                        me.info.trees.truncate(base_trees);
+                        me.info.trees.extend(trees);
                         Err(e)
                     }
                     None => Err(ex),
@@ -674,9 +677,10 @@ impl<C: Core> Elab<C> {
                 return throw(self, first, ex);
             }
             if first.is_none() {
-                first = Some((self.save_elab(), ex));
+                let saved_trees = self.info.trees[base_trees..].to_vec();
+                first = Some((self.save_elab(), saved_trees, ex));
             }
-            self.restore_elab(&s);
+            self.restore_elab_info(&s);
             let exprs: Vec<Expr> = discrs.iter().map(|d| d.expr).collect();
             let indices = self.match_collect_deps(&[index], &exprs)?;
             match self.update_match_type(&indices, match_type) {
@@ -1205,7 +1209,7 @@ impl<C: Core> Elab<C> {
             let e = match r {
                 Ok(e) => e,
                 Err(ex) => {
-                    self.restore_elab(&saved);
+                    self.restore_elab_info(&saved);
                     self.messages = Default::default();
                     let retry = self.with_pattern_elab_config(|me| {
                         let expected = me.erase_indices(d)?;
