@@ -163,7 +163,7 @@ pub(crate) fn now() -> i64 {
 /// `[8B CACHE_BIN_MAGIC][u32 meta_len][CacheMetaBin][u32 read_len][Vec<Content>][u32 plan_len][PlanBin]`.
 /// Splitting out `Vec<Content>` and `PlanBin` lets settled cache hits avoid deserializing recorded headers/hashes
 /// when stamps match and overlap `PlanBin` deserialization with filesystem and Git validation.
-const CACHE_BIN_MAGIC: &[u8; 8] = b"LPCB0005";
+const CACHE_BIN_MAGIC: &[u8; 8] = b"LPCB0006";
 const CACHE_BIN_FILE: &str = "cache.bin";
 const CACHE_BIN_MIN_MODULES: usize = 32;
 
@@ -944,6 +944,23 @@ pub fn invalidate_query_cache() {
         guard.entries.clear();
         guard.epoch = guard.epoch.wrapping_add(1);
     }
+}
+
+/// Lake's `GitRepo.hasDiff` checks the whole checkout, including staged changes but
+/// excluding untracked files. Use the same query scope as plan and native validation.
+pub(crate) fn dirty_checkouts(checkouts: &[(String, PathBuf)]) -> Vec<bool> {
+    let cache = current_query_cache();
+    super::par::map(checkouts, |(_, dir)| {
+        let diff = Spawn {
+            cmd: "git".into(),
+            args: vec!["diff".into(), "--exit-code".into(), "HEAD".into()],
+            cwd: dir.clone(),
+            env: Vec::new(),
+            inherit_env: true,
+            capture_stdout: false,
+        };
+        run_query(&diff, cache.as_deref()).0 != Some(0)
+    })
 }
 
 /// Query `s` run again as the resolver ran it: its exit status and the hash of its output.
