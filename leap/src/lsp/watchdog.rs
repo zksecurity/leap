@@ -664,10 +664,13 @@ impl Watchdog {
             }
             "textDocument/rename" => {
                 match serde_json::from_value::<RenameParams>(params) {
-                    Ok(p) => match self.refs.read().unwrap().handle_rename(p) {
-                        Ok(res) => self.write_client(&Message::response(id, res))?,
-                        Err(msg) => self.write_client(&Message::error(id, ErrorCode::InternalError, msg))?,
-                    },
+                    Ok(p) => {
+                        let res = self.refs.read().unwrap().handle_rename(p);
+                        match res {
+                            Ok(res) => self.write_client(&Message::response(id, res))?,
+                            Err(msg) => self.write_client(&Message::error(id, ErrorCode::InternalError, msg))?,
+                        }
+                    }
                     Err(e) => {
                         self.write_client(&Message::error(id, ErrorCode::InvalidParams, e.to_string()))?;
                     }
@@ -725,7 +728,7 @@ impl Watchdog {
             "$/lean/moduleHierarchy/imports" => {
                 match serde_json::from_value::<LeanModuleHierarchyImportsParams>(params) {
                     Ok(p) => {
-                        let res = self.refs.read().unwrap().handle_module_hierarchy_imports(p);
+                        let res = self.refs.write().unwrap().handle_module_hierarchy_imports(p);
                         self.write_client(&Message::response(id, res))?;
                     }
                     Err(e) => {
