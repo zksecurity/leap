@@ -52,6 +52,18 @@ fn repeated_names_follow_the_import_order() {
     ]);
 }
 
+/// Each T mentions its own copy of helper. Check both import orders, then add a
+/// third module that supplies the selected helper while T comes from another owner.
+#[test]
+fn repeated_theorems_can_mention_repeated_proofs() {
+    let a = ("CompPoly.Bivariate.CMvEquiv", "theorem helper : True := trivial\ntheorem T : helper = helper := rfl\n");
+    let b = ("CompPoly.Data.Bytes.Bias", "theorem helper : True := True.intro\ntheorem T : helper = helper := rfl\n");
+    let c = ("CompPoly.Data.Classes.LawfulBEq", "theorem helper : True := by constructor\n");
+    let ab = ("CompPoly.Data.Option.Lemmas", "import CompPoly.Bivariate.CMvEquiv\nimport CompPoly.Data.Bytes.Bias\ntheorem fromAB : helper = helper := T\n");
+    check_project(&[a, b, ab, ("CompPoly", "import CompPoly.Data.Bytes.Bias\nimport CompPoly.Bivariate.CMvEquiv\nimport CompPoly.Data.Option.Lemmas\ntheorem fromBA : helper = helper := T.trans fromAB\n")]);
+    check_project(&[a, b, c, ("CompPoly", "import CompPoly.Bivariate.CMvEquiv\nimport CompPoly.Data.Bytes.Bias\nimport CompPoly.Data.Classes.LawfulBEq\nexample : helper = helper := T\n")]);
+}
+
 /// Lean code's `importModules` is the environment of its imports alone: a constant of the importing module is neither
 /// found nor listed there, its extensions have their initial states without `loadExts` and the imported ones with it,
 /// and an import of the importing module itself is an error.
@@ -4283,16 +4295,4 @@ run_cmd do
     let leap_cases = extract_cases(&leap_out);
     assert_eq!(stock_cases.len(), 24, "expected 24 cases from stock:\n{stock_out}");
     assert_eq!(leap_cases, stock_cases, "leap kernel exception messages differ from stock Lean 4.37");
-}
-
-/// Each T mentions its own copy of helper. Check both import orders, then add a
-/// third module that supplies the selected helper while T comes from another owner.
-#[test]
-fn repeated_theorems_can_mention_repeated_proofs() {
-    let a = ("CompPoly.Bivariate.CMvEquiv", "theorem helper : True := trivial\ntheorem T : helper = helper := rfl\n");
-    let b = ("CompPoly.Data.Bytes.Bias", "theorem helper : True := True.intro\ntheorem T : helper = helper := rfl\n");
-    let c = ("CompPoly.Data.Classes.LawfulBEq", "theorem helper : True := by constructor\n");
-    let ab = ("CompPoly.Data.Option.Lemmas", "import CompPoly.Bivariate.CMvEquiv\nimport CompPoly.Data.Bytes.Bias\ntheorem fromAB : helper = helper := T\n");
-    check_project(&[a, b, ab, ("CompPoly", "import CompPoly.Data.Bytes.Bias\nimport CompPoly.Bivariate.CMvEquiv\nimport CompPoly.Data.Option.Lemmas\ntheorem fromBA : helper = helper := T.trans fromAB\n")]);
-    check_project(&[a, b, c, ("CompPoly", "import CompPoly.Bivariate.CMvEquiv\nimport CompPoly.Data.Bytes.Bias\nimport CompPoly.Data.Classes.LawfulBEq\nexample : helper = helper := T\n")]);
 }
