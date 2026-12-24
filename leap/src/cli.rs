@@ -2322,6 +2322,7 @@ struct Driver {
 fn run_exe(ws: &Workspace, name: &str, rest: &[String], cfg: BuildCfg) -> i32 {
     let (mut plan, exe) = if let Some(mut cached) = ws.try_cached_plan(&[], cfg)
         && let Some(exe) = find_cached_exe_target(&cached, name).cloned()
+        && Workspace::check_git_checkouts(&cached.git_checkouts, cfg)
     {
         restrict_plan_to_module(&mut cached, &exe.root, true);
         (cached, exe)
@@ -2480,6 +2481,7 @@ fn build_standalone_file(
         root_lean_args: Vec::new(),
         more_global_server_args: Vec::new(),
         root_server_options: None,
+        git_checkouts: Vec::new(),
         source_hash: None,
     };
     let plan_path = temp.path().join("plan.json");
@@ -2743,7 +2745,9 @@ fn run_leap_lean(
             // nontrivial `srcDir`, and individual symlinked `.lean` files to their own lexical module.
             let file_spec = file_in_ws.display().to_string();
             // 1. Exact `[file_spec]` cached plan (already resolved via `Workspace.findModuleBySrc?` with zero custom targets).
-            if let Some(mut plan) = ws.try_cached_plan(std::slice::from_ref(&file_spec), cfg) {
+            if let Some(mut plan) = ws.try_cached_plan(std::slice::from_ref(&file_spec), cfg)
+                && Workspace::check_git_checkouts(&plan.git_checkouts, cfg)
+            {
                 let modules = plan_modules(&plan);
                 let stripped_weak = if mode == LeanInvocationMode::LakeSetup {
                     modules.iter().fold(false, |acc, m| plan.strip_target_weak_lean_args(m) || acc)
@@ -2780,6 +2784,7 @@ fn run_leap_lean(
                     .iter()
                     .find(|m| m.file == file_in_ws && m.by_src_owner)
                     .map(|m| (m.name.clone(), m.package == plan.root))
+                && Workspace::check_git_checkouts(&plan.git_checkouts, cfg)
             {
                 let stripped_weak = if mode == LeanInvocationMode::LakeSetup {
                     plan.strip_target_weak_lean_args(&target_name)
@@ -2836,6 +2841,7 @@ fn run_leap_lean(
             // `weakLeanArgs` and server-only options.
             let root_plan = cached_default_plan
                 .or_else(|| ws.try_cached_plan(&[], cfg))
+                .filter(|plan| announced_resolving || Workspace::check_git_checkouts(&plan.git_checkouts, cfg))
                 .unwrap_or_else(|| ws.plan_with_state(&[String::from(NO_TARGETS_SPEC)], cfg, &mut announced_resolving));
             return build_standalone_file(
                 &ws.base,
@@ -3612,7 +3618,16 @@ impl Workspace {
         let (bytes, catalog_obs_orig, catalog_snap) = plan_cache::lookup_value_with_snapshot(&catalog_entry, given)?;
         let mut plan_obs = catalog_obs_orig.clone();
         let catalog: crate::build::plan::WorkspaceCatalog = serde_json::from_slice(&bytes).ok()?;
-        match crate::build::plan::resolve_targets_from_catalog(&catalog, targets, &self.kept(), &self.dir) {
+        let result = crate::build::plan::resolve_targets_from_catalog(&catalog, targets, &self.kept(), &self.dir);
+        if !matches!(result, crate::build::plan::CatalogResolve::Fallback) && !*announced_resolving {
+            if !Self::check_git_checkouts(&catalog.git_checkouts, cfg) {
+                return None;
+            }
+            if matches!(result, crate::build::plan::CatalogResolve::UnknownTarget) {
+                *announced_resolving = true;
+            }
+        }
+        match result {
             crate::build::plan::CatalogResolve::Fallback => None,
             crate::build::plan::CatalogResolve::UnknownTarget => Some(Err(PlanError::UnknownTarget)),
             crate::build::plan::CatalogResolve::Failed(msg) => Some(Err(PlanError::Failed(format!("{msg}\n").into_bytes()))),
@@ -3721,7 +3736,16 @@ impl Workspace {
             None
         };
         let mut plan_obs = catalog_obs.clone();
-        match crate::build::plan::resolve_targets_from_catalog(&catalog, targets, &self.kept(), &self.dir) {
+        let result = crate::build::plan::resolve_targets_from_catalog(&catalog, targets, &self.kept(), &self.dir);
+        if !matches!(result, crate::build::plan::CatalogResolve::Fallback) && !*announced_resolving {
+            if !Self::check_git_checkouts(&catalog.git_checkouts, cfg) {
+                return None;
+            }
+            if matches!(result, crate::build::plan::CatalogResolve::UnknownTarget) {
+                *announced_resolving = true;
+            }
+        }
+        match result {
             crate::build::plan::CatalogResolve::Fallback => None,
             crate::build::plan::CatalogResolve::UnknownTarget => Some(Err(PlanError::UnknownTarget)),
             crate::build::plan::CatalogResolve::Failed(msg) => Some(Err(PlanError::Failed(format!("{msg}
@@ -3800,6 +3824,22 @@ impl Workspace {
         }
     }
 
+    /// Lake reports local changes during materialization. A reused or natively
+    /// resolved plan skips that step, even for dependencies outside the target.
+    /// On a failed check, defer to Lake even when warnings are hidden.
+    fn check_git_checkouts(checkouts: &[(String, PathBuf)], cfg: BuildCfg) -> bool {
+        if cfg.is_raw_lean() || checkouts.is_empty() {
+            return true;
+        }
+        let Some(dirty) = plan_cache::dirty_checkouts(checkouts) else { return false };
+        for ((name, dir), changed) in checkouts.iter().zip(dirty) {
+            if changed {
+                log_warn(cfg, &format!("warning: {name}: repository has local changes:\n  {}", dir.display()));
+            }
+        }
+        true
+    }
+
     /// Resolve `targets` into a build plan, distinguishing `unknown target` from other resolver failures.
     /// `announced_resolving` ensures `"Resolving workspace..."` is logged at most once across fallback attempts.
     fn try_plan_inner(&self, targets: &[String], cfg: BuildCfg, announced_resolving: &mut bool) -> Result<Plan, PlanError> {
@@ -3809,7 +3849,8 @@ impl Workspace {
         let resolver = self.resolver_path();
         let given = resolver_given(&resolver, &self.base);
         let entry = self.state.join("plans").join(plan_cache::key(&resolver, &leap, &self.dir, &self.prefix, targets));
-        let cached = if cfg.reconfigure { None } else { plan_cache::lookup_with_hash(&entry, &given) };
+        let cached = if cfg.reconfigure { None } else { plan_cache::lookup_with_hash(&entry, &given) }
+            .filter(|(plan, _)| *announced_resolving || Self::check_git_checkouts(&plan.git_checkouts, cfg));
         self.cached_plan.set(cached.is_some());
         *self.inline_natives.borrow_mut() = None;
         *self.plan_entry.borrow_mut() = cached.as_ref().map(|(_, h)| (entry.clone(), *h));
@@ -4143,6 +4184,15 @@ impl Workspace {
                 Some(Err(msg)) => return Err(PlanError::Failed(format!("{msg}\n").into_bytes())),
                 None => return Err(PlanError::Failed(b"resolver produced no workspace metadata\n".to_vec())),
             };
+            // Lake logs configuration diagnostics before the build monitor.
+            // Quiet mode still displays materialization warnings.
+            if !again && !cfg.show_info() && !cfg.is_raw_lean() && cfg.out_level <= LogLevel::Warning {
+                let text = String::from_utf8_lossy(&output);
+                for (name, dir) in &plan.git_checkouts {
+                    let warning = format!("warning: {name}: repository has local changes:\n  {}", dir.display());
+                    if text.contains(&warning) { log_warn(cfg, &warning); }
+                }
+            }
             let mut inline_natives_linked = false;
             if again {
                 *self.inline_natives.borrow_mut() = None;
@@ -4241,6 +4291,7 @@ impl Workspace {
             Self::strip_observed_prefix(&mut meta_observed, &self.lake_config_dir());
             meta_observed.env.remove("LEAP_FRONTEND_OPTIONS_OUT");
             meta_observed.captured.env.remove("LEAP_FRONTEND_OPTIONS_OUT");
+            crate::build::toml_workspace::record_git_checkouts(&mut meta_observed, &plan.git_checkouts);
             let kept_path = self.kept();
             let kept_abs = std::path::absolute(&kept_path).unwrap_or_else(|_| kept_path.clone());
             let mut plan_observed = meta_observed.clone();
@@ -5293,6 +5344,7 @@ impl Workspace {
                 root_lean_args: plan.root_lean_args.clone(),
                 more_global_server_args: plan.more_global_server_args.clone(),
                 root_server_options: plan.root_server_options.clone(),
+                git_checkouts: plan.git_checkouts.clone(),
                 source_hash: None,
             };
             (trimmed, Some(kept_keys), precompiled_deps)
@@ -5443,6 +5495,7 @@ impl Workspace {
     fn check_natives_up_to_date_for(
         &self,
         libs: &[&crate::build::plan::Natives],
+        checkouts: &[(String, PathBuf)],
         cached_only: bool,
     ) -> Option<Vec<CheckedNative>> {
         if libs.is_empty() {
@@ -5619,6 +5672,7 @@ impl Workspace {
             Self::strip_observed_paths(&mut ws_obs, &strip_refs);
             Self::strip_observed_prefix(&mut ws_obs, &self.lake_config_dir());
             Self::strip_observed_prefix(&mut ws_obs, &standalone_cfg_root);
+            crate::build::toml_workspace::record_git_checkouts(&mut ws_obs, checkouts);
             if plan_cache::can_cache(&ws_obs)
                 && let Some(base_snap) = plan_cache::snapshot_from_observed(&ws_obs, &given)
             {
@@ -5682,7 +5736,7 @@ impl Workspace {
             .iter()
             .filter_map(|r| plan.natives.iter().find(|n| n.package == r.package && n.library == r.library))
             .collect();
-        let Some(checked) = self.check_natives_up_to_date_for(&candidate_specs, cached_only) else {
+        let Some(checked) = self.check_natives_up_to_date_for(&candidate_specs, &plan.git_checkouts, cached_only) else {
             return (Vec::new(), Default::default());
         };
         let mut matched = Vec::new();
@@ -5752,7 +5806,7 @@ impl Workspace {
         }
         if !to_build.is_empty() {
             log_progress(cfg, "Building native libraries...");
-            let built = self.build_natives(&to_build, cfg);
+            let built = self.build_natives(&to_build, &plan.git_checkouts, cfg);
             for r in self.link_natives_of_targets(&to_build, &built) {
                 resolved.insert((r.package.clone(), r.library.clone()), r);
             }
@@ -5859,7 +5913,12 @@ impl Workspace {
     /// Lake's build of the libraries in `targets` ([`Workspace::natives`]), using per-invocation temp files and
     /// immediately seeding per-library `.lake/leap/natives-check/` entries inline so the next edit or sibling switch
     /// avoids spawning a separate `LakeOptions natives-check` process.
-    fn build_natives(&self, targets: &[&crate::build::plan::Natives], cfg: BuildCfg) -> Vec<BuiltNative> {
+    fn build_natives(
+        &self,
+        targets: &[&crate::build::plan::Natives],
+        checkouts: &[(String, PathBuf)],
+        cfg: BuildCfg,
+    ) -> Vec<BuiltNative> {
         let tag = unique_suffix();
         let list = self.state.join(format!("natives-list-{tag}.txt"));
         let built = self.state.join(format!("natives-built-{tag}.json"));
@@ -6006,6 +6065,7 @@ impl Workspace {
             Self::strip_observed_paths(&mut ws_obs, &strip_refs);
             Self::strip_observed_prefix(&mut ws_obs, &self.lake_config_dir());
             Self::strip_observed_prefix(&mut ws_obs, &standalone_cfg_root);
+            crate::build::toml_workspace::record_git_checkouts(&mut ws_obs, checkouts);
             if plan_cache::can_cache(&ws_obs)
                 && let Some(base_snap) = plan_cache::snapshot_from_observed(&ws_obs, &nc_given)
             {
@@ -13587,6 +13647,7 @@ package dep
             root_lean_args: Vec::new(),
             more_global_server_args: Vec::new(),
             root_server_options: None,
+            git_checkouts: Vec::new(),
             source_hash: None,
         };
         super::restrict_plan_to_module(&mut plan, "Foo.Basic", true);
@@ -13626,6 +13687,7 @@ package dep
             root_lean_args: Vec::new(),
             more_global_server_args: Vec::new(),
             root_server_options: None,
+            git_checkouts: Vec::new(),
             source_hash: None,
         };
         assert_eq!(super::find_cached_exe_target(&plan, "cli-test"), Some(&exe));
@@ -13901,6 +13963,7 @@ package dep
             root_lean_args: Vec::new(),
             more_global_server_args: Vec::new(),
             root_server_options: None,
+            git_checkouts: Vec::new(),
             source_hash: None,
         };
         let plan_override = super::Plan {
@@ -13918,6 +13981,7 @@ package dep
             root_lean_args: Vec::new(),
             more_global_server_args: Vec::new(),
             root_server_options: None,
+            git_checkouts: Vec::new(),
             source_hash: None,
         };
 
@@ -14064,6 +14128,7 @@ package dep
             root_lean_args: Vec::new(),
             more_global_server_args: Vec::new(),
             root_server_options: None,
+            git_checkouts: Vec::new(),
             source_hash: None,
         };
         let empty_verified = rustc_hash::FxHashSet::default();
@@ -14152,6 +14217,7 @@ package dep
             root_lean_args: Vec::new(),
             more_global_server_args: Vec::new(),
             root_server_options: None,
+            git_checkouts: Vec::new(),
             source_hash: None,
         };
         let plan_empty_raw = super::Plan {
@@ -14169,6 +14235,7 @@ package dep
             root_lean_args: Vec::new(),
             more_global_server_args: Vec::new(),
             root_server_options: None,
+            git_checkouts: Vec::new(),
             source_hash: None,
         };
         let sd = plan_empty_def.settings();
@@ -14212,6 +14279,7 @@ package dep
             root_lean_args: Vec::new(),
             more_global_server_args: Vec::new(),
             root_server_options: None,
+            git_checkouts: Vec::new(),
             source_hash: None,
         };
         let deps: Vec<&str> = plan_dep_raw.dependencies().iter().map(|m| m.name.as_str()).collect();
@@ -14275,6 +14343,7 @@ package dep
             root_lean_args: Vec::new(),
             more_global_server_args: Vec::new(),
             root_server_options: None,
+            git_checkouts: Vec::new(),
             source_hash: None,
         };
         let closure_a = super::transitive_module_closure(&plan, &["App.UsesA".into()]);
@@ -14562,6 +14631,7 @@ package dep
             root_lean_args: Vec::new(),
             more_global_server_args: Vec::new(),
             root_server_options: None,
+            git_checkouts: Vec::new(),
             source_hash: None,
         };
 
@@ -14635,6 +14705,7 @@ package dep
             root_lean_args: Vec::new(),
             more_global_server_args: Vec::new(),
             root_server_options: None,
+            git_checkouts: Vec::new(),
             source_hash: None,
         };
 
@@ -15373,6 +15444,7 @@ package dep
             root_lean_args: Vec::new(),
             more_global_server_args: Vec::new(),
             root_server_options: None,
+            git_checkouts: Vec::new(),
             source_hash: None,
         };
         let hits = vec![
@@ -15550,6 +15622,7 @@ package dep
             root_lean_args: Vec::new(),
             more_global_server_args: Vec::new(),
             root_server_options: None,
+            git_checkouts: Vec::new(),
             source_hash: None,
         };
 
@@ -15775,6 +15848,7 @@ package dep
             root_lean_args: Vec::new(),
             more_global_server_args: Vec::new(),
             root_server_options: None,
+            git_checkouts: Vec::new(),
             source_hash: Some([7u8; 32]),
         };
 
@@ -15870,6 +15944,7 @@ package dep
             root_lean_args: Vec::new(),
             more_global_server_args: Vec::new(),
             root_server_options: None,
+            git_checkouts: Vec::new(),
             source_hash: None,
         };
         let msg_json = r#"{"severity":"warning","pos":{"line":2,"column":4},"endPos":{"line":2,"column":8},"data":"unused variable"}"#;
@@ -15971,6 +16046,7 @@ package dep
             root_lean_args: Vec::new(),
             more_global_server_args: Vec::new(),
             root_server_options: None,
+            git_checkouts: Vec::new(),
             source_hash: Some([11u8; 32]),
         };
         let native_keys = std::collections::HashMap::new();
