@@ -524,6 +524,9 @@ private def resolveUnknownKinds (env : Environment) (names : Array Name) :
     if let some c := env.find? declName then
       let kind ← getCompletionKindForDecl c
       out := out.push (declName, (kind.ctorIdx + 1).toUInt8)
+    else
+      -- `255` (`KIND_SKIP`) tells `fastCompletionFinish` to drop declarations `env.find?` cannot resolve.
+      out := out.push (declName, 255)
   return out
 
 private def fastIdCompletion
@@ -556,23 +559,24 @@ private def fastIdCompletion
       return acc.push (mkResolvableItem uri pos cPos label.toString
         (id? := some (.const declName)) (kind? := some kind) (tags? := some tags))
     phase "completion: local context"
-    -- 1. Local declarations in the current file (`map₂` is small, ranked ahead of imported matches).
-    let localDeclsRef ← IO.mkRef preItems
+    if !preItems.isEmpty then
+      fastCompletionPushItems (encodeExtraItems preItems)
+    -- 1. Imported declarations and namespaces via native Rust index (`map₁` before `map₂`,
+    -- matching stock `forEligibleDeclsM` so label collisions keep the same item).
+    let (unknownKinds, matchedNs) ← fastCompletionPushId env cPos namespaces id danglingDot
+    let resolvedKinds ← resolveUnknownKinds env unknownKinds
+    phase "completion: imported declarations"
+    -- 2. Local declarations in the current file (`map₂`).
+    let mut postItems : Array ResolvableCompletionItem := #[]
+    let localDeclsRef ← IO.mkRef postItems
     env.constants.map₂.forM fun declName c => do
       if Lean.Meta.allowCompletion env declName then
         if let some label ← bestLabelLocal? namespaces declName id danglingDot then
           let cur ← localDeclsRef.get
           localDeclsRef.set (← addDeclItem cur label declName c)
-    preItems ← localDeclsRef.get
-    if !preItems.isEmpty then
-      fastCompletionPushItems (encodeExtraItems preItems)
+    postItems ← localDeclsRef.get
     phase "completion: local declarations"
-    -- 2. Imported declarations and namespaces via native Rust index.
-    let (unknownKinds, matchedNs) ← fastCompletionPushId env cPos namespaces id danglingDot
-    let resolvedKinds ← resolveUnknownKinds env unknownKinds
-    phase "completion: imported declarations"
     -- 3. Explicitly opened declarations and aliases (single pass over `aliasState`, including root `.anonymous`).
-    let mut postItems : Array ResolvableCompletionItem := #[]
     let matchAlias (ns alias : Name) : Bool :=
       if ns.isPrefixOf alias then
         matchAtomicName id (alias.replacePrefix ns .anonymous) danglingDot

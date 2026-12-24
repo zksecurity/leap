@@ -1,356 +1,203 @@
-//! Header import completion matching stock `Lean.Lsp.ImportCompletion`.
+//! Header import completion ported from `Lean.Lsp.ImportCompletion`
+//! (`Lean/Server/Completion/ImportCompletion.lean`, `Lean/Server/FileWorker.lean:699-715`).
 //!
-//! Runs directly in the file worker so import completion works both when the header parses cleanly
-//! and while the user is mid-typing an unknown/partial import (where `LspSession::enter` fails).
+//! Parses the file header with leap's standalone `Parser.parseHeader` grammar
+//! (`crate::parse::module::with_parsed_raw_header`) so completion works both when the header
+//! parses cleanly and while typing a partial or unknown import (where `LspSession::enter` fails).
+//!
+//! Available modules are collected directly from `src_search_path` and Lake's known workspace
+//! modules (skipping dot-prefixed entries and a top-level `lakefile.lean`) rather than spawning
+//! `lake available-imports`, and refreshed when older than 10 seconds.
 #![forbid(unsafe_code)]
 use crate::lsp::file_map::FileMap;
 use crate::lsp::protocol::Position;
-use crate::parse::chars::{ID_BEGIN_ESCAPE, ID_END_ESCAPE, is_id_first, is_id_rest, is_whitespace};
+use crate::name::{Name, Names, Part};
+use crate::parse::chars::{ID_BEGIN_ESCAPE, ID_END_ESCAPE, is_id_first, is_id_rest};
+use crate::parse::module::with_parsed_raw_header;
+use crate::parse::stx::{Info, Stx};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ImportIdent {
-    text: String,
-    start: usize,
-    end: usize,
-    trailing_dot_end: Option<usize>,
+/// Refresh cadence for available imports (`FileWorker.lean:700`: 10_000 ms).
+const AVAILABLE_IMPORTS_REFRESH: Duration = Duration::from_secs(10);
+
+fn stx_pos(s: &Stx) -> Option<usize> {
+    s.head_info().and_then(Info::pos).map(|p| p as usize)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ImportStmt {
-    tokens: Vec<(usize, usize)>,
-    keywords_tail_pos: usize,
-    ident: Option<ImportIdent>,
+fn stx_tail_pos(s: &Stx) -> Option<usize> {
+    s.tail_info().and_then(Info::end).map(|p| p as usize)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ParsedHeader {
-    end_pos: usize,
-    imports: Vec<ImportStmt>,
-}
-
-fn is_header_boundary_keyword(tok: &str) -> bool {
-    matches!(
-        tok,
-        "import"
-            | "public"
-            | "private"
-            | "meta"
-            | "module"
-            | "prelude"
-            | "def"
-            | "theorem"
-            | "lemma"
-            | "abbrev"
-            | "structure"
-            | "inductive"
-            | "coinductive"
-            | "class"
-            | "instance"
-            | "opaque"
-            | "axiom"
-            | "example"
-            | "namespace"
-            | "section"
-            | "end"
-            | "open"
-            | "export"
-            | "variable"
-            | "universe"
-            | "set_option"
-            | "attribute"
-            | "syntax"
-            | "macro"
-            | "macro_rules"
-            | "elab"
-            | "elab_rules"
-            | "declare_syntax_cat"
-            | "deriving"
-            | "notation"
-            | "prefix"
-            | "infix"
-            | "infixl"
-            | "infixr"
-            | "postfix"
-            | "initialize"
-            | "builtin_initialize"
-            | "mutual"
-            | "noncomputable"
-            | "partial"
-            | "unsafe"
-            | "protected"
-            | "scoped"
-            | "local"
-            | "run_cmd"
-            | "run_meta"
-    )
-}
-
-struct Scanner<'a> {
-    input: &'a str,
-    pos: usize,
-}
-
-impl<'a> Scanner<'a> {
-    fn new(input: &'a str) -> Self {
-        Self { input, pos: 0 }
+fn header_imports_slice(header: &Stx) -> Option<&[Stx]> {
+    let args = header.args();
+    if args.len() < 3 {
+        return None;
     }
+    Some(args[2].args())
+}
 
-    fn peek(&self) -> Option<char> {
-        self.input[self.pos..].chars().next()
+/// Port of `Lean.Lsp.ImportCompletion.isImportCompletionRequest`.
+fn is_import_completion_request(header: &Stx, completion_pos: usize) -> bool {
+    let header_start = stx_pos(header).unwrap_or(0);
+    let header_end = stx_tail_pos(header).unwrap_or(header_start);
+    completion_pos <= header_end.saturating_add(2)
+}
+
+/// Port of `Lean.Lsp.ImportCompletion.isImportNameCompletionRequest`.
+fn is_import_name_completion_request(header: &Stx, completion_pos: usize) -> bool {
+    let Some(imports) = header_imports_slice(header) else {
+        return false;
+    };
+    imports.iter().any(|imp| {
+        let ia = imp.args();
+        let Some(import_cmd) = ia.get(2) else { return false };
+        let all_tk = ia.get(3).and_then(|a| a.args().first());
+        let import_id = ia.get(4);
+        let is_missing = matches!(import_id, Some(Stx::Missing) | None);
+        let keywords_tail = all_tk.and_then(stx_tail_pos).or_else(|| stx_tail_pos(import_cmd));
+        is_missing && keywords_tail.is_some_and(|tail| completion_pos == tail.saturating_add(1))
+    })
+}
+
+/// Port of `Lean.Lsp.ImportCompletion.isImportCmdCompletionRequest`.
+fn is_import_cmd_completion_request(header: &Stx, completion_pos: usize) -> bool {
+    let Some(imports) = header_imports_slice(header) else {
+        return false;
+    };
+    !imports.iter().any(|imp| {
+        imp.args().iter().any(|arg| {
+            stx_pos(arg)
+                .zip(stx_tail_pos(arg))
+                .is_some_and(|(p, e)| p <= completion_pos && completion_pos <= e)
+        })
+    })
+}
+
+/// Format a single `Name` string component matching Lean's `Name.toString` (`«...»` when needed).
+fn format_name_component(s: &str, out: &mut String) {
+    let mut chars = s.chars();
+    let plain = chars.next().is_some_and(is_id_first) && chars.all(is_id_rest);
+    if plain || s.contains(ID_END_ESCAPE) {
+        out.push_str(s);
+    } else {
+        out.push(ID_BEGIN_ESCAPE);
+        out.push_str(s);
+        out.push(ID_END_ESCAPE);
     }
+}
 
-    fn peek_at(&self, i: usize) -> Option<char> {
-        self.input.get(i..)?.chars().next()
+fn format_components(parts: &[String]) -> String {
+    let mut out = String::new();
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            out.push('.');
+        }
+        format_name_component(part, &mut out);
     }
+    out
+}
 
-    fn next_pos(&self, i: usize) -> usize {
-        self.peek_at(i).map_or(self.input.len(), |c| i + c.len_utf8())
-    }
+fn name_to_components(names: &Names, n: Name) -> Vec<String> {
+    names
+        .parts(n)
+        .into_iter()
+        .map(|p| match p {
+            Part::Str(sym) => names.sym_str(sym).to_owned(),
+            Part::Num(k) => k.to_string(),
+        })
+        .collect()
+}
 
-    /// Skip whitespace, `--` line comments, and nested `/- ... -/` block comments
-    /// (stopping before doc comments `/--` and `/-!`, which belong to the module body).
-    fn skip_ws(&mut self) {
-        while self.pos < self.input.len() {
-            let Some(c) = self.peek() else { break };
-            if is_whitespace(c) {
-                self.pos = self.next_pos(self.pos);
-            } else if c == '-' && self.input[self.pos..].starts_with("--") {
-                self.pos += 2;
-                while self.pos < self.input.len() && self.peek() != Some('\n') {
-                    self.pos = self.next_pos(self.pos);
-                }
-            } else if c == '/' && self.input[self.pos..].starts_with("/-") {
-                let after = self.pos + 2;
-                if matches!(self.peek_at(after), Some('-' | '!')) {
-                    break;
-                }
-                self.pos = after;
-                let mut nesting = 1usize;
-                while self.pos < self.input.len() && nesting > 0 {
-                    if self.input[self.pos..].starts_with("-/") {
-                        self.pos += 2;
-                        nesting -= 1;
-                    } else if self.input[self.pos..].starts_with("/-") {
-                        self.pos += 2;
-                        nesting += 1;
-                    } else {
-                        self.pos = self.next_pos(self.pos);
-                    }
-                }
+/// Split a module name string (which may contain `«...»`-escaped components, e.g. from Lake's
+/// `Plan`) into raw component strings matching `Lean.Name` components.
+fn split_module_name(s: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut escaped = false;
+    for c in s.chars() {
+        if escaped {
+            if c == ID_END_ESCAPE {
+                escaped = false;
             } else {
-                break;
+                cur.push(c);
             }
-        }
-    }
-
-    /// Consume exact keyword `kw` if followed by a non-identifier-rest character (or EOF),
-    /// returning its `(start, end)` byte span.
-    fn try_keyword(&mut self, kw: &str) -> Option<(usize, usize)> {
-        let start = self.pos;
-        if !self.input[start..].starts_with(kw) {
-            return None;
-        }
-        let end = start + kw.len();
-        if let Some(next) = self.peek_at(end)
-            && is_id_rest(next)
-        {
-            return None;
-        }
-        self.pos = end;
-        Some((start, end))
-    }
-
-    fn starts_ident_part(&self, i: usize) -> bool {
-        self.peek_at(i).is_some_and(|c| is_id_first(c) || c == ID_BEGIN_ESCAPE)
-    }
-
-    /// Parse a single identifier component (plain or `«...»`), appending its decoded text to `out`.
-    fn parse_ident_part(&mut self, out: &mut String) -> bool {
-        let Some(c) = self.peek() else { return false };
-        if c == ID_BEGIN_ESCAPE {
-            self.pos = self.next_pos(self.pos);
-            while let Some(ch) = self.peek() {
-                self.pos = self.next_pos(self.pos);
-                if ch == ID_END_ESCAPE {
-                    return true;
-                }
-                out.push(ch);
-            }
-            return true;
-        }
-        if !is_id_first(c) {
-            return false;
-        }
-        out.push(c);
-        self.pos = self.next_pos(self.pos);
-        while let Some(ch) = self.peek() {
-            if is_id_rest(ch) {
-                out.push(ch);
-                self.pos = self.next_pos(self.pos);
-            } else {
-                break;
-            }
-        }
-        true
-    }
-
-    /// Parse a module identifier with optional trailing dot (`import Init.Data.`).
-    fn try_module_ident(&mut self, crossed_newline: bool) -> Option<ImportIdent> {
-        let start = self.pos;
-        if !self.starts_ident_part(start) {
-            return None;
-        }
-        let mut text = String::new();
-        if !self.parse_ident_part(&mut text) {
-            self.pos = start;
-            return None;
-        }
-        // When `import` has no module name yet and the next line begins another import or
-        // command (`import \nimport Foo` or `import \ndef x := 1`), treat the ident as missing.
-        if self.peek() != Some('.') && (crossed_newline || text == "import") && is_header_boundary_keyword(&text) {
-            self.pos = start;
-            return None;
-        }
-        let mut trailing_dot_end = None;
-        while self.peek() == Some('.') {
-            let after_dot = self.pos + 1;
-            if self.starts_ident_part(after_dot) {
-                text.push('.');
-                self.pos = after_dot;
-                self.parse_ident_part(&mut text);
-            } else {
-                trailing_dot_end = Some(after_dot);
-                self.pos = after_dot;
-                break;
-            }
-        }
-        let end = trailing_dot_end.map_or(self.pos, |d| d - 1);
-        Some(ImportIdent { text, start, end, trailing_dot_end })
-    }
-}
-
-fn parse_header_for_completion(text: &str) -> ParsedHeader {
-    let mut s = Scanner::new(text);
-    let mut end_pos = 0usize;
-    let mut imports = Vec::new();
-
-    s.skip_ws();
-    if let Some((_, e)) = s.try_keyword("module") {
-        end_pos = e;
-        s.skip_ws();
-    }
-    if let Some((_, e)) = s.try_keyword("prelude") {
-        end_pos = e;
-        s.skip_ws();
-    }
-
-    loop {
-        let saved = s.pos;
-        let mut tokens = Vec::new();
-        if let Some(span) = s.try_keyword("public").or_else(|| s.try_keyword("private")) {
-            tokens.push(span);
-            s.skip_ws();
-        }
-        if let Some(span) = s.try_keyword("meta") {
-            tokens.push(span);
-            s.skip_ws();
-        }
-        let Some(imp_span) = s.try_keyword("import") else {
-            s.pos = saved;
-            break;
-        };
-        tokens.push(imp_span);
-        let mut keywords_tail_pos = imp_span.1;
-        let mut ws_start = s.pos;
-        s.skip_ws();
-        if let Some(all_span) = s.try_keyword("all") {
-            tokens.push(all_span);
-            keywords_tail_pos = all_span.1;
-            ws_start = s.pos;
-            s.skip_ws();
-        }
-        let crossed_newline = text[ws_start..s.pos].contains('\n');
-        let ident = s.try_module_ident(crossed_newline);
-        if let Some(ref id) = ident {
-            tokens.push((id.start, id.end));
-            if let Some(dot_end) = id.trailing_dot_end {
-                tokens.push((dot_end - 1, dot_end));
-                end_pos = dot_end;
-            } else {
-                end_pos = id.end;
+        } else if c == ID_BEGIN_ESCAPE {
+            escaped = true;
+        } else if c == '.' {
+            if !cur.is_empty() {
+                parts.push(std::mem::take(&mut cur));
             }
         } else {
-            end_pos = keywords_tail_pos;
+            cur.push(c);
         }
-        imports.push(ImportStmt { tokens, keywords_tail_pos, ident });
-        s.skip_ws();
     }
-
-    ParsedHeader { end_pos, imports }
+    if !cur.is_empty() {
+        parts.push(cur);
+    }
+    parts
 }
 
-fn is_import_completion_request(header: &ParsedHeader, completion_pos: usize) -> bool {
-    completion_pos <= header.end_pos.saturating_add(2)
-}
-
-fn is_import_name_completion_request(header: &ParsedHeader, completion_pos: usize) -> bool {
-    header.imports.iter().any(|imp| {
-        imp.ident.is_none() && completion_pos == imp.keywords_tail_pos.saturating_add(1)
-    })
-}
-
-fn is_import_cmd_completion_request(header: &ParsedHeader, completion_pos: usize) -> bool {
-    !header.imports.iter().any(|imp| {
-        imp.tokens.iter().any(|&(start, end)| start <= completion_pos && completion_pos <= end)
-    })
-}
-
+/// Port of `Lean.Lsp.ImportCompletion.computePartialImportCompletions`.
 fn compute_partial_import_completions(
-    header: &ParsedHeader,
+    names: &Names,
+    header: &Stx,
     completion_pos: usize,
-    available: &[String],
+    available: &[Vec<String>],
 ) -> Vec<String> {
-    let target = header.imports.iter().find_map(|imp| {
-        let id = imp.ident.as_ref()?;
-        if let Some(dot_end) = id.trailing_dot_end {
-            (dot_end == completion_pos).then(|| (id.text.as_str(), ""))
-        } else if id.end == completion_pos {
-            match id.text.rsplit_once('.') {
-                Some((prefix, suffix)) => Some((prefix, suffix)),
-                None => Some(("", id.text.as_str())),
+    let Some(imports) = header_imports_slice(header) else {
+        return Vec::new();
+    };
+    let target: Option<(Vec<String>, String)> = imports.iter().find_map(|imp| {
+        let ia = imp.args();
+        let Stx::Ident(_, _, id_name, _) = ia.get(4)? else {
+            return None;
+        };
+        let trailing_dot_tk = ia.get(5).and_then(|opt| opt.args().first());
+        match trailing_dot_tk {
+            None => {
+                let tail_pos = stx_tail_pos(&ia[4])?;
+                if tail_pos != completion_pos {
+                    return None;
+                }
+                let Part::Str(last_sym) = names.part(*id_name) else {
+                    return None;
+                };
+                let prefix_parts = name_to_components(names, names.prefix(*id_name));
+                let mut incomplete = String::new();
+                format_name_component(names.sym_str(last_sym), &mut incomplete);
+                Some((prefix_parts, incomplete))
             }
-        } else {
-            None
+            Some(dot_tk) => {
+                let tail_pos = stx_tail_pos(dot_tk)?;
+                if tail_pos != completion_pos {
+                    return None;
+                }
+                Some((name_to_components(names, *id_name), String::new()))
+            }
         }
     });
     let Some((complete_prefix, incomplete_suffix)) = target else {
         return Vec::new();
     };
-    let dot_prefix = if complete_prefix.is_empty() {
-        String::new()
-    } else {
-        format!("{complete_prefix}.")
-    };
-    let mut out = Vec::new();
-    for m in available {
-        let rest = if dot_prefix.is_empty() {
-            m.as_str()
-        } else if let Some(stripped) = m.strip_prefix(&dot_prefix) {
-            stripped
-        } else {
-            continue;
-        };
-        if !rest.is_empty() && rest.starts_with(incomplete_suffix) {
-            out.push(rest.to_owned());
-        }
-    }
-    out
+    let mut matches: Vec<&[String]> = available
+        .iter()
+        .filter_map(|parts| {
+            let rest = parts.strip_prefix(complete_prefix.as_slice())?;
+            if rest.is_empty() {
+                return None;
+            }
+            let formatted = format_components(rest);
+            formatted.starts_with(&incomplete_suffix).then_some(rest)
+        })
+        .collect();
+    matches.sort();
+    matches.into_iter().map(format_components).collect()
 }
 
-fn walk_lean_modules(dir: &Path, prefix: &str, depth: usize, out: &mut BTreeSet<String>) {
+fn walk_lean_modules(dir: &Path, prefix: &mut Vec<String>, depth: usize, out: &mut BTreeSet<Vec<String>>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
@@ -359,52 +206,46 @@ fn walk_lean_modules(dir: &Path, prefix: &str, depth: usize, out: &mut BTreeSet<
             continue;
         }
         if path.is_dir() {
-            let next = if prefix.is_empty() {
-                file_name
-            } else {
-                format!("{prefix}.{file_name}")
-            };
-            walk_lean_modules(&path, &next, depth + 1, out);
+            prefix.push(file_name);
+            walk_lean_modules(&path, prefix, depth + 1, out);
+            prefix.pop();
         } else if path.extension().and_then(|e| e.to_str()) == Some("lean") {
             if depth == 0 && file_name == "lakefile.lean" {
                 continue;
             }
             if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                let mod_name = if prefix.is_empty() {
-                    stem.to_owned()
-                } else {
-                    format!("{prefix}.{stem}")
-                };
-                out.insert(mod_name);
+                let mut parts = prefix.clone();
+                parts.push(stem.to_owned());
+                out.insert(parts);
             }
         }
     }
 }
 
-/// Collect available importable module names from `src_search_path` and `workspace_modules`,
-/// ordered by Lean's component-wise `Name.quickLt`.
-pub(super) fn collect_available_imports(src_search_path: &str, workspace_modules: &[String]) -> Vec<String> {
-    let mut modules = BTreeSet::new();
+/// Collect available importable module names (as `Name` component vectors) from `src_search_path`
+/// and `workspace_modules`, ordered lexicographically by component (matching `Name.quickLt`).
+pub(super) fn collect_available_imports(src_search_path: &str, workspace_modules: &[String]) -> Vec<Vec<String>> {
+    let mut modules: BTreeSet<Vec<String>> = BTreeSet::new();
     for m in workspace_modules {
-        if !m.is_empty() {
-            modules.insert(m.clone());
+        let parts = split_module_name(m);
+        if !parts.is_empty() {
+            modules.insert(parts);
         }
     }
+    let mut prefix = Vec::new();
     for dir in std::env::split_paths(src_search_path) {
         if dir.is_dir() {
-            walk_lean_modules(&dir, "", 0, &mut modules);
+            walk_lean_modules(&dir, &mut prefix, 0, &mut modules);
         }
     }
-    let mut out: Vec<String> = modules.into_iter().collect();
-    out.sort_by(|a, b| a.split('.').cmp(b.split('.')));
-    out
+    modules.into_iter().collect()
 }
 
 /// Cached available imports and header completion entry point for a file worker.
 pub(super) struct ImportCompleter {
     src_search_path: String,
     workspace_modules: Vec<String>,
-    available: Option<Vec<String>>,
+    available: Option<(Instant, Vec<Vec<String>>)>,
 }
 
 impl ImportCompleter {
@@ -412,10 +253,16 @@ impl ImportCompleter {
         Self { src_search_path, workspace_modules, available: None }
     }
 
-    fn available(&mut self) -> &[String] {
-        self.available.get_or_insert_with(|| {
-            collect_available_imports(&self.src_search_path, &self.workspace_modules)
-        })
+    fn available_at(&mut self, now: Instant) -> &[Vec<String>] {
+        let stale = self
+            .available
+            .as_ref()
+            .is_none_or(|(ts, _)| now.saturating_duration_since(*ts) >= AVAILABLE_IMPORTS_REFRESH);
+        if stale {
+            let fresh = collect_available_imports(&self.src_search_path, &self.workspace_modules);
+            self.available = Some((now, fresh));
+        }
+        &self.available.as_ref().expect("populated above").1
     }
 
     /// If `params_json` is a `textDocument/completion` request inside the file header, return
@@ -424,23 +271,31 @@ impl ImportCompleter {
         let val: Value = serde_json::from_str(params_json).ok()?;
         let pos: Position = serde_json::from_value(val.get("position")?.clone()).ok()?;
         let completion_pos = file_map.lsp_to_utf8(pos);
-        let header = parse_header_for_completion(file_map.text());
-        if !is_import_completion_request(&header, completion_pos) {
-            return None;
-        }
-        let data = json!([uri, pos.line, pos.character]);
-        let available = self.available();
-        let items: Vec<Value> = if is_import_name_completion_request(&header, completion_pos) {
-            available.iter().map(|m| json!({ "label": m, "data": data })).collect()
-        } else if is_import_cmd_completion_request(&header, completion_pos) {
-            available.iter().map(|m| json!({ "label": format!("import {m}"), "data": data })).collect()
-        } else {
-            compute_partial_import_completions(&header, completion_pos, available)
-                .into_iter()
-                .map(|m| json!({ "label": m, "data": data }))
-                .collect()
-        };
-        Some(json!({ "isIncomplete": false, "items": items }))
+        let now = Instant::now();
+        with_parsed_raw_header(file_map.text(), |names, header| {
+            if !is_import_completion_request(header, completion_pos) {
+                return None;
+            }
+            let data = json!([uri, pos.line, pos.character]);
+            let available = self.available_at(now);
+            let items: Vec<Value> = if is_import_name_completion_request(header, completion_pos) {
+                available
+                    .iter()
+                    .map(|parts| json!({ "label": format_components(parts), "data": data }))
+                    .collect()
+            } else if is_import_cmd_completion_request(header, completion_pos) {
+                available
+                    .iter()
+                    .map(|parts| json!({ "label": format!("import {}", format_components(parts)), "data": data }))
+                    .collect()
+            } else {
+                compute_partial_import_completions(names, header, completion_pos, available)
+                    .into_iter()
+                    .map(|m| json!({ "label": m, "data": data }))
+                    .collect()
+            };
+            Some(json!({ "isIncomplete": false, "items": items }))
+        })
     }
 }
 
@@ -448,22 +303,25 @@ impl ImportCompleter {
 mod tests {
     use super::*;
 
-    fn sample_available() -> Vec<String> {
-        vec![
-            "Init".into(),
-            "Init.Data.List".into(),
-            "Init.Data.List.Basic".into(),
-            "Init.Data.List.Lemmas".into(),
-            "Init.Data.Nat".into(),
-            "Std.Data.HashMap".into(),
+    fn sample_available() -> Vec<Vec<String>> {
+        [
+            "Init",
+            "Init.Data.List",
+            "Init.Data.List.Basic",
+            "Init.Data.List.Lemmas",
+            "Init.Data.Nat",
+            "Std.Data.HashMap",
         ]
+        .into_iter()
+        .map(split_module_name)
+        .collect()
     }
 
     fn complete_at(src: &str, line: u32, character: u32) -> Option<Vec<String>> {
         let mut completer = ImportCompleter {
             src_search_path: String::new(),
             workspace_modules: Vec::new(),
-            available: Some(sample_available()),
+            available: Some((Instant::now(), sample_available())),
         };
         let fm = FileMap::new(src);
         let params = json!({ "position": { "line": line, "character": character } }).to_string();
@@ -502,13 +360,28 @@ mod tests {
     #[test]
     fn import_name_completion_after_space() {
         let src = "import Init\nimport \ndef x := 1\n";
-        assert_eq!(complete_at(src, 1, 7), Some(sample_available()));
+        let expected: Vec<String> = sample_available().iter().map(|p| format_components(p)).collect();
+        assert_eq!(complete_at(src, 1, 7), Some(expected));
+    }
+
+    #[test]
+    fn import_name_completion_uses_header_token_table() {
+        let expected: Vec<String> = sample_available().iter().map(|p| format_components(p)).collect();
+        // `def` and `fun` are builtin header tokens, so `import def` / `import \nfun` leave the
+        // module ident missing (triggering import-name completion after `import `).
+        assert_eq!(complete_at("import def\n", 0, 7), Some(expected.clone()));
+        assert_eq!(complete_at("import \nfun x => x\n", 0, 7), Some(expected));
+        // `lemma` is not a builtin header token: stock parses `import \nlemma` as importing `lemma`.
+        assert_eq!(complete_at("import \nlemma foo := 1\n", 0, 7), Some(vec![]));
     }
 
     #[test]
     fn import_cmd_completion_on_blank_header_line() {
         let src = "import Init\n\ndef x := 1\n";
-        let expected: Vec<String> = sample_available().into_iter().map(|m| format!("import {m}")).collect();
+        let expected: Vec<String> = sample_available()
+            .iter()
+            .map(|p| format!("import {}", format_components(p)))
+            .collect();
         assert_eq!(complete_at(src, 1, 0), Some(expected));
     }
 
@@ -516,5 +389,34 @@ mod tests {
     fn body_position_returns_none() {
         let src = "import Init\n\n\ndef x := Nat.ad\n";
         assert_eq!(complete_at(src, 3, 15), None);
+    }
+
+    #[test]
+    fn escapes_non_identifier_module_components() {
+        assert_eq!(format_components(&["my-lib".into(), "Foo".into()]), "«my-lib».Foo");
+        assert_eq!(split_module_name("«my-lib».Foo"), vec!["my-lib", "Foo"]);
+    }
+
+    #[test]
+    fn refreshes_available_imports_after_ten_seconds() {
+        let dir = std::env::temp_dir().join(format!("leap-imp-refresh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Alpha.lean"), "").unwrap();
+
+        let mut completer = ImportCompleter::new(dir.display().to_string(), Vec::new());
+        let t0 = Instant::now();
+        assert_eq!(completer.available_at(t0), &[vec!["Alpha".to_owned()]]);
+
+        std::fs::write(dir.join("Beta.lean"), "").unwrap();
+        assert_eq!(
+            completer.available_at(t0 + Duration::from_secs(5)),
+            &[vec!["Alpha".to_owned()]]
+        );
+        assert_eq!(
+            completer.available_at(t0 + AVAILABLE_IMPORTS_REFRESH),
+            &[vec!["Alpha".to_owned()], vec!["Beta".to_owned()]]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

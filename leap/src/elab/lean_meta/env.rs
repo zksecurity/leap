@@ -2219,6 +2219,10 @@ pub fn lsp_snapshot_environment<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<S
 /// Cap an uncapped `Environment` (such as one stored inside a command's `CommandContextInfo`)
 /// to match `snap_env`'s constant cap and frozen LSP extension snapshot, preserving any
 /// environment that is already capped and frozen.
+///
+/// Nested `CommandContextInfo` nodes inside a command receive the end-of-command snapshot's
+/// environment and extension state rather than their mid-command state. Constants built by
+/// `reader.rs` or `forwarded_effects` do not carry `max_env_len`.
 pub(super) fn cap_env_to_lsp_snapshot<C: Core>(
     rt: &mut Rt<H<C>>,
     env_obj: Ref<'_>,
@@ -3785,15 +3789,49 @@ pub(super) fn bound<C: Core>(rt: &Rt<H<C>>, n: Name) -> bool {
 
 /// Whether `consts` does not see constant `n`: either Lean code added it after `consts`'s epoch,
 /// or `consts` is a frozen LSP snapshot capped before `n` was added natively.
+///
+/// Exempts constants explicitly bound in `consts` (e.g. added by a request handler on a derived
+/// environment), realized constants whose owner is under the cap (matching stock Lean's shared
+/// realization context), and proof auxiliaries whose parent declaration is under the cap.
 pub(super) fn hidden_at_env<C: Core>(rt: &Rt<H<C>>, consts: Ref<'_>, n: Name) -> bool {
     if rt.host.exts.hidden_at(consts, n) {
         return true;
     }
-    if let Some(cap) = constants_ref(consts).max_env_len
+    let constants = constants_ref(consts);
+    if let Some(cap) = constants.max_env_len
         && rt.host.has_elab()
-        && rt.host.elab_ref().m.env().index_of(n).is_some_and(|i| i >= cap)
     {
-        return true;
+        let e = rt.host.elab_ref();
+        let m = &e.m;
+        if let Some(i) = m.env().index_of(n)
+            && i >= cap
+        {
+            if constants.bindings.contains_key(&n.0) {
+                return false;
+            }
+            let is_realized = e.command.realized_consts.contains(&n)
+                || e.branch_realized.contains(&n)
+                || e.command.async_realized.contains(&n)
+                || e.realizing_env_len.last().is_some_and(|&start| i >= start);
+            if is_realized {
+                let owner_capped = if let Some(owner) = e.realization_owner(n, Some(i)) {
+                    m.env().index_of(owner.name).is_some_and(|oi| oi >= cap)
+                } else if let Some(&owner) = e.realizing.last() {
+                    m.env().index_of(owner).is_some_and(|oi| oi >= cap)
+                } else {
+                    false
+                };
+                if !owner_capped {
+                    return false;
+                }
+            }
+            if let Some((parent, _)) = m.proof_parent(n)
+                && !m.env().index_of(parent).is_some_and(|pi| pi >= cap)
+            {
+                return false;
+            }
+            return true;
+        }
     }
     false
 }

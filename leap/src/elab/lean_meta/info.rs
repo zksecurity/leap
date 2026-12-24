@@ -2814,6 +2814,8 @@ fn freeze_info_tree_in<C: Core>(rt: &mut Rt<H<C>>, mctx: Option<Ref<'_, MetavarC
     }
 }
 
+/// Cap every uncapped `CommandContextInfo` inside `t` to the command's frozen end-of-command
+/// snapshot (`snap_env`). Nested contexts inherit the end-of-command environment and extension state.
 fn cap_lsp_info_tree<C: Core>(
     rt: &mut Rt<H<C>>,
     t: Ref<'_, lean::InfoTree>,

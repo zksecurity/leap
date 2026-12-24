@@ -285,6 +285,8 @@ fn head_of_app(st: &crate::env::Store, mut e: crate::expr::Expr) -> crate::expr:
 }
 
 /// Whether `e` cannot reduce to a `Pi` or unfold to another type under `whnf` / `unfoldDefinition?`.
+/// `Kind::Axiom` is excluded because under `import all` a module's exported definition can appear
+/// as an axiom in the public view while unfolding under `whnf`.
 fn is_non_reducible_head<C: Core>(m: &C, e: crate::expr::Expr) -> bool {
     use crate::env::Kind;
     use crate::expr::E;
@@ -293,13 +295,13 @@ fn is_non_reducible_head<C: Core>(m: &C, e: crate::expr::Expr) -> bool {
         E::Sort(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) | E::BVar(_) | E::FVar(_) => true,
         E::Const(head, _) => matches!(
             m.env().get(st, head).map(|c| &c.kind),
-            Some(Kind::Induct { .. } | Kind::Ctor { .. } | Kind::Axiom | Kind::Opaque { .. } | Kind::Quot(_))
+            Some(Kind::Induct { .. } | Kind::Ctor { .. } | Kind::Opaque { .. } | Kind::Quot(_))
         ),
         _ => false,
     }
 }
 
-/// Exact port of `Lean.isEnumType` (`MonadEnv.lean:210`).
+/// Port of `Lean.isEnumType` (`MonadEnv.lean:210`).
 fn is_enum_type<C: Core>(m: &C, c: &crate::env::Const) -> bool {
     use crate::env::Kind;
     let st = m.st_ref();
@@ -1133,11 +1135,14 @@ lean_rt::prim! {
         }
 
         let mut index = rt.host.completion.index.take();
-        if let Some(ref mut idx) = index {
-            for (n, k) in resolved {
-                if k != KIND_UNKNOWN {
-                    idx.kind_overrides.insert(n, k);
-                }
+        let mut resolved_map: FxHashMap<Name, u8> = FxHashMap::with_capacity_and_hasher(resolved.len(), Default::default());
+        for (n, k) in resolved {
+            resolved_map.insert(n, k);
+            if k != KIND_UNKNOWN
+                && k != KIND_SKIP
+                && let Some(ref mut idx) = index
+            {
+                idx.kind_overrides.insert(n, k);
             }
         }
         let pending = std::mem::take(&mut rt.host.completion.pending);
@@ -1168,19 +1173,23 @@ lean_rt::prim! {
                     out.push_str(&json);
                 }
                 PendingItem::Decl { c_pos, label, decl, kind, deprecated } => {
+                    let kind = if kind != KIND_UNKNOWN {
+                        kind
+                    } else {
+                        resolved_map
+                            .get(&decl)
+                            .copied()
+                            .or_else(|| index.as_ref().and_then(|idx| idx.kind_overrides.get(&decl).copied()))
+                            .unwrap_or(KIND_SKIP)
+                    };
+                    if kind == KIND_SKIP || kind == KIND_UNKNOWN {
+                        continue;
+                    }
                     label_buf.clear();
                     format_lean_name(names, label, &mut label_buf);
                     if !seen.insert((label_buf.clone(), String::new())) {
                         continue;
                     }
-                    let kind = if kind != KIND_UNKNOWN {
-                        kind
-                    } else {
-                        index
-                            .as_ref()
-                            .and_then(|idx| idx.kind_overrides.get(&decl).copied())
-                            .unwrap_or(KIND_CONSTANT)
-                    };
                     if !first {
                         out.push(',');
                     }

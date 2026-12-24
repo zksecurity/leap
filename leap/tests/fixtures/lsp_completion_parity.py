@@ -46,6 +46,9 @@ open AppHelper
 
 def earlierStub := futureSecret
 
+def realizedBase (n : Nat) : Nat := n + 1
+def probeRealizedEarlier := realizedBase.eq_
+
 def probeIdPrefix : Nat := Nat.ad
 def probeDangling : Nat := Nat.
 def probeDotMethod (xs : List Nat) := xs.
@@ -59,6 +62,7 @@ def probeCustomDot (r : MyRec) := r.
 
 def futureSecretDecl : Nat := 42
 def laterUse := futureSecret
+theorem realizeLater : realizedBase 0 = 1 := by simp [realizedBase]
 """
 
 
@@ -98,6 +102,7 @@ def collect_for(cmd: list[str], extra_env: dict[str, str] | None = None) -> dict
         out = {}
         probes = [
             ("snapshot_earlier", "earlierStub := futureSecret"),
+            ("realized_earlier", "probeRealizedEarlier := realizedBase.eq_"),
             ("snapshot_later", "laterUse := futureSecret"),
             ("id_prefix", "Nat.ad"),
             ("dangling_dot", "Nat."),
@@ -124,6 +129,20 @@ def collect_for(cmd: list[str], extra_env: dict[str, str] | None = None) -> dict
                 resolved = client.request("completionItem/resolve", add_item)
                 assert "error" not in resolved, resolved
                 out["resolve_add_detail"] = (resolved.get("result") or {}).get("detail")
+            if name == "realized_earlier":
+                eq_item = next((it for it in items if it["label"] == "eq_1"), None)
+                if eq_item is not None:
+                    resolved = client.request("completionItem/resolve", eq_item)
+                    assert "error" not in resolved, resolved
+                    out["resolve_realized_eq1"] = (resolved.get("result") or {}).get("detail")
+                else:
+                    out["resolve_realized_eq1"] = None
+
+        # Hover on `realizedBase` inside the earlier command after `realizeLater` realized `realizedBase.eq_1`.
+        hov_pos = pos_after(BASE_SRC, "def realizedB")
+        hov = client.request("textDocument/hover", {"textDocument": {"uri": main_uri}, "position": hov_pos})
+        assert "error" not in hov, hov
+        out["hover_realized_base"] = ((hov.get("result") or {}).get("contents") or {}).get("value")
 
         # Repeat `imported_meta` to exercise cached `kind_overrides` on `aliasedFn`.
         pos_meta = pos_after(BASE_SRC, "AppHelper.")
@@ -139,6 +158,8 @@ def collect_for(cmd: list[str], extra_env: dict[str, str] | None = None) -> dict
             ("import_trailing_dot", "import Init.Data.\ndef x := 1\n", "import Init.Data."),
             ("import_space", "import Init\nimport \ndef x := 1\n", "import \n"),
             ("import_blank_line", "import Init\n\ndef x := 1\n", "import Init\n"),
+            ("import_def_same_line", "import def\n", "import "),
+            ("import_lemma_next_line", "import \nlemma x := 1\n", "import "),
         ]
         ver = 2
         for cname, src, needle in import_cases:
@@ -148,6 +169,8 @@ def collect_for(cmd: list[str], extra_env: dict[str, str] | None = None) -> dict
                 pos = {"line": 1, "character": 7}
             elif cname == "import_blank_line":
                 pos = {"line": 1, "character": 0}
+            elif cname in ("import_def_same_line", "import_lemma_next_line"):
+                pos = {"line": 0, "character": 7}
             else:
                 pos = pos_after(src, needle)
             resp = client.request(
@@ -181,6 +204,7 @@ leap_res = collect_for([leap_bin, "serve"])
 # 1. Exact parity on body completions (labels, kinds, and deprecated tags).
 for key in [
     "snapshot_earlier",
+    "realized_earlier",
     "snapshot_later",
     "id_prefix",
     "dangling_dot",
@@ -218,6 +242,10 @@ assert leap_res["imported_meta"][1]["MyCls"] == (7, ())
 assert leap_res["imported_meta"][1]["MyRec"] == (22, ())
 assert leap_res["custom_dot"][1]["bump"] == (3, ())
 assert leap_res["resolve_add_detail"] == stock_res["resolve_add_detail"]
+assert leap_res["resolve_realized_eq1"] == stock_res["resolve_realized_eq1"]
+assert leap_res["resolve_realized_eq1"] is not None
+assert leap_res["hover_realized_base"] == stock_res["hover_realized_base"]
+assert leap_res["hover_realized_base"] is not None
 
 # 2. Import completion parity against stock.
 for cname in ["import_partial", "import_trailing_dot"]:
@@ -237,3 +265,7 @@ assert "App.Helper" in leap_res["import_space"][1]
 assert leap_res["import_blank_line"][0] is False
 assert "import Init.Data.List.Basic" in leap_res["import_blank_line"][1]
 assert "import App.Helper" in leap_res["import_blank_line"][1]
+assert leap_res["import_def_same_line"][0] is False
+assert "Init.Data.List.Basic" in leap_res["import_def_same_line"][1]
+assert leap_res["import_lemma_next_line"][1] == stock_res["import_lemma_next_line"][1]
+assert leap_res["import_lemma_next_line"][1] == []
