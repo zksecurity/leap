@@ -2888,7 +2888,6 @@ pub fn resolve_targets_from_catalog(
         root_server_options: catalog.root_server_options.clone(),
         git_checkouts: catalog.git_checkouts.clone(),
         pkg_configs: Vec::new(),
-        git_checkouts: catalog.git_checkouts.clone(),
         kept_checked: false,
         kept_text: None,
     };
