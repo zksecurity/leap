@@ -1,8 +1,8 @@
 //! Native code for the build's modules that Lake precompiles (`precompileModules` on their library or package), as
 //! stock compiles them to shared libraries and loads them into their importers. A module's library is compiled from its
-//! IR declarations (`lean_native::module_code`) and kept by the module artifact, its local call routing and the toolchain's
-//! library: the first process that imports the
-//! module builds it, its compile charged to that process's work as stock's build pays it, and every importer loads it. A dependency's module that Lake precompiled (stock's shared library for it beside its olean) gets its native code
+//! IR declarations (`lean_native::module_code`) and keyed by its IR, local call routing and the toolchain library.
+//! The first process that imports the module builds it and pays for the compile. Every importer loads it.
+//! A dependency's module that Lake precompiled (stock's shared library for it beside its olean) gets its native code
 //! the same way in the processes that import it. No other module gets native code beyond the toolchain's library.
 #![forbid(unsafe_code)]
 use super::{MetaHost, NativeMode, cache_dir, native_mode};

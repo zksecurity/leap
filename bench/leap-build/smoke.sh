@@ -69,6 +69,18 @@ printf '\n#guard Dep.lookup Lean.SMap.empty 1 == 0\n' >> Root.lean
 grep -q 'Built Root ' "$work/packed.log" || { cat "$work/packed.log" >&2; exit 1; }
 find "$libs" -name '*.so' | sort > "$work/packed-libs"
 diff -u "$work/first-libs" "$work/packed-libs"
+# A theorem changes Dep's artifact but leaves its executable code alone. Check
+# that the importer sees the theorem and that neither objects nor libraries are replaced.
+native_files() {
+  find "$libs" "$libs/../objects" \( -name '*.so' -o -name '*.o' \) -printf '%p %i\n' | sort
+}
+native_files > "$work/packed-native"
+printf '\ntheorem Dep.answer_eq : Dep.answer = 41 := rfl\n' >> "$work/dep/Dep.lean"
+printf '\nexample : Dep.answer = 41 := Dep.answer_eq\n' >> Root.lean
+(exec -a leap "$leap" build Root) > "$work/proof.log" 2>&1 || { cat "$work/proof.log" >&2; exit 1; }
+grep -q 'Built Dep ' "$work/proof.log" || { cat "$work/proof.log" >&2; exit 1; }
+native_files > "$work/proof-native"
+diff -u "$work/packed-native" "$work/proof-native"
 # Changing the exported implementation must invalidate the module library.
 sed -i 's/getD 0/getD 3/' "$work/dep/Dep.lean"
 sed -i 's/empty 1 == 0/empty 1 == 3/' Root.lean
