@@ -412,6 +412,9 @@ const MAX_RECOVERY_WORK: usize = 50_000;
 const MAX_LET_INFER_CANDIDATES: usize = 8;
 /// Budget charged per candidate `m.infer` in `find_let_site`.
 const LET_INFER_COST: usize = 256;
+/// Maximum number of non-context `let` bodies instantiated when descending through `let`s the NbE kernel
+/// evaluated in its environment rather than pushing into `bound`.
+const MAX_LET_BODY_INSTS: usize = 32;
 
 /// Search `roots` in kernel checking order for the site whose enclosing binders match `bound_info` and whose
 /// term matches `target` up to binders. Rebuilds `bound` locals in `m.lctx` and copies binder metadata onto `target`.
@@ -431,9 +434,10 @@ fn recover_site_expr(
     }
     let mut path = Vec::with_capacity(bound.len());
     let mut seen: FxHashSet<(Expr, usize)> = FxHashSet::default();
+    let mut let_insts = MAX_LET_BODY_INSTS;
     let found = roots.iter().find_map(|&root| {
         path.clear();
-        find_expr_site(m.st(), root, bound, bound_info, *target, &mut path, &mut seen, budget)
+        find_expr_site(m.st(), root, bound, bound_info, *target, &mut path, &mut seen, budget, &mut let_insts)
     });
     let Some(matched_cur) = found else { return };
     let matched_cur = rebuild_bound_locals(m, lctx_after_free, bound, bound_info, &path, matched_cur, Some(target), extras, budget);
@@ -465,6 +469,7 @@ fn find_expr_site(
     path: &mut Vec<MatchedBinder>,
     seen: &mut FxHashSet<(Expr, usize)>,
     budget: &mut usize,
+    let_insts: &mut usize,
 ) -> Option<Expr> {
     let mut stack = vec![SiteStep::Visit(root)];
     while let Some(step) = stack.pop() {
@@ -523,6 +528,12 @@ fn find_expr_site(
                     E::Let(n, t, v, b, _) => {
                         if depth < bound.len() && bound_info[depth].1.is_some() {
                             stack.push(SiteStep::EnterBinder(MatchedBinder { name: n, bi: BI::Default, ty: t, value: Some(v) }, b));
+                        } else if st.ex.lbr(b) == 0 {
+                            stack.push(SiteStep::Visit(b));
+                        } else if *let_insts > 0 {
+                            *let_insts -= 1;
+                            let b_sub = st.instantiate1(b, v);
+                            stack.push(SiteStep::Visit(b_sub));
                         }
                         stack.push(SiteStep::Visit(v));
                         stack.push(SiteStep::Visit(t));
@@ -554,9 +565,10 @@ fn recover_site_let(
     let mut path = Vec::with_capacity(bound.len());
     let mut seen: FxHashSet<(Expr, usize)> = FxHashSet::default();
     let mut infer_left = MAX_LET_INFER_CANDIDATES;
+    let mut let_insts = MAX_LET_BODY_INSTS;
     let found = roots.iter().find_map(|&root| {
         path.clear();
-        find_let_site(m, root, bound, bound_info, *given_type, *expected_type, &mut path, &mut seen, budget, &mut infer_left)
+        find_let_site(m, root, bound, bound_info, *given_type, *expected_type, &mut path, &mut seen, budget, &mut infer_left, &mut let_insts)
     });
     let Some(matched_let) = found else { return };
     let matched_let = rebuild_bound_locals(
@@ -586,6 +598,7 @@ fn find_let_site(
     seen: &mut FxHashSet<(Expr, usize)>,
     budget: &mut usize,
     infer_left: &mut usize,
+    let_insts: &mut usize,
 ) -> Option<Expr> {
     let mut stack = vec![SiteStep::Visit(root)];
     while let Some(step) = stack.pop() {
@@ -642,6 +655,12 @@ fn find_let_site(
                         }
                         if depth < bound.len() && bound_info[depth].1.is_some() {
                             stack.push(SiteStep::EnterBinder(MatchedBinder { name: n, bi: BI::Default, ty: t, value: Some(v) }, b));
+                        } else if m.st_ref().ex.lbr(b) == 0 {
+                            stack.push(SiteStep::Visit(b));
+                        } else if *let_insts > 0 {
+                            *let_insts -= 1;
+                            let b_sub = m.st().instantiate1(b, v);
+                            stack.push(SiteStep::Visit(b_sub));
                         }
                         stack.push(SiteStep::Visit(v));
                         stack.push(SiteStep::Visit(t));

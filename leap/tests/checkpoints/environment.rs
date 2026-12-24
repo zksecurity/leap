@@ -3780,8 +3780,6 @@ def mkPoly {α : Type} {elem : α} (x : α) : α := x
 @[irreducible] def IrrFn := {secret : Nat} → Bool → Nat
 axiom irrVal : IrrFn
 def alreadyPi : {firstName : Nat} → Bool := fun {_} => true
-def chooseTy : Nat → Type | 0 => Nat → Nat | _ + 1 => Nat
-def mkChoose : (n : Nat) → chooseTy n | 0 => fun k => k | _ + 1 => (0 : Nat)
 
 run_cmd do
   let piImp := Expr.forallE `impA (mkConst ``Nat) (mkConst ``Bool) .implicit
@@ -3883,13 +3881,18 @@ run_cmd do
       [⟨`BadInd, mkSort .one,
         [⟨`BadInd.mk, Expr.forallE `indArg piImp
           (mkApp (mkApp (mkBVar 0) (mkLit (.natVal 0))) (mkLit (.natVal 0))) .default⟩]⟩] false),
-    ("let_same_type_diff_val", Declaration.defnDecl {
-      name := `badLetSameTy, levelParams := [], type := mkConst ``Nat,
+    ("sibling_lam_same_domain", Declaration.defnDecl {
+      name := `badSiblingLam, levelParams := [], type := mkConst ``Nat,
       value := mkApp2 (mkConst ``Nat.add)
-        (Expr.letE `firstLet (mkConst ``Nat) (mkLit (.natVal 0))
-          (mkApp (mkApp (mkConst ``mkChoose) (mkBVar 0)) (mkLit (.natVal 0))) false)
-        (Expr.letE `secondLet (mkConst ``Nat) (mkLit (.natVal 1))
-          (mkApp (mkApp (mkConst ``mkChoose) (mkBVar 0)) (mkLit (.natVal 0))) false),
+        (mkApp (Expr.lam `firstLam (mkConst ``Nat) (mkBVar 0) .default) (mkLit (.natVal 0)))
+        (mkApp (Expr.lam `secondLam (mkConst ``Nat)
+          (mkApp (mkBVar 0) (mkLit (.natVal 0))) .default) (mkLit (.natVal 1))),
+      hints := .abbrev, safety := .safe
+    }),
+    ("fun_in_let", Declaration.defnDecl {
+      name := `badFunInLet, levelParams := [], type := mkConst ``Nat,
+      value := Expr.letE `outerLet (mkConst ``Nat) (mkLit (.natVal 0))
+        (Expr.lam `innerArg (mkConst ``Nat) (mkApp (mkBVar 0) (mkLit (.natVal 0))) .default) false,
       hints := .abbrev, safety := .safe
     }),
     ("arg_lam_same_domain", Declaration.defnDecl {
