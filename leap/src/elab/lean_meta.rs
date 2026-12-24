@@ -3197,7 +3197,10 @@ impl<C: Core> Meta<C> {
                 let mod_name = im.module_name(i);
                 let ir_root = im.modules()[i].ir.root();
                 if let Some(decls) = lean_rt::images::Images::entries(ir_root, "Lean.IR.declMapExt") {
-                    let content = p.hash;
+                    // The artifact directory has been released. Its IR region retains the
+                    // section fingerprint used in lanes. Stock regions use file metadata
+                    // for their fingerprints, so keep the full content hash for them.
+                    let content = if artifact_ir(module) { im.modules()[i].ir.fingerprint } else { p.hash };
                     // The private part's entries: its private declarations' exports with the others'.
                     let private = im.olean(i).unwrap_or_else(|e| panic!("{module}'s .olean: {e}"))[2].root();
                     let exports = precompiled::exports(lean_rt::images::Images::entries(private, "Lean.exportAttr"));
@@ -6051,10 +6054,8 @@ pub(crate) fn install_module_entries<C: Core>(
     let has_cold_split = cold_entries_exts.is_some() || artifact.has_section(crate::artifact::Section::ColdEntries);
     let pending_cold = pending_cold_of(artifact, cold_entries_immutable, cold_entries_exts);
     let pending_ir = pending_ir_of(artifact, ir_immutable, ir_exts, ir_decls);
-    // A module imported in a lane and the same module in a packed dependency image
-    // must identify its native code by the same artifact (see artifact_ir_hash).
-    let content = artifact.hash;
-    if pending_ir.is_some() {
+    if let Some(ir) = &pending_ir {
+        let content = ir.hash;
         let (offset, len, entries_hash) = artifact.place(crate::artifact::Section::Entries)
             .map_err(|e| format!("{module}: {e}"))?;
         // In a multi-module build zygote, pack immutable `Section::Entries` directly into the single shared
@@ -6077,7 +6078,8 @@ pub(crate) fn install_module_entries<C: Core>(
         env::install_pending_module_entries(&mut meta.rt, module, pending_entries, content, pending_cold, has_cold_split, pending_ir);
         return Ok(());
     }
-    let (region, _) = map_region(module, crate::artifact::Section::Entries, &artifact.path, &artifact.file, artifact.directory())?;
+    // Without a separate IR section the entries contain the IR declarations.
+    let (region, content) = map_region(module, crate::artifact::Section::Entries, &artifact.path, &artifact.file, artifact.directory())?;
     let immutable = entries_immutable.unwrap_or_else(|| !lean_rt::region::holds_mutable_cells(&region));
     env::install_module_entries(&mut meta.rt, module, region, content, immutable, pending_cold, has_cold_split, None);
     Ok(())
@@ -6919,9 +6921,9 @@ pub(crate) fn run_main<C: Core>(e: &mut Elab<C>, args: &[String], app_path: &str
     meta.rt.io.start_observing_with_values(until, after_rename, after_sep);
     let result = env::run_module_main(&mut meta.rt, args, app_path).map_err(|lean_rt::interp::Trap(msg)| msg);
     meta.rt.io.clear_post_freeze_child_env();
-    meta.rt.io.clear_path_redirect();
     let record = meta.rt.io.take_observed().expect("the program's observations");
     let after_segments = meta.rt.io.take_observed_after_segments();
+    meta.rt.io.clear_path_redirect();
     let code = result?;
     std::fs::write(observed, serde_json::to_vec(&record).expect("observations as JSON")).expect("write the program's observations");
     if let Some(path) = after_out
@@ -6940,11 +6942,12 @@ pub(crate) fn install_stand_in_entries<C: Core>(
     ir_immutable: Option<bool>, ir_exts: Option<Vec<String>>, ir_decls: Option<Vec<String>>,
 ) -> Result<(), String> {
     let mut meta = Meta::enter(e).ok_or("a file build without the meta layer")?;
-    let (region, _) = map_region(module, crate::artifact::Section::Entries, &artifact.path, &artifact.file, artifact.directory())?;
+    let (region, entries_hash) = map_region(module, crate::artifact::Section::Entries, &artifact.path, &artifact.file, artifact.directory())?;
     let has_cold_split = cold_entries_exts.is_some() || artifact.has_section(crate::artifact::Section::ColdEntries);
     let pending_cold = pending_cold_of(artifact, cold_entries_immutable, cold_entries_exts);
     let pending_ir = pending_ir_of(artifact, ir_immutable, ir_exts, ir_decls);
-    env::add_stand_in_entries(&mut meta.rt, module, region.root(), artifact.hash, pending_cold, has_cold_split, pending_ir);
+    let content = pending_ir.as_ref().map_or(entries_hash, |ir| ir.hash);
+    env::add_stand_in_entries(&mut meta.rt, module, region.root(), content, pending_cold, has_cold_split, pending_ir);
     Ok(())
 }
 

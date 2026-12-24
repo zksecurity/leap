@@ -3241,6 +3241,139 @@ fn kernel_exception_environment_keeps_provisional_inductive_constants() {
     }
 }
 
+/// `bench/term-elab/TermElab.lean meta` reads constant attributes and metadata from each module's own
+/// extension entries so unrelated modules declaring the same constant name never bleed attributes
+/// (such as `defeq`, `backwardDefeq`, `protected`, or `elabWithoutExpectedType`) into each other.
+#[test]
+fn term_elab_meta_isolates_duplicate_names_across_unrelated_modules() {
+    let fixture = Project::temporary("term_elab_meta_dup");
+    let root = &fixture.0;
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let elan = std::env::var_os("ELAN_HOME").map_or_else(|| home.join(".elan"), PathBuf::from);
+    let lean = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lean");
+    let term_elab = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../bench/term-elab/TermElab.lean");
+
+    let src_dir = root.join("src");
+    let olean_dir = root.join("olean");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::create_dir_all(&olean_dir).unwrap();
+
+    let files = [
+        (
+            "ModA",
+            concat!(
+                "theorem helper : True := trivial\n",
+                "theorem T : helper = helper := rfl\n",
+                "theorem T2 : helper = helper := Eq.refl _\n",
+                "namespace NS\n",
+                "protected theorem dupProt : True := trivial\n",
+                "end NS\n",
+                "@[elab_without_expected_type] theorem dupAttr : True := trivial\n",
+                "@[elab_as_elim] theorem dupElim {motive : Nat → Prop} (h : ∀ n, motive n) (n : Nat) : motive n := h n\n",
+                "set_option allowUnsafeReducibility true in @[irreducible] theorem dupRed : True := trivial\n",
+                "theorem dupNoIdx (x : Nat) : no_index (x + 0) = x := Nat.add_zero x\n",
+            ),
+        ),
+        (
+            "ModB",
+            concat!(
+                "theorem helper : True := True.intro\n",
+                "theorem T : helper = helper := Eq.refl _\n",
+                "theorem T2 : helper = helper := rfl\n",
+                "namespace NS\n",
+                "theorem dupProt : True := True.intro\n",
+                "end NS\n",
+                "theorem dupAttr : True := True.intro\n",
+                "theorem dupElim {motive : Nat → Prop} (h : ∀ n, motive n) (n : Nat) : motive n := h n\n",
+                "theorem dupRed : True := True.intro\n",
+                "axiom dupNoIdx (x : Nat) : no_index (x + 0) = x\n",
+            ),
+        ),
+        (
+            "ModMA",
+            concat!(
+                "module\n",
+                "public theorem helper : True := trivial\n",
+                "public theorem T : helper = helper := rfl\n",
+                "public theorem T2 : helper = helper := Eq.refl _\n",
+                "public theorem dupNoIdx (x : Nat) : no_index (x + 0) = x := Nat.add_zero x\n",
+            ),
+        ),
+        (
+            "ModMB",
+            concat!(
+                "module\n",
+                "public theorem helper : True := True.intro\n",
+                "public theorem T : helper = helper := Eq.refl _\n",
+                "public theorem T2 : helper = helper := rfl\n",
+                "public axiom dupNoIdx (x : Nat) : no_index (x + 0) = x\n",
+            ),
+        ),
+    ];
+    for (name, src) in files {
+        let lean_file = src_dir.join(format!("{name}.lean"));
+        let olean_file = olean_dir.join(format!("{name}.olean"));
+        std::fs::write(&lean_file, src).unwrap();
+        let mut cmd = Command::new(&lean);
+        cmd.args(["-R"])
+            .arg(&src_dir)
+            .args(["-o"])
+            .arg(&olean_file)
+            .arg(&lean_file)
+            .env("ELAN_HOME", &elan)
+            .env_remove("LEAN_PATH");
+        let out = run_fixture_command(&mut cmd);
+        assert!(
+            out.status.success(),
+            "compiling {name} failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    let export = |label: &str, mods: &[&str]| -> PathBuf {
+        let out_dir = root.join(label);
+        let mut cmd = Command::new(&lean);
+        cmd.arg("--run")
+            .arg(&term_elab)
+            .arg("meta")
+            .arg(&out_dir)
+            .args(mods)
+            .arg("--")
+            .args(mods)
+            .env("ELAN_HOME", &elan)
+            .env("LEAN_PATH", &olean_dir);
+        let out = run_fixture_command(&mut cmd);
+        assert!(
+            out.status.success(),
+            "TermElab.lean meta ({label}) failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        out_dir
+    };
+
+    let read_mod = |dir: &std::path::Path, mod_name: &str| -> String {
+        let mods = std::fs::read_to_string(dir.join("modules.txt")).unwrap();
+        let idx = mods.lines().position(|m| m == mod_name).unwrap();
+        std::fs::read_to_string(dir.join(format!("{idx}.jsonl"))).unwrap()
+    };
+
+    for (pair_label, a, b) in [("regular", "ModA", "ModB"), ("module", "ModMA", "ModMB")] {
+        let solo_a = export(&format!("solo-{a}"), &[a]);
+        let solo_b = export(&format!("solo-{b}"), &[b]);
+        let exp_a = read_mod(&solo_a, a);
+        let exp_b = read_mod(&solo_b, b);
+        assert!(exp_a.contains("\"noIndex\":[\"dupNoIdx\"]"), "{a} missing noIndex:\n{exp_a}");
+        assert!(!exp_b.contains("\"noIndex\":[\"dupNoIdx\"]"), "{b} unexpectedly had noIndex:\n{exp_b}");
+        for (ord_label, ord) in [("ab", [a, b]), ("ba", [b, a])] {
+            let combined = export(&format!("combined-{pair_label}-{ord_label}"), &ord);
+            assert_eq!(read_mod(&combined, a), exp_a, "{pair_label}/{ord_label}: {a} differed from solo export");
+            assert_eq!(read_mod(&combined, b), exp_b, "{pair_label}/{ord_label}: {b} differed from solo export");
+        }
+    }
+}
+
 /// LSP completion matches stock Lean 4.37 on body queries (prefix, dangling dot, dot-method,
 /// dot-id, structure field, root-level aliases, deprecated tags, kinds including `whnf` fallback,
 /// snapshot isolation against later declarations, and `completionItem/resolve`) as well as header
@@ -3627,6 +3760,101 @@ end RenameNs
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// `Environment.addDeclCore` on a saved environment returned by `importModules` must preserve the
+/// pre-addition `asyncConstsMap` across `add_to_saved` so Lean's `AsyncConsts.add` does not panic
+/// on duplicate declaration names (neither on the first addition, nor on subsequent additions,
+/// multi-name inductive declarations, or `doCheck := false`).
+#[test]
+fn import_modules_add_decl_core_matches_stock_without_async_consts_panic() {
+    use std::fs;
+    let fixture = Project::temporary("import_modules_add_decl_core");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let lakefile = concat!(
+        "name = \"impadd\"\n",
+        "defaultTargets = [\"Check\"]\n\n",
+        "[[lean_lib]]\nname = \"Check\"\n",
+    );
+    let check_src = concat!(
+        "import Lean\n",
+        "open Lean\n",
+        "#eval show IO Unit from do\n",
+        "  let env ← importModules #[{ module := `Init.Core }] {}\n",
+        "  let decl1 := Declaration.thmDecl {\n",
+        "    name := `rootCheck\n",
+        "    levelParams := []\n",
+        "    type := mkConst ``True\n",
+        "    value := mkConst ``True.intro\n",
+        "  }\n",
+        "  let env1 ← match env.addDeclCore 0 0 decl1 none with\n",
+        "    | .ok e => pure e\n",
+        "    | .error _ => throw <| IO.userError \"decl1 failed\"\n",
+        "  if (env1.find? `rootCheck).isNone then throw <| IO.userError \"missing rootCheck\"\n",
+        "  let decl2 := Declaration.thmDecl {\n",
+        "    name := `rootCheck2\n",
+        "    levelParams := []\n",
+        "    type := mkConst ``True\n",
+        "    value := mkConst ``True.intro\n",
+        "  }\n",
+        "  let env2 ← match env1.addDeclCore 0 0 decl2 none with\n",
+        "    | .ok e => pure e\n",
+        "    | .error _ => throw <| IO.userError \"decl2 failed\"\n",
+        "  let indDecl := Declaration.inductDecl [] 0\n",
+        "    [⟨`RootInd, mkSort .one, [⟨`RootInd.mk, mkConst `RootInd⟩]⟩] false\n",
+        "  let env3 ← match env2.addDeclCore 0 0 indDecl none with\n",
+        "    | .ok e => pure e\n",
+        "    | .error _ => throw <| IO.userError \"indDecl failed\"\n",
+        "  let decl4 := Declaration.axiomDecl {\n",
+        "    name := `rootAx\n",
+        "    levelParams := []\n",
+        "    type := mkConst ``True\n",
+        "    isUnsafe := false\n",
+        "  }\n",
+        "  let env4 ← match env3.addDeclCore 0 0 decl4 none (doCheck := false) with\n",
+        "    | .ok e => pure e\n",
+        "    | .error _ => throw <| IO.userError \"decl4 failed\"\n",
+        "  for n in #[`rootCheck, `rootCheck2, `RootInd, `RootInd.mk, `RootInd.rec, `rootAx] do\n",
+        "    if (env4.find? n).isNone then throw <| IO.userError s!\"missing {n} in find?\"\n",
+        "  let locals := (← env4.getLocalConstantInfos).map (·.name)\n",
+        "  for n in #[`rootCheck, `rootCheck2, `RootInd, `RootInd.mk, `RootInd.rec, `rootAx] do\n",
+        "    unless locals.contains n do throw <| IO.userError s!\"missing {n} in getLocalConstantInfos\"\n",
+    );
+
+    for (label, is_leap) in [("stock", false), ("leap", true)] {
+        let ws = root.join(label);
+        fs::create_dir_all(&ws).unwrap();
+        for (rel, src) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+            ("lakefile.toml", lakefile),
+            ("Check.lean", check_src),
+        ] {
+            fs::write(ws.join(rel), src).unwrap();
+        }
+        let mut cmd = if is_leap { Command::new(&leap) } else { Command::new(&stock_lake) };
+        cmd.current_dir(&ws)
+            .args(["build", "Check"])
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        if is_leap {
+            cmd.env("HOME", &leap_home)
+                .env("LEAP_CACHE_URL", "http://127.0.0.1:9")
+                .env("LEAP_BUILD_LANES", "1")
+                .env_remove("LEAP_BUILD_CACHE");
+        }
+        let out = run_fixture_command(&mut cmd);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{label} build Check failed:\nstdout:\n{stdout}\nstderr:\n{stderr}");
+        assert!(
+            !stdout.contains("PANIC") && !stderr.contains("PANIC"),
+            "{label} printed PANIC:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+    }
 }
 
 /// Each T mentions its own copy of helper. Check both import orders, then add a
