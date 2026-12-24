@@ -41,6 +41,46 @@ struct ObservedReadBuf {
     failed: Option<i32>,
 }
 
+/// The largest file whose observed read is buffered whole ([`ObservedReadBuf`]); a larger one's bytes are hashed as Lean
+/// reads them ([`ReadCapture`]).
+const MAX_BUFFERED_READ: usize = 64 * 1024 * 1024;
+
+/// The digest of a large file's bytes, hashed as Lean reads them while value-capturing observation is enabled. It stands
+/// for the file's contents when Lean read all of them, from the start to the end.
+struct ReadCapture {
+    abs: std::path::PathBuf,
+    hasher: blake3::Hasher,
+    /// The digests of the passes a rewind followed.
+    passes: Vec<blake3::Hash>,
+    started: bool,
+    eof: bool,
+    /// Lean used bytes that no digest stands for.
+    lost: bool,
+}
+
+impl ReadCapture {
+    fn new(abs: std::path::PathBuf) -> Self {
+        Self { abs, hasher: blake3::Hasher::new(), passes: Vec::new(), started: false, eof: false, lost: false }
+    }
+    /// Lean read `bytes`, none at the end of the file; `failed` when the read failed.
+    fn read(&mut self, bytes: &[u8], failed: bool) {
+        self.started = true;
+        self.lost |= failed;
+        self.eof = bytes.is_empty() && !failed;
+        self.hasher.update(bytes);
+    }
+    /// The next read starts at the file's beginning.
+    fn rewound(&mut self) {
+        if self.started {
+            if self.eof { self.passes.push(self.hasher.finalize()); } else { self.lost = true; }
+        }
+        self.hasher.reset();
+        (self.started, self.eof) = (false, false);
+    }
+    /// The file may have changed since the bytes read so far (Lean waited for its lock).
+    fn locked(&mut self) { self.lost |= self.started; }
+}
+
 /// Captures a child process's stdout digest and exit status while value-capturing observation is enabled.
 struct SpawnCapture {
     hasher: blake3::Hasher,
@@ -57,6 +97,8 @@ enum Handle {
     File(Arc<Stream>),
     /// A read-only regular file captured lazily on first read (after any `flock`).
     ObservedRead { stream: Arc<Stream>, state: std::sync::Mutex<ObservedReadBuf> },
+    /// A read-only regular file too large to buffer, hashed as Lean reads it.
+    HashedRead { stream: Arc<Stream>, cap: Arc<std::sync::Mutex<ReadCapture>> },
     /// A child stdout pipe whose streamed bytes are hashed as Lean reads them.
     CapturedPipe { stream: Arc<Stream>, cap: Arc<std::sync::Mutex<SpawnCapture>> },
 }
@@ -115,6 +157,8 @@ pub struct Io {
     capture_bucket_id: u64,
     after_bucket_id: u64,
     spawn_captures: Vec<(u32, Arc<std::sync::Mutex<SpawnCapture>>, usize, u64)>,
+    /// The large files opened for reading while capturing, with the bucket that observes each.
+    read_captures: Vec<(Arc<std::sync::Mutex<ReadCapture>>, u64)>,
     /// Optional directory prefix redirect `(from_prefixes, to_prefix)`: paths under any `from` prefix (after
     /// lexical normalization against `current_dir`) are rewritten to `to_prefix/rel` for filesystem operations and
     /// observations. Used by `LakeOptions` so Lake's `.lake/config` cache lives under `.lake/leap/config`,
@@ -514,7 +558,7 @@ impl Io {
     ) {
         self.start_observing_inner(until, after_rename, after_sep, true);
     }
-    fn finalize_spawn_captures(&mut self, bucket_id: u64, obs: &mut Observed) {
+    fn finalize_captures(&mut self, bucket_id: u64, obs: &mut Observed) {
         if bucket_id == 0 {
             return;
         }
@@ -537,6 +581,25 @@ impl Io {
                 }
             } else {
                 i += 1;
+            }
+        }
+        let mut i = 0;
+        while i < self.read_captures.len() {
+            if self.read_captures[i].1 != bucket_id {
+                i += 1;
+                continue;
+            }
+            let (cap, _) = self.read_captures.swap_remove(i);
+            let cap = cap.lock().unwrap_or_else(|e| e.into_inner());
+            for hash in cap.passes.iter().copied().chain(cap.eof.then(|| cap.hasher.finalize())) {
+                obs.captured.record_read(cap.abs.clone(), None, CapturedReadContent::Hash(hash.to_hex().to_string()));
+            }
+            if cap.lost || cap.started && !cap.eof {
+                if self.is_contained_in_redirect_target(&cap.abs) {
+                    obs.captured.changed_paths.insert(lexical_abs(&cap.abs));
+                } else {
+                    obs.captured.incomplete = true;
+                }
             }
         }
     }
@@ -563,6 +626,7 @@ impl Io {
         self.observed_after = None;
         self.observed_after_segments.clear();
         self.spawn_captures.clear();
+        self.read_captures.clear();
         self.after_bucket_id = 0;
         self.source_relative_read = false;
         self.capture_values = capture_values;
@@ -572,7 +636,7 @@ impl Io {
         let mut obs = self.observed.take();
         if let Some(ref mut o) = obs {
             let bid = self.capture_bucket_id;
-            self.finalize_spawn_captures(bid, o);
+            self.finalize_captures(bid, o);
         }
         self.observed_until = None;
         self.observed_frozen = false;
@@ -586,6 +650,7 @@ impl Io {
     pub fn take_observed_after_segments(&mut self) -> Vec<Observed> {
         self.observed_after = None;
         self.spawn_captures.clear();
+        self.read_captures.clear();
         std::mem::take(&mut self.observed_after_segments)
     }
     /// Mark whether subsequent `IO.FS.Handle.mk` reads originate from builtin static-relative `include_str`,
@@ -640,7 +705,7 @@ impl Io {
             self.observed_frozen = true;
             if let Some(mut o) = self.observed.take() {
                 let bid = self.capture_bucket_id;
-                self.finalize_spawn_captures(bid, &mut o);
+                self.finalize_captures(bid, &mut o);
                 self.observed = Some(o);
             }
         }
@@ -665,7 +730,7 @@ impl Io {
         } else if self.observed_after_sep.as_ref().is_some_and(|sep| abs == *sep) {
             if let Some(mut cur) = self.observed_after.take() {
                 let bid = self.after_bucket_id;
-                self.finalize_spawn_captures(bid, &mut cur);
+                self.finalize_captures(bid, &mut cur);
                 self.observed_after_segments.push(cur);
             }
             self.after_bucket_id = self.after_bucket_id.max(self.capture_bucket_id).wrapping_add(1).max(1);
@@ -979,7 +1044,7 @@ fn handle<'a>(h: Ref<'a, HandleObj>) -> &'a Handle {
 /// The C stream of handle `h`, or the error of a handle that has none (the standard output and error).
 fn stream(h: Ref<HandleObj>) -> Result<Arc<Stream>, R<Obj>> {
     match handle(h) {
-        Handle::File(fp) | Handle::ObservedRead { stream: fp, .. } | Handle::CapturedPipe { stream: fp, .. } => Ok(Arc::clone(fp)),
+        Handle::File(fp) | Handle::ObservedRead { stream: fp, .. } | Handle::HashedRead { stream: fp, .. } | Handle::CapturedPipe { stream: fp, .. } => Ok(Arc::clone(fp)),
         Handle::Std(_) => Err(fail(io_error(libc::EBADF, None))),
     }
 }
@@ -1036,11 +1101,15 @@ crate::prim! {
         // Opening a regular file, or creating one, does not wait for another process (a FIFO's open does).
         let meta_res = std::fs::metadata(&resolved);
         let regular = meta_res.as_ref().map_or(true, |m| m.is_file());
+        let mut hashed = false;
         let capture_regular = if rt.io.is_capturing_values() && matches!(mode, 0 | 3) {
             let abs = absolute_path(&resolved);
             if mode == 0 {
                 match meta_res {
-                    Ok(ref m) if m.is_file() && m.len() <= 64 * 1024 * 1024 => Some(abs),
+                    Ok(ref m) if m.is_file() => {
+                        hashed = m.len() > MAX_BUFFERED_READ as u64;
+                        Some(abs)
+                    }
                     Err(ref e) => {
                         let k = kind_tag_of_meta(Err(e.kind()));
                         observe(rt, |o| o.captured.record_read(abs, None, CapturedReadContent::Kind(k)));
@@ -1085,7 +1154,12 @@ crate::prim! {
                         }
                     });
                 }
-                let h = if let Some(abs) = capture_regular {
+                let h = if hashed && let Some(abs) = capture_regular {
+                    let cap = Arc::new(std::sync::Mutex::new(ReadCapture::new(abs)));
+                    let bucket = rt.io.active_bucket_id();
+                    rt.io.read_captures.push((Arc::clone(&cap), bucket));
+                    Handle::HashedRead { stream: Arc::new(stream), cap }
+                } else if let Some(abs) = capture_regular {
                     Handle::ObservedRead {
                         stream: Arc::new(stream),
                         state: std::sync::Mutex::new(ObservedReadBuf {
@@ -1121,7 +1195,7 @@ fn write_bytes<H: Host>(rt: &mut Rt<H>, h: Ref<HandleObj>, b: &[u8]) -> R<Obj> {
                 Err(e) => fail(io_error(e.raw_os_error().unwrap_or(libc::EIO), None)),
             }
         }
-        Handle::File(fp) | Handle::ObservedRead { stream: fp, .. } | Handle::CapturedPipe { stream: fp, .. } => {
+        Handle::File(fp) | Handle::ObservedRead { stream: fp, .. } | Handle::HashedRead { stream: fp, .. } | Handle::CapturedPipe { stream: fp, .. } => {
             let (fp, b) = (Arc::clone(fp), b.to_vec());
             let (all, e) = on_stream(rt, &Arc::clone(&fp), move || fp.write(&b))?;
             if all { unit() } else { fail(io_error(e, None)) }
@@ -1165,7 +1239,7 @@ crate::prim! {
                     Err(e) => fail(io_error(e.raw_os_error().unwrap_or(libc::EIO), None)),
                 }
             }
-            Handle::File(fp) | Handle::ObservedRead { stream: fp, .. } | Handle::CapturedPipe { stream: fp, .. } => {
+            Handle::File(fp) | Handle::ObservedRead { stream: fp, .. } | Handle::HashedRead { stream: fp, .. } | Handle::CapturedPipe { stream: fp, .. } => {
                 let fp = Arc::clone(fp);
                 let (r, e) = on_stream(rt, &Arc::clone(&fp), move || fp.flush())?;
                 if r == 0 { unit() } else { fail(io_error(e, None)) }
@@ -1180,13 +1254,12 @@ fn read_all_observed<H: Host>(
     fp: &Arc<Stream>,
     abs: &std::path::Path,
 ) -> Result<Vec<u8>, i32> {
-    const MAX_CAPTURE_BYTES: usize = 64 * 1024 * 1024;
     let mut bytes = Vec::new();
     let mut chunk = Vec::new();
     loop {
         let (eof, e) = fp.read(&mut chunk, 65536);
         if !chunk.is_empty() {
-            if bytes.len().saturating_add(chunk.len()) > MAX_CAPTURE_BYTES {
+            if bytes.len().saturating_add(chunk.len()) > MAX_BUFFERED_READ {
                 if rt.io.is_contained_in_redirect_target(abs) {
                     let lex = lexical_abs(abs);
                     observe(rt, |o| { o.captured.changed_paths.insert(lex); });
@@ -1270,6 +1343,9 @@ crate::prim! {
             let (eof, e) = fp.read(&mut buf, n);
             (buf, eof, e)
         })?;
+        if let Handle::HashedRead { cap, .. } = handle(h) {
+            cap.lock().unwrap_or_else(|e| e.into_inner()).read(&buf, buf.is_empty() && !eof);
+        }
         if let Some(cap) = pipe_cap {
             let mut g = cap.lock().unwrap_or_else(|e| e.into_inner());
             if !buf.is_empty() {
@@ -1314,6 +1390,9 @@ crate::prim! {
         };
         let fp = stream!(h);
         let (bytes, failed) = on_stream(rt, &Arc::clone(&fp), move || fp.get_line())?;
+        if let Handle::HashedRead { cap, .. } = handle(h) {
+            cap.lock().unwrap_or_else(|e| e.into_inner()).read(&bytes, failed.is_some());
+        }
         if let Some(cap) = pipe_cap {
             let mut g = cap.lock().unwrap_or_else(|e| e.into_inner());
             if failed.is_some() {
@@ -1334,7 +1413,7 @@ crate::prim! {
     pub(crate) fn is_tty(rt, h: Ref<HandleObj>, _w: Erased) -> bool {
         let fd = match handle(h) {
             Handle::Std(fd) => *fd,
-            Handle::File(fp) | Handle::ObservedRead { stream: fp, .. } | Handle::CapturedPipe { stream: fp, .. } => fp.fileno(),
+            Handle::File(fp) | Handle::ObservedRead { stream: fp, .. } | Handle::HashedRead { stream: fp, .. } | Handle::CapturedPipe { stream: fp, .. } => fp.fileno(),
         };
         Ok(leap_sys::process::isatty(fd))
     }
@@ -1363,6 +1442,9 @@ crate::prim! {
         }
         let fp = stream!(h);
         let (result, error) = on_stream(rt, &Arc::clone(&fp), move || fp.rewind())?;
+        if result == 0 && let Handle::HashedRead { cap, .. } = handle(h) {
+            cap.lock().unwrap_or_else(|e| e.into_inner()).rewound();
+        }
         if result == 0 { unit() } else { fail(io_error(error, None)) }
     }
 }
@@ -1386,6 +1468,9 @@ fn flock<H: Host>(rt: &mut Rt<H>, h: Ref<HandleObj>, op: i32) -> Result<(i32, i3
 }
 /// Refresh any pre-lock buffer after acquiring `flock` while preserving the logical read offset `pos`.
 fn on_lock_acquired<H: Host>(rt: &mut Rt<H>, h: Ref<HandleObj>) {
+    if let Handle::HashedRead { cap, .. } = handle(h) {
+        cap.lock().unwrap_or_else(|e| e.into_inner()).locked();
+    }
     if let Handle::ObservedRead { stream, state } = handle(h) {
         let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(old) = st.buf.take() {
@@ -2622,15 +2707,16 @@ mod tests {
         assert!(io.active_post_freeze_child_env().is_empty());
     }
 
+    struct NoHost;
+    impl Host for NoHost {
+        fn can_hold_local_handles(&self) -> bool { false }
+        fn ext_tag(_: &mut Rt<Self>, _: Ref<'_>) -> R<usize> { unreachable!() }
+        fn ext_proj<'a>(_: &mut Rt<Self>, _: Ref<'a>, _: usize) -> R<Ref<'a>> { unreachable!() }
+        fn ext_sproj(_: &mut Rt<Self>, _: Ref<'_>, _: usize, _: usize) -> R<u64> { unreachable!() }
+    }
+
     #[test]
     fn rename_if_new_checks_reader_side_effect_and_observes_paths() {
-        struct NoHost;
-        impl Host for NoHost {
-            fn can_hold_local_handles(&self) -> bool { false }
-            fn ext_tag(_: &mut Rt<Self>, _: Ref<'_>) -> R<usize> { unreachable!() }
-            fn ext_proj<'a>(_: &mut Rt<Self>, _: Ref<'a>, _: usize) -> R<Ref<'a>> { unreachable!() }
-            fn ext_sproj(_: &mut Rt<Self>, _: Ref<'_>, _: usize, _: usize) -> R<u64> { unreachable!() }
-        }
         let dir = std::env::temp_dir().join(format!("leap-rename-if-new-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2665,5 +2751,79 @@ mod tests {
         assert!(obs.captured.changed_paths.contains(&absolute_path(&dst)));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The result of `prim`, an IO action, applied to `args`.
+    fn run_io(rt: &mut Rt<NoHost>, prim: crate::interp::Prim<NoHost>, args: &[u64]) -> Obj {
+        let word = (prim.imp)(rt, args).map_err(|t| t.0).unwrap();
+        let result = <Obj as crate::typed::Plain>::decode(word).unwrap();
+        assert_eq!(result.borrow().tag(), 0, "the action failed");
+        result.borrow().field(0).to_owned()
+    }
+
+    #[test]
+    fn a_large_file_is_observed_by_the_digest_of_its_whole_read() {
+        use std::os::unix::fs::FileExt;
+        let path = std::env::temp_dir().join(format!("leap-large-read-{}", std::process::id()));
+        let len = MAX_BUFFERED_READ as u64 + 5000;
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(len).unwrap();
+        file.write_all_at(b"end", len - 3).unwrap();
+        let digest = |path: &std::path::Path| CapturedReadContent::Hash(blake3::hash(&std::fs::read(path).unwrap()).to_hex().to_string());
+        let name = Obj::string(path.to_str().unwrap());
+        let open = |rt: &mut Rt<NoHost>| run_io(rt, handle_mk(), &[name.borrow().addr() as u64, 0]);
+        let size = |bytes: &Obj| bytes.borrow().downcast::<crate::containers::ByteArray>().unwrap().as_slice().len() as u64;
+        let read_to = |rt: &mut Rt<NoHost>, h: &Obj, end: u64| {
+            let mut at = 0;
+            while at < end {
+                let n = size(&run_io(rt, read(), &[h.borrow().addr() as u64, 1 << 20]));
+                if n == 0 { break; }
+                at += n;
+            }
+            at
+        };
+        let observe = |act: &dyn Fn(&mut Rt<NoHost>)| {
+            let mut rt = Rt::new(NoHost);
+            rt.io.start_observing_with_values(None, None, None);
+            act(&mut rt);
+            rt.io.take_observed().unwrap().captured
+        };
+        let abs = absolute_path(&path);
+
+        let whole = observe(&|rt| { let h = open(rt); assert_eq!(read_to(rt, &h, u64::MAX), len); });
+        assert!(!whole.incomplete && whole.changed_paths.is_empty());
+        assert!(whole.read.get(&abs).is_some_and(|(_, content)| *content == digest(&path)));
+
+        let part = observe(&|rt| { let h = open(rt); read_to(rt, &h, len - 5000); });
+        assert!(part.incomplete && part.read.is_empty());
+
+        let unread = observe(&|rt| { open(rt); });
+        assert!(!unread.incomplete && unread.read.is_empty(), "nothing stands for the contents of a file opened alone");
+
+        let twice = observe(&|rt| {
+            let h = open(rt);
+            read_to(rt, &h, u64::MAX);
+            run_io(rt, rewind(), &[h.borrow().addr() as u64]);
+            read_to(rt, &h, u64::MAX);
+        });
+        assert!(!twice.incomplete && twice.changed_paths.is_empty() && twice.read.contains_key(&abs));
+
+        let after_part = observe(&|rt| {
+            let h = open(rt);
+            read_to(rt, &h, 1 << 20);
+            run_io(rt, rewind(), &[h.borrow().addr() as u64]);
+            read_to(rt, &h, u64::MAX);
+        });
+        assert!(after_part.incomplete, "the bytes of the first pass have no digest");
+
+        let changed = observe(&|rt| {
+            let h = open(rt);
+            read_to(rt, &h, u64::MAX);
+            file.write_all_at(b"END", len - 3).unwrap();
+            run_io(rt, rewind(), &[h.borrow().addr() as u64]);
+            read_to(rt, &h, u64::MAX);
+        });
+        assert!(changed.changed_paths.contains(&abs));
+        std::fs::remove_file(&path).unwrap();
     }
 }
