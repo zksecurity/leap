@@ -3621,7 +3621,6 @@ impl Workspace {
         let (bytes, catalog_obs_orig, catalog_snap) = plan_cache::lookup_value_with_snapshot(&catalog_entry, given)?;
         let mut plan_obs = catalog_obs_orig.clone();
         let catalog: crate::build::plan::WorkspaceCatalog = serde_json::from_slice(&bytes).ok()?;
-        *self.last_catalog.borrow_mut() = Some(catalog.clone());
         let result = crate::build::plan::resolve_targets_from_catalog(&catalog, targets, &self.kept(), &self.dir);
         if !matches!(result, crate::build::plan::CatalogResolve::Fallback) && !*announced_resolving {
             if !Self::check_git_checkouts(&catalog.git_checkouts, cfg) {
@@ -3643,6 +3642,7 @@ impl Workspace {
                 checked_paths,
                 real_paths,
             } => {
+                *self.last_catalog.borrow_mut() = Some(catalog);
                 if !is_no_targets {
                     let _ = write_atomic(diag_plan_path, &plan_bytes);
                 }
