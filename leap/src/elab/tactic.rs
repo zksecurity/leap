@@ -464,11 +464,16 @@ impl<C: Core> Elab<C> {
         }
         // The handler Lean's `expandEval` runs for the kind records its declaration: a macro once it expanded, a
         // tactic elaborator that is not builtin once it succeeded.
-        // A macro's record comes before its expansion runs; when the native elaborator does not take the kind, the
-        // handler search below records the macro that applies instead.
+        // A macro's record comes before its expansion runs; when a non-core macro or tactic elaborator applies,
+        // delegate to `lean_meta_tactic` so it runs before any native fast path.
         let handler = self.lean_tactic_handler(k)?;
+        if handler.has_non_core {
+            if let Some(result) = self.lean_meta_tactic(stx, goals) {
+                return result;
+            }
+        }
         let mut before_record = None;
-        if let Some((decl, true)) = handler
+        if let Some((decl, true)) = handler.record
             && self.adds_extra_mod_uses(decl, true)?
         {
             before_record = Some(self.save_elab());
@@ -486,7 +491,7 @@ impl<C: Core> Elab<C> {
             let msg = format!("Tactic `{}` has not been implemented", self.m.st_ref().names.display(k));
             return self.with_ref(stx, |_| err(msg));
         }
-        if let (Some((decl, false)), Ok(())) = (handler, &r) {
+        if let (Some((decl, false)), Ok(())) = (handler.record, &r) {
             self.record_extra_mod_use_from_decl(decl, true)?;
         }
         r
@@ -2282,7 +2287,7 @@ impl<C: Core> Elab<C> {
     /// alternatives (the syntax evaluated with all of them).
     fn get_elem_extensible(&mut self, goals: &mut Goals) -> R<()> {
         let ext = self.k.tactic_get_elem_extensible;
-        if !self.module_macros_for(ext).is_empty() {
+        if !self.module_macros_for(ext).is_empty() || self.lean_tactic_handler(ext)?.has_non_core {
             let stx = Syntax::node(ext, vec![Syntax::atom("get_elem_tactic_extensible")]);
             return self.eval_tactic(&stx, goals);
         }

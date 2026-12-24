@@ -113,6 +113,17 @@ use lean_rt::name::{NameKey, NameMap, NameRef, to_string as name_string};
 use lean_rt::obj::*;
 use rustc_hash::FxHashMap;
 
+/// Cached handler info for a tactic syntax kind (`lean_tactic_handler`).
+#[derive(Clone, Copy, Debug)]
+pub(in crate::elab) struct TacticHandler {
+    /// The declaration Lean's `expandEval` records when the native elaborator takes the kind:
+    /// the latest applicable macro (`true`), else its latest non-builtin tactic elaborator (`false`).
+    pub record: Option<(Name, bool)>,
+    /// Whether any applicable macro or tactic elaborator for the kind comes from outside Lean's core
+    /// (`Init`, `Std`, `Lean`, `Lake`), so native fast paths yield to `lean_meta_tactic`.
+    pub has_non_core: bool,
+}
+
 /// IR functions the host calls.
 /// Lean core's command elaborators the native elaborator leaves to Lean's code.
 #[derive(Default, Clone, Copy)]
@@ -8928,6 +8939,7 @@ impl<C: Core> Elab<C> {
             match meta.core_run(core, &kind, |meta| meta.run_command(f, l)) {
                 Ok(Some(recs)) => {
                     drop(meta);
+                    self.invalidate_tactic_handlers();
                     self.take_records(recs)?;
                     self.commit_aux_since(before)?;
                     return Ok(CommandStep::Ran);
@@ -8970,7 +8982,10 @@ impl<C: Core> Elab<C> {
         });
         drop(meta);
         match out {
-            Ok(Some(recs)) => self.take_records(recs),
+            Ok(Some(recs)) => {
+                self.invalidate_tactic_handlers();
+                self.take_records(recs)
+            }
             Ok(None) => err(format!("unexpected syntax {label}")),
             Err(msg) => err(msg),
         }
@@ -9038,7 +9053,10 @@ impl<C: Core> Elab<C> {
         });
         drop(meta);
         match out {
-            Ok(Some(recs)) => self.take_records(recs),
+            Ok(Some(recs)) => {
+                self.invalidate_tactic_handlers();
+                self.take_records(recs)
+            }
             Ok(None) => err(format!("unexpected syntax {label}")),
             Err(msg) => err(msg),
         }
@@ -9785,7 +9803,10 @@ impl<C: Core> Elab<C> {
         let ran = meta.run_attribute(decl, n, inst);
         drop(meta);
         Some(match ran {
-            Ok(Some(recs)) => self.take_records(recs),
+            Ok(Some(recs)) => {
+                self.invalidate_tactic_handlers();
+                self.take_records(recs)
+            }
             Ok(None) => err(format!("attribute {name} rejects its syntax")),
             Err(msg) => err(msg),
         })
@@ -9807,7 +9828,10 @@ impl<C: Core> Elab<C> {
         });
         drop(meta);
         match ran {
-            Ok(Some(recs)) => self.take_records(recs),
+            Ok(Some(recs)) => {
+                self.invalidate_tactic_handlers();
+                self.take_records(recs)
+            }
             Ok(None) => err("attribute erasure rejects its syntax"),
             Err(msg) => err(msg),
         }
@@ -10188,10 +10212,17 @@ impl<C: Core> Elab<C> {
         Ok(())
     }
 
-    /// The handler Lean's `expandEval` runs for a tactic of kind `kind` whose declaration it records: the latest
-    /// macro of the kind (`true`), else its latest tactic elaborator when that is not builtin (`false`).
-    pub(in crate::elab) fn lean_tactic_handler(&mut self, kind: crate::name::Name) -> R<Option<(crate::name::Name, bool)>> {
-        let key = (self.module, kind, self.active_namespaces_hash(), true);
+    /// Clear memoized tactic/macro handler lookups after an attribute, macro, command or scope change
+    /// that can alter the active entries for the current module.
+    pub(in crate::elab) fn invalidate_tactic_handlers(&mut self) {
+        self.lean_handlers.clear();
+        self.macro_candidates_of.clear();
+    }
+
+    /// The handler Lean's `expandEval` runs for a tactic of kind `kind` whose declaration it records,
+    /// together with whether any applicable macro or tactic elaborator comes from outside Lean's core.
+    pub(in crate::elab) fn lean_tactic_handler(&mut self, kind: crate::name::Name) -> R<TacticHandler> {
+        let key = (self.module, kind, self.active_namespaces_hash(), self.records_exporting());
         if let Some(&h) = self.lean_handlers.get(&key) { return Ok(h); }
         let h = self.lean_tactic_handler_uncached(kind)?;
         self.lean_handlers.insert(key, h);
@@ -10205,23 +10236,36 @@ impl<C: Core> Elab<C> {
         h.finish()
     }
 
-    fn lean_tactic_handler_uncached(&mut self, kind: crate::name::Name) -> R<Option<(crate::name::Name, bool)>> {
-        let Some(mut meta) = Meta::enter(self) else { return Ok(None) };
+    fn lean_tactic_handler_uncached(&mut self, kind: crate::name::Name) -> R<TacticHandler> {
+        let Some(mut meta) = Meta::enter(self) else {
+            return Ok(TacticHandler { record: None, has_non_core: false });
+        };
         let key = NameRef(syntax::lean_name_ref(&mut meta.rt.host, kind));
         let macros = take_keyed_table(&mut meta.rt, Table::Macros);
-        let m = meta.applicable(Table::Macros, &macros, key).into_iter().next();
+        let ms = meta.applicable(Table::Macros, &macros, key);
+        let non_core_macro = ms.iter().any(|&f| !meta.is_core(&macros, key, f));
+        let first_macro = ms.into_iter().next();
         put_keyed_table(&mut meta.rt, Table::Macros, macros);
-        let found = match m {
-            Some(f) => Some((f, true)),
-            None => {
+        let (record, non_core_tactic) = match first_macro {
+            Some(f) if non_core_macro => (Some((f, true)), false),
+            first_macro => {
                 let tactics = take_keyed_table(&mut meta.rt, Table::Tactics);
-                let t = meta.applicable(Table::Tactics, &tactics, key).into_iter().next()
-                    .filter(|&f| !tactics.get(&key).into_iter().flatten().any(|e| e.0 == f && e.2 == usize::MAX));
+                let ts = meta.applicable(Table::Tactics, &tactics, key);
+                let non_core_tactic = ts.iter().any(|&f| !meta.is_core(&tactics, key, f));
+                let record = match first_macro {
+                    Some(f) => Some((f, true)),
+                    None => ts.into_iter().next()
+                        .filter(|&f| !tactics.get(&key).into_iter().flatten().any(|e| e.0 == f && e.2 == usize::MAX))
+                        .map(|f| (f, false)),
+                };
                 put_keyed_table(&mut meta.rt, Table::Tactics, tactics);
-                t.map(|f| (f, false))
+                (record, non_core_tactic)
             }
         };
-        Ok(found.map(|(f, is_macro)| (meta.decl_name(f), is_macro)))
+        Ok(TacticHandler {
+            record: record.map(|(f, is_macro)| (meta.decl_name(f), is_macro)),
+            has_non_core: non_core_macro || non_core_tactic,
+        })
     }
 
     /// The entries `recordExtraModUseFromDecl decl isMeta` makes under the current exporting view, memoized.
@@ -10758,7 +10802,7 @@ impl<C: Core> Elab<C> {
     /// The macros of `kind` that apply in the current scope, the latest first: their functions, whether builtin, and
     /// their declarations.
     pub(in crate::elab) fn macro_candidates(&mut self, kind: crate::name::Name) -> std::rc::Rc<[(u32, bool, crate::name::Name)]> {
-        let key = (self.module, kind, self.active_namespaces_hash());
+        let key = (self.module, kind, self.active_namespaces_hash(), self.records_exporting());
         if let Some(c) = self.macro_candidates_of.get(&key) {
             return c.clone();
         }

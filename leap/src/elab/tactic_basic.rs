@@ -1195,6 +1195,13 @@ impl<C: Core> Elab<C> {
     /// `apply And.intro <;> trivial`, `apply True.intro`, `decide`, `contradiction`, `rfl`,
     /// `assumption`.
     pub(super) fn tac_trivial(&mut self, goals: &mut Goals) -> R<()> {
+        let k = self.k.tactic_trivial;
+        if !self.module_macros_for(k).is_empty() || self.lean_tactic_handler(k)?.has_non_core {
+            let stx = Syntax::node(k, vec![Syntax::atom("trivial")]);
+            if let Some(r) = self.lean_meta_tactic(&stx, goals) {
+                return r;
+            }
+        }
         let and_intro = self.m.n("And.intro");
         let Err(and) = self.backtracking(goals, |me, gs| {
             let g = me.main_goal_pub(gs)?;
