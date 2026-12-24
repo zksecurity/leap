@@ -1152,8 +1152,11 @@ fn halfway_workspace_image() {
     fs::create_dir(dir.join("App")).unwrap();
     write("lean-toolchain", include_str!("../../lean-meta/lean-toolchain"));
     write("lakefile.toml", "name = \"App\"\n[[lean_lib]]\nname = \"App\"\n");
-    let mut imports = String::from("module\n");
-    for i in 0..40 {
+    let proof = |body: &str| write("App/B0.lean",
+        &format!("module\npublic abbrev b0 := 0\npublic theorem zero_eq : b0 = 0 := {body}\n"));
+    proof("rfl");
+    let mut imports = String::from("module\npublic import App.B0\n");
+    for i in 1..40 {
         let prev = if i < 2 { String::new() } else { format!("public import App.B{}\n", i - 2) };
         write(&format!("App/B{i}.lean"), &format!("module\n{prev}public abbrev b{i} := {i}\n"));
         imports.push_str(&format!("public import App.B{i}\n"));
@@ -1169,6 +1172,9 @@ fn halfway_workspace_image() {
     assert!((20..40).contains(&(sections - tc_len)), "{sections} sections over {tc_len} dependencies");
 
     fs::remove_dir_all(image).unwrap();
+    // The 19 importers of B0 cannot look up their cache entries until
+    // its proof is rebuilt. The unchanged interface lets them all hit.
+    proof("by rfl");
     write("App/Other.lean", "module\npublic abbrev other := 1\n");
     write("App/Test.lean", &format!("{imports}public import App.Other\npublic theorem test : b0 + b39 + other = 40 := rfl\n"));
     build_projected_fixture(dir, "+App.Test");
