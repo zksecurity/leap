@@ -16894,6 +16894,7 @@ fn add_inductive_decl<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>, nested_fron
     match rt.elab().add_lean_inductive(lparams, nparams, types, unsafe_) {
         Ok(names) => {
             added_constants(rt, &names, call.state)?;
+            register_decl_name_prefixes(rt, call.decl, call.state)?;
             Ok(Obj::<lean_rt::view::IoResult<Any>>::ok(Obj::scalar(0)))
         }
         Err(e) => {
@@ -17208,9 +17209,8 @@ fn check_staged_add_decl<C: Core>(
 }
 
 /// Register the proper string-only namespace prefixes of `decl.getNames` (`Lean/AddDecl.lean:60-72,124`)
-/// directly on the caller's `Core.State.env` (`namespacesExt`), before any declaration validation or kernel
-/// check, so `(← getEnv).isNamespace` observes them immediately (including in a `catch` block) and drops
-/// them when the caller restores a saved environment via `setEnv`.
+/// directly on the caller's `Core.State.env` (`namespacesExt`), so `(← getEnv).isNamespace` observes them
+/// immediately and drops them when the caller restores a saved environment via `setEnv`.
 fn register_decl_name_prefixes<C: Core>(rt: &mut Rt<H<C>>, d: Ref<'_>, state: CoreRef<'_>) -> R<()> {
     let mut raw_names: smallvec::SmallVec<[Name; 8]> = smallvec::SmallVec::new();
     match if d.is_scalar() { 4 } else { d.obj_tag() } {
@@ -17279,8 +17279,8 @@ fn register_decl_name_prefixes<C: Core>(rt: &mut Rt<H<C>>, d: Ref<'_>, state: Co
         .map(|p| super::syntax::lean_name_owned(&mut rt.host, p))
         .collect();
     state.take_with(rt, |rt, st| {
-        let mut st = st.into_mut();
         let mut env = st.borrow().env().to_owned();
+        let mut st = st.into_mut();
         st.set_env(Obj::scalar(0));
         for ns in lean_prefixes {
             env = lean_rt::calls::register_namespace(rt, env, ns)?;
@@ -17292,8 +17292,14 @@ fn register_decl_name_prefixes<C: Core>(rt: &mut Rt<H<C>>, d: Ref<'_>, state: Co
 
 fn add_decl_active<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>, opts: Ref<'_, lean::Options>, async_check: bool, nested_frontend: bool) -> R<Obj<lean_rt::view::IoResult<Any>>> {
     let d = call.decl;
-    register_decl_name_prefixes(rt, d, call.state)?;
-    match if d.is_scalar() { 4 } else { d.obj_tag() } {
+    let tag = if d.is_scalar() { 4 } else { d.obj_tag() };
+    // Non-inductive declarations register their namespace prefixes up front as Lean's `addDecl` does
+    // (`Lean/AddDecl.lean:124`). Inductive declarations register theirs only after the kernel accepts
+    // them so a refused inductive leaves nothing behind (`POLICIES.md`).
+    if tag != 6 {
+        register_decl_name_prefixes(rt, d, call.state)?;
+    }
+    match tag {
         0..=3 | 5 => {}
         6 => {
             if let Err(error) = warn_if_uses_sorry(rt, call, 0)? {

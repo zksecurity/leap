@@ -3629,10 +3629,11 @@ end RenameNs
     );
 }
 
-/// Environment mutations made within a command (`addDecl` prefix namespaces on both failing and
-/// succeeding declarations, and forwarded native `elabCommand` namespaces / `meta` marks) are
+/// Environment mutations made within a command (`addDecl` prefix namespaces on succeeding and
+/// failing declarations, and forwarded native `elabCommand` namespaces / `meta` marks) are
 /// visible immediately in the command's `Environment`, disappear on `setEnv saved`, and never
-/// leak into later commands or exported module records, matching stock Lean 4.37.
+/// leak into later commands or exported module records. A refused inductive declaration leaves
+/// nothing behind (`POLICIES.md`), neither inside the `catch` nor in later commands or exports.
 #[test]
 fn env_mutations_visible_immediately_and_reverted_on_set_env() {
     use std::fs;
@@ -3646,113 +3647,198 @@ fn env_mutations_visible_immediately_and_reverted_on_set_env() {
         "[[lean_lib]]\nname = \"Probe\"\n",
         "[[lean_lib]]\nname = \"CheckImport\"\n",
     );
-    let probe_src = concat!(
-        "import Lean\n",
-        "open Lean Elab Command\n",
-        "set_option Elab.async false\n\n",
-        "-- 1. Failing inductive `addDecl`, caught and restored via `setEnv`.\n",
-        "run_cmd do\n",
-        "  let t := mkConst `FailInd\n",
-        "  let xs := mkApp (mkConst `List [.zero]) t\n",
-        "  let decl := Declaration.inductDecl [] 0\n",
-        "    [⟨`FailInd, mkSort .one, [⟨`FailInd.mk, mkForall `x .default (mkApp xs t) t⟩]⟩] false\n",
-        "  liftCoreM do\n",
-        "    let saved ← getEnv\n",
-        "    let b := saved.isNamespace `FailInd\n",
-        "    let mut c := false\n",
-        "    try\n",
-        "      addDecl decl\n",
-        "    catch _ =>\n",
-        "      c := (← getEnv).isNamespace `FailInd\n",
-        "    setEnv saved\n",
-        "    let r := (← getEnv).isNamespace `FailInd\n",
-        "    unless !b && c && !r do throwError s!\"ind mismatch: b={b} c={c} r={r}\"\n\n",
-        "-- 2. Failing definition `addDecl` with namespace prefix, caught and restored.\n",
-        "run_cmd do\n",
-        "  let decl := Declaration.defnDecl {\n",
-        "    name := `FailDefNs.bad\n",
-        "    levelParams := []\n",
-        "    type := mkConst ``Bool\n",
-        "    value := mkNatLit 1\n",
-        "    hints := .opaque\n",
-        "    safety := .safe\n",
-        "  }\n",
-        "  liftCoreM do\n",
-        "    let saved ← getEnv\n",
-        "    let b := saved.isNamespace `FailDefNs\n",
-        "    let mut c := false\n",
-        "    try\n",
-        "      addDecl decl\n",
-        "    catch _ =>\n",
-        "      c := (← getEnv).isNamespace `FailDefNs\n",
-        "    setEnv saved\n",
-        "    let r := (← getEnv).isNamespace `FailDefNs\n",
-        "    unless !b && c && !r do throwError s!\"def mismatch: b={b} c={c} r={r}\"\n\n",
-        "-- 3. Succeeding `addDecl`: reverted vs kept.\n",
-        "run_cmd do\n",
-        "  let revDecl := Declaration.axiomDecl { name := `AxRevertNs.v, levelParams := [], type := mkConst ``Nat, isUnsafe := false }\n",
-        "  let keepDecl := Declaration.axiomDecl { name := `AxKeepNs.v, levelParams := [], type := mkConst ``Nat, isUnsafe := false }\n",
-        "  liftCoreM do\n",
-        "    let saved ← getEnv\n",
-        "    addDecl revDecl\n",
-        "    let afterRev := (← getEnv).isNamespace `AxRevertNs\n",
-        "    setEnv saved\n",
-        "    let restRev := (← getEnv).isNamespace `AxRevertNs\n",
-        "    unless afterRev && !restRev do throwError s!\"axRev mismatch: after={afterRev} rest={restRev}\"\n",
-        "    addDecl keepDecl\n",
-        "    let afterKeep := (← getEnv).isNamespace `AxKeepNs\n",
-        "    unless afterKeep do throwError s!\"axKeep mismatch: after={afterKeep}\"\n\n",
-        "-- 4. Forwarded native commands (`elabCommand`) reverted via `setEnv`.\n",
-        "run_cmd do\n",
-        "  let saved ← getEnv\n",
-        "  let scopes ← getScopes\n",
-        "  elabCommand (← `(def FwdDefNs.v : Nat := 1))\n",
-        "  let midDef := (← getEnv).isNamespace `FwdDefNs\n",
-        "  elabCommand (← `(namespace FwdNs))\n",
-        "  let midNs := (← getEnv).isNamespace `FwdNs\n",
-        "  setEnv saved\n",
-        "  modify fun s => { s with scopes := scopes }\n",
-        "  let restNs := (← getEnv).isNamespace `FwdNs\n",
-        "  let restDef := (← getEnv).isNamespace `FwdDefNs\n",
-        "  unless midNs && midDef && !restNs && !restDef do\n",
-        "    throwError s!\"fwd mismatch: midNs={midNs} midDef={midDef} restNs={restNs} restDef={restDef}\"\n\n",
-        "-- 5. Next command observes none of the reverted namespaces and sees `AxKeepNs`.\n",
-        "run_cmd do\n",
-        "  let env ← getEnv\n",
-        "  for n in #[`FailInd, `FailDefNs, `AxRevertNs, `FwdNs, `FwdDefNs] do\n",
-        "    if env.isNamespace n then throwError s!\"reverted namespace leaked to next command: {n}\"\n",
-        "  unless env.isNamespace `AxKeepNs do throwError \"kept namespace missing in next command\"\n\n",
-        "-- 6. Re-registering a previously reverted namespace must still take effect and export.\n",
-        "namespace FwdNs\n",
-        "def realVal : Nat := 7\n",
-        "end FwdNs\n",
-    );
-    let check_import_src = concat!(
-        "import Lean\n",
-        "import Probe\n",
-        "open Lean in\n",
-        "run_cmd do\n",
-        "  let env ← getEnv\n",
-        "  for n in #[`FailInd, `FailDefNs, `AxRevertNs, `FwdDefNs] do\n",
-        "    if env.isNamespace n then throwError s!\"reverted namespace exported: {n}\"\n",
-        "  for n in #[`AxKeepNs, `FwdNs] do\n",
-        "    unless env.isNamespace n do throwError s!\"expected exported namespace missing: {n}\"\n",
-    );
+    let make_probe_src = |expect_refused_ind_in_catch: bool| {
+        let ind_check = if expect_refused_ind_in_catch {
+            "    unless !b && c && !r do throwError s!\"ind mismatch: b={b} c={c} r={r}\"\n\n"
+        } else {
+            "    unless !b && !c && !r do throwError s!\"ind mismatch: b={b} c={c} r={r}\"\n\n"
+        };
+        let ind_no_restore_check = if expect_refused_ind_in_catch {
+            "    unless c do throwError s!\"ind2 mismatch: c={c}\"\n\n"
+        } else {
+            "    unless !c do throwError s!\"ind2 mismatch: c={c}\"\n\n"
+        };
+        format!(
+            concat!(
+                "import Lean\n",
+                "open Lean Elab Command\n",
+                "set_option Elab.async false\n\n",
+                "-- 1a. Refused inductive `addDecl`, caught and restored via `setEnv`.\n",
+                "run_cmd do\n",
+                "  let t := mkConst `FailInd\n",
+                "  let xs := mkApp (mkConst `List [.zero]) t\n",
+                "  let decl := Declaration.inductDecl [] 0\n",
+                "    [⟨`FailInd, mkSort .one, [⟨`FailInd.mk, mkForall `x .default (mkApp xs t) t⟩]⟩] false\n",
+                "  liftCoreM do\n",
+                "    let saved ← getEnv\n",
+                "    let b := saved.isNamespace `FailInd\n",
+                "    let mut c := false\n",
+                "    try\n",
+                "      addDecl decl\n",
+                "    catch _ =>\n",
+                "      c := (← getEnv).isNamespace `FailInd\n",
+                "    setEnv saved\n",
+                "    let r := (← getEnv).isNamespace `FailInd\n",
+                "{ind_check}",
+                "-- 1b. Refused inductive `addDecl`, caught without `setEnv`.\n",
+                "run_cmd do\n",
+                "  let t := mkConst `FailIndNoRestore\n",
+                "  let xs := mkApp (mkConst `List [.zero]) t\n",
+                "  let decl := Declaration.inductDecl [] 0\n",
+                "    [⟨`FailIndNoRestore, mkSort .one, [⟨`FailIndNoRestore.mk, mkForall `x .default (mkApp xs t) t⟩]⟩] false\n",
+                "  liftCoreM do\n",
+                "    let mut c := false\n",
+                "    try\n",
+                "      addDecl decl\n",
+                "    catch _ =>\n",
+                "      c := (← getEnv).isNamespace `FailIndNoRestore\n",
+                "{ind_no_restore_check}",
+                "-- 1c. Succeeding inductive `addDecl`: reverted vs kept.\n",
+                "run_cmd do\n",
+                "  let revDecl := Declaration.inductDecl [] 0\n",
+                "    [⟨`IndRevNs.T, mkSort .one, [⟨`IndRevNs.T.mk, mkConst `IndRevNs.T⟩]⟩] false\n",
+                "  let keepDecl := Declaration.inductDecl [] 0\n",
+                "    [⟨`IndKeepNs.T, mkSort .one, [⟨`IndKeepNs.T.mk, mkConst `IndKeepNs.T⟩]⟩] false\n",
+                "  liftCoreM do\n",
+                "    let saved ← getEnv\n",
+                "    addDecl revDecl\n",
+                "    let a1 := (← getEnv).isNamespace `IndRevNs\n",
+                "    let a2 := (← getEnv).isNamespace `IndRevNs.T\n",
+                "    setEnv saved\n",
+                "    let r1 := (← getEnv).isNamespace `IndRevNs\n",
+                "    let r2 := (← getEnv).isNamespace `IndRevNs.T\n",
+                "    unless a1 && a2 && !r1 && !r2 do\n",
+                "      throwError s!\"indRev mismatch: a1={{a1}} a2={{a2}} r1={{r1}} r2={{r2}}\"\n",
+                "    addDecl keepDecl\n",
+                "    let k1 := (← getEnv).isNamespace `IndKeepNs\n",
+                "    let k2 := (← getEnv).isNamespace `IndKeepNs.T\n",
+                "    unless k1 && k2 do throwError s!\"indKeep mismatch: k1={{k1}} k2={{k2}}\"\n\n",
+                "-- 2. Failing definition `addDecl` with namespace prefix, caught and restored.\n",
+                "run_cmd do\n",
+                "  let decl := Declaration.defnDecl {{\n",
+                "    name := `FailDefNs.bad\n",
+                "    levelParams := []\n",
+                "    type := mkConst ``Bool\n",
+                "    value := mkNatLit 1\n",
+                "    hints := .opaque\n",
+                "    safety := .safe\n",
+                "  }}\n",
+                "  liftCoreM do\n",
+                "    let saved ← getEnv\n",
+                "    let b := saved.isNamespace `FailDefNs\n",
+                "    let mut c := false\n",
+                "    try\n",
+                "      addDecl decl\n",
+                "    catch _ =>\n",
+                "      c := (← getEnv).isNamespace `FailDefNs\n",
+                "    setEnv saved\n",
+                "    let r := (← getEnv).isNamespace `FailDefNs\n",
+                "    unless !b && c && !r do throwError s!\"def mismatch: b={{b}} c={{c}} r={{r}}\"\n\n",
+                "-- 3. Succeeding `addDecl`: reverted vs kept.\n",
+                "run_cmd do\n",
+                "  let revDecl := Declaration.axiomDecl {{ name := `AxRevertNs.v, levelParams := [], type := mkConst ``Nat, isUnsafe := false }}\n",
+                "  let keepDecl := Declaration.axiomDecl {{ name := `AxKeepNs.v, levelParams := [], type := mkConst ``Nat, isUnsafe := false }}\n",
+                "  liftCoreM do\n",
+                "    let saved ← getEnv\n",
+                "    addDecl revDecl\n",
+                "    let afterRev := (← getEnv).isNamespace `AxRevertNs\n",
+                "    setEnv saved\n",
+                "    let restRev := (← getEnv).isNamespace `AxRevertNs\n",
+                "    unless afterRev && !restRev do throwError s!\"axRev mismatch: after={{afterRev}} rest={{restRev}}\"\n",
+                "    addDecl keepDecl\n",
+                "    let afterKeep := (← getEnv).isNamespace `AxKeepNs\n",
+                "    unless afterKeep do throwError s!\"axKeep mismatch: after={{afterKeep}}\"\n\n",
+                "-- 4. Forwarded native commands (`elabCommand`) reverted via `setEnv`: namespace, def, @[extern], meta.\n",
+                "run_cmd do\n",
+                "  let saved ← getEnv\n",
+                "  let scopes ← getScopes\n",
+                "  let defId := mkIdent `FwdDefNs.v\n",
+                "  let nsId := mkIdent `FwdNs\n",
+                "  let extId := mkIdent `FwdExtNs.f\n",
+                "  let metaId := mkIdent `FwdMetaNs.m\n",
+                "  elabCommand (← `(def $defId : Nat := 1))\n",
+                "  let midDef := (← getEnv).isNamespace `FwdDefNs\n",
+                "  elabCommand (← `(namespace $nsId))\n",
+                "  let midNs := (← getEnv).isNamespace `FwdNs\n",
+                "  elabCommand (← `(@[extern \"c_fwd_ext\"] opaque $extId : Nat → Nat))\n",
+                "  let midExt := isExtern (← getEnv) `FwdNs.FwdExtNs.f\n",
+                "  elabCommand (← `(meta def $metaId : Nat := 1))\n",
+                "  let midMeta := isMarkedMeta (← getEnv) `FwdNs.FwdMetaNs.m\n",
+                "  setEnv saved\n",
+                "  modify fun s => {{ s with scopes := scopes }}\n",
+                "  let restNs := (← getEnv).isNamespace `FwdNs\n",
+                "  let restDef := (← getEnv).isNamespace `FwdDefNs\n",
+                "  let restExt := isExtern (← getEnv) `FwdNs.FwdExtNs.f\n",
+                "  let restMeta := isMarkedMeta (← getEnv) `FwdNs.FwdMetaNs.m\n",
+                "  unless midNs && midDef && midExt && midMeta && !restNs && !restDef && !restExt && !restMeta do\n",
+                "    throwError s!\"fwd mismatch: mid=({{midNs}},{{midDef}},{{midExt}},{{midMeta}}) rest=({{restNs}},{{restDef}},{{restExt}},{{restMeta}})\"\n\n",
+                "-- 5. Next command observes none of the reverted mutations and sees the kept ones.\n",
+                "run_cmd do\n",
+                "  let env ← getEnv\n",
+                "  for n in #[`FailInd, `IndRevNs, `IndRevNs.T, `FailDefNs, `AxRevertNs, `FwdNs, `FwdDefNs] do\n",
+                "    if env.isNamespace n then throwError s!\"reverted namespace leaked to next command: {{n}}\"\n",
+                "  if isExtern env `FwdNs.FwdExtNs.f then throwError \"reverted extern leaked\"\n",
+                "  if isMarkedMeta env `FwdNs.FwdMetaNs.m then throwError \"reverted meta leaked\"\n",
+                "{no_restore_next}",
+                "  for n in #[`IndKeepNs, `IndKeepNs.T, `AxKeepNs] do\n",
+                "    unless env.isNamespace n do throwError s!\"kept namespace missing in next command: {{n}}\"\n\n",
+                "-- 6. Re-registering previously reverted namespace / extern / meta must still take effect and export.\n",
+                "namespace FwdNs\n",
+                "def realVal : Nat := 7\n",
+                "@[extern \"c_fwd_ext\"] opaque FwdExtNs.f : Nat → Nat\n",
+                "meta def FwdMetaNs.m : Nat := 1\n",
+                "end FwdNs\n",
+            ),
+            ind_check = ind_check,
+            ind_no_restore_check = ind_no_restore_check,
+            no_restore_next = if expect_refused_ind_in_catch {
+                "  unless env.isNamespace `FailIndNoRestore do throwError \"expected stock FailIndNoRestore\"\n"
+            } else {
+                "  if env.isNamespace `FailIndNoRestore then throwError \"refused inductive leaked to next command\"\n"
+            },
+        )
+    };
+    let make_check_import_src = |expect_refused_ind_exported: bool| {
+        let extra = if expect_refused_ind_exported {
+            "  unless env.isNamespace `FailIndNoRestore do throwError \"expected stock FailIndNoRestore export\"\n"
+        } else {
+            "  if env.isNamespace `FailIndNoRestore then throwError \"refused inductive exported\"\n"
+        };
+        format!(
+            concat!(
+                "import Lean\n",
+                "import Probe\n",
+                "open Lean in\n",
+                "run_cmd do\n",
+                "  let env ← getEnv\n",
+                "  for n in #[`FailInd, `IndRevNs, `IndRevNs.T, `FailDefNs, `AxRevertNs, `FwdDefNs] do\n",
+                "    if env.isNamespace n then throwError s!\"reverted namespace exported: {{n}}\"\n",
+                "{extra}",
+                "  for n in #[`IndKeepNs, `IndKeepNs.T, `AxKeepNs, `FwdNs] do\n",
+                "    unless env.isNamespace n do throwError s!\"expected exported namespace missing: {{n}}\"\n",
+                "  unless isExtern env `FwdNs.FwdExtNs.f do throwError \"expected re-registered extern missing\"\n",
+                "  unless isMarkedMeta env `FwdNs.FwdMetaNs.m do throwError \"expected re-registered meta missing\"\n",
+            ),
+            extra = extra,
+        )
+    };
 
-    let write_ws = |dir: &std::path::Path| {
+    let write_ws = |dir: &std::path::Path, stock: bool| {
         fs::create_dir_all(dir).unwrap();
+        let probe = make_probe_src(stock);
+        let check_import = make_check_import_src(stock);
         for (rel, src) in [
             ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
             ("lakefile.toml", lakefile),
-            ("Probe.lean", probe_src),
-            ("CheckImport.lean", check_import_src),
+            ("Probe.lean", probe.as_str()),
+            ("CheckImport.lean", check_import.as_str()),
         ] {
             fs::write(dir.join(rel), src).unwrap();
         }
     };
 
     let ws_stock = root.join("stock");
-    write_ws(&ws_stock);
+    write_ws(&ws_stock, true);
     let mut stock_cmd = Command::new(&stock_lake);
     stock_cmd
         .current_dir(&ws_stock)
@@ -3770,7 +3856,7 @@ fn env_mutations_visible_immediately_and_reverted_on_set_env() {
     );
 
     let ws_leap = root.join("leap");
-    write_ws(&ws_leap);
+    write_ws(&ws_leap, false);
     let mut leap_cmd = Command::new(&leap);
     leap_cmd
         .current_dir(&ws_leap)
