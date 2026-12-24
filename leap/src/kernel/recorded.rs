@@ -2,7 +2,8 @@
 //!
 //! Importers and `#print axioms` go by the listing, and take each constant in it for what the kernel accepted. So the two
 //! must have the same constants, each with the same kind, safety, universe parameters and structure. Types, values and a
-//! recursor's rules are not compared here: a listing whose terms differ from those the kernel checked passes.
+//! recursor's rules are not compared with the kernel's: a listing whose terms differ from those it checked passes. Only a
+//! constant the kernel section has no row of is compared with the import's, terms included ([`check`]).
 use super::worker::WireName;
 use crate::artifact::{self, Hash, Hashed, Header, ImportRef, Section};
 use crate::build::const_section::ConstSection;
@@ -383,10 +384,10 @@ pub(crate) fn store_for_test(dir: &Path, header: &Header, manifest: &[artifact::
 /// The constants section `constants` and the kernel section `kernel` of module `m`, which is `module`, as a pair to store,
 /// once each constant listed has a row that records the same ([`compare`]), or is an import's.
 ///
-/// The kernel section has no row of a constant the module took from an import, or declared as an import had. For one,
-/// either the import's constant is the same as the listed one, type and value compared; or the kernel said when it took the
-/// declaration, in the session that made this section, that it had it already (`redeclared`), and the constants of its name
-/// that the module's imports have are recorded the same. `lossy`: stock's stand-ins come from a lossy export.
+/// The kernel section has no row of a constant the module took from an import, or declared as an import had. The import's
+/// must be recorded the same, and either be the same as the listed one, type and value compared, but for a theorem's proof;
+/// or the kernel said when it took a declaration of that name, in the session that made this section, that it had it already
+/// (`redeclared`). `lossy`: stock's stand-ins come from a lossy export.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn check<'a>(module: &str, route: Route, constants: &'a [u8], kernel: &'a [u8], redeclared: &[WireName], meta: &mut Meta, m: u32, lossy: bool) -> Result<Checked<'a>, String> {
     if fault(module, route) {
@@ -399,9 +400,9 @@ pub(crate) fn check<'a>(module: &str, route: Route, constants: &'a [u8], kernel:
             let mut sink = crate::build::const_section::MutStoreSink { st: &mut meta.st, persist: false, renamed: &empty };
             listing.decode_const(i, None, &mut sink, &mut Default::default())
         };
-        if meta.is_imported_constant(m, &c, lossy) { continue; }
-        let display = || meta.st.names.display(c.name).to_string();
         let own = Recorded::of(&c);
+        if meta.imported_constant(m, c.name).is_some_and(|copy| Recorded::of(copy) == own) && meta.is_imported_constant(m, &c, lossy) { continue; }
+        let display = || meta.st.names.display(c.name).to_string();
         let copies: Vec<Recorded> = meta.imported_constants(m, c.name).into_iter().map(Recorded::of).collect();
         if copies.is_empty() { return Err(format!("the module lists {}, which neither the kernel nor an import has", display())); }
         if let Some(copy) = copies.iter().find(|&copy| *copy != own) {
@@ -642,14 +643,15 @@ mod tests {
         modules.add_module(stranger, &[], true);
         let m = modules.add_module(current, &[(i, true, false, false)], true);
         meta.modules = Some(modules);
-        let [had, other, alone] = ["Import.had", "Stranger.other", "M.alone"].map(|n| meta.st.names.of(n));
+        let [had, proved, other, alone] = ["Import.had", "Import.proved", "Stranger.other", "M.alone"].map(|n| meta.st.names.of(n));
         let one = Const { name: had, ..constants.last().unwrap().clone() };
         meta.enter_module(import);
         meta.add_const(one.clone(), Exported::AsIs);
+        let K::Opaque { value, .. } = one.kind else { unreachable!() };
+        meta.add_const(Const { name: proved, kind: K::Thm { value: value.into(), all: Block::Alone }, ..one.clone() }, Exported::AsIs);
         meta.enter_module(stranger);
         meta.add_const(Const { name: other, ..one.clone() }, Exported::AsIs);
         meta.enter_module(current);
-        let K::Opaque { value, .. } = one.kind else { unreachable!() };
         let mut check = |c: &Const, redeclared: &[Name]| {
             let bytes = listing(&meta.st, &constants.iter().chain([c]).cloned().collect::<Vec<_>>());
             let redeclared: Vec<WireName> = redeclared.iter().map(|&n| crate::kernel::worker::wire_name(&meta.st.names, n)).collect();
@@ -667,6 +669,12 @@ mod tests {
         for changed in [Const { unsafe_: true, ..one.clone() }, Const { kind: K::Axiom, ..one.clone() },
             Const { kind: K::Def { value, hints: Hints::Opaque, all: Block::Alone, partial: true }, ..one.clone() }] {
             assert!(check(&changed, &[had]).unwrap_err().starts_with("the module lists Import.had as"));
+        }
+        // An import's theorem can stand for an axiom a module gives, but not for one it lists.
+        let thm = |c: &Const| Const { name: proved, kind: K::Thm { value: value.into(), all: Block::Alone }, ..c.clone() };
+        assert_eq!(check(&thm(&one), &[]), taken);
+        for redeclared in [&[][..], &[proved]] {
+            assert!(check(&Const { kind: K::Axiom, ..thm(&one) }, redeclared).unwrap_err().starts_with("the module lists Import.proved as"));
         }
         // No import's: a module's that this one doesn't import, or nobody's.
         for name in [other, alone] {

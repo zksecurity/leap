@@ -7219,16 +7219,28 @@ mod tests {
         }
         let copy = section(receive::<Response>(&mut output).unwrap().result);
         let module2 = NativeModule { imports: vec![(1, copy.0)], ..native(2) };
+        // One that is retracted is not among them.
+        let mut retracted = Vec::new();
+        for request in [Request::BeginModule(wire_mod(module2.clone())), Request::Tentative(packet(&x), None, Budget::NONE), Request::Retract(0), Request::CommitModule(Provenance::Source), Request::Quit] {
+            send(&mut retracted, &request).unwrap();
+        }
+        let mut output = Vec::new();
+        requests(&mut kernel, &mut retracted.as_slice(), &mut output, &mut Endpoint::local(), &mut None, &std::sync::Mutex::new(TrustState::new())).unwrap();
+        let mut output = output.as_slice();
+        for _ in 0..3 { assert!(receive::<Response>(&mut output).unwrap().result.unwrap().is_empty()); }
+        assert!(committed(receive::<Response>(&mut output).unwrap().result).1.is_empty());
+        let module3 = NativeModule { name: "Module3".into(), index: 3, ..module2 };
         let mut second = Vec::new();
-        for request in [Request::BeginModule(wire_mod(module2)), check(packet(&x)), Request::CommitModule(Provenance::Source), Request::Quit] {
+        for request in [register(3), Request::BeginModule(wire_mod(module3)), check(packet(&x)), Request::CommitModule(Provenance::Source), Request::Quit] {
             send(&mut second, &request).unwrap();
         }
         let mut output = Vec::new();
         requests(&mut kernel, &mut second.as_slice(), &mut output, &mut Endpoint::local(), &mut None, &std::sync::Mutex::new(TrustState::new())).unwrap();
         let mut output = output.as_slice();
+        assert!(receive::<Response>(&mut output).unwrap().result.is_ok());
         for i in 0..3 {
             let Response { result, .. } = receive(&mut output).unwrap();
-            let bytes = result.unwrap_or_else(|e| panic!("module 2, response {i}: {e:?}"));
+            let bytes = result.unwrap_or_else(|e| panic!("module 3, response {i}: {e:?}"));
             // The kernel says that it had the declaration, for which its section has no row.
             if i == 2 { assert_eq!(committed(Ok(bytes)).1, [name(&st, x.name)]); continue; }
             if i == 1 { assert!(bytes.is_empty(), "module 2's check refused its redeclaration: {:?}", bincode::deserialize::<Vec<Refusal>>(&bytes).map(|r| r.len())); }
