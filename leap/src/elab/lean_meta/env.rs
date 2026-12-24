@@ -9247,17 +9247,46 @@ fn import_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>) -> R<State> {
 }
 
 /// The module's environment as Lean's `Environment.checked` holds it, which a kernel exception carries
-/// (`Kernel.Exception.toMessageData` reads it through `ofKernelEnv`): the kernel's constants, the extensions Lean code
-/// changes with a `sync` or `async` mode (`modifyCheckedAsync`) as the module has them, the others as imported
-/// (`mainOnly` and `local` changes reach only `base`).
-pub(super) fn checked_environment<C: Core>(rt: &mut Rt<H<C>>) -> R<State> {
+/// (`Kernel.Exception.toMessageData` reads it through `ofKernelEnv`): the kernel's constants (plus any `provisional`
+/// constants the kernel had installed at a refusal, kept on this view's `Constants.extra` overlay so they remain
+/// visible after the refusal rolls back), the extensions Lean code changes with a `sync` or `async` mode
+/// (`modifyCheckedAsync`) as the module has them, the others as imported (`mainOnly` and `local` changes reach only
+/// `base`).
+pub(super) fn checked_environment<C: Core>(rt: &mut Rt<H<C>>, provisional: &[Const]) -> R<State> {
     let module = rt.elab().module;
     let env = environment(rt, module)?;
     let viewed = exts_version(Env::of(env.ref_handle()).map(|e| e.exts())?)?;
     let view = rt.host.exts.push_version(ExtensionStates::default(), 0);
     let index = exts_version(view.borrow())?;
     rt.host.exts.checked_views.insert(index, viewed);
-    Ok(State::from(with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), env.ref_handle(), |kernel| replace_field(kernel, 3, view))))
+    let encoded: Vec<(Name, Obj)> = provisional
+        .iter()
+        .filter_map(|c| encode_constant_info(&mut rt.host, c).map(|info| (c.name, info)))
+        .collect();
+    let consts = if encoded.is_empty() {
+        None
+    } else {
+        let prev = constants_ref(Env::of(env.ref_handle())?.constants());
+        let mut extra = prev.extra.clone().unwrap_or_default();
+        for (n, info) in encoded {
+            extra.insert(n.0, std::rc::Rc::new(ExtraConst(Some(info), prev.retired.clone())));
+        }
+        Some(constants_object_with_extra(
+            &rt.host.exts,
+            prev.epoch_scope,
+            &prev.bindings,
+            prev.imported.clone(),
+            Some(extra),
+        ))
+    };
+    let owner = rt.tasks.owner_id();
+    Ok(State::from(with_env_kernel(&mut rt.host.exts, owner, env.ref_handle(), |kernel| {
+        let mut next = replace_field(kernel, 3, view);
+        if let Some(consts) = consts {
+            next.set(0, consts);
+        }
+        next
+    })))
 }
 
 /// Work that Lean's import does before any command runs, here when a command first reads an extension's state:
