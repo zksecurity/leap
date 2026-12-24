@@ -1,0 +1,25 @@
+# Additional native Rust -> Lean file port mappings not already cited by `.lean` path in leap/src comments.
+# `bench/gate/lean-drift.py` auto-discovers `.lean` file citations and doc-comment Lean declaration citations
+# across `leap/src/`; add a row here for any native port whose Lean file is not discovered by path.
+# Columns: lean_file<TAB>rust_paths (comma-separated)
+Lean/Attributes.lean	leap/src/elab/command.rs,leap/src/elab/decl.rs,leap/src/elab/lean_meta/env.rs
+Lean/Compiler/LCNF/InferBorrow.lean	leap/src/elab/lean_meta/lcnf_worklists.rs
+Lean/Elab/Attributes.lean	leap/src/elab/command.rs,leap/src/elab/decl.rs
+Lean/Elab/BuiltinCommand.lean	leap/src/elab/command.rs
+Lean/Elab/DeclModifiers.lean	leap/src/elab/decl.rs,leap/src/elab/command.rs,leap/src/elab/mod.rs
+Lean/Elab/Declaration.lean	leap/src/elab/decl.rs,leap/src/elab/command.rs
+Lean/Elab/Deriving/Basic.lean	leap/src/elab/deriving.rs
+Lean/Elab/PatternVar.lean	leap/src/elab/pattern_vars.rs,leap/src/elab/do_elab/pattern_vars.rs
+Lean/Elab/PreDefinition/Eqns.lean	leap/src/elab/predef/eqns.rs,leap/src/elab/predef/eqn_types.rs,leap/src/elab/eqn_proofs.rs
+Lean/Elab/PreDefinition/Structural/SmartUnfolding.lean	leap/src/elab/predef/smart_unfolding.rs,leap/src/elab/predef/mod.rs
+Lean/Elab/SyntheticMVars.lean	leap/src/elab/mod.rs,leap/src/elab/mvar_errors.rs,leap/src/elab/lean_meta/boundary.rs
+Lean/Elab/Tactic/Conv/Unfold.lean	leap/src/elab/conv.rs
+Lean/Elab/Tactic/Unfold.lean	leap/src/elab/tactic_basic.rs,leap/src/elab/tactic.rs
+Lean/Meta/Basic.lean	leap/src/meta/mod.rs,leap/src/meta/localinst.rs,leap/src/meta/xcache.rs
+Lean/Meta/DiscrTree/Main.lean	leap/src/meta/discr.rs
+Lean/Meta/Match/SimpH.lean	leap/src/elab/predef/match_eqs.rs,leap/src/elab/match_cond_eq.rs
+Lean/Meta/SynthInstance.lean	leap/src/meta/synth.rs,leap/src/meta/xcache.rs,leap/src/meta/localinst.rs
+Lean/Meta/Tactic/Contradiction.lean	leap/src/elab/tactic_basic.rs,leap/src/elab/match_cond_eq.rs
+Lean/Meta/Tactic/Simp/Main.lean	leap/src/elab/simp.rs
+Lean/Meta/Tactic/Simp/Rewrite.lean	leap/src/elab/simp.rs
+Lean/Util/SafeExponentiation.lean	leap/src/meta/mod.rs
