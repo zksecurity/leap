@@ -234,6 +234,44 @@ end Lean
         self.assertIn("override changed _private.Lean.Environment.0.Lean.Environment.helper._redArg", r.stdout)
         self.assertIn("override changed Lean.mutualA._at_.Foo.spec_0", r.stdout)
 
+    def test_view_user_and_generated_layout_invalidate_code_hash_and_intermediate_rc_ignored(self):
+        # Add a views.rs block and a Rust consumer of views::ModuleData.
+        self.write("leap/lean-rt/src/views.rs", "/// `Lean.ModuleData`\npub enum ModuleData {}\n// 5 fields\n")
+        self.write("leap/src/elab/lean_meta/reader.rs", "fn r(_: views::ModuleData) {}\n")
+        base = self.commit("add view layout and reader")
+
+        # Branch bumped 4.36 -> 4.37-rc1 (merging a 4.36 commit) -> 4.37.0.
+        self.git("checkout", "-q", "-b", "bump-via-rc")
+        self.write("leap/lean-meta/lean-toolchain", "leanprover/lean4:v4.37.0-rc1\n")
+        rc1 = self.commit("bump to rc1")
+        self.git("checkout", "-q", "main")
+        self.write("leap/src/unrelated2.rs", "pub fn u() {}\n")
+        c436 = self.commit("4.36 commit")
+        self.git("checkout", "-q", "bump-via-rc")
+        self.git("merge", "-q", "--no-commit", "--no-ff", c436)
+        self.write("leap/lean-meta/lean-toolchain", "leanprover/lean4:v4.37.0-rc1\n")
+        self.commit("merge 4.36 into rc1")
+        self.write("leap/lean-meta/lean-toolchain", "leanprover/lean4:v4.37.0\n")
+        tsv = self.run_drift(
+            "list", "v4.36.0", "v4.37.0", "--tsv",
+            "--src-a", str(self.toolchains / "leanprover--lean4---v4.36.0/src/lean"),
+            "--src-b", str(self.toolchains / "leanprover--lean4---v4.37.0/src/lean"),
+        ).stdout
+        self.write("bench/gate/lean-drift.tsv", tsv.replace("\tTODO", "\tported-4.37"))
+        final_437 = self.commit("bump rc1 to 4.37.0 with review")
+
+        # Check c436 -> final_437 must only inspect (v4.36.0 -> v4.37.0), NOT intermediate v4.37.0-rc1.
+        r = self.run_drift("check", c436, final_437, "--src-root", str(self.toolchains), "--no-install")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+        # Changing views.rs or reader.rs without updating lean-drift.tsv must mark Lean.ModuleData stale.
+        self.write("leap/src/elab/lean_meta/reader.rs", "fn r(_: views::ModuleData) { /* 7 fields */ }\n")
+        stale_view = self.commit("edit ModuleData reader")
+        r = self.run_drift("check", c436, stale_view, "--src-root", str(self.toolchains), "--no-install")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("STALE", r.stderr)
+        self.assertIn("Lean.ModuleData", r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -26,11 +26,13 @@ from pathlib import Path
 TOOLCHAIN_FILE = 'leap/lean-meta/lean-toolchain'
 OVERRIDES_LIST = 'leap/lean-rt/src/overrides.list'
 VIEWS_LIST = 'leap/lean-rt/src/views.list'
+VIEWS_RS = 'leap/lean-rt/src/views.rs'
 PORTS_TSV = 'bench/gate/lean-ports.tsv'
 REVIEW_TSV = 'bench/gate/lean-drift.tsv'
 
 LEAN_ROOTS = ('Lean', 'Init', 'Std')
-LEAN_PREFIXES = ('Lean.', 'Init.', 'Std.')
+OWN_PREFIXES = ('Leap.', 'leap.')
+COMMENT_TOKEN_RE = re.compile(r'\\.|"|/-|-/|--[^\n]*')
 
 DECL_RE = re.compile(
     r'^(?P<indent>[ \t]*)'
@@ -118,51 +120,51 @@ def resolve_lean_src(ver_or_tc, explicit=None, src_root=None, allow_install=Fals
 
 def strip_lean_comments(text):
     """Strip nested /- ... -/ block comments and -- line comments, preserving line count."""
+    if '/-' not in text and '--' not in text:
+        return text
     out = []
-    i = 0
-    n = len(text)
+    pos = 0
     depth = 0
     in_str = False
-    while i < n:
-        ch = text[i]
-        nxt = text[i + 1] if i + 1 < n else ''
+    for m in COMMENT_TOKEN_RE.finditer(text):
+        start, end = m.span()
+        tok = m.group(0)
         if depth > 0:
-            if ch == '/' and nxt == '-':
+            if start > pos:
+                seg = text[pos:start]
+                nl = seg.count('\n')
+                if nl:
+                    out.append('\n' * nl)
+                out.append(' ')
+            if tok == '/-':
                 depth += 1
-                out.append('  ')
-                i += 2
-            elif ch == '-' and nxt == '/':
+            elif tok == '-/':
                 depth -= 1
-                out.append('  ')
-                i += 2
-            else:
-                out.append('\n' if ch == '\n' else ' ')
-                i += 1
+            elif '\n' in tok:
+                out.append('\n' * tok.count('\n'))
         elif in_str:
-            out.append(ch)
-            if ch == '\\' and i + 1 < n:
-                out.append(nxt)
-                i += 2
-            else:
-                if ch == '"':
-                    in_str = False
-                i += 1
+            out.append(text[pos:end])
+            if tok == '"':
+                in_str = False
         else:
-            if ch == '"':
+            if start > pos:
+                out.append(text[pos:start])
+            if tok == '"':
                 in_str = True
-                out.append(ch)
-                i += 1
-            elif ch == '/' and nxt == '-':
+                out.append(tok)
+            elif tok == '/-':
                 depth = 1
                 out.append('  ')
-                i += 2
-            elif ch == '-' and nxt == '-':
-                while i < n and text[i] != '\n':
-                    out.append(' ')
-                    i += 1
+            elif tok.startswith('--'):
+                out.append(' ')
             else:
-                out.append(ch)
-                i += 1
+                out.append(tok)
+        pos = end
+    if pos < len(text):
+        if depth == 0:
+            out.append(text[pos:])
+        else:
+            out.append('\n' * text[pos:].count('\n'))
     return ''.join(out)
 
 
@@ -290,35 +292,48 @@ def normalize_override_name(name):
     return target_rel, s
 
 
+def parse_views_rs_blocks(text):
+    """Split generated leap/lean-rt/src/views.rs into {lean_type: generated_section}."""
+    if not text:
+        return {}
+    header_re = re.compile(r'^/// `([^`]+)`\n(?:pub (?:enum|struct|type) )', re.M)
+    matches = list(header_re.finditer(text))
+    blocks = {}
+    for i, m in enumerate(matches):
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+        blocks[m.group(1)] = text[m.start():end]
+    return blocks
+
+
 def extract_leap_items(rev, cwd=None):
     """Extract overrides, views, ports, and referenced option strings at git revision `rev`."""
     # 1. overrides.list
     overrides = {}  # lean_symbol -> set[rust_path]
     ov_text = git_show(rev, OVERRIDES_LIST, cwd=cwd) or ''
+    alias_to_sym = {}
     for line in ov_text.splitlines():
         line = line.split('#', 1)[0].strip()
         if not line:
             continue
         sym = line.split()[0]
-        if sym.startswith(LEAN_PREFIXES) or sym.startswith('_private.Lean.') or sym.startswith('_private.Init.') or sym.startswith('_private.Std.'):
-            overrides.setdefault(sym, set()).add(OVERRIDES_LIST)
-
-    # Map each `for lean_rt::overrides::TypeName` back to its Rust file so code_hash tracks the implementation file.
-    alias_to_sym = {}
-    for line in ov_text.splitlines():
-        line = line.split('#', 1)[0].strip()
+        if sym.startswith(OWN_PREFIXES):
+            continue
+        overrides.setdefault(sym, set()).add(OVERRIDES_LIST)
         if ' as ' in line:
-            sym, alias = [x.strip() for x in line.split(' as ', 1)]
+            _, alias = [x.strip() for x in line.split(' as ', 1)]
             alias_to_sym[alias] = sym
-        elif line:
-            sym = line.split()[0]
+        else:
             alias = ''.join(part[:1].upper() + part[1:] for part in re.split(r'[._]+', sym) if part)
             alias_to_sym[alias] = sym
 
-    meta_files = git_ls_tree(rev, 'leap/src/elab/lean_meta', cwd=cwd)
-    for rel in meta_files:
-        if not rel.endswith('.rs'):
-            continue
+    scan_files = [
+        p for p in (
+            git_ls_tree(rev, 'leap/src/elab/lean_meta', cwd=cwd)
+            + git_ls_tree(rev, 'leap/lean-rt/src/prims', cwd=cwd)
+        )
+        if p.endswith('.rs')
+    ]
+    for rel in scan_files:
         src = git_show(rev, rel, cwd=cwd) or ''
         for m in re.finditer(r'lean_rt::overrides::([A-Za-z0-9_]+)', src):
             sym = alias_to_sym.get(m.group(1))
@@ -340,16 +355,25 @@ def extract_leap_items(rev, cwd=None):
                     for sm in ARRAY_STR_RE.finditer(m.group(1)):
                         overrides.setdefault(sm.group(1), set()).add(rel)
 
-    # 2. views.list
+    # 2. views.list + generated layout block from views.rs + direct Rust users
     views = {}  # lean_type -> set[rust_path]
+    view_alias = {}  # rust_alias -> lean_type
     vw_text = git_show(rev, VIEWS_LIST, cwd=cwd) or ''
     for line in vw_text.splitlines():
         line = line.split('#', 1)[0].strip()
         if not line:
             continue
-        ty = line.split()[0]
-        if ty.startswith(LEAN_PREFIXES):
-            views.setdefault(ty, set()).add(VIEWS_LIST)
+        tokens = line.split()
+        ty = tokens[0]
+        if ty.startswith(OWN_PREFIXES):
+            continue
+        views.setdefault(ty, set()).add(VIEWS_LIST)
+        if 'as' in tokens:
+            idx = tokens.index('as')
+            rust_name = tokens[idx + 1] if idx + 1 < len(tokens) else ty.rsplit('.', 1)[-1]
+        else:
+            rust_name = ty.rsplit('.', 1)[-1]
+        view_alias[rust_name] = ty
 
     # 3. lean-ports.tsv
     ports = {}  # lean_file -> list[rust_path]
@@ -361,10 +385,22 @@ def extract_leap_items(rev, cwd=None):
         lean_file, rust_paths = line.split('\t', 1)
         ports[lean_file] = [p.strip() for p in rust_paths.split(',') if p.strip()]
 
-    # 4. Option strings referenced across leap/src
+    # 4. Rust blobs under leap/src and non-generated leap/lean-rt/src (for options and view users)
     rust_files = [p for p in git_ls_tree(rev, 'leap/src', cwd=cwd) if p.endswith('.rs')]
+    rt_files = [
+        p for p in git_ls_tree(rev, 'leap/lean-rt/src', cwd=cwd)
+        if p.endswith('.rs') and p not in (VIEWS_RS, 'leap/lean-rt/src/calls.rs', 'leap/lean-rt/src/overrides.rs')
+    ]
     src_blobs = {p: (git_show(rev, p, cwd=cwd) or '') for p in rust_files}
-    return overrides, views, ports, src_blobs
+    view_ref_re = re.compile(r'\b(?:views|lean)::([A-Z][A-Za-z0-9_]*)\b')
+    for p, blob in list(src_blobs.items()) + [(p, git_show(rev, p, cwd=cwd) or '') for p in rt_files]:
+        for m in view_ref_re.finditer(blob):
+            ty = view_alias.get(m.group(1))
+            if ty and ty in views:
+                views[ty].add(p)
+
+    views_blocks = parse_views_rs_blocks(git_show(rev, VIEWS_RS, cwd=cwd) or '')
+    return overrides, views, views_blocks, ports, src_blobs
 
 
 def decl_digest(entries):
@@ -441,7 +477,7 @@ def compute_drift(ver_a, ver_b, src_a, src_b, rev='HEAD', cwd=None):
     """
     full_a, file_a, short_a, opts_a = load_lean_tree(src_a)
     full_b, file_b, short_b, opts_b = load_lean_tree(src_b)
-    overrides, views, ports, src_blobs = extract_leap_items(rev, cwd=cwd)
+    overrides, views, views_blocks, ports, src_blobs = extract_leap_items(rev, cwd=cwd)
 
     items = []
 
@@ -469,16 +505,19 @@ def compute_drift(ver_a, ver_b, src_a, src_b, rev='HEAD', cwd=None):
         if s:
             vw_lines[s.split()[0]] = s
     for ty, rpaths in sorted(views.items()):
-        ea = [e for e in resolve_decl(ty, full_a, file_a, short_a) if e[0] in STRUCT_KW]
-        eb = [e for e in resolve_decl(ty, full_b, file_b, short_b) if e[0] in STRUCT_KW]
+        trel, base = normalize_override_name(ty)
+        ea = [e for e in resolve_decl(base, full_a, file_a, short_a, trel) if e[0] in STRUCT_KW]
+        eb = [e for e in resolve_decl(base, full_b, file_b, short_b, trel) if e[0] in STRUCT_KW]
         if not ea and not eb:
-            ea = resolve_decl(ty, full_a, file_a, short_a)
-            eb = resolve_decl(ty, full_b, file_b, short_b)
+            ea = resolve_decl(base, full_a, file_a, short_a, trel)
+            eb = resolve_decl(base, full_b, file_b, short_b, trel)
         da, db = decl_digest(ea), decl_digest(eb)
         if da != db:
-            lfile = (eb or ea)[0][2] if (eb or ea) else '-'
+            lfile = (eb or ea)[0][2] if (eb or ea) else (trel or '-')
             chg = 'new' if da == '-' else 'gone' if db == '-' else 'changed'
-            chash = entry_code_hash(rev, rpaths, list_line=vw_lines.get(ty), cwd=cwd)
+            vblock = views_blocks.get(ty)
+            meta_line = vw_lines.get(ty, '') + ('\n' + vblock if vblock else '')
+            chash = entry_code_hash(rev, rpaths, list_line=meta_line, cwd=cwd)
             items.append(('view', ty, lfile, chg, da, db, chash, sorted(rpaths)))
 
     # 3. Native ports (lean-ports.tsv)
@@ -554,7 +593,10 @@ def foreign_toolchain_pairs(base, head, cwd=None):
     merges = git('rev-list', '--merges', '--parents', f'{base}..{head}', cwd=cwd)
     for line in merges.splitlines():
         parts = line.split()
-        for parent in parts[2:]:
+        mraw = git_show(parts[0], TOOLCHAIN_FILE, cwd=cwd)
+        if not mraw or toolchain_version(mraw) != target:
+            continue
+        for parent in parts[1:]:
             praw = git_show(parent, TOOLCHAIN_FILE, cwd=cwd)
             if praw:
                 pv = toolchain_version(praw)
