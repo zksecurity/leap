@@ -2755,7 +2755,7 @@ mod tests {
 
     /// The result of `prim`, an IO action, applied to `args`.
     fn run_io(rt: &mut Rt<NoHost>, prim: crate::interp::Prim<NoHost>, args: &[u64]) -> Obj {
-        let word = (prim.imp)(rt, args).map_err(|t| t.0).unwrap();
+        let word = prim(rt, args).map_err(|t| t.0).unwrap();
         let result = <Obj as crate::typed::Plain>::decode(word).unwrap();
         assert_eq!(result.borrow().tag(), 0, "the action failed");
         result.borrow().field(0).to_owned()
@@ -2771,12 +2771,12 @@ mod tests {
         file.write_all_at(b"end", len - 3).unwrap();
         let digest = |path: &std::path::Path| CapturedReadContent::Hash(blake3::hash(&std::fs::read(path).unwrap()).to_hex().to_string());
         let name = Obj::string(path.to_str().unwrap());
-        let open = |rt: &mut Rt<NoHost>| run_io(rt, handle_mk(), &[name.borrow().addr() as u64, 0]);
+        let open = |rt: &mut Rt<NoHost>| run_io(rt, handle_mk().imp, &[name.borrow().addr() as u64, 0]);
         let size = |bytes: &Obj| bytes.borrow().downcast::<crate::containers::ByteArray>().unwrap().as_slice().len() as u64;
         let read_to = |rt: &mut Rt<NoHost>, h: &Obj, end: u64| {
             let mut at = 0;
             while at < end {
-                let n = size(&run_io(rt, read(), &[h.borrow().addr() as u64, 1 << 20]));
+                let n = size(&run_io(rt, read().imp, &[h.borrow().addr() as u64, 1 << 20]));
                 if n == 0 { break; }
                 at += n;
             }
@@ -2803,7 +2803,7 @@ mod tests {
         let twice = observe(&|rt| {
             let h = open(rt);
             read_to(rt, &h, u64::MAX);
-            run_io(rt, rewind(), &[h.borrow().addr() as u64]);
+            run_io(rt, rewind().imp, &[h.borrow().addr() as u64]);
             read_to(rt, &h, u64::MAX);
         });
         assert!(!twice.incomplete && twice.changed_paths.is_empty() && twice.read.contains_key(&abs));
@@ -2811,7 +2811,7 @@ mod tests {
         let after_part = observe(&|rt| {
             let h = open(rt);
             read_to(rt, &h, 1 << 20);
-            run_io(rt, rewind(), &[h.borrow().addr() as u64]);
+            run_io(rt, rewind().imp, &[h.borrow().addr() as u64]);
             read_to(rt, &h, u64::MAX);
         });
         assert!(after_part.incomplete, "the bytes of the first pass have no digest");
@@ -2820,7 +2820,7 @@ mod tests {
             let h = open(rt);
             read_to(rt, &h, u64::MAX);
             file.write_all_at(b"END", len - 3).unwrap();
-            run_io(rt, rewind(), &[h.borrow().addr() as u64]);
+            run_io(rt, rewind().imp, &[h.borrow().addr() as u64]);
             read_to(rt, &h, u64::MAX);
         });
         assert!(changed.changed_paths.contains(&abs));
